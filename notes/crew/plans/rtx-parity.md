@@ -34,7 +34,16 @@ Found and fixed (11-26):
 Open:
 - Ice cave light depends on load order (engine): first pose of a run matches vanilla (|diff| 7); after the
   storeroom pose some sections are lit 1.5-2x (a4 the left wall, a5 the floor). Every other pose repeats
-  within 3.5 mean between runs. Not every time: a6 (same order) shot it at 9.
+  within 3.5 mean between runs. Not every time: a6 (same order) shot it at 9. The order-free client light
+  (52a75587e) matches the sky light Minecraft itself stored in the demo world in 100% of 10,463 cave cells
+  (p2, p1d; `tester-tools/rtx-parity/mclightcmp.py`), but on the 12-pose route a8, a9 and a9s still show the
+  near-left wall lit (+31 luma on that third; full shapes on or off alike): c1 dumps the light there.
+- Shade under tree crowns lighter than vanilla (Ronald, a9s 1-cherry_noon): the ground, lower leaves and the
+  big tree's trunk under the cherries; ours also shows pink petals and purple flowers vanilla barely shows.
+  Leads, one at a time: sky light through leaves (vanilla opacity 1; ours and the package's leaves are 1 too:
+  c1's crown dump against Minecraft's stored light tells), then the plain path's corner AO (world.wgsl
+  0.42/0.62/0.8/1.0 against vanilla's 0.4/0.6/0.8/1.0; the 1/0.82/0.64/0.45 row in Bliss's gap table is the
+  shader pack's). Pose 13-canopy (405 124 36, MC yaw 90 pitch 10) added from c1.
 - Through the ice cave's opening the frozen lake shows more detail than vanilla's dark water.
 - Still stand-ins: pointed dripstone, leaf litter, rails, ladders, candles, beds (air); fences and walls (full
   blocks); sculk sensors (stone). Added for a8 (`tester-tools/rtx-demo/extras.py`): cracked and chiseled
