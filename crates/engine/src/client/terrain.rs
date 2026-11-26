@@ -269,34 +269,34 @@ impl CubeMap for Run<'_> {
 /// Lights a run down a column (top first) against `cubes`. Each cube came lit on its own as if
 /// open sky were above it (`lit`, unless an edit came since): right when the cube above lets
 /// full sky through, and without its sky light when none comes through (block light does not
-/// depend on it); otherwise lit again. `coming`: cubes the server will send (`Terrain::saved`):
-/// one of them missing above is not open sky but dark until it comes, when `light_sent` pushes
-/// its light down.
+/// depend on it); otherwise lit again. A cube above that is not here yet gives no sky, as on the
+/// server: when it comes its light flows down (`outward`, `light_sent`). Light is only ever
+/// added as cubes come, so it may never start above the truth; from below it ends the same
+/// whatever order the cubes came in.
 fn light_run(
     c: &Content,
     def: &crate::content::DimensionDef,
     cubes: &FxHashMap<IVec3, Arc<Cube>>,
-    coming: &FxHashSet<IVec3>,
     hi: i32,
     run: Vec<(IVec3, Cube, bool)>,
 ) -> Vec<(IVec3, Cube)> {
     let top = run[0].0;
     let mut map = Run { cubes, own: Vec::with_capacity((top.y - run[run.len() - 1].0.y + 1) as usize), top };
     for (pos, mut cube, lit) in run {
-        // Nothing above and none coming: sky, the top of a column's ground asked before the rest.
-        // (A saved cube on its way counted as sky too, and lit whole sections under it full: light
-        // is only ever added on load, so it stayed, depending on which came first.)
+        // Open sky only where nothing can be above: the world's top or the view's. (Weft took any
+        // cube above not here yet for open sky, a column's ground being asked before what is over
+        // it: a guess that lit caves and overhangs full when wrong, and added light is never
+        // taken back, so it stayed or not by which cube came first.)
         let above = pos + IVec3::Y;
-        let open_above = light::open_above(def, pos.y) || pos.y >= hi || (map.cube(above).is_none() && !coming.contains(&above));
+        let open_above = light::open_above(def, pos.y) || pos.y >= hi;
         let sky = if def.sky_light { light::sky_below(map.cube(pos + IVec3::Y), open_above) } else { SkyBelow::Full };
         let prelit = lit && sky != SkyBelow::Partial;
         if watch_cube(pos) {
             log::info!(
-                "light watch: lit {pos}: open_above {open_above} (top {}, at hi {}, above here {}, above coming {}), from above {sky:?}, prelit {prelit}",
+                "light watch: lit {pos}: open_above {open_above} (top {}, at hi {}, above here {}), from above {sky:?}, prelit {prelit}",
                 light::open_above(def, pos.y),
                 pos.y >= hi,
-                map.cube(above).is_some(),
-                coming.contains(&above)
+                map.cube(above).is_some()
             );
         }
         if prelit && sky == SkyBelow::Dark {
@@ -975,10 +975,10 @@ impl Terrain {
         use rayon::prelude::*;
         let c: &'static Content = content();
         let def = &c.dims[self.dim as usize];
-        let (cubes, coming, hi) = (&self.cubes, &self.saved, self.hi);
+        let (cubes, hi) = (&self.cubes, self.hi);
         let lit: Vec<Vec<(IVec3, Cube)>> = pool().install(|| {
             runs.into_par_iter()
-                .map(|run| light_run(c, def, cubes, coming, hi, run))
+                .map(|run| light_run(c, def, cubes, hi, run))
                 .collect()
         });
         let mut new = Vec::new();
@@ -997,36 +997,13 @@ impl Terrain {
                 .flatten()
                 .collect()
         });
-        // Cubes lit as open sky under one of these that covers them (Weft bug: a column's ground
-        // comes before what is above it, and its top was taken for open sky for good).
-        let overlit: Vec<IVec3> = if def.sky_light {
-            let read = Read(&self.cubes);
-            new.iter()
-                .flat_map(|&p| crate::world::light::overlit_below(&read, p))
-                .collect()
-        } else {
-            Vec::new()
-        };
         let mut map = Map(&mut self.cubes);
         let mut lighter = Lighter::new(&mut map, c, def.sky_light);
         for ch in 0..4u8 {
             lighter.spread(ch as usize, seeds.iter().filter(|s| s.1 == ch).map(|s| (s.0, s.2)));
         }
-        if !overlit.is_empty() {
-            crate::diag::TERRAIN_UNSKIED.add(overlit.len() as u64);
-            lighter.unsky(&overlit);
-        }
         let changed = std::mem::take(&mut lighter.changed);
-        if !watched().is_empty() {
-            let unskied: Vec<IVec3> = overlit
-                .iter()
-                .map(|&p| crate::world::cube_of(p))
-                .filter(|&p| watch_cube(p))
-                .collect::<FxHashSet<_>>()
-                .into_iter()
-                .collect();
-            watch_log(&self.cubes, &format!("generated (unskied in {unskied:?})"), &new);
-        }
+        watch_log(&self.cubes, "generated", &new);
         crate::diag::TERRAIN_JOINED.add(new.len() as u64);
         // What may go now: these, held ones around them, and handed over ones whose light
         // changed. Looking at the 26 around each is done on every core.
@@ -1059,16 +1036,9 @@ impl Terrain {
     /// other cubes whose light changed.
     fn light_sent(&mut self, pos: IVec3) -> FxHashSet<IVec3> {
         let c: &Content = content();
-        let overlit =
-            if c.dims[self.dim as usize].sky_light { crate::world::light::overlit_below(&Read(&self.cubes), pos) } else { Vec::new() };
         let mut map = Sent { cubes: &mut self.cubes, server: &self.server, sent: pos };
         let mut lighter = Lighter::new(&mut map, c, c.dims[self.dim as usize].sky_light);
         lighter.light_prelit(pos);
-        // A cube made here under it, lit as open sky before it came (`insert_waiting`).
-        if !overlit.is_empty() {
-            crate::diag::TERRAIN_UNSKIED.add(overlit.len() as u64);
-            lighter.unsky(&overlit);
-        }
         let mut changed = std::mem::take(&mut lighter.changed);
         changed.remove(&pos);
         changed
