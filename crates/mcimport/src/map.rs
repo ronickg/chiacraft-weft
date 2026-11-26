@@ -27,6 +27,18 @@ impl<'a> State<'a> {
     pub fn prop(&self, k: &str) -> Option<&'a str> {
         self.props.iter().find(|(n, _)| *n == k).map(|(_, v)| *v)
     }
+
+    /// Its name with the properties that are `true`, sorted (`vine__north_up`), for a data package
+    /// that defines each such state of a Minecraft block as its own block (a vine's faces); `None`
+    /// when none is true.
+    pub fn true_props_name(&self) -> Option<String> {
+        let mut on: Vec<&str> = self.props.iter().filter(|(_, v)| *v == "true").map(|(k, _)| *k).collect();
+        if on.is_empty() {
+            return None;
+        }
+        on.sort_unstable();
+        Some(format!("{}__{}", self.name, on.join("_")))
+    }
 }
 
 const AIR: &str = "core:air";
@@ -417,6 +429,9 @@ mod tests {
         assert_eq!(full_shape("minecraft:oak_fence_gate"), None);
         assert_eq!(full_shape("minecraft:vine"), None);
         assert_eq!(block("minecraft:vine[north=true,up=false]").0[0], "base:liana");
+        let vine = State::parse("minecraft:vine[west=true,east=false,up=true,north=true]");
+        assert_eq!(vine.true_props_name().as_deref(), Some("vine__north_up_west"));
+        assert_eq!(State::parse("minecraft:vine[up=false]").true_props_name(), None);
         assert_eq!(block("minecraft:cave_vines_plant[berries=false]").0[0], "base:liana");
     }
 }
