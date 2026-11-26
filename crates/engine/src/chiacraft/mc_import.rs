@@ -23,9 +23,9 @@ use std::time::Instant;
 use chiacraft_mcimport::{anvil, far, map};
 use glam::IVec3;
 
-use crate::content::{AIR, Content};
+use crate::content::{Content, AIR};
 use crate::saves::{Storage, WorldMeta};
-use crate::world::{Cube, cube};
+use crate::world::{cube, Cube};
 
 /// Minecraft names to ours, each worked out once.
 struct Resolver<'c> {
@@ -48,7 +48,14 @@ struct Resolver<'c> {
 impl<'c> Resolver<'c> {
     fn new(c: &'c Content) -> Self {
         let full_shapes = crate::app::api::launch_options().contains_key("import-mc-full-shapes");
-        Resolver { c, states: Mutex::default(), biomes: Mutex::default(), stand_ins: Mutex::default(), unmapped: Mutex::default(), full_shapes }
+        Resolver {
+            c,
+            states: Mutex::default(),
+            biomes: Mutex::default(),
+            stand_ins: Mutex::default(),
+            unmapped: Mutex::default(),
+            full_shapes,
+        }
     }
 
     fn state(&self, mc: &str) -> u32 {
@@ -191,7 +198,11 @@ fn shows(c: &Content, s: u32) -> far::Shows {
     use weft_abi::block_flags as bf;
     let st = &c.states[s as usize];
     let solid = st.flags & bf::SOLID != 0 && st.flags & bf::OPAQUE != 0;
-    if s != AIR && (solid || st.liquid.is_some() || c.state_name(s).contains("leaves")) { far::Shows::Top } else { far::Shows::Through }
+    if s != AIR && (solid || st.liquid.is_some() || c.state_name(s).contains("leaves")) {
+        far::Shows::Top
+    } else {
+        far::Shows::Through
+    }
 }
 
 /// Each column's biome at its surface: the 4x4x4 cell of its highest block that isn't air (the
@@ -426,15 +437,15 @@ pub fn maybe_import(meta: &mut WorldMeta, c: &Content) {
         None => report += "spawn: none (no ground under the vista)\n",
     }
     let mut stand_ins: Vec<(String, (String, u64, bool))> = r.stand_ins.into_inner().unwrap().into_iter().collect();
-    stand_ins.sort_by_key(|e| std::cmp::Reverse(e.1.1));
-    let package = |e: &(String, (String, u64, bool))| e.1.0.starts_with("mc:");
+    stand_ins.sort_by_key(|e| std::cmp::Reverse(e.1 .1));
+    let package = |e: &(String, (String, u64, bool))| e.1 .0.starts_with("mc:");
     for (title, which) in [
         (
             "stand-ins (minecraft state -> ours, blocks)",
-            &(|e: &(String, (String, u64, bool))| !package(e) && !e.1.2) as &dyn Fn(&_) -> bool,
+            &(|e: &(String, (String, u64, bool))| !package(e) && !e.1 .2) as &dyn Fn(&_) -> bool,
         ),
         ("near blocks of ours, mapped on purpose (minecraft state -> ours, blocks)", &|e: &(String, (String, u64, bool))| {
-            !package(e) && e.1.2
+            !package(e) && e.1 .2
         }),
         ("only in the mc test package (minecraft state -> package block, blocks)", &package),
     ] {
@@ -444,7 +455,7 @@ pub fn maybe_import(meta: &mut WorldMeta, c: &Content) {
         }
     }
     let mut unmapped: Vec<(String, (String, String, u64))> = r.unmapped.into_inner().unwrap().into_iter().collect();
-    unmapped.sort_by_key(|e| std::cmp::Reverse(e.1.2));
+    unmapped.sort_by_key(|e| std::cmp::Reverse(e.1 .2));
     report += "unmapped states, taken without what our block lacks (minecraft state -> ours: lost, blocks):\n";
     for (mc, (ours, lost, n)) in &unmapped {
         report += &format!("  {mc} -> {ours}: {lost} {n}\n");
