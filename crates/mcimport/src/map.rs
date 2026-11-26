@@ -361,6 +361,10 @@ pub fn block(mc: &str) -> (Vec<String>, bool) {
                 "cauldron",
                 "stand",
                 "nest",
+                // Redstone's dust and its thin parts: stone cubes stood on the showcase's floors.
+                "redstone_wire",
+                "repeater",
+                "comparator",
             ];
             if small.iter().any(|k| n.contains(k)) {
                 if s.prop("waterlogged") == Some("true") {
@@ -439,6 +443,8 @@ mod tests {
         assert_eq!(block("minecraft:red_candle[candles=3,lit=true,waterlogged=false]").0, vec!["mc:candle", AIR]);
         assert_eq!(block("minecraft:red_candle[candles=3,lit=false,waterlogged=false]").0, vec![AIR]);
         assert_eq!(block("rtx-remix-renderer:copper_beacon[facing=south]").0[0], "mc:lantern");
+        assert_eq!(block("minecraft:redstone_wire[power=0]").0, vec![AIR]);
+        assert_eq!(block("minecraft:repeater[delay=1]").0, vec![AIR]);
     }
 
     #[test]
