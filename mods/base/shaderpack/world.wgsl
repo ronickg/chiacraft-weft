@@ -1549,6 +1549,28 @@ fn water(in: VOut, albedo: vec4<f32>, see_through: bool) -> WaterLit {
         depth = water_depth_seen(in);
         shore = shore_distance(in.pos);
     }
+    // Bliss's flowing water (all_translucent's flow, method only), where the land is lit from the
+    // physical sky: on any face not quite level (falls, the sides and slopes of a stream) the waves
+    // are looked up slid along the face's own way by its height plus 3 a second, so they run
+    // downhill, and bent about that face (its frame turned from up). Ours kept those faces plain
+    // mirrors (gap table, "Flowing / sloped water").
+    if land_from_sky() && abs(in.normal.y) < 0.9995 {
+        let f = normalize(in.normal);
+        var q = in.pos;
+        let way = f.xz / max(length(f.xz), 1e-4);
+        q = vec3(q.x - (q.y + scene.params.w * 3.0) * way.x, q.y, q.z - (q.y + scene.params.w * 3.0) * way.y);
+        let w = wave_bliss_normal(q, in.dist);
+        // Up to the face: the turn about up x f by the angle between them (Rodrigues).
+        let axis = vec3(f.z, 0.0, -f.x);
+        let s = length(axis);
+        var bent = w;
+        if s > 1e-4 {
+            let k = axis / s;
+            let c = f.y;
+            bent = w * c + cross(k, w) * s + k * dot(k, w) * (1.0 - c);
+        }
+        n = normalize(bent);
+    }
     let ndv = max(dot(n, v), 0.02);
     // A near mirror at an ordinary look, as in the reference pictures: most of what it shows is
     // what it reflects (the screen's reflections, `post/reflect.wgsl`, use the same).
