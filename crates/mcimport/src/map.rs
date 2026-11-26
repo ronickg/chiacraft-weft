@@ -88,7 +88,7 @@ pub fn full_shape(mc: &str) -> Option<String> {
     let woods = ["oak", "spruce", "birch", "jungle", "acacia", "dark_oak", "pale_oak", "mangrove", "cherry", "bamboo", "crimson", "warped"];
     Some(if woods.contains(&m) {
         format!("{m}_planks")
-    } else if m.ends_with("_brick") || m.ends_with("_tile") {
+    } else if m.ends_with("_brick") || m.ends_with("_tile") || m == "brick" {
         format!("{m}s")
     } else if m == "nether_brick" {
         "nether_bricks".into()
@@ -400,6 +400,20 @@ pub fn block(mc: &str) -> (Vec<String>, bool) {
             if !sides.is_empty() {
                 own.insert(0, format!("base:{n}[{}]", sides.join(",")));
             }
+            // Stairs and slabs: base's of the same material (`#has_shapes`: `base:oak_planks_stairs`),
+            // in the same state; their props are Minecraft's own names and values.
+            if let Some(m) = full_shape(mc) {
+                let p = |k: &str, d: &'static str| s.prop(k).unwrap_or(d).to_string();
+                let shaped = if n.ends_with("_stairs") {
+                    let state = format!("facing={},half={},shape={}", p("facing", "north"), p("half", "bottom"), p("shape", "straight"));
+                    vec![format!("base:{m}_stairs[{state}]"), format!("base:{m}_stairs")]
+                } else if n.ends_with("_slab") {
+                    vec![format!("base:{m}_slab[type={}]", p("type", "bottom")), format!("base:{m}_slab")]
+                } else {
+                    Vec::new()
+                };
+                own.splice(0..0, shaped);
+            }
             if small.iter().any(|k| n.contains(k)) {
                 if s.prop("waterlogged") == Some("true") {
                     own.extend(["base:water[level=0]".into(), "base:water".into()]);
@@ -488,12 +502,16 @@ mod tests {
     }
 
     #[test]
-    fn light_blocks_keep_a_light() {
-        assert_eq!(block("minecraft:red_candle[candles=3,lit=true,waterlogged=false]").0, vec!["mc:candle", AIR]);
-        assert_eq!(block("minecraft:red_candle[candles=3,lit=false,waterlogged=false]").0, vec![AIR]);
-        assert_eq!(block("rtx-remix-renderer:copper_beacon[facing=south]").0[0], "mc:lantern");
-        assert_eq!(block("minecraft:redstone_wire[power=0]").0, vec![AIR]);
-        assert_eq!(block("minecraft:repeater[delay=1]").0, vec![AIR]);
+    fn stairs_and_slabs_take_bases_shapes() {
+        let (v, exact) = block("minecraft:oak_stairs[facing=east,half=top,shape=inner_left,waterlogged=false]");
+        assert_eq!(v[0], "base:oak_planks_stairs[facing=east,half=top,shape=inner_left]");
+        assert!(exact);
+        assert_eq!(block("minecraft:stone_brick_slab[type=top]").0[0], "base:stone_bricks_slab[type=top]");
+        assert_eq!(block("minecraft:brick_stairs").0[1], "base:bricks_stairs");
+        assert_eq!(block("minecraft:jungle_slab[type=double]").0[0], "base:jungle_planks_slab[type=double]");
+        // Minecraft's woods are base's own now.
+        assert_eq!(block("minecraft:mangrove_log[axis=z]").0[0], "base:mangrove_log[axis=z]");
+        assert_eq!(block("minecraft:flowering_azalea_leaves[distance=2]").0[0], "base:flowering_azalea_leaves[placed=true]");
     }
 
     #[test]

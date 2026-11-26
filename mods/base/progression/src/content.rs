@@ -328,6 +328,28 @@ pub const RULES: &[Rule] = &[
     n(&["base:pallasite"], 1, Magic, Sky, World(PICK_STONE, 20.0), "a stony-iron meteorite's olivine, found where one fell"),
     n(&["base:eclipse_ash"], 0, Magic, Sky, World(Hand, 40.0), "falls in an eclipse"),
     // ---- wood
+    // Minecraft's woods (`mc_set.rs`, Ronald 11-26: "Yes, own blocks"): no tree of them grows here yet;
+    // their planks, shapes and fences are made from these logs like any wood's.
+    n(
+        &[
+            "base:jungle_log",
+            "base:stripped_jungle_log",
+            "base:jungle_leaves",
+            "base:dark_oak_log",
+            "base:stripped_dark_oak_log",
+            "base:dark_oak_leaves",
+            "base:mangrove_log",
+            "base:stripped_mangrove_log",
+            "base:mangrove_leaves",
+            "base:azalea_leaves",
+            "base:flowering_azalea_leaves",
+        ],
+        0,
+        Shared,
+        Wood,
+        Not,
+        "Minecraft's woods: in imported worlds and the creative tabs, no tree grows them yet",
+    ),
     r(&["base:*_log", "animals:*_log", "base:brazil_nut_buttress"], 0, Shared, Wood, World(AXE, 0.3)),
     r(&["base:*_branch"], 0, Shared, Wood, World(AXE, 0.2)),
     r(&["base:*_planks"], 0, Shared, Wood, Made),

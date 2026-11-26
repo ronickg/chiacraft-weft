@@ -175,7 +175,38 @@ fn add(r: &mut Registry, name: String, cube: &Cube) {
     b.tab(if glass || cube.sound == "cloth" { &crate::tabs::COLORED } else { &crate::tabs::BUILDING });
 }
 
+/// Minecraft's woods the game lacked (Ronald, 11-26: "Yes, own blocks"): a log and its stripped
+/// twin, planks (in stairs, slabs and the other shapes, `#has_shapes`, and fences and gates,
+/// `fences::WOODS`) and leaves, as base's own woods are made (`blocks.rs`), their leaves dropping
+/// the plain sapling. No tree of them grows in our worlds yet: imported worlds and the creative
+/// tabs only. Placeholder textures until our art is approved.
+pub const WOODS: [&str; 3] = ["jungle", "dark_oak", "mangrove"];
+/// Azalea's leaves only (Minecraft's azalea tree has an oak trunk), drawn in their own colours.
+pub const AZALEA_LEAVES: [&str; 2] = ["azalea", "flowering_azalea"];
+
+/// Every block `woods` makes (the shapes come from `#has_shapes` and `fences.rs`).
+pub fn wood_names() -> Vec<String> {
+    let mut out = Vec::new();
+    for w in WOODS {
+        out.extend([format!("{w}_log"), format!("stripped_{w}_log"), format!("{w}_planks"), format!("{w}_leaves")]);
+    }
+    out.extend(AZALEA_LEAVES.iter().map(|a| format!("{a}_leaves")));
+    out
+}
+
+fn woods(r: &mut Registry) {
+    for w in WOODS {
+        crate::blocks::log(r, Block::generated(format!("{w}_log")), w, &format!("{w}_leaves"), None);
+        crate::blocks::planks(r, Block::generated(format!("{w}_planks")), w);
+        crate::blocks::leaves(r, Block::generated(format!("{w}_leaves")), &format!("leaves_{w}"), "sapling", None);
+    }
+    for a in AZALEA_LEAVES {
+        crate::blocks::leaves(r, Block::generated(format!("{a}_leaves")), &format!("leaves_{a}"), "sapling", None);
+    }
+}
+
 pub fn register(r: &mut Registry) {
+    woods(r);
     shaped(r);
     for cube in CUBES {
         add(r, cube.name.to_string(), cube);
@@ -389,6 +420,27 @@ mod tests {
             assert!(en.contains(&key), "{n}: no English name");
             assert!(ru.contains(&key), "{n}: no Russian name");
             assert!(tex.join(format!("{n}.png")).exists(), "{n}: no texture");
+        }
+        // The woods: names, and the textures `blocks.rs` draws them in.
+        for n in wood_names() {
+            let key = format!("block.base.{n} =");
+            assert!(en.contains(&key), "{n}: no English name");
+            assert!(ru.contains(&key), "{n}: no Russian name");
+        }
+        for w in WOODS {
+            for t in [
+                format!("log_{w}"),
+                format!("log_{w}_top"),
+                format!("log_{w}_stripped"),
+                format!("log_{w}_stripped_top"),
+                format!("planks_{w}"),
+                format!("leaves_{w}"),
+            ] {
+                assert!(tex.join(format!("{t}.png")).exists(), "no texture {t}");
+            }
+        }
+        for a in AZALEA_LEAVES {
+            assert!(tex.join(format!("leaves_{a}.png")).exists(), "no texture leaves_{a}");
         }
         // The shaped blocks: panes draw in their glass, carpets in their wool, the path in its sides.
         for n in shaped_names() {
