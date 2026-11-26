@@ -57,6 +57,8 @@ impl<'c> Resolver<'c> {
         }
         let full = self.full_shapes.then(|| map::full_shape(mc)).flatten();
         let (mut candidates, mut exact) = match &full {
+            // Compared against vanilla 1.21.1 (`--mc-121`): a block it doesn't know yet is air there.
+            _ if crate::app::api::mc_121() && map::after_1_21_1(mc) => (vec!["core:air".to_string()], true),
             Some(m) => (map::block(&format!("minecraft:{m}")).0, false),
             None => map::block(mc),
         };
