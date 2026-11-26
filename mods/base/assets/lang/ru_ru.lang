@@ -2418,3 +2418,24 @@ block.base.weathered_copper_trapdoor = Выветренный медный лю�
 block.base.oxidized_copper_trapdoor = Окисленный медный люк
 # Minecraft's building set (mc_set.rs)
 block.base.rail = Рельсы
+# Minecraft's building set (mc_set.rs)
+block.base.sea_pickle = Морской огурец
+block.base.big_dripleaf = Большой капельник
+block.base.big_dripleaf_stem = Стебель большого капельника
+block.base.small_dripleaf = Малый капельник
+block.base.cocoa = Какао
+block.base.tube_coral = Трубчатый коралл
+block.base.tube_coral_fan = Трубчатый коралловый веер
+block.base.tube_coral_wall_fan = Трубчатый коралловый веер
+block.base.brain_coral = Мозговой коралл
+block.base.brain_coral_fan = Мозговой коралловый веер
+block.base.brain_coral_wall_fan = Мозговой коралловый веер
+block.base.bubble_coral = Пузырчатый коралл
+block.base.bubble_coral_fan = Пузырчатый коралловый веер
+block.base.bubble_coral_wall_fan = Пузырчатый коралловый веер
+block.base.fire_coral = Огненный коралл
+block.base.fire_coral_fan = Огненный коралловый веер
+block.base.fire_coral_wall_fan = Огненный коралловый веер
+block.base.horn_coral = Роговой коралл
+block.base.horn_coral_fan = Роговой коралловый веер
+block.base.horn_coral_wall_fan = Роговой коралловый веер

@@ -21,7 +21,7 @@ shaped_dyed = re.findall(r'"(\w+)"', src.split("pub const SHAPED_DYED")[1].split
 shaped_all = shaped + [f"{d}_{k}" for k in shaped_dyed for d in dyes]
 own_picture = [n for n in shaped_all if not (n.endswith("pane") or n.endswith("carpet") or n == "dirt_path")]
 own_picture += ["dirt_path_side", "dirt_path_top"]
-HOLES = ("spawner", "vault", "fallen_leaves", "vine", "lichen", "vein", "cobweb", "dripstone", "amethyst", "bud", "iron_bars", "chain")
+HOLES = ("dripleaf_stem", "small_dripleaf", "coral", "spawner", "vault", "fallen_leaves", "vine", "lichen", "vein", "cobweb", "dripstone", "amethyst", "bud", "iron_bars", "chain")
 
 DYE_RGB = {"white": (233, 236, 236), "orange": (240, 118, 19), "magenta": (189, 68, 179), "light_blue": (58, 175, 217),
            "yellow": (248, 197, 39), "lime": (112, 185, 25), "pink": (237, 141, 172), "gray": (62, 68, 71),
@@ -44,7 +44,8 @@ WORD_RGB = [("mossy_stone_bricks", (112, 121, 96)), ("cracked_stone_bricks", (11
             ("vine", (48, 110, 30)), ("glow_lichen", (112, 131, 121)), ("cobweb", (220, 220, 220)),
             ("dripstone", (129, 102, 89)), ("soul_lantern", (70, 140, 150)), ("lantern", (210, 150, 60)),
             ("chain", (60, 64, 75)), ("end_rod", (235, 225, 220)), ("candle", (225, 200, 150)), ("iron_bars", (110, 110, 110)),
-            ("dirt_path", (148, 122, 65))]
+            ("dirt_path", (148, 122, 65)), ("sea_pickle", (106, 113, 42)), ("big_dripleaf_stem", (90, 120, 40)),
+            ("big_dripleaf", (112, 145, 46)), ("small_dripleaf", (93, 130, 44)), ("cocoa", (145, 85, 38))]
 
 
 def colour(n):
@@ -129,7 +130,8 @@ RU_SINGLE = {
     "soul_lantern": "Фонарь душ", "chain": "Цепь", "end_rod": "Стержень Края", "candle": "Свеча",
     "amethyst_cluster": "Аметистовая друза", "large_amethyst_bud": "Большой росток аметиста",
     "medium_amethyst_bud": "Средний росток аметиста", "small_amethyst_bud": "Маленький росток аметиста",
-    "dirt_path": "Тропинка", "fallen_leaves": "Опавшие листья", "sculk_sensor": "Скалковый сенсор",
+    "dirt_path": "Тропинка", "sea_pickle": "Морской огурец", "big_dripleaf": "Большой капельник",
+    "big_dripleaf_stem": "Стебель большого капельника", "small_dripleaf": "Малый капельник", "cocoa": "Какао", "fallen_leaves": "Опавшие листья", "sculk_sensor": "Скалковый сенсор",
     "sculk_shrieker": "Скалковый крикун", "decorated_pot": "Расписной горшок", "flower_pot": "Цветочный горшок",
     "sculk_catalyst": "Скалковый катализатор", "barrel": "Бочка", "spawner": "Рассадник", "vault": "Хранилище",
     "trial_spawner": "Рассадник испытаний",
@@ -259,6 +261,18 @@ for t, f in [("rail", rail_px), ("rail_corner", corner_px)]:
         png_px(pth, f)
         made += 1
 RU_SINGLE["rail"] = "Рельсы"
+# Corals (mc_set.rs CORALS): a plant, a fan and the fan on a wall (drawn in the fan's picture).
+CORAL = {"tube": ((49, 87, 206), "Трубчатый"), "brain": ((207, 91, 159), "Мозговой"),
+         "bubble": ((161, 24, 160), "Пузырчатый"), "fire": ((167, 38, 47), "Огненный"), "horn": ((216, 199, 66), "Роговой")}
+for k, (rgb, adj) in CORAL.items():
+    for t in (f"{k}_coral", f"{k}_coral_fan"):
+        pth = os.path.join(TEX, t + ".png")
+        if not os.path.exists(pth):
+            png(pth, rgb + (255,), tuple(max(0, v - 40) for v in rgb) + (255,), True)
+            made += 1
+    RU_SINGLE.update({f"{k}_coral": f"{adj} коралл", f"{k}_coral_fan": f"{adj} коралловый веер",
+                      f"{k}_coral_wall_fan": f"{adj} коралловый веер"})
+    names += [f"{k}_coral", f"{k}_coral_fan", f"{k}_coral_wall_fan"]
 names.append("rail")
 for lang, path in LANG.items():
     text = open(path).read()
