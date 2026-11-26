@@ -310,6 +310,19 @@ pub fn block(mc: &str) -> (Vec<String>, bool) {
                 .collect();
             (vec![format!("base:vine[{}]", faces.join(",")), "base:liana".into(), AIR.into()], true)
         }
+        // Base's bed is one block over both cells, on the foot, its head the way it faces from.
+        n if n.ends_with("_bed") => match s.prop("part") {
+            Some("head") => (vec![AIR.into()], true),
+            _ => {
+                let back = match s.prop("facing").unwrap_or("north") {
+                    "north" => "south",
+                    "south" => "north",
+                    "east" => "west",
+                    _ => "east",
+                };
+                (vec![format!("base:bed[facing={back}]"), "base:bed".into(), AIR.into()], true)
+            }
+        },
         "cave_vines" | "cave_vines_plant" | "weeping_vines" | "weeping_vines_plant" | "twisting_vines" | "twisting_vines_plant" => {
             (vec!["base:liana".into(), AIR.into()], false)
         }
