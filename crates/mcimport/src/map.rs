@@ -101,6 +101,49 @@ pub fn full_shape(mc: &str) -> Option<String> {
     })
 }
 
+/// Whether Minecraft added this block after 1.21.1 (1.21.2 to 1.21.10: the pale garden, resin,
+/// leaf litter and the dry grasses, the copper age's blocks), so that 1.21.1, which loads an
+/// unknown block as air, shows nothing there. For comparisons against vanilla 1.21.1 (`--mc-121`).
+pub fn after_1_21_1(mc: &str) -> bool {
+    let n = State::parse(mc).name;
+    let n = n.rsplit(':').next().unwrap_or(n);
+    let n = n.strip_prefix("waxed_").unwrap_or(n);
+    let n = n.strip_prefix("potted_").unwrap_or(n);
+    const NEW: &[&str] = &[
+        "creaking_heart",
+        "open_eyeblossom",
+        "closed_eyeblossom",
+        "leaf_litter",
+        "wildflowers",
+        "bush",
+        "firefly_bush",
+        "cactus_flower",
+        "short_dry_grass",
+        "tall_dry_grass",
+        "test_block",
+        "test_instance_block",
+        "dried_ghast",
+        "copper_chest",
+        "copper_golem_statue",
+        "copper_torch",
+        "copper_wall_torch",
+        "copper_lantern",
+        "copper_bars",
+        "copper_chain",
+    ];
+    NEW.contains(&n)
+        || n.starts_with("pale_")
+        || n.starts_with("stripped_pale_")
+        || n.contains("resin")
+        || n.ends_with("_shelf")
+        || n.ends_with("copper_chest")
+        || n.ends_with("copper_golem_statue")
+        || n.ends_with("copper_lantern")
+        || n.ends_with("copper_bars")
+        || n.ends_with("copper_chain")
+        || (n.ends_with("lightning_rod") && n != "lightning_rod")
+}
+
 /// Candidates for a Minecraft block state (`minecraft:oak_log[axis=y]`), best first. The last is
 /// always one we have (stone for solid unknowns, air for small ones), and `exact` says whether
 /// the first is meant as the same block rather than a stand-in.
@@ -548,6 +591,9 @@ mod tests {
         assert_eq!(block("minecraft:powered_rail[powered=true,shape=ascending_west]").0[0], "base:rail[shape=ascending_west]");
         assert_eq!(block("minecraft:tube_coral_wall_fan[facing=east,waterlogged=true]").0[0], "base:tube_coral_wall_fan");
         assert_eq!(block("minecraft:sea_pickle[pickles=3,waterlogged=true]").0[0], "base:sea_pickle");
+        assert!(after_1_21_1("minecraft:leaf_litter[facing=east,segment_amount=2]"));
+        assert!(after_1_21_1("minecraft:pale_oak_log[axis=y]") && after_1_21_1("minecraft:waxed_oxidized_copper_chest"));
+        assert!(!after_1_21_1("minecraft:oak_log[axis=y]") && !after_1_21_1("minecraft:lightning_rod") && !after_1_21_1("minecraft:copper_bulb"));
         // A material we lack: the shape of what it imports as.
         let v = block("minecraft:andesite_stairs[facing=west,half=bottom,shape=straight]").0;
         assert_eq!(v[0], "base:andesite_stairs[facing=west,half=bottom,shape=straight]");
