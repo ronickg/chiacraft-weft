@@ -1368,12 +1368,29 @@ fn moon_light() -> f32 {
     return clamp(scene.eye.w, 0.0, 1.0);
 }
 
+// The moon's light for the land and the air (Bliss's moon, method only; gap table #8, 11-26): from
+// straight opposite the sun (the engine casts the night's shadows from there too, `pack.cfg`
+// `moon_opposite_sun`), and with the land lit from the sky every night by its phase alone,
+// |4 - phase| / 4 (linear: a quarter moon 0.5, phase 1 0.75; ours is 0.5 + 0.5 cos(phase x 45°)).
+// Ours dimmed it by our lagging moon's height, so a night whose moon was low or down had almost no
+// light and a black sky; off the Bliss path it still does (`scene.moon.w`). The disc and its glow
+// stay where our moon stands.
+fn moon_strength() -> f32 {
+    if land_from_sky() {
+        return 1.0 - acos(clamp(2.0 * moon_light() - 1.0, -1.0, 1.0)) / 3.14159265;
+    }
+    return scene.moon.w;
+}
+fn moon_light_dir() -> vec3<f32> {
+    return -normalize(scene.sun.xyz);
+}
+
 // Where direct light comes from: the sun while it is up, then the moon opposite it.
 fn light_dir() -> vec3<f32> {
-    // At night the moon where it stands (`scene.moon`: it lags the day by its phase), not simply
-    // opposite the sun. With the land lit from the sky, Bliss's handover at the horizon.
+    // At night from straight opposite the sun (`moon_light_dir`, where the engine's night shadows
+    // come from with this pack). With the land lit from the sky, Bliss's handover at the horizon.
     let edge = select(-0.06, 0.0, land_from_sky());
-    return select(scene.moon.xyz, scene.sun.xyz, scene.sun.y > edge);
+    return select(moon_light_dir(), scene.sun.xyz, scene.sun.y > edge);
 }
 
 // How much of the palette's direct light there is: it fades out as the sun sets and the moon comes

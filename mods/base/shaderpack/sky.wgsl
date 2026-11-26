@@ -1204,7 +1204,7 @@ fn bliss_moon(dir: vec3<f32>) -> vec4<f32> {
         default: {}
     }
     let sun = normalize(scene.sun.xyz);
-    let moon_k = scene.moon.w * mix(1.0, 0.12, smoothstep(0.5, 1.0, blood_moon()));
+    let moon_k = moon_strength() * mix(1.0, 0.12, smoothstep(0.5, 1.0, blood_moon()));
     let c = land_sun(sun, moon_k) * 20.0;
     let lit = shape * pow(clamp(dot(n, ph) / 5.0, 0.0, 1.5), 5.0) * c + clamp(shape * 4.0 * pow(shape2 / 200.0, 2.0), 0.0, 1.0) * 0.004 / BLISS_UNITS;
     let ground = 1.0 - exp2(-50.0 * pow(clamp(dir.y + 0.025, 0.0, 1.0), 2.0));
@@ -1694,14 +1694,14 @@ fn fs_frame_look(in: CloudOut) -> @location(0) vec4<f32> {
             return vec4(0.0);
         }
         let dir = atm_dir_of(in.clip.x, in.clip.y - 1.0);
-        return vec4(atm_sky(dir, normalize(scene.sun.xyz), normalize(scene.moon.xyz), scene.moon.w * smoothstep(0.0, -0.1, scene.sun.y)), 1.0);
+        return vec4(atm_sky(dir, normalize(scene.sun.xyz), moon_light_dir(), moon_strength() * smoothstep(0.0, -0.1, scene.sun.y)), 1.0);
     }
     let p = palette_made();
     // The land's sun and the sky's light from the same air as the sky, Bliss's (`land_sun`,
     // `land_ambient`), where the HDR chain draws the physical sky.
     let from_sky = land_from_sky();
     let sun = normalize(scene.sun.xyz);
-    let moon_k = scene.moon.w * mix(1.0, 0.12, smoothstep(0.5, 1.0, blood_moon()));
+    let moon_k = moon_strength() * mix(1.0, 0.12, smoothstep(0.5, 1.0, blood_moon()));
     switch u32(in.clip.x) {
         case 0u: { return vec4(p.zenith, 1.0); }
         case 1u: { return vec4(p.horizon, 1.0); }
@@ -1709,8 +1709,8 @@ fn fs_frame_look(in: CloudOut) -> @location(0) vec4<f32> {
         case 3u: { return vec4(select(p.sun, land_sun(sun, moon_k), from_sky), 1.0); }
         case 4u: {
             if from_sky {
-                let moon = normalize(scene.moon.xyz);
-                let sky_k = scene.moon.w * smoothstep(0.0, -0.1, scene.sun.y);
+                let moon = moon_light_dir();
+                let sky_k = moon_strength() * smoothstep(0.0, -0.1, scene.sun.y);
                 var mean = atm_mean(sun, moon, sky_k);
                 // In rain the average Bliss settles on (`atm_rain_mean`).
                 if rain_amount() > 0.0 {
@@ -1789,8 +1789,8 @@ fn fs_frame_look(in: CloudOut) -> @location(0) vec4<f32> {
         // The clouds' and the fog's sky light: the sky straight down (Bliss's skyGroundCol / 30, `bc_ground_sky`; `bc_sky_read`).
         case 5u: {
             if from_sky {
-                let moon = normalize(scene.moon.xyz);
-                let sky_k = scene.moon.w * smoothstep(0.0, -0.1, scene.sun.y);
+                let moon = moon_light_dir();
+                let sky_k = moon_strength() * smoothstep(0.0, -0.1, scene.sun.y);
                 let mean = atm_mean(sun, moon, sky_k);
                 var clear = vec3(0.0);
                 for (var i = 0; i < 9; i++) {
@@ -1815,8 +1815,8 @@ fn fs_frame_look(in: CloudOut) -> @location(0) vec4<f32> {
         // the sun's share is 6 less this).
         case 6u, 7u, 8u, 9u: {
             if from_sky && (look_debug() == 13u || look_debug() == 14u) {
-                let moon = normalize(scene.moon.xyz);
-                let sky_k = scene.moon.w * smoothstep(0.0, -0.1, scene.sun.y);
+                let moon = moon_light_dir();
+                let sky_k = moon_strength() * smoothstep(0.0, -0.1, scene.sun.y);
                 var mean = atm_mean(sun, moon, sky_k);
                 var clear = vec3(0.0);
                 for (var i = 0; i < 9; i++) {
