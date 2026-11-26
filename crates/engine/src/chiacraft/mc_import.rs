@@ -59,8 +59,16 @@ impl<'c> Resolver<'c> {
         // `notes/RTX_SHOWCASE.md`); such a block comes before our nearest one. Without that
         // package nothing changes. A mod's block goes by its name alone (`rtx-remix-renderer:
         // copper_beacon`, the showcase lighthouse's lamp, is `mc:copper_beacon`).
-        let name = map::State::parse(mc).name;
+        let parsed = map::State::parse(mc);
+        let name = parsed.name;
         let own = format!("mc:{}", name.rsplit(':').next().unwrap_or(name));
+        // Its state's own block first, where the package has one (`mc:vine__north_up`: a vine's
+        // faces, flat on the walls it names).
+        let own = parsed
+            .true_props_name()
+            .map(|n| format!("mc:{}", n.rsplit(':').next().unwrap_or(&n)))
+            .filter(|n| self.c.state_by_name(n).is_some())
+            .unwrap_or(own);
         if self.c.state_by_name(&own).is_some() {
             candidates.insert(0, own);
             exact = true;
