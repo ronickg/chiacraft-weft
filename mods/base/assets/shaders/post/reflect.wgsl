@@ -200,7 +200,10 @@ fn reflect_result(p: PostPixel) -> vec4<f32> {
     let v = normalize(pos);
     if !solid {
         if reflect_bliss_path() {
-            n = reflect_bliss_normal(pos.xz + scene.eye.xz, scene.params.w, length(pos));
+            // With Bliss's one-step parallax, as the pack's water (`wave_bliss_parallax`).
+            let at = pos.xz + scene.eye.xz;
+            let h = reflect_bliss_height(at, scene.params.w) * 2.0;
+            n = reflect_bliss_normal(at - h * v.xz * 16.5, scene.params.w, length(pos));
         } else {
             n = reflect_swell(pos.xz + scene.eye.xz, scene.params.w, length(pos), -v.y);
         }
