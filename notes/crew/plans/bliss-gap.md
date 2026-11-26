@@ -115,7 +115,7 @@ One noon shot of a lone pillar in both settles it.
 | 13 | 765f0e242 | leak snap under low sky light | distorted map (engine) |
 | 9 | d63340efd | DOF post effect `base:fx_dof` | |
 | 8 | 029372028 | under-water absorption, 8-step march, Snell's window | |
-| 17 | b08d1d895, 211055527 | glass and ice: Fresnel, sky mirror, glint; stained glass tints the solid world behind by its hue (Glass_Tint) | the tint over the sky needs a multiply blend (engine) |
+| 17 | b08d1d895, 211055527 | glass and ice: Fresnel, sky mirror, glint; stained glass tints the solid world behind by its hue (Glass_Tint); over the sky the sky map (this commit) | the sky map has no sun/moon disc or stars |
 | extras | b8a80baa9, f9290f0cc | no rain rings on water, no global lightning flash, one sun lobe in rain; the old cloud shadow map stays open (unread) | froxels (water's `mist_kept` reads them), `bank_hidden` (same method, a cost only), soft_march and its atlas, dead paths |
 | 16 | 2a60ec70c | sky+clouds map (engine `client/sky_map.rs`); water and glass mirror it; `reflect.wgsl` swaps only the sky share (no double Fresnel, no upward screen search) | under cover the swap assumes the open-sky dimming |
 | 20 | 7b8084cd0 | shadow tint maps in the near cascade (engine) and `fs_shadow_tint`; the Bliss sun term takes the nearest pane's colour | far cascade none |
@@ -123,7 +123,7 @@ One noon shot of a lone pillar in both settles it.
 | fog hour windows | 24c554015 | `day_ticks` undoes Minecraft's celestial warp (Newton), so Bliss's morning/noon/evening/night windows and the stars run on world ticks; they sat ~800 ticks early | |
 | clouds off = none | b66822ed1 | `bc_on()` (`scene.soft_clouds.x`): with the clouds off, Bliss's cloud shadow (land, fog) and their share of the sky map and the sky's averages are gone too, as Bliss with VOLUMETRIC_CLOUDS off; rain at noon put the sun out with no cloud drawn | |
 | sky gates on bodies (ranked list #9) | cb7dbf6a4 | `sun_on_body` on the Bliss path: the map, past it (L - 0.8) x 25, no sky-light gate under the map (particles already Bliss's in `light_weather`) | |
-| sun path lean (verify) | this commit | sign worked out: Iris/OptiFine's sky is Ry(-90) Rz(sunPathRotation) Rx(celestial), so Bliss's -35 puts noon at (0, 0.82, +0.57); ours `.tilt(35)` via Ry(heading 0) Rx(tilt) Rz(turn) gives the same. The A/B runs had `--mc-days`, which drops our lean entirely: they now run `--bliss-sun` (lean kept, Minecraft's clock); `day_ticks` reads the turn along the leaned path | |
+| sun path lean (verify) | 628e514ea | sign worked out: Iris/OptiFine's sky is Ry(-90) Rz(sunPathRotation) Rx(celestial), so Bliss's -35 puts noon at (0, 0.82, +0.57); ours `.tilt(35)` via Ry(heading 0) Rx(tilt) Rz(turn) gives the same. The A/B runs had `--mc-days`, which drops our lean entirely: they now run `--bliss-sun` (lean kept, Minecraft's clock); `day_ticks` reads the turn along the leaned path | |
 | (build) | bf9dbeea0 | Windows main thread 8 MB: the driver's shader compiler overflowed 1 MB in `_chkstk` from d7abd08f6 on | |
 
 ---
