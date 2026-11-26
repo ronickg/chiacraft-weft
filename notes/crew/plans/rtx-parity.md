@@ -14,20 +14,27 @@ Status and the gap table: filled in as the sheets land.
 
 Controls in every stage A shot (both sides): clouds off, distant terrain off (`lod_distance 0`), no
 shader pack, no RT, gamma 0.5, fov 70, 16 chunks, `/air 0 0`, decimal `/tp` (vanilla centres whole numbers).
-Rain poses wait 120 s: our sky gathers over `GLOOM_SECS` (90) and the rain comes over `FALLS_SECS` (25)
-once it is half there (vanilla: 5 s); a 40 s wait in a fresh world shot rain at 0.01.
+Rain: `--mc-121` brings the sky and the rain in over vanilla's 5 s (the game keeps 90 s + 25 s, Ronald
+11-06), so rain poses wait 20 s. The ice cave is also shot as the first pose of its own run (see below).
 
 Found and fixed (11-26):
 - Shaders off was hazy: rain veil, rain mist, froxel mist, 26.x fog without distant terrain (8e1275bac).
 - Rain: vanilla's streaks in the plain look, the whole picture across each strip at vanilla's speed (491bfa1eb, f2ad170f0).
+- Horizon band 9 levels bright: vanilla's fog colour is drawn toward the sky by the render distance (89b558b0b).
 - Ice let sky light straight down (ice cave far too bright): package `light_opacity` (d87de5f4f).
 - Leaves drew solid: `core:mc_leaves` on for the comparison (vanilla's fancy leaves).
+- Grass wore our muted seasonal tint: `base:mc_leaf_colours` gives Minecraft's grass colour too (2566bc10a).
 - Jungle trees (our cacao) and vines (our liana) wore our textures: the local pack paints them as the originals (97068226c).
-- Campfire: vanilla's model in the package (flames).
+- Vines, glow lichen, sculk veins: one package block per set of faces, flat as vanilla's (import by true
+  properties, 40ac26dd2, 3e6a3b94f; `tester-tools/rtx-demo/multiface.py`).
+- Package: smooth quartz (the nave's white checker tiles), smooth sandstones, sculk; vanilla's campfire (flames).
 
-Open: sky and horizon about +7..10 luma; grass and leaves a little greener and brighter (lod0_cherry);
-nave checker tiles (stand-in); vines hang as crossed planes, not flat on walls; ice cave interior lit in a4
-(light settling? i1); the far ice-cave ground green where vanilla's is snow.
+Open:
+- Ice cave light depends on load order (engine): first pose of a run matches vanilla (|diff| 7); after the
+  storeroom pose some sections are lit 1.5-2x (a4 the left wall, a5 the floor). Every other pose repeats
+  within 3.5 mean between runs.
+- Through the ice cave's opening the frozen lake shows more detail than vanilla's dark water.
+- Still stand-ins: cobweb, pointed dripstone, moss carpet, candles, rails, beds (air); copper grate (stone).
 
 ## PC setup (5090, Windows 11)
 
@@ -48,8 +55,10 @@ Reach: `ssh -o HostKeyAlias=pc5090-windows -o UserKnownHostsFile=~/.ssh/known_ho
 | stage A data | `E:\stageA` | `demo_world` (the RTX demo world copy), `packages\mc`, `mcvanilla` pack |
 | desktop runner | `C:\chiacraft-desk\desk.ps1` | runs a ps1 in Ronald's desktop session through a one-off scheduled task; games always quit cleanly, never taskkill |
 
-One game at a time (11-26, shared with the Bliss parity session): before a launch take `E:\gpu.lock`
-(the session's name and the time), wait while another session holds it, delete it when the game quits
-(`tester-tools/rtx-parity/gpulock.sh`, used by `weft_run.sh` and `van_run.sh`). Builds may overlap at low priority.
+One game at a time (11-26, shared with the Bliss parity session): a game takes `E:\gpu.game.lock` (the
+session's name and the time), waits while another session holds it, and deletes it when the game quits
+(`tester-tools/rtx-parity/gpulock.sh`, used by `weft_run.sh` and `van_run.sh`). `E:\gpu.lock` is the
+GPU-compute lock: while Ronald's Pixel Art Renderer holds it ("pixel-rf", CUDA) screenshot runs share the
+GPU, but no benches or frame times; it is never taken or deleted by us. Builds may overlap at low priority.
 
 Not done here: no account, firewall or security changes; the Remix consent box is Ronald's alone.
