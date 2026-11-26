@@ -162,6 +162,11 @@ pub const CUBES: &[Cube] = &[
     c("dead_horn_coral_block", "stone", 1.5, Solid),
     c("chiseled_sandstone", "stone", 0.8, Solid),
     c("beehive", "wood", 0.6, Solid),
+    // Batch 9: what still came in as stone (Bliss parity's list, 11-26).
+    c("command_block", "metal", 50.0, Solid),
+    c("repeating_command_block", "metal", 50.0, Solid),
+    c("chain_command_block", "metal", 50.0, Solid),
+    c("target", "grass", 0.5, Solid),
 ];
 
 /// The dye colours' sets: `<colour>_<kind>` for each kind. Red, green and blue stained glass are
