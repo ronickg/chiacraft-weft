@@ -2432,3 +2432,24 @@ block.base.weathered_copper_trapdoor = Weathered Copper Trapdoor
 block.base.oxidized_copper_trapdoor = Oxidized Copper Trapdoor
 # Minecraft's building set (mc_set.rs)
 block.base.rail = Rail
+# Minecraft's building set (mc_set.rs)
+block.base.sea_pickle = Sea Pickle
+block.base.big_dripleaf = Big Dripleaf
+block.base.big_dripleaf_stem = Big Dripleaf Stem
+block.base.small_dripleaf = Small Dripleaf
+block.base.cocoa = Cocoa
+block.base.tube_coral = Tube Coral
+block.base.tube_coral_fan = Tube Coral Fan
+block.base.tube_coral_wall_fan = Tube Coral Wall Fan
+block.base.brain_coral = Brain Coral
+block.base.brain_coral_fan = Brain Coral Fan
+block.base.brain_coral_wall_fan = Brain Coral Wall Fan
+block.base.bubble_coral = Bubble Coral
+block.base.bubble_coral_fan = Bubble Coral Fan
+block.base.bubble_coral_wall_fan = Bubble Coral Wall Fan
+block.base.fire_coral = Fire Coral
+block.base.fire_coral_fan = Fire Coral Fan
+block.base.fire_coral_wall_fan = Fire Coral Wall Fan
+block.base.horn_coral = Horn Coral
+block.base.horn_coral_fan = Horn Coral Fan
+block.base.horn_coral_wall_fan = Horn Coral Wall Fan
