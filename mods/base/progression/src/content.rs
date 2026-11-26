@@ -1145,6 +1145,7 @@ pub const RULES: &[Rule] = &[
             "base:cauldron",
             "base:water_cauldron",
             "base:composter",
+            "base:*_door",
             "base:red_mushroom_block",
             "base:brown_mushroom_block",
             "base:mushroom_stem",

@@ -1023,6 +1023,10 @@ mod tests {
             assert!(tex.join(format!("{t}.png")).exists(), "no texture {t}");
         }
         assert!(en.contains("block.base.rail =") && ru.contains("block.base.rail ="), "rail: no name");
+        for k in crate::doors::MC_DOORS {
+            assert!(en.contains(&format!("block.base.{k}_door =")) && ru.contains(&format!("block.base.{k}_door =")), "{k}_door: no name");
+            assert!(tex.join(format!("door_{k}.png")).exists(), "no texture door_{k}");
+        }
         // Batch 7: signs in their planks, banners in their wool, the rest in another's picture.
         for n in sign_names().into_iter().chain(banner_names()).chain(DRAWN_AS.iter().map(|(n, _)| n.to_string())) {
             let key = format!("block.base.{n} =");
