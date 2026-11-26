@@ -777,7 +777,10 @@ mod native {
             {
                 let _ = std::fs::write(path, b"Vulkan access violation before the first frame\n");
             }
-            let at = unsafe { info.as_ref() }.map_or(String::new(), where_);
+            let mut at = unsafe { info.as_ref() }.map_or(String::new(), where_);
+            if let Some(p) = weft_render::compiling_now() {
+                at.push_str(&format!("; compiling pipeline {p}"));
+            }
             super::write_report(&format!("{name} (code {code:#010x}){at}"));
         }
         // Let Windows end the process as it would have.
