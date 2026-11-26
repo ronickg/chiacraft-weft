@@ -437,8 +437,10 @@ pub fn block(mc: &str) -> (Vec<String>, bool) {
         // as dirt (Minecraft's mud is dirt here too).
         n if n.starts_with("potted_") => near(&["base:flower_pot", AIR]),
         "muddy_mangrove_roots" => near(&["base:dirt"]),
-        // Base's redstone dust lies where Minecraft's wire does (it joins its neighbours itself).
-        "redstone_wire" => near(&["base:redstone", AIR]),
+        // Base's redstone dust lies where Minecraft's wire does (it joins its neighbours itself),
+        // on the floor: its props are the sides it lies on, none of which Minecraft's state names,
+        // and a wire on no side is drawn as a whole red cube.
+        "redstone_wire" => near(&["base:redstone[down=true]", AIR]),
         // No string of ours yet: tripwire and its hooks are left out (they came in as stone).
         "tripwire" | "tripwire_hook" => (vec![AIR.into()], false),
         // Minecraft's door is two blocks, base's one block two tall: the upper half is left
@@ -749,7 +751,7 @@ mod tests {
         assert_eq!(block("minecraft:powered_rail[powered=true,shape=ascending_west]").0[0], "base:rail[shape=ascending_west]");
         assert_eq!(block("minecraft:tube_coral_wall_fan[facing=east,waterlogged=true]").0[0], "base:tube_coral_wall_fan");
         assert_eq!(block("minecraft:sea_pickle[pickles=3,waterlogged=true]").0[0], "base:sea_pickle");
-        assert_eq!(block("minecraft:redstone_wire[east=side,north=none,power=0,south=none,west=side]").0[0], "base:redstone");
+        assert_eq!(block("minecraft:redstone_wire[east=side,north=none,power=0,south=none,west=side]").0[0], "base:redstone[down=true]");
         assert_eq!(block("minecraft:potted_dead_bush").0[0], "base:flower_pot");
         assert_eq!(block("minecraft:sunflower[half=upper]").0[0], "base:sunflower[half=upper]");
         assert_eq!(block("minecraft:oak_pressure_plate[powered=false]").0[0], "base:oak_pressure_plate");
