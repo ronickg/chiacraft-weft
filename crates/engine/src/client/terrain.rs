@@ -269,11 +269,14 @@ impl CubeMap for Run<'_> {
 /// Lights a run down a column (top first) against `cubes`. Each cube came lit on its own as if
 /// open sky were above it (`lit`, unless an edit came since): right when the cube above lets
 /// full sky through, and without its sky light when none comes through (block light does not
-/// depend on it); otherwise lit again.
+/// depend on it); otherwise lit again. `coming`: cubes the server will send (`Terrain::saved`):
+/// one of them missing above is not open sky but dark until it comes, when `light_sent` pushes
+/// its light down.
 fn light_run(
     c: &Content,
     def: &crate::content::DimensionDef,
     cubes: &FxHashMap<IVec3, Arc<Cube>>,
+    coming: &FxHashSet<IVec3>,
     hi: i32,
     run: Vec<(IVec3, Cube, bool)>,
 ) -> Vec<(IVec3, Cube)> {
@@ -281,7 +284,12 @@ fn light_run(
     let mut map = Run { cubes, own: Vec::with_capacity((top.y - run[run.len() - 1].0.y + 1) as usize), top };
     for (pos, mut cube, lit) in run {
         // Nothing above and none coming: sky, the top of a column's ground asked before the rest.
-        let open_above = light::open_above(def, pos.y) || pos.y >= hi || map.cube(pos + IVec3::Y).is_none();
+        // (A saved cube on its way counted as sky too, and lit whole sections under it full: light
+        // is only ever added on load, so it stayed, depending on which came first.)
+        let above = pos + IVec3::Y;
+        let open_above = light::open_above(def, pos.y)
+            || pos.y >= hi
+            || (map.cube(above).is_none() && !coming.contains(&above));
         let sky = if def.sky_light { light::sky_below(map.cube(pos + IVec3::Y), open_above) } else { SkyBelow::Full };
         let prelit = lit && sky != SkyBelow::Partial;
         if prelit && sky == SkyBelow::Dark {
@@ -907,10 +915,10 @@ impl Terrain {
         use rayon::prelude::*;
         let c: &'static Content = content();
         let def = &c.dims[self.dim as usize];
-        let (cubes, hi) = (&self.cubes, self.hi);
+        let (cubes, coming, hi) = (&self.cubes, &self.saved, self.hi);
         let lit: Vec<Vec<(IVec3, Cube)>> = pool().install(|| {
             runs.into_par_iter()
-                .map(|run| light_run(c, def, cubes, hi, run))
+                .map(|run| light_run(c, def, cubes, coming, hi, run))
                 .collect()
         });
         let mut new = Vec::new();
