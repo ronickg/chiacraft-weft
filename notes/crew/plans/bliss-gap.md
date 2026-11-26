@@ -862,3 +862,12 @@ Keep (ours, not Bliss's, but justified):
 
 ---
 
+
+## Open leads (11-26)
+
+- **Coast south's mid hill (~200-256 blocks out).** In Bliss b1 its camera-facing sides are dark grey-purple, with only the tops lit. In ours (g5, g6, and v1 at 16 chunks) the same sides are lit warm tan/terracotta. The trees on it are tall green boxes in ours but acacia and jungle shapes in Bliss. Both runs use 16 view chunks; Bliss's v1 (DH 16) fogs it out at the border.
+  - Suspects:
+    - (a) the import maps the hill's blocks or its trees differently (RTX);
+    - (b) the faces get sun in ours but not in Bliss. Past 144 blocks Bliss uses `shadow = clamp((skylight-0.8)*25)` times NdotL ((dot*255-15)/240); ours has the same fallback (look.wgsl 2944).
+  - Next: a debug shot of the face normals and shadow there, plus the hill's blocks from the region file.
+- **Vistas more saturated green, less blue haze** than Bliss at coast south and coast east (g6).
