@@ -1544,14 +1544,7 @@ fn water(in: VOut, albedo: vec4<f32>, see_through: bool) -> WaterLit {
     // Schlick in its exp2 form, its visibility term; no cap, no sparkle lobe, no horizon fade: a very
     // bright, narrow path that the bloom spreads.
     if land_from_sky() {
-        let r = pow(0.035, 2.5);
-        let lh = clamp(dot(hv, l), 0.0, 1.0);
-        let nl = clamp(dot(n, l), 0.0, 1.0);
-        let den = nh * nh * r - nh * nh + 1.0;
-        let d_ggx = r / (3.14159265 * den * den);
-        let f_ggx = 0.02 + 0.98 * exp2((-5.55473 * lh - 6.98316) * lh);
-        let k2 = 0.25 * r;
-        glint = palette().sun * light_strength() * nl * shadow * (nl * d_ggx * f_ggx / (lh * lh * (1.0 - k2) + k2));
+        glint = bliss_water_glint(n, v, shadow);
     }
     // Foam where it laps the land, in a wobbling line on the pixel grid.
     let px = floor(in.pos.xz * 16.0) / 16.0;
@@ -2067,6 +2060,24 @@ const WATER_DEEP: vec3<f32> = vec3(0.018, 0.045, 0.085);
 // band), near and far alike.
 const WATER_SKY_LIFT: f32 = 0.85;
 
+// Bliss's sun on water (all_translucent's WATER_SUN_SPECULAR, method only): its direct light (the
+// sun x n.l x the shadows) x one GGX at roughness 0.035 (^2.5, as its GGX takes it) from 0.02,
+// Schlick in its exp2 form, its visibility term; no cap, no sparkle lobe, no horizon fade: a very
+// bright, narrow path that the bloom spreads. Near and far water alike.
+fn bliss_water_glint(n: vec3<f32>, v: vec3<f32>, shadow: f32) -> vec3<f32> {
+    let l = light_dir();
+    let hv = normalize(l + v + vec3(0.0, 1e-4, 0.0));
+    let nh = max(dot(n, hv), 0.0);
+    let r = pow(0.035, 2.5);
+    let lh = clamp(dot(hv, l), 0.0, 1.0);
+    let nl = clamp(dot(n, l), 0.0, 1.0);
+    let den = nh * nh * r - nh * nh + 1.0;
+    let d_ggx = r / (3.14159265 * den * den);
+    let f_ggx = 0.02 + 0.98 * exp2((-5.55473 * lh - 6.98316) * lh);
+    let k2 = 0.25 * r;
+    return palette().sun * light_strength() * nl * shadow * (nl * d_ggx * f_ggx / (lh * lh * (1.0 - k2) + k2));
+}
+
 fn far_water_lit(in: VOut) -> vec3<f32> {
     let v = -normalize(in.rel);
     let n = wave_normal(in.pos, in.dist, v.y);
@@ -2074,6 +2085,18 @@ fn far_water_lit(in: VOut) -> vec3<f32> {
     let fresnel = water_fresnel(ndv);
     // The clouds' shadow here once (it was asked twice, for the light and the glint).
     let clouds = cloud_shadow(in.rel);
+    // Where the land is lit from the physical sky, far water as the near water's Bliss path (gap
+    // table #7, 11-26): the mirrored sky at the near water's rise and dimming under cover, the
+    // body's own light over its deepest way (12 blocks: far water has no floor to see), Bliss's
+    // glint; the old navy x the light and the capped path changed colour at the far line.
+    if land_from_sky() {
+        let r = reflect(-v, n);
+        sky_seen = 1.0;
+        let refl = sky_color(normalize(vec3(r.x, max(r.y * water_sky_lift(), 0.03), r.z))) * mix(0.15, 1.0, brightness_curve(in.light.x));
+        sky_seen = 0.0;
+        let body = water_body_bliss(in.rel, 12.0, clouds, in.light.x, in.clip.xy);
+        return refl * fresnel + body * (1.0 - fresnel) + bliss_water_glint(n, v, clouds);
+    }
     let lit = light_on(vec3(0.0, 1.0, 0.0), in.light, clouds, 1.0, in.pos, in.rel);
     let deep = WATER_DEEP * lit * water_body();
     let r = reflect(-v, n);
