@@ -2556,3 +2556,8 @@ block.base.flowering_azalea = Flowering Azalea
 block.base.pink_petals = Pink Petals
 block.base.spore_blossom = Spore Blossom
 block.base.soul_fire = Soul Fire
+# Minecraft's building set (mc_set.rs)
+block.base.command_block = Command Block
+block.base.repeating_command_block = Repeating Command Block
+block.base.chain_command_block = Chain Command Block
+block.base.target = Target
