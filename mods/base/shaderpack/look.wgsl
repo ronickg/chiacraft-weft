@@ -2046,6 +2046,11 @@ fn screen_ao(rel: vec3<f32>, n: vec3<f32>) -> f32 {
     let facing = normalize(n);
     var closed = 0.0;
     var count = 0.0;
+    // Bliss's second term (its SSAO's sss, for the sky's light through leaves, method only; gap
+    // table #4, 11-26): how far each tap lies behind the surface along its normal, past half a
+    // block (Bliss's leaf offset; only far crowns read it), the sky's taps at its far end.
+    var behind = 0.0;
+    AO_SSS = 1.0;
     for (var k = 0; k < rolled(14); k++) {
         let i = k % 7;
         let noise = fract(turn + 0.5 * f32(k / 7));
@@ -2057,6 +2062,9 @@ fn screen_ao(rel: vec3<f32>, n: vec3<f32>) -> f32 {
         let stored = textureLoad(depth_tex, vec2<i32>(texel), 0).r;
         // The sky: open, far past any reach.
         if stored <= 0.0 {
+            let sky_at = (texel + 0.5) / dims;
+            let hs = scene.taa_prev_inv * vec4(sky_at.x * 2.0 - 1.0, 1.0 - sky_at.y * 2.0, 1e-6, 1.0);
+            behind += clamp(-0.5 - dot(hs.xyz / hs.w - rel, facing), 0.0, 1.0);
             count += 1.0;
             continue;
         }
@@ -2072,14 +2080,20 @@ fn screen_ao(rel: vec3<f32>, n: vec3<f32>) -> f32 {
             if d2 < reach {
                 closed += clamp(dot(v * inverseSqrt(d2), facing), 0.0, 1.0) * clamp(1.0 - d2 / reach, 0.0, 1.0);
             }
+            behind += clamp(-0.5 - dot(v, facing), 0.0, 1.0);
             count += 1.0;
         }
     }
     if count < 0.5 {
         return 1.0;
     }
+    AO_SSS = max(1.0 - behind / count, 0.0);
     return max(1.0 - closed / count, 0.0);
 }
+// `screen_ao`'s second term (1 open, toward 0 deep inside a crown), set by each call.
+var<private> AO_SSS: f32 = 1.0;
+// `screen_shade_at`'s second term (the filtered `AO_SSS`, blue), set by each call; 1 where none.
+var<private> SHADE_SSS: f32 = 1.0;
 
 // The turn `screen_ao`'s taps start from (0..1), or -1 for its own moving one.
 var<private> AO_TURN: f32 = -1.0;
@@ -2110,6 +2124,7 @@ fn screen_shade_at(rel: vec3<f32>, filtered: bool) -> f32 {
     let base = vec2<i32>(floor(at));
     let f = fract(at);
     var sum = 0.0;
+    var sss = 0.0;
     var weight = 0.0;
     for (var k = 0; k < 4; k++) {
         let o = vec2(k % 2, k / 2);
@@ -2117,11 +2132,14 @@ fn screen_shade_at(rel: vec3<f32>, filtered: bool) -> f32 {
         let bilinear = select(1.0 - f.x, f.x, o.x == 1) * select(1.0 - f.y, f.y, o.y == 1);
         let near = exp(-abs(t.g - a.w) / (0.04 * a.w + 0.05));
         sum += t.r * bilinear * near;
+        sss += t.b * bilinear * near;
         weight += bilinear * near;
     }
+    SHADE_SSS = 1.0;
     if weight < 1e-3 {
         return -1.0;
     }
+    SHADE_SSS = clamp(sss / weight, 0.0, 1.0);
     return clamp(sum / weight, 0.0, 1.0);
 }
 

@@ -662,7 +662,7 @@ fn leaf_sss(in: VOut, col: vec3<f32>) -> vec3<f32> {
 // screen-space blocker depth) and sqrt(shadow); we have no screen-space blocker depth there, so the
 // shadow's floor alone (exact where nothing on screen stands between the leaf and the sun). The colours
 // under the leaf's own brightness absorbed by (20 - 19 x scatter), and the lobe toward the sun x(1 + 6
-// phase), up to about 10x. Sun only: Bliss's sky SSS needs its SSAO's second term (later).
+// phase), up to about 10x. Sun only here; the sky's through them is at the call (with SSAO on).
 fn far_crown_sss(in: VOut, col: vec3<f32>, shadow: f32) -> vec3<f32> {
     let mu = clamp(dot(normalize(in.rel), light_dir()), 0.0, 1.0);
     let phase = exp2(-25.0 * sqrt(1.0 - mu)) + 0.5 * exp(-10.0 * (1.0 - mu));
@@ -873,6 +873,22 @@ fn shade_soft_lit(in: VOut, albedo_in: vec4<f32>, soft: f32) -> vec4<f32> {
         if land_from_sky() && in.kind.y == 1u && in.kind.w != 0u && scene.frame.x > 0.5 {
             let col = albedo.rgb * mix(in.color, vec3(1.0), snow);
             lit = vec4(lit.rgb + col * max(far_crown_sss(in, col, LEAF_SHADOW) - LIGHT_SUN, vec3(0.0)), lit.a);
+            // The sky's light through them (Bliss's Ambient_SSS, method only; gap table #4, 11-26),
+            // with its SSAO on (`base:look_ssao`): the deeper the point lies in the crown (the
+            // screen shade's second term), the more of the ambient x 2.5 comes through, the colours
+            // under the leaf's brightness absorbed; x the sky light cubed and the SSAO's shade. The
+            // indirect light becomes the brighter of the two.
+            if fantasy_opt(OPT_SSAO) > 0.5 {
+                let ao = screen_shade_at(in.rel, true);
+                if ao >= 0.0 {
+                    let depth = 1.0 - pow(SHADE_SSS, 3.0);
+                    let absorb = exp(max(vec3(luma(col)) - col * vec3(1.0, 1.1, 1.2), vec3(0.0)) * -(15.0 - 10.0 * depth) * 0.01);
+                    let sky = in.light.x * in.light.x * in.light.x;
+                    let through = palette().ambient * 2.5 * depth * absorb * sky * pow(ao, 6.0);
+                    let indirect = max(LIGHT_ALL - LIGHT_SUN, vec3(0.0));
+                    lit = vec4(lit.rgb + col * max(through - indirect, vec3(0.0)), lit.a);
+                }
+            }
         }
     } else {
         lit = block_shade(in.slot, BlockPixel(in.uv, albedo, light, in.pos, scene.params.w));
