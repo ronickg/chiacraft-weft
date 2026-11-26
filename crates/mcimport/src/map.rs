@@ -325,12 +325,14 @@ pub fn block(mc: &str) -> (Vec<String>, bool) {
         "fern" => near(&["base:fern", "base:sword_fern", "base:tall_grass"]),
         "dead_bush" | "short_dry_grass" | "tall_dry_grass" => near(&["base:dead_bush", AIR]),
         "dandelion" => one("base:dandelion"),
-        "poppy" | "red_tulip" => near(&["base:rose", "base:dandelion"]),
-        "cornflower" | "blue_orchid" => near(&["base:lupine", "base:rose"]),
-        "lily_of_the_valley" | "oxeye_daisy" | "azure_bluet" | "white_tulip" => {
-            near(&["base:lily_of_the_valley", "base:wood_anemone", "base:dandelion"])
+        // Minecraft's small flowers (`mc_set.rs` FLOWERS), else a near flower of ours.
+        "poppy" | "red_tulip" => own_or(&["base:rose", "base:dandelion"]),
+        "cornflower" | "blue_orchid" => own_or(&["base:lupine", "base:rose"]),
+        "lily_of_the_valley" => near(&["base:lily_of_the_valley", "base:wood_anemone", "base:dandelion"]),
+        "oxeye_daisy" | "azure_bluet" | "white_tulip" => {
+            own_or(&["base:lily_of_the_valley", "base:wood_anemone", "base:dandelion"])
         }
-        "allium" | "pink_tulip" | "orange_tulip" => near(&["base:foxglove", "base:rose"]),
+        "allium" | "pink_tulip" | "orange_tulip" => own_or(&["base:foxglove", "base:rose"]),
         // Minecraft's tall flowers (`mc_set.rs` batch 10), both halves; else a near flower of ours
         // below and nothing above.
         "sunflower" | "lilac" | "rose_bush" | "peony" => {
@@ -747,6 +749,8 @@ mod tests {
         assert_eq!(block("minecraft:redstone_wire[east=side,north=none,power=0,south=none,west=side]").0[0], "base:redstone[down=true]");
         assert_eq!(block("minecraft:potted_dead_bush").0[0], "base:flower_pot");
         assert_eq!(block("minecraft:sunflower[half=upper]").0[0], "base:sunflower[half=upper]");
+        assert_eq!(block("minecraft:allium").0[0], "base:allium");
+        assert_eq!(block("minecraft:lily_of_the_valley").0[0], "base:lily_of_the_valley");
         assert_eq!(block("minecraft:oak_pressure_plate[powered=false]").0[0], "base:oak_pressure_plate");
         assert_eq!(block("minecraft:redstone_wall_torch[facing=east,lit=true]").0[0], "base:redstone_torch[attach=west,power=on]");
         assert_eq!(block("minecraft:soul_wall_torch[facing=south]").0[0], "base:torch[facing=south]");

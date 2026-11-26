@@ -359,6 +359,20 @@ pth = os.path.join(TEX, "calibrated_sculk_sensor.png")
 if not os.path.exists(pth):
     png(pth, (25, 55, 80, 255), (10, 30, 50, 255), False)
     made += 1
+# Small flowers (mc_set.rs FLOWERS): a picture each and names.
+SMALL = {"poppy": ((200, 30, 30), "Мак"), "allium": ((170, 110, 210), "Лук-резанец"),
+         "azure_bluet": ((220, 225, 235), "Хаустония серая"), "blue_orchid": ((40, 160, 220), "Синяя орхидея"),
+         "cornflower": ((70, 100, 200), "Василёк"), "oxeye_daisy": ((235, 235, 220), "Ромашка"),
+         "red_tulip": ((210, 40, 30), "Красный тюльпан"), "orange_tulip": ((230, 120, 30), "Оранжевый тюльпан"),
+         "pink_tulip": ((230, 160, 190), "Розовый тюльпан"), "white_tulip": ((235, 235, 235), "Белый тюльпан")}
+assert list(SMALL) == re.findall(r'"(\w+)"', src.split("pub const FLOWERS")[1].split("];")[0]), "FLOWERS changed"
+for n, (rgb, ru_name) in SMALL.items():
+    pth = os.path.join(TEX, n + ".png")
+    if not os.path.exists(pth):
+        png(pth, rgb + (255,), (70, 120, 40, 255), True)
+        made += 1
+    RU_SINGLE[n] = ru_name
+    names.append(n)
 RU_SINGLE.update({"calibrated_sculk_sensor": "Калиброванный сенсор скалка", "bee_nest": "Пчелиное гнездо",
                   "lodestone": "Магнетит"})
 names.append("calibrated_sculk_sensor")

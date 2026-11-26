@@ -2581,3 +2581,14 @@ block.base.lilac = Lilac
 block.base.rose_bush = Rose Bush
 block.base.peony = Peony
 block.base.calibrated_sculk_sensor = Calibrated Sculk Sensor
+# Minecraft's building set (mc_set.rs)
+block.base.poppy = Poppy
+block.base.allium = Allium
+block.base.azure_bluet = Azure Bluet
+block.base.blue_orchid = Blue Orchid
+block.base.cornflower = Cornflower
+block.base.oxeye_daisy = Oxeye Daisy
+block.base.red_tulip = Red Tulip
+block.base.orange_tulip = Orange Tulip
+block.base.pink_tulip = Pink Tulip
+block.base.white_tulip = White Tulip
