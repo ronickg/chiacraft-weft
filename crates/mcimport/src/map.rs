@@ -101,6 +101,16 @@ pub fn full_shape(mc: &str) -> Option<String> {
     })
 }
 
+/// The side across from a horizontal one, by name.
+fn opposite(d: &str) -> &'static str {
+    match d {
+        "north" => "south",
+        "south" => "north",
+        "east" => "west",
+        _ => "east",
+    }
+}
+
 /// Whether Minecraft added this block after 1.21.1 (1.21.2 to 1.21.10: the pale garden, resin,
 /// leaf litter and the dry grasses, the copper age's blocks), so that 1.21.1, which loads an
 /// unknown block as air, shows nothing there. For comparisons against vanilla 1.21.1 (`--mc-121`).
@@ -366,6 +376,40 @@ pub fn block(mc: &str) -> (Vec<String>, bool) {
                 (vec![format!("base:bed[facing={back}]"), "base:bed".into(), AIR.into()], true)
             }
         },
+        // A potted plant as the pot alone (base's flower pot, `mc_set.rs`); muddy mangrove roots
+        // as dirt (Minecraft's mud is dirt here too).
+        n if n.starts_with("potted_") => near(&["base:flower_pot", AIR]),
+        "muddy_mangrove_roots" => near(&["base:dirt"]),
+        // Base's redstone dust lies where Minecraft's wire does (it joins its neighbours itself).
+        "redstone_wire" => near(&["base:redstone", AIR]),
+        // No string of ours yet: tripwire and its hooks are left out (they came in as stone).
+        "tripwire" | "tripwire_hook" => (vec![AIR.into()], false),
+        // Minecraft's door is two blocks, base's one block two tall: the upper half is left
+        // empty, the lower is base's oak door, which faces the other way (toward the side its
+        // leaf sits on), open and hinged as Minecraft's.
+        n if n.ends_with("_door") => match s.prop("half") {
+            Some("upper") => (vec![AIR.into()], true),
+            _ => {
+                let facing = opposite(s.prop("facing").unwrap_or("north"));
+                let (hinge, open) = (s.prop("hinge").unwrap_or("left"), s.prop("open").unwrap_or("false"));
+                (vec![format!("base:oak_door[facing={facing},hinge={hinge},open={open}]"), "base:oak_door".into(), AIR.into()], n == "oak_door")
+            }
+        },
+        // Every button as base's stone button, on the face it is on: Minecraft's `facing` is
+        // the way a wall button looks out (its wall behind), a floor or ceiling one's turn.
+        n if n.ends_with("_button") => {
+            let facing = s.prop("facing").unwrap_or("north");
+            let (attach, front) = match s.prop("face") {
+                Some("floor") => ("down", facing),
+                Some("ceiling") => ("up", facing),
+                _ => (opposite(facing), "up"),
+            };
+            let power = if s.prop("powered") == Some("true") { "on" } else { "off" };
+            (
+                vec![format!("base:stone_button[attach={attach},front={front},power={power}]"), "base:stone_button".into(), AIR.into()],
+                n == "stone_button",
+            )
+        }
         // Base's rail (`mc_set.rs`) in Minecraft's shape; powered, detector and activator rails
         // are plain ones for now.
         "rail" | "powered_rail" | "detector_rail" | "activator_rail" => {
@@ -605,6 +649,12 @@ mod tests {
         assert_eq!(block("minecraft:powered_rail[powered=true,shape=ascending_west]").0[0], "base:rail[shape=ascending_west]");
         assert_eq!(block("minecraft:tube_coral_wall_fan[facing=east,waterlogged=true]").0[0], "base:tube_coral_wall_fan");
         assert_eq!(block("minecraft:sea_pickle[pickles=3,waterlogged=true]").0[0], "base:sea_pickle");
+        assert_eq!(block("minecraft:redstone_wire[east=side,north=none,power=0,south=none,west=side]").0[0], "base:redstone");
+        assert_eq!(block("minecraft:potted_dead_bush").0[0], "base:flower_pot");
+        assert_eq!(block("minecraft:tripwire_hook[attached=false,facing=north,powered=false]").0, vec![AIR.to_string()]);
+        assert_eq!(block("minecraft:spruce_door[facing=east,half=lower,hinge=right,open=true,powered=false]").0[0], "base:oak_door[facing=west,hinge=right,open=true]");
+        assert_eq!(block("minecraft:oak_door[facing=east,half=upper,hinge=right,open=true,powered=false]").0, vec![AIR.to_string()]);
+        assert_eq!(block("minecraft:oak_button[face=wall,facing=north,powered=false]").0[0], "base:stone_button[attach=south,front=up,power=off]");
         assert!(after_1_21_1("minecraft:leaf_litter[facing=east,segment_amount=2]"));
         assert!(after_1_21_1("minecraft:pale_oak_log[axis=y]") && after_1_21_1("minecraft:waxed_oxidized_copper_chest"));
         assert!(!after_1_21_1("minecraft:oak_log[axis=y]") && !after_1_21_1("minecraft:lightning_rod") && !after_1_21_1("minecraft:copper_bulb"));
