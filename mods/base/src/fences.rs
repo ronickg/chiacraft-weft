@@ -127,10 +127,17 @@ pub fn register(r: &mut Registry) {
 
 /// A fence of `wood`: a post and two rails toward each joined side.
 fn fence(r: &mut Registry, wood: &str) {
-    let planks = format!("planks_{wood}");
-    r.block(Block::generated(format!("{wood}_fence")))
-        .sound_group("wood")
-        .texture(&planks)
+    fence_of(r, &format!("{wood}_fence"), &format!("planks_{wood}"), "wood", "axe");
+    let of = format!("#planks/{wood}");
+    r.shaped(&base_api::recipes::CRAFTING, &format!("{wood}_fence"), fv::FENCES_MADE, &["psp", "psp"], &[('p', &of), ('s', "#stick")]);
+}
+
+/// A fence named `name`, drawn in `texture`: a wood's, or Minecraft's nether brick fence
+/// (`mc_set.rs`, for imported worlds).
+pub fn fence_of(r: &mut Registry, name: &str, texture: &str, sound: &str, tool: &str) {
+    r.block(Block::generated(name.to_string()))
+        .sound_group(sound)
+        .texture(texture)
         .tag("fences")
         .tag("fence_joins")
         .joins(Facings::HORIZONTAL, "#fence_joins")
@@ -167,10 +174,8 @@ fn fence(r: &mut Registry, wood: &str) {
         })
         .needs_below("")
         .hardness(2.0)
-        .mined_by("axe", tool_tier::HAND)
+        .mined_by(tool, tool_tier::HAND)
         .tab(&crate::tabs::BUILDING);
-    let of = format!("#planks/{wood}");
-    r.shaped(&base_api::recipes::CRAFTING, &format!("{wood}_fence"), fv::FENCES_MADE, &["psp", "psp"], &[('p', &of), ('s', "#stick")]);
 }
 
 /// A fence gate of `wood`.

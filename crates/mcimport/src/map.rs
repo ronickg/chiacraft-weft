@@ -102,6 +102,17 @@ pub fn full_shape(mc: &str) -> Option<String> {
 }
 
 /// The side across from a horizontal one, by name.
+/// `block` in Minecraft's `rotation` (standing) or `facing` (on a wall), then plain: a near block
+/// of another name doesn't get the state copied by the import.
+fn turned(s: &State, block: &str) -> (Vec<String>, bool) {
+    let state = match (s.prop("rotation"), s.prop("facing")) {
+        (Some(r), _) => format!("[rotation={r}]"),
+        (None, Some(f)) => format!("[facing={f}]"),
+        _ => String::new(),
+    };
+    (vec![format!("{block}{state}"), block.to_string(), AIR.to_string()], false)
+}
+
 fn opposite(d: &str) -> &'static str {
     match d {
         "north" => "south",
@@ -410,6 +421,25 @@ pub fn block(mc: &str) -> (Vec<String>, bool) {
                 n == "stone_button",
             )
         }
+        // Signs of a wood base has no planks for (`mc_set.rs` SIGN_WOODS) are oak's; heads and skulls of
+        // every kind are a skeleton's; a cauldron of lava or powder snow is an empty one. Each keeps its
+        // `rotation` or `facing`. A block of Minecraft's own name (`oak_sign`) is taken by the fallback.
+        n if n.ends_with("_sign")
+            && !["oak_", "spruce_", "birch_", "jungle_", "acacia_", "dark_oak_", "mangrove_", "cherry_"]
+                .iter()
+                .any(|w| n.starts_with(w)) =>
+        {
+            let kind = ["_wall_hanging_sign", "_hanging_sign", "_wall_sign", "_sign"]
+                .into_iter()
+                .find(|k| n.ends_with(k))
+                .unwrap_or("_sign");
+            turned(&s, &format!("base:oak{kind}"))
+        }
+        n if (n.ends_with("_skull") || n.ends_with("_head")) && n != "piston_head" && n != "skeleton_skull" && n != "skeleton_wall_skull" => {
+            let wall = n.ends_with("_wall_skull") || n.ends_with("_wall_head");
+            turned(&s, if wall { "base:skeleton_wall_skull" } else { "base:skeleton_skull" })
+        }
+        "lava_cauldron" | "powder_snow_cauldron" => near(&["base:cauldron", AIR]),
         // Base's rail (`mc_set.rs`) in Minecraft's shape; powered, detector and activator rails
         // are plain ones for now.
         "rail" | "powered_rail" | "detector_rail" | "activator_rail" => {
@@ -651,6 +681,12 @@ mod tests {
         assert_eq!(block("minecraft:sea_pickle[pickles=3,waterlogged=true]").0[0], "base:sea_pickle");
         assert_eq!(block("minecraft:redstone_wire[east=side,north=none,power=0,south=none,west=side]").0[0], "base:redstone");
         assert_eq!(block("minecraft:potted_dead_bush").0[0], "base:flower_pot");
+        assert_eq!(block("minecraft:jungle_wall_sign[facing=east]").0[0], "base:jungle_wall_sign");
+        assert_eq!(block("minecraft:bamboo_wall_sign[facing=east]").0[0], "base:oak_wall_sign[facing=east]");
+        assert_eq!(block("minecraft:zombie_head[rotation=4]").0[0], "base:skeleton_skull[rotation=4]");
+        assert_eq!(block("minecraft:creeper_wall_head[facing=west]").0[0], "base:skeleton_wall_skull[facing=west]");
+        assert_eq!(block("minecraft:piston_head[facing=up]").0[0], "base:piston_head");
+        assert_eq!(block("minecraft:brown_wall_banner[facing=north]").0[0], "base:brown_wall_banner");
         assert_eq!(block("minecraft:tripwire_hook[attached=false,facing=north,powered=false]").0, vec![AIR.to_string()]);
         assert_eq!(block("minecraft:spruce_door[facing=east,half=lower,hinge=right,open=true,powered=false]").0[0], "base:oak_door[facing=west,hinge=right,open=true]");
         assert_eq!(block("minecraft:oak_door[facing=east,half=upper,hinge=right,open=true,powered=false]").0, vec![AIR.to_string()]);

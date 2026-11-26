@@ -144,6 +144,12 @@ pub const CUBES: &[Cube] = &[
     c("brown_mushroom_block", "wood", 0.2, Solid),
     c("mushroom_stem", "wood", 0.2, Solid),
     c("wet_sponge", "grass", 0.6, Solid),
+    // Batch 7's plain ones: a note block, mangrove roots (open between), tables, nether bricks.
+    c("note_block", "wood", 0.8, Solid),
+    c("mangrove_roots", "wood", 0.7, Cutout),
+    c("cartography_table", "wood", 2.5, Solid),
+    c("smithing_table", "wood", 2.5, Solid),
+    c("nether_bricks", "stone", 2.0, Solid),
 ];
 
 /// The dye colours' sets: `<colour>_<kind>` for each kind. Red, green and blue stained glass are
@@ -513,6 +519,244 @@ fn sea_and_caves(r: &mut Registry) {
         .tab(&crate::tabs::NATURAL);
 }
 
+/// Batch 7, the RTX demo world's last decorations: signs of each wood base has planks for, standing
+/// (`rotation`, 16 ways) and on a wall, hanging from a ceiling and from a wall; banners of every
+/// dye, standing and on a wall; hoppers (`facing` their spout); skeleton skulls; cauldrons, empty
+/// and with water (`level`); composters; hanging roots; a nether brick fence. Text, patterns and
+/// what they hold are not drawn, and none of them works yet: imported worlds and the creative tabs.
+pub const SIGN_WOODS: [&str; 8] = ["oak", "spruce", "birch", "jungle", "acacia", "dark_oak", "mangrove", "cherry"];
+
+pub fn sign_names() -> Vec<String> {
+    SIGN_WOODS
+        .iter()
+        .flat_map(|w| ["sign", "wall_sign", "hanging_sign", "wall_hanging_sign"].map(|k| format!("{w}_{k}")))
+        .collect()
+}
+
+pub fn banner_names() -> Vec<String> {
+    DYES.iter().flat_map(|d| [format!("{d}_banner"), format!("{d}_wall_banner")]).collect()
+}
+
+/// Batch 7's blocks drawn in another's picture: (block, texture).
+pub const DRAWN_AS: [(&str, &str); 3] =
+    [("skeleton_wall_skull", "skeleton_skull"), ("water_cauldron", "cauldron"), ("nether_brick_fence", "nether_bricks")];
+
+/// A standing sign's, banner's or skull's 16 ways round (`rotation`, 22.5 degrees each).
+const ROTATIONS: [&str; 16] = ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "13", "14", "15"];
+
+/// The degrees a `rotation` turns a model about the cell's middle.
+fn rotation(p: &Props) -> f32 {
+    p.get("rotation").parse::<f32>().unwrap_or(0.0) * -22.5
+}
+
+/// Every face of a box drawn whole in `texture`.
+fn all(texture: &str) -> [(&str, [f32; 4]); 6] {
+    [(texture, [0.0, 0.0, 16.0, 16.0]); 6]
+}
+
+/// A hollow box: a floor at `floor` and four walls 2/16 thick up to the top (a cauldron, a composter).
+fn tub<'s>(s: State<'s>, floor: f32) -> State<'s> {
+    s.model_box([0.0, floor, 0.0], [16.0, floor + 1.0, 16.0])
+        .model_box([0.0, floor, 0.0], [2.0, 16.0, 16.0])
+        .model_box([14.0, floor, 0.0], [16.0, 16.0, 16.0])
+        .model_box([2.0, floor, 0.0], [14.0, 16.0, 2.0])
+        .model_box([2.0, floor, 14.0], [14.0, 16.0, 16.0])
+        .hitbox([0.0, 0.0, 0.0], [16.0, 16.0, 16.0])
+}
+
+fn decorations(r: &mut Registry) {
+    for wood in SIGN_WOODS {
+        let planks = leak(format!("planks_{wood}"));
+        // Standing: a board on a post, turned by `rotation`.
+        r.block(Block::generated(format!("{wood}_sign")))
+            .not_solid()
+            .cutout()
+            .hardness(1.0)
+            .sound_group("wood")
+            .texture(planks)
+            .prop("rotation", ROTATIONS)
+            .states(|p, s| {
+                let deg = rotation(p);
+                s.model_box([0.0, 9.33, 7.33], [16.0, 17.33, 8.67])
+                    .tilted([8.0, 8.0, 8.0], Dir::Up, deg)
+                    .model_box([7.33, 0.0, 7.33], [8.67, 9.33, 8.67])
+                    .tilted([8.0, 8.0, 8.0], Dir::Up, deg)
+                    .hitbox([4.0, 0.0, 4.0], [12.0, 16.0, 12.0])
+            })
+            .tab(&crate::tabs::BUILDING);
+        // On a wall: the board flat on the wall behind (written facing north, the wall south).
+        r.block(Block::generated(format!("{wood}_wall_sign")))
+            .not_solid()
+            .cutout()
+            .hardness(1.0)
+            .sound_group("wood")
+            .texture(planks)
+            .facing(Facings::HORIZONTAL, Toward::Face)
+            .states(|_, s| s.model_box([0.0, 4.33, 14.67], [16.0, 12.33, 16.0]))
+            .tab(&crate::tabs::BUILDING);
+        // Hanging under a ceiling on two chains, turned by `rotation`.
+        r.block(Block::generated(format!("{wood}_hanging_sign")))
+            .not_solid()
+            .cutout()
+            .hardness(1.0)
+            .sound_group("wood")
+            .texture(planks)
+            .prop("rotation", ROTATIONS)
+            .states(move |p, s| {
+                let deg = rotation(p);
+                s.model_box_faces([1.0, 0.0, 7.0], [15.0, 10.0, 9.0], all(planks))
+                    .tilted([8.0, 8.0, 8.0], Dir::Up, deg)
+                    .model_box_faces([2.0, 10.0, 7.5], [3.0, 16.0, 8.5], all("chain"))
+                    .tilted([8.0, 8.0, 8.0], Dir::Up, deg)
+                    .model_box_faces([13.0, 10.0, 7.5], [14.0, 16.0, 8.5], all("chain"))
+                    .tilted([8.0, 8.0, 8.0], Dir::Up, deg)
+                    .hitbox([1.0, 0.0, 4.0], [15.0, 16.0, 12.0])
+            })
+            .tab(&crate::tabs::BUILDING);
+        // From a wall: a bar out of it, the board hanging under on chains (written facing north).
+        r.block(Block::generated(format!("{wood}_wall_hanging_sign")))
+            .not_solid()
+            .cutout()
+            .hardness(1.0)
+            .sound_group("wood")
+            .texture(planks)
+            .facing(Facings::HORIZONTAL, Toward::Face)
+            .states(move |_, s| {
+                s.model_box_faces([0.0, 14.0, 6.0], [16.0, 16.0, 10.0], all(planks))
+                    .model_box_faces([1.0, 0.0, 7.0], [15.0, 10.0, 9.0], all(planks))
+                    .model_box_faces([2.0, 10.0, 7.5], [3.0, 14.0, 8.5], all("chain"))
+                    .model_box_faces([13.0, 10.0, 7.5], [14.0, 14.0, 8.5], all("chain"))
+            })
+            .tab(&crate::tabs::BUILDING);
+    }
+    for dye in DYES {
+        let wool = leak(format!("{dye}_wool"));
+        // Standing: a pole, a bar across its top and the cloth hanging from it, two blocks tall.
+        r.block(Block::generated(format!("{dye}_banner")))
+            .not_solid()
+            .cutout()
+            .hardness(1.0)
+            .sound_group("cloth")
+            .texture(wool)
+            .prop("rotation", ROTATIONS)
+            .states(move |p, s| {
+                let deg = rotation(p);
+                s.model_box_faces([7.33, 0.0, 7.33], [8.67, 28.0, 8.67], all("planks_oak"))
+                    .tilted([8.0, 8.0, 8.0], Dir::Up, deg)
+                    .model_box_faces([1.33, 28.0, 7.33], [14.67, 29.33, 8.67], all("planks_oak"))
+                    .tilted([8.0, 8.0, 8.0], Dir::Up, deg)
+                    .model_box_faces([1.33, 2.67, 8.67], [14.67, 28.0, 9.33], all(wool))
+                    .tilted([8.0, 8.0, 8.0], Dir::Up, deg)
+                    .hitbox([4.0, 0.0, 4.0], [12.0, 16.0, 12.0])
+            })
+            .tab(&crate::tabs::COLORED);
+        // On a wall: the bar against it and the cloth hanging down into the block below
+        // (written facing north, the wall south).
+        r.block(Block::generated(format!("{dye}_wall_banner")))
+            .not_solid()
+            .cutout()
+            .hardness(1.0)
+            .sound_group("cloth")
+            .texture(wool)
+            .facing(Facings::HORIZONTAL, Toward::Face)
+            .states(move |_, s| {
+                s.model_box_faces([1.33, 14.67, 14.0], [14.67, 16.0, 15.33], all("planks_oak"))
+                    .model_box_faces([1.33, -10.67, 13.33], [14.67, 14.67, 14.0], all(wool))
+                    .hitbox([1.33, 0.0, 13.0], [14.67, 16.0, 16.0])
+            })
+            .tab(&crate::tabs::COLORED);
+    }
+    // A hopper: a bowl, its neck and the spout `facing` down or out of a side.
+    r.block(Block::generated("hopper".to_string()))
+        .cutout()
+        .hardness(3.0)
+        .sound_group("metal")
+        .mined_by("pickaxe", 0)
+        .prop("facing", ["down", "north", "south", "west", "east"])
+        .states(|p, s| {
+            let s = s
+                .model_box([0.0, 10.0, 0.0], [16.0, 11.0, 16.0])
+                .model_box([0.0, 11.0, 0.0], [2.0, 16.0, 16.0])
+                .model_box([14.0, 11.0, 0.0], [16.0, 16.0, 16.0])
+                .model_box([2.0, 11.0, 0.0], [14.0, 16.0, 2.0])
+                .model_box([2.0, 11.0, 14.0], [14.0, 16.0, 16.0])
+                .model_box([4.0, 4.0, 4.0], [12.0, 10.0, 12.0])
+                .hitbox([0.0, 10.0, 0.0], [16.0, 16.0, 16.0])
+                .hitbox([4.0, 4.0, 4.0], [12.0, 10.0, 12.0]);
+            let (min, max) = match p.get("facing") {
+                "north" => ([6.0, 4.0, 0.0], [10.0, 8.0, 4.0]),
+                "south" => ([6.0, 4.0, 12.0], [10.0, 8.0, 16.0]),
+                "west" => ([0.0, 4.0, 6.0], [4.0, 8.0, 10.0]),
+                "east" => ([12.0, 4.0, 6.0], [16.0, 8.0, 10.0]),
+                _ => ([6.0, 0.0, 6.0], [10.0, 4.0, 10.0]),
+            };
+            s.model_box(min, max)
+        })
+        .tab(&crate::tabs::FUNCTIONAL);
+    r.block(Block::generated("hanging_roots".to_string()))
+        .plant()
+        .shares_cell_with("#water")
+        .sound_group("grass")
+        .tab(&crate::tabs::NATURAL);
+    // A skeleton's skull: on the floor turned by `rotation`, or on a wall (written facing north).
+    r.block(Block::generated("skeleton_skull".to_string()))
+        .not_solid()
+        .cutout()
+        .hardness(1.0)
+        .sound_group("stone")
+        .prop("rotation", ROTATIONS)
+        .states(|p, s| {
+            s.model_box([4.0, 0.0, 4.0], [12.0, 8.0, 12.0])
+                .tilted([8.0, 8.0, 8.0], Dir::Up, rotation(p))
+                .hitbox([4.0, 0.0, 4.0], [12.0, 8.0, 12.0])
+        })
+        .tab(&crate::tabs::BUILDING);
+    r.block(Block::generated("skeleton_wall_skull".to_string()))
+        .not_solid()
+        .cutout()
+        .hardness(1.0)
+        .sound_group("stone")
+        .texture("skeleton_skull")
+        .facing(Facings::HORIZONTAL, Toward::Face)
+        .states(|_, s| s.model_box([4.0, 4.0, 8.0], [12.0, 12.0, 16.0]))
+        .tab(&crate::tabs::BUILDING);
+    // A cauldron on four short feet, and with water to its `level` (1-3).
+    r.block(Block::generated("cauldron".to_string()))
+        .cutout()
+        .hardness(2.0)
+        .sound_group("metal")
+        .mined_by("pickaxe", 0)
+        .states(|_, s| cauldron(s))
+        .tab(&crate::tabs::FUNCTIONAL);
+    r.block(Block::generated("water_cauldron".to_string()))
+        .cutout()
+        .hardness(2.0)
+        .sound_group("metal")
+        .mined_by("pickaxe", 0)
+        .texture("cauldron")
+        .prop("level", ["1", "2", "3"])
+        .states(|p, s| {
+            let top = 6.0 + 3.0 * p.get("level").parse::<f32>().unwrap_or(3.0);
+            cauldron(s).model_box_faces([2.0, 4.0, 2.0], [14.0, top, 14.0], all("water_still"))
+        })
+        .tab(&crate::tabs::FUNCTIONAL);
+    r.block(Block::generated("composter".to_string()))
+        .cutout()
+        .hardness(0.6)
+        .sound_group("wood")
+        .states(|_, s| tub(s, 0.0))
+        .tab(&crate::tabs::FUNCTIONAL);
+    crate::fences::fence_of(r, "nether_brick_fence", "nether_bricks", "stone", "pickaxe");
+}
+
+/// A cauldron's tub on four feet.
+fn cauldron(s: State<'_>) -> State<'_> {
+    let s = tub(s, 3.0);
+    [([0.0, 0.0, 0.0], [4.0, 3.0, 4.0]), ([12.0, 0.0, 0.0], [16.0, 3.0, 4.0]), ([0.0, 0.0, 12.0], [4.0, 3.0, 16.0]), ([12.0, 0.0, 12.0], [16.0, 3.0, 16.0])]
+        .into_iter()
+        .fold(s, |s, (min, max)| s.model_box(min, max))
+}
+
 fn leak(s: String) -> &'static str {
     Box::leak(s.into_boxed_str())
 }
@@ -523,6 +767,7 @@ pub fn register(r: &mut Registry) {
     walls(r);
     rails(r);
     sea_and_caves(r);
+    decorations(r);
     shaped(r);
     for cube in CUBES {
         add(r, cube.name.to_string(), cube);
@@ -568,6 +813,11 @@ pub const SHAPED: &[&str] = &[
     "big_dripleaf_stem",
     "small_dripleaf",
     "cocoa",
+    "hopper",
+    "hanging_roots",
+    "skeleton_skull",
+    "cauldron",
+    "composter",
 ];
 
 /// The dyed shaped blocks: `<colour>_stained_glass_pane`, `<colour>_carpet`, `<colour>_candle`.
@@ -773,6 +1023,14 @@ mod tests {
             assert!(tex.join(format!("{t}.png")).exists(), "no texture {t}");
         }
         assert!(en.contains("block.base.rail =") && ru.contains("block.base.rail ="), "rail: no name");
+        // Batch 7: signs in their planks, banners in their wool, the rest in another's picture.
+        for n in sign_names().into_iter().chain(banner_names()).chain(DRAWN_AS.iter().map(|(n, _)| n.to_string())) {
+            let key = format!("block.base.{n} =");
+            assert!(en.contains(&key) && ru.contains(&key), "{n}: no name");
+        }
+        for t in SIGN_WOODS.iter().map(|w| format!("planks_{w}")).chain(DRAWN_AS.iter().map(|(_, t)| t.to_string())) {
+            assert!(tex.join(format!("{t}.png")).exists(), "no texture {t}");
+        }
         for n in bulb_names() {
             let key = format!("block.base.{n} =");
             assert!(en.contains(&key) && ru.contains(&key), "{n}: no name");
