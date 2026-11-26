@@ -2404,3 +2404,29 @@ block.base.quartz_block = Quartz Block
 shape.wall = {0} Wall
 # Minecraft's building set (mc_set.rs)
 block.base.fallen_leaves = Fallen Leaves
+# Minecraft's building set (mc_set.rs)
+block.base.copper_bulb = Copper Bulb
+block.base.exposed_copper_bulb = Exposed Copper Bulb
+block.base.weathered_copper_bulb = Weathered Copper Bulb
+block.base.oxidized_copper_bulb = Oxidized Copper Bulb
+# Minecraft's building set (mc_set.rs)
+block.base.sculk_catalyst = Sculk Catalyst
+block.base.barrel = Barrel
+block.base.spawner = Spawner
+block.base.vault = Vault
+block.base.trial_spawner = Trial Spawner
+block.base.sculk_sensor = Sculk Sensor
+block.base.sculk_shrieker = Sculk Shrieker
+block.base.decorated_pot = Decorated Pot
+block.base.flower_pot = Flower Pot
+block.base.oak_trapdoor = Oak Trapdoor
+block.base.spruce_trapdoor = Spruce Trapdoor
+block.base.birch_trapdoor = Birch Trapdoor
+block.base.jungle_trapdoor = Jungle Trapdoor
+block.base.acacia_trapdoor = Acacia Trapdoor
+block.base.dark_oak_trapdoor = Dark Oak Trapdoor
+block.base.mangrove_trapdoor = Mangrove Trapdoor
+block.base.copper_trapdoor = Copper Trapdoor
+block.base.exposed_copper_trapdoor = Exposed Copper Trapdoor
+block.base.weathered_copper_trapdoor = Weathered Copper Trapdoor
+block.base.oxidized_copper_trapdoor = Oxidized Copper Trapdoor

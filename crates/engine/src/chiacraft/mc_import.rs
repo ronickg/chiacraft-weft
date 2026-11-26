@@ -80,17 +80,35 @@ impl<'c> Resolver<'c> {
         {
             candidates.insert(0, m);
         }
+        let short = |n: &str| {
+            n.split('[')
+                .next()
+                .unwrap_or(n)
+                .rsplit(':')
+                .next()
+                .unwrap_or(n)
+                .to_string()
+        };
         let mut chosen = None;
         for (i, name) in candidates.iter().enumerate() {
-            if let Some(s) = self.c.state_by_name(name) {
+            if let Some(mut s) = self.c.state_by_name(name) {
+                // Our block of Minecraft's own name, named bare: it keeps every property of
+                // Minecraft's state it has too (a chest's or door's facing, a lamp's `lit`).
+                if !name.contains('[') && short(name) == short(mc).trim_start_matches("waxed_") {
+                    for &(k, v) in &parsed.props {
+                        s = self.c.state_with(s, k, v).unwrap_or(s);
+                    }
+                }
                 chosen = Some((s, i == 0 && exact));
                 break;
             }
         }
         let (s, exact) = chosen.unwrap_or((AIR, false));
-        if !exact {
-            let name = self.c.state_name(s);
-            log::debug!("mc import: {mc} stands in as {name} (no exact match)");
+        let name = self.c.state_name(s);
+        // Counted too when only the `mc` test package has it, or when the mapping takes a near block
+        // of ours on purpose (tuff as stone): the report lists every block the game lacks.
+        if !exact || name.starts_with("mc:") || short(&name) != short(mc) {
+            log::debug!("mc import: {mc} stands in as {name} (exact {exact})");
             self.stand_ins
                 .lock()
                 .unwrap()
@@ -459,9 +477,21 @@ pub fn maybe_import(meta: &mut WorldMeta, c: &Content) {
     }
     let mut stand_ins: Vec<(String, (String, u64))> = r.stand_ins.into_inner().unwrap().into_iter().collect();
     stand_ins.sort_by_key(|e| std::cmp::Reverse(e.1.1));
-    report += "stand-ins (minecraft state -> ours, blocks):\n";
-    for (mc, (ours, n)) in &stand_ins {
-        report += &format!("  {mc} -> {ours} {n}\n");
+    let package = |e: &(String, (String, u64, bool))| e.1.0.starts_with("mc:");
+    for (title, which) in [
+        (
+            "stand-ins (minecraft state -> ours, blocks)",
+            &(|e: &(String, (String, u64, bool))| !package(e) && !e.1.2) as &dyn Fn(&_) -> bool,
+        ),
+        ("near blocks of ours, mapped on purpose (minecraft state -> ours, blocks)", &|e: &(String, (String, u64, bool))| {
+            !package(e) && e.1.2
+        }),
+        ("only in the mc test package (minecraft state -> package block, blocks)", &package),
+    ] {
+        report += &format!("{title}:\n");
+        for (mc, (ours, n, _)) in stand_ins.iter().filter(|e| which(e)) {
+            report += &format!("  {mc} -> {ours} {n}\n");
+        }
     }
     let _ = std::fs::write(&marker, &report);
     log::info!("mc import: done in {:.0} s: {}", start.elapsed().as_secs_f64(), report.lines().take(3).collect::<Vec<_>>().join("; "));
