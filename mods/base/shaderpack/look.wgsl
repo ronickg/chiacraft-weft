@@ -3917,6 +3917,63 @@ fn under_water(c: vec3<f32>, rel: vec3<f32>) -> vec3<f32> {
     return out;
 }
 
+// The view from under water as Bliss's (composite3's under-water fog and composite2's water march,
+// method only; gap table #8, 11-26), where the land is lit from the physical sky. What is seen loses
+// its colours by the water's and dirt's absorption (red first), toward the deepest tone (8 blocks'
+// worth) as its mean goes, and fades to a dark wall lit by the sun's height by exp(-0.001 d^2) (d
+// not counting the way up); then eight steps spaced 11^u along the first 32 blocks add the light the
+// dirt scatters back: the sky's (x (0.3 v.y + 0.7)^1.5) and the sun's through the shadow map, the
+// fog's phase x 5 and caustic beams (stronger past 16 blocks), both x the eye's sky light (at least
+// 0.1). Replaced on this path: the hand teal, its grey 1/18 fade and the six noise beams.
+fn under_water_bliss(c: vec3<f32>, rel: vec3<f32>) -> vec3<f32> {
+    let p = palette();
+    let eps = vec3(0.2629, 0.0565, 0.01011) + 0.15 * vec3(0.65, 0.85, 1.05);
+    let scatter = 0.15 * 0.7 / 3.14;
+    let dist = length(rel);
+    let dir = rel / max(dist, 1e-4);
+    let l = light_dir();
+    // The seen point's colour, absorbed.
+    let absorbed = exp(-eps * dist);
+    let deepest = exp(-8.0 * eps);
+    let kept = mix(deepest, absorbed, clamp(dot(absorbed, vec3(1.0 / 3.0)), 0.0, 1.0));
+    let flat_d = length(vec3(rel.x, max(-rel.y, 0.0), rel.z));
+    let wall = vec3(1.0 / BLISS_UNITS) * clamp(l.y, 0.0, 1.0) * pow(dir.y * 0.3 + 0.7, 1.5) * deepest;
+    var out = mix(wall, c * kept, clamp(exp(-0.001 * flat_d * flat_d), 0.0, 1.0));
+    // The light scattered back along the first 32 blocks.
+    let len = min(dist, 32.0);
+    let low = clamp(scene.frame_look.y, 0.1, 1.0);
+    let phase = bank_phase(dot(dir, l)) * 5.0;
+    let ambient = p.ambient * pow(dir.y * 0.3 + 0.7, 1.5) * low;
+    let sun = p.sun * light_strength() * phase * low * abs(l.y);
+    let surface = water_surface();
+    let dither = fract(52.9829189 * fract(dot(rel.xz * 3.1 + rel.y, vec2(0.06711056, 0.00583715))));
+    var vl = vec3(0.0);
+    var through = vec3(1.0);
+    for (var i = 0; i < rolled(8); i++) {
+        let u = (f32(i) + dither) / 8.0;
+        let d = (pow(11.0, u) / 11.0 - 1.0 / 11.0) / (1.0 - 1.0 / 11.0);
+        let dd = pow(11.0, u) * log(11.0) / 8.0 / 10.0;
+        let at = dir * len * d;
+        let sh = shadow_at(at, vec3(0.0));
+        let shade = mix(1.0, sh.x, sh.y);
+        // Caustic beams: where the light came through the waves above, ridged noise with a mean of
+        // about 1 (ours, in place of Bliss's wave caustics), stronger past 16 blocks.
+        let wy = scene.eye.y + at.y;
+        let q = (at.xz + scene.eye.xz) + l.xz / max(l.y, 0.05) * (surface - wy);
+        let ridge = 1.0 - abs(noise3(vec3(q.x * 0.18, scene.params.w * 0.06, q.y * 0.18)) * 2.0 - 1.0);
+        let caustic = pow(ridge, 6.0) * 7.0;
+        let bubble = exp(-7.0 * clamp(1.0 - length(at) / 16.0, 0.0, 1.0));
+        let beams = caustic * mix(0.25, 10.0, bubble) + 0.75;
+        let direct = sun * shade * exp(-d * eps * 1.1) * beams;
+        let indirect = ambient * exp(-d * eps);
+        let light = (indirect + direct) * scatter;
+        let step = exp(-eps * dd * len);
+        vl += (light - light * step) / eps * through;
+        through *= step;
+    }
+    return out + vl;
+}
+
 // How much of what lies `rel` away (camera relative, `dist` its length) the air veils, per channel:
 // clear air's blue haze, the grey of fog and damp air, rain's mist (`haze_lit`). What is seen
 // through the water (`world.wgsl`) is veiled by it too.
@@ -4007,6 +4064,9 @@ fn haze_lit(c_in: vec3<f32>, rel: vec3<f32>, sky: f32) -> vec3<f32> {
     }
     let dist = length(rel);
     if !CALM && in_water() {
+        if land_from_sky() {
+            return under_water_bliss(c, rel);
+        }
         return under_water(c, rel);
     }
     if in_liquid() || !open_sky() {

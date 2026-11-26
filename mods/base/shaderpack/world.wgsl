@@ -1447,6 +1447,17 @@ fn water(in: VOut, albedo: vec4<f32>, see_through: bool) -> WaterLit {
     if !CALM && in_water() && abs(in.normal.y) <= 0.5 {
         discard;
     }
+    // Bliss's surface from below (all_translucent's Snell's window, method only; gap table #8, 11-26),
+    // where the land is lit from the physical sky: as much of it mirrors as (1.5 + n.view)^25, from
+    // 0.02, so straight up a round window shows the sky, the bank and the trees behind it, sharp at
+    // about 55-60 degrees off the vertical, and outside it the deep water's own tone (8 blocks of
+    // absorption, lit by the sun's height). It was an opaque glowing teal sheet.
+    if !CALM && in_water() && abs(in.normal.y) > 0.5 && v.y < 0.0 && land_from_sky() {
+        let n = -wave_normal(in.pos, in.dist, -v.y);
+        let f = mix(0.02, 1.0, pow(clamp(1.5 + dot(n, -v), 0.0, 1.0), 25.0));
+        let deep = exp(-8.0 * vec3(0.2629, 0.0565, 0.01011)) * clamp(light_dir().y, 0.0, 1.0) / BLISS_UNITS;
+        return WaterLit(deep, vec3(0.0), f);
+    }
     if !CALM && in_water() && abs(in.normal.y) > 0.5 && v.y < 0.0 {
         let window = smoothstep(0.55, 0.85, -v.y);
         let sky = mix(0.6, 2.4, window) * mix(0.15, 1.0, brightness_curve(in.light.x));
