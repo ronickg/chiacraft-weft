@@ -121,7 +121,8 @@ One noon shot of a lone pillar in both settles it.
 | 20 | 7b8084cd0 | shadow tint maps in the near cascade (engine) and `fs_shadow_tint`; the Bliss sun term takes the nearest pane's colour | far cascade none |
 | moon (ranked list #8) | 9ae586be8 | the night lit by phase alone (Bliss's linear \|4 - phase\|/4), from straight opposite the sun; the engine's night shadows from there too (`pack.cfg` `moon_opposite_sun`) | the drawn moon still lags by phase (kept); Bliss's night blue to confirm in a valid night shot |
 | fog hour windows | 24c554015 | `day_ticks` undoes Minecraft's celestial warp (Newton), so Bliss's morning/noon/evening/night windows and the stars run on world ticks; they sat ~800 ticks early | |
-| clouds off = none | this commit | `bc_on()` (`scene.soft_clouds.x`): with the clouds off, Bliss's cloud shadow (land, fog) and their share of the sky map and the sky's averages are gone too, as Bliss with VOLUMETRIC_CLOUDS off; rain at noon put the sun out with no cloud drawn | |
+| clouds off = none | b66822ed1 | `bc_on()` (`scene.soft_clouds.x`): with the clouds off, Bliss's cloud shadow (land, fog) and their share of the sky map and the sky's averages are gone too, as Bliss with VOLUMETRIC_CLOUDS off; rain at noon put the sun out with no cloud drawn | |
+| sky gates on bodies (ranked list #9) | this commit | `sun_on_body` on the Bliss path: the map, past it (L - 0.8) x 25, no sky-light gate under the map (particles already Bliss's in `light_weather`) | |
 | (build) | bf9dbeea0 | Windows main thread 8 MB: the driver's shader compiler overflowed 1 MB in `_chkstk` from d7abd08f6 on | |
 
 ---
