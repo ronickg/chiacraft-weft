@@ -2581,3 +2581,14 @@ block.base.lilac = Сирень
 block.base.rose_bush = Розовый куст
 block.base.peony = Пион
 block.base.calibrated_sculk_sensor = Калиброванный сенсор скалка
+# Minecraft's building set (mc_set.rs)
+block.base.poppy = Мак
+block.base.allium = Лук-резанец
+block.base.azure_bluet = Хаустония серая
+block.base.blue_orchid = Синяя орхидея
+block.base.cornflower = Василёк
+block.base.oxeye_daisy = Ромашка
+block.base.red_tulip = Красный тюльпан
+block.base.orange_tulip = Оранжевый тюльпан
+block.base.pink_tulip = Розовый тюльпан
+block.base.white_tulip = Белый тюльпан

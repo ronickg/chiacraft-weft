@@ -905,6 +905,20 @@ pub const PLATES: [(&str, &str); 12] = [
     ("heavy_weighted", "iron_block"),
 ];
 pub const TALL_FLOWERS: [&str; 4] = ["sunflower", "lilac", "rose_bush", "peony"];
+/// Minecraft's small flowers base has no flower of its own for (base has dandelion and lily of the valley),
+/// crossed planes in Minecraft's picture of the same name.
+pub const FLOWERS: [&str; 10] = [
+    "poppy",
+    "allium",
+    "azure_bluet",
+    "blue_orchid",
+    "cornflower",
+    "oxeye_daisy",
+    "red_tulip",
+    "orange_tulip",
+    "pink_tulip",
+    "white_tulip",
+];
 
 fn batch10(r: &mut Registry) {
     for (kind, texture) in PLATES {
@@ -927,6 +941,13 @@ fn batch10(r: &mut Registry) {
             .sound_group("grass")
             .prop("half", ["lower", "upper"])
             .states(move |p, s| s.texture(if p.is("half", "upper") { top } else { bottom }))
+            .tab(&crate::tabs::NATURAL);
+    }
+    for name in FLOWERS {
+        r.block(Block::generated(name.to_string()))
+            .plant()
+            .sound_group("grass")
+            .texture(name)
             .tab(&crate::tabs::NATURAL);
     }
     small(r, "calibrated_sculk_sensor", &[([0.0, 0.0, 0.0], [16.0, 8.0, 16.0])], 1, "stone", None);
@@ -1216,6 +1237,11 @@ mod tests {
             let key = format!("block.base.{kind}_pressure_plate =");
             assert!(en.contains(&key) && ru.contains(&key), "{kind}_pressure_plate: no name");
             assert!(tex.join(format!("{texture}.png")).exists() || tex.join(texture).is_dir(), "no texture {texture}");
+        }
+        for n in FLOWERS {
+            let key = format!("block.base.{n} =");
+            assert!(en.contains(&key) && ru.contains(&key), "{n}: no name");
+            assert!(tex.join(format!("{n}.png")).exists(), "no texture {n}");
         }
         for n in TALL_FLOWERS
             .iter()
