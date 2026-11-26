@@ -32,6 +32,8 @@ pub static FX_FAR_AO: Config<i32> = Config::named("fx_far_ao");
 /// the engine logs "no such effect" and the row changes nothing.
 pub static FX_VOLUME: Config<i32> = Config::named("fx_volume");
 pub static FX_SHAFTS: Config<i32> = Config::named("fx_shafts");
+/// Depth of field (the pack's `dof` effect, Bliss's method): 0 off, 1 low (fewer taps), 2 on.
+pub static FX_DOF: Config<i32> = Config::named("fx_dof");
 pub static FX_BLOOM: Config<i32> = Config::named("fx_bloom");
 
 static RENDER_SCALE: Config<f32> = Config::named("core:render_scale");
@@ -473,8 +475,9 @@ const FEATURES: [Feature; 6] = [
     },
     // The far shade from the sky between far crowns and at the foot of far steps.
     Feature { key: "shade_quality", parts: &["far_ao"], steps: [&[1.0], &[1.0], &[2.0], &[2.0], &[2.0]] },
-    // Bloom: its glow's levels, four (1) or six (2) (Look, 11-24).
-    Feature { key: "bloom_quality", parts: &["bloom_levels"], steps: [&[1.0], &[1.0], &[1.0], &[2.0], &[2.0]] },
+    // Bloom: its glow's levels, four (1) or eight (2) (Look, 11-24; eight as Bliss's reach, 11-26),
+    // and the depth of field, low or on.
+    Feature { key: "bloom_quality", parts: &["bloom_levels", "dof"], steps: [&[1.0, 1.0], &[1.0, 1.0], &[1.0, 2.0], &[2.0, 2.0], &[2.0, 2.0]] },
     // The screen effects' half-size parts (1) or every effect at full size (0): a cost row, which
     // the benches may move (Look, 11-24).
     Feature { key: "effect_quality", parts: &["effect_detail"], steps: [&[1.0], &[1.0], &[0.0], &[0.0], &[0.0]] },
@@ -894,7 +897,7 @@ fn row_ui(ui: &mut Ui, rows: &'static [Row], i: usize, step: fn(usize, i32)) {
 /// Players see the features' rows instead (Ronald, 11-24: the tuning "is more for developer
 /// things"). Traced shadows, reflections and the path tracer's denoiser only where the GPU traces
 /// rays (`traced`).
-const PARTS: [Row; 28] = [
+const PARTS: [Row; 29] = [
     Row {
         key: "shadows",
         values: &[0.0, 1.0, 2.0],
@@ -947,6 +950,8 @@ const PARTS: [Row; 28] = [
         shown: |v| word(["off", "on", "ultra"][(v as usize).min(2)]),
     },
     Row { key: "shafts", values: &[0.0, 1.0, 2.0], get: || FX_SHAFTS.get() as f64, set: |v| FX_SHAFTS.set(v as i32), shown: off_low_on },
+    // Depth of field as Bliss's (Ronald's profile has it on): focused on the middle of the view.
+    Row { key: "dof", values: &[0.0, 1.0, 2.0], get: || FX_DOF.get() as f64, set: |v| FX_DOF.set(v as i32), shown: off_low_on },
     // The far shade from the sky in the gaps between far crowns and at the foot of far steps
     // (Look, 11-06: Bliss's shading with distance, our own code).
     Row { key: "far_ao", values: &[0.0, 1.0, 2.0], get: || FX_FAR_AO.get() as f64, set: |v| FX_FAR_AO.set(v as i32), shown: off_low_on },
@@ -1174,6 +1179,7 @@ pub(crate) fn measured_rows(tab: crate::video_costs::Tab) -> Vec<crate::video_co
                 ("shafts", 0.4),
                 ("far_ao", 0.4),
                 ("bloom_levels", 0.4),
+                ("dof", 0.4),
                 ("effect_detail", 0.4),
             ];
             if GPU_RAY_QUERY.get() {
@@ -1260,6 +1266,7 @@ pub fn register(r: &mut Registry) {
     // says otherwise; off on the Low preset until the Mac's Retina numbers are in.
     crate::developer::video(r.config(&FX_VOLUME).int(1, 0, 2));
     crate::developer::video(r.config(&FX_SHAFTS).int(1, 0, 2));
+    crate::developer::video(r.config(&FX_DOF).int(2, 0, 2));
     crate::developer::video(r.config(&DEFAULTS).int(0, 0, 9));
     crate::developer::video(r.config(&FX_BLOOM).int(1, 0, 2));
     // Fantasy: Subtle's values by default (Research round 17; the master defaults to Subtle).
