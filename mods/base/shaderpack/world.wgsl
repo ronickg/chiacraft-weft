@@ -2105,12 +2105,24 @@ fn translucent(in: VOut) -> vec4<f32> {
         // (`sky_map_at`, without the sun's and moon's discs and the stars): before, the sky behind a
         // pane took the plain blend toward the pane's colour (deferred item, 11-26).
         if !is_water && land_from_sky() && scene.behind.z > 0.5 && albedo.a >= 0.1 {
+            // What lies behind takes the one fog from the eye to it first (Bliss's
+            // fogBehindTranslucent pass over the solid picture, method only; gap table "Fog behind
+            // translucents"), and the pane with it the one fog to the pane after (`fs_pre_taa`), as
+            // Bliss's main march: land far behind a pane had kept none past the glass.
             let px = vec2<i32>(in.clip.xy);
+            let size = vec2<f32>(textureDimensions(textures[u32(scene.behind.x)]));
+            let b = behind_at(in.clip.xy / size, size);
             var back = vec3(0.0);
-            if textureLoad(textures[u32(scene.behind.y)], px, 0).r > 0.0 {
+            if b.w > 0.0 {
                 back = textureLoad(textures[u32(scene.behind.x)], px, 0).rgb;
+                if one_fog_on() {
+                    back = one_fog(back, b.xyz);
+                }
             } else {
                 back = sky_map_at(normalize(in.rel));
+                if one_fog_on() {
+                    back = one_fog(back, normalize(in.rel) * MIST_MARCH_FAR);
+                }
             }
             let hue = normalize(albedo.rgb + vec3(1e-4)) * 0.9 + 0.1;
             let front = display(haze_lit(pre, in.rel, in.light.x));
