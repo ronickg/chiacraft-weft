@@ -1620,13 +1620,13 @@ fn fs_sky_map(in: CloudOut) -> @location(0) vec4<f32> {
 @fragment
 fn fs_screen_shade(in: CloudOut) -> @location(0) vec4<f32> {
     if fantasy_opt(OPT_SSAO) < 0.5 || !land_from_sky() || scene.behind.z < 0.5 || scene.taa.z < 0.5 {
-        return vec4(1.0, 0.0, 0.0, 1.0);
+        return vec4(1.0, 0.0, 1.0, 1.0);
     }
     let h = vec2<i32>(in.clip.xy);
     let px = h * 2;
     let p = shade_point(px);
     if p.w < 0.5 {
-        return vec4(1.0, 0.0, 0.0, 1.0);
+        return vec4(1.0, 0.0, 1.0, 1.0);
     }
     let z = (scene.taa_prev * vec4(p.xyz, 1.0)).w;
     var side = vec3(0.0);
@@ -1646,7 +1646,7 @@ fn fs_screen_shade(in: CloudOut) -> @location(0) vec4<f32> {
     }
     var n = cross(up, side);
     if dot(n, n) < 1e-12 {
-        return vec4(1.0, z, 0.0, 1.0);
+        return vec4(1.0, z, 1.0, 1.0);
     }
     n = normalize(n);
     if dot(n, p.xyz) > 0.0 {
@@ -1655,12 +1655,14 @@ fn fs_screen_shade(in: CloudOut) -> @location(0) vec4<f32> {
     let bayer = array<f32, 16>(0.0, 8.0, 2.0, 10.0, 12.0, 4.0, 14.0, 6.0, 3.0, 11.0, 1.0, 9.0, 15.0, 7.0, 13.0, 5.0);
     let b = vec2<i32>(h.x & 3, h.y & 3);
     AO_TURN = (bayer[b.x + b.y * 4] + 0.5) / 16.0;
-    return vec4(screen_ao(p.xyz, n), z, 0.0, 1.0);
+    let ao = screen_ao(p.xyz, n);
+    return vec4(ao, z, AO_SSS, 1.0);
 }
 
 // The screen shade's filter (Bliss's denoiser before its lighting's curve): the 4x4 half-size
 // pixels around (one whole turn pattern), each weighed by how near its depth lies to this one's,
-// so one surface's shade keeps off another's. r the shade, g the depth.
+// so one surface's shade keeps off another's. r the shade, g the depth, b the second term
+// (`AO_SSS`).
 @fragment
 fn fs_screen_shade_blur(in: CloudOut) -> @location(0) vec4<f32> {
     let raw = textures[u32(scene.screen_shade.y)];
@@ -1670,15 +1672,16 @@ fn fs_screen_shade_blur(in: CloudOut) -> @location(0) vec4<f32> {
     if own.g <= 0.0 {
         return own;
     }
-    var sum = 0.0;
+    var sum = vec2(0.0);
     var weight = 0.0;
     for (var k = 0; k < rolled(16); k++) {
         let t = textureLoad(raw, clamp(h + vec2(k % 4 - 1, k / 4 - 1), vec2(0), size - 1), 0);
         let w = exp(-abs(t.g - own.g) / (0.03 * own.g + 0.03)) * select(0.0, 1.0, t.g > 0.0);
-        sum += t.r * w;
+        sum += t.rb * w;
         weight += w;
     }
-    return vec4(sum / max(weight, 1e-4), own.g, 0.0, 1.0);
+    let m = sum / max(weight, 1e-4);
+    return vec4(m.x, own.g, m.y, 1.0);
 }
 
 // What the look works out once a frame (`client::frame_look`), drawn before the world: the palette,
