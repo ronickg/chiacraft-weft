@@ -1160,7 +1160,8 @@ gpu_struct! {
         pub place: [f32; 4],
         /// x its left in the picture, y its top, z how much of the picture high, w alpha.
         pub uv: [f32; 4],
-        /// Wind slope in x/z, unscrolled height phase at the strip's top, and rain flag.
+        /// Wind slope in x/z, unscrolled height phase at the strip's top, and a flag: 1 the grey
+        /// leaning rain, -1 vanilla's (the whole picture across the strip), 0 neither.
         pub wind: [f32; 4],
         /// x texture index, y light of the column (as `GpuParticle`), z a number of its own, w how
         /// much of the picture shows (0..255).
