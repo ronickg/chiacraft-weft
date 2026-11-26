@@ -64,7 +64,12 @@ Leaf litter and corals wait (name clash, water). Not yet seen in a run.
 Woods (Ronald 11-26, "Yes, own blocks"): jungle, dark oak, mangrove (log, stripped log, planks, leaves;
 planks in `#has_shapes` and `fences::WOODS`) and azalea/flowering azalea leaves, placeholders. Stairs and slabs
 of any `#has_shapes` material now import as base's shape in the same state (`base:oak_planks_stairs[..]`).
-Not yet: `*_wood` bark blocks (import as the log), mangrove roots, other stones' stairs/walls (batch 3).
+Not yet: `*_wood` bark blocks (import as the log), mangrove roots.
+Batch 3 (shapes): 25 more materials in `#has_shapes` (`mc_set::SHAPE_MATERIALS`: tuff, deepslate kinds, cut copper by age,
+blackstone, quartz, prismarine, smooth stone and sandstone, mossy stone bricks ...), walls (`<material>_wall`, 20 materials,
+joining like fences), six cubes they needed (mossy/cracked stone bricks, smooth stone, cobbled deepslate, smooth sandstone,
+quartz block). The import: stairs, slabs and walls in their state, a material we lack as the shape of what it imports
+as (andesite stairs: stone stairs), gates with facing and open. Not yet: nether brick and bamboo fences.
 Each new block: base block with a placeholder texture (Minecraft's only in the local pack), the importer's
 exact mapping, translation keys (en, ru), its progression tag, a part in `pieces.json` and a check.
 

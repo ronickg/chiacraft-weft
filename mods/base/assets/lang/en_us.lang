@@ -2386,3 +2386,12 @@ block.base.mangrove_fence = Mangrove Fence
 block.base.mangrove_fence_gate = Mangrove Fence Gate
 block.base.azalea_leaves = Azalea Leaves
 block.base.flowering_azalea_leaves = Flowering Azalea Leaves
+# Minecraft's building set (mc_set.rs)
+block.base.mossy_stone_bricks = Mossy Stone Bricks
+block.base.cracked_stone_bricks = Cracked Stone Bricks
+block.base.smooth_stone = Smooth Stone
+block.base.cobbled_deepslate = Cobbled Deepslate
+block.base.smooth_sandstone = Smooth Sandstone
+block.base.quartz_block = Quartz Block
+
+shape.wall = {0} Wall
