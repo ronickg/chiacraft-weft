@@ -22,6 +22,7 @@ Reach: `ssh -o HostKeyAlias=pc5090-windows -o UserKnownHostsFile=~/.ssh/known_ho
 | VS 2022 Build Tools, C++ workload (MSVC, Windows SDK) | `E:\BuildTools` | `vs_BuildTools.exe --quiet --installPath E:\BuildTools --add Microsoft.VisualStudio.Workload.VCTools --includeRecommended`; the installer and SDK keep a few GB on C: |
 | rustup, stable MSVC toolchain | `E:\rust` (`RUSTUP_HOME=E:\rust\rustup`, `CARGO_HOME=E:\rust\cargo`, user env vars) | `E:\rust\cargo\bin\cargo.exe` |
 | build env for `aws-lc-sys` | `AWS_LC_SYS_PREBUILT_NASM=1`, `CMAKE=E:\BuildTools\Common7\IDE\CommonExtensions\Microsoft\CMake\CMake\bin\cmake.exe` | no NASM or CMake on PATH; without these the build halts with "Missing dependency: cmake" |
+| LLVM (libclang for bindgen) | `E:\LLVM` (`LIBCLANG_PATH=E:\LLVM\bin`) | `winget install LLVM.LLVM --location E:\LLVM`; without it a bindgen crate halts with "Unable to find libclang" |
 | downloads | `E:\tools\dl` | installers |
 | Weft checkout and target dir | `E:\chiacraft` | from a git bundle of the branch (`deploy.sh`) |
 | older run tree (laptop-built a4e7c307b) | `C:\chiacraft` | to retire once E: builds |
