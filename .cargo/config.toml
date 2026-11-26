@@ -5,8 +5,9 @@ runner = "tools/macos-sign-run.sh"
 [target.x86_64-apple-darwin]
 runner = "tools/macos-sign-run.sh"
 
-# Windows: an 8 MB main thread (the default is 1 MB). The NVIDIA driver compiles pipelines on the
+# Windows: a 256 MB main thread reserve (the default is 1 MB; only touched pages are committed). The NVIDIA driver compiles pipelines on the
 # thread that asks, and on the main thread a pack's post shader ran it out of stack in `_chkstk`
 # (access violation right after the join, 5090 driver 621.40, 11-26); Linux's main thread has 8 MB.
+# 8 MB was not enough once the pack grew (the same crash 30 s after warm-up, 421debc0c).
 [target.x86_64-pc-windows-msvc]
-rustflags = ["-C", "link-arg=/STACK:8388608"]
+rustflags = ["-C", "link-arg=/STACK:268435456"]
