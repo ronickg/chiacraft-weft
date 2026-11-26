@@ -523,7 +523,13 @@ fn taa_motion_px(px: vec2<i32>, size: vec2<i32>) -> f32 {
 // not built: our Purkinje shift has no 0..1 strength to read.)
 fn bloomy_fog(uv: vec2<f32>, pass_: Pass) -> f32 {
     let rain = rain_amount();
-    let hidden = bank_hidden(view_rel(uv, pass_)) * (1.0 - 0.5 * rain);
+    var hidden = bank_hidden(view_rel(uv, pass_)) * (1.0 - 0.5 * rain);
+    // As the fog's own dimming (`fog_march_parts`' `seen`): only as much as the eye's sky light
+    // (cubed) lets it dim, as Bliss mixes its fog's absorbance by it; in a cave at night about 0.6 of
+    // the picture was mixed to the bloom where Bliss's stays clear (gap table #18, 11-26).
+    if land_from_sky() {
+        hidden *= clamp((eye_sky_k() - 0.01) / 0.99, 0.0, 1.0);
+    }
     var k = clamp(hidden * 1.25 * 0.75 * (1.0 + rain), 0.0, 1.0);
     // Where a drop or flake lies, less of it (Bliss's composite3, method only: x clamp(1 - (drops x
     // 5)^2)): its rain shows only as these clearer streaks through the bloomy fog. The drops' cover
