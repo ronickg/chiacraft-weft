@@ -358,7 +358,39 @@ pub fn block(mc: &str) -> (Vec<String>, bool) {
         "kelp" | "kelp_plant" => near(&["base:kelp", "base:water"]),
         "brown_mushroom" => near(&["base:mushroom_brown", AIR]),
         "red_mushroom" => near(&["base:mushroom_red", AIR]),
-        "torch" | "wall_torch" => near(&["base:torch", AIR]),
+        // Torches on the face they are on (Minecraft's wall torch `facing` away from its wall, as
+        // base's); soul torches as ours (Bliss parity, 11-26: they were air).
+        "torch" | "soul_torch" => near(&["base:torch[facing=up]", "base:torch", AIR]),
+        "wall_torch" | "soul_wall_torch" => {
+            let f = s.prop("facing").unwrap_or("north");
+            (vec![format!("base:torch[facing={f}]"), "base:torch".into(), AIR.into()], n == "wall_torch")
+        }
+        // Base's redstone torch, `attach` the block it stands on or hangs from, `power` its `lit`.
+        "redstone_torch" | "redstone_wall_torch" => {
+            let attach = match s.prop("facing") {
+                Some(f) => opposite(f),
+                None => "down",
+            };
+            let power = if s.prop("lit") == Some("false") { "off" } else { "on" };
+            (vec![format!("base:redstone_torch[attach={attach},power={power}]"), "base:redstone_torch".into(), AIR.into()], true)
+        }
+        // Base's repeater and comparator, laid flat and out of the side Minecraft's `facing` is
+        // away from (its `facing` is the input side, toward the player who placed it).
+        "repeater" | "comparator" => {
+            let front = opposite(s.prop("facing").unwrap_or("north"));
+            let on = s.prop("powered") == Some("true");
+            let state = if n == "repeater" {
+                let delay = s.prop("delay").unwrap_or("1");
+                format!("attach=down,delay={delay},front={front},power={}", if on { "on" } else { "off" })
+            } else {
+                let mode = s.prop("mode").unwrap_or("compare");
+                format!("attach=down,front={front},mode={mode},power={}", if on { 15 } else { 0 })
+            };
+            (vec![format!("base:{n}[{state}]"), format!("base:{n}"), AIR.into()], true)
+        }
+        // NVIDIA's RTX showcase lighthouse lamp (a mod's block): base's lantern, light 15, where the
+        // `mc` package has no `copper_beacon` (it was stone; Bliss parity 11-26).
+        "rtx-remix-renderer:copper_beacon" => near(&["base:lantern", "base:glowstone", AIR]),
         // Light blocks keep their light: the sea lantern was air (its name holds `lantern`, a small
         // thing) and the redstone lamp stone (NVIDIA's showcase, w12). Fire has no block of ours.
         "sea_lantern" => own_or(&["base:glowstone", "base:stone"]),
@@ -710,6 +742,14 @@ mod tests {
         assert_eq!(block("minecraft:sea_pickle[pickles=3,waterlogged=true]").0[0], "base:sea_pickle");
         assert_eq!(block("minecraft:redstone_wire[east=side,north=none,power=0,south=none,west=side]").0[0], "base:redstone");
         assert_eq!(block("minecraft:potted_dead_bush").0[0], "base:flower_pot");
+        assert_eq!(block("minecraft:redstone_wall_torch[facing=east,lit=true]").0[0], "base:redstone_torch[attach=west,power=on]");
+        assert_eq!(block("minecraft:soul_wall_torch[facing=south]").0[0], "base:torch[facing=south]");
+        assert_eq!(block("rtx-remix-renderer:copper_beacon").0[0], "base:lantern");
+        assert_eq!(block("minecraft:red_candle[candles=2,lit=true,waterlogged=false]").0[0], "base:red_candle");
+        assert_eq!(
+            block("minecraft:repeater[delay=2,facing=north,locked=false,powered=false]").0[0],
+            "base:repeater[attach=down,delay=2,front=south,power=off]"
+        );
         assert_eq!(block("minecraft:cave_vines_plant[berries=true]").0[0], "base:cave_vines_plant");
         assert_eq!(block("minecraft:dead_horn_coral_block").0[0], "base:dead_horn_coral_block");
         assert_eq!(block("minecraft:bamboo[age=1,leaves=large,stage=0]").0[0], "base:bamboo");

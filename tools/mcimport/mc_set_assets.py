@@ -52,7 +52,8 @@ WORD_RGB = [("dead_", (130, 123, 119)), ("mossy_stone_bricks", (112, 121, 96)), 
             ("composter", (115, 78, 41)),
             ("tube_coral_block", (49, 87, 206)), ("bubble_coral_block", (161, 24, 160)),
             ("fire_coral_block", (167, 38, 47)), ("horn_coral_block", (216, 199, 66)), ("chiseled_sandstone", (216, 203, 155)),
-            ("beehive", (180, 146, 90))]
+            ("beehive", (180, 146, 90)), ("repeating_command_block", (110, 80, 160)), ("chain_command_block", (90, 150, 120)),
+            ("command_block", (180, 130, 100)), ("target", (225, 200, 180))]
 
 
 def colour(n):
@@ -328,7 +329,9 @@ RU_SINGLE.update({"bamboo": "Бамбук", "cave_vines": "Пещерные ли
                   "dead_tube_coral_block": "Мёртвый блок трубчатого коралла", "dead_brain_coral_block": "Мёртвый блок мозгового коралла",
                   "dead_bubble_coral_block": "Мёртвый блок пузырчатого коралла", "dead_fire_coral_block": "Мёртвый блок огненного коралла",
                   "dead_horn_coral_block": "Мёртвый блок рогового коралла", "chiseled_sandstone": "Резной песчаник",
-                  "beehive": "Улей"})
+                  "beehive": "Улей", "command_block": "Командный блок",
+                  "repeating_command_block": "Повторяющийся командный блок", "chain_command_block": "Цепной командный блок",
+                  "target": "Мишень"})
 names += re.findall(r'"(\w+)"', src.split("pub const PLANTS")[1].split("];")[0])
 # Doors (doors.rs MC_DOORS): each kind's picture, its leaf in the left half, and names.
 DOOR = {"spruce": ((114, 84, 48), "Еловая дверь"), "birch": ((196, 179, 123), "Берёзовая дверь"),
