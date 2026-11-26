@@ -937,10 +937,22 @@ impl Terrain {
                 .flatten()
                 .collect()
         });
+        // Cubes lit as open sky under one of these that covers them (Weft bug: a column's ground
+        // comes before what is above it, and its top was taken for open sky for good).
+        let overlit: Vec<IVec3> = if def.sky_light {
+            let read = Read(&self.cubes);
+            new.iter().flat_map(|&p| crate::world::light::overlit_below(&read, p)).collect()
+        } else {
+            Vec::new()
+        };
         let mut map = Map(&mut self.cubes);
         let mut lighter = Lighter::new(&mut map, c, def.sky_light);
         for ch in 0..4u8 {
             lighter.spread(ch as usize, seeds.iter().filter(|s| s.1 == ch).map(|s| (s.0, s.2)));
+        }
+        if !overlit.is_empty() {
+            crate::diag::TERRAIN_UNSKIED.add(overlit.len() as u64);
+            lighter.unsky(&overlit);
         }
         let changed = std::mem::take(&mut lighter.changed);
         crate::diag::TERRAIN_JOINED.add(new.len() as u64);
@@ -975,9 +987,19 @@ impl Terrain {
     /// other cubes whose light changed.
     fn light_sent(&mut self, pos: IVec3) -> FxHashSet<IVec3> {
         let c: &Content = content();
+        let overlit = if c.dims[self.dim as usize].sky_light {
+            crate::world::light::overlit_below(&Read(&self.cubes), pos)
+        } else {
+            Vec::new()
+        };
         let mut map = Sent { cubes: &mut self.cubes, server: &self.server, sent: pos };
         let mut lighter = Lighter::new(&mut map, c, c.dims[self.dim as usize].sky_light);
         lighter.light_prelit(pos);
+        // A cube made here under it, lit as open sky before it came (`insert_waiting`).
+        if !overlit.is_empty() {
+            crate::diag::TERRAIN_UNSKIED.add(overlit.len() as u64);
+            lighter.unsky(&overlit);
+        }
         let mut changed = std::mem::take(&mut lighter.changed);
         changed.remove(&pos);
         changed

@@ -47,6 +47,8 @@ pub static TERRAIN_FINISHED: Counter = Counter::new();
 pub static TERRAIN_FINISH_NS: Counter = Counter::new();
 pub static TERRAIN_JOINED: Counter = Counter::new();
 pub static TERRAIN_BUSY_NS: Counter = Counter::new();
+/// Cells lit as open sky under a cube that came later, their sky light taken back (`light::unsky`).
+pub static TERRAIN_UNSKIED: Counter = Counter::new();
 /// Near cubes' meshes handed to the GPU on the frame thread (`WorldRenderer::upload`), and the time.
 pub static UPLOADS: Counter = Counter::new();
 pub static UPLOAD_NS: Counter = Counter::new();
@@ -431,6 +433,10 @@ impl Reporter {
             if cubes + steps > 0 {
                 log::debug!(target: "light", "{cubes} cubes lit, {steps} flood steps in {secs:.1} s");
             }
+        }
+        let unskied = TERRAIN_UNSKIED.take();
+        if unskied > 0 {
+            log::info!(target: "light", "{unskied} cells lit as open sky under a cube that came later: sky light taken back");
         }
         if on(Channel::Load, Level::Debug) {
             let (gpu, fin, fin_ns, joined, busy) =
