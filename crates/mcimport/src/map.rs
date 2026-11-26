@@ -393,7 +393,29 @@ pub fn block(mc: &str) -> (Vec<String>, bool) {
             _ => {
                 let facing = opposite(s.prop("facing").unwrap_or("north"));
                 let (hinge, open) = (s.prop("hinge").unwrap_or("left"), s.prop("open").unwrap_or("false"));
-                (vec![format!("base:oak_door[facing={facing},hinge={hinge},open={open}]"), "base:oak_door".into(), AIR.into()], n == "oak_door")
+                let state = format!("[facing={facing},hinge={hinge},open={open}]");
+                // Base's door of its own kind (`doors::MC_DOORS`), else the oak door.
+                let kind = n.strip_suffix("_door").unwrap_or(n);
+                let ours = [
+                    "oak",
+                    "spruce",
+                    "birch",
+                    "jungle",
+                    "acacia",
+                    "dark_oak",
+                    "mangrove",
+                    "cherry",
+                    "copper",
+                    "exposed_copper",
+                    "weathered_copper",
+                    "oxidized_copper",
+                ]
+                .contains(&kind);
+                let mut v = vec![format!("base:oak_door{state}"), "base:oak_door".into(), AIR.into()];
+                if ours && kind != "oak" {
+                    v.insert(0, format!("base:{n}{state}"));
+                }
+                (v, ours)
             }
         },
         // Every button as base's stone button, on the face it is on: Minecraft's `facing` is
@@ -674,7 +696,9 @@ mod tests {
         assert_eq!(block("minecraft:piston_head[facing=up]").0[0], "base:piston_head");
         assert_eq!(block("minecraft:brown_wall_banner[facing=north]").0[0], "base:brown_wall_banner");
         assert_eq!(block("minecraft:tripwire_hook[attached=false,facing=north,powered=false]").0, vec![AIR.to_string()]);
-        assert_eq!(block("minecraft:spruce_door[facing=east,half=lower,hinge=right,open=true,powered=false]").0[0], "base:oak_door[facing=west,hinge=right,open=true]");
+        assert_eq!(block("minecraft:spruce_door[facing=east,half=lower,hinge=right,open=true,powered=false]").0[0], "base:spruce_door[facing=west,hinge=right,open=true]");
+        assert_eq!(block("minecraft:waxed_oxidized_copper_door[facing=east,half=lower,hinge=right,open=false,powered=false]").0[0], "base:oxidized_copper_door[facing=west,hinge=right,open=false]");
+        assert_eq!(block("minecraft:bamboo_door[facing=east,half=lower,hinge=right,open=true,powered=false]").0[0], "base:oak_door[facing=west,hinge=right,open=true]");
         assert_eq!(block("minecraft:oak_door[facing=east,half=upper,hinge=right,open=true,powered=false]").0, vec![AIR.to_string()]);
         assert_eq!(block("minecraft:oak_button[face=wall,facing=north,powered=false]").0[0], "base:stone_button[attach=south,front=up,power=off]");
         assert!(after_1_21_1("minecraft:leaf_litter[facing=east,segment_amount=2]"));
