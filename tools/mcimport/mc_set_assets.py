@@ -27,7 +27,7 @@ DYE_RGB = {"white": (233, 236, 236), "orange": (240, 118, 19), "magenta": (189, 
            "yellow": (248, 197, 39), "lime": (112, 185, 25), "pink": (237, 141, 172), "gray": (62, 68, 71),
            "light_gray": (142, 142, 134), "cyan": (21, 137, 145), "purple": (121, 42, 172), "blue": (53, 57, 157),
            "brown": (114, 71, 40), "green": (84, 109, 27), "red": (160, 39, 34), "black": (20, 21, 25)}
-WORD_RGB = [("mossy_stone_bricks", (112, 121, 96)), ("cracked_stone_bricks", (114, 113, 113)),
+WORD_RGB = [("dead_", (130, 123, 119)), ("mossy_stone_bricks", (112, 121, 96)), ("cracked_stone_bricks", (114, 113, 113)),
             ("smooth_stone", (158, 158, 158)), ("cobbled_deepslate", (77, 77, 80)), ("smooth_sandstone", (223, 214, 170)),
             ("quartz_block", (235, 229, 222)), ("fallen_leaves", (150, 104, 52)), ("sculk_sensor", (20, 60, 75)), ("sculk_shrieker", (40, 50, 45)),
             ("sculk_catalyst", (30, 40, 45)), ("decorated_pot", (150, 80, 60)), ("flower_pot", (120, 64, 46)),
@@ -49,7 +49,10 @@ WORD_RGB = [("mossy_stone_bricks", (112, 121, 96)), ("cracked_stone_bricks", (11
             ("note_block", (100, 66, 50)), ("mangrove_roots", (75, 60, 39)), ("cartography_table", (103, 84, 62)),
             ("smithing_table", (57, 58, 70)), ("nether_bricks", (44, 22, 26)), ("hopper", (67, 67, 70)),
             ("hanging_roots", (161, 116, 92)), ("skeleton_skull", (196, 196, 188)), ("cauldron", (60, 60, 64)),
-            ("composter", (115, 78, 41))]
+            ("composter", (115, 78, 41)),
+            ("tube_coral_block", (49, 87, 206)), ("bubble_coral_block", (161, 24, 160)),
+            ("fire_coral_block", (167, 38, 47)), ("horn_coral_block", (216, 199, 66)), ("chiseled_sandstone", (216, 203, 155)),
+            ("beehive", (180, 146, 90))]
 
 
 def colour(n):
@@ -161,7 +164,7 @@ def en(n):
         for d in dyes:
             if n == f"{d}_{k}":
                 return d.replace("_", " ").title() + " " + e
-    special = {"emerald_block": "Block of Emerald", "netherite_block": "Block of Netherite",
+    special = {"cave_vines_plant": "Cave Vines", "emerald_block": "Block of Emerald", "netherite_block": "Block of Netherite",
                "raw_copper_block": "Block of Raw Copper", "raw_gold_block": "Block of Raw Gold",
                "chiseled_quartz_block": "Chiseled Quartz Block", "deepslate_lapis_ore": "Deepslate Lapis Lazuli Ore",
                "lapis_ore": "Lapis Lazuli Ore", "bamboo_block": "Block of Bamboo"}
@@ -305,6 +308,28 @@ for w in sign_woods:
     names += [f"{w}_sign", f"{w}_wall_sign", f"{w}_hanging_sign", f"{w}_wall_hanging_sign"]
 RU_KIND.update({"banner": ("Banner", "флаг", "m"), "wall_banner": ("Banner", "флаг", "m")})
 names += [f"{d}_{k}" for d in dyes for k in ("banner", "wall_banner")]
+# Batch 8 plants (mc_set.rs PLANTS, PLANT_PICTURES): names; pictures with holes but the azalea's top.
+PLANT_RGB = {"bamboo_stalk": (93, 144, 19), "bamboo_small_leaves": (81, 130, 30), "bamboo_large_leaves": (81, 130, 30),
+             "cave_vines": (80, 106, 42), "cave_vines_lit": (220, 140, 50), "cave_vines_plant": (80, 106, 42),
+             "cave_vines_plant_lit": (220, 140, 50), "azalea_top": (101, 124, 47), "azalea_side": (101, 124, 47),
+             "azalea_plant": (95, 75, 45), "flowering_azalea_top": (112, 112, 70), "flowering_azalea_side": (112, 112, 70),
+             "pink_petals": (240, 160, 200), "spore_blossom": (205, 95, 160), "soul_fire": (60, 210, 220)}
+for t in re.findall(r'"(\w+)"', src.split("pub const PLANT_PICTURES")[1].split("];")[0]):
+    pth = os.path.join(TEX, t + ".png")
+    if not os.path.exists(pth):
+        rgb = PLANT_RGB[t]
+        png(pth, rgb + (255,), tuple(max(0, v - 40) for v in rgb) + (255,), not t.endswith("_top"))
+        made += 1
+RU_SINGLE.update({"bamboo": "Бамбук", "cave_vines": "Пещерные лианы", "cave_vines_plant": "Пещерные лианы",
+                  "azalea": "Азалия", "flowering_azalea": "Цветущая азалия", "pink_petals": "Розовые лепестки",
+                  "spore_blossom": "Спороцвет", "soul_fire": "Огонь душ",
+                  "tube_coral_block": "Блок трубчатого коралла", "bubble_coral_block": "Блок пузырчатого коралла",
+                  "fire_coral_block": "Блок огненного коралла", "horn_coral_block": "Блок рогового коралла",
+                  "dead_tube_coral_block": "Мёртвый блок трубчатого коралла", "dead_brain_coral_block": "Мёртвый блок мозгового коралла",
+                  "dead_bubble_coral_block": "Мёртвый блок пузырчатого коралла", "dead_fire_coral_block": "Мёртвый блок огненного коралла",
+                  "dead_horn_coral_block": "Мёртвый блок рогового коралла", "chiseled_sandstone": "Резной песчаник",
+                  "beehive": "Улей"})
+names += re.findall(r'"(\w+)"', src.split("pub const PLANTS")[1].split("];")[0])
 # Doors (doors.rs MC_DOORS): each kind's picture, its leaf in the left half, and names.
 DOOR = {"spruce": ((114, 84, 48), "Еловая дверь"), "birch": ((196, 179, 123), "Берёзовая дверь"),
         "jungle": ((160, 115, 80), "Тропическая дверь"), "acacia": ((168, 90, 50), "Акациевая дверь"),

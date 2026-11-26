@@ -150,6 +150,18 @@ pub const CUBES: &[Cube] = &[
     c("cartography_table", "wood", 2.5, Solid),
     c("smithing_table", "wood", 2.5, Solid),
     c("nether_bricks", "stone", 2.0, Solid),
+    // Batch 8: Minecraft's coral blocks base lacked (brain's is base's own), dead ones, and more.
+    c("tube_coral_block", "stone", 1.5, Solid),
+    c("bubble_coral_block", "stone", 1.5, Solid),
+    c("fire_coral_block", "stone", 1.5, Solid),
+    c("horn_coral_block", "stone", 1.5, Solid),
+    c("dead_tube_coral_block", "stone", 1.5, Solid),
+    c("dead_brain_coral_block", "stone", 1.5, Solid),
+    c("dead_bubble_coral_block", "stone", 1.5, Solid),
+    c("dead_fire_coral_block", "stone", 1.5, Solid),
+    c("dead_horn_coral_block", "stone", 1.5, Solid),
+    c("chiseled_sandstone", "stone", 0.8, Solid),
+    c("beehive", "wood", 0.6, Solid),
 ];
 
 /// The dye colours' sets: `<colour>_<kind>` for each kind. Red, green and blue stained glass are
@@ -760,6 +772,124 @@ fn decorations(r: &mut Registry) {
     crate::fences::fence_of(r, "nether_brick_fence", "nether_bricks", "stone", "pickaxe");
 }
 
+/// Batch 8, plants the RTX demo world has many of: bamboo (`age` its girth, `leaves`), cave vines
+/// and their stems (`berries` glow 14, as Minecraft's: 6,752 lit in the demo world), azalea bushes,
+/// pink petals, spore blossoms and soul fire (light 10). Placeholder pictures, named as Minecraft's.
+pub const PLANTS: [&str; 8] =
+    ["bamboo", "cave_vines", "cave_vines_plant", "azalea", "flowering_azalea", "pink_petals", "spore_blossom", "soul_fire"];
+/// The pictures they are drawn in.
+pub const PLANT_PICTURES: [&str; 15] = [
+    "bamboo_stalk",
+    "bamboo_small_leaves",
+    "bamboo_large_leaves",
+    "cave_vines",
+    "cave_vines_lit",
+    "cave_vines_plant",
+    "cave_vines_plant_lit",
+    "azalea_top",
+    "azalea_side",
+    "azalea_plant",
+    "flowering_azalea_top",
+    "flowering_azalea_side",
+    "pink_petals",
+    "spore_blossom",
+    "soul_fire",
+];
+
+/// Two upright planes crossed through the cell's middle, drawn in `texture` (a plant's cross).
+fn cross<'s>(s: State<'s>, texture: &'static str, height: f32) -> State<'s> {
+    const NO: (&str, [f32; 4]) = ("", abi::UV_NO_FACE);
+    let face = (texture, [0.0, 16.0 - height, 16.0, 16.0]);
+    let plane = [NO, NO, NO, NO, face, face];
+    s.model_box_faces([0.0, 0.0, 7.99], [16.0, height, 8.01], plane)
+        .tilted([8.0, 8.0, 8.0], Dir::Up, 45.0)
+        .model_box_faces([0.0, 0.0, 7.99], [16.0, height, 8.01], plane)
+        .tilted([8.0, 8.0, 8.0], Dir::Up, -45.0)
+}
+
+fn plants(r: &mut Registry) {
+    const NO: (&str, [f32; 4]) = ("", abi::UV_NO_FACE);
+    r.block(Block::generated("bamboo".to_string()))
+        .not_solid()
+        .cutout()
+        .hardness(1.0)
+        .sound_group("wood")
+        .texture("bamboo_stalk")
+        .prop("age", ["0", "1"])
+        .prop("leaves", ["none", "small", "large"])
+        .states(|p, s| {
+            let s = if p.is("age", "1") {
+                s.model_box([6.5, 0.0, 6.5], [9.5, 16.0, 9.5])
+            } else {
+                s.model_box([7.0, 0.0, 7.0], [9.0, 16.0, 9.0])
+            };
+            let s = s.hitbox([6.5, 0.0, 6.5], [9.5, 16.0, 9.5]);
+            match p.get("leaves") {
+                "small" => cross(s, "bamboo_small_leaves", 16.0),
+                "large" => cross(s, "bamboo_large_leaves", 16.0),
+                _ => s,
+            }
+        })
+        .tab(&crate::tabs::NATURAL);
+    for name in ["cave_vines", "cave_vines_plant"] {
+        let lit = leak(format!("{name}_lit"));
+        r.block(Block::generated(name.to_string()))
+            .plant()
+            .climbable()
+            .sound_group("grass")
+            .prop("berries", ["false", "true"])
+            .states(move |p, s| if p.is("berries", "true") { s.texture(lit).light(14) } else { s })
+            .tab(&crate::tabs::NATURAL);
+    }
+    // A leafy top half on a crossed stem.
+    for name in ["azalea", "flowering_azalea"] {
+        let (top, side) = (leak(format!("{name}_top")), leak(format!("{name}_side")));
+        r.block(Block::generated(name.to_string()))
+            .cutout()
+            .hardness(0.0)
+            .sound_group("grass")
+            .texture(top)
+            .states(move |_, s| {
+                let side = (side, [0.0, 0.0, 16.0, 8.0]);
+                let top = (top, [0.0, 0.0, 16.0, 16.0]);
+                let s = s.model_box_faces([0.0, 8.0, 0.0], [16.0, 16.0, 16.0], [side, side, top, top, side, side]);
+                cross(s, "azalea_plant", 8.0)
+            })
+            .tab(&crate::tabs::NATURAL);
+    }
+    // Petals flat a little over the ground (every `flower_amount` drawn whole).
+    r.block(Block::generated("pink_petals".to_string()))
+        .not_solid()
+        .cutout()
+        .hardness(0.0)
+        .sound_group("grass")
+        .texture("pink_petals")
+        .states(|_, s| {
+            let face = ("pink_petals", [0.0, 0.0, 16.0, 16.0]);
+            s.model_box_faces([0.0, 2.95, 0.0], [16.0, 3.0, 16.0], [NO, NO, face, face, NO, NO])
+                .hitbox([0.0, 0.0, 0.0], [16.0, 3.0, 16.0])
+        })
+        .tab(&crate::tabs::NATURAL);
+    // A flower flat under a ceiling.
+    r.block(Block::generated("spore_blossom".to_string()))
+        .not_solid()
+        .cutout()
+        .hardness(0.0)
+        .sound_group("grass")
+        .texture("spore_blossom")
+        .states(|_, s| {
+            let face = ("spore_blossom", [0.0, 0.0, 16.0, 16.0]);
+            s.model_box_faces([1.0, 15.95, 1.0], [15.0, 16.0, 15.0], [NO, NO, face, face, NO, NO])
+                .hitbox([2.0, 13.0, 2.0], [14.0, 16.0, 14.0])
+        })
+        .tab(&crate::tabs::NATURAL);
+    r.block(Block::generated("soul_fire".to_string()))
+        .plant()
+        .light(10)
+        .drops_nothing()
+        .tab(&crate::tabs::NATURAL);
+}
+
 /// A cauldron's tub on four feet.
 fn cauldron(s: State<'_>) -> State<'_> {
     let s = tub(s, 3.0);
@@ -784,6 +914,7 @@ pub fn register(r: &mut Registry) {
     rails(r);
     sea_and_caves(r);
     decorations(r);
+    plants(r);
     shaped(r);
     for cube in CUBES {
         add(r, cube.name.to_string(), cube);
@@ -1042,6 +1173,13 @@ mod tests {
         for k in crate::doors::MC_DOORS {
             assert!(en.contains(&format!("block.base.{k}_door =")) && ru.contains(&format!("block.base.{k}_door =")), "{k}_door: no name");
             assert!(tex.join(format!("door_{k}.png")).exists(), "no texture door_{k}");
+        }
+        for n in PLANTS {
+            let key = format!("block.base.{n} =");
+            assert!(en.contains(&key) && ru.contains(&key), "{n}: no name");
+        }
+        for t in PLANT_PICTURES {
+            assert!(tex.join(format!("{t}.png")).exists(), "no texture {t}");
         }
         // Batch 7: signs in their planks, banners in their wool, the rest in another's picture.
         for n in sign_names()
