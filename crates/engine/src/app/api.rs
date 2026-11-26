@@ -48,6 +48,14 @@ pub fn mc_121() -> bool {
     *ON.get_or_init(|| launch_options().contains_key("mc-121"))
 }
 
+/// chiacraft: the plain look, with no shader pack on (or under `--mc-121`), is vanilla's: no rain
+/// veil, no rain mist and no froxel mist, and vanilla 1.21.1's terrain fog where no distant terrain
+/// is drawn (`Client::vanilla_fog`). Ronald, 11-26: "we should be able to like turn off shaders and
+/// then it should pretty much look like Minecraft". The haze belongs to the shader pack.
+pub fn plain() -> bool {
+    mc_121() || crate::settings::shader_pack().is_none()
+}
+
 /// chiacraft, test only: `--bliss-sun`, Bliss's sun for like-for-like shots against it: Minecraft's
 /// clock (no day swing, as `mc_days`) but the path still leaned, as Bliss leans it
 /// (`sunPathRotation`, 35 degrees by default; base's sun leans 35 too). With `--sun-tilt <degrees>`

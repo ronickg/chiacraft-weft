@@ -3872,8 +3872,8 @@ impl Client {
             weather: [self.wind.x, self.wind.y, self.fog.max(evening_mist_floor(self.sun())), self.thunder()],
             eye: [cam.pos.x.rem_euclid(8192.0) as f32, cam.pos.y as f32, cam.pos.z.rem_euclid(8192.0) as f32, self.moon_light()],
             ground: [self.snow_cover, self.snowing, self.dust, self.aurora],
-            // w: 1 under the test switch `--mc-121` (vanilla 1.21.1's terrain fog, `world.wgsl`).
-            behind: [self.behind[0], self.behind[1], self.behind[2], crate::app::api::mc_121() as u32 as f32],
+            // w: bit 1 vanilla 1.21.1's terrain fog (`vanilla_fog`, `world.wgsl`), bit 2 the plain look (`api::plain`: no rain veil).
+            behind: [self.behind[0], self.behind[1], self.behind[2], (self.vanilla_fog() as u32 + 2 * crate::app::api::plain() as u32) as f32],
             clouds: self.sky.cloud_shade[0],
             cloud_cells: self.sky.cloud_shade[1],
             moon: self.moon(),
@@ -4440,7 +4440,8 @@ impl Client {
         // Soft clouds trace against the copy of the world (`behind`), made after this.
         self.sky.soft_possible = self.behind[2] > 0.5;
         // The mist's volume, when there is mist and the eye is out of liquids (`fog_through`).
-        self.sky.froxels_possible = self.fog >= 0.005 && self.eye_liquid().is_none();
+        // Not in the plain look (`api::plain`): vanilla has no mist; it is the shader pack's.
+        self.sky.froxels_possible = self.fog >= 0.005 && self.eye_liquid().is_none() && !crate::app::api::plain();
         let ticks = self.smooth_time();
         let weather_ticks = ticks - self.world.time as f64 + self.world.ticks as f64;
         // chiacraft: the sky draws the dimension's cloud picture (our soft clouds and the pack's
