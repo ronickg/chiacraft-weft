@@ -21,7 +21,7 @@ shaped_dyed = re.findall(r'"(\w+)"', src.split("pub const SHAPED_DYED")[1].split
 shaped_all = shaped + [f"{d}_{k}" for k in shaped_dyed for d in dyes]
 own_picture = [n for n in shaped_all if not (n.endswith("pane") or n.endswith("carpet") or n == "dirt_path")]
 own_picture += ["dirt_path_side", "dirt_path_top"]
-HOLES = ("dripleaf_stem", "small_dripleaf", "coral", "spawner", "vault", "fallen_leaves", "vine", "lichen", "vein", "cobweb", "dripstone", "amethyst", "bud", "iron_bars", "chain")
+HOLES = ("roots", "dripleaf_stem", "small_dripleaf", "coral", "spawner", "vault", "fallen_leaves", "vine", "lichen", "vein", "cobweb", "dripstone", "amethyst", "bud", "iron_bars", "chain")
 
 DYE_RGB = {"white": (233, 236, 236), "orange": (240, 118, 19), "magenta": (189, 68, 179), "light_blue": (58, 175, 217),
            "yellow": (248, 197, 39), "lime": (112, 185, 25), "pink": (237, 141, 172), "gray": (62, 68, 71),
@@ -45,7 +45,11 @@ WORD_RGB = [("mossy_stone_bricks", (112, 121, 96)), ("cracked_stone_bricks", (11
             ("dripstone", (129, 102, 89)), ("soul_lantern", (70, 140, 150)), ("lantern", (210, 150, 60)),
             ("chain", (60, 64, 75)), ("end_rod", (235, 225, 220)), ("candle", (225, 200, 150)), ("iron_bars", (110, 110, 110)),
             ("dirt_path", (148, 122, 65)), ("sea_pickle", (106, 113, 42)), ("big_dripleaf_stem", (90, 120, 40)),
-            ("big_dripleaf", (112, 145, 46)), ("small_dripleaf", (93, 130, 44)), ("cocoa", (145, 85, 38))]
+            ("big_dripleaf", (112, 145, 46)), ("small_dripleaf", (93, 130, 44)), ("cocoa", (145, 85, 38)),
+            ("note_block", (100, 66, 50)), ("mangrove_roots", (75, 60, 39)), ("cartography_table", (103, 84, 62)),
+            ("smithing_table", (57, 58, 70)), ("nether_bricks", (44, 22, 26)), ("hopper", (67, 67, 70)),
+            ("hanging_roots", (161, 116, 92)), ("skeleton_skull", (196, 196, 188)), ("cauldron", (60, 60, 64)),
+            ("composter", (115, 78, 41))]
 
 
 def colour(n):
@@ -148,6 +152,9 @@ def ru_adj(adj, g):
 
 
 def en(n):
+    # Minecraft names a thing on a wall as it names it standing (an oak sign, a red banner).
+    if n.endswith(("_wall_sign", "_wall_hanging_sign", "_wall_skull", "_wall_banner")):
+        return en(n.replace("_wall_", "_", 1))
     if n in ("lapis_block",):
         return "Block of Lapis Lazuli"
     for k, (e, _, _) in RU_KIND.items():
@@ -274,6 +281,30 @@ for k, (rgb, adj) in CORAL.items():
                       f"{k}_coral_wall_fan": f"{adj} коралловый веер"})
     names += [f"{k}_coral", f"{k}_coral_fan", f"{k}_coral_wall_fan"]
 names.append("rail")
+# Batch 7 (mc_set.rs decorations): signs draw in their wood's planks, banners in their dye's wool; the rest
+# have a picture above, or another's (DRAWN_AS).
+RU_SINGLE.update({"note_block": "Нотный блок", "mangrove_roots": "Мангровые корни", "cartography_table": "Стол картографа",
+                  "smithing_table": "Кузнечный стол", "nether_bricks": "Незерские кирпичи", "hopper": "Воронка",
+                  "hanging_roots": "Свисающие корни", "skeleton_skull": "Череп скелета", "skeleton_wall_skull": "Череп скелета",
+                  "cauldron": "Котёл", "water_cauldron": "Котёл с водой", "composter": "Компостер",
+                  "nether_brick_fence": "Забор из незерских кирпичей"})
+names += ["skeleton_wall_skull", "water_cauldron", "nether_brick_fence"]
+RU_SIGN_WOOD = {"oak": ("Дубовая", "Дубовая подвесная"), "spruce": ("Еловая", "Еловая подвесная"),
+                "birch": ("Берёзовая", "Берёзовая подвесная"), "jungle": ("Тропическая", "Тропическая подвесная"),
+                "acacia": ("Акациевая", "Акациевая подвесная"), "dark_oak": ("Табличка из тёмного дуба", "Подвесная табличка из тёмного дуба"),
+                "mangrove": ("Мангровая", "Мангровая подвесная"), "cherry": ("Вишнёвая", "Вишнёвая подвесная")}
+sign_woods = re.findall(r'"(\w+)"', src.split("pub const SIGN_WOODS")[1].split("];")[0])
+for w in sign_woods:
+    plain, hanging = RU_SIGN_WOOD[w]
+    if w == "dark_oak":
+        ru_plain, ru_hanging = plain, hanging
+    else:
+        ru_plain, ru_hanging = plain + " табличка", hanging + " табличка"
+    RU_SINGLE.update({f"{w}_sign": ru_plain, f"{w}_wall_sign": ru_plain, f"{w}_hanging_sign": ru_hanging,
+                      f"{w}_wall_hanging_sign": ru_hanging})
+    names += [f"{w}_sign", f"{w}_wall_sign", f"{w}_hanging_sign", f"{w}_wall_hanging_sign"]
+RU_KIND.update({"banner": ("Banner", "флаг", "m"), "wall_banner": ("Banner", "флаг", "m")})
+names += [f"{d}_{k}" for d in dyes for k in ("banner", "wall_banner")]
 for lang, path in LANG.items():
     text = open(path).read()
     add = [f"block.base.{n} = {en(n) if lang == 'en' else ru(n)}" for n in names if f"block.base.{n} =" not in text]
