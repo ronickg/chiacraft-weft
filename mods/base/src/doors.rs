@@ -4,11 +4,39 @@ use weft_sdk::*;
 
 pub use base_api::blocks::OAK_DOOR;
 
+/// Minecraft's other doors, for imported worlds (`mc_set.rs`, RTX parity): each wood base has planks
+/// for, and copper by age (its waxed ones import as these). They work as the oak door does, drawn in
+/// `door_<kind>`; none is crafted yet.
+pub const MC_DOORS: [&str; 11] = [
+    "spruce",
+    "birch",
+    "jungle",
+    "acacia",
+    "dark_oak",
+    "mangrove",
+    "cherry",
+    "copper",
+    "exposed_copper",
+    "weathered_copper",
+    "oxidized_copper",
+];
+
 pub fn register(r: &mut Registry) {
-    r.block(&OAK_DOOR)
+    door(r.block(&OAK_DOOR), "door_oak", "wood").tab(&crate::tabs::REDSTONE);
+    r.shaped(&base_api::recipes::CRAFTING, "oak_door", 3, &["pp", "pp", "pp"], &[('p', "oak_planks")]);
+    for kind in MC_DOORS {
+        let texture: &'static str = Box::leak(format!("door_{kind}").into_boxed_str());
+        let sound = if kind.ends_with("copper") { "metal" } else { "wood" };
+        door(r.block(Block::generated(format!("{kind}_door"))), texture, sound).tab(&crate::tabs::REDSTONE);
+    }
+}
+
+/// A door drawn in `texture` (its leaf 16 wide and 32 tall in the picture's left half).
+fn door<'a>(b: BlockBuilder<'a>, texture: &'static str, sound: &str) -> BlockBuilder<'a> {
+    b
         // Its particles and anything showing the block whole (chiacraft: there is no `oak_door` picture).
-        .texture("door_oak")
-        .sound_group("wood")
+        .texture(texture)
+        .sound_group(sound)
         .facing(Facings::HORIZONTAL, Toward::Player)
         .prop("open", ["false", "true"])
         .prop("hinge", ["right", "left"])
@@ -19,7 +47,7 @@ pub fn register(r: &mut Registry) {
             let side = (hit.x - 0.5) * f64::from(left.x) + (hit.z - 0.5) * f64::from(left.z);
             props.set("hinge", if side > 0.0 { "left" } else { "right" });
         })
-        .states(|p, s| {
+        .states(move |p, s| {
             let (open, left) = (p.is("open", "true"), p.is("hinge", "left"));
             let (min, max) = match (open, left) {
                 (false, _) => ([0.0; 3], [16.0, 32.0, 3.0]),
@@ -32,7 +60,7 @@ pub fn register(r: &mut Registry) {
             let face = |f: usize| {
                 let (w, h) = [(size[2], size[1]), (size[0], size[2]), (size[0], size[1])][f / 2];
                 let [u0, u1] = if left ^ (f == reverse.face() as usize) { [w / 2.0, 0.0] } else { [0.0, w / 2.0] };
-                ("door_oak", [u0, 0.0, u1, h / 2.0])
+                (texture, [u0, 0.0, u1, h / 2.0])
             };
             s.cutout()
                 .model_box_faces(min, max, std::array::from_fn(face))
@@ -53,6 +81,4 @@ pub fn register(r: &mut Registry) {
                 crate::player_sounds::door(&e.world(), e.pos(), None);
             }
         })
-        .tab(&crate::tabs::REDSTONE);
-    r.shaped(&base_api::recipes::CRAFTING, "oak_door", 3, &["pp", "pp", "pp"], &[('p', "oak_planks")]);
 }

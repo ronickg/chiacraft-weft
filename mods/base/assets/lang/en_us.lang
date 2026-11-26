@@ -2531,3 +2531,15 @@ block.base.red_banner = Red Banner
 block.base.red_wall_banner = Red Banner
 block.base.black_banner = Black Banner
 block.base.black_wall_banner = Black Banner
+# Minecraft's building set (mc_set.rs)
+block.base.spruce_door = Spruce Door
+block.base.birch_door = Birch Door
+block.base.jungle_door = Jungle Door
+block.base.acacia_door = Acacia Door
+block.base.dark_oak_door = Dark Oak Door
+block.base.mangrove_door = Mangrove Door
+block.base.cherry_door = Cherry Door
+block.base.copper_door = Copper Door
+block.base.exposed_copper_door = Exposed Copper Door
+block.base.weathered_copper_door = Weathered Copper Door
+block.base.oxidized_copper_door = Oxidized Copper Door

@@ -2524,3 +2524,15 @@ block.base.red_banner = Красный флаг
 block.base.red_wall_banner = Красный флаг
 block.base.black_banner = Чёрный флаг
 block.base.black_wall_banner = Чёрный флаг
+# Minecraft's building set (mc_set.rs)
+block.base.spruce_door = Еловая дверь
+block.base.birch_door = Берёзовая дверь
+block.base.jungle_door = Тропическая дверь
+block.base.acacia_door = Акациевая дверь
+block.base.dark_oak_door = Дверь из тёмного дуба
+block.base.mangrove_door = Мангровая дверь
+block.base.cherry_door = Вишнёвая дверь
+block.base.copper_door = Медная дверь
+block.base.exposed_copper_door = Потемневшая медная дверь
+block.base.weathered_copper_door = Выветренная медная дверь
+block.base.oxidized_copper_door = Окисленная медная дверь
