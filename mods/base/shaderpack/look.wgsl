@@ -2325,6 +2325,28 @@ fn bc_r(q: vec2<f32>, cell: f32) -> f32 {
 fn bc_b(q: vec2<f32>, cell: f32) -> f32 {
     return clamp(0.5 + (bc_value2(q / cell, 11) - 0.5) * 0.843, 0.0, 1.0);
 }
+// Bliss's caustics (waterBump.glsl's waterCaustics, method only), where the land is lit from the
+// physical sky (the water's floor, `water()`, and the beams under water, `water_view_bliss`-style march): the floor point slid along the light to the y = 0 plane, the same three turned taps
+// of its wave noise as `wave_bliss_height`, each folded to ((|2n - 1| x 2 - 1)^2), and
+// exp((1 + 5 sqrt(large)) x (mean - 0.5)): broad soft patches that darken as well as brighten,
+// drift with the waves and lean with the sun.
+fn caustics_bliss(w: vec3<f32>) -> f32 {
+    let l = light_dir();
+    var p = (w - l / select(l.y, -1e-3, abs(l.y) < 1e-3) * w.y).xz;
+    let cell = 23.4 / 512.0;
+    let large = max(bc_b(p / 600.0, cell), 0.1);
+    let a = 2.39996;
+    let rot = mat2x2<f32>(cos(a), sin(a), -sin(a), cos(a));
+    let tiles = array<vec2<f32>, 3>(vec2(48.0, 12.0), vec2(12.0, 48.0), vec2(32.0, 32.0));
+    var sum = 0.0;
+    for (var i = 0; i < 3; i++) {
+        p = rot * p;
+        let n = bc_b(p / tiles[i] + vec2(large * 0.5 + scene.params.w * 0.035), cell);
+        let f = abs(abs(n * 2.0 - 1.0) * 2.0 - 1.0);
+        sum += f * f;
+    }
+    return exp((1.0 + 5.0 * sqrt(large)) * (sum / 3.0 - 0.5));
+}
 fn bc_r3(p: vec3<f32>, cell: vec2<f32>) -> f32 {
     return max(0.235 + (noise3(vec3(p.x / cell.x, p.y / cell.y, p.z / cell.x)) - 0.5) * 0.725, 0.0);
 }
@@ -4079,12 +4101,9 @@ fn under_water_bliss(c: vec3<f32>, rel: vec3<f32>) -> vec3<f32> {
         let at = dir * len * d;
         let sh = shadow_at(at, vec3(0.0));
         let shade = mix(1.0, sh.x, sh.y);
-        // Caustic beams: where the light came through the waves above, ridged noise with a mean of
-        // about 1 (ours, in place of Bliss's wave caustics), stronger past 16 blocks.
-        let wy = scene.eye.y + at.y;
-        let q = (at.xz + scene.eye.xz) + l.xz / max(l.y, 0.05) * (surface - wy);
-        let ridge = 1.0 - abs(noise3(vec3(q.x * 0.18, scene.params.w * 0.06, q.y * 0.18)) * 2.0 - 1.0);
-        let caustic = pow(ridge, 6.0) * 7.0;
+        // Caustic beams: Bliss's wave caustics (`caustics_bliss`) at the step's world point,
+        // stronger past 16 blocks.
+        let caustic = caustics_bliss(at + scene.eye.xyz);
         let bubble = exp(-7.0 * clamp(1.0 - length(at) / 16.0, 0.0, 1.0));
         let beams = caustic * mix(0.25, 10.0, bubble) + 0.75;
         let direct = sun * shade * exp(-d * eps * 1.1) * beams;

@@ -1366,28 +1366,6 @@ fn water_depth_seen(in: VOut) -> f32 {
 }
 
 // Light playing on the bottom through the waves (`p` world xz): bright crossing lines that drift.
-// Bliss's caustics (waterBump.glsl's waterCaustics, method only), where the land is lit from the
-// physical sky: the floor point slid along the light to the y = 0 plane, the same three turned taps
-// of its wave noise as `wave_bliss_height`, each folded to ((|2n - 1| x 2 - 1)^2), and
-// exp((1 + 5 sqrt(large)) x (mean - 0.5)): broad soft patches that darken as well as brighten,
-// drift with the waves and lean with the sun.
-fn caustics_bliss(w: vec3<f32>) -> f32 {
-    let l = light_dir();
-    var p = (w - l / select(l.y, -1e-3, abs(l.y) < 1e-3) * w.y).xz;
-    let cell = 23.4 / 512.0;
-    let large = max(bc_b(p / 600.0, cell), 0.1);
-    let a = 2.39996;
-    let rot = mat2x2<f32>(cos(a), sin(a), -sin(a), cos(a));
-    let tiles = array<vec2<f32>, 3>(vec2(48.0, 12.0), vec2(12.0, 48.0), vec2(32.0, 32.0));
-    var sum = 0.0;
-    for (var i = 0; i < 3; i++) {
-        p = rot * p;
-        let n = bc_b(p / tiles[i] + vec2(large * 0.5 + scene.params.w * 0.035), cell);
-        let f = abs(abs(n * 2.0 - 1.0) * 2.0 - 1.0);
-        sum += f * f;
-    }
-    return exp((1.0 + 5.0 * sqrt(large)) * (sum / 3.0 - 0.5));
-}
 fn caustics(p: vec2<f32>) -> f32 {
     let t = scene.params.w;
     let q = p * 0.8;
