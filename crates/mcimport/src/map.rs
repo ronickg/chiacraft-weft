@@ -335,15 +335,24 @@ pub fn block(mc: &str) -> (Vec<String>, bool) {
         "fern" => near(&["base:fern", "base:sword_fern", "base:tall_grass"]),
         "dead_bush" | "short_dry_grass" | "tall_dry_grass" => near(&["base:dead_bush", AIR]),
         "dandelion" => one("base:dandelion"),
-        "poppy" | "red_tulip" | "rose_bush" => near(&["base:rose", "base:dandelion"]),
+        "poppy" | "red_tulip" => near(&["base:rose", "base:dandelion"]),
         "cornflower" | "blue_orchid" => near(&["base:lupine", "base:rose"]),
         "lily_of_the_valley" | "oxeye_daisy" | "azure_bluet" | "white_tulip" => {
             near(&["base:lily_of_the_valley", "base:wood_anemone", "base:dandelion"])
         }
-        "allium" | "pink_tulip" | "orange_tulip" | "lilac" | "peony" => near(&["base:foxglove", "base:rose"]),
-        "sunflower" => {
+        "allium" | "pink_tulip" | "orange_tulip" => near(&["base:foxglove", "base:rose"]),
+        // Minecraft's tall flowers (`mc_set.rs` batch 10), both halves; else a near flower of ours
+        // below and nothing above.
+        "sunflower" | "lilac" | "rose_bush" | "peony" => {
             let half = s.prop("half").unwrap_or("lower");
-            (vec![format!("base:wild_sunflower[half={half}]"), if half == "lower" { "base:dandelion".into() } else { AIR.into() }], false)
+            let near = if n == "rose_bush" {
+                "base:rose"
+            } else if n == "sunflower" {
+                "base:dandelion"
+            } else {
+                "base:foxglove"
+            };
+            (vec![format!("base:{n}[half={half}]"), if half == "lower" { near.into() } else { AIR.into() }], true)
         }
         // 26.3's wildflowers: flat little clusters on the forest floor. Our dandelion stands up and
         // showed as a meadow of them, so none (the pixel diff against vanilla is closer without).
@@ -742,6 +751,8 @@ mod tests {
         assert_eq!(block("minecraft:sea_pickle[pickles=3,waterlogged=true]").0[0], "base:sea_pickle");
         assert_eq!(block("minecraft:redstone_wire[east=side,north=none,power=0,south=none,west=side]").0[0], "base:redstone");
         assert_eq!(block("minecraft:potted_dead_bush").0[0], "base:flower_pot");
+        assert_eq!(block("minecraft:sunflower[half=upper]").0[0], "base:sunflower[half=upper]");
+        assert_eq!(block("minecraft:oak_pressure_plate[powered=false]").0[0], "base:oak_pressure_plate");
         assert_eq!(block("minecraft:redstone_wall_torch[facing=east,lit=true]").0[0], "base:redstone_torch[attach=west,power=on]");
         assert_eq!(block("minecraft:soul_wall_torch[facing=south]").0[0], "base:torch[facing=south]");
         assert_eq!(block("rtx-remix-renderer:copper_beacon").0[0], "base:lantern");
