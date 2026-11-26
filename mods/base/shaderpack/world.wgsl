@@ -2001,6 +2001,20 @@ fn translucent(in: VOut) -> vec4<f32> {
         let g = glass_lit(in, albedo, !is_water);
         pre = g.rgb;
         a = g.a;
+        // Bliss's glass tint (composite3's Glass_Tint, on in Ronald's profile; method only, gap table
+        // #17, 11-26), where the land is lit from the physical sky: what lies behind a pane of 0.1
+        // opacity or more takes the pane's hue (its colour without its brightness, x 0.9 + 0.1)
+        // before the pane goes over it. Done here from the solid world's copy (`scene.behind`), so
+        // only where something solid stands behind; over the sky the plain blend.
+        if !is_water && land_from_sky() && scene.behind.z > 0.5 && albedo.a >= 0.1 {
+            let px = vec2<i32>(in.clip.xy);
+            if textureLoad(textures[u32(scene.behind.y)], px, 0).r > 0.0 {
+                let back = textureLoad(textures[u32(scene.behind.x)], px, 0).rgb;
+                let hue = normalize(albedo.rgb + vec3(1e-4)) * 0.9 + 0.1;
+                let front = display(haze_lit(pre, in.rel, in.light.x));
+                return vec4(back * hue * (1.0 - a) + front * a, 1.0);
+            }
+        }
     }
     return vec4(below + display(haze_lit(pre, in.rel, in.light.x)), a);
 }
