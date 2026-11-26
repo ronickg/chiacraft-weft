@@ -7,6 +7,7 @@ pub mod environment;
 pub mod frame_look;
 pub mod froxels;
 pub mod screen_shade;
+pub mod sky_map;
 pub mod gizmo;
 pub mod glow;
 pub mod ground_map;
@@ -3893,6 +3894,7 @@ impl Client {
             taa_prev: [[0.0; 4]; 4],
             taa_prev_inv: [[0.0; 4]; 4],
             screen_shade: [0.0; 4],
+            sky_map: [0.0; 4],
             taa_frame: [self.taa_out as f32, crate::post::motion() as u32 as f32, self.motion_out as f32, 0.0],
             dlss: [crate::post::mip_bias(), 0.0, 0.0, 0.0],
             cloud_shadow: [0.0; 4],
@@ -4495,6 +4497,7 @@ impl Client {
         scene.frame_look[3] = self.exposure_last as f32;
         scene.froxels = self.sky.froxels.scene;
         scene.screen_shade = self.sky.screen_shade.scene;
+        scene.sky_map = self.sky.sky_map.scene;
         scene.cloud_shadow = self.sky.cloud_shadow.scene;
         scene.cloud_shadow[2] = self.cave;
         gpu.mapped(scene_buf)[..size_of::<Scene>()].copy_from_slice(bytemuck::bytes_of(&scene));

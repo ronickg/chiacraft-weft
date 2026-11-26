@@ -2538,6 +2538,15 @@ fn bc_ground_sky(sun: vec3<f32>, moon: vec3<f32>, moon_k: f32, mean: vec3<f32>) 
     let a = atm_march(down, sun, moon, moon_k, atm_background(mean), 4, 2);
     return atm_rain(a.light, down, a.through, mean);
 }
+// The sky and its clouds seen along `dir` (unit), from this frame's panorama (`fs_sky_map`, the
+// engine's `client::sky_map`; gap table #16, 11-26), or the sky alone where there is none.
+fn sky_map_at(dir: vec3<f32>) -> vec3<f32> {
+    if scene.sky_map.x < 0.5 {
+        return sky_color(dir);
+    }
+    let uv = vec2(atan2(dir.z, dir.x) / 6.2831853 + 0.5, acos(clamp(dir.y, -1.0, 1.0)) / 3.14159265);
+    return textureSampleLevel(textures[u32(scene.sky_map.x) - 1u], linear_clamp, uv, 0.0).rgb;
+}
 fn bc_sky_read() -> vec3<f32> {
     if scene.frame_look.x > 0.5 {
         return textureLoad(textures[u32(scene.frame_look.x) - 1u], vec2(5, 0), 0).rgb;

@@ -86,6 +86,19 @@ fn reflect_bliss() -> f32 {
     return clamp(scene.options[11][0], 0.0, 1.0);
 }
 
+// The pack's sky and clouds over every direction (`scene.sky_map`, drawn on its Bliss path, where the
+// land is lit from the physical sky: base's options 70 and 71 and the frame's look), which its water
+// already mirrors (gap table #16, 11-26). Then a hit only swaps that sky for what the screen shows
+// there, as Bliss mixes its sky map and its SSR by the hit before one Fresnel, and a miss adds
+// nothing: blended over the whole water it took the Fresnel twice ((1 - F)^2 of the body).
+fn reflect_map_on() -> bool {
+    return scene.sky_map.x > 0.5 && scene.frame.x > 0.5 && scene.frame_look.x > 0.5 && scene.options[17][2] > 0.5 && scene.options[17][3] > 0.5;
+}
+fn reflect_map_sky(dir: vec3<f32>) -> vec3<f32> {
+    let uv = vec2(atan2(dir.z, dir.x) / 6.2831853 + 0.5, acos(clamp(dir.y, -1.0, 1.0)) / 3.14159265);
+    return textureSampleLevel(textures[u32(scene.sky_map.x) - 1u], linear_clamp, uv, 0.0).rgb;
+}
+
 // Where `rel` (camera relative) lands on the screen, and its depth there.
 fn reflect_project(rel: vec3<f32>) -> vec4<f32> {
     let c = scene.view_proj * vec4(rel, 1.0);
@@ -197,6 +210,10 @@ fn reflect_result(p: PostPixel) -> vec4<f32> {
         dist += step;
         step *= grow;
     }
+    let map = reflect_map_on() && !solid;
+    if hit.x < 0.0 && map {
+        return vec4(0.0);
+    }
     if hit.x < 0.0 {
         // Nothing in the way: the sky that way, from the screen where it shows there (its clouds,
         // the sun), so the water is not a flat painted blue.
@@ -247,6 +264,12 @@ fn reflect_result(p: PostPixel) -> vec4<f32> {
     // than the Fresnel share: the water's own body under it is dark, so what it mirrors carries.
     // That extra fades looking steeply down, where the water shows its body more than what it mirrors.
     let steep = smoothstep(0.5, 0.9, dot(-v, n));
+    if map {
+        // What the water shows of the sky that way swapped for what the screen shows (alpha 0:
+        // added, `apply`).
+        let swap = clamp(fresnel, 0.0, 0.97) * mask * edge * near;
+        return vec4((mirrored - reflect_map_sky(normalize(vec3(r.x, max(r.y, 0.03), r.z)))) * swap, 0.0);
+    }
     let amount = clamp(fresnel + select(0.15 * (1.0 - steep) * (1.0 - reflect_bliss()), 0.0, solid), 0.0, 0.97) * mask * edge * near;
     return vec4(mirrored * amount, amount);
 }
@@ -258,5 +281,5 @@ fn apply(p: PostPixel) -> vec4<f32> {
         return p.color;
     }
     let r = reflect_result(p);
-    return vec4(p.color.rgb * (1.0 - r.a) + r.rgb, p.color.a);
+    return vec4(max(p.color.rgb * (1.0 - r.a) + r.rgb, vec3(0.0)), p.color.a);
 }

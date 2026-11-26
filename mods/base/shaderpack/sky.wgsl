@@ -1592,6 +1592,31 @@ fn shade_point(px: vec2<i32>) -> vec4<f32> {
 // solid world at its first full-size pixel, its face from the nearer neighbour each way (so an
 // edge takes the face it stands on), and `screen_ao` there, its turn a 4x4 pattern
 // (`fs_screen_shade_blur` sums each one whole). r the shade, g its depth (last frame's view w).
+// The sky and its clouds over every direction (the engine's `client::sky_map`, 256 x 128, longitude
+// across, the zenith at the top), as Bliss's sky map (method only; gap table #16, 11-26): what
+// mirrors the sky reads it where the screen doesn't show it, so off-screen reflections have clouds.
+// Bliss's three layers marched with a fixed dither (the panorama has no history to average a
+// moving one), over the sky as the land's reflections see it. Where the land is not lit from the
+// physical sky, or under cover or in a liquid, the sky alone.
+@fragment
+fn fs_sky_map(in: CloudOut) -> @location(0) vec4<f32> {
+    let size = max(scene.sky_map.zw, vec2(1.0));
+    let uv = in.clip.xy / size;
+    let lon = (uv.x - 0.5) * 6.2831853;
+    let theta = uv.y * 3.14159265;
+    let dir = vec3(sin(theta) * cos(lon), cos(theta), sin(theta) * sin(lon));
+    sky_seen = 1.0;
+    let sky_c = sky_color(dir);
+    sky_seen = 0.0;
+    if !land_from_sky() || !open_sky() || in_liquid() || scene.rt.x > 2.5 || dir.y <= 0.0 {
+        return vec4(sky_c, 1.0);
+    }
+    let ign = fract(52.9829189 * fract(dot(in.clip.xy, vec2(0.06711056, 0.00583715))));
+    let ign_x = fract(52.9829189 * fract(dot(in.clip.xy + vec2(23.0, 61.0), vec2(0.06711056, 0.00583715))));
+    let c = bc_clouds(dir, BC_SKY_FAR, vec2(ign_x, ign), palette().sun, bc_sky_read());
+    return vec4(sky_c * c.a + c.rgb, 1.0);
+}
+
 @fragment
 fn fs_screen_shade(in: CloudOut) -> @location(0) vec4<f32> {
     if fantasy_opt(OPT_SSAO) < 0.5 || !land_from_sky() || scene.behind.z < 0.5 || scene.taa.z < 0.5 {
