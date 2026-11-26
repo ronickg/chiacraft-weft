@@ -62,6 +62,7 @@ mod ruins;
 mod seasons;
 mod shaderpack;
 mod showcase;
+pub mod mc_set;
 mod skills;
 mod snow;
 mod sounds;
@@ -153,6 +154,8 @@ fn init(r: &mut Registry) {
     block_entities::register(r);
     recipes::register(r);
     showcase::register(r);
+    // Minecraft's building set, for imported worlds (RTX parity, 11-26).
+    mc_set::register(r);
     book::register(r);
     discovery::register(r);
     metals::register(r);

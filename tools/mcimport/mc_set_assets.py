@@ -1,0 +1,148 @@
+# mc_set_assets.py: base's Minecraft set (`mods/base/src/mc_set.rs`) gets its translation keys (en, ru) and
+# placeholder textures: a flat 32 px tile in the block's rough colour with a darker rim, so the blocks read
+# in the world until the block-textures pipeline paints ours (Ronald approves that art). Only missing keys
+# and missing textures are added. Minecraft's own textures stay in the local test pack, never here.
+# Run from the repo root: python3 -I tools/mcimport/mc_set_assets.py
+import os, re, struct, zlib
+
+SRC = "mods/base/src/mc_set.rs"
+TEX = "mods/base/assets/textures/block"
+LANG = {"en": "mods/base/assets/lang/en_us.lang", "ru": "mods/base/assets/lang/ru_ru.lang"}
+
+src = open(SRC).read()
+dyes = re.findall(r'"(\w+)"', src.split("pub const DYES")[1].split("];")[0])
+cubes_part, dyed_part = src.split("pub const DYED")
+singles = re.findall(r'c\("(\w+)"', cubes_part.split("pub const CUBES")[1])
+kinds = re.findall(r'c\("(\w+)"', dyed_part.split("];")[0])
+names = singles + [f"{d}_{k}" for k in kinds for d in dyes if not (k == "stained_glass" and d in ("red", "green", "blue"))]
+
+DYE_RGB = {"white": (233, 236, 236), "orange": (240, 118, 19), "magenta": (189, 68, 179), "light_blue": (58, 175, 217),
+           "yellow": (248, 197, 39), "lime": (112, 185, 25), "pink": (237, 141, 172), "gray": (62, 68, 71),
+           "light_gray": (142, 142, 134), "cyan": (21, 137, 145), "purple": (121, 42, 172), "blue": (53, 57, 157),
+           "brown": (114, 71, 40), "green": (84, 109, 27), "red": (160, 39, 34), "black": (20, 21, 25)}
+WORD_RGB = [("tuff", (108, 109, 102)), ("deepslate", (77, 77, 80)), ("blackstone", (42, 36, 41)), ("quartz", (235, 229, 222)),
+            ("prismarine", (99, 156, 151)), ("dark_prismarine", (52, 92, 76)), ("sea_lantern", (172, 199, 190)),
+            ("sculk", (12, 30, 36)), ("amethyst", (133, 97, 191)), ("lapis", (31, 67, 140)), ("emerald", (42, 203, 87)),
+            ("raw_copper", (154, 105, 79)), ("raw_gold", (221, 169, 46)), ("netherite", (66, 61, 63)),
+            ("oxidized", (82, 162, 132)), ("weathered", (108, 153, 110)), ("exposed", (161, 125, 103)), ("copper", (192, 107, 79)),
+            ("shroomlight", (240, 146, 70)), ("ochre", (250, 245, 206)), ("verdant", (229, 244, 228)),
+            ("pearlescent", (245, 240, 239)), ("bamboo", (127, 144, 57)), ("soul_sand", (81, 62, 50)),
+            ("wet_sponge", (171, 181, 70)), ("sponge", (195, 192, 74)), ("bone", (229, 225, 207)), ("basalt", (88, 88, 91)),
+            ("end_stone", (219, 222, 158)), ("mud_bricks", (137, 103, 79)), ("stone_bricks", (119, 118, 119))]
+
+
+def colour(n):
+    for d in sorted(DYE_RGB, key=len, reverse=True):
+        if n.startswith(d + "_"):
+            r, g, b = DYE_RGB[d]
+            if n.endswith("terracotta") and "glazed" not in n:  # terracotta is dull, a clay brown under the dye
+                r, g, b = (r + 150) // 2 - 20, (g + 90) // 2 - 10, (b + 70) // 2 - 10
+            return (r, g, b, 140 if n.endswith("stained_glass") else 255)
+    for w, rgb in WORD_RGB:
+        if w in n:
+            return (*rgb, 255)
+    return (128, 128, 128, 255)
+
+
+def png(path, rgba, rim, holes):
+    rows = []
+    for y in range(32):
+        row = bytearray([0])
+        for x in range(32):
+            edge = x in (0, 31) or y in (0, 31)
+            hole = holes and 2 < x < 29 and 2 < y < 29 and (x // 4 + y // 4) % 2 == 0 and x % 4 and y % 4
+            px = (0, 0, 0, 0) if hole else rim if edge else rgba
+            row += bytes(px)
+        rows.append(bytes(row))
+    raw = b"".join(rows)
+    chunk = lambda t, d: struct.pack(">I", len(d)) + t + d + struct.pack(">I", zlib.crc32(t + d) & 0xFFFFFFFF)
+    data = b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", 32, 32, 8, 6, 0, 0, 0)) + \
+        chunk(b"IDAT", zlib.compress(raw, 9)) + chunk(b"IEND", b"")
+    open(path, "wb").write(data)
+
+
+RU_DYE = {"white": "белый", "orange": "оранжевый", "magenta": "сиреневый", "light_blue": "голубой", "yellow": "жёлтый",
+          "lime": "лаймовый", "pink": "розовый", "gray": "серый", "light_gray": "светло-серый", "cyan": "бирюзовый",
+          "purple": "фиолетовый", "blue": "синий", "brown": "коричневый", "green": "зелёный", "red": "красный",
+          "black": "чёрный"}
+# kind: (English, Russian noun, its gender: m, f, n)
+RU_KIND = {"wool": ("Wool", "шерсть", "f"), "concrete": ("Concrete", "бетон", "m"),
+           "concrete_powder": ("Concrete Powder", "сухой бетон", "m"), "terracotta": ("Terracotta", "терракота", "f"),
+           "glazed_terracotta": ("Glazed Terracotta", "глазурованная керамика", "f"),
+           "stained_glass": ("Stained Glass", "окрашенное стекло", "n")}
+RU_SINGLE = {
+    "tuff": "Туф", "polished_tuff": "Полированный туф", "chiseled_tuff": "Резной туф", "tuff_bricks": "Туфовые кирпичи",
+    "chiseled_tuff_bricks": "Резные туфовые кирпичи", "deepslate": "Глубинный сланец",
+    "polished_deepslate": "Полированный глубинный сланец", "chiseled_deepslate": "Резной глубинный сланец",
+    "deepslate_bricks": "Глубинносланцевые кирпичи", "cracked_deepslate_bricks": "Потрескавшиеся глубинносланцевые кирпичи",
+    "deepslate_tiles": "Глубинносланцевая плитка", "cracked_deepslate_tiles": "Потрескавшаяся глубинносланцевая плитка",
+    "reinforced_deepslate": "Укреплённый глубинный сланец", "chiseled_stone_bricks": "Резные каменные кирпичи",
+    "mud_bricks": "Глиняные кирпичи", "end_stone": "Камень Края", "bone_block": "Костяной блок",
+    "polished_basalt": "Полированный базальт", "blackstone": "Чернокамень", "polished_blackstone": "Полированный чернокамень",
+    "polished_blackstone_bricks": "Полированные чернокаменные кирпичи", "gilded_blackstone": "Позолоченный чернокамень",
+    "smooth_quartz": "Гладкий кварц", "quartz_bricks": "Кварцевые кирпичи", "chiseled_quartz_block": "Резной кварцевый блок",
+    "prismarine": "Призмарин", "prismarine_bricks": "Призмариновые кирпичи", "dark_prismarine": "Тёмный призмарин",
+    "sea_lantern": "Морской фонарь", "sculk": "Скалк", "amethyst_block": "Аметистовый блок",
+    "budding_amethyst": "Растущий аметист", "lapis_ore": "Лазуритовая руда", "deepslate_lapis_ore": "Глубинная лазуритовая руда",
+    "emerald_ore": "Изумрудная руда", "deepslate_emerald_ore": "Глубинная изумрудная руда", "lapis_block": "Лазуритовый блок",
+    "emerald_block": "Изумрудный блок", "raw_copper_block": "Блок необработанной меди",
+    "raw_gold_block": "Блок необработанного золота", "netherite_block": "Незеритовый блок", "cut_copper": "Резная медь",
+    "chiseled_copper": "Точёная медь", "copper_grate": "Медная решётка", "exposed_copper": "Потускневшая медь",
+    "exposed_cut_copper": "Потускневшая резная медь", "exposed_chiseled_copper": "Потускневшая точёная медь",
+    "exposed_copper_grate": "Потускневшая медная решётка", "weathered_copper": "Выветренная медь",
+    "weathered_cut_copper": "Выветренная резная медь", "weathered_chiseled_copper": "Выветренная точёная медь",
+    "weathered_copper_grate": "Выветренная медная решётка", "oxidized_copper": "Окисленная медь",
+    "oxidized_cut_copper": "Окисленная резная медь", "oxidized_chiseled_copper": "Окисленная точёная медь",
+    "oxidized_copper_grate": "Окисленная медная решётка", "shroomlight": "Грибосвет", "ochre_froglight": "Охряной жабосвет",
+    "verdant_froglight": "Зелёный жабосвет", "pearlescent_froglight": "Перламутровый жабосвет",
+    "bamboo_block": "Бамбуковый блок", "soul_sand": "Песок душ", "sponge": "Губка", "wet_sponge": "Мокрая губка",
+}
+
+
+def ru_adj(adj, g):
+    if g == "m":
+        return adj
+    stem, end = adj[:-2], adj[-2:]
+    soft = end == "ий" and stem.endswith("син")
+    return stem + ({"f": "яя", "n": "ее"}[g] if soft else {"f": "ая", "n": "ое"}[g])
+
+
+def en(n):
+    if n in ("lapis_block",):
+        return "Block of Lapis Lazuli"
+    for k, (e, _, _) in RU_KIND.items():
+        for d in dyes:
+            if n == f"{d}_{k}":
+                return d.replace("_", " ").title() + " " + e
+    special = {"emerald_block": "Block of Emerald", "netherite_block": "Block of Netherite",
+               "raw_copper_block": "Block of Raw Copper", "raw_gold_block": "Block of Raw Gold",
+               "chiseled_quartz_block": "Chiseled Quartz Block", "deepslate_lapis_ore": "Deepslate Lapis Lazuli Ore",
+               "lapis_ore": "Lapis Lazuli Ore", "bamboo_block": "Block of Bamboo"}
+    return special.get(n, n.replace("_", " ").title())
+
+
+def ru(n):
+    for k, (_, noun, g) in RU_KIND.items():
+        for d in dyes:
+            if n == f"{d}_{k}":
+                s = ru_adj(RU_DYE[d], g) + " " + noun
+                return s[0].upper() + s[1:]
+    return RU_SINGLE[n]
+
+
+made = 0
+for n in names:
+    p = os.path.join(TEX, n + ".png")
+    if not os.path.exists(p):
+        rgba = colour(n)
+        rim = tuple(max(0, v - 40) for v in rgba[:3]) + (rgba[3],)
+        png(p, rgba, rim, "grate" in n)
+        made += 1
+for lang, path in LANG.items():
+    text = open(path).read()
+    add = [f"block.base.{n} = {en(n) if lang == 'en' else ru(n)}" for n in names if f"block.base.{n} =" not in text]
+    if add:
+        with open(path, "a") as f:
+            f.write(("" if text.endswith("\n") else "\n") + "# Minecraft's building set (mc_set.rs)\n" + "\n".join(add) + "\n")
+    print(lang, len(add), "keys")
+print(made, "placeholder textures,", len(names), "blocks")
