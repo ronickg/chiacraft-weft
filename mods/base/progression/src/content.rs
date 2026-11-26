@@ -300,6 +300,15 @@ pub const RULES: &[Rule] = &[
         Ground,
         World(Hand, 0.1),
     ),
+    // Minecraft's coral blocks (`mc_set.rs` batch 8), before the rule for ours: none grows here yet.
+    n(
+        &["base:tube_coral_block", "base:bubble_coral_block", "base:fire_coral_block", "base:horn_coral_block", "base:dead_*_coral_block"],
+        0,
+        Shared,
+        Ground,
+        Not,
+        "Minecraft's, for imported worlds",
+    ),
     r(
         &[
             "base:cobblestone",
@@ -1146,6 +1155,16 @@ pub const RULES: &[Rule] = &[
             "base:water_cauldron",
             "base:composter",
             "base:*_door",
+            "base:chiseled_sandstone",
+            "base:beehive",
+            "base:bamboo",
+            "base:cave_vines",
+            "base:cave_vines_plant",
+            "base:azalea",
+            "base:flowering_azalea",
+            "base:pink_petals",
+            "base:spore_blossom",
+            "base:soul_fire",
             "base:red_mushroom_block",
             "base:brown_mushroom_block",
             "base:mushroom_stem",

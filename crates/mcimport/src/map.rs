@@ -277,7 +277,8 @@ pub fn block(mc: &str) -> (Vec<String>, bool) {
         "sand" | "suspicious_sand" => one("base:sand"),
         "red_sand" => near(&["animals:red_sand", "base:sand"]),
         "smooth_sandstone" => own_or(&["base:sandstone", "base:sand"]),
-        "sandstone" | "cut_sandstone" | "chiseled_sandstone" => near(&["base:sandstone", "base:sand"]),
+        "sandstone" | "cut_sandstone" => near(&["base:sandstone", "base:sand"]),
+        "chiseled_sandstone" => own_or(&["base:sandstone", "base:sand"]),
         "red_sandstone" | "smooth_red_sandstone" | "cut_red_sandstone" => {
             near(&["base:red_sandstone", "animals:red_sandstone", "base:sandstone"])
         }
@@ -315,11 +316,13 @@ pub fn block(mc: &str) -> (Vec<String>, bool) {
         "pumpkin" | "carved_pumpkin" => one("base:pumpkin"),
         "melon" => one("base:melon"),
         "cactus" => one("base:cactus"),
-        "sugar_cane" | "bamboo" => one("base:sugar_cane"),
-        "brain_coral_block" | "bubble_coral_block" => near(&["base:brain_coral_block", "base:sand"]),
-        "tube_coral_block" | "horn_coral_block" => near(&["base:staghorn_coral_block", "base:sand"]),
-        "fire_coral_block" => near(&["base:porites_coral_block", "base:sand"]),
-        n if n.starts_with("dead_") && n.ends_with("_coral_block") => near(&["base:coral_rubble", "base:sand"]),
+        "sugar_cane" => one("base:sugar_cane"),
+        // Base's of Minecraft's name first (`mc_set.rs` batch 8), then the nearest of ours.
+        "bamboo" => own_or(&["base:sugar_cane"]),
+        "brain_coral_block" | "bubble_coral_block" => own_or(&["base:brain_coral_block", "base:sand"]),
+        "tube_coral_block" | "horn_coral_block" => own_or(&["base:staghorn_coral_block", "base:sand"]),
+        "fire_coral_block" => own_or(&["base:porites_coral_block", "base:sand"]),
+        n if n.starts_with("dead_") && n.ends_with("_coral_block") => own_or(&["base:coral_rubble", "base:sand"]),
         // Plants.
         "short_grass" | "grass" => one("base:tall_grass"),
         "tall_grass" | "large_fern" => {
@@ -345,10 +348,11 @@ pub fn block(mc: &str) -> (Vec<String>, bool) {
         // 26.3's wildflowers: flat little clusters on the forest floor. Our dandelion stands up and
         // showed as a meadow of them, so none (the pixel diff against vanilla is closer without).
         "wildflowers" => (vec![AIR.into()], false),
-        "pink_petals" => near(&["base:clover", AIR]),
+        "pink_petals" => own_or(&["base:clover", AIR]),
         // A thin layer on the floor (base's own leaf litter is a whole block of soil).
         "leaf_litter" => (vec!["base:fallen_leaves".into(), AIR.into()], true),
-        "bush" | "firefly_bush" | "azalea" | "flowering_azalea" | "sweet_berry_bush" => near(&["base:hazel_bush", "base:tall_grass"]),
+        "azalea" | "flowering_azalea" => own_or(&["base:hazel_bush", "base:tall_grass"]),
+        "bush" | "firefly_bush" | "sweet_berry_bush" => near(&["base:hazel_bush", "base:tall_grass"]),
         "lily_pad" => one("base:lily_pad"),
         "seagrass" | "tall_seagrass" => near(&["base:seagrass", "base:water"]),
         "kelp" | "kelp_plant" => near(&["base:kelp", "base:water"]),
@@ -362,7 +366,8 @@ pub fn block(mc: &str) -> (Vec<String>, bool) {
             let lit = if s.prop("lit") == Some("true") { "on" } else { "off" };
             (vec![format!("base:redstone_lamp[power={lit}]"), "base:redstone_lamp".into()], true)
         }
-        "fire" | "soul_fire" => one(AIR),
+        "fire" => one(AIR),
+        "soul_fire" => own_or(&[AIR]),
         // Vines and cave vines: our liana (a hanging climber, crossed planes) in the vine's own cell
         // rather than flat on the wall; air left the showcase's ruins bare (about 280,000 vines,
         // the cathedral and the nave against NVIDIA's Remix, 11-25).
@@ -468,7 +473,9 @@ pub fn block(mc: &str) -> (Vec<String>, bool) {
             let shape = s.prop("shape").unwrap_or("north_south");
             (vec![format!("base:rail[shape={shape}]"), "base:rail".into(), AIR.into()], n == "rail")
         }
-        "cave_vines" | "cave_vines_plant" | "weeping_vines" | "weeping_vines_plant" | "twisting_vines" | "twisting_vines_plant" => {
+        // Cave vines keep their glowing berries (`berries`, copied by the import).
+        "cave_vines" | "cave_vines_plant" => own_or(&["base:liana", AIR]),
+        "weeping_vines" | "weeping_vines_plant" | "twisting_vines" | "twisting_vines_plant" => {
             (vec!["base:liana".into(), AIR.into()], false)
         }
         _ => {
@@ -703,6 +710,9 @@ mod tests {
         assert_eq!(block("minecraft:sea_pickle[pickles=3,waterlogged=true]").0[0], "base:sea_pickle");
         assert_eq!(block("minecraft:redstone_wire[east=side,north=none,power=0,south=none,west=side]").0[0], "base:redstone");
         assert_eq!(block("minecraft:potted_dead_bush").0[0], "base:flower_pot");
+        assert_eq!(block("minecraft:cave_vines_plant[berries=true]").0[0], "base:cave_vines_plant");
+        assert_eq!(block("minecraft:dead_horn_coral_block").0[0], "base:dead_horn_coral_block");
+        assert_eq!(block("minecraft:bamboo[age=1,leaves=large,stage=0]").0[0], "base:bamboo");
         assert_eq!(block("minecraft:jungle_wall_sign[facing=east]").0[0], "base:jungle_wall_sign");
         assert_eq!(block("minecraft:bamboo_wall_sign[facing=east]").0[0], "base:oak_wall_sign[facing=east]");
         assert_eq!(block("minecraft:zombie_head[rotation=4]").0[0], "base:skeleton_skull[rotation=4]");
@@ -745,6 +755,6 @@ mod tests {
         assert_eq!(State::parse("minecraft:vine[up=false]").true_props_name(), None);
         let lichen = State::parse("minecraft:glow_lichen[down=true,waterlogged=true,west=false]");
         assert_eq!(lichen.true_props_name().as_deref(), Some("glow_lichen__down"));
-        assert_eq!(block("minecraft:cave_vines_plant[berries=false]").0[0], "base:liana");
+        assert_eq!(block("minecraft:cave_vines_plant[berries=false]").0[1], "base:liana");
     }
 }
