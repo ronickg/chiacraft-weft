@@ -15,6 +15,13 @@ cubes_part, dyed_part = src.split("pub const DYED")
 singles = re.findall(r'c\("(\w+)"', cubes_part.split("pub const CUBES")[1])
 kinds = re.findall(r'c\("(\w+)"', dyed_part.split("];")[0])
 names = singles + [f"{d}_{k}" for k in kinds for d in dyes if not (k == "stained_glass" and d in ("red", "green", "blue"))]
+# Batch 2, the shaped blocks: panes draw in glass and carpets in wool, the rest need a picture of their own.
+shaped = re.findall(r'"(\w+)"', src.split("pub const SHAPED: ")[1].split("];")[0])
+shaped_dyed = re.findall(r'"(\w+)"', src.split("pub const SHAPED_DYED")[1].split("];")[0])
+shaped_all = shaped + [f"{d}_{k}" for k in shaped_dyed for d in dyes]
+own_picture = [n for n in shaped_all if not (n.endswith("pane") or n.endswith("carpet") or n == "dirt_path")]
+own_picture += ["dirt_path_side", "dirt_path_top"]
+HOLES = ("vine", "lichen", "vein", "cobweb", "dripstone", "amethyst", "bud", "iron_bars", "chain")
 
 DYE_RGB = {"white": (233, 236, 236), "orange": (240, 118, 19), "magenta": (189, 68, 179), "light_blue": (58, 175, 217),
            "yellow": (248, 197, 39), "lime": (112, 185, 25), "pink": (237, 141, 172), "gray": (62, 68, 71),
@@ -28,7 +35,12 @@ WORD_RGB = [("tuff", (108, 109, 102)), ("deepslate", (77, 77, 80)), ("blackstone
             ("shroomlight", (240, 146, 70)), ("ochre", (250, 245, 206)), ("verdant", (229, 244, 228)),
             ("pearlescent", (245, 240, 239)), ("bamboo", (127, 144, 57)), ("soul_sand", (81, 62, 50)),
             ("wet_sponge", (171, 181, 70)), ("sponge", (195, 192, 74)), ("bone", (229, 225, 207)), ("basalt", (88, 88, 91)),
-            ("end_stone", (219, 222, 158)), ("mud_bricks", (137, 103, 79)), ("stone_bricks", (119, 118, 119))]
+            ("end_stone", (219, 222, 158)), ("mud_bricks", (137, 103, 79)), ("stone_bricks", (119, 118, 119)),
+            ("red_mushroom", (200, 46, 45)), ("brown_mushroom", (149, 111, 81)), ("mushroom_stem", (203, 196, 185)),
+            ("vine", (48, 110, 30)), ("glow_lichen", (112, 131, 121)), ("cobweb", (220, 220, 220)),
+            ("dripstone", (129, 102, 89)), ("soul_lantern", (70, 140, 150)), ("lantern", (210, 150, 60)),
+            ("chain", (60, 64, 75)), ("end_rod", (235, 225, 220)), ("candle", (225, 200, 150)), ("iron_bars", (110, 110, 110)),
+            ("dirt_path", (148, 122, 65))]
 
 
 def colour(n):
@@ -66,6 +78,8 @@ RU_DYE = {"white": "белый", "orange": "оранжевый", "magenta": "с�
           "purple": "фиолетовый", "blue": "синий", "brown": "коричневый", "green": "зелёный", "red": "красный",
           "black": "чёрный"}
 # kind: (English, Russian noun, its gender: m, f, n)
+RU_SHAPED_KIND = {"stained_glass_pane": ("Stained Glass Pane", "окрашенная стеклянная панель", "f"),
+                  "carpet": ("Carpet", "ковёр", "m"), "candle": ("Candle", "свеча", "f")}
 RU_KIND = {"wool": ("Wool", "шерсть", "f"), "concrete": ("Concrete", "бетон", "m"),
            "concrete_powder": ("Concrete Powder", "сухой бетон", "m"), "terracotta": ("Terracotta", "терракота", "f"),
            "glazed_terracotta": ("Glazed Terracotta", "глазурованная керамика", "f"),
@@ -96,7 +110,16 @@ RU_SINGLE = {
     "oxidized_copper_grate": "Окисленная медная решётка", "shroomlight": "Грибосвет", "ochre_froglight": "Охряной жабосвет",
     "verdant_froglight": "Зелёный жабосвет", "pearlescent_froglight": "Перламутровый жабосвет",
     "bamboo_block": "Бамбуковый блок", "soul_sand": "Песок душ", "sponge": "Губка", "wet_sponge": "Мокрая губка",
+    "red_mushroom_block": "Блок красного гриба", "brown_mushroom_block": "Блок коричневого гриба",
+    "mushroom_stem": "Ножка гриба", "glass_pane": "Стеклянная панель", "iron_bars": "Железная решётка", "vine": "Лоза",
+    "glow_lichen": "Светящийся лишайник", "sculk_vein": "Скалковая жила", "cobweb": "Паутина",
+    "moss_carpet": "Моховой ковёр", "pointed_dripstone": "Острый капельник", "lantern": "Фонарь",
+    "soul_lantern": "Фонарь душ", "chain": "Цепь", "end_rod": "Стержень Края", "candle": "Свеча",
+    "amethyst_cluster": "Аметистовая друза", "large_amethyst_bud": "Большой росток аметиста",
+    "medium_amethyst_bud": "Средний росток аметиста", "small_amethyst_bud": "Маленький росток аметиста",
+    "dirt_path": "Тропинка",
 }
+RU_KIND.update(RU_SHAPED_KIND)
 
 
 def ru_adj(adj, g):
@@ -131,13 +154,14 @@ def ru(n):
 
 
 made = 0
-for n in names:
+for n in names + own_picture:
     p = os.path.join(TEX, n + ".png")
     if not os.path.exists(p):
         rgba = colour(n)
         rim = tuple(max(0, v - 40) for v in rgba[:3]) + (rgba[3],)
-        png(p, rgba, rim, "grate" in n)
+        png(p, rgba, rim, "grate" in n or any(h in n for h in HOLES))
         made += 1
+names = names + shaped_all
 for lang, path in LANG.items():
     text = open(path).read()
     add = [f"block.base.{n} = {en(n) if lang == 'en' else ru(n)}" for n in names if f"block.base.{n} =" not in text]

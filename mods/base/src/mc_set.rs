@@ -9,8 +9,22 @@ use weft_sdk::*;
 
 /// The sixteen dye colours, in Minecraft's order.
 pub const DYES: [&str; 16] = [
-    "white", "orange", "magenta", "light_blue", "yellow", "lime", "pink", "gray", "light_gray", "cyan", "purple",
-    "blue", "brown", "green", "red", "black",
+    "white",
+    "orange",
+    "magenta",
+    "light_blue",
+    "yellow",
+    "lime",
+    "pink",
+    "gray",
+    "light_gray",
+    "cyan",
+    "purple",
+    "blue",
+    "brown",
+    "green",
+    "red",
+    "black",
 ];
 
 /// A cube of the set: its name, sound group, hardness and how it draws.
@@ -113,6 +127,9 @@ pub const CUBES: &[Cube] = &[
     c("bamboo_block", "wood", 2.0, Solid),
     c("soul_sand", "sand", 0.5, Solid),
     c("sponge", "grass", 0.6, Solid),
+    c("red_mushroom_block", "wood", 0.2, Solid),
+    c("brown_mushroom_block", "wood", 0.2, Solid),
+    c("mushroom_stem", "wood", 0.2, Solid),
     c("wet_sponge", "grass", 0.6, Solid),
 ];
 
@@ -143,7 +160,10 @@ pub fn names() -> Vec<String> {
 
 fn add(r: &mut Registry, name: String, cube: &Cube) {
     let glass = cube.name == "stained_glass";
-    let b = r.block(Block::generated(name)).sound_group(cube.sound).hardness(cube.hardness);
+    let b = r
+        .block(Block::generated(name))
+        .sound_group(cube.sound)
+        .hardness(cube.hardness);
     let b = if cube.sound == "cloth" { b } else { b.mined_by("pickaxe", 0) };
     let b = match cube.look {
         Solid if glass => b.signal_blocker().translucent().cull_same().drops_nothing(),
@@ -156,6 +176,7 @@ fn add(r: &mut Registry, name: String, cube: &Cube) {
 }
 
 pub fn register(r: &mut Registry) {
+    shaped(r);
     for cube in CUBES {
         add(r, cube.name.to_string(), cube);
     }
@@ -167,6 +188,187 @@ pub fn register(r: &mut Registry) {
             add(r, format!("{dye}_{}", kind.name), kind);
         }
     }
+}
+
+/// Batch 2: the set's blocks with a shape of their own (`notes/crew/plans/rtx-parity-blocks.md`).
+/// Their Minecraft states come in by name with their sides (`mcimport::map::block`).
+pub const SHAPED: &[&str] = &[
+    "glass_pane",
+    "iron_bars",
+    "vine",
+    "glow_lichen",
+    "sculk_vein",
+    "cobweb",
+    "moss_carpet",
+    "pointed_dripstone",
+    "lantern",
+    "soul_lantern",
+    "chain",
+    "end_rod",
+    "candle",
+    "amethyst_cluster",
+    "large_amethyst_bud",
+    "medium_amethyst_bud",
+    "small_amethyst_bud",
+    "dirt_path",
+];
+
+/// The dyed shaped blocks: `<colour>_stained_glass_pane`, `<colour>_carpet`, `<colour>_candle`.
+pub const SHAPED_DYED: [&str; 3] = ["stained_glass_pane", "carpet", "candle"];
+
+/// Every shaped block's name, the dyed ones included.
+pub fn shaped_names() -> Vec<String> {
+    let mut out: Vec<String> = SHAPED.iter().map(|n| n.to_string()).collect();
+    for kind in SHAPED_DYED {
+        out.extend(DYES.iter().map(|d| format!("{d}_{kind}")));
+    }
+    out
+}
+
+/// A dye's stained glass texture: base's own three (`glass_red` ..), the set's for the rest.
+fn glass_texture(dye: &str) -> String {
+    match dye {
+        "red" | "green" | "blue" => format!("glass_{dye}"),
+        _ => format!("{dye}_stained_glass"),
+    }
+}
+
+/// A pane or bars: a 2/16 post joining its neighbours like Minecraft's, an arm to each side it joins.
+fn pane(r: &mut Registry, name: String, texture: &str, see_through: bool, sound: &str) {
+    let b = r
+        .block(Block::generated(name))
+        .sound_group(sound)
+        .texture(texture)
+        .tag("pane_joins")
+        .joins(Facings::HORIZONTAL, "#pane_joins")
+        .states(|p, s| {
+            let mut s = s.model_box([7.0, 0.0, 7.0], [9.0, 16.0, 9.0]);
+            for (side, min, max) in [
+                ("north", [7.0, 0.0, 0.0], [9.0, 16.0, 7.0]),
+                ("south", [7.0, 0.0, 9.0], [9.0, 16.0, 16.0]),
+                ("west", [0.0, 0.0, 7.0], [7.0, 16.0, 9.0]),
+                ("east", [9.0, 0.0, 7.0], [16.0, 16.0, 9.0]),
+            ] {
+                if p.is(side, "true") {
+                    s = s.model_box(min, max);
+                }
+            }
+            s
+        })
+        .hardness(0.3)
+        .tab(&crate::tabs::BUILDING);
+    if see_through {
+        b.translucent()
+    } else {
+        b.cutout()
+    };
+}
+
+/// Flat on the faces its state names, `depth`/16 off them (Minecraft's vine, glow lichen, sculk vein).
+fn multiface(r: &mut Registry, name: &str, sides: &'static [&'static str], depth: f32, light: u8) {
+    let mut b = r
+        .block(Block::generated(name.to_string()))
+        .sound_group("grass")
+        .not_solid()
+        .cutout()
+        .hardness(0.2);
+    for side in sides {
+        b = b.prop(side, ["false", "true"]);
+    }
+    let b = b.states(move |p, mut s| {
+        for side in sides {
+            if !p.is(side, "true") {
+                continue;
+            }
+            let (min, max) = match *side {
+                "north" => ([0.0, 0.0, 0.0], [16.0, 16.0, depth]),
+                "south" => ([0.0, 0.0, 16.0 - depth], [16.0, 16.0, 16.0]),
+                "west" => ([0.0, 0.0, 0.0], [depth, 16.0, 16.0]),
+                "east" => ([16.0 - depth, 0.0, 0.0], [16.0, 16.0, 16.0]),
+                "up" => ([0.0, 16.0 - depth, 0.0], [16.0, 16.0, 16.0]),
+                _ => ([0.0, 0.0, 0.0], [16.0, depth, 16.0]),
+            };
+            s = s.model_box(min, max).unshaded();
+        }
+        s
+    });
+    let b = if light > 0 { b.light(light) } else { b };
+    let b = if name == "vine" { b.climbable() } else { b };
+    b.tab(&crate::tabs::NATURAL);
+}
+
+/// A small block of boxes, not in the way.
+fn small(r: &mut Registry, name: &str, boxes: &[([f32; 3], [f32; 3])], light: u8, sound: &str, texture: Option<&str>) {
+    let mut b = r
+        .block(Block::generated(name.to_string()))
+        .sound_group(sound)
+        .not_solid()
+        .cutout()
+        .hardness(0.3);
+    if let Some(t) = texture {
+        b = b.texture(t);
+    }
+    for (min, max) in boxes {
+        b = b.model_box(*min, *max);
+    }
+    let b = if light > 0 { b.light(light) } else { b };
+    b.tab(&crate::tabs::BUILDING);
+}
+
+fn shaped(r: &mut Registry) {
+    pane(r, "glass_pane".into(), "glass", false, "glass");
+    for dye in DYES {
+        pane(r, format!("{dye}_stained_glass_pane"), &glass_texture(dye), true, "glass");
+    }
+    pane(r, "iron_bars".into(), "iron_bars", false, "metal");
+    const FIVE: &[&str] = &["east", "north", "south", "up", "west"];
+    const SIX: &[&str] = &["down", "east", "north", "south", "up", "west"];
+    multiface(r, "vine", FIVE, 0.8, 0);
+    multiface(r, "glow_lichen", SIX, 0.1, 7);
+    multiface(r, "sculk_vein", SIX, 0.1, 0);
+    r.block(Block::generated("cobweb".to_string()))
+        .plant()
+        .sound_group("cloth")
+        .hardness(4.0)
+        .tab(&crate::tabs::NATURAL);
+    r.block(Block::generated("pointed_dripstone".to_string()))
+        .plant()
+        .sound_group("stone")
+        .hardness(1.5)
+        .tab(&crate::tabs::NATURAL);
+    for (name, light) in [("amethyst_cluster", 5u8), ("large_amethyst_bud", 4), ("medium_amethyst_bud", 2), ("small_amethyst_bud", 1)] {
+        r.block(Block::generated(name.to_string()))
+            .plant()
+            .light(light)
+            .sound_group("glass")
+            .hardness(1.5)
+            .tab(&crate::tabs::NATURAL);
+    }
+    let carpet = [([0.0, 0.0, 0.0], [16.0, 1.0, 16.0])];
+    small(r, "moss_carpet", &carpet, 0, "grass", Some("moss_block_top"));
+    for dye in DYES {
+        small(r, &format!("{dye}_carpet"), &carpet, 0, "cloth", Some(&format!("{dye}_wool")));
+    }
+    let lantern = [([5.0, 0.0, 5.0], [11.0, 7.0, 11.0]), ([6.0, 7.0, 6.0], [10.0, 9.0, 10.0])];
+    small(r, "lantern", &lantern, 15, "metal", None);
+    small(r, "soul_lantern", &lantern, 10, "metal", None);
+    small(r, "chain", &[([6.5, 0.0, 6.5], [9.5, 16.0, 9.5])], 0, "metal", None);
+    small(r, "end_rod", &[([7.0, 1.0, 7.0], [9.0, 16.0, 9.0]), ([6.0, 0.0, 6.0], [10.0, 1.0, 10.0])], 14, "wood", None);
+    let candle = [([7.0, 0.0, 7.0], [9.0, 6.0, 9.0])];
+    small(r, "candle", &candle, 3, "cloth", None);
+    for dye in DYES {
+        small(r, &format!("{dye}_candle"), &candle, 3, "cloth", None);
+    }
+    // A path is a pixel lower than the ground beside it.
+    r.block(Block::generated("dirt_path".to_string()))
+        .sound_group("gravel")
+        .texture("dirt_path_side")
+        .top("dirt_path_top")
+        .bottom("dirt")
+        .model_box([0.0, 0.0, 0.0], [16.0, 15.0, 16.0])
+        .hardness(0.65)
+        .mined_by("shovel", tool_tier::HAND)
+        .tab(&crate::tabs::NATURAL);
 }
 
 #[cfg(test)]
@@ -187,6 +389,26 @@ mod tests {
             assert!(en.contains(&key), "{n}: no English name");
             assert!(ru.contains(&key), "{n}: no Russian name");
             assert!(tex.join(format!("{n}.png")).exists(), "{n}: no texture");
+        }
+        // The shaped blocks: panes draw in their glass, carpets in their wool, the path in its sides.
+        for n in shaped_names() {
+            let key = format!("block.base.{n} =");
+            assert!(en.contains(&key), "{n}: no English name");
+            assert!(ru.contains(&key), "{n}: no Russian name");
+            let picture = if let Some(dye) = n.strip_suffix("_stained_glass_pane") {
+                glass_texture(dye)
+            } else if n == "glass_pane" {
+                "glass".into()
+            } else if n == "moss_carpet" {
+                "moss_block_top".into()
+            } else if let Some(dye) = n.strip_suffix("_carpet") {
+                format!("{dye}_wool")
+            } else if n == "dirt_path" {
+                "dirt_path_top".into()
+            } else {
+                n.clone()
+            };
+            assert!(tex.join(format!("{picture}.png")).exists(), "{n}: no texture {picture}");
         }
     }
 }
