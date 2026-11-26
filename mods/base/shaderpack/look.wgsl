@@ -2386,7 +2386,18 @@ fn bc_alto(w: vec3<f32>) -> f32 {
 // The sun through them at camera-relative `rel`: each layer's density where the light crosses a
 // plane in it, summed. Bliss has two: the land's (GetCloudShadow: the upper layer's plane 50 above
 // its base, exp2(-100 s^2)) and the fog's (GetCloudShadow_VLFOG: 30 above, exp(-100 s^2)).
+// Bliss's clouds are on (`scene.soft_clouds.x`: the engine traces them, `core:soft_clouds`): with
+// them off, as Bliss with VOLUMETRIC_CLOUDS off, nothing of them anywhere: no shadow on the land or in
+// the fog, none in the sky map or the sky's averages. Their shadow and their share of the light had
+// stayed on with no cloud drawn, so a rain at noon (cover 1.1) put the sun out entirely where Bliss's
+// rain stays sunlit (b0/b1 cherry_rain, 11-26).
+fn bc_on() -> bool {
+    return scene.soft_clouds.x > 0.5;
+}
 fn bc_shadow_of(rel: vec3<f32>, fog: bool) -> f32 {
+    if !bc_on() {
+        return 1.0;
+    }
     let l = light_dir();
     let w = rel + vec3(scene.eye.x, scene.eye.y, scene.eye.z);
     let along = l / max(abs(l.y), 1e-3);
@@ -2522,6 +2533,9 @@ fn bc_inside_step(d: vec3<f32>, cam_y: f32, lo: f32, steps: i32, far: f32, outsi
 // taps, y for the starts; `sun` the light reaching them (the land's: Bliss's light / 80), `sky` the
 // clear sky's average (its / 30). rgb their light, a what shows through.
 fn bc_clouds(dir: vec3<f32>, far_in: f32, dither: vec2<f32>, sun: vec3<f32>, sky_in: vec3<f32>) -> vec4<f32> {
+    if !bc_on() {
+        return vec4(0.0, 0.0, 0.0, 1.0);
+    }
     let cam_y = scene.eye.y;
     let r = bc_rain();
     let far = max(far_in - 1.0, 0.0);
