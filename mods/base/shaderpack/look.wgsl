@@ -4448,9 +4448,12 @@ fn fog_here(sky: f32) -> f32 {
 // `sky` the sky light where it is seen (`fog_here`'s), asked only when a light is held: as an
 // argument the mist at the eye (two noises) was worked out for every pixel of the world, light or
 // none (Distant terrain's probe: 0.13 ms of the far land's 1.5 at 3456).
+// (None where the land is lit from the physical sky: Bliss's lamps light no air,
+// LPV_VL_FOG_ILLUMINATION off as made; a held torch still lights the land. Gap table "Fog light:
+// block light".)
 fn held_in_fog(rel: vec3<f32>, sky: f32) -> vec3<f32> {
     let l = scene.hand_light.rgb;
-    if max(max(l.x, l.y), l.z) <= 0.0 {
+    if max(max(l.x, l.y), l.z) <= 0.0 || land_from_sky() {
         return vec3(0.0);
     }
     let sigma = fog_here(sky);
@@ -4474,7 +4477,7 @@ fn held_in_fog(rel: vec3<f32>, sky: f32) -> vec3<f32> {
 // the silhouettes, which the bloom softens.
 // `sky` as `held_in_fog`'s, asked only where there is block light.
 fn placed_in_fog(b: vec3<f32>, rel: vec3<f32>, pos: vec3<f32>, sky: f32) -> vec3<f32> {
-    if max(max(b.x, b.y), b.z) <= 0.0 {
+    if max(max(b.x, b.y), b.z) <= 0.0 || land_from_sky() {
         return vec3(0.0);
     }
     return block_light(b, pos) * min(fog_here(sky), 0.04) * min(length(rel), 4.0) * 0.6;
