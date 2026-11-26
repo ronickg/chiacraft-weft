@@ -122,6 +122,7 @@ const COMMANDS: &[&str] = &[
     "tap_once",
     "tap_beside",
     "origin",
+    "clight",
     "where",
     "entities",
     "rec",
