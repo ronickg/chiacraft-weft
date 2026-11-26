@@ -38,6 +38,16 @@ pub fn mc_days() -> bool {
     *ON.get_or_init(|| launch_options().contains_key("mc-days"))
 }
 
+/// chiacraft, test only: `--mc-121`, the plain look of Minecraft 1.21.1 where it differs from the
+/// 26.x one the plain pipeline follows: its terrain fog (`FogRenderer`: from the render distance
+/// less a tenth of it, 4 to 64 blocks, to the render distance; a cylinder, max of the flat distance
+/// and the height; smoothstep). For the 1:1 sheets against vanilla 1.21.1, the version NVIDIA's RTX
+/// Remix runs on (RTX parity stage A, 11-26).
+pub fn mc_121() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| launch_options().contains_key("mc-121"))
+}
+
 /// chiacraft, test only: `--bliss-sun`, Bliss's sun for like-for-like shots against it: Minecraft's
 /// clock (no day swing, as `mc_days`) but the path still leaned, as Bliss leans it
 /// (`sunPathRotation`, 35 degrees by default; base's sun leans 35 too). With `--sun-tilt <degrees>`
