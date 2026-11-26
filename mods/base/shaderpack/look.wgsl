@@ -3516,10 +3516,21 @@ const BLISS_FOG_CLOUDY_TOP: f32 = 73.0;
 // The air's own floor (Bliss's SEA_LEVEL 70 in its air term) and the cumulus base it stops at.
 const BLISS_AIR_FLOOR: f32 = 70.0;
 const BLISS_AIR_TOP: f32 = 250.0;
-// The day's ticks (0 sunrise, 6000 noon, 12000 sunset, 18000 midnight) from the sun's turn.
+// The day's clock in Minecraft's ticks (0 morning, 6000 noon, 12000 evening, 18000 midnight) from
+// the sun's turn: the engine's sun runs Minecraft's celestial warp (`content.rs` `day_turn`: tick 0
+// has the sun 12.4° up), undone here by a few Newton steps on d + ((1 - cos πd)/2 - d)/3 (slope at
+// least 0.14). Bliss's hour windows and stars run on the world's ticks; taken straight from the
+// sun's angle, tick 0 on the horizon, every window sat ~800 ticks early against the sun (gap table,
+// fog: hour windows; the morning fog had all but gone at 07:00).
 fn day_ticks() -> f32 {
     let a = atan2(scene.sun.y, scene.sun.x);
-    return fract(a / 6.28318 + 1.0) * 24000.0;
+    let c = fract(a / 6.28318 + 0.75);
+    var d = c;
+    for (var i = 0; i < 5; i++) {
+        let f = (2.0 * d + 0.5 - 0.5 * cos(3.14159265 * d)) / 3.0 - c;
+        d = clamp(d - f / ((2.0 + 1.5707963 * sin(3.14159265 * d)) / 3.0), 0.0, 1.0);
+    }
+    return fract(d + 0.25) * 24000.0;
 }
 // Bliss's time-of-day weights (its TIMEOFDAYFOG): morning, noon, evening, night, each a pair of
 // linear ramps on the day's ticks.

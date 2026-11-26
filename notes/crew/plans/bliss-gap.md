@@ -119,7 +119,8 @@ One noon shot of a lone pillar in both settles it.
 | extras | b8a80baa9, f9290f0cc | no rain rings on water, no global lightning flash, one sun lobe in rain; the old cloud shadow map stays open (unread) | froxels (water's `mist_kept` reads them), `bank_hidden` (same method, a cost only), soft_march and its atlas, dead paths |
 | 16 | 2a60ec70c | sky+clouds map (engine `client/sky_map.rs`); water and glass mirror it; `reflect.wgsl` swaps only the sky share (no double Fresnel, no upward screen search) | under cover the swap assumes the open-sky dimming |
 | 20 | 7b8084cd0 | shadow tint maps in the near cascade (engine) and `fs_shadow_tint`; the Bliss sun term takes the nearest pane's colour | far cascade none |
-| moon (ranked list #8) | this commit | the night lit by phase alone (Bliss's linear \|4 - phase\|/4), from straight opposite the sun; the engine's night shadows from there too (`pack.cfg` `moon_opposite_sun`) | the drawn moon still lags by phase (kept); Bliss's night blue to confirm in a valid night shot |
+| moon (ranked list #8) | 9ae586be8 | the night lit by phase alone (Bliss's linear \|4 - phase\|/4), from straight opposite the sun; the engine's night shadows from there too (`pack.cfg` `moon_opposite_sun`) | the drawn moon still lags by phase (kept); Bliss's night blue to confirm in a valid night shot |
+| fog hour windows | this commit | `day_ticks` undoes Minecraft's celestial warp (Newton), so Bliss's morning/noon/evening/night windows and the stars run on world ticks; they sat ~800 ticks early | |
 | (build) | bf9dbeea0 | Windows main thread 8 MB: the driver's shader compiler overflowed 1 MB in `_chkstk` from d7abd08f6 on | |
 
 ---
