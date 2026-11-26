@@ -104,9 +104,12 @@ pub fn full_shape(mc: &str) -> Option<String> {
 /// the first is meant as the same block rather than a stand-in.
 pub fn block(mc: &str) -> (Vec<String>, bool) {
     let s = State::parse(mc);
-    let n = s.name;
+    // Wax is Minecraft's only: a waxed copper block is the copper block of its age.
+    let n = s.name.strip_prefix("waxed_").unwrap_or(s.name);
     let one = |b: &str| (vec![b.to_string()], true);
     let near = |v: &[&str]| (v.iter().map(|b| b.to_string()).collect::<Vec<_>>(), true);
+    // Our block of Minecraft's own name first (base's Minecraft set, `mc_set.rs`), then the near one.
+    let own_or = |v: &[&str]| (std::iter::once(format!("base:{n}")).chain(v.iter().map(|b| b.to_string())).collect::<Vec<_>>(), true);
     // Logs, wood, leaves, planks of every kind.
     for (suffix, of) in [("_log", "log"), ("_wood", "log"), ("_leaves", "leaves"), ("_planks", "planks")] {
         if let Some(kind) = n.strip_suffix(suffix) {
@@ -185,13 +188,16 @@ pub fn block(mc: &str) -> (Vec<String>, bool) {
         "dirt_path" => near(&["base:dirt_path", "base:coarse_dirt", "base:dirt"]),
         "farmland" => near(&["base:farmland", "base:dirt"]),
         "moss_block" => near(&["base:moss_block", "base:grass"]),
-        "stone" | "deepslate" | "tuff" | "andesite" | "diorite" | "calcite" | "smooth_basalt" | "infested_stone" | "infested_deepslate"
-        | "dripstone_block" | "smooth_stone" | "polished_andesite" | "polished_diorite" => one("base:stone"),
+        "stone" | "infested_stone" | "smooth_stone" => one("base:stone"),
+        "infested_deepslate" => near(&["base:deepslate", "base:stone"]),
+        "deepslate" | "tuff" | "andesite" | "diorite" | "calcite" | "smooth_basalt" | "dripstone_block" | "polished_andesite"
+        | "polished_diorite" => own_or(&["base:stone"]),
         "bedrock" => one("base:stone"),
         "granite" | "polished_granite" => near(&["base:granite", "base:stone"]),
         "cobblestone" | "cobbled_deepslate" => near(&["base:cobblestone", "base:stone"]),
         "mossy_cobblestone" => near(&["base:mossy_cobblestone", "base:cobblestone"]),
-        "stone_bricks" | "mossy_stone_bricks" | "cracked_stone_bricks" | "deepslate_bricks" => near(&["base:stone_bricks", "base:stone"]),
+        "stone_bricks" => near(&["base:stone_bricks", "base:stone"]),
+        "mossy_stone_bricks" | "cracked_stone_bricks" | "deepslate_bricks" => own_or(&["base:stone_bricks", "base:stone"]),
         "bricks" => near(&["base:bricks", "base:stone_bricks"]),
         "sand" | "suspicious_sand" => one("base:sand"),
         "red_sand" => near(&["animals:red_sand", "base:sand"]),
@@ -207,7 +213,7 @@ pub fn block(mc: &str) -> (Vec<String>, bool) {
         | "yellow_terracotta"
         | "red_terracotta"
         | "brown_terracotta"
-        | "light_gray_terracotta" => near(&["base:banded_clay", "base:clay"]),
+        | "light_gray_terracotta" => own_or(&["base:banded_clay", "base:clay"]),
         "snow_block" | "powder_snow" => one("base:snow"),
         "snow" => {
             let l = s.prop("layers").unwrap_or("1");
@@ -224,7 +230,7 @@ pub fn block(mc: &str) -> (Vec<String>, bool) {
         "gold_ore" | "deepslate_gold_ore" => one("base:gold_ore"),
         "diamond_ore" | "deepslate_diamond_ore" => one("base:diamond_ore"),
         "redstone_ore" | "deepslate_redstone_ore" => near(&["base:redstone_ore", "base:stone"]),
-        "lapis_ore" | "deepslate_lapis_ore" | "emerald_ore" | "deepslate_emerald_ore" => (vec!["base:stone".into()], false),
+        "lapis_ore" | "deepslate_lapis_ore" | "emerald_ore" | "deepslate_emerald_ore" => (vec![format!("base:{n}"), "base:stone".into()], true),
         "raw_iron_block" | "iron_block" => near(&["base:iron_block", "base:stone"]),
         "glass" => one("base:glass"),
         "hay_block" => near(&["base:hay_bale", "base:dirt"]),
@@ -273,7 +279,7 @@ pub fn block(mc: &str) -> (Vec<String>, bool) {
         "torch" | "wall_torch" => near(&["base:torch", AIR]),
         // Light blocks keep their light: the sea lantern was air (its name holds `lantern`, a small
         // thing) and the redstone lamp stone (NVIDIA's showcase, w12). Fire has no block of ours.
-        "sea_lantern" => near(&["base:glowstone", "base:stone"]),
+        "sea_lantern" => own_or(&["base:glowstone", "base:stone"]),
         "redstone_lamp" => {
             let lit = if s.prop("lit") == Some("true") { "on" } else { "off" };
             (vec![format!("base:redstone_lamp[power={lit}]"), "base:redstone_lamp".into()], true)
@@ -366,13 +372,16 @@ pub fn block(mc: &str) -> (Vec<String>, bool) {
                 "repeater",
                 "comparator",
             ];
+            // Our block of Minecraft's own name first, where base has one (the blocks added for
+            // imported worlds, RTX parity 11-26, `notes/crew/plans/rtx-parity-blocks.md`): exact.
+            let own = format!("base:{n}");
             if small.iter().any(|k| n.contains(k)) {
                 if s.prop("waterlogged") == Some("true") {
-                    return (vec!["base:water[level=0]".into(), "base:water".into()], false);
+                    return (vec![own, "base:water[level=0]".into(), "base:water".into()], true);
                 }
-                return (vec![AIR.into()], false);
+                return (vec![own, AIR.into()], true);
             }
-            (vec!["base:stone".into()], false)
+            (vec![own, "base:stone".into()], true)
         }
     }
 }
@@ -432,8 +441,13 @@ mod tests {
 
     #[test]
     fn unknowns_fall_to_stone_or_air() {
-        assert_eq!(block("minecraft:amethyst_block").0, vec!["base:stone"]);
-        assert_eq!(block("minecraft:oak_fence[east=true]").0, vec![AIR]);
+        assert_eq!(block("minecraft:amethyst_block"), (vec!["base:amethyst_block".to_string(), "base:stone".into()], true));
+        assert_eq!(block("minecraft:oak_fence[east=true]").0, vec!["base:oak_fence".to_string(), AIR.into()]);
+        // Base's Minecraft set by its own name; wax dropped.
+        assert_eq!(block("minecraft:tuff_bricks").0[0], "base:tuff_bricks");
+        assert_eq!(block("minecraft:waxed_oxidized_cut_copper").0[0], "base:oxidized_cut_copper");
+        assert_eq!(block("minecraft:deepslate").0, vec!["base:deepslate".to_string(), "base:stone".into()]);
+        assert_eq!(block("minecraft:red_terracotta").0[0], "base:red_terracotta");
         assert_eq!(block("minecraft:grass_block[snowy=false]").0, vec!["base:grass"]);
         assert_eq!(biome("minecraft:deep_cold_ocean"), vec!["base:ocean"]);
     }
