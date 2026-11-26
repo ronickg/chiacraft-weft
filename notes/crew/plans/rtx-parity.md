@@ -28,11 +28,13 @@ Found and fixed (11-26):
 - Vines, glow lichen, sculk veins: one package block per set of faces, flat as vanilla's (import by true
   properties, 40ac26dd2, 3e6a3b94f; `tester-tools/rtx-demo/multiface.py`).
 - Package: smooth quartz (the nave's white checker tiles), smooth sandstones, sculk; vanilla's campfire (flames).
+- Glass panes (plain and the 16 stained) imported as air, so the nave's windows were open holes letting daylight onto
+  the wall behind: one package block per set of arms (`tester-tools/rtx-demo/panes.py`), in from a7.
 
 Open:
 - Ice cave light depends on load order (engine): first pose of a run matches vanilla (|diff| 7); after the
   storeroom pose some sections are lit 1.5-2x (a4 the left wall, a5 the floor). Every other pose repeats
-  within 3.5 mean between runs.
+  within 3.5 mean between runs. Not every time: a6 (same order) shot it at 9.
 - Through the ice cave's opening the frozen lake shows more detail than vanilla's dark water.
 - Still stand-ins: cobweb, pointed dripstone, moss carpet, candles, rails, beds (air); copper grate (stone).
 
