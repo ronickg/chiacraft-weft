@@ -2125,6 +2125,30 @@ fn screen_shade_at(rel: vec3<f32>, filtered: bool) -> f32 {
     return clamp(sum / weight, 0.0, 1.0);
 }
 
+// The colour the sun takes on its way to `rel` (camera relative) facing `n` through the nearest
+// see-through block (the engine's tint maps, `scene.shadow_tint`; Bliss's coloured translucent
+// shadows, gap table #20, 11-26): that block's light let through where it stands nearer the sun
+// than the point, else white. The near cascade's reach only.
+fn shadow_tint_at(rel: vec3<f32>, n: vec3<f32>) -> vec3<f32> {
+    if scene.shadow_tint.x < 0.5 || scene.shadow.z < 0.5 {
+        return vec3(1.0);
+    }
+    let texel = scene.shadow.w;
+    let c = scene.shadow_view_proj * vec4(rel + n * texel * 1.5, 1.0);
+    let ndc = c.xyz / c.w;
+    if max(abs(ndc.x), abs(ndc.y)) > 0.97 || ndc.z <= 0.0 || ndc.z >= 1.0 {
+        return vec3(1.0);
+    }
+    let size = i32(scene.shadow_tint.z);
+    let at = clamp(vec2<i32>(vec2(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5) * f32(size)), vec2(0), vec2(size - 1));
+    let pane = textureLoad(textures[u32(scene.shadow_tint.y)], at, 0).r;
+    // (A tenth of a block along the light, in the near map's depth of 400 blocks, as `shadow_in`.)
+    if pane <= ndc.z + 0.1 / 400.0 {
+        return vec3(1.0);
+    }
+    return textureLoad(textures[u32(scene.shadow_tint.x) - 1u], at, 0).rgb;
+}
+
 // How much of the sun reaches `rel` (camera relative) facing `n`: the near cascade's map (80 blocks
 // about the player, fine) where it holds, the far one's (400 blocks, coarser) beyond, handing over
 // smoothly; x 1 lit to 0 in shadow, y how far to trust it.
@@ -2857,7 +2881,10 @@ fn light_on_bliss(n: vec3<f32>, light: vec4<f32>, shadow: f32, ao: f32, pos: vec
     // grass, composite1.fsh:1005, 1115; gap table #14). Lit at sun.y as if facing up, every blade
     // of a meadow took the same light.
     let sun_n = select(n, BLADE_N, dot(BLADE_N, BLADE_N) > 0.5);
-    let sun_part = p.sun * light_strength() * clamp((dot(sun_n, light_dir()) * 255.0 - 15.0) / 240.0, 0.0, 1.0) * shadow;
+    var sun_part = p.sun * light_strength() * clamp((dot(sun_n, light_dir()) * 255.0 - 15.0) / 240.0, 0.0, 1.0) * shadow;
+    if shadow > 0.0 {
+        sun_part *= shadow_tint_at(rel, n);
+    }
     LIGHT_SUN = sun_part;
     NIGHT_SKY_SHARE = night_sky_share(indirect + sun_part, blocks);
     let c = (indirect + blocks + floor_light) * shade + sun_part;

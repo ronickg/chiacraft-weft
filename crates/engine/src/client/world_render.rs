@@ -391,14 +391,19 @@ pub struct WorldRenderer {
     /// leaves out the columns cubes show, as `fs_lod` does): hills and canopies past the render
     /// distance cast shadows too.
     lod_shadow_pipe: Option<PipelineId>,
+    /// The see-through layer from the sun into the near cascade's tint maps (`draw_shadow` with
+    /// `tint`), when the pack's `world.wgsl` has `fs_shadow_tint`: faces, quads. Each writes the
+    /// light a pane lets through (Rgba8Unorm) and its own depth, the nearest pane kept.
+    shadow_tint_pipes: Option<[PipelineId; 2]>,
     /// Counts every change to the terrain drawn (cubes or distant tiles uploaded or removed): a
     /// cached shadow map is drawn again when it moves (`Client::render_shadows`).
     pub terrain_epoch: u64,
     /// The shadow pass's own per-frame draws (`draw_shadow`), apart from the camera's.
     /// Per shadow cascade (near, far): each pass writes its own draws.
-    shadow_origins: [Vec<(BufferId, u32)>; 2],
-    shadow_indirect: [Vec<(BufferId, u32)>; 2],
-    shadow_offsets: [Vec<(BufferId, u32)>; 2],
+    /// Per shadow pass (near, far, near tint): each pass writes its own draws.
+    shadow_origins: [Vec<(BufferId, u32)>; 3],
+    shadow_indirect: [Vec<(BufferId, u32)>; 3],
+    shadow_offsets: [Vec<(BufferId, u32)>; 3],
     /// By mesh layer: opaque, cutout, translucent, upper layers of faces.
     face_pipes: [PipelineId; 4],
     quad_pipes: [PipelineId; 4],
@@ -656,6 +661,7 @@ impl WorldRenderer {
         let cutout_split = Self::cutout_split_pipelines(gpu, &shader);
         let shadow_pipes = Self::shadow_pipelines(gpu, &shader);
         let lod_shadow_pipe = Self::lod_shadow_pipeline(gpu, &shader, shadow_pipes.is_some());
+        let shadow_tint_pipes = Self::shadow_tint_pipelines(gpu, &shader, shadow_pipes.is_some());
         let tex_shader = shader_table(gpu, c, textures, &slots);
 
         let (tex_info, anim, overlays) = Self::texture_info(gpu, textures);
@@ -688,6 +694,7 @@ impl WorldRenderer {
         let mut renderer = WorldRenderer {
             shadow_pipes,
             lod_shadow_pipe,
+            shadow_tint_pipes,
             terrain_epoch: 0,
             shadow_origins: Default::default(),
             shadow_indirect: Default::default(),
@@ -1210,6 +1217,46 @@ impl WorldRenderer {
         self.shadow_pipes.is_some()
     }
 
+    /// Whether the pack colours the sun through see-through blocks (`draw_shadow` with `tint`).
+    pub fn has_shadow_tint(&self) -> bool {
+        self.shadow_tint_pipes.is_some()
+    }
+
+    /// The see-through layer's pipelines for the near cascade's tint maps (Bliss's coloured
+    /// translucent shadows, method only; gap table #20, 11-26): the pack's `fs_shadow_tint` writes
+    /// the light a pane lets through, and its depth is kept for the nearest pane. None without sun
+    /// shadows or that entry.
+    fn shadow_tint_pipelines(gpu: &mut dyn Backend, shader: &Shader, shadows: bool) -> Option<[PipelineId; 2]> {
+        if !shadows || !crate::packs::pack_uses("world.wgsl", "fs_shadow_tint") {
+            return None;
+        }
+        let mut made: Vec<PipelineId> = Vec::new();
+        for (label, vs) in [("faces shadow tint", "vs_face"), ("quads shadow tint", "vs_quad")] {
+            match gpu.create_pipeline(&PipelineDesc {
+                label,
+                shader,
+                vertex: vs,
+                fragment: Some("fs_shadow_tint"),
+                color: Some(Format::Rgba8Unorm),
+                depth: Some(DepthState { write: true, compare: Compare::GreaterEqual }),
+                blend: Blend::None,
+                cull_back: false,
+                topology: Topology::Triangles,
+                motion: false,
+            }) {
+                Ok(p) => made.push(p),
+                Err(e) => {
+                    log::error!("shadow tint: {}", e.0);
+                    for p in made {
+                        gpu.destroy_pipeline(p);
+                    }
+                    return None;
+                }
+            }
+        }
+        Some([made[0], made[1]])
+    }
+
     /// The terrain's solid and cutout blocks within the shadow box `light` (camera-relative to its
     /// clip space, an orthographic box along the light) into the bound depth target: the world's
     /// cubes only (structures and distant terrain cast none), with `scene` the shadow pass's.
@@ -1226,8 +1273,13 @@ impl WorldRenderer {
         scene: BufferId,
         cascade: usize,
         leaning: &[(u64, DVec3, Lean)],
+        tint: bool,
     ) {
         let Some(pipes) = self.shadow_pipes else { return };
+        let tint_pipes = self.shadow_tint_pipes;
+        if tint && tint_pipes.is_none() {
+            return;
+        }
         let cam_block = cam.pos.floor();
         let cam_cube: IVec3 = cam_block.as_ivec3() >> 4i32;
         let cam_frac = (cam.pos - (cam_cube * 16).as_dvec3()).as_vec3();
@@ -1295,8 +1347,9 @@ impl WorldRenderer {
                 }
             }
         }
-        // Solid and cutout layers only, in runs of one pipeline and page.
-        draws.retain(|d| d.1 < 2);
+        // Solid and cutout layers only, in runs of one pipeline and page; the tint pass the
+        // see-through layer alone.
+        draws.retain(|d| if tint { d.1 == 2 } else { d.1 < 2 });
         // The far cascade: the distant terrain's tiles shown (`lod_draw`) within the light's box,
         // behind the camera too (their shadows fall into view), as `draw` makes their records.
         if cascade == 1 && self.lod_shadow_pipe.is_some() {
@@ -1388,7 +1441,13 @@ impl WorldRenderer {
                 end += 1;
             }
             let cutout = layer as usize;
-            let (pipe, buf) = if kind == 3 {
+            let (pipe, buf) = if let (true, Some(t)) = (tint, tint_pipes) {
+                if kind == 0 {
+                    (t[0], self.faces.pages[page as usize].0)
+                } else {
+                    (t[1], self.quads.pages[page as usize].0)
+                }
+            } else if kind == 3 {
                 // Only pushed with the pipeline there (above).
                 (self.lod_shadow_pipe.unwrap_or(pipes[0]), self.faces.pages[page as usize].0)
             } else if kind == 0 {
@@ -1537,6 +1596,7 @@ impl WorldRenderer {
                     .into_iter()
                     .flatten()
                     .chain(self.lod_shadow_pipe.take())
+                    .chain(self.shadow_tint_pipes.take().into_iter().flatten())
                     .chain(self.lod_open_pipe.take())
                     .chain(self.lod_end_pipe.take())
                     .chain(self.cutout_split.take().into_iter().flatten())
@@ -1551,6 +1611,7 @@ impl WorldRenderer {
                     self.cutout_split = Self::cutout_split_pipelines(gpu, &s);
                     self.shadow_pipes = Self::shadow_pipelines(gpu, &s);
                     self.lod_shadow_pipe = Self::lod_shadow_pipeline(gpu, &s, self.shadow_pipes.is_some());
+                    self.shadow_tint_pipes = Self::shadow_tint_pipelines(gpu, &s, self.shadow_pipes.is_some());
                     self.terrain_epoch += 1;
                 }
                 gpu.destroy_buffer(self.tex_shader);
