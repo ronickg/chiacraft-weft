@@ -34,7 +34,7 @@ struct Resolver<'c> {
     states: Mutex<HashMap<String, u32>>,
     biomes: Mutex<HashMap<String, (u16, String)>>,
     /// Minecraft states that took a stand-in, with what they became and how often.
-    stand_ins: Mutex<HashMap<String, (String, u64)>>,
+    stand_ins: Mutex<HashMap<String, (String, u64, bool)>>,
     /// Test only (`--import-mc-full-shapes 1`): stairs, slabs, walls and fences as their material's
     /// full block (`map::full_shape`) instead of air.
     full_shapes: bool,
@@ -112,7 +112,7 @@ impl<'c> Resolver<'c> {
             self.stand_ins
                 .lock()
                 .unwrap()
-                .insert(mc.to_string(), (name, 0));
+                .insert(mc.to_string(), (name, 0, exact));
         }
         self.states.lock().unwrap().insert(mc.to_string(), s);
         s
@@ -475,7 +475,7 @@ pub fn maybe_import(meta: &mut WorldMeta, c: &Content) {
         }
         None => report += "spawn: none (no ground under the vista)\n",
     }
-    let mut stand_ins: Vec<(String, (String, u64))> = r.stand_ins.into_inner().unwrap().into_iter().collect();
+    let mut stand_ins: Vec<(String, (String, u64, bool))> = r.stand_ins.into_inner().unwrap().into_iter().collect();
     stand_ins.sort_by_key(|e| std::cmp::Reverse(e.1.1));
     let package = |e: &(String, (String, u64, bool))| e.1.0.starts_with("mc:");
     for (title, which) in [
