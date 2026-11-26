@@ -116,7 +116,7 @@ fn vertex(vi: u32, ii: u32) -> VOut {
         shade = n.x * n.x * 0.6 + n.z * n.z * 0.8 + n.y * n.y * select(0.5, 1.0, n.y > 0.0);
         normal = n;
     }
-    out.clip = scene.view_proj * vec4(world, 1.0);
+    out.clip = shadow_warp(scene.view_proj * vec4(world, 1.0), scene.shadow.z);
     if scene.taa.z > 0.5 && scene.taa_frame.y > 0.5 {
         out.motion = vec3(screen_motion(out.clip, scene.taa_prev * vec4(was, 1.0), scene.taa.xy), 1.0);
     }

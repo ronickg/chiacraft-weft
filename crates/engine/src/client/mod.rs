@@ -3955,7 +3955,9 @@ impl Client {
             ],
             shadow: match self.shadow_map {
                 Some(t) if self.shadow.1 => {
-                    [self.shadow_index(t) as f32, self.shadow_size as f32, 1.0, 2.0 * SHADOW_REACH / self.shadow_size as f32]
+                    // w the blocks a texel covers in its middle, negative where the map is bent.
+                    let (reach, bend) = near_shadow_reach();
+                    [self.shadow_index(t) as f32, self.shadow_size as f32, 1.0, bend * 2.0 * reach / self.shadow_size as f32]
                 }
                 _ => [0.0; 4],
             },
@@ -4246,7 +4248,7 @@ impl Client {
             self.shadow_far_drawn = None;
         }
         let cam = self.render_camera();
-        self.shadow = (light_box(dir, cam.pos, SHADOW_REACH, SHADOW_DEPTH, size), true);
+        self.shadow = (light_box(dir, cam.pos, near_shadow_reach().0, SHADOW_DEPTH, size), true);
         // The far map about a place in the world, not the camera: built about the camera, its box
         // moved by a fraction of a texel every frame the player moved, and it was drawn again each
         // frame (Research round 16, #8: +4,500 draw records a frame walking, about 0.6 ms on the
@@ -4294,6 +4296,11 @@ impl Client {
         mut scene: Scene,
     ) {
         scene.view_proj = light.to_cols_array_2d();
+        // A bent map (`core:shadow_warp`): the pass's vertex shaders bend what they draw
+        // (common.wgsl's `shadow_warp`, on `scene.shadow.z` -1).
+        if near_shadow_reach().1 < 0.0 {
+            scene.shadow = [0.0, 0.0, -1.0, 0.0];
+        }
         let buf = self.shadow_bufs[frame.slot];
         gpu.mapped(buf)[..size_of::<Scene>()].copy_from_slice(bytemuck::bytes_of(&scene));
         list.push(weft_render::Cmd::BeginPass { motion: None, color: None, depth: Some((map, Some(0.0))) });
@@ -4763,6 +4770,17 @@ fn light_box(dir: Vec3, cam: glam::DVec3, reach: f32, depth: f32, size: u32) -> 
     proj * view
 }
 const SHADOW_REACH: f32 = 80.0;
+/// The near map's reach bent (`core:shadow_warp`): Bliss's shadow distance.
+const SHADOW_REACH_BENT: f32 = 128.0;
+/// The near map's reach (blocks to each side) and -1 where it is drawn bent toward the player
+/// (`core:shadow_warp` with a pack that asks, `packs::shadow_warp`), else 1.
+fn near_shadow_reach() -> (f32, f32) {
+    if crate::packs::shadow_warp() && shadow_setting("core:shadow_warp", 1.0) > 0.5 {
+        (SHADOW_REACH_BENT, -1.0)
+    } else {
+        (SHADOW_REACH, 1.0)
+    }
+}
 const SHADOW_DEPTH: f32 = 400.0;
 
 /// Vanilla's swing starts over once past halfway.

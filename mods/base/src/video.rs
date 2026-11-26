@@ -41,6 +41,8 @@ static RENDER_SCALE: Config<f32> = Config::named("core:render_scale");
 static UPSCALER: Config<i32> = Config::named("core:upscaler");
 static SHADOWS: Config<i32> = Config::named("core:shadows");
 static SHADOW_SIZE: Config<i32> = Config::named("core:shadow_size");
+/// The near sun shadows bent toward the player, Bliss's (`core:shadow_warp`): 1 on, 0 the flat map.
+static SHADOW_WARP: Config<i32> = Config::named("core:shadow_warp");
 /// Pixels each way one soft-cloud trace pixel stands for (`core:cloud_res`): 2 half, 1 full (Bliss's
 /// one ray per pixel, its VL_RENDER_RESOLUTION 1.0).
 static CLOUD_RES: Config<i32> = Config::named("core:cloud_res");
@@ -454,13 +456,13 @@ const FEATURES: [Feature; 6] = [
     // on"), soft-edged from Max; at Ultra on any GPU that traces rays.
     Feature {
         key: "shadow_quality",
-        parts: &["shadows", "shadow_size", "shadow_reach", "contact", "rt_shadows"],
+        parts: &["shadows", "shadow_size", "shadow_reach", "contact", "rt_shadows", "shadow_warp"],
         steps: [
-            &[1.0, 1024.0, 64.0, 1.0, 0.0],
-            &[1.0, 1024.0, 96.0, 1.0, 0.0],
-            &[2.0, 2048.0, 128.0, 1.0, 1.0],
-            &[2.0, 4096.0, 128.0, 2.0, 2.0],
-            &[2.0, 4096.0, 128.0, 2.0, 2.0],
+            &[1.0, 1024.0, 64.0, 1.0, 0.0, 0.0],
+            &[1.0, 1024.0, 96.0, 1.0, 0.0, 1.0],
+            &[2.0, 2048.0, 128.0, 1.0, 1.0, 1.0],
+            &[2.0, 4096.0, 128.0, 2.0, 2.0, 1.0],
+            &[2.0, 4096.0, 128.0, 2.0, 2.0, 1.0],
         ],
     },
     // Reflections on water and glass: the screen's, low or full; traced from High on an RTX card,
@@ -906,7 +908,7 @@ fn row_ui(ui: &mut Ui, rows: &'static [Row], i: usize, step: fn(usize, i32)) {
 /// Players see the features' rows instead (Ronald, 11-24: the tuning "is more for developer
 /// things"). Traced shadows, reflections and the path tracer's denoiser only where the GPU traces
 /// rays (`traced`).
-const PARTS: [Row; 30] = [
+const PARTS: [Row; 31] = [
     Row {
         key: "shadows",
         values: &[0.0, 1.0, 2.0],
@@ -924,6 +926,14 @@ const PARTS: [Row; 30] = [
         shown: |v| ("blocks".into(), v as i64),
     },
     Row { key: "contact", values: &[0.0, 1.0, 2.0], get: || FX_CONTACT.get() as f64, set: |v| FX_CONTACT.set(v as i32), shown: off_low_on },
+    // The near shadow map bent toward the player (Bliss's): sharper shadows at the feet, 128 blocks.
+    Row {
+        key: "shadow_warp",
+        values: &[0.0, 1.0],
+        get: || SHADOW_WARP.get() as f64,
+        set: |v| SHADOW_WARP.set(v as i32),
+        shown: |v| word(["off", "on"][(v as usize).min(1)]),
+    },
     Row {
         key: "rt_shadows",
         // Ultra: soft edges from more rays a pixel (with TAA), about three times the cost.
@@ -1189,6 +1199,7 @@ pub(crate) fn measured_rows(tab: crate::video_costs::Tab) -> Vec<crate::video_co
             let mut keys = vec![
                 ("shadows", 0.6),
                 ("contact", 0.4),
+                ("shadow_warp", 0.6),
                 ("reflect", 0.4),
                 ("volume", 0.4),
                 ("mist_volume", 0.6),

@@ -640,6 +640,10 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
         // about the player), 2 near and far (400). The maps' size in texels: 1024, 2048 or 4096.
         number("core:shadows", ck::INT, 2.0, 0.0, 2.0, 1.0),
         number("core:shadow_size", ck::INT, 2048.0, 1024.0, 4096.0, 1024.0),
+        // chiacraft (Bliss parity): the near map bent toward the player, 128 blocks each way, its
+        // texels about 14 times finer at the feet (Bliss's distortion), where the pack asks for it
+        // (`pack.cfg` shadow_warp); 0 the flat 80 blocks.
+        number("core:shadow_warp", ck::INT, 1.0, 0.0, 1.0, 1.0),
         // The far shadow map's reach to each side (blocks): 0 auto, 2000 with the HDR world (at no
         // measurable cost, more far hills and crowns shadowed: Far view, 11-05) and 400 without
         // (today's look as made); a number sets it (`client::prepare_shadows`).

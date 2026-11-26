@@ -285,7 +285,8 @@ fn vs_face(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> 
             out.motion = vec3(screen_motion(out.clip, scene.taa_prev * vec4(was, 1.0), scene.taa.xy), 1.0);
         }
     }
-    out.clip = scene.view_proj * pos;
+    // The near shadow pass bends its map toward the player (`core:shadow_warp`, Bliss's).
+    out.clip = shadow_warp(scene.view_proj * pos, scene.shadow.z);
     // A moving structure's blocks (a boat, a falling tree): where they were last frame.
     if origins[ii].w != 0 && taa_moving() {
         out.motion = vec3(screen_motion(out.clip, scene.taa_prev * vec4(finish_prev(local, origins[ii]), 1.0), scene.taa.xy), 1.0);
@@ -367,7 +368,8 @@ fn vs_quad(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> 
             out.motion = vec3(screen_motion(out.clip, scene.taa_prev * vec4(was, 1.0), scene.taa.xy), 1.0);
         }
     }
-    out.clip = scene.view_proj * pos;
+    // The near shadow pass bends its map toward the player (`core:shadow_warp`, Bliss's).
+    out.clip = shadow_warp(scene.view_proj * pos, scene.shadow.z);
     if origins[ii].w != 0 && taa_moving() {
         out.motion = vec3(screen_motion(out.clip, scene.taa_prev * vec4(finish_prev(local, origins[ii]), 1.0), scene.taa.xy), 1.0);
     }
@@ -1579,7 +1581,7 @@ fn water(in: VOut, albedo: vec4<f32>, see_through: bool) -> WaterLit {
     // coarse texels shaded far water wrongly (duller, no sun's path), and the near map's edge, a
     // square seen at a slant, showed as a hard-edged rectangle of bright water (the LOD worker's
     // sea views, very likely Ronald's lake; it went with shadows off, 11-05).
-    var near_map = shadow_in(scene.shadow_view_proj, scene.shadow, 80.0, 400.0, in.rel, vec3(0.0, 1.0, 0.0), false);
+    var near_map = shadow_in(scene.shadow_view_proj, scene.shadow, near_reach(), 400.0, in.rel, vec3(0.0, 1.0, 0.0), false);
     // Traced (`core:rt_shadows`): the water's surface everywhere, as the land.
     if scene.rt.x > 0.5 && in.dist < RT_REACH {
         let up = vec3(0.0, 1.0, 0.0);

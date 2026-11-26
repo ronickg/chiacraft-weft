@@ -58,7 +58,7 @@ const FILES: [(&str, &str); 8] = [
 // The settings the pack reads (`look.rs`), in its order: `scene.options` in the shaders.
 fn cfg() -> String {
     format!(
-        "name = chiacraft\ndescription = Sun and shadows, sky, haze and water\ntranslucent_depth = true\nsun_shadows = true\nwater_behind = true\nmerge_effects = true\nmoon_opposite_sun = true\noptions = {}\n",
+        "name = chiacraft\ndescription = Sun and shadows, sky, haze and water\ntranslucent_depth = true\nsun_shadows = true\nwater_behind = true\nmerge_effects = true\nmoon_opposite_sun = true\nshadow_warp = true\noptions = {}\n",
         crate::look::OPTIONS
     )
 }
