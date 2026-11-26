@@ -553,7 +553,18 @@ fn sun_shadow_mapped(in: VOut, n: vec3<f32>) -> f32 {
     // banded tall grass up close at 3456 px (Ronald's Mac, 11-06; gone with shadows off). Trees,
     // walls and the player still shade it; the ground under it keeps the grass's shade.
     let lift = select(0.0, PLANT_SHADOW_LIFT, in.kind.z != 0u);
-    let mapped = shadow_at(in.rel + light_dir() * lift, n);
+    var at = in.rel + light_dir() * lift;
+    var at_n = n;
+    // Bliss's leak guard (its shadow fix in Shadows.glsl, method only; gap table #13, 11-26): where
+    // the sky light is under 0.1 (under a roof, in a cave mouth), the map is asked at the point pulled
+    // toward its block's middle, 0.25 - 0.5 fract(pos + a quarter of its normal offset), with no
+    // normal offset of its own, so a floor by a wall can't read the sunlit side through it.
+    if land_from_sky() && in.light.x < 0.1 {
+        let reach = max(min(in.dist / 80.0, 1.0), 0.05);
+        at = in.rel + (0.25 - 0.5 * fract(in.pos + n * reach * 0.25));
+        at_n = vec3(0.0);
+    }
+    let mapped = shadow_at(at, at_n);
     // Under a forest's canopy the map's gaps let the sun through where the leaves cut the sky light
     // (`light_on`'s sunflecks).
     let c = min(canopy(), 1.0);
