@@ -2224,8 +2224,15 @@ fn models_shadow(rel: vec3<f32>, n: vec3<f32>) -> f32 {
 // The sun on a mob or a model at `rel` facing `n` with sky light `sky`: the shadow map where it
 // reaches (they stand in the shadows of trees and houses), the sky light alone elsewhere.
 fn sun_on_body(rel: vec3<f32>, n: vec3<f32>, sky: f32) -> f32 {
-    let guess = smoothstep(0.8, 1.0, sky);
     let mapped = shadow_at(rel, n);
+    // With the land lit from the sky, as Bliss lights mobs and models with its terrain's light
+    // (composite1, method only; ranked list #9): the map where it reaches, past it the lightmap's
+    // (L - 0.8) x 25, and no sky-light gate under the map; ours had cut the sun on a body standing
+    // under a sky light below 0.8 even where the map saw it lit.
+    if land_from_sky() {
+        return mix(clamp((sky - 0.8) * 25.0, 0.0, 1.0), mapped.x, mapped.y) * cloud_shadow(rel);
+    }
+    let guess = smoothstep(0.8, 1.0, sky);
     return mix(guess, min(mapped.x, smoothstep(0.3, 0.8, sky)), mapped.y) * cloud_shadow(rel);
 }
 
