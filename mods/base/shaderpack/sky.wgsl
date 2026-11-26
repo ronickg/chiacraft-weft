@@ -1735,8 +1735,8 @@ fn fs_frame_look(in: CloudOut) -> @location(0) vec4<f32> {
                 // blue (lkmxS1: dark blue snow at noon, blue cave stone, a blue rain vista).
                 if scene.frame_look.z > 0.5 {
                     let s = sky[in.index];
-                    let k = mix(1.0, clamp(fantasy_opt(OPT_CHAIN_NIGHT), 0.0, 1.0), smoothstep(-0.04, -0.2, scene.sun.y));
-                    PAL = Palette(p.zenith * k, p.horizon * k, p.glow * k, land_sun(sun, moon_k), land_ambient(clear / 9.0));
+                    // No night share here (`palette_now`): Bliss's night sky colours as marched.
+                    PAL = Palette(p.zenith, p.horizon, p.glow, land_sun(sun, moon_k), land_ambient(clear / 9.0));
                     PAL_READ = true;
                     // And the fog over both, as in Bliss's map (deferred.fsh: GetVolumetricFog 1024 blocks
                     // along each look, lit by the same sun and sky light as its clouds, its air by the

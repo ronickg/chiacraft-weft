@@ -94,6 +94,13 @@ pub fn moon_opposite_sun() -> bool {
     pack_flag("moon_opposite_sun")
 }
 
+/// The chosen pack's `pack.cfg` says `shadow_warp = true` (chiacraft's Bliss parity, 11-26): its near
+/// sun shadow map may be drawn bent toward the player (`core:shadow_warp`, common.wgsl's
+/// `shadow_warp`), and its lookups bend alike. Without it the map stays flat.
+pub fn shadow_warp() -> bool {
+    pack_flag("shadow_warp")
+}
+
 /// The chosen pack's `pack.cfg` says `merge_effects = true`: the screen effects run in one pass,
 /// each on the color the one before it left at its own pixel; what one reads elsewhere on the
 /// screen (`scene_at`) is the image before them all. On tile-based GPUs that saves storing and

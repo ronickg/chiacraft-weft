@@ -1030,14 +1030,11 @@ fn palette() -> Palette {
 fn palette_now() -> Palette {
     var p = palette_read();
     // Bliss's land light from the physical sky (`land_sun`, `land_ambient`, baked once a frame):
-    // none of the fixes below; the sky's hand colours (still read by the clouds and the haze) keep
-    // the chain's night share. No global lightning flash: Bliss lights no land by its bolts (gap
-    // table extras, 11-26).
+    // none of the fixes below, nor the chain's night share (`base:look_chain_night`, made for the
+    // per-hour colours): Bliss has no such cut, and with it the sky colours the clouds and the haze
+    // read fell to 8 % at night, a dark navy against Bliss's blue night air (g2 lighthouse, n1/n2).
+    // No global lightning flash: Bliss lights no land by its bolts (gap table extras, 11-26).
     if land_from_sky() {
-        let k = mix(1.0, clamp(fantasy_opt(OPT_CHAIN_NIGHT), 0.0, 1.0), smoothstep(-0.04, -0.2, scene.sun.y));
-        p.zenith *= k;
-        p.horizon *= k;
-        p.glow *= k;
         return p;
     }
     // The sky's light test (`base:look_sky_light`): its light in the shade scaled, the sun's kept.
@@ -1822,6 +1819,20 @@ fn sky_color(dir: vec3<f32>) -> vec3<f32> {
 
 // ---- the sun's shadows (the engine's shadow map, `pack.cfg` sun_shadows) ----
 
+// The near map's reach in blocks: its middle's texel (`scene.shadow.w`, negative when bent) x its
+// size / 2: 80 as drawn flat, 128 bent (`core:shadow_warp`).
+fn near_reach() -> f32 {
+    return abs(scene.shadow.w) * scene.shadow.y * 0.5;
+}
+// A place on a shadow map (its -1..1 across) as the map was drawn: bent toward the player where
+// `info.w` is negative (`core:shadow_warp`, the pass's `shadow_warp`; Bliss's, gap table #13).
+fn shadow_bend(ndc: vec3<f32>, info: vec4<f32>) -> vec3<f32> {
+    if info.w >= 0.0 {
+        return ndc;
+    }
+    return vec3(ndc.xy / shadow_warp_factor(length(ndc.xy)), ndc.z);
+}
+
 // How much of the sun reaches `rel` (camera relative) on a surface facing `n`, from the shadow
 // map: x 1 lit to 0 in shadow (a 3x3 of texels softens the edge), y how far to trust it, 1 well
 // inside the map and fading to 0 at its edge and where it holds nothing this frame (the caller
@@ -1836,17 +1847,23 @@ fn shadow_in(m: mat4x4<f32>, info: vec4<f32>, round: f32, depth: f32, rel: vec3<
     if info.z < 0.5 {
         return vec2(1.0, 0.0);
     }
-    let texel = info.w;
+    // On a bent map (`shadow_bend`) the blocks a texel covers here: its middle's texel x the bend.
+    var texel = abs(info.w);
+    if info.w < 0.0 {
+        let c0 = m * vec4(rel, 1.0);
+        texel *= shadow_warp_factor(length(c0.xy / c0.w));
+    }
     // Off the surface along its normal so it does not shade itself, twice as far where the light
     // grazes it (Complementary's and Photon's normal offset), and a hair along the light.
     let ndl = clamp(dot(n, light_dir()), 0.0, 1.0);
     let c = m * vec4(rel + n * texel * 1.2 * (2.0 - ndl), 1.0);
-    let ndc = c.xyz / c.w;
+    let flat_ndc = c.xyz / c.w;
     // The nearer of the box's edge and its round reach, so the corners fade too.
-    let reach = max(max(abs(ndc.x), abs(ndc.y)), length(rel.xz) / round);
-    if reach > 0.97 || ndc.z <= 0.0 || ndc.z >= 1.0 {
+    let reach = max(max(abs(flat_ndc.x), abs(flat_ndc.y)), length(rel.xz) / round);
+    if reach > 0.97 || flat_ndc.z <= 0.0 || flat_ndc.z >= 1.0 {
         return vec2(1.0, 0.0);
     }
+    let ndc = shadow_bend(flat_ndc, info);
     let size = i32(info.y);
     // Rows run down the map as y runs up the light's view: the engine's shaders draw with y up, the
     // way the screen effects read the screen (`0.5 - ndc.y * 0.5`). Read the other way up, every
@@ -2168,12 +2185,17 @@ fn shadow_tint_at(rel: vec3<f32>, n: vec3<f32>) -> vec3<f32> {
     if scene.shadow_tint.x < 0.5 || scene.shadow.z < 0.5 {
         return vec3(1.0);
     }
-    let texel = scene.shadow.w;
+    var texel = abs(scene.shadow.w);
+    if scene.shadow.w < 0.0 {
+        let c0 = scene.shadow_view_proj * vec4(rel, 1.0);
+        texel *= shadow_warp_factor(length(c0.xy / c0.w));
+    }
     let c = scene.shadow_view_proj * vec4(rel + n * texel * 1.5, 1.0);
-    let ndc = c.xyz / c.w;
-    if max(abs(ndc.x), abs(ndc.y)) > 0.97 || ndc.z <= 0.0 || ndc.z >= 1.0 {
+    let flat_ndc = c.xyz / c.w;
+    if max(abs(flat_ndc.x), abs(flat_ndc.y)) > 0.97 || flat_ndc.z <= 0.0 || flat_ndc.z >= 1.0 {
         return vec3(1.0);
     }
+    let ndc = shadow_bend(flat_ndc, scene.shadow);
     let size = i32(scene.shadow_tint.z);
     let at = clamp(vec2<i32>(vec2(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5) * f32(size)), vec2(0), vec2(size - 1));
     let pane = textureLoad(textures[u32(scene.shadow_tint.y)], at, 0).r;
@@ -2188,7 +2210,7 @@ fn shadow_tint_at(rel: vec3<f32>, n: vec3<f32>) -> vec3<f32> {
 // about the player, fine) where it holds, the far one's (400 blocks, coarser) beyond, handing over
 // smoothly; x 1 lit to 0 in shadow, y how far to trust it.
 fn shadow_at(rel: vec3<f32>, n: vec3<f32>) -> vec2<f32> {
-    let near = shadow_in(scene.shadow_view_proj, scene.shadow, 80.0, 400.0, rel, n, false);
+    let near = shadow_in(scene.shadow_view_proj, scene.shadow, near_reach(), 400.0, rel, n, false);
     // With traced shadows (`scene.rt`) the near map holds the models alone and the far one the
     // terrain: what doesn't trace (mobs, the mist) takes the darker of both.
     if scene.rt.x > 0.5 {
@@ -2217,7 +2239,7 @@ fn shadow_at(rel: vec3<f32>, n: vec3<f32>) -> vec2<f32> {
 // With traced shadows (`scene.rt`): the shade of the models (mobs, the player) at `rel` facing
 // `n`, from the near map that then holds them alone; 1 out of it.
 fn models_shadow(rel: vec3<f32>, n: vec3<f32>) -> f32 {
-    let m = shadow_in(scene.shadow_view_proj, scene.shadow, 80.0, 400.0, rel, n, false);
+    let m = shadow_in(scene.shadow_view_proj, scene.shadow, near_reach(), 400.0, rel, n, false);
     return mix(1.0, m.x, m.y);
 }
 
@@ -3355,7 +3377,7 @@ fn sun_reaches(rel: vec3<f32>) -> f32 {
     var lit = 1.0;
     if scene.shadow.z > 0.5 {
         let c = scene.shadow_view_proj * vec4(rel, 1.0);
-        let ndc = c.xyz / c.w;
+        let ndc = shadow_bend(c.xyz / c.w, scene.shadow);
         if abs(ndc.x) < 0.98 && abs(ndc.y) < 0.98 && ndc.z > 0.0 && ndc.z < 1.0 {
             let at = vec2<i32>(vec2(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5) * scene.shadow.y);
             lit = select(0.0, 1.0, textureLoad(textures[u32(scene.shadow.x)], at, 0).r <= ndc.z + 0.0005);

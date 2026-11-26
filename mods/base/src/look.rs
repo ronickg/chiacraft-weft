@@ -167,7 +167,8 @@ pub static LOOK_SKY_PHYS: Config<f32> = Config::named("look_sky_phys");
 /// One fog as Bliss's (1): the mist, the rain's fog and the air's haze in one march per pixel before
 /// TAA, in place of the froxel volume and the surfaces' haze; 0 ours before, to compare.
 pub static LOOK_FOG_ONE: Config<f32> = Config::named("look_fog_one");
-/// With the chain, the night's light and sky to this share (0.08 as made; 1 as before).
+/// With the chain and our hand-made sky colours, the night's light and sky to this share (0.08 as made;
+/// 1 as before). Not on the Bliss path (the physical sky), which has no such cut.
 pub static LOOK_CHAIN_NIGHT: Config<f32> = Config::named("look_chain_night");
 /// How strongly rain and snow are drawn over the HDR world's Bliss look, x their defaults (1 as
 /// made: flakes as before, rain streaks lit as Bliss lights its particles; 0 Bliss's own, only the
