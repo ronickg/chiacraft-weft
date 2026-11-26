@@ -97,7 +97,13 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
         // (Not path traced plain, `scene.rt.x` 3: the world and the sky left the picture finished as
         // the engine's own shaders do, so it goes to the screen as it is, as with no pack.)
         if pass_.spare == 1u && scene.frame.x > 0.5 && scene.rt.x < 2.5 {
-            color = vec4(finish_picture(hdr_light(color.rgb + sharpen_delta(first.scene, in.uv), in.uv, pass_)), 1.0);
+            if bliss_chain() && !remix_grade() {
+                // Bliss's order: the curve first, then the sharpening on display values.
+                let lit = hdr_light(color.rgb, in.uv, pass_);
+                color = vec4(sharpen_display(first.scene, in.uv, lit, finish_picture(lit)), 1.0);
+            } else {
+                color = vec4(finish_picture(hdr_light(color.rgb + sharpen_delta(first.scene, in.uv), in.uv, pass_)), 1.0);
+            }
             color = vec4(output_dither(color.rgb, in.clip.xy), 1.0);
             // Debug view 10: the clouds' shadow map itself (r through, as grey) on the screen's left
             // square, north up; red where the ground below the camera reads it.
@@ -435,6 +441,54 @@ fn sharpen_delta(scene_tex: u32, uv: vec2<f32>) -> vec3<f32> {
     let lo = min(c, min(min(n, s), min(e, w)));
     let hi = max(c, max(max(n, s), max(e, w)));
     return clamp(max(pushed, vec3(0.0)), lo, hi) - c;
+}
+
+// Bliss's contrast-adaptive sharpening (its method, composite12; Ronald's SHARPENING 0.4), for the
+// chain: on the finished display picture, after the curve, from the mean of the four diagonal 2x2
+// blocks round the pixel (its four half-texel bilinear taps), as much less as the neighbourhood's
+// spread is high. Ours sharpened the light before the curve, so highlights took it harder and the
+// darks less (gap table #19, 11-26). The neighbours' finished values aren't drawn yet in this pass,
+// so each is finished here: this pixel's light `lit` (exposed, with its bloom) plus the neighbour's
+// difference in the world's picture at the same exposure, through `finish_picture`.
+fn sharpen_display(scene_tex: u32, uv: vec2<f32>, lit: vec3<f32>, fin: vec3<f32>) -> vec3<f32> {
+    let k = clamp(fantasy_opt(OPT_SHARPEN), 0.0, 1.0);
+    if k <= 0.0 || scene.frame.x < 0.5 {
+        return fin;
+    }
+    let t = textures[scene_tex];
+    let size = vec2<i32>(textureDimensions(t));
+    let px = clamp(vec2<i32>(uv * vec2<f32>(size)), vec2(1), size - vec2(2));
+    let c = textureLoad(t, px, 0).rgb;
+    let ex = bliss_exposure(VIEW_MEAN);
+    var d: array<vec3<f32>, 9>;
+    for (var j = 0; j < 3; j++) {
+        for (var i = 0; i < 3; i++) {
+            let x = textureLoad(t, px + vec2(i - 1, j - 1), 0).rgb;
+            d[j * 3 + i] = srgb_enc(select(finish_picture(max(lit + (x - c) * ex, vec3(0.0))), fin, i == 1 && j == 1));
+        }
+    }
+    // The four diagonal taps: each the mean of a 2x2 block holding the centre.
+    let a1 = (d[4] + d[5] + d[7] + d[8]) * 0.25;
+    let a2 = (d[4] + d[5] + d[1] + d[2]) * 0.25;
+    let a3 = (d[4] + d[3] + d[1] + d[0]) * 0.25;
+    let a4 = (d[4] + d[3] + d[7] + d[6]) * 0.25;
+    // On the screen's sRGB values, as Bliss's (its curve's output is already encoded there).
+    let f = d[4];
+    let m1 = (-0.5 * f + a1 + a2 + a3 + a4) / 3.5;
+    // (Bliss counts its third tap twice in the spread.)
+    let sd = abs(f - m1) + abs(a1 - m1) + abs(a2 - m1) + 2.0 * abs(a3 - m1) + abs(a4 - m1);
+    let contrast = 1.0 - luma(sd) / 5.0;
+    let out = f * (1.0 + k * contrast) - k / (1.0 - 0.5 / 3.5) * contrast * (m1 - 0.5 / 3.5 * f);
+    return srgb_dec(clamp(out, vec3(0.0), vec3(1.0)));
+}
+
+fn srgb_enc(x_in: vec3<f32>) -> vec3<f32> {
+    let x = clamp(x_in, vec3(0.0), vec3(1.0));
+    return select(1.055 * pow(x, vec3(1.0 / 2.4)) - 0.055, x * 12.92, x <= vec3(0.0031308));
+}
+
+fn srgb_dec(e: vec3<f32>) -> vec3<f32> {
+    return select(pow((e + 0.055) / 1.055, vec3(2.4)), e / 12.92, e <= vec3(0.04045));
 }
 
 // How far the pixel at `px` of an image `size` moved this frame, in pixels, from temporal
