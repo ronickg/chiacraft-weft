@@ -3677,7 +3677,9 @@ impl Client {
         // "it like change in 2 seconds from clear to rain").
         // Under `--test`, upstream's five seconds: its checks wait for the weather's look, and
         // ninety took minutes at CI's frame rates (the client counts a quarter second a frame).
-        let gather = if crate::app::api::launch_options().contains_key("test") { 5.0 } else { GLOOM_SECS };
+        // chiacraft: under `--mc-121` (the vanilla comparison) too, as vanilla's rain level (0.01 a tick).
+        let quick = crate::app::api::launch_options().contains_key("test") || crate::app::api::mc_121();
+        let gather = if quick { 5.0 } else { GLOOM_SECS };
         self.gloom += (share - self.gloom).clamp(-dt / gather, dt / gather);
         let none = weft_abi::WeatherLook::default();
         let to = weather.look;
@@ -3686,7 +3688,7 @@ impl Client {
         let step = dt / 5.0;
         let go = |v: &mut f32, t: f32, step: f32| *v += (t - *v).clamp(-step, step);
         let l = &mut self.look;
-        go(&mut l.falls, falls_to, dt / FALLS_SECS);
+        go(&mut l.falls, falls_to, dt / if quick { 5.0 } else { FALLS_SECS });
         go(&mut l.sky_gray, sky(none.sky_gray, to.sky_gray), step);
         go(&mut l.sky_cover, sky(none.sky_cover, to.sky_cover), step);
         go(&mut l.fog_gray, sky(none.fog_gray, to.fog_gray), step);
