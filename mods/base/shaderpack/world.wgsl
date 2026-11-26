@@ -1348,6 +1348,28 @@ fn water_depth_seen(in: VOut) -> f32 {
 }
 
 // Light playing on the bottom through the waves (`p` world xz): bright crossing lines that drift.
+// Bliss's caustics (waterBump.glsl's waterCaustics, method only), where the land is lit from the
+// physical sky: the floor point slid along the light to the y = 0 plane, the same three turned taps
+// of its wave noise as `wave_bliss_height`, each folded to ((|2n - 1| x 2 - 1)^2), and
+// exp((1 + 5 sqrt(large)) x (mean - 0.5)): broad soft patches that darken as well as brighten,
+// drift with the waves and lean with the sun.
+fn caustics_bliss(w: vec3<f32>) -> f32 {
+    let l = light_dir();
+    var p = (w - l / select(l.y, -1e-3, abs(l.y) < 1e-3) * w.y).xz;
+    let cell = 23.4 / 512.0;
+    let large = max(bc_b(p / 600.0, cell), 0.1);
+    let a = 2.39996;
+    let rot = mat2x2<f32>(cos(a), sin(a), -sin(a), cos(a));
+    let tiles = array<vec2<f32>, 3>(vec2(48.0, 12.0), vec2(12.0, 48.0), vec2(32.0, 32.0));
+    var sum = 0.0;
+    for (var i = 0; i < 3; i++) {
+        p = rot * p;
+        let n = bc_b(p / tiles[i] + vec2(large * 0.5 + scene.params.w * 0.035), cell);
+        let f = abs(abs(n * 2.0 - 1.0) * 2.0 - 1.0);
+        sum += f * f;
+    }
+    return exp((1.0 + 5.0 * sqrt(large)) * (sum / 3.0 - 0.5));
+}
 fn caustics(p: vec2<f32>) -> f32 {
     let t = scene.params.w;
     let q = p * 0.8;
@@ -1437,8 +1459,16 @@ fn water_under(in: VOut, n: vec3<f32>, v: vec3<f32>, scatter: vec3<f32>, shadow:
         let body_t = dot(exp(-body_eps * min(2.0 * through, 12.0)), vec3(0.335));
         let floor_t = mix(exp(-2.0 * coef * d), exp(-8.0 * coef), 1.0 - exp(-0.1 * d)) * body_t;
         var seen_b = bottom * floor_t + display(water_body_bliss(in.rel, through, shadow, in.light.x, in.clip.xy));
+        // Bliss's caustics scale only the floor's direct light, by mix(1, C + 0.25, depth) with its
+        // depth estimate (2 x through x |v.y| outdoors, the `d` above). The floor here is the screen's
+        // copy, light already in, so its direct share is told from the palette: sun x n.y x shadow
+        // against the sky's light (a floor faces up).
         let floor_world_b = in.pos + (straight.xyz - in.rel);
-        seen_b += bottom * floor_t * caustics(floor_world_b.xz) * light_strength() * shadow * exp(-through * 0.25) * smoothstep(0.1, 0.8, through) * 0.9;
+        let pal = palette();
+        let direct = bliss_luma(pal.sun) * max(light_dir().y, 0.0) * shadow;
+        let share = direct / max(direct + bliss_luma(pal.ambient) * clamp(in.light.x, 0.0, 1.0), 1e-6);
+        let k = mix(1.0, caustics_bliss(floor_world_b) + 0.25, clamp(d, 0.0, 1.0));
+        seen_b += bottom * floor_t * share * (k - 1.0);
         return vec4(seen_b, through);
     }
     // As Bliss's (`OPT_WATER_ABSORB`): water's own coefficients and its dirt's, per block, over
