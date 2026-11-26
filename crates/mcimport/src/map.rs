@@ -152,7 +152,17 @@ pub fn block(mc: &str) -> (Vec<String>, bool) {
             return (names(&v), true);
         }
     }
+    // Lit candles of any colour as the test package's plain candle (light 3, Minecraft's for one),
+    // where it has no candle of that colour: as air the showcase's ~280 lit candles (the nave, the
+    // storeroom) gave no light that Bliss's shots have (bliss parity, 11-26).
+    if n.ends_with("candle") && s.prop("lit") == Some("true") {
+        return (vec!["mc:candle".into(), AIR.into()], false);
+    }
     match n {
+        // The RTX mod's lamp (the showcase lighthouse's), where the package has no block of that
+        // name: a lantern's light, or glowstone's; stone left the lamp room dark where Bliss's
+        // Minecraft, without the mod, still lights it from the saved block light.
+        "rtx-remix-renderer:copper_beacon" => (vec!["mc:lantern".into(), "base:glowstone".into(), "base:stone".into()], false),
         "air" | "cave_air" | "void_air" | "structure_void" | "light" | "barrier" => one(AIR),
         "water" | "bubble_column" => {
             let l = s.prop("level").unwrap_or("0");
@@ -422,6 +432,13 @@ mod tests {
         assert_eq!(block("minecraft:oak_fence[east=true]").0, vec![AIR]);
         assert_eq!(block("minecraft:grass_block[snowy=false]").0, vec!["base:grass"]);
         assert_eq!(biome("minecraft:deep_cold_ocean"), vec!["base:ocean"]);
+    }
+
+    #[test]
+    fn light_blocks_keep_a_light() {
+        assert_eq!(block("minecraft:red_candle[candles=3,lit=true,waterlogged=false]").0, vec!["mc:candle", AIR]);
+        assert_eq!(block("minecraft:red_candle[candles=3,lit=false,waterlogged=false]").0, vec![AIR]);
+        assert_eq!(block("rtx-remix-renderer:copper_beacon[facing=south]").0[0], "mc:lantern");
     }
 
     #[test]
