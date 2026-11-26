@@ -21,7 +21,7 @@ shaped_dyed = re.findall(r'"(\w+)"', src.split("pub const SHAPED_DYED")[1].split
 shaped_all = shaped + [f"{d}_{k}" for k in shaped_dyed for d in dyes]
 own_picture = [n for n in shaped_all if not (n.endswith("pane") or n.endswith("carpet") or n == "dirt_path")]
 own_picture += ["dirt_path_side", "dirt_path_top"]
-HOLES = ("fallen_leaves", "vine", "lichen", "vein", "cobweb", "dripstone", "amethyst", "bud", "iron_bars", "chain")
+HOLES = ("spawner", "vault", "fallen_leaves", "vine", "lichen", "vein", "cobweb", "dripstone", "amethyst", "bud", "iron_bars", "chain")
 
 DYE_RGB = {"white": (233, 236, 236), "orange": (240, 118, 19), "magenta": (189, 68, 179), "light_blue": (58, 175, 217),
            "yellow": (248, 197, 39), "lime": (112, 185, 25), "pink": (237, 141, 172), "gray": (62, 68, 71),
@@ -29,7 +29,9 @@ DYE_RGB = {"white": (233, 236, 236), "orange": (240, 118, 19), "magenta": (189, 
            "brown": (114, 71, 40), "green": (84, 109, 27), "red": (160, 39, 34), "black": (20, 21, 25)}
 WORD_RGB = [("mossy_stone_bricks", (112, 121, 96)), ("cracked_stone_bricks", (114, 113, 113)),
             ("smooth_stone", (158, 158, 158)), ("cobbled_deepslate", (77, 77, 80)), ("smooth_sandstone", (223, 214, 170)),
-            ("quartz_block", (235, 229, 222)), ("fallen_leaves", (150, 104, 52)), ("tuff", (108, 109, 102)), ("deepslate", (77, 77, 80)), ("blackstone", (42, 36, 41)), ("quartz", (235, 229, 222)),
+            ("quartz_block", (235, 229, 222)), ("fallen_leaves", (150, 104, 52)), ("sculk_sensor", (20, 60, 75)), ("sculk_shrieker", (40, 50, 45)),
+            ("sculk_catalyst", (30, 40, 45)), ("decorated_pot", (150, 80, 60)), ("flower_pot", (120, 64, 46)),
+            ("barrel", (130, 95, 55)), ("trial_spawner", (60, 70, 80)), ("spawner", (40, 50, 60)), ("vault", (70, 75, 85)), ("tuff", (108, 109, 102)), ("deepslate", (77, 77, 80)), ("blackstone", (42, 36, 41)), ("quartz", (235, 229, 222)),
             ("prismarine", (99, 156, 151)), ("dark_prismarine", (52, 92, 76)), ("sea_lantern", (172, 199, 190)),
             ("sculk", (12, 30, 36)), ("amethyst", (133, 97, 191)), ("lapis", (31, 67, 140)), ("emerald", (42, 203, 87)),
             ("raw_copper", (154, 105, 79)), ("raw_gold", (221, 169, 46)), ("netherite", (66, 61, 63)),
@@ -122,7 +124,10 @@ RU_SINGLE = {
     "soul_lantern": "Фонарь душ", "chain": "Цепь", "end_rod": "Стержень Края", "candle": "Свеча",
     "amethyst_cluster": "Аметистовая друза", "large_amethyst_bud": "Большой росток аметиста",
     "medium_amethyst_bud": "Средний росток аметиста", "small_amethyst_bud": "Маленький росток аметиста",
-    "dirt_path": "Тропинка", "fallen_leaves": "Опавшие листья",
+    "dirt_path": "Тропинка", "fallen_leaves": "Опавшие листья", "sculk_sensor": "Скалковый сенсор",
+    "sculk_shrieker": "Скалковый крикун", "decorated_pot": "Расписной горшок", "flower_pot": "Цветочный горшок",
+    "sculk_catalyst": "Скалковый катализатор", "barrel": "Бочка", "spawner": "Рассадник", "vault": "Хранилище",
+    "trial_spawner": "Рассадник испытаний",
 }
 RU_KIND.update(RU_SHAPED_KIND)
 
@@ -197,6 +202,33 @@ for a, rgb, ru_name in [("azalea", (90, 117, 45), "Листва азалии"), 
         made += 1
     RU_SINGLE[f"{a}_leaves"] = ru_name
     names.append(f"{a}_leaves")
+# Trapdoors (mc_set.rs trapdoors): the woods' draw in their planks, copper's need a picture.
+RU_TD = {"oak": "Дубовый люк", "spruce": "Еловый люк", "birch": "Берёзовый люк", "jungle": "Тропический люк",
+         "acacia": "Акациевый люк", "dark_oak": "Люк из тёмного дуба", "mangrove": "Мангровый люк"}
+for w, ru_name in RU_TD.items():
+    RU_SINGLE[f"{w}_trapdoor"] = ru_name
+    names.append(f"{w}_trapdoor")
+for age, rgb, ru_name in [("", (180, 108, 80), "Медный люк"), ("exposed_", (160, 120, 98), "Потемневший медный люк"),
+                          ("weathered_", (108, 150, 110), "Выветренный медный люк"), ("oxidized_", (82, 160, 140), "Окисленный медный люк")]:
+    n = f"{age}copper_trapdoor"
+    pth = os.path.join(TEX, n + ".png")
+    if not os.path.exists(pth):
+        png(pth, rgb + (255,), tuple(max(0, v - 40) for v in rgb) + (255,), True)
+        made += 1
+    RU_SINGLE[n] = ru_name
+    names.append(n)
+# Copper bulbs (mc_set.rs BULBS): off and lit, by age.
+for age, rgb, ru_name in [("", (180, 108, 80), "Медная лампа"), ("exposed_", (160, 120, 98), "Потемневшая медная лампа"),
+                          ("weathered_", (108, 150, 110), "Выветренная медная лампа"),
+                          ("oxidized_", (82, 160, 140), "Окисленная медная лампа")]:
+    n = f"{age}copper_bulb"
+    for t, c in [(n, rgb), (n + "_lit", tuple(min(255, v + 70) for v in rgb))]:
+        pth = os.path.join(TEX, t + ".png")
+        if not os.path.exists(pth):
+            png(pth, c + (255,), tuple(max(0, v - 40) for v in c) + (255,), False)
+            made += 1
+    RU_SINGLE[n] = ru_name
+    names.append(n)
 for lang, path in LANG.items():
     text = open(path).read()
     add = [f"block.base.{n} = {en(n) if lang == 'en' else ru(n)}" for n in names if f"block.base.{n} =" not in text]

@@ -287,9 +287,7 @@ fn light_run(
         // (A saved cube on its way counted as sky too, and lit whole sections under it full: light
         // is only ever added on load, so it stayed, depending on which came first.)
         let above = pos + IVec3::Y;
-        let open_above = light::open_above(def, pos.y)
-            || pos.y >= hi
-            || (map.cube(above).is_none() && !coming.contains(&above));
+        let open_above = light::open_above(def, pos.y) || pos.y >= hi || (map.cube(above).is_none() && !coming.contains(&above));
         let sky = if def.sky_light { light::sky_below(map.cube(pos + IVec3::Y), open_above) } else { SkyBelow::Full };
         let prelit = lit && sky != SkyBelow::Partial;
         if prelit && sky == SkyBelow::Dark {
@@ -941,7 +939,9 @@ impl Terrain {
         // comes before what is above it, and its top was taken for open sky for good).
         let overlit: Vec<IVec3> = if def.sky_light {
             let read = Read(&self.cubes);
-            new.iter().flat_map(|&p| crate::world::light::overlit_below(&read, p)).collect()
+            new.iter()
+                .flat_map(|&p| crate::world::light::overlit_below(&read, p))
+                .collect()
         } else {
             Vec::new()
         };
@@ -987,11 +987,8 @@ impl Terrain {
     /// other cubes whose light changed.
     fn light_sent(&mut self, pos: IVec3) -> FxHashSet<IVec3> {
         let c: &Content = content();
-        let overlit = if c.dims[self.dim as usize].sky_light {
-            crate::world::light::overlit_below(&Read(&self.cubes), pos)
-        } else {
-            Vec::new()
-        };
+        let overlit =
+            if c.dims[self.dim as usize].sky_light { crate::world::light::overlit_below(&Read(&self.cubes), pos) } else { Vec::new() };
         let mut map = Sent { cubes: &mut self.cubes, server: &self.server, sent: pos };
         let mut lighter = Lighter::new(&mut map, c, c.dims[self.dim as usize].sky_light);
         lighter.light_prelit(pos);

@@ -2390,3 +2390,29 @@ block.base.quartz_block = Кварцевый блок
 shape.wall = {0} (стена)
 # Minecraft's building set (mc_set.rs)
 block.base.fallen_leaves = Опавшие листья
+# Minecraft's building set (mc_set.rs)
+block.base.copper_bulb = Медная лампа
+block.base.exposed_copper_bulb = Потемневшая медная лампа
+block.base.weathered_copper_bulb = Выветренная медная лампа
+block.base.oxidized_copper_bulb = Окисленная медная лампа
+# Minecraft's building set (mc_set.rs)
+block.base.sculk_catalyst = Скалковый катализатор
+block.base.barrel = Бочка
+block.base.spawner = Рассадник
+block.base.vault = Хранилище
+block.base.trial_spawner = Рассадник испытаний
+block.base.sculk_sensor = Скалковый сенсор
+block.base.sculk_shrieker = Скалковый крикун
+block.base.decorated_pot = Расписной горшок
+block.base.flower_pot = Цветочный горшок
+block.base.oak_trapdoor = Дубовый люк
+block.base.spruce_trapdoor = Еловый люк
+block.base.birch_trapdoor = Берёзовый люк
+block.base.jungle_trapdoor = Тропический люк
+block.base.acacia_trapdoor = Акациевый люк
+block.base.dark_oak_trapdoor = Люк из тёмного дуба
+block.base.mangrove_trapdoor = Мангровый люк
+block.base.copper_trapdoor = Медный люк
+block.base.exposed_copper_trapdoor = Потемневший медный люк
+block.base.weathered_copper_trapdoor = Выветренный медный люк
+block.base.oxidized_copper_trapdoor = Окисленный медный люк

@@ -70,6 +70,11 @@ blackstone, quartz, prismarine, smooth stone and sandstone, mossy stone bricks .
 joining like fences), six cubes they needed (mossy/cracked stone bricks, smooth stone, cobbled deepslate, smooth sandstone,
 quartz block). The import: stairs, slabs and walls in their state, a material we lack as the shape of what it imports
 as (andesite stairs: stone stairs), gates with facing and open. Not yet: nether brick and bamboo fences.
+Batch 4 (working blocks, as plain blocks): copper bulbs by age (lit, light 15/12/8/4), trapdoors (7 woods, copper by
+age; half, open, facing), sculk catalyst/sensor/shrieker, barrel, spawner, vault, trial spawner, decorated and flower
+pots; beds as base's bed (foot only, facing turned). The import now keeps every Minecraft property our block of the
+same name has (`mc_import.rs`: a chest's or door's facing, a bulb's lit). Leaf litter: `base:fallen_leaves`.
+Not yet: rails (18,699), doors other than oak, signs, banners, buttons and plates of other woods, hoppers, note blocks.
 Each new block: base block with a placeholder texture (Minecraft's only in the local pack), the importer's
 exact mapping, translation keys (en, ru), its progression tag, a part in `pieces.json` and a check.
 
