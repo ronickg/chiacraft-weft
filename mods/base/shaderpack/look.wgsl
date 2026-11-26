@@ -3544,7 +3544,10 @@ const BLISS_AIR_TOP: f32 = 250.0;
 // sun's angle, tick 0 on the horizon, every window sat ~800 ticks early against the sun (gap table,
 // fog: hour windows; the morning fog had all but gone at 07:00).
 fn day_ticks() -> f32 {
-    let a = atan2(scene.sun.y, scene.sun.x);
+    // The turn along the sun's own path: leaned toward +z about x (base's 35°, Bliss's -35 is the
+    // same side), the path's up is (0, cos t, sin t), so its sine is sign(y) |(y, z)|.
+    let s = normalize(scene.sun.xyz);
+    let a = atan2(sign(s.y) * length(s.yz), s.x);
     let c = fract(a / 6.28318 + 0.75);
     var d = c;
     for (var i = 0; i < 5; i++) {

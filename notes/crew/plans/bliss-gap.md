@@ -122,7 +122,8 @@ One noon shot of a lone pillar in both settles it.
 | moon (ranked list #8) | 9ae586be8 | the night lit by phase alone (Bliss's linear \|4 - phase\|/4), from straight opposite the sun; the engine's night shadows from there too (`pack.cfg` `moon_opposite_sun`) | the drawn moon still lags by phase (kept); Bliss's night blue to confirm in a valid night shot |
 | fog hour windows | 24c554015 | `day_ticks` undoes Minecraft's celestial warp (Newton), so Bliss's morning/noon/evening/night windows and the stars run on world ticks; they sat ~800 ticks early | |
 | clouds off = none | b66822ed1 | `bc_on()` (`scene.soft_clouds.x`): with the clouds off, Bliss's cloud shadow (land, fog) and their share of the sky map and the sky's averages are gone too, as Bliss with VOLUMETRIC_CLOUDS off; rain at noon put the sun out with no cloud drawn | |
-| sky gates on bodies (ranked list #9) | this commit | `sun_on_body` on the Bliss path: the map, past it (L - 0.8) x 25, no sky-light gate under the map (particles already Bliss's in `light_weather`) | |
+| sky gates on bodies (ranked list #9) | cb7dbf6a4 | `sun_on_body` on the Bliss path: the map, past it (L - 0.8) x 25, no sky-light gate under the map (particles already Bliss's in `light_weather`) | |
+| sun path lean (verify) | this commit | sign worked out: Iris/OptiFine's sky is Ry(-90) Rz(sunPathRotation) Rx(celestial), so Bliss's -35 puts noon at (0, 0.82, +0.57); ours `.tilt(35)` via Ry(heading 0) Rx(tilt) Rz(turn) gives the same. The A/B runs had `--mc-days`, which drops our lean entirely: they now run `--bliss-sun` (lean kept, Minecraft's clock); `day_ticks` reads the turn along the leaned path | |
 | (build) | bf9dbeea0 | Windows main thread 8 MB: the driver's shader compiler overflowed 1 MB in `_chkstk` from d7abd08f6 on | |
 
 ---
@@ -410,7 +411,7 @@ Status: same / different / missing / extra-in-ours. Impact 1 (barely visible) to
 | Lightning light on land | computed but never added (`composite1.fsh:1003`, `LightningFlashLighting` unused in v2.1.2) | L:2819-2821 `lightning_glow_at` x curve added | extra-in-ours | a flash lights the ground in ours only | 1 |
 | Night light | moon as above; ambient = moon-lit sky average; minimum 0.01; Purkinje in composite11 | moon via LAND_MOON; ambient from the moon-lit `atm_mean`; `base:look_chain_night` 0.08 scales only the seen sky's palette (S:1559), not the land | same (bar the moon row) | — | 0 |
 | Caves | no lightmap gate on the sun; leaks stopped by the bias + sky<0.1 snap; facing floor 0.2 + 0.8 (1 - L') rises toward 1 in the dark; AO; 0.01 neutral minimum | facing floor same; minimum same; **no snap** (bias row); AO weaker (AO rows) | different | ours: cave corners lighter (AO), seam leaks possible where the map's texel straddles a thin roof | (in rows above) |
-| Sun path lean | `settings.glsl:123` sunPathRotation -35 | `mods/base/src/lib.rs:256-260` `.tilt(35.0)` (noon toward +z) | unverified | the 11-25 cave shot had the lit sides swapped vs Bliss; sign never checked against a pillar shot | (3 if wrong) |
+| Sun path lean | `settings.glsl:123` sunPathRotation -35 | `mods/base/src/lib.rs:256-260` `.tilt(35.0)` (noon toward +z) | same (worked out 11-26; the A/B runs had dropped it with `--mc-days`) | the 11-25 cave shot had the lit sides swapped vs Bliss; sign never checked against a pillar shot | (3 if wrong) |
 
 ### 2. Top gaps in this area (ranked)
 
