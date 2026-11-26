@@ -526,8 +526,13 @@ fn fs_cloud_trace(in: CloudOut) -> @location(0) vec4<f32> {
         // To the land wherever there is land, however far: cut only below the old deck's reach,
         // distant terrain past 4 km had clouds drawn over it (gap table #15, 11-26).
         let reach = select(BC_SKY_FAR, far, on_land);
-        let dither_x = fract(unit(hash(u32(in.clip.x) * 7411u + u32(in.clip.y) * 3301u)) + f32(n) * 0.754878);
-        return bc_clouds(dir, reach, vec2(dither_x, dither), palette().sun, bc_sky_read());
+        // Low-discrepancy dither in place of the white hash (gap table #5, 11-26; Bliss dithers by
+        // blue noise): interleaved gradient noise (Jimenez's published pattern), moved each frame,
+        // so neighbours start the march at well-spread depths and TAA averages the grain away.
+        let f = f32(n % 64u);
+        let ign = fract(52.9829189 * fract(dot(in.clip.xy + 5.588238 * f, vec2(0.06711056, 0.00583715))));
+        let ign_x = fract(52.9829189 * fract(dot(in.clip.xy + vec2(23.0, 61.0) + 5.588238 * f, vec2(0.06711056, 0.00583715))));
+        return bc_clouds(dir, reach, vec2(ign_x, ign), palette().sun, bc_sky_read());
     }
     return soft_march(s, dir, far, dither);
 }
@@ -584,10 +589,51 @@ fn fs_cloud_resolve(in: CloudOut) -> @location(0) vec4<f32> {
     return mix(now, history, w);
 }
 
+// Bliss's upsample of its clouds (composite3's bilateral gather, method only; gap table #5, 11-26):
+// the trace's texel under the pixel and its four diagonal neighbours, each kept only where the world
+// at it stands as far as here (sky with sky, land within a tenth of the distance), averaged. In place
+// of one bilinear read, which left the half-size march's grain and smeared cloud over land edges.
+fn bliss_cloud_gather(clip: vec2<f32>, size: vec2<f32>) -> vec4<f32> {
+    let tex = textures[u32(scene.soft_clouds.x - 1.0)];
+    let tsize = vec2<i32>(textureDimensions(tex));
+    let ratio = size / vec2<f32>(tsize);
+    let dtex = textures[u32(scene.behind.y)];
+    let dsize = vec2<i32>(textureDimensions(dtex));
+    let home = vec2<i32>(clip / ratio);
+    let ref_d = cloud_view_depth(dtex, dsize, clip);
+    let taps = array<vec2<i32>, 5>(vec2(0, 0), vec2(-1, -1), vec2(1, 1), vec2(-1, 1), vec2(1, -1));
+    var sum = vec4(0.0);
+    var weight = 0.0;
+    for (var i = 0; i < 5; i++) {
+        let t = clamp(home + taps[i], vec2(0), tsize - 1);
+        let d = cloud_view_depth(dtex, dsize, (vec2<f32>(t) + 0.5) * ratio);
+        let same = (ref_d <= 0.0 && d <= 0.0) || (ref_d > 0.0 && d > 0.0 && abs(d - ref_d) < 0.1 * ref_d);
+        let w = select(1e-5, 1.0, same);
+        sum += textureLoad(tex, t, 0) * w;
+        weight += w;
+    }
+    return sum / weight;
+}
+
+// How far the world stands at screen pixel `p` (0 where only sky is there).
+fn cloud_view_depth(dtex: texture_2d<f32>, dsize: vec2<i32>, p: vec2<f32>) -> f32 {
+    let q = clamp(vec2<i32>(p), vec2(0), dsize - 1);
+    let d = textureLoad(dtex, q, 0).r;
+    if d <= 0.0 {
+        return 0.0;
+    }
+    let uv = (vec2<f32>(q) + 0.5) / vec2<f32>(dsize);
+    let w = scene.inv_view_proj * vec4(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0, d, 1.0);
+    return length(w.xyz / w.w);
+}
+
 // The full picture from the resolved clouds (`fs_clouds` with soft clouds on).
 fn soft_pixel(in: CloudOut, s: Sky, dir: vec3<f32>) -> CloudPixel {
     let size = vec2<f32>(textureDimensions(textures[u32(scene.behind.x)]));
-    let c = textureSampleLevel(textures[u32(scene.soft_clouds.x - 1.0)], linear_clamp, in.clip.xy / size, 0.0);
+    var c = textureSampleLevel(textures[u32(scene.soft_clouds.x - 1.0)], linear_clamp, in.clip.xy / size, 0.0);
+    if land_from_sky() && scene.behind.z > 0.5 {
+        c = bliss_cloud_gather(in.clip.xy, size);
+    }
     let alpha_cloud = 1.0 - c.a;
     if alpha_cloud < 0.004 {
         discard;
