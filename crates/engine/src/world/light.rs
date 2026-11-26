@@ -552,26 +552,6 @@ impl<'a, M: CubeMap> Lighter<'a, M> {
         }
     }
 
-    /// Takes the sky light out of `cells` and all that came from it, then lets the light around
-    /// flow back in: for cells lit as open sky that something above turned out to cover (a cube
-    /// that came after them, `overlit_below`).
-    pub fn unsky(&mut self, cells: &[IVec3]) {
-        if !self.sky || cells.is_empty() {
-            return;
-        }
-        self.cache.set((IVec3::MAX, std::ptr::null()));
-        for &p in cells {
-            if let Some(cur) = self.get(p, SKY)
-                && cur > 0
-            {
-                self.put(p, SKY, 0);
-                self.remove.push_back((p, cur));
-            }
-        }
-        self.unpropagate(SKY);
-        self.propagate(SKY);
-    }
-
     fn relight_at(&mut self, p: IVec3, new: Tight, c: usize) {
         {
             let cur = self.get(p, c).unwrap_or(0);
@@ -593,26 +573,6 @@ impl<'a, M: CubeMap> Lighter<'a, M> {
             self.propagate(c);
         }
     }
-}
-
-/// The top cells of the cube under `cp` that hold full sky under a cell of `cp` holding less:
-/// lit as open sky before `cp` came (a column's ground is asked before what is above it), which
-/// only adding light never takes back. For `Lighter::unsky`.
-pub fn overlit_below<M: CubeMap>(map: &M, cp: IVec3) -> Vec<IVec3> {
-    let below = cp - IVec3::Y;
-    let (Some(a), Some(b)) = (map.cube(cp), map.cube(below)) else { return Vec::new() };
-    if a.uniform_light().is_some_and(|l| ch(l, SKY) == SKY_FULL) || b.uniform_light().is_some_and(|l| ch(l, SKY) < SKY_FULL) {
-        return Vec::new();
-    }
-    let mut out = Vec::new();
-    for z in 0..16 {
-        for x in 0..16 {
-            if ch(b.light(index(x, 15, z)), SKY) == SKY_FULL && ch(a.light(index(x, 0, z)), SKY) < SKY_FULL {
-                out.push(below * 16 + IVec3::new(x as i32, 15, z as i32));
-            }
-        }
-    }
-    out
 }
 
 /// Cells of cube `cp` whose light would raise a neighbor across its faces: (cell, channel,
