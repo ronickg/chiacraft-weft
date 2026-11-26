@@ -319,6 +319,7 @@ pub const SHAPED: &[&str] = &[
     "sculk_vein",
     "cobweb",
     "moss_carpet",
+    "fallen_leaves",
     "pointed_dripstone",
     "lantern",
     "soul_lantern",
@@ -465,6 +466,9 @@ fn shaped(r: &mut Registry) {
     }
     let carpet = [([0.0, 0.0, 0.0], [16.0, 1.0, 16.0])];
     small(r, "moss_carpet", &carpet, 0, "grass", Some("moss_block_top"));
+    // Minecraft's leaf litter: a thin layer of dry leaves on the forest floor (base's own
+    // `leaf_litter` is a whole block of soil, hence the other name).
+    small(r, "fallen_leaves", &carpet, 0, "grass", None);
     for dye in DYES {
         small(r, &format!("{dye}_carpet"), &carpet, 0, "cloth", Some(&format!("{dye}_wool")));
     }

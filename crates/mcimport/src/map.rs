@@ -272,8 +272,8 @@ pub fn block(mc: &str) -> (Vec<String>, bool) {
         // showed as a meadow of them, so none (the pixel diff against vanilla is closer without).
         "wildflowers" => (vec![AIR.into()], false),
         "pink_petals" => near(&["base:clover", AIR]),
-        // A thin layer on the floor in Minecraft; ours is a whole block.
-        "leaf_litter" => (vec![AIR.into()], false),
+        // A thin layer on the floor (base's own leaf litter is a whole block of soil).
+        "leaf_litter" => (vec!["base:fallen_leaves".into(), AIR.into()], true),
         "bush" | "firefly_bush" | "azalea" | "flowering_azalea" | "sweet_berry_bush" => near(&["base:hazel_bush", "base:tall_grass"]),
         "lily_pad" => one("base:lily_pad"),
         "seagrass" | "tall_seagrass" => near(&["base:seagrass", "base:water"]),

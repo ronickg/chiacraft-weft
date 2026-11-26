@@ -2395,3 +2395,5 @@ block.base.smooth_sandstone = Smooth Sandstone
 block.base.quartz_block = Quartz Block
 
 shape.wall = {0} Wall
+# Minecraft's building set (mc_set.rs)
+block.base.fallen_leaves = Fallen Leaves
