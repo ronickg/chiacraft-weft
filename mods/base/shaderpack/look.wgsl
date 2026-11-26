@@ -1030,11 +1030,10 @@ fn palette() -> Palette {
 fn palette_now() -> Palette {
     var p = palette_read();
     // Bliss's land light from the physical sky (`land_sun`, `land_ambient`, baked once a frame):
-    // none of the fixes below, only the lightning flash; the sky's hand colours (still read by the
-    // clouds and the haze) keep the chain's night share.
+    // none of the fixes below; the sky's hand colours (still read by the clouds and the haze) keep
+    // the chain's night share. No global lightning flash: Bliss lights no land by its bolts (gap
+    // table extras, 11-26).
     if land_from_sky() {
-        let night = smoothstep(-0.05, -0.25, scene.sun.y);
-        p.ambient += vec3(0.30, 0.60, 1.0) * lightning_flash() * mix(1.0, 0.5, night) * 0.5;
         let k = mix(1.0, clamp(fantasy_opt(OPT_CHAIN_NIGHT), 0.0, 1.0), smoothstep(-0.04, -0.2, scene.sun.y));
         p.zenith *= k;
         p.horizon *= k;

@@ -657,15 +657,23 @@ fn far_crown_sss(in: VOut, col: vec3<f32>, shadow: f32) -> vec3<f32> {
 // Schlick's Fresnel by Bliss's exponent, its visibility 1 / (LH^2 x 0.75 + 0.25), x n . l x 10 on
 // the sun that reached the face (`LIGHT_SUN`), not by the albedo: a faint sheen with the sun
 // behind, a strong untextured one on faces seen against a low sun (the gap list's lighting 17).
-fn bliss_sun_sheen(n: vec3<f32>, rel: vec3<f32>) -> vec3<f32> {
+// In rain the same one lobe at the wet ground's roughness, 1 - `rain_smooth` (Bliss's rain makes the
+// surface smoother and keeps its one specular lobe, method only; gap table extras, 11-26): `wet` the
+// smoothness, 0 dry. It replaced `rain_sun` added on top of the dry sheen on this path.
+fn bliss_sun_sheen(n: vec3<f32>, rel: vec3<f32>, wet: f32) -> vec3<f32> {
     let l = light_dir();
     let v = -normalize(rel + vec3(0.0, 1e-6, 0.0));
     let h = normalize(l + v);
     let lh = clamp(dot(l, h), 0.0, 1.0);
     let f = 0.02 + 0.98 * exp2((-5.55473 * lh - 6.98316) * lh);
-    let vis = 1.0 / (lh * lh * 0.75 + 0.25);
+    let rough = max(1.0 - clamp(wet, 0.0, 1.0), 0.05);
+    let a2 = rough * rough * rough * rough;
+    let nh = clamp(dot(n, h), 0.0, 1.0);
+    let den = nh * nh * (a2 - 1.0) + 1.0;
+    let d = a2 / (3.14159 * den * den);
+    let vis = 1.0 / (lh * lh * (1.0 - 0.25 * a2) + 0.25 * a2);
     let ndl = clamp((dot(n, l) * 255.0 - 15.0) / 240.0, 0.0, 1.0);
-    return LIGHT_SUN * ndl * (1.0 / 3.14159) * f * vis * 10.0;
+    return LIGHT_SUN * ndl * d * f * vis * 10.0;
 }
 
 // `paint` the tint the light takes (a biome's grass and leaf colour, `in.color`; white under snow).
@@ -811,7 +819,7 @@ fn shade_soft_lit(in: VOut, albedo_in: vec4<f32>, soft: f32) -> vec4<f32> {
             lit = vec4(lit.rgb * (1.0 - 0.5 * mat.metal) + mat_shine(in, mat, n, albedo.rgb, light), lit.a);
             lit = vec4(lit.rgb + mat_through(in, mat, albedo.rgb), lit.a);
         } else if land_from_sky() {
-            lit = vec4(lit.rgb + bliss_sun_sheen(n, in.rel), lit.a);
+            lit = vec4(lit.rgb + bliss_sun_sheen(n, in.rel, rain_smooth(in.light.x, in.pos)), lit.a);
         }
         // A low sun full on a bright, saturated yellow-green (the birch's untinted leaves, whose
         // own picture is that green, so `surface_light` never sees them as leaves): some of its
@@ -883,7 +891,7 @@ fn shade_soft_lit(in: VOut, albedo_in: vec4<f32>, soft: f32) -> vec4<f32> {
     // Rain on the ground (`rain_on_ground`, look.wgsl: the path tracer's pixels take it too).
     let leafy = in.kind.z != 0u || in.kind.x == TINT_FOLIAGE;
     lit = vec4(rain_on_ground(lit.rgb, n, in.rel, in.pos, in.light.x, leafy), lit.a);
-    if fantasy_opt(OPT_RAIN_DARK) < 0.5 {
+    if fantasy_opt(OPT_RAIN_DARK) < 0.5 && !(land_from_sky() && in.slot == 0u && !mat.has) {
         lit = vec4(lit.rgb + rain_sun(in, n), lit.a);
     }
     // The air before it glows with the placed lights' light (the held one is in `haze_lit`).
@@ -1468,7 +1476,8 @@ fn water(in: VOut, albedo: vec4<f32>, see_through: bool) -> WaterLit {
     if top {
         n = wave_normal(in.pos, in.dist, v.y);
         let rain = rain_amount() * smoothstep(0.85, 1.0, in.light.x);
-        if rain > 0.0 {
+        // (Bliss's water takes no rain rings: none where the land is lit from the physical sky.)
+        if rain > 0.0 && !land_from_sky() {
             let s = rain_rings(in.pos.xz) * rain;
             n = normalize(n + vec3(-s.x, 0.0, -s.y));
         }

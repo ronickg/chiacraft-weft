@@ -99,6 +99,27 @@ One noon shot of a lone pillar in both settles it.
 3. Engine: the bloom levels (6), then DOF (9), then the sky+clouds map (16).
 4. Under water (8), shadow map (13), glass (17), coloured shadows (20).
 
+## Built on `claude/bliss-parity-1126` (11-26)
+
+| Gap | Commit | What | Left |
+|---|---|---|---|
+| 1, 2, 3, 10, 11, 12, 14 | 743a9b6ea | AO curve, water floor × body, droplet Mie, grey haze, eye-sky fog, cave fog, blade normals | 1: SSAO on by default once judged |
+| 1 (SSAO) | fead39273 | SSAO denoise cherry-picked from look-speed (4f9ad6cd1); `base:look_ssao` 1 hands the `contact` and `far_ao` passes over to it | default still 0 |
+| 19 | cfd060187 | CAS on display values | |
+| 4 | 7e6dfad3d | far crowns' SSS (sun) | sky SSS needs SSAO's second term |
+| 7 | 5f2b3f72b | far water as the near water | |
+| 5 | a8dcdf7a1 | IGN dither, 5-tap depth-aware gather | full-size march: a cost bench |
+| 6 | d7abd08f6 | 8 bloom levels, Bliss's weights (engine) | |
+| 18 | 14577e3e6 | bloomy fog × eye sky light | |
+| 15 | 219ef8e39 | cloud pixels' depth at the low layer | |
+| 13 | 765f0e242 | leak snap under low sky light | distorted map (engine) |
+| 9 | d63340efd | DOF post effect `base:fx_dof` | |
+| 8 | 029372028 | under-water absorption, 8-step march, Snell's window | |
+| 17 | b08d1d895 | glass and ice: Fresnel, sky mirror, glint | stained tint (engine blend) |
+| extras | (next) | no rain rings on water, no global lightning flash, one sun lobe in rain | |
+| 16 | — | deferred: post effects can't call the pack's sky, so the world pass must hand over its sky share | |
+| 20 | — | deferred: a shadow colour target and a translucent shadow draw (engine, ~1 day) | |
+
 ---
 
 ## Sky, sun, moon, stars and the post chain: Bliss v2.1.2 against ours (11-26, dev c56b16a9d)
