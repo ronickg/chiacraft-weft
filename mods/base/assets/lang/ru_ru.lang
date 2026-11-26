@@ -2556,3 +2556,8 @@ block.base.flowering_azalea = Цветущая азалия
 block.base.pink_petals = Розовые лепестки
 block.base.spore_blossom = Спороцвет
 block.base.soul_fire = Огонь душ
+# Minecraft's building set (mc_set.rs)
+block.base.command_block = Командный блок
+block.base.repeating_command_block = Повторяющийся командный блок
+block.base.chain_command_block = Цепной командный блок
+block.base.target = Мишень
