@@ -240,7 +240,11 @@ impl Weather {
             } else {
                 (0.0, (3.0 + random) * 3.0 / 32.0 * speed)
             };
-            let alpha = ((1.0 - dist * dist) * 0.5 + 0.5) * weather.look.falls * if rain { 0.34 } else { 1.0 };
+            // chiacraft: the plain look (no shader pack, `api::plain`) draws vanilla's rain, every
+            // column, at full strength, in its picture's own colour and straight down; the soft grey
+            // leaning rain is the shader pack's.
+            let vanilla = rain && crate::app::api::plain();
+            let alpha = ((1.0 - dist * dist) * 0.5 + 0.5) * weather.look.falls * if rain && !vanilla { 0.34 } else { 1.0 };
             let (bottom, top) = ((c.bottom as f64 - cam.pos.y) as f32, (top_y - cam.pos.y) as f32);
             self.gpu.push(GpuWeather {
                 place: [rel.x as f32, bottom, rel.z as f32, top],
@@ -255,8 +259,14 @@ impl Weather {
                 ],
                 // The wind leans the paths in world space. Stagger the 16-block
                 // repeat per column so its seam doesn't line up across the view.
-                wind: if rain { [gust[0], gust[1], (-top_y / 16.0 + random).rem_euclid(1.0) as f32, 1.0] } else { [0.0; 4] },
-                data: [*picture, c.light, c.seed, (p.density * 255.0) as u32],
+                wind: if vanilla {
+                    [0.0, 0.0, (-top_y / 16.0 + random).rem_euclid(1.0) as f32, 0.0]
+                } else if rain {
+                    [gust[0], gust[1], (-top_y / 16.0 + random).rem_euclid(1.0) as f32, 1.0]
+                } else {
+                    [0.0; 4]
+                },
+                data: [*picture, c.light, c.seed, if vanilla { 255 } else { (p.density * 255.0) as u32 }],
             });
         }
         if self.gpu.is_empty() {
