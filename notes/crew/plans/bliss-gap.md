@@ -883,4 +883,14 @@ Keep (ours, not Bliss's, but justified):
   - Either the import's leaf stand-ins (RTX) or far-grid columns; k1's debug 7 tells which.
 - **Sun glow at noon (cherry_noon):** toward the sun, ours goes greyish-brown at the top left where Bliss is white-blue. This is the peach-glow gap: the sky's Mie lobe and its colour.
 - **Far-grid tree columns (RTX, 11-26):** a far cell holds one ground column, with the leaf top taken as its ground. `client::lod` extrudes that top down as a solid column with leaf-coloured sides; dh0.bin data does the same. Crowns draw properly only for the formula's trees (lod.rs `Crown`). The fix is to keep the ground under a crown and carry the crown in far::Cell, far.bin, far_square, from_dh and the lod far path. RTX's list, pending the Manager.
+- **Lighthouse night (k5, 11-26): not the Purkinje.** Debug 6 (read from sRGB): our Purkinje strength 0.56, rods' mean 0.005 (Bliss units), exposure 1.5 (near the curve's cap, 1.76). Bliss's formula (composite11, deferred.vsh; same in ours) can't pass 0.83 even at zero rods, and its mix colour (0.4, 0.7, 1) is far less saturated than Bliss's picture. Measured linear (g9 vs b1):
+
+  | region | Bliss | ours |
+  |---|---|---|
+  | sky top | 0.0008, 0.0134, 0.232 | 0.0009, 0.0034, 0.0115 |
+  | sky low | 0.0021, 0.0154, 0.191 | 0.0012, 0.0048, 0.0166 |
+  | water | 0.0005, 0.0037, 0.0233 | 0.0006, 0.0022, 0.0059 |
+  | snow | 0.011, 0.042, 0.263 | 0.013, 0.041, 0.134 |
+
+  Red matches everywhere and snow's green too. The gap is blue (and green in the sky): the night sky about 20x bluer in Bliss, and its sky-lit fill on snow 2x. Next: the night sky's own radiance before the post (sky debug), against Bliss's moon scattering (ROBOBO_sky: Rayleigh and ozone lit by moonColorBase = moon colour x moon_illuminance 200).
 - **Back-lit faces (k1-k3, 11-26), open:** the lit trunk at cherry_noon is the giant tree in the frame's middle, not RTX's treehouse (crown x 376-409, z 24-45, about 76 out, which matches Minecraft's light). The giant tree's trunk is acacia wood at x 298, z 73, y 156-199, with a cherry-wood crown up to y 231, about 170 blocks out along the view. k1's debug 7 draws it all red (b 0): past the map's reach (128 + 16) in ours, and past Bliss's (128 + 16) too. Out there both packs use only the lightmap mask, clamp((sky - 0.8) x 25), which needs sky light 13 or more. Minecraft's saved sky light beside the trunk is 0 at y 156 and 6-13 at y 186-196, so Bliss shades it. Ours lights it, so our sky light there must be 14-15. k6 (debug view 17, 589af04ae: r sky light, g the mask, b past) checks this. If confirmed, the cause is the sky light under the crown, the import's or ours (RTX's light compare covered only the treehouse box).
