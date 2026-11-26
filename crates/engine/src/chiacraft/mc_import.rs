@@ -81,9 +81,25 @@ impl<'c> Resolver<'c> {
         {
             candidates.insert(0, m);
         }
+        let short = |n: &str| {
+            n.split('[')
+                .next()
+                .unwrap_or(n)
+                .rsplit(':')
+                .next()
+                .unwrap_or(n)
+                .to_string()
+        };
         let mut chosen = None;
         for (i, name) in candidates.iter().enumerate() {
-            if let Some(s) = self.c.state_by_name(name) {
+            if let Some(mut s) = self.c.state_by_name(name) {
+                // Our block of Minecraft's own name, named bare: it keeps every property of
+                // Minecraft's state it has too (a chest's or door's facing, a lamp's `lit`).
+                if !name.contains('[') && short(name) == short(mc).trim_start_matches("waxed_") {
+                    for &(k, v) in &parsed.props {
+                        s = self.c.state_with(s, k, v).unwrap_or(s);
+                    }
+                }
                 chosen = Some((s, i == 0 && exact));
                 break;
             }
@@ -92,7 +108,6 @@ impl<'c> Resolver<'c> {
         let name = self.c.state_name(s);
         // Counted too when only the `mc` test package has it, or when the mapping takes a near block
         // of ours on purpose (tuff as stone): the report lists every block the game lacks.
-        let short = |n: &str| n.split('[').next().unwrap_or(n).rsplit(':').next().unwrap_or(n).to_string();
         if !exact || name.starts_with("mc:") || short(&name) != short(mc) {
             log::debug!("mc import: {mc} stands in as {name} (exact {exact})");
             self.stand_ins
@@ -387,8 +402,13 @@ pub fn maybe_import(meta: &mut WorldMeta, c: &Content) {
     stand_ins.sort_by_key(|e| std::cmp::Reverse(e.1.1));
     let package = |e: &(String, (String, u64, bool))| e.1.0.starts_with("mc:");
     for (title, which) in [
-        ("stand-ins (minecraft state -> ours, blocks)", &(|e: &(String, (String, u64, bool))| !package(e) && !e.1.2) as &dyn Fn(&_) -> bool),
-        ("near blocks of ours, mapped on purpose (minecraft state -> ours, blocks)", &|e: &(String, (String, u64, bool))| !package(e) && e.1.2),
+        (
+            "stand-ins (minecraft state -> ours, blocks)",
+            &(|e: &(String, (String, u64, bool))| !package(e) && !e.1.2) as &dyn Fn(&_) -> bool,
+        ),
+        ("near blocks of ours, mapped on purpose (minecraft state -> ours, blocks)", &|e: &(String, (String, u64, bool))| {
+            !package(e) && e.1.2
+        }),
         ("only in the mc test package (minecraft state -> package block, blocks)", &package),
     ] {
         report += &format!("{title}:\n");

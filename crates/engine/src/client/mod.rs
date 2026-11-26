@@ -3875,7 +3875,12 @@ impl Client {
             eye: [cam.pos.x.rem_euclid(8192.0) as f32, cam.pos.y as f32, cam.pos.z.rem_euclid(8192.0) as f32, self.moon_light()],
             ground: [self.snow_cover, self.snowing, self.dust, self.aurora],
             // w: bit 1 vanilla 1.21.1's terrain fog (`vanilla_fog`, `world.wgsl`), bit 2 the plain look (`api::plain`: no rain veil).
-            behind: [self.behind[0], self.behind[1], self.behind[2], (self.vanilla_fog() as u32 + 2 * crate::app::api::plain() as u32) as f32],
+            behind: [
+                self.behind[0],
+                self.behind[1],
+                self.behind[2],
+                (self.vanilla_fog() as u32 + 2 * crate::app::api::plain() as u32) as f32,
+            ],
             clouds: self.sky.cloud_shade[0],
             cloud_cells: self.sky.cloud_shade[1],
             moon: self.moon(),

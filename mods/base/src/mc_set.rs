@@ -72,6 +72,12 @@ pub const CUBES: &[Cube] = &[
     c("reinforced_deepslate", "stone", 55.0, Solid),
     // stone and bricks
     c("chiseled_stone_bricks", "stone", 1.5, Solid),
+    // Batch 4's working blocks, as plain blocks for imported worlds (they do nothing yet).
+    c("sculk_catalyst", "stone", 3.0, Light(6)),
+    c("barrel", "wood", 2.5, Solid),
+    c("spawner", "metal", 5.0, Cutout),
+    c("vault", "metal", 50.0, Cutout),
+    c("trial_spawner", "metal", 50.0, Cutout),
     // Batch 3's materials: what Minecraft's stairs, slabs and walls are made of that we lacked.
     c("mossy_stone_bricks", "stone", 1.5, Solid),
     c("cracked_stone_bricks", "stone", 1.5, Solid),
@@ -292,8 +298,92 @@ fn walls(r: &mut Registry) {
         .tab(&crate::tabs::BUILDING);
 }
 
+/// Minecraft's copper bulbs (batch 4), by age: a lamp, `lit` or not, dimmer as it ages (15, 12, 8,
+/// 4). Waxed ones import as these.
+pub const BULBS: [(&str, u8); 4] = [("", 15), ("exposed_", 12), ("weathered_", 8), ("oxidized_", 4)];
+
+pub fn bulb_names() -> Vec<String> {
+    BULBS
+        .iter()
+        .map(|(age, _)| format!("{age}copper_bulb"))
+        .collect()
+}
+
+fn bulbs(r: &mut Registry) {
+    for (age, light) in BULBS {
+        let name = format!("{age}copper_bulb");
+        let (off, on): (&'static str, &'static str) = (leak(name.clone()), leak(format!("{name}_lit")));
+        r.block(Block::generated(name))
+            .sound_group("metal")
+            .hardness(3.0)
+            .mined_by("pickaxe", 0)
+            .prop("lit", ["false", "true"])
+            .states(move |p, s| if p.is("lit", "true") { s.texture(on).light(light) } else { s.texture(off) })
+            .tab(&crate::tabs::BUILDING);
+    }
+}
+
+/// Minecraft's trapdoors (batch 4): of the woods, drawn in their planks, and of copper by age.
+/// `half` top or bottom, `open` against the side it faces away from, as Minecraft's.
+pub const TRAPDOOR_WOODS: [&str; 7] = ["oak", "spruce", "birch", "jungle", "acacia", "dark_oak", "mangrove"];
+
+pub fn trapdoor_names() -> Vec<String> {
+    let mut out: Vec<String> = TRAPDOOR_WOODS
+        .iter()
+        .map(|w| format!("{w}_trapdoor"))
+        .collect();
+    out.extend(BULBS.iter().map(|(age, _)| format!("{age}copper_trapdoor")));
+    out
+}
+
+fn trapdoors(r: &mut Registry) {
+    let mut kinds: Vec<(String, String, &str)> = TRAPDOOR_WOODS
+        .iter()
+        .map(|w| (format!("{w}_trapdoor"), format!("planks_{w}"), "wood"))
+        .collect();
+    kinds.extend(
+        BULBS
+            .iter()
+            .map(|(age, _)| (format!("{age}copper_trapdoor"), format!("{age}copper_trapdoor"), "metal")),
+    );
+    for (name, texture, sound) in kinds {
+        r.block(Block::generated(name))
+            .sound_group(sound)
+            .texture(&texture)
+            .hardness(3.0)
+            .cutout()
+            .not_solid()
+            .shares_cell_with("#water")
+            .facing(Facings::HORIZONTAL, Toward::Player)
+            .prop("half", ["bottom", "top"])
+            .prop("open", ["false", "true"])
+            .states(|p, s| {
+                if p.is("open", "true") {
+                    // Up against the side behind it.
+                    let (min, max) = match p.get("facing") {
+                        "north" => ([0.0, 0.0, 13.0], [16.0, 16.0, 16.0]),
+                        "south" => ([0.0, 0.0, 0.0], [16.0, 16.0, 3.0]),
+                        "west" => ([13.0, 0.0, 0.0], [16.0, 16.0, 16.0]),
+                        _ => ([0.0, 0.0, 0.0], [3.0, 16.0, 16.0]),
+                    };
+                    s.model_box(min, max)
+                } else if p.is("half", "top") {
+                    s.model_box([0.0, 13.0, 0.0], [16.0, 16.0, 16.0])
+                } else {
+                    s.model_box([0.0, 0.0, 0.0], [16.0, 3.0, 16.0])
+                }
+            })
+            .tab(&crate::tabs::BUILDING);
+    }
+}
+
+fn leak(s: String) -> &'static str {
+    Box::leak(s.into_boxed_str())
+}
+
 pub fn register(r: &mut Registry) {
     woods(r);
+    bulbs(r);
     walls(r);
     shaped(r);
     for cube in CUBES {
@@ -320,6 +410,10 @@ pub const SHAPED: &[&str] = &[
     "cobweb",
     "moss_carpet",
     "fallen_leaves",
+    "sculk_sensor",
+    "sculk_shrieker",
+    "decorated_pot",
+    "flower_pot",
     "pointed_dripstone",
     "lantern",
     "soul_lantern",
@@ -469,6 +563,12 @@ fn shaped(r: &mut Registry) {
     // Minecraft's leaf litter: a thin layer of dry leaves on the forest floor (base's own
     // `leaf_litter` is a whole block of soil, hence the other name).
     small(r, "fallen_leaves", &carpet, 0, "grass", None);
+    // Batch 4: the sculk sensor and shrieker, half a block; pots.
+    small(r, "sculk_sensor", &[([0.0, 0.0, 0.0], [16.0, 8.0, 16.0])], 1, "stone", None);
+    small(r, "sculk_shrieker", &[([0.0, 0.0, 0.0], [16.0, 8.0, 16.0])], 0, "stone", None);
+    small(r, "decorated_pot", &[([1.0, 0.0, 1.0], [15.0, 16.0, 15.0])], 0, "stone", None);
+    small(r, "flower_pot", &[([5.0, 0.0, 5.0], [11.0, 6.0, 11.0])], 0, "stone", None);
+    trapdoors(r);
     for dye in DYES {
         small(r, &format!("{dye}_carpet"), &carpet, 0, "cloth", Some(&format!("{dye}_wool")));
     }
@@ -512,6 +612,17 @@ mod tests {
             assert!(en.contains(&key), "{n}: no English name");
             assert!(ru.contains(&key), "{n}: no Russian name");
             assert!(tex.join(format!("{n}.png")).exists(), "{n}: no texture");
+        }
+        for n in trapdoor_names() {
+            let key = format!("block.base.{n} =");
+            assert!(en.contains(&key) && ru.contains(&key), "{n}: no name");
+        }
+        for n in bulb_names() {
+            let key = format!("block.base.{n} =");
+            assert!(en.contains(&key) && ru.contains(&key), "{n}: no name");
+            for t in [n.clone(), format!("{n}_lit")] {
+                assert!(tex.join(format!("{t}.png")).exists(), "no texture {t}");
+            }
         }
         // The woods: names, and the textures `blocks.rs` draws them in.
         for n in wood_names() {
