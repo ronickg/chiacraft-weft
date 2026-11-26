@@ -17,7 +17,7 @@ use weft_sdk::*;
 
 /// The woods with planks (`blocks.rs`'s `planks_<wood>` tiles): a `<wood>_fence` and a
 /// `<wood>_fence_gate` each, of its own planks and drawn in them.
-pub const WOODS: [&str; 14] = [
+pub const WOODS: [&str; 17] = [
     "oak",
     "birch",
     "spruce",
@@ -32,6 +32,10 @@ pub const WOODS: [&str; 14] = [
     "ipe",
     "cherry",
     "sequoia",
+    // Minecraft's, for imported worlds (`mc_set::WOODS`).
+    "jungle",
+    "dark_oak",
+    "mangrove",
 ];
 pub static SCARECROW: Block = Block::named("scarecrow");
 static TORCH_ITEM: Item = Item::named("torch");

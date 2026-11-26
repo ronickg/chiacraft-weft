@@ -61,6 +61,10 @@ Batch 2 (shaped blocks, 87): mushroom blocks, panes (glass + 16 stained, joining
 vine/glow lichen/sculk vein with a face per side (the import passes `east=..` etc. through), cobweb, pointed
 dripstone, amethyst buds, lanterns, chain, end rod, candles (17), carpets (17, wool's picture), dirt path.
 Leaf litter and corals wait (name clash, water). Not yet seen in a run.
+Woods (Ronald 11-26, "Yes, own blocks"): jungle, dark oak, mangrove (log, stripped log, planks, leaves;
+planks in `#has_shapes` and `fences::WOODS`) and azalea/flowering azalea leaves, placeholders. Stairs and slabs
+of any `#has_shapes` material now import as base's shape in the same state (`base:oak_planks_stairs[..]`).
+Not yet: `*_wood` bark blocks (import as the log), mangrove roots, other stones' stairs/walls (batch 3).
 Each new block: base block with a placeholder texture (Minecraft's only in the local pack), the importer's
 exact mapping, translation keys (en, ru), its progression tag, a part in `pieces.json` and a check.
 
