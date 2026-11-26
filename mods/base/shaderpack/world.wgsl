@@ -1535,7 +1535,7 @@ fn water(in: VOut, albedo: vec4<f32>, see_through: bool) -> WaterLit {
     // palest band of the sky everywhere, where Bliss's open water mirrors a deeper blue.)
     // (The sky as seen: `sky_seen`.)
     sky_seen = 1.0;
-    var refl = sky_color(normalize(vec3(r.x, max(r.y * water_sky_lift(), 0.03), r.z))) * mix(0.15, 1.0, brightness_curve(in.light.x));
+    var refl = water_sky(land_from_sky(), normalize(vec3(r.x, max(r.y * water_sky_lift(), 0.03), r.z))) * mix(0.15, 1.0, brightness_curve(in.light.x));
     sky_seen = 0.0;
     // Traced (`scene.rt.w`): the shore, the trees and what is under a roof, off the screen too, out to
     // the near land; the far water keeps the sky's guess.
@@ -1947,7 +1947,7 @@ fn glass_lit(in: VOut, albedo: vec4<f32>, glass: bool) -> vec4<f32> {
             let f = 0.04 + 0.96 * pow(1.0 - ndv, 5.0);
             let r = reflect(-v, n);
             sky_seen = 1.0;
-            let refl = sky_color(normalize(vec3(r.x, max(r.y, 0.03), r.z))) * mix(0.15, 1.0, brightness_curve(in.light.x));
+            let refl = water_sky(true, normalize(vec3(r.x, max(r.y, 0.03), r.z))) * mix(0.15, 1.0, brightness_curve(in.light.x));
             sky_seen = 0.0;
             let sh = shadow_at(in.rel, n);
             let glint = bliss_water_glint(n, v, mix(1.0, sh.x, sh.y) * cloud_shadow(in.rel));
@@ -2114,6 +2114,16 @@ const WATER_SKY_LIFT: f32 = 0.85;
 // sun x n.l x the shadows) x one GGX at roughness 0.035 (^2.5, as its GGX takes it) from 0.02,
 // Schlick in its exp2 form, its visibility term; no cap, no sparkle lobe, no horizon fade: a very
 // bright, narrow path that the bloom spreads. Near and far water alike.
+// What water and glass mirror along `dir`: where the land is lit from the physical sky (`bliss`) the
+// sky with its clouds (`sky_map_at`, as Bliss's water reads its sky map; gap table #16, 11-26), else
+// the sky alone.
+fn water_sky(bliss: bool, dir: vec3<f32>) -> vec3<f32> {
+    if bliss {
+        return sky_map_at(dir);
+    }
+    return sky_color(dir);
+}
+
 fn bliss_water_glint(n: vec3<f32>, v: vec3<f32>, shadow: f32) -> vec3<f32> {
     let l = light_dir();
     let hv = normalize(l + v + vec3(0.0, 1e-4, 0.0));
@@ -2142,7 +2152,7 @@ fn far_water_lit(in: VOut) -> vec3<f32> {
     if land_from_sky() {
         let r = reflect(-v, n);
         sky_seen = 1.0;
-        let refl = sky_color(normalize(vec3(r.x, max(r.y * water_sky_lift(), 0.03), r.z))) * mix(0.15, 1.0, brightness_curve(in.light.x));
+        let refl = water_sky(true, normalize(vec3(r.x, max(r.y * water_sky_lift(), 0.03), r.z))) * mix(0.15, 1.0, brightness_curve(in.light.x));
         sky_seen = 0.0;
         let body = water_body_bliss(in.rel, 12.0, clouds, in.light.x, in.clip.xy);
         return refl * fresnel + body * (1.0 - fresnel) + bliss_water_glint(n, v, clouds);

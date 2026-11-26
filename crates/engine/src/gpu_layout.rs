@@ -841,6 +841,10 @@ gpu_struct! {
         /// chiacraft's SSAO): x its filtered half-size image's bindless index + 1 (0: none), y the
         /// unfiltered one's index, zw their size. Laid out in last frame's view (`taa_prev`).
         pub screen_shade: [f32; 4],
+        /// A pack's sky and clouds over every direction (`client::sky_map`, chiacraft's Bliss
+        /// path): x the panorama's bindless index + 1 (0: none), zw its size. Longitude across
+        /// (atan2(z, x)), the zenith at the top row and the nadir at the bottom.
+        pub sky_map: [f32; 4],
         /// What temporal anti-aliasing writes this frame, for the screen effects after it: x the
         /// bindless index + 1 of its count image (r the frames gathered in each pixel, g how far
         /// the pixel moved this frame in pixels: a gathered picture is softer where it moves, and
