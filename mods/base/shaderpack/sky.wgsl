@@ -503,6 +503,7 @@ fn fs_cloud_trace(in: CloudOut) -> @location(0) vec4<f32> {
     let at = vec3(in.at.xy + sub * px, 1.0);
     let dir = normalize(mat(sky[0]) * at);
     var far = SOFT_REACH;
+    var on_land = false;
     if scene.behind.z > 0.5 {
         let size = vec2<f32>(textureDimensions(textures[u32(scene.behind.y)]));
         let uv = vec2(at.x * 0.5 + 0.5, 0.5 - at.y * 0.5);
@@ -510,6 +511,7 @@ fn fs_cloud_trace(in: CloudOut) -> @location(0) vec4<f32> {
         if d > 0.0 {
             let w = scene.inv_view_proj * vec4(at.x, at.y, d, 1.0);
             far = length(w.xyz / w.w);
+            on_land = true;
         }
     }
     let h = hash(u32(in.clip.x) * 1973u + u32(in.clip.y) * 9277u);
@@ -521,7 +523,9 @@ fn fs_cloud_trace(in: CloudOut) -> @location(0) vec4<f32> {
     // Where the land is lit from the physical sky, Bliss's three layers (`bc_clouds`), to the world's
     // depth or, on the sky, distant terrain's far end; lit by the land's sun and the clear sky.
     if land_from_sky() {
-        let reach = select(BC_SKY_FAR, far, far < SOFT_REACH);
+        // To the land wherever there is land, however far: cut only below the old deck's reach,
+        // distant terrain past 4 km had clouds drawn over it (gap table #15, 11-26).
+        let reach = select(BC_SKY_FAR, far, on_land);
         let dither_x = fract(unit(hash(u32(in.clip.x) * 7411u + u32(in.clip.y) * 3301u)) + f32(n) * 0.754878);
         return bc_clouds(dir, reach, vec2(dither_x, dither), palette().sun, bc_sky_read());
     }

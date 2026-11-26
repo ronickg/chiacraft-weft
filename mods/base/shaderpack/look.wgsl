@@ -415,6 +415,9 @@ fn bliss_purkinje(x: vec3<f32>, mean: f32) -> vec3<f32> {
 }
 // The view's mean luma for the chain (`hdr_light` sets it), the average sunlit view's without the
 // exposure pass.
+// A crossed plant's own face, unit and turned toward the eye (the world's cutout passes set it from
+// the screen's derivatives; zero elsewhere): its sun facing in `light_on_bliss`.
+var<private> BLADE_N: vec3<f32> = vec3(0.0);
 var<private> VIEW_MEAN: f32 = 0.35;
 // The rods' mean in Bliss's units (`fs_exposure`'s blue-weighed, capped mean; `hdr_light` sets it),
 // the cap (no rods) without the exposure pass.
@@ -2823,7 +2826,12 @@ fn light_on_bliss(n: vec3<f32>, light: vec4<f32>, shadow: f32, ao: f32, pos: vec
     let look = normalize(rel + vec3(0.0, 1e-6, 0.0));
     let floor_light = vec3(max(bliss_min_light(), brightness_curve(scene.light.x) * 0.25)) * (1.0 + 0.7 * dot(n, look));
     let blocks = bliss_block_light(max(light.yzw, held));
-    let sun_part = p.sun * light_strength() * clamp((dot(n, light_dir()) * 255.0 - 15.0) / 240.0, 0.0, 1.0) * shadow;
+    // A plant's blade takes the sun by its own face (`BLADE_N`, toward the eye), the sky still as
+    // the ground's (Bliss: the sun's NdotL on the blade's own normal, only the sky facing forced for
+    // grass, composite1.fsh:1005, 1115; gap table #14). Lit at sun.y as if facing up, every blade
+    // of a meadow took the same light.
+    let sun_n = select(n, BLADE_N, dot(BLADE_N, BLADE_N) > 0.5);
+    let sun_part = p.sun * light_strength() * clamp((dot(sun_n, light_dir()) * 255.0 - 15.0) / 240.0, 0.0, 1.0) * shadow;
     LIGHT_SUN = sun_part;
     NIGHT_SKY_SHARE = night_sky_share(indirect + sun_part, blocks);
     let c = (indirect + blocks + floor_light) * shade + sun_part;
@@ -3528,10 +3536,15 @@ fn fog_march_parts(dir: vec3<f32>, span: f32, jitter: f32, sun: vec3<f32>, sky_f
     let e = 11.0;
     let reach = fantasy_opt(OPT_SHADOW_REACH);
     var through = 1.0;
+    // What the fog lets through of the scene behind it: its dimming weakened by the eye's own sky
+    // light cubed, so under a canopy, in a ravine or a cave mouth the fog adds its light but hides
+    // little (Bliss's totalAbsorbance x= mix(1, fog, lightLevelZero), overworld_fog.glsl:246; gap
+    // table #11). `through` stays the fog's own, for its light.
+    var seen = 1.0;
+    let eye_lz = clamp((eye_k - 0.01) / 0.99, 0.0, 1.0);
     var gained = vec3(0.0);
     var air = vec3(0.0);
     var air_k = vec3(0.0);
-    var air_through = vec3(1.0);
     var air_grey = 1.0;
     // A storm in the air (`storm`): its floor and colour once for the march.
     let gale = storm();
@@ -3566,26 +3579,31 @@ fn fog_march_parts(dir: vec3<f32>, span: f32, jitter: f32, sun: vec3<f32>, sky_f
             let lit_by = sun * sun_phase * lit + sky_fog;
             gained += through * (1.0 - kept) * lit_by * (d + ds * gale_tint) / (d + ds);
             through *= kept;
+            seen *= mix(1.0, kept, eye_lz);
         }
         // The air below the cumulus base; its Mie takes the fog's droplets too (Bliss's x300 of the
-        // fog's raw density, before its /8).
+        // fog's raw density, before its /8). Only the plain air takes the 24 x Haze scale and the
+        // cloud-base cut (overworld_fog.glsl:257-261); scaled by both, the droplets' sun glow in
+        // mist was 30 times Bliss's (gap table #3, 11-26).
         let below = select(0.0, 1.0, at.y < max(BLISS_AIR_TOP, eye.y));
         let up = max(at.y - BLISS_AIR_FLOOR, 0.0);
         let r_k = ATM_RAYLEIGH * BLISS_AIR * exp2(-up / 8000.0 * 6.0) * below;
-        let m_k = ATM_MIE * BLISS_AIR * (exp2(-up / 1200.0 * 7.0) + 300.0 * d * 8.0) * below;
+        let m_k = ATM_MIE * (BLISS_AIR * exp2(-up / 1200.0 * 7.0) * below + 300.0 * d * 8.0);
         let ext = r_k + vec3(m_k);
         let a_kept = exp(-ext * step);
         let light = sun * lit * sun_phase * (ray_phase * r_k + vec3(sun_phase * m_k));
-        let held = (1.0 - a_kept) / max(ext, vec3(1e-9)) * air_through * through;
+        // What the air ahead lets through, as one grey running mean (Bliss's atmosphereAbsorbance,
+        // overworld_fog.glsl:265-267): taken per colour, far haze lost its blue (0.13 kept at 2000
+        // blocks against Bliss's 0.43; gap table #10).
+        let held = (1.0 - a_kept) / max(ext, vec3(1e-9)) * air_grey * seen;
         air += light * held * open;
         air_k += ext * eye_k * held * open;
-        air_through *= a_kept;
         air_grey *= dot(a_kept, vec3(1.0 / 3.0));
-        if through < 1e-5 {
+        if max(through, seen) < 1e-5 {
             break;
         }
     }
-    return FogParts(gained + air, air_k, through, air_grey);
+    return FogParts(gained + air, air_k, seen, air_grey);
 }
 fn one_fog(c: vec3<f32>, rel: vec3<f32>) -> vec3<f32> {
     let dist = length(rel);
@@ -3633,8 +3651,10 @@ fn one_fog(c: vec3<f32>, rel: vec3<f32>) -> vec3<f32> {
     let cave = cave_k();
     var lit = c;
     if cave > 0.0 {
+        // (Was 1 - (1 - (1 - near)^2)^2: full at the eye and none far off, inverted against
+        // composite3.fsh:384; gap table #12, 11-26.)
         let near = 1.0 - max(1.0 - dist / max(scene.params.y, 1.0), 0.0);
-        let k = 1.0 - pow(1.0 - pow(1.0 - near, 2.0), 2.0);
+        let k = 1.0 - pow(1.0 - pow(near, 2.0), 2.0);
         let look = exp(-7.0 * clamp(dir.y * 0.5 + 0.5, 0.0, 1.0)) * 0.999 + 0.001;
         lit += vec3(0.1, 0.2, 0.5) / BLISS_UNITS * k * look * cave;
     }

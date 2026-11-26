@@ -2,6 +2,15 @@
 // move in the wind, and water shows the sky with a glint of the sun.
 
 var<private> AO: array<f32, 4> = array<f32, 4>(0.45, 0.64, 0.82, 1.0);
+// The corner shading as Bliss's (gap table #1, 11-26): vanilla's corner brightness (0.4, 0.6, 0.8,
+// 1 for 3, 2, 1, 0 neighbours; ours the table above), o = 1 - that interpolated over the face, then
+// (1 - o^2)^5 per pixel (all_solid.vsh:199, composite1.fsh:1183): 1, 0.815, 0.418, 0.107, so inner
+// corners and creases go near black in the shade where our linear 0.45 floor left them flat-lit.
+fn bliss_corner_ao(table: f32) -> f32 {
+    let vanilla = clamp(0.4 + (table - 0.45) * (0.6 / 0.55), 0.4, 1.0);
+    let o = 1.0 - vanilla;
+    return pow(1.0 - o * o, 5.0);
+}
 var<private> NORMAL: array<vec3<f32>, 6> = array<vec3<f32>, 6>(
     vec3(-1.0, 0.0, 0.0), vec3(1.0, 0.0, 0.0), vec3(0.0, -1.0, 0.0), vec3(0.0, 1.0, 0.0), vec3(0.0, 0.0, -1.0), vec3(0.0, 0.0, 1.0),
 );
@@ -576,6 +585,16 @@ fn fs_shadow(in: VOut) {
 // A leaf cube being shaded (the cutout passes set it: a cutout cube, `kind.z` 0, is leaves) and the
 // sun's reach on it (`surface_light`), for its light through the leaves (`leaf_sss`).
 var<private> LEAF_CUBE: bool = false;
+// A crossed plant's face from the screen's derivatives, turned toward the eye (`BLADE_N`); zero for
+// anything else. Called first thing in a cutout pass, where the derivatives are uniform.
+fn blade_normal(in: VOut) -> vec3<f32> {
+    let g = cross(dpdx(in.rel), dpdy(in.rel));
+    if in.kind.z == 0u || dot(g, g) < 1e-12 {
+        return vec3(0.0);
+    }
+    let f = normalize(g);
+    return select(f, -f, dot(f, in.rel) > 0.0);
+}
 var<private> LEAF_SHADOW: f32 = 1.0;
 
 // How strong the light through leaves is (HDR, `base:look_leaf_light`), 0 none.
@@ -742,7 +761,11 @@ fn shade_soft_lit(in: VOut, albedo_in: vec4<f32>, soft: f32) -> vec4<f32> {
     // without maps are as before.
     let mat = shade_mat(in, albedo_in.rgb);
     let n = mat_normal(mat, n0, in.rel, fract(in.uv));
-    let ao = mix(in.ao, 1.0, soft) * mat.ao;
+    var corner = in.ao;
+    if land_from_sky() {
+        corner = bliss_corner_ao(in.ao);
+    }
+    let ao = mix(corner, 1.0, soft) * mat.ao;
     var albedo = albedo_in;
     // Snow lying on the tops of blocks and leaves (not on plants, which it buries). The biome's
     // tint goes onto the light (`in.color`), so the snow takes it off there too: tinted with the
@@ -1334,7 +1357,13 @@ fn water_under(in: VOut, n: vec3<f32>, v: vec3<f32>, scatter: vec3<f32>, shadow:
     if land_from_sky() {
         let coef = vec3(0.263, 0.0565, 0.0101) + 0.15 * vec3(0.65, 0.85, 1.05);
         let d = 2.0 * through * max(abs(v.y), 0.05);
-        let floor_t = mix(exp(-2.0 * coef * d), exp(-8.0 * coef), 1.0 - exp(-0.1 * d));
+        // The body's own pass then dims what lies behind it once more, by the grey mean of its
+        // transmittance over the same ray it lights (min(2 x way, 12) blocks: Bliss's
+        // fogBehindTranslucent alpha, dot(exp(-len x eps), 0.335), applied at composite1.fsh:1333).
+        // Without it our shallows were 2-4x brighter than Bliss's navy lakes (gap table #2, 11-26).
+        let body_eps = vec3(0.2629, 0.0565, 0.01011) + 0.24 * vec3(0.65, 0.85, 1.05);
+        let body_t = dot(exp(-body_eps * min(2.0 * through, 12.0)), vec3(0.335));
+        let floor_t = mix(exp(-2.0 * coef * d), exp(-8.0 * coef), 1.0 - exp(-0.1 * d)) * body_t;
         var seen_b = bottom * floor_t + display(water_body_bliss(in.rel, through, shadow, in.light.x, in.clip.xy));
         let floor_world_b = in.pos + (straight.xyz - in.rel);
         seen_b += bottom * floor_t * caustics(floor_world_b.xz) * light_strength() * shadow * exp(-through * 0.25) * smoothstep(0.1, 0.8, through) * 0.9;
@@ -1633,6 +1662,7 @@ fn fs_opaque(in: VOut) -> WorldOut {
 @fragment
 fn fs_cutout(in: VOut) -> WorldOut {
     LEAF_CUBE = in.kind.z == 0u;
+    BLADE_N = blade_normal(in);
     // Far look 1: small plants thin out from 40 to 96 blocks, so far ground isn't speckled with
     // flowers and tufts a pixel or two across.
     if (far_look() & 1u) != 0u && in.kind.z != 0u {
@@ -1759,6 +1789,7 @@ fn fs_cutout_depth(in: VOut) {
 @fragment
 fn fs_cutout_shade(in: VOut) -> WorldOut {
     LEAF_CUBE = in.kind.z == 0u;
+    BLADE_N = blade_normal(in);
     var albedo = cutout_albedo(in);
     if in.kind.z == 0u {
         albedo = far_flat(in, albedo);
@@ -1816,6 +1847,7 @@ fn fs_opaque_fade(in: VOut) -> WorldOut {
 @fragment
 fn fs_cutout_fade(in: VOut) -> WorldOut {
     LEAF_CUBE = in.kind.z == 0u;
+    BLADE_N = blade_normal(in);
     if faded(in) {
         discard;
     }
