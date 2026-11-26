@@ -151,7 +151,7 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
                 if q.y >= 270.0 && q.y < 334.0 && q.x >= 476.0 && q.x < 680.0 && (q.x - 476.0) % 68.0 < 64.0 {
                     let t = textures[u32(scene.frame_look.x) - 1u];
                     let k = i32((q.x - 476.0) / 68.0);
-                    let moon_k = scene.moon.w * mix(1.0, 0.12, smoothstep(0.5, 1.0, blood_moon()));
+                    let moon_k = moon_strength() * mix(1.0, 0.12, smoothstep(0.5, 1.0, blood_moon()));
                     var v = land_sun(normalize(scene.sun.xyz), moon_k);
                     if k == 1 {
                         v = textureLoad(t, vec2(5, 0), 0).rgb;

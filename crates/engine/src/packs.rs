@@ -87,6 +87,13 @@ pub fn water_behind() -> bool {
     pack_flag("water_behind") || SHADER_PACK.read().unwrap().is_none()
 }
 
+/// The chosen pack's `pack.cfg` says `moon_opposite_sun = true`: the night's light, and so its
+/// shadow map, comes from straight opposite the sun, as Minecraft's shader packs light it (chiacraft's
+/// Bliss parity, 11-26), not from where the moon is drawn (`Scene::moon`, which lags by its phase).
+pub fn moon_opposite_sun() -> bool {
+    pack_flag("moon_opposite_sun")
+}
+
 /// The chosen pack's `pack.cfg` says `merge_effects = true`: the screen effects run in one pass,
 /// each on the color the one before it left at its own pixel; what one reads elsewhere on the
 /// screen (`scene_at`) is the image before them all. On tile-based GPUs that saves storing and

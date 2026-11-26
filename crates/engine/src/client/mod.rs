@@ -4195,11 +4195,15 @@ impl Client {
             }
             self.shadow_size = size;
         }
-        // By day the sun's shadows, by night the moon's where it stands (none when it is down).
+        // By day the sun's shadows, by night the moon's where it stands (none when it is down), or
+        // from straight opposite the sun where the pack lights the night from there (`pack.cfg`
+        // `moon_opposite_sun`, chiacraft's Bliss parity).
         let sun = self.sun();
         let moon = self.moon();
         let dir = if sun[1] > -0.06 {
             settled(Vec3::new(sun[0], sun[1], sun[2]), self.sun_plane())
+        } else if crate::packs::moon_opposite_sun() {
+            settled(-Vec3::new(sun[0], sun[1], sun[2]), self.sun_plane())
         } else {
             settled(Vec3::new(moon[0], moon[1], moon[2]), self.moon_plane())
         };
