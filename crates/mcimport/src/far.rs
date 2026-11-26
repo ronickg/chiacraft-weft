@@ -239,7 +239,10 @@ pub fn from_dh(
     })?;
     let parts = parts.into_inner().unwrap();
     let (names_s, names_b) = names.into_inner().unwrap();
-    let squares = parts.into_iter().map(|(x, z, mid, corner)| Square { x, z, mid, corner }).collect();
+    let squares = parts
+        .into_iter()
+        .map(|(x, z, mid, corner)| Square { x, z, mid, corner })
+        .collect();
     assemble(squares, 16, names_s.list, names_b.list).ok_or_else(|| std::io::Error::other("no DH sections"))
 }
 

@@ -167,6 +167,9 @@ pub const CUBES: &[Cube] = &[
     c("repeating_command_block", "metal", 50.0, Solid),
     c("chain_command_block", "metal", 50.0, Solid),
     c("target", "grass", 0.5, Solid),
+    // Batch 10.
+    c("bee_nest", "wood", 0.3, Solid),
+    c("lodestone", "stone", 3.5, Solid),
 ];
 
 /// The dye colours' sets: `<colour>_<kind>` for each kind. Red, green and blue stained glass are
@@ -884,6 +887,51 @@ fn plants(r: &mut Registry) {
         .tab(&crate::tabs::NATURAL);
 }
 
+/// Batch 10: pressure plates of every kind Minecraft has, in their material (`(kind, texture)`),
+/// the tall flowers (two blocks, `half`, drawn in `<name>_bottom` and `<name>_top`) and the
+/// calibrated sculk sensor (half a block, as the plain one).
+pub const PLATES: [(&str, &str); 12] = [
+    ("stone", "stone"),
+    ("polished_blackstone", "polished_blackstone"),
+    ("oak", "planks_oak"),
+    ("spruce", "planks_spruce"),
+    ("birch", "planks_birch"),
+    ("jungle", "planks_jungle"),
+    ("acacia", "planks_acacia"),
+    ("dark_oak", "planks_dark_oak"),
+    ("mangrove", "planks_mangrove"),
+    ("cherry", "planks_cherry"),
+    ("light_weighted", "gold_block"),
+    ("heavy_weighted", "iron_block"),
+];
+pub const TALL_FLOWERS: [&str; 4] = ["sunflower", "lilac", "rose_bush", "peony"];
+
+fn batch10(r: &mut Registry) {
+    for (kind, texture) in PLATES {
+        let wood = texture.starts_with("planks_");
+        let b = r
+            .block(Block::generated(format!("{kind}_pressure_plate")))
+            .not_solid()
+            .cutout()
+            .hardness(0.5)
+            .sound_group(if wood { "wood" } else { "stone" })
+            .texture(texture)
+            .model_box([1.0, 0.0, 1.0], [15.0, 1.0, 15.0]);
+        let b = if wood { b } else { b.mined_by("pickaxe", 0) };
+        b.tab(&crate::tabs::REDSTONE);
+    }
+    for name in TALL_FLOWERS {
+        let (bottom, top) = (leak(format!("{name}_bottom")), leak(format!("{name}_top")));
+        r.block(Block::generated(name.to_string()))
+            .plant()
+            .sound_group("grass")
+            .prop("half", ["lower", "upper"])
+            .states(move |p, s| s.texture(if p.is("half", "upper") { top } else { bottom }))
+            .tab(&crate::tabs::NATURAL);
+    }
+    small(r, "calibrated_sculk_sensor", &[([0.0, 0.0, 0.0], [16.0, 8.0, 16.0])], 1, "stone", None);
+}
+
 /// A cauldron's tub on four feet.
 fn cauldron(s: State<'_>) -> State<'_> {
     let s = tub(s, 3.0);
@@ -904,6 +952,7 @@ pub fn register(r: &mut Registry) {
     sea_and_caves(r);
     decorations(r);
     plants(r);
+    batch10(r);
     shaped(r);
     for cube in CUBES {
         add(r, cube.name.to_string(), cube);
@@ -1163,6 +1212,25 @@ mod tests {
             assert!(en.contains(&format!("block.base.{k}_door =")) && ru.contains(&format!("block.base.{k}_door =")), "{k}_door: no name");
             assert!(tex.join(format!("door_{k}.png")).exists(), "no texture door_{k}");
         }
+        for (kind, texture) in PLATES {
+            let key = format!("block.base.{kind}_pressure_plate =");
+            assert!(en.contains(&key) && ru.contains(&key), "{kind}_pressure_plate: no name");
+            assert!(tex.join(format!("{texture}.png")).exists() || tex.join(texture).is_dir(), "no texture {texture}");
+        }
+        for n in TALL_FLOWERS
+            .iter()
+            .map(|n| n.to_string())
+            .chain(["calibrated_sculk_sensor".into()])
+        {
+            let key = format!("block.base.{n} =");
+            assert!(en.contains(&key) && ru.contains(&key), "{n}: no name");
+        }
+        for n in TALL_FLOWERS {
+            for t in [format!("{n}_bottom"), format!("{n}_top")] {
+                assert!(tex.join(format!("{t}.png")).exists(), "no texture {t}");
+            }
+        }
+        assert!(tex.join("calibrated_sculk_sensor.png").exists(), "no texture calibrated_sculk_sensor");
         for n in PLANTS {
             let key = format!("block.base.{n} =");
             assert!(en.contains(&key) && ru.contains(&key), "{n}: no name");
