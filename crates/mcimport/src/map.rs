@@ -29,10 +29,15 @@ impl<'a> State<'a> {
     }
 
     /// Its name with the properties that are `true`, sorted (`vine__north_up`), for a data package
-    /// that defines each such state of a Minecraft block as its own block (a vine's faces); `None`
-    /// when none is true.
+    /// that defines each such state of a Minecraft block as its own block (a vine's or a lichen's
+    /// faces); `waterlogged` doesn't count (the water is the block around it). `None` when none is.
     pub fn true_props_name(&self) -> Option<String> {
-        let mut on: Vec<&str> = self.props.iter().filter(|(_, v)| *v == "true").map(|(k, _)| *k).collect();
+        let mut on: Vec<&str> = self
+            .props
+            .iter()
+            .filter(|(k, v)| *v == "true" && *k != "waterlogged")
+            .map(|(k, _)| *k)
+            .collect();
         if on.is_empty() {
             return None;
         }
@@ -432,6 +437,8 @@ mod tests {
         let vine = State::parse("minecraft:vine[west=true,east=false,up=true,north=true]");
         assert_eq!(vine.true_props_name().as_deref(), Some("vine__north_up_west"));
         assert_eq!(State::parse("minecraft:vine[up=false]").true_props_name(), None);
+        let lichen = State::parse("minecraft:glow_lichen[down=true,waterlogged=true,west=false]");
+        assert_eq!(lichen.true_props_name().as_deref(), Some("glow_lichen__down"));
         assert_eq!(block("minecraft:cave_vines_plant[berries=false]").0[0], "base:liana");
     }
 }
