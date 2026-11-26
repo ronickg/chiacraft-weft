@@ -286,6 +286,19 @@ fn fs_bloom_up(in: VOut) -> @location(0) vec4<f32> {
     tent += (bloom_tap(wide, uv + vec2(t.x, 0.0)) + bloom_tap(wide, uv - vec2(t.x, 0.0)) + bloom_tap(wide, uv + vec2(0.0, t.y)) + bloom_tap(wide, uv - vec2(0.0, t.y))) * 2.0;
     tent += bloom_tap(wide, uv + t) + bloom_tap(wide, uv - t) + bloom_tap(wide, uv + vec2(t.x, -t.y)) + bloom_tap(wide, uv + vec2(-t.x, t.y));
     let here = bloom_tap(pass_.scene, uv);
+    if bliss_chain() {
+        // Bliss's seven levels from a quarter size (composite6-10, method only; gap table #6, 11-26):
+        // the half-size level 0 holds none of its own, only the levels over it; levels 1-7 then
+        // weigh as Bliss's 1, 1/2, 1/3, 1/5.5, 1/8, 1/10, 1/12 (normalised), each level keeping
+        // `spread` of the wider ones (worked out so the shares come out exactly so; the narrowest,
+        // level 7, its own). Ours had started at half size and stopped at 1/64: a halo about a
+        // quarter as wide, and no soft veil over the whole picture.
+        if pass_.pad == 0u {
+            return vec4(tent / 16.0, 1.0);
+        }
+        let spread = array<f32, 6>(1.3235, 1.647, 1.4705, 1.6958, 1.4667, 0.8333)[min(pass_.pad - 1u, 5u)];
+        return vec4((here + tent / 16.0 * spread) / (1.0 + spread), 1.0);
+    }
     return vec4((here + tent / 16.0 * BLOOM_SPREAD) / (1.0 + BLOOM_SPREAD), 1.0);
 }
 
