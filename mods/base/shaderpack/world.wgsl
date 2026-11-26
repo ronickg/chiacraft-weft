@@ -1926,6 +1926,28 @@ fn glass_lit(in: VOut, albedo: vec4<f32>, glass: bool) -> vec4<f32> {
     // at a glancing look instead of fading with its alpha).
     if glass {
         let m = shade_mat(in, albedo.rgb);
+        // Plain glass and ice where the land is lit from the physical sky, as Bliss's translucents
+        // (all_translucent, method only; gap table #17, 11-26): Schlick from f0 0.04 mirrors the sky
+        // (dimming under cover as the water's does) and Bliss's sun glint, on top of the pane's own
+        // light. Its share of the pixel grows by the Fresnel; nothing behind it changes colour yet
+        // (the tint needs a multiply blend: engine).
+        if !m.has && land_from_sky() {
+            var n = normalize(in.normal);
+            let v = -normalize(in.rel);
+            if dot(n, v) < 0.0 {
+                n = -n;
+            }
+            let ndv = clamp(dot(n, v), 0.0, 1.0);
+            let f = 0.04 + 0.96 * pow(1.0 - ndv, 5.0);
+            let r = reflect(-v, n);
+            sky_seen = 1.0;
+            let refl = sky_color(normalize(vec3(r.x, max(r.y, 0.03), r.z))) * mix(0.15, 1.0, brightness_curve(in.light.x));
+            sky_seen = 0.0;
+            let sh = shadow_at(in.rel, n);
+            let glint = bliss_water_glint(n, v, mix(1.0, sh.x, sh.y) * cloud_shadow(in.rel));
+            let a2 = 1.0 - (1.0 - a) * (1.0 - f);
+            return vec4((l.rgb * a * (1.0 - f) + refl * f + glint) / max(a2, 1e-3), a2);
+        }
         if m.has {
             let ndv = max(dot(normalize(in.normal), -normalize(in.rel)), 0.0);
             let f = luma(mat_fresnel(m.f0, ndv)) * (1.0 - clamp(m.rough * 1.6, 0.0, 0.85));
