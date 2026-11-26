@@ -251,7 +251,8 @@ impl Client {
                 .world
                 .light_loaded(eye)
                 .is_some_and(|light| abi::light::sky(light) == 15);
-            if outside && c.game.precipitations[precipitation as usize].name == "core:rain" {
+            // Vanilla 1.21.1 has no rain mist (`--mc-121`, test only: its rain only darkens the sky).
+            if outside && c.game.precipitations[precipitation as usize].name == "core:rain" && !crate::app::api::mc_121() {
                 let mut mist = Layer::new(RAIN_MIST.into());
                 mist.priority = -890;
                 mist.fade_in = 1.5;
