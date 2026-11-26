@@ -106,6 +106,24 @@ pub struct CountDraw {
     pub args: [u32; 5],
 }
 
+/// chiacraft: the pipeline a backend is compiling now (its label), empty between: a crash report
+/// names it when the driver's compiler faults (`weft_engine::diag`; a fault on the Windows main
+/// thread after the pack's pipelines warmed, 11-26).
+static COMPILING: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
+
+/// Mark `label` as compiling (empty: none).
+pub fn compiling(label: &str) {
+    if let Ok(mut s) = COMPILING.lock() {
+        s.clear();
+        s.push_str(label);
+    }
+}
+
+/// The pipeline being compiled, if any (never waits: a crash may hold the lock).
+pub fn compiling_now() -> Option<String> {
+    COMPILING.try_lock().ok().map(|s| s.clone()).filter(|s| !s.is_empty())
+}
+
 /// The count draws of the pass starting at `cmds[0]`, one after another, and the bytes they take.
 pub fn count_draws(cmds: &[Cmd]) -> (Vec<CountDraw>, u64) {
     let mut at = 0;
