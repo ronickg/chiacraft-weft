@@ -1108,6 +1108,7 @@ pub const RULES: &[Rule] = &[
             "base:exposed_copper_trapdoor",
             "base:weathered_copper_trapdoor",
             "base:oxidized_copper_trapdoor",
+            "base:rail",
             "base:red_mushroom_block",
             "base:brown_mushroom_block",
             "base:mushroom_stem",

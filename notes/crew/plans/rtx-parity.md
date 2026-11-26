@@ -74,7 +74,8 @@ Batch 4 (working blocks, as plain blocks): copper bulbs by age (lit, light 15/12
 age; half, open, facing), sculk catalyst/sensor/shrieker, barrel, spawner, vault, trial spawner, decorated and flower
 pots; beds as base's bed (foot only, facing turned). The import now keeps every Minecraft property our block of the
 same name has (`mc_import.rs`: a chest's or door's facing, a bulb's lit). Leaf litter: `base:fallen_leaves`.
-Not yet: rails (18,699), doors other than oak, signs, banners, buttons and plates of other woods, hoppers, note blocks.
+Rails (18,699): base:rail with Minecraft's `shape` (flat straight and curved pieces, 45-degree slopes), powered, detector and activator rails as plain ones; placeholder pictures. No carts.
+Not yet: doors other than oak, signs, banners, buttons and plates of other woods, hoppers, note blocks.
 Each new block: base block with a placeholder texture (Minecraft's only in the local pack), the importer's
 exact mapping, translation keys (en, ru), its progression tag, a part in `pieces.json` and a check.
 

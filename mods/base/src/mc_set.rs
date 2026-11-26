@@ -377,6 +377,57 @@ fn trapdoors(r: &mut Registry) {
     }
 }
 
+/// Minecraft's rail (batch 4: 18,699 in the RTX demo world), its `shape` Minecraft's own so an
+/// imported rail keeps it: flat straight and curved pieces (`rail`, `rail_corner`), and slopes one
+/// block up toward the side named. Powered, detector and activator rails import as it for now. No
+/// carts ride it yet: a block to see.
+pub const RAIL_SHAPES: [&str; 10] = [
+    "north_south",
+    "east_west",
+    "ascending_east",
+    "ascending_west",
+    "ascending_north",
+    "ascending_south",
+    "south_east",
+    "south_west",
+    "north_west",
+    "north_east",
+];
+
+fn rails(r: &mut Registry) {
+    const NO: (&str, [f32; 4]) = ("", abi::UV_NO_FACE);
+    r.block(Block::generated("rail".to_string()))
+        .sound_group("metal")
+        .hardness(0.7)
+        .cutout()
+        .not_solid()
+        .prop("shape", RAIL_SHAPES)
+        .states(|p, s| {
+            let shape = p.get("shape");
+            // Everything is drawn running north and south (a curve from south to east, as
+            // Minecraft's picture is), then turned the way its shape goes.
+            let (front, texture) = match shape {
+                "north_south" | "ascending_north" | "south_east" => (Dir::North, if shape == "south_east" { "rail_corner" } else { "rail" }),
+                "east_west" | "ascending_east" | "south_west" => (Dir::East, if shape == "south_west" { "rail_corner" } else { "rail" }),
+                "ascending_south" | "north_west" => (Dir::South, if shape == "north_west" { "rail_corner" } else { "rail" }),
+                _ => (Dir::West, if shape == "north_east" { "rail_corner" } else { "rail" }),
+            };
+            let top = (texture, [0.0, 0.0, 16.0, 16.0]);
+            let s = if shape.starts_with("ascending") {
+                // A plank of rail 16 * sqrt 2 long through the cell's middle, tipped 45 degrees so
+                // its north end is a block up.
+                s.model_box_faces([0.0, 7.95, -3.31], [16.0, 8.0, 19.31], [NO, NO, NO, top, NO, NO])
+                    .tilted([8.0, 8.0, 8.0], Dir::East, 45.0)
+            } else {
+                s.model_box_faces([0.0, 0.0, 0.0], [16.0, 1.0, 16.0], [NO, NO, NO, top, NO, NO])
+            };
+            s.hitbox([0.0, 0.0, 0.0], [16.0, 2.0, 16.0])
+                .orientation(Orientation::new(Dir::Down, front))
+        })
+        .texture("rail")
+        .tab(&crate::tabs::BUILDING);
+}
+
 fn leak(s: String) -> &'static str {
     Box::leak(s.into_boxed_str())
 }
@@ -385,6 +436,7 @@ pub fn register(r: &mut Registry) {
     woods(r);
     bulbs(r);
     walls(r);
+    rails(r);
     shaped(r);
     for cube in CUBES {
         add(r, cube.name.to_string(), cube);
@@ -617,6 +669,10 @@ mod tests {
             let key = format!("block.base.{n} =");
             assert!(en.contains(&key) && ru.contains(&key), "{n}: no name");
         }
+        for t in ["rail", "rail_corner"] {
+            assert!(tex.join(format!("{t}.png")).exists(), "no texture {t}");
+        }
+        assert!(en.contains("block.base.rail =") && ru.contains("block.base.rail ="), "rail: no name");
         for n in bulb_names() {
             let key = format!("block.base.{n} =");
             assert!(en.contains(&key) && ru.contains(&key), "{n}: no name");
