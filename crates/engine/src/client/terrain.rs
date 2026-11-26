@@ -287,18 +287,9 @@ fn light_run(
         // cube above not here yet for open sky, a column's ground being asked before what is over
         // it: a guess that lit caves and overhangs full when wrong, and added light is never
         // taken back, so it stayed or not by which cube came first.)
-        let above = pos + IVec3::Y;
         let open_above = light::open_above(def, pos.y) || pos.y >= hi;
         let sky = if def.sky_light { light::sky_below(map.cube(pos + IVec3::Y), open_above) } else { SkyBelow::Full };
         let prelit = lit && sky != SkyBelow::Partial;
-        if watch_cube(pos) {
-            log::info!(
-                "light watch: lit {pos}: open_above {open_above} (top {}, at hi {}, above here {}), from above {sky:?}, prelit {prelit}",
-                light::open_above(def, pos.y),
-                pos.y >= hi,
-                map.cube(above).is_some()
-            );
-        }
         if prelit && sky == SkyBelow::Dark {
             cube.mask_light(!0xFF);
         }
@@ -320,52 +311,6 @@ impl CubeMap for Map<'_> {
     }
     fn cube_mut(&mut self, c: IVec3) -> Option<&mut Cube> {
         self.0.get_mut(&c).map(Arc::make_mut)
-    }
-}
-
-/// Debugging the load-order light (RTX parity, 11-26): `WEFT_LIGHT_WATCH="x,y,z;x,y,z"` names cells
-/// whose sky light is logged whenever a terrain step changes it, with the cubes that step touched,
-/// and the lighting choices made for the cubes holding them (`light_run`). Off when unset.
-fn watched() -> &'static [IVec3] {
-    static W: std::sync::OnceLock<Vec<IVec3>> = std::sync::OnceLock::new();
-    W.get_or_init(|| {
-        std::env::var("WEFT_LIGHT_WATCH")
-            .unwrap_or_default()
-            .split(';')
-            .filter_map(|c| {
-                let v: Vec<i32> = c.split(',').filter_map(|n| n.trim().parse().ok()).collect();
-                (v.len() == 3).then(|| IVec3::new(v[0], v[1], v[2]))
-            })
-            .collect()
-    })
-}
-
-/// Whether cube `cp` holds a watched cell or is next to one (the six around).
-fn watch_cube(cp: IVec3) -> bool {
-    watched().iter().any(|&w| {
-        let d = (crate::world::cube_of(w) - cp).abs();
-        d.x + d.y + d.z <= 1
-    })
-}
-
-fn watch_log(cubes: &FxHashMap<IVec3, Arc<Cube>>, tag: &str, touched: &[IVec3]) {
-    if watched().is_empty() {
-        return;
-    }
-    static LAST: std::sync::Mutex<Vec<Option<u32>>> = std::sync::Mutex::new(Vec::new());
-    let now: Vec<Option<u32>> = watched()
-        .iter()
-        .map(|&w| {
-            cubes
-                .get(&crate::world::cube_of(w))
-                .map(|c| weft_abi::light::sky(c.light(crate::world::local_index(w))))
-        })
-        .collect();
-    let near: Vec<IVec3> = touched.iter().copied().filter(|&p| watch_cube(p)).collect();
-    let mut last = LAST.lock().unwrap();
-    if *last != now || !near.is_empty() {
-        log::info!("light watch: {tag}: sky {now:?} (was {:?}), touched near: {near:?}", *last);
-        *last = now;
     }
 }
 
@@ -555,7 +500,6 @@ impl Terrain {
                 }
                 // Its light is the server's; light from cubes made here joins it.
                 let changed = self.light_sent(pos);
-                watch_log(&self.cubes, &format!("server cube {pos}"), &[pos]);
                 self.arrived(pos);
                 self.emit_all(changed);
             }
@@ -677,12 +621,6 @@ impl Terrain {
                 .filter(|p| cubes.contains_key(p))
                 .collect()
         };
-        if !watched().is_empty() {
-            let near: Vec<IVec3> = gone.iter().copied().filter(|&p| watch_cube(p)).collect();
-            if !near.is_empty() {
-                log::info!("light watch: unloaded {near:?}");
-            }
-        }
         for p in gone {
             self.cubes.remove(&p);
             self.server.remove(&p);
@@ -1003,7 +941,6 @@ impl Terrain {
             lighter.spread(ch as usize, seeds.iter().filter(|s| s.1 == ch).map(|s| (s.0, s.2)));
         }
         let changed = std::mem::take(&mut lighter.changed);
-        watch_log(&self.cubes, "generated", &new);
         crate::diag::TERRAIN_JOINED.add(new.len() as u64);
         // What may go now: these, held ones around them, and handed over ones whose light
         // changed. Looking at the 26 around each is done on every core.
