@@ -302,9 +302,10 @@ fn shade_unfogged(in: VOut, albedo: vec4<f32>) -> vec4<f32> {
 // world with shaders off, the strip under the horizon luma 83 against Minecraft + DH's 112). In a
 // liquid (fog start not 0.6 of its end) only the liquid's.
 fn plain_fog(dist: f32, rel: vec3<f32>) -> f32 {
-    // Test only (`--mc-121`, chiacraft): vanilla 1.21.1's terrain fog, a cylinder (the larger of
+    // chiacraft: vanilla 1.21.1's terrain fog (`Client::vanilla_fog`: the plain look with no distant
+    // terrain, or `--mc-121`), a cylinder (the larger of
     // the flat distance and the height) and a smoothstep from start to end (`fog.glsl`).
-    if scene.behind.w > 0.5 {
+    if (u32(scene.behind.w) & 1u) != 0u {
         let d = max(length(rel.xz), abs(rel.y));
         return select(smoothstep(scene.params.x, scene.params.y, d), 1.0, d >= scene.params.y);
     }

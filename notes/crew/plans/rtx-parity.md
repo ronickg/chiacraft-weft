@@ -30,4 +30,8 @@ Reach: `ssh -o HostKeyAlias=pc5090-windows -o UserKnownHostsFile=~/.ssh/known_ho
 | stage A data | `E:\stageA` | `demo_world` (the RTX demo world copy), `packages\mc`, `mcvanilla` pack |
 | desktop runner | `C:\chiacraft-desk\desk.ps1` | runs a ps1 in Ronald's desktop session through a one-off scheduled task; games always quit cleanly, never taskkill |
 
+One game at a time (11-26, shared with the Bliss parity session): before a launch take `E:\gpu.lock`
+(the session's name and the time), wait while another session holds it, delete it when the game quits
+(`tester-tools/rtx-parity/gpulock.sh`, used by `weft_run.sh` and `van_run.sh`). Builds may overlap at low priority.
+
 Not done here: no account, firewall or security changes; the Remix consent box is Ronald's alone.
