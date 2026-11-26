@@ -40,3 +40,12 @@ other way from Minecraft's: ours = 180 - Minecraft's; its pitch down is positive
 - **Leaves** come in as placed (no decay), and cherry leaves in bloom (Minecraft's are pink all
   year).
 - Beyond DH's range the far view is our own terrain again.
+
+## Vanilla textures for the plain 1:1 check (local only)
+
+`python3 -I tools/mcimport/vanilla_pack.py <unzipped client jar> <out>` builds a resource pack
+(`run/resourcepacks/<out name>`) painting base's blocks with Minecraft's own textures from Ronald's
+jar (upstream Weft's old `minecraft.txt` map, our old-style names, then same names; CTM folders
+become plain tiles, `.mcmeta` animations `.anim`). The RTX demo world's own blocks come from the
+`mc` data package (`--packages`), rebuilt with the jar's textures in place of NVIDIA's. Both hold
+Mojang's art: never commit, build in or publish them.
