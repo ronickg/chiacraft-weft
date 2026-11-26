@@ -9,6 +9,7 @@ the textures are Mojang's, read from Ronald's own client jar.
 1. upstream Weft's old minecraft.txt (ours = theirs; removed 10-31 in 159b507c), block lines only;
 2. our old-style names: log_<w>[_top|_stripped|_stripped_top], planks_<w>, leaves_<w>;
 3. the same name in both.
+The engine's rain and snow streaks go in `core/textures/environment`.
 A CTM texture of ours is a folder (stone/stone.ctm): the pack's plain stone.png turns it off, which
 vanilla wants. .mcmeta animations become .anim (frametime, interpolate).
 """
@@ -76,6 +77,14 @@ def main():
             lines += ["interpolate = true"] if a.get("interpolate") else []
             open(os.path.join(dst, name + ".anim"), "w").write("\n".join(lines) + "\n")
         done.append(f"{name} = {src}")
+    # The engine's weather (`core`): vanilla's rain and snow streaks.
+    env = os.path.join(out, "core", "textures", "environment")
+    os.makedirs(env, exist_ok=True)
+    for n in ("rain", "snow"):
+        src = os.path.join(jar, "assets", "minecraft", "textures", "environment", n + ".png")
+        if os.path.exists(os.path.join(ROOT, "crates", "engine", "assets", "textures", "environment", n + ".png")) and os.path.exists(src):
+            shutil.copy(src, os.path.join(env, n + ".png"))
+            done.append(f"core:environment/{n} = environment/{n}")
     with open(os.path.join(out, "MAP.txt"), "w") as f:
         f.write("# ours = vanilla\n" + "\n".join(done) + "\n\n# no vanilla twin (ours drawn)\n" + "\n".join(missing) + "\n")
     print(f"{len(done)} textures mapped, {len(missing)} of ours with no vanilla twin; see {out}/MAP.txt")
