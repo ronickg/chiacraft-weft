@@ -41,6 +41,9 @@ static RENDER_SCALE: Config<f32> = Config::named("core:render_scale");
 static UPSCALER: Config<i32> = Config::named("core:upscaler");
 static SHADOWS: Config<i32> = Config::named("core:shadows");
 static SHADOW_SIZE: Config<i32> = Config::named("core:shadow_size");
+/// Pixels each way one soft-cloud trace pixel stands for (`core:cloud_res`): 2 half, 1 full (Bliss's
+/// one ray per pixel, its VL_RENDER_RESOLUTION 1.0).
+static CLOUD_RES: Config<i32> = Config::named("core:cloud_res");
 static VIEW: Config<i32> = Config::named("core:view_distance");
 static LOD: Config<i32> = Config::named("core:lod_distance");
 static VSYNC: Config<bool> = Config::named("core:vsync");
@@ -479,8 +482,14 @@ const FEATURES: [Feature; 6] = [
     // and the depth of field, low or on.
     Feature { key: "bloom_quality", parts: &["bloom_levels", "dof"], steps: [&[1.0, 1.0], &[1.0, 1.0], &[1.0, 2.0], &[2.0, 2.0], &[2.0, 2.0]] },
     // The screen effects' half-size parts (1) or every effect at full size (0): a cost row, which
-    // the benches may move (Look, 11-24).
-    Feature { key: "effect_quality", parts: &["effect_detail"], steps: [&[1.0], &[1.0], &[0.0], &[0.0], &[0.0]] },
+    // the benches may move (Look, 11-24). With them the soft clouds' trace, half size each way (2)
+    // or one ray per pixel (1) at Max and Ultra, as Bliss's (gap table "March resolution", 11-26:
+    // half size softened their edges and grain into a 2 x 2 box after TAA).
+    Feature {
+        key: "effect_quality",
+        parts: &["effect_detail", "cloud_res"],
+        steps: [&[1.0, 2.0], &[1.0, 2.0], &[0.0, 2.0], &[0.0, 1.0], &[0.0, 1.0]],
+    },
 ];
 
 /// Whether this GPU runs a part: the traced ones only where it traces rays, never on a phone.
@@ -897,7 +906,7 @@ fn row_ui(ui: &mut Ui, rows: &'static [Row], i: usize, step: fn(usize, i32)) {
 /// Players see the features' rows instead (Ronald, 11-24: the tuning "is more for developer
 /// things"). Traced shadows, reflections and the path tracer's denoiser only where the GPU traces
 /// rays (`traced`).
-const PARTS: [Row; 29] = [
+const PARTS: [Row; 30] = [
     Row {
         key: "shadows",
         values: &[0.0, 1.0, 2.0],
@@ -977,6 +986,13 @@ const PARTS: [Row; 29] = [
         get: || POST_LOW.get() as u8 as f64,
         set: |v| POST_LOW.set(v > 0.0),
         shown: |v| word(if v > 0.0 { "half" } else { "full" }),
+    },
+    Row {
+        key: "cloud_res",
+        values: &[2.0, 1.0],
+        get: || CLOUD_RES.get() as f64,
+        set: |v| CLOUD_RES.set(v as i32),
+        shown: |v| word(if v > 1.0 { "half" } else { "full" }),
     },
     Row { key: "hdr", values: &[0.0, 1.0], get: || HDR_WORLD.get() as u8 as f64, set: |v| HDR_WORLD.set(v > 0.0), shown: off_on },
     Row {
@@ -1181,6 +1197,7 @@ pub(crate) fn measured_rows(tab: crate::video_costs::Tab) -> Vec<crate::video_co
                 ("bloom_levels", 0.4),
                 ("dof", 0.4),
                 ("effect_detail", 0.4),
+                ("cloud_res", 0.6),
             ];
             if GPU_RAY_QUERY.get() {
                 // A new world shader each change, and its scene.
