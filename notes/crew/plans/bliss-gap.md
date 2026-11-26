@@ -871,3 +871,13 @@ Keep (ours, not Bliss's, but justified):
     - (b) the faces get sun in ours but not in Bliss. Past 144 blocks Bliss uses `shadow = clamp((skylight-0.8)*25)` times NdotL ((dot*255-15)/240); ours has the same fallback (look.wgsl 2944).
   - Next: a debug shot of the face normals and shadow there, plus the hill's blocks from the region file.
 - **Vistas more saturated green, less blue haze** than Bliss at coast south and coast east (g6).
+- **Back-lit faces lit (Manager on g6).**
+  - At cherry_noon (yaw 135, sun ahead-left; noon shadows fall north per s1), the big tree's trunk and treehouse and the right hillside are bright tan in ours but deep shade in Bliss. The coast_south hill is likely the same thing.
+  - k1 splits it per pose:
+    - debug 1, sun only;
+    - debug 2, fill only;
+    - debug 7, where g marks the far grid and b the shadow map's cover;
+    - debug 16, SSAO.
+- **cherry_noon right third: tall bright-green and pink box columns.** The region there (x 460-560, z 30-230, y 120-220) holds mostly persistent jungle, oak and spruce leaves, red/white/pink terracotta, cherry and flowering azalea leaves, and dark oak wood.
+  - Either the import's leaf stand-ins (RTX) or far-grid columns; k1's debug 7 tells which.
+- **Sun glow at noon (cherry_noon):** toward the sun, ours goes greyish-brown at the top left where Bliss is white-blue. This is the peach-glow gap: the sky's Mie lobe and its colour.
