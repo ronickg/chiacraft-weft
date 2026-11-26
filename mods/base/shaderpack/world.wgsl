@@ -1266,9 +1266,17 @@ fn wave_bliss_normal(pos: vec3<f32>, dist: f32) -> vec3<f32> {
     let b = w * 10.0 + vec3(0.0, 0.0, -9.0);
     return normalize(vec3(-b.x, b.z, -b.y));
 }
+// Bliss's water parallax (getParallaxDisplacement, method only): one step, the lookup slid back
+// along the view's way across the surface by twice the wave's height x 16.5 (22 x 1.5 depth over
+// 2 points) x the view's share along it.
+fn wave_bliss_parallax(pos: vec3<f32>) -> vec3<f32> {
+    let view = normalize(pos - scene.eye.xyz);
+    let h = wave_bliss_height(pos.xz, scene.params.w) * 2.0;
+    return vec3(pos.x - h * view.x * 16.5, pos.y, pos.z - h * view.z * 16.5);
+}
 fn wave_normal(pos: vec3<f32>, dist: f32, glance: f32) -> vec3<f32> {
     if land_from_sky() {
-        return wave_bliss_normal(pos, dist);
+        return wave_bliss_normal(wave_bliss_parallax(pos), dist);
     }
     let t = scene.params.w;
     let p = pos.xz;
