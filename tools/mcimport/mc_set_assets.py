@@ -53,7 +53,8 @@ WORD_RGB = [("dead_", (130, 123, 119)), ("mossy_stone_bricks", (112, 121, 96)), 
             ("tube_coral_block", (49, 87, 206)), ("bubble_coral_block", (161, 24, 160)),
             ("fire_coral_block", (167, 38, 47)), ("horn_coral_block", (216, 199, 66)), ("chiseled_sandstone", (216, 203, 155)),
             ("beehive", (180, 146, 90)), ("repeating_command_block", (110, 80, 160)), ("chain_command_block", (90, 150, 120)),
-            ("command_block", (180, 130, 100)), ("target", (225, 200, 180))]
+            ("command_block", (180, 130, 100)), ("target", (225, 200, 180)),
+            ("bee_nest", (200, 160, 80)), ("lodestone", (130, 130, 135))]
 
 
 def colour(n):
@@ -165,7 +166,7 @@ def en(n):
         for d in dyes:
             if n == f"{d}_{k}":
                 return d.replace("_", " ").title() + " " + e
-    special = {"cave_vines_plant": "Cave Vines", "emerald_block": "Block of Emerald", "netherite_block": "Block of Netherite",
+    special = {"cave_vines_plant": "Cave Vines", "light_weighted_pressure_plate": "Light Weighted Pressure Plate", "emerald_block": "Block of Emerald", "netherite_block": "Block of Netherite",
                "raw_copper_block": "Block of Raw Copper", "raw_gold_block": "Block of Raw Gold",
                "chiseled_quartz_block": "Chiseled Quartz Block", "deepslate_lapis_ore": "Deepslate Lapis Lazuli Ore",
                "lapis_ore": "Lapis Lazuli Ore", "bamboo_block": "Block of Bamboo"}
@@ -333,6 +334,34 @@ RU_SINGLE.update({"bamboo": "Бамбук", "cave_vines": "Пещерные ли
                   "repeating_command_block": "Повторяющийся командный блок", "chain_command_block": "Цепной командный блок",
                   "target": "Мишень"})
 names += re.findall(r'"(\w+)"', src.split("pub const PLANTS")[1].split("];")[0])
+# Batch 10 (mc_set.rs PLATES, TALL_FLOWERS): plates draw in their material; flowers and the calibrated sensor
+# need pictures.
+RU_PLATE = {"stone": "Каменная нажимная плита", "polished_blackstone": "Нажимная плита из полированного чернокамня",
+            "oak": "Дубовая нажимная плита", "spruce": "Еловая нажимная плита", "birch": "Берёзовая нажимная плита",
+            "jungle": "Тропическая нажимная плита", "acacia": "Акациевая нажимная плита",
+            "dark_oak": "Нажимная плита из тёмного дуба", "mangrove": "Мангровая нажимная плита",
+            "cherry": "Вишнёвая нажимная плита", "light_weighted": "Лёгкая нажимная плита",
+            "heavy_weighted": "Тяжёлая нажимная плита"}
+for k in re.findall(r'\("(\w+)", "\w+"\)', src.split("pub const PLATES")[1].split("];")[0]):
+    RU_SINGLE[f"{k}_pressure_plate"] = RU_PLATE[k]
+    names.append(f"{k}_pressure_plate")
+TALL = {"sunflower": ((230, 190, 40), "Подсолнух"), "lilac": ((190, 140, 200), "Сирень"),
+        "rose_bush": ((180, 40, 50), "Розовый куст"), "peony": ((230, 170, 200), "Пион")}
+for n, (rgb, ru_name) in TALL.items():
+    for t, c in [(f"{n}_bottom", (70, 120, 40)), (f"{n}_top", rgb)]:
+        pth = os.path.join(TEX, t + ".png")
+        if not os.path.exists(pth):
+            png(pth, c + (255,), tuple(max(0, v - 40) for v in c) + (255,), True)
+            made += 1
+    RU_SINGLE[n] = ru_name
+    names.append(n)
+pth = os.path.join(TEX, "calibrated_sculk_sensor.png")
+if not os.path.exists(pth):
+    png(pth, (25, 55, 80, 255), (10, 30, 50, 255), False)
+    made += 1
+RU_SINGLE.update({"calibrated_sculk_sensor": "Калиброванный сенсор скалка", "bee_nest": "Пчелиное гнездо",
+                  "lodestone": "Магнетит"})
+names.append("calibrated_sculk_sensor")
 # Doors (doors.rs MC_DOORS): each kind's picture, its leaf in the left half, and names.
 DOOR = {"spruce": ((114, 84, 48), "Еловая дверь"), "birch": ((196, 179, 123), "Берёзовая дверь"),
         "jungle": ((160, 115, 80), "Тропическая дверь"), "acacia": ((168, 90, 50), "Акациевая дверь"),

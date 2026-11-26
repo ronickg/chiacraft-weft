@@ -82,7 +82,8 @@ Doors of their own kind (`doors::MC_DOORS`): the seven woods base has planks for
 Batch 8 (from the p1 import report, what the `mc` package lacks): cave vines and their stems with glowing berries (light 14; 6,752 were unlit liana), bamboo (girth and leaves; 83,407 were sugar cane), Minecraft's coral blocks and dead ones, azalea bushes, pink petals, spore blossoms, soul fire (light 10), chiseled sandstone, beehives.
 Batch 9 (Bliss parity's list, 11-26): repeaters and comparators as base's own, laid flat and facing out of Minecraft's `facing`'s far side; redstone torches (`attach`, `power`), wall and soul torches on their face; NVIDIA's copper beacon (the lighthouse lamp) as base's lantern; command blocks and targets as cubes. Coloured candles and redstone wire were already ours on this branch (batches 2 and 6).
 The far grid from the world's own chunks when there is no `dh0.bin` (`mc_import::far_square`).
-Not yet: dead coral plants and fans, buttons and plates of other woods, bells, lecterns, anvils, brewing stands, sunflowers and the other tall flowers.
+Batch 10: pressure plates of Minecraft's twelve kinds in their material, the tall flowers (sunflower, lilac, rose bush, peony; two blocks, as Minecraft's), bee nests, lodestones, calibrated sculk sensors.
+Not yet: dead coral plants and fans, buttons of other woods, bells, lecterns, anvils, brewing stands, the nether woods (crimson, warped).
 Each new block: base block with a placeholder texture (Minecraft's only in the local pack), the importer's
 exact mapping, translation keys (en, ru), its progression tag, a part in `pieces.json` and a check.
 
