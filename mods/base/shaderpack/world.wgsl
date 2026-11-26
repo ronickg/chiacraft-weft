@@ -593,8 +593,9 @@ fn fs_shadow(in: VOut) {
 
 // The see-through layer from the sun into the near cascade's tint maps (the engine's
 // `shadow_tint`, Bliss's coloured translucent shadows, method only; gap table #20, 11-26): the
-// light a pane lets through, its colour by its opacity, so stained glass throws its colour on what
-// lies beyond it and clear glass and ice almost nothing. Water casts none here: its own body
+// light a pane lets through: its hue (its colour normalised, no brightness), at a strength
+// (1 - a^5)^0.2 of its opacity a, so a stained pane throws its full hue and a nearly opaque one
+// little light; see-through texels (under 0.1) cast nothing. Water casts none here: its own body
 // darkens what lies under it (`water_body_bliss`).
 @fragment
 fn fs_shadow_tint(in: VOut) -> @location(0) vec4<f32> {
@@ -602,10 +603,11 @@ fn fs_shadow_tint(in: VOut) -> @location(0) vec4<f32> {
         discard;
     }
     let albedo = translucent_albedo(in);
-    if albedo.a < 0.02 {
+    if albedo.a < 0.1 {
         discard;
     }
-    return vec4(mix(vec3(1.0), albedo.rgb, clamp(albedo.a, 0.0, 1.0)), 1.0);
+    let s = pow(1.0 - pow(clamp(albedo.a, 0.0, 1.0), 5.0), 0.2);
+    return vec4(max(normalize(albedo.rgb + vec3(1e-4)), vec3(1.0 - s)) * s, 1.0);
 }
 
 // ---- shading ----

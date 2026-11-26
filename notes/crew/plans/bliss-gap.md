@@ -118,7 +118,7 @@ One noon shot of a lone pillar in both settles it.
 | 17 | b08d1d895, 211055527 | glass and ice: Fresnel, sky mirror, glint; stained glass tints the solid world behind by its hue (Glass_Tint) | the tint over the sky needs a multiply blend (engine) |
 | extras | b8a80baa9, f9290f0cc | no rain rings on water, no global lightning flash, one sun lobe in rain; the old cloud shadow map stays open (unread) | froxels (water's `mist_kept` reads them), `bank_hidden` (same method, a cost only), soft_march and its atlas, dead paths |
 | 16 | 2a60ec70c | sky+clouds map (engine `client/sky_map.rs`); water and glass mirror it; `reflect.wgsl` swaps only the sky share (no double Fresnel, no upward screen search) | under cover the swap assumes the open-sky dimming |
-| 20 | 7b8084cd0 | shadow tint maps in the near cascade (engine) and `fs_shadow_tint`; the Bliss sun term takes the nearest pane's colour | far cascade none; Bliss's hue normalisation of the shadow colour not yet |
+| 20 | 7b8084cd0 | shadow tint maps in the near cascade (engine) and `fs_shadow_tint`; the Bliss sun term takes the nearest pane's colour | far cascade none |
 
 ---
 
