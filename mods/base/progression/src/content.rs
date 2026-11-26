@@ -1083,6 +1083,7 @@ pub const RULES: &[Rule] = &[
             "base:cobbled_deepslate",
             "base:smooth_sandstone",
             "base:quartz_block",
+            "base:fallen_leaves",
             "base:red_mushroom_block",
             "base:brown_mushroom_block",
             "base:mushroom_stem",

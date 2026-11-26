@@ -21,7 +21,7 @@ shaped_dyed = re.findall(r'"(\w+)"', src.split("pub const SHAPED_DYED")[1].split
 shaped_all = shaped + [f"{d}_{k}" for k in shaped_dyed for d in dyes]
 own_picture = [n for n in shaped_all if not (n.endswith("pane") or n.endswith("carpet") or n == "dirt_path")]
 own_picture += ["dirt_path_side", "dirt_path_top"]
-HOLES = ("vine", "lichen", "vein", "cobweb", "dripstone", "amethyst", "bud", "iron_bars", "chain")
+HOLES = ("fallen_leaves", "vine", "lichen", "vein", "cobweb", "dripstone", "amethyst", "bud", "iron_bars", "chain")
 
 DYE_RGB = {"white": (233, 236, 236), "orange": (240, 118, 19), "magenta": (189, 68, 179), "light_blue": (58, 175, 217),
            "yellow": (248, 197, 39), "lime": (112, 185, 25), "pink": (237, 141, 172), "gray": (62, 68, 71),
@@ -29,7 +29,7 @@ DYE_RGB = {"white": (233, 236, 236), "orange": (240, 118, 19), "magenta": (189, 
            "brown": (114, 71, 40), "green": (84, 109, 27), "red": (160, 39, 34), "black": (20, 21, 25)}
 WORD_RGB = [("mossy_stone_bricks", (112, 121, 96)), ("cracked_stone_bricks", (114, 113, 113)),
             ("smooth_stone", (158, 158, 158)), ("cobbled_deepslate", (77, 77, 80)), ("smooth_sandstone", (223, 214, 170)),
-            ("quartz_block", (235, 229, 222)), ("tuff", (108, 109, 102)), ("deepslate", (77, 77, 80)), ("blackstone", (42, 36, 41)), ("quartz", (235, 229, 222)),
+            ("quartz_block", (235, 229, 222)), ("fallen_leaves", (150, 104, 52)), ("tuff", (108, 109, 102)), ("deepslate", (77, 77, 80)), ("blackstone", (42, 36, 41)), ("quartz", (235, 229, 222)),
             ("prismarine", (99, 156, 151)), ("dark_prismarine", (52, 92, 76)), ("sea_lantern", (172, 199, 190)),
             ("sculk", (12, 30, 36)), ("amethyst", (133, 97, 191)), ("lapis", (31, 67, 140)), ("emerald", (42, 203, 87)),
             ("raw_copper", (154, 105, 79)), ("raw_gold", (221, 169, 46)), ("netherite", (66, 61, 63)),
@@ -122,7 +122,7 @@ RU_SINGLE = {
     "soul_lantern": "Фонарь душ", "chain": "Цепь", "end_rod": "Стержень Края", "candle": "Свеча",
     "amethyst_cluster": "Аметистовая друза", "large_amethyst_bud": "Большой росток аметиста",
     "medium_amethyst_bud": "Средний росток аметиста", "small_amethyst_bud": "Маленький росток аметиста",
-    "dirt_path": "Тропинка",
+    "dirt_path": "Тропинка", "fallen_leaves": "Опавшие листья",
 }
 RU_KIND.update(RU_SHAPED_KIND)
 
