@@ -456,15 +456,15 @@ const FEATURES: [Feature; 6] = [
     // on"), soft-edged from Max; at Ultra on any GPU that traces rays.
     Feature {
         key: "shadow_quality",
-        // shadow_warp off in every step until the bent map stops darkening sunlit faces 60-120 blocks
-        // out (PC run w1, 11-26); on by hand to test it.
+        // shadow_warp: Bliss's bent near map from Low up (its far-face darkening fixed in 58187c200;
+        // PC run w2, 11-26: coast dE 18.3 on against 18.7 off).
         parts: &["shadows", "shadow_size", "shadow_reach", "contact", "rt_shadows", "shadow_warp"],
         steps: [
             &[1.0, 1024.0, 64.0, 1.0, 0.0, 0.0],
-            &[1.0, 1024.0, 96.0, 1.0, 0.0, 0.0],
-            &[2.0, 2048.0, 128.0, 1.0, 1.0, 0.0],
-            &[2.0, 4096.0, 128.0, 2.0, 2.0, 0.0],
-            &[2.0, 4096.0, 128.0, 2.0, 2.0, 0.0],
+            &[1.0, 1024.0, 96.0, 1.0, 0.0, 1.0],
+            &[2.0, 2048.0, 128.0, 1.0, 1.0, 1.0],
+            &[2.0, 4096.0, 128.0, 2.0, 2.0, 1.0],
+            &[2.0, 4096.0, 128.0, 2.0, 2.0, 1.0],
         ],
     },
     // Reflections on water and glass: the screen's, low or full; traced from High on an RTX card,
