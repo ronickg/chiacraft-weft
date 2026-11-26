@@ -203,7 +203,15 @@ impl Client {
             .get("core:cloud_distance")
             .map_or(0.0, |&id| crate::config::get(id)) as f32;
         let fog_day = self.daylight();
-        let fog = sky::rgb(d.fog_color) * Vec3::new(fog_day * 0.94 + 0.06, fog_day * 0.94 + 0.06, fog_day * 0.91 + 0.09);
+        let mut fog = sky::rgb(d.fog_color) * Vec3::new(fog_day * 0.94 + 0.06, fog_day * 0.94 + 0.06, fog_day * 0.91 + 0.09);
+        // chiacraft: with vanilla 1.21.1's fog (`vanilla_fog`), its fog colour too: drawn toward the
+        // sky's by the render distance (`FogRenderer.setupColor`, a ninth at 16 chunks); the horizon
+        // band stood 9 levels brighter than vanilla's (RTX parity a4).
+        if self.vanilla_fog() && d.sky_light {
+            let chunks = (self.view_radius as f32).min(32.0);
+            let toward = 1.0 - (0.25 + 0.75 * chunks / 32.0).powf(0.25);
+            fog = fog.lerp(sky::rgb(d.sky_color) * day, toward);
+        }
         let mut values = Values {
             fog_color: fog.powf(2.2).to_array(),
             sky_color: (sky::rgb(d.sky_color) * if d.sky_light { day } else { 1.0 })
