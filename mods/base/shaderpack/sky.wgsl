@@ -646,7 +646,22 @@ fn soft_pixel(in: CloudOut, s: Sky, dir: vec3<f32>) -> CloudPixel {
     // sky alone, `bc_clouds`); the fog's march lays its air over them as over the sky.
     if land_from_sky() {
         color = display(rainbow_on(color, dir));
-        let clip_b = scene.view_proj * vec4(rel, 1.0);
+        // Their depth at the low layer's middle along this look (with the planet's tilt, as
+        // `bc_clouds` marches), not the old deck's: the fog marched cloud pixels to the old deck's
+        // height and TAA moved them as if there (gap table #15, 11-26). In front of any land here,
+        // and inside the old reach so the depth test still passes.
+        let mid = BC_L0 + BC_WIDTH * 0.5;
+        let yd = dir.y + 0.025 * clamp(1.0 - max(scene.eye.y - BC_L0, 0.0) / 100.0, 0.0, 1.0);
+        let t = (mid - scene.eye.y) / yd;
+        var seen_b = select(SOFT_REACH, clamp(t, 30.0, SOFT_REACH), t > 0.0 && abs(yd) > 1e-4);
+        if scene.behind.z > 0.5 {
+            let dtex = textures[u32(scene.behind.y)];
+            let land = cloud_view_depth(dtex, vec2<i32>(textureDimensions(dtex)), in.clip.xy);
+            if land > 0.0 {
+                seen_b = min(seen_b, max(land - 1.0, 1.0));
+            }
+        }
+        let clip_b = scene.view_proj * vec4(dir * seen_b, 1.0);
         return CloudPixel(vec4(color * alpha_cloud, alpha_cloud), clip_b.z / clip_b.w);
     }
     // Toward the far end they hand over to the sky.
