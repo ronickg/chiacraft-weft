@@ -12,6 +12,23 @@ Textures: a local-only pack of Minecraft's own textures (`tools/mcimport/vanilla
 
 Status and the gap table: filled in as the sheets land.
 
+Controls in every stage A shot (both sides): clouds off, distant terrain off (`lod_distance 0`), no
+shader pack, no RT, gamma 0.5, fov 70, 16 chunks, `/air 0 0`, decimal `/tp` (vanilla centres whole numbers).
+Rain poses wait 120 s: our sky gathers over `GLOOM_SECS` (90) and the rain comes over `FALLS_SECS` (25)
+once it is half there (vanilla: 5 s); a 40 s wait in a fresh world shot rain at 0.01.
+
+Found and fixed (11-26):
+- Shaders off was hazy: rain veil, rain mist, froxel mist, 26.x fog without distant terrain (8e1275bac).
+- Rain: vanilla's streaks in the plain look, the whole picture across each strip at vanilla's speed (491bfa1eb, f2ad170f0).
+- Ice let sky light straight down (ice cave far too bright): package `light_opacity` (d87de5f4f).
+- Leaves drew solid: `core:mc_leaves` on for the comparison (vanilla's fancy leaves).
+- Jungle trees (our cacao) and vines (our liana) wore our textures: the local pack paints them as the originals (97068226c).
+- Campfire: vanilla's model in the package (flames).
+
+Open: sky and horizon about +7..10 luma; grass and leaves a little greener and brighter (lod0_cherry);
+nave checker tiles (stand-in); vines hang as crossed planes, not flat on walls; ice cave interior lit in a4
+(light settling? i1); the far ice-cave ground green where vanilla's is snow.
+
 ## PC setup (5090, Windows 11)
 
 Reach: `ssh -o HostKeyAlias=pc5090-windows -o UserKnownHostsFile=~/.ssh/known_hosts_pc5090win ronal@192.168.1.13`
