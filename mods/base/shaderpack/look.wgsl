@@ -240,9 +240,9 @@ const OPT_LEAF_LIGHT: u32 = 32u;
 // A debug view (`base:look_debug`, read raw): 0 the picture, 1 the sun's light alone, 2 the sky's
 // alone, both on white (no texture or tint), haze and curve as usual: Bliss's DEBUG_VIEW
 // debug_DIRECT / debug_INDIRECT (composite1.fsh:1347-1354), to compare the light pixel by pixel.
-// 15 and 16, Bliss's SSAO's stages (`screen_ao`, world faces only), each x8 of what it takes away:
-// r one pixel's own taps, g its 2x2's average (`screen_ao_quad`), b what the facing cap takes
-// (1 - the curve the lighting puts it through); 16 the same with every pixel's taps on one turn.
+// 15 and 16, Bliss's SSAO's stages (`screen_shade_at`, world faces only), each x8 of what it takes
+// away: 15 r the unfiltered half-size shade, g the filtered, b what the facing cap takes (1 - the
+// curve the lighting puts it through); 16 r this pixel's own taps worked out here, g the filtered.
 const OPT_DEBUG: u32 = 33u;
 // The HDR world's sky light by day in the upper sky's own hue, as Bliss's ambient (its sky averaged
 // between the horizon and the zenith, normalised: `deferred.vsh:121-151`), `base:look_sky_hue` read
@@ -2038,14 +2038,11 @@ fn screen_ao(rel: vec3<f32>, n: vec3<f32>) -> f32 {
     let dist = 1.0 + clamp(z * z / 50.0, 0.0, 5.0);
     let share = p11 / (3.0 * dist);
     let reach = z * z * share * 10.0 / mix(4.0, 50.0, clamp(z * z - 0.1, 0.0, 1.0));
-    // Bliss denoises its SSAO before the ^6 its lighting takes; ours has only TAA, whose clamp left
-    // a fine hatch of the noise (lksp_ssao1): two of its rings, the second turned half a turn, and
-    // the noise's pattern itself moved across the screen each frame (Jimenez's temporal IGN): only
-    // stepping every pixel's turn by the same amount, what TAA's few frames left over still had
-    // the pattern's weave (lksp_ssao4).
-    var turn = fract(52.9829189 * fract(dot(floor(centre) + 5.588238 * scene.frame.w, vec2(0.06711056, 0.00583715))));
-    if AO_FROZEN {
-        turn = 0.5;
+    // Two of its rings, the second turned half a turn; the turn the caller's (`AO_TURN`: the shade
+    // pass's 4x4 pattern, which its filter sums away), else moved across the screen each frame.
+    var turn = AO_TURN;
+    if turn < 0.0 {
+        turn = fract(52.9829189 * fract(dot(floor(centre) + 5.588238 * scene.frame.w, vec2(0.06711056, 0.00583715))));
     }
     let facing = normalize(n);
     var closed = 0.0;
@@ -2085,27 +2082,48 @@ fn screen_ao(rel: vec3<f32>, n: vec3<f32>) -> f32 {
     return max(1.0 - closed / count, 0.0);
 }
 
-// `screen_ao` averaged over the 2x2 pixels drawn together (their differences, `dpdxFine` and
-// `dpdyFine`, give the neighbours'), each with its own turn: four times the taps for one's cost.
-// Bliss denoises its SSAO before the ^6 its lighting takes; with each pixel's own taps alone, the
-// ^6 swung a pixel further than TAA's variance box lets its history follow, so the raw noise stood
-// as a fine hatch over the forest floor (lksp_ssao1-3, 11-26).
-// The world's fragment shader sets it (`surface_light`) before it lights; a vertex stage cannot take
-// the differences, and lighting there (models, entities) takes `screen_ao` alone (-1: not set).
-var<private> SCREEN_AO: f32 = -1.0;
-// Debug view 16 (`base:look_debug`): every pixel's SSAO taps on the same turn, to see what the
-// taps make apart from the noise.
-var<private> AO_FROZEN: bool = false;
-fn screen_ao_quad(rel: vec3<f32>, n: vec3<f32>) -> f32 {
-    let s = screen_ao(rel, n);
-    // Which of its quad's columns and rows this pixel is: from where it is drawn this frame.
-    let c = scene.view_proj * vec4(rel, 1.0);
-    let dims = vec2<f32>(textureDimensions(textures[u32(max(scene.behind.y, 0.0))]));
-    let px = floor(vec2(c.x / c.w * 0.5 + 0.5, 0.5 - c.y / c.w * 0.5) * dims);
-    let side = select(vec2(1.0), vec2(-1.0), fract(px * 0.5) > vec2(0.25));
-    let dx = dpdxFine(s);
-    let dy = dpdyFine(s);
-    return clamp(s + 0.5 * side.x * dx + 0.5 * side.y * dy, 0.0, 1.0);
+// The turn `screen_ao`'s taps start from (0..1), or -1 for its own moving one.
+var<private> AO_TURN: f32 = -1.0;
+
+// Bliss's SSAO as its lighting reads it (composite1.fsh, after its half-size pass and denoiser):
+// the engine's screen shade (`Scene::screen_shade`, the sky's `fs_screen_shade` and
+// `fs_screen_shade_blur` over last frame's solid world) where `rel` stood last frame, its four
+// nearest half-size texels weighed by how near their depth lies to this point's (so a near edge's
+// shade does not bleed onto what is behind it). `filtered` false: the unfiltered one (debug view
+// 15). -1 where there is none (no image, off the screen last frame, nothing at that depth).
+fn screen_shade_at(rel: vec3<f32>, filtered: bool) -> f32 {
+    if scene.screen_shade.x < 0.5 || scene.taa.z < 0.5 {
+        return -1.0;
+    }
+    let a = scene.taa_prev * vec4(rel, 1.0);
+    if a.w <= 0.06 {
+        return -1.0;
+    }
+    let size = scene.screen_shade.zw;
+    let at = vec2(a.x / a.w * 0.5 + 0.5, 0.5 - a.y / a.w * 0.5) * size - 0.5;
+    if any(at < vec2(-0.5)) || any(at > size - 0.5) {
+        return -1.0;
+    }
+    var index = u32(scene.screen_shade.x) - 1u;
+    if !filtered {
+        index = u32(scene.screen_shade.y);
+    }
+    let base = vec2<i32>(floor(at));
+    let f = fract(at);
+    var sum = 0.0;
+    var weight = 0.0;
+    for (var k = 0; k < 4; k++) {
+        let o = vec2(k % 2, k / 2);
+        let t = textureLoad(textures[index], clamp(base + o, vec2(0), vec2<i32>(size) - 1), 0);
+        let bilinear = select(1.0 - f.x, f.x, o.x == 1) * select(1.0 - f.y, f.y, o.y == 1);
+        let near = exp(-abs(t.g - a.w) / (0.04 * a.w + 0.05));
+        sum += t.r * bilinear * near;
+        weight += bilinear * near;
+    }
+    if weight < 1e-3 {
+        return -1.0;
+    }
+    return clamp(sum / weight, 0.0, 1.0);
 }
 
 // How much of the sun reaches `rel` (camera relative) facing `n`: the near cascade's map (80 blocks
@@ -2809,9 +2827,9 @@ fn light_on_bliss(n: vec3<f32>, light: vec4<f32>, shadow: f32, ao: f32, pos: vec
     // shade on all but the sun the darker of the blocks' corner shading and SSAO^6.
     var shade = ao;
     if fantasy_opt(OPT_SSAO) > 0.5 {
-        var s = SCREEN_AO;
+        var s = screen_shade_at(rel, true);
         if s < 0.0 {
-            s = screen_ao(rel, n);
+            s = 1.0;
         }
         let open = pow(1.0 - sqrt(1.0 - s), 2.0);
         facing = min(facing, mix(0.95, 2.5, open));
