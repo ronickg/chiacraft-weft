@@ -627,6 +627,20 @@ fn leaf_sss(in: VOut, col: vec3<f32>) -> vec3<f32> {
     return palette().sun * light_strength() * depth * absorb * phase * open * leaf_light();
 }
 
+// The sun through a far crown, Bliss's method for its Distant Horizons leaves (SSS 1.0 whatever SSS_TYPE;
+// its composite1 sun SSS, method only): past the shadow map its scatter is the larger of exp(-10 x the
+// screen-space blocker depth) and sqrt(shadow); we have no screen-space blocker depth there, so the
+// shadow's floor alone (exact where nothing on screen stands between the leaf and the sun). The colours
+// under the leaf's own brightness absorbed by (20 - 19 x scatter), and the lobe toward the sun x(1 + 6
+// phase), up to about 10x. Sun only: Bliss's sky SSS needs its SSAO's second term (later).
+fn far_crown_sss(in: VOut, col: vec3<f32>, shadow: f32) -> vec3<f32> {
+    let mu = clamp(dot(normalize(in.rel), light_dir()), 0.0, 1.0);
+    let phase = exp2(-25.0 * sqrt(1.0 - mu)) + 0.5 * exp(-10.0 * (1.0 - mu));
+    let scatter = sqrt(clamp(shadow, 0.0, 1.0));
+    let absorb = exp(-max(vec3(luma(col)) - col * vec3(1.0, 1.1, 1.2), vec3(0.0)) * (20.0 - 19.0 * scatter));
+    return palette().sun * light_strength() * scatter * absorb * (1.0 + 6.0 * phase);
+}
+
 // Bliss's sun highlight on a surface with no material maps (specular.glsl, method only; Ronald's
 // profile, Sun_specular_Strength 10, with vanilla textures: roughness 1, F0 0.02): GGX with D 1/pi,
 // Schlick's Fresnel by Bliss's exponent, its visibility 1 / (LH^2 x 0.75 + 0.25), x n . l x 10 on
@@ -657,7 +671,7 @@ fn surface_light(in: VOut, n: vec3<f32>, paint: vec3<f32>, ao: f32) -> vec3<f32>
     // from the leaf light setting (`leaf_sss`, off as made): the crowns' back-light and leaf-sun
     // extra lit them where Bliss's stay plain (the gap list's lighting 14).
     if land_from_sky() {
-        if LEAF_CUBE {
+        if LEAF_CUBE || (in.kind.y == 1u && in.kind.w != 0u) {
             LEAF_SHADOW = shadow;
         }
         return light;
@@ -819,6 +833,13 @@ fn shade_soft_lit(in: VOut, albedo_in: vec4<f32>, soft: f32) -> vec4<f32> {
             let col = albedo.rgb * mix(in.color, vec3(1.0), snow);
             let direct = palette().sun * light_strength() * sun_facing(n) * LEAF_SHADOW;
             lit = vec4(lit.rgb + col * max(leaf_sss(in, col) - direct, vec3(0.0)), lit.a);
+        }
+        // Far crowns (the far land's crown flag) where the land is lit from the physical sky: the
+        // brighter of the sun on the face and the sun through the leaves (`far_crown_sss`), as Ronald's
+        // Bliss gives every Distant Horizons leaf SSS whatever its SSS type (gap table #4, 11-26).
+        if land_from_sky() && in.kind.y == 1u && in.kind.w != 0u && scene.frame.x > 0.5 {
+            let col = albedo.rgb * mix(in.color, vec3(1.0), snow);
+            lit = vec4(lit.rgb + col * max(far_crown_sss(in, col, LEAF_SHADOW) - LIGHT_SUN, vec3(0.0)), lit.a);
         }
     } else {
         lit = block_shade(in.slot, BlockPixel(in.uv, albedo, light, in.pos, scene.params.w));
