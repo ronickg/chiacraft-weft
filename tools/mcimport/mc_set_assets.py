@@ -305,6 +305,23 @@ for w in sign_woods:
     names += [f"{w}_sign", f"{w}_wall_sign", f"{w}_hanging_sign", f"{w}_wall_hanging_sign"]
 RU_KIND.update({"banner": ("Banner", "флаг", "m"), "wall_banner": ("Banner", "флаг", "m")})
 names += [f"{d}_{k}" for d in dyes for k in ("banner", "wall_banner")]
+# Doors (doors.rs MC_DOORS): each kind's picture, its leaf in the left half, and names.
+DOOR = {"spruce": ((114, 84, 48), "Еловая дверь"), "birch": ((196, 179, 123), "Берёзовая дверь"),
+        "jungle": ((160, 115, 80), "Тропическая дверь"), "acacia": ((168, 90, 50), "Акациевая дверь"),
+        "dark_oak": ((66, 43, 20), "Дверь из тёмного дуба"), "mangrove": ((117, 54, 48), "Мангровая дверь"),
+        "cherry": ((226, 178, 172), "Вишнёвая дверь"), "copper": ((192, 107, 79), "Медная дверь"),
+        "exposed_copper": ((161, 125, 103), "Потемневшая медная дверь"),
+        "weathered_copper": ((108, 153, 110), "Выветренная медная дверь"),
+        "oxidized_copper": ((82, 162, 132), "Окисленная медная дверь")}
+door_kinds = re.findall(r'"(\w+)"', open("mods/base/src/doors.rs").read().split("pub const MC_DOORS")[1].split("];")[0])
+for k in door_kinds:
+    rgb, ru_name = DOOR[k]
+    pth = os.path.join(TEX, f"door_{k}.png")
+    if not os.path.exists(pth):
+        png(pth, rgb + (255,), tuple(max(0, v - 40) for v in rgb) + (255,), False)
+        made += 1
+    RU_SINGLE[f"{k}_door"] = ru_name
+    names.append(f"{k}_door")
 for lang, path in LANG.items():
     text = open(path).read()
     add = [f"block.base.{n} = {en(n) if lang == 'en' else ru(n)}" for n in names if f"block.base.{n} =" not in text]
