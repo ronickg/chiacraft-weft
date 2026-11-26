@@ -925,6 +925,13 @@ fn shade_soft_lit(in: VOut, albedo_in: vec4<f32>, soft: f32) -> vec4<f32> {
     if debug == 7u {
         return vec4(cloud_shadow(in.rel), select(0.0, 1.0, in.kind.y == 1u), SHADOW_DEBUG.x, lit.a);
     }
+    // 17: the sun past the map's reach: r the sky light (`in.light.x`), g the mask it gives
+    // (`sky_sun_mask`), b how far past the map this point is (0 inside, 1 the mask alone).
+    if debug == 17u {
+        let reach = fantasy_opt(OPT_SHADOW_REACH);
+        let past = select(0.0, smoothstep(reach * 0.8, reach + 16.0, in.dist), reach > 0.0);
+        return vec4(in.light.x, sky_sun_mask(in), past, lit.a);
+    }
     // Rain on the ground (`rain_on_ground`, look.wgsl: the path tracer's pixels take it too).
     let leafy = in.kind.z != 0u || in.kind.x == TINT_FOLIAGE;
     lit = vec4(rain_on_ground(lit.rgb, n, in.rel, in.pos, in.light.x, leafy), lit.a);
