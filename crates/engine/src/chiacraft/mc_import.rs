@@ -36,6 +36,10 @@ struct Resolver<'c> {
     /// Every state not taken as the block of its own name: ours instead, how many, and whether the
     /// mapping chose it on purpose (a near block of ours, `exact`) or fell back.
     stand_ins: Mutex<HashMap<String, (String, u64, bool)>>,
+    /// Minecraft states taken as our block of the same name without some of what they say: what our
+    /// block became, what was lost (`prop=value` our block has no such value for, or a state the
+    /// mapping named that our block lacks), how many. The report's unmapped states.
+    unmapped: Mutex<HashMap<String, (String, String, u64)>>,
     /// Test only (`--import-mc-full-shapes 1`): stairs, slabs, walls and fences as their material's
     /// full block (`map::full_shape`) instead of air.
     full_shapes: bool,
@@ -44,7 +48,7 @@ struct Resolver<'c> {
 impl<'c> Resolver<'c> {
     fn new(c: &'c Content) -> Self {
         let full_shapes = crate::app::api::launch_options().contains_key("import-mc-full-shapes");
-        Resolver { c, states: Mutex::default(), biomes: Mutex::default(), stand_ins: Mutex::default(), full_shapes }
+        Resolver { c, states: Mutex::default(), biomes: Mutex::default(), stand_ins: Mutex::default(), unmapped: Mutex::default(), full_shapes }
     }
 
     fn state(&self, mc: &str) -> u32 {
@@ -91,15 +95,27 @@ impl<'c> Resolver<'c> {
                 .to_string()
         };
         let mut chosen = None;
+        let mut lost = Vec::new();
         for (i, name) in candidates.iter().enumerate() {
             if let Some(mut s) = self.c.state_by_name(name) {
                 // Our block of Minecraft's own name, named bare: it keeps every property of
                 // Minecraft's state it has too (a chest's or door's facing, a lamp's `lit`).
                 if !name.contains('[') && short(name) == short(mc).trim_start_matches("waxed_") {
                     for &(k, v) in &parsed.props {
-                        s = self.c.state_with(s, k, v).unwrap_or(s);
+                        match self.c.state_with(s, k, v) {
+                            Some(t) => s = t,
+                            None if self.c.state_prop(s, k).is_some() => lost.push(format!("{k}={v}")),
+                            None => {}
+                        }
                     }
                 }
+                // A state of this same block the mapping asked for first, and ours lacks.
+                lost.extend(
+                    candidates[..i]
+                        .iter()
+                        .filter(|n| n.contains('[') && short(n) == short(name))
+                        .cloned(),
+                );
                 chosen = Some((s, i == 0 && exact));
                 break;
             }
@@ -113,7 +129,13 @@ impl<'c> Resolver<'c> {
             self.stand_ins
                 .lock()
                 .unwrap()
-                .insert(mc.to_string(), (name, 0, exact));
+                .insert(mc.to_string(), (name.clone(), 0, exact));
+        }
+        if !lost.is_empty() {
+            self.unmapped
+                .lock()
+                .unwrap()
+                .insert(mc.to_string(), (name, lost.join(" "), 0));
         }
         self.states.lock().unwrap().insert(mc.to_string(), s);
         s
@@ -122,6 +144,9 @@ impl<'c> Resolver<'c> {
     fn count_stand_in(&self, mc: &str, n: u64) {
         if let Some(e) = self.stand_ins.lock().unwrap().get_mut(mc) {
             e.1 += n;
+        }
+        if let Some(e) = self.unmapped.lock().unwrap().get_mut(mc) {
+            e.2 += n;
         }
     }
 
@@ -415,6 +440,12 @@ pub fn maybe_import(meta: &mut WorldMeta, c: &Content) {
         for (mc, (ours, n, _)) in stand_ins.iter().filter(|e| which(e)) {
             report += &format!("  {mc} -> {ours} {n}\n");
         }
+    }
+    let mut unmapped: Vec<(String, (String, String, u64))> = r.unmapped.into_inner().unwrap().into_iter().collect();
+    unmapped.sort_by_key(|e| std::cmp::Reverse(e.1.2));
+    report += "unmapped states, taken without what our block lacks (minecraft state -> ours: lost, blocks):\n";
+    for (mc, (ours, lost, n)) in &unmapped {
+        report += &format!("  {mc} -> {ours}: {lost} {n}\n");
     }
     let _ = std::fs::write(&marker, &report);
     log::info!("mc import: done in {:.0} s: {}", start.elapsed().as_secs_f64(), report.lines().take(3).collect::<Vec<_>>().join("; "));
