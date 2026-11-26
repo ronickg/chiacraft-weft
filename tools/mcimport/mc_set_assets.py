@@ -162,6 +162,36 @@ for n in names + own_picture:
         png(p, rgba, rim, "grate" in n or any(h in n for h in HOLES))
         made += 1
 names = names + shaped_all
+# Minecraft's woods (mc_set.rs WOODS, AZALEA_LEAVES): the textures blocks.rs's log/planks/leaves draw them
+# in, leaves grey for the tint (as base's tinted leaves are) but azalea's, drawn in their own colours.
+WOOD = {"jungle": ((87, 67, 26), (160, 115, 80)), "dark_oak": ((60, 46, 26), (66, 43, 20)),
+        "mangrove": ((84, 66, 36), (117, 54, 48))}
+RU_WOOD = {"jungle": ("Тропическое бревно", "Окорённое тропическое бревно", "Тропические доски", "Тропическая листва",
+                      "Тропический забор", "Тропическая калитка"),
+           "dark_oak": ("Бревно тёмного дуба", "Окорённое бревно тёмного дуба", "Доски из тёмного дуба", "Листва тёмного дуба",
+                        "Забор из тёмного дуба", "Калитка из тёмного дуба"),
+           "mangrove": ("Мангровое бревно", "Окорённое мангровое бревно", "Мангровые доски", "Мангровая листва",
+                        "Мангровый забор", "Мангровая калитка")}
+for w, (bark, plank) in WOOD.items():
+    light = tuple(min(255, v + 50) for v in plank)
+    for t, rgb, holes in [(f"log_{w}", bark, False), (f"log_{w}_top", plank, False), (f"log_{w}_stripped", light, False),
+                          (f"log_{w}_stripped_top", plank, False), (f"planks_{w}", plank, False),
+                          (f"leaves_{w}", (173, 173, 173), True)]:
+        pth = os.path.join(TEX, t + ".png")
+        if not os.path.exists(pth):
+            png(pth, rgb + (255,), tuple(max(0, v - 40) for v in rgb) + (255,), holes)
+            made += 1
+    log_, stripped, planks_, leaves_, fence, gate = RU_WOOD[w]
+    RU_SINGLE.update({f"{w}_log": log_, f"stripped_{w}_log": stripped, f"{w}_planks": planks_, f"{w}_leaves": leaves_,
+                      f"{w}_fence": fence, f"{w}_fence_gate": gate})
+    names += [f"{w}_log", f"stripped_{w}_log", f"{w}_planks", f"{w}_leaves", f"{w}_fence", f"{w}_fence_gate"]
+for a, rgb, ru_name in [("azalea", (90, 117, 45), "Листва азалии"), ("flowering_azalea", (100, 112, 60), "Листва цветущей азалии")]:
+    pth = os.path.join(TEX, f"leaves_{a}.png")
+    if not os.path.exists(pth):
+        png(pth, rgb + (255,), tuple(max(0, v - 40) for v in rgb) + (255,), True)
+        made += 1
+    RU_SINGLE[f"{a}_leaves"] = ru_name
+    names.append(f"{a}_leaves")
 for lang, path in LANG.items():
     text = open(path).read()
     add = [f"block.base.{n} = {en(n) if lang == 'en' else ru(n)}" for n in names if f"block.base.{n} =" not in text]
