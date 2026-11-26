@@ -72,6 +72,13 @@ pub const CUBES: &[Cube] = &[
     c("reinforced_deepslate", "stone", 55.0, Solid),
     // stone and bricks
     c("chiseled_stone_bricks", "stone", 1.5, Solid),
+    // Batch 3's materials: what Minecraft's stairs, slabs and walls are made of that we lacked.
+    c("mossy_stone_bricks", "stone", 1.5, Solid),
+    c("cracked_stone_bricks", "stone", 1.5, Solid),
+    c("smooth_stone", "stone", 2.0, Solid),
+    c("cobbled_deepslate", "stone", 3.5, Solid),
+    c("smooth_sandstone", "stone", 2.0, Solid),
+    c("quartz_block", "stone", 0.8, Solid),
     c("mud_bricks", "stone", 1.5, Solid),
     c("end_stone", "stone", 3.0, Solid),
     c("bone_block", "stone", 2.0, Solid),
@@ -205,8 +212,89 @@ fn woods(r: &mut Registry) {
     }
 }
 
+/// Minecraft's stairs and slabs (batch 3): these come in base's shapes too (`#has_shapes`: stairs,
+/// slabs, vertical slabs, beams, eighths), base's own stones and woods already do.
+pub const SHAPE_MATERIALS: &[&str] = &[
+    "base:acacia_planks",
+    "base:tuff",
+    "base:polished_tuff",
+    "base:tuff_bricks",
+    "base:deepslate_bricks",
+    "base:deepslate_tiles",
+    "base:polished_deepslate",
+    "base:cobbled_deepslate",
+    "base:cut_copper",
+    "base:exposed_cut_copper",
+    "base:weathered_cut_copper",
+    "base:oxidized_cut_copper",
+    "base:mud_bricks",
+    "base:blackstone",
+    "base:polished_blackstone",
+    "base:polished_blackstone_bricks",
+    "base:smooth_quartz",
+    "base:quartz_block",
+    "base:smooth_sandstone",
+    "base:smooth_stone",
+    "base:mossy_stone_bricks",
+    "base:red_sandstone",
+    "base:prismarine",
+    "base:prismarine_bricks",
+    "base:dark_prismarine",
+];
+
+/// Minecraft's walls (batch 3), of these: `<material>_wall`, a post and arms to the walls and
+/// solid blocks beside it, as base's fences join.
+pub const WALL_MATERIALS: &[&str] = &[
+    "base:stone",
+    "base:cobblestone",
+    "base:mossy_cobblestone",
+    "base:stone_bricks",
+    "base:mossy_stone_bricks",
+    "base:bricks",
+    "base:sandstone",
+    "base:red_sandstone",
+    "base:mud_bricks",
+    "base:tuff",
+    "base:polished_tuff",
+    "base:tuff_bricks",
+    "base:cobbled_deepslate",
+    "base:polished_deepslate",
+    "base:deepslate_bricks",
+    "base:deepslate_tiles",
+    "base:blackstone",
+    "base:polished_blackstone",
+    "base:polished_blackstone_bricks",
+    "base:prismarine",
+];
+
+fn walls(r: &mut Registry) {
+    r.tag("has_shapes", SHAPE_MATERIALS);
+    r.tag("has_walls", WALL_MATERIALS);
+    r.shapes_of("wall", "#has_walls", "_wall")
+        .tag("walls")
+        .tag("wall_joins")
+        .shares_cell_with("#water")
+        .joins(Facings::HORIZONTAL, "#wall_joins")
+        .states(|p, s| {
+            let mut s = s.model_box([4.0, 0.0, 4.0], [12.0, 16.0, 12.0]);
+            for (side, min, max) in [
+                ("north", [5.0, 0.0, 0.0], [11.0, 14.0, 4.0]),
+                ("south", [5.0, 0.0, 12.0], [11.0, 14.0, 16.0]),
+                ("west", [0.0, 0.0, 5.0], [4.0, 14.0, 11.0]),
+                ("east", [12.0, 0.0, 5.0], [16.0, 14.0, 11.0]),
+            ] {
+                if p.is(side, "true") {
+                    s = s.model_box(min, max);
+                }
+            }
+            s
+        })
+        .tab(&crate::tabs::BUILDING);
+}
+
 pub fn register(r: &mut Registry) {
     woods(r);
+    walls(r);
     shaped(r);
     for cube in CUBES {
         add(r, cube.name.to_string(), cube);
