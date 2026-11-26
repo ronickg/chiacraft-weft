@@ -546,6 +546,8 @@ mod tests {
         assert_eq!(block("minecraft:jungle_slab[type=double]").0[0], "base:jungle_planks_slab[type=double]");
         assert_eq!(block("minecraft:rail[shape=north_east,waterlogged=false]"), (vec!["base:rail[shape=north_east]".into(), "base:rail".into(), AIR.into()], true));
         assert_eq!(block("minecraft:powered_rail[powered=true,shape=ascending_west]").0[0], "base:rail[shape=ascending_west]");
+        assert_eq!(block("minecraft:tube_coral_wall_fan[facing=east,waterlogged=true]").0[0], "base:tube_coral_wall_fan");
+        assert_eq!(block("minecraft:sea_pickle[pickles=3,waterlogged=true]").0[0], "base:sea_pickle");
         // A material we lack: the shape of what it imports as.
         let v = block("minecraft:andesite_stairs[facing=west,half=bottom,shape=straight]").0;
         assert_eq!(v[0], "base:andesite_stairs[facing=west,half=bottom,shape=straight]");
