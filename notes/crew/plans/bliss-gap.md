@@ -138,7 +138,7 @@ One noon shot of a lone pillar in both settles it.
 | lamps' glow in the air | this commit | on the Bliss path `held_in_fog` and `placed_in_fog` give none (Bliss's LPV_VL_FOG_ILLUMINATION off); a held torch still lights the land | |
 | far land light (ranked list #7) | deferred | the LOD mesh comes from worldgen samples with no light at all; far overhangs and lamps need the mesher to work out sky exposure per quad (engine, medium-large) | impact 2 |
 | far-cascade tint | deferred (decided 11-26: kept out; a new Scene field in every prelude for a few pixels of tint past 80 blocks) | coloured shadows only within the near map's 80 blocks; a far tint needs its own cached pair, a fourth buffer set and a Scene field (~60 engine lines) for glass > 80 blocks off | low impact |
-| (build) | bf9dbeea0, 5918b2c9e | Windows main thread 8 MB, then a 256 MB reserve: the driver's shader compiler overflowed 1 MB in `_chkstk` from d7abd08f6 on, and 8 MB from 421debc0c | |
+| (build) | 22ef0fcdd | the Windows crash: NVIDIA's Vulkan compiler (621.40) faulted (null read in nvoglv64.dll) building the `clouds` pipeline, whose shader took a bindless texture as a function argument (a8dcdf7a1's `cloud_view_depth`); indexed inside instead. The stack sizes tried (bf9dbeea0, 5918b2c9e) were not it and are taken out | |
 
 ---
 
