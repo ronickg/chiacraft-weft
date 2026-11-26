@@ -109,7 +109,14 @@ pub fn block(mc: &str) -> (Vec<String>, bool) {
     let one = |b: &str| (vec![b.to_string()], true);
     let near = |v: &[&str]| (v.iter().map(|b| b.to_string()).collect::<Vec<_>>(), true);
     // Our block of Minecraft's own name first (base's Minecraft set, `mc_set.rs`), then the near one.
-    let own_or = |v: &[&str]| (std::iter::once(format!("base:{n}")).chain(v.iter().map(|b| b.to_string())).collect::<Vec<_>>(), true);
+    let own_or = |v: &[&str]| {
+        (
+            std::iter::once(format!("base:{n}"))
+                .chain(v.iter().map(|b| b.to_string()))
+                .collect::<Vec<_>>(),
+            true,
+        )
+    };
     // Logs, wood, leaves, planks of every kind.
     for (suffix, of) in [("_log", "log"), ("_wood", "log"), ("_leaves", "leaves"), ("_planks", "planks")] {
         if let Some(kind) = n.strip_suffix(suffix) {
@@ -230,7 +237,9 @@ pub fn block(mc: &str) -> (Vec<String>, bool) {
         "gold_ore" | "deepslate_gold_ore" => one("base:gold_ore"),
         "diamond_ore" | "deepslate_diamond_ore" => one("base:diamond_ore"),
         "redstone_ore" | "deepslate_redstone_ore" => near(&["base:redstone_ore", "base:stone"]),
-        "lapis_ore" | "deepslate_lapis_ore" | "emerald_ore" | "deepslate_emerald_ore" => (vec![format!("base:{n}"), "base:stone".into()], true),
+        "lapis_ore" | "deepslate_lapis_ore" | "emerald_ore" | "deepslate_emerald_ore" => {
+            (vec![format!("base:{n}"), "base:stone".into()], true)
+        }
         "raw_iron_block" | "iron_block" => near(&["base:iron_block", "base:stone"]),
         "glass" => one("base:glass"),
         "hay_block" => near(&["base:hay_bale", "base:dirt"]),
@@ -288,13 +297,17 @@ pub fn block(mc: &str) -> (Vec<String>, bool) {
         // Vines and cave vines: our liana (a hanging climber, crossed planes) in the vine's own cell
         // rather than flat on the wall; air left the showcase's ruins bare (about 280,000 vines,
         // the cathedral and the nave against NVIDIA's Remix, 11-25).
-        "vine"
-        | "cave_vines"
-        | "cave_vines_plant"
-        | "weeping_vines"
-        | "weeping_vines_plant"
-        | "twisting_vines"
-        | "twisting_vines_plant" => (vec!["base:liana".into(), AIR.into()], false),
+        // Minecraft's vine: base's flat one on the faces it names (`mc_set.rs`), else the liana.
+        "vine" => {
+            let faces: Vec<String> = ["east", "north", "south", "up", "west"]
+                .iter()
+                .map(|k| format!("{k}={}", s.prop(k).unwrap_or("false")))
+                .collect();
+            (vec![format!("base:vine[{}]", faces.join(",")), "base:liana".into(), AIR.into()], true)
+        }
+        "cave_vines" | "cave_vines_plant" | "weeping_vines" | "weeping_vines_plant" | "twisting_vines" | "twisting_vines_plant" => {
+            (vec!["base:liana".into(), AIR.into()], false)
+        }
         _ => {
             // Waterlogged small things stand in water; other small things are left out; any other
             // unknown full block is the stone it most likely sits in.
@@ -374,14 +387,29 @@ pub fn block(mc: &str) -> (Vec<String>, bool) {
             ];
             // Our block of Minecraft's own name first, where base has one (the blocks added for
             // imported worlds, RTX parity 11-26, `notes/crew/plans/rtx-parity-blocks.md`): exact.
-            let own = format!("base:{n}");
+            // With the sides its state names (a pane's arms, a vine's faces) where ours has them too.
+            let sides: Vec<String> = ["down", "east", "north", "south", "up", "west"]
+                .iter()
+                .filter_map(|k| {
+                    s.prop(k)
+                        .filter(|v| *v == "true" || *v == "false")
+                        .map(|v| format!("{k}={v}"))
+                })
+                .collect();
+            let mut own = vec![format!("base:{n}")];
+            if !sides.is_empty() {
+                own.insert(0, format!("base:{n}[{}]", sides.join(",")));
+            }
             if small.iter().any(|k| n.contains(k)) {
                 if s.prop("waterlogged") == Some("true") {
-                    return (vec![own, "base:water[level=0]".into(), "base:water".into()], true);
+                    own.extend(["base:water[level=0]".into(), "base:water".into()]);
+                    return (own, true);
                 }
-                return (vec![own, AIR.into()], true);
+                own.push(AIR.into());
+                return (own, true);
             }
-            (vec![own, "base:stone".into()], true)
+            own.push("base:stone".into());
+            (own, true)
         }
     }
 }
@@ -442,7 +470,14 @@ mod tests {
     #[test]
     fn unknowns_fall_to_stone_or_air() {
         assert_eq!(block("minecraft:amethyst_block"), (vec!["base:amethyst_block".to_string(), "base:stone".into()], true));
-        assert_eq!(block("minecraft:oak_fence[east=true]").0, vec!["base:oak_fence".to_string(), AIR.into()]);
+        assert_eq!(
+            block("minecraft:oak_fence[east=true]").0,
+            vec!["base:oak_fence[east=true]".to_string(), "base:oak_fence".into(), AIR.into()]
+        );
+        assert_eq!(
+            block("minecraft:glass_pane[east=true,north=false,south=false,waterlogged=false,west=true]").0[0],
+            "base:glass_pane[east=true,north=false,south=false,west=true]"
+        );
         // Base's Minecraft set by its own name; wax dropped.
         assert_eq!(block("minecraft:tuff_bricks").0[0], "base:tuff_bricks");
         assert_eq!(block("minecraft:waxed_oxidized_cut_copper").0[0], "base:oxidized_cut_copper");
@@ -470,7 +505,7 @@ mod tests {
         assert_eq!(full_shape("minecraft:cobblestone_slab").as_deref(), Some("cobblestone"));
         assert_eq!(full_shape("minecraft:oak_fence_gate"), None);
         assert_eq!(full_shape("minecraft:vine"), None);
-        assert_eq!(block("minecraft:vine[north=true,up=false]").0[0], "base:liana");
+        assert_eq!(block("minecraft:vine[north=true,up=false]").0[0], "base:vine[east=false,north=true,south=false,up=false,west=false]");
         let vine = State::parse("minecraft:vine[west=true,east=false,up=true,north=true]");
         assert_eq!(vine.true_props_name().as_deref(), Some("vine__north_up_west"));
         assert_eq!(State::parse("minecraft:vine[up=false]").true_props_name(), None);
