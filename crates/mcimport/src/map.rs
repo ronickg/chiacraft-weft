@@ -228,17 +228,7 @@ pub fn block(mc: &str) -> (Vec<String>, bool) {
             return (names(&v), true);
         }
     }
-    // Lit candles of any colour as the test package's plain candle (light 3, Minecraft's for one),
-    // where it has no candle of that colour: as air the showcase's ~280 lit candles (the nave, the
-    // storeroom) gave no light that Bliss's shots have (bliss parity, 11-26).
-    if n.ends_with("candle") && s.prop("lit") == Some("true") {
-        return (vec!["mc:candle".into(), AIR.into()], false);
-    }
     match n {
-        // The RTX mod's lamp (the showcase lighthouse's), where the package has no block of that
-        // name: a lantern's light, or glowstone's; stone left the lamp room dark where Bliss's
-        // Minecraft, without the mod, still lights it from the saved block light.
-        "rtx-remix-renderer:copper_beacon" => (vec!["mc:lantern".into(), "base:glowstone".into(), "base:stone".into()], false),
         "air" | "cave_air" | "void_air" | "structure_void" | "light" | "barrier" => one(AIR),
         "water" | "bubble_column" => {
             let l = s.prop("level").unwrap_or("0");
@@ -507,7 +497,11 @@ pub fn block(mc: &str) -> (Vec<String>, bool) {
                 .unwrap_or("_sign");
             turned(&s, &format!("base:oak{kind}"))
         }
-        n if (n.ends_with("_skull") || n.ends_with("_head")) && n != "piston_head" && n != "skeleton_skull" && n != "skeleton_wall_skull" => {
+        n if (n.ends_with("_skull") || n.ends_with("_head"))
+            && n != "piston_head"
+            && n != "skeleton_skull"
+            && n != "skeleton_wall_skull" =>
+        {
             let wall = n.ends_with("_wall_skull") || n.ends_with("_wall_head");
             turned(&s, if wall { "base:skeleton_wall_skull" } else { "base:skeleton_skull" })
         }
@@ -595,10 +589,6 @@ pub fn block(mc: &str) -> (Vec<String>, bool) {
                 "cauldron",
                 "stand",
                 "nest",
-                // Redstone's dust and its thin parts: stone cubes stood on the showcase's floors.
-                "redstone_wire",
-                "repeater",
-                "comparator",
             ];
             // Our block of Minecraft's own name first, where base has one (the blocks added for
             // imported worlds, RTX parity 11-26, `notes/crew/plans/rtx-parity-blocks.md`): exact.
@@ -749,7 +739,10 @@ mod tests {
         assert_eq!(block("minecraft:stone_brick_slab[type=top]").0[0], "base:stone_bricks_slab[type=top]");
         assert_eq!(block("minecraft:brick_stairs").0[1], "base:bricks_stairs");
         assert_eq!(block("minecraft:jungle_slab[type=double]").0[0], "base:jungle_planks_slab[type=double]");
-        assert_eq!(block("minecraft:rail[shape=north_east,waterlogged=false]"), (vec!["base:rail[shape=north_east]".into(), "base:rail".into(), AIR.into()], true));
+        assert_eq!(
+            block("minecraft:rail[shape=north_east,waterlogged=false]"),
+            (vec!["base:rail[shape=north_east]".into(), "base:rail".into(), AIR.into()], true)
+        );
         assert_eq!(block("minecraft:powered_rail[powered=true,shape=ascending_west]").0[0], "base:rail[shape=ascending_west]");
         assert_eq!(block("minecraft:tube_coral_wall_fan[facing=east,waterlogged=true]").0[0], "base:tube_coral_wall_fan");
         assert_eq!(block("minecraft:sea_pickle[pickles=3,waterlogged=true]").0[0], "base:sea_pickle");
@@ -777,14 +770,30 @@ mod tests {
         assert_eq!(block("minecraft:piston_head[facing=up]").0[0], "base:piston_head");
         assert_eq!(block("minecraft:brown_wall_banner[facing=north]").0[0], "base:brown_wall_banner");
         assert_eq!(block("minecraft:tripwire_hook[attached=false,facing=north,powered=false]").0, vec![AIR.to_string()]);
-        assert_eq!(block("minecraft:spruce_door[facing=east,half=lower,hinge=right,open=true,powered=false]").0[0], "base:spruce_door[facing=west,hinge=right,open=true]");
-        assert_eq!(block("minecraft:waxed_oxidized_copper_door[facing=east,half=lower,hinge=right,open=false,powered=false]").0[0], "base:oxidized_copper_door[facing=west,hinge=right,open=false]");
-        assert_eq!(block("minecraft:bamboo_door[facing=east,half=lower,hinge=right,open=true,powered=false]").0[0], "base:oak_door[facing=west,hinge=right,open=true]");
+        assert_eq!(
+            block("minecraft:spruce_door[facing=east,half=lower,hinge=right,open=true,powered=false]").0[0],
+            "base:spruce_door[facing=west,hinge=right,open=true]"
+        );
+        assert_eq!(
+            block("minecraft:waxed_oxidized_copper_door[facing=east,half=lower,hinge=right,open=false,powered=false]").0[0],
+            "base:oxidized_copper_door[facing=west,hinge=right,open=false]"
+        );
+        assert_eq!(
+            block("minecraft:bamboo_door[facing=east,half=lower,hinge=right,open=true,powered=false]").0[0],
+            "base:oak_door[facing=west,hinge=right,open=true]"
+        );
         assert_eq!(block("minecraft:oak_door[facing=east,half=upper,hinge=right,open=true,powered=false]").0, vec![AIR.to_string()]);
-        assert_eq!(block("minecraft:oak_button[face=wall,facing=north,powered=false]").0[0], "base:stone_button[attach=south,front=up,power=off]");
+        assert_eq!(
+            block("minecraft:oak_button[face=wall,facing=north,powered=false]").0[0],
+            "base:stone_button[attach=south,front=up,power=off]"
+        );
         assert!(after_1_21_1("minecraft:leaf_litter[facing=east,segment_amount=2]"));
         assert!(after_1_21_1("minecraft:pale_oak_log[axis=y]") && after_1_21_1("minecraft:waxed_oxidized_copper_chest"));
-        assert!(!after_1_21_1("minecraft:oak_log[axis=y]") && !after_1_21_1("minecraft:lightning_rod") && !after_1_21_1("minecraft:copper_bulb"));
+        assert!(
+            !after_1_21_1("minecraft:oak_log[axis=y]")
+                && !after_1_21_1("minecraft:lightning_rod")
+                && !after_1_21_1("minecraft:copper_bulb")
+        );
         // A material we lack: the shape of what it imports as.
         let v = block("minecraft:andesite_stairs[facing=west,half=bottom,shape=straight]").0;
         assert_eq!(v[0], "base:andesite_stairs[facing=west,half=bottom,shape=straight]");
