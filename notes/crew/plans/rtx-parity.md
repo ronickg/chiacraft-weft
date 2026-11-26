@@ -57,6 +57,10 @@ diorite and calcite as stone, terracottas as banded clay, packed ice as glacier 
 lists those since b6a778025; the next import without the package fills them in.
 Batch 1 done (4fbedab6f): 157 full cubes in `mods/base/src/mc_set.rs` (the whole dye sets, not only the
 colours the demo world uses), the import takes any base block by its Minecraft name. Not yet seen in a run.
+Batch 2 (shaped blocks, 87): mushroom blocks, panes (glass + 16 stained, joining by `#pane_joins`), iron bars,
+vine/glow lichen/sculk vein with a face per side (the import passes `east=..` etc. through), cobweb, pointed
+dripstone, amethyst buds, lanterns, chain, end rod, candles (17), carpets (17, wool's picture), dirt path.
+Leaf litter and corals wait (name clash, water). Not yet seen in a run.
 Each new block: base block with a placeholder texture (Minecraft's only in the local pack), the importer's
 exact mapping, translation keys (en, ru), its progression tag, a part in `pieces.json` and a check.
 
