@@ -1862,7 +1862,10 @@ fn fs_cloud_shadow(in: CloudOut) -> @location(0) vec4<f32> {
     let low = soft_low(s);
     let mid = low + thick * 0.5;
     let l = light_dir();
-    if !open_sky() || l.y < 0.03 {
+    // Where the land is lit from the physical sky nothing reads this map (`cloud_shadow` works
+    // Bliss's out per pixel, `bc_shadow`): open, without marching the old clouds (gap table
+    // extras, 11-26).
+    if !open_sky() || l.y < 0.03 || land_from_sky() {
         return vec4(1.0, mid, 0.0, 1.0);
     }
     let q = (in.clip.xy / scene.cloud_shadow.y - 0.5) * CLOUD_SHADOW_SPAN;
