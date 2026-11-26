@@ -837,6 +837,10 @@ gpu_struct! {
         /// camera-relative position. For packs reading last
         /// frame's world (`behind`) while this one's is drawn (chiacraft's screen-space shade).
         pub taa_prev_inv: [[f32; 4]; 4],
+        /// A pack's screen-space shade worked out before the world (`client::screen_shade`,
+        /// chiacraft's SSAO): x its filtered half-size image's bindless index + 1 (0: none), y the
+        /// unfiltered one's index, zw their size. Laid out in last frame's view (`taa_prev`).
+        pub screen_shade: [f32; 4],
         /// What temporal anti-aliasing writes this frame, for the screen effects after it: x the
         /// bindless index + 1 of its count image (r the frames gathered in each pixel, g how far
         /// the pixel moved this frame in pixels: a gathered picture is softer where it moves, and

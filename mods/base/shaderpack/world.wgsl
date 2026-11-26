@@ -671,11 +671,6 @@ fn bliss_sun_sheen(n: vec3<f32>, rel: vec3<f32>) -> vec3<f32> {
 // `paint` the tint the light takes (a biome's grass and leaf colour, `in.color`; white under snow).
 fn surface_light(in: VOut, n: vec3<f32>, paint: vec3<f32>, ao: f32) -> vec3<f32> {
     let shadow = sun_shadow(in, n);
-    // Bliss's SSAO over this pixel's quad (`screen_ao_quad`), for `light_on_bliss`; worked out
-    // here in uniform control so the quad's differences hold.
-    if land_from_sky() && fantasy_opt(OPT_SSAO) > 0.5 {
-        SCREEN_AO = screen_ao_quad(in.rel, n);
-    }
     var light = paint * light_on(n, in.light, shadow, ao, in.pos, in.rel);
     // Where the land is lit from the physical sky, leaves and plants as any block, as Ronald's Bliss
     // (SSS type 3 with no LabPBR pack: no light through them, no extra sun, no hold-back), apart
@@ -862,11 +857,13 @@ fn shade_soft_lit(in: VOut, albedo_in: vec4<f32>, soft: f32) -> vec4<f32> {
         return vec4(select(LIGHT_ALL - LIGHT_SUN, LIGHT_SUN, debug == 1u), lit.a);
     }
     if debug == 15u || debug == 16u {
-        AO_FROZEN = debug == 16u;
-        let own = screen_ao(in.rel, n);
-        let quad = max(SCREEN_AO, 0.0);
-        let open = pow(1.0 - sqrt(1.0 - quad), 2.0);
-        return vec4(clamp((1.0 - own) * 8.0, 0.0, 1.0), clamp((1.0 - quad) * 8.0, 0.0, 1.0), 1.0 - open, lit.a);
+        let filtered = max(screen_shade_at(in.rel, true), 0.0);
+        var first = max(screen_shade_at(in.rel, false), 0.0);
+        if debug == 16u {
+            first = screen_ao(in.rel, n);
+        }
+        let open = pow(1.0 - sqrt(1.0 - filtered), 2.0);
+        return vec4(clamp((1.0 - first) * 8.0, 0.0, 1.0), clamp((1.0 - filtered) * 8.0, 0.0, 1.0), 1.0 - open, lit.a);
     }
     // 7: where the sun's light is cut: r the clouds' shadow here, g 1 on distant terrain (`fs_lod`),
     // b the sun map's coverage where the map was asked (`SHADOW_DEBUG`).
