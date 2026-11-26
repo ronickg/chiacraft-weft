@@ -520,7 +520,8 @@ fn rain_sunlight(s: Sky, origin: vec2<i32>, at: vec2<f32>, height: f32) -> f32 {
 
 fn rain_coefficients(s: Sky, dir: vec3<f32>, t: f32, reach: f32, may_show_rainbow: bool, view: Scene) -> vec4<f32> {
     let rel = dir * t;
-    if !rain_exposed(view, rel) {
+    // Test only (`--mc-121`, chiacraft): vanilla 1.21.1 has no rain veil, only its streaks.
+    if view.behind.w > 0.5 || !rain_exposed(view, rel) {
         return vec4(0.0);
     }
     let top = s.extra.z + s.extra.y * 0.27;
