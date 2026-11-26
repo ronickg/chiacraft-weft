@@ -92,6 +92,8 @@ pub fn full_shape(mc: &str) -> Option<String> {
         format!("{m}s")
     } else if m == "nether_brick" {
         "nether_bricks".into()
+    } else if m == "quartz" || m == "purpur" {
+        format!("{m}_block")
     } else if m == "petrified_oak" {
         "oak_planks".into()
     } else {
@@ -195,20 +197,23 @@ pub fn block(mc: &str) -> (Vec<String>, bool) {
         "dirt_path" => near(&["base:dirt_path", "base:coarse_dirt", "base:dirt"]),
         "farmland" => near(&["base:farmland", "base:dirt"]),
         "moss_block" => near(&["base:moss_block", "base:grass"]),
-        "stone" | "infested_stone" | "smooth_stone" => one("base:stone"),
+        "stone" | "infested_stone" => one("base:stone"),
+        "smooth_stone" => own_or(&["base:stone"]),
         "infested_deepslate" => near(&["base:deepslate", "base:stone"]),
         "deepslate" | "tuff" | "andesite" | "diorite" | "calcite" | "smooth_basalt" | "dripstone_block" | "polished_andesite"
         | "polished_diorite" => own_or(&["base:stone"]),
         "bedrock" => one("base:stone"),
         "granite" | "polished_granite" => near(&["base:granite", "base:stone"]),
-        "cobblestone" | "cobbled_deepslate" => near(&["base:cobblestone", "base:stone"]),
+        "cobblestone" => near(&["base:cobblestone", "base:stone"]),
+        "cobbled_deepslate" => own_or(&["base:cobblestone", "base:stone"]),
         "mossy_cobblestone" => near(&["base:mossy_cobblestone", "base:cobblestone"]),
         "stone_bricks" => near(&["base:stone_bricks", "base:stone"]),
         "mossy_stone_bricks" | "cracked_stone_bricks" | "deepslate_bricks" => own_or(&["base:stone_bricks", "base:stone"]),
         "bricks" => near(&["base:bricks", "base:stone_bricks"]),
         "sand" | "suspicious_sand" => one("base:sand"),
         "red_sand" => near(&["animals:red_sand", "base:sand"]),
-        "sandstone" | "smooth_sandstone" | "cut_sandstone" | "chiseled_sandstone" => near(&["base:sandstone", "base:sand"]),
+        "smooth_sandstone" => own_or(&["base:sandstone", "base:sand"]),
+        "sandstone" | "cut_sandstone" | "chiseled_sandstone" => near(&["base:sandstone", "base:sand"]),
         "red_sandstone" | "smooth_red_sandstone" | "cut_red_sandstone" => {
             near(&["base:red_sandstone", "animals:red_sandstone", "base:sandstone"])
         }
@@ -397,22 +402,47 @@ pub fn block(mc: &str) -> (Vec<String>, bool) {
                 })
                 .collect();
             let mut own = vec![format!("base:{n}")];
+            // A gate keeps which way it faces and whether it stands open.
+            if n.ends_with("_fence_gate") {
+                own.insert(
+                    0,
+                    format!("base:{n}[facing={},open={}]", s.prop("facing").unwrap_or("north"), s.prop("open").unwrap_or("false")),
+                );
+            }
             if !sides.is_empty() {
                 own.insert(0, format!("base:{n}[{}]", sides.join(",")));
             }
             // Stairs and slabs: base's of the same material (`#has_shapes`: `base:oak_planks_stairs`),
             // in the same state; their props are Minecraft's own names and values.
+            // Walls too (`mc_set.rs`): a side `low` or `tall` is joined. A material we lack takes
+            // the block its own import becomes (`andesite_stairs`: stone's).
             if let Some(m) = full_shape(mc) {
                 let p = |k: &str, d: &'static str| s.prop(k).unwrap_or(d).to_string();
-                let shaped = if n.ends_with("_stairs") {
-                    let state = format!("facing={},half={},shape={}", p("facing", "north"), p("half", "bottom"), p("shape", "straight"));
-                    vec![format!("base:{m}_stairs[{state}]"), format!("base:{m}_stairs")]
+                let joined = |k: &str| matches!(s.prop(k), Some("low" | "tall" | "true"));
+                let (kind, state) = if n.ends_with("_stairs") {
+                    ("stairs", format!("facing={},half={},shape={}", p("facing", "north"), p("half", "bottom"), p("shape", "straight")))
                 } else if n.ends_with("_slab") {
-                    vec![format!("base:{m}_slab[type={}]", p("type", "bottom")), format!("base:{m}_slab")]
+                    ("slab", format!("type={}", p("type", "bottom")))
+                } else if n.ends_with("_wall") {
+                    let sides = ["east", "north", "south", "west"].map(|k| format!("{k}={}", joined(k)));
+                    ("wall", sides.join(","))
                 } else {
-                    Vec::new()
+                    ("", String::new())
                 };
-                own.splice(0..0, shaped);
+                if !kind.is_empty() {
+                    let materials = std::iter::once(format!("base:{m}"))
+                        .chain(block(&format!("minecraft:{m}")).0)
+                        .filter(|b| b.starts_with("base:") && !b.contains('['));
+                    let mut shaped = Vec::new();
+                    for b in materials {
+                        for name in [format!("{b}_{kind}[{state}]"), format!("{b}_{kind}")] {
+                            if !shaped.contains(&name) {
+                                shaped.push(name);
+                            }
+                        }
+                    }
+                    own.splice(0..0, shaped);
+                }
             }
             if small.iter().any(|k| n.contains(k)) {
                 if s.prop("waterlogged") == Some("true") {
@@ -509,6 +539,13 @@ mod tests {
         assert_eq!(block("minecraft:stone_brick_slab[type=top]").0[0], "base:stone_bricks_slab[type=top]");
         assert_eq!(block("minecraft:brick_stairs").0[1], "base:bricks_stairs");
         assert_eq!(block("minecraft:jungle_slab[type=double]").0[0], "base:jungle_planks_slab[type=double]");
+        // A material we lack: the shape of what it imports as.
+        let v = block("minecraft:andesite_stairs[facing=west,half=bottom,shape=straight]").0;
+        assert_eq!(v[0], "base:andesite_stairs[facing=west,half=bottom,shape=straight]");
+        assert!(v.contains(&"base:stone_stairs[facing=west,half=bottom,shape=straight]".to_string()));
+        // Walls: low and tall sides are joined.
+        let v = block("minecraft:stone_brick_wall[east=low,north=none,south=tall,up=true,west=none]").0;
+        assert_eq!(v[0], "base:stone_bricks_wall[east=true,north=false,south=true,west=false]");
         // Minecraft's woods are base's own now.
         assert_eq!(block("minecraft:mangrove_log[axis=z]").0[0], "base:mangrove_log[axis=z]");
         assert_eq!(block("minecraft:flowering_azalea_leaves[distance=2]").0[0], "base:flowering_azalea_leaves[placed=true]");
