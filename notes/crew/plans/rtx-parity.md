@@ -36,7 +36,10 @@ Open:
   storeroom pose some sections are lit 1.5-2x (a4 the left wall, a5 the floor). Every other pose repeats
   within 3.5 mean between runs. Not every time: a6 (same order) shot it at 9.
 - Through the ice cave's opening the frozen lake shows more detail than vanilla's dark water.
-- Still stand-ins: cobweb, pointed dripstone, moss carpet, candles, rails, beds (air); copper grate (stone).
+- Still stand-ins: pointed dripstone, leaf litter, rails, ladders, candles, beds (air); fences and walls (full
+  blocks); sculk sensors (stone). Added for a8 (`tester-tools/rtx-demo/extras.py`): cracked and chiseled
+  deepslate and copper grates and bulbs (were stone), mushroom blocks, cobweb, moss carpet, iron bars (were air),
+  dirt path (was coarse dirt).
 
 ## PC setup (5090, Windows 11)
 
