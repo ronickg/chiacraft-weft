@@ -1624,13 +1624,21 @@ fn water(in: VOut, albedo: vec4<f32>, see_through: bool) -> WaterLit {
         // The bottom seen through the water lies under the same air as the surface: veiled by it too
         // (on the screen's colours, near enough), or a pond's pale floor stayed a saturated blue
         // under rain's mist when everything round it had gone grey (Tester 2's rain shots, 11-05).
+        // With one fog (`one_fog_on`, Bliss's), the air's march veils the whole pixel, the floor
+        // seen through the surface with it, as Bliss's fog over its composite: the floor keeps only
+        // the border fade. Veiled here as well, the water's floor took the haze and the mist twice
+        // (and kept the mist volume, `froxels`, read on the Bliss path for this alone; deferred
+        // item, 11-26).
         if open_sky() {
             let d = length(in.rel);
-            below *= (vec3(1.0) - haze_veil(in.rel, d)) * (1.0 - smoothstep(scene.params.y * 0.84, scene.params.y, d));
-            // And the mist (`mist_kept`): veiled by the haze alone, rivers and lakes under a dawn
-            // mist were bright cream ribbons with crisp edges, brighter than the mist round them
-            // (Planner on Mist's m5 sheet, 11-06).
-            below *= mist_kept(in.rel, smoothstep(0.25, 0.75, in.light.x));
+            below *= 1.0 - smoothstep(scene.params.y * 0.84, scene.params.y, d);
+            if !one_fog_on() {
+                below *= vec3(1.0) - haze_veil(in.rel, d);
+                // And the mist (`mist_kept`): veiled by the haze alone, rivers and lakes under a dawn
+                // mist were bright cream ribbons with crisp edges, brighter than the mist round them
+                // (Planner on Mist's m5 sheet, 11-06).
+                below *= mist_kept(in.rel, smoothstep(0.25, 0.75, in.light.x));
+            }
         }
         return WaterLit(surface, below, 1.0);
     }
