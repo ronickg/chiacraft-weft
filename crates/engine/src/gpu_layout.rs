@@ -716,7 +716,8 @@ gpu_struct! {
         pub shadow: [f32; 4],
         /// The world as it was before what is seen through it was drawn (`water_behind` packs):
         /// x its color's bindless index, y its depth's, z 1 while they hold this frame's (0: none),
-        /// w unused. Only what is drawn after (water, glass) may read them.
+        /// w 1 under the test switch `--mc-121` (chiacraft: vanilla 1.21.1's terrain fog), else 0.
+        /// Only what is drawn after (water, glass) may read them.
         pub behind: [f32; 4],
         /// The far shadow cascade, as `shadow_view_proj` and `shadow` for the near one: coarser,
         /// 400 blocks to each side, where the near one ends.

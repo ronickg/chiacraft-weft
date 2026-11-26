@@ -266,7 +266,7 @@ fn vs_quad(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> 
 
 fn shade(in: VOut, albedo: vec4<f32>) -> vec4<f32> {
     let lit = shade_unfogged(in, albedo);
-    return vec4(fogged(lit.rgb, plain_fog(in.dist)), lit.a);
+    return vec4(fogged(lit.rgb, plain_fog(in.dist, in.rel)), lit.a);
 }
 
 fn shade_unfogged(in: VOut, albedo: vec4<f32>) -> vec4<f32> {
@@ -301,7 +301,13 @@ fn shade_unfogged(in: VOut, albedo: vec4<f32>) -> vec4<f32> {
 // end, the far land stood clear and dark under a pale horizon (Far view, 11-06: the imported Bliss
 // world with shaders off, the strip under the horizon luma 83 against Minecraft + DH's 112). In a
 // liquid (fog start not 0.6 of its end) only the liquid's.
-fn plain_fog(dist: f32) -> f32 {
+fn plain_fog(dist: f32, rel: vec3<f32>) -> f32 {
+    // Test only (`--mc-121`, chiacraft): vanilla 1.21.1's terrain fog, a cylinder (the larger of
+    // the flat distance and the height) and a smoothstep from start to end (`fog.glsl`).
+    if scene.behind.w > 0.5 {
+        let d = max(length(rel.xz), abs(rel.y));
+        return select(smoothstep(scene.params.x, scene.params.y, d), 1.0, d >= scene.params.y);
+    }
     let fog = fog_amount(dist, scene.params.x, scene.params.y);
     let near = f32(g.extra.w & 0x7FFFFFu) * 16.0;
     if abs(scene.params.x - 0.6 * scene.params.y) > 0.5 || near <= 0.0 || scene.params.y <= near {
@@ -514,7 +520,7 @@ fn far_water(in: VOut, albedo: vec4<f32>) -> vec3<f32> {
         bed = FAR_BED_ALBEDO * lightmap(left, scene.params.z, scene.light.x, scene.light.y, scene.light.w, scene.environment.x);
     }
     let water = pow(mix(bed, to_gamma(lit), albedo.a), vec3(2.2));
-    return fogged(water, plain_fog(in.dist));
+    return fogged(water, plain_fog(in.dist, in.rel));
 }
 
 // Distant terrain (`client::lod`): a record is the `dir` face of a box in its tile, drawn with its

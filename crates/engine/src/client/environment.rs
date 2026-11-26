@@ -205,8 +205,13 @@ impl Client {
             cloud_color: Vec3::new(cloud_day * 0.9 + 0.1, cloud_day * 0.9 + 0.1, cloud_day * 0.85 + 0.15)
                 .powf(2.2)
                 .to_array(),
-            fog_start: view_distance * 0.6,
-            fog_end: view_distance,
+            fog_start: if crate::app::api::mc_121() {
+                let end = (self.view_radius * 16) as f32;
+                end - (end / 10.0).clamp(4.0, 64.0)
+            } else {
+                view_distance * 0.6
+            },
+            fog_end: if crate::app::api::mc_121() { (self.view_radius * 16) as f32 } else { view_distance },
             daylight: lightmap_day,
             ambient,
             sunlight: 1.0,
