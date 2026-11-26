@@ -147,13 +147,13 @@ pub enum Shows {
 
 /// Names interned to u16 indices.
 #[derive(Default)]
-struct Names {
-    list: Vec<String>,
+pub struct Names {
+    pub list: Vec<String>,
     index: HashMap<String, u16>,
 }
 
 impl Names {
-    fn get(&mut self, s: &str) -> u16 {
+    pub fn get(&mut self, s: &str) -> u16 {
         if let Some(&i) = self.index.get(s) {
             return i;
         }
@@ -239,34 +239,48 @@ pub fn from_dh(
     })?;
     let parts = parts.into_inner().unwrap();
     let (names_s, names_b) = names.into_inner().unwrap();
-    if parts.is_empty() {
-        return Err(std::io::Error::other("no DH sections"));
-    }
-    let x0 = parts.iter().map(|p| p.0).min().unwrap();
-    let z0 = parts.iter().map(|p| p.1).min().unwrap();
-    let w4 = ((parts.iter().map(|p| p.0).max().unwrap() - x0) / 64 + 1) as u32 * 16;
-    let h4 = ((parts.iter().map(|p| p.1).max().unwrap() - z0) / 64 + 1) as u32 * 16;
+    let squares = parts.into_iter().map(|(x, z, mid, corner)| Square { x, z, mid, corner }).collect();
+    assemble(squares, 16, names_s.list, names_b.list).ok_or_else(|| std::io::Error::other("no DH sections"))
+}
+
+/// A square of `n` by `n` cells (a DH section's 64 blocks, a Minecraft chunk's 16): its block
+/// corner, and its mid and corner cells in rows of z.
+pub struct Square {
+    pub x: i32,
+    pub z: i32,
+    pub mid: Vec<Cell>,
+    pub corner: Vec<Cell>,
+}
+
+/// The grid over squares of `n` cells (4n blocks) each, on a 4n-block lattice; cells no square
+/// covers show nothing. None without squares.
+pub fn assemble(squares: Vec<Square>, n: u32, states: Vec<String>, biomes: Vec<String>) -> Option<FarGrid> {
+    let span = 4 * n as i32;
+    let x0 = squares.iter().map(|p| p.x).min()?;
+    let z0 = squares.iter().map(|p| p.z).min()?;
+    let w4 = ((squares.iter().map(|p| p.x).max()? - x0) / span + 1) as u32 * n;
+    let h4 = ((squares.iter().map(|p| p.z).max()? - z0) / span + 1) as u32 * n;
     let mut grid = FarGrid {
         x0,
         z0,
         w4,
         h4,
-        states: names_s.list,
-        biomes: names_b.list,
+        states,
+        biomes,
         mid: vec![Cell::default(); (w4 * h4) as usize],
         corner: vec![Cell::default(); (w4 * h4) as usize],
     };
-    for (x, z, mid, corner) in parts {
-        let (si, sj) = (((x - x0) / 64) as u32, ((z - z0) / 64) as u32);
-        for j in 0..16u32 {
-            for i in 0..16u32 {
-                let at = ((sj * 16 + j) * w4 + si * 16 + i) as usize;
-                grid.mid[at] = mid[(j * 16 + i) as usize];
-                grid.corner[at] = corner[(j * 16 + i) as usize];
+    for sq in squares {
+        let (si, sj) = (((sq.x - x0) / span) as u32, ((sq.z - z0) / span) as u32);
+        for j in 0..n {
+            for i in 0..n {
+                let at = ((sj * n + j) * w4 + si * n + i) as usize;
+                grid.mid[at] = sq.mid[(j * n + i) as usize];
+                grid.corner[at] = sq.corner[(j * n + i) as usize];
             }
         }
     }
-    Ok(grid)
+    Some(grid)
 }
 
 #[cfg(test)]
