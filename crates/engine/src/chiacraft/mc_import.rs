@@ -7,7 +7,8 @@
 //! far data exported by `tools/mcimport/dh_export.py`). Before the world opens the first time,
 //! every fully generated chunk is written as saved cubes of `--import-mc-dim` (the overworld by
 //! default), so they load instead of being generated, and the far data becomes the dimension's
-//! `far.bin`, which distant tiles show instead of the terrain formula (`client::lod`). Done once
+//! `far.bin`, which distant tiles show instead of the terrain formula (`client::lod`). Without
+//! `dh0.bin` the far grid is sampled from the chunks themselves (`far_square`). Done once
 //! per world (`mc_import.txt` in its folder says what was made and every block that stood in for
 //! one we lack). Ronald's world is local only: never commit it or build it in.
 //!
@@ -288,6 +289,70 @@ fn chunk_cubes(c: &Content, r: &Resolver, dim: usize, chunk: &anvil::Chunk, lo: 
     out
 }
 
+/// A chunk's far-view cells (`far::Square`, 4 across) from its imported cubes, for a world with no
+/// Distant Horizons data: each sampled column's highest block that shows from afar, the block
+/// under it, its biome and, for water, its depth to the bed, as `far::from_dh` reads them.
+fn far_square(c: &Content, chunk: &anvil::Chunk, cubes: &[(IVec3, Cube)], names: &Mutex<(far::Names, far::Names)>) -> far::Square {
+    // `chunk_cubes` gives one cube per height, bottom up.
+    let first = cubes.first().map_or(0, |p| p.0.y);
+    let at = |x: usize, y: i32, z: usize| -> u32 {
+        cubes
+            .get((y.div_euclid(16) - first) as usize)
+            .map_or(AIR, |(_, cube)| cube.get(cube::index(x, y.rem_euclid(16) as usize, z)))
+    };
+    let wet = |s: u32| c.states[s as usize].liquid.is_some();
+    let (Some(lo), Some(hi)) = (cubes.first().map(|p| p.0.y * 16), cubes.last().map(|p| p.0.y * 16 + 15)) else {
+        return far::Square {
+            x: chunk.x * 16,
+            z: chunk.z * 16,
+            mid: vec![far::Cell::default(); 16],
+            corner: vec![far::Cell::default(); 16],
+        };
+    };
+    let cell = |x: usize, z: usize| -> far::Cell {
+        let Some(y) = (lo..=hi)
+            .rev()
+            .find(|&y| shows(c, at(x, y, z)) == far::Shows::Top)
+        else {
+            return far::Cell::default();
+        };
+        let top = at(x, y, z);
+        let below = at(x, y - 1, z);
+        let under = if y > lo && shows(c, below) == far::Shows::Top { below } else { top };
+        let depth = if wet(top) {
+            let bed = (lo..y).rev().find(|&b| !wet(at(x, b, z))).unwrap_or(lo);
+            (y - bed).clamp(0, u8::MAX as i32) as u8
+        } else {
+            0
+        };
+        let biome = cubes
+            .first()
+            .and_then(|(_, cube)| cube.biomes.as_ref())
+            .and_then(|b| {
+                c.game
+                    .catalog
+                    .name(weft_abi::entry_kind::BIOME, b[z * 16 + x] as u32)
+            })
+            .unwrap_or("base:plains");
+        let mut n = names.lock().unwrap();
+        far::Cell {
+            y: y as i16,
+            top: n.0.get(&c.state_name(top)),
+            under: n.0.get(&c.state_name(under)),
+            biome: n.1.get(biome).min(u8::MAX as u16) as u8,
+            depth,
+        }
+    };
+    let (mut mid, mut corner) = (Vec::with_capacity(16), Vec::with_capacity(16));
+    for j in 0..4 {
+        for i in 0..4 {
+            mid.push(cell(4 * i + 2, 4 * j + 2));
+            corner.push(cell(4 * i, 4 * j));
+        }
+    }
+    far::Square { x: chunk.x * 16, z: chunk.z * 16, mid, corner }
+}
+
 /// Minecraft's overworld in cubes: y -64 to 319.
 const MC_LOW: i32 = -4;
 const MC_HIGH: i32 = 19;
@@ -359,6 +424,12 @@ pub fn maybe_import(meta: &mut WorldMeta, c: &Content) {
     let regions = anvil::regions(&region_dir);
     log::info!("mc import: {} region files from {} into {} cubes {lo} to {hi}", regions.len(), region_dir.display(), dim_name);
     let chunks = std::sync::atomic::AtomicU64::new(0);
+    // The far view from the chunks themselves, for a world without Distant Horizons' data.
+    let dh = [src.join("dh0.bin"), region_dir.join("../dh0.bin")]
+        .into_iter()
+        .find(|p| p.is_file());
+    let far_names = Mutex::new((far::Names::default(), far::Names::default()));
+    let squares = Mutex::new(Vec::new());
     // Where new players start: on the ground under the vista (our own spawn search would put
     // them anywhere in the imported land, the sea included).
     let ground = Mutex::new(None);
@@ -367,6 +438,10 @@ pub fn maybe_import(meta: &mut WorldMeta, c: &Content) {
         regions.par_iter().for_each(|(_, _, path)| {
             for chunk in anvil::read_region(path) {
                 let cubes = chunk_cubes(c, &r, dim, &chunk, lo, hi);
+                if dh.is_none() {
+                    let sq = far_square(c, &chunk, &cubes, &far_names);
+                    squares.lock().unwrap().push(sq);
+                }
                 if (chunk.x, chunk.z) == (SPAWN[0] >> 4, SPAWN[1] >> 4) {
                     *ground.lock().unwrap() = top_solid(c, &cubes, SPAWN[0] & 15, SPAWN[1] & 15);
                 }
@@ -382,47 +457,51 @@ pub fn maybe_import(meta: &mut WorldMeta, c: &Content) {
     let near_secs = start.elapsed().as_secs_f64();
     let mut storage = storage.into_inner().unwrap();
     let mut report = format!("minecraft world: {}\nchunks: {chunks} ({near_secs:.0} s)\n", src.display());
-    // The far view: Distant Horizons' columns.
-    let dh = [src.join("dh0.bin"), region_dir.join("../dh0.bin")]
-        .into_iter()
-        .find(|p| p.is_file());
-    match dh {
-        Some(path) => {
-            let t = Instant::now();
-            let grid = far::from_dh(
-                &path,
-                -64,
-                |mc| {
-                    let s = r.state(mc);
-                    (c.state_name(s), shows(c, s))
-                },
-                |b| r.biome(b).1,
-            );
-            match grid {
-                Ok(g) => {
-                    let bytes = g.write();
-                    let out = storage.dim_dir(dim as u32).join("far.bin");
-                    let _ = std::fs::create_dir_all(storage.dim_dir(dim as u32));
-                    match std::fs::write(&out, &bytes) {
-                        Ok(()) => {
-                            report += &format!(
-                                "far grid: {} x {} blocks from x {} z {}, {} KB ({:.0} s)\n",
-                                g.w4 * 4,
-                                g.h4 * 4,
-                                g.x0,
-                                g.z0,
-                                bytes.len() / 1024,
-                                t.elapsed().as_secs_f64()
-                            );
-                            storage.far[dim] = Some(std::sync::Arc::new(bytes));
-                        }
-                        Err(e) => log::error!("mc import: writing {}: {e}", out.display()),
-                    }
+    // The far view: Distant Horizons' columns, else the chunks' own.
+    let t = Instant::now();
+    let grid = match &dh {
+        Some(path) => far::from_dh(
+            path,
+            -64,
+            |mc| {
+                let s = r.state(mc);
+                (c.state_name(s), shows(c, s))
+            },
+            |b| r.biome(b).1,
+        )
+        .map_err(|e| format!("far data {}: {e}", path.display())),
+        None => {
+            let (states, biomes) = far_names.into_inner().unwrap();
+            far::assemble(squares.into_inner().unwrap(), 4, states.list, biomes.list)
+                .ok_or_else(|| "no chunks for the far grid".to_string())
+        }
+    };
+    let from = if dh.is_some() { "dh0.bin" } else { "the chunks" };
+    match grid {
+        Ok(g) => {
+            let bytes = g.write();
+            let out = storage.dim_dir(dim as u32).join("far.bin");
+            let _ = std::fs::create_dir_all(storage.dim_dir(dim as u32));
+            match std::fs::write(&out, &bytes) {
+                Ok(()) => {
+                    report += &format!(
+                        "far grid: {} x {} blocks from x {} z {}, {} KB, from {from} ({:.0} s)\n",
+                        g.w4 * 4,
+                        g.h4 * 4,
+                        g.x0,
+                        g.z0,
+                        bytes.len() / 1024,
+                        t.elapsed().as_secs_f64()
+                    );
+                    storage.far[dim] = Some(std::sync::Arc::new(bytes));
                 }
-                Err(e) => log::error!("mc import: far data {}: {e}", path.display()),
+                Err(e) => log::error!("mc import: writing {}: {e}", out.display()),
             }
         }
-        None => report += "far grid: none (no dh0.bin)\n",
+        Err(e) => {
+            log::error!("mc import: {e}");
+            report += &format!("far grid: none ({e})\n");
+        }
     }
     storage.flush();
     match ground.into_inner().unwrap() {
