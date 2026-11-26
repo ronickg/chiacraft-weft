@@ -591,6 +591,23 @@ fn fs_shadow(in: VOut) {
     }
 }
 
+// The see-through layer from the sun into the near cascade's tint maps (the engine's
+// `shadow_tint`, Bliss's coloured translucent shadows, method only; gap table #20, 11-26): the
+// light a pane lets through, its colour by its opacity, so stained glass throws its colour on what
+// lies beyond it and clear glass and ice almost nothing. Water casts none here: its own body
+// darkens what lies under it (`water_body_bliss`).
+@fragment
+fn fs_shadow_tint(in: VOut) -> @location(0) vec4<f32> {
+    if in.kind.x == TINT_WATER {
+        discard;
+    }
+    let albedo = translucent_albedo(in);
+    if albedo.a < 0.02 {
+        discard;
+    }
+    return vec4(mix(vec3(1.0), albedo.rgb, clamp(albedo.a, 0.0, 1.0)), 1.0);
+}
+
 // ---- shading ----
 
 // A leaf cube being shaded (the cutout passes set it: a cutout cube, `kind.z` 0, is leaves) and the

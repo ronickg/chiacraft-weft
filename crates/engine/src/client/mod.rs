@@ -764,6 +764,10 @@ pub struct Client {
     shadow_bufs: Vec<BufferId>,
     shadow: (glam::Mat4, bool),
     shadow_index: u32,
+    /// The near cascade's tint maps (`WorldRenderer::has_shadow_tint`): the light the nearest
+    /// see-through block lets through (Rgba8Unorm, white where none) and that block's depth, with
+    /// their bindless indices; drawn after the near map with the same light.
+    shadow_tint: Option<([weft_render::TextureId; 2], [u32; 2])>,
     /// The far cascade: map, light, scene buffers and bindless index, as the near one's.
     shadow_far_map: Option<weft_render::TextureId>,
     /// The ground's height about the camera for packs (`core:ground_map`, chiacraft's mist).
@@ -1265,6 +1269,7 @@ impl Client {
             shadow_bufs: Vec::new(),
             shadow: (glam::Mat4::IDENTITY, false),
             shadow_index: 0,
+            shadow_tint: None,
             shadow_far_map: None,
             ground_map: Default::default(),
             shadow_far: (glam::Mat4::IDENTITY, false),
@@ -3627,6 +3632,11 @@ impl Client {
         if let Some(t) = self.shadow_far_map.take() {
             gpu.destroy_texture(t);
         }
+        if let Some((ts, _)) = self.shadow_tint.take() {
+            for t in ts {
+                gpu.destroy_texture(t);
+            }
+        }
         self.ground_map.destroy(gpu);
         self.shadow_far_drawn = None;
         for b in self.shadow_far_bufs.drain(..) {
@@ -3949,6 +3959,10 @@ impl Client {
                 }
                 _ => [0.0; 4],
             },
+            shadow_tint: match self.shadow_tint {
+                Some((_, [c, d])) if self.shadow.1 && self.render.has_shadow_tint() => [c as f32 + 1.0, d as f32, self.shadow_size as f32, 0.0],
+                _ => [0.0; 4],
+            },
         }
     }
 
@@ -4175,6 +4189,7 @@ impl Client {
             for t in [self.shadow_map.take(), self.shadow_far_map.take()]
                 .into_iter()
                 .flatten()
+                .chain(self.shadow_tint.take().into_iter().flat_map(|(ts, _)| ts))
             {
                 gpu.destroy_texture(t);
             }
@@ -4202,6 +4217,14 @@ impl Client {
             let t = map(gpu, "shadow map");
             self.shadow_index = gpu.texture_index(t);
             self.shadow_map = Some(t);
+        }
+        if self.shadow_tint.is_none() && self.render.has_shadow_tint() {
+            let c = gpu.create_texture(
+                &weft_render::TextureDesc { width: size, height: size, mips: 1, format: weft_render::Format::Rgba8Unorm, render_target: true },
+                "shadow tint",
+            );
+            let d = map(gpu, "shadow tint depth");
+            self.shadow_tint = Some(([c, d], [gpu.texture_index(c), gpu.texture_index(d)]));
         }
         if self.shadow_far_map.is_none() {
             let t = map(gpu, "far shadow map");
@@ -4247,6 +4270,7 @@ impl Client {
         let mut scene = self.scene(&cam, frame);
         // The map is the pass's target: nothing in it may sample it.
         scene.shadow = [0.0; 4];
+        scene.shadow_tint = [0.0; 4];
         if let (light, true) = self.shadow {
             self.render_near_shadows(gpu, list, frame, &cam, light, map, scene);
         }
@@ -4283,10 +4307,22 @@ impl Client {
         // holds the models alone (mobs, the player), which the world's rays don't see.
         if !self.render.rt_traced() {
             self.render
-                .draw_shadow(gpu, list, frame, cam, light, buf, 0, &leaning);
+                .draw_shadow(gpu, list, frame, cam, light, buf, 0, &leaning, false);
         }
         self.entity_render.draw_shadow(gpu, list, frame, buf);
         list.push(weft_render::Cmd::EndPass);
+        // The see-through blocks into the tint maps, with the same light: white and the far end
+        // where none stands (gap table #20).
+        if let Some(([color, depth], _)) = self.shadow_tint.filter(|_| self.render.has_shadow_tint()) {
+            list.push(weft_render::Cmd::BeginPass {
+                motion: None,
+                color: Some((weft_render::Target::Texture(color), Some([1.0, 1.0, 1.0, 1.0]))),
+                depth: Some((depth, Some(0.0))),
+            });
+            self.render
+                .draw_shadow(gpu, list, frame, cam, light, buf, 2, &leaning, true);
+            list.push(weft_render::Cmd::EndPass);
+        }
     }
 
     /// The far cascade: the terrain alone, coarser, to where hills stand far off.
@@ -4326,7 +4362,7 @@ impl Client {
         gpu.mapped(far_buf)[..size_of::<Scene>()].copy_from_slice(bytemuck::bytes_of(&scene));
         list.push(weft_render::Cmd::BeginPass { motion: None, color: None, depth: Some((far_map, Some(0.0))) });
         self.render
-            .draw_shadow(gpu, list, frame, cam, far, far_buf, 1, &[]);
+            .draw_shadow(gpu, list, frame, cam, far, far_buf, 1, &[], false);
         list.push(weft_render::Cmd::EndPass);
     }
 

@@ -714,6 +714,10 @@ gpu_struct! {
         /// x the shadow map's bindless index, y its size in texels, z 1 while it holds this
         /// frame's shadows (0: none, fall back), w the blocks a texel covers.
         pub shadow: [f32; 4],
+        /// The near cascade's tint maps (Bliss's coloured translucent shadows): x the light the
+        /// nearest see-through block lets through (rgb, white where none)'s bindless index + 1 (0:
+        /// none), y that block's depth map's index (reverse depth, as `shadow`), z their size.
+        pub shadow_tint: [f32; 4],
         /// The world as it was before what is seen through it was drawn (`water_behind` packs):
         /// x its color's bindless index, y its depth's, z 1 while they hold this frame's (0: none),
         /// w unused. Only what is drawn after (water, glass) may read them.
