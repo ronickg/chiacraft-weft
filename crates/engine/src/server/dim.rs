@@ -918,8 +918,11 @@ impl Dim {
         } else {
             lighter.light_new(pos, open_above);
         }
+        // The cube itself too: a player may hold it already, sent from storage before it was
+        // loaded here (`load::send_far`), with the light it was saved with, which the client
+        // keeps as the server's. The resend goes only to players who have it.
         let changed = std::mem::take(&mut lighter.changed);
-        changed.into_iter().filter(|&p| p != pos).for_each(|p| {
+        changed.into_iter().chain([pos]).for_each(|p| {
             self.space.light_dirty.insert(p);
         });
         if open_above || !def.sky_light || self.settled.contains(&(pos + IVec3::Y)) {
