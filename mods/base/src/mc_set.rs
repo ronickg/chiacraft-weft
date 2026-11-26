@@ -359,14 +359,8 @@ fn trapdoors(r: &mut Registry) {
             .prop("open", ["false", "true"])
             .states(|p, s| {
                 if p.is("open", "true") {
-                    // Up against the side behind it.
-                    let (min, max) = match p.get("facing") {
-                        "north" => ([0.0, 0.0, 13.0], [16.0, 16.0, 16.0]),
-                        "south" => ([0.0, 0.0, 0.0], [16.0, 16.0, 3.0]),
-                        "west" => ([13.0, 0.0, 0.0], [16.0, 16.0, 16.0]),
-                        _ => ([0.0, 0.0, 0.0], [3.0, 16.0, 16.0]),
-                    };
-                    s.model_box(min, max)
+                    // Up against the side behind it (written facing north, `.facing` turns it).
+                    s.model_box([0.0, 0.0, 13.0], [16.0, 16.0, 16.0])
                 } else if p.is("half", "top") {
                     s.model_box([0.0, 13.0, 0.0], [16.0, 16.0, 16.0])
                 } else {
@@ -428,6 +422,97 @@ fn rails(r: &mut Registry) {
         .tab(&crate::tabs::BUILDING);
 }
 
+/// Batch 5, Minecraft's corals the RTX demo world grows (about 10,000 plants and fans that were
+/// water): `<kind>_coral` (a crossed plant), `<kind>_coral_fan` (on the floor) and
+/// `<kind>_coral_wall_fan` (on a wall, `facing` away from it), standing in water like kelp
+/// (`shares_cell_with`). Dead ones are not here yet.
+pub const CORALS: [&str; 5] = ["tube", "brain", "bubble", "fire", "horn"];
+
+pub fn coral_names() -> Vec<String> {
+    CORALS
+        .iter()
+        .flat_map(|k| [format!("{k}_coral"), format!("{k}_coral_fan"), format!("{k}_coral_wall_fan")])
+        .collect()
+}
+
+/// Batch 5: the sea's and the lush caves' small plants: corals, sea pickles (a light of 6 to 15
+/// by how many, as Minecraft's in water), big dripleaf (a leaf to stand on, on its stem), small
+/// dripleaf, and cocoa pods on a jungle log (`age`, `facing` toward the log).
+fn sea_and_caves(r: &mut Registry) {
+    const NO: (&str, [f32; 4]) = ("", abi::UV_NO_FACE);
+    for k in CORALS {
+        for (name, texture) in [(format!("{k}_coral"), format!("{k}_coral")), (format!("{k}_coral_fan"), format!("{k}_coral_fan"))] {
+            r.block(Block::generated(name))
+                .plant()
+                .texture(&texture)
+                .shares_cell_with("#water")
+                .sound_group("grass")
+                .tab(&crate::tabs::NATURAL);
+        }
+        // A fan tipped up from the wall behind it (written facing north: the wall is south).
+        let fan = leak(format!("{k}_coral_fan"));
+        r.block(Block::generated(format!("{k}_coral_wall_fan")))
+            .not_solid()
+            .cutout()
+            .hardness(0.0)
+            .texture(fan)
+            .shares_cell_with("#water")
+            .sound_group("grass")
+            .facing(Facings::HORIZONTAL, Toward::Face)
+            .states(move |_, s| {
+                let face = (fan, [0.0, 0.0, 16.0, 16.0]);
+                s.model_box_faces([0.0, 7.95, 0.0], [16.0, 8.0, 16.0], [NO, NO, face, face, NO, NO])
+                    .tilted([8.0, 8.0, 16.0], Dir::East, 22.5)
+                    .hitbox([2.0, 4.0, 5.0], [14.0, 12.0, 16.0])
+            })
+            .tab(&crate::tabs::NATURAL);
+    }
+    r.block(Block::generated("sea_pickle".to_string()))
+        .not_solid()
+        .cutout()
+        .hardness(0.0)
+        .shares_cell_with("#water")
+        .sound_group("grass")
+        .prop("pickles", ["1", "2", "3", "4"])
+        .states(|p, s| {
+            let spots = [([6.0, 0.0, 6.0], [10.0, 6.0, 10.0]), ([2.0, 0.0, 2.0], [6.0, 4.0, 6.0]), ([10.0, 0.0, 9.0], [14.0, 6.0, 13.0]), ([3.0, 0.0, 10.0], [7.0, 7.0, 14.0])];
+            let n: usize = p.get("pickles").parse().unwrap_or(1);
+            let s = spots[..n].iter().fold(s, |s, (min, max)| s.model_box(*min, *max));
+            s.light([6, 9, 12, 15][n - 1])
+        })
+        .tab(&crate::tabs::NATURAL);
+    r.block(Block::generated("big_dripleaf".to_string()))
+        .sound_group("grass")
+        .hardness(0.1)
+        .cutout()
+        .shares_cell_with("#water")
+        .model_box([0.0, 15.0, 0.0], [16.0, 16.0, 16.0])
+        .model_box([7.0, 0.0, 7.0], [9.0, 15.0, 9.0])
+        .hitbox([0.0, 15.0, 0.0], [16.0, 16.0, 16.0])
+        .tab(&crate::tabs::NATURAL);
+    for name in ["big_dripleaf_stem", "small_dripleaf"] {
+        r.block(Block::generated(name.to_string()))
+            .plant()
+            .shares_cell_with("#water")
+            .sound_group("grass")
+            .tab(&crate::tabs::NATURAL);
+    }
+    // `facing` toward the log it hangs on, as Minecraft's: written facing north, the log north.
+    r.block(Block::generated("cocoa".to_string()))
+        .not_solid()
+        .cutout()
+        .hardness(0.2)
+        .sound_group("wood")
+        .facing(Facings::HORIZONTAL, Toward::Away)
+        .prop("age", ["0", "1", "2"])
+        .states(|p, s| match p.get("age") {
+            "0" => s.model_box([6.0, 7.0, 1.0], [10.0, 12.0, 5.0]),
+            "1" => s.model_box([5.0, 5.0, 1.0], [11.0, 12.0, 7.0]),
+            _ => s.model_box([4.0, 3.0, 1.0], [12.0, 12.0, 9.0]),
+        })
+        .tab(&crate::tabs::NATURAL);
+}
+
 fn leak(s: String) -> &'static str {
     Box::leak(s.into_boxed_str())
 }
@@ -437,6 +522,7 @@ pub fn register(r: &mut Registry) {
     bulbs(r);
     walls(r);
     rails(r);
+    sea_and_caves(r);
     shaped(r);
     for cube in CUBES {
         add(r, cube.name.to_string(), cube);
@@ -477,6 +563,11 @@ pub const SHAPED: &[&str] = &[
     "medium_amethyst_bud",
     "small_amethyst_bud",
     "dirt_path",
+    "sea_pickle",
+    "big_dripleaf",
+    "big_dripleaf_stem",
+    "small_dripleaf",
+    "cocoa",
 ];
 
 /// The dyed shaped blocks: `<colour>_stained_glass_pane`, `<colour>_carpet`, `<colour>_candle`.
@@ -668,6 +759,15 @@ mod tests {
         for n in trapdoor_names() {
             let key = format!("block.base.{n} =");
             assert!(en.contains(&key) && ru.contains(&key), "{n}: no name");
+        }
+        for n in coral_names() {
+            let key = format!("block.base.{n} =");
+            assert!(en.contains(&key) && ru.contains(&key), "{n}: no name");
+        }
+        for k in CORALS {
+            for t in [format!("{k}_coral"), format!("{k}_coral_fan")] {
+                assert!(tex.join(format!("{t}.png")).exists(), "no texture {t}");
+            }
         }
         for t in ["rail", "rail_corner"] {
             assert!(tex.join(format!("{t}.png")).exists(), "no texture {t}");
