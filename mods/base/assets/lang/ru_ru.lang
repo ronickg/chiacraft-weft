@@ -2416,3 +2416,5 @@ block.base.copper_trapdoor = Медный люк
 block.base.exposed_copper_trapdoor = Потемневший медный люк
 block.base.weathered_copper_trapdoor = Выветренный медный люк
 block.base.oxidized_copper_trapdoor = Окисленный медный люк
+# Minecraft's building set (mc_set.rs)
+block.base.rail = Рельсы

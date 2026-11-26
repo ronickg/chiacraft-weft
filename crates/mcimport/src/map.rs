@@ -313,6 +313,12 @@ pub fn block(mc: &str) -> (Vec<String>, bool) {
                 (vec![format!("base:bed[facing={back}]"), "base:bed".into(), AIR.into()], true)
             }
         },
+        // Base's rail (`mc_set.rs`) in Minecraft's shape; powered, detector and activator rails
+        // are plain ones for now.
+        "rail" | "powered_rail" | "detector_rail" | "activator_rail" => {
+            let shape = s.prop("shape").unwrap_or("north_south");
+            (vec![format!("base:rail[shape={shape}]"), "base:rail".into(), AIR.into()], n == "rail")
+        }
         "cave_vines" | "cave_vines_plant" | "weeping_vines" | "weeping_vines_plant" | "twisting_vines" | "twisting_vines_plant" => {
             (vec!["base:liana".into(), AIR.into()], false)
         }
@@ -538,6 +544,8 @@ mod tests {
         assert_eq!(block("minecraft:stone_brick_slab[type=top]").0[0], "base:stone_bricks_slab[type=top]");
         assert_eq!(block("minecraft:brick_stairs").0[1], "base:bricks_stairs");
         assert_eq!(block("minecraft:jungle_slab[type=double]").0[0], "base:jungle_planks_slab[type=double]");
+        assert_eq!(block("minecraft:rail[shape=north_east,waterlogged=false]"), (vec!["base:rail[shape=north_east]".into(), "base:rail".into(), AIR.into()], true));
+        assert_eq!(block("minecraft:powered_rail[powered=true,shape=ascending_west]").0[0], "base:rail[shape=ascending_west]");
         // A material we lack: the shape of what it imports as.
         let v = block("minecraft:andesite_stairs[facing=west,half=bottom,shape=straight]").0;
         assert_eq!(v[0], "base:andesite_stairs[facing=west,half=bottom,shape=straight]");

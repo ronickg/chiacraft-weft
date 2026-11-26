@@ -3,7 +3,7 @@
 # in the world until the block-textures pipeline paints ours (Ronald approves that art). Only missing keys
 # and missing textures are added. Minecraft's own textures stay in the local test pack, never here.
 # Run from the repo root: python3 -I tools/mcimport/mc_set_assets.py
-import os, re, struct, zlib
+import math, os, re, struct, zlib
 
 SRC = "mods/base/src/mc_set.rs"
 TEX = "mods/base/assets/textures/block"
@@ -61,14 +61,19 @@ def colour(n):
 
 
 def png(path, rgba, rim, holes):
+    def px(x, y):
+        edge = x in (0, 31) or y in (0, 31)
+        hole = holes and 2 < x < 29 and 2 < y < 29 and (x // 4 + y // 4) % 2 == 0 and x % 4 and y % 4
+        return (0, 0, 0, 0) if hole else rim if edge else rgba
+    png_px(path, px)
+
+
+def png_px(path, px):
     rows = []
     for y in range(32):
         row = bytearray([0])
         for x in range(32):
-            edge = x in (0, 31) or y in (0, 31)
-            hole = holes and 2 < x < 29 and 2 < y < 29 and (x // 4 + y // 4) % 2 == 0 and x % 4 and y % 4
-            px = (0, 0, 0, 0) if hole else rim if edge else rgba
-            row += bytes(px)
+            row += bytes(px(x, y))
         rows.append(bytes(row))
     raw = b"".join(rows)
     chunk = lambda t, d: struct.pack(">I", len(d)) + t + d + struct.pack(">I", zlib.crc32(t + d) & 0xFFFFFFFF)
@@ -229,6 +234,32 @@ for age, rgb, ru_name in [("", (180, 108, 80), "Медная лампа"), ("exp
             made += 1
     RU_SINGLE[n] = ru_name
     names.append(n)
+# Rails (mc_set.rs rails): two iron rails on wooden ties, straight (north to south) and the curve from south to
+# east that Minecraft's picture is, see-through between.
+IRON, TIE = (150, 150, 155, 255), (112, 82, 50, 255)
+
+
+def rail_px(x, y):
+    if x in (6, 7, 24, 25):
+        return IRON
+    return TIE if 3 <= x <= 28 and y % 8 in (2, 3, 4) else (0, 0, 0, 0)
+
+
+def corner_px(x, y):
+    r = ((x - 31.5) ** 2 + (y - 31.5) ** 2) ** 0.5
+    if 6.5 <= r < 8.5 or 24.5 <= r < 26.5:
+        return IRON
+    tie = int(math.degrees(math.atan2(31.5 - y, 31.5 - x)) / 7.5) % 3 == 0  # a tie every 22.5 degrees
+    return TIE if 3 <= r <= 29 and tie else (0, 0, 0, 0)
+
+
+for t, f in [("rail", rail_px), ("rail_corner", corner_px)]:
+    pth = os.path.join(TEX, t + ".png")
+    if not os.path.exists(pth):
+        png_px(pth, f)
+        made += 1
+RU_SINGLE["rail"] = "Рельсы"
+names.append("rail")
 for lang, path in LANG.items():
     text = open(path).read()
     add = [f"block.base.{n} = {en(n) if lang == 'en' else ru(n)}" for n in names if f"block.base.{n} =" not in text]

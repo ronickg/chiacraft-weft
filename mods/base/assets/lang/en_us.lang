@@ -2423,3 +2423,5 @@ block.base.copper_trapdoor = Copper Trapdoor
 block.base.exposed_copper_trapdoor = Exposed Copper Trapdoor
 block.base.weathered_copper_trapdoor = Weathered Copper Trapdoor
 block.base.oxidized_copper_trapdoor = Oxidized Copper Trapdoor
+# Minecraft's building set (mc_set.rs)
+block.base.rail = Rail
