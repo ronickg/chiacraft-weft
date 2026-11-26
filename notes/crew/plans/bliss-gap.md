@@ -864,6 +864,25 @@ Keep (ours, not Bliss's, but justified):
 ---
 
 
+## Second series: the matrix in the demo world (11-26)
+
+Ronald (via the Manager): score more than the 12 demo poses; the stage-2 matrix's world (`mc-world`, Linux side) is not on Windows, so "Use another world". The matrix's 10 scenes are placed in the demo world, away from the 12 demo poses. They are a new baseline, not comparable with the lkmx 17-21 dE. Scripts: `tester-tools/bliss-parity/gen_matrix.py` writes `m_ours.txt` and `m_bliss.txt`; pins as in the demo series, night at full moon. Spots are picked from the region files (top-block survey, cave and shore searches):
+
+| shot | Minecraft /tp (feet), yaw pitch | time, weather |
+|---|---|---|
+| 1-mx_noon | 716.5 175 876.5, 300 12 (over the badlands) | 6000 |
+| 2-mx_dawn | 708.5 154 884.5, 270 -6 (mesa top, toward sunrise) | 500 |
+| 3-mx_dawn_vista | vista, 300 12 | 500 |
+| 4-mx_forest | 942.5 72 22.5, 270 0 (east isle oak/jungle floor) | 6000 |
+| 5-mx_night | vista, 300 12 | 18000 (full moon) |
+| 6-mx_night_sky | vista, 300 -25 | 18000 (full moon) |
+| 7-mx_rain | vista, 300 12 | 6000 rain |
+| 8-mx_rain_ground | forest spot | 6000 rain |
+| 9-mx_water | 1196.5 64 140.5, 0 0 (sand shore, open sea south) | 6000 |
+| 10-mx_cave | 596.5 52 1006.5, 270 0 (badlands cave, mouth 6 blocks out) | 6000 |
+
+Run m1 = the baseline (Bliss and ours). From then on, every score reports both series' means side by side.
+
 ## Open leads (11-26)
 
 - **Coast south's mid hill (~200-256 blocks out).** In Bliss b1 its camera-facing sides are dark grey-purple, with only the tops lit. In ours (g5, g6, and v1 at 16 chunks) the same sides are lit warm tan/terracotta. The trees on it are tall green boxes in ours but acacia and jungle shapes in Bliss. Both runs use 16 view chunks; Bliss's v1 (DH 16) fogs it out at the border.
