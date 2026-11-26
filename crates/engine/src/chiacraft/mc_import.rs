@@ -250,7 +250,62 @@ fn chunk_cubes(c: &Content, r: &Resolver, dim: usize, chunk: &anvil::Chunk, lo: 
         crate::world::light::prelight(c, &mut cube, sky);
         out.push((pos, cube));
     }
+    join_column(c, dim, &mut out);
     out
+}
+
+/// Joins a chunk's light down its column as a server joins loaded cubes (`Dim::insert`): each
+/// cube was lit as if open sky were above it; under a cube that lets no sky through it keeps no
+/// sky light, under one that lets some through it is lit again from it. A server lights a cube it
+/// loads afresh anyway (`dim::prepare`), but a cube a far view gets straight from storage
+/// (`load::send_far`) keeps the light stored, and open-sky light there lit a covered ice cave's
+/// floor at 15 (Minecraft's stored light: 0 to 3). Light from beside the column comes as the
+/// server joins the cubes; without it a far cube is at worst a little darker, never brighter.
+fn join_column(c: &Content, dim: usize, cubes: &mut [(IVec3, Cube)]) {
+    use crate::world::light::{CubeMap, Lighter, SkyBelow, sky_below};
+    /// One cube to light under the one above it, which is read only.
+    struct Under<'a> {
+        at: IVec3,
+        cube: &'a mut Cube,
+        above: &'a Cube,
+    }
+    impl CubeMap for Under<'_> {
+        fn cube(&self, p: IVec3) -> Option<&Cube> {
+            if p == self.at {
+                Some(&*self.cube)
+            } else if p == self.at + IVec3::Y {
+                Some(self.above)
+            } else {
+                None
+            }
+        }
+        fn cube_mut(&mut self, p: IVec3) -> Option<&mut Cube> {
+            if p == self.at { Some(&mut *self.cube) } else { None }
+        }
+        fn writable(&self, p: IVec3) -> bool {
+            p == self.at
+        }
+    }
+    if !c.dims[dim].sky_light {
+        return;
+    }
+    // The column's top keeps its open sky; each cube under it follows the one above, done first.
+    for i in (0..cubes.len().saturating_sub(1)).rev() {
+        let (below, above) = cubes.split_at_mut(i + 1);
+        let (at, cube) = &mut below[i];
+        let above = &above[0].1;
+        let clear = cube.palette().iter().all(|&s| c.tight[s as usize].opacity == 0);
+        // As `Dim::insert`: clear cubes and ones with layouts are always lit again.
+        let plain = cube.layouts().next().is_none() && !clear;
+        match (plain, sky_below(Some(above), false)) {
+            (true, SkyBelow::Full) => {}
+            (true, SkyBelow::Dark) => cube.mask_light(!0xFF),
+            _ => {
+                let mut map = Under { at: *at, cube, above };
+                Lighter::new(&mut map, c, true).light_new(*at, false);
+            }
+        }
+    }
 }
 
 /// A chunk's far-view cells (`far::Square`, 4 across) from its imported cubes, for a world with no
