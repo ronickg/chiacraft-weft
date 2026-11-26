@@ -319,9 +319,17 @@ fn fs_exposure(in: VOut) -> @location(0) vec4<f32> {
     for (var j = 0; j < 8; j++) {
         for (var i = 0; i < 8; i++) {
             let uv = (vec2(f32(i), f32(j)) + 0.5) / 8.0;
-            let w = 1.0 - 0.7 * smoothstep(0.1, 0.75, length(uv - vec2(0.5)));
-            // Bliss's chain takes its own luma (Rec. 601, `bliss_luma`) for its exposure.
-            let px = bloom_tap(pass_.scene, uv);
+            var w = 1.0 - 0.7 * smoothstep(0.1, 0.75, length(uv - vec2(0.5)));
+            var at = uv;
+            // Bliss's chain meters as Bliss's eye (deferred.vsh, method only): evenly over the middle
+            // 70 % of the view, no weight toward the centre (ours weighed the middle 3x the corners
+            // over the whole view, so a bright sky at the top counted less than in Bliss's; exposure
+            // metering row, 11-26). And its own luma (Rec. 601, `bliss_luma`).
+            if bliss_chain() {
+                w = 1.0;
+                at = 0.5 + (uv - 0.5) * 0.7;
+            }
+            let px = bloom_tap(pass_.scene, at);
             sum += w * log(max(select(luma(px), bliss_luma(px), bliss_chain()), 1e-5));
             weight += w;
             let rod_px = dot(bloom_tap(pass_.scene, 0.5 + (uv - 0.5) * 0.7), vec3(0.07, 0.22, 0.71)) * BLISS_UNITS;
@@ -342,7 +350,8 @@ fn fs_exposure(in: VOut) -> @location(0) vec4<f32> {
         }
         let before = last.r;
         if before == before && abs(before) < 50.0 {
-            let tau = select(2.5, 0.8, now > before);
+            // Bliss's eye eases both ways alike, 0.95 of last frame's a frame (at 60 fps 0.33 s).
+            let tau = select(select(2.5, 0.8, now > before), 0.325, bliss_chain());
             eased = mix(before, now, 1.0 - exp(-pass_.strength / tau));
         }
         // Eased as Bliss's, 0.985 of last frame's a frame at 60 fps (1.1 s), in light, not its log.
