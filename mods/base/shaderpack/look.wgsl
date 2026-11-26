@@ -1847,11 +1847,12 @@ fn shadow_in(m: mat4x4<f32>, info: vec4<f32>, round: f32, depth: f32, rel: vec3<
     if info.z < 0.5 {
         return vec2(1.0, 0.0);
     }
-    // On a bent map (`shadow_bend`) the blocks a texel covers here: its middle's texel x the bend.
+    // On a bent map (`shadow_bend`) the blocks a texel covers here: the flat texel x the bend's
+    // (`shadow_warp_texel`, the coarser of its two ways).
     var texel = abs(info.w);
     if info.w < 0.0 {
         let c0 = m * vec4(rel, 1.0);
-        texel *= shadow_warp_factor(length(c0.xy / c0.w));
+        texel *= shadow_warp_texel(length(c0.xy / c0.w));
     }
     // Off the surface along its normal so it does not shade itself, twice as far where the light
     // grazes it (Complementary's and Photon's normal offset), and a hair along the light.
@@ -2188,7 +2189,7 @@ fn shadow_tint_at(rel: vec3<f32>, n: vec3<f32>) -> vec3<f32> {
     var texel = abs(scene.shadow.w);
     if scene.shadow.w < 0.0 {
         let c0 = scene.shadow_view_proj * vec4(rel, 1.0);
-        texel *= shadow_warp_factor(length(c0.xy / c0.w));
+        texel *= shadow_warp_texel(length(c0.xy / c0.w));
     }
     let c = scene.shadow_view_proj * vec4(rel + n * texel * 1.5, 1.0);
     let flat_ndc = c.xyz / c.w;

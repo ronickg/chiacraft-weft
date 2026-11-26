@@ -19,9 +19,18 @@ fn normal_shade(n: vec3<f32>) -> f32 {
 const SHADOW_WARP_A: f32 = 1.0408108;
 const SHADOW_WARP_B: f32 = 0.9370547;
 const SHADOW_WARP_K: f32 = 1.8;
-// The divisor at distance `r` from the map's middle; 1 / it is how much finer the map is there.
+// The divisor at distance `r` from the map's middle (bent r = r / it).
 fn shadow_warp_factor(r: f32) -> f32 {
     return SHADOW_WARP_K * log(r * SHADOW_WARP_B + SHADOW_WARP_A);
+}
+// How many flat texels one bent texel covers at `r`: along the circle the factor f, outward
+// f^2 / (f - r f') (the bend's slope), the larger. At 64 blocks about 3, at the edge about 4; the
+// lookups' offsets sized by f alone were 3-4 times too small there and the far sunlit faces
+// shaded themselves (PC run w1, 11-26).
+fn shadow_warp_texel(r: f32) -> f32 {
+    let f = shadow_warp_factor(r);
+    let df = SHADOW_WARP_K * SHADOW_WARP_B / (r * SHADOW_WARP_B + SHADOW_WARP_A);
+    return max(f, f * f / max(f - r * df, 1e-3));
 }
 // The shadow pass's clip position `c` bent, while that pass draws a bent map (`marker` its
 // `scene.shadow.z`, -1 then); else as it is. The pack's lookups bend alike.
