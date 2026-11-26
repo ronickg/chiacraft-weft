@@ -106,7 +106,7 @@ One noon shot of a lone pillar in both settles it.
 | 1, 2, 3, 10, 11, 12, 14 | 743a9b6ea | AO curve, water floor × body, droplet Mie, grey haze, eye-sky fog, cave fog, blade normals | 1: SSAO on by default once judged |
 | 1 (SSAO) | fead39273 | SSAO denoise cherry-picked from look-speed (4f9ad6cd1); `base:look_ssao` 1 hands the `contact` and `far_ao` passes over to it | default still 0 |
 | 19 | cfd060187 | CAS on display values | |
-| 4 | 7e6dfad3d | far crowns' SSS (sun) | sky SSS needs SSAO's second term |
+| 4 | 7e6dfad3d, 2484b14e1 | far crowns' SSS: the sun's, and the sky's from SSAO's second term (with `base:look_ssao` on) | |
 | 7 | 5f2b3f72b | far water as the near water | |
 | 5 | a8dcdf7a1 | IGN dither, 5-tap depth-aware gather | full-size march: a cost bench |
 | 6 | d7abd08f6 | 8 bloom levels, Bliss's weights (engine) | |
