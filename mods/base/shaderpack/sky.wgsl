@@ -594,31 +594,33 @@ fn fs_cloud_resolve(in: CloudOut) -> @location(0) vec4<f32> {
 // at it stands as far as here (sky with sky, land within a tenth of the distance), averaged. In place
 // of one bilinear read, which left the half-size march's grain and smeared cloud over land edges.
 fn bliss_cloud_gather(clip: vec2<f32>, size: vec2<f32>) -> vec4<f32> {
-    let tex = textures[u32(scene.soft_clouds.x - 1.0)];
-    let tsize = vec2<i32>(textureDimensions(tex));
+    let ti = u32(scene.soft_clouds.x - 1.0);
+    let tsize = vec2<i32>(textureDimensions(textures[ti]));
     let ratio = size / vec2<f32>(tsize);
-    let dtex = textures[u32(scene.behind.y)];
-    let dsize = vec2<i32>(textureDimensions(dtex));
+    let dsize = vec2<i32>(textureDimensions(textures[u32(scene.behind.y)]));
     let home = vec2<i32>(clip / ratio);
-    let ref_d = cloud_view_depth(dtex, dsize, clip);
+    let ref_d = cloud_view_depth(dsize, clip);
     let taps = array<vec2<i32>, 5>(vec2(0, 0), vec2(-1, -1), vec2(1, 1), vec2(-1, 1), vec2(1, -1));
     var sum = vec4(0.0);
     var weight = 0.0;
     for (var i = 0; i < 5; i++) {
         let t = clamp(home + taps[i], vec2(0), tsize - 1);
-        let d = cloud_view_depth(dtex, dsize, (vec2<f32>(t) + 0.5) * ratio);
+        let d = cloud_view_depth(dsize, (vec2<f32>(t) + 0.5) * ratio);
         let same = (ref_d <= 0.0 && d <= 0.0) || (ref_d > 0.0 && d > 0.0 && abs(d - ref_d) < 0.1 * ref_d);
         let w = select(1e-5, 1.0, same);
-        sum += textureLoad(tex, t, 0) * w;
+        sum += textureLoad(textures[ti], t, 0) * w;
         weight += w;
     }
     return sum / weight;
 }
 
-// How far the world stands at screen pixel `p` (0 where only sky is there).
-fn cloud_view_depth(dtex: texture_2d<f32>, dsize: vec2<i32>, p: vec2<f32>) -> f32 {
+// How far the world stands at screen pixel `p` (0 where only sky is there), from the solid world's
+// depth copy (`scene.behind.y`). Indexed here, never passed in: a texture taken from the bindless
+// array as a function argument crashed NVIDIA's Vulkan compiler (621.40, Windows) building the
+// `clouds` pipeline, a null read in nvoglv64.dll (11-26).
+fn cloud_view_depth(dsize: vec2<i32>, p: vec2<f32>) -> f32 {
     let q = clamp(vec2<i32>(p), vec2(0), dsize - 1);
-    let d = textureLoad(dtex, q, 0).r;
+    let d = textureLoad(textures[u32(scene.behind.y)], q, 0).r;
     if d <= 0.0 {
         return 0.0;
     }
@@ -655,8 +657,7 @@ fn soft_pixel(in: CloudOut, s: Sky, dir: vec3<f32>) -> CloudPixel {
         let t = (mid - scene.eye.y) / yd;
         var seen_b = select(SOFT_REACH, clamp(t, 30.0, SOFT_REACH), t > 0.0 && abs(yd) > 1e-4);
         if scene.behind.z > 0.5 {
-            let dtex = textures[u32(scene.behind.y)];
-            let land = cloud_view_depth(dtex, vec2<i32>(textureDimensions(dtex)), in.clip.xy);
+            let land = cloud_view_depth(vec2<i32>(textureDimensions(textures[u32(scene.behind.y)])), in.clip.xy);
             if land > 0.0 {
                 seen_b = min(seen_b, max(land - 1.0, 1.0));
             }
