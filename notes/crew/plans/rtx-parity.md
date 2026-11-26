@@ -76,7 +76,8 @@ pots; beds as base's bed (foot only, facing turned). The import now keeps every 
 same name has (`mc_import.rs`: a chest's or door's facing, a bulb's lit). Leaf litter: `base:fallen_leaves`.
 Rails (18,699): base:rail with Minecraft's `shape` (flat straight and curved pieces, 45-degree slopes), powered, detector and activator rails as plain ones; placeholder pictures. No carts.
 Batch 5 (sea and lush caves): corals of five kinds (plant, fan, wall fan, sharing the cell with water), sea pickles (light 6-15 by count), big dripleaf and its stem, small dripleaf, cocoa (`facing` toward its log, as Minecraft's). Trapdoors fixed: `.facing` turns the model, so the open box is written once, facing north (the hand-turned boxes were turned twice).
-Not yet: dead corals, doors other than oak, signs, banners, buttons and plates of other woods, hoppers, note blocks.
+Batch 6 (the import only): redstone wire as base's redstone dust (584 came in as stone blocks), tripwire and hooks left out (79 stone blocks), every door as base's oak door on the lower half (the upper empty, facing turned: base's faces the side its leaf is on), every button as base's stone button on its face, potted plants as the flower pot, muddy mangrove roots as dirt.
+Not yet: dead corals, doors of their own woods, signs, banners, buttons and plates of other woods, hoppers, note blocks.
 Each new block: base block with a placeholder texture (Minecraft's only in the local pack), the importer's
 exact mapping, translation keys (en, ru), its progression tag, a part in `pieces.json` and a check.
 
