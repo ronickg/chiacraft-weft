@@ -134,6 +134,9 @@ pub struct Player {
     pub dim: u32,
     pub entity: u64,
     sent: FxHashSet<IVec3>,
+    /// Sent cubes whose light was not final when they went (`load::send_far` sends cubes from
+    /// storage, or loaded ones not settled yet): `send_cubes` sends each again once it settles here.
+    provisional: FxHashSet<IVec3>,
     /// Cubes told about in `ToClient::Saved`, and the ones of them still to send, nearest last.
     announced: FxHashSet<IVec3>,
     to_send_far: Vec<IVec3>,
@@ -723,6 +726,7 @@ impl Server {
                 dim: 0,
                 entity: 0,
                 sent: FxHashSet::default(),
+                provisional: FxHashSet::default(),
                 announced: FxHashSet::default(),
                 to_send_far: Vec::new(),
                 known: FxHashSet::default(),
@@ -1409,6 +1413,7 @@ impl Server {
             p.dim = to;
             p.glow_sent = false;
             p.sent.clear();
+            p.provisional.clear();
             p.announced.clear();
             p.to_send_far.clear();
             p.gen_done = None;

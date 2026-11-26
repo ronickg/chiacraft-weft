@@ -674,7 +674,7 @@ fn send_cubes(p: &mut Player, dim: &DimSet, def: &crate::content::DimensionDef, 
             for dz in -r..=r {
                 for dx in -r..=r {
                     let pos = center + IVec3::new(dx, dy, dz);
-                    if in_range(pos) && !was.is_some_and(|w| w.contains(pos)) && !p.sent.contains(&pos) && dim.settled(pos) {
+                    if in_range(pos) && !was.is_some_and(|w| w.contains(pos)) && (!p.sent.contains(&pos) || p.provisional.contains(&pos)) && dim.settled(pos) {
                         p.unsent.insert(pos);
                     }
                 }
@@ -686,7 +686,7 @@ fn send_cubes(p: &mut Player, dim: &DimSet, def: &crate::content::DimensionDef, 
         settled
             .iter()
             .copied()
-            .filter(|&q| in_range(q) && !p.sent.contains(&q)),
+            .filter(|&q| in_range(q) && (!p.sent.contains(&q) || p.provisional.contains(&q))),
     );
     // Send a cube once its neighbors exist and its sky light is final.
     let mut to_send: Vec<(i32, IVec3)> = p
@@ -710,6 +710,7 @@ fn send_cubes(p: &mut Player, dim: &DimSet, def: &crate::content::DimensionDef, 
         if let Some(cube) = dim.snapshot(pos) {
             p.send_terrain_cube(dim, pos, cube);
             p.sent.insert(pos);
+            p.provisional.remove(&pos);
             p.unsent.remove(&pos);
         }
     }
@@ -724,6 +725,7 @@ fn send_cubes(p: &mut Player, dim: &DimSet, def: &crate::content::DimensionDef, 
     let far: Vec<IVec3> = p.sent.iter().copied().filter(|&q| gone(q)).collect();
     for pos in far {
         p.sent.remove(&pos);
+        p.provisional.remove(&pos);
         p.conn.send(ToClient::Unload { dim: p.dim, pos });
     }
     unsent

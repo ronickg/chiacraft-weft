@@ -494,5 +494,10 @@ pub(super) fn send_far(
         };
         p.send_terrain_cube(dim, pos, cube);
         p.sent.insert(pos);
+        // Its light is final only once it settles here; till then it is the stored one, or what a
+        // loaded cube has so far: sent again then (`send_cubes`).
+        if !dim.settled(pos) {
+            p.provisional.insert(pos);
+        }
     }
 }
