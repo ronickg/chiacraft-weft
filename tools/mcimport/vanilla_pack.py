@@ -3,11 +3,12 @@
 for the plain 1:1 comparison against vanilla (RTX parity stage A). Never commit or ship the output:
 the textures are Mojang's, read from Ronald's own client jar.
 
-    python3 -I tools/mcimport/vanilla_pack.py <extracted jar root> <out pack dir>
+    uv run --with pillow python3 -I tools/mcimport/vanilla_pack.py <extracted jar root> <out pack dir>
 
 <extracted jar root> holds assets/minecraft/textures/block (unzip the client jar). Mapping, in order:
 1. upstream Weft's old minecraft.txt (ours = theirs; removed 10-31 in 159b507c), block lines only;
-2. our old-style names: log_<w>[_top|_stripped|_stripped_top], planks_<w>, leaves_<w>;
+2. our old-style names: log_<w>[_top|_stripped|_stripped_top], planks_<w>, leaves_<w>, with our stand-ins
+   (`STAND_INS`: cacao for jungle, liana for vine) under the original's name;
 3. the same name in both.
 The engine's rain and snow streaks go in `core/textures/environment`.
 A CTM texture of ours is a folder (stone/stone.ctm): the pack's plain stone.png turns it off, which
@@ -34,8 +35,22 @@ def old_map():
     return m
 
 
+# Our stand-ins for what the RTX demo world imports (`crates/mcimport/src/map.rs`): its jungle trees
+# are our cacao, its vines our liana. Painted with the original's texture, so the sheets compare the
+# block and not our picture of it.
+STAND_INS = {"cacao": "jungle", "liana": "vine"}
+# Our liana has no biome tint, so its vine texture is tinted here as vanilla's jungle foliage
+# (`FoliageColor`, jungle 0x30BB0B), where most of the showcase's vines hang.
+UNTINTED = {"liana": (0x30, 0xBB, 0x0B)}
+
+
 def renamed(name):
-    for pre, fmt in (("log_", "{w}_log"), ("planks_", "{w}_planks"), ("leaves_", "{w}_leaves")):
+    for ours, theirs in STAND_INS.items():
+        if ours in name.split("_"):
+            name = "_".join(theirs if w == ours else w for w in name.split("_"))
+    if name == "vine":
+        return name
+    for pre, fmt in (("log_", "{w}_log"), ("planks_", "{w}_planks"), ("leaves_", "{w}_leaves"), ("sapling_", "{w}_sapling")):
         if name.startswith(pre):
             w = name[len(pre):]
             if pre == "log_":
@@ -76,6 +91,12 @@ def main():
             lines = [f"frametime = {a['frametime']}"] if "frametime" in a else []
             lines += ["interpolate = true"] if a.get("interpolate") else []
             open(os.path.join(dst, name + ".anim"), "w").write("\n".join(lines) + "\n")
+        if name in UNTINTED:
+            from PIL import Image
+            img = Image.open(os.path.join(dst, name + ".png")).convert("RGBA")
+            t = UNTINTED[name]
+            img.putdata([(r * t[0] // 255, g * t[1] // 255, b * t[2] // 255, a) for r, g, b, a in img.getdata()])
+            img.save(os.path.join(dst, name + ".png"))
         done.append(f"{name} = {src}")
     # The engine's weather (`core`): vanilla's rain and snow streaks.
     env = os.path.join(out, "core", "textures", "environment")
