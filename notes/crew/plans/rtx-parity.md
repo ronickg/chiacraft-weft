@@ -55,6 +55,8 @@ our species stand in by design; Ronald to say if Minecraft's trees come in).
 Not yet counted: blocks the mapping takes as a near block of ours on purpose (tuff, deepslate, andesite,
 diorite and calcite as stone, terracottas as banded clay, packed ice as glacier ice ...). The import report
 lists those since b6a778025; the next import without the package fills them in.
+Batch 1 done (4fbedab6f): 157 full cubes in `mods/base/src/mc_set.rs` (the whole dye sets, not only the
+colours the demo world uses), the import takes any base block by its Minecraft name. Not yet seen in a run.
 Each new block: base block with a placeholder texture (Minecraft's only in the local pack), the importer's
 exact mapping, translation keys (en, ru), its progression tag, a part in `pieces.json` and a check.
 
