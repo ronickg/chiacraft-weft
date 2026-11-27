@@ -417,7 +417,10 @@ fn light_words(lights: &FxHashMap<IVec3, Vec<u64>>, reach: f32) -> Vec<u32> {
         // out goes dark in the whole cube. A 10 x 7 lava pit's 70 level-15 lights crowded the
         // ceiling glowstone out of some cubes' 48 and not others, its light ending in a hard
         // line on the floor at a cube's edge (s2s lava_glow).
-        near.sort_unstable_by_key(|n| (n.1 >> 31, std::cmp::Reverse(n.0)));
+        // (chiacraft) Ties by the word (the light's place), so the same lights make the 48 in every
+        // run: by the meshes' order, which follows the chunks' loading, a run kept other ones
+        // (d30: the storeroom at reach 3, the same settings and build, luma 33.6 to 62.6 by run).
+        near.sort_unstable_by_key(|n| (n.1 >> 31, std::cmp::Reverse(n.0), n.1, n.2));
         near.truncate(LIGHTS_PER_CUBE);
         lists.push((t, near.iter().map(|n| (n.1, n.2)).collect()));
     }
