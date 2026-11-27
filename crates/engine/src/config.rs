@@ -603,6 +603,9 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
         number("core:lod_distance", ck::INT, if phone { 32.0 } else { 256.0 }, 0.0, 1_048_576.0, 16.0).tag("config.logarithmic"),
         // Quality maps to a target cell size of 24 / quality render pixels.
         number("core:lod_detail", ck::FLOAT, if phone { 2.0 } else { 4.0 }, 1.0, 4.0, 0.5),
+        // chiacraft: far tiles' cells from every saved column in them (`client::lod::merge`), not
+        // only the one at their middle; off for A/B against the upstream draw.
+        number("core:lod_merge", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
         // chiacraft: the far ground's look for shader packs (`Globals.extra.w`'s top byte), bits:
         // 1 small plants thin out, 2 block-scale shading softens, 4 textures give way to their
         // average colour, all with distance (Ronald, 11-06: all three).
@@ -872,6 +875,7 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
                 "brightness",
                 "lod_distance",
                 "lod_detail",
+                "lod_merge",
                 "cloud_height",
                 "cloud_distance",
                 "cloud_impostor_distance",
