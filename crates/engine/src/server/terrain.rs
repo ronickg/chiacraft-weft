@@ -690,6 +690,14 @@ impl Terrain {
     pub fn column(&self, seed: u64, x: i32, z: i32) -> TerrainColumn {
         match self.cache.peek(seed, x >> 4, z >> 4) {
             Some(c) => c.cols[((z & 15) * 16 + (x & 15)) as usize],
+            // chiacraft: a feature generating a cube asks the columns round it, many times each
+            // (base's decorations: its four neighbours per surface column, a cave mouth's ring);
+            // a cube the GPU made never filled the cache, so each ask worked a column out again
+            // (lod-ab, 11-27: most of 480 s on workers loading fly_load's view). There the whole
+            // cube column is worked out once and kept. The same `compute` per column.
+            None if crate::generation::generating() && !ONE_COLUMN.get() => {
+                self.columns(seed, x >> 4, z >> 4).cols[((z & 15) * 16 + (x & 15)) as usize]
+            }
             None => self.compute(seed, x, z).0,
         }
     }
