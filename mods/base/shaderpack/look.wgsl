@@ -2333,7 +2333,8 @@ fn bc_cover(layer: u32) -> f32 {
 }
 fn bc_density(layer: u32) -> f32 {
     let r = bc_rain();
-    return select(select(mix(0.1, 0.05, r), mix(0.5, 0.0, r), layer == 1u), mix(0.5, 1.0, r), layer == 0u);
+    // `base:look_cloud_l1_density`: the upper layer's as a multiple, a measuring pin (cs5, 11-27).
+    return select(select(mix(0.1, 0.05, r), mix(0.5, 0.0, r) * look_opt(OPT_CLOUD_L1_DENSITY, 1.0), layer == 1u), mix(0.5, 1.0, r), layer == 0u);
 }
 // The wind's drift in blocks: Bliss's (ticks / 24 in its sample space, a quarter of the world's).
 fn bc_drift() -> f32 {
@@ -3521,6 +3522,7 @@ const OPT_AIR_SKY: u32 = 83u;
 // `base:look_cloud_l1`: Bliss's upper cumulus layer (1 as made; 0 off, a measuring pin, `bc_coverage`).
 const OPT_CLOUD_L1: u32 = 84u;
 const OPT_CLOUD_L0: u32 = 85u;
+const OPT_CLOUD_L1_DENSITY: u32 = 86u;
 const BLISS_SKY_FAR: f32 = 4096.0;
 fn air_sky_on() -> bool {
     return fantasy_opt(OPT_AIR_SKY) > 0.5;
