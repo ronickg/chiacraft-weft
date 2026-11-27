@@ -286,8 +286,23 @@ pub fn generate(c: &Content, dim: u32, seed: u64, pos: IVec3) -> Cube {
     if pos.y < def.min_cube_y || pos.y > def.max_cube_y {
         return Cube::uniform(AIR, 0);
     }
+    let mut t = std::time::Instant::now();
     let base = crate::generation::base(c, dim, seed, pos);
+    gen_stage(0, &mut t);
     finish_generated(c, dim, seed, pos, base.blocks, base.biomes, base.columns, def.builtin.is_some())
+}
+
+/// Generation time by stage, in ns summed over the workers (`load` channel, debug): the terrain,
+/// the dimension's generator, its features, the rest of `finish_generated`, then in
+/// `spawn_generation` the saved cube's load, `prepare` and `see_through`.
+pub static GEN_STAGE_NS: [AtomicU64; 7] = [const { AtomicU64::new(0) }; 7];
+pub const GEN_STAGES: [&str; 7] = ["terrain", "generator", "features", "finish", "storage", "prepare", "see_through"];
+
+/// Adds the time since `t` to stage `i` and starts the next stage's clock.
+pub fn gen_stage(i: usize, t: &mut std::time::Instant) {
+    let now = std::time::Instant::now();
+    GEN_STAGE_NS[i].fetch_add((now - *t).as_nanos() as u64, Ordering::Relaxed);
+    *t = now;
 }
 
 /// Everything generation does after the terrain (which the GPU may have made): the
@@ -305,11 +320,14 @@ pub fn finish_generated(
     builtin: bool,
 ) -> Cube {
     let columns = cols.as_ref().map_or(std::ptr::null(), |c| c.as_ptr());
+    let mut t = std::time::Instant::now();
     if !builtin {
         crate::generation::run_generator(c, dim, seed, pos, &mut blocks, &mut biomes, cols.as_deref());
     }
     crate::generation::validate(c, dim, &mut blocks, "generator");
+    gen_stage(1, &mut t);
     let (changed, mut generated) = crate::features::place(c, dim, seed, pos, &mut blocks, &mut biomes, columns);
+    gen_stage(2, &mut t);
     if changed {
         crate::generation::validate(c, dim, &mut blocks, "feature");
     }
@@ -331,6 +349,7 @@ pub fn finish_generated(
     if !generated.extras.is_empty() || !generated.placed.is_empty() {
         cube.generated = Some(Box::new(generated));
     }
+    gen_stage(3, &mut t);
     cube
 }
 
