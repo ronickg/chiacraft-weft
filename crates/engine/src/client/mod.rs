@@ -2745,6 +2745,7 @@ impl Client {
         // Uploads too, oldest first; the rest wait for the next frame (dropped if their cube
         // changed or left meanwhile).
         if !self.meshes.is_empty() {
+            let _p = crate::diag::part("prepare uploads");
             gpu.prepare_uploads();
         }
         let start = Instant::now();

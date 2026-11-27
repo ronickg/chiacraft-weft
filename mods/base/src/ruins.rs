@@ -213,6 +213,27 @@ fn first(seed: u64) -> Option<Ruin> {
     Some(r)
 }
 
+/// The ruins near cube column (`ox`, `oz`) (its corner, blocks), kept per worker for the
+/// cubes over and under it: each cube asked every kind's cells, the spawn's ruin under a lock,
+/// for the same answer (lod-ab round 3: 17 s of fly_load's workers).
+fn near_cube(seed: u64, ox: i32, oz: i32) -> Vec<Ruin> {
+    thread_local! {
+        static NEAR: std::cell::RefCell<std::collections::HashMap<(u64, i32, i32), Vec<Ruin>>> = Default::default();
+    }
+    let key = (seed, ox, oz);
+    if let Some(hit) = NEAR.with_borrow(|m| m.get(&key).cloned()) {
+        return hit;
+    }
+    let list = n::ruins_near(seed, first(seed), ox + 8, oz + 8, 8 + n::REACH);
+    NEAR.with_borrow_mut(|m| {
+        if m.len() > 4096 {
+            m.clear();
+        }
+        m.insert(key, list.clone());
+    });
+    list
+}
+
 /// The ruin whose pedestal stands at (`x`, `z`).
 fn ruin_at(seed: u64, x: i32, z: i32) -> Option<Ruin> {
     n::ruins_near(seed, first(seed), x, z, 2)
@@ -405,7 +426,7 @@ fn ruins(g: &mut Gen) {
     }
     let [ox, oy, oz] = g.origin().to_array();
     let seed = g.seed();
-    let list = n::ruins_near(seed, first(seed), ox + 8, oz + 8, 8 + n::REACH);
+    let list = near_cube(seed, ox, oz);
     if list.is_empty() {
         return;
     }

@@ -449,11 +449,20 @@ fn cave_mouths(g: &mut Gen) {
     // cells' corners.
     const M: i32 = l::MOUTH_LIP + 2;
     const N: i32 = 16 + 2 * M;
-    let mut heights = std::collections::HashMap::new();
+    // Kept on a grid over the window and its cells' corners (a hash map was a good part of it).
+    const W: i32 = N + 10;
+    let (lx, lz) = (ox - M - 5, oz - M - 5);
+    let mut heights = vec![i32::MIN; (W * W) as usize];
     let mut height = |g: &Gen, x: i32, z: i32| {
-        *heights
-            .entry((x, z))
-            .or_insert_with(|| g.column(x, z).height)
+        let (i, j) = (x - lx, z - lz);
+        if !(0..W).contains(&i) || !(0..W).contains(&j) {
+            return g.column(x, z).height;
+        }
+        let h = &mut heights[(j * W + i) as usize];
+        if *h == i32::MIN {
+            *h = g.column(x, z).height;
+        }
+        *h
     };
     let mut caves = l::caves::Caves::over(seed, (ox - M, ox + 16 + M), (oz - M, oz + 16 + M), (min_h.max(SEA) - 8, max_h + 8));
     let mut open = vec![false; (N * N) as usize];
@@ -558,6 +567,11 @@ fn landmarks(g: &mut Gen) {
         if meteorite != u32::MAX && inside(mx, my, mz) {
             g.set((mx - ox) as usize, (my - oy) as usize, (mz - oz) as usize, meteorite);
         }
+    }
+    // A waterfall puts nothing at the sea or under it: its spring stands on a cliff over the sea
+    // and its front falls to `SEA + 1`.
+    if oy + 15 <= SEA {
+        return;
     }
     let water = WATER.id();
     for w in l::landmarks::waterfalls_near(&f, ox + 8, oz + 8, 9) {

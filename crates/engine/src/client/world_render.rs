@@ -2103,7 +2103,9 @@ impl WorldRenderer {
     }
 
     pub fn upload(&mut self, gpu: &mut dyn Backend, textures: &GameTextures, key: MeshKey, mesh: &Mesh) {
+        let part = crate::diag::part("upload: remove old");
         self.remove(key);
+        drop(part);
         if mesh.is_empty() {
             return;
         }
@@ -2135,7 +2137,10 @@ impl WorldRenderer {
             }
             last = id;
         }
+        let part = crate::diag::part("upload: textures");
         textures.ensure_blocks(gpu, used);
+        drop(part);
+        let part = crate::diag::part("upload: alloc and write");
         let face_counts = mesh.faces.each_ref().map(|v| {
             let mut n = [0u32; 6];
             for f in v {
@@ -2179,6 +2184,8 @@ impl WorldRenderer {
             }
             a
         });
+        drop(part);
+        let _part = crate::diag::part("upload: table");
         let slots = if key.0 == 0 {
             self.table
                 .add(key.1, faces, &face_counts, quads, &quad_counts)
