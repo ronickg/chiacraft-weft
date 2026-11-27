@@ -533,11 +533,11 @@ pub struct WorldRenderer {
     pt_res: Option<([BufferId; 2], u32)>,
     /// Each meshed world cube's light-giving blocks (`Mesh::lights`), kept whether or not anything
     /// traces, and whether they changed since the GPU's table (`rt::RtLights`) was made.
-    cube_lights: FxHashMap<IVec3, Vec<u32>>,
+    cube_lights: FxHashMap<IVec3, Vec<u64>>,
     /// Lights that are not the meshes' blocks (`set_body_lights`: bodies' and entities', such as
     /// torches, whose own cell the meshes see as air) by cube, as `Mesh::lights` holds them, and
     /// the change count taken.
-    body_lights: FxHashMap<IVec3, Vec<u32>>,
+    body_lights: FxHashMap<IVec3, Vec<u64>>,
     body_epoch: u64,
     lights_dirty: bool,
     pt_lights: Option<rt::RtLights>,
@@ -1926,7 +1926,8 @@ impl WorldRenderer {
                 | u32::from(b.min(15)) << 20
                 | 1 << 24
                 | 4 << 25;
-            self.body_lights.entry(p >> 4).or_default().push(w);
+            // No texture (the high 32 bits 0): the light keeps the lightmap's colour.
+            self.body_lights.entry(p >> 4).or_default().push(u64::from(w));
         }
         self.lights_dirty = true;
     }

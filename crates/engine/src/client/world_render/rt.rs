@@ -266,7 +266,8 @@ pub(super) fn pre_pipelines(gpu: &mut dyn Backend, shader: &Shader) -> Option<[P
 /// 20; x `i32::MIN` empty); then the lights, each its place from the cube's corner plus 16 (6 bits
 /// an axis, the light may be in a cube next to it), its light per channel (4 bits each) and bit 30
 /// when it is a small light (an entity's: a torch's flame), not a whole glowing block; then
-/// (chiacraft) each listed light's strength in quarters (`Mesh::lights`), a word each in the same
+/// (chiacraft) each listed light's strength in quarters (`Mesh::lights`, bits 0-3) and its texture
+/// plus 1 (bits 8-31, 0 none: the pack tints the traced light by it), a word each in the same
 /// order, at [1] words past the lights' start.
 ///
 /// A cube's list holds only lights whose level is left above 0 somewhere in it (the lightmap's
@@ -331,7 +332,7 @@ fn light_hash(c: IVec3) -> u32 {
 
 /// The table's words for `lights` (see `RtLights`): each cube's own lights and its neighbours'
 /// that reach into it.
-fn light_words(lights: &FxHashMap<IVec3, Vec<u32>>) -> Vec<u32> {
+fn light_words(lights: &FxHashMap<IVec3, Vec<u64>>) -> Vec<u32> {
     // Every cube a light may reach: those with lights and the 26 round each.
     let mut targets: rustc_hash::FxHashSet<IVec3> = rustc_hash::FxHashSet::default();
     for &c in lights.keys() {
@@ -346,7 +347,7 @@ fn light_words(lights: &FxHashMap<IVec3, Vec<u32>>) -> Vec<u32> {
     let mut blocks: rustc_hash::FxHashSet<IVec3> = rustc_hash::FxHashSet::default();
     for (&c, l) in lights {
         for &w in l {
-            blocks.insert(at(c, w));
+            blocks.insert(at(c, w as u32));
         }
     }
     let field = |p: IVec3| {
@@ -365,7 +366,9 @@ fn light_words(lights: &FxHashMap<IVec3, Vec<u32>>) -> Vec<u32> {
         for d in 0..27 {
             let n = t + IVec3::new(d % 3 - 1, d / 3 % 3 - 1, d / 9 - 1);
             let Some(l) = lights.get(&n) else { continue };
-            for &w in l {
+            for &w64 in l {
+                // (chiacraft) The light's texture plus 1 (`Mesh::lights`' high word), 0 none.
+                let (w, tex) = (w64 as u32, (w64 >> 32) as u32);
                 let p = at(n, w);
                 let e = ((w >> 12) & 15).max((w >> 16) & 15).max((w >> 20) & 15) as i32;
                 // Its level left at the cube's nearest block, by straight distance: the tracer's
@@ -376,7 +379,7 @@ fn light_words(lights: &FxHashMap<IVec3, Vec<u32>>) -> Vec<u32> {
                 if level > 0 {
                     let o = (p - lo + IVec3::splat(16)).as_uvec3();
                     let word = o.x | o.y << 6 | o.z << 12 | (w >> 12 & 0xFFF) << 18 | (w >> 24 & 1) << 30 | u32::from(field(p)) << 31;
-                    near.push((level, word, w >> 25 & 15));
+                    near.push((level, word, (w >> 25 & 15) | tex.min(0xFF_FFFF) << 8));
                 }
             }
         }

@@ -354,7 +354,7 @@ fn pt_glow(world: vec3<f32>, ng: vec3<f32>, albedo: vec3<f32>) -> vec3<f32> {
         let l = pt_lights[base + r.x + t];
         let lp = vec3<i32>(i32(l & 63u), i32((l >> 6u) & 63u), i32((l >> 12u) & 63u)) - 16 + cube * 16;
         if all(lp == cell) {
-            let s = f32(pt_lights[strengths + r.x + t]) * 0.25;
+            let s = f32(pt_lights[strengths + r.x + t] & 15u) * 0.25;
             let m = smoothstep(PT_GLOW_MASK.x, PT_GLOW_MASK.y, sqrt(dot(albedo, vec3(0.2126, 0.7152, 0.0722))));
             return vec3(g * s * m * pt.emissive);
         }
@@ -518,6 +518,41 @@ fn pt_nee_one_off(l: u32, world: vec3<f32>, rel: vec3<f32>) -> vec3<f32> {
     return near * (dot(far, vec3(0.2126, 0.7152, 0.0722)) / max(dot(near, vec3(0.2126, 0.7152, 0.0722)), 1e-4));
 }
 
+// Remix gap row 8 (`base:look_pt_lamp_hue`): a white block light's colour as its own texture's, its
+// brightness kept. Remix's lights are their emissive textures (the demo's amethyst lights its room
+// purple, a redstone torch red); ours took the lightmap's warm white whatever the block. The hue is
+// the texture's texels over a 4 x 4 grid, each weighed by its brightness squared and its alpha, so
+// a torch's flame or a crystal counts and a stick or a lantern's iron hardly does. Lights with a
+// colour of their own (`light_rgb`: levels unequal) and those with no texture (bodies') keep theirs.
+const OPT_PT_LAMP_HUE: u32 = 84u;
+fn pt_lamp_hue(c: vec3<f32>, l: u32, tex: u32) -> vec3<f32> {
+    let k = fantasy_opt(OPT_PT_LAMP_HUE);
+    let r = (l >> 18u) & 15u;
+    if k <= 0.0 || tex == 0u || r != ((l >> 22u) & 15u) || r != ((l >> 26u) & 15u) {
+        return c;
+    }
+    let t = textures[tex_info[(tex - 1u) * 4u]];
+    let size = f32(max(textureDimensions(t).x, 4u));
+    let mip = max(log2(size / 4.0), 0.0);
+    var sum = vec3(0.0);
+    var wsum = 0.0;
+    for (var i = 0u; i < 16u; i++) {
+        let uv = (vec2(f32(i & 3u), f32(i >> 2u)) + 0.5) / 4.0;
+        let s = textureSampleLevel(t, nearest_mipped, uv, mip);
+        let b = dot(s.rgb, vec3(0.2126, 0.7152, 0.0722));
+        let w = s.a * b * b;
+        sum += s.rgb * w;
+        wsum += w;
+    }
+    if wsum <= 1e-6 {
+        return c;
+    }
+    let hue = sum / wsum;
+    let lum = dot(c, vec3(0.2126, 0.7152, 0.0722));
+    let tinted = hue * (lum / max(dot(hue, vec3(0.2126, 0.7152, 0.0722)), 1e-4));
+    return mix(c, tinted, clamp(k, 0.0, 1.0));
+}
+
 // The lamps' light within `PT_NEE_MAX`, its hue kept.
 // With `core:pt_nee_sample_cap` 0 (flags bit 7 clear) a draw is capped only past
 // `PT_NEE_FIREFLY` times that: a draw stands for the light of every lamp listed, seen or not, so
@@ -542,6 +577,8 @@ struct PtLamp {
     lp: vec3<i32>,
     word: u32,
     strength: f32,
+    // Its texture plus 1 (`pt_lamp_hue`), 0 none.
+    tex: u32,
 }
 
 // What a lamp is likely to give a surface at `world` (normals `n`, `ng`): the draws' weight, as the
@@ -673,10 +710,10 @@ fn pt_block_direct(world: vec3<f32>, rel: vec3<f32>, n: vec3<f32>, ng: vec3<f32>
     let total = r.y;
     // A draw kept for the lamps alone and one for a field's, each among its own by weight: the
     // field's share is scaled to its cap below, before one of the two is taken.
-    var y = PtLamp(vec3(0), 0u, 0.0);
+    var y = PtLamp(vec3(0), 0u, 0.0, 0u);
     var y_p = 0.0;
     var w_sum = 0.0;
-    var yf = PtLamp(vec3(0), 0u, 0.0);
+    var yf = PtLamp(vec3(0), 0u, 0.0, 0u);
     var yf_p = 0.0;
     var w_field = 0.0;
     var m = 0.0;
@@ -688,7 +725,8 @@ fn pt_block_direct(world: vec3<f32>, rel: vec3<f32>, n: vec3<f32>, ng: vec3<f32>
         for (var k = 0u; k < PT_LIGHT_CANDIDATES; k++) {
             let t = min(u32(pt_rand(px, 16u + k * 2u).x * f32(total)), total - 1u);
             let l = pt_lights[base + r.x + t];
-            let lamp = PtLamp(vec3<i32>(i32(l & 63u), i32((l >> 6u) & 63u), i32((l >> 12u) & 63u)) - 16 + cube * 16, l, f32(pt_lights[strengths + r.x + t]) * 0.25);
+            let sw = pt_lights[strengths + r.x + t];
+            let lamp = PtLamp(vec3<i32>(i32(l & 63u), i32((l >> 6u) & 63u), i32((l >> 12u) & 63u)) - 16 + cube * 16, l, f32(sw & 15u) * 0.25, sw >> 8u);
             m += 1.0;
             if k == 0u && pt.debug == 21u {
                 PT_NEE_DBG = pt_nee_tests(world, n, ng, lamp) * select(1.0, 0.5, lamp.strength <= 0.0);
@@ -759,8 +797,8 @@ fn pt_block_direct(world: vec3<f32>, rel: vec3<f32>, n: vec3<f32>, ng: vec3<f32>
             if (j == 0u && any(dc != vec3(0))) || any(abs(dc) > vec3(2)) {
                 continue;
             }
-            let lamp = PtLamp(cell + dc + vec3<i32>(i32(v.x & 63u), i32((v.x >> 6u) & 63u), i32((v.x >> 12u) & 63u)) - 32, v.x, f32(v.y & 15u) * 0.25);
-            let mq = min(f32(v.y >> 4u), PT_RES_CAP);
+            let lamp = PtLamp(cell + dc + vec3<i32>(i32(v.x & 63u), i32((v.x >> 6u) & 63u), i32((v.x >> 12u) & 63u)) - 32, v.x, f32(v.y & 15u) * 0.25, v.y >> 12u);
+            let mq = min(f32((v.y >> 4u) & 255u), PT_RES_CAP);
             res_m[j] = mq;
             res_dc[j] = dc;
             let p = pt_nee_target(world, n, ng, lamp);
@@ -883,7 +921,8 @@ fn pt_block_direct(world: vec3<f32>, rel: vec3<f32>, n: vec3<f32>, ng: vec3<f32>
         if all(o >= vec3(0)) && all(o < vec3(64)) {
             let word = u32(o.x) | (u32(o.y) << 6u) | (u32(o.z) << 12u) | (l & 0xFFFC0000u);
             let q = u32(round(y.strength * 4.0)) & 15u;
-            kept = vec4(word, q | (u32(min(m, PT_RES_CAP)) << 4u), bitcast<u32>(ris), check);
+            // y: the strength (bits 0-3), the draws (4-11), the texture plus 1 (12-31).
+            kept = vec4(word, q | (u32(min(m, PT_RES_CAP)) << 4u) | (min(y.tex, 0xFFFFFu) << 12u), bitcast<u32>(ris), check);
             keep = true;
             pt_res[at] = kept;
             if det && (pt.flags & 16u) != 0u && !pt_res_sees(world, rel, ng, lift, y) {
@@ -897,7 +936,7 @@ fn pt_block_direct(world: vec3<f32>, rel: vec3<f32>, n: vec3<f32>, ng: vec3<f32>
     // Its colour where it matches the lightmap, facing it.
     let level = vec3(f32((l >> 18u) & 15u), f32((l >> 22u) & 15u), f32((l >> 26u) & 15u));
     let at_d = clamp(max(level.r, max(level.g, level.b)) - 1.0, 1.0, PT_NEE_AT);
-    let one_off = pt_nee_one_off(l, world, rel);
+    let one_off = pt_lamp_hue(pt_nee_one_off(l, world, rel), l, y.tex);
     if all(lp == vec3<i32>(floor(world - ng * 0.5))) {
         return vec4(pt_nee_cap(one_off * chosen_s * PT_NEE_HOT * ris * pt.emissive), 1.0);
     }
