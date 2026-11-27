@@ -1208,6 +1208,10 @@ pub const RULES: &[Rule] = &[
             "base:medium_amethyst_bud",
             "base:small_amethyst_bud",
             "base:dirt_path",
+            // The comparison set (`mc_set::COMPARISON_SET`), may be removed later.
+            "base:brewing_stand",
+            "base:dragon_egg",
+            "base:soul_torch",
             "base:white_stained_glass_pane",
             "base:orange_stained_glass_pane",
             "base:magenta_stained_glass_pane",
