@@ -721,7 +721,11 @@ pub async fn sea_ice(t: T) -> R {
     let col = |x: i32, z: i32| OVERWORLD.column(5, x, z);
     let snowy = |x: i32, z: i32| name_of(ek::BIOME, col(x, z).biome) == "base:snowy_plains";
     // A dry flat: ground at 62 with its four neighbours, so no water beside it either.
-    let flat = |x: i32, z: i32| [(0, 0), (1, 0), (-1, 0), (0, 1), (0, -1)].iter().all(|&(dx, dz)| col(x + dx, z + dz).height == 62);
+    let flat = |x: i32, z: i32| {
+        [(0, 0), (1, 0), (-1, 0), (0, 1), (0, -1)]
+            .iter()
+            .all(|&(dx, dz)| col(x + dx, z + dz).height == 62)
+    };
     // A lake: ground at 60 or lower, two blocks of water at least under its ice.
     let lake = |x: i32, z: i32| col(x, z).height <= 60;
     let near = |x: i32, z: i32, f: &dyn Fn(i32, i32) -> bool| {
