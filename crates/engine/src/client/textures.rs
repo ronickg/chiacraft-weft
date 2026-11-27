@@ -575,6 +575,10 @@ pub fn layered(assets: &Assets, parts: &[(String, u32)]) -> assets::LoadedTextur
     assets::layered_texture(&refs)
 }
 
+/// Set on a `mat_map` normal word whose height map has depth (`MatMips::relief`); bindless
+/// indices stay far below it. The prelude's `mat_at` masks it off, `mat_relief` reads it.
+const MAT_RELIEF: u32 = 1 << 31;
+
 fn set_mat(map: &mut Vec<u32>, color: u32, mat: [u32; 2]) {
     let at = color as usize * 2;
     if at + 2 > map.len() {
@@ -665,22 +669,34 @@ fn upload(gpu: &mut dyn Backend, i: &mut Inner, l: Loaded) {
             gpu.texture_index(g)
         });
         set_glow(&mut i.glow_map, index, g);
-        // Material maps: linear, one level (read texel by texel, as the glow masks).
+        // Material maps: linear, with their own mips (`assets::mat_mips`: normals renormalised,
+        // their spread folded into the roughness, ids by majority). The normal map's word carries
+        // `MAT_RELIEF` when its height has depth, so parallax skips flat textures for free.
         let m = l
             .tex
             .mat
             .get(k)
             .and_then(Option::as_ref)
             .map_or([u32::MAX; 2], |m| {
-                [&m.spec, &m.normal].map(|rgba| {
+                let mips = assets::mat_mips(m, size);
+                let [s, n] = [&mips.spec, &mips.normal].map(|chain| {
                     let t = gpu.create_texture(
-                        &TextureDesc { width: size, height: size, mips: 1, format: Format::Rgba8Unorm, render_target: false },
+                        &TextureDesc {
+                            width: size,
+                            height: size,
+                            mips: chain.len() as u32,
+                            format: Format::Rgba8Unorm,
+                            render_target: false,
+                        },
                         label,
                     );
-                    gpu.write_texture(t, 0, rgba);
+                    for (level, data) in chain.iter().enumerate() {
+                        gpu.write_texture(t, level as u32, data);
+                    }
                     images.push(t);
                     gpu.texture_index(t)
-                })
+                });
+                [s, if mips.relief { n | MAT_RELIEF } else { n }]
             });
         set_mat(&mut i.mat_map, index, m);
         frames.push(index);

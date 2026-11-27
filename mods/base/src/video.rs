@@ -442,7 +442,7 @@ struct Feature {
 
 /// The features' rows on the Video screen, from Look's table (11-24: Phone and Low the same, then
 /// Medium, High, Max and Ultra). A traced part runs only where the GPU traces rays (`runs`).
-const FEATURES: [Feature; 6] = [
+const FEATURES: [Feature; 7] = [
     // The sun's shadows: near (1) or near and far (2), their map's size, how far they reach
     // (blocks), contact shadows; traced from High on an RTX card (`rtx`; Ronald, 11-25: "Ray trace
     // lighting, ray trace reflections, ray trace shadows ... all of those should be like toggled
@@ -478,6 +478,14 @@ const FEATURES: [Feature; 6] = [
     // The screen effects' half-size parts (1) or every effect at full size (0): a cost row, which
     // the benches may move (Look, 11-24).
     Feature { key: "effect_quality", parts: &["effect_detail"], steps: [&[1.0], &[1.0], &[0.0], &[0.0], &[0.0]] },
+    // Material maps (LabPBR `_n`/`_s`; Ronald, 11-27: bumps and roughness "allows for cooler 3d
+    // blocks, parallax effect etc"): normal maps and the shine on in every preset; parallax off at
+    // Low and Medium, then low, high, ultra. Costs nothing where no texture has the maps.
+    Feature {
+        key: "material_quality",
+        parts: &["mat_normals", "mat_specular", "mat_pom"],
+        steps: [&[1.0, 1.0, 0.0], &[1.0, 1.0, 0.0], &[1.0, 1.0, 1.0], &[1.0, 1.0, 2.0], &[1.0, 1.0, 3.0]],
+    },
 ];
 
 /// Whether this GPU runs a part: the traced ones only where it traces rays, never on a phone.
@@ -573,13 +581,14 @@ fn step_shown(v: f64) -> (String, i64) {
 const STEPS: &[f64] = &[0.0, 1.0, 2.0, 3.0, 4.0];
 
 /// The features' rows on the Video screen (`FEATURES`, in its order).
-const FEATURE_ROWS: [Row; 6] = [
+const FEATURE_ROWS: [Row; 7] = [
     Row { key: FEATURES[0].key, values: STEPS, get: feature_get_n::<0>, set: feature_set_n::<0>, shown: step_shown },
     Row { key: FEATURES[1].key, values: STEPS, get: feature_get_n::<1>, set: feature_set_n::<1>, shown: step_shown },
     Row { key: FEATURES[2].key, values: STEPS, get: feature_get_n::<2>, set: feature_set_n::<2>, shown: step_shown },
     Row { key: FEATURES[3].key, values: STEPS, get: feature_get_n::<3>, set: feature_set_n::<3>, shown: step_shown },
     Row { key: FEATURES[4].key, values: STEPS, get: feature_get_n::<4>, set: feature_set_n::<4>, shown: step_shown },
     Row { key: FEATURES[5].key, values: STEPS, get: feature_get_n::<5>, set: feature_set_n::<5>, shown: step_shown },
+    Row { key: FEATURES[6].key, values: STEPS, get: feature_get_n::<6>, set: feature_set_n::<6>, shown: step_shown },
 ];
 
 fn off_low_on(v: f64) -> (String, i64) {
@@ -894,7 +903,7 @@ fn row_ui(ui: &mut Ui, rows: &'static [Row], i: usize, step: fn(usize, i32)) {
 /// Players see the features' rows instead (Ronald, 11-24: the tuning "is more for developer
 /// things"). Traced shadows, reflections and the path tracer's denoiser only where the GPU traces
 /// rays (`traced`).
-const PARTS: [Row; 28] = [
+const PARTS: [Row; 31] = [
     Row {
         key: "shadows",
         values: &[0.0, 1.0, 2.0],
@@ -1014,6 +1023,29 @@ const PARTS: [Row; 28] = [
         get: || (crate::look::LOOK_LEAF_LIGHT.get() > 0.5) as u8 as f64,
         set: |v| crate::look::LOOK_LEAF_LIGHT.set(if v > 0.0 { 1.0 } else { 0.0 }),
         shown: off_on,
+    },
+    // Material maps (`look.rs` MAT_*): normal maps with their AO, the specular map's shine, and
+    // parallax occlusion off, low, high or ultra.
+    Row {
+        key: "mat_normals",
+        values: &[0.0, 1.0],
+        get: || (crate::look::MAT_NORMALS.get() > 0.5) as u8 as f64,
+        set: |v| crate::look::MAT_NORMALS.set(if v > 0.0 { 1.0 } else { 0.0 }),
+        shown: off_on,
+    },
+    Row {
+        key: "mat_specular",
+        values: &[0.0, 1.0],
+        get: || (crate::look::MAT_SPECULAR.get() > 0.5) as u8 as f64,
+        set: |v| crate::look::MAT_SPECULAR.set(if v > 0.0 { 1.0 } else { 0.0 }),
+        shown: off_on,
+    },
+    Row {
+        key: "mat_pom",
+        values: &[0.0, 1.0, 2.0, 3.0],
+        get: || crate::look::MAT_POM.get().round() as f64,
+        set: |v| crate::look::MAT_POM.set(v as f32),
+        shown: |v| word(["off", "low", "high", "ultra"][(v as usize).min(3)]),
     },
     Row { key: "far_detail", values: &[4.0, 8.0, 12.0], get: || LOD_DETAIL.get() as f64, set: |v| LOD_DETAIL.set(v as i32), shown: number },
     Row {
@@ -1192,6 +1224,9 @@ pub(crate) fn measured_rows(tab: crate::video_costs::Tab) -> Vec<crate::video_co
                 ("far_detail", 0.6),
                 ("leaf_light", 0.4),
                 ("wet_mirror", 0.4),
+                ("mat_normals", 0.4),
+                ("mat_specular", 0.4),
+                ("mat_pom", 0.4),
             ];
             if GPU_RAY_QUERY.get() {
                 keys.push(("pt_denoiser", 1.0));

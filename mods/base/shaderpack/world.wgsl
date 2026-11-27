@@ -471,12 +471,13 @@ fn pt_takes(in: VOut) -> bool {
 }
 
 fn sun_shadow(in: VOut, n: vec3<f32>) -> f32 {
+    // Times the texture's own relief's shadow (parallax, `POM_SUN`; 1 without).
     if SHADOW_MEMO.w >= 0.0 && all(SHADOW_MEMO.xyz == n) {
-        return SHADOW_MEMO.w;
+        return SHADOW_MEMO.w * POM_SUN;
     }
     let s = sun_shadow_once(in, n);
     SHADOW_MEMO = vec4(n, s);
-    return s;
+    return s * POM_SUN;
 }
 
 fn sun_shadow_once(in: VOut, n: vec3<f32>) -> f32 {
@@ -935,7 +936,153 @@ fn shade_mat(in: VOut, albedo: vec3<f32>) -> Mat {
     if in.dist > 96.0 || in.kind.y != 0u || in.kind.z != 0u || in.slot != 0u {
         return mat_none();
     }
-    return mat_at(in.layer, fract(in.uv), albedo);
+    // Where the entry placed the texel (`mat_place`: parallax's shifted texel, the albedo's mip),
+    // else the face's own texel at full size.
+    var m: Mat;
+    if MAT_LOD >= 0.0 {
+        m = mat_at_lod(in.layer, MAT_UV, MAT_LOD, albedo);
+    } else {
+        m = mat_at(in.layer, fract(in.uv), albedo);
+    }
+    // The settings (`base:mat_normals`, `base:mat_specular`): off, the faces flat and unshaded by
+    // the map, or every texel rough stone (no shine, as a texture without maps).
+    if fantasy_opt(OPT_MAT_NORMALS) < 0.5 {
+        m.n = vec3(0.0, 0.0, 1.0);
+        m.ao = 1.0;
+    }
+    if fantasy_opt(OPT_MAT_SPECULAR) < 0.5 {
+        m.has = false;
+        m.metal = 0.0;
+        m.f0 = vec3(0.04);
+        m.rough = 1.0;
+        m.smoothness = 0.0;
+    }
+    return m;
+}
+
+// ---- material placement and parallax occlusion (notes/crew/plans/material-maps.md) ----
+
+// The texel the material maps are read at and its mip level (-1: not placed, `shade_mat` reads
+// the face's own at full size), and the sun's share the texture's own relief lets through
+// (parallax self-shadowing), which `sun_shadow` multiplies in.
+var<private> MAT_UV: vec2<f32> = vec2(0.0);
+var<private> MAT_LOD: f32 = -1.0;
+var<private> POM_SUN: f32 = 1.0;
+
+// The parallax level (`base:mat_pom`): 0 off, 1 low, 2 high, 3 ultra.
+fn pom_level() -> u32 {
+    return u32(clamp(round(fantasy_opt(OPT_MAT_POM)), 0.0, 3.0));
+}
+
+// How far out parallax runs at `level` (blocks): full to 60 % of it, faded to flat at it.
+fn pom_far(level: u32) -> f32 {
+    return select(select(16.0, 24.0, level >= 2u), 32.0, level >= 3u);
+}
+
+// Back into the face's tile: the textures are never tiled (clamped samplers), so a ray that
+// leaves a block's face wraps round to its other side, as a run of the same block continues.
+fn pom_wrap(uv: vec2<f32>) -> vec2<f32> {
+    return select(uv, fract(uv), (uv < vec2(0.0)) | (uv > vec2(1.0)));
+}
+
+// The texture coordinate this pixel sees through its texture's relief (parallax occlusion
+// mapping, Tatarchuk 2006; packs' method: Complementary's `pomEffects`, Null's Shrimple): the
+// view ray marched down the height map (LabPBR `_n` alpha: 1 the face, 0 a quarter block in) until
+// it passes under it, the hit refined between the last two steps, wrapped within the tile
+// (`pom_wrap`), and from High the sun's ray walked back up from there for the texels' own shadow
+// (`POM_SUN`). Opaque cubes' faces only, with a height that has depth (`mat_relief`), near the
+// camera. Its derivatives first (uniform control flow).
+fn pom_uv(in: VOut, du: vec2<f32>, dv: vec2<f32>) -> vec2<f32> {
+    let dp1 = dpdx(in.rel);
+    let dp2 = dpdy(in.rel);
+    let du1 = dpdx(in.uv);
+    let du2 = dpdy(in.uv);
+    let level = pom_level();
+    let far = pom_far(level);
+    if level == 0u || scene.rt.x > 2.5 || in.dist > far || in.kind.y != 0u || in.kind.z != 0u || in.slot != 0u {
+        return in.uv;
+    }
+    let ni = mat_relief(in.layer);
+    if ni == 0xffffffffu {
+        return in.uv;
+    }
+    // The face's frame: world blocks per unit of u and of v (the cotangent frame).
+    let det = du1.x * du2.y - du2.x * du1.y;
+    if abs(det) < 1e-14 {
+        return in.uv;
+    }
+    let t = (dp1 * du2.y - dp2 * du1.y) / det;
+    let b = (dp2 * du1.x - dp1 * du2.x) / det;
+    let n = normalize(in.normal);
+    let d = normalize(in.rel);
+    let cos_v = -dot(d, n);
+    if cos_v <= 0.02 {
+        return in.uv;
+    }
+    let fade = smoothstep(far * 0.6, far, in.dist);
+    // The depth at height 0 (blocks): LabPBR's quarter block times `base:mat_pom_depth`.
+    let depth = 0.25 * look_opt(OPT_MAT_POM_DEPTH, 1.0) * (1.0 - fade);
+    // Along the view ray, uv per block of depth; the full depth's offset (grazing capped).
+    let tdir = vec2(dot(d, t) / max(dot(t, t), 1e-8), dot(d, b) / max(dot(b, b), 1e-8));
+    let span = tdir * depth / max(cos_v, 0.2);
+    let lod = mat_lod(in.size, du, dv);
+    // More steps where the ray is long (grazing), Tatarchuk's rule.
+    let top = f32(select(select(16u, 32u, level >= 2u), 64u, level >= 3u));
+    let steps = max(mix(top, top * 0.5, cos_v), 4.0);
+    let step = 1.0 / steps;
+    var f = 0.0;
+    var h_prev = 1.0;
+    var f_hit = -1.0;
+    for (var i = 0; i < rolled(64); i++) {
+        if f32(i) >= steps {
+            break;
+        }
+        let fnext = f + step;
+        let h = mat_height(ni, pom_wrap(in.uv + span * fnext), lod);
+        if 1.0 - fnext <= h {
+            // Between the last two steps where the ray crosses the height (High on).
+            f_hit = fnext;
+            if level >= 2u {
+                let a = (1.0 - f) - h_prev;
+                let c = h - (1.0 - fnext);
+                f_hit = f + step * clamp(a / max(a + c, 1e-5), 0.0, 1.0);
+            }
+            break;
+        }
+        f = fnext;
+        h_prev = h;
+    }
+    if f_hit < 0.0 {
+        f_hit = 1.0;
+    }
+    let uv = pom_wrap(in.uv + span * f_hit);
+    // The texels' own shadow (High on): from the hit up toward the sun, the highest a texel stands
+    // over the ray darkens it, softly (Complementary's 1 - 4 * rise per step).
+    let l = light_dir();
+    let cos_l = dot(l, n);
+    if level >= 2u && cos_l > 0.02 {
+        let h0 = 1.0 - f_hit;
+        let ldir = vec2(dot(l, t) / max(dot(t, t), 1e-8), dot(l, b) / max(dot(b, b), 1e-8)) * depth / max(cos_l, 0.2);
+        let k = select(4, 8, level >= 3u);
+        var lit = 1.0;
+        for (var j = 1; j <= rolled(8); j++) {
+            if j > k {
+                break;
+            }
+            let rise = (1.0 - h0) * f32(j) / f32(k + 1);
+            let hj = mat_height(ni, pom_wrap(uv + ldir * rise), lod);
+            lit *= clamp(1.0 - 4.0 * (hj - (h0 + rise)), 0.0, 1.0);
+        }
+        POM_SUN = mix(lit, 1.0, fade);
+    }
+    return uv;
+}
+
+// Where the material maps are read (`MAT_UV`, `MAT_LOD`): the sharpened texel `nuv` the albedo
+// was read at, at its mip.
+fn mat_place(in: VOut, nuv: vec2<f32>, du: vec2<f32>, dv: vec2<f32>) {
+    MAT_UV = nuv;
+    MAT_LOD = mat_lod(in.size, du, dv);
 }
 
 // What a mirror at `rel` (camera relative) shows along `r` (unit) with traced reflections
@@ -1598,7 +1745,8 @@ fn far_flat(in: VOut, albedo: vec4<f32>) -> vec4<f32> {
 fn opaque(in: VOut) -> vec4<f32> {
     let du = dpdx(in.uv) * mip_scale();
     let dv = dpdy(in.uv) * mip_scale();
-    let nuv = nearest_uv(in.size, in.uv, du, dv);
+    let nuv = nearest_uv(in.size, pom_uv(in, du, dv), du, dv);
+    mat_place(in, nuv, du, dv);
     let albedo = far_flat(in, with_overlay(in, sample(in, nuv, du, dv), nuv, du, dv));
     return vec4(shade(in, albedo).rgb, mirror_alpha(in, albedo.rgb));
 }
@@ -1645,6 +1793,7 @@ fn fs_cutout(in: VOut) -> WorldOut {
     let du = dpdx(in.uv) * mip_scale();
     let dv = dpdy(in.uv) * mip_scale();
     let nuv = nearest_uv(in.size, in.uv, du, dv);
+    mat_place(in, nuv, du, dv);
     var albedo = with_overlay(in, sample_cutout(in, nuv, du, dv), nuv, du, dv);
     if albedo.a <= cutout_edge(in, nuv, du, dv) {
         if in.kind.w != 2u {
@@ -1698,7 +1847,8 @@ fn gbuffer(in: VOut, albedo: vec4<f32>) -> GbOut {
 fn fs_gb_opaque(in: VOut) -> GbOut {
     let du = dpdx(in.uv) * mip_scale();
     let dv = dpdy(in.uv) * mip_scale();
-    let nuv = nearest_uv(in.size, in.uv, du, dv);
+    let nuv = nearest_uv(in.size, pom_uv(in, du, dv), du, dv);
+    mat_place(in, nuv, du, dv);
     return gbuffer(in, far_flat(in, with_overlay(in, sample(in, nuv, du, dv), nuv, du, dv)));
 }
 
@@ -1711,6 +1861,7 @@ fn fs_gb_cutout(in: VOut) -> GbOut {
     let du = dpdx(in.uv) * mip_scale();
     let dv = dpdy(in.uv) * mip_scale();
     let nuv = nearest_uv(in.size, in.uv, du, dv);
+    mat_place(in, nuv, du, dv);
     var albedo = with_overlay(in, sample_cutout(in, nuv, du, dv), nuv, du, dv);
     if albedo.a <= cutout_edge(in, nuv, du, dv) {
         if in.kind.w != 2u {
@@ -1740,6 +1891,7 @@ fn cutout_albedo(in: VOut) -> vec4<f32> {
     let du = dpdx(in.uv) * mip_scale();
     let dv = dpdy(in.uv) * mip_scale();
     let nuv = nearest_uv(in.size, in.uv, du, dv);
+    mat_place(in, nuv, du, dv);
     return with_overlay(in, sample_cutout(in, nuv, du, dv), nuv, du, dv);
 }
 
@@ -1822,6 +1974,7 @@ fn fs_cutout_fade(in: VOut) -> WorldOut {
     let du = dpdx(in.uv) * mip_scale();
     let dv = dpdy(in.uv) * mip_scale();
     let nuv = nearest_uv(in.size, in.uv, du, dv);
+    mat_place(in, nuv, du, dv);
     var albedo = with_overlay(in, sample_cutout(in, nuv, du, dv), nuv, du, dv);
     if albedo.a <= cutout_edge(in, nuv, du, dv) {
         if in.kind.w != 2u {

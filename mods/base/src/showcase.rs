@@ -39,6 +39,13 @@ pub fn register(r: &mut Registry) {
             .mined_by("pickaxe", 0)
             .tab(&crate::tabs::BUILDING);
     }
+    // Test only, removable (material-maps, 11-27): a procedural slab whose maps have real depth
+    // (`mods/base/source/blocks/pom_test/make.py`), to see parallax occlusion and its shadows.
+    r.block(Block::generated("pom_test".to_string()))
+        .sound_group("stone")
+        .hardness(1.5)
+        .mined_by("pickaxe", 0)
+        .tab(&crate::tabs::BUILDING);
     r.block(Block::generated("polished_obsidian".to_string()))
         .immovable()
         .sound_group("stone")

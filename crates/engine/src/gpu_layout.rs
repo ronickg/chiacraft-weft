@@ -1334,7 +1334,8 @@ bindings! {
         // (`client::world_render::Solid`); a single word otherwise.
         SOLID "solid": "array<u32>",
         // Material maps per bindless color index (chiacraft): two words each, its LabPBR
-        // specular map's index and its normal map's, all ones: none. `mat_at` reads them.
+        // specular map's index and its normal map's (bit 31 set: its height has depth, for
+        // parallax), all ones: none. `mat_at` and `mat_relief` read them.
         MAT_MAP "mat_map": "array<u32>",
         BODY_ROTATIONS "body_rotations": "array<vec4<f32>>",
         DRY_VOLUMES "dry_volumes": "array<DryVolume>",
@@ -1455,7 +1456,8 @@ fn solid_at(p: vec3<i32>) -> bool {
 
 /// `mat_at(layer, uv, albedo)`: the material of a block texel (chiacraft), decoded from its
 /// texture's LabPBR 1.3 maps (`mat_map`, `assets::MatMaps`); a texture without maps is rough
-/// stone (F0 0.04, a flat normal), so a pack calling it changes nothing for those. `mat_normal`
+/// stone (F0 0.04, a flat normal), so a pack calling it changes nothing for those. `mat_at_lod`
+/// reads the maps' mips, `mat_relief` and `mat_height` serve parallax occlusion. `mat_normal`
 /// tilts a face's normal by the map, from the screen's derivatives (fragment shaders only).
 const MAT_AT: &str = "
 struct Mat {
@@ -1497,17 +1499,25 @@ fn mat_metal_f0(id: u32, albedo: vec3<f32>) -> vec3<f32> {
 }
 
 fn mat_at(layer: u32, uv: vec2<f32>, albedo: vec3<f32>) -> Mat {
+    return mat_at_lod(layer, uv, 0.0, albedo);
+}
+
+// `mat_at` at mip `lod` (the albedo's: `mat_lod`): the maps have their own mips, the normals'
+// spread folded into the roughness (`assets::mat_mips`), so far bumpy texels turn rough instead
+// of sparkling. The specular map is read at the nearest level (its ids are not amounts), the
+// normal map filtered (`uv` a pixel-art caller's sharpened coordinate).
+fn mat_at_lod(layer: u32, uv: vec2<f32>, lod: f32, albedo: vec3<f32>) -> Mat {
     var m = mat_none();
     if layer * 2u + 1u >= arrayLength(&mat_map) {
         return m;
     }
     let si = mat_map[layer * 2u];
-    let ni = mat_map[layer * 2u + 1u];
+    let ni = mat_map[layer * 2u + 1u] & 0x7fffffffu;
     if si == 0xffffffffu {
         return m;
     }
     m.has = true;
-    let sp = textureSampleLevel(textures[si], nearest_clamp, uv, 0.0);
+    let sp = textureSampleLevel(textures[si], nearest_mipped, uv, lod);
     m.smoothness = sp.r;
     m.rough = (1.0 - sp.r) * (1.0 - sp.r);
     let g = u32(round(sp.g * 255.0));
@@ -1520,14 +1530,34 @@ fn mat_at(layer: u32, uv: vec2<f32>, albedo: vec3<f32>) -> Mat {
     let b = sp.b * 255.0;
     m.porosity = select(0.0, b / 64.0, b <= 64.5);
     m.sss = select(0.0, (b - 65.0) / 190.0, b > 64.5);
-    if ni != 0xffffffffu {
-        let nt = textureSampleLevel(textures[ni], nearest_clamp, uv, 0.0);
+    if ni != 0x7fffffffu {
+        let nt = textureSampleLevel(textures[ni], linear_mipped, uv, lod);
         let xy = nt.rg * 2.0 - 1.0;
         m.n = vec3(xy, sqrt(max(1.0 - dot(xy, xy), 0.0)));
         m.ao = nt.b;
         m.height = nt.a;
     }
     return m;
+}
+
+// The mip level a texture of `size` texels is read at for uv derivatives `du`, `dv`.
+fn mat_lod(size: f32, du: vec2<f32>, dv: vec2<f32>) -> f32 {
+    return max(log2(max(max(length(du * size), length(dv * size)), 1e-6)), 0.0);
+}
+
+// The normal map of `layer` when its height has depth (LabPBR `_n` alpha under 250 somewhere),
+// for parallax occlusion; all ones otherwise.
+fn mat_relief(layer: u32) -> u32 {
+    if layer * 2u + 1u >= arrayLength(&mat_map) {
+        return 0xffffffffu;
+    }
+    let ni = mat_map[layer * 2u + 1u];
+    return select(0xffffffffu, ni & 0x7fffffffu, ni != 0xffffffffu && (ni & 0x80000000u) != 0u);
+}
+
+// The height (1 the surface, 0 a quarter block under it: LabPBR) of normal map `ni` at `uv`, `lod`.
+fn mat_height(ni: u32, uv: vec2<f32>, lod: f32) -> f32 {
+    return textureSampleLevel(textures[ni], linear_mipped, uv, lod).a;
 }
 
 // The face's normal `n` tilted by the material's, at camera-relative `rel` and texture `uv`

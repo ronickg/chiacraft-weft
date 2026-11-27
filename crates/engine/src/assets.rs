@@ -296,6 +296,91 @@ pub struct MatMaps {
     pub normal: Vec<u8>,
 }
 
+/// A frame's material maps with their mip chains (chiacraft, `mat_mips`), full size first.
+pub struct MatMips {
+    pub spec: Vec<Vec<u8>>,
+    pub normal: Vec<Vec<u8>>,
+    /// Whether any texel lies under the surface (height under 250): parallax occlusion has
+    /// something to show (`mat_map`'s relief bit).
+    pub relief: bool,
+}
+
+/// `m`'s mip chains, down to 1x1 (notes/crew/plans/material-maps.md):
+/// - normals: the mean of the full-size unit normals under each texel, stored renormalised (the
+///   shaders rebuild z from xy); AO and height averaged;
+/// - smoothness: the mean of GGX's alpha² under the texel, widened by how much the normals there
+///   disagree (Karis's vMF fit of Toksvig: r the mean normal's length, kappa = r(3 - r²)/(1 - r²),
+///   alpha'² = alpha² + 2/kappa), so a bumpy texture turns rough with distance instead of sparkling;
+/// - F0 or metal id, porosity or subsurface, emission: ids and switches, not amounts, so each takes
+///   the value most of its four texels have (an average of iron 230 and stone 10 is no material).
+pub fn mat_mips(m: &MatMaps, size: u32) -> MatMips {
+    let n = (size * size) as usize;
+    // Per texel: the mean normal (not unit), alpha², AO, height.
+    let mut nv: Vec<[f32; 3]> = Vec::with_capacity(n);
+    let mut a2: Vec<f32> = Vec::with_capacity(n);
+    let mut relief = false;
+    for i in 0..n {
+        let p = &m.normal[i * 4..i * 4 + 4];
+        let (x, y) = (p[0] as f32 / 127.5 - 1.0, p[1] as f32 / 127.5 - 1.0);
+        let z = (1.0 - x * x - y * y).max(0.0).sqrt();
+        let l = (x * x + y * y + z * z).sqrt().max(1e-6);
+        nv.push([x / l, y / l, z / l]);
+        let alpha = (1.0 - m.spec[i * 4] as f32 / 255.0).powi(2);
+        a2.push(alpha * alpha);
+        relief |= p[3] < 250;
+    }
+    let mut spec = vec![m.spec.clone()];
+    let mut normal = vec![m.normal.clone()];
+    let mut s = size;
+    while s > 1 {
+        let h = s / 2;
+        let (ps, pn) = (spec.last().unwrap(), normal.last().unwrap());
+        let mut os = vec![0u8; (h * h * 4) as usize];
+        let mut on = vec![0u8; (h * h * 4) as usize];
+        let mut onv = Vec::with_capacity((h * h) as usize);
+        let mut oa2 = Vec::with_capacity((h * h) as usize);
+        for y in 0..h {
+            for x in 0..h {
+                let at = [(0, 0), (1, 0), (0, 1), (1, 1)].map(|(dx, dy)| ((y * 2 + dy) * s + x * 2 + dx) as usize);
+                let mut v = [0f32; 3];
+                let (mut a, mut ao, mut ht) = (0f32, 0u32, 0u32);
+                for &i in &at {
+                    (0..3).for_each(|c| v[c] += nv[i][c] / 4.0);
+                    a += a2[i] / 4.0;
+                    ao += pn[i * 4 + 2] as u32;
+                    ht += pn[i * 4 + 3] as u32;
+                }
+                let r = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt().clamp(1e-4, 1.0);
+                let o = (y * h + x) as usize;
+                let unit = [v[0] / r, v[1] / r];
+                on[o * 4] = ((unit[0] + 1.0) * 127.5).round().clamp(0.0, 255.0) as u8;
+                on[o * 4 + 1] = ((unit[1] + 1.0) * 127.5).round().clamp(0.0, 255.0) as u8;
+                on[o * 4 + 2] = (ao / 4) as u8;
+                on[o * 4 + 3] = (ht / 4) as u8;
+                // 2/kappa from the mean normal's length; none where all four agree.
+                let spread = if r > 0.9999 { 0.0 } else { 2.0 * (1.0 - r * r) / (r * (3.0 - r * r)) };
+                let alpha = (a + spread).min(1.0).sqrt();
+                os[o * 4] = ((1.0 - alpha.sqrt()) * 255.0).round().clamp(0.0, 255.0) as u8;
+                for c in 1..4 {
+                    os[o * 4 + c] = most_of(at.map(|i| ps[i * 4 + c]));
+                }
+                onv.push(v);
+                oa2.push(a);
+            }
+        }
+        spec.push(os);
+        normal.push(on);
+        (nv, a2, s) = (onv, oa2, h);
+    }
+    MatMips { spec, normal, relief }
+}
+
+/// The value most of `v` hold (the first of them on a tie).
+fn most_of(v: [u8; 4]) -> u8 {
+    let count = |x: u8| v.iter().filter(|&&y| y == x).count();
+    v.into_iter().max_by_key(|&x| (count(x), std::cmp::Reverse(v.iter().position(|&y| y == x)))).unwrap_or(v[0])
+}
+
 /// LabPBR's "no material": rough, F0 0.04, no porosity, no emission.
 pub const SPEC_NONE: [u8; 4] = [0, 10, 0, 255];
 /// A flat normal, no occlusion, the surface's own height.

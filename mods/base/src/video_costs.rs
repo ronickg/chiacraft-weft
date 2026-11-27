@@ -107,6 +107,16 @@ const TABLE: &[(&str, f64, f64, f64)] = &[
     // Not yet measured: a guess from the reflections' own row (0.12 ms with water on most of the
     // screen), in rain with wet ground filling the picture; nothing when dry.
     ("wet_mirror", 1.0, 0.12, f64::NAN),
+    // Material maps (11-27): estimates until the PC's sweep, with a close-up of mapped blocks filling
+    // the screen; nothing where no texture has maps (a player's own measuring shows it). Normals:
+    // one filtered read a pixel; the shine: one read and the GGX sun (its shadow is shared);
+    // parallax: 16 (low), 32 with a 4-step shadow (high), 64 with 8 (ultra) height reads a pixel
+    // out to 16, 24 and 32 blocks.
+    ("mat_normals", 1.0, 0.03, f64::NAN),
+    ("mat_specular", 1.0, 0.05, f64::NAN),
+    ("mat_pom", 1.0, 0.15, f64::NAN),
+    ("mat_pom", 2.0, 0.35, f64::NAN),
+    ("mat_pom", 3.0, 0.8, f64::NAN),
 ];
 
 /// The 5090 at 1920x1080 against this machine: the pixels the world is drawn at, and how much
