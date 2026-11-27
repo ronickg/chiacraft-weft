@@ -605,8 +605,10 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
         number("core:lod_detail", ck::FLOAT, if phone { 2.0 } else { 4.0 }, 1.0, 4.0, 0.5),
         // chiacraft: the far ground's look for shader packs (`Globals.extra.w`'s top byte), bits:
         // 1 small plants thin out, 2 block-scale shading softens, 4 textures give way to their
-        // average colour, all with distance (Ronald, 11-06: all three).
-        number("core:far_look", ck::INT, 7.0, 0.0, 255.0, 1.0),
+        // average colour, all with distance (Ronald, 11-06: all three). Default 1 since 11-27 (Ronald):
+        // bits 2 and 4 lit far cliffs' sun-turned faces and smoothed their textures where Bliss
+        // doesn't (gap table sb2: mean dE 11.2 -> 10.1, coast_east 14.5 -> 6.8).
+        number("core:far_look", ck::INT, 1.0, 0.0, 255.0, 1.0),
         // How a world drawn smaller than the window (`core:render_scale`) is scaled up: 0 bilinear,
         // 1 FSR 1's edge-adaptive upscale (`easu` in common.wgsl), 2 Snapdragon GSR 1 (`gsr`). Live.
         number("core:upscaler", ck::INT, 0.0, 0.0, 2.0, 1.0),

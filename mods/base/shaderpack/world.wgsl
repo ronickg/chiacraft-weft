@@ -766,9 +766,10 @@ fn surface_light(in: VOut, n: vec3<f32>, paint: vec3<f32>, ao: f32) -> vec3<f32>
     return light;
 }
 
-// The far ground's look (`core:far_look`, all on by default; Ronald, 11-06, after Voxy and Distant
-// Horizons): 1 small plants thin out, 2 the cubes' block-scale shading softens, 4 textures give way
-// to their average colour, all with distance.
+// The far ground's look (`core:far_look`; Ronald, 11-06, after Voxy and Distant Horizons): 1 small
+// plants thin out, 2 the cubes' block-scale shading softens, 4 textures give way to their average
+// colour, all with distance. Default 1 since 11-27: 2 lit far cliffs' sun-turned faces and 4
+// smoothed their textures, where Bliss does neither.
 fn far_look() -> u32 {
     // None of it path traced plain (`scene.rt.x` 3): the engine's world has no far look.
     if scene.rt.x > 2.5 {
