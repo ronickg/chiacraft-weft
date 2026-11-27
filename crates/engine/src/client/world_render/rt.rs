@@ -730,9 +730,23 @@ impl WorldRenderer {
         let (diffuse, specular, _) = self.pt_images.unwrap();
         use crate::gpu_layout::{PT_CACHE, PT_CACHE_BYTES, pt_bind};
         let lights = self.pt_lights_buffer(gpu, self.rt_frame_no());
+        // (chiacraft) Zeroed again whenever a setting changes: its cells hold light found under the old
+        // settings and feed it back through every bounce, so an A/B within a run carried the last
+        // setting's light (d32: the storeroom at reach 1 read 42.6-47.0 twenty seconds after reach 3,
+        // 26.8 in a run that never left 1), and two runs settled apart (43.6 and 62.8, alike with
+        // the cache unread).
+        let generation = crate::config::generation();
         let cache = match self.pt_cache {
+            Some(c) if generation != self.pt_cache_gen => {
+                log::debug!("radiance cache zeroed: settings changed (generation {generation})");
+                list.push(Cmd::FillBuffer { buffer: c, offset: 0, size: PT_CACHE_BYTES, value: 0 });
+                list.push(Cmd::Barrier);
+                self.pt_cache_gen = generation;
+                c
+            }
             Some(c) => c,
             None => {
+                self.pt_cache_gen = generation;
                 let c = gpu.create_buffer(PT_CACHE_BYTES, usage::STORAGE, "radiance cache");
                 list.push(Cmd::FillBuffer { buffer: c, offset: 0, size: PT_CACHE_BYTES, value: 0 });
                 list.push(Cmd::Barrier);
