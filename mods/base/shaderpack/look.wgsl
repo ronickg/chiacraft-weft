@@ -3039,7 +3039,16 @@ fn bliss_block_light(b: vec3<f32>) -> vec3<f32> {
             mean = e;
         }
     }
-    let exposure = 0.18 / log2(2.5 * mean * BLISS_UNITS + 1.045) * 0.62;
+    var exposure = 0.18 / log2(2.5 * mean * BLISS_UNITS + 1.045) * 0.62;
+    // The exposure the frame applies, as Bliss's (its `exposure`, deferred.vsh:257-270, is
+    // Manual_exposure_value with AUTO_EXPOSURE off): at a fixed exposure (`base:look_exposure_fixed`,
+    // in Bliss's units) the lamps take that, not the meter. Reading the meter there, lamp-lit views fed
+    // their own gain (a brighter meter, brighter lamps) in shots whose screen exposure was fixed, and
+    // like night runs landed apart (RTX parity, 11-27).
+    let fixed = fantasy_opt(OPT_EXPOSURE_FIXED);
+    if fixed > 0.0 {
+        exposure = fixed;
+    }
     let auto_k = mix(1.0, 30.0, clamp(exp(-10.0 * exposure), 0.0, 1.0));
     return curve * colour * auto_k / BLISS_UNITS;
 }
