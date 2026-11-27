@@ -528,6 +528,8 @@ pub struct WorldRenderer {
     /// The radiance cache (`pathtrace.wgsl`'s `pt_cache`, `gpu_layout::PT_CACHE` cells), made zeroed
     /// with the first traced frame.
     pt_cache: Option<BufferId>,
+    /// (chiacraft) The settings' generation (`config::generation`) the radiance cache was last zeroed at.
+    pt_cache_gen: u64,
     /// chiacraft: the lamps' reservoirs (ReSTIR, `core:pt_restir`), 16 bytes a pixel, two that
     /// take turns (this frame's written, last frame's read), made zeroed; and the pixels they hold.
     pt_res: Option<([BufferId; 2], u32)>,
@@ -752,6 +754,7 @@ impl WorldRenderer {
             pt_pipes: if rt_compiled { rt::pt_pipelines(gpu, assets) } else { None },
             pt_out: Vec::new(),
             pt_cache: None,
+            pt_cache_gen: 0,
             pt_res: None,
             cube_lights: FxHashMap::default(),
             body_lights: FxHashMap::default(),
