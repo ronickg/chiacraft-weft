@@ -2393,6 +2393,7 @@ block.base.mangrove_fence = Mangrove Fence
 block.base.mangrove_fence_gate = Mangrove Fence Gate
 block.base.azalea_leaves = Azalea Leaves
 block.base.flowering_azalea_leaves = Flowering Azalea Leaves
+block.base.mc_cherry_leaves = Cherry Leaves (Minecraft)
 # Minecraft's building set (mc_set.rs)
 block.base.mossy_stone_bricks = Mossy Stone Bricks
 block.base.cracked_stone_bricks = Cracked Stone Bricks
