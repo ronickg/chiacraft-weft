@@ -696,6 +696,11 @@ fn pt_block_direct(world: vec3<f32>, rel: vec3<f32>, n: vec3<f32>, ng: vec3<f32>
     var res_dc = array<vec3<i32>, 3>(vec3(0), vec3(0), vec3(0));
     if reuse {
         for (var j = 0u; j < 3u; j++) {
+            // The near pixels' (`core:pt_restir_spatial`, flags bit 8) and this pixel's own
+            // (`core:pt_restir_temporal`, bit 9), each switchable for A/B.
+            if (j == 0u && (pt.flags & 512u) == 0u) || (j > 0u && (pt.flags & 256u) == 0u) {
+                continue;
+            }
             // Where this surface was on last frame's screen (`core:pt_restir_motion`, flags bit
             // 5): the camera's motion, as the denoiser reprojects (`denoise.wgsl`), so a turning
             // or walking view keeps its lamps (the face test below still drops what moved off).
