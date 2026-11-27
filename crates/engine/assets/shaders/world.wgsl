@@ -271,7 +271,11 @@ fn shade(in: VOut, albedo: vec4<f32>) -> vec4<f32> {
 
 fn shade_unfogged(in: VOut, albedo: vec4<f32>) -> vec4<f32> {
     if any(abs(in.clip_cube) > vec3(0.5)) { discard; }
-    let lit_color = lightmap(in.light, scene.params.z, scene.light.x, scene.light.y, scene.light.w, scene.environment.x);
+    var lit_color = lightmap(in.light, scene.params.z, scene.light.x, scene.light.y, scene.light.w, scene.environment.x);
+    // chiacraft, test only: `--mc-121`, Minecraft 1.21.1's own lightmap (bit 4, `Client::scene`).
+    if (u32(scene.behind.w) & 4u) != 0u {
+        lit_color = lightmap_121(in.light, scene.params.z, scene.light.y, scene.light.w);
+    }
     var light = in.color * min(vec3(1.0), lit_color + lightning_ground(scene, in.rel, in.light.x));
     // Glowing texels are lifted towards full brightness by their mask: lit = albedo * max(light,
     // emission), so they stay their own (tinted, unshaded) color in the dark.
