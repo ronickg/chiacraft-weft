@@ -3,7 +3,12 @@
 for the plain 1:1 comparison against vanilla (RTX parity stage A). Never commit or ship the output:
 the textures are Mojang's, read from Ronald's own client jar.
 
-    uv run --with pillow python3 -I tools/mcimport/vanilla_pack.py <extracted jar root> <out pack dir>
+    uv run --with pillow python3 -I tools/mcimport/vanilla_pack.py <extracted jar root> <out pack dir> [--pbr "<pack name>"]
+
+--pbr: also each texture's LabPBR maps (`_n`, `_s`) where the source has them, and the pack named so. For the
+RTX comparison (11-27, Ronald: "same blocks, textures, and items"): the source is NVIDIA's RTX Remix Materials
+pack as Remix draws the demo world with it (`private/rtx-demo-packages/mc/assets` as the jar root's
+assets/minecraft); local only as well, never commit or ship it.
 
 <extracted jar root> holds assets/minecraft/textures/block (unzip the client jar). Mapping, in order:
 1. upstream Weft's old minecraft.txt (ours = theirs; removed 10-31 in 159b507c), block lines only;
@@ -66,12 +71,14 @@ def renamed(name):
 
 def main():
     jar, out = sys.argv[1:3]
+    pbr = sys.argv[4] if len(sys.argv) > 4 and sys.argv[3] == "--pbr" else None
     theirs = os.path.join(jar, "assets", "minecraft", "textures", "block")
     dst = os.path.join(out, "base", "textures", "block")
     shutil.rmtree(out, ignore_errors=True)
     os.makedirs(dst)
     with open(os.path.join(out, "pack.cfg"), "w") as f:
-        f.write("name = Vanilla 1.21.1 (local test only)\ndescription = Minecraft's own textures, never ship\n")
+        f.write(f"name = {pbr} (local test only)\ndescription = its textures and LabPBR maps, never ship\n" if pbr
+                else "name = Vanilla 1.21.1 (local test only)\ndescription = Minecraft's own textures, never ship\n")
     ours = sorted({n[:-4] if n.endswith(".png") else n for n in os.listdir(OURS)
                    if n.endswith(".png") or os.path.isdir(os.path.join(OURS, n))})
     om = old_map()
@@ -85,6 +92,9 @@ def main():
             missing.append(name)
             continue
         shutil.copy(os.path.join(theirs, src + ".png"), os.path.join(dst, name + ".png"))
+        for m in ("_n", "_s") if pbr else ():
+            if os.path.exists(os.path.join(theirs, src + m + ".png")):
+                shutil.copy(os.path.join(theirs, src + m + ".png"), os.path.join(dst, name + m + ".png"))
         meta = os.path.join(theirs, src + ".png.mcmeta")
         if os.path.exists(meta):
             a = json.load(open(meta)).get("animation", {})
