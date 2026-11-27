@@ -694,6 +694,10 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
         // counts it for its neighbours, not by the light's own ray to a point on the lamp: the two
         // disagreed in penumbras and the reuse settled dark (d13, d14). For A/B. Live.
         number("core:pt_restir_vis_det", ck::BOOL, 1.0, 0.0, 1.0, 1.0),
+        // chiacraft: a lamps' reservoir's draws count only where the chosen lamp is in its cube's
+        // list (each cube lists its own 48): counted across a cube's edge, the spatial reuse settled
+        // the storeroom at a sixth of no reuse (d16). For A/B. Live.
+        number("core:pt_restir_lists", ck::BOOL, 1.0, 0.0, 1.0, 1.0),
         // chiacraft: the surface each bounce meets fills its own cell of the radiance cache from one
         // more ray, so the light past one bounce (the sun's off the floor, a fire's off the walls)
         // reaches surfaces the eye doesn't see: 0 off, 1 from one pixel in 16 a frame, 2 one in 4
