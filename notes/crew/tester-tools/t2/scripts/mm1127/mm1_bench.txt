@@ -1,0 +1,28 @@
+# Material maps (11-27): parallax cost, run alone (GL_BENCH=1) on the tree's second run. The pom_test /
+# slate / iron wall filling the view at 0.4 blocks off the face; 6 s benches per parallax level.
+loaded
+idle
+compare on
+chat /tk mode spectator
+chat /tk fill -4 199 -4 12 199 12 base:stone
+chat /tk fill 0 200 0 2 203 0 base:pom_test
+chat /tk fill 3 200 0 5 203 0 base:slate_tiles
+chat /tk fill 6 200 0 8 203 0 base:iron_block
+hour 10
+# --- the cost: 6 s benches with the wall filling the view
+chat /tp 4.5 200.4 1.4
+wait 3
+look 0 0
+set_config base:mat_pom 0
+wait 2
+bench 6 pom0
+set_config base:mat_pom 1
+wait 2
+bench 6 pom1
+set_config base:mat_pom 2
+wait 2
+bench 6 pom2
+set_config base:mat_pom 3
+wait 2
+bench 6 pom3
+quit

@@ -106,9 +106,10 @@ The maps get their own mips when the game loads them, so draw only the full size
 The height in `_n`'s alpha gives a face real depth with the pack's **Parallax depth** setting (Video, Materials):
 255 is the face, 0 a quarter block in (use 1, not 0, as LabPBR advises). The view sinks into cracks, pits and
 grooves and from High they shade themselves from the sun. Only a texture with some texel under 250 is marched,
-and only on opaque block faces within 16 to 32 blocks. A face's ray wraps round inside its own texture, so a
+on block faces, opaque and see-through (ice, glass; never water), within 16 to 32 blocks. A face's ray wraps round inside its own texture, so a
 texture meant for parallax should tile seamlessly. An example is `pom_test` (`mods/base/source/blocks/pom_test/`,
-a test block, removable): its script draws the height first and makes the normals from its slopes, which keeps
+a test block, removable) and ice (`mods/base/source/blocks/ice_maps/`, procedural bubbles and cracks until
+ice gets drawn maps): each script draws the height first and makes the normals from its slopes, which keeps
 the light and the depth in step.
 
 ## Overlays

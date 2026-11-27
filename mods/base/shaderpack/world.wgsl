@@ -990,8 +990,8 @@ fn pom_wrap(uv: vec2<f32>) -> vec2<f32> {
 // view ray marched down the height map (LabPBR `_n` alpha: 1 the face, 0 a quarter block in) until
 // it passes under it, the hit refined between the last two steps, wrapped within the tile
 // (`pom_wrap`), and from High the sun's ray walked back up from there for the texels' own shadow
-// (`POM_SUN`). Opaque cubes' faces only, with a height that has depth (`mat_relief`), near the
-// camera. Its derivatives first (uniform control flow).
+// (`POM_SUN`). Cubes' faces, opaque and see-through (ice, glass; not water), with a height that
+// has depth (`mat_relief`), near the camera. Its derivatives first (uniform control flow).
 fn pom_uv(in: VOut, du: vec2<f32>, dv: vec2<f32>) -> vec2<f32> {
     let dp1 = dpdx(in.rel);
     let dp2 = dpdy(in.rel);
@@ -999,7 +999,7 @@ fn pom_uv(in: VOut, du: vec2<f32>, dv: vec2<f32>) -> vec2<f32> {
     let du2 = dpdy(in.uv);
     let level = pom_level();
     let far = pom_far(level);
-    if level == 0u || scene.rt.x > 2.5 || in.dist > far || in.kind.y != 0u || in.kind.z != 0u || in.slot != 0u {
+    if level == 0u || scene.rt.x > 2.5 || in.dist > far || in.kind.y != 0u || in.kind.z != 0u || in.slot != 0u || in.kind.x == TINT_WATER {
         return in.uv;
     }
     let ni = mat_relief(in.layer);
@@ -1989,7 +1989,10 @@ fn fs_cutout_fade(in: VOut) -> WorldOut {
 fn translucent_albedo(in: VOut) -> vec4<f32> {
     let du = dpdx(in.uv) * mip_scale();
     let dv = dpdy(in.uv) * mip_scale();
-    let nuv = nearest_uv(in.size, in.uv, du, dv);
+    // Ice and glass sink into their relief as opaque blocks do (`pom_uv`; water never: its swell is
+    // its own), with their maps read where the ray lands.
+    let nuv = nearest_uv(in.size, pom_uv(in, du, dv), du, dv);
+    mat_place(in, nuv, du, dv);
     return with_overlay(in, sample(in, nuv, du, dv), nuv, du, dv);
 }
 // Water lit as glass is (`water`'s plain case): seen from under its top or with the eye in a liquid,
