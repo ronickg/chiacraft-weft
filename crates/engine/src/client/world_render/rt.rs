@@ -299,7 +299,8 @@ fn pt_emissive() -> f32 {
 /// a reused lamp the surface can't see kept at weight 0 (`core:pt_restir_vis`), bit 5 last frame's
 /// reservoirs read where the surface was then (`core:pt_restir_motion`), bit 6 a near reservoir's
 /// draws counted only where the chosen lamp is seen from it (`core:pt_restir_bias`), 7 each draw
-/// of the lamps' light capped at its most (`core:pt_nee_sample_cap`; else fireflies only).
+/// of the lamps' light capped at its most (`core:pt_nee_sample_cap`; else fireflies only), 8 and 9
+/// the reuse from near pixels and from last frame's own (`core:pt_restir_spatial`, `_temporal`).
 fn pt_flags() -> u32 {
     let level = |k: &str| crate::config::by_name(k).map_or(1.0, crate::config::get);
     let on = |k: &str| u32::from(level(k) > 0.5);
@@ -311,6 +312,8 @@ fn pt_flags() -> u32 {
         | on("core:pt_restir_motion") << 5
         | on("core:pt_restir_bias") << 6
         | on("core:pt_nee_sample_cap") << 7
+        | on("core:pt_restir_spatial") << 8
+        | on("core:pt_restir_temporal") << 9
 }
 const LIGHTS_PER_CUBE: usize = 48;
 const LIGHTS_MAX: usize = 1 << 20;
