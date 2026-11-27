@@ -4133,7 +4133,10 @@ impl Client {
 
     /// Path traced lighting (`core:path_traced`, `WorldRenderer::path_trace`), after the world's
     /// pass into `target` (the world's image, its size `size`) and before the effects: first the
-    /// G-buffer pass (`WorldRenderer::gbuffer_pass`), then the traced light.
+    /// G-buffer pass (`WorldRenderer::gbuffer_pass`), then the traced light. With `denoised` (a
+    /// denoiser is ready) the composite leaves the light out for `Denoiser::run` and `pt_finish`.
+    /// Whether it traced, and whether that trace was left for the denoiser (never under `pt_debug`).
+    #[allow(clippy::too_many_arguments)]
     pub fn path_trace(
         &mut self,
         gpu: &mut dyn Backend,
@@ -4142,16 +4145,21 @@ impl Client {
         depth: weft_render::TextureId,
         target: weft_render::Target,
         size: (u32, u32),
-    ) {
-        if shadow_setting("core:path_traced", 0.0) > 0.5 {
-            let debug = shadow_setting("core:pt_debug", 0.0) as u32;
-            // The G-buffer (albedo, normal and roughness, spec) the denoisers read: `render.gb_images`.
-            crate::diag::probe(list, "pt_before");
-            self.render.gbuffer_pass(gpu, list, depth, size);
-            crate::diag::probe(list, "pt_gbuffer");
-            self.render
-                .path_trace(gpu, list, slot, depth, target, size, debug, false);
+        denoised: bool,
+    ) -> (bool, bool) {
+        if shadow_setting("core:path_traced", 0.0) <= 0.5 {
+            return (false, false);
         }
+        let debug = shadow_setting("core:pt_debug", 0.0) as u32;
+        let denoised = denoised && debug == 0;
+        // The G-buffer (albedo, normal and roughness, spec) the denoisers read: `render.gb_images`.
+        crate::diag::probe(list, "pt_before");
+        self.render.gbuffer_pass(gpu, list, depth, size);
+        crate::diag::probe(list, "pt_gbuffer");
+        let traced = self
+            .render
+            .path_trace(gpu, list, slot, depth, target, size, debug, denoised);
+        (traced, traced && denoised)
     }
 
     /// Sun shadows (`sun_shadows` packs), first their light, before the world is drawn (its scene
