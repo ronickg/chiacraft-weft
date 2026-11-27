@@ -315,6 +315,39 @@ fn pt_light_find(c: vec3<i32>) -> vec2<u32> {
     return vec2(0u);
 }
 
+// Remix gap row 7: a light-giving block's own surface glows. Remix makes a light block's texture
+// emissive (its colour times an intensity, the demo's amethyst bright purple) and lets paths that
+// hit it bring the light back; the lamps' draws above leave it to the lightmap's hue. Here a surface
+// whose own block is in its cube's light list gives `base:look_pt_glow` times the light's strength
+// (`light_strength`) in the world's light units, times the surface's albedo where it is used, masked
+// by the texel's brightness (`PT_GLOW_MASK`, sRGB luma), so a torch's flame glows and its stick
+// hardly does without an emission map. 0 off. On the pixel and on what the bounce meets, so the
+// amethyst lights the blocks round it in its own colour.
+const OPT_PT_GLOW: u32 = 83u;
+const PT_GLOW_MASK: vec2<f32> = vec2(0.3, 0.75);
+
+fn pt_glow(world: vec3<f32>, ng: vec3<f32>, albedo: vec3<f32>) -> vec3<f32> {
+    let g = fantasy_opt(OPT_PT_GLOW);
+    if g <= 0.0 || pt_lights[1] == 0u {
+        return vec3(0.0);
+    }
+    let cell = vec3<i32>(floor(world - ng * 0.5));
+    let cube = cell >> vec3(4u);
+    let r = pt_light_find(cube);
+    let base = 2u + pt_lights[0] * 4u;
+    let strengths = base + pt_lights[1];
+    for (var t = 0u; t < r.y; t++) {
+        let l = pt_lights[base + r.x + t];
+        let lp = vec3<i32>(i32(l & 63u), i32((l >> 6u) & 63u), i32((l >> 12u) & 63u)) - 16 + cube * 16;
+        if all(lp == cell) {
+            let s = f32(pt_lights[strengths + r.x + t]) * 0.25;
+            let m = smoothstep(PT_GLOW_MASK.x, PT_GLOW_MASK.y, sqrt(dot(albedo, vec3(0.2126, 0.7152, 0.0722))));
+            return vec3(g * s * m * pt.emissive);
+        }
+    }
+    return vec3(0.0);
+}
+
 // How much of the block light reaches a surface at `world` (`rel` camera relative) facing `ng`:
 // x 1 seen, 0 hidden, by one light drawn as above (1 when none is near); y 1 when a light was drawn
 // (else why not, for debug view 15: 0 no list for the cube, -1 none of the draws in reach, -2 no lights at all).
@@ -1027,6 +1060,9 @@ fn cs_trace(@builtin(global_invocation_id) id: vec3<u32>) {
     var diffuse_t = PT_SKY_T;
     if b.hit {
         bounce = pt_lit(b, l, pt_noise(px + vec2(3.0, 11.0)));
+        // A glowing light block met gives its glow (row 7, `pt_glow`).
+        let b_alb = pt_albedo(b);
+        bounce += b_alb * pt_glow(b.world, b.n, b_alb);
         // Stage 2 step 2 (`core:pt_bounce_lights`, flags bit 0): the surface met is lit by the
         // lamps as the pixel is (`pt_block_direct`: its own shadow ray), in place of its lightmap's
         // block light; a lamp's own block met gives its glow. The wall a fire lights lights the floor.
@@ -1074,6 +1110,8 @@ fn cs_trace(@builtin(global_invocation_id) id: vec3<u32>) {
             diffuse -= block * ((1.0 - block_vis.x) * PT_BLOCK_SHADOW);
         }
     }
+    // A light block's own surface glows (row 7, `pt_glow`): light that the albedo multiplies.
+    diffuse += pt_glow(h.world, ng, albedo);
     // Into the cache: the indirect light found here (one pixel in four a frame).
     let bounce_cached = PT_BOUNCE_CACHED;
     if ((id.x + id.y * 3u + u32(scene.rt.y)) & 3u) == 0u {
