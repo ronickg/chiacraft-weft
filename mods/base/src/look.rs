@@ -353,7 +353,7 @@ pub fn register(r: &mut Registry) {
     crate::developer::page(r.config(&LOOK_LEAF_SUN).float(1.0, 0.5, 4.0));
     crate::developer::page(r.config(&LOOK_LEAF_HOLES).float(1.0, 0.0, 1.0));
     crate::developer::page(r.config(&LOOK_LEAF_LIGHT).float(0.0, 0.0, 1.0));
-    crate::developer::page(r.config(&LOOK_DEBUG).float(0.0, 0.0, 14.0));
+    crate::developer::page(r.config(&LOOK_DEBUG).float(0.0, 0.0, 15.0));
     crate::developer::page(r.config(&LOOK_SKY_HUE).float(0.0, 0.0, 1.0));
     crate::developer::page(r.config(&LOOK_EXPOSURE_ABS).float(1.0, 0.0, 1.0));
     crate::developer::page(r.config(&LOOK_SPLIT_WARM).float(0.7, 0.0, 1.0));
