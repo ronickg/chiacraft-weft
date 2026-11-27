@@ -717,7 +717,8 @@ gpu_struct! {
         /// The world as it was before what is seen through it was drawn (`water_behind` packs):
         /// x its color's bindless index, y its depth's, z 1 while they hold this frame's (0: none),
         /// w (chiacraft) bits: 1 vanilla 1.21.1's terrain fog (`Client::vanilla_fog`), 2 the plain look
-        /// with no shader pack (`api::plain`: no rain veil).
+        /// with no shader pack (`api::plain`: no rain veil), 4 Minecraft 1.21.1's lightmap (`--mc-121`,
+        /// `common.wgsl` `lightmap_121`).
         /// Only what is drawn after (water, glass) may read them.
         pub behind: [f32; 4],
         /// The far shadow cascade, as `shadow_view_proj` and `shadow` for the near one: coarser,
