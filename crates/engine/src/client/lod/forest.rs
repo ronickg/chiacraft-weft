@@ -275,6 +275,7 @@ impl Forest {
                 continue;
             }
             let f = &def.features[rule.feature];
+            let fields = def.fields(rule.seed ^ f.salt);
             // A coarse tile samples at most one grove per terrain cell, even at the horizon.
             let groups = if step / 2 < rule.spacing { 1 } else { GROVE << (step / (GROVE * rule.spacing)).max(1).ilog2() };
             let stride = groups * rule.spacing;
@@ -360,6 +361,15 @@ impl Forest {
                         || f.fit
                             .ground
                             .is_some_and(|m| !c.matchers.has(m, words[k] >> 16))
+                    {
+                        continue;
+                    }
+                    // chiacraft: thinned where it stands as the near starts are (`Thin::removes`,
+                    // `features::grid_start`), so far forests keep their groves and clearings; a
+                    // grove is kept or not as its middle's start would be.
+                    if f.thin
+                        .as_ref()
+                        .is_some_and(|t| t.removes(c, &fields, site.x, site.y, biome, random))
                     {
                         continue;
                     }

@@ -464,6 +464,8 @@ Upstream replaced scatters with features (`features.rs`, SDK `feature.rs`). What
 - **Far terrain draws a face's bottom layer** (`crates/engine/src/client/lod.rs` `face_of`): upstream's tinted and layered faces are names (`grass_top@core:grass`), never pictures of their own, and our far terrain asked for them whole: 23 "missing texture" warnings, and far grass, leaves and water in the missing picture. It now takes the bottom layer's picture, with the tint kind as before. *Why:* Tester 2's sync run, 11-22.
 - **Taken as upstream's at this sync** (their rows left the file index): crates/android/Cargo.toml, crates/engine/src/clipboard.rs, crates/engine/src/touch.rs (Android is upstream's), the two engine sounds, crates/engine/src/server/area.rs (holds-liquid gave way to upstream's `shares_cell_with`), crates/engine/src/server/path.rs (upstream's wide paths), crates/sdk/src/ai.rs (their mob moods), crates/engine/src/loot.rs (our 2 lines were folded into upstream's content code) and crates/engine/src/server/extend.rs (our climb and glide attributes moved to `registry::attr`).
 
+- **Far forests thinned like the near ones** (`client/lod/forest.rs` `instances`, branch `lod-upstream-3`, 11-27): upstream's impostor sites take our `Thin::removes` (the `thin()` masks base's trees use for groves and clearings), as `features::grid_start` does for the near starts. *Why:* base's trees now feed upstream's forest (`.impostor()` on its tree scatters); without it far forests filled every clearing.
+
 ## What this means for syncing with upstream
 
 - **Synced with Weft v26.11.2** (upstream `2db18c23`) on `sync/weft-26.11.2`, merge `e9c8405c`
