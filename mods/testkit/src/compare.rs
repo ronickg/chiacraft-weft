@@ -13,6 +13,8 @@
 //! back on), `bloom=2`, `clouds=1` (all the clouds back), `mist=0.3` (pinned mist), `mist=natural`
 //! (the air as the game makes it, unpinned), `wind=1`, or
 //! any setting by its full name (`base:look_leaf_sun=3`).
+//! Each `compare on` line is the whole set: a setting an earlier line overrode and this one leaves
+//! out goes back to its value from before compare mode (since 11-27; until then it stayed).
 //!
 //! Against Bliss, compare with `bloom=1`: Bliss's shots have its bloom, and with ours off the
 //! pack's bloomy fog (the mist blurred toward the bloom, `post.wgsl`) never runs, so mist and the
@@ -83,15 +85,25 @@ pub fn apply(c: &Client, on: bool, overrides: &str) -> String {
         }
     }
     if before.is_none() {
-        let saved = values
-            .iter()
-            .map(|(n, _)| {
-                let n: &'static str = Box::leak(n.clone().into_boxed_str());
-                (n, get(n))
-            })
-            .collect();
         c.input_key("F1", 0.0);
-        *before = Some((saved, true));
+        *before = Some((Vec::new(), true));
+    }
+    // Each call is the whole override set: a key an earlier call set and this one leaves out goes back
+    // to its value from before compare mode (11-27: `base:look_debug=1` and other one-shot keys stuck
+    // through every later `compare on` line, voiding the nh and ic A/Bs), and a key first named now
+    // has its own value saved before it is set.
+    if let Some((saved, _)) = before.as_mut() {
+        for &(n, v) in saved.iter() {
+            if !values.iter().any(|(k, _)| k == n) {
+                set(n, v);
+            }
+        }
+        for (n, _) in &values {
+            if !saved.iter().any(|&(k, _)| k == n) {
+                let n: &'static str = Box::leak(n.clone().into_boxed_str());
+                saved.push((n, get(n)));
+            }
+        }
     }
     for (n, v) in &values {
         set(n, *v);
