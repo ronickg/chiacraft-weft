@@ -92,7 +92,24 @@ of frames, and are read as linear values (not sRGB):
 
 A texture with either map has both (the missing one is neutral: rough, 4%, flat). Shaders read them through
 `mat_at` (see the [shaders guide](shaders.md)); the engine's own shaders don't, so they change the look only with a
-shader pack that uses them (chiacraft's does: highlights, the sky and the screen mirrored on smooth blocks).
+shader pack that uses them (chiacraft's does: highlights, the sky and the screen mirrored on smooth blocks, normal
+maps and their AO, the path tracer's normals, roughness and metals, and parallax depth from the height).
+
+The maps get their own mips when the game loads them, so draw only the full size:
+- normals are averaged and renormalised, and where they disagree (a bumpy patch seen from afar) the smoothness
+  drops to match, so distant bumps turn matte instead of sparkling;
+- AO and height are averaged;
+- the specular map's green, blue and alpha (F0 or a metal, porosity or subsurface, emission) take the value most
+  of the texels under them have.
+
+### Height and parallax
+The height in `_n`'s alpha gives a face real depth with the pack's **Parallax depth** setting (Video, Materials):
+255 is the face, 0 a quarter block in (use 1, not 0, as LabPBR advises). The view sinks into cracks, pits and
+grooves and from High they shade themselves from the sun. Only a texture with some texel under 250 is marched,
+and only on opaque block faces within 16 to 32 blocks. A face's ray wraps round inside its own texture, so a
+texture meant for parallax should tile seamlessly. An example is `pom_test` (`mods/base/source/blocks/pom_test/`,
+a test block, removable): its script draws the height first and makes the normals from its slopes, which keeps
+the light and the depth in step.
 
 ## Overlays
 A block's face is layers, pictures one over the other, set in code:

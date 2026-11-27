@@ -490,6 +490,11 @@ fn aces_fit(x: vec3<f32>) -> vec3<f32> {
 const OPT_PCSS: u32 = 79u;
 const OPT_CONTACT_SUN: u32 = 80u;
 const OPT_SSAO: u32 = 81u;
+// Material maps (`look.rs` MAT_*): normals, shine, parallax level, parallax depth.
+const OPT_MAT_NORMALS: u32 = 82u;
+const OPT_MAT_SPECULAR: u32 = 83u;
+const OPT_MAT_POM: u32 = 84u;
+const OPT_MAT_POM_DEPTH: u32 = 85u;
 // How much of the sky's light's blue goes by day, with the chain. (The sun's light is already the
 // 4300 K of Ronald's profile through the air, `sun_kelvin_linear`, since 11-06.)
 const CHAIN_AMBIENT_GREY: f32 = 0.4;
