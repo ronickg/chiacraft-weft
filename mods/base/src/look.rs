@@ -387,7 +387,8 @@ pub fn register(r: &mut Registry) {
     crate::developer::page(r.config(&LOOK_REMIX_UNITS).float(6.5, -16.0, 16.0));
     crate::developer::page(r.config(&LOOK_PT_GLOW).float(2.0, 0.0, 8.0));
     crate::developer::page(r.config(&LOOK_PT_LAMP_HUE).float(0.0, 0.0, 1.0));
-    crate::developer::page(r.config(&LOOK_PT_GLOW_REMIX).float(0.0, 0.0, 64.0));
+    // (Our `look_pt_glow` 2 is about 226 of Remix's units for a level-5 light: 4-64 were dimmer, d28.)
+    crate::developer::page(r.config(&LOOK_PT_GLOW_REMIX).float(0.0, 0.0, 8192.0));
     crate::developer::page(r.config(&LOOK_PCSS).float(1.0, 0.0, 1.0));
     crate::developer::page(r.config(&LOOK_CONTACT_SUN).float(1.0, 0.0, 1.0));
     crate::developer::page(r.config(&LOOK_SSAO).float(0.0, 0.0, 1.0));
