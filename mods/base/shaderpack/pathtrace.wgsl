@@ -528,8 +528,10 @@ fn pt_nee_target(world: vec3<f32>, n: vec3<f32>, ng: vec3<f32>, lamp: PtLamp) ->
 // which block face it was for). Before its shadow ray it merges last frame's at its own pixel and
 // at two near ones, each kept only for the same face (its own) or a face of the same way within 2
 // blocks (a neighbour's), weighed again for this surface: many more lamps tried for the same one
-// ray, so less noise where several light a room. (Biased as the cheap ReSTIR is: no visibility in
-// the weights; the denoiser keeps the rest smooth.)
+// ray, so less noise where several light a room. A lamp its shadow ray finds hidden is kept at
+// weight 0 (`core:pt_restir_vis`, flags bit 4), so the reuse spreads only lamps that are seen.
+// (Still biased as the cheap ReSTIR is: the fresh draws' weights have no visibility; the denoiser
+// keeps the rest smooth.)
 
 // How many draws a reservoir may stand for (about 8 frames of fresh draws).
 const PT_RES_CAP: f32 = 64.0;
@@ -713,12 +715,21 @@ fn pt_block_direct(world: vec3<f32>, rel: vec3<f32>, n: vec3<f32>, ng: vec3<f32>
     let ris = w_sum / (m * y_p);
     let l = y.word;
     let lp = y.lp;
+    // The reservoir kept for the next frame and the neighbours, written once its shadow ray is
+    // known (visibility reuse, Bitterli et al. 2020, section 4.3): a lamp this surface can't see
+    // is kept with weight 0 and its draws still counted, so the reuse carries on only lamps that
+    // light something. Kept unseen ones at full weight, every reservoir round the storeroom's
+    // candles held lamps behind its walls and most of the room went dark (d2, debug 15 red).
+    var keep = false;
+    var kept = vec4(0u);
     if reuse {
         let o = lp - cell + 32;
         if all(o >= vec3(0)) && all(o < vec3(64)) {
             let word = u32(o.x) | (u32(o.y) << 6u) | (u32(o.z) << 12u) | (l & 0xFFFC0000u);
             let q = u32(round(y.strength * 4.0)) & 15u;
-            pt_res[at] = vec4(word, q | (u32(min(m, PT_RES_CAP)) << 4u), bitcast<u32>(ris), check);
+            kept = vec4(word, q | (u32(min(m, PT_RES_CAP)) << 4u), bitcast<u32>(ris), check);
+            keep = true;
+            pt_res[at] = kept;
         }
     }
     let small = ((l >> 30u) & 1u) == 1u;
@@ -776,6 +787,9 @@ fn pt_block_direct(world: vec3<f32>, rel: vec3<f32>, n: vec3<f32>, ng: vec3<f32>
     }
     let hit = rt_hit(rel + lift, dir, max(dist - short, 0.0), 0.0);
     if hit.hit && !hit.clear {
+        if keep && (pt.flags & 16u) != 0u {
+            pt_res[at] = vec4(kept.xy, bitcast<u32>(0.0), kept.w);
+        }
         return vec4(0.0, 0.0, 0.0, 1.0);
     }
     let r2 = select(PT_NEE_R2_BLOCK, PT_NEE_R2_FLAME, small);
