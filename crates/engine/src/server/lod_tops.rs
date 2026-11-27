@@ -363,6 +363,8 @@ impl DimTops {
 
     /// Build saved terrain only when someone enters this dimension.
     pub fn request(&mut self, c: &'static Content, dim: u32, seed: u64) -> bool {
+        static PROBE: std::sync::Once = std::sync::Once::new();
+        PROBE.call_once(|| scatter_probe(c, dim, seed));
         if std::mem::take(&mut self.recheck) {
             for (col, list) in self.cubes.iter() {
                 for (&y, tops) in list.iter().filter(|(_, t)| !t.checked) {
@@ -917,7 +919,7 @@ impl DimTops {
         };
         let (Some(key), Some(hash), Some(n_cols), Some(n_marks)) = (u64_(&mut r), u64_(&mut r), u64_(&mut r), u64_(&mut r)) else { return };
         if key != self.index_key || hash != self.file_hash {
-            log::info!("saved LOD index not used: worked out for {}", if key != self.index_key { "another build, content or seed" } else { "other saved runs" });
+            log::info!("saved LOD index not used: worked out for {}", if key != self.index_key { "another index version, content or seed" } else { "other saved runs" });
             return;
         }
         let mut id = |s: u32| if s == 0 || s == u32::MAX { s } else { runtime_id(s) };
@@ -961,6 +963,38 @@ impl DimTops {
 
 const INDEX_MAGIC: &[u8] = b"LIX1";
 
+/// chiacraft (measuring only): WEFT_LOD_SCATTER_PROBE=<n> times the scatter walk over n×n chunk
+/// columns round 0,0 once, in the background: each start found and its blocks made, as a
+/// rebuild does for every saved chunk column, so what a world with that many saved columns pays.
+fn scatter_probe(c: &'static Content, dim: u32, seed: u64) {
+    let Some(n) = std::env::var("WEFT_LOD_SCATTER_PROBE").ok().and_then(|v| v.parse::<i32>().ok()) else { return };
+    crate::background().spawn(move || {
+        use rayon::prelude::*;
+        static POOL: crate::Pool = crate::Pool::new();
+        let pool = crate::pool(&POOL, "lod probe", (crate::workers() / 2).max(1), true);
+        pool.install(|| {
+            let snap = Snapshot::new(c, dim, seed, u32::MAX);
+            let t = std::time::Instant::now();
+            let area: Vec<IVec2> = (0..n * n).map(|i| IVec2::new(i % n - n / 2, i / n - n / 2)).collect();
+            let found: Vec<Vec<Arc<Start>>> = area.par_iter().map(|&col| DimTops::scatter(snap, col).collect()).collect();
+            let t_found = t.elapsed();
+            let mut seen = FxHashSet::default();
+            let unique: Vec<Arc<Start>> = found.into_iter().flatten().filter(|s| seen.insert((s.feature, s.pos))).collect();
+            let blocks: usize = unique
+                .par_iter()
+                .map(|start| {
+                    let f = &snap.def().features[start.feature];
+                    start.lod_blocks(Snapshot { before: f.stage, ..snap }).len()
+                })
+                .sum();
+            log::info!(
+                "scatter probe: {} chunk columns, {} starts ({} blocks): starts {:.1} s, blocks {:.1} s on {} threads",
+                area.len(), unique.len(), blocks, t_found.as_secs_f32(), (t.elapsed() - t_found).as_secs_f32(), rayon::current_num_threads()
+            );
+        });
+    });
+}
+
 /// chiacraft: a hash of a saved file's bytes (`DimTops::file_hash`).
 fn file_hash(b: &[u8]) -> u64 {
     use std::hash::Hasher;
@@ -970,13 +1004,19 @@ fn file_hash(b: &[u8]) -> u64 {
     h.finish()
 }
 
+/// chiacraft: the saved index's layout and the rules it is worked out by (which scatter counts,
+/// how a column is made): raise it when either changes, and every world's index is worked out
+/// once again. A game update that changes neither keeps it (Manager, 11-27: keyed by the build,
+/// each update would have paid a big world's whole rebuild).
+const INDEX_VERSION: u32 = 1;
+
 /// chiacraft: what a saved index (`DimTops::write_index`) was worked out from besides the
-/// runs: the seed, the dimension, the mods, blocks and features (their ids are in it), and
-/// this build of the game (generation's code may have changed: a new build works it out once).
+/// runs: its version, the seed, the dimension, and the mods, blocks and features (their ids
+/// are in it).
 pub fn index_key(c: &Content, dim: u32, seed: u64) -> u64 {
     use std::hash::{Hash, Hasher};
     let mut h = rustc_hash::FxHasher::default();
-    (seed, dim).hash(&mut h);
+    (INDEX_VERSION, seed, dim).hash(&mut h);
     for m in &c.mods {
         (&m.id, &m.version, &m.package).hash(&mut h);
     }
@@ -985,10 +1025,6 @@ pub fn index_key(c: &Content, dim: u32, seed: u64) -> u64 {
     }
     for f in c.dims.get(dim as usize).map_or(&[][..], |d| &d.features[..]) {
         (&f.name, f.id).hash(&mut h);
-    }
-    if let Some(m) = std::env::current_exe().ok().and_then(|p| std::fs::metadata(p).ok()) {
-        m.len().hash(&mut h);
-        m.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).hash(&mut h);
     }
     h.finish()
 }
