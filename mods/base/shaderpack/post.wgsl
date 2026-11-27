@@ -268,7 +268,32 @@ fn fs_bloom_down(in: VOut) -> @location(0) vec4<f32> {
         let u = exp2(clamp(fantasy_opt(OPT_REMIX_UNITS), -16.0, 16.0));
         sum *= smoothstep(0.0, p.x, dot(sum * u, vec3(0.2126, 0.7152, 0.0722)));
     }
-    return vec4(sum, 1.0);
+    // The log of the light, carried down in alpha for the Remix grade's exposure (`fs_exposure`):
+    // on the first level each tap's own luma, below it the taps' alphas, with the filter's plain
+    // weights. So the narrowest level holds the mean of the log over the picture, where the log of
+    // its colour is the log of an area's mean: there one lamp or the moon in the area weighs in full,
+    // and a dark view with a few bright spots metered a stop or two too bright (the lighthouse at
+    // night, d43: our median a third of Remix's). Remix's histogram takes each pixel's log.
+    var lg = 0.0;
+    if karis {
+        lg = (log_tap(d) + log_tap(e) + log_tap(i) + log_tap(j)) * 0.125
+            + (log_tap(a) + log_tap(c) + log_tap(k) + log_tap(m)) * 0.03125
+            + (log_tap(b) + log_tap(f) + log_tap(h) + log_tap(l)) * 0.0625
+            + log_tap(g) * 0.125;
+    } else {
+        var o = array(vec2(-2.0, -2.0), vec2(0.0, -2.0), vec2(2.0, -2.0), vec2(-1.0, -1.0), vec2(1.0, -1.0), vec2(-2.0, 0.0), vec2(0.0, 0.0), vec2(2.0, 0.0), vec2(-1.0, 1.0), vec2(1.0, 1.0), vec2(-2.0, 2.0), vec2(0.0, 2.0), vec2(2.0, 2.0));
+        var w = array(0.03125, 0.0625, 0.03125, 0.125, 0.125, 0.0625, 0.125, 0.0625, 0.125, 0.125, 0.03125, 0.0625, 0.03125);
+        for (var n = 0; n < 13; n++) {
+            let v = textureSampleLevel(textures[src], linear_clamp, uv + t * o[n], 0.0).a;
+            lg += w[n] * select(log(1e-5), v, v == v && abs(v) < 60.0);
+        }
+    }
+    return vec4(sum, lg);
+}
+
+// A tap's log luma for the exposure's mean (`fs_bloom_down`'s alpha), in the exposure's own luma.
+fn log_tap(c: vec3<f32>) -> f32 {
+    return log(max(select(luma(c), bliss_luma(c), bliss_chain()), 1e-5));
 }
 
 // How much of the wider levels each level keeps on the way up: 1 weighs each level about as Bliss
@@ -310,7 +335,16 @@ fn fs_exposure(in: VOut) -> @location(0) vec4<f32> {
             let w = 1.0 - 0.7 * smoothstep(0.1, 0.75, length(uv - vec2(0.5)));
             // Bliss's chain takes its own luma (Rec. 601, `bliss_luma`) for its exposure.
             let px = bloom_tap(pass_.scene, uv);
-            sum += w * log(max(select(luma(px), bliss_luma(px), bliss_chain()), 1e-5));
+            var lg = log(max(select(luma(px), bliss_luma(px), bliss_chain()), 1e-5));
+            // The Remix grade: the mean of each pixel's log (`fs_bloom_down`'s alpha), as Remix's
+            // histogram meters, not the log of the level's area means.
+            if remix_grade() {
+                let a = textureSampleLevel(textures[pass_.scene], linear_clamp, uv, 0.0).a;
+                if a == a && abs(a) < 60.0 {
+                    lg = a;
+                }
+            }
+            sum += w * lg;
             weight += w;
             let rod_px = dot(bloom_tap(pass_.scene, 0.5 + (uv - 0.5) * 0.7), vec3(0.07, 0.22, 0.71)) * BLISS_UNITS;
             rod_sum += log(clamp(rod_px, 1e-6, 0.08));
