@@ -251,7 +251,34 @@ fn chunk_cubes(c: &Content, r: &Resolver, dim: usize, chunk: &anvil::Chunk, lo: 
         out.push((pos, cube));
     }
     join_column(c, dim, &mut out);
+    if sky {
+        for (pos, cube) in &mut out {
+            if let Some(sec) = chunk.sections.iter().find(|s| s.y == pos.y && s.sky.is_some()) {
+                stored_sky(sec, cube);
+            }
+        }
+    }
     out
+}
+
+/// Takes the sky light Minecraft stored for a section over ours. Ours is the cube's own and its
+/// column's (`join_column`): light from the chunks beside comes only when a server loads the
+/// cube and lights it afresh (`dim::prepare`), and a cube a far view gets straight from storage
+/// (`load::send_far`) never is: a giant tree's crown and trunk there stayed darker than
+/// Minecraft's in a fifth of their cells however long one waited. Minecraft's is the light of
+/// the whole world as it was saved, which a cube our server saves has too.
+fn stored_sky(sec: &anvil::Section, cube: &mut Cube) {
+    let mut light = Box::new([0u32; cube::VOLUME]);
+    for ly in 0..16 {
+        for lz in 0..16 {
+            for lx in 0..16 {
+                let i = cube::index(lx, ly, lz);
+                let s = sec.sky_at(lx, ly, lz).unwrap_or(0) as u32;
+                light[i] = (cube.light(i) & !0xFF) | s;
+            }
+        }
+    }
+    cube.set_light_all(light);
 }
 
 /// Joins a chunk's light down its column as a server joins loaded cubes (`Dim::insert`): each
