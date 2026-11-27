@@ -702,6 +702,12 @@ impl Terrain {
         }
     }
 
+    /// chiacraft: cube columns held in the cache and their bytes (lod-ab's load profile).
+    pub fn cached(&self) -> (usize, usize) {
+        let n = self.cache.len();
+        (n, n * (std::mem::size_of::<Columns>() + 64))
+    }
+
     /// The columns of cube column (`cx`, `cz`).
     pub fn columns(&self, seed: u64, cx: i32, cz: i32) -> Arc<Columns> {
         self.cache.get(seed, cx, cz, || {
