@@ -234,6 +234,11 @@ fn add(r: &mut Registry, name: String, cube: &Cube) {
 pub const WOODS: [&str; 3] = ["jungle", "dark_oak", "mangrove"];
 /// Azalea's leaves only (Minecraft's azalea tree has an oak trunk), drawn in their own colours.
 pub const AZALEA_LEAVES: [&str; 2] = ["azalea", "flowering_azalea"];
+/// Minecraft's cherry leaves (the comparison set, `COMPARISON_SET`, may be removed later): pink all
+/// year and untinted, as Minecraft's are. Ours (`base:cherry_leaves`) bloom only in spring, so the RTX
+/// demo's cherry crown came out green in our summer scripts (d38). Drawn in `cherry_leaves`, our
+/// blossom's art (Minecraft's in the comparison's local pack); it never grows anywhere.
+pub const MC_CHERRY_LEAVES: &str = "mc_cherry_leaves";
 
 /// Every block `woods` makes (the shapes come from `#has_shapes` and `fences.rs`).
 pub fn wood_names() -> Vec<String> {
@@ -242,6 +247,7 @@ pub fn wood_names() -> Vec<String> {
         out.extend([format!("{w}_log"), format!("stripped_{w}_log"), format!("{w}_planks"), format!("{w}_leaves")]);
     }
     out.extend(AZALEA_LEAVES.iter().map(|a| format!("{a}_leaves")));
+    out.push(MC_CHERRY_LEAVES.into());
     out
 }
 
@@ -254,6 +260,7 @@ fn woods(r: &mut Registry) {
     for a in AZALEA_LEAVES {
         crate::blocks::leaves(r, Block::generated(format!("{a}_leaves")), &format!("leaves_{a}"), "sapling", None);
     }
+    crate::blocks::leaves(r, Block::generated(MC_CHERRY_LEAVES.into()), "cherry_leaves", "sapling", None);
 }
 
 /// Minecraft's stairs and slabs (batch 3): these come in base's shapes too (`#has_shapes`: stairs,
@@ -1068,6 +1075,7 @@ pub const COMPARISON_SET: &[&str] = &[
     "mud",
     "packed_ice",
     "blue_ice",
+    "mc_cherry_leaves",
 ];
 
 /// The dyed shaped blocks: `<colour>_stained_glass_pane`, `<colour>_carpet`, `<colour>_candle`.
@@ -1400,6 +1408,7 @@ mod tests {
         for a in AZALEA_LEAVES {
             assert!(tex.join(format!("leaves_{a}.png")).exists(), "no texture leaves_{a}");
         }
+        assert!(tex.join("cherry_leaves.png").exists(), "no texture cherry_leaves");
         // The shaped blocks: panes draw in their glass, carpets in their wool, the path in its sides.
         for n in shaped_names() {
             let key = format!("block.base.{n} =");
