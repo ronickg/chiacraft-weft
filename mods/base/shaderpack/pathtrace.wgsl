@@ -590,6 +590,22 @@ fn pt_nee_tests(world: vec3<f32>, n: vec3<f32>, ng: vec3<f32>, lamp: PtLamp) -> 
     return vec3(select(0.0, 1.0, fade > 0.0), select(0.0, 1.0, behind <= 1.0), select(0.0, 1.0, cs > 0.0));
 }
 
+// Whether lamp `y` is seen from a near reservoir's surface, taken as this pixel's point moved by the
+// block difference `dc` (`world`, `rel` already moved; the same face's way, so on its plane): one
+// shadow ray from just off it to the lamp's middle (a flame's above it), stopping short of the
+// lamp's own block.
+fn pt_res_sees(world: vec3<f32>, rel: vec3<f32>, ng: vec3<f32>, lift: vec3<f32>, y: PtLamp) -> bool {
+    let small = ((y.word >> 30u) & 1u) == 1u;
+    var to = vec3<f32>(y.lp) + select(vec3(0.5), vec3(0.5, 0.6, 0.5), small) - world;
+    let behind = -dot(to, ng);
+    if behind >= 0.0 {
+        to += ng * (behind + 0.05);
+    }
+    let dist = length(to);
+    let hit = rt_hit(rel + lift, to / max(dist, 1e-4), max(dist - select(0.6, 0.9, small), 0.0), 0.0);
+    return !(hit.hit && !hit.clear);
+}
+
 // The face a reservoir is for: its block's low 9 bits an axis, the face's way (1-6).
 fn pt_res_check(cell: vec3<i32>, ng: vec3<f32>) -> u32 {
     let a = abs(ng);
@@ -755,9 +771,21 @@ fn pt_block_direct(world: vec3<f32>, rel: vec3<f32>, n: vec3<f32>, ng: vec3<f32>
     // every reservoir's draws darkened the fires' light by 5-20 % (s2h, s2j nave12800 and
     // fire18000): a near surface that can't see the chosen lamp (it lies behind it) could never
     // have drawn it.
+    // And with `core:pt_restir_bias` (flags bit 6) a near reservoir's draws count only where the
+    // chosen lamp is seen from its surface (one shadow ray each: the ray-traced bias correction of
+    // the ReSTIR papers, Bitterli et al. 2020 and Wyman et al. 2023). Counted wherever the lamp
+    // could light them, a cluttered room's neighbours that can't see it diluted it: the lamps'
+    // light came out 40 % under no reuse at all (d7 storeroom: 49 against 83).
     for (var j = 0u; j < 3u; j++) {
-        if res_m[j] > 0.0 && (all(res_dc[j] == vec3(0)) || pt_nee_target(world + vec3<f32>(res_dc[j]), n, ng, y) > 0.0) {
-            m += res_m[j];
+        let dc = vec3<f32>(res_dc[j]);
+        if res_m[j] > 0.0 && (all(res_dc[j] == vec3(0)) || pt_nee_target(world + dc, n, ng, y) > 0.0) {
+            var seen = true;
+            if j > 0u && any(res_dc[j] != vec3(0)) && (pt.flags & 64u) != 0u && y_p > 0.0 {
+                seen = pt_res_sees(world + dc, rel + dc, ng, lift, y);
+            }
+            if seen {
+                m += res_m[j];
+            }
         }
     }
     PT_RES_M = m;
