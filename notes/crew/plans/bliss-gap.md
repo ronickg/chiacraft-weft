@@ -989,3 +989,13 @@ Leads from m1, after a look in the region files:
 - **Zenith blue and sun glow: the air over the sky (11-27, source read).** Bliss adds its air haze (overworld_fog.glsl:257-266: Rayleigh rC x airCoef, Mie with fogPhase x 5, airCoef 24 x Haze_amount 1.25 with DH) over the sky march, and for sky pixels marches it to max(far, dhRenderDistance) (:94-95), 4096 blocks at Ronald's DH 256 chunks. Its cut at the cloud base (:249-253) is compiled only with CloudLayer0 and VOLUMETRIC_CLOUDS, so with clouds off (settings_base, every day pose) its air has no top, halving every 1333 blocks up. Ours: the same terms and constants (BLISS_AIR 30, ATM_RAYLEIGH), but the sky marched to max(view distance, 1500) and the air always cut at max(250, eye y) (look.wgsl `fog_march_parts`). Looking up, our blue haze spans y 70-250, Bliss's thousands of blocks. Built as `base:look_air_sky` (970cdf502; 1 as made: sky to 4096, no top while our clouds are off, Bliss's eye-raised cut while they're on; 0 before). Queued: Bliss ns with DH 16 chunks (chain_ch: its span drops to 256, so its zenith should go toward ours if this is the cause), then ours ns with air 1 and 0 (chain_ci).
 - **Cloud split built (11-27).** `base:look_cloud_l1` 0 (3d10ef48a) turns our upper cumulus layer off, as Bliss with CloudLayer1 undefined. cs4 (chain_cj): the 24 cs3 poses, lower layer alone on both sides (Bliss settings_clouds + CloudLayer1=false).
 - **Nave floor timeboxed (Manager, 11-27):** nm (chain_cg) is the last run on it; if it doesn't name the cause, it's recorded as "Bliss lights a floor its blocks shade, cause unknown", for Ronald to decide whether to copy.
+- **Night at one exposure (fx, 11-27; both shots opened full size, the pins held).** Bliss AUTO_EXPOSURE off with Manual_exposure_value 1.733253 and Purkinje 0 (deferred.vsh:266, composite11.fsh:146); ours `base:look_exposure_fixed` 1.733253 (7118b69a4). Bliss stays blue with no Purkinje (as q1). sRGB means:
+
+  | Pose | Region | Bliss | Ours |
+  |---|---|---|---|
+  | mx_night_sky | top third | 11 42 160 | 2 11 60 |
+  | mx_night_sky | bottom third | 5 24 111 | 8 26 78 |
+  | mx_night | top third | 1 29 153 | 1 18 79 |
+  | mx_night | bottom third | 34 24 47 | 46 15 17 |
+
+  So it isn't the exposure. At one exposure our night sky is far dimmer, and our land is red, with none of the blue fill on Bliss's land. Bliss shows a wide moon glow at the frame top. That fits the air-over-sky lead: Bliss's haze is lit by the moon (fogPhase x 5) and its ambient over 4096 blocks with no top, where our air stopped at 1500 and y 250. Queued: fx_air1 (chain_ck), ours at the same fixed exposure with `look_air_sky` 1.
