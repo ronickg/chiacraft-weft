@@ -893,12 +893,15 @@ Run m1 = the baseline (Bliss and ours). From then on, every score reports both s
 | forest | 19.2 | 0.413 | same geometry; ours more cyan-teal on the right leaves and a lighter top-centre block |
 | night | 11.1 | 0.808 | |
 | night_sky | 9.6 | 0.835 | |
-| rain | 34.8 | 0.327 | ours: thick white-tan fog over everything, a snowy peak and bright streaks; Bliss: dark grey sky with sun shafts, clear land to the horizon, no visible streaks |
+| rain | 34.8 | 0.327 | void (badlands: no rain in MC, see below); ours: thick white-tan fog over everything, a snowy peak and bright streaks; Bliss: dark grey sky with sun shafts, clear land to the horizon, no visible streaks |
 | rain_ground | 15.4 | 0.536 | |
 | water | 20.2 | 0.512 | ours has a tall fogged wall left of centre that Bliss doesn't (open river with trees): far-grid/import suspect, debug 7 next; plus heavy warm haze |
 | cave | 8.2 | 0.890 | |
 
-Leads from m1: rain fog density and colour (largest single gap), cloud cover at dawn (weather/cloud pins), the water pose's phantom wall.
+Leads from m1, after a look in the region files:
+- **rain (void in m1, moved for m1r):** the vista stands in badlands, where Minecraft never rains (its dry biomes; Bliss's rain fog is gated by them too, noPuddleAreas), while our `/weather rain` rains everywhere for its time (`mods/base/src/weather.rs`). So Bliss drew a clear day under rain clouds and ours a full rain: a setup gap, not a look gap. The rain pose moves to plains at 1188.5 124 660.5, yaw 150, pitch 8 (640 blocks of generated, rainy biomes ahead; picked from `biomes.json`, the section-4 biome per chunk); chain_ad shoots it on both sides as m1r, which replaces m1's rain in the means.
+- **dawn, dawn_vista, noon skies:** the series keeps the demo series' pins, and ours runs with clouds off (compare mode) while Bliss draws its clouds: the cumulus over the sun at dawn is a pin, not a gap.
+- **water's wall and the vistas' snow peaks (RTX):** the region file has flat land at y 60-70 left of the water pose, and the chunks from x 1232, z 240 on were never generated; our engine fills ungenerated chunks with its own worldgen (a tall wall there, snowy peaks past the vista's z 2044 edge), while Minecraft generates them with vanilla's when Bliss stands there. Sent to RTX: re-import from the save the Bliss runs filled, or pre-generate.
 
 ## Open leads (11-26)
 
