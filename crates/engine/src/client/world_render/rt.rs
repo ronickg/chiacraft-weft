@@ -630,7 +630,7 @@ impl WorldRenderer {
     /// the air's share, is written): a denoiser adds it. Nothing without the traced scene, the pack's
     /// path tracer and the G-buffer. `debug`: 0 the picture, 1 albedo, 2 normals, 3 direct light,
     /// 4 the bounce, 5 the specular light, 6 the radiance cache, 7 the picture with a line where
-    /// tracing ends.
+    /// tracing ends. Whether it traced.
     #[allow(clippy::too_many_arguments)]
     pub fn path_trace(
         &mut self,
@@ -642,17 +642,17 @@ impl WorldRenderer {
         size: (u32, u32),
         debug: u32,
         denoised: bool,
-    ) {
+    ) -> bool {
         let (Some([cs, fs, resolve, _]), true, Some(page), Some((albedo, normal, spec, gb_size))) = (
             self.pt_pipes,
             self.rt_traced() || self.rt_reflects() || self.rt.is_some(),
             self.faces.pages.first().map(|p| p.0),
             self.gb_images,
         ) else {
-            return;
+            return false;
         };
         if !self.rt_compiled || self.buffers.is_none() || gb_size != size {
-            return;
+            return false;
         }
         let n = size.0 * size.1;
         // On the GPU only, one a frame slot, grown to the world's size: three texels a pixel.
@@ -747,6 +747,7 @@ impl WorldRenderer {
         list.draw(3, 1);
         list.push(Cmd::EndPass);
         crate::diag::probe(list, "pt_composite");
+        true
     }
 
     /// The image a denoiser writes its denoised light into (diffuse x albedo + specular x
