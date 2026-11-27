@@ -830,6 +830,7 @@ fn pt_block_direct(world: vec3<f32>, rel: vec3<f32>, n: vec3<f32>, ng: vec3<f32>
     // drawn a lamp of this one's, and counted it diluted every lamp its reservoir passed on. The
     // storeroom's lamps' light settled at a sixth of no reuse within 30 s with no visibility in the
     // reuse at all (d16, eye held); a model of the chain gave 0.5 that way and 0.99 counted by list.
+    // It changed nothing in the game (d18: 15.1 against 14.8): kept for A/B.
     let det = (pt.flags & 1024u) != 0u;
     let lists = (pt.flags & 2048u) != 0u;
     var listed_here = true;
@@ -1205,7 +1206,8 @@ fn cs_trace(@builtin(global_invocation_id) id: vec3<u32>) {
             let e = pt_block_direct(h.world, h.rel, n, ng, lift, px, id.y * pt.size.x + id.x, vec2<i32>(id.xy), PT_NEE_SUM * dot(block, vec3(0.2126, 0.7152, 0.0722)));
             block_vis = vec2(select(0.0, 1.0, max(e.r, max(e.g, e.b)) > 0.0), e.a);
             if e.a > 0.5 {
-                direct = pt_nee_near_cap(e.rgb, block, PT_NEE_NEAR);
+                // (`core:pt_nee_near_cap` 0, flags bit 12 clear: uncapped, for A/B.)
+                direct = select(e.rgb, pt_nee_near_cap(e.rgb, block, PT_NEE_NEAR), (pt.flags & 4096u) != 0u);
                 diffuse += direct - block;
             } else {
                 direct = block;
