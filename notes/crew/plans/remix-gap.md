@@ -126,7 +126,7 @@ the runtime's `rtx.conf` and per-situation profile confs. Values as shipped:
 | Frozen lake through the ice cave's opening | More detail than vanilla's dark water. | rtx-parity |
 | Stand-ins | Pointed dripstone, leaf litter, rails, ladders, candles, beds (air); fences and walls (full blocks); sculk sensors (stone). Missing-block batches 1-5 are in the branch but not yet seen in a run. | rtx-parity (the missing-blocks batches) |
 | Far crowns and DH slices | Distant terrain is off in stage A shots; the far crown file and slices are its work. | Distant terrain builder |
-| Demo world's missing chunks (water pose x >= 1232, z >= 240; vista peaks) | `build_gen.sh` merges the Bliss run's saved world into `E:\stageA\demo_world_gen` and exports DH; waits for `bliss_m2_save` (Bliss's m2b). | rtx-parity with Bliss builder |
+| Demo world's missing chunks (water pose x >= 1232, z >= 240; vista peaks) | **Built 11-27 02:53:** `E:\stageA\demo_world_gen` = demo_world + 3,275 chunks of `bliss_m2_save` + `dh0.bin` (23,040 sections); Bliss's runs import it. Its DH data is real (with trees) only round the generated chunks; elsewhere coarse fill without features (lod-ab, 11-27), so far forests and the pink peaks need a save whose DH generator mode was FEATURES, then `build_gen.sh` again. | rtx-parity with Bliss builder |
 | Bliss's trunk cells (x~298, z~73, y 156-199) | Their build lacks d3a3b68b2, so they see stored open-sky light; recheck on a build with the fixes. | Bliss builder, rtx-parity confirms |
 | A cube saved at the loaded edge lacks side light | Possible (Weft bug) row, later. | rtx-parity, after stage A |
 | Moon phase | `--mc-moon` matches; stage A shots unaffected. | done |
