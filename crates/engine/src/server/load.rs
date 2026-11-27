@@ -75,6 +75,12 @@ impl Server {
             sh.gen_ns.load(Ordering::Relaxed) as f64 / n,
             sh.insert_ns.load(Ordering::Relaxed) as f64 / put.max(1) as f64 / 1000.0,
         );
+        if let Some(t) = content().dims.first().and_then(|d| d.terrain.as_ref()) {
+            static PEAK: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+            let (n, bytes) = t.cached();
+            let peak = PEAK.fetch_max(bytes, Ordering::Relaxed).max(bytes);
+            log::debug!(target: "load", "terrain column cache: {n} cube columns, {:.1} MB (peak {:.1} MB)", bytes as f64 / 1e6, peak as f64 / 1e6);
+        }
         for dim in 0..4u32.min(content().dims.len() as u32) {
             let costs = crate::features::feature_costs(content(), dim, 12);
             if !costs.is_empty() {
