@@ -580,10 +580,11 @@ impl Storage {
             .iter()
             .enumerate()
             .map(|(dim, dir)| {
-                let mut tops = crate::server::lod_tops::DimTops::read(&dir.join("lod.bin"), &mut |w| ids.runtime_id(w));
+                // chiacraft: one file per region under `lod/` (`DimTops::write`), not one `lod.bin`.
+                let mut tops = crate::server::lod_tops::DimTops::read(dir, &|w| ids.runtime_id(w));
                 // chiacraft: the far columns as last saved, when they still fit (`read_index`).
                 tops.index_key = crate::server::lod_tops::index_key(c, dim as u32, meta.seed);
-                tops.read_index(&dir.join("lod_index.bin"), &mut |w| ids.runtime_id(w));
+                tops.read_index(dir, &|w| ids.runtime_id(w));
                 tops
             })
             .collect();
@@ -774,8 +775,8 @@ impl Storage {
         let c = crate::content::content();
         for (dim, tops) in self.lod.iter_mut().enumerate() {
             let ids = &mut self.ids;
-            tops.write(&self.dim_dirs[dim].join("lod.bin"), &mut |s| ids.world_id(c, s));
-            tops.write_index(&self.dim_dirs[dim].join("lod_index.bin"), &mut |s| ids.world_id(c, s));
+            tops.write(&self.dim_dirs[dim], &mut |s| ids.world_id(c, s));
+            tops.write_index(&self.dim_dirs[dim], &mut |s| ids.world_id(c, s));
         }
         self.ids.save(&self.meta.dir);
         self.meta.last_played = now_secs();

@@ -144,17 +144,23 @@ pub struct DimTops {
     changed: Vec<IVec2>,
     edited_scatter: FxHashMap<IVec2, Vec<u32>>,
     rebuild: Rebuild,
-    dirty: bool,
+    /// chiacraft: the regions (`region`) whose runs changed since `write`: only their files are
+    /// written again (upstream wrote every run of the dimension again, as one file).
+    dirty: FxHashSet<IVec2>,
     checks: Checks,
-    /// chiacraft: `columns` and `edited_scatter` changed since `write_index`.
-    index_dirty: bool,
+    /// chiacraft: the regions whose `columns` or `edited_scatter` changed since `write_index`.
+    index_dirty: FxHashSet<IVec2>,
+    /// chiacraft: every region's index is written again (after a rebuild).
+    index_all: bool,
+    /// chiacraft: the regions with an index file on disk.
+    index_files: FxHashSet<IVec2>,
     /// chiacraft: the index came from `lod_index.bin`: the cubes saved unchecked are checked
     /// at the first `request` (as a rebuild does).
     recheck: bool,
-    /// chiacraft: a hash of `lod.bin` as last read or written: the index is only used with
-    /// the runs it was worked out from.
-    file_hash: u64,
-    /// chiacraft: the `file_hash` the index on disk was written with.
+    /// chiacraft: a hash of each region's run file as last read or written: the index is only
+    /// used with the runs it was worked out from (`runs_hash`).
+    file_hash: FxHashMap<IVec2, u64>,
+    /// chiacraft: the `runs_hash` the index on disk was written with.
     index_hash: u64,
     /// chiacraft: what the index depends on besides the runs (`index_key`).
     pub index_key: u64,
@@ -274,7 +280,7 @@ impl DimTops {
             .entry(col)
             .or_default()
             .insert(pos.y, tops.clone());
-        self.dirty = true;
+        self.dirty.insert(region(col));
         self.check(dim, seed, pos, tops);
     }
 
@@ -283,11 +289,13 @@ impl DimTops {
     pub fn saved_imported(&mut self, c: &Content, pos: IVec3, cube: &Cube) {
         let mut tops = tops_of(c, cube, &[None, None, None, None]);
         (tops.differs, tops.checked) = ([u64::MAX; 4], true);
+        let col = IVec2::new(pos.x, pos.z);
         Arc::make_mut(&mut self.cubes)
-            .entry(IVec2::new(pos.x, pos.z))
+            .entry(col)
             .or_default()
             .insert(pos.y, Arc::new(tops));
-        (self.dirty, self.imported) = (true, true);
+        self.dirty.insert(region(col));
+        self.imported = true;
         // Worked out whole at the first request (`request`), from all of them.
         self.rebuild = Rebuild::Deferred;
     }
@@ -326,7 +334,7 @@ impl DimTops {
             let cubes = Arc::make_mut(&mut self.cubes);
             let list = cubes.get_mut(&col).expect("checked above");
             list.insert(pos.y, Arc::new(now));
-            self.dirty = true;
+            self.dirty.insert(region(col));
             // An untouched cube under no touched column changes nothing sent.
             if before != [0; 4] || list.values().any(|t| t.differs != [0; 4]) {
                 done.push(pos);
@@ -460,7 +468,7 @@ impl DimTops {
         self.rebuild = Rebuild::Ready;
         self.columns = snapshot.columns;
         self.edited_scatter = snapshot.edited_scatter;
-        self.index_dirty = true;
+        self.index_all = true;
         self.refresh_saved(c, dim, seed, saved);
         self.changed.clear();
         log::info!("rebuilt saved LOD for dimension {dim}: {} columns", self.columns.len());
@@ -527,7 +535,7 @@ impl DimTops {
         if edited == was_edited {
             return;
         }
-        self.index_dirty = true;
+        self.index_dirty.insert(origin.div_euclid(IVec2::splat(REGION_BLOCKS)));
         if edited {
             let marks = self.edited_scatter.entry(origin).or_default();
             marks.push(f.id);
@@ -559,13 +567,13 @@ impl DimTops {
                 Some(now) if self.columns.get(&p) != Some(&now) => {
                     self.columns.insert(p, now);
                     self.changed.push(p);
-                    self.index_dirty = true;
+                    self.index_dirty.insert(p.div_euclid(IVec2::splat(REGION_BLOCKS)));
                 }
                 Some(_) => {}
                 None => {
                     if self.columns.remove(&p).is_some() {
                         self.changed.push(p);
-                        self.index_dirty = true;
+                        self.index_dirty.insert(p.div_euclid(IVec2::splat(REGION_BLOCKS)));
                     }
                 }
             }
@@ -745,117 +753,169 @@ impl DimTops {
             .collect()
     }
 
-    /// Written by world ids, lz4 packed.
-    pub fn write(&mut self, path: &Path, world_id: &mut impl FnMut(u32) -> u32) {
-        if !self.dirty {
+    /// chiacraft: written by world ids under `dir/lod`, one lz4-packed file per region
+    /// (`region`, 32 × 32 chunk columns), and only the regions whose runs changed. Upstream
+    /// packed every run of the dimension into one `lod.bin` and wrote all of it at each save:
+    /// 3 s a save at 22,000 imported chunks (1.5 GB unpacked); and past 4 GB unpacked (about
+    /// 60,000 chunks) the u32 size in front of it wrapped, so the next load lost every run
+    /// without a word (lod-ab 11-27: a 208,000-chunk world came back with none).
+    pub fn write(&mut self, dir: &Path, world_id: &mut impl FnMut(u32) -> u32) {
+        use rayon::prelude::*;
+        if self.dirty.is_empty() {
             return;
         }
-        self.dirty = false;
-        let mut b: Vec<u8> = MAGIC.to_vec();
-        for (col, list) in self.cubes.iter() {
-            for (y, tops) in list {
-                for v in [col.x, *y, col.y] {
-                    b.extend_from_slice(&v.to_le_bytes());
-                }
-                b.push(tops.checked as u8);
-                for m in tops.differs {
-                    b.extend_from_slice(&m.to_le_bytes());
-                }
-                for i in 0..256 {
-                    let rs = tops.column(i);
-                    b.push(rs.len() as u8);
-                    for r in rs {
-                        b.extend_from_slice(&[r.bottom as u8, r.top as u8]);
-                        b.extend_from_slice(&world_id(r.block).to_le_bytes());
-                        b.extend_from_slice(&r.light.to_le_bytes());
+        let dirty = std::mem::take(&mut self.dirty);
+        let lod = dir.join("lod");
+        let _ = std::fs::create_dir_all(&lod);
+        // chiacraft (test only): an imported world stays one on the next load (`imported`).
+        if self.imported {
+            let _ = std::fs::write(lod.join("imported"), b"");
+        }
+        let mut bodies = Vec::with_capacity(dirty.len());
+        for &r in &dirty {
+            let mut b: Vec<u8> = MAGIC.to_vec();
+            for i in 0..REGION * REGION {
+                let col = r * REGION + IVec2::new(i % REGION, i / REGION);
+                let Some(list) = self.cubes.get(&col) else { continue };
+                for (y, tops) in list {
+                    for v in [col.x, *y, col.y] {
+                        b.extend_from_slice(&v.to_le_bytes());
+                    }
+                    b.push(tops.checked as u8);
+                    for m in tops.differs {
+                        b.extend_from_slice(&m.to_le_bytes());
+                    }
+                    for i in 0..256 {
+                        let rs = tops.column(i);
+                        b.push(rs.len() as u8);
+                        for r in rs {
+                            b.extend_from_slice(&[r.bottom as u8, r.top as u8]);
+                            b.extend_from_slice(&world_id(r.block).to_le_bytes());
+                            b.extend_from_slice(&r.light.to_le_bytes());
+                        }
                     }
                 }
             }
+            bodies.push((r, b));
         }
-        if let Some(dir) = path.parent() {
-            let _ = std::fs::create_dir_all(dir);
-        }
-        // chiacraft (test only): an imported world stays one on the next load (`imported`).
-        if self.imported {
-            let _ = std::fs::write(path.with_file_name("lod_imported"), b"");
-        }
-        let packed = lz4_flex::compress_prepend_size(&b);
-        self.file_hash = file_hash(&packed);
-        if let Err(e) = std::fs::write(path, packed) {
-            log::error!("saving {}: {e}", path.display());
-        }
-    }
-
-    /// Read the saved runs. A file of another layout is left out: its
-    /// columns come back as their cubes are saved again.
-    pub fn read(path: &Path, runtime_id: &mut impl FnMut(u32) -> u32) -> DimTops {
-        let Some((b, hash)) = std::fs::read(path)
-            .ok()
-            .and_then(|raw| Some((lz4_flex::decompress_size_prepended(&raw).ok()?, file_hash(&raw))))
-        else {
-            return DimTops::default();
-        };
-        let Some(mut r) = b.strip_prefix(MAGIC) else { return DimTops::default() };
-        let mut cubes = FxHashMap::<_, BTreeMap<_, _>>::default();
-        let u32_ = |r: &mut &[u8]| -> Option<u32> {
-            let (v, rest) = r.split_first_chunk::<4>()?;
-            *r = rest;
-            Some(u32::from_le_bytes(*v))
-        };
-        let u8_ = |r: &mut &[u8]| -> Option<u8> {
-            let (v, rest) = r.split_first()?;
-            *r = rest;
-            Some(*v)
-        };
-        'cubes: while !r.is_empty() {
-            let (Some(x), Some(y), Some(z)) = (u32_(&mut r), u32_(&mut r), u32_(&mut r)) else { break };
-            let Some(checked) = u8_(&mut r) else { break };
-            let mut differs = [0u64; 4];
-            for m in &mut differs {
-                let Some((v, rest)) = r.split_first_chunk::<8>() else { break 'cubes };
-                (*m, r) = (u64::from_le_bytes(*v), rest);
-            }
-            let mut at = Box::new([0u16; 257]);
-            let mut runs = Vec::new();
-            for i in 0..256 {
-                at[i] = runs.len() as u16;
-                let Some(n) = u8_(&mut r) else { break 'cubes };
-                for _ in 0..n {
-                    let (Some(lo), Some(hi), Some(block), Some(light)) = (u8_(&mut r), u8_(&mut r), u32_(&mut r), u32_(&mut r)) else {
-                        break 'cubes;
-                    };
-                    runs.push(Span { bottom: lo as i32, top: hi as i32, block: runtime_id(block), light });
+        let written: Vec<(IVec2, Result<Option<u64>, ()>)> = bodies
+            .into_par_iter()
+            .map(|(r, b)| {
+                let path = lod.join(format!("r.{}.{}.bin", r.x, r.y));
+                if b.len() == MAGIC.len() {
+                    let _ = std::fs::remove_file(&path);
+                    return (r, Ok(None));
+                }
+                let packed = lz4_flex::compress_prepend_size(&b);
+                let hash = file_hash(&packed);
+                match std::fs::write(&path, packed) {
+                    Ok(()) => (r, Ok(Some(hash))),
+                    Err(e) => {
+                        log::error!("saving {}: {e}", path.display());
+                        (r, Err(()))
+                    }
+                }
+            })
+            .collect();
+        for (r, w) in written {
+            match w {
+                Ok(Some(h)) => {
+                    self.file_hash.insert(r, h);
+                }
+                Ok(None) => {
+                    self.file_hash.remove(&r);
+                }
+                // Tried again at the next save.
+                Err(()) => {
+                    self.dirty.insert(r);
                 }
             }
-            at[256] = runs.len() as u16;
-            cubes
-                .entry(IVec2::new(x as i32, z as i32))
-                .or_default()
-                .insert(y as i32, Arc::new(CubeTops { at, runs, differs, checked: checked != 0 }));
         }
-        let rebuild = if cubes.is_empty() { Rebuild::Ready } else { Rebuild::Deferred };
-        let imported = path.with_file_name("lod_imported").exists();
-        DimTops { cubes: Arc::new(cubes), rebuild, file_hash: hash, imported, ..DimTops::default() }
     }
 
-    /// chiacraft: saves `columns` and `edited_scatter` beside the runs (`lod_index.bin`), so the
-    /// next load takes them as they are instead of working them out again from every saved
-    /// cube (a world's 208,000 chunks took minutes). Written when they changed and are whole
-    /// (not while a rebuild runs); by world ids, lz4 packed.
-    pub fn write_index(&mut self, path: &Path, world_id: &mut impl FnMut(u32) -> u32) {
-        // Also when only the runs were written again (a cube saved, its check still to come):
-        // the index names the runs it goes with.
-        if !(self.index_dirty || self.index_hash != self.file_hash) || !matches!(self.rebuild, Rebuild::Ready) {
+    /// Read the saved runs, every region on its own core. A file of another layout is left
+    /// out: its columns come back as their cubes are saved again.
+    pub fn read(dir: &Path, runtime_id: &(impl Fn(u32) -> u32 + Sync)) -> DimTops {
+        use rayon::prelude::*;
+        let t0 = std::time::Instant::now();
+        let lod = dir.join("lod");
+        let files = region_files(&lod, "r");
+        type Part = (IVec2, u64, Vec<(IVec2, i32, CubeTops)>);
+        let parts: Vec<Part> = files
+            .par_iter()
+            .filter_map(|(r, path)| {
+                let raw = std::fs::read(path).ok()?;
+                let b = lz4_flex::decompress_size_prepended(&raw).ok()?;
+                Some((*r, file_hash(&raw), parse_runs(b.strip_prefix(MAGIC)?, runtime_id)))
+            })
+            .collect();
+        let mut cubes = FxHashMap::<_, BTreeMap<_, _>>::default();
+        let mut file_hash = FxHashMap::default();
+        let mut n = 0;
+        for (r, hash, list) in parts {
+            file_hash.insert(r, hash);
+            n += list.len();
+            for (col, y, tops) in list {
+                cubes.entry(col).or_default().insert(y, Arc::new(tops));
+            }
+        }
+        if !files.is_empty() {
+            log::info!("saved LOD runs read: {} cubes from {} regions in {:.2} s", n, file_hash.len(), t0.elapsed().as_secs_f32());
+        }
+        let rebuild = if cubes.is_empty() { Rebuild::Ready } else { Rebuild::Deferred };
+        let imported = lod.join("imported").exists();
+        DimTops { cubes: Arc::new(cubes), rebuild, file_hash, imported, ..DimTops::default() }
+    }
+
+    /// chiacraft: what the runs on disk are, every region's file hash together.
+    fn runs_hash(&self) -> u64 {
+        use std::hash::Hasher;
+        let mut list: Vec<_> = self.file_hash.iter().map(|(r, h)| (r.x, r.y, *h)).collect();
+        list.sort_unstable();
+        let mut h = rustc_hash::FxHasher::default();
+        for (x, z, f) in list {
+            h.write_i32(x);
+            h.write_i32(z);
+            h.write_u64(f);
+        }
+        h.finish()
+    }
+
+    /// chiacraft: saves `columns` and `edited_scatter` beside the runs, so the next load takes
+    /// them as they are instead of working them out again from every saved cube (minutes at
+    /// 208,000 chunks). Like the runs, one file per region (`i.<x>.<z>.bin`), only those that
+    /// changed; and `index.bin`, naming them with the runs and content they were worked out
+    /// from, written last. Written when whole (not while a rebuild runs); by world ids.
+    pub fn write_index(&mut self, dir: &Path, world_id: &mut impl FnMut(u32) -> u32) {
+        use rayon::prelude::*;
+        if !matches!(self.rebuild, Rebuild::Ready) {
             return;
         }
-        (self.index_dirty, self.index_hash) = (false, self.file_hash);
-        let t0 = std::time::Instant::now();
-        let mut b: Vec<u8> = INDEX_MAGIC.to_vec();
-        let mut id = |s: u32| if s == 0 || s == u32::MAX { s } else { world_id(s) };
-        for v in [self.index_key, self.file_hash, self.columns.len() as u64, self.edited_scatter.len() as u64] {
-            b.extend_from_slice(&v.to_le_bytes());
+        // Also when only the runs were written again (a cube saved, its check still to come):
+        // the index names the runs it goes with.
+        let hash = self.runs_hash();
+        if !self.index_all && self.index_dirty.is_empty() && self.index_hash == hash {
+            return;
         }
+        let t0 = std::time::Instant::now();
+        let lod = dir.join("lod");
+        let _ = std::fs::create_dir_all(&lod);
+        let manifest = lod.join("index.bin");
+        // Gone while the regions are written: a save cut short leaves no index, not a wrong one.
+        let _ = std::fs::remove_file(&manifest);
+        let all = std::mem::take(&mut self.index_all);
+        let dirty = std::mem::take(&mut self.index_dirty);
+        let mut id = |s: u32| if s == 0 || s == u32::MAX { s } else { world_id(s) };
+        // Per region: its columns' bytes and count, its marks' bytes and count.
+        let mut bodies: FxHashMap<IVec2, (Vec<u8>, u64, Vec<u8>, u64)> = FxHashMap::default();
+        let of = |p: IVec2| p.div_euclid(IVec2::splat(REGION_BLOCKS));
         for col in self.columns.values() {
+            let r = of(IVec2::new(col.x, col.z));
+            if !(all || dirty.contains(&r)) {
+                continue;
+            }
+            let (b, n, _, _) = bodies.entry(r).or_default();
+            *n += 1;
             for v in [col.x as u32, col.z as u32, col.y as u32, id(col.top), id(col.under), col.light] {
                 b.extend_from_slice(&v.to_le_bytes());
             }
@@ -871,6 +931,12 @@ impl DimTops {
             }
         }
         for (p, marks) in &self.edited_scatter {
+            let r = of(*p);
+            if !(all || dirty.contains(&r)) {
+                continue;
+            }
+            let (_, _, b, n) = bodies.entry(r).or_default();
+            *n += 1;
             for v in [p.x as u32, p.y as u32] {
                 b.extend_from_slice(&v.to_le_bytes());
             }
@@ -879,89 +945,207 @@ impl DimTops {
                 b.extend_from_slice(&f.to_le_bytes());
             }
         }
-        if let Some(dir) = path.parent() {
-            let _ = std::fs::create_dir_all(dir);
+        // Regions written that now hold nothing: their files go.
+        let emptied: Vec<IVec2> = self
+            .index_files
+            .iter()
+            .filter(|r| (all || dirty.contains(r)) && !bodies.contains_key(r))
+            .copied()
+            .collect();
+        for r in emptied {
+            let _ = std::fs::remove_file(lod.join(format!("i.{}.{}.bin", r.x, r.y)));
+            self.index_files.remove(&r);
         }
-        if let Err(e) = std::fs::write(path, lz4_flex::compress_prepend_size(&b)) {
-            log::error!("saving {}: {e}", path.display());
+        let failed = bodies
+            .par_iter()
+            .map(|(r, (cols, n_cols, marks, n_marks))| {
+                let mut b = Vec::with_capacity(INDEX_MAGIC.len() + 16 + cols.len() + marks.len());
+                b.extend_from_slice(INDEX_MAGIC);
+                b.extend_from_slice(&n_cols.to_le_bytes());
+                b.extend_from_slice(&n_marks.to_le_bytes());
+                b.extend_from_slice(cols);
+                b.extend_from_slice(marks);
+                let path = lod.join(format!("i.{}.{}.bin", r.x, r.y));
+                std::fs::write(&path, lz4_flex::compress_prepend_size(&b))
+                    .map_err(|e| log::error!("saving {}: {e}", path.display()))
+                    .is_err()
+            })
+            .filter(|&f| f)
+            .count();
+        self.index_files.extend(bodies.keys().copied());
+        if failed > 0 {
+            // No manifest: the next load works the index out again; this run writes it all again.
+            self.index_all = true;
+            return;
         }
-        log::info!("saved LOD index written: {} columns in {:.2} s", self.columns.len(), t0.elapsed().as_secs_f32());
+        let mut m = INDEX_MAGIC.to_vec();
+        for v in [self.index_key, hash, self.index_files.len() as u64] {
+            m.extend_from_slice(&v.to_le_bytes());
+        }
+        for r in &self.index_files {
+            m.extend_from_slice(&r.x.to_le_bytes());
+            m.extend_from_slice(&r.y.to_le_bytes());
+        }
+        if let Err(e) = std::fs::write(&manifest, m) {
+            log::error!("saving {}: {e}", manifest.display());
+            self.index_all = true;
+            return;
+        }
+        self.index_hash = hash;
+        log::info!(
+            "saved LOD index written: {} of {} regions ({} columns in all) in {:.2} s",
+            bodies.len(), self.index_files.len(), self.columns.len(), t0.elapsed().as_secs_f32()
+        );
     }
 
     /// chiacraft: takes the saved index (`write_index`) when it was worked out from these runs
-    /// with this content, seed and build; else the first `request` rebuilds it as before.
-    pub fn read_index(&mut self, path: &Path, runtime_id: &mut impl FnMut(u32) -> u32) {
+    /// with this content and seed; else the first `request` rebuilds it as before.
+    pub fn read_index(&mut self, dir: &Path, runtime_id: &(impl Fn(u32) -> u32 + Sync)) {
+        use rayon::prelude::*;
         if !matches!(self.rebuild, Rebuild::Deferred) {
             return;
         }
         let t0 = std::time::Instant::now();
-        let Some(b) = std::fs::read(path)
-            .ok()
-            .and_then(|raw| lz4_flex::decompress_size_prepended(&raw).ok())
-        else {
-            return;
-        };
-        let Some(mut r) = b.strip_prefix(INDEX_MAGIC) else { return };
-        let u64_ = |r: &mut &[u8]| -> Option<u64> {
-            let (v, rest) = r.split_first_chunk::<8>()?;
-            *r = rest;
-            Some(u64::from_le_bytes(*v))
-        };
-        let u32_ = |r: &mut &[u8]| -> Option<u32> {
-            let (v, rest) = r.split_first_chunk::<4>()?;
-            *r = rest;
-            Some(u32::from_le_bytes(*v))
-        };
-        let u8_ = |r: &mut &[u8]| -> Option<u8> {
-            let (v, rest) = r.split_first()?;
-            *r = rest;
-            Some(*v)
-        };
-        let (Some(key), Some(hash), Some(n_cols), Some(n_marks)) = (u64_(&mut r), u64_(&mut r), u64_(&mut r), u64_(&mut r)) else { return };
-        if key != self.index_key || hash != self.file_hash {
+        let lod = dir.join("lod");
+        let Ok(m) = std::fs::read(lod.join("index.bin")) else { return };
+        let Some(mut r) = m.strip_prefix(INDEX_MAGIC) else { return };
+        let (Some(key), Some(hash), Some(n)) = (take_u64(&mut r), take_u64(&mut r), take_u64(&mut r)) else { return };
+        if key != self.index_key || hash != self.runs_hash() {
             log::info!("saved LOD index not used: worked out for {}", if key != self.index_key { "another index version, content or seed" } else { "other saved runs" });
             return;
         }
-        let mut id = |s: u32| if s == 0 || s == u32::MAX { s } else { runtime_id(s) };
-        let mut parse = || -> Option<(FxHashMap<IVec2, LodColumn>, FxHashMap<IVec2, Vec<u32>>)> {
-            let mut columns = FxHashMap::default();
-            columns.reserve(n_cols as usize);
-            for _ in 0..n_cols {
-                let (x, z, y) = (u32_(&mut r)? as i32, u32_(&mut r)? as i32, u32_(&mut r)? as i32);
-                let (top, under, light) = (id(u32_(&mut r)?), id(u32_(&mut r)?), u32_(&mut r)?);
-                let mut spans = Vec::new();
-                for _ in 0..u8_(&mut r)? {
-                    let (bottom, top) = (u32_(&mut r)? as i32, u32_(&mut r)? as i32);
-                    spans.push(Span { bottom, top, block: id(u32_(&mut r)?), light: u32_(&mut r)? });
+        let mut regions = Vec::with_capacity(n as usize);
+        for _ in 0..n {
+            let (Some(x), Some(z)) = (take_u32(&mut r), take_u32(&mut r)) else { return };
+            regions.push(IVec2::new(x as i32, z as i32));
+        }
+        let id = |s: u32| if s == 0 || s == u32::MAX { s } else { runtime_id(s) };
+        type Part = (Vec<(IVec2, LodColumn)>, Vec<(IVec2, Vec<u32>)>);
+        let parts: Option<Vec<Part>> = regions
+            .par_iter()
+            .map(|reg| {
+                let raw = std::fs::read(lod.join(format!("i.{}.{}.bin", reg.x, reg.y))).ok()?;
+                let b = lz4_flex::decompress_size_prepended(&raw).ok()?;
+                let mut r = b.strip_prefix(INDEX_MAGIC)?;
+                let (n_cols, n_marks) = (take_u64(&mut r)?, take_u64(&mut r)?);
+                let mut columns = Vec::with_capacity(n_cols as usize);
+                for _ in 0..n_cols {
+                    let (x, z, y) = (take_u32(&mut r)? as i32, take_u32(&mut r)? as i32, take_u32(&mut r)? as i32);
+                    let (top, under, light) = (id(take_u32(&mut r)?), id(take_u32(&mut r)?), take_u32(&mut r)?);
+                    let mut spans = Vec::new();
+                    for _ in 0..take_u8(&mut r)? {
+                        let (bottom, top) = (take_u32(&mut r)? as i32, take_u32(&mut r)? as i32);
+                        spans.push(Span { bottom, top, block: id(take_u32(&mut r)?), light: take_u32(&mut r)? });
+                    }
+                    let mut removed_scatter = Vec::new();
+                    for _ in 0..take_u8(&mut r)? {
+                        removed_scatter.push(take_u32(&mut r)?);
+                    }
+                    columns.push((IVec2::new(x, z), LodColumn { x, z, y, top, under, light, spans, removed_scatter }));
                 }
-                let mut removed_scatter = Vec::new();
-                for _ in 0..u8_(&mut r)? {
-                    removed_scatter.push(u32_(&mut r)?);
+                let mut marks = Vec::with_capacity(n_marks as usize);
+                for _ in 0..n_marks {
+                    let p = IVec2::new(take_u32(&mut r)? as i32, take_u32(&mut r)? as i32);
+                    let mut ids = Vec::new();
+                    for _ in 0..take_u8(&mut r)? {
+                        ids.push(take_u32(&mut r)?);
+                    }
+                    marks.push((p, ids));
                 }
-                columns.insert(IVec2::new(x, z), LodColumn { x, z, y, top, under, light, spans, removed_scatter });
-            }
-            let mut marks = FxHashMap::default();
-            for _ in 0..n_marks {
-                let p = IVec2::new(u32_(&mut r)? as i32, u32_(&mut r)? as i32);
-                let mut ids = Vec::new();
-                for _ in 0..u8_(&mut r)? {
-                    ids.push(u32_(&mut r)?);
-                }
-                marks.insert(p, ids);
-            }
-            r.is_empty().then_some((columns, marks))
-        };
-        let Some((columns, marks)) = parse() else {
-            log::warn!("saved LOD index {} is cut short; rebuilding it", path.display());
+                r.is_empty().then_some((columns, marks))
+            })
+            .collect();
+        let Some(parts) = parts else {
+            log::warn!("saved LOD index in {} is missing or cut short; rebuilding it", lod.display());
             return;
         };
+        let (mut columns, mut marks) = (FxHashMap::default(), FxHashMap::default());
+        columns.reserve(parts.iter().map(|p| p.0.len()).sum());
+        for (c, m) in parts {
+            columns.extend(c);
+            marks.extend(m);
+        }
         (self.columns, self.edited_scatter) = (columns, marks);
         (self.rebuild, self.recheck, self.index_hash) = (Rebuild::Ready, true, hash);
-        log::info!("saved LOD index read: {} columns in {:.2} s", self.columns.len(), t0.elapsed().as_secs_f32());
+        self.index_files = regions.into_iter().collect();
+        log::info!(
+            "saved LOD index read: {} columns from {} regions in {:.2} s",
+            self.columns.len(), self.index_files.len(), t0.elapsed().as_secs_f32()
+        );
     }
 }
 
-const INDEX_MAGIC: &[u8] = b"LIX1";
+const INDEX_MAGIC: &[u8] = b"LIX2";
+
+/// chiacraft: chunk columns across a region of saved runs and index (`DimTops::write`), and
+/// blocks across it.
+const REGION: i32 = 32;
+const REGION_BLOCKS: i32 = REGION * 16;
+
+/// chiacraft: the region of chunk column `col`.
+fn region(col: IVec2) -> IVec2 {
+    col.div_euclid(IVec2::splat(REGION))
+}
+
+/// chiacraft: the region files `<kind>.<x>.<z>.bin` in `dir`.
+fn region_files(dir: &Path, kind: &str) -> Vec<(IVec2, std::path::PathBuf)> {
+    let Ok(list) = std::fs::read_dir(dir) else { return Vec::new() };
+    list.flatten()
+        .filter_map(|e| {
+            let name = e.file_name().into_string().ok()?;
+            let rest = name.strip_prefix(kind)?.strip_prefix('.')?.strip_suffix(".bin")?;
+            let (x, z) = rest.split_once('.')?;
+            Some((IVec2::new(x.parse().ok()?, z.parse().ok()?), e.path()))
+        })
+        .collect()
+}
+
+fn take_u64(r: &mut &[u8]) -> Option<u64> {
+    let (v, rest) = r.split_first_chunk::<8>()?;
+    *r = rest;
+    Some(u64::from_le_bytes(*v))
+}
+
+fn take_u32(r: &mut &[u8]) -> Option<u32> {
+    let (v, rest) = r.split_first_chunk::<4>()?;
+    *r = rest;
+    Some(u32::from_le_bytes(*v))
+}
+
+fn take_u8(r: &mut &[u8]) -> Option<u8> {
+    let (v, rest) = r.split_first()?;
+    *r = rest;
+    Some(*v)
+}
+
+/// The cubes of one run file (after `MAGIC`): as many as are whole.
+fn parse_runs(mut r: &[u8], runtime_id: &impl Fn(u32) -> u32) -> Vec<(IVec2, i32, CubeTops)> {
+    let mut out = Vec::new();
+    'cubes: while !r.is_empty() {
+        let (Some(x), Some(y), Some(z)) = (take_u32(&mut r), take_u32(&mut r), take_u32(&mut r)) else { break };
+        let Some(checked) = take_u8(&mut r) else { break };
+        let mut differs = [0u64; 4];
+        for m in &mut differs {
+            let Some(v) = take_u64(&mut r) else { break 'cubes };
+            *m = v;
+        }
+        let mut at = Box::new([0u16; 257]);
+        let mut runs = Vec::new();
+        for i in 0..256 {
+            at[i] = runs.len() as u16;
+            let Some(n) = take_u8(&mut r) else { break 'cubes };
+            for _ in 0..n {
+                let (Some(lo), Some(hi), Some(block), Some(light)) = (take_u8(&mut r), take_u8(&mut r), take_u32(&mut r), take_u32(&mut r)) else {
+                    break 'cubes;
+                };
+                runs.push(Span { bottom: lo as i32, top: hi as i32, block: runtime_id(block), light });
+            }
+        }
+        at[256] = runs.len() as u16;
+        out.push((IVec2::new(x as i32, z as i32), y as i32, CubeTops { at, runs, differs, checked: checked != 0 }));
+    }
+    out
+}
 
 /// chiacraft (measuring only): WEFT_LOD_SCATTER_PROBE=<n> times the scatter walk over n×n chunk
 /// columns round 0,0 once, in the background: each start found and its blocks made, as a
@@ -976,7 +1160,22 @@ fn scatter_probe(c: &'static Content, dim: u32, seed: u64) {
             let snap = Snapshot::new(c, dim, seed, u32::MAX);
             let t = std::time::Instant::now();
             let area: Vec<IVec2> = (0..n * n).map(|i| IVec2::new(i % n - n / 2, i / n - n / 2)).collect();
-            let found: Vec<Vec<Arc<Start>>> = area.par_iter().map(|&col| DimTops::scatter(snap, col).collect()).collect();
+            // A start line and every tenth, so a walk too long for the run still gives its rate
+            // (lu14b, 11-27: 600 s passed with no line).
+            log::info!("scatter probe: {} chunk columns on {} threads", area.len(), rayon::current_num_threads());
+            let walked = std::sync::atomic::AtomicUsize::new(0);
+            let tenth = (area.len() / 10).max(1);
+            let found: Vec<Vec<Arc<Start>>> = area
+                .par_iter()
+                .map(|&col| {
+                    let list = DimTops::scatter(snap, col).collect();
+                    let k = walked.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+                    if k.is_multiple_of(tenth) {
+                        log::info!("scatter probe: {k} of {} chunk columns walked in {:.1} s", area.len(), t.elapsed().as_secs_f32());
+                    }
+                    list
+                })
+                .collect();
             let t_found = t.elapsed();
             let mut seen = FxHashSet::default();
             let unique: Vec<Arc<Start>> = found.into_iter().flatten().filter(|s| seen.insert((s.feature, s.pos))).collect();
