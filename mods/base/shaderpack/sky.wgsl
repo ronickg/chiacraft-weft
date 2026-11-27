@@ -1733,8 +1733,12 @@ fn fs_frame_look(in: CloudOut) -> @location(0) vec4<f32> {
                 // clear sky's light (the palette set here: this pass may not read its own target).
                 // Without them the land under rain and snow, and the caves, took the clear sky's
                 // blue (lkmxS1: dark blue snow at noon, blue cave stone, a blue rain vista).
-                if scene.frame_look.z > 0.5 {
-                    let s = sky[in.index];
+                // With the soft clouds off the looks are clear (`frame_look.z` 0: no clouds' entry), but the
+                // fog and the air still go over them, as Bliss's map runs GetVolumetricFog with its clouds
+                // off too. Ours had skipped the whole map then, and the land's night light lacked the haze's
+                // blue (cap3, 11-27: Bliss's Haze_amount 0 takes its land light from 1.86 5.41 28.9 to 2.53
+                // 6.80 23.0 e-3; ours did not move).
+                {
                     // No night share here (`palette_now`): Bliss's night sky colours as marched.
                     PAL = Palette(p.zenith, p.horizon, p.glow, land_sun(sun, moon_k), land_ambient(clear / 9.0));
                     PAL_READ = true;
@@ -1757,7 +1761,10 @@ fn fs_frame_look(in: CloudOut) -> @location(0) vec4<f32> {
                     var cl: array<vec4<f32>, 9>;
                     for (var i = 0; i < 9; i++) {
                         if i == ATM_MEAN_SKIP { continue; }
-                        cl[i] = bc_clouds(atm_mean_dir(i, sun), BC_SKY_FAR, vec2(0.5), map_sun, ground);
+                        cl[i] = vec4(0.0, 0.0, 0.0, 1.0);
+                        if scene.frame_look.z > 0.5 {
+                            cl[i] = bc_clouds(atm_mean_dir(i, sun), BC_SKY_FAR, vec2(0.5), map_sun, ground);
+                        }
                         // Debug view 14: view 13's swatches with no clouds in this average (Bliss's capture 5
                         // has its cloud cover at 0), to set the clear sky's fill against Bliss's.
                         if look_debug() == 14u {
@@ -1783,7 +1790,6 @@ fn fs_frame_look(in: CloudOut) -> @location(0) vec4<f32> {
                     }
                     return vec4(amb, 1.0);
                 }
-                return vec4(land_ambient(clear / 9.0), 1.0);
             }
             return vec4(p.ambient, 1.0);
         }
