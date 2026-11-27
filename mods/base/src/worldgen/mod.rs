@@ -402,6 +402,11 @@ pub fn register(r: &mut Registry) {
     r.scatter(&TREE_SITES)
         .spacing(5)
         .reach(8)
+        // The rainforest's emergents grow to 38-42 (`colonize::IPE`, `ANDIROBA`, `MATAMATA`'s
+        // `max_height`): at Weft's default 32 up their crowns were cut off ("base:trees put
+        // something past its reach", lod-ab's fly_load, 11-27). A start is planned once and kept,
+        // so a taller reach costs no more plans.
+        .reach_y(48, 16)
         .ground("#plant_soil")
         .density(&TREES)
         // A forest's clearings and its cherry groves keep one tree in four (the groves' own trees,
