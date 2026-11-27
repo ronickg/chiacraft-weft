@@ -451,7 +451,11 @@ pub(super) fn send_far(
     let def = &c.dims[p.dim as usize];
     let center = view.center;
     let in_view = |q: IVec3| view.loaded(def, q);
-    if tick % 10 == 0 || p.announced.is_empty() {
+    // A view it has not been told about yet is told at once, before `send_cubes` sends any of its
+    // cubes this tick: the client generates what it is not told about, and a cube it generated
+    // where the server has its own (open sky over a cave) gave its light to the server's cubes.
+    if tick % 10 == 0 || p.announced.is_empty() || p.announced_view != Some(view) {
+        p.announced_view = Some(view);
         let mut new: Vec<IVec3> = dim
             .modified()
             .filter(|&q| in_view(q) && !p.announced.contains(&q))
