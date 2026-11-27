@@ -3532,6 +3532,10 @@ const OPT_CLOUD_L1: u32 = 84u;
 const OPT_CLOUD_L0: u32 = 85u;
 const OPT_CLOUD_L1_DENSITY: u32 = 86u;
 const OPT_AIR_HAZE: u32 = 87u;
+// `base:look_fog_amt` and `base:look_fog_sky`: the fog's density and its sky light as multiples, 1 as
+// made (0 reads as 1: pin 0.0001 for none); measuring pins (mf, 11-27).
+const OPT_FOG_AMT: u32 = 88u;
+const OPT_FOG_SKY: u32 = 89u;
 const BLISS_SKY_FAR: f32 = 4096.0;
 fn air_sky_on() -> bool {
     return fantasy_opt(OPT_AIR_SKY) > 0.5;
@@ -3721,7 +3725,7 @@ fn bliss_fog_density(p: vec3<f32>) -> f32 {
     // The rain's fog, not where it snows or never rains (Bliss's noPuddleAreas: its snowy and dry
     // biomes): there it whitened the snow fields to a milky grey (lkmxO1 snow rows).
     d += (0.5 * exp2(-0.3 * h) + exp2(-0.06 * h)) * rain_amount() * 0.3 * rain_fog_at(p.y);
-    return d / 8.0;
+    return d / 8.0 * look_opt(OPT_FOG_AMT, 1.0);
 }
 // The one fog's march along the unit look `dir` from the eye for `span` blocks (`one_fog`), lit by
 // the sun `sun` (with its phase, the clouds' shadow and, with `shadows`, the shadow map's), the sky's
@@ -3750,7 +3754,7 @@ fn fog_march_parts(dir: vec3<f32>, span: f32, jitter: f32, sun: vec3<f32>, sky_f
     // The fog's forward phase (Bliss's, x5) and Rayleigh's (its (0.1 c + 0.28) / pi).
     let sun_phase = bank_phase(mu);
     let ray_phase = (0.1 * mu + 0.28) / 3.14159;
-    let sky_fog = sky_fog_in * (1.0 + 5.0 * pow(clamp(dir.y * 0.5 + 0.5, 0.0, 1.0), 4.0)) * eye_k;
+    let sky_fog = sky_fog_in * (1.0 + 5.0 * pow(clamp(dir.y * 0.5 + 0.5, 0.0, 1.0), 4.0)) * eye_k * look_opt(OPT_FOG_SKY, 1.0);
     let n = 8u;
     let e = 11.0;
     let reach = fantasy_opt(OPT_SHADOW_REACH);
