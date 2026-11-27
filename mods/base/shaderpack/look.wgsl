@@ -3523,6 +3523,7 @@ const OPT_AIR_SKY: u32 = 83u;
 const OPT_CLOUD_L1: u32 = 84u;
 const OPT_CLOUD_L0: u32 = 85u;
 const OPT_CLOUD_L1_DENSITY: u32 = 86u;
+const OPT_AIR_HAZE: u32 = 87u;
 const BLISS_SKY_FAR: f32 = 4096.0;
 fn air_sky_on() -> bool {
     return fantasy_opt(OPT_AIR_SKY) > 0.5;
@@ -3802,8 +3803,10 @@ fn fog_march_parts(dir: vec3<f32>, span: f32, jitter: f32, sun: vec3<f32>, sky_f
             below = select(1.0, clamp(BLISS_AIR_TOP + max(eye.y - (BLISS_AIR_TOP - 100.0), 0.0) - at.y, 0.0, 1.0), bc_on());
         }
         let up = max(at.y - BLISS_AIR_FLOOR, 0.0);
-        let r_k = ATM_RAYLEIGH * BLISS_AIR * exp2(-up / 8000.0 * 6.0) * below;
-        let m_k = ATM_MIE * (BLISS_AIR * exp2(-up / 1200.0 * 7.0) * below + 300.0 * d * 8.0);
+        // `base:look_air_haze`: the haze as a multiple, a measuring pin (cap3, 11-27).
+        let air_amt = BLISS_AIR * look_opt(OPT_AIR_HAZE, 1.0);
+        let r_k = ATM_RAYLEIGH * air_amt * exp2(-up / 8000.0 * 6.0) * below;
+        let m_k = ATM_MIE * (air_amt * exp2(-up / 1200.0 * 7.0) * below + 300.0 * d * 8.0);
         let ext = r_k + vec3(m_k);
         let a_kept = exp(-ext * step);
         let light = sun * lit * sun_phase * (ray_phase * r_k + vec3(sun_phase * m_k));
