@@ -1037,3 +1037,32 @@ Leads from m1, after a look in the region files:
   | p10-90 range | 53 | 71 |
 
   So the upper layer wasn't the cause: with layer 0 alone, ours still covers more, in fewer, bigger masses, with more contrast (brighter tops, darker bellies), plus a hazy blob round the sun. Spot b is worst (b_000 cover 0.46 / 0.68, patch size 1.23 / 3.96; b_135 cover 0.12 / 0.46); spot a is close or under. Since the coverage formula matches Bliss's line for line, the next lead is the low layer's 2D noise: its fitted value noise (look.wgsl:2345-2361) matches the texture's marginals (0.36 of the sky against 0.29 by the old fit) but not its feature size. Next, one change: the noise cell scale for layer 0, scored by these statistics over all 24 poses once cs4b lands. Table: cs4/cloudstats.txt.
+- **Arch rims chased (nr, 11-27; nr_sheet.png opened full size: ours debug 1 with pcss / contact_sun / ssao each off in turn, every other switch named).** None of the three moves them: mean |Δ| against the debug-1 baseline 3.5 (pcss 0), 1.0 (contact 0), 2.7 (ssao 0) luma, and the share of near-black pixels stays 26.2 %. Seen against our picture (nr/ours/1-nm.png) the "rims" are the arches' and pillars' side walls, facing away from the sun: in our sun-only view they are 0 (4.8 % of the frame under luma 8), with no air in front of them. Bliss's debug_DIRECT adds 0.5 to everything (DirectLightColor x NdotL x Shadows + 0.5, composite1.fsh:1351): its turned-away walls sit at the same navy as its cast shadows (0 % under luma 8), so no rim shows. **Closed: not a shadow-filter, SSAO or contact artefact, but a difference between the two debug views.** The picture itself shows the walls in sky light, grey-blue stone. The nave floor stays as closed (cause unknown).
+- **Night red land, found (fxd/fxi, 11-27; night_split_sheet.png opened full size: Bliss picture / ours picture / Bliss debug_INDIRECT / ours debug 2, fixed exposure 1.733253).** The spot is a badlands biome: the red is the terracotta's own colour, not a red light. Our moon light (debug 1) is blue (land 5 10 31). The gap is the sky light: Bliss lights the land deep blue (debug_INDIRECT land 11 30 106), ours nearly neutral (debug 2 land 84 85 108). Under grey light the terracotta stays red (46 15 17); under Bliss's blue it goes a muted purple (34 24 47). Bliss's debug_DIRECT has the +0.5 offset, so at a fixed exposure its fxd shots are white and unusable. Our sky light at night is `land_ambient` of the nine-look average with the fog folded in (sky.wgsl:1780-1786). Bliss's is averageSkyCol_Clouds (deferred.vsh:144-151), which normalises the average's hue and keeps it. Next: na (chain_cr), our sky light read out by debug 13 (post.wgsl:125) at the night pose, plus debug 2 with the mist and the air over the sky off, to see whether the fog in the average or the air in front greys it.
+- **Cloud split, all 24 pairs (cs4 + cs4b, 11-27; cs4b Bliss ran alone, no lost focus).** With the lower layer alone the two sides now agree on average:
+
+  | measure | Bliss | ours |
+  |---|---|---|
+  | cover | 0.34 | 0.35 |
+  | patch size (%) | 1.54 | 1.48 |
+  | patches | 31 | 27 |
+  | brightness spread (std) | 23.4 | 29.6 |
+  | p10-90 | 57 | 78 |
+
+  Per spot, ours covers b more and c less (our noise puts the clouds in other places, as expected: its texture isn't ours to use). So the lower layer's cover and size are right; it is a little more contrasty. With both layers on (cs3), Bliss goes 0.34 → 0.40 and ours 0.35 → 0.60, patch size 1.5 → 1.7 against 1.5 → 3.8: **the over-cover is our upper layer**. Its formula is Bliss's line for line (volumetricClouds.glsl:140-150, B channel at /2500 and /10000, cover 0.6 both sides). Next: `base:look_cloud_l0` 0 (the lower layer off, new) for cs5, the upper layer alone on both sides (Bliss CloudLayer0=false). The earlier cs4 row above (12 pairs) read the per-spot bias as a whole-layer one.
+- **m4, the whole matrix with the air over the sky (11-27; build 709c7d54b + cloud_l1, look_air_sky 1; shot 1 opened full size, m4_sheet.png: Bliss m2b / ours m3 / ours m4 at noon, night sky, water).** Against Bliss m2b, mean **11.8 / 0.765** (m3 16.0 / 0.719):
+
+  | pose | m3 dE / SSIM | m4 dE / SSIM |
+  |---|---|---|
+  | 1-mx_noon | 15.9 / 0.716 | 11.9 / 0.738 |
+  | 2-mx_dawn | 11.6 / 0.934 | 9.8 / 0.955 |
+  | 3-mx_dawn_vista | 11.4 / 0.770 | 10.4 / 0.789 |
+  | 4-mx_forest | 19.0 / 0.397 | 19.0 / 0.398 |
+  | 5-mx_night | 19.8 / 0.866 | 15.6 / 0.886 |
+  | 6-mx_night_sky | 31.1 / 0.849 | 19.2 / 0.900 |
+  | 7-mx_rain | 7.8 / 0.593 | 7.2 / 0.761 |
+  | 8-mx_rain_ground | 13.4 / 0.545 | 13.7 / 0.542 |
+  | 9-mx_water | 25.4 / 0.632 | 6.5 / 0.791 |
+  | 10-mx_cave | 4.6 / 0.890 | 4.6 / 0.890 |
+
+  The noon sky is now Bliss's blue (frame 159 152 153 against 151 142 156). The night sky is bluer (blue 59 → 75, Bliss 111) but still without Bliss's moon glow at the frame top. Water is mostly the script's 60 s after rain plus the import (m3's left wall is gone), not the air. Unchanged: forest (19.0, the far land and leaves) and rain ground. Worst now: forest, night sky, night land (the sky light's hue, above).
