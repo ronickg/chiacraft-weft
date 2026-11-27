@@ -304,6 +304,10 @@ pub struct Terrain {
     /// `continent` field follows it).
     pub continent_scale: i32,
     cache: ColumnCache<Columns>,
+    /// chiacraft: the columns of cubes the GPU made (the same as `compute`'s: lod-ab checked
+    /// 5 M of them), for the features of the cubes round them, which otherwise worked the whole
+    /// cube column out again on the CPU.
+    given: ColumnCache<[TerrainColumn; 256]>,
     /// Column heights every 4 blocks over a cube's columns and its +X/+Z edge (5 x 5): caves
     /// measure depth from this smoothed surface, so steep slopes do not leave single-column
     /// pillars.
@@ -633,6 +637,7 @@ impl Terrain {
             far_leaves: None,
             continent_scale: weft_noise::fixed::CONTINENT_SCALE,
             cache: ColumnCache::new(32768),
+            given: ColumnCache::new(32768),
             corners: ColumnCache::new(32768),
         }
     }
@@ -688,8 +693,12 @@ impl Terrain {
     /// Column (`x`, `z`) from the cache when its cube column is there, computed otherwise (a
     /// single lookup should not cost a whole cube column).
     pub fn column(&self, seed: u64, x: i32, z: i32) -> TerrainColumn {
+        let i = ((z & 15) * 16 + (x & 15)) as usize;
+        if let Some(c) = self.given.peek(seed, x >> 4, z >> 4) {
+            return c[i];
+        }
         match self.cache.peek(seed, x >> 4, z >> 4) {
-            Some(c) => c.cols[((z & 15) * 16 + (x & 15)) as usize],
+            Some(c) => c.cols[i],
             // chiacraft: a feature generating a cube asks the columns round it, many times each
             // (base's decorations: its four neighbours per surface column, a cave mouth's ring);
             // a cube the GPU made never filled the cache, so each ask worked a column out again
@@ -702,10 +711,17 @@ impl Terrain {
         }
     }
 
-    /// chiacraft: cube columns held in the cache and their bytes (lod-ab's load profile).
+    /// chiacraft: cube columns held in the caches and their bytes (lod-ab's load profile).
     pub fn cached(&self) -> (usize, usize) {
-        let n = self.cache.len();
-        (n, n * (std::mem::size_of::<Columns>() + 64))
+        let (n, g) = (self.cache.len(), self.given.len());
+        (n + g, n * (std::mem::size_of::<Columns>() + 64) + g * (std::mem::size_of::<[TerrainColumn; 256]>() + 64))
+    }
+
+    /// chiacraft: keeps the columns of cube column (`cx`, `cz`) as the GPU made them.
+    pub fn keep_given(&self, seed: u64, cx: i32, cz: i32, cols: &[TerrainColumn; 256]) {
+        if self.given.peek(seed, cx, cz).is_none() {
+            self.given.get(seed, cx, cz, || *cols);
+        }
     }
 
     /// The columns of cube column (`cx`, `cz`).
