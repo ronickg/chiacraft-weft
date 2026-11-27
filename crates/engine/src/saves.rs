@@ -553,34 +553,58 @@ impl Storage {
             .iter()
             .map(|d| meta.dir.join("dims").join(d.name.replace(':', "_")))
             .collect();
-        let mut on_disk = FxHashSet::default();
-        let mut saved = vec![FxHashSet::default(); dim_dirs.len()];
-        for (dim, dir) in dim_dirs.iter().enumerate() {
-            for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
-                let name = e.file_name().to_string_lossy().into_owned();
-                let parts: Vec<i32> = name
-                    .strip_prefix("r.")
-                    .and_then(|n| n.strip_suffix(".bin"))
-                    .map_or(Vec::new(), |n| n.split('.').filter_map(|v| v.parse().ok()).collect());
-                if let [x, y, z] = parts[..] {
-                    let r = IVec3::new(x, y, z);
-                    on_disk.insert((dim as u32, r));
+        // chiacraft: every region's header read in parallel and timed. Upstream opened them one
+        // after another: about 45 s at 207,711 imported chunks on Windows, before anything else.
+        let t_headers = std::time::Instant::now();
+        let files: Vec<(usize, IVec3, PathBuf)> = dim_dirs
+            .iter()
+            .enumerate()
+            .flat_map(|(dim, dir)| {
+                std::fs::read_dir(dir).into_iter().flatten().flatten().filter_map(move |e| {
+                    let name = e.file_name().to_string_lossy().into_owned();
+                    let parts: Vec<i32> = name
+                        .strip_prefix("r.")
+                        .and_then(|n| n.strip_suffix(".bin"))
+                        .map_or(Vec::new(), |n| n.split('.').filter_map(|v| v.parse().ok()).collect());
+                    match parts[..] {
+                        [x, y, z] => Some((dim, IVec3::new(x, y, z), e.path())),
+                        _ => None,
+                    }
+                })
+            })
+            .collect();
+        let headers: Vec<Vec<IVec3>> = {
+            use rayon::prelude::*;
+            files
+                .par_iter()
+                .map(|(_, r, path)| {
                     // The header says which of its cubes are there.
                     let mut raw = vec![0u8; ENTRIES * 8];
-                    if std::fs::File::open(e.path())
-                        .and_then(|mut f| f.read_exact(&mut raw))
-                        .is_ok()
-                    {
-                        for i in 0..ENTRIES {
-                            if raw[i * 8 + 4..i * 8 + 8] != [0; 4] {
-                                let i = i as i32;
-                                saved[dim].insert(r * REGION + IVec3::new(i % REGION, i / (REGION * REGION), i / REGION % REGION));
-                            }
-                        }
+                    if File::open(path).and_then(|mut f| f.read_exact(&mut raw)).is_err() {
+                        return Vec::new();
                     }
-                }
-            }
+                    (0..ENTRIES)
+                        .filter(|&i| raw[i * 8 + 4..i * 8 + 8] != [0; 4])
+                        .map(|i| {
+                            let i = i as i32;
+                            *r * REGION + IVec3::new(i % REGION, i / (REGION * REGION), i / REGION % REGION)
+                        })
+                        .collect()
+                })
+                .collect()
+        };
+        let mut on_disk = FxHashSet::default();
+        let mut saved = vec![FxHashSet::default(); dim_dirs.len()];
+        for ((dim, r, _), cubes) in files.iter().zip(headers) {
+            on_disk.insert((*dim as u32, *r));
+            saved[*dim].extend(cubes);
         }
+        log::info!(
+            "saved regions found: {} files, {} cubes, in {:.2} s",
+            files.len(),
+            saved.iter().map(|s| s.len()).sum::<usize>(),
+            t_headers.elapsed().as_secs_f32()
+        );
         let lod = dim_dirs
             .iter()
             .enumerate()
