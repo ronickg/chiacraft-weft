@@ -372,6 +372,11 @@ impl DimTops {
             // (one thread took over 25 minutes for an imported world's 208,000 chunks), stored in
             // order after; the same index.
             use rayon::prelude::*;
+            // Its own few threads: on rayon's shared pool the rebuild queued ahead of the jobs that
+            // load the world, which then never came in (vdours6: 'loaded' timed out).
+            static POOL: crate::Pool = crate::Pool::new();
+            let pool = crate::pool(&POOL, "lod rebuild", (crate::workers() / 4).max(1), true);
+            pool.install(|| {
             let starts: Vec<Vec<Arc<Start>>> = cols
                 .par_iter()
                 .map(|&col| if alive.strong_count() == 0 { Vec::new() } else { Self::scatter(snap, col).collect() })
@@ -397,6 +402,7 @@ impl DimTops {
                 snapshot.apply(s);
             }
             let _ = done_tx.send(Rebuilt { columns: snapshot.columns, edited_scatter: snapshot.edited_scatter });
+            });
         });
         self.rebuild = Rebuild::Running { done, saved: FxHashSet::default(), _keep_running: keep_running };
         false
