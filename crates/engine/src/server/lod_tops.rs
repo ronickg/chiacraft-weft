@@ -368,21 +368,33 @@ impl DimTops {
             let cols: Vec<_> = snapshot.cubes.keys().copied().collect();
             let mut refresh = FxHashSet::from_iter(cols.iter().copied());
             let mut checked = FxHashSet::default();
-            for col in cols {
-                if alive.strong_count() == 0 {
-                    return;
-                }
-                for start in Self::scatter(snap, col) {
-                    if checked.insert((start.feature, start.pos)) {
-                        snapshot.update_scatter(snap, &start, &mut refresh);
-                    }
+            // chiacraft: each column's scatter starts and then its columns worked out on every core
+            // (one thread took over 25 minutes for an imported world's 208,000 chunks), stored in
+            // order after; the same index.
+            use rayon::prelude::*;
+            let starts: Vec<Vec<Arc<Start>>> = cols
+                .par_iter()
+                .map(|&col| if alive.strong_count() == 0 { Vec::new() } else { Self::scatter(snap, col).collect() })
+                .collect();
+            if alive.strong_count() == 0 {
+                return;
+            }
+            for start in starts.into_iter().flatten() {
+                if checked.insert((start.feature, start.pos)) {
+                    snapshot.update_scatter(snap, &start, &mut refresh);
                 }
             }
-            for col in refresh {
-                if alive.strong_count() == 0 {
-                    return;
-                }
-                snapshot.refresh(c, dim, seed, col);
+            let mut order: Vec<IVec2> = refresh.into_iter().collect();
+            order.sort_unstable_by_key(|p| (p.x, p.y));
+            let states: Vec<_> = order
+                .par_iter()
+                .map(|&col| if alive.strong_count() == 0 { Vec::new() } else { snapshot.column_states(c, dim, seed, col) })
+                .collect();
+            if alive.strong_count() == 0 {
+                return;
+            }
+            for s in states {
+                snapshot.apply(s);
             }
             let _ = done_tx.send(Rebuilt { columns: snapshot.columns, edited_scatter: snapshot.edited_scatter });
         });
@@ -471,6 +483,32 @@ impl DimTops {
 
     /// Works out the 256 columns of cube column `col` again.
     fn refresh(&mut self, c: &Content, dim: u32, seed: u64, col: IVec2) {
+        let now = self.column_states(c, dim, seed, col);
+        self.apply(now);
+    }
+
+    /// chiacraft: stores what `column_states` worked out, noting the columns that changed.
+    fn apply(&mut self, states: Vec<(IVec2, Option<LodColumn>)>) {
+        for (p, now) in states {
+            match now {
+                Some(now) if self.columns.get(&p) != Some(&now) => {
+                    self.columns.insert(p, now);
+                    self.changed.push(p);
+                }
+                Some(_) => {}
+                None => {
+                    if self.columns.remove(&p).is_some() {
+                        self.changed.push(p);
+                    }
+                }
+            }
+        }
+    }
+
+    /// chiacraft: `refresh`'s work for chunk column `col` without storing it (each of its columns
+    /// as it is now, `None` for the terrain's own), so a rebuild can do it on every core.
+    fn column_states(&self, c: &Content, dim: u32, seed: u64, col: IVec2) -> Vec<(IVec2, Option<LodColumn>)> {
+        let mut out = Vec::new();
         let def = &c.dims[dim as usize];
         let empty = BTreeMap::new();
         let list = self.cubes.get(&col).unwrap_or(&empty);
@@ -512,9 +550,7 @@ impl DimTops {
             let p = IVec2::new(x, z);
             // chiacraft: a column no saved cube changed from how it was generated is the terrain's.
             if !list.values().any(|t| t.differs(i)) && remaining[i].is_empty() && !self.edited_scatter.contains_key(&p) {
-                if self.columns.remove(&p).is_some() {
-                    self.changed.push(p);
-                }
+                out.push((p, None));
                 continue;
             }
             let Some(t) = def.column(seed, x, z) else { continue };
@@ -616,19 +652,9 @@ impl DimTops {
                 }
                 None => None,
             };
-            match now {
-                Some(now) if self.columns.get(&p) != Some(&now) => {
-                    self.columns.insert(p, now);
-                    self.changed.push(p);
-                }
-                Some(_) => {}
-                None => {
-                    if self.columns.remove(&p).is_some() {
-                        self.changed.push(p);
-                    }
-                }
-            }
+            out.push((p, now));
         }
+        out
     }
 
     /// Columns changed since the last call, as they are now (`top` `u32::MAX` for gone).
