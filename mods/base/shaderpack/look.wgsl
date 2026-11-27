@@ -3670,7 +3670,10 @@ fn one_fog(c: vec3<f32>, rel: vec3<f32>) -> vec3<f32> {
     var lit = c;
     if cave > 0.0 {
         let near = 1.0 - max(1.0 - dist / max(scene.params.y, 1.0), 0.0);
-        let k = 1.0 - pow(1.0 - pow(1.0 - near, 2.0), 2.0);
+        // (It was 1 - (1 - (1 - near)^2)^2: all of it at the eye and none at the render distance,
+        // the floor at one's feet in every cave and closed room a blue haze; Bliss's is near^2.
+        // The storeroom's blue floor, d22, 11-27.)
+        let k = 1.0 - pow(1.0 - pow(near, 2.0), 2.0);
         let look = exp(-7.0 * clamp(dir.y * 0.5 + 0.5, 0.0, 1.0)) * 0.999 + 0.001;
         lit += vec3(0.1, 0.2, 0.5) / BLISS_UNITS * k * look * cave;
     }
