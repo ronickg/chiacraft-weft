@@ -139,6 +139,9 @@ pub struct Player {
     provisional: FxHashSet<IVec3>,
     /// Cubes told about in `ToClient::Saved`, and the ones of them still to send, nearest last.
     announced: FxHashSet<IVec3>,
+    /// The view `announced` was last brought up to: a new one is told about before any of its
+    /// cubes go (`load::send_far`).
+    announced_view: Option<View>,
     to_send_far: Vec<IVec3>,
     known: FxHashSet<u64>,
     known_blocks: FxHashMap<u64, (crate::net::BlockView, bool)>,
@@ -728,6 +731,7 @@ impl Server {
                 sent: FxHashSet::default(),
                 provisional: FxHashSet::default(),
                 announced: FxHashSet::default(),
+                announced_view: None,
                 to_send_far: Vec::new(),
                 known: FxHashSet::default(),
                 known_blocks: FxHashMap::default(),
@@ -1415,6 +1419,7 @@ impl Server {
             p.sent.clear();
             p.provisional.clear();
             p.announced.clear();
+            p.announced_view = None;
             p.to_send_far.clear();
             p.gen_done = None;
             p.unsent.clear();

@@ -200,6 +200,8 @@ struct Map<'a>(&'a mut FxHashMap<IVec3, Arc<Cube>>);
 struct Sent<'a> {
     cubes: &'a mut FxHashMap<IVec3, Arc<Cube>>,
     server: &'a FxHashSet<IVec3>,
+    /// Where the server has its own cube (`In::Saved`): one made here is a wrong guess there.
+    saved: &'a FxHashSet<IVec3>,
     sent: IVec3,
 }
 
@@ -217,7 +219,7 @@ impl CubeMap for Sent<'_> {
         c == self.sent || !self.server.contains(&c)
     }
     fn gives_light(&self, c: IVec3) -> bool {
-        !self.server.contains(&c)
+        !self.server.contains(&c) && !self.saved.contains(&c)
     }
 }
 
@@ -898,7 +900,7 @@ impl Terrain {
             let mut run = Vec::new();
             let mut p = top;
             while let Some((cube, lit)) = self.waiting.remove(&p) {
-                if !self.server.contains(&p) && self.in_view(p) {
+                if !self.server.contains(&p) && !self.saved.contains(&p) && self.in_view(p) {
                     run.push((p, cube, lit));
                 }
                 p -= IVec3::Y;
@@ -973,7 +975,7 @@ impl Terrain {
     /// other cubes whose light changed.
     fn light_sent(&mut self, pos: IVec3) -> FxHashSet<IVec3> {
         let c: &Content = content();
-        let mut map = Sent { cubes: &mut self.cubes, server: &self.server, sent: pos };
+        let mut map = Sent { cubes: &mut self.cubes, server: &self.server, saved: &self.saved, sent: pos };
         let mut lighter = Lighter::new(&mut map, c, c.dims[self.dim as usize].sky_light);
         lighter.light_prelit(pos);
         let mut changed = std::mem::take(&mut lighter.changed);
