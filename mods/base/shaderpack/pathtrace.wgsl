@@ -338,11 +338,16 @@ fn pt_light_listed(c: vec3<i32>, lp: vec3<i32>) -> bool {
 // hardly does without an emission map. 0 off. On the pixel and on what the bounce meets, so the
 // amethyst lights the blocks round it in its own colour.
 const OPT_PT_GLOW: u32 = 83u;
+// `base:look_pt_glow_remix` above 0: the glow as Remix's emissive textures, the texture's colour (the
+// albedo it is used with) times this intensity in Remix's units (`OPT_REMIX_UNITS`), in place of
+// `look_pt_glow` times the light's strength (d27: ours too dim to clip or bloom).
+const OPT_PT_GLOW_REMIX: u32 = 85u;
 const PT_GLOW_MASK: vec2<f32> = vec2(0.3, 0.75);
 
 fn pt_glow(world: vec3<f32>, ng: vec3<f32>, albedo: vec3<f32>) -> vec3<f32> {
     let g = fantasy_opt(OPT_PT_GLOW);
-    if g <= 0.0 || pt_lights[1] == 0u {
+    let remix = fantasy_opt(OPT_PT_GLOW_REMIX);
+    if (g <= 0.0 && remix <= 0.0) || pt_lights[1] == 0u {
         return vec3(0.0);
     }
     let cell = vec3<i32>(floor(world - ng * 0.5));
@@ -356,6 +361,9 @@ fn pt_glow(world: vec3<f32>, ng: vec3<f32>, albedo: vec3<f32>) -> vec3<f32> {
         if all(lp == cell) {
             let s = f32(pt_lights[strengths + r.x + t] & 15u) * 0.25;
             let m = smoothstep(PT_GLOW_MASK.x, PT_GLOW_MASK.y, sqrt(dot(albedo, vec3(0.2126, 0.7152, 0.0722))));
+            if remix > 0.0 {
+                return vec3(remix / exp2(clamp(fantasy_opt(OPT_REMIX_UNITS), -16.0, 16.0)) * m * pt.emissive);
+            }
             return vec3(g * s * m * pt.emissive);
         }
     }
