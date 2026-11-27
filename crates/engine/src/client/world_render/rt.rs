@@ -326,6 +326,19 @@ fn pt_flags() -> u32 {
         | on("core:pt_nee_near_cap") << 12
         | u32::from(pt_lamp_reach() > 1.0) << 13
 }
+/// chiacraft: what the radiance cache's light depends on among the settings: the tracer's flags,
+/// the lamps' reach and emission, and the pack's options (its look), hashed.
+fn pt_cache_key() -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = rustc_hash::FxHasher::default();
+    pt_flags().hash(&mut h);
+    pt_lamp_reach().to_bits().hash(&mut h);
+    pt_emissive().to_bits().hash(&mut h);
+    for name in crate::packs::pack_options() {
+        crate::config::by_name(&name).map_or(0.0, crate::config::get).to_bits().hash(&mut h);
+    }
+    h.finish()
+}
 /// chiacraft: `core:pt_lamp_reach`, the traced lamps' levels times this (1 as made).
 fn pt_lamp_reach() -> f32 {
     (crate::config::by_name("core:pt_lamp_reach").map_or(1.0, crate::config::get) as f32).clamp(1.0, 3.0)
@@ -730,12 +743,13 @@ impl WorldRenderer {
         let (diffuse, specular, _) = self.pt_images.unwrap();
         use crate::gpu_layout::{PT_CACHE, PT_CACHE_BYTES, pt_bind};
         let lights = self.pt_lights_buffer(gpu, self.rt_frame_no());
-        // (chiacraft) Zeroed again whenever a setting changes: its cells hold light found under the old
+        // (chiacraft) Zeroed again whenever a setting the light depends on changes (the tracer's
+        // flags, the lamps' reach, the pack's options): its cells hold light found under the old
         // settings and feed it back through every bounce, so an A/B within a run carried the last
         // setting's light (d32: the storeroom at reach 1 read 42.6-47.0 twenty seconds after reach 3,
-        // 26.8 in a run that never left 1), and two runs settled apart (43.6 and 62.8, alike with
-        // the cache unread).
-        let generation = crate::config::generation();
+        // 26.8 in a run that never left 1). Not on every setting (`config::generation`): Reflex's
+        // latency is put twice a second, and the cache never filled (d33).
+        let generation = pt_cache_key();
         let cache = match self.pt_cache {
             Some(c) if generation != self.pt_cache_gen => {
                 log::debug!("radiance cache zeroed: settings changed (generation {generation})");
