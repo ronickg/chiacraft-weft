@@ -1244,10 +1244,19 @@ fn shaped(r: &mut Registry) {
         .sound_group("stone")
         .hardness(1.5)
         .tab(&crate::tabs::NATURAL);
-    for (name, light) in [("amethyst_cluster", 5u8), ("large_amethyst_bud", 4), ("medium_amethyst_bud", 2), ("small_amethyst_bud", 1)] {
+    // The traced light's strength (`LIGHT_STRENGTH`, 1 a torch's, 3.75 at most): the RTX demo lights its
+    // storeroom with the amethyst (Remix's frames: 70-90 % of its walls purple, its lanterns dim, LabPBR
+    // emission 0.08), where ours at 1 left the room the lanterns' warm (d38, 7 % purple; gap row 7).
+    for (name, light, strength) in [
+        ("amethyst_cluster", 5u8, 3.75f32),
+        ("large_amethyst_bud", 4, 3.0),
+        ("medium_amethyst_bud", 2, 1.5),
+        ("small_amethyst_bud", 1, 0.75),
+    ] {
         r.block(Block::generated(name.to_string()))
             .plant()
             .light(light)
+            .set(&weft_sdk::LIGHT_STRENGTH, strength)
             .sound_group("glass")
             .hardness(1.5)
             .tab(&crate::tabs::NATURAL);
