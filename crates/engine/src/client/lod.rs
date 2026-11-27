@@ -164,7 +164,10 @@ impl TileTerrain {
         shader: u64,
         textures: &super::textures::GameTextures,
     ) -> Option<(Self, Receiver<forest::Atlases>)> {
+        // chiacraft (lod-ab): each part timed on the load channel; fly_load's first update took 9.5 s.
+        let t0 = std::time::Instant::now();
         let (description, custom) = super::terrain_gpu::describe(c, dim, seed)?;
+        let t_describe = t0.elapsed();
         let looks = super::looks::current();
         let ctm = super::ctm::current();
         let mut hash = DefaultHasher::new();
@@ -196,8 +199,19 @@ impl TileTerrain {
                 model_boxes(state).hash(&mut hash);
             }
         }
+        let t_faces = t0.elapsed();
         let (forest, atlases) = forest::Forest::new(c, dim, seed, &faces, textures, &mut hash);
+        let t_forest = t0.elapsed();
         let cover = cover::Cover::new(c, dim, &faces, textures, &mut hash);
+        log::debug!(
+            target: "load",
+            "distant terrain set up for {} states: describe {:.0} ms, faces {:.0} ms, forest {:.0} ms, cover {:.0} ms",
+            c.states.len(),
+            t_describe.as_secs_f64() * 1e3,
+            (t_faces - t_describe).as_secs_f64() * 1e3,
+            (t_forest - t_faces).as_secs_f64() * 1e3,
+            (t0.elapsed() - t_forest).as_secs_f64() * 1e3,
+        );
         let stone = c.dims[dim as usize].terrain.as_ref()?.stone;
         let detail_margin = c.dims[dim as usize]
             .features
@@ -1573,6 +1587,17 @@ impl Lod {
         let c = content();
         let dim = world.dim;
         let reach = Self::distance();
+        // chiacraft (lod-ab): an update over 200 ms says so (fly_load's first took 9.5 s).
+        struct Slow(std::time::Instant);
+        impl Drop for Slow {
+            fn drop(&mut self) {
+                let ms = self.0.elapsed().as_secs_f64() * 1e3;
+                if ms > 200.0 {
+                    log::debug!(target: "load", "distant terrain: slow update {ms:.0} ms");
+                }
+            }
+        }
+        let _slow = Slow(std::time::Instant::now());
         let world_changed = (dim, seed) != (self.dim, self.seed);
         if (reach != 0 && world_changed) || (reach == 0 && self.terrain.is_some()) {
             self.save_view();
@@ -1618,7 +1643,9 @@ impl Lod {
                 .map(|(terrain, rx)| (Arc::new(terrain), rx))
                 .unzip();
             if let Some(terrain) = &self.terrain {
+                let t0 = std::time::Instant::now();
                 self.cached_heights = cache::read_heights(&self.cache_dir, dim, seed, terrain.signature);
+                log::debug!(target: "load", "distant terrain: cached heights read in {:.0} ms", t0.elapsed().as_secs_f64() * 1e3);
             }
         }
         if let Some(images) = self.baking.as_ref().and_then(|rx| rx.try_recv().ok()) {
