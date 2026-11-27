@@ -110,8 +110,7 @@ impl Client {
                     .iter()
                     .filter_map(|s| crate::server::area::AreaFill::parse(c, s))
                     .collect::<Vec<_>>();
-                // SYNC: upstream's distant terrain takes the edits too (`lod.set_edits`); our far
-                // terrain (`lod.rs`, ours) doesn't read them yet.
+                self.lod.set_edits(dim, all, &edits);
                 fwd.push(terrain::In::Edits { edits, all });
             }
             ToClient::Signals { dim, frame, changes } if dim == self.world.dim => self.wires.power_changed(frame, &changes),
@@ -316,9 +315,10 @@ impl Client {
             }
             ToClient::Cracks(list) => self.others_mining = list,
             ToClient::StopSprint => self.sprint_stopped = true,
-            // Our far terrain's form (chiacraft, `lod.rs` stays ours): (x, z, height, top, under).
             ToClient::LodColumns { dim, all, cols } => self.lod.set_columns(dim, all, &cols),
-            ToClient::LodFar { dim, grid } => self.lod.set_far(dim, &grid),
+            // chiacraft, test only: an imported world's far grid; upstream's distant terrain
+            // doesn't read it (yet, `notes/ENGINE_CHANGES.md`).
+            ToClient::LodFar { .. } => {}
             ToClient::Camera { mode, locked, transition, easing } => self.camera_from_server(mode, locked, transition, easing),
             ToClient::Knock { push } => {
                 let push = Vec3::from_array(push).as_dvec3();

@@ -1808,7 +1808,7 @@ fn lod_far(dim: u32, far: Option<std::sync::Arc<Vec<u8>>>) -> ToClient {
     ToClient::LodFar { dim, grid: far.map(|f| (*f).clone()).unwrap_or_default() }
 }
 
-/// Weft's saved far columns in our far terrain's form (`ToClient::LodColumns`, `client::lod`).
-fn lod_columns<'a>(cols: impl Iterator<Item = &'a lod_tops::LodColumn>) -> Vec<(i32, i32, i32, u32, u32)> {
-    cols.map(|c| (c.x, c.z, c.y, c.top, c.under)).collect()
+/// The saved far columns as sent (`ToClient::LodColumns`).
+fn lod_columns<'a>(cols: impl Iterator<Item = &'a lod_tops::LodColumn>) -> Vec<lod_tops::LodColumn> {
+    cols.cloned().collect()
 }
