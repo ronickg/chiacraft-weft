@@ -624,6 +624,18 @@ fn pt_lamp_emission(tex: u32) -> vec3<f32> {
     return sum / 16.0;
 }
 
+// `base:look_pt_glow_sat`: that light's colour pushed from its grey (1 + the option times its
+// distance from it), its brightness kept. Remix's amethyst lights the storeroom's pale planks at
+// saturation 0.65, ours at 0.29 (d35, the same brightness): its brightest texels are pale lilac.
+const OPT_PT_GLOW_SAT: u32 = 86u;
+fn pt_glow_sat(c: vec3<f32>) -> vec3<f32> {
+    let k = max(fantasy_opt(OPT_PT_GLOW_SAT), 0.0);
+    let w = vec3(0.2126, 0.7152, 0.0722);
+    let l = dot(c, w);
+    let v = max(mix(vec3(l), c, 1.0 + k), vec3(0.0));
+    return v * (l / max(dot(v, w), 1e-6));
+}
+
 // The lamps' light within `PT_NEE_MAX`, its hue kept.
 // With `core:pt_nee_sample_cap` 0 (flags bit 7 clear) a draw is capped only past
 // `PT_NEE_FIREFLY` times that: a draw stands for the light of every lamp listed, seen or not, so
@@ -1066,9 +1078,11 @@ fn pt_block_direct(world: vec3<f32>, rel: vec3<f32>, n: vec3<f32>, ng: vec3<f32>
     let r2 = select(PT_NEE_R2_BLOCK, PT_NEE_R2_FLAME, small);
     let glow = pt_glow_remix();
     if glow > 0.0 && y.tex != 0u {
-        // From its surface (`pt_lamp_emission`), uncapped near the lightmap (`PT_REACH_MC` past any).
+        // From its surface (`pt_lamp_emission`), uncapped near the lightmap (`PT_REACH_MC` past any),
+        // times its block's `light_strength` (fire 2.5, lava 2, glowstone 1.5, the rest 1 unless a
+        // block's data says otherwise) as the lightmap-matched draw below.
         PT_REACH_MC = vec3(1e4);
-        let fe = pt_lamp_emission(y.tex) * glow * fade * cs / (select(d2, dot(mid, mid), !small) + r2);
+        let fe = pt_glow_sat(pt_lamp_emission(y.tex)) * glow * chosen_s * cs / (select(d2, dot(mid, mid), !small) + r2);
         return vec4(pt_nee_cap(fe * ris * pt.emissive), 1.0);
     }
     let f = pt_reach_cap(one_off * chosen_s * cs * pt_nee_falloff(select(d2, dot(mid, mid), !small), r2, at_d), level, lp, world, ng, rel);
