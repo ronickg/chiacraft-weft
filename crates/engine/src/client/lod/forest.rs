@@ -82,7 +82,12 @@ impl Forest {
         let leaves = c.components.id("leaves");
         // Mod callbacks can inspect their actual substrate. Take representative surface sites
         // from this seed, preferring the requested biome and a ground accepted by the feature.
-        let sites: Vec<_> = (0..512)
+        // chiacraft (lod-ab, 11-27): none when no feature is an impostor, and worked out on every
+        // core: on base's CPU landform each site took ~18 ms, 9.2 s on the frame thread at every
+        // world load (fly_load), with nothing to draw.
+        let any = def.features.iter().any(|f| f.impostor_grid().is_some());
+        let sites: Vec<_> = (0..if any { 512u64 } else { 0 })
+            .into_par_iter()
             .filter_map(|i| {
                 let h = mix(i);
                 let x = (h as i16) as i32;
