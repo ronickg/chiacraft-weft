@@ -711,6 +711,48 @@ pub async fn plants_on_cube_tops(t: T) -> R {
     Ok(())
 }
 
+/// Sea-level ice lies only on water (base's `decor::dry_ice`, 11-27): a snowy plain whose ground
+/// is one block under the sea once had its sea cell iced on the grass, a grey slab on dry land
+/// (seed 1 near 2940 3050). There the ground now rises to the sea's level; a frozen lake keeps its
+/// ice, water under it. Both found from the generator's columns of seed 5, near each other.
+pub async fn sea_ice(t: T) -> R {
+    t.world(5).await?;
+    t.op("mode spectator").await?;
+    let col = |x: i32, z: i32| OVERWORLD.column(5, x, z);
+    let snowy = |x: i32, z: i32| name_of(ek::BIOME, col(x, z).biome) == "base:snowy_plains";
+    // A dry flat: ground at 62 with its four neighbours, so no water beside it either.
+    let flat = |x: i32, z: i32| [(0, 0), (1, 0), (-1, 0), (0, 1), (0, -1)].iter().all(|&(dx, dz)| col(x + dx, z + dz).height == 62);
+    // A lake: ground at 60 or lower, two blocks of water at least under its ice.
+    let lake = |x: i32, z: i32| col(x, z).height <= 60;
+    let near = |x: i32, z: i32, f: &dyn Fn(i32, i32) -> bool| {
+        (-32..=32)
+            .flat_map(|dz| (-32..=32).map(move |dx| (x + dx, z + dz)))
+            .find(|&(a, b)| snowy(a, b) && f(a, b))
+    };
+    let spot = (-60..60)
+        .flat_map(|i| (-60..60).map(move |j| (i * 40, j * 40)))
+        .filter(|&(x, z)| snowy(x, z))
+        .find_map(|(x, z)| Some((near(x, z, &flat)?, near(x, z, &lake)?)));
+    let ((dx, dz), (lx, lz)) = spot.ok_or("no snowy flat at 62 beside a snowy lake")?;
+    t.note(format!("flat {dx} {dz}, lake {lx} {lz} (ground {})", col(lx, lz).height));
+    t.cmd(&format!("/tp {dx} 90 {dz}")).await?;
+    t.secs(0.5).await?;
+    t.loaded().await?;
+    let sea = t.block([dx, 63, dz]).await?;
+    let open = |b: &str| b == "base:ice" || b == "core:air" || b.starts_with("base:water");
+    t.check(!open(&sea), format!("the flat's ground rose to the sea's level, no ice: {sea} at {dx} 63 {dz}"));
+    let under = t.block([dx, 62, dz]).await?;
+    t.check(!open(&under), format!("ground under it: {under} at {dx} 62 {dz}"));
+    t.cmd(&format!("/tp {lx} 90 {lz}")).await?;
+    t.secs(0.5).await?;
+    t.loaded().await?;
+    let top = t.block([lx, 63, lz]).await?;
+    t.check(top == "base:ice", format!("the lake keeps its ice: {top} at {lx} 63 {lz}"));
+    let water = t.block([lx, 62, lz]).await?;
+    t.check(water.starts_with("base:water"), format!("water under the lake's ice: {water} at {lx} 62 {lz}"));
+    Ok(())
+}
+
 /// `/tick`: a frozen world keeps its time, steps exactly, and a sprint runs a day at once.
 pub async fn tick_control(t: T) -> R {
     t.flat().await?;
