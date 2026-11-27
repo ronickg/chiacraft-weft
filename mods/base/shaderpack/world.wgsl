@@ -1021,10 +1021,13 @@ fn pom_uv(in: VOut, du: vec2<f32>, dv: vec2<f32>) -> vec2<f32> {
     }
     let fade = smoothstep(far * 0.6, far, in.dist);
     // The depth at height 0 (blocks): LabPBR's quarter block times `base:mat_pom_depth`.
-    let depth = 0.25 * look_opt(OPT_MAT_POM_DEPTH, 1.0) * (1.0 - fade);
-    // Along the view ray, uv per block of depth; the full depth's offset (grazing capped).
+    // Relief also fades out at near-grazing angles, where long rays tore the tiles (mm3 shots).
+    let graze = smoothstep(0.03, 0.2, cos_v);
+    let depth = 0.25 * look_opt(OPT_MAT_POM_DEPTH, 1.0) * (1.0 - fade) * graze;
+    // Along the view ray, uv per block of depth; the full depth's offset (grazing capped at
+    // about 2.9x depth: 5x tore iron and slate edges).
     let tdir = vec2(dot(d, t) / max(dot(t, t), 1e-8), dot(d, b) / max(dot(b, b), 1e-8));
-    let span = tdir * depth / max(cos_v, 0.2);
+    let span = tdir * depth / max(cos_v, 0.35);
     let lod = mat_lod(in.size, du, dv);
     // More steps where the ray is long (grazing), Tatarchuk's rule.
     let top = f32(select(select(16u, 32u, level >= 2u), 64u, level >= 3u));
