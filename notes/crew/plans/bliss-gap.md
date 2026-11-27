@@ -1026,3 +1026,14 @@ Leads from m1, after a look in the region files:
   - Our land gains about +20 on every channel, a near-grey veil, where Bliss's land is lit blue.
 
   So at night our air's light is too neutral: Bliss lights its air with the moon's 15000 K colour and the moonlit sky's average. The direct / sky split (fxd/fxi, chain_cl) says which of ours is off.
+- **Cloud split, lower layer alone (cs4, 11-27; pins read: Bliss pack settings CloudLayer1=false, ours `base:look_cloud_l1=0`; shot 1 opened full size, cs4/shot1_sheet.png).** Bliss lost focus at shot 13 ("Minecraft lost focus; no keys sent") because our cs4 game started in the other slot 30 s later, so only pairs 1-12 (spots a and b) count. Shots 13-24 are re-queued alone (cs4b, chain_co). cloudstats.py means, Bliss / ours:
+
+  | measure | Bliss | ours |
+  |---|---|---|
+  | cover | 0.33 | 0.39 |
+  | patch size (% of frame) | 1.17 | 1.60 |
+  | patches | 32 | 27 |
+  | brightness spread (std) | 21.0 | 26.6 |
+  | p10-90 range | 53 | 71 |
+
+  So the upper layer wasn't the cause: with layer 0 alone, ours still covers more, in fewer, bigger masses, with more contrast (brighter tops, darker bellies), plus a hazy blob round the sun. Spot b is worst (b_000 cover 0.46 / 0.68, patch size 1.23 / 3.96; b_135 cover 0.12 / 0.46); spot a is close or under. Since the coverage formula matches Bliss's line for line, the next lead is the low layer's 2D noise: its fitted value noise (look.wgsl:2345-2361) matches the texture's marginals (0.36 of the sky against 0.29 by the old fit) but not its feature size. Next, one change: the noise cell scale for layer 0, scored by these statistics over all 24 poses once cs4b lands. Table: cs4/cloudstats.txt.
