@@ -502,14 +502,31 @@ const PT_NEE_NEAR: f32 = 1.25;
 // `c` within `k` times the luminance of `block`, its hue kept.
 // `core:pt_lamp_reach` above 1 (flags bit 13): the lamps' levels raised past Minecraft's (gap row 8,
 // Remix's emissives lighting by their material), so their light reaches past the lightmap's own:
-// traced wherever a listed lamp reaches, not only where the lightmap has block light, and not
-// capped near that (a field's share at least a full lightmap's).
+// traced wherever a listed lamp reaches, not only where the lightmap has block light. In place of
+// the cap near the lightmap's block light (which knows only the levels as made), each lamp's draw
+// is capped near what that lamp alone gives at its raised level by Minecraft's falloff
+// (`pt_reach_cap`): a lamp already at 15 (a lantern) reaches no further than before, a dim one (the
+// amethyst, 5) as far as its raised level. (d25: uncapped, the lanterns lit the whole storeroom.)
 fn pt_reach_on() -> bool {
     return (pt.flags & 8192u) != 0u;
 }
 fn pt_reach_most(block: vec3<f32>) -> f32 {
     let b = dot(block, vec3(0.2126, 0.7152, 0.0722));
     return PT_NEE_SUM * select(b, max(b, 1.0), pt_reach_on());
+}
+
+fn pt_reach_cap(c: vec3<f32>, level: vec3<f32>, lp: vec3<i32>, world: vec3<f32>, ng: vec3<f32>, rel: vec3<f32>) -> vec3<f32> {
+    if !pt_reach_on() {
+        return c;
+    }
+    // The block in front of the face, as the lightmap is read there, and its taxicab distance.
+    let d = abs(vec3<i32>(floor(world + ng * 0.5)) - lp);
+    let m = f32(d.x + d.y + d.z);
+    let up = vec3(0.0, 1.0, 0.0);
+    let dark = light_on(up, vec4(0.0), 0.0, 1.0, world, rel);
+    let mc = max(light_on(up, vec4(0.0, max(level - m, vec3(0.0)) / 15.0), 0.0, 1.0, world, rel) - dark, vec3(0.0));
+    let w = vec3(0.2126, 0.7152, 0.0722);
+    return c * min(1.0, PT_NEE_NEAR * dot(mc, w) / max(dot(c, w), 1e-6));
 }
 
 fn pt_nee_near_cap(c: vec3<f32>, block: vec3<f32>, k: f32) -> vec3<f32> {
@@ -1007,7 +1024,7 @@ fn pt_block_direct(world: vec3<f32>, rel: vec3<f32>, n: vec3<f32>, ng: vec3<f32>
         return vec4(0.0, 0.0, 0.0, 1.0);
     }
     let r2 = select(PT_NEE_R2_BLOCK, PT_NEE_R2_FLAME, small);
-    let f = one_off * chosen_s * cs * pt_nee_falloff(select(d2, dot(mid, mid), !small), r2, at_d);
+    let f = pt_reach_cap(one_off * chosen_s * cs * pt_nee_falloff(select(d2, dot(mid, mid), !small), r2, at_d), level, lp, world, ng, rel);
     return vec4(pt_nee_cap(f * ris * pt.emissive), 1.0);
 }
 
