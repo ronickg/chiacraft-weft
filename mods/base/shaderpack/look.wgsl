@@ -2392,6 +2392,11 @@ fn bc_coverage(layer: u32, w: vec3<f32>) -> f32 {
     let m = bc_drift();
     let r = bc_rain();
     if layer == 0u {
+        // `base:look_cloud_l0` 0: the lower layer off, as Bliss with CloudLayer0 undefined (a measuring
+        // pin for the cloud split, 11-27).
+        if fantasy_opt(OPT_CLOUD_L0) < 0.5 {
+            return 0.0;
+        }
         let lo = BC_L0;
         let hi = BC_L0 + BC_WIDTH;
         let large = bc_b(w.xz + m, 912.0);
@@ -3515,6 +3520,7 @@ const MIST_MARCH_FAR: f32 = 1500.0;
 const OPT_AIR_SKY: u32 = 83u;
 // `base:look_cloud_l1`: Bliss's upper cumulus layer (1 as made; 0 off, a measuring pin, `bc_coverage`).
 const OPT_CLOUD_L1: u32 = 84u;
+const OPT_CLOUD_L0: u32 = 85u;
 const BLISS_SKY_FAR: f32 = 4096.0;
 fn air_sky_on() -> bool {
     return fantasy_opt(OPT_AIR_SKY) > 0.5;
