@@ -279,6 +279,8 @@ pub struct RtLights {
     words: u64,
     /// The frame it was last made (made again at most every `LIGHTS_EVERY` frames).
     made: u64,
+    /// (chiacraft) The `core:pt_lamp_reach` it was made with (made again when that changes).
+    reach: f32,
 }
 
 const LIGHTS_EVERY: u64 = 15;
@@ -304,7 +306,8 @@ fn pt_emissive() -> f32 {
 /// the reuse from near pixels and from last frame's own (`core:pt_restir_spatial`, `_temporal`), 10
 /// reservoirs zeroed and counted by one test, the ray to the lamp's middle (`core:pt_restir_vis_det`), 11
 /// a reservoir's draws counted only where the chosen lamp is in its cube's list (`core:pt_restir_lists`),
-/// 12 each draw capped near the lightmap's block light (`core:pt_nee_near_cap`).
+/// 12 each draw capped near the lightmap's block light (`core:pt_nee_near_cap`), 13 the lamps'
+/// levels raised (`core:pt_lamp_reach` above 1: lit past the lightmap's reach, no caps near it).
 fn pt_flags() -> u32 {
     let level = |k: &str| crate::config::by_name(k).map_or(1.0, crate::config::get);
     let on = |k: &str| u32::from(level(k) > 0.5);
@@ -321,6 +324,11 @@ fn pt_flags() -> u32 {
         | on("core:pt_restir_vis_det") << 10
         | on("core:pt_restir_lists") << 11
         | on("core:pt_nee_near_cap") << 12
+        | u32::from(pt_lamp_reach() > 1.0) << 13
+}
+/// chiacraft: `core:pt_lamp_reach`, the traced lamps' levels times this (1 as made).
+fn pt_lamp_reach() -> f32 {
+    (crate::config::by_name("core:pt_lamp_reach").map_or(1.0, crate::config::get) as f32).clamp(1.0, 3.0)
 }
 const LIGHTS_PER_CUBE: usize = 48;
 const LIGHTS_MAX: usize = 1 << 20;
@@ -330,9 +338,24 @@ fn light_hash(c: IVec3) -> u32 {
     (c.x as u32).wrapping_mul(73856093) ^ (c.y as u32).wrapping_mul(19349663) ^ (c.z as u32).wrapping_mul(83492791)
 }
 
+/// A light word's levels (bits 12-23) times `k`, the brightest at most 15, the others scaled alike.
+fn raise_levels(w: u32, k: f32) -> u32 {
+    if k <= 1.0 {
+        return w;
+    }
+    let lv = [(w >> 12) & 15, (w >> 16) & 15, (w >> 20) & 15];
+    let top = lv.iter().copied().max().unwrap_or(0);
+    if top == 0 {
+        return w;
+    }
+    let f = (top as f32 * k).min(15.0) / top as f32;
+    let up = lv.map(|v| ((v as f32 * f).round() as u32).min(15));
+    (w & !0xFFF000) | up[0] << 12 | up[1] << 16 | up[2] << 20
+}
+
 /// The table's words for `lights` (see `RtLights`): each cube's own lights and its neighbours'
 /// that reach into it.
-fn light_words(lights: &FxHashMap<IVec3, Vec<u64>>) -> Vec<u32> {
+fn light_words(lights: &FxHashMap<IVec3, Vec<u64>>, reach: f32) -> Vec<u32> {
     // Every cube a light may reach: those with lights and the 26 round each.
     let mut targets: rustc_hash::FxHashSet<IVec3> = rustc_hash::FxHashSet::default();
     for &c in lights.keys() {
@@ -369,6 +392,9 @@ fn light_words(lights: &FxHashMap<IVec3, Vec<u64>>) -> Vec<u32> {
             for &w64 in l {
                 // (chiacraft) The light's texture plus 1 (`Mesh::lights`' high word), 0 none.
                 let (w, tex) = (w64 as u32, (w64 >> 32) as u32);
+                // (chiacraft) `core:pt_lamp_reach`: the levels raised, the brightest to 15 at most,
+                // the others in proportion (the hue kept).
+                let w = raise_levels(w, reach);
                 let p = at(n, w);
                 let e = ((w >> 12) & 15).max((w >> 16) & 15).max((w >> 20) & 15) as i32;
                 // Its level left at the cube's nearest block, by straight distance: the tracer's
@@ -935,16 +961,17 @@ impl WorldRenderer {
         let stale = self
             .pt_lights
             .as_ref()
-            .is_none_or(|l| self.lights_dirty && frame >= l.made + LIGHTS_EVERY);
+            .is_none_or(|l| (self.lights_dirty && frame >= l.made + LIGHTS_EVERY) || l.reach != pt_lamp_reach());
+        let reach = pt_lamp_reach();
         if stale {
             let words = if self.body_lights.is_empty() {
-                light_words(&self.cube_lights)
+                light_words(&self.cube_lights, reach)
             } else {
                 let mut all = self.cube_lights.clone();
                 for (&c, l) in &self.body_lights {
                     all.entry(c).or_default().extend_from_slice(l);
                 }
-                light_words(&all)
+                light_words(&all, reach)
             };
             let n = words.len() as u64;
             log::debug!("path traced lights: {} cubes with lights, {} listed, frame {frame}", self.cube_lights.len(), words[1]);
@@ -954,11 +981,12 @@ impl WorldRenderer {
                 }
                 let cap = n.next_power_of_two();
                 self.pt_lights =
-                    Some(RtLights { buffer: gpu.create_buffer(cap * 4, usage::STORAGE, "path traced lights"), words: cap, made: 0 });
+                    Some(RtLights { buffer: gpu.create_buffer(cap * 4, usage::STORAGE, "path traced lights"), words: cap, made: 0, reach: 1.0 });
             }
             let l = self.pt_lights.as_mut().unwrap();
             gpu.write_buffer(l.buffer, 0, bytemuck::cast_slice(&words));
             l.made = frame;
+            l.reach = reach;
             self.lights_dirty = false;
         }
         self.pt_lights.as_ref().unwrap().buffer

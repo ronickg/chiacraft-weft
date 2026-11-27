@@ -256,6 +256,14 @@ struct Pyramid {
     /// last frame yet (its pass is told, `spare` 1, and starts from this frame's alone).
     levels: usize,
     fresh: bool,
+    /// (chiacraft) The second pyramid (`core:bloom_remix`), down and up as the first; empty without.
+    glow_down: Vec<(TextureId, u32, (u32, u32))>,
+    glow_up: Vec<(TextureId, u32, (u32, u32))>,
+}
+
+/// chiacraft: `core:bloom_remix`, the second, thresholded bloom pyramid.
+fn bloom_remix() -> bool {
+    crate::config::by_name("core:bloom_remix").is_some_and(|id| crate::config::get(id) > 0.5)
 }
 
 /// The format of the image the world is drawn into: the screen's, or 16-bit float.
@@ -871,11 +879,11 @@ impl Post {
     /// The bloom pyramid's images for a world of `w` x `h` with `levels` levels down (each half the
     /// one before, from half the world's size, none under 2 pixels), made again when either changes;
     /// the exposure texels with them.
-    fn ensure_pyramid(&mut self, gpu: &mut dyn Backend, w: u32, h: u32, levels: usize) {
+    fn ensure_pyramid(&mut self, gpu: &mut dyn Backend, w: u32, h: u32, levels: usize, glow: bool) {
         if self
             .pyramid
             .as_ref()
-            .is_some_and(|p| p.size == (w, h) && p.levels == levels)
+            .is_some_and(|p| p.size == (w, h) && p.levels == levels && p.glow_down.is_empty() != glow)
         {
             return;
         }
@@ -883,6 +891,8 @@ impl Post {
             old.down
                 .iter()
                 .chain(old.up.iter())
+                .chain(old.glow_down.iter())
+                .chain(old.glow_up.iter())
                 .for_each(|t| gpu.destroy_texture(t.0));
             old.exposure.iter().for_each(|t| gpu.destroy_texture(t.0));
         }
@@ -902,12 +912,29 @@ impl Post {
             }
             size = (size.0.div_ceil(2), size.1.div_ceil(2));
         }
-        let up = down[..down.len() - 1]
+        let up: Vec<(TextureId, u32, (u32, u32))> = down[..down.len() - 1]
             .iter()
             .map(|d| make(d.2, "bloom up"))
             .collect();
         let e = [make((1, 1), "exposure a"), make((1, 1), "exposure b")];
-        self.pyramid = Some(Pyramid { size: (w, h), down, up, exposure: e.map(|t| (t.0, t.1)), flip: 0, levels, fresh: true });
+        let (glow_down, glow_up) = if glow {
+            let gd: Vec<_> = down.iter().map(|d| make(d.2, "glow down")).collect();
+            let gu = up.iter().map(|u| make(u.2, "glow up")).collect();
+            (gd, gu)
+        } else {
+            (Vec::new(), Vec::new())
+        };
+        self.pyramid = Some(Pyramid {
+            size: (w, h),
+            down,
+            up,
+            exposure: e.map(|t| (t.0, t.1)),
+            flip: 0,
+            levels,
+            fresh: true,
+            glow_down,
+            glow_up,
+        });
         self.last_frame = None;
     }
 
@@ -1296,7 +1323,7 @@ impl Post {
         let pipes = self.bloom_pipes.filter(|_| hdr() && self.bloom_levels > 0);
         BLOOM.store(pipes.is_some(), std::sync::atomic::Ordering::Relaxed);
         if let Some(pipes) = pipes {
-            self.ensure_pyramid(gpu, fx.width, fx.height, self.bloom_levels as usize);
+            self.ensure_pyramid(gpu, fx.width, fx.height, self.bloom_levels as usize, bloom_remix());
             let now = std::time::Instant::now();
             let dt = self
                 .last_frame
@@ -1334,10 +1361,28 @@ impl Post {
             passes.push(Pass { spare: py.fresh as u32, ..entry(py.down[levels - 1].1, before + 1, levels - 1, (1, 1)) });
             py.fresh = false;
             pyramid_draws.push((now_tex, pipes[2], (passes.len() - 1) as u32));
+            // (chiacraft) The second pyramid (`core:bloom_remix`): its down passes marked `low` 1
+            // (the pack thresholds its first level), its up passes as the first's.
+            let mut glow = 0;
+            if !py.glow_down.is_empty() {
+                let gl = py.glow_down.len();
+                for i in 0..gl {
+                    let from = if i == 0 { src } else { py.glow_down[i - 1].1 };
+                    passes.push(entry(from, 1, i, py.glow_down[i].2));
+                    pyramid_draws.push((py.glow_down[i].0, pipes[0], (passes.len() - 1) as u32));
+                }
+                for i in (0..py.glow_up.len()).rev() {
+                    let wider = if i + 1 == py.glow_up.len() { py.glow_down[i + 1].1 } else { py.glow_up[i + 1].1 };
+                    passes.push(entry(py.glow_down[i].1, wider + 1, i, py.glow_up[i].2));
+                    pyramid_draws.push((py.glow_up[i].0, pipes[1], (passes.len() - 1) as u32));
+                }
+                glow = py.glow_up.first().map_or(py.glow_down[0].1, |u| u.1) + 1;
+            }
             let bloom = py.up.first().map_or(py.down[0].1, |u| u.1) + 1;
             for p in &mut passes[..n] {
                 p.bloom = bloom;
                 p.exposure = now_idx + 1;
+                p.spare |= glow << 1;
             }
         }
         // Temporal anti-aliasing's entries last, kept whatever else is cut, and the pass before it.

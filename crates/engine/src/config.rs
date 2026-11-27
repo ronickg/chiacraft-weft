@@ -706,6 +706,12 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
         // chiacraft: each draw of the lamps' light capped at 1.25 times the lightmap's block light
         // there (`pt_nee_near_cap`); 0 uncapped. For A/B (d18: the reuse's halves differ). Live.
         number("core:pt_nee_near_cap", ck::BOOL, 1.0, 0.0, 1.0, 1.0),
+        // chiacraft: the traced lamps' levels times this, to 15 at most, their hue kept (Remix gap
+        // row 8: Remix's emissives light by their material, not Minecraft's levels; the demo's
+        // amethyst, level 5 here, lights the storeroom's walls). 1 as made: Minecraft's levels.
+        // Above 1 the light lists reach as far as the raised levels and the tracer lights past the
+        // lightmap's own reach, without the caps near the lightmap's block light. For A/B. Live.
+        number("core:pt_lamp_reach", ck::FLOAT, 1.0, 1.0, 3.0, 0.25),
         // chiacraft: the surface each bounce meets fills its own cell of the radiance cache from one
         // more ray, so the light past one bounce (the sun's off the floor, a fire's off the walls)
         // reaches surfaces the eye doesn't see: 0 off, 1 from one pixel in 16 a frame, 2 one in 4
@@ -873,6 +879,13 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
         // The HDR world's bloom (chiacraft): 0 none, 1 a pyramid of 4 levels, 2 of 6 (wider glow);
         // live. Without the HDR world the pack's own bloom effect glows as before.
         number("core:bloom", ck::INT, 2.0, 0.0, 2.0, 1.0),
+        // chiacraft: a second bloom pyramid beside the first, whose first level the pack may
+        // threshold (its down passes have `Pass::low` 1), its widest level given to the effects in
+        // `Pass::spare`'s bits from 1 up (+ 1): RTX Remix's bloom for the pack's Remix grade
+        // (`base:look_remix_grade`; Remix gap row 33), which keeps only light past a threshold
+        // before it blurs. The first pyramid, the exposure and the look's own bloom stay as they
+        // are. 0 off (as made); live.
+        number("core:bloom_remix", ck::BOOL, 0.0, 0.0, 1.0, 1.0),
         // The mist as a volume read by every surface (`client::froxels`); off, each walks it. 2 (ultra,
         // not held to the Mac's budget): cells a quarter of the pixels each way instead of an eighth.
         number("core:froxels", ck::INT, 1.0, 0.0, 2.0, 1.0),

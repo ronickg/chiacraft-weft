@@ -96,7 +96,7 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
         // before, so a merged pass never finished the picture.
         // (Not path traced plain, `scene.rt.x` 3: the world and the sky left the picture finished as
         // the engine's own shaders do, so it goes to the screen as it is, as with no pack.)
-        if pass_.spare == 1u && scene.frame.x > 0.5 && scene.rt.x < 2.5 {
+        if (pass_.spare & 1u) == 1u && scene.frame.x > 0.5 && scene.rt.x < 2.5 {
             color = vec4(finish_picture(hdr_light(color.rgb + sharpen_delta(first.scene, in.uv), in.uv, pass_)), 1.0);
             color = vec4(output_dither(color.rgb, in.clip.xy), 1.0);
             // Debug view 10: the clouds' shadow map itself (r through, as grey) on the screen's left
@@ -259,8 +259,15 @@ fn fs_bloom_down(in: VOut) -> @location(0) vec4<f32> {
     let l = bloom_tap(src, uv + t * vec2(0.0, 2.0));
     let m = bloom_tap(src, uv + t * vec2(2.0, 2.0));
     let karis = pass_.pad == 0u;
-    let sum = bloom_group(d, e, i, j, karis) * 0.5
+    var sum = bloom_group(d, e, i, j, karis) * 0.5
         + (bloom_group(a, b, f, g, karis) + bloom_group(b, c, g, h, karis) + bloom_group(f, g, k, l, karis) + bloom_group(g, h, l, m, karis)) * 0.125;
+    // The second pyramid's first level (`core:bloom_remix`: `low` 1 in its down passes): only the
+    // light past Remix's threshold, as its bloom_downsample keeps it (`remix_bloom`).
+    if pass_.low == 1u && karis {
+        let p = remix_bloom();
+        let u = exp2(clamp(fantasy_opt(OPT_REMIX_UNITS), -16.0, 16.0));
+        sum *= smoothstep(0.0, p.x, dot(sum * u, vec3(0.2126, 0.7152, 0.0722)));
+    }
     return vec4(sum, 1.0);
 }
 
@@ -575,6 +582,13 @@ fn chain_light(c: vec3<f32>, uv: vec2<f32>, pass_: Pass) -> vec3<f32> {
 // (guided upsampling). Here the weights come from the bloom's blur round the pixel and take the
 // pixel's own lumas: the same at the large scale, softer at the edges between light and shade.
 // The fused luma over the pixel's own (black level open) is its gain, eased to none under 0.007.
+// Remix's bloom profile: x its threshold (its units), y its burn. The demo's day (250, 0.1) and its
+// night profile (1, 1.5), by the sun under the horizon.
+fn remix_bloom() -> vec2<f32> {
+    let night = smoothstep(0.0, -0.1, scene.sun.y);
+    return vec2(mix(250.0, 1.0, night), mix(0.1, 1.5, night));
+}
+
 fn remix_light(col: vec3<f32>, mean: f32, uv: vec2<f32>, pass_: Pass) -> vec3<f32> {
     let u = exp2(clamp(fantasy_opt(OPT_REMIX_UNITS), -16.0, 16.0));
     let l = clamp(mean * u, exp2(-2.5) * 0.125, exp2(1.5) * 0.125);
@@ -586,14 +600,17 @@ fn remix_light(col: vec3<f32>, mean: f32, uv: vec2<f32>, pass_: Pass) -> vec3<f3
     // amethyst and lanterns (gap rows 22, 33). Here over our pyramid's glow, which is a blur of the
     // picture at its own scale (`bloom_tap`): the threshold on the blurred light, the sum of 8 levels
     // as 8 of it. The night by the sun under the horizon.
+    // With the second pyramid (`core:bloom_remix`, its widest level in `spare`'s bits from 1) the
+    // threshold was taken before the blur, as Remix's; without it, on the blurred glow (a small
+    // bright crystal then falls under it: d24).
     var c = col;
-    if pass_.bloom != 0u {
-        let night = smoothstep(0.0, -0.1, scene.sun.y);
-        let threshold = mix(250.0, 1.0, night);
-        let burn = mix(0.1, 1.5, night);
+    let p = remix_bloom();
+    if (pass_.spare >> 1u) != 0u {
+        c += bloom_tap((pass_.spare >> 1u) - 1u, uv) * 8.0 * 0.01 * p.y;
+    } else if pass_.bloom != 0u {
         let glow = bloom_tap(pass_.bloom - 1u, uv);
-        let k = smoothstep(0.0, threshold, dot(glow * u, vec3(0.2126, 0.7152, 0.0722)));
-        c += glow * k * 8.0 * 0.01 * burn;
+        let k = smoothstep(0.0, p.x, dot(glow * u, vec3(0.2126, 0.7152, 0.0722)));
+        c += glow * k * 8.0 * 0.01 * p.y;
     }
     let x = c * e;
     var near = x;
