@@ -147,6 +147,15 @@ classed by a run's import report, `classify.py`), against what our runs drew, d1
   spot lamp with an aimable beam that lights the mist; ours has no spot light yet (a gap row, not a block).
 - **Items**: no entity (item frame, armour stand, display, mob) stands in any of the six views; the
   nearest is 46 blocks off.
+- **d38 (ed3bac7e2)**: the matched scene's import is our own blocks by name for 106 kinds, and the
+  near ones above for 34 (our slab, stair and wall shapes, logs in their bark axis); nothing is left as a
+  stand-in except the two birch buttons. The ice cave is now Remix's blue. Still different in the views:
+  the cherry crown is grey-green where Remix's is pink, for two reasons that aren't the import. Our
+  blooming leaves shut on their own grow step out of their season, and the scripts run in summer (day
+  24's moon). And our leaves take the biome's foliage tint, where Minecraft's cherry leaves are
+  untinted. The fix is open: keep placed cherry leaves in bloom, or give the comparison set an untinted
+  cherry. Also open: the metals (gold, copper, iron blocks) are bright, where Remix's are dark (a
+  material gap, LabPBR metal).
 
 ## PC setup (5090, Windows 11)
 
