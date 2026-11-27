@@ -143,6 +143,7 @@ Ronald, 11-05: no more PRs to Weft. Engine bugs that are Weft's own are marked *
 | clippy allows for `mut_from_ref` (0d111b9a, d7ff2255) | A newer clippy made them errors | Trivial |
 | Client: water drips (a solid block under water, air under that) read the block under with `get`: a cube not arrived yet is `u32::MAX` (`client/mod.rs`) | It indexed past the block states and crashed the client a second after arriving by a tarn (water above the sea's level, near the top of what had arrived) | Yes: a plain bug fix |
 | Testkit: the `icon:` UI query takes an item's name as well as its number (`icon:base:part_haft`; `app/api.rs`) | A script can't know an item's number, and the book's recipe slots have no other handle: `crafting_parts.txt` picked parts by the first slot and broke when more than one part could be made | Yes: small, test-only |
+- **A per-cube vein's biome is asked only when the vein reaches the cube** (branch gen-speed, 11-27; `features::CubeGen::per_cube`). The vein's cells in this cube are worked out first and a start that puts none in it is passed over before its biome. *Why:* a start in a column round the cube asked the terrain for that column's biome (`DimensionDef::column`, our land fields and climate), for each of the up to 162 starts round a cube, nearly all of which put nothing in it: base's biome ores (copper in the cold, malachite in the dry lands and on beaches) took 150 s of 640 s on workers loading fly_load's view, against no biome ores upstream. Same blocks: `write_cell` left the cells past the cube alone. (Weft bug)
 
 ## 2. Rendering, for our shader pack (Bliss-like look)
 
@@ -360,6 +361,7 @@ These are the biggest changes. They live mostly in our crates, but each needed h
   - `weft --server --stats [secs]` logs a stats line: ticks per second, tick avg/p50/p99/max and phases, players, cubes, entities, traffic by message kind each way (with `--log net=debug`), and memory, threads and CPU by thread name from `/proc` (`dedicated.rs`, `Shared::stats` and `tick_samples` in `server/mod.rs`).
 
   *Why:* our bot client (`crates/bots`, `weft-bots`) joins over the real protocol by the hundred, and the server had no tick timing without a game window. Off unless asked for. *Upstream?* Maybe the stats line.
+- **Generation time by stage and by feature on the `load` channel** (branch gen-speed, 11-27; `server::dim::GEN_STAGE_NS`, `gen_stage`; `features::FEATURE_NS`, `feature_costs`; `server::load::report_load`). With `--log load=debug`, each second: terrain, generator, features, the rest, storage, prepare and see-through per cube, and each dimension's twelve costliest features, server and client cubes together. *Why:* lod-ab's per-cube profile of fly_load against upstream (ours 5x per cube) had no way to see which stage or feature.
 
 ## 8b. Android (branch claude/android-port-3dedde)
 

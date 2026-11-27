@@ -1094,6 +1094,22 @@ impl<'a> CubeGen<'a> {
                         if weft_noise::unit(hash(h, 7, 7, 7)) >= f.weight(start.y) {
                             continue;
                         }
+                        // A vein's cells in this cube, before its biome: a start in a column
+                        // round the cube asks the terrain for its biome, and most of the starts
+                        // round a cube put nothing in it (chiacraft, lod-ab 11-27: a biome's ores
+                        // took 150 s of 640 on workers loading a view). Cells past the cube
+                        // `write_cell` left alone anyway.
+                        let cells = matches!(f.shape, Shape::Vein { .. } | Shape::Steps(_)).then(|| {
+                            let mut cells = vein(f, start, h);
+                            cells.retain(|&p| {
+                                let l = p - o;
+                                l.cmpge(IVec3::ZERO).all() && l.cmplt(IVec3::splat(16)).all()
+                            });
+                            cells
+                        });
+                        if cells.as_ref().is_some_and(|c| c.is_empty()) {
+                            continue;
+                        }
                         if let Some(b) = &f.biome {
                             let l = start - o;
                             let here = l.x >= 0 && l.x < 16 && l.z >= 0 && l.z < 16;
@@ -1111,7 +1127,7 @@ impl<'a> CubeGen<'a> {
                         match f.shape {
                             Shape::Vein { .. } | Shape::Steps(_) => {
                                 let c = self.c;
-                                for p in vein(f, start, h) {
+                                for p in cells.unwrap_or_default() {
                                     write_cell(c, f, self, p, h);
                                 }
                             }
