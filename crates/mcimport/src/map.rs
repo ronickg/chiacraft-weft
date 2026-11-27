@@ -685,9 +685,12 @@ pub fn biome(mc: &str) -> Vec<&'static str> {
         "swamp" | "mangrove_swamp" => vec!["base:swamp"],
         "beach" => vec!["base:beach"],
         "river" | "frozen_river" => vec!["base:river", "base:ocean"],
-        // Not our lagoon: its tropical tint has no Minecraft colour under base:mc_leaf_colours and
-        // bled teal into the shores' trees and grass.
-        "warm_ocean" | "lukewarm_ocean" | "deep_lukewarm_ocean" => vec!["base:ocean"],
+        // Minecraft's warm and lukewarm seas keep their teal and light-blue water (DH's coasts,
+        // lod-ab 11-27): ours with those colours under base:mc_leaf_colours (seasons.rs `mc_water`),
+        // their leaves and grass the ocean's (`mc_foliage`), so the tropical tint's teal no longer
+        // bleeds into the shores' trees as it did when they first mapped here.
+        "warm_ocean" => vec!["base:coral_reef", "base:ocean"],
+        "lukewarm_ocean" | "deep_lukewarm_ocean" => vec!["base:lagoon", "base:ocean"],
         n if n.contains("ocean") => vec!["base:ocean"],
         "dripstone_caves" | "lush_caves" | "deep_dark" | "sulfur_caves" => vec!["base:deep_caves", "base:plains"],
         _ => vec!["base:plains"],
@@ -729,6 +732,8 @@ mod tests {
         assert_eq!(block("minecraft:red_terracotta").0[0], "base:red_terracotta");
         assert_eq!(block("minecraft:grass_block[snowy=false]").0, vec!["base:grass"]);
         assert_eq!(biome("minecraft:deep_cold_ocean"), vec!["base:ocean"]);
+        assert_eq!(biome("minecraft:deep_lukewarm_ocean"), vec!["base:lagoon", "base:ocean"]);
+        assert_eq!(biome("minecraft:warm_ocean"), vec!["base:coral_reef", "base:ocean"]);
     }
 
     #[test]
