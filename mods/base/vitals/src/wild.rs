@@ -254,9 +254,16 @@ pub const BLOOMS: [(&str, u8); 7] = [
 
 /// Leaves drawn in their own colours, not tinted by the biome: the tropical canopy's, each crown a
 /// different green (Manaus's canopy from above is a patchwork, research's reference 05).
-/// Minecraft's azalea leaves (`base`'s `mc_set.rs`) too: untinted there, plain and in flower.
-pub const OWN_COLOURS: [&str; 5] =
-    ["base:andiroba_leaves", "base:matamata_leaves", "base:ipe_leaves", "base:azalea_leaves", "base:flowering_azalea_leaves"];
+/// Minecraft's azalea leaves (`base`'s `mc_set.rs`) too: untinted there, plain and in flower; and
+/// its cherry leaves (the comparison set's `base:mc_cherry_leaves`), pink all year.
+pub const OWN_COLOURS: [&str; 6] = [
+    "base:andiroba_leaves",
+    "base:matamata_leaves",
+    "base:ipe_leaves",
+    "base:azalea_leaves",
+    "base:flowering_azalea_leaves",
+    "base:mc_cherry_leaves",
+];
 
 /// Wild cherry groves (Ronald, 11-05: "Yes, add wild cherry", for Bliss's pink groves): where the
 /// grove noise (patches some `CHERRY_GROVE_SIZE` blocks across) is over `CHERRY_GROVE_FROM`, a
