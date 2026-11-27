@@ -690,6 +690,10 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
         // (temporal), each on its own for A/B (d13: the reuse settles darker than none). Live.
         number("core:pt_restir_spatial", ck::BOOL, 1.0, 0.0, 1.0, 1.0),
         number("core:pt_restir_temporal", ck::BOOL, 1.0, 0.0, 1.0, 1.0),
+        // chiacraft: a lamps' reservoir kept at weight 0 by the same ray (to the lamp's middle) that
+        // counts it for its neighbours, not by the light's own ray to a point on the lamp: the two
+        // disagreed in penumbras and the reuse settled dark (d13, d14). For A/B. Live.
+        number("core:pt_restir_vis_det", ck::BOOL, 1.0, 0.0, 1.0, 1.0),
         // chiacraft: the surface each bounce meets fills its own cell of the radiance cache from one
         // more ray, so the light past one bounce (the sun's off the floor, a fire's off the walls)
         // reaches surfaces the eye doesn't see: 0 off, 1 from one pixel in 16 a frame, 2 one in 4

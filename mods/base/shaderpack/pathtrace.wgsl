@@ -788,11 +788,19 @@ fn pt_block_direct(world: vec3<f32>, rel: vec3<f32>, n: vec3<f32>, ng: vec3<f32>
     // the ReSTIR papers, Bitterli et al. 2020 and Wyman et al. 2023). Counted wherever the lamp
     // could light them, a cluttered room's neighbours that can't see it diluted it: the lamps'
     // light came out 40 % under no reuse at all (d7 storeroom: 49 against 83).
+    // With `core:pt_restir_vis_det` (flags bit 10) a reservoir is kept at weight 0 by the same
+    // test (`pt_res_sees`, a ray to the lamp's middle) that counts it here, near ones on this
+    // pixel's own block included; the light itself keeps its shadow ray to a point on the lamp
+    // (soft edges). Zeroed by that random-point ray and counted by the middle one, the two
+    // disagreed in every penumbra and the spatial reuse drifted: the storeroom's lamps' light
+    // settled at a quarter of no reuse within 30 s, eye held (d13, d14; a model of the chain gave
+    // 0.4-0.6 of the truth that way, 0.95-1.05 with one test for both).
+    let det = (pt.flags & 1024u) != 0u;
     for (var j = 0u; j < 3u; j++) {
         let dc = vec3<f32>(res_dc[j]);
         if res_m[j] > 0.0 && (all(res_dc[j] == vec3(0)) || pt_nee_target(world + dc, n, ng, y) > 0.0) {
             var seen = true;
-            if j > 0u && any(res_dc[j] != vec3(0)) && (pt.flags & 64u) != 0u && y_p > 0.0 {
+            if j > 0u && (any(res_dc[j] != vec3(0)) || det) && (pt.flags & 64u) != 0u && y_p > 0.0 {
                 seen = pt_res_sees(world + dc, rel + dc, ng, lift, y);
             }
             if seen {
@@ -820,6 +828,9 @@ fn pt_block_direct(world: vec3<f32>, rel: vec3<f32>, n: vec3<f32>, ng: vec3<f32>
             kept = vec4(word, q | (u32(min(m, PT_RES_CAP)) << 4u), bitcast<u32>(ris), check);
             keep = true;
             pt_res[at] = kept;
+            if det && (pt.flags & 16u) != 0u && !pt_res_sees(world, rel, ng, lift, y) {
+                pt_res[at] = vec4(kept.xy, bitcast<u32>(0.0), kept.w);
+            }
         }
     }
     let small = ((l >> 30u) & 1u) == 1u;
@@ -877,7 +888,7 @@ fn pt_block_direct(world: vec3<f32>, rel: vec3<f32>, n: vec3<f32>, ng: vec3<f32>
     }
     let hit = rt_hit(rel + lift, dir, max(dist - short, 0.0), 0.0);
     if hit.hit && !hit.clear {
-        if keep && (pt.flags & 16u) != 0u {
+        if keep && (pt.flags & 16u) != 0u && !det {
             pt_res[at] = vec4(kept.xy, bitcast<u32>(0.0), kept.w);
         }
         return vec4(0.0, 0.0, 0.0, 1.0);
