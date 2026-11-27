@@ -489,6 +489,7 @@ const OPT_REMIX_GRADE: u32 = 78u;
 // cathedral alike at -2 and 0, luma 37 and 32 against Remix's 189 and 153); from 2 up its day is
 // past the +1.5 EV clamp, a fixed exposure, the picture brighter with each step (6: -10, -14).
 const OPT_REMIX_UNITS: u32 = 82u;
+const OPT_REMIX_LAMP_K: u32 = 88u;
 fn remix_grade() -> bool {
     return bliss_chain() && fantasy_opt(OPT_REMIX_GRADE) > 0.5;
 }
@@ -2891,7 +2892,14 @@ fn bliss_block_light(b: vec3<f32>) -> vec3<f32> {
         }
     }
     let exposure = 0.18 / log2(2.5 * mean * BLISS_UNITS + 1.045) * 0.62;
-    let auto_k = mix(1.0, 30.0, clamp(exp(-10.0 * exposure), 0.0, 1.0));
+    var auto_k = mix(1.0, 30.0, clamp(exp(-10.0 * exposure), 0.0, 1.0));
+    // Under the Remix grade, a fixed gain (`base:look_remix_lamp_k`, 0: Bliss's as above): its
+    // feedback through the metered view split like night runs (gap row 38), and Remix's lamps don't
+    // follow the exposure.
+    let fixed = fantasy_opt(OPT_REMIX_LAMP_K);
+    if remix_grade() && fixed > 0.0 {
+        auto_k = fixed;
+    }
     return curve * colour * auto_k / BLISS_UNITS;
 }
 // Bliss's held light: the lightmap's max with 0.9 x (1 - d / 10)^1.5 (its HANDHELD_LIGHT_RANGE 10),
