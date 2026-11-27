@@ -685,13 +685,16 @@ fn tarn_water(g: &mut Gen) {
     if oy + 15 < lowest - 1 || oy + 15 <= SEA {
         return;
     }
-    let f = l::fields(g.seed());
+    let seed = g.seed();
+    let f = l::fields(seed);
     // Nothing goes over the highest tarn whose water or stream could reach this cube: a stream's
     // bed starts under its tarn's water and never rises (`tarns::trace`), and a column looks for
     // tarns one cell round its own (`stream_bed`), so within two cells and half a cube of the
     // middle. Most cubes have none, or stand over them: the cubes of air over the mountains asked
     // each of their 256 columns (95 s of 640 on workers in lod-ab's fly_load, 11-27).
-    let top = l::tarns_near(&f, ox + 8, oz + 8, 8 + 2 * l::TARN_CELL).iter().map(|t| t.3).max();
+    // chiacraft (lod-ab round 4): the highest tarn and each column's level kept per worker for the
+    // cube column, which every cube over and under it asked again (15.5 s of fly_load's workers).
+    let top = tarn_column(seed, ox, oz, |c| c.top);
     if top.is_none_or(|top| oy > top) {
         return;
     }
@@ -702,13 +705,14 @@ fn tarn_water(g: &mut Gen) {
                 continue;
             }
             // A tarn's stream: a block of still water on its bed.
-            let level = match l::tarn_level(&f, ox + x, oz + z) {
-                Some(level) => level,
-                None => match l::stream_bed(&f, ox + x, oz + z) {
-                    Some(bed) => bed + 1,
-                    None => continue,
-                },
-            };
+            let i = (z * 16 + x) as usize;
+            let level = tarn_column(seed, ox, oz, |c| {
+                *c.levels[i].get_or_insert_with(|| match l::tarn_level(&f, ox + x, oz + z) {
+                    Some(level) => Some(level),
+                    None => l::stream_bed(&f, ox + x, oz + z).map(|bed| bed + 1),
+                })
+            });
+            let Some(level) = level else { continue };
             let (xu, zu) = (x as usize, z as usize);
             for wy in (h - 1)..=level {
                 if !(oy..oy + 16).contains(&wy) {
@@ -723,6 +727,32 @@ fn tarn_water(g: &mut Gen) {
             }
         }
     }
+}
+
+/// A cube column's tarns as `tarn_water` asks them: the highest tarn's water near it and, asked
+/// lazily, each column's water level (a tarn's, or a stream's bed plus one).
+struct TarnColumn {
+    top: Option<i32>,
+    levels: [Option<Option<i32>>; 256],
+}
+
+/// `f` on cube column (`ox`, `oz`)'s `TarnColumn`, made on first ask and kept per worker (4096 at
+/// most).
+fn tarn_column<R>(seed: u64, ox: i32, oz: i32, f: impl FnOnce(&mut TarnColumn) -> R) -> R {
+    thread_local! {
+        static COLS: std::cell::RefCell<std::collections::HashMap<(u64, i32, i32), Box<TarnColumn>>> = Default::default();
+    }
+    COLS.with_borrow_mut(|m| {
+        if m.len() > 4096 && !m.contains_key(&(seed, ox, oz)) {
+            m.clear();
+        }
+        let c = m.entry((seed, ox, oz)).or_insert_with(|| {
+            let fl = l::fields(seed);
+            let top = l::tarns_near(&fl, ox + 8, oz + 8, 8 + 2 * l::TARN_CELL).iter().map(|t| t.3).max();
+            Box::new(TarnColumn { top, levels: [None; 256] })
+        });
+        f(c)
+    })
 }
 
 /// Coral (`base_api::land::REEF_*`; Art's blocks): the reef's top and the block under it coral, in
