@@ -12,6 +12,9 @@ Textures: a local-only pack of Minecraft's own textures (`tools/mcimport/vanilla
 
 Status and the gap table: filled in as the sheets land.
 
+Stage A proof of light (11-27): the cave, crown and giant tree match Minecraft's stored light in 100% of cells
+(a14, tb2, m1w). What is still open, and stage B's feature-by-feature table against Remix: `remix-gap.md`.
+
 Controls in every stage A shot (both sides): clouds off, distant terrain off (`lod_distance 0`), no
 shader pack, no RT, gamma 0.5, fov 70, 16 chunks, `/air 0 0`, decimal `/tp` (vanilla centres whole numbers).
 Rain: `--mc-121` brings the sky and the rain in over vanilla's 5 s (the game keeps 90 s + 25 s, Ronald
