@@ -263,6 +263,20 @@ impl DimTops {
         self.check(dim, seed, pos, tops);
     }
 
+    /// chiacraft (test only): a cube of an imported world (`chiacraft::mc_import`), every column
+    /// differing from our generation, unchecked; light from the cubes beside it left out.
+    pub fn saved_imported(&mut self, c: &Content, pos: IVec3, cube: &Cube) {
+        let mut tops = tops_of(c, cube, &[None, None, None, None]);
+        (tops.differs, tops.checked) = ([u64::MAX; 4], true);
+        Arc::make_mut(&mut self.cubes)
+            .entry(IVec2::new(pos.x, pos.z))
+            .or_default()
+            .insert(pos.y, Arc::new(tops));
+        self.dirty = true;
+        // Worked out whole at the first request (`request`), from all of them.
+        self.rebuild = Rebuild::Deferred;
+    }
+
     /// chiacraft: generates the cube at `pos` again in the background, to find which columns of
     /// `tops` aren't as generated.
     fn check(&self, dim: u32, seed: u64, pos: IVec3, tops: Arc<CubeTops>) {
@@ -386,7 +400,7 @@ impl DimTops {
         self.edited_scatter = snapshot.edited_scatter;
         self.refresh_saved(c, dim, seed, saved);
         self.changed.clear();
-        log::debug!("rebuilt saved LOD for dimension {dim}: {} columns", self.columns.len());
+        log::info!("rebuilt saved LOD for dimension {dim}: {} columns", self.columns.len());
         true
     }
 

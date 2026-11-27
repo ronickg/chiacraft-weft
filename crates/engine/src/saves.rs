@@ -679,6 +679,12 @@ impl Storage {
     /// terrain, and millions of columns there would swamp it.
     pub fn save_imported(&mut self, c: &Content, dim: u32, pos: IVec3, cube: &Cube) {
         self.save_cube(c, dim, pos, cube, None, &[]);
+        // chiacraft (test only, lod-ab 11-27): distant terrain draws the imported land from its
+        // saved columns (upstream's `lod_tops`), not from Distant Horizons' data; none of them is as
+        // our generation makes it, so no check generates them again.
+        if c.dims[dim as usize].saved {
+            self.lod[dim as usize].saved_imported(c, pos, cube);
+        }
     }
 
     /// `around`: the cubes beside it for its far columns' light; `None` leaves it out of them.
