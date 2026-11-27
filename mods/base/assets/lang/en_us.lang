@@ -2603,3 +2603,14 @@ block.base.white_tulip = White Tulip
 block.base.brewing_stand = Brewing Stand
 block.base.dragon_egg = Dragon Egg
 block.base.soul_torch = Soul Torch
+# Minecraft's building set (mc_set.rs)
+block.base.andesite = Andesite
+block.base.diorite = Diorite
+block.base.polished_diorite = Polished Diorite
+block.base.calcite = Calcite
+block.base.smooth_basalt = Smooth Basalt
+block.base.dripstone_block = Dripstone Block
+block.base.rooted_dirt = Rooted Dirt
+block.base.mud = Mud
+block.base.packed_ice = Packed Ice
+block.base.blue_ice = Blue Ice

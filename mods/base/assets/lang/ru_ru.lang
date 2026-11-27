@@ -2596,3 +2596,14 @@ block.base.white_tulip = Белый тюльпан
 block.base.brewing_stand = Варочная стойка
 block.base.dragon_egg = Яйцо дракона
 block.base.soul_torch = Факел душ
+# Minecraft's building set (mc_set.rs)
+block.base.andesite = Андезит
+block.base.diorite = Диорит
+block.base.polished_diorite = Полированный диорит
+block.base.calcite = Кальцит
+block.base.smooth_basalt = Гладкий базальт
+block.base.dripstone_block = Натёчный камень
+block.base.rooted_dirt = Земля с корнями
+block.base.mud = Грязь
+block.base.packed_ice = Плотный лёд
+block.base.blue_ice = Синий лёд
