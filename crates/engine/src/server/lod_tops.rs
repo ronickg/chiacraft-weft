@@ -146,6 +146,18 @@ pub struct DimTops {
     rebuild: Rebuild,
     dirty: bool,
     checks: Checks,
+    /// chiacraft: `columns` and `edited_scatter` changed since `write_index`.
+    index_dirty: bool,
+    /// chiacraft: the index came from `lod_index.bin`: the cubes saved unchecked are checked
+    /// at the first `request` (as a rebuild does).
+    recheck: bool,
+    /// chiacraft: a hash of `lod.bin` as last read or written: the index is only used with
+    /// the runs it was worked out from.
+    file_hash: u64,
+    /// chiacraft: the `file_hash` the index on disk was written with.
+    index_hash: u64,
+    /// chiacraft: what the index depends on besides the runs (`index_key`).
+    pub index_key: u64,
 }
 
 #[derive(Default)]
@@ -347,6 +359,13 @@ impl DimTops {
 
     /// Build saved terrain only when someone enters this dimension.
     pub fn request(&mut self, c: &'static Content, dim: u32, seed: u64) -> bool {
+        if std::mem::take(&mut self.recheck) {
+            for (col, list) in self.cubes.iter() {
+                for (&y, tops) in list.iter().filter(|(_, t)| !t.checked) {
+                    self.check(dim, seed, IVec3::new(col.x, y, col.y), tops.clone());
+                }
+            }
+        }
         match self.rebuild {
             Rebuild::Ready => return true,
             Rebuild::Running { .. } => return false,
@@ -433,6 +452,7 @@ impl DimTops {
         self.rebuild = Rebuild::Ready;
         self.columns = snapshot.columns;
         self.edited_scatter = snapshot.edited_scatter;
+        self.index_dirty = true;
         self.refresh_saved(c, dim, seed, saved);
         self.changed.clear();
         log::info!("rebuilt saved LOD for dimension {dim}: {} columns", self.columns.len());
@@ -499,6 +519,7 @@ impl DimTops {
         if edited == was_edited {
             return;
         }
+        self.index_dirty = true;
         if edited {
             let marks = self.edited_scatter.entry(origin).or_default();
             marks.push(f.id);
@@ -530,11 +551,13 @@ impl DimTops {
                 Some(now) if self.columns.get(&p) != Some(&now) => {
                     self.columns.insert(p, now);
                     self.changed.push(p);
+                    self.index_dirty = true;
                 }
                 Some(_) => {}
                 None => {
                     if self.columns.remove(&p).is_some() {
                         self.changed.push(p);
+                        self.index_dirty = true;
                     }
                 }
             }
@@ -744,7 +767,9 @@ impl DimTops {
         if let Some(dir) = path.parent() {
             let _ = std::fs::create_dir_all(dir);
         }
-        if let Err(e) = std::fs::write(path, lz4_flex::compress_prepend_size(&b)) {
+        let packed = lz4_flex::compress_prepend_size(&b);
+        self.file_hash = file_hash(&packed);
+        if let Err(e) = std::fs::write(path, packed) {
             log::error!("saving {}: {e}", path.display());
         }
     }
@@ -752,9 +777,9 @@ impl DimTops {
     /// Read the saved runs. A file of another layout is left out: its
     /// columns come back as their cubes are saved again.
     pub fn read(path: &Path, runtime_id: &mut impl FnMut(u32) -> u32) -> DimTops {
-        let Some(b) = std::fs::read(path)
+        let Some((b, hash)) = std::fs::read(path)
             .ok()
-            .and_then(|raw| lz4_flex::decompress_size_prepended(&raw).ok())
+            .and_then(|raw| Some((lz4_flex::decompress_size_prepended(&raw).ok()?, file_hash(&raw))))
         else {
             return DimTops::default();
         };
@@ -797,6 +822,162 @@ impl DimTops {
                 .insert(y as i32, Arc::new(CubeTops { at, runs, differs, checked: checked != 0 }));
         }
         let rebuild = if cubes.is_empty() { Rebuild::Ready } else { Rebuild::Deferred };
-        DimTops { cubes: Arc::new(cubes), rebuild, ..DimTops::default() }
+        DimTops { cubes: Arc::new(cubes), rebuild, file_hash: hash, ..DimTops::default() }
     }
+
+    /// chiacraft: saves `columns` and `edited_scatter` beside the runs (`lod_index.bin`), so the
+    /// next load takes them as they are instead of working them out again from every saved
+    /// cube (a world's 208,000 chunks took minutes). Written when they changed and are whole
+    /// (not while a rebuild runs); by world ids, lz4 packed.
+    pub fn write_index(&mut self, path: &Path, world_id: &mut impl FnMut(u32) -> u32) {
+        // Also when only the runs were written again (a cube saved, its check still to come):
+        // the index names the runs it goes with.
+        if !(self.index_dirty || self.index_hash != self.file_hash) || !matches!(self.rebuild, Rebuild::Ready) {
+            return;
+        }
+        (self.index_dirty, self.index_hash) = (false, self.file_hash);
+        let t0 = std::time::Instant::now();
+        let mut b: Vec<u8> = INDEX_MAGIC.to_vec();
+        let mut id = |s: u32| if s == 0 || s == u32::MAX { s } else { world_id(s) };
+        for v in [self.index_key, self.file_hash, self.columns.len() as u64, self.edited_scatter.len() as u64] {
+            b.extend_from_slice(&v.to_le_bytes());
+        }
+        for col in self.columns.values() {
+            for v in [col.x as u32, col.z as u32, col.y as u32, id(col.top), id(col.under), col.light] {
+                b.extend_from_slice(&v.to_le_bytes());
+            }
+            b.push(col.spans.len() as u8);
+            for s in &col.spans {
+                for v in [s.bottom as u32, s.top as u32, id(s.block), s.light] {
+                    b.extend_from_slice(&v.to_le_bytes());
+                }
+            }
+            b.push(col.removed_scatter.len() as u8);
+            for &f in &col.removed_scatter {
+                b.extend_from_slice(&f.to_le_bytes());
+            }
+        }
+        for (p, marks) in &self.edited_scatter {
+            for v in [p.x as u32, p.y as u32] {
+                b.extend_from_slice(&v.to_le_bytes());
+            }
+            b.push(marks.len() as u8);
+            for &f in marks {
+                b.extend_from_slice(&f.to_le_bytes());
+            }
+        }
+        if let Some(dir) = path.parent() {
+            let _ = std::fs::create_dir_all(dir);
+        }
+        if let Err(e) = std::fs::write(path, lz4_flex::compress_prepend_size(&b)) {
+            log::error!("saving {}: {e}", path.display());
+        }
+        log::info!("saved LOD index written: {} columns in {:.2} s", self.columns.len(), t0.elapsed().as_secs_f32());
+    }
+
+    /// chiacraft: takes the saved index (`write_index`) when it was worked out from these runs
+    /// with this content, seed and build; else the first `request` rebuilds it as before.
+    pub fn read_index(&mut self, path: &Path, runtime_id: &mut impl FnMut(u32) -> u32) {
+        if !matches!(self.rebuild, Rebuild::Deferred) {
+            return;
+        }
+        let t0 = std::time::Instant::now();
+        let Some(b) = std::fs::read(path)
+            .ok()
+            .and_then(|raw| lz4_flex::decompress_size_prepended(&raw).ok())
+        else {
+            return;
+        };
+        let Some(mut r) = b.strip_prefix(INDEX_MAGIC) else { return };
+        let u64_ = |r: &mut &[u8]| -> Option<u64> {
+            let (v, rest) = r.split_first_chunk::<8>()?;
+            *r = rest;
+            Some(u64::from_le_bytes(*v))
+        };
+        let u32_ = |r: &mut &[u8]| -> Option<u32> {
+            let (v, rest) = r.split_first_chunk::<4>()?;
+            *r = rest;
+            Some(u32::from_le_bytes(*v))
+        };
+        let u8_ = |r: &mut &[u8]| -> Option<u8> {
+            let (v, rest) = r.split_first()?;
+            *r = rest;
+            Some(*v)
+        };
+        let (Some(key), Some(hash), Some(n_cols), Some(n_marks)) = (u64_(&mut r), u64_(&mut r), u64_(&mut r), u64_(&mut r)) else { return };
+        if key != self.index_key || hash != self.file_hash {
+            log::info!("saved LOD index not used: worked out for {}", if key != self.index_key { "another build, content or seed" } else { "other saved runs" });
+            return;
+        }
+        let mut id = |s: u32| if s == 0 || s == u32::MAX { s } else { runtime_id(s) };
+        let mut parse = || -> Option<(FxHashMap<IVec2, LodColumn>, FxHashMap<IVec2, Vec<u32>>)> {
+            let mut columns = FxHashMap::default();
+            columns.reserve(n_cols as usize);
+            for _ in 0..n_cols {
+                let (x, z, y) = (u32_(&mut r)? as i32, u32_(&mut r)? as i32, u32_(&mut r)? as i32);
+                let (top, under, light) = (id(u32_(&mut r)?), id(u32_(&mut r)?), u32_(&mut r)?);
+                let mut spans = Vec::new();
+                for _ in 0..u8_(&mut r)? {
+                    let (bottom, top) = (u32_(&mut r)? as i32, u32_(&mut r)? as i32);
+                    spans.push(Span { bottom, top, block: id(u32_(&mut r)?), light: u32_(&mut r)? });
+                }
+                let mut removed_scatter = Vec::new();
+                for _ in 0..u8_(&mut r)? {
+                    removed_scatter.push(u32_(&mut r)?);
+                }
+                columns.insert(IVec2::new(x, z), LodColumn { x, z, y, top, under, light, spans, removed_scatter });
+            }
+            let mut marks = FxHashMap::default();
+            for _ in 0..n_marks {
+                let p = IVec2::new(u32_(&mut r)? as i32, u32_(&mut r)? as i32);
+                let mut ids = Vec::new();
+                for _ in 0..u8_(&mut r)? {
+                    ids.push(u32_(&mut r)?);
+                }
+                marks.insert(p, ids);
+            }
+            r.is_empty().then_some((columns, marks))
+        };
+        let Some((columns, marks)) = parse() else {
+            log::warn!("saved LOD index {} is cut short; rebuilding it", path.display());
+            return;
+        };
+        (self.columns, self.edited_scatter) = (columns, marks);
+        (self.rebuild, self.recheck, self.index_hash) = (Rebuild::Ready, true, hash);
+        log::info!("saved LOD index read: {} columns in {:.2} s", self.columns.len(), t0.elapsed().as_secs_f32());
+    }
+}
+
+const INDEX_MAGIC: &[u8] = b"LIX1";
+
+/// chiacraft: a hash of a saved file's bytes (`DimTops::file_hash`).
+fn file_hash(b: &[u8]) -> u64 {
+    use std::hash::Hasher;
+    let mut h = rustc_hash::FxHasher::default();
+    h.write(b);
+    h.write_usize(b.len());
+    h.finish()
+}
+
+/// chiacraft: what a saved index (`DimTops::write_index`) was worked out from besides the
+/// runs: the seed, the dimension, the mods, blocks and features (their ids are in it), and
+/// this build of the game (generation's code may have changed: a new build works it out once).
+pub fn index_key(c: &Content, dim: u32, seed: u64) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = rustc_hash::FxHasher::default();
+    (seed, dim).hash(&mut h);
+    for m in &c.mods {
+        (&m.id, &m.version, &m.package).hash(&mut h);
+    }
+    for b in &c.blocks {
+        (&b.name, b.states.to_string()).hash(&mut h);
+    }
+    for f in c.dims.get(dim as usize).map_or(&[][..], |d| &d.features[..]) {
+        (&f.name, f.id).hash(&mut h);
+    }
+    if let Some(m) = std::env::current_exe().ok().and_then(|p| std::fs::metadata(p).ok()) {
+        m.len().hash(&mut h);
+        m.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).hash(&mut h);
+    }
+    h.finish()
 }
