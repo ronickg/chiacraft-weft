@@ -582,6 +582,10 @@ var<private> PT_RES_M: f32 = 0.0;
 // Debug view 21: for the pixel's first fresh draw, which of `pt_nee_target`'s tests pass (red in
 // reach, green not behind the face, blue facing it).
 var<private> PT_NEE_DBG: vec3<f32> = vec3(0.0);
+// Debug view 25: where the lamp drawn came from (blue a fresh draw, green this pixel's last frame,
+// red a near pixel's on the same block, magenta one on another block), a quarter bright when its
+// shadow ray found it hidden.
+var<private> PT_RES_SRC: vec3<f32> = vec3(0.0);
 
 fn pt_nee_tests(world: vec3<f32>, n: vec3<f32>, ng: vec3<f32>, lamp: PtLamp) -> vec3<f32> {
     let l = lamp.word;
@@ -685,6 +689,7 @@ fn pt_block_direct(world: vec3<f32>, rel: vec3<f32>, n: vec3<f32>, ng: vec3<f32>
                 if pt_rand(px, 17u + k * 2u).x * w_sum < w {
                     y = lamp;
                     y_p = p;
+                    PT_RES_SRC = vec3(0.0, 0.0, 1.0);
                 }
             }
         }
@@ -751,6 +756,7 @@ fn pt_block_direct(world: vec3<f32>, rel: vec3<f32>, n: vec3<f32>, ng: vec3<f32>
                 if pt_rand(px, 70u + j).x * w_sum < w {
                     y = lamp;
                     y_p = p;
+                    PT_RES_SRC = select(select(vec3(1.0, 0.0, 1.0), vec3(1.0, 0.0, 0.0), all(dc == vec3(0))), vec3(0.0, 1.0, 0.0), j == 0u);
                 }
             }
         }
@@ -891,6 +897,7 @@ fn pt_block_direct(world: vec3<f32>, rel: vec3<f32>, n: vec3<f32>, ng: vec3<f32>
         if keep && (pt.flags & 16u) != 0u && !det {
             pt_res[at] = vec4(kept.xy, bitcast<u32>(0.0), kept.w);
         }
+        PT_RES_SRC *= 0.25;
         return vec4(0.0, 0.0, 0.0, 1.0);
     }
     let r2 = select(PT_NEE_R2_BLOCK, PT_NEE_R2_FLAME, small);
@@ -1283,6 +1290,8 @@ fn cs_trace(@builtin(global_invocation_id) id: vec3<u32>) {
             case 20u: { out = vec3(PT_RES_M / PT_RES_CAP); }
             // 21: the first fresh draw's tests (`PT_NEE_DBG`; half bright when its strength is 0).
             case 21u: { out = PT_NEE_DBG; }
+            // 25: where the lamp drawn came from, and whether it was seen (`PT_RES_SRC`).
+            case 25u: { out = PT_RES_SRC; }
             // 22: the G-buffer's material: red F0 (times 10), green 1 - roughness, blue 1 where the
             // reflection ray is traced (roughness squared under 0.5).
             // 23: the cache's reach: red where the bounce ray met a surface whose cell the cache
