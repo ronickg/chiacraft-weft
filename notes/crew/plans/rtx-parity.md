@@ -113,6 +113,35 @@ Not yet: dead coral plants and fans, buttons of other woods, bells, lecterns, an
 Each new block: base block with a placeholder texture (Minecraft's only in the local pack), the importer's
 exact mapping, translation keys (en, ru), its progression tag, a part in `pieces.json` and a check.
 
+## The matched scene (Ronald, 11-27: "make sure that we have the same blocks, textures, and items")
+
+"If we need extra items, blocks, etc., we can just add them into our game ... flag them to be removed later
+on if needed." What every Remix camera sees (rays over each of the six poses' views through the local
+region copy, `tester-tools/rtx-parity/scene/scene_blocks.py`, `light_states.py`, `scene_entities.py`;
+classed by a run's import report, `classify.py`), against what our runs drew, d1-d36:
+- **Shapes**: every run passed `--import-mc-full-shapes 1` (weft_run.sh's default, from before base had
+  shapes), so stairs, slabs, walls and fences came in as their material's full block: the nave's stone
+  brick slabs, stairs and walls (about 6,600 seen), tuff, deepslate, sandstone and blackstone ones, the
+  storeroom's spruce slabs and stairs, the lighthouse's deepslate tile ones. Base has all of them (batch 3).
+  Matched runs: no full shapes (`FULL_SHAPES=`); andesite walls take stone's (base has no andesite).
+- **Textures**: the runs drew the `mc` test package's blocks in vanilla's textures; Remix draws its own
+  materials pack (NVIDIA's RTX Remix Materials, LabPBR: the storeroom's gold, iron, copper and netherite
+  blocks are full metal there, dark in a dark room, and flat yellow or grey in ours). Matched runs: no test
+  package (`packages-none`), our blocks painted by `mcremix`, a local-only pack of vanilla's textures under
+  Remix's materials with their `_n`/`_s` maps (`vanilla_pack.py --pbr`; 431 textures, 197 with maps).
+- **Blocks the game lacked** (added, the comparison set, may be removed later: `mc_set::COMPARISON_SET`):
+  the storeroom's brewing stand and dragon egg (both air; Minecraft's light 1), its soul torch (a warm
+  torch of 14; ours now blue-green, 10).
+- **States**: the storeroom's fifteen candle blocks are all unlit (`lit=false`, 1-4 candles); the package's
+  candle and ours glowed at 3 regardless. Base's candles now take `candles` and `lit` (3 a lit candle).
+- **Left as they are** (by design or by Minecraft): grass block, short grass, kelp, snow block as base's
+  near ones (`map.rs` on purpose); suspicious sand as sand; barriers as air (unseen in Minecraft too);
+  birch buttons as base's stone button (2 seen, nave).
+- **Not a block**: NVIDIA's copper beacon (the lighthouse lamp) comes in as base's lantern: Remix's is a
+  spot lamp with an aimable beam that lights the mist; ours has no spot light yet (a gap row, not a block).
+- **Items**: no entity (item frame, armour stand, display, mob) stands in any of the six views; the
+  nearest is 46 blocks off.
+
 ## PC setup (5090, Windows 11)
 
 Reach: `ssh -o HostKeyAlias=pc5090-windows -o UserKnownHostsFile=~/.ssh/known_hosts_pc5090win ronal@192.168.1.13`
