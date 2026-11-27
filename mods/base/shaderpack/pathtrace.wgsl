@@ -598,6 +598,32 @@ fn pt_lamp_hue(c: vec3<f32>, l: u32, tex: u32) -> vec3<f32> {
     return mix(c, tinted, clamp(k, 0.0, 1.0));
 }
 
+// `base:look_pt_glow_remix` above 0: a textured lamp's direct light from its glowing surface, as
+// Remix's emissive triangles light a room (gap row 7, d29: the glow alone left the storeroom's walls
+// warm, 1.7 % purple against Remix's 39.9 %, as only a bounce that hits the small crystal carries
+// its light, and the lamps' draws are Minecraft's levels, 15 at most, a lantern's). Its radiance is
+// the glow's (the intensity in our units times the texture), over the texture's 4 x 4 grid: each
+// texel's colour by the glow's brightness mask and its alpha, so a lantern's small flame in dark
+// iron gives little and an amethyst's bright crystal much. Its light falls off by the inverse
+// square from there, not to the lightmap's level, and is not capped near the lightmap (with
+// `core:pt_lamp_reach` above 1 the lists reach far enough to carry it).
+fn pt_glow_remix() -> f32 {
+    return fantasy_opt(OPT_PT_GLOW_REMIX) / exp2(clamp(fantasy_opt(OPT_REMIX_UNITS), -16.0, 16.0));
+}
+fn pt_lamp_emission(tex: u32) -> vec3<f32> {
+    let t = textures[tex_info[(tex - 1u) * 4u]];
+    let size = f32(max(textureDimensions(t).x, 4u));
+    let mip = max(log2(size / 4.0), 0.0);
+    var sum = vec3(0.0);
+    for (var i = 0u; i < 16u; i++) {
+        let uv = (vec2(f32(i & 3u), f32(i >> 2u)) + 0.5) / 4.0;
+        let s = textureSampleLevel(t, nearest_mipped, uv, mip);
+        let m = smoothstep(PT_GLOW_MASK.x, PT_GLOW_MASK.y, sqrt(dot(s.rgb, vec3(0.2126, 0.7152, 0.0722))));
+        sum += s.rgb * m * s.a;
+    }
+    return sum / 16.0;
+}
+
 // The lamps' light within `PT_NEE_MAX`, its hue kept.
 // With `core:pt_nee_sample_cap` 0 (flags bit 7 clear) a draw is capped only past
 // `PT_NEE_FIREFLY` times that: a draw stands for the light of every lamp listed, seen or not, so
@@ -1038,6 +1064,13 @@ fn pt_block_direct(world: vec3<f32>, rel: vec3<f32>, n: vec3<f32>, ng: vec3<f32>
         return vec4(0.0, 0.0, 0.0, 1.0);
     }
     let r2 = select(PT_NEE_R2_BLOCK, PT_NEE_R2_FLAME, small);
+    let glow = pt_glow_remix();
+    if glow > 0.0 && y.tex != 0u {
+        // From its surface (`pt_lamp_emission`), uncapped near the lightmap (`PT_REACH_MC` past any).
+        PT_REACH_MC = vec3(1e4);
+        let fe = pt_lamp_emission(y.tex) * glow * fade * cs / (select(d2, dot(mid, mid), !small) + r2);
+        return vec4(pt_nee_cap(fe * ris * pt.emissive), 1.0);
+    }
     let f = pt_reach_cap(one_off * chosen_s * cs * pt_nee_falloff(select(d2, dot(mid, mid), !small), r2, at_d), level, lp, world, ng, rel);
     return vec4(pt_nee_cap(f * ris * pt.emissive), 1.0);
 }
