@@ -483,9 +483,11 @@ const OPT_CAVE_FOG: u32 = 77u;
 // 2: the first try of 11-26 (path tracing stage 3): Bliss's exposure, a lift or hold from the bloom's
 // blur and Narkowicz's fit (`aces_fit`), kept for the A/B.
 const OPT_REMIX_GRADE: u32 = 78u;
-// Our light's units in Remix's, as EV (`base:look_remix_units`, 0 as made: the same): Remix's exposure
+// Our light's units in Remix's, as EV (`base:look_remix_units`, 6.5 as made): Remix's exposure
 // clamps the view's mean in its own units, so where ours sits in them sets the picture. Fitted on the
-// demo's frames.
+// demo's day frames (r1, 11-27): at 0 and below the view's mean is mapped to grey (cherry and
+// cathedral alike at -2 and 0, luma 37 and 32 against Remix's 189 and 153); from 2 up its day is
+// past the +1.5 EV clamp, a fixed exposure, the picture brighter with each step (6: -10, -14).
 const OPT_REMIX_UNITS: u32 = 82u;
 fn remix_grade() -> bool {
     return bliss_chain() && fantasy_opt(OPT_REMIX_GRADE) > 0.5;
