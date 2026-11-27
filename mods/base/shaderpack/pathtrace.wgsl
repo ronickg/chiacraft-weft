@@ -1345,6 +1345,9 @@ fn cs_trace(@builtin(global_invocation_id) id: vec3<u32>) {
             case 21u: { out = PT_NEE_DBG; }
             // 25: where the lamp drawn came from, and whether it was seen (`PT_RES_SRC`).
             case 25u: { out = PT_RES_SRC; }
+            // 26: the sky's share of the light that `display` turns the night's blue (`NIGHT_SKY_SHARE`,
+            // from the lightmap's sky against its block light): white all sky, black all lamp.
+            case 26u: { out = vec3(share); }
             // 22: the G-buffer's material: red F0 (times 10), green 1 - roughness, blue 1 where the
             // reflection ray is traced (roughness squared under 0.5).
             // 23: the cache's reach: red where the bounce ray met a surface whose cell the cache
