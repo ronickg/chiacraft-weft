@@ -1128,3 +1128,13 @@ Leads from m1, after a look in the region files:
 
     That is 0.99 / 0.91 / 0.98 x Bliss's, where row 1073's 1.24x / 1.8x gap stood. The sky followed (its air is lit by that light): sRGB blue straight up 124 → 149 (Bliss 156), mx_night_sky 111 → 137 (Bliss 144), mx_night frame 72 → 92 (Bliss 95).
   - **Still open:** the near land at mx_night stays warm terracotta where Bliss's goes dark blue-grey, with the same sky light. So it is how the surface takes the light, not the light: the moon's direct share (small, nx) or the dark land's colour (Purkinje, the minimum light). Next.
+- **nx2: the night poses on the fix (11-27, 2d48634fe, summer 11; nx2_sheet.png opened full size: Bliss / nx / nx2).**
+
+  | pose | nx dE / SSIM | nx2 dE / SSIM | sRGB mean Bliss / nx2 |
+  |---|---|---|---|
+  | 5-mx_night | 15.6 / 0.886 | **6.9 / 0.893** | 13 26 80 / 21 25 74 |
+  | 6-mx_night_sky | 14.4 / 0.950 | **1.8 / 0.953** | 3 24 111 / 4 23 108 |
+  | 6-lighthouse_night | 15.9 / 0.897 | **6.9 / 0.924** | 10 29 89 / 14 34 100 |
+  | 4-storeroom_night | 5.5 / 0.830 | 5.5 / 0.829 | indoors, unchanged |
+
+  The night sky is Bliss's. At the lighthouse, the sky and the sea fog took Bliss's deep blue. Still apart: our tower is lit pale (row 946), and the land and cliff tops stay warm red-brown where Bliss's go dark blue (mx_night's terracotta, the lighthouse cliff's top). That is how the surface takes the light, not the sky light. Next.
