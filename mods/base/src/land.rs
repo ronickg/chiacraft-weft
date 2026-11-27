@@ -672,6 +672,15 @@ fn tarn_water(g: &mut Gen) {
         return;
     }
     let f = l::fields(g.seed());
+    // Nothing goes over the highest tarn whose water or stream could reach this cube: a stream's
+    // bed starts under its tarn's water and never rises (`tarns::trace`), and a column looks for
+    // tarns one cell round its own (`stream_bed`), so within two cells and half a cube of the
+    // middle. Most cubes have none, or stand over them: the cubes of air over the mountains asked
+    // each of their 256 columns (95 s of 640 on workers in lod-ab's fly_load, 11-27).
+    let top = l::tarns_near(&f, ox + 8, oz + 8, 8 + 2 * l::TARN_CELL).iter().map(|t| t.3).max();
+    if top.is_none_or(|top| oy > top) {
+        return;
+    }
     for z in 0..16i32 {
         for x in 0..16i32 {
             let h = cols[(z * 16 + x) as usize].height;
