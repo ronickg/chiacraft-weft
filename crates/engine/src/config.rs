@@ -682,6 +682,10 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
         // from its surface (one shadow ray each): the reuse no longer darkens a cluttered room.
         // For A/B. Live.
         number("core:pt_restir_bias", ck::BOOL, 1.0, 0.0, 1.0, 1.0),
+        // chiacraft: the lamps' light capped per draw at its most for a surface (1, the fire's hue
+        // kept, s2c) or only past 8 times that (0, fireflies only): a draw that stands for a room's
+        // whole unshadowed light was clipped where most listed lamps are hidden. For A/B. Live.
+        number("core:pt_nee_sample_cap", ck::BOOL, 1.0, 0.0, 1.0, 1.0),
         // chiacraft: the surface each bounce meets fills its own cell of the radiance cache from one
         // more ray, so the light past one bounce (the sun's off the floor, a fire's off the walls)
         // reaches surfaces the eye doesn't see: 0 off, 1 from one pixel in 16 a frame, 2 one in 4

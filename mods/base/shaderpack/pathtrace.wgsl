@@ -505,8 +505,15 @@ fn pt_nee_one_off(l: u32, world: vec3<f32>, rel: vec3<f32>) -> vec3<f32> {
 }
 
 // The lamps' light within `PT_NEE_MAX`, its hue kept.
+// With `core:pt_nee_sample_cap` 0 (flags bit 7 clear) a draw is capped only past
+// `PT_NEE_FIREFLY` times that: a draw stands for the light of every lamp listed, seen or not, so
+// where most are hidden (the storeroom with the floor above in its lists, d10) a seen one carries
+// several times the mean and the cap took the room's light down with the noise.
+const PT_NEE_FIREFLY: f32 = 8.0;
+
 fn pt_nee_cap(c: vec3<f32>) -> vec3<f32> {
-    return c * min(1.0, PT_NEE_MAX / max(max(c.r, max(c.g, c.b)), 1e-4));
+    let most = select(PT_NEE_MAX * PT_NEE_FIREFLY, PT_NEE_MAX, (pt.flags & 128u) != 0u);
+    return c * min(1.0, most / max(max(c.r, max(c.g, c.b)), 1e-4));
 }
 
 // The cosine for the lamps' light: the face's own, with the normal map's detail within
