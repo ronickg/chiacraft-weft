@@ -474,18 +474,52 @@ const OPT_RAIN_MIRROR: u32 = 76u;
 // cave and its blue cave fog over what is seen there; 0 neither.
 const OPT_CAVE_FOG: u32 = 77u;
 // A test switch for the A/B sheets against RTX Remix's Minecraft (`base:look_remix_grade`, 0 as made;
-// never a look to ship: Ronald's default stays the vivid Bliss chain): Remix's picture as its pack
-// sets it (rtx.conf, its log of 11-25): auto exposure to mid-grey, centre-metered, within -2.5 to
-// +1.5 EV, its local tonemap (shadows +1.4 EV, highlights -2.5 EV) and a neutral ACES curve, in
-// place of Bliss's log exposure, Purkinje, Hejl and 0.3 of saturation (`chain_light`,
-// `finish_picture`). Path tracing stage 3 (1), 11-26.
+// never a look to ship: Ronald's default stays the vivid Bliss chain), in place of Bliss's log
+// exposure, Purkinje, Hejl and 0.3 of saturation (`chain_light`, `finish_picture`).
+// 1: the demo's own grade (its rtx.conf; dxvk-remix c63f9dd9eb's passes, method; stage B, 11-27):
+// auto exposure from the view's mean to mid-grey within -2.5..+1.5 EV100, times 0.214; its local
+// tonemap fusing three exposures (+1.4 EV, as is, -2.5 EV) by how near each lands to grey (sigma
+// 3.5, offset -0.1); no bloom by day (its threshold 250); BakingLab's ACES (`aces_fitted`).
+// 2: the first try of 11-26 (path tracing stage 3): Bliss's exposure, a lift or hold from the bloom's
+// blur and Narkowicz's fit (`aces_fit`), kept for the A/B.
 const OPT_REMIX_GRADE: u32 = 78u;
+// Our light's units in Remix's, as EV (`base:look_remix_units`, 0 as made: the same): Remix's exposure
+// clamps the view's mean in its own units, so where ours sits in them sets the picture. Fitted on the
+// demo's frames.
+const OPT_REMIX_UNITS: u32 = 82u;
 fn remix_grade() -> bool {
     return bliss_chain() && fantasy_opt(OPT_REMIX_GRADE) > 0.5;
+}
+fn remix_grade_old() -> bool {
+    return bliss_chain() && fantasy_opt(OPT_REMIX_GRADE) > 1.5;
 }
 // Krzysztof Narkowicz's fit of the ACES film curve (his published formula, 2016).
 fn aces_fit(x: vec3<f32>) -> vec3<f32> {
     return clamp((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14), vec3(0.0), vec3(1.0));
+}
+// Stephen Hill's fit of the ACES RRT and sRGB ODT, from BakingLab (Copyright (c) 2016 MJP and David
+// Neubelt, MIT licence), as dxvk-remix's ACES.hlsl carries it (its non-legacy ACES): linear sRGB to
+// ACES AP1 with the RRT's saturation, the fitted curve, back to linear sRGB. `open` leaves the
+// black level's small offset out (Remix's suppressBlackLevelClamp, for the local tonemap's measure).
+fn aces_fitted(c: vec3<f32>, open: bool) -> vec3<f32> {
+    let v = vec3(
+        dot(c, vec3(0.59719, 0.35458, 0.04823)),
+        dot(c, vec3(0.07600, 0.90834, 0.01566)),
+        dot(c, vec3(0.02840, 0.13383, 0.83777)),
+    );
+    let a = v * (v + 0.0245786) - select(0.000090537, 0.0, open);
+    let b = v * (0.983729 * v + 0.4329510) + 0.238081;
+    let f = a / b;
+    let o = vec3(
+        dot(f, vec3(1.60475, -0.53108, -0.07367)),
+        dot(f, vec3(-0.10208, 1.10813, -0.00605)),
+        dot(f, vec3(-0.00327, -0.07276, 1.07602)),
+    );
+    return clamp(o, vec3(0.0), vec3(1.0));
+}
+// Remix's measure for its local tonemap: the luma (Rec. 709) of ACES's picture in gamma 2.2.
+fn remix_luma(c: vec3<f32>, open: bool) -> f32 {
+    return luma(pow(aces_fitted(max(c, vec3(0.0)), open), vec3(1.0 / 2.2)));
 }
 const OPT_PCSS: u32 = 79u;
 const OPT_CONTACT_SUN: u32 = 80u;
@@ -4424,10 +4458,15 @@ fn finish_picture(c_in: vec3<f32>) -> vec3<f32> {
         let purk = clamp(e * e, 0.0, 1.0) * clamp(rod_e / (1.0 + rod_e), 0.0, 1.0);
         return vec3(purk, clamp(VIEW_ROD / 0.08, 0.0, 1.0), clamp(e * 0.5, 0.0, 1.0));
     }
-    if remix_grade() {
-        // The Remix test grade: exposed in `chain_light`, the ACES curve at Hejl's input scale, no
-        // Purkinje, no saturation.
+    if remix_grade_old() {
+        // The first Remix test grade: exposed in `chain_light`, the ACES curve at Hejl's input
+        // scale, no Purkinje, no saturation.
         return aces_fit(max(c_in, vec3(0.0)) * look_opt(OPT_EXPOSURE, 1.0) * 0.389);
+    }
+    if remix_grade() {
+        // The demo's grade: exposed and locally tonemapped in `chain_light` (`remix_light`), then
+        // BakingLab's ACES, as Remix's final combine; no grading after it (the demo's is off).
+        return aces_fitted(max(c_in, vec3(0.0)) * look_opt(OPT_EXPOSURE, 1.0), false);
     }
     if bliss_chain() {
         // Bliss's chain: exposed in `hdr_light`, its Purkinje, Hejl 2015, then 0.3 of saturation in

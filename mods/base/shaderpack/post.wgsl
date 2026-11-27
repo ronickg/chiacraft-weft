@@ -546,6 +546,9 @@ fn chain_light(c: vec3<f32>, uv: vec2<f32>, pass_: Pass) -> vec3<f32> {
     }
     VIEW_MEAN = mean;
     LAND_PIXEL = 1.0;
+    if remix_grade() && !remix_grade_old() {
+        return remix_light(col, mean, uv, pass_);
+    }
     if pass_.bloom != 0u {
         let glow = bloom_tap(pass_.bloom - 1u, uv);
         col = mix(col, glow, bloomy_fog(uv, pass_) * fantasy_opt(OPT_BLOOM));
@@ -554,19 +557,54 @@ fn chain_light(c: vec3<f32>, uv: vec2<f32>, pass_: Pass) -> vec3<f32> {
         let eye = pow(0.18 / log2(2.5 * lb + 1.045) * 0.62, 0.2);
         col += glow * clamp(0.5 * eye, 0.0, 1.0) * (1.5 - 2.0 * r2) * fantasy_opt(OPT_BLOOM);
     }
-    if remix_grade() {
-        return col * remix_light(mean, uv, pass_);
+    if remix_grade_old() {
+        return col * remix_light_old(mean, uv, pass_);
     }
     return col * bliss_exposure(mean);
 }
 
-// The Remix test grade's exposure (`remix_grade`). Calibrated on the parity poses (s3g, 11-26): the
+// The demo's grade before its ACES (`remix_grade` 1; dxvk-remix c63f9dd9eb, its MIT passes
+// auto_exposure.comp, local_tonemap/luminance, exposure_weight and final_combine, method; the numbers
+// the demo's rtx.conf sets). No bloom: the demo's threshold (250 in its light) leaves a day without.
+// Its exposure maps the view's mean (here the exposure pass's centre-weighted log mean, Remix's mean
+// mode over its centre-metered histogram) to mid-grey, the mean clamped to -2.5..+1.5 EV100 in
+// Remix's units (`OPT_REMIX_UNITS` from ours), times its local tonemap's 0.214. Its local tonemap
+// fuses three exposures' lumas (x 2^-2.5, x 1, x 2^1.4, each through ACES in gamma 2.2), weighted
+// by how near each lands to grey (exp(-sigma^2 (l - 0.4)^2 / 2), normalised); Remix blends them in a
+// Laplacian pyramid from mip 3 with the weights' own mips and fits the result back at full size
+// (guided upsampling). Here the weights come from the bloom's blur round the pixel and take the
+// pixel's own lumas: the same at the large scale, softer at the edges between light and shade.
+// The fused luma over the pixel's own (black level open) is its gain, eased to none under 0.007.
+fn remix_light(col: vec3<f32>, mean: f32, uv: vec2<f32>, pass_: Pass) -> vec3<f32> {
+    let u = exp2(clamp(fantasy_opt(OPT_REMIX_UNITS), -16.0, 16.0));
+    let l = clamp(mean * u, exp2(-2.5) * 0.125, exp2(1.5) * 0.125);
+    let e = 0.21405728 * 0.18 / (l * (1.0 - 0.18)) * u;
+    let x = col * e;
+    var near = x;
+    if pass_.bloom != 0u {
+        near = bloom_tap(pass_.bloom - 1u, uv) * e;
+    }
+    let hi = exp2(-2.5);
+    let lo = exp2(1.4);
+    let d = vec3(remix_luma(near * hi, false), remix_luma(near, false), remix_luma(near * lo, false)) - vec3(0.5 - 0.1);
+    var w = exp(-0.5 * d * d * (3.5 * 3.5));
+    w /= dot(w, vec3(1.0)) + 0.00001;
+    let fused = dot(w, vec3(remix_luma(x * hi, false), remix_luma(x, false), remix_luma(x * lo, false)));
+    let own = remix_luma(x, true) + 0.00001;
+    var gain = max(fused, 0.0) / own;
+    if own <= 0.007 {
+        gain = mix(1.0, gain, (own / 0.007) * (own / 0.007));
+    }
+    return x * gain;
+}
+
+// The first Remix test grade's exposure (`remix_grade` 2). Calibrated on the parity poses (s3g, 11-26): the
 // whole way to the view's mean with the full +1.4 EV shadow lift washed every pose out past Remix's
 // own frames (sRGB mean cherry 175 against 148, nave 145 against 72), where Bliss's log curve already
 // lands near them (137, 66). So Bliss's view exposure, Remix's preference offset (-0.1 EV), and its
 // local tonemap as a gain from the light round the pixel (the bloom's blur): up to +1.4 EV only in
 // the deep shade, -2.5 EV where it is past white, eased between (Remix fuses exposures so; method).
-fn remix_light(mean: f32, uv: vec2<f32>, pass_: Pass) -> f32 {
+fn remix_light_old(mean: f32, uv: vec2<f32>, pass_: Pass) -> f32 {
     let k = bliss_exposure(mean) * exp2(-0.1);
     if pass_.bloom == 0u {
         return k;
