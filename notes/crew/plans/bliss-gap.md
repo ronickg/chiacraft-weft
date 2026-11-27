@@ -1086,3 +1086,13 @@ Leads from m1, after a look in the region files:
   - **Its settings:** Ronald's CloudLayer1_coverage is 0.6 and density 0.5 (default), fbmAmount 0.5. Ours are the same.
   - What's left is how the layer is drawn, not where it is. The sheet (cs5_sheet.png: a_000, a_225, b_180) shows Bliss's upper layer as small, scattered puffs in a clear blue sky (milky only round the sun at a_000) and none overhead. Ours is a large opaque deck overhead with big patches round it. Eye height is the same (y 175 both), and so is the view march's code (renderLayer, the same for both layers, and our lower layer matches). The step that turns cover into what's seen is where they part. Leads, in order: how opaque a thin cover is in ours (the view march's density per step, `mult` 90 / |y| / steps against ours), Bliss's curvature (`dV_view.y += 0.025 x heightRelativeToClouds`) and its step count falling with height (`maxIT / sqrt(exp2(y))`), then the haze. Next: our layer 1 at density x 0.25 and x 0.5, one pose each (a pin, no code change), to see whether thin cover turning opaque explains the size and cover gap before reading further.
 
+- **Night poses at summer 11 (nx, 11-27; build as m4/g11, the night rows of the matrix and the demo series at day 24: full moon, no blood moon; nx_sheet.png opened full size: Bliss / old ours / nx).** These are now the night numbers:
+
+  | pose | old (summer 3, blood moon) dE / SSIM | nx dE / SSIM | sRGB mean Bliss / nx |
+  |---|---|---|---|
+  | 5-mx_night | 15.6 / 0.886 (m4) | 15.6 / 0.886 | 13 26 80 / 22 27 60 |
+  | 6-mx_night_sky | 19.2 / 0.900 (m4) | 14.4 / 0.950 | 3 24 111 / 6 26 90 |
+  | 4-storeroom_night | 5.5 / 0.830 (g11) | 5.5 / 0.830 | 64 42 14 / 70 45 14 (indoors, lamps) |
+  | 6-lighthouse_night | 19.2 / 0.880 (g11) | 15.9 / 0.897 | 10 29 89 / 17 33 71 |
+
+  The sky brightened (mx_night_sky blue 75 → 90, Bliss 111). The land did not move: mx_night's lower half is the same to 0.1 sRGB at the moon x 0.12 and x 1 (the lighthouse's too). So the moon's direct light is a small share of our night land, and the land's look (ours warm red-brown 39 27 37 in the lower half, Bliss dark blue) is its sky light, as cap2 read (1.24x R/G, 1.8x B under Bliss's). The night-average lead stands; the blood moon only cost the sky.
