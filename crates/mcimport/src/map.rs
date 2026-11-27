@@ -361,10 +361,16 @@ pub fn block(mc: &str) -> (Vec<String>, bool) {
         "red_mushroom" => near(&["base:mushroom_red", AIR]),
         // Torches on the face they are on (Minecraft's wall torch `facing` away from its wall, as
         // base's); soul torches as ours (Bliss parity, 11-26: they were air).
-        "torch" | "soul_torch" => near(&["base:torch[facing=up]", "base:torch", AIR]),
+        "torch" => near(&["base:torch[facing=up]", "base:torch", AIR]),
+        // Soul torches as base's soul torch (the comparison set, 11-27), else as base's torch.
+        "soul_torch" => near(&["base:soul_torch[facing=up]", "base:soul_torch", "base:torch[facing=up]", "base:torch", AIR]),
         "wall_torch" | "soul_wall_torch" => {
             let f = s.prop("facing").unwrap_or("north");
-            (vec![format!("base:torch[facing={f}]"), "base:torch".into(), AIR.into()], n == "wall_torch")
+            let mut v = vec![format!("base:torch[facing={f}]"), "base:torch".into(), AIR.into()];
+            if n == "soul_wall_torch" {
+                v.insert(0, format!("base:soul_torch[facing={f}]"));
+            }
+            (v, true)
         }
         // Base's redstone torch, `attach` the block it stands on or hangs from, `power` its `lit`.
         "redstone_torch" | "redstone_wall_torch" => {
