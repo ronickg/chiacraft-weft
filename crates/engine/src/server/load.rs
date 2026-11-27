@@ -75,6 +75,17 @@ impl Server {
             sh.gen_ns.load(Ordering::Relaxed) as f64 / n,
             sh.insert_ns.load(Ordering::Relaxed) as f64 / put.max(1) as f64 / 1000.0,
         );
+        for dim in 0..4u32.min(content().dims.len() as u32) {
+            let costs = crate::features::feature_costs(content(), dim, 12);
+            if !costs.is_empty() {
+                log::debug!(
+                    target: "load",
+                    "features of {} so far (s on workers, server and client): {}",
+                    content().dims[dim as usize].name,
+                    costs.iter().map(|(n, s)| format!("{n} {s:.1}")).collect::<Vec<_>>().join(", ")
+                );
+            }
+        }
         if !crate::log::on(crate::log::Channel::Load, log::Level::Trace) || self.backlog.is_empty() {
             return;
         }
