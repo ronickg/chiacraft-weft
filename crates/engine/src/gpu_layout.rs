@@ -78,41 +78,59 @@ shared! {
         CLIP = 64,
     }
     /// Distant terrain record (`client::lod`), four words in the faces' pages: x, z in the tile
-    /// (11 bits each), direction, tint kind; texture and biome like a face's; y (signed 16 bits)
-    /// and the box's height; its width and depth.
-    ///
-    /// Direction `GRID` is a cell of a far tile's smooth ground instead (`lod_grid_cell`): word 2
-    /// is its record's place in the tile, whose first `GRID_WORDS` words are the heights and
-    /// biomes of its `GRID_SIDE` x `GRID_SIDE` corners (from one before the tile's first, `lod_grid`),
-    /// word 3 its cell (i, j) and level. Its corners morph to the next level's shape with distance
-    /// (`lod_corner`).
+    /// (10 bits each), direction, tint kind, sky light; texture and biome like a face's; y
+    /// (signed 16 bits) and the box's height; its width and depth less one (up to a whole tile
+    /// each), corner AO in the top byte.
     lod_face {
-        POS_MASK = 2047,
-        Z_SHIFT = 11,
-        DIR_SHIFT = 22,
-        TINT_SHIFT = 25,
+        POS_MASK = 1023,
+        /// Extra space on each side of a fine tile for structures spanning its border.
+        DETAIL_PAD = 480,
+        Z_SHIFT = 10,
+        DIR_SHIFT = 20,
+        TINT_SHIFT = 23,
+        /// Sky light in 3 bits like a block light channel (`LIGHT_RG_SHIFT`), 7 being full.
+        SKY_SHIFT = 27,
+        /// A part of a block (`lod_box`): word 3 holds its x and z edges (5 bits each, 1/16),
+        /// word 2 its y edges, or with `EXTRUDE` it goes up the whole height.
+        EXTRUDE_SHIFT = 30,
+        PARTIAL_SHIFT = 31,
         HALF_SHIFT = 16,
         HALF_MASK = 0xFFFF,
-        GRID = 6,
-        GRID_SIDE = 34,
-        GRID_WORDS = 34 * 34,
-        CELL_MASK = 63,
-        CELL_J_SHIFT = 6,
-        LEVEL_SHIFT = 12,
-        /// chiacraft: word 0's top bit: the face is a tree crown's (`client::lod`), for packs that
-        /// shade far canopies apart from the ground.
-        CROWN_SHIFT = 31,
-        /// chiacraft: word 0's bits 29-30: how much the land round shuts the face's sky out, 0 to 3
-        /// (`client::lod`'s `openness`), for packs that darken valleys and the gaps between crowns.
-        OCC_SHIFT = 29,
-        OCC_MASK = 3,
-        /// chiacraft, after upstream Weft f69243fd (PR #107): word 3's spare bits (the sizes take 11
-        /// of each 16) hold a box face's corner shade, 2 bits per corner (`CORNERS` order), stored
-        /// as 3 minus vanilla's AO (0: none, so faces without it read open): corners 0-1 from bit
-        /// 12, 2-3 from bit 28 (`client::lod`, WGSL `lod_ao`).
-        AO_LO_SHIFT = 12,
-        AO_HI_SHIFT = 28,
-        SIZE_MASK = 2047,
+        /// A face's width and depth less one; its height has 10 bits.
+        SIZE_BITS = 10,
+        DEPTH_SHIFT = 10,
+        HEIGHT_MASK = 1023,
+        EDGE_MASK = 31,
+        /// Block light, 3 bits a channel (half its level), where neither a face's size nor a box's
+        /// edges go: red and green at the top of word 2, blue under word 3's AO.
+        LIGHT_RG_SHIFT = 26,
+        LIGHT_B_SHIFT = 20,
+        /// Word 3 flag: word 1 holds an RGB565 texture gain. For a partial box it
+        /// also selects alpha testing. For a plain terrain wall there is a pattern.
+        COVER_SHIFT = 23,
+        COVER_GAIN = 2,
+        /// Cutout box modes, stored in the unused tint kind when COVER is set.
+        FILLED_LEAVES = 1,
+        PLANT = 2,
+        /// On a covered wall, the pattern texture uses the AO byte and block light bits.
+        PATTERN_LOW_SHIFT = 24,
+        PATTERN_MID_MASK = 63,
+        PATTERN_HIGH_MASK = 3,
+    }
+    /// A forest atlas has one row per elevation and one column per azimuth.
+    forest {
+        VIEWS = 8,
+        ELEVATIONS = 5,
+        FRAME = 32,
+    }
+    /// Per-draw distant terrain metadata, sharing the origin's fourth word.
+    lod_draw {
+        SCALE_SHIFT = 16,
+        SCALE_MASK = 31,
+        COVERED_SHIFT = 21,
+        FADE_MASK = 65535,
+        /// Largest tile stored in block units before horizontal scaling is needed.
+        PACKED_LEVEL = 5,
     }
     /// Tint kinds of faces and quads (0 none); mods' kinds follow the engine's.
     tint {
@@ -230,16 +248,39 @@ pub mod terrain {
             HEIGHTS = 2176,
             COLUMN_BIOMES = 2432,
         }
-        /// Distant terrain tiles (`client::lod`): samples per side (a tile's 32 cells and one
-        /// around it), all of them.
+        /// Distant terrain tiles (`client::lod`): 32 cells and their sampling border.
+        /// Words per sample: ground height and top block; biome
+        /// and the block under the top; what stands over the ground up to a height (a sea: its
+        /// surface and block), or the depth of a cave cut if there is no surface block; and
+        /// the floor and roof depths of an opening (bytes), then the surface soil depth.
         lod {
-            SIDE = 34,
-            SAMPLES = 34 * 34,
-            /// Words per sample coming back: the ground (height and top, biome and under) and
-            /// the crown over it (`lod_out`).
+            BORDER = 2,
+            SIDE = 32 + 2 * 2,
+            SAMPLES = 36 * 36,
             WORDS = 4,
-            /// Crowns sampled per scatter and biome; each site takes one by its hash.
-            SHAPES = 8,
+            GROUP_SIDE = 8,
+            /// Full signed floor height and interpolated cave ground between dispatches.
+            SCRATCH_WORDS = 2,
+            CAVE_REACH = 48,
+            CAVE_DEPTH_MASK = 127,
+            CAVE_OPEN_FLOOR = 128,
+            CAVE_ROOF_SHIFT = 8,
+            SOIL_DEPTH_SHIFT = 16,
+            /// chiacraft: CPU-made heights at a tile's cave corners (`terrain.wgsl` `lod`): a grid
+            /// every 4 blocks, this many a side, from its first sample's (level 2 spans 38).
+            CUSTOM_CORNERS = 40,
+        }
+        /// GPU-only distant terrain: one shared corner grid, and two indirect draws
+        /// followed by compact ground/wall and water records.
+        far_lod {
+            CELLS = 32,
+            SIDE = 35,
+            SAMPLES = 35 * 35,
+            HEADER = 8,
+            SOLID_MAX = 32 * 32 * 3 + 64,
+            WATER_MAX = 32 * 32,
+            WORDS = 3,
+            SCRATCH = HEADER + (SOLID_MAX + WATER_MAX) * WORDS,
         }
         /// A sampled crown (`terrain_gpu::describe_lod`), first word: radius, top above the site,
         /// its lowest leaves, the widest layer (fifteenths of the way from the lowest to the top),
@@ -425,115 +466,79 @@ pub fn quad_uv(uv: [f32; 4], tint: u32) -> (u32, [u32; 4]) {
 }
 
 /// A distant terrain record (`lod_face`): the `dir` face of a box at `pos` in the tile, `size`
-/// blocks.
+/// blocks (1 to a whole tile across), lit by sky light `sky` and block light `light` (0..15 a
+/// channel).
 #[inline]
-pub fn lod_record(dir: u32, pos: [i32; 3], size: [i32; 3], tex: u32, tint: u32, biome: u32) -> [u32; 4] {
-    let h = lod_face::HALF_SHIFT;
+#[allow(clippy::too_many_arguments)]
+pub fn lod_record(dir: u32, pos: [i32; 3], size: [i32; 3], tex: u32, tint: u32, biome: u32, sky: u8, light: [u8; 3]) -> [u32; 4] {
+    use lod_face as l;
+    let (h, wide) = (l::HALF_SHIFT, (1 << l::SIZE_BITS) - 1);
+    let [r, g, b] = light.map(|c| c.min(15) as u32 / 2);
+    let across = |v: i32| (v.max(1) as u32 - 1).min(wide);
     [
-        pos[0] as u32 | (pos[2] as u32) << lod_face::Z_SHIFT | dir << lod_face::DIR_SHIFT | tint << lod_face::TINT_SHIFT,
+        (pos[0] as u32 & lod_face::POS_MASK)
+            | (pos[2] as u32 & lod_face::POS_MASK) << l::Z_SHIFT
+            | dir << l::DIR_SHIFT
+            | tint << l::TINT_SHIFT
+            | (sky.min(15) as u32 / 2) << l::SKY_SHIFT,
         tex | biome << face::BIOME_SHIFT,
-        (pos[1] as u32 & lod_face::HALF_MASK) | (size[1] as u32) << h,
-        size[0] as u32 | (size[2] as u32) << h,
+        (pos[1] as u32 & l::HALF_MASK) | (size[1].max(0) as u32).min(l::HEIGHT_MASK) << h | (r | g << 3) << l::LIGHT_RG_SHIFT,
+        across(size[0]) | across(size[2]) << l::DEPTH_SHIFT | b << l::LIGHT_B_SHIFT,
     ]
 }
 
-/// A cell of a far tile's smooth ground (`lod_face::GRID`): cell (i, j) of a level `level` tile,
-/// the `k`th record of the tile, its top block's texture, tint kind and biome.
-pub fn lod_grid_cell(i: u32, j: u32, level: u32, k: u32, tex: u32, tint: u32, biome: u32) -> [u32; 4] {
-    let s = 1 << level;
-    [
-        i * s | (j * s) << lod_face::Z_SHIFT | lod_face::GRID << lod_face::DIR_SHIFT | tint << lod_face::TINT_SHIFT,
-        tex | biome << face::BIOME_SHIFT,
-        k,
-        i | j << lod_face::CELL_J_SHIFT | level << lod_face::LEVEL_SHIFT,
-    ]
+/// Fade (-1..1, or 2 for solid) and the horizontal scale exponent of a LOD draw.
+pub fn lod_draw_data(level: u32, fade: f32) -> i32 {
+    let fade = (((fade.clamp(-1.0, 2.0) + 1.0) / 3.0) * lod_draw::FADE_MASK as f32).round() as u32;
+    ((level.saturating_sub(lod_draw::PACKED_LEVEL) << lod_draw::SCALE_SHIFT) | fade) as i32
 }
 
-/// A far tile's corner for its smooth ground: the top block's y and the biome.
-pub fn lod_grid(y: i32, biome: u32) -> u32 {
-    (y as u32 & lod_face::HALF_MASK) | biome << lod_face::HALF_SHIFT
+pub fn lod_set_cover_pattern(r: &mut [u32; 4], tex: u16) {
+    use lod_face as l;
+    let tex = u32::from(tex);
+    r[2] = (r[2] & !(l::PATTERN_MID_MASK << l::LIGHT_RG_SHIFT)) | (((tex >> 8) & l::PATTERN_MID_MASK) << l::LIGHT_RG_SHIFT);
+    r[3] = (r[3] & !((0xff << l::PATTERN_LOW_SHIFT) | (7 << l::LIGHT_B_SHIFT)))
+        | ((tex & 255) << l::PATTERN_LOW_SHIFT)
+        | ((tex >> 14) << l::LIGHT_B_SHIFT);
 }
 
-/// Distant terrain's vertices, for `vs_lod` (engine's and packs'): needs `records`.
-const LOD_CORNER: &str = "
-// A distant terrain vertex: where it is in its tile, its normal, the face's direction (a smooth
-// cell's is up) and the biome its tint is from.
-struct LodCorner {
-    local: vec3<f32>,
-    normal: vec3<f32>,
-    dir: u32,
-    biome: u32,
+pub fn lod_cover_pattern(r: &[u32; 4]) -> Option<u32> {
+    use lod_face as l;
+    (r[3] & (1 << l::COVER_SHIFT) != 0 && r[0] & (1 << l::PARTIAL_SHIFT) == 0 && face_dir_lod(r[0]) != 3).then(|| {
+        (r[3] >> l::PATTERN_LOW_SHIFT)
+            | (((r[2] >> l::LIGHT_RG_SHIFT) & l::PATTERN_MID_MASK) << 8)
+            | (((r[3] >> l::LIGHT_B_SHIFT) & l::PATTERN_HIGH_MASK) << 14)
+    })
 }
 
-fn lod_grid_word(base: u32, i: i32, j: i32) -> u32 {
-    let n = i32(LOD_FACE_GRID_SIDE) - 1;
-    return records[base + u32(clamp(j + 1, 0, n)) * LOD_FACE_GRID_SIDE + u32(clamp(i + 1, 0, n))];
+pub fn lod_color_gain(gain: [f32; 3]) -> u16 {
+    let pack = |x: f32, max: f32| ((x / lod_face::COVER_GAIN as f32).clamp(0.0, 1.0) * max).round() as u16;
+    pack(gain[0], 31.0) << 11 | pack(gain[1], 63.0) << 5 | pack(gain[2], 31.0)
 }
 
-fn lod_grid_y(base: u32, i: i32, j: i32) -> f32 {
-    return f32(bitcast<i32>(lod_grid_word(base, i, j) << LOD_FACE_HALF_SHIFT) >> LOD_FACE_HALF_SHIFT);
+pub fn lod_set_gain(r: &mut [u32; 4], gain: u16) {
+    r[0] &= !(tint::MASK << lod_face::TINT_SHIFT);
+    r[1] = (r[1] & face::TEX_MASK) | (u32::from(gain) << face::BIOME_SHIFT);
+    r[3] |= 1 << lod_face::COVER_SHIFT;
 }
 
-// Corner (`i`, `j`) of a smooth tile, `m` of the way to the next level's shape: on its grid of
-// even corners, odd ones lie on the line or square between them (CDLOD's morph). That level's
-// tiles have these very corners, so tiles meet without a seam and a level swap doesn't jump.
-fn lod_grid_morphed(base: u32, i: i32, j: i32, m: f32) -> f32 {
-    let h = lod_grid_y(base, i, j);
-    let oi = (i & 1) != 0;
-    let oj = (j & 1) != 0;
-    var t = h;
-    if oi && oj {
-        t = 0.25 * (lod_grid_y(base, i - 1, j - 1) + lod_grid_y(base, i + 1, j - 1) + lod_grid_y(base, i - 1, j + 1) + lod_grid_y(base, i + 1, j + 1));
-    } else if oi {
-        t = 0.5 * (lod_grid_y(base, i - 1, j) + lod_grid_y(base, i + 1, j));
-    } else if oj {
-        t = 0.5 * (lod_grid_y(base, i, j - 1) + lod_grid_y(base, i, j + 1));
+fn face_dir_lod(word: u32) -> u32 {
+    (word >> lod_face::DIR_SHIFT) & face::DIR_MASK
+}
+
+/// `r` (a one-block record) as the part of its block from `min` to `max` in 1/16; `extrude`: up
+/// the whole height it was given.
+#[inline]
+pub fn lod_box(mut r: [u32; 4], min: [u32; 3], max: [u32; 3], extrude: bool) -> [u32; 4] {
+    use lod_face as l;
+    r[0] = r[0] & !(1 << l::EXTRUDE_SHIFT) | 1 << l::PARTIAL_SHIFT | (extrude as u32) << l::EXTRUDE_SHIFT;
+    if !extrude {
+        r[2] = r[2] & !(l::HEIGHT_MASK << l::HALF_SHIFT) | (min[1] | max[1] << 5) << l::HALF_SHIFT;
     }
-    return mix(h, t, m);
+    let keep = r[3] & (7 << l::LIGHT_B_SHIFT | 0xFF << 24);
+    r[3] = keep | min[0] | max[0] << 5 | min[2] << 10 | max[2] << 15;
+    r
 }
-
-fn lod_box_normal(dir: u32) -> vec3<f32> {
-    switch dir {
-        case 0u: { return vec3(-1.0, 0.0, 0.0); }
-        case 1u: { return vec3(1.0, 0.0, 0.0); }
-        case 2u: { return vec3(0.0, -1.0, 0.0); }
-        case 3u: { return vec3(0.0, 1.0, 0.0); }
-        case 4u: { return vec3(0.0, 0.0, -1.0); }
-        default: { return vec3(0.0, 0.0, 1.0); }
-    }
-}
-
-// Corner `c` of record `f`; `at` is its tile's origin from the camera. A level's tiles are shown
-// from about 4 to 8 of their widths away; a smooth one has the next level's shape from 8 on, its
-// own from 6 in.
-fn lod_corner(f: u32, c: u32, at: vec3<f32>) -> LodCorner {
-    let w0 = records[f * 4u];
-    let w1 = records[f * 4u + 1u];
-    let w2 = records[f * 4u + 2u];
-    let w3 = records[f * 4u + 3u];
-    let dir = lod_dir(w0);
-    if dir != LOD_FACE_GRID {
-        // A far water top lies a quarter lower still: under near water whose bed hasn't come it shows
-        // through, and at the near surface's height the two fought (chiacraft, stage 1).
-        let lo = lod_pos(w0, w2) - vec3(0.0, select(0.125, 0.375, dir == 3u && lod_tint(w0) == 3u), 0.0);
-        return LodCorner(lo + CORNERS[dir * 4u + c] * lod_size(w2, w3), lod_box_normal(dir), dir, w1 >> FACE_BIOME_SHIFT);
-    }
-    let base = (f - w2) * 4u;
-    let s = f32(1u << ((w3 >> LOD_FACE_LEVEL_SHIFT) & 7u));
-    let k = CORNERS[3u * 4u + c];
-    let i = i32(w3 & LOD_FACE_CELL_MASK) + i32(k.x);
-    let j = i32((w3 >> LOD_FACE_CELL_J_SHIFT) & LOD_FACE_CELL_MASK) + i32(k.z);
-    let xz = vec2(f32(i), f32(j)) * s;
-    let width = 32.0 * s;
-    let m = clamp((length(at.xz + xz) - 6.0 * width) / (2.0 * width), 0.0, 1.0);
-    let y = lod_grid_morphed(base, i, j, m);
-    let dx = lod_grid_y(base, i + 1, j) - lod_grid_y(base, i - 1, j);
-    let dz = lod_grid_y(base, i, j + 1) - lod_grid_y(base, i, j - 1);
-    let normal = normalize(vec3(-dx, 2.0 * s, -dz));
-    let biome = lod_grid_word(base, i, j) >> LOD_FACE_HALF_SHIFT;
-    return LodCorner(vec3(xz.x, y + 1.0 - 0.125, xz.y), normal, 3u, biome);
-}
-";
 
 /// The WGSL side of the records above: `CORNERS` and their decoders.
 fn records() -> String {
@@ -583,16 +588,33 @@ fn records() -> String {
         "fn lod_pos(w0: u32, w2: u32) -> vec3<f32> {\n",
         "    return vec3<f32>(f32(w0 & LOD_FACE_POS_MASK), f32(bitcast<i32>(w2 << LOD_FACE_HALF_SHIFT) >> LOD_FACE_HALF_SHIFT), f32((w0 >> LOD_FACE_Z_SHIFT) & LOD_FACE_POS_MASK));\n",
         "}\n",
-        "fn lod_size(w2: u32, w3: u32) -> vec3<f32> {\n",
-        "    return vec3<f32>(f32(w3 & LOD_FACE_SIZE_MASK), f32(w2 >> LOD_FACE_HALF_SHIFT), f32((w3 >> LOD_FACE_HALF_SHIFT) & LOD_FACE_SIZE_MASK));\n",
+        "fn lod_corner(w0: u32, w2: u32, w3: u32, corner: vec3<f32>) -> vec3<f32> {\n",
+        "    let height = f32((w2 >> LOD_FACE_HALF_SHIFT) & LOD_FACE_HEIGHT_MASK);\n",
+        "    if (w0 >> LOD_FACE_PARTIAL_SHIFT) == 0u {\n",
+        "        let s = (1u << LOD_FACE_SIZE_BITS) - 1u;\n",
+        "        return corner * vec3<f32>(f32((w3 & s) + 1u), height, f32(((w3 >> LOD_FACE_DEPTH_SHIFT) & s) + 1u));\n",
+        "    }\n",
+        "    let e = vec4<f32>(vec4<u32>(w3, w3 >> 5u, w3 >> 10u, w3 >> 15u) & vec4(LOD_FACE_EDGE_MASK)) / 16.0;\n",
+        "    var y = vec2<f32>(vec2<u32>(w2 >> LOD_FACE_HALF_SHIFT, w2 >> (LOD_FACE_HALF_SHIFT + 5u)) & vec2(LOD_FACE_EDGE_MASK)) / 16.0;\n",
+        "    if ((w0 >> LOD_FACE_EXTRUDE_SHIFT) & 1u) != 0u {\n",
+        "        y = vec2<f32>(0.0, height);\n",
+        "    }\n",
+        "    let mn = vec3<f32>(e.x, y.x, e.z);\n",
+        "    return mn + corner * (vec3<f32>(e.y, y.y, e.w) - mn);\n",
+        "}\n",
+        "// Sky and block light, 0..1.\n",
+        "fn lod_light(w0: u32, w2: u32, w3: u32) -> vec4<f32> {\n",
+        "    let rg = w2 >> LOD_FACE_LIGHT_RG_SHIFT;\n",
+        "    let b = (w3 >> LOD_FACE_LIGHT_B_SHIFT) & 7u;\n",
+        "    let sky = (w0 >> LOD_FACE_SKY_SHIFT) & 7u;\n",
+        "    return vec4<f32>(select(f32(sky) * 2.0 / 15.0, 1.0, sky == 7u), vec3<f32>(f32(rg & 7u), f32((rg >> 3u) & 7u), f32(b)) * 2.0 / 15.0);\n",
+        "}\n",
+        "fn lod_ao(w3: u32) -> vec4<u32> {\n",
+        "    let a = w3 >> 24u;\n",
+        "    return vec4<u32>(a & 3u, (a >> 2u) & 3u, (a >> 4u) & 3u, (a >> 6u) & 3u);\n",
         "}\n",
         "fn lod_dir(w0: u32) -> u32 {\n    return (w0 >> LOD_FACE_DIR_SHIFT) & FACE_DIR_MASK;\n}\n",
         "fn lod_tint(w0: u32) -> u32 {\n    return (w0 >> LOD_FACE_TINT_SHIFT) & TINT_MASK;\n}\n",
-        "fn lod_crown(w0: u32) -> bool {\n    return (w0 >> LOD_FACE_CROWN_SHIFT) != 0u;\n}\n",
-        "fn lod_occ(w0: u32) -> u32 {\n    return (w0 >> LOD_FACE_OCC_SHIFT) & LOD_FACE_OCC_MASK;\n}\n",
-        "fn lod_ao(w3: u32) -> vec4<u32> {\n    let a = ((w3 >> LOD_FACE_AO_LO_SHIFT) & 15u) | (((w3 >> LOD_FACE_AO_HI_SHIFT) & 15u) << 4u);\n    return vec4<u32>(3u) - vec4<u32>(a & 3u, (a >> 2u) & 3u, (a >> 4u) & 3u, (a >> 6u) & 3u);\n}\n",
-        // chiacraft: a water top's depth over the floor in the same bits (`lod::mesh`), 0 not known.
-        "fn lod_water_depth(w3: u32) -> u32 {\n    return ((w3 >> LOD_FACE_AO_LO_SHIFT) & 15u) | (((w3 >> LOD_FACE_AO_HI_SHIFT) & 15u) << 4u);\n}\n",
     ));
     s
 }
@@ -1593,7 +1615,6 @@ pub fn prelude(shader: &str, common: &str) -> String {
     }
     if shader == "world.wgsl" {
         s.push_str(SOLID_AT);
-        s.push_str(LOD_CORNER);
         s.push_str(MAT_AT);
         s.push_str(if RT_PRELUDE.load(std::sync::atomic::Ordering::Relaxed) { RT_SUN } else { RT_SUN_OFF });
     }
@@ -2204,15 +2225,28 @@ mod tests {
         assert_eq!(corner_light([200, 3, 15, 16]), 15 | 3 << 4 | 15 << 8 | 15 << 12);
         let q = quad_pos([-2.0, 0.5, 61.9375]);
         assert_eq!([q & quad::POS_MASK, (q >> quad::POS_BITS) & quad::POS_MASK, q >> (2 * quad::POS_BITS)], [0, 40, 1023]);
-        let l = lod_record(4, [2047, -300, 5], [16, 7, 32], 9, 3, 2);
-        assert_eq!(l[0] & lod_face::POS_MASK, 2047);
+        let l = lod_record(4, [1023, -300, 5], [1024, 7, 1], 9, 3, 2, 9, [15, 4, 13]);
+        assert_eq!(lod_cover_pattern(&l), None);
+        let mut cover = l;
+        cover[3] |= 1 << lod_face::COVER_SHIFT;
+        lod_set_cover_pattern(&mut cover, 0xb5e1);
+        assert_eq!(lod_cover_pattern(&cover), Some(0xb5e1));
+        assert_eq!(cover[2] & ((1 << lod_face::LIGHT_RG_SHIFT) - 1), l[2] & ((1 << lod_face::LIGHT_RG_SHIFT) - 1));
+        assert_eq!(l[0] & lod_face::POS_MASK, 1023);
         assert_eq!((l[0] >> lod_face::Z_SHIFT) & lod_face::POS_MASK, 5);
         assert_eq!((l[0] >> lod_face::DIR_SHIFT) & face::DIR_MASK, 4);
+        assert_eq!((l[0] >> lod_face::TINT_SHIFT) & tint::MASK, 3);
+        assert_eq!((l[0] >> lod_face::SKY_SHIFT) & 7, 4);
         assert_eq!(((l[2] << 16) as i32) >> 16, -300);
-        assert_eq!([l[3] & 0xFFFF, l[2] >> 16, l[3] >> 16], [16, 7, 32]);
+        let wide = (1 << lod_face::SIZE_BITS) - 1;
+        assert_eq!([l[3] & wide, (l[2] >> 16) & lod_face::HEIGHT_MASK, (l[3] >> lod_face::DEPTH_SHIFT) & wide], [1023, 7, 0]);
+        // A box keeps the light and AO, and its position.
+        let b = lod_box([l[0], l[1], l[2], l[3] | 0xAB << 24], [1, 2, 3], [15, 14, 13], false);
+        assert_eq!([b[0] & !(0b11 << lod_face::EXTRUDE_SHIFT), b[2] >> lod_face::LIGHT_RG_SHIFT, b[3] >> 24], [l[0], 7 | 2 << 3, 0xAB]);
+        assert_eq!((b[3] >> lod_face::LIGHT_B_SHIFT) & 7, 6);
         let src = format!(
             "{}{}const F0: u32 = {}u;\nconst Q: u32 = {}u;\nconst L0: u32 = {}u;\nconst L2: u32 = {}u;\nconst L3: u32 = {}u;\n\
-             @compute @workgroup_size(1) fn main() {{ _ = face_pos(F0); _ = face_dir(F0); _ = face_ao(F0); _ = quad_pos(Q); _ = lod_pos(L0, L2); _ = lod_size(L2, L3); _ = corner_light(1u, 2u, 3u); _ = quad_uv(Q); _ = quad_uv_fine(Q, Q, Q, Q, Q); _ = lod_dir(L0); _ = lod_tint(L0); }}\n",
+             @compute @workgroup_size(1) fn main() {{ _ = face_pos(F0); _ = face_dir(F0); _ = face_ao(F0); _ = quad_pos(Q); _ = lod_pos(L0, L2); _ = lod_corner(L0, L2, L3, vec3(1.0)); _ = lod_light(L0, L2, L3); _ = corner_light(1u, 2u, 3u); _ = quad_uv(Q); _ = quad_uv_fine(Q, Q, Q, Q, Q); _ = lod_dir(L0); _ = lod_tint(L0); }}\n",
             wgsl(),
             records(),
             f[0],
@@ -2225,31 +2259,6 @@ mod tests {
         naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all())
             .validate(&module)
             .expect("records validate");
-    }
-
-    /// Distant terrain's vertex helper compiles against the records' decoders, and a smooth
-    /// cell's words hold what it reads.
-    #[test]
-    fn lod_corner_compiles() {
-        let cell = lod_grid_cell(31, 5, 4, 300, 77, 2, 9);
-        assert_eq!((cell[0] >> lod_face::DIR_SHIFT) & face::DIR_MASK, lod_face::GRID);
-        assert_eq!([cell[0] & lod_face::POS_MASK, (cell[0] >> lod_face::Z_SHIFT) & lod_face::POS_MASK], [31 * 16, 5 * 16]);
-        assert_eq!(
-            [cell[3] & lod_face::CELL_MASK, (cell[3] >> lod_face::CELL_J_SHIFT) & lod_face::CELL_MASK, cell[3] >> lod_face::LEVEL_SHIFT],
-            [31, 5, 4]
-        );
-        assert_eq!(((lod_grid(-7, 3) << 16) as i32) >> 16, -7);
-        assert_eq!(lod_face::GRID_WORDS % 4, 0);
-        let src = format!(
-            "{}{}@group(0) @binding(0) var<storage, read> records: array<u32>;\n{LOD_CORNER}\n\
-             @vertex fn main(@builtin(vertex_index) vi: u32) -> @builtin(position) vec4<f32> {{ let k = lod_corner(vi / 4u, vi % 4u, vec3(1.0)); return vec4(k.local + k.normal, f32(k.dir + k.biome)); }}\n",
-            wgsl(),
-            records(),
-        );
-        let module = naga::front::wgsl::parse_str(&src).expect("lod_corner parses");
-        naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all())
-            .validate(&module)
-            .expect("lod_corner validates");
     }
 
     /// The terrain shader with its prelude validates, and the header has room for every seed.

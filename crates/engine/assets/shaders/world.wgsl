@@ -2,6 +2,17 @@
 var<private> TRI_FLIP: array<u32, 6> = array<u32, 6>(1u, 2u, 3u, 1u, 3u, 0u);
 var<private> AO: array<f32, 4> = array<f32, 4>(0.42, 0.62, 0.8, 1.0);
 const WORLD_LIQUID: u32 = 1u;
+const COVER_WALL: u32 = 2u;
+
+fn surface_normal_bits(n: vec3<f32>) -> u32 {
+    return pack4x8snorm(vec4(n, 0.0)) << 8u;
+}
+const LOD_DIR_SHIFT: u32 = 2u;
+const LOD_TINTED: u32 = 1u;
+const LOD_BOX: u32 = 32u;
+const LOD_CUTOUT: u32 = 64u;
+const LOD_LEAVES: u32 = 128u;
+const COVER_SIZE_SHIFT: u32 = 8u;
 
 struct VOut {
     @builtin(position) clip: vec4<f32>,
@@ -517,11 +528,9 @@ fn far_water(in: VOut, albedo: vec4<f32>) -> vec3<f32> {
     return fogged(water, plain_fog(in.dist));
 }
 
-// Distant terrain (`client::lod`): a record is the `dir` face of a box in its tile, drawn with its
-// block's texture laid block by block (its mips far off), its tint, and vanilla's
-// corner shade (chiacraft, after upstream Weft f69243fd, PR #107; it was the texture's average
-// colour, flat), full sky light. Its pixels in columns whose cubes show their ground are dropped
-// (`lod_mask`); it sits a little lower so the cubes win along the edges.
+// Distant terrain (upstream Weft's `client::lod`, taken whole on lod-upstream): tiles of boxes,
+// forest impostors and see-through surfaces made on the CPU from the GPU's samples, and the
+// coarsest tiles made and drawn on the GPU alone (`far_lod`).
 fn lod_uv(dir: u32, p: vec3<f32>) -> vec2<f32> {
     if dir == 2u || dir == 3u {
         return p.xz;
@@ -538,96 +547,398 @@ fn lod_uv(dir: u32, p: vec3<f32>) -> vec2<f32> {
     return vec2(p.x, -p.y);
 }
 
+struct LodOut {
+    @builtin(position) clip: vec4<f32>,
+    @location(0) uv: vec2<f32>,
+    @location(1) @interpolate(flat) layer: u32,
+    @location(2) color: vec3<f32>,
+    @location(3) @interpolate(flat) light: vec4<f32>,
+    @location(4) dist: f32,
+    @location(5) @interpolate(flat) layer2: u32,
+    @location(6) @interpolate(flat) blend: f32,
+    @location(7) @interpolate(flat) pattern_layer: u32,
+    @location(8) pos: vec3<f32>,
+    @location(9) @interpolate(flat) size: f32,
+    @location(10) @interpolate(flat) lod_fade: f32,
+    @location(11) rel: vec3<f32>,
+    @location(12) @interpolate(flat) flags: u32,
+}
+
+// Terrain has no block shader, clipping volume or emission. A grass wall uses its own pattern.
+fn lod_input(v: LodOut) -> VOut {
+    var out: VOut;
+    out.clip = v.clip;
+    out.uv = v.uv;
+    out.layer = v.layer;
+    out.layer2 = v.layer2;
+    out.blend = v.blend;
+    out.color = v.color;
+    out.light = v.light;
+    out.dist = v.dist;
+    out.pos = v.pos;
+    out.size = v.size;
+    out.backed = bitcast<u32>(v.lod_fade);
+    out.rel = v.rel;
+    let dir = (v.flags >> LOD_DIR_SHIFT) & FACE_DIR_MASK;
+    out.flags = (v.flags & 255u) | surface_normal_bits(FACE_DIRS[dir]);
+    out.glow = 0xffffffffu;
+    return out;
+}
+
+fn lod_tile_covered(data: u32) -> bool {
+    return ((data >> LOD_DRAW_COVERED_SHIFT) & 1u) != 0u;
+}
+
 @vertex
-fn vs_lod(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> VOut {
+fn vs_lod(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> LodOut {
+    return lod_vertex(vi, ii);
+}
+
+fn lod_vertex(vi: u32, ii: u32) -> LodOut {
+    let origin = origins[ii];
+    let data = u32(origin.w);
+    var out: LodOut;
+    if lod_tile_covered(data) {
+        out.clip = vec4(0.0, 0.0, -1.0, 1.0);
+        return out;
+    }
     let f = vi / 4u;
     let w0 = records[f * 4u];
     let w1 = records[f * 4u + 1u];
-    // The corner shade (a smooth cell has none); the quad split along its lighter diagonal, as the
-    // cubes' faces.
-    var a = vec4<u32>(3u);
-    // A water top's bits hold its depth (`lod_water_depth`), not a corner shade.
-    let grid = lod_dir(w0) == LOD_FACE_GRID;
-    let water = lod_tint(w0) == WATER_TINT;
-    if !grid && !water {
-        a = lod_ao(records[f * 4u + 3u]);
-    }
+    let w2 = records[f * 4u + 2u];
+    let w3 = records[f * 4u + 3u];
+    let dir = lod_dir(w0);
+    let covered = ((w3 >> LOD_FACE_COVER_SHIFT) & 1u) != 0u;
+    let partial = ((w0 >> LOD_FACE_PARTIAL_SHIFT) & 1u) != 0u;
+    let kind = lod_tint(w0);
+    let plant = partial && covered && kind == LOD_FACE_PLANT;
+    let grass_wall = covered && !partial && dir != 3u;
+    let a = select(lod_ao(w3), vec4(3u), grass_wall);
     var c = vi % 4u;
     if a.x + a.z < a.y + a.w {
         c = (c + 1u) % 4u;
     }
-    // A box's face, or a far tile's smooth cell (`lod_corner`, in the prelude).
-    let corner = lod_corner(f, c, finish(vec3(0.0), origins[ii]).xyz);
-    let dir = corner.dir;
-    let local = corner.local;
-    let pos = finish(local, origins[ii]);
-    var out: VOut;
+    let scale = exp2(f32((data >> LOD_DRAW_SCALE_SHIFT) & LOD_DRAW_SCALE_MASK));
+    let corner = CORNERS[dir * 4u + c];
+    var shape = lod_corner(w0, w2, w3, corner);
+    let u = select(corner.x, corner.z, dir < 2u);
+    if plant {
+        // The packed X/Z edge pairs are the endpoints of the plane.
+        let edge = vec4<f32>(vec4<u32>(w3, w3 >> 5u, w3 >> 10u, w3 >> 15u) & vec4(LOD_FACE_EDGE_MASK)) / 16.0;
+        shape = vec3(mix(edge.x, edge.y, u), shape.y, mix(edge.z, edge.w, u));
+    }
+    let local = (lod_pos(w0, w2) + shape) * vec3(scale, 1.0, scale) - vec3(0.0, 0.125, 0.0);
+    let pos = finish(local, vec4<i32>(origin.xyz, 0));
     out.clip = scene.view_proj * pos;
+    // Reverse-Z: a fallback wall sharing a plane with loaded geometry stays behind it.
+    out.clip.z -= abs(out.clip.z) * 0.00001;
+    out.lod_fade = f32(data & LOD_DRAW_FADE_MASK) / f32(LOD_DRAW_FADE_MASK) * 3.0 - 1.0;
     out.dist = length(pos.xyz);
     out.rel = pos.xyz;
-    let o = origins[ii] + g.cam_cube;
-    out.pos = vec3<f32>(o.xyz * 16) + local;
-    out.uv = lod_uv(dir, out.pos + vec3(0.0, 0.125, 0.0));
+    out.flags = (dir << LOD_DIR_SHIFT) | select(0u, LOD_BOX, partial) | select(0u, LOD_CUTOUT, partial && covered);
+    let o = origin + g.cam_cube;
+    let world = vec3<f32>(o.xyz * 16) + local + vec3(0.0, 0.125, 0.0);
+    out.uv = lod_uv(dir, world);
+    // A wall lies on the line between two columns: it is of the one its box stands in, a little
+    // behind it, or the mask's pick between them flickers along it.
+    out.pos = world - vec3(0.0, 0.125, 0.0) - FACE_DIRS[dir] * 0.25;
+    if plant {
+        out.uv = vec2(select(1.0 - u, u, dir == 0u || dir == 5u), 1.0 - corner.y);
+        let owner = vec3<f32>(o.xyz * 16) + lod_pos(w0, w2) + vec3(0.5, 0.0, 0.5);
+        out.pos = vec3(owner.x, world.y, owner.z);
+    }
     let tex_id = w1 & FACE_TEX_MASK;
     let fr = texture_frame(tex_id);
     out.size = fr.size;
     out.layer = fr.a;
     out.layer2 = fr.b;
     out.blend = fr.blend;
-    out.glow = 0xffffffffu;
-    out.slot = 0u;
-    out.light = vec4(1.0, 0.0, 0.0, 0.0);
-    let kind = lod_tint(w0);
-    out.backed = select(0u, 2u, kind == WATER_TINT);
-    if water && !grid {
-        out.backed |= lod_water_depth(records[f * 4u + 3u]) << 8u;
+    out.light = lod_light(w0, w2, w3);
+    if partial && covered && kind == LOD_FACE_FILLED_LEAVES {
+        out.flags |= LOD_LEAVES;
     }
     var tint = vec3(1.0);
-    if kind != 0u {
-        tint = unpack_rgb(biomes[corner.biome * g.extra.z + kind - 1u]);
+    var shade = select(SHADE[dir] * AO[a[c]], 1.0, plant);
+    if covered {
+        let rgb = w1 >> FACE_BIOME_SHIFT;
+        tint = f32(LOD_FACE_COVER_GAIN) * vec3(f32(rgb >> 11u) / 31.0, f32((rgb >> 5u) & 63u) / 63.0, f32(rgb & 31u) / 31.0);
+        if grass_wall {
+            // The texture represents the grass emerging from the lower step.
+            shade = mix(SHADE[dir], 1.0, 0.65);
+            let pattern_id = (w3 >> LOD_FACE_PATTERN_LOW_SHIFT)
+                | (((w2 >> LOD_FACE_LIGHT_RG_SHIFT) & LOD_FACE_PATTERN_MID_MASK) << 8u)
+                | (((w3 >> LOD_FACE_LIGHT_B_SHIFT) & LOD_FACE_PATTERN_HIGH_MASK) << 14u);
+            let pattern = texture_frame(pattern_id);
+            out.flags |= COVER_WALL | (u32(pattern.size) << COVER_SIZE_SHIFT);
+            out.pattern_layer = pattern.a;
+            out.light = vec4(out.light.x, 0.0, 0.0, 0.0);
+        }
+    } else if kind != 0u {
+        tint = unpack_rgb(biomes[(w1 >> FACE_BIOME_SHIFT) * g.extra.z + kind - 1u]);
     }
-    out.tint = tint;
-    // Overlays are upstream's face layers now, which distant tiles don't have.
-    out.color = tint * SHADE[dir] * AO[a[c]];
+    if any(tint != vec3(1.0)) {
+        out.flags |= LOD_TINTED;
+    }
+    out.color = tint * shade;
     return out;
 }
 
-@fragment
-fn fs_lod(in: VOut) -> @location(0) vec4<f32> {
-    let half = i32(g.extra.w & 0x7FFFFFu);
-    let col = vec2<i32>(floor(in.pos.xz / 16.0));
+// Whether cubes show the column at `pos`, distant terrain giving way to them there: its ground
+// (part 0) or its top (part 1, a sea's surface).
+fn shown_by_cubes(pos: vec3<f32>, part: u32) -> bool {
+    let half = i32(g.extra.w);
+    let col = vec2<i32>(floor(pos.xz / 16.0));
     let d = col - g.cam_cube.xz;
-    if abs(d.x) <= half && abs(d.y) <= half {
-        let w = 2 * half + 1;
-        let i = u32(((col.y % w) + w) % w * w + ((col.x % w) + w) % w);
-        if ((lod_mask[i / 32u] >> (i % 32u)) & 1u) != 0u {
+    if abs(d.x) > half || abs(d.y) > half {
+        return false;
+    }
+    let w = 2 * half + 1;
+    let i = u32(((col.y % w) + w) % w * w + ((col.x % w) + w) % w);
+    let words = (u32(w * w) + 31u) / 32u;
+    let shown = ((lod_mask[i / 32u + part * words] >> (i % 32u)) & 1u) != 0u;
+    if !shown {
+        return false;
+    }
+    let mask_header = 2u * words;
+    let layer = i32(floor(pos.y / 16.0)) - bitcast<i32>(lod_mask[mask_header]);
+    let stride = lod_mask[mask_header + 1u];
+    if layer < 0 || u32(layer) / 32u >= stride {
+        return false;
+    }
+    let bit = u32(layer);
+    return ((lod_mask[mask_header + 2u + i * stride + bit / 32u] >> (bit % 32u)) & 1u) != 0u;
+}
+
+fn lod_fade_visible(fade: f32, pixel: vec2<f32>) -> bool {
+    // Normal LOD tiles are always visible.
+    if fade > 1.0 {
+        return true;
+    }
+
+    let bayer = array<u32, 16>(
+         0u,  8u,  2u, 10u,
+        12u,  4u, 14u,  6u,
+         3u, 11u,  1u,  9u,
+        15u,  7u, 13u,  5u
+    );
+
+    let x = u32(pixel.x) & 3u;
+    let y = u32(pixel.y) & 3u;
+    let threshold = (f32(bayer[y * 4u + x]) + 0.5) / 16.0;
+
+    if fade < 0.0 {
+        return threshold >= fade + 1.0;
+    }
+
+    return threshold < fade;
+}
+
+@vertex
+fn vs_forest(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> VOut {
+    let f = (vi / 4u) * 4u;
+    let xz = records[f];
+    let y = records[f + 1u];
+    let radius = bitcast<f32>(records[f + 2u]);
+    let data = u32(origins[ii].w);
+    let scale = exp2(f32((data >> LOD_DRAW_SCALE_SHIFT) & LOD_DRAW_SCALE_MASK));
+    // Records keep tile-local x/z, signed ground height, model height, horizontal radius and atlas.
+    let half = vec3(radius, f32(y >> 16u) * 0.5, radius);
+    let center = vec3(f32(xz & 65535u) * scale, f32(i32(y << 16u) >> 16u) + half.y - 0.125, f32(xz >> 16u) * scale);
+    let rel = finish(center, vec4<i32>(origins[ii].xyz, 0)).xyz;
+    // Select the view in object space. Coarse groves are wider but keep their physical height.
+    let normal = normalize(-rel / half);
+    let yaw = atan2(normal.x, select(1.0, normal.z, dot(normal.xz, normal.xz) > 1e-12));
+    let right = vec3(cos(yaw), 0.0, -sin(yaw));
+    let up = cross(normal, right);
+    let corner = array<vec2<f32>, 4>(vec2(-1.0, -1.0), vec2(1.0, -1.0), vec2(1.0, 1.0), vec2(-1.0, 1.0))[vi % 4u];
+    let offset = (right * corner.x + up * corner.y) * sqrt(3.0) * half;
+    var out: VOut;
+    out.rel = rel + offset;
+    out.clip = scene.view_proj * vec4(out.rel, 1.0);
+    out.uv = corner * vec2(0.5, -0.5) + 0.5;
+    out.layer = records[f + 3u];
+    out.pos = vec3<f32>((origins[ii].xyz + g.cam_cube.xyz) * 16) + center + offset;
+    out.dist = length(out.rel);
+    out.backed = bitcast<u32>(f32(data & LOD_DRAW_FADE_MASK) / f32(LOD_DRAW_FADE_MASK) * 3.0 - 1.0);
+    out.light = vec4(1.0, 0.0, 0.0, 0.0);
+    out.color = vec3(1.0);
+    out.glow = 0xffffffffu;
+    let pi = 3.14159265;
+    // Both coordinates are constant across the primitive. Interpolate the four enclosing views.
+    out.blend = fract(yaw / (2.0 * pi) + 1.0) * f32(FOREST_VIEWS);
+    out.size = (asin(clamp(normal.y, -1.0, 1.0)) / pi + 0.5) * f32(FOREST_ELEVATIONS - 1u);
+    return out;
+}
+
+fn forest_view(layer: u32, local: vec2<f32>, frame: vec2<u32>, level: f32) -> vec4<f32> {
+    let edge = 0.5 * exp2(ceil(level)) / f32(FOREST_FRAME);
+    let uv = (vec2<f32>(frame) + clamp(local, vec2(edge), vec2(1.0 - edge))) / vec2(f32(FOREST_VIEWS), f32(FOREST_ELEVATIONS));
+    let p = textureSampleLevel(textures[layer], linear_mipped, uv, level);
+    return vec4(p.rgb * p.a, p.a);
+}
+
+// Only views near an angular boundary need blending. This preserves small branches at
+// magnification and skips the other texture reads when a single view describes the tree.
+fn forest_row(layer: u32, uv: vec2<f32>, frame: vec2<u32>, weight: f32, level: f32) -> vec4<f32> {
+    let first = forest_view(layer, uv, frame, level);
+    if weight <= 0.0 {
+        return first;
+    }
+    let next = vec2((frame.x + 1u) % FOREST_VIEWS, frame.y);
+    return mix(first, forest_view(layer, uv, next, level), weight);
+}
+
+@fragment
+fn fs_forest(in: VOut) -> @location(0) vec4<f32> {
+    let du = dpdx(in.uv);
+    let dv = dpdy(in.uv);
+    let footprint = max(length(du), length(dv)) * f32(FOREST_FRAME);
+    let level = clamp(log2(max(1.0, footprint)), 0.0, log2(f32(FOREST_FRAME)));
+    let uv = nearest_uv(f32(FOREST_FRAME), in.uv, du, dv);
+    if !lod_fade_visible(bitcast<f32>(in.backed), in.clip.xy) || shown_by_cubes(in.pos, 0u) {
+        discard;
+    }
+    let angles = vec2(in.blend, in.size);
+    var weight = smoothstep(vec2(0.25), vec2(0.75), fract(angles));
+    let base = vec2<u32>(angles) + select(vec2(0u), vec2(1u), weight == vec2(1.0));
+    weight = select(weight, vec2(0.0), weight == vec2(1.0));
+    let frame = vec2(base.x % FOREST_VIEWS, min(base.y, FOREST_ELEVATIONS - 1u));
+    var p = forest_row(in.layer, uv, frame, weight.x, level);
+    if weight.y > 0.0 {
+        let next = vec2(frame.x, min(frame.y + 1u, FOREST_ELEVATIONS - 1u));
+        p = mix(p, forest_row(in.layer, uv, next, weight.x, level), weight.y);
+    }
+    if p.a < 0.32 {
+        discard;
+    }
+    return vec4(shade(in, vec4(p.rgb / p.a, 1.0)).rgb, 1.0);
+}
+
+@fragment
+fn fs_lod(v: LodOut) -> @location(0) vec4<f32> {
+    let in = lod_input(v);
+    let du = dpdx(in.uv);
+    let dv = dpdy(in.uv);
+    if !lod_fade_visible(bitcast<f32>(in.backed), in.clip.xy) {
+        discard;
+    }
+    if shown_by_cubes(in.pos, 0u) {
+        let dir = (v.flags >> LOD_DIR_SHIFT) & FACE_DIR_MASK;
+        // A near column may omit a side against its neighbor. Keep the wall
+        // across the boundary until that neighboring column also draws cubes.
+        if (v.flags & LOD_BOX) != 0u || dir == 2u || dir == 3u || shown_by_cubes(in.pos + FACE_DIRS[dir] * 0.5, 0u) {
             discard;
         }
     }
+    let uv = fract(in.uv);
+    let nuv = nearest_uv(in.size, uv, du, dv);
+    var albedo = sample(in, nuv, du, dv);
+    if (v.flags & LOD_CUTOUT) != 0u {
+        if (v.flags & LOD_LEAVES) != 0u {
+            albedo = vec4(albedo.rgb * albedo.a, 1.0);
+        } else if albedo.a <= 0.1 {
+            discard;
+        }
+        return vec4(shade(in, albedo).rgb, 1.0);
+    }
+    let cover = smoothstep(0.1, 0.6, albedo.a);
+    let tinted = (v.flags & LOD_TINTED) != 0u;
+    albedo = vec4(mix(select(albedo.rgb, vec3(1.0), tinted), albedo.rgb, cover), 1.0);
+    if (v.flags & COVER_WALL) != 0u {
+        let leaf_uv = nearest_uv(f32(v.flags >> COVER_SIZE_SHIFT), uv, du, dv);
+        let plant = textureSampleGrad(textures[v.pattern_layer], linear_mipped, leaf_uv, du, dv);
+        let leaf = dot(plant.rgb, vec3(0.2126, 0.7152, 0.0722));
+        albedo = vec4(albedo.rgb * mix(0.75, 1.25 + 0.35 * leaf, plant.a), 1.0);
+    }
+    return vec4(shade(in, albedo).rgb, 1.0);
+}
+
+// A see-through surface far off (a sea), as a near liquid's top is drawn: its picture's own
+// alpha over the ground under it.
+@fragment
+fn fs_lod_surface(v: LodOut) -> @location(0) vec4<f32> {
+    let in = lod_input(v);
     let du = dpdx(in.uv);
     let dv = dpdy(in.uv);
+    if !lod_fade_visible(bitcast<f32>(in.backed), in.clip.xy) {
+        discard;
+    }
+    if shown_by_cubes(in.pos, 1u) {
+        discard;
+    }
     let nuv = nearest_uv(in.size, fract(in.uv), du, dv);
-    var albedo = sample(in, nuv, du, dv);
-    // Leaves far off as Distant Horizons colours them: the average of their opaque texels (its
-    // `ClientBlockStateColorCache`, holes skipped). With Minecraft's dark leaf mips on (chiacraft,
-    // test only, `core:mc_leaves`, bit 23) a smaller texel sums its opaque ones with the holes as
-    // black, so over the opaque share (its alpha) it is their average again.
-    if ((g.extra.w >> 23u) & 1u) != 0u && any(in.tint != vec3(1.0)) && albedo.a > 0.05 && albedo.a < 0.995 {
-        albedo = vec4(albedo.rgb / albedo.a, albedo.a);
+    return through_world_atmosphere(shade(in, sample(in, nuv, du, dv)), in.rel, in.clip.xy);
+}
+
+struct FarDraw {
+    cube: vec3<i32>,
+    step: i32,
+    fade: f32,
+}
+
+var<immediate> far_draw: FarDraw;
+
+struct FarOut {
+    @builtin(position) clip: vec4<f32>,
+    @location(0) rel: vec3<f32>,
+    @location(1) @interpolate(flat) color: vec4<f32>,
+    @location(2) @interpolate(flat) dir: u32,
+}
+
+@vertex
+fn vs_lod_far(@builtin(vertex_index) vi: u32) -> FarOut {
+    return far_vertex(vi);
+}
+
+fn far_vertex(vi: u32) -> FarOut {
+    let at = 8u + (vi / 6u) * 3u;
+    let face = records[at];
+    let y = records[at + 1u];
+    let rgba = records[at + 2u];
+    let dir = face >> 10u;
+    let tri = array<u32, 6>(0u, 1u, 2u, 0u, 2u, 3u);
+    let corner = CORNERS[dir * 4u + tri[vi % 6u]];
+    let lo = f32(bitcast<i32>(y << 16u) >> 16u);
+    let hi = f32(bitcast<i32>(y) >> 16u);
+    let local = vec3(
+        (f32(face & 31u) + corner.x) * f32(far_draw.step),
+        mix(lo, hi, corner.y) - 0.125,
+        (f32((face >> 5u) & 31u) + corner.z) * f32(far_draw.step)
+    );
+    let rel = vec3<f32>(far_draw.cube) * 16.0 + local - g.cam_frac.xyz;
+    var clip = scene.view_proj * vec4(rel, 1.0);
+    clip.z -= abs(clip.z) * 0.00001;
+    let color = vec4<f32>((vec4(rgba) >> vec4(0u, 8u, 16u, 24u)) & vec4(255u)) / 255.0;
+    return FarOut(clip, rel, color, dir);
+}
+
+fn far_lit(in: FarOut) -> vec4<f32> {
+    // chiacraft: lit as `shade_unfogged` lights a block (vanilla's sRGB product, no sun shadow
+    // map here) and fogged as `shade` fogs it.
+    let sky_light = lightmap(vec4(1.0, 0.0, 0.0, 0.0), scene.params.z, scene.light.x, scene.light.y, scene.light.w, scene.environment.x);
+    let light = min(vec3(1.0), sky_light + lightning_ground(scene, in.rel, 1.0)) * SHADE[in.dir];
+    // Its colour is linear (`TileTerrain::far_description`): in sRGB values times the light.
+    let lit = srgb_decode(srgb_encode(in.color.rgb) * light);
+    return vec4(fogged(lit, plain_fog(length(in.rel))), in.color.a);
+}
+
+@fragment
+fn fs_lod_far(in: FarOut) -> @location(0) vec4<f32> {
+    let p = in.rel + vec3<f32>(g.cam_cube.xyz * 16) + g.cam_frac.xyz - FACE_DIRS[in.dir] * 0.25;
+    if !lod_fade_visible(far_draw.fade, in.clip.xy) {
+        discard;
     }
-    // Far water as Distant Horizons draws it (its `ColumnBox` keeps the sea floor's top under
-    // water, drawn first; the water over it at the texture's alpha, mixed in gamma as vanilla's
-    // screen mixes): over a bed that the water above has darkened (a block of sky light taken per
-    // block of water, `DhLightingEngine`: lakes ten and more deep near black). Our far tiles have no
-    // bed under their water, so it is that dark bed, lit as the water is. Drawn whole and lighter,
-    // it was (44, 88, 169) against vanilla + DH's (43, 71, 126) (stage 1, the vista at noon).
-    if (in.backed & 2u) != 0u {
-        return vec4(far_water(in, albedo), 1.0);
+    if shown_by_cubes(p, 0u) && (in.dir == 3u || shown_by_cubes(p + FACE_DIRS[in.dir] * 0.5, 0u)) {
+        discard;
     }
-    // A cutout's clear texels (leaves' gaps) show its colour, not the unset texel's: white under a
-    // tint, as the tint then colours it.
-    let cover = smoothstep(0.1, 0.6, albedo.a);
-    let tinted = any(in.tint != vec3(1.0));
-    albedo = vec4(mix(select(albedo.rgb, vec3(1.0), tinted), albedo.rgb, cover), 1.0);
-    return vec4(shade(in, albedo).rgb, 1.0);
+    return vec4(far_lit(in).rgb, 1.0);
+}
+
+@fragment
+fn fs_lod_far_water(in: FarOut) -> @location(0) vec4<f32> {
+    let p = in.rel + vec3<f32>(g.cam_cube.xyz * 16) + g.cam_frac.xyz - vec3(0.0, 0.25, 0.0);
+    if !lod_fade_visible(far_draw.fade, in.clip.xy) || shown_by_cubes(p, 1u) {
+        discard;
+    }
+    return through_world_atmosphere(far_lit(in), in.rel, in.clip.xy);
 }
