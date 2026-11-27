@@ -19,6 +19,7 @@
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Instant;
 
 use chiacraft_mcimport::{anvil, far, map};
@@ -205,7 +206,9 @@ fn surface_biomes(r: &Resolver, chunk: &anvil::Chunk) -> [u16; 256] {
 
 /// The chunk's cubes from `lo` to `hi` (cube heights; missing sections are air, so generation
 /// never fills them), lit as generation lights them.
-fn chunk_cubes(c: &Content, r: &Resolver, dim: usize, chunk: &anvil::Chunk, lo: i32, hi: i32) -> Vec<(IVec3, Cube)> {
+/// `lit` counts the cubes by where their sky light came from: Minecraft's `SkyLight`, our column
+/// join over a section Minecraft keeps none for, and our column join over a section it left out.
+fn chunk_cubes(c: &Content, r: &Resolver, dim: usize, chunk: &anvil::Chunk, lo: i32, hi: i32, lit: &[AtomicU64; 3]) -> Vec<(IVec3, Cube)> {
     let sky = c.dims[dim].sky_light;
     let surface = surface_biomes(r, chunk);
     let mut out = Vec::with_capacity((hi - lo + 1).max(0) as usize);
@@ -253,9 +256,16 @@ fn chunk_cubes(c: &Content, r: &Resolver, dim: usize, chunk: &anvil::Chunk, lo: 
     join_column(c, dim, &mut out);
     if sky {
         for (pos, cube) in &mut out {
-            if let Some(sec) = chunk.sections.iter().find(|s| s.y == pos.y && s.sky.is_some()) {
-                stored_sky(sec, cube);
-            }
+            let sec = chunk.sections.iter().find(|s| s.y == pos.y);
+            let from = match sec {
+                Some(sec) if sec.sky.is_some() => {
+                    stored_sky(sec, cube);
+                    0
+                }
+                Some(_) => 1,
+                None => 2,
+            };
+            lit[from].fetch_add(1, Ordering::Relaxed);
         }
     }
     out
@@ -470,6 +480,7 @@ pub fn maybe_import(meta: &mut WorldMeta, c: &Content) {
     let regions = anvil::regions(&region_dir);
     log::info!("mc import: {} region files from {} into {} cubes {lo} to {hi}", regions.len(), region_dir.display(), dim_name);
     let chunks = std::sync::atomic::AtomicU64::new(0);
+    let lit: [AtomicU64; 3] = Default::default();
     // The far view from the chunks themselves, for a world without Distant Horizons' data.
     let dh = [src.join("dh0.bin"), region_dir.join("../dh0.bin")]
         .into_iter()
@@ -483,7 +494,7 @@ pub fn maybe_import(meta: &mut WorldMeta, c: &Content) {
         use rayon::prelude::*;
         regions.par_iter().for_each(|(_, _, path)| {
             for chunk in anvil::read_region(path) {
-                let cubes = chunk_cubes(c, &r, dim, &chunk, lo, hi);
+                let cubes = chunk_cubes(c, &r, dim, &chunk, lo, hi, &lit);
                 if dh.is_none() {
                     let sq = far_square(c, &chunk, &cubes, &far_names);
                     squares.lock().unwrap().push(sq);
@@ -503,6 +514,10 @@ pub fn maybe_import(meta: &mut WorldMeta, c: &Content) {
     let near_secs = start.elapsed().as_secs_f64();
     let mut storage = storage.into_inner().unwrap();
     let mut report = format!("minecraft world: {}\nchunks: {chunks} ({near_secs:.0} s)\n", src.display());
+    let [mc, kept, left] = lit.map(AtomicU64::into_inner);
+    report += &format!(
+        "sky light: {mc} cubes Minecraft's stored, {kept} ours joined down the column (section without SkyLight), {left} ours (section left out, air)\n"
+    );
     // The far view: Distant Horizons' columns, else the chunks' own.
     let t = Instant::now();
     let grid = match &dh {
