@@ -1778,7 +1778,12 @@ fn fs_frame_look(in: CloudOut) -> @location(0) vec4<f32> {
                     var per = vec3(0.0);
                     for (var i = 0; i < 9; i++) {
                         if i == ATM_MEAN_SKIP { continue; }
-                        let fog = fog_march_parts(atm_mean_dir(i, sun), 1024.0, 0.5, map_sun, ground, 1.0, false);
+                        // Lit as the screen's fog is, by the sky light at the eye (`eye_sky_k`): Bliss's map runs
+                        // the same GetVolumetricFog (deferred.fsh:292), whose fog and air take their sky light x
+                        // eyeBrightness^3 x 0.99 + 0.01 (overworld_fog.glsl:174, 240, 266). At 1 here, a cave mouth's
+                        // land light kept the open air's blue haze (icap, 11-27: icecave r:g:b 0.47 : 0.59 : 1, Bliss's
+                        // 0.74 : 0.93 : 1; at cherry_noon both 0.40-0.43 : 0.54-0.59 : 1).
+                        let fog = fog_march_parts(atm_mean_dir(i, sun), 1024.0, 0.5, map_sun, ground, eye_sky_k(), false);
                         // The sky and clouds dimmed by the air, then the fog over them (deferred.fsh: sky *=
                         // atmosphereAlpha before the fog; method only).
                         fixed += (wet[i] * cl[i].a + cl[i].rgb) * fog.air_grey * fog.through + fog.light;
