@@ -296,7 +296,8 @@ fn pt_emissive() -> f32 {
 /// (`core:pt_bounce_lights`), bit 1 the lamps' draws reused over frames and neighbours
 /// (`core:pt_restir`), bit 2 the bounce's surface fills its own cell of the radiance cache from a
 /// ray of its own (`core:pt_cache_fill` 1, one pixel in 16), bit 3 from one pixel in 4 (2), bit 4
-/// a reused lamp the surface can't see kept at weight 0 (`core:pt_restir_vis`).
+/// a reused lamp the surface can't see kept at weight 0 (`core:pt_restir_vis`), bit 5 last frame's
+/// reservoirs read where the surface was then (`core:pt_restir_motion`).
 fn pt_flags() -> u32 {
     let level = |k: &str| crate::config::by_name(k).map_or(1.0, crate::config::get);
     let on = |k: &str| u32::from(level(k) > 0.5);
@@ -305,6 +306,7 @@ fn pt_flags() -> u32 {
         | on("core:pt_cache_fill") << 2
         | u32::from(level("core:pt_cache_fill") > 1.5) << 3
         | on("core:pt_restir_vis") << 4
+        | on("core:pt_restir_motion") << 5
 }
 const LIGHTS_PER_CUBE: usize = 48;
 const LIGHTS_MAX: usize = 1 << 20;

@@ -675,6 +675,9 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
         // so only lamps that light something carry on to the next frame and the neighbours. For
         // A/B against the plain reuse. Live.
         number("core:pt_restir_vis", ck::BOOL, 1.0, 0.0, 1.0, 1.0),
+        // chiacraft: the reuse reads last frame's reservoirs where the surface was then (the
+        // camera's motion), not at the same pixel, so a moving view keeps its lamps. For A/B. Live.
+        number("core:pt_restir_motion", ck::BOOL, 1.0, 0.0, 1.0, 1.0),
         // chiacraft: the surface each bounce meets fills its own cell of the radiance cache from one
         // more ray, so the light past one bounce (the sun's off the floor, a fire's off the walls)
         // reaches surfaces the eye doesn't see: 0 off, 1 from one pixel in 16 a frame, 2 one in 4

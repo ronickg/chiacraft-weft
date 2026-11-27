@@ -525,8 +525,8 @@ fn pt_nee_target(world: vec3<f32>, n: vec3<f32>, ng: vec3<f32>, lamp: PtLamp) ->
 //
 // Each pixel keeps the lamp it drew and that draw's weight (a reservoir, 16 bytes: the lamp's block
 // from the surface's and its word, its strength and how many draws it stands for, its weight, and
-// which block face it was for). Before its shadow ray it merges last frame's at its own pixel and
-// at two near ones, each kept only for the same face (its own) or a face of the same way within 2
+// which block face it was for). Before its shadow ray it merges last frame's where the surface
+// was then (its own pixel when the view holds still) and at two near ones, each kept only for the same face (its own) or a face of the same way within 2
 // blocks (a neighbour's), weighed again for this surface: many more lamps tried for the same one
 // ray, so less noise where several light a room. A lamp its shadow ray finds hidden is kept at
 // weight 0 (`core:pt_restir_vis`, flags bit 4), so the reuse spreads only lamps that are seen.
@@ -640,10 +640,27 @@ fn pt_block_direct(world: vec3<f32>, rel: vec3<f32>, n: vec3<f32>, ng: vec3<f32>
     var res_dc = array<vec3<i32>, 3>(vec3(0), vec3(0), vec3(0));
     if reuse {
         for (var j = 0u; j < 3u; j++) {
-            var q = pix;
+            // Where this surface was on last frame's screen (`core:pt_restir_motion`, flags bit
+            // 5): the camera's motion, as the denoiser reprojects (`denoise.wgsl`), so a turning
+            // or walking view keeps its lamps (the face test below still drops what moved off).
+            // At the same pixel, every reservoir was lost to the face test while the view moved.
+            var was = pix;
+            if (pt.flags & 32u) != 0u && scene.taa.z > 0.5 {
+                let fs = vec2<f32>(pt.size);
+                let uv = (vec2<f32>(pix) + 0.5) / fs;
+                let now = vec2(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0) - scene.taa.xy;
+                let then = scene.taa_prev * vec4(rel, 1.0);
+                if then.w > 1e-6 {
+                    was = vec2<i32>(floor((uv + (then.xy / then.w - now) * vec2(0.5, -0.5)) * fs));
+                }
+            }
+            if any(was < vec2(0)) || any(was >= vec2<i32>(pt.size)) {
+                continue;
+            }
+            var q = was;
             if j > 0u {
                 let o = (pt_rand(px, 60u + j).xy * 2.0 - 1.0) * PT_RES_NEAR;
-                q = clamp(pix + vec2<i32>(round(o)), vec2(0), vec2<i32>(pt.size) - 1);
+                q = clamp(was + vec2<i32>(round(o)), vec2(0), vec2<i32>(pt.size) - 1);
             }
             let v = pt_res_prev[u32(q.y) * pt.size.x + u32(q.x)];
             if v.w == 0u || (v.w >> 27u) != (check >> 27u) {
