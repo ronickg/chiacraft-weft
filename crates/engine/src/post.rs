@@ -887,6 +887,27 @@ impl Post {
         {
             return;
         }
+        // (chiacraft) Only the second pyramid turned on or off: its images alone made or dropped, the
+        // first pyramid and the exposure kept (made again, the exposure restarted from one frame and
+        // the look's picture moved for a while: d26, Bliss 4.7 off against 1.3 between two shots).
+        if let Some(p) = self.pyramid.as_mut()
+            && p.size == (w, h)
+            && p.levels == levels
+        {
+            p.glow_down.drain(..).chain(p.glow_up.drain(..)).for_each(|t| gpu.destroy_texture(t.0));
+            if glow {
+                let mut make = |size: (u32, u32), label: &str| {
+                    let t = gpu.create_texture(
+                        &TextureDesc { width: size.0, height: size.1, mips: 1, format: Format::Rgba16Float, render_target: true },
+                        label,
+                    );
+                    (t, gpu.texture_index(t), size)
+                };
+                p.glow_down = p.down.iter().map(|d| make(d.2, "glow down")).collect();
+                p.glow_up = p.up.iter().map(|u| make(u.2, "glow up")).collect();
+            }
+            return;
+        }
         if let Some(old) = self.pyramid.take() {
             old.down
                 .iter()
