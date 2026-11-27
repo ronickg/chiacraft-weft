@@ -62,6 +62,19 @@ impl Server {
             made - made_before,
             put - put_before,
         );
+        let n = made.max(1) as f64 * 1000.0;
+        let stages: Vec<String> = dim::GEN_STAGES
+            .iter()
+            .zip(&dim::GEN_STAGE_NS)
+            .map(|(name, ns)| format!("{name} {:.0}", ns.load(Ordering::Relaxed) as f64 / n))
+            .collect();
+        log::debug!(
+            target: "load",
+            "per cube so far (us): {} | {made} generated, {:.0} us each; {put} inserted, {:.0} us each",
+            stages.join(", "),
+            sh.gen_ns.load(Ordering::Relaxed) as f64 / n,
+            sh.insert_ns.load(Ordering::Relaxed) as f64 / put.max(1) as f64 / 1000.0,
+        );
         if !crate::log::on(crate::log::Channel::Load, log::Level::Trace) || self.backlog.is_empty() {
             return;
         }
@@ -276,15 +289,20 @@ impl Server {
                     return;
                 }
                 let t = Instant::now();
+                let mut st = t;
                 let loaded = storage.and_then(|s| s.lock().load(dim, pos));
+                dim::gen_stage(4, &mut st);
                 let (mut cube, entities) = loaded
                     .map(|(mut cube, entities)| {
                         restore_cave_biomes(content(), dim, seed, pos, &mut cube);
                         (cube, entities)
                     })
                     .unwrap_or_else(|| (dim::generate(content(), dim, seed, pos), Vec::new()));
+                st = Instant::now();
                 dim::prepare(content(), dim, &edits, pos, &mut cube);
+                dim::gen_stage(5, &mut st);
                 let conn = dim::see_through(content(), &cube);
+                dim::gen_stage(6, &mut st);
                 shared
                     .gen_ns
                     .fetch_add(t.elapsed().as_nanos() as u64, Ordering::Relaxed);
