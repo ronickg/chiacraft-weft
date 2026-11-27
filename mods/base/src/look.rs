@@ -199,7 +199,9 @@ pub static LOOK_PT_GLOW: Config<f32> = Config::named("look_pt_glow");
 /// Under path tracing, a white block light's traced light takes the colour of its own texture (Remix
 /// gap row 8: Remix's lights are their emissive textures, the demo's amethyst lighting its room
 /// purple), its brightness kept: the share of the way from the lightmap's warm white to the
-/// texture's hue (its bright texels weighed most). 1 as made; 0 the lightmap's colour. Coloured
+/// texture's hue (its bright texels weighed most). 0 as made (the lightmap's colour): at 1 the
+/// redstone torch lit the storeroom's pillar red as Remix's, but the lanterns turned the room yellow
+/// where Remix's is orange (d24), so it stays a test switch until the hue is right. Coloured
 /// lights (`light_rgb`) and entities' (torches as bodies) keep theirs.
 pub static LOOK_PT_LAMP_HUE: Config<f32> = Config::named("look_pt_lamp_hue");
 /// Bliss's soft sun shadows (Variable_Penumbra_Shadows, 1 as made): a blocker search sets each
@@ -378,7 +380,7 @@ pub fn register(r: &mut Registry) {
     // picture doubling a step there, where the demo's day sits past its +1.5 EV clamp).
     crate::developer::page(r.config(&LOOK_REMIX_UNITS).float(6.5, -16.0, 16.0));
     crate::developer::page(r.config(&LOOK_PT_GLOW).float(2.0, 0.0, 8.0));
-    crate::developer::page(r.config(&LOOK_PT_LAMP_HUE).float(1.0, 0.0, 1.0));
+    crate::developer::page(r.config(&LOOK_PT_LAMP_HUE).float(0.0, 0.0, 1.0));
     crate::developer::page(r.config(&LOOK_PCSS).float(1.0, 0.0, 1.0));
     crate::developer::page(r.config(&LOOK_CONTACT_SUN).float(1.0, 0.0, 1.0));
     crate::developer::page(r.config(&LOOK_SSAO).float(0.0, 0.0, 1.0));
