@@ -502,11 +502,14 @@ const PT_NEE_NEAR: f32 = 1.25;
 // `c` within `k` times the luminance of `block`, its hue kept.
 // `core:pt_lamp_reach` above 1 (flags bit 13): the lamps' levels raised past Minecraft's (gap row 8,
 // Remix's emissives lighting by their material), so their light reaches past the lightmap's own:
-// traced wherever a listed lamp reaches, not only where the lightmap has block light. In place of
-// the cap near the lightmap's block light (which knows only the levels as made), each lamp's draw
-// is capped near what that lamp alone gives at its raised level by Minecraft's falloff
-// (`pt_reach_cap`): a lamp already at 15 (a lantern) reaches no further than before, a dim one (the
-// amethyst, 5) as far as its raised level. (d25: uncapped, the lanterns lit the whole storeroom.)
+// traced wherever a listed lamp reaches, not only where the lightmap has block light. Each lamp's
+// draw is capped near what that lamp alone gives at its raised level by Minecraft's falloff
+// (`pt_reach_cap`, kept in `PT_REACH_MC`), and the pixel's light near the brighter of that and the
+// lightmap's block light (`pt_nee_near_cap`): Minecraft's light is the brightest lamp's, not their
+// sum, so a lamp already at 15 (a lantern) lights as at reach 1 and only a dim one raised past the
+// lightmap (the amethyst, 5) lights further. (d25 uncapped and d26 capped per lamp alone: the
+// lanterns and candles summed lit the whole storeroom, luma 55-95 against Remix's 34.)
+var<private> PT_REACH_MC: vec3<f32>;
 fn pt_reach_on() -> bool {
     return (pt.flags & 8192u) != 0u;
 }
@@ -525,16 +528,18 @@ fn pt_reach_cap(c: vec3<f32>, level: vec3<f32>, lp: vec3<i32>, world: vec3<f32>,
     let up = vec3(0.0, 1.0, 0.0);
     let dark = light_on(up, vec4(0.0), 0.0, 1.0, world, rel);
     let mc = max(light_on(up, vec4(0.0, max(level - m, vec3(0.0)) / 15.0), 0.0, 1.0, world, rel) - dark, vec3(0.0));
+    PT_REACH_MC = mc;
     let w = vec3(0.2126, 0.7152, 0.0722);
     return c * min(1.0, PT_NEE_NEAR * dot(mc, w) / max(dot(c, w), 1e-6));
 }
 
 fn pt_nee_near_cap(c: vec3<f32>, block: vec3<f32>, k: f32) -> vec3<f32> {
-    if pt_reach_on() {
-        return c;
-    }
     let w = vec3(0.2126, 0.7152, 0.0722);
-    return c * min(1.0, k * dot(block, w) / max(dot(c, w), 1e-6));
+    var b = dot(block, w);
+    if pt_reach_on() {
+        b = max(b, dot(PT_REACH_MC, w));
+    }
+    return c * min(1.0, k * b / max(dot(c, w), 1e-6));
 }
 
 // A lamp's colour where it matches the lightmap (`at_d` blocks off), in the world's light (the
@@ -731,6 +736,7 @@ fn pt_res_diff(theirs: u32, mine: u32) -> vec3<i32> {
 fn pt_block_direct(world: vec3<f32>, rel: vec3<f32>, n: vec3<f32>, ng: vec3<f32>, lift: vec3<f32>, px: vec2<f32>, at: u32, pix: vec2<i32>, most: f32) -> vec4<f32> {
     let reuse = at != 0xffffffffu && (pt.flags & 2u) != 0u;
     PT_RES_M = 0.0;
+    PT_REACH_MC = vec3(0.0);
     if pt_lights[1] == 0u {
         return vec4(0.0, 0.0, 0.0, -2.0);
     }
