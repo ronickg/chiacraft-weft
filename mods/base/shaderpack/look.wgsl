@@ -3501,6 +3501,21 @@ fn fog_through_banks(c: vec3<f32>, rel: vec3<f32>, bank_rel: vec3<f32>, sky: f32
 // its fog the same way (`overworld_fog.glsl`, method only); ours in the volume's coarse cells could
 // not hold a bank's edge or a tree's shadow.
 const MIST_MARCH_FAR: f32 = 1500.0;
+// The air over the sky (`base:look_air_sky`, 1 as made; 0 before, to compare): Bliss marches its
+// sky's pixels to max(far, dhRenderDistance) (overworld_fog.glsl:94-95), 4096 blocks with Ronald's
+// Distant Horizons at 256 chunks, where ours stopped at 1500; and its air has no top unless its
+// volumetric clouds are on (the cut at :249-253 is compiled only with CloudLayer0 and
+// VOLUMETRIC_CLOUDS), where ours always stopped at the cumulus base. Seen from open air at noon
+// (ns, 11-27) our zenith was a darker, greyer blue (79 116 154 against 102 145 205).
+const OPT_AIR_SKY: u32 = 83u;
+const BLISS_SKY_FAR: f32 = 4096.0;
+fn air_sky_on() -> bool {
+    return fantasy_opt(OPT_AIR_SKY) > 0.5;
+}
+// How far a sky pixel's march runs.
+fn sky_march_span() -> f32 {
+    return max(scene.params.y, select(MIST_MARCH_FAR, BLISS_SKY_FAR, air_sky_on()));
+}
 // The ground's top under the open sky at `rel` (camera relative), leaves left out (the engine's
 // `client::ground_map`, `core:ground_map`): x its height, y 1 where known (0 off the map or before
 // the engine has built it), z 1 over water.
@@ -3564,7 +3579,7 @@ fn bank_hidden(rel: vec3<f32>) -> f32 {
     let dist = length(rel);
     let dir = rel / max(dist, 1e-4);
     let is_sky = abs(dist - MIST_MARCH_FAR) < 0.5;
-    let span = select(dist, max(scene.params.y, MIST_MARCH_FAR), is_sky);
+    let span = select(dist, sky_march_span(), is_sky);
     let e = 11.0;
     var depth = 0.0;
     for (var i = 0u; i < rolled_u(8u); i++) {
@@ -3765,7 +3780,12 @@ fn fog_march_parts(dir: vec3<f32>, span: f32, jitter: f32, sun: vec3<f32>, sky_f
         // fog's raw density, before its /8). Only the plain air takes the 24 x Haze scale and the
         // cloud-base cut (overworld_fog.glsl:257-261); scaled by both, the droplets' sun glow in
         // mist was 30 times Bliss's (gap table #3, 11-26).
-        let below = select(0.0, 1.0, at.y < max(BLISS_AIR_TOP, eye.y));
+        // With `look_air_sky`: no top while our clouds are off, as Bliss's; with them, its cut
+        // raised with the eye (CloudLayer0_height + max(eyeAltitude - (height - 100), 0)).
+        var below = select(0.0, 1.0, at.y < max(BLISS_AIR_TOP, eye.y));
+        if air_sky_on() {
+            below = select(1.0, clamp(BLISS_AIR_TOP + max(eye.y - (BLISS_AIR_TOP - 100.0), 0.0) - at.y, 0.0, 1.0), bc_on());
+        }
         let up = max(at.y - BLISS_AIR_FLOOR, 0.0);
         let r_k = ATM_RAYLEIGH * BLISS_AIR * exp2(-up / 8000.0 * 6.0) * below;
         let m_k = ATM_MIE * (BLISS_AIR * exp2(-up / 1200.0 * 7.0) * below + 300.0 * d * 8.0);
@@ -3805,7 +3825,7 @@ fn one_fog(c: vec3<f32>, rel: vec3<f32>) -> vec3<f32> {
     // The sky's pixels stand at the march's far end (`view_rel`); they are marched to the render
     // distance, as Bliss marches its sky to the far distance.
     let is_sky = abs(dist - MIST_MARCH_FAR) < 0.5;
-    let span = select(dist, max(scene.params.y, MIST_MARCH_FAR), is_sky);
+    let span = select(dist, sky_march_span(), is_sky);
     let f = fog_march(dir, span, jitter, sun, fog_sky, p.ambient, eye_k, true);
     let through = f.a;
     // Debug views (`base:look_debug`): 3 the fog's and the air's opacity (1 - their transmittance)
