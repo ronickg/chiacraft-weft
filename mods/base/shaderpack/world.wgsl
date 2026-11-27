@@ -1664,6 +1664,9 @@ fn fs_cutout(in: VOut) -> WorldOut {
 // interface v1): the diffuse albedo (linear, none for a metal; a: metal), the shading normal
 // (camera-relative world axes; w: perceptual roughness) and the specular colour (F0; a: the
 // subsurface share).
+// `base:look_pt_metal_diffuse`: the share of a metal's diffuse light the path tracer keeps.
+const OPT_PT_METAL_DIFFUSE: u32 = 87u;
+
 struct GbOut {
     @location(0) albedo: vec4<f32>,
     @location(1) normal: vec4<f32>,
@@ -1688,10 +1691,12 @@ fn gbuffer(in: VOut, albedo: vec4<f32>) -> GbOut {
     let metal = m.metal > 0.5;
     // No maps, no shine (as the world's pass, which adds `mat_shine` only with them): F0 0.
     let f0 = select(select(m.f0, paint, metal), vec3(0.0), !m.has);
-    // A metal keeps half its diffuse light, as the world's pass draws it (`lit * (1 - 0.5 * metal)`,
-    // our grade): with none, the storeroom's iron and gold blocks traced near black, mirroring
-    // only the dark room (pt1_rtxd_m2).
-    return GbOut(vec4(paint * (1.0 - 0.5 * m.metal), m.metal), vec4(n, 1.0 - m.smoothness), vec4(f0, m.sss));
+    // A metal keeps a share of its diffuse light (`base:look_pt_metal_diffuse`, `OPT_PT_METAL_DIFFUSE`):
+    // half as made, as the world's pass draws it (`lit * (1 - 0.5 * metal)`, our grade; with none,
+    // the storeroom's iron and gold blocks traced near black, mirroring only the dark room,
+    // pt1_rtxd_m2); 0 as Remix and physics have it, a metal only mirroring (gap row 14).
+    let keep = clamp(fantasy_opt(OPT_PT_METAL_DIFFUSE), 0.0, 1.0);
+    return GbOut(vec4(paint * (1.0 - (1.0 - keep) * m.metal), m.metal), vec4(n, 1.0 - m.smoothness), vec4(f0, m.sss));
 }
 
 @fragment
