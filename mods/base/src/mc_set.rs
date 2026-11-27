@@ -1014,6 +1014,10 @@ pub const SHAPED: &[&str] = &[
     "medium_amethyst_bud",
     "small_amethyst_bud",
     "dirt_path",
+    // The comparison set (`COMPARISON_SET`), may be removed later.
+    "brewing_stand",
+    "dragon_egg",
+    "soul_torch",
     "sea_pickle",
     "big_dripleaf",
     "big_dripleaf_stem",
@@ -1025,6 +1029,14 @@ pub const SHAPED: &[&str] = &[
     "cauldron",
     "composter",
 ];
+
+/// The comparison set: blocks in the RTX demo world's compared views (Remix's eight poses) that the game
+/// had no block for, so our side showed nothing or another block where Remix drew them (Ronald, 11-27:
+/// "If we need extra items, blocks, etc., we can just add them into our game ... we can just flag them
+/// to be removed later on if needed"; the list: `notes/crew/plans/rtx-parity.md`, matched scene). The
+/// storeroom's brewing stand and dragon egg came in as air, its soul torch as a warm torch. Comparison
+/// set, may be removed later. (Its candles' count and `lit` are the set's own candles, not this list.)
+pub const COMPARISON_SET: &[&str] = &["brewing_stand", "dragon_egg", "soul_torch"];
 
 /// The dyed shaped blocks: `<colour>_stained_glass_pane`, `<colour>_carpet`, `<colour>_candle`.
 pub const SHAPED_DYED: [&str; 3] = ["stained_glass_pane", "carpet", "candle"];
@@ -1128,6 +1140,33 @@ fn small(r: &mut Registry, name: &str, boxes: &[([f32; 3], [f32; 3])], light: u8
     b.tab(&crate::tabs::BUILDING);
 }
 
+/// Minecraft's candles: one to four (`candles`) in the block, lit or not (`lit`), 3 light a lit
+/// candle and none unlit, as Minecraft's. The RTX demo's storeroom holds fifteen, every one unlit,
+/// and the set's candle glowed at 3 regardless.
+fn candles(r: &mut Registry, name: &str) {
+    r.block(Block::generated(name.to_string()))
+        .sound_group("cloth")
+        .not_solid()
+        .cutout()
+        .hardness(0.1)
+        .prop("candles", ["1", "2", "3", "4"])
+        .prop("lit", ["false", "true"])
+        .states(|p, s| {
+            let spots = [
+                ([7.0, 0.0, 7.0], [9.0, 6.0, 9.0]),
+                ([9.0, 0.0, 5.0], [11.0, 5.0, 7.0]),
+                ([5.0, 0.0, 9.0], [7.0, 4.0, 11.0]),
+                ([9.0, 0.0, 9.0], [11.0, 3.0, 11.0]),
+            ];
+            let n: usize = p.get("candles").parse().unwrap_or(1);
+            let s = spots[..n]
+                .iter()
+                .fold(s, |s, (min, max)| s.model_box(*min, *max));
+            if p.get("lit") == "true" { s.light(3 * n as u8) } else { s }
+        })
+        .tab(&crate::tabs::BUILDING);
+}
+
 fn shaped(r: &mut Registry) {
     pane(r, "glass_pane".into(), "glass", false, "glass");
     for dye in DYES {
@@ -1176,11 +1215,40 @@ fn shaped(r: &mut Registry) {
     small(r, "soul_lantern", &lantern, 10, "metal", None);
     small(r, "chain", &[([6.5, 0.0, 6.5], [9.5, 16.0, 9.5])], 0, "metal", None);
     small(r, "end_rod", &[([7.0, 1.0, 7.0], [9.0, 16.0, 9.0]), ([6.0, 0.0, 6.0], [10.0, 1.0, 10.0])], 14, "wood", None);
-    let candle = [([7.0, 0.0, 7.0], [9.0, 6.0, 9.0])];
-    small(r, "candle", &candle, 3, "cloth", None);
+    candles(r, "candle");
     for dye in DYES {
-        small(r, &format!("{dye}_candle"), &candle, 3, "cloth", None);
+        candles(r, &format!("{dye}_candle"));
     }
+    // The comparison set (`COMPARISON_SET`), may be removed later: Minecraft's light 1 for both.
+    let stand = [
+        ([7.0, 0.0, 7.0], [9.0, 14.0, 9.0]),
+        ([9.0, 0.0, 5.0], [15.0, 2.0, 11.0]),
+        ([2.0, 0.0, 1.0], [8.0, 2.0, 7.0]),
+        ([2.0, 0.0, 9.0], [8.0, 2.0, 15.0]),
+    ];
+    small(r, "brewing_stand", &stand, 1, "metal", None);
+    let egg = [
+        ([3.0, 0.0, 3.0], [13.0, 1.0, 13.0]),
+        ([2.0, 1.0, 2.0], [14.0, 3.0, 14.0]),
+        ([1.0, 3.0, 1.0], [15.0, 8.0, 15.0]),
+        ([2.0, 8.0, 2.0], [14.0, 11.0, 14.0]),
+        ([3.0, 11.0, 3.0], [13.0, 13.0, 13.0]),
+        ([4.0, 13.0, 4.0], [12.0, 14.0, 12.0]),
+        ([5.0, 14.0, 5.0], [11.0, 15.0, 11.0]),
+        ([6.0, 15.0, 6.0], [10.0, 16.0, 10.0]),
+    ];
+    small(r, "dragon_egg", &egg, 1, "stone", None);
+    // A soul torch: base's torch in its own picture and a soul fire's blue-green light, 10 at most
+    // (Minecraft's); it came in as a warm torch of 14.
+    r.block(Block::generated("soul_torch".to_string()))
+        .sound_group("wood")
+        .facing(crate::blocks::TORCH_FACINGS, Toward::Face)
+        .states(|p, s| crate::blocks::torch_state(p.facing(), s, "soul_torch"))
+        .item_texture("soul_torch")
+        .not_solid()
+        .light_rgb(6, 10, 10)
+        .hardness(0.0)
+        .tab(&crate::tabs::BUILDING);
     // A path is a pixel lower than the ground beside it.
     r.block(Block::generated("dirt_path".to_string()))
         .sound_group("gravel")
