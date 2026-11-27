@@ -354,6 +354,7 @@ pub const RULES: &[Rule] = &[
             "base:mangrove_leaves",
             "base:azalea_leaves",
             "base:flowering_azalea_leaves",
+            "base:mc_cherry_leaves",
         ],
         0,
         Shared,

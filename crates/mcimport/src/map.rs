@@ -218,8 +218,10 @@ pub fn block(mc: &str) -> (Vec<String>, bool) {
                 // Leaves as placed: ours decay farther than 4 or so from a log, Minecraft's only
                 // past 6, so a poplar's crown fell off and left a bare trunk.
                 if of == "leaves" {
-                    // Minecraft's cherry is pink all year; ours only in its spring bloom.
+                    // Minecraft's cherry is pink all year; ours only in its spring bloom. The comparison
+                    // set's untinted, always-pink one first (`mc_set::MC_CHERRY_LEAVES`).
                     if k == "cherry" {
+                        v.push("base:mc_cherry_leaves[placed=true]".into());
                         v.push("base:cherry_leaves[bloom=1,placed=true]".into());
                         v.push("base:cherry_leaves[bloom=1]".into());
                     }
@@ -720,7 +722,8 @@ mod tests {
         assert!(exact);
         assert_eq!(v[0], "base:spruce_log[axis=x]");
         let (v, _) = block("minecraft:cherry_leaves[distance=1,persistent=false,waterlogged=false]");
-        assert_eq!(v[0], "base:cherry_leaves[bloom=1,placed=true]");
+        assert_eq!(v[0], "base:mc_cherry_leaves[placed=true]");
+        assert_eq!(v[1], "base:cherry_leaves[bloom=1,placed=true]");
         assert_eq!(block("minecraft:oak_leaves[distance=6]").0[0], "base:oak_leaves[placed=true]");
         assert!(v.contains(&"base:oak_leaves".to_string()));
         let (v, _) = block("minecraft:stripped_birch_log[axis=y]");

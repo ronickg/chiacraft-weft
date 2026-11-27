@@ -2379,6 +2379,7 @@ block.base.mangrove_fence = Мангровый забор
 block.base.mangrove_fence_gate = Мангровая калитка
 block.base.azalea_leaves = Листва азалии
 block.base.flowering_azalea_leaves = Листва цветущей азалии
+block.base.mc_cherry_leaves = Вишнёвая листва (Minecraft)
 # Minecraft's building set (mc_set.rs)
 block.base.mossy_stone_bricks = Замшелые каменные кирпичи
 block.base.cracked_stone_bricks = Потрескавшиеся каменные кирпичи
