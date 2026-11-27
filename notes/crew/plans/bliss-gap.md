@@ -1096,3 +1096,17 @@ Leads from m1, after a look in the region files:
   | 6-lighthouse_night | 19.2 / 0.880 (g11) | 15.9 / 0.897 | 10 29 89 / 17 33 71 |
 
   The sky brightened (mx_night_sky blue 75 → 90, Bliss 111). The land did not move: mx_night's lower half is the same to 0.1 sRGB at the moon x 0.12 and x 1 (the lighthouse's too). So the moon's direct light is a small share of our night land, and the land's look (ours warm red-brown 39 27 37 in the lower half, Bliss dark blue) is its sky light, as cap2 read (1.24x R/G, 1.8x B under Bliss's). The night-average lead stands; the blood moon only cost the sky.
+- **cs6: the upper layer's density is not the over-cover (11-27; pin `base:look_cloud_l1_density`, e2c20ac41; cs5's 23 poses, ours only, against cs5's Bliss; cs6_sheet.png opened full size: Bliss / ours x 1 / ours x 0.25).**
+
+  | density | cover | patch size % | n |
+  |---|---|---|---|
+  | Bliss | 0.15 | 1.01 | 19.8 |
+  | ours x 1 (cs5) | 0.54 | 2.80 | 21.7 |
+  | ours x 0.5 | 0.52 | 2.65 | 22.5 |
+  | ours x 0.25 | 0.48 | 2.05 | 25.6 |
+
+  At a quarter of the density the deck is a little thinner, but it stands where it stood: the same patches, still white. Where Bliss has clear sky (a_225, b_180 overhead), ours has a deck at every density. So the gap is where the layer is visible at all, not how opaque it is. Code read, all equal to Bliss's v2.1.2:
+  - the march's set-up (steps 15 / sqrt(exp2(y)), mult 90 / |y| / steps, the 0.025 curve, the layer step 100 / |y| / steps, the start), and renderLayer's step (muE = cumulus x faded, the three light taps, DoCloudLighting);
+  - the cover (LAYER1_COVERAGE is CloudLayer1_coverage 0.6: Daily_Weather is off in Ronald's settings) and its heights (500-600; ours BC_L1 500, width 100);
+  - the erosion's scales (densityAtPos at samplePos x 100 for the upper layer: 1.44 blocks a texel, slices 34.6 blocks; second octave x 450: 0.32 and 7.7; ours c1 43.2 / 34.6, c2 9.6 / 7.7 as cells).
+  Next: x 0.1 and x 0.05 (queued) to see where the cover starts to drop. If it only goes at near zero, ours is opaque far too early per unit of density; if not, the difference is in the noise fields themselves (our value-noise stand-in against its texture), and a debug view of cover > 0 against the erosion is next.
