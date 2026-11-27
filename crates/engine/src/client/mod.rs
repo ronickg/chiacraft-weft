@@ -2746,7 +2746,15 @@ impl Client {
         // changed or left meanwhile).
         if !self.meshes.is_empty() {
             let _p = crate::diag::part("prepare uploads");
+            let t = Instant::now();
             gpu.prepare_uploads();
+            // chiacraft (lod-ab): a long wait for the GPU, with the GPU parts of the last frame it
+            // finished (`GPU_PARTS` order) and their total, on the frame channel.
+            let ms = t.elapsed().as_secs_f32() * 1000.0;
+            if ms > 10.0 {
+                let g = gpu.gpu_times();
+                log::debug!(target: "frame", "slow prepare uploads {ms:.1} ms: last GPU frame {:.1} ms ({})", g.iter().sum::<f32>(), g.iter().map(|v| format!("{v:.1}")).collect::<Vec<_>>().join(" "));
+            }
         }
         let start = Instant::now();
         while start.elapsed() < self.budget {
