@@ -15,6 +15,18 @@ Status and the gap table: filled in as the sheets land.
 Stage A proof of light (11-27): the cave, crown and giant tree match Minecraft's stored light in 100% of cells
 (a14, tb2, m1w). What is still open, and stage B's feature-by-feature table against Remix: `remix-gap.md`.
 
+Brightness (11-27, Ronald: "Fix brightness, then B"): every pose stood +1 to +8 luma over vanilla with the light
+values equal. By vanilla's luma the land was +9 in shade and +1 in full sun, the sky even (`lumacurve.py`).
+- de376d47d: under `--mc-121` 1.21.1's own lightmap, read half a texel low as its `light.glsl` reads it (our 26.x
+  lightmap added a 0.04 floor and read texel L whole). a16: shade +9 to +6, full sun even, ice cave +5.5 to +2.0.
+- Leaves' dark mips (`core:mc_leaves`) were never on in a run: the script set it after the textures loaded. Runs
+  now pass `--config core:mc_leaves=1` at launch. a17: forest poses +5.5 to +2.8, leaves no longer 16-19% light.
+- What stays: the nave (+4): Minecraft's stored sky light there is stale (x 215 z 308 y 151 stored 14 under open
+  sky 15; its own rule gives 15). Vanilla draws the stored value, our server relights it. Rain's sky and fog stay
+  greyer than vanilla's blue (7-cherry_rain +5). Canopy's camera offset. Stand-ins: jungle and dark oak leaves in
+  their own olive where vanilla tints them green (2-cathedral_dawn), missing small props.
+- Sheet: `images/rtx-parity/2026-11-27/stageA_final/stageA_final.jpg` (vanilla, a14, a17).
+
 Controls in every stage A shot (both sides): clouds off, distant terrain off (`lod_distance 0`), no
 shader pack, no RT, gamma 0.5, fov 70, 16 chunks, `/air 0 0`, decimal `/tp` (vanilla centres whole numbers).
 Rain: `--mc-121` brings the sky and the rain in over vanilla's 5 s (the game keeps 90 s + 25 s, Ronald
