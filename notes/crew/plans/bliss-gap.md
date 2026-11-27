@@ -1011,3 +1011,18 @@ Leads from m1, after a look in the region files:
 
   With it, both the zenith blue and the wide glow round the sun come out as Bliss's (frame means 144 173 211 against 146 173 214). The glow was the air's Mie (fogPhase x 5), which our old cut at max(250, eye y) removed entirely when looking up from y 260. The disc itself was already Bliss's drawSun (sky.wgsl:1471). Kept as made (1). Next: the whole day matrix on this build, to see what it does to every day pose (clouds-off poses get the air's full height).
 - **look_air_sky's cost (Manager, 11-27): no cost line, no bench.** The march's sample count is unchanged (8 steps per pixel in `one_fog`, 8 in `bank_hidden`, each with the same shadow-map tap and exp2s). Only the step length over sky pixels (1500 → 4096 blocks) and one select on `bc_on()` per step change, so the cost should be about zero. It's a Developer-page correctness switch, not a Video quality step, so it has no cost row (video.rs FEATURES / video_costs TABLE). Our scripted looks log no frame times (only testkit `bench`/`bench_bg` do), so m4 can't measure it. The final-candidate bench before merge will catch it if this is wrong.
+- **Night with the new air (fx_air1, 11-27; sheets opened full size: Bliss / ours air 1 / ours air 0, all at fixed exposure 1.733253, Purkinje off).**
+
+  | pose | region | Bliss | air 1 | air 0 |
+  |---|---|---|---|---|
+  | mx_night_sky | top third | 11 42 160 | 0 10 89 | 2 11 60 |
+  | mx_night_sky | bottom third | 5 24 111 | 3 10 61 | 8 26 78 |
+  | mx_night | top third | 1 29 153 | 2 24 114 | 1 18 79 |
+  | mx_night | bottom third | 34 24 47 | 66 36 41 | 46 15 17 |
+
+  The air lifts our night sky toward Bliss's (still about two-thirds of its blue). Three gaps remain:
+  - Bliss's wide moon glow at the frame top has no match in ours.
+  - Our low mist band is thinner.
+  - Our land gains about +20 on every channel, a near-grey veil, where Bliss's land is lit blue.
+
+  So at night our air's light is too neutral: Bliss lights its air with the moon's 15000 K colour and the moonlit sky's average. The direct / sky split (fxd/fxi, chain_cl) says which of ours is off.
