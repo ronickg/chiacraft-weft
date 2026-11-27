@@ -375,8 +375,9 @@ impl DimTops {
             // Its own few threads: on rayon's shared pool the rebuild queued ahead of the jobs that
             // load the world, which then never came in (vdours6: 'loaded' timed out).
             static POOL: crate::Pool = crate::Pool::new();
-            let pool = crate::pool(&POOL, "lod rebuild", (crate::workers() / 4).max(1), true);
+            let pool = crate::pool(&POOL, "lod rebuild", (crate::workers() / 2).max(1), true);
             pool.install(|| {
+            let t0 = std::time::Instant::now();
             let starts: Vec<Vec<Arc<Start>>> = cols
                 .par_iter()
                 .map(|&col| if alive.strong_count() == 0 { Vec::new() } else { Self::scatter(snap, col).collect() })
@@ -384,11 +385,23 @@ impl DimTops {
             if alive.strong_count() == 0 {
                 return;
             }
-            for start in starts.into_iter().flatten() {
-                if checked.insert((start.feature, start.pos)) {
-                    snapshot.update_scatter(snap, &start, &mut refresh);
-                }
+            let t_starts = t0.elapsed();
+            let unique: Vec<Arc<Start>> = starts
+                .into_iter()
+                .flatten()
+                .filter(|start| checked.insert((start.feature, start.pos)))
+                .collect();
+            let edited: Vec<bool> = unique
+                .par_iter()
+                .map(|start| alive.strong_count() != 0 && snapshot.scatter_edited(snap, start))
+                .collect();
+            if alive.strong_count() == 0 {
+                return;
             }
+            for (start, edited) in unique.iter().zip(edited) {
+                snapshot.mark_scatter(snap, start, edited, &mut refresh);
+            }
+            let t_scatter = t0.elapsed();
             let mut order: Vec<IVec2> = refresh.into_iter().collect();
             order.sort_unstable_by_key(|p| (p.x, p.y));
             let states: Vec<_> = order
@@ -401,6 +414,10 @@ impl DimTops {
             for s in states {
                 snapshot.apply(s);
             }
+            log::info!(
+                "saved LOD rebuild: {} chunk columns, {} scatter starts; starts {:.1} s, scatter {:.1} s, columns {:.1} s on {} threads",
+                cols.len(), unique.len(), t_starts.as_secs_f32(), (t_scatter - t_starts).as_secs_f32(), (t0.elapsed() - t_scatter).as_secs_f32(), rayon::current_num_threads()
+            );
             let _ = done_tx.send(Rebuilt { columns: snapshot.columns, edited_scatter: snapshot.edited_scatter });
             });
         });
@@ -447,10 +464,16 @@ impl DimTops {
     }
 
     fn update_scatter(&mut self, snap: Snapshot<'_>, start: &Start, refresh: &mut FxHashSet<IVec2>) {
+        let edited = self.scatter_edited(snap, start);
+        self.mark_scatter(snap, start, edited, refresh);
+    }
+
+    /// chiacraft: whether saved cubes changed what `start` puts (read only, so a rebuild asks it
+    /// on every core).
+    fn scatter_edited(&self, snap: Snapshot<'_>, start: &Start) -> bool {
         let f = &snap.def().features[start.feature];
         let preview = Snapshot { before: f.stage, ..snap };
-        let origin = IVec2::new(start.pos.x, start.pos.z);
-        let edited = start.lod_blocks(preview).iter().any(|&(p, state)| {
+        start.lod_blocks(preview).iter().any(|&(p, state)| {
             let Some(runs) = self.saved_runs(p) else { return false };
             let y = p.y.rem_euclid(16);
             if runs.len() == MAX_RUNS && y < runs[0].bottom {
@@ -461,7 +484,14 @@ impl DimTops {
                     .iter()
                     .any(|span| span.bottom <= y && y <= span.top && span.block == state)
                 && snap.read(p) == state
-        });
+        })
+    }
+
+    /// chiacraft: `update_scatter`'s marks for `start` once `edited` is known.
+    fn mark_scatter(&mut self, snap: Snapshot<'_>, start: &Start, edited: bool, refresh: &mut FxHashSet<IVec2>) {
+        let f = &snap.def().features[start.feature];
+        let preview = Snapshot { before: f.stage, ..snap };
+        let origin = IVec2::new(start.pos.x, start.pos.z);
         let was_edited = self
             .edited_scatter
             .get(&origin)
