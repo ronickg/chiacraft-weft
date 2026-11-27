@@ -156,12 +156,12 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
                     color = vec4(select(pow((e + 0.055) / 1.055, vec3(2.4)), e / 12.92, e <= vec3(0.04045)), 1.0);
                 }
             }
-            // Debug view 15 (the night split, gap row 38): what the exposure meters. Left a 64 px
+            // Debug view 30 (the night split, gap row 38): what the exposure meters. Left a 64 px
             // square at 270 px down: the eased mean the grade takes (the exposure texel's g); beside
             // it the inset (480 x 270 at the top left): the luma of the picture the meter reads (the
             // bloom pyramid's widest up level: the TAA output, blurred, before the post effects).
             // Both coded (log2(v) + 24) / 28 as grey through the screen's sRGB.
-            if look_debug() == 15u {
+            if look_debug() == 30u {
                 let q = in.clip.xy;
                 var v = -1.0;
                 if q.y >= 270.0 && q.y < 334.0 && q.x < 64.0 && pass_.exposure != 0u {
