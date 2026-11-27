@@ -1114,3 +1114,17 @@ Leads from m1, after a look in the region files:
   - straight up, the footprint at alpha > 0.05 is 0.19 for Bliss and 0.16 for ours;
   - from the camera, over random camera spots, the expected cover is 0.19 / 0.20 (alpha > 0.3: 0.17 / 0.17).
   So the formula and its noise give Bliss's cover. cs3 and cs5 shoot from 3 spots only, and the upper layer's cells are 1.8 km: each spot's 8 yaws see a few cells, so each side's cover is about 3 samples (cs3's c spot even reverses: ours 0.15-0.56 against Bliss's 0.39-0.64). Queued: cs8, the upper layer alone at 10 spots 10 km apart, y 260, straight up and 35° north and south, both sides.
+- **The night land's sky light: fixed, the haze in the map with the clouds off (cap3 / cap4, 11-27; fix 2d48634fe; cap4_sheet.png opened full size: Bliss cap / ours cap2 / ours cap4).**
+  - **The split.** Bliss cap3 (Haze_amount 0, the air haze of overworld_fog.glsl:257, in its map too) takes its land light from 1.86 / 5.41 / 28.9 to 2.53 / 6.80 / 23.0 e-3. So its haze tints the night land blue: about -26 % red and green, +26 % blue. It also carries most of its night sky on screen (straight up, blue 156 → 61). Ours with `base:look_air_haze` 0.0001 (db27ddc24, a measuring pin) loses its sky the same way (124 → 42), but its land light did not move at all.
+  - **The cause.** sky.wgsl built the average's fog and air only when `scene.frame_look.z` was set, and the engine sets it only while the soft clouds are on (frame_look.rs: z = the clouds' entry). With them off, as in every parity run (both sides pin clouds off), our land light was the clear sky's nine looks alone. Bliss's map (deferred.fsh:274-298) runs GetVolumetricFog over every look whether its clouds are on or not.
+  - **The fix.** The fog and air go over the nine looks always, with the clouds clear when off. Nothing changes with clouds on.
+  - **Result (cap4, ours on 2d48634fe, the cap poses at summer 11), the land light in Bliss's units:**
+
+    | | R | G | B |
+    |---|---|---|---|
+    | Bliss cap | 1.86 | 5.41 | 28.9 e-3 |
+    | ours cap2 (before) | 1.46 | 4.58 | 15.5 e-3 |
+    | ours cap4 (fix) | 1.84 | 4.94 | 28.4 e-3 |
+
+    That is 0.99 / 0.91 / 0.98 x Bliss's, where row 1073's 1.24x / 1.8x gap stood. The sky followed (its air is lit by that light): sRGB blue straight up 124 → 149 (Bliss 156), mx_night_sky 111 → 137 (Bliss 144), mx_night frame 72 → 92 (Bliss 95).
+  - **Still open:** the near land at mx_night stays warm terracotta where Bliss's goes dark blue-grey, with the same sky light. So it is how the surface takes the light, not the light: the moon's direct share (small, nx) or the dark land's colour (Purkinje, the minimum light). Next.
