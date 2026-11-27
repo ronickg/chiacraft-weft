@@ -4,6 +4,11 @@ loaded
 idle
 compare on
 chat /tk mode spectator
+# The wall's area loaded first (fill refuses unloaded blocks).
+chat /tp 4.5 200.4 8.5
+loaded
+idle
+wait 10
 chat /tk fill -4 199 -4 12 199 12 base:stone
 chat /tk fill 0 200 0 2 203 0 base:pom_test
 chat /tk fill 3 200 0 5 203 0 base:slate_tiles
