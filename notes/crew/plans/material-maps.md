@@ -92,8 +92,11 @@ hollows. Remove: the folder, `pom_test*.png`, its block in `showcase.rs` and two
   Complementary nor Shrimple write terrain depth).
 - **Slope normals** (Complementary/Shrimple's "sharp" mode: the hit snapped to its texel, the wall's normal
   where the ray hit a step): the pixel-art look at Ultra. Next step for Ultra.
-- **Translucent blocks** (ice, glass): no parallax there (`translucent_albedo` path). Remix's ice relief is on a
-  translucent block in our game; needs the translucent entry to call `pom_uv` too.
+- ~~Translucent blocks~~ (round 2, 11-27): `translucent_albedo` calls `pom_uv` too (not water), so ice and glass
+  with height sink in, with the same settings and fade. Ice got procedural maps
+  (`mods/base/source/blocks/ice_maps/make.py`: shallow bubble hollows, two cracks, smoothness 235, F0 1.8 %),
+  removable once the art task draws its own. The see-through colour behind ice isn't shifted by the parallax
+  (only the face's own texel is).
 - **The path tracer**: secondary hits (`rt_hit` texels) read no maps (flat, 4 %), as Remix's default
   (`enableIndirectHit` off); its sun at the primary hit doesn't take `POM_SUN` (the G-buffer has no channel
   for it); no Schüssler-style microfacet normal mapping (we mirror the bounce over the face, and Remix bends
