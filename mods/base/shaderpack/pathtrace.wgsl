@@ -315,6 +315,20 @@ fn pt_light_find(c: vec3<i32>) -> vec2<u32> {
     return vec2(0u);
 }
 
+// Whether the lamp at block `lp` is in cube `c`'s list (what a reservoir there could have drawn).
+fn pt_light_listed(c: vec3<i32>, lp: vec3<i32>) -> bool {
+    let r = pt_light_find(c);
+    let base = 2u + pt_lights[0] * 4u;
+    for (var t = 0u; t < r.y; t++) {
+        let l = pt_lights[base + r.x + t];
+        let p = vec3<i32>(i32(l & 63u), i32((l >> 6u) & 63u), i32((l >> 12u) & 63u)) - 16 + c * 16;
+        if all(p == lp) {
+            return true;
+        }
+    }
+    return false;
+}
+
 // Remix gap row 7: a light-giving block's own surface glows. Remix makes a light block's texture
 // emissive (its colour times an intensity, the demo's amethyst bright purple) and lets paths that
 // hit it bring the light back; the lamps' draws above leave it to the lightmap's hue. Here a surface
@@ -662,6 +676,9 @@ fn pt_block_direct(world: vec3<f32>, rel: vec3<f32>, n: vec3<f32>, ng: vec3<f32>
     var yf_p = 0.0;
     var w_field = 0.0;
     var m = 0.0;
+    // Where the chosen lamp came from (0-2 a reused reservoir, 3 the fresh draws) and the field's.
+    var y_from = 3u;
+    var yf_from = 3u;
     // Fresh draws among the cube's list, each as likely.
     if total > 0u {
         for (var k = 0u; k < PT_LIGHT_CANDIDATES; k++) {
@@ -683,12 +700,14 @@ fn pt_block_direct(world: vec3<f32>, rel: vec3<f32>, n: vec3<f32>, ng: vec3<f32>
                 if pt_rand(px, 17u + k * 2u).x * w_field < w {
                     yf = lamp;
                     yf_p = p;
+                    yf_from = 3u;
                 }
             } else {
                 w_sum += w;
                 if pt_rand(px, 17u + k * 2u).x * w_sum < w {
                     y = lamp;
                     y_p = p;
+                    y_from = 3u;
                     PT_RES_SRC = vec3(0.0, 0.0, 1.0);
                 }
             }
@@ -750,12 +769,14 @@ fn pt_block_direct(world: vec3<f32>, rel: vec3<f32>, n: vec3<f32>, ng: vec3<f32>
                 if pt_rand(px, 70u + j).x * w_field < w {
                     yf = lamp;
                     yf_p = p;
+                    yf_from = j;
                 }
             } else {
                 w_sum += w;
                 if pt_rand(px, 70u + j).x * w_sum < w {
                     y = lamp;
                     y_p = p;
+                    y_from = j;
                     PT_RES_SRC = select(select(vec3(1.0, 0.0, 1.0), vec3(1.0, 0.0, 0.0), all(dc == vec3(0))), vec3(0.0, 1.0, 0.0), j == 0u);
                 }
             }
@@ -773,6 +794,7 @@ fn pt_block_direct(world: vec3<f32>, rel: vec3<f32>, n: vec3<f32>, ng: vec3<f32>
         if pt_rand(px, 75u).x * (w_sum + w_field) < w_field {
             y = yf;
             y_p = yf_p;
+            y_from = yf_from;
         }
         w_sum += w_field;
     }
@@ -800,11 +822,31 @@ fn pt_block_direct(world: vec3<f32>, rel: vec3<f32>, n: vec3<f32>, ng: vec3<f32>
     // (soft edges). Zeroed by that random-point ray and counted by the middle one, the two
     // disagreed in every penumbra and the spatial reuse drifted: the storeroom's lamps' light
     // settled at a quarter of no reuse within 30 s, eye held (d13, d14; a model of the chain gave
-    // 0.4-0.6 of the truth that way, 0.95-1.05 with one test for both).
+    // 0.4-0.6 of the truth that way, 0.95-1.05 with one test for both). It changed nothing (d15):
+    // the drift was the lists, below. Kept for A/B.
+    // With `core:pt_restir_lists` (flags bit 11) a reservoir's draws, this pixel's fresh ones
+    // too, count only where the chosen lamp is in the list of the reservoir's cube: each cube lists
+    // its own (the 48 strongest that reach it), so a near pixel across a cube's edge could not have
+    // drawn a lamp of this one's, and counted it diluted every lamp its reservoir passed on. The
+    // storeroom's lamps' light settled at a sixth of no reuse within 30 s with no visibility in the
+    // reuse at all (d16, eye held); a model of the chain gave 0.5 that way and 0.99 counted by list.
     let det = (pt.flags & 1024u) != 0u;
+    let lists = (pt.flags & 2048u) != 0u;
+    var listed_here = true;
+    if lists {
+        listed_here = pt_light_listed(cube, y.lp);
+        if !listed_here {
+            m = 0.0;
+        }
+    }
     for (var j = 0u; j < 3u; j++) {
         let dc = vec3<f32>(res_dc[j]);
-        if res_m[j] > 0.0 && (all(res_dc[j] == vec3(0)) || pt_nee_target(world + dc, n, ng, y) > 0.0) {
+        var listed = true;
+        if lists && res_m[j] > 0.0 {
+            let cq = (cell + res_dc[j]) >> vec3(4u);
+            listed = select(pt_light_listed(cq, y.lp), listed_here, all(cq == cube));
+        }
+        if res_m[j] > 0.0 && listed && (all(res_dc[j] == vec3(0)) || pt_nee_target(world + dc, n, ng, y) > 0.0) {
             var seen = true;
             if j > 0u && (any(res_dc[j] != vec3(0)) || det) && (pt.flags & 64u) != 0u && y_p > 0.0 {
                 seen = pt_res_sees(world + dc, rel + dc, ng, lift, y);
@@ -813,6 +855,11 @@ fn pt_block_direct(world: vec3<f32>, rel: vec3<f32>, n: vec3<f32>, ng: vec3<f32>
                 m += res_m[j];
             }
         }
+    }
+    // At least the draws of the reservoir the lamp came from (a lamp passed on from a cube further
+    // off than its neighbours' lists).
+    if m <= 0.0 {
+        m = select(res_m[min(y_from, 2u)], f32(PT_LIGHT_CANDIDATES), y_from == 3u);
     }
     PT_RES_M = m;
     // (RIS: what was chosen, over its estimate, times the draws' mean weight.)
