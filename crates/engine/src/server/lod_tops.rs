@@ -158,6 +158,9 @@ pub struct DimTops {
     index_hash: u64,
     /// chiacraft: what the index depends on besides the runs (`index_key`).
     pub index_key: u64,
+    /// chiacraft (test only): an imported world's cubes (`saved_imported`): our scatter
+    /// (impostor trees) was never put there, so its starts are not looked for.
+    imported: bool,
 }
 
 #[derive(Default)]
@@ -284,7 +287,7 @@ impl DimTops {
             .entry(IVec2::new(pos.x, pos.z))
             .or_default()
             .insert(pos.y, Arc::new(tops));
-        self.dirty = true;
+        (self.dirty, self.imported) = (true, true);
         // Worked out whole at the first request (`request`), from all of them.
         self.rebuild = Rebuild::Deferred;
     }
@@ -346,7 +349,8 @@ impl DimTops {
         for pos in positions {
             let col = IVec2::new(pos.x, pos.z);
             refresh.insert(col);
-            for start in Self::scatter(snap, col) {
+            let imported = self.imported;
+            for start in Self::scatter(snap, col).filter(|_| !imported) {
                 if (start.lo.y.div_euclid(16)..=start.hi.y.div_euclid(16)).contains(&pos.y) && checked.insert((start.feature, start.pos)) {
                     self.update_scatter(snap, &start, &mut refresh);
                 }
@@ -374,7 +378,7 @@ impl DimTops {
         let (done_tx, done) = crossbeam_channel::bounded(1);
         let keep_running = Arc::new(());
         let alive = Arc::downgrade(&keep_running);
-        let mut snapshot = DimTops { cubes: self.cubes.clone(), ..DimTops::default() };
+        let mut snapshot = DimTops { cubes: self.cubes.clone(), imported: self.imported, ..DimTops::default() };
         // chiacraft: cubes saved while their check ran (the game closed) are checked again; till
         // then they count as they did before.
         for (col, list) in self.cubes.iter() {
@@ -399,12 +403,13 @@ impl DimTops {
             let t0 = std::time::Instant::now();
             let starts: Vec<Vec<Arc<Start>>> = cols
                 .par_iter()
-                .map(|&col| if alive.strong_count() == 0 { Vec::new() } else { Self::scatter(snap, col).collect() })
+                .map(|&col| if alive.strong_count() == 0 || snapshot.imported { Vec::new() } else { Self::scatter(snap, col).collect() })
                 .collect();
             if alive.strong_count() == 0 {
                 return;
             }
             let t_starts = t0.elapsed();
+            log::info!("saved LOD rebuild: {} chunk columns, scatter starts found in {:.1} s", cols.len(), t_starts.as_secs_f32());
             let unique: Vec<Arc<Start>> = starts
                 .into_iter()
                 .flatten()
@@ -421,6 +426,7 @@ impl DimTops {
                 snapshot.mark_scatter(snap, start, edited, &mut refresh);
             }
             let t_scatter = t0.elapsed();
+            log::info!("saved LOD rebuild: {} scatter starts checked in {:.1} s", unique.len(), (t_scatter - t_starts).as_secs_f32());
             let mut order: Vec<IVec2> = refresh.into_iter().collect();
             order.sort_unstable_by_key(|p| (p.x, p.y));
             let states: Vec<_> = order
@@ -575,7 +581,7 @@ impl DimTops {
         let snap = Snapshot::new(c, dim, seed, u32::MAX);
         let mut natural: [_; 256] = std::array::from_fn(|_| Vec::new());
         let mut remaining: [_; 256] = std::array::from_fn(|_| Vec::new());
-        for start in Self::scatter(snap, col) {
+        for start in Self::scatter(snap, col).filter(|_| !self.imported) {
             let f = &def.features[start.feature];
             let origin = IVec2::new(start.pos.x, start.pos.z);
             let edited = self
@@ -767,6 +773,10 @@ impl DimTops {
         if let Some(dir) = path.parent() {
             let _ = std::fs::create_dir_all(dir);
         }
+        // chiacraft (test only): an imported world stays one on the next load (`imported`).
+        if self.imported {
+            let _ = std::fs::write(path.with_file_name("lod_imported"), b"");
+        }
         let packed = lz4_flex::compress_prepend_size(&b);
         self.file_hash = file_hash(&packed);
         if let Err(e) = std::fs::write(path, packed) {
@@ -822,7 +832,8 @@ impl DimTops {
                 .insert(y as i32, Arc::new(CubeTops { at, runs, differs, checked: checked != 0 }));
         }
         let rebuild = if cubes.is_empty() { Rebuild::Ready } else { Rebuild::Deferred };
-        DimTops { cubes: Arc::new(cubes), rebuild, file_hash: hash, ..DimTops::default() }
+        let imported = path.with_file_name("lod_imported").exists();
+        DimTops { cubes: Arc::new(cubes), rebuild, file_hash: hash, imported, ..DimTops::default() }
     }
 
     /// chiacraft: saves `columns` and `edited_scatter` beside the runs (`lod_index.bin`), so the
