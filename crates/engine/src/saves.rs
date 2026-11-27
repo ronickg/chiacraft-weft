@@ -12,7 +12,7 @@ use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
-use glam::IVec3;
+use glam::{IVec2, IVec3};
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::app::{Ctx, Request};
@@ -581,7 +581,7 @@ impl Storage {
             .enumerate()
             .map(|(dim, dir)| {
                 // chiacraft: one file per region under `lod/` (`DimTops::write`), not one `lod.bin`.
-                let mut tops = crate::server::lod_tops::DimTops::read(dir, &|w| ids.runtime_id(w));
+                let mut tops = crate::server::lod_tops::DimTops::read(dir);
                 // chiacraft: the far columns as last saved, when they still fit (`read_index`).
                 tops.index_key = crate::server::lod_tops::index_key(c, dim as u32, meta.seed);
                 tops.read_index(dir, &|w| ids.runtime_id(w));
@@ -644,6 +644,15 @@ impl Storage {
         &self.saved[dim as usize]
     }
 
+    /// chiacraft: keeps only the saved far runs near `centers` (chunk columns and view radius)
+    /// of `dim` in memory (`DimTops::keep_near`).
+    pub fn lod_keep(&mut self, dim: u32, centers: &[(IVec2, i32)]) {
+        let ids = &self.ids;
+        if let Some(tops) = self.lod.get_mut(dim as usize) {
+            tops.keep_near(centers, &|w| ids.runtime_id(w));
+        }
+    }
+
     pub fn lod_columns(&mut self, dim: u32) -> Vec<crate::server::lod_tops::LodColumn> {
         let lod = &mut self.lod[dim as usize];
         if lod.request(crate::content::content(), dim, self.meta.seed) { lod.columns.values().cloned().collect() } else { Vec::new() }
@@ -691,6 +700,8 @@ impl Storage {
         // saved columns (upstream's `lod_tops`), not from Distant Horizons' data; none of them is as
         // our generation makes it, so no check generates them again.
         if c.dims[dim as usize].saved {
+            let ids = &self.ids;
+            self.lod[dim as usize].ensure(IVec2::new(pos.x, pos.z), &|w| ids.runtime_id(w));
             self.lod[dim as usize].saved_imported(c, pos, cube);
         }
     }
@@ -767,6 +778,9 @@ impl Storage {
         self.saved[dim as usize].insert(pos);
         if let Some(around) = around {
             let seed = self.meta.seed;
+            // chiacraft: its run region read first, when only part of the dimension's is in memory.
+            let ids = &self.ids;
+            self.lod[dim as usize].ensure(IVec2::new(pos.x, pos.z), &|w| ids.runtime_id(w));
             self.lod[dim as usize].saved(c, dim, seed, pos, &cube, around);
         }
     }

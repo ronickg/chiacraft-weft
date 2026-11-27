@@ -161,9 +161,17 @@ pub struct DimTops {
     /// chiacraft: the index came from `lod_index.bin`: the cubes saved unchecked are checked
     /// at the first `request` (as a rebuild does).
     recheck: bool,
-    /// chiacraft: a hash of each region's run file as last read or written: the index is only
-    /// used with the runs it was worked out from (`runs_hash`).
-    file_hash: FxHashMap<IVec2, u64>,
+    /// chiacraft: each region's run file on disk, its length and time as last seen or written:
+    /// the index is only used with the runs it was worked out from (`runs_hash`).
+    on_disk: FxHashMap<IVec2, (u64, u64)>,
+    /// chiacraft: the regions whose runs are in `cubes`. Once the index is whole only those near
+    /// players are (`keep_near`); the rest are read from their files when needed (`ensure`).
+    /// Upstream kept every run of the dimension in memory (1.5 GB at 22,000 imported chunks).
+    resident: FxHashSet<IVec2>,
+    /// chiacraft: regions read since the last `request`, whose unchecked cubes it checks.
+    recheck_regions: Vec<IVec2>,
+    /// chiacraft: `lod/` of the dimension's folder (`read`).
+    lod_dir: std::path::PathBuf,
     /// chiacraft: the `runs_hash` the index on disk was written with.
     index_hash: u64,
     /// chiacraft: what the index depends on besides the runs (`index_key`).
@@ -285,6 +293,7 @@ impl DimTops {
             .or_default()
             .insert(pos.y, tops.clone());
         self.dirty.insert(region(col));
+        self.resident.insert(region(col));
         self.check(dim, seed, pos, tops);
     }
 
@@ -299,6 +308,7 @@ impl DimTops {
             .or_default()
             .insert(pos.y, Arc::new(tops));
         self.dirty.insert(region(col));
+        self.resident.insert(region(col));
         self.imported = true;
         // Worked out whole at the first request (`request`), from all of them.
         self.rebuild = Rebuild::Deferred;
@@ -378,7 +388,18 @@ impl DimTops {
         static PROBE: std::sync::Once = std::sync::Once::new();
         PROBE.call_once(|| scatter_probe(c, dim, seed));
         if std::mem::take(&mut self.recheck) {
+            self.recheck_regions.clear();
             for (col, list) in self.cubes.iter() {
+                for (&y, tops) in list.iter().filter(|(_, t)| !t.checked) {
+                    self.check(dim, seed, IVec3::new(col.x, y, col.y), tops.clone());
+                }
+            }
+        }
+        // chiacraft: regions read since (`ensure`, `keep_near`).
+        for r in std::mem::take(&mut self.recheck_regions) {
+            for i in 0..REGION * REGION {
+                let col = r * REGION + IVec2::new(i % REGION, i / REGION);
+                let Some(list) = self.cubes.get(&col) else { continue };
                 for (&y, tops) in list.iter().filter(|(_, t)| !t.checked) {
                     self.check(dim, seed, IVec3::new(col.x, y, col.y), tops.clone());
                 }
@@ -779,6 +800,16 @@ impl DimTops {
                 lod.join(format!("r.{}.{}.bin", r.x, r.y)).display()
             );
         }
+        // A region on disk but not read would be written with only this run's cubes: never.
+        let unread: Vec<IVec2> = dirty
+            .iter()
+            .filter(|r| self.on_disk.contains_key(r) && !self.resident.contains(r))
+            .copied()
+            .collect();
+        for r in unread {
+            dirty.remove(&r);
+            log::error!("saved LOD: not writing region {r}: changed before its file was read; its file is kept as it is");
+        }
         // chiacraft (test only): an imported world stays one on the next load (`imported`).
         if self.imported {
             let _ = std::fs::write(lod.join("imported"), b"");
@@ -810,7 +841,9 @@ impl DimTops {
             }
             bodies.push((r, b));
         }
-        let written: Vec<(IVec2, Result<Option<u64>, ()>)> = bodies
+        // Per region: its file's length and time as written, none if removed, Err if it failed.
+        type Wrote = Result<Option<(u64, u64)>, ()>;
+        let written: Vec<(IVec2, Wrote)> = bodies
             .into_par_iter()
             .map(|(r, b)| {
                 let path = lod.join(format!("r.{}.{}.bin", r.x, r.y));
@@ -821,12 +854,11 @@ impl DimTops {
                 // The size goes in front as a u32 (upstream's whole-dimension file wrapped it).
                 if b.len() > u32::MAX as usize {
                     log::error!("saving {}: {} bytes, more than a region file holds; not written", path.display(), b.len());
-                    return (r, Ok(Some(0)));
+                    return (r, Ok(file_meta(&path)));
                 }
                 let packed = lz4_flex::compress_prepend_size(&b);
-                let hash = file_hash(&packed);
                 match std::fs::write(&path, packed) {
-                    Ok(()) => (r, Ok(Some(hash))),
+                    Ok(()) => (r, Ok(file_meta(&path))),
                     Err(e) => {
                         log::error!("saving {}: {e}", path.display());
                         (r, Err(()))
@@ -836,11 +868,11 @@ impl DimTops {
             .collect();
         for (r, w) in written {
             match w {
-                Ok(Some(h)) => {
-                    self.file_hash.insert(r, h);
+                Ok(Some(m)) => {
+                    self.on_disk.insert(r, m);
                 }
                 Ok(None) => {
-                    self.file_hash.remove(&r);
+                    self.on_disk.remove(&r);
                 }
                 // Tried again at the next save.
                 Err(()) => {
@@ -850,72 +882,148 @@ impl DimTops {
         }
     }
 
-    /// Read the saved runs, every region on its own core. A file of another layout is left
-    /// out: its columns come back as their cubes are saved again.
-    pub fn read(dir: &Path, runtime_id: &(impl Fn(u32) -> u32 + Sync)) -> DimTops {
-        use rayon::prelude::*;
-        let t0 = std::time::Instant::now();
+    /// chiacraft: which run regions the dimension has on disk (`lod/r.<x>.<z>.bin`); none is
+    /// read yet. With a whole index (`read_index`) they are read as needed near players
+    /// (`ensure`, `keep_near`); without one, all of them, to work it out.
+    pub fn read(dir: &Path) -> DimTops {
         let lod = dir.join("lod");
-        let files = region_files(&lod, "r");
-        // Per region: its file's hash, and its cubes or why it could not be read.
-        type Part = (IVec2, u64, Result<Vec<(IVec2, i32, CubeTops)>, String>);
-        let parts: Vec<Part> = files
+        let on_disk: FxHashMap<IVec2, (u64, u64)> = region_files(&lod, "r")
+            .into_iter()
+            .filter_map(|(r, path)| Some((r, file_meta(&path)?)))
+            .collect();
+        let rebuild = if on_disk.is_empty() { Rebuild::Ready } else { Rebuild::Deferred };
+        let imported = lod.join("imported").exists();
+        DimTops { rebuild, on_disk, imported, lod_dir: lod, ..DimTops::default() }
+    }
+
+    /// chiacraft: reads the run files of `regions` not in memory yet, every region on its own
+    /// core; the cubes read go in `cubes`. A file that cannot be read whole is said so and kept
+    /// as it is (`unreadable`). The number of cubes read.
+    fn load(&mut self, regions: &[IVec2], runtime_id: &(impl Fn(u32) -> u32 + Sync)) -> usize {
+        use rayon::prelude::*;
+        let todo: Vec<IVec2> = regions
+            .iter()
+            .filter(|r| self.on_disk.contains_key(r) && !self.resident.contains(r) && !self.unreadable.contains(r))
+            .copied()
+            .collect();
+        if todo.is_empty() {
+            return 0;
+        }
+        let lod = &self.lod_dir;
+        type Part = (IVec2, Result<Vec<(IVec2, i32, CubeTops)>, String>);
+        let parts: Vec<Part> = todo
             .par_iter()
-            .map(|(r, path)| {
-                let raw = match std::fs::read(path) {
-                    Ok(raw) => raw,
-                    Err(e) => return (*r, 0, Err(e.to_string())),
-                };
-                let hash = file_hash(&raw);
-                let read = lz4_flex::decompress_size_prepended(&raw)
-                    .map_err(|e| format!("unpacking: {e}"))
+            .map(|&r| {
+                let path = lod.join(format!("r.{}.{}.bin", r.x, r.y));
+                let read = std::fs::read(&path)
+                    .map_err(|e| e.to_string())
+                    .and_then(|raw| lz4_flex::decompress_size_prepended(&raw).map_err(|e| format!("unpacking: {e}")))
                     .and_then(|b| {
                         let body = b.strip_prefix(MAGIC).ok_or("another layout")?;
                         parse_runs(body, runtime_id).ok_or_else(|| "cut short".to_string())
                     });
-                (*r, hash, read)
+                (r, read)
             })
             .collect();
-        let mut cubes = FxHashMap::<_, BTreeMap<_, _>>::default();
-        let mut file_hash = FxHashMap::default();
-        let mut unreadable = FxHashSet::default();
+        let cubes = Arc::make_mut(&mut self.cubes);
         let mut n = 0;
-        for (r, hash, read) in parts {
-            file_hash.insert(r, hash);
+        for (r, read) in parts {
             let list = match read {
                 Ok(list) => list,
                 Err(why) => {
                     log::error!(
                         "saved LOD: {} could not be read ({why}); its far terrain is left out this run and the file is kept as it is",
-                        lod.join(format!("r.{}.{}.bin", r.x, r.y)).display()
+                        self.lod_dir.join(format!("r.{}.{}.bin", r.x, r.y)).display()
                     );
-                    unreadable.insert(r);
+                    self.unreadable.insert(r);
                     continue;
                 }
             };
             n += list.len();
-            for (col, y, tops) in list {
-                cubes.entry(col).or_default().insert(y, Arc::new(tops));
+            if list.iter().any(|(_, _, t)| !t.checked) {
+                self.recheck_regions.push(r);
             }
+            for (col, y, tops) in list {
+                // A cube saved this run before its region was read stays as saved.
+                cubes.entry(col).or_default().entry(y).or_insert_with(|| Arc::new(tops));
+            }
+            self.resident.insert(r);
         }
-        if !files.is_empty() {
-            log::info!("saved LOD runs read: {} cubes from {} regions in {:.2} s", n, file_hash.len(), t0.elapsed().as_secs_f32());
-        }
-        let rebuild = if cubes.is_empty() { Rebuild::Ready } else { Rebuild::Deferred };
-        let imported = lod.join("imported").exists();
-        DimTops { cubes: Arc::new(cubes), rebuild, file_hash, imported, unreadable, ..DimTops::default() }
+        n
     }
 
-    /// chiacraft: what the runs on disk are, every region's file hash together.
+    /// chiacraft: reads the run region of chunk column `col` if it is on disk and not read yet:
+    /// before a cube there is saved, so a region is never written with only part of it.
+    pub fn ensure(&mut self, col: IVec2, runtime_id: &(impl Fn(u32) -> u32 + Sync)) {
+        let r = region(col);
+        if !self.resident.contains(&r) && self.on_disk.contains_key(&r) {
+            let t0 = std::time::Instant::now();
+            let n = self.load(&[r], runtime_id);
+            log::debug!("saved LOD: region {r} read for a save: {n} cubes in {:.3} s", t0.elapsed().as_secs_f32());
+        }
+    }
+
+    /// chiacraft: keeps the run regions within `radius` chunks (plus a region) of each of
+    /// `centers` (chunk columns) in memory and lets the others go, once the index is whole:
+    /// saves, checks and scatter are near players, and a far tile needs only the index. A
+    /// region with changes not written yet, or cubes still unchecked, stays.
+    pub fn keep_near(&mut self, centers: &[(IVec2, i32)], runtime_id: &(impl Fn(u32) -> u32 + Sync)) {
+        if !matches!(self.rebuild, Rebuild::Ready) {
+            return;
+        }
+        let t0 = std::time::Instant::now();
+        let mut wanted = FxHashSet::default();
+        for &(c, radius) in centers {
+            let (lo, hi) = (region(c - IVec2::splat(radius)) - IVec2::ONE, region(c + IVec2::splat(radius)) + IVec2::ONE);
+            for z in lo.y..=hi.y {
+                for x in lo.x..=hi.x {
+                    wanted.insert(IVec2::new(x, z));
+                }
+            }
+        }
+        let want: Vec<IVec2> = wanted.iter().copied().collect();
+        let read = self.load(&want, runtime_id);
+        let going: Vec<IVec2> = self
+            .resident
+            .iter()
+            .filter(|r| !wanted.contains(r) && !self.dirty.contains(r) && !self.recheck_regions.contains(r))
+            .filter(|&&r| {
+                (0..REGION * REGION).all(|i| {
+                    self.cubes
+                        .get(&(r * REGION + IVec2::new(i % REGION, i / REGION)))
+                        .is_none_or(|list| list.values().all(|t| t.checked))
+                })
+            })
+            .copied()
+            .collect();
+        if going.is_empty() && read == 0 {
+            return;
+        }
+        let cubes = Arc::make_mut(&mut self.cubes);
+        for r in &going {
+            for i in 0..REGION * REGION {
+                cubes.remove(&(*r * REGION + IVec2::new(i % REGION, i / REGION)));
+            }
+            self.resident.remove(r);
+        }
+        let n: usize = self.cubes.values().map(|l| l.len()).sum();
+        log::info!(
+            "saved LOD runs in memory: {} of {} regions ({} cubes); {} cubes read, {} regions let go in {:.2} s",
+            self.resident.len(), self.on_disk.len(), n, read, going.len(), t0.elapsed().as_secs_f32()
+        );
+    }
+
+    /// chiacraft: what the runs on disk are: every region file's length and time together.
     fn runs_hash(&self) -> u64 {
         use std::hash::Hasher;
-        let mut list: Vec<_> = self.file_hash.iter().map(|(r, h)| (r.x, r.y, *h)).collect();
+        let mut list: Vec<_> = self.on_disk.iter().map(|(r, (len, time))| (r.x, r.y, *len, *time)).collect();
         list.sort_unstable();
         let mut h = rustc_hash::FxHasher::default();
-        for (x, z, f) in list {
+        for (x, z, len, time) in list {
             h.write_i32(x);
             h.write_i32(z);
-            h.write_u64(f);
+            h.write_u64(len);
+            h.write_u64(time);
         }
         h.finish()
     }
@@ -1040,22 +1148,33 @@ impl DimTops {
     /// chiacraft: takes the saved index (`write_index`) when it was worked out from these runs
     /// with this content and seed; else the first `request` rebuilds it as before.
     pub fn read_index(&mut self, dir: &Path, runtime_id: &(impl Fn(u32) -> u32 + Sync)) {
-        use rayon::prelude::*;
-        if !matches!(self.rebuild, Rebuild::Deferred) {
+        if !matches!(self.rebuild, Rebuild::Deferred) || self.try_index(dir, runtime_id) {
             return;
         }
+        // No whole index: every run region is read, and the first `request` works it out.
+        let t0 = std::time::Instant::now();
+        let all: Vec<IVec2> = self.on_disk.keys().copied().collect();
+        let n = self.load(&all, runtime_id);
+        // The rebuild checks the unchecked cubes itself.
+        self.recheck_regions.clear();
+        log::info!("saved LOD runs read: {} cubes from {} regions in {:.2} s", n, self.resident.len(), t0.elapsed().as_secs_f32());
+    }
+
+    /// chiacraft: `read_index`'s index, if whole and worked out from these runs.
+    fn try_index(&mut self, dir: &Path, runtime_id: &(impl Fn(u32) -> u32 + Sync)) -> bool {
+        use rayon::prelude::*;
         let t0 = std::time::Instant::now();
         let lod = dir.join("lod");
-        let Ok(m) = std::fs::read(lod.join("index.bin")) else { return };
-        let Some(mut r) = m.strip_prefix(INDEX_MAGIC) else { return };
-        let (Some(key), Some(hash), Some(n)) = (take_u64(&mut r), take_u64(&mut r), take_u64(&mut r)) else { return };
+        let Ok(m) = std::fs::read(lod.join("index.bin")) else { return false };
+        let Some(mut r) = m.strip_prefix(INDEX_MAGIC) else { return false };
+        let (Some(key), Some(hash), Some(n)) = (take_u64(&mut r), take_u64(&mut r), take_u64(&mut r)) else { return false };
         if key != self.index_key || hash != self.runs_hash() {
             log::info!("saved LOD index not used: worked out for {}", if key != self.index_key { "another index version, content or seed" } else { "other saved runs" });
-            return;
+            return false;
         }
         let mut regions = Vec::with_capacity(n as usize);
         for _ in 0..n {
-            let (Some(x), Some(z)) = (take_u32(&mut r), take_u32(&mut r)) else { return };
+            let (Some(x), Some(z)) = (take_u32(&mut r), take_u32(&mut r)) else { return false };
             regions.push(IVec2::new(x as i32, z as i32));
         }
         let id = |s: u32| if s == 0 || s == u32::MAX { s } else { runtime_id(s) };
@@ -1098,7 +1217,7 @@ impl DimTops {
             // The index is worked out from the runs, so it is rebuilt and written again (the
             // runs themselves are never written over unread: `unreadable`).
             log::error!("saved LOD index in {} has a region missing or cut short; rebuilding it from the runs", lod.display());
-            return;
+            return false;
         };
         let (mut columns, mut marks) = (FxHashMap::default(), FxHashMap::default());
         columns.reserve(parts.iter().map(|p| p.0.len()).sum());
@@ -1113,6 +1232,7 @@ impl DimTops {
             "saved LOD index read: {} columns from {} regions in {:.2} s",
             self.columns.len(), self.index_files.len(), t0.elapsed().as_secs_f32()
         );
+        true
     }
 }
 
@@ -1232,13 +1352,11 @@ fn scatter_probe(c: &'static Content, dim: u32, seed: u64) {
     });
 }
 
-/// chiacraft: a hash of a saved file's bytes (`DimTops::file_hash`).
-fn file_hash(b: &[u8]) -> u64 {
-    use std::hash::Hasher;
-    let mut h = rustc_hash::FxHasher::default();
-    h.write(b);
-    h.write_usize(b.len());
-    h.finish()
+/// chiacraft: a file's length and modified time (nanoseconds), what `runs_hash` goes by.
+fn file_meta(path: &Path) -> Option<(u64, u64)> {
+    let m = std::fs::metadata(path).ok()?;
+    let time = m.modified().ok()?.duration_since(std::time::UNIX_EPOCH).ok()?.as_nanos() as u64;
+    Some((m.len(), time))
 }
 
 /// chiacraft: the saved index's layout and the rules it is worked out by (which scatter counts,
@@ -1280,6 +1398,7 @@ mod tests {
     fn put(t: &mut DimTops, col: IVec2, y: i32, block: u32) {
         Arc::make_mut(&mut t.cubes).entry(col).or_default().insert(y, cube(block));
         t.dirty.insert(region(col));
+        t.resident.insert(region(col));
     }
 
     fn temp(name: &str) -> std::path::PathBuf {
@@ -1297,7 +1416,9 @@ mod tests {
         t.write(&dir, &mut |s| s);
         assert!(dir.join("lod/r.0.0.bin").is_file());
         assert!(dir.join("lod/r.1.-1.bin").is_file());
-        let back = DimTops::read(&dir, &|s| s);
+        let mut back = DimTops::read(&dir);
+        assert!(back.cubes.is_empty(), "nothing read before it is needed");
+        back.read_index(&dir, &|s| s);
         assert!(back.unreadable.is_empty());
         assert_eq!(back.cubes[&IVec2::new(0, 0)][&3].column(0)[0].block, 7);
         assert_eq!(back.cubes[&IVec2::new(40, -1)][&-2].column(0)[0].block, 9);
@@ -1318,7 +1439,8 @@ mod tests {
         // Cut short: the size in front still says the whole.
         let cut = good[..good.len() / 2].to_vec();
         std::fs::write(&bad, &cut).unwrap();
-        let mut back = DimTops::read(&dir, &|s| s);
+        let mut back = DimTops::read(&dir);
+        back.read_index(&dir, &|s| s);
         assert!(back.unreadable.contains(&IVec2::new(0, 0)));
         assert!(!back.cubes.contains_key(&IVec2::new(0, 0)));
         assert_eq!(back.cubes[&IVec2::new(40, 0)][&1].column(0)[0].block, 9);
@@ -1328,7 +1450,8 @@ mod tests {
         back.write(&dir, &mut |s| s);
         assert_eq!(std::fs::read(&bad).unwrap(), cut);
         // The readable region was written with its new cube.
-        let again = DimTops::read(&dir, &|s| s);
+        let mut again = DimTops::read(&dir);
+        again.read_index(&dir, &|s| s);
         assert!(again.cubes.contains_key(&IVec2::new(41, 0)));
         let _ = std::fs::remove_dir_all(&dir);
     }

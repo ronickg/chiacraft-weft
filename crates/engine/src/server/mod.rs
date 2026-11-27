@@ -1192,8 +1192,30 @@ impl Server {
 
     /// Columns whose distant top changed as cubes were saved, to the players in their dimension.
     fn send_lod_changes(&mut self) {
+        // chiacraft: every 5 s, the saved far runs near the players kept in memory, the rest let go.
+        let keep: Option<Vec<(u32, glam::IVec2, i32)>> = self.tick.is_multiple_of(TPS as u64 * 5).then(|| {
+            self.players
+                .iter()
+                .filter(|p| p.streams_world())
+                .map(|p| {
+                    let dim = &self.dims[p.dim as usize];
+                    let pos = p
+                        .arrival
+                        .as_ref()
+                        .map_or_else(|| dim.entity(p.entity).map_or(DVec3::ZERO, |e| e.pos), |a| a.data.entity.pos);
+                    let chunk: IVec3 = pos.floor().as_ivec3() >> 4;
+                    (p.dim, glam::IVec2::new(chunk.x, chunk.z), p.view_radius)
+                })
+                .collect()
+        });
         let Some(s) = &self.storage else { return };
         let Some(mut s) = s.try_lock() else { return };
+        if let Some(keep) = keep {
+            for dim in 0..s.lod.len() as u32 {
+                let centers: Vec<(glam::IVec2, i32)> = keep.iter().filter(|k| k.0 == dim).map(|k| (k.1, k.2)).collect();
+                s.lod_keep(dim, &centers);
+            }
+        }
         let c = content();
         let seed = self.cfg.seed;
         let changed: Vec<_> = s
