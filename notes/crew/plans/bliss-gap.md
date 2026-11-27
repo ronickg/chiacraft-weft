@@ -1172,3 +1172,13 @@ Leads from m1, after a look in the region files:
   - **Pins.** `/air 0 mist` (compare's `mist=0`) doesn't reach the fog march's fog: its density comes from the hour alone (`bliss_fog_density`), so mf's "off" was the full fog. Measuring pins added (5aeacb02a): `base:look_fog_amt` (the fog's density) and `base:look_fog_sky` (its sky light), 1 as made, 0.0001 for none. Bliss: Morning_Cloudy/Uniform_Fog 0, and ambientLight_only (the sun off in the fog and the map; deferred.fsh:284).
   - **The split, over shade (linear ×1000):** fog-off base Bliss 17 29 33, ours 21 40 45 (+4 +11 +12: the shade fill under the mist, row 139's (b)). The fog itself: Bliss 252 147 45, ours 245 152 66 (−7 +5 +21). So about a third of the extra blue is the shade fill, two thirds the fog's light. Sun-lit fog over sunlit ground matches (Bliss 169 66 17, ours 161 58 17). Our fog's sky-lit share is bluer: r:g:b 0.32 : 0.66 : 1. Bliss's (mfa − mfaz, which also takes out the land the fog hides) is 0.5 : 1 : 0.92.
   - **Next (mcap, queued):** the fog's sky light itself at dawn, Bliss's averageSkyCol / 30 (texel (1,37), tex4cap swatch 0) against our `bc_sky_read` (texel 5, debug 13's left swatch), at coast_morning and cathedral_dawn.
+- **The dawn mist's blue is the dawn sky's own blue (mcap, 11-27; tex4cap against our debug 13, decoded swatches).** Hue r:g:b (the units differ by a constant):
+
+  | dawn pose | fog's sky light: Bliss averageSkyCol / 30 | ours (texel 5) | land light: Bliss | ours |
+  |---|---|---|---|---|
+  | coast_morning (1000) | 0.80 : 1 : 1 | 0.54 : 0.80 : 1 | 1 : 0.86 : 0.80 | 0.93 : 0.86 : 1 |
+  | cathedral_dawn (500) | 0.86 : 1 : 0.93 | 0.50 : 0.74 : 1 | 0.93 : 0.93 : 1 | 0.74 : 0.74 : 1 |
+
+  - **Not the sampling.** Our nine looks are Bliss's (deferred.vsh:121-147 through sphereToCarte / cartToSphere: elevation y = 2v − 1 with a sin(πv) horizontal, which is `atm_mean_dir`'s cos(yπ/2); east-west by the sign of x). The two x = 0 looks' heading is ambiguous in Bliss (atan(−0, −0)); ours takes +z.
+  - **The sky pixels say the same.** Linear screen r:g:b, Bliss / ours: cathedral top right 0.30 0.59 1 / 0.21 0.47 1, top middle 0.38 0.64 1 / 0.28 0.53 1, by the sun 0.91 0.93 1 / 0.83 0.85 1; coast_morning top 0.77 0.85 1 / 0.65 0.73 1. Noon matched (icap), and the mist's sun-lit share matches at dawn (mf2b). So it is the low sun's sky: less red and green in ours, and through the nine-look average it tints the fog's sky light and the land's.
+  - **Next:** our `atm_march` against Bliss's sky at a low sun (its multiple scattering and the ground's share, method only), read at fixed looks on both sides.
