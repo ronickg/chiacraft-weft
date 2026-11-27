@@ -382,6 +382,11 @@ impl IdTable {
         w
     }
 
+    /// chiacraft: world ids to runtime ones as they are now (`DimTops::set_runtime`).
+    pub fn runtime_table(&self) -> std::sync::Arc<Vec<u32>> {
+        std::sync::Arc::new(self.to_runtime.clone())
+    }
+
     pub fn runtime_id(&self, world: u32) -> u32 {
         self.to_runtime.get(world as usize).copied().unwrap_or(AIR)
     }
@@ -582,6 +587,7 @@ impl Storage {
             .map(|(dim, dir)| {
                 // chiacraft: one file per region under `lod/` (`DimTops::write`), not one `lod.bin`.
                 let mut tops = crate::server::lod_tops::DimTops::read(dir);
+                tops.set_runtime(ids.runtime_table());
                 // chiacraft: the far columns as last saved, when they still fit (`read_index`).
                 tops.index_key = crate::server::lod_tops::index_key(c, dim as u32, meta.seed);
                 tops.read_index(dir, &|w| ids.runtime_id(w));
@@ -649,13 +655,17 @@ impl Storage {
     pub fn lod_keep(&mut self, dim: u32, centers: &[(IVec2, i32)]) {
         let ids = &self.ids;
         if let Some(tops) = self.lod.get_mut(dim as usize) {
+            // Every id a region written so far names, before any is let go and read again.
+            tops.set_runtime(ids.runtime_table());
             tops.keep_near(centers, &|w| ids.runtime_id(w));
         }
     }
 
-    pub fn lod_columns(&mut self, dim: u32) -> Vec<crate::server::lod_tops::LodColumn> {
+    /// chiacraft: the saved far columns of `dim` for a player near chunk column `near`, by
+    /// region nearest first (`DimTops::columns_by_region`); none till the index is whole.
+    pub fn lod_columns(&mut self, dim: u32, near: IVec2) -> Vec<Vec<crate::server::lod_tops::LodColumn>> {
         let lod = &mut self.lod[dim as usize];
-        if lod.request(crate::content::content(), dim, self.meta.seed) { lod.columns.values().cloned().collect() } else { Vec::new() }
+        if lod.request(crate::content::content(), dim, self.meta.seed) { lod.columns_by_region(near) } else { Vec::new() }
     }
 
     /// The cube and the serialized entities that were in it.

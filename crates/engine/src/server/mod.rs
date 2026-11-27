@@ -1181,10 +1181,16 @@ impl Server {
     /// Every column of `dim` distant terrain shows other than the terrain says, to player `pi`.
     pub(super) fn send_lod_columns(&mut self, pi: usize, dim: u32) {
         if let Some(s) = &self.storage {
-            let cols = lod_columns(s.lock().lod_columns(dim).iter());
-            self.players[pi]
-                .conn
-                .send(ToClient::LodColumns { dim, all: true, cols });
+            let p = &self.players[pi];
+            let d = &self.dims[p.dim as usize];
+            let pos = p
+                .arrival
+                .as_ref()
+                .map_or_else(|| d.entity(p.entity).map_or(DVec3::ZERO, |e| e.pos), |a| a.data.entity.pos);
+            let regions = s.lock().lod_columns(dim, near_chunk(pos));
+            for m in lod_region_messages(dim, regions) {
+                self.players[pi].conn.send(m);
+            }
             let far = s.lock().far[dim as usize].clone();
             self.players[pi].conn.send(lod_far(dim, far));
         }
@@ -1446,10 +1452,10 @@ impl Server {
         if from != to as usize
             && let Some(s) = storage
         {
-            let cols = lod_columns(s.lock().lod_columns(to).iter());
-            players[pi]
-                .conn
-                .send(ToClient::LodColumns { dim: to, all: true, cols });
+            let regions = s.lock().lod_columns(to, near_chunk(pos));
+            for m in lod_region_messages(to, regions) {
+                players[pi].conn.send(m);
+            }
             let far = s.lock().far[to as usize].clone();
             players[pi].conn.send(lod_far(to, far));
         }
@@ -1828,6 +1834,25 @@ fn void_note(c: &Content) -> Msg {
 /// chiacraft, test only: an imported world's far terrain for dimension `dim`, or none (`ToClient::LodFar`).
 fn lod_far(dim: u32, far: Option<std::sync::Arc<Vec<u8>>>) -> ToClient {
     ToClient::LodFar { dim, grid: far.map(|f| (*f).clone()).unwrap_or_default() }
+}
+
+/// chiacraft: the chunk column at `pos`.
+fn near_chunk(pos: DVec3) -> glam::IVec2 {
+    let c: IVec3 = pos.floor().as_ivec3() >> 4;
+    glam::IVec2::new(c.x, c.z)
+}
+
+/// chiacraft: a join's saved far columns, one message per region nearest first (the first
+/// replaces what the client had); upstream built one message of every column.
+fn lod_region_messages(dim: u32, regions: Vec<Vec<lod_tops::LodColumn>>) -> Vec<ToClient> {
+    if regions.is_empty() {
+        return vec![ToClient::LodColumns { dim, all: true, cols: Vec::new() }];
+    }
+    regions
+        .into_iter()
+        .enumerate()
+        .map(|(i, cols)| ToClient::LodColumns { dim, all: i == 0, cols })
+        .collect()
 }
 
 /// The saved far columns as sent (`ToClient::LodColumns`).
