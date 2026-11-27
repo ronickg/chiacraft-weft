@@ -123,7 +123,7 @@ classed by a run's import report, `classify.py`), against what our runs drew, d1
   shapes), so stairs, slabs, walls and fences came in as their material's full block: the nave's stone
   brick slabs, stairs and walls (about 6,600 seen), tuff, deepslate, sandstone and blackstone ones, the
   storeroom's spruce slabs and stairs, the lighthouse's deepslate tile ones. Base has all of them (batch 3).
-  Matched runs: no full shapes (`FULL_SHAPES=`); andesite walls take stone's (base has no andesite).
+  Matched runs: no full shapes (`FULL_SHAPES=`).
 - **Textures**: the runs drew the `mc` test package's blocks in vanilla's textures; Remix draws its own
   materials pack (NVIDIA's RTX Remix Materials, LabPBR: the storeroom's gold, iron, copper and netherite
   blocks are full metal there, dark in a dark room, and flat yellow or grey in ours). Matched runs: no test
@@ -132,6 +132,12 @@ classed by a run's import report, `classify.py`), against what our runs drew, d1
 - **Blocks the game lacked** (added, the comparison set, may be removed later: `mc_set::COMPARISON_SET`):
   the storeroom's brewing stand and dragon egg (both air; Minecraft's light 1), its soul torch (a warm
   torch of 14; ours now blue-green, 10).
+- **Second batch** (d37's import without the test package showed what the package had hidden; added to
+  the comparison set): smooth basalt (nave, 252 seen), andesite, calcite, diorite and polished diorite
+  (lighthouse), dripstone block (all stone), rooted dirt and mud (dirt), packed and blue ice (the ice
+  cave, 7,900 seen, our glacier ice), andesite walls. Minecraft's `*_wood` (bark on every face: the
+  storeroom's table top and beams, stripped oak, spruce and dark oak wood, 3,300 seen) came in as our
+  logs showing their end rings: now our log in its `bark` axis.
 - **States**: the storeroom's fifteen candle blocks are all unlit (`lit=false`, 1-4 candles); the package's
   candle and ours glowed at 3 regardless. Base's candles now take `candles` and `lit` (3 a lit candle).
 - **Left as they are** (by design or by Minecraft): grass block, short grass, kelp, snow block as base's

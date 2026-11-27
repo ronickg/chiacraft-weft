@@ -193,7 +193,14 @@ pub fn block(mc: &str) -> (Vec<String>, bool) {
             if kind.ends_with("crimson") || kind.ends_with("warped") {
                 break;
             }
-            let props = if of == "log" { axis(&s) } else { String::new() };
+            // Minecraft's wood (bark on every face) as base's log in its `bark` axis.
+            let props = if suffix == "_wood" {
+                "[axis=bark]".to_string()
+            } else if of == "log" {
+                axis(&s)
+            } else {
+                String::new()
+            };
             let mut v: Vec<String> = Vec::new();
             // Our block of the very same name first (`base:yellow_poplar_leaves`), if we have it.
             // Dark oak's bark: we have no dark oak, so its logs come in as andiroba's, a tropical log
@@ -245,7 +252,9 @@ pub fn block(mc: &str) -> (Vec<String>, bool) {
                 one("base:grass")
             }
         }
-        "dirt" | "rooted_dirt" | "mud" | "packed_mud" => one("base:dirt"),
+        "dirt" | "packed_mud" => one("base:dirt"),
+        // Base's own (the comparison set, 11-27), else dirt.
+        "rooted_dirt" | "mud" => own_or(&["base:dirt"]),
         "coarse_dirt" => near(&["base:coarse_dirt", "base:dirt"]),
         "podzol" | "mycelium" => near(&["base:podzol", "base:dirt"]),
         "dirt_path" => near(&["base:dirt_path", "base:coarse_dirt", "base:dirt"]),
@@ -287,7 +296,8 @@ pub fn block(mc: &str) -> (Vec<String>, bool) {
             (vec![format!("base:snow_layer[layers={l}]"), "base:snow_layer".into(), AIR.into()], true)
         }
         "ice" | "frosted_ice" => one("base:ice"),
-        "packed_ice" | "blue_ice" => near(&["base:glacier_ice", "base:ice"]),
+        // Base's own (the comparison set, 11-27), else our glacier ice.
+        "packed_ice" | "blue_ice" => own_or(&["base:glacier_ice", "base:ice"]),
         "obsidian" | "crying_obsidian" => one("base:obsidian"),
         // Ruined portals' red: netherrack and magma as red sandstone.
         "netherrack" | "magma_block" => near(&["base:red_sandstone", "animals:red_sandstone", "base:stone"]),

@@ -72,6 +72,18 @@ pub const CUBES: &[Cube] = &[
     c("reinforced_deepslate", "stone", 55.0, Solid),
     // stone and bricks
     c("chiseled_stone_bricks", "stone", 1.5, Solid),
+    // The comparison set (`COMPARISON_SET`), may be removed later: the RTX demo's views had them as
+    // stone, dirt or our glacier ice (d37's import without the test package).
+    c("andesite", "stone", 1.5, Solid),
+    c("diorite", "stone", 1.5, Solid),
+    c("polished_diorite", "stone", 1.5, Solid),
+    c("calcite", "stone", 0.75, Solid),
+    c("smooth_basalt", "stone", 1.25, Solid),
+    c("dripstone_block", "stone", 1.5, Solid),
+    c("rooted_dirt", "gravel", 0.5, Solid),
+    c("mud", "gravel", 0.5, Solid),
+    c("packed_ice", "glass", 0.5, Solid),
+    c("blue_ice", "glass", 2.8, Solid),
     // Batch 4's working blocks, as plain blocks for imported worlds (they do nothing yet).
     c("sculk_catalyst", "stone", 3.0, Light(6)),
     c("barrel", "wood", 2.5, Solid),
@@ -297,6 +309,8 @@ pub const WALL_MATERIALS: &[&str] = &[
     "base:polished_blackstone",
     "base:polished_blackstone_bricks",
     "base:prismarine",
+    // The comparison set (`COMPARISON_SET`), may be removed later.
+    "base:andesite",
 ];
 
 fn walls(r: &mut Registry) {
@@ -1052,7 +1066,25 @@ pub const SHAPED: &[&str] = &[
 /// to be removed later on if needed"; the list: `notes/crew/plans/rtx-parity.md`, matched scene). The
 /// storeroom's brewing stand and dragon egg came in as air, its soul torch as a warm torch. Comparison
 /// set, may be removed later. (Its candles' count and `lit` are the set's own candles, not this list.)
-pub const COMPARISON_SET: &[&str] = &["brewing_stand", "dragon_egg", "soul_torch"];
+/// Second (d37, without the test package): the nave's smooth basalt, the lighthouse's andesite,
+/// calcite and diorites, the dripstone block (all stone), rooted dirt and mud (dirt), the ice cave's
+/// packed and blue ice (our glacier ice), and andesite's wall (`WALL_MATERIALS`). Minecraft's
+/// `*_wood` (bark on every face) is base's log in its `bark` axis, no new block.
+pub const COMPARISON_SET: &[&str] = &[
+    "brewing_stand",
+    "dragon_egg",
+    "soul_torch",
+    "andesite",
+    "diorite",
+    "polished_diorite",
+    "calcite",
+    "smooth_basalt",
+    "dripstone_block",
+    "rooted_dirt",
+    "mud",
+    "packed_ice",
+    "blue_ice",
+];
 
 /// The dyed shaped blocks: `<colour>_stained_glass_pane`, `<colour>_carpet`, `<colour>_candle`.
 pub const SHAPED_DYED: [&str; 3] = ["stained_glass_pane", "carpet", "candle"];
