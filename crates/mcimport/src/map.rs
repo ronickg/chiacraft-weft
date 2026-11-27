@@ -100,7 +100,15 @@ pub fn block(mc: &str) -> (Vec<String>, bool) {
             if kind.ends_with("crimson") || kind.ends_with("warped") {
                 break;
             }
-            let props = if of == "log" { axis(&s) } else { String::new() };
+            // Minecraft's wood (bark on every face) as base's log in its `bark` axis: the wood's own
+            // `axis` as a log's put its end grain on the beam's ends (imported beams showed rings).
+            let props = if suffix == "_wood" {
+                "[axis=bark]".to_string()
+            } else if of == "log" {
+                axis(&s)
+            } else {
+                String::new()
+            };
             let mut v: Vec<String> = Vec::new();
             // Our block of the very same name first (`base:yellow_poplar_leaves`), if we have it.
             // Dark oak's bark: we have no dark oak, so its logs come in as andiroba's, a tropical log
