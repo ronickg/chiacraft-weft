@@ -32,6 +32,7 @@ mod cache;
 mod cover;
 mod detail;
 mod forest;
+mod merge;
 
 /// Columns that differ from the terrain, as the server said.
 type Columns = FxHashMap<IVec2, Arc<LodColumn>>;
@@ -130,6 +131,8 @@ pub struct LodJob {
     edits: Vec<crate::server::area::AreaFill>,
     /// chiacraft: its CPU-made features' heights (`terrain_gpu::tile_custom`).
     pub(super) custom: Vec<i32>,
+    /// chiacraft: its columns are whole cells (`merge`), drawn a cell wide.
+    cells: bool,
 }
 
 impl LodJob {
@@ -335,7 +338,7 @@ pub fn made(job: LodJob, mut words: Vec<u32>) {
             }
         }
         let snapshot = crate::generation::Snapshot::new(content(), job.dim, job.seed, u32::MAX);
-        let (quads, counts, y) = mesh(snapshot, job.key, &words, &job.columns, &job.terrain);
+        let (quads, counts, y) = mesh(snapshot, job.key, &words, &job.columns, &job.terrain, job.cells);
         let mesh = Arc::new(LodMesh { key: job.key, quads, counts, y });
         let _ = job.done.send(Ok(BuiltTile::Meshed(mesh.clone())));
         job.cache.store(&mesh);
@@ -521,6 +524,7 @@ fn mesh(
     words: &[u32],
     columns: &Columns,
     terrain: &TileTerrain,
+    cells: bool,
 ) -> (Vec<[u32; 4]>, Counts, (i32, i32)) {
     let c = snapshot.c;
     let s = 1 << key.level;
@@ -874,7 +878,11 @@ fn mesh(
     };
     let faces = merged(faces);
     let mut parts: [Vec<[u32; 4]>; PARTS] = std::array::from_fn(|p| faces.iter().filter(|f| f.part == p).map(record).collect());
-    add_structures(&mut parts[ALWAYS], &mut lo, &mut hi, c, key, words, columns, generated.as_ref(), &h, &face_of, &terrain.ctm);
+    if cells {
+        add_cells(&mut parts[ALWAYS], &mut lo, &mut hi, c, key, words, columns, &h, &face_of, &terrain.ctm);
+    } else {
+        add_structures(&mut parts[ALWAYS], &mut lo, &mut hi, c, key, words, columns, generated.as_ref(), &h, &face_of, &terrain.ctm);
+    }
     let room = MAX_QUADS.saturating_sub(parts.iter().map(Vec::len).sum());
     plant_mesh.truncate(room);
     let rank = |q: &[u32; 4]| super::mesher::DIR_RANK[((q[0] >> lod_face::DIR_SHIFT) & face::DIR_MASK) as usize] as usize;
@@ -1281,6 +1289,86 @@ fn add_structures(
     }
 }
 
+/// chiacraft: merged cells' spans (`merge`, `core:lod_merge`), each a box a whole cell wide
+/// over the cell's ground, faces hidden by the cells beside it. Every block a full box (far off a
+/// model's shape is under a pixel), leaves filled as on coarse tiles.
+#[allow(clippy::too_many_arguments)]
+fn add_cells(
+    out: &mut Vec<[u32; 4]>,
+    lo: &mut i32,
+    hi: &mut i32,
+    c: &Content,
+    key: TileKey,
+    words: &[u32],
+    columns: &Columns,
+    h: &[[i32; GRID]; GRID],
+    face_of: &impl Fn(u32, usize) -> (u32, u32),
+    ctm: &super::ctm::Ctm,
+) {
+    let s = 1 << key.level;
+    let scale = key.scale();
+    let origin = key.origin();
+    let leaves = c.components.id("leaves");
+    // A cell's face is hidden by an opaque one or by the same block (a canopy is one mass).
+    let hides = |block: u32, by: &Span| by.block == block || super::mesher::face_hidden(c, ctm, block, by.block);
+    let finish = |block: u32, tint: u32, biome: u32, mut r: [u32; 4]| {
+        if c.states[block as usize].layer == weft_abi::RenderLayer::Cutout {
+            let rgb = c.kind_color(tint as u8, Some(biome as u16));
+            let gain = crate::gpu_layout::lod_color_gain([16, 8, 0].map(|s| ((rgb >> s) & 255) as f32 / 255.0));
+            crate::gpu_layout::lod_set_gain(&mut r, gain);
+            if leaves.is_some_and(|tag| c.components.has(crate::components::BLOCK, block, tag)) {
+                r[0] |= lod_face::FILLED_LEAVES << lod_face::TINT_SHIFT;
+            }
+        }
+        r
+    };
+    for j in 0..CELLS {
+        for i in 0..CELLS {
+            if out.len() >= MAX_QUADS {
+                return;
+            }
+            let p = origin + IVec2::new(i * s + s / 2, j * s + s / 2);
+            let Some(col) = columns.get(&p).filter(|col| !col.spans.is_empty()) else { continue };
+            let biome = words[sample_offset(i, j) + 1] & 0xFFFF;
+            let ground = column(h, i, j);
+            let (lx, lz) = (i * s, j * s);
+            for span in &col.spans {
+                let (bottom, top, block, light) = (span.bottom.max(ground + 1), span.top, span.block, span.light);
+                if bottom > top {
+                    continue;
+                }
+                if !col.spans.iter().any(|o| o.bottom == top + 1 && hides(block, o)) {
+                    let (tex, tint) = face_of(block, 3);
+                    out.push(finish(block, tint, biome, quad(3, lx, top, lz, (s, 1, s), tex, tint, biome, ao_bits(h, i, j, 3, top), light, scale)));
+                }
+                if bottom > ground + 1 && !col.spans.iter().any(|o| o.top + 1 == bottom && hides(block, o)) {
+                    let (tex, tint) = face_of(block, 2);
+                    out.push(finish(block, tint, biome, quad(2, lx, bottom, lz, (s, 1, s), tex, tint, biome, ao_bits(h, i, j, 2, bottom), light, scale)));
+                }
+                for (dir, di, dj) in [(0usize, -1, 0), (1, 1, 0), (4, 0, -1), (5, 0, 1)] {
+                    let (tex, tint) = face_of(block, dir);
+                    let np = IVec2::new(p.x + di * s, p.y + dj * s);
+                    let beside = columns.get(&np).map_or(&[][..], |n| n.spans.as_slice());
+                    let mut cover: Vec<Span> = beside.iter().copied().filter(|o| hides(block, o)).collect();
+                    let n_top = column(h, i + di, j + dj);
+                    cover.push(Span { bottom: n_top.saturating_sub(4096), top: n_top, block: 0, light: 0 });
+                    for (s0, e0) in exposed(bottom, top, &cover) {
+                        let ao = ao_span(h, i, j, dir, e0 + 1, s0);
+                        out.push(finish(block, tint, biome, quad(dir as u32, lx, s0, lz, (s, e0 - s0 + 1, s), tex, tint, biome, ao, light, scale)));
+                    }
+                }
+                *lo = (*lo).min(bottom);
+                *hi = (*hi).max(top + 1);
+            }
+        }
+    }
+}
+
+/// chiacraft: `core:lod_merge`, on unless set off (the old one-column-per-cell draw kept for A/B).
+fn merge_on() -> bool {
+    config::by_name("core:lod_merge").is_none_or(|id| config::get(id) != 0.0)
+}
+
 #[derive(Clone, Copy, PartialEq)]
 struct LodView {
     pos: DVec3,
@@ -1376,6 +1464,10 @@ pub struct Lod {
     /// What the server said of columns of `columns_dim`.
     columns: Arc<SavedColumns>,
     columns_dim: u32,
+    /// chiacraft: `columns` merged per level (`merge`, `core:lod_merge`), and how many times
+    /// they changed, so a tile made from older ones keeps nothing stale.
+    merged: Arc<merge::Merged>,
+    columns_version: u64,
     edits: Arc<Vec<crate::server::area::AreaFill>>,
     edits_dim: u32,
     /// Made tiles to make again for columns that changed, shown as they are till then.
@@ -1436,6 +1528,8 @@ impl Lod {
             mask_changed: false,
             columns: Arc::default(),
             columns_dim: u32::MAX,
+            merged: Arc::default(),
+            columns_version: 0,
             edits: Arc::default(),
             edits_dim: u32::MAX,
             stale: FxHashSet::default(),
@@ -1451,6 +1545,8 @@ impl Lod {
         if all || dim != self.columns_dim {
             self.columns = Arc::default();
             self.columns_dim = dim;
+            self.merged.clear();
+            self.columns_version += 1;
             // One still being made has the columns from before this, so it is made again too.
             self.stale.extend(self.ready.keys().copied());
             self.stale.extend(self.pending.iter().copied());
@@ -1466,6 +1562,10 @@ impl Lod {
                 map.insert((z, x), Arc::new(col.clone()));
             } else {
                 map.remove(&(z, x));
+            }
+            self.columns_version += 1;
+            if !all {
+                self.merged.forget(x, z, self.columns_version, MAX_LEVEL);
             }
             if all || self.ready.is_empty() && self.pending.is_empty() {
                 continue;
@@ -2356,12 +2456,15 @@ impl Lod {
             }
             let (dim, seed) = (self.dim, self.seed);
             let (done, terrain, columns) = (self.done.0.clone(), terrain.clone(), columns.cloned());
+            let merged = merge_on().then(|| (self.merged.clone(), self.columns_version));
             let edits = edits.cloned();
             let dir = self.cache_dir.clone();
             let jobs = self.jobs.clone();
             let probe = !again && key.level < self.max_level && self.cached_heights.contains_key(&key) && !self.cache_misses.contains(&key);
             background().spawn(move || {
-                let (columns, column_hash) = tile_columns(key, columns.as_deref(), terrain.detail_margin);
+                let (columns, column_hash) =
+                    tile_columns(key, columns.as_deref(), terrain.detail_margin, merged.as_ref().map(|(m, v)| (m.as_ref(), *v)));
+                let cells = merged.is_some() && key.level >= 2;
                 let edits: Vec<_> = edits
                     .iter()
                     .flat_map(|edits| edits.iter())
@@ -2386,7 +2489,7 @@ impl Lod {
                     let _ = done.send(Err(key));
                 } else {
                     let custom = tile_custom(false);
-                    let _ = jobs.send(LodJob { dim, seed, key, done, terrain, cache, columns, edits, custom });
+                    let _ = jobs.send(LodJob { dim, seed, key, done, terrain, cache, columns, edits, custom, cells });
                 }
             });
         }
@@ -2409,11 +2512,29 @@ fn tile_meets_edit(key: TileKey, edit: &crate::server::area::AreaFill, detail_ma
 }
 
 /// Snapshot only columns in the tile and its sampling border, in a stable order for the disk key.
-fn tile_columns(key: TileKey, saved: Option<&SavedColumns>, detail_margin: i32) -> (Columns, u64) {
+fn tile_columns(
+    key: TileKey,
+    saved: Option<&SavedColumns>,
+    detail_margin: i32,
+    merged: Option<(&merge::Merged, u64)>,
+) -> (Columns, u64) {
     let mut columns = Columns::default();
     let mut hash = DefaultHasher::new();
     if let Some(saved) = saved.filter(|s| !s.is_empty()) {
         let o = key.origin();
+        // chiacraft: each cell the merge of every saved column in it (`merge`), not its middle's.
+        if let Some((merged, version)) = merged.filter(|_| key.level >= 2) {
+            true.hash(&mut hash);
+            let (cx, cz) = (o.x >> key.level, o.y >> key.level);
+            for k in 0..SIDE * SIDE {
+                let (i, j) = (k % SIDE - BORDER, k / SIDE - BORDER);
+                if let Some(col) = merged.get(saved, version, key.level, cx + i, cz + j) {
+                    col.hash(&mut hash);
+                    columns.insert(IVec2::new(col.x, col.z), col);
+                }
+            }
+            return (columns, hash.finish());
+        }
         // chiacraft: a coarse tile reads only its samples' columns (`made`, `mesh`): looked up one
         // by one, not every column in its reach (a whole imported world's).
         if key.level >= 2 {
@@ -2710,15 +2831,15 @@ mod tests {
                 Arc::new(LodColumn { x, z, y: 40, top: 1, under: 2, light: 0, spans: Vec::new(), removed_scatter: Vec::new() }),
             );
         }
-        let (cols, id) = tile_columns(key, Some(&saved), 1);
+        let (cols, id) = tile_columns(key, Some(&saved), 1, None);
         assert_eq!(cols.len(), 3);
         for p in [(-140, 116), (-4, 258), (11, 267)] {
             assert!(cols.contains_key(&IVec2::new(p.0, p.1)));
         }
         saved.remove(&(267, 12));
-        assert_eq!(id, tile_columns(key, Some(&saved), 1).1);
+        assert_eq!(id, tile_columns(key, Some(&saved), 1, None).1);
         Arc::make_mut(saved.get_mut(&(267, 11)).unwrap()).light = 10;
-        assert_ne!(id, tile_columns(key, Some(&saved), 1).1);
+        assert_ne!(id, tile_columns(key, Some(&saved), 1, None).1);
     }
 
     #[test]

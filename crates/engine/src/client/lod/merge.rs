@@ -1,0 +1,227 @@
+//! chiacraft: saved columns merged per level, so a coarse tile's cell stands for every saved
+//! column in it, not only the one at its middle (`tile_columns`, `core:lod_merge`).
+//!
+//! Upstream took, at levels 2 and up, the one saved column at each cell's middle and drew its
+//! spans one block wide: a castle 300 blocks off came out as posts where the middles happened to
+//! fall on a wall, and a far forest as the trunks the middles hit (lod-ab, 11-27, hills pose).
+//! A cell of level L is made from its four of level L - 1, as Distant Horizons and Voxy do
+//! (read for the method, our own code): the parts of the height where any of them has a block
+//! are kept, each part taking the block most of the four have there with air never winning, so a
+//! one-block wall or a canopy stays solid however far it is. Over `MAX_SPANS` a column closes
+//! its smallest gaps. Cells are made when a tile first asks and kept, and those over a changed
+//! column are made again.
+
+use std::sync::{Arc, Mutex};
+
+use rustc_hash::FxHashMap;
+
+use crate::server::lod_tops::{LodColumn, Span};
+
+use super::SavedColumns;
+
+/// Spans a merged column keeps (Distant Horizons' default keeps 4 to 6 at these levels, its
+/// high setting 8 to 16).
+const MAX_SPANS: usize = 8;
+
+enum Entry {
+    /// Made from the columns as they were then.
+    Made(Option<Arc<LodColumn>>),
+    /// A column under it changed at this version: made again by a job that saw it.
+    Stale(u64),
+}
+
+/// Locks the cells are split over, so tiles made at once on every core seldom wait.
+const SHARDS: usize = 64;
+
+type Shard = Mutex<FxHashMap<(u32, i32, i32), Entry>>;
+
+/// The merged cells of every level, kept between tiles.
+pub(super) struct Merged {
+    cells: Box<[Shard; SHARDS]>,
+}
+
+impl Default for Merged {
+    fn default() -> Self {
+        Merged { cells: Box::new(std::array::from_fn(|_| Mutex::default())) }
+    }
+}
+
+fn shard(cells: &[Shard; SHARDS], key: (u32, i32, i32)) -> std::sync::MutexGuard<'_, FxHashMap<(u32, i32, i32), Entry>> {
+    let (l, x, z) = key;
+    let h = (x as u32).wrapping_mul(0x9E37_79B1) ^ (z as u32).wrapping_mul(0x85EB_CA77) ^ l.wrapping_mul(0xC2B2_AE3D);
+    cells[(h >> 26) as usize % SHARDS].lock().unwrap()
+}
+
+impl Merged {
+    /// Everything again (a new dimension or a whole new set of columns).
+    pub(super) fn clear(&self) {
+        for cells in self.cells.iter() {
+            cells.lock().unwrap().clear();
+        }
+    }
+
+    /// The column at `x`, `z` changed at `version`: every cell over it is made again.
+    pub(super) fn forget(&self, x: i32, z: i32, version: u64, max_level: u32) {
+        for level in 1..=max_level {
+            let key = (level, x >> level, z >> level);
+            shard(&self.cells, key).insert(key, Entry::Stale(version));
+        }
+    }
+
+    /// The cell `cx`, `cz` of `level` (cells of 2^level blocks) from `saved` at `version`.
+    pub(super) fn get(&self, saved: &SavedColumns, version: u64, level: u32, cx: i32, cz: i32) -> Option<Arc<LodColumn>> {
+        if level == 0 {
+            return saved.get(&(cz, cx)).cloned();
+        }
+        let key = (level, cx, cz);
+        if let Some(Entry::Made(col)) = shard(&self.cells, key).get(&key) {
+            return col.clone();
+        }
+        let children: Vec<Arc<LodColumn>> = (0..4)
+            .filter_map(|k| self.get(saved, version, level - 1, cx * 2 + (k & 1), cz * 2 + (k >> 1)))
+            .collect();
+        let s = 1 << level;
+        let col = (!children.is_empty()).then(|| Arc::new(merge(&children, cx * s + s / 2, cz * s + s / 2)));
+        let mut cells = shard(&self.cells, key);
+        match cells.get(&key) {
+            // Changed after this job's columns were taken: left for a job that has the change.
+            Some(Entry::Stale(v)) if *v > version => {}
+            _ => {
+                cells.insert(key, Entry::Made(col.clone()));
+            }
+        }
+        col
+    }
+}
+
+/// One column for the cell at `x`, `z` from those of its parts that are saved.
+pub(super) fn merge(children: &[Arc<LodColumn>], x: i32, z: i32) -> LodColumn {
+    // The ground: the highest of the parts that set one, with the block most of them show.
+    let grounds: Vec<&Arc<LodColumn>> = children.iter().filter(|c| c.top != 0).collect();
+    let (y, top, under, light) = match grounds.iter().max_by_key(|c| c.y) {
+        Some(high) => (
+            high.y,
+            vote(grounds.iter().map(|c| c.top)).unwrap_or(high.top),
+            vote(grounds.iter().map(|c| c.under)).unwrap_or(high.under),
+            high.light,
+        ),
+        None => (0, 0, 0, children[0].light),
+    };
+    // Every height where a part's span starts or ends cuts the column; with a ground, only what
+    // stands over it is kept.
+    let mut cuts: Vec<i32> = children
+        .iter()
+        .flat_map(|c| c.spans.iter().flat_map(|s| [s.bottom, s.top + 1]))
+        .filter(|&v| top == 0 || v > y)
+        .collect();
+    if top != 0 && children.iter().any(|c| c.spans.iter().any(|s| s.bottom <= y && s.top > y)) {
+        cuts.push(y + 1);
+    }
+    cuts.sort_unstable();
+    cuts.dedup();
+    let mut spans: Vec<Span> = Vec::new();
+    for w in cuts.windows(2) {
+        let (lo, hi) = (w[0], w[1] - 1);
+        let here: Vec<Span> = children
+            .iter()
+            .filter_map(|c| c.spans.iter().find(|s| s.bottom <= lo && s.top >= lo).copied())
+            .filter(|s| s.block != 0)
+            .collect();
+        let Some(block) = vote(here.iter().map(|s| s.block)) else { continue };
+        let light = here.iter().find(|s| s.block == block).map_or(0, |s| s.light);
+        match spans.last_mut() {
+            Some(last) if last.top + 1 == lo && last.block == block && last.light == light => last.top = hi,
+            _ => spans.push(Span { bottom: lo, top: hi, block, light }),
+        }
+    }
+    // Too many: the smallest gap between two closes, the upper one's block standing for both.
+    while spans.len() > MAX_SPANS {
+        let i = (0..spans.len() - 1)
+            .min_by_key(|&i| (spans[i + 1].bottom - spans[i].top, spans[i].top - spans[i].bottom))
+            .unwrap_or(0);
+        let upper = spans.remove(i + 1);
+        spans[i] = Span { bottom: spans[i].bottom, ..upper };
+    }
+    let mut removed_scatter: Vec<u32> = children.iter().flat_map(|c| c.removed_scatter.iter().copied()).collect();
+    removed_scatter.sort_unstable();
+    removed_scatter.dedup();
+    LodColumn { x, z, y, top, under, light, spans, removed_scatter }
+}
+
+/// The block most of them are, the first of them on a tie; none if all are air.
+fn vote(blocks: impl Iterator<Item = u32>) -> Option<u32> {
+    let mut counts: Vec<(u32, usize)> = Vec::with_capacity(4);
+    for b in blocks.filter(|&b| b != 0) {
+        match counts.iter_mut().find(|(k, _)| *k == b) {
+            Some((_, n)) => *n += 1,
+            None => counts.push((b, 1)),
+        }
+    }
+    // `max_by_key` keeps the last of equals: reversed, the first seen wins a tie.
+    counts.iter().rev().max_by_key(|(_, n)| *n).map(|(b, _)| *b)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn col(x: i32, z: i32, y: i32, spans: &[(i32, i32, u32)]) -> Arc<LodColumn> {
+        Arc::new(LodColumn {
+            x,
+            z,
+            y,
+            top: 1,
+            under: 2,
+            light: 0,
+            spans: spans.iter().map(|&(bottom, top, block)| Span { bottom, top, block, light: 0 }).collect(),
+            removed_scatter: Vec::new(),
+        })
+    }
+
+    #[test]
+    fn a_thin_wall_survives_every_level() {
+        // One column of sixteen has a wall from 65 to 80: the level-2 cell over them keeps it.
+        let mut saved = SavedColumns::new();
+        for x in 0..4 {
+            for z in 0..4 {
+                let wall: &[(i32, i32, u32)] = if x == 1 && z == 2 { &[(65, 80, 7)] } else { &[] };
+                saved.insert((z, x), col(x, z, 64, wall));
+            }
+        }
+        let merged = Merged::default();
+        let cell = merged.get(&saved, 0, 2, 0, 0).unwrap();
+        assert_eq!(cell.spans, vec![Span { bottom: 65, top: 80, block: 7, light: 0 }]);
+        assert_eq!((cell.x, cell.z, cell.y), (2, 2, 64));
+    }
+
+    #[test]
+    fn the_most_common_block_wins_and_air_never_does() {
+        let a = col(0, 0, 64, &[(65, 70, 5)]);
+        let b = col(1, 0, 64, &[(65, 70, 6)]);
+        let c = col(0, 1, 64, &[(65, 70, 6)]);
+        let d = col(1, 1, 64, &[]);
+        let m = merge(&[a, b, c, d], 1, 1);
+        assert_eq!(m.spans, vec![Span { bottom: 65, top: 70, block: 6, light: 0 }]);
+    }
+
+    #[test]
+    fn too_many_spans_close_the_smallest_gaps() {
+        let spans: Vec<(i32, i32, u32)> = (0..12).map(|k| (70 + k * 3, 70 + k * 3, 9)).collect();
+        let m = merge(&[col(0, 0, 64, &spans)], 0, 0);
+        assert!(m.spans.len() <= MAX_SPANS);
+        assert_eq!((m.spans[0].bottom, m.spans.last().unwrap().top), (70, 70 + 11 * 3));
+    }
+
+    #[test]
+    fn a_change_after_a_job_took_its_columns_is_not_lost() {
+        let mut saved = SavedColumns::new();
+        saved.insert((0, 0), col(0, 0, 64, &[(65, 66, 3)]));
+        let merged = Merged::default();
+        merged.forget(0, 0, 5, 4);
+        // A job with columns from version 4 makes the cell but does not keep it.
+        assert!(merged.get(&saved, 4, 1, 0, 0).is_some());
+        assert!(matches!(shard(&merged.cells, (1, 0, 0)).get(&(1, 0, 0)), Some(Entry::Stale(5))));
+        merged.get(&saved, 5, 1, 0, 0);
+        assert!(matches!(shard(&merged.cells, (1, 0, 0)).get(&(1, 0, 0)), Some(Entry::Made(Some(_)))));
+    }
+}
