@@ -22,7 +22,9 @@ values equal. By vanilla's luma the land was +9 in shade and +1 in full sun, the
 - Leaves' dark mips (`core:mc_leaves`) were never on in a run: the script set it after the textures loaded. Runs
   now pass `--config core:mc_leaves=1` at launch. a17: forest poses +5.5 to +2.8, leaves no longer 16-19% light.
 - What stays: the nave (+4): Minecraft's stored sky light there is stale (x 215 z 308 y 151 stored 14 under open
-  sky 15; its own rule gives 15). Vanilla draws the stored value, our server relights it. Rain's sky and fog stay
+  sky 15; its own rule gives 15). Vanilla draws the stored value, our server relights it. Accepted (Ronald, 11-27, on
+  the recommendation: "let's do what's recommended"): we keep relighting by the rule, not copying the stale stored
+  value, so the nave stays +4 against vanilla there; not a gap to close. Rain's sky and fog stay
   greyer than vanilla's blue (7-cherry_rain +5). Canopy's camera offset. Stand-ins: jungle and dark oak leaves in
   their own olive where vanilla tints them green (2-cathedral_dawn), missing small props.
 - Sheet: `images/rtx-parity/2026-11-27/stageA_final/stageA_final.jpg` (vanilla, a14, a17).
