@@ -687,17 +687,22 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
         // whole unshadowed light was clipped where most listed lamps are hidden. For A/B. Live.
         number("core:pt_nee_sample_cap", ck::BOOL, 1.0, 0.0, 1.0, 1.0),
         // chiacraft: the lamps' reuse from near pixels (spatial) and from last frame's at this pixel
-        // (temporal), each on its own for A/B (d13: the reuse settles darker than none). Live.
-        number("core:pt_restir_spatial", ck::BOOL, 1.0, 0.0, 1.0, 1.0),
+        // (temporal), each on its own. The spatial reuse is off until it is rebuilt: uncapped it came
+        // out at 2.7 times no reuse, then drifted, and with the caps the storeroom settled at a
+        // quarter of none (d13-d19, eye held); the temporal alone is within 9 % of none uncapped
+        // and nearer the uncapped light than none with the caps (d19). Live.
+        number("core:pt_restir_spatial", ck::BOOL, 0.0, 0.0, 1.0, 1.0),
         number("core:pt_restir_temporal", ck::BOOL, 1.0, 0.0, 1.0, 1.0),
         // chiacraft: a lamps' reservoir kept at weight 0 by the same ray (to the lamp's middle) that
         // counts it for its neighbours, not by the light's own ray to a point on the lamp: the two
-        // disagreed in penumbras and the reuse settled dark (d13, d14). For A/B. Live.
-        number("core:pt_restir_vis_det", ck::BOOL, 1.0, 0.0, 1.0, 1.0),
+        // disagreed in penumbras and the reuse settled dark (d13, d14). It changed nothing (d15): off
+        // (one more shadow ray a pixel), for A/B and the spatial reuse's rebuild. Live.
+        number("core:pt_restir_vis_det", ck::BOOL, 0.0, 0.0, 1.0, 1.0),
         // chiacraft: a lamps' reservoir's draws count only where the chosen lamp is in its cube's
         // list (each cube lists its own 48): counted across a cube's edge, the spatial reuse settled
-        // the storeroom at a sixth of no reuse (d16). For A/B. Live.
-        number("core:pt_restir_lists", ck::BOOL, 1.0, 0.0, 1.0, 1.0),
+        // the storeroom at a sixth of no reuse (d16). It changed nothing (d18): off (a list scan a
+        // reservoir), for A/B and the spatial reuse's rebuild. Live.
+        number("core:pt_restir_lists", ck::BOOL, 0.0, 0.0, 1.0, 1.0),
         // chiacraft: each draw of the lamps' light capped at 1.25 times the lightmap's block light
         // there (`pt_nee_near_cap`); 0 uncapped. For A/B (d18: the reuse's halves differ). Live.
         number("core:pt_nee_near_cap", ck::BOOL, 1.0, 0.0, 1.0, 1.0),

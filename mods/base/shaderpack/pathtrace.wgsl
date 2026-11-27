@@ -586,6 +586,10 @@ fn pt_nee_target(world: vec3<f32>, n: vec3<f32>, ng: vec3<f32>, lamp: PtLamp) ->
 // weight 0 (`core:pt_restir_vis`, flags bit 4), so the reuse spreads only lamps that are seen.
 // (Still biased as the cheap ReSTIR is: the fresh draws' weights have no visibility; the denoiser
 // keeps the rest smooth.)
+// The near ones (`core:pt_restir_spatial`) are off by default since d19: uncapped they came out at
+// 2.7 times no reuse and drifted, and under the caps below they settled the storeroom at a quarter of
+// none (eye held); last frame's alone stays within 9 % of none uncapped. To be rebuilt (the counts
+// across near pixels are where it goes wrong; neither one visibility test nor the cube lists fixed it).
 
 // How many draws a reservoir may stand for (about 8 frames of fresh draws).
 const PT_RES_CAP: f32 = 64.0;
