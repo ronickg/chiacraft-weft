@@ -579,7 +579,23 @@ fn remix_light(col: vec3<f32>, mean: f32, uv: vec2<f32>, pass_: Pass) -> vec3<f3
     let u = exp2(clamp(fantasy_opt(OPT_REMIX_UNITS), -16.0, 16.0));
     let l = clamp(mean * u, exp2(-2.5) * 0.125, exp2(1.5) * 0.125);
     let e = 0.21405728 * 0.18 / (l * (1.0 - 0.18)) * u;
-    let x = col * e;
+    // Its bloom (bloom_downsample, _upsample, _composite, method): the first downsample keeps what
+    // passes smoothstep(0, threshold, luma) in its units, the 8 levels are summed on the way back up
+    // and added at 0.01 x its burn, before the exposure. The demo's day (threshold 250, burn 0.1)
+    // leaves none; its night profile (threshold 1, burn 1.5) lays the halo round the storeroom's
+    // amethyst and lanterns (gap rows 22, 33). Here over our pyramid's glow, which is a blur of the
+    // picture at its own scale (`bloom_tap`): the threshold on the blurred light, the sum of 8 levels
+    // as 8 of it. The night by the sun under the horizon.
+    var c = col;
+    if pass_.bloom != 0u {
+        let night = smoothstep(0.0, -0.1, scene.sun.y);
+        let threshold = mix(250.0, 1.0, night);
+        let burn = mix(0.1, 1.5, night);
+        let glow = bloom_tap(pass_.bloom - 1u, uv);
+        let k = smoothstep(0.0, threshold, dot(glow * u, vec3(0.2126, 0.7152, 0.0722)));
+        c += glow * k * 8.0 * 0.01 * burn;
+    }
+    let x = c * e;
     var near = x;
     if pass_.bloom != 0u {
         near = bloom_tap(pass_.bloom - 1u, uv) * e;
