@@ -306,7 +306,9 @@ pub fn made(job: LodJob, mut words: Vec<u32>) {
                 let (i, j) = ((k as i32 % SIDE) - BORDER, (k as i32 / SIDE) - BORDER);
                 let at = o + IVec2::new(i * s + s / 2, j * s + s / 2);
                 let w = k * WORDS;
-                if let Some(col) = job.columns.get(&at).filter(|col| s <= 2 && col.top != 0) {
+                // chiacraft: at every level (upstream: only cells of 1 or 2), so coarse tiles show what
+                // the server saved (an imported world's land, our CPU features) instead of the formula.
+                if let Some(col) = job.columns.get(&at).filter(|col| col.top != 0) {
                     let (y, top, under) = (col.y, col.top, col.under);
                     let natural_y = (words[w] as u16) as i16 as i32;
                     if y != natural_y {
@@ -563,7 +565,8 @@ fn mesh(
     for j in -1..=CELLS {
         for i in -1..=CELLS {
             let (top_y, surface) = over(i, j);
-            if s <= 2 {
+            // chiacraft: at every level, as `made` takes the columns (upstream: only cells of 1 or 2).
+            {
                 let p = origin + IVec2::new(i * s + s / 2, j * s + s / 2);
                 if columns
                     .get(&p)
@@ -2411,6 +2414,19 @@ fn tile_columns(key: TileKey, saved: Option<&SavedColumns>, detail_margin: i32) 
     let mut hash = DefaultHasher::new();
     if let Some(saved) = saved.filter(|s| !s.is_empty()) {
         let o = key.origin();
+        // chiacraft: a coarse tile reads only its samples' columns (`made`, `mesh`): looked up one
+        // by one, not every column in its reach (a whole imported world's).
+        if key.level >= 2 {
+            let step = 1 << key.level;
+            for k in 0..SIDE * SIDE {
+                let at = o + IVec2::new((k % SIDE - BORDER) * step + step / 2, (k / SIDE - BORDER) * step + step / 2);
+                if let Some(col) = saved.get(&(at.y, at.x)) {
+                    col.hash(&mut hash);
+                    columns.insert(at, col.clone());
+                }
+            }
+            return (columns, hash.finish());
+        }
         let border = sample_margin(key.level, detail_margin);
         let bounds = |v: i32| v.saturating_sub(border)..=v.saturating_add(key.size()).saturating_add(border - 1);
         let (x_range, z_range) = (bounds(o.x), bounds(o.y));
