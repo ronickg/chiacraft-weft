@@ -500,7 +500,22 @@ const PT_NEE_SUM: f32 = 1.0;
 const PT_NEE_NEAR: f32 = 1.25;
 
 // `c` within `k` times the luminance of `block`, its hue kept.
+// `core:pt_lamp_reach` above 1 (flags bit 13): the lamps' levels raised past Minecraft's (gap row 8,
+// Remix's emissives lighting by their material), so their light reaches past the lightmap's own:
+// traced wherever a listed lamp reaches, not only where the lightmap has block light, and not
+// capped near that (a field's share at least a full lightmap's).
+fn pt_reach_on() -> bool {
+    return (pt.flags & 8192u) != 0u;
+}
+fn pt_reach_most(block: vec3<f32>) -> f32 {
+    let b = dot(block, vec3(0.2126, 0.7152, 0.0722));
+    return PT_NEE_SUM * select(b, max(b, 1.0), pt_reach_on());
+}
+
 fn pt_nee_near_cap(c: vec3<f32>, block: vec3<f32>, k: f32) -> vec3<f32> {
+    if pt_reach_on() {
+        return c;
+    }
     let w = vec3(0.2126, 0.7152, 0.0722);
     return c * min(1.0, k * dot(block, w) / max(dot(c, w), 1e-6));
 }
@@ -1217,8 +1232,8 @@ fn cs_trace(@builtin(global_invocation_id) id: vec3<u32>) {
         // block light; a lamp's own block met gives its glow. The wall a fire lights lights the floor.
         if pt.emissive > 0.0 && (pt.flags & 1u) != 0u {
             let b_block = max(light_on(b.n, vec4(0.0, b.light.yzw), 0.0, 1.0, b.world, b.rel) - light_on(b.n, vec4(0.0), 0.0, 1.0, b.world, b.rel), vec3(0.0));
-            if max(b_block.r, max(b_block.g, b_block.b)) > 1e-4 {
-                let e = pt_block_direct(b.world, b.rel, b.n, b.n, b.n * 0.02, px + vec2(37.0, 53.0), 0xffffffffu, vec2(0), PT_NEE_SUM * dot(b_block, vec3(0.2126, 0.7152, 0.0722)));
+            if max(b_block.r, max(b_block.g, b_block.b)) > 1e-4 || pt_reach_on() {
+                let e = pt_block_direct(b.world, b.rel, b.n, b.n, b.n * 0.02, px + vec2(37.0, 53.0), 0xffffffffu, vec2(0), pt_reach_most(b_block));
                 if e.a > 0.5 {
                     bounce += pt_albedo(b) * (pt_nee_near_cap(e.rgb, b_block, PT_NEE_NEAR) - b_block);
                 }
@@ -1243,10 +1258,10 @@ fn cs_trace(@builtin(global_invocation_id) id: vec3<u32>) {
     let block = max(light_on(n, h.light, 0.0, 1.0, h.world, h.rel) - light_on(n, vec4(h.light.x, 0.0, 0.0, 0.0), 0.0, 1.0, h.world, h.rel), vec3(0.0));
     var block_vis = vec2(1.0, 0.0);
     var direct = vec3(0.0);
-    if max(block.r, max(block.g, block.b)) > 1e-4 {
+    if max(block.r, max(block.g, block.b)) > 1e-4 || (pt_reach_on() && pt.emissive > 0.0) {
         if pt.emissive > 0.0 {
             // The lamps' own light in place of the lightmap's, where a light of the list reaches.
-            let e = pt_block_direct(h.world, h.rel, n, ng, lift, px, id.y * pt.size.x + id.x, vec2<i32>(id.xy), PT_NEE_SUM * dot(block, vec3(0.2126, 0.7152, 0.0722)));
+            let e = pt_block_direct(h.world, h.rel, n, ng, lift, px, id.y * pt.size.x + id.x, vec2<i32>(id.xy), pt_reach_most(block));
             block_vis = vec2(select(0.0, 1.0, max(e.r, max(e.g, e.b)) > 0.0), e.a);
             if e.a > 0.5 {
                 // (`core:pt_nee_near_cap` 0, flags bit 12 clear: uncapped, for A/B.)

@@ -1237,6 +1237,9 @@ gpu_struct! {
         /// pyramid the pack's `fs_bloom_down`/`fs_bloom_up` drew from the world this frame, and of
         /// this frame's exposure texel (`fs_exposure`); 0 without. In the pyramid's own passes `low`
         /// is the second image they read and `strength` the seconds since the last frame.
+        /// (chiacraft) `spare`: bit 0 the last pass (a pack's tone curve), bits 1 up the second bloom
+        /// pyramid's widest level + 1 (`core:bloom_remix`, 0 none); in a down pass of that pyramid
+        /// `low` is 1.
         pub bloom: u32,
         pub exposure: u32,
     }
