@@ -397,12 +397,21 @@ const BLISS_UNITS: f32 = 41.0;
 // its multiplier 1), in our units for `hejl_bliss`'s input, which takes 0.389 of it: so the
 // average sunlit view (`EXPOSURE_REF`'s 0.35) keeps the 2.2 it had.
 fn bliss_exposure(mean: f32) -> f32 {
+    let fixed = fantasy_opt(OPT_EXPOSURE_FIXED);
+    if fixed > 0.0 {
+        // Bliss's units to ours: its curve at the average sunlit view gives 0.18 / log2(2.5 x 0.35 x 41
+        // + 1.045) x 0.62, which ours takes as 2.2.
+        return fixed * 2.2 * log2(2.5 * 0.35 * BLISS_UNITS + 1.045) / (0.18 * 0.62);
+    }
     return 2.2 * log2(2.5 * 0.35 * BLISS_UNITS + 1.045) / log2(2.5 * max(mean, 1e-6) * BLISS_UNITS + 1.045);
 }
 // Bliss's Purkinje (composite11.fsh, method): with a dark view the dim pixels slide toward its
 // rods' blue-grey (0.4 0.7 1.0 x 5 of their luma), by its rod exposure from the rods' own mean
 // (`VIEW_ROD`, `fs_exposure`'s); `x` the exposed light (`hejl_bliss`'s input), `mean` the view's luma.
 fn bliss_purkinje(x: vec3<f32>, mean: f32) -> vec3<f32> {
+    if fantasy_opt(OPT_EXPOSURE_FIXED) > 0.0 {
+        return x;
+    }
     let lb = mean * BLISS_UNITS;
     let e = 0.18 / log2(2.5 * max(lb, 1e-6) + 1.045) * 0.62;
     let rod_e = bliss_rod_exposure();
@@ -493,6 +502,9 @@ fn aces_fit(x: vec3<f32>) -> vec3<f32> {
 const OPT_PCSS: u32 = 79u;
 const OPT_CONTACT_SUN: u32 = 80u;
 const OPT_SSAO: u32 = 81u;
+// `base:look_exposure_fixed`: above 0, the chain's exposure held at this value in Bliss's units and
+// the Purkinje off (a measuring pin: Bliss's AUTO_EXPOSURE off, Purkinje_strength 0).
+const OPT_EXPOSURE_FIXED: u32 = 82u;
 // How much of the sky's light's blue goes by day, with the chain. (The sun's light is already the
 // 4300 K of Ronald's profile through the air, `sun_kelvin_linear`, since 11-06.)
 const CHAIN_AMBIENT_GREY: f32 = 0.4;
