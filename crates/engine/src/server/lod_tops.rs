@@ -154,6 +154,10 @@ pub struct DimTops {
     index_all: bool,
     /// chiacraft: the regions with an index file on disk.
     index_files: FxHashSet<IVec2>,
+    /// chiacraft: run files that were there but could not be read whole: never written over
+    /// (upstream's unreadable `lod.bin` came back empty and the next save replaced it, so a
+    /// 208,000-chunk world lost all its far data without a word).
+    unreadable: FxHashSet<IVec2>,
     /// chiacraft: the index came from `lod_index.bin`: the cubes saved unchecked are checked
     /// at the first `request` (as a rebuild does).
     recheck: bool,
@@ -764,9 +768,17 @@ impl DimTops {
         if self.dirty.is_empty() {
             return;
         }
-        let dirty = std::mem::take(&mut self.dirty);
+        let mut dirty = std::mem::take(&mut self.dirty);
         let lod = dir.join("lod");
         let _ = std::fs::create_dir_all(&lod);
+        let kept: Vec<IVec2> = dirty.iter().filter(|r| self.unreadable.contains(r)).copied().collect();
+        for r in kept {
+            dirty.remove(&r);
+            log::error!(
+                "saved LOD: not writing {}: it could not be read at load, so it is kept as it is (this run's changes there are not saved)",
+                lod.join(format!("r.{}.{}.bin", r.x, r.y)).display()
+            );
+        }
         // chiacraft (test only): an imported world stays one on the next load (`imported`).
         if self.imported {
             let _ = std::fs::write(lod.join("imported"), b"");
@@ -806,6 +818,11 @@ impl DimTops {
                     let _ = std::fs::remove_file(&path);
                     return (r, Ok(None));
                 }
+                // The size goes in front as a u32 (upstream's whole-dimension file wrapped it).
+                if b.len() > u32::MAX as usize {
+                    log::error!("saving {}: {} bytes, more than a region file holds; not written", path.display(), b.len());
+                    return (r, Ok(Some(0)));
+                }
                 let packed = lz4_flex::compress_prepend_size(&b);
                 let hash = file_hash(&packed);
                 match std::fs::write(&path, packed) {
@@ -840,20 +857,42 @@ impl DimTops {
         let t0 = std::time::Instant::now();
         let lod = dir.join("lod");
         let files = region_files(&lod, "r");
-        type Part = (IVec2, u64, Vec<(IVec2, i32, CubeTops)>);
+        // Per region: its file's hash, and its cubes or why it could not be read.
+        type Part = (IVec2, u64, Result<Vec<(IVec2, i32, CubeTops)>, String>);
         let parts: Vec<Part> = files
             .par_iter()
-            .filter_map(|(r, path)| {
-                let raw = std::fs::read(path).ok()?;
-                let b = lz4_flex::decompress_size_prepended(&raw).ok()?;
-                Some((*r, file_hash(&raw), parse_runs(b.strip_prefix(MAGIC)?, runtime_id)))
+            .map(|(r, path)| {
+                let raw = match std::fs::read(path) {
+                    Ok(raw) => raw,
+                    Err(e) => return (*r, 0, Err(e.to_string())),
+                };
+                let hash = file_hash(&raw);
+                let read = lz4_flex::decompress_size_prepended(&raw)
+                    .map_err(|e| format!("unpacking: {e}"))
+                    .and_then(|b| {
+                        let body = b.strip_prefix(MAGIC).ok_or("another layout")?;
+                        parse_runs(body, runtime_id).ok_or_else(|| "cut short".to_string())
+                    });
+                (*r, hash, read)
             })
             .collect();
         let mut cubes = FxHashMap::<_, BTreeMap<_, _>>::default();
         let mut file_hash = FxHashMap::default();
+        let mut unreadable = FxHashSet::default();
         let mut n = 0;
-        for (r, hash, list) in parts {
+        for (r, hash, read) in parts {
             file_hash.insert(r, hash);
+            let list = match read {
+                Ok(list) => list,
+                Err(why) => {
+                    log::error!(
+                        "saved LOD: {} could not be read ({why}); its far terrain is left out this run and the file is kept as it is",
+                        lod.join(format!("r.{}.{}.bin", r.x, r.y)).display()
+                    );
+                    unreadable.insert(r);
+                    continue;
+                }
+            };
             n += list.len();
             for (col, y, tops) in list {
                 cubes.entry(col).or_default().insert(y, Arc::new(tops));
@@ -864,7 +903,7 @@ impl DimTops {
         }
         let rebuild = if cubes.is_empty() { Rebuild::Ready } else { Rebuild::Deferred };
         let imported = lod.join("imported").exists();
-        DimTops { cubes: Arc::new(cubes), rebuild, file_hash, imported, ..DimTops::default() }
+        DimTops { cubes: Arc::new(cubes), rebuild, file_hash, imported, unreadable, ..DimTops::default() }
     }
 
     /// chiacraft: what the runs on disk are, every region's file hash together.
@@ -1056,7 +1095,9 @@ impl DimTops {
             })
             .collect();
         let Some(parts) = parts else {
-            log::warn!("saved LOD index in {} is missing or cut short; rebuilding it", lod.display());
+            // The index is worked out from the runs, so it is rebuilt and written again (the
+            // runs themselves are never written over unread: `unreadable`).
+            log::error!("saved LOD index in {} has a region missing or cut short; rebuilding it from the runs", lod.display());
             return;
         };
         let (mut columns, mut marks) = (FxHashMap::default(), FxHashMap::default());
@@ -1118,33 +1159,30 @@ fn take_u8(r: &mut &[u8]) -> Option<u8> {
     Some(*v)
 }
 
-/// The cubes of one run file (after `MAGIC`): as many as are whole.
-fn parse_runs(mut r: &[u8], runtime_id: &impl Fn(u32) -> u32) -> Vec<(IVec2, i32, CubeTops)> {
+/// The cubes of one run file (after `MAGIC`); none if it is cut short anywhere (upstream kept
+/// the cubes before the cut and dropped the rest without a word).
+fn parse_runs(mut r: &[u8], runtime_id: &impl Fn(u32) -> u32) -> Option<Vec<(IVec2, i32, CubeTops)>> {
     let mut out = Vec::new();
-    'cubes: while !r.is_empty() {
-        let (Some(x), Some(y), Some(z)) = (take_u32(&mut r), take_u32(&mut r), take_u32(&mut r)) else { break };
-        let Some(checked) = take_u8(&mut r) else { break };
+    while !r.is_empty() {
+        let (x, y, z) = (take_u32(&mut r)?, take_u32(&mut r)?, take_u32(&mut r)?);
+        let checked = take_u8(&mut r)?;
         let mut differs = [0u64; 4];
         for m in &mut differs {
-            let Some(v) = take_u64(&mut r) else { break 'cubes };
-            *m = v;
+            *m = take_u64(&mut r)?;
         }
         let mut at = Box::new([0u16; 257]);
         let mut runs = Vec::new();
         for i in 0..256 {
             at[i] = runs.len() as u16;
-            let Some(n) = take_u8(&mut r) else { break 'cubes };
-            for _ in 0..n {
-                let (Some(lo), Some(hi), Some(block), Some(light)) = (take_u8(&mut r), take_u8(&mut r), take_u32(&mut r), take_u32(&mut r)) else {
-                    break 'cubes;
-                };
+            for _ in 0..take_u8(&mut r)? {
+                let (lo, hi, block, light) = (take_u8(&mut r)?, take_u8(&mut r)?, take_u32(&mut r)?, take_u32(&mut r)?);
                 runs.push(Span { bottom: lo as i32, top: hi as i32, block: runtime_id(block), light });
             }
         }
         at[256] = runs.len() as u16;
         out.push((IVec2::new(x as i32, z as i32), y as i32, CubeTops { at, runs, differs, checked: checked != 0 }));
     }
-    out
+    Some(out)
 }
 
 /// chiacraft (measuring only): WEFT_LOD_SCATTER_PROBE=<n> times the scatter walk over n×n chunk
@@ -1226,4 +1264,72 @@ pub fn index_key(c: &Content, dim: u32, seed: u64) -> u64 {
         (&f.name, f.id).hash(&mut h);
     }
     h.finish()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A cube whose first column holds one run of block `block`.
+    fn cube(block: u32) -> Arc<CubeTops> {
+        let mut at = Box::new([1u16; 257]);
+        at[0] = 0;
+        Arc::new(CubeTops { at, runs: vec![Span { bottom: 0, top: 15, block, light: 0 }], differs: [0; 4], checked: true })
+    }
+
+    fn put(t: &mut DimTops, col: IVec2, y: i32, block: u32) {
+        Arc::make_mut(&mut t.cubes).entry(col).or_default().insert(y, cube(block));
+        t.dirty.insert(region(col));
+    }
+
+    fn temp(name: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("weft-lod-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        dir
+    }
+
+    #[test]
+    fn runs_round_trip_one_file_per_region() {
+        let dir = temp("regions");
+        let mut t = DimTops::default();
+        put(&mut t, IVec2::new(0, 0), 3, 7);
+        put(&mut t, IVec2::new(40, -1), -2, 9);
+        t.write(&dir, &mut |s| s);
+        assert!(dir.join("lod/r.0.0.bin").is_file());
+        assert!(dir.join("lod/r.1.-1.bin").is_file());
+        let back = DimTops::read(&dir, &|s| s);
+        assert!(back.unreadable.is_empty());
+        assert_eq!(back.cubes[&IVec2::new(0, 0)][&3].column(0)[0].block, 7);
+        assert_eq!(back.cubes[&IVec2::new(40, -1)][&-2].column(0)[0].block, 9);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A region file that cannot be read is said so and never written over (upstream's came
+    /// back empty and the next save replaced it).
+    #[test]
+    fn unreadable_region_survives_the_next_save() {
+        let dir = temp("corrupt");
+        let mut t = DimTops::default();
+        put(&mut t, IVec2::new(0, 0), 3, 7);
+        put(&mut t, IVec2::new(40, 0), 1, 9);
+        t.write(&dir, &mut |s| s);
+        let bad = dir.join("lod/r.0.0.bin");
+        let good = std::fs::read(&bad).unwrap();
+        // Cut short: the size in front still says the whole.
+        let cut = good[..good.len() / 2].to_vec();
+        std::fs::write(&bad, &cut).unwrap();
+        let mut back = DimTops::read(&dir, &|s| s);
+        assert!(back.unreadable.contains(&IVec2::new(0, 0)));
+        assert!(!back.cubes.contains_key(&IVec2::new(0, 0)));
+        assert_eq!(back.cubes[&IVec2::new(40, 0)][&1].column(0)[0].block, 9);
+        // A cube saved there this run: the file stays as it was.
+        put(&mut back, IVec2::new(1, 1), 0, 11);
+        put(&mut back, IVec2::new(41, 0), 0, 12);
+        back.write(&dir, &mut |s| s);
+        assert_eq!(std::fs::read(&bad).unwrap(), cut);
+        // The readable region was written with its new cube.
+        let again = DimTops::read(&dir, &|s| s);
+        assert!(again.cubes.contains_key(&IVec2::new(41, 0)));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
