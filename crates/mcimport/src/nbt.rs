@@ -50,6 +50,13 @@ impl Tag {
         }
     }
 
+    pub fn bytes(&self) -> &[u8] {
+        match self {
+            Tag::Bytes(b) => b,
+            _ => &[],
+        }
+    }
+
     pub fn longs(&self) -> &[i64] {
         match self {
             Tag::Longs(l) => l,
