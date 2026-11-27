@@ -2998,7 +2998,7 @@ fn light_on_bliss(n: vec3<f32>, light: vec4<f32>, shadow: f32, ao: f32, pos: vec
         held = bliss_held_light(rel);
     }
     let look = normalize(rel + vec3(0.0, 1e-6, 0.0));
-    let floor_light = vec3(max(bliss_min_light(), brightness_curve(scene.light.x) * 0.25)) * (1.0 + 0.7 * dot(n, look));
+    let floor_light = vec3(max(bliss_min_light(), dimension_floor())) * (1.0 + 0.7 * dot(n, look));
     let blocks = bliss_block_light(max(light.yzw, held));
     // A plant's blade takes the sun by its own face (`BLADE_N`, toward the eye), the sky still as
     // the ground's (Bliss: the sun's NdotL on the blade's own normal, only the sky facing forced for
@@ -3082,7 +3082,7 @@ fn light_round(light: vec4<f32>, pos: vec3<f32>, rel: vec3<f32>) -> vec3<f32> {
     NIGHT_SKY_SHARE = night_sky_share(c, blocks);
     c += blocks;
     if land_from_sky() {
-        c += vec3(max(bliss_min_light(), brightness_curve(scene.light.x) * 0.25));
+        c += vec3(max(bliss_min_light(), dimension_floor()));
     } else {
         c += vec3(max(brightness_curve(scene.light.x) * 0.25, mix(0.006, 0.03, scene.light.y)));
     }
@@ -3110,6 +3110,14 @@ fn light_weather(light: vec4<f32>, rel: vec3<f32>) -> vec3<f32> {
     let blocks = bliss_block_light(light.yzw);
     NIGHT_SKY_SHARE = night_sky_share(c, blocks);
     return c + blocks;
+}
+// A dimension's own ambient light as a floor (the Nether's, the End's), where the land is lit from
+// the physical sky. The engine keeps `scene.light.x` at 0.04 at least (environment.rs), so the
+// overworld's ambient 0 gave a grey floor of 0.0026 under every surface, ten times Bliss's minimum
+// light and more than the night's whole sky light: the night land lit neutral grey where Bliss's is
+// deep blue, the badlands' terracotta still red (nx3 debug 2, 11-27), shut rooms' corners lifted.
+fn dimension_floor() -> f32 {
+    return select(0.0, brightness_curve(scene.light.x) * 0.25, scene.light.x > 0.0401);
 }
 // Bliss's minimum light in ours: max(0.01, night vision x 0.1) of its lighting units, / 41; the
 // Brightness setting above its middle counts as night vision.

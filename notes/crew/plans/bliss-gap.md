@@ -1138,3 +1138,17 @@ Leads from m1, after a look in the region files:
   | 4-storeroom_night | 5.5 / 0.830 | 5.5 / 0.829 | indoors, unchanged |
 
   The night sky is Bliss's. At the lighthouse, the sky and the sea fog took Bliss's deep blue. Still apart: our tower is lit pale (row 946), and the land and cliff tops stay warm red-brown where Bliss's go dark blue (mx_night's terracotta, the lighthouse cliff's top). That is how the surface takes the light, not the sky light. Next.
+- **The warm night land, found: a grey floor (nx3, 11-27; fixed exposure 1.733253, summer 11; patches at mx_night, linear).**
+  - Ruled out first:
+    - The moon: Bliss's direct light is lightCol / 80 = 0.041 / 0.055 / 0.093 (tex4cap texel (6,37), composite1.fsh:908), ours `land_sun` x 41 = 0.041 / 0.057 / 0.096.
+    - The albedo: at noon (m2b against m2) the terracotta patches are 1.00-1.16 x Bliss's in every channel.
+    - Purkinje: off on both sides (Purkinje_strength 0, the compare pins).
+    - Bliss's indirect formula (doIndirectLighting): the same as ours.
+  - The split: ours debug 2 (sky alone, on white) at the terracotta is near neutral, lin 0.149 / 0.174 / 0.350. Bliss's debug_INDIRECT is deep blue, 0.006 / 0.022 / 0.209: 25x our red, with the sky texel itself matching (cap4).
+  - Cause: `light_on_bliss`'s floor, max(Bliss's minimum light, brightness_curve(scene.light.x) x 0.25). `scene.light.x` is the dimension's ambient, which the engine keeps at 0.04 at least (environment.rs:190) even for the overworld's 0. So a grey 0.0026 lay under every surface: 10x Bliss's minimum light (0.01 / 41) and more than the night's whole sky light.
+  - Fix: `dimension_floor()`, the ambient floor only where a dimension has its own (above the clamp). Also in `light_round`'s land-from-sky branch. nx4 (nx2's poses) on it; the storeroom's lifted corners may be the same floor.
+- **cs8: the upper layer alone at 10 spots 10 km apart (11-27; cs8_sheet.png opened full size).**
+  - Cover over the 30 looks: Bliss 0.12, ours 0.42. Not sampling.
+  - Offline, the "up" look itself (70° fov from y 260, slanted rays, 15/sqrt(2^y) steps, 40 spots; scratchpad l1up.py): Bliss's formula over its texture 0.20, ours over our noise 0.13 (alpha > 0.05). So our shader draws about 3x its own formula's cover in the game. Its code reads the same as the simulation (noise, hash, cover, erosion, march).
+  - Ours, seen full size: a smooth deck with contour rings in its thin parts and smeared, outlined shapes. Bliss: scattered cumulus.
+  - Next, cs9 (ours only): cs8's first 3 spots as they were, then with core:cloud_res 1 (full-res trace, no half-res resolve). cs9r: the same with the shader clock running (--record 1): are the rings the march's frozen dither?
