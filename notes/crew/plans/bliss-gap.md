@@ -883,6 +883,23 @@ Ronald (via the Manager): score more than the 12 demo poses; the stage-2 matrix'
 
 Run m1 = the baseline (Bliss and ours). From then on, every score reports both series' means side by side.
 
+**m1 (11-26, deploy-17, vs Bliss m1): mean dE 18.6, SSIM 0.640** (demo series at the same time, g10: 14.7 / 0.763). Pairs in `images/bliss-parity/2026-11-26/m1_pairs`.
+
+| shot | dE | SSIM | seen full size |
+|---|---|---|---|
+| noon | 14.6 | 0.634 | |
+| dawn | 26.4 | 0.816 | Bliss's sun sits behind a bright cumulus deck; our sky is clear blue with a hard sun disc and cooler, darker shade |
+| dawn_vista | 26.1 | 0.630 | |
+| forest | 19.2 | 0.413 | same geometry; ours more cyan-teal on the right leaves and a lighter top-centre block |
+| night | 11.1 | 0.808 | |
+| night_sky | 9.6 | 0.835 | |
+| rain | 34.8 | 0.327 | ours: thick white-tan fog over everything, a snowy peak and bright streaks; Bliss: dark grey sky with sun shafts, clear land to the horizon, no visible streaks |
+| rain_ground | 15.4 | 0.536 | |
+| water | 20.2 | 0.512 | ours has a tall fogged wall left of centre that Bliss doesn't (open river with trees): far-grid/import suspect, debug 7 next; plus heavy warm haze |
+| cave | 8.2 | 0.890 | |
+
+Leads from m1: rain fog density and colour (largest single gap), cloud cover at dawn (weather/cloud pins), the water pose's phantom wall.
+
 ## Open leads (11-26)
 
 - **Coast south's mid hill (~200-256 blocks out).** In Bliss b1 its camera-facing sides are dark grey-purple, with only the tops lit. In ours (g5, g6, and v1 at 16 chunks) the same sides are lit warm tan/terracotta. The trees on it are tall green boxes in ours but acacia and jungle shapes in Bliss. Both runs use 16 view chunks; Bliss's v1 (DH 16) fogs it out at the border.
