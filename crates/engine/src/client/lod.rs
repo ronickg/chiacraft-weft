@@ -1629,6 +1629,9 @@ impl Lod {
         }
         render.far_lod.collect(gpu);
         if reach == 0 {
+            // chiacraft: no mask left behind, so `plain_fog` (world.wgsl) is vanilla's again; with
+            // far terrain turned off its old half kept Distant Horizons' fog over the cubes alone.
+            render.lod_half = 0;
             self.dim = u32::MAX;
             self.terrain = None;
             self.baking = None;
