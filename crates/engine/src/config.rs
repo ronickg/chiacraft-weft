@@ -671,6 +671,10 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
         // weight, and merges last frame's and two neighbours' before its one shadow ray; less noise
         // with many lamps for the same rays. Live.
         number("core:pt_restir", ck::BOOL, 1.0, 0.0, 1.0, 1.0),
+        // chiacraft: the reuse keeps a lamp its surface can't see at weight 0 (visibility reuse),
+        // so only lamps that light something carry on to the next frame and the neighbours. For
+        // A/B against the plain reuse. Live.
+        number("core:pt_restir_vis", ck::BOOL, 1.0, 0.0, 1.0, 1.0),
         // chiacraft: the surface each bounce meets fills its own cell of the radiance cache from one
         // more ray, so the light past one bounce (the sun's off the floor, a fire's off the walls)
         // reaches surfaces the eye doesn't see: 0 off, 1 from one pixel in 16 a frame, 2 one in 4
