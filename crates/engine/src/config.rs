@@ -698,6 +698,9 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
         // list (each cube lists its own 48): counted across a cube's edge, the spatial reuse settled
         // the storeroom at a sixth of no reuse (d16). For A/B. Live.
         number("core:pt_restir_lists", ck::BOOL, 1.0, 0.0, 1.0, 1.0),
+        // chiacraft: each draw of the lamps' light capped at 1.25 times the lightmap's block light
+        // there (`pt_nee_near_cap`); 0 uncapped. For A/B (d18: the reuse's halves differ). Live.
+        number("core:pt_nee_near_cap", ck::BOOL, 1.0, 0.0, 1.0, 1.0),
         // chiacraft: the surface each bounce meets fills its own cell of the radiance cache from one
         // more ray, so the light past one bounce (the sun's off the floor, a fire's off the walls)
         // reaches surfaces the eye doesn't see: 0 off, 1 from one pixel in 16 a frame, 2 one in 4
