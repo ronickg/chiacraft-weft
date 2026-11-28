@@ -212,13 +212,24 @@ var<private> PT_BOUNCE_CACHED: f32 = 0.0;
 // A bounce's or a reflection's hit with its texture's maps (`base:mat_pt_maps`, with the normal
 // maps on): its normal-mapped normal (xyz) and the map's AO (w), as the G-buffer gives the primary
 // hit. Without it a bumpy wall seen in a mirror or lighting the floor was flat (RTX parity, 11-27).
-// The maps' mip by how far the hit is from the eye, as `rt_hit`'s colour.
+// The maps' mip by how far the hit is from the eye, as `rt_hit`'s colour. Its material in `PT_HIT_M`
+// for the shine (`pt_lit`).
+var<private> PT_HIT_M: Mat;
 fn pt_hit_mat(b: RtHit) -> vec4<f32> {
-    if b.layer == 0xFFFFFFFFu || b.lod || fantasy_opt(OPT_MAT_PT_MAPS) < 0.5 || fantasy_opt(OPT_MAT_NORMALS) < 0.5 {
+    PT_HIT_M = mat_none();
+    if b.layer == 0xFFFFFFFFu || b.lod || fantasy_opt(OPT_MAT_PT_MAPS) < 0.5 {
         return vec4(b.n, 1.0);
     }
     let lod = clamp(log2(max(length(b.rel) * 0.045, 1.0)), 0.0, 5.0);
-    let m = mat_at_lod(b.layer, b.uv, lod, b.albedo.rgb);
+    var m = mat_at_lod(b.layer, b.uv, lod, b.albedo.rgb);
+    if fantasy_opt(OPT_MAT_SPECULAR) < 0.5 {
+        m.has = false;
+        m.metal = 0.0;
+    }
+    PT_HIT_M = m;
+    if fantasy_opt(OPT_MAT_NORMALS) < 0.5 {
+        return vec4(b.n, 1.0);
+    }
     if !m.has || m.n.z > 0.9999 {
         return vec4(b.n, m.ao);
     }
@@ -231,7 +242,10 @@ fn pt_hit_mat(b: RtHit) -> vec4<f32> {
     return vec4(n, m.ao);
 }
 
-fn pt_lit(b: RtHit, l: vec3<f32>, u: vec2<f32>) -> vec3<f32> {
+// `dir`: the way the ray came (unit). `a_min`: the least roughness its shine takes (a diffuse
+// bounce's hit gets a floor, path regularisation, so a sharp highlight met by a random ray doesn't
+// sparkle frame to frame; a mirror's hit its own).
+fn pt_lit(b: RtHit, l: vec3<f32>, u: vec2<f32>, dir: vec3<f32>, a_min: f32) -> vec3<f32> {
     var s = 0.0;
     if dot(b.n, l) > 0.0 && light_strength() > 0.0 {
         s = dot(rt_sun(b.rel, b.n, l, false), vec3(1.0 / 3.0)) * models_shadow(b.rel, b.n) * cloud_shadow(b.rel);
@@ -239,12 +253,35 @@ fn pt_lit(b: RtHit, l: vec3<f32>, u: vec2<f32>) -> vec3<f32> {
     let c = pt_cached(b.world, b.n, length(b.rel), u);
     PT_BOUNCE_CACHED = c.a;
     let nm = pt_hit_mat(b);
+    let m = PT_HIT_M;
+    // The hit's own shine (its `_s` map: smoothness, F0, metals): the sun's highlight, GGX with
+    // Smith's visibility, as the primary hit's; a metal's diffuse halved as the world's `opaque`.
+    // Its mirrored surroundings would take one more ray: not traced.
+    var shine = vec3(0.0);
+    var keep = 1.0;
+    if m.has && s > 0.0 {
+        let v = -dir;
+        let n = nm.xyz;
+        let ndl = max(dot(n, l), 0.0);
+        let ndv = max(dot(n, v), 1e-4);
+        if ndl > 0.0 {
+            let hv = normalize(v + l);
+            let ndh = max(dot(n, hv), 0.0);
+            let a = max(m.rough, a_min);
+            let a2 = max(a * a, 0.0009);
+            let dd = ndh * ndh * (a2 - 1.0) + 1.0;
+            let vis = 0.5 / max(ndl * sqrt(ndv * ndv * (1.0 - a2) + a2) + ndv * sqrt(ndl * ndl * (1.0 - a2) + a2), 1e-4);
+            let f0 = select(m.f0, pt_albedo(b), m.metal > 0.5);
+            shine = min(a2 / (3.14159265 * dd * dd) * vis, 60.0) * pt_schlick(f0, max(dot(v, hv), 0.0)) * ndl * palette().sun * light_strength() * s;
+        }
+        keep = 1.0 - 0.5 * m.metal;
+    }
     // Debug view 24: the picture with the cache unread (each bounce hit lit from its lightmap, one
     // bounce): against view 0, the cache's share, the light past the first bounce.
     if c.a > 0.5 && pt.debug != 24u {
-        return pt_albedo(b) * nm.w * (pt_light_on(nm.xyz, vec4(0.0, b.light.yzw), s, b.world, b.rel) + c.rgb);
+        return pt_albedo(b) * nm.w * keep * (pt_light_on(nm.xyz, vec4(0.0, b.light.yzw), s, b.world, b.rel) + c.rgb) + shine;
     }
-    return pt_albedo(b) * nm.w * pt_light_on(nm.xyz, b.light, s, b.world, b.rel);
+    return pt_albedo(b) * nm.w * keep * pt_light_on(nm.xyz, b.light, s, b.world, b.rel) + shine;
 }
 
 // Folds each cell's sums into its light (more samples this frame, a bigger step; never under 1/24,
@@ -1019,7 +1056,7 @@ fn cs_trace(@builtin(global_invocation_id) id: vec3<u32>) {
     var bounce = vec3(0.0);
     var diffuse_t = PT_SKY_T;
     if b.hit {
-        bounce = pt_lit(b, l, pt_noise(px + vec2(3.0, 11.0)));
+        bounce = pt_lit(b, l, pt_noise(px + vec2(3.0, 11.0)), bdir, 0.3);
         // Stage 2 step 2 (`core:pt_bounce_lights`, flags bit 0): the surface met is lit by the
         // lamps as the pixel is (`pt_block_direct`: its own shadow ray), in place of its lightmap's
         // block light; a lamp's own block met gives its glow. The wall a fire lights lights the floor.
@@ -1096,7 +1133,7 @@ fn cs_trace(@builtin(global_invocation_id) id: vec3<u32>) {
         let b2 = rt_hit(b.rel + blift, d2, 96.0, 2.0);
         var in2 = vec3(0.0);
         if b2.hit {
-            in2 = pt_lit(b2, l, pt_noise(px + vec2(41.0, 13.0)));
+            in2 = pt_lit(b2, l, pt_noise(px + vec2(41.0, 13.0)), d2, 0.3);
         } else {
             in2 = max(light_on(d2, vec4(1.0, 0.0, 0.0, 0.0), 0.0, 1.0, b.world, b.rel) - light_on(d2, vec4(0.0), 0.0, 1.0, b.world, b.rel), vec3(0.0));
         }
@@ -1167,7 +1204,7 @@ fn cs_trace(@builtin(global_invocation_id) id: vec3<u32>) {
             var seen = sky_color(dir);
             specular_t = PT_SKY_T;
             if m.hit {
-                seen = haze_lit(pt_lit(m, l, pt_noise(px + vec2(13.0, 2.0))), dir * m.t, m.light.x);
+                seen = haze_lit(pt_lit(m, l, pt_noise(px + vec2(13.0, 2.0)), dir, a), dir * m.t, m.light.x);
                 specular_t = m.t;
             }
             env = mix(seen, env, smoothstep(0.1, 0.5, a));

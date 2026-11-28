@@ -750,6 +750,9 @@ fn shade_soft_lit(in: VOut, albedo_in: vec4<f32>, soft: f32) -> vec4<f32> {
     // without maps are as before.
     let mat = shade_mat(in, albedo_in.rgb);
     let n = mat_normal(mat, n0, in.rel, fract(in.uv));
+    let dnx = dpdx(n);
+    let dny = dpdy(n);
+    MAT_NVAR = min(0.5 * (dot(dnx, dnx) + dot(dny, dny)), 0.18);
     let ao = mix(in.ao, 1.0, soft) * mat.ao;
     var albedo = albedo_in;
     // Snow lying on the tops of blocks and leaves (not on plants, which it buries). The biome's
@@ -956,6 +959,9 @@ fn shade_mat(in: VOut, albedo: vec3<f32>) -> Mat {
     }
     // The settings (`base:mat_normals`, `base:mat_specular`): off, the faces flat and unshaded by
     // the map, or every texel rough stone (no shine, as a texture without maps).
+    if dot(POM_WALL, POM_WALL) > 0.5 {
+        m.n = POM_WALL;
+    }
     if fantasy_opt(OPT_MAT_NORMALS) < 0.5 {
         m.n = vec3(0.0, 0.0, 1.0);
         m.ao = 1.0;
@@ -978,6 +984,15 @@ fn shade_mat(in: VOut, albedo: vec3<f32>) -> Mat {
 var<private> MAT_UV: vec2<f32> = vec2(0.0);
 var<private> MAT_LOD: f32 = -1.0;
 var<private> POM_SUN: f32 = 1.0;
+// Sharp parallax's wall (`base:mat_pom_sharp`): where the ray met a texel's side, that side's normal in
+// the texture's frame (x along u, y along v, as `Mat.n`), which `shade_mat` takes for the map's; zero
+// elsewhere.
+var<private> POM_WALL: vec3<f32> = vec3(0.0);
+// The mapped normal's change across the pixel (Tokuyoshi and Kaplanyan 2021, geometric specular
+// anti-aliasing: 2 x 0.25 x (|dn/dx|^2 + |dn/dy|^2), at most 0.18), added to the highlight's
+// alpha^2 in `mat_shine`: bevels a pixel or less wide (the iron block's edges) sparkled.
+var<private> MAT_NVAR: f32 = 0.0;
+var<private> MAT_UV_SHARP: vec2<f32> = vec2(0.0);
 
 // The parallax level (`base:mat_pom`): 0 off, 1 low, 2 high, 3 ultra.
 fn pom_level() -> u32 {
@@ -1046,7 +1061,71 @@ fn pom_uv(in: VOut, du: vec2<f32>, dv: vec2<f32>) -> vec2<f32> {
     var f = 0.0;
     var h_prev = 1.0;
     var f_hit = -1.0;
+    // Sharp (`base:mat_pom_sharp`, on as made): the height read texel by texel as the pixel art draws
+    // it, the ray walked cell to cell across the texel grid at the mip (Amanatides and Woo's grid
+    // walk; Complementary's and Shrimple's sharp parallax): each texel a flat-topped column, the hit
+    // exact, on its top (the map's normal) or on its side (the side's normal, `POM_WALL`). Marched in
+    // even steps, the side walls of pits and cracks came out as stacked slices (mm3 shots, 11-27).
+    if fantasy_opt(OPT_MAT_POM_SHARP) > 0.5 {
+        let li = floor(lod);
+        let cells = max(in.size / exp2(li), 1.0);
+        let p0 = in.uv * cells;
+        let dd = span * cells;
+        var cell = floor(p0);
+        let sgn = vec2(select(-1.0, 1.0, dd.x >= 0.0), select(-1.0, 1.0, dd.y >= 0.0));
+        let inv = vec2(select(1e30, 1.0 / abs(dd.x), abs(dd.x) > 1e-6), select(1e30, 1.0 / abs(dd.y), abs(dd.y) > 1e-6));
+        var t_max = vec2(
+            select(p0.x - cell.x, cell.x + 1.0 - p0.x, dd.x >= 0.0) * inv.x,
+            select(p0.y - cell.y, cell.y + 1.0 - p0.y, dd.y >= 0.0) * inv.y,
+        );
+        var f_in = 0.0;
+        var axis = -1;
+        for (var i = 0; i < rolled(64); i++) {
+            if f32(i) >= top {
+                break;
+            }
+            let h = mat_height(ni, fract((cell + 0.5) / cells), li);
+            let f_out = min(min(t_max.x, t_max.y), 1.0);
+            if 1.0 - f_in <= h {
+                // Below this texel's top as it came in: its side (or the face itself, first cell).
+                f_hit = f_in;
+                if axis == 0 {
+                    POM_WALL = vec3(-sgn.x, 0.0, 0.0);
+                } else if axis == 1 {
+                    POM_WALL = vec3(0.0, -sgn.y, 0.0);
+                }
+                break;
+            }
+            if 1.0 - f_out <= h {
+                f_hit = 1.0 - h;
+                break;
+            }
+            if f_out >= 1.0 {
+                break;
+            }
+            f_in = f_out;
+            if t_max.x < t_max.y {
+                cell.x += sgn.x;
+                t_max.x += inv.x;
+                axis = 0;
+            } else {
+                cell.y += sgn.y;
+                t_max.y += inv.y;
+                axis = 1;
+            }
+        }
+        if f_hit < 0.0 {
+            f_hit = 1.0;
+        }
+        // Inside the cell it met (on a side, the boundary would read either neighbour).
+        let ph = clamp(p0 + dd * f_hit, cell + 0.002, cell + 0.998);
+        f = -1.0;
+        MAT_UV_SHARP = pom_wrap(ph / cells);
+    }
     for (var i = 0; i < rolled(64); i++) {
+        if f < 0.0 {
+            break;
+        }
         if f32(i) >= steps {
             break;
         }
@@ -1068,7 +1147,7 @@ fn pom_uv(in: VOut, du: vec2<f32>, dv: vec2<f32>) -> vec2<f32> {
     if f_hit < 0.0 {
         f_hit = 1.0;
     }
-    let uv = pom_wrap(in.uv + span * f_hit);
+    let uv = select(pom_wrap(in.uv + span * f_hit), MAT_UV_SHARP, f < 0.0);
     // The texels' own shadow (High on): from the hit up toward the sun, the highest a texel stands
     // over the ray darkens it, softly (Complementary's 1 - 4 * rise per step).
     let l = light_dir();
@@ -1157,7 +1236,7 @@ fn mat_shine(in: VOut, m_in: Mat, n: vec3<f32>, albedo: vec3<f32>, light: vec3<f
     let ndv = max(dot(n, v), 1e-4);
     let ndh = max(dot(n, h), 0.0);
     let a = max(m.rough, 0.03);
-    let a2 = a * a;
+    let a2 = min(a * a + MAT_NVAR, 1.0);
     let dd = ndh * ndh * (a2 - 1.0) + 1.0;
     let d = a2 / (3.14159265 * dd * dd);
     let vis = 0.5 / max(ndl * sqrt(ndv * ndv * (1.0 - a2) + a2) + ndv * sqrt(ndl * ndl * (1.0 - a2) + a2), 1e-4);

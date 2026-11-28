@@ -120,6 +120,8 @@ const TABLE: &[(&str, f64, f64, f64)] = &[
     // Estimates until measured: one more ray per subsurface pixel lit from behind; the maps read at
     // each bounce and reflection hit.
     ("mat_sss", 1.0, 0.05, f64::NAN),
+    // Texel by texel walks fewer cells than the even steps: about the same.
+    ("mat_pom_sharp", 1.0, 0.0, f64::NAN),
     ("pt_mat_maps", 1.0, 0.3, f64::NAN),
 ];
 
