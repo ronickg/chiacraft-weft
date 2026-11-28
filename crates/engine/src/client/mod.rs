@@ -3919,7 +3919,12 @@ impl Client {
             cloud_moved: [0.0; 4],
             // On the real clock (`shaders::clock`): tests pin the shaders' time, and a fireball's
             // countdown and a shower's streaks stood still in their shots.
-            sky_event: [self.sky_event.0 as f32, self.sky_event.1, crate::shaders::clock() - self.sky_event.2, 0.0],
+            sky_event: [
+                self.sky_event.0 as f32,
+                self.sky_event.1,
+                crate::shaders::clock() - self.sky_event.2,
+                (self.smooth_time() % 2_400_000.0) as f32,
+            ],
             sky_landing: match self.sky_landing {
                 Some((at, when)) => (at - cam.pos)
                     .as_vec3()

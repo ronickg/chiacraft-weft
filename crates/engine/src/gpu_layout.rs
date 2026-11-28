@@ -818,7 +818,9 @@ gpu_struct! {
         pub cloud_moved: [f32; 4],
         /// What happens in the sky (chiacraft, a mod's `set_sky_event`): x the kind
         /// (`weft_abi::sky_event`: 0 none, 1 blood moon, 2 meteors, 3 fireball, 4 aurora storm),
-        /// y how strongly (0..1), z seconds since it began, w unused.
+        /// y how strongly (0..1), z seconds since it began; w the world's ticks within its last
+        /// 100 days (time of day + (day mod 100) x 24000, with the fraction): Bliss's cloud clock,
+        /// which the shaders' tick count (`light.z`, mod 2^20) cannot give.
         pub sky_event: [f32; 4],
         /// What falls from the sky (a mod's `sky_landing`): xyz where it lands (camera relative),
         /// w seconds until it does (negative after; -1e6 when nothing falls).

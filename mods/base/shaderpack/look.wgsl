@@ -2520,8 +2520,23 @@ fn bc_density(layer: u32) -> f32 {
     return select(select(mix(0.1, 0.05, r), mix(0.5, 0.0, r) * look_opt(OPT_CLOUD_L1_DENSITY, 1.0), layer == 1u), mix(0.5, 1.0, r), layer == 0u);
 }
 // The wind's drift in blocks: Bliss's (ticks / 24 in its sample space, a quarter of the world's).
+// How far the clouds drifted (blocks): Bliss's cloud_movement, (worldTime + (worldDay mod 100) x
+// 24000) / 24 in its quarter-block samples (volumetricClouds.glsl:52), so /6 here.
+// `base:look_cloud_clock` 1 (Bliss, default) reads that clock (`scene.sky_event.w`); 2 as made, the
+// shaders' tick count (days and all, mod 2^20): at /season summer 8, about day 20, the low cumulus
+// stood ~80 000 blocks from Bliss's day 0 and every comparison view saw another part of the sky,
+// and the whole sky jumped every ~43.7 days (bliss_source_diff section 5, 11-28).
+// `base:look_cloud_day` d + 1 pins the clock's day to d (rf's Bliss: day 0, so 1); 0 the world's.
 fn bc_drift() -> f32 {
-    return scene.light.z / 6.0;
+    if look_opt(OPT_CLOUD_CLOCK, 1.0) > 1.5 {
+        return scene.light.z / 6.0;
+    }
+    var clock = scene.sky_event.w;
+    let day = look_opt(OPT_CLOUD_DAY, 0.0);
+    if day >= 1.0 {
+        clock = clock % 24000.0 + f32(u32(day - 1.0) % 100u) * 24000.0;
+    }
+    return clock / 6.0;
 }
 // Its noise texture's channels in ours: R a smooth noise low in its range (mean 0.236, 5 / 95 % at
 // 0.008 / 0.455), B a smooth one about the middle (0.5, sd 0.18); measured on it, 11-25. Our
@@ -3820,6 +3835,9 @@ const OPT_CLOUD_CUT: u32 = 121u;
 const OPT_FOG_CLOUD_SPAN: u32 = 122u;
 // Row 3 (sunlit slate's cyan): Bliss's sky-mirror rule in `mat_shine`, 1 Bliss (default), 2 as made.
 const OPT_MAT_SKY_BLISS: u32 = 123u;
+// Bliss's cloud clock and its pinned day (bliss_source_diff section 5).
+const OPT_CLOUD_CLOCK: u32 = 124u;
+const OPT_CLOUD_DAY: u32 = 125u;
 fn jitter_px(clip: vec4<f32>) -> vec2<f32> {
     let uv = vec2(clip.x, -clip.y) / max(clip.w, 1e-4) * 0.5 + 0.5;
     var size = vec2(2048.0, 1152.0);
