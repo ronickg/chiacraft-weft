@@ -1828,7 +1828,7 @@ const RT_ALPHA_MIP: f32 = 2.0;
 // Whether real cubes stand in the column of the distant terrain's hit at `rel` (`Lod::mask`):
 // then the tile isn't there.
 fn rt_lod_hidden(rel: vec3<f32>) -> bool {
-    let half = i32(g.extra.w & 0xFFFFFFu);
+    let half = i32(g.extra.w & 0x7FFFFFu);
     let d = vec2<i32>(floor((rel.xz + g.cam_frac.xz) / 16.0));
     if abs(d.x) <= half && abs(d.y) <= half {
         let col = d + g.cam_cube.xz;

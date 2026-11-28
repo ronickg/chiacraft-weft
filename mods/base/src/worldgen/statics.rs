@@ -78,6 +78,14 @@ pub static SEQUOIA_GROVE: Biome = Biome::named("sequoia_grove");
 /// Old-growth forest (`base_api::land::OLD_GROWTH_AREA`): the closed canopy of old oaks in
 /// Bliss's comparison shots, rivers and lakes through it.
 pub static OLD_GROWTH_FOREST: Biome = Biome::named("old_growth_forest");
+/// Import only (`mcimport::map::biome`, lod-ab 11-28): Minecraft biomes ours has no match for, so
+/// a Minecraft world keeps their colours (`seasons::mc_foliage`). No rule places them in our
+/// worldgen. The `_dark` swamps are the columns where Minecraft's swamp grass noise gives its
+/// darker 0x4c763c (`mcimport::swamp`).
+pub static MC_SWAMP_DARK: Biome = Biome::named("mc_swamp_dark");
+pub static MC_MANGROVE_SWAMP: Biome = Biome::named("mc_mangrove_swamp");
+pub static MC_MANGROVE_SWAMP_DARK: Biome = Biome::named("mc_mangrove_swamp_dark");
+pub static MC_CHERRY_GROVE: Biome = Biome::named("mc_cherry_grove");
 pub static OCEAN: Biome = Biome::named("ocean");
 /// Warm shallow seas (`base_api::land::REEF_*`): the lagoon along the shore, the reef farther out.
 pub static LAGOON: Biome = Biome::named("lagoon");
