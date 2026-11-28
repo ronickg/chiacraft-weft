@@ -319,6 +319,16 @@ impl GameTextures {
         self.inner.borrow().mat_buffer
     }
 
+    /// Material maps for a texture made outside the table (chiacraft: an entity skin's), by its
+    /// bindless color index: its specular and normal maps' indexes, written with the next flush.
+    pub fn set_extra_mat(&self, gpu: &mut dyn Backend, color: u32, mat: [u32; 2]) {
+        let mut i = self.inner.borrow_mut();
+        set_mat(&mut i.mat_map, color, mat);
+        i.glow_dirty = true;
+        drop(i);
+        self.flush_glow(gpu);
+    }
+
     /// Changes whenever textures were loaded, so tables built from them can be redone.
     pub fn generation(&self) -> u64 {
         self.inner.borrow().generation

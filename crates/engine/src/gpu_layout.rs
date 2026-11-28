@@ -1385,6 +1385,8 @@ bindings! {
         // The same bones last frame, at the same indices, taking this frame's camera-relative
         // positions (this frame's where an entity is new), for the motion image.
         PREV_BONES "prev_bones": "array<Bone>",
+        // As the world's (chiacraft): skins with LabPBR maps beside them read them (`mat_at`).
+        MAT_MAP "mat_map": "array<u32>",
     }
     particle "particle.wgsl" {
         PARTICLES "particles": "array<Particle>",
@@ -1662,7 +1664,7 @@ pub fn prelude(shader: &str, common: &str) -> String {
         s.push_str(if RT_PRELUDE.load(std::sync::atomic::Ordering::Relaxed) { RT_SUN } else { RT_SUN_OFF });
     }
     // Items from block textures read the same maps (chiacraft, `entity.wgsl`).
-    if shader == "entity.wgsl" {
+    if shader == "entity.wgsl" || shader == "model.wgsl" {
         s.push_str(MAT_AT);
     }
     // The ground map (`core:ground_map`) in the world shader only while it is on, so a pack can
