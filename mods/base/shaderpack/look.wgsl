@@ -3841,6 +3841,9 @@ const OPT_CLOUD_DAY: u32 = 125u;
 // Bliss's cloudy fog is fixed in the world (overworld_fog.glsl:30-34: no drift); ours slid with the wind.
 // `base:look_fog_still` 1 Bliss (default), 2 as made (bliss_source_diff section 6, 11-28).
 const OPT_FOG_STILL: u32 = 126u;
+// Bliss sharpens (CAS) and then saturates (composite12.fsh:126-147); we saturated, then sharpened.
+// `base:look_sharpen_first` 1 Bliss's order (default), 2 as made (bliss_source_diff section 6, 11-28).
+const OPT_SHARPEN_FIRST: u32 = 127u;
 fn fog_drift() -> vec3<f32> {
     if look_opt(OPT_FOG_STILL, 1.0) < 1.5 {
         return vec3(0.0);
@@ -5047,6 +5050,14 @@ fn display(c: vec3<f32>) -> vec3<f32> {
 }
 
 // The picture finished: exposure, the tone curve and the grade, from linear light to the screen.
+// Bliss's saturation, 0.3 around Rec.601 luma in display space (composite12; Ronald's SATURATION 0.3).
+fn bliss_saturate(t: vec3<f32>) -> vec3<f32> {
+    let g = pow(max(t, vec3(0.0)), vec3(1.0 / 2.2));
+    let gy = dot(g, vec3(0.299, 0.587, 0.114));
+    return pow(max(g + (g - vec3(gy)) * 0.3, vec3(0.0)), vec3(2.2));
+}
+// Off while the sharpening reads the picture before Bliss's saturation (`base:look_sharpen_first` 1).
+var<private> FINISH_SATURATE: bool = true;
 fn finish_picture(c_in: vec3<f32>) -> vec3<f32> {
     // Debug view 6 (`base:look_debug`): the night's rods as Bliss's chain sees this view: r the
     // Purkinje's strength, g the rods' mean / 0.08 (its cap), b the exposure / 2.
@@ -5072,9 +5083,9 @@ fn finish_picture(c_in: vec3<f32>) -> vec3<f32> {
         // display space (composite11, composite12; Ronald's profile SATURATION 0.3).
         let x = bliss_purkinje(max(c_in, vec3(0.0)) * look_opt(OPT_EXPOSURE, 1.0), VIEW_MEAN);
         var t = hejl_bliss(x);
-        let g = pow(max(t, vec3(0.0)), vec3(1.0 / 2.2));
-        let gy = dot(g, vec3(0.299, 0.587, 0.114));
-        t = pow(max(g + (g - vec3(gy)) * 0.3, vec3(0.0)), vec3(2.2));
+        if FINISH_SATURATE {
+            t = bliss_saturate(t);
+        }
         // A blood moon's faint red cast over the night (ours, gameplay).
         t *= mix(vec3(1.0), vec3(1.1, 0.88, 0.86), blood_moon() * 0.6 * (1.0 - smoothstep(-0.05, 0.15, scene.sun.y)));
         return clamp(t, vec3(0.0), vec3(1.0));
