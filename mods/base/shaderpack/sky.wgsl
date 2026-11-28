@@ -531,6 +531,10 @@ fn fs_cloud_trace(in: CloudOut) -> @location(0) vec4<f32> {
     if !open_sky() || in_liquid() || scene.rt.x > 2.5 {
         return vec4(0.0, 0.0, 0.0, 1.0);
     }
+    // RTX Remix's opaque clouds in place of every layer (`base:look_remix_clouds`), to the world's depth.
+    if remix_clouds_on() {
+        return remix_clouds(dir, select(RC_REACH * 2.0, far, on_land), dither);
+    }
     // Where the land is lit from the physical sky, Bliss's three layers (`bc_clouds`), to the world's
     // depth or, on the sky, distant terrain's far end; lit by the land's sun and the clear sky.
     if land_from_sky() {

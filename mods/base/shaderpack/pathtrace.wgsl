@@ -1614,7 +1614,10 @@ fn cs_trace(@builtin(global_invocation_id) id: vec3<u32>) {
     // Rays leave a little off the face, more with the distance: the hit point comes from the
     // primary ray's length, less exact than the world's own points.
     let lift = ng * (0.01 + dist * 3e-4);
-    let rough_p = gb_n.w;
+    // Perceptual roughness, the G-buffer's 1 - smoothness; under `base:look_pt_rough_remix` squared
+    // once more as RTX Remix reads LabPBR (its roughness texture (1 - s)^2 taken as perceptual):
+    // the demo's gold mirrors at 0.08 where ours blurred at 0.28.
+    let rough_p = select(gb_n.w, gb_n.w * gb_n.w, pt_rough_remix());
     let f0 = gb_s.rgb;
     let l = light_dir();
     var sun = 0.0;

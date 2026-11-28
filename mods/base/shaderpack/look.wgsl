@@ -549,6 +549,11 @@ const OPT_PT_OPEN_TRACED: u32 = 143u;
 fn pt_open_traced() -> bool {
     return fantasy_opt(OPT_PT_OPEN_TRACED) > 0.5;
 }
+// RTX Remix's roughness rule in the path tracer (`base:look_pt_rough_remix`, option 144, 0 as made).
+const OPT_PT_ROUGH_REMIX: u32 = 144u;
+fn pt_rough_remix() -> bool {
+    return fantasy_opt(OPT_PT_ROUGH_REMIX) > 0.5;
+}
 const OPT_PT_GLASS_REMIX: u32 = 140u;
 const GLASS_REMIX_IOR: f32 = 1.52;
 const GLASS_REMIX_PER_BLOCK: f32 = 0.917;
@@ -3179,6 +3184,166 @@ fn bc_sky_read() -> vec3<f32> {
     return palette().ambient;
 }
 
+// ---- RTX Remix's clouds and view-distance fade ----
+// Remix's procedural clouds (`base:look_remix_clouds`, option 145, 0 as made): the RTX Remix
+// Minecraft mod's own opaque cloud meshes (NVIDIAGameWorks/rtx-remix-minecraft, Apache-2.0;
+// `CloudPlacement.java`, `CloudMeshGenerator.java`, `CloudRenderer.java`, remix_source_diff
+// "Clouds"). One cloud in 7 of every 8 cells of 168 blocks, out to 1152 blocks; each a puff of
+// 103 x 55 x 91 blocks scaled 1.625-2.275, its box centred 40-100 above vanilla's cloud height
+// (192.33), empty below 12 % of its height and round on top, dropped with distance for the earth's
+// curve (radius 8000); opaque, albedo 0.99, roughness 1, lit by the sun and the sky, undersides
+// softened by subsurface diffusion. Ours: a density field of that placement and size (an ellipsoid
+// shaped by value noise in place of the mod's Perlin-Worley meshed by marching cubes), marched to
+// its surface and lit as a rough diffuse body with a wrapped sun for the subsurface. Remix's view
+// distance fade (`base:look_remix_fade`) fades them as any primary hit. No wind (shots hold ticks).
+const OPT_REMIX_CLOUDS: u32 = 145u;
+// Remix's view-distance fade (`base:look_remix_fade`, option 146, 0 off, else the render distance
+// in chunks): rtx.conf `viewDistance.distanceMode` 3 fades primary hits into the sky behind them
+// over 70-80 % of the render distance, by horizontal distance (remix_source_diff "Horizon").
+const OPT_REMIX_FADE: u32 = 146u;
+const RC_CELL: f32 = 168.0;
+const RC_REACH: f32 = 1152.0;
+const RC_BASE_Y: f32 = 192.33;
+const RC_CURVE_R: f32 = 8000.0;
+fn remix_clouds_on() -> bool {
+    return fantasy_opt(OPT_REMIX_CLOUDS) > 0.5;
+}
+// How much of a primary hit at horizontal distance `dh` shows (1 near, 0 faded into the sky).
+fn remix_fade(dh: f32) -> f32 {
+    let chunks = fantasy_opt(OPT_REMIX_FADE);
+    if chunks <= 0.0 {
+        return 1.0;
+    }
+    let far = chunks * 16.0;
+    return 1.0 - smoothstep(0.7 * far, 0.8 * far, dh);
+}
+// The cloud of world cell `cell` as seen from `eye` (world, its curve drop): centre, half size, a
+// seed for its noise, w 1 where the cell has one.
+fn rc_cloud(cell: vec2<i32>, eye: vec3<f32>) -> array<vec4<f32>, 2> {
+    let h0 = hash3(vec3(cell.x, 17, cell.y));
+    let h1 = hash3(vec3(cell.x, 29, cell.y));
+    let jx = hash3(vec3(cell.x, 43, cell.y)) - 0.5;
+    let jz = hash3(vec3(cell.x, 57, cell.y)) - 0.5;
+    let here = select(0.0, 1.0, hash3(vec3(cell.x, 71, cell.y)) < 0.875);
+    let k = mix(1.625, 2.275, h1);
+    let xz = (vec2<f32>(cell) + 0.5 + vec2(jx, jz) * 0.4) * RC_CELL;
+    let d = xz - eye.xz;
+    let y = RC_BASE_Y + mix(40.0, 100.0, h0) - dot(d, d) / (2.0 * RC_CURVE_R);
+    return array<vec4<f32>, 2>(vec4(xz.x, y, xz.y, here), vec4(vec3(51.5, 27.5, 45.5) * k, h0 * 97.0 + h1 * 31.0));
+}
+// The clouds' density at world `p` (positive inside): the nearest four cells' clouds.
+fn rc_density(p: vec3<f32>, eye: vec3<f32>) -> f32 {
+    let base = vec2<i32>(floor(p.xz / RC_CELL - 0.5));
+    var best = -1.0;
+    for (var i = 0; i < rolled(4); i++) {
+        let c = rc_cloud(base + vec2(i % 2, i / 2), eye);
+        if c[0].w < 0.5 {
+            continue;
+        }
+        let q = (p - c[0].xyz) / c[1].xyz;
+        // Flat-based: nothing below 12 % of the box's height, a round top. The surface sits at
+        // 0.55 of the box (not its edge) so neighbouring cells' puffs keep sky between them, as
+        // Remix's marching-cubes clouds do (1.0 merged them into one sheet overhead).
+        let h = q.y * 0.5 + 0.5;
+        var d = 0.55 - length(q) - (1.0 - smoothstep(0.12, 0.3, h)) * 0.6;
+        if d > -0.3 {
+            let sp = (p + vec3(c[1].w)) / 26.0;
+            d += (noise3(sp) - 0.5) * 0.7 + (noise3(sp * 2.9) - 0.5) * 0.3;
+        }
+        best = max(best, d);
+    }
+    return best;
+}
+// Remix's clouds along the unit look `dir` from the eye, out to `far` blocks: rgb their light, a
+// what shows through (0 on a cloud: they are opaque).
+fn remix_clouds(dir: vec3<f32>, far: f32, dither: f32) -> vec4<f32> {
+    let eye = scene.eye.xyz;
+    let lo = RC_BASE_Y + 40.0 - 62.0 - RC_REACH * RC_REACH / (2.0 * RC_CURVE_R);
+    let hi = RC_BASE_Y + 100.0 + 62.0;
+    var t0 = 0.0;
+    var t1 = min(far, RC_REACH / max(length(dir.xz), 1e-3));
+    if abs(dir.y) > 1e-5 {
+        let a = (lo - eye.y) / dir.y;
+        let b = (hi - eye.y) / dir.y;
+        t0 = max(t0, min(a, b));
+        t1 = min(t1, max(a, b));
+    } else if eye.y < lo || eye.y > hi {
+        return vec4(0.0, 0.0, 0.0, 1.0);
+    }
+    if t1 <= t0 {
+        return vec4(0.0, 0.0, 0.0, 1.0);
+    }
+    var t = t0 + dither * 4.0;
+    var prev = t;
+    var hit = false;
+    for (var i = 0; i < rolled(72); i++) {
+        if t > t1 {
+            break;
+        }
+        let d = rc_density(eye + dir * t, eye);
+        if d > 0.0 {
+            hit = true;
+            break;
+        }
+        prev = t;
+        t += max(3.0, -d * 30.0);
+    }
+    if !hit {
+        return vec4(0.0, 0.0, 0.0, 1.0);
+    }
+    // The surface between the last step outside and the first inside.
+    var a = prev;
+    var b = t;
+    for (var i = 0; i < rolled(5); i++) {
+        let m = 0.5 * (a + b);
+        if rc_density(eye + dir * m, eye) > 0.0 {
+            b = m;
+        } else {
+            a = m;
+        }
+    }
+    let p = eye + dir * b;
+    let e = 2.0;
+    let g = vec3(
+        rc_density(p + vec3(e, 0.0, 0.0), eye) - rc_density(p - vec3(e, 0.0, 0.0), eye),
+        rc_density(p + vec3(0.0, e, 0.0), eye) - rc_density(p - vec3(0.0, e, 0.0), eye),
+        rc_density(p + vec3(0.0, 0.0, e), eye) - rc_density(p - vec3(0.0, 0.0, e), eye),
+    );
+    let n = normalize(-g + vec3(0.0, 1e-4, 0.0));
+    let l = light_dir();
+    // Toward the light through the cloud itself: its own shade, never below the subsurface's floor.
+    var inside = 0.0;
+    for (var i = 1; i <= rolled(4); i++) {
+        inside += max(rc_density(p + l * (f32(i) * 10.0), eye), 0.0);
+    }
+    let own = mix(0.35, 1.0, exp(-inside * 3.0));
+    let ndl = dot(n, l);
+    let wrap = max(ndl, 0.0) * 0.7 + max(ndl * 0.5 + 0.5, 0.0) * 0.3;
+    let light = 0.99 * (palette().sun * light_strength() * wrap * own + bc_sky_read() * (0.55 + 0.45 * n.y));
+    // Faded into the sky as Remix's view distance fades any primary hit.
+    let show = remix_fade(length(dir.xz) * b);
+    return vec4(light * show, 1.0 - show);
+}
+// How much of the sun reaches camera-relative `rel` past Remix's clouds (their shadows on the land).
+fn remix_cloud_shadow(rel: vec3<f32>) -> f32 {
+    let l = light_dir();
+    if l.y < 0.03 {
+        return 1.0;
+    }
+    let eye = scene.eye.xyz;
+    let p0 = eye + rel;
+    let lo = RC_BASE_Y + 40.0 - 62.0;
+    let hi = RC_BASE_Y + 100.0 + 62.0;
+    let ta = max((lo - p0.y) / l.y, 0.0);
+    let tb = (hi - p0.y) / l.y;
+    var sum = 0.0;
+    for (var i = 0; i < rolled(8); i++) {
+        let t = mix(ta, tb, (f32(i) + 0.5) / 8.0);
+        sum += select(0.0, 1.0, rc_density(p0 + l * t, eye) > 0.0);
+    }
+    return exp(-sum * 1.5);
+}
+
 // Where the clouds' shadow map is read for camera-relative `rel` (debug view 9; as `soft_cloud_shadow`).
 fn cloud_shadow_uv(rel: vec3<f32>) -> vec2<f32> {
     let l = light_dir();
@@ -3220,6 +3385,10 @@ fn soft_cloud_shadow(rel: vec3<f32>) -> f32 {
 }
 
 fn cloud_shadow(rel: vec3<f32>) -> f32 {
+    // Remix's opaque clouds cast their own (`base:look_remix_clouds`).
+    if remix_clouds_on() {
+        return remix_cloud_shadow(rel);
+    }
     // Where the land is lit from the physical sky, Bliss's, worked out here per pixel (`bc_shadow`):
     // no map, so no edge to it (the rain vista's straight one lay in our map's image, lkcmA1).
     if land_from_sky() {
@@ -4760,7 +4929,19 @@ fn wet_depth(dist: f32) -> f32 {
 const BAND_HDR: f32 = 0.006;
 const BAND_DEPTH: f32 = 12.0;
 
+// The air between the eye and a surface at camera-relative `rel`, over its colour; under
+// `base:look_remix_fade` (Remix's view-distance fade) faded on into the sky's colour level with it
+// past 70 % of the render distance, horizontally (affine in the colour still, as the tracer needs).
 fn haze_lit(c_in: vec3<f32>, rel: vec3<f32>, sky: f32) -> vec3<f32> {
+    let fade = remix_fade(length(rel.xz));
+    let c = haze_air(c_in, rel, sky);
+    if fade >= 1.0 {
+        return c;
+    }
+    let level = normalize(vec3(rel.x, max(rel.y, 0.0), rel.z) + vec3(0.0, 1e-4, 0.0));
+    return mix(sky_color(level), c, fade);
+}
+fn haze_air(c_in: vec3<f32>, rel: vec3<f32>, sky: f32) -> vec3<f32> {
     // Debug views 7 (the sun's cuts, `world.wgsl`), 11 and 12 (the clouds unfogged) unveiled.
     if look_debug() == 7u || look_debug() == 11u || look_debug() == 12u {
         return c_in;
