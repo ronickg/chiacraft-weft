@@ -634,8 +634,25 @@ wgsl_types! {
     f32 => "f32", 4, 4, u32 => "u32", 4, 4, i32 => "i32", 4, 4,
     [f32; 2] => "vec2<f32>", 8, 8, [f32; 3] => "vec3<f32>", 16, 12, [f32; 4] => "vec4<f32>", 16, 16,
     [u32; 4] => "vec4<u32>", 16, 16, [i32; 4] => "vec4<i32>", 16, 16,
-    [[f32; 4]; 3] => "array<vec4<f32>, 3>", 16, 48, [[f32; 4]; 4] => "mat4x4<f32>", 16, 64, [[f32; 4]; 6] => "array<vec4<f32>, 6>", 16, 96, [[f32; 4]; 8] => "array<vec4<f32>, 8>", 16, 128, [[f32; 4]; 12] => "array<vec4<f32>, 12>", 16, 192, [[f32; 4]; 16] => "array<vec4<f32>, 16>", 16, 256, [[f32; 4]; 20] => "array<vec4<f32>, 20>", 16, 320, [[f32; 4]; 24] => "array<vec4<f32>, 24>", 16, 384,
+    [[f32; 4]; 3] => "array<vec4<f32>, 3>", 16, 48, [[f32; 4]; 4] => "mat4x4<f32>", 16, 64, [[f32; 4]; 6] => "array<vec4<f32>, 6>", 16, 96, [[f32; 4]; 8] => "array<vec4<f32>, 8>", 16, 128, [[f32; 4]; 12] => "array<vec4<f32>, 12>", 16, 192, [[f32; 4]; 16] => "array<vec4<f32>, 16>", 16, 256, [[f32; 4]; 20] => "array<vec4<f32>, 20>", 16, 320, [[f32; 4]; 24] => "array<vec4<f32>, 24>", 16, 384, [[f32; 4]; 48] => "array<vec4<f32>, 48>", 16, 768,
     GpuSky => "Sky", 16, core::mem::size_of::<GpuSky>(),
+}
+
+/// The pack's option values, four to a row (`Scene::options`): its own type, as `Default` stops at
+/// arrays of 32.
+#[repr(transparent)]
+#[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
+pub struct PackOptions(pub [[f32; 4]; crate::packs::MAX_OPTIONS / 4]);
+
+impl Default for PackOptions {
+    fn default() -> Self {
+        Self([[0.0; 4]; crate::packs::MAX_OPTIONS / 4])
+    }
+}
+
+impl Wgsl for PackOptions {
+    const TY: &'static str = <[[f32; 4]; crate::packs::MAX_OPTIONS / 4] as Wgsl>::TY;
+    const LAYOUT: (usize, usize) = <[[f32; 4]; crate::packs::MAX_OPTIONS / 4] as Wgsl>::LAYOUT;
 }
 
 /// Declares a GPU buffer struct: the Rust type and, from the same fields, its WGSL text
@@ -734,11 +751,11 @@ gpu_struct! {
         /// when full, only by day when new), w the light it gives: its phase times how high it
         /// stands, 0 below the horizon. For packs' night light and moon shadows.
         pub moon: [f32; 4],
-        /// The values of the settings the pack names in its `pack.cfg` (`options = a, b, ...`), 96
-        /// at most (16 before chiacraft's fantasy settings, 32 until its leaf light, 48 until its
+        /// The values of the settings the pack names in its `pack.cfg` (`options = a, b, ...`),
+        /// `packs::MAX_OPTIONS` (192) at most (96 until its material maps and RTX parity, 16 before chiacraft's fantasy settings, 32 until its leaf light, 48 until its
         /// Bliss-match settings, 64 until its shadow reach, 80 until its screen-space shade), four to a row in that order (`packs::pack_options`); 0 for one
         /// not found.
-        pub options: [[f32; 4]; 24],
+        pub options: PackOptions,
         /// The light the player holds (a torch, a lantern), for packs' dynamic light: xyz where it
         /// is (camera relative, by the hand), w unused.
         pub hand: [f32; 4],
