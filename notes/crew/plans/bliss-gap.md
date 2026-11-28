@@ -1239,6 +1239,13 @@ Leads from m1, after a look in the region files:
 - **gh (11-28): High against Max** (build 6e88266, gh/ours, sheets gh/sheets/<view>_max_vs_high.png). Mean |diff| raster
   1.6 / 2.7 / 1.0 / 1.9 (noon / cathedral / dawn west / coast), traced 1.5 / 2.2 / 1.0 / 2.3; Max 0.1 to 0.9 brighter. Side by
   side the same picture; Max's shade edges are sharper (4096 map, contact 2). Nowhere does Max look worse than High: OK.
+- **le (11-28): `base:look_cloud_fbm` 3 / 4 against as made, Max raster** (build 6e88266, le/ours, sheets le/sheet/<view>.png,
+  crops le/sheet/dawn_edges_x2.png; against ccap4, so for the record). The sharpest cloud edges' 10-90 % width, ours as made / fbm3
+  / fbm4 against Bliss: dawn west 10.6 / 9.5 / 10.2 against 9.1 px, noon 9.0 / 9.0 / 9.0 against 8.2, coast 5.9 / 5.7 / 5.8 against
+  5.4, cathedral 5.5 / 5.5 / 5.5 against 5.7. Neither pin moves the edges by a pixel or the picture by eye; both stay off (as made).
+  The difference that shows on dawn west is the **cover**: Bliss's sky there is about four times ours in cumulus (big banks over the
+  top half; ours a few small puffs and one bank at the corner), and its puffs have crisp cauliflower rims where ours fade into wisps.
+  The rf pair (stock Bliss) decides the cover row.
 - **Setup audit (11-28, Manager OK).** Pairs from now on: stock Bliss v2.1.2 (no tex4cap strip), Bliss on demo_world_gen3
   (the world ours imports), animals cleared before each shot (`/tk clear_near`), no dead keys, build at 25bd97706 or later
   with stdout.log checked for config warnings. ccap4's scores are kept for the record only (its patch strip was in them).
