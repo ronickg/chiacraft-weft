@@ -1269,7 +1269,7 @@ Leads from m1, after a look in the region files:
         Noted on both sheets. Tune mist and haze on near land only until lod-ab's far tiles are in.
       - **Noon sun:** ours a crisp disc and wide halo, Bliss's softer inside cloud. Check disc size and bloom alone once the clouds
         match (after rows 2 and 4a).
-    - **rf2 (11-28, 308cbe929 = eef36e6 + notes; "bliss noise: E:" logged, no options dropped; rf2/sheets, posted):**
+    - **rf2 (11-28, built 2b26ff5a1 = eef36e6 + notes (deploy-42.log); "bliss noise: E:" logged, no options dropped; rf2/sheets, posted):**
       each sheet Bliss | _new / _made | _bn / _fbm2.
       - **Cloud placement and cover: the noise texture, nothing else.** With Bliss's noises.png (`_bn`, test only) and
         section 5's clock, all four views put the cumulus, the wisps and the altostratus where Bliss's are: noon's sun sits in
@@ -1285,6 +1285,17 @@ Leads from m1, after a look in the region files:
         for A/B work, which `--bliss-noise` covers. What players see is its statistics: per channel histogram and spectrum at
         the scales the clouds and fog sample. Measure those locally and tune bc_bfk / bc_bf / bc_r (and the fog's
         density noise) to them; asked the Manager whether that measurement is fine under the licence rules.
+      - **Manager's targets (11-28):** (1) the shipped noise is judged by its distribution over many skies (cs3's 24 and
+        random spots), never per view; (2) every per-view sheet for Ronald uses `_bn` (Bliss's noise, test only) as ours, like
+        the MC textures, with one line under it saying so: the sheets judge light, colour, haze and effects, not where clouds
+        fall; (3) one ours-only set of skies with our own noise at four times, to read like Bliss's skies in general.
+      - **Layer 0's cover (5f5dedb87):** over 150 random 4 km windows at y 290 (cover20.py, Bliss's texture read locally;
+        test tooling in tester-tools/bliss-parity with cumswap2.py and cumulus.py) Bliss's layer 0 covers 0.025 of the plane
+        (p10 / 50 / 90 0.012 0.022 0.044, patches 5.6 cells), ours at spread 0.874 0.031 (0.012 0.028 0.051, 6.1). Spread
+        0.81 gives 0.025 (0.009 0.022 0.041, 5.4), and at y 265 0.063 against Bliss's 0.063 (0.874: 0.074). The six windows
+        behind lc's 0.74 had put Bliss's at 0.017. Default 0.81 for layer 0's large field; the altostratus keeps 0.874.
+      - **sk (chain_gc, after hl's retry):** the shipped noise's skies, ours only, as cs3 ran it: cs3's 24 noon skies (for
+        cloudstats against cs3 Bliss) and its 3 spots x 2 yaws at 500, 1000 and 12000.
     - **bliss-diff round 2 (sections 5-7), built 11-28:**
       - Section 5, cloud placement: `base:look_cloud_clock` 1 Bliss (drift = (time of day + (day mod 100) x 24000) / 6 from the engine's
         new `Scene.sky_event.w`; 2 as made, the whole tick count mod 2^20, ~80 000 blocks off at rf's day ~20) and `base:look_cloud_day`
