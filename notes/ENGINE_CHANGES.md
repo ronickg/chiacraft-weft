@@ -528,6 +528,8 @@ Upstream replaced scatters with features (`features.rs`, SDK `feature.rs`). What
 
 - **MC import: Minecraft's swamp grass noise, mangrove and cherry colours** (lod-ab, branch mc-badlands-tint, 11-28; `chiacraft-mcimport` `swamp.rs` and `map::biome`/`dark_swamp`, `chiacraft/mc_import.rs` `Resolver::biome_at`, `surface_biomes`, `FarTerrain`): a swamp's or mangrove swamp's column where Minecraft's `BIOME_INFO_NOISE` (simplex from seed 2345, read from the 1.21.1 jar's bytecode and checked against its own classes) is under -0.1 takes base's dark variant, near and far; mangrove swamp and cherry grove come in as base's import-only biomes, not swamp and forest. With `base:mc_leaf_colours` they carry Minecraft's fixed colours. Test only; nothing changes without `--import-mc`. *Why:* Manager, 11-28: match Minecraft's fixed-colour biomes from its code (vd3b against ours).
 
+- **Far forest crowns keep their coverage at a distance** (`client/lod/forest.rs` `keep_coverage`, `FOREST_CUT`; lod-ab, branch lod-forest-density, 11-28). Upstream's impostor atlas mips are plain averages, cut at alpha 0.32 by both `fs_forest`s, so a crown's edge and gaps fell under the test level by level and far forests read as small blobs over open floor (pk5n against pk5nb). Each view's smaller mips have their alpha scaled so as many texels pass as at full size (Castaño 2010, as `assets::coverage_mips` for cutout blocks). Tiles and the cache are unchanged (pixels only). *Why:* Manager, 11-28: far forests closed as the near canopy and Minecraft+DH's (density and crown size, option b).
+
 ## What this means for syncing with upstream
 
 - **Synced with Weft v26.11.2** (upstream `2db18c23`) on `sync/weft-26.11.2`, merge `e9c8405c`
