@@ -1089,6 +1089,89 @@ fn pt_block_direct(world: vec3<f32>, rel: vec3<f32>, n: vec3<f32>, ng: vec3<f32>
     return vec4(pt_nee_cap(f * ris * pt.emissive), 1.0);
 }
 
+// ---- the lamps light the air (Remix gap row 20, `base:look_pt_lamp_air`) ----
+//
+// Remix lights a thin even medium out to 256 m by every light (its froxels' volumetric ReSTIR): a
+// lamp shows a glow in the air round it and beams past what shades it, and the demo's storeroom
+// is veiled in the amethyst's purple (d41). Our mist is lit by the sun alone. Here each traced
+// pixel takes `PT_AIR_STEPS` points spread along its view ray (stratified, a new jitter each frame),
+// draws one lamp from the lists of each point's cube (as likely each), works out the light that
+// lamp gives there as the surfaces' draws do (the lightmap-matched falloff, or the Remix glow's
+// inverse square), sends one shadow ray to it, and adds the light scattered toward the eye: the
+// option's density (per block) times a quarter of that light (an even phase, 1 / 4 pi, in the
+// world's light units, where a white surface's colour is its light: a lamp's light L is E / pi),
+// times the stretch of ray the point stands for and the lamps it was drawn among. Temporal
+// anti-aliasing averages the draws. The medium's own dimming is left out (Remix's lets 0.999
+// through over 200 m). Only where the pixel is traced (terrain within `PT_REACH`): glass, water,
+// models and the sky keep theirs. 0 off (as made).
+const OPT_PT_LAMP_AIR: u32 = 88u;
+const PT_AIR_STEPS: u32 = 2u;
+// How far along the view ray the air is lit, blocks: the nave's braziers stand 19-46 blocks off.
+const PT_AIR_REACH: f32 = 96.0;
+
+fn pt_lamp_air(rel: vec3<f32>, px: vec2<f32>) -> vec3<f32> {
+    let k = fantasy_opt(OPT_PT_LAMP_AIR);
+    if k <= 0.0 || pt_lights[1] == 0u {
+        return vec3(0.0);
+    }
+    let dist = length(rel);
+    let span = min(dist, PT_AIR_REACH);
+    if span <= 0.05 {
+        return vec3(0.0);
+    }
+    let dir = rel / dist;
+    let origin = vec3<f32>(g.cam_cube.xyz * 16) + g.cam_frac.xyz;
+    let base = 2u + pt_lights[0] * 4u;
+    let strengths = base + pt_lights[1];
+    let glow = pt_glow_remix();
+    var sum = vec3(0.0);
+    for (var i = 0u; i < PT_AIR_STEPS; i++) {
+        let u = pt_rand(px, 90u + i * 2u);
+        let t = (f32(i) + u.x) / f32(PT_AIR_STEPS) * span;
+        let at_rel = dir * t;
+        let world = origin + at_rel;
+        let cube = vec3<i32>(floor(world)) >> vec3(4u);
+        let r = pt_light_find(cube);
+        if r.y == 0u {
+            continue;
+        }
+        let j = min(u32(u.y * f32(r.y)), r.y - 1u);
+        let l = pt_lights[base + r.x + j];
+        let sw = pt_lights[strengths + r.x + j];
+        let lp = vec3<i32>(i32(l & 63u), i32((l >> 6u) & 63u), i32((l >> 12u) & 63u)) - 16 + cube * 16;
+        let tex = sw >> 8u;
+        let level = vec3(f32((l >> 18u) & 15u), f32((l >> 22u) & 15u), f32((l >> 26u) & 15u));
+        let e = max(level.r, max(level.g, level.b));
+        let small = ((l >> 30u) & 1u) == 1u;
+        let to = vec3<f32>(lp) + select(vec3(0.5), vec3(0.5, 0.6, 0.5), small) - world;
+        let fade = pt_nee_fade(e, to);
+        let s = f32(sw & 15u) * 0.25 * fade;
+        if s <= 0.0 {
+            continue;
+        }
+        let d2 = dot(to, to);
+        let d = sqrt(d2);
+        // Inside the lamp's own block: its glow is its surface's, not the air's.
+        if all(lp == vec3<i32>(floor(world))) {
+            continue;
+        }
+        let hit = rt_hit(at_rel, to / max(d, 1e-4), max(d - select(0.55, 0.9, small), 0.0), 0.0);
+        if hit.hit && !hit.clear {
+            continue;
+        }
+        let r2 = select(PT_NEE_R2_BLOCK, PT_NEE_R2_FLAME, small);
+        var light: vec3<f32>;
+        if glow > 0.0 && tex != 0u {
+            light = pt_glow_sat(pt_lamp_emission(tex)) * glow * s / (d2 + r2);
+        } else {
+            let at_d = clamp(e - 1.0, 1.0, PT_NEE_AT);
+            light = pt_lamp_hue(pt_nee_one_off(l, world, at_rel), l, tex) * s * pt_nee_falloff(d2, r2, at_d);
+        }
+        sum += pt_nee_cap(light) * f32(r.y);
+    }
+    return sum * (k * 0.25 * span / f32(PT_AIR_STEPS) * pt.emissive);
+}
+
 // ---- plain (`core:pt_plain`): vanilla's math, and only what tracing adds to it ----
 //
 // The world's pass without a pack (the engine's `world.wgsl`): the texel times its tint, its face's
@@ -1527,14 +1610,14 @@ fn cs_trace(@builtin(global_invocation_id) id: vec3<u32>) {
         let through = haze_lit(vec3(1.0), h.rel, h.light.x) - air;
         dif *= through;
         spe *= through;
-        under = air;
+        under = air + pt_lamp_air(h.rel, px);
     } else {
         let surface = diffuse * albedo + specular * s_alb;
         // (Debug 13, timing only: without the air; a branch, as a `select` works out both.)
         if pt.debug == 13u {
             under = display(surface);
         } else {
-            under = display(haze_lit(surface, h.rel, h.light.x));
+            under = display(haze_lit(surface, h.rel, h.light.x) + pt_lamp_air(h.rel, px));
         }
     }
     // The light alone for the denoisers (with the air's share through it under one, mode 1).
