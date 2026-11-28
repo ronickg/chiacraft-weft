@@ -818,6 +818,47 @@ mod native {
 
     unsafe extern "system" {
         fn SetUnhandledExceptionFilter(f: Option<unsafe extern "system" fn(*const ExceptionPointers) -> i32>) -> *const core::ffi::c_void;
+        fn GetModuleHandleExW(flags: u32, name: *const u16, module: *mut *mut core::ffi::c_void) -> i32;
+        fn GetModuleFileNameW(module: *mut core::ffi::c_void, name: *mut u16, size: u32) -> u32;
+        fn GetCurrentThreadStackLimits(low: *mut usize, high: *mut usize);
+    }
+
+    /// chiacraft: where the fault was, for a report whose backtrace starts in the dispatcher (a
+    /// driver fault on the main thread showed only `_chkstk`, 11-26): the faulting address and its
+    /// module, the address it touched, and the stack pointer against this thread's stack.
+    fn where_(info: &ExceptionPointers) -> String {
+        let mut out = String::new();
+        unsafe {
+            if let Some(rec) = (info.record as *const u8).as_ref() {
+                let rec = rec as *const u8;
+                let addr = *(rec.add(16) as *const usize);
+                let params = *(rec.add(24) as *const u32);
+                let mut module: *mut core::ffi::c_void = core::ptr::null_mut();
+                // FROM_ADDRESS | UNCHANGED_REFCOUNT
+                let mut name = String::from("?");
+                if GetModuleHandleExW(0x4 | 0x2, addr as *const u16, &mut module) != 0 {
+                    let mut buf = [0u16; 260];
+                    let n = GetModuleFileNameW(module, buf.as_mut_ptr(), 260) as usize;
+                    name = String::from_utf16_lossy(&buf[..n.min(260)]);
+                }
+                out.push_str(&format!("; at {addr:#x} in {name} (+{:#x})", addr.wrapping_sub(module as usize)));
+                if params >= 2 {
+                    let kind = *(rec.add(32) as *const usize);
+                    let target = *(rec.add(40) as *const usize);
+                    out.push_str(&format!(
+                        ", {} {target:#x}",
+                        ["reading", "writing", "?", "?", "?", "?", "?", "?", "executing"][kind.min(8)]
+                    ));
+                }
+            }
+            if let Some(ctx) = (info.context as *const u8).as_ref() {
+                let rsp = *((ctx as *const u8).add(0x98) as *const usize);
+                let (mut low, mut high) = (0usize, 0usize);
+                GetCurrentThreadStackLimits(&mut low, &mut high);
+                out.push_str(&format!("; rsp {rsp:#x}, stack {low:#x}..{high:#x} ({} KB used)", high.saturating_sub(rsp) / 1024));
+            }
+        }
+        out
     }
 
     pub fn install() {
@@ -846,7 +887,11 @@ mod native {
             {
                 let _ = std::fs::write(path, b"Vulkan access violation before the first frame\n");
             }
-            super::write_report(&format!("{name} (code {code:#010x})"));
+            let mut at = unsafe { info.as_ref() }.map_or(String::new(), where_);
+            if let Some(p) = weft_render::compiling_now() {
+                at.push_str(&format!("; compiling pipeline {p}"));
+            }
+            super::write_report(&format!("{name} (code {code:#010x}){at}"));
         }
         // Let Windows end the process as it would have.
         0

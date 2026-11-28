@@ -2,6 +2,15 @@
 // move in the wind, and water shows the sky with a glint of the sun.
 
 var<private> AO: array<f32, 4> = array<f32, 4>(0.45, 0.64, 0.82, 1.0);
+// The corner shading as Bliss's (gap table #1, 11-26): vanilla's corner brightness (0.4, 0.6, 0.8,
+// 1 for 3, 2, 1, 0 neighbours; ours the table above), o = 1 - that interpolated over the face, then
+// (1 - o^2)^5 per pixel (all_solid.vsh:199, composite1.fsh:1183): 1, 0.815, 0.418, 0.107, so inner
+// corners and creases go near black in the shade where our linear 0.45 floor left them flat-lit.
+fn bliss_corner_ao(table: f32) -> f32 {
+    let vanilla = clamp(0.4 + (table - 0.45) * (0.6 / 0.55), 0.4, 1.0);
+    let o = 1.0 - vanilla;
+    return pow(1.0 - o * o, 5.0);
+}
 var<private> NORMAL: array<vec3<f32>, 6> = array<vec3<f32>, 6>(
     vec3(-1.0, 0.0, 0.0), vec3(1.0, 0.0, 0.0), vec3(0.0, -1.0, 0.0), vec3(0.0, 1.0, 0.0), vec3(0.0, 0.0, -1.0), vec3(0.0, 0.0, 1.0),
 );
@@ -276,7 +285,8 @@ fn vs_face(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> 
             out.motion = vec3(screen_motion(out.clip, scene.taa_prev * vec4(was, 1.0), scene.taa.xy), 1.0);
         }
     }
-    out.clip = scene.view_proj * pos;
+    // The near shadow pass bends its map toward the player (`core:shadow_warp`, Bliss's).
+    out.clip = shadow_warp(scene.view_proj * pos, scene.shadow.z);
     // A moving structure's blocks (a boat, a falling tree): where they were last frame.
     if origins[ii].w != 0 && taa_moving() {
         out.motion = vec3(screen_motion(out.clip, scene.taa_prev * vec4(finish_prev(local, origins[ii]), 1.0), scene.taa.xy), 1.0);
@@ -358,7 +368,8 @@ fn vs_quad(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> 
             out.motion = vec3(screen_motion(out.clip, scene.taa_prev * vec4(was, 1.0), scene.taa.xy), 1.0);
         }
     }
-    out.clip = scene.view_proj * pos;
+    // The near shadow pass bends its map toward the player (`core:shadow_warp`, Bliss's).
+    out.clip = shadow_warp(scene.view_proj * pos, scene.shadow.z);
     if origins[ii].w != 0 && taa_moving() {
         out.motion = vec3(screen_motion(out.clip, scene.taa_prev * vec4(finish_prev(local, origins[ii]), 1.0), scene.taa.xy), 1.0);
     }
@@ -583,7 +594,18 @@ fn sun_shadow_mapped(in: VOut, n: vec3<f32>) -> f32 {
     // banded tall grass up close at 3456 px (Ronald's Mac, 11-06; gone with shadows off). Trees,
     // walls and the player still shade it; the ground under it keeps the grass's shade.
     let lift = select(0.0, PLANT_SHADOW_LIFT, in.kind.z != 0u);
-    let mapped = shadow_at(in.rel + light_dir() * lift, n);
+    var at = in.rel + light_dir() * lift;
+    var at_n = n;
+    // Bliss's leak guard (its shadow fix in Shadows.glsl, method only; gap table #13, 11-26): where
+    // the sky light is under 0.1 (under a roof, in a cave mouth), the map is asked at the point pulled
+    // toward its block's middle, 0.25 - 0.5 fract(pos + a quarter of its normal offset), with no
+    // normal offset of its own, so a floor by a wall can't read the sunlit side through it.
+    if land_from_sky() && in.light.x < 0.1 {
+        let reach = max(min(in.dist / 80.0, 1.0), 0.05);
+        at = in.rel + (0.25 - 0.5 * fract(in.pos + n * reach * 0.25));
+        at_n = vec3(0.0);
+    }
+    let mapped = shadow_at(at, at_n);
     // Under a forest's canopy the map's gaps let the sun through where the leaves cut the sky light
     // (`light_on`'s sunflecks).
     let c = min(canopy(), 1.0);
@@ -610,11 +632,40 @@ fn fs_shadow(in: VOut) {
     }
 }
 
+// The see-through layer from the sun into the near cascade's tint maps (the engine's
+// `shadow_tint`, Bliss's coloured translucent shadows, method only; gap table #20, 11-26): the
+// light a pane lets through: its hue (its colour normalised, no brightness), at a strength
+// (1 - a^5)^0.2 of its opacity a, so a stained pane throws its full hue and a nearly opaque one
+// little light; see-through texels (under 0.1) cast nothing. Water casts none here: its own body
+// darkens what lies under it (`water_body_bliss`).
+@fragment
+fn fs_shadow_tint(in: VOut) -> @location(0) vec4<f32> {
+    if in.kind.x == TINT_WATER {
+        discard;
+    }
+    let albedo = translucent_albedo(in);
+    if albedo.a < 0.1 {
+        discard;
+    }
+    let s = pow(1.0 - pow(clamp(albedo.a, 0.0, 1.0), 5.0), 0.2);
+    return vec4(max(normalize(albedo.rgb + vec3(1e-4)), vec3(1.0 - s)) * s, 1.0);
+}
+
 // ---- shading ----
 
 // A leaf cube being shaded (the cutout passes set it: a cutout cube, `kind.z` 0, is leaves) and the
 // sun's reach on it (`surface_light`), for its light through the leaves (`leaf_sss`).
 var<private> LEAF_CUBE: bool = false;
+// A crossed plant's face from the screen's derivatives, turned toward the eye (`BLADE_N`); zero for
+// anything else. Called first thing in a cutout pass, where the derivatives are uniform.
+fn blade_normal(in: VOut) -> vec3<f32> {
+    let g = cross(dpdx(in.rel), dpdy(in.rel));
+    if in.kind.z == 0u || dot(g, g) < 1e-12 {
+        return vec3(0.0);
+    }
+    let f = normalize(g);
+    return select(f, -f, dot(f, in.rel) > 0.0);
+}
 var<private> LEAF_SHADOW: f32 = 1.0;
 
 // How strong the light through leaves is (HDR, `base:look_leaf_light`), 0 none.
@@ -654,37 +705,54 @@ fn mat_sss_on() -> bool {
     return fantasy_opt(OPT_MAT_SSS) > 0.5;
 }
 
+// The sun through a far crown, Bliss's method for its Distant Horizons leaves (SSS 1.0 whatever SSS_TYPE;
+// its composite1 sun SSS, method only): past the shadow map its scatter is the larger of exp(-10 x the
+// screen-space blocker depth) and sqrt(shadow); we have no screen-space blocker depth there, so the
+// shadow's floor alone (exact where nothing on screen stands between the leaf and the sun). The colours
+// under the leaf's own brightness absorbed by (20 - 19 x scatter), and the lobe toward the sun x(1 + 6
+// phase), up to about 10x. Sun only here; the sky's through them is at the call (with SSAO on).
+fn far_crown_sss(in: VOut, col: vec3<f32>, shadow: f32) -> vec3<f32> {
+    let mu = clamp(dot(normalize(in.rel), light_dir()), 0.0, 1.0);
+    let phase = exp2(-25.0 * sqrt(1.0 - mu)) + 0.5 * exp(-10.0 * (1.0 - mu));
+    let scatter = sqrt(clamp(shadow, 0.0, 1.0));
+    let absorb = exp(-max(vec3(luma(col)) - col * vec3(1.0, 1.1, 1.2), vec3(0.0)) * (20.0 - 19.0 * scatter));
+    return palette().sun * light_strength() * scatter * absorb * (1.0 + 6.0 * phase);
+}
+
 // Bliss's sun highlight on a surface with no material maps (specular.glsl, method only; Ronald's
 // profile, Sun_specular_Strength 10, with vanilla textures: roughness 1, F0 0.02): GGX with D 1/pi,
 // Schlick's Fresnel by Bliss's exponent, its visibility 1 / (LH^2 x 0.75 + 0.25), x n . l x 10 on
 // the sun that reached the face (`LIGHT_SUN`), not by the albedo: a faint sheen with the sun
 // behind, a strong untextured one on faces seen against a low sun (the gap list's lighting 17).
-fn bliss_sun_sheen(n: vec3<f32>, rel: vec3<f32>) -> vec3<f32> {
+// In rain the same one lobe at the wet ground's roughness, 1 - `rain_smooth` (Bliss's rain makes the
+// surface smoother and keeps its one specular lobe, method only; gap table extras, 11-26): `wet` the
+// smoothness, 0 dry. It replaced `rain_sun` added on top of the dry sheen on this path.
+fn bliss_sun_sheen(n: vec3<f32>, rel: vec3<f32>, wet: f32) -> vec3<f32> {
     let l = light_dir();
     let v = -normalize(rel + vec3(0.0, 1e-6, 0.0));
     let h = normalize(l + v);
     let lh = clamp(dot(l, h), 0.0, 1.0);
     let f = 0.02 + 0.98 * exp2((-5.55473 * lh - 6.98316) * lh);
-    let vis = 1.0 / (lh * lh * 0.75 + 0.25);
+    let rough = max(1.0 - clamp(wet, 0.0, 1.0), 0.05);
+    let a2 = rough * rough * rough * rough;
+    let nh = clamp(dot(n, h), 0.0, 1.0);
+    let den = nh * nh * (a2 - 1.0) + 1.0;
+    let d = a2 / (3.14159 * den * den);
+    let vis = 1.0 / (lh * lh * (1.0 - 0.25 * a2) + 0.25 * a2);
     let ndl = clamp((dot(n, l) * 255.0 - 15.0) / 240.0, 0.0, 1.0);
-    return LIGHT_SUN * ndl * (1.0 / 3.14159) * f * vis * 10.0;
+    return LIGHT_SUN * ndl * d * f * vis * 10.0;
 }
 
 // `paint` the tint the light takes (a biome's grass and leaf colour, `in.color`; white under snow).
 fn surface_light(in: VOut, n: vec3<f32>, paint: vec3<f32>, ao: f32) -> vec3<f32> {
     let shadow = sun_shadow(in, n);
-    // Bliss's SSAO over this pixel's quad (`screen_ao_quad`), for `light_on_bliss`; worked out
-    // here in uniform control so the quad's differences hold.
-    if land_from_sky() && fantasy_opt(OPT_SSAO) > 0.5 {
-        SCREEN_AO = screen_ao_quad(in.rel, n);
-    }
     var light = paint * light_on(n, in.light, shadow, ao, in.pos, in.rel);
     // Where the land is lit from the physical sky, leaves and plants as any block, as Ronald's Bliss
     // (SSS type 3 with no LabPBR pack: no light through them, no extra sun, no hold-back), apart
     // from the leaf light setting (`leaf_sss`, off as made): the crowns' back-light and leaf-sun
     // extra lit them where Bliss's stay plain (the gap list's lighting 14).
     if land_from_sky() {
-        if LEAF_CUBE {
+        if LEAF_CUBE || (in.kind.y == 1u && in.kind.w != 0u) {
             LEAF_SHADOW = shadow;
         }
         return light;
@@ -744,9 +812,10 @@ fn surface_light(in: VOut, n: vec3<f32>, paint: vec3<f32>, ao: f32) -> vec3<f32>
     return light;
 }
 
-// The far ground's look (`core:far_look`, all on by default; Ronald, 11-06, after Voxy and Distant
-// Horizons): 1 small plants thin out, 2 the cubes' block-scale shading softens, 4 textures give way
-// to their average colour, all with distance.
+// The far ground's look (`core:far_look`; Ronald, 11-06, after Voxy and Distant Horizons): 1 small
+// plants thin out, 2 the cubes' block-scale shading softens, 4 textures give way to their average
+// colour, all with distance. Default 1 since 11-27: 2 lit far cliffs' sun-turned faces and 4
+// smoothed their textures, where Bliss does neither.
 fn far_look() -> u32 {
     // None of it path traced plain (`scene.rt.x` 3): the engine's world has no far look.
     if scene.rt.x > 2.5 {
@@ -791,7 +860,11 @@ fn shade_soft_lit(in: VOut, albedo_in: vec4<f32>, soft: f32) -> vec4<f32> {
     let dnx = dpdx(n);
     let dny = dpdy(n);
     MAT_NVAR = min(0.5 * (dot(dnx, dnx) + dot(dny, dny)), 0.18);
-    let ao = mix(in.ao, 1.0, soft) * mat.ao;
+    var corner = in.ao;
+    if land_from_sky() {
+        corner = bliss_corner_ao(in.ao);
+    }
+    let ao = mix(corner, 1.0, soft) * mat.ao;
     var albedo = albedo_in;
     // Snow lying on the tops of blocks and leaves (not on plants, which it buries). The biome's
     // tint goes onto the light (`in.color`), so the snow takes it off there too: tinted with the
@@ -817,7 +890,7 @@ fn shade_soft_lit(in: VOut, albedo_in: vec4<f32>, soft: f32) -> vec4<f32> {
             lit = vec4(lit.rgb * (1.0 - 0.5 * mat.metal) + mat_shine(in, mat, n, albedo.rgb, light), lit.a);
             lit = vec4(lit.rgb + mat_through(in, mat, albedo.rgb), lit.a);
         } else if land_from_sky() {
-            lit = vec4(lit.rgb + bliss_sun_sheen(n, in.rel), lit.a);
+            lit = vec4(lit.rgb + bliss_sun_sheen(n, in.rel, rain_smooth(in.light.x, in.pos)), lit.a);
         }
         // A low sun full on a bright, saturated yellow-green (the birch's untinted leaves, whose
         // own picture is that green, so `surface_light` never sees them as leaves): some of its
@@ -849,6 +922,29 @@ fn shade_soft_lit(in: VOut, albedo_in: vec4<f32>, soft: f32) -> vec4<f32> {
             let direct = palette().sun * light_strength() * sun_facing(n) * LEAF_SHADOW;
             lit = vec4(lit.rgb + col * max(leaf_sss(in, col, leaf_k) - direct, vec3(0.0)), lit.a);
         }
+        // Far crowns (the far land's crown flag) where the land is lit from the physical sky: the
+        // brighter of the sun on the face and the sun through the leaves (`far_crown_sss`), as Ronald's
+        // Bliss gives every Distant Horizons leaf SSS whatever its SSS type (gap table #4, 11-26).
+        if land_from_sky() && in.kind.y == 1u && in.kind.w != 0u && scene.frame.x > 0.5 {
+            let col = albedo.rgb * mix(in.color, vec3(1.0), snow);
+            lit = vec4(lit.rgb + col * max(far_crown_sss(in, col, LEAF_SHADOW) - LIGHT_SUN, vec3(0.0)), lit.a);
+            // The sky's light through them (Bliss's Ambient_SSS, method only; gap table #4, 11-26),
+            // with its SSAO on (`base:look_ssao`): the deeper the point lies in the crown (the
+            // screen shade's second term), the more of the ambient x 2.5 comes through, the colours
+            // under the leaf's brightness absorbed; x the sky light cubed and the SSAO's shade. The
+            // indirect light becomes the brighter of the two.
+            if fantasy_opt(OPT_SSAO) > 0.5 {
+                let ao = screen_shade_at(in.rel, true);
+                if ao >= 0.0 {
+                    let depth = 1.0 - pow(SHADE_SSS, 3.0);
+                    let absorb = exp(max(vec3(luma(col)) - col * vec3(1.0, 1.1, 1.2), vec3(0.0)) * -(15.0 - 10.0 * depth) * 0.01);
+                    let sky = in.light.x * in.light.x * in.light.x;
+                    let through = palette().ambient * 2.5 * depth * absorb * sky * pow(ao, 6.0);
+                    let indirect = max(LIGHT_ALL - LIGHT_SUN, vec3(0.0));
+                    lit = vec4(lit.rgb + col * max(through - indirect, vec3(0.0)), lit.a);
+                }
+            }
+        }
     } else {
         lit = block_shade(in.slot, BlockPixel(in.uv, albedo, light, in.pos, scene.params.w));
     }
@@ -859,11 +955,13 @@ fn shade_soft_lit(in: VOut, albedo_in: vec4<f32>, soft: f32) -> vec4<f32> {
         return vec4(select(LIGHT_ALL - LIGHT_SUN, LIGHT_SUN, debug == 1u), lit.a);
     }
     if debug == 15u || debug == 16u {
-        AO_FROZEN = debug == 16u;
-        let own = screen_ao(in.rel, n);
-        let quad = max(SCREEN_AO, 0.0);
-        let open = pow(1.0 - sqrt(1.0 - quad), 2.0);
-        return vec4(clamp((1.0 - own) * 8.0, 0.0, 1.0), clamp((1.0 - quad) * 8.0, 0.0, 1.0), 1.0 - open, lit.a);
+        let filtered = max(screen_shade_at(in.rel, true), 0.0);
+        var first = max(screen_shade_at(in.rel, false), 0.0);
+        if debug == 16u {
+            first = screen_ao(in.rel, n);
+        }
+        let open = pow(1.0 - sqrt(1.0 - filtered), 2.0);
+        return vec4(clamp((1.0 - first) * 8.0, 0.0, 1.0), clamp((1.0 - filtered) * 8.0, 0.0, 1.0), 1.0 - open, lit.a);
     }
     // 7: where the sun's light is cut: r the clouds' shadow here, g 1 on distant terrain (`fs_lod`),
     // b the sun map's coverage where the map was asked (`SHADOW_DEBUG`).
@@ -880,10 +978,17 @@ fn shade_soft_lit(in: VOut, albedo_in: vec4<f32>, soft: f32) -> vec4<f32> {
     if debug == 7u {
         return vec4(cloud_shadow(in.rel), select(0.0, 1.0, in.kind.y == 1u), SHADOW_DEBUG.x, lit.a);
     }
+    // 17: the sun past the map's reach: r the sky light (`in.light.x`), g the mask it gives
+    // (`sky_sun_mask`), b how far past the map this point is (0 inside, 1 the mask alone).
+    if debug == 17u {
+        let reach = fantasy_opt(OPT_SHADOW_REACH);
+        let past = select(0.0, smoothstep(reach * 0.8, reach + 16.0, in.dist), reach > 0.0);
+        return vec4(in.light.x, sky_sun_mask(in), past, lit.a);
+    }
     // Rain on the ground (`rain_on_ground`, look.wgsl: the path tracer's pixels take it too).
     let leafy = in.kind.z != 0u || in.kind.x == TINT_FOLIAGE;
     lit = vec4(rain_on_ground(lit.rgb, n, in.rel, in.pos, in.light.x, leafy), lit.a);
-    if fantasy_opt(OPT_RAIN_DARK) < 0.5 {
+    if fantasy_opt(OPT_RAIN_DARK) < 0.5 && !(land_from_sky() && in.slot == 0u && !mat.has) {
         lit = vec4(lit.rgb + rain_sun(in, n), lit.a);
     }
     // The air before it glows with the placed lights' light (the held one is in `haze_lit`).
@@ -1528,9 +1633,27 @@ fn wave_bliss_normal(pos: vec3<f32>, dist: f32) -> vec3<f32> {
     let b = w * 10.0 + vec3(0.0, 0.0, -9.0);
     return normalize(vec3(-b.x, b.z, -b.y));
 }
+// Bliss's water parallax (getParallaxDisplacement, method only): one step, the lookup slid back
+// along the view's way across the surface by twice the wave's height x 16.5 (22 x 1.5 depth over
+// 2 points) x the view's share along it.
+fn wave_bliss_parallax(pos: vec3<f32>) -> vec3<f32> {
+    let view = normalize(pos - scene.eye.xyz);
+    let h = wave_bliss_height(pos.xz, scene.params.w) * 2.0;
+    return vec3(pos.x - h * view.x * 16.5, pos.y, pos.z - h * view.z * 16.5);
+}
+// How much of the sky the water mirrors by its sky light: Bliss's indoor gate (all_translucent's,
+// method only) where the land is lit from the physical sky, (1 - (1 - min((lm - 0.6) x 3, 1))^0.5)^2,
+// none under a roof; ours elsewhere, never under 0.15.
+fn water_sky_gate(lm: f32) -> f32 {
+    if land_from_sky() {
+        let k = 1.0 - pow(1.0 - clamp((lm - 0.6) * 3.0, 0.0, 1.0), 0.5);
+        return k * k;
+    }
+    return mix(0.15, 1.0, brightness_curve(lm));
+}
 fn wave_normal(pos: vec3<f32>, dist: f32, glance: f32) -> vec3<f32> {
     if land_from_sky() {
-        return wave_bliss_normal(pos, dist);
+        return wave_bliss_normal(wave_bliss_parallax(pos), dist);
     }
     let t = scene.params.w;
     let p = pos.xz;
@@ -1691,10 +1814,24 @@ fn water_under(in: VOut, n: vec3<f32>, v: vec3<f32>, scatter: vec3<f32>, shadow:
     if land_from_sky() {
         let coef = vec3(0.263, 0.0565, 0.0101) + 0.15 * vec3(0.65, 0.85, 1.05);
         let d = 2.0 * through * max(abs(v.y), 0.05);
-        let floor_t = mix(exp(-2.0 * coef * d), exp(-8.0 * coef), 1.0 - exp(-0.1 * d));
+        // The body's own pass then dims what lies behind it once more, by the grey mean of its
+        // transmittance over the same ray it lights (min(2 x way, 12) blocks: Bliss's
+        // fogBehindTranslucent alpha, dot(exp(-len x eps), 0.335), applied at composite1.fsh:1333).
+        // Without it our shallows were 2-4x brighter than Bliss's navy lakes (gap table #2, 11-26).
+        let body_eps = vec3(0.2629, 0.0565, 0.01011) + 0.24 * vec3(0.65, 0.85, 1.05);
+        let body_t = dot(exp(-body_eps * min(2.0 * through, 12.0)), vec3(0.335));
+        let floor_t = mix(exp(-2.0 * coef * d), exp(-8.0 * coef), 1.0 - exp(-0.1 * d)) * body_t;
         var seen_b = bottom * floor_t + display(water_body_bliss(in.rel, through, shadow, in.light.x, in.clip.xy));
+        // Bliss's caustics scale only the floor's direct light, by mix(1, C + 0.25, depth) with its
+        // depth estimate (2 x through x |v.y| outdoors, the `d` above). The floor here is the screen's
+        // copy, light already in, so its direct share is told from the palette: sun x n.y x shadow
+        // against the sky's light (a floor faces up).
         let floor_world_b = in.pos + (straight.xyz - in.rel);
-        seen_b += bottom * floor_t * caustics(floor_world_b.xz) * light_strength() * shadow * exp(-through * 0.25) * smoothstep(0.1, 0.8, through) * 0.9;
+        let pal = palette();
+        let direct = bliss_luma(pal.sun) * max(light_dir().y, 0.0) * shadow;
+        let share = direct / max(direct + bliss_luma(pal.ambient) * clamp(in.light.x, 0.0, 1.0), 1e-6);
+        let k = mix(1.0, caustics_bliss(floor_world_b) + 0.25, clamp(d, 0.0, 1.0));
+        seen_b += bottom * floor_t * share * (k - 1.0);
         return vec4(seen_b, through);
     }
     // As Bliss's (`OPT_WATER_ABSORB`): water's own coefficients and its dirt's, per block, over
@@ -1743,6 +1880,17 @@ fn water(in: VOut, albedo: vec4<f32>, see_through: bool) -> WaterLit {
     if !CALM && in_water() && abs(in.normal.y) <= 0.5 {
         discard;
     }
+    // Bliss's surface from below (all_translucent's Snell's window, method only; gap table #8, 11-26),
+    // where the land is lit from the physical sky: as much of it mirrors as (1.5 + n.view)^25, from
+    // 0.02, so straight up a round window shows the sky, the bank and the trees behind it, sharp at
+    // about 55-60 degrees off the vertical, and outside it the deep water's own tone (8 blocks of
+    // absorption, lit by the sun's height). It was an opaque glowing teal sheet.
+    if !CALM && in_water() && abs(in.normal.y) > 0.5 && v.y < 0.0 && land_from_sky() {
+        let n = -wave_normal(in.pos, in.dist, -v.y);
+        let f = mix(0.02, 1.0, pow(clamp(1.5 + dot(n, -v), 0.0, 1.0), 25.0));
+        let deep = exp(-8.0 * vec3(0.2629, 0.0565, 0.01011)) * clamp(light_dir().y, 0.0, 1.0) / BLISS_UNITS;
+        return WaterLit(deep, vec3(0.0), f);
+    }
     if !CALM && in_water() && abs(in.normal.y) > 0.5 && v.y < 0.0 {
         let window = smoothstep(0.55, 0.85, -v.y);
         let sky = mix(0.6, 2.4, window) * mix(0.15, 1.0, brightness_curve(in.light.x));
@@ -1756,12 +1904,35 @@ fn water(in: VOut, albedo: vec4<f32>, see_through: bool) -> WaterLit {
     if top {
         n = wave_normal(in.pos, in.dist, v.y);
         let rain = rain_amount() * smoothstep(0.85, 1.0, in.light.x);
-        if rain > 0.0 {
+        // (Bliss's water takes no rain rings: none where the land is lit from the physical sky.)
+        if rain > 0.0 && !land_from_sky() {
             let s = rain_rings(in.pos.xz) * rain;
             n = normalize(n + vec3(-s.x, 0.0, -s.y));
         }
         depth = water_depth_seen(in);
         shore = shore_distance(in.pos);
+    }
+    // Bliss's flowing water (all_translucent's flow, method only), where the land is lit from the
+    // physical sky: on any face not quite level (falls, the sides and slopes of a stream) the waves
+    // are looked up slid along the face's own way by its height plus 3 a second, so they run
+    // downhill, and bent about that face (its frame turned from up). Ours kept those faces plain
+    // mirrors (gap table, "Flowing / sloped water").
+    if land_from_sky() && abs(in.normal.y) < 0.9995 {
+        let f = normalize(in.normal);
+        var q = in.pos;
+        let way = f.xz / max(length(f.xz), 1e-4);
+        q = vec3(q.x - (q.y + scene.params.w * 3.0) * way.x, q.y, q.z - (q.y + scene.params.w * 3.0) * way.y);
+        let w = wave_bliss_normal(q, in.dist);
+        // Up to the face: the turn about up x f by the angle between them (Rodrigues).
+        let axis = vec3(f.z, 0.0, -f.x);
+        let s = length(axis);
+        var bent = w;
+        if s > 1e-4 {
+            let k = axis / s;
+            let c = f.y;
+            bent = w * c + cross(k, w) * s + k * dot(k, w) * (1.0 - c);
+        }
+        n = normalize(bent);
     }
     let ndv = max(dot(n, v), 0.02);
     // A near mirror at an ordinary look, as in the reference pictures: most of what it shows is
@@ -1775,7 +1946,7 @@ fn water(in: VOut, albedo: vec4<f32>, see_through: bool) -> WaterLit {
     // coarse texels shaded far water wrongly (duller, no sun's path), and the near map's edge, a
     // square seen at a slant, showed as a hard-edged rectangle of bright water (the LOD worker's
     // sea views, very likely Ronald's lake; it went with shadows off, 11-05).
-    var near_map = shadow_in(scene.shadow_view_proj, scene.shadow, 80.0, 400.0, in.rel, vec3(0.0, 1.0, 0.0), false);
+    var near_map = shadow_in(scene.shadow_view_proj, scene.shadow, near_reach(), 400.0, in.rel, vec3(0.0, 1.0, 0.0), false);
     // Traced (`core:rt_shadows`): the water's surface everywhere, as the land.
     if scene.rt.x > 0.5 && in.dist < RT_REACH {
         let up = vec3(0.0, 1.0, 0.0);
@@ -1814,7 +1985,7 @@ fn water(in: VOut, albedo: vec4<f32>, see_through: bool) -> WaterLit {
     // palest band of the sky everywhere, where Bliss's open water mirrors a deeper blue.)
     // (The sky as seen: `sky_seen`.)
     sky_seen = 1.0;
-    var refl = sky_color(normalize(vec3(r.x, max(r.y * water_sky_lift(), 0.03), r.z))) * mix(0.15, 1.0, brightness_curve(in.light.x));
+    var refl = water_sky(land_from_sky(), normalize(vec3(r.x, max(r.y * water_sky_lift(), 0.03), r.z))) * water_sky_gate(in.light.x);
     sky_seen = 0.0;
     // Traced (`scene.rt.w`): the shore, the trees and what is under a roof, off the screen too, out to
     // the near land; the far water keeps the sky's guess.
@@ -1851,14 +2022,7 @@ fn water(in: VOut, albedo: vec4<f32>, see_through: bool) -> WaterLit {
     // Schlick in its exp2 form, its visibility term; no cap, no sparkle lobe, no horizon fade: a very
     // bright, narrow path that the bloom spreads.
     if land_from_sky() {
-        let r = pow(0.035, 2.5);
-        let lh = clamp(dot(hv, l), 0.0, 1.0);
-        let nl = clamp(dot(n, l), 0.0, 1.0);
-        let den = nh * nh * r - nh * nh + 1.0;
-        let d_ggx = r / (3.14159265 * den * den);
-        let f_ggx = 0.02 + 0.98 * exp2((-5.55473 * lh - 6.98316) * lh);
-        let k2 = 0.25 * r;
-        glint = palette().sun * light_strength() * nl * shadow * (nl * d_ggx * f_ggx / (lh * lh * (1.0 - k2) + k2));
+        glint = bliss_water_glint(n, v, shadow);
     }
     // Foam where it laps the land, in a wobbling line on the pixel grid.
     let px = floor(in.pos.xz * 16.0) / 16.0;
@@ -1875,13 +2039,21 @@ fn water(in: VOut, albedo: vec4<f32>, see_through: bool) -> WaterLit {
         // The bottom seen through the water lies under the same air as the surface: veiled by it too
         // (on the screen's colours, near enough), or a pond's pale floor stayed a saturated blue
         // under rain's mist when everything round it had gone grey (Tester 2's rain shots, 11-05).
+        // With one fog (`one_fog_on`, Bliss's), the air's march veils the whole pixel, the floor
+        // seen through the surface with it, as Bliss's fog over its composite: the floor keeps only
+        // the border fade. Veiled here as well, the water's floor took the haze and the mist twice
+        // (and kept the mist volume, `froxels`, read on the Bliss path for this alone; deferred
+        // item, 11-26).
         if open_sky() {
             let d = length(in.rel);
-            below *= (vec3(1.0) - haze_veil(in.rel, d)) * (1.0 - smoothstep(scene.params.y * 0.84, scene.params.y, d));
-            // And the mist (`mist_kept`): veiled by the haze alone, rivers and lakes under a dawn
-            // mist were bright cream ribbons with crisp edges, brighter than the mist round them
-            // (Planner on Mist's m5 sheet, 11-06).
-            below *= mist_kept(in.rel, smoothstep(0.25, 0.75, in.light.x));
+            below *= 1.0 - smoothstep(scene.params.y * 0.84, scene.params.y, d);
+            if !one_fog_on() {
+                below *= vec3(1.0) - haze_veil(in.rel, d);
+                // And the mist (`mist_kept`): veiled by the haze alone, rivers and lakes under a dawn
+                // mist were bright cream ribbons with crisp edges, brighter than the mist round them
+                // (Planner on Mist's m5 sheet, 11-06).
+                below *= mist_kept(in.rel, smoothstep(0.25, 0.75, in.light.x));
+            }
         }
         return WaterLit(surface, below, 1.0);
     }
@@ -1991,6 +2163,7 @@ fn fs_opaque(in: VOut) -> WorldOut {
 @fragment
 fn fs_cutout(in: VOut) -> WorldOut {
     LEAF_CUBE = in.kind.z == 0u;
+    BLADE_N = blade_normal(in);
     if cutout_thinned(in) {
         discard;
     }
@@ -2126,6 +2299,7 @@ fn fs_cutout_depth(in: VOut) {
 @fragment
 fn fs_cutout_shade(in: VOut) -> WorldOut {
     LEAF_CUBE = in.kind.z == 0u;
+    BLADE_N = blade_normal(in);
     var albedo = cutout_albedo(in);
     if in.kind.z == 0u {
         albedo = far_flat(in, albedo);
@@ -2183,6 +2357,7 @@ fn fs_opaque_fade(in: VOut) -> WorldOut {
 @fragment
 fn fs_cutout_fade(in: VOut) -> WorldOut {
     LEAF_CUBE = in.kind.z == 0u;
+    BLADE_N = blade_normal(in);
     if faded(in) {
         discard;
     }
@@ -2229,6 +2404,28 @@ fn glass_lit(in: VOut, albedo: vec4<f32>, glass: bool) -> vec4<f32> {
     // at a glancing look instead of fading with its alpha).
     if glass {
         let m = shade_mat(in, albedo.rgb);
+        // Plain glass and ice where the land is lit from the physical sky, as Bliss's translucents
+        // (all_translucent, method only; gap table #17, 11-26): Schlick from f0 0.04 mirrors the sky
+        // (dimming under cover as the water's does) and Bliss's sun glint, on top of the pane's own
+        // light. Its share of the pixel grows by the Fresnel; nothing behind it changes colour yet
+        // (the tint needs a multiply blend: engine).
+        if !m.has && land_from_sky() {
+            var n = normalize(in.normal);
+            let v = -normalize(in.rel);
+            if dot(n, v) < 0.0 {
+                n = -n;
+            }
+            let ndv = clamp(dot(n, v), 0.0, 1.0);
+            let f = 0.04 + 0.96 * pow(1.0 - ndv, 5.0);
+            let r = reflect(-v, n);
+            sky_seen = 1.0;
+            let refl = water_sky(true, normalize(vec3(r.x, max(r.y, 0.03), r.z))) * water_sky_gate(in.light.x);
+            sky_seen = 0.0;
+            let sh = shadow_at(in.rel, n);
+            let glint = bliss_water_glint(n, v, mix(1.0, sh.x, sh.y) * cloud_shadow(in.rel));
+            let a2 = 1.0 - (1.0 - a) * (1.0 - f);
+            return vec4((l.rgb * a * (1.0 - f) + refl * f + glint) / max(a2, 1e-3), a2);
+        }
         if m.has {
             let ndv = max(dot(normalize(in.normal), -normalize(in.rel)), 0.0);
             let f = luma(mat_fresnel(m.f0, ndv)) * (1.0 - clamp(m.rough * 1.6, 0.0, 0.85));
@@ -2259,6 +2456,37 @@ fn translucent(in: VOut) -> vec4<f32> {
         let g = glass_lit(in, albedo, !is_water);
         pre = g.rgb;
         a = g.a;
+        // Bliss's glass tint (composite3's Glass_Tint, on in Ronald's profile; method only, gap table
+        // #17, 11-26), where the land is lit from the physical sky: what lies behind a pane of 0.1
+        // opacity or more takes the pane's hue (its colour without its brightness, x 0.9 + 0.1)
+        // before the pane goes over it. Done here from the solid world's copy (`scene.behind`, the far
+        // land in it too) and, where it holds no world, the sky and its clouds from the sky map
+        // (`sky_map_at`, without the sun's and moon's discs and the stars): before, the sky behind a
+        // pane took the plain blend toward the pane's colour (deferred item, 11-26).
+        if !is_water && land_from_sky() && scene.behind.z > 0.5 && albedo.a >= 0.1 {
+            // What lies behind takes the one fog from the eye to it first (Bliss's
+            // fogBehindTranslucent pass over the solid picture, method only; gap table "Fog behind
+            // translucents"), and the pane with it the one fog to the pane after (`fs_pre_taa`), as
+            // Bliss's main march: land far behind a pane had kept none past the glass.
+            let px = vec2<i32>(in.clip.xy);
+            let size = vec2<f32>(textureDimensions(textures[u32(scene.behind.x)]));
+            let b = behind_at(in.clip.xy / size, size);
+            var back = vec3(0.0);
+            if b.w > 0.0 {
+                back = textureLoad(textures[u32(scene.behind.x)], px, 0).rgb;
+                if one_fog_on() {
+                    back = one_fog(back, b.xyz);
+                }
+            } else {
+                back = sky_map_at(normalize(in.rel));
+                if one_fog_on() {
+                    back = one_fog(back, normalize(in.rel) * MIST_MARCH_FAR);
+                }
+            }
+            let hue = normalize(albedo.rgb + vec3(1e-4)) * 0.9 + 0.1;
+            let front = display(haze_lit(pre, in.rel, in.light.x));
+            return vec4(back * hue * (1.0 - a) + front * a, 1.0);
+        }
     }
     return vec4(below + display(haze_lit(pre, in.rel, in.light.x)), a);
 }
@@ -2385,6 +2613,34 @@ const WATER_DEEP: vec3<f32> = vec3(0.018, 0.045, 0.085);
 // band), near and far alike.
 const WATER_SKY_LIFT: f32 = 0.85;
 
+// Bliss's sun on water (all_translucent's WATER_SUN_SPECULAR, method only): its direct light (the
+// sun x n.l x the shadows) x one GGX at roughness 0.035 (^2.5, as its GGX takes it) from 0.02,
+// Schlick in its exp2 form, its visibility term; no cap, no sparkle lobe, no horizon fade: a very
+// bright, narrow path that the bloom spreads. Near and far water alike.
+// What water and glass mirror along `dir`: where the land is lit from the physical sky (`bliss`) the
+// sky with its clouds (`sky_map_at`, as Bliss's water reads its sky map; gap table #16, 11-26), else
+// the sky alone.
+fn water_sky(bliss: bool, dir: vec3<f32>) -> vec3<f32> {
+    if bliss {
+        return sky_map_at(dir);
+    }
+    return sky_color(dir);
+}
+
+fn bliss_water_glint(n: vec3<f32>, v: vec3<f32>, shadow: f32) -> vec3<f32> {
+    let l = light_dir();
+    let hv = normalize(l + v + vec3(0.0, 1e-4, 0.0));
+    let nh = max(dot(n, hv), 0.0);
+    let r = pow(0.035, 2.5);
+    let lh = clamp(dot(hv, l), 0.0, 1.0);
+    let nl = clamp(dot(n, l), 0.0, 1.0);
+    let den = nh * nh * r - nh * nh + 1.0;
+    let d_ggx = r / (3.14159265 * den * den);
+    let f_ggx = 0.02 + 0.98 * exp2((-5.55473 * lh - 6.98316) * lh);
+    let k2 = 0.25 * r;
+    return palette().sun * light_strength() * nl * shadow * (nl * d_ggx * f_ggx / (lh * lh * (1.0 - k2) + k2));
+}
+
 fn far_water_lit(in: VOut) -> vec3<f32> {
     let v = -normalize(in.rel);
     let n = wave_normal(in.pos, in.dist, v.y);
@@ -2392,6 +2648,18 @@ fn far_water_lit(in: VOut) -> vec3<f32> {
     let fresnel = water_fresnel(ndv);
     // The clouds' shadow here once (it was asked twice, for the light and the glint).
     let clouds = cloud_shadow(in.rel);
+    // Where the land is lit from the physical sky, far water as the near water's Bliss path (gap
+    // table #7, 11-26): the mirrored sky at the near water's rise and dimming under cover, the
+    // body's own light over its deepest way (12 blocks: far water has no floor to see), Bliss's
+    // glint; the old navy x the light and the capped path changed colour at the far line.
+    if land_from_sky() {
+        let r = reflect(-v, n);
+        sky_seen = 1.0;
+        let refl = water_sky(true, normalize(vec3(r.x, max(r.y * water_sky_lift(), 0.03), r.z))) * water_sky_gate(in.light.x);
+        sky_seen = 0.0;
+        let body = water_body_bliss(in.rel, 12.0, clouds, in.light.x, in.clip.xy);
+        return refl * fresnel + body * (1.0 - fresnel) + bliss_water_glint(n, v, clouds);
+    }
     let lit = light_on(vec3(0.0, 1.0, 0.0), in.light, clouds, 1.0, in.pos, in.rel);
     let deep = WATER_DEEP * lit * water_body();
     let r = reflect(-v, n);

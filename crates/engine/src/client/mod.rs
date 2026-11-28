@@ -17,7 +17,9 @@ pub mod models;
 pub mod modui;
 pub mod particles;
 mod receive;
+pub mod screen_shade;
 pub mod sky;
+pub mod sky_map;
 pub mod soft_clouds;
 pub mod stack_look;
 mod structure_effects;
@@ -762,6 +764,10 @@ pub struct Client {
     shadow_bufs: Vec<BufferId>,
     shadow: (glam::Mat4, bool),
     shadow_index: u32,
+    /// The near cascade's tint maps (`WorldRenderer::has_shadow_tint`): the light the nearest
+    /// see-through block lets through (Rgba8Unorm, white where none) and that block's depth, with
+    /// their bindless indices; drawn after the near map with the same light.
+    shadow_tint: Option<([weft_render::TextureId; 2], [u32; 2])>,
     /// The far cascade: map, light, scene buffers and bindless index, as the near one's.
     shadow_far_map: Option<weft_render::TextureId>,
     /// The ground's height about the camera for packs (`core:ground_map`, chiacraft's mist).
@@ -1263,6 +1269,7 @@ impl Client {
             shadow_bufs: Vec::new(),
             shadow: (glam::Mat4::IDENTITY, false),
             shadow_index: 0,
+            shadow_tint: None,
             shadow_far_map: None,
             ground_map: Default::default(),
             shadow_far: (glam::Mat4::IDENTITY, false),
@@ -3623,6 +3630,11 @@ impl Client {
         if let Some(t) = self.shadow_far_map.take() {
             gpu.destroy_texture(t);
         }
+        if let Some((ts, _)) = self.shadow_tint.take() {
+            for t in ts {
+                gpu.destroy_texture(t);
+            }
+        }
         self.ground_map.destroy(gpu);
         self.shadow_far_drawn = None;
         for b in self.shadow_far_bufs.drain(..) {
@@ -3898,6 +3910,8 @@ impl Client {
             taa: [0.0; 4],
             taa_prev: [[0.0; 4]; 4],
             taa_prev_inv: [[0.0; 4]; 4],
+            screen_shade: [0.0; 4],
+            sky_map: [0.0; 4],
             taa_frame: [self.taa_out as f32, crate::post::motion() as u32 as f32, self.motion_out as f32, 0.0],
             dlss: [crate::post::mip_bias(), 0.0, 0.0, 0.0],
             cloud_shadow: [0.0; 4],
@@ -3948,7 +3962,15 @@ impl Client {
             ],
             shadow: match self.shadow_map {
                 Some(t) if self.shadow.1 => {
-                    [self.shadow_index(t) as f32, self.shadow_size as f32, 1.0, 2.0 * SHADOW_REACH / self.shadow_size as f32]
+                    // w the blocks a texel covers in its middle, negative where the map is bent.
+                    let (reach, bend) = near_shadow_reach();
+                    [self.shadow_index(t) as f32, self.shadow_size as f32, 1.0, bend * 2.0 * reach / self.shadow_size as f32]
+                }
+                _ => [0.0; 4],
+            },
+            shadow_tint: match self.shadow_tint {
+                Some((_, [c, d])) if self.shadow.1 && self.render.has_shadow_tint() => {
+                    [c as f32 + 1.0, d as f32, self.shadow_size as f32, 0.0]
                 }
                 _ => [0.0; 4],
             },
@@ -4186,16 +4208,21 @@ impl Client {
             for t in [self.shadow_map.take(), self.shadow_far_map.take()]
                 .into_iter()
                 .flatten()
+                .chain(self.shadow_tint.take().into_iter().flat_map(|(ts, _)| ts))
             {
                 gpu.destroy_texture(t);
             }
             self.shadow_size = size;
         }
-        // By day the sun's shadows, by night the moon's where it stands (none when it is down).
+        // By day the sun's shadows, by night the moon's where it stands (none when it is down), or
+        // from straight opposite the sun where the pack lights the night from there (`pack.cfg`
+        // `moon_opposite_sun`, chiacraft's Bliss parity).
         let sun = self.sun();
         let moon = self.moon();
         let dir = if sun[1] > -0.06 {
             settled(Vec3::new(sun[0], sun[1], sun[2]), self.sun_plane())
+        } else if crate::packs::moon_opposite_sun() {
+            settled(-Vec3::new(sun[0], sun[1], sun[2]), self.sun_plane())
         } else {
             settled(Vec3::new(moon[0], moon[1], moon[2]), self.moon_plane())
         };
@@ -4214,6 +4241,20 @@ impl Client {
             self.shadow_index = gpu.texture_index(t);
             self.shadow_map = Some(t);
         }
+        if self.shadow_tint.is_none() && self.render.has_shadow_tint() {
+            let c = gpu.create_texture(
+                &weft_render::TextureDesc {
+                    width: size,
+                    height: size,
+                    mips: 1,
+                    format: weft_render::Format::Rgba8Unorm,
+                    render_target: true,
+                },
+                "shadow tint",
+            );
+            let d = map(gpu, "shadow tint depth");
+            self.shadow_tint = Some(([c, d], [gpu.texture_index(c), gpu.texture_index(d)]));
+        }
         if self.shadow_far_map.is_none() {
             let t = map(gpu, "far shadow map");
             self.shadow_far_index = gpu.texture_index(t);
@@ -4230,7 +4271,7 @@ impl Client {
             self.shadow_far_drawn = None;
         }
         let cam = self.render_camera();
-        self.shadow = (light_box(dir, cam.pos, SHADOW_REACH, SHADOW_DEPTH, size), true);
+        self.shadow = (light_box(dir, cam.pos, near_shadow_reach().0, SHADOW_DEPTH, size), true);
         // The far map about a place in the world, not the camera: built about the camera, its box
         // moved by a fraction of a texel every frame the player moved, and it was drawn again each
         // frame (Research round 16, #8: +4,500 draw records a frame walking, about 0.6 ms on the
@@ -4258,6 +4299,7 @@ impl Client {
         let mut scene = self.scene(&cam, frame);
         // The map is the pass's target: nothing in it may sample it.
         scene.shadow = [0.0; 4];
+        scene.shadow_tint = [0.0; 4];
         if let (light, true) = self.shadow {
             self.render_near_shadows(gpu, list, frame, &cam, light, map, scene);
         }
@@ -4277,6 +4319,11 @@ impl Client {
         mut scene: Scene,
     ) {
         scene.view_proj = light.to_cols_array_2d();
+        // A bent map (`core:shadow_warp`): the pass's vertex shaders bend what they draw
+        // (common.wgsl's `shadow_warp`, on `scene.shadow.z` -1).
+        if near_shadow_reach().1 < 0.0 {
+            scene.shadow = [0.0, 0.0, -1.0, 0.0];
+        }
         let buf = self.shadow_bufs[frame.slot];
         gpu.mapped(buf)[..size_of::<Scene>()].copy_from_slice(bytemuck::bytes_of(&scene));
         list.push(weft_render::Cmd::BeginPass { motion: None, color: None, depth: Some((map, Some(0.0))) });
@@ -4294,10 +4341,22 @@ impl Client {
         // holds the models alone (mobs, the player), which the world's rays don't see.
         if !self.render.rt_traced() {
             self.render
-                .draw_shadow(gpu, list, frame, cam, light, buf, 0, &leaning);
+                .draw_shadow(gpu, list, frame, cam, light, buf, 0, &leaning, false);
         }
         self.entity_render.draw_shadow(gpu, list, frame, buf);
         list.push(weft_render::Cmd::EndPass);
+        // The see-through blocks into the tint maps, with the same light: white and the far end
+        // where none stands (gap table #20).
+        if let Some(([color, depth], _)) = self.shadow_tint.filter(|_| self.render.has_shadow_tint()) {
+            list.push(weft_render::Cmd::BeginPass {
+                motion: None,
+                color: Some((weft_render::Target::Texture(color), Some([1.0, 1.0, 1.0, 1.0]))),
+                depth: Some((depth, Some(0.0))),
+            });
+            self.render
+                .draw_shadow(gpu, list, frame, cam, light, buf, 2, &leaning, true);
+            list.push(weft_render::Cmd::EndPass);
+        }
     }
 
     /// The far cascade: the terrain alone, coarser, to where hills stand far off.
@@ -4337,7 +4396,7 @@ impl Client {
         gpu.mapped(far_buf)[..size_of::<Scene>()].copy_from_slice(bytemuck::bytes_of(&scene));
         list.push(weft_render::Cmd::BeginPass { motion: None, color: None, depth: Some((far_map, Some(0.0))) });
         self.render
-            .draw_shadow(gpu, list, frame, cam, far, far_buf, 1, &[]);
+            .draw_shadow(gpu, list, frame, cam, far, far_buf, 1, &[], false);
         list.push(weft_render::Cmd::EndPass);
     }
 
@@ -4525,6 +4584,8 @@ impl Client {
         scene.frame_look[1] = self.eye_sky;
         scene.frame_look[3] = self.exposure_last as f32;
         scene.froxels = self.sky.froxels.scene;
+        scene.screen_shade = self.sky.screen_shade.scene;
+        scene.sky_map = self.sky.sky_map.scene;
         scene.cloud_shadow = self.sky.cloud_shadow.scene;
         scene.cloud_shadow[2] = self.cave;
         gpu.mapped(scene_buf)[..size_of::<Scene>()].copy_from_slice(bytemuck::bytes_of(&scene));
@@ -4754,6 +4815,17 @@ fn light_box(dir: Vec3, cam: glam::DVec3, reach: f32, depth: f32, size: u32) -> 
     proj * view
 }
 const SHADOW_REACH: f32 = 80.0;
+/// The near map's reach bent (`core:shadow_warp`): Bliss's shadow distance.
+const SHADOW_REACH_BENT: f32 = 128.0;
+/// The near map's reach (blocks to each side) and -1 where it is drawn bent toward the player
+/// (`core:shadow_warp` with a pack that asks, `packs::shadow_warp`), else 1.
+fn near_shadow_reach() -> (f32, f32) {
+    if crate::packs::shadow_warp() && shadow_setting("core:shadow_warp", 1.0) > 0.5 {
+        (SHADOW_REACH_BENT, -1.0)
+    } else {
+        (SHADOW_REACH, 1.0)
+    }
+}
 const SHADOW_DEPTH: f32 = 400.0;
 
 /// Vanilla's swing starts over once past halfway.

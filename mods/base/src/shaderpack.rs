@@ -58,7 +58,7 @@ const FILES: [(&str, &str); 8] = [
 // The settings the pack reads (`look.rs`), in its order: `scene.options` in the shaders.
 fn cfg() -> String {
     format!(
-        "name = chiacraft\ndescription = Sun and shadows, sky, haze and water\ntranslucent_depth = true\nsun_shadows = true\nwater_behind = true\nmerge_effects = true\noptions = {}\n",
+        "name = chiacraft\ndescription = Sun and shadows, sky, haze and water\ntranslucent_depth = true\nsun_shadows = true\nwater_behind = true\nmerge_effects = true\nmoon_opposite_sun = true\nshadow_warp = true\noptions = {}\n",
         crate::look::OPTIONS
     )
 }
@@ -101,16 +101,16 @@ pub fn register_for_scripts(r: &mut Registry) {
 /// the video settings ask (`video.rs`: off, low, on) while chiacraft's pack is the one chosen, off
 /// with any other or none: water reflections first (only the first effect sees the water in the
 /// image's alpha), contact shadows, the far shade from the sky (`far_ao`), light in the air
-/// (`volume`, Lighting's), the light shafts, then bloom. `--no-reflect`, `--no-contact`, `--no-far-ao`, `--no-volume`, `--no-shafts` and `--no-bloom` leave
+/// (`volume`, Lighting's), the light shafts, the depth of field, then bloom. `--no-reflect`, `--no-contact`, `--no-far-ao`, `--no-volume`, `--no-shafts`, `--no-dof` and `--no-bloom` leave
 /// one out (a script comparing the look), `--shafts-debug` shows what the shafts see.
 pub fn register_shafts(r: &mut Registry) {
     use std::sync::Mutex;
     // What each effect was last set to (strength), so a change of setting or pack applies once.
-    static APPLIED: Mutex<[f32; 6]> = Mutex::new([-1.0; 6]);
+    static APPLIED: Mutex<[f32; 7]> = Mutex::new([-1.0; 7]);
     r.client_frame(|c| {
         // Out of a world: set again at the next join.
         if c.state().flags & weft_sdk::client::client_flags::JOINED == 0 {
-            *APPLIED.lock().unwrap() = [-1.0; 6];
+            *APPLIED.lock().unwrap() = [-1.0; 7];
             return;
         }
         let pack = is_ours(&SHADER_PACK.get());
@@ -123,6 +123,7 @@ pub fn register_shafts(r: &mut Registry) {
             ("far_ao", !option("no-far-ao"), level(crate::video::FX_FAR_AO.get())),
             ("volume", !option("no-volume"), level(crate::video::FX_VOLUME.get())),
             ("shafts", !option("no-shafts"), if option("shafts-debug") { 2.0 } else { level(crate::video::FX_SHAFTS.get()) }),
+            ("dof", !option("no-dof"), level(crate::video::FX_DOF.get())),
             ("bloom", !option("no-bloom"), if crate::video::FX_BLOOM.get() > 0 { 1.0 } else { 0.0 }),
         ];
         let mut applied = APPLIED.lock().unwrap();

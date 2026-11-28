@@ -328,12 +328,12 @@ fn pt_lit_with(b: RtHit, l: vec3<f32>, c: vec4<f32>, dir: vec3<f32>, a_min: f32,
 // at the longest, 24 as made (0 unset). The demo keeps SHaRC's for 1000 (`rtx.conf`); under Remix's
 // sun the nave's shade is lit almost only by the bounce, and its speckle is the bounce's (d89).
 // Longer is steadier and slower to follow a change of light. Option 98.
-const OPT_PT_CACHE_FRAMES: u32 = 98u;
+const OPT_PT_CACHE_FRAMES: u32 = 112u;
 // `base:look_pt_bounces` (remix-gap row 2): 1 as made (0 unset), the bounce's surface lit with the
 // radiance cache's light for what lies past it; 2 a second ray of its own from there (the demo's
 // `pathMaxBounces` is 4 on Ultra, 2 below). Under Remix's sun the nave's shade is lit almost only
 // by the bounce, at 40:1 against Remix's 31:1 (d89). Option 99.
-const OPT_PT_BOUNCES: u32 = 99u;
+const OPT_PT_BOUNCES: u32 = 113u;
 fn pt_bounces() -> u32 {
     return u32(clamp(fantasy_opt(OPT_PT_BOUNCES), 1.0, 2.0));
 }
@@ -460,17 +460,17 @@ const OPT_PT_GLOW: u32 = 83u;
 const OPT_PT_GLOW_REMIX: u32 = 85u;
 const PT_GLOW_MASK: vec2<f32> = vec2(0.3, 0.75);
 
-// `base:look_pt_glow_cell` (option 101, 0 as made): whether a surface at `world` facing `ng` is
+// `base:look_pt_glow_cell` (option 115, 0 as made): whether a surface at `world` facing `ng` is
 // lamp `lp`'s own. As made, the cell half a block behind it: right for a cube's faces, but a plane
 // through its block (a campfire's diagonal flame planes) reached its lamp only on the middle third
 // of its width, and a flame's top above the block not at all, so most of the flame was lit and
 // capped, never glowing (remix-gap row 44: Remix makes every texel of an emissive cutout emit,
 // `opaque_surface_material_interaction.slangh`, MIT). At 1 also the cell just behind the surface,
 // and for a plane not along an axis the lamp's block up to 0.4 above it.
-// `base:look_pt_sky_seen` (option 102): the light a ray that gets out brings. 0 as made: the lightmap's
+// `base:look_pt_sky_seen` (option 116): the light a ray that gets out brings. 0 as made: the lightmap's
 // sky about the ray (`light_on`'s tops 1, sides 0.75, bottoms 0.5). Above 0: the sky as drawn in the
 // ray's way (`sky_color`) times it, as Remix's missed rays read the game's sky (remix-gap row 27).
-const OPT_PT_SKY_SEEN: u32 = 102u;
+const OPT_PT_SKY_SEEN: u32 = 116u;
 fn pt_sky_miss(dir: vec3<f32>, world: vec3<f32>, rel: vec3<f32>) -> vec3<f32> {
     let k = fantasy_opt(OPT_PT_SKY_SEEN);
     if k > 0.0 {
@@ -479,7 +479,7 @@ fn pt_sky_miss(dir: vec3<f32>, world: vec3<f32>, rel: vec3<f32>) -> vec3<f32> {
     return max(light_on(dir, vec4(1.0, 0.0, 0.0, 0.0), 0.0, 1.0, world, rel) - light_on(dir, vec4(0.0), 0.0, 1.0, world, rel), vec3(0.0));
 }
 
-const OPT_PT_GLOW_CELL: u32 = 101u;
+const OPT_PT_GLOW_CELL: u32 = 115u;
 fn pt_own_cell(lp: vec3<i32>, world: vec3<f32>, ng: vec3<f32>) -> bool {
     if all(lp == vec3<i32>(floor(world - ng * 0.5))) {
         return true;
@@ -797,7 +797,7 @@ const OPT_PT_GLOW_SAT: u32 = 86u;
 // over 15 to this power (0 as made): at lamp reach 1 with the near cap off the storeroom's level-5
 // amethysts flood it where the braziers' fire (15) fits (d87, d88); at 2 both fit (d90). Option 97
 // (material maps hold 90-96).
-const OPT_PT_GLOW_LEVEL: u32 = 97u;
+const OPT_PT_GLOW_LEVEL: u32 = 111u;
 fn pt_glow_level(word: u32) -> f32 {
     let k = fantasy_opt(OPT_PT_GLOW_LEVEL);
     if k <= 0.0 {
