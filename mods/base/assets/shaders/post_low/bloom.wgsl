@@ -6,9 +6,9 @@
 // light blooms too; it also darkens the corners a little (a vignette).
 
 // A solid thing's texel (`solid`: drawn depth) gives at most `BLOOM_SOLID_CAP` of brightness, the
-// sky's (the sun's disc, sunlit cloud) all of it: a metal's sun highlight, one row of texels tens of
-// times the screen's white, came back as a line of copies of itself in the widest ring, dashes over
-// the sky above the iron block (mm8: gone with bloom off, not with reflections off).
+// sky's (the sun's disc, sunlit cloud) all of it, as the HDR world's pyramid caps its first level
+// (`PYRAMID_SOLID_CAP` in the pack's `post.wgsl`): a metal's highlight would come back as copies of
+// itself in the widest ring.
 const BLOOM_SOLID_CAP: f32 = 3.0;
 
 fn bloom_bright(c: vec3<f32>, solid: bool) -> vec3<f32> {
