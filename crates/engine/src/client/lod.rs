@@ -1663,14 +1663,34 @@ impl Lod {
     pub(super) fn set_edits(&mut self, dim: u32, all: bool, edits: &[crate::server::area::AreaFill]) {
         let reset = all || dim != self.edits_dim;
         let detail_margin = self.terrain.as_deref().map_or(1, |t| t.detail_margin);
+        // chiacraft: the whole list again (the server sends it with every teleport) remakes only
+        // the tiles an added or gone edit meets, not every tile (lu26: ~620 tiles each pose).
+        let changed: Vec<crate::server::area::AreaFill> = if all && dim == self.edits_dim {
+            let c = content();
+            let mut old: Vec<String> = self.edits.iter().map(|e| e.spec(c)).collect();
+            let mut new: Vec<String> = edits.iter().map(|e| e.spec(c)).collect();
+            old.sort_unstable();
+            new.sort_unstable();
+            let only = |a: &[String], b: &[String]| a.iter().filter(|s| b.binary_search(s).is_err()).cloned().collect::<FxHashSet<String>>();
+            let (gone, added) = (only(&old, &new), only(&new, &old));
+            self.edits
+                .iter()
+                .filter(|e| gone.contains(&e.spec(c)))
+                .chain(edits.iter().filter(|e| added.contains(&e.spec(c))))
+                .cloned()
+                .collect()
+        } else {
+            edits.to_vec()
+        };
+        let whole = reset && !(all && dim == self.edits_dim);
         let affected = self
             .ready
             .keys()
             .chain(&self.pending)
             .copied()
             .filter(|&key| {
-                reset
-                    || edits
+                whole
+                    || changed
                         .iter()
                         .any(|edit| tile_meets_edit(key, edit, detail_margin))
             });
@@ -1902,6 +1922,12 @@ impl Lod {
             let tile = match result {
                 Ok(BuiltTile::Meshed(m)) => {
                     if !render.upload_lod(gpu, textures, m.key, &m.quads, m.counts, m.y) {
+                        // chiacraft (lod-ab diagnostic, lu26: one at the first pose kept the floor at 3).
+                        log::info!(
+                            "lod upload failed: {:?} with {} quads ({}), {} tiles ready, {} quads in ready tiles, floor {}",
+                            m.key, m.quads.len(), if self.made_cells.get(&key) == Some(&true) { "cells" } else { "one-column" },
+                            self.ready.len(), self.ready.values().map(|t| t.quads).sum::<usize>(), self.memory_min_level
+                        );
                         self.memory_pressure(key);
                         break;
                     }
