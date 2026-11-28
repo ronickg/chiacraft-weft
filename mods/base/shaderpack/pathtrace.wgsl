@@ -642,8 +642,9 @@ fn pt_lamp_emission(tex: u32) -> vec3<f32> {
 const OPT_PT_GLOW_SAT: u32 = 86u;
 // `base:look_pt_glow_level`: a lamp's light under `look_pt_glow_remix` also times its light level
 // over 15 to this power (0 as made): at lamp reach 1 with the near cap off the storeroom's level-5
-// amethysts flood it where the braziers' fire (15) fits (d87, d88). Option 91 for now.
-const OPT_PT_GLOW_LEVEL: u32 = 91u;
+// amethysts flood it where the braziers' fire (15) fits (d87, d88); at 2 both fit (d90). Option 90
+// for now.
+const OPT_PT_GLOW_LEVEL: u32 = 90u;
 fn pt_glow_level(word: u32) -> f32 {
     let k = fantasy_opt(OPT_PT_GLOW_LEVEL);
     if k <= 0.0 {
