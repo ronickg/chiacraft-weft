@@ -645,6 +645,8 @@ const OPT_PT_GLOW_SAT: u32 = 86u;
 // lantern would, pale to its far wall, where Remix's light their own corner purple (d80).
 // Option 90 for now: material maps take 90-96 (11-28), so it moves to 97 when they land.
 const OPT_PT_GLOW_LEVEL: u32 = 90u;
+// `base:look_pt_min_light`: option 91 for now, beside `OPT_PT_GLOW_LEVEL` (98 when material maps land).
+const OPT_PT_MIN_LIGHT: u32 = 91u;
 fn pt_glow_level(word: u32) -> f32 {
     let k = fantasy_opt(OPT_PT_GLOW_LEVEL);
     if k <= 0.0 {
@@ -1475,6 +1477,9 @@ fn cs_trace(@builtin(global_invocation_id) id: vec3<u32>) {
     }
     let indirect = select(sky_way, bounce, b.hit);
     var diffuse = lit - sky_part + indirect;
+    // `base:look_pt_min_light` below 1: less of Bliss's minimum light (`dark`, the floor `light_on`
+    // gives with no light at all), which Remix has none of (d81: half the nave's shade at noon).
+    diffuse -= dark * (1.0 - clamp(fantasy_opt(OPT_PT_MIN_LIGHT), 0.0, 1.0));
     // The block light, shadowed: its share of the world's light, as much of it as reaches the
     // surface (one light drawn among those near, one shadow ray; frames average it). The
     // lightmap's block light keeps its colour and reach; the held light is not a block's.
