@@ -653,10 +653,10 @@ fn atm_march(dir: vec3<f32>, sun: vec3<f32>, moon: vec3<f32>, moon_k: f32, backg
 // grey x the average (opaque under the ground), so the clouds' and the fog's sky light took the
 // blue (texel 5 0.63 : 0.86 : 1 at dawn, Bliss's 0.80 : 1 : 1), and the land's shade light with it.
 fn atm_mean_n() -> i32 {
-    return select(10, 4, look_opt(OPT_ATM_STEPS, 1.0) > 1.5);
+    return 10;
 }
 fn atm_mean_nl() -> i32 {
-    return select(4, 2, look_opt(OPT_ATM_STEPS, 1.0) > 1.5);
+    return 4;
 }
 // Bliss's nine directions for the sky's average (deferred.vsh, method only): (0, 1, 0) + its 3x3
 // pattern normalized x (0.3183, 0.9), looked up in its sky map unnormalized. The map's v is
@@ -2448,6 +2448,30 @@ fn bc_r(q: vec2<f32>, cell: f32) -> f32 {
 fn bc_b(q: vec2<f32>, cell: f32) -> f32 {
     return clamp(0.5 + (bc_value2(q / cell, 11) - 0.5) * 0.843, 0.0, 1.0);
 }
+// Its B channel as the clouds read it, fractal (`base:look_cloud_fbm`, 1 as made; 2 `bc_b`): the
+// texture holds detail down to a texel (about 195 blocks at the altostratus's /100000, 15 at its
+// /7500), where one octave of value noise is smooth inside its cell, so our sheets and cumulus came
+// out as soft round blobs where Bliss's break into ragged streaks and wisps (cs3 "little of the thin
+// high layer", mb's dawn west). Its spectrum by octave band (alto.py, 11-28, the texture read
+// locally): 0.027 0.126 0.370 0.355 0.092 0.024 0.005 of the variance from 256 down to 2 texels;
+// 4 octaves at 0.5 from 1.2 x the old cell give 0.031 0.134 0.336 0.359 0.106 0.027 0.006 (one
+// octave 0.034 0.097 0.370 0.434 0.052 0.007 0.003), the same spread (sd 0.181), the altostratus's
+// cover unchanged (0.31 of the plane over 0.01 against Bliss's 0.31).
+fn bc_bf(q: vec2<f32>, cell: f32) -> f32 {
+    if look_opt(OPT_CLOUD_FBM, 1.0) > 1.5 {
+        return bc_b(q, cell);
+    }
+    var p = q / (cell * 1.2);
+    var s = 0.0;
+    var w = 1.0;
+    for (var o = 0; o < 4; o++) {
+        s += w * (bc_value2(p, 11 + o * 7) - 0.5);
+        w *= 0.5;
+        p = vec2(0.8 * p.x - 0.6 * p.y, 0.6 * p.x + 0.8 * p.y) * 2.0 + vec2(17.3);
+    }
+    // sqrt(1 + 0.25 + 0.0625 + 0.015625) = 1.1524; x 0.874 to the texture's 0.181.
+    return clamp(0.5 + s / 1.1524 * 0.874, 0.0, 1.0);
+}
 // Bliss's caustics (waterBump.glsl's waterCaustics, method only), where the land is lit from the
 // physical sky (the water's floor, `water()`, and the beams under water, `water_view_bliss`-style march): the floor point slid along the light to the y = 0 plane, the same three turned taps
 // of its wave noise as `wave_bliss_height`, each folded to ((|2n - 1| x 2 - 1)^2), and
@@ -2487,7 +2511,7 @@ fn bc_coverage(layer: u32, w: vec3<f32>) -> f32 {
         }
         let lo = BC_L0;
         let hi = BC_L0 + BC_WIDTH;
-        let large = bc_b(w.xz + m, 912.0);
+        let large = bc_bf(w.xz + m, 912.0);
         let small = bc_r(w.xz - m, 117.0);
         let cov = abs(large * 2.0 - 1.2) * 0.5 - (1.0 - small);
         let l = min(min(cov + bc_cover(0u), clamp(hi - w.y, 0.0, 1.0)), 1.0 - clamp(lo - w.y, 0.0, 1.0));
@@ -2502,8 +2526,8 @@ fn bc_coverage(layer: u32, w: vec3<f32>) -> f32 {
     }
     let lo = BC_L1;
     let hi = BC_L1 + BC_WIDTH;
-    let large = bc_b(-(w.zx + m * 2.0), 1823.0);
-    let small = bc_b(-(w.zx - m * 2.0), 456.0);
+    let large = bc_bf(-(w.zx + m * 2.0), 1823.0);
+    let small = bc_bf(-(w.zx - m * 2.0), 456.0);
     let cov = abs(large - 0.8) - small;
     let l = min(min(cov + bc_cover(1u) - 0.5, clamp(hi - w.y, 0.0, 1.0)), 1.0 - clamp(lo - w.y, 0.0, 1.0));
     let top = max(w.y - (hi - 75.0), 0.0) / 200.0 + max(w.y - (hi - 10.0), 0.0) / 15.0;
@@ -2539,9 +2563,9 @@ fn bc_cumulus(layer: u32, w: vec3<f32>, lod: u32) -> f32 {
 // 340-block patches.
 fn bc_alto(w: vec3<f32>) -> f32 {
     let m = bc_drift() * 0.25;
-    var large = 1.0 - bc_b(w.xz + m, 4557.0);
+    var large = 1.0 - bc_bf(w.xz + m, 4557.0);
     large = max(large + bc_cover(2u) - 0.7, 0.0);
-    let medium = 1.0 - bc_b(w.xz - m + vec2(-large, 1.0 - large) * 1500.0, 342.0);
+    let medium = 1.0 - bc_bf(w.xz - m + vec2(-large, 1.0 - large) * 1500.0, 342.0);
     let shape = max(large - medium * 0.4 * clamp(1.5 - large, 0.0, 1.0), 0.0);
     return shape * shape;
 }
@@ -3641,9 +3665,9 @@ const OPT_ATM_MULTI: u32 = 90u;
 const OPT_ATM_BG: u32 = 91u;
 // `base:look_ground_sky`: the sky straight down (the clouds' and fog's sky light) as a multiple.
 const OPT_GROUND_SKY: u32 = 92u;
-// `base:look_atm_steps`: 2 marches the sky's average and the sky straight down in the old 4 steps
-// (2 toward the sun) instead of Bliss's 10 (4): a measuring pin (as11-28).
-const OPT_ATM_STEPS: u32 = 93u;
+// `base:look_cloud_fbm`: 1 as made, the clouds' B noise fractal as Bliss's texture (`bc_bf`); 2 the
+// one octave before. (Slot 93 was `base:look_atm_steps`, the 4 / 2 steps' measuring pin, done: as, 11-28.)
+const OPT_CLOUD_FBM: u32 = 93u;
 // `base:look_land_sun_at`: 1 as made, the land's sun through Bliss's sunColor march, each of its 25
 // steps' air at the step's start (calculateAtmosphere(.., 25, 0.0)): at a 22° sun 0.94 : 0.90 : 0.79
 // of the midpoint's; 2 the midpoint (ours before).
