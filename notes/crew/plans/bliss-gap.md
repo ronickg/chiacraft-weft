@@ -1221,9 +1221,18 @@ Leads from m1, after a look in the region files:
       **light**, not their cover. No 128-wide or 15-px screen target found in the pack or engine yet (the froxels are 8 / 4 px,
       bloom mips 120 wide, the sky view and sky map are direction panoramas). Next: one debug run, clouds on at noon, each
       layer alone with its light split (sun / sky / bounce), to find the term carrying it.
+    - **nd (11-28, build 3bf596132): corrected.** The lattice has the same strength (15 px fold amplitude 1.06-1.15) in every
+      shot: as made, clouds lit by the sun alone (24) or the sky alone (25), the altostratus hidden (27), each cumulus layer alone.
+      So it is not in the clouds' light: debug 12 had also turned the fog off (`fs_pre_taa` skips it in views 7, 11, 12). The cause is
+      bliss_source_diff.md row 1: `one_fog`, `fog_through_banks` and `shadow_pcss` dither by IGN of a virtual 2048 x 1152 pixel,
+      which skips a cell every 15 px on 1920 x 1080 (x = 7-8 mod 15, the measured phase). Fix: `base:look_fog_px` (be625b737;
+      1 the world's own pixel, as Bliss's; 2 as before), A/B fx queued after rf (pre-merge build + the setting, a4ccc0c18).
     - **The disc's edge**, a lead in code: `soft_pixel` (sky.wgsl) discards where the clouds' cover is under 0.004. Faint
       haze lit by Mie's forward lobe beside the sun is bright enough that cutting it at a cover step can show as a ring.
       Check in the same run (the cut at 0.0005).
+      nd: the cut at 0.0005 (26) changes nothing round the sun beyond the frame's dither (1.5 levels, as elsewhere), only faint halos
+      round small cloudlets, and this pose's sun has a smooth profile (no edge). Row 2 of bliss_source_diff (the fog's span switching
+      from the cloud's depth to 4096 at the same line, f16 transmittance) is the next lead, after row 1.
   - **2-cathedral: overcast missing.** Bliss's whole top is a warm overcast sheet; ours is clear blue with one cumulus. This is
     the altostratus gap (placement and 0.66 light), and the biggest visible difference on that view.
   - **12-coast: mist too light and flat.** Bliss's banks are darker and deeper, with more contrast between the near trees and
