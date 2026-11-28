@@ -117,9 +117,11 @@ const TABLE: &[(&str, f64, f64, f64)] = &[
     ("mat_pom", 1.0, 0.15, f64::NAN),
     ("mat_pom", 2.0, 0.35, f64::NAN),
     ("mat_pom", 3.0, 0.8, f64::NAN),
-    // Estimates until measured: one more ray per subsurface pixel lit from behind; the maps read at
-    // each bounce and reflection hit.
-    ("mat_sss", 1.0, 0.05, f64::NAN),
+    // Path traced (mm14b, the 5090 alone at 1920x1080, the demo's ice cave, nave and storeroom, the
+    // worst of the three): the subsurface's back ray 0.27 (ice cave; 0.06-0.15 elsewhere); the maps at
+    // the bounce and reflection hits 0.30 (nave; storeroom 0.22, where they cost 4.6 before the
+    // bounce read them two mips coarser and the cache's bounce none, d62).
+    ("mat_sss", 1.0, 0.27, f64::NAN),
     // Texel by texel walks fewer cells than the even steps: about the same.
     ("mat_pom_sharp", 1.0, 0.0, f64::NAN),
     ("mat_pom_sharp", 2.0, 0.0, f64::NAN),
