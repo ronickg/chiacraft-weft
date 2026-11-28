@@ -116,6 +116,12 @@ hollows. Remove: the folder, `pom_test*.png`, its block in `showcase.rs` and two
   the normal so the reflection stays above the face: `getBentNormal`).
 - ~~Geometric specular AA~~ (round 4): `MAT_NVAR` from the mapped normal's screen derivatives, added to the sun
   highlight's alpha² (`mat_shine`); the iron's bevels sparkled at 2-6 blocks.
+- **Streaks over the sky above the iron** (mm6/mm7, 6 blocks off): soft horizontal streaks in the sky just above
+  the iron block's top edge. Gone with `base:mat_specular` 0 and with `base:fx_bloom` 0; capping the sun
+  highlight at 16 did not change them (tried, reverted), so not the highlight's size: likely the iron's mirror
+  (screen reflections, `mirror_alpha`) feeding the bloom over sky pixels. Open.
+- **Sharp parallax on smooth heights**: the iron's lower bevel still shows horizontal terraces at Ultra; heights
+  drawn as smooth gradients suit sharp=0 or need more texels.
 - **Entities and items**: their `_n`/`_s` aren't read.
 - **Our own art's maps**: a later art task (game-art).
 - **The demo's maps for the RTX comparison** go in the matched test pack (RTX parity owns it and `mc_set.rs`),

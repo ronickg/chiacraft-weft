@@ -272,7 +272,7 @@ fn pt_lit(b: RtHit, l: vec3<f32>, u: vec2<f32>, dir: vec3<f32>, a_min: f32) -> v
             let dd = ndh * ndh * (a2 - 1.0) + 1.0;
             let vis = 0.5 / max(ndl * sqrt(ndv * ndv * (1.0 - a2) + a2) + ndv * sqrt(ndl * ndl * (1.0 - a2) + a2), 1e-4);
             let f0 = select(m.f0, pt_albedo(b), m.metal > 0.5);
-            shine = min(a2 / (3.14159265 * dd * dd) * vis, 16.0) * pt_schlick(f0, max(dot(v, hv), 0.0)) * ndl * palette().sun * light_strength() * s;
+            shine = min(a2 / (3.14159265 * dd * dd) * vis, 60.0) * pt_schlick(f0, max(dot(v, hv), 0.0)) * ndl * palette().sun * light_strength() * s;
         }
         keep = 1.0 - 0.5 * m.metal;
     }

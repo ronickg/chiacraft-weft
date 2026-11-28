@@ -1251,10 +1251,7 @@ fn mat_shine(in: VOut, m_in: Mat, n: vec3<f32>, albedo: vec3<f32>, light: vec3<f
     var out = vec3(0.0);
     if ndl > 0.0 && scene.sun.w > 0.0 {
         let sun = palette().sun * light_strength() * sun_shadow(in, n);
-        // At most 16: a smooth metal's bevel along the sun's mirror way gave several hundred, which
-        // the tone curve shows as white either way but the bloom smeared into streaks over the sky
-        // above the iron block (mm6: gone with the shine or the bloom off).
-        out = min(d * vis, 16.0) * f * ndl * sun;
+        out = min(d * vis, 60.0) * f * ndl * sun;
     }
     let r = reflect(-v, n);
     let sky_seen = mix(sky_color(r), sky_color(vec3(0.0, 1.0, 0.0)), clamp(m.rough * 2.0, 0.0, 1.0));
