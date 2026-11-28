@@ -62,12 +62,19 @@ fn emitter(light: [u8; 3], strength: impl FnOnce() -> f32, tex: impl FnOnce() ->
 /// word): a box model's first flat box (drawn without side shading: its glowing part, a campfire's
 /// flames), else its distant face's (`lod::face_of`, the largest box's). By the largest box a lit
 /// campfire shone in its logs' brown and gave no light at all from its surface under
-/// `base:look_pt_glow_remix` (d70, the nave's braziers: wall r/g 0.94 against 0.91 unlit).
+/// `base:look_pt_glow_remix` (d70, the nave's braziers: wall r/g 0.94 against 0.91 unlit). Only faces
+/// it draws (not `UV_NO_FACE`, as `box_face` skips): a flame plane's unused faces hold the block's
+/// empty texture name, and the campfire shone in that, the missing texture's magenta (d75).
 fn light_texture(c: &Content, looks: &super::looks::Looks, state: u32) -> u32 {
     let info = &c.states[state as usize];
     let drawn = looks.drawn(state, info);
     if matches!(drawn.model, BlockModel::Boxes)
-        && let Some(t) = drawn.boxes.iter().filter(|b| b.flat).flat_map(|b| b.textures).find(|&t| t & face::TEX_MASK != 0)
+        && let Some(t) = drawn
+            .boxes
+            .iter()
+            .filter(|b| b.flat)
+            .flat_map(|b| (0..6).filter(|&d| b.uv[d][0] > weft_abi::UV_NO_FACE[0]).map(|d| b.textures[d]))
+            .find(|&t| t & face::TEX_MASK != 0)
     {
         let t = t & face::TEX_MASK;
         return c.layers(t).first().map_or(t, |l| l.tex);
