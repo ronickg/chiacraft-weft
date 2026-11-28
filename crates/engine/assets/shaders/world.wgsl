@@ -701,7 +701,8 @@ fn lod_vertex(vi: u32, ii: u32) -> LodOut {
 // Whether cubes show the column at `pos`, distant terrain giving way to them there: its ground
 // (part 0) or its top (part 1, a sea's surface).
 fn shown_by_cubes(pos: vec3<f32>, part: u32) -> bool {
-    let half = i32(g.extra.w);
+    // chiacraft: the low 23 bits; the rest carry `core:mc_leaves` and `core:far_look` (`Globals`).
+    let half = i32(g.extra.w & 0x7FFFFFu);
     let col = vec2<i32>(floor(pos.xz / 16.0));
     let d = col - g.cam_cube.xz;
     if abs(d.x) > half || abs(d.y) > half {

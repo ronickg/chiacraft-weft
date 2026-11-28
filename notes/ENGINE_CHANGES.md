@@ -523,6 +523,8 @@ Upstream replaced scatters with features (`features.rs`, SDK `feature.rs`). What
 - **Far forest's sample sites on every core** (`client/lod/forest.rs` `Forest::new`, 11-27): its 512 sample columns are worked out on the pool, and none when no feature is an impostor. *Why:* on base's CPU landform they took 9.2 s on the frame thread at every world load (fly_load's slow update log).
 - **Far forests thinned like the near ones** (`client/lod/forest.rs` `instances`, branch `lod-upstream-3`, 11-27): upstream's impostor sites take our `Thin::removes` (the `thin()` masks base's trees use for groves and clearings), as `features::grid_start` does for the near starts. *Why:* base's trees now feed upstream's forest (`.impostor()` on its tree scatters); without it far forests filled every clearing.
 
+- **The cubes' column mask reads only the view radius from `extra.w`** (`assets/shaders/world.wgsl` `shown_by_cubes`; `gpu_layout.rs` `rt_lod_hidden`; 11-28, branch lod-pack-far). Ours packs `core:mc_leaves` (bit 23) and `core:far_look` (bits 24+) above the LOD half-width in `Globals::extra.w`; upstream's `shown_by_cubes`, merged with lod-paging, read the whole word, so with far look 1 (the default) the radius was some 16.7 million and every distant pass's "do cubes stand here" (ground, forests, surfaces, far tiles) indexed past the mask. `rt_lod_hidden` masked 24 bits, wrong whenever `core:mc_leaves` is on. Both now take the low 23. *Why:* the pack-on pair pk1 (lod-ab, 11-28). Ours, from merging upstream's reads with our packing; not a Weft bug.
+
 ## What this means for syncing with upstream
 
 - **Synced with Weft v26.11.2** (upstream `2db18c23`) on `sync/weft-26.11.2`, merge `e9c8405c`
