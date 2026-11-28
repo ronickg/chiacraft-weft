@@ -206,7 +206,13 @@ impl<'c> Resolver<'c> {
     fn biome_at(&self, mc: &str, x: i32, z: i32) -> u16 {
         let (id, ours) = self.biome(mc);
         match map::dark_swamp(&ours) {
-            Some(dark) if swamp::dark_grass(x, z) => self.c.game.catalog.ids(weft_abi::entry_kind::BIOME).get(dark).map_or(id, |&b| b as u16),
+            Some(dark) if swamp::dark_grass(x, z) => self
+                .c
+                .game
+                .catalog
+                .ids(weft_abi::entry_kind::BIOME)
+                .get(dark)
+                .map_or(id, |&b| b as u16),
             _ => id,
         }
     }
@@ -251,7 +257,9 @@ fn surface_biomes(r: &Resolver, chunk: &anvil::Chunk) -> [u16; 256] {
     for (i, o) in out.iter_mut().enumerate().filter(|(_, o)| **o == u16::MAX) {
         *o = top.map_or(0, |sec| {
             let id = sec.biomes[(3 * 4 + i / 16 / 4) * 4 + i % 16 / 4] as usize;
-            sec.biome_palette.get(id).map_or(0, |b| r.biome_at(b, bx + (i % 16) as i32, bz + (i / 16) as i32))
+            sec.biome_palette
+                .get(id)
+                .map_or(0, |b| r.biome_at(b, bx + (i % 16) as i32, bz + (i / 16) as i32))
         });
     }
     out
@@ -693,7 +701,11 @@ impl FarTerrain {
             .biomes
             .iter()
             .zip(&biomes)
-            .map(|(n, &id)| map::dark_swamp(n).and_then(|d| ids.get(d).copied()).unwrap_or(id))
+            .map(|(n, &id)| {
+                map::dark_swamp(n)
+                    .and_then(|d| ids.get(d).copied())
+                    .unwrap_or(id)
+            })
             .collect();
         log::info!("far terrain of an imported world: {} x {} blocks", grid.w4 * 4, grid.h4 * 4);
         Some(FarTerrain { grid, states, biomes, dark })
