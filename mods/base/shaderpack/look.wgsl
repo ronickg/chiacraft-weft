@@ -2655,8 +2655,15 @@ fn bc_coverage(layer: u32, w: vec3<f32>) -> f32 {
         }
         let lo = BC_L0;
         let hi = BC_L0 + BC_WIDTH;
-        let large = bc_bfk(w.xz + m, 912.0, select(0.874, 0.74, abs(look_opt(OPT_CLOUD_FBM, 1.0) - 3.0) < 0.5));
-        let small = bc_r(w.xz - m, 117.0);
+        var large = 0.0;
+        var small = 0.0;
+        if bliss_noise_on() {
+            large = bn_tex((w.xz + m) / 4.0 / 5000.0).b;
+            small = bn_tex((w.xz - m) / 4.0 / 500.0).r;
+        } else {
+            large = bc_bfk(w.xz + m, 912.0, select(0.874, 0.74, abs(look_opt(OPT_CLOUD_FBM, 1.0) - 3.0) < 0.5));
+            small = bc_r(w.xz - m, 117.0);
+        }
         let cov = abs(large * 2.0 - 1.2) * 0.5 - (1.0 - small);
         let l = min(min(cov + bc_cover(0u), clamp(hi - w.y, 0.0, 1.0)), 1.0 - clamp(lo - w.y, 0.0, 1.0));
         let top = max(w.y - (hi - 75.0), 0.0) / 200.0 + max(w.y - (hi - 10.0), 0.0) / 15.0;
@@ -2670,8 +2677,15 @@ fn bc_coverage(layer: u32, w: vec3<f32>) -> f32 {
     }
     let lo = BC_L1;
     let hi = BC_L1 + BC_WIDTH;
-    let large = bc_bf(-(w.zx + m * 2.0), 1823.0);
-    let small = bc_bf(-(w.zx - m * 2.0), 456.0);
+    var large = 0.0;
+    var small = 0.0;
+    if bliss_noise_on() {
+        large = bn_tex(-(w.zx + m * 2.0) / 4.0 / 10000.0).b;
+        small = bn_tex(-(w.zx - m * 2.0) / 4.0 / 2500.0).b;
+    } else {
+        large = bc_bf(-(w.zx + m * 2.0), 1823.0);
+        small = bc_bf(-(w.zx - m * 2.0), 456.0);
+    }
     let cov = abs(large - 0.8) - small;
     let l = min(min(cov + bc_cover(1u) - 0.5, clamp(hi - w.y, 0.0, 1.0)), 1.0 - clamp(lo - w.y, 0.0, 1.0));
     let top = max(w.y - (hi - 75.0), 0.0) / 200.0 + max(w.y - (hi - 10.0), 0.0) / 15.0;
@@ -2697,6 +2711,16 @@ fn bc_cumulus(layer: u32, w: vec3<f32>, lod: u32) -> f32 {
     let c1 = select(vec2(43.2, 34.6), vec2(21.6, 17.3), layer == 0u);
     // `base:look_cloud_fbm` 4 (measuring, ld): the view's grain fractal (`bc_r3f`, 3 octaves).
     let frac = lod > 0u && abs(look_opt(OPT_CLOUD_FBM, 1.0) - 4.0) < 0.5;
+    if bliss_noise_on() {
+        // Its samples: x and z in quarter blocks, y in 192ths; layer 0 at x200 and x600, layer 1 at x100 and x450.
+        let sp = vec3(p.x / 4.0, w.y / 192.0, p.z / 4.0);
+        var nb = (1.0 - bn_density(sp * select(100.0, 200.0, layer == 0u), false)) * sqrt(1.0 - cov);
+        if lod > 0u {
+            nb += abs(bn_density(sp * select(450.0, 600.0, layer == 0u), false) - (1.0 - clamp((hi - w.y) / 100.0, 0.0, 1.0))) * 0.75 * (1.0 - cov);
+        }
+        nb = nb * nb;
+        return max(cov - nb * nb * 0.5, 0.0);
+    }
     var n = (1.0 - select(bc_r3(p, c1), bc_r3f(p, c1), frac)) * sqrt(1.0 - cov);
     if lod > 0u {
         let c2 = select(vec2(9.6, 7.7), vec2(7.2, 5.8), layer == 0u);
@@ -2710,9 +2734,15 @@ fn bc_cumulus(layer: u32, w: vec3<f32>, lod: u32) -> f32 {
 // 340-block patches.
 fn bc_alto(w: vec3<f32>) -> f32 {
     let m = bc_drift() * 0.25;
-    var large = 1.0 - bc_bf(w.xz + m, 4557.0);
+    let tex = bliss_noise_on();
+    var large = 1.0 - select(bc_bf(w.xz + m, 4557.0), bn_tex((w.xz + m) / 100000.0).b, tex);
     large = max(large + bc_cover(2u) - 0.7, 0.0);
-    let medium = 1.0 - bc_bf(w.xz - m + vec2(-large, 1.0 - large) * 1500.0, 342.0);
+    var medium = 0.0;
+    if tex {
+        medium = 1.0 - bn_tex((w.xz - m) / 7500.0 + vec2(-large, 1.0 - large) / 5.0).b;
+    } else {
+        medium = 1.0 - bc_bf(w.xz - m + vec2(-large, 1.0 - large) * 1500.0, 342.0);
+    }
     let shape = max(large - medium * 0.4 * clamp(1.5 - large, 0.0, 1.0), 0.0);
     return shape * shape;
 }
@@ -3844,6 +3874,42 @@ const OPT_FOG_STILL: u32 = 126u;
 // Bliss sharpens (CAS) and then saturates (composite12.fsh:126-147); we saturated, then sharpened.
 // `base:look_sharpen_first` 1 Bliss's order (default), 2 as made (bliss_source_diff section 6, 11-28).
 const OPT_SHARPEN_FIRST: u32 = 127u;
+// Test tooling (Ronald 11-28, "Yes, test only"): `base:look_bliss_noise` 1 reads Bliss's own noise texture
+// (`--bliss-noise <png>` from the local reference copy, never in git or shipped; `scene.cloud_shadow.w`)
+// where its clouds and cloudy fog sample it, so every cloud and bank stands where Bliss's do and a
+// comparison judges the light alone. Off (0) by default; without the file our noise stays.
+const OPT_BLISS_NOISE: u32 = 128u;
+fn bliss_noise_on() -> bool {
+    return scene.cloud_shadow.w > 0.5 && look_opt(OPT_BLISS_NOISE, 0.0) > 0.5;
+}
+// The texture read bilinearly and wrapped (the engine's samplers clamp), at uv in its periods.
+fn bn_tex(uv: vec2<f32>) -> vec4<f32> {
+    let t = u32(scene.cloud_shadow.w) - 1u;
+    let size = vec2<i32>(textureDimensions(textures[t]));
+    let x = uv * vec2<f32>(size) - 0.5;
+    let i = vec2<i32>(floor(x));
+    let f = x - floor(x);
+    let a = textureLoad(textures[t], ((i % size) + size) % size, 0);
+    let b = textureLoad(textures[t], ((i + vec2(1, 0)) % size + size) % size, 0);
+    let c = textureLoad(textures[t], ((i + vec2(0, 1)) % size + size) % size, 0);
+    let d = textureLoad(textures[t], ((i + vec2(1, 1)) % size + size) % size, 0);
+    return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
+}
+// Its 3D noise from the 2D texture (Bliss's densityAtPos / densityAtPosFog, method): x and z at half
+// the scale of y, both / 18; each whole y a row offset of 193 texels; the two channels' ends blended
+// by y's fraction (`eased`: by its smoothstep, the fog's).
+fn bn_density(pos_in: vec3<f32>, eased: bool) -> f32 {
+    var pos = pos_in / 18.0;
+    pos = vec3(pos.x * 0.5, pos.y, pos.z * 0.5);
+    let p = floor(pos);
+    var f = pos - p;
+    if eased {
+        f = f * f * (3.0 - 2.0 * f);
+    }
+    let uv = p.xz + f.xz + vec2(0.0, p.y * 193.0);
+    let gr = bn_tex(uv / 512.0).yx;
+    return mix(gr.x, gr.y, f.y);
+}
 fn fog_drift() -> vec3<f32> {
     if look_opt(OPT_FOG_STILL, 1.0) < 1.5 {
         return vec3(0.0);
@@ -4037,10 +4103,18 @@ fn bliss_fog_density(p: vec3<f32>) -> f32 {
         // spread. Its features: half-correlated at about 24 blocks across and 18 tall for the
         // shape, 3 across and 4.3 tall for the wear (cells 40 x 18 and 4.8 x 4.3 in ours).
         let q = p - fog_drift();
-        let shape = 1.0 - fog_noise(q / vec3(40.0, 18.0, 40.0));
+        let tex = bliss_noise_on();
+        // With Bliss's texture: its samples, (x, y / 24, z) x 24 for the shape and (x, y / 48, z) x 200
+        // less the body x 200 for the wear.
+        let shape = 1.0 - select(fog_noise(q / vec3(40.0, 18.0, 40.0)), bn_density(vec3(q.x, q.y / 24.0, q.z) * 24.0, true), tex);
         let body = clamp((shape - 0.6) * 2.0, 0.0, 1.0);
         if body > 0.0 {
-            let erosion = 1.0 - fog_noise(q / vec3(4.8, 4.3, 4.8) - vec3(0.2, 11.0, 0.2) * body);
+            var erosion = 0.0;
+            if tex {
+                erosion = 1.0 - bn_density(vec3(q.x, q.y / 48.0, q.z) * 200.0 - vec3(body * 200.0), true);
+            } else {
+                erosion = 1.0 - fog_noise(q / vec3(4.8, 4.3, 4.8) - vec3(0.2, 11.0, 0.2) * body);
+            }
             d += cloudy_k * max(body - 0.4 * erosion, 0.0) * exp(-0.05 * max(p.y - BLISS_FOG_CLOUDY_TOP, 0.0));
         }
     }
