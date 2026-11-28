@@ -1082,6 +1082,10 @@ fn pt_block_direct(world: vec3<f32>, rel: vec3<f32>, n: vec3<f32>, ng: vec3<f32>
         // times its block's `light_strength` (fire 2.5, lava 2, glowstone 1.5, the rest 1 unless a
         // block's data says otherwise) as the lightmap-matched draw below.
         PT_REACH_MC = vec3(1e4);
+        // (Debug view 21 under it: the drawn lamp's emission, its texture's glow, bright x 4.)
+        if pt.debug == 21u {
+            PT_NEE_DBG = pt_lamp_emission(y.tex) * 4.0;
+        }
         let fe = pt_glow_sat(pt_lamp_emission(y.tex)) * glow * chosen_s * cs / (select(d2, dot(mid, mid), !small) + r2);
         return vec4(pt_nee_cap(fe * ris * pt.emissive), 1.0);
     }
@@ -1596,7 +1600,8 @@ fn cs_trace(@builtin(global_invocation_id) id: vec3<u32>) {
             case 19u: { out = direct; }
             // 20: the draws the lamps' reservoir stood for (ReSTIR): black 0, white `PT_RES_CAP`.
             case 20u: { out = vec3(PT_RES_M / PT_RES_CAP); }
-            // 21: the first fresh draw's tests (`PT_NEE_DBG`; half bright when its strength is 0).
+            // 21: the first fresh draw's tests (`PT_NEE_DBG`; half bright when its strength is 0); under
+            // `base:look_pt_glow_remix` the last drawn lamp's emission (its texture's glow x 4, black: none).
             case 21u: { out = PT_NEE_DBG; }
             // 25: where the lamp drawn came from, and whether it was seen (`PT_RES_SRC`).
             case 25u: { out = PT_RES_SRC; }
