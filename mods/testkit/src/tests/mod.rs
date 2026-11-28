@@ -77,6 +77,7 @@ pub fn all() -> Vec<TestDef> {
         world::worldgen,
         world::generation_reads,
         world::plants_on_cube_tops,
+        world::sea_ice,
         world::foreign_terrain,
         world::tick_control,
         world::growth,
