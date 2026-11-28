@@ -32,6 +32,39 @@ struct FacePixels {
 }
 pub(super) type Atlases = Vec<Vec<Vec<u8>>>;
 
+/// chiacraft (lod-ab, 11-28): a face's texels before its tint, and its tint kind, so the atlases can
+/// be baked again with the biome colours of the moment (`TintTable`).
+struct RawFace {
+    side: usize,
+    rgba: std::sync::Arc<[[u8; 4]]>,
+    tint: u8,
+}
+
+/// chiacraft: what a bake needs, kept for baking again: every model with its blocks and biome, and
+/// the untinted faces of every state in them.
+struct BakeInput {
+    models: Vec<(Model, Voxels, u32)>,
+    raw: FxHashMap<u32, [RawFace; 6]>,
+}
+
+/// chiacraft (lod-ab, 11-28): the biome tint colours a bake uses: the client's table of the moment
+/// (`ClientWorld::biome_tints`, a mod's `set_biome_tints`: the seasons' leaves, base's Minecraft
+/// colours), biome by biome, one colour per tint kind. Upstream baked the content's registered
+/// colours once, so far forests never turned with the seasons.
+#[derive(Clone, PartialEq, Hash)]
+pub(super) struct TintTable {
+    pub(super) table: Vec<u32>,
+    pub(super) kinds: usize,
+}
+
+impl TintTable {
+    fn get(&self, kind: u8, biome: u32) -> u32 {
+        let Some(i) = (kind as usize).checked_sub(1) else { return 0xFF_FFFF };
+        let row = if self.table.len() == self.kinds { 0 } else { biome as usize * self.kinds };
+        self.table.get(row + i).copied().unwrap_or(0xFF_FFFF)
+    }
+}
+
 #[derive(Clone, Copy, Hash)]
 struct Model {
     atlas: u32,
@@ -56,6 +89,8 @@ struct Scatter {
 }
 
 pub(super) struct Forest {
+    /// chiacraft: kept for `rebake`.
+    input: std::sync::Arc<BakeInput>,
     dim: u32,
     scatter: Vec<Scatter>,
 }
@@ -73,11 +108,13 @@ impl Forest {
         seed: u64,
         faces: &[[(u32, u32); 6]],
         textures: &GameTextures,
+        tints: TintTable,
         signature: &mut DefaultHasher,
     ) -> (Self, crossbeam_channel::Receiver<Atlases>) {
         let mut scatter = Vec::new();
         let mut models = Vec::new();
-        let mut texels = FxHashMap::default();
+        let mut texels: FxHashMap<(u32, usize), std::sync::Arc<[[u8; 4]]>> = FxHashMap::default();
+        let mut raw: FxHashMap<u32, [RawFace; 6]> = FxHashMap::default();
         let def = &c.dims[dim as usize];
         let leaves = c.components.id("leaves");
         // Mod callbacks can inspect their actual substrate. Take representative surface sites
@@ -160,35 +197,22 @@ impl Forest {
                         *shape = example.clone();
                     }
                 }
-                let mut colors = Colors::default();
+                // chiacraft: the faces untinted (`RawFace`), tinted at the bake (`bake_all`).
                 for &(_, state) in samples.iter().flatten() {
-                    colors.entry(state).or_insert_with(|| {
+                    raw.entry(state).or_insert_with(|| {
                         let foliage = leaves.is_some_and(|tag| c.components.has(crate::components::BLOCK, state, tag));
                         std::array::from_fn(|dir| {
                             let (tex, tint) = faces[state as usize][dir];
                             // Keep individual leaf holes in the bake instead of averaging the whole face.
                             let side = if foliage { 16 } else { 4 };
-                            let face = texels
+                            let rgba = texels
                                 .entry((tex, side))
-                                .or_insert_with(|| textures.impostor_texels(tex, side));
-                            let tint = c.kind_color(tint as u8, Some(b as u16));
-                            let shade = [0.6, 0.6, 0.5, 1.0, 0.8, 0.8][dir];
-                            let rgba = face
-                                .iter()
-                                .map(|&[r, g, b, a]| {
-                                    let rgb = [r, g, b];
-                                    let rgb: [u8; 3] = std::array::from_fn(|i| {
-                                        let tint = ((tint >> (16 - 8 * i)) & 255) as f32 / 255.0;
-                                        (rgb[i] as f32 * tint * shade) as u8
-                                    });
-                                    [rgb[0], rgb[1], rgb[2], a]
-                                })
-                                .collect();
-                            FacePixels { side, rgba }
+                                .or_insert_with(|| textures.impostor_texels(tex, side).into())
+                                .clone();
+                            RawFace { side, rgba, tint: tint as u8 }
                         })
                     });
                 }
-                let palette = std::sync::Arc::new(colors);
                 let mut register = |blocks: Voxels| {
                     let radius = blocks
                         .iter()
@@ -210,7 +234,7 @@ impl Forest {
                         canopy_radius: (area / std::f32::consts::PI).sqrt().ceil() as i32,
                     };
                     model.hash(signature);
-                    models.push((model, blocks, palette.clone()));
+                    models.push((model, blocks, b));
                     Some(model)
                 };
                 let trees: Vec<_> = samples.iter().cloned().map(&mut register).collect();
@@ -242,15 +266,22 @@ impl Forest {
                 scatter.push(Scatter { feature, seed: seed ^ f.salt, spacing, template, biomes });
             }
         }
+        let input = std::sync::Arc::new(BakeInput { models, raw });
+        let forest = Self { input, dim, scatter };
+        let rx = forest.rebake(tints);
+        (forest, rx)
+    }
+
+    /// chiacraft (lod-ab, 11-28): every atlas baked again, in the background, with `tints` (the
+    /// biome colours of the moment); the same atlases in the same order, for `WorldRenderer::
+    /// refill_forest`.
+    pub(super) fn rebake(&self, tints: TintTable) -> crossbeam_channel::Receiver<Atlases> {
+        let input = self.input.clone();
         let (tx, rx) = crossbeam_channel::bounded(1);
         crate::background().spawn(move || {
-            let atlases = models
-                .into_par_iter()
-                .map(|(model, blocks, colors)| bake(model, &blocks, &colors))
-                .collect();
-            let _ = tx.send(atlases);
+            let _ = tx.send(bake_all(&input, &tints));
         });
-        (Self { dim, scatter }, rx)
+        rx
     }
 
     pub(super) fn instances(
@@ -445,6 +476,53 @@ impl TileForest {
             }
         }
     }
+}
+
+/// chiacraft: every model's atlas, its faces tinted by `tints` at its biome (one palette per biome).
+fn bake_all(input: &BakeInput, tints: &TintTable) -> Atlases {
+    let mut states: FxHashMap<u32, FxHashSet<u32>> = FxHashMap::default();
+    for (_, blocks, b) in &input.models {
+        states
+            .entry(*b)
+            .or_default()
+            .extend(blocks.iter().map(|&(_, s)| s));
+    }
+    let palettes: FxHashMap<u32, Colors> = states
+        .into_par_iter()
+        .map(|(b, states)| {
+            let colors = states
+                .into_iter()
+                .filter_map(|state| {
+                    let faces = input.raw.get(&state)?;
+                    Some((state, std::array::from_fn(|dir| tinted(&faces[dir], tints.get(faces[dir].tint, b), dir))))
+                })
+                .collect();
+            (b, colors)
+        })
+        .collect();
+    input
+        .models
+        .par_iter()
+        .map(|(model, blocks, b)| bake(*model, blocks, &palettes[b]))
+        .collect()
+}
+
+/// A face's texels times its tint and its direction's shade, as upstream baked them.
+fn tinted(face: &RawFace, tint: u32, dir: usize) -> FacePixels {
+    let shade = [0.6, 0.6, 0.5, 1.0, 0.8, 0.8][dir];
+    let rgba = face
+        .rgba
+        .iter()
+        .map(|&[r, g, b, a]| {
+            let rgb = [r, g, b];
+            let rgb: [u8; 3] = std::array::from_fn(|i| {
+                let tint = ((tint >> (16 - 8 * i)) & 255) as f32 / 255.0;
+                (rgb[i] as f32 * tint * shade) as u8
+            });
+            [rgb[0], rgb[1], rgb[2], a]
+        })
+        .collect();
+    FacePixels { side: face.side, rgba }
 }
 
 /// Raycast the occupied blocks orthographically. Empty pixels between limbs and crowns survive
