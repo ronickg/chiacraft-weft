@@ -748,7 +748,10 @@ fn tarn_column<R>(seed: u64, ox: i32, oz: i32, f: impl FnOnce(&mut TarnColumn) -
         }
         let c = m.entry((seed, ox, oz)).or_insert_with(|| {
             let fl = l::fields(seed);
-            let top = l::tarns_near(&fl, ox + 8, oz + 8, 8 + 2 * l::TARN_CELL).iter().map(|t| t.3).max();
+            let top = l::tarns_near(&fl, ox + 8, oz + 8, 8 + 2 * l::TARN_CELL)
+                .iter()
+                .map(|t| t.3)
+                .max();
             Box::new(TarnColumn { top, levels: [None; 256] })
         });
         f(c)

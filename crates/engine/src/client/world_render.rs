@@ -1205,8 +1205,22 @@ impl WorldRenderer {
             .map_err(|e| log::error!("distant terrain {label}: {}", e.0))
             .ok()
         };
-        let forest = make("distant forest", "vs_forest", "fs_forest", Some(DepthState { write: true, compare: Compare::GreaterEqual }), Blend::None, false)?;
-        let surfaces = make("distant surfaces", "vs_lod", "fs_lod_surface", Some(DepthState { write: false, compare: Compare::GreaterEqual }), Blend::Alpha, true)?;
+        let forest = make(
+            "distant forest",
+            "vs_forest",
+            "fs_forest",
+            Some(DepthState { write: true, compare: Compare::GreaterEqual }),
+            Blend::None,
+            false,
+        )?;
+        let surfaces = make(
+            "distant surfaces",
+            "vs_lod",
+            "fs_lod_surface",
+            Some(DepthState { write: false, compare: Compare::GreaterEqual }),
+            Blend::Alpha,
+            true,
+        )?;
         Some([forest, surfaces])
     }
 
@@ -1478,10 +1492,20 @@ impl WorldRenderer {
                 if count == 0 {
                     continue;
                 }
-                let args = DrawIndexedArgs { indices: count * 6, instances: 1, first_index: 0, vertex_offset: (a.offset * 4) as i32, first_instance: 0 };
+                let args = DrawIndexedArgs {
+                    indices: count * 6,
+                    instances: 1,
+                    first_index: 0,
+                    vertex_offset: (a.offset * 4) as i32,
+                    first_instance: 0,
+                };
                 let pad = if key.level == 0 { crate::gpu_layout::lod_face::DETAIL_PAD as i32 / 16 } else { 0 };
-                let origin =
-                    [o.x / 16 - cam_cube.x - pad, -cam_cube.y, o.y / 16 - cam_cube.z - pad, crate::gpu_layout::lod_draw_data(key.level, 1.0)];
+                let origin = [
+                    o.x / 16 - cam_cube.x - pad,
+                    -cam_cube.y,
+                    o.y / 16 - cam_cube.z - pad,
+                    crate::gpu_layout::lod_draw_data(key.level, 1.0),
+                ];
                 draws.push((3, 0, a.page, args, origin, center));
             }
         }
@@ -2920,7 +2944,11 @@ impl WorldRenderer {
         match (kind, self.fade_pipes) {
             (0, _) => (self.face_pipes[layer as usize], self.faces.pages[page as usize].0),
             // upstream Weft's distant forest (1) and see-through surfaces (2).
-            (3 | 6 | 7, _) if layer > 0 => (self.lod_extra.map_or(self.lod_pipe, |e| e[layer as usize - 1]), self.faces.pages[page as usize].0),
+            (3 | 6 | 7, _) if layer > 0 => (
+                self.lod_extra
+                    .map_or(self.lod_pipe, |e| e[layer as usize - 1]),
+                self.faces.pages[page as usize].0,
+            ),
             (3, _) => (self.lod_pipe, self.faces.pages[page as usize].0),
             (6, _) => (self.lod_open_pipe.unwrap_or(self.lod_pipe), self.faces.pages[page as usize].0),
             (7, _) => (

@@ -1271,7 +1271,13 @@ pub fn feature_costs(c: &Content, dim: u32, n: usize) -> Vec<(String, f64)> {
         .iter()
         .enumerate()
         .map(|(i, ns)| {
-            let name = if i == FEATURE_SLOTS - 1 { "(grid starts)".to_string() } else { names.get(i).map_or_else(|| format!("#{i}"), |f| f.name.clone()) };
+            let name = if i == FEATURE_SLOTS - 1 {
+                "(grid starts)".to_string()
+            } else {
+                names
+                    .get(i)
+                    .map_or_else(|| format!("#{i}"), |f| f.name.clone())
+            };
             (name, ns.load(std::sync::atomic::Ordering::Relaxed) as f64 / 1e9)
         })
         .filter(|(_, s)| *s > 0.0)

@@ -622,7 +622,11 @@ fn finish(job: Job, (blocks, biomes, cols): Unpacked) {
     let t = std::time::Instant::now();
     let c = content();
     // chiacraft: its columns kept for the features of the cubes round it (`Terrain::keep_given`).
-    if let Some(t) = c.dims.get(job.dim as usize).and_then(|d| d.terrain.as_ref()) {
+    if let Some(t) = c
+        .dims
+        .get(job.dim as usize)
+        .and_then(|d| d.terrain.as_ref())
+    {
         t.keep_given(job.seed, job.pos.x, job.pos.z, &cols);
     }
     let mut cube = crate::server::dim::finish_generated(c, job.dim, job.seed, job.pos, blocks, biomes, Some(Arc::new(cols)), false);

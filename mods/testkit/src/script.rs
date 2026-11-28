@@ -523,9 +523,17 @@ async fn run_lines(t: T, src: String) -> R {
                 let took = from.elapsed().as_secs_f32();
                 let at = |x: Option<f32>| x.map_or("NOT".to_string(), |s| format!("{s:.2} s"));
                 if both {
-                    weft_sdk::info!("script: lod settled after {took:.2} s (far tiles {}, near cubes {}, {count} cubes)", at(lod_at), at(cubes_at));
+                    weft_sdk::info!(
+                        "script: lod settled after {took:.2} s (far tiles {}, near cubes {}, {count} cubes)",
+                        at(lod_at),
+                        at(cubes_at)
+                    );
                 } else {
-                    weft_sdk::info!("script: lod NOT settled after {took:.2} s (limit; far tiles {}, near cubes {}, {count} cubes)", at(lod_at), at(cubes_at));
+                    weft_sdk::info!(
+                        "script: lod NOT settled after {took:.2} s (limit; far tiles {}, near cubes {}, {count} cubes)",
+                        at(lod_at),
+                        at(cubes_at)
+                    );
                 }
             }
             "press" => t.hold(rest, 0.0),

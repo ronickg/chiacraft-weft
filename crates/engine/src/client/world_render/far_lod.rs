@@ -125,7 +125,15 @@ impl FarLod {
         });
         // chiacraft: a job's four words, then its samples' CPU-made heights per such feature.
         let stride = 4 + custom * layout::SAMPLES as usize;
-        let jobs = crate::gpu_layout::frame_buffer(gpu, &mut self.jobs, slot, self.build.len() as u32, stride as u64 * 4, usage::STORAGE, "far LOD jobs");
+        let jobs = crate::gpu_layout::frame_buffer(
+            gpu,
+            &mut self.jobs,
+            slot,
+            self.build.len() as u32,
+            stride as u64 * 4,
+            usage::STORAGE,
+            "far LOD jobs",
+        );
         {
             let words: &mut [i32] = bytemuck::cast_slice_mut(gpu.mapped(jobs));
             for ((key, _, heights), job) in self.build.iter().zip(words.chunks_exact_mut(stride)) {

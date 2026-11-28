@@ -1219,7 +1219,11 @@ impl Server {
         let Some(mut s) = s.try_lock() else { return };
         if let Some(keep) = keep {
             for dim in 0..s.lod.len() as u32 {
-                let centers: Vec<(glam::IVec2, i32)> = keep.iter().filter(|k| k.0 == dim).map(|k| (k.1, k.2)).collect();
+                let centers: Vec<(glam::IVec2, i32)> = keep
+                    .iter()
+                    .filter(|k| k.0 == dim)
+                    .map(|k| (k.1, k.2))
+                    .collect();
                 s.lod_keep(dim, &centers);
             }
         }

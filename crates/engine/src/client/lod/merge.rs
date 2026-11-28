@@ -37,7 +37,12 @@ pub(super) fn fills(c: &crate::content::Content) -> Vec<f32> {
     c.states
         .iter()
         .map(|st| {
-            let boxes = || st.boxes.iter().filter(|b| !b.flat).map(|b| [0, 1, 2].map(|a| (b.max[a] - b.min[a]).clamp(0.0, 1.0)));
+            let boxes = || {
+                st.boxes
+                    .iter()
+                    .filter(|b| !b.flat)
+                    .map(|b| [0, 1, 2].map(|a| (b.max[a] - b.min[a]).clamp(0.0, 1.0)))
+            };
             let volume: f32 = boxes().map(|[x, y, z]| x * y * z).sum();
             let side: f32 = boxes().map(|[x, y, z]| (y * z).max(x * y)).sum();
             volume.max(side).min(1.0)
@@ -182,7 +187,10 @@ pub(super) fn merge(children: &[Arc<LodColumn>], middle: Option<usize>, fill: &[
         None => (0, 0, 0, children[0].light),
     };
     // Bare ground (most cells): nothing to merge, nothing to allocate.
-    if children.iter().all(|c| c.spans.is_empty() && c.removed_scatter.is_empty()) {
+    if children
+        .iter()
+        .all(|c| c.spans.is_empty() && c.removed_scatter.is_empty())
+    {
         return LodColumn { x, z, y, top, under, light, spans: Vec::new(), removed_scatter: Vec::new() };
     }
     // Every height where a part's span starts or ends cuts the column; with a ground, only what
@@ -192,7 +200,11 @@ pub(super) fn merge(children: &[Arc<LodColumn>], middle: Option<usize>, fill: &[
         .flat_map(|c| c.spans.iter().flat_map(|s| [s.bottom, s.top + 1]))
         .filter(|&v| top == 0 || v > y)
         .collect();
-    if top != 0 && children.iter().any(|c| c.spans.iter().any(|s| s.bottom <= y && s.top > y)) {
+    if top != 0
+        && children
+            .iter()
+            .any(|c| c.spans.iter().any(|s| s.bottom <= y && s.top > y))
+    {
         cuts.push(y + 1);
     }
     cuts.sort_unstable();
@@ -203,7 +215,11 @@ pub(super) fn merge(children: &[Arc<LodColumn>], middle: Option<usize>, fill: &[
         let mut here = [Span { bottom: 0, top: 0, block: 0, light: 0 }; 4];
         let mut n = 0;
         for c in children {
-            if let Some(s) = c.spans.iter().find(|s| s.bottom <= lo && s.top >= lo && s.block != 0) {
+            if let Some(s) = c
+                .spans
+                .iter()
+                .find(|s| s.bottom <= lo && s.top >= lo && s.block != 0)
+            {
                 here[n] = *s;
                 n += 1;
             }
@@ -216,7 +232,10 @@ pub(super) fn merge(children: &[Arc<LodColumn>], middle: Option<usize>, fill: &[
         let Some(block) = vote(here.iter().map(|s| s.block), share) else { continue };
         // The brightest of the parts that have it: a cell shows its outside, and an inside part's
         // dark light on a whole cell's face drew a castle's walls in dark patches (lu17).
-        let light = here.iter().filter(|s| s.block == block).fold(0, |l, s| brighter(l, s.light));
+        let light = here
+            .iter()
+            .filter(|s| s.block == block)
+            .fold(0, |l, s| brighter(l, s.light));
         match spans.last_mut() {
             Some(last) if last.top + 1 == lo && last.block == block && last.light == light => last.top = hi,
             _ => spans.push(Span { bottom: lo, top: hi, block, light }),
@@ -230,7 +249,10 @@ pub(super) fn merge(children: &[Arc<LodColumn>], middle: Option<usize>, fill: &[
         let upper = spans.remove(i + 1);
         spans[i] = Span { bottom: spans[i].bottom, ..upper };
     }
-    let mut removed_scatter: Vec<u32> = children.iter().flat_map(|c| c.removed_scatter.iter().copied()).collect();
+    let mut removed_scatter: Vec<u32> = children
+        .iter()
+        .flat_map(|c| c.removed_scatter.iter().copied())
+        .collect();
     removed_scatter.sort_unstable();
     removed_scatter.dedup();
     LodColumn { x, z, y, top, under, light, spans, removed_scatter }
@@ -268,7 +290,10 @@ mod tests {
             top: 1,
             under: 2,
             light: 0,
-            spans: spans.iter().map(|&(bottom, top, block)| Span { bottom, top, block, light: 0 }).collect(),
+            spans: spans
+                .iter()
+                .map(|&(bottom, top, block)| Span { bottom, top, block, light: 0 })
+                .collect(),
             removed_scatter: Vec::new(),
         })
     }
@@ -328,7 +353,8 @@ mod tests {
     fn a_torch_alone_is_not_a_cell_and_a_vine_loses_to_leaves() {
         // Block 4 a torch (a twentieth of its block), 5 a vine (flat), 6 leaves.
         let fill = [0.0, 1.0, 1.0, 1.0, 0.05, 0.0, 1.0];
-        let torch = merge(&[col(0, 0, 64, &[(65, 65, 4)]), col(1, 0, 64, &[]), col(0, 1, 64, &[]), col(1, 1, 64, &[])], Some(3), &fill, 1, 1);
+        let torch =
+            merge(&[col(0, 0, 64, &[(65, 65, 4)]), col(1, 0, 64, &[]), col(0, 1, 64, &[]), col(1, 1, 64, &[])], Some(3), &fill, 1, 1);
         assert!(torch.spans.is_empty());
         let a = col(0, 0, 64, &[(70, 72, 5)]);
         let b = col(1, 0, 64, &[(70, 72, 5)]);
