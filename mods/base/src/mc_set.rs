@@ -985,6 +985,47 @@ fn batch10(r: &mut Registry) {
     small(r, "calibrated_sculk_sensor", &[([0.0, 0.0, 0.0], [16.0, 8.0, 16.0])], 1, "stone", None);
 }
 
+/// The comparison set's third batch (may be removed later; lod-ab's import audit, 11-28): blocks the
+/// demo world has that came in as another. Mycelium (was podzol) and muddy mangrove roots (was dirt) as
+/// cubes with their own tops, sweet berry bushes (were a hazel bush) crossed, wood buttons (were stone
+/// ones) in their planks. Placeholder pictures, named as Minecraft's (Minecraft's in the comparison's
+/// local pack). Not the wildflowers and dry grasses: newer than 1.21.1, which both references (vanilla
+/// and the RTX demo) run, so they load there as air (`mcimport::map::after_1_21_1`).
+pub const COMPARISON_EXTRAS: [&str; 3] = ["mycelium", "muddy_mangrove_roots", "sweet_berry_bush"];
+/// Its pictures beyond the blocks' own names.
+pub const COMPARISON_PICTURES: [&str; 5] =
+    ["mycelium_top", "mycelium_side", "muddy_mangrove_roots_top", "muddy_mangrove_roots_side", "sweet_berry_bush_stage3"];
+/// The woods whose buttons are their own (base's woods with planks; others' come in as oak's).
+pub const WOOD_BUTTONS: [&str; 8] = SIGN_WOODS;
+
+fn comparison_extras(r: &mut Registry) {
+    r.block(Block::generated("mycelium".to_string()))
+        .sound_group("grass")
+        .texture("mycelium_side")
+        .top("mycelium_top")
+        .bottom("dirt")
+        .hardness(0.6)
+        .mined_by("shovel", tool_tier::HAND)
+        .tab(&crate::tabs::NATURAL);
+    r.block(Block::generated("muddy_mangrove_roots".to_string()))
+        .sound_group("gravel")
+        .texture("muddy_mangrove_roots_side")
+        .top("muddy_mangrove_roots_top")
+        .bottom("muddy_mangrove_roots_top")
+        .hardness(0.7)
+        .mined_by("shovel", tool_tier::HAND)
+        .tab(&crate::tabs::NATURAL);
+    r.block(Block::generated("sweet_berry_bush".to_string()))
+        .plant()
+        .sound_group("grass")
+        .texture("sweet_berry_bush_stage3")
+        .tab(&crate::tabs::NATURAL);
+    for w in WOOD_BUTTONS {
+        let planks = leak(format!("planks_{w}"));
+        crate::redstone::button(r, Block::generated(format!("{w}_button")), planks, planks, "wood");
+    }
+}
+
 /// A cauldron's tub on four feet.
 fn cauldron(s: State<'_>) -> State<'_> {
     let s = tub(s, 3.0);
@@ -1011,6 +1052,7 @@ pub fn register(r: &mut Registry) {
     decorations(r);
     plants(r);
     batch10(r);
+    comparison_extras(r);
     shaped(r);
     for cube in CUBES {
         add(r, cube.name.to_string(), cube);
@@ -1092,6 +1134,9 @@ pub const COMPARISON_SET: &[&str] = &[
     "packed_ice",
     "blue_ice",
     "mc_cherry_leaves",
+    "mycelium",
+    "muddy_mangrove_roots",
+    "sweet_berry_bush",
 ];
 
 /// The dyed shaped blocks: `<colour>_stained_glass_pane`, `<colour>_carpet`, `<colour>_candle`.
@@ -1447,6 +1492,14 @@ mod tests {
             assert!(tex.join(format!("leaves_{a}.png")).exists(), "no texture leaves_{a}");
         }
         assert!(tex.join("cherry_leaves.png").exists(), "no texture cherry_leaves");
+        // The comparison set's third batch.
+        for n in COMPARISON_EXTRAS.iter().map(|n| n.to_string()).chain(WOOD_BUTTONS.iter().map(|w| format!("{w}_button"))) {
+            let key = format!("block.base.{n} =");
+            assert!(en.contains(&key) && ru.contains(&key), "{n}: no name");
+        }
+        for t in COMPARISON_PICTURES {
+            assert!(tex.join(format!("{t}.png")).exists(), "no texture {t}");
+        }
         // The shaped blocks: panes draw in their glass, carpets in their wool, the path in its sides.
         for n in shaped_names() {
             let key = format!("block.base.{n} =");

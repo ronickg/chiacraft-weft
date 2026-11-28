@@ -160,29 +160,7 @@ pub fn register(r: &mut Registry) {
         .sound_group("wood")
         .tab(&crate::tabs::REDSTONE);
 
-    r.block(&BUTTON)
-        .signal_switch()
-        .states(|p, s| {
-            let height = if p.is("power", "on") { 1.0 } else { 2.0 };
-            s.model_box_faces([5.0, 0.0, 6.0], [11.0, height, 10.0], all("button"))
-        })
-        .on_use(|u| {
-            let (w, p) = (u.world(), u.pos());
-            // Pressed already: it comes up when its time is over.
-            if w.prop(p, "power") != Some("on") {
-                w.prop_set(p, "power", "on");
-                w.schedule_tick(p, BUTTON_TICKS);
-            }
-            true
-        })
-        .on_scheduled(|e| {
-            e.world().prop_set(e.pos(), "power", "off");
-        })
-        .not_solid()
-        .hardness(0.5)
-        .sound_group("stone")
-        .texture("stone")
-        .tab(&crate::tabs::REDSTONE);
+    button(r, &BUTTON, "button", "stone", "stone");
 
     for (piston, head, sticky, name) in
         [(&PISTON, &PISTON_HEAD, false, "base:piston_head"), (&STICKY_PISTON, &STICKY_PISTON_HEAD, true, "base:sticky_piston_head")]
@@ -528,4 +506,33 @@ pub fn register(r: &mut Registry) {
     r.shaped(C, "anchor", 1, &["iii", "iri", "iii"], &[('i', "iron_ingot"), ('r', "redstone")]);
     r.shaped(C, "observer", 1, &["ccc", "rri", "ccc"], &[('c', "#cobblestone"), ('r', "redstone"), ('i', "iron_ingot")]);
     r.shaped(C, "dispenser", 1, &["ccc", "csc", "crc"], &[('c', "#cobblestone"), ('s', "#stick"), ('r', "redstone")]);
+}
+
+/// A button drawn in `picture` (the stone button's, `base:stone_button`, or a wood's planks for the
+/// RTX comparison set's wood buttons, `mc_set::WOOD_BUTTONS`): pressed, it powers for
+/// `BUTTON_TICKS` and comes up.
+pub(crate) fn button(r: &mut Registry, handle: &'static Block, picture: &'static str, texture: &'static str, sound: &'static str) {
+    r.block(handle)
+        .signal_switch()
+        .states(move |p, s| {
+            let height = if p.is("power", "on") { 1.0 } else { 2.0 };
+            s.model_box_faces([5.0, 0.0, 6.0], [11.0, height, 10.0], all(picture))
+        })
+        .on_use(|u| {
+            let (w, p) = (u.world(), u.pos());
+            // Pressed already: it comes up when its time is over.
+            if w.prop(p, "power") != Some("on") {
+                w.prop_set(p, "power", "on");
+                w.schedule_tick(p, BUTTON_TICKS);
+            }
+            true
+        })
+        .on_scheduled(|e| {
+            e.world().prop_set(e.pos(), "power", "off");
+        })
+        .not_solid()
+        .hardness(0.5)
+        .sound_group(sound)
+        .texture(texture)
+        .tab(&crate::tabs::REDSTONE);
 }
