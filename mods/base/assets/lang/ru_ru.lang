@@ -2629,3 +2629,17 @@ block.base.rooted_dirt = Земля с корнями
 block.base.mud = Грязь
 block.base.packed_ice = Плотный лёд
 block.base.blue_ice = Синий лёд
+# The comparison set, third batch (mc_set.rs, may be removed later)
+block.base.mycelium = Мицелий
+block.base.muddy_mangrove_roots = Илистые мангровые корни
+block.base.powder_snow = Рыхлый снег
+block.base.mc_campfire = Костёр (Minecraft)
+block.base.sweet_berry_bush = Куст сладких ягод
+block.base.oak_button = Дубовая кнопка
+block.base.spruce_button = Еловая кнопка
+block.base.birch_button = Берёзовая кнопка
+block.base.jungle_button = Тропическая кнопка
+block.base.acacia_button = Акациевая кнопка
+block.base.dark_oak_button = Тёмно-дубовая кнопка
+block.base.mangrove_button = Мангровая кнопка
+block.base.cherry_button = Вишнёвая кнопка

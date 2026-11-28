@@ -65,6 +65,13 @@ fn approach(value: f32, target: f32, seconds: f32, dt: f32) -> f32 {
 }
 
 impl Client {
+    /// Vanilla 1.21.1's terrain fog (`world.wgsl` `plain_fog`, `Scene.behind.w` bit 1): always under
+    /// `--mc-121`, and in the plain look (`api::plain`) when no distant terrain reaches past the view
+    /// (with it, Distant Horizons' far fog stays).
+    pub(super) fn vanilla_fog(&self) -> bool {
+        crate::app::api::mc_121() || (crate::app::api::plain() && super::lod::Lod::distance() <= self.view_radius * 16)
+    }
+
     fn environment_material(&self, mut layer: Layer, point: DVec3, state: Option<u32>) -> Layer {
         let c = content();
         let state = state.unwrap_or_else(|| {
@@ -196,7 +203,15 @@ impl Client {
             .get("core:cloud_distance")
             .map_or(0.0, |&id| crate::config::get(id)) as f32;
         let fog_day = self.daylight();
-        let fog = sky::rgb(d.fog_color) * Vec3::new(fog_day * 0.94 + 0.06, fog_day * 0.94 + 0.06, fog_day * 0.91 + 0.09);
+        let mut fog = sky::rgb(d.fog_color) * Vec3::new(fog_day * 0.94 + 0.06, fog_day * 0.94 + 0.06, fog_day * 0.91 + 0.09);
+        // chiacraft: with vanilla 1.21.1's fog (`vanilla_fog`), its fog colour too: drawn toward the
+        // sky's by the render distance (`FogRenderer.setupColor`, a ninth at 16 chunks); the horizon
+        // band stood 9 levels brighter than vanilla's (RTX parity a4).
+        if self.vanilla_fog() && d.sky_light {
+            let chunks = (self.view_radius as f32).min(32.0);
+            let toward = 1.0 - (0.25 + 0.75 * chunks / 32.0).powf(0.25);
+            fog = fog.lerp(sky::rgb(d.sky_color) * day, toward);
+        }
         let mut values = Values {
             fog_color: fog.powf(2.2).to_array(),
             sky_color: (sky::rgb(d.sky_color) * if d.sky_light { day } else { 1.0 })
@@ -205,8 +220,13 @@ impl Client {
             cloud_color: Vec3::new(cloud_day * 0.9 + 0.1, cloud_day * 0.9 + 0.1, cloud_day * 0.85 + 0.15)
                 .powf(2.2)
                 .to_array(),
-            fog_start: view_distance * 0.6,
-            fog_end: view_distance,
+            fog_start: if self.vanilla_fog() {
+                let end = (self.view_radius * 16) as f32;
+                end - (end / 10.0).clamp(4.0, 64.0)
+            } else {
+                view_distance * 0.6
+            },
+            fog_end: if self.vanilla_fog() { (self.view_radius * 16) as f32 } else { view_distance },
             daylight: lightmap_day,
             ambient,
             sunlight: 1.0,
@@ -246,7 +266,8 @@ impl Client {
                 .world
                 .light_loaded(eye)
                 .is_some_and(|light| abi::light::sky(light) == 15);
-            if outside && c.game.precipitations[precipitation as usize].name == "core:rain" {
+            // Vanilla has no rain mist (its rain only darkens the sky): the shader pack's (`api::plain`).
+            if outside && c.game.precipitations[precipitation as usize].name == "core:rain" && !crate::app::api::plain() {
                 let mut mist = Layer::new(RAIN_MIST.into());
                 mist.priority = -890;
                 mist.fade_in = 1.5;

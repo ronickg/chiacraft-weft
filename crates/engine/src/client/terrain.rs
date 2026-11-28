@@ -281,7 +281,10 @@ impl CubeMap for Run<'_> {
 /// Lights a run down a column (top first) against `cubes`. Each cube came lit on its own as if
 /// open sky were above it (`lit`, unless an edit came since): right when the cube above lets
 /// full sky through, and without its sky light when none comes through (block light does not
-/// depend on it); otherwise lit again.
+/// depend on it); otherwise lit again. A cube above that is not here yet gives no sky, as on the
+/// server: when it comes its light flows down (`outward`, `light_sent`). Light is only ever
+/// added as cubes come, so it may never start above the truth; from below it ends the same
+/// whatever order the cubes came in.
 fn light_run(
     c: &Content,
     def: &crate::content::DimensionDef,
@@ -292,8 +295,11 @@ fn light_run(
     let top = run[0].0;
     let mut map = Run { cubes, own: Vec::with_capacity((top.y - run[run.len() - 1].0.y + 1) as usize), top };
     for (pos, mut cube, lit) in run {
-        // Nothing above and none coming: sky, the top of a column's ground asked before the rest.
-        let open_above = light::open_above(def, pos.y) || pos.y >= hi || map.cube(pos + IVec3::Y).is_none();
+        // Open sky only where nothing can be above: the world's top or the view's. (Weft took any
+        // cube above not here yet for open sky, a column's ground being asked before what is over
+        // it: a guess that lit caves and overhangs full when wrong, and added light is never
+        // taken back, so it stayed or not by which cube came first.)
+        let open_above = light::open_above(def, pos.y) || pos.y >= hi;
         let sky = if def.sky_light { light::sky_below(map.cube(pos + IVec3::Y), open_above) } else { SkyBelow::Full };
         let prelit = lit && sky != SkyBelow::Partial;
         if prelit && sky == SkyBelow::Dark {

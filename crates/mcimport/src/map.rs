@@ -122,6 +122,9 @@ fn opposite(d: &str) -> &'static str {
     }
 }
 
+/// Woods whose buttons base has (`mc_set::WOOD_BUTTONS`, the comparison set).
+const WOOD_BUTTONS: [&str; 8] = ["oak", "spruce", "birch", "jungle", "acacia", "dark_oak", "mangrove", "cherry"];
+
 /// Whether Minecraft added this block after 1.21.1 (1.21.2 to 1.21.10: the pale garden, resin,
 /// leaf litter and the dry grasses, the copper age's blocks), so that 1.21.1, which loads an
 /// unknown block as air, shows nothing there. For comparisons against vanilla 1.21.1 (`--mc-121`).
@@ -259,11 +262,19 @@ pub fn block(mc: &str) -> (Vec<String>, bool) {
         // Base's own (the comparison set, 11-27), else dirt.
         "rooted_dirt" | "mud" => own_or(&["base:dirt"]),
         "coarse_dirt" => near(&["base:coarse_dirt", "base:dirt"]),
-        "podzol" | "mycelium" => near(&["base:podzol", "base:dirt"]),
+        "podzol" => near(&["base:podzol", "base:dirt"]),
+        // Base's own (the comparison set, 11-28), else podzol.
+        "mycelium" => own_or(&["base:podzol", "base:dirt"]),
         "dirt_path" => near(&["base:dirt_path", "base:coarse_dirt", "base:dirt"]),
         "farmland" => near(&["base:farmland", "base:dirt"]),
         "moss_block" => near(&["base:moss_block", "base:grass"]),
         "stone" | "infested_stone" => one("base:stone"),
+        // Infested blocks look as their block.
+        "infested_cobblestone" => near(&["base:cobblestone", "base:stone"]),
+        "infested_stone_bricks" => near(&["base:stone_bricks", "base:stone"]),
+        "infested_mossy_stone_bricks" => near(&["base:mossy_stone_bricks", "base:stone_bricks", "base:stone"]),
+        "infested_cracked_stone_bricks" => near(&["base:cracked_stone_bricks", "base:stone_bricks", "base:stone"]),
+        "infested_chiseled_stone_bricks" => near(&["base:chiseled_stone_bricks", "base:stone_bricks", "base:stone"]),
         "smooth_stone" => own_or(&["base:stone"]),
         "infested_deepslate" => near(&["base:deepslate", "base:stone"]),
         "deepslate" | "tuff" | "andesite" | "diorite" | "calcite" | "smooth_basalt" | "dripstone_block" | "polished_andesite"
@@ -293,7 +304,11 @@ pub fn block(mc: &str) -> (Vec<String>, bool) {
         | "red_terracotta"
         | "brown_terracotta"
         | "light_gray_terracotta" => own_or(&["base:banded_clay", "base:clay"]),
-        "snow_block" | "powder_snow" => one("base:snow"),
+        "snow_block" => one("base:snow"),
+        "powder_snow" => own_or(&["base:snow"]),
+        // A lit campfire as Minecraft draws it (the comparison set's `mc_campfire`: its model and
+        // pictures, the RTX demo's braziers), then ours; an unlit one is ours.
+        "campfire" if s.prop("lit") != Some("false") => near(&["base:mc_campfire", "base:campfire"]),
         "snow" => {
             let l = s.prop("layers").unwrap_or("1");
             (vec![format!("base:snow_layer[layers={l}]"), "base:snow_layer".into(), AIR.into()], true)
@@ -364,7 +379,9 @@ pub fn block(mc: &str) -> (Vec<String>, bool) {
         // A thin layer on the floor (base's own leaf litter is a whole block of soil).
         "leaf_litter" => (vec!["base:fallen_leaves".into(), AIR.into()], true),
         "azalea" | "flowering_azalea" => own_or(&["base:hazel_bush", "base:tall_grass"]),
-        "bush" | "firefly_bush" | "sweet_berry_bush" => near(&["base:hazel_bush", "base:tall_grass"]),
+        "bush" | "firefly_bush" => near(&["base:hazel_bush", "base:tall_grass"]),
+        // Base's own (the comparison set, 11-28), else a hazel bush.
+        "sweet_berry_bush" => own_or(&["base:hazel_bush", "base:tall_grass"]),
         "lily_pad" => one("base:lily_pad"),
         "seagrass" | "tall_seagrass" => near(&["base:seagrass", "base:water"]),
         "kelp" | "kelp_plant" => near(&["base:kelp", "base:water"]),
@@ -445,7 +462,7 @@ pub fn block(mc: &str) -> (Vec<String>, bool) {
         // A potted plant as the pot alone (base's flower pot, `mc_set.rs`); muddy mangrove roots
         // as dirt (Minecraft's mud is dirt here too).
         n if n.starts_with("potted_") => near(&["base:flower_pot", AIR]),
-        "muddy_mangrove_roots" => near(&["base:dirt"]),
+        "muddy_mangrove_roots" => own_or(&["base:dirt"]),
         // Base's redstone dust lies where Minecraft's wire does (it joins its neighbours itself),
         // on the floor: its props are the sides it lies on, none of which Minecraft's state names,
         // and a wire on no side is drawn as a whole red cube.
@@ -495,10 +512,18 @@ pub fn block(mc: &str) -> (Vec<String>, bool) {
                 _ => (opposite(facing), "up"),
             };
             let power = if s.prop("powered") == Some("true") { "on" } else { "off" };
-            (
-                vec![format!("base:stone_button[attach={attach},front={front},power={power}]"), "base:stone_button".into(), AIR.into()],
-                n == "stone_button",
-            )
+            // A wood's own button where base has its planks (the comparison set, 11-28; other woods'
+            // as oak's), else the stone one.
+            let wood = n
+                .strip_suffix("_button")
+                .filter(|w| *w != "stone" && *w != "polished_blackstone");
+            let own = wood.map(|w| if WOOD_BUTTONS.contains(&w) { w } else { "oak" });
+            let mut v = Vec::new();
+            if let Some(w) = own {
+                v.push(format!("base:{w}_button[attach={attach},front={front},power={power}]"));
+            }
+            v.extend([format!("base:stone_button[attach={attach},front={front},power={power}]"), "base:stone_button".into(), AIR.into()]);
+            (v, n == "stone_button" || own == wood)
         }
         // Signs of a wood base has no planks for (`mc_set.rs` SIGN_WOODS) are oak's; heads and skulls of
         // every kind are a skeleton's; a cauldron of lava or powder snow is an empty one. Each keeps its
@@ -808,8 +833,21 @@ mod tests {
         assert_eq!(block("minecraft:oak_door[facing=east,half=upper,hinge=right,open=true,powered=false]").0, vec![AIR.to_string()]);
         assert_eq!(
             block("minecraft:oak_button[face=wall,facing=north,powered=false]").0[0],
+            "base:oak_button[attach=south,front=up,power=off]"
+        );
+        assert_eq!(
+            block("minecraft:bamboo_button[face=floor,facing=east,powered=true]").0[0],
+            "base:oak_button[attach=down,front=east,power=on]"
+        );
+        assert_eq!(
+            block("minecraft:stone_button[face=wall,facing=north,powered=false]").0[0],
             "base:stone_button[attach=south,front=up,power=off]"
         );
+        assert_eq!(block("minecraft:infested_stone_bricks").0[0], "base:stone_bricks");
+        assert_eq!(block("minecraft:mycelium[snowy=false]").0[0], "base:mycelium");
+        assert_eq!(block("minecraft:powder_snow").0, ["base:powder_snow", "base:snow"]);
+        assert_eq!(block("minecraft:campfire[facing=north,lit=true,signal_fire=false,waterlogged=false]").0[0], "base:mc_campfire");
+        assert!(block("minecraft:campfire[facing=north,lit=false,signal_fire=false,waterlogged=false]").0[0].starts_with("base:campfire"));
         assert!(after_1_21_1("minecraft:leaf_litter[facing=east,segment_amount=2]"));
         assert!(after_1_21_1("minecraft:pale_oak_log[axis=y]") && after_1_21_1("minecraft:waxed_oxidized_copper_chest"));
         assert!(

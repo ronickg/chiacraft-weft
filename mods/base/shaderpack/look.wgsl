@@ -486,18 +486,79 @@ const OPT_RAIN_MIRROR: u32 = 76u;
 // cave and its blue cave fog over what is seen there; 0 neither.
 const OPT_CAVE_FOG: u32 = 77u;
 // A test switch for the A/B sheets against RTX Remix's Minecraft (`base:look_remix_grade`, 0 as made;
-// never a look to ship: Ronald's default stays the vivid Bliss chain): Remix's picture as its pack
-// sets it (rtx.conf, its log of 11-25): auto exposure to mid-grey, centre-metered, within -2.5 to
-// +1.5 EV, its local tonemap (shadows +1.4 EV, highlights -2.5 EV) and a neutral ACES curve, in
-// place of Bliss's log exposure, Purkinje, Hejl and 0.3 of saturation (`chain_light`,
-// `finish_picture`). Path tracing stage 3 (1), 11-26.
+// never a look to ship: Ronald's default stays the vivid Bliss chain), in place of Bliss's log
+// exposure, Purkinje, Hejl and 0.3 of saturation (`chain_light`, `finish_picture`).
+// 1: the demo's own grade (its rtx.conf; dxvk-remix c63f9dd9eb's passes, method; stage B, 11-27):
+// auto exposure from the view's mean to mid-grey within -2.5..+1.5 EV100, times 0.214; its local
+// tonemap fusing three exposures (+1.4 EV, as is, -2.5 EV) by how near each lands to grey (sigma
+// 3.5, offset -0.1); no bloom by day (its threshold 250); BakingLab's ACES (`aces_fitted`).
+// 2: the first try of 11-26 (path tracing stage 3): Bliss's exposure, a lift or hold from the bloom's
+// blur and Narkowicz's fit (`aces_fit`), kept for the A/B.
 const OPT_REMIX_GRADE: u32 = 78u;
+// Our light's units in Remix's, as EV (`base:look_remix_units`, 6.5 as made): Remix's exposure
+// clamps the view's mean in its own units, so where ours sits in them sets the picture. Fitted on the
+// demo's day frames (r1, 11-27): at 0 and below the view's mean is mapped to grey (cherry and
+// cathedral alike at -2 and 0, luma 37 and 32 against Remix's 189 and 153); from 2 up its day is
+// past the +1.5 EV clamp, a fixed exposure, the picture brighter with each step (6: -10, -14).
+const OPT_REMIX_UNITS: u32 = 82u;
 fn remix_grade() -> bool {
     return bliss_chain() && fantasy_opt(OPT_REMIX_GRADE) > 0.5;
+}
+// The sun's colour under the Remix grade (`base:look_remix_sun`, remix-gap row 45; 0 as made): the
+// demo runs Remix's atmosphere off (demo_rtx.conf), its sun the game's white light, and its stone
+// reads grey in sun (linear r/g 1.00, b/g 1.02 on the nave's stone bricks) and blue in shade (b/g
+// 1.32), where ours, lit by Bliss's 4300 K sun through the air, reads orange in sun (1.33, 0.68; white
+// quartz 1.32, 0.75) and grey in shade (d61). 1: the sunlight its own brightness without its hue
+// (`land_sun`, the palette's sun); 2: also the sky's source white (`sun_kelvin_linear`), so the sky
+// and the shade it lights turn bluer. 3: as 1, and the sky's light on the land (`land_ambient`) at
+// `REMIX_SKY_CHROMA` of its colour, its brightness kept (d63: at 1 the nave's shade read b/g 1.79
+// against Remix's 1.29, the warm bounces that had hidden our sky fill's blue gone; Remix lights its
+// shade from its blue-grey sky box). 4: as 3, and the air's scatter at `REMIX_SKY_CHROMA` of its colour
+// (`fog_march_parts`'s Rayleigh, in and out; grey in d66 made the shade a little warm): d64-d65, the shade went bluer with distance in every traced
+// view, b/g 1.20 near to 2.37 past 70 blocks against Remix's 0.99 to 1.17, the air's blue veil
+// over the dark stone; Remix's atmosphere is off. 0 or without the Remix grade: as before.
+const REMIX_SKY_CHROMA: f32 = 0.4;
+const OPT_REMIX_SUN: u32 = 89u;
+fn remix_sun() -> f32 {
+    return select(0.0, fantasy_opt(OPT_REMIX_SUN), remix_grade());
+}
+fn remix_grade_old() -> bool {
+    let g = fantasy_opt(OPT_REMIX_GRADE);
+    return bliss_chain() && g > 1.5 && g < 2.5;
+}
+// `base:look_remix_grade` 3: the demo's grade (1) without its local tonemap (`post.wgsl`'s
+// `remix_light`, the three exposures' fusion), to see how much of the nave's lifted shade it gives
+// (row 39, d72: our sunlit against shaded stone 6.8:1 in the picture's linear, Remix's 29.7:1).
+fn remix_grade_no_local() -> bool {
+    return remix_grade() && fantasy_opt(OPT_REMIX_GRADE) > 2.5;
 }
 // Krzysztof Narkowicz's fit of the ACES film curve (his published formula, 2016).
 fn aces_fit(x: vec3<f32>) -> vec3<f32> {
     return clamp((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14), vec3(0.0), vec3(1.0));
+}
+// Stephen Hill's fit of the ACES RRT and sRGB ODT, from BakingLab (Copyright (c) 2016 MJP and David
+// Neubelt, MIT licence), as dxvk-remix's ACES.hlsl carries it (its non-legacy ACES): linear sRGB to
+// ACES AP1 with the RRT's saturation, the fitted curve, back to linear sRGB. `open` leaves the
+// black level's small offset out (Remix's suppressBlackLevelClamp, for the local tonemap's measure).
+fn aces_fitted(c: vec3<f32>, open: bool) -> vec3<f32> {
+    let v = vec3(
+        dot(c, vec3(0.59719, 0.35458, 0.04823)),
+        dot(c, vec3(0.07600, 0.90834, 0.01566)),
+        dot(c, vec3(0.02840, 0.13383, 0.83777)),
+    );
+    let a = v * (v + 0.0245786) - select(0.000090537, 0.0, open);
+    let b = v * (0.983729 * v + 0.4329510) + 0.238081;
+    let f = a / b;
+    let o = vec3(
+        dot(f, vec3(1.60475, -0.53108, -0.07367)),
+        dot(f, vec3(-0.10208, 1.10813, -0.00605)),
+        dot(f, vec3(-0.00327, -0.07276, 1.07602)),
+    );
+    return clamp(o, vec3(0.0), vec3(1.0));
+}
+// Remix's measure for its local tonemap: the luma (Rec. 709) of ACES's picture in gamma 2.2.
+fn remix_luma(c: vec3<f32>, open: bool) -> f32 {
+    return luma(pow(aces_fitted(max(c, vec3(0.0)), open), vec3(1.0 / 2.2)));
 }
 const OPT_PCSS: u32 = 79u;
 const OPT_CONTACT_SUN: u32 = 80u;
@@ -814,7 +875,8 @@ fn land_sun(sun: vec3<f32>, moon_k: f32) -> vec3<f32> {
         // Bliss's sunColor: its march along the sun (25 steps, noise 0), each step's air at its start.
         let at = select(0.0, 0.5, look_opt(OPT_LAND_SUN_AT, 1.0) > 1.5);
         let t = select(exp(-atm_toward_at(o, sun, 25, at)), vec3(0.0), hit);
-        return sun_kelvin_linear() * t * LAND_SUN * sun_vis;
+        let c = sun_kelvin_linear() * t;
+        return select(c, vec3(luma(c)), remix_sun() > 0.5) * LAND_SUN * sun_vis;
     }
     let moon_vis = pow(clamp(-e, 0.0, 0.05) / 0.05, 2.0);
     return moon_kelvin_linear() * LAND_MOON * moon_k * moon_vis;
@@ -823,7 +885,11 @@ fn land_ambient(mean: vec3<f32>) -> vec3<f32> {
     // Bliss's average in its own units (1.5 x the stored sky / 150: 12.3 x ours).
     let avg = mean * 12.3;
     let lum = max(bliss_luma(avg), 1e-9);
-    let amb = max(avg / max(length(avg), 1e-9) * min(3.0 * lum, 2.5) * (1.0 - 0.7 * rain_amount()), vec3(0.5, 0.75, 1.0) * 0.0005);
+    var amb = max(avg / max(length(avg), 1e-9) * min(3.0 * lum, 2.5) * (1.0 - 0.7 * rain_amount()), vec3(0.5, 0.75, 1.0) * 0.0005);
+    // `base:look_remix_sun` 3: the sky's light at `REMIX_SKY_CHROMA` of its colour.
+    if remix_sun() > 2.5 {
+        amb = vec3(luma(amb)) + (amb - vec3(luma(amb))) * REMIX_SKY_CHROMA;
+    }
     // To the land's light: its / 30 of the stored (x 150), / 41.
     return amb * 0.122;
 }
@@ -1172,7 +1238,8 @@ fn palette_now() -> Palette {
     // lit canopy tops read yellow (hue 52 at 08:00, 62 at noon), ours green (79, 100) under a
     // near-white sun (Trees' measures, 11-06). (It replaces the small warming with the sun high.)
     if scene.frame.x > 0.5 && scene.sun.y > -0.05 {
-        let hue = sun_kelvin_linear() * sky_transmittance(scene.sun.y);
+        var hue = sun_kelvin_linear() * sky_transmittance(scene.sun.y);
+        hue = select(hue, vec3(luma(hue)), remix_sun() > 0.5);
         let day = smoothstep(-0.05, 0.05, scene.sun.y);
         p.sun = mix(p.sun, hue * (luma(p.sun) / max(luma(hue), 1e-4)), day);
     }
@@ -1260,6 +1327,10 @@ const TWILIGHT_RISE: f32 = 2.6;
 // A 4300 K blackbody in linear light, red 1 (Bliss's `blackbody` at Ronald's Sun_temp, computed in
 // the crew's bliss-source notes: linear 1.0 0.668 0.426).
 fn sun_kelvin_linear() -> vec3<f32> {
+    // `base:look_remix_sun` 2: white at the blackbody's brightness (luma 0.7208).
+    if remix_sun() > 1.5 && remix_sun() < 2.5 {
+        return vec3(0.7208);
+    }
     return vec3(1.0, 0.668, 0.426);
 }
 
@@ -3979,6 +4050,10 @@ fn fog_march_parts(dir: vec3<f32>, span: f32, jitter: f32, sun: vec3<f32>, sky_f
     // In a cave the fog is gone and the air's light with it (Bliss's inACave on its fog's density and
     // its Atmosphere term; the air still dims what lies behind).
     let open = 1.0 - cave_k();
+    // `base:look_remix_sun` 4: the air's Rayleigh at `REMIX_SKY_CHROMA` of its colour, its brightness kept
+    // (d66: grey, the shade came out a little warm, b/g 0.90, where Remix's keeps some blue, 1.29).
+    let ray_grey = vec3(luma(ATM_RAYLEIGH));
+    let rayleigh = select(ATM_RAYLEIGH, ray_grey + (ATM_RAYLEIGH - ray_grey) * REMIX_SKY_CHROMA, remix_sun() > 3.5);
     for (var i = 0u; i < rolled_u(n); i++) {
         let u = (f32(i) + jitter) / f32(n);
         let t = span * (pow(e, u) - 1.0) / (e - 1.0);
@@ -4020,7 +4095,7 @@ fn fog_march_parts(dir: vec3<f32>, span: f32, jitter: f32, sun: vec3<f32>, sky_f
         let up = max(at.y - BLISS_AIR_FLOOR, 0.0);
         // `base:look_air_haze`: the haze as a multiple, a measuring pin (cap3, 11-27).
         let air_amt = BLISS_AIR * look_opt(OPT_AIR_HAZE, 1.0);
-        let r_k = ATM_RAYLEIGH * air_amt * exp2(-up / 8000.0 * 6.0) * below;
+        let r_k = rayleigh * air_amt * exp2(-up / 8000.0 * 6.0) * below;
         let m_k = ATM_MIE * (air_amt * exp2(-up / 1200.0 * 7.0) * below + 300.0 * d * 8.0);
         let ext = r_k + vec3(m_k);
         let a_kept = exp(-ext * step);
@@ -4937,10 +5012,15 @@ fn finish_picture(c_in: vec3<f32>) -> vec3<f32> {
         let purk = clamp(e * e, 0.0, 1.0) * clamp(rod_e / (1.0 + rod_e), 0.0, 1.0);
         return vec3(purk, clamp(VIEW_ROD / 0.08, 0.0, 1.0), clamp(e * 0.5, 0.0, 1.0));
     }
-    if remix_grade() {
-        // The Remix test grade: exposed in `chain_light`, the ACES curve at Hejl's input scale, no
-        // Purkinje, no saturation.
+    if remix_grade_old() {
+        // The first Remix test grade: exposed in `chain_light`, the ACES curve at Hejl's input
+        // scale, no Purkinje, no saturation.
         return aces_fit(max(c_in, vec3(0.0)) * look_opt(OPT_EXPOSURE, 1.0) * 0.389);
+    }
+    if remix_grade() {
+        // The demo's grade: exposed and locally tonemapped in `chain_light` (`remix_light`), then
+        // BakingLab's ACES, as Remix's final combine; no grading after it (the demo's is off).
+        return aces_fitted(max(c_in, vec3(0.0)) * look_opt(OPT_EXPOSURE, 1.0), false);
     }
     if bliss_chain() {
         // Bliss's chain: exposed in `hdr_light`, its Purkinje, Hejl 2015, then 0.3 of saturation in
