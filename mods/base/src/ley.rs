@@ -314,7 +314,9 @@ fn waystone_blocks(node: &Node, ground: &dyn Fn(i32, i32) -> i32, biome: &str) -
 fn waystones(g: &mut Gen) {
     let [ox, oy, oz] = g.origin().to_array();
     let seed = g.seed();
-    let nodes = ley::waystones_near(seed, ox + 8, oz + 8, 8 + STONE_REACH);
+    // chiacraft (lod-ab round 4): kept per worker for the cube column, which every cube over and
+    // under it asked again (9.7 s of fly_load's workers).
+    let nodes = waystones_column(seed, ox, oz);
     if nodes.is_empty() || WAYSTONE.id() == u32::MAX {
         return;
     }
@@ -345,6 +347,26 @@ fn waystones(g: &mut Gen) {
             g.set(x, y, z, b);
         }
     }
+}
+
+/// The waystones near cube column (`ox`, `oz`) (its corner), kept per worker (4096 columns at
+/// most).
+fn waystones_column(seed: u64, ox: i32, oz: i32) -> Vec<Node> {
+    thread_local! {
+        static NEAR: std::cell::RefCell<HashMap<(u64, i32, i32), Vec<Node>>> = Default::default();
+    }
+    let key = (seed, ox, oz);
+    if let Some(hit) = NEAR.with_borrow(|m| m.get(&key).cloned()) {
+        return hit;
+    }
+    let list = ley::waystones_near(seed, ox + 8, oz + 8, 8 + STONE_REACH);
+    NEAR.with_borrow_mut(|m| {
+        if m.len() > 4096 {
+            m.clear();
+        }
+        m.insert(key, list.clone());
+    });
+    list
 }
 
 /// A ley node's heart opened: what waking a sleeping waystone does (`waystones.rs`, `notes/

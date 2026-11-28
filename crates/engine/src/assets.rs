@@ -296,6 +296,116 @@ pub struct MatMaps {
     pub normal: Vec<u8>,
 }
 
+/// A frame's material maps with their mip chains (chiacraft, `mat_mips`), full size first.
+pub struct MatMips {
+    pub spec: Vec<Vec<u8>>,
+    pub normal: Vec<Vec<u8>>,
+    /// Whether any texel lies under the surface (height under 250): parallax occlusion has
+    /// something to show (`mat_map`'s relief bit).
+    pub relief: bool,
+    /// Whether the height is drawn in steps (a quarter or more of the neighbouring texels that differ
+    /// differ by 24 or more: pixel-art pits and cracks) rather than smooth slopes (bevels): a
+    /// pack's parallax may walk the first texel by texel and march the second smoothly.
+    pub stepped: bool,
+}
+
+/// `m`'s mip chains, down to 1x1 (notes/crew/plans/material-maps.md):
+/// - normals: the mean of the full-size unit normals under each texel, stored renormalised (the
+///   shaders rebuild z from xy); AO and height averaged;
+/// - smoothness: the mean of GGX's alpha² under the texel, widened by how much the normals there
+///   disagree (Karis's vMF fit of Toksvig: r the mean normal's length, kappa = r(3 - r²)/(1 - r²),
+///   alpha'² = alpha² + 2/kappa), so a bumpy texture turns rough with distance instead of sparkling;
+/// - F0 or metal id, porosity or subsurface, emission: ids and switches, not amounts, so each takes
+///   the value most of its four texels have (an average of iron 230 and stone 10 is no material).
+pub fn mat_mips(m: &MatMaps, size: u32) -> MatMips {
+    let n = (size * size) as usize;
+    // Per texel: the mean normal (not unit), alpha², AO, height.
+    let mut nv: Vec<[f32; 3]> = Vec::with_capacity(n);
+    let mut a2: Vec<f32> = Vec::with_capacity(n);
+    let mut relief = false;
+    for i in 0..n {
+        let p = &m.normal[i * 4..i * 4 + 4];
+        let (x, y) = (p[0] as f32 / 127.5 - 1.0, p[1] as f32 / 127.5 - 1.0);
+        let z = (1.0 - x * x - y * y).max(0.0).sqrt();
+        let l = (x * x + y * y + z * z).sqrt().max(1e-6);
+        nv.push([x / l, y / l, z / l]);
+        let alpha = (1.0 - m.spec[i * 4] as f32 / 255.0).powi(2);
+        a2.push(alpha * alpha);
+        relief |= p[3] < 250;
+    }
+    let (mut big, mut small) = (0u32, 0u32);
+    let w = size as usize;
+    for y in 0..w {
+        for x in 0..w {
+            let h = m.normal[(y * w + x) * 4 + 3] as i32;
+            for (dx, dy) in [(1, 0), (0, 1)] {
+                let o = m.normal[(((y + dy) % w) * w + (x + dx) % w) * 4 + 3] as i32;
+                match (h - o).abs() {
+                    0 => {}
+                    d if d >= 24 => big += 1,
+                    _ => small += 1,
+                }
+            }
+        }
+    }
+    // A quarter: slate's tiles (0.27 of their changes big) walk, the iron's bevels (0.23) march.
+    let stepped = big > 0 && big * 4 >= big + small;
+    let mut spec = vec![m.spec.clone()];
+    let mut normal = vec![m.normal.clone()];
+    let mut s = size;
+    while s > 1 {
+        let h = s / 2;
+        let (ps, pn) = (spec.last().unwrap(), normal.last().unwrap());
+        let mut os = vec![0u8; (h * h * 4) as usize];
+        let mut on = vec![0u8; (h * h * 4) as usize];
+        let mut onv = Vec::with_capacity((h * h) as usize);
+        let mut oa2 = Vec::with_capacity((h * h) as usize);
+        for y in 0..h {
+            for x in 0..h {
+                let at = [(0, 0), (1, 0), (0, 1), (1, 1)].map(|(dx, dy)| ((y * 2 + dy) * s + x * 2 + dx) as usize);
+                let mut v = [0f32; 3];
+                let (mut a, mut ao, mut ht) = (0f32, 0u32, 0u32);
+                for &i in &at {
+                    (0..3).for_each(|c| v[c] += nv[i][c] / 4.0);
+                    a += a2[i] / 4.0;
+                    ao += pn[i * 4 + 2] as u32;
+                    ht += pn[i * 4 + 3] as u32;
+                }
+                let r = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2])
+                    .sqrt()
+                    .clamp(1e-4, 1.0);
+                let o = (y * h + x) as usize;
+                let unit = [v[0] / r, v[1] / r];
+                on[o * 4] = ((unit[0] + 1.0) * 127.5).round().clamp(0.0, 255.0) as u8;
+                on[o * 4 + 1] = ((unit[1] + 1.0) * 127.5).round().clamp(0.0, 255.0) as u8;
+                on[o * 4 + 2] = (ao / 4) as u8;
+                on[o * 4 + 3] = (ht / 4) as u8;
+                // 2/kappa from the mean normal's length; none where all four agree.
+                let spread = if r > 0.9999 { 0.0 } else { 2.0 * (1.0 - r * r) / (r * (3.0 - r * r)) };
+                let alpha = (a + spread).min(1.0).sqrt();
+                os[o * 4] = ((1.0 - alpha.sqrt()) * 255.0).round().clamp(0.0, 255.0) as u8;
+                for c in 1..4 {
+                    os[o * 4 + c] = most_of(at.map(|i| ps[i * 4 + c]));
+                }
+                onv.push(v);
+                oa2.push(a);
+            }
+        }
+        spec.push(os);
+        normal.push(on);
+        (nv, a2, s) = (onv, oa2, h);
+    }
+    MatMips { spec, normal, relief, stepped }
+}
+
+/// The value most of `v` hold (the first of them on a tie).
+fn most_of(v: [u8; 4]) -> u8 {
+    let count = |x: u8| v.iter().filter(|&&y| y == x).count();
+    v.into_iter()
+        .max_by_key(|&x| (count(x), std::cmp::Reverse(v.iter().position(|&y| y == x))))
+        .unwrap_or(v[0])
+}
+
 /// LabPBR's "no material": rough, F0 0.04, no porosity, no emission.
 pub const SPEC_NONE: [u8; 4] = [0, 10, 0, 255];
 /// A flat normal, no occlusion, the surface's own height.
@@ -327,6 +437,28 @@ fn material_maps(assets: &Assets, name: &str, count: u32, size: u32) -> Vec<Opti
     (0..count)
         .map(|f| Some(MatMaps { spec: frame(&spec, f, SPEC_NONE), normal: frame(&normal, f, NORMAL_NONE) }))
         .collect()
+}
+
+/// An entity skin's material maps (chiacraft): its `_s.png` and `_n.png` beside it at the skin's
+/// own size (any shape, one frame), the missing one neutral; `None` with neither or a size other
+/// than the skin's.
+pub fn skin_maps(assets: &Assets, name: &str, width: u32, height: u32) -> Option<MatMaps> {
+    let read = |suffix: &str| {
+        assets
+            .beside(name, "textures", "png", suffix)
+            .and_then(|p| std::fs::read(p).ok())
+            .and_then(|b| decode_png(&b))
+            .filter(|m| m.width == width && m.height == height)
+    };
+    let (spec, normal) = (read("_s"), read("_n"));
+    if spec.is_none() && normal.is_none() {
+        return None;
+    }
+    let n = (width * height) as usize;
+    Some(MatMaps {
+        spec: spec.map_or_else(|| SPEC_NONE.repeat(n), |m| m.rgba),
+        normal: normal.map_or_else(|| NORMAL_NONE.repeat(n), |m| m.rgba),
+    })
 }
 
 /// A picture of the `_e.png` kind as a mask: it glows by its red channel times alpha.
@@ -546,7 +678,7 @@ pub fn load_texture(assets: &Assets, name: &str) -> LoadedTexture {
         let size = img.height.next_power_of_two();
         return LoadedTexture {
             size,
-            frames: vec![mip_chain(scale_nearest(&px, img.height, size), size)],
+            frames: vec![coverage_mips(name, mip_chain(scale_nearest(&px, img.height, size), size))],
             glow: vec![None],
             mat: vec![None],
             anim: None,
@@ -559,7 +691,7 @@ pub fn load_texture(assets: &Assets, name: &str) -> LoadedTexture {
     let frames: Vec<Vec<Vec<u8>>> = (0..count as usize)
         .map(|f| {
             let frame = scale_nearest(&img.rgba[f * frame_bytes..(f + 1) * frame_bytes], img.width, size);
-            if dark_leaf_mips(name) { mip_chain_dark(frame, size) } else { mip_chain(frame, size) }
+            if dark_leaf_mips(name) { mip_chain_dark(frame, size) } else { coverage_mips(name, mip_chain(frame, size)) }
         })
         .collect();
     let mask = emission_mask(assets, name).filter(|m| m.width > 0);
@@ -708,6 +840,64 @@ pub(crate) fn mip_chain(mut rgba: Vec<u8>, size: u32) -> Vec<Vec<u8>> {
             None => return out,
         }
     }
+}
+
+/// chiacraft (`core:alpha_coverage`): a cutout texture's smaller mips with their alpha scaled so
+/// as many texels pass the alpha test as at full size (Castaño, "Computing Alpha Mipmaps", 2010;
+/// Minecraft's `scaleAlphaToCoverage`, Unreal's and Unity's "preserve coverage"). Plain averages
+/// thin a texture out at a distance: a vine's or a flower's lone texels average under the 0.1 test
+/// one level after another, so cave vines in the nave 50-100 blocks off broke into dots. Each
+/// level's own coverage is measured on its unscaled average (the scale never compounds), and the
+/// scale found by halving (12 steps between 0 and 16, the smallest that reaches it). Only cutouts (every texel transparent or
+/// opaque at full size, both present: not glass, ice or water). Leaves only at 2, tested at 0.5 as
+/// the pack cuts leaf cubes (`cutout_edge`): scaled, far crowns came out solid against vanilla's
+/// (`mip_chain_dark`'s note), so the default leaves their speckle as it is.
+fn coverage_mips(name: &str, mut levels: Vec<Vec<u8>>) -> Vec<Vec<u8>> {
+    let level = crate::config::by_name("core:alpha_coverage").map_or(1.0, crate::config::get);
+    let leaves = name.contains("leaves");
+    if level < 0.5 || (leaves && level < 1.5) || levels.len() < 2 {
+        return levels;
+    }
+    let cut = if leaves { 0.5 } else { 0.1 };
+    let top = &levels[0];
+    let (mut clear, mut solid) = (0usize, 0usize);
+    for p in top.chunks_exact(4) {
+        match p[3] {
+            0 => clear += 1,
+            255 => solid += 1,
+            _ => {}
+        }
+    }
+    let n = top.len() / 4;
+    // Cutouts only: a few soft texels allowed (a resized picture's edges), no see-through ones.
+    if clear == 0 || solid == 0 || (clear + solid) * 50 < n * 49 {
+        return levels;
+    }
+    let covered = |px: &[u8], scale: f32| {
+        let c = px
+            .chunks_exact(4)
+            .filter(|p| p[3] as f32 * scale > cut * 255.0)
+            .count();
+        c as f32 / (px.len() / 4) as f32
+    };
+    let want = covered(top, 1.0);
+    for px in levels.iter_mut().skip(1) {
+        let (mut lo, mut hi) = (0.0f32, 16.0f32);
+        for _ in 0..12 {
+            let mid = 0.5 * (lo + hi);
+            if covered(px, mid) < want {
+                lo = mid;
+            } else {
+                hi = mid;
+            }
+        }
+        // The end that reaches the coverage (a small level's steps are coarse: never under it).
+        let scale = hi;
+        for p in px.chunks_exact_mut(4) {
+            p[3] = (p[3] as f32 * scale).round().min(255.0) as u8;
+        }
+    }
+    levels
 }
 
 /// chiacraft, test only (`core:mc_leaves`, the Minecraft comparison): leaves' smaller mips as

@@ -112,8 +112,11 @@ pub fn merge_effects() -> bool {
 /// The `pack.cfg` the options were read from, when it was written, and the names in it.
 type OptionsRead = Option<(PathBuf, Option<std::time::SystemTime>, Vec<String>)>;
 
-/// The settings the chosen pack reads (`options = a, b, ...` in its `pack.cfg`, at most 96, past
-/// which they are dropped with an error):
+/// The most settings a pack's `options` line can name (`Scene::options`, four to a row).
+pub const MAX_OPTIONS: usize = 192;
+
+/// The settings the chosen pack reads (`options = a, b, ...` in its `pack.cfg`, at most
+/// `MAX_OPTIONS`; past it the rest are dropped with an error naming each one):
 /// their values reach every pack shader as `scene.options` (`Client::scene`), in that order, so a
 /// pack's look can be tuned in the game's settings and swept with `--config` without editing
 /// shaders. Read again when the file changes.
@@ -140,10 +143,15 @@ pub fn pack_options() -> Vec<String> {
         })
         .filter(|n| !n.is_empty())
         .collect();
-    if names.len() > 96 {
-        log::error!("shader pack: {} options, only the first 96 reach the shaders", names.len());
+    if names.len() > MAX_OPTIONS {
+        // A silent drop left settings reading 0 in the shaders (96 used to be the cap): say which.
+        log::error!(
+            "shader pack: {} options, only the first {MAX_OPTIONS} reach the shaders; dropped: {}",
+            names.len(),
+            names[MAX_OPTIONS..].join(", ")
+        );
     }
-    let names: Vec<String> = names.into_iter().take(96).collect();
+    let names: Vec<String> = names.into_iter().take(MAX_OPTIONS).collect();
     *CACHE.write().unwrap() = Some((dir, stamp, names.clone()));
     names
 }

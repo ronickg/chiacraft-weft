@@ -504,7 +504,18 @@ const OPT_CONTACT_SUN: u32 = 80u;
 const OPT_SSAO: u32 = 81u;
 // `base:look_exposure_fixed`: above 0, the chain's exposure held at this value in Bliss's units and
 // the Purkinje off (a measuring pin: Bliss's AUTO_EXPOSURE off, Purkinje_strength 0).
-const OPT_EXPOSURE_FIXED: u32 = 82u;
+const OPT_EXPOSURE_FIXED: u32 = 97u;
+// Material maps (`look.rs` MAT_*): normals, shine, parallax level, parallax depth.
+const OPT_MAT_NORMALS: u32 = 90u;
+const OPT_MAT_SPECULAR: u32 = 91u;
+const OPT_MAT_POM: u32 = 92u;
+const OPT_MAT_POM_DEPTH: u32 = 93u;
+// The maps read at the path tracer's bounce and reflection hits too, and the textures' subsurface.
+const OPT_MAT_PT_MAPS: u32 = 94u;
+const OPT_MAT_SSS: u32 = 95u;
+// Parallax read texel by texel with its walls' own normals: 0 never, 1 where the height is drawn in
+// steps (as made), 2 always.
+const OPT_MAT_POM_SHARP: u32 = 96u;
 // How much of the sky's light's blue goes by day, with the chain. (The sun's light is already the
 // 4300 K of Ronald's profile through the air, `sun_kelvin_linear`, since 11-06.)
 const CHAIN_AMBIENT_GREY: f32 = 0.4;
@@ -565,7 +576,7 @@ fn atm_toward_at(o: vec3<f32>, d: vec3<f32>, n: i32, at: f32) -> vec3<f32> {
 // Offline (bmarch.py) its port gives Bliss's measured dawn average (ccap4) 0.81 : 1 : 0.93 against
 // 0.80 : 1 : 0.93 at 0.9x its level (ours had 0.82 : 1 : 0.93 at 0.68x), and lifts the dawn west
 // dome 1.98 / 1.94 / 1.71x at 50 / 30 / 10° up, where Bliss's leads ours 2.07 / 1.98 / 1.77x.
-const OPT_ATM_BLISS: u32 = 94u;
+const OPT_ATM_BLISS: u32 = 109u;
 fn atm_bliss() -> bool {
     return look_opt(OPT_ATM_BLISS, 1.0) < 1.5;
 }
@@ -2033,6 +2044,19 @@ fn pcss_spiral(i: f32, total: f32, noise: f32) -> vec2<f32> {
     let theta = s * 3.14159265 * 2.26;
     return vec2(cos(theta), sin(theta)) * sqrt(s / (total + v));
 }
+// (chiacraft) At a wall's foot (`SHADOW_SLIVER`, 0 to 1, set by the world's shading: `wall_foot`) the
+// filter is at least a map texel a tap (its spiral then about two texels round): a wall nearly edge-on
+// to the sun casts a sliver a tenth of a block wide along its foot, thinner than the map draws, and
+// Bliss's smallest filter (5, under a texel a tap) left the map's stairs along it as cyan saw-teeth on
+// the floor (material-maps mm17a-mm26a, dev's too). Elsewhere (a mob's or the player's shadow, open
+// ground) Bliss's filter as it was.
+var<private> SHADOW_SLIVER: f32 = 0.0;
+const SHADOW_SLIVER_TEXELS: f32 = 1.0;
+fn shadow_sliver_soft(radius: f32, texel: f32) -> f32 {
+    let least = SHADOW_SLIVER_TEXELS * texel / (0.3 * 0.009);
+    return mix(radius, max(radius, least), SHADOW_SLIVER);
+}
+
 // Bliss's soft sun shadows (Variable_Penumbra_Shadows, composite.fsh's blocker search and
 // composite1's ComputeShadowMap; method only), on one map: `index` and `size` the map, `texel` the
 // blocks a texel covers, `depth` its depth (blocks), `p` the point on it (texels), `z` and `bias` its
@@ -2067,6 +2091,7 @@ fn shadow_pcss(index: u32, size: i32, texel: f32, depth: f32, rel: vec3<f32>, p:
         let gap = (sum / count - z) * depth;
         radius = clamp(gap, 0.0, 35.0) / 35.0 * 25.0 + 5.0;
     }
+    radius = shadow_sliver_soft(radius, texel);
     let step = 0.3 * 0.009 * radius / texel;
     var q = p;
     var lit = 0.0;
@@ -3689,31 +3714,31 @@ const MIST_MARCH_FAR: f32 = 1500.0;
 // volumetric clouds are on (the cut at :249-253 is compiled only with CloudLayer0 and
 // VOLUMETRIC_CLOUDS), where ours always stopped at the cumulus base. Seen from open air at noon
 // (ns, 11-27) our zenith was a darker, greyer blue (79 116 154 against 102 145 205).
-const OPT_AIR_SKY: u32 = 83u;
+const OPT_AIR_SKY: u32 = 98u;
 // `base:look_cloud_l1`: Bliss's upper cumulus layer (1 as made; 0 off, a measuring pin, `bc_coverage`).
-const OPT_CLOUD_L1: u32 = 84u;
-const OPT_CLOUD_L0: u32 = 85u;
-const OPT_CLOUD_L1_DENSITY: u32 = 86u;
-const OPT_AIR_HAZE: u32 = 87u;
+const OPT_CLOUD_L1: u32 = 99u;
+const OPT_CLOUD_L0: u32 = 100u;
+const OPT_CLOUD_L1_DENSITY: u32 = 101u;
+const OPT_AIR_HAZE: u32 = 102u;
 // `base:look_fog_amt` and `base:look_fog_sky`: the fog's density and its sky light as multiples, 1 as
 // made (0 reads as 1: pin 0.0001 for none); measuring pins (mf, 11-27).
-const OPT_FOG_AMT: u32 = 88u;
-const OPT_FOG_SKY: u32 = 89u;
+const OPT_FOG_AMT: u32 = 103u;
+const OPT_FOG_SKY: u32 = 104u;
 // `base:look_atm_multi`: the sky's multiple scattering's background as a multiple of Bliss's (`atm_multi_k`).
-const OPT_ATM_MULTI: u32 = 90u;
+const OPT_ATM_MULTI: u32 = 105u;
 // `base:look_atm_bg`: the drawn sky's and the sky straight down's background alone, as a multiple
 // (the average keeps `atm_multi_k`): a measuring pin (clk2, 11-27: the clouds lean on the old level).
-const OPT_ATM_BG: u32 = 91u;
+const OPT_ATM_BG: u32 = 106u;
 // `base:look_ground_sky`: the sky straight down (the clouds' and fog's sky light) as a multiple.
-const OPT_GROUND_SKY: u32 = 92u;
+const OPT_GROUND_SKY: u32 = 107u;
 // `base:look_cloud_fbm`: 1 as made, the clouds' B noise fractal as Bliss's texture (`bc_bf`); 2 the
 // one octave before; 3 the low cumulus's large field at spread 0.74 (its cover's fit, `bc_bfk`);
 // 4 the cumulus's view grain fractal (`bc_r3f`). (Slot 93 was `base:look_atm_steps`, the 4 / 2 steps' measuring pin, done: as, 11-28.)
-const OPT_CLOUD_FBM: u32 = 93u;
+const OPT_CLOUD_FBM: u32 = 108u;
 // `base:look_land_sun_at`: 1 as made, the land's sun through Bliss's sunColor march, each of its 25
 // steps' air at the step's start (calculateAtmosphere(.., 25, 0.0)): at a 22° sun 0.94 : 0.90 : 0.79
 // of the midpoint's; 2 the midpoint (ours before).
-const OPT_LAND_SUN_AT: u32 = 95u;
+const OPT_LAND_SUN_AT: u32 = 110u;
 const BLISS_SKY_FAR: f32 = 4096.0;
 fn air_sky_on() -> bool {
     return fantasy_opt(OPT_AIR_SKY) > 0.5;

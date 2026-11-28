@@ -17,6 +17,10 @@ struct VOut {
     @location(9) @interpolate(flat) graded: u32,
     // Sky light where it is (0..1): fog gathers only out under the sky.
     @location(10) @interpolate(flat) sky: f32,
+    // The face's normal in the world and how much sun reaches it (`sun_on_body`), for the block
+    // maps' shine on items drawn from block textures (`item_mat`); a zero normal: none.
+    @location(11) @interpolate(flat) normal: vec3<f32>,
+    @location(12) @interpolate(flat) sunlit: f32,
 }
 
 var<private> NORMAL: array<vec3<f32>, 6> = array<vec3<f32>, 6>(
@@ -146,7 +150,10 @@ fn box_vertex(b: Box, v: u32) -> VOut {
         }
         let n = normalize(vec3(dot(b.rows[0].xyz, d), dot(b.rows[1].xyz, d), dot(b.rows[2].xyz, d)) + vec3(0.0, 1e-6, 0.0));
         let l = unpack_light(b.ids2.y);
-        let light = light_on(n, l, sun_on_body(world, n, l.x), 1.0, world, world) * mix(0.8, 1.0, shade);
+        let sunlit = sun_on_body(world, n, l.x);
+        let light = light_on(n, l, sunlit, 1.0, world, world) * mix(0.8, 1.0, shade);
+        out.normal = n;
+        out.sunlit = sunlit;
         out.color = vec4(pow(tint * mix(vec3(1.0), vec3(1.0, 0.4, 0.4), hurt), vec3(2.2)) * light, 1.0);
     } else {
         out.color = vec4(pow(tint * lit * shade * mix(vec3(1.0), vec3(1.0, 0.4, 0.4), hurt), vec3(2.2)), 1.0);
@@ -212,8 +219,54 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
     } else {
         lit = albedo.rgb * light;
     }
+    lit = item_mat(in, albedo.rgb, light, lit);
     // In the world, solid (the reflections' mask); on a screen, opaque.
     return vec4(fog(in, lit), select(1.0, SOLID_ALPHA, in.graded != 0u));
+}
+
+// An item, dropped, held or falling block drawn from a block texture, shaded by that texture's maps
+// as the world's blocks are (`mat_map`, `mat_at`; `base:mat_normals`, `base:mat_specular`): the
+// sun's GGX highlight through the light that reaches the face, a metal's diffuse halved and its
+// highlight in its colour, the sky mirrored by Fresnel. Only in the world (`graded`), not on the
+// inventory's screens; skins and box models have no maps yet.
+fn item_mat(in: VOut, albedo: vec3<f32>, light: vec3<f32>, lit_in: vec3<f32>) -> vec3<f32> {
+    if in.graded == 0u || dot(in.normal, in.normal) < 0.5 || (in.mode != BOX_MODE_FACES && in.mode != BOX_MODE_TEXEL)
+        || fantasy_opt(OPT_MAT_SPECULAR) < 0.5 {
+        return lit_in;
+    }
+    var m = mat_at(in.layer, in.uv, albedo);
+    if !m.has {
+        return lit_in;
+    }
+    var n = in.normal;
+    if in.mode == BOX_MODE_FACES && fantasy_opt(OPT_MAT_NORMALS) > 0.5 {
+        n = mat_normal(m, n, in.rel, in.uv);
+    }
+    var lit = lit_in;
+    if m.metal > 0.5 {
+        m.f0 = albedo;
+        lit = lit_in * 0.5;
+    }
+    let v = -normalize(in.rel);
+    let l = light_dir();
+    let h = normalize(v + l);
+    let ndl = max(dot(n, l), 0.0);
+    let ndv = max(dot(n, v), 1e-4);
+    let ndh = max(dot(n, h), 0.0);
+    let a2 = max(m.rough * m.rough, 0.03 * 0.03);
+    let dd = ndh * ndh * (a2 - 1.0) + 1.0;
+    let d = a2 / (3.14159265 * dd * dd);
+    let vis = 0.5 / max(ndl * sqrt(ndv * ndv * (1.0 - a2) + a2) + ndv * sqrt(ndl * ndl * (1.0 - a2) + a2), 1e-4);
+    let fr = m.f0 + (vec3(1.0) - m.f0) * pow(1.0 - clamp(dot(v, h), 0.0, 1.0), 5.0);
+    if ndl > 0.0 && scene.sun.w > 0.0 {
+        lit += min(d * vis, 60.0) * fr * ndl * palette().sun * light_strength() * in.sunlit;
+    }
+    // The sky round it, where the item is out under it (`sky`), the light it stands in otherwise.
+    let r = reflect(-v, n);
+    let around = mix(light * 0.5, sky_color(r), in.sky * in.sky);
+    let gloss = 1.0 - clamp(m.rough * 1.6, 0.0, 0.85);
+    lit += (m.f0 + (vec3(1.0) - m.f0) * pow(1.0 - ndv, 5.0)) * around * gloss;
+    return lit;
 }
 
 // How much a crack darkens the face under it (0 none, 1 black).

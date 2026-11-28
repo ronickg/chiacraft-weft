@@ -89,7 +89,9 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
     for (var k = 0u; k < count; k++) {
         let pass_ = passes[in.pass_index + k];
         let px = PostPixel(in.uv, color, pass_.strength, pass_.time, pass_.size, first.scene, pass_.depth, pass_.low);
-        color = vec4(post_apply(pass_.slot, px).rgb, 1.0);
+        // The world image's alpha (the water's mask) passed on, so the contact shadows run behind the
+        // reflections too; opaque out of the last effect (`last`), as the engine's `fs`.
+        color = vec4(post_apply(pass_.slot, px).rgb, select(color.a, 1.0, pass_.last != 0u));
         // The HDR world's last effect finishes the picture (chiacraft's tone curve and grade,
         // `finish_picture` in look.wgsl): the surfaces left it in linear light. Checked on each
         // entry, as merged (`pad`) the last effect is not the first entry, which alone was read
@@ -231,6 +233,46 @@ fn bloom_tap(tex: u32, uv: vec2<f32>) -> vec3<f32> {
     return select(vec3(0.0), min(max(c, vec3(0.0)), vec3(256.0)), ok);
 }
 
+// A texel of the world's picture for the pyramid's first level: a solid thing's (drawn depth) light
+// at most `PYRAMID_SOLID_CAP`, the sky's (the sun's disc, sunlit cloud) all of it, so a metal's
+// highlight and the sun mirrored in it (hundreds) don't spread a blot over the sky round it. (The
+// dashed lines over the iron block, mm8-mm13a, were not this pyramid: those scripts ran in compare
+// mode, pyramid off, and the old ring bloom ran instead; `post/bloom.wgsl` now keys on the HDR
+// world.) A sunlit white face and a torch's flame stay under it.
+const PYRAMID_SOLID_CAP: f32 = 4.0;
+
+fn bloom_first_tap(pass_: Pass, uv: vec2<f32>) -> vec3<f32> {
+    // Texel by texel, each by its own depth: filtered, a sky texel's tap at a bright edge took in
+    // the edge's highlight uncapped.
+    let dims = vec2<i32>(textureDimensions(textures[pass_.scene]));
+    let dsize = vec2<i32>(textureDimensions(textures[pass_.depth]));
+    let p = uv * vec2<f32>(dims) - 0.5;
+    let i0 = vec2<i32>(floor(p));
+    let f = p - floor(p);
+    var sum = vec3(0.0);
+    for (var k = 0; k < 4; k++) {
+        let o = vec2(k % 2, k / 2);
+        let at = clamp(i0 + o, vec2(0), dims - vec2(1));
+        let raw = textureLoad(textures[pass_.scene], at, 0).rgb;
+        let ok = all(raw == raw) && all(raw < vec3(1e6));
+        var c = select(vec3(0.0), min(max(raw, vec3(0.0)), vec3(256.0)), ok);
+        let dat = clamp(vec2<i32>((vec2<f32>(at) + 0.5) / vec2<f32>(dims) * vec2<f32>(dsize)), vec2(0), dsize - vec2(1));
+        if textureLoad(textures[pass_.depth], dat, 0).r > 0.0 {
+            c *= min(1.0, PYRAMID_SOLID_CAP / max(luma(c), 1e-6));
+        }
+        sum += c * mix(1.0 - f.x, f.x, f32(o.x)) * mix(1.0 - f.y, f.y, f32(o.y));
+    }
+    return sum;
+}
+
+// One tap for `fs_bloom_down`: capped on solids on the first level only (`bloom_first_tap`).
+fn bloom_down_tap(pass_: Pass, uv: vec2<f32>, first: bool) -> vec3<f32> {
+    if first {
+        return bloom_first_tap(pass_, uv);
+    }
+    return bloom_tap(pass_.scene, uv);
+}
+
 // Four taps' average, weighed down where it is bright (Karis's average): on the first level only,
 // so a few sparkling texels don't flicker into big blots.
 fn bloom_group(a: vec3<f32>, b: vec3<f32>, c: vec3<f32>, d: vec3<f32>, karis: bool) -> vec3<f32> {
@@ -251,19 +293,20 @@ fn fs_bloom_down(in: VOut) -> @location(0) vec4<f32> {
     let src = pass_.scene;
     let t = 1.0 / vec2<f32>(textureDimensions(textures[src]));
     let uv = in.uv;
-    let a = bloom_tap(src, uv + t * vec2(-2.0, -2.0));
-    let b = bloom_tap(src, uv + t * vec2(0.0, -2.0));
-    let c = bloom_tap(src, uv + t * vec2(2.0, -2.0));
-    let d = bloom_tap(src, uv + t * vec2(-1.0, -1.0));
-    let e = bloom_tap(src, uv + t * vec2(1.0, -1.0));
-    let f = bloom_tap(src, uv + t * vec2(-2.0, 0.0));
-    let g = bloom_tap(src, uv);
-    let h = bloom_tap(src, uv + t * vec2(2.0, 0.0));
-    let i = bloom_tap(src, uv + t * vec2(-1.0, 1.0));
-    let j = bloom_tap(src, uv + t * vec2(1.0, 1.0));
-    let k = bloom_tap(src, uv + t * vec2(-2.0, 2.0));
-    let l = bloom_tap(src, uv + t * vec2(0.0, 2.0));
-    let m = bloom_tap(src, uv + t * vec2(2.0, 2.0));
+    let first = pass_.pad == 0u;
+    let a = bloom_down_tap(pass_, uv + t * vec2(-2.0, -2.0), first);
+    let b = bloom_down_tap(pass_, uv + t * vec2(0.0, -2.0), first);
+    let c = bloom_down_tap(pass_, uv + t * vec2(2.0, -2.0), first);
+    let d = bloom_down_tap(pass_, uv + t * vec2(-1.0, -1.0), first);
+    let e = bloom_down_tap(pass_, uv + t * vec2(1.0, -1.0), first);
+    let f = bloom_down_tap(pass_, uv + t * vec2(-2.0, 0.0), first);
+    let g = bloom_down_tap(pass_, uv, first);
+    let h = bloom_down_tap(pass_, uv + t * vec2(2.0, 0.0), first);
+    let i = bloom_down_tap(pass_, uv + t * vec2(-1.0, 1.0), first);
+    let j = bloom_down_tap(pass_, uv + t * vec2(1.0, 1.0), first);
+    let k = bloom_down_tap(pass_, uv + t * vec2(-2.0, 2.0), first);
+    let l = bloom_down_tap(pass_, uv + t * vec2(0.0, 2.0), first);
+    let m = bloom_down_tap(pass_, uv + t * vec2(2.0, 2.0), first);
     let karis = pass_.pad == 0u;
     let sum = bloom_group(d, e, i, j, karis) * 0.5
         + (bloom_group(a, b, f, g, karis) + bloom_group(b, c, g, h, karis) + bloom_group(f, g, k, l, karis) + bloom_group(g, h, l, m, karis)) * 0.125;

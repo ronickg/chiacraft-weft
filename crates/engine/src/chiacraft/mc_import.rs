@@ -29,6 +29,10 @@ use crate::content::{AIR, Content};
 use crate::saves::{Storage, WorldMeta};
 use crate::world::{Cube, cube};
 
+/// Minecraft properties an `mc:` block may go without: water is placed apart (`in_their_liquid`),
+/// and the rest change nothing in how it looks.
+const IGNORED_PROPS: [&str; 4] = ["waterlogged", "distance", "persistent", "snowy"];
+
 /// Minecraft names to ours, each worked out once.
 struct Resolver<'c> {
     c: &'c Content,
@@ -90,14 +94,23 @@ impl<'c> Resolver<'c> {
                 .unwrap_or(n)
                 .to_string()
         };
+        // chiacraft (lod-ab, 11-28): properties of Minecraft's state its block has no state for,
+        // for the report (by its name alone every sideways log stood upright: 9-vd_forest's jungle
+        // branches showed end-grain rings).
+        let mut left_out = Vec::new();
         let mut chosen = None;
         for (i, name) in candidates.iter().enumerate() {
             if let Some(mut s) = self.c.state_by_name(name) {
                 // Our block of Minecraft's own name, named bare: it keeps every property of
-                // Minecraft's state it has too (a chest's or door's facing, a lamp's `lit`).
+                // Minecraft's state it has too (a log's axis, a chest's or door's facing, a lamp's
+                // `lit`).
                 if !name.contains('[') && short(name) == short(mc).trim_start_matches("waxed_") {
                     for &(k, v) in &parsed.props {
-                        s = self.c.state_with(s, k, v).unwrap_or(s);
+                        match self.c.state_with(s, k, v) {
+                            Some(with) => s = with,
+                            None if !IGNORED_PROPS.contains(&k) => left_out.push(format!("{k}={v}")),
+                            None => {}
+                        }
                     }
                 }
                 chosen = Some((s, i == 0 && exact));
@@ -107,13 +120,18 @@ impl<'c> Resolver<'c> {
         let (s, exact) = chosen.unwrap_or((AIR, false));
         let name = self.c.state_name(s);
         // Counted too when only the `mc` test package has it, or when the mapping takes a near block
-        // of ours on purpose (tuff as stone): the report lists every block the game lacks.
-        if !exact || name.starts_with("mc:") || short(&name) != short(mc) {
-            log::debug!("mc import: {mc} stands in as {name} (exact {exact})");
+        // of ours on purpose (tuff as stone): the report lists every block the game lacks. And with
+        // the properties of Minecraft's state its block has no state for (lod-ab, 11-28).
+        let stand_in = !exact || name.starts_with("mc:") || short(&name) != short(mc);
+        if stand_in || !left_out.is_empty() {
+            if stand_in {
+                log::debug!("mc import: {mc} stands in as {name} (exact {exact})");
+            }
+            let name = if left_out.is_empty() { name } else { format!("{name} (left out: {})", left_out.join(",")) };
             self.stand_ins
                 .lock()
                 .unwrap()
-                .insert(mc.to_string(), (name, 0, exact));
+                .insert(mc.to_string(), (name, 0, exact && stand_in));
         }
         self.states.lock().unwrap().insert(mc.to_string(), s);
         s
@@ -577,7 +595,7 @@ pub fn maybe_import(meta: &mut WorldMeta, c: &Content) {
     let package = |e: &(String, (String, u64, bool))| e.1.0.starts_with("mc:");
     for (title, which) in [
         (
-            "stand-ins (minecraft state -> ours, blocks)",
+            "stand-ins (minecraft state -> ours, blocks; \"left out\": its properties our block has no state for)",
             &(|e: &(String, (String, u64, bool))| !package(e) && !e.1.2) as &dyn Fn(&_) -> bool,
         ),
         ("near blocks of ours, mapped on purpose (minecraft state -> ours, blocks)", &|e: &(String, (String, u64, bool))| {
