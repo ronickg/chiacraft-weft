@@ -420,7 +420,7 @@ pub fn register(r: &mut Registry) {
     crate::developer::page(r.config(&LOOK_ATM_MULTI).float(1.0, 0.0, 200.0));
     crate::developer::page(r.config(&LOOK_ATM_BG).float(1.0, 0.0, 200.0));
     crate::developer::page(r.config(&LOOK_GROUND_SKY).float(1.0, 0.0, 20.0));
-    crate::developer::page(r.config(&LOOK_CLOUD_FBM).float(1.0, 0.0, 2.0));
+    crate::developer::page(r.config(&LOOK_CLOUD_FBM).float(1.0, 0.0, 4.0));
     crate::developer::page(r.config(&LOOK_ATM_BLISS).float(1.0, 0.0, 2.0));
     crate::developer::page(r.config(&LOOK_LAND_SUN_AT).float(1.0, 0.0, 2.0));
     crate::developer::page(r.config(&LOOK_MIST_CLOCK).float(0.0, 0.0, 3.0));
