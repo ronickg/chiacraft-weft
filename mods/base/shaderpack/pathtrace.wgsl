@@ -640,19 +640,6 @@ fn pt_lamp_emission(tex: u32) -> vec3<f32> {
 // distance from it), its brightness kept. Remix's amethyst lights the storeroom's pale planks at
 // saturation 0.65, ours at 0.29 (d35, the same brightness): its brightest texels are pale lilac.
 const OPT_PT_GLOW_SAT: u32 = 86u;
-// `base:look_pt_glow_level`: a lamp's light under `look_pt_glow_remix` also times its light level
-// over 15 to this power (0 as made). The storeroom's amethyst clusters (level 5) lit the room as a
-// lantern would, pale to its far wall, where Remix's light their own corner purple (d80).
-// Option 90 for now: material maps take 90-96 (11-28), so it moves to 97 when they land.
-const OPT_PT_GLOW_LEVEL: u32 = 90u;
-fn pt_glow_level(word: u32) -> f32 {
-    let k = fantasy_opt(OPT_PT_GLOW_LEVEL);
-    if k <= 0.0 {
-        return 1.0;
-    }
-    let e = f32(max((word >> 18u) & 15u, max((word >> 22u) & 15u, (word >> 26u) & 15u)));
-    return pow(e / 15.0, k);
-}
 fn pt_glow_sat(c: vec3<f32>) -> vec3<f32> {
     let k = max(fantasy_opt(OPT_PT_GLOW_SAT), 0.0);
     let w = vec3(0.2126, 0.7152, 0.0722);
@@ -1111,7 +1098,7 @@ fn pt_block_direct(world: vec3<f32>, rel: vec3<f32>, n: vec3<f32>, ng: vec3<f32>
         if pt.debug == 21u {
             PT_NEE_DBG = pt_lamp_emission(y.tex) * 4.0;
         }
-        let fe = pt_glow_sat(pt_lamp_emission(y.tex)) * glow * pt_glow_level(y.word) * chosen_s * cs / (select(d2, dot(mid, mid), !small) + r2);
+        let fe = pt_glow_sat(pt_lamp_emission(y.tex)) * glow * chosen_s * cs / (select(d2, dot(mid, mid), !small) + r2);
         return vec4(pt_nee_cap(fe * ris * pt.emissive), 1.0);
     }
     let f = pt_reach_cap(one_off * chosen_s * cs * pt_nee_falloff(select(d2, dot(mid, mid), !small), r2, at_d), level, lp, world, ng, rel);
@@ -1222,7 +1209,7 @@ fn pt_lamp_air(rel: vec3<f32>, px: vec2<f32>) -> vec3<f32> {
         let r2 = select(PT_NEE_R2_BLOCK, PT_NEE_R2_FLAME, small);
         var light: vec3<f32>;
         if glow > 0.0 && y.tex != 0u {
-            light = pt_glow_sat(pt_lamp_emission(y.tex)) * glow * pt_glow_level(y.word) * s / (d2 + r2);
+            light = pt_glow_sat(pt_lamp_emission(y.tex)) * glow * s / (d2 + r2);
         } else {
             light = pt_lamp_hue(pt_nee_one_off(l, world, at_rel), l, y.tex) * s * pt_nee_falloff(d2, r2, clamp(e - 1.0, 1.0, PT_NEE_AT));
         }
