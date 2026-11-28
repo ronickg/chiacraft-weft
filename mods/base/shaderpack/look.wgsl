@@ -1897,15 +1897,17 @@ fn pcss_spiral(i: f32, total: f32, noise: f32) -> vec2<f32> {
     let theta = s * 3.14159265 * 2.26;
     return vec2(cos(theta), sin(theta)) * sqrt(s / (total + v));
 }
-// (chiacraft) A caster right at the point (under a block away, a wall's foot) has a filter at least
-// a map texel a tap (its spiral then about two texels round): a wall nearly edge-on to the sun casts
-// a sliver a tenth of a block wide along its foot, thinner than the map draws, and Bliss's smallest
-// filter (5, under a texel a tap) left the map's stairs along it as cyan saw-teeth on the floor seam
-// (material-maps mm17a-mm26a, dev's too). Farther casters keep Bliss's widening penumbra.
+// (chiacraft) At a wall's foot (`SHADOW_SLIVER`, 0 to 1, set by the world's shading: `wall_foot`) the
+// filter is at least a map texel a tap (its spiral then about two texels round): a wall nearly edge-on
+// to the sun casts a sliver a tenth of a block wide along its foot, thinner than the map draws, and
+// Bliss's smallest filter (5, under a texel a tap) left the map's stairs along it as cyan saw-teeth on
+// the floor (material-maps mm17a-mm26a, dev's too). Elsewhere (a mob's or the player's shadow, open
+// ground) Bliss's filter as it was.
+var<private> SHADOW_SLIVER: f32 = 0.0;
 const SHADOW_SLIVER_TEXELS: f32 = 1.0;
-fn shadow_sliver_soft(radius: f32, gap: f32, texel: f32) -> f32 {
+fn shadow_sliver_soft(radius: f32, texel: f32) -> f32 {
     let least = SHADOW_SLIVER_TEXELS * texel / (0.3 * 0.009);
-    return max(radius, mix(least, radius, smoothstep(0.25, 1.0, gap)));
+    return mix(radius, max(radius, least), SHADOW_SLIVER);
 }
 
 // Bliss's soft sun shadows (Variable_Penumbra_Shadows, composite.fsh's blocker search and
@@ -1940,8 +1942,9 @@ fn shadow_pcss(index: u32, size: i32, texel: f32, depth: f32, rel: vec3<f32>, p:
     var radius = 5.0;
     if count >= 0.9 {
         let gap = (sum / count - z) * depth;
-        radius = shadow_sliver_soft(clamp(gap, 0.0, 35.0) / 35.0 * 25.0 + 5.0, gap, texel);
+        radius = clamp(gap, 0.0, 35.0) / 35.0 * 25.0 + 5.0;
     }
+    radius = shadow_sliver_soft(radius, texel);
     let step = 0.3 * 0.009 * radius / texel;
     var q = p;
     var lit = 0.0;

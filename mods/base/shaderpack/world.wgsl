@@ -479,7 +479,45 @@ fn sun_shadow(in: VOut, n: vec3<f32>) -> f32 {
     return s;
 }
 
+// (chiacraft) How near `pos`, on a face turned `n`, is to the foot of a block standing on that face
+// beside it (a wall on a floor, a trunk on the ground): 1 within a twentieth of a block of it, 0 from
+// three tenths out or with none. The sun's map softens its shadow there (`shadow_sliver_soft`).
+fn wall_foot(pos: vec3<f32>, n: vec3<f32>) -> f32 {
+    let a = abs(n);
+    if max(a.x, max(a.y, a.z)) < 0.99 {
+        return 0.0;
+    }
+    let c = vec3<i32>(floor(pos + n * 0.01));
+    let f = pos - floor(pos + n * 0.01);
+    var u = vec3<i32>(1, 0, 0);
+    var v = vec3<i32>(0, 0, 1);
+    var fu = f.x;
+    var fv = f.z;
+    if a.x > 0.5 {
+        u = vec3(0, 1, 0);
+        fu = f.y;
+    } else if a.z > 0.5 {
+        v = vec3(0, 1, 0);
+        fv = f.y;
+    }
+    var d = 1.0;
+    if solid_at(c - u) {
+        d = min(d, fu);
+    }
+    if solid_at(c + u) {
+        d = min(d, 1.0 - fu);
+    }
+    if solid_at(c - v) {
+        d = min(d, fv);
+    }
+    if solid_at(c + v) {
+        d = min(d, 1.0 - fv);
+    }
+    return 1.0 - smoothstep(0.05, 0.3, d);
+}
+
 fn sun_shadow_once(in: VOut, n: vec3<f32>) -> f32 {
+    SHADOW_SLIVER = wall_foot(in.pos, n);
     let s = sun_shadow_mapped_or_mask(in, n);
     // Bliss's contact shadows toward the sun on top, the darker of the two (its min()), also past
     // the map's reach and on the far land (`screen_contact`; `base:look_contact_sun`).
