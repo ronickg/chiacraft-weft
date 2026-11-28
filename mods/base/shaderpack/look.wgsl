@@ -517,10 +517,26 @@ fn remix_grade() -> bool {
 // (`fog_march_parts`'s Rayleigh, in and out; grey in d66 made the shade a little warm): d64-d65, the shade went bluer with distance in every traced
 // view, b/g 1.20 near to 2.37 past 70 blocks against Remix's 0.99 to 1.17, the air's blue veil
 // over the dark stone; Remix's atmosphere is off. 0 or without the Remix grade: as before.
+// 5 (11-28, remix_source_diff.md rows 1-2): the demo's sun is not white. The Remix mod lights the
+// world with a warm sun (`remix_mod_sun_hue`) and a strong blue sky dome, which together make its
+// sunlit stone grey and its shade lavender. So: as 4 for the air, the sun in the mod's hue at our
+// sun's brightness, and the sky's light on the land in its full colour (with `look_pt_sky_seen`
+// setting the sky's strength on traced rays).
 const REMIX_SKY_CHROMA: f32 = 0.4;
 const OPT_REMIX_SUN: u32 = 89u;
 fn remix_sun() -> f32 {
     return select(0.0, fantasy_opt(OPT_REMIX_SUN), remix_grade());
+}
+// The sun's colour in the Remix mod for Minecraft (NVIDIAGameWorks/rtx-remix-minecraft, Apache-2.0,
+// Copyright NVIDIA CORPORATION & AFFILIATES; `LightManager.directAtmosphereTransmittance`, adapted):
+// its white sun through Rayleigh (0.145, 0.34, 0.58) and Mie 0.08 per air mass, the air mass by
+// Kasten and Young's formula, at sun height `h`; here divided by its luma (the hue alone).
+fn remix_mod_sun_hue(h: f32) -> vec3<f32> {
+    let y = clamp(h, 1e-3, 1.0);
+    let z = degrees(acos(y));
+    let m = 1.0 / (y + 0.15 * pow(93.885 - z, -1.253));
+    let t = exp(-(vec3(0.145, 0.34, 0.58) + 0.08) * m);
+    return t / max(luma(t), 1e-6);
 }
 fn remix_grade_old() -> bool {
     let g = fantasy_opt(OPT_REMIX_GRADE);
@@ -876,6 +892,9 @@ fn land_sun(sun: vec3<f32>, moon_k: f32) -> vec3<f32> {
         let at = select(0.0, 0.5, look_opt(OPT_LAND_SUN_AT, 1.0) > 1.5);
         let t = select(exp(-atm_toward_at(o, sun, 25, at)), vec3(0.0), hit);
         let c = sun_kelvin_linear() * t;
+        if remix_sun() > 4.5 {
+            return remix_mod_sun_hue(e) * luma(c) * LAND_SUN * sun_vis;
+        }
         return select(c, vec3(luma(c)), remix_sun() > 0.5) * LAND_SUN * sun_vis;
     }
     let moon_vis = pow(clamp(-e, 0.0, 0.05) / 0.05, 2.0);
@@ -886,8 +905,8 @@ fn land_ambient(mean: vec3<f32>) -> vec3<f32> {
     let avg = mean * 12.3;
     let lum = max(bliss_luma(avg), 1e-9);
     var amb = max(avg / max(length(avg), 1e-9) * min(3.0 * lum, 2.5) * (1.0 - 0.7 * rain_amount()), vec3(0.5, 0.75, 1.0) * 0.0005);
-    // `base:look_remix_sun` 3: the sky's light at `REMIX_SKY_CHROMA` of its colour.
-    if remix_sun() > 2.5 {
+    // `base:look_remix_sun` 3 and 4: the sky's light at `REMIX_SKY_CHROMA` of its colour (5: in full).
+    if remix_sun() > 2.5 && remix_sun() < 4.5 {
         amb = vec3(luma(amb)) + (amb - vec3(luma(amb))) * REMIX_SKY_CHROMA;
     }
     // To the land's light: its / 30 of the stored (x 150), / 41.
