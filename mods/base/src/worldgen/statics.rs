@@ -82,10 +82,16 @@ pub static OLD_GROWTH_FOREST: Biome = Biome::named("old_growth_forest");
 /// a Minecraft world keeps their colours (`seasons::mc_foliage`). No rule places them in our
 /// worldgen. The `_dark` swamps are the columns where Minecraft's swamp grass noise gives its
 /// darker 0x4c763c (`mcimport::swamp`).
-pub static MC_SWAMP_DARK: Biome = Biome::named("mc_swamp_dark");
-pub static MC_MANGROVE_SWAMP: Biome = Biome::named("mc_mangrove_swamp");
-pub static MC_MANGROVE_SWAMP_DARK: Biome = Biome::named("mc_mangrove_swamp_dark");
-pub static MC_CHERRY_GROVE: Biome = Biome::named("mc_cherry_grove");
+///
+/// Biome ids are numbered in name order (the engine's `number_biomes`), and a biome's weather is
+/// keyed by its id (`base_api::rain_key`): a new name that sorts between existing ones shifts the
+/// ids after it and rolls their rain and snow again (as `mc_*` here did: lying snow at the seed-1
+/// spawn in summer, wall-foot wf7). Named `vanilla_*` so they sort after every other biome of
+/// base's, and every earlier biome keeps its id.
+pub static MC_SWAMP_DARK: Biome = Biome::named("vanilla_swamp_dark");
+pub static MC_MANGROVE_SWAMP: Biome = Biome::named("vanilla_mangrove_swamp");
+pub static MC_MANGROVE_SWAMP_DARK: Biome = Biome::named("vanilla_mangrove_swamp_dark");
+pub static MC_CHERRY_GROVE: Biome = Biome::named("vanilla_cherry_grove");
 pub static OCEAN: Biome = Biome::named("ocean");
 /// Warm shallow seas (`base_api::land::REEF_*`): the lagoon along the shore, the reef farther out.
 pub static LAGOON: Biome = Biome::named("lagoon");
