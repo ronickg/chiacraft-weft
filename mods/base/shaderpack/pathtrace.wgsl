@@ -209,11 +209,16 @@ fn pt_light_on(n: vec3<f32>, light: vec4<f32>, sun: f32, pos: vec3<f32>, rel: ve
 // lightmap (0), for debug view 23.
 var<private> PT_BOUNCE_CACHED: f32 = 0.0;
 fn pt_lit(b: RtHit, l: vec3<f32>, u: vec2<f32>) -> vec3<f32> {
+    let c = pt_cached(b.world, b.n, length(b.rel), u);
+    return pt_lit_with(b, l, c);
+}
+// `pt_lit` with the surface's indirect light given (`c`, a: 1 to use it, 0 the lightmap's sky):
+// the cache's, or a ray of its own (`base:look_pt_bounces` 2).
+fn pt_lit_with(b: RtHit, l: vec3<f32>, c: vec4<f32>) -> vec3<f32> {
     var s = 0.0;
     if dot(b.n, l) > 0.0 && light_strength() > 0.0 {
         s = dot(rt_sun(b.rel, b.n, l, false), vec3(1.0 / 3.0)) * models_shadow(b.rel, b.n) * cloud_shadow(b.rel);
     }
-    let c = pt_cached(b.world, b.n, length(b.rel), u);
     PT_BOUNCE_CACHED = c.a;
     // Debug view 24: the picture with the cache unread (each bounce hit lit from its lightmap, one
     // bounce): against view 0, the cache's share, the light past the first bounce.
@@ -223,14 +228,22 @@ fn pt_lit(b: RtHit, l: vec3<f32>, u: vec2<f32>) -> vec3<f32> {
     return pt_albedo(b) * pt_light_on(b.n, b.light, s, b.world, b.rel);
 }
 
-// Folds each cell's sums into its light (more samples this frame, a bigger step; never under 1/24,
-// so it follows changes within a second), and frees the cells no path has touched for `PT_EVICT`
+// Folds each cell's sums into its light (more samples this frame, a bigger step; never under
+// 1/`pt_cache_frames`, 24 as made, so it follows changes within a second), and frees the cells no path has touched for `PT_EVICT`
 // frames.
 // `base:look_pt_cache_frames` (remix-gap row 3): how many frames a cell's light is averaged over
 // at the longest, 24 as made (0 unset). The demo keeps SHaRC's for 1000 (`rtx.conf`); under Remix's
 // sun the nave's shade is lit almost only by the bounce, and its speckle is the bounce's (d89).
 // Longer is steadier and slower to follow a change of light. Option 98.
 const OPT_PT_CACHE_FRAMES: u32 = 98u;
+// `base:look_pt_bounces` (remix-gap row 2): 1 as made (0 unset), the bounce's surface lit with the
+// radiance cache's light for what lies past it; 2 a second ray of its own from there (the demo's
+// `pathMaxBounces` is 4 on Ultra, 2 below). Under Remix's sun the nave's shade is lit almost only
+// by the bounce, at 40:1 against Remix's 31:1 (d89). Option 99.
+const OPT_PT_BOUNCES: u32 = 99u;
+fn pt_bounces() -> u32 {
+    return u32(clamp(fantasy_opt(OPT_PT_BOUNCES), 1.0, 2.0));
+}
 fn pt_cache_frames() -> f32 {
     let k = fantasy_opt(OPT_PT_CACHE_FRAMES);
     return select(24.0, clamp(k, 4.0, 4096.0), k > 0.0);
@@ -1456,7 +1469,23 @@ fn cs_trace(@builtin(global_invocation_id) id: vec3<u32>) {
     var bounce = vec3(0.0);
     var diffuse_t = PT_SKY_T;
     if b.hit {
-        bounce = pt_lit(b, l, pt_noise(px + vec2(3.0, 11.0)));
+        if pt_bounces() >= 2u {
+            // A second ray from the surface met (`base:look_pt_bounces` 2): its light from what that
+            // ray meets (lit with the cache there) or the sky's, in place of the cache's own cell.
+            let u2 = pt_noise(px + vec2(59.0, 7.0));
+            let d2 = pt_cosine(b.n, u2);
+            let b2 = rt_hit(b.rel + b.n * 0.02, d2, 96.0, 2.0);
+            var in2 = vec3(0.0);
+            if b2.hit {
+                let b2_alb = pt_albedo(b2);
+                in2 = pt_lit(b2, l, pt_noise(px + vec2(61.0, 17.0))) + b2_alb * pt_glow(b2.world, b2.n, b2_alb);
+            } else {
+                in2 = max(light_on(d2, vec4(1.0, 0.0, 0.0, 0.0), 0.0, 1.0, b.world, b.rel) - light_on(d2, vec4(0.0), 0.0, 1.0, b.world, b.rel), vec3(0.0));
+            }
+            bounce = pt_lit_with(b, l, vec4(in2, 1.0));
+        } else {
+            bounce = pt_lit(b, l, pt_noise(px + vec2(3.0, 11.0)));
+        }
         // A glowing light block met gives its glow (row 7, `pt_glow`).
         let b_alb = pt_albedo(b);
         bounce += b_alb * pt_glow(b.world, b.n, b_alb);
