@@ -1479,6 +1479,7 @@ pub struct Lod {
     half: i32,
     center: IVec2,
     mask_changed: bool,
+    mask_logged: Option<Instant>,
     /// What the server said of columns of `columns_dim`.
     columns: Arc<SavedColumns>,
     columns_dim: u32,
@@ -1544,6 +1545,7 @@ impl Lod {
             half: 0,
             center: IVec2::ZERO,
             mask_changed: false,
+            mask_logged: None,
             columns: Arc::default(),
             columns_dim: u32::MAX,
             merged: Arc::default(),
@@ -2270,6 +2272,21 @@ impl Lod {
         render.lod_half = half as u32;
         if self.mask_changed {
             self.mask_changed = false;
+            // chiacraft (lod-ab, lu21): what the near mask holds, to see why merged cells showed
+            // over near blocks in some runs and not others.
+            if self.mask_logged.is_none_or(|t: Instant| t.elapsed().as_secs() >= 10) {
+                self.mask_logged = Some(Instant::now());
+                let cols = (w * w) as usize;
+                let bits = |part: usize| (0..cols).filter(|&i| self.mask[part * words + i / 32] >> (i % 32) & 1 != 0).count();
+                let layer_bits: u32 = self.mask[header + info.len()..].iter().map(|v| v.count_ones()).sum();
+                log::info!(
+                    target: "lod_mask",
+                    "lod mask: {} of {cols} columns ground shown, {} surface, {layer_bits} cube layers; range {low}..={high}, centre {center}, cam y {:.0}",
+                    bits(0),
+                    bits(1),
+                    cam.y
+                );
+            }
             render.set_lod_mask(gpu, &self.mask);
         }
     }
