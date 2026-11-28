@@ -665,14 +665,25 @@ fn atm_mean(sun: vec3<f32>, moon: vec3<f32>, moon_k: f32) -> vec3<f32> {
     }
     let s = multi / 9.0;
     let once = sum / 9.0 - s * ATM_FLOOR;
-    let settled = once / max(vec3(1.0) - 0.75 * s, vec3(0.05));
-    // Where 0.75 m stays under the floor the floor lights it, as before.
-    return select(sum / 9.0, settled, 0.75 * settled > ATM_FLOOR);
+    let k = atm_multi_k();
+    let settled = once / max(vec3(1.0) - k * s, vec3(0.05));
+    // Where k m stays under the floor the floor lights it, as before.
+    return select(sum / 9.0, settled, k * settled > ATM_FLOOR);
 }
 // The light scattered more than once is lit by this: Bliss's 0.75 x last frame's averaged sky,
 // over its floor.
 fn atm_background(mean: vec3<f32>) -> vec3<f32> {
-    return max(0.75 * mean, ATM_FLOOR);
+    return max(atm_multi_k() * mean, ATM_FLOOR);
+}
+// The multiple scattering's background per unit of the sky's average: 0.75 as made, x
+// `base:look_atm_multi` (a measuring pin, 11-27). Bliss's is averageSkyCol x 2000 in the march's raw
+// light, its averageSkyCol 1.5 x the stored sky (raw / 4000) / 150 (deferred.vsh:145): 0.005 x the
+// raw average, so pin 1/150 (0.00667). Ours left out the / 150 (with `land_ambient`'s 12.3), and
+// its dawn averages came out 0.54 : 0.80 : 1 and 0.50 : 0.74 : 1 against Bliss's 0.80 : 1 : 1 and
+// 0.86 : 1 : 0.93 (mcap); an offline port of the march gives 0.47 : 0.70 : 1 at 0.75 and
+// 0.81 : 1 : 0.96 at 0.005 (sun 5° up).
+fn atm_multi_k() -> f32 {
+    return 0.75 * look_opt(OPT_ATM_MULTI, 1.0);
 }
 // The sky's average as Bliss keeps it in rain: its sky turns toward last frame's average (`atm_rain`,
 // deferred.fsh), and that average is taken over the turned sky (deferred.vsh), so frame by frame it
@@ -3545,6 +3556,8 @@ const OPT_AIR_HAZE: u32 = 87u;
 // made (0 reads as 1: pin 0.0001 for none); measuring pins (mf, 11-27).
 const OPT_FOG_AMT: u32 = 88u;
 const OPT_FOG_SKY: u32 = 89u;
+// `base:look_atm_multi`: the sky's multiple scattering's background as a multiple (`atm_multi_k`).
+const OPT_ATM_MULTI: u32 = 90u;
 const BLISS_SKY_FAR: f32 = 4096.0;
 fn air_sky_on() -> bool {
     return fantasy_opt(OPT_AIR_SKY) > 0.5;
