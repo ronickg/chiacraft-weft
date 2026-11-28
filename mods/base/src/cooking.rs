@@ -145,6 +145,10 @@ pub fn register(r: &mut Registry) {
         .unshaded()
         .hitbox([0.0, 0.0, 0.0], [16.0, 7.0, 16.0])
         .light_rgb(15, 11, 6)
+        // Its traced light half the engine's default for fires (2.5): over the shade both share, ours
+        // lit the pillar beside the nave's braziers 1.6-1.9 times Remix's at 40-140 px (d98, at the
+        // same colour), the whole pillar warm where Remix's stays grey past 80 px (remix-gap row 44).
+        .set(&LIGHT_STRENGTH, 1.25)
         .hardness(2.0)
         .mined_by("axe", weft_sdk::abi::tool_tier::HAND)
         .item_texture("campfire")
