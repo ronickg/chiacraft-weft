@@ -27,6 +27,18 @@ impl<T> ColumnCache<T> {
             .unwrap_or_else(|e| e.into_inner())
     }
 
+    /// How many cube columns it holds (computed or being computed).
+    pub fn len(&self) -> usize {
+        self.shards
+            .iter()
+            .map(|s| s.lock().unwrap_or_else(|e| e.into_inner()).len())
+            .sum()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
     /// The value for cube column (`x`, `z`) under `seed` if it is computed already.
     pub fn peek(&self, seed: u64, x: i32, z: i32) -> Option<Arc<T>> {
         self.shard(x, z)

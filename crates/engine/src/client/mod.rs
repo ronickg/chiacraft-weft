@@ -1173,7 +1173,7 @@ impl Client {
         gpu: &mut dyn Backend,
         assets: &crate::assets::Assets,
         textures: &GameTextures,
-        _cache_dir: &std::path::Path,
+        cache_dir: &std::path::Path,
         conn: ClientConn,
         view_radius: i32,
         skin: Option<crate::net::Skin>,
@@ -1289,9 +1289,7 @@ impl Client {
             controller_edit: None,
             view_radius,
             terrain: terrain::spawn(gpu_tx, gpu_on.clone()),
-            // Our far terrain (chiacraft, `lod.rs` stays ours) keeps no cache of its own: upstream's
-            // takes `cache_dir.join("lod")` and the GPU terrain's `lod_shader` here.
-            lod: lod::Lod::new(gpu_terrain.lod_tx.clone()),
+            lod: lod::Lod::new(gpu_terrain.lod_tx.clone(), cache_dir.join("lod"), gpu_terrain.lod_shader),
             gpu_terrain,
             seed: 0,
             terrain_resets: 0,
@@ -2258,15 +2256,13 @@ impl Client {
                     !view.column(column)
                         || self
                             .world
-                            .column_shown(glam::IVec2::new(column.x, column.z), self.seed, None)
+                            .column_shown(glam::IVec2::new(column.x, column.z), self.seed, false)
                 })
             })
     }
 
     pub(crate) fn lod_ready_for_entry(&self) -> bool {
-        // SYNC: upstream's distant terrain says when it has enough to enter (`ready_for_entry`); our
-        // far terrain (`lod.rs`, ours) has none, so entry waits for its asked tiles only.
-        self.lod.pending() == 0
+        self.lod.ready_for_entry(self.world.dim, self.seed)
     }
 
     fn placement_target(&self, hit: &Hit, at: [f32; 3], look: [f32; 3], sneak: bool) -> Option<(IVec3, crate::world::placement::Part)> {
@@ -2749,7 +2745,16 @@ impl Client {
         // Uploads too, oldest first; the rest wait for the next frame (dropped if their cube
         // changed or left meanwhile).
         if !self.meshes.is_empty() {
+            let _p = crate::diag::part("prepare uploads");
+            let t = Instant::now();
             gpu.prepare_uploads();
+            // chiacraft (lod-ab): a long wait for the GPU, with the GPU parts of the last frame it
+            // finished (`GPU_PARTS` order) and their total, on the frame channel.
+            let ms = t.elapsed().as_secs_f32() * 1000.0;
+            if ms > 10.0 {
+                let g = gpu.gpu_times();
+                log::debug!(target: "frame", "slow prepare uploads {ms:.1} ms: last GPU frame {:.1} ms ({})", g.iter().sum::<f32>(), g.iter().map(|v| format!("{v:.1}")).collect::<Vec<_>>().join(" "));
+            }
         }
         let start = Instant::now();
         while start.elapsed() < self.budget {
@@ -2784,13 +2789,6 @@ impl Client {
         for id in gone {
             self.render.remove_frame(id);
             self.drawn_frames.remove(&id);
-        }
-        // Our far terrain (chiacraft, `lod.rs` stays ours): its tiles for this frame here, where
-        // upstream's distant terrain updates in `render` instead.
-        if self.has_world() {
-            let cam = self.render_camera().pos;
-            self.lod
-                .update(gpu, &mut self.render, &mut self.world, textures, self.seed, cam, self.view_radius);
         }
         self.render.set_textures(gpu, textures);
     }
@@ -4362,9 +4360,26 @@ impl Client {
             self.entity_render.set_skin(gpu, entity, &skin);
         }
         let cam = self.render_camera();
-        // Our far terrain updates in `upload_meshes` (chiacraft, `lod.rs` stays ours): `animate_lod`
-        // is upstream's distant terrain's.
-        let _ = animate_lod;
+        if self.has_world() {
+            let remaining = (self.budget * 2).saturating_sub(std::time::Duration::from_secs_f64(self.spent));
+            let normal_fov = self.base_camera_fov() * self.player.zoom.max(1.0);
+            let lod_cam = Camera { fov: self.cameras.lod_fov, ..cam };
+            self.lod.update(
+                gpu,
+                &mut self.render,
+                &mut self.world,
+                textures,
+                self.seed,
+                &lod_cam,
+                frame,
+                early,
+                self.gpu_terrain.far_lod_pipeline,
+                normal_fov,
+                self.view_radius,
+                self.budget.min(remaining),
+                animate_lod,
+            );
+        }
         // Ray tracing's scene (`core:rt_shadows`): this frame's builds and its TLAS, before the
         // world's draws that bind it (`app` switched the world shader before this, `rt_switch`).
         self.render.rt_frame(gpu, early, frame.slot, &cam);
@@ -4680,7 +4695,11 @@ fn evening_mist_floor(sun: [f32; 4]) -> f32 {
 /// The values of the settings the shader pack reads (`Scene::options`).
 fn pack_options() -> crate::gpu_layout::PackOptions {
     let mut out = crate::gpu_layout::PackOptions::default();
-    for (i, name) in crate::packs::pack_options().iter().enumerate().take(crate::packs::MAX_OPTIONS) {
+    for (i, name) in crate::packs::pack_options()
+        .iter()
+        .enumerate()
+        .take(crate::packs::MAX_OPTIONS)
+    {
         if let Some(id) = crate::config::by_name(name) {
             out.0[i / 4][i % 4] = crate::config::get(id) as f32;
         }

@@ -138,10 +138,7 @@ pub(super) fn pt_descs(shader: &Shader) -> [(PipelineDesc<'_>, &'static [Format]
         topology: Topology::Triangles,
         motion,
     };
-    [
-        (desc("path trace composite", "fs_pt", true), &[Format::Rgba16Float]),
-        (desc("path trace finish", "fs_pt_finish", false), &[]),
-    ]
+    [(desc("path trace composite", "fs_pt", true), &[Format::Rgba16Float]), (desc("path trace finish", "fs_pt_finish", false), &[])]
 }
 
 /// The path tracer's pipelines (`pt_shader`): its compute, and the composite drawing its pixels
@@ -1135,20 +1132,9 @@ impl WorldRenderer {
                     translucent: n[1],
                 })
             }
-            Item::Lod(key) => {
-                let &(a, count, _, skip) = self.lod.get(&key)?;
-                Some(Plan {
-                    item,
-                    page: self.faces.pages[a.page as usize].0,
-                    src: a.offset + skip,
-                    kind: KIND_LOD,
-                    // All of it see-through to a ray: where cubes stand in its columns the tile
-                    // isn't there (`Lod::mask`), which the ray's shader decides.
-                    opaque: 0,
-                    clear: count - skip,
-                    translucent: count - skip,
-                })
-            }
+            // SYNC (lod-upstream): upstream's distant tiles have their own face words, which
+            // `rt_expand.wgsl` doesn't read yet; rays see no distant terrain until it does.
+            Item::Lod(_) => None,
         }
     }
 
@@ -1262,11 +1248,11 @@ impl WorldRenderer {
         // The TLAS, in the space of the camera's cube (the shader adds the camera's place in it):
         // whole cubes and the distant tiles drawn now, made again only when something changed.
         let cam_cube: IVec3 = cam.pos.floor().as_ivec3() >> 4i32;
-        let seen = (cam_cube, self.lod_draw.clone(), self.lod_half, gpu.accel_generation());
+        let seen = (cam_cube, self.lod_draw.iter().map(|d| d.0).collect::<Vec<_>>(), self.lod_half, gpu.accel_generation());
         if rt.dirty || rt.seen.as_ref() != Some(&seen) {
             rt.dirty = false;
             rt.version += 1;
-            let lod_draw: FxHashSet<super::super::lod::TileKey> = self.lod_draw.iter().copied().collect();
+            let lod_draw: FxHashSet<super::super::lod::TileKey> = self.lod_draw.iter().map(|d| d.0).collect();
             let half = self.lod_half as i32;
             rt.instances.clear();
             rt.rows.clear();

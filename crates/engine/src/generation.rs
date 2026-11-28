@@ -27,6 +27,12 @@ pub fn during<T>(snapshot: Snapshot<'_>, run: impl FnOnce() -> T) -> T {
     run()
 }
 
+/// chiacraft: whether this thread is generating (inside `during`): a feature's column lookups
+/// round its cube (`Terrain::column`) then fill the cube column's cache.
+pub fn generating() -> bool {
+    ACTIVE.with_borrow(|v| !v.is_empty())
+}
+
 pub fn during_column<T>(run: impl FnOnce() -> T) -> T {
     struct Pop;
     impl Drop for Pop {

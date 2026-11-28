@@ -43,6 +43,56 @@ pub static MESH_NS: Counter = Counter::new();
 /// Client terrain: cubes the GPU made, time finishing cubes on workers, cubes the terrain thread
 /// put in and the time it was busy.
 pub static TERRAIN_GPU: Counter = Counter::new();
+/// chiacraft: the most cubes dispatched to the GPU in one frame this second.
+pub static TERRAIN_GPU_MOST: AtomicU64 = AtomicU64::new(0);
+/// chiacraft: the client terrain thread's time by part (lod-ab: it is the load's limit).
+pub const TERRAIN_PARTS: [&str; 14] = [
+    "messages",
+    "made",
+    "insert: light runs",
+    "insert: spread",
+    "insert: ready",
+    "request: bands",
+    "request: fill",
+    "request: list",
+    "request: ask",
+    "send",
+    "insert: outward",
+    "insert: around",
+    "insert: look",
+    "insert: hand over",
+];
+pub static TERRAIN_PART_NS: [AtomicU64; 14] = [const { AtomicU64::new(0) }; 14];
+/// chiacraft (lod-ab): the client terrain thread's calls on the "terrain light" pool (light runs,
+/// outward, around, ready): their wall time, the time their tasks took summed over the pool's
+/// threads, how many calls and items. Work over wall is how many threads it had on average.
+pub const TERRAIN_POOL_PARTS: [&str; 4] = ["light runs", "outward", "around", "ready"];
+pub static TERRAIN_POOL_WALL_NS: [AtomicU64; 4] = [const { AtomicU64::new(0) }; 4];
+pub static TERRAIN_POOL_WORK_NS: [AtomicU64; 4] = [const { AtomicU64::new(0) }; 4];
+pub static TERRAIN_POOL_CALLS: [AtomicU64; 4] = [const { AtomicU64::new(0) }; 4];
+pub static TERRAIN_POOL_ITEMS: [AtomicU64; 4] = [const { AtomicU64::new(0) }; 4];
+
+/// Runs `f` on pool part `i`'s item, adding its time to the part's work.
+pub fn pool_work<R>(i: usize, f: impl FnOnce() -> R) -> R {
+    let t = Instant::now();
+    let r = f();
+    TERRAIN_POOL_WORK_NS[i].fetch_add(t.elapsed().as_nanos() as u64, Ordering::Relaxed);
+    r
+}
+
+/// Counts a call of pool part `i` with `items`, its wall time since `t`.
+pub fn pool_call(i: usize, items: usize, t: Instant) {
+    TERRAIN_POOL_WALL_NS[i].fetch_add(t.elapsed().as_nanos() as u64, Ordering::Relaxed);
+    TERRAIN_POOL_CALLS[i].fetch_add(1, Ordering::Relaxed);
+    TERRAIN_POOL_ITEMS[i].fetch_add(items as u64, Ordering::Relaxed);
+}
+
+/// Adds the time since `t` to terrain thread part `i` and restarts `t`.
+pub fn terrain_part(i: usize, t: &mut Instant) {
+    let now = Instant::now();
+    TERRAIN_PART_NS[i].fetch_add((now - *t).as_nanos() as u64, Ordering::Relaxed);
+    *t = now;
+}
 pub static TERRAIN_FINISHED: Counter = Counter::new();
 pub static TERRAIN_FINISH_NS: Counter = Counter::new();
 pub static TERRAIN_JOINED: Counter = Counter::new();
@@ -330,6 +380,10 @@ impl ModWindow {
 pub struct FrameSample<'a> {
     pub frame_ms: f32,
     pub cpu: &'a [f32; 5],
+    /// chiacraft (lod-ab): the frame `frame_ms` timed is the last one (from its start to this
+    /// one's): its CPU steps, and the time between its end and this frame's start.
+    pub last_cpu: &'a [f32; 5],
+    pub gap_ms: f32,
     pub gpu: &'a [f32],
     pub client_cubes: usize,
     pub client_entities: usize,
@@ -346,6 +400,8 @@ pub struct Reporter {
     frame_max: f32,
     cpu: [f64; 5],
     gpu: [f64; crate::bench::GPU_N],
+    /// chiacraft: each GPU part's longest frame this second.
+    gpu_max: [f32; crate::bench::GPU_N],
     gpu_frames: u32,
     mods: ModWindow,
 }
@@ -359,6 +415,27 @@ impl Reporter {
         }
         let second = *self.second.get_or_insert(now);
         let summary = *self.summary.get_or_insert(now);
+        // chiacraft (lod-ab): a frame over 30 ms, its whole timeline: its CPU steps and the wait
+        // after it until the next frame started, the GPU parts of the last frame the GPU finished,
+        // and its update parts over 0.5 ms.
+        if s.frame_ms > 30.0 && on(Channel::Frame, Level::Debug) {
+            let cpu: Vec<String> = crate::bench::CPU_PARTS
+                .iter()
+                .zip(s.last_cpu)
+                .map(|(k, v)| format!("{k} {v:.1}"))
+                .collect();
+            let gpu: Vec<String> = crate::bench::GPU_PARTS
+                .iter()
+                .zip(s.gpu)
+                .filter(|(_, v)| **v >= 0.1)
+                .map(|(k, v)| format!("{k} {v:.1}"))
+                .collect();
+            let parts: Vec<String> = frame_parts(0.5)
+                .iter()
+                .map(|(k, v)| format!("{k} {v:.1}"))
+                .collect();
+            log::debug!(target: "frame", "slow frame {:.1} ms: cpu {}, between frames {:.1} | gpu {} | update {}", s.frame_ms, cpu.join(", "), s.gap_ms, gpu.join(", "), parts.join(", "));
+        }
         self.frames += 1;
         self.frame_sum += s.frame_ms as f64;
         self.frame_max = self.frame_max.max(s.frame_ms);
@@ -368,6 +445,9 @@ impl Reporter {
         if s.gpu.len() >= crate::bench::GPU_N {
             for (a, v) in self.gpu.iter_mut().zip(s.gpu) {
                 *a += *v as f64;
+            }
+            for (a, v) in self.gpu_max.iter_mut().zip(s.gpu) {
+                *a = a.max(*v);
             }
             self.gpu_frames += 1;
         }
@@ -394,7 +474,8 @@ impl Reporter {
             let gpu: Vec<String> = crate::bench::GPU_PARTS
                 .iter()
                 .zip(self.gpu)
-                .map(|(k, v)| format!("{k} {:.2}", v / g))
+                .zip(self.gpu_max)
+                .map(|((k, v), m)| format!("{k} {:.2} (max {m:.1})", v / g))
                 .collect();
             let server = s.server.map_or(String::new(), |sh| {
                 let phases: Vec<String> = crate::server::PHASES
@@ -439,11 +520,36 @@ impl Reporter {
             if gpu + fin + joined + uploads > 0 {
                 log::debug!(
                     target: "load",
-                    "terrain per {secs:.1} s: {gpu} from the GPU, {fin} finished ({:.0} us each on a worker), {joined} put in, terrain thread busy {:.0}%; {uploads} meshes uploaded ({:.1} us each on the frame thread)",
+                    "terrain per {secs:.1} s: {gpu} from the GPU (at most {} a frame), {fin} finished ({:.0} us each on a worker), {joined} put in, terrain thread busy {:.0}%; {uploads} meshes uploaded ({:.1} us each on the frame thread)",
+                    TERRAIN_GPU_MOST.swap(0, Ordering::Relaxed),
                     fin_ns as f64 / fin.max(1) as f64 / 1000.0,
                     busy as f64 / secs / 1e7,
                     upload_ns as f64 / uploads.max(1) as f64 / 1000.0
                 );
+            }
+            let parts: Vec<String> = TERRAIN_PARTS
+                .iter()
+                .zip(&TERRAIN_PART_NS)
+                .map(|(k, v)| format!("{k} {:.0}", v.swap(0, Ordering::Relaxed) as f64 / secs / 1e6))
+                .collect();
+            if busy > 0 {
+                log::debug!(target: "load", "terrain thread ms a second: {}", parts.join(", "));
+                let pool: Vec<String> = (0..4)
+                    .map(|i| {
+                        let wall = TERRAIN_POOL_WALL_NS[i].swap(0, Ordering::Relaxed) as f64;
+                        let work = TERRAIN_POOL_WORK_NS[i].swap(0, Ordering::Relaxed) as f64;
+                        let calls = TERRAIN_POOL_CALLS[i].swap(0, Ordering::Relaxed);
+                        let items = TERRAIN_POOL_ITEMS[i].swap(0, Ordering::Relaxed);
+                        format!(
+                            "{} wall {:.0} work {:.0} ({:.1} threads) in {calls} calls, {items} items",
+                            TERRAIN_POOL_PARTS[i],
+                            wall / secs / 1e6,
+                            work / secs / 1e6,
+                            work / wall.max(1.0)
+                        )
+                    })
+                    .collect();
+                log::debug!(target: "load", "terrain light pool ms a second ({} threads): {}", crate::client::terrain::pool().current_num_threads(), pool.join("; "));
             }
             let (made, off, age) = (LOD_MADE.take(), LOD_CALLED_OFF.take(), LOD_AGE_NS.take());
             let (heights, heights_ns, meshed, mesh_ns) = (LOD_HEIGHTS.take(), LOD_HEIGHTS_NS.take(), LOD_MESHED.take(), LOD_MESH_NS.take());
@@ -491,6 +597,7 @@ impl Reporter {
         self.frame_max = 0.0;
         self.cpu = [0.0; 5];
         self.gpu = [0.0; crate::bench::GPU_N];
+        self.gpu_max = [0.0; crate::bench::GPU_N];
         self.gpu_frames = 0;
     }
 
@@ -830,9 +937,22 @@ impl Drop for Part {
     }
 }
 
+thread_local! {
+    /// chiacraft (lod-ab): the last ended frame's parts (`end_parts`), for `slow frame`.
+    static LAST_PARTS: std::cell::RefCell<Vec<(&'static str, f32)>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// chiacraft (lod-ab): the last ended frame's parts over `min` ms, slowest first (`slow frame`).
+fn frame_parts(min: f32) -> Vec<(&'static str, f32)> {
+    let mut v: Vec<_> = LAST_PARTS.with(|p| p.borrow().iter().filter(|e| e.1 > min).copied().collect());
+    v.sort_by(|a, b| b.1.total_cmp(&a.1));
+    v
+}
+
 /// Ends a frame for `part`: each part's time this frame goes into its sum and maximum.
 pub fn end_parts() {
     PARTS.with(|p| {
+        LAST_PARTS.with(|l| *l.borrow_mut() = p.borrow().iter().map(|e| (e.0, e.3)).collect());
         for e in p.borrow_mut().iter_mut() {
             (e.1, e.2, e.3) = (e.1 + e.3 as f64, e.2.max(e.3), 0.0);
         }

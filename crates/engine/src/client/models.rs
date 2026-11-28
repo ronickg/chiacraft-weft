@@ -415,6 +415,11 @@ pub struct Models {
     /// Items whose model file says where they go in the hand.
     pub displays: FxHashMap<u32, Display>,
     cuboids: BufferId,
+    /// The material map (chiacraft, `GameTextures::mat_buffer`), set before each frame's draws
+    /// (`EntityRenderer`): skins with LabPBR maps beside them read them by their color index.
+    pub mats: Option<BufferId>,
+    /// Its stand-in before the first set (all ones: no maps), freed with the rest.
+    mats_none: BufferId,
     corners: BufferId,
     /// Per frame slot, one set per [`Batch`]: the GPU reads them only when the frame's list
     /// runs, so two batches drawn in one frame can't share them. Bones can where they are the
@@ -1049,6 +1054,12 @@ impl Models {
             frame: 0,
             displays: FxHashMap::default(),
             cuboids: gpu.create_buffer(16, usage::STORAGE, "model cuboids"),
+            mats: None,
+            mats_none: {
+                let b = gpu.create_buffer(8, usage::STORAGE, "model material map");
+                gpu.write_buffer(b, 0, bytemuck::cast_slice(&[u32::MAX; 2]));
+                b
+            },
             corners: gpu.create_buffer(16, usage::STORAGE, "model corners"),
             instances: Default::default(),
             bones: Default::default(),
@@ -1560,6 +1571,7 @@ impl Models {
     }
 
     pub fn destroy(&mut self, gpu: &mut dyn Backend) {
+        gpu.destroy_buffer(self.mats_none);
         for b in [self.cuboids, self.corners].into_iter().chain(
             self.instances
                 .iter_mut()
@@ -1956,6 +1968,7 @@ impl Models {
         list.bind(crate::gpu_layout::bind::model::CORNERS, self.corners);
         list.bind(crate::gpu_layout::bind::model::BONES, bb);
         list.bind(crate::gpu_layout::bind::model::PREV_BONES, pb);
+        list.bind(crate::gpu_layout::bind::model::MAT_MAP, self.mats.unwrap_or(self.mats_none));
         let mut i = 0;
         while i < queued.len() {
             let (kind, worn) = (queued[i].0, queued[i].1.worn);

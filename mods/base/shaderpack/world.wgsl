@@ -471,15 +471,54 @@ fn pt_takes(in: VOut) -> bool {
 }
 
 fn sun_shadow(in: VOut, n: vec3<f32>) -> f32 {
+    // Times the texture's own relief's shadow (parallax, `POM_SUN`; 1 without).
     if SHADOW_MEMO.w >= 0.0 && all(SHADOW_MEMO.xyz == n) {
-        return SHADOW_MEMO.w;
+        return SHADOW_MEMO.w * POM_SUN;
     }
     let s = sun_shadow_once(in, n);
     SHADOW_MEMO = vec4(n, s);
-    return s;
+    return s * POM_SUN;
+}
+
+// (chiacraft) How near `pos`, on a face turned `n`, is to the foot of a block standing on that face
+// beside it (a wall on a floor, a trunk on the ground): 1 within a twentieth of a block of it, 0 from
+// three tenths out or with none. The sun's map softens its shadow there (`shadow_sliver_soft`).
+fn wall_foot(pos: vec3<f32>, n: vec3<f32>) -> f32 {
+    let a = abs(n);
+    if max(a.x, max(a.y, a.z)) < 0.99 {
+        return 0.0;
+    }
+    let c = vec3<i32>(floor(pos + n * 0.01));
+    let f = pos - floor(pos + n * 0.01);
+    var u = vec3<i32>(1, 0, 0);
+    var v = vec3<i32>(0, 0, 1);
+    var fu = f.x;
+    var fv = f.z;
+    if a.x > 0.5 {
+        u = vec3(0, 1, 0);
+        fu = f.y;
+    } else if a.z > 0.5 {
+        v = vec3(0, 1, 0);
+        fv = f.y;
+    }
+    var d = 1.0;
+    if solid_at(c - u) {
+        d = min(d, fu);
+    }
+    if solid_at(c + u) {
+        d = min(d, 1.0 - fu);
+    }
+    if solid_at(c - v) {
+        d = min(d, fv);
+    }
+    if solid_at(c + v) {
+        d = min(d, 1.0 - fv);
+    }
+    return 1.0 - smoothstep(0.05, 0.3, d);
 }
 
 fn sun_shadow_once(in: VOut, n: vec3<f32>) -> f32 {
+    SHADOW_SLIVER = wall_foot(in.pos, n);
     let s = sun_shadow_mapped_or_mask(in, n);
     // Bliss's contact shadows toward the sun on top, the darker of the two (its min()), also past
     // the map's reach and on the far land (`screen_contact`; `base:look_contact_sun`).
@@ -599,13 +638,20 @@ fn leaf_light() -> f32 {
 // toward the sun at half Bliss's (x3): at Bliss's x6 the crown over the camera glowed neon at 08:00.
 // At noon its lit leaves 73 against Bliss's 66, hue 100 against 107 (trb_s3_lk4a, with Look's glare
 // meter).
-fn leaf_sss(in: VOut, col: vec3<f32>) -> vec3<f32> {
+// `strength`: the leaf light setting's, or a LabPBR texture's own subsurface (`_s` blue over 64,
+// `mat_sss`), the larger.
+fn leaf_sss(in: VOut, col: vec3<f32>, strength: f32) -> vec3<f32> {
     let mu = dot(normalize(in.rel), light_dir());
     let phase = 1.0 + 3.0 * (exp2(-25.0 * sqrt(max(1.0 - mu, 0.0))) + 0.5 * exp(-10.0 * (1.0 - mu)));
     let depth = max(LEAF_SHADOW * 0.25, 0.01);
     let absorb = exp(-max(vec3(luma(col)) - col * vec3(1.0, 1.1, 1.2), vec3(0.0)) * (20.0 - 19.0 * depth));
     let open = smoothstep(0.4, 0.9, in.light.x);
-    return palette().sun * light_strength() * depth * absorb * phase * open * leaf_light();
+    return palette().sun * light_strength() * depth * absorb * phase * open * strength;
+}
+
+// Whether the textures' own subsurface (LabPBR `_s` blue over 64) is read (`base:mat_sss`).
+fn mat_sss_on() -> bool {
+    return fantasy_opt(OPT_MAT_SSS) > 0.5;
 }
 
 // Bliss's sun highlight on a surface with no material maps (specular.glsl, method only; Ronald's
@@ -742,6 +788,9 @@ fn shade_soft_lit(in: VOut, albedo_in: vec4<f32>, soft: f32) -> vec4<f32> {
     // without maps are as before.
     let mat = shade_mat(in, albedo_in.rgb);
     let n = mat_normal(mat, n0, in.rel, fract(in.uv));
+    let dnx = dpdx(n);
+    let dny = dpdy(n);
+    MAT_NVAR = min(0.5 * (dot(dnx, dnx) + dot(dny, dny)), 0.18);
     let ao = mix(in.ao, 1.0, soft) * mat.ao;
     var albedo = albedo_in;
     // Snow lying on the tops of blocks and leaves (not on plants, which it buries). The biome's
@@ -792,10 +841,13 @@ fn shade_soft_lit(in: VOut, albedo_in: vec4<f32>, soft: f32) -> vec4<f32> {
             lit = vec4(lit.r * mix(1.0, 0.55, k), lit.g, lit.b, lit.a);
         }
         // Leaves: the brighter of the sun on the face and the sun through the leaf (`leaf_sss`).
-        if LEAF_CUBE && leaf_light() > 0.0 && scene.frame.x > 0.5 {
+        // A leaf texture with its own subsurface (`mat_sss`: Remix's and LabPBR packs' leaves) takes
+        // that lobe at its map's strength, even with the leaf light setting off.
+        let leaf_k = max(leaf_light(), select(0.0, mat.sss, mat_sss_on()));
+        if LEAF_CUBE && leaf_k > 0.0 && scene.frame.x > 0.5 {
             let col = albedo.rgb * mix(in.color, vec3(1.0), snow);
             let direct = palette().sun * light_strength() * sun_facing(n) * LEAF_SHADOW;
-            lit = vec4(lit.rgb + col * max(leaf_sss(in, col) - direct, vec3(0.0)), lit.a);
+            lit = vec4(lit.rgb + col * max(leaf_sss(in, col, leaf_k) - direct, vec3(0.0)), lit.a);
         }
     } else {
         lit = block_shade(in.slot, BlockPixel(in.uv, albedo, light, in.pos, scene.params.w));
@@ -935,7 +987,312 @@ fn shade_mat(in: VOut, albedo: vec3<f32>) -> Mat {
     if in.dist > 96.0 || in.kind.y != 0u || in.kind.z != 0u || in.slot != 0u {
         return mat_none();
     }
-    return mat_at(in.layer, fract(in.uv), albedo);
+    // Where the entry placed the texel (`mat_place`: parallax's shifted texel, the albedo's mip),
+    // else the face's own texel at full size.
+    var m: Mat;
+    if MAT_LOD >= 0.0 {
+        m = mat_at_lod(in.layer, MAT_UV, MAT_LOD, albedo);
+    } else {
+        m = mat_at(in.layer, fract(in.uv), albedo);
+    }
+    // The settings (`base:mat_normals`, `base:mat_specular`): off, the faces flat and unshaded by
+    // the map, or every texel rough stone (no shine, as a texture without maps).
+    // Sharp parallax's side, its weight the vector's length.
+    let wk = length(POM_WALL);
+    if wk > 0.0 {
+        m.n = normalize(mix(m.n, POM_WALL / wk, wk));
+    }
+    if fantasy_opt(OPT_MAT_NORMALS) < 0.5 {
+        m.n = vec3(0.0, 0.0, 1.0);
+        m.ao = 1.0;
+    }
+    if fantasy_opt(OPT_MAT_SPECULAR) < 0.5 {
+        m.has = false;
+        m.metal = 0.0;
+        m.f0 = vec3(0.04);
+        m.rough = 1.0;
+        m.smoothness = 0.0;
+    }
+    return m;
+}
+
+// ---- material placement and parallax occlusion (notes/crew/plans/material-maps.md) ----
+
+// The texel the material maps are read at and its mip level (-1: not placed, `shade_mat` reads
+// the face's own at full size), and the sun's share the texture's own relief lets through
+// (parallax self-shadowing), which `sun_shadow` multiplies in.
+var<private> MAT_UV: vec2<f32> = vec2(0.0);
+var<private> MAT_LOD: f32 = -1.0;
+var<private> POM_SUN: f32 = 1.0;
+// Sharp parallax's wall (`base:mat_pom_sharp`): where the ray met a texel's side, that side's normal in
+// the texture's frame (x along u, y along v, as `Mat.n`) times how much of it to take (by the step's
+// size), which `shade_mat` blends into the map's; zero elsewhere.
+var<private> POM_WALL: vec3<f32> = vec3(0.0);
+// The mapped normal's change across the pixel (Tokuyoshi and Kaplanyan 2021, geometric specular
+// anti-aliasing: 2 x 0.25 x (|dn/dx|^2 + |dn/dy|^2), at most 0.18), added to the highlight's
+// alpha^2 in `mat_shine`: bevels a pixel or less wide (the iron block's edges) sparkled.
+var<private> MAT_NVAR: f32 = 0.0;
+var<private> MAT_UV_SHARP: vec2<f32> = vec2(0.0);
+
+// The parallax level (`base:mat_pom`): 0 off, 1 low, 2 high, 3 ultra.
+fn pom_level() -> u32 {
+    return u32(clamp(round(fantasy_opt(OPT_MAT_POM)), 0.0, 3.0));
+}
+
+// How far out parallax runs at `level` (blocks): full to 60 % of it, faded to flat at it.
+fn pom_far(level: u32) -> f32 {
+    return select(select(16.0, 24.0, level >= 2u), 32.0, level >= 3u);
+}
+
+// Back into the face's tile: the textures are never tiled (clamped samplers), so a ray that
+// leaves a block's face wraps round to its other side, as a run of the same block continues.
+fn pom_wrap(uv: vec2<f32>) -> vec2<f32> {
+    return select(uv, fract(uv), (uv < vec2(0.0)) | (uv > vec2(1.0)));
+}
+
+// The smooth march's height at `uv` (wrapped round the tile): near (under mip 1), filtered here in
+// full precision from the four texels round it, wrapping across the tile's edge as the next block
+// continues it. The sampler's bilinear weights come in 1/256 of a texel: where parallax stretches a
+// rivet's side across a hundred pixels, those steps drew its edge as a saw-tooth (mm8-mm10; neither
+// more steps nor finer refinement changed it). Further, the sampler's own filtering.
+fn pom_height(ni: u32, uv: vec2<f32>, lod: f32) -> f32 {
+    if lod >= 1.0 {
+        return mat_height(ni, uv, lod);
+    }
+    let dims = vec2<i32>(textureDimensions(textures[ni], 0));
+    let p = uv * vec2<f32>(dims) - 0.5;
+    let i0 = vec2<i32>(floor(p));
+    let f = p - floor(p);
+    let a = (i0 % dims + dims) % dims;
+    let b = (a + vec2(1)) % dims;
+    let h00 = textureLoad(textures[ni], a, 0).a;
+    let h10 = textureLoad(textures[ni], vec2(b.x, a.y), 0).a;
+    let h01 = textureLoad(textures[ni], vec2(a.x, b.y), 0).a;
+    let h11 = textureLoad(textures[ni], b, 0).a;
+    let top = pom_step_mix(h00, h10, f.x);
+    let bottom = pom_step_mix(h01, h11, f.x);
+    // Down the cell: steep where either column jumps.
+    let fy = select(f.y, pom_steep(f.y), max(abs(h01 - h00), abs(h11 - h10)) >= POM_JUMP);
+    return mix(top, bottom, fy);
+}
+
+// A hard jump between two neighbouring texels' heights (`assets::mat_mips` counts a change of 24 of
+// 255 as big): blended over a whole texel, bilinear, a rivet's one-texel step became a diagonal ramp
+// whose corners the march at a grazing view stretched into saw teeth along the iron's rivets and
+// frame (mm9-mm13a; the step count and full-precision heights didn't touch them). Such a pair is
+// blended over the middle quarter of the texel instead, nearly a wall, and still continuous (the
+// march's refinement finds it); the bevels' gentle changes keep the bilinear ramp.
+const POM_JUMP: f32 = 24.0 / 255.0;
+fn pom_steep(f: f32) -> f32 {
+    return clamp((f - 0.5) * 4.0 + 0.5, 0.0, 1.0);
+}
+fn pom_step_mix(a: f32, b: f32, f: f32) -> f32 {
+    return mix(a, b, select(f, pom_steep(f), abs(b - a) >= POM_JUMP));
+}
+
+// The texture coordinate this pixel sees through its texture's relief (parallax occlusion
+// mapping, Tatarchuk 2006; packs' method: Complementary's `pomEffects`, Null's Shrimple): the
+// view ray marched down the height map (LabPBR `_n` alpha: 1 the face, 0 a quarter block in) until
+// it passes under it, the hit refined between the last two steps, wrapped within the tile
+// (`pom_wrap`), and from High the sun's ray walked back up from there for the texels' own shadow
+// (`POM_SUN`). Cubes' faces, opaque and see-through (ice, glass; not water), with a height that
+// has depth (`mat_relief`), near the camera. Its derivatives first (uniform control flow).
+fn pom_uv(in: VOut, du: vec2<f32>, dv: vec2<f32>) -> vec2<f32> {
+    let dp1 = dpdx(in.rel);
+    let dp2 = dpdy(in.rel);
+    let du1 = dpdx(in.uv);
+    let du2 = dpdy(in.uv);
+    let level = pom_level();
+    let far = pom_far(level);
+    if level == 0u || scene.rt.x > 2.5 || in.dist > far || in.kind.y != 0u || in.kind.z != 0u || in.slot != 0u || in.kind.x == TINT_WATER {
+        return in.uv;
+    }
+    let ni = mat_relief(in.layer);
+    if ni == 0xffffffffu {
+        return in.uv;
+    }
+    // The face's frame: world blocks per unit of u and of v (the cotangent frame).
+    let det = du1.x * du2.y - du2.x * du1.y;
+    if abs(det) < 1e-14 {
+        return in.uv;
+    }
+    let t = (dp1 * du2.y - dp2 * du1.y) / det;
+    let b = (dp2 * du1.x - dp1 * du2.x) / det;
+    let n = normalize(in.normal);
+    let d = normalize(in.rel);
+    let cos_v = -dot(d, n);
+    if cos_v <= 0.02 {
+        return in.uv;
+    }
+    let fade = smoothstep(far * 0.6, far, in.dist);
+    // The depth at height 0 (blocks): LabPBR's quarter block times `base:mat_pom_depth`.
+    // Relief also fades out at near-grazing angles, where long rays tore the tiles (mm3 shots).
+    let graze = smoothstep(0.03, 0.2, cos_v);
+    let depth = 0.25 * look_opt(OPT_MAT_POM_DEPTH, 1.0) * (1.0 - fade) * graze;
+    // Along the view ray, uv per block of depth; the full depth's offset (grazing capped at
+    // about 2.9x depth: 5x tore iron and slate edges).
+    let tdir = vec2(dot(d, t) / max(dot(t, t), 1e-8), dot(d, b) / max(dot(b, b), 1e-8));
+    let span = tdir * depth / max(cos_v, 0.35);
+    let lod = mat_lod(in.size, du, dv);
+    // More steps where the ray is long (grazing), Tatarchuk's rule, and for the smooth march at
+    // least two a texel it crosses at the mip (up to twice the level's count): a rivet's top
+    // (255 among 116-135 on the iron, half the depth in one texel) is under a texel wide where the
+    // ray skims it, so steps a texel apart caught it in some pixels and missed it in their
+    // neighbours, its edge a saw-tooth (mm8, mm9).
+    let top = f32(select(select(16u, 32u, level >= 2u), 64u, level >= 3u));
+    let texels = length(span * in.size / exp2(lod));
+    let steps = max(max(mix(top, top * 0.5, cos_v), min(2.0 * texels, 2.0 * top)), 4.0);
+    let step = 1.0 / steps;
+    var f = 0.0;
+    var h_prev = 1.0;
+    var f_hit = -1.0;
+    // Sharp (`base:mat_pom_sharp`, on as made): the height read texel by texel as the pixel art draws
+    // it, the ray walked cell to cell across the texel grid at the mip (Amanatides and Woo's grid
+    // walk; Complementary's and Shrimple's sharp parallax): each texel a flat-topped column, the hit
+    // exact, on its top (the map's normal) or on its side (the side's normal, `POM_WALL`). Marched in
+    // even steps, the side walls of pits and cracks came out as stacked slices (mm3 shots, 11-27).
+    // 0 smooth, 1 auto (texel by texel where the texture's height is drawn in steps, `mat_stepped`;
+    // smooth bevels, the iron's and slate's, marched smoothly: walked, they terraced, mm7), 2 always.
+    let sharp = round(fantasy_opt(OPT_MAT_POM_SHARP));
+    if sharp > 1.5 || (sharp > 0.5 && mat_stepped(in.layer)) {
+        let li = floor(lod);
+        let cells = max(in.size / exp2(li), 1.0);
+        let p0 = in.uv * cells;
+        let dd = span * cells;
+        var cell = floor(p0);
+        let sgn = vec2(select(-1.0, 1.0, dd.x >= 0.0), select(-1.0, 1.0, dd.y >= 0.0));
+        let inv = vec2(select(1e30, 1.0 / abs(dd.x), abs(dd.x) > 1e-6), select(1e30, 1.0 / abs(dd.y), abs(dd.y) > 1e-6));
+        var t_max = vec2(
+            select(p0.x - cell.x, cell.x + 1.0 - p0.x, dd.x >= 0.0) * inv.x,
+            select(p0.y - cell.y, cell.y + 1.0 - p0.y, dd.y >= 0.0) * inv.y,
+        );
+        var f_in = 0.0;
+        var axis = -1;
+        var h_last = 1.0;
+        for (var i = 0; i < rolled(64); i++) {
+            if f32(i) >= top {
+                break;
+            }
+            let h = mat_height(ni, fract((cell + 0.5) / cells), li);
+            let f_out = min(min(t_max.x, t_max.y), 1.0);
+            if 1.0 - f_in <= h {
+                // Below this texel's top as it came in: its side (or the face itself, first cell).
+                f_hit = f_in;
+                // The side's own normal by the step's size, blended into the map's: full from 1/8 of
+                // the depth, none under 1/32, so a slope's small steps keep the map's normal (as
+                // walls every texel edge of the slate's and iron's bevels showed as a dark ledge, mm6).
+                let k = smoothstep(0.03125, 0.125, h - h_last);
+                if axis == 0 {
+                    POM_WALL = vec3(-sgn.x, 0.0, 0.0) * k;
+                } else if axis == 1 {
+                    POM_WALL = vec3(0.0, -sgn.y, 0.0) * k;
+                }
+                break;
+            }
+            if 1.0 - f_out <= h {
+                f_hit = 1.0 - h;
+                break;
+            }
+            if f_out >= 1.0 {
+                break;
+            }
+            h_last = h;
+            f_in = f_out;
+            if t_max.x < t_max.y {
+                cell.x += sgn.x;
+                t_max.x += inv.x;
+                axis = 0;
+            } else {
+                cell.y += sgn.y;
+                t_max.y += inv.y;
+                axis = 1;
+            }
+        }
+        if f_hit < 0.0 {
+            f_hit = 1.0;
+        }
+        // Inside the cell it met (on a side, the boundary would read either neighbour).
+        let ph = clamp(p0 + dd * f_hit, cell + 0.002, cell + 0.998);
+        f = -1.0;
+        MAT_UV_SHARP = pom_wrap(ph / cells);
+    }
+    // Smooth: even steps down the ray, halved for a step after one where the height changed by more
+    // than two steps' worth (a rivet's or bevel's edge, which even steps jumped over and drew as a
+    // saw-tooth, mm8); the crossing then narrowed by halving the last step (3 times, 5 from High)
+    // and placed between the two ends by their heights (the secant, from High).
+    var st = step;
+    for (var i = 0; i < rolled(192); i++) {
+        if f < 0.0 {
+            break;
+        }
+        if f32(i) >= steps * 1.5 || f >= 1.0 {
+            break;
+        }
+        let fnext = min(f + st, 1.0);
+        let h = pom_height(ni, pom_wrap(in.uv + span * fnext), lod);
+        if 1.0 - fnext <= h {
+            var lo = f;
+            var hi = fnext;
+            var h_lo = h_prev;
+            var h_hi = h;
+            let halvings = select(3, 5, level >= 2u);
+            for (var j = 0; j < rolled(5); j++) {
+                if j >= halvings {
+                    break;
+                }
+                let mid = 0.5 * (lo + hi);
+                let hm = pom_height(ni, pom_wrap(in.uv + span * mid), lod);
+                if 1.0 - mid <= hm {
+                    hi = mid;
+                    h_hi = hm;
+                } else {
+                    lo = mid;
+                    h_lo = hm;
+                }
+            }
+            f_hit = hi;
+            if level >= 2u {
+                let a = (1.0 - lo) - h_lo;
+                let c = h_hi - (1.0 - hi);
+                f_hit = lo + (hi - lo) * clamp(a / max(a + c, 1e-5), 0.0, 1.0);
+            }
+            break;
+        }
+        st = select(step, step * 0.5, abs(h - h_prev) > 2.0 * step);
+        f = fnext;
+        h_prev = h;
+    }
+    if f_hit < 0.0 {
+        f_hit = 1.0;
+    }
+    let uv = select(pom_wrap(in.uv + span * f_hit), MAT_UV_SHARP, f < 0.0);
+    // The texels' own shadow (High on): from the hit up toward the sun, the highest a texel stands
+    // over the ray darkens it, softly (Complementary's 1 - 4 * rise per step).
+    let l = light_dir();
+    let cos_l = dot(l, n);
+    if level >= 2u && cos_l > 0.02 {
+        let h0 = 1.0 - f_hit;
+        let ldir = vec2(dot(l, t) / max(dot(t, t), 1e-8), dot(l, b) / max(dot(b, b), 1e-8)) * depth / max(cos_l, 0.2);
+        let k = select(4, 8, level >= 3u);
+        var lit = 1.0;
+        for (var j = 1; j <= rolled(8); j++) {
+            if j > k {
+                break;
+            }
+            let rise = (1.0 - h0) * f32(j) / f32(k + 1);
+            let hj = mat_height(ni, pom_wrap(uv + ldir * rise), lod);
+            lit *= clamp(1.0 - 4.0 * (hj - (h0 + rise)), 0.0, 1.0);
+        }
+        POM_SUN = mix(lit, 1.0, fade);
+    }
+    return uv;
+}
+
+// Where the material maps are read (`MAT_UV`, `MAT_LOD`): the sharpened texel `nuv` the albedo
+// was read at, at its mip.
+fn mat_place(in: VOut, nuv: vec2<f32>, du: vec2<f32>, dv: vec2<f32>) {
+    MAT_UV = nuv;
+    MAT_LOD = mat_lod(in.size, du, dv);
 }
 
 // What a mirror at `rel` (camera relative) shows along `r` (unit) with traced reflections
@@ -997,7 +1354,7 @@ fn mat_shine(in: VOut, m_in: Mat, n: vec3<f32>, albedo: vec3<f32>, light: vec3<f
     let ndv = max(dot(n, v), 1e-4);
     let ndh = max(dot(n, h), 0.0);
     let a = max(m.rough, 0.03);
-    let a2 = a * a;
+    let a2 = min(a * a + MAT_NVAR, 1.0);
     let dd = ndh * ndh * (a2 - 1.0) + 1.0;
     let d = a2 / (3.14159265 * dd * dd);
     let vis = 0.5 / max(ndl * sqrt(ndv * ndv * (1.0 - a2) + a2) + ndv * sqrt(ndl * ndl * (1.0 - a2) + a2), 1e-4);
@@ -1078,7 +1435,7 @@ fn rain_mirror_alpha(in: VOut) -> f32 {
 // directly, so a tunnel through ice glows and its outside barely changes. A guess at thickness, not a
 // trace: NVIDIA's showcase ice tunnel glowed deep blue where ours was grey (`notes/RTX_SHOWCASE.md`).
 fn mat_through(in: VOut, m: Mat, albedo: vec3<f32>) -> vec3<f32> {
-    if m.sss <= 0.0 {
+    if m.sss <= 0.0 || !mat_sss_on() {
         return vec3(0.0);
     }
     let day = smoothstep(-0.05, 0.25, scene.sun.w);
@@ -1598,7 +1955,8 @@ fn far_flat(in: VOut, albedo: vec4<f32>) -> vec4<f32> {
 fn opaque(in: VOut) -> vec4<f32> {
     let du = dpdx(in.uv) * mip_scale();
     let dv = dpdy(in.uv) * mip_scale();
-    let nuv = nearest_uv(in.size, in.uv, du, dv);
+    let nuv = nearest_uv(in.size, pom_uv(in, du, dv), du, dv);
+    mat_place(in, nuv, du, dv);
     let albedo = far_flat(in, with_overlay(in, sample(in, nuv, du, dv), nuv, du, dv));
     return vec4(shade(in, albedo).rgb, mirror_alpha(in, albedo.rgb));
 }
@@ -1633,18 +1991,13 @@ fn fs_opaque(in: VOut) -> WorldOut {
 @fragment
 fn fs_cutout(in: VOut) -> WorldOut {
     LEAF_CUBE = in.kind.z == 0u;
-    // Far look 1: small plants thin out from 40 to 96 blocks, so far ground isn't speckled with
-    // flowers and tufts a pixel or two across.
-    if (far_look() & 1u) != 0u && in.kind.z != 0u {
-        let f = smoothstep(40.0, 96.0, in.dist);
-        let p = floor(in.clip.xy);
-        if fract(52.9829189 * fract(0.06711056 * p.x + 0.00583715 * p.y)) < f {
-            discard;
-        }
+    if cutout_thinned(in) {
+        discard;
     }
     let du = dpdx(in.uv) * mip_scale();
     let dv = dpdy(in.uv) * mip_scale();
     let nuv = nearest_uv(in.size, in.uv, du, dv);
+    mat_place(in, nuv, du, dv);
     var albedo = with_overlay(in, sample_cutout(in, nuv, du, dv), nuv, du, dv);
     if albedo.a <= cutout_edge(in, nuv, du, dv) {
         if in.kind.w != 2u {
@@ -1696,14 +2049,16 @@ fn gbuffer(in: VOut, albedo: vec4<f32>) -> GbOut {
     // the storeroom's iron and gold blocks traced near black, mirroring only the dark room,
     // pt1_rtxd_m2); 0 as Remix and physics have it, a metal only mirroring (gap row 14).
     let keep = clamp(fantasy_opt(OPT_PT_METAL_DIFFUSE), 0.0, 1.0);
-    return GbOut(vec4(paint * (1.0 - (1.0 - keep) * m.metal), m.metal), vec4(n, 1.0 - m.smoothness), vec4(f0, m.sss));
+    // The map's own AO (LabPBR `_n` blue) in the colour (material-maps, d62: the traced blue ice was flat).
+    return GbOut(vec4(paint * m.ao * (1.0 - (1.0 - keep) * m.metal), m.metal), vec4(n, 1.0 - m.smoothness), vec4(f0, m.sss));
 }
 
 @fragment
 fn fs_gb_opaque(in: VOut) -> GbOut {
     let du = dpdx(in.uv) * mip_scale();
     let dv = dpdy(in.uv) * mip_scale();
-    let nuv = nearest_uv(in.size, in.uv, du, dv);
+    let nuv = nearest_uv(in.size, pom_uv(in, du, dv), du, dv);
+    mat_place(in, nuv, du, dv);
     return gbuffer(in, far_flat(in, with_overlay(in, sample(in, nuv, du, dv), nuv, du, dv)));
 }
 
@@ -1716,6 +2071,7 @@ fn fs_gb_cutout(in: VOut) -> GbOut {
     let du = dpdx(in.uv) * mip_scale();
     let dv = dpdy(in.uv) * mip_scale();
     let nuv = nearest_uv(in.size, in.uv, du, dv);
+    mat_place(in, nuv, du, dv);
     var albedo = with_overlay(in, sample_cutout(in, nuv, du, dv), nuv, du, dv);
     if albedo.a <= cutout_edge(in, nuv, du, dv) {
         if in.kind.w != 2u {
@@ -1732,9 +2088,14 @@ fn fs_gb_cutout(in: VOut) -> GbOut {
 // Cutout blocks in two passes (the engine's `cutout_split`, on tiled GPUs): `fs_cutout`'s depth,
 // its discards alone and no colour, then `fs_cutout_shade` where the depth is theirs, with no
 // discard, so the GPU keeps hidden-surface removal for the shading (the same picture).
+// Far look 1: small plants thin out from 40 to 96 blocks, so far ground isn't speckled with
+// flowers and tufts a pixel or two across. Only those seen from above, on the ground below the eye:
+// plants hanging overhead (the nave's vines, mm14b) are seen against the sky, where the thinned
+// pixels showed as a dither of holes, the strands broken into dots.
 fn cutout_thinned(in: VOut) -> bool {
     if (far_look() & 1u) != 0u && in.kind.z != 0u {
-        let f = smoothstep(40.0, 96.0, in.dist);
+        let below = 1.0 - smoothstep(-0.02, 0.05, in.rel.y / max(in.dist, 1e-3));
+        let f = smoothstep(40.0, 96.0, in.dist) * below;
         let p = floor(in.clip.xy);
         return fract(52.9829189 * fract(0.06711056 * p.x + 0.00583715 * p.y)) < f;
     }
@@ -1745,6 +2106,7 @@ fn cutout_albedo(in: VOut) -> vec4<f32> {
     let du = dpdx(in.uv) * mip_scale();
     let dv = dpdy(in.uv) * mip_scale();
     let nuv = nearest_uv(in.size, in.uv, du, dv);
+    mat_place(in, nuv, du, dv);
     return with_overlay(in, sample_cutout(in, nuv, du, dv), nuv, du, dv);
 }
 
@@ -1827,6 +2189,7 @@ fn fs_cutout_fade(in: VOut) -> WorldOut {
     let du = dpdx(in.uv) * mip_scale();
     let dv = dpdy(in.uv) * mip_scale();
     let nuv = nearest_uv(in.size, in.uv, du, dv);
+    mat_place(in, nuv, du, dv);
     var albedo = with_overlay(in, sample_cutout(in, nuv, du, dv), nuv, du, dv);
     if albedo.a <= cutout_edge(in, nuv, du, dv) {
         if in.kind.w != 2u {
@@ -1841,7 +2204,10 @@ fn fs_cutout_fade(in: VOut) -> WorldOut {
 fn translucent_albedo(in: VOut) -> vec4<f32> {
     let du = dpdx(in.uv) * mip_scale();
     let dv = dpdy(in.uv) * mip_scale();
-    let nuv = nearest_uv(in.size, in.uv, du, dv);
+    // Ice and glass sink into their relief as opaque blocks do (`pom_uv`; water never: its swell is
+    // its own), with their maps read where the ray lands.
+    let nuv = nearest_uv(in.size, pom_uv(in, du, dv), du, dv);
+    mat_place(in, nuv, du, dv);
     return with_overlay(in, sample(in, nuv, du, dv), nuv, du, dv);
 }
 // Water lit as glass is (`water`'s plain case): seen from under its top or with the eye in a liquid,

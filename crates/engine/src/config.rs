@@ -624,6 +624,12 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
         number("core:lod_distance", ck::INT, if phone { 32.0 } else { 256.0 }, 0.0, 1_048_576.0, 16.0).tag("config.logarithmic"),
         // Quality maps to a target cell size of 24 / quality render pixels.
         number("core:lod_detail", ck::FLOAT, if phone { 2.0 } else { 4.0 }, 1.0, 4.0, 0.5),
+        // chiacraft: far tiles' cells from every saved column in them (`client::lod::merge`), not
+        // only the one at their middle; off for A/B against the upstream draw.
+        number("core:lod_merge", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
+        // chiacraft: MB of saved far columns held in memory, the rest paged to a swap file
+        // (`server::lod_store`); 0 holds them all. Taken when a world's columns arrive.
+        number("core:lod_memory", ck::INT, if phone { 128.0 } else { 512.0 }, 0.0, 16384.0, 64.0),
         // chiacraft: the far ground's look for shader packs (`Globals.extra.w`'s top byte), bits:
         // 1 small plants thin out, 2 block-scale shading softens, 4 textures give way to their
         // average colour, all with distance (Ronald, 11-06: all three).
@@ -681,6 +687,11 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
         // lightmap's curve, no grade, no haze), its sky level the traced sky's share and the sun's
         // shadow: what tracing adds over vanilla, for the stage-1 compare (checks, no menu row).
         number("core:pt_plain", ck::BOOL, 0.0, 0.0, 1.0, 0.0),
+        // chiacraft: with tracing off on a GPU that can trace, the traced world shader and the path
+        // tracer compiled behind at start into the pipeline cache, so switching tracing on later
+        // takes about a second instead of minutes (pt-compile step 3). Costs CPU at start, not
+        // frame time; off as made.
+        number("core:rt_prewarm", ck::BOOL, 0.0, 0.0, 1.0, 0.0),
         // chiacraft: how strongly the traced block lights shine (stage 2 of the Remix match: light
         // from the lamp itself, falling off with distance, in place of the lightmap's block light);
         // 0 the lightmap's block light, only shadowed. Live.
@@ -758,6 +769,12 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
         // faces between them drawn and shaded as its smooth light does (`client::mesher`), their
         // smaller mips darkened as its are (`assets::dark_leaf_mips`).
         number("core:mc_leaves", ck::BOOL, 0.0, 0.0, 1.0, 0.0),
+        // chiacraft: cutout textures' smaller mips keep the full size's coverage at the alpha test
+        // (`assets::coverage_mips`): 0 off (plain averages), 1 plants and vines (not leaves), 2 leaves
+        // too. Read when textures load. Off as made: on the PC A/B (mm13c, the demo's nave with its
+        // cave vines at 50-100 blocks and the cherry grove) 1 and 2 thinned the far strands by 1-3
+        // points of cover and changed nothing else to the eye.
+        number("core:alpha_coverage", ck::INT, 0.0, 0.0, 2.0, 1.0),
         // The soft clouds' shadow on the land (with the HDR world; `client::cloud_shadow`).
         number("core:cloud_shadows", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
         // Vanilla's: in GUI pixels, and percent of the dark behind the text.
@@ -941,6 +958,8 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
                 "brightness",
                 "lod_distance",
                 "lod_detail",
+                "lod_merge",
+                "lod_memory",
                 "cloud_height",
                 "cloud_distance",
                 "cloud_impostor_distance",

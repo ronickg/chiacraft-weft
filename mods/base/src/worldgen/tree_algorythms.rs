@@ -272,12 +272,20 @@ pub(super) fn lianas(s: &mut Plan, crown: &[[i32; 3]], ground: i32, h: u64) {
         if (r >> 32) % 3 == 0 {
             let (dx, dz) = [(1, 0), (-1, 0), (0, 1), (0, -1)][((r >> 36) % 4) as usize];
             let run = 2 + ((r >> 40) % 2) as i32;
+            // A loop off a crown's edge can run past the scatter's reach (8): those blocks the
+            // engine left out anyway, logging a misuse, so they aren't put.
+            let [sx, _, sz] = s.pos().to_array();
+            let inside = |x: i32, z: i32| (x - sx).abs() <= 8 && (z - sz).abs() <= 8;
             for k in 1..=run {
-                s.put([x + dx * k, bottom, z + dz * k], LIANA.id());
+                if inside(x + dx * k, z + dz * k) {
+                    s.put([x + dx * k, bottom, z + dz * k], LIANA.id());
+                }
             }
             let rise = 2 + ((r >> 44) % 4) as i32;
             for y in bottom + 1..(bottom + 1 + rise).min(top) {
-                s.put([x + dx * run, y, z + dz * run], LIANA.id());
+                if inside(x + dx * run, z + dz * run) {
+                    s.put([x + dx * run, y, z + dz * run], LIANA.id());
+                }
             }
         }
     }

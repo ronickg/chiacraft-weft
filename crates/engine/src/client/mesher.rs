@@ -41,7 +41,7 @@ pub struct Mesh {
     /// their light per channel (r << 12, g << 16, b << 20, 0-15), and (chiacraft) how strongly it
     /// shines in quarters (`Content::light_strength`, << 25, 1-15), for the path tracer's traced
     /// block light (`world_render::rt`'s `RtLights`); (chiacraft) in the high 32 bits its texture
-    /// plus 1 (`lod::face_of`, a side's), so the tracer can tint its light as its picture (Remix gap
+    /// plus 1 (`light_texture`), so the tracer can tint its light as its picture (Remix gap
     /// row 8: Remix's lights take their emissive texture's colour).
     pub lights: Vec<u64>,
 }
@@ -60,7 +60,7 @@ fn emitter(light: [u8; 3], strength: impl FnOnce() -> f32, tex: impl FnOnce() ->
 
 /// (chiacraft) The texture a light-giving block shines in for the path tracer (`Mesh::lights`' high
 /// word): a box model's first flat box (drawn without side shading: its glowing part, a campfire's
-/// flames), else its distant face's (`lod::face_of`, the largest box's). By the largest box a lit
+/// flames), else its largest box's (as distant faces once were). By the largest box a lit
 /// campfire shone in its logs' brown and gave no light at all from its surface under
 /// `base:look_pt_glow_remix` (d70, the nave's braziers: wall r/g 0.94 against 0.91 unlit). Only faces
 /// it draws (not `UV_NO_FACE`, as `box_face` skips): a flame plane's unused faces hold the block's
@@ -79,7 +79,18 @@ fn light_texture(c: &Content, looks: &super::looks::Looks, state: u32) -> u32 {
         let t = t & face::TEX_MASK;
         return c.layers(t).first().map_or(t, |l| l.tex);
     }
-    super::lod::face_of(c, looks, state, 0).0
+    // Else its largest box's (a box model's block textures may be unset), its picture for a plant,
+    // its first face's otherwise: the face's bottom layer (a tinted or layered texture is only a name).
+    let volume = |b: &crate::content::ModelBox| (0..3).map(|a| (b.max[a] - b.min[a]).abs()).product::<f32>();
+    let tex = match drawn.model {
+        BlockModel::Boxes => drawn
+            .boxes
+            .iter()
+            .max_by(|a, b| volume(a).total_cmp(&volume(b)))
+            .map_or(drawn.textures[0], |b| b.textures[0]),
+        _ => drawn.textures[0],
+    } & face::TEX_MASK;
+    c.layers(tex).first().map_or(tex, |l| l.tex)
 }
 
 /// The layer a face's pictures over its first go in (`Content::layers`): drawn after the opaque

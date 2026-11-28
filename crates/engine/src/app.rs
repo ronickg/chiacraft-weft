@@ -455,6 +455,9 @@ pub(crate) struct Running {
     config_seen: u64,
     /// CPU milliseconds of the last frame, see `bench::CPU_PARTS`.
     prof: [f32; 5],
+    /// chiacraft (lod-ab): the last frame's CPU steps and when its `frame` ended (`slow frame`).
+    prof_last: [f32; 5],
+    frame_end: Instant,
     bench: Option<crate::bench::Bench>,
     diag: crate::diag::Reporter,
     /// UI quads as of the last rebuild; per-frame parts are added on top.
@@ -840,6 +843,8 @@ impl App {
             applied: Applied { packs: packs_now, ..Default::default() },
             config_seen: u64::MAX,
             prof: [0.0; 5],
+            prof_last: [0.0; 5],
+            frame_end: Instant::now(),
             bench: None,
             diag: Default::default(),
             ui_cached: Vec::new(),
@@ -3066,7 +3071,9 @@ fn frame(r: &mut Running, opts: &Options, now: Instant) -> bool {
         crate::diag::renderer_started();
     }
     r.prof[4] = t3.elapsed().as_secs_f32() * 1000.0;
-    report_frame(r, dt);
+    report_frame(r, dt, now);
+    r.prof_last = r.prof;
+    r.frame_end = Instant::now();
     if capture_now {
         save_screenshot(r);
     }
@@ -3979,6 +3986,7 @@ fn record_passes(r: &mut Running, info: &weft_render::FrameInfo, world_info: &we
         g.client
             .render
             .finish_reload(&mut *r.gpu, &r.textures, &r.assets);
+        g.client.render.prewarm(&mut *r.gpu, &r.assets);
         // The sun's light for shadow maps (packs that use them), which the world's scene samples.
         g.client.prepare_shadows(&mut *r.gpu);
         // A copy of the world for what is seen through it (`water_behind` packs, with post on).
@@ -4178,11 +4186,13 @@ fn record_passes(r: &mut Running, info: &weft_render::FrameInfo, world_info: &we
     r.list.push(Cmd::EndPass);
 }
 
-fn report_frame(r: &mut Running, dt: f64) {
+fn report_frame(r: &mut Running, dt: f64, now: Instant) {
     if let Some(g) = &r.game {
         r.diag.frame(&crate::diag::FrameSample {
             frame_ms: dt as f32 * 1000.0,
             cpu: &r.prof,
+            last_cpu: &r.prof_last,
+            gap_ms: now.saturating_duration_since(r.frame_end).as_secs_f32() * 1000.0,
             gpu: r.gpu.gpu_times(),
             client_cubes: g.client.world.len(),
             client_entities: g.client.entities.len(),

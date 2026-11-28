@@ -134,8 +134,22 @@ fn reflect_result(p: PostPixel) -> vec4<f32> {
     let pos = post_position(p, p.uv);
     // The surface's slope from its neighbours' depth: only what lies flat, below the eye.
     let px = 1.0 / p.size;
-    let right = post_position(p, p.uv + vec2(px.x, 0.0)) - pos;
-    let down = post_position(p, p.uv + vec2(0.0, px.y)) - pos;
+    var right = post_position(p, p.uv + vec2(px.x, 0.0)) - pos;
+    var down = post_position(p, p.uv + vec2(0.0, px.y)) - pos;
+    // A smooth solid's edge pixel takes its slope from the side that is the same surface (the
+    // nearer neighbour, not the sky's far depth or a block behind): one-sided differences across a
+    // silhouette gave its outline pixels a slope pointing anywhere, mirroring whatever lay that way.
+    // (The streaks over the iron block it was written for were bloom's, mm8.)
+    if solid {
+        let left = pos - post_position(p, p.uv - vec2(px.x, 0.0));
+        let up = pos - post_position(p, p.uv - vec2(0.0, px.y));
+        if post_depth(p, p.uv + vec2(px.x, 0.0)) <= 0.0 || dot(left, left) < dot(right, right) {
+            right = left;
+        }
+        if post_depth(p, p.uv + vec2(0.0, px.y)) <= 0.0 || dot(up, up) < dot(down, down) {
+            down = up;
+        }
+    }
     var n = normalize(cross(down, right) + vec3(0.0, 1e-6, 0.0));
     if dot(n, pos) > 0.0 {
         n = -n;

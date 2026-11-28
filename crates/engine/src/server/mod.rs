@@ -19,6 +19,7 @@ pub mod holder;
 mod lightning;
 mod liquid;
 mod load;
+pub mod lod_store;
 pub mod lod_tops;
 pub mod path;
 mod player_file;
@@ -1189,10 +1190,16 @@ impl Server {
     /// Every column of `dim` distant terrain shows other than the terrain says, to player `pi`.
     pub(super) fn send_lod_columns(&mut self, pi: usize, dim: u32) {
         if let Some(s) = &self.storage {
-            let cols = lod_columns(s.lock().lod_columns(dim).iter());
-            self.players[pi]
-                .conn
-                .send(ToClient::LodColumns { dim, all: true, cols });
+            let p = &self.players[pi];
+            let d = &self.dims[p.dim as usize];
+            let pos = p
+                .arrival
+                .as_ref()
+                .map_or_else(|| d.entity(p.entity).map_or(DVec3::ZERO, |e| e.pos), |a| a.data.entity.pos);
+            let regions = s.lock().lod_columns(dim, near_chunk(pos));
+            for m in lod_region_messages(dim, regions) {
+                self.players[pi].conn.send(m);
+            }
             let far = s.lock().far[dim as usize].clone();
             self.players[pi].conn.send(lod_far(dim, far));
         }
@@ -1200,8 +1207,34 @@ impl Server {
 
     /// Columns whose distant top changed as cubes were saved, to the players in their dimension.
     fn send_lod_changes(&mut self) {
+        // chiacraft: every 5 s, the saved far runs near the players kept in memory, the rest let go.
+        let keep: Option<Vec<(u32, glam::IVec2, i32)>> = self.tick.is_multiple_of(TPS as u64 * 5).then(|| {
+            self.players
+                .iter()
+                .filter(|p| p.streams_world())
+                .map(|p| {
+                    let dim = &self.dims[p.dim as usize];
+                    let pos = p
+                        .arrival
+                        .as_ref()
+                        .map_or_else(|| dim.entity(p.entity).map_or(DVec3::ZERO, |e| e.pos), |a| a.data.entity.pos);
+                    let chunk: IVec3 = pos.floor().as_ivec3() >> 4;
+                    (p.dim, glam::IVec2::new(chunk.x, chunk.z), p.view_radius)
+                })
+                .collect()
+        });
         let Some(s) = &self.storage else { return };
         let Some(mut s) = s.try_lock() else { return };
+        if let Some(keep) = keep {
+            for dim in 0..s.lod.len() as u32 {
+                let centers: Vec<(glam::IVec2, i32)> = keep
+                    .iter()
+                    .filter(|k| k.0 == dim)
+                    .map(|k| (k.1, k.2))
+                    .collect();
+                s.lod_keep(dim, &centers);
+            }
+        }
         let c = content();
         let seed = self.cfg.seed;
         let changed: Vec<_> = s
@@ -1434,10 +1467,10 @@ impl Server {
         if from != to as usize
             && let Some(s) = storage
         {
-            let cols = lod_columns(s.lock().lod_columns(to).iter());
-            players[pi]
-                .conn
-                .send(ToClient::LodColumns { dim: to, all: true, cols });
+            let regions = s.lock().lod_columns(to, near_chunk(pos));
+            for m in lod_region_messages(to, regions) {
+                players[pi].conn.send(m);
+            }
             let far = s.lock().far[to as usize].clone();
             players[pi].conn.send(lod_far(to, far));
         }
@@ -1818,7 +1851,26 @@ fn lod_far(dim: u32, far: Option<std::sync::Arc<Vec<u8>>>) -> ToClient {
     ToClient::LodFar { dim, grid: far.map(|f| (*f).clone()).unwrap_or_default() }
 }
 
-/// Weft's saved far columns in our far terrain's form (`ToClient::LodColumns`, `client::lod`).
-fn lod_columns<'a>(cols: impl Iterator<Item = &'a lod_tops::LodColumn>) -> Vec<(i32, i32, i32, u32, u32)> {
-    cols.map(|c| (c.x, c.z, c.y, c.top, c.under)).collect()
+/// chiacraft: the chunk column at `pos`.
+fn near_chunk(pos: DVec3) -> glam::IVec2 {
+    let c: IVec3 = pos.floor().as_ivec3() >> 4;
+    glam::IVec2::new(c.x, c.z)
+}
+
+/// chiacraft: a join's saved far columns, one message per region nearest first (the first
+/// replaces what the client had); upstream built one message of every column.
+fn lod_region_messages(dim: u32, regions: Vec<Vec<lod_tops::LodColumn>>) -> Vec<ToClient> {
+    if regions.is_empty() {
+        return vec![ToClient::LodColumns { dim, all: true, cols: Vec::new() }];
+    }
+    regions
+        .into_iter()
+        .enumerate()
+        .map(|(i, cols)| ToClient::LodColumns { dim, all: i == 0, cols })
+        .collect()
+}
+
+/// The saved far columns as sent (`ToClient::LodColumns`).
+fn lod_columns<'a>(cols: impl Iterator<Item = &'a lod_tops::LodColumn>) -> Vec<lod_tops::LodColumn> {
+    cols.cloned().collect()
 }
