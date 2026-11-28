@@ -90,15 +90,15 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
         let pass_ = passes[in.pass_index + k];
         let px = PostPixel(in.uv, color, pass_.strength, pass_.time, pass_.size, first.scene, pass_.depth, pass_.low);
         // The world image's alpha (the water's mask) passed on, so the contact shadows run behind the
-        // reflections too; opaque out of the last effect (`spare` bit 2), as the engine's `fs`.
-        color = vec4(post_apply(pass_.slot, px).rgb, select(color.a, 1.0, (pass_.spare & 2u) != 0u));
+        // reflections too; opaque out of the last effect (`last`), as the engine's `fs`.
+        color = vec4(post_apply(pass_.slot, px).rgb, select(color.a, 1.0, pass_.last != 0u));
         // The HDR world's last effect finishes the picture (chiacraft's tone curve and grade,
         // `finish_picture` in look.wgsl): the surfaces left it in linear light. Checked on each
         // entry, as merged (`pad`) the last effect is not the first entry, which alone was read
         // before, so a merged pass never finished the picture.
         // (Not path traced plain, `scene.rt.x` 3: the world and the sky left the picture finished as
         // the engine's own shaders do, so it goes to the screen as it is, as with no pack.)
-        if (pass_.spare & 1u) != 0u && scene.frame.x > 0.5 && scene.rt.x < 2.5 {
+        if pass_.spare == 1u && scene.frame.x > 0.5 && scene.rt.x < 2.5 {
             color = vec4(finish_picture(hdr_light(color.rgb + sharpen_delta(first.scene, in.uv), in.uv, pass_)), 1.0);
             color = vec4(output_dither(color.rgb, in.clip.xy), 1.0);
             // Debug view 10: the clouds' shadow map itself (r through, as grey) on the screen's left

@@ -1245,9 +1245,6 @@ gpu_struct! {
         /// Bindless index + 1 of this effect's own image at half the size each way, which its
         /// `shaders/post_low/<name>.wgsl` drew before the effects (0: none; chiacraft).
         pub low: u32,
-        /// Bit 1: the HDR world's last effect, which finishes the picture (a pack's tone curve);
-        /// bit 2 (chiacraft): the last effect, which writes the picture opaque (the ones before it
-        /// pass the world image's alpha on). In the pyramid's exposure pass: no last frame yet.
         pub spare: u32,
         /// With the HDR world (chiacraft): bindless index + 1 of its bloom, the widest level of the
         /// pyramid the pack's `fs_bloom_down`/`fs_bloom_up` drew from the world this frame, and of
@@ -1255,6 +1252,11 @@ gpu_struct! {
         /// is the second image they read and `strength` the seconds since the last frame.
         pub bloom: u32,
         pub exposure: u32,
+        /// (chiacraft) 1 on the last effect, which writes the picture opaque; the ones before it
+        /// pass the world image's alpha (a pack's mask) on. Its own word, as `spare`'s bits are taken.
+        pub last: u32,
+        /// Unused: WGSL rounds the struct to 8 bytes (`size`).
+        pub unused: u32,
     }
 }
 
