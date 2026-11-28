@@ -226,15 +226,16 @@ fn bloom_tap(tex: u32, uv: vec2<f32>) -> vec3<f32> {
 }
 
 // A texel of the world's picture for the pyramid's first level: a solid thing's (drawn depth) light
-// at most `PYRAMID_SOLID_CAP`, the sky's (the sun's disc, sunlit cloud) all of it. A metal's highlight
-// and the sun mirrored in it, hundreds, went into the pyramid and came out as blocky dashes over the
-// sky above the iron block (mm8, mm9: gone with bloom off; a cap on the old ring bloom, which the
-// HDR world doesn't use, did nothing). A sunlit white face and a torch's flame stay under it.
+// at most `PYRAMID_SOLID_CAP`, the sky's (the sun's disc, sunlit cloud) all of it, so a metal's
+// highlight and the sun mirrored in it (hundreds) don't spread a blot over the sky round it. (The
+// dashed lines over the iron block, mm8-mm13a, were not this pyramid: those scripts ran in compare
+// mode, pyramid off, and the old ring bloom ran instead; `post/bloom.wgsl` now keys on the HDR
+// world.) A sunlit white face and a torch's flame stay under it.
 const PYRAMID_SOLID_CAP: f32 = 4.0;
 
 fn bloom_first_tap(pass_: Pass, uv: vec2<f32>) -> vec3<f32> {
-    // Texel by texel, each by its own depth: filtered, a sky texel's tap at the iron's top edge took
-    // in the edge's highlight uncapped (the dashes stayed, mm10, mm12a).
+    // Texel by texel, each by its own depth: filtered, a sky texel's tap at a bright edge took in
+    // the edge's highlight uncapped.
     let dims = vec2<i32>(textureDimensions(textures[pass_.scene]));
     let dsize = vec2<i32>(textureDimensions(textures[pass_.depth]));
     let p = uv * vec2<f32>(dims) - 0.5;
