@@ -1765,6 +1765,9 @@ fn cs_trace(@builtin(global_invocation_id) id: vec3<u32>) {
         var in2 = vec3(0.0);
         if b2.hit {
             in2 = pt_lit(b2, l, pt_noise(px + vec2(41.0, 13.0)), d2, 0.3, 0u, 0.0);
+        } else if sky_dome_k() > 0.0 {
+            // `base:look_pt_sky_dome`: the sky this ray meets, as a missed primary bounce reads it.
+            in2 = pt_sky_miss(d2, b.world, b.rel);
         } else {
             in2 = max(light_on(d2, vec4(1.0, 0.0, 0.0, 0.0), 0.0, 1.0, b.world, b.rel) - light_on(d2, vec4(0.0), 0.0, 1.0, b.world, b.rel), vec3(0.0));
         }

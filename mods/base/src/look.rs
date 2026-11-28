@@ -290,6 +290,21 @@ pub static LOOK_PT_LAMP_REMIX: Config<f32> = Config::named("look_pt_lamp_remix")
 /// through whole. remix_source_diff.md, "Stained glass". Plain glass is a cutout and stays as it is.
 /// Slots 120-139 are Bliss parity's (its names take them when the branches meet).
 pub static LOOK_PT_GLASS_REMIX: Config<f32> = Config::named("look_pt_glass_remix");
+/// Option 141: RTX Remix's sky light in the land's light (0 as made: Bliss's ambient x facing x
+/// lightmap curve x 0.7; past 0 its strength, 1 as Remix). The sky's share becomes the mod's own dome
+/// light for the face: the sky's radiance averaged cosine-weighted over its half-sphere, x the lightmap
+/// curve for cover. Under path tracing it lights the bounce hits without a cache cell, and the cache
+/// fill's escaping ray reads the sky as a missed bounce does. Remix lights shade by the dome (NEE and
+/// escaping paths) and nothing ambient; ours gave an up face 2.6x its light at level 6 (remix_source_diff
+/// "Shade 2x too bright": `pathtrace.wgsl` `pt_lit_with` and the fill pass, `look.wgsl` `light_on_bliss`).
+pub static LOOK_PT_SKY_DOME: Config<f32> = Config::named("look_pt_sky_dome");
+/// Option 142: RTX Remix's exposure meter under the Remix grade (0 as made). Each pixel's EV100 after
+/// the centre weight (1 - r / 0.75), clamped to [-2.5, 1.5] per pixel, then the mean over the whole
+/// frame, as dxvk-remix's auto_exposure_histogram / auto_exposure with the demo's rtx.conf
+/// (exposureCenterMeteringEnabled, centerMeteringSize 0.75, evMin -2.5, evMax 1.5, average mode 0).
+/// Ours clamped only the mean, so dark parts never raised the exposure (remix_source_diff "Sun and sky
+/// strength": about 0.35 EV in the nave).
+pub static LOOK_REMIX_METER: Config<f32> = Config::named("look_remix_meter");
 /// In the path tracer, the share of a metal's diffuse light it keeps (LabPBR metals: gold, iron,
 /// copper blocks). 0.5 as made, the world's pass's own (`lit * (1 - 0.5 * metal)`: with none the
 /// storeroom's iron and gold traced near black, pt1_rtxd_m2). 0 is physical and Remix's: a metal
@@ -448,7 +463,7 @@ pub const OPTIONS: &str = "base:look_exposure, base:look_sun, base:look_sun_warm
 base:look_contrast, base:look_saturation, base:look_shade, base:look_haze, base:look_fog, base:night_light, base:night_moon, \
 base:look_canopy, base:look_shafts, core:view_distance, base:look_storybook, base:fx_night_sky, base:fx_shooting_stars, \
 base:moon_size, base:fx_glow, base:fx_biome_air, base:fx_sparkle, base:look_curve, base:look_bloom, base:look_auto_exposure, base:look_sky_light, base:look_foliage_test, base:look_white, base:look_ao_test, base:look_sharpen, base:look_leaf_sun, base:look_leaf_holes, base:look_leaf_light, base:look_debug, base:look_sky_hue, base:look_exposure_abs, base:look_split_warm, base:look_evening_mist, base:look_bloom_add, base:look_cirrus_off, base:look_glare, base:look_ao_power, base:look_water_absorb, base:look_water_foam, base:look_water_mirror, base:look_twilight, base:look_water_body, base:look_low_air, base:look_haze_sun, base:look_sun_glow, base:look_evening_away, base:look_mist_tint, base:look_low_sun_keep, base:look_evening_shade, base:look_air_fade, base:look_glow_fill, base:look_mist_dawn_tint, base:look_mist_domes, base:look_horizon_lift, base:look_sun_disc, base:look_dawn_sky, base:look_bank_dense, base:look_bank_sun, base:look_bank_shade, base:look_shadow_reach, base:look_bank_fall, base:look_bank_edge, base:look_bank_top, base:look_mist_steps, base:look_sky_lobe, base:look_chain, base:look_sky_phys, base:look_fog_one, base:look_chain_night, base:look_weather, base:look_rain_dark, base:look_rain_mirror, base:look_cave_fog, base:look_remix_grade, base:look_pcss, base:look_contact_sun, base:look_ssao, base:look_remix_units, base:look_pt_glow, base:look_pt_lamp_hue, base:look_pt_glow_remix, base:look_pt_glow_sat, base:look_pt_metal_diffuse, base:look_pt_lamp_air, base:look_remix_sun, base:mat_normals, base:mat_specular, base:mat_pom, base:mat_pom_depth, base:mat_pt_maps, base:mat_sss, base:mat_pom_sharp, base:look_exposure_fixed, base:look_air_sky, base:look_cloud_l1, base:look_cloud_l0, base:look_cloud_l1_density, base:look_air_haze, base:look_fog_amt, base:look_fog_sky, base:look_atm_multi, base:look_atm_bg, base:look_ground_sky, base:look_cloud_fbm, base:look_atm_bliss, base:look_land_sun_at, base:look_pt_glow_level, base:look_pt_cache_frames, base:look_pt_bounces, base:look_remix_local_px, base:look_pt_glow_cell, base:look_pt_sky_seen, base:look_pt_firefly, base:look_remix_exposure, base:look_pt_lamp_remix, \
-base:reserved_bliss_120, base:reserved_bliss_121, base:reserved_bliss_122, base:reserved_bliss_123, base:reserved_bliss_124, base:reserved_bliss_125, base:reserved_bliss_126, base:reserved_bliss_127, base:reserved_bliss_128, base:reserved_bliss_129, base:reserved_bliss_130, base:reserved_bliss_131, base:reserved_bliss_132, base:reserved_bliss_133, base:reserved_bliss_134, base:reserved_bliss_135, base:reserved_bliss_136, base:reserved_bliss_137, base:reserved_bliss_138, base:reserved_bliss_139, base:look_pt_glass_remix";
+base:reserved_bliss_120, base:reserved_bliss_121, base:reserved_bliss_122, base:reserved_bliss_123, base:reserved_bliss_124, base:reserved_bliss_125, base:reserved_bliss_126, base:reserved_bliss_127, base:reserved_bliss_128, base:reserved_bliss_129, base:reserved_bliss_130, base:reserved_bliss_131, base:reserved_bliss_132, base:reserved_bliss_133, base:reserved_bliss_134, base:reserved_bliss_135, base:reserved_bliss_136, base:reserved_bliss_137, base:reserved_bliss_138, base:reserved_bliss_139, base:look_pt_glass_remix, base:look_pt_sky_dome, base:look_remix_meter";
 
 /// How many settings `OPTIONS` names (its commas plus one).
 pub const OPTION_COUNT: usize = {
@@ -608,6 +623,8 @@ pub fn register(r: &mut Registry) {
             .float(0.0, 0.0, 1.0)
             .step(1.0),
     );
+    crate::developer::page(r.config(&LOOK_PT_SKY_DOME).float(0.0, 0.0, 4.0));
+    crate::developer::page(r.config(&LOOK_REMIX_METER).float(0.0, 0.0, 1.0).step(1.0));
     crate::developer::page(r.config(&LOOK_PT_METAL_DIFFUSE).float(0.5, 0.0, 1.0));
     crate::developer::page(r.config(&LOOK_PT_LAMP_AIR).float(0.002, 0.0, 1.0));
     crate::developer::page(r.config(&LOOK_PCSS).float(1.0, 0.0, 1.0));

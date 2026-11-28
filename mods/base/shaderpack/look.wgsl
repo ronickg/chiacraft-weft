@@ -513,6 +513,36 @@ fn remix_grade() -> bool {
 // `visibility.slangh`). So a pane shows what lies behind at (1-F)^2 x 0.917 per block crossed and its
 // ~4% Fresnel reflection: `glass_remix_t`; the rays pass it whole (`RT_GLASS_CLEAR`, the engine's
 // prelude). Plain glass keeps its diffuse frame in Remix too, and is a cutout here: untouched.
+// RTX Remix's sky light in the land's light (`base:look_pt_sky_dome`, option 141, 0 as made; its value
+// the strength): the sky's share of `light_on_bliss` (Bliss's ambient x facing x lightmap curve x 0.7,
+// 2.6x Remix's dome light on an up face at level 6) becomes the mod's own dome light for the face, as
+// Remix lights it (the dome by NEE and escaping paths, no ambient: remix_source_diff "Shade 2x"): the
+// sky's radiance (`sky_color`, what a missed ray reads) averaged cosine-weighted over the face's
+// half-sphere, the part under the horizon left dark (the ground there), x the lightmap's curve over its
+// open value 1.5 for cover. Under path tracing it lights the bounce hits without a cache cell
+// (`pt_lit_with`), and the cache fill's escaping ray reads `pt_sky_miss` (pathtrace.wgsl).
+const OPT_PT_SKY_DOME: u32 = 141u;
+fn sky_dome_k() -> f32 {
+    return max(fantasy_opt(OPT_PT_SKY_DOME), 0.0);
+}
+// The dome's light on a face facing `n` (E / pi, the radiance a white face sends back): two rings of
+// four, at sin^2 0.25 and 0.75 (the midpoints of a cosine-weighted half-sphere's two equal halves).
+fn sky_dome_light(n: vec3<f32>) -> vec3<f32> {
+    let up = select(vec3(0.0, 1.0, 0.0), vec3(1.0, 0.0, 0.0), abs(n.y) > 0.9);
+    let t = normalize(cross(up, n));
+    let b = cross(n, t);
+    var sum = vec3(0.0);
+    for (var i = 0u; i < 8u; i++) {
+        let ring = f32(i / 4u);
+        let s2 = 0.25 + 0.5 * ring;
+        let phi = (f32(i % 4u) + 0.5 * ring) * 1.5707963;
+        let d = (t * cos(phi) + b * sin(phi)) * sqrt(s2) + n * sqrt(1.0 - s2);
+        if d.y > 0.0 {
+            sum += sky_color(d);
+        }
+    }
+    return sum * 0.125;
+}
 const OPT_PT_GLASS_REMIX: u32 = 140u;
 const GLASS_REMIX_IOR: f32 = 1.52;
 const GLASS_REMIX_PER_BLOCK: f32 = 0.917;
@@ -3433,6 +3463,10 @@ fn light_on_bliss(n: vec3<f32>, light: vec4<f32>, shadow: f32, ao: f32, pos: vec
         shade = min(ao, pow(s, 6.0));
     }
     var indirect = p.ambient * facing * curve * 0.7;
+    let dome = sky_dome_k();
+    if dome > 0.0 {
+        indirect = sky_dome_light(n) * (curve / 1.5) * dome;
+    }
     var held = vec3(0.0);
     if !CALM {
         indirect += lightning_glow_at(rel) * curve;

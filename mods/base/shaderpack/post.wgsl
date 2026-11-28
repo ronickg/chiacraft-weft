@@ -344,10 +344,11 @@ fn fs_bloom_down(in: VOut) -> @location(0) vec4<f32> {
     // night, d43: our median a third of Remix's). Remix's histogram takes each pixel's log.
     var lg = 0.0;
     if karis {
-        lg = (log_tap(d) + log_tap(e) + log_tap(i) + log_tap(j)) * 0.125
-            + (log_tap(a) + log_tap(c) + log_tap(k) + log_tap(m)) * 0.03125
-            + (log_tap(b) + log_tap(f) + log_tap(h) + log_tap(l)) * 0.0625
-            + log_tap(g) * 0.125;
+        let mw = remix_meter_weight(uv, vec2<f32>(textureDimensions(textures[src])));
+        lg = (log_tap_w(d, mw) + log_tap_w(e, mw) + log_tap_w(i, mw) + log_tap_w(j, mw)) * 0.125
+            + (log_tap_w(a, mw) + log_tap_w(c, mw) + log_tap_w(k, mw) + log_tap_w(m, mw)) * 0.03125
+            + (log_tap_w(b, mw) + log_tap_w(f, mw) + log_tap_w(h, mw) + log_tap_w(l, mw)) * 0.0625
+            + log_tap_w(g, mw) * 0.125;
     } else {
         var o = array(vec2(-2.0, -2.0), vec2(0.0, -2.0), vec2(2.0, -2.0), vec2(-1.0, -1.0), vec2(1.0, -1.0), vec2(-2.0, 0.0), vec2(0.0, 0.0), vec2(2.0, 0.0), vec2(-1.0, 1.0), vec2(1.0, 1.0), vec2(-2.0, 2.0), vec2(0.0, 2.0), vec2(2.0, 2.0));
         var w = array(0.03125, 0.0625, 0.03125, 0.125, 0.125, 0.0625, 0.125, 0.0625, 0.125, 0.125, 0.03125, 0.0625, 0.03125);
@@ -362,6 +363,32 @@ fn fs_bloom_down(in: VOut) -> @location(0) vec4<f32> {
 // A tap's log luma for the exposure's mean (`fs_bloom_down`'s alpha), in the exposure's own luma.
 fn log_tap(c: vec3<f32>) -> f32 {
     return log(max(select(luma(c), bliss_luma(c), bliss_chain()), 1e-5));
+}
+// RTX Remix's meter (`base:look_remix_meter`, option 142, 0 as made), with the Remix grade: each
+// pixel's own EV100, log2(its Rec. 709 luma in Remix's units x 8), after its centre weight (the demo's
+// exposureCenterMeteringEnabled, centerMeteringSize 0.75: 1 - r / 0.75, r from the middle with the
+// width as 1) and clamped to [-2.5, 1.5] there (evMin, evMax; under 1e-5 the lowest), then the mean
+// of those (exposureAverageMode 0) over the whole frame. Remix: auto_exposure_histogram.comp.slang,
+// auto_exposure.comp.slang (dxvk-remix, MIT; read, not copied), the mod's rtx.conf; remix_source_diff
+// "Sun and sky strength". Ours clamped only the mean, so dark parts never pulled it under the clamp.
+// Carried as the log of the light that EV is in our units, so `fs_exposure` and `remix_light` read it
+// as before.
+const OPT_REMIX_METER: u32 = 142u;
+fn remix_meter() -> bool {
+    return remix_grade() && fantasy_opt(OPT_REMIX_METER) > 0.0;
+}
+fn remix_meter_weight(uv: vec2<f32>, size: vec2<f32>) -> f32 {
+    let r = length((uv - 0.5) / vec2(1.0, size.x / max(size.y, 1.0)));
+    return clamp(1.0 - r / 0.75, 0.0, 1.0);
+}
+fn log_tap_w(c: vec3<f32>, w: f32) -> f32 {
+    if !remix_meter() {
+        return log_tap(c);
+    }
+    let u = exp2(clamp(fantasy_opt(OPT_REMIX_UNITS), -16.0, 16.0));
+    let l = luma(c) * u * w;
+    let ev = select(clamp(log2(max(l, 1e-5) * 8.0), -2.5, 1.5), -2.5, l < 1e-5);
+    return (ev - 3.0) * 0.6931472 - log(u);
 }
 
 // How much of the wider levels each level keeps on the way up: 1 weighs each level about as Bliss
@@ -422,6 +449,11 @@ fn fs_exposure(in: VOut) -> @location(0) vec4<f32> {
             if bliss_chain() {
                 w = 1.0;
                 at = 0.5 + (uv - 0.5) * 0.7;
+            }
+            // Remix's meter: the whole frame, its weight already in each pixel's EV.
+            if remix_meter() {
+                w = 1.0;
+                at = uv;
             }
             let px = bloom_tap(pass_.scene, at);
             var lg = log(max(select(luma(px), bliss_luma(px), bliss_chain()), 1e-5));
