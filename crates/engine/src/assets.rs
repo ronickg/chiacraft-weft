@@ -371,7 +371,9 @@ pub fn mat_mips(m: &MatMaps, size: u32) -> MatMips {
                     ao += pn[i * 4 + 2] as u32;
                     ht += pn[i * 4 + 3] as u32;
                 }
-                let r = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt().clamp(1e-4, 1.0);
+                let r = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2])
+                    .sqrt()
+                    .clamp(1e-4, 1.0);
                 let o = (y * h + x) as usize;
                 let unit = [v[0] / r, v[1] / r];
                 on[o * 4] = ((unit[0] + 1.0) * 127.5).round().clamp(0.0, 255.0) as u8;
@@ -399,7 +401,9 @@ pub fn mat_mips(m: &MatMaps, size: u32) -> MatMips {
 /// The value most of `v` hold (the first of them on a tie).
 fn most_of(v: [u8; 4]) -> u8 {
     let count = |x: u8| v.iter().filter(|&&y| y == x).count();
-    v.into_iter().max_by_key(|&x| (count(x), std::cmp::Reverse(v.iter().position(|&y| y == x)))).unwrap_or(v[0])
+    v.into_iter()
+        .max_by_key(|&x| (count(x), std::cmp::Reverse(v.iter().position(|&y| y == x))))
+        .unwrap_or(v[0])
 }
 
 /// LabPBR's "no material": rough, F0 0.04, no porosity, no emission.
@@ -870,7 +874,10 @@ fn coverage_mips(name: &str, mut levels: Vec<Vec<u8>>) -> Vec<Vec<u8>> {
         return levels;
     }
     let covered = |px: &[u8], scale: f32| {
-        let c = px.chunks_exact(4).filter(|p| p[3] as f32 * scale > cut * 255.0).count();
+        let c = px
+            .chunks_exact(4)
+            .filter(|p| p[3] as f32 * scale > cut * 255.0)
+            .count();
         c as f32 / (px.len() / 4) as f32
     };
     let want = covered(top, 1.0);

@@ -1097,13 +1097,7 @@ const PARTS: [Row; 36] = [
     },
     // The traced shaders compiled behind at start while tracing is off, so switching it on later
     // takes a second, not minutes. CPU at start, no frame time (the table's 0).
-    Row {
-        key: "rt_prewarm",
-        values: &[0.0, 1.0],
-        get: || RT_PREWARM.get() as u8 as f64,
-        set: |v| RT_PREWARM.set(v > 0.0),
-        shown: off_on,
-    },
+    Row { key: "rt_prewarm", values: &[0.0, 1.0], get: || RT_PREWARM.get() as u8 as f64, set: |v| RT_PREWARM.set(v > 0.0), shown: off_on },
     // The lamps' own light under path tracing (stage 2 of the Remix match), by strength; off the
     // lightmap's block light, shadowed.
     Row {
