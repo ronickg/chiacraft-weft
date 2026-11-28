@@ -603,7 +603,11 @@ pub fn register(r: &mut Registry) {
     crate::developer::page(r.config(&LOOK_PT_FIREFLY).float(0.0, 0.0, 64.0));
     crate::developer::page(r.config(&LOOK_REMIX_EXPOSURE).float(0.21405728, 0.01, 1.0));
     crate::developer::page(r.config(&LOOK_PT_LAMP_REMIX).float(0.0, 0.0, 4.0));
-    crate::developer::page(r.config(&LOOK_PT_GLASS_REMIX).float(0.0, 0.0, 1.0).step(1.0));
+    crate::developer::page(
+        r.config(&LOOK_PT_GLASS_REMIX)
+            .float(0.0, 0.0, 1.0)
+            .step(1.0),
+    );
     crate::developer::page(r.config(&LOOK_PT_METAL_DIFFUSE).float(0.5, 0.0, 1.0));
     crate::developer::page(r.config(&LOOK_PT_LAMP_AIR).float(0.002, 0.0, 1.0));
     crate::developer::page(r.config(&LOOK_PCSS).float(1.0, 0.0, 1.0));
