@@ -463,7 +463,9 @@ fn output_dither(c: vec3<f32>, px: vec2<f32>) -> vec3<f32> {
 // (roughness 5.2 against today's 9.9 at spot C's noon).
 fn sharpen_delta(scene_tex: u32, uv: vec2<f32>) -> vec3<f32> {
     let k = clamp(fantasy_opt(OPT_SHARPEN), 0.0, 1.0);
-    if k <= 0.0 || scene.frame.x < 0.5 {
+    // None under the Remix grade (`base:look_remix_grade`): at 0.4 it doubled the path tracer's
+    // denoised grain, |px - 3x3 median| 9.3 against 4.2 without (d69, the nave by noon; Remix 2.5).
+    if k <= 0.0 || scene.frame.x < 0.5 || remix_grade() {
         return vec3(0.0);
     }
     let t = textures[scene_tex];
