@@ -118,9 +118,12 @@ shared! {
         PATTERN_HIGH_MASK = 3,
     }
     /// A forest atlas has one row per elevation and one column per azimuth.
+    /// chiacraft (lod-ab, 11-28): 7 elevations (30° apart), not 5 (45°): seen from 30-35° above, the
+    /// far trees blended the side view's trunks in and stood as tall trunks with small crowns over
+    /// the floor, where near trees at the same angle close their canopy (pk9).
     forest {
         VIEWS = 8,
-        ELEVATIONS = 5,
+        ELEVATIONS = 7,
         FRAME = 32,
     }
     /// Per-draw distant terrain metadata, sharing the origin's fourth word.
