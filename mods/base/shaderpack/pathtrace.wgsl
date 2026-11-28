@@ -475,6 +475,32 @@ const OPT_PT_SKY_SEEN: u32 = 116u;
 // (`lit`, the lightmap's), keeping its colour; 0 as made, no cap. SVGF keeps a rare bright bounce
 // (shade onto a sunlit or lamp-lit face) as a white speck for frames; Remix filters them out.
 const OPT_PT_FIREFLY: u32 = 117u;
+// `base:look_pt_lamp_remix` (option 119, 0 as made): a campfire's light (its lamp's levels 15, 11, 6,
+// ours and Minecraft's: no other lamp has them) as the Remix mod's, times the option (1 as the mod;
+// remix_source_diff row 4). Adapted from RTX Remix for Minecraft (Apache-2.0, see NOTICE):
+// `BlockLightDefaults.java:41, 86-88` makes a lit campfire a sphere light of radius 0.25 at the
+// block's middle, colour (1, 0.1, 0.05), radiance 15 x `RADIANCE_PER_LIGHT_LEVEL` 5 x
+// `CAMPFIRE_AUTHORED_INTENSITY_MULTIPLIER` 7.5 (`LightManager.java:940-945`), in Remix's units
+// (`look_remix_units`, as the glow's). A surface facing it d off takes L r^2 cos / d^2 (its
+// irradiance pi L r^2 cos / d^2 over pi, counted as the glow's light is), d from the sphere's middle:
+// the pure inverse square, with no `PT_NEE_HOT` plateau, no reach window (`pt_nee_fade`) and no cap
+// (`PT_NEE_MAX`, the near cap). Its draws are weighed by the same light (`pt_nee_target`).
+const OPT_PT_LAMP_REMIX: u32 = 119u;
+const PT_LAMP_REMIX_RGB: vec3<f32> = vec3(1.0, 0.1, 0.05);
+const PT_LAMP_REMIX_L: f32 = 562.5;
+const PT_LAMP_REMIX_R: f32 = 0.25;
+// The option's factor for the lamp of listed word `word`, 0 when it isn't a campfire or the option is off.
+fn pt_lamp_remix(word: u32) -> f32 {
+    let k = fantasy_opt(OPT_PT_LAMP_REMIX);
+    let lv = vec3((word >> 18u) & 15u, (word >> 22u) & 15u, (word >> 26u) & 15u);
+    return select(0.0, k, k > 0.0 && all(lv == vec3(15u, 11u, 6u)));
+}
+// That lamp's light on a surface facing it at cosine `cs`, `c` from the sphere's middle.
+fn pt_lamp_remix_light(k: f32, c: vec3<f32>, cs: f32) -> vec3<f32> {
+    let r2 = PT_LAMP_REMIX_R * PT_LAMP_REMIX_R;
+    let units = exp2(clamp(fantasy_opt(OPT_REMIX_UNITS), -16.0, 16.0));
+    return PT_LAMP_REMIX_RGB * (PT_LAMP_REMIX_L * k * r2 / units) * cs / max(dot(c, c), r2);
+}
 fn pt_firefly(c: vec3<f32>, own: vec3<f32>) -> vec3<f32> {
     let k = fantasy_opt(OPT_PT_FIREFLY);
     let y = dot(c, vec3(0.2126, 0.7152, 0.0722));
@@ -859,7 +885,7 @@ fn pt_nee_target(world: vec3<f32>, n: vec3<f32>, ng: vec3<f32>, lamp: PtLamp) ->
     let e = f32(max((l >> 18u) & 15u, max((l >> 22u) & 15u, (l >> 26u) & 15u)));
     let small = ((l >> 30u) & 1u) == 1u;
     let fade = pt_nee_fade(e, vec3<f32>(lamp.lp) + 0.5 - world);
-    if fade <= 0.0 {
+    if fade <= 0.0 && pt_lamp_remix(l) <= 0.0 {
         return 0.0;
     }
     if pt_own_cell(lamp.lp, world, ng) {
@@ -867,6 +893,15 @@ fn pt_nee_target(world: vec3<f32>, n: vec3<f32>, ng: vec3<f32>, lamp: PtLamp) ->
         return lamp.strength * e / 15.0 * PT_NEE_HOT * fade;
     }
     var to = vec3<f32>(lamp.lp) + select(vec3(0.5), vec3(0.5, 0.6, 0.5), small) - world;
+    let lr = pt_lamp_remix(l);
+    if lr > 0.0 {
+        let c = vec3<f32>(lamp.lp) + 0.5 - world;
+        if -dot(c, ng) > 1.0 {
+            return 0.0;
+        }
+        let cs = pt_nee_cos(n, ng, normalize(c));
+        return select(0.0, luma(pt_lamp_remix_light(lr, c, cs)), cs > 0.0);
+    }
     let behind = -dot(to, ng);
     if behind > 1.0 {
         return 0.0;
@@ -1214,12 +1249,14 @@ fn pt_block_direct(world: vec3<f32>, rel: vec3<f32>, n: vec3<f32>, ng: vec3<f32>
     }
     // A point on the light, a new one each frame (as `pt_block_visibility`), and one shadow ray.
     let jit = vec3(pt_rand(px, 40u).xy, pt_rand(px, 48u).x) * 2.0 - 1.0;
-    var to = vec3<f32>(lp) + vec3(0.5, 0.6, 0.5) + jit * PT_FLAME - world;
+    // (A Remix campfire, `look_pt_lamp_remix`: a point in its sphere's box at the block's middle.)
+    let lr = pt_lamp_remix(l);
+    var to = vec3<f32>(lp) + select(vec3(0.5, 0.6, 0.5) + jit * PT_FLAME, vec3(0.5) + jit * PT_LAMP_REMIX_R, lr > 0.0) - world;
     var short = 0.9;
     // How far the light is for its falloff: from the block's middle, as `pt_nee_target` and the
     // 5-block match measure it (only which point the ray aims at moves to a face).
     var mid = to;
-    if !small {
+    if !small && lr <= 0.0 {
         // A glowing block shines from its faces: one of the three facing this surface, drawn by
         // how much of it faces it (so on average the whole block's light), a point on it, and
         // the ray stopping at it. A face buried in the floor or ceiling then shades as it should
@@ -1262,6 +1299,11 @@ fn pt_block_direct(world: vec3<f32>, rel: vec3<f32>, n: vec3<f32>, ng: vec3<f32>
         }
         PT_RES_SRC *= 0.25;
         return vec4(0.0, 0.0, 0.0, 1.0);
+    }
+    if lr > 0.0 {
+        // The Remix campfire's light (`pt_lamp_remix`): uncapped, near the lightmap too.
+        PT_REACH_MC = vec3(1e4);
+        return vec4(pt_lamp_remix_light(lr, vec3<f32>(lp) + 0.5 - world, cs) * ris * pt.emissive, 1.0);
     }
     let r2 = select(PT_NEE_R2_BLOCK, PT_NEE_R2_FLAME, small);
     let glow = pt_glow_remix();
