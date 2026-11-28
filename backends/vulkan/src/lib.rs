@@ -161,6 +161,9 @@ pub struct VulkanBackend {
     /// reason to make the swapchain again (resizes still come as out of date and `resize`).
     turned: bool,
     buffers: Slab<Buffer>,
+    /// (chiacraft) Each buffer slot's last label, kept after the buffer goes, so a command still
+    /// naming it says which (`stale_buffer`; remix-gap row 50).
+    buffer_names: Vec<String>,
     textures: Slab<Texture>,
     pipelines: Slab<Pipeline>,
     uploads: Vec<Upload>,
@@ -283,6 +286,22 @@ unsafe fn load_vulkan(early: &upscale::Early) -> Result<ash::Entry, Error> {
 }
 
 impl VulkanBackend {
+
+    /// (chiacraft) A buffer a recorded command names, or a panic that says which: its label, the
+    /// binding and the pipeline slot, where `Slab::get`'s "stale render handle" said nothing
+    /// (remix-gap row 50: a reload freed a buffer a pass still bound).
+    fn buffer_raw(&self, id: BufferId, binding: Option<u32>, pipeline: Option<u32>) -> vk::Buffer {
+        match self.buffers.try_get(id.0) {
+            Some(b) => b.raw,
+            None => panic!(
+                "stale render handle: buffer {} ({:?}, freed) at binding {:?} under pipeline {:?}",
+                id.0,
+                self.buffer_names.get(id.0 as usize).map_or("unnamed", |n| n.as_str()),
+                binding,
+                pipeline
+            ),
+        }
+    }
     pub fn new(desc: &BackendDesc) -> Result<VulkanBackend, Error> {
         unsafe { Self::create(desc) }
     }
@@ -837,6 +856,7 @@ impl VulkanBackend {
                 dirty_swapchain: true,
                 turned: false,
                 buffers: Slab::default(),
+                buffer_names: Vec::new(),
                 textures: Slab::default(),
                 pipelines: Slab::default(),
                 uploads: Vec::new(),
@@ -2487,7 +2507,12 @@ impl Backend for VulkanBackend {
             MemoryLocation::GpuOnly
         };
         let (raw, alloc) = raw_buffer(&self.device, &mut self.allocator, self.spill, size, flags, location, label);
-        BufferId(self.buffers.insert(Buffer { raw, alloc, size }))
+        let id = self.buffers.insert(Buffer { raw, alloc, size });
+        if self.buffer_names.len() <= id as usize {
+            self.buffer_names.resize(id as usize + 1, String::new());
+        }
+        self.buffer_names[id as usize] = label.to_string();
+        BufferId(id)
     }
 
     fn mapped(&mut self, buffer: BufferId) -> &mut [u8] {
@@ -3060,7 +3085,7 @@ impl Backend for VulkanBackend {
                         // A binding the shader never reads is not in its reflection (a shader
                         // pack's that skips a buffer): it is left out when the set is made.
                         let range = if size == u64::MAX { vk::WHOLE_SIZE } else { size };
-                        let info = vk::DescriptorBufferInfo { buffer: self.buffers.get(buffer.0).raw, offset, range };
+                        let info = vk::DescriptorBufferInfo { buffer: self.buffer_raw(buffer, Some(binding), current), offset, range };
                         match bound.iter_mut().find(|b| b.0 == binding) {
                             Some(b) => b.1 = info,
                             None => bound.push((binding, info)),
@@ -3087,21 +3112,21 @@ impl Backend for VulkanBackend {
                             .cmd_draw(cmd, vertices, instances, first_vertex, first_instance);
                     }
                     Cmd::DrawIndirect { buffer, offset, count } => {
-                        self.draw_indirect(cmd, self.buffers.get(buffer.0).raw, offset, count, false);
+                        self.draw_indirect(cmd, self.buffer_raw(buffer, None, current), offset, count, false);
                     }
                     Cmd::IndexBuffer(buffer) => {
-                        let b = self.buffers.get(buffer.0).raw;
+                        let b = self.buffer_raw(buffer, None, current);
                         self.device
                             .cmd_bind_index_buffer(cmd, b, 0, vk::IndexType::UINT32);
                     }
                     Cmd::DrawIndexedIndirect { buffer, offset, count } => {
-                        self.draw_indirect(cmd, self.buffers.get(buffer.0).raw, offset, count, true);
+                        self.draw_indirect(cmd, self.buffer_raw(buffer, None, current), offset, count, true);
                     }
                     Cmd::DrawIndexedIndirectCount { buffer, offset, count_buffer, count_offset, max }
                     | Cmd::DrawIndirectCount { buffer, offset, count_buffer, count_offset, max } => {
                         let indexed = matches!(cmd_item, Cmd::DrawIndexedIndirectCount { .. });
-                        let b = self.buffers.get(buffer.0).raw;
-                        let c = self.buffers.get(count_buffer.0).raw;
+                        let b = self.buffer_raw(buffer, None, current);
+                        let c = self.buffer_raw(count_buffer, None, current);
                         match &self.draw_count_fn {
                             Some(f) if indexed => {
                                 f.cmd_draw_indexed_indirect_count(cmd, b, offset, c, count_offset, max, size_of::<DrawIndexedArgs>() as u32)
@@ -3110,14 +3135,14 @@ impl Backend for VulkanBackend {
                             None => {
                                 let (b, _) = self.frames[self.slot].compacted.unwrap();
                                 let at = compacted.pop().unwrap();
-                                self.draw_indirect(cmd, self.buffers.get(b.0).raw, at, max, indexed);
+                                self.draw_indirect(cmd, self.buffer_raw(b, None, current), at, max, indexed);
                             }
                         }
                     }
                     Cmd::Dispatch { x, y, z } => self.device.cmd_dispatch(cmd, x, y, z),
                     Cmd::Barrier => self.memory_barrier(cmd),
                     Cmd::FillBuffer { buffer, offset, size, value } => {
-                        let b = self.buffers.get(buffer.0).raw;
+                        let b = self.buffer_raw(buffer, None, current);
                         self.device.cmd_fill_buffer(cmd, b, offset, size, value);
                     }
                     Cmd::CopyDepthToBuffer { depth, buffer } => {
@@ -3126,7 +3151,7 @@ impl Backend for VulkanBackend {
                         // shader-readable), and back to it: assuming the attachment layout was
                         // wrong, and left the effects sampling it in the attachment layout.
                         let (image, width, height, was) = (t.image, t.desc.width, t.desc.height, t.layout);
-                        let raw = self.buffers.get(buffer.0).raw;
+                        let raw = self.buffer_raw(buffer, None, current);
                         self.barrier_image(cmd, image, depth_range(), was, vk::ImageLayout::TRANSFER_SRC_OPTIMAL);
                         let region = vk::BufferImageCopy::default()
                             .image_subresource(vk::ImageSubresourceLayers {
