@@ -10,7 +10,7 @@
 //! shows its ground the tiles' pixels are dropped (`fs_lod`, `Lod::mask`), so they fill in for
 //! cubes not made or meshed yet (flying fast), and nowhere stand through them.
 
-use std::collections::{BTreeMap, BinaryHeap};
+use std::collections::BinaryHeap;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -44,7 +44,8 @@ enum BuiltTile {
 }
 
 type TileResult = Result<BuiltTile, TileKey>;
-type SavedColumns = BTreeMap<(i32, i32), Arc<LodColumn>>;
+/// chiacraft (lod-ab): compact (`server::lod_store`); upstream a `BTreeMap` of `Arc<LodColumn>`.
+type SavedColumns = crate::server::lod_store::ColumnStore;
 
 /// Cells a tile side.
 pub const CELLS: i32 = 32;
@@ -1633,18 +1634,9 @@ impl Lod {
             self.stale.extend(self.ready.keys().copied());
             self.stale.extend(self.pending.iter().copied());
         }
-        let map = Arc::make_mut(&mut self.columns);
-        for col in cols {
-            let (x, z) = (col.x, col.z);
-            let new = (col.top != u32::MAX).then_some(col);
-            if map.get(&(z, x)).map(Arc::as_ref) == new {
-                continue;
-            }
-            if let Some(col) = new {
-                map.insert((z, x), Arc::new(col.clone()));
-            } else {
-                map.remove(&(z, x));
-            }
+        let changed = Arc::make_mut(&mut self.columns).set(cols.iter().map(|col| (IVec2::new(col.x, col.z), (col.top != u32::MAX).then_some(col))));
+        for p in changed {
+            let (x, z) = (p.x, p.y);
             self.columns_version += 1;
             if !all {
                 self.merged.forget(x, z, self.columns_version, MAX_LEVEL);
@@ -2731,12 +2723,11 @@ impl Lod {
         if self.memory_logged.is_none_or(|t| t.elapsed().as_secs() >= 60) {
             self.memory_logged = Some(Instant::now());
             let (cells, made, spans, bytes) = self.merged.stats();
-            let saved_spans: usize = self.columns.values().map(|c| c.spans.len()).sum();
+            let (blocks, saved, saved_spans, saved_bytes) = self.columns.stats();
             log::info!(
-                "lod memory: merged cells {cells} slots, {made} with a column, {spans} spans, ~{} MB; saved columns {}, {saved_spans} spans, ~{} MB; ready quads {}",
+                "lod memory: merged cells {cells} slots, {made} with a column, {spans} spans, ~{} MB; saved columns {saved} in {blocks} blocks, {saved_spans} spans, ~{} MB; ready quads {}",
                 bytes >> 20,
-                self.columns.len(),
-                (self.columns.len() * (size_of::<LodColumn>() + 16 + 48) + saved_spans * size_of::<Span>()) >> 20,
+                saved_bytes >> 20,
                 self.ready.values().map(|t| t.quads).sum::<usize>()
             );
         }
@@ -2786,9 +2777,9 @@ fn tile_columns(
             let step = 1 << key.level;
             for k in 0..SIDE * SIDE {
                 let at = o + IVec2::new((k % SIDE - BORDER) * step + step / 2, (k / SIDE - BORDER) * step + step / 2);
-                if let Some(col) = saved.get(&(at.y, at.x)) {
+                if let Some(col) = saved.get(at.x, at.y) {
                     col.hash(&mut hash);
-                    columns.insert(at, col.clone());
+                    columns.insert(at, Arc::new(col));
                 }
             }
             return (columns, hash.finish());
@@ -2796,12 +2787,10 @@ fn tile_columns(
         let border = sample_margin(key.level, detail_margin);
         let bounds = |v: i32| v.saturating_sub(border)..=v.saturating_add(key.size()).saturating_add(border - 1);
         let (x_range, z_range) = (bounds(o.x), bounds(o.y));
-        for (&(z, x), col) in saved.range((*z_range.start(), i32::MIN)..=(*z_range.end(), i32::MAX)) {
-            if x_range.contains(&x) {
-                col.hash(&mut hash);
-                columns.insert(IVec2::new(x, z), col.clone());
-            }
-        }
+        saved.each_in(*x_range.start(), *z_range.start(), *x_range.end(), *z_range.end(), |col| {
+            col.hash(&mut hash);
+            columns.insert(IVec2::new(col.x, col.z), Arc::new(col));
+        });
     }
     (columns, hash.finish())
 }
@@ -3069,21 +3058,19 @@ mod tests {
     #[test]
     fn saved_tile_inputs_follow_the_sampling_border() {
         let key = TileKey { level: 2, x: -1, z: 1 };
-        let mut saved = SavedColumns::new();
+        let mut saved = SavedColumns::default();
+        let col = |x, z, light| LodColumn { x, z, y: 40, top: 1, under: 2, light, spans: Vec::new(), removed_scatter: Vec::new() };
         for (x, z) in [(-141, 127), (-140, 116), (-4, 258), (11, 267), (12, 267), (-2, 268)] {
-            saved.insert(
-                (z, x),
-                Arc::new(LodColumn { x, z, y: 40, top: 1, under: 2, light: 0, spans: Vec::new(), removed_scatter: Vec::new() }),
-            );
+            saved.set([(IVec2::new(x, z), Some(&col(x, z, 0)))]);
         }
         let (cols, id) = tile_columns(key, Some(&saved), 1, None);
         assert_eq!(cols.len(), 3);
         for p in [(-140, 116), (-4, 258), (11, 267)] {
             assert!(cols.contains_key(&IVec2::new(p.0, p.1)));
         }
-        saved.remove(&(267, 12));
+        saved.set([(IVec2::new(12, 267), None)]);
         assert_eq!(id, tile_columns(key, Some(&saved), 1, None).1);
-        Arc::make_mut(saved.get_mut(&(267, 11)).unwrap()).light = 10;
+        saved.set([(IVec2::new(11, 267), Some(&col(11, 267, 10)))]);
         assert_ne!(id, tile_columns(key, Some(&saved), 1, None).1);
     }
 

@@ -58,8 +58,7 @@ const EMPTY_KEPT: u32 = 9;
 /// Whether any column of the cell `cx`, `cz` of `level` is saved.
 fn any_saved(saved: &SavedColumns, level: u32, cx: i32, cz: i32) -> bool {
     let s = 1 << level;
-    let (x0, z0) = (cx * s, cz * s);
-    (z0..z0 + s).any(|z| saved.range((z, x0)..(z, x0 + s)).next().is_some())
+    saved.any_in(cx * s, cz * s, s, s)
 }
 
 enum Entry {
@@ -130,7 +129,7 @@ impl Merged {
     /// The cell `cx`, `cz` of `level` (cells of 2^level blocks) from `saved` at `version`.
     pub(super) fn get(&self, saved: &SavedColumns, fill: &[f32], version: u64, level: u32, cx: i32, cz: i32) -> Option<Arc<LodColumn>> {
         if level == 0 {
-            return saved.get(&(cz, cx)).cloned();
+            return saved.get(cx, cz).map(Arc::new);
         }
         let key = (level, cx, cz);
         if level >= KEPT
@@ -274,14 +273,18 @@ mod tests {
         })
     }
 
+    fn put(saved: &mut SavedColumns, c: Arc<LodColumn>) {
+        saved.set([(glam::IVec2::new(c.x, c.z), Some(&*c))]);
+    }
+
     #[test]
     fn a_thin_wall_survives_every_level() {
         // One column of sixteen has a wall from 65 to 80: the level-2 cell over them keeps it.
-        let mut saved = SavedColumns::new();
+        let mut saved = SavedColumns::default();
         for x in 0..4 {
             for z in 0..4 {
                 let wall: &[(i32, i32, u32)] = if x == 1 && z == 2 { &[(65, 80, 7)] } else { &[] };
-                saved.insert((z, x), col(x, z, 64, wall));
+                put(&mut saved, col(x, z, 64, wall));
             }
         }
         let merged = Merged::default();
@@ -310,8 +313,8 @@ mod tests {
 
     #[test]
     fn a_change_after_a_job_took_its_columns_is_not_lost() {
-        let mut saved = SavedColumns::new();
-        saved.insert((0, 0), col(0, 0, 64, &[(65, 66, 3)]));
+        let mut saved = SavedColumns::default();
+        put(&mut saved, col(0, 0, 64, &[(65, 66, 3)]));
         let merged = Merged::default();
         merged.forget(0, 0, 5, 4);
         // A job with columns from version 4 makes the cell but does not keep it.
