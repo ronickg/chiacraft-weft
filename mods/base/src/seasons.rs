@@ -75,8 +75,16 @@ fn mc_foliage() -> Vec<(u32, u32, u32)> {
     ]
     .into_iter()
     .map(|(b, f, g)| (b.id(), f, g))
+    .chain(MC_OTHER_MODS.iter().filter_map(|&(name, f, g)| Biome::lookup(name).map(|id| (id, f, g))))
     .collect()
 }
+
+/// Other mods' biomes that Minecraft's import gives Minecraft's (`mcimport::map::biome`), with that
+/// biome's fixed colours (its `effects` in 1.21.1's `worldgen/biome/*.json`): badlands, wooded and
+/// eroded badlands are `animals:red_dunes`, their grass 0x90814d and foliage 0x9e814d, not the
+/// colormaps (lod-ab 11-28: vd3b's wooded badlands hill dark olive-brown, ours green). Left out
+/// when the mod isn't there.
+const MC_OTHER_MODS: [(&str, u32, u32); 1] = [("animals:red_dunes", 0x9e814d, 0x90814d)];
 
 pub fn register(r: &mut Registry) {
     r.config(&MC_LEAF_COLOURS).choice(0, &["off", "on"]).world();
