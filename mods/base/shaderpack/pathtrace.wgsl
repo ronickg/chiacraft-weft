@@ -1608,6 +1608,12 @@ fn cs_trace(@builtin(global_invocation_id) id: vec3<u32>) {
             case 6u: { out = albedo * pt_cached(h.world, ng, dist, pt_noise(px + vec2(3.0, 11.0))).rgb; }
             // 14: the lightmap's block light at the surface (as light, without the texture).
             case 14u: { out = block; }
+            // 17 and 18 outside plain (remix-gap row 39: what lights the nave's shade), as light
+            // without the texture, at a quarter so the sun stays under white: 17 the indirect light
+            // as used (the bounce met, or the sky's for a ray that gets out), 18 the rest of the
+            // world's light (`lit - sky_part`: the sun, the lightmap's block light, the floor).
+            case 17u: { out = indirect * 0.25; }
+            case 18u: { out = (lit - sky_part) * 0.25; }
             // 19: the lamps' light as traced (`core:pt_emissive`; the lightmap's where none reaches).
             case 19u: { out = direct; }
             // 20: the draws the lamps' reservoir stood for (ReSTIR): black 0, white `PT_RES_CAP`.
