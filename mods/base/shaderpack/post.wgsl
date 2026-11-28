@@ -102,7 +102,15 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
             if bliss_chain() && !remix_grade() {
                 // Bliss's order: the curve first, then the sharpening on display values.
                 let lit = hdr_light(color.rgb, in.uv, pass_);
-                color = vec4(sharpen_display(first.scene, in.uv, lit, finish_picture(lit)), 1.0);
+                if look_opt(OPT_SHARPEN_FIRST, 1.0) < 1.5 {
+                    // Bliss's order: sharpened on the curve's output, saturated after.
+                    FINISH_SATURATE = false;
+                    let sharp = sharpen_display(first.scene, in.uv, lit, finish_picture(lit));
+                    FINISH_SATURATE = true;
+                    color = vec4(clamp(bliss_saturate(sharp), vec3(0.0), vec3(1.0)), 1.0);
+                } else {
+                    color = vec4(sharpen_display(first.scene, in.uv, lit, finish_picture(lit)), 1.0);
+                }
             } else {
                 color = vec4(finish_picture(hdr_light(color.rgb + sharpen_delta(first.scene, in.uv), in.uv, pass_)), 1.0);
             }
