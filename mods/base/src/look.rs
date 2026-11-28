@@ -187,7 +187,8 @@ pub static LOOK_CAVE_FOG: Config<f32> = Config::named("look_cave_fog");
 /// A test switch for the A/B sheets against RTX Remix (0 as made, never shipped as a look), in place
 /// of the Bliss chain's exposure and curve (`look.wgsl`'s `remix_grade`): 1 the demo's own grade (its
 /// auto exposure, local tonemap and BakingLab's ACES with its rtx.conf numbers; stage B, 11-27), 2 the
-/// first try (path tracing stage 3, 11-26).
+/// first try (path tracing stage 3, 11-26), 3 as 1 without the local tonemap (remix-gap row 39: how
+/// much of the lifted shade it gives).
 pub static LOOK_REMIX_GRADE: Config<f32> = Config::named("look_remix_grade");
 /// With `look_remix_grade` 1: our light's units in Remix's, as EV (6.5 as made), fitted on the demo's
 /// frames: Remix clamps the view's mean in its own units before exposing it.
@@ -405,7 +406,7 @@ pub fn register(r: &mut Registry) {
     crate::developer::page(r.config(&LOOK_RAIN_DARK).float(0.0, 0.0, 1.0));
     crate::developer::page(r.config(&LOOK_RAIN_MIRROR).float(1.0, 0.0, 1.0));
     crate::developer::page(r.config(&LOOK_CAVE_FOG).float(1.0, 0.0, 1.0));
-    crate::developer::page(r.config(&LOOK_REMIX_GRADE).float(0.0, 0.0, 2.0));
+    crate::developer::page(r.config(&LOOK_REMIX_GRADE).float(0.0, 0.0, 3.0));
     // 6.5: fitted on the demo's day frames (r1, 11-27: cherry -10 and cathedral -14 luma at 6, the
     // picture doubling a step there, where the demo's day sits past its +1.5 EV clamp).
     crate::developer::page(r.config(&LOOK_REMIX_UNITS).float(6.5, -16.0, 16.0));
