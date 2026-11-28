@@ -403,7 +403,7 @@ pub fn register(r: &mut Registry) {
     crate::developer::page(r.config(&LOOK_AIR_HAZE).float(1.0, 0.0, 4.0));
     crate::developer::page(r.config(&LOOK_FOG_AMT).float(1.0, 0.0, 4.0));
     crate::developer::page(r.config(&LOOK_FOG_SKY).float(1.0, 0.0, 4.0));
-    crate::developer::page(r.config(&LOOK_ATM_MULTI).float(1.0, 0.0, 4.0));
+    crate::developer::page(r.config(&LOOK_ATM_MULTI).float(1.0, 0.0, 200.0));
     crate::developer::page(r.config(&LOOK_MIST_CLOCK).float(0.0, 0.0, 3.0));
     crate::developer::page(r.config(&LOOK_BLISS).bool(true));
     r.client_frame(|_| {
