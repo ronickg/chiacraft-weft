@@ -1319,6 +1319,13 @@ Leads from m1, after a look in the region files:
         rows (dawn, cathedral, hl) rerun on it once lod-ab says it's ready.
         Bliss half: only after lod-ab says ready, robocopy E:\stageA\lodab_mcserver3\world to E:\stageA\demo_world_gen3_full and
         point BLISS_WORLD there (a client writes to any world it opens; the pregen and import use that folder until then).
+      - **hl2 (11-28, 747e7d9c7, chain_gf, no device loss; hl2/sheets/hl2_split.png, posted): the smudge is fbm 2's, sun-lit.**
+        East pose, `look_cloud_fbm` 2, mean rgb over the blob (x 800-940, y 740-840 of 1920x1080): as is 171 170 168, sun
+        alone (debug 24) 165 159 154, sky alone (debug 25) 133 155 175. Debug 12 puts it in layer 0 (red), part opaque: a
+        thin smooth sheet just above the water, lit mostly by the sun, the water showing through it (hence its grey-olive).
+        Its light is Bliss's method; its shape is fbm 2's density (no detail erosion, so no grain at the rims). The shipped
+        `look_cloud_fbm` 1 draws none at this pose (hl `_new`). Closed for the shipped look: lod-ab's smudge came from an
+        fbm-2 run. `/ambient force` works under spectator: 0 soarers, 0 gulls all run (fish 0 jumps).
       - **sk (chain_gd, after hl's retry):** the shipped noise's skies, ours only, as cs3 ran it: cs3's 24 noon skies (for
         cloudstats against cs3 Bliss) and its 3 spots x 2 yaws at 500, 1000 and 12000.
         **Result (747e7d9c7, 42 shots, sk/sheets, posted):** cloudstats over cs3's 24 noon skies, Bliss / ours: cover
