@@ -21,6 +21,15 @@ fn in_liquid() -> bool {
 }
 
 // How hard it rains, 0..1 (the engine puts it beside the fog's color).
+// `base:look_remix_rain` (option 148, 0 as made): rain as the RTX Remix mod's (remix_source_diff
+// "Rain"; Apache-2.0, see NOTICE): `LightManager.java:95-100, 1099-1122` dims the sun to 0.25 % of
+// clear in rain (0.075 of 30), and the mod has no wet, puddle or material change at all, so here no
+// Bliss wetness (`rain_on_ground`, `rain_smooth`) and the sun's light (`palette().sun`) times
+// mix(1, 0.0025, rain). Remix's overcast dome (mean (0.239, 0.269, 0.311) x 3) is not here yet.
+const OPT_REMIX_RAIN: u32 = 148u;
+fn remix_rain_on() -> bool {
+    return fantasy_opt(OPT_REMIX_RAIN) > 0.5;
+}
 fn rain_amount() -> f32 {
     // None in the calm-and-dry pipelines (`DRY`: the engine draws with them only when it is 0).
     if DRY {
@@ -44,6 +53,9 @@ fn ground_wet() -> f32 {
 // traced, the ground stayed dry and bright in the rain, w27).
 fn rain_on_ground(c_in: vec3<f32>, n: vec3<f32>, rel: vec3<f32>, pos: vec3<f32>, sky: f32, leafy: bool) -> vec3<f32> {
     var c = c_in;
+    if remix_rain_on() {
+        return c;
+    }
     // Bliss's rain (as made, `base:look_rain_dark` 0): the ground is not darkened, only smoothed:
     // all_solid's smoothness goes to at least the rain's (rainStrength x noPuddleAreas x its sky
     // light past 0.9), so the face mirrors the sky by Schlick's Fresnel at F0 0.02, sharper the
@@ -143,6 +155,9 @@ fn bliss_map_sky(dir: vec3<f32>) -> vec3<f32> {
     return mix(vec3(dot(c, vec3(0.333)) * 0.5), c, k);
 }
 fn rain_smooth(sky: f32, pos: vec3<f32>) -> f32 {
+    if remix_rain_on() {
+        return 0.0;
+    }
     return rain_amount() * rain_fog_at(pos.y) * clamp((sky - 0.9) * 10.0, 0.0, 1.0);
 }
 
@@ -1430,6 +1445,9 @@ var<private> PAL_READ: bool = false;
 fn palette() -> Palette {
     if !PAL_READ {
         PAL = palette_now();
+        if remix_rain_on() {
+            PAL.sun *= mix(1.0, 0.0025, rain_amount());
+        }
         PAL_READ = true;
     }
     return PAL;
