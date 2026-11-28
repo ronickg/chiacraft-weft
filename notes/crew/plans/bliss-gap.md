@@ -1245,6 +1245,16 @@ Leads from m1, after a look in the region files:
       shaders"), so slot 96 read missing in both shots (pairs differ by ~1 level, frame noise). The pre-merge branch now carries
       the engine part of 2121cc404 (848f2e9ef, 192 options); rows 1-3 rerun in one launch (fr2, chain_ft). Every run's proof
       now greps "only the first".
+    - **rf sheets (11-28, valid: iris.properties enableShaders=true; rf/sheets, sent to Ronald).** The Manager's rows from them:
+      - **Water shadow (coast), ahead of any mist tuning:** our near water has a hard-edged dark shadow (about x 1300-1550,
+        y 650-1000); Bliss keeps the water under even haze. Debug run cw queued after fr2 (chain_fu): views 0/7/1/3/4/5, to tell a
+        surface shadow from the fog's.
+      - **Far land is not like for like (dawn, cathedral):** both draw 16 chunks near (Bliss options.txt renderDistance:16, ours
+        --view 16); past that Bliss draws DH at 256 chunks (DistantHorizons.toml lodChunkRenderDistanceRadius = 256) of the real
+        world, ours our LOD (coarse block steps on the pre-merge build; on the merged branch the pack's far tiles aren't drawn yet).
+        Noted on both sheets. Tune mist and haze on near land only until lod-ab's far tiles are in.
+      - **Noon sun:** ours a crisp disc and wide halo, Bliss's softer inside cloud. Check disc size and bloom alone once the clouds
+        match (after rows 2 and 4a).
     - **rf (11-28): the Bliss half was void.** Iris had shaders off (enableShaders=false in the shared bliss212 instance,
       left by a vanilla run), so it rendered vanilla Minecraft. bliss_run.sh now turns them on in every non-vanilla run and
       records iris.properties with the shots. Rerun chain_fr; the void shots are in rf/bliss_void_vanilla.
