@@ -3207,8 +3207,8 @@ fn bc_sky_read() -> vec3<f32> {
 // Minecraft mod's own opaque cloud meshes (NVIDIAGameWorks/rtx-remix-minecraft, Apache-2.0;
 // `CloudPlacement.java`, `CloudMeshGenerator.java`, `CloudRenderer.java`, remix_source_diff
 // "Clouds"). One cloud in 7 of every 8 cells of 168 blocks, out to 1152 blocks; each a puff of
-// 103 x 55 x 91 blocks scaled 1.625-2.275, its box centred 40-100 above vanilla's cloud height
-// (192.33), empty below 12 % of its height and round on top, dropped with distance for the earth's
+// 102 x 55 x 90 blocks scaled 1.625-2.275, anchored anywhere in its cell 40-100 above vanilla's
+// cloud height (192.33) with its box 5 x scale above the anchor, empty below 12 % of its height and round on top, dropped with distance for the earth's
 // curve (radius 8000); opaque, albedo 0.99, roughness 1, lit by the sun and the sky, undersides
 // softened by subsurface diffusion. Ours: a density field of that placement and size (an ellipsoid
 // shaped by value noise in place of the mod's Perlin-Worley meshed by marching cubes), marched to
@@ -3235,40 +3235,56 @@ fn remix_fade(dh: f32) -> f32 {
     let far = chunks * 16.0;
     return 1.0 - smoothstep(0.7 * far, 0.8 * far, dh);
 }
-// The cloud of world cell `cell` as seen from `eye` (world, its curve drop): centre, half size, a
-// seed for its noise, w 1 where the cell has one.
+// Remix's curve drop at horizontal distance² `d2` (`CloudRenderer.updateTransform`: R - sqrt(R² - d²),
+// d clamped to R).
+fn rc_drop(d2: f32) -> f32 {
+    let r2 = RC_CURVE_R * RC_CURVE_R;
+    return RC_CURVE_R - sqrt(r2 - min(d2, r2));
+}
+// The cloud of world cell `cell` as seen from `eye` (world, its curve drop): its box's centre, half
+// size, a seed for its noise, w 1 where the cell has one. As `CloudPlacement.forEachVisible`: the
+// anchor anywhere in its cell (offset unit x 168 in x and z, not near the cell's middle), 40-100
+// above the cloud height, scale 1.625-2.275; the mesh's box (`CloudMeshGenerator` ORIGIN and STEP:
+// x -51..51, y -22.5..32.5, z -45..45 before scale) sits 5 x scale above that anchor.
 fn rc_cloud(cell: vec2<i32>, eye: vec3<f32>) -> array<vec4<f32>, 2> {
     let h0 = hash3(vec3(cell.x, 17, cell.y));
     let h1 = hash3(vec3(cell.x, 29, cell.y));
-    let jx = hash3(vec3(cell.x, 43, cell.y)) - 0.5;
-    let jz = hash3(vec3(cell.x, 57, cell.y)) - 0.5;
+    let ux = hash3(vec3(cell.x, 43, cell.y));
+    let uz = hash3(vec3(cell.x, 57, cell.y));
     let here = select(0.0, 1.0, hash3(vec3(cell.x, 71, cell.y)) < 0.875);
     let k = mix(1.625, 2.275, h1);
-    let xz = (vec2<f32>(cell) + 0.5 + vec2(jx, jz) * 0.4) * RC_CELL;
+    let xz = (vec2<f32>(cell) + vec2(ux, uz)) * RC_CELL;
     let d = xz - eye.xz;
-    let y = RC_BASE_Y + mix(40.0, 100.0, h0) - dot(d, d) / (2.0 * RC_CURVE_R);
-    return array<vec4<f32>, 2>(vec4(xz.x, y, xz.y, here), vec4(vec3(51.5, 27.5, 45.5) * k, h0 * 97.0 + h1 * 31.0));
+    let y = RC_BASE_Y + mix(40.0, 100.0, h0) - rc_drop(dot(d, d)) + 5.0 * k;
+    return array<vec4<f32>, 2>(vec4(xz.x, y, xz.y, here), vec4(vec3(51.0, 27.5, 45.0) * k, h0 * 97.0 + h1 * 31.0));
 }
-// The clouds' density at world `p` (positive inside): the nearest four cells' clouds.
+// The clouds' density at world `p` (positive inside): the clouds of the 3 x 3 cells around p's own.
+// An anchor may sit anywhere in its cell and a cloud reaches up to its box's half size (116 blocks at
+// the largest scale; the shape is clamped inside it, as the mod's mesh fades out at its grid's edge),
+// so the cells beside p's own are all that can reach it.
 fn rc_density(p: vec3<f32>, eye: vec3<f32>) -> f32 {
-    let base = vec2<i32>(floor(p.xz / RC_CELL - 0.5));
+    let base = vec2<i32>(floor(p.xz / RC_CELL)) - vec2(1);
     var best = -1.0;
-    for (var i = 0; i < rolled(4); i++) {
-        let c = rc_cloud(base + vec2(i % 2, i / 2), eye);
+    for (var i = 0; i < rolled(9); i++) {
+        let c = rc_cloud(base + vec2(i % 3, i / 3), eye);
         if c[0].w < 0.5 {
             continue;
         }
         let q = (p - c[0].xyz) / c[1].xyz;
+        let r = length(q);
+        if r >= 1.0 {
+            continue;
+        }
         // Flat-based: nothing below 12 % of the box's height, a round top. The surface sits at
         // 0.55 of the box (not its edge) so neighbouring cells' puffs keep sky between them, as
         // Remix's marching-cubes clouds do (1.0 merged them into one sheet overhead).
         let h = q.y * 0.5 + 0.5;
-        var d = 0.55 - length(q) - (1.0 - smoothstep(0.12, 0.3, h)) * 0.6;
+        var d = 0.55 - r - (1.0 - smoothstep(0.12, 0.3, h)) * 0.6;
         if d > -0.3 {
             let sp = (p + vec3(c[1].w)) / 26.0;
             d += (noise3(sp) - 0.5) * 0.7 + (noise3(sp * 2.9) - 0.5) * 0.3;
         }
-        best = max(best, d);
+        best = max(best, min(d, 1.0 - r));
     }
     return best;
 }
@@ -3276,8 +3292,10 @@ fn rc_density(p: vec3<f32>, eye: vec3<f32>) -> f32 {
 // what shows through (0 on a cloud: they are opaque).
 fn remix_clouds(dir: vec3<f32>, far: f32, dither: f32) -> vec4<f32> {
     let eye = scene.eye.xyz;
-    let lo = RC_BASE_Y + 40.0 - 62.0 - RC_REACH * RC_REACH / (2.0 * RC_CURVE_R);
-    let hi = RC_BASE_Y + 100.0 + 62.0;
+    // The boxes' span: the lowest anchor less 22.5 x the largest scale and the far drop, the highest
+    // plus 32.5 x it.
+    let lo = RC_BASE_Y + 40.0 - 52.0 - rc_drop(RC_REACH * RC_REACH);
+    let hi = RC_BASE_Y + 100.0 + 74.0;
     var t0 = 0.0;
     var t1 = min(far, RC_REACH / max(length(dir.xz), 1e-3));
     if abs(dir.y) > 1e-5 {
@@ -3350,8 +3368,8 @@ fn remix_cloud_shadow(rel: vec3<f32>) -> f32 {
     }
     let eye = scene.eye.xyz;
     let p0 = eye + rel;
-    let lo = RC_BASE_Y + 40.0 - 62.0;
-    let hi = RC_BASE_Y + 100.0 + 62.0;
+    let lo = RC_BASE_Y + 40.0 - 52.0 - rc_drop(RC_REACH * RC_REACH);
+    let hi = RC_BASE_Y + 100.0 + 74.0;
     let ta = max((lo - p0.y) / l.y, 0.0);
     let tb = (hi - p0.y) / l.y;
     var sum = 0.0;
