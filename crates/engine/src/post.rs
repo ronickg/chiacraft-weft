@@ -894,7 +894,10 @@ impl Post {
             && p.size == (w, h)
             && p.levels == levels
         {
-            p.glow_down.drain(..).chain(p.glow_up.drain(..)).for_each(|t| gpu.destroy_texture(t.0));
+            p.glow_down
+                .drain(..)
+                .chain(p.glow_up.drain(..))
+                .for_each(|t| gpu.destroy_texture(t.0));
             if glow {
                 let mut make = |size: (u32, u32), label: &str| {
                     let t = gpu.create_texture(
@@ -945,17 +948,8 @@ impl Post {
         } else {
             (Vec::new(), Vec::new())
         };
-        self.pyramid = Some(Pyramid {
-            size: (w, h),
-            down,
-            up,
-            exposure: e.map(|t| (t.0, t.1)),
-            flip: 0,
-            levels,
-            fresh: true,
-            glow_down,
-            glow_up,
-        });
+        self.pyramid =
+            Some(Pyramid { size: (w, h), down, up, exposure: e.map(|t| (t.0, t.1)), flip: 0, levels, fresh: true, glow_down, glow_up });
         self.last_frame = None;
     }
 

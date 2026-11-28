@@ -2233,7 +2233,10 @@ impl WorldRenderer {
                 | 1 << 24
                 | 4 << 25;
             // No texture (the high 32 bits 0): the light keeps the lightmap's colour.
-            self.body_lights.entry(p >> 4).or_default().push(u64::from(w));
+            self.body_lights
+                .entry(p >> 4)
+                .or_default()
+                .push(u64::from(w));
         }
         self.lights_dirty = true;
     }
@@ -3432,7 +3435,15 @@ const RETIRE_FRAMES: u8 = 3;
 impl Occlusion {
     /// Without its shader nothing opaque would get drawn, so it is a reason not to start.
     fn new(gpu: &mut dyn Backend, assets: &crate::assets::Assets) -> Result<Occlusion, String> {
-        Ok(Occlusion { on: true, pipes: Some(Self::pipes(gpu, assets)?), depths: None, now: None, last: None, atmosphere_depth: None, retired: Vec::new() })
+        Ok(Occlusion {
+            on: true,
+            pipes: Some(Self::pipes(gpu, assets)?),
+            depths: None,
+            now: None,
+            last: None,
+            atmosphere_depth: None,
+            retired: Vec::new(),
+        })
     }
 
     fn pipes(gpu: &mut dyn Backend, assets: &crate::assets::Assets) -> Result<[PipelineId; 3], String> {

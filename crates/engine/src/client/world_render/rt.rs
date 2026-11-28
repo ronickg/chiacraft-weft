@@ -364,7 +364,10 @@ fn pt_cache_key() -> u64 {
     pt_lamp_reach().to_bits().hash(&mut h);
     pt_emissive().to_bits().hash(&mut h);
     for name in crate::packs::pack_options() {
-        crate::config::by_name(&name).map_or(0.0, crate::config::get).to_bits().hash(&mut h);
+        crate::config::by_name(&name)
+            .map_or(0.0, crate::config::get)
+            .to_bits()
+            .hash(&mut h);
     }
     h.finish()
 }
@@ -1046,8 +1049,12 @@ impl WorldRenderer {
                     l.destroy(gpu);
                 }
                 let cap = n.next_power_of_two();
-                self.pt_lights =
-                    Some(RtLights { buffer: gpu.create_buffer(cap * 4, usage::STORAGE, "path traced lights"), words: cap, made: 0, reach: 1.0 });
+                self.pt_lights = Some(RtLights {
+                    buffer: gpu.create_buffer(cap * 4, usage::STORAGE, "path traced lights"),
+                    words: cap,
+                    made: 0,
+                    reach: 1.0,
+                });
             }
             let l = self.pt_lights.as_mut().unwrap();
             gpu.write_buffer(l.buffer, 0, bytemuck::cast_slice(&words));
