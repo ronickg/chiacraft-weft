@@ -1245,6 +1245,16 @@ Leads from m1, after a look in the region files:
       shaders"), so slot 96 read missing in both shots (pairs differ by ~1 level, frame noise). The pre-merge branch now carries
       the engine part of 2121cc404 (848f2e9ef, 192 options); rows 1-3 rerun in one launch (fr2, chain_ft). Every run's proof
       now greps "only the first".
+    - **fr2 (11-28, pre-merge 848f2e9ef, no "only the first"; fr2/ours, sheets in fr2/sheets):**
+      - Row 1 **closed**: noon's 15 px fold amplitude (sky, top third) 0.313 as made → 0.006 with `look_fog_px` 1; lag-15
+        correlation 0.05 → −0.17 (no lattice). Coast morning shows none either way (0.06 / 0.05).
+      - Row 2 **closed**: a x8 high-pass round the sun (row2_sun_highpass_x8.png) shows, as made, small hard-edged faint cloud
+        cut-outs beside the disc; the Bliss cut turns them into soft faint cloud, cut + span leaves none. Edge energy 1.60 → 1.33
+        → 1.18. The bright ring at the disc itself is the same in all three: it is the sun's own disc and bloom (the noon sun row).
+      - Row 3: Bliss's sky reflection makes the wall's mid-tones 1-3 levels bluer (mean +1.5 +2.3 +2.8), not less; neither
+        shot shows a cyan cast at this pose. Bliss's method kept as the default; no Bliss shot of this wall exists to score it
+        against, so it stays open until a Bliss slate pair (rf3 or later).
+      - Not in fr2: the slate script's `base:pom_test` fill is unknown on this build (one strip of wall missing, no effect).
     - **rf sheets (11-28, valid: iris.properties enableShaders=true; rf/sheets, sent to Ronald).** The Manager's rows from them:
       - **Water shadow (coast), ahead of any mist tuning:** our near water has a hard-edged dark shadow (about x 1300-1550,
         y 650-1000); Bliss keeps the water under even haze. Debug run cw queued after fr2 (chain_fu): views 0/7/1/3/4/5, to tell a
