@@ -758,11 +758,26 @@ pub trait Backend: Send {
         self.warm_pipelines(descs);
         0
     }
+    /// `warm_pipelines_behind` (or, not `behind`, `warm_pipelines`) for pipelines of which some draw
+    /// into extra color images (`create_pipeline_mrt`): `extras[i]` for `descs[i]`, none where empty
+    /// or missing. A backend without extra images warms them as plain ones.
+    fn warm_pipelines_with(&mut self, descs: &[PipelineDesc], extras: &[&[Format]], behind: bool) -> u64 {
+        let _ = extras;
+        if behind {
+            self.warm_pipelines_behind(descs)
+        } else {
+            self.warm_pipelines(descs);
+            0
+        }
+    }
     /// Whether the batch `warm_pipelines_behind` gave `ticket` for is still compiling; call it
     /// now and then (each frame), which also keeps every finished batch.
     fn warming(&mut self, _ticket: u64) -> bool {
         false
     }
+    /// The batch `warm_pipelines_behind` gave `ticket` for starts no further pipeline (those it is
+    /// at finish, and what they compiled is kept): it was for a shader no longer wanted.
+    fn cancel_warm(&mut self, _ticket: u64) {}
     /// Compiles `desc` on another thread into the kept shaders (`BackendDesc::cache`), so that
     /// `create_compute` of it later takes no time: a phone's driver needs most of a minute over a
     /// big shader. Without a cache of its own a backend compiles nothing ahead.

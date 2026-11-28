@@ -108,56 +108,61 @@ pub fn rt_setting() -> bool {
     on("core:rt_shadows") || on("core:rt_reflections") || on("core:path_traced")
 }
 
-/// The path tracer's pipelines (`pathtrace.wgsl` in the shader pack, with the world's traced
-/// prelude): its compute, and the composite drawing its pixels over the world's image.
-pub(super) fn pt_pipelines(gpu: &mut dyn Backend, assets: &crate::assets::Assets) -> Option<[PipelineId; 4]> {
-    let shader = match crate::packs::world_side_shader(assets, "pathtrace.wgsl", crate::gpu_layout::PT_DECLS)? {
-        Ok(s) => s,
+/// The path tracer's shader (`pathtrace.wgsl` in the shader pack, with the world's traced
+/// prelude, which must be set), or None without one.
+pub(super) fn pt_shader(assets: &crate::assets::Assets) -> Option<Shader> {
+    match crate::packs::world_side_shader(assets, "pathtrace.wgsl", crate::gpu_layout::PT_DECLS)? {
+        Ok(s) => Some(s),
         Err(e) => {
             log::error!("path tracer: {}", e.0);
-            return None;
+            None
         }
+    }
+}
+
+/// The path tracer's compute entries: the trace, then the radiance cache.
+pub(super) const PT_COMPUTES: [(&str, &str); 2] = [("path trace", "cs_trace"), ("radiance cache", "cs_cache")];
+
+/// The path tracer's draws: the composite (the world's image, then the light for the denoisers:
+/// diffuse in the motion slot, specular) and the finish. With their extra color images.
+pub(super) fn pt_descs(shader: &Shader) -> [(PipelineDesc<'_>, &'static [Format]); 2] {
+    let desc = |label, fragment, motion| PipelineDesc {
+        label,
+        shader,
+        vertex: "vs_pt",
+        fragment: Some(fragment),
+        color: Some(crate::post::world_format()),
+        depth: None,
+        blend: Blend::None,
+        cull_back: false,
+        topology: Topology::Triangles,
+        motion,
     };
+    [
+        (desc("path trace composite", "fs_pt", true), &[Format::Rgba16Float]),
+        (desc("path trace finish", "fs_pt_finish", false), &[]),
+    ]
+}
+
+/// The path tracer's pipelines (`pt_shader`): its compute, and the composite drawing its pixels
+/// over the world's image.
+pub(super) fn pt_pipelines(gpu: &mut dyn Backend, assets: &crate::assets::Assets) -> Option<[PipelineId; 4]> {
+    let shader = pt_shader(assets)?;
+    let [(composite, extra), (finish, _)] = pt_descs(&shader);
     let cs = gpu
-        .create_compute(&ComputeDesc { label: "path trace", shader: &shader, entry: "cs_trace" })
+        .create_compute(&ComputeDesc { label: PT_COMPUTES[0].0, shader: &shader, entry: PT_COMPUTES[0].1 })
         .map_err(|e| log::error!("path tracer: {}", e.0))
         .ok()?;
-    // The world's image, then the light for the denoisers: diffuse (the motion slot), specular.
     let fs = gpu
-        .create_pipeline_mrt(
-            &PipelineDesc {
-                label: "path trace composite",
-                shader: &shader,
-                vertex: "vs_pt",
-                fragment: Some("fs_pt"),
-                color: Some(crate::post::world_format()),
-                depth: None,
-                blend: Blend::None,
-                cull_back: false,
-                topology: Topology::Triangles,
-                motion: true,
-            },
-            &[Format::Rgba16Float],
-        )
+        .create_pipeline_mrt(&composite, extra)
         .map_err(|e| log::error!("path tracer composite: {}", e.0))
         .ok();
     let resolve = gpu
-        .create_compute(&ComputeDesc { label: "radiance cache", shader: &shader, entry: "cs_cache" })
+        .create_compute(&ComputeDesc { label: PT_COMPUTES[1].0, shader: &shader, entry: PT_COMPUTES[1].1 })
         .map_err(|e| log::error!("path tracer cache: {}", e.0))
         .ok();
     let finish = gpu
-        .create_pipeline(&PipelineDesc {
-            label: "path trace finish",
-            shader: &shader,
-            vertex: "vs_pt",
-            fragment: Some("fs_pt_finish"),
-            color: Some(crate::post::world_format()),
-            depth: None,
-            blend: Blend::None,
-            cull_back: false,
-            topology: Topology::Triangles,
-            motion: false,
-        })
+        .create_pipeline(&finish)
         .map_err(|e| log::error!("path tracer finish: {}", e.0))
         .ok();
     match (fs, resolve, finish) {
@@ -171,21 +176,20 @@ pub(super) fn pt_pipelines(gpu: &mut dyn Backend, assets: &crate::assets::Assets
     }
 }
 
-/// The path tracer's G-buffer pipelines from the world shader (its `fs_gb_opaque`, `fs_gb_cutout`):
-/// faces opaque, faces cutout, quads opaque, quads cutout, each drawing where the world's depth is
-/// its own (Equal, no write) into the albedo (Rgba8 sRGB), normal (Rgba16F, the motion slot) and
-/// spec (Rgba8 sRGB) images. None without those entries.
-pub(super) fn gb_pipelines(gpu: &mut dyn Backend, shader: &Shader) -> Option<[PipelineId; 4]> {
+/// The G-buffer pipelines' descriptions (`gb_pipelines`), with their extra color image; empty
+/// without the pack's `fs_gb_opaque`.
+pub(super) fn gb_descs(shader: &Shader) -> Vec<(PipelineDesc<'_>, &'static [Format])> {
     if !crate::packs::pack_uses("world.wgsl", "fs_gb_opaque") {
-        return None;
+        return Vec::new();
     }
-    let mut made = Vec::with_capacity(4);
-    for (label, vs, fs) in [
+    [
         ("faces G-buffer", "vs_face", "fs_gb_opaque"),
         ("faces cutout G-buffer", "vs_face", "fs_gb_cutout"),
         ("quads G-buffer", "vs_quad", "fs_gb_opaque"),
         ("quads cutout G-buffer", "vs_quad", "fs_gb_cutout"),
-    ] {
+    ]
+    .into_iter()
+    .map(|(label, vs, fs)| {
         let desc = PipelineDesc {
             label,
             shader,
@@ -198,7 +202,23 @@ pub(super) fn gb_pipelines(gpu: &mut dyn Backend, shader: &Shader) -> Option<[Pi
             topology: Topology::Triangles,
             motion: true,
         };
-        match gpu.create_pipeline_mrt(&desc, &[Format::Rgba8Srgb]) {
+        (desc, &[Format::Rgba8Srgb][..])
+    })
+    .collect()
+}
+
+/// The path tracer's G-buffer pipelines from the world shader (its `fs_gb_opaque`, `fs_gb_cutout`):
+/// faces opaque, faces cutout, quads opaque, quads cutout, each drawing where the world's depth is
+/// its own (Equal, no write) into the albedo (Rgba8 sRGB), normal (Rgba16F, the motion slot) and
+/// spec (Rgba8 sRGB) images. None without those entries.
+pub(super) fn gb_pipelines(gpu: &mut dyn Backend, shader: &Shader) -> Option<[PipelineId; 4]> {
+    let descs = gb_descs(shader);
+    if descs.is_empty() {
+        return None;
+    }
+    let mut made = Vec::with_capacity(4);
+    for (desc, extra) in &descs {
+        match gpu.create_pipeline_mrt(desc, extra) {
             Ok(p) => made.push(p),
             Err(e) => {
                 log::error!("path tracer G-buffer: {}", e.0);
@@ -209,22 +229,18 @@ pub(super) fn gb_pipelines(gpu: &mut dyn Backend, shader: &Shader) -> Option<[Pi
             }
         }
     }
-    Some([made[0], made[1], made[2], made[3]])
+    made.try_into().ok()
 }
 
-/// The opaque depth prepass's pipelines (`WorldRenderer::pre_pipes`): depth alone for faces opaque,
-/// faces cutout (`fs_cutout_depth`, cut as `fs_cutout` cuts), quads opaque, quads cutout; then
-/// `fs_opaque` and `fs_cutout` for the same, tested Equal and writing no depth. The same vertex
-/// entries as the world's pass, so the depths match exactly (as the G-buffer's Equal already
-/// relies on). None without the pack's `fs_cutout_depth`.
-pub(super) fn pre_pipelines(gpu: &mut dyn Backend, shader: &Shader) -> Option<[PipelineId; 8]> {
+/// The depth prepass pipelines' descriptions (`pre_pipelines`); empty without the pack's
+/// `fs_cutout_depth`.
+pub(super) fn pre_descs(shader: &Shader) -> Vec<PipelineDesc<'_>> {
     if !crate::packs::pack_uses("world.wgsl", "fs_cutout_depth") {
-        return None;
+        return Vec::new();
     }
     let lay = Some(DepthState { write: true, compare: Compare::GreaterEqual });
     let equal = Some(DepthState { write: false, compare: Compare::Equal });
-    let mut made = Vec::with_capacity(8);
-    for (label, vs, fs, depth, color) in [
+    [
         ("faces depth", "vs_face", None, lay, false),
         ("faces cutout depth", "vs_face", Some("fs_cutout_depth"), lay, false),
         ("quads depth", "vs_quad", None, lay, false),
@@ -233,20 +249,36 @@ pub(super) fn pre_pipelines(gpu: &mut dyn Backend, shader: &Shader) -> Option<[P
         ("faces cutout on depth", "vs_face", Some("fs_cutout"), equal, true),
         ("quads opaque on depth", "vs_quad", Some("fs_opaque"), equal, true),
         ("quads cutout on depth", "vs_quad", Some("fs_cutout"), equal, true),
-    ] {
-        let desc = PipelineDesc {
-            label,
-            shader,
-            vertex: vs,
-            fragment: fs,
-            color: color.then(crate::post::world_format),
-            depth,
-            blend: Blend::None,
-            cull_back: true,
-            topology: Topology::Triangles,
-            motion: color && crate::post::motion(),
-        };
-        match gpu.create_pipeline(&desc) {
+    ]
+    .into_iter()
+    .map(|(label, vs, fs, depth, color)| PipelineDesc {
+        label,
+        shader,
+        vertex: vs,
+        fragment: fs,
+        color: color.then(crate::post::world_format),
+        depth,
+        blend: Blend::None,
+        cull_back: true,
+        topology: Topology::Triangles,
+        motion: color && crate::post::motion(),
+    })
+    .collect()
+}
+
+/// The opaque depth prepass's pipelines (`WorldRenderer::pre_pipes`): depth alone for faces opaque,
+/// faces cutout (`fs_cutout_depth`, cut as `fs_cutout` cuts), quads opaque, quads cutout; then
+/// `fs_opaque` and `fs_cutout` for the same, tested Equal and writing no depth. The same vertex
+/// entries as the world's pass, so the depths match exactly (as the G-buffer's Equal already
+/// relies on). None without the pack's `fs_cutout_depth`.
+pub(super) fn pre_pipelines(gpu: &mut dyn Backend, shader: &Shader) -> Option<[PipelineId; 8]> {
+    let descs = pre_descs(shader);
+    if descs.is_empty() {
+        return None;
+    }
+    let mut made = Vec::with_capacity(8);
+    for desc in &descs {
+        match gpu.create_pipeline(desc) {
             Ok(p) => made.push(p),
             Err(e) => {
                 log::error!("depth prepass: {}", e.0);
@@ -591,6 +623,9 @@ impl WorldRenderer {
     /// binds it is gone.
     pub fn set_rt(&mut self, gpu: &mut dyn Backend, on: bool) {
         let on = on && self.rt_expand.is_some();
+        if on && !self.rt_wanted {
+            self.pt_wait = Some(std::time::Instant::now());
+        }
         self.rt_wanted = on;
         if (on && self.rt_pack) != self.rt_compiled {
             self.rt_reload = true;
@@ -653,6 +688,9 @@ impl WorldRenderer {
         };
         if !self.rt_compiled || self.buffers.is_none() || gb_size != size {
             return;
+        }
+        if let Some(t) = self.pt_wait.take() {
+            log::info!("path tracer drawing, {:.1} s after the traced scene was switched on", t.elapsed().as_secs_f32());
         }
         let n = size.0 * size.1;
         // On the GPU only, one a frame slot, grown to the world's size: three texels a pixel.
