@@ -306,6 +306,9 @@ pub fn block(mc: &str) -> (Vec<String>, bool) {
         | "light_gray_terracotta" => own_or(&["base:banded_clay", "base:clay"]),
         "snow_block" => one("base:snow"),
         "powder_snow" => own_or(&["base:snow"]),
+        // A lit campfire as Minecraft draws it (the comparison set's `mc_campfire`: its model and
+        // pictures, the RTX demo's braziers), then ours; an unlit one is ours.
+        "campfire" if s.prop("lit") != Some("false") => near(&["base:mc_campfire", "base:campfire"]),
         "snow" => {
             let l = s.prop("layers").unwrap_or("1");
             (vec![format!("base:snow_layer[layers={l}]"), "base:snow_layer".into(), AIR.into()], true)
@@ -835,6 +838,8 @@ mod tests {
         assert_eq!(block("minecraft:infested_stone_bricks").0[0], "base:stone_bricks");
         assert_eq!(block("minecraft:mycelium[snowy=false]").0[0], "base:mycelium");
         assert_eq!(block("minecraft:powder_snow").0, ["base:powder_snow", "base:snow"]);
+        assert_eq!(block("minecraft:campfire[facing=north,lit=true,signal_fire=false,waterlogged=false]").0[0], "base:mc_campfire");
+        assert!(block("minecraft:campfire[facing=north,lit=false,signal_fire=false,waterlogged=false]").0[0].starts_with("base:campfire"));
         assert!(after_1_21_1("minecraft:leaf_litter[facing=east,segment_amount=2]"));
         assert!(after_1_21_1("minecraft:pale_oak_log[axis=y]") && after_1_21_1("minecraft:waxed_oxidized_copper_chest"));
         assert!(
