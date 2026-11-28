@@ -1259,6 +1259,10 @@ Leads from m1, after a look in the region files:
       - **Water shadow (coast), ahead of any mist tuning:** our near water has a hard-edged dark shadow (about x 1300-1550,
         y 650-1000); Bliss keeps the water under even haze. Debug run cw queued after fr2 (chain_fu): views 0/7/1/3/4/5, to tell a
         surface shadow from the fog's.
+        cw (11-28, 848f2e9ef): inconclusive. The water's pixels skip the debug views (world.wgsl's debug returns are on the
+        land's path; the patch reads the same 66-70 grey in views 0, 1 and 7), so they can't split the patch. The land views
+        do show the low 7:00 sun ahead casting the wooded hill's long shadow toward the camera. cw2 (chain_fy, after hl) splits
+        the water's own parts in one launch: as made / screen reflections off / shadows off / Bliss mirror / both off.
       - **Far land is not like for like (dawn, cathedral):** both draw 16 chunks near (Bliss options.txt renderDistance:16, ours
         --view 16); past that Bliss draws DH at 256 chunks (DistantHorizons.toml lodChunkRenderDistanceRadius = 256) of the real
         world, ours our LOD (coarse block steps on the pre-merge build; on the merged branch the pack's far tiles aren't drawn yet).
