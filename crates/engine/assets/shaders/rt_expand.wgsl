@@ -40,25 +40,12 @@ fn cs_expand(@builtin(global_invocation_id) id: vec3<u32>) {
             c3 = quad_pos(records[r * 8u + 3u]);
         }
         default: {
-            let w0 = records[r * 4u];
-            let w2 = records[r * 4u + 2u];
-            let w3 = records[r * 4u + 3u];
-            let d = lod_dir(w0);
-            if d == LOD_FACE_GRID {
-                // A smooth tile's cell (none in chiacraft): left out, a corner that is not a
-                // number makes the triangles inactive.
-                c0 = vec3(nan());
-                c1 = c0;
-                c2 = c0;
-                c3 = c0;
-            } else {
-                let lo = lod_pos(w0, w2) - vec3(0.0, 0.125, 0.0);
-                let s = lod_size(w2, w3);
-                c0 = lo + CORNERS[d * 4u] * s;
-                c1 = lo + CORNERS[d * 4u + 1u] * s;
-                c2 = lo + CORNERS[d * 4u + 2u] * s;
-                c3 = lo + CORNERS[d * 4u + 3u] * s;
-            }
+            // Distant tiles (lod-upstream): upstream's face words aren't read here yet, and none are
+            // sent (`rt.rs` `Item::Lod`); a corner that is not a number makes the triangles inactive.
+            c0 = vec3(nan());
+            c1 = c0;
+            c2 = c0;
+            c3 = c0;
         }
     }
     let o = (job.dst + i * 4u) * 3u;

@@ -167,9 +167,19 @@ fn band_of(def: &crate::content::DimensionDef, seed: u64, col: IVec2) -> Option<
 /// Threads for lighting what arrived: the background pool's queue is long with generation and
 /// meshing while loading, and the terrain thread waits for this. Below normal priority like the
 /// other bulk work: the frame's culling comes first.
+/// chiacraft: how often the waiting cubes are joined at most, unless `INSERT_MANY` wait.
+const INSERT_EVERY: Duration = Duration::from_millis(4);
+const INSERT_MANY: usize = 1024;
+/// chiacraft: fewer items than this go through the terrain light pool's steps on the terrain
+/// thread itself (handing them out cost more than the work).
+const POOL_MIN: usize = 512;
+
 pub fn pool() -> &'static rayon::ThreadPool {
     static POOL: crate::Pool = crate::Pool::new();
-    crate::pool(&POOL, "terrain light", crate::workers(), true)
+    // chiacraft (lod-ab, 11-27): normal priority, as the terrain thread waiting on it: below normal,
+    // with meshing and generation filling every core, fly_load's calls had under one of its threads
+    // busy (light runs 368 ms of wall a second for 214 ms of work).
+    crate::pool(&POOL, "terrain light", crate::workers(), false)
 }
 
 /// The terrain as the visibility fill sees it.
@@ -368,6 +378,8 @@ struct Terrain {
     gpu_on: bool,
     /// What goes out this round carries edits (`Batch::whole`).
     whole: bool,
+    /// chiacraft (lod-ab): when the waiting cubes were last joined (`insert_waiting`).
+    inserted_at: std::time::Instant,
 }
 
 impl Terrain {
@@ -408,6 +420,7 @@ impl Terrain {
             vis_on: false,
             gpu_on: false,
             whole: false,
+            inserted_at: std::time::Instant::now(),
         }
     }
 
@@ -426,20 +439,30 @@ impl Terrain {
                 default(Duration::from_millis(5)) => {}
             }
             let busy = std::time::Instant::now();
+            let mut t = busy;
             self.vis_on = visibility_on(self.gpu_on);
             // Everything waiting, in one round.
             while let Ok(m) = in_rx.try_recv() {
                 self.handle(m);
             }
+            crate::diag::terrain_part(0, &mut t);
             while let Ok(m) = gen_rx.try_recv() {
                 self.made(m);
             }
-            self.insert_waiting();
+            crate::diag::terrain_part(1, &mut t);
+            // chiacraft (lod-ab, 11-27): joined every `INSERT_EVERY` or once `INSERT_MANY` wait, not
+            // each round: at ~490 rounds a second fly_load's batches were 3 runs, 70 cubes, and the
+            // light pool spent two-thirds of its wall time handing them out (under one thread busy).
+            if self.inserted_at.elapsed() >= INSERT_EVERY || self.waiting.len() >= INSERT_MANY {
+                self.inserted_at = std::time::Instant::now();
+                self.insert_waiting();
+            }
             // The client takes a few milliseconds of batches a frame: while it is behind, asking
             // for more would only queue them up (and edits behind them).
             if out_tx.len() < BACKLOG {
                 self.request();
             }
+            let mut t2 = std::time::Instant::now();
             if !(self.out.is_empty() && self.landings.is_empty())
                 && out_tx
                     .send(Batch {
@@ -452,6 +475,7 @@ impl Terrain {
             {
                 return;
             }
+            crate::diag::terrain_part(9, &mut t2);
             crate::diag::TERRAIN_BUSY_NS.add(busy.elapsed().as_nanos() as u64);
             let scanning = if self.vis_on { !self.wanted.is_empty() } else { self.rest_cursor < self.offsets.len() };
             let left = self.generating.len() + self.waiting.len() + scanning as usize;
@@ -705,6 +729,12 @@ impl Terrain {
     /// the columns beside them: a cube looks at those to see what it need not wait for, and
     /// nothing would make it look again if it found out too late.
     fn find_bands(&mut self, center: IVec2) {
+        let mut t = std::time::Instant::now();
+        self.find_bands_inner(center);
+        crate::diag::terrain_part(5, &mut t);
+    }
+
+    fn find_bands_inner(&mut self, center: IVec2) {
         use rayon::prelude::*;
         if self
             .bands
@@ -771,10 +801,12 @@ impl Terrain {
         let def = &c.dims[self.dim as usize];
         let in_view = |p: IVec3| view.contains_in(def, p);
         let edited = std::mem::take(&mut self.edited);
+        let mut t = std::time::Instant::now();
         let mut seen = Seen { cubes: &self.cubes, conn: &mut self.conn };
         let (arrived, left) = self
             .vis
             .update(&mut seen, c, view, &in_view, crate::server::NEAR, &edited);
+        crate::diag::terrain_part(6, &mut t);
         let stale = self
             .wanted_at
             .is_none_or(|t| t.elapsed() > Duration::from_millis(20));
@@ -807,12 +839,14 @@ impl Terrain {
             list.sort_unstable_by_key(|&p| std::cmp::Reverse(view.order(p)));
             self.wanted = list;
         }
+        crate::diag::terrain_part(7, &mut t);
         while self.generating.len() + self.waiting.len() < budget {
             let Some(pos) = self.wanted.pop() else { break };
             if self.missing(pos) {
                 self.ask_column(vec![pos]);
             }
         }
+        crate::diag::terrain_part(8, &mut t);
     }
 
     /// Has the cubes `list` of one cube column made: on the GPU when it can, else on a worker.
@@ -908,51 +942,81 @@ impl Terrain {
         let c: &'static Content = content();
         let def = &c.dims[self.dim as usize];
         let (cubes, hi) = (&self.cubes, self.hi);
+        let mut t = std::time::Instant::now();
+        let n = runs.len();
         let lit: Vec<Vec<(IVec3, Cube)>> = pool().install(|| {
             runs.into_par_iter()
-                .map(|run| light_run(c, def, cubes, hi, run))
+                .map(|run| crate::diag::pool_work(0, || light_run(c, def, cubes, hi, run)))
                 .collect()
         });
+        crate::diag::pool_call(0, n, t);
+        crate::diag::terrain_part(2, &mut t);
         let mut new = Vec::new();
         for (p, cube) in lit.into_iter().flatten() {
             self.cubes.insert(p, Arc::new(cube));
             self.held.insert(p);
             new.push(p);
         }
+        crate::diag::terrain_part(2, &mut t);
         let read = Read(&self.cubes);
-        let seeds: Vec<(IVec3, u8, u8)> = pool().install(|| {
-            new.par_iter()
-                .fold(Vec::new, |mut out, &p| {
-                    crate::world::light::outward(&read, c, def.sky_light, p, &mut out);
-                    out
-                })
-                .flatten()
-                .collect()
-        });
+        let seeds: Vec<(IVec3, u8, u8)> = if new.len() < POOL_MIN {
+            let mut out = Vec::new();
+            for &p in &new {
+                crate::diag::pool_work(1, || crate::world::light::outward(&read, c, def.sky_light, p, &mut out));
+            }
+            out
+        } else {
+            pool().install(|| {
+                new.par_iter()
+                    .fold(Vec::new, |mut out, &p| {
+                        crate::diag::pool_work(1, || crate::world::light::outward(&read, c, def.sky_light, p, &mut out));
+                        out
+                    })
+                    .flatten()
+                    .collect()
+            })
+        };
+        crate::diag::pool_call(1, new.len(), t);
+        crate::diag::terrain_part(10, &mut t);
         let mut map = Map(&mut self.cubes);
         let mut lighter = Lighter::new(&mut map, c, def.sky_light);
         for ch in 0..4u8 {
             lighter.spread(ch as usize, seeds.iter().filter(|s| s.1 == ch).map(|s| (s.0, s.2)));
         }
         let changed = std::mem::take(&mut lighter.changed);
+        crate::diag::terrain_part(3, &mut t);
         crate::diag::TERRAIN_JOINED.add(new.len() as u64);
         // What may go now: these, held ones around them, and handed over ones whose light
         // changed. Looking at the 26 around each is done on every core.
         let this = &*self;
-        let around: Vec<IVec3> = pool().install(|| {
-            new.par_iter()
-                .flat_map_iter(|&p| {
-                    (0..27)
-                        .filter(|&i| i != 13)
-                        .map(move |i| p + crate::world::cube::around(i))
-                })
-                .filter(|n| this.held.contains(n))
-                .collect()
-        });
+        let near = |p: IVec3| {
+            crate::diag::pool_work(2, || {
+                (0..27)
+                    .filter(|&i| i != 13)
+                    .map(move |i| p + crate::world::cube::around(i))
+                    .filter(|n| this.held.contains(n))
+                    .collect::<Vec<_>>()
+            })
+        };
+        let around: Vec<IVec3> = if new.len() < POOL_MIN {
+            new.iter().flat_map(|&p| near(p)).collect()
+        } else {
+            pool().install(|| new.par_iter().flat_map_iter(|&p| near(p)).collect())
+        };
+        crate::diag::pool_call(2, new.len(), t);
+        crate::diag::terrain_part(11, &mut t);
         let mut look: FxHashSet<IVec3> = new.into_iter().chain(around).chain(changed).collect();
         look.retain(|p| self.cubes.contains_key(p));
+        crate::diag::terrain_part(12, &mut t);
         let this = &*self;
-        let ready: Vec<(IVec3, Option<Around>)> = pool().install(|| look.par_iter().map(|&p| (p, this.readiness(p))).collect());
+        let ready_at = |p: IVec3| crate::diag::pool_work(3, || (p, this.readiness(p)));
+        let ready: Vec<(IVec3, Option<Around>)> = if look.len() < POOL_MIN {
+            look.iter().map(|&p| ready_at(p)).collect()
+        } else {
+            pool().install(|| look.par_iter().map(|&p| ready_at(p)).collect())
+        };
+        crate::diag::pool_call(3, look.len(), t);
+        crate::diag::terrain_part(4, &mut t);
         for (p, r) in ready {
             match r {
                 Some(around) => self.hand_over(p, around),
@@ -961,6 +1025,7 @@ impl Terrain {
                 }
             }
         }
+        crate::diag::terrain_part(13, &mut t);
     }
 
     /// Joins the light of a cube the server sent (complete already) with its neighbors; the

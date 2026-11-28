@@ -1094,6 +1094,22 @@ impl<'a> CubeGen<'a> {
                         if weft_noise::unit(hash(h, 7, 7, 7)) >= f.weight(start.y) {
                             continue;
                         }
+                        // A vein's cells in this cube, before its biome: a start in a column
+                        // round the cube asks the terrain for its biome, and most of the starts
+                        // round a cube put nothing in it (chiacraft, lod-ab 11-27: a biome's ores
+                        // took 150 s of 640 on workers loading a view). Cells past the cube
+                        // `write_cell` left alone anyway.
+                        let cells = matches!(f.shape, Shape::Vein { .. } | Shape::Steps(_)).then(|| {
+                            let mut cells = vein(f, start, h);
+                            cells.retain(|&p| {
+                                let l = p - o;
+                                l.cmpge(IVec3::ZERO).all() && l.cmplt(IVec3::splat(16)).all()
+                            });
+                            cells
+                        });
+                        if cells.as_ref().is_some_and(|c| c.is_empty()) {
+                            continue;
+                        }
                         if let Some(b) = &f.biome {
                             let l = start - o;
                             let here = l.x >= 0 && l.x < 16 && l.z >= 0 && l.z < 16;
@@ -1111,7 +1127,7 @@ impl<'a> CubeGen<'a> {
                         match f.shape {
                             Shape::Vein { .. } | Shape::Steps(_) => {
                                 let c = self.c;
-                                for p in vein(f, start, h) {
+                                for p in cells.unwrap_or_default() {
                                     write_cell(c, f, self, p, h);
                                 }
                             }
@@ -1155,8 +1171,10 @@ pub fn place_before(
 ) -> (bool, Generated) {
     let def = &c.dims[dim as usize];
     let mut g = CubeGen::new(c, def, seed, pos, blocks);
+    let mut t = std::time::Instant::now();
     let starts =
         (before == u32::MAX && def.features.iter().any(|f| f.grid().is_some())).then(|| column_starts(c, def, dim, seed, pos.x, pos.z));
+    feature_time(dim, FEATURE_SLOTS - 1, &mut t);
     let mut phase = None;
     let mut input = Vec::new();
     let mut input_biomes = *biomes;
@@ -1225,8 +1243,42 @@ pub fn place_before(
                 g.present = None;
             }
         }
+        feature_time(dim, fi, &mut t);
     }
     (g.changed, g.generated)
+}
+
+/// Generation time by feature, in ns summed over the workers, per dimension (the first four):
+/// the last slot is working out a column's grid starts (`column_starts`). lod-ab's profile, on
+/// the `load` channel.
+pub const FEATURE_SLOTS: usize = 256;
+pub static FEATURE_NS: [[std::sync::atomic::AtomicU64; FEATURE_SLOTS]; 4] =
+    [const { [const { std::sync::atomic::AtomicU64::new(0) }; FEATURE_SLOTS] }; 4];
+
+fn feature_time(dim: u32, fi: usize, t: &mut std::time::Instant) {
+    let now = std::time::Instant::now();
+    if let Some(slots) = FEATURE_NS.get(dim as usize) {
+        slots[fi.min(FEATURE_SLOTS - 1)].fetch_add((now - *t).as_nanos() as u64, std::sync::atomic::Ordering::Relaxed);
+    }
+    *t = now;
+}
+
+/// The costliest features of dimension `dim` so far: (name, seconds summed over the workers).
+pub fn feature_costs(c: &Content, dim: u32, n: usize) -> Vec<(String, f64)> {
+    let Some(slots) = FEATURE_NS.get(dim as usize) else { return Vec::new() };
+    let names = &c.dims[dim as usize].features;
+    let mut v: Vec<(String, f64)> = slots
+        .iter()
+        .enumerate()
+        .map(|(i, ns)| {
+            let name = if i == FEATURE_SLOTS - 1 { "(grid starts)".to_string() } else { names.get(i).map_or_else(|| format!("#{i}"), |f| f.name.clone()) };
+            (name, ns.load(std::sync::atomic::Ordering::Relaxed) as f64 / 1e9)
+        })
+        .filter(|(_, s)| *s > 0.0)
+        .collect();
+    v.sort_by(|a, b| b.1.total_cmp(&a.1));
+    v.truncate(n);
+    v
 }
 
 /// Whether a feature on a grid stands within its reach of column (`x`, `z`): spawn search keeps

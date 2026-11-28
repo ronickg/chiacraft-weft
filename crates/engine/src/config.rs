@@ -324,8 +324,24 @@ pub fn generation() -> u64 {
     GENERATION.load(Ordering::Relaxed)
 }
 
+/// Says so when `v` lies outside setting `d`'s range and is clamped into it (a script's `--config`,
+/// `set_config` or compare pin: 11-28, two A/Bs ran a clamped pin unseen).
+fn warn_clamped(d: &ConfigDef, v: f64) {
+    let (lo, hi) = match d.kind {
+        ck::BOOL | ck::TEXT => return,
+        ck::CHOICE => (0.0, d.choices.len().saturating_sub(1) as f64),
+        _ => (d.min.min(d.max), d.max.max(d.min)),
+    };
+    if v.is_finite() && (v < lo - 1e-9 || v > hi + 1e-9) {
+        log::warn!("config {}: {v} is outside its range {lo} to {hi}, using {}", d.name, d.fit(v));
+    }
+}
+
 /// Sets a value without saving (server values arriving, loading files).
 pub fn put(id: u32, v: f64) {
+    if let Some(d) = def(id) {
+        warn_clamped(d, v);
+    }
     if let Some(d) = def(id)
         && server_slot(id, |s| s.store(d.fit(v).to_bits(), Ordering::Relaxed)).is_some()
     {
@@ -404,9 +420,14 @@ pub fn set_automated(on: bool) {
 /// A value for this run only (`--view`, `--no-vsync`, `--config`), as the file writes it; it
 /// holds for the run (`held_for_run`).
 pub fn override_for_run(name: &str, value: &str) {
-    let Some(id) = by_name(name) else { return };
+    let Some(id) = by_name(name) else {
+        log::warn!("config {name}: no such setting, --config {name}={value} ignored");
+        return;
+    };
     let saved = shown(id);
-    put_value(id, value);
+    if !put_value(id, value) {
+        log::warn!("config {name}: cannot read '{value}', --config ignored");
+    }
     let now = shown(id);
     OVERRIDES.lock().unwrap().push((id, now, saved));
 }
@@ -603,6 +624,12 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
         number("core:lod_distance", ck::INT, if phone { 32.0 } else { 256.0 }, 0.0, 1_048_576.0, 16.0).tag("config.logarithmic"),
         // Quality maps to a target cell size of 24 / quality render pixels.
         number("core:lod_detail", ck::FLOAT, if phone { 2.0 } else { 4.0 }, 1.0, 4.0, 0.5),
+        // chiacraft: far tiles' cells from every saved column in them (`client::lod::merge`), not
+        // only the one at their middle; off for A/B against the upstream draw.
+        number("core:lod_merge", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
+        // chiacraft: MB of saved far columns held in memory, the rest paged to a swap file
+        // (`server::lod_store`); 0 holds them all. Taken when a world's columns arrive.
+        number("core:lod_memory", ck::INT, if phone { 128.0 } else { 512.0 }, 0.0, 16384.0, 64.0),
         // chiacraft: the far ground's look for shader packs (`Globals.extra.w`'s top byte), bits:
         // 1 small plants thin out, 2 block-scale shading softens, 4 textures give way to their
         // average colour, all with distance (Ronald, 11-06: all three).
@@ -883,6 +910,8 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
                 "brightness",
                 "lod_distance",
                 "lod_detail",
+                "lod_merge",
+                "lod_memory",
                 "cloud_height",
                 "cloud_distance",
                 "cloud_impostor_distance",

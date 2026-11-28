@@ -12,7 +12,7 @@ use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
-use glam::IVec3;
+use glam::{IVec2, IVec3};
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::app::{Ctx, Request};
@@ -382,6 +382,11 @@ impl IdTable {
         w
     }
 
+    /// chiacraft: world ids to runtime ones as they are now (`DimTops::set_runtime`).
+    pub fn runtime_table(&self) -> std::sync::Arc<Vec<u32>> {
+        std::sync::Arc::new(self.to_runtime.clone())
+    }
+
     pub fn runtime_id(&self, world: u32) -> u32 {
         self.to_runtime.get(world as usize).copied().unwrap_or(AIR)
     }
@@ -548,37 +553,70 @@ impl Storage {
             .iter()
             .map(|d| meta.dir.join("dims").join(d.name.replace(':', "_")))
             .collect();
-        let mut on_disk = FxHashSet::default();
-        let mut saved = vec![FxHashSet::default(); dim_dirs.len()];
-        for (dim, dir) in dim_dirs.iter().enumerate() {
-            for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
-                let name = e.file_name().to_string_lossy().into_owned();
-                let parts: Vec<i32> = name
-                    .strip_prefix("r.")
-                    .and_then(|n| n.strip_suffix(".bin"))
-                    .map_or(Vec::new(), |n| n.split('.').filter_map(|v| v.parse().ok()).collect());
-                if let [x, y, z] = parts[..] {
-                    let r = IVec3::new(x, y, z);
-                    on_disk.insert((dim as u32, r));
+        // chiacraft: every region's header read in parallel and timed. Upstream opened them one
+        // after another: about 45 s at 207,711 imported chunks on Windows, before anything else.
+        let t_headers = std::time::Instant::now();
+        let files: Vec<(usize, IVec3, PathBuf)> = dim_dirs
+            .iter()
+            .enumerate()
+            .flat_map(|(dim, dir)| {
+                std::fs::read_dir(dir).into_iter().flatten().flatten().filter_map(move |e| {
+                    let name = e.file_name().to_string_lossy().into_owned();
+                    let parts: Vec<i32> = name
+                        .strip_prefix("r.")
+                        .and_then(|n| n.strip_suffix(".bin"))
+                        .map_or(Vec::new(), |n| n.split('.').filter_map(|v| v.parse().ok()).collect());
+                    match parts[..] {
+                        [x, y, z] => Some((dim, IVec3::new(x, y, z), e.path())),
+                        _ => None,
+                    }
+                })
+            })
+            .collect();
+        let headers: Vec<Vec<IVec3>> = {
+            use rayon::prelude::*;
+            files
+                .par_iter()
+                .map(|(_, r, path)| {
                     // The header says which of its cubes are there.
                     let mut raw = vec![0u8; ENTRIES * 8];
-                    if std::fs::File::open(e.path())
-                        .and_then(|mut f| f.read_exact(&mut raw))
-                        .is_ok()
-                    {
-                        for i in 0..ENTRIES {
-                            if raw[i * 8 + 4..i * 8 + 8] != [0; 4] {
-                                let i = i as i32;
-                                saved[dim].insert(r * REGION + IVec3::new(i % REGION, i / (REGION * REGION), i / REGION % REGION));
-                            }
-                        }
+                    if File::open(path).and_then(|mut f| f.read_exact(&mut raw)).is_err() {
+                        return Vec::new();
                     }
-                }
-            }
+                    (0..ENTRIES)
+                        .filter(|&i| raw[i * 8 + 4..i * 8 + 8] != [0; 4])
+                        .map(|i| {
+                            let i = i as i32;
+                            *r * REGION + IVec3::new(i % REGION, i / (REGION * REGION), i / REGION % REGION)
+                        })
+                        .collect()
+                })
+                .collect()
+        };
+        let mut on_disk = FxHashSet::default();
+        let mut saved = vec![FxHashSet::default(); dim_dirs.len()];
+        for ((dim, r, _), cubes) in files.iter().zip(headers) {
+            on_disk.insert((*dim as u32, *r));
+            saved[*dim].extend(cubes);
         }
+        log::info!(
+            "saved regions found: {} files, {} cubes, in {:.2} s",
+            files.len(),
+            saved.iter().map(|s| s.len()).sum::<usize>(),
+            t_headers.elapsed().as_secs_f32()
+        );
         let lod = dim_dirs
             .iter()
-            .map(|dir| crate::server::lod_tops::DimTops::read(&dir.join("lod.bin"), &mut |w| ids.runtime_id(w)))
+            .enumerate()
+            .map(|(dim, dir)| {
+                // chiacraft: one file per region under `lod/` (`DimTops::write`), not one `lod.bin`.
+                let mut tops = crate::server::lod_tops::DimTops::read(dir);
+                tops.set_runtime(ids.runtime_table());
+                // chiacraft: the far columns as last saved, when they still fit (`read_index`).
+                tops.index_key = crate::server::lod_tops::index_key(c, dim as u32, meta.seed);
+                tops.read_index(dir, &|w| ids.runtime_id(w));
+                tops
+            })
             .collect();
         let far = dim_dirs
             .iter()
@@ -636,9 +674,22 @@ impl Storage {
         &self.saved[dim as usize]
     }
 
-    pub fn lod_columns(&mut self, dim: u32) -> Vec<crate::server::lod_tops::LodColumn> {
+    /// chiacraft: keeps only the saved far runs near `centers` (chunk columns and view radius)
+    /// of `dim` in memory (`DimTops::keep_near`).
+    pub fn lod_keep(&mut self, dim: u32, centers: &[(IVec2, i32)]) {
+        let ids = &self.ids;
+        if let Some(tops) = self.lod.get_mut(dim as usize) {
+            // Every id a region written so far names, before any is let go and read again.
+            tops.set_runtime(ids.runtime_table());
+            tops.keep_near(centers, &|w| ids.runtime_id(w));
+        }
+    }
+
+    /// chiacraft: the saved far columns of `dim` for a player near chunk column `near`, by
+    /// region nearest first (`DimTops::columns_by_region`); none till the index is whole.
+    pub fn lod_columns(&mut self, dim: u32, near: IVec2) -> Vec<Vec<crate::server::lod_tops::LodColumn>> {
         let lod = &mut self.lod[dim as usize];
-        if lod.request(crate::content::content(), dim, self.meta.seed) { lod.columns.values().cloned().collect() } else { Vec::new() }
+        if lod.request(crate::content::content(), dim, self.meta.seed) { lod.columns_by_region(near) } else { Vec::new() }
     }
 
     /// The cube and the serialized entities that were in it.
@@ -679,6 +730,14 @@ impl Storage {
     /// terrain, and millions of columns there would swamp it.
     pub fn save_imported(&mut self, c: &Content, dim: u32, pos: IVec3, cube: &Cube) {
         self.save_cube(c, dim, pos, cube, None, &[]);
+        // chiacraft (test only, lod-ab 11-27): distant terrain draws the imported land from its
+        // saved columns (upstream's `lod_tops`), not from Distant Horizons' data; none of them is as
+        // our generation makes it, so no check generates them again.
+        if c.dims[dim as usize].saved {
+            let ids = &self.ids;
+            self.lod[dim as usize].ensure(IVec2::new(pos.x, pos.z), &|w| ids.runtime_id(w));
+            self.lod[dim as usize].saved_imported(c, pos, cube);
+        }
     }
 
     /// `around`: the cubes beside it for its far columns' light; `None` leaves it out of them.
@@ -753,6 +812,9 @@ impl Storage {
         self.saved[dim as usize].insert(pos);
         if let Some(around) = around {
             let seed = self.meta.seed;
+            // chiacraft: its run region read first, when only part of the dimension's is in memory.
+            let ids = &self.ids;
+            self.lod[dim as usize].ensure(IVec2::new(pos.x, pos.z), &|w| ids.runtime_id(w));
             self.lod[dim as usize].saved(c, dim, seed, pos, &cube, around);
         }
     }
@@ -761,7 +823,8 @@ impl Storage {
         let c = crate::content::content();
         for (dim, tops) in self.lod.iter_mut().enumerate() {
             let ids = &mut self.ids;
-            tops.write(&self.dim_dirs[dim].join("lod.bin"), &mut |s| ids.world_id(c, s));
+            tops.write(&self.dim_dirs[dim], &mut |s| ids.world_id(c, s));
+            tops.write_index(&self.dim_dirs[dim], &mut |s| ids.world_id(c, s));
         }
         self.ids.save(&self.meta.dir);
         self.meta.last_played = now_secs();
