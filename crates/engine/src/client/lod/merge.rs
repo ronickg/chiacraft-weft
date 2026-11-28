@@ -9,7 +9,8 @@
 //! are kept, each part taking the block most of the four have there with air never winning, so a
 //! one-block wall or a canopy stays solid however far it is. Over `MAX_SPANS` a column closes
 //! its smallest gaps. Cells are made when a tile first asks and kept, and those over a changed
-//! column are made again.
+//! column are made again. The cell keeps its middle column's ground: only what stands on it is
+//! merged.
 
 use std::sync::{Arc, Mutex};
 
@@ -22,6 +23,10 @@ use super::SavedColumns;
 /// Spans a merged column keeps (Distant Horizons' default keeps 4 to 6 at these levels, its
 /// high setting 8 to 16).
 const MAX_SPANS: usize = 8;
+
+/// Levels from which cells are kept: a level-1 cell is four columns, quicker made again than kept
+/// (kept, it alone held a quarter of the saved columns' memory again: lu17, +4.8 GB on 208k).
+const KEPT: u32 = 2;
 
 enum Entry {
     /// Made from the columns as they were then.
@@ -62,7 +67,7 @@ impl Merged {
 
     /// The column at `x`, `z` changed at `version`: every cell over it is made again.
     pub(super) fn forget(&self, x: i32, z: i32, version: u64, max_level: u32) {
-        for level in 1..=max_level {
+        for level in KEPT..=max_level {
             let key = (level, x >> level, z >> level);
             shard(&self.cells, key).insert(key, Entry::Stale(version));
         }
@@ -74,14 +79,26 @@ impl Merged {
             return saved.get(&(cz, cx)).cloned();
         }
         let key = (level, cx, cz);
-        if let Some(Entry::Made(col)) = shard(&self.cells, key).get(&key) {
+        if level >= KEPT
+            && let Some(Entry::Made(col)) = shard(&self.cells, key).get(&key)
+        {
             return col.clone();
         }
-        let children: Vec<Arc<LodColumn>> = (0..4)
-            .filter_map(|k| self.get(saved, version, level - 1, cx * 2 + (k & 1), cz * 2 + (k >> 1)))
-            .collect();
+        let mut middle = None;
+        let mut children: Vec<Arc<LodColumn>> = Vec::with_capacity(4);
+        for k in 0..4 {
+            if let Some(child) = self.get(saved, version, level - 1, cx * 2 + (k & 1), cz * 2 + (k >> 1)) {
+                if k == 3 {
+                    middle = Some(children.len());
+                }
+                children.push(child);
+            }
+        }
         let s = 1 << level;
-        let col = (!children.is_empty()).then(|| Arc::new(merge(&children, cx * s + s / 2, cz * s + s / 2)));
+        let col = (!children.is_empty()).then(|| Arc::new(merge(&children, middle, cx * s + s / 2, cz * s + s / 2)));
+        if level < KEPT {
+            return col;
+        }
         let mut cells = shard(&self.cells, key);
         match cells.get(&key) {
             // Changed after this job's columns were taken: left for a job that has the change.
@@ -94,17 +111,18 @@ impl Merged {
     }
 }
 
-/// One column for the cell at `x`, `z` from those of its parts that are saved.
-pub(super) fn merge(children: &[Arc<LodColumn>], x: i32, z: i32) -> LodColumn {
-    // The ground: the highest of the parts that set one, with the block most of them show.
-    let grounds: Vec<&Arc<LodColumn>> = children.iter().filter(|c| c.top != 0).collect();
-    let (y, top, under, light) = match grounds.iter().max_by_key(|c| c.y) {
-        Some(high) => (
-            high.y,
-            vote(grounds.iter().map(|c| c.top)).unwrap_or(high.top),
-            vote(grounds.iter().map(|c| c.under)).unwrap_or(high.under),
-            high.light,
-        ),
+/// One column for the cell at `x`, `z` from those of its parts that are saved; `middle` is the
+/// part at the cell's middle, whose ground the cell keeps.
+pub(super) fn merge(children: &[Arc<LodColumn>], middle: Option<usize>, x: i32, z: i32) -> LodColumn {
+    // The ground: the middle column's, as the one-column draw has it, so the land's height and
+    // its top block stay as they were (the highest part's raised whole cells into steps and
+    // stood them over the blocks near the player: lu17). Only the builds on it are merged.
+    let ground = middle
+        .map(|i| &children[i])
+        .filter(|c| c.top != 0)
+        .or_else(|| children.iter().filter(|c| c.top != 0).max_by_key(|c| c.y));
+    let (y, top, under, light) = match ground {
+        Some(g) => (g.y, g.top, g.under, g.light),
         None => (0, 0, 0, children[0].light),
     };
     // Every height where a part's span starts or ends cuts the column; with a ground, only what
@@ -200,14 +218,14 @@ mod tests {
         let b = col(1, 0, 64, &[(65, 70, 6)]);
         let c = col(0, 1, 64, &[(65, 70, 6)]);
         let d = col(1, 1, 64, &[]);
-        let m = merge(&[a, b, c, d], 1, 1);
+        let m = merge(&[a, b, c, d], Some(3), 1, 1);
         assert_eq!(m.spans, vec![Span { bottom: 65, top: 70, block: 6, light: 0 }]);
     }
 
     #[test]
     fn too_many_spans_close_the_smallest_gaps() {
         let spans: Vec<(i32, i32, u32)> = (0..12).map(|k| (70 + k * 3, 70 + k * 3, 9)).collect();
-        let m = merge(&[col(0, 0, 64, &spans)], 0, 0);
+        let m = merge(&[col(0, 0, 64, &spans)], Some(0), 0, 0);
         assert!(m.spans.len() <= MAX_SPANS);
         assert_eq!((m.spans[0].bottom, m.spans.last().unwrap().top), (70, 70 + 11 * 3));
     }
@@ -219,9 +237,9 @@ mod tests {
         let merged = Merged::default();
         merged.forget(0, 0, 5, 4);
         // A job with columns from version 4 makes the cell but does not keep it.
-        assert!(merged.get(&saved, 4, 1, 0, 0).is_some());
-        assert!(matches!(shard(&merged.cells, (1, 0, 0)).get(&(1, 0, 0)), Some(Entry::Stale(5))));
-        merged.get(&saved, 5, 1, 0, 0);
-        assert!(matches!(shard(&merged.cells, (1, 0, 0)).get(&(1, 0, 0)), Some(Entry::Made(Some(_)))));
+        assert!(merged.get(&saved, 4, 2, 0, 0).is_some());
+        assert!(matches!(shard(&merged.cells, (2, 0, 0)).get(&(2, 0, 0)), Some(Entry::Stale(5))));
+        merged.get(&saved, 5, 2, 0, 0);
+        assert!(matches!(shard(&merged.cells, (2, 0, 0)).get(&(2, 0, 0)), Some(Entry::Made(Some(_)))));
     }
 }
