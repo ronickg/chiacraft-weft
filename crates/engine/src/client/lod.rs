@@ -1517,6 +1517,11 @@ pub struct Lod {
     center: IVec2,
     mask_changed: bool,
     mask_logged: Option<Instant>,
+    /// chiacraft (lod-ab diagnostic, lu25: merge-on remade tiles without end at one pose): why
+    /// tiles are asked for, logged every 10 s (`CHURN` names), and every key ever asked for.
+    churn: [u32; 10],
+    churn_logged: Option<Instant>,
+    asked: FxHashSet<TileKey>,
     /// What the server said of columns of `columns_dim`.
     columns: Arc<SavedColumns>,
     columns_dim: u32,
@@ -1587,6 +1592,9 @@ impl Lod {
             center: IVec2::ZERO,
             mask_changed: false,
             mask_logged: None,
+            churn: [0; 10],
+            churn_logged: None,
+            asked: FxHashSet::default(),
             columns: Arc::default(),
             columns_dim: u32::MAX,
             merged: Arc::default(),
@@ -1641,7 +1649,7 @@ impl Lod {
                     for x in range(x) {
                         let key = TileKey { level, x, z };
                         if self.ready.contains_key(&key) || self.pending.contains(&key) {
-                            self.stale.insert(key);
+                            self.churn[3] += u32::from(self.stale.insert(key));
                         }
                     }
                 }
@@ -1666,7 +1674,9 @@ impl Lod {
                         .iter()
                         .any(|edit| tile_meets_edit(key, edit, detail_margin))
             });
+        let before = self.stale.len();
         self.stale.extend(affected);
+        self.churn[9] += (self.stale.len() - before) as u32;
         self.dirty |= !self.stale.is_empty();
         if reset {
             self.edits = Arc::default();
@@ -1847,9 +1857,10 @@ impl Lod {
                 if self.made_cells.remove(&key) == Some(true) && self.ready.remove(&key).is_some() {
                     render.remove_lod(key);
                     self.dirty = true;
+                    self.churn[5] += 1;
                 }
                 if self.ready.contains_key(&key) || self.pending.contains(&key) {
-                    self.stale.insert(key);
+                    self.churn[4] += u32::from(self.stale.insert(key));
                     self.dirty = true;
                 }
             }
@@ -1909,6 +1920,7 @@ impl Lod {
                 }
                 Err(_) => {
                     self.cache_misses.insert(key);
+                    self.churn[8] += 1;
                     continue;
                 }
             };
@@ -2037,6 +2049,7 @@ impl Lod {
     }
 
     fn memory_pressure(&mut self, key: TileKey) {
+        self.churn[7] += 1;
         log::debug!(target: "alloc", "LOD tile {key:?} could not be uploaded, reducing detail");
         self.memory_min_level = self
             .memory_min_level
@@ -2173,6 +2186,7 @@ impl Lod {
                 self.zoom_only.remove(&key);
             }
             render.remove_lod(key);
+            self.churn[6] += 1;
             quads -= size;
             count -= 1;
             if count <= limit && quads <= SPARE_QUADS {
@@ -2571,6 +2585,7 @@ impl Lod {
             if self.ready.contains_key(&key) && !again {
                 continue;
             }
+            self.churn[if again { 1 } else if self.asked.insert(key) { 0 } else { 2 }] += 1;
             self.pending.insert(key);
             if self.zooming && !self.remembered.contains_key(&key) && !self.ready.contains_key(&key) {
                 self.zoom_only.insert(key);
@@ -2619,6 +2634,15 @@ impl Lod {
         }
         self.stale
             .retain(|k| self.ready.contains_key(k) || self.pending.contains(k));
+        if self.churn.iter().any(|&n| n > 0) && self.churn_logged.is_none_or(|t| t.elapsed().as_secs() >= 10) {
+            self.churn_logged = Some(Instant::now());
+            let c = std::mem::take(&mut self.churn);
+            log::info!(
+                "lod churn: asked {} new, {} stale, {} again after a drop; stale by columns {}, near {}, edits {}; dropped near {}, trimmed {}, memory {}, cache misses {}; wanted {}, ready {}, pending {}, stale {}, floor {}",
+                c[0], c[1], c[2], c[3], c[4], c[9], c[5], c[6], c[7], c[8],
+                self.wanted.len(), self.ready.len(), self.pending.len(), self.stale.len(), self.memory_min_level
+            );
+        }
     }
 }
 
