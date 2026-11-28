@@ -1233,6 +1233,13 @@ Leads from m1, after a look in the region files:
       nd: the cut at 0.0005 (26) changes nothing round the sun beyond the frame's dither (1.5 levels, as elsewhere), only faint halos
       round small cloudlets, and this pose's sun has a smooth profile (no edge). Row 2 of bliss_source_diff (the fog's span switching
       from the cloud's depth to 4096 at the same line, f16 transmittance) is the next lead, after row 1.
+      Row 2 built (5de96df04; pre-merge c34771d65 at slots 97/98): the trace stores opacity (f16 keeps 1e-5);
+      `base:look_cloud_cut` 1 Bliss (no 0.4 % cut) / 2 as made; `base:look_fog_cloud_span` 1 Bliss (the pre-TAA fog marched
+      past a cloud pixel to the land or the sky's 1500) / 2 as made (to the cloud). A/B r2 (noon: made / cut 1 / cut 1 + span 1)
+      queued after fx (chain_fs).
+    - **rf (11-28): the Bliss half was void.** Iris had shaders off (enableShaders=false in the shared bliss212 instance,
+      left by a vanilla run), so it rendered vanilla Minecraft. bliss_run.sh now turns them on in every non-vanilla run and
+      records iris.properties with the shots. Rerun chain_fr; the void shots are in rf/bliss_void_vanilla.
   - **2-cathedral: overcast missing.** Bliss's whole top is a warm overcast sheet; ours is clear blue with one cumulus. This is
     the altostratus gap (placement and 0.66 light), and the biggest visible difference on that view.
   - **12-coast: mist too light and flat.** Bliss's banks are darker and deeper, with more contrast between the near trees and
