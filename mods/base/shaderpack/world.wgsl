@@ -1008,50 +1008,8 @@ fn pom_far(level: u32) -> f32 {
 
 // Back into the face's tile: the textures are never tiled (clamped samplers), so a ray that
 // leaves a block's face wraps round to its other side, as a run of the same block continues.
-fn pom_wrap(uv_in: vec2<f32>) -> vec2<f32> {
-    let uv = clamp(uv_in, POM_LIM.xy, POM_LIM.zw);
+fn pom_wrap(uv: vec2<f32>) -> vec2<f32> {
     return select(uv, fract(uv), (uv < vec2(0.0)) | (uv > vec2(1.0)));
-}
-
-// How far the parallax ray may go past each edge of the tile (`pom_edges`): u from x to z, v from y
-// to w. Past an edge the face goes on across (the same surface in the next block) it wraps round the
-// tile as the next block continues it; past one where it doesn't (an open edge, or a corner into the
-// floor or a wall) it stays on the edge's texels, and the relief flattens toward it (`pom_uv`).
-// Wrapped there, a wall's foot showed blue saw-teeth on the floor seam (mm17a, with reflections and
-// contact shadows off too); clamped alone, they stayed and the foot drew a dark strip (mm21a).
-var<private> POM_LIM: vec4<f32> = vec4(-1e9, -1e9, 1e9, 1e9);
-
-// Whether the face whose block is `c` (facing `nn`) goes on across its edge toward `step`: the block
-// that way is there (`solid_at`) and its own face this way is open, as this one's.
-fn pom_goes_on(c: vec3<i32>, step: vec3<i32>, nn: vec3<i32>) -> bool {
-    return solid_at(c + step) && !solid_at(c + step + nn);
-}
-
-// `POM_LIM` for this face: `t` and `b`, the world's blocks per unit of u and of v.
-fn pom_edges(in: VOut, t: vec3<f32>, b: vec3<f32>, n: vec3<f32>) {
-    let c = vec3<i32>(floor(in.pos - n * 0.01));
-    let nn = vec3<i32>(round(n));
-    let su = pom_axis(t);
-    let sv = pom_axis(b);
-    let half = 0.5 / in.size;
-    POM_LIM = vec4(
-        select(half, -1e9, pom_goes_on(c, -su, nn)),
-        select(half, -1e9, pom_goes_on(c, -sv, nn)),
-        select(1.0 - half, 1e9, pom_goes_on(c, su, nn)),
-        select(1.0 - half, 1e9, pom_goes_on(c, sv, nn)),
-    );
-}
-
-// The block step along a face direction: its largest axis, signed.
-fn pom_axis(v: vec3<f32>) -> vec3<i32> {
-    let a = abs(v);
-    if a.x >= a.y && a.x >= a.z {
-        return vec3(select(-1, 1, v.x > 0.0), 0, 0);
-    }
-    if a.y >= a.z {
-        return vec3(0, select(-1, 1, v.y > 0.0), 0);
-    }
-    return vec3(0, 0, select(-1, 1, v.z > 0.0));
 }
 
 // The smooth march's height at `uv` (wrapped round the tile): near (under mip 1), filtered here in
@@ -1128,17 +1086,11 @@ fn pom_uv(in: VOut, du: vec2<f32>, dv: vec2<f32>) -> vec2<f32> {
     if cos_v <= 0.02 {
         return in.uv;
     }
-    pom_edges(in, t, b, n);
-    // Toward an edge where the face stops (`POM_LIM`), the relief flattens over the last fifth of the
-    // block: rays from there ran past the edge onto the clamped rim, a dark strip along a wall's foot,
-    // and the floor beside it drew blue saw-teeth (mm17a, mm21a).
-    let to_edge = min(min(in.uv.x - POM_LIM.x, in.uv.y - POM_LIM.y), min(POM_LIM.z - in.uv.x, POM_LIM.w - in.uv.y));
-    let edge = smoothstep(0.0, 0.2, to_edge);
     let fade = smoothstep(far * 0.6, far, in.dist);
     // The depth at height 0 (blocks): LabPBR's quarter block times `base:mat_pom_depth`.
     // Relief also fades out at near-grazing angles, where long rays tore the tiles (mm3 shots).
     let graze = smoothstep(0.03, 0.2, cos_v);
-    let depth = 0.25 * look_opt(OPT_MAT_POM_DEPTH, 1.0) * (1.0 - fade) * graze * edge;
+    let depth = 0.25 * look_opt(OPT_MAT_POM_DEPTH, 1.0) * (1.0 - fade) * graze;
     // Along the view ray, uv per block of depth; the full depth's offset (grazing capped at
     // about 2.9x depth: 5x tore iron and slate edges).
     let tdir = vec2(dot(d, t) / max(dot(t, t), 1e-8), dot(d, b) / max(dot(b, b), 1e-8));
@@ -1183,7 +1135,7 @@ fn pom_uv(in: VOut, du: vec2<f32>, dv: vec2<f32>) -> vec2<f32> {
             if f32(i) >= top {
                 break;
             }
-            let h = mat_height(ni, pom_wrap((cell + 0.5) / cells), li);
+            let h = mat_height(ni, fract((cell + 0.5) / cells), li);
             let f_out = min(min(t_max.x, t_max.y), 1.0);
             if 1.0 - f_in <= h {
                 // Below this texel's top as it came in: its side (or the face itself, first cell).
