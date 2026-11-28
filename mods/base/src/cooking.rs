@@ -56,6 +56,26 @@ pub static CAMPFIRE_MENU: Menu = Menu::named("campfire");
 /// for 4-6.5 s, shown at any distance the campfire is drawn (`far_particles`). The RTX demo's
 /// braziers send them up 4-5 blocks, lit red by the flame, where ours showed none (d103a).
 pub static CAMPFIRE_SMOKE: Particle = Particle::named("campfire_smoke");
+/// Its pictures, a dense puff breaking into wisps over its life (game-art 11-28, our own: 16 frames
+/// of 16 x 16 in light greys, tinted by the particle's colour).
+const CAMPFIRE_SMOKE_FRAMES: [&str; 16] = [
+    "campfire_smoke_0",
+    "campfire_smoke_1",
+    "campfire_smoke_2",
+    "campfire_smoke_3",
+    "campfire_smoke_4",
+    "campfire_smoke_5",
+    "campfire_smoke_6",
+    "campfire_smoke_7",
+    "campfire_smoke_8",
+    "campfire_smoke_9",
+    "campfire_smoke_10",
+    "campfire_smoke_11",
+    "campfire_smoke_12",
+    "campfire_smoke_13",
+    "campfire_smoke_14",
+    "campfire_smoke_15",
+];
 pub static STEW: Item = Item::named("stew");
 pub static SALT: Item = Item::named("salt");
 
@@ -121,16 +141,7 @@ pub fn register(r: &mut Registry) {
     r.system(&ROASTING, tick_campfires);
     // It cooks what a furnace cooks of food, a little slower, with no fuel.
     r.particle(&CAMPFIRE_SMOKE)
-        .textures(&[
-            "core:generic_7",
-            "core:generic_6",
-            "core:generic_5",
-            "core:generic_4",
-            "core:generic_3",
-            "core:generic_2",
-            "core:generic_1",
-            "core:generic_0",
-        ])
+        .textures(&CAMPFIRE_SMOKE_FRAMES)
         .life(4.0, 6.5)
         .size(0.6, 1.2)
         .gravity(0.0)

@@ -250,6 +250,26 @@ pub const MC_CHERRY_LEAVES: &str = "mc_cherry_leaves";
 pub const MC_CAMPFIRE: &str = "mc_campfire";
 /// Its pictures, by Minecraft's names.
 pub const MC_CAMPFIRE_PICTURES: [&str; 3] = ["campfire_log", "campfire_log_lit", "campfire_fire"];
+/// Its smoke, as Minecraft's cosy campfire smoke (the Remix demo's braziers send it up 4-5 blocks):
+/// shown at any distance it is drawn (`far_particles`), rising 1.4 blocks a second for 4-6.5 s,
+/// 0.6-1.2 blocks across. Its frames by Minecraft's names (`big_smoke_0..11`): placeholders cut from
+/// our own smoke in git, Minecraft's in the comparison's local pack. They play over its life, where
+/// Minecraft's picks one at random (our particles have no such choice).
+pub static MC_CAMPFIRE_SMOKE: Particle = Particle::named("mc_campfire_smoke");
+pub const MC_SMOKE_PICTURES: [&str; 12] = [
+    "big_smoke_0",
+    "big_smoke_1",
+    "big_smoke_2",
+    "big_smoke_3",
+    "big_smoke_4",
+    "big_smoke_5",
+    "big_smoke_6",
+    "big_smoke_7",
+    "big_smoke_8",
+    "big_smoke_9",
+    "big_smoke_10",
+    "big_smoke_11",
+];
 
 /// Every block `woods` makes (the shapes come from `#has_shapes` and `fences.rs`).
 pub fn wood_names() -> Vec<String> {
@@ -1054,8 +1074,17 @@ fn mc_campfire(r: &mut Registry) {
     const FIRE: (&str, [f32; 4]) = ("campfire_fire", [0.0, 0.0, 16.0, 16.0]);
     // Minecraft's planes run 0.8-15.2 turned 45 degrees and rescaled to the corners: 21.2 wide.
     const HALF: f32 = 10.6;
+    r.particle(&MC_CAMPFIRE_SMOKE)
+        .textures(&MC_SMOKE_PICTURES)
+        .life(4.0, 6.5)
+        .size(0.6, 1.2)
+        .gravity(0.0)
+        .drag(1.0)
+        .color(0xffffffF2, 0xffffff00)
+        .translucent();
     r.block(Block::generated(MC_CAMPFIRE.to_string()))
         .sound_group("wood")
+        .far_particles(&["mc_campfire_smoke"])
         .texture(L)
         .model_box_faces(
             [1.0, 0.0, 0.0],
@@ -1614,6 +1643,10 @@ mod tests {
         }
         for t in MC_CAMPFIRE_PICTURES {
             assert!(tex.join(format!("{t}.png")).exists(), "no texture {t}");
+        }
+        let particles = tex.parent().unwrap().join("particle");
+        for t in MC_SMOKE_PICTURES {
+            assert!(particles.join(format!("{t}.png")).exists(), "no particle picture {t}");
         }
         for t in COMPARISON_PICTURES {
             assert!(tex.join(format!("{t}.png")).exists(), "no texture {t}");
