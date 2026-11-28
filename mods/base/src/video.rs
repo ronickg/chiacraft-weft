@@ -904,7 +904,7 @@ fn row_ui(ui: &mut Ui, rows: &'static [Row], i: usize, step: fn(usize, i32)) {
 /// Players see the features' rows instead (Ronald, 11-24: the tuning "is more for developer
 /// things"). Traced shadows, reflections and the path tracer's denoiser only where the GPU traces
 /// rays (`traced`).
-const PARTS: [Row; 33] = [
+const PARTS: [Row; 34] = [
     Row {
         key: "shadows",
         values: &[0.0, 1.0, 2.0],
@@ -1047,6 +1047,14 @@ const PARTS: [Row; 33] = [
         get: || crate::look::MAT_POM.get().round() as f64,
         set: |v| crate::look::MAT_POM.set(v as f32),
         shown: |v| word(["off", "low", "high", "ultra"][(v as usize).min(3)]),
+    },
+    // Parallax texel by texel, its walls with their own normals (the pixel art's look), or smooth.
+    Row {
+        key: "mat_pom_sharp",
+        values: &[0.0, 1.0],
+        get: || (crate::look::MAT_POM_SHARP.get() > 0.5) as u8 as f64,
+        set: |v| crate::look::MAT_POM_SHARP.set(if v > 0.0 { 1.0 } else { 0.0 }),
+        shown: off_on,
     },
     // The textures' own subsurface (LabPBR `_s` blue over 64): light through leaves and ice.
     Row {
@@ -1246,6 +1254,7 @@ pub(crate) fn measured_rows(tab: crate::video_costs::Tab) -> Vec<crate::video_co
                 ("mat_specular", 0.4),
                 ("mat_pom", 0.4),
                 ("mat_sss", 0.4),
+                ("mat_pom_sharp", 0.4),
             ];
             if GPU_RAY_QUERY.get() {
                 keys.push(("pt_mat_maps", 0.6));

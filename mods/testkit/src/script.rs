@@ -19,7 +19,7 @@
 //! clouds 6144         # cloud render distance in blocks, 0 to hide them
 //! vsync off           # the same for vsync
 //! occlusion off       # and for occlusion culling, to compare
-//! shot name.png       # into run/screenshots (or --shot-dir)
+//! shot name.png       # into run/screenshots (or --shot-dir); logs the 30 frames before it: gpu and frame ms
 //! bench 5 label       # BENCH line over 5 seconds
 //! host ticket.txt     # host, write the join ticket there
 //! join ticket.txt     # join with the ticket from that file (waits for it)
@@ -581,6 +581,17 @@ async fn run_lines(t: T, src: String) -> R {
                 }
             }
             "shot" => {
+                // The frame times over the 30 frames before each shot, so every look run gives
+                // the costs of what it shows (Material maps, 11-27: the alone benches waited hours).
+                let (mut gpu, mut frame, mut n) = (0.0f32, 0.0f32, 0u32);
+                for _ in 0..30 {
+                    t.frames(1).await?;
+                    let st = t.state();
+                    gpu += st.gpu_ms;
+                    frame += st.frame_ms;
+                    n += 1;
+                }
+                t.note(format!("shot {rest}: gpu {:.2} ms, frame {:.2} ms (30 frames)", gpu / n as f32, frame / n as f32));
                 let path = match launch_option("shot-dir") {
                     Some(d) => format!("{d}/{rest}"),
                     None => rest.to_string(),
