@@ -686,9 +686,9 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
         number("core:rt_reflections", ck::BOOL, 0.0, 0.0, 1.0, 0.0),
         // Path traced lighting over the traced scene (reports/Path tracing plan.md; M0: the sun and
         // one bounce on the terrain, with a shader pack that has `pathtrace.wgsl`); its debug views
-        // (0 the picture, 1 albedo, 2 normals, 3 direct light, 4 the bounce, 5 the specular light, 6 the radiance cache, 7 the picture with a line where tracing ends; 8-12 timing only: the trace stopped after its primary test, the sun, the bounce, with no specular ray, before any ray, without the air's haze; 14 the block light, 15 the traced block lights seen/hidden, 17-18 plain's sky share and sun, 19 the lamps' own light under `core:pt_emissive`, 20 the draws its reservoir stands for under `core:pt_restir`, 21 which of a drawn lamp's tests pass, 22 the G-buffer's material: F0, smoothness, traced reflection, 23 the radiance cache's reach: bounce hits held, missed, or out to the sky, 24 the picture with the cache unread).
+        // (0 the picture, 1 albedo, 2 normals, 3 direct light, 4 the bounce, 5 the specular light, 6 the radiance cache, 7 the picture with a line where tracing ends; 8-12 timing only: the trace stopped after its primary test, the sun, the bounce, with no specular ray, before any ray, without the air's haze; 14 the block light, 15 the traced block lights seen/hidden, 17-18 plain's sky share and sun, 19 the lamps' own light under `core:pt_emissive`, 20 the draws its reservoir stands for under `core:pt_restir`, 21 which of a drawn lamp's tests pass, 22 the G-buffer's material: F0, smoothness, traced reflection, 23 the radiance cache's reach: bounce hits held, missed, or out to the sky, 24 the picture with the cache unread, 25 where the lamp drawn came from: fresh, last frame's, a near pixel's, and whether it was seen, 26 the night's sky share the pack's night blue takes (grey, white all sky)).
         number("core:path_traced", ck::BOOL, 0.0, 0.0, 1.0, 0.0),
-        number("core:pt_debug", ck::INT, 0.0, 0.0, 24.0, 1.0),
+        number("core:pt_debug", ck::INT, 0.0, 0.0, 26.0, 1.0),
         // chiacraft: path tracing lit with vanilla's math (texture x tint x face shade x the
         // lightmap's curve, no grade, no haze), its sky level the traced sky's share and the sun's
         // shadow: what tracing adds over vanilla, for the stage-1 compare (checks, no menu row).
@@ -709,6 +709,47 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
         // weight, and merges last frame's and two neighbours' before its one shadow ray; less noise
         // with many lamps for the same rays. Live.
         number("core:pt_restir", ck::BOOL, 1.0, 0.0, 1.0, 1.0),
+        // chiacraft: the reuse keeps a lamp its surface can't see at weight 0 (visibility reuse),
+        // so only lamps that light something carry on to the next frame and the neighbours. For
+        // A/B against the plain reuse. Live.
+        number("core:pt_restir_vis", ck::BOOL, 1.0, 0.0, 1.0, 1.0),
+        // chiacraft: the reuse reads last frame's reservoirs where the surface was then (the
+        // camera's motion), not at the same pixel, so a moving view keeps its lamps. For A/B. Live.
+        number("core:pt_restir_motion", ck::BOOL, 1.0, 0.0, 1.0, 1.0),
+        // chiacraft: a near pixel's reused lamp draws count only where the chosen lamp is seen
+        // from its surface (one shadow ray each): the reuse no longer darkens a cluttered room.
+        // For A/B. Live.
+        number("core:pt_restir_bias", ck::BOOL, 1.0, 0.0, 1.0, 1.0),
+        // chiacraft: the lamps' light capped per draw at its most for a surface (1, the fire's hue
+        // kept, s2c) or only past 8 times that (0, fireflies only): a draw that stands for a room's
+        // whole unshadowed light was clipped where most listed lamps are hidden. For A/B. Live.
+        number("core:pt_nee_sample_cap", ck::BOOL, 1.0, 0.0, 1.0, 1.0),
+        // chiacraft: the lamps' reuse from near pixels (spatial) and from last frame's at this pixel
+        // (temporal), each on its own. The spatial reuse is off until it is rebuilt: uncapped it came
+        // out at 2.7 times no reuse, then drifted, and with the caps the storeroom settled at a
+        // quarter of none (d13-d19, eye held); the temporal alone is within 9 % of none uncapped
+        // and nearer the uncapped light than none with the caps (d19). Live.
+        number("core:pt_restir_spatial", ck::BOOL, 0.0, 0.0, 1.0, 1.0),
+        number("core:pt_restir_temporal", ck::BOOL, 1.0, 0.0, 1.0, 1.0),
+        // chiacraft: a lamps' reservoir kept at weight 0 by the same ray (to the lamp's middle) that
+        // counts it for its neighbours, not by the light's own ray to a point on the lamp: the two
+        // disagreed in penumbras and the reuse settled dark (d13, d14). It changed nothing (d15): off
+        // (one more shadow ray a pixel), for A/B and the spatial reuse's rebuild. Live.
+        number("core:pt_restir_vis_det", ck::BOOL, 0.0, 0.0, 1.0, 1.0),
+        // chiacraft: a lamps' reservoir's draws count only where the chosen lamp is in its cube's
+        // list (each cube lists its own 48): counted across a cube's edge, the spatial reuse settled
+        // the storeroom at a sixth of no reuse (d16). It changed nothing (d18): off (a list scan a
+        // reservoir), for A/B and the spatial reuse's rebuild. Live.
+        number("core:pt_restir_lists", ck::BOOL, 0.0, 0.0, 1.0, 1.0),
+        // chiacraft: each draw of the lamps' light capped at 1.25 times the lightmap's block light
+        // there (`pt_nee_near_cap`); 0 uncapped. For A/B (d18: the reuse's halves differ). Live.
+        number("core:pt_nee_near_cap", ck::BOOL, 1.0, 0.0, 1.0, 1.0),
+        // chiacraft: the traced lamps' levels times this, to 15 at most, their hue kept (Remix gap
+        // row 8: Remix's emissives light by their material, not Minecraft's levels; the demo's
+        // amethyst, level 5 here, lights the storeroom's walls). 1 as made: Minecraft's levels.
+        // Above 1 the light lists reach as far as the raised levels and the tracer lights past the
+        // lightmap's own reach, without the caps near the lightmap's block light. For A/B. Live.
+        number("core:pt_lamp_reach", ck::FLOAT, 1.0, 1.0, 3.0, 0.25),
         // chiacraft: the surface each bounce meets fills its own cell of the radiance cache from one
         // more ray, so the light past one bounce (the sun's off the floor, a fire's off the walls)
         // reaches surfaces the eye doesn't see: 0 off, 1 from one pixel in 16 a frame, 2 one in 4
@@ -882,6 +923,13 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
         // The HDR world's bloom (chiacraft): 0 none, 1 a pyramid of 4 levels, 2 of 6 (wider glow);
         // live. Without the HDR world the pack's own bloom effect glows as before.
         number("core:bloom", ck::INT, 2.0, 0.0, 2.0, 1.0),
+        // chiacraft: a second bloom pyramid beside the first, whose first level the pack may
+        // threshold (its down passes have `Pass::low` 1), its widest level given to the effects in
+        // `Pass::spare`'s bits from 1 up (+ 1): RTX Remix's bloom for the pack's Remix grade
+        // (`base:look_remix_grade`; Remix gap row 33), which keeps only light past a threshold
+        // before it blurs. The first pyramid, the exposure and the look's own bloom stay as they
+        // are. 0 off (as made); live.
+        number("core:bloom_remix", ck::BOOL, 0.0, 0.0, 1.0, 1.0),
         // The mist as a volume read by every surface (`client::froxels`); off, each walks it. 2 (ultra,
         // not held to the Mac's budget): cells a quarter of the pixels each way instead of an eighth.
         number("core:froxels", ck::INT, 1.0, 0.0, 2.0, 1.0),

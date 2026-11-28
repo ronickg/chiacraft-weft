@@ -34,6 +34,7 @@
 //! await_file path 120 # until the file exists, at most 120 s
 //! origin              # later via points are relative to where the player stands now
 //! where label        # logs the player's position
+//! clight x0 y0 z0 x1 y1 z1  # logs the client's sky light over a box, a line per y and z, a hex digit per x ('.' not loaded)
 //! entities 16        # logs every entity within 16 blocks as the server and this client have it
 //! rec start|stop     # logs a marker; tools/rec.ps1 presses the OBS hotkeys on it
 //! via x y z yaw pitch # a camera waypoint (eye position), or: via x y z @ tx ty tz (look at a point)
@@ -121,6 +122,7 @@ const COMMANDS: &[&str] = &[
     "tap_once",
     "tap_beside",
     "origin",
+    "clight",
     "where",
     "entities",
     "rec",
@@ -149,6 +151,7 @@ const COMMANDS: &[&str] = &[
 /// Commands that mean nothing without an argument.
 const NEED_ARGS: &[&str] = &[
     "op",
+    "clight",
     "wait",
     "press",
     "hold",
@@ -788,6 +791,28 @@ async fn run_lines(t: T, src: String) -> R {
                 t.c().world_join(&ticket);
             }
             "origin" => origin = (t.state().pos).to_array(),
+            "clight" => {
+                let v: Vec<i32> = rest
+                    .split_whitespace()
+                    .filter_map(|w| w.parse().ok())
+                    .collect();
+                if v.len() != 6 {
+                    t.fail(format!("clight wants x0 y0 z0 x1 y1 z1: '{line}'"));
+                } else {
+                    let c = t.c();
+                    for y in v[1].min(v[4])..=v[1].max(v[4]) {
+                        for z in v[2].min(v[5])..=v[2].max(v[5]) {
+                            let row: String = (v[0].min(v[3])..=v[0].max(v[3]))
+                                .map(|x| {
+                                    c.light([x, y, z])
+                                        .map_or('.', |l| char::from_digit((l & 0xFF).min(15), 16).unwrap_or('?'))
+                                })
+                                .collect();
+                            weft_sdk::info!("clight y {y} z {z} x {} {row}", v[0].min(v[3]));
+                        }
+                    }
+                }
+            }
             "where" => {
                 let s = t.state();
                 weft_sdk::info!("script: where {:.3} {:.3} {:.3} {rest}", s.pos.x, s.pos.y, s.pos.z);

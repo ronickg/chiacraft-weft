@@ -24,7 +24,9 @@ fn vs(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> VOut 
     var out: VOut;
     out.clip = scene.view_proj * vec4(world, 1.0);
     let drop_y = c.y * w.uv.z;
-    out.uv = vec3(w.uv.x + c.x * 0.25, w.uv.y + drop_y, w.wind.z + drop_y * 0.25);
+    // A quarter of the picture across a strip; all of it for vanilla's rain (`wind.w` < 0).
+    let span = select(0.25, 1.0, w.wind.w < 0.0);
+    out.uv = vec3(w.uv.x + c.x * span, w.uv.y + drop_y, w.wind.z + drop_y * 0.25);
     out.data = w.data;
     out.alpha = w.uv.w;
     out.dist = length(world);

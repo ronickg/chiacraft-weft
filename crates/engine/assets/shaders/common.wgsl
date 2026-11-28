@@ -550,7 +550,9 @@ fn rain_sunlight(s: Sky, origin: vec2<i32>, at: vec2<f32>, height: f32) -> f32 {
 
 fn rain_coefficients(s: Sky, dir: vec3<f32>, t: f32, reach: f32, may_show_rainbow: bool, view: Scene) -> vec4<f32> {
     let rel = dir * t;
-    if !rain_exposed(view, rel) {
+    // chiacraft: the plain look (no shader pack, `api::plain`, `Scene.behind.w` bit 2) has no rain
+    // veil, as vanilla, whose rain is only its streaks.
+    if (u32(view.behind.w) & 2u) != 0u || !rain_exposed(view, rel) {
         return vec4(0.0);
     }
     let top = s.extra.z + s.extra.y * 0.27;
@@ -739,6 +741,40 @@ fn lightmap(light: vec4<f32>, day: f32, ambient: f32, bright: f32, night: f32, s
         return mix(c, lifted, bright);
     }
     return c;
+}
+
+// chiacraft, test only (`--mc-121`): one texel of Minecraft 1.21.1's lightmap (`LightTexture`, its
+// 16x16 table), for whole levels `sky` and `block` 0..15. `dark` is the sky's darkening
+// (`getSkyDarken`, 0.2..1: `--mc-days` gives it as the day), `bright` the Brightness setting, `night`
+// night vision. No ambient floor (the overworld's is 0) and the brightness lift per channel.
+fn lightmap_121_texel(sky: f32, block: f32, dark: f32, bright: f32, night: f32) -> vec3<f32> {
+    let s = brightness_curve(sky / 15.0) * (dark * 0.95 + 0.05);
+    let b = brightness_curve(block / 15.0) * 1.5;
+    var c = vec3(b, b * ((b * 0.6 + 0.4) * 0.6 + 0.4), b * (b * b * 0.6 + 0.4)) + mix(vec3(dark, dark, 1.0), vec3(1.0), 0.35) * s;
+    c = mix(c, vec3(0.75), 0.04);
+    let m = max(max(c.x, c.y), c.z);
+    if night > 0.0 && m < 1.0 && m > 0.0 {
+        c = mix(c, c / m, night);
+    }
+    c = clamp(c, vec3(0.0), vec3(1.0));
+    let o = vec3(1.0) - c;
+    c = mix(c, vec3(1.0) - o * o * o * o, max(bright, 0.0));
+    return clamp(mix(c, vec3(0.75), 0.04), vec3(0.0), vec3(1.0));
+}
+
+// chiacraft, test only (`--mc-121`): Minecraft 1.21.1's lightmap as its terrain shader reads it.
+// `light.glsl` samples the table at the packed level over 256 with linear filtering and no half-texel
+// offset, so level L reads half way between texels L-1 and L (level 0 clamped to its texel): full
+// sky light comes out at 0.933 of white at noon, not the 0.985 of texel 15 (the sheets' snow, 235
+// against vanilla's 252.7 texel). Block light by its brightest channel (vanilla's is white).
+fn lightmap_121(light: vec4<f32>, dark: f32, bright: f32, night: f32) -> vec3<f32> {
+    let t = clamp(vec2(light.x, max(max(light.y, light.z), light.w)) * 15.0 - 0.5, vec2(0.0), vec2(15.0));
+    let i = floor(t);
+    let j = min(i + 1.0, vec2(15.0));
+    let f = t - i;
+    let a = mix(lightmap_121_texel(i.x, i.y, dark, bright, night), lightmap_121_texel(i.x, j.y, dark, bright, night), f.y);
+    let b = mix(lightmap_121_texel(j.x, i.y, dark, bright, night), lightmap_121_texel(j.x, j.y, dark, bright, night), f.y);
+    return mix(a, b, f.x);
 }
 
 // What snippets get (`shaders.rs`), here so a shader pack replacing an engine shader keeps them.

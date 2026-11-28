@@ -718,6 +718,30 @@ const OPS: &[(&str, &str, Run)] = &[
         }
         if missed > 0 { Err(format!("{missed} blocks not loaded")) } else { Ok(volume.to_string()) }
     }),
+    // Every block in a box whose name ends in `match` becomes `block` (RTX parity, 11-28: the demo
+    // world's stained glass as clear glass, the way Remix's replacement draws it, so a comparison
+    // has the same content; remix-gap row 46). Answers how many changed.
+    ("replace", "<from:pos> <to:pos> <match:word> <block:block>", |w, cmd, _, _| {
+        let (p, q) = (pos(cmd, "from")?, pos(cmd, "to")?);
+        let (want, s) = (word(cmd, "match")?, id(cmd, "block")?);
+        let (lo, hi) = ([p[0].min(q[0]), p[1].min(q[1]), p[2].min(q[2])], [p[0].max(q[0]), p[1].max(q[1]), p[2].max(q[2])]);
+        let volume = (0..3).map(|i| (hi[i] - lo[i] + 1) as i64).product::<i64>();
+        if volume > 1 << 20 {
+            return Err(format!("replace over {volume} blocks is too big"));
+        }
+        let mut n = 0u32;
+        for y in lo[1]..=hi[1] {
+            for z in lo[2]..=hi[2] {
+                for x in lo[0]..=hi[0] {
+                    if block_name(w.block([x, y, z])).ends_with(want) && w.set_block([x, y, z], s) {
+                        n += 1;
+                    }
+                }
+            }
+        }
+        weft_sdk::info!("tk replace {want}: {n}");
+        Ok(n.to_string())
+    }),
     ("get", "<pos:pos>", |w, cmd, _, _| Ok(block_name(w.block(pos(cmd, "pos")?)).to_string())),
     // The highest block of column (x, z) that isn't air, and the three under it: "x z y top under under under"
     // (Far view, 11-05: which surface the cubes at the view's edge have, against those further in).
