@@ -60,6 +60,11 @@ struct Inner {
     mat_map: Vec<u32>,
     mat_buffer: BufferId,
     mat_capacity: usize,
+    /// Material map buffers replaced (grown, or a reload's), kept this many more frames before
+    /// they are destroyed (`release_retired`): a pass recorded with the old one (the world's,
+    /// the models') still bound it, and destroyed at once it was a freed buffer under a pipeline
+    /// (stale render handle on the 5090, material-maps seamC8_warmB, 11-28).
+    mat_retired: Vec<(BufferId, u8)>,
     generation: u64,
     assets: Assets,
     /// Texture id per look text, made at runtime after the fixed ones.
@@ -174,6 +179,7 @@ impl GameTextures {
                 mat_map: Vec::new(),
                 mat_buffer,
                 mat_capacity: 8192,
+                mat_retired: Vec::new(),
                 generation: next_generation(),
                 assets: assets.clone(),
                 looks: FxHashMap::default(),
@@ -319,6 +325,29 @@ impl GameTextures {
         self.inner.borrow().mat_buffer
     }
 
+    /// Destroys the material map buffers replaced `MAT_RETIRE_FRAMES` frames ago (chiacraft; call
+    /// once a frame: `WorldRenderer::set_textures`).
+    pub fn release_retired(&self, gpu: &mut dyn Backend) {
+        let mut i = self.inner.borrow_mut();
+        i.mat_retired.retain_mut(|(b, left)| {
+            *left = left.saturating_sub(1);
+            if *left == 0 {
+                gpu.destroy_buffer(*b);
+            }
+            *left > 0
+        });
+    }
+
+    /// Material maps for a texture made outside the table (chiacraft: an entity skin's), by its
+    /// bindless color index: its specular and normal maps' indexes, written with the next flush.
+    pub fn set_extra_mat(&self, gpu: &mut dyn Backend, color: u32, mat: [u32; 2]) {
+        let mut i = self.inner.borrow_mut();
+        set_mat(&mut i.mat_map, color, mat);
+        i.glow_dirty = true;
+        drop(i);
+        self.flush_glow(gpu);
+    }
+
     /// Changes whenever textures were loaded, so tables built from them can be redone.
     pub fn generation(&self) -> u64 {
         self.inner.borrow().generation
@@ -423,7 +452,8 @@ impl GameTextures {
         gpu.write_buffer(i.glow_buffer, 0, bytemuck::cast_slice(&words));
         let need = i.mat_map.len().max(2);
         if need > i.mat_capacity {
-            gpu.destroy_buffer(i.mat_buffer);
+            let old = i.mat_buffer;
+            i.mat_retired.push((old, MAT_RETIRE_FRAMES));
             i.mat_capacity = need.next_power_of_two();
             i.mat_buffer = gpu.create_buffer(i.mat_capacity as u64 * 4, usage::STORAGE, "material map");
         }
@@ -549,13 +579,21 @@ impl GameTextures {
             }
         }
         gpu.destroy_buffer(old.glow_buffer);
-        gpu.destroy_buffer(old.mat_buffer);
+        {
+            let mut n = self.inner.borrow_mut();
+            n.mat_retired.append(&mut old.mat_retired);
+            n.mat_retired.push((old.mat_buffer, MAT_RETIRE_FRAMES));
+        }
         gpu.destroy_texture(blank);
         self.load_requested(gpu);
         self.flush_glow(gpu);
         log::info!("textures reloaded: {redo} changed, {kept} kept");
     }
 }
+
+/// Frames a replaced material map buffer lives on (`Inner::mat_retired`): more than the frames in
+/// flight and the frame that replaced it.
+const MAT_RETIRE_FRAMES: u8 = 8;
 
 /// A composite changes when any of its parts does.
 fn composite_stamp(assets: &Assets, entries: &[Entry], parts: [u32; 4]) -> u64 {
@@ -574,6 +612,12 @@ pub fn layered(assets: &Assets, parts: &[(String, u32)]) -> assets::LoadedTextur
     let refs: Vec<(&assets::LoadedTexture, u32)> = loaded.iter().zip(parts).map(|(l, p)| (l, p.1)).collect();
     assets::layered_texture(&refs)
 }
+
+/// Set on a `mat_map` normal word whose height map has depth (`MatMips::relief`); bindless
+/// indices stay far below it. The prelude's `mat_at` masks it off, `mat_relief` reads it.
+const MAT_RELIEF: u32 = 1 << 31;
+/// Set with it where the height is drawn in steps (`MatMips::stepped`), read by `mat_stepped`.
+const MAT_STEPPED: u32 = 1 << 30;
 
 fn set_mat(map: &mut Vec<u32>, color: u32, mat: [u32; 2]) {
     let at = color as usize * 2;
@@ -665,22 +709,34 @@ fn upload(gpu: &mut dyn Backend, i: &mut Inner, l: Loaded) {
             gpu.texture_index(g)
         });
         set_glow(&mut i.glow_map, index, g);
-        // Material maps: linear, one level (read texel by texel, as the glow masks).
+        // Material maps: linear, with their own mips (`assets::mat_mips`: normals renormalised,
+        // their spread folded into the roughness, ids by majority). The normal map's word carries
+        // `MAT_RELIEF` when its height has depth, so parallax skips flat textures for free.
         let m = l
             .tex
             .mat
             .get(k)
             .and_then(Option::as_ref)
             .map_or([u32::MAX; 2], |m| {
-                [&m.spec, &m.normal].map(|rgba| {
+                let mips = assets::mat_mips(m, size);
+                let [s, n] = [&mips.spec, &mips.normal].map(|chain| {
                     let t = gpu.create_texture(
-                        &TextureDesc { width: size, height: size, mips: 1, format: Format::Rgba8Unorm, render_target: false },
+                        &TextureDesc {
+                            width: size,
+                            height: size,
+                            mips: chain.len() as u32,
+                            format: Format::Rgba8Unorm,
+                            render_target: false,
+                        },
                         label,
                     );
-                    gpu.write_texture(t, 0, rgba);
+                    for (level, data) in chain.iter().enumerate() {
+                        gpu.write_texture(t, level as u32, data);
+                    }
                     images.push(t);
                     gpu.texture_index(t)
-                })
+                });
+                [s, if mips.relief { n | MAT_RELIEF | if mips.stepped { MAT_STEPPED } else { 0 } } else { n }]
             });
         set_mat(&mut i.mat_map, index, m);
         frames.push(index);

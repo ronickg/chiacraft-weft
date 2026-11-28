@@ -263,6 +263,11 @@ pub struct EntityRenderer {
     /// The local player's entity.
     pub local: u64,
     glows: FxHashMap<String, (TextureId, u32)>,
+    /// Skins' LabPBR maps (chiacraft): their textures, and their material-map entries waiting for
+    /// the next draw to put them in `GameTextures`' material map (`set_extra_mat`).
+    skin_maps: Vec<TextureId>,
+    skin_mats: Vec<(u32, [u32; 2])>,
+    skin_mapped: Vec<u32>,
     /// Shader slot of each entity kind.
     kind_shaders: Vec<u32>,
     /// Shader slot of each entity effect, by effect id.
@@ -394,6 +399,9 @@ impl EntityRenderer {
             paint_generation: 0,
             local: 0,
             glows: FxHashMap::default(),
+            skin_maps: Vec::new(),
+            skin_mats: Vec::new(),
+            skin_mapped: Vec::new(),
             kind_shaders,
             effect_slots,
             sprites: FxHashMap::default(),
@@ -700,8 +708,14 @@ impl EntityRenderer {
             .filter_map(|(_, v)| v)
             .map(|v| v.0)
             .chain(self.glows.drain().map(|(_, g)| g.0))
+            .chain(self.skin_maps.drain(..))
         {
             gpu.destroy_texture(t);
+        }
+        // Their entries in the material map cleared with the next draw: the indexes are reused.
+        self.skin_mats.retain(|_| false);
+        for index in self.skin_mapped.drain(..) {
+            self.skin_mats.push((index, [u32::MAX; 2]));
         }
         for s in self.icon_sheets.drain(..) {
             gpu.destroy_texture(s.color);
@@ -1269,7 +1283,23 @@ impl EntityRenderer {
                 name,
             );
             gpu.write_texture(t, 0, &img.rgba);
-            (t, gpu.texture_index(t), [img.width, img.height])
+            let index = gpu.texture_index(t);
+            // Its LabPBR maps beside it (chiacraft), in the shared material map by its index,
+            // which the pack's `model.wgsl` reads as the world's blocks do.
+            if let Some(m) = crate::assets::skin_maps(assets, name, img.width, img.height) {
+                let [s, n] = [&m.spec, &m.normal].map(|data| {
+                    let t = gpu.create_texture(
+                        &TextureDesc { width: img.width, height: img.height, mips: 1, format: Format::Rgba8Unorm, render_target: false },
+                        name,
+                    );
+                    gpu.write_texture(t, 0, data);
+                    self.skin_maps.push(t);
+                    gpu.texture_index(t)
+                });
+                self.skin_mats.push((index, [s, n]));
+                self.skin_mapped.push(index);
+            }
+            (t, index, [img.width, img.height])
         });
         if loaded.is_none() {
             log::warn!("missing entity texture {name}");
@@ -1636,6 +1666,7 @@ impl EntityRenderer {
             list.bind(crate::gpu_layout::bind::entity::BOXES, buffer);
             list.bind(crate::gpu_layout::bind::entity::SCENE, scene_buffer);
             list.bind(crate::gpu_layout::bind::entity::GLOW_MAP, textures.glow_buffer());
+            list.bind(crate::gpu_layout::bind::entity::MAT_MAP, textures.mat_buffer());
             list.draw(faces.len() as u32 * 36, 1);
         }
         list.push(Cmd::EndPass);
@@ -2059,13 +2090,19 @@ impl EntityRenderer {
         let buf =
             crate::gpu_layout::frame_buffer(gpu, &mut self.buffers, frame.slot, boxes.len() as u32, 128, usage::STORAGE, "entity boxes");
         gpu.mapped(buf)[..boxes.len() * 128].copy_from_slice(bytemuck::cast_slice(&boxes));
+        for (index, m) in std::mem::take(&mut self.skin_mats) {
+            textures.set_extra_mat(gpu, index, m);
+        }
         let glow = textures.glow_buffer();
+        let mats = textures.mat_buffer();
+        self.models.mats = Some(mats);
 
         if overlay_start > 0 {
             list.pipeline(self.pipeline);
             list.bind(crate::gpu_layout::bind::entity::BOXES, buf);
             list.bind(crate::gpu_layout::bind::entity::SCENE, vb);
             list.bind(crate::gpu_layout::bind::entity::GLOW_MAP, glow);
+            list.bind(crate::gpu_layout::bind::entity::MAT_MAP, mats);
             list.draw(overlay_start as u32 * 36, 1);
         }
         let item_buf = self.item_buf.map(|b| b.0);
@@ -2074,6 +2111,7 @@ impl EntityRenderer {
             list.bind(crate::gpu_layout::bind::entity::BOXES, buf);
             list.bind(crate::gpu_layout::bind::entity::SCENE, vb);
             list.bind(crate::gpu_layout::bind::entity::GLOW_MAP, glow);
+            list.bind(crate::gpu_layout::bind::entity::MAT_MAP, mats);
             list.bind(crate::gpu_layout::bind::entity::ITEM_BOXES, ib);
             self.draw_item_runs(list, &instances, overlay_end);
         }
@@ -2084,6 +2122,7 @@ impl EntityRenderer {
             list.bind(crate::gpu_layout::bind::entity::BOXES, buf);
             list.bind(crate::gpu_layout::bind::entity::SCENE, vb);
             list.bind(crate::gpu_layout::bind::entity::GLOW_MAP, glow);
+            list.bind(crate::gpu_layout::bind::entity::MAT_MAP, mats);
             list.push(Cmd::Draw {
                 vertices: (overlay_end - overlay_start) as u32 * 36,
                 instances: 1,
@@ -2095,7 +2134,7 @@ impl EntityRenderer {
             // (Our Android hand pass, `Cmd::PassBreak`, went with our Android backend: upstream's
             // came in, Weft sync 11-22.)
             let hand_bob = hand.as_ref().and_then(|h| h.bob);
-            self.draw_own_hand(gpu, list, frame, cam, hand_bob, scene, own, own_first, own_items, &hand_items, boxes.len(), buf, glow);
+            self.draw_own_hand(gpu, list, frame, cam, hand_bob, scene, own, own_first, own_items, &hand_items, boxes.len(), buf, (glow, mats));
         }
         self.instances = instances;
     }
@@ -2182,7 +2221,7 @@ impl EntityRenderer {
         hand_items: &[(GpuBox, u32)],
         boxes: usize,
         buf: BufferId,
-        glow: BufferId,
+        (glow, mats): (BufferId, BufferId),
     ) {
         let aspect = frame.width as f32 / frame.height.max(1) as f32;
         let item_buf = self.item_buf.map(|b| b.0);
@@ -2212,6 +2251,7 @@ impl EntityRenderer {
             list.bind(crate::gpu_layout::bind::entity::BOXES, buf);
             list.bind(crate::gpu_layout::bind::entity::SCENE, hb);
             list.bind(crate::gpu_layout::bind::entity::GLOW_MAP, glow);
+            list.bind(crate::gpu_layout::bind::entity::MAT_MAP, mats);
             list.bind(crate::gpu_layout::bind::entity::ITEM_BOXES, ib);
             let first = boxes - hand_items.len();
             for (k, (_, n)) in hand_items.iter().enumerate() {
