@@ -713,6 +713,13 @@ fn shown_by_cubes(pos: vec3<f32>, part: u32) -> bool {
     return ((lod_mask[mask_header + 2u + i * stride + bit / 32u] >> (bit % 32u)) & 1u) != 0u;
 }
 
+// chiacraft (lod-ab, lu29): whether cubes draw the column beside a distant wall, its ground or
+// only its sea's top: a deep sea's ground is below the cubes' reach, and the wall stood over the
+// near water as a solid face from a pier's deck down (the far column's ground at the deck).
+fn shown_beside(pos: vec3<f32>) -> bool {
+    return shown_by_cubes(pos, 0u) || shown_by_cubes(pos, 1u);
+}
+
 fn lod_fade_visible(fade: f32, pixel: vec2<f32>) -> bool {
     // Normal LOD tiles are always visible.
     if fade > 1.0 {
@@ -830,7 +837,7 @@ fn fs_lod(v: LodOut) -> @location(0) vec4<f32> {
         let dir = (v.flags >> LOD_DIR_SHIFT) & FACE_DIR_MASK;
         // A near column may omit a side against its neighbor. Keep the wall
         // across the boundary until that neighboring column also draws cubes.
-        if (v.flags & LOD_BOX) != 0u || dir == 2u || dir == 3u || shown_by_cubes(in.pos + FACE_DIRS[dir] * 0.5, 0u) {
+        if (v.flags & LOD_BOX) != 0u || dir == 2u || dir == 3u || shown_beside(in.pos + FACE_DIRS[dir] * 0.5) {
             discard;
         }
     }
@@ -932,7 +939,7 @@ fn fs_lod_far(in: FarOut) -> @location(0) vec4<f32> {
     if !lod_fade_visible(far_draw.fade, in.clip.xy) {
         discard;
     }
-    if shown_by_cubes(p, 0u) && (in.dir == 3u || shown_by_cubes(p + FACE_DIRS[in.dir] * 0.5, 0u)) {
+    if shown_by_cubes(p, 0u) && (in.dir == 3u || shown_beside(p + FACE_DIRS[in.dir] * 0.5)) {
         discard;
     }
     return vec4(far_lit(in).rgb, 1.0);
