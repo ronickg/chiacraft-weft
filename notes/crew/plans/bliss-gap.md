@@ -1263,6 +1263,11 @@ Leads from m1, after a look in the region files:
         land's path; the patch reads the same 66-70 grey in views 0, 1 and 7), so they can't split the patch. The land views
         do show the low 7:00 sun ahead casting the wooded hill's long shadow toward the camera. cw2 (chain_fy, after hl) splits
         the water's own parts in one launch: as made / screen reflections off / shadows off / Bliss mirror / both off.
+        **cw2 (11-28, 747e7d9c7; cw2/sheets, posted): closed, it follows the mist.** Only shadows off removes the patch
+        (reflections off and Bliss's mirror leave it as is): it is the wooded hill's sun shadow on the water at 7:00. In
+        Bliss's shot that water lies under a mist bank. Mean rgb over the patch (x 1300-1550, y 700-950): Bliss 128 112 92,
+        ours with Bliss's noise (rf2 _bn) 135 120 99, ours with our own noise 78 74 63, shadows off 87 86 73. With the mist
+        where Bliss's is, the water matches; nothing of the water's own to fix.
       - **Far land is not like for like (dawn, cathedral):** both draw 16 chunks near (Bliss options.txt renderDistance:16, ours
         --view 16); past that Bliss draws DH at 256 chunks (DistantHorizons.toml lodChunkRenderDistanceRadius = 256) of the real
         world, ours our LOD (coarse block steps on the pre-merge build; on the merged branch the pack's far tiles aren't drawn yet).
