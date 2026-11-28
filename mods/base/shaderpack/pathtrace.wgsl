@@ -213,14 +213,17 @@ var<private> PT_BOUNCE_CACHED: f32 = 0.0;
 // maps on): its normal-mapped normal (xyz) and the map's AO (w), as the G-buffer gives the primary
 // hit. Without it a bumpy wall seen in a mirror or lighting the floor was flat (RTX parity, 11-27).
 // The maps' mip by how far the hit is from the eye, as `rt_hit`'s colour. Its material in `PT_HIT_M`
-// for the shine (`pt_lit`).
+// for the shine (`pt_lit`). `detail`: 0 none (the cache's own second bounce, averaged over a cell:
+// the maps changed nothing it kept), 1 two mips coarser (a diffuse bounce: its light is spread over
+// the hemisphere and denoised, and the full-size reads, two textures a hit at scattered places,
+// cost 4.6 ms in the storeroom, d62), 2 as the eye would see it (a mirror's hit).
 var<private> PT_HIT_M: Mat;
-fn pt_hit_mat(b: RtHit) -> vec4<f32> {
+fn pt_hit_mat(b: RtHit, detail: u32) -> vec4<f32> {
     PT_HIT_M = mat_none();
-    if b.layer == 0xFFFFFFFFu || b.lod || fantasy_opt(OPT_MAT_PT_MAPS) < 0.5 {
+    if detail == 0u || b.layer == 0xFFFFFFFFu || b.lod || fantasy_opt(OPT_MAT_PT_MAPS) < 0.5 {
         return vec4(b.n, 1.0);
     }
-    let lod = clamp(log2(max(length(b.rel) * 0.045, 1.0)), 0.0, 5.0);
+    let lod = clamp(log2(max(length(b.rel) * 0.045, 1.0)) + select(0.0, 2.0, detail == 1u), 0.0, 5.0);
     var m = mat_at_lod(b.layer, b.uv, lod, b.albedo.rgb);
     if fantasy_opt(OPT_MAT_SPECULAR) < 0.5 {
         m.has = false;
@@ -245,14 +248,14 @@ fn pt_hit_mat(b: RtHit) -> vec4<f32> {
 // `dir`: the way the ray came (unit). `a_min`: the least roughness its shine takes (a diffuse
 // bounce's hit gets a floor, path regularisation, so a sharp highlight met by a random ray doesn't
 // sparkle frame to frame; a mirror's hit its own).
-fn pt_lit(b: RtHit, l: vec3<f32>, u: vec2<f32>, dir: vec3<f32>, a_min: f32) -> vec3<f32> {
+fn pt_lit(b: RtHit, l: vec3<f32>, u: vec2<f32>, dir: vec3<f32>, a_min: f32, detail: u32) -> vec3<f32> {
     var s = 0.0;
     if dot(b.n, l) > 0.0 && light_strength() > 0.0 {
         s = dot(rt_sun(b.rel, b.n, l, false), vec3(1.0 / 3.0)) * models_shadow(b.rel, b.n) * cloud_shadow(b.rel);
     }
     let c = pt_cached(b.world, b.n, length(b.rel), u);
     PT_BOUNCE_CACHED = c.a;
-    let nm = pt_hit_mat(b);
+    let nm = pt_hit_mat(b, detail);
     let m = PT_HIT_M;
     // The hit's own shine (its `_s` map: smoothness, F0, metals): the sun's highlight, GGX with
     // Smith's visibility, as the primary hit's; a metal's diffuse halved as the world's `opaque`.
@@ -1056,7 +1059,7 @@ fn cs_trace(@builtin(global_invocation_id) id: vec3<u32>) {
     var bounce = vec3(0.0);
     var diffuse_t = PT_SKY_T;
     if b.hit {
-        bounce = pt_lit(b, l, pt_noise(px + vec2(3.0, 11.0)), bdir, 0.3);
+        bounce = pt_lit(b, l, pt_noise(px + vec2(3.0, 11.0)), bdir, 0.3, 1u);
         // Stage 2 step 2 (`core:pt_bounce_lights`, flags bit 0): the surface met is lit by the
         // lamps as the pixel is (`pt_block_direct`: its own shadow ray), in place of its lightmap's
         // block light; a lamp's own block met gives its glow. The wall a fire lights lights the floor.
@@ -1133,7 +1136,7 @@ fn cs_trace(@builtin(global_invocation_id) id: vec3<u32>) {
         let b2 = rt_hit(b.rel + blift, d2, 96.0, 2.0);
         var in2 = vec3(0.0);
         if b2.hit {
-            in2 = pt_lit(b2, l, pt_noise(px + vec2(41.0, 13.0)), d2, 0.3);
+            in2 = pt_lit(b2, l, pt_noise(px + vec2(41.0, 13.0)), d2, 0.3, 0u);
         } else {
             in2 = max(light_on(d2, vec4(1.0, 0.0, 0.0, 0.0), 0.0, 1.0, b.world, b.rel) - light_on(d2, vec4(0.0), 0.0, 1.0, b.world, b.rel), vec3(0.0));
         }
@@ -1143,16 +1146,15 @@ fn cs_trace(@builtin(global_invocation_id) id: vec3<u32>) {
         }
     }
     // Light through a subsurface material (LabPBR `_s` blue over 64, the G-buffer's spec alpha;
-    // `base:mat_sss`): the day's scattered light, as the world's `mat_through`, and the sun from
-    // behind the face along one ray through the block (the leaves' holes let it by, a solid block
+    // `base:mat_sss`): the sun from behind the face along one ray through the block (the leaves' holes let it by, a solid block
     // stops it), in a forward lobe after the world's `leaf_sss` (Bliss's method): a leaf or ice lit
     // from behind glows, its own colour deepened. Remix's leaves, grass and ice have these maps.
+    // Only the sun that comes through: the raster's guess at the day's light scattered through
+    // (`mat_through`, strongest where the face sees least sky) added on top of the light the tracer
+    // already found, and turned the ice cave's thick blue ice milky white (luma 145 against Remix's
+    // 58 and 55 without it, d62); thick ice stops the back ray, as it should.
     let sss = select(0.0, gb_s.a, fantasy_opt(OPT_MAT_SSS) > 0.5);
     if sss > 0.0 {
-        let day = smoothstep(-0.05, 0.25, scene.sun.w);
-        let outside = sky_color(vec3(0.0, 1.0, 0.0)) * 0.6 + palette().sun * light_strength() * 0.25 * day;
-        let hidden = 1.0 - 0.75 * smoothstep(0.3, 1.0, h.light.x);
-        diffuse += albedo * sss * outside * hidden;
         if dot(ng, l) < 0.0 && light_strength() > 0.0 {
             let back = dot(rt_sun(h.rel - lift, -ng, l, false), vec3(1.0 / 3.0)) * cloud_shadow(h.rel);
             if back > 0.0 {
@@ -1204,7 +1206,7 @@ fn cs_trace(@builtin(global_invocation_id) id: vec3<u32>) {
             var seen = sky_color(dir);
             specular_t = PT_SKY_T;
             if m.hit {
-                seen = haze_lit(pt_lit(m, l, pt_noise(px + vec2(13.0, 2.0)), dir, a), dir * m.t, m.light.x);
+                seen = haze_lit(pt_lit(m, l, pt_noise(px + vec2(13.0, 2.0)), dir, a, 2u), dir * m.t, m.light.x);
                 specular_t = m.t;
             }
             env = mix(seen, env, smoothstep(0.1, 0.5, a));
