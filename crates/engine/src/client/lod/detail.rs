@@ -64,9 +64,11 @@ impl<'a> Detail<'a> {
                     let hash = weft_noise::hash(snap.seed ^ feature.salt, x as i64, 0, z as i64);
                     let ((wx, wz), ..) = grid_layout(snap.c, feature, (x, z), spacing, hash);
                     let root = IVec2::new(wx, wz);
+                    // chiacraft (lod-ab, lu28): nor where the saved ground at its root isn't the
+                    // formula's (dug out, or an imported world's land: `forest::instances`).
                     if saved
                         .get(&root)
-                        .is_some_and(|col| col.removed_scatter.contains(&feature.id))
+                        .is_some_and(|col| col.removed_scatter.contains(&feature.id) || col.top != 0)
                     {
                         continue;
                     }

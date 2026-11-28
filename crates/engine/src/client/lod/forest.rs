@@ -335,9 +335,12 @@ impl Forest {
                     .div_euclid(IVec2::splat(step))
                     .clamp(IVec2::splat(-1), IVec2::splat(super::CELLS));
                 let k = sample_offset(cell.x, cell.y);
+                // chiacraft (lod-ab, lu28): nor where the saved ground at a tree's own site isn't
+                // the formula's: the tree was dug out with it, or the land was never ours (an
+                // imported world's, where impostors stood on water and in the sky).
                 if columns
                     .get(&site)
-                    .is_some_and(|col| col.removed_scatter.contains(&f.id))
+                    .is_some_and(|col| col.removed_scatter.contains(&f.id) || groups == 1 && col.top != 0)
                 {
                     continue;
                 }
