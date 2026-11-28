@@ -35,12 +35,20 @@ const MC_WATER: u32 = 0x3f76e4;
 const MC_SWAMP_WATER: u32 = 0x617b64;
 const MC_WARM_WATER: u32 = 0x43d5ee;
 const MC_LUKEWARM_WATER: u32 = 0x45adf2;
+const MC_MANGROVE_WATER: u32 = 0x3a7a6a;
+const MC_CHERRY_WATER: u32 = 0x5db7ef;
+/// Minecraft's swamp grass where its noise is low (`GrassColorModifier.SWAMP`, `mcimport::swamp`).
+const MC_SWAMP_DARK_GRASS: u32 = 0x4c763c;
 
 /// Each base biome's Minecraft water colour (its nearest Minecraft biome's).
 fn mc_water(id: u32) -> u32 {
     use crate::worldgen::*;
-    if id == SWAMP.id() {
+    if id == SWAMP.id() || id == MC_SWAMP_DARK.id() {
         MC_SWAMP_WATER
+    } else if id == MC_MANGROVE_SWAMP.id() || id == MC_MANGROVE_SWAMP_DARK.id() {
+        MC_MANGROVE_WATER
+    } else if id == MC_CHERRY_GROVE.id() {
+        MC_CHERRY_WATER
     } else if id == CORAL_REEF.id() {
         MC_WARM_WATER
     } else if id == LAGOON.id() {
@@ -63,7 +71,11 @@ fn mc_foliage() -> Vec<(u32, u32, u32)> {
         (&SNOWY, 0x60a17b, 0x80b497),             // snowy plains
         (&DESERT, 0xaea42a, 0xbfb755),            // desert
         (&SAVANNA, 0xaea42a, 0xbfb755),           // savanna
-        (&SWAMP, 0x6a7039, 0x6a7039),             // swamp (fixed)
+        (&SWAMP, 0x6a7039, 0x6a7039),             // swamp (fixed; its grass noise's light side)
+        (&MC_SWAMP_DARK, 0x6a7039, MC_SWAMP_DARK_GRASS), // swamp, the noise's dark side
+        (&MC_MANGROVE_SWAMP, 0x8db127, 0x6a7039), // mangrove swamp (fixed foliage, swamp grass)
+        (&MC_MANGROVE_SWAMP_DARK, 0x8db127, MC_SWAMP_DARK_GRASS),
+        (&MC_CHERRY_GROVE, 0xb6db61, 0xb6db61),   // cherry grove (fixed)
         (&TROPICAL_FOREST, 0x30bb0b, 0x59c93c),   // jungle
         (&MOUNTAINS, 0x6da36b, 0x8ab689),         // windswept hills
         (&SEQUOIA_GROVE, 0x68a464, 0x86b87f),     // old growth spruce taiga
@@ -75,8 +87,16 @@ fn mc_foliage() -> Vec<(u32, u32, u32)> {
     ]
     .into_iter()
     .map(|(b, f, g)| (b.id(), f, g))
+    .chain(MC_OTHER_MODS.iter().filter_map(|&(name, f, g)| Biome::lookup(name).map(|id| (id, f, g))))
     .collect()
 }
+
+/// Other mods' biomes that Minecraft's import gives Minecraft's (`mcimport::map::biome`), with that
+/// biome's fixed colours (its `effects` in 1.21.1's `worldgen/biome/*.json`): badlands, wooded and
+/// eroded badlands are `animals:red_dunes`, their grass 0x90814d and foliage 0x9e814d, not the
+/// colormaps (lod-ab 11-28: vd3b's wooded badlands hill dark olive-brown, ours green). Left out
+/// when the mod isn't there.
+const MC_OTHER_MODS: [(&str, u32, u32); 1] = [("animals:red_dunes", 0x9e814d, 0x90814d)];
 
 pub fn register(r: &mut Registry) {
     r.config(&MC_LEAF_COLOURS).choice(0, &["off", "on"]).world();
