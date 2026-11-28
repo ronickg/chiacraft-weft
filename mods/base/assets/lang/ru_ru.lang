@@ -2604,6 +2604,7 @@ block.base.blue_ice = Синий лёд
 # The comparison set, third batch (mc_set.rs, may be removed later)
 block.base.mycelium = Мицелий
 block.base.muddy_mangrove_roots = Илистые мангровые корни
+block.base.powder_snow = Рыхлый снег
 block.base.sweet_berry_bush = Куст сладких ягод
 block.base.oak_button = Дубовая кнопка
 block.base.spruce_button = Еловая кнопка

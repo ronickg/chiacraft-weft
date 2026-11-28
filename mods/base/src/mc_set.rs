@@ -991,7 +991,7 @@ fn batch10(r: &mut Registry) {
 /// ones) in their planks. Placeholder pictures, named as Minecraft's (Minecraft's in the comparison's
 /// local pack). Not the wildflowers and dry grasses: newer than 1.21.1, which both references (vanilla
 /// and the RTX demo) run, so they load there as air (`mcimport::map::after_1_21_1`).
-pub const COMPARISON_EXTRAS: [&str; 3] = ["mycelium", "muddy_mangrove_roots", "sweet_berry_bush"];
+pub const COMPARISON_EXTRAS: [&str; 4] = ["mycelium", "muddy_mangrove_roots", "sweet_berry_bush", "powder_snow"];
 /// Its pictures beyond the blocks' own names.
 pub const COMPARISON_PICTURES: [&str; 5] =
     ["mycelium_top", "mycelium_side", "muddy_mangrove_roots_top", "muddy_mangrove_roots_side", "sweet_berry_bush_stage3"];
@@ -1019,6 +1019,13 @@ fn comparison_extras(r: &mut Registry) {
         .plant()
         .sound_group("grass")
         .texture("sweet_berry_bush_stage3")
+        .tab(&crate::tabs::NATURAL);
+    // Powder snow: drawn as a cube of its own picture (Minecraft's sinking into it is not ours).
+    r.block(Block::generated("powder_snow".to_string()))
+        .sound_group("snow")
+        .texture("powder_snow")
+        .hardness(0.25)
+        .mined_by("shovel", tool_tier::HAND)
         .tab(&crate::tabs::NATURAL);
     for w in WOOD_BUTTONS {
         let planks = leak(format!("planks_{w}"));
@@ -1137,6 +1144,7 @@ pub const COMPARISON_SET: &[&str] = &[
     "mycelium",
     "muddy_mangrove_roots",
     "sweet_berry_bush",
+    "powder_snow",
 ];
 
 /// The dyed shaped blocks: `<colour>_stained_glass_pane`, `<colour>_carpet`, `<colour>_candle`.
