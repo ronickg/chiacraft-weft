@@ -133,6 +133,8 @@ static RT_REFLECTIONS: Config<bool> = Config::named("core:rt_reflections");
 static PT_DENOISER: Config<i32> = Config::named("core:pt_denoiser");
 /// Path-traced lighting (the sun, the sky, a bounce and the lamps traced: the pack's pathtrace.wgsl).
 static PATH_TRACED: Config<bool> = Config::named("core:path_traced");
+/// The traced shaders compiled at start while tracing is off (`core:rt_prewarm`; turned on in a world it starts then).
+static RT_PREWARM: Config<bool> = Config::named("core:rt_prewarm");
 /// The path tracer's lamps: their own light, falling off with distance, at this strength
 /// (`core:pt_emissive`; 0 the lightmap's block light, shadowed). Stage 2 of the Remix match.
 static PT_EMISSIVE: Config<f32> = Config::named("core:pt_emissive");
@@ -906,7 +908,7 @@ fn row_ui(ui: &mut Ui, rows: &'static [Row], i: usize, step: fn(usize, i32)) {
 /// Players see the features' rows instead (Ronald, 11-24: the tuning "is more for developer
 /// things"). Traced shadows, reflections and the path tracer's denoiser only where the GPU traces
 /// rays (`traced`).
-const PARTS: [Row; 35] = [
+const PARTS: [Row; 36] = [
     Row {
         key: "shadows",
         values: &[0.0, 1.0, 2.0],
@@ -1092,6 +1094,15 @@ const PARTS: [Row; 35] = [
         get: || PT_DENOISER.get() as f64,
         set: |v| PT_DENOISER.set(v as i32),
         shown: |v| word(if v > 0.0 { "pt_denoiser_svgf" } else { "pt_denoiser_raw" }),
+    },
+    // The traced shaders compiled behind at start while tracing is off, so switching it on later
+    // takes a second, not minutes. CPU at start, no frame time (the table's 0).
+    Row {
+        key: "rt_prewarm",
+        values: &[0.0, 1.0],
+        get: || RT_PREWARM.get() as u8 as f64,
+        set: |v| RT_PREWARM.set(v > 0.0),
+        shown: off_on,
     },
     // The lamps' own light under path tracing (stage 2 of the Remix match), by strength; off the
     // lightmap's block light, shadowed.

@@ -3979,6 +3979,7 @@ fn record_passes(r: &mut Running, info: &weft_render::FrameInfo, world_info: &we
         g.client
             .render
             .finish_reload(&mut *r.gpu, &r.textures, &r.assets);
+        g.client.render.prewarm(&mut *r.gpu, &r.assets);
         // The sun's light for shadow maps (packs that use them), which the world's scene samples.
         g.client.prepare_shadows(&mut *r.gpu);
         // A copy of the world for what is seen through it (`water_behind` packs, with post on).

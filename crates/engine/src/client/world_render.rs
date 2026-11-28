@@ -438,6 +438,11 @@ pub struct WorldRenderer {
     /// A world shader compiling behind for a switched setting (`reload_shaders_behind`), the
     /// pipelines in use drawing until `finish_reload` puts its in.
     reload_pending: Option<PendingReload>,
+    /// `core:rt_prewarm` (chiacraft): the traced world shader and the path tracer compiled behind
+    /// at start into the kept pipeline cache, so a later switch to tracing finds them (`prewarm`):
+    /// its batch's ticket and start while it runs, and whether it was started.
+    prewarm: Option<(u64, std::time::Instant)>,
+    prewarm_started: bool,
     /// How far from the camera (blocks, across) the cubes end while distant terrain is shown; 0:
     /// no fade. Cubes past it aren't drawn.
     pub lod_fade: u32,
@@ -793,6 +798,8 @@ impl WorldRenderer {
             calm_since: std::time::Instant::now(),
             calm_ticket: 0,
             reload_pending: None,
+            prewarm: None,
+            prewarm_started: false,
             calm_level: 0,
             lod_drawn: 0,
         };
@@ -937,6 +944,49 @@ impl WorldRenderer {
             self.calm_since.elapsed().as_secs_f32(),
             started.elapsed().as_secs_f32()
         );
+    }
+
+    /// `core:rt_prewarm` (chiacraft; pt-compile step 3): with the world shader not traced on a GPU
+    /// that can trace, the traced one and the path tracer are compiled behind once the calm
+    /// variants are in, into the kept pipeline cache and nothing else, so switching tracing on
+    /// later makes its pipelines from the cache (0.8 s cached against 133.5 s cold on the 5090,
+    /// ptc1) instead of compiling. Costs CPU at start (about 1300 s of compiling across the
+    /// threads on the 5090 the first time, little once cached), no frame time. Call each frame.
+    pub fn prewarm(&mut self, gpu: &mut dyn Backend, assets: &crate::assets::Assets) {
+        if let Some((ticket, started)) = self.prewarm {
+            if !gpu.warming(ticket) && !gpu.compiling() {
+                log::info!("traced world shader prewarmed in {:.1} s", started.elapsed().as_secs_f32());
+                self.prewarm = None;
+            }
+            return;
+        }
+        let on = crate::config::by_name("core:rt_prewarm").is_some_and(|id| crate::config::get(id) > 0.5);
+        if self.prewarm_started
+            || !on
+            || self.rt_compiled
+            || self.rt_expand.is_none()
+            || !crate::packs::pack_uses("world.wgsl", "rt_sun")
+            || self.reload_pending.is_some()
+            || self.calm_pending.iter().any(Option::is_some)
+        {
+            return;
+        }
+        self.prewarm_started = true;
+        let started = std::time::Instant::now();
+        // Composed as `reload_with` composes it for a switch to tracing, then the prelude put back.
+        crate::gpu_layout::set_rt_prelude(true);
+        let made = world_shader(assets).map(|(s, _)| {
+            let pt = rt::pt_shader(assets);
+            Self::warm(gpu, &[&s], Some(&s), true, pt.as_ref(), true)
+        });
+        crate::gpu_layout::set_rt_prelude(self.rt_compiled);
+        match made {
+            Ok(ticket) => {
+                log::info!("traced world shader prewarming behind (core:rt_prewarm)");
+                self.prewarm = Some((ticket, started));
+            }
+            Err(e) => log::warn!("traced world shader prewarm: {}", e.0),
+        }
     }
 
     /// The calm shaders' pipelines compiled behind (`warm`), for `finish_calm`.
@@ -1509,6 +1559,9 @@ impl WorldRenderer {
         // Not made later either (`finish_calm` would compile what was left on the main thread):
         // the plain pipelines serve every calm level until this shader's own calm variants are in
         // (or, should this one be dropped as switched back, from then on).
+        if let Some((ticket, _)) = self.prewarm {
+            gpu.cancel_warm(ticket);
+        }
         if self.calm_pending.iter().any(Option::is_some) {
             gpu.cancel_warm(self.calm_ticket);
             self.calm_pending = [None, None];
