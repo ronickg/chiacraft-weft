@@ -2608,3 +2608,15 @@ block.base.rooted_dirt = Rooted Dirt
 block.base.mud = Mud
 block.base.packed_ice = Packed Ice
 block.base.blue_ice = Blue Ice
+# The comparison set, third batch (mc_set.rs, may be removed later)
+block.base.mycelium = Mycelium
+block.base.muddy_mangrove_roots = Muddy Mangrove Roots
+block.base.sweet_berry_bush = Sweet Berry Bush
+block.base.oak_button = Oak Button
+block.base.spruce_button = Spruce Button
+block.base.birch_button = Birch Button
+block.base.jungle_button = Jungle Button
+block.base.acacia_button = Acacia Button
+block.base.dark_oak_button = Dark Oak Button
+block.base.mangrove_button = Mangrove Button
+block.base.cherry_button = Cherry Button
