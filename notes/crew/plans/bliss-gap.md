@@ -1312,7 +1312,7 @@ Leads from m1, after a look in the region files:
         -5120..5120): MC world E:\stageA\lodab_mcserver3\world, our save E:\lod\crowns\run\saves\lod_g3full (copy into
         our tree's run\saves, run with REUSE). Built with biome-table: use it only on a build with biome-ids merged. Far-land
         rows (dawn, cathedral, hl) rerun on it once lod-ab says it's ready.
-        Bliss half: only after lod-ab says ready, robocopy E:\\stageA\\lodab_mcserver3\\world to E:\\stageA\\demo_world_gen3_full and
+        Bliss half: only after lod-ab says ready, robocopy E:\stageA\lodab_mcserver3\world to E:\stageA\demo_world_gen3_full and
         point BLISS_WORLD there (a client writes to any world it opens; the pregen and import use that folder until then).
       - **sk (chain_gd, after hl's retry):** the shipped noise's skies, ours only, as cs3 ran it: cs3's 24 noon skies (for
         cloudstats against cs3 Bliss) and its 3 spots x 2 yaws at 500, 1000 and 12000.
