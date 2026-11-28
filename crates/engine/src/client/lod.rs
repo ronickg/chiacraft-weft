@@ -314,6 +314,11 @@ pub fn made(job: LodJob, mut words: Vec<u32>) {
                 let w = k * WORDS;
                 // chiacraft: at every level (upstream: only cells of 1 or 2), so coarse tiles show what
                 // the server saved (an imported world's land, our CPU features) instead of the formula.
+                // chiacraft (lod-ab, lu29): the saved column's own biome, where it carries one, for
+                // the tints (`lod_tops::BIOME_SHIFT`).
+                if let Some(biome) = job.columns.get(&at).and_then(|col| crate::server::lod_tops::light_biome(col.light)) {
+                    words[w + 1] = (words[w + 1] & !0xFFFF) | biome as u32;
+                }
                 if let Some(col) = job.columns.get(&at).filter(|col| col.top != 0) {
                     let (y, top, under) = (col.y, col.top, col.under);
                     let natural_y = (words[w] as u16) as i16 as i32;
@@ -537,7 +542,7 @@ fn mesh(
         let k = sample_offset(i, j);
         let (a, b) = (words[k], words[k + 1]);
         let col = IVec2::new(origin.x + i * s + s / 2, origin.y + j * s + s / 2);
-        (a >> 16, b & 0xFFFF, b >> 16, columns.get(&col).map_or(0, |c| c.light))
+        (a >> 16, b & 0xFFFF, b >> 16, columns.get(&col).map_or(0, |c| c.light & ((1 << crate::server::lod_tops::BIOME_SHIFT) - 1)))
     };
     // What stands over a cell's ground: its top and block.
     let over = |i: i32, j: i32| {
