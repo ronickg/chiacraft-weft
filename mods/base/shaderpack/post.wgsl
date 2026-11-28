@@ -233,13 +233,27 @@ fn bloom_tap(tex: u32, uv: vec2<f32>) -> vec3<f32> {
 const PYRAMID_SOLID_CAP: f32 = 4.0;
 
 fn bloom_first_tap(pass_: Pass, uv: vec2<f32>) -> vec3<f32> {
-    let c = bloom_tap(pass_.scene, uv);
-    let size = vec2<i32>(textureDimensions(textures[pass_.depth]));
-    let at = clamp(vec2<i32>(uv * vec2<f32>(size)), vec2(0), size - vec2(1));
-    if textureLoad(textures[pass_.depth], at, 0).r <= 0.0 {
-        return c;
+    // Texel by texel, each by its own depth: filtered, a sky texel's tap at the iron's top edge took
+    // in the edge's highlight uncapped (the dashes stayed, mm10, mm12a).
+    let dims = vec2<i32>(textureDimensions(textures[pass_.scene]));
+    let dsize = vec2<i32>(textureDimensions(textures[pass_.depth]));
+    let p = uv * vec2<f32>(dims) - 0.5;
+    let i0 = vec2<i32>(floor(p));
+    let f = p - floor(p);
+    var sum = vec3(0.0);
+    for (var k = 0; k < 4; k++) {
+        let o = vec2(k % 2, k / 2);
+        let at = clamp(i0 + o, vec2(0), dims - vec2(1));
+        let raw = textureLoad(textures[pass_.scene], at, 0).rgb;
+        let ok = all(raw == raw) && all(raw < vec3(1e6));
+        var c = select(vec3(0.0), min(max(raw, vec3(0.0)), vec3(256.0)), ok);
+        let dat = clamp(vec2<i32>((vec2<f32>(at) + 0.5) / vec2<f32>(dims) * vec2<f32>(dsize)), vec2(0), dsize - vec2(1));
+        if textureLoad(textures[pass_.depth], dat, 0).r > 0.0 {
+            c *= min(1.0, PYRAMID_SOLID_CAP / max(luma(c), 1e-6));
+        }
+        sum += c * mix(1.0 - f.x, f.x, f32(o.x)) * mix(1.0 - f.y, f.y, f32(o.y));
     }
-    return c * min(1.0, PYRAMID_SOLID_CAP / max(luma(c), 1e-6));
+    return sum;
 }
 
 // One tap for `fs_bloom_down`: capped on solids on the first level only (`bloom_first_tap`).
