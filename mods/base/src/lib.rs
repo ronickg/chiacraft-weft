@@ -58,6 +58,7 @@ mod plants3d_files;
 mod player;
 mod player_sounds;
 mod recipes;
+pub mod remix_clouds;
 mod redstone;
 mod ruins;
 mod seasons;

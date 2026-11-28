@@ -2,6 +2,7 @@ mod acoustics;
 pub mod camera;
 pub mod cloud_shadow;
 pub mod ctm;
+pub mod data_textures;
 pub mod entity_render;
 pub mod environment;
 pub mod frame_look;
@@ -775,6 +776,8 @@ pub struct Client {
     shadow_far_map: Option<weft_render::TextureId>,
     /// The ground's height about the camera for packs (`core:ground_map`, chiacraft's mist).
     ground_map: ground_map::GroundMap,
+    /// Mods' data textures for the pack (`Scene::pack_data`).
+    data_textures: data_textures::DataTextures,
     shadow_far: (glam::Mat4, bool),
     shadow_far_bufs: Vec<BufferId>,
     shadow_far_index: u32,
@@ -1276,6 +1279,7 @@ impl Client {
             shadow_tint: None,
             shadow_far_map: None,
             ground_map: Default::default(),
+            data_textures: Default::default(),
             shadow_far: (glam::Mat4::IDENTITY, false),
             shadow_far_bufs: Vec::new(),
             shadow_far_index: 0,
@@ -3697,6 +3701,7 @@ impl Client {
             }
         }
         self.ground_map.destroy(gpu);
+        self.data_textures.destroy(gpu);
         self.shadow_far_drawn = None;
         for b in self.shadow_far_bufs.drain(..) {
             gpu.destroy_buffer(b);
@@ -3940,6 +3945,7 @@ impl Client {
             atmosphere_cache: [0; 4],
             rain_cover: [0.0; 4],
             ground_map: self.ground_map.scene,
+            pack_data: self.data_textures.scene,
             lightning_start,
             lightning_end,
             weather: [self.wind.x, self.wind.y, self.fog.max(evening_mist_floor(self.sun())), self.thunder()],
@@ -4506,6 +4512,7 @@ impl Client {
         // The ground's height for the pack (chiacraft's mist banks), before the scene reads it.
         self.ground_map
             .frame(gpu, crate::settings::ground_map(), cam.pos, &self.world);
+        self.data_textures.frame(gpu);
         let mut scene = self.scene(&cam, frame);
         (scene.taa, scene.taa_prev, scene.taa_prev_inv) = self.taa_frame(&cam, frame);
         let aspect = frame.width as f32 / frame.height.max(1) as f32;

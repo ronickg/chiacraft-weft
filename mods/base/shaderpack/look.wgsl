@@ -3204,7 +3204,8 @@ fn bc_sky_read() -> vec3<f32> {
 
 // ---- RTX Remix's clouds and view-distance fade ----
 // Remix's procedural clouds (`base:look_remix_clouds`, option 145, 0 as made; 1 the first light,
-// 2 lit by Remix's cloud subsurface rule, see `remix_clouds`): the RTX Remix
+// 2 lit by Remix's cloud subsurface rule, see `remix_clouds`; 3 that light on the mod's own shapes,
+// `rc_shape`): the RTX Remix
 // Minecraft mod's own opaque cloud meshes (NVIDIAGameWorks/rtx-remix-minecraft, Apache-2.0;
 // `CloudPlacement.java`, `CloudMeshGenerator.java`, `CloudRenderer.java`, remix_source_diff
 // "Clouds"). One cloud in 7 of every 8 cells of 168 blocks, out to 1152 blocks; each a puff of
@@ -3244,8 +3245,8 @@ fn rc_drop(d2: f32) -> f32 {
     let r2 = RC_CURVE_R * RC_CURVE_R;
     return RC_CURVE_R - sqrt(r2 - min(d2, r2));
 }
-// The cloud of world cell `cell` as seen from `eye` (world, its curve drop): its box's centre, half
-// size, a seed for its noise, w 1 where the cell has one. As `CloudPlacement.forEachVisible`: the
+// The cloud of world cell `cell` as seen from `eye` (world, its curve drop): its box's centre (w its
+// palette shape 0-31, -1 where the cell has none), half size, a seed for its noise. As `CloudPlacement.forEachVisible`: the
 // anchor anywhere in its cell (offset unit x 168 in x and z, not near the cell's middle), 40-100
 // above the cloud height, scale 1.625-2.275; the mesh's box (`CloudMeshGenerator` ORIGIN and STEP:
 // x -51..51, y -22.5..32.5, z -45..45 before scale) sits 5 x scale above that anchor.
@@ -3254,12 +3255,13 @@ fn rc_cloud(cell: vec2<i32>, eye: vec3<f32>) -> array<vec4<f32>, 2> {
     let h1 = hash3(vec3(cell.x, 29, cell.y));
     let ux = hash3(vec3(cell.x, 43, cell.y));
     let uz = hash3(vec3(cell.x, 57, cell.y));
-    let here = select(0.0, 1.0, hash3(vec3(cell.x, 71, cell.y)) < 0.875);
+    let here = hash3(vec3(cell.x, 71, cell.y)) < 0.875;
+    let palette = min(floor(hash3(vec3(cell.x, 83, cell.y)) * 32.0), 31.0);
     let k = mix(1.625, 2.275, h1);
     let xz = (vec2<f32>(cell) + vec2(ux, uz)) * RC_CELL;
     let d = xz - eye.xz;
     let y = RC_BASE_Y + mix(40.0, 100.0, h0) - rc_drop(dot(d, d)) + 5.0 * k;
-    return array<vec4<f32>, 2>(vec4(xz.x, y, xz.y, here), vec4(vec3(51.0, 27.5, 45.0) * k, h0 * 97.0 + h1 * 31.0));
+    return array<vec4<f32>, 2>(vec4(xz.x, y, xz.y, select(-1.0, palette, here)), vec4(vec3(51.0, 27.5, 45.0) * k, h0 * 97.0 + h1 * 31.0));
 }
 // The clouds' density at world `p` (positive inside): the clouds of the 3 x 3 cells around p's own.
 // An anchor may sit anywhere in its cell and a cloud reaches up to its box's half size (116 blocks at
@@ -3267,13 +3269,24 @@ fn rc_cloud(cell: vec2<i32>, eye: vec3<f32>) -> array<vec4<f32>, 2> {
 // so the cells beside p's own are all that can reach it.
 fn rc_density(p: vec3<f32>, eye: vec3<f32>) -> f32 {
     let base = vec2<i32>(floor(p.xz / RC_CELL)) - vec2(1);
+    // At 3, the mod's own shapes once the client has built their atlas (`scene.pack_data.x`).
+    let shapes = fantasy_opt(OPT_REMIX_CLOUDS) > 2.5 && scene.pack_data.x > 0.5;
     var best = -1.0;
     for (var i = 0; i < rolled(9); i++) {
         let c = rc_cloud(base + vec2(i % 3, i / 3), eye);
-        if c[0].w < 0.5 {
+        if c[0].w < 0.0 {
             continue;
         }
         let q = (p - c[0].xyz) / c[1].xyz;
+        if shapes {
+            if any(abs(q) >= vec3(1.0)) {
+                continue;
+            }
+            // Mesh units about the anchor (the box's centre less 5 x scale).
+            let k = c[1].x / 51.0;
+            best = max(best, rc_shape((p - c[0].xyz) / k + vec3(0.0, 5.0, 0.0), c[0].w));
+            continue;
+        }
         let r = length(q);
         if r >= 1.0 {
             continue;
@@ -3290,6 +3303,24 @@ fn rc_density(p: vec3<f32>, eye: vec3<f32>) -> f32 {
         best = max(best, min(d, 1.0 - r));
     }
     return best;
+}
+// The density of palette shape `pal` at `m` (mesh units about its anchor): the mod's field
+// (`CloudMeshGenerator`, iso already taken off, base's `remix_clouds`), its 69 x 45 x 61 grid
+// (origin -51, -22.5, -45; steps 1.5, 1.25, 1.5) read from the atlas, each y slice 69 x 61 texels
+// side by side, the 32 shapes one under another, a texel (d x 2 + 0.5); trilinear, as the mod's
+// marching cubes and normals read it. -1 outside the grid.
+fn rc_shape(m: vec3<f32>, pal: f32) -> f32 {
+    let g = (m - vec3(-51.0, -22.5, -45.0)) / vec3(1.5, 1.25, 1.5);
+    if any(g < vec3(0.0)) || any(g > vec3(68.0, 44.0, 60.0)) {
+        return -1.0;
+    }
+    let t = textures[u32(scene.pack_data.x) - 1u];
+    let y0 = min(floor(g.y), 43.0);
+    let size = vec2(69.0 * 45.0, 61.0 * 32.0);
+    let row = pal * 61.0 + g.z + 0.5;
+    let a = textureSampleLevel(t, linear_clamp, vec2(y0 * 69.0 + g.x + 0.5, row) / size, 0.0).r;
+    let b = textureSampleLevel(t, linear_clamp, vec2((y0 + 1.0) * 69.0 + g.x + 0.5, row) / size, 0.0).r;
+    return (mix(a, b, g.y - y0) - 0.5) * 0.5;
 }
 // Remix's clouds along the unit look `dir` from the eye, out to `far` blocks: rgb their light, a
 // what shows through (0 on a cloud: they are opaque).

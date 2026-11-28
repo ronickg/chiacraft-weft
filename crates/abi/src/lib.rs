@@ -5057,6 +5057,13 @@ pub struct Host {
     /// chiacraft: something falls from the sky to land at `pos` (blocks) in `seconds`, for the
     /// players' shader packs (`scene.sky_landing`): a meteorite's streak heading there.
     pub sky_landing: unsafe extern "C" fn(world: *mut WorldCtx, pos: *const [f64; 3], seconds: f32),
+    /// chiacraft: a data texture for the players' shader packs, built on the client the first time
+    /// the config named `config` (a mod's, as `mod:name`) is not 0, or at once for an empty name.
+    /// `cb` gets `DataTextureArgs` and fills `width` x `height` single-channel texels (R8, rows top
+    /// to bottom); the pack reads it at `textures[u32(scene.pack_data[slot]) - 1u]` (`slot` 0 to 3; 0
+    /// there until it is built). For tables a pack's shader can't work out per pixel (a generator's
+    /// volumes), made from code instead of shipped as files.
+    pub reg_data_texture: unsafe extern "C" fn(reg: *mut Registrar, slot: u32, config: Str, width: u32, height: u32, cb: Callback),
 }
 
 /// Where a natural spawn stands. Every kind needs room for the mob's height.
@@ -6101,6 +6108,16 @@ pub struct ClientEntityArgs {
     pub age: f32,
     /// Seconds since the last call.
     pub dt: f32,
+}
+
+#[repr(C)]
+/// A data texture to fill (`Host::reg_data_texture`), on the client.
+#[repr(C)]
+pub struct DataTextureArgs {
+    /// `width` x `height` texels, one byte each, rows top to bottom: filled in place.
+    pub bytes: *mut u8,
+    pub width: u32,
+    pub height: u32,
 }
 
 #[repr(C)]

@@ -24,6 +24,17 @@ pub struct HudElement {
     pub cb: Callback,
     pub rebuild: Option<(ModId, Callback)>,
 }
+/// A mod's data texture for the shader packs (`Host::reg_data_texture`): its `Scene::pack_data` slot,
+/// the config that asks for it (empty: always), its size, and the callback filling it.
+#[derive(Clone)]
+pub struct DataTexture {
+    pub slot: u32,
+    pub config: String,
+    pub width: u32,
+    pub height: u32,
+    pub owner: ModId,
+    pub cb: Callback,
+}
 /// A mod painting a kind's skins from a component (`Host::reg_entity_skin`), by name.
 #[derive(Clone)]
 pub struct SkinPainter {
@@ -465,6 +476,7 @@ pub struct Game {
     pub sound_categories: Vec<SoundCategory>,
     pub huds: Vec<HudElement>,
     pub skin_painters: Vec<SkinPainter>,
+    pub data_textures: Vec<DataTexture>,
     pub chat_format: Option<(ModId, Callback)>,
     pub player_menu: Option<u32>,
     pub player_layout: PlayerLayout,
@@ -899,6 +911,8 @@ pub struct RawGame {
     pub world_ticks: Vec<(ModId, Callback)>,
     /// chiacraft's skin painters (`Host::reg_entity_skin`).
     pub skin_painters: Vec<SkinPainter>,
+    /// chiacraft's data textures for the shader packs (`Host::reg_data_texture`).
+    pub data_textures: Vec<DataTexture>,
     pub chat_format: Option<(ModId, Callback)>,
     /// (owner, name, usage, callback).
     pub commands: Vec<(ModId, String, String, Callback)>,
@@ -2268,6 +2282,7 @@ pub fn freeze(
         systems.extend(r.systems);
         world_ticks.extend(r.world_ticks);
         g.skin_painters.extend(r.skin_painters);
+        g.data_textures.extend(r.data_textures);
         g.chat_format = r.chat_format.or(g.chat_format);
     }
     g.entities = entities.kinds;

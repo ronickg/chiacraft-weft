@@ -8,6 +8,11 @@ scale (AtmosphericSkyGenerator.atmosphereScatteringScale), in RTX Remix for Mine
 Version 2.0 (https://www.apache.org/licenses/LICENSE-2.0). Changed: written in WGSL; the hue divided by
 its luma; the sky's transmittance marched in place of its lookup table, its mean with fewer steps,
 the sun's and moon's discs left out, and the result put in this pack's light units.
+look.wgsl's `rc_cloud` and `rc_drop` follow the clouds' placement of CloudPlacement and
+CloudRenderer.updateTransform, and base's `remix_clouds.rs` (the volumes `rc_shape` reads) ports the density
+field of CloudMeshGenerator and the palette seeding of CloudRenderer, from the same project. Changed:
+written in WGSL and Rust; placed by this pack's hash instead of the mod's (its wind moves them by the world's
+clock); the field kept as a volume the shader samples instead of meshed by marching cubes.
 pathtrace.wgsl's `pt_lamp_remix` and `pt_lamp_remix_light` (`base:look_pt_lamp_remix`) adapt the
 campfire's sphere light of BlockLightDefaults and LightManager from the same project. Changed: written
 in WGSL, sampled as a point in the sphere's box, its light put in this pack's light units. Its NOTICE:

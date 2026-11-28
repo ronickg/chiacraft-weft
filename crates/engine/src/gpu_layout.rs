@@ -931,6 +931,9 @@ gpu_struct! {
         /// open sky (leaves left out) + 2048 as 16 bits, high byte first; b 1 over a liquid; a 1
         /// where known.
         pub ground_map: [f32; 4],
+        /// Mods' data textures (`client::data_textures`, `Host::reg_data_texture`): per slot its
+        /// bindless index + 1, 0 until built (single-channel, R8).
+        pub pack_data: [f32; 4],
     }
 }
 

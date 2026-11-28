@@ -2047,6 +2047,21 @@ impl Registry {
         unsafe { (host().reg_entity_skin)(self.raw, Str::new(kind.name()), Str::new(comp.name()), cb) }
     }
 
+    /// chiacraft: a data texture for the players' shader packs (`Host::reg_data_texture`): `f` fills
+    /// `width` x `height` single-byte texels (rows top to bottom) on the client, the first time
+    /// `config` (`mod:name`; empty for at once) is not 0, and the pack reads it at
+    /// `textures[u32(scene.pack_data[slot]) - 1u]` (`slot` 0 to 3).
+    pub fn data_texture(&mut self, slot: u32, config: &str, width: u32, height: u32, f: impl Fn(&mut [u8]) + Send + Sync + 'static) {
+        let cb = callback(move |a: &mut abi::DataTextureArgs| {
+            if a.bytes.is_null() {
+                return;
+            }
+            let len = a.width as usize * a.height as usize;
+            f(unsafe { std::slice::from_raw_parts_mut(a.bytes, len) });
+        });
+        unsafe { (host().reg_data_texture)(self.raw, slot, Str::new(config), width, height, cb) }
+    }
+
     /// HUD element at `anchor` (`hud_anchor::*`); `order` 0 sits nearest the anchor's edge.
     pub fn hud_element(
         &mut self,
