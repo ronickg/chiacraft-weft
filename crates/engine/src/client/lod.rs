@@ -1841,7 +1841,13 @@ impl Lod {
                 .map(|(&key, _)| key)
                 .collect();
             for key in wrong {
-                self.made_cells.remove(&key);
+                // A tile in whole cells now within the reach goes at once, not when its remake
+                // lands: after a teleport under load it stood in front of the camera (lu23 on23b
+                // forest). A gap there is behind the cubes; a one-column tile now far may stay.
+                if self.made_cells.remove(&key) == Some(true) && self.ready.remove(&key).is_some() {
+                    render.remove_lod(key);
+                    self.dirty = true;
+                }
                 if self.ready.contains_key(&key) || self.pending.contains(&key) {
                     self.stale.insert(key);
                     self.dirty = true;
@@ -1998,7 +2004,8 @@ impl Lod {
         LOD_SETTLED.store(
             self.terrain.is_some()
                 && self.pending.is_empty()
-                && self.stale.is_empty()
+                // Stale tiles the view no longer wants wait for the trim, never for a remake.
+                && !self.wanted.iter().any(|k| self.stale.contains(k))
                 && self.wanted.iter().all(|k| k.level < floor || self.ready.contains_key(k)),
             std::sync::atomic::Ordering::Relaxed,
         );
