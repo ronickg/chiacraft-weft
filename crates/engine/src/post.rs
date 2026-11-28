@@ -1288,10 +1288,10 @@ impl Post {
         if hdr() && n > 0 {
             passes[n - 1].spare = 1;
         }
-        // The last effect writes the picture opaque (bit 2); the ones before pass the world image's
+        // The last effect writes the picture opaque (`last`); the ones before pass the world image's
         // alpha on (chiacraft: a pack's mask, which only the first effect saw).
         if n > 0 {
-            passes[n - 1].spare |= 2;
+            passes[n - 1].last = 1;
         }
         let first_low = passes.len();
         passes.extend(low_entries);

@@ -87,8 +87,8 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
         let px = PostPixel(in.uv, color, pass_.strength, pass_.time, pass_.size, first.scene, pass_.depth, pass_.low);
         // The world image's alpha (a pack's mask, chiacraft's water) passed on to every effect, not
         // only the first: set to 1 after each, the contact shadows behind the reflections never ran
-        // (chiacraft). Opaque out of the last effect (`spare` bit 2), as the screen wants it.
-        color = vec4(post_apply(pass_.slot, px).rgb, select(color.a, 1.0, (pass_.spare & 2u) != 0u));
+        // (chiacraft). Opaque out of the last effect (`last`), as the screen wants it.
+        color = vec4(post_apply(pass_.slot, px).rgb, select(color.a, 1.0, pass_.last != 0u));
     }
     return color;
 }
