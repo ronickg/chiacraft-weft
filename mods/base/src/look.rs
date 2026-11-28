@@ -51,7 +51,9 @@ pub static LOOK_LEAF_LIGHT: Config<f32> = Config::named("look_leaf_light");
 /// (`look_mist_domes`), 3 the light they scatter alone, on black, 4 how much they hide (grey),
 /// 5 where along their march the sun reaches them (red the shadow map's light, green the clouds',
 /// blue how much mist); 17 the sun past the map (r sky light, g its mask, b how far past); 14 view 13's swatches with no clouds in the cloudy average (the clear
-/// sky's fill, against Bliss's capture 5).
+/// sky's fill, against Bliss's capture 5); 24 / 25 Bliss's clouds lit by the sun alone / the sky alone, 26 the
+/// soft clouds' faint-cover cut at 0.0005 (0.004 as made), 27 the altostratus hidden (the noon grid and the
+/// disc's edge, Bliss parity 11-28).
 pub static LOOK_DEBUG: Config<f32> = Config::named("look_debug");
 /// The HDR world's sky light by day in the upper sky's own hue, as Bliss's: 0 the palette's fill as
 /// made, 1 all the way.
@@ -360,7 +362,7 @@ pub fn register(r: &mut Registry) {
     crate::developer::page(r.config(&LOOK_LEAF_SUN).float(1.0, 0.5, 4.0));
     crate::developer::page(r.config(&LOOK_LEAF_HOLES).float(1.0, 0.0, 1.0));
     crate::developer::page(r.config(&LOOK_LEAF_LIGHT).float(0.0, 0.0, 1.0));
-    crate::developer::page(r.config(&LOOK_DEBUG).float(0.0, 0.0, 24.0));
+    crate::developer::page(r.config(&LOOK_DEBUG).float(0.0, 0.0, 28.0));
     crate::developer::page(r.config(&LOOK_SKY_HUE).float(0.0, 0.0, 1.0));
     crate::developer::page(r.config(&LOOK_EXPOSURE_ABS).float(1.0, 0.0, 1.0));
     crate::developer::page(r.config(&LOOK_SPLIT_WARM).float(0.7, 0.0, 1.0));

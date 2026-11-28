@@ -2785,8 +2785,10 @@ fn bc_clouds(dir: vec3<f32>, far_in: f32, dither: vec2<f32>, sun: vec3<f32>, sky
     let mu = dot(l, dir);
     let mie = bc_phase(mu, 0.85) + bc_phase(mu, 0.75);
     let mie_multi = bc_phase(mu, 0.35) + bc_phase(-mu, 0.35) * 0.5;
-    var sun1 = sun * mie * 3.14;
-    var sun_multi = sun * mie_multi * 3.14 * 2.0;
+    // Debug views 24 / 25 (measuring, the noon grid 11-28): lit by the sun alone / the sky alone.
+    let dbg_light = look_debug();
+    var sun1 = sun * mie * 3.14 * select(1.0, 0.0, dbg_light == 25u);
+    var sun_multi = sun * mie_multi * 3.14 * 2.0 * select(1.0, 0.0, dbg_light == 25u);
     // Toward the horizon they take the sky's light alone (its ground blend), and the sun reaching the
     // far ones is reddened by the air between (its rough Rayleigh).
     let ay = abs(normalize(d).y);
@@ -2795,7 +2797,7 @@ fn bc_clouds(dir: vec3<f32>, far_in: f32, dither: vec2<f32>, sun: vec3<f32>, sky
     let scatter = distant * exp(-10000.0 * rc * exp(ay * -5.0));
     sun1 *= scatter;
     sun_multi *= scatter;
-    let sky = sky_in * mix(1.0, 1.25 - 0.75 * pow(1.0 - clamp(scene.sun.y, 0.0, 1.0), 5.0), distant);
+    let sky = sky_in * mix(1.0, 1.25 - 0.75 * pow(1.0 - clamp(scene.sun.y, 0.0, 1.0), 5.0), distant) * select(1.0, 0.0, dbg_light == 24u);
     let below0 = cam_y < BC_L0 + BC_WIDTH;
     let below1 = cam_y < BC_L1;
     let below2 = cam_y < BC_ALTO;
@@ -2806,7 +2808,7 @@ fn bc_clouds(dir: vec3<f32>, far_in: f32, dither: vec2<f32>, sun: vec3<f32>, sky
     let hidden1 = l0.a < 1e-5 && below1;
     var l1 = bc_layer(1u, bc_start(in1.xyz, cam_y, dither.y, BC_L1, BC_L1 + BC_WIDTH), in1.xyz, in1.w, steps, dither.x, sky, sun1, sun_multi, distant, far, hidden1 || bc_density(1u) <= 0.0);
     let hidden2 = (l1.a < 1e-5 || hidden1) && below1;
-    let l2 = bc_alto_layer(bc_start(alto_step, cam_y, dither.y, BC_ALTO, BC_ALTO), d, mult_alto, dither.x, sky, sun1 * (1.0 + r * 3.0), sun_multi * (1.0 + r * 3.0), distant, far, hidden2);
+    let l2 = bc_alto_layer(bc_start(alto_step, cam_y, dither.y, BC_ALTO, BC_ALTO), d, mult_alto, dither.x, sky, sun1 * (1.0 + r * 3.0), sun_multi * (1.0 + r * 3.0), distant, far, hidden2 || dbg_light == 27u);
     // The order by where the camera is: below the low layer front to back, above it back to front;
     // the sheet behind all while under it.
     if below2 {

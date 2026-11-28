@@ -650,7 +650,8 @@ fn soft_pixel(in: CloudOut, s: Sky, dir: vec3<f32>) -> CloudPixel {
         c = bliss_cloud_gather(in.clip.xy, size);
     }
     let alpha_cloud = 1.0 - c.a;
-    if alpha_cloud < 0.004 {
+    // Debug view 26 (measuring, the noon disc's edge 11-28): the faint-cover cut at 0.0005.
+    if alpha_cloud < select(0.004, 0.0005, look_debug() == 26u) {
         discard;
     }
     let seen = soft_distance(s, dir);
