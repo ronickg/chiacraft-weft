@@ -322,12 +322,13 @@ pub fn post_low() -> bool {
     number("core:post_low") != 0.0
 }
 
-/// Levels of the HDR world's bloom pyramid (`core:bloom`: 0 none, 1 four, 2 six), live.
+/// Levels of the HDR world's bloom pyramid (`core:bloom`: 0 none, 1 four, 2 eight), live. Eight
+/// reach 1/256 of the screen, as Bliss's seven levels from a quarter size do (chiacraft).
 pub fn bloom_levels() -> u32 {
     match number("core:bloom") as i32 {
         i32::MIN..=0 => 0,
         1 => 4,
-        _ => 6,
+        _ => 8,
     }
 }
 

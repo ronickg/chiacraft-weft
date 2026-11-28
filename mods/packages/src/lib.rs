@@ -244,6 +244,9 @@ fn block(r: &mut Registry, id: &str, d: &BlockDef, code: Option<&std::sync::Arc<
         Render::Cutout => b = b.cutout(),
         Render::Translucent => b = b.translucent(),
     }
+    if let Some(o) = d.light_opacity {
+        b = b.light_opacity(o.min(15));
+    }
     if !d.solid {
         b = b.not_solid();
     }

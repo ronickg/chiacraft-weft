@@ -11,6 +11,36 @@ fn normal_shade(n: vec3<f32>) -> f32 {
     return n.x * n.x * 0.6 + n.z * n.z * 0.8 + n.y * n.y * select(0.5, 1.0, n.y > 0.0);
 }
 
+// chiacraft (Bliss parity, `core:shadow_warp`): the near shadow map bent toward the player, as
+// Bliss's (its shadow projection's distortion, method only): a point's place across the map (-1..1)
+// divided by k ln(r b + a), r its distance from the map's middle, so the texels crowd about the
+// feet (about 14x there, a little under 1x at the edge). Its constants for a 128-block map:
+// a = e^0.04, b = (e^0.61 - a) x 150/128, k = 1.8.
+const SHADOW_WARP_A: f32 = 1.0408108;
+const SHADOW_WARP_B: f32 = 0.9370547;
+const SHADOW_WARP_K: f32 = 1.8;
+// The divisor at distance `r` from the map's middle (bent r = r / it).
+fn shadow_warp_factor(r: f32) -> f32 {
+    return SHADOW_WARP_K * log(r * SHADOW_WARP_B + SHADOW_WARP_A);
+}
+// How many flat texels one bent texel covers at `r`: along the circle the factor f, outward
+// f^2 / (f - r f') (the bend's slope), the larger. At 64 blocks about 3, at the edge about 4; the
+// lookups' offsets sized by f alone were 3-4 times too small there and the far sunlit faces
+// shaded themselves (PC run w1, 11-26).
+fn shadow_warp_texel(r: f32) -> f32 {
+    let f = shadow_warp_factor(r);
+    let df = SHADOW_WARP_K * SHADOW_WARP_B / (r * SHADOW_WARP_B + SHADOW_WARP_A);
+    return max(f, f * f / max(f - r * df, 1e-3));
+}
+// The shadow pass's clip position `c` bent, while that pass draws a bent map (`marker` its
+// `scene.shadow.z`, -1 then); else as it is. The pack's lookups bend alike.
+fn shadow_warp(c: vec4<f32>, marker: f32) -> vec4<f32> {
+    if marker > -0.5 {
+        return c;
+    }
+    return vec4(c.xy / shadow_warp_factor(length(c.xy / c.w)), c.zw);
+}
+
 // How far into the fog a point at `dist` is, 0..1.
 fn fog_amount(dist: f32, start: f32, end: f32) -> f32 {
     if dist <= start {

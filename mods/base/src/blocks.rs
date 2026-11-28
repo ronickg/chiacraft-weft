@@ -101,7 +101,7 @@ fn axis_placement(p: &Place, props: &mut Props) {
 /// `shape`: the tree's tag (`cone_tree`, `flat_tree`; none: round), `worldgen::tree_blocks`.
 /// Each has a stripped twin, `stripped_<wood>_log` (`wood` `<wood>_stripped`, no `leaves`), its
 /// wood's log for recipes, which an axe used on it makes (`crafts::strip`).
-fn log(r: &mut Registry, handle: &'static Block, wood: &str, leaves: &str, shape: Option<&str>) {
+pub(crate) fn log(r: &mut Registry, handle: &'static Block, wood: &str, leaves: &str, shape: Option<&str>) {
     if !leaves.is_empty() {
         log(r, Block::generated(format!("stripped_{wood}_log")), &format!("{wood}_stripped"), "", None);
     }
@@ -283,7 +283,7 @@ fn grove(r: &mut Registry) {
         .tab(&crate::tabs::NATURAL);
 }
 
-fn planks(r: &mut Registry, h: &'static Block, wood: &str) {
+pub(crate) fn planks(r: &mut Registry, h: &'static Block, wood: &str) {
     r.block(h)
         .sound_group("wood")
         .texture(&format!("planks_{wood}"))
@@ -298,7 +298,7 @@ fn planks(r: &mut Registry, h: &'static Block, wood: &str) {
 }
 
 /// Leaves that drop `sapling` (a time in 20) and, for our trees, `fruit` (a time in 20).
-fn leaves(r: &mut Registry, handle: &'static Block, tex: &str, sapling: &str, fruit: Option<&str>) {
+pub(crate) fn leaves(r: &mut Registry, handle: &'static Block, tex: &str, sapling: &str, fruit: Option<&str>) {
     let b = tree_leaves(r.block(handle).sound_group("grass").texture(tex));
     // Its tint by how it turns in autumn (`vitals::wild::LEAVES`), but for leaves drawn in their
     // own colours (the tropical canopy's, `vitals::wild::OWN_COLOURS`).
@@ -342,6 +342,9 @@ fn leaves(r: &mut Registry, handle: &'static Block, tex: &str, sapling: &str, fr
 /// flowers do (`wild.rs`). Leaves that don't bloom are left as they are.
 /// `tint`: the leaves' tint kind, put on each state's texture (upstream's `tint_kind` colours only
 /// the faces set so far, and a state's texture replaces the block's).
+/// Leaves whose blossom texture is painted in its own colours, drawn untinted while in bloom.
+const BLOOM_OWN_COLOURS: &[&str] = &["base:cherry_leaves"];
+
 fn bloom<'a>(
     b: BlockBuilder<'a>,
     leaves: &str,
@@ -350,12 +353,16 @@ fn bloom<'a>(
     tint: Option<&'static TintKind>,
 ) -> BlockBuilder<'a> {
     let Some(seasons) = vitals::wild::blooms(leaves) else { return b };
+    // A blossom painted in its own colours keeps them: the cherry's pink (ours and Minecraft's,
+    // whose cherry leaves are untinted) came out green under the forest's tint (lod-ab, 11-27).
+    let own_bloom = BLOOM_OWN_COLOURS.contains(&leaves);
     b.prop("bloom", 0..=1)
         .states(move |p, s| {
-            let s = s.texture(if p.get("bloom") == "1" { open } else { shut });
+            let open_now = p.get("bloom") == "1";
+            let s = s.texture(if open_now { open } else { shut });
             match tint {
-                Some(kind) => s.tint_kind(kind),
-                None => s,
+                Some(kind) if !(open_now && own_bloom) => s.tint_kind(kind),
+                _ => s,
             }
         })
         .grows(BLOOM_SECS, 0)
@@ -474,6 +481,10 @@ pub fn register(r: &mut Registry) {
             "base:oak_planks",
             "base:birch_planks",
             "base:spruce_planks",
+            // Minecraft's woods for imported worlds (`mc_set::WOODS`).
+            "base:jungle_planks",
+            "base:dark_oak_planks",
+            "base:mangrove_planks",
         ],
     );
     r.stairs("#has_shapes").tab(&crate::tabs::BUILDING);

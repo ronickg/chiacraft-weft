@@ -632,8 +632,10 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
         number("core:lod_memory", ck::INT, if phone { 128.0 } else { 512.0 }, 0.0, 16384.0, 64.0),
         // chiacraft: the far ground's look for shader packs (`Globals.extra.w`'s top byte), bits:
         // 1 small plants thin out, 2 block-scale shading softens, 4 textures give way to their
-        // average colour, all with distance (Ronald, 11-06: all three).
-        number("core:far_look", ck::INT, 7.0, 0.0, 255.0, 1.0),
+        // average colour, all with distance (Ronald, 11-06: all three). Default 1 since 11-27 (Ronald):
+        // bits 2 and 4 lit far cliffs' sun-turned faces and smoothed their textures where Bliss
+        // doesn't (gap table sb2: mean dE 11.2 -> 10.1, coast_east 14.5 -> 6.8).
+        number("core:far_look", ck::INT, 1.0, 0.0, 255.0, 1.0),
         // How a world drawn smaller than the window (`core:render_scale`) is scaled up: 0 bilinear,
         // 1 FSR 1's edge-adaptive upscale (`easu` in common.wgsl), 2 Snapdragon GSR 1 (`gsr`). Live.
         number("core:upscaler", ck::INT, 0.0, 0.0, 2.0, 1.0),
@@ -667,6 +669,10 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
         // about the player), 2 near and far (400). The maps' size in texels: 1024, 2048 or 4096.
         number("core:shadows", ck::INT, 2.0, 0.0, 2.0, 1.0),
         number("core:shadow_size", ck::INT, 2048.0, 1024.0, 4096.0, 1024.0),
+        // chiacraft (Bliss parity): the near map bent toward the player, 128 blocks each way, its
+        // texels about 14 times finer at the feet (Bliss's distortion), where the pack asks for it
+        // (`pack.cfg` shadow_warp); 0 the flat 80 blocks.
+        number("core:shadow_warp", ck::INT, 1.0, 0.0, 1.0, 1.0),
         // The far shadow map's reach to each side (blocks): 0 auto, 2000 with the HDR world (at no
         // measurable cost, more far hills and crowns shadowed: Far view, 11-05) and 400 without
         // (today's look as made); a number sets it (`client::prepare_shadows`).

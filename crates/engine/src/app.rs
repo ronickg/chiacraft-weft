@@ -4024,6 +4024,12 @@ fn record_passes(r: &mut Running, info: &weft_render::FrameInfo, world_info: &we
         // What the pack's look works out once a frame, before anything that reads it.
         r.list.append(&mut g.client.sky.frame_look.passes);
         crate::diag::probe(&mut r.list, "frame_look");
+        // The pack's screen-space shade over last frame's world (`behind`), before the world reads it.
+        r.list.append(&mut g.client.sky.screen_shade.passes);
+        crate::diag::probe(&mut r.list, "screen_shade");
+        // The pack's sky and clouds over every direction, before what mirrors them.
+        r.list.append(&mut g.client.sky.sky_map.passes);
+        crate::diag::probe(&mut r.list, "sky_map");
         // The soft clouds' shadow on the land, before the world that reads it.
         r.list.append(&mut g.client.sky.cloud_shadow.passes);
         crate::diag::probe(&mut r.list, "cloud_shadow");

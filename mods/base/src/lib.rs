@@ -47,6 +47,7 @@ mod levels;
 mod ley;
 mod look;
 mod map;
+pub mod mc_set;
 mod metals;
 mod meteors;
 mod mobs;
@@ -153,6 +154,8 @@ fn init(r: &mut Registry) {
     block_entities::register(r);
     recipes::register(r);
     showcase::register(r);
+    // Minecraft's building set, for imported worlds (RTX parity, 11-26).
+    mc_set::register(r);
     book::register(r);
     discovery::register(r);
     metals::register(r);

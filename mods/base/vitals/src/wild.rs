@@ -195,7 +195,7 @@ impl Turn {
 /// Every tree's leaves and how they turn: the conifers, palms and the tree fern stay green;
 /// birches and ginkgos go gold; oaks, acacias, mesquite and the swamp cypress (a deciduous conifer)
 /// go russet.
-pub const LEAVES: [(&str, Turn); 23] = [
+pub const LEAVES: [(&str, Turn); 26] = [
     ("base:oak_leaves", Turn::Orange),
     ("base:birch_leaves", Turn::Yellow),
     ("base:spruce_leaves", Turn::Evergreen),
@@ -210,6 +210,11 @@ pub const LEAVES: [(&str, Turn); 23] = [
     ("base:andiroba_leaves", Turn::Evergreen),
     ("base:matamata_leaves", Turn::Evergreen),
     ("base:ipe_leaves", Turn::Evergreen),
+    // Minecraft's woods for imported worlds (`base`'s `mc_set.rs`): jungle and mangrove evergreen
+    // as their forests are, dark oak turning like the oak.
+    ("base:jungle_leaves", Turn::Evergreen),
+    ("base:mangrove_leaves", Turn::Evergreen),
+    ("base:dark_oak_leaves", Turn::Orange),
     // The wild cherry's go orange-red in autumn (tinted, as the oak's; its spring blossom is drawn in
     // its own colours under a tinted overlay of its young leaves, `notes/blocks/cherry_tint.py`).
     ("base:cherry_leaves", Turn::Orange),
@@ -249,7 +254,16 @@ pub const BLOOMS: [(&str, u8); 7] = [
 
 /// Leaves drawn in their own colours, not tinted by the biome: the tropical canopy's, each crown a
 /// different green (Manaus's canopy from above is a patchwork, research's reference 05).
-pub const OWN_COLOURS: [&str; 3] = ["base:andiroba_leaves", "base:matamata_leaves", "base:ipe_leaves"];
+/// Minecraft's azalea leaves (`base`'s `mc_set.rs`) too: untinted there, plain and in flower; and
+/// its cherry leaves (the comparison set's `base:mc_cherry_leaves`), pink all year.
+pub const OWN_COLOURS: [&str; 6] = [
+    "base:andiroba_leaves",
+    "base:matamata_leaves",
+    "base:ipe_leaves",
+    "base:azalea_leaves",
+    "base:flowering_azalea_leaves",
+    "base:mc_cherry_leaves",
+];
 
 /// Wild cherry groves (Ronald, 11-05: "Yes, add wild cherry", for Bliss's pink groves): where the
 /// grove noise (patches some `CHERRY_GROVE_SIZE` blocks across) is over `CHERRY_GROVE_FROM`, a

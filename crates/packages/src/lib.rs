@@ -138,6 +138,9 @@ pub struct BlockDef {
     /// How strongly path tracing's traced light shines from it, 1 a torch's (0.25 to 3.75; default
     /// by kind: fire 2.5, lava 2, glowstone 1.5, the rest 1).
     pub light_strength: Option<f32>,
+    /// Light it takes away, 0 to 15, where the look isn't enough to go by (solid 15, the rest 0):
+    /// ice and leaves take 1, as in Minecraft, so sky light stops falling straight through them.
+    pub light_opacity: Option<u8>,
     /// Step, dig and place sounds: a sound group such as `stone`, `wood`, `grass`, `glass`.
     pub sound: Option<String>,
     /// The tool class that mines it fast (`pickaxe`, `axe`, `shovel`).
