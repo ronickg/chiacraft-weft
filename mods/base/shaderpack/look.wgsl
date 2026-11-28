@@ -2505,6 +2505,31 @@ fn caustics_bliss(w: vec3<f32>) -> f32 {
 fn bc_r3(p: vec3<f32>, cell: vec2<f32>) -> f32 {
     return max(0.235 + (noise3(vec3(p.x / cell.x, p.y / cell.y, p.z / cell.x)) - 0.5) * 0.725, 0.0);
 }
+// The grain as its texture holds it, fractal: one octave of value noise has its spectrum's body (Bliss's
+// R / G by band from 256 to 2 texels 0.010 0.150 0.519 0.262 0.045 0.014 0.001, one octave at the cell
+// 0.031 0.126 0.506 0.311 0.017 0.005 0.003; erospec.py, 11-28, the texture read locally) but too
+// little below 32 texels, and nothing finer than its cell, so its rims came out smooth and wormy along
+// the grid where Bliss's break into lobes and cloudlets. 3 octaves at 0.5 from 1.2 x the cell, each
+// turned, the same spread: 0.041 0.135 0.477 0.264 0.067 0.012 0.002, and offline at y 290 the rims'
+// perimeter / area 0.244 -> 0.273 (Bliss 0.288; erode2.py).
+fn bc_r3f(p: vec3<f32>, cell: vec2<f32>) -> f32 {
+    var x = p.x / (cell.x * 1.2);
+    var y = p.y / (cell.y * 1.2);
+    var z = p.z / (cell.x * 1.2);
+    var s = 0.0;
+    var w = 1.0;
+    for (var o = 0; o < 3; o++) {
+        s += w * (noise3(vec3(x, y + f32(o) * 31.7, z)) - 0.5);
+        w *= 0.5;
+        let xr = 0.8 * x - 0.6 * z;
+        z = 0.6 * x + 0.8 * z;
+        x = xr * 2.0 + 17.3;
+        y *= 2.0;
+        z = z * 2.0 + 9.1;
+    }
+    // sqrt(1 + 0.25 + 0.0625) = 1.1456
+    return max(0.235 + s / 1.1456 * 0.725, 0.0);
+}
 // A cumulus layer's 2D cover at world point `w` (absolute y), ramped in its slab (cloudCov): layer 0
 // from blobs about 120 blocks (its R at 500 of its sample space) grouped by a 900-block field, layer
 // 1 from 450-block ones in a 1800-block field.
@@ -2519,7 +2544,7 @@ fn bc_coverage(layer: u32, w: vec3<f32>) -> f32 {
         }
         let lo = BC_L0;
         let hi = BC_L0 + BC_WIDTH;
-        let large = bc_bfk(w.xz + m, 912.0, select(0.874, 0.74, look_opt(OPT_CLOUD_FBM, 1.0) > 2.5));
+        let large = bc_bfk(w.xz + m, 912.0, select(0.874, 0.74, abs(look_opt(OPT_CLOUD_FBM, 1.0) - 3.0) < 0.5));
         let small = bc_r(w.xz - m, 117.0);
         let cov = abs(large * 2.0 - 1.2) * 0.5 - (1.0 - small);
         let l = min(min(cov + bc_cover(0u), clamp(hi - w.y, 0.0, 1.0)), 1.0 - clamp(lo - w.y, 0.0, 1.0));
@@ -2559,10 +2584,13 @@ fn bc_cumulus(layer: u32, w: vec3<f32>, lod: u32) -> f32 {
     p.z += lean;
     // Its grain: about 0.7 blocks a texel in the low layer (1.4 in the high), slices 17 blocks apart.
     let c1 = select(vec2(43.2, 34.6), vec2(21.6, 17.3), layer == 0u);
-    var n = (1.0 - bc_r3(p, c1)) * sqrt(1.0 - cov);
+    // `base:look_cloud_fbm` 4 (measuring, ld): the view's grain fractal (`bc_r3f`, 3 octaves).
+    let frac = lod > 0u && abs(look_opt(OPT_CLOUD_FBM, 1.0) - 4.0) < 0.5;
+    var n = (1.0 - select(bc_r3(p, c1), bc_r3f(p, c1), frac)) * sqrt(1.0 - cov);
     if lod > 0u {
         let c2 = select(vec2(9.6, 7.7), vec2(7.2, 5.8), layer == 0u);
-        n += abs(bc_r3(p + vec3(71.0, 0.0, 37.0), c2) - (1.0 - clamp((hi - w.y) / 100.0, 0.0, 1.0))) * 0.75 * (1.0 - cov);
+        let q = p + vec3(71.0, 0.0, 37.0);
+        n += abs(select(bc_r3(q, c2), bc_r3f(q, c2), frac) - (1.0 - clamp((hi - w.y) / 100.0, 0.0, 1.0))) * 0.75 * (1.0 - cov);
     }
     n = n * n;
     return max(cov - n * n * 0.5, 0.0);
@@ -3677,7 +3705,8 @@ const OPT_ATM_BG: u32 = 91u;
 // `base:look_ground_sky`: the sky straight down (the clouds' and fog's sky light) as a multiple.
 const OPT_GROUND_SKY: u32 = 92u;
 // `base:look_cloud_fbm`: 1 as made, the clouds' B noise fractal as Bliss's texture (`bc_bf`); 2 the
-// one octave before; 3 the low cumulus's large field at spread 0.74 (its cover's fit, `bc_bfk`). (Slot 93 was `base:look_atm_steps`, the 4 / 2 steps' measuring pin, done: as, 11-28.)
+// one octave before; 3 the low cumulus's large field at spread 0.74 (its cover's fit, `bc_bfk`);
+// 4 the cumulus's view grain fractal (`bc_r3f`). (Slot 93 was `base:look_atm_steps`, the 4 / 2 steps' measuring pin, done: as, 11-28.)
 const OPT_CLOUD_FBM: u32 = 93u;
 // `base:look_land_sun_at`: 1 as made, the land's sun through Bliss's sunColor march, each of its 25
 // steps' air at the step's start (calculateAtmosphere(.., 25, 0.0)): at a 22° sun 0.94 : 0.90 : 0.79
