@@ -198,10 +198,7 @@ pub static LOOK_REMIX_UNITS: Config<f32> = Config::named("look_remix_units");
 /// source white. The demo runs Remix's atmosphere off and its stone reads grey in sun where ours reads
 /// orange (d61). 3: as 1, and the sky's light on the land at 0.4 of its colour (d63: at 1 the shade read
 /// bluer than Remix's). 4: as 3, and the air's scatter at 0.4 of its colour (d65: the shade's blue grew
-/// with distance, the air's veil; d66: grey overshot, the shade a little warm). 5: as 4, and under path
-/// tracing a ray that gets out to the sky brings the sky's brightness the way it went (`pathtrace.wgsl`'s
-/// `pt_sky_ray`), an open upward face's light kept (row 39, d72: the nave's shade too bright against
-/// its sun, Remix's sunlit against shaded stone 29.7:1, ours 13.8:1 at its brightness).
+/// with distance, the air's veil; d66: grey overshot, the shade a little warm).
 pub static LOOK_REMIX_SUN: Config<f32> = Config::named("look_remix_sun");
 /// Under path tracing, a light-giving block's own surface glows (Remix gap row 7, `pt_glow` in the
 /// pack's `pathtrace.wgsl`): its strength in the world's light units, times the light's strength and
@@ -413,7 +410,7 @@ pub fn register(r: &mut Registry) {
     // 6.5: fitted on the demo's day frames (r1, 11-27: cherry -10 and cathedral -14 luma at 6, the
     // picture doubling a step there, where the demo's day sits past its +1.5 EV clamp).
     crate::developer::page(r.config(&LOOK_REMIX_UNITS).float(6.5, -16.0, 16.0));
-    crate::developer::page(r.config(&LOOK_REMIX_SUN).float(0.0, 0.0, 5.0).step(1.0));
+    crate::developer::page(r.config(&LOOK_REMIX_SUN).float(0.0, 0.0, 4.0).step(1.0));
     crate::developer::page(r.config(&LOOK_PT_GLOW).float(2.0, 0.0, 8.0));
     crate::developer::page(r.config(&LOOK_PT_LAMP_HUE).float(0.0, 0.0, 1.0));
     // (Our `look_pt_glow` 2 is about 226 of Remix's units for a level-5 light: 4-64 were dimmer, d28.)

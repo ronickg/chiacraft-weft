@@ -205,35 +205,6 @@ fn pt_light_on(n: vec3<f32>, light: vec4<f32>, sun: f32, pos: vec3<f32>, rel: ve
     return c + sun_part;
 }
 
-// The sky's light a ray brings that gets out (`dir`): the lightmap's for a face turned that way, so
-// the zenith gives 2.5 x a wall's (Bliss's facing, an irradiance shape). Under `base:look_remix_sun` 5
-// the sky's own brightness that way (the sky view, `sky_phys`) over its cosine-weighted mean above,
-// times what an open upward face gets today (the lightmap's up / 2.5 x 1.655, the facing's cosine
-// mean about up): a clear noon sky is darkest at the zenith, and in the nave's canyon (21-33 blocks
-// wide, walls to 68 up) only steep rays get out, each at 2.5 (row 39, d72: shade against sunlit stone
-// at Remix's brightness 13.8:1 against Remix's 29.7:1, alike at every lamp level, so not the lamps).
-const PT_SKY_UP_FACING: f32 = 1.655;
-fn pt_sky_ray(dir: vec3<f32>, world: vec3<f32>, rel: vec3<f32>) -> vec3<f32> {
-    let sky1 = vec4(1.0, 0.0, 0.0, 0.0);
-    if remix_sun() < 4.5 || !land_from_sky() {
-        return max(light_on(dir, sky1, 0.0, 1.0, world, rel) - light_on(dir, vec4(0.0), 0.0, 1.0, world, rel), vec3(0.0));
-    }
-    let up = vec3(0.0, 1.0, 0.0);
-    let open = max(light_on(up, sky1, 0.0, 1.0, world, rel) - light_on(up, vec4(0.0), 0.0, 1.0, world, rel), vec3(0.0)) * (PT_SKY_UP_FACING / 2.5);
-    return open * (luma(sky_phys(dir)) / max(pt_sky_cos_mean(), 1e-9));
-}
-// The sky view's brightness, cosine-weighted over the upper half: 13 directions, equal areas of the
-// unit disk (one at the middle, rings of 6 at radius 0.555 and 0.877) lifted onto the hemisphere.
-fn pt_sky_cos_mean() -> f32 {
-    var sum = luma(sky_phys(vec3(0.0, 1.0, 0.0)));
-    for (var i = 0; i < 12; i++) {
-        let r = select(0.877, 0.555, i < 6);
-        let a = f32(i % 6) * 1.0472 + select(0.5236, 0.0, i < 6);
-        sum += luma(sky_phys(vec3(r * cos(a), sqrt(1.0 - r * r), r * sin(a))));
-    }
-    return sum / 13.0;
-}
-
 // Whether the last bounce hit `pt_lit` lit found its cell in the cache (1) or fell back to its
 // lightmap (0), for debug view 23.
 var<private> PT_BOUNCE_CACHED: f32 = 0.0;
@@ -1471,7 +1442,7 @@ fn cs_trace(@builtin(global_invocation_id) id: vec3<u32>) {
     // 07:00, came out near black against the world's 0.75 (parity5, 11-25: facade 18 % against 37 %).
     var sky_way = sky_open;
     if !b.hit {
-        sky_way = pt_sky_ray(bdir, h.world, h.rel);
+        sky_way = max(light_on(bdir, vec4(1.0, 0.0, 0.0, 0.0), 0.0, 1.0, h.world, h.rel) - light_on(bdir, vec4(0.0), 0.0, 1.0, h.world, h.rel), vec3(0.0));
     }
     let indirect = select(sky_way, bounce, b.hit);
     var diffuse = lit - sky_part + indirect;
@@ -1538,7 +1509,7 @@ fn cs_trace(@builtin(global_invocation_id) id: vec3<u32>) {
         if b2.hit {
             in2 = pt_lit(b2, l, pt_noise(px + vec2(41.0, 13.0)));
         } else {
-            in2 = pt_sky_ray(d2, b.world, b.rel);
+            in2 = max(light_on(d2, vec4(1.0, 0.0, 0.0, 0.0), 0.0, 1.0, b.world, b.rel) - light_on(d2, vec4(0.0), 0.0, 1.0, b.world, b.rel), vec3(0.0));
         }
         let j = pt_cache_find(pt_cell(b.world, bn, length(b.rel), pt_noise(px + vec2(23.0, 31.0))), true);
         if j >= 0 {
