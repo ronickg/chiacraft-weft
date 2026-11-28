@@ -64,7 +64,31 @@ type Sites<T> = RefCell<HashMap<(u64, i32, i32), Option<T>>>;
 
 thread_local! {
     static ARCHES: Sites<Arch> = RefCell::new(HashMap::new());
-    static FALLS: Sites<Waterfall> = RefCell::new(HashMap::new());
+}
+
+/// The waterfalls by (seed, cell), kept for every worker: a cell's search asks up to some
+/// thousands of heights, and kept per thread (cleared past 4096) each worker searched each cell
+/// again (lod-ab round 3: 73 s of fly_load's workers). Shards keep the workers apart.
+static FALLS: [std::sync::Mutex<Option<HashMap<(u64, i32, i32), Option<Waterfall>>>>; 64] = [const { std::sync::Mutex::new(None) }; 64];
+
+fn keep_fall(key: (u64, i32, i32), make: impl FnOnce() -> Option<Waterfall>) -> Option<Waterfall> {
+    let shard = &FALLS[(key.1.wrapping_mul(31).wrapping_add(key.2) as u32 % 64) as usize];
+    if let Some(hit) = shard
+        .lock()
+        .unwrap()
+        .as_ref()
+        .and_then(|m| m.get(&key).copied())
+    {
+        return hit;
+    }
+    let v = make();
+    let mut m = shard.lock().unwrap();
+    let m = m.get_or_insert_with(HashMap::new);
+    if m.len() > 4096 {
+        m.clear();
+    }
+    m.insert(key, v);
+    v
 }
 
 fn keep<T: Copy>(map: &'static std::thread::LocalKey<Sites<T>>, key: (u64, i32, i32), make: impl FnOnce() -> Option<T>) -> Option<T> {
@@ -133,7 +157,7 @@ fn arch(f: &Fields, cx: i32, cz: i32) -> Option<Arch> {
 /// the sea found in the cell (every 8 blocks, then the block itself), where a spring two under
 /// the top opens only to its front, over water.
 fn waterfall(f: &Fields, cx: i32, cz: i32) -> Option<Waterfall> {
-    keep(&FALLS, (f.seed, cx, cz), || {
+    keep_fall((f.seed, cx, cz), || {
         let hash = fixed::hash(fixed::seed32(f.seed, salt::FALLS), cx, 0, cz);
         if (fixed::fmix(hash) & 4095) >= q12(FALL_CHANCE) as u32 {
             return None;

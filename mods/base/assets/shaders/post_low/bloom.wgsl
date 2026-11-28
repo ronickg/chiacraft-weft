@@ -5,9 +5,16 @@
 // wider and widest, of only the bright part of the picture. Last of the effects, so the shafts'
 // light blooms too; it also darkens the corners a little (a vignette).
 
-fn bloom_bright(c: vec3<f32>) -> vec3<f32> {
+// A solid thing's texel (`solid`: drawn depth) gives at most `BLOOM_SOLID_CAP` of brightness, the
+// sky's (the sun's disc, sunlit cloud) all of it, as the HDR world's pyramid caps its first level
+// (`PYRAMID_SOLID_CAP` in the pack's `post.wgsl`): a metal's highlight would come back as copies of
+// itself in the widest ring.
+const BLOOM_SOLID_CAP: f32 = 3.0;
+
+fn bloom_bright(c: vec3<f32>, solid: bool) -> vec3<f32> {
     let y = dot(c, vec3(0.2126, 0.7152, 0.0722));
-    return c * smoothstep(0.85, 1.0, y);
+    let capped = select(c, c * min(1.0, BLOOM_SOLID_CAP / max(y, 1e-4)), solid);
+    return capped * smoothstep(0.85, 1.0, y);
 }
 
 // The glow at this pixel: three rings of the bright part of the picture.
@@ -21,7 +28,7 @@ fn bloom_glow(p: PostPixel) -> vec3<f32> {
         for (var i = 0; i < 8; i++) {
             let a = (f32(i) + f32(r) * 0.37) * 0.785398;
             let at = p.uv + vec2(cos(a), sin(a)) * radius * aspect;
-            glow += bloom_bright(scene_at(p, at).rgb) * rings[r].y;
+            glow += bloom_bright(scene_at(p, at).rgb, post_depth(p, at) > 0.0) * rings[r].y;
             weight += rings[r].y;
         }
     }
@@ -29,8 +36,9 @@ fn bloom_glow(p: PostPixel) -> vec3<f32> {
 }
 
 fn low(p: PostPixel) -> vec4<f32> {
-    // Not needed with the HDR world's bloom pyramid (`scene.frame.y`): `apply` reads none then.
-    if scene.frame.y > 0.5 {
+    // Not needed in the HDR world (`scene.frame.x`; its pyramid, or none with `core:bloom` 0):
+    // `apply` reads none then.
+    if scene.frame.x > 0.5 {
         return vec4(0.0);
     }
     return vec4(bloom_glow(p), 1.0);

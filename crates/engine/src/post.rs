@@ -1288,6 +1288,11 @@ impl Post {
         if hdr() && n > 0 {
             passes[n - 1].spare = 1;
         }
+        // The last effect writes the picture opaque (`last`); the ones before pass the world image's
+        // alpha on (chiacraft: a pack's mask, which only the first effect saw).
+        if n > 0 {
+            passes[n - 1].last = 1;
+        }
         let first_low = passes.len();
         passes.extend(low_entries);
         // The HDR world's bloom pyramid and exposure, after the half-size parts' entries: their

@@ -10,9 +10,12 @@ fn apply(p: PostPixel) -> vec4<f32> {
         return p.color;
     }
     var glow: vec3<f32>;
-    // The HDR world's bloom pyramid glows in the last pass (`scene.frame.y`, chiacraft's pack):
-    // here only the vignette then.
-    if scene.frame.y > 0.5 {
+    // The HDR world's bloom pyramid glows in the last pass (chiacraft's pack): here only the
+    // vignette then. Keyed on the HDR world (`scene.frame.x`), not on the pyramid having run
+    // (`scene.frame.y`): with the pyramid off (`core:bloom` 0, compare mode's "no bloom") these
+    // rings ran instead, and their 24 point taps copied the iron's bright rim 17-36 px up into the
+    // sky as dashed lines (mm13a: rows at the rings' tap offsets, gone with `fx_bloom` 0).
+    if scene.frame.x > 0.5 {
         // None with Bliss's chain (`base:look_chain`, option 70): Bliss has no vignette (feature
         // audit B18, 11-26).
         if scene.options[17][2] > 0.5 {

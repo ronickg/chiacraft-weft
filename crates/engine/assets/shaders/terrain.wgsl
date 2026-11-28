@@ -10,6 +10,163 @@ fn seed(i: u32) -> u32 {
     return bitcast<u32>(desc[D_SEEDS + i]);
 }
 
+// One workgroup per distant tile. Share the samples at the corners, make each
+// step once, and leave both the faces and their draw counts in device memory.
+struct FarSample {
+    y: i32,
+    land: u32,
+    water: u32,
+}
+
+var<workgroup> far_solid_count: atomic<u32>;
+var<workgroup> far_water_count: atomic<u32>;
+
+fn far_rgba(c: u32) -> vec4<u32> {
+    return (vec4(c) >> vec4(0u, 8u, 16u, 24u)) & vec4(255u);
+}
+
+fn far_pack(c: vec4<u32>) -> u32 {
+    return c.x | (c.y << 8u) | (c.z << 16u) | (c.w << 24u);
+}
+
+fn far_color(block: u32, biome: u32, palette: u32) -> u32 {
+    let entry = palette + 2u + block * 2u;
+    let color = u32(desc[entry]);
+    let tint = u32(desc[entry + 1u]);
+    if tint == 0u {
+        return color;
+    }
+    let kinds = u32(desc[palette]);
+    let colors = u32(desc[palette + 1u]);
+    let shade = far_rgba(u32(desc[colors + biome * kinds + tint - 1u]));
+    let rgba = far_rgba(color);
+    return far_pack(vec4((rgba.rgb * shade.rgb + vec3(127u)) / 255u, rgba.a));
+}
+
+fn far_corner(x: i32, z: i32, palette: u32, job: u32, k: u32) -> FarSample {
+    let c = column_at(x, z, job + 4u, FAR_LOD_SAMPLES, k);
+    let y = clamp(c.height, -32766, 32766);
+    var top = desc[D_STONE];
+    var water = desc[D_WATER];
+    if u32(c.rule) < u32(desc[D_RULES]) {
+        let rule = u32(desc[D_RULE_OFF]) + u32(c.rule) * WORDS_RULE;
+        let bare = desc[rule + 13u] != 0 && c.height > desc[rule + 14u];
+        if !bare {
+            if desc[rule + 5u] >= 0 {
+                top = desc[rule + 5u];
+            }
+            if desc[rule + 10u] >= 0 && c.height < desc[rule + 11u] {
+                top = desc[rule + 10u];
+            }
+        }
+        if desc[rule + 12u] >= 0 {
+            water = desc[rule + 12u];
+        }
+    }
+    var surface = 0u;
+    if desc[D_HAS_SEA] != 0 && y < desc[D_SEA] {
+        surface = far_color(u32(water), u32(c.biome), palette);
+        if surface >> 24u == 255u {
+            return FarSample(clamp(desc[D_SEA], -32766, 32766), surface, 0u);
+        }
+    }
+    return FarSample(y, far_color(u32(top), u32(c.biome), palette), surface);
+}
+
+fn far_sample(i: u32) -> FarSample {
+    let at = FAR_LOD_SCRATCH + i * 3u;
+    return FarSample(bitcast<i32>(outp[at]), outp[at + 1u], outp[at + 2u]);
+}
+
+fn far_y(i: u32) -> i32 {
+    return bitcast<i32>(outp[FAR_LOD_SCRATCH + i * 3u]);
+}
+
+fn far_top(sum: i32) -> i32 {
+    return ((sum + 2) >> 2u) + 1;
+}
+
+fn far_face(at: u32, x: u32, z: u32, dir: u32, lo: i32, hi: i32, color: u32) {
+    outp[at] = x | (z << 5u) | (dir << 10u);
+    outp[at + 1u] = (u32(lo) & 65535u) | (u32(hi) << 16u);
+    outp[at + 2u] = color;
+}
+
+fn far_wall(x: u32, z: u32, dir: u32, lo: i32, hi: i32, color: u32) {
+    if lo < hi {
+        let at = atomicAdd(&far_solid_count, 1u);
+        far_face(FAR_LOD_HEADER + at * FAR_LOD_WORDS, x, z, dir, lo, hi, color);
+    }
+}
+
+@compute @workgroup_size(256)
+fn lod_far(@builtin(local_invocation_index) t: u32) {
+    // chiacraft: a far tile's job holds its samples' CPU-made heights after its four words.
+    let job = params.cubes * (4u + params.custom * FAR_LOD_SAMPLES);
+    let step = 1 << u32(jobs[job + 2u]);
+    let palette = u32(jobs[job + 3u]);
+    for (var k = t; k < FAR_LOD_SAMPLES; k += 256u) {
+        let x = jobs[job] + (i32(k % FAR_LOD_SIDE) - 1) * step;
+        let z = jobs[job + 1u] + (i32(k / FAR_LOD_SIDE) - 1) * step;
+        let sample = far_corner(x, z, palette, job, k);
+        let at = FAR_LOD_SCRATCH + k * 3u;
+        outp[at] = bitcast<u32>(sample.y);
+        outp[at + 1u] = sample.land;
+        outp[at + 2u] = sample.water;
+    }
+    if t == 0u {
+        atomicStore(&far_solid_count, FAR_LOD_CELLS * FAR_LOD_CELLS);
+        atomicStore(&far_water_count, 0u);
+    }
+    storageBarrier();
+    workgroupBarrier();
+    for (var k = t; k < FAR_LOD_CELLS * FAR_LOD_CELLS; k += 256u) {
+        let x = k % FAR_LOD_CELLS;
+        let z = k / FAR_LOD_CELLS;
+        let stride = FAR_LOD_SIDE;
+        let i = (z + 1u) * stride + x + 1u;
+        let a = far_sample(i);
+        let b = far_sample(i + 1u);
+        let c = far_sample(i + stride);
+        let d = far_sample(i + stride + 1u);
+        let h = far_top(a.y + b.y + c.y + d.y);
+        let color = far_pack((far_rgba(a.land) + far_rgba(b.land) + far_rgba(c.land) + far_rgba(d.land) + vec4(2u)) / 4u);
+        far_face(FAR_LOD_HEADER + k * FAR_LOD_WORDS, x, z, 3u, h, h, color);
+        // Each shared edge is owned by its higher cell. The border skirts
+        // cover the difference in sampling between neighboring LOD levels.
+        let skirt = max(-32768, h - min(step, 256));
+        let left = far_top(a.y + c.y + far_y(i - 1u) + far_y(i + stride - 1u));
+        let right = far_top(b.y + d.y + far_y(i + 2u) + far_y(i + stride + 2u));
+        let back = far_top(a.y + b.y + far_y(i - stride) + far_y(i - stride + 1u));
+        let front = far_top(c.y + d.y + far_y(i + stride * 2u) + far_y(i + stride * 2u + 1u));
+        far_wall(x, z, 0u, select(left, min(left, skirt), x == 0u), h, color);
+        far_wall(x, z, 1u, select(right, min(right, skirt), x + 1u == FAR_LOD_CELLS), h, color);
+        far_wall(x, z, 4u, select(back, min(back, skirt), z == 0u), h, color);
+        far_wall(x, z, 5u, select(front, min(front, skirt), z + 1u == FAR_LOD_CELLS), h, color);
+        let sea = clamp(desc[D_SEA], -32766, 32766) + 1;
+        if desc[D_HAS_SEA] != 0 && h < sea {
+            let count = countOneBits(select(0u, 1u, a.water != 0u) | select(0u, 2u, b.water != 0u)
+                | select(0u, 4u, c.water != 0u) | select(0u, 8u, d.water != 0u));
+            if count > 0u {
+                let at = atomicAdd(&far_water_count, 1u) + FAR_LOD_SOLID_MAX;
+                let wet = far_pack((far_rgba(a.water) + far_rgba(b.water) + far_rgba(c.water) + far_rgba(d.water)) / count);
+                far_face(FAR_LOD_HEADER + at * FAR_LOD_WORDS, x, z, 3u, sea, sea, wet);
+            }
+        }
+    }
+    workgroupBarrier();
+    if t == 0u {
+        outp[0] = atomicLoad(&far_solid_count) * 6u;
+        outp[1] = 1u;
+        outp[2] = 0u;
+        outp[3] = 0u;
+        outp[4] = atomicLoad(&far_water_count) * 6u;
+        outp[5] = 1u;
+        outp[6] = FAR_LOD_SOLID_MAX * 6u;
+        outp[7] = 0u;
+    }
+}
+
 fn fmix(h0: u32) -> u32 {
     var h = h0;
     h ^= h >> 16u;
@@ -125,20 +282,6 @@ fn ramp(v: i32, lo: i32, hi: i32) -> i32 {
     return clamp(clamp(v - lo, -(1 << 18), 1 << 18) * ONE / (hi - lo), 0, ONE);
 }
 
-// The standard fields as `weft_noise::fixed::Fields` makes them, for scatter thinning (its mask
-// sees only these, `server::terrain::Mask`; the terrain's own field values may be pruned).
-fn continent(x: i32, z: i32) -> i32 {
-    return ((fbm(seed(S_CONT), x, z, desc[D_CONT_SCALE], 4u) * 6554) >> 12u) + 614;
-}
-
-fn temperature(x: i32, z: i32) -> i32 {
-    return (fbm(seed(S_TEMP), x, z, 1100 * 16, 3u) * 5734) >> 12u;
-}
-
-fn humidity(x: i32, z: i32) -> i32 {
-    return (fbm(seed(S_HUM), x, z, 800 * 16, 3u) * 5734) >> 12u;
-}
-
 // `weft_noise::fixed::site`.
 fn site(s: u32, x: i32, z: i32, spacing: i32, chance: i32, radius: i32) -> i32 {
     let sp = clamp(spacing, 16, 512 * 16);
@@ -226,25 +369,24 @@ fn eval(at: u32, len: u32, x: i32, z: i32, fv: ptr<function, array<i32, LIMIT_FI
     return st[0];
 }
 
-// chiacraft: a scatter's thinning mask at (x, z) (Q4), over the standard fields
-// (`server::terrain::Mask`).
-fn thin_mask(at: u32, len: u32, x: i32, z: i32) -> i32 {
-    var fv: array<i32, LIMIT_FIELDS>;
-    fv[0] = temperature(x, z);
-    fv[1] = humidity(x, z);
-    fv[2] = continent(x, z);
-    return eval(at, len, x, z, &fv);
-}
-
 struct Column {
     height: i32,
     biome: i32,
     rule: i32,
 }
 
-// Column at block (`bx`, `bz`). chiacraft: a feature made on the CPU (`Feature::custom`) takes
-// its height from job `job`'s words, `stride` of them per such feature, the column's at `ci`.
-fn column(job: u32, bx: i32, bz: i32, ci: u32, stride: u32) -> Column {
+// Column at block (`bx`, `bz`).
+fn column(bx: i32, bz: i32) -> Column {
+    return column_at(bx, bz, NO_CUSTOM, 0u, 0u);
+}
+
+// chiacraft: none of the job's words hold CPU-made heights (`column_at`).
+const NO_CUSTOM: u32 = 0xffffffffu;
+
+// Column at block (`bx`, `bz`). chiacraft: a feature made on the CPU (`Feature::custom`, mods'
+// code) takes its height from the job's words from `base`, `per` of them per such feature, the
+// column's at `ci`.
+fn column_at(bx: i32, bz: i32, base: u32, per: u32, ci: u32) -> Column {
     let x = bx * 16;
     let z = bz * 16;
     var fv: array<i32, LIMIT_FIELDS>;
@@ -265,8 +407,8 @@ fn column(job: u32, bx: i32, bz: i32, ci: u32, stride: u32) -> Column {
         }
         if (w > 0) {
             var fh = 0;
-            if (desc[f + 4u] >= 0) {
-                fh = jobs[job + 4u + u32(desc[f + 4u]) * stride + ci];
+            if (desc[f + 4u] >= 0 && base != NO_CUSTOM) {
+                fh = jobs[base + u32(desc[f + 4u]) * per + ci];
             } else {
                 fh = eval(u32(desc[f]), u32(desc[f + 1u]), x, z, &fv);
             }
@@ -383,19 +525,45 @@ fn lerp2(a: vec2<i32>, b: vec2<i32>, t: i32) -> vec2<i32> {
     return vec2<i32>(lerp(a.x, b.x, t), lerp(a.y, b.y, t));
 }
 
-// Whether caves take block (x, y, z) of a column standing alone, `ground` its smoothed height
-// (Q4): as `block` does with a cube's nodes, as `Terrain::surface_carved` does on the CPU.
-fn carved_at(x: i32, y: i32, z: i32, ground: i32) -> bool {
-    let gx = div_floor(x, 4).x * 4;
-    let gy = div_floor(y, 4).x * 4;
-    let gz = div_floor(z, 4).x * 4;
-    let fx = (x - gx) * 1024;
-    let fy = (y - gy) * 1024;
-    let fz = (z - gz) * 1024;
-    let a = lerp2(lerp2(cave_node(gx, gy, gz), cave_node(gx + 4, gy, gz), fx), lerp2(cave_node(gx, gy, gz + 4), cave_node(gx + 4, gy, gz + 4), fx), fz);
-    let b = lerp2(lerp2(cave_node(gx, gy + 4, gz), cave_node(gx + 4, gy + 4, gz), fx), lerp2(cave_node(gx, gy + 4, gz + 4), cave_node(gx + 4, gy + 4, gz + 4), fx), fz);
-    let n = lerp2(a, b, fy);
-    return carves(n.x > 0, n.y, cavern_roof(x, z), ground - y * 16);
+fn cave_plane(grid: vec2<i32>, y: i32, weight: vec2<i32>) -> vec2<i32> {
+    let x = grid.x;
+    let z = grid.y;
+    let a = lerp2(cave_node(x, y, z), cave_node(x + 4, y, z), weight.x);
+    let b = lerp2(cave_node(x, y, z + 4), cave_node(x + 4, y, z + 4), weight.x);
+    return lerp2(a, b, weight.y);
+}
+
+// Keep the lattice planes while walking down a column. Return the solid floor and roof.
+// For an open cut the search stops at the first solid block.
+fn lod_cave(x: i32, z: i32, ground: i32, hi: i32, exposed: i32, lo: i32, cut: bool) -> vec3<i32> {
+    let grid = vec2(div_floor(x, 4).x, div_floor(z, 4).x) * 4;
+    let weight = (vec2(x, z) - grid) * 1024;
+    let closed = cavern_roof(x, z);
+    let first = div_floor(hi, 4).x * 4 + 4;
+    let last = div_floor(lo, 4).x * 4;
+    var upper = vec2(0);
+    var roof = hi + 1;
+    for (var plane = first; plane >= last; plane -= 4) {
+        let lower = cave_plane(grid, plane, weight);
+        if plane != first {
+            for (var y = min(hi, plane + 3); y >= plane && y >= lo; y -= 1) {
+                // Once past the lip, only continue tracing a gap that opens above it.
+                if y < exposed && roof <= exposed {
+                    return vec3(0);
+                }
+                let n = lerp2(lower, upper, (y - plane) * 1024);
+                let carved = carves(n.x > 0, n.y, closed, ground - y * 16);
+                if !carved || (y >= desc[D_LAVA_FROM] && y < desc[D_LAVA_TO] && lake(y) != 0) {
+                    if cut || roof - y >= 4 {
+                        return vec3(y, roof, 1);
+                    }
+                    roof = y;
+                }
+            }
+        }
+        upper = lower;
+    }
+    return select(vec3(0), vec3(lo, roof, 0), cut || roof - lo >= 4);
 }
 
 // The block at local (x, y, z) of column `i`, as `Terrain::generate`.
@@ -492,13 +660,13 @@ fn generate(@builtin(workgroup_id) wg: vec3<u32>, @builtin(local_invocation_inde
         atomicStore(&max_h, -2147483647 - 1);
     }
     workgroupBarrier();
-    let c = column(job, ox + i32(t % 16u), oz + i32(t / 16u), t, WORDS_CUSTOM);
+    let c = column_at(ox + i32(t % 16u), oz + i32(t / 16u), job + 4u, WORDS_CUSTOM, t);
     col_h[t] = c.height;
     col_biome[t] = c.biome;
     col_rule[t] = c.rule;
     atomicMax(&max_h, c.height);
     if (t < 25u) {
-        corners[t] = column(job, ox + i32(t % 5u) * 4, oz + i32(t / 5u) * 4, 256u + t, WORDS_CUSTOM).height;
+        corners[t] = column_at(ox + i32(t % 5u) * 4, oz + i32(t / 5u) * 4, job + 4u, WORDS_CUSTOM, 256u + t).height;
     }
     workgroupBarrier();
     let mh = atomicLoad(&max_h);
@@ -546,358 +714,163 @@ fn generate(@builtin(workgroup_id) wg: vec3<u32>, @builtin(local_invocation_inde
     }
 }
 
-// 64-bit integers as (low, high) words, for `weft_noise::hash` (scattered things' sites).
-fn mul32(a: u32, b: u32) -> vec2<u32> {
-    let a0 = a & 65535u;
-    let a1 = a >> 16u;
-    let b0 = b & 65535u;
-    let b1 = b >> 16u;
-    let p00 = a0 * b0;
-    let p01 = a0 * b1;
-    let p10 = a1 * b0;
-    let mid = (p00 >> 16u) + (p01 & 65535u) + (p10 & 65535u);
-    return vec2<u32>((p00 & 65535u) | (mid << 16u), a1 * b1 + (p01 >> 16u) + (p10 >> 16u) + (mid >> 16u));
+// Different workgroups build different parts of a detailed tile. A dispatch boundary
+// makes the full heightfield available to columns which trace a neighboring cave lip.
+var<workgroup> lod_corners: array<i32, (LOD_GROUP_SIDE + 1u) * (LOD_GROUP_SIDE + 1u)>;
+
+// chiacraft: a tile's job: its origin, level and one unused, then per CPU-made feature its
+// heights at the tile's samples and its cave corners (`LOD_CUSTOM_WORDS`).
+const LOD_CUSTOM_WORDS: u32 = LOD_SAMPLES + LOD_CUSTOM_CORNERS * LOD_CUSTOM_CORNERS;
+
+fn lod_job(tile: u32) -> u32 {
+    return tile * (4u + params.custom * LOD_CUSTOM_WORDS);
 }
 
-fn mul64(a: vec2<u32>, b: vec2<u32>) -> vec2<u32> {
-    let p = mul32(a.x, b.x);
-    return vec2<u32>(p.x, p.y + a.x * b.y + a.y * b.x);
+fn lod_scratch(tile: u32, k: u32) -> u32 {
+    return params.cubes * LOD_SAMPLES * LOD_WORDS + (tile * LOD_SAMPLES + k) * LOD_SCRATCH_WORDS;
 }
 
-fn shr64(a: vec2<u32>, n: u32) -> vec2<u32> {
-    if (n == 0u) {
-        return a;
-    }
-    if (n >= 32u) {
-        return vec2<u32>(a.y >> (n - 32u), 0u);
-    }
-    return vec2<u32>((a.x >> n) | (a.y << (32u - n)), a.y >> n);
+fn lod_height(scratch: u32, k: u32) -> i32 {
+    return bitcast<i32>(outp[scratch + k * LOD_SCRATCH_WORDS]);
 }
 
-fn shl64(a: vec2<u32>, n: u32) -> vec2<u32> {
-    if (n == 0u) {
-        return a;
-    }
-    if (n >= 32u) {
-        return vec2<u32>(0u, a.x << (n - 32u));
-    }
-    return vec2<u32>(a.x << n, (a.y << n) | (a.x >> (32u - n)));
-}
-
-fn widen(v: i32) -> vec2<u32> {
-    return vec2<u32>(u32(v), select(0u, 4294967295u, v < 0));
-}
-
-// `weft_noise::hash(seed, x, 0, z)`.
-fn hash64(seed: vec2<u32>, x: i32, z: i32) -> vec2<u32> {
-    var h = seed ^ mul64(widen(x), vec2<u32>(0x7F4A7C15u, 0x9E3779B9u));
-    h = h ^ mul64(widen(z), vec2<u32>(0x9E3779F9u, 0x165667B1u));
-    h = mul64(h ^ shr64(h, 30u), vec2<u32>(0x1CE4E5B9u, 0xBF58476Du));
-    h = mul64(h ^ shr64(h, 27u), vec2<u32>(0x133111EBu, 0x94D049BBu));
-    return h ^ shr64(h, 31u);
-}
-
-// `weft_noise::hash(seed, x, y, z)`.
-fn hash64y(seed: vec2<u32>, x: i32, y: i32, z: i32) -> vec2<u32> {
-    var h = seed ^ mul64(widen(x), vec2<u32>(0x7F4A7C15u, 0x9E3779B9u));
-    h = h ^ mul64(widen(y), vec2<u32>(0x27D4EB4Fu, 0xC2B2AE3Du));
-    h = h ^ mul64(widen(z), vec2<u32>(0x9E3779F9u, 0x165667B1u));
-    h = mul64(h ^ shr64(h, 30u), vec2<u32>(0x1CE4E5B9u, 0xBF58476Du));
-    h = mul64(h ^ shr64(h, 27u), vec2<u32>(0x133111EBu, 0x94D049BBu));
-    return h ^ shr64(h, 31u);
-}
-
-fn mod64(a: vec2<u32>, m: u32) -> u32 {
-    let wrap = (4294967295u % m + 1u) % m;
-    return ((a.y % m) * wrap + a.x % m) % m;
-}
-
-// Distant terrain (`client::lod`): a tile of 32x32 cells of 2^level blocks and a cell around it,
-// each its column at the cell's middle: the block on top (water above the ground under the sea),
-// the one under it, the biome. Caves are left out. A smooth tile (the job's fourth word set)
-// takes the columns at the cells' corners instead, from one before its first to its last.
-const LOD_LAST: i32 = i32(LOD_SIDE) - 1;
-// Per sample: ground height (low half) and biome; and what scattered things put on it: the
-// highest crown (its top above the sample's ground, 9 bits, how far it reaches down from there,
-// 7, its leaves), how many of its blocks crowns cover, and the tallest trunk standing in it (the
-// crown's top, 8 bits, the trunk's width, 4, and place, 2 and 2, its block).
-var<workgroup> lod_ground: array<u32, LOD_SAMPLES>;
-var<workgroup> canopy: array<atomic<u32>, LOD_SAMPLES>;
-var<workgroup> cover: array<atomic<u32>, LOD_SAMPLES>;
-var<workgroup> trunk: array<atomic<u32>, LOD_SAMPLES>;
-// chiacraft: the lowest any crown over the sample reaches down to (its bottom, or the ground's top
-// under it), plus `LOD_FLOOR_BIAS`: a forest's crown is drawn from the highest top down to it, so the
-// low canopy under an emergent's crown stays (Far view, 11-05: with only the highest crown a
-// rainforest's emergents stood as bare trunks on open ground, far off a forest of pillars).
-var<workgroup> crown_floor: array<atomic<u32>, LOD_SAMPLES>;
-// chiacraft: the crowns' tops over the sample's ground, summed weighed by how much of it each covers
-// (over `cover`, their mean): the crown's top. The highest alone stood a rainforest's few emergents
-// up as towers over every sample they reached (Far view, 11-05); far off a forest is its canopy.
-var<workgroup> crown_tops: array<atomic<u32>, LOD_SAMPLES>;
-const LOD_FLOOR_BIAS: i32 = 32768;
-
-// The ground height of sample (`i`, `j`), clamped to the tile's samples.
-fn lod_height(i: i32, j: i32) -> i32 {
-    let g = lod_ground[u32(clamp(j, 0, LOD_LAST)) * LOD_SIDE + u32(clamp(i, 0, LOD_LAST))];
-    return bitcast<i32>(g << 16u) >> 16u;
-}
-
-// How far the ground at sample (`i`, `j`) falls to its lowest neighbour, per block, from samples
-// `s` blocks apart (`lod::fall`, the same on the CPU).
-fn lod_fall(i: i32, j: i32, s: i32) -> i32 {
-    let low = min(min(lod_height(i - 1, j), lod_height(i + 1, j)), min(lod_height(i, j - 1), lod_height(i, j + 1)));
-    return (max(lod_height(i, j) - low, 0) * 3 + 2 * s - 1) / (2 * s);
-}
-
-@compute @workgroup_size(256)
-fn lod(@builtin(workgroup_id) wg: vec3<u32>, @builtin(local_invocation_index) t: u32) {
-    let tile = wg.x;
-    if (tile >= params.cubes) {
-        return;
-    }
-    let job = tile * (4u + params.custom * LOD_SAMPLES);
-    let ox = jobs[job];
-    let oz = jobs[job + 1u];
+@compute @workgroup_size(LOD_GROUP_SIDE, LOD_GROUP_SIDE)
+fn lod(@builtin(workgroup_id) wg: vec3<u32>, @builtin(local_invocation_index) lane: u32,
+       @builtin(global_invocation_id) id: vec3<u32>) {
+    let tile = wg.z;
+    let job = lod_job(tile);
     let s = 1 << u32(jobs[job + 2u]);
-    // Corners: the samples sit half a cell lower than the middles, `off` from where cells start.
-    let off = select(0, s / 2, jobs[job + 3u] != 0);
+    let origin = vec2(jobs[job], jobs[job + 1u]);
+    // chiacraft: the cave corners' CPU-made heights: a grid every 4 blocks from the tile's first
+    // sample (`LOD_CUSTOM_CORNERS` a side, after its samples').
+    let corner0 = (origin - i32(LOD_BORDER) * s + s / 2) >> vec2(2u);
+    let first = origin + (vec2<i32>(wg.xy * LOD_GROUP_SIDE) - i32(LOD_BORDER)) * s + s / 2;
+    let grid = first >> vec2(2u);
+    let offset = first & vec2(3);
+    let span = ((offset + i32(LOD_GROUP_SIDE - 1u) * min(s, 4)) >> vec2(2u)) + 2;
+    let caves = desc[D_HAS_CAVES] != 0;
+    // At strides of eight or more each sample already lies on a cave-grid corner.
+    if caves && s < 8 {
+        for (var n = lane; n < u32(span.x * span.y); n += LOD_GROUP_SIDE * LOD_GROUP_SIDE) {
+            let at = (grid + vec2(i32(n) % span.x, i32(n) / span.x)) * 4;
+            let g = (grid + vec2(i32(n) % span.x, i32(n) / span.x)) - corner0;
+            lod_corners[n] = column_at(at.x, at.y, job + 4u, LOD_CUSTOM_WORDS, LOD_SAMPLES + u32(g.y) * LOD_CUSTOM_CORNERS + u32(g.x)).height;
+        }
+    }
+    workgroupBarrier();
+    if any(id.xy >= vec2(LOD_SIDE)) { return; }
+    let k = id.y * LOD_SIDE + id.x;
+    let at = origin + (vec2<i32>(id.xy) - i32(LOD_BORDER)) * s + s / 2;
+    let bx = at.x;
+    let bz = at.y;
     let nr = u32(desc[D_RULES]);
     let stone = desc[D_STONE];
-    for (var k = t; k < LOD_SAMPLES; k += 256u) {
-        let bx = ox + (i32(k % LOD_SIDE) - 1) * s + s / 2 - off;
-        let bz = oz + (i32(k / LOD_SIDE) - 1) * s + s / 2 - off;
-        let c = column(job, bx, bz, k, LOD_SAMPLES);
-        var top = stone;
-        var under = stone;
-        var ice = -1;
-        let ri = u32(c.rule);
-        if (ri < nr) {
-            let r = u32(desc[D_RULE_OFF]) + ri * WORDS_RULE;
-            let bare = desc[r + 13u] != 0 && c.height > desc[r + 14u];
-            if (!bare) {
-                if (desc[r + 5u] >= 0) {
-                    top = desc[r + 5u];
-                }
-                if (desc[r + 10u] >= 0 && c.height < desc[r + 11u]) {
-                    top = desc[r + 10u];
-                }
-                if (desc[r + 6u] >= 0 && desc[r + 7u] > 0) {
-                    under = desc[r + 6u];
-                }
+    var top = stone;
+    var under = stone;
+    var soil = 0u;
+    var over = 0u;
+    var open_floor = 0u;
+    let c = column_at(bx, bz, job + 4u, LOD_CUSTOM_WORDS, k);
+    var y = c.height;
+    let biome = c.biome;
+    var ice = -1;
+    let ri = u32(c.rule);
+    if ri < nr {
+        let r = u32(desc[D_RULE_OFF]) + ri * WORDS_RULE;
+        let bare = desc[r + 13u] != 0 && c.height > desc[r + 14u];
+        if !bare {
+            if desc[r + 5u] >= 0 {
+                top = desc[r + 5u];
             }
-            ice = desc[r + 12u];
-        }
-        var y = c.height;
-        // chiacraft: how deep the water stands over the sea floor, 1 (a block) to 31, 0 none; in
-        // bits 11-15 of the sample's second word, beside the biome (`lod::ground`).
-        var depth = 0;
-        if (desc[D_HAS_SEA] != 0 && c.height < desc[D_SEA]) {
-            y = desc[D_SEA];
-            top = desc[D_WATER];
-            depth = min(desc[D_SEA] - c.height, 31);
-            if (ice >= 0) {
-                top = ice;
-                depth = 0;
+            if desc[r + 10u] >= 0 && c.height < desc[r + 11u] {
+                top = desc[r + 10u];
             }
-            under = top;
-        }
-        // Where caves open the ground, the floor they leave, as far down as distance shows.
-        if (desc[D_HAS_CAVES] != 0 && (desc[D_HAS_SEA] == 0 || c.height > desc[D_SEA])) {
-            let gx = div_floor(bx, 4).x * 4;
-            let gz = div_floor(bz, 4).x * 4;
-            let fx = bx - gx;
-            let fz = bz - gz;
-            // chiacraft: the corners aren't samples, so they have no CPU-made heights; with
-            // features made on the CPU the sample's own height stands for them.
-            var ground = c.height * 16;
-            if (params.custom == 0u) {
-                let c00 = column(job, gx, gz, 0u, 0u).height;
-                let c10 = column(job, gx + 4, gz, 0u, 0u).height;
-                let c01 = column(job, gx, gz + 4, 0u, 0u).height;
-                let c11 = column(job, gx + 4, gz + 4, 0u, 0u).height;
-                ground = (c00 * (4 - fx) + c10 * fx) * (4 - fz) + (c01 * (4 - fx) + c11 * fx) * fz;
-            }
-            var wy = c.height;
-            while (wy > c.height - 48 && carved_at(bx, wy, bz, ground)) {
-                wy -= 1;
-            }
-            if (wy < c.height) {
-                y = wy;
-                top = stone;
-                under = stone;
+            if desc[r + 6u] >= 0 && desc[r + 7u] > 0 {
+                under = desc[r + 6u];
+                soil = u32(min(desc[r + 7u], 65535));
             }
         }
-        let o = (tile * LOD_SAMPLES + k) * LOD_WORDS;
-        outp[o] = (u32(y) & 65535u) | (u32(top) << 16u);
-        outp[o + 1u] = (u32(c.biome) & 2047u) | (u32(depth) << 11u) | (u32(under) << 16u);
-        outp[o + 2u] = 0u;
-        outp[o + 3u] = 0u;
-        lod_ground[k] = (u32(c.height) & 65535u) | (u32(c.biome) << 16u);
-        atomicStore(&canopy[k], 0u);
-        atomicStore(&cover[k], 0u);
-        atomicStore(&trunk[k], 0u);
-        atomicStore(&crown_floor[k], 0xFFFFFFFFu);
-        atomicStore(&crown_tops[k], 0u);
+        ice = desc[r + 12u];
     }
-    // The samples' tops in `outp` are read back below.
-    storageBarrier();
-    workgroupBarrier();
-    // Trees: every site whose crown may reach the samples, found as `features::grid_site` does
-    // (standing on the nearest sample's ground, thinned where it stands), one of its biome's
-    // sampled crowns (`crown`) laid over the samples it covers, its trunk in the one it stands in.
-    // None on bare faces, which the shapes leave alone.
-    let so = u32(desc[D_SCATTER_OFF]);
-    let face_fall = desc[D_FACE_FALL];
-    var sea = -2147483647 - 1;
-    if (desc[D_HAS_SEA] != 0) {
-        sea = desc[D_SEA];
+    if desc[D_HAS_SEA] != 0 && y < desc[D_SEA] {
+        var surface = desc[D_WATER];
+        if ice >= 0 {
+            surface = ice;
+        }
+        over = (u32(desc[D_SEA]) & 65535u) | (u32(surface) << 16u);
     }
-    var at = so + 1u;
-    let count = select(0u, u32(desc[so]), so != 0u);
-    for (var n = 0u; n < count; n++) {
-        let cell = desc[at];
-        let reach = desc[at + 1u];
-        let key = vec2<u32>(u32(desc[at + 2u]), u32(desc[at + 3u]));
-        let nb = u32(desc[at + 4u]);
-        let thin_at = u32(desc[at + 5u]);
-        let thin_len = u32(desc[at + 6u]);
-        let keep = u32(desc[at + 7u]);
-        let table = at + WORDS_SCATTER + thin_len * WORDS_STEP;
-        let ng = u32(desc[table + nb * WORDS_SCATTER_BIOME]);
-        let ground = table + nb * WORDS_SCATTER_BIOME + 1u;
-        at = ground + ng * 2u;
-        let c0 = div_floor(ox - s - off - reach, cell).x;
-        let c1 = div_floor(ox + LOD_LAST * s + reach, cell).x;
-        let d0 = div_floor(oz - s - off - reach, cell).x;
-        let d1 = div_floor(oz + LOD_LAST * s + reach, cell).x;
-        let wide = u32(c1 - c0 + 1);
-        let cells = wide * u32(d1 - d0 + 1);
-        for (var k = t; k < cells; k += 256u) {
-            let cx = c0 + i32(k % wide);
-            let cz = d0 + i32(k / wide);
-            let h = hash64(key, cx, cz);
-            let px = cx * cell + i32(mod64(h, u32(cell)));
-            let pz = cz * cell + i32(mod64(shr64(h, 8u), u32(cell)));
-            let si = clamp(div_floor(px - ox + off, s).x + 1, 0, LOD_LAST);
-            let sj = clamp(div_floor(pz - oz + off, s).x + 1, 0, LOD_LAST);
-            let g = lod_ground[u32(sj) * LOD_SIDE + u32(si)];
-            let gh = bitcast<i32>(g << 16u) >> 16u;
-            let biome = g >> 16u;
-            if (gh < sea || biome >= nb) {
-                continue;
-            }
-            // Only on its ground, as `features::grid_site`: the sample's top, which is stone where
-            // caves opened it.
-            if (ng > 0u) {
-                let top = i32(outp[(tile * LOD_SAMPLES + u32(sj) * LOD_SIDE + u32(si)) * LOD_WORDS] >> 16u);
-                var on = false;
-                for (var q = 0u; q < ng; q++) {
-                    let first = desc[ground + q * 2u];
-                    on = on || (top >= first && top < first + desc[ground + q * 2u + 1u]);
-                }
-                if (!on) {
-                    continue;
-                }
-            }
-            let b = table + biome * WORDS_SCATTER_BIOME;
-            let limit = vec2<u32>(u32(desc[b]), u32(desc[b + 1u]));
-            let bits = shr64(shl64(h, 17u) | shr64(h, 47u), 11u);
-            if (!(bits.y < limit.y || (bits.y == limit.y && bits.x < limit.x))) {
-                continue;
-            }
-            if (thin_len > 0u && desc[b + 2u] != 0) {
-                let random = hash64y(h, 1, 2, 3);
-                if ((keep == 0u || mod64(random, keep) != 0u) && thin_mask(thin_at, thin_len, px * 16, pz * 16) > 0) {
-                    continue;
-                }
-            }
-            if (lod_fall(si, sj, s) >= face_fall) {
-                continue;
-            }
-            // Which crown: the site's own bits, mixed apart from those its chance took.
-            var m = h.x ^ (h.y * 0x9E3779B9u);
-            m = (m ^ (m >> 16u)) * 0x85EBCA6Bu;
-            m = m ^ (m >> 13u);
-            let sh = b + 3u + (m % LOD_SHAPES) * 2u;
-            let shape = u32(desc[sh]);
-            if (shape == 0u) {
-                continue;
-            }
-            let blocks = u32(desc[sh + 1u]);
-            let leaves = blocks & CROWN_BLOCK_MASK;
-            let r = i32(shape & CROWN_RADIUS_MASK);
-            let top = i32((shape >> CROWN_TOP_SHIFT) & CROWN_TOP_MASK);
-            let bottom = i32((shape >> CROWN_BOTTOM_SHIFT) & CROWN_BOTTOM_MASK);
-            let widest = bottom + (top - bottom) * i32((shape >> CROWN_WIDEST_SHIFT) & CROWN_FIFTEENTHS) / 15;
-            // Its top falls off as 1 - u^p out from the trunk (u from 0 to 1 at the edge): p from how
-            // wide it is halfway up from its widest layer (a pine's spire low, an oak's dome about 2).
-            let rounded = clamp(f32((shape >> CROWN_ROUND_SHIFT) & CROWN_FIFTEENTHS) / 15.0, 0.07, 0.97);
-            let p = log(0.5) / log(rounded);
-            let edge = f32(r) + 0.5;
-            let a0 = clamp(div_floor(px - r - ox + off, s).x + 1, 0, LOD_LAST);
-            let a1 = clamp(div_floor(px + r - ox + off, s).x + 1, 0, LOD_LAST);
-            let e0 = clamp(div_floor(pz - r - oz + off, s).x + 1, 0, LOD_LAST);
-            let e1 = clamp(div_floor(pz + r - oz + off, s).x + 1, 0, LOD_LAST);
-            for (var j = e0; j <= e1; j++) {
-                for (var i = a0; i <= a1; i++) {
-                    let x0 = ox + (i - 1) * s - off;
-                    let z0 = oz + (j - 1) * s - off;
-                    let wx = min(px + r + 1, x0 + s) - max(px - r, x0);
-                    let wz = min(pz + r + 1, z0 + s) - max(pz - r, z0);
-                    // The crown is round: how far its nearest point in the cell is from the trunk.
-                    let nx = f32(clamp(px, x0, x0 + s - 1) - px);
-                    let nz = f32(clamp(pz, z0, z0 + s - 1) - pz);
-                    let d = sqrt(nx * nx + nz * nz);
-                    if (wx <= 0 || wz <= 0 || d > edge) {
-                        continue;
-                    }
-                    let u = min(d / edge, 1.0);
-                    let up = 1.0 - pow(u, p);
-                    let down = 1.0 - u * u;
-                    let ct = gh + 1 + widest + i32(round(f32(top - widest) * up));
-                    let cb = gh + 1 + widest - i32(round(f32(widest - bottom) * down));
-                    // Over water from the water's top.
-                    let ground = max(lod_height(i, j), sea);
-                    let above = ct - ground;
-                    if (above <= 0) {
-                        continue;
-                    }
-                    let depth = min(ct - max(cb, ground + 1), 127);
-                    let packed = (u32(min(above, 511)) << 23u) | (u32(depth) << 16u) | leaves;
-                    let q = u32(j) * LOD_SIDE + u32(i);
-                    atomicAdd(&cover[q], u32(wx * wz));
-                    atomicMax(&canopy[q], packed);
-                    atomicMin(&crown_floor[q], u32(ct - depth + LOD_FLOOR_BIAS));
-                    atomicAdd(&crown_tops[q], u32(min(above, 511) * wx * wz));
-                }
-            }
-            // Its trunk, in the cell it stands in (its place there in 2 bits: box tiles' cells are 4
-            // blocks at most).
-            let width = (shape >> CROWN_TRUNK_SHIFT) & CROWN_TRUNK_MASK;
-            let tx = px - (ox + (si - 1) * s - off);
-            let tz = pz - (oz + (sj - 1) * s - off);
-            if (width > 0u && tx >= 0 && tx < s && tz >= 0 && tz < s) {
-                let place = (width << 4u) | (u32(min(tx, 3)) << 2u) | u32(min(tz, 3));
-                let word = (u32(min(top, 255)) << 24u) | (place << 16u) | (blocks >> CROWN_TRUNK_BLOCK_SHIFT);
-                atomicMax(&trunk[u32(sj) * LOD_SIDE + u32(si)], word);
-            }
+    var ground = y * 16;
+    if caves && (desc[D_HAS_SEA] == 0 || y > desc[D_SEA]) {
+        if s < 8 {
+            let cell = (offset + vec2<i32>(id.xy % vec2(LOD_GROUP_SIDE)) * s) >> vec2(2u);
+            let n = u32(cell.y * span.x + cell.x);
+            let fx = bx & 3;
+            let fz = bz & 3;
+            let row = u32(span.x);
+            ground = (lod_corners[n] * (4 - fx) + lod_corners[n + 1u] * fx) * (4 - fz)
+                + (lod_corners[n + row] * (4 - fx) + lod_corners[n + row + 1u] * fx) * fz;
+        }
+        let lo = y - i32(LOD_CAVE_REACH) * select(1, 2, s == 1);
+        let gap = lod_cave(bx, bz, ground, y, lo, lo, true);
+        if gap.x < y {
+            open_floor = select(LOD_CAVE_OPEN_FLOOR, 0u, gap.z != 0);
+            over = u32(y - gap.x);
+            y = gap.x;
+            top = stone;
+            under = stone;
+            soil = 0u;
         }
     }
-    workgroupBarrier();
-    // A sample has a crown where crowns cover a third of it (a forest from afar, single trees up
-    // close): the highest one's leaves, chiacraft: its top their mean (`crown_tops`), down to the
-    // lowest of them (`crown_floor`).
-    for (var k = t; k < LOD_SAMPLES; k += 256u) {
-        let p = atomicLoad(&canopy[k]);
-        if (p != 0u && atomicLoad(&cover[k]) * 3u >= u32(s * s)) {
-            let o = (tile * LOD_SAMPLES + k) * LOD_WORDS;
-            let ground = max(bitcast<i32>(lod_ground[k] << 16u) >> 16u, sea);
-            let top = ground + i32((atomicLoad(&crown_tops[k]) + atomicLoad(&cover[k]) / 2u) / max(atomicLoad(&cover[k]), 1u));
-            let tr = atomicLoad(&trunk[k]);
-            let low = i32(atomicLoad(&crown_floor[k])) - LOD_FLOOR_BIAS;
-            let depth = u32(clamp(top - low, 1, 127));
-            outp[o + 2u] = (u32(top) & LOD_OUT_HALF_MASK) | ((p & 65535u) << LOD_OUT_HALF_SHIFT);
-            outp[o + 3u] = depth | (((tr >> 16u) & 255u) << LOD_OUT_TRUNK_DZ_SHIFT) | ((tr & 65535u) << LOD_OUT_HALF_SHIFT);
+    let o = (tile * LOD_SAMPLES + k) * LOD_WORDS;
+    outp[o] = (u32(y) & 65535u) | (u32(top) << 16u);
+    outp[o + 1u] = (u32(biome) & 65535u) | (u32(under) << 16u);
+    outp[o + 2u] = over;
+    outp[o + 3u] = (soil << LOD_SOIL_DEPTH_SHIFT) | open_floor;
+    if caves && s <= i32(LOD_CAVE_REACH) {
+        let scratch = lod_scratch(tile, k);
+        outp[scratch] = bitcast<u32>(y);
+        outp[scratch + 1u] = bitcast<u32>(ground);
+    }
+}
+
+@compute @workgroup_size(LOD_GROUP_SIDE, LOD_GROUP_SIDE)
+fn lod_openings(@builtin(global_invocation_id) id: vec3<u32>) {
+    let i = id.x;
+    let j = id.y;
+    if i == 0u || j == 0u || i + 1u >= LOD_SIDE || j + 1u >= LOD_SIDE { return; }
+    let tile = id.z;
+    let job = lod_job(tile);
+    let s = 1 << u32(jobs[job + 2u]);
+    if s > i32(LOD_CAVE_REACH) { return; }
+    let k = j * LOD_SIDE + i;
+    let o = (tile * LOD_SAMPLES + k) * LOD_WORDS;
+    let scratch = lod_scratch(tile, 0u);
+    let y = lod_height(scratch, k);
+    if outp[o + 2u] != 0u || (desc[D_HAS_SEA] != 0 && y <= desc[D_SEA]) { return; }
+    let low_x = min(lod_height(scratch, k - 1u), lod_height(scratch, k + 1u));
+    let low_z = min(lod_height(scratch, k - LOD_SIDE), lod_height(scratch, k + LOD_SIDE));
+    var lip = min(low_x, low_z);
+    if s == 1 {
+        // Follow the opening into adjacent roofed columns, where the nearest
+        // surface is the roof rather than the floor visible through the mouth.
+        let at = vec2<i32>(i32(i), i32(j));
+        let limit = vec2<i32>(i32(LOD_SIDE) - 1);
+        let lip_reach = 6;
+        for (var d = -lip_reach; d <= lip_reach; d += 1) {
+            let x = clamp(at.x + d, 0, limit.x);
+            let z = clamp(at.y + d, 0, limit.y);
+            lip = min(lip, min(lod_height(scratch, j * LOD_SIDE + u32(x)), lod_height(scratch, u32(z) * LOD_SIDE + i)));
         }
+    }
+    let lo = max(y - i32(LOD_CAVE_REACH), lip);
+    if y - lo < 4 { return; }
+    let bx = jobs[job] + (i32(i) - i32(LOD_BORDER)) * s + s / 2;
+    let bz = jobs[job + 1u] + (i32(j) - i32(LOD_BORDER)) * s + s / 2;
+    let ground = bitcast<i32>(outp[lod_scratch(tile, k) + 1u]);
+    let depth = select(lo, y - 2 * i32(LOD_CAVE_REACH), s == 1);
+    let gap = lod_cave(bx, bz, ground, y - 1, lo, depth, false);
+    if gap.x < gap.y {
+        outp[o + 3u] |= u32(y - gap.x) | (u32(y - gap.y) << LOD_CAVE_ROOF_SHIFT)
+            | select(LOD_CAVE_OPEN_FLOOR, 0u, gap.z != 0);
     }
 }

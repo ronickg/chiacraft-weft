@@ -23,6 +23,10 @@ struct VOut {
     // Temporal anti-aliasing: how far this vertex moved on the screen since last frame
     // (`screen_motion`), z 1: its own (`motion_texel`).
     @location(11) motion: vec3<f32>,
+    // The face's normal in the world and how much sun reaches it, for a skin's LabPBR maps
+    // (`skin_mat`); a zero normal: none.
+    @location(12) @interpolate(flat) normal: vec3<f32>,
+    @location(13) @interpolate(flat) sunlit: f32,
 }
 
 // A layer draws the parts of its roles, and the bones it names (Weft 26.11.2).
@@ -134,6 +138,8 @@ fn vertex(vi: u32, ii: u32) -> VOut {
         let l = unpack_light(inst.light);
         let shadow = sun_on_body(world, normal, l.x);
         out.color = pow(inst.color, vec3(2.2)) * light_on(normal, l, shadow, 1.0, world, world);
+        out.normal = normal;
+        out.sunlit = shadow;
     } else {
         out.color = pow(inst.color * lit * shade, vec3(2.2));
     }
@@ -170,6 +176,7 @@ fn fs(in: VOut) -> ModelOut {
     }
     let p = EntityPixel(in.uv, albedo, light, scene.params.w);
     var c = entity_effect(in.effect, p, entity_shade(in.shader, p), in.strength);
+    c = vec4(skin_mat(in, albedo.rgb, light, c.rgb), c.a);
     if c.a < 0.5 {
         discard;
     }
@@ -185,6 +192,49 @@ fn fs(in: VOut) -> ModelOut {
     }
     let f = fog_amount(in.dist, scene.params.x, scene.params.y);
     return ModelOut(vec4(mix(c.rgb, scene.fog_color.rgb, f), 1.0), motion_texel(in.motion, in.clip.z));
+}
+
+// A skin with LabPBR maps beside it (`<skin>_s.png`, `_n.png`; chiacraft's `mat_map` by its
+// index) shaded as the world's blocks and items are (`item_mat` in entity.wgsl): the mapped normal,
+// the sun's GGX highlight through the sun that reaches the face, metals' diffuse halved and their
+// highlight in their colour, the sky round it by Fresnel. `base:mat_specular`, `base:mat_normals`;
+// in the world only. Skins without maps are left as they are.
+fn skin_mat(in: VOut, albedo: vec3<f32>, light: vec3<f32>, lit_in: vec3<f32>) -> vec3<f32> {
+    if in.graded == 0u || dot(in.normal, in.normal) < 0.5 || fantasy_opt(OPT_MAT_SPECULAR) < 0.5 {
+        return lit_in;
+    }
+    var m = mat_at(in.tex, in.uv, albedo);
+    if !m.has {
+        return lit_in;
+    }
+    var n = in.normal;
+    if fantasy_opt(OPT_MAT_NORMALS) > 0.5 {
+        n = mat_normal(m, n, in.rel, in.uv);
+    }
+    var lit = lit_in;
+    if m.metal > 0.5 {
+        m.f0 = albedo;
+        lit = lit_in * 0.5;
+    }
+    let v = -normalize(in.rel);
+    let l = light_dir();
+    let h = normalize(v + l);
+    let ndl = max(dot(n, l), 0.0);
+    let ndv = max(dot(n, v), 1e-4);
+    let ndh = max(dot(n, h), 0.0);
+    let a2 = max(m.rough * m.rough, 0.03 * 0.03);
+    let dd = ndh * ndh * (a2 - 1.0) + 1.0;
+    let d = a2 / (3.14159265 * dd * dd);
+    let vis = 0.5 / max(ndl * sqrt(ndv * ndv * (1.0 - a2) + a2) + ndv * sqrt(ndl * ndl * (1.0 - a2) + a2), 1e-4);
+    let fr = m.f0 + (vec3(1.0) - m.f0) * pow(1.0 - clamp(dot(v, h), 0.0, 1.0), 5.0);
+    if ndl > 0.0 && scene.sun.w > 0.0 {
+        lit += min(d * vis, 60.0) * fr * ndl * palette().sun * light_strength() * in.sunlit;
+    }
+    let r = reflect(-v, n);
+    let around = mix(light * 0.5, sky_color(r), in.sky * in.sky);
+    let gloss = 1.0 - clamp(m.rough * 1.6, 0.0, 0.85);
+    lit += (m.f0 + (vec3(1.0) - m.f0) * pow(1.0 - ndv, 5.0)) * around * gloss;
+    return lit;
 }
 
 // The sun's shadow map (`sun_shadows`): only depth, without the model's see-through texels, so

@@ -208,19 +208,112 @@ fn pt_light_on(n: vec3<f32>, light: vec4<f32>, sun: f32, pos: vec3<f32>, rel: ve
 // Whether the last bounce hit `pt_lit` lit found its cell in the cache (1) or fell back to its
 // lightmap (0), for debug view 23.
 var<private> PT_BOUNCE_CACHED: f32 = 0.0;
-fn pt_lit(b: RtHit, l: vec3<f32>, u: vec2<f32>) -> vec3<f32> {
+
+// A bounce's or a reflection's hit with its texture's maps (`base:mat_pt_maps`, with the normal
+// maps on): its normal-mapped normal (xyz) and the map's AO (w), as the G-buffer gives the primary
+// hit. Without it a bumpy wall seen in a mirror or lighting the floor was flat (RTX parity, 11-27).
+// The maps' mip from the ray's cone (`pt_cone_lod`). Its material in `PT_HIT_M` for the shine
+// (`pt_lit`). `detail`: 0 none (the cache's own second bounce, averaged over a cell: the maps
+// changed nothing it kept), 1 a diffuse bounce's hit, 2 a mirror's. `dir` the ray's way (unit),
+// `spread` its cone's angle after the bounce that sent it (`pt_spread`).
+var<private> PT_HIT_M: Mat;
+fn pt_hit_mat(b: RtHit, detail: u32, dir: vec3<f32>, spread: f32) -> vec4<f32> {
+    PT_HIT_M = mat_none();
+    if detail == 0u || b.layer == 0xFFFFFFFFu || b.lod || fantasy_opt(OPT_MAT_PT_MAPS) < 0.5 {
+        return vec4(b.n, 1.0);
+    }
+    let lod = pt_cone_lod(b, dir, spread);
+    var m = mat_at_lod(b.layer, b.uv, lod, b.albedo.rgb);
+    if fantasy_opt(OPT_MAT_SPECULAR) < 0.5 {
+        m.has = false;
+        m.metal = 0.0;
+    }
+    PT_HIT_M = m;
+    if fantasy_opt(OPT_MAT_NORMALS) < 0.5 {
+        return vec4(b.n, 1.0);
+    }
+    if !m.has || m.n.z > 0.9999 {
+        return vec4(b.n, m.ao);
+    }
+    let k = inverseSqrt(max(max(dot(b.tu, b.tu), dot(b.tv, b.tv)), 1e-12));
+    var n = normalize(b.tu * k * m.n.x + b.tv * k * m.n.y + b.n * m.n.z);
+    // Kept on the face's side (a quad's normal faces the ray, whichever its frame's).
+    if dot(n, b.n) < 0.05 {
+        n = normalize(n + b.n * (0.05 - dot(n, b.n)));
+    }
+    return vec4(n, m.ao);
+}
+
+// Ray cones for the material maps' mip at a traced hit (Akenine-Möller et al. 2019, "Texture
+// level of detail strategies for real-time ray tracing", Ray Tracing Gems ch. 20; as RTX Remix
+// does it, `integrator.slangh` and `surface_interaction.slangh`): the cone starts at the G-buffer
+// pixel with the eye ray's radius there (`PT_CONE_R0`: its distance times half a pixel's angle,
+// `PT_SPREAD`), widens by `spread` along the bounce ray, and its footprint on the face is that
+// radius over the cosine to the face. Before (material-maps f6999ab37) the mip came from the hit's
+// distance to the eye alone, two mips coarser for a diffuse bounce, with no slant and no lobe.
+var<private> PT_SPREAD: f32 = 0.0;
+var<private> PT_CONE_R0: f32 = 0.0;
+
+// The cone's angle after a bounce sampled with solid-angle density `pdf` (Remix's
+// `calculateSpreadAngleFromSolidAnglePdf`: the lobe as a uniform cone of that density, scaled by
+// its `indirectRaySpreadAngleFactor` 0.05, never under the eye's).
+fn pt_spread(pdf: f32) -> f32 {
+    let lobe = 2.0 * asin(sqrt(clamp(1.0 / (4.0 * 3.14159265 * max(pdf, 1e-6)), 0.0, 1.0)));
+    return max(PT_SPREAD, lobe * 0.05);
+}
+
+// The mip of `b`'s maps for a ray along `dir` whose cone spreads by `spread`: log2 of the
+// footprint's radius in texels (the map's size over the block's one), slanted by the face.
+fn pt_cone_lod(b: RtHit, dir: vec3<f32>, spread: f32) -> f32 {
+    var size = 16.0;
+    if b.layer * 2u + 1u < arrayLength(&mat_map) && mat_map[b.layer * 2u] != 0xffffffffu {
+        size = f32(textureDimensions(textures[mat_map[b.layer * 2u]]).x);
+    }
+    let r = PT_CONE_R0 + spread * b.t;
+    let slant = max(abs(dot(b.n, dir)), 0.05);
+    return clamp(log2(max(size * r / slant, 1.0)), 0.0, log2(size));
+}
+
+// The way the ray came (unit). `a_min`: the least roughness its shine takes (a diffuse
+// bounce's hit gets a floor, path regularisation, so a sharp highlight met by a random ray doesn't
+// sparkle frame to frame; a mirror's hit its own).
+fn pt_lit(b: RtHit, l: vec3<f32>, u: vec2<f32>, dir: vec3<f32>, a_min: f32, detail: u32, spread: f32) -> vec3<f32> {
     var s = 0.0;
     if dot(b.n, l) > 0.0 && light_strength() > 0.0 {
         s = dot(rt_sun(b.rel, b.n, l, false), vec3(1.0 / 3.0)) * models_shadow(b.rel, b.n) * cloud_shadow(b.rel);
     }
     let c = pt_cached(b.world, b.n, length(b.rel), u);
     PT_BOUNCE_CACHED = c.a;
+    let nm = pt_hit_mat(b, detail, dir, spread);
+    let m = PT_HIT_M;
+    // The hit's own shine (its `_s` map: smoothness, F0, metals): the sun's highlight, GGX with
+    // Smith's visibility, as the primary hit's; a metal's diffuse halved as the world's `opaque`.
+    // Its mirrored surroundings would take one more ray: not traced.
+    var shine = vec3(0.0);
+    var keep = 1.0;
+    if m.has && s > 0.0 {
+        let v = -dir;
+        let n = nm.xyz;
+        let ndl = max(dot(n, l), 0.0);
+        let ndv = max(dot(n, v), 1e-4);
+        if ndl > 0.0 {
+            let hv = normalize(v + l);
+            let ndh = max(dot(n, hv), 0.0);
+            let a = max(m.rough, a_min);
+            let a2 = max(a * a, 0.0009);
+            let dd = ndh * ndh * (a2 - 1.0) + 1.0;
+            let vis = 0.5 / max(ndl * sqrt(ndv * ndv * (1.0 - a2) + a2) + ndv * sqrt(ndl * ndl * (1.0 - a2) + a2), 1e-4);
+            let f0 = select(m.f0, pt_albedo(b), m.metal > 0.5);
+            shine = min(a2 / (3.14159265 * dd * dd) * vis, 60.0) * pt_schlick(f0, max(dot(v, hv), 0.0)) * ndl * palette().sun * light_strength() * s;
+        }
+        keep = 1.0 - 0.5 * m.metal;
+    }
     // Debug view 24: the picture with the cache unread (each bounce hit lit from its lightmap, one
     // bounce): against view 0, the cache's share, the light past the first bounce.
     if c.a > 0.5 && pt.debug != 24u {
-        return pt_albedo(b) * (pt_light_on(b.n, vec4(0.0, b.light.yzw), s, b.world, b.rel) + c.rgb);
+        return pt_albedo(b) * nm.w * keep * (pt_light_on(nm.xyz, vec4(0.0, b.light.yzw), s, b.world, b.rel) + c.rgb) + shine;
     }
-    return pt_albedo(b) * pt_light_on(b.n, b.light, s, b.world, b.rel);
+    return pt_albedo(b) * nm.w * keep * pt_light_on(nm.xyz, b.light, s, b.world, b.rel) + shine;
 }
 
 // Folds each cell's sums into its light (more samples this frame, a bigger step; never under 1/24,
@@ -884,6 +977,11 @@ fn cs_trace(@builtin(global_invocation_id) id: vec3<u32>) {
         return;
     }
     let v = -rel / dist;
+    // The ray cone's start (`pt_cone_lod`): half the angle between this pixel's ray and the next
+    // row's, and the eye ray's radius at the G-buffer's surface.
+    let c_next = scene.inv_view_proj * vec4(ndc + vec2(0.0, 2.0 / f32(pt.size.y)), d, 1.0);
+    PT_SPREAD = 0.5 * length(normalize(c_next.xyz / c_next.w) - rel / dist);
+    PT_CONE_R0 = dist * PT_SPREAD;
     // Out to the farthest hit the test below accepts: one past it fails either way (the same
     // pixels traced), and the ray walks no further. The cubes' faces and quads alone: a distant
     // tile it met would be no pixel traced either (the G-buffer has none), and the hidden ones
@@ -995,7 +1093,7 @@ fn cs_trace(@builtin(global_invocation_id) id: vec3<u32>) {
     var bounce = vec3(0.0);
     var diffuse_t = PT_SKY_T;
     if b.hit {
-        bounce = pt_lit(b, l, pt_noise(px + vec2(3.0, 11.0)));
+        bounce = pt_lit(b, l, pt_noise(px + vec2(3.0, 11.0)), bdir, 0.3, 1u, pt_spread(max(dot(bdir, n), 1e-3) / 3.14159265));
         // Stage 2 step 2 (`core:pt_bounce_lights`, flags bit 0): the surface met is lit by the
         // lamps as the pixel is (`pt_block_direct`: its own shadow ray), in place of its lightmap's
         // block light; a lamp's own block met gives its glow. The wall a fire lights lights the floor.
@@ -1072,13 +1170,33 @@ fn cs_trace(@builtin(global_invocation_id) id: vec3<u32>) {
         let b2 = rt_hit(b.rel + blift, d2, 96.0, 2.0);
         var in2 = vec3(0.0);
         if b2.hit {
-            in2 = pt_lit(b2, l, pt_noise(px + vec2(41.0, 13.0)));
+            in2 = pt_lit(b2, l, pt_noise(px + vec2(41.0, 13.0)), d2, 0.3, 0u, 0.0);
         } else {
             in2 = max(light_on(d2, vec4(1.0, 0.0, 0.0, 0.0), 0.0, 1.0, b.world, b.rel) - light_on(d2, vec4(0.0), 0.0, 1.0, b.world, b.rel), vec3(0.0));
         }
         let j = pt_cache_find(pt_cell(b.world, bn, length(b.rel), pt_noise(px + vec2(23.0, 31.0))), true);
         if j >= 0 {
             pt_cache_add(u32(j), in2);
+        }
+    }
+    // Light through a subsurface material (LabPBR `_s` blue over 64, the G-buffer's spec alpha;
+    // `base:mat_sss`): the sun from behind the face along one ray through the block (the leaves' holes let it by, a solid block
+    // stops it), in a forward lobe after the world's `leaf_sss` (Bliss's method): a leaf or ice lit
+    // from behind glows, its own colour deepened. Remix's leaves, grass and ice have these maps.
+    // Only the sun that comes through: the raster's guess at the day's light scattered through
+    // (`mat_through`, strongest where the face sees least sky) added on top of the light the tracer
+    // already found, and turned the ice cave's thick blue ice milky white (luma 145 against Remix's
+    // 58 and 55 without it, d62); thick ice stops the back ray, as it should.
+    let sss = select(0.0, gb_s.a, fantasy_opt(OPT_MAT_SSS) > 0.5);
+    if sss > 0.0 {
+        if dot(ng, l) < 0.0 && light_strength() > 0.0 {
+            let back = dot(rt_sun(h.rel - lift, -ng, l, false), vec3(1.0 / 3.0)) * cloud_shadow(h.rel);
+            if back > 0.0 {
+                let mu = dot(-v, l);
+                let phase = 1.0 + 3.0 * (exp2(-25.0 * sqrt(max(1.0 - mu, 0.0))) + 0.5 * exp(-10.0 * (1.0 - mu)));
+                let absorb = exp(-max(vec3(luma(albedo)) - albedo * vec3(1.0, 1.1, 1.2), vec3(0.0)) * 15.0);
+                diffuse += palette().sun * light_strength() * 0.25 * absorb * phase * back * sss;
+            }
         }
     }
     if pt.debug == 10u {
@@ -1122,7 +1240,9 @@ fn cs_trace(@builtin(global_invocation_id) id: vec3<u32>) {
             var seen = sky_color(dir);
             specular_t = PT_SKY_T;
             if m.hit {
-                seen = haze_lit(pt_lit(m, l, pt_noise(px + vec2(13.0, 2.0))), dir * m.t, m.light.x);
+                // The mirror's cone: `rt_cone`'s, uniform within 0.01 + a/2 of the mirrored ray.
+                let lobe_half = 0.01 + a * 0.5;
+                seen = haze_lit(pt_lit(m, l, pt_noise(px + vec2(13.0, 2.0)), dir, a, 2u, pt_spread(1.0 / (6.28318531 * (1.0 - cos(lobe_half))))), dir * m.t, m.light.x);
                 specular_t = m.t;
             }
             env = mix(seen, env, smoothstep(0.1, 0.5, a));

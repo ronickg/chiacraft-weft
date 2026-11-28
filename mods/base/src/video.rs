@@ -140,6 +140,8 @@ static RT_REFLECTIONS: Config<bool> = Config::named("core:rt_reflections");
 static PT_DENOISER: Config<i32> = Config::named("core:pt_denoiser");
 /// Path-traced lighting (the sun, the sky, a bounce and the lamps traced: the pack's pathtrace.wgsl).
 static PATH_TRACED: Config<bool> = Config::named("core:path_traced");
+/// The traced shaders compiled at start while tracing is off (`core:rt_prewarm`; turned on in a world it starts then).
+static RT_PREWARM: Config<bool> = Config::named("core:rt_prewarm");
 /// The path tracer's lamps: their own light, falling off with distance, at this strength
 /// (`core:pt_emissive`; 0 the lightmap's block light, shadowed). Stage 2 of the Remix match.
 static PT_EMISSIVE: Config<f32> = Config::named("core:pt_emissive");
@@ -449,7 +451,7 @@ struct Feature {
 
 /// The features' rows on the Video screen, from Look's table (11-24: Phone and Low the same, then
 /// Medium, High, Max and Ultra). A traced part runs only where the GPU traces rays (`runs`).
-const FEATURES: [Feature; 6] = [
+const FEATURES: [Feature; 7] = [
     // The sun's shadows: near (1) or near and far (2), their map's size, how far they reach
     // (blocks), contact shadows; traced from High on an RTX card (`rtx`; Ronald, 11-25: "Ray trace
     // lighting, ray trace reflections, ray trace shadows ... all of those should be like toggled
@@ -493,6 +495,15 @@ const FEATURES: [Feature; 6] = [
         key: "effect_quality",
         parts: &["effect_detail", "cloud_res"],
         steps: [&[1.0, 2.0], &[1.0, 2.0], &[0.0, 2.0], &[0.0, 1.0], &[0.0, 1.0]],
+    },
+    // Material maps (LabPBR `_n`/`_s`; Ronald, 11-27: bumps and roughness "allows for cooler 3d
+    // blocks, parallax effect etc"): normal maps and the shine on in every preset; parallax off at
+    // Low and Medium, then low, high, ultra. Costs nothing where no texture has the maps.
+    Feature {
+        key: "material_quality",
+        // The textures' subsurface (`mat_sss`) from Medium up.
+        parts: &["mat_normals", "mat_specular", "mat_pom", "mat_sss"],
+        steps: [&[1.0, 1.0, 0.0, 0.0], &[1.0, 1.0, 0.0, 1.0], &[1.0, 1.0, 1.0, 1.0], &[1.0, 1.0, 2.0, 1.0], &[1.0, 1.0, 3.0, 1.0]],
     },
 ];
 
@@ -589,13 +600,14 @@ fn step_shown(v: f64) -> (String, i64) {
 const STEPS: &[f64] = &[0.0, 1.0, 2.0, 3.0, 4.0];
 
 /// The features' rows on the Video screen (`FEATURES`, in its order).
-const FEATURE_ROWS: [Row; 6] = [
+const FEATURE_ROWS: [Row; 7] = [
     Row { key: FEATURES[0].key, values: STEPS, get: feature_get_n::<0>, set: feature_set_n::<0>, shown: step_shown },
     Row { key: FEATURES[1].key, values: STEPS, get: feature_get_n::<1>, set: feature_set_n::<1>, shown: step_shown },
     Row { key: FEATURES[2].key, values: STEPS, get: feature_get_n::<2>, set: feature_set_n::<2>, shown: step_shown },
     Row { key: FEATURES[3].key, values: STEPS, get: feature_get_n::<3>, set: feature_set_n::<3>, shown: step_shown },
     Row { key: FEATURES[4].key, values: STEPS, get: feature_get_n::<4>, set: feature_set_n::<4>, shown: step_shown },
     Row { key: FEATURES[5].key, values: STEPS, get: feature_get_n::<5>, set: feature_set_n::<5>, shown: step_shown },
+    Row { key: FEATURES[6].key, values: STEPS, get: feature_get_n::<6>, set: feature_set_n::<6>, shown: step_shown },
 ];
 
 fn off_low_on(v: f64) -> (String, i64) {
@@ -720,6 +732,8 @@ pub static FX_SPARKLE: Config<i32> = Config::named("fx_sparkle");
 /// The sky's clouds: blocky (off) or soft volumetric ones (Lighting's; Ronald: "Both, a setting",
 /// blocky by default). The engine's, at once, no restart.
 static SOFT_CLOUDS: Config<bool> = Config::named("core:soft_clouds");
+/// The engine's coverage-keeping cutout mips (0 off, 1 plants, 2 leaves too), read as textures load.
+static ALPHA_COVERAGE: Config<i32> = Config::named("core:alpha_coverage");
 
 const FANTASY_NAMES: [&str; 3] = ["off", "subtle", "storybook"];
 
@@ -910,7 +924,7 @@ fn row_ui(ui: &mut Ui, rows: &'static [Row], i: usize, step: fn(usize, i32)) {
 /// Players see the features' rows instead (Ronald, 11-24: the tuning "is more for developer
 /// things"). Traced shadows, reflections and the path tracer's denoiser only where the GPU traces
 /// rays (`traced`).
-const PARTS: [Row; 31] = [
+const PARTS: [Row; 39] = [
     Row {
         key: "shadows",
         values: &[0.0, 1.0, 2.0],
@@ -1048,6 +1062,56 @@ const PARTS: [Row; 31] = [
         set: |v| crate::look::LOOK_LEAF_LIGHT.set(if v > 0.0 { 1.0 } else { 0.0 }),
         shown: off_on,
     },
+    // Material maps (`look.rs` MAT_*): normal maps with their AO, the specular map's shine, and
+    // parallax occlusion off, low, high or ultra.
+    Row {
+        key: "mat_normals",
+        values: &[0.0, 1.0],
+        get: || (crate::look::MAT_NORMALS.get() > 0.5) as u8 as f64,
+        set: |v| crate::look::MAT_NORMALS.set(if v > 0.0 { 1.0 } else { 0.0 }),
+        shown: off_on,
+    },
+    Row {
+        key: "mat_specular",
+        values: &[0.0, 1.0],
+        get: || (crate::look::MAT_SPECULAR.get() > 0.5) as u8 as f64,
+        set: |v| crate::look::MAT_SPECULAR.set(if v > 0.0 { 1.0 } else { 0.0 }),
+        shown: off_on,
+    },
+    Row {
+        key: "mat_pom",
+        values: &[0.0, 1.0, 2.0, 3.0],
+        get: || crate::look::MAT_POM.get().round() as f64,
+        set: |v| crate::look::MAT_POM.set(v as f32),
+        shown: |v| word(["off", "low", "high", "ultra"][(v as usize).min(3)]),
+    },
+    // Parallax texel by texel, its walls with their own normals (the pixel art's look): never, where
+    // a texture's height is drawn in steps (auto), or always.
+    Row {
+        key: "mat_pom_sharp",
+        values: &[0.0, 1.0, 2.0],
+        get: || crate::look::MAT_POM_SHARP.get().round() as f64,
+        set: |v| crate::look::MAT_POM_SHARP.set(v as f32),
+        shown: |v| word(["off", "auto", "on"][(v as usize).min(2)]),
+    },
+    // The textures' own subsurface (LabPBR `_s` blue over 64): light through leaves and ice.
+    Row {
+        key: "mat_sss",
+        values: &[0.0, 1.0],
+        get: || (crate::look::MAT_SSS.get() > 0.5) as u8 as f64,
+        set: |v| crate::look::MAT_SSS.set(if v > 0.0 { 1.0 } else { 0.0 }),
+        shown: off_on,
+    },
+    // Cutout textures' small mips keep their full size's coverage (`core:alpha_coverage`, the
+    // engine's `assets::coverage_mips`): far vines, flowers and grass stay whole instead of breaking
+    // into dots; leaves too at All. The textures load again on a change (`register`).
+    Row {
+        key: "alpha_coverage",
+        values: &[0.0, 1.0, 2.0],
+        get: || ALPHA_COVERAGE.get() as f64,
+        set: |v| ALPHA_COVERAGE.set(v as i32),
+        shown: |v| word(["off", "plants", "all"][(v as usize).min(2)]),
+    },
     Row { key: "far_detail", values: &[4.0, 8.0, 12.0], get: || LOD_DETAIL.get() as f64, set: |v| LOD_DETAIL.set(v as i32), shown: number },
     Row {
         key: "shadow_far",
@@ -1064,6 +1128,9 @@ const PARTS: [Row; 31] = [
         set: |v| PT_DENOISER.set(v as i32),
         shown: |v| word(if v > 0.0 { "pt_denoiser_svgf" } else { "pt_denoiser_raw" }),
     },
+    // The traced shaders compiled behind at start while tracing is off, so switching it on later
+    // takes a second, not minutes. CPU at start, no frame time (the table's 0).
+    Row { key: "rt_prewarm", values: &[0.0, 1.0], get: || RT_PREWARM.get() as u8 as f64, set: |v| RT_PREWARM.set(v > 0.0), shown: off_on },
     // The lamps' own light under path tracing (stage 2 of the Remix match), by strength; off the
     // lightmap's block light, shadowed.
     Row {
@@ -1091,6 +1158,15 @@ const PARTS: [Row; 31] = [
         get: || PT_CACHE_FILL.get() as f64,
         set: |v| PT_CACHE_FILL.set(v as i32),
         shown: |v| word(["off", "few", "many"][(v as usize).min(2)]),
+    },
+    // The material maps at the path tracer's bounce and reflection hits (`base:mat_pt_maps`): a
+    // bumpy wall in a mirror or lighting the floor keeps its bumps.
+    Row {
+        key: "pt_mat_maps",
+        values: &[0.0, 1.0],
+        get: || (crate::look::MAT_PT_MAPS.get() > 0.5) as u8 as f64,
+        set: |v| crate::look::MAT_PT_MAPS.set(if v > 0.0 { 1.0 } else { 0.0 }),
+        shown: off_on,
     },
 ];
 
@@ -1228,8 +1304,14 @@ pub(crate) fn measured_rows(tab: crate::video_costs::Tab) -> Vec<crate::video_co
                 ("far_detail", 0.6),
                 ("leaf_light", 0.4),
                 ("wet_mirror", 0.4),
+                ("mat_normals", 0.4),
+                ("mat_specular", 0.4),
+                ("mat_pom", 0.4),
+                ("mat_sss", 0.4),
+                ("mat_pom_sharp", 0.4),
             ];
             if GPU_RAY_QUERY.get() {
+                keys.push(("pt_mat_maps", 0.6));
                 keys.push(("pt_denoiser", 1.0));
                 keys.push(("pt_emissive", 0.6));
                 keys.push(("pt_bounce_lights", 0.6));
@@ -1342,6 +1424,19 @@ pub fn register(r: &mut Registry) {
         apply_detected([w, h]);
     });
     r.client_frame(take_waiting);
+    // The cutout mips are built as textures load (`alpha_coverage`): a change loads them again.
+    r.client_frame(|c| {
+        use std::sync::atomic::{AtomicI32, Ordering};
+        static LAST: AtomicI32 = AtomicI32::new(i32::MIN);
+        if c.state().flags & weft_sdk::client::client_flags::JOINED == 0 {
+            return;
+        }
+        let now = ALPHA_COVERAGE.get();
+        let was = LAST.swap(now, Ordering::Relaxed);
+        if was != i32::MIN && was != now {
+            c.reload_assets();
+        }
+    });
     // What the HDR world and anti-aliasing started as: their rows say when a change waits.
     r.client_frame(|_| {
         AT_START.get_or_init(|| (HDR_WORLD.get(), AA.get()));
