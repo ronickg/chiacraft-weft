@@ -3039,9 +3039,12 @@ fn fs_forest(in_forest: VOut) -> @location(0) vec4<f32> {
         discard;
     }
     // Its picture already holds its tint and its own shade (`client::lod::forest`): lit as the far
-    // tiles' crowns are, with no texture of its own to lay on.
+    // tiles' crowns are, with no texture of its own to lay on. With their crown flag (`in.kind.w` 1):
+    // the leaves' extra sun on lit faces and the sun and sky through them (`far_crown_sss`), as near
+    // leaf cubes take theirs (`LEAF_CUBE`); without it they had only the plants' light through and
+    // stood a darker olive than the near crowns beside them (pk2, lod-ab 11-28).
     var in = in_forest;
-    in.kind = vec4(TINT_FOLIAGE, 1u, 0u, 0u);
+    in.kind = vec4(TINT_FOLIAGE, 1u, 0u, 1u);
     in.layer = 0u;
     in.size = 1.0;
     in.blend = 0.0;
