@@ -342,9 +342,7 @@ pub fn block(mc: &str) -> (Vec<String>, bool) {
         "poppy" | "red_tulip" => own_or(&["base:rose", "base:dandelion"]),
         "cornflower" | "blue_orchid" => own_or(&["base:lupine", "base:rose"]),
         "lily_of_the_valley" => near(&["base:lily_of_the_valley", "base:wood_anemone", "base:dandelion"]),
-        "oxeye_daisy" | "azure_bluet" | "white_tulip" => {
-            own_or(&["base:lily_of_the_valley", "base:wood_anemone", "base:dandelion"])
-        }
+        "oxeye_daisy" | "azure_bluet" | "white_tulip" => own_or(&["base:lily_of_the_valley", "base:wood_anemone", "base:dandelion"]),
         "allium" | "pink_tulip" | "orange_tulip" => own_or(&["base:foxglove", "base:rose"]),
         // Minecraft's tall flowers (`mc_set.rs` batch 10), both halves; else a near flower of ours
         // below and nothing above.

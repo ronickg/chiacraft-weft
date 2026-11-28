@@ -845,7 +845,10 @@ mod native {
                 if params >= 2 {
                     let kind = *(rec.add(32) as *const usize);
                     let target = *(rec.add(40) as *const usize);
-                    out.push_str(&format!(", {} {target:#x}", ["reading", "writing", "?", "?", "?", "?", "?", "?", "executing"][kind.min(8)]));
+                    out.push_str(&format!(
+                        ", {} {target:#x}",
+                        ["reading", "writing", "?", "?", "?", "?", "?", "?", "executing"][kind.min(8)]
+                    ));
                 }
             }
             if let Some(ctx) = (info.context as *const u8).as_ref() {

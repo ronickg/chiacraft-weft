@@ -99,13 +99,7 @@ impl ScreenShade {
                 gpu.destroy_texture(old.raw);
                 gpu.destroy_texture(old.filtered);
             }
-            let desc = TextureDesc {
-                width: size.0,
-                height: size.1,
-                mips: 1,
-                format: Format::Rgba16Float,
-                render_target: true,
-            };
+            let desc = TextureDesc { width: size.0, height: size.1, mips: 1, format: Format::Rgba16Float, render_target: true };
             let raw = gpu.create_texture(&desc, "screen shade");
             let filtered = gpu.create_texture(&desc, "screen shade filtered");
             let index = [gpu.texture_index(raw), gpu.texture_index(filtered)];
