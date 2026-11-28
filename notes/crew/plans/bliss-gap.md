@@ -1241,6 +1241,10 @@ Leads from m1, after a look in the region files:
       mirrors the sky only where F0 (1 - 1.3 r) > 0.01, the sky map at the mirror direction, gate (L - 0.8) x 7, replacing the
       diffuse by F0 + (1 - F0) Fresnel) / 2 as made (every texel added >= 15 % x Fresnel of the zenith's blue). A/B in the same
       r2 run: mm26a's slate wall at 10:00, soft clouds on.
+    - **fx (row 1's A/B) void:** the pre-merge engine passed only 96 pack options ("97 options, only the first 96 reach the
+      shaders"), so slot 96 read missing in both shots (pairs differ by ~1 level, frame noise). The pre-merge branch now carries
+      the engine part of 2121cc404 (848f2e9ef, 192 options); rows 1-3 rerun in one launch (fr2, chain_ft). Every run's proof
+      now greps "only the first".
     - **rf (11-28): the Bliss half was void.** Iris had shaders off (enableShaders=false in the shared bliss212 instance,
       left by a vanilla run), so it rendered vanilla Minecraft. bliss_run.sh now turns them on in every non-vanilla run and
       records iris.properties with the shots. Rerun chain_fr; the void shots are in rf/bliss_void_vanilla.
