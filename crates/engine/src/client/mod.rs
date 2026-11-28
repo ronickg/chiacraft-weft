@@ -2958,7 +2958,8 @@ impl Client {
     /// (chiacraft) Far particles (`abi::comp::AMBIENT_FAR`): over every light-giving block drawn
     /// whose state names some, as vanilla's campfire does each tick (a chance of 0.11 of two or
     /// three puffs, from the block's middle out to a third of a block, up to two blocks high,
-    /// rising 0.07 a tick), at any distance it is drawn (`addAlwaysVisibleParticle`).
+    /// rising 0.07 a tick), at any distance it is drawn (`addAlwaysVisibleParticle`), up to
+    /// `core:far_particles` blocks.
     fn far_ambient(&mut self, bursts: &mut Vec<weft_abi::ParticleBurst>) {
         let c = content();
         let kinds = self.far_kinds.get_or_insert_with(|| {
@@ -2977,10 +2978,15 @@ impl Client {
                 .collect();
             if all.iter().all(Vec::is_empty) { Vec::new() } else { all }
         });
-        if kinds.is_empty() {
+        let reach = crate::settings::far_particles();
+        if kinds.is_empty() || reach <= 0.0 {
             return;
         }
+        let (eye, reach2) = (self.player.pos, reach * reach);
         for p in self.render.lit_blocks() {
+            if (p.as_dvec3() - eye).length_squared() > reach2 {
+                continue;
+            }
             let Some(own) = kinds
                 .get(self.world.block(p) as usize)
                 .filter(|k| !k.is_empty())

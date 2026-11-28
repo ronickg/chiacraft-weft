@@ -775,6 +775,9 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
         // faces between them drawn and shaded as its smooth light does (`client::mesher`), their
         // smaller mips darkened as its are (`assets::dark_leaf_mips`).
         number("core:mc_leaves", ck::BOOL, 0.0, 0.0, 1.0, 0.0),
+        // chiacraft: how far from the player blocks show their far particles (`abi::comp::AMBIENT_FAR`,
+        // a campfire's smoke), in blocks; 0 none. Vanilla's campfire smoke shows at any distance.
+        number("core:far_particles", ck::INT, 256.0, 0.0, 1024.0, 16.0),
         // chiacraft: cutout textures' smaller mips keep the full size's coverage at the alpha test
         // (`assets::coverage_mips`): 0 off (plain averages), 1 plants and vines (not leaves), 2 leaves
         // too. Read when textures load. Off as made: on the PC A/B (mm13c, the demo's nave with its

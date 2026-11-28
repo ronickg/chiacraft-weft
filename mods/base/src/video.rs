@@ -928,7 +928,7 @@ fn row_ui(ui: &mut Ui, rows: &'static [Row], i: usize, step: fn(usize, i32)) {
 /// Players see the features' rows instead (Ronald, 11-24: the tuning "is more for developer
 /// things"). Traced shadows, reflections and the path tracer's denoiser only where the GPU traces
 /// rays (`traced`).
-const PARTS: [Row; 39] = [
+const PARTS: [Row; 40] = [
     Row {
         key: "shadows",
         values: &[0.0, 1.0, 2.0],
@@ -1163,6 +1163,26 @@ const PARTS: [Row; 39] = [
         set: |v| PT_CACHE_FILL.set(v as i32),
         shown: |v| word(["off", "few", "many"][(v as usize).min(2)]),
     },
+    // A cap on one bounce's light (`base:look_pt_firefly`, option 117): low (16 times the pixel's
+    // own light), medium (8) or high (4); off as made. Rare bright bounces the denoiser keeps as
+    // white specks go (remix-gap's grain).
+    Row {
+        key: "pt_firefly",
+        values: &[0.0, 16.0, 8.0, 4.0],
+        get: || crate::look::LOOK_PT_FIREFLY.get() as f64,
+        set: |v| crate::look::LOOK_PT_FIREFLY.set(v as f32),
+        shown: |v| {
+            word(if v <= 0.0 {
+                "off"
+            } else if v >= 16.0 {
+                "low"
+            } else if v >= 8.0 {
+                "medium"
+            } else {
+                "high"
+            })
+        },
+    },
     // The material maps at the path tracer's bounce and reflection hits (`base:mat_pt_maps`): a
     // bumpy wall in a mirror or lighting the floor keeps its bumps.
     Row {
@@ -1321,6 +1341,7 @@ pub(crate) fn measured_rows(tab: crate::video_costs::Tab) -> Vec<crate::video_co
                 keys.push(("pt_bounce_lights", 0.6));
                 keys.push(("pt_restir", 0.6));
                 keys.push(("pt_cache_fill", 0.6));
+                keys.push(("pt_firefly", 0.6));
             }
             pick(&PARTS, &keys)
         }

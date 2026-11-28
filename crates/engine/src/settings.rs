@@ -207,6 +207,10 @@ pub fn renderer() -> String {
         .map(|d| d.show(config::get(id)))
         .unwrap_or_default()
 }
+/// chiacraft: how far blocks show their far particles (`core:far_particles`), in blocks; 0 none.
+pub fn far_particles() -> f64 {
+    number("core:far_particles").max(0.0)
+}
 /// chiacraft: our soft clouds (`core:soft_clouds`).
 pub fn soft_clouds() -> bool {
     number("core:soft_clouds") != 0.0
