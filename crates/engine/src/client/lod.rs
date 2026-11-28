@@ -317,7 +317,11 @@ pub fn made(job: LodJob, mut words: Vec<u32>) {
                 // the server saved (an imported world's land, our CPU features) instead of the formula.
                 // chiacraft (lod-ab, lu29): the saved column's own biome, where it carries one, for
                 // the tints (`lod_tops::BIOME_SHIFT`).
-                if let Some(biome) = job.columns.get(&at).and_then(|col| crate::server::lod_tops::light_biome(col.light)) {
+                if let Some(biome) = job
+                    .columns
+                    .get(&at)
+                    .and_then(|col| crate::server::lod_tops::light_biome(col.light))
+                {
                     words[w + 1] = (words[w + 1] & !0xFFFF) | biome as u32;
                 }
                 if let Some(col) = job.columns.get(&at).filter(|col| col.top != 0) {
@@ -543,7 +547,14 @@ fn mesh(
         let k = sample_offset(i, j);
         let (a, b) = (words[k], words[k + 1]);
         let col = IVec2::new(origin.x + i * s + s / 2, origin.y + j * s + s / 2);
-        (a >> 16, b & 0xFFFF, b >> 16, columns.get(&col).map_or(0, |c| c.light & ((1 << crate::server::lod_tops::BIOME_SHIFT) - 1)))
+        (
+            a >> 16,
+            b & 0xFFFF,
+            b >> 16,
+            columns
+                .get(&col)
+                .map_or(0, |c| c.light & ((1 << crate::server::lod_tops::BIOME_SHIFT) - 1)),
+        )
     };
     // What stands over a cell's ground: its top and block.
     let over = |i: i32, j: i32| {
@@ -1358,15 +1369,34 @@ fn add_cells(
                 if bottom > top {
                     continue;
                 }
-                if !col.spans.iter().any(|o| o.bottom == top + 1 && hides(block, o)) {
+                if !col
+                    .spans
+                    .iter()
+                    .any(|o| o.bottom == top + 1 && hides(block, o))
+                {
                     let (tex, tint) = face_of(block, 3);
                     let tex = own(block, 3, tex);
-                    out.push(finish(block, tint, biome, quad(3, lx, top, lz, (s, 1, s), tex, tint, biome, ao_bits(h, i, j, 3, top), light, scale)));
+                    out.push(finish(
+                        block,
+                        tint,
+                        biome,
+                        quad(3, lx, top, lz, (s, 1, s), tex, tint, biome, ao_bits(h, i, j, 3, top), light, scale),
+                    ));
                 }
-                if bottom > ground + 1 && !col.spans.iter().any(|o| o.top + 1 == bottom && hides(block, o)) {
+                if bottom > ground + 1
+                    && !col
+                        .spans
+                        .iter()
+                        .any(|o| o.top + 1 == bottom && hides(block, o))
+                {
                     let (tex, tint) = face_of(block, 2);
                     let tex = own(block, 2, tex);
-                    out.push(finish(block, tint, biome, quad(2, lx, bottom, lz, (s, 1, s), tex, tint, biome, ao_bits(h, i, j, 2, bottom), light, scale)));
+                    out.push(finish(
+                        block,
+                        tint,
+                        biome,
+                        quad(2, lx, bottom, lz, (s, 1, s), tex, tint, biome, ao_bits(h, i, j, 2, bottom), light, scale),
+                    ));
                 }
                 for (dir, di, dj) in [(0usize, -1, 0), (1, 1, 0), (4, 0, -1), (5, 0, 1)] {
                     let (tex, tint) = face_of(block, dir);
@@ -1378,7 +1408,12 @@ fn add_cells(
                     cover.push(Span { bottom: n_top.saturating_sub(4096), top: n_top, block: 0, light: 0 });
                     for (s0, e0) in exposed(bottom, top, &cover) {
                         let ao = ao_span(h, i, j, dir, e0 + 1, s0);
-                        out.push(finish(block, tint, biome, quad(dir as u32, lx, s0, lz, (s, e0 - s0 + 1, s), tex, tint, biome, ao, light, scale)));
+                        out.push(finish(
+                            block,
+                            tint,
+                            biome,
+                            quad(dir as u32, lx, s0, lz, (s, e0 - s0 + 1, s), tex, tint, biome, ao, light, scale),
+                        ));
                     }
                 }
                 *lo = (*lo).min(bottom);
@@ -1642,7 +1677,10 @@ impl Lod {
             self.stale.extend(self.ready.keys().copied());
             self.stale.extend(self.pending.iter().copied());
         }
-        let changed = Arc::make_mut(&mut self.columns).set(cols.iter().map(|col| (IVec2::new(col.x, col.z), (col.top != u32::MAX).then_some(col))));
+        let changed = Arc::make_mut(&mut self.columns).set(
+            cols.iter()
+                .map(|col| (IVec2::new(col.x, col.z), (col.top != u32::MAX).then_some(col))),
+        );
         for p in changed {
             let (x, z) = (p.x, p.y);
             self.columns_version += 1;
@@ -1682,7 +1720,12 @@ impl Lod {
             let mut new: Vec<String> = edits.iter().map(|e| e.spec(c)).collect();
             old.sort_unstable();
             new.sort_unstable();
-            let only = |a: &[String], b: &[String]| a.iter().filter(|s| b.binary_search(s).is_err()).cloned().collect::<FxHashSet<String>>();
+            let only = |a: &[String], b: &[String]| {
+                a.iter()
+                    .filter(|s| b.binary_search(s).is_err())
+                    .cloned()
+                    .collect::<FxHashSet<String>>()
+            };
             let (gone, added) = (only(&old, &new), only(&new, &old));
             self.edits
                 .iter()
@@ -1870,10 +1913,7 @@ impl Lod {
 
         self.update_mask(gpu, render, world, seed, cam, view);
         // chiacraft: a tile is remade when it crosses the cubes' reach (whole cells past it only).
-        let near = (
-            IVec2::new((cam.x / 16.0).floor() as i32, (cam.z / 16.0).floor() as i32) * 16 + 8,
-            (view + MASK_MARGIN + 1) * 16,
-        );
+        let near = (IVec2::new((cam.x / 16.0).floor() as i32, (cam.z / 16.0).floor() as i32) * 16 + 8, (view + MASK_MARGIN + 1) * 16);
         if near != self.near {
             self.near = near;
             let wrong: Vec<TileKey> = self
@@ -1937,8 +1977,12 @@ impl Lod {
                         // chiacraft (lod-ab diagnostic, lu26: one at the first pose kept the floor at 3).
                         log::info!(
                             "lod upload failed: {:?} with {} quads ({}), {} tiles ready, {} quads in ready tiles, floor {}",
-                            m.key, m.quads.len(), if self.made_cells.get(&key) == Some(&true) { "cells" } else { "one-column" },
-                            self.ready.len(), self.ready.values().map(|t| t.quads).sum::<usize>(), self.memory_min_level
+                            m.key,
+                            m.quads.len(),
+                            if self.made_cells.get(&key) == Some(&true) { "cells" } else { "one-column" },
+                            self.ready.len(),
+                            self.ready.values().map(|t| t.quads).sum::<usize>(),
+                            self.memory_min_level
                         );
                         self.memory_pressure(key, |k| render.remove_lod(k));
                         break;
@@ -2096,7 +2140,9 @@ impl Lod {
         if let (Some(compute), Some(terrain)) = (far_compute, &self.terrain) {
             render
                 .far_lod
-                .prepare(gpu, early, frame.slot, compute, terrain.description.len(), terrain.custom.len(), || terrain.far_description(c, dim, textures));
+                .prepare(gpu, early, frame.slot, compute, terrain.description.len(), terrain.custom.len(), || {
+                    terrain.far_description(c, dim, textures)
+                });
         }
         render.release_empty_pages(gpu);
     }
@@ -2112,7 +2158,12 @@ impl Lod {
             keep.insert(parent);
             keep.extend(&fade.fine);
         }
-        let spare: Vec<TileKey> = self.ready.keys().copied().filter(|k| !keep.contains(k)).collect();
+        let spare: Vec<TileKey> = self
+            .ready
+            .keys()
+            .copied()
+            .filter(|k| !keep.contains(k))
+            .collect();
         if !spare.is_empty() {
             for key in spare {
                 self.ready.remove(&key);
@@ -2128,7 +2179,9 @@ impl Lod {
         self.memory_min_level = self
             .memory_min_level
             .max((key.level + 1).min(self.max_level));
-        let wait = self.memory_recover.map_or(Duration::from_secs(10), |(_, w)| (w * 2).min(Duration::from_secs(160)));
+        let wait = self
+            .memory_recover
+            .map_or(Duration::from_secs(10), |(_, w)| (w * 2).min(Duration::from_secs(160)));
         self.memory_recover = Some((Instant::now() + wait, wait));
         self.remembered.clear();
         self.dirty = true;
@@ -2452,11 +2505,21 @@ impl Lod {
             self.mask_changed = false;
             // chiacraft (lod-ab, lu21): what the near mask holds, to see why merged cells showed
             // over near blocks in some runs and not others.
-            if self.mask_logged.is_none_or(|t: Instant| t.elapsed().as_secs() >= 10) {
+            if self
+                .mask_logged
+                .is_none_or(|t: Instant| t.elapsed().as_secs() >= 10)
+            {
                 self.mask_logged = Some(Instant::now());
                 let cols = (w * w) as usize;
-                let bits = |part: usize| (0..cols).filter(|&i| self.mask[part * words + i / 32] >> (i % 32) & 1 != 0).count();
-                let layer_bits: u32 = self.mask[header + info.len()..].iter().map(|v| v.count_ones()).sum();
+                let bits = |part: usize| {
+                    (0..cols)
+                        .filter(|&i| self.mask[part * words + i / 32] >> (i % 32) & 1 != 0)
+                        .count()
+                };
+                let layer_bits: u32 = self.mask[header + info.len()..]
+                    .iter()
+                    .map(|v| v.count_ones())
+                    .sum();
                 log::info!(
                     target: "weft_engine::client::lod",
                     "lod mask: {} of {cols} columns ground shown, {} surface, {layer_bits} cube layers; range {low}..={high}, centre {center}, cam y {:.0}",
@@ -2668,7 +2731,13 @@ impl Lod {
             if self.ready.contains_key(&key) && !again {
                 continue;
             }
-            self.churn[if again { 1 } else if self.asked.insert(key) { 0 } else { 2 }] += 1;
+            self.churn[if again {
+                1
+            } else if self.asked.insert(key) {
+                0
+            } else {
+                2
+            }] += 1;
             self.pending.insert(key);
             if self.zooming && !self.remembered.contains_key(&key) && !self.ready.contains_key(&key) {
                 self.zoom_only.insert(key);
@@ -2684,8 +2753,14 @@ impl Lod {
             let probe = !again && key.level < self.max_level && self.cached_heights.contains_key(&key) && !self.cache_misses.contains(&key);
             background().spawn(move || {
                 let t0 = Instant::now();
-                let (columns, column_hash) =
-                    tile_columns(key, columns.as_deref(), terrain.detail_margin, merged.as_ref().map(|(m, v)| (m.as_ref(), *v, terrain.fill.as_slice())));
+                let (columns, column_hash) = tile_columns(
+                    key,
+                    columns.as_deref(),
+                    terrain.detail_margin,
+                    merged
+                        .as_ref()
+                        .map(|(m, v)| (m.as_ref(), *v, terrain.fill.as_slice())),
+                );
                 tile_columns_timed(cells, t0.elapsed());
                 let edits: Vec<_> = edits
                     .iter()
@@ -2693,7 +2768,8 @@ impl Lod {
                     .filter(|edit| tile_meets_edit(key, edit, terrain.detail_margin))
                     .cloned()
                     .collect();
-                let tile_custom = |far| super::terrain_gpu::tile_custom(content(), dim, seed, key.origin(), key.level, far, &terrain.custom);
+                let tile_custom =
+                    |far| super::terrain_gpu::tile_custom(content(), dim, seed, key.origin(), key.level, far, &terrain.custom);
                 if far && key.level >= FAR_LEVEL && columns.is_empty() && edits.is_empty() {
                     let _ = done.send(Ok(BuiltTile::Far(key, tile_custom(true))));
                     return;
@@ -2717,18 +2793,38 @@ impl Lod {
         }
         self.stale
             .retain(|k| self.ready.contains_key(k) || self.pending.contains(k));
-        if self.churn.iter().any(|&n| n > 0) && self.churn_logged.is_none_or(|t| t.elapsed().as_secs() >= 10) {
+        if self.churn.iter().any(|&n| n > 0)
+            && self
+                .churn_logged
+                .is_none_or(|t| t.elapsed().as_secs() >= 10)
+        {
             self.churn_logged = Some(Instant::now());
             let c = std::mem::take(&mut self.churn);
             log::info!(
                 "lod churn: asked {} new, {} stale, {} again after a drop; stale by columns {}, near {}, edits {}; dropped near {}, trimmed {}, memory {}, cache misses {}; wanted {}, ready {}, pending {}, stale {}, floor {}",
-                c[0], c[1], c[2], c[3], c[4], c[9], c[5], c[6], c[7], c[8],
-                self.wanted.len(), self.ready.len(), self.pending.len(), self.stale.len(), self.memory_min_level
+                c[0],
+                c[1],
+                c[2],
+                c[3],
+                c[4],
+                c[9],
+                c[5],
+                c[6],
+                c[7],
+                c[8],
+                self.wanted.len(),
+                self.ready.len(),
+                self.pending.len(),
+                self.stale.len(),
+                self.memory_min_level
             );
         }
         // chiacraft (lod-ab diagnostic, lu27: +1.2-1.6 GB with the merge on): what the merged
         // cells and the saved columns hold, every minute.
-        if self.memory_logged.is_none_or(|t| t.elapsed().as_secs() >= 60) {
+        if self
+            .memory_logged
+            .is_none_or(|t| t.elapsed().as_secs() >= 60)
+        {
             self.memory_logged = Some(Instant::now());
             let (cells, made, spans, bytes) = self.merged.stats();
             let (blocks, saved, saved_spans, saved_bytes, on_disk) = self.columns.stats();

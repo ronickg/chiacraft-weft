@@ -293,7 +293,12 @@ fn tops_of(c: &Content, cube: &Cube, around: &Around) -> CubeTops {
                 while y < 16 && cube.get(index(x, y, z)) == s {
                     y += 1;
                 }
-                column.push(Span { bottom: lo as i32, top: y as i32 - 1, block: s, light: light_by(cube, around, x, z, lo, y - 1) | biome });
+                column.push(Span {
+                    bottom: lo as i32,
+                    top: y as i32 - 1,
+                    block: s,
+                    light: light_by(cube, around, x, z, lo, y - 1) | biome,
+                });
             }
             runs.extend_from_slice(&column[column.len().saturating_sub(MAX_RUNS)..]);
         }
@@ -523,7 +528,13 @@ impl DimTops {
         self.index_all = true;
         // Worked out whole: every region's index is in memory, none to read.
         let of = |p: &IVec2| p.div_euclid(IVec2::splat(REGION_BLOCKS));
-        self.index_resident = self.columns.keys().map(of).chain(self.edited_scatter.keys().map(of)).chain(self.index_files.iter().copied()).collect();
+        self.index_resident = self
+            .columns
+            .keys()
+            .map(of)
+            .chain(self.edited_scatter.keys().map(of))
+            .chain(self.index_files.iter().copied())
+            .collect();
         self.refresh_saved(c, dim, seed, saved);
         self.changed.clear();
         log::info!("rebuilt saved LOD for dimension {dim}: {} columns", self.columns.len());
@@ -591,7 +602,8 @@ impl DimTops {
         if edited == was_edited {
             return;
         }
-        self.index_dirty.insert(origin.div_euclid(IVec2::splat(REGION_BLOCKS)));
+        self.index_dirty
+            .insert(origin.div_euclid(IVec2::splat(REGION_BLOCKS)));
         if edited {
             let marks = self.edited_scatter.entry(origin).or_default();
             marks.push(f.id);
@@ -631,13 +643,15 @@ impl DimTops {
                 Some(now) if self.columns.get(&p) != Some(&now) => {
                     self.columns.insert(p, now);
                     self.changed.push(p);
-                    self.index_dirty.insert(p.div_euclid(IVec2::splat(REGION_BLOCKS)));
+                    self.index_dirty
+                        .insert(p.div_euclid(IVec2::splat(REGION_BLOCKS)));
                 }
                 Some(_) => {}
                 None => {
                     if self.columns.remove(&p).is_some() {
                         self.changed.push(p);
-                        self.index_dirty.insert(p.div_euclid(IVec2::splat(REGION_BLOCKS)));
+                        self.index_dirty
+                            .insert(p.div_euclid(IVec2::splat(REGION_BLOCKS)));
                     }
                 }
             }
@@ -835,7 +849,11 @@ impl DimTops {
         let mut dirty = std::mem::take(&mut self.dirty);
         let lod = dir.join("lod");
         let _ = std::fs::create_dir_all(&lod);
-        let kept: Vec<IVec2> = dirty.iter().filter(|r| self.unreadable.contains(r)).copied().collect();
+        let kept: Vec<IVec2> = dirty
+            .iter()
+            .filter(|r| self.unreadable.contains(r))
+            .copied()
+            .collect();
         for r in kept {
             dirty.remove(&r);
             log::error!(
@@ -976,7 +994,9 @@ impl DimTops {
                 Err(why) => {
                     log::error!(
                         "saved LOD: {} could not be read ({why}); its far terrain is left out this run and the file is kept as it is",
-                        self.lod_dir.join(format!("r.{}.{}.bin", r.x, r.y)).display()
+                        self.lod_dir
+                            .join(format!("r.{}.{}.bin", r.x, r.y))
+                            .display()
                     );
                     self.unreadable.insert(r);
                     continue;
@@ -988,7 +1008,11 @@ impl DimTops {
             }
             for (col, y, tops) in list {
                 // A cube saved this run before its region was read stays as saved.
-                cubes.entry(col).or_default().entry(y).or_insert_with(|| Arc::new(tops));
+                cubes
+                    .entry(col)
+                    .or_default()
+                    .entry(y)
+                    .or_insert_with(|| Arc::new(tops));
             }
             self.resident.insert(r);
         }
@@ -1072,8 +1096,16 @@ impl DimTops {
         let n: usize = self.cubes.values().map(|l| l.len()).sum();
         log::info!(
             "saved LOD in memory: runs {} of {} regions ({} cubes; {} read, {} let go), index {} of {} regions ({} columns; {} read, {} let go) in {:.2} s",
-            self.resident.len(), self.on_disk.len(), n, read, going.len(),
-            self.index_resident.len(), self.index_files.len(), self.columns.len(), read_cols, index_going.len(),
+            self.resident.len(),
+            self.on_disk.len(),
+            n,
+            read,
+            going.len(),
+            self.index_resident.len(),
+            self.index_files.len(),
+            self.columns.len(),
+            read_cols,
+            index_going.len(),
             t0.elapsed().as_secs_f32()
         );
     }
@@ -1106,8 +1138,16 @@ impl DimTops {
     /// `columns` and `edited_scatter`. One that cannot be read is said so and the index is
     /// worked out whole at the next load (`index.bin` removed). The columns read.
     fn load_index(&mut self, regions: &[IVec2]) -> usize {
-        let todo: Vec<IVec2> = regions.iter().filter(|r| !self.index_resident.contains(r)).copied().collect();
-        let on_disk: Vec<IVec2> = todo.iter().filter(|r| self.index_files.contains(r)).copied().collect();
+        let todo: Vec<IVec2> = regions
+            .iter()
+            .filter(|r| !self.index_resident.contains(r))
+            .copied()
+            .collect();
+        let on_disk: Vec<IVec2> = todo
+            .iter()
+            .filter(|r| self.index_files.contains(r))
+            .copied()
+            .collect();
         self.index_resident.extend(todo);
         let mut n = 0;
         for (r, part) in self.read_index_regions(&on_disk) {
@@ -1151,13 +1191,20 @@ impl DimTops {
                 by.entry(r).or_default().push(col.clone());
             }
         }
-        let away: Vec<IVec2> = self.index_files.iter().filter(|r| !self.index_resident.contains(r)).copied().collect();
+        let away: Vec<IVec2> = self
+            .index_files
+            .iter()
+            .filter(|r| !self.index_resident.contains(r))
+            .copied()
+            .collect();
         for (r, part) in self.read_index_regions(&away) {
             match part {
                 Some((cols, _)) => {
                     by.insert(r, cols.into_iter().map(|(_, c)| c).collect());
                 }
-                None => log::error!("saved LOD index region {r} in {} could not be read; its far columns are not sent", self.lod_dir.display()),
+                None => {
+                    log::error!("saved LOD index region {r} in {} could not be read; its far columns are not sent", self.lod_dir.display())
+                }
             }
         }
         let at = region(near);
@@ -1169,7 +1216,11 @@ impl DimTops {
     /// chiacraft: what the runs on disk are: every region file's length and time together.
     fn runs_hash(&self) -> u64 {
         use std::hash::Hasher;
-        let mut list: Vec<_> = self.on_disk.iter().map(|(r, (len, time))| (r.x, r.y, *len, *time)).collect();
+        let mut list: Vec<_> = self
+            .on_disk
+            .iter()
+            .map(|(r, (len, time))| (r.x, r.y, *len, *time))
+            .collect();
         list.sort_unstable();
         let mut h = rustc_hash::FxHasher::default();
         for (x, z, len, time) in list {
@@ -1282,7 +1333,9 @@ impl DimTops {
             .count();
         self.index_files.extend(bodies.keys().copied());
         if self.index_broken {
-            log::error!("saved LOD index: a region could not be read this run, so no index.bin is written; the next load works it out again");
+            log::error!(
+                "saved LOD index: a region could not be read this run, so no index.bin is written; the next load works it out again"
+            );
             return;
         }
         if failed > 0 {
@@ -1306,7 +1359,10 @@ impl DimTops {
         self.index_hash = hash;
         log::info!(
             "saved LOD index written: {} of {} regions ({} columns in all) in {:.2} s",
-            bodies.len(), self.index_files.len(), self.columns.len(), t0.elapsed().as_secs_f32()
+            bodies.len(),
+            self.index_files.len(),
+            self.columns.len(),
+            t0.elapsed().as_secs_f32()
         );
     }
 
@@ -1333,7 +1389,10 @@ impl DimTops {
         let Some(mut r) = m.strip_prefix(INDEX_MAGIC) else { return false };
         let (Some(key), Some(hash), Some(n)) = (take_u64(&mut r), take_u64(&mut r), take_u64(&mut r)) else { return false };
         if key != self.index_key || hash != self.runs_hash() {
-            log::info!("saved LOD index not used: worked out for {}", if key != self.index_key { "another index version, content or seed" } else { "other saved runs" });
+            log::info!(
+                "saved LOD index not used: worked out for {}",
+                if key != self.index_key { "another index version, content or seed" } else { "other saved runs" }
+            );
             return false;
         }
         let mut regions = Vec::with_capacity(n as usize);
@@ -1345,7 +1404,8 @@ impl DimTops {
         self.index_files = regions.into_iter().collect();
         log::info!(
             "saved LOD index found: {} regions, read near players as needed ({:.2} s)",
-            self.index_files.len(), t0.elapsed().as_secs_f32()
+            self.index_files.len(),
+            t0.elapsed().as_secs_f32()
         );
         true
     }
@@ -1369,7 +1429,10 @@ fn region_files(dir: &Path, kind: &str) -> Vec<(IVec2, std::path::PathBuf)> {
     list.flatten()
         .filter_map(|e| {
             let name = e.file_name().into_string().ok()?;
-            let rest = name.strip_prefix(kind)?.strip_prefix('.')?.strip_suffix(".bin")?;
+            let rest = name
+                .strip_prefix(kind)?
+                .strip_prefix('.')?
+                .strip_suffix(".bin")?;
             let (x, z) = rest.split_once('.')?;
             Some((IVec2::new(x.parse().ok()?, z.parse().ok()?), e.path()))
         })
@@ -1457,7 +1520,12 @@ fn parse_runs(mut r: &[u8], runtime_id: &impl Fn(u32) -> u32) -> Option<Vec<(IVe
 /// columns round 0,0 once, in the background: each start found and its blocks made, as a
 /// rebuild does for every saved chunk column, so what a world with that many saved columns pays.
 fn scatter_probe(c: &'static Content, dim: u32, seed: u64) {
-    let Some(n) = std::env::var("WEFT_LOD_SCATTER_PROBE").ok().and_then(|v| v.parse::<i32>().ok()) else { return };
+    let Some(n) = std::env::var("WEFT_LOD_SCATTER_PROBE")
+        .ok()
+        .and_then(|v| v.parse::<i32>().ok())
+    else {
+        return;
+    };
     crate::background().spawn(move || {
         use rayon::prelude::*;
         static POOL: crate::Pool = crate::Pool::new();
@@ -1465,7 +1533,9 @@ fn scatter_probe(c: &'static Content, dim: u32, seed: u64) {
         pool.install(|| {
             let snap = Snapshot::new(c, dim, seed, u32::MAX);
             let t = std::time::Instant::now();
-            let area: Vec<IVec2> = (0..n * n).map(|i| IVec2::new(i % n - n / 2, i / n - n / 2)).collect();
+            let area: Vec<IVec2> = (0..n * n)
+                .map(|i| IVec2::new(i % n - n / 2, i / n - n / 2))
+                .collect();
             // A start line and every tenth, so a walk too long for the run still gives its rate
             // (lu14b, 11-27: 600 s passed with no line).
             log::info!("scatter probe: {} chunk columns on {} threads", area.len(), rayon::current_num_threads());
@@ -1484,7 +1554,11 @@ fn scatter_probe(c: &'static Content, dim: u32, seed: u64) {
                 .collect();
             let t_found = t.elapsed();
             let mut seen = FxHashSet::default();
-            let unique: Vec<Arc<Start>> = found.into_iter().flatten().filter(|s| seen.insert((s.feature, s.pos))).collect();
+            let unique: Vec<Arc<Start>> = found
+                .into_iter()
+                .flatten()
+                .filter(|s| seen.insert((s.feature, s.pos)))
+                .collect();
             let blocks: usize = unique
                 .par_iter()
                 .map(|start| {
@@ -1494,7 +1568,12 @@ fn scatter_probe(c: &'static Content, dim: u32, seed: u64) {
                 .sum();
             log::info!(
                 "scatter probe: {} chunk columns, {} starts ({} blocks): starts {:.1} s, blocks {:.1} s on {} threads",
-                area.len(), unique.len(), blocks, t_found.as_secs_f32(), (t.elapsed() - t_found).as_secs_f32(), rayon::current_num_threads()
+                area.len(),
+                unique.len(),
+                blocks,
+                t_found.as_secs_f32(),
+                (t.elapsed() - t_found).as_secs_f32(),
+                rayon::current_num_threads()
             );
         });
     });
@@ -1503,7 +1582,12 @@ fn scatter_probe(c: &'static Content, dim: u32, seed: u64) {
 /// chiacraft: a file's length and modified time (nanoseconds), what `runs_hash` goes by.
 fn file_meta(path: &Path) -> Option<(u64, u64)> {
     let m = std::fs::metadata(path).ok()?;
-    let time = m.modified().ok()?.duration_since(std::time::UNIX_EPOCH).ok()?.as_nanos() as u64;
+    let time = m
+        .modified()
+        .ok()?
+        .duration_since(std::time::UNIX_EPOCH)
+        .ok()?
+        .as_nanos() as u64;
     Some((m.len(), time))
 }
 
@@ -1526,7 +1610,11 @@ pub fn index_key(c: &Content, dim: u32, seed: u64) -> u64 {
     for b in &c.blocks {
         (&b.name, b.states.to_string()).hash(&mut h);
     }
-    for f in c.dims.get(dim as usize).map_or(&[][..], |d| &d.features[..]) {
+    for f in c
+        .dims
+        .get(dim as usize)
+        .map_or(&[][..], |d| &d.features[..])
+    {
         (&f.name, f.id).hash(&mut h);
     }
     h.finish()
@@ -1544,7 +1632,10 @@ mod tests {
     }
 
     fn put(t: &mut DimTops, col: IVec2, y: i32, block: u32) {
-        Arc::make_mut(&mut t.cubes).entry(col).or_default().insert(y, cube(block));
+        Arc::make_mut(&mut t.cubes)
+            .entry(col)
+            .or_default()
+            .insert(y, cube(block));
         t.dirty.insert(region(col));
         t.resident.insert(region(col));
     }

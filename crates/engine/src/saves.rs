@@ -560,17 +560,21 @@ impl Storage {
             .iter()
             .enumerate()
             .flat_map(|(dim, dir)| {
-                std::fs::read_dir(dir).into_iter().flatten().flatten().filter_map(move |e| {
-                    let name = e.file_name().to_string_lossy().into_owned();
-                    let parts: Vec<i32> = name
-                        .strip_prefix("r.")
-                        .and_then(|n| n.strip_suffix(".bin"))
-                        .map_or(Vec::new(), |n| n.split('.').filter_map(|v| v.parse().ok()).collect());
-                    match parts[..] {
-                        [x, y, z] => Some((dim, IVec3::new(x, y, z), e.path())),
-                        _ => None,
-                    }
-                })
+                std::fs::read_dir(dir)
+                    .into_iter()
+                    .flatten()
+                    .flatten()
+                    .filter_map(move |e| {
+                        let name = e.file_name().to_string_lossy().into_owned();
+                        let parts: Vec<i32> = name
+                            .strip_prefix("r.")
+                            .and_then(|n| n.strip_suffix(".bin"))
+                            .map_or(Vec::new(), |n| n.split('.').filter_map(|v| v.parse().ok()).collect());
+                        match parts[..] {
+                            [x, y, z] => Some((dim, IVec3::new(x, y, z), e.path())),
+                            _ => None,
+                        }
+                    })
             })
             .collect();
         let headers: Vec<Vec<IVec3>> = {
@@ -580,7 +584,10 @@ impl Storage {
                 .map(|(_, r, path)| {
                     // The header says which of its cubes are there.
                     let mut raw = vec![0u8; ENTRIES * 8];
-                    if File::open(path).and_then(|mut f| f.read_exact(&mut raw)).is_err() {
+                    if File::open(path)
+                        .and_then(|mut f| f.read_exact(&mut raw))
+                        .is_err()
+                    {
                         return Vec::new();
                     }
                     (0..ENTRIES)

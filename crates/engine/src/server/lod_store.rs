@@ -74,7 +74,9 @@ fn clamp16(v: i32) -> i16 {
 
 impl Block {
     fn get(&self, i: usize, x: i32, z: i32) -> Option<LodColumn> {
-        let r = *self.records.get((*self.index.get(i)?).checked_sub(1)? as usize)?;
+        let r = *self
+            .records
+            .get((*self.index.get(i)?).checked_sub(1)? as usize)?;
         let spans = self.spans[r.at as usize..r.at as usize + r.len as usize]
             .iter()
             .map(|s| Span { bottom: s.bottom as i32, top: s.top as i32, block: s.block, light: s.light })
@@ -94,12 +96,13 @@ impl Block {
             };
             let Some(col) = col else { continue };
             let at = out.spans.len();
-            out.spans.extend(
-                col.spans
-                    .iter()
-                    .take(u8::MAX as usize)
-                    .map(|s| Packed { bottom: clamp16(s.bottom), top: clamp16(s.top), block: s.block, light: s.light }),
-            );
+            out.spans
+                .extend(col.spans.iter().take(u8::MAX as usize).map(|s| Packed {
+                    bottom: clamp16(s.bottom),
+                    top: clamp16(s.top),
+                    block: s.block,
+                    light: s.light,
+                }));
             let scatter = !col.removed_scatter.is_empty();
             if scatter {
                 out.scatter.insert(i as u16, col.removed_scatter);
@@ -124,7 +127,11 @@ impl Block {
         self.index.capacity() * 2
             + self.records.capacity() * size_of::<Record>()
             + self.spans.capacity() * size_of::<Packed>()
-            + self.scatter.values().map(|v| v.capacity() * 4 + 32).sum::<usize>()
+            + self
+                .scatter
+                .values()
+                .map(|v| v.capacity() * 4 + 32)
+                .sum::<usize>()
     }
 
     /// Which columns it has, a bit each.
@@ -184,7 +191,10 @@ impl Block {
         };
         let u32_ = |s: &[u8]| u32::from_le_bytes(s.try_into().unwrap());
         let (records, spans, scatter) = (u32_(&take(4)?) as usize, u32_(&take(4)?) as usize, u32_(&take(4)?) as usize);
-        let index = take(COLUMNS * 2)?.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
+        let index = take(COLUMNS * 2)?
+            .chunks_exact(2)
+            .map(|c| u16::from_le_bytes([c[0], c[1]]))
+            .collect();
         let records = take(records * 20)?
             .chunks_exact(20)
             .map(|c| Record {
@@ -241,7 +251,11 @@ impl Pager {
             }
         }
         let path = dir.join(format!("{}-{}.swap", std::process::id(), N.fetch_add(1, Ordering::Relaxed)));
-        let file = std::fs::OpenOptions::new().read(true).write(true).create_new(true).open(&path)?;
+        let file = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create_new(true)
+            .open(&path)?;
         #[cfg(unix)]
         let _ = std::fs::remove_file(&path);
         Ok(Pager {
@@ -277,7 +291,11 @@ impl Pager {
     }
 
     fn on_disk(&self) -> u64 {
-        self.file.lock().unwrap().as_ref().map_or(0, |(_, end)| *end)
+        self.file
+            .lock()
+            .unwrap()
+            .as_ref()
+            .map_or(0, |(_, end)| *end)
     }
 
     /// `slot`'s block is held now: if that is over the budget, the ones used longest ago go
@@ -289,7 +307,11 @@ impl Pager {
             return;
         }
         blocks.retain(|w| w.strong_count() > 0);
-        let mut by_use: Vec<_> = blocks.iter().filter_map(Weak::upgrade).map(|s| (s.used.load(Ordering::Relaxed), s)).collect();
+        let mut by_use: Vec<_> = blocks
+            .iter()
+            .filter_map(Weak::upgrade)
+            .map(|s| (s.used.load(Ordering::Relaxed), s))
+            .collect();
         by_use.sort_unstable_by_key(|(used, _)| *used);
         let target = self.budget / 4 * 3;
         for (_, s) in by_use {
@@ -300,7 +322,10 @@ impl Pager {
                 self.held.fetch_sub(s.bytes, Ordering::Relaxed);
             }
         }
-        blocks.retain(|w| w.upgrade().is_some_and(|s| s.block.lock().unwrap().is_some()));
+        blocks.retain(|w| {
+            w.upgrade()
+                .is_some_and(|s| s.block.lock().unwrap().is_some())
+        });
     }
 }
 
@@ -347,7 +372,11 @@ impl Slot {
             bytes: block.bytes(),
             mask: block.mask(),
             block: Mutex::new(Some(Arc::new(block))),
-            used: AtomicU64::new(pager.as_ref().map_or(0, |p| p.tick.fetch_add(1, Ordering::Relaxed))),
+            used: AtomicU64::new(
+                pager
+                    .as_ref()
+                    .map_or(0, |p| p.tick.fetch_add(1, Ordering::Relaxed)),
+            ),
         });
         if let Some(p) = &slot.pager {
             p.hold(&slot);
@@ -363,12 +392,16 @@ impl Slot {
     fn block(self: &Arc<Slot>) -> Arc<Block> {
         let mut held = self.block.lock().unwrap();
         if let Some(p) = &self.pager {
-            self.used.store(p.tick.fetch_add(1, Ordering::Relaxed), Ordering::Relaxed);
+            self.used
+                .store(p.tick.fetch_add(1, Ordering::Relaxed), Ordering::Relaxed);
         }
         if let Some(b) = &*held {
             return b.clone();
         }
-        let pager = self.pager.as_ref().expect("an unpaged block is always held");
+        let pager = self
+            .pager
+            .as_ref()
+            .expect("an unpaged block is always held");
         let block = Arc::new(pager.read(self.at, self.len).unwrap_or_else(|| {
             log::warn!("lod swap: a block could not be read back; its columns are left out");
             Block { index: vec![0; COLUMNS], ..Block::default() }
@@ -496,7 +529,10 @@ impl ColumnStore {
         for (p, col) in cols {
             let (b, i) = split(p.x, p.y);
             let old = match self.blocks.get(&b) {
-                Some(slot) if slot.has(i) => held.entry(b).or_insert_with(|| slot.block()).get(i, p.x, p.y),
+                Some(slot) if slot.has(i) => held
+                    .entry(b)
+                    .or_insert_with(|| slot.block())
+                    .get(i, p.x, p.y),
                 _ => None,
             };
             if old.as_ref() == col {
@@ -508,7 +544,9 @@ impl ColumnStore {
         for (b, changes) in by_block {
             let origin = b * SIDE;
             let before = self.blocks.get(&b).map_or(0, |s| s.columns);
-            let old = held.remove(&b).or_else(|| self.blocks.get(&b).map(|s| s.block()));
+            let old = held
+                .remove(&b)
+                .or_else(|| self.blocks.get(&b).map(|s| s.block()));
             let empty = Block { index: vec![0; COLUMNS], ..Block::default() };
             let new = old.as_deref().unwrap_or(&empty).rebuilt(origin, &changes);
             self.len = self.len + new.records.len() - before;
@@ -545,7 +583,10 @@ mod tests {
             top: 1,
             under: 2,
             light: 3,
-            spans: spans.iter().map(|&(bottom, top, block)| Span { bottom, top, block, light: 0 }).collect(),
+            spans: spans
+                .iter()
+                .map(|&(bottom, top, block)| Span { bottom, top, block, light: 0 })
+                .collect(),
             removed_scatter: Vec::new(),
         }
     }
@@ -580,7 +621,9 @@ mod tests {
         // A budget of nothing: every block goes to the swap as soon as another is held.
         columns_come_back(ColumnStore::paged(0));
         let mut store = ColumnStore::paged(0);
-        let cols: Vec<_> = (0..40).map(|i| col(i * 64, i * 7, i, &[(i, i + 3, i as u32)])).collect();
+        let cols: Vec<_> = (0..40)
+            .map(|i| col(i * 64, i * 7, i, &[(i, i + 3, i as u32)]))
+            .collect();
         store.set(cols.iter().map(|c| (IVec2::new(c.x, c.z), Some(c))));
         for c in &cols {
             assert_eq!(store.get(c.x, c.z).as_ref(), Some(c));

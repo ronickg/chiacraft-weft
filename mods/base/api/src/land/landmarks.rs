@@ -69,12 +69,16 @@ thread_local! {
 /// The waterfalls by (seed, cell), kept for every worker: a cell's search asks up to some
 /// thousands of heights, and kept per thread (cleared past 4096) each worker searched each cell
 /// again (lod-ab round 3: 73 s of fly_load's workers). Shards keep the workers apart.
-static FALLS: [std::sync::Mutex<Option<HashMap<(u64, i32, i32), Option<Waterfall>>>>; 64] =
-    [const { std::sync::Mutex::new(None) }; 64];
+static FALLS: [std::sync::Mutex<Option<HashMap<(u64, i32, i32), Option<Waterfall>>>>; 64] = [const { std::sync::Mutex::new(None) }; 64];
 
 fn keep_fall(key: (u64, i32, i32), make: impl FnOnce() -> Option<Waterfall>) -> Option<Waterfall> {
     let shard = &FALLS[(key.1.wrapping_mul(31).wrapping_add(key.2) as u32 % 64) as usize];
-    if let Some(hit) = shard.lock().unwrap().as_ref().and_then(|m| m.get(&key).copied()) {
+    if let Some(hit) = shard
+        .lock()
+        .unwrap()
+        .as_ref()
+        .and_then(|m| m.get(&key).copied())
+    {
         return hit;
     }
     let v = make();

@@ -47,8 +47,20 @@ pub static TERRAIN_GPU: Counter = Counter::new();
 pub static TERRAIN_GPU_MOST: AtomicU64 = AtomicU64::new(0);
 /// chiacraft: the client terrain thread's time by part (lod-ab: it is the load's limit).
 pub const TERRAIN_PARTS: [&str; 14] = [
-    "messages", "made", "insert: light runs", "insert: spread", "insert: ready", "request: bands", "request: fill", "request: list",
-    "request: ask", "send", "insert: outward", "insert: around", "insert: look", "insert: hand over",
+    "messages",
+    "made",
+    "insert: light runs",
+    "insert: spread",
+    "insert: ready",
+    "request: bands",
+    "request: fill",
+    "request: list",
+    "request: ask",
+    "send",
+    "insert: outward",
+    "insert: around",
+    "insert: look",
+    "insert: hand over",
 ];
 pub static TERRAIN_PART_NS: [AtomicU64; 14] = [const { AtomicU64::new(0) }; 14];
 /// chiacraft (lod-ab): the client terrain thread's calls on the "terrain light" pool (light runs,
@@ -407,9 +419,21 @@ impl Reporter {
         // after it until the next frame started, the GPU parts of the last frame the GPU finished,
         // and its update parts over 0.5 ms.
         if s.frame_ms > 30.0 && on(Channel::Frame, Level::Debug) {
-            let cpu: Vec<String> = crate::bench::CPU_PARTS.iter().zip(s.last_cpu).map(|(k, v)| format!("{k} {v:.1}")).collect();
-            let gpu: Vec<String> = crate::bench::GPU_PARTS.iter().zip(s.gpu).filter(|(_, v)| **v >= 0.1).map(|(k, v)| format!("{k} {v:.1}")).collect();
-            let parts: Vec<String> = frame_parts(0.5).iter().map(|(k, v)| format!("{k} {v:.1}")).collect();
+            let cpu: Vec<String> = crate::bench::CPU_PARTS
+                .iter()
+                .zip(s.last_cpu)
+                .map(|(k, v)| format!("{k} {v:.1}"))
+                .collect();
+            let gpu: Vec<String> = crate::bench::GPU_PARTS
+                .iter()
+                .zip(s.gpu)
+                .filter(|(_, v)| **v >= 0.1)
+                .map(|(k, v)| format!("{k} {v:.1}"))
+                .collect();
+            let parts: Vec<String> = frame_parts(0.5)
+                .iter()
+                .map(|(k, v)| format!("{k} {v:.1}"))
+                .collect();
             log::debug!(target: "frame", "slow frame {:.1} ms: cpu {}, between frames {:.1} | gpu {} | update {}", s.frame_ms, cpu.join(", "), s.gap_ms, gpu.join(", "), parts.join(", "));
         }
         self.frames += 1;
