@@ -1080,7 +1080,7 @@ fn mc_campfire(r: &mut Registry) {
         .size(0.6, 1.2)
         .gravity(0.0)
         .drag(1.0)
-        .color(0xffffffF2, 0xffffff00)
+        .color(0xffff_fff2, 0xffff_ff00)
         .translucent();
     r.block(Block::generated(MC_CAMPFIRE.to_string()))
         .sound_group("wood")
