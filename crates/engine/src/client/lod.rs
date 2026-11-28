@@ -1524,6 +1524,7 @@ pub struct Lod {
     /// tiles are asked for, logged every 10 s (`CHURN` names), and every key ever asked for.
     churn: [u32; 10],
     churn_logged: Option<Instant>,
+    memory_logged: Option<Instant>,
     asked: FxHashSet<TileKey>,
     /// What the server said of columns of `columns_dim`.
     columns: Arc<SavedColumns>,
@@ -1598,6 +1599,7 @@ impl Lod {
             mask_logged: None,
             churn: [0; 10],
             churn_logged: None,
+            memory_logged: None,
             asked: FxHashSet::default(),
             columns: Arc::default(),
             columns_dim: u32::MAX,
@@ -2717,6 +2719,20 @@ impl Lod {
                 "lod churn: asked {} new, {} stale, {} again after a drop; stale by columns {}, near {}, edits {}; dropped near {}, trimmed {}, memory {}, cache misses {}; wanted {}, ready {}, pending {}, stale {}, floor {}",
                 c[0], c[1], c[2], c[3], c[4], c[9], c[5], c[6], c[7], c[8],
                 self.wanted.len(), self.ready.len(), self.pending.len(), self.stale.len(), self.memory_min_level
+            );
+        }
+        // chiacraft (lod-ab diagnostic, lu27: +1.2-1.6 GB with the merge on): what the merged
+        // cells and the saved columns hold, every minute.
+        if self.memory_logged.is_none_or(|t| t.elapsed().as_secs() >= 60) {
+            self.memory_logged = Some(Instant::now());
+            let (cells, made, spans, bytes) = self.merged.stats();
+            let saved_spans: usize = self.columns.values().map(|c| c.spans.len()).sum();
+            log::info!(
+                "lod memory: merged cells {cells} slots, {made} with a column, {spans} spans, ~{} MB; saved columns {}, {saved_spans} spans, ~{} MB; ready quads {}",
+                bytes >> 20,
+                self.columns.len(),
+                (self.columns.len() * (size_of::<LodColumn>() + 16 + 48) + saved_spans * size_of::<Span>()) >> 20,
+                self.ready.values().map(|t| t.quads).sum::<usize>()
             );
         }
     }

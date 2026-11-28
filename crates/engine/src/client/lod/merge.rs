@@ -29,17 +29,18 @@ const MAX_SPANS: usize = 8;
 /// does not stand for a whole cell (lu19: lanterns on a castle's walls as dark whole cells).
 const MIN_FILL: f32 = 0.25;
 
-/// What share of its block each state fills, from its model's boxes (flat ones none).
+/// What share of its block each state fills, from its model's boxes (flat ones none): its volume,
+/// or what it covers seen from the side if more. A far cell is seen from the side, and a fence
+/// post or a pane covers far more of that than it fills (lu27: a ship's rails and a pier's posts
+/// voted out). A lantern or a torch still doesn't reach `MIN_FILL` alone.
 pub(super) fn fills(c: &crate::content::Content) -> Vec<f32> {
     c.states
         .iter()
         .map(|st| {
-            st.boxes
-                .iter()
-                .filter(|b| !b.flat)
-                .map(|b| (0..3).map(|a| (b.max[a] - b.min[a]).clamp(0.0, 1.0)).product::<f32>())
-                .sum::<f32>()
-                .min(1.0)
+            let boxes = || st.boxes.iter().filter(|b| !b.flat).map(|b| [0, 1, 2].map(|a| (b.max[a] - b.min[a]).clamp(0.0, 1.0)));
+            let volume: f32 = boxes().map(|[x, y, z]| x * y * z).sum();
+            let side: f32 = boxes().map(|[x, y, z]| (y * z).max(x * y)).sum();
+            volume.max(side).min(1.0)
         })
         .collect()
 }
@@ -78,6 +79,26 @@ fn shard(cells: &[Shard; SHARDS], key: (u32, i32, i32)) -> std::sync::MutexGuard
 }
 
 impl Merged {
+    /// chiacraft (lod-ab diagnostic): cells kept, those with a column, their spans, and about
+    /// how many bytes all that holds.
+    pub(super) fn stats(&self) -> (usize, usize, usize, usize) {
+        let (mut cells, mut columns, mut spans, mut scatter) = (0, 0, 0, 0);
+        for shard in self.cells.iter() {
+            let shard = shard.lock().unwrap();
+            cells += shard.capacity();
+            for entry in shard.values() {
+                if let Entry::Made(Some(col)) = entry {
+                    columns += 1;
+                    spans += col.spans.capacity();
+                    scatter += col.removed_scatter.capacity();
+                }
+            }
+        }
+        let entry = size_of::<((u32, i32, i32), Entry)>() + 1;
+        let bytes = cells * entry + columns * (size_of::<LodColumn>() + 16) + spans * size_of::<Span>() + scatter * 4;
+        (cells, columns, spans, bytes)
+    }
+
     /// Everything again (a new dimension or a whole new set of columns).
     pub(super) fn clear(&self) {
         for cells in self.cells.iter() {
