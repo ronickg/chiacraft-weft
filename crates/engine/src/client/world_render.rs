@@ -1630,11 +1630,7 @@ impl WorldRenderer {
             }
             let cutout = layer as usize;
             let (pipe, buf) = if let (true, Some(t)) = (tint, tint_pipes) {
-                if kind == 0 {
-                    (t[0], self.faces.pages[page as usize].0)
-                } else {
-                    (t[1], self.quads.pages[page as usize].0)
-                }
+                if kind == 0 { (t[0], self.faces.pages[page as usize].0) } else { (t[1], self.quads.pages[page as usize].0) }
             } else if kind == 3 {
                 // Only pushed with the pipeline there (above).
                 (self.lod_shadow_pipe.unwrap_or(pipes[0]), self.faces.pages[page as usize].0)

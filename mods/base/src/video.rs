@@ -486,7 +486,11 @@ const FEATURES: [Feature; 7] = [
     Feature { key: "shade_quality", parts: &["far_ao"], steps: [&[1.0], &[1.0], &[2.0], &[2.0], &[2.0]] },
     // Bloom: its glow's levels, four (1) or eight (2) (Look, 11-24; eight as Bliss's reach, 11-26),
     // and the depth of field, low or on.
-    Feature { key: "bloom_quality", parts: &["bloom_levels", "dof"], steps: [&[1.0, 1.0], &[1.0, 1.0], &[1.0, 2.0], &[2.0, 2.0], &[2.0, 2.0]] },
+    Feature {
+        key: "bloom_quality",
+        parts: &["bloom_levels", "dof"],
+        steps: [&[1.0, 1.0], &[1.0, 1.0], &[1.0, 2.0], &[2.0, 2.0], &[2.0, 2.0]],
+    },
     // The screen effects' half-size parts (1) or every effect at full size (0): a cost row, which
     // the benches may move (Look, 11-24). With them the soft clouds' trace, half size each way (2)
     // or one ray per pixel (1) at Max and Ultra, as Bliss's (gap table "March resolution", 11-26:

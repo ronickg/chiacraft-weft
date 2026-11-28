@@ -349,7 +349,10 @@ fn join_column(c: &Content, dim: usize, cubes: &mut [(IVec3, Cube)]) {
         let (below, above) = cubes.split_at_mut(i + 1);
         let (at, cube) = &mut below[i];
         let above = &above[0].1;
-        let clear = cube.palette().iter().all(|&s| c.tight[s as usize].opacity == 0);
+        let clear = cube
+            .palette()
+            .iter()
+            .all(|&s| c.tight[s as usize].opacity == 0);
         // As `Dim::insert`: clear cubes and ones with layouts are always lit again.
         let plain = cube.layouts().next().is_none() && !clear;
         match (plain, sky_below(Some(above), false)) {

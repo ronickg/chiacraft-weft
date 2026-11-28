@@ -121,7 +121,11 @@ pub fn compiling(label: &str) {
 
 /// The pipeline being compiled, if any (never waits: a crash may hold the lock).
 pub fn compiling_now() -> Option<String> {
-    COMPILING.try_lock().ok().map(|s| s.clone()).filter(|s| !s.is_empty())
+    COMPILING
+        .try_lock()
+        .ok()
+        .map(|s| s.clone())
+        .filter(|s| !s.is_empty())
 }
 
 /// The count draws of the pass starting at `cmds[0]`, one after another, and the bytes they take.

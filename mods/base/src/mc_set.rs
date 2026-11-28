@@ -448,7 +448,9 @@ fn rails(r: &mut Registry) {
             // Everything is drawn running north and south (a curve from south to east, as
             // Minecraft's picture is), then turned the way its shape goes.
             let (front, texture) = match shape {
-                "north_south" | "ascending_north" | "south_east" => (Dir::North, if shape == "south_east" { "rail_corner" } else { "rail" }),
+                "north_south" | "ascending_north" | "south_east" => {
+                    (Dir::North, if shape == "south_east" { "rail_corner" } else { "rail" })
+                }
                 "east_west" | "ascending_east" | "south_west" => (Dir::East, if shape == "south_west" { "rail_corner" } else { "rail" }),
                 "ascending_south" | "north_west" => (Dir::South, if shape == "north_west" { "rail_corner" } else { "rail" }),
                 _ => (Dir::West, if shape == "north_east" { "rail_corner" } else { "rail" }),
@@ -522,9 +524,16 @@ fn sea_and_caves(r: &mut Registry) {
         .sound_group("grass")
         .prop("pickles", ["1", "2", "3", "4"])
         .states(|p, s| {
-            let spots = [([6.0, 0.0, 6.0], [10.0, 6.0, 10.0]), ([2.0, 0.0, 2.0], [6.0, 4.0, 6.0]), ([10.0, 0.0, 9.0], [14.0, 6.0, 13.0]), ([3.0, 0.0, 10.0], [7.0, 7.0, 14.0])];
+            let spots = [
+                ([6.0, 0.0, 6.0], [10.0, 6.0, 10.0]),
+                ([2.0, 0.0, 2.0], [6.0, 4.0, 6.0]),
+                ([10.0, 0.0, 9.0], [14.0, 6.0, 13.0]),
+                ([3.0, 0.0, 10.0], [7.0, 7.0, 14.0]),
+            ];
             let n: usize = p.get("pickles").parse().unwrap_or(1);
-            let s = spots[..n].iter().fold(s, |s, (min, max)| s.model_box(*min, *max));
+            let s = spots[..n]
+                .iter()
+                .fold(s, |s, (min, max)| s.model_box(*min, *max));
             s.light([6, 9, 12, 15][n - 1])
         })
         .tab(&crate::tabs::NATURAL);
@@ -575,7 +584,9 @@ pub fn sign_names() -> Vec<String> {
 }
 
 pub fn banner_names() -> Vec<String> {
-    DYES.iter().flat_map(|d| [format!("{d}_banner"), format!("{d}_wall_banner")]).collect()
+    DYES.iter()
+        .flat_map(|d| [format!("{d}_banner"), format!("{d}_wall_banner")])
+        .collect()
 }
 
 /// Batch 7's blocks drawn in another's picture: (block, texture).
@@ -977,9 +988,14 @@ fn batch10(r: &mut Registry) {
 /// A cauldron's tub on four feet.
 fn cauldron(s: State<'_>) -> State<'_> {
     let s = tub(s, 3.0);
-    [([0.0, 0.0, 0.0], [4.0, 3.0, 4.0]), ([12.0, 0.0, 0.0], [16.0, 3.0, 4.0]), ([0.0, 0.0, 12.0], [4.0, 3.0, 16.0]), ([12.0, 0.0, 12.0], [16.0, 3.0, 16.0])]
-        .into_iter()
-        .fold(s, |s, (min, max)| s.model_box(min, max))
+    [
+        ([0.0, 0.0, 0.0], [4.0, 3.0, 4.0]),
+        ([12.0, 0.0, 0.0], [16.0, 3.0, 4.0]),
+        ([0.0, 0.0, 12.0], [4.0, 3.0, 16.0]),
+        ([12.0, 0.0, 12.0], [16.0, 3.0, 16.0]),
+    ]
+    .into_iter()
+    .fold(s, |s, (min, max)| s.model_box(min, max))
 }
 
 fn leak(s: String) -> &'static str {
@@ -1387,11 +1403,19 @@ mod tests {
             assert!(tex.join(format!("{t}.png")).exists(), "no texture {t}");
         }
         // Batch 7: signs in their planks, banners in their wool, the rest in another's picture.
-        for n in sign_names().into_iter().chain(banner_names()).chain(DRAWN_AS.iter().map(|(n, _)| n.to_string())) {
+        for n in sign_names()
+            .into_iter()
+            .chain(banner_names())
+            .chain(DRAWN_AS.iter().map(|(n, _)| n.to_string()))
+        {
             let key = format!("block.base.{n} =");
             assert!(en.contains(&key) && ru.contains(&key), "{n}: no name");
         }
-        for t in SIGN_WOODS.iter().map(|w| format!("planks_{w}")).chain(DRAWN_AS.iter().map(|(_, t)| t.to_string())) {
+        for t in SIGN_WOODS
+            .iter()
+            .map(|w| format!("planks_{w}"))
+            .chain(DRAWN_AS.iter().map(|(_, t)| t.to_string()))
+        {
             assert!(tex.join(format!("{t}.png")).exists(), "no texture {t}");
         }
         for n in bulb_names() {

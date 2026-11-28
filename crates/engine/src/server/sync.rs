@@ -674,7 +674,11 @@ fn send_cubes(p: &mut Player, dim: &DimSet, def: &crate::content::DimensionDef, 
             for dz in -r..=r {
                 for dx in -r..=r {
                     let pos = center + IVec3::new(dx, dy, dz);
-                    if in_range(pos) && !was.is_some_and(|w| w.contains(pos)) && (!p.sent.contains(&pos) || p.provisional.contains(&pos)) && dim.settled(pos) {
+                    if in_range(pos)
+                        && !was.is_some_and(|w| w.contains(pos))
+                        && (!p.sent.contains(&pos) || p.provisional.contains(&pos))
+                        && dim.settled(pos)
+                    {
                         p.unsent.insert(pos);
                     }
                 }

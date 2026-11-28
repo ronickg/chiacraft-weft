@@ -6,8 +6,6 @@ pub mod entity_render;
 pub mod environment;
 pub mod frame_look;
 pub mod froxels;
-pub mod screen_shade;
-pub mod sky_map;
 pub mod gizmo;
 pub mod glow;
 pub mod ground_map;
@@ -19,7 +17,9 @@ pub mod models;
 pub mod modui;
 pub mod particles;
 mod receive;
+pub mod screen_shade;
 pub mod sky;
+pub mod sky_map;
 pub mod soft_clouds;
 pub mod stack_look;
 mod structure_effects;
@@ -3960,7 +3960,9 @@ impl Client {
                 _ => [0.0; 4],
             },
             shadow_tint: match self.shadow_tint {
-                Some((_, [c, d])) if self.shadow.1 && self.render.has_shadow_tint() => [c as f32 + 1.0, d as f32, self.shadow_size as f32, 0.0],
+                Some((_, [c, d])) if self.shadow.1 && self.render.has_shadow_tint() => {
+                    [c as f32 + 1.0, d as f32, self.shadow_size as f32, 0.0]
+                }
                 _ => [0.0; 4],
             },
         }
@@ -4224,7 +4226,13 @@ impl Client {
         }
         if self.shadow_tint.is_none() && self.render.has_shadow_tint() {
             let c = gpu.create_texture(
-                &weft_render::TextureDesc { width: size, height: size, mips: 1, format: weft_render::Format::Rgba8Unorm, render_target: true },
+                &weft_render::TextureDesc {
+                    width: size,
+                    height: size,
+                    mips: 1,
+                    format: weft_render::Format::Rgba8Unorm,
+                    render_target: true,
+                },
                 "shadow tint",
             );
             let d = map(gpu, "shadow tint depth");
