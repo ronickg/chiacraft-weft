@@ -169,6 +169,7 @@ impl TileTerrain {
         seed: u64,
         shader: u64,
         textures: &super::textures::GameTextures,
+        tints: forest::TintTable,
     ) -> Option<(Self, Receiver<forest::Atlases>)> {
         // chiacraft (lod-ab): each part timed on the load channel; fly_load's first update took 9.5 s.
         let t0 = std::time::Instant::now();
@@ -206,7 +207,7 @@ impl TileTerrain {
             }
         }
         let t_faces = t0.elapsed();
-        let (forest, atlases) = forest::Forest::new(c, dim, seed, &faces, textures, &mut hash);
+        let (forest, atlases) = forest::Forest::new(c, dim, seed, &faces, textures, tints, &mut hash);
         let t_forest = t0.elapsed();
         let cover = cover::Cover::new(c, dim, &faces, textures, &mut hash);
         log::debug!(
@@ -1539,6 +1540,12 @@ pub struct Lod {
     cache_dir: PathBuf,
     terrain: Option<Arc<TileTerrain>>,
     baking: Option<Receiver<forest::Atlases>>,
+    /// chiacraft (lod-ab, 11-28): the biome colours the forest atlases were last baked with, a
+    /// bake again under way when they changed (the seasons' leaves, `set_biome_tints`), and its
+    /// atlases still to write into the textures, a few a frame (`FOREST_WRITES`).
+    forest_tints: Option<forest::TintTable>,
+    rebaking: Option<(Receiver<forest::Atlases>, Instant)>,
+    refill: std::collections::VecDeque<(usize, Vec<Vec<u8>>)>,
     /// Drawn height bounds guide priorities, never conservative visibility bounds.
     ready: FxHashMap<TileKey, ReadyTile>,
     cached_heights: cache::Heights,
@@ -1625,6 +1632,9 @@ impl Lod {
             cache_dir,
             terrain: None,
             baking: None,
+            forest_tints: None,
+            rebaking: None,
+            refill: std::collections::VecDeque::new(),
             ready: FxHashMap::default(),
             cached_heights: cache::Heights::default(),
             cache_misses: FxHashSet::default(),
@@ -1817,6 +1827,41 @@ impl Lod {
 
     /// Picks, asks for and hands the renderer this frame's tiles. `view`: the view radius in
     /// cubes (inside it the real cubes are drawn).
+    /// chiacraft (lod-ab, 11-28): the far forests turn with the biome colours (the seasons, base's
+    /// Minecraft colours). When the client's table changes (`ClientWorld::biome_tints`), the
+    /// atlases are baked again in the background with it and written into the same textures, a
+    /// few a frame, so the tiles' records keep their texture indices. Upstream baked the content's
+    /// registered colours once.
+    fn forest_colors(
+        &mut self,
+        gpu: &mut dyn weft_render::Backend,
+        render: &mut super::world_render::WorldRenderer,
+        world: &super::world::ClientWorld,
+        c: &crate::content::Content,
+    ) {
+        const FOREST_WRITES: usize = 16;
+        if let Some((rx, started)) = &self.rebaking
+            && let Ok(images) = rx.try_recv()
+        {
+            log::debug!(target: "load", "distant forest: {} atlases baked again in {:.0} ms", images.len(), started.elapsed().as_secs_f64() * 1e3);
+            self.refill = images.into_iter().enumerate().collect();
+            self.rebaking = None;
+        }
+        for _ in 0..FOREST_WRITES {
+            let Some((i, mips)) = self.refill.pop_front() else { break };
+            render.refill_forest(gpu, i, &mips);
+        }
+        let Some(terrain) = &self.terrain else { return };
+        if self.baking.is_some() || self.rebaking.is_some() || !self.refill.is_empty() {
+            return;
+        }
+        let tints = forest::TintTable { table: world.biome_tints(), kinds: c.tint_kinds.len() };
+        if self.forest_tints.as_ref() != Some(&tints) {
+            self.rebaking = Some((terrain.forest.rebake(tints.clone()), Instant::now()));
+            self.forest_tints = Some(tints);
+        }
+    }
+
     pub fn update(
         &mut self,
         gpu: &mut dyn weft_render::Backend,
@@ -1886,14 +1931,21 @@ impl Lod {
             self.dim = u32::MAX;
             self.terrain = None;
             self.baking = None;
+            self.rebaking = None;
+            self.refill.clear();
+            self.forest_tints = None;
             world.take_changed_columns();
             return;
         }
         if world_changed {
             (self.dim, self.seed) = (dim, seed);
+            let tints = forest::TintTable { table: world.biome_tints(), kinds: c.tint_kinds.len() };
+            self.rebaking = None;
+            self.refill.clear();
+            self.forest_tints = Some(tints.clone());
             (self.terrain, self.baking) = self
                 .shader
-                .and_then(|s| TileTerrain::new(c, dim, seed, s, textures))
+                .and_then(|s| TileTerrain::new(c, dim, seed, s, textures, tints))
                 .map(|(terrain, rx)| (Arc::new(terrain), rx))
                 .unzip();
             if let Some(terrain) = &self.terrain {
@@ -1906,6 +1958,7 @@ impl Lod {
             render.set_forest(gpu, images);
             self.baking = None;
         }
+        self.forest_colors(gpu, render, world, c);
         if self.terrain.is_none() {
             world.take_changed_columns();
             return;
