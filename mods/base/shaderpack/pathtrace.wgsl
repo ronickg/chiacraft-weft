@@ -226,6 +226,15 @@ fn pt_lit(b: RtHit, l: vec3<f32>, u: vec2<f32>) -> vec3<f32> {
 // Folds each cell's sums into its light (more samples this frame, a bigger step; never under 1/24,
 // so it follows changes within a second), and frees the cells no path has touched for `PT_EVICT`
 // frames.
+// `base:look_pt_cache_frames` (remix-gap row 3): how many frames a cell's light is averaged over
+// at the longest, 24 as made (0 unset). The demo keeps SHaRC's for 1000 (`rtx.conf`); under Remix's
+// sun the nave's shade is lit almost only by the bounce, and its speckle is the bounce's (d89).
+// Longer is steadier and slower to follow a change of light. Option 91 for now.
+const OPT_PT_CACHE_FRAMES: u32 = 91u;
+fn pt_cache_frames() -> f32 {
+    let k = fantasy_opt(OPT_PT_CACHE_FRAMES);
+    return select(24.0, clamp(k, 4.0, 4096.0), k > 0.0);
+}
 @compute @workgroup_size(64)
 fn cs_cache(@builtin(global_invocation_id) id: vec3<u32>) {
     let i = id.x;
@@ -248,12 +257,13 @@ fn cs_cache(@builtin(global_invocation_id) id: vec3<u32>) {
     let n = f32(count);
     let sum = vec3(f32(atomicLoad(&pt_cache[a])), f32(atomicLoad(&pt_cache[a + 1u])), f32(atomicLoad(&pt_cache[a + 2u]))) / 256.0;
     let c = pt_cache_get(i);
-    let w = max(n / (c.a + n), 1.0 / 24.0);
+    let frames = pt_cache_frames();
+    let w = max(n / (c.a + n), 1.0 / frames);
     let light = mix(c.rgb, sum / n, w);
     atomicStore(&pt_cache[r], bitcast<u32>(light.r));
     atomicStore(&pt_cache[r + 1u], bitcast<u32>(light.g));
     atomicStore(&pt_cache[r + 2u], bitcast<u32>(light.b));
-    atomicStore(&pt_cache[r + 3u], bitcast<u32>(min(c.a + n, 256.0)));
+    atomicStore(&pt_cache[r + 3u], bitcast<u32>(min(c.a + n, max(256.0, frames))));
     for (var k = 0u; k < 4u; k++) {
         atomicStore(&pt_cache[a + k], 0u);
     }
