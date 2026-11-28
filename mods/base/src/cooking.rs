@@ -52,6 +52,10 @@ const FLAMES_Z: [(&str, [f32; 4]); 6] = [NO_FACE, NO_FACE, NO_FACE, NO_FACE, FIR
 pub static POT_MENU: Menu = Menu::named("cooking_pot");
 pub static RACK_MENU: Menu = Menu::named("drying_rack");
 pub static CAMPFIRE_MENU: Menu = Menu::named("campfire");
+/// A lit campfire's smoke, as vanilla's cosy campfire smoke: big puffs rising 1.4 blocks a second
+/// for 4-6.5 s, shown at any distance the campfire is drawn (`far_particles`). The RTX demo's
+/// braziers send them up 4-5 blocks, lit red by the flame, where ours showed none (d103a).
+pub static CAMPFIRE_SMOKE: Particle = Particle::named("campfire_smoke");
 pub static STEW: Item = Item::named("stew");
 pub static SALT: Item = Item::named("salt");
 
@@ -116,8 +120,26 @@ pub fn register(r: &mut Registry) {
     r.instance_component(&ROASTING, Roasting { cook: 0, cook_max: 0, item: 0 }, component_flags::SAVE | component_flags::SYNC_MENU);
     r.system(&ROASTING, tick_campfires);
     // It cooks what a furnace cooks of food, a little slower, with no fuel.
+    r.particle(&CAMPFIRE_SMOKE)
+        .textures(&[
+            "core:generic_7",
+            "core:generic_6",
+            "core:generic_5",
+            "core:generic_4",
+            "core:generic_3",
+            "core:generic_2",
+            "core:generic_1",
+            "core:generic_0",
+        ])
+        .life(4.0, 6.5)
+        .size(0.6, 1.2)
+        .gravity(0.0)
+        .drag(1.0)
+        .color(0x9a9a9af2, 0x80808000)
+        .translucent();
     r.block(&CAMPFIRE)
         .sound_group("wood")
+        .far_particles(&["campfire_smoke"])
         .texture("campfire_side")
         .top("campfire_top")
         .bottom("campfire_side")

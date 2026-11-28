@@ -44,6 +44,7 @@ pub const BUILTIN: &[(&str, &str)] = &[
     (abi::comp::SPREAD_TIME, "f32"),
     (abi::comp::SPREAD_WHEN, "[str]"),
     (abi::comp::AMBIENT_PARTICLE, "str"),
+    (abi::comp::AMBIENT_FAR, "str"),
     (abi::comp::DRIP, "str"),
     (abi::comp::SPLASH, "str"),
     (abi::comp::BUBBLE, "str"),

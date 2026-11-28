@@ -1759,6 +1759,10 @@ pub mod comp {
     /// Block: a particle kind (`str`) clients show around it now and then, near the player only
     /// (vanilla's torch smoke); nothing of it reaches the server.
     pub const AMBIENT_PARTICLE: &str = "ambient_particle";
+    /// Block that gives light: particle kinds (`str`, comma separated) clients show over it at
+    /// any distance its cube is drawn, not only near the player (chiacraft: vanilla's campfire
+    /// smoke, `addAlwaysVisibleParticle`): each tick a chance of 0.11 of two or three.
+    pub const AMBIENT_FAR: &str = "ambient_far";
     /// Liquid block: a particle kind (`str`) that drips from the ceiling of a cave under it,
     /// near the player only (vanilla's water through a ceiling).
     pub const DRIP: &str = "drip";

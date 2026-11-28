@@ -756,6 +756,9 @@ pub struct Client {
     tick_rate: f64,
     /// Particle kind per block state shown around the player (`ambient`), `u32::MAX` none.
     ambient_kinds: Option<Vec<(Vec<u32>, Option<u32>)>>,
+    /// (chiacraft) Each state's far particle kinds (`abi::comp::AMBIENT_FAR`), None until read;
+    /// empty when no state has any.
+    far_kinds: Option<Vec<Vec<u32>>>,
     /// The frame's `Scene`, one buffer per frame in flight.
     scene_bufs: Vec<BufferId>,
     /// Sun shadows (`sun_shadows` packs): the shadow map, the shadow pass's scene per frame, and
@@ -1264,6 +1267,7 @@ impl Client {
             since_time: 0.0,
             tick_rate: crate::world::TPS as f64,
             ambient_kinds: None,
+            far_kinds: None,
             scene_bufs: Vec::new(),
             shadow_map: None,
             shadow_bufs: Vec::new(),
@@ -2945,8 +2949,59 @@ impl Client {
                 }
             }
         }
+        self.far_ambient(&mut bursts);
         for b in bursts {
             self.particles.spawn(&b, &self.world);
+        }
+    }
+
+    /// (chiacraft) Far particles (`abi::comp::AMBIENT_FAR`): over every light-giving block drawn
+    /// whose state names some, as vanilla's campfire does each tick (a chance of 0.11 of two or
+    /// three puffs, from the block's middle out to a third of a block, up to two blocks high,
+    /// rising 0.07 a tick), at any distance it is drawn (`addAlwaysVisibleParticle`).
+    fn far_ambient(&mut self, bursts: &mut Vec<weft_abi::ParticleBurst>) {
+        let c = content();
+        let kinds = self.far_kinds.get_or_insert_with(|| {
+            let Some(id) = c.components.id(weft_abi::comp::AMBIENT_FAR) else { return Vec::new() };
+            let all: Vec<Vec<u32>> = (0..c.states.len() as u32)
+                .map(|s| {
+                    c.components
+                        .text(crate::components::BLOCK, s, id)
+                        .map_or(Vec::new(), |names| {
+                            names
+                                .split(',')
+                                .filter_map(|n| c.game.catalog.find(ek::PARTICLE, n))
+                                .collect()
+                        })
+                })
+                .collect();
+            if all.iter().all(Vec::is_empty) { Vec::new() } else { all }
+        });
+        if kinds.is_empty() {
+            return;
+        }
+        for p in self.render.lit_blocks() {
+            let Some(own) = kinds
+                .get(self.world.block(p) as usize)
+                .filter(|k| !k.is_empty())
+            else {
+                continue;
+            };
+            let r = self.rng.next();
+            if (r % 1000) >= 110 {
+                continue;
+            }
+            for &kind in own {
+                bursts.push(weft_abi::ParticleBurst {
+                    kind,
+                    pos: [p.x as f64 + 0.5, p.y as f64 + 1.0, p.z as f64 + 0.5].into(),
+                    spread: [0.33, 1.0, 0.33].into(),
+                    velocity: [0.0, 1.4, 0.0].into(),
+                    speed: 0.02,
+                    count: 2 + ((r >> 16) & 1) as u32,
+                    ..weft_abi::ParticleBurst::DEFAULT
+                });
+            }
         }
     }
 

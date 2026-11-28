@@ -1864,6 +1864,16 @@ impl WorldRenderer {
         gpu.write_buffer(self.biomes, ((self.biome_table.len() + slot * tints.len()) * 4) as u64, bytemuck::cast_slice(tints));
     }
 
+    /// (chiacraft) Every light-giving block in the drawn cubes, as the meshes list them
+    /// (`Mesh::lights`): where clients show far particles (`abi::comp::AMBIENT_FAR`).
+    pub fn lit_blocks(&self) -> impl Iterator<Item = glam::IVec3> + '_ {
+        self.cube_lights.iter().flat_map(|(cube, lights)| {
+            lights
+                .iter()
+                .map(move |&w| *cube * 16 + glam::IVec3::new((w & 15) as i32, ((w >> 4) & 15) as i32, ((w >> 8) & 15) as i32))
+        })
+    }
+
     pub fn remove(&mut self, key: MeshKey) {
         self.terrain_epoch += 1;
         if key.0 == 0 && self.cube_lights.remove(&key.1).is_some() {

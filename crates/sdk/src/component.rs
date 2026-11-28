@@ -933,6 +933,7 @@ pub static SPREAD_TIME: Component<f32> = Component::named(abi::comp::SPREAD_TIME
 pub static SPREAD_WHEN: Component<Vec<String>> = Component::named(abi::comp::SPREAD_WHEN);
 pub static SPREAD_REACH: Component<[i32; 6]> = Component::named(abi::comp::SPREAD_REACH);
 pub static AMBIENT_PARTICLE: Component<Text> = Component::named(abi::comp::AMBIENT_PARTICLE);
+pub static AMBIENT_FAR: Component<Text> = Component::named(abi::comp::AMBIENT_FAR);
 pub static DRIP: Component<Text> = Component::named(abi::comp::DRIP);
 pub static SPLASH: Component<Text> = Component::named(abi::comp::SPLASH);
 pub static BUBBLE: Component<Text> = Component::named(abi::comp::BUBBLE);
