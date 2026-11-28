@@ -1307,6 +1307,11 @@ Leads from m1, after a look in the region files:
         there. That is lod-ab's smudge's look. hl2 (chain_gf) splits its light at that pose: debug 24 / 25 / 12. Also on
         the sheets: the far land differs (snowy ranges in ours where DH shows sea and islands; the known far-land row), and
         hard-edged terrace walls at our LOD's left (lod-ab's).
+        lod-ab (11-28): both are the import's edge. demo_world_gen3 is generated only to about x -1104 on hl's row; past
+        that our LOD draws our own worldgen. lod-ab is pregenerating a copy out to DH's square (x -4096..6144, z
+        -5120..5120): MC world E:\stageA\lodab_mcserver3\world, our save E:\lod\crowns\run\saves\lod_g3full (copy into
+        our tree's run\saves, run with REUSE). Built with biome-table: use it only on a build with biome-ids merged. Far-land
+        rows (dawn, cathedral, hl) rerun on it once lod-ab says it's ready.
       - **sk (chain_gd, after hl's retry):** the shipped noise's skies, ours only, as cs3 ran it: cs3's 24 noon skies (for
         cloudstats against cs3 Bliss) and its 3 spots x 2 yaws at 500, 1000 and 12000.
     - **bliss-diff round 2 (sections 5-7), built 11-28:**
