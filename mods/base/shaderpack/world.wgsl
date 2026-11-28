@@ -2523,30 +2523,48 @@ fn fs_layers(in: VOut) -> @location(0) vec4<f32> {
 const LOD_DETAIL: vec2<f32> = vec2(220.0, 520.0);
 
 // Distant terrain (`client::lod`): faces of boxes with their blocks' textures, laid over the
-// world block by block (`lod_albedo`), under open sky.
+// world block by block (`lod_albedo`), under open sky. Upstream Weft's LOD records (the prelude's
+// `lod_pos`, `lod_corner(w0, w2, w3, corner)`), placed as the engine's `lod_vertex` places them
+// (lod-ab, 11-28: the pack still read the old far-grid records after the lod-paging merge, and
+// world.wgsl did not build). Far plants (cross planes) are left out: this shader textures by
+// world position and has no plane coordinates for them, the look it had before they existed.
 @vertex
 fn vs_lod(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> VOut {
+    let origin = origins[ii];
+    let data = u32(origin.w);
+    var out: VOut;
     let f = vi / 4u;
     let w0 = records[f * 4u];
     let w1 = records[f * 4u + 1u];
+    let w2 = records[f * 4u + 2u];
+    let w3 = records[f * 4u + 3u];
+    let dir = lod_dir(w0);
+    let covered = ((w3 >> LOD_FACE_COVER_SHIFT) & 1u) != 0u;
+    let partial = ((w0 >> LOD_FACE_PARTIAL_SHIFT) & 1u) != 0u;
+    let kind = lod_tint(w0);
+    let plant = partial && covered && kind == LOD_FACE_PLANT;
+    // A tile the cubes cover whole, or a far plant: not drawn.
+    if ((data >> LOD_DRAW_COVERED_SHIFT) & 1u) != 0u || plant {
+        out.clip = vec4(0.0, 0.0, -1.0, 1.0);
+        return out;
+    }
+    // A merged far cell of leaves (whole, not a box part) is leaves, not a grass wall.
+    let cell_leaves = covered && !partial && kind == LOD_FACE_FILLED_LEAVES;
+    let grass_wall = covered && !partial && dir != 3u && !cell_leaves;
     // Vanilla's corner shade on the ground's box faces (`lod_ao`; after upstream Weft f69243fd),
     // the quad split along its lighter diagonal, as the cubes'.
-    var a = vec4<u32>(3u);
-    // (A water top's bits hold its depth, `lod_water_depth`, not a corner shade.)
-    if lod_dir(w0) != LOD_FACE_GRID && lod_tint(w0) != TINT_WATER {
-        a = lod_ao(records[f * 4u + 3u]);
-    }
+    let a = select(lod_ao(w3), vec4(3u), grass_wall);
     var c = vi % 4u;
     if a.x + a.z < a.y + a.w {
         c = (c + 1u) % 4u;
     }
-    // A box's face, or a far tile's smooth cell (`lod_corner`, in the prelude).
-    let corner = lod_corner(f, c, finish(vec3(0.0), origins[ii]).xyz);
-    let dir = corner.dir;
-    let local = corner.local;
-    let pos = finish(local, origins[ii]);
-    var out: VOut;
+    let scale = exp2(f32((data >> LOD_DRAW_SCALE_SHIFT) & LOD_DRAW_SCALE_MASK));
+    let corner = CORNERS[dir * 4u + c];
+    let local = (lod_pos(w0, w2) + lod_corner(w0, w2, w3, corner)) * vec3(scale, 1.0, scale) - vec3(0.0, 0.125, 0.0);
+    let pos = finish(local, vec4<i32>(origin.xyz, 0));
     out.clip = scene.view_proj * pos;
+    // Reverse-Z: a fallback wall sharing a plane with loaded geometry stays behind it.
+    out.clip.z -= abs(out.clip.z) * 0.00001;
     out.dist = length(pos.xyz);
     out.rel = pos.xyz;
     out.uv = pos.xz;
@@ -2560,31 +2578,48 @@ fn vs_lod(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> V
     out.overlay = 0u;
     // A little of the near blocks' corner shading: their slopes' sides darker than their tops.
     out.light = vec4(1.0, 0.0, 0.0, 0.0);
-    let o = origins[ii] + g.cam_cube;
+    let o = origin + g.cam_cube;
     out.pos = vec3<f32>(o.xyz * 16) + local;
-    out.normal = corner.normal;
-    out.ao = mix(0.85, 0.95, clamp(corner.normal.y, 0.0, 1.0)) * mix(0.55, 1.0, f32(a[c]) / 3.0);
-    // A crown's sides go dark toward its bottom, where the canopy shades itself (`fs_lod` takes it
-    // as the crown's own shade, `CROWN_UNDER`).
-    if lod_crown(w0) && dir != 2u && dir != 3u {
-        out.ao = mix(CROWN_UNDER, 1.0, CORNERS[dir * 4u + c].y);
-    }
+    out.normal = FACE_DIRS[dir];
+    out.ao = mix(0.85, 0.95, clamp(out.normal.y, 0.0, 1.0)) * mix(0.55, 1.0, f32(a[c]) / 3.0);
     // Not traced: it is past the blocks the client keeps. Its tint kind, so far water is drawn as
-    // water (and far leaves as leaves).
-    let kind = lod_tint(w0);
-    out.kind = vec4(kind, 1u, 0u, select(0u, 1u, lod_crown(w0)));
+    // water (and far leaves as leaves); z the tile's fade between detail levels + 1 (`lod_faded`).
+    let tint_kind = select(kind, 0u, covered);
+    out.kind = vec4(tint_kind, 1u, (data & LOD_DRAW_FADE_MASK) + 1u, 0u);
     var tint = vec3(1.0);
-    // Not with an overlay: then the tint is the overlay's, and far off only the base is drawn (a
-    // cherry's pink blossom tinted whole came out brown-red).
-    if kind != 0u && frames[g.extra.x + (w1 & FACE_TEX_MASK)] == 0u {
-        tint = unpack_rgb(biomes[corner.biome * g.extra.z + kind - 1u]);
+    if covered {
+        // A covered face's own colour (rgb565 times the gain), as the engine's `lod_vertex`.
+        let rgb = w1 >> FACE_BIOME_SHIFT;
+        tint = f32(LOD_FACE_COVER_GAIN) * vec3(f32(rgb >> 11u) / 31.0, f32((rgb >> 5u) & 63u) / 63.0, f32(rgb & 31u) / 31.0);
+        if grass_wall {
+            out.ao = mix(out.ao, 1.0, 0.65);
+        }
+    } else if kind != 0u && frames[g.extra.x + (w1 & FACE_TEX_MASK)] == 0u {
+        // Not with an overlay: then the tint is the overlay's, and far off only the base is drawn (a
+        // cherry's pink blossom tinted whole came out brown-red).
+        tint = unpack_rgb(biomes[(w1 >> FACE_BIOME_SHIFT) * g.extra.z + kind - 1u]);
     }
     out.tint = tint;
-    out.color = pow(tint, vec3(2.2)) * select(vec3(1.0), foliage_test(), kind == TINT_GRASS || kind == TINT_FOLIAGE);
-    // Shut in by the land round it (`lod_occ`, 0 to 3): valley floors and the ground between crowns
-    // get less of the sky and the low sun, down to 0.46 (Far view, 11-05: far land evenly lit).
-    out.color *= 1.0 - 0.18 * f32(lod_occ(w0));
+    out.color = pow(tint, vec3(2.2)) * select(vec3(1.0), foliage_test(), tint_kind == TINT_GRASS || tint_kind == TINT_FOLIAGE);
     return out;
+}
+
+// A distant tile fading in or out between detail levels (the engine's `lod_fade_visible`): the
+// pixels its fade (`vs_lod`'s `kind.z`, 0 for anything else) leaves out, an ordered dither.
+fn lod_faded(in: VOut) -> bool {
+    if in.kind.z == 0u {
+        return false;
+    }
+    let fade = f32(in.kind.z - 1u) / f32(LOD_DRAW_FADE_MASK) * 3.0 - 1.0;
+    if fade > 1.0 {
+        return false;
+    }
+    let bayer = array<u32, 16>(0u, 8u, 2u, 10u, 12u, 4u, 14u, 6u, 3u, 11u, 1u, 9u, 15u, 7u, 13u, 5u);
+    let t = (f32(bayer[(u32(in.clip.y) & 3u) * 4u + (u32(in.clip.x) & 3u)]) + 0.5) / 16.0;
+    if fade < 0.0 {
+        return t < fade + 1.0;
+    }
+    return t >= fade;
 }
 
 // Far water (distant terrain's): deep, a dark mirror of the sky with the sun's path on it, as Photon's
@@ -2732,7 +2767,7 @@ fn lod_hidden(in: VOut) -> bool {
 // cast instead, and the water's surface does not.
 @fragment
 fn fs_lod_shadow(in: VOut) {
-    if lod_hidden(in) || in.kind.x == TINT_WATER {
+    if lod_hidden(in) || in.kind.x == TINT_WATER || lod_faded(in) {
         discard;
     }
 }
@@ -2740,7 +2775,7 @@ fn fs_lod_shadow(in: VOut) {
 @fragment
 fn fs_lod(in: VOut) -> @location(0) vec4<f32> {
     // Where cubes show the ground they stand there, except for the pixels they leave as they fade.
-    if lod_hidden(in) && !faded(in) {
+    if (lod_hidden(in) && !faded(in)) || lod_faded(in) {
         discard;
     }
     return lod_color(in);
@@ -2751,6 +2786,7 @@ fn fs_lod(in: VOut) -> @location(0) vec4<f32> {
 // land: on the Pixel 10 (PowerVR) the discard alone cost a third of the world pass at the vista.
 @fragment
 fn fs_lod_open(in: VOut) -> @location(0) vec4<f32> {
+    // (No `lod_faded` here either: a tile fading between detail levels is drawn whole for its moment.)
     return lod_color(in);
 }
 
@@ -2774,7 +2810,7 @@ fn fs_lod_end(in: VOut) -> @location(0) vec4<f32> {
     // scripted run, the same frames each time, showed as fixed dots at the fringe: Far view, 11-06.)
     let p = floor(in.clip.xy);
     let t = fract(52.9829189 * fract(0.06711056 * p.x + 0.00583715 * p.y) + 0.618034 * scene.frame.w);
-    if t < f {
+    if t < f || lod_faded(in) {
         discard;
     }
     return lod_color(in);
