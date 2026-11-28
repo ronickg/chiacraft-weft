@@ -92,8 +92,10 @@ hollows. Remove: the folder, `pom_test*.png`, its block in `showcase.rs` and two
   where the ray leaves the tile on sides with no neighbour (a per-vertex wrap mask); we'd need a face's open
   sides in the vertex data (an engine change) or a `solid_at` lookup per edge. Also no depth write (neither
   Complementary nor Shrimple write terrain depth).
-- **Slope normals** (Complementary/Shrimple's "sharp" mode: the hit snapped to its texel, the wall's normal
-  where the ray hit a step): the pixel-art look at Ultra. Next step for Ultra.
+- ~~Slope normals~~ (round 4, 11-27): `base:mat_pom_sharp` (on as made, every level): the ray walks the
+  height's texel grid at its mip (Amanatides-Woo), each texel a flat-topped column; a hit on a column's side
+  takes that side's normal (`POM_WALL`, read by `shade_mat`). Even steps had stacked slices on the pits' and
+  cracks' walls (mm3). Off: the even march as before.
 - ~~Translucent blocks~~ (round 2, 11-27): `translucent_albedo` calls `pom_uv` too (not water), so ice and glass
   with height sink in, with the same settings and fade. Ice got procedural maps
   (`mods/base/source/blocks/ice_maps/make.py`: shallow bubble hollows, two cracks, smoothness 235, F0 1.8 %),
@@ -102,7 +104,9 @@ hollows. Remove: the folder, `pom_test*.png`, its block in `showcase.rs` and two
 - ~~Path tracer secondary hits~~ (round 3, RTX parity's ask, 11-27): `RtHit` carries the texture's bindless
   index, uv and the face's u/v frame (engine, `rt_surf`), and `pt_lit` lights bounce and reflection hits with
   their normal map and AO (`pt_hit_mat`, setting `base:mat_pt_maps`; Remix's `enableIndirectHit` is off by
-  default, ours on). Their specular (secondary shine) still isn't read.
+  default, ours on). Round 4: their `_s` shine too (the sun's GGX highlight, metals in their colour, diffuse
+  halved for metals), roughness floored at 0.3 on diffuse bounces (path regularisation); what they mirror
+  is not traced.
 - ~~Subsurface~~ (round 3, 11-27): `_s` blue 65-255 (`Mat.sss`) behind `base:mat_sss`: the raster pack's
   `mat_through` (the day's scattered light, as before) and the leaf lobe `leaf_sss` at the map's strength even
   with the leaf light setting off; the path tracer adds both, its sun from behind along one ray through the
@@ -110,8 +114,8 @@ hollows. Remove: the folder, `pom_test*.png`, its block in `showcase.rs` and two
 - **The path tracer**: its sun at the primary hit doesn't take `POM_SUN` (the G-buffer has no channel
   for it); no Schüssler-style microfacet normal mapping (we mirror the bounce over the face, and Remix bends
   the normal so the reflection stays above the face: `getBentNormal`).
-- **Geometric specular AA** (Tokuyoshi & Kaplanyan 2021: alpha² += min(2 sigma² (|dn/dx|² + |dn/dy|²), 0.18)) for
-  the faces' own normal changes; the maps' mips cover the textures.
+- ~~Geometric specular AA~~ (round 4): `MAT_NVAR` from the mapped normal's screen derivatives, added to the sun
+  highlight's alpha² (`mat_shine`); the iron's bevels sparkled at 2-6 blocks.
 - **Entities and items**: their `_n`/`_s` aren't read.
 - **Our own art's maps**: a later art task (game-art).
 - **The demo's maps for the RTX comparison** go in the matched test pack (RTX parity owns it and `mc_set.rs`),
