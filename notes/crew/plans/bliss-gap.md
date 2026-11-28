@@ -1275,8 +1275,10 @@ Leads from m1, after a look in the region files:
         section 5's clock, all four views put the cumulus, the wisps and the altostratus where Bliss's are: noon's sun sits in
         the same cloud with the same streak at its left, dawn west has Bliss's two big masses, cathedral Bliss's overcast
         sheet over the tower. The coast's mist banks follow too, and with them most of the hard dark patch on the near water
-        (the water-shadow row): it softens toward Bliss's even haze. With our procedural noise (`_new`) cover is about a
-        third of Bliss's and in other places; the clock alone doesn't fix it.
+        (the water-shadow row): it softens toward Bliss's even haze. Sky share not blue (b - r < 35, a rough cover):
+        dawn west Bliss 0.91, _bn 0.92, _new 0.26, _made 0.29, _fbm2 0.35; noon Bliss 0.75, _bn 0.77, _new 0.62, _fbm2 0.84
+        (its blur mass); cathedral saturates (haze). Our procedural noise puts less cloud in other places; the clock alone
+        doesn't fix it.
       - **look_cloud_fbm stays 1 (Bliss's method).** `_fbm2` is no closer to Bliss in any view; at noon it grows a large
         soft blurry mass over the left half (lod-ab's low mass), so 2 stays a test pin.
       - Next: our own noise to Bliss's statistics. noises.png can't ship (all rights reserved), and placement only matters
