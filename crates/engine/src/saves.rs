@@ -399,6 +399,98 @@ impl IdTable {
     }
 }
 
+/// chiacraft (lod-ab, 11-28): biomes are stored as world ids too, by `biomes.txt`, as blocks by
+/// `ids.txt`. Runtime biome ids go in name order and shift whenever a biome is added (four
+/// import-only ones once turned every saved ocean after them into mangrove swamp: far water and
+/// tints of the wrong biome). Only appended to; a world saved before it has none and takes the
+/// biomes' order of the moment as its own (no old-save logic).
+pub struct BiomeIds {
+    names: Vec<String>,
+    /// World id to runtime id, `NO_BIOME` where no loaded content has the name.
+    to_runtime: Vec<u16>,
+    /// Runtime id to world id.
+    to_world: Vec<u16>,
+    dirty: bool,
+}
+
+/// A saved biome no loaded content has: read as the first biome (cubes) or none (far columns).
+pub const NO_BIOME: u16 = u16::MAX;
+
+impl BiomeIds {
+    pub fn load(dir: &Path, c: &Content) -> BiomeIds {
+        let read = std::fs::read_to_string(dir.join("biomes.txt")).ok();
+        let mut names: Vec<String> = read
+            .as_deref()
+            .map(|s| s.lines().map(str::to_string).collect())
+            .unwrap_or_default();
+        let mut dirty = read.is_none();
+        let runtime: FxHashMap<&str, u16> = c
+            .biomes
+            .iter()
+            .enumerate()
+            .map(|(i, b)| (b.name.as_str(), i as u16))
+            .collect();
+        for b in &c.biomes {
+            if !names.contains(&b.name) {
+                names.push(b.name.clone());
+                dirty = true;
+            }
+        }
+        let to_runtime: Vec<u16> = names
+            .iter()
+            .map(|n| runtime.get(n.as_str()).copied().unwrap_or(NO_BIOME))
+            .collect();
+        let mut to_world = vec![0u16; c.biomes.len()];
+        for (w, &r) in to_runtime.iter().enumerate() {
+            if r != NO_BIOME {
+                to_world[r as usize] = w as u16;
+            }
+        }
+        let gone: Vec<&str> = names
+            .iter()
+            .zip(&to_runtime)
+            .filter(|(_, r)| **r == NO_BIOME)
+            .map(|(n, _)| n.as_str())
+            .collect();
+        if !gone.is_empty() {
+            log::warn!("world contains {} biomes no loaded content has (read as none): {}", gone.len(), gone.join(", "));
+        }
+        BiomeIds { names, to_runtime, to_world, dirty }
+    }
+
+    /// World id to runtime id, for each world id (`NO_BIOME` for a missing one).
+    pub fn runtime_table(&self) -> std::sync::Arc<Vec<u16>> {
+        std::sync::Arc::new(self.to_runtime.clone())
+    }
+
+    /// Runtime id to world id, for each runtime id.
+    pub fn world_table(&self) -> std::sync::Arc<Vec<u16>> {
+        std::sync::Arc::new(self.to_world.clone())
+    }
+
+    fn to_runtime(&self, biomes: &mut [u16; 256]) {
+        for b in biomes.iter_mut() {
+            *b = match self.to_runtime.get(*b as usize) {
+                Some(&r) if r != NO_BIOME => r,
+                _ => 0,
+            };
+        }
+    }
+
+    fn to_world(&self, biomes: &mut [u16; 256]) {
+        for b in biomes.iter_mut() {
+            *b = self.to_world.get(*b as usize).copied().unwrap_or(*b);
+        }
+    }
+
+    pub fn save(&mut self, dir: &Path) {
+        if self.dirty {
+            let _ = std::fs::write(dir.join("biomes.txt"), self.names.join("\n"));
+            self.dirty = false;
+        }
+    }
+}
+
 // ---------------------------------------------------------------- region files
 
 struct Region {
@@ -499,6 +591,8 @@ impl Region {
 pub struct Storage {
     pub meta: WorldMeta,
     pub ids: IdTable,
+    /// chiacraft: biomes' world ids (`biomes.txt`).
+    pub biomes: BiomeIds,
     regions: FxHashMap<(u32, IVec3), Region>,
     dim_dirs: Vec<PathBuf>,
     /// Region files on disk, listed once: most cubes were never saved, and asking the file
@@ -548,6 +642,7 @@ impl Storage {
             .chain(old_packages)
             .collect();
         let ids = IdTable::load(&meta.dir, c);
+        let biomes = BiomeIds::load(&meta.dir, c);
         let dim_dirs: Vec<PathBuf> = c
             .dims
             .iter()
@@ -619,6 +714,7 @@ impl Storage {
                 // chiacraft: one file per region under `lod/` (`DimTops::write`), not one `lod.bin`.
                 let mut tops = crate::server::lod_tops::DimTops::read(dir);
                 tops.set_runtime(ids.runtime_table());
+                tops.set_biomes(biomes.runtime_table(), biomes.world_table());
                 // chiacraft: the far columns as last saved, when they still fit (`read_index`).
                 tops.index_key = crate::server::lod_tops::index_key(c, dim as u32, meta.seed);
                 tops.read_index(dir, &|w| ids.runtime_id(w));
@@ -636,6 +732,7 @@ impl Storage {
         Storage {
             meta,
             ids,
+            biomes,
             regions: FxHashMap::default(),
             dim_dirs,
             on_disk,
@@ -709,7 +806,10 @@ impl Storage {
         let data = lz4_flex::decompress_size_prepended(&raw).ok()?;
         let len = u32::from_le_bytes(data.get(..4)?.try_into().ok()?) as usize;
         let ids = &self.ids;
-        let cube = Cube::read(&mut data.get(4..4 + len)?, |w| ids.runtime_id(w));
+        let mut cube = Cube::read(&mut data.get(4..4 + len)?, |w| ids.runtime_id(w));
+        if let Some(b) = cube.as_mut().and_then(|c| c.biomes.as_mut()) {
+            self.biomes.to_runtime(b);
+        }
         if cube.is_none() {
             log::error!("corrupt cube {pos} in dimension {dim}, regenerating it");
         }
@@ -796,7 +896,13 @@ impl Storage {
             map.insert(s, w);
         }
         buf.extend_from_slice(&[0; 4]);
+        // Biomes by world id on disk; the far columns below take the runtime ones.
+        let runtime_biomes = cube.biomes.clone();
+        if let Some(b) = cube.biomes.as_mut() {
+            self.biomes.to_world(b);
+        }
         cube.write(&mut buf, |s| map[&s]);
+        cube.biomes = runtime_biomes;
         let len = (buf.len() - 4) as u32;
         buf[..4].copy_from_slice(&len.to_le_bytes());
         buf.extend_from_slice(entities);
@@ -834,6 +940,7 @@ impl Storage {
             tops.write_index(&self.dim_dirs[dim], &mut |s| ids.world_id(c, s));
         }
         self.ids.save(&self.meta.dir);
+        self.biomes.save(&self.meta.dir);
         self.meta.last_played = now_secs();
         self.meta.save();
         for r in self.regions.values_mut() {

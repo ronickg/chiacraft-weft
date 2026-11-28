@@ -8,6 +8,7 @@
 //!   `tools/mcimport/dh_export.py`), for the far view beyond the real chunks.
 //! - `map`: Minecraft block states and biomes to ours, each a list of candidates the engine
 //!   tries in order (the first that exists wins; the rest are the nearest matches).
+//! - `swamp`: Minecraft's swamp grass noise, for the swamps' dark-grass columns.
 //! - `far`: the far-terrain grid the engine's distant tiles read instead of the terrain formula.
 //!
 //! Nothing here knows the engine: names go in and out, the engine resolves them
@@ -18,3 +19,4 @@ pub mod dh;
 pub mod far;
 pub mod map;
 pub mod nbt;
+pub mod swamp;
