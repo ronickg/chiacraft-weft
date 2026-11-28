@@ -533,6 +533,8 @@ pub struct WorldRenderer {
     /// chiacraft: the lamps' reservoirs (ReSTIR, `core:pt_restir`), 16 bytes a pixel, two that
     /// take turns (this frame's written, last frame's read), made zeroed; and the pixels they hold.
     pt_res: Option<([BufferId; 2], u32)>,
+    /// When the traced scene was last switched on, until the path tracer first draws (its log line).
+    pt_wait: Option<std::time::Instant>,
     /// Each meshed world cube's light-giving blocks (`Mesh::lights`), kept whether or not anything
     /// traces, and whether they changed since the GPU's table (`rt::RtLights`) was made.
     cube_lights: FxHashMap<IVec3, Vec<u64>>,
@@ -582,6 +584,14 @@ pub const HOOK: crate::shaders::Hook = crate::shaders::Hook {
     ret: "vec4<f32>",
     fallback: "return vec4(p.albedo.rgb * p.light, p.albedo.a);",
 };
+
+/// Until what `Backend::precompile` started (the path tracer's computes, `warm`) is compiled, so
+/// that making them finds it instead of compiling them again.
+fn wait_compiled(gpu: &mut dyn Backend) {
+    while gpu.compiling() {
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+}
 
 pub fn world_shader(assets: &crate::assets::Assets) -> Result<(Shader, crate::shaders::Slots), ShaderError> {
     let snippets = crate::shaders::snippets(assets, &HOOK);
@@ -637,7 +647,8 @@ impl WorldRenderer {
             .map_err(|e| e.0)
             .and_then(|(s, slots)| {
                 calm = Self::calm_shaders(assets);
-                Self::warm(gpu, &[&s], Some(&s), false);
+                let pt = rt_compiled.then(|| rt::pt_shader(assets)).flatten();
+                Self::warm(gpu, &[&s], Some(&s), rt_compiled, pt.as_ref(), false);
                 Ok((Self::pipelines(gpu, &s)?, s, slots))
             });
         let made = match made {
@@ -751,11 +762,17 @@ impl WorldRenderer {
             rt_wanted: rt_expand.is_some() && rt::rt_setting(),
             rt_pack,
             rt_modes: (false, false),
-            pt_pipes: if rt_compiled { rt::pt_pipelines(gpu, assets) } else { None },
+            pt_pipes: if rt_compiled {
+                wait_compiled(gpu);
+                rt::pt_pipelines(gpu, assets)
+            } else {
+                None
+            },
             pt_out: Vec::new(),
             pt_cache: None,
             pt_cache_gen: 0,
             pt_res: None,
+            pt_wait: None,
             cube_lights: FxHashMap::default(),
             body_lights: FxHashMap::default(),
             body_epoch: u64::MAX,
@@ -825,7 +842,7 @@ impl WorldRenderer {
     /// `sets`: the shaders whose colour pipelines to compile; `shadows`: the one whose shadow and
     /// depth-only pipelines to compile too. `behind`: on other threads, `finish_calm` taking them
     /// once done (`Backend::warm_pipelines_behind`).
-    fn warm(gpu: &mut dyn Backend, sets: &[&Shader], shadows: Option<&Shader>, behind: bool) -> u64 {
+    fn warm(gpu: &mut dyn Backend, sets: &[&Shader], shadows: Option<&Shader>, traced: bool, pt: Option<&Shader>, behind: bool) -> u64 {
         let depth_write = Some(DepthState { write: true, compare: Compare::GreaterEqual });
         let depth_read = Some(DepthState { write: crate::packs::translucent_depth(), compare: Compare::GreaterEqual });
         let layer_depth = Some(DepthState { write: false, compare: Compare::GreaterEqual });
@@ -880,12 +897,32 @@ impl WorldRenderer {
                 descs.push(desc(shader, "vs_lod", Some("fs_lod_shadow"), false, depth_write, Blend::None, false));
             }
         }
-        if behind {
-            gpu.warm_pipelines_behind(&descs)
-        } else {
-            gpu.warm_pipelines(&descs);
-            0
+        // Traced: what `finish_reload_now` makes after these for the path tracer and the depth
+        // prepass, in the same batch. Made one at a time on the main thread they took 139 s past
+        // the 99 s batch on the 5090 (mm7, 11-27), the game standing still even when behind;
+        // warmed together the switch waits for the slowest one alone. The path tracer's computes
+        // compile on threads of their own (`precompile`), which `finish_reload` waits for too.
+        let mut extras: Vec<&[Format]> = vec![&[]; descs.len()];
+        if let (true, Some(&world)) = (traced, sets.first()) {
+            for (d, extra) in rt::gb_descs(world) {
+                descs.push(d);
+                extras.push(extra);
+            }
+            for d in rt::pre_descs(world) {
+                descs.push(d);
+                extras.push(&[]);
+            }
+            if let Some(pt) = pt {
+                for (d, extra) in rt::pt_descs(pt) {
+                    descs.push(d);
+                    extras.push(extra);
+                }
+                for (label, entry) in rt::PT_COMPUTES {
+                    gpu.precompile(&ComputeDesc { label, shader: pt, entry });
+                }
+            }
         }
+        gpu.warm_pipelines_with(&descs, &extras, behind)
     }
 
     /// The calm shaders' pipelines warmed behind (`calm_pending`, `warm`) made into their sets
@@ -909,7 +946,7 @@ impl WorldRenderer {
     fn warm_calm(&mut self, gpu: &mut dyn Backend, calm: [Option<Shader>; 2]) {
         let sets: Vec<&Shader> = calm.iter().flatten().collect();
         if !sets.is_empty() {
-            self.calm_ticket = Self::warm(gpu, &sets, None, true);
+            self.calm_ticket = Self::warm(gpu, &sets, None, false, None, true);
         }
         self.calm_pending = calm;
         self.calm_since = std::time::Instant::now();
@@ -1470,14 +1507,25 @@ impl WorldRenderer {
                 return;
             }
         };
+        // The calm variants still warming are the shader being replaced's: stopped, so they don't
+        // take the threads from this one (mm7: two such batches ran on through the traced switch).
+        // Not made later either (`finish_calm` would compile what was left on the main thread):
+        // the plain pipelines serve every calm level until this shader's own calm variants are in
+        // (or, should this one be dropped as switched back, from then on).
+        if self.calm_pending.iter().any(Option::is_some) {
+            gpu.cancel_warm(self.calm_ticket);
+            self.calm_pending = [None, None];
+        }
         let calm = Self::calm_shaders(assets);
-        let ticket = Self::warm(gpu, &[&shader], Some(&shader), behind);
+        let pt = rt.then(|| rt::pt_shader(assets)).flatten();
+        let ticket = Self::warm(gpu, &[&shader], Some(&shader), rt, pt.as_ref(), behind);
         let p = PendingReload { shader, slots, calm, rt, ground, ticket, started };
         if behind {
             log::info!("world shader compiling behind (traced {rt}, ground map {ground}), the one in use drawing meanwhile");
             self.reload_pending = Some(p);
         } else {
             self.reload_pending = None;
+            wait_compiled(gpu);
             self.finish_reload_now(gpu, textures, assets, p);
         }
     }
@@ -1486,7 +1534,7 @@ impl WorldRenderer {
     /// compiled; dropped when what it was for was switched back meanwhile. Call each frame.
     pub fn finish_reload(&mut self, gpu: &mut dyn Backend, textures: &GameTextures, assets: &crate::assets::Assets) {
         let Some(p) = &self.reload_pending else { return };
-        if gpu.warming(p.ticket) {
+        if gpu.warming(p.ticket) || (p.rt && gpu.compiling()) {
             return;
         }
         let p = self.reload_pending.take().unwrap();

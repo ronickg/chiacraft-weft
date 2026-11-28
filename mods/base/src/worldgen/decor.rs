@@ -8,8 +8,18 @@ use super::statics::MUSHROOMS;
 /// Plants and Clay after the terrain and trees filled the cube.
 pub(super) fn decorate(g: &mut Gen) {
     let Some(&cols) = g.columns() else { return };
+    let mut cols = cols;
     let seed = g.seed();
     let BlockPos { x: ox, y: oy, z: oz } = g.origin();
+    // Ice only on water: a frozen biome's ground one block under the sea has its sea cell iced
+    // with nothing under it (`dry_ice`); that ground rises to the sea's level instead.
+    if (oy..oy + 16).contains(&SEA) {
+        for (i, col) in cols.iter_mut().enumerate() {
+            if col.height == SEA - 1 && dry_ice(g, i % 16, i / 16, (SEA - oy) as usize) {
+                col.height = SEA;
+            }
+        }
+    }
     let max_h = cols.iter().map(|c| c.height).max().unwrap_or(0);
     let min_h = cols.iter().map(|c| c.height).min().unwrap_or(0);
 
@@ -451,4 +461,27 @@ pub(super) fn pond(seed: u64, wx: i32, wz: i32, height: i32, biome: u32) -> bool
             (wx - px).pow(2) + (wz - pz).pow(2) <= r * r
         })
     })
+}
+
+/// The sea cell of column (`x`, `z`) (`sea`, in the cube) when its ground is one block under the
+/// sea: the engine's fill gives a frozen biome's sea cell its ice (`.frozen("ice")`) whatever is
+/// under it, so ground at `SEA - 1` came out as a sheet of ice lying on the grass (11-27, seed 1
+/// near 2940 3050, the distant-terrain probe). With no water under it, the column's top block
+/// moves up into that cell and its filler under it, as land at the sea's level; whether it did.
+/// Ice over water stays.
+pub(super) fn dry_ice(g: &mut Gen, x: usize, z: usize, sea: usize) -> bool {
+    if sea < 2 || !ICE.is(g.get(x, sea, z)) || WATER.is(g.get(x, sea - 1, z)) {
+        return false;
+    }
+    let ground = g.get(x, sea - 1, z);
+    if ground == 0 {
+        g.set(x, sea, z, 0);
+        return false;
+    }
+    g.set(x, sea, z, ground);
+    let filler = g.get(x, sea - 2, z);
+    if filler != 0 {
+        g.set(x, sea - 1, z, filler);
+    }
+    true
 }
