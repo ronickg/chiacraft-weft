@@ -138,10 +138,7 @@ pub(super) fn pt_descs(shader: &Shader) -> [(PipelineDesc<'_>, &'static [Format]
         topology: Topology::Triangles,
         motion,
     };
-    [
-        (desc("path trace composite", "fs_pt", true), &[Format::Rgba16Float]),
-        (desc("path trace finish", "fs_pt_finish", false), &[]),
-    ]
+    [(desc("path trace composite", "fs_pt", true), &[Format::Rgba16Float]), (desc("path trace finish", "fs_pt_finish", false), &[])]
 }
 
 /// The path tracer's pipelines (`pt_shader`): its compute, and the composite drawing its pixels

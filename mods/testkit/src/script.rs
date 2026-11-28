@@ -566,7 +566,9 @@ async fn run_lines(t: T, src: String) -> R {
                         // range keeps another value: say so, or the run goes on as if it took
                         // (11-27, RTX parity d44a's view 32 stayed 16 and lost a run).
                         if (now - v).abs() > 1e-9 {
-                            weft_sdk::warn!("set_config {name} {v} did not take: still {now} (held by a launch flag such as --view or --config, or out of the setting's range)");
+                            weft_sdk::warn!(
+                                "set_config {name} {v} did not take: still {now} (held by a launch flag such as --view or --config, or out of the setting's range)"
+                            );
                         }
                     }
                     Err(_) => {
@@ -575,7 +577,10 @@ async fn run_lines(t: T, src: String) -> R {
                         let now = cfg.get();
                         weft_sdk::info!("set_config {} = {}", name, now);
                         if now != value.trim() {
-                            weft_sdk::warn!("set_config {name} {} did not take: still {now} (held by a launch flag such as --config, or not an allowed value)", value.trim());
+                            weft_sdk::warn!(
+                                "set_config {name} {} did not take: still {now} (held by a launch flag such as --config, or not an allowed value)",
+                                value.trim()
+                            );
                         }
                     }
                 }
