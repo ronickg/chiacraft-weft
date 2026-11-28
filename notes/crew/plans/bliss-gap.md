@@ -1212,6 +1212,18 @@ Leads from m1, after a look in the region files:
   - **n-noon: pale disc around the sun.** Ours has a big pale haze blob around the sun with a visible edge (top right of the
     disc), plus the faint grid. Bliss's glow fades out smoothly. Artefact: find which pass draws it (sun glow, bloomy fog,
     cloud trace near the sun), with debug views before any change.
+    - Measured (11-28, from shots already taken; rf/notes/ours_noon_stretch.png): **the grid** is a screen lattice of exactly
+      15.00 px (128 x 72 cells on the 1920 x 1080 shot, the same period at every height, so not the clouds' world noise), thin
+      bright lines 1-2 px wide at x = 7-8 and y = 6-7 mod 15. It is in every noon shot of ours since as (lag-15 correlation
+      0.9-0.97) and none of Bliss's (0.06). It stays with bloom off (es), mist off (es), `core:cloud_res` 1 (ed), the march
+      dither swapped for IGN or a white hash (lg 22/23), and with the altostratus alone (al, weaker). It goes with the soft
+      clouds off (mb noclouds) and in debug view 12 (the layers' opacity in place of their light), so it is in the clouds'
+      **light**, not their cover. No 128-wide or 15-px screen target found in the pack or engine yet (the froxels are 8 / 4 px,
+      bloom mips 120 wide, the sky view and sky map are direction panoramas). Next: one debug run, clouds on at noon, each
+      layer alone with its light split (sun / sky / bounce), to find the term carrying it.
+    - **The disc's edge**, a lead in code: `soft_pixel` (sky.wgsl) discards where the clouds' cover is under 0.004. Faint
+      haze lit by Mie's forward lobe beside the sun is bright enough that cutting it at a cover step can show as a ring.
+      Check in the same run (the cut at 0.0005).
   - **2-cathedral: overcast missing.** Bliss's whole top is a warm overcast sheet; ours is clear blue with one cumulus. This is
     the altostratus gap (placement and 0.66 light), and the biggest visible difference on that view.
   - **12-coast: mist too light and flat.** Bliss's banks are darker and deeper, with more contrast between the near trees and
