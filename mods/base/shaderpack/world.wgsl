@@ -491,13 +491,54 @@ fn sun_shadow(in: VOut, n: vec3<f32>) -> f32 {
     return s * POM_SUN;
 }
 
+// (chiacraft) How near `pos`, on a face turned `n`, is to the foot of a block standing on that face
+// beside it (a wall on a floor, a trunk on the ground): 1 within a twentieth of a block of it, 0 from
+// three tenths out or with none. The sun's map softens its shadow there (`shadow_sliver_soft`): dev's
+// seam fix, kept on the bent map (`core:shadow_warp` 1, the default), whose texels at the feet are
+// fine enough that it shows nothing; the flat map takes `wall_foot_fix` instead.
+fn wall_foot(pos: vec3<f32>, n: vec3<f32>) -> f32 {
+    let a = abs(n);
+    if max(a.x, max(a.y, a.z)) < 0.99 {
+        return 0.0;
+    }
+    let c = vec3<i32>(floor(pos + n * 0.01));
+    let f = pos - floor(pos + n * 0.01);
+    var u = vec3<i32>(1, 0, 0);
+    var v = vec3<i32>(0, 0, 1);
+    var fu = f.x;
+    var fv = f.z;
+    if a.x > 0.5 {
+        u = vec3(0, 1, 0);
+        fu = f.y;
+    } else if a.z > 0.5 {
+        v = vec3(0, 1, 0);
+        fv = f.y;
+    }
+    var d = 1.0;
+    if solid_at(c - u) {
+        d = min(d, fu);
+    }
+    if solid_at(c + u) {
+        d = min(d, 1.0 - fu);
+    }
+    if solid_at(c - v) {
+        d = min(d, fv);
+    }
+    if solid_at(c + v) {
+        d = min(d, 1.0 - fv);
+    }
+    return 1.0 - smoothstep(0.05, 0.3, d);
+}
+
 // (chiacraft) The foot of a wall, cleanly. A wall nearly edge-on to the sun casts a sliver a tenth of a
 // block wide along its foot, thinner than the sun's map draws: read there, the map gave its stairs
 // (cyan saw-teeth under TAA), and a filter widened to hide them a smudge (AA on) or a stipple (AA
 // off) (seam-fix, sf9). Here instead, the way the normal offset of Bliss's shadow fix (Gri's and
 // Emin's, Shadows.glsl, method only) keeps a receiver off its own caster's texels, but from the
 // wall: for each solid block standing on the face beside `pos` (a wall on a floor, a trunk on the
-// ground, the floor at a wall's foot), within `WALL_FOOT_REACH` of it:
+// ground, the floor at a wall's foot), within `WALL_FOOT_REACH` of it. On the flat map only
+// (`core:shadow_warp` 0, `scene.shadow.w` positive): on the bent one, dev's default, the seam fix
+// (`wall_foot`) shows nothing at the feet and this cost about 3 % more GPU (wf7 bench, 11-28).
 //  - the map is asked at the point moved out from that block's face to `WALL_FOOT_REACH` (clear of
 //    its texels, the 2x2 that closes cracks and the normal offset), so it gives the shade of
 //    everything else there, as smooth as anywhere;
@@ -505,7 +546,7 @@ fn sun_shadow(in: VOut, n: vec3<f32>) -> f32 {
 //    face's plane at one place, and the point is in its shade where the block there is solid (soft
 //    by the sun's disc toward the wall's top).
 // Returns the offset (camera relative) in xyz and the exact light left in w (1 lit, 0 shaded).
-fn wall_foot_fix(pos: vec3<f32>, rel: vec3<f32>, n: vec3<f32>) -> vec4<f32> {
+fn wall_foot_fix(pos: vec3<f32>, n: vec3<f32>) -> vec4<f32> {
     let a = abs(n);
     let l = light_dir();
     if max(a.x, max(a.y, a.z)) < 0.99 || dot(l, n) <= 0.0 {
@@ -524,13 +565,9 @@ fn wall_foot_fix(pos: vec3<f32>, rel: vec3<f32>, n: vec3<f32>) -> vec4<f32> {
         v = vec3(0, 1, 0);
         fv = f.y;
     }
-    // The near map's texel here, as `shadow_in` takes it; most of a face lies farther than the
-    // reach from its cell's edges and asks no block at all.
-    var texel = abs(scene.shadow.w);
-    if scene.shadow.w < 0.0 {
-        let c0 = scene.shadow_view_proj * vec4(rel, 1.0);
-        texel *= shadow_warp_texel(length(c0.xy / c0.w));
-    }
+    // The flat near map's texel; most of a face lies farther than the reach from its cell's edges
+    // and asks no block at all.
+    let texel = scene.shadow.w;
     let reach = WALL_FOOT_REACH_BLOCKS + WALL_FOOT_REACH_TEXELS * texel;
     if min(min(fu, 1.0 - fu), min(fv, 1.0 - fv)) >= reach {
         return vec4(0.0, 0.0, 0.0, 1.0);
@@ -579,6 +616,9 @@ const WALL_FOOT_REACH_BLOCKS: f32 = 0.08;
 const WALL_FOOT_REACH_TEXELS: f32 = 4.0;
 
 fn sun_shadow_once(in: VOut, n: vec3<f32>) -> f32 {
+    if scene.shadow.w < 0.0 {
+        SHADOW_SLIVER = wall_foot(in.pos, n);
+    }
     let s = sun_shadow_mapped_or_mask(in, n);
     // Bliss's contact shadows toward the sun on top, the darker of the two (its min()), also past
     // the map's reach and on the far land (`screen_contact`; `base:look_contact_sun`).
@@ -654,11 +694,12 @@ fn sun_shadow_mapped(in: VOut, n: vec3<f32>) -> f32 {
         at = in.rel + (0.25 - 0.5 * fract(in.pos + n * reach * 0.25));
         at_n = vec3(0.0);
     }
-    // At a wall's foot (`wall_foot_fix`): the map asked clear of the wall, the wall's own shade exact.
+    // At a wall's foot on the flat map (`wall_foot_fix`): the map asked clear of the wall, the wall's
+    // own shade exact. (The bent map keeps dev's seam fix, `wall_foot`.)
     var foot = vec4(0.0, 0.0, 0.0, 1.0);
     if at_n.x != 0.0 || at_n.y != 0.0 || at_n.z != 0.0 {
-        if in.dist < near_reach() && in.kind.z == 0u {
-            foot = wall_foot_fix(in.pos, in.rel, n);
+        if scene.shadow.w > 0.0 && in.dist < near_reach() && in.kind.z == 0u {
+            foot = wall_foot_fix(in.pos, n);
         }
     }
     var mapped = shadow_at(at + foot.xyz, at_n);
