@@ -22,7 +22,7 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Instant;
 
-use chiacraft_mcimport::{anvil, far, map};
+use chiacraft_mcimport::{anvil, far, map, swamp};
 use glam::IVec3;
 
 use crate::content::{AIR, Content};
@@ -200,6 +200,22 @@ impl<'c> Resolver<'c> {
             .insert(mc.to_string(), found.clone());
         found
     }
+
+    /// A Minecraft biome's id at block column (x, z): a swamp's dark-grass columns (Minecraft's
+    /// swamp grass noise, `swamp::dark_grass`) take the dark variant of ours.
+    fn biome_at(&self, mc: &str, x: i32, z: i32) -> u16 {
+        let (id, ours) = self.biome(mc);
+        match map::dark_swamp(&ours) {
+            Some(dark) if swamp::dark_grass(x, z) => self
+                .c
+                .game
+                .catalog
+                .ids(weft_abi::entry_kind::BIOME)
+                .get(dark)
+                .map_or(id, |&b| b as u16),
+            _ => id,
+        }
+    }
 }
 
 /// Whether a state is a column's top from afar: solid and opaque, a liquid, or leaves.
@@ -214,13 +230,13 @@ fn shows(c: &Content, s: u32) -> far::Shows {
 /// top section's for an empty column).
 fn surface_biomes(r: &Resolver, chunk: &anvil::Chunk) -> [u16; 256] {
     let air = |name: &str| matches!(name, "minecraft:air" | "minecraft:cave_air" | "minecraft:void_air");
+    let (bx, bz) = (chunk.x * 16, chunk.z * 16);
     let mut out = [u16::MAX; 256];
     for sec in chunk.sections.iter().rev() {
-        let ids: Vec<u16> = sec.biome_palette.iter().map(|b| r.biome(b).0).collect();
         let cell = |x: usize, y: usize, z: usize| {
-            ids.get(sec.biomes[(y / 4 * 4 + z / 4) * 4 + x / 4] as usize)
-                .copied()
-                .unwrap_or(0)
+            sec.biome_palette
+                .get(sec.biomes[(y / 4 * 4 + z / 4) * 4 + x / 4] as usize)
+                .map_or(0, |b| r.biome_at(b, bx + x as i32, bz + z as i32))
         };
         for z in 0..16 {
             for x in 0..16 {
@@ -241,7 +257,9 @@ fn surface_biomes(r: &Resolver, chunk: &anvil::Chunk) -> [u16; 256] {
     for (i, o) in out.iter_mut().enumerate().filter(|(_, o)| **o == u16::MAX) {
         *o = top.map_or(0, |sec| {
             let id = sec.biomes[(3 * 4 + i / 16 / 4) * 4 + i % 16 / 4] as usize;
-            sec.biome_palette.get(id).map_or(0, |b| r.biome(b).0)
+            sec.biome_palette
+                .get(id)
+                .map_or(0, |b| r.biome_at(b, bx + (i % 16) as i32, bz + (i / 16) as i32))
         });
     }
     out
@@ -651,6 +669,8 @@ pub struct FarTerrain {
     grid: far::FarGrid,
     states: Vec<u32>,
     biomes: Vec<u32>,
+    /// Each biome's dark-grass variant for a swamp (`map::dark_swamp`), else itself.
+    dark: Vec<u32>,
 }
 
 impl FarTerrain {
@@ -664,7 +684,7 @@ impl FarTerrain {
             .iter()
             .map(|n| c.state_by_name(n).unwrap_or(AIR))
             .collect();
-        let biomes = grid
+        let biomes: Vec<u32> = grid
             .biomes
             .iter()
             .map(|n| {
@@ -676,8 +696,19 @@ impl FarTerrain {
                     .unwrap_or(0)
             })
             .collect();
+        let ids = c.game.catalog.ids(weft_abi::entry_kind::BIOME);
+        let dark = grid
+            .biomes
+            .iter()
+            .zip(&biomes)
+            .map(|(n, &id)| {
+                map::dark_swamp(n)
+                    .and_then(|d| ids.get(d).copied())
+                    .unwrap_or(id)
+            })
+            .collect();
         log::info!("far terrain of an imported world: {} x {} blocks", grid.w4 * 4, grid.h4 * 4);
-        Some(FarTerrain { grid, states, biomes })
+        Some(FarTerrain { grid, states, biomes, dark })
     }
 
     /// Column (x, z)'s top height, top block, block under it and biome.
@@ -690,6 +721,8 @@ impl FarTerrain {
     pub fn cell(&self, x: i32, z: i32) -> Option<(i32, u32, u32, u32)> {
         let cell = self.grid.sample(x, z)?;
         let st = |i: u16| self.states.get(i as usize).copied().unwrap_or(AIR);
-        Some((cell.y as i32, st(cell.top), st(cell.under), self.biomes.get(cell.biome as usize).copied().unwrap_or(0)))
+        let b = cell.biome as usize;
+        let biome = if self.dark.get(b) != self.biomes.get(b) && swamp::dark_grass(x, z) { self.dark.get(b) } else { self.biomes.get(b) };
+        Some((cell.y as i32, st(cell.top), st(cell.under), biome.copied().unwrap_or(0)))
     }
 }
