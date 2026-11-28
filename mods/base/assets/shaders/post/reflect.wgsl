@@ -74,6 +74,47 @@ fn reflect_swell(p: vec2<f32>, t: f32, dist: f32, glance: f32) -> vec3<f32> {
     return normalize(vec3(-gx * k, 1.0, -gz * k));
 }
 
+// On the pack's Bliss path (the land lit from the physical sky) its water is bent by Bliss's waves
+// (`wave_bliss_normal` in its world.wgsl), and the mirror must take the same normal or the screen
+// reflection ripples on another pattern than the water it lies on (gap table: "SSR: the normal it
+// uses", 11-26). Post effects can't call the pack, so its noise is copied here with the same
+// constants: value noise on whole points (hash3), layer 11, spread 0.843 about 0.5.
+fn reflect_bliss_path() -> bool {
+    return scene.frame.x > 0.5 && scene.frame_look.x > 0.5 && scene.options[17][2] > 0.5 && scene.options[17][3] > 0.5;
+}
+fn reflect_bc_b(q_in: vec2<f32>, cell: f32) -> f32 {
+    let q = q_in / cell;
+    let i = vec2<i32>(floor(q));
+    let f = fract(q);
+    let u = f * f * (3.0 - 2.0 * f);
+    let a = mix(reflect_hash3(vec3(i, 11)), reflect_hash3(vec3(i + vec2(1, 0), 11)), u.x);
+    let b = mix(reflect_hash3(vec3(i + vec2(0, 1), 11)), reflect_hash3(vec3(i + vec2(1, 1), 11)), u.x);
+    return clamp(0.5 + (mix(a, b, u.y) - 0.5) * 0.843, 0.0, 1.0);
+}
+fn reflect_bliss_height(p_in: vec2<f32>, t: f32) -> f32 {
+    let cell = 23.4 / 512.0;
+    let large = max(reflect_bc_b(p_in / 600.0, cell), 0.1);
+    let a = 2.39996;
+    let rot = mat2x2<f32>(cos(a), sin(a), -sin(a), cos(a));
+    var p = p_in;
+    var sum = 0.0;
+    let tiles = array<vec2<f32>, 3>(vec2(48.0, 12.0), vec2(12.0, 48.0), vec2(32.0, 32.0));
+    for (var i = 0; i < 3; i++) {
+        p = rot * p;
+        sum += reflect_bc_b(p / tiles[i] + vec2(large * 0.5 + t * 0.035), cell);
+    }
+    return sum / 60.0 * large;
+}
+fn reflect_bliss_normal(p: vec2<f32>, t: f32, dist: f32) -> vec3<f32> {
+    let e = min(dist / 224.0, 3.0) + 0.15;
+    let h = reflect_bliss_height(p, t);
+    let dx = (reflect_bliss_height(p + vec2(e, 0.0), t) - h) / e;
+    let dz = (reflect_bliss_height(p + vec2(0.0, e), t) - h) / e;
+    let w = normalize(vec3(dx, dz, 1.0 - pow(abs(dx + dz), 2.0)));
+    let b = w * 10.0 + vec3(0.0, 0.0, -9.0);
+    return normalize(vec3(-b.x, b.z, -b.y));
+}
+
 // How much of what it shows water mirrors at the angle it is seen at (the pack's `water_fresnel`,
 // the same): a fourth power from 0.04, muted navy water as Bliss's in its own world (Far view,
 // 11-06; it was a near mirror at an ordinary look, ^2 from 0.08).
@@ -84,6 +125,19 @@ fn reflect_fresnel(ndv: f32) -> f32 {
 }
 fn reflect_bliss() -> f32 {
     return clamp(scene.options[11][0], 0.0, 1.0);
+}
+
+// The pack's sky and clouds over every direction (`scene.sky_map`, drawn on its Bliss path, where the
+// land is lit from the physical sky: base's options 70 and 71 and the frame's look), which its water
+// already mirrors (gap table #16, 11-26). Then a hit only swaps that sky for what the screen shows
+// there, as Bliss mixes its sky map and its SSR by the hit before one Fresnel, and a miss adds
+// nothing: blended over the whole water it took the Fresnel twice ((1 - F)^2 of the body).
+fn reflect_map_on() -> bool {
+    return scene.sky_map.x > 0.5 && scene.frame.x > 0.5 && scene.frame_look.x > 0.5 && scene.options[17][2] > 0.5 && scene.options[17][3] > 0.5;
+}
+fn reflect_map_sky(dir: vec3<f32>) -> vec3<f32> {
+    let uv = vec2(atan2(dir.z, dir.x) / 6.2831853 + 0.5, acos(clamp(dir.y, -1.0, 1.0)) / 3.14159265);
+    return textureSampleLevel(textures[u32(scene.sky_map.x) - 1u], linear_clamp, uv, 0.0).rgb;
 }
 
 // Where `rel` (camera relative) lands on the screen, and its depth there.
@@ -159,7 +213,14 @@ fn reflect_result(p: PostPixel) -> vec4<f32> {
     }
     let v = normalize(pos);
     if !solid {
-        n = reflect_swell(pos.xz + scene.eye.xz, scene.params.w, length(pos), -v.y);
+        if reflect_bliss_path() {
+            // With Bliss's one-step parallax, as the pack's water (`wave_bliss_parallax`).
+            let at = pos.xz + scene.eye.xz;
+            let h = reflect_bliss_height(at, scene.params.w) * 2.0;
+            n = reflect_bliss_normal(at - h * v.xz * 16.5, scene.params.w, length(pos));
+        } else {
+            n = reflect_swell(pos.xz + scene.eye.xz, scene.params.w, length(pos), -v.y);
+        }
     }
     var r = reflect(v, n);
     // A swell tilted so far that the ray would go down: mirror as if it were flat.
@@ -211,6 +272,10 @@ fn reflect_result(p: PostPixel) -> vec4<f32> {
         dist += step;
         step *= grow;
     }
+    let map = reflect_map_on() && !solid;
+    if hit.x < 0.0 && map {
+        return vec4(0.0);
+    }
     if hit.x < 0.0 {
         // Nothing in the way: the sky that way, from the screen where it shows there (its clouds,
         // the sun), so the water is not a flat painted blue.
@@ -245,12 +310,17 @@ fn reflect_result(p: PostPixel) -> vec4<f32> {
     // over a bright sky into a hard black-and-white mosaic looking down at a lake (Tester 2).
     // A polished solid blurs less than rippled water.
     let spread = select(clamp(travelled * 0.0006, 0.002, 0.014), clamp(travelled * 0.0003, 0.001, 0.006), solid) * vec2(p.size.y / p.size.x, 1.0);
-    var mirrored = textureSampleLevel(textures[p.scene], linear_clamp, hit, 0.0).rgb * 2.0;
-    mirrored += textureSampleLevel(textures[p.scene], linear_clamp, clamp(hit + vec2(spread.x, 0.0), vec2(0.0), vec2(1.0)), 0.0).rgb;
-    mirrored += textureSampleLevel(textures[p.scene], linear_clamp, clamp(hit - vec2(spread.x, 0.0), vec2(0.0), vec2(1.0)), 0.0).rgb;
-    mirrored += textureSampleLevel(textures[p.scene], linear_clamp, clamp(hit + vec2(0.0, spread.y), vec2(0.0), vec2(1.0)), 0.0).rgb;
-    mirrored += textureSampleLevel(textures[p.scene], linear_clamp, clamp(hit - vec2(0.0, spread.y), vec2(0.0), vec2(1.0)), 0.0).rgb;
-    mirrored /= 6.0;
+    var mirrored = textureSampleLevel(textures[p.scene], linear_clamp, hit, 0.0).rgb;
+    // Bliss's water takes the hit's one sample, unblurred (its SSR in all_translucent): on its path
+    // (the sky map) the same; elsewhere blurred.
+    if !map {
+        mirrored *= 2.0;
+        mirrored += textureSampleLevel(textures[p.scene], linear_clamp, clamp(hit + vec2(spread.x, 0.0), vec2(0.0), vec2(1.0)), 0.0).rgb;
+        mirrored += textureSampleLevel(textures[p.scene], linear_clamp, clamp(hit - vec2(spread.x, 0.0), vec2(0.0), vec2(1.0)), 0.0).rgb;
+        mirrored += textureSampleLevel(textures[p.scene], linear_clamp, clamp(hit + vec2(0.0, spread.y), vec2(0.0), vec2(1.0)), 0.0).rgb;
+        mirrored += textureSampleLevel(textures[p.scene], linear_clamp, clamp(hit - vec2(0.0, spread.y), vec2(0.0), vec2(1.0)), 0.0).rgb;
+        mirrored /= 6.0;
+    }
     // Less toward the screen's edges and far along the ray; as much as the water mirrors at that
     // angle (Fresnel: little looking down, nearly all at a glancing look), the sky's share of
     // which the water already shows.
@@ -261,6 +331,12 @@ fn reflect_result(p: PostPixel) -> vec4<f32> {
     // than the Fresnel share: the water's own body under it is dark, so what it mirrors carries.
     // That extra fades looking steeply down, where the water shows its body more than what it mirrors.
     let steep = smoothstep(0.5, 0.9, dot(-v, n));
+    if map {
+        // What the water shows of the sky that way swapped for what the screen shows (alpha 0:
+        // added, `apply`).
+        let swap = clamp(fresnel, 0.0, 0.97) * mask * edge * near;
+        return vec4((mirrored - reflect_map_sky(normalize(vec3(r.x, max(r.y, 0.03), r.z)))) * swap, 0.0);
+    }
     let amount = clamp(fresnel + select(0.15 * (1.0 - steep) * (1.0 - reflect_bliss()), 0.0, solid), 0.0, 0.97) * mask * edge * near;
     return vec4(mirrored * amount, amount);
 }
@@ -272,5 +348,5 @@ fn apply(p: PostPixel) -> vec4<f32> {
         return p.color;
     }
     let r = reflect_result(p);
-    return vec4(p.color.rgb * (1.0 - r.a) + r.rgb, p.color.a);
+    return vec4(max(p.color.rgb * (1.0 - r.a) + r.rgb, vec3(0.0)), p.color.a);
 }

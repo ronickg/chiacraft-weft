@@ -755,6 +755,10 @@ gpu_struct! {
         /// x the shadow map's bindless index, y its size in texels, z 1 while it holds this
         /// frame's shadows (0: none, fall back), w the blocks a texel covers.
         pub shadow: [f32; 4],
+        /// The near cascade's tint maps (Bliss's coloured translucent shadows): x the light the
+        /// nearest see-through block lets through (rgb, white where none)'s bindless index + 1 (0:
+        /// none), y that block's depth map's index (reverse depth, as `shadow`), z their size.
+        pub shadow_tint: [f32; 4],
         /// The world as it was before what is seen through it was drawn (`water_behind` packs):
         /// x its color's bindless index, y its depth's, z 1 while they hold this frame's (0: none),
         /// w unused. Only what is drawn after (water, glass) may read them.
@@ -878,6 +882,14 @@ gpu_struct! {
         /// camera-relative position. For packs reading last
         /// frame's world (`behind`) while this one's is drawn (chiacraft's screen-space shade).
         pub taa_prev_inv: [[f32; 4]; 4],
+        /// A pack's screen-space shade worked out before the world (`client::screen_shade`,
+        /// chiacraft's SSAO): x its filtered half-size image's bindless index + 1 (0: none), y the
+        /// unfiltered one's index, zw their size. Laid out in last frame's view (`taa_prev`).
+        pub screen_shade: [f32; 4],
+        /// A pack's sky and clouds over every direction (`client::sky_map`, chiacraft's Bliss
+        /// path): x the panorama's bindless index + 1 (0: none), zw its size. Longitude across
+        /// (atan2(z, x)), the zenith at the top row and the nadir at the bottom.
+        pub sky_map: [f32; 4],
         /// What temporal anti-aliasing writes this frame, for the screen effects after it: x the
         /// bindless index + 1 of its count image (r the frames gathered in each pixel, g how far
         /// the pixel moved this frame in pixels: a gathered picture is softer where it moves, and

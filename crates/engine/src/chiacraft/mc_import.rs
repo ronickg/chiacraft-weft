@@ -7,7 +7,8 @@
 //! far data exported by `tools/mcimport/dh_export.py`). Before the world opens the first time,
 //! every fully generated chunk is written as saved cubes of `--import-mc-dim` (the overworld by
 //! default), so they load instead of being generated, and the far data becomes the dimension's
-//! `far.bin`, which distant tiles show instead of the terrain formula (`client::lod`). Done once
+//! `far.bin`, which distant tiles show instead of the terrain formula (`client::lod`). Without
+//! `dh0.bin` the far grid is sampled from the chunks themselves (`far_square`). Done once
 //! per world (`mc_import.txt` in its folder says what was made and every block that stood in for
 //! one we lack). Ronald's world is local only: never commit it or build it in.
 //!
@@ -18,6 +19,7 @@
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Instant;
 
 use chiacraft_mcimport::{anvil, far, map};
@@ -37,7 +39,7 @@ struct Resolver<'c> {
     states: Mutex<HashMap<String, u32>>,
     biomes: Mutex<HashMap<String, (u16, String)>>,
     /// Minecraft states that took a stand-in, with what they became and how often.
-    stand_ins: Mutex<HashMap<String, (String, u64)>>,
+    stand_ins: Mutex<HashMap<String, (String, u64, bool)>>,
     /// Test only (`--import-mc-full-shapes 1`): stairs, slabs, walls and fences as their material's
     /// full block (`map::full_shape`) instead of air.
     full_shapes: bool,
@@ -66,6 +68,13 @@ impl<'c> Resolver<'c> {
         let parsed = map::State::parse(mc);
         let name = parsed.name;
         let own = format!("mc:{}", name.rsplit(':').next().unwrap_or(name));
+        // Its state's own block first, where the package has one (`mc:vine__north_up`: a vine's
+        // faces, flat on the walls it names).
+        let own = parsed
+            .true_props_name()
+            .map(|n| format!("mc:{}", n.rsplit(':').next().unwrap_or(&n)))
+            .filter(|n| self.c.state_by_name(n).is_some())
+            .unwrap_or(own);
         if self.c.state_by_name(&own).is_some() {
             candidates.insert(0, own);
             exact = true;
@@ -109,20 +118,20 @@ impl<'c> Resolver<'c> {
             }
         }
         let (s, exact) = chosen.unwrap_or((AIR, false));
-        if !left_out.is_empty() {
-            let name = format!("{} (left out: {})", self.c.state_name(s), left_out.join(","));
+        let name = self.c.state_name(s);
+        // Counted too when only the `mc` test package has it, or when the mapping takes a near block
+        // of ours on purpose (tuff as stone): the report lists every block the game lacks. And with
+        // the properties of Minecraft's state its block has no state for (lod-ab, 11-28).
+        let stand_in = !exact || name.starts_with("mc:") || short(&name) != short(mc);
+        if stand_in || !left_out.is_empty() {
+            if stand_in {
+                log::debug!("mc import: {mc} stands in as {name} (exact {exact})");
+            }
+            let name = if left_out.is_empty() { name } else { format!("{name} (left out: {})", left_out.join(",")) };
             self.stand_ins
                 .lock()
                 .unwrap()
-                .insert(mc.to_string(), (name, 0));
-        }
-        if !exact {
-            let name = self.c.state_name(s);
-            log::debug!("mc import: {mc} stands in as {name} (no exact match)");
-            self.stand_ins
-                .lock()
-                .unwrap()
-                .insert(mc.to_string(), (name, 0));
+                .insert(mc.to_string(), (name, 0, exact && stand_in));
         }
         self.states.lock().unwrap().insert(mc.to_string(), s);
         s
@@ -215,7 +224,9 @@ fn surface_biomes(r: &Resolver, chunk: &anvil::Chunk) -> [u16; 256] {
 
 /// The chunk's cubes from `lo` to `hi` (cube heights; missing sections are air, so generation
 /// never fills them), lit as generation lights them.
-fn chunk_cubes(c: &Content, r: &Resolver, dim: usize, chunk: &anvil::Chunk, lo: i32, hi: i32) -> Vec<(IVec3, Cube)> {
+/// `lit` counts the cubes by where their sky light came from: Minecraft's `SkyLight`, our column
+/// join over a section Minecraft keeps none for, and our column join over a section it left out.
+fn chunk_cubes(c: &Content, r: &Resolver, dim: usize, chunk: &anvil::Chunk, lo: i32, hi: i32, lit: &[AtomicU64; 3]) -> Vec<(IVec3, Cube)> {
     let sky = c.dims[dim].sky_light;
     let surface = surface_biomes(r, chunk);
     let mut out = Vec::with_capacity((hi - lo + 1).max(0) as usize);
@@ -260,7 +271,160 @@ fn chunk_cubes(c: &Content, r: &Resolver, dim: usize, chunk: &anvil::Chunk, lo: 
         crate::world::light::prelight(c, &mut cube, sky);
         out.push((pos, cube));
     }
+    join_column(c, dim, &mut out);
+    if sky {
+        for (pos, cube) in &mut out {
+            let sec = chunk.sections.iter().find(|s| s.y == pos.y);
+            let from = match sec {
+                Some(sec) if sec.sky.is_some() => {
+                    stored_sky(sec, cube);
+                    0
+                }
+                Some(_) => 1,
+                None => 2,
+            };
+            lit[from].fetch_add(1, Ordering::Relaxed);
+        }
+    }
     out
+}
+
+/// Takes the sky light Minecraft stored for a section over ours. Ours is the cube's own and its
+/// column's (`join_column`): light from the chunks beside comes only when a server loads the
+/// cube and lights it afresh (`dim::prepare`), and a cube a far view gets straight from storage
+/// (`load::send_far`) never is: a giant tree's crown and trunk there stayed darker than
+/// Minecraft's in a fifth of their cells however long one waited. Minecraft's is the light of
+/// the whole world as it was saved, which a cube our server saves has too.
+fn stored_sky(sec: &anvil::Section, cube: &mut Cube) {
+    let mut light = Box::new([0u32; cube::VOLUME]);
+    for ly in 0..16 {
+        for lz in 0..16 {
+            for lx in 0..16 {
+                let i = cube::index(lx, ly, lz);
+                let s = sec.sky_at(lx, ly, lz).unwrap_or(0) as u32;
+                light[i] = (cube.light(i) & !0xFF) | s;
+            }
+        }
+    }
+    cube.set_light_all(light);
+}
+
+/// Joins a chunk's light down its column as a server joins loaded cubes (`Dim::insert`): each
+/// cube was lit as if open sky were above it; under a cube that lets no sky through it keeps no
+/// sky light, under one that lets some through it is lit again from it. A server lights a cube it
+/// loads afresh anyway (`dim::prepare`), but a cube a far view gets straight from storage
+/// (`load::send_far`) keeps the light stored, and open-sky light there lit a covered ice cave's
+/// floor at 15 (Minecraft's stored light: 0 to 3). Light from beside the column comes as the
+/// server joins the cubes; without it a far cube is at worst a little darker, never brighter.
+fn join_column(c: &Content, dim: usize, cubes: &mut [(IVec3, Cube)]) {
+    use crate::world::light::{CubeMap, Lighter, SkyBelow, sky_below};
+    /// One cube to light under the one above it, which is read only.
+    struct Under<'a> {
+        at: IVec3,
+        cube: &'a mut Cube,
+        above: &'a Cube,
+    }
+    impl CubeMap for Under<'_> {
+        fn cube(&self, p: IVec3) -> Option<&Cube> {
+            if p == self.at {
+                Some(&*self.cube)
+            } else if p == self.at + IVec3::Y {
+                Some(self.above)
+            } else {
+                None
+            }
+        }
+        fn cube_mut(&mut self, p: IVec3) -> Option<&mut Cube> {
+            if p == self.at { Some(&mut *self.cube) } else { None }
+        }
+        fn writable(&self, p: IVec3) -> bool {
+            p == self.at
+        }
+    }
+    if !c.dims[dim].sky_light {
+        return;
+    }
+    // The column's top keeps its open sky; each cube under it follows the one above, done first.
+    for i in (0..cubes.len().saturating_sub(1)).rev() {
+        let (below, above) = cubes.split_at_mut(i + 1);
+        let (at, cube) = &mut below[i];
+        let above = &above[0].1;
+        let clear = cube.palette().iter().all(|&s| c.tight[s as usize].opacity == 0);
+        // As `Dim::insert`: clear cubes and ones with layouts are always lit again.
+        let plain = cube.layouts().next().is_none() && !clear;
+        match (plain, sky_below(Some(above), false)) {
+            (true, SkyBelow::Full) => {}
+            (true, SkyBelow::Dark) => cube.mask_light(!0xFF),
+            _ => {
+                let mut map = Under { at: *at, cube, above };
+                Lighter::new(&mut map, c, true).light_new(*at, false);
+            }
+        }
+    }
+}
+
+/// A chunk's far-view cells (`far::Square`, 4 across) from its imported cubes, for a world with no
+/// Distant Horizons data: each sampled column's highest block that shows from afar, the block
+/// under it, its biome and, for water, its depth to the bed, as `far::from_dh` reads them.
+fn far_square(c: &Content, chunk: &anvil::Chunk, cubes: &[(IVec3, Cube)], names: &Mutex<(far::Names, far::Names)>) -> far::Square {
+    // `chunk_cubes` gives one cube per height, bottom up.
+    let first = cubes.first().map_or(0, |p| p.0.y);
+    let at = |x: usize, y: i32, z: usize| -> u32 {
+        cubes
+            .get((y.div_euclid(16) - first) as usize)
+            .map_or(AIR, |(_, cube)| cube.get(cube::index(x, y.rem_euclid(16) as usize, z)))
+    };
+    let wet = |s: u32| c.states[s as usize].liquid.is_some();
+    let (Some(lo), Some(hi)) = (cubes.first().map(|p| p.0.y * 16), cubes.last().map(|p| p.0.y * 16 + 15)) else {
+        return far::Square {
+            x: chunk.x * 16,
+            z: chunk.z * 16,
+            mid: vec![far::Cell::default(); 16],
+            corner: vec![far::Cell::default(); 16],
+        };
+    };
+    let cell = |x: usize, z: usize| -> far::Cell {
+        let Some(y) = (lo..=hi)
+            .rev()
+            .find(|&y| shows(c, at(x, y, z)) == far::Shows::Top)
+        else {
+            return far::Cell::default();
+        };
+        let top = at(x, y, z);
+        let below = at(x, y - 1, z);
+        let under = if y > lo && shows(c, below) == far::Shows::Top { below } else { top };
+        let depth = if wet(top) {
+            let bed = (lo..y).rev().find(|&b| !wet(at(x, b, z))).unwrap_or(lo);
+            (y - bed).clamp(0, u8::MAX as i32) as u8
+        } else {
+            0
+        };
+        let biome = cubes
+            .first()
+            .and_then(|(_, cube)| cube.biomes.as_ref())
+            .and_then(|b| {
+                c.game
+                    .catalog
+                    .name(weft_abi::entry_kind::BIOME, b[z * 16 + x] as u32)
+            })
+            .unwrap_or("base:plains");
+        let mut n = names.lock().unwrap();
+        far::Cell {
+            y: y as i16,
+            top: n.0.get(&c.state_name(top)),
+            under: n.0.get(&c.state_name(under)),
+            biome: n.1.get(biome).min(u8::MAX as u16) as u8,
+            depth,
+        }
+    };
+    let (mut mid, mut corner) = (Vec::with_capacity(16), Vec::with_capacity(16));
+    for j in 0..4 {
+        for i in 0..4 {
+            mid.push(cell(4 * i + 2, 4 * j + 2));
+            corner.push(cell(4 * i, 4 * j));
+        }
+    }
+    far::Square { x: chunk.x * 16, z: chunk.z * 16, mid, corner }
 }
 
 /// Minecraft's overworld in cubes: y -64 to 319.
@@ -334,6 +498,13 @@ pub fn maybe_import(meta: &mut WorldMeta, c: &Content) {
     let regions = anvil::regions(&region_dir);
     log::info!("mc import: {} region files from {} into {} cubes {lo} to {hi}", regions.len(), region_dir.display(), dim_name);
     let chunks = std::sync::atomic::AtomicU64::new(0);
+    let lit: [AtomicU64; 3] = Default::default();
+    // The far view from the chunks themselves, for a world without Distant Horizons' data.
+    let dh = [src.join("dh0.bin"), region_dir.join("../dh0.bin")]
+        .into_iter()
+        .find(|p| p.is_file());
+    let far_names = Mutex::new((far::Names::default(), far::Names::default()));
+    let squares = Mutex::new(Vec::new());
     // Where new players start: on the ground under the vista (our own spawn search would put
     // them anywhere in the imported land, the sea included).
     let ground = Mutex::new(None);
@@ -341,7 +512,11 @@ pub fn maybe_import(meta: &mut WorldMeta, c: &Content) {
         use rayon::prelude::*;
         regions.par_iter().for_each(|(_, _, path)| {
             for chunk in anvil::read_region(path) {
-                let cubes = chunk_cubes(c, &r, dim, &chunk, lo, hi);
+                let cubes = chunk_cubes(c, &r, dim, &chunk, lo, hi, &lit);
+                if dh.is_none() {
+                    let sq = far_square(c, &chunk, &cubes, &far_names);
+                    squares.lock().unwrap().push(sq);
+                }
                 if (chunk.x, chunk.z) == (SPAWN[0] >> 4, SPAWN[1] >> 4) {
                     *ground.lock().unwrap() = top_solid(c, &cubes, SPAWN[0] & 15, SPAWN[1] & 15);
                 }
@@ -357,47 +532,55 @@ pub fn maybe_import(meta: &mut WorldMeta, c: &Content) {
     let near_secs = start.elapsed().as_secs_f64();
     let mut storage = storage.into_inner().unwrap();
     let mut report = format!("minecraft world: {}\nchunks: {chunks} ({near_secs:.0} s)\n", src.display());
-    // The far view: Distant Horizons' columns.
-    let dh = [src.join("dh0.bin"), region_dir.join("../dh0.bin")]
-        .into_iter()
-        .find(|p| p.is_file());
-    match dh {
-        Some(path) => {
-            let t = Instant::now();
-            let grid = far::from_dh(
-                &path,
-                -64,
-                |mc| {
-                    let s = r.state(mc);
-                    (c.state_name(s), shows(c, s))
-                },
-                |b| r.biome(b).1,
-            );
-            match grid {
-                Ok(g) => {
-                    let bytes = g.write();
-                    let out = storage.dim_dir(dim as u32).join("far.bin");
-                    let _ = std::fs::create_dir_all(storage.dim_dir(dim as u32));
-                    match std::fs::write(&out, &bytes) {
-                        Ok(()) => {
-                            report += &format!(
-                                "far grid: {} x {} blocks from x {} z {}, {} KB ({:.0} s)\n",
-                                g.w4 * 4,
-                                g.h4 * 4,
-                                g.x0,
-                                g.z0,
-                                bytes.len() / 1024,
-                                t.elapsed().as_secs_f64()
-                            );
-                            storage.far[dim] = Some(std::sync::Arc::new(bytes));
-                        }
-                        Err(e) => log::error!("mc import: writing {}: {e}", out.display()),
-                    }
+    let [mc, kept, left] = lit.map(AtomicU64::into_inner);
+    report += &format!(
+        "sky light: {mc} cubes Minecraft's stored, {kept} ours joined down the column (section without SkyLight), {left} ours (section left out, air)\n"
+    );
+    // The far view: Distant Horizons' columns, else the chunks' own.
+    let t = Instant::now();
+    let grid = match &dh {
+        Some(path) => far::from_dh(
+            path,
+            -64,
+            |mc| {
+                let s = r.state(mc);
+                (c.state_name(s), shows(c, s))
+            },
+            |b| r.biome(b).1,
+        )
+        .map_err(|e| format!("far data {}: {e}", path.display())),
+        None => {
+            let (states, biomes) = far_names.into_inner().unwrap();
+            far::assemble(squares.into_inner().unwrap(), 4, states.list, biomes.list)
+                .ok_or_else(|| "no chunks for the far grid".to_string())
+        }
+    };
+    let from = if dh.is_some() { "dh0.bin" } else { "the chunks" };
+    match grid {
+        Ok(g) => {
+            let bytes = g.write();
+            let out = storage.dim_dir(dim as u32).join("far.bin");
+            let _ = std::fs::create_dir_all(storage.dim_dir(dim as u32));
+            match std::fs::write(&out, &bytes) {
+                Ok(()) => {
+                    report += &format!(
+                        "far grid: {} x {} blocks from x {} z {}, {} KB, from {from} ({:.0} s)\n",
+                        g.w4 * 4,
+                        g.h4 * 4,
+                        g.x0,
+                        g.z0,
+                        bytes.len() / 1024,
+                        t.elapsed().as_secs_f64()
+                    );
+                    storage.far[dim] = Some(std::sync::Arc::new(bytes));
                 }
-                Err(e) => log::error!("mc import: far data {}: {e}", path.display()),
+                Err(e) => log::error!("mc import: writing {}: {e}", out.display()),
             }
         }
-        None => report += "far grid: none (no dh0.bin)\n",
+        Err(e) => {
+            log::error!("mc import: {e}");
+            report += &format!("far grid: none ({e})\n");
+        }
     }
     storage.flush();
     match ground.into_inner().unwrap() {
@@ -407,11 +590,23 @@ pub fn maybe_import(meta: &mut WorldMeta, c: &Content) {
         }
         None => report += "spawn: none (no ground under the vista)\n",
     }
-    let mut stand_ins: Vec<(String, (String, u64))> = r.stand_ins.into_inner().unwrap().into_iter().collect();
+    let mut stand_ins: Vec<(String, (String, u64, bool))> = r.stand_ins.into_inner().unwrap().into_iter().collect();
     stand_ins.sort_by_key(|e| std::cmp::Reverse(e.1.1));
-    report += "stand-ins (minecraft state -> ours, blocks; \"left out\": its properties our block has no state for):\n";
-    for (mc, (ours, n)) in &stand_ins {
-        report += &format!("  {mc} -> {ours} {n}\n");
+    let package = |e: &(String, (String, u64, bool))| e.1.0.starts_with("mc:");
+    for (title, which) in [
+        (
+            "stand-ins (minecraft state -> ours, blocks; \"left out\": its properties our block has no state for)",
+            &(|e: &(String, (String, u64, bool))| !package(e) && !e.1.2) as &dyn Fn(&_) -> bool,
+        ),
+        ("near blocks of ours, mapped on purpose (minecraft state -> ours, blocks)", &|e: &(String, (String, u64, bool))| {
+            !package(e) && e.1.2
+        }),
+        ("only in the mc test package (minecraft state -> package block, blocks)", &package),
+    ] {
+        report += &format!("{title}:\n");
+        for (mc, (ours, n, _)) in stand_ins.iter().filter(|e| which(e)) {
+            report += &format!("  {mc} -> {ours} {n}\n");
+        }
     }
     let _ = std::fs::write(&marker, &report);
     log::info!("mc import: done in {:.0} s: {}", start.elapsed().as_secs_f64(), report.lines().take(3).collect::<Vec<_>>().join("; "));

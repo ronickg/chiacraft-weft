@@ -503,6 +503,7 @@ fn fs_cloud_trace(in: CloudOut) -> @location(0) vec4<f32> {
     let at = vec3(in.at.xy + sub * px, 1.0);
     let dir = normalize(mat(sky[0]) * at);
     var far = SOFT_REACH;
+    var on_land = false;
     if scene.behind.z > 0.5 {
         let size = vec2<f32>(textureDimensions(textures[u32(scene.behind.y)]));
         let uv = vec2(at.x * 0.5 + 0.5, 0.5 - at.y * 0.5);
@@ -510,6 +511,7 @@ fn fs_cloud_trace(in: CloudOut) -> @location(0) vec4<f32> {
         if d > 0.0 {
             let w = scene.inv_view_proj * vec4(at.x, at.y, d, 1.0);
             far = length(w.xyz / w.w);
+            on_land = true;
         }
     }
     let h = hash(u32(in.clip.x) * 1973u + u32(in.clip.y) * 9277u);
@@ -521,9 +523,29 @@ fn fs_cloud_trace(in: CloudOut) -> @location(0) vec4<f32> {
     // Where the land is lit from the physical sky, Bliss's three layers (`bc_clouds`), to the world's
     // depth or, on the sky, distant terrain's far end; lit by the land's sun and the clear sky.
     if land_from_sky() {
-        let reach = select(BC_SKY_FAR, far, far < SOFT_REACH);
-        let dither_x = fract(unit(hash(u32(in.clip.x) * 7411u + u32(in.clip.y) * 3301u)) + f32(n) * 0.754878);
-        return bc_clouds(dir, reach, vec2(dither_x, dither), palette().sun, bc_sky_read());
+        // To the land wherever there is land, however far: cut only below the old deck's reach,
+        // distant terrain past 4 km had clouds drawn over it (gap table #15, 11-26).
+        let reach = select(BC_SKY_FAR, far, on_land);
+        // Low-discrepancy dither in place of the white hash (gap table #5, 11-26; Bliss dithers by
+        // blue noise): interleaved gradient noise (Jimenez's published pattern), moved each frame,
+        // so neighbours start the march at well-spread depths and TAA averages the grain away.
+        let f = f32(n % 64u);
+        var ign = fract(52.9829189 * fract(dot(in.clip.xy + 5.588238 * f, vec2(0.06711056, 0.00583715))));
+        var ign_x = fract(52.9829189 * fract(dot(in.clip.xy + vec2(23.0, 61.0) + 5.588238 * f, vec2(0.06711056, 0.00583715))));
+        // Measuring (lg, 11-28: the checker in our cloud edges, which TAA leaves where Bliss's grain
+        // is random): Bliss's scheme, method only (composite2's Dither: the start a fixed spatial
+        // noise moved by frame / phi, the light taps 1 - R2(pixel + 2 frame), Roberts' published R2).
+        // `base:look_debug` 22: the start's spatial noise IGN, held still; 23: a white hash.
+        let dbg = look_debug();
+        if dbg == 22u || dbg == 23u {
+            let g = f32(n) * 0.6180340;
+            let still = fract(52.9829189 * fract(dot(in.clip.xy, vec2(0.06711056, 0.00583715))));
+            let white = unit(hash(u32(in.clip.x) * 1973u + u32(in.clip.y) * 9277u + 7u));
+            ign = fract(select(still, white, dbg == 23u) + g);
+            let r2 = in.clip.xy + 2.0 * f32(n);
+            ign_x = 1.0 - fract(0.5 + dot(r2, vec2(0.7548776662, 0.5698402910)));
+        }
+        return bc_clouds(dir, reach, vec2(ign_x, ign), palette().sun, bc_sky_read());
     }
     return soft_march(s, dir, far, dither);
 }
@@ -580,12 +602,56 @@ fn fs_cloud_resolve(in: CloudOut) -> @location(0) vec4<f32> {
     return mix(now, history, w);
 }
 
+// Bliss's upsample of its clouds (composite3's bilateral gather, method only; gap table #5, 11-26):
+// the trace's texel under the pixel and its four diagonal neighbours, each kept only where the world
+// at it stands as far as here (sky with sky, land within a tenth of the distance), averaged. In place
+// of one bilinear read, which left the half-size march's grain and smeared cloud over land edges.
+fn bliss_cloud_gather(clip: vec2<f32>, size: vec2<f32>) -> vec4<f32> {
+    let ti = u32(scene.soft_clouds.x - 1.0);
+    let tsize = vec2<i32>(textureDimensions(textures[ti]));
+    let ratio = size / vec2<f32>(tsize);
+    let dsize = vec2<i32>(textureDimensions(textures[u32(scene.behind.y)]));
+    let home = vec2<i32>(clip / ratio);
+    let ref_d = cloud_view_depth(dsize, clip);
+    let taps = array<vec2<i32>, 5>(vec2(0, 0), vec2(-1, -1), vec2(1, 1), vec2(-1, 1), vec2(1, -1));
+    var sum = vec4(0.0);
+    var weight = 0.0;
+    for (var i = 0; i < 5; i++) {
+        let t = clamp(home + taps[i], vec2(0), tsize - 1);
+        let d = cloud_view_depth(dsize, (vec2<f32>(t) + 0.5) * ratio);
+        let same = (ref_d <= 0.0 && d <= 0.0) || (ref_d > 0.0 && d > 0.0 && abs(d - ref_d) < 0.1 * ref_d);
+        let w = select(1e-5, 1.0, same);
+        sum += textureLoad(textures[ti], t, 0) * w;
+        weight += w;
+    }
+    return sum / weight;
+}
+
+// How far the world stands at screen pixel `p` (0 where only sky is there), from the solid world's
+// depth copy (`scene.behind.y`). Indexed here, never passed in: a texture taken from the bindless
+// array as a function argument crashed NVIDIA's Vulkan compiler (621.40, Windows) building the
+// `clouds` pipeline, a null read in nvoglv64.dll (11-26).
+fn cloud_view_depth(dsize: vec2<i32>, p: vec2<f32>) -> f32 {
+    let q = clamp(vec2<i32>(p), vec2(0), dsize - 1);
+    let d = textureLoad(textures[u32(scene.behind.y)], q, 0).r;
+    if d <= 0.0 {
+        return 0.0;
+    }
+    let uv = (vec2<f32>(q) + 0.5) / vec2<f32>(dsize);
+    let w = scene.inv_view_proj * vec4(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0, d, 1.0);
+    return length(w.xyz / w.w);
+}
+
 // The full picture from the resolved clouds (`fs_clouds` with soft clouds on).
 fn soft_pixel(in: CloudOut, s: Sky, dir: vec3<f32>) -> CloudPixel {
     let size = vec2<f32>(textureDimensions(textures[u32(scene.behind.x)]));
-    let c = textureSampleLevel(textures[u32(scene.soft_clouds.x - 1.0)], linear_clamp, in.clip.xy / size, 0.0);
+    var c = textureSampleLevel(textures[u32(scene.soft_clouds.x - 1.0)], linear_clamp, in.clip.xy / size, 0.0);
+    if land_from_sky() && scene.behind.z > 0.5 {
+        c = bliss_cloud_gather(in.clip.xy, size);
+    }
     let alpha_cloud = 1.0 - c.a;
-    if alpha_cloud < 0.004 {
+    // Debug view 26 (measuring, the noon disc's edge 11-28): the faint-cover cut at 0.0005.
+    if alpha_cloud < select(0.004, 0.0005, look_debug() == 26u) {
         discard;
     }
     let seen = soft_distance(s, dir);
@@ -596,7 +662,21 @@ fn soft_pixel(in: CloudOut, s: Sky, dir: vec3<f32>) -> CloudPixel {
     // sky alone, `bc_clouds`); the fog's march lays its air over them as over the sky.
     if land_from_sky() {
         color = display(rainbow_on(color, dir));
-        let clip_b = scene.view_proj * vec4(rel, 1.0);
+        // Their depth at the low layer's middle along this look (with the planet's tilt, as
+        // `bc_clouds` marches), not the old deck's: the fog marched cloud pixels to the old deck's
+        // height and TAA moved them as if there (gap table #15, 11-26). In front of any land here,
+        // and inside the old reach so the depth test still passes.
+        let mid = BC_L0 + BC_WIDTH * 0.5;
+        let yd = dir.y + 0.025 * clamp(1.0 - max(scene.eye.y - BC_L0, 0.0) / 100.0, 0.0, 1.0);
+        let t = (mid - scene.eye.y) / yd;
+        var seen_b = select(SOFT_REACH, clamp(t, 30.0, SOFT_REACH), t > 0.0 && abs(yd) > 1e-4);
+        if scene.behind.z > 0.5 {
+            let land = cloud_view_depth(vec2<i32>(textureDimensions(textures[u32(scene.behind.y)])), in.clip.xy);
+            if land > 0.0 {
+                seen_b = min(seen_b, max(land - 1.0, 1.0));
+            }
+        }
+        let clip_b = scene.view_proj * vec4(dir * seen_b, 1.0);
         return CloudPixel(vec4(color * alpha_cloud, alpha_cloud), clip_b.z / clip_b.w);
     }
     // Toward the far end they hand over to the sky.
@@ -1139,7 +1219,7 @@ fn bliss_moon(dir: vec3<f32>) -> vec4<f32> {
         default: {}
     }
     let sun = normalize(scene.sun.xyz);
-    let moon_k = scene.moon.w * mix(1.0, 0.12, smoothstep(0.5, 1.0, blood_moon()));
+    let moon_k = moon_strength() * mix(1.0, 0.12, smoothstep(0.5, 1.0, blood_moon()));
     let c = land_sun(sun, moon_k) * 20.0;
     let lit = shape * pow(clamp(dot(n, ph) / 5.0, 0.0, 1.5), 5.0) * c + clamp(shape * 4.0 * pow(shape2 / 200.0, 2.0), 0.0, 1.0) * 0.004 / BLISS_UNITS;
     let ground = 1.0 - exp2(-50.0 * pow(clamp(dir.y + 0.025, 0.0, 1.0), 2.0));
@@ -1506,6 +1586,119 @@ fn fs_froxel_sum(in: CloudOut) -> @location(0) vec4<f32> {
     return vec4(gained, through);
 }
 
+// Last frame's solid world at full-size pixel `px` rebuilt in space (camera relative, through
+// last frame's camera), and its depth; w 0 where there is none (the sky, off the image).
+fn shade_point(px: vec2<i32>) -> vec4<f32> {
+    let depth = textures[u32(scene.behind.y)];
+    let dims = vec2<i32>(textureDimensions(depth));
+    if any(px < vec2(0)) || any(px >= dims) {
+        return vec4(0.0);
+    }
+    let d = textureLoad(depth, px, 0).r;
+    if d <= 0.0 {
+        return vec4(0.0);
+    }
+    let at = (vec2<f32>(px) + 0.5) / vec2<f32>(dims);
+    let h = scene.taa_prev_inv * vec4(at.x * 2.0 - 1.0, 1.0 - at.y * 2.0, d, 1.0);
+    return vec4(h.xyz / h.w, 1.0);
+}
+
+// The screen shade (`client::screen_shade`, Bliss's half-size SSAO): for each half-size pixel the
+// solid world at its first full-size pixel, its face from the nearer neighbour each way (so an
+// edge takes the face it stands on), and `screen_ao` there, its turn a 4x4 pattern
+// (`fs_screen_shade_blur` sums each one whole). r the shade, g its depth (last frame's view w).
+// The sky and its clouds over every direction (the engine's `client::sky_map`, 256 x 128, longitude
+// across, the zenith at the top), as Bliss's sky map (method only; gap table #16, 11-26): what
+// mirrors the sky reads it where the screen doesn't show it, so off-screen reflections have clouds.
+// Bliss's three layers marched with a fixed dither (the panorama has no history to average a
+// moving one), over the sky as the land's reflections see it. Where the land is not lit from the
+// physical sky, or under cover or in a liquid, the sky alone.
+@fragment
+fn fs_sky_map(in: CloudOut) -> @location(0) vec4<f32> {
+    let size = max(scene.sky_map.zw, vec2(1.0));
+    let uv = in.clip.xy / size;
+    let lon = (uv.x - 0.5) * 6.2831853;
+    let theta = uv.y * 3.14159265;
+    let dir = vec3(sin(theta) * cos(lon), cos(theta), sin(theta) * sin(lon));
+    sky_seen = 1.0;
+    let sky_c = sky_color(dir);
+    sky_seen = 0.0;
+    if !land_from_sky() || !open_sky() || in_liquid() || scene.rt.x > 2.5 || dir.y <= 0.0 {
+        return vec4(sky_c, 1.0);
+    }
+    let ign = fract(52.9829189 * fract(dot(in.clip.xy, vec2(0.06711056, 0.00583715))));
+    let ign_x = fract(52.9829189 * fract(dot(in.clip.xy + vec2(23.0, 61.0), vec2(0.06711056, 0.00583715))));
+    let c = bc_clouds(dir, BC_SKY_FAR, vec2(ign_x, ign), palette().sun, bc_sky_read());
+    return vec4(sky_c * c.a + c.rgb, 1.0);
+}
+
+@fragment
+fn fs_screen_shade(in: CloudOut) -> @location(0) vec4<f32> {
+    if fantasy_opt(OPT_SSAO) < 0.5 || !land_from_sky() || scene.behind.z < 0.5 || scene.taa.z < 0.5 {
+        return vec4(1.0, 0.0, 1.0, 1.0);
+    }
+    let h = vec2<i32>(in.clip.xy);
+    let px = h * 2;
+    let p = shade_point(px);
+    if p.w < 0.5 {
+        return vec4(1.0, 0.0, 1.0, 1.0);
+    }
+    let z = (scene.taa_prev * vec4(p.xyz, 1.0)).w;
+    var side = vec3(0.0);
+    var up = vec3(0.0);
+    for (var k = 0; k < 2; k++) {
+        let s = select(-1, 1, k == 1);
+        let a = shade_point(px + vec2(s, 0));
+        let b = shade_point(px + vec2(0, s));
+        let da = a.xyz - p.xyz;
+        let db = b.xyz - p.xyz;
+        if a.w > 0.5 && (dot(side, side) == 0.0 || dot(da, da) < dot(side, side)) {
+            side = da * f32(s);
+        }
+        if b.w > 0.5 && (dot(up, up) == 0.0 || dot(db, db) < dot(up, up)) {
+            up = db * f32(s);
+        }
+    }
+    var n = cross(up, side);
+    if dot(n, n) < 1e-12 {
+        return vec4(1.0, z, 1.0, 1.0);
+    }
+    n = normalize(n);
+    if dot(n, p.xyz) > 0.0 {
+        n = -n;
+    }
+    let bayer = array<f32, 16>(0.0, 8.0, 2.0, 10.0, 12.0, 4.0, 14.0, 6.0, 3.0, 11.0, 1.0, 9.0, 15.0, 7.0, 13.0, 5.0);
+    let b = vec2<i32>(h.x & 3, h.y & 3);
+    AO_TURN = (bayer[b.x + b.y * 4] + 0.5) / 16.0;
+    let ao = screen_ao(p.xyz, n);
+    return vec4(ao, z, AO_SSS, 1.0);
+}
+
+// The screen shade's filter (Bliss's denoiser before its lighting's curve): the 4x4 half-size
+// pixels around (one whole turn pattern), each weighed by how near its depth lies to this one's,
+// so one surface's shade keeps off another's. r the shade, g the depth, b the second term
+// (`AO_SSS`).
+@fragment
+fn fs_screen_shade_blur(in: CloudOut) -> @location(0) vec4<f32> {
+    let raw = textures[u32(scene.screen_shade.y)];
+    let size = vec2<i32>(textureDimensions(raw));
+    let h = vec2<i32>(in.clip.xy);
+    let own = textureLoad(raw, h, 0);
+    if own.g <= 0.0 {
+        return own;
+    }
+    var sum = vec2(0.0);
+    var weight = 0.0;
+    for (var k = 0; k < rolled(16); k++) {
+        let t = textureLoad(raw, clamp(h + vec2(k % 4 - 1, k / 4 - 1), vec2(0), size - 1), 0);
+        let w = exp(-abs(t.g - own.g) / (0.03 * own.g + 0.03)) * select(0.0, 1.0, t.g > 0.0);
+        sum += t.rb * w;
+        weight += w;
+    }
+    let m = sum / max(weight, 1e-4);
+    return vec4(m.x, own.g, m.y, 1.0);
+}
+
 // What the look works out once a frame (`client::frame_look`), drawn before the world: the palette,
 // a member a texel (`look.wgsl`'s `palette`).
 @fragment
@@ -1516,14 +1709,14 @@ fn fs_frame_look(in: CloudOut) -> @location(0) vec4<f32> {
             return vec4(0.0);
         }
         let dir = atm_dir_of(in.clip.x, in.clip.y - 1.0);
-        return vec4(atm_sky(dir, normalize(scene.sun.xyz), normalize(scene.moon.xyz), scene.moon.w * smoothstep(0.0, -0.1, scene.sun.y)), 1.0);
+        return vec4(atm_sky(dir, normalize(scene.sun.xyz), moon_light_dir(), moon_strength() * smoothstep(0.0, -0.1, scene.sun.y)), 1.0);
     }
     let p = palette_made();
     // The land's sun and the sky's light from the same air as the sky, Bliss's (`land_sun`,
     // `land_ambient`), where the HDR chain draws the physical sky.
     let from_sky = land_from_sky();
     let sun = normalize(scene.sun.xyz);
-    let moon_k = scene.moon.w * mix(1.0, 0.12, smoothstep(0.5, 1.0, blood_moon()));
+    let moon_k = moon_strength() * mix(1.0, 0.12, smoothstep(0.5, 1.0, blood_moon()));
     switch u32(in.clip.x) {
         case 0u: { return vec4(p.zenith, 1.0); }
         case 1u: { return vec4(p.horizon, 1.0); }
@@ -1531,8 +1724,8 @@ fn fs_frame_look(in: CloudOut) -> @location(0) vec4<f32> {
         case 3u: { return vec4(select(p.sun, land_sun(sun, moon_k), from_sky), 1.0); }
         case 4u: {
             if from_sky {
-                let moon = normalize(scene.moon.xyz);
-                let sky_k = scene.moon.w * smoothstep(0.0, -0.1, scene.sun.y);
+                let moon = moon_light_dir();
+                let sky_k = moon_strength() * smoothstep(0.0, -0.1, scene.sun.y);
                 var mean = atm_mean(sun, moon, sky_k);
                 // In rain the average Bliss settles on (`atm_rain_mean`).
                 if rain_amount() > 0.0 {
@@ -1542,8 +1735,8 @@ fn fs_frame_look(in: CloudOut) -> @location(0) vec4<f32> {
                 var clear = vec3(0.0);
                 for (var i = 0; i < 9; i++) {
                     if i == ATM_MEAN_SKIP { continue; }
-                    let dir = atm_mean_dir(i, sun);
-                    let a = atm_march(dir, sun, moon, sky_k, atm_background(mean), 4, 2);
+                    let dir = atm_mean_look(i, sun);
+                    let a = atm_march(dir, sun, moon, sky_k, atm_background(mean), atm_mean_n(), atm_mean_nl());
                     wet[i] = atm_rain(a.light, dir, a.through, mean);
                     clear += wet[i];
                 }
@@ -1554,10 +1747,14 @@ fn fs_frame_look(in: CloudOut) -> @location(0) vec4<f32> {
                 // clear sky's light (the palette set here: this pass may not read its own target).
                 // Without them the land under rain and snow, and the caves, took the clear sky's
                 // blue (lkmxS1: dark blue snow at noon, blue cave stone, a blue rain vista).
-                if scene.frame_look.z > 0.5 {
-                    let s = sky[in.index];
-                    let k = mix(1.0, clamp(fantasy_opt(OPT_CHAIN_NIGHT), 0.0, 1.0), smoothstep(-0.04, -0.2, scene.sun.y));
-                    PAL = Palette(p.zenith * k, p.horizon * k, p.glow * k, land_sun(sun, moon_k), land_ambient(clear / 9.0));
+                // With the soft clouds off the looks are clear (`frame_look.z` 0: no clouds' entry), but the
+                // fog and the air still go over them, as Bliss's map runs GetVolumetricFog with its clouds
+                // off too. Ours had skipped the whole map then, and the land's night light lacked the haze's
+                // blue (cap3, 11-27: Bliss's Haze_amount 0 takes its land light from 1.86 5.41 28.9 to 2.53
+                // 6.80 23.0 e-3; ours did not move).
+                {
+                    // No night share here (`palette_now`): Bliss's night sky colours as marched.
+                    PAL = Palette(p.zenith, p.horizon, p.glow, land_sun(sun, moon_k), land_ambient(clear / 9.0));
                     PAL_READ = true;
                     // And the fog over both, as in Bliss's map (deferred.fsh: GetVolumetricFog 1024 blocks
                     // along each look, lit by the same sun and sky light as its clouds, its air by the
@@ -1578,7 +1775,10 @@ fn fs_frame_look(in: CloudOut) -> @location(0) vec4<f32> {
                     var cl: array<vec4<f32>, 9>;
                     for (var i = 0; i < 9; i++) {
                         if i == ATM_MEAN_SKIP { continue; }
-                        cl[i] = bc_clouds(atm_mean_dir(i, sun), BC_SKY_FAR, vec2(0.5), map_sun, ground);
+                        cl[i] = vec4(0.0, 0.0, 0.0, 1.0);
+                        if scene.frame_look.z > 0.5 {
+                            cl[i] = bc_clouds(atm_mean_dir(i, sun), BC_SKY_FAR, vec2(0.5), map_sun, ground);
+                        }
                         // Debug view 14: view 13's swatches with no clouds in this average (Bliss's capture 5
                         // has its cloud cover at 0), to set the clear sky's fill against Bliss's.
                         if look_debug() == 14u {
@@ -1592,7 +1792,12 @@ fn fs_frame_look(in: CloudOut) -> @location(0) vec4<f32> {
                     var per = vec3(0.0);
                     for (var i = 0; i < 9; i++) {
                         if i == ATM_MEAN_SKIP { continue; }
-                        let fog = fog_march_parts(atm_mean_dir(i, sun), 1024.0, 0.5, map_sun, ground, 1.0, false);
+                        // Lit as the screen's fog is, by the sky light at the eye (`eye_sky_k`): Bliss's map runs
+                        // the same GetVolumetricFog (deferred.fsh:292), whose fog and air take their sky light x
+                        // eyeBrightness^3 x 0.99 + 0.01 (overworld_fog.glsl:174, 240, 266). At 1 here, a cave mouth's
+                        // land light kept the open air's blue haze (icap, 11-27: icecave r:g:b 0.47 : 0.59 : 1, Bliss's
+                        // 0.74 : 0.93 : 1; at cherry_noon both 0.40-0.43 : 0.54-0.59 : 1).
+                        let fog = fog_march_parts(atm_mean_dir(i, sun), 1024.0, 0.5, map_sun, ground, eye_sky_k(), false);
                         // The sky and clouds dimmed by the air, then the fog over them (deferred.fsh: sky *=
                         // atmosphereAlpha before the fog; method only).
                         fixed += (wet[i] * cl[i].a + cl[i].rgb) * fog.air_grey * fog.through + fog.light;
@@ -1604,21 +1809,20 @@ fn fs_frame_look(in: CloudOut) -> @location(0) vec4<f32> {
                     }
                     return vec4(amb, 1.0);
                 }
-                return vec4(land_ambient(clear / 9.0), 1.0);
             }
             return vec4(p.ambient, 1.0);
         }
         // The clouds' and the fog's sky light: the sky straight down (Bliss's skyGroundCol / 30, `bc_ground_sky`; `bc_sky_read`).
         case 5u: {
             if from_sky {
-                let moon = normalize(scene.moon.xyz);
-                let sky_k = scene.moon.w * smoothstep(0.0, -0.1, scene.sun.y);
+                let moon = moon_light_dir();
+                let sky_k = moon_strength() * smoothstep(0.0, -0.1, scene.sun.y);
                 let mean = atm_mean(sun, moon, sky_k);
                 var clear = vec3(0.0);
                 for (var i = 0; i < 9; i++) {
                     if i == ATM_MEAN_SKIP { continue; }
-                    let dir = atm_mean_dir(i, sun);
-                    let a = atm_march(dir, sun, moon, sky_k, atm_background(mean), 4, 2);
+                    let dir = atm_mean_look(i, sun);
+                    let a = atm_march(dir, sun, moon, sky_k, atm_background(mean), atm_mean_n(), atm_mean_nl());
                     clear += atm_rain(a.light, dir, a.through, mean);
                 }
                 // In rain the average Bliss settles on (`atm_rain_mean`) lights it.
@@ -1637,14 +1841,14 @@ fn fs_frame_look(in: CloudOut) -> @location(0) vec4<f32> {
         // the sun's share is 6 less this).
         case 6u, 7u, 8u, 9u: {
             if from_sky && (look_debug() == 13u || look_debug() == 14u) {
-                let moon = normalize(scene.moon.xyz);
-                let sky_k = scene.moon.w * smoothstep(0.0, -0.1, scene.sun.y);
+                let moon = moon_light_dir();
+                let sky_k = moon_strength() * smoothstep(0.0, -0.1, scene.sun.y);
                 var mean = atm_mean(sun, moon, sky_k);
                 var clear = vec3(0.0);
                 for (var i = 0; i < 9; i++) {
                     if i == ATM_MEAN_SKIP { continue; }
-                    let dir = atm_mean_dir(i, sun);
-                    let a = atm_march(dir, sun, moon, sky_k, atm_background(mean), 4, 2);
+                    let dir = atm_mean_look(i, sun);
+                    let a = atm_march(dir, sun, moon, sky_k, atm_background(mean), atm_mean_n(), atm_mean_nl());
                     clear += atm_rain(a.light, dir, a.through, mean);
                 }
                 mean = select(clear / 9.0, atm_rain_mean(sun, moon, sky_k), rain_amount() > 0.0);
@@ -1687,7 +1891,10 @@ fn fs_cloud_shadow(in: CloudOut) -> @location(0) vec4<f32> {
     let low = soft_low(s);
     let mid = low + thick * 0.5;
     let l = light_dir();
-    if !open_sky() || l.y < 0.03 {
+    // Where the land is lit from the physical sky nothing reads this map (`cloud_shadow` works
+    // Bliss's out per pixel, `bc_shadow`): open, without marching the old clouds (gap table
+    // extras, 11-26).
+    if !open_sky() || l.y < 0.03 || land_from_sky() {
         return vec4(1.0, mid, 0.0, 1.0);
     }
     let q = (in.clip.xy / scene.cloud_shadow.y - 0.5) * CLOUD_SHADOW_SPAN;

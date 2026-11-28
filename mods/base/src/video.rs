@@ -32,6 +32,8 @@ pub static FX_FAR_AO: Config<i32> = Config::named("fx_far_ao");
 /// the engine logs "no such effect" and the row changes nothing.
 pub static FX_VOLUME: Config<i32> = Config::named("fx_volume");
 pub static FX_SHAFTS: Config<i32> = Config::named("fx_shafts");
+/// Depth of field (the pack's `dof` effect, Bliss's method): 0 off, 1 low (fewer taps), 2 on.
+pub static FX_DOF: Config<i32> = Config::named("fx_dof");
 pub static FX_BLOOM: Config<i32> = Config::named("fx_bloom");
 
 static RENDER_SCALE: Config<f32> = Config::named("core:render_scale");
@@ -39,6 +41,11 @@ static RENDER_SCALE: Config<f32> = Config::named("core:render_scale");
 static UPSCALER: Config<i32> = Config::named("core:upscaler");
 static SHADOWS: Config<i32> = Config::named("core:shadows");
 static SHADOW_SIZE: Config<i32> = Config::named("core:shadow_size");
+/// The near sun shadows bent toward the player, Bliss's (`core:shadow_warp`): 1 on, 0 the flat map.
+static SHADOW_WARP: Config<i32> = Config::named("core:shadow_warp");
+/// Pixels each way one soft-cloud trace pixel stands for (`core:cloud_res`): 2 half, 1 full (Bliss's
+/// one ray per pixel, its VL_RENDER_RESOLUTION 1.0).
+static CLOUD_RES: Config<i32> = Config::named("core:cloud_res");
 static VIEW: Config<i32> = Config::named("core:view_distance");
 static LOD: Config<i32> = Config::named("core:lod_distance");
 static VSYNC: Config<bool> = Config::named("core:vsync");
@@ -451,13 +458,15 @@ const FEATURES: [Feature; 7] = [
     // on"), soft-edged from Max; at Ultra on any GPU that traces rays.
     Feature {
         key: "shadow_quality",
-        parts: &["shadows", "shadow_size", "shadow_reach", "contact", "rt_shadows"],
+        // shadow_warp: Bliss's bent near map from Low up (its far-face darkening fixed in 58187c200;
+        // PC run w2, 11-26: coast dE 18.3 on against 18.7 off).
+        parts: &["shadows", "shadow_size", "shadow_reach", "contact", "rt_shadows", "shadow_warp"],
         steps: [
-            &[1.0, 1024.0, 64.0, 1.0, 0.0],
-            &[1.0, 1024.0, 96.0, 1.0, 0.0],
-            &[2.0, 2048.0, 128.0, 1.0, 1.0],
-            &[2.0, 4096.0, 128.0, 2.0, 2.0],
-            &[2.0, 4096.0, 128.0, 2.0, 2.0],
+            &[1.0, 1024.0, 64.0, 1.0, 0.0, 0.0],
+            &[1.0, 1024.0, 96.0, 1.0, 0.0, 1.0],
+            &[2.0, 2048.0, 128.0, 1.0, 1.0, 1.0],
+            &[2.0, 4096.0, 128.0, 2.0, 2.0, 1.0],
+            &[2.0, 4096.0, 128.0, 2.0, 2.0, 1.0],
         ],
     },
     // Reflections on water and glass: the screen's, low or full; traced from High on an RTX card,
@@ -475,11 +484,18 @@ const FEATURES: [Feature; 7] = [
     },
     // The far shade from the sky between far crowns and at the foot of far steps.
     Feature { key: "shade_quality", parts: &["far_ao"], steps: [&[1.0], &[1.0], &[2.0], &[2.0], &[2.0]] },
-    // Bloom: its glow's levels, four (1) or six (2) (Look, 11-24).
-    Feature { key: "bloom_quality", parts: &["bloom_levels"], steps: [&[1.0], &[1.0], &[1.0], &[2.0], &[2.0]] },
+    // Bloom: its glow's levels, four (1) or eight (2) (Look, 11-24; eight as Bliss's reach, 11-26),
+    // and the depth of field, low or on.
+    Feature { key: "bloom_quality", parts: &["bloom_levels", "dof"], steps: [&[1.0, 1.0], &[1.0, 1.0], &[1.0, 2.0], &[2.0, 2.0], &[2.0, 2.0]] },
     // The screen effects' half-size parts (1) or every effect at full size (0): a cost row, which
-    // the benches may move (Look, 11-24).
-    Feature { key: "effect_quality", parts: &["effect_detail"], steps: [&[1.0], &[1.0], &[0.0], &[0.0], &[0.0]] },
+    // the benches may move (Look, 11-24). With them the soft clouds' trace, half size each way (2)
+    // or one ray per pixel (1) at Max and Ultra, as Bliss's (gap table "March resolution", 11-26:
+    // half size softened their edges and grain into a 2 x 2 box after TAA).
+    Feature {
+        key: "effect_quality",
+        parts: &["effect_detail", "cloud_res"],
+        steps: [&[1.0, 2.0], &[1.0, 2.0], &[0.0, 2.0], &[0.0, 1.0], &[0.0, 1.0]],
+    },
     // Material maps (LabPBR `_n`/`_s`; Ronald, 11-27: bumps and roughness "allows for cooler 3d
     // blocks, parallax effect etc"): normal maps and the shine on in every preset; parallax off at
     // Low and Medium, then low, high, ultra. Costs nothing where no texture has the maps.
@@ -908,7 +924,7 @@ fn row_ui(ui: &mut Ui, rows: &'static [Row], i: usize, step: fn(usize, i32)) {
 /// Players see the features' rows instead (Ronald, 11-24: the tuning "is more for developer
 /// things"). Traced shadows, reflections and the path tracer's denoiser only where the GPU traces
 /// rays (`traced`).
-const PARTS: [Row; 36] = [
+const PARTS: [Row; 39] = [
     Row {
         key: "shadows",
         values: &[0.0, 1.0, 2.0],
@@ -926,6 +942,14 @@ const PARTS: [Row; 36] = [
         shown: |v| ("blocks".into(), v as i64),
     },
     Row { key: "contact", values: &[0.0, 1.0, 2.0], get: || FX_CONTACT.get() as f64, set: |v| FX_CONTACT.set(v as i32), shown: off_low_on },
+    // The near shadow map bent toward the player (Bliss's): sharper shadows at the feet, 128 blocks.
+    Row {
+        key: "shadow_warp",
+        values: &[0.0, 1.0],
+        get: || SHADOW_WARP.get() as f64,
+        set: |v| SHADOW_WARP.set(v as i32),
+        shown: |v| word(["off", "on"][(v as usize).min(1)]),
+    },
     Row {
         key: "rt_shadows",
         // Ultra: soft edges from more rays a pixel (with TAA), about three times the cost.
@@ -961,6 +985,8 @@ const PARTS: [Row; 36] = [
         shown: |v| word(["off", "on", "ultra"][(v as usize).min(2)]),
     },
     Row { key: "shafts", values: &[0.0, 1.0, 2.0], get: || FX_SHAFTS.get() as f64, set: |v| FX_SHAFTS.set(v as i32), shown: off_low_on },
+    // Depth of field as Bliss's (Ronald's profile has it on): focused on the middle of the view.
+    Row { key: "dof", values: &[0.0, 1.0, 2.0], get: || FX_DOF.get() as f64, set: |v| FX_DOF.set(v as i32), shown: off_low_on },
     // The far shade from the sky in the gaps between far crowns and at the foot of far steps
     // (Look, 11-06: Bliss's shading with distance, our own code).
     Row { key: "far_ao", values: &[0.0, 1.0, 2.0], get: || FX_FAR_AO.get() as f64, set: |v| FX_FAR_AO.set(v as i32), shown: off_low_on },
@@ -986,6 +1012,13 @@ const PARTS: [Row; 36] = [
         get: || POST_LOW.get() as u8 as f64,
         set: |v| POST_LOW.set(v > 0.0),
         shown: |v| word(if v > 0.0 { "half" } else { "full" }),
+    },
+    Row {
+        key: "cloud_res",
+        values: &[2.0, 1.0],
+        get: || CLOUD_RES.get() as f64,
+        set: |v| CLOUD_RES.set(v as i32),
+        shown: |v| word(if v > 1.0 { "half" } else { "full" }),
     },
     Row { key: "hdr", values: &[0.0, 1.0], get: || HDR_WORLD.get() as u8 as f64, set: |v| HDR_WORLD.set(v > 0.0), shown: off_on },
     Row {
@@ -1244,13 +1277,16 @@ pub(crate) fn measured_rows(tab: crate::video_costs::Tab) -> Vec<crate::video_co
             let mut keys = vec![
                 ("shadows", 0.6),
                 ("contact", 0.4),
+                ("shadow_warp", 0.6),
                 ("reflect", 0.4),
                 ("volume", 0.4),
                 ("mist_volume", 0.6),
                 ("shafts", 0.4),
                 ("far_ao", 0.4),
                 ("bloom_levels", 0.4),
+                ("dof", 0.4),
                 ("effect_detail", 0.4),
+                ("cloud_res", 0.6),
             ];
             if GPU_RAY_QUERY.get() {
                 // A new world shader each change, and its scene.
@@ -1342,6 +1378,7 @@ pub fn register(r: &mut Registry) {
     // says otherwise; off on the Low preset until the Mac's Retina numbers are in.
     crate::developer::video(r.config(&FX_VOLUME).int(1, 0, 2));
     crate::developer::video(r.config(&FX_SHAFTS).int(1, 0, 2));
+    crate::developer::video(r.config(&FX_DOF).int(2, 0, 2));
     crate::developer::video(r.config(&DEFAULTS).int(0, 0, 9));
     crate::developer::video(r.config(&FX_BLOOM).int(1, 0, 2));
     // Fantasy: Subtle's values by default (Research round 17; the master defaults to Subtle).

@@ -1,0 +1,1447 @@
+//! Minecraft's building set: full cubes an imported Minecraft world builds with that the game had no
+//! block for (Ronald, 11-26: "we can add missing blocks no problem"; the list and its batches:
+//! `notes/crew/plans/rtx-parity-blocks.md`, batch 1). Each block keeps Minecraft's name, so the import
+//! takes it as itself (`mcimport::map::block`: our block of the same name first). Textures are
+//! placeholders until the block-textures pipeline paints ours (Minecraft's own only in the local
+//! test pack). No recipes or worldgen yet: they come in imported worlds and the creative tabs.
+
+use weft_sdk::*;
+
+/// The sixteen dye colours, in Minecraft's order.
+pub const DYES: [&str; 16] = [
+    "white",
+    "orange",
+    "magenta",
+    "light_blue",
+    "yellow",
+    "lime",
+    "pink",
+    "gray",
+    "light_gray",
+    "cyan",
+    "purple",
+    "blue",
+    "brown",
+    "green",
+    "red",
+    "black",
+];
+
+/// A cube of the set: its name, sound group, hardness and how it draws.
+#[derive(Clone, Copy)]
+pub struct Cube {
+    pub name: &'static str,
+    pub sound: &'static str,
+    pub hardness: f32,
+    pub look: Look,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Look {
+    Solid,
+    /// Holes (copper grates).
+    Cutout,
+    /// Gives light, 0-15.
+    Light(u8),
+    /// Falls like sand (concrete powder).
+    Falling,
+}
+
+const fn c(name: &'static str, sound: &'static str, hardness: f32, look: Look) -> Cube {
+    Cube { name, sound, hardness, look }
+}
+
+use Look::*;
+
+/// The set's single blocks (the dye colours' sets are in `dyed`).
+pub const CUBES: &[Cube] = &[
+    // tuff
+    c("tuff", "stone", 1.5, Solid),
+    c("polished_tuff", "stone", 1.5, Solid),
+    c("chiseled_tuff", "stone", 1.5, Solid),
+    c("tuff_bricks", "stone", 1.5, Solid),
+    c("chiseled_tuff_bricks", "stone", 1.5, Solid),
+    // deepslate
+    c("deepslate", "stone", 3.0, Solid),
+    c("polished_deepslate", "stone", 3.5, Solid),
+    c("chiseled_deepslate", "stone", 3.5, Solid),
+    c("deepslate_bricks", "stone", 3.5, Solid),
+    c("cracked_deepslate_bricks", "stone", 3.5, Solid),
+    c("deepslate_tiles", "stone", 3.5, Solid),
+    c("cracked_deepslate_tiles", "stone", 3.5, Solid),
+    c("reinforced_deepslate", "stone", 55.0, Solid),
+    // stone and bricks
+    c("chiseled_stone_bricks", "stone", 1.5, Solid),
+    // The comparison set (`COMPARISON_SET`), may be removed later: the RTX demo's views had them as
+    // stone, dirt or our glacier ice (d37's import without the test package).
+    c("andesite", "stone", 1.5, Solid),
+    c("diorite", "stone", 1.5, Solid),
+    c("polished_diorite", "stone", 1.5, Solid),
+    c("calcite", "stone", 0.75, Solid),
+    c("smooth_basalt", "stone", 1.25, Solid),
+    c("dripstone_block", "stone", 1.5, Solid),
+    c("rooted_dirt", "gravel", 0.5, Solid),
+    c("mud", "gravel", 0.5, Solid),
+    c("packed_ice", "glass", 0.5, Solid),
+    c("blue_ice", "glass", 2.8, Solid),
+    // Batch 4's working blocks, as plain blocks for imported worlds (they do nothing yet).
+    c("sculk_catalyst", "stone", 3.0, Light(6)),
+    c("barrel", "wood", 2.5, Solid),
+    c("spawner", "metal", 5.0, Cutout),
+    c("vault", "metal", 50.0, Cutout),
+    c("trial_spawner", "metal", 50.0, Cutout),
+    // Batch 3's materials: what Minecraft's stairs, slabs and walls are made of that we lacked.
+    c("mossy_stone_bricks", "stone", 1.5, Solid),
+    c("cracked_stone_bricks", "stone", 1.5, Solid),
+    c("smooth_stone", "stone", 2.0, Solid),
+    c("cobbled_deepslate", "stone", 3.5, Solid),
+    c("smooth_sandstone", "stone", 2.0, Solid),
+    c("quartz_block", "stone", 0.8, Solid),
+    c("mud_bricks", "stone", 1.5, Solid),
+    c("end_stone", "stone", 3.0, Solid),
+    c("bone_block", "stone", 2.0, Solid),
+    c("polished_basalt", "stone", 1.25, Solid),
+    c("blackstone", "stone", 1.5, Solid),
+    c("polished_blackstone", "stone", 2.0, Solid),
+    c("polished_blackstone_bricks", "stone", 1.5, Solid),
+    c("gilded_blackstone", "stone", 1.5, Solid),
+    // quartz
+    c("smooth_quartz", "stone", 2.0, Solid),
+    c("quartz_bricks", "stone", 0.8, Solid),
+    c("chiseled_quartz_block", "stone", 0.8, Solid),
+    // prismarine
+    c("prismarine", "stone", 1.5, Solid),
+    c("prismarine_bricks", "stone", 1.5, Solid),
+    c("dark_prismarine", "stone", 1.5, Solid),
+    c("sea_lantern", "glass", 0.3, Light(15)),
+    // sculk and amethyst
+    c("sculk", "mud", 0.2, Solid),
+    c("amethyst_block", "glass", 1.5, Solid),
+    c("budding_amethyst", "glass", 1.5, Solid),
+    // ores and stores
+    c("lapis_ore", "stone", 3.0, Solid),
+    c("deepslate_lapis_ore", "stone", 4.5, Solid),
+    c("emerald_ore", "stone", 3.0, Solid),
+    c("deepslate_emerald_ore", "stone", 4.5, Solid),
+    c("lapis_block", "stone", 3.0, Solid),
+    c("emerald_block", "metal", 5.0, Solid),
+    c("raw_copper_block", "stone", 5.0, Solid),
+    c("raw_gold_block", "stone", 5.0, Solid),
+    c("netherite_block", "metal", 50.0, Solid),
+    // copper by age (wax is only Minecraft's: its waxed blocks import as these)
+    c("cut_copper", "metal", 3.0, Solid),
+    c("chiseled_copper", "metal", 3.0, Solid),
+    c("copper_grate", "metal", 3.0, Cutout),
+    c("exposed_copper", "metal", 3.0, Solid),
+    c("exposed_cut_copper", "metal", 3.0, Solid),
+    c("exposed_chiseled_copper", "metal", 3.0, Solid),
+    c("exposed_copper_grate", "metal", 3.0, Cutout),
+    c("weathered_copper", "metal", 3.0, Solid),
+    c("weathered_cut_copper", "metal", 3.0, Solid),
+    c("weathered_chiseled_copper", "metal", 3.0, Solid),
+    c("weathered_copper_grate", "metal", 3.0, Cutout),
+    c("oxidized_copper", "metal", 3.0, Solid),
+    c("oxidized_cut_copper", "metal", 3.0, Solid),
+    c("oxidized_chiseled_copper", "metal", 3.0, Solid),
+    c("oxidized_copper_grate", "metal", 3.0, Cutout),
+    // living and soft
+    c("shroomlight", "wood", 1.0, Light(15)),
+    c("ochre_froglight", "wood", 0.3, Light(15)),
+    c("verdant_froglight", "wood", 0.3, Light(15)),
+    c("pearlescent_froglight", "wood", 0.3, Light(15)),
+    c("bamboo_block", "wood", 2.0, Solid),
+    c("soul_sand", "sand", 0.5, Solid),
+    c("sponge", "grass", 0.6, Solid),
+    c("red_mushroom_block", "wood", 0.2, Solid),
+    c("brown_mushroom_block", "wood", 0.2, Solid),
+    c("mushroom_stem", "wood", 0.2, Solid),
+    c("wet_sponge", "grass", 0.6, Solid),
+    // Batch 7's plain ones: a note block, mangrove roots (open between), tables, nether bricks.
+    c("note_block", "wood", 0.8, Solid),
+    c("mangrove_roots", "wood", 0.7, Cutout),
+    c("cartography_table", "wood", 2.5, Solid),
+    c("smithing_table", "wood", 2.5, Solid),
+    c("nether_bricks", "stone", 2.0, Solid),
+    // Batch 8: Minecraft's coral blocks base lacked (brain's is base's own), dead ones, and more.
+    c("tube_coral_block", "stone", 1.5, Solid),
+    c("bubble_coral_block", "stone", 1.5, Solid),
+    c("fire_coral_block", "stone", 1.5, Solid),
+    c("horn_coral_block", "stone", 1.5, Solid),
+    c("dead_tube_coral_block", "stone", 1.5, Solid),
+    c("dead_brain_coral_block", "stone", 1.5, Solid),
+    c("dead_bubble_coral_block", "stone", 1.5, Solid),
+    c("dead_fire_coral_block", "stone", 1.5, Solid),
+    c("dead_horn_coral_block", "stone", 1.5, Solid),
+    c("chiseled_sandstone", "stone", 0.8, Solid),
+    c("beehive", "wood", 0.6, Solid),
+    // Batch 9: what still came in as stone (Bliss parity's list, 11-26).
+    c("command_block", "metal", 50.0, Solid),
+    c("repeating_command_block", "metal", 50.0, Solid),
+    c("chain_command_block", "metal", 50.0, Solid),
+    c("target", "grass", 0.5, Solid),
+    // Batch 10.
+    c("bee_nest", "wood", 0.3, Solid),
+    c("lodestone", "stone", 3.5, Solid),
+];
+
+/// The dye colours' sets: `<colour>_<kind>` for each kind. Red, green and blue stained glass are
+/// base's own already (`blocks.rs`, with their light filters).
+pub const DYED: &[Cube] = &[
+    c("wool", "cloth", 0.8, Solid),
+    c("concrete", "stone", 1.8, Solid),
+    c("concrete_powder", "sand", 0.5, Falling),
+    c("terracotta", "stone", 1.25, Solid),
+    c("glazed_terracotta", "stone", 1.4, Solid),
+    c("stained_glass", "glass", 0.3, Solid),
+];
+
+/// Every block name of the set, the dyed ones included.
+pub fn names() -> Vec<String> {
+    let mut out: Vec<String> = CUBES.iter().map(|c| c.name.to_string()).collect();
+    for kind in DYED {
+        for dye in DYES {
+            if kind.name == "stained_glass" && matches!(dye, "red" | "green" | "blue") {
+                continue;
+            }
+            out.push(format!("{dye}_{}", kind.name));
+        }
+    }
+    out
+}
+
+fn add(r: &mut Registry, name: String, cube: &Cube) {
+    let glass = cube.name == "stained_glass";
+    let b = r
+        .block(Block::generated(name))
+        .sound_group(cube.sound)
+        .hardness(cube.hardness);
+    let b = if cube.sound == "cloth" { b } else { b.mined_by("pickaxe", 0) };
+    let b = match cube.look {
+        Solid if glass => b.signal_blocker().translucent().cull_same().drops_nothing(),
+        Solid => b,
+        Cutout => b.cutout(),
+        Light(l) => b.light(l),
+        Falling => b.falling(),
+    };
+    b.tab(if glass || cube.sound == "cloth" { &crate::tabs::COLORED } else { &crate::tabs::BUILDING });
+}
+
+/// Minecraft's woods the game lacked (Ronald, 11-26: "Yes, own blocks"): a log and its stripped
+/// twin, planks (in stairs, slabs and the other shapes, `#has_shapes`, and fences and gates,
+/// `fences::WOODS`) and leaves, as base's own woods are made (`blocks.rs`), their leaves dropping
+/// the plain sapling. No tree of them grows in our worlds yet: imported worlds and the creative
+/// tabs only. Placeholder textures until our art is approved.
+pub const WOODS: [&str; 3] = ["jungle", "dark_oak", "mangrove"];
+/// Azalea's leaves only (Minecraft's azalea tree has an oak trunk), drawn in their own colours.
+pub const AZALEA_LEAVES: [&str; 2] = ["azalea", "flowering_azalea"];
+/// Minecraft's cherry leaves (the comparison set, `COMPARISON_SET`, may be removed later): pink all
+/// year and untinted, as Minecraft's are. Ours (`base:cherry_leaves`) bloom only in spring, so the RTX
+/// demo's cherry crown came out green in our summer scripts (d38). Drawn in `cherry_leaves`, our
+/// blossom's art (Minecraft's in the comparison's local pack); it never grows anywhere.
+pub const MC_CHERRY_LEAVES: &str = "mc_cherry_leaves";
+
+/// Every block `woods` makes (the shapes come from `#has_shapes` and `fences.rs`).
+pub fn wood_names() -> Vec<String> {
+    let mut out = Vec::new();
+    for w in WOODS {
+        out.extend([format!("{w}_log"), format!("stripped_{w}_log"), format!("{w}_planks"), format!("{w}_leaves")]);
+    }
+    out.extend(AZALEA_LEAVES.iter().map(|a| format!("{a}_leaves")));
+    out.push(MC_CHERRY_LEAVES.into());
+    out
+}
+
+fn woods(r: &mut Registry) {
+    for w in WOODS {
+        crate::blocks::log(r, Block::generated(format!("{w}_log")), w, &format!("{w}_leaves"), None);
+        crate::blocks::planks(r, Block::generated(format!("{w}_planks")), w);
+        crate::blocks::leaves(r, Block::generated(format!("{w}_leaves")), &format!("leaves_{w}"), "sapling", None);
+    }
+    for a in AZALEA_LEAVES {
+        crate::blocks::leaves(r, Block::generated(format!("{a}_leaves")), &format!("leaves_{a}"), "sapling", None);
+    }
+    crate::blocks::leaves(r, Block::generated(MC_CHERRY_LEAVES.into()), "cherry_leaves", "sapling", None);
+}
+
+/// Minecraft's stairs and slabs (batch 3): these come in base's shapes too (`#has_shapes`: stairs,
+/// slabs, vertical slabs, beams, eighths), base's own stones and woods already do.
+pub const SHAPE_MATERIALS: &[&str] = &[
+    "base:acacia_planks",
+    "base:tuff",
+    "base:polished_tuff",
+    "base:tuff_bricks",
+    "base:deepslate_bricks",
+    "base:deepslate_tiles",
+    "base:polished_deepslate",
+    "base:cobbled_deepslate",
+    "base:cut_copper",
+    "base:exposed_cut_copper",
+    "base:weathered_cut_copper",
+    "base:oxidized_cut_copper",
+    "base:mud_bricks",
+    "base:blackstone",
+    "base:polished_blackstone",
+    "base:polished_blackstone_bricks",
+    "base:smooth_quartz",
+    "base:quartz_block",
+    "base:smooth_sandstone",
+    "base:smooth_stone",
+    "base:mossy_stone_bricks",
+    "base:red_sandstone",
+    "base:prismarine",
+    "base:prismarine_bricks",
+    "base:dark_prismarine",
+];
+
+/// Minecraft's walls (batch 3), of these: `<material>_wall`, a post and arms to the walls and
+/// solid blocks beside it, as base's fences join.
+pub const WALL_MATERIALS: &[&str] = &[
+    "base:stone",
+    "base:cobblestone",
+    "base:mossy_cobblestone",
+    "base:stone_bricks",
+    "base:mossy_stone_bricks",
+    "base:bricks",
+    "base:sandstone",
+    "base:red_sandstone",
+    "base:mud_bricks",
+    "base:tuff",
+    "base:polished_tuff",
+    "base:tuff_bricks",
+    "base:cobbled_deepslate",
+    "base:polished_deepslate",
+    "base:deepslate_bricks",
+    "base:deepslate_tiles",
+    "base:blackstone",
+    "base:polished_blackstone",
+    "base:polished_blackstone_bricks",
+    "base:prismarine",
+    // The comparison set (`COMPARISON_SET`), may be removed later.
+    "base:andesite",
+];
+
+fn walls(r: &mut Registry) {
+    r.tag("has_shapes", SHAPE_MATERIALS);
+    r.tag("has_walls", WALL_MATERIALS);
+    r.shapes_of("wall", "#has_walls", "_wall")
+        .tag("walls")
+        .tag("wall_joins")
+        .shares_cell_with("#water")
+        .joins(Facings::HORIZONTAL, "#wall_joins")
+        .states(|p, s| {
+            let mut s = s.model_box([4.0, 0.0, 4.0], [12.0, 16.0, 12.0]);
+            for (side, min, max) in [
+                ("north", [5.0, 0.0, 0.0], [11.0, 14.0, 4.0]),
+                ("south", [5.0, 0.0, 12.0], [11.0, 14.0, 16.0]),
+                ("west", [0.0, 0.0, 5.0], [4.0, 14.0, 11.0]),
+                ("east", [12.0, 0.0, 5.0], [16.0, 14.0, 11.0]),
+            ] {
+                if p.is(side, "true") {
+                    s = s.model_box(min, max);
+                }
+            }
+            s
+        })
+        .tab(&crate::tabs::BUILDING);
+}
+
+/// Minecraft's copper bulbs (batch 4), by age: a lamp, `lit` or not, dimmer as it ages (15, 12, 8,
+/// 4). Waxed ones import as these.
+pub const BULBS: [(&str, u8); 4] = [("", 15), ("exposed_", 12), ("weathered_", 8), ("oxidized_", 4)];
+
+pub fn bulb_names() -> Vec<String> {
+    BULBS
+        .iter()
+        .map(|(age, _)| format!("{age}copper_bulb"))
+        .collect()
+}
+
+fn bulbs(r: &mut Registry) {
+    for (age, light) in BULBS {
+        let name = format!("{age}copper_bulb");
+        let (off, on): (&'static str, &'static str) = (leak(name.clone()), leak(format!("{name}_lit")));
+        r.block(Block::generated(name))
+            .sound_group("metal")
+            .hardness(3.0)
+            .mined_by("pickaxe", 0)
+            .prop("lit", ["false", "true"])
+            .states(move |p, s| if p.is("lit", "true") { s.texture(on).light(light) } else { s.texture(off) })
+            .tab(&crate::tabs::BUILDING);
+    }
+}
+
+/// Minecraft's trapdoors (batch 4): of the woods, drawn in their planks, and of copper by age.
+/// `half` top or bottom, `open` against the side it faces away from, as Minecraft's.
+pub const TRAPDOOR_WOODS: [&str; 7] = ["oak", "spruce", "birch", "jungle", "acacia", "dark_oak", "mangrove"];
+
+pub fn trapdoor_names() -> Vec<String> {
+    let mut out: Vec<String> = TRAPDOOR_WOODS
+        .iter()
+        .map(|w| format!("{w}_trapdoor"))
+        .collect();
+    out.extend(BULBS.iter().map(|(age, _)| format!("{age}copper_trapdoor")));
+    out
+}
+
+fn trapdoors(r: &mut Registry) {
+    let mut kinds: Vec<(String, String, &str)> = TRAPDOOR_WOODS
+        .iter()
+        .map(|w| (format!("{w}_trapdoor"), format!("planks_{w}"), "wood"))
+        .collect();
+    kinds.extend(
+        BULBS
+            .iter()
+            .map(|(age, _)| (format!("{age}copper_trapdoor"), format!("{age}copper_trapdoor"), "metal")),
+    );
+    for (name, texture, sound) in kinds {
+        r.block(Block::generated(name))
+            .sound_group(sound)
+            .texture(&texture)
+            .hardness(3.0)
+            .cutout()
+            .not_solid()
+            .shares_cell_with("#water")
+            .facing(Facings::HORIZONTAL, Toward::Player)
+            .prop("half", ["bottom", "top"])
+            .prop("open", ["false", "true"])
+            .states(|p, s| {
+                if p.is("open", "true") {
+                    // Up against the side behind it (written facing north, `.facing` turns it).
+                    s.model_box([0.0, 0.0, 13.0], [16.0, 16.0, 16.0])
+                } else if p.is("half", "top") {
+                    s.model_box([0.0, 13.0, 0.0], [16.0, 16.0, 16.0])
+                } else {
+                    s.model_box([0.0, 0.0, 0.0], [16.0, 3.0, 16.0])
+                }
+            })
+            .tab(&crate::tabs::BUILDING);
+    }
+}
+
+/// Minecraft's rail (batch 4: 18,699 in the RTX demo world), its `shape` Minecraft's own so an
+/// imported rail keeps it: flat straight and curved pieces (`rail`, `rail_corner`), and slopes one
+/// block up toward the side named. Powered, detector and activator rails import as it for now. No
+/// carts ride it yet: a block to see.
+pub const RAIL_SHAPES: [&str; 10] = [
+    "north_south",
+    "east_west",
+    "ascending_east",
+    "ascending_west",
+    "ascending_north",
+    "ascending_south",
+    "south_east",
+    "south_west",
+    "north_west",
+    "north_east",
+];
+
+fn rails(r: &mut Registry) {
+    const NO: (&str, [f32; 4]) = ("", abi::UV_NO_FACE);
+    r.block(Block::generated("rail".to_string()))
+        .sound_group("metal")
+        .hardness(0.7)
+        .cutout()
+        .not_solid()
+        .prop("shape", RAIL_SHAPES)
+        .states(|p, s| {
+            let shape = p.get("shape");
+            // Everything is drawn running north and south (a curve from south to east, as
+            // Minecraft's picture is), then turned the way its shape goes.
+            let (front, texture) = match shape {
+                "north_south" | "ascending_north" | "south_east" => (Dir::North, if shape == "south_east" { "rail_corner" } else { "rail" }),
+                "east_west" | "ascending_east" | "south_west" => (Dir::East, if shape == "south_west" { "rail_corner" } else { "rail" }),
+                "ascending_south" | "north_west" => (Dir::South, if shape == "north_west" { "rail_corner" } else { "rail" }),
+                _ => (Dir::West, if shape == "north_east" { "rail_corner" } else { "rail" }),
+            };
+            let top = (texture, [0.0, 0.0, 16.0, 16.0]);
+            let s = if shape.starts_with("ascending") {
+                // A plank of rail 16 * sqrt 2 long through the cell's middle, tipped 45 degrees so
+                // its north end is a block up.
+                s.model_box_faces([0.0, 7.95, -3.31], [16.0, 8.0, 19.31], [NO, NO, NO, top, NO, NO])
+                    .tilted([8.0, 8.0, 8.0], Dir::East, 45.0)
+            } else {
+                s.model_box_faces([0.0, 0.0, 0.0], [16.0, 1.0, 16.0], [NO, NO, NO, top, NO, NO])
+            };
+            s.hitbox([0.0, 0.0, 0.0], [16.0, 2.0, 16.0])
+                .orientation(Orientation::new(Dir::Down, front))
+        })
+        .texture("rail")
+        .tab(&crate::tabs::BUILDING);
+}
+
+/// Batch 5, Minecraft's corals the RTX demo world grows (about 10,000 plants and fans that were
+/// water): `<kind>_coral` (a crossed plant), `<kind>_coral_fan` (on the floor) and
+/// `<kind>_coral_wall_fan` (on a wall, `facing` away from it), standing in water like kelp
+/// (`shares_cell_with`). Dead ones are not here yet.
+pub const CORALS: [&str; 5] = ["tube", "brain", "bubble", "fire", "horn"];
+
+pub fn coral_names() -> Vec<String> {
+    CORALS
+        .iter()
+        .flat_map(|k| [format!("{k}_coral"), format!("{k}_coral_fan"), format!("{k}_coral_wall_fan")])
+        .collect()
+}
+
+/// Batch 5: the sea's and the lush caves' small plants: corals, sea pickles (a light of 6 to 15
+/// by how many, as Minecraft's in water), big dripleaf (a leaf to stand on, on its stem), small
+/// dripleaf, and cocoa pods on a jungle log (`age`, `facing` toward the log).
+fn sea_and_caves(r: &mut Registry) {
+    const NO: (&str, [f32; 4]) = ("", abi::UV_NO_FACE);
+    for k in CORALS {
+        for (name, texture) in [(format!("{k}_coral"), format!("{k}_coral")), (format!("{k}_coral_fan"), format!("{k}_coral_fan"))] {
+            r.block(Block::generated(name))
+                .plant()
+                .texture(&texture)
+                .shares_cell_with("#water")
+                .sound_group("grass")
+                .tab(&crate::tabs::NATURAL);
+        }
+        // A fan tipped up from the wall behind it (written facing north: the wall is south).
+        let fan = leak(format!("{k}_coral_fan"));
+        r.block(Block::generated(format!("{k}_coral_wall_fan")))
+            .not_solid()
+            .cutout()
+            .hardness(0.0)
+            .texture(fan)
+            .shares_cell_with("#water")
+            .sound_group("grass")
+            .facing(Facings::HORIZONTAL, Toward::Face)
+            .states(move |_, s| {
+                let face = (fan, [0.0, 0.0, 16.0, 16.0]);
+                s.model_box_faces([0.0, 7.95, 0.0], [16.0, 8.0, 16.0], [NO, NO, face, face, NO, NO])
+                    .tilted([8.0, 8.0, 16.0], Dir::East, 22.5)
+                    .hitbox([2.0, 4.0, 5.0], [14.0, 12.0, 16.0])
+            })
+            .tab(&crate::tabs::NATURAL);
+    }
+    r.block(Block::generated("sea_pickle".to_string()))
+        .not_solid()
+        .cutout()
+        .hardness(0.0)
+        .shares_cell_with("#water")
+        .sound_group("grass")
+        .prop("pickles", ["1", "2", "3", "4"])
+        .states(|p, s| {
+            let spots = [([6.0, 0.0, 6.0], [10.0, 6.0, 10.0]), ([2.0, 0.0, 2.0], [6.0, 4.0, 6.0]), ([10.0, 0.0, 9.0], [14.0, 6.0, 13.0]), ([3.0, 0.0, 10.0], [7.0, 7.0, 14.0])];
+            let n: usize = p.get("pickles").parse().unwrap_or(1);
+            let s = spots[..n].iter().fold(s, |s, (min, max)| s.model_box(*min, *max));
+            s.light([6, 9, 12, 15][n - 1])
+        })
+        .tab(&crate::tabs::NATURAL);
+    r.block(Block::generated("big_dripleaf".to_string()))
+        .sound_group("grass")
+        .hardness(0.1)
+        .cutout()
+        .shares_cell_with("#water")
+        .model_box([0.0, 15.0, 0.0], [16.0, 16.0, 16.0])
+        .model_box([7.0, 0.0, 7.0], [9.0, 15.0, 9.0])
+        .hitbox([0.0, 15.0, 0.0], [16.0, 16.0, 16.0])
+        .tab(&crate::tabs::NATURAL);
+    for name in ["big_dripleaf_stem", "small_dripleaf"] {
+        r.block(Block::generated(name.to_string()))
+            .plant()
+            .shares_cell_with("#water")
+            .sound_group("grass")
+            .tab(&crate::tabs::NATURAL);
+    }
+    // `facing` toward the log it hangs on, as Minecraft's: written facing north, the log north.
+    r.block(Block::generated("cocoa".to_string()))
+        .not_solid()
+        .cutout()
+        .hardness(0.2)
+        .sound_group("wood")
+        .facing(Facings::HORIZONTAL, Toward::Away)
+        .prop("age", ["0", "1", "2"])
+        .states(|p, s| match p.get("age") {
+            "0" => s.model_box([6.0, 7.0, 1.0], [10.0, 12.0, 5.0]),
+            "1" => s.model_box([5.0, 5.0, 1.0], [11.0, 12.0, 7.0]),
+            _ => s.model_box([4.0, 3.0, 1.0], [12.0, 12.0, 9.0]),
+        })
+        .tab(&crate::tabs::NATURAL);
+}
+
+/// Batch 7, the RTX demo world's last decorations: signs of each wood base has planks for, standing
+/// (`rotation`, 16 ways) and on a wall, hanging from a ceiling and from a wall; banners of every
+/// dye, standing and on a wall; hoppers (`facing` their spout); skeleton skulls; cauldrons, empty
+/// and with water (`level`); composters; hanging roots; a nether brick fence. Text, patterns and
+/// what they hold are not drawn, and none of them works yet: imported worlds and the creative tabs.
+pub const SIGN_WOODS: [&str; 8] = ["oak", "spruce", "birch", "jungle", "acacia", "dark_oak", "mangrove", "cherry"];
+
+pub fn sign_names() -> Vec<String> {
+    SIGN_WOODS
+        .iter()
+        .flat_map(|w| ["sign", "wall_sign", "hanging_sign", "wall_hanging_sign"].map(|k| format!("{w}_{k}")))
+        .collect()
+}
+
+pub fn banner_names() -> Vec<String> {
+    DYES.iter().flat_map(|d| [format!("{d}_banner"), format!("{d}_wall_banner")]).collect()
+}
+
+/// Batch 7's blocks drawn in another's picture: (block, texture).
+pub const DRAWN_AS: [(&str, &str); 3] =
+    [("skeleton_wall_skull", "skeleton_skull"), ("water_cauldron", "cauldron"), ("nether_brick_fence", "nether_bricks")];
+
+/// A standing sign's, banner's or skull's 16 ways round (`rotation`, 22.5 degrees each).
+const ROTATIONS: [&str; 16] = ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "13", "14", "15"];
+
+/// The degrees a `rotation` turns a model about the cell's middle.
+fn rotation(p: &Props) -> f32 {
+    p.get("rotation").parse::<f32>().unwrap_or(0.0) * -22.5
+}
+
+/// Every face of a box drawn whole in `texture`.
+fn all(texture: &str) -> [(&str, [f32; 4]); 6] {
+    [(texture, [0.0, 0.0, 16.0, 16.0]); 6]
+}
+
+/// A hollow box: a floor at `floor` and four walls 2/16 thick up to the top (a cauldron, a composter).
+fn tub<'s>(s: State<'s>, floor: f32) -> State<'s> {
+    s.model_box([0.0, floor, 0.0], [16.0, floor + 1.0, 16.0])
+        .model_box([0.0, floor, 0.0], [2.0, 16.0, 16.0])
+        .model_box([14.0, floor, 0.0], [16.0, 16.0, 16.0])
+        .model_box([2.0, floor, 0.0], [14.0, 16.0, 2.0])
+        .model_box([2.0, floor, 14.0], [14.0, 16.0, 16.0])
+        .hitbox([0.0, 0.0, 0.0], [16.0, 16.0, 16.0])
+}
+
+fn decorations(r: &mut Registry) {
+    for wood in SIGN_WOODS {
+        let planks = leak(format!("planks_{wood}"));
+        // Standing: a board on a post, turned by `rotation`.
+        r.block(Block::generated(format!("{wood}_sign")))
+            .not_solid()
+            .cutout()
+            .hardness(1.0)
+            .sound_group("wood")
+            .texture(planks)
+            .prop("rotation", ROTATIONS)
+            .states(|p, s| {
+                let deg = rotation(p);
+                s.model_box([0.0, 9.33, 7.33], [16.0, 17.33, 8.67])
+                    .tilted([8.0, 8.0, 8.0], Dir::Up, deg)
+                    .model_box([7.33, 0.0, 7.33], [8.67, 9.33, 8.67])
+                    .tilted([8.0, 8.0, 8.0], Dir::Up, deg)
+                    .hitbox([4.0, 0.0, 4.0], [12.0, 16.0, 12.0])
+            })
+            .tab(&crate::tabs::BUILDING);
+        // On a wall: the board flat on the wall behind (written facing north, the wall south).
+        r.block(Block::generated(format!("{wood}_wall_sign")))
+            .not_solid()
+            .cutout()
+            .hardness(1.0)
+            .sound_group("wood")
+            .texture(planks)
+            .facing(Facings::HORIZONTAL, Toward::Face)
+            .states(|_, s| s.model_box([0.0, 4.33, 14.67], [16.0, 12.33, 16.0]))
+            .tab(&crate::tabs::BUILDING);
+        // Hanging under a ceiling on two chains, turned by `rotation`.
+        r.block(Block::generated(format!("{wood}_hanging_sign")))
+            .not_solid()
+            .cutout()
+            .hardness(1.0)
+            .sound_group("wood")
+            .texture(planks)
+            .prop("rotation", ROTATIONS)
+            .states(move |p, s| {
+                let deg = rotation(p);
+                s.model_box_faces([1.0, 0.0, 7.0], [15.0, 10.0, 9.0], all(planks))
+                    .tilted([8.0, 8.0, 8.0], Dir::Up, deg)
+                    .model_box_faces([2.0, 10.0, 7.5], [3.0, 16.0, 8.5], all("chain"))
+                    .tilted([8.0, 8.0, 8.0], Dir::Up, deg)
+                    .model_box_faces([13.0, 10.0, 7.5], [14.0, 16.0, 8.5], all("chain"))
+                    .tilted([8.0, 8.0, 8.0], Dir::Up, deg)
+                    .hitbox([1.0, 0.0, 4.0], [15.0, 16.0, 12.0])
+            })
+            .tab(&crate::tabs::BUILDING);
+        // From a wall: a bar out of it, the board hanging under on chains (written facing north).
+        r.block(Block::generated(format!("{wood}_wall_hanging_sign")))
+            .not_solid()
+            .cutout()
+            .hardness(1.0)
+            .sound_group("wood")
+            .texture(planks)
+            .facing(Facings::HORIZONTAL, Toward::Face)
+            .states(move |_, s| {
+                s.model_box_faces([0.0, 14.0, 6.0], [16.0, 16.0, 10.0], all(planks))
+                    .model_box_faces([1.0, 0.0, 7.0], [15.0, 10.0, 9.0], all(planks))
+                    .model_box_faces([2.0, 10.0, 7.5], [3.0, 14.0, 8.5], all("chain"))
+                    .model_box_faces([13.0, 10.0, 7.5], [14.0, 14.0, 8.5], all("chain"))
+            })
+            .tab(&crate::tabs::BUILDING);
+    }
+    for dye in DYES {
+        let wool = leak(format!("{dye}_wool"));
+        // Standing: a pole, a bar across its top and the cloth hanging from it, two blocks tall.
+        r.block(Block::generated(format!("{dye}_banner")))
+            .not_solid()
+            .cutout()
+            .hardness(1.0)
+            .sound_group("cloth")
+            .texture(wool)
+            .prop("rotation", ROTATIONS)
+            .states(move |p, s| {
+                let deg = rotation(p);
+                s.model_box_faces([7.33, 0.0, 7.33], [8.67, 28.0, 8.67], all("planks_oak"))
+                    .tilted([8.0, 8.0, 8.0], Dir::Up, deg)
+                    .model_box_faces([1.33, 28.0, 7.33], [14.67, 29.33, 8.67], all("planks_oak"))
+                    .tilted([8.0, 8.0, 8.0], Dir::Up, deg)
+                    .model_box_faces([1.33, 2.67, 8.67], [14.67, 28.0, 9.33], all(wool))
+                    .tilted([8.0, 8.0, 8.0], Dir::Up, deg)
+                    .hitbox([4.0, 0.0, 4.0], [12.0, 16.0, 12.0])
+            })
+            .tab(&crate::tabs::COLORED);
+        // On a wall: the bar against it and the cloth hanging down into the block below
+        // (written facing north, the wall south).
+        r.block(Block::generated(format!("{dye}_wall_banner")))
+            .not_solid()
+            .cutout()
+            .hardness(1.0)
+            .sound_group("cloth")
+            .texture(wool)
+            .facing(Facings::HORIZONTAL, Toward::Face)
+            .states(move |_, s| {
+                s.model_box_faces([1.33, 14.67, 14.0], [14.67, 16.0, 15.33], all("planks_oak"))
+                    .model_box_faces([1.33, -10.67, 13.33], [14.67, 14.67, 14.0], all(wool))
+                    .hitbox([1.33, 0.0, 13.0], [14.67, 16.0, 16.0])
+            })
+            .tab(&crate::tabs::COLORED);
+    }
+    // A hopper: a bowl, its neck and the spout `facing` down or out of a side.
+    r.block(Block::generated("hopper".to_string()))
+        .cutout()
+        .hardness(3.0)
+        .sound_group("metal")
+        .mined_by("pickaxe", 0)
+        .prop("facing", ["down", "north", "south", "west", "east"])
+        .states(|p, s| {
+            let s = s
+                .model_box([0.0, 10.0, 0.0], [16.0, 11.0, 16.0])
+                .model_box([0.0, 11.0, 0.0], [2.0, 16.0, 16.0])
+                .model_box([14.0, 11.0, 0.0], [16.0, 16.0, 16.0])
+                .model_box([2.0, 11.0, 0.0], [14.0, 16.0, 2.0])
+                .model_box([2.0, 11.0, 14.0], [14.0, 16.0, 16.0])
+                .model_box([4.0, 4.0, 4.0], [12.0, 10.0, 12.0])
+                .hitbox([0.0, 10.0, 0.0], [16.0, 16.0, 16.0])
+                .hitbox([4.0, 4.0, 4.0], [12.0, 10.0, 12.0]);
+            let (min, max) = match p.get("facing") {
+                "north" => ([6.0, 4.0, 0.0], [10.0, 8.0, 4.0]),
+                "south" => ([6.0, 4.0, 12.0], [10.0, 8.0, 16.0]),
+                "west" => ([0.0, 4.0, 6.0], [4.0, 8.0, 10.0]),
+                "east" => ([12.0, 4.0, 6.0], [16.0, 8.0, 10.0]),
+                _ => ([6.0, 0.0, 6.0], [10.0, 4.0, 10.0]),
+            };
+            s.model_box(min, max)
+        })
+        .tab(&crate::tabs::FUNCTIONAL);
+    r.block(Block::generated("hanging_roots".to_string()))
+        .plant()
+        .shares_cell_with("#water")
+        .sound_group("grass")
+        .tab(&crate::tabs::NATURAL);
+    // A skeleton's skull: on the floor turned by `rotation`, or on a wall (written facing north).
+    r.block(Block::generated("skeleton_skull".to_string()))
+        .not_solid()
+        .cutout()
+        .hardness(1.0)
+        .sound_group("stone")
+        .prop("rotation", ROTATIONS)
+        .states(|p, s| {
+            s.model_box([4.0, 0.0, 4.0], [12.0, 8.0, 12.0])
+                .tilted([8.0, 8.0, 8.0], Dir::Up, rotation(p))
+                .hitbox([4.0, 0.0, 4.0], [12.0, 8.0, 12.0])
+        })
+        .tab(&crate::tabs::BUILDING);
+    r.block(Block::generated("skeleton_wall_skull".to_string()))
+        .not_solid()
+        .cutout()
+        .hardness(1.0)
+        .sound_group("stone")
+        .texture("skeleton_skull")
+        .facing(Facings::HORIZONTAL, Toward::Face)
+        .states(|_, s| s.model_box([4.0, 4.0, 8.0], [12.0, 12.0, 16.0]))
+        .tab(&crate::tabs::BUILDING);
+    // A cauldron on four short feet, and with water to its `level` (1-3).
+    r.block(Block::generated("cauldron".to_string()))
+        .cutout()
+        .hardness(2.0)
+        .sound_group("metal")
+        .mined_by("pickaxe", 0)
+        .states(|_, s| cauldron(s))
+        .tab(&crate::tabs::FUNCTIONAL);
+    r.block(Block::generated("water_cauldron".to_string()))
+        .cutout()
+        .hardness(2.0)
+        .sound_group("metal")
+        .mined_by("pickaxe", 0)
+        .texture("cauldron")
+        .prop("level", ["1", "2", "3"])
+        .states(|p, s| {
+            let top = 6.0 + 3.0 * p.get("level").parse::<f32>().unwrap_or(3.0);
+            cauldron(s).model_box_faces([2.0, 4.0, 2.0], [14.0, top, 14.0], all("water_still"))
+        })
+        .tab(&crate::tabs::FUNCTIONAL);
+    r.block(Block::generated("composter".to_string()))
+        .cutout()
+        .hardness(0.6)
+        .sound_group("wood")
+        .states(|_, s| tub(s, 0.0))
+        .tab(&crate::tabs::FUNCTIONAL);
+    crate::fences::fence_of(r, "nether_brick_fence", "nether_bricks", "stone", "pickaxe");
+}
+
+/// Batch 8, plants the RTX demo world has many of: bamboo (`age` its girth, `leaves`), cave vines
+/// and their stems (`berries` glow 14, as Minecraft's: 6,752 lit in the demo world), azalea bushes,
+/// pink petals, spore blossoms and soul fire (light 10). Placeholder pictures, named as Minecraft's.
+pub const PLANTS: [&str; 8] =
+    ["bamboo", "cave_vines", "cave_vines_plant", "azalea", "flowering_azalea", "pink_petals", "spore_blossom", "soul_fire"];
+/// The pictures they are drawn in.
+pub const PLANT_PICTURES: [&str; 15] = [
+    "bamboo_stalk",
+    "bamboo_small_leaves",
+    "bamboo_large_leaves",
+    "cave_vines",
+    "cave_vines_lit",
+    "cave_vines_plant",
+    "cave_vines_plant_lit",
+    "azalea_top",
+    "azalea_side",
+    "azalea_plant",
+    "flowering_azalea_top",
+    "flowering_azalea_side",
+    "pink_petals",
+    "spore_blossom",
+    "soul_fire",
+];
+
+/// Two upright planes crossed through the cell's middle, drawn in `texture` (a plant's cross).
+fn cross<'s>(s: State<'s>, texture: &'static str, height: f32) -> State<'s> {
+    const NO: (&str, [f32; 4]) = ("", abi::UV_NO_FACE);
+    let face = (texture, [0.0, 16.0 - height, 16.0, 16.0]);
+    let plane = [NO, NO, NO, NO, face, face];
+    s.model_box_faces([0.0, 0.0, 7.99], [16.0, height, 8.01], plane)
+        .tilted([8.0, 8.0, 8.0], Dir::Up, 45.0)
+        .model_box_faces([0.0, 0.0, 7.99], [16.0, height, 8.01], plane)
+        .tilted([8.0, 8.0, 8.0], Dir::Up, -45.0)
+}
+
+fn plants(r: &mut Registry) {
+    const NO: (&str, [f32; 4]) = ("", abi::UV_NO_FACE);
+    r.block(Block::generated("bamboo".to_string()))
+        .not_solid()
+        .cutout()
+        .hardness(1.0)
+        .sound_group("wood")
+        .texture("bamboo_stalk")
+        .prop("age", ["0", "1"])
+        .prop("leaves", ["none", "small", "large"])
+        .states(|p, s| {
+            let s = if p.is("age", "1") {
+                s.model_box([6.5, 0.0, 6.5], [9.5, 16.0, 9.5])
+            } else {
+                s.model_box([7.0, 0.0, 7.0], [9.0, 16.0, 9.0])
+            };
+            let s = s.hitbox([6.5, 0.0, 6.5], [9.5, 16.0, 9.5]);
+            match p.get("leaves") {
+                "small" => cross(s, "bamboo_small_leaves", 16.0),
+                "large" => cross(s, "bamboo_large_leaves", 16.0),
+                _ => s,
+            }
+        })
+        .tab(&crate::tabs::NATURAL);
+    for name in ["cave_vines", "cave_vines_plant"] {
+        let lit = leak(format!("{name}_lit"));
+        r.block(Block::generated(name.to_string()))
+            .plant()
+            .climbable()
+            .sound_group("grass")
+            .prop("berries", ["false", "true"])
+            .states(move |p, s| if p.is("berries", "true") { s.texture(lit).light(14) } else { s })
+            .tab(&crate::tabs::NATURAL);
+    }
+    // A leafy top half on a crossed stem.
+    for name in ["azalea", "flowering_azalea"] {
+        let (top, side) = (leak(format!("{name}_top")), leak(format!("{name}_side")));
+        r.block(Block::generated(name.to_string()))
+            .cutout()
+            .hardness(0.0)
+            .sound_group("grass")
+            .texture(top)
+            .states(move |_, s| {
+                let side = (side, [0.0, 0.0, 16.0, 8.0]);
+                let top = (top, [0.0, 0.0, 16.0, 16.0]);
+                let s = s.model_box_faces([0.0, 8.0, 0.0], [16.0, 16.0, 16.0], [side, side, top, top, side, side]);
+                cross(s, "azalea_plant", 8.0)
+            })
+            .tab(&crate::tabs::NATURAL);
+    }
+    // Petals flat a little over the ground (every `flower_amount` drawn whole).
+    r.block(Block::generated("pink_petals".to_string()))
+        .not_solid()
+        .cutout()
+        .hardness(0.0)
+        .sound_group("grass")
+        .texture("pink_petals")
+        .states(|_, s| {
+            let face = ("pink_petals", [0.0, 0.0, 16.0, 16.0]);
+            s.model_box_faces([0.0, 2.95, 0.0], [16.0, 3.0, 16.0], [NO, NO, face, face, NO, NO])
+                .hitbox([0.0, 0.0, 0.0], [16.0, 3.0, 16.0])
+        })
+        .tab(&crate::tabs::NATURAL);
+    // A flower flat under a ceiling.
+    r.block(Block::generated("spore_blossom".to_string()))
+        .not_solid()
+        .cutout()
+        .hardness(0.0)
+        .sound_group("grass")
+        .texture("spore_blossom")
+        .states(|_, s| {
+            let face = ("spore_blossom", [0.0, 0.0, 16.0, 16.0]);
+            s.model_box_faces([1.0, 15.95, 1.0], [15.0, 16.0, 15.0], [NO, NO, face, face, NO, NO])
+                .hitbox([2.0, 13.0, 2.0], [14.0, 16.0, 14.0])
+        })
+        .tab(&crate::tabs::NATURAL);
+    r.block(Block::generated("soul_fire".to_string()))
+        .plant()
+        .light(10)
+        .drops_nothing()
+        .tab(&crate::tabs::NATURAL);
+}
+
+/// Batch 10: pressure plates of every kind Minecraft has, in their material (`(kind, texture)`),
+/// the tall flowers (two blocks, `half`, drawn in `<name>_bottom` and `<name>_top`) and the
+/// calibrated sculk sensor (half a block, as the plain one).
+pub const PLATES: [(&str, &str); 12] = [
+    ("stone", "stone"),
+    ("polished_blackstone", "polished_blackstone"),
+    ("oak", "planks_oak"),
+    ("spruce", "planks_spruce"),
+    ("birch", "planks_birch"),
+    ("jungle", "planks_jungle"),
+    ("acacia", "planks_acacia"),
+    ("dark_oak", "planks_dark_oak"),
+    ("mangrove", "planks_mangrove"),
+    ("cherry", "planks_cherry"),
+    ("light_weighted", "gold_block"),
+    ("heavy_weighted", "iron_block"),
+];
+pub const TALL_FLOWERS: [&str; 4] = ["sunflower", "lilac", "rose_bush", "peony"];
+/// Minecraft's small flowers base has no flower of its own for (base has dandelion and lily of the valley),
+/// crossed planes in Minecraft's picture of the same name.
+pub const FLOWERS: [&str; 10] = [
+    "poppy",
+    "allium",
+    "azure_bluet",
+    "blue_orchid",
+    "cornflower",
+    "oxeye_daisy",
+    "red_tulip",
+    "orange_tulip",
+    "pink_tulip",
+    "white_tulip",
+];
+
+fn batch10(r: &mut Registry) {
+    for (kind, texture) in PLATES {
+        let wood = texture.starts_with("planks_");
+        let b = r
+            .block(Block::generated(format!("{kind}_pressure_plate")))
+            .not_solid()
+            .cutout()
+            .hardness(0.5)
+            .sound_group(if wood { "wood" } else { "stone" })
+            .texture(texture)
+            .model_box([1.0, 0.0, 1.0], [15.0, 1.0, 15.0]);
+        let b = if wood { b } else { b.mined_by("pickaxe", 0) };
+        b.tab(&crate::tabs::REDSTONE);
+    }
+    for name in TALL_FLOWERS {
+        let (bottom, top) = (leak(format!("{name}_bottom")), leak(format!("{name}_top")));
+        r.block(Block::generated(name.to_string()))
+            .plant()
+            .sound_group("grass")
+            .prop("half", ["lower", "upper"])
+            .states(move |p, s| s.texture(if p.is("half", "upper") { top } else { bottom }))
+            .tab(&crate::tabs::NATURAL);
+    }
+    for name in FLOWERS {
+        r.block(Block::generated(name.to_string()))
+            .plant()
+            .sound_group("grass")
+            .texture(name)
+            .tab(&crate::tabs::NATURAL);
+    }
+    small(r, "calibrated_sculk_sensor", &[([0.0, 0.0, 0.0], [16.0, 8.0, 16.0])], 1, "stone", None);
+}
+
+/// A cauldron's tub on four feet.
+fn cauldron(s: State<'_>) -> State<'_> {
+    let s = tub(s, 3.0);
+    [([0.0, 0.0, 0.0], [4.0, 3.0, 4.0]), ([12.0, 0.0, 0.0], [16.0, 3.0, 4.0]), ([0.0, 0.0, 12.0], [4.0, 3.0, 16.0]), ([12.0, 0.0, 12.0], [16.0, 3.0, 16.0])]
+        .into_iter()
+        .fold(s, |s, (min, max)| s.model_box(min, max))
+}
+
+fn leak(s: String) -> &'static str {
+    Box::leak(s.into_boxed_str())
+}
+
+pub fn register(r: &mut Registry) {
+    woods(r);
+    bulbs(r);
+    walls(r);
+    rails(r);
+    sea_and_caves(r);
+    decorations(r);
+    plants(r);
+    batch10(r);
+    shaped(r);
+    for cube in CUBES {
+        add(r, cube.name.to_string(), cube);
+    }
+    for kind in DYED {
+        for dye in DYES {
+            if kind.name == "stained_glass" && matches!(dye, "red" | "green" | "blue") {
+                continue;
+            }
+            add(r, format!("{dye}_{}", kind.name), kind);
+        }
+    }
+}
+
+/// Batch 2: the set's blocks with a shape of their own (`notes/crew/plans/rtx-parity-blocks.md`).
+/// Their Minecraft states come in by name with their sides (`mcimport::map::block`).
+pub const SHAPED: &[&str] = &[
+    "glass_pane",
+    "iron_bars",
+    "vine",
+    "glow_lichen",
+    "sculk_vein",
+    "cobweb",
+    "moss_carpet",
+    "fallen_leaves",
+    "sculk_sensor",
+    "sculk_shrieker",
+    "decorated_pot",
+    "flower_pot",
+    "pointed_dripstone",
+    "lantern",
+    "soul_lantern",
+    "chain",
+    "end_rod",
+    "candle",
+    "amethyst_cluster",
+    "large_amethyst_bud",
+    "medium_amethyst_bud",
+    "small_amethyst_bud",
+    "dirt_path",
+    // The comparison set (`COMPARISON_SET`), may be removed later.
+    "brewing_stand",
+    "dragon_egg",
+    "soul_torch",
+    "sea_pickle",
+    "big_dripleaf",
+    "big_dripleaf_stem",
+    "small_dripleaf",
+    "cocoa",
+    "hopper",
+    "hanging_roots",
+    "skeleton_skull",
+    "cauldron",
+    "composter",
+];
+
+/// The comparison set: blocks in the RTX demo world's compared views (Remix's eight poses) that the game
+/// had no block for, so our side showed nothing or another block where Remix drew them (Ronald, 11-27:
+/// "If we need extra items, blocks, etc., we can just add them into our game ... we can just flag them
+/// to be removed later on if needed"; the list: `notes/crew/plans/rtx-parity.md`, matched scene). The
+/// storeroom's brewing stand and dragon egg came in as air, its soul torch as a warm torch. Comparison
+/// set, may be removed later. (Its candles' count and `lit` are the set's own candles, not this list.)
+/// Second (d37, without the test package): the nave's smooth basalt, the lighthouse's andesite,
+/// calcite and diorites, the dripstone block (all stone), rooted dirt and mud (dirt), the ice cave's
+/// packed and blue ice (our glacier ice), and andesite's wall (`WALL_MATERIALS`). Minecraft's
+/// `*_wood` (bark on every face) is base's log in its `bark` axis, no new block.
+pub const COMPARISON_SET: &[&str] = &[
+    "brewing_stand",
+    "dragon_egg",
+    "soul_torch",
+    "andesite",
+    "diorite",
+    "polished_diorite",
+    "calcite",
+    "smooth_basalt",
+    "dripstone_block",
+    "rooted_dirt",
+    "mud",
+    "packed_ice",
+    "blue_ice",
+    "mc_cherry_leaves",
+];
+
+/// The dyed shaped blocks: `<colour>_stained_glass_pane`, `<colour>_carpet`, `<colour>_candle`.
+pub const SHAPED_DYED: [&str; 3] = ["stained_glass_pane", "carpet", "candle"];
+
+/// Every shaped block's name, the dyed ones included.
+pub fn shaped_names() -> Vec<String> {
+    let mut out: Vec<String> = SHAPED.iter().map(|n| n.to_string()).collect();
+    for kind in SHAPED_DYED {
+        out.extend(DYES.iter().map(|d| format!("{d}_{kind}")));
+    }
+    out
+}
+
+/// A dye's stained glass texture: base's own three (`glass_red` ..), the set's for the rest.
+fn glass_texture(dye: &str) -> String {
+    match dye {
+        "red" | "green" | "blue" => format!("glass_{dye}"),
+        _ => format!("{dye}_stained_glass"),
+    }
+}
+
+/// A pane or bars: a 2/16 post joining its neighbours like Minecraft's, an arm to each side it joins.
+fn pane(r: &mut Registry, name: String, texture: &str, see_through: bool, sound: &str) {
+    let b = r
+        .block(Block::generated(name))
+        .sound_group(sound)
+        .texture(texture)
+        .tag("pane_joins")
+        .joins(Facings::HORIZONTAL, "#pane_joins")
+        .states(|p, s| {
+            let mut s = s.model_box([7.0, 0.0, 7.0], [9.0, 16.0, 9.0]);
+            for (side, min, max) in [
+                ("north", [7.0, 0.0, 0.0], [9.0, 16.0, 7.0]),
+                ("south", [7.0, 0.0, 9.0], [9.0, 16.0, 16.0]),
+                ("west", [0.0, 0.0, 7.0], [7.0, 16.0, 9.0]),
+                ("east", [9.0, 0.0, 7.0], [16.0, 16.0, 9.0]),
+            ] {
+                if p.is(side, "true") {
+                    s = s.model_box(min, max);
+                }
+            }
+            s
+        })
+        .hardness(0.3)
+        .tab(&crate::tabs::BUILDING);
+    if see_through {
+        b.translucent()
+    } else {
+        b.cutout()
+    };
+}
+
+/// Flat on the faces its state names, `depth`/16 off them (Minecraft's vine, glow lichen, sculk vein).
+fn multiface(r: &mut Registry, name: &str, sides: &'static [&'static str], depth: f32, light: u8) {
+    let mut b = r
+        .block(Block::generated(name.to_string()))
+        .sound_group("grass")
+        .not_solid()
+        .cutout()
+        .hardness(0.2);
+    for side in sides {
+        b = b.prop(side, ["false", "true"]);
+    }
+    let tinted = name == "vine";
+    let b = b.states(move |p, mut s| {
+        for side in sides {
+            if !p.is(side, "true") {
+                continue;
+            }
+            let (min, max) = match *side {
+                "north" => ([0.0, 0.0, 0.0], [16.0, 16.0, depth]),
+                "south" => ([0.0, 0.0, 16.0 - depth], [16.0, 16.0, 16.0]),
+                "west" => ([0.0, 0.0, 0.0], [depth, 16.0, 16.0]),
+                "east" => ([16.0 - depth, 0.0, 0.0], [16.0, 16.0, 16.0]),
+                "up" => ([0.0, 16.0 - depth, 0.0], [16.0, 16.0, 16.0]),
+                _ => ([0.0, 0.0, 0.0], [16.0, depth, 16.0]),
+            };
+            s = s.model_box(min, max).unshaded();
+        }
+        // A vine is grey and takes the foliage's colour where it grows, as Minecraft's (whose
+        // grey picture a resource pack brings): untinted, the RTX demo's vines came out beige
+        // where RTX Remix draws them dark green (remix-gap row 42). On the state's own texture,
+        // since upstream's `tint_kind` colours only the faces set so far.
+        if tinted { s.tint_kind(&tints::FOLIAGE) } else { s }
+    });
+    let b = if light > 0 { b.light(light) } else { b };
+    let b = if name == "vine" { b.climbable() } else { b };
+    b.tab(&crate::tabs::NATURAL);
+}
+
+/// A small block of boxes, not in the way.
+fn small(r: &mut Registry, name: &str, boxes: &[([f32; 3], [f32; 3])], light: u8, sound: &str, texture: Option<&str>) {
+    let mut b = r
+        .block(Block::generated(name.to_string()))
+        .sound_group(sound)
+        .not_solid()
+        .cutout()
+        .hardness(0.3);
+    if let Some(t) = texture {
+        b = b.texture(t);
+    }
+    for (min, max) in boxes {
+        b = b.model_box(*min, *max);
+    }
+    let b = if light > 0 { b.light(light) } else { b };
+    b.tab(&crate::tabs::BUILDING);
+}
+
+/// Minecraft's candles: one to four (`candles`) in the block, lit or not (`lit`), 3 light a lit
+/// candle and none unlit, as Minecraft's. The RTX demo's storeroom holds fifteen, every one unlit,
+/// and the set's candle glowed at 3 regardless.
+fn candles(r: &mut Registry, name: &str) {
+    r.block(Block::generated(name.to_string()))
+        .sound_group("cloth")
+        .not_solid()
+        .cutout()
+        .hardness(0.1)
+        .prop("candles", ["1", "2", "3", "4"])
+        .prop("lit", ["false", "true"])
+        .states(|p, s| {
+            let spots = [
+                ([7.0, 0.0, 7.0], [9.0, 6.0, 9.0]),
+                ([9.0, 0.0, 5.0], [11.0, 5.0, 7.0]),
+                ([5.0, 0.0, 9.0], [7.0, 4.0, 11.0]),
+                ([9.0, 0.0, 9.0], [11.0, 3.0, 11.0]),
+            ];
+            let n: usize = p.get("candles").parse().unwrap_or(1);
+            let s = spots[..n]
+                .iter()
+                .fold(s, |s, (min, max)| s.model_box(*min, *max));
+            if p.get("lit") == "true" { s.light(3 * n as u8) } else { s }
+        })
+        .tab(&crate::tabs::BUILDING);
+}
+
+fn shaped(r: &mut Registry) {
+    pane(r, "glass_pane".into(), "glass", false, "glass");
+    for dye in DYES {
+        pane(r, format!("{dye}_stained_glass_pane"), &glass_texture(dye), true, "glass");
+    }
+    pane(r, "iron_bars".into(), "iron_bars", false, "metal");
+    const FIVE: &[&str] = &["east", "north", "south", "up", "west"];
+    const SIX: &[&str] = &["down", "east", "north", "south", "up", "west"];
+    multiface(r, "vine", FIVE, 0.8, 0);
+    multiface(r, "glow_lichen", SIX, 0.1, 7);
+    multiface(r, "sculk_vein", SIX, 0.1, 0);
+    r.block(Block::generated("cobweb".to_string()))
+        .plant()
+        .sound_group("cloth")
+        .hardness(4.0)
+        .tab(&crate::tabs::NATURAL);
+    r.block(Block::generated("pointed_dripstone".to_string()))
+        .plant()
+        .sound_group("stone")
+        .hardness(1.5)
+        .tab(&crate::tabs::NATURAL);
+    // The traced light's strength (`LIGHT_STRENGTH`, 1 a torch's, 3.75 at most): the RTX demo lights its
+    // storeroom with the amethyst (Remix's frames: 70-90 % of its walls purple, its lanterns dim, LabPBR
+    // emission 0.08), where ours at 1 left the room the lanterns' warm (d38, 7 % purple; gap row 7).
+    for (name, light, strength) in [
+        ("amethyst_cluster", 5u8, 3.75f32),
+        ("large_amethyst_bud", 4, 3.0),
+        ("medium_amethyst_bud", 2, 1.5),
+        ("small_amethyst_bud", 1, 0.75),
+    ] {
+        r.block(Block::generated(name.to_string()))
+            .plant()
+            .light(light)
+            .set(&weft_sdk::LIGHT_STRENGTH, strength)
+            .sound_group("glass")
+            .hardness(1.5)
+            .tab(&crate::tabs::NATURAL);
+    }
+    let carpet = [([0.0, 0.0, 0.0], [16.0, 1.0, 16.0])];
+    small(r, "moss_carpet", &carpet, 0, "grass", Some("moss_block_top"));
+    // Minecraft's leaf litter: a thin layer of dry leaves on the forest floor (base's own
+    // `leaf_litter` is a whole block of soil, hence the other name).
+    small(r, "fallen_leaves", &carpet, 0, "grass", None);
+    // Batch 4: the sculk sensor and shrieker, half a block; pots.
+    small(r, "sculk_sensor", &[([0.0, 0.0, 0.0], [16.0, 8.0, 16.0])], 1, "stone", None);
+    small(r, "sculk_shrieker", &[([0.0, 0.0, 0.0], [16.0, 8.0, 16.0])], 0, "stone", None);
+    small(r, "decorated_pot", &[([1.0, 0.0, 1.0], [15.0, 16.0, 15.0])], 0, "stone", None);
+    small(r, "flower_pot", &[([5.0, 0.0, 5.0], [11.0, 6.0, 11.0])], 0, "stone", None);
+    trapdoors(r);
+    for dye in DYES {
+        small(r, &format!("{dye}_carpet"), &carpet, 0, "cloth", Some(&format!("{dye}_wool")));
+    }
+    let lantern = [([5.0, 0.0, 5.0], [11.0, 7.0, 11.0]), ([6.0, 7.0, 6.0], [10.0, 9.0, 10.0])];
+    small(r, "lantern", &lantern, 15, "metal", None);
+    small(r, "soul_lantern", &lantern, 10, "metal", None);
+    small(r, "chain", &[([6.5, 0.0, 6.5], [9.5, 16.0, 9.5])], 0, "metal", None);
+    small(r, "end_rod", &[([7.0, 1.0, 7.0], [9.0, 16.0, 9.0]), ([6.0, 0.0, 6.0], [10.0, 1.0, 10.0])], 14, "wood", None);
+    candles(r, "candle");
+    for dye in DYES {
+        candles(r, &format!("{dye}_candle"));
+    }
+    // The comparison set (`COMPARISON_SET`), may be removed later: Minecraft's light 1 for both.
+    let stand = [
+        ([7.0, 0.0, 7.0], [9.0, 14.0, 9.0]),
+        ([9.0, 0.0, 5.0], [15.0, 2.0, 11.0]),
+        ([2.0, 0.0, 1.0], [8.0, 2.0, 7.0]),
+        ([2.0, 0.0, 9.0], [8.0, 2.0, 15.0]),
+    ];
+    small(r, "brewing_stand", &stand, 1, "metal", None);
+    let egg = [
+        ([3.0, 0.0, 3.0], [13.0, 1.0, 13.0]),
+        ([2.0, 1.0, 2.0], [14.0, 3.0, 14.0]),
+        ([1.0, 3.0, 1.0], [15.0, 8.0, 15.0]),
+        ([2.0, 8.0, 2.0], [14.0, 11.0, 14.0]),
+        ([3.0, 11.0, 3.0], [13.0, 13.0, 13.0]),
+        ([4.0, 13.0, 4.0], [12.0, 14.0, 12.0]),
+        ([5.0, 14.0, 5.0], [11.0, 15.0, 11.0]),
+        ([6.0, 15.0, 6.0], [10.0, 16.0, 10.0]),
+    ];
+    small(r, "dragon_egg", &egg, 1, "stone", None);
+    // A soul torch: base's torch in its own picture and a soul fire's blue-green light, 10 at most
+    // (Minecraft's); it came in as a warm torch of 14.
+    r.block(Block::generated("soul_torch".to_string()))
+        .sound_group("wood")
+        .facing(crate::blocks::TORCH_FACINGS, Toward::Face)
+        .states(|p, s| crate::blocks::torch_state(p.facing(), s, "soul_torch"))
+        .item_texture("soul_torch")
+        .not_solid()
+        .light_rgb(6, 10, 10)
+        .hardness(0.0)
+        .tab(&crate::tabs::BUILDING);
+    // A path is a pixel lower than the ground beside it.
+    r.block(Block::generated("dirt_path".to_string()))
+        .sound_group("gravel")
+        .texture("dirt_path_side")
+        .top("dirt_path_top")
+        .bottom("dirt")
+        .model_box([0.0, 0.0, 0.0], [16.0, 15.0, 16.0])
+        .hardness(0.65)
+        .mined_by("shovel", tool_tier::HAND)
+        .tab(&crate::tabs::NATURAL);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Every block of the set has its name in English and Russian and a texture (a placeholder
+    /// until ours is painted): the import takes them by Minecraft's name (`mcimport::map::block`).
+    #[test]
+    fn named_and_textured() {
+        let en = include_str!("../assets/lang/en_us.lang");
+        let ru = include_str!("../assets/lang/ru_ru.lang");
+        let tex = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/textures/block");
+        let names = names();
+        assert_eq!(names.len(), CUBES.len() + DYED.len() * DYES.len() - 3);
+        for n in &names {
+            let key = format!("block.base.{n} =");
+            assert!(en.contains(&key), "{n}: no English name");
+            assert!(ru.contains(&key), "{n}: no Russian name");
+            assert!(tex.join(format!("{n}.png")).exists(), "{n}: no texture");
+        }
+        for n in trapdoor_names() {
+            let key = format!("block.base.{n} =");
+            assert!(en.contains(&key) && ru.contains(&key), "{n}: no name");
+        }
+        for n in coral_names() {
+            let key = format!("block.base.{n} =");
+            assert!(en.contains(&key) && ru.contains(&key), "{n}: no name");
+        }
+        for k in CORALS {
+            for t in [format!("{k}_coral"), format!("{k}_coral_fan")] {
+                assert!(tex.join(format!("{t}.png")).exists(), "no texture {t}");
+            }
+        }
+        for t in ["rail", "rail_corner"] {
+            assert!(tex.join(format!("{t}.png")).exists(), "no texture {t}");
+        }
+        assert!(en.contains("block.base.rail =") && ru.contains("block.base.rail ="), "rail: no name");
+        for k in crate::doors::MC_DOORS {
+            assert!(en.contains(&format!("block.base.{k}_door =")) && ru.contains(&format!("block.base.{k}_door =")), "{k}_door: no name");
+            assert!(tex.join(format!("door_{k}.png")).exists(), "no texture door_{k}");
+        }
+        for (kind, texture) in PLATES {
+            let key = format!("block.base.{kind}_pressure_plate =");
+            assert!(en.contains(&key) && ru.contains(&key), "{kind}_pressure_plate: no name");
+            assert!(tex.join(format!("{texture}.png")).exists() || tex.join(texture).is_dir(), "no texture {texture}");
+        }
+        for n in FLOWERS {
+            let key = format!("block.base.{n} =");
+            assert!(en.contains(&key) && ru.contains(&key), "{n}: no name");
+            assert!(tex.join(format!("{n}.png")).exists(), "no texture {n}");
+        }
+        for n in TALL_FLOWERS
+            .iter()
+            .map(|n| n.to_string())
+            .chain(["calibrated_sculk_sensor".into()])
+        {
+            let key = format!("block.base.{n} =");
+            assert!(en.contains(&key) && ru.contains(&key), "{n}: no name");
+        }
+        for n in TALL_FLOWERS {
+            for t in [format!("{n}_bottom"), format!("{n}_top")] {
+                assert!(tex.join(format!("{t}.png")).exists(), "no texture {t}");
+            }
+        }
+        assert!(tex.join("calibrated_sculk_sensor.png").exists(), "no texture calibrated_sculk_sensor");
+        for n in PLANTS {
+            let key = format!("block.base.{n} =");
+            assert!(en.contains(&key) && ru.contains(&key), "{n}: no name");
+        }
+        for t in PLANT_PICTURES {
+            assert!(tex.join(format!("{t}.png")).exists(), "no texture {t}");
+        }
+        // Batch 7: signs in their planks, banners in their wool, the rest in another's picture.
+        for n in sign_names().into_iter().chain(banner_names()).chain(DRAWN_AS.iter().map(|(n, _)| n.to_string())) {
+            let key = format!("block.base.{n} =");
+            assert!(en.contains(&key) && ru.contains(&key), "{n}: no name");
+        }
+        for t in SIGN_WOODS.iter().map(|w| format!("planks_{w}")).chain(DRAWN_AS.iter().map(|(_, t)| t.to_string())) {
+            assert!(tex.join(format!("{t}.png")).exists(), "no texture {t}");
+        }
+        for n in bulb_names() {
+            let key = format!("block.base.{n} =");
+            assert!(en.contains(&key) && ru.contains(&key), "{n}: no name");
+            for t in [n.clone(), format!("{n}_lit")] {
+                assert!(tex.join(format!("{t}.png")).exists(), "no texture {t}");
+            }
+        }
+        // The woods: names, and the textures `blocks.rs` draws them in.
+        for n in wood_names() {
+            let key = format!("block.base.{n} =");
+            assert!(en.contains(&key), "{n}: no English name");
+            assert!(ru.contains(&key), "{n}: no Russian name");
+        }
+        for w in WOODS {
+            for t in [
+                format!("log_{w}"),
+                format!("log_{w}_top"),
+                format!("log_{w}_stripped"),
+                format!("log_{w}_stripped_top"),
+                format!("planks_{w}"),
+                format!("leaves_{w}"),
+            ] {
+                assert!(tex.join(format!("{t}.png")).exists(), "no texture {t}");
+            }
+        }
+        for a in AZALEA_LEAVES {
+            assert!(tex.join(format!("leaves_{a}.png")).exists(), "no texture leaves_{a}");
+        }
+        assert!(tex.join("cherry_leaves.png").exists(), "no texture cherry_leaves");
+        // The shaped blocks: panes draw in their glass, carpets in their wool, the path in its sides.
+        for n in shaped_names() {
+            let key = format!("block.base.{n} =");
+            assert!(en.contains(&key), "{n}: no English name");
+            assert!(ru.contains(&key), "{n}: no Russian name");
+            let picture = if let Some(dye) = n.strip_suffix("_stained_glass_pane") {
+                glass_texture(dye)
+            } else if n == "glass_pane" {
+                "glass".into()
+            } else if n == "moss_carpet" {
+                "moss_block_top".into()
+            } else if let Some(dye) = n.strip_suffix("_carpet") {
+                format!("{dye}_wool")
+            } else if n == "dirt_path" {
+                "dirt_path_top".into()
+            } else {
+                n.clone()
+            };
+            assert!(tex.join(format!("{picture}.png")).exists(), "{n}: no texture {picture}");
+        }
+    }
+}

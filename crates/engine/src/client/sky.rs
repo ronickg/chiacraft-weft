@@ -12,6 +12,8 @@ use weft_render::*;
 use super::cloud_shadow::CloudShadow;
 use super::frame_look::FrameLook;
 use super::froxels::Froxels;
+use super::screen_shade::ScreenShade;
+use super::sky_map::SkyMap;
 use super::soft_clouds::SoftClouds;
 use super::world::ClientWorld;
 use super::world_render::Camera;
@@ -362,6 +364,10 @@ pub struct Sky {
     /// The mist's volume (`client::froxels`): wanted (`core:froxels`) and of use this frame (mist
     /// in the air, the eye out of liquids); the client and app set both before `draw`.
     pub froxels: Froxels,
+    /// The pack's screen-space shade (`client::screen_shade`, chiacraft's SSAO), before the world.
+    pub screen_shade: ScreenShade,
+    /// The pack's sky and clouds over every direction (`client::sky_map`), before the world.
+    pub sky_map: SkyMap,
     pub froxels_wanted: bool,
     pub froxels_possible: bool,
     /// The soft clouds' shadow on the land (`client::cloud_shadow`), wanted (the HDR world and
@@ -432,6 +438,8 @@ impl Sky {
             cloud_shade: [[0.0; 4]; 2],
             soft: SoftClouds::default(),
             froxels: Froxels::default(),
+            screen_shade: ScreenShade::default(),
+            sky_map: SkyMap::default(),
             froxels_wanted: true,
             froxels_possible: false,
             cloud_shadow: CloudShadow::default(),
@@ -555,6 +563,8 @@ impl Sky {
             Ok((pipe, clouds, atmosphere, bolt, cache, slots, shader)) => {
                 self.soft.set_shader(gpu, &shader);
                 self.froxels.set_shader(gpu, &shader);
+                self.screen_shade.set_shader(gpu, &shader);
+                self.sky_map.set_shader(gpu, &shader);
                 self.cloud_shadow.set_shader(gpu, &shader);
                 self.frame_look.set_shader(gpu, &shader);
                 if let Some(old) = self.pipe.replace(pipe) {
@@ -650,6 +660,8 @@ impl Sky {
         self.drop_pictures(gpu);
         self.soft.destroy(gpu);
         self.froxels.destroy(gpu);
+        self.screen_shade.destroy(gpu);
+        self.sky_map.destroy(gpu);
         self.cloud_shadow.destroy(gpu);
         self.frame_look.destroy(gpu);
         for p in [self.pipe.take(), self.clouds_pipe.take(), self.atmosphere_pipe.take(), self.bolt_pipe.take()]
@@ -1042,6 +1054,9 @@ impl Sky {
         let froxels = self.froxels_wanted && self.froxels_possible;
         self.froxels
             .frame(gpu, froxels, frame.width, frame.height, buf, scene);
+        self.screen_shade
+            .frame(gpu, frame.width, frame.height, buf, scene);
+        self.sky_map.frame(gpu, buf, scene);
         self.cloud_shadow
             .frame(gpu, self.cloud_shadow_wanted, buf, scene, clouds);
         let soft_clouds = clouds.filter(|&i| self.list[i as usize].ids[0] != u32::MAX);

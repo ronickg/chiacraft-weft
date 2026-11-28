@@ -240,9 +240,9 @@ const OPT_LEAF_LIGHT: u32 = 32u;
 // A debug view (`base:look_debug`, read raw): 0 the picture, 1 the sun's light alone, 2 the sky's
 // alone, both on white (no texture or tint), haze and curve as usual: Bliss's DEBUG_VIEW
 // debug_DIRECT / debug_INDIRECT (composite1.fsh:1347-1354), to compare the light pixel by pixel.
-// 15 and 16, Bliss's SSAO's stages (`screen_ao`, world faces only), each x8 of what it takes away:
-// r one pixel's own taps, g its 2x2's average (`screen_ao_quad`), b what the facing cap takes
-// (1 - the curve the lighting puts it through); 16 the same with every pixel's taps on one turn.
+// 15 and 16, Bliss's SSAO's stages (`screen_shade_at`, world faces only), each x8 of what it takes
+// away: 15 r the unfiltered half-size shade, g the filtered, b what the facing cap takes (1 - the
+// curve the lighting puts it through); 16 r this pixel's own taps worked out here, g the filtered.
 const OPT_DEBUG: u32 = 33u;
 // The HDR world's sky light by day in the upper sky's own hue, as Bliss's ambient (its sky averaged
 // between the horizon and the zenith, normalised: `deferred.vsh:121-151`), `base:look_sky_hue` read
@@ -397,12 +397,21 @@ const BLISS_UNITS: f32 = 41.0;
 // its multiplier 1), in our units for `hejl_bliss`'s input, which takes 0.389 of it: so the
 // average sunlit view (`EXPOSURE_REF`'s 0.35) keeps the 2.2 it had.
 fn bliss_exposure(mean: f32) -> f32 {
+    let fixed = fantasy_opt(OPT_EXPOSURE_FIXED);
+    if fixed > 0.0 {
+        // Bliss's units to ours: its curve at the average sunlit view gives 0.18 / log2(2.5 x 0.35 x 41
+        // + 1.045) x 0.62, which ours takes as 2.2.
+        return fixed * 2.2 * log2(2.5 * 0.35 * BLISS_UNITS + 1.045) / (0.18 * 0.62);
+    }
     return 2.2 * log2(2.5 * 0.35 * BLISS_UNITS + 1.045) / log2(2.5 * max(mean, 1e-6) * BLISS_UNITS + 1.045);
 }
 // Bliss's Purkinje (composite11.fsh, method): with a dark view the dim pixels slide toward its
 // rods' blue-grey (0.4 0.7 1.0 x 5 of their luma), by its rod exposure from the rods' own mean
 // (`VIEW_ROD`, `fs_exposure`'s); `x` the exposed light (`hejl_bliss`'s input), `mean` the view's luma.
 fn bliss_purkinje(x: vec3<f32>, mean: f32) -> vec3<f32> {
+    if fantasy_opt(OPT_EXPOSURE_FIXED) > 0.0 {
+        return x;
+    }
     let lb = mean * BLISS_UNITS;
     let e = 0.18 / log2(2.5 * max(lb, 1e-6) + 1.045) * 0.62;
     let rod_e = bliss_rod_exposure();
@@ -415,6 +424,9 @@ fn bliss_purkinje(x: vec3<f32>, mean: f32) -> vec3<f32> {
 }
 // The view's mean luma for the chain (`hdr_light` sets it), the average sunlit view's without the
 // exposure pass.
+// A crossed plant's own face, unit and turned toward the eye (the world's cutout passes set it from
+// the screen's derivatives; zero elsewhere): its sun facing in `light_on_bliss`.
+var<private> BLADE_N: vec3<f32> = vec3(0.0);
 var<private> VIEW_MEAN: f32 = 0.35;
 // The rods' mean in Bliss's units (`fs_exposure`'s blue-weighed, capped mean; `hdr_light` sets it),
 // the cap (no rods) without the exposure pass.
@@ -490,6 +502,9 @@ fn aces_fit(x: vec3<f32>) -> vec3<f32> {
 const OPT_PCSS: u32 = 79u;
 const OPT_CONTACT_SUN: u32 = 80u;
 const OPT_SSAO: u32 = 81u;
+// `base:look_exposure_fixed`: above 0, the chain's exposure held at this value in Bliss's units and
+// the Purkinje off (a measuring pin: Bliss's AUTO_EXPOSURE off, Purkinje_strength 0).
+const OPT_EXPOSURE_FIXED: u32 = 97u;
 // Material maps (`look.rs` MAT_*): normals, shine, parallax level, parallax depth.
 const OPT_MAT_NORMALS: u32 = 90u;
 const OPT_MAT_SPECULAR: u32 = 91u;
@@ -528,6 +543,10 @@ fn atm_sphere(o: vec3<f32>, d: vec3<f32>, r: f32) -> vec2<f32> {
 }
 // The optical depth from `o` toward `d` to the air's top, in `n` steps.
 fn atm_toward(o: vec3<f32>, d: vec3<f32>, n: i32) -> vec3<f32> {
+    return atm_toward_at(o, d, n, 0.5);
+}
+// The same, each step's air taken `at` of the way along it (0.5 the middle).
+fn atm_toward_at(o: vec3<f32>, d: vec3<f32>, n: i32, at: f32) -> vec3<f32> {
     let far = atm_sphere(o, d, ATM_TOP).y;
     if far <= 0.0 {
         return vec3(0.0);
@@ -535,9 +554,43 @@ fn atm_toward(o: vec3<f32>, d: vec3<f32>, n: i32) -> vec3<f32> {
     let step = far / f32(n);
     var od = vec3(0.0);
     for (var i = 0; i < rolled(n); i++) {
-        od += atm_extinction(atm_density(length(o + d * (f32(i) + 0.5) * step) - ATM_GROUND)) * step;
+        od += atm_extinction(atm_density(length(o + d * (f32(i) + at) * step) - ATM_GROUND)) * step;
     }
     return od;
+}
+// Bliss's march as its code runs it (`base:look_atm_bliss`, 1 as made, 2 ours before; hz, 11-28:
+// our bare dome at dawn west, haze 0 and clouds off, was 1.8-2.1x darker on the screen than Bliss's
+// at the same hue). Ours had taken its sums as an integrator should; its own (ROBOBO_sky.glsl,
+// deferred.fsh, deferred.vsh, method only) differ in four ways, each brightening its sky:
+//  - each of the 10 steps takes its air at the step's start, nudged 0.34 x blue noise (0.17 on
+//    average) along it (`ATM_STEP_AT`), not at its middle: the first step's air is the ground's
+//    over a tenth of the path;
+//  - the ray toward the sun runs along sun x 0.5 + 0.1 unnormalized, its length found as for a unit
+//    ray (`atm_toward`'s sphere), so a shorter, thinner path;
+//  - its map's texel at v looks along cartToSphere's (sin(pi v) round, 2 v - 1 up), not unit length
+//    (0.87 at 30°), which the march takes as is: more air per step, the phase less peaked
+//    (`atm_map_vec`, and the average's nine looks unnormalized);
+//  - the light scattered more than once is lit by averageSkyCol x 2000 = 0.75 x the raw average
+//    (1.5 x the stored / 150, the stored raw / 4000 x 150) for every look, not 0.005: our 0.005 had
+//    been fitted (am, 11-27) to its average's hue on our midpoint march.
+// Offline (bmarch.py) its port gives Bliss's measured dawn average (ccap4) 0.81 : 1 : 0.93 against
+// 0.80 : 1 : 0.93 at 0.9x its level (ours had 0.82 : 1 : 0.93 at 0.68x), and lifts the dawn west
+// dome 1.98 / 1.94 / 1.71x at 50 / 30 / 10° up, where Bliss's leads ours 2.07 / 1.98 / 1.77x.
+const OPT_ATM_BLISS: u32 = 109u;
+fn atm_bliss() -> bool {
+    return look_opt(OPT_ATM_BLISS, 1.0) < 1.5;
+}
+const ATM_STEP_AT: f32 = 0.17;
+// The look Bliss's sky map marches for the unit look `dir` (its texel at v = 0.5 y + 0.5).
+fn atm_map_vec(dir: vec3<f32>) -> vec3<f32> {
+    if !atm_bliss() {
+        return dir;
+    }
+    let flat = vec2(dir.x, dir.z);
+    let l = length(flat);
+    let h = select(vec2(0.0), flat / max(l, 1e-6), l > 1e-6);
+    let round = cos(dir.y * 1.5707964);
+    return vec3(h.x * round, dir.y, h.y * round);
 }
 // The eye in the march: the camera's height in blocks counted as metres over the ground (Bliss's).
 fn atm_eye() -> vec3<f32> {
@@ -577,13 +630,15 @@ fn atm_march(dir: vec3<f32>, sun: vec3<f32>, moon: vec3<f32>, moon_k: f32, backg
     let low = clamp((1.0 - abs(sun.y)) * 3.0 - clamp(pow(max(sun.y + 0.6, 0.0), 5.0), 0.0, 1.0) * 3.0, 1.0, 1.8);
     let on_ground = exp(-100.0 * pow(max(-5.0 * dir.y + 0.1, 0.0), 2.0));
     let darken = max(0.7 * on_ground + 0.3, clamp(2.0 * sun.y, 0.0, 1.0));
-    let to_sun_dir = normalize(sun * 0.5 + vec3(0.1));
+    let bliss = atm_bliss();
+    let to_sun_dir = select(normalize(sun * 0.5 + vec3(0.1)), sun * 0.5 + vec3(0.1), bliss);
+    let at = select(0.5, ATM_STEP_AT, bliss);
     var through = vec3(1.0);
     var s_sun = vec3(0.0);
     var s_moon = vec3(0.0);
     var s_multi = vec3(0.0);
     for (var i = 0; i < rolled(n); i++) {
-        let p = o + dir * (f32(i) + 0.5) * step;
+        let p = o + dir * (f32(i) + at) * step;
         let d = atm_density(length(p) - ATM_GROUND);
         let ext = atm_extinction(d) * step;
         let kept = exp(-ext);
@@ -601,6 +656,19 @@ fn atm_march(dir: vec3<f32>, sun: vec3<f32>, moon: vec3<f32>, moon_k: f32, backg
     let light = (s_sun * sun_kelvin_linear() + s_moon * moon_kelvin_linear() * ATM_MOON * moon_k) * ATM_SKY_SUN + s_multi * background;
     return Atm(light, through, s_multi);
 }
+// The steps of the looks that make the sky's average and of the sky straight down: Bliss's sky map's
+// 10 along the look and 4 toward the sun (deferred.fsh's calculateAtmosphere(.., 10, ..), jSteps 4),
+// as the drawn sky (`atm_sky`). Ours took 4 and 2: few steps sample the thick low air too thinly,
+// so the average came out blue, 0.75 : 1 : 1.15 at a 15° sun against 10 and 4's 0.82 : 1 : 0.93,
+// and Bliss's measured 0.80 : 1 : 0.93 (ccap4; offline port, steps.py). The sky straight down is
+// grey x the average (opaque under the ground), so the clouds' and the fog's sky light took the
+// blue (texel 5 0.63 : 0.86 : 1 at dawn, Bliss's 0.80 : 1 : 1), and the land's shade light with it.
+fn atm_mean_n() -> i32 {
+    return 10;
+}
+fn atm_mean_nl() -> i32 {
+    return 4;
+}
 // Bliss's nine directions for the sky's average (deferred.vsh, method only): (0, 1, 0) + its 3x3
 // pattern normalized x (0.3183, 0.9), looked up in its sky map unnormalized. The map's v is
 // 0.5 y + 0.5 and its texel at v looks along cartToSphere's (sin(pi v) round, 2 v - 1 up), so a
@@ -612,7 +680,7 @@ fn atm_march(dir: vec3<f32>, sun: vec3<f32>, moon: vec3<f32>, moon_k: f32, backg
 // lean. Its x = 0 samples look along +z (sphereToCarte's lon -pi). Its (0, 0) entry is a NaN
 // normalize: the lookup lands on an unwritten texel and adds 0, so its averages are the other
 // eight's sum / 9 (`ATM_MEAN_SKIP`; ours kept it straight up, the bluest of the nine).
-fn atm_mean_dir(i: i32, sun: vec3<f32>) -> vec3<f32> {
+fn atm_mean_texel(i: i32, sun: vec3<f32>) -> vec3<f32> {
     var s = vec2(0.0, -1.0);
     switch i {
         case 0: { s = vec2(-1.0, -0.3); }
@@ -628,7 +696,14 @@ fn atm_mean_dir(i: i32, sun: vec3<f32>) -> vec3<f32> {
     let n = select(vec2(0.0), normalize(s), dot(s, s) > 0.0);
     let y = clamp(1.0 + n.y * 0.9, -1.0, 1.0);
     let across = select(vec3(0.0, 0.0, 1.0), vec3(sign(n.x), 0.0, 0.0), abs(n.x) > 1e-6);
-    return normalize(vec3(0.0, y, 0.0) + across * cos(y * 1.5707964));
+    return vec3(0.0, y, 0.0) + across * cos(y * 1.5707964);
+}
+fn atm_mean_dir(i: i32, sun: vec3<f32>) -> vec3<f32> {
+    return normalize(atm_mean_texel(i, sun));
+}
+// The look the average's march takes for sample `i`: its texel's own (`atm_map_vec`), or unit.
+fn atm_mean_look(i: i32, sun: vec3<f32>) -> vec3<f32> {
+    return select(atm_mean_dir(i, sun), atm_mean_texel(i, sun), atm_bliss());
 }
 // Bliss's (0, 0) sample, which adds nothing to its averages (`atm_mean_dir`).
 const ATM_MEAN_SKIP: i32 = 1;
@@ -644,31 +719,56 @@ fn atm_rain(c: vec3<f32>, dir: vec3<f32>, through: vec3<f32>, mean: vec3<f32>) -
     return mix(c, grey, w);
 }
 // The sky's average (Bliss's nine directions), in ours, where Bliss's settles: its multiple
-// scattering is lit by 0.75 x last frame's average (`atm_background`), so frame by frame the average
-// goes to m = once-scattered + multi x 0.75 m, here solved outright (each look's light is linear in
+// scattering is lit by 0.005 x last frame's average (`atm_background`), so frame by frame the average
+// goes to m = once-scattered + multi x 0.005 m, here solved outright (each look's light is linear in
 // its background: `Atm::multi`). Ours took the once-scattered light over the floor alone and one
 // more round from it: the clouds' sky light, the sky straight down (all multiple scattering), came
 // out about 0.7x Bliss's (capture 3: 0.062 0.084 0.114 against its 0.093 0.126 0.147 in ours; the
-// map clouds' sky share 0.7x over five hours, capture 6).
+// map clouds' sky share 0.7x over five hours, capture 6). Those were at our 0.75; at Bliss's 0.005
+// (am, 11-27) the sky straight down falls about 180x and the clouds' sky light wants checking again
+// (compare mode had the clouds off).
 fn atm_mean(sun: vec3<f32>, moon: vec3<f32>, moon_k: f32) -> vec3<f32> {
     var sum = vec3(0.0);
     var multi = vec3(0.0);
     for (var i = 0; i < rolled(9); i++) {
         if i == ATM_MEAN_SKIP { continue; }
-        let a = atm_march(atm_mean_dir(i, sun), sun, moon, moon_k, ATM_FLOOR, 4, 2);
+        let a = atm_march(atm_mean_look(i, sun), sun, moon, moon_k, ATM_FLOOR, atm_mean_n(), atm_mean_nl());
         sum += a.light;
         multi += a.multi;
     }
     let s = multi / 9.0;
     let once = sum / 9.0 - s * ATM_FLOOR;
-    let settled = once / max(vec3(1.0) - 0.75 * s, vec3(0.05));
-    // Where 0.75 m stays under the floor the floor lights it, as before.
-    return select(sum / 9.0, settled, 0.75 * settled > ATM_FLOOR);
+    let k = atm_multi_k();
+    let settled = once / max(vec3(1.0) - k * s, vec3(0.05));
+    // Where k m stays under the floor the floor lights it, as before.
+    return select(sum / 9.0, settled, k * settled > ATM_FLOOR);
 }
-// The light scattered more than once is lit by this: Bliss's 0.75 x last frame's averaged sky,
+// The light scattered more than once is lit by this: Bliss's 0.005 x last frame's averaged sky (`atm_multi_k`),
 // over its floor.
+// The sky's looks are lit by the average at 0.005 (`atm_multi_k`); the sky straight down, the clouds'
+// and the fog's sky light (`bc_ground_sky`), at 150 x that (0.75 of the average), as Bliss's measures
+// (ccap4, 11-28, its sky map raw: straight down 0.57 / 0.56 / 0.41 / 0.74 of the nine looks' mean at
+// coast_morning / dawn west / cathedral_dawn / noon, its hue the mean's, warm at dawn: 0.8 : 1 : 1,
+// the mean 0.8 : 1 : 0.93; texel (1,37) is skyGroundCol itself). One factor for both gave either a
+// blue dome and average (0.75: 0.54 : 0.74 : 1) or a dark grey cloud shade and fog (0.005: straight
+// down 266x too dim, clk2). `base:look_atm_bg` multiplies the looks' alone. Both were fits to our
+// midpoint march: with Bliss's own (`atm_bliss`, hz 11-28) every look takes its code's 0.75.
+// With Bliss's march (`atm_bliss`) every look takes 0.75, the sky straight down as well.
+const ATM_DOWN_BG: f32 = 0.75;
 fn atm_background(mean: vec3<f32>) -> vec3<f32> {
-    return max(0.75 * mean, ATM_FLOOR);
+    return max(atm_multi_k() * look_opt(OPT_ATM_BG, 1.0) * mean, ATM_FLOOR);
+}
+// The multiple scattering's background per unit of the sky's average, Bliss's: averageSkyCol x 2000
+// in the march's raw light, its averageSkyCol 1.5 x the stored sky (raw / 4000) / 150
+// (deferred.vsh:145), so 0.005 x the raw average; x `base:look_atm_multi` (a measuring pin, 1 as
+// made). Ours took 0.75 (the / 150 left out): its dawn averages came out 0.54 : 0.80 : 1 and
+// 0.50 : 0.74 : 1 against Bliss's 0.80 : 1 : 1 and 0.86 : 1 : 0.93 (mcap), the mist in the shade
+// blue-grey where Bliss's is golden. At 0.005 (am, 11-27): the land's light 1 : 0.93 : 0.93 and
+// 0.86 : 0.80 : 1 (from 0.93 : 0.86 : 1 and 0.74 : 0.74 : 1; Bliss 1 : 0.86 : 0.80 and
+// 0.93 : 0.93 : 1), coast_morning dE 13.6 -> 12.4, cathedral_dawn 12.1 -> 10.9. The sky straight
+// down (the fog's and clouds' sky light, `bc_ground_sky`) is then almost all once-scattered.
+fn atm_multi_k() -> f32 {
+    return select(0.005, 0.75, atm_bliss()) * look_opt(OPT_ATM_MULTI, 1.0);
 }
 // The sky's average as Bliss keeps it in rain: its sky turns toward last frame's average (`atm_rain`,
 // deferred.fsh), and that average is taken over the turned sky (deferred.vsh), so frame by frame it
@@ -683,8 +783,8 @@ fn atm_rain_mean(sun: vec3<f32>, moon: vec3<f32>, moon_k: f32) -> vec3<f32> {
         var sum = vec3(0.0);
         for (var i = 0; i < rolled(9); i++) {
             if i == ATM_MEAN_SKIP { continue; }
-            let dir = atm_mean_dir(i, sun);
-            let a = atm_march(dir, sun, moon, moon_k, atm_background(m), 4, 2);
+            let dir = atm_mean_look(i, sun);
+            let a = atm_march(dir, sun, moon, moon_k, atm_background(m), atm_mean_n(), atm_mean_nl());
             sum += atm_rain(a.light, dir, a.through, m);
         }
         m = sum / 9.0;
@@ -696,7 +796,7 @@ fn atm_sky(dir: vec3<f32>, sun: vec3<f32>, moon: vec3<f32>, moon_k: f32) -> vec3
     if rain_amount() > 0.0 {
         mean = atm_rain_mean(sun, moon, moon_k);
     }
-    let a = atm_march(dir, sun, moon, moon_k, atm_background(mean), 10, 4);
+    let a = atm_march(atm_map_vec(dir), sun, moon, moon_k, atm_background(mean), 10, 4);
     return atm_rain(a.light, dir, a.through, mean);
 }
 // The land's light from the same air (Bliss's deferred.vsh): the sun's 4300 K through the air along
@@ -711,7 +811,9 @@ fn land_sun(sun: vec3<f32>, moon_k: f32) -> vec3<f32> {
     if sun_vis > 1e-5 {
         let o = atm_eye();
         let hit = atm_sphere(o, sun, ATM_GROUND * 0.998).x > 0.0;
-        let t = select(exp(-atm_toward(o, sun, 25)), vec3(0.0), hit);
+        // Bliss's sunColor: its march along the sun (25 steps, noise 0), each step's air at its start.
+        let at = select(0.0, 0.5, look_opt(OPT_LAND_SUN_AT, 1.0) > 1.5);
+        let t = select(exp(-atm_toward_at(o, sun, 25, at)), vec3(0.0), hit);
         return sun_kelvin_linear() * t * LAND_SUN * sun_vis;
     }
     let moon_vis = pow(clamp(-e, 0.0, 0.05) / 0.05, 2.0);
@@ -1038,15 +1140,11 @@ fn palette() -> Palette {
 fn palette_now() -> Palette {
     var p = palette_read();
     // Bliss's land light from the physical sky (`land_sun`, `land_ambient`, baked once a frame):
-    // none of the fixes below, only the lightning flash; the sky's hand colours (still read by the
-    // clouds and the haze) keep the chain's night share.
+    // none of the fixes below, nor the chain's night share (`base:look_chain_night`, made for the
+    // per-hour colours): Bliss has no such cut, and with it the sky colours the clouds and the haze
+    // read fell to 8 % at night, a dark navy against Bliss's blue night air (g2 lighthouse, n1/n2).
+    // No global lightning flash: Bliss lights no land by its bolts (gap table extras, 11-26).
     if land_from_sky() {
-        let night = smoothstep(-0.05, -0.25, scene.sun.y);
-        p.ambient += vec3(0.30, 0.60, 1.0) * lightning_flash() * mix(1.0, 0.5, night) * 0.5;
-        let k = mix(1.0, clamp(fantasy_opt(OPT_CHAIN_NIGHT), 0.0, 1.0), smoothstep(-0.04, -0.2, scene.sun.y));
-        p.zenith *= k;
-        p.horizon *= k;
-        p.glow *= k;
         return p;
     }
     // The sky's light test (`base:look_sky_light`): its light in the shade scaled, the sun's kept.
@@ -1377,12 +1475,29 @@ fn moon_light() -> f32 {
     return clamp(scene.eye.w, 0.0, 1.0);
 }
 
+// The moon's light for the land and the air (Bliss's moon, method only; gap table #8, 11-26): from
+// straight opposite the sun (the engine casts the night's shadows from there too, `pack.cfg`
+// `moon_opposite_sun`), and with the land lit from the sky every night by its phase alone,
+// |4 - phase| / 4 (linear: a quarter moon 0.5, phase 1 0.75; ours is 0.5 + 0.5 cos(phase x 45°)).
+// Ours dimmed it by our lagging moon's height, so a night whose moon was low or down had almost no
+// light and a black sky; off the Bliss path it still does (`scene.moon.w`). The disc and its glow
+// stay where our moon stands.
+fn moon_strength() -> f32 {
+    if land_from_sky() {
+        return 1.0 - acos(clamp(2.0 * moon_light() - 1.0, -1.0, 1.0)) / 3.14159265;
+    }
+    return scene.moon.w;
+}
+fn moon_light_dir() -> vec3<f32> {
+    return -normalize(scene.sun.xyz);
+}
+
 // Where direct light comes from: the sun while it is up, then the moon opposite it.
 fn light_dir() -> vec3<f32> {
-    // At night the moon where it stands (`scene.moon`: it lags the day by its phase), not simply
-    // opposite the sun. With the land lit from the sky, Bliss's handover at the horizon.
+    // At night from straight opposite the sun (`moon_light_dir`, where the engine's night shadows
+    // come from with this pack). With the land lit from the sky, Bliss's handover at the horizon.
     let edge = select(-0.06, 0.0, land_from_sky());
-    return select(scene.moon.xyz, scene.sun.xyz, scene.sun.y > edge);
+    return select(moon_light_dir(), scene.sun.xyz, scene.sun.y > edge);
 }
 
 // How much of the palette's direct light there is: it fades out as the sun sets and the moon comes
@@ -1814,6 +1929,20 @@ fn sky_color(dir: vec3<f32>) -> vec3<f32> {
 
 // ---- the sun's shadows (the engine's shadow map, `pack.cfg` sun_shadows) ----
 
+// The near map's reach in blocks: its middle's texel (`scene.shadow.w`, negative when bent) x its
+// size / 2: 80 as drawn flat, 128 bent (`core:shadow_warp`).
+fn near_reach() -> f32 {
+    return abs(scene.shadow.w) * scene.shadow.y * 0.5;
+}
+// A place on a shadow map (its -1..1 across) as the map was drawn: bent toward the player where
+// `info.w` is negative (`core:shadow_warp`, the pass's `shadow_warp`; Bliss's, gap table #13).
+fn shadow_bend(ndc: vec3<f32>, info: vec4<f32>) -> vec3<f32> {
+    if info.w >= 0.0 {
+        return ndc;
+    }
+    return vec3(ndc.xy / shadow_warp_factor(length(ndc.xy)), ndc.z);
+}
+
 // How much of the sun reaches `rel` (camera relative) on a surface facing `n`, from the shadow
 // map: x 1 lit to 0 in shadow (a 3x3 of texels softens the edge), y how far to trust it, 1 well
 // inside the map and fading to 0 at its edge and where it holds nothing this frame (the caller
@@ -1828,17 +1957,24 @@ fn shadow_in(m: mat4x4<f32>, info: vec4<f32>, round: f32, depth: f32, rel: vec3<
     if info.z < 0.5 {
         return vec2(1.0, 0.0);
     }
-    let texel = info.w;
+    // On a bent map (`shadow_bend`) the blocks a texel covers here: the flat texel x the bend's
+    // (`shadow_warp_texel`, the coarser of its two ways).
+    var texel = abs(info.w);
+    if info.w < 0.0 {
+        let c0 = m * vec4(rel, 1.0);
+        texel *= shadow_warp_texel(length(c0.xy / c0.w));
+    }
     // Off the surface along its normal so it does not shade itself, twice as far where the light
     // grazes it (Complementary's and Photon's normal offset), and a hair along the light.
     let ndl = clamp(dot(n, light_dir()), 0.0, 1.0);
     let c = m * vec4(rel + n * texel * 1.2 * (2.0 - ndl), 1.0);
-    let ndc = c.xyz / c.w;
+    let flat_ndc = c.xyz / c.w;
     // The nearer of the box's edge and its round reach, so the corners fade too.
-    let reach = max(max(abs(ndc.x), abs(ndc.y)), length(rel.xz) / round);
-    if reach > 0.97 || ndc.z <= 0.0 || ndc.z >= 1.0 {
+    let reach = max(max(abs(flat_ndc.x), abs(flat_ndc.y)), length(rel.xz) / round);
+    if reach > 0.97 || flat_ndc.z <= 0.0 || flat_ndc.z >= 1.0 {
         return vec2(1.0, 0.0);
     }
+    let ndc = shadow_bend(flat_ndc, info);
     let size = i32(info.y);
     // Rows run down the map as y runs up the light's view: the engine's shaders draw with y up, the
     // way the screen effects read the screen (`0.5 - ndc.y * 0.5`). Read the other way up, every
@@ -2060,18 +2196,20 @@ fn screen_ao(rel: vec3<f32>, n: vec3<f32>) -> f32 {
     let dist = 1.0 + clamp(z * z / 50.0, 0.0, 5.0);
     let share = p11 / (3.0 * dist);
     let reach = z * z * share * 10.0 / mix(4.0, 50.0, clamp(z * z - 0.1, 0.0, 1.0));
-    // Bliss denoises its SSAO before the ^6 its lighting takes; ours has only TAA, whose clamp left
-    // a fine hatch of the noise (lksp_ssao1): two of its rings, the second turned half a turn, and
-    // the noise's pattern itself moved across the screen each frame (Jimenez's temporal IGN): only
-    // stepping every pixel's turn by the same amount, what TAA's few frames left over still had
-    // the pattern's weave (lksp_ssao4).
-    var turn = fract(52.9829189 * fract(dot(floor(centre) + 5.588238 * scene.frame.w, vec2(0.06711056, 0.00583715))));
-    if AO_FROZEN {
-        turn = 0.5;
+    // Two of its rings, the second turned half a turn; the turn the caller's (`AO_TURN`: the shade
+    // pass's 4x4 pattern, which its filter sums away), else moved across the screen each frame.
+    var turn = AO_TURN;
+    if turn < 0.0 {
+        turn = fract(52.9829189 * fract(dot(floor(centre) + 5.588238 * scene.frame.w, vec2(0.06711056, 0.00583715))));
     }
     let facing = normalize(n);
     var closed = 0.0;
     var count = 0.0;
+    // Bliss's second term (its SSAO's sss, for the sky's light through leaves, method only; gap
+    // table #4, 11-26): how far each tap lies behind the surface along its normal, past half a
+    // block (Bliss's leaf offset; only far crowns read it), the sky's taps at its far end.
+    var behind = 0.0;
+    AO_SSS = 1.0;
     for (var k = 0; k < rolled(14); k++) {
         let i = k % 7;
         let noise = fract(turn + 0.5 * f32(k / 7));
@@ -2083,6 +2221,9 @@ fn screen_ao(rel: vec3<f32>, n: vec3<f32>) -> f32 {
         let stored = textureLoad(depth_tex, vec2<i32>(texel), 0).r;
         // The sky: open, far past any reach.
         if stored <= 0.0 {
+            let sky_at = (texel + 0.5) / dims;
+            let hs = scene.taa_prev_inv * vec4(sky_at.x * 2.0 - 1.0, 1.0 - sky_at.y * 2.0, 1e-6, 1.0);
+            behind += clamp(-0.5 - dot(hs.xyz / hs.w - rel, facing), 0.0, 1.0);
             count += 1.0;
             continue;
         }
@@ -2098,43 +2239,103 @@ fn screen_ao(rel: vec3<f32>, n: vec3<f32>) -> f32 {
             if d2 < reach {
                 closed += clamp(dot(v * inverseSqrt(d2), facing), 0.0, 1.0) * clamp(1.0 - d2 / reach, 0.0, 1.0);
             }
+            behind += clamp(-0.5 - dot(v, facing), 0.0, 1.0);
             count += 1.0;
         }
     }
     if count < 0.5 {
         return 1.0;
     }
+    AO_SSS = max(1.0 - behind / count, 0.0);
     return max(1.0 - closed / count, 0.0);
 }
+// `screen_ao`'s second term (1 open, toward 0 deep inside a crown), set by each call.
+var<private> AO_SSS: f32 = 1.0;
+// `screen_shade_at`'s second term (the filtered `AO_SSS`, blue), set by each call; 1 where none.
+var<private> SHADE_SSS: f32 = 1.0;
 
-// `screen_ao` averaged over the 2x2 pixels drawn together (their differences, `dpdxFine` and
-// `dpdyFine`, give the neighbours'), each with its own turn: four times the taps for one's cost.
-// Bliss denoises its SSAO before the ^6 its lighting takes; with each pixel's own taps alone, the
-// ^6 swung a pixel further than TAA's variance box lets its history follow, so the raw noise stood
-// as a fine hatch over the forest floor (lksp_ssao1-3, 11-26).
-// The world's fragment shader sets it (`surface_light`) before it lights; a vertex stage cannot take
-// the differences, and lighting there (models, entities) takes `screen_ao` alone (-1: not set).
-var<private> SCREEN_AO: f32 = -1.0;
-// Debug view 16 (`base:look_debug`): every pixel's SSAO taps on the same turn, to see what the
-// taps make apart from the noise.
-var<private> AO_FROZEN: bool = false;
-fn screen_ao_quad(rel: vec3<f32>, n: vec3<f32>) -> f32 {
-    let s = screen_ao(rel, n);
-    // Which of its quad's columns and rows this pixel is: from where it is drawn this frame.
-    let c = scene.view_proj * vec4(rel, 1.0);
-    let dims = vec2<f32>(textureDimensions(textures[u32(max(scene.behind.y, 0.0))]));
-    let px = floor(vec2(c.x / c.w * 0.5 + 0.5, 0.5 - c.y / c.w * 0.5) * dims);
-    let side = select(vec2(1.0), vec2(-1.0), fract(px * 0.5) > vec2(0.25));
-    let dx = dpdxFine(s);
-    let dy = dpdyFine(s);
-    return clamp(s + 0.5 * side.x * dx + 0.5 * side.y * dy, 0.0, 1.0);
+// The turn `screen_ao`'s taps start from (0..1), or -1 for its own moving one.
+var<private> AO_TURN: f32 = -1.0;
+
+// Bliss's SSAO as its lighting reads it (composite1.fsh, after its half-size pass and denoiser):
+// the engine's screen shade (`Scene::screen_shade`, the sky's `fs_screen_shade` and
+// `fs_screen_shade_blur` over last frame's solid world) where `rel` stood last frame, its four
+// nearest half-size texels weighed by how near their depth lies to this point's (so a near edge's
+// shade does not bleed onto what is behind it). `filtered` false: the unfiltered one (debug view
+// 15). -1 where there is none (no image, off the screen last frame, nothing at that depth).
+fn screen_shade_at(rel: vec3<f32>, filtered: bool) -> f32 {
+    if scene.screen_shade.x < 0.5 || scene.taa.z < 0.5 {
+        return -1.0;
+    }
+    let a = scene.taa_prev * vec4(rel, 1.0);
+    if a.w <= 0.06 {
+        return -1.0;
+    }
+    let size = scene.screen_shade.zw;
+    let at = vec2(a.x / a.w * 0.5 + 0.5, 0.5 - a.y / a.w * 0.5) * size - 0.5;
+    if any(at < vec2(-0.5)) || any(at > size - 0.5) {
+        return -1.0;
+    }
+    var index = u32(scene.screen_shade.x) - 1u;
+    if !filtered {
+        index = u32(scene.screen_shade.y);
+    }
+    let base = vec2<i32>(floor(at));
+    let f = fract(at);
+    var sum = 0.0;
+    var sss = 0.0;
+    var weight = 0.0;
+    for (var k = 0; k < 4; k++) {
+        let o = vec2(k % 2, k / 2);
+        let t = textureLoad(textures[index], clamp(base + o, vec2(0), vec2<i32>(size) - 1), 0);
+        let bilinear = select(1.0 - f.x, f.x, o.x == 1) * select(1.0 - f.y, f.y, o.y == 1);
+        let near = exp(-abs(t.g - a.w) / (0.04 * a.w + 0.05));
+        sum += t.r * bilinear * near;
+        sss += t.b * bilinear * near;
+        weight += bilinear * near;
+    }
+    SHADE_SSS = 1.0;
+    if weight < 1e-3 {
+        return -1.0;
+    }
+    SHADE_SSS = clamp(sss / weight, 0.0, 1.0);
+    return clamp(sum / weight, 0.0, 1.0);
+}
+
+// The colour the sun takes on its way to `rel` (camera relative) facing `n` through the nearest
+// see-through block (the engine's tint maps, `scene.shadow_tint`; Bliss's coloured translucent
+// shadows, gap table #20, 11-26): that block's light let through where it stands nearer the sun
+// than the point, else white. The near cascade's reach only.
+fn shadow_tint_at(rel: vec3<f32>, n: vec3<f32>) -> vec3<f32> {
+    if scene.shadow_tint.x < 0.5 || scene.shadow.z < 0.5 {
+        return vec3(1.0);
+    }
+    var texel = abs(scene.shadow.w);
+    if scene.shadow.w < 0.0 {
+        let c0 = scene.shadow_view_proj * vec4(rel, 1.0);
+        texel *= shadow_warp_texel(length(c0.xy / c0.w));
+    }
+    let c = scene.shadow_view_proj * vec4(rel + n * texel * 1.5, 1.0);
+    let flat_ndc = c.xyz / c.w;
+    if max(abs(flat_ndc.x), abs(flat_ndc.y)) > 0.97 || flat_ndc.z <= 0.0 || flat_ndc.z >= 1.0 {
+        return vec3(1.0);
+    }
+    let ndc = shadow_bend(flat_ndc, scene.shadow);
+    let size = i32(scene.shadow_tint.z);
+    let at = clamp(vec2<i32>(vec2(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5) * f32(size)), vec2(0), vec2(size - 1));
+    let pane = textureLoad(textures[u32(scene.shadow_tint.y)], at, 0).r;
+    // (A tenth of a block along the light, in the near map's depth of 400 blocks, as `shadow_in`.)
+    if pane <= ndc.z + 0.1 / 400.0 {
+        return vec3(1.0);
+    }
+    return textureLoad(textures[u32(scene.shadow_tint.x) - 1u], at, 0).rgb;
 }
 
 // How much of the sun reaches `rel` (camera relative) facing `n`: the near cascade's map (80 blocks
 // about the player, fine) where it holds, the far one's (400 blocks, coarser) beyond, handing over
 // smoothly; x 1 lit to 0 in shadow, y how far to trust it.
 fn shadow_at(rel: vec3<f32>, n: vec3<f32>) -> vec2<f32> {
-    let near = shadow_in(scene.shadow_view_proj, scene.shadow, 80.0, 400.0, rel, n, false);
+    let near = shadow_in(scene.shadow_view_proj, scene.shadow, near_reach(), 400.0, rel, n, false);
     // With traced shadows (`scene.rt`) the near map holds the models alone and the far one the
     // terrain: what doesn't trace (mobs, the mist) takes the darker of both.
     if scene.rt.x > 0.5 {
@@ -2163,15 +2364,22 @@ fn shadow_at(rel: vec3<f32>, n: vec3<f32>) -> vec2<f32> {
 // With traced shadows (`scene.rt`): the shade of the models (mobs, the player) at `rel` facing
 // `n`, from the near map that then holds them alone; 1 out of it.
 fn models_shadow(rel: vec3<f32>, n: vec3<f32>) -> f32 {
-    let m = shadow_in(scene.shadow_view_proj, scene.shadow, 80.0, 400.0, rel, n, false);
+    let m = shadow_in(scene.shadow_view_proj, scene.shadow, near_reach(), 400.0, rel, n, false);
     return mix(1.0, m.x, m.y);
 }
 
 // The sun on a mob or a model at `rel` facing `n` with sky light `sky`: the shadow map where it
 // reaches (they stand in the shadows of trees and houses), the sky light alone elsewhere.
 fn sun_on_body(rel: vec3<f32>, n: vec3<f32>, sky: f32) -> f32 {
-    let guess = smoothstep(0.8, 1.0, sky);
     let mapped = shadow_at(rel, n);
+    // With the land lit from the sky, as Bliss lights mobs and models with its terrain's light
+    // (composite1, method only; ranked list #9): the map where it reaches, past it the lightmap's
+    // (L - 0.8) x 25, and no sky-light gate under the map; ours had cut the sun on a body standing
+    // under a sky light below 0.8 even where the map saw it lit.
+    if land_from_sky() {
+        return mix(clamp((sky - 0.8) * 25.0, 0.0, 1.0), mapped.x, mapped.y) * cloud_shadow(rel);
+    }
+    let guess = smoothstep(0.8, 1.0, sky);
     return mix(guess, min(mapped.x, smoothstep(0.3, 0.8, sky)), mapped.y) * cloud_shadow(rel);
 }
 
@@ -2237,7 +2445,8 @@ fn bc_cover(layer: u32) -> f32 {
 }
 fn bc_density(layer: u32) -> f32 {
     let r = bc_rain();
-    return select(select(mix(0.1, 0.05, r), mix(0.5, 0.0, r), layer == 1u), mix(0.5, 1.0, r), layer == 0u);
+    // `base:look_cloud_l1_density`: the upper layer's as a multiple, a measuring pin (cs5, 11-27).
+    return select(select(mix(0.1, 0.05, r), mix(0.5, 0.0, r) * look_opt(OPT_CLOUD_L1_DENSITY, 1.0), layer == 1u), mix(0.5, 1.0, r), layer == 0u);
 }
 // The wind's drift in blocks: Bliss's (ticks / 24 in its sample space, a quarter of the world's).
 fn bc_drift() -> f32 {
@@ -2264,8 +2473,87 @@ fn bc_r(q: vec2<f32>, cell: f32) -> f32 {
 fn bc_b(q: vec2<f32>, cell: f32) -> f32 {
     return clamp(0.5 + (bc_value2(q / cell, 11) - 0.5) * 0.843, 0.0, 1.0);
 }
+// Its B channel as the clouds read it, fractal (`base:look_cloud_fbm`, 1 as made; 2 `bc_b`): the
+// texture holds detail down to a texel (about 195 blocks at the altostratus's /100000, 15 at its
+// /7500), where one octave of value noise is smooth inside its cell, so our sheets and cumulus came
+// out as soft round blobs where Bliss's break into ragged streaks and wisps (cs3 "little of the thin
+// high layer", mb's dawn west). Its spectrum by octave band (alto.py, 11-28, the texture read
+// locally): 0.027 0.126 0.370 0.355 0.092 0.024 0.005 of the variance from 256 down to 2 texels;
+// 4 octaves at 0.5 from 1.2 x the old cell give 0.031 0.134 0.336 0.359 0.106 0.027 0.006 (one
+// octave 0.034 0.097 0.370 0.434 0.052 0.007 0.003), the same spread (sd 0.181), the altostratus's
+// cover unchanged (0.31 of the plane over 0.01 against Bliss's 0.31).
+fn bc_bf(q: vec2<f32>, cell: f32) -> f32 {
+    return bc_bfk(q, cell, 0.874);
+}
+// `k` the spread: 0.874 matches the texture's sd (0.181), but its low tail is thinner than our
+// fractal's (p2 0.149 against 0.133), and the low cumulus grows where the large field is low
+// (|2 large - 1.2|): over six 4 km windows at y 290 (cumswap2.py, 11-28, its texture read locally)
+// Bliss's layer 0 covers 0.017 of the plane in patches of 4.5 cells, ours at 0.874 0.029 in 5.5,
+// at 0.74 0.017 in 4.5 (`base:look_cloud_fbm` 3, measuring).
+fn bc_bfk(q: vec2<f32>, cell: f32, k: f32) -> f32 {
+    if abs(look_opt(OPT_CLOUD_FBM, 1.0) - 2.0) < 0.5 {
+        return bc_b(q, cell);
+    }
+    var p = q / (cell * 1.2);
+    var s = 0.0;
+    var w = 1.0;
+    for (var o = 0; o < 4; o++) {
+        s += w * (bc_value2(p, 11 + o * 7) - 0.5);
+        w *= 0.5;
+        p = vec2(0.8 * p.x - 0.6 * p.y, 0.6 * p.x + 0.8 * p.y) * 2.0 + vec2(17.3);
+    }
+    // sqrt(1 + 0.25 + 0.0625 + 0.015625) = 1.1524; x 0.874 to the texture's 0.181.
+    return clamp(0.5 + s / 1.1524 * k, 0.0, 1.0);
+}
+// Bliss's caustics (waterBump.glsl's waterCaustics, method only), where the land is lit from the
+// physical sky (the water's floor, `water()`, and the beams under water, `water_view_bliss`-style march): the floor point slid along the light to the y = 0 plane, the same three turned taps
+// of its wave noise as `wave_bliss_height`, each folded to ((|2n - 1| x 2 - 1)^2), and
+// exp((1 + 5 sqrt(large)) x (mean - 0.5)): broad soft patches that darken as well as brighten,
+// drift with the waves and lean with the sun.
+fn caustics_bliss(w: vec3<f32>) -> f32 {
+    let l = light_dir();
+    var p = (w - l / select(l.y, -1e-3, abs(l.y) < 1e-3) * w.y).xz;
+    let cell = 23.4 / 512.0;
+    let large = max(bc_b(p / 600.0, cell), 0.1);
+    let a = 2.39996;
+    let rot = mat2x2<f32>(cos(a), sin(a), -sin(a), cos(a));
+    let tiles = array<vec2<f32>, 3>(vec2(48.0, 12.0), vec2(12.0, 48.0), vec2(32.0, 32.0));
+    var sum = 0.0;
+    for (var i = 0; i < 3; i++) {
+        p = rot * p;
+        let n = bc_b(p / tiles[i] + vec2(large * 0.5 + scene.params.w * 0.035), cell);
+        let f = abs(abs(n * 2.0 - 1.0) * 2.0 - 1.0);
+        sum += f * f;
+    }
+    return exp((1.0 + 5.0 * sqrt(large)) * (sum / 3.0 - 0.5));
+}
 fn bc_r3(p: vec3<f32>, cell: vec2<f32>) -> f32 {
     return max(0.235 + (noise3(vec3(p.x / cell.x, p.y / cell.y, p.z / cell.x)) - 0.5) * 0.725, 0.0);
+}
+// The grain as its texture holds it, fractal: one octave of value noise has its spectrum's body (Bliss's
+// R / G by band from 256 to 2 texels 0.010 0.150 0.519 0.262 0.045 0.014 0.001, one octave at the cell
+// 0.031 0.126 0.506 0.311 0.017 0.005 0.003; erospec.py, 11-28, the texture read locally) but too
+// little below 32 texels, and nothing finer than its cell, so its rims came out smooth and wormy along
+// the grid where Bliss's break into lobes and cloudlets. 3 octaves at 0.5 from 1.2 x the cell, each
+// turned, the same spread: 0.041 0.135 0.477 0.264 0.067 0.012 0.002, and offline at y 290 the rims'
+// perimeter / area 0.244 -> 0.273 (Bliss 0.288; erode2.py).
+fn bc_r3f(p: vec3<f32>, cell: vec2<f32>) -> f32 {
+    var x = p.x / (cell.x * 1.2);
+    var y = p.y / (cell.y * 1.2);
+    var z = p.z / (cell.x * 1.2);
+    var s = 0.0;
+    var w = 1.0;
+    for (var o = 0; o < 3; o++) {
+        s += w * (noise3(vec3(x, y + f32(o) * 31.7, z)) - 0.5);
+        w *= 0.5;
+        let xr = 0.8 * x - 0.6 * z;
+        z = 0.6 * x + 0.8 * z;
+        x = xr * 2.0 + 17.3;
+        y *= 2.0;
+        z = z * 2.0 + 9.1;
+    }
+    // sqrt(1 + 0.25 + 0.0625) = 1.1456
+    return max(0.235 + s / 1.1456 * 0.725, 0.0);
 }
 // A cumulus layer's 2D cover at world point `w` (absolute y), ramped in its slab (cloudCov): layer 0
 // from blobs about 120 blocks (its R at 500 of its sample space) grouped by a 900-block field, layer
@@ -2274,9 +2562,14 @@ fn bc_coverage(layer: u32, w: vec3<f32>) -> f32 {
     let m = bc_drift();
     let r = bc_rain();
     if layer == 0u {
+        // `base:look_cloud_l0` 0: the lower layer off, as Bliss with CloudLayer0 undefined (a measuring
+        // pin for the cloud split, 11-27).
+        if fantasy_opt(OPT_CLOUD_L0) < 0.5 {
+            return 0.0;
+        }
         let lo = BC_L0;
         let hi = BC_L0 + BC_WIDTH;
-        let large = bc_b(w.xz + m, 912.0);
+        let large = bc_bfk(w.xz + m, 912.0, select(0.874, 0.74, abs(look_opt(OPT_CLOUD_FBM, 1.0) - 3.0) < 0.5));
         let small = bc_r(w.xz - m, 117.0);
         let cov = abs(large * 2.0 - 1.2) * 0.5 - (1.0 - small);
         let l = min(min(cov + bc_cover(0u), clamp(hi - w.y, 0.0, 1.0)), 1.0 - clamp(lo - w.y, 0.0, 1.0));
@@ -2284,10 +2577,15 @@ fn bc_coverage(layer: u32, w: vec3<f32>) -> f32 {
         let base = max(lo + 12.5 - w.y, 0.0) / 50.0;
         return max(l - top - base * (1.0 - r), 0.0);
     }
+    // `base:look_cloud_l1` 0: the upper layer off, as Bliss with CloudLayer1 undefined (a measuring
+    // pin for the cloud split, 11-27).
+    if fantasy_opt(OPT_CLOUD_L1) < 0.5 {
+        return 0.0;
+    }
     let lo = BC_L1;
     let hi = BC_L1 + BC_WIDTH;
-    let large = bc_b(-(w.zx + m * 2.0), 1823.0);
-    let small = bc_b(-(w.zx - m * 2.0), 456.0);
+    let large = bc_bf(-(w.zx + m * 2.0), 1823.0);
+    let small = bc_bf(-(w.zx - m * 2.0), 456.0);
     let cov = abs(large - 0.8) - small;
     let l = min(min(cov + bc_cover(1u) - 0.5, clamp(hi - w.y, 0.0, 1.0)), 1.0 - clamp(lo - w.y, 0.0, 1.0));
     let top = max(w.y - (hi - 75.0), 0.0) / 200.0 + max(w.y - (hi - 10.0), 0.0) / 15.0;
@@ -2311,10 +2609,13 @@ fn bc_cumulus(layer: u32, w: vec3<f32>, lod: u32) -> f32 {
     p.z += lean;
     // Its grain: about 0.7 blocks a texel in the low layer (1.4 in the high), slices 17 blocks apart.
     let c1 = select(vec2(43.2, 34.6), vec2(21.6, 17.3), layer == 0u);
-    var n = (1.0 - bc_r3(p, c1)) * sqrt(1.0 - cov);
+    // `base:look_cloud_fbm` 4 (measuring, ld): the view's grain fractal (`bc_r3f`, 3 octaves).
+    let frac = lod > 0u && abs(look_opt(OPT_CLOUD_FBM, 1.0) - 4.0) < 0.5;
+    var n = (1.0 - select(bc_r3(p, c1), bc_r3f(p, c1), frac)) * sqrt(1.0 - cov);
     if lod > 0u {
         let c2 = select(vec2(9.6, 7.7), vec2(7.2, 5.8), layer == 0u);
-        n += abs(bc_r3(p + vec3(71.0, 0.0, 37.0), c2) - (1.0 - clamp((hi - w.y) / 100.0, 0.0, 1.0))) * 0.75 * (1.0 - cov);
+        let q = p + vec3(71.0, 0.0, 37.0);
+        n += abs(select(bc_r3(q, c2), bc_r3f(q, c2), frac) - (1.0 - clamp((hi - w.y) / 100.0, 0.0, 1.0))) * 0.75 * (1.0 - cov);
     }
     n = n * n;
     return max(cov - n * n * 0.5, 0.0);
@@ -2323,16 +2624,27 @@ fn bc_cumulus(layer: u32, w: vec3<f32>, lod: u32) -> f32 {
 // 340-block patches.
 fn bc_alto(w: vec3<f32>) -> f32 {
     let m = bc_drift() * 0.25;
-    var large = 1.0 - bc_b(w.xz + m, 4557.0);
+    var large = 1.0 - bc_bf(w.xz + m, 4557.0);
     large = max(large + bc_cover(2u) - 0.7, 0.0);
-    let medium = 1.0 - bc_b(w.xz - m + vec2(-large, 1.0 - large) * 1500.0, 342.0);
+    let medium = 1.0 - bc_bf(w.xz - m + vec2(-large, 1.0 - large) * 1500.0, 342.0);
     let shape = max(large - medium * 0.4 * clamp(1.5 - large, 0.0, 1.0), 0.0);
     return shape * shape;
 }
 // The sun through them at camera-relative `rel`: each layer's density where the light crosses a
 // plane in it, summed. Bliss has two: the land's (GetCloudShadow: the upper layer's plane 50 above
 // its base, exp2(-100 s^2)) and the fog's (GetCloudShadow_VLFOG: 30 above, exp(-100 s^2)).
+// Bliss's clouds are on (`scene.soft_clouds.x`: the engine traces them, `core:soft_clouds`): with
+// them off, as Bliss with VOLUMETRIC_CLOUDS off, nothing of them anywhere: no shadow on the land or in
+// the fog, none in the sky map or the sky's averages. Their shadow and their share of the light had
+// stayed on with no cloud drawn, so a rain at noon (cover 1.1) put the sun out entirely where Bliss's
+// rain stays sunlit (b0/b1 cherry_rain, 11-26).
+fn bc_on() -> bool {
+    return scene.soft_clouds.x > 0.5;
+}
 fn bc_shadow_of(rel: vec3<f32>, fog: bool) -> f32 {
+    if !bc_on() {
+        return 1.0;
+    }
     let l = light_dir();
     let w = rel + vec3(scene.eye.x, scene.eye.y, scene.eye.z);
     let along = l / max(abs(l.y), 1e-3);
@@ -2436,7 +2748,10 @@ fn bc_alto_layer(start: vec3<f32>, dir: vec3<f32>, mult: f32, dither: f32, sky: 
     if alto <= 1e-5 {
         return vec4(0.0, 0.0, 0.0, 1.0);
     }
-    let dens = bc_density(2u);
+    // Debug views 20 / 21 (measuring, alc3 11-28): the sheet's density x 10 / its light x 4, to tell
+    // whether ours hardly shows for its thickness or its light (Bliss's adds +34 / +15 / +4 over a
+    // third of the noon sky, ours +2).
+    let dens = bc_density(2u) * select(1.0, 10.0, look_debug() == 20u);
     let mu_e = alto * dens;
     let l = light_dir();
     var od = 0.0;
@@ -2444,7 +2759,7 @@ fn bc_alto_layer(start: vec3<f32>, dir: vec3<f32>, mult: f32, dither: f32, sky: 
         let q = w + l * (1.0 + f32(j) * dither) / (pow(abs(l.y * 0.5), 3.0) * 0.995 + 0.005);
         od += bc_alto(q) * dens * (1.0 - abs(l.y));
     }
-    let lit = bc_lighting(mu_e, sky, 0.5, od, sun1, sun_multi, distant);
+    let lit = bc_lighting(mu_e, sky, 0.5, od, sun1, sun_multi, distant) * select(1.0, 4.0, look_debug() == 21u);
     let kept = exp(-mult * mu_e);
     return vec4(max(lit - lit * kept, vec3(0.0)), kept);
 }
@@ -2468,6 +2783,9 @@ fn bc_inside_step(d: vec3<f32>, cam_y: f32, lo: f32, steps: i32, far: f32, outsi
 // taps, y for the starts; `sun` the light reaching them (the land's: Bliss's light / 80), `sky` the
 // clear sky's average (its / 30). rgb their light, a what shows through.
 fn bc_clouds(dir: vec3<f32>, far_in: f32, dither: vec2<f32>, sun: vec3<f32>, sky_in: vec3<f32>) -> vec4<f32> {
+    if !bc_on() {
+        return vec4(0.0, 0.0, 0.0, 1.0);
+    }
     let cam_y = scene.eye.y;
     let r = bc_rain();
     let far = max(far_in - 1.0, 0.0);
@@ -2492,8 +2810,10 @@ fn bc_clouds(dir: vec3<f32>, far_in: f32, dither: vec2<f32>, sun: vec3<f32>, sky
     let mu = dot(l, dir);
     let mie = bc_phase(mu, 0.85) + bc_phase(mu, 0.75);
     let mie_multi = bc_phase(mu, 0.35) + bc_phase(-mu, 0.35) * 0.5;
-    var sun1 = sun * mie * 3.14;
-    var sun_multi = sun * mie_multi * 3.14 * 2.0;
+    // Debug views 24 / 25 (measuring, the noon grid 11-28): lit by the sun alone / the sky alone.
+    let dbg_light = look_debug();
+    var sun1 = sun * mie * 3.14 * select(1.0, 0.0, dbg_light == 25u);
+    var sun_multi = sun * mie_multi * 3.14 * 2.0 * select(1.0, 0.0, dbg_light == 25u);
     // Toward the horizon they take the sky's light alone (its ground blend), and the sun reaching the
     // far ones is reddened by the air between (its rough Rayleigh).
     let ay = abs(normalize(d).y);
@@ -2502,7 +2822,7 @@ fn bc_clouds(dir: vec3<f32>, far_in: f32, dither: vec2<f32>, sun: vec3<f32>, sky
     let scatter = distant * exp(-10000.0 * rc * exp(ay * -5.0));
     sun1 *= scatter;
     sun_multi *= scatter;
-    let sky = sky_in * mix(1.0, 1.25 - 0.75 * pow(1.0 - clamp(scene.sun.y, 0.0, 1.0), 5.0), distant);
+    let sky = sky_in * mix(1.0, 1.25 - 0.75 * pow(1.0 - clamp(scene.sun.y, 0.0, 1.0), 5.0), distant) * select(1.0, 0.0, dbg_light == 24u);
     let below0 = cam_y < BC_L0 + BC_WIDTH;
     let below1 = cam_y < BC_L1;
     let below2 = cam_y < BC_ALTO;
@@ -2513,7 +2833,7 @@ fn bc_clouds(dir: vec3<f32>, far_in: f32, dither: vec2<f32>, sun: vec3<f32>, sky
     let hidden1 = l0.a < 1e-5 && below1;
     var l1 = bc_layer(1u, bc_start(in1.xyz, cam_y, dither.y, BC_L1, BC_L1 + BC_WIDTH), in1.xyz, in1.w, steps, dither.x, sky, sun1, sun_multi, distant, far, hidden1 || bc_density(1u) <= 0.0);
     let hidden2 = (l1.a < 1e-5 || hidden1) && below1;
-    let l2 = bc_alto_layer(bc_start(alto_step, cam_y, dither.y, BC_ALTO, BC_ALTO), d, mult_alto, dither.x, sky, sun1 * (1.0 + r * 3.0), sun_multi * (1.0 + r * 3.0), distant, far, hidden2);
+    let l2 = bc_alto_layer(bc_start(alto_step, cam_y, dither.y, BC_ALTO, BC_ALTO), d, mult_alto, dither.x, sky, sun1 * (1.0 + r * 3.0), sun_multi * (1.0 + r * 3.0), distant, far, hidden2 || dbg_light == 27u);
     // The order by where the camera is: below the low layer front to back, above it back to front;
     // the sheet behind all while under it.
     if below2 {
@@ -2540,8 +2860,19 @@ fn bc_clouds(dir: vec3<f32>, far_in: f32, dither: vec2<f32>, sun: vec3<f32>, sky
 // down 0.23 of its average, capture 2), and the noon clouds lit 9x too bright, dawn's flat and grey.
 fn bc_ground_sky(sun: vec3<f32>, moon: vec3<f32>, moon_k: f32, mean: vec3<f32>) -> vec3<f32> {
     let down = vec3(0.0, -1.0, 0.0);
-    let a = atm_march(down, sun, moon, moon_k, atm_background(mean), 4, 2);
-    return atm_rain(a.light, down, a.through, mean);
+    let a = atm_march(down, sun, moon, moon_k, max(ATM_DOWN_BG * look_opt(OPT_ATM_MULTI, 1.0) * mean, ATM_FLOOR), atm_mean_n(), atm_mean_nl());
+    // x `base:look_ground_sky` (a measuring pin, 1 as made; ccap3, 11-28: Bliss's clouds' sky light is
+    // 0.075 / 0.059 of their sun at noon / dawn west, ours 0.052 / 0.040 at the old 0.75).
+    return atm_rain(a.light, down, a.through, mean) * look_opt(OPT_GROUND_SKY, 1.0);
+}
+// The sky and its clouds seen along `dir` (unit), from this frame's panorama (`fs_sky_map`, the
+// engine's `client::sky_map`; gap table #16, 11-26), or the sky alone where there is none.
+fn sky_map_at(dir: vec3<f32>) -> vec3<f32> {
+    if scene.sky_map.x < 0.5 {
+        return sky_color(dir);
+    }
+    let uv = vec2(atan2(dir.z, dir.x) / 6.2831853 + 0.5, acos(clamp(dir.y, -1.0, 1.0)) / 3.14159265);
+    return textureSampleLevel(textures[u32(scene.sky_map.x) - 1u], linear_clamp, uv, 0.0).rgb;
 }
 fn bc_sky_read() -> vec3<f32> {
     if scene.frame_look.x > 0.5 {
@@ -2831,9 +3162,9 @@ fn light_on_bliss(n: vec3<f32>, light: vec4<f32>, shadow: f32, ao: f32, pos: vec
     // shade on all but the sun the darker of the blocks' corner shading and SSAO^6.
     var shade = ao;
     if fantasy_opt(OPT_SSAO) > 0.5 {
-        var s = SCREEN_AO;
+        var s = screen_shade_at(rel, true);
         if s < 0.0 {
-            s = screen_ao(rel, n);
+            s = 1.0;
         }
         let open = pow(1.0 - sqrt(1.0 - s), 2.0);
         facing = min(facing, mix(0.95, 2.5, open));
@@ -2846,9 +3177,17 @@ fn light_on_bliss(n: vec3<f32>, light: vec4<f32>, shadow: f32, ao: f32, pos: vec
         held = bliss_held_light(rel);
     }
     let look = normalize(rel + vec3(0.0, 1e-6, 0.0));
-    let floor_light = vec3(max(bliss_min_light(), brightness_curve(scene.light.x) * 0.25)) * (1.0 + 0.7 * dot(n, look));
+    let floor_light = vec3(max(bliss_min_light(), dimension_floor())) * (1.0 + 0.7 * dot(n, look));
     let blocks = bliss_block_light(max(light.yzw, held));
-    let sun_part = p.sun * light_strength() * clamp((dot(n, light_dir()) * 255.0 - 15.0) / 240.0, 0.0, 1.0) * shadow;
+    // A plant's blade takes the sun by its own face (`BLADE_N`, toward the eye), the sky still as
+    // the ground's (Bliss: the sun's NdotL on the blade's own normal, only the sky facing forced for
+    // grass, composite1.fsh:1005, 1115; gap table #14). Lit at sun.y as if facing up, every blade
+    // of a meadow took the same light.
+    let sun_n = select(n, BLADE_N, dot(BLADE_N, BLADE_N) > 0.5);
+    var sun_part = p.sun * light_strength() * clamp((dot(sun_n, light_dir()) * 255.0 - 15.0) / 240.0, 0.0, 1.0) * shadow;
+    if shadow > 0.0 {
+        sun_part *= shadow_tint_at(rel, n);
+    }
     LIGHT_SUN = sun_part;
     NIGHT_SKY_SHARE = night_sky_share(indirect + sun_part, blocks);
     let c = (indirect + blocks + floor_light) * shade + sun_part;
@@ -2879,7 +3218,16 @@ fn bliss_block_light(b: vec3<f32>) -> vec3<f32> {
             mean = e;
         }
     }
-    let exposure = 0.18 / log2(2.5 * mean * BLISS_UNITS + 1.045) * 0.62;
+    var exposure = 0.18 / log2(2.5 * mean * BLISS_UNITS + 1.045) * 0.62;
+    // The exposure the frame applies, as Bliss's (its `exposure`, deferred.vsh:257-270, is
+    // Manual_exposure_value with AUTO_EXPOSURE off): at a fixed exposure (`base:look_exposure_fixed`,
+    // in Bliss's units) the lamps take that, not the meter. Reading the meter there, lamp-lit views fed
+    // their own gain (a brighter meter, brighter lamps) in shots whose screen exposure was fixed, and
+    // like night runs landed apart (RTX parity, 11-27).
+    let fixed = fantasy_opt(OPT_EXPOSURE_FIXED);
+    if fixed > 0.0 {
+        exposure = fixed;
+    }
     let auto_k = mix(1.0, 30.0, clamp(exp(-10.0 * exposure), 0.0, 1.0));
     return curve * colour * auto_k / BLISS_UNITS;
 }
@@ -2922,7 +3270,7 @@ fn light_round(light: vec4<f32>, pos: vec3<f32>, rel: vec3<f32>) -> vec3<f32> {
     NIGHT_SKY_SHARE = night_sky_share(c, blocks);
     c += blocks;
     if land_from_sky() {
-        c += vec3(max(bliss_min_light(), brightness_curve(scene.light.x) * 0.25));
+        c += vec3(max(bliss_min_light(), dimension_floor()));
     } else {
         c += vec3(max(brightness_curve(scene.light.x) * 0.25, mix(0.006, 0.03, scene.light.y)));
     }
@@ -2950,6 +3298,14 @@ fn light_weather(light: vec4<f32>, rel: vec3<f32>) -> vec3<f32> {
     let blocks = bliss_block_light(light.yzw);
     NIGHT_SKY_SHARE = night_sky_share(c, blocks);
     return c + blocks;
+}
+// A dimension's own ambient light as a floor (the Nether's, the End's), where the land is lit from
+// the physical sky. The engine keeps `scene.light.x` at 0.04 at least (environment.rs), so the
+// overworld's ambient 0 gave a grey floor of 0.0026 under every surface, ten times Bliss's minimum
+// light and more than the night's whole sky light: the night land lit neutral grey where Bliss's is
+// deep blue, the badlands' terracotta still red (nx3 debug 2, 11-27), shut rooms' corners lifted.
+fn dimension_floor() -> f32 {
+    return select(0.0, brightness_curve(scene.light.x) * 0.25, scene.light.x > 0.0401);
 }
 // Bliss's minimum light in ours: max(0.01, night vision x 0.1) of its lighting units, / 41; the
 // Brightness setting above its middle counts as night vision.
@@ -3241,7 +3597,7 @@ fn sun_reaches(rel: vec3<f32>) -> f32 {
     var lit = 1.0;
     if scene.shadow.z > 0.5 {
         let c = scene.shadow_view_proj * vec4(rel, 1.0);
-        let ndc = c.xyz / c.w;
+        let ndc = shadow_bend(c.xyz / c.w, scene.shadow);
         if abs(ndc.x) < 0.98 && abs(ndc.y) < 0.98 && ndc.z > 0.0 && ndc.z < 1.0 {
             let at = vec2<i32>(vec2(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5) * scene.shadow.y);
             lit = select(0.0, 1.0, textureLoad(textures[u32(scene.shadow.x)], at, 0).r <= ndc.z + 0.0005);
@@ -3352,6 +3708,45 @@ fn fog_through_banks(c: vec3<f32>, rel: vec3<f32>, bank_rel: vec3<f32>, sky: f32
 // its fog the same way (`overworld_fog.glsl`, method only); ours in the volume's coarse cells could
 // not hold a bank's edge or a tree's shadow.
 const MIST_MARCH_FAR: f32 = 1500.0;
+// The air over the sky (`base:look_air_sky`, 1 as made; 0 before, to compare): Bliss marches its
+// sky's pixels to max(far, dhRenderDistance) (overworld_fog.glsl:94-95), 4096 blocks with Ronald's
+// Distant Horizons at 256 chunks, where ours stopped at 1500; and its air has no top unless its
+// volumetric clouds are on (the cut at :249-253 is compiled only with CloudLayer0 and
+// VOLUMETRIC_CLOUDS), where ours always stopped at the cumulus base. Seen from open air at noon
+// (ns, 11-27) our zenith was a darker, greyer blue (79 116 154 against 102 145 205).
+const OPT_AIR_SKY: u32 = 98u;
+// `base:look_cloud_l1`: Bliss's upper cumulus layer (1 as made; 0 off, a measuring pin, `bc_coverage`).
+const OPT_CLOUD_L1: u32 = 99u;
+const OPT_CLOUD_L0: u32 = 100u;
+const OPT_CLOUD_L1_DENSITY: u32 = 101u;
+const OPT_AIR_HAZE: u32 = 102u;
+// `base:look_fog_amt` and `base:look_fog_sky`: the fog's density and its sky light as multiples, 1 as
+// made (0 reads as 1: pin 0.0001 for none); measuring pins (mf, 11-27).
+const OPT_FOG_AMT: u32 = 103u;
+const OPT_FOG_SKY: u32 = 104u;
+// `base:look_atm_multi`: the sky's multiple scattering's background as a multiple of Bliss's (`atm_multi_k`).
+const OPT_ATM_MULTI: u32 = 105u;
+// `base:look_atm_bg`: the drawn sky's and the sky straight down's background alone, as a multiple
+// (the average keeps `atm_multi_k`): a measuring pin (clk2, 11-27: the clouds lean on the old level).
+const OPT_ATM_BG: u32 = 106u;
+// `base:look_ground_sky`: the sky straight down (the clouds' and fog's sky light) as a multiple.
+const OPT_GROUND_SKY: u32 = 107u;
+// `base:look_cloud_fbm`: 1 as made, the clouds' B noise fractal as Bliss's texture (`bc_bf`); 2 the
+// one octave before; 3 the low cumulus's large field at spread 0.74 (its cover's fit, `bc_bfk`);
+// 4 the cumulus's view grain fractal (`bc_r3f`). (Slot 93 was `base:look_atm_steps`, the 4 / 2 steps' measuring pin, done: as, 11-28.)
+const OPT_CLOUD_FBM: u32 = 108u;
+// `base:look_land_sun_at`: 1 as made, the land's sun through Bliss's sunColor march, each of its 25
+// steps' air at the step's start (calculateAtmosphere(.., 25, 0.0)): at a 22° sun 0.94 : 0.90 : 0.79
+// of the midpoint's; 2 the midpoint (ours before).
+const OPT_LAND_SUN_AT: u32 = 110u;
+const BLISS_SKY_FAR: f32 = 4096.0;
+fn air_sky_on() -> bool {
+    return fantasy_opt(OPT_AIR_SKY) > 0.5;
+}
+// How far a sky pixel's march runs.
+fn sky_march_span() -> f32 {
+    return max(scene.params.y, select(MIST_MARCH_FAR, BLISS_SKY_FAR, air_sky_on()));
+}
 // The ground's top under the open sky at `rel` (camera relative), leaves left out (the engine's
 // `client::ground_map`, `core:ground_map`): x its height, y 1 where known (0 off the map or before
 // the engine has built it), z 1 over water.
@@ -3415,7 +3810,7 @@ fn bank_hidden(rel: vec3<f32>) -> f32 {
     let dist = length(rel);
     let dir = rel / max(dist, 1e-4);
     let is_sky = abs(dist - MIST_MARCH_FAR) < 0.5;
-    let span = select(dist, max(scene.params.y, MIST_MARCH_FAR), is_sky);
+    let span = select(dist, sky_march_span(), is_sky);
     let e = 11.0;
     var depth = 0.0;
     for (var i = 0u; i < rolled_u(8u); i++) {
@@ -3445,10 +3840,24 @@ const BLISS_FOG_CLOUDY_TOP: f32 = 73.0;
 // The air's own floor (Bliss's SEA_LEVEL 70 in its air term) and the cumulus base it stops at.
 const BLISS_AIR_FLOOR: f32 = 70.0;
 const BLISS_AIR_TOP: f32 = 250.0;
-// The day's ticks (0 sunrise, 6000 noon, 12000 sunset, 18000 midnight) from the sun's turn.
+// The day's clock in Minecraft's ticks (0 morning, 6000 noon, 12000 evening, 18000 midnight) from
+// the sun's turn: the engine's sun runs Minecraft's celestial warp (`content.rs` `day_turn`: tick 0
+// has the sun 12.4° up), undone here by a few Newton steps on d + ((1 - cos πd)/2 - d)/3 (slope at
+// least 0.14). Bliss's hour windows and stars run on the world's ticks; taken straight from the
+// sun's angle, tick 0 on the horizon, every window sat ~800 ticks early against the sun (gap table,
+// fog: hour windows; the morning fog had all but gone at 07:00).
 fn day_ticks() -> f32 {
-    let a = atan2(scene.sun.y, scene.sun.x);
-    return fract(a / 6.28318 + 1.0) * 24000.0;
+    // The turn along the sun's own path: leaned toward +z about x (base's 35°, Bliss's -35 is the
+    // same side), the path's up is (0, cos t, sin t), so its sine is sign(y) |(y, z)|.
+    let s = normalize(scene.sun.xyz);
+    let a = atan2(sign(s.y) * length(s.yz), s.x);
+    let c = fract(a / 6.28318 + 0.75);
+    var d = c;
+    for (var i = 0; i < 5; i++) {
+        let f = (2.0 * d + 0.5 - 0.5 * cos(3.14159265 * d)) / 3.0 - c;
+        d = clamp(d - f / ((2.0 + 1.5707963 * sin(3.14159265 * d)) / 3.0), 0.0, 1.0);
+    }
+    return fract(d + 0.25) * 24000.0;
 }
 // Bliss's time-of-day weights (its TIMEOFDAYFOG): morning, noon, evening, night, each a pair of
 // linear ramps on the day's ticks.
@@ -3519,7 +3928,7 @@ fn bliss_fog_density(p: vec3<f32>) -> f32 {
     // The rain's fog, not where it snows or never rains (Bliss's noPuddleAreas: its snowy and dry
     // biomes): there it whitened the snow fields to a milky grey (lkmxO1 snow rows).
     d += (0.5 * exp2(-0.3 * h) + exp2(-0.06 * h)) * rain_amount() * 0.3 * rain_fog_at(p.y);
-    return d / 8.0;
+    return d / 8.0 * look_opt(OPT_FOG_AMT, 1.0);
 }
 // The one fog's march along the unit look `dir` from the eye for `span` blocks (`one_fog`), lit by
 // the sun `sun` (with its phase, the clouds' shadow and, with `shadows`, the shadow map's), the sky's
@@ -3548,15 +3957,20 @@ fn fog_march_parts(dir: vec3<f32>, span: f32, jitter: f32, sun: vec3<f32>, sky_f
     // The fog's forward phase (Bliss's, x5) and Rayleigh's (its (0.1 c + 0.28) / pi).
     let sun_phase = bank_phase(mu);
     let ray_phase = (0.1 * mu + 0.28) / 3.14159;
-    let sky_fog = sky_fog_in * (1.0 + 5.0 * pow(clamp(dir.y * 0.5 + 0.5, 0.0, 1.0), 4.0)) * eye_k;
+    let sky_fog = sky_fog_in * (1.0 + 5.0 * pow(clamp(dir.y * 0.5 + 0.5, 0.0, 1.0), 4.0)) * eye_k * look_opt(OPT_FOG_SKY, 1.0);
     let n = 8u;
     let e = 11.0;
     let reach = fantasy_opt(OPT_SHADOW_REACH);
     var through = 1.0;
+    // What the fog lets through of the scene behind it: its dimming weakened by the eye's own sky
+    // light cubed, so under a canopy, in a ravine or a cave mouth the fog adds its light but hides
+    // little (Bliss's totalAbsorbance x= mix(1, fog, lightLevelZero), overworld_fog.glsl:246; gap
+    // table #11). `through` stays the fog's own, for its light.
+    var seen = 1.0;
+    let eye_lz = clamp((eye_k - 0.01) / 0.99, 0.0, 1.0);
     var gained = vec3(0.0);
     var air = vec3(0.0);
     var air_k = vec3(0.0);
-    var air_through = vec3(1.0);
     var air_grey = 1.0;
     // A storm in the air (`storm`): its floor and colour once for the march.
     let gale = storm();
@@ -3591,26 +4005,38 @@ fn fog_march_parts(dir: vec3<f32>, span: f32, jitter: f32, sun: vec3<f32>, sky_f
             let lit_by = sun * sun_phase * lit + sky_fog;
             gained += through * (1.0 - kept) * lit_by * (d + ds * gale_tint) / (d + ds);
             through *= kept;
+            seen *= mix(1.0, kept, eye_lz);
         }
         // The air below the cumulus base; its Mie takes the fog's droplets too (Bliss's x300 of the
-        // fog's raw density, before its /8).
-        let below = select(0.0, 1.0, at.y < max(BLISS_AIR_TOP, eye.y));
+        // fog's raw density, before its /8). Only the plain air takes the 24 x Haze scale and the
+        // cloud-base cut (overworld_fog.glsl:257-261); scaled by both, the droplets' sun glow in
+        // mist was 30 times Bliss's (gap table #3, 11-26).
+        // With `look_air_sky`: no top while our clouds are off, as Bliss's; with them, its cut
+        // raised with the eye (CloudLayer0_height + max(eyeAltitude - (height - 100), 0)).
+        var below = select(0.0, 1.0, at.y < max(BLISS_AIR_TOP, eye.y));
+        if air_sky_on() {
+            below = select(1.0, clamp(BLISS_AIR_TOP + max(eye.y - (BLISS_AIR_TOP - 100.0), 0.0) - at.y, 0.0, 1.0), bc_on());
+        }
         let up = max(at.y - BLISS_AIR_FLOOR, 0.0);
-        let r_k = ATM_RAYLEIGH * BLISS_AIR * exp2(-up / 8000.0 * 6.0) * below;
-        let m_k = ATM_MIE * BLISS_AIR * (exp2(-up / 1200.0 * 7.0) + 300.0 * d * 8.0) * below;
+        // `base:look_air_haze`: the haze as a multiple, a measuring pin (cap3, 11-27).
+        let air_amt = BLISS_AIR * look_opt(OPT_AIR_HAZE, 1.0);
+        let r_k = ATM_RAYLEIGH * air_amt * exp2(-up / 8000.0 * 6.0) * below;
+        let m_k = ATM_MIE * (air_amt * exp2(-up / 1200.0 * 7.0) * below + 300.0 * d * 8.0);
         let ext = r_k + vec3(m_k);
         let a_kept = exp(-ext * step);
         let light = sun * lit * sun_phase * (ray_phase * r_k + vec3(sun_phase * m_k));
-        let held = (1.0 - a_kept) / max(ext, vec3(1e-9)) * air_through * through;
+        // What the air ahead lets through, as one grey running mean (Bliss's atmosphereAbsorbance,
+        // overworld_fog.glsl:265-267): taken per colour, far haze lost its blue (0.13 kept at 2000
+        // blocks against Bliss's 0.43; gap table #10).
+        let held = (1.0 - a_kept) / max(ext, vec3(1e-9)) * air_grey * seen;
         air += light * held * open;
         air_k += ext * eye_k * held * open;
-        air_through *= a_kept;
         air_grey *= dot(a_kept, vec3(1.0 / 3.0));
-        if through < 1e-5 {
+        if max(through, seen) < 1e-5 {
             break;
         }
     }
-    return FogParts(gained + air, air_k, through, air_grey);
+    return FogParts(gained + air, air_k, seen, air_grey);
 }
 fn one_fog(c: vec3<f32>, rel: vec3<f32>) -> vec3<f32> {
     let dist = length(rel);
@@ -3632,7 +4058,7 @@ fn one_fog(c: vec3<f32>, rel: vec3<f32>) -> vec3<f32> {
     // The sky's pixels stand at the march's far end (`view_rel`); they are marched to the render
     // distance, as Bliss marches its sky to the far distance.
     let is_sky = abs(dist - MIST_MARCH_FAR) < 0.5;
-    let span = select(dist, max(scene.params.y, MIST_MARCH_FAR), is_sky);
+    let span = select(dist, sky_march_span(), is_sky);
     let f = fog_march(dir, span, jitter, sun, fog_sky, p.ambient, eye_k, true);
     let through = f.a;
     // Debug views (`base:look_debug`): 3 the fog's and the air's opacity (1 - their transmittance)
@@ -3658,8 +4084,10 @@ fn one_fog(c: vec3<f32>, rel: vec3<f32>) -> vec3<f32> {
     let cave = cave_k();
     var lit = c;
     if cave > 0.0 {
+        // (Was 1 - (1 - (1 - near)^2)^2: full at the eye and none far off, inverted against
+        // composite3.fsh:384; gap table #12, 11-26.)
         let near = 1.0 - max(1.0 - dist / max(scene.params.y, 1.0), 0.0);
-        let k = 1.0 - pow(1.0 - pow(1.0 - near, 2.0), 2.0);
+        let k = 1.0 - pow(1.0 - pow(near, 2.0), 2.0);
         let look = exp(-7.0 * clamp(dir.y * 0.5 + 0.5, 0.0, 1.0)) * 0.999 + 0.001;
         lit += vec3(0.1, 0.2, 0.5) / BLISS_UNITS * k * look * cave;
     }
@@ -3922,6 +4350,60 @@ fn under_water(c: vec3<f32>, rel: vec3<f32>) -> vec3<f32> {
     return out;
 }
 
+// The view from under water as Bliss's (composite3's under-water fog and composite2's water march,
+// method only; gap table #8, 11-26), where the land is lit from the physical sky. What is seen loses
+// its colours by the water's and dirt's absorption (red first), toward the deepest tone (8 blocks'
+// worth) as its mean goes, and fades to a dark wall lit by the sun's height by exp(-0.001 d^2) (d
+// not counting the way up); then eight steps spaced 11^u along the first 32 blocks add the light the
+// dirt scatters back: the sky's (x (0.3 v.y + 0.7)^1.5) and the sun's through the shadow map, the
+// fog's phase x 5 and caustic beams (stronger past 16 blocks), both x the eye's sky light (at least
+// 0.1). Replaced on this path: the hand teal, its grey 1/18 fade and the six noise beams.
+fn under_water_bliss(c: vec3<f32>, rel: vec3<f32>) -> vec3<f32> {
+    let p = palette();
+    let eps = vec3(0.2629, 0.0565, 0.01011) + 0.15 * vec3(0.65, 0.85, 1.05);
+    let scatter = 0.15 * 0.7 / 3.14;
+    let dist = length(rel);
+    let dir = rel / max(dist, 1e-4);
+    let l = light_dir();
+    // The seen point's colour, absorbed.
+    let absorbed = exp(-eps * dist);
+    let deepest = exp(-8.0 * eps);
+    let kept = mix(deepest, absorbed, clamp(dot(absorbed, vec3(1.0 / 3.0)), 0.0, 1.0));
+    let flat_d = length(vec3(rel.x, max(-rel.y, 0.0), rel.z));
+    let wall = vec3(1.0 / BLISS_UNITS) * clamp(l.y, 0.0, 1.0) * pow(dir.y * 0.3 + 0.7, 1.5) * deepest;
+    var out = mix(wall, c * kept, clamp(exp(-0.001 * flat_d * flat_d), 0.0, 1.0));
+    // The light scattered back along the first 32 blocks.
+    let len = min(dist, 32.0);
+    let low = clamp(scene.frame_look.y, 0.1, 1.0);
+    let phase = bank_phase(dot(dir, l)) * 5.0;
+    let ambient = p.ambient * pow(dir.y * 0.3 + 0.7, 1.5) * low;
+    let sun = p.sun * light_strength() * phase * low * abs(l.y);
+    let surface = water_surface();
+    let dither = fract(52.9829189 * fract(dot(rel.xz * 3.1 + rel.y, vec2(0.06711056, 0.00583715))));
+    var vl = vec3(0.0);
+    var through = vec3(1.0);
+    for (var i = 0; i < rolled(8); i++) {
+        let u = (f32(i) + dither) / 8.0;
+        let d = (pow(11.0, u) / 11.0 - 1.0 / 11.0) / (1.0 - 1.0 / 11.0);
+        let dd = pow(11.0, u) * log(11.0) / 8.0 / 10.0;
+        let at = dir * len * d;
+        let sh = shadow_at(at, vec3(0.0));
+        let shade = mix(1.0, sh.x, sh.y);
+        // Caustic beams: Bliss's wave caustics (`caustics_bliss`) at the step's world point,
+        // stronger past 16 blocks.
+        let caustic = caustics_bliss(at + scene.eye.xyz);
+        let bubble = exp(-7.0 * clamp(1.0 - length(at) / 16.0, 0.0, 1.0));
+        let beams = caustic * mix(0.25, 10.0, bubble) + 0.75;
+        let direct = sun * shade * exp(-d * eps * 1.1) * beams;
+        let indirect = ambient * exp(-d * eps);
+        let light = (indirect + direct) * scatter;
+        let step = exp(-eps * dd * len);
+        vl += (light - light * step) / eps * through;
+        through *= step;
+    }
+    return out + vl;
+}
+
 // How much of what lies `rel` away (camera relative, `dist` its length) the air veils, per channel:
 // clear air's blue haze, the grey of fog and damp air, rain's mist (`haze_lit`). What is seen
 // through the water (`world.wgsl`) is veiled by it too.
@@ -4012,6 +4494,9 @@ fn haze_lit(c_in: vec3<f32>, rel: vec3<f32>, sky: f32) -> vec3<f32> {
     }
     let dist = length(rel);
     if !CALM && in_water() {
+        if land_from_sky() {
+            return under_water_bliss(c, rel);
+        }
         return under_water(c, rel);
     }
     if in_liquid() || !open_sky() {
@@ -4251,9 +4736,12 @@ fn fog_here(sky: f32) -> f32 {
 // `sky` the sky light where it is seen (`fog_here`'s), asked only when a light is held: as an
 // argument the mist at the eye (two noises) was worked out for every pixel of the world, light or
 // none (Distant terrain's probe: 0.13 ms of the far land's 1.5 at 3456).
+// (None where the land is lit from the physical sky: Bliss's lamps light no air,
+// LPV_VL_FOG_ILLUMINATION off as made; a held torch still lights the land. Gap table "Fog light:
+// block light".)
 fn held_in_fog(rel: vec3<f32>, sky: f32) -> vec3<f32> {
     let l = scene.hand_light.rgb;
-    if max(max(l.x, l.y), l.z) <= 0.0 {
+    if max(max(l.x, l.y), l.z) <= 0.0 || land_from_sky() {
         return vec3(0.0);
     }
     let sigma = fog_here(sky);
@@ -4277,7 +4765,7 @@ fn held_in_fog(rel: vec3<f32>, sky: f32) -> vec3<f32> {
 // the silhouettes, which the bloom softens.
 // `sky` as `held_in_fog`'s, asked only where there is block light.
 fn placed_in_fog(b: vec3<f32>, rel: vec3<f32>, pos: vec3<f32>, sky: f32) -> vec3<f32> {
-    if max(max(b.x, b.y), b.z) <= 0.0 {
+    if max(max(b.x, b.y), b.z) <= 0.0 || land_from_sky() {
         return vec3(0.0);
     }
     return block_light(b, pos) * min(fog_here(sky), 0.04) * min(length(rel), 4.0) * 0.6;

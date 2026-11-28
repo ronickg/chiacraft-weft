@@ -29,18 +29,22 @@ pub static MC_LEAF_COLOURS: Config<u32> = Config::named("mc_leaf_colours");
 const MC_SPRUCE: u32 = 0x619961;
 const MC_BIRCH: u32 = 0x80a755;
 
-/// Minecraft's water colours (its biomes' `water_color`): most biomes', the swamp's, a warm ocean's.
+/// Minecraft's water colours (its biomes' `water_color`): most biomes', the swamp's, a warm and a
+/// lukewarm ocean's.
 const MC_WATER: u32 = 0x3f76e4;
 const MC_SWAMP_WATER: u32 = 0x617b64;
 const MC_WARM_WATER: u32 = 0x43d5ee;
+const MC_LUKEWARM_WATER: u32 = 0x45adf2;
 
 /// Each base biome's Minecraft water colour (its nearest Minecraft biome's).
 fn mc_water(id: u32) -> u32 {
     use crate::worldgen::*;
     if id == SWAMP.id() {
         MC_SWAMP_WATER
-    } else if id == LAGOON.id() || id == CORAL_REEF.id() {
+    } else if id == CORAL_REEF.id() {
         MC_WARM_WATER
+    } else if id == LAGOON.id() {
+        MC_LUKEWARM_WATER
     } else {
         MC_WATER
     }
@@ -64,6 +68,8 @@ fn mc_foliage() -> Vec<(u32, u32)> {
         (&SEQUOIA_GROVE, 0x68a464),     // old growth spruce taiga
         (&OLD_GROWTH_FOREST, 0x59ae30), // dark forest
         (&OCEAN, 0x71a74d),             // ocean
+        (&LAGOON, 0x71a74d),            // lukewarm ocean (Minecraft's oceans share one)
+        (&CORAL_REEF, 0x71a74d),        // warm ocean
         (&BEACH, 0x77ab2f),             // beach
     ]
     .into_iter()

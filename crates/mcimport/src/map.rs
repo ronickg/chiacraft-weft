@@ -27,6 +27,23 @@ impl<'a> State<'a> {
     pub fn prop(&self, k: &str) -> Option<&'a str> {
         self.props.iter().find(|(n, _)| *n == k).map(|(_, v)| *v)
     }
+
+    /// Its name with the properties that are `true`, sorted (`vine__north_up`), for a data package
+    /// that defines each such state of a Minecraft block as its own block (a vine's or a lichen's
+    /// faces); `waterlogged` doesn't count (the water is the block around it). `None` when none is.
+    pub fn true_props_name(&self) -> Option<String> {
+        let mut on: Vec<&str> = self
+            .props
+            .iter()
+            .filter(|(k, v)| *v == "true" && *k != "waterlogged")
+            .map(|(k, _)| *k)
+            .collect();
+        if on.is_empty() {
+            return None;
+        }
+        on.sort_unstable();
+        Some(format!("{}__{}", self.name, on.join("_")))
+    }
 }
 
 const AIR: &str = "core:air";
@@ -71,10 +88,12 @@ pub fn full_shape(mc: &str) -> Option<String> {
     let woods = ["oak", "spruce", "birch", "jungle", "acacia", "dark_oak", "pale_oak", "mangrove", "cherry", "bamboo", "crimson", "warped"];
     Some(if woods.contains(&m) {
         format!("{m}_planks")
-    } else if m.ends_with("_brick") || m.ends_with("_tile") {
+    } else if m.ends_with("_brick") || m.ends_with("_tile") || m == "brick" {
         format!("{m}s")
     } else if m == "nether_brick" {
         "nether_bricks".into()
+    } else if m == "quartz" || m == "purpur" {
+        format!("{m}_block")
     } else if m == "petrified_oak" {
         "oak_planks".into()
     } else {
@@ -82,14 +101,88 @@ pub fn full_shape(mc: &str) -> Option<String> {
     })
 }
 
+/// The side across from a horizontal one, by name.
+/// `block` in Minecraft's `rotation` (standing) or `facing` (on a wall), then plain: a near block
+/// of another name doesn't get the state copied by the import.
+fn turned(s: &State, block: &str) -> (Vec<String>, bool) {
+    let state = match (s.prop("rotation"), s.prop("facing")) {
+        (Some(r), _) => format!("[rotation={r}]"),
+        (None, Some(f)) => format!("[facing={f}]"),
+        _ => String::new(),
+    };
+    (vec![format!("{block}{state}"), block.to_string(), AIR.to_string()], false)
+}
+
+fn opposite(d: &str) -> &'static str {
+    match d {
+        "north" => "south",
+        "south" => "north",
+        "east" => "west",
+        _ => "east",
+    }
+}
+
+/// Whether Minecraft added this block after 1.21.1 (1.21.2 to 1.21.10: the pale garden, resin,
+/// leaf litter and the dry grasses, the copper age's blocks), so that 1.21.1, which loads an
+/// unknown block as air, shows nothing there. For comparisons against vanilla 1.21.1 (`--mc-121`).
+pub fn after_1_21_1(mc: &str) -> bool {
+    let n = State::parse(mc).name;
+    let n = n.rsplit(':').next().unwrap_or(n);
+    let n = n.strip_prefix("waxed_").unwrap_or(n);
+    let n = n.strip_prefix("potted_").unwrap_or(n);
+    const NEW: &[&str] = &[
+        "creaking_heart",
+        "open_eyeblossom",
+        "closed_eyeblossom",
+        "leaf_litter",
+        "wildflowers",
+        "bush",
+        "firefly_bush",
+        "cactus_flower",
+        "short_dry_grass",
+        "tall_dry_grass",
+        "test_block",
+        "test_instance_block",
+        "dried_ghast",
+        "copper_chest",
+        "copper_golem_statue",
+        "copper_torch",
+        "copper_wall_torch",
+        "copper_lantern",
+        "copper_bars",
+        "copper_chain",
+    ];
+    NEW.contains(&n)
+        || n.starts_with("pale_")
+        || n.starts_with("stripped_pale_")
+        || n.contains("resin")
+        || n.ends_with("_shelf")
+        || n.ends_with("copper_chest")
+        || n.ends_with("copper_golem_statue")
+        || n.ends_with("copper_lantern")
+        || n.ends_with("copper_bars")
+        || n.ends_with("copper_chain")
+        || (n.ends_with("lightning_rod") && n != "lightning_rod")
+}
+
 /// Candidates for a Minecraft block state (`minecraft:oak_log[axis=y]`), best first. The last is
 /// always one we have (stone for solid unknowns, air for small ones), and `exact` says whether
 /// the first is meant as the same block rather than a stand-in.
 pub fn block(mc: &str) -> (Vec<String>, bool) {
     let s = State::parse(mc);
-    let n = s.name;
+    // Wax is Minecraft's only: a waxed copper block is the copper block of its age.
+    let n = s.name.strip_prefix("waxed_").unwrap_or(s.name);
     let one = |b: &str| (vec![b.to_string()], true);
     let near = |v: &[&str]| (v.iter().map(|b| b.to_string()).collect::<Vec<_>>(), true);
+    // Our block of Minecraft's own name first (base's Minecraft set, `mc_set.rs`), then the near one.
+    let own_or = |v: &[&str]| {
+        (
+            std::iter::once(format!("base:{n}"))
+                .chain(v.iter().map(|b| b.to_string()))
+                .collect::<Vec<_>>(),
+            true,
+        )
+    };
     // Logs, wood, leaves, planks of every kind.
     for (suffix, of) in [("_log", "log"), ("_wood", "log"), ("_leaves", "leaves"), ("_planks", "planks")] {
         if let Some(kind) = n.strip_suffix(suffix) {
@@ -126,8 +219,10 @@ pub fn block(mc: &str) -> (Vec<String>, bool) {
                 // Leaves as placed: ours decay farther than 4 or so from a log, Minecraft's only
                 // past 6, so a poplar's crown fell off and left a bare trunk.
                 if of == "leaves" {
-                    // Minecraft's cherry is pink all year; ours only in its spring bloom.
+                    // Minecraft's cherry is pink all year; ours only in its spring bloom. The comparison
+                    // set's untinted, always-pink one first (`mc_set::MC_CHERRY_LEAVES`).
                     if k == "cherry" {
+                        v.push("base:mc_cherry_leaves[placed=true]".into());
                         v.push("base:cherry_leaves[bloom=1,placed=true]".into());
                         v.push("base:cherry_leaves[bloom=1]".into());
                     }
@@ -160,23 +255,32 @@ pub fn block(mc: &str) -> (Vec<String>, bool) {
                 one("base:grass")
             }
         }
-        "dirt" | "rooted_dirt" | "mud" | "packed_mud" => one("base:dirt"),
+        "dirt" | "packed_mud" => one("base:dirt"),
+        // Base's own (the comparison set, 11-27), else dirt.
+        "rooted_dirt" | "mud" => own_or(&["base:dirt"]),
         "coarse_dirt" => near(&["base:coarse_dirt", "base:dirt"]),
         "podzol" | "mycelium" => near(&["base:podzol", "base:dirt"]),
         "dirt_path" => near(&["base:dirt_path", "base:coarse_dirt", "base:dirt"]),
         "farmland" => near(&["base:farmland", "base:dirt"]),
         "moss_block" => near(&["base:moss_block", "base:grass"]),
-        "stone" | "deepslate" | "tuff" | "andesite" | "diorite" | "calcite" | "smooth_basalt" | "infested_stone" | "infested_deepslate"
-        | "dripstone_block" | "smooth_stone" | "polished_andesite" | "polished_diorite" => one("base:stone"),
+        "stone" | "infested_stone" => one("base:stone"),
+        "smooth_stone" => own_or(&["base:stone"]),
+        "infested_deepslate" => near(&["base:deepslate", "base:stone"]),
+        "deepslate" | "tuff" | "andesite" | "diorite" | "calcite" | "smooth_basalt" | "dripstone_block" | "polished_andesite"
+        | "polished_diorite" => own_or(&["base:stone"]),
         "bedrock" => one("base:stone"),
         "granite" | "polished_granite" => near(&["base:granite", "base:stone"]),
-        "cobblestone" | "cobbled_deepslate" => near(&["base:cobblestone", "base:stone"]),
+        "cobblestone" => near(&["base:cobblestone", "base:stone"]),
+        "cobbled_deepslate" => own_or(&["base:cobblestone", "base:stone"]),
         "mossy_cobblestone" => near(&["base:mossy_cobblestone", "base:cobblestone"]),
-        "stone_bricks" | "mossy_stone_bricks" | "cracked_stone_bricks" | "deepslate_bricks" => near(&["base:stone_bricks", "base:stone"]),
+        "stone_bricks" => near(&["base:stone_bricks", "base:stone"]),
+        "mossy_stone_bricks" | "cracked_stone_bricks" | "deepslate_bricks" => own_or(&["base:stone_bricks", "base:stone"]),
         "bricks" => near(&["base:bricks", "base:stone_bricks"]),
         "sand" | "suspicious_sand" => one("base:sand"),
         "red_sand" => near(&["animals:red_sand", "base:sand"]),
-        "sandstone" | "smooth_sandstone" | "cut_sandstone" | "chiseled_sandstone" => near(&["base:sandstone", "base:sand"]),
+        "smooth_sandstone" => own_or(&["base:sandstone", "base:sand"]),
+        "sandstone" | "cut_sandstone" => near(&["base:sandstone", "base:sand"]),
+        "chiseled_sandstone" => own_or(&["base:sandstone", "base:sand"]),
         "red_sandstone" | "smooth_red_sandstone" | "cut_red_sandstone" => {
             near(&["base:red_sandstone", "animals:red_sandstone", "base:sandstone"])
         }
@@ -188,14 +292,15 @@ pub fn block(mc: &str) -> (Vec<String>, bool) {
         | "yellow_terracotta"
         | "red_terracotta"
         | "brown_terracotta"
-        | "light_gray_terracotta" => near(&["base:banded_clay", "base:clay"]),
+        | "light_gray_terracotta" => own_or(&["base:banded_clay", "base:clay"]),
         "snow_block" | "powder_snow" => one("base:snow"),
         "snow" => {
             let l = s.prop("layers").unwrap_or("1");
             (vec![format!("base:snow_layer[layers={l}]"), "base:snow_layer".into(), AIR.into()], true)
         }
         "ice" | "frosted_ice" => one("base:ice"),
-        "packed_ice" | "blue_ice" => near(&["base:glacier_ice", "base:ice"]),
+        // Base's own (the comparison set, 11-27), else our glacier ice.
+        "packed_ice" | "blue_ice" => own_or(&["base:glacier_ice", "base:ice"]),
         "obsidian" | "crying_obsidian" => one("base:obsidian"),
         // Ruined portals' red: netherrack and magma as red sandstone.
         "netherrack" | "magma_block" => near(&["base:red_sandstone", "animals:red_sandstone", "base:stone"]),
@@ -205,18 +310,22 @@ pub fn block(mc: &str) -> (Vec<String>, bool) {
         "gold_ore" | "deepslate_gold_ore" => one("base:gold_ore"),
         "diamond_ore" | "deepslate_diamond_ore" => one("base:diamond_ore"),
         "redstone_ore" | "deepslate_redstone_ore" => near(&["base:redstone_ore", "base:stone"]),
-        "lapis_ore" | "deepslate_lapis_ore" | "emerald_ore" | "deepslate_emerald_ore" => (vec!["base:stone".into()], false),
+        "lapis_ore" | "deepslate_lapis_ore" | "emerald_ore" | "deepslate_emerald_ore" => {
+            (vec![format!("base:{n}"), "base:stone".into()], true)
+        }
         "raw_iron_block" | "iron_block" => near(&["base:iron_block", "base:stone"]),
         "glass" => one("base:glass"),
         "hay_block" => near(&["base:hay_bale", "base:dirt"]),
         "pumpkin" | "carved_pumpkin" => one("base:pumpkin"),
         "melon" => one("base:melon"),
         "cactus" => one("base:cactus"),
-        "sugar_cane" | "bamboo" => one("base:sugar_cane"),
-        "brain_coral_block" | "bubble_coral_block" => near(&["base:brain_coral_block", "base:sand"]),
-        "tube_coral_block" | "horn_coral_block" => near(&["base:staghorn_coral_block", "base:sand"]),
-        "fire_coral_block" => near(&["base:porites_coral_block", "base:sand"]),
-        n if n.starts_with("dead_") && n.ends_with("_coral_block") => near(&["base:coral_rubble", "base:sand"]),
+        "sugar_cane" => one("base:sugar_cane"),
+        // Base's of Minecraft's name first (`mc_set.rs` batch 8), then the nearest of ours.
+        "bamboo" => own_or(&["base:sugar_cane"]),
+        "brain_coral_block" | "bubble_coral_block" => own_or(&["base:brain_coral_block", "base:sand"]),
+        "tube_coral_block" | "horn_coral_block" => own_or(&["base:staghorn_coral_block", "base:sand"]),
+        "fire_coral_block" => own_or(&["base:porites_coral_block", "base:sand"]),
+        n if n.starts_with("dead_") && n.ends_with("_coral_block") => own_or(&["base:coral_rubble", "base:sand"]),
         // Plants.
         "short_grass" | "grass" => one("base:tall_grass"),
         "tall_grass" | "large_fern" => {
@@ -229,47 +338,204 @@ pub fn block(mc: &str) -> (Vec<String>, bool) {
         "fern" => near(&["base:fern", "base:sword_fern", "base:tall_grass"]),
         "dead_bush" | "short_dry_grass" | "tall_dry_grass" => near(&["base:dead_bush", AIR]),
         "dandelion" => one("base:dandelion"),
-        "poppy" | "red_tulip" | "rose_bush" => near(&["base:rose", "base:dandelion"]),
-        "cornflower" | "blue_orchid" => near(&["base:lupine", "base:rose"]),
-        "lily_of_the_valley" | "oxeye_daisy" | "azure_bluet" | "white_tulip" => {
-            near(&["base:lily_of_the_valley", "base:wood_anemone", "base:dandelion"])
+        // Minecraft's small flowers (`mc_set.rs` FLOWERS), else a near flower of ours.
+        "poppy" | "red_tulip" => own_or(&["base:rose", "base:dandelion"]),
+        "cornflower" | "blue_orchid" => own_or(&["base:lupine", "base:rose"]),
+        "lily_of_the_valley" => near(&["base:lily_of_the_valley", "base:wood_anemone", "base:dandelion"]),
+        "oxeye_daisy" | "azure_bluet" | "white_tulip" => {
+            own_or(&["base:lily_of_the_valley", "base:wood_anemone", "base:dandelion"])
         }
-        "allium" | "pink_tulip" | "orange_tulip" | "lilac" | "peony" => near(&["base:foxglove", "base:rose"]),
-        "sunflower" => {
+        "allium" | "pink_tulip" | "orange_tulip" => own_or(&["base:foxglove", "base:rose"]),
+        // Minecraft's tall flowers (`mc_set.rs` batch 10), both halves; else a near flower of ours
+        // below and nothing above.
+        "sunflower" | "lilac" | "rose_bush" | "peony" => {
             let half = s.prop("half").unwrap_or("lower");
-            (vec![format!("base:wild_sunflower[half={half}]"), if half == "lower" { "base:dandelion".into() } else { AIR.into() }], false)
+            let near = if n == "rose_bush" {
+                "base:rose"
+            } else if n == "sunflower" {
+                "base:dandelion"
+            } else {
+                "base:foxglove"
+            };
+            (vec![format!("base:{n}[half={half}]"), if half == "lower" { near.into() } else { AIR.into() }], true)
         }
         // 26.3's wildflowers: flat little clusters on the forest floor. Our dandelion stands up and
         // showed as a meadow of them, so none (the pixel diff against vanilla is closer without).
         "wildflowers" => (vec![AIR.into()], false),
-        "pink_petals" => near(&["base:clover", AIR]),
-        // A thin layer on the floor in Minecraft; ours is a whole block.
-        "leaf_litter" => (vec![AIR.into()], false),
-        "bush" | "firefly_bush" | "azalea" | "flowering_azalea" | "sweet_berry_bush" => near(&["base:hazel_bush", "base:tall_grass"]),
+        "pink_petals" => own_or(&["base:clover", AIR]),
+        // A thin layer on the floor (base's own leaf litter is a whole block of soil).
+        "leaf_litter" => (vec!["base:fallen_leaves".into(), AIR.into()], true),
+        "azalea" | "flowering_azalea" => own_or(&["base:hazel_bush", "base:tall_grass"]),
+        "bush" | "firefly_bush" | "sweet_berry_bush" => near(&["base:hazel_bush", "base:tall_grass"]),
         "lily_pad" => one("base:lily_pad"),
         "seagrass" | "tall_seagrass" => near(&["base:seagrass", "base:water"]),
         "kelp" | "kelp_plant" => near(&["base:kelp", "base:water"]),
         "brown_mushroom" => near(&["base:mushroom_brown", AIR]),
         "red_mushroom" => near(&["base:mushroom_red", AIR]),
-        "torch" | "wall_torch" => near(&["base:torch", AIR]),
+        // Torches on the face they are on (Minecraft's wall torch `facing` away from its wall, as
+        // base's); soul torches as ours (Bliss parity, 11-26: they were air).
+        "torch" => near(&["base:torch[facing=up]", "base:torch", AIR]),
+        // Soul torches as base's soul torch (the comparison set, 11-27), else as base's torch.
+        "soul_torch" => near(&["base:soul_torch[facing=up]", "base:soul_torch", "base:torch[facing=up]", "base:torch", AIR]),
+        "wall_torch" | "soul_wall_torch" => {
+            let f = s.prop("facing").unwrap_or("north");
+            let mut v = vec![format!("base:torch[facing={f}]"), "base:torch".into(), AIR.into()];
+            if n == "soul_wall_torch" {
+                v.insert(0, format!("base:soul_torch[facing={f}]"));
+            }
+            (v, true)
+        }
+        // Base's redstone torch, `attach` the block it stands on or hangs from, `power` its `lit`.
+        "redstone_torch" | "redstone_wall_torch" => {
+            let attach = match s.prop("facing") {
+                Some(f) => opposite(f),
+                None => "down",
+            };
+            let power = if s.prop("lit") == Some("false") { "off" } else { "on" };
+            (vec![format!("base:redstone_torch[attach={attach},power={power}]"), "base:redstone_torch".into(), AIR.into()], true)
+        }
+        // Base's repeater and comparator, laid flat and out of the side Minecraft's `facing` is
+        // away from (its `facing` is the input side, toward the player who placed it).
+        "repeater" | "comparator" => {
+            let front = opposite(s.prop("facing").unwrap_or("north"));
+            let on = s.prop("powered") == Some("true");
+            let state = if n == "repeater" {
+                let delay = s.prop("delay").unwrap_or("1");
+                format!("attach=down,delay={delay},front={front},power={}", if on { "on" } else { "off" })
+            } else {
+                let mode = s.prop("mode").unwrap_or("compare");
+                format!("attach=down,front={front},mode={mode},power={}", if on { 15 } else { 0 })
+            };
+            (vec![format!("base:{n}[{state}]"), format!("base:{n}"), AIR.into()], true)
+        }
+        // NVIDIA's RTX showcase lighthouse lamp (a mod's block): base's lantern, light 15, where the
+        // `mc` package has no `copper_beacon` (it was stone; Bliss parity 11-26).
+        "rtx-remix-renderer:copper_beacon" => near(&["base:lantern", "base:glowstone", AIR]),
         // Light blocks keep their light: the sea lantern was air (its name holds `lantern`, a small
         // thing) and the redstone lamp stone (NVIDIA's showcase, w12). Fire has no block of ours.
-        "sea_lantern" => near(&["base:glowstone", "base:stone"]),
+        "sea_lantern" => own_or(&["base:glowstone", "base:stone"]),
         "redstone_lamp" => {
             let lit = if s.prop("lit") == Some("true") { "on" } else { "off" };
             (vec![format!("base:redstone_lamp[power={lit}]"), "base:redstone_lamp".into()], true)
         }
-        "fire" | "soul_fire" => one(AIR),
+        "fire" => one(AIR),
+        "soul_fire" => own_or(&[AIR]),
         // Vines and cave vines: our liana (a hanging climber, crossed planes) in the vine's own cell
         // rather than flat on the wall; air left the showcase's ruins bare (about 280,000 vines,
         // the cathedral and the nave against NVIDIA's Remix, 11-25).
-        "vine"
-        | "cave_vines"
-        | "cave_vines_plant"
-        | "weeping_vines"
-        | "weeping_vines_plant"
-        | "twisting_vines"
-        | "twisting_vines_plant" => (vec!["base:liana".into(), AIR.into()], false),
+        // Minecraft's vine: base's flat one on the faces it names (`mc_set.rs`), else the liana.
+        "vine" => {
+            let faces: Vec<String> = ["east", "north", "south", "up", "west"]
+                .iter()
+                .map(|k| format!("{k}={}", s.prop(k).unwrap_or("false")))
+                .collect();
+            (vec![format!("base:vine[{}]", faces.join(",")), "base:liana".into(), AIR.into()], true)
+        }
+        // Base's bed is one block over both cells, on the foot, its head the way it faces from.
+        n if n.ends_with("_bed") => match s.prop("part") {
+            Some("head") => (vec![AIR.into()], true),
+            _ => {
+                let back = match s.prop("facing").unwrap_or("north") {
+                    "north" => "south",
+                    "south" => "north",
+                    "east" => "west",
+                    _ => "east",
+                };
+                (vec![format!("base:bed[facing={back}]"), "base:bed".into(), AIR.into()], true)
+            }
+        },
+        // A potted plant as the pot alone (base's flower pot, `mc_set.rs`); muddy mangrove roots
+        // as dirt (Minecraft's mud is dirt here too).
+        n if n.starts_with("potted_") => near(&["base:flower_pot", AIR]),
+        "muddy_mangrove_roots" => near(&["base:dirt"]),
+        // Base's redstone dust lies where Minecraft's wire does (it joins its neighbours itself),
+        // on the floor: its props are the sides it lies on, none of which Minecraft's state names,
+        // and a wire on no side is drawn as a whole red cube.
+        "redstone_wire" => near(&["base:redstone[down=true]", AIR]),
+        // No string of ours yet: tripwire and its hooks are left out (they came in as stone).
+        "tripwire" | "tripwire_hook" => (vec![AIR.into()], false),
+        // Minecraft's door is two blocks, base's one block two tall: the upper half is left
+        // empty, the lower is base's oak door, which faces the other way (toward the side its
+        // leaf sits on), open and hinged as Minecraft's.
+        n if n.ends_with("_door") => match s.prop("half") {
+            Some("upper") => (vec![AIR.into()], true),
+            _ => {
+                let facing = opposite(s.prop("facing").unwrap_or("north"));
+                let (hinge, open) = (s.prop("hinge").unwrap_or("left"), s.prop("open").unwrap_or("false"));
+                let state = format!("[facing={facing},hinge={hinge},open={open}]");
+                // Base's door of its own kind (`doors::MC_DOORS`), else the oak door.
+                let kind = n.strip_suffix("_door").unwrap_or(n);
+                let ours = [
+                    "oak",
+                    "spruce",
+                    "birch",
+                    "jungle",
+                    "acacia",
+                    "dark_oak",
+                    "mangrove",
+                    "cherry",
+                    "copper",
+                    "exposed_copper",
+                    "weathered_copper",
+                    "oxidized_copper",
+                ]
+                .contains(&kind);
+                let mut v = vec![format!("base:oak_door{state}"), "base:oak_door".into(), AIR.into()];
+                if ours && kind != "oak" {
+                    v.insert(0, format!("base:{n}{state}"));
+                }
+                (v, ours)
+            }
+        },
+        // Every button as base's stone button, on the face it is on: Minecraft's `facing` is
+        // the way a wall button looks out (its wall behind), a floor or ceiling one's turn.
+        n if n.ends_with("_button") => {
+            let facing = s.prop("facing").unwrap_or("north");
+            let (attach, front) = match s.prop("face") {
+                Some("floor") => ("down", facing),
+                Some("ceiling") => ("up", facing),
+                _ => (opposite(facing), "up"),
+            };
+            let power = if s.prop("powered") == Some("true") { "on" } else { "off" };
+            (
+                vec![format!("base:stone_button[attach={attach},front={front},power={power}]"), "base:stone_button".into(), AIR.into()],
+                n == "stone_button",
+            )
+        }
+        // Signs of a wood base has no planks for (`mc_set.rs` SIGN_WOODS) are oak's; heads and skulls of
+        // every kind are a skeleton's; a cauldron of lava or powder snow is an empty one. Each keeps its
+        // `rotation` or `facing`. A block of Minecraft's own name (`oak_sign`) is taken by the fallback.
+        n if n.ends_with("_sign")
+            && !["oak_", "spruce_", "birch_", "jungle_", "acacia_", "dark_oak_", "mangrove_", "cherry_"]
+                .iter()
+                .any(|w| n.starts_with(w)) =>
+        {
+            let kind = ["_wall_hanging_sign", "_hanging_sign", "_wall_sign", "_sign"]
+                .into_iter()
+                .find(|k| n.ends_with(k))
+                .unwrap_or("_sign");
+            turned(&s, &format!("base:oak{kind}"))
+        }
+        n if (n.ends_with("_skull") || n.ends_with("_head"))
+            && n != "piston_head"
+            && n != "skeleton_skull"
+            && n != "skeleton_wall_skull" =>
+        {
+            let wall = n.ends_with("_wall_skull") || n.ends_with("_wall_head");
+            turned(&s, if wall { "base:skeleton_wall_skull" } else { "base:skeleton_skull" })
+        }
+        "lava_cauldron" | "powder_snow_cauldron" => near(&["base:cauldron", AIR]),
+        // Base's rail (`mc_set.rs`) in Minecraft's shape; powered, detector and activator rails
+        // are plain ones for now.
+        "rail" | "powered_rail" | "detector_rail" | "activator_rail" => {
+            let shape = s.prop("shape").unwrap_or("north_south");
+            (vec![format!("base:rail[shape={shape}]"), "base:rail".into(), AIR.into()], n == "rail")
+        }
+        // Cave vines keep their glowing berries (`berries`, copied by the import).
+        "cave_vines" | "cave_vines_plant" => own_or(&["base:liana", AIR]),
+        "weeping_vines" | "weeping_vines_plant" | "twisting_vines" | "twisting_vines_plant" => {
+            (vec!["base:liana".into(), AIR.into()], false)
+        }
         _ => {
             // Waterlogged small things stand in water; other small things are left out; any other
             // unknown full block is the stone it most likely sits in.
@@ -343,13 +609,70 @@ pub fn block(mc: &str) -> (Vec<String>, bool) {
                 "stand",
                 "nest",
             ];
+            // Our block of Minecraft's own name first, where base has one (the blocks added for
+            // imported worlds, RTX parity 11-26, `notes/crew/plans/rtx-parity-blocks.md`): exact.
+            // With the sides its state names (a pane's arms, a vine's faces) where ours has them too.
+            let sides: Vec<String> = ["down", "east", "north", "south", "up", "west"]
+                .iter()
+                .filter_map(|k| {
+                    s.prop(k)
+                        .filter(|v| *v == "true" || *v == "false")
+                        .map(|v| format!("{k}={v}"))
+                })
+                .collect();
+            let mut own = vec![format!("base:{n}")];
+            // A gate keeps which way it faces and whether it stands open.
+            if n.ends_with("_fence_gate") {
+                own.insert(
+                    0,
+                    format!("base:{n}[facing={},open={}]", s.prop("facing").unwrap_or("north"), s.prop("open").unwrap_or("false")),
+                );
+            }
+            if !sides.is_empty() {
+                own.insert(0, format!("base:{n}[{}]", sides.join(",")));
+            }
+            // Stairs and slabs: base's of the same material (`#has_shapes`: `base:oak_planks_stairs`),
+            // in the same state; their props are Minecraft's own names and values.
+            // Walls too (`mc_set.rs`): a side `low` or `tall` is joined. A material we lack takes
+            // the block its own import becomes (`andesite_stairs`: stone's).
+            if let Some(m) = full_shape(mc) {
+                let p = |k: &str, d: &'static str| s.prop(k).unwrap_or(d).to_string();
+                let joined = |k: &str| matches!(s.prop(k), Some("low" | "tall" | "true"));
+                let (kind, state) = if n.ends_with("_stairs") {
+                    ("stairs", format!("facing={},half={},shape={}", p("facing", "north"), p("half", "bottom"), p("shape", "straight")))
+                } else if n.ends_with("_slab") {
+                    ("slab", format!("type={}", p("type", "bottom")))
+                } else if n.ends_with("_wall") {
+                    let sides = ["east", "north", "south", "west"].map(|k| format!("{k}={}", joined(k)));
+                    ("wall", sides.join(","))
+                } else {
+                    ("", String::new())
+                };
+                if !kind.is_empty() {
+                    let materials = std::iter::once(format!("base:{m}"))
+                        .chain(block(&format!("minecraft:{m}")).0)
+                        .filter(|b| b.starts_with("base:") && !b.contains('['));
+                    let mut shaped = Vec::new();
+                    for b in materials {
+                        for name in [format!("{b}_{kind}[{state}]"), format!("{b}_{kind}")] {
+                            if !shaped.contains(&name) {
+                                shaped.push(name);
+                            }
+                        }
+                    }
+                    own.splice(0..0, shaped);
+                }
+            }
             if small.iter().any(|k| n.contains(k)) {
                 if s.prop("waterlogged") == Some("true") {
-                    return (vec!["base:water[level=0]".into(), "base:water".into()], false);
+                    own.extend(["base:water[level=0]".into(), "base:water".into()]);
+                    return (own, true);
                 }
-                return (vec![AIR.into()], false);
+                own.push(AIR.into());
+                return (own, true);
             }
-            (vec!["base:stone".into()], false)
+            own.push("base:stone".into());
+            (own, true)
         }
     }
 }
@@ -381,9 +704,12 @@ pub fn biome(mc: &str) -> Vec<&'static str> {
         "swamp" | "mangrove_swamp" => vec!["base:swamp"],
         "beach" => vec!["base:beach"],
         "river" | "frozen_river" => vec!["base:river", "base:ocean"],
-        // Not our lagoon: its tropical tint has no Minecraft colour under base:mc_leaf_colours and
-        // bled teal into the shores' trees and grass.
-        "warm_ocean" | "lukewarm_ocean" | "deep_lukewarm_ocean" => vec!["base:ocean"],
+        // Minecraft's warm and lukewarm seas keep their teal and light-blue water (DH's coasts,
+        // lod-ab 11-27): ours with those colours under base:mc_leaf_colours (seasons.rs `mc_water`),
+        // their leaves and grass the ocean's (`mc_foliage`), so the tropical tint's teal no longer
+        // bleeds into the shores' trees as it did when they first mapped here.
+        "warm_ocean" => vec!["base:coral_reef", "base:ocean"],
+        "lukewarm_ocean" | "deep_lukewarm_ocean" => vec!["base:lagoon", "base:ocean"],
         n if n.contains("ocean") => vec!["base:ocean"],
         "dripstone_caves" | "lush_caves" | "deep_dark" | "sulfur_caves" => vec!["base:deep_caves", "base:plains"],
         _ => vec!["base:plains"],
@@ -400,7 +726,8 @@ mod tests {
         assert!(exact);
         assert_eq!(v[0], "base:spruce_log[axis=x]");
         let (v, _) = block("minecraft:cherry_leaves[distance=1,persistent=false,waterlogged=false]");
-        assert_eq!(v[0], "base:cherry_leaves[bloom=1,placed=true]");
+        assert_eq!(v[0], "base:mc_cherry_leaves[placed=true]");
+        assert_eq!(v[1], "base:cherry_leaves[bloom=1,placed=true]");
         assert_eq!(block("minecraft:oak_leaves[distance=6]").0[0], "base:oak_leaves[placed=true]");
         assert!(v.contains(&"base:oak_leaves".to_string()));
         let (v, _) = block("minecraft:stripped_birch_log[axis=y]");
@@ -409,10 +736,99 @@ mod tests {
 
     #[test]
     fn unknowns_fall_to_stone_or_air() {
-        assert_eq!(block("minecraft:amethyst_block").0, vec!["base:stone"]);
-        assert_eq!(block("minecraft:oak_fence[east=true]").0, vec![AIR]);
+        assert_eq!(block("minecraft:amethyst_block"), (vec!["base:amethyst_block".to_string(), "base:stone".into()], true));
+        assert_eq!(
+            block("minecraft:oak_fence[east=true]").0,
+            vec!["base:oak_fence[east=true]".to_string(), "base:oak_fence".into(), AIR.into()]
+        );
+        assert_eq!(
+            block("minecraft:glass_pane[east=true,north=false,south=false,waterlogged=false,west=true]").0[0],
+            "base:glass_pane[east=true,north=false,south=false,west=true]"
+        );
+        // Base's Minecraft set by its own name; wax dropped.
+        assert_eq!(block("minecraft:tuff_bricks").0[0], "base:tuff_bricks");
+        assert_eq!(block("minecraft:waxed_oxidized_cut_copper").0[0], "base:oxidized_cut_copper");
+        assert_eq!(block("minecraft:deepslate").0, vec!["base:deepslate".to_string(), "base:stone".into()]);
+        assert_eq!(block("minecraft:red_terracotta").0[0], "base:red_terracotta");
         assert_eq!(block("minecraft:grass_block[snowy=false]").0, vec!["base:grass"]);
         assert_eq!(biome("minecraft:deep_cold_ocean"), vec!["base:ocean"]);
+        assert_eq!(biome("minecraft:deep_lukewarm_ocean"), vec!["base:lagoon", "base:ocean"]);
+        assert_eq!(biome("minecraft:warm_ocean"), vec!["base:coral_reef", "base:ocean"]);
+    }
+
+    #[test]
+    fn stairs_and_slabs_take_bases_shapes() {
+        let (v, exact) = block("minecraft:oak_stairs[facing=east,half=top,shape=inner_left,waterlogged=false]");
+        assert_eq!(v[0], "base:oak_planks_stairs[facing=east,half=top,shape=inner_left]");
+        assert!(exact);
+        assert_eq!(block("minecraft:stone_brick_slab[type=top]").0[0], "base:stone_bricks_slab[type=top]");
+        assert_eq!(block("minecraft:brick_stairs").0[1], "base:bricks_stairs");
+        assert_eq!(block("minecraft:jungle_slab[type=double]").0[0], "base:jungle_planks_slab[type=double]");
+        assert_eq!(
+            block("minecraft:rail[shape=north_east,waterlogged=false]"),
+            (vec!["base:rail[shape=north_east]".into(), "base:rail".into(), AIR.into()], true)
+        );
+        assert_eq!(block("minecraft:powered_rail[powered=true,shape=ascending_west]").0[0], "base:rail[shape=ascending_west]");
+        assert_eq!(block("minecraft:tube_coral_wall_fan[facing=east,waterlogged=true]").0[0], "base:tube_coral_wall_fan");
+        assert_eq!(block("minecraft:sea_pickle[pickles=3,waterlogged=true]").0[0], "base:sea_pickle");
+        assert_eq!(block("minecraft:redstone_wire[east=side,north=none,power=0,south=none,west=side]").0[0], "base:redstone[down=true]");
+        assert_eq!(block("minecraft:potted_dead_bush").0[0], "base:flower_pot");
+        assert_eq!(block("minecraft:sunflower[half=upper]").0[0], "base:sunflower[half=upper]");
+        assert_eq!(block("minecraft:allium").0[0], "base:allium");
+        assert_eq!(block("minecraft:lily_of_the_valley").0[0], "base:lily_of_the_valley");
+        assert_eq!(block("minecraft:oak_pressure_plate[powered=false]").0[0], "base:oak_pressure_plate");
+        assert_eq!(block("minecraft:redstone_wall_torch[facing=east,lit=true]").0[0], "base:redstone_torch[attach=west,power=on]");
+        assert_eq!(block("minecraft:soul_wall_torch[facing=south]").0[0], "base:torch[facing=south]");
+        assert_eq!(block("rtx-remix-renderer:copper_beacon").0[0], "base:lantern");
+        assert_eq!(block("minecraft:red_candle[candles=2,lit=true,waterlogged=false]").0[0], "base:red_candle");
+        assert_eq!(
+            block("minecraft:repeater[delay=2,facing=north,locked=false,powered=false]").0[0],
+            "base:repeater[attach=down,delay=2,front=south,power=off]"
+        );
+        assert_eq!(block("minecraft:cave_vines_plant[berries=true]").0[0], "base:cave_vines_plant");
+        assert_eq!(block("minecraft:dead_horn_coral_block").0[0], "base:dead_horn_coral_block");
+        assert_eq!(block("minecraft:bamboo[age=1,leaves=large,stage=0]").0[0], "base:bamboo");
+        assert_eq!(block("minecraft:jungle_wall_sign[facing=east]").0[0], "base:jungle_wall_sign");
+        assert_eq!(block("minecraft:bamboo_wall_sign[facing=east]").0[0], "base:oak_wall_sign[facing=east]");
+        assert_eq!(block("minecraft:zombie_head[rotation=4]").0[0], "base:skeleton_skull[rotation=4]");
+        assert_eq!(block("minecraft:creeper_wall_head[facing=west]").0[0], "base:skeleton_wall_skull[facing=west]");
+        assert_eq!(block("minecraft:piston_head[facing=up]").0[0], "base:piston_head");
+        assert_eq!(block("minecraft:brown_wall_banner[facing=north]").0[0], "base:brown_wall_banner");
+        assert_eq!(block("minecraft:tripwire_hook[attached=false,facing=north,powered=false]").0, vec![AIR.to_string()]);
+        assert_eq!(
+            block("minecraft:spruce_door[facing=east,half=lower,hinge=right,open=true,powered=false]").0[0],
+            "base:spruce_door[facing=west,hinge=right,open=true]"
+        );
+        assert_eq!(
+            block("minecraft:waxed_oxidized_copper_door[facing=east,half=lower,hinge=right,open=false,powered=false]").0[0],
+            "base:oxidized_copper_door[facing=west,hinge=right,open=false]"
+        );
+        assert_eq!(
+            block("minecraft:bamboo_door[facing=east,half=lower,hinge=right,open=true,powered=false]").0[0],
+            "base:oak_door[facing=west,hinge=right,open=true]"
+        );
+        assert_eq!(block("minecraft:oak_door[facing=east,half=upper,hinge=right,open=true,powered=false]").0, vec![AIR.to_string()]);
+        assert_eq!(
+            block("minecraft:oak_button[face=wall,facing=north,powered=false]").0[0],
+            "base:stone_button[attach=south,front=up,power=off]"
+        );
+        assert!(after_1_21_1("minecraft:leaf_litter[facing=east,segment_amount=2]"));
+        assert!(after_1_21_1("minecraft:pale_oak_log[axis=y]") && after_1_21_1("minecraft:waxed_oxidized_copper_chest"));
+        assert!(
+            !after_1_21_1("minecraft:oak_log[axis=y]")
+                && !after_1_21_1("minecraft:lightning_rod")
+                && !after_1_21_1("minecraft:copper_bulb")
+        );
+        // A material we lack: the shape of what it imports as.
+        let v = block("minecraft:andesite_stairs[facing=west,half=bottom,shape=straight]").0;
+        assert_eq!(v[0], "base:andesite_stairs[facing=west,half=bottom,shape=straight]");
+        assert!(v.contains(&"base:stone_stairs[facing=west,half=bottom,shape=straight]".to_string()));
+        // Walls: low and tall sides are joined.
+        let v = block("minecraft:stone_brick_wall[east=low,north=none,south=tall,up=true,west=none]").0;
+        assert_eq!(v[0], "base:stone_bricks_wall[east=true,north=false,south=true,west=false]");
+        // Minecraft's woods are base's own now.
+        assert_eq!(block("minecraft:mangrove_log[axis=z]").0[0], "base:mangrove_log[axis=z]");
+        assert_eq!(block("minecraft:flowering_azalea_leaves[distance=2]").0[0], "base:flowering_azalea_leaves[placed=true]");
     }
 
     #[test]
@@ -424,7 +840,12 @@ mod tests {
         assert_eq!(full_shape("minecraft:cobblestone_slab").as_deref(), Some("cobblestone"));
         assert_eq!(full_shape("minecraft:oak_fence_gate"), None);
         assert_eq!(full_shape("minecraft:vine"), None);
-        assert_eq!(block("minecraft:vine[north=true,up=false]").0[0], "base:liana");
-        assert_eq!(block("minecraft:cave_vines_plant[berries=false]").0[0], "base:liana");
+        assert_eq!(block("minecraft:vine[north=true,up=false]").0[0], "base:vine[east=false,north=true,south=false,up=false,west=false]");
+        let vine = State::parse("minecraft:vine[west=true,east=false,up=true,north=true]");
+        assert_eq!(vine.true_props_name().as_deref(), Some("vine__north_up_west"));
+        assert_eq!(State::parse("minecraft:vine[up=false]").true_props_name(), None);
+        let lichen = State::parse("minecraft:glow_lichen[down=true,waterlogged=true,west=false]");
+        assert_eq!(lichen.true_props_name().as_deref(), Some("glow_lichen__down"));
+        assert_eq!(block("minecraft:cave_vines_plant[berries=false]").0[1], "base:liana");
     }
 }

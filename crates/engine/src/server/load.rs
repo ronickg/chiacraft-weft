@@ -486,7 +486,11 @@ pub(super) fn send_far(
     let def = &c.dims[p.dim as usize];
     let center = view.center;
     let in_view = |q: IVec3| view.loaded(def, q);
-    if tick % 10 == 0 || p.announced.is_empty() {
+    // A view it has not been told about yet is told at once, before `send_cubes` sends any of its
+    // cubes this tick: the client generates what it is not told about, and a cube it generated
+    // where the server has its own (open sky over a cave) gave its light to the server's cubes.
+    if tick % 10 == 0 || p.announced.is_empty() || p.announced_view != Some(view) {
+        p.announced_view = Some(view);
         let mut new: Vec<IVec3> = dim
             .modified()
             .filter(|&q| in_view(q) && !p.announced.contains(&q))
@@ -529,5 +533,10 @@ pub(super) fn send_far(
         };
         p.send_terrain_cube(dim, pos, cube);
         p.sent.insert(pos);
+        // Its light is final only once it settles here; till then it is the stored one, or what a
+        // loaded cube has so far: sent again then (`send_cubes`).
+        if !dim.settled(pos) {
+            p.provisional.insert(pos);
+        }
     }
 }

@@ -20,6 +20,17 @@ pub struct Section {
     pub biome_palette: Vec<String>,
     /// Biome palette index per 4x4x4 cell, `(y * 4 + z) * 4 + x`.
     pub biomes: [u8; 64],
+    /// The sky light Minecraft stored (`SkyLight`): 4 bits per block, `(y * 16 + z) * 16 + x`,
+    /// the low half of each byte first; none where the chunk keeps none for this section.
+    pub sky: Option<Box<[u8; 2048]>>,
+}
+
+impl Section {
+    /// Minecraft's stored sky light at a block, if it keeps it here.
+    pub fn sky_at(&self, x: usize, y: usize, z: usize) -> Option<u8> {
+        let n = (y * 16 + z) * 16 + x;
+        self.sky.as_ref().map(|s| (s[n >> 1] >> ((n & 1) * 4)) & 15)
+    }
 }
 
 impl Section {
@@ -175,7 +186,11 @@ fn section(t: &Tag) -> Option<Section> {
     if biome_palette.is_empty() {
         biome_palette.push("minecraft:plains".into());
     }
-    Some(Section { y, palette, blocks, biome_palette, biomes })
+    let sky = t
+        .get("SkyLight")
+        .and_then(|b| <[u8; 2048]>::try_from(b.bytes()).ok())
+        .map(Box::new);
+    Some(Section { y, palette, blocks, biome_palette, biomes, sky })
 }
 
 /// The chunk's NBT as a chunk, if it is fully generated (`Status` `minecraft:full`).

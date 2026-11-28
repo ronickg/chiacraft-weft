@@ -99,7 +99,13 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
         // (Not path traced plain, `scene.rt.x` 3: the world and the sky left the picture finished as
         // the engine's own shaders do, so it goes to the screen as it is, as with no pack.)
         if pass_.spare == 1u && scene.frame.x > 0.5 && scene.rt.x < 2.5 {
-            color = vec4(finish_picture(hdr_light(color.rgb + sharpen_delta(first.scene, in.uv), in.uv, pass_)), 1.0);
+            if bliss_chain() && !remix_grade() {
+                // Bliss's order: the curve first, then the sharpening on display values.
+                let lit = hdr_light(color.rgb, in.uv, pass_);
+                color = vec4(sharpen_display(first.scene, in.uv, lit, finish_picture(lit)), 1.0);
+            } else {
+                color = vec4(finish_picture(hdr_light(color.rgb + sharpen_delta(first.scene, in.uv), in.uv, pass_)), 1.0);
+            }
             color = vec4(output_dither(color.rgb, in.clip.xy), 1.0);
             // Debug view 10: the clouds' shadow map itself (r through, as grey) on the screen's left
             // square, north up; red where the ground below the camera reads it.
@@ -147,7 +153,7 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
                 if q.y >= 270.0 && q.y < 334.0 && q.x >= 476.0 && q.x < 680.0 && (q.x - 476.0) % 68.0 < 64.0 {
                     let t = textures[u32(scene.frame_look.x) - 1u];
                     let k = i32((q.x - 476.0) / 68.0);
-                    let moon_k = scene.moon.w * mix(1.0, 0.12, smoothstep(0.5, 1.0, blood_moon()));
+                    let moon_k = moon_strength() * mix(1.0, 0.12, smoothstep(0.5, 1.0, blood_moon()));
                     var v = land_sun(normalize(scene.sun.xyz), moon_k);
                     if k == 1 {
                         v = textureLoad(t, vec2(5, 0), 0).rgb;
@@ -323,6 +329,19 @@ fn fs_bloom_up(in: VOut) -> @location(0) vec4<f32> {
     tent += (bloom_tap(wide, uv + vec2(t.x, 0.0)) + bloom_tap(wide, uv - vec2(t.x, 0.0)) + bloom_tap(wide, uv + vec2(0.0, t.y)) + bloom_tap(wide, uv - vec2(0.0, t.y))) * 2.0;
     tent += bloom_tap(wide, uv + t) + bloom_tap(wide, uv - t) + bloom_tap(wide, uv + vec2(t.x, -t.y)) + bloom_tap(wide, uv + vec2(-t.x, t.y));
     let here = bloom_tap(pass_.scene, uv);
+    if bliss_chain() {
+        // Bliss's seven levels from a quarter size (composite6-10, method only; gap table #6, 11-26):
+        // the half-size level 0 holds none of its own, only the levels over it; levels 1-7 then
+        // weigh as Bliss's 1, 1/2, 1/3, 1/5.5, 1/8, 1/10, 1/12 (normalised), each level keeping
+        // `spread` of the wider ones (worked out so the shares come out exactly so; the narrowest,
+        // level 7, its own). Ours had started at half size and stopped at 1/64: a halo about a
+        // quarter as wide, and no soft veil over the whole picture.
+        if pass_.pad == 0u {
+            return vec4(tent / 16.0, 1.0);
+        }
+        let spread = array<f32, 6>(1.3235, 1.647, 1.4705, 1.6958, 1.4667, 0.8333)[min(pass_.pad - 1u, 5u)];
+        return vec4((here + tent / 16.0 * spread) / (1.0 + spread), 1.0);
+    }
     return vec4((here + tent / 16.0 * BLOOM_SPREAD) / (1.0 + BLOOM_SPREAD), 1.0);
 }
 
@@ -343,9 +362,17 @@ fn fs_exposure(in: VOut) -> @location(0) vec4<f32> {
     for (var j = 0; j < 8; j++) {
         for (var i = 0; i < 8; i++) {
             let uv = (vec2(f32(i), f32(j)) + 0.5) / 8.0;
-            let w = 1.0 - 0.7 * smoothstep(0.1, 0.75, length(uv - vec2(0.5)));
-            // Bliss's chain takes its own luma (Rec. 601, `bliss_luma`) for its exposure.
-            let px = bloom_tap(pass_.scene, uv);
+            var w = 1.0 - 0.7 * smoothstep(0.1, 0.75, length(uv - vec2(0.5)));
+            var at = uv;
+            // Bliss's chain meters as Bliss's eye (deferred.vsh, method only): evenly over the middle
+            // 70 % of the view, no weight toward the centre (ours weighed the middle 3x the corners
+            // over the whole view, so a bright sky at the top counted less than in Bliss's; exposure
+            // metering row, 11-26). And its own luma (Rec. 601, `bliss_luma`).
+            if bliss_chain() {
+                w = 1.0;
+                at = 0.5 + (uv - 0.5) * 0.7;
+            }
+            let px = bloom_tap(pass_.scene, at);
             sum += w * log(max(select(luma(px), bliss_luma(px), bliss_chain()), 1e-5));
             weight += w;
             let rod_px = dot(bloom_tap(pass_.scene, 0.5 + (uv - 0.5) * 0.7), vec3(0.07, 0.22, 0.71)) * BLISS_UNITS;
@@ -371,7 +398,8 @@ fn fs_exposure(in: VOut) -> @location(0) vec4<f32> {
         // day than by night, d54, gap row 38).
         let before = last.r + select(0.0, last.a, last.a == last.a && abs(last.a) < 0.01);
         if before == before && abs(before) < 50.0 {
-            let tau = select(2.5, 0.8, now > before);
+            // Bliss's eye eases both ways alike, 0.95 of last frame's a frame (at 60 fps 0.33 s).
+            let tau = select(select(2.5, 0.8, now > before), 0.325, bliss_chain());
             eased = mix(before, now, 1.0 - exp(-pass_.strength / tau));
         }
         // Eased as Bliss's, 0.985 of last frame's a frame at 60 fps (1.1 s), in light, not its log.
@@ -486,6 +514,54 @@ fn sharpen_delta(scene_tex: u32, uv: vec2<f32>) -> vec3<f32> {
     return clamp(max(pushed, vec3(0.0)), lo, hi) - c;
 }
 
+// Bliss's contrast-adaptive sharpening (its method, composite12; Ronald's SHARPENING 0.4), for the
+// chain: on the finished display picture, after the curve, from the mean of the four diagonal 2x2
+// blocks round the pixel (its four half-texel bilinear taps), as much less as the neighbourhood's
+// spread is high. Ours sharpened the light before the curve, so highlights took it harder and the
+// darks less (gap table #19, 11-26). The neighbours' finished values aren't drawn yet in this pass,
+// so each is finished here: this pixel's light `lit` (exposed, with its bloom) plus the neighbour's
+// difference in the world's picture at the same exposure, through `finish_picture`.
+fn sharpen_display(scene_tex: u32, uv: vec2<f32>, lit: vec3<f32>, fin: vec3<f32>) -> vec3<f32> {
+    let k = clamp(fantasy_opt(OPT_SHARPEN), 0.0, 1.0);
+    if k <= 0.0 || scene.frame.x < 0.5 {
+        return fin;
+    }
+    let t = textures[scene_tex];
+    let size = vec2<i32>(textureDimensions(t));
+    let px = clamp(vec2<i32>(uv * vec2<f32>(size)), vec2(1), size - vec2(2));
+    let c = textureLoad(t, px, 0).rgb;
+    let ex = bliss_exposure(VIEW_MEAN);
+    var d: array<vec3<f32>, 9>;
+    for (var j = 0; j < 3; j++) {
+        for (var i = 0; i < 3; i++) {
+            let x = textureLoad(t, px + vec2(i - 1, j - 1), 0).rgb;
+            d[j * 3 + i] = srgb_enc(select(finish_picture(max(lit + (x - c) * ex, vec3(0.0))), fin, i == 1 && j == 1));
+        }
+    }
+    // The four diagonal taps: each the mean of a 2x2 block holding the centre.
+    let a1 = (d[4] + d[5] + d[7] + d[8]) * 0.25;
+    let a2 = (d[4] + d[5] + d[1] + d[2]) * 0.25;
+    let a3 = (d[4] + d[3] + d[1] + d[0]) * 0.25;
+    let a4 = (d[4] + d[3] + d[7] + d[6]) * 0.25;
+    // On the screen's sRGB values, as Bliss's (its curve's output is already encoded there).
+    let f = d[4];
+    let m1 = (-0.5 * f + a1 + a2 + a3 + a4) / 3.5;
+    // (Bliss counts its third tap twice in the spread.)
+    let sd = abs(f - m1) + abs(a1 - m1) + abs(a2 - m1) + 2.0 * abs(a3 - m1) + abs(a4 - m1);
+    let contrast = 1.0 - luma(sd) / 5.0;
+    let out = f * (1.0 + k * contrast) - k / (1.0 - 0.5 / 3.5) * contrast * (m1 - 0.5 / 3.5 * f);
+    return srgb_dec(clamp(out, vec3(0.0), vec3(1.0)));
+}
+
+fn srgb_enc(x_in: vec3<f32>) -> vec3<f32> {
+    let x = clamp(x_in, vec3(0.0), vec3(1.0));
+    return select(1.055 * pow(x, vec3(1.0 / 2.4)) - 0.055, x * 12.92, x <= vec3(0.0031308));
+}
+
+fn srgb_dec(e: vec3<f32>) -> vec3<f32> {
+    return select(pow((e + 0.055) / 1.055, vec3(2.4)), e / 12.92, e <= vec3(0.04045));
+}
+
 // How far the pixel at `px` of an image `size` moved this frame, in pixels, from temporal
 // anti-aliasing's count image (`scene.taa_frame`, g); 0 without it.
 fn taa_motion_px(px: vec2<i32>, size: vec2<i32>) -> f32 {
@@ -505,7 +581,13 @@ fn taa_motion_px(px: vec2<i32>, size: vec2<i32>) -> f32 {
 // not built: our Purkinje shift has no 0..1 strength to read.)
 fn bloomy_fog(uv: vec2<f32>, pass_: Pass) -> f32 {
     let rain = rain_amount();
-    let hidden = bank_hidden(view_rel(uv, pass_)) * (1.0 - 0.5 * rain);
+    var hidden = bank_hidden(view_rel(uv, pass_)) * (1.0 - 0.5 * rain);
+    // As the fog's own dimming (`fog_march_parts`' `seen`): only as much as the eye's sky light
+    // (cubed) lets it dim, as Bliss mixes its fog's absorbance by it; in a cave at night about 0.6 of
+    // the picture was mixed to the bloom where Bliss's stays clear (gap table #18, 11-26).
+    if land_from_sky() {
+        hidden *= clamp((eye_sky_k() - 0.01) / 0.99, 0.0, 1.0);
+    }
     var k = clamp(hidden * 1.25 * 0.75 * (1.0 + rain), 0.0, 1.0);
     // Where a drop or flake lies, less of it (Bliss's composite3, method only: x clamp(1 - (drops x
     // 5)^2)): its rain shows only as these clearer streaks through the bloomy fog. The drops' cover
