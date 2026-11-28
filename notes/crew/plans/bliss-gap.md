@@ -1255,6 +1255,15 @@ Leads from m1, after a look in the region files:
         Noted on both sheets. Tune mist and haze on near land only until lod-ab's far tiles are in.
       - **Noon sun:** ours a crisp disc and wide halo, Bliss's softer inside cloud. Check disc size and bloom alone once the clouds
         match (after rows 2 and 4a).
+    - **bliss-diff round 2 (sections 5-7), built 11-28:**
+      - Section 5, cloud placement: `base:look_cloud_clock` 1 Bliss (drift = (time of day + (day mod 100) x 24000) / 6 from the engine's
+        new `Scene.sky_event.w`; 2 as made, the whole tick count mod 2^20, ~80 000 blocks off at rf's day ~20) and `base:look_cloud_day`
+        (d + 1 pins day d; rf's Bliss is day 0 → 1). c834c8065, slots 124-125, ENGINE_CHANGES line.
+      - Section 6: `base:look_fog_still` 1 Bliss (the cloudy fog fixed in the world; 2 drifting with the wind), e4a6eb99c, slot 126;
+        `base:look_sharpen_first` 1 Bliss (CAS on the curve's output, then the saturation; 2 as made), 8e87c36e3, slot 127.
+      - `look_bliss_noise` (Bliss's noises.png read at runtime from the local reference copy) waits on Ronald's OK.
+      - Proof: rf2 (chain_fv after cw) on 8e87c36e3, each rf view `_new` (all Bliss defaults, cloud day 1) and `_made` (every new
+        setting at 2) in one launch, against the valid rf Bliss shots.
     - **rf (11-28): the Bliss half was void.** Iris had shaders off (enableShaders=false in the shared bliss212 instance,
       left by a vanilla run), so it rendered vanilla Minecraft. bliss_run.sh now turns them on in every non-vanilla run and
       records iris.properties with the shots. Rerun chain_fr; the void shots are in rf/bliss_void_vanilla.
