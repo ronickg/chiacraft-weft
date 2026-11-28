@@ -471,6 +471,16 @@ const PT_GLOW_MASK: vec2<f32> = vec2(0.3, 0.75);
 // sky about the ray (`light_on`'s tops 1, sides 0.75, bottoms 0.5). Above 0: the sky as drawn in the
 // ray's way (`sky_color`) times it, as Remix's missed rays read the game's sky (remix-gap row 27).
 const OPT_PT_SKY_SEEN: u32 = 116u;
+// `base:look_pt_firefly` (option 117): one bounce's light at most this many times the pixel's own
+// (`lit`, the lightmap's), keeping its colour; 0 as made, no cap. SVGF keeps a rare bright bounce
+// (shade onto a sunlit or lamp-lit face) as a white speck for frames; Remix filters them out.
+const OPT_PT_FIREFLY: u32 = 117u;
+fn pt_firefly(c: vec3<f32>, own: vec3<f32>) -> vec3<f32> {
+    let k = fantasy_opt(OPT_PT_FIREFLY);
+    let y = dot(c, vec3(0.2126, 0.7152, 0.0722));
+    let most = k * max(dot(own, vec3(0.2126, 0.7152, 0.0722)), 0.01);
+    return select(c, c * (most / max(y, 1e-6)), k > 0.0 && y > most);
+}
 fn pt_sky_miss(dir: vec3<f32>, world: vec3<f32>, rel: vec3<f32>) -> vec3<f32> {
     let k = fantasy_opt(OPT_PT_SKY_SEEN);
     if k > 0.0 {
@@ -1648,7 +1658,7 @@ fn cs_trace(@builtin(global_invocation_id) id: vec3<u32>) {
     if !b.hit {
         sky_way = pt_sky_miss(bdir, h.world, h.rel);
     }
-    let indirect = select(sky_way, bounce, b.hit);
+    let indirect = pt_firefly(select(sky_way, bounce, b.hit), lit);
     var diffuse = lit - sky_part + indirect;
     // The block light, shadowed: its share of the world's light, as much of it as reaches the
     // surface (one light drawn among those near, one shadow ray; frames average it). The
