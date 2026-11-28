@@ -1953,14 +1953,8 @@ fn fs_opaque(in: VOut) -> WorldOut {
 @fragment
 fn fs_cutout(in: VOut) -> WorldOut {
     LEAF_CUBE = in.kind.z == 0u;
-    // Far look 1: small plants thin out from 40 to 96 blocks, so far ground isn't speckled with
-    // flowers and tufts a pixel or two across.
-    if (far_look() & 1u) != 0u && in.kind.z != 0u {
-        let f = smoothstep(40.0, 96.0, in.dist);
-        let p = floor(in.clip.xy);
-        if fract(52.9829189 * fract(0.06711056 * p.x + 0.00583715 * p.y)) < f {
-            discard;
-        }
+    if cutout_thinned(in) {
+        discard;
     }
     let du = dpdx(in.uv) * mip_scale();
     let dv = dpdy(in.uv) * mip_scale();
@@ -2054,9 +2048,14 @@ fn fs_gb_cutout(in: VOut) -> GbOut {
 // Cutout blocks in two passes (the engine's `cutout_split`, on tiled GPUs): `fs_cutout`'s depth,
 // its discards alone and no colour, then `fs_cutout_shade` where the depth is theirs, with no
 // discard, so the GPU keeps hidden-surface removal for the shading (the same picture).
+// Far look 1: small plants thin out from 40 to 96 blocks, so far ground isn't speckled with
+// flowers and tufts a pixel or two across. Only those seen from above, on the ground below the eye:
+// plants hanging overhead (the nave's vines, mm14b) are seen against the sky, where the thinned
+// pixels showed as a dither of holes, the strands broken into dots.
 fn cutout_thinned(in: VOut) -> bool {
     if (far_look() & 1u) != 0u && in.kind.z != 0u {
-        let f = smoothstep(40.0, 96.0, in.dist);
+        let below = 1.0 - smoothstep(-0.02, 0.05, in.rel.y / max(in.dist, 1e-3));
+        let f = smoothstep(40.0, 96.0, in.dist) * below;
         let p = floor(in.clip.xy);
         return fract(52.9829189 * fract(0.06711056 * p.x + 0.00583715 * p.y)) < f;
     }
