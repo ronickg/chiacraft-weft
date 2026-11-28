@@ -374,6 +374,18 @@ const PT_GLOW_MASK: vec2<f32> = vec2(0.3, 0.75);
 // capped, never glowing (remix-gap row 44: Remix makes every texel of an emissive cutout emit,
 // `opaque_surface_material_interaction.slangh`, MIT). At 1 also the cell just behind the surface,
 // and for a plane not along an axis the lamp's block up to 0.4 above it.
+// `base:look_pt_sky_seen` (option 102): the light a ray that gets out brings. 0 as made: the lightmap's
+// sky about the ray (`light_on`'s tops 1, sides 0.75, bottoms 0.5). Above 0: the sky as drawn in the
+// ray's way (`sky_color`) times it, as Remix's missed rays read the game's sky (remix-gap row 27).
+const OPT_PT_SKY_SEEN: u32 = 102u;
+fn pt_sky_miss(dir: vec3<f32>, world: vec3<f32>, rel: vec3<f32>) -> vec3<f32> {
+    let k = fantasy_opt(OPT_PT_SKY_SEEN);
+    if k > 0.0 {
+        return sky_color(dir) * k;
+    }
+    return max(light_on(dir, vec4(1.0, 0.0, 0.0, 0.0), 0.0, 1.0, world, rel) - light_on(dir, vec4(0.0), 0.0, 1.0, world, rel), vec3(0.0));
+}
+
 const OPT_PT_GLOW_CELL: u32 = 101u;
 fn pt_own_cell(lp: vec3<i32>, world: vec3<f32>, ng: vec3<f32>) -> bool {
     if all(lp == vec3<i32>(floor(world - ng * 0.5))) {
@@ -1505,7 +1517,7 @@ fn cs_trace(@builtin(global_invocation_id) id: vec3<u32>) {
                 let b2_alb = pt_albedo(b2);
                 in2 = pt_lit(b2, l, pt_noise(px + vec2(61.0, 17.0))) + b2_alb * pt_glow(b2.world, b2.n, b2_alb);
             } else {
-                in2 = max(light_on(d2, vec4(1.0, 0.0, 0.0, 0.0), 0.0, 1.0, b.world, b.rel) - light_on(d2, vec4(0.0), 0.0, 1.0, b.world, b.rel), vec3(0.0));
+                in2 = pt_sky_miss(d2, b.world, b.rel);
             }
             bounce = pt_lit_with(b, l, vec4(in2, 1.0));
         } else {
@@ -1535,7 +1547,7 @@ fn cs_trace(@builtin(global_invocation_id) id: vec3<u32>) {
     // 07:00, came out near black against the world's 0.75 (parity5, 11-25: facade 18 % against 37 %).
     var sky_way = sky_open;
     if !b.hit {
-        sky_way = max(light_on(bdir, vec4(1.0, 0.0, 0.0, 0.0), 0.0, 1.0, h.world, h.rel) - light_on(bdir, vec4(0.0), 0.0, 1.0, h.world, h.rel), vec3(0.0));
+        sky_way = pt_sky_miss(bdir, h.world, h.rel);
     }
     let indirect = select(sky_way, bounce, b.hit);
     var diffuse = lit - sky_part + indirect;
