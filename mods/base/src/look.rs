@@ -323,6 +323,8 @@ pub static LOOK_PT_ROUGH_REMIX: Config<f32> = Config::named("look_pt_rough_remix
 /// casting their shadows (`CloudPlacement.java`, `CloudRenderer.java`; remix_source_diff "Clouds").
 /// In place of every cloud layer of ours. Ours is a density field of that placement and size, not
 /// the mod's meshes.
+/// 1 lights them with a wrapped sun (d119); 2 by Remix's cloud subsurface (the lit side 0.879 x cos,
+/// the side turned away 0.879 x 2/3 x exp(-t / 49) x the top's cos, plus the ground's bounce).
 pub static LOOK_REMIX_CLOUDS: Config<f32> = Config::named("look_remix_clouds");
 /// Option 146: RTX Remix's view-distance fade (0 off, else the render distance in chunks): every
 /// surface fades into the sky's colour level with it over 70-80 % of that distance, horizontally
@@ -667,7 +669,7 @@ pub fn register(r: &mut Registry) {
             .float(0.0, 0.0, 1.0)
             .step(1.0),
     );
-    crate::developer::page(r.config(&LOOK_REMIX_CLOUDS).float(0.0, 0.0, 1.0).step(1.0));
+    crate::developer::page(r.config(&LOOK_REMIX_CLOUDS).float(0.0, 0.0, 2.0).step(1.0));
     crate::developer::page(r.config(&LOOK_REMIX_FADE).float(0.0, 0.0, 64.0).step(1.0));
     crate::developer::page(r.config(&LOOK_PT_AMETHYST_REMIX).float(0.0, 0.0, 4.0));
     crate::developer::page(r.config(&LOOK_REMIX_RAIN).float(0.0, 0.0, 1.0).step(1.0));

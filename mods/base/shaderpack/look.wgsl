@@ -3203,7 +3203,8 @@ fn bc_sky_read() -> vec3<f32> {
 }
 
 // ---- RTX Remix's clouds and view-distance fade ----
-// Remix's procedural clouds (`base:look_remix_clouds`, option 145, 0 as made): the RTX Remix
+// Remix's procedural clouds (`base:look_remix_clouds`, option 145, 0 as made; 1 the first light,
+// 2 lit by Remix's cloud subsurface rule, see `remix_clouds`): the RTX Remix
 // Minecraft mod's own opaque cloud meshes (NVIDIAGameWorks/rtx-remix-minecraft, Apache-2.0;
 // `CloudPlacement.java`, `CloudMeshGenerator.java`, `CloudRenderer.java`, remix_source_diff
 // "Clouds"). One cloud in 7 of every 8 cells of 168 blocks, out to 1152 blocks; each a puff of
@@ -3223,6 +3224,8 @@ const RC_CELL: f32 = 168.0;
 const RC_REACH: f32 = 1152.0;
 const RC_BASE_Y: f32 = 192.33;
 const RC_CURVE_R: f32 = 8000.0;
+// The mean albedo of the land and sea under Remix's clouds, for their undersides' bounce (an estimate).
+const RC_GROUND: f32 = 0.2;
 fn remix_clouds_on() -> bool {
     return fantasy_opt(OPT_REMIX_CLOUDS) > 0.5;
 }
@@ -3347,18 +3350,47 @@ fn remix_clouds(dir: vec3<f32>, far: f32, dither: f32) -> vec4<f32> {
     );
     let n = normalize(-g + vec3(0.0, 1e-4, 0.0));
     let l = light_dir();
-    // Toward the light through the cloud itself: its own shade, never below the subsurface's floor.
-    var inside = 0.0;
-    for (var i = 1; i <= rolled(4); i++) {
-        inside += max(rc_density(p + l * (f32(i) * 10.0), eye), 0.0);
+    // Lit as Remix's cloud material lights its primary hit (remix_source_diff "Cloud shading",
+    // follow-up 6, from the RTXCR method: described, no code taken). Diffusion radius 0.98 x 5000 x
+    // 0.01 = 49 blocks, diffuse albedo 0.879; the subsurface replaces the diffuse lobe:
+    // - a face toward the sun: 0.879 x E cos (the diffusion smears it along the face's plane, so
+    //   another lobe's shadow on it is soft here: exp(-run / 16), ours);
+    // - a face turned from it: single scattering through the puff, 0.879 x 2/3 x exp(-t / 49) x
+    //   the sunlit top's cos, t the puff's thickness toward the sun (in-volume scattering, about
+    //   +0.14 at t 20, left out);
+    // - the sky and the lit ground below through the plain diffuse bounce at albedo 0.99.
+    var run = 0.0;
+    for (var i = 1; i <= rolled(12); i++) {
+        if rc_density(p + l * (f32(i) * 8.0), eye) > 0.0 {
+            run += 8.0;
+        }
     }
-    let own = mix(0.35, 1.0, exp(-inside * 3.0));
     let ndl = dot(n, l);
-    let wrap = max(ndl, 0.0) * 0.7 + max(ndl * 0.5 + 0.5, 0.0) * 0.3;
-    let light = 0.99 * (palette().sun * light_strength() * wrap * own + bc_sky_read() * (0.55 + 0.45 * n.y));
+    let top_cos = max(l.y, 0.0);
+    let turned = smoothstep(0.15, -0.15, ndl);
+    let through = turned * (0.879 * 2.0 / 3.0) * exp(-max(run, 4.0) / 49.0) * top_cos;
+    let lit = 0.879 * max(ndl, 0.0) * exp(-run / 16.0);
+    let sun = palette().sun * light_strength();
+    let sky = bc_sky_read();
+    // The ground's light up to an underside: its albedo (RC_GROUND, an estimate of land and sea,
+    // not Remix's traced ground) x the sun and sky on it.
+    let ground = RC_GROUND * (sun * top_cos + sky) * (0.5 - 0.5 * n.y);
+    let light = sun * (lit + through) + 0.99 * (sky * (0.55 + 0.45 * n.y) + ground);
+    // At 1, the first light (d119): a wrapped sun over the puff's own shade, floored at 0.35, and
+    // the sky; kept for the A/B.
+    var light1 = vec3(0.0);
+    if fantasy_opt(OPT_REMIX_CLOUDS) < 1.5 {
+        var inside = 0.0;
+        for (var i = 1; i <= rolled(4); i++) {
+            inside += max(rc_density(p + l * (f32(i) * 10.0), eye), 0.0);
+        }
+        let own = mix(0.35, 1.0, exp(-inside * 3.0));
+        let wrap = max(ndl, 0.0) * 0.7 + max(ndl * 0.5 + 0.5, 0.0) * 0.3;
+        light1 = 0.99 * (sun * wrap * own + sky * (0.55 + 0.45 * n.y));
+    }
     // Faded into the sky as Remix's view distance fades any primary hit.
     let show = remix_fade(length(dir.xz) * b);
-    return vec4(light * show, 1.0 - show);
+    return vec4(select(light, light1, fantasy_opt(OPT_REMIX_CLOUDS) < 1.5) * show, 1.0 - show);
 }
 // How much of the sun reaches camera-relative `rel` past Remix's clouds (their shadows on the land).
 fn remix_cloud_shadow(rel: vec3<f32>) -> f32 {
