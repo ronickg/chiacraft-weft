@@ -66,24 +66,8 @@ impl<'c> Resolver<'c> {
         let parsed = map::State::parse(mc);
         let name = parsed.name;
         let own = format!("mc:{}", name.rsplit(':').next().unwrap_or(name));
-        // chiacraft (lod-ab, 11-28): with its `axis` where it has one (a package's `axis = true`
-        // block, a log): by its name alone every sideways log and beam stood upright (9-vd_forest's
-        // jungle branches showed end-grain rings). Properties it has no state for are left out and
-        // listed in the report.
-        let own_axis = parsed
-            .prop("axis")
-            .map(|a| format!("{own}[axis={a}]"))
-            .filter(|n| self.c.state_by_name(n).is_some());
-        let mut left_out = Vec::new();
         if self.c.state_by_name(&own).is_some() {
-            let kept = if own_axis.is_some() { "axis" } else { "" };
-            left_out = parsed
-                .props
-                .iter()
-                .filter(|(k, _)| *k != kept && !IGNORED_PROPS.contains(k))
-                .map(|(k, v)| format!("{k}={v}"))
-                .collect();
-            candidates.insert(0, own_axis.unwrap_or(own));
+            candidates.insert(0, own);
             exact = true;
         } else if let Some(m) = full
             .as_ref()
@@ -92,15 +76,40 @@ impl<'c> Resolver<'c> {
         {
             candidates.insert(0, m);
         }
+        let short = |n: &str| {
+            n.split('[')
+                .next()
+                .unwrap_or(n)
+                .rsplit(':')
+                .next()
+                .unwrap_or(n)
+                .to_string()
+        };
+        // chiacraft (lod-ab, 11-28): properties of Minecraft's state its block has no state for,
+        // for the report (by its name alone every sideways log stood upright: 9-vd_forest's jungle
+        // branches showed end-grain rings).
+        let mut left_out = Vec::new();
         let mut chosen = None;
         for (i, name) in candidates.iter().enumerate() {
-            if let Some(s) = self.c.state_by_name(name) {
+            if let Some(mut s) = self.c.state_by_name(name) {
+                // Our block of Minecraft's own name, named bare: it keeps every property of
+                // Minecraft's state it has too (a log's axis, a chest's or door's facing, a lamp's
+                // `lit`).
+                if !name.contains('[') && short(name) == short(mc).trim_start_matches("waxed_") {
+                    for &(k, v) in &parsed.props {
+                        match self.c.state_with(s, k, v) {
+                            Some(with) => s = with,
+                            None if !IGNORED_PROPS.contains(&k) => left_out.push(format!("{k}={v}")),
+                            None => {}
+                        }
+                    }
+                }
                 chosen = Some((s, i == 0 && exact));
                 break;
             }
         }
         let (s, exact) = chosen.unwrap_or((AIR, false));
-        if exact && full.is_none() && !left_out.is_empty() {
+        if !left_out.is_empty() {
             let name = format!("{} (left out: {})", self.c.state_name(s), left_out.join(","));
             self.stand_ins.lock().unwrap().insert(mc.to_string(), (name, 0));
         }
