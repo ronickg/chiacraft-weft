@@ -1828,7 +1828,7 @@ const RT_ALPHA_MIP: f32 = 2.0;
 // Whether real cubes stand in the column of the distant terrain's hit at `rel` (`Lod::mask`):
 // then the tile isn't there.
 fn rt_lod_hidden(rel: vec3<f32>) -> bool {
-    let half = i32(g.extra.w & 0xFFFFFFu);
+    let half = i32(g.extra.w & 0x7FFFFFu);
     let d = vec2<i32>(floor((rel.xz + g.cam_frac.xz) / 16.0));
     if abs(d.x) <= half && abs(d.y) <= half {
         let col = d + g.cam_cube.xz;
@@ -2011,6 +2011,18 @@ struct RtHit {
     tv: vec3<f32>,
 }
 
+// A distant-terrain face's normal from its direction (`FACE_DIRS`' order), for the traced hit: the
+// LOD code that held it went back to upstream's (1d6aa7c0e), and the traced prelude lost it.
+fn lod_box_normal(dir: u32) -> vec3<f32> {
+    switch dir {
+        case 0u: { return vec3(-1.0, 0.0, 0.0); }
+        case 1u: { return vec3(1.0, 0.0, 0.0); }
+        case 2u: { return vec3(0.0, -1.0, 0.0); }
+        case 3u: { return vec3(0.0, 1.0, 0.0); }
+        case 4u: { return vec3(0.0, 0.0, -1.0); }
+        default: { return vec3(0.0, 0.0, 1.0); }
+    }
+}
 fn rt_miss() -> RtHit {
     return RtHit(false, 0.0, vec3(0.0), vec3(0.0), vec3(0.0, 1.0, 0.0), vec4(0.0), vec4(0.0), 0u, 0u, false, false, false, 0xFFFFFFFFu, vec2(0.0), vec3(1.0, 0.0, 0.0), vec3(0.0, 1.0, 0.0));
 }
