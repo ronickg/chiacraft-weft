@@ -1311,6 +1311,18 @@ fn add_cells(
     let leaves = c.components.id("leaves");
     // A cell's face is hidden by an opaque one or by the same block (a canopy is one mass).
     let hides = |block: u32, by: &Span| by.block == block || super::mesher::face_hidden(c, ctm, block, by.block);
+    // A box model's own face texture, as the one-column draw takes it (leaves' tinted one).
+    let own = |block: u32, dir: usize, fallback: u32| {
+        let state = &c.states[block as usize];
+        if state.model != BlockModel::Boxes {
+            return fallback;
+        }
+        model_boxes(state)
+            .first()
+            .map(|(_, _, textures)| textures[dir] & face::TEX_MASK)
+            .filter(|&t| t != 0)
+            .unwrap_or(fallback)
+    };
     let finish = |block: u32, tint: u32, biome: u32, mut r: [u32; 4]| {
         if c.states[block as usize].layer == weft_abi::RenderLayer::Cutout {
             let rgb = c.kind_color(tint as u8, Some(biome as u16));
@@ -1339,14 +1351,17 @@ fn add_cells(
                 }
                 if !col.spans.iter().any(|o| o.bottom == top + 1 && hides(block, o)) {
                     let (tex, tint) = face_of(block, 3);
+                    let tex = own(block, 3, tex);
                     out.push(finish(block, tint, biome, quad(3, lx, top, lz, (s, 1, s), tex, tint, biome, ao_bits(h, i, j, 3, top), light, scale)));
                 }
                 if bottom > ground + 1 && !col.spans.iter().any(|o| o.top + 1 == bottom && hides(block, o)) {
                     let (tex, tint) = face_of(block, 2);
+                    let tex = own(block, 2, tex);
                     out.push(finish(block, tint, biome, quad(2, lx, bottom, lz, (s, 1, s), tex, tint, biome, ao_bits(h, i, j, 2, bottom), light, scale)));
                 }
                 for (dir, di, dj) in [(0usize, -1, 0), (1, 1, 0), (4, 0, -1), (5, 0, 1)] {
                     let (tex, tint) = face_of(block, dir);
+                    let tex = own(block, dir, tex);
                     let np = IVec2::new(p.x + di * s, p.y + dj * s);
                     let beside = columns.get(&np).map_or(&[][..], |n| n.spans.as_slice());
                     let mut cover: Vec<Span> = beside.iter().copied().filter(|o| hides(block, o)).collect();
@@ -2199,12 +2214,17 @@ impl Lod {
                 changed |= old != mask[word];
             }
             let offset = header + info.len() + i * layers;
+            // chiacraft: in a column the cubes show, what is over its lowest shown cube is theirs
+            // too (cubes not stored there are sky), so distant terrain wider or higher than the
+            // blocks (`core:lod_merge`'s whole cells) never stands in the air over them.
+            let mut above = false;
             for (word, stored) in mask[offset..offset + layers].iter_mut().enumerate() {
                 let mut shown = 0u32;
                 if ground || surface {
                     let first = low + word as i32 * 32;
                     for y in first..=high.min(first + 31) {
-                        if world.cube_shown(IVec3::new(col.x, y, col.y)) {
+                        above |= world.cube_shown(IVec3::new(col.x, y, col.y));
+                        if above {
                             shown |= 1 << (y - first);
                         }
                     }
