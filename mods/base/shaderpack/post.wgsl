@@ -650,6 +650,8 @@ fn remix_bloom() -> vec2<f32> {
     return vec2(mix(250.0, 1.0, night), mix(0.1, 1.5, night));
 }
 
+const OPT_REMIX_LOCAL_PX: u32 = 100u;
+
 fn remix_light(col: vec3<f32>, mean: f32, uv: vec2<f32>, pass_: Pass) -> vec3<f32> {
     let u = exp2(clamp(fantasy_opt(OPT_REMIX_UNITS), -16.0, 16.0));
     let l = clamp(mean * u, exp2(-2.5) * 0.125, exp2(1.5) * 0.125);
@@ -676,7 +678,9 @@ fn remix_light(col: vec3<f32>, mean: f32, uv: vec2<f32>, pass_: Pass) -> vec3<f3
     let x = c * e;
     var near = x;
     if pass_.bloom != 0u {
-        near = bloom_tap(pass_.bloom - 1u, uv) * e;
+        // `base:look_remix_local_px` (option 100): the weights' light from the blur (0) toward the
+        // pixel's own (1), as Remix's guided upsampling keeps them at a light/shade edge (row 31).
+        near = mix(bloom_tap(pass_.bloom - 1u, uv) * e, x, clamp(fantasy_opt(OPT_REMIX_LOCAL_PX), 0.0, 1.0));
     }
     let hi = exp2(-2.5);
     let lo = exp2(1.4);
