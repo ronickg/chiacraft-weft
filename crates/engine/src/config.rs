@@ -606,6 +606,9 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
         // chiacraft: far tiles' cells from every saved column in them (`client::lod::merge`), not
         // only the one at their middle; off for A/B against the upstream draw.
         number("core:lod_merge", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
+        // chiacraft: MB of saved far columns held in memory, the rest paged to a swap file
+        // (`server::lod_store`); 0 holds them all. Taken when a world's columns arrive.
+        number("core:lod_memory", ck::INT, if phone { 128.0 } else { 512.0 }, 0.0, 16384.0, 64.0),
         // chiacraft: the far ground's look for shader packs (`Globals.extra.w`'s top byte), bits:
         // 1 small plants thin out, 2 block-scale shading softens, 4 textures give way to their
         // average colour, all with distance (Ronald, 11-06: all three).
@@ -876,6 +879,7 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
                 "lod_distance",
                 "lod_detail",
                 "lod_merge",
+                "lod_memory",
                 "cloud_height",
                 "cloud_distance",
                 "cloud_impostor_distance",

@@ -1430,6 +1430,13 @@ fn merge_on() -> bool {
     config::by_name("core:lod_merge").is_none_or(|id| config::get(id) != 0.0)
 }
 
+/// chiacraft: `core:lod_memory`, the bytes of saved far columns held before the rest is paged
+/// to disk; None (0) holds them all.
+fn saved_memory() -> Option<usize> {
+    let mb = config::by_name("core:lod_memory").map_or(0.0, config::get);
+    (mb > 0.0).then(|| mb as usize * (1 << 20))
+}
+
 #[derive(Clone, Copy, PartialEq)]
 struct LodView {
     pos: DVec3,
@@ -1626,7 +1633,8 @@ impl Lod {
     /// `ToClient::LodColumns`: tiles with those columns are made again.
     pub fn set_columns(&mut self, dim: u32, all: bool, cols: &[LodColumn]) {
         if all || dim != self.columns_dim {
-            self.columns = Arc::default();
+            // chiacraft (lod-ab, step 2): paged to a swap file past `core:lod_memory` MB.
+            self.columns = Arc::new(saved_memory().map_or_else(SavedColumns::default, SavedColumns::paged));
             self.columns_dim = dim;
             self.merged.clear();
             self.columns_version += 1;
@@ -2723,11 +2731,12 @@ impl Lod {
         if self.memory_logged.is_none_or(|t| t.elapsed().as_secs() >= 60) {
             self.memory_logged = Some(Instant::now());
             let (cells, made, spans, bytes) = self.merged.stats();
-            let (blocks, saved, saved_spans, saved_bytes) = self.columns.stats();
+            let (blocks, saved, saved_spans, saved_bytes, on_disk) = self.columns.stats();
             log::info!(
-                "lod memory: merged cells {cells} slots, {made} with a column, {spans} spans, ~{} MB; saved columns {saved} in {blocks} blocks, {saved_spans} spans, ~{} MB; ready quads {}",
+                "lod memory: merged cells {cells} slots, {made} with a column, {spans} spans, ~{} MB; saved columns {saved} in {blocks} blocks, {saved_spans} spans, ~{} MB held, ~{} MB on disk; ready quads {}",
                 bytes >> 20,
                 saved_bytes >> 20,
+                on_disk >> 20,
                 self.ready.values().map(|t| t.quads).sum::<usize>()
             );
         }
