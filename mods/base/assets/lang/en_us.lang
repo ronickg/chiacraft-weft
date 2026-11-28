@@ -2612,6 +2612,7 @@ block.base.blue_ice = Blue Ice
 block.base.mycelium = Mycelium
 block.base.muddy_mangrove_roots = Muddy Mangrove Roots
 block.base.powder_snow = Powder Snow
+block.base.mc_campfire = Campfire (Minecraft)
 block.base.sweet_berry_bush = Sweet Berry Bush
 block.base.oak_button = Oak Button
 block.base.spruce_button = Spruce Button
