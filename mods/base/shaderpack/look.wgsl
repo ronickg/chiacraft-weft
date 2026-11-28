@@ -504,7 +504,8 @@ fn remix_grade() -> bool {
 // shade from its blue-grey sky box). 4: as 3, and the air's scatter at `REMIX_SKY_CHROMA` of its colour
 // (`fog_march_parts`'s Rayleigh, in and out; grey in d66 made the shade a little warm): d64-d65, the shade went bluer with distance in every traced
 // view, b/g 1.20 near to 2.37 past 70 blocks against Remix's 0.99 to 1.17, the air's blue veil
-// over the dark stone; Remix's atmosphere is off. 0 or without the Remix grade: as before.
+// over the dark stone; Remix's atmosphere is off. 5: as 4, and a traced ray that gets out brings the
+// sky's brightness its way (`pathtrace.wgsl`'s `pt_sky_ray`). 0 or without the Remix grade: as before.
 const REMIX_SKY_CHROMA: f32 = 0.4;
 const OPT_REMIX_SUN: u32 = 89u;
 fn remix_sun() -> f32 {
