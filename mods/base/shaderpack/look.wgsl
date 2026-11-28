@@ -2740,7 +2740,14 @@ fn bc_cumulus(layer: u32, w: vec3<f32>, lod: u32) -> f32 {
 fn bc_alto(w: vec3<f32>) -> f32 {
     let m = bc_drift() * 0.25;
     let tex = bliss_noise_on();
-    var large = 1.0 - select(bc_bf(w.xz + m, 4557.0), bn_tex((w.xz + m) / 100000.0).b, tex);
+    // A branch, not `select`: select evaluates both sides, and without the texture `bn_tex` read
+    // textures[0xffffffff] (the GPU lost the device on the 5090, hl / cw2 11-28).
+    var large = 0.0;
+    if tex {
+        large = 1.0 - bn_tex((w.xz + m) / 100000.0).b;
+    } else {
+        large = 1.0 - bc_bf(w.xz + m, 4557.0);
+    }
     large = max(large + bc_cover(2u) - 0.7, 0.0);
     var medium = 0.0;
     if tex {
@@ -3889,6 +3896,10 @@ fn bliss_noise_on() -> bool {
 }
 // The texture read bilinearly and wrapped (the engine's samplers clamp), at uv in its periods.
 fn bn_tex(uv: vec2<f32>) -> vec4<f32> {
+    // Never index past the table, whatever calls it: no texture reads as 0.5 grey.
+    if scene.cloud_shadow.w < 0.5 {
+        return vec4(0.5);
+    }
     let t = u32(scene.cloud_shadow.w) - 1u;
     let size = vec2<i32>(textureDimensions(textures[t]));
     let x = uv * vec2<f32>(size) - 0.5;
@@ -4111,7 +4122,13 @@ fn bliss_fog_density(p: vec3<f32>) -> f32 {
         let tex = bliss_noise_on();
         // With Bliss's texture: its samples, (x, y / 24, z) x 24 for the shape and (x, y / 48, z) x 200
         // less the body x 200 for the wear.
-        let shape = 1.0 - select(fog_noise(q / vec3(40.0, 18.0, 40.0)), bn_density(vec3(q.x, q.y / 24.0, q.z) * 24.0, true), tex);
+        // A branch, not `select` (which evaluates both sides; see `bc_alto`).
+        var shape = 0.0;
+        if tex {
+            shape = 1.0 - bn_density(vec3(q.x, q.y / 24.0, q.z) * 24.0, true);
+        } else {
+            shape = 1.0 - fog_noise(q / vec3(40.0, 18.0, 40.0));
+        }
         let body = clamp((shape - 0.6) * 2.0, 0.0, 1.0);
         if body > 0.0 {
             var erosion = 0.0;
