@@ -145,6 +145,10 @@ pub(super) fn merge(children: &[Arc<LodColumn>], middle: Option<usize>, fill: &[
         Some(g) => (g.y, g.top, g.under, g.light),
         None => (0, 0, 0, children[0].light),
     };
+    // Bare ground (most cells): nothing to merge, nothing to allocate.
+    if children.iter().all(|c| c.spans.is_empty() && c.removed_scatter.is_empty()) {
+        return LodColumn { x, z, y, top, under, light, spans: Vec::new(), removed_scatter: Vec::new() };
+    }
     // Every height where a part's span starts or ends cuts the column; with a ground, only what
     // stands over it is kept.
     let mut cuts: Vec<i32> = children
@@ -160,11 +164,15 @@ pub(super) fn merge(children: &[Arc<LodColumn>], middle: Option<usize>, fill: &[
     let mut spans: Vec<Span> = Vec::new();
     for w in cuts.windows(2) {
         let (lo, hi) = (w[0], w[1] - 1);
-        let here: Vec<Span> = children
-            .iter()
-            .filter_map(|c| c.spans.iter().find(|s| s.bottom <= lo && s.top >= lo).copied())
-            .filter(|s| s.block != 0)
-            .collect();
+        let mut here = [Span { bottom: 0, top: 0, block: 0, light: 0 }; 4];
+        let mut n = 0;
+        for c in children {
+            if let Some(s) = c.spans.iter().find(|s| s.bottom <= lo && s.top >= lo && s.block != 0) {
+                here[n] = *s;
+                n += 1;
+            }
+        }
+        let here = &here[..n];
         let share = |b: u32| fill.get(b as usize).copied().unwrap_or(1.0);
         if here.iter().map(|s| share(s.block)).sum::<f32>() < MIN_FILL {
             continue;

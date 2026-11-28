@@ -1382,6 +1382,23 @@ fn add_cells(
     }
 }
 
+/// chiacraft (lod-ab): how long tiles' columns took, merged and not, logged every 10 s at most.
+fn tile_columns_timed(cells: bool, took: Duration) {
+    use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+    static SUMS: [AtomicU64; 4] = [const { AtomicU64::new(0) }; 4];
+    static LAST: std::sync::Mutex<Option<Instant>> = std::sync::Mutex::new(None);
+    let i = if cells { 0 } else { 2 };
+    SUMS[i].fetch_add(1, Relaxed);
+    SUMS[i + 1].fetch_add(took.as_micros() as u64, Relaxed);
+    let mut last = LAST.lock().unwrap();
+    if last.is_none_or(|t| t.elapsed() >= Duration::from_secs(10)) {
+        *last = Some(Instant::now());
+        let [a, b, c, d] = SUMS.each_ref().map(|v| v.load(Relaxed));
+        let ms = |n: u64, us: u64| if n == 0 { 0.0 } else { us as f64 / n as f64 / 1e3 };
+        log::info!("lod tiles' columns so far: {a} merged, {:.1} ms each; {c} one-column, {:.2} ms each", ms(a, b), ms(c, d));
+    }
+}
+
 /// chiacraft: whether `key` is drawn in merged cells: `core:lod_merge` on, a coarse tile, and no
 /// part of it within the cubes' reach `near` (a cell a whole cell wide over the blocks there would
 /// stand in front of them: lu17-lu20). As Distant Horizons, whose LOD begins past the render
@@ -2544,8 +2561,10 @@ impl Lod {
             let jobs = self.jobs.clone();
             let probe = !again && key.level < self.max_level && self.cached_heights.contains_key(&key) && !self.cache_misses.contains(&key);
             background().spawn(move || {
+                let t0 = Instant::now();
                 let (columns, column_hash) =
                     tile_columns(key, columns.as_deref(), terrain.detail_margin, merged.as_ref().map(|(m, v)| (m.as_ref(), *v, terrain.fill.as_slice())));
+                tile_columns_timed(cells, t0.elapsed());
                 let edits: Vec<_> = edits
                     .iter()
                     .flat_map(|edits| edits.iter())
