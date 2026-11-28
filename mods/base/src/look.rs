@@ -196,8 +196,8 @@ pub static LOOK_REMIX_UNITS: Config<f32> = Config::named("look_remix_units");
 /// 45): 0 Bliss's 4300 K through the air (as made), 1 the sunlight without its hue, 2 also the sky's
 /// source white. The demo runs Remix's atmosphere off and its stone reads grey in sun where ours reads
 /// orange (d61). 3: as 1, and the sky's light on the land at 0.4 of its colour (d63: at 1 the shade read
-/// bluer than Remix's). 4: as 3, and the air's scatter grey (d65: the shade's blue grew with distance,
-/// the air's veil).
+/// bluer than Remix's). 4: as 3, and the air's scatter at 0.4 of its colour (d65: the shade's blue grew
+/// with distance, the air's veil; d66: grey overshot, the shade a little warm).
 pub static LOOK_REMIX_SUN: Config<f32> = Config::named("look_remix_sun");
 /// Under path tracing, a light-giving block's own surface glows (Remix gap row 7, `pt_glow` in the
 /// pack's `pathtrace.wgsl`): its strength in the world's light units, times the light's strength and
