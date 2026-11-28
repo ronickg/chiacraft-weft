@@ -1094,20 +1094,38 @@ fn pt_block_direct(world: vec3<f32>, rel: vec3<f32>, n: vec3<f32>, ng: vec3<f32>
 // Remix lights a thin even medium out to 256 m by every light (its froxels' volumetric ReSTIR): a
 // lamp shows a glow in the air round it and beams past what shades it, and the demo's storeroom
 // is veiled in the amethyst's purple (d41). Our mist is lit by the sun alone. Here each traced
-// pixel takes `PT_AIR_STEPS` points spread along its view ray (stratified, a new jitter each frame),
-// draws one lamp from the lists of each point's cube (as likely each), works out the light that
-// lamp gives there as the surfaces' draws do (the lightmap-matched falloff, or the Remix glow's
-// inverse square), sends one shadow ray to it, and adds the light scattered toward the eye: the
-// option's density (per block) times a quarter of that light (an even phase, 1 / 4 pi, in the
+// pixel takes `PT_AIR_STEPS` points spread along its view ray (stratified, a new jitter each frame).
+// At each it tries `PT_AIR_CANDIDATES` lamps from its cube's list, keeps one in proportion to the
+// light each would give there unshadowed (resampled importance sampling, as the surfaces' draws),
+// works out that lamp's light as the surfaces' draws do (the lightmap-matched falloff, or the Remix
+// glow's inverse square), sends one shadow ray to it, and adds the light scattered toward the eye:
+// the option's density (per block) times a quarter of that light (an even phase, 1 / 4 pi, in the
 // world's light units, where a white surface's colour is its light: a lamp's light L is E / pi),
-// times the stretch of ray the point stands for and the lamps it was drawn among. Temporal
-// anti-aliasing averages the draws. The medium's own dimming is left out (Remix's lets 0.999
-// through over 200 m). Only where the pixel is traced (terrain within `PT_REACH`): glass, water,
-// models and the sky keep theirs. 0 off (as made).
+// times the stretch of ray the point stands for. Each point's share is capped at `PT_NEE_MAX`
+// after its weight. Temporal anti-aliasing averages the draws. The medium's own dimming is left out
+// (Remix's lets 0.999 through over 200 m). Only where the pixel is traced (terrain within
+// `PT_REACH`): glass, water, models and the sky keep theirs. 0 off (as made).
+// (d58, v1: one lamp drawn as likely as any and its light times the list's length, capped before
+// that, two points: the storeroom veiled thick and grainy at 0.005, specks over the nave.)
 const OPT_PT_LAMP_AIR: u32 = 88u;
-const PT_AIR_STEPS: u32 = 2u;
+const PT_AIR_STEPS: u32 = 3u;
+const PT_AIR_CANDIDATES: u32 = 4u;
 // How far along the view ray the air is lit, blocks: the nave's braziers stand 19-46 blocks off.
 const PT_AIR_REACH: f32 = 96.0;
+
+// A listed lamp's light at `world` in the air, unshadowed and without its colour: the draws' weight.
+fn pt_air_target(world: vec3<f32>, lamp: PtLamp) -> f32 {
+    let l = lamp.word;
+    let e = f32(max((l >> 18u) & 15u, max((l >> 22u) & 15u, (l >> 26u) & 15u)));
+    let small = ((l >> 30u) & 1u) == 1u;
+    let to = vec3<f32>(lamp.lp) + select(vec3(0.5), vec3(0.5, 0.6, 0.5), small) - world;
+    if all(lamp.lp == vec3<i32>(floor(world))) {
+        return 0.0;
+    }
+    let fade = pt_nee_fade(e, to);
+    let r2 = select(PT_NEE_R2_BLOCK, PT_NEE_R2_FLAME, small);
+    return lamp.strength * e / 15.0 * fade * pt_nee_falloff(dot(to, to), r2, clamp(e - 1.0, 1.0, PT_NEE_AT));
+}
 
 fn pt_lamp_air(rel: vec3<f32>, px: vec2<f32>) -> vec3<f32> {
     let k = fantasy_opt(OPT_PT_LAMP_AIR);
@@ -1135,39 +1153,53 @@ fn pt_lamp_air(rel: vec3<f32>, px: vec2<f32>) -> vec3<f32> {
         if r.y == 0u {
             continue;
         }
-        let j = min(u32(u.y * f32(r.y)), r.y - 1u);
-        let l = pt_lights[base + r.x + j];
-        let sw = pt_lights[strengths + r.x + j];
-        let lp = vec3<i32>(i32(l & 63u), i32((l >> 6u) & 63u), i32((l >> 12u) & 63u)) - 16 + cube * 16;
-        let tex = sw >> 8u;
-        let level = vec3(f32((l >> 18u) & 15u), f32((l >> 22u) & 15u), f32((l >> 26u) & 15u));
-        let e = max(level.r, max(level.g, level.b));
-        let small = ((l >> 30u) & 1u) == 1u;
-        let to = vec3<f32>(lp) + select(vec3(0.5), vec3(0.5, 0.6, 0.5), small) - world;
-        let fade = pt_nee_fade(e, to);
-        let s = f32(sw & 15u) * 0.25 * fade;
-        if s <= 0.0 {
+        // The candidates, one kept by weight (each drawn 1 in the list's length).
+        var y = PtLamp(vec3(0), 0u, 0.0, 0u);
+        var y_p = 0.0;
+        var w_sum = 0.0;
+        for (var c = 0u; c < PT_AIR_CANDIDATES; c++) {
+            let v = pt_rand(px, 100u + i * 16u + c * 2u);
+            let j = min(u32(v.x * f32(r.y)), r.y - 1u);
+            let l = pt_lights[base + r.x + j];
+            let sw = pt_lights[strengths + r.x + j];
+            let lamp = PtLamp(vec3<i32>(i32(l & 63u), i32((l >> 6u) & 63u), i32((l >> 12u) & 63u)) - 16 + cube * 16, l, f32(sw & 15u) * 0.25, sw >> 8u);
+            let p = pt_air_target(world, lamp);
+            if p <= 0.0 {
+                continue;
+            }
+            let w = p * f32(r.y);
+            w_sum += w;
+            if v.y * w_sum < w {
+                y = lamp;
+                y_p = p;
+            }
+        }
+        if y_p <= 0.0 {
             continue;
         }
+        let l = y.word;
+        let small = ((l >> 30u) & 1u) == 1u;
+        let to = vec3<f32>(y.lp) + select(vec3(0.5), vec3(0.5, 0.6, 0.5), small) - world;
         let d2 = dot(to, to);
         let d = sqrt(d2);
-        // Inside the lamp's own block: its glow is its surface's, not the air's.
-        if all(lp == vec3<i32>(floor(world))) {
-            continue;
-        }
         let hit = rt_hit(at_rel, to / max(d, 1e-4), max(d - select(0.55, 0.9, small), 0.0), 0.0);
         if hit.hit && !hit.clear {
             continue;
         }
+        let level = vec3(f32((l >> 18u) & 15u), f32((l >> 22u) & 15u), f32((l >> 26u) & 15u));
+        let e = max(level.r, max(level.g, level.b));
+        let s = y.strength * pt_nee_fade(e, to);
         let r2 = select(PT_NEE_R2_BLOCK, PT_NEE_R2_FLAME, small);
         var light: vec3<f32>;
-        if glow > 0.0 && tex != 0u {
-            light = pt_glow_sat(pt_lamp_emission(tex)) * glow * s / (d2 + r2);
+        if glow > 0.0 && y.tex != 0u {
+            light = pt_glow_sat(pt_lamp_emission(y.tex)) * glow * s / (d2 + r2);
         } else {
-            let at_d = clamp(e - 1.0, 1.0, PT_NEE_AT);
-            light = pt_lamp_hue(pt_nee_one_off(l, world, at_rel), l, tex) * s * pt_nee_falloff(d2, r2, at_d);
+            light = pt_lamp_hue(pt_nee_one_off(l, world, at_rel), l, y.tex) * s * pt_nee_falloff(d2, r2, clamp(e - 1.0, 1.0, PT_NEE_AT));
         }
-        sum += pt_nee_cap(light) * f32(r.y);
+        // Its weight: the candidates' mean weight over the kept one's target.
+        let ris = w_sum / (f32(PT_AIR_CANDIDATES) * y_p);
+        let one = light * ris;
+        sum += one * min(1.0, PT_NEE_MAX / max(max(one.r, max(one.g, one.b)), 1e-4));
     }
     return sum * (k * 0.25 * span / f32(PT_AIR_STEPS) * pt.emissive);
 }
