@@ -278,11 +278,16 @@ fn pt_cone_lod(b: RtHit, dir: vec3<f32>, spread: f32) -> f32 {
 // bounce's hit gets a floor, path regularisation, so a sharp highlight met by a random ray doesn't
 // sparkle frame to frame; a mirror's hit its own).
 fn pt_lit(b: RtHit, l: vec3<f32>, u: vec2<f32>, dir: vec3<f32>, a_min: f32, detail: u32, spread: f32) -> vec3<f32> {
+    let c = pt_cached(b.world, b.n, length(b.rel), u);
+    return pt_lit_with(b, l, c, dir, a_min, detail, spread);
+}
+// `pt_lit` with the surface's indirect light given (`c`, a: 1 to use it, 0 the lightmap's sky):
+// the cache's, or a ray of its own (`base:look_pt_bounces` 2).
+fn pt_lit_with(b: RtHit, l: vec3<f32>, c: vec4<f32>, dir: vec3<f32>, a_min: f32, detail: u32, spread: f32) -> vec3<f32> {
     var s = 0.0;
     if dot(b.n, l) > 0.0 && light_strength() > 0.0 {
         s = dot(rt_sun(b.rel, b.n, l, false), vec3(1.0 / 3.0)) * models_shadow(b.rel, b.n) * cloud_shadow(b.rel);
     }
-    let c = pt_cached(b.world, b.n, length(b.rel), u);
     PT_BOUNCE_CACHED = c.a;
     let nm = pt_hit_mat(b, detail, dir, spread);
     let m = PT_HIT_M;
@@ -316,9 +321,26 @@ fn pt_lit(b: RtHit, l: vec3<f32>, u: vec2<f32>, dir: vec3<f32>, a_min: f32, deta
     return pt_albedo(b) * nm.w * keep * pt_light_on(nm.xyz, b.light, s, b.world, b.rel) + shine;
 }
 
-// Folds each cell's sums into its light (more samples this frame, a bigger step; never under 1/24,
-// so it follows changes within a second), and frees the cells no path has touched for `PT_EVICT`
+// Folds each cell's sums into its light (more samples this frame, a bigger step; never under
+// 1/`pt_cache_frames`, 24 as made, so it follows changes within a second), and frees the cells no path has touched for `PT_EVICT`
 // frames.
+// `base:look_pt_cache_frames` (remix-gap row 3): how many frames a cell's light is averaged over
+// at the longest, 24 as made (0 unset). The demo keeps SHaRC's for 1000 (`rtx.conf`); under Remix's
+// sun the nave's shade is lit almost only by the bounce, and its speckle is the bounce's (d89).
+// Longer is steadier and slower to follow a change of light. Option 98.
+const OPT_PT_CACHE_FRAMES: u32 = 112u;
+// `base:look_pt_bounces` (remix-gap row 2): 1 as made (0 unset), the bounce's surface lit with the
+// radiance cache's light for what lies past it; 2 a second ray of its own from there (the demo's
+// `pathMaxBounces` is 4 on Ultra, 2 below). Under Remix's sun the nave's shade is lit almost only
+// by the bounce, at 40:1 against Remix's 31:1 (d89). Option 99.
+const OPT_PT_BOUNCES: u32 = 113u;
+fn pt_bounces() -> u32 {
+    return u32(clamp(fantasy_opt(OPT_PT_BOUNCES), 1.0, 2.0));
+}
+fn pt_cache_frames() -> f32 {
+    let k = fantasy_opt(OPT_PT_CACHE_FRAMES);
+    return select(24.0, clamp(k, 4.0, 4096.0), k > 0.0);
+}
 @compute @workgroup_size(64)
 fn cs_cache(@builtin(global_invocation_id) id: vec3<u32>) {
     let i = id.x;
@@ -341,12 +363,13 @@ fn cs_cache(@builtin(global_invocation_id) id: vec3<u32>) {
     let n = f32(count);
     let sum = vec3(f32(atomicLoad(&pt_cache[a])), f32(atomicLoad(&pt_cache[a + 1u])), f32(atomicLoad(&pt_cache[a + 2u]))) / 256.0;
     let c = pt_cache_get(i);
-    let w = max(n / (c.a + n), 1.0 / 24.0);
+    let frames = pt_cache_frames();
+    let w = max(n / (c.a + n), 1.0 / frames);
     let light = mix(c.rgb, sum / n, w);
     atomicStore(&pt_cache[r], bitcast<u32>(light.r));
     atomicStore(&pt_cache[r + 1u], bitcast<u32>(light.g));
     atomicStore(&pt_cache[r + 2u], bitcast<u32>(light.b));
-    atomicStore(&pt_cache[r + 3u], bitcast<u32>(min(c.a + n, 256.0)));
+    atomicStore(&pt_cache[r + 3u], bitcast<u32>(min(c.a + n, max(256.0, frames))));
     for (var k = 0u; k < 4u; k++) {
         atomicStore(&pt_cache[a + k], 0u);
     }
@@ -408,6 +431,98 @@ fn pt_light_find(c: vec3<i32>) -> vec2<u32> {
     return vec2(0u);
 }
 
+// Whether the lamp at block `lp` is in cube `c`'s list (what a reservoir there could have drawn).
+fn pt_light_listed(c: vec3<i32>, lp: vec3<i32>) -> bool {
+    let r = pt_light_find(c);
+    let base = 2u + pt_lights[0] * 4u;
+    for (var t = 0u; t < r.y; t++) {
+        let l = pt_lights[base + r.x + t];
+        let p = vec3<i32>(i32(l & 63u), i32((l >> 6u) & 63u), i32((l >> 12u) & 63u)) - 16 + c * 16;
+        if all(p == lp) {
+            return true;
+        }
+    }
+    return false;
+}
+
+// Remix gap row 7: a light-giving block's own surface glows. Remix makes a light block's texture
+// emissive (its colour times an intensity, the demo's amethyst bright purple) and lets paths that
+// hit it bring the light back; the lamps' draws above leave it to the lightmap's hue. Here a surface
+// whose own block is in its cube's light list gives `base:look_pt_glow` times the light's strength
+// (`light_strength`) in the world's light units, times the surface's albedo where it is used, masked
+// by the texel's brightness (`PT_GLOW_MASK`, sRGB luma), so a torch's flame glows and its stick
+// hardly does without an emission map. 0 off. On the pixel and on what the bounce meets, so the
+// amethyst lights the blocks round it in its own colour.
+const OPT_PT_GLOW: u32 = 83u;
+// `base:look_pt_glow_remix` above 0: the glow as Remix's emissive textures, the texture's colour (the
+// albedo it is used with) times this intensity in Remix's units (`OPT_REMIX_UNITS`), in place of
+// `look_pt_glow` times the light's strength (d27: ours too dim to clip or bloom).
+const OPT_PT_GLOW_REMIX: u32 = 85u;
+const PT_GLOW_MASK: vec2<f32> = vec2(0.3, 0.75);
+
+// `base:look_pt_glow_cell` (option 115, 0 as made): whether a surface at `world` facing `ng` is
+// lamp `lp`'s own. As made, the cell half a block behind it: right for a cube's faces, but a plane
+// through its block (a campfire's diagonal flame planes) reached its lamp only on the middle third
+// of its width, and a flame's top above the block not at all, so most of the flame was lit and
+// capped, never glowing (remix-gap row 44: Remix makes every texel of an emissive cutout emit,
+// `opaque_surface_material_interaction.slangh`, MIT). At 1 also the cell just behind the surface,
+// and for a plane not along an axis the lamp's block up to 0.4 above it.
+// `base:look_pt_sky_seen` (option 116): the light a ray that gets out brings. 0 as made: the lightmap's
+// sky about the ray (`light_on`'s tops 1, sides 0.75, bottoms 0.5). Above 0: the sky as drawn in the
+// ray's way (`sky_color`) times it, as Remix's missed rays read the game's sky (remix-gap row 27).
+const OPT_PT_SKY_SEEN: u32 = 116u;
+fn pt_sky_miss(dir: vec3<f32>, world: vec3<f32>, rel: vec3<f32>) -> vec3<f32> {
+    let k = fantasy_opt(OPT_PT_SKY_SEEN);
+    if k > 0.0 {
+        return sky_color(dir) * k;
+    }
+    return max(light_on(dir, vec4(1.0, 0.0, 0.0, 0.0), 0.0, 1.0, world, rel) - light_on(dir, vec4(0.0), 0.0, 1.0, world, rel), vec3(0.0));
+}
+
+const OPT_PT_GLOW_CELL: u32 = 115u;
+fn pt_own_cell(lp: vec3<i32>, world: vec3<f32>, ng: vec3<f32>) -> bool {
+    if all(lp == vec3<i32>(floor(world - ng * 0.5))) {
+        return true;
+    }
+    if fantasy_opt(OPT_PT_GLOW_CELL) <= 0.0 {
+        return false;
+    }
+    let c = vec3<i32>(floor(world - ng * 0.01));
+    if all(lp == c) {
+        return true;
+    }
+    let slanted = max(abs(ng.x), max(abs(ng.y), abs(ng.z))) < 0.9;
+    return slanted && all(lp == c - vec3(0, 1, 0)) && world.y - f32(c.y) < 0.4;
+}
+
+fn pt_glow(world: vec3<f32>, ng: vec3<f32>, albedo: vec3<f32>) -> vec3<f32> {
+    let g = fantasy_opt(OPT_PT_GLOW);
+    let remix = fantasy_opt(OPT_PT_GLOW_REMIX);
+    if (g <= 0.0 && remix <= 0.0) || pt_lights[1] == 0u {
+        return vec3(0.0);
+    }
+    let cell = vec3<i32>(floor(world - ng * 0.5));
+    // The lamps' list of the cube round the point just behind the surface (as made, `cell`'s; they
+    // differ only at a cube's edge).
+    let cube = select(cell, vec3<i32>(floor(world - ng * 0.01)), fantasy_opt(OPT_PT_GLOW_CELL) > 0.0) >> vec3(4u);
+    let r = pt_light_find(cube);
+    let base = 2u + pt_lights[0] * 4u;
+    let strengths = base + pt_lights[1];
+    for (var t = 0u; t < r.y; t++) {
+        let l = pt_lights[base + r.x + t];
+        let lp = vec3<i32>(i32(l & 63u), i32((l >> 6u) & 63u), i32((l >> 12u) & 63u)) - 16 + cube * 16;
+        if pt_own_cell(lp, world, ng) {
+            let s = f32(pt_lights[strengths + r.x + t] & 15u) * 0.25;
+            let m = smoothstep(PT_GLOW_MASK.x, PT_GLOW_MASK.y, sqrt(dot(albedo, vec3(0.2126, 0.7152, 0.0722))));
+            if remix > 0.0 {
+                return vec3(remix / exp2(clamp(fantasy_opt(OPT_REMIX_UNITS), -16.0, 16.0)) * m * pt.emissive);
+            }
+            return vec3(g * s * m * pt.emissive);
+        }
+    }
+    return vec3(0.0);
+}
+
 // How much of the block light reaches a surface at `world` (`rel` camera relative) facing `ng`:
 // x 1 seen, 0 hidden, by one light drawn as above (1 when none is near); y 1 when a light was drawn
 // (else why not, for debug view 15: 0 no list for the cube, -1 none of the draws in reach, -2 no lights at all).
@@ -449,7 +564,7 @@ fn pt_block_visibility(world: vec3<f32>, rel: vec3<f32>, ng: vec3<f32>, lift: ve
             let small = ((l >> 30u) & 1u) == 1u;
             let j = vec3(pt_rand(px, 40u + k).xy, pt_rand(px, 48u + k).x) * 2.0 - 1.0;
             chosen = vec3<f32>(lp) + select(vec3(0.5) + j * 0.45, vec3(0.5, 0.6, 0.5) + j * PT_FLAME, small);
-            own = all(lp == vec3<i32>(floor(world - ng * 0.5)));
+            own = pt_own_cell(lp, world, ng);
             found = true;
         }
     }
@@ -546,9 +661,46 @@ const PT_NEE_SUM: f32 = 1.0;
 const PT_NEE_NEAR: f32 = 1.25;
 
 // `c` within `k` times the luminance of `block`, its hue kept.
+// `core:pt_lamp_reach` above 1 (flags bit 13): the lamps' levels raised past Minecraft's (gap row 8,
+// Remix's emissives lighting by their material), so their light reaches past the lightmap's own:
+// traced wherever a listed lamp reaches, not only where the lightmap has block light. Each lamp's
+// draw is capped near what that lamp alone gives at its raised level by Minecraft's falloff
+// (`pt_reach_cap`, kept in `PT_REACH_MC`), and the pixel's light near the brighter of that and the
+// lightmap's block light (`pt_nee_near_cap`): Minecraft's light is the brightest lamp's, not their
+// sum, so a lamp already at 15 (a lantern) lights as at reach 1 and only a dim one raised past the
+// lightmap (the amethyst, 5) lights further. (d25 uncapped and d26 capped per lamp alone: the
+// lanterns and candles summed lit the whole storeroom, luma 55-95 against Remix's 34.)
+var<private> PT_REACH_MC: vec3<f32>;
+fn pt_reach_on() -> bool {
+    return (pt.flags & 8192u) != 0u;
+}
+fn pt_reach_most(block: vec3<f32>) -> f32 {
+    let b = dot(block, vec3(0.2126, 0.7152, 0.0722));
+    return PT_NEE_SUM * select(b, max(b, 1.0), pt_reach_on());
+}
+
+fn pt_reach_cap(c: vec3<f32>, level: vec3<f32>, lp: vec3<i32>, world: vec3<f32>, ng: vec3<f32>, rel: vec3<f32>) -> vec3<f32> {
+    if !pt_reach_on() {
+        return c;
+    }
+    // The block in front of the face, as the lightmap is read there, and its taxicab distance.
+    let d = abs(vec3<i32>(floor(world + ng * 0.5)) - lp);
+    let m = f32(d.x + d.y + d.z);
+    let up = vec3(0.0, 1.0, 0.0);
+    let dark = light_on(up, vec4(0.0), 0.0, 1.0, world, rel);
+    let mc = max(light_on(up, vec4(0.0, max(level - m, vec3(0.0)) / 15.0), 0.0, 1.0, world, rel) - dark, vec3(0.0));
+    PT_REACH_MC = mc;
+    let w = vec3(0.2126, 0.7152, 0.0722);
+    return c * min(1.0, PT_NEE_NEAR * dot(mc, w) / max(dot(c, w), 1e-6));
+}
+
 fn pt_nee_near_cap(c: vec3<f32>, block: vec3<f32>, k: f32) -> vec3<f32> {
     let w = vec3(0.2126, 0.7152, 0.0722);
-    return c * min(1.0, k * dot(block, w) / max(dot(c, w), 1e-6));
+    var b = dot(block, w);
+    if pt_reach_on() {
+        b = max(b, dot(PT_REACH_MC, w));
+    }
+    return c * min(1.0, k * b / max(dot(c, w), 1e-6));
 }
 
 // A lamp's colour where it matches the lightmap (`at_d` blocks off), in the world's light (the
@@ -564,9 +716,114 @@ fn pt_nee_one_off(l: u32, world: vec3<f32>, rel: vec3<f32>) -> vec3<f32> {
     return near * (dot(far, vec3(0.2126, 0.7152, 0.0722)) / max(dot(near, vec3(0.2126, 0.7152, 0.0722)), 1e-4));
 }
 
+// The image of texture `tex` (its first frame): an animated texture's first word is where its frames
+// start in `frames`, not an image (`world.wgsl`'s `texture_frame`). Read as an image, a campfire's,
+// lantern's or lava's light took some other texture's colours (d78: the campfire's light carried
+// `core:block/fire`, yet under `look_pt_glow_remix` it lit its wall lavender, d75-d77).
+fn pt_tex_image(tex: u32) -> u32 {
+    let base = tex_info[tex * 4u];
+    if tex_info[tex * 4u + 1u] == 0u {
+        return base;
+    }
+    return frames[base] & 65535u;
+}
+
+// Remix gap row 8 (`base:look_pt_lamp_hue`): a white block light's colour as its own texture's, its
+// brightness kept. Remix's lights are their emissive textures (the demo's amethyst lights its room
+// purple, a redstone torch red); ours took the lightmap's warm white whatever the block. The hue is
+// the texture's texels over a 4 x 4 grid, each weighed by its brightness squared and its alpha, so
+// a torch's flame or a crystal counts and a stick or a lantern's iron hardly does. Lights with a
+// colour of their own (`light_rgb`: levels unequal) and those with no texture (bodies') keep theirs.
+const OPT_PT_LAMP_HUE: u32 = 84u;
+fn pt_lamp_hue(c: vec3<f32>, l: u32, tex: u32) -> vec3<f32> {
+    let k = fantasy_opt(OPT_PT_LAMP_HUE);
+    let r = (l >> 18u) & 15u;
+    if k <= 0.0 || tex == 0u || r != ((l >> 22u) & 15u) || r != ((l >> 26u) & 15u) {
+        return c;
+    }
+    let t = textures[pt_tex_image(tex - 1u)];
+    let size = f32(max(textureDimensions(t).x, 4u));
+    let mip = max(log2(size / 4.0), 0.0);
+    var sum = vec3(0.0);
+    var wsum = 0.0;
+    for (var i = 0u; i < 16u; i++) {
+        let uv = (vec2(f32(i & 3u), f32(i >> 2u)) + 0.5) / 4.0;
+        let s = textureSampleLevel(t, nearest_mipped, uv, mip);
+        let b = dot(s.rgb, vec3(0.2126, 0.7152, 0.0722));
+        let w = s.a * b * b;
+        sum += s.rgb * w;
+        wsum += w;
+    }
+    if wsum <= 1e-6 {
+        return c;
+    }
+    let hue = sum / wsum;
+    let lum = dot(c, vec3(0.2126, 0.7152, 0.0722));
+    let tinted = hue * (lum / max(dot(hue, vec3(0.2126, 0.7152, 0.0722)), 1e-4));
+    return mix(c, tinted, clamp(k, 0.0, 1.0));
+}
+
+// `base:look_pt_glow_remix` above 0: a textured lamp's direct light from its glowing surface, as
+// Remix's emissive triangles light a room (gap row 7, d29: the glow alone left the storeroom's walls
+// warm, 1.7 % purple against Remix's 39.9 %, as only a bounce that hits the small crystal carries
+// its light, and the lamps' draws are Minecraft's levels, 15 at most, a lantern's). Its radiance is
+// the glow's (the intensity in our units times the texture), over the texture's 4 x 4 grid: each
+// texel's colour by the glow's brightness mask and its alpha, so a lantern's small flame in dark
+// iron gives little and an amethyst's bright crystal much. Its light falls off by the inverse
+// square from there, not to the lightmap's level, and is not capped near the lightmap (with
+// `core:pt_lamp_reach` above 1 the lists reach far enough to carry it).
+fn pt_glow_remix() -> f32 {
+    return fantasy_opt(OPT_PT_GLOW_REMIX) / exp2(clamp(fantasy_opt(OPT_REMIX_UNITS), -16.0, 16.0));
+}
+fn pt_lamp_emission(tex: u32) -> vec3<f32> {
+    let t = textures[pt_tex_image(tex - 1u)];
+    let size = f32(max(textureDimensions(t).x, 4u));
+    let mip = max(log2(size / 4.0), 0.0);
+    var sum = vec3(0.0);
+    for (var i = 0u; i < 16u; i++) {
+        let uv = (vec2(f32(i & 3u), f32(i >> 2u)) + 0.5) / 4.0;
+        let s = textureSampleLevel(t, nearest_mipped, uv, mip);
+        let m = smoothstep(PT_GLOW_MASK.x, PT_GLOW_MASK.y, sqrt(dot(s.rgb, vec3(0.2126, 0.7152, 0.0722))));
+        sum += s.rgb * m * s.a;
+    }
+    return sum / 16.0;
+}
+
+// `base:look_pt_glow_sat`: that light's colour pushed from its grey (1 + the option times its
+// distance from it), its brightness kept. Remix's amethyst lights the storeroom's pale planks at
+// saturation 0.65, ours at 0.29 (d35, the same brightness): its brightest texels are pale lilac.
+const OPT_PT_GLOW_SAT: u32 = 86u;
+// `base:look_pt_glow_level`: a lamp's light under `look_pt_glow_remix` also times its light level
+// over 15 to this power (0 as made): at lamp reach 1 with the near cap off the storeroom's level-5
+// amethysts flood it where the braziers' fire (15) fits (d87, d88); at 2 both fit (d90). Option 97
+// (material maps hold 90-96).
+const OPT_PT_GLOW_LEVEL: u32 = 111u;
+fn pt_glow_level(word: u32) -> f32 {
+    let k = fantasy_opt(OPT_PT_GLOW_LEVEL);
+    if k <= 0.0 {
+        return 1.0;
+    }
+    let e = f32(max((word >> 18u) & 15u, max((word >> 22u) & 15u, (word >> 26u) & 15u)));
+    return pow(e / 15.0, k);
+}
+fn pt_glow_sat(c: vec3<f32>) -> vec3<f32> {
+    let k = max(fantasy_opt(OPT_PT_GLOW_SAT), 0.0);
+    let w = vec3(0.2126, 0.7152, 0.0722);
+    let l = dot(c, w);
+    let v = max(mix(vec3(l), c, 1.0 + k), vec3(0.0));
+    return v * (l / max(dot(v, w), 1e-6));
+}
+
 // The lamps' light within `PT_NEE_MAX`, its hue kept.
+// With `core:pt_nee_sample_cap` 0 (flags bit 7 clear) a draw is capped only past
+// `PT_NEE_FIREFLY` times that: a draw stands for the light of every lamp listed, seen or not, so
+// where most are hidden (the storeroom with the floor above in its lists, d10) a seen one carries
+// several times the mean and the cap took the room's light down with the noise.
+const PT_NEE_FIREFLY: f32 = 8.0;
+
 fn pt_nee_cap(c: vec3<f32>) -> vec3<f32> {
-    return c * min(1.0, PT_NEE_MAX / max(max(c.r, max(c.g, c.b)), 1e-4));
+    let most = select(PT_NEE_MAX * PT_NEE_FIREFLY, PT_NEE_MAX, (pt.flags & 128u) != 0u);
+    return c * min(1.0, most / max(max(c.r, max(c.g, c.b)), 1e-4));
 }
 
 // The cosine for the lamps' light: the face's own, with the normal map's detail within
@@ -581,6 +838,8 @@ struct PtLamp {
     lp: vec3<i32>,
     word: u32,
     strength: f32,
+    // Its texture plus 1 (`pt_lamp_hue`), 0 none.
+    tex: u32,
 }
 
 // What a lamp is likely to give a surface at `world` (normals `n`, `ng`): the draws' weight, as the
@@ -593,7 +852,7 @@ fn pt_nee_target(world: vec3<f32>, n: vec3<f32>, ng: vec3<f32>, lamp: PtLamp) ->
     if fade <= 0.0 {
         return 0.0;
     }
-    if all(lamp.lp == vec3<i32>(floor(world - ng * 0.5))) {
+    if pt_own_cell(lamp.lp, world, ng) {
         // The surface is the light's own block.
         return lamp.strength * e / 15.0 * PT_NEE_HOT * fade;
     }
@@ -618,11 +877,17 @@ fn pt_nee_target(world: vec3<f32>, n: vec3<f32>, ng: vec3<f32>, lamp: PtLamp) ->
 //
 // Each pixel keeps the lamp it drew and that draw's weight (a reservoir, 16 bytes: the lamp's block
 // from the surface's and its word, its strength and how many draws it stands for, its weight, and
-// which block face it was for). Before its shadow ray it merges last frame's at its own pixel and
-// at two near ones, each kept only for the same face (its own) or a face of the same way within 2
+// which block face it was for). Before its shadow ray it merges last frame's where the surface
+// was then (its own pixel when the view holds still) and at two near ones, each kept only for the same face (its own) or a face of the same way within 2
 // blocks (a neighbour's), weighed again for this surface: many more lamps tried for the same one
-// ray, so less noise where several light a room. (Biased as the cheap ReSTIR is: no visibility in
-// the weights; the denoiser keeps the rest smooth.)
+// ray, so less noise where several light a room. A lamp its shadow ray finds hidden is kept at
+// weight 0 (`core:pt_restir_vis`, flags bit 4), so the reuse spreads only lamps that are seen.
+// (Still biased as the cheap ReSTIR is: the fresh draws' weights have no visibility; the denoiser
+// keeps the rest smooth.)
+// The near ones (`core:pt_restir_spatial`) are off by default since d19: uncapped they came out at
+// 2.7 times no reuse and drifted, and under the caps below they settled the storeroom at a quarter of
+// none (eye held); last frame's alone stays within 9 % of none uncapped. To be rebuilt (the counts
+// across near pixels are where it goes wrong; neither one visibility test nor the cube lists fixed it).
 
 // How many draws a reservoir may stand for (about 8 frames of fresh draws).
 const PT_RES_CAP: f32 = 64.0;
@@ -633,6 +898,10 @@ var<private> PT_RES_M: f32 = 0.0;
 // Debug view 21: for the pixel's first fresh draw, which of `pt_nee_target`'s tests pass (red in
 // reach, green not behind the face, blue facing it).
 var<private> PT_NEE_DBG: vec3<f32> = vec3(0.0);
+// Debug view 25: where the lamp drawn came from (blue a fresh draw, green this pixel's last frame,
+// red a near pixel's on the same block, magenta one on another block), a quarter bright when its
+// shadow ray found it hidden.
+var<private> PT_RES_SRC: vec3<f32> = vec3(0.0);
 
 fn pt_nee_tests(world: vec3<f32>, n: vec3<f32>, ng: vec3<f32>, lamp: PtLamp) -> vec3<f32> {
     let l = lamp.word;
@@ -646,6 +915,22 @@ fn pt_nee_tests(world: vec3<f32>, n: vec3<f32>, ng: vec3<f32>, lamp: PtLamp) -> 
     }
     let cs = pt_nee_cos(n, ng, normalize(to));
     return vec3(select(0.0, 1.0, fade > 0.0), select(0.0, 1.0, behind <= 1.0), select(0.0, 1.0, cs > 0.0));
+}
+
+// Whether lamp `y` is seen from a near reservoir's surface, taken as this pixel's point moved by the
+// block difference `dc` (`world`, `rel` already moved; the same face's way, so on its plane): one
+// shadow ray from just off it to the lamp's middle (a flame's above it), stopping short of the
+// lamp's own block.
+fn pt_res_sees(world: vec3<f32>, rel: vec3<f32>, ng: vec3<f32>, lift: vec3<f32>, y: PtLamp) -> bool {
+    let small = ((y.word >> 30u) & 1u) == 1u;
+    var to = vec3<f32>(y.lp) + select(vec3(0.5), vec3(0.5, 0.6, 0.5), small) - world;
+    let behind = -dot(to, ng);
+    if behind >= 0.0 {
+        to += ng * (behind + 0.05);
+    }
+    let dist = length(to);
+    let hit = rt_hit(rel + lift, to / max(dist, 1e-4), max(dist - select(0.6, 0.9, small), 0.0), 0.0);
+    return !(hit.hit && !hit.clear);
 }
 
 // The face a reservoir is for: its block's low 9 bits an axis, the face's way (1-6).
@@ -675,6 +960,7 @@ fn pt_res_diff(theirs: u32, mine: u32) -> vec3<i32> {
 fn pt_block_direct(world: vec3<f32>, rel: vec3<f32>, n: vec3<f32>, ng: vec3<f32>, lift: vec3<f32>, px: vec2<f32>, at: u32, pix: vec2<i32>, most: f32) -> vec4<f32> {
     let reuse = at != 0xffffffffu && (pt.flags & 2u) != 0u;
     PT_RES_M = 0.0;
+    PT_REACH_MC = vec3(0.0);
     if pt_lights[1] == 0u {
         return vec4(0.0, 0.0, 0.0, -2.0);
     }
@@ -686,19 +972,23 @@ fn pt_block_direct(world: vec3<f32>, rel: vec3<f32>, n: vec3<f32>, ng: vec3<f32>
     let total = r.y;
     // A draw kept for the lamps alone and one for a field's, each among its own by weight: the
     // field's share is scaled to its cap below, before one of the two is taken.
-    var y = PtLamp(vec3(0), 0u, 0.0);
+    var y = PtLamp(vec3(0), 0u, 0.0, 0u);
     var y_p = 0.0;
     var w_sum = 0.0;
-    var yf = PtLamp(vec3(0), 0u, 0.0);
+    var yf = PtLamp(vec3(0), 0u, 0.0, 0u);
     var yf_p = 0.0;
     var w_field = 0.0;
     var m = 0.0;
+    // Where the chosen lamp came from (0-2 a reused reservoir, 3 the fresh draws) and the field's.
+    var y_from = 3u;
+    var yf_from = 3u;
     // Fresh draws among the cube's list, each as likely.
     if total > 0u {
         for (var k = 0u; k < PT_LIGHT_CANDIDATES; k++) {
             let t = min(u32(pt_rand(px, 16u + k * 2u).x * f32(total)), total - 1u);
             let l = pt_lights[base + r.x + t];
-            let lamp = PtLamp(vec3<i32>(i32(l & 63u), i32((l >> 6u) & 63u), i32((l >> 12u) & 63u)) - 16 + cube * 16, l, f32(pt_lights[strengths + r.x + t]) * 0.25);
+            let sw = pt_lights[strengths + r.x + t];
+            let lamp = PtLamp(vec3<i32>(i32(l & 63u), i32((l >> 6u) & 63u), i32((l >> 12u) & 63u)) - 16 + cube * 16, l, f32(sw & 15u) * 0.25, sw >> 8u);
             m += 1.0;
             if k == 0u && pt.debug == 21u {
                 PT_NEE_DBG = pt_nee_tests(world, n, ng, lamp) * select(1.0, 0.5, lamp.strength <= 0.0);
@@ -714,12 +1004,15 @@ fn pt_block_direct(world: vec3<f32>, rel: vec3<f32>, n: vec3<f32>, ng: vec3<f32>
                 if pt_rand(px, 17u + k * 2u).x * w_field < w {
                     yf = lamp;
                     yf_p = p;
+                    yf_from = 3u;
                 }
             } else {
                 w_sum += w;
                 if pt_rand(px, 17u + k * 2u).x * w_sum < w {
                     y = lamp;
                     y_p = p;
+                    y_from = 3u;
+                    PT_RES_SRC = vec3(0.0, 0.0, 1.0);
                 }
             }
         }
@@ -731,10 +1024,32 @@ fn pt_block_direct(world: vec3<f32>, rel: vec3<f32>, n: vec3<f32>, ng: vec3<f32>
     var res_dc = array<vec3<i32>, 3>(vec3(0), vec3(0), vec3(0));
     if reuse {
         for (var j = 0u; j < 3u; j++) {
-            var q = pix;
+            // The near pixels' (`core:pt_restir_spatial`, flags bit 8) and this pixel's own
+            // (`core:pt_restir_temporal`, bit 9), each switchable for A/B.
+            if (j == 0u && (pt.flags & 512u) == 0u) || (j > 0u && (pt.flags & 256u) == 0u) {
+                continue;
+            }
+            // Where this surface was on last frame's screen (`core:pt_restir_motion`, flags bit
+            // 5): the camera's motion, as the denoiser reprojects (`denoise.wgsl`), so a turning
+            // or walking view keeps its lamps (the face test below still drops what moved off).
+            // At the same pixel, every reservoir was lost to the face test while the view moved.
+            var was = pix;
+            if (pt.flags & 32u) != 0u && scene.taa.z > 0.5 {
+                let fs = vec2<f32>(pt.size);
+                let uv = (vec2<f32>(pix) + 0.5) / fs;
+                let now = vec2(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0) - scene.taa.xy;
+                let then = scene.taa_prev * vec4(rel, 1.0);
+                if then.w > 1e-6 {
+                    was = vec2<i32>(floor((uv + (then.xy / then.w - now) * vec2(0.5, -0.5)) * fs));
+                }
+            }
+            if any(was < vec2(0)) || any(was >= vec2<i32>(pt.size)) {
+                continue;
+            }
+            var q = was;
             if j > 0u {
                 let o = (pt_rand(px, 60u + j).xy * 2.0 - 1.0) * PT_RES_NEAR;
-                q = clamp(pix + vec2<i32>(round(o)), vec2(0), vec2<i32>(pt.size) - 1);
+                q = clamp(was + vec2<i32>(round(o)), vec2(0), vec2<i32>(pt.size) - 1);
             }
             let v = pt_res_prev[u32(q.y) * pt.size.x + u32(q.x)];
             if v.w == 0u || (v.w >> 27u) != (check >> 27u) {
@@ -744,8 +1059,8 @@ fn pt_block_direct(world: vec3<f32>, rel: vec3<f32>, n: vec3<f32>, ng: vec3<f32>
             if (j == 0u && any(dc != vec3(0))) || any(abs(dc) > vec3(2)) {
                 continue;
             }
-            let lamp = PtLamp(cell + dc + vec3<i32>(i32(v.x & 63u), i32((v.x >> 6u) & 63u), i32((v.x >> 12u) & 63u)) - 32, v.x, f32(v.y & 15u) * 0.25);
-            let mq = min(f32(v.y >> 4u), PT_RES_CAP);
+            let lamp = PtLamp(cell + dc + vec3<i32>(i32(v.x & 63u), i32((v.x >> 6u) & 63u), i32((v.x >> 12u) & 63u)) - 32, v.x, f32(v.y & 15u) * 0.25, v.y >> 12u);
+            let mq = min(f32((v.y >> 4u) & 255u), PT_RES_CAP);
             res_m[j] = mq;
             res_dc[j] = dc;
             let p = pt_nee_target(world, n, ng, lamp);
@@ -758,12 +1073,15 @@ fn pt_block_direct(world: vec3<f32>, rel: vec3<f32>, n: vec3<f32>, ng: vec3<f32>
                 if pt_rand(px, 70u + j).x * w_field < w {
                     yf = lamp;
                     yf_p = p;
+                    yf_from = j;
                 }
             } else {
                 w_sum += w;
                 if pt_rand(px, 70u + j).x * w_sum < w {
                     y = lamp;
                     y_p = p;
+                    y_from = j;
+                    PT_RES_SRC = select(select(vec3(1.0, 0.0, 1.0), vec3(1.0, 0.0, 0.0), all(dc == vec3(0))), vec3(0.0, 1.0, 0.0), j == 0u);
                 }
             }
         }
@@ -780,6 +1098,7 @@ fn pt_block_direct(world: vec3<f32>, rel: vec3<f32>, n: vec3<f32>, ng: vec3<f32>
         if pt_rand(px, 75u).x * (w_sum + w_field) < w_field {
             y = yf;
             y_p = yf_p;
+            y_from = yf_from;
         }
         w_sum += w_field;
     }
@@ -796,22 +1115,81 @@ fn pt_block_direct(world: vec3<f32>, rel: vec3<f32>, n: vec3<f32>, ng: vec3<f32>
     // every reservoir's draws darkened the fires' light by 5-20 % (s2h, s2j nave12800 and
     // fire18000): a near surface that can't see the chosen lamp (it lies behind it) could never
     // have drawn it.
-    for (var j = 0u; j < 3u; j++) {
-        if res_m[j] > 0.0 && (all(res_dc[j] == vec3(0)) || pt_nee_target(world + vec3<f32>(res_dc[j]), n, ng, y) > 0.0) {
-            m += res_m[j];
+    // And with `core:pt_restir_bias` (flags bit 6) a near reservoir's draws count only where the
+    // chosen lamp is seen from its surface (one shadow ray each: the ray-traced bias correction of
+    // the ReSTIR papers, Bitterli et al. 2020 and Wyman et al. 2023). Counted wherever the lamp
+    // could light them, a cluttered room's neighbours that can't see it diluted it: the lamps'
+    // light came out 40 % under no reuse at all (d7 storeroom: 49 against 83).
+    // With `core:pt_restir_vis_det` (flags bit 10) a reservoir is kept at weight 0 by the same
+    // test (`pt_res_sees`, a ray to the lamp's middle) that counts it here, near ones on this
+    // pixel's own block included; the light itself keeps its shadow ray to a point on the lamp
+    // (soft edges). Zeroed by that random-point ray and counted by the middle one, the two
+    // disagreed in every penumbra and the spatial reuse drifted: the storeroom's lamps' light
+    // settled at a quarter of no reuse within 30 s, eye held (d13, d14; a model of the chain gave
+    // 0.4-0.6 of the truth that way, 0.95-1.05 with one test for both). It changed nothing (d15):
+    // the drift was the lists, below. Kept for A/B.
+    // With `core:pt_restir_lists` (flags bit 11) a reservoir's draws, this pixel's fresh ones
+    // too, count only where the chosen lamp is in the list of the reservoir's cube: each cube lists
+    // its own (the 48 strongest that reach it), so a near pixel across a cube's edge could not have
+    // drawn a lamp of this one's, and counted it diluted every lamp its reservoir passed on. The
+    // storeroom's lamps' light settled at a sixth of no reuse within 30 s with no visibility in the
+    // reuse at all (d16, eye held); a model of the chain gave 0.5 that way and 0.99 counted by list.
+    // It changed nothing in the game (d18: 15.1 against 14.8): kept for A/B.
+    let det = (pt.flags & 1024u) != 0u;
+    let lists = (pt.flags & 2048u) != 0u;
+    var listed_here = true;
+    if lists {
+        listed_here = pt_light_listed(cube, y.lp);
+        if !listed_here {
+            m = 0.0;
         }
+    }
+    for (var j = 0u; j < 3u; j++) {
+        let dc = vec3<f32>(res_dc[j]);
+        var listed = true;
+        if lists && res_m[j] > 0.0 {
+            let cq = (cell + res_dc[j]) >> vec3(4u);
+            listed = select(pt_light_listed(cq, y.lp), listed_here, all(cq == cube));
+        }
+        if res_m[j] > 0.0 && listed && (all(res_dc[j] == vec3(0)) || pt_nee_target(world + dc, n, ng, y) > 0.0) {
+            var seen = true;
+            if j > 0u && (any(res_dc[j] != vec3(0)) || det) && (pt.flags & 64u) != 0u && y_p > 0.0 {
+                seen = pt_res_sees(world + dc, rel + dc, ng, lift, y);
+            }
+            if seen {
+                m += res_m[j];
+            }
+        }
+    }
+    // At least the draws of the reservoir the lamp came from (a lamp passed on from a cube further
+    // off than its neighbours' lists).
+    if m <= 0.0 {
+        m = select(res_m[min(y_from, 2u)], f32(PT_LIGHT_CANDIDATES), y_from == 3u);
     }
     PT_RES_M = m;
     // (RIS: what was chosen, over its estimate, times the draws' mean weight.)
     let ris = w_sum / (m * y_p);
     let l = y.word;
     let lp = y.lp;
+    // The reservoir kept for the next frame and the neighbours, written once its shadow ray is
+    // known (visibility reuse, Bitterli et al. 2020, section 4.3): a lamp this surface can't see
+    // is kept with weight 0 and its draws still counted, so the reuse carries on only lamps that
+    // light something. Kept unseen ones at full weight, every reservoir round the storeroom's
+    // candles held lamps behind its walls and most of the room went dark (d2, debug 15 red).
+    var keep = false;
+    var kept = vec4(0u);
     if reuse {
         let o = lp - cell + 32;
         if all(o >= vec3(0)) && all(o < vec3(64)) {
             let word = u32(o.x) | (u32(o.y) << 6u) | (u32(o.z) << 12u) | (l & 0xFFFC0000u);
             let q = u32(round(y.strength * 4.0)) & 15u;
-            pt_res[at] = vec4(word, q | (u32(min(m, PT_RES_CAP)) << 4u), bitcast<u32>(ris), check);
+            // y: the strength (bits 0-3), the draws (4-11), the texture plus 1 (12-31).
+            kept = vec4(word, q | (u32(min(m, PT_RES_CAP)) << 4u) | (min(y.tex, 0xFFFFFu) << 12u), bitcast<u32>(ris), check);
+            keep = true;
+            pt_res[at] = kept;
+            if det && (pt.flags & 16u) != 0u && !pt_res_sees(world, rel, ng, lift, y) {
+                pt_res[at] = vec4(kept.xy, bitcast<u32>(0.0), kept.w);
+            }
         }
     }
     let small = ((l >> 30u) & 1u) == 1u;
@@ -820,8 +1198,8 @@ fn pt_block_direct(world: vec3<f32>, rel: vec3<f32>, n: vec3<f32>, ng: vec3<f32>
     // Its colour where it matches the lightmap, facing it.
     let level = vec3(f32((l >> 18u) & 15u), f32((l >> 22u) & 15u), f32((l >> 26u) & 15u));
     let at_d = clamp(max(level.r, max(level.g, level.b)) - 1.0, 1.0, PT_NEE_AT);
-    let one_off = pt_nee_one_off(l, world, rel);
-    if all(lp == vec3<i32>(floor(world - ng * 0.5))) {
+    let one_off = pt_lamp_hue(pt_nee_one_off(l, world, rel), l, y.tex);
+    if pt_own_cell(lp, world, ng) {
         return vec4(pt_nee_cap(one_off * chosen_s * PT_NEE_HOT * ris * pt.emissive), 1.0);
     }
     // A point on the light, a new one each frame (as `pt_block_visibility`), and one shadow ray.
@@ -869,11 +1247,144 @@ fn pt_block_direct(world: vec3<f32>, rel: vec3<f32>, n: vec3<f32>, ng: vec3<f32>
     }
     let hit = rt_hit(rel + lift, dir, max(dist - short, 0.0), 0.0);
     if hit.hit && !hit.clear {
+        if keep && (pt.flags & 16u) != 0u && !det {
+            pt_res[at] = vec4(kept.xy, bitcast<u32>(0.0), kept.w);
+        }
+        PT_RES_SRC *= 0.25;
         return vec4(0.0, 0.0, 0.0, 1.0);
     }
     let r2 = select(PT_NEE_R2_BLOCK, PT_NEE_R2_FLAME, small);
-    let f = one_off * chosen_s * cs * pt_nee_falloff(select(d2, dot(mid, mid), !small), r2, at_d);
+    let glow = pt_glow_remix();
+    if glow > 0.0 && y.tex != 0u {
+        // From its surface (`pt_lamp_emission`), uncapped near the lightmap (`PT_REACH_MC` past any),
+        // times its block's `light_strength` (fire 2.5, lava 2, glowstone 1.5, the rest 1 unless a
+        // block's data says otherwise) as the lightmap-matched draw below.
+        PT_REACH_MC = vec3(1e4);
+        // (Debug view 21 under it: the drawn lamp's emission, its texture's glow, bright x 4.)
+        if pt.debug == 21u {
+            PT_NEE_DBG = pt_lamp_emission(y.tex) * 4.0;
+        }
+        let fe = pt_glow_sat(pt_lamp_emission(y.tex)) * glow * pt_glow_level(y.word) * chosen_s * cs / (select(d2, dot(mid, mid), !small) + r2);
+        return vec4(pt_nee_cap(fe * ris * pt.emissive), 1.0);
+    }
+    let f = pt_reach_cap(one_off * chosen_s * cs * pt_nee_falloff(select(d2, dot(mid, mid), !small), r2, at_d), level, lp, world, ng, rel);
     return vec4(pt_nee_cap(f * ris * pt.emissive), 1.0);
+}
+
+// ---- the lamps light the air (Remix gap row 20, `base:look_pt_lamp_air`) ----
+//
+// Remix lights a thin even medium out to 256 m by every light (its froxels' volumetric ReSTIR): a
+// lamp shows a glow in the air round it and beams past what shades it, and the demo's storeroom
+// is veiled in the amethyst's purple (d41). Our mist is lit by the sun alone. Here each traced
+// pixel takes `PT_AIR_STEPS` points spread along its view ray (stratified, a new jitter each frame).
+// At each it tries `PT_AIR_CANDIDATES` lamps from its cube's list, keeps one in proportion to the
+// light each would give there unshadowed (resampled importance sampling, as the surfaces' draws),
+// works out that lamp's light as the surfaces' draws do (the lightmap-matched falloff, or the Remix
+// glow's inverse square), sends one shadow ray to it, and adds the light scattered toward the eye:
+// the option's density (per block) times a quarter of that light (an even phase, 1 / 4 pi, in the
+// world's light units, where a white surface's colour is its light: a lamp's light L is E / pi),
+// times the stretch of ray the point stands for. Each point's share is capped at `PT_NEE_MAX`
+// after its weight. Temporal anti-aliasing averages the draws. The medium's own dimming is left out
+// (Remix's lets 0.999 through over 200 m). Only where the pixel is traced (terrain within
+// `PT_REACH`): glass, water, models and the sky keep theirs. 0.002 as made (d61: the storeroom's darks
+// lifted to Remix's), 0 off.
+// (d58, v1: one lamp drawn as likely as any and its light times the list's length, capped before
+// that, two points: the storeroom veiled thick and grainy at 0.005, specks over the nave.)
+const OPT_PT_LAMP_AIR: u32 = 88u;
+const PT_AIR_STEPS: u32 = 3u;
+const PT_AIR_CANDIDATES: u32 = 4u;
+// How far along the view ray the air is lit, blocks: the nave's braziers stand 19-46 blocks off.
+const PT_AIR_REACH: f32 = 96.0;
+
+// A listed lamp's light at `world` in the air, unshadowed and without its colour: the draws' weight.
+fn pt_air_target(world: vec3<f32>, lamp: PtLamp) -> f32 {
+    let l = lamp.word;
+    let e = f32(max((l >> 18u) & 15u, max((l >> 22u) & 15u, (l >> 26u) & 15u)));
+    let small = ((l >> 30u) & 1u) == 1u;
+    let to = vec3<f32>(lamp.lp) + select(vec3(0.5), vec3(0.5, 0.6, 0.5), small) - world;
+    if all(lamp.lp == vec3<i32>(floor(world))) {
+        return 0.0;
+    }
+    let fade = pt_nee_fade(e, to);
+    let r2 = select(PT_NEE_R2_BLOCK, PT_NEE_R2_FLAME, small);
+    return lamp.strength * e / 15.0 * fade * pt_nee_falloff(dot(to, to), r2, clamp(e - 1.0, 1.0, PT_NEE_AT));
+}
+
+fn pt_lamp_air(rel: vec3<f32>, px: vec2<f32>) -> vec3<f32> {
+    let k = fantasy_opt(OPT_PT_LAMP_AIR);
+    if k <= 0.0 || pt_lights[1] == 0u {
+        return vec3(0.0);
+    }
+    let dist = length(rel);
+    let span = min(dist, PT_AIR_REACH);
+    if span <= 0.05 {
+        return vec3(0.0);
+    }
+    let dir = rel / dist;
+    let origin = vec3<f32>(g.cam_cube.xyz * 16) + g.cam_frac.xyz;
+    let base = 2u + pt_lights[0] * 4u;
+    let strengths = base + pt_lights[1];
+    let glow = pt_glow_remix();
+    var sum = vec3(0.0);
+    for (var i = 0u; i < PT_AIR_STEPS; i++) {
+        let u = pt_rand(px, 90u + i * 2u);
+        let t = (f32(i) + u.x) / f32(PT_AIR_STEPS) * span;
+        let at_rel = dir * t;
+        let world = origin + at_rel;
+        let cube = vec3<i32>(floor(world)) >> vec3(4u);
+        let r = pt_light_find(cube);
+        if r.y == 0u {
+            continue;
+        }
+        // The candidates, one kept by weight (each drawn 1 in the list's length).
+        var y = PtLamp(vec3(0), 0u, 0.0, 0u);
+        var y_p = 0.0;
+        var w_sum = 0.0;
+        for (var c = 0u; c < PT_AIR_CANDIDATES; c++) {
+            let v = pt_rand(px, 100u + i * 16u + c * 2u);
+            let j = min(u32(v.x * f32(r.y)), r.y - 1u);
+            let l = pt_lights[base + r.x + j];
+            let sw = pt_lights[strengths + r.x + j];
+            let lamp = PtLamp(vec3<i32>(i32(l & 63u), i32((l >> 6u) & 63u), i32((l >> 12u) & 63u)) - 16 + cube * 16, l, f32(sw & 15u) * 0.25, sw >> 8u);
+            let p = pt_air_target(world, lamp);
+            if p <= 0.0 {
+                continue;
+            }
+            let w = p * f32(r.y);
+            w_sum += w;
+            if v.y * w_sum < w {
+                y = lamp;
+                y_p = p;
+            }
+        }
+        if y_p <= 0.0 {
+            continue;
+        }
+        let l = y.word;
+        let small = ((l >> 30u) & 1u) == 1u;
+        let to = vec3<f32>(y.lp) + select(vec3(0.5), vec3(0.5, 0.6, 0.5), small) - world;
+        let d2 = dot(to, to);
+        let d = sqrt(d2);
+        let hit = rt_hit(at_rel, to / max(d, 1e-4), max(d - select(0.55, 0.9, small), 0.0), 0.0);
+        if hit.hit && !hit.clear {
+            continue;
+        }
+        let level = vec3(f32((l >> 18u) & 15u), f32((l >> 22u) & 15u), f32((l >> 26u) & 15u));
+        let e = max(level.r, max(level.g, level.b));
+        let s = y.strength * pt_nee_fade(e, to);
+        let r2 = select(PT_NEE_R2_BLOCK, PT_NEE_R2_FLAME, small);
+        var light: vec3<f32>;
+        if glow > 0.0 && y.tex != 0u {
+            light = pt_glow_sat(pt_lamp_emission(y.tex)) * glow * pt_glow_level(y.word) * s / (d2 + r2);
+        } else {
+            light = pt_lamp_hue(pt_nee_one_off(l, world, at_rel), l, y.tex) * s * pt_nee_falloff(d2, r2, clamp(e - 1.0, 1.0, PT_NEE_AT));
+        }
+        // Its weight: the candidates' mean weight over the kept one's target.
+        let ris = w_sum / (f32(PT_AIR_CANDIDATES) * y_p);
+        let one = light * ris;
+        sum += one * min(1.0, PT_NEE_MAX / max(max(one.r, max(one.g, one.b)), 1e-4));
+    }
+    return sum * (k * 0.25 * span / f32(PT_AIR_STEPS) * pt.emissive);
 }
 
 // ---- plain (`core:pt_plain`): vanilla's math, and only what tracing adds to it ----
@@ -1093,14 +1604,34 @@ fn cs_trace(@builtin(global_invocation_id) id: vec3<u32>) {
     var bounce = vec3(0.0);
     var diffuse_t = PT_SKY_T;
     if b.hit {
-        bounce = pt_lit(b, l, pt_noise(px + vec2(3.0, 11.0)), bdir, 0.3, 1u, pt_spread(max(dot(bdir, n), 1e-3) / 3.14159265));
+        let sp = pt_spread(max(dot(bdir, n), 1e-3) / 3.14159265);
+        if pt_bounces() >= 2u {
+            // A second ray from the surface met (`base:look_pt_bounces` 2): its light from what that
+            // ray meets (lit with the cache there) or the sky's, in place of the cache's own cell.
+            let u2 = pt_noise(px + vec2(59.0, 7.0));
+            let d2 = pt_cosine(b.n, u2);
+            let b2 = rt_hit(b.rel + b.n * 0.02, d2, 96.0, 2.0);
+            var in2 = vec3(0.0);
+            if b2.hit {
+                let b2_alb = pt_albedo(b2);
+                in2 = pt_lit(b2, l, pt_noise(px + vec2(61.0, 17.0)), d2, 0.3, 1u, pt_spread(max(dot(d2, b.n), 1e-3) / 3.14159265)) + b2_alb * pt_glow(b2.world, b2.n, b2_alb);
+            } else {
+                in2 = pt_sky_miss(d2, b.world, b.rel);
+            }
+            bounce = pt_lit_with(b, l, vec4(in2, 1.0), bdir, 0.3, 1u, sp);
+        } else {
+            bounce = pt_lit(b, l, pt_noise(px + vec2(3.0, 11.0)), bdir, 0.3, 1u, sp);
+        }
+        // A glowing light block met gives its glow (row 7, `pt_glow`).
+        let b_alb = pt_albedo(b);
+        bounce += b_alb * pt_glow(b.world, b.n, b_alb);
         // Stage 2 step 2 (`core:pt_bounce_lights`, flags bit 0): the surface met is lit by the
         // lamps as the pixel is (`pt_block_direct`: its own shadow ray), in place of its lightmap's
         // block light; a lamp's own block met gives its glow. The wall a fire lights lights the floor.
         if pt.emissive > 0.0 && (pt.flags & 1u) != 0u {
             let b_block = max(light_on(b.n, vec4(0.0, b.light.yzw), 0.0, 1.0, b.world, b.rel) - light_on(b.n, vec4(0.0), 0.0, 1.0, b.world, b.rel), vec3(0.0));
-            if max(b_block.r, max(b_block.g, b_block.b)) > 1e-4 {
-                let e = pt_block_direct(b.world, b.rel, b.n, b.n, b.n * 0.02, px + vec2(37.0, 53.0), 0xffffffffu, vec2(0), PT_NEE_SUM * dot(b_block, vec3(0.2126, 0.7152, 0.0722)));
+            if max(b_block.r, max(b_block.g, b_block.b)) > 1e-4 || pt_reach_on() {
+                let e = pt_block_direct(b.world, b.rel, b.n, b.n, b.n * 0.02, px + vec2(37.0, 53.0), 0xffffffffu, vec2(0), pt_reach_most(b_block));
                 if e.a > 0.5 {
                     bounce += pt_albedo(b) * (pt_nee_near_cap(e.rgb, b_block, PT_NEE_NEAR) - b_block);
                 }
@@ -1115,7 +1646,7 @@ fn cs_trace(@builtin(global_invocation_id) id: vec3<u32>) {
     // 07:00, came out near black against the world's 0.75 (parity5, 11-25: facade 18 % against 37 %).
     var sky_way = sky_open;
     if !b.hit {
-        sky_way = max(light_on(bdir, vec4(1.0, 0.0, 0.0, 0.0), 0.0, 1.0, h.world, h.rel) - light_on(bdir, vec4(0.0), 0.0, 1.0, h.world, h.rel), vec3(0.0));
+        sky_way = pt_sky_miss(bdir, h.world, h.rel);
     }
     let indirect = select(sky_way, bounce, b.hit);
     var diffuse = lit - sky_part + indirect;
@@ -1125,13 +1656,14 @@ fn cs_trace(@builtin(global_invocation_id) id: vec3<u32>) {
     let block = max(light_on(n, h.light, 0.0, 1.0, h.world, h.rel) - light_on(n, vec4(h.light.x, 0.0, 0.0, 0.0), 0.0, 1.0, h.world, h.rel), vec3(0.0));
     var block_vis = vec2(1.0, 0.0);
     var direct = vec3(0.0);
-    if max(block.r, max(block.g, block.b)) > 1e-4 {
+    if max(block.r, max(block.g, block.b)) > 1e-4 || (pt_reach_on() && pt.emissive > 0.0) {
         if pt.emissive > 0.0 {
             // The lamps' own light in place of the lightmap's, where a light of the list reaches.
-            let e = pt_block_direct(h.world, h.rel, n, ng, lift, px, id.y * pt.size.x + id.x, vec2<i32>(id.xy), PT_NEE_SUM * dot(block, vec3(0.2126, 0.7152, 0.0722)));
+            let e = pt_block_direct(h.world, h.rel, n, ng, lift, px, id.y * pt.size.x + id.x, vec2<i32>(id.xy), pt_reach_most(block));
             block_vis = vec2(select(0.0, 1.0, max(e.r, max(e.g, e.b)) > 0.0), e.a);
             if e.a > 0.5 {
-                direct = pt_nee_near_cap(e.rgb, block, PT_NEE_NEAR);
+                // (`core:pt_nee_near_cap` 0, flags bit 12 clear: uncapped, for A/B.)
+                direct = select(e.rgb, pt_nee_near_cap(e.rgb, block, PT_NEE_NEAR), (pt.flags & 4096u) != 0u);
                 diffuse += direct - block;
             } else {
                 direct = block;
@@ -1140,6 +1672,15 @@ fn cs_trace(@builtin(global_invocation_id) id: vec3<u32>) {
             block_vis = pt_block_visibility(h.world, h.rel, ng, lift, px);
             diffuse -= block * ((1.0 - block_vis.x) * PT_BLOCK_SHADOW);
         }
+    }
+    // A light block's own surface glows (row 7, `pt_glow`): light that the albedo multiplies.
+    // Under a denoiser (mode 1) it goes with the emission, not the light it filters: the denoiser's
+    // light has the albedo divided out and is blurred over the face, and a glow on a crystal's bright
+    // texels came out spread over the whole block and gone (the storeroom's amethysts dark without
+    // Ray Reconstruction, material-maps' mm13b, 11-28). It joins `under`, after the air, below.
+    let glow = pt_glow(h.world, ng, albedo);
+    if pt.mode != 1u {
+        diffuse += glow;
     }
     // Into the cache: the indirect light found here (one pixel in four a frame).
     let bounce_cached = PT_BOUNCE_CACHED;
@@ -1277,12 +1818,24 @@ fn cs_trace(@builtin(global_invocation_id) id: vec3<u32>) {
             case 6u: { out = albedo * pt_cached(h.world, ng, dist, pt_noise(px + vec2(3.0, 11.0))).rgb; }
             // 14: the lightmap's block light at the surface (as light, without the texture).
             case 14u: { out = block; }
+            // 17 and 18 outside plain (remix-gap row 39: what lights the nave's shade), as light
+            // without the texture, at a quarter so the sun stays under white: 17 the indirect light
+            // as used (the bounce met, or the sky's for a ray that gets out), 18 the rest of the
+            // world's light (`lit - sky_part`: the sun, the lightmap's block light, the floor).
+            case 17u: { out = indirect * 0.25; }
+            case 18u: { out = (lit - sky_part) * 0.25; }
             // 19: the lamps' light as traced (`core:pt_emissive`; the lightmap's where none reaches).
             case 19u: { out = direct; }
             // 20: the draws the lamps' reservoir stood for (ReSTIR): black 0, white `PT_RES_CAP`.
             case 20u: { out = vec3(PT_RES_M / PT_RES_CAP); }
-            // 21: the first fresh draw's tests (`PT_NEE_DBG`; half bright when its strength is 0).
+            // 21: the first fresh draw's tests (`PT_NEE_DBG`; half bright when its strength is 0); under
+            // `base:look_pt_glow_remix` the last drawn lamp's emission (its texture's glow x 4, black: none).
             case 21u: { out = PT_NEE_DBG; }
+            // 25: where the lamp drawn came from, and whether it was seen (`PT_RES_SRC`).
+            case 25u: { out = PT_RES_SRC; }
+            // 26: the sky's share of the light that `display` turns the night's blue (`NIGHT_SKY_SHARE`,
+            // from the lightmap's sky against its block light): white all sky, black all lamp.
+            case 26u: { out = vec3(share); }
             // 22: the G-buffer's material: red F0 (times 10), green 1 - roughness, blue 1 where the
             // reflection ray is traced (roughness squared under 0.5).
             // 23: the cache's reach: red where the bounce ray met a surface whose cell the cache
@@ -1330,14 +1883,14 @@ fn cs_trace(@builtin(global_invocation_id) id: vec3<u32>) {
         let through = haze_lit(vec3(1.0), h.rel, h.light.x) - air;
         dif *= through;
         spe *= through;
-        under = air;
+        under = air + pt_lamp_air(h.rel, px) + glow * albedo * through;
     } else {
         let surface = diffuse * albedo + specular * s_alb;
         // (Debug 13, timing only: without the air; a branch, as a `select` works out both.)
         if pt.debug == 13u {
             under = display(surface);
         } else {
-            under = display(haze_lit(surface, h.rel, h.light.x));
+            under = display(haze_lit(surface, h.rel, h.light.x) + pt_lamp_air(h.rel, px));
         }
     }
     // The light alone for the denoisers (with the air's share through it under one, mode 1).

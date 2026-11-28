@@ -32,6 +32,23 @@ pub static DRYING_RACK: Block = Block::named("drying_rack");
 /// Logs and sticks burning, no stone needed: a fire to warm by (`base_api::heat_of`, +20 °C
 /// beside it), to rest by (`survival::camp`) and to smoke over (Research round 3, B1).
 pub static CAMPFIRE: Block = Block::named("campfire");
+/// A lit campfire's flame planes: the fire on the two sides of a plane across x (`FLAMES_X`) or z.
+/// Its own flame (`campfire_flame`, 6 frames looping, game-art 11-28): a wide flame with a
+/// near-white core, its body in each frame's rows 10-31 and its tongues' tips and embers up to row
+/// 4 (v 2-16), on planes from the 7 px box's top (`FLAME_LOW`) to `FLAME_TOP`, a texel a pixel high,
+/// on the block's diagonals as Minecraft's (`FLAME_HALF`).
+/// The engine's fire (its flames in its lower 9 rows, mostly dark red) read as a small lit pot
+/// beside Remix's campfire, 4-5x fewer bright pixels (remix-gap row 44, d92).
+const FIRE: (&str, [f32; 4]) = ("campfire_flame", [0.0, 2.0, 16.0, 16.0]);
+const FLAME_LOW: f32 = 7.0;
+const FLAME_TOP: f32 = 21.0;
+/// Half a flame plane's width: half the block's diagonal less a texel's margin (7.5 x sqrt 2).
+const FLAME_HALF: f32 = 10.6;
+const NO_FACE: (&str, [f32; 4]) = ("", weft_sdk::abi::UV_NO_FACE);
+/// The campfire's light's picture (the engine fire's), on a box of no size (`register`).
+const LIGHT_PICTURE: [(&str, [f32; 4]); 6] = [NO_FACE, NO_FACE, ("core:fire", [0.0, 0.0, 16.0, 16.0]), NO_FACE, NO_FACE, NO_FACE];
+const FLAMES_X: [(&str, [f32; 4]); 6] = [FIRE, FIRE, NO_FACE, NO_FACE, NO_FACE, NO_FACE];
+const FLAMES_Z: [(&str, [f32; 4]); 6] = [NO_FACE, NO_FACE, NO_FACE, NO_FACE, FIRE, FIRE];
 pub static POT_MENU: Menu = Menu::named("cooking_pot");
 pub static RACK_MENU: Menu = Menu::named("drying_rack");
 pub static CAMPFIRE_MENU: Menu = Menu::named("campfire");
@@ -105,7 +122,33 @@ pub fn register(r: &mut Registry) {
         .top("campfire_top")
         .bottom("campfire_side")
         .model_box([0.0, 0.0, 0.0], [16.0, 7.0, 16.0])
+        // Its flames: two planes crossing at its middle, its animated flame on both sides
+        // (`campfire_flame`), unshaded, so a lit campfire shows its fire as Minecraft's does (its
+        // crossed flame planes) and the path tracer's glow lights them (its own block gives light).
+        // The RTX demo's wall braziers are campfires, orange flames on both sides in Remix where
+        // ours showed only the ember top (remix-gap row 44). Its shape stays the 7 px box.
+        // Its light's colour first: the path tracer lights a block in its first flat box's picture
+        // (the engine's `light_texture`). A box of no size, drawing nothing, in the engine fire's
+        // picture: its dark-red rows gave Remix's glow on the pillars (r/g 2.44 against 2.46 at
+        // 40-80 px, d92), where our own flame's yellow-white core turned it yellow (1.56, d96). Remix
+        // too lights its campfires apart from their flame's picture.
+        .model_box_faces([8.0, 1.0, 8.0], [8.0, 1.0, 8.0], LIGHT_PICTURE)
+        .unshaded()
+        // The flame planes cross on the diagonals, corner to corner (21.2 px), as Minecraft's
+        // campfire's do (its 14.4 px planes turned 45 degrees and stretched to the corners): along the
+        // axes they showed about half a block's width of flame from the nave (d96).
+        .model_box_faces([8.0, FLAME_LOW, 8.0 - FLAME_HALF], [8.0, FLAME_TOP, 8.0 + FLAME_HALF], FLAMES_X)
+        .tilted([8.0, 8.0, 8.0], Dir::Up, 45.0)
+        .unshaded()
+        .model_box_faces([8.0 - FLAME_HALF, FLAME_LOW, 8.0], [8.0 + FLAME_HALF, FLAME_TOP, 8.0], FLAMES_Z)
+        .tilted([8.0, 8.0, 8.0], Dir::Up, 45.0)
+        .unshaded()
+        .hitbox([0.0, 0.0, 0.0], [16.0, 7.0, 16.0])
         .light_rgb(15, 11, 6)
+        // Its traced light half the engine's default for fires (2.5): over the shade both share, ours
+        // lit the pillar beside the nave's braziers 1.6-1.9 times Remix's at 40-140 px (d98, at the
+        // same colour), the whole pillar warm where Remix's stays grey past 80 px (remix-gap row 44).
+        .set(&LIGHT_STRENGTH, 1.25)
         .hardness(2.0)
         .mined_by("axe", weft_sdk::abi::tool_tier::HAND)
         .item_texture("campfire")

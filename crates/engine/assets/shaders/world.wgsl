@@ -277,12 +277,16 @@ fn vs_quad(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> 
 
 fn shade(in: VOut, albedo: vec4<f32>) -> vec4<f32> {
     let lit = shade_unfogged(in, albedo);
-    return vec4(fogged(lit.rgb, plain_fog(in.dist)), lit.a);
+    return vec4(fogged(lit.rgb, plain_fog(in.dist, in.rel)), lit.a);
 }
 
 fn shade_unfogged(in: VOut, albedo: vec4<f32>) -> vec4<f32> {
     if any(abs(in.clip_cube) > vec3(0.5)) { discard; }
-    let lit_color = lightmap(in.light, scene.params.z, scene.light.x, scene.light.y, scene.light.w, scene.environment.x);
+    var lit_color = lightmap(in.light, scene.params.z, scene.light.x, scene.light.y, scene.light.w, scene.environment.x);
+    // chiacraft, test only: `--mc-121`, Minecraft 1.21.1's own lightmap (bit 4, `Client::scene`).
+    if (u32(scene.behind.w) & 4u) != 0u {
+        lit_color = lightmap_121(in.light, scene.params.z, scene.light.y, scene.light.w);
+    }
     var light = in.color * min(vec3(1.0), lit_color + lightning_ground(scene, in.rel, in.light.x));
     // Glowing texels are lifted towards full brightness by their mask: lit = albedo * max(light,
     // emission), so they stay their own (tinted, unshaded) color in the dark.
@@ -312,7 +316,14 @@ fn shade_unfogged(in: VOut, albedo: vec4<f32>) -> vec4<f32> {
 // end, the far land stood clear and dark under a pale horizon (Far view, 11-06: the imported Bliss
 // world with shaders off, the strip under the horizon luma 83 against Minecraft + DH's 112). In a
 // liquid (fog start not 0.6 of its end) only the liquid's.
-fn plain_fog(dist: f32) -> f32 {
+fn plain_fog(dist: f32, rel: vec3<f32>) -> f32 {
+    // chiacraft: vanilla 1.21.1's terrain fog (`Client::vanilla_fog`: the plain look with no distant
+    // terrain, or `--mc-121`), a cylinder (the larger of
+    // the flat distance and the height) and a smoothstep from start to end (`fog.glsl`).
+    if (u32(scene.behind.w) & 1u) != 0u {
+        let d = max(length(rel.xz), abs(rel.y));
+        return select(smoothstep(scene.params.x, scene.params.y, d), 1.0, d >= scene.params.y);
+    }
     let fog = fog_amount(dist, scene.params.x, scene.params.y);
     let near = f32(g.extra.w & 0x7FFFFFu) * 16.0;
     if abs(scene.params.x - 0.6 * scene.params.y) > 0.5 || near <= 0.0 || scene.params.y <= near {
@@ -525,7 +536,7 @@ fn far_water(in: VOut, albedo: vec4<f32>) -> vec3<f32> {
         bed = FAR_BED_ALBEDO * lightmap(left, scene.params.z, scene.light.x, scene.light.y, scene.light.w, scene.environment.x);
     }
     let water = pow(mix(bed, to_gamma(lit), albedo.a), vec3(2.2));
-    return fogged(water, plain_fog(in.dist));
+    return fogged(water, plain_fog(in.dist, in.rel));
 }
 
 // Distant terrain (upstream Weft's `client::lod`, taken whole on lod-upstream): tiles of boxes,
@@ -930,7 +941,7 @@ fn far_lit(in: FarOut) -> vec4<f32> {
     let light = min(vec3(1.0), sky_light + lightning_ground(scene, in.rel, 1.0)) * SHADE[in.dir];
     // Its colour is linear (`TileTerrain::far_description`): in sRGB values times the light.
     let lit = srgb_decode(srgb_encode(in.color.rgb) * light);
-    return vec4(fogged(lit, plain_fog(length(in.rel))), in.color.a);
+    return vec4(fogged(lit, plain_fog(length(in.rel), in.rel)), in.color.a);
 }
 
 @fragment

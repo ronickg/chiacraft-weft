@@ -39,7 +39,13 @@ struct Resolver<'c> {
     states: Mutex<HashMap<String, u32>>,
     biomes: Mutex<HashMap<String, (u16, String)>>,
     /// Minecraft states that took a stand-in, with what they became and how often.
+    /// Every state not taken as the block of its own name: ours instead, how many, and whether the
+    /// mapping chose it on purpose (a near block of ours, `exact`) or fell back.
     stand_ins: Mutex<HashMap<String, (String, u64, bool)>>,
+    /// Minecraft states taken as our block of the same name without some of what they say: what our
+    /// block became, what was lost (`prop=value` our block has no such value for, or a state the
+    /// mapping named that our block lacks), how many. The report's unmapped states.
+    unmapped: Mutex<HashMap<String, (String, String, u64)>>,
     /// Test only (`--import-mc-full-shapes 1`): stairs, slabs, walls and fences as their material's
     /// full block (`map::full_shape`) instead of air.
     full_shapes: bool,
@@ -48,7 +54,14 @@ struct Resolver<'c> {
 impl<'c> Resolver<'c> {
     fn new(c: &'c Content) -> Self {
         let full_shapes = crate::app::api::launch_options().contains_key("import-mc-full-shapes");
-        Resolver { c, states: Mutex::default(), biomes: Mutex::default(), stand_ins: Mutex::default(), full_shapes }
+        Resolver {
+            c,
+            states: Mutex::default(),
+            biomes: Mutex::default(),
+            stand_ins: Mutex::default(),
+            unmapped: Mutex::default(),
+            full_shapes,
+        }
     }
 
     fn state(&self, mc: &str) -> u32 {
@@ -57,6 +70,9 @@ impl<'c> Resolver<'c> {
         }
         let full = self.full_shapes.then(|| map::full_shape(mc)).flatten();
         let (mut candidates, mut exact) = match &full {
+            // Compared against vanilla 1.21.1 (`--mc-121`, or `--mc-121-blocks` for the import
+            // alone): a block it doesn't know yet is air there.
+            _ if crate::app::api::mc_121_blocks() && map::after_1_21_1(mc) => (vec!["core:air".to_string()], true),
             Some(m) => (map::block(&format!("minecraft:{m}")).0, false),
             None => map::block(mc),
         };
@@ -94,25 +110,30 @@ impl<'c> Resolver<'c> {
                 .unwrap_or(n)
                 .to_string()
         };
-        // chiacraft (lod-ab, 11-28): properties of Minecraft's state its block has no state for,
-        // for the report (by its name alone every sideways log stood upright: 9-vd_forest's jungle
-        // branches showed end-grain rings).
-        let mut left_out = Vec::new();
         let mut chosen = None;
+        let mut lost = Vec::new();
         for (i, name) in candidates.iter().enumerate() {
             if let Some(mut s) = self.c.state_by_name(name) {
                 // Our block of Minecraft's own name, named bare: it keeps every property of
                 // Minecraft's state it has too (a log's axis, a chest's or door's facing, a lamp's
-                // `lit`).
+                // `lit`). What it can't keep goes in the report's unmapped states (lod-ab, 11-28: by its
+                // name alone every sideways log stood upright).
                 if !name.contains('[') && short(name) == short(mc).trim_start_matches("waxed_") {
                     for &(k, v) in &parsed.props {
                         match self.c.state_with(s, k, v) {
-                            Some(with) => s = with,
-                            None if !IGNORED_PROPS.contains(&k) => left_out.push(format!("{k}={v}")),
+                            Some(t) => s = t,
+                            None if !IGNORED_PROPS.contains(&k) => lost.push(format!("{k}={v}")),
                             None => {}
                         }
                     }
                 }
+                // A state of this same block the mapping asked for first, and ours lacks.
+                lost.extend(
+                    candidates[..i]
+                        .iter()
+                        .filter(|n| n.contains('[') && short(n) == short(name))
+                        .cloned(),
+                );
                 chosen = Some((s, i == 0 && exact));
                 break;
             }
@@ -120,18 +141,19 @@ impl<'c> Resolver<'c> {
         let (s, exact) = chosen.unwrap_or((AIR, false));
         let name = self.c.state_name(s);
         // Counted too when only the `mc` test package has it, or when the mapping takes a near block
-        // of ours on purpose (tuff as stone): the report lists every block the game lacks. And with
-        // the properties of Minecraft's state its block has no state for (lod-ab, 11-28).
-        let stand_in = !exact || name.starts_with("mc:") || short(&name) != short(mc);
-        if stand_in || !left_out.is_empty() {
-            if stand_in {
-                log::debug!("mc import: {mc} stands in as {name} (exact {exact})");
-            }
-            let name = if left_out.is_empty() { name } else { format!("{name} (left out: {})", left_out.join(",")) };
+        // of ours on purpose (tuff as stone): the report lists every block the game lacks.
+        if !exact || name.starts_with("mc:") || short(&name) != short(mc) {
+            log::debug!("mc import: {mc} stands in as {name} (exact {exact})");
             self.stand_ins
                 .lock()
                 .unwrap()
-                .insert(mc.to_string(), (name, 0, exact && stand_in));
+                .insert(mc.to_string(), (name.clone(), 0, exact));
+        }
+        if !lost.is_empty() {
+            self.unmapped
+                .lock()
+                .unwrap()
+                .insert(mc.to_string(), (name, lost.join(" "), 0));
         }
         self.states.lock().unwrap().insert(mc.to_string(), s);
         s
@@ -140,6 +162,9 @@ impl<'c> Resolver<'c> {
     fn count_stand_in(&self, mc: &str, n: u64) {
         if let Some(e) = self.stand_ins.lock().unwrap().get_mut(mc) {
             e.1 += n;
+        }
+        if let Some(e) = self.unmapped.lock().unwrap().get_mut(mc) {
+            e.2 += n;
         }
     }
 
@@ -349,7 +374,10 @@ fn join_column(c: &Content, dim: usize, cubes: &mut [(IVec3, Cube)]) {
         let (below, above) = cubes.split_at_mut(i + 1);
         let (at, cube) = &mut below[i];
         let above = &above[0].1;
-        let clear = cube.palette().iter().all(|&s| c.tight[s as usize].opacity == 0);
+        let clear = cube
+            .palette()
+            .iter()
+            .all(|&s| c.tight[s as usize].opacity == 0);
         // As `Dim::insert`: clear cubes and ones with layouts are always lit again.
         let plain = cube.layouts().next().is_none() && !clear;
         match (plain, sky_below(Some(above), false)) {
@@ -595,7 +623,7 @@ pub fn maybe_import(meta: &mut WorldMeta, c: &Content) {
     let package = |e: &(String, (String, u64, bool))| e.1.0.starts_with("mc:");
     for (title, which) in [
         (
-            "stand-ins (minecraft state -> ours, blocks; \"left out\": its properties our block has no state for)",
+            "stand-ins (minecraft state -> ours, blocks)",
             &(|e: &(String, (String, u64, bool))| !package(e) && !e.1.2) as &dyn Fn(&_) -> bool,
         ),
         ("near blocks of ours, mapped on purpose (minecraft state -> ours, blocks)", &|e: &(String, (String, u64, bool))| {
@@ -607,6 +635,12 @@ pub fn maybe_import(meta: &mut WorldMeta, c: &Content) {
         for (mc, (ours, n, _)) in stand_ins.iter().filter(|e| which(e)) {
             report += &format!("  {mc} -> {ours} {n}\n");
         }
+    }
+    let mut unmapped: Vec<(String, (String, String, u64))> = r.unmapped.into_inner().unwrap().into_iter().collect();
+    unmapped.sort_by_key(|e| std::cmp::Reverse(e.1.2));
+    report += "unmapped states, taken without what our block lacks (minecraft state -> ours: lost, blocks):\n";
+    for (mc, (ours, lost, n)) in &unmapped {
+        report += &format!("  {mc} -> {ours}: {lost} {n}\n");
     }
     let _ = std::fs::write(&marker, &report);
     log::info!("mc import: done in {:.0} s: {}", start.elapsed().as_secs_f64(), report.lines().take(3).collect::<Vec<_>>().join("; "));

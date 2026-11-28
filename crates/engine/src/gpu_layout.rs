@@ -761,7 +761,10 @@ gpu_struct! {
         pub shadow_tint: [f32; 4],
         /// The world as it was before what is seen through it was drawn (`water_behind` packs):
         /// x its color's bindless index, y its depth's, z 1 while they hold this frame's (0: none),
-        /// w unused. Only what is drawn after (water, glass) may read them.
+        /// w (chiacraft) bits: 1 vanilla 1.21.1's terrain fog (`Client::vanilla_fog`), 2 the plain look
+        /// with no shader pack (`api::plain`: no rain veil), 4 Minecraft 1.21.1's lightmap (`--mc-121`,
+        /// `common.wgsl` `lightmap_121`).
+        /// Only what is drawn after (water, glass) may read them.
         pub behind: [f32; 4],
         /// The far shadow cascade, as `shadow_view_proj` and `shadow` for the near one: coarser,
         /// 400 blocks to each side, where the near one ends.
@@ -1211,7 +1214,8 @@ gpu_struct! {
         pub place: [f32; 4],
         /// x its left in the picture, y its top, z how much of the picture high, w alpha.
         pub uv: [f32; 4],
-        /// Wind slope in x/z, unscrolled height phase at the strip's top, and rain flag.
+        /// Wind slope in x/z, unscrolled height phase at the strip's top, and a flag: 1 the grey
+        /// leaning rain, -1 vanilla's (the whole picture across the strip), 0 neither.
         pub wind: [f32; 4],
         /// x texture index, y light of the column (as `GpuParticle`), z a number of its own, w how
         /// much of the picture shows (0..255).
@@ -1286,6 +1290,9 @@ gpu_struct! {
         /// pyramid the pack's `fs_bloom_down`/`fs_bloom_up` drew from the world this frame, and of
         /// this frame's exposure texel (`fs_exposure`); 0 without. In the pyramid's own passes `low`
         /// is the second image they read and `strength` the seconds since the last frame.
+        /// (chiacraft) `spare`: bit 0 the last pass (a pack's tone curve), bits 1 up the second bloom
+        /// pyramid's widest level + 1 (`core:bloom_remix`, 0 none); in a down pass of that pyramid
+        /// `low` is 1.
         pub bloom: u32,
         pub exposure: u32,
         /// (chiacraft) 1 on the last effect, which writes the picture opaque; the ones before it

@@ -489,6 +489,13 @@ fn soft_march(s: Sky, dir: vec3<f32>, far_in: f32, dither: f32) -> vec4<f32> {
     return vec4(light, through);
 }
 
+// Interleaved gradient noise at pixel `p`, frame `n` (Jimenez, "Next generation post processing in
+// Call of Duty: Advanced Warfare", 2014; the per-frame step as in his later TAA notes).
+fn cloud_ign(p: vec2<f32>, n: u32) -> f32 {
+    let q = floor(p) + 5.588238 * f32(n % 64u);
+    return fract(52.9829189 * fract(dot(q, vec2(0.06711056, 0.00583715))));
+}
+
 // The trace: one look per trace pixel, at a sub-pixel that moves each frame (16 places),
 // dithered along the look; it stops at the world (its depth's copy).
 @fragment
@@ -514,8 +521,12 @@ fn fs_cloud_trace(in: CloudOut) -> @location(0) vec4<f32> {
             on_land = true;
         }
     }
-    let h = hash(u32(in.clip.x) * 1973u + u32(in.clip.y) * 9277u);
-    let dither = fract(unit(h) + f32(n) * 0.618034);
+    // Interleaved gradient noise (Jimenez 2014), moved 5.588238 pixels a frame: even across the
+    // pixels each frame and through 64 frames at each, so the world's TAA averages it within its
+    // neighbourhood clamp. A white hash stepped by the golden ratio each frame left the clouds
+    // grainy in every shot, path traced worst (luma 3.4-4.3 rms frame to frame in the cherry's
+    // cloud, 2.4 raster; d50, 11-27).
+    let dither = cloud_ign(in.clip.xy, n);
     // (Path traced plain, `scene.rt.x` 3: `fs_clouds` draws the engine's clouds, so none to march.)
     if !open_sky() || in_liquid() || scene.rt.x > 2.5 {
         return vec4(0.0, 0.0, 0.0, 1.0);

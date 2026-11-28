@@ -11,20 +11,31 @@ pub use shader::{BufferKind, Shader, ShaderError};
 use raw_window_handle::{HasDisplayHandle, HasWindowHandle};
 
 /// Handles to a backend's objects: indices into a list with free slots reused.
+///
+/// (chiacraft) A freed slot is reused only once [`Slab::QUARANTINE`] others were freed after it
+/// (first freed, first reused): a handle something still held past its object's end then finds an
+/// empty slot ("stale render handle", with the buffer's name in Vulkan) instead of another object
+/// of another size. Reused at once, a reload's freed buffers were taken by its new ones straight
+/// away, and a pass still binding an old one read a new one past its end: ERROR_DEVICE_LOST on the
+/// 5090 (material-maps' seamC_warmA, remix-gap row 50).
 pub struct Slab<T> {
     pub items: Vec<Option<T>>,
-    free: Vec<u32>,
+    free: std::collections::VecDeque<u32>,
 }
 
 impl<T> Default for Slab<T> {
     fn default() -> Self {
-        Slab { items: Vec::new(), free: Vec::new() }
+        Slab { items: Vec::new(), free: std::collections::VecDeque::new() }
     }
 }
 
 impl<T> Slab<T> {
+    /// Freed slots kept empty before one is reused.
+    pub const QUARANTINE: usize = 1024;
     pub fn insert(&mut self, v: T) -> u32 {
-        if let Some(i) = self.free.pop() {
+        if self.free.len() > Self::QUARANTINE
+            && let Some(i) = self.free.pop_front()
+        {
             self.items[i as usize] = Some(v);
             i
         } else {
@@ -35,9 +46,13 @@ impl<T> Slab<T> {
     pub fn remove(&mut self, i: u32) -> Option<T> {
         let v = self.items.get_mut(i as usize)?.take();
         if v.is_some() {
-            self.free.push(i);
+            self.free.push_back(i);
         }
         v
+    }
+    /// The object at `i`, if it is still there.
+    pub fn try_get(&self, i: u32) -> Option<&T> {
+        self.items.get(i as usize)?.as_ref()
     }
     pub fn get(&self, i: u32) -> &T {
         self.items[i as usize]
@@ -121,7 +136,11 @@ pub fn compiling(label: &str) {
 
 /// The pipeline being compiled, if any (never waits: a crash may hold the lock).
 pub fn compiling_now() -> Option<String> {
-    COMPILING.try_lock().ok().map(|s| s.clone()).filter(|s| !s.is_empty())
+    COMPILING
+        .try_lock()
+        .ok()
+        .map(|s| s.clone())
+        .filter(|s| !s.is_empty())
 }
 
 /// The count draws of the pass starting at `cmds[0]`, one after another, and the bytes they take.
