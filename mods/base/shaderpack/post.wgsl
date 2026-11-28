@@ -761,7 +761,7 @@ fn chain_light(c: vec3<f32>, uv: vec2<f32>, pass_: Pass) -> vec3<f32> {
 // the demo's rtx.conf sets). No bloom: the demo's threshold (250 in its light) leaves a day without.
 // Its exposure maps the view's mean (here the exposure pass's centre-weighted log mean, Remix's mean
 // mode over its centre-metered histogram) to mid-grey, the mean clamped to -2.5..+1.5 EV100 in
-// Remix's units (`OPT_REMIX_UNITS` from ours), times its local tonemap's 0.214. Its local tonemap
+// Remix's units (`OPT_REMIX_UNITS` from ours), times its local tonemap's exposure (`remix_exposure`). Its local tonemap
 // fuses three exposures' lumas (x 2^-2.5, x 1, x 2^1.4, each through ACES in gamma 2.2), weighted
 // by how near each lands to grey (exp(-sigma^2 (l - 0.4)^2 / 2), normalised); Remix blends them in a
 // Laplacian pyramid from mip 3 with the weights' own mips and fits the result back at full size
@@ -776,11 +776,18 @@ fn remix_bloom() -> vec2<f32> {
 }
 
 const OPT_REMIX_LOCAL_PX: u32 = 114u;
+// `base:look_remix_exposure` (option 118): Remix's local tonemap exposure, 0.214 as made (the demo's
+// showcase ran with 0.15, its rtxremix.json; look.rs).
+const OPT_REMIX_EXPOSURE: u32 = 118u;
+fn remix_exposure() -> f32 {
+    let x = fantasy_opt(OPT_REMIX_EXPOSURE);
+    return select(0.21405728, x, x > 0.0);
+}
 
 fn remix_light(col: vec3<f32>, mean: f32, uv: vec2<f32>, pass_: Pass) -> vec3<f32> {
     let u = exp2(clamp(fantasy_opt(OPT_REMIX_UNITS), -16.0, 16.0));
     let l = clamp(mean * u, exp2(-2.5) * 0.125, exp2(1.5) * 0.125);
-    let e = 0.21405728 * 0.18 / (l * (1.0 - 0.18)) * u;
+    let e = remix_exposure() * 0.18 / (l * (1.0 - 0.18)) * u;
     // Its bloom (bloom_downsample, _upsample, _composite, method): the first downsample keeps what
     // passes smoothstep(0, threshold, luma) in its units, the 8 levels are summed on the way back up
     // and added at 0.01 x its burn, before the exposure. The demo's day (threshold 250, burn 0.1)
