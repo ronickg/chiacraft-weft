@@ -1720,6 +1720,11 @@ fn fs_frame_look(in: CloudOut) -> @location(0) vec4<f32> {
             return vec4(0.0);
         }
         let dir = atm_dir_of(in.clip.x, in.clip.y - 1.0);
+        // `base:look_remix_sun` 6: the Remix mod's sky (`rms_sky`), its moon opposite its sun as the mod's.
+        if remix_sky_on() {
+            let s = normalize(scene.sun.xyz);
+            return vec4(rms_sky(dir, s, -s, rms_mean(s, -s)) * rms_units(), 1.0);
+        }
         return vec4(atm_sky(dir, normalize(scene.sun.xyz), moon_light_dir(), moon_strength() * smoothstep(0.0, -0.1, scene.sun.y)), 1.0);
     }
     let p = palette_made();

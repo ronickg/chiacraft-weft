@@ -531,12 +531,147 @@ fn remix_sun() -> f32 {
 // Copyright NVIDIA CORPORATION & AFFILIATES; `LightManager.directAtmosphereTransmittance`, adapted):
 // its white sun through Rayleigh (0.145, 0.34, 0.58) and Mie 0.08 per air mass, the air mass by
 // Kasten and Young's formula, at sun height `h`; here divided by its luma (the hue alone).
-fn remix_mod_sun_hue(h: f32) -> vec3<f32> {
-    let y = clamp(h, 1e-3, 1.0);
+fn remix_mod_air(h: f32) -> vec3<f32> {
+    if h <= 0.0 {
+        return vec3(0.0);
+    }
+    let y = min(h, 1.0);
     let z = degrees(acos(y));
     let m = 1.0 / (y + 0.15 * pow(93.885 - z, -1.253));
-    let t = exp(-(vec3(0.145, 0.34, 0.58) + 0.08) * m);
+    return exp(-(vec3(0.145, 0.34, 0.58) + 0.08) * m);
+}
+fn remix_mod_sun_hue(h: f32) -> vec3<f32> {
+    let t = remix_mod_air(max(h, 1e-3));
     return t / max(luma(t), 1e-6);
+}
+// `base:look_remix_sun` 6: as 5, and the sky as the Remix mod's (its `sky_atmosphere.comp`, same
+// licence and NOTICE, adapted): the drawn sky (the sky view's texels, so `look_pt_sky_seen` 1 has
+// traced rays that get out read it), the land's sun (the mod's white 30 through its air, `remix_mod_air`)
+// and the land's sky light (its sky's mean), all in the mod's own proportions. In ours by one factor:
+// our sun's brightness above the air (`LAND_SUN` x its 4300 K) for the mod's 30. The demo lights its
+// world with this sky as a dome light (remix_source_diff.md row 1: an up face gets 1.25x the sun's
+// light from it at 60 degrees, blue, where ours had about 0.35x near grey).
+fn remix_sky_on() -> bool {
+    return remix_sun() > 5.5;
+}
+fn rms_units() -> f32 {
+    return LAND_SUN * luma(sun_kelvin_linear()) / 30.0;
+}
+const RMS_EARTH: f32 = 6371000.0;
+const RMS_TOP: f32 = 6471000.0;
+const RMS_BETA_R: vec3<f32> = vec3(5.5e-6, 13.0e-6, 22.4e-6);
+const RMS_BETA_M: f32 = 21.0e-6;
+const RMS_G: f32 = 0.9;
+const RMS_MOON: vec3<f32> = vec3(0.85, 0.9, 1.0) * 0.06;
+// How far from `o` along `d` to the sphere of radius `r` (the mod's raySphere; -1 missed).
+fn rms_sphere(o: vec3<f32>, d: vec3<f32>, r: f32) -> f32 {
+    let b = 2.0 * dot(o, d);
+    let c = dot(o, o) - r * r;
+    let disc = b * b - 4.0 * c;
+    if disc < 0.0 {
+        return -1.0;
+    }
+    let root = sqrt(disc);
+    let near = (-b - root) * 0.5;
+    let far = (-b + root) * 0.5;
+    if far < 0.0 {
+        return -1.0;
+    }
+    return select(near, far, near < 0.0);
+}
+// The air's transmittance from `p` toward `l` (the mod reads it from a table marched in 16 steps;
+// here marched in `n`), w 0 where the planet hides `l`.
+fn rms_toward(p: vec3<f32>, l: vec3<f32>, n: i32) -> vec4<f32> {
+    let r = length(p);
+    let c = dot(p, l) / r;
+    if c < 0.0 && r * r * (1.0 - c * c) < RMS_EARTH * RMS_EARTH {
+        return vec4(0.0);
+    }
+    let st = max(rms_sphere(p, l, RMS_TOP), 0.0) / f32(n);
+    var od = vec3(0.0);
+    for (var i = 0; i < rolled(n); i++) {
+        let h = max(0.0, length(p + l * ((f32(i) + 0.5) * st)) - RMS_EARTH);
+        od += (RMS_BETA_R * exp(-h / 8000.0) + vec3(RMS_BETA_M * exp(-h / 1200.0))) * st;
+    }
+    return vec4(exp(-od), 1.0);
+}
+// Day x 16, night x 70 (the mod's atmosphereScatteringScale).
+fn rms_scale(sun_y: f32) -> f32 {
+    let night = 1.0 - smoothstep(-0.15, 0.05, sun_y);
+    return 16.0 * (1.0 - night) + 70.0 * night;
+}
+struct Rms {
+    single: vec3<f32>,
+    through: vec3<f32>,
+}
+// Once-scattered light along look `v` (up from the ground), from the sun and the moon (`n` steps
+// along the look, `nl` toward each light), with the look's own transmittance. The sun's and moon's
+// discs are left out: ours are drawn and lit on their own.
+fn rms_single(v: vec3<f32>, sun: vec3<f32>, moon: vec3<f32>, n: i32, nl: i32) -> Rms {
+    let o = vec3(0.0, RMS_EARTH, 0.0);
+    let st = max(rms_sphere(o, v, RMS_TOP), 0.0) / f32(n);
+    var od = vec3(0.0);
+    var sr = vec3(0.0);
+    var sm = vec3(0.0);
+    var mr = vec3(0.0);
+    var mm = vec3(0.0);
+    for (var i = 0; i < rolled(n); i++) {
+        let p = o + v * ((f32(i) + 0.5) * st);
+        let h = max(0.0, length(p) - RMS_EARTH);
+        let dr = exp(-h / 8000.0) * st;
+        let dm = exp(-h / 1200.0) * st;
+        od += RMS_BETA_R * dr + vec3(RMS_BETA_M * dm);
+        let vt = exp(-od);
+        let ts = rms_toward(p, sun, nl);
+        sr += dr * RMS_BETA_R * vt * ts.rgb;
+        sm += dm * RMS_BETA_M * vt * ts.rgb;
+        let tm = rms_toward(p, moon, nl);
+        mr += dr * RMS_BETA_R * vt * tm.rgb;
+        mm += dm * RMS_BETA_M * vt * tm.rgb;
+    }
+    let g2 = RMS_G * RMS_G;
+    let cs = dot(v, sun);
+    let cm = dot(v, moon);
+    let pr_s = 3.0 / (16.0 * 3.14159265) * (1.0 + cs * cs);
+    let pr_m = 3.0 / (16.0 * 3.14159265) * (1.0 + cm * cm);
+    let pm_s = 3.0 / (8.0 * 3.14159265) * ((1.0 - g2) * (1.0 + cs * cs)) / ((2.0 + g2) * pow(1.0 + g2 - 2.0 * RMS_G * cs, 1.5));
+    let pm_m = 3.0 / (8.0 * 3.14159265) * ((1.0 - g2) * (1.0 + cm * cm)) / ((2.0 + g2) * pow(1.0 + g2 - 2.0 * RMS_G * cm, 1.5));
+    let k = rms_scale(sun.y);
+    let single = ((sr * pr_s + sm * pm_s * 10.35) * 30.0 + (mr * pr_m + mm * pm_m) * RMS_MOON) * k;
+    return Rms(single, exp(-od));
+}
+// The mean of 32 looks over the upper half (the mod's 8 x 4 samples of its 64 x 32 sky, its x mirrored
+// as its texture's), which lights its multiple scattering. Fewer steps than the drawn sky's (8 and 4
+// for 16 and 16): it is worked out again for every texel of the sky view.
+fn rms_mean(sun: vec3<f32>, moon: vec3<f32>) -> vec3<f32> {
+    var sum = vec3(0.0);
+    for (var i = 0; i < rolled(32); i++) {
+        let u = (f32((i % 8) * 8) + 0.5) / 64.0;
+        let v = (f32((i / 8) * 4) + 0.5) / 32.0;
+        let th = v * 3.14159265;
+        let ph = u * 6.2831853 - 1.5707963;
+        let d = vec3(-sin(th) * cos(ph), cos(th), sin(th) * sin(ph));
+        sum += rms_single(d, sun, moon, 8, 4).single;
+    }
+    return sum / 32.0;
+}
+// The mod's sky along `dir` in its units: once-scattered plus 0.65 x the mean over what the look's
+// air dims; below the horizon (its rows past the middle of 32) the horizon's light x 0.9 down to 0.3
+// at the nadir, at the look's own heading.
+fn rms_sky(dir: vec3<f32>, sun: vec3<f32>, moon: vec3<f32>, mean: vec3<f32>) -> vec3<f32> {
+    let row = acos(clamp(dir.y, -1.0, 1.0)) / 3.14159265 * 32.0 - 0.5;
+    if row <= 15.0 {
+        let a = rms_single(dir, sun, moon, 16, 8);
+        return max(a.single + mean * (vec3(1.0) - a.through) * 0.65, vec3(0.0));
+    }
+    let flat = vec2(dir.x, dir.z);
+    let hd = select(vec2(1.0, 0.0), normalize(flat), dot(flat, flat) > 1e-12);
+    let th = 15.5 / 32.0 * 3.14159265;
+    let hdir = vec3(hd.x * sin(th), cos(th), hd.y * sin(th));
+    let a = rms_single(hdir, sun, moon, 16, 8);
+    let horizon = max(a.single + mean * (vec3(1.0) - a.through) * 0.65, vec3(0.0));
+    let ground = horizon * mix(0.9, 0.3, clamp((row - 16.0) / 15.0, 0.0, 1.0));
+    return mix(horizon, ground, clamp(row - 15.0, 0.0, 1.0));
 }
 fn remix_grade_old() -> bool {
     let g = fantasy_opt(OPT_REMIX_GRADE);
@@ -884,6 +1019,10 @@ fn atm_sky(dir: vec3<f32>, sun: vec3<f32>, moon: vec3<f32>, moon_k: f32) -> vec3
 // fixes on them (`palette_now`) where the HDR chain draws the physical sky.
 fn land_sun(sun: vec3<f32>, moon_k: f32) -> vec3<f32> {
     let e = sun.y;
+    // `base:look_remix_sun` 6: the Remix mod's sun and moon through its air (`remix_sky_on`).
+    if remix_sky_on() {
+        return (remix_mod_air(e) * 30.0 + RMS_MOON * remix_mod_air(-e) * moon_k) * rms_units();
+    }
     let sun_vis = pow(clamp(e, 0.0, 0.05) / 0.05, 2.0);
     if sun_vis > 1e-5 {
         let o = atm_eye();
@@ -901,6 +1040,11 @@ fn land_sun(sun: vec3<f32>, moon_k: f32) -> vec3<f32> {
     return moon_kelvin_linear() * LAND_MOON * moon_k * moon_vis;
 }
 fn land_ambient(mean: vec3<f32>) -> vec3<f32> {
+    // `base:look_remix_sun` 6: the Remix mod's sky's mean (`remix_sky_on`).
+    if remix_sky_on() {
+        let s = normalize(scene.sun.xyz);
+        return rms_mean(s, -s) * rms_units();
+    }
     // Bliss's average in its own units (1.5 x the stored sky / 150: 12.3 x ours).
     let avg = mean * 12.3;
     let lum = max(bliss_luma(avg), 1e-9);

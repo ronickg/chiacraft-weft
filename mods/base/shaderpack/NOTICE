@@ -1,10 +1,13 @@
 Third-party code in this shader pack
 
-look.wgsl's `remix_mod_sun_hue` adapts the sun's air-mass transmittance from
-LightManager.directAtmosphereTransmittance in RTX Remix for Minecraft
+look.wgsl's `remix_mod_air` and `remix_mod_sun_hue` adapt the sun's air-mass transmittance from
+LightManager.directAtmosphereTransmittance, and its `rms_*` functions (the sky of
+`base:look_remix_sun` 6) adapt the sky shader sky_atmosphere.comp and the sky's day and night
+scale (AtmosphericSkyGenerator.atmosphereScatteringScale), in RTX Remix for Minecraft
 (https://github.com/NVIDIAGameWorks/rtx-remix-minecraft), licensed under the Apache License,
-Version 2.0 (https://www.apache.org/licenses/LICENSE-2.0). Changed: written in WGSL, divided by its
-luma to give the hue alone. Its NOTICE:
+Version 2.0 (https://www.apache.org/licenses/LICENSE-2.0). Changed: written in WGSL; the hue divided by
+its luma; the sky's transmittance marched in place of its lookup table, its mean with fewer steps,
+the sun's and moon's discs left out, and the result put in this pack's light units. Its NOTICE:
 
     RTX Remix for Minecraft
     Copyright (c) 2024-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
