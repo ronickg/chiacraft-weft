@@ -1382,6 +1382,19 @@ fn add_cells(
     }
 }
 
+/// chiacraft: whether `key` is drawn in merged cells: `core:lod_merge` on, a coarse tile, and no
+/// part of it within the cubes' reach `near` (a cell a whole cell wide over the blocks there would
+/// stand in front of them: lu17-lu20). As Distant Horizons, whose LOD begins past the render
+/// distance.
+fn wants_cells(key: TileKey, near: (IVec2, i32)) -> bool {
+    if key.level < 2 || !merge_on() {
+        return false;
+    }
+    let (lo, size) = (key.origin(), key.size());
+    let gap = |c: i32, lo: i32| (lo - c).max(c - (lo + size)).max(0);
+    gap(near.0.x, lo.x).max(gap(near.0.y, lo.y)) > near.1
+}
+
 /// chiacraft: `core:lod_merge`, on unless set off (the old one-column-per-cell draw kept for A/B).
 fn merge_on() -> bool {
     config::by_name("core:lod_merge").is_none_or(|id| config::get(id) != 0.0)
@@ -1487,6 +1500,10 @@ pub struct Lod {
     /// they changed, so a tile made from older ones keeps nothing stale.
     merged: Arc<merge::Merged>,
     columns_version: u64,
+    /// chiacraft: the cubes' reach (camera column, half width in blocks): merged cells are drawn
+    /// only in tiles wholly past it (`wants_cells`), and the tiles made with or without them.
+    near: (IVec2, i32),
+    made_cells: FxHashMap<TileKey, bool>,
     edits: Arc<Vec<crate::server::area::AreaFill>>,
     edits_dim: u32,
     /// Made tiles to make again for columns that changed, shown as they are till then.
@@ -1549,6 +1566,8 @@ impl Lod {
             columns: Arc::default(),
             columns_dim: u32::MAX,
             merged: Arc::default(),
+            near: (IVec2::ZERO, 0),
+            made_cells: FxHashMap::default(),
             columns_version: 0,
             edits: Arc::default(),
             edits_dim: u32::MAX,
@@ -1784,6 +1803,27 @@ impl Lod {
         }
 
         self.update_mask(gpu, render, world, seed, cam, view);
+        // chiacraft: a tile is remade when it crosses the cubes' reach (whole cells past it only).
+        let near = (
+            IVec2::new((cam.x / 16.0).floor() as i32, (cam.z / 16.0).floor() as i32) * 16 + 8,
+            (view + MASK_MARGIN + 1) * 16,
+        );
+        if near != self.near {
+            self.near = near;
+            let wrong: Vec<TileKey> = self
+                .made_cells
+                .iter()
+                .filter(|&(&key, &cells)| cells != wants_cells(key, near))
+                .map(|(&key, _)| key)
+                .collect();
+            for key in wrong {
+                self.made_cells.remove(&key);
+                if self.ready.contains_key(&key) || self.pending.contains(&key) {
+                    self.stale.insert(key);
+                    self.dirty = true;
+                }
+            }
+        }
         let land = self.land_height(c, cam);
         let hidden = land.is_some_and(|h| cam.y < (h - UNDERGROUND) as f64);
         // Above the loaded cubes the tiles also fill the middle of the view.
@@ -2280,7 +2320,7 @@ impl Lod {
                 let bits = |part: usize| (0..cols).filter(|&i| self.mask[part * words + i / 32] >> (i % 32) & 1 != 0).count();
                 let layer_bits: u32 = self.mask[header + info.len()..].iter().map(|v| v.count_ones()).sum();
                 log::info!(
-                    target: "lod_mask",
+                    target: "weft_engine::client::lod",
                     "lod mask: {} of {cols} columns ground shown, {} surface, {layer_bits} cube layers; range {low}..={high}, centre {center}, cam y {:.0}",
                     bits(0),
                     bits(1),
@@ -2496,7 +2536,9 @@ impl Lod {
             }
             let (dim, seed) = (self.dim, self.seed);
             let (done, terrain, columns) = (self.done.0.clone(), terrain.clone(), columns.cloned());
-            let merged = merge_on().then(|| (self.merged.clone(), self.columns_version));
+            let cells = wants_cells(key, self.near);
+            self.made_cells.insert(key, cells);
+            let merged = cells.then(|| (self.merged.clone(), self.columns_version));
             let edits = edits.cloned();
             let dir = self.cache_dir.clone();
             let jobs = self.jobs.clone();
@@ -2504,7 +2546,6 @@ impl Lod {
             background().spawn(move || {
                 let (columns, column_hash) =
                     tile_columns(key, columns.as_deref(), terrain.detail_margin, merged.as_ref().map(|(m, v)| (m.as_ref(), *v, terrain.fill.as_slice())));
-                let cells = merged.is_some() && key.level >= 2;
                 let edits: Vec<_> = edits
                     .iter()
                     .flat_map(|edits| edits.iter())
