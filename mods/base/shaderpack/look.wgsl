@@ -675,7 +675,7 @@ fn atm_mean(sun: vec3<f32>, moon: vec3<f32>, moon_k: f32) -> vec3<f32> {
 // The light scattered more than once is lit by this: Bliss's 0.005 x last frame's averaged sky (`atm_multi_k`),
 // over its floor.
 fn atm_background(mean: vec3<f32>) -> vec3<f32> {
-    return max(atm_multi_k() * mean, ATM_FLOOR);
+    return max(atm_multi_k() * look_opt(OPT_ATM_BG, 1.0) * mean, ATM_FLOOR);
 }
 // The multiple scattering's background per unit of the sky's average, Bliss's: averageSkyCol x 2000
 // in the march's raw light, its averageSkyCol 1.5 x the stored sky (raw / 4000) / 150
@@ -3562,6 +3562,9 @@ const OPT_FOG_AMT: u32 = 88u;
 const OPT_FOG_SKY: u32 = 89u;
 // `base:look_atm_multi`: the sky's multiple scattering's background as a multiple of Bliss's (`atm_multi_k`).
 const OPT_ATM_MULTI: u32 = 90u;
+// `base:look_atm_bg`: the drawn sky's and the sky straight down's background alone, as a multiple
+// (the average keeps `atm_multi_k`): a measuring pin (clk2, 11-27: the clouds lean on the old level).
+const OPT_ATM_BG: u32 = 91u;
 const BLISS_SKY_FAR: f32 = 4096.0;
 fn air_sky_on() -> bool {
     return fantasy_opt(OPT_AIR_SKY) > 0.5;
