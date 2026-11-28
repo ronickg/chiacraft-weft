@@ -2575,7 +2575,8 @@ fn bc_bf(q: vec2<f32>, cell: f32) -> f32 {
 // fractal's (p2 0.149 against 0.133), and the low cumulus grows where the large field is low
 // (|2 large - 1.2|): over six 4 km windows at y 290 (cumswap2.py, 11-28, its texture read locally)
 // Bliss's layer 0 covers 0.017 of the plane in patches of 4.5 cells, ours at 0.874 0.029 in 5.5,
-// at 0.74 0.017 in 4.5 (`base:look_cloud_fbm` 3, measuring).
+// at 0.74 0.017 in 4.5 (`base:look_cloud_fbm` 3, measuring). Over 150 windows Bliss's is 0.025: layer 0
+// takes 0.81 (`bc_coverage`).
 fn bc_bfk(q: vec2<f32>, cell: f32, k: f32) -> f32 {
     if abs(look_opt(OPT_CLOUD_FBM, 1.0) - 2.0) < 0.5 {
         return bc_b(q, cell);
@@ -2661,7 +2662,11 @@ fn bc_coverage(layer: u32, w: vec3<f32>) -> f32 {
             large = bn_tex((w.xz + m) / 4.0 / 5000.0).b;
             small = bn_tex((w.xz - m) / 4.0 / 500.0).r;
         } else {
-            large = bc_bfk(w.xz + m, 912.0, select(0.874, 0.74, abs(look_opt(OPT_CLOUD_FBM, 1.0) - 3.0) < 0.5));
+            // Spread 0.81 (cover20.py, 11-28, 150 random 4 km windows over its texture read locally): layer 0's
+            // plane cover at y 290 Bliss 0.025 (p10 / 50 / 90 0.012 0.022 0.044, patches 5.6 cells), ours at
+            // 0.874 0.031 (0.012 0.028 0.051, 6.1), at 0.81 0.025 (0.009 0.022 0.041, 5.4); at y 265 0.063 /
+            // 0.074 / 0.063. The six windows behind 0.74 had put Bliss's at 0.017. Pin 3 keeps 0.74.
+            large = bc_bfk(w.xz + m, 912.0, select(0.81, 0.74, abs(look_opt(OPT_CLOUD_FBM, 1.0) - 3.0) < 0.5));
             small = bc_r(w.xz - m, 117.0);
         }
         let cov = abs(large * 2.0 - 1.2) * 0.5 - (1.0 - small);
