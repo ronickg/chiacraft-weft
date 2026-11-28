@@ -64,16 +64,16 @@ fn mc_water(id: u32) -> u32 {
 fn mc_foliage() -> Vec<(u32, u32, u32)> {
     use crate::worldgen::*;
     [
-        (&PLAINS, 0x77ab2f, 0x91bd59),            // plains
-        (&FOREST, 0x59ae30, 0x79c05a),            // forest
-        (&BIRCH_FOREST, 0x6ba941, 0x88bb67),      // birch forest
-        (&TAIGA, 0x68a464, 0x86b783),             // taiga
-        (&SNOWY, 0x60a17b, 0x80b497),             // snowy plains
-        (&DESERT, 0xaea42a, 0xbfb755),            // desert
-        (&SAVANNA, 0xaea42a, 0xbfb755),           // savanna
-        (&SWAMP, 0x6a7039, 0x6a7039),             // swamp (fixed; its grass noise's light side)
+        (&PLAINS, 0x77ab2f, 0x91bd59),                   // plains
+        (&FOREST, 0x59ae30, 0x79c05a),                   // forest
+        (&BIRCH_FOREST, 0x6ba941, 0x88bb67),             // birch forest
+        (&TAIGA, 0x68a464, 0x86b783),                    // taiga
+        (&SNOWY, 0x60a17b, 0x80b497),                    // snowy plains
+        (&DESERT, 0xaea42a, 0xbfb755),                   // desert
+        (&SAVANNA, 0xaea42a, 0xbfb755),                  // savanna
+        (&SWAMP, 0x6a7039, 0x6a7039),                    // swamp (fixed; its grass noise's light side)
         (&MC_SWAMP_DARK, 0x6a7039, MC_SWAMP_DARK_GRASS), // swamp, the noise's dark side
-        (&MC_MANGROVE_SWAMP, 0x8db127, 0x6a7039), // mangrove swamp (fixed foliage, swamp grass)
+        (&MC_MANGROVE_SWAMP, 0x8db127, 0x6a7039),        // mangrove swamp (fixed foliage, swamp grass)
         (&MC_MANGROVE_SWAMP_DARK, 0x8db127, MC_SWAMP_DARK_GRASS),
         (&MC_CHERRY_GROVE, 0xb6db61, 0xb6db61),   // cherry grove (fixed)
         (&TROPICAL_FOREST, 0x30bb0b, 0x59c93c),   // jungle
@@ -87,7 +87,11 @@ fn mc_foliage() -> Vec<(u32, u32, u32)> {
     ]
     .into_iter()
     .map(|(b, f, g)| (b.id(), f, g))
-    .chain(MC_OTHER_MODS.iter().filter_map(|&(name, f, g)| Biome::lookup(name).map(|id| (id, f, g))))
+    .chain(
+        MC_OTHER_MODS
+            .iter()
+            .filter_map(|&(name, f, g)| Biome::lookup(name).map(|id| (id, f, g))),
+    )
     .collect()
 }
 
