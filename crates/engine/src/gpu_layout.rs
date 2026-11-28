@@ -2011,6 +2011,18 @@ struct RtHit {
     tv: vec3<f32>,
 }
 
+// A distant-terrain face's normal from its direction (`FACE_DIRS`' order), for the traced hit: the
+// LOD code that held it went back to upstream's (1d6aa7c0e), and the traced prelude lost it.
+fn lod_box_normal(dir: u32) -> vec3<f32> {
+    switch dir {
+        case 0u: { return vec3(-1.0, 0.0, 0.0); }
+        case 1u: { return vec3(1.0, 0.0, 0.0); }
+        case 2u: { return vec3(0.0, -1.0, 0.0); }
+        case 3u: { return vec3(0.0, 1.0, 0.0); }
+        case 4u: { return vec3(0.0, 0.0, -1.0); }
+        default: { return vec3(0.0, 0.0, 1.0); }
+    }
+}
 fn rt_miss() -> RtHit {
     return RtHit(false, 0.0, vec3(0.0), vec3(0.0), vec3(0.0, 1.0, 0.0), vec4(0.0), vec4(0.0), 0u, 0u, false, false, false, 0xFFFFFFFFu, vec2(0.0), vec3(1.0, 0.0, 0.0), vec3(0.0, 1.0, 0.0));
 }
