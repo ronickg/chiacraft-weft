@@ -498,7 +498,11 @@ fn remix_grade() -> bool {
 // 1.32), where ours, lit by Bliss's 4300 K sun through the air, reads orange in sun (1.33, 0.68; white
 // quartz 1.32, 0.75) and grey in shade (d61). 1: the sunlight its own brightness without its hue
 // (`land_sun`, the palette's sun); 2: also the sky's source white (`sun_kelvin_linear`), so the sky
-// and the shade it lights turn bluer. 0 or without the Remix grade: as before.
+// and the shade it lights turn bluer. 3: as 1, and the sky's light on the land (`land_ambient`) at
+// `REMIX_SKY_CHROMA` of its colour, its brightness kept (d63: at 1 the nave's shade read b/g 1.79
+// against Remix's 1.29, the warm bounces that had hidden our sky fill's blue gone; Remix lights its
+// shade from its blue-grey sky box). 0 or without the Remix grade: as before.
+const REMIX_SKY_CHROMA: f32 = 0.4;
 const OPT_REMIX_SUN: u32 = 89u;
 fn remix_sun() -> f32 {
     return select(0.0, fantasy_opt(OPT_REMIX_SUN), remix_grade());
@@ -758,7 +762,11 @@ fn land_ambient(mean: vec3<f32>) -> vec3<f32> {
     // Bliss's average in its own units (1.5 x the stored sky / 150: 12.3 x ours).
     let avg = mean * 12.3;
     let lum = max(bliss_luma(avg), 1e-9);
-    let amb = max(avg / max(length(avg), 1e-9) * min(3.0 * lum, 2.5) * (1.0 - 0.7 * rain_amount()), vec3(0.5, 0.75, 1.0) * 0.0005);
+    var amb = max(avg / max(length(avg), 1e-9) * min(3.0 * lum, 2.5) * (1.0 - 0.7 * rain_amount()), vec3(0.5, 0.75, 1.0) * 0.0005);
+    // `base:look_remix_sun` 3: the sky's light at `REMIX_SKY_CHROMA` of its colour.
+    if remix_sun() > 2.5 {
+        amb = vec3(luma(amb)) + (amb - vec3(luma(amb))) * REMIX_SKY_CHROMA;
+    }
     // To the land's light: its / 30 of the stored (x 150), / 41.
     return amb * 0.122;
 }
@@ -1201,7 +1209,7 @@ const TWILIGHT_RISE: f32 = 2.6;
 // the crew's bliss-source notes: linear 1.0 0.668 0.426).
 fn sun_kelvin_linear() -> vec3<f32> {
     // `base:look_remix_sun` 2: white at the blackbody's brightness (luma 0.7208).
-    if remix_sun() > 1.5 {
+    if remix_sun() > 1.5 && remix_sun() < 2.5 {
         return vec3(0.7208);
     }
     return vec3(1.0, 0.668, 0.426);
