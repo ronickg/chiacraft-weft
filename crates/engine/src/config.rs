@@ -324,8 +324,24 @@ pub fn generation() -> u64 {
     GENERATION.load(Ordering::Relaxed)
 }
 
+/// Says so when `v` lies outside setting `d`'s range and is clamped into it (a script's `--config`,
+/// `set_config` or compare pin: 11-28, two A/Bs ran a clamped pin unseen).
+fn warn_clamped(d: &ConfigDef, v: f64) {
+    let (lo, hi) = match d.kind {
+        ck::BOOL | ck::TEXT => return,
+        ck::CHOICE => (0.0, d.choices.len().saturating_sub(1) as f64),
+        _ => (d.min.min(d.max), d.max.max(d.min)),
+    };
+    if v.is_finite() && (v < lo - 1e-9 || v > hi + 1e-9) {
+        log::warn!("config {}: {v} is outside its range {lo} to {hi}, using {}", d.name, d.fit(v));
+    }
+}
+
 /// Sets a value without saving (server values arriving, loading files).
 pub fn put(id: u32, v: f64) {
+    if let Some(d) = def(id) {
+        warn_clamped(d, v);
+    }
     if let Some(d) = def(id)
         && server_slot(id, |s| s.store(d.fit(v).to_bits(), Ordering::Relaxed)).is_some()
     {
@@ -404,9 +420,14 @@ pub fn set_automated(on: bool) {
 /// A value for this run only (`--view`, `--no-vsync`, `--config`), as the file writes it; it
 /// holds for the run (`held_for_run`).
 pub fn override_for_run(name: &str, value: &str) {
-    let Some(id) = by_name(name) else { return };
+    let Some(id) = by_name(name) else {
+        log::warn!("config {name}: no such setting, --config {name}={value} ignored");
+        return;
+    };
     let saved = shown(id);
-    put_value(id, value);
+    if !put_value(id, value) {
+        log::warn!("config {name}: cannot read '{value}', --config ignored");
+    }
     let now = shown(id);
     OVERRIDES.lock().unwrap().push((id, now, saved));
 }
