@@ -1499,7 +1499,14 @@ fn cs_trace(@builtin(global_invocation_id) id: vec3<u32>) {
         }
     }
     // A light block's own surface glows (row 7, `pt_glow`): light that the albedo multiplies.
-    diffuse += pt_glow(h.world, ng, albedo);
+    // Under a denoiser (mode 1) it goes with the emission, not the light it filters: the denoiser's
+    // light has the albedo divided out and is blurred over the face, and a glow on a crystal's bright
+    // texels came out spread over the whole block and gone (the storeroom's amethysts dark without
+    // Ray Reconstruction, material-maps' mm13b, 11-28). It joins `under`, after the air, below.
+    let glow = pt_glow(h.world, ng, albedo);
+    if pt.mode != 1u {
+        diffuse += glow;
+    }
     // Into the cache: the indirect light found here (one pixel in four a frame).
     let bounce_cached = PT_BOUNCE_CACHED;
     if ((id.x + id.y * 3u + u32(scene.rt.y)) & 3u) == 0u {
@@ -1672,7 +1679,7 @@ fn cs_trace(@builtin(global_invocation_id) id: vec3<u32>) {
         let through = haze_lit(vec3(1.0), h.rel, h.light.x) - air;
         dif *= through;
         spe *= through;
-        under = air + pt_lamp_air(h.rel, px);
+        under = air + pt_lamp_air(h.rel, px) + glow * albedo * through;
     } else {
         let surface = diffuse * albedo + specular * s_alb;
         // (Debug 13, timing only: without the air; a branch, as a `select` works out both.)
