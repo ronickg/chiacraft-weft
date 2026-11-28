@@ -66,6 +66,11 @@ const TABLE: &[(&str, f64, f64, f64)] = &[
     ("rt_shadows", 1.0, 0.70, f64::NAN),
     ("rt_shadows", 2.0, 2.02, f64::NAN),
     ("rt_reflections", 1.0, 0.11, f64::NAN),
+    // Contact shadows (material-maps mm17t, 11-28: 5090 alone, 1080p, a wall's foot and the open
+    // floor beside it, reflections on and off): off 3.41-3.59 ms, low 3.31, on 3.40-3.51, under the
+    // run's ±0.06 ms noise; shown as that much.
+    ("contact", 1.0, 0.05, f64::NAN),
+    ("contact", 2.0, 0.05, f64::NAN),
     // From paired benches (11-06): TAA +0.07-0.10 ms on the PC; on the Pixel the motion image cost
     // its world pass 9 ms and the resolve 2.4 (Android).
     ("aa", 1.0, 0.09, 11.4),

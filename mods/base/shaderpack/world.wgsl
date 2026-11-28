@@ -1016,9 +1016,9 @@ fn pom_wrap(uv_in: vec2<f32>) -> vec2<f32> {
 // How far the parallax ray may go past each edge of the tile (`pom_edges`): u from x to z, v from y
 // to w. Past an edge the face goes on across (the same surface in the next block) it wraps round the
 // tile as the next block continues it; past one where it doesn't (an open edge, or a corner into the
-// floor or a wall) it stays on the edge's texels. Wrapped there, a slate wall's foot showed blue
-// saw-teeth on the floor seam: the ray took the tile's top rim as the wall's next block, its side
-// normal facing down mirrored the sky (mm17a, with reflections and contact shadows off too).
+// floor or a wall) it stays on the edge's texels, and the relief flattens toward it (`pom_uv`).
+// Wrapped there, a wall's foot showed blue saw-teeth on the floor seam (mm17a, with reflections and
+// contact shadows off too); clamped alone, they stayed and the foot drew a dark strip (mm21a).
 var<private> POM_LIM: vec4<f32> = vec4(-1e9, -1e9, 1e9, 1e9);
 
 // Whether the face whose block is `c` (facing `nn`) goes on across its edge toward `step`: the block
@@ -1129,11 +1129,16 @@ fn pom_uv(in: VOut, du: vec2<f32>, dv: vec2<f32>) -> vec2<f32> {
         return in.uv;
     }
     pom_edges(in, t, b, n);
+    // Toward an edge where the face stops (`POM_LIM`), the relief flattens over the last fifth of the
+    // block: rays from there ran past the edge onto the clamped rim, a dark strip along a wall's foot,
+    // and the floor beside it drew blue saw-teeth (mm17a, mm21a).
+    let to_edge = min(min(in.uv.x - POM_LIM.x, in.uv.y - POM_LIM.y), min(POM_LIM.z - in.uv.x, POM_LIM.w - in.uv.y));
+    let edge = smoothstep(0.0, 0.2, to_edge);
     let fade = smoothstep(far * 0.6, far, in.dist);
     // The depth at height 0 (blocks): LabPBR's quarter block times `base:mat_pom_depth`.
     // Relief also fades out at near-grazing angles, where long rays tore the tiles (mm3 shots).
     let graze = smoothstep(0.03, 0.2, cos_v);
-    let depth = 0.25 * look_opt(OPT_MAT_POM_DEPTH, 1.0) * (1.0 - fade) * graze;
+    let depth = 0.25 * look_opt(OPT_MAT_POM_DEPTH, 1.0) * (1.0 - fade) * graze * edge;
     // Along the view ray, uv per block of depth; the full depth's offset (grazing capped at
     // about 2.9x depth: 5x tore iron and slate edges).
     let tdir = vec2(dot(d, t) / max(dot(t, t), 1e-8), dot(d, b) / max(dot(b, b), 1e-8));
@@ -1178,7 +1183,7 @@ fn pom_uv(in: VOut, du: vec2<f32>, dv: vec2<f32>) -> vec2<f32> {
             if f32(i) >= top {
                 break;
             }
-            let h = mat_height(ni, fract((cell + 0.5) / cells), li);
+            let h = mat_height(ni, pom_wrap((cell + 0.5) / cells), li);
             let f_out = min(min(t_max.x, t_max.y), 1.0);
             if 1.0 - f_in <= h {
                 // Below this texel's top as it came in: its side (or the face itself, first cell).
