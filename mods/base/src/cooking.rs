@@ -32,6 +32,11 @@ pub static DRYING_RACK: Block = Block::named("drying_rack");
 /// Logs and sticks burning, no stone needed: a fire to warm by (`base_api::heat_of`, +20 °C
 /// beside it), to rest by (`survival::camp`) and to smoke over (Research round 3, B1).
 pub static CAMPFIRE: Block = Block::named("campfire");
+/// A lit campfire's flame planes: the fire on the two sides of a plane across x (`FLAMES_X`) or z.
+const FIRE: (&str, [f32; 4]) = ("core:fire", [0.0, 0.0, 16.0, 16.0]);
+const NO_FACE: (&str, [f32; 4]) = ("", weft_sdk::abi::UV_NO_FACE);
+const FLAMES_X: [(&str, [f32; 4]); 6] = [FIRE, FIRE, NO_FACE, NO_FACE, NO_FACE, NO_FACE];
+const FLAMES_Z: [(&str, [f32; 4]); 6] = [NO_FACE, NO_FACE, NO_FACE, NO_FACE, FIRE, FIRE];
 pub static POT_MENU: Menu = Menu::named("cooking_pot");
 pub static RACK_MENU: Menu = Menu::named("drying_rack");
 pub static CAMPFIRE_MENU: Menu = Menu::named("campfire");
@@ -105,6 +110,16 @@ pub fn register(r: &mut Registry) {
         .top("campfire_top")
         .bottom("campfire_side")
         .model_box([0.0, 0.0, 0.0], [16.0, 7.0, 16.0])
+        // Its flames: two planes crossing at its middle, the engine's animated fire on both sides
+        // (`core:block/fire`), unshaded, so a lit campfire shows its fire as Minecraft's does (its
+        // crossed flame planes) and the path tracer's glow lights them (its own block gives light).
+        // The RTX demo's wall braziers are campfires, orange flames on both sides in Remix where
+        // ours showed only the ember top (remix-gap row 44). Its shape stays the 7 px box.
+        .model_box_faces([8.0, 0.0, 0.5], [8.0, 16.0, 15.5], FLAMES_X)
+        .unshaded()
+        .model_box_faces([0.5, 0.0, 8.0], [15.5, 16.0, 8.0], FLAMES_Z)
+        .unshaded()
+        .hitbox([0.0, 0.0, 0.0], [16.0, 7.0, 16.0])
         .light_rgb(15, 11, 6)
         .hardness(2.0)
         .mined_by("axe", weft_sdk::abi::tool_tier::HAND)
