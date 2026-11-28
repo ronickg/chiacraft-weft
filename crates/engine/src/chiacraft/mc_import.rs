@@ -27,6 +27,10 @@ use crate::content::{AIR, Content};
 use crate::saves::{Storage, WorldMeta};
 use crate::world::{Cube, cube};
 
+/// Minecraft properties an `mc:` block may go without: water is placed apart (`in_their_liquid`),
+/// and the rest change nothing in how it looks.
+const IGNORED_PROPS: [&str; 4] = ["waterlogged", "distance", "persistent", "snowy"];
+
 /// Minecraft names to ours, each worked out once.
 struct Resolver<'c> {
     c: &'c Content,
@@ -59,10 +63,27 @@ impl<'c> Resolver<'c> {
         // `notes/RTX_SHOWCASE.md`); such a block comes before our nearest one. Without that
         // package nothing changes. A mod's block goes by its name alone (`rtx-remix-renderer:
         // copper_beacon`, the showcase lighthouse's lamp, is `mc:copper_beacon`).
-        let name = map::State::parse(mc).name;
+        let parsed = map::State::parse(mc);
+        let name = parsed.name;
         let own = format!("mc:{}", name.rsplit(':').next().unwrap_or(name));
+        // chiacraft (lod-ab, 11-28): with its `axis` where it has one (a package's `axis = true`
+        // block, a log): by its name alone every sideways log and beam stood upright (9-vd_forest's
+        // jungle branches showed end-grain rings). Properties it has no state for are left out and
+        // listed in the report.
+        let own_axis = parsed
+            .prop("axis")
+            .map(|a| format!("{own}[axis={a}]"))
+            .filter(|n| self.c.state_by_name(n).is_some());
+        let mut left_out = Vec::new();
         if self.c.state_by_name(&own).is_some() {
-            candidates.insert(0, own);
+            let kept = if own_axis.is_some() { "axis" } else { "" };
+            left_out = parsed
+                .props
+                .iter()
+                .filter(|(k, _)| *k != kept && !IGNORED_PROPS.contains(k))
+                .map(|(k, v)| format!("{k}={v}"))
+                .collect();
+            candidates.insert(0, own_axis.unwrap_or(own));
             exact = true;
         } else if let Some(m) = full
             .as_ref()
@@ -79,6 +100,10 @@ impl<'c> Resolver<'c> {
             }
         }
         let (s, exact) = chosen.unwrap_or((AIR, false));
+        if exact && full.is_none() && !left_out.is_empty() {
+            let name = format!("{} (left out: {})", self.c.state_name(s), left_out.join(","));
+            self.stand_ins.lock().unwrap().insert(mc.to_string(), (name, 0));
+        }
         if !exact {
             let name = self.c.state_name(s);
             log::debug!("mc import: {mc} stands in as {name} (no exact match)");
@@ -372,7 +397,7 @@ pub fn maybe_import(meta: &mut WorldMeta, c: &Content) {
     }
     let mut stand_ins: Vec<(String, (String, u64))> = r.stand_ins.into_inner().unwrap().into_iter().collect();
     stand_ins.sort_by_key(|e| std::cmp::Reverse(e.1.1));
-    report += "stand-ins (minecraft state -> ours, blocks):\n";
+    report += "stand-ins (minecraft state -> ours, blocks; \"left out\": its properties our block has no state for):\n";
     for (mc, (ours, n)) in &stand_ins {
         report += &format!("  {mc} -> {ours} {n}\n");
     }
