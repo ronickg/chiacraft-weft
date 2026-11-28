@@ -215,9 +215,34 @@ fn fs_pre_taa(in: VOut) -> @location(0) vec4<f32> {
     }
     // Debug views 7, 11 and 12 without the fog (11: is a deck under it; 12: the clouds' layers).
     if one_fog_on() && !in_liquid() && look_debug() != 7u && look_debug() != 11u && look_debug() != 12u {
-        return vec4(one_fog(color.rgb, view_rel(in.uv, pass_)), color.a);
+        return vec4(one_fog(color.rgb, cloud_fog_span(in.uv, view_rel(in.uv, pass_))), color.a);
     }
     return color;
+}
+
+// Where the front is only a cloud, the fog marched to what stands behind it (Bliss: its clouds have
+// no depth, the air is marched to the solid world or the sky's end and the clouds go under it,
+// `vl = clouds · fog.a + fog`): the sky's span where only sky is behind, the land's distance where
+// land is. As made (`base:look_fog_cloud_span` 2) a pixel with 0.5 % of cloud was marched to the
+// cloud (300-2000 blocks) and the sky beside it to 1500 with another estimate: an edge along the
+// cover line, the noon disc's (bliss_source_diff row 2, 11-28). The clouds keep their depth for TAA.
+fn cloud_fog_span(uv: vec2<f32>, rel: vec3<f32>) -> vec3<f32> {
+    if look_opt(OPT_FOG_CLOUD_SPAN, 1.0) > 1.5 || scene.soft_clouds.x < 0.5 || scene.behind.z < 0.5 {
+        return rel;
+    }
+    if textureSampleLevel(textures[u32(scene.soft_clouds.x - 1.0)], linear_clamp, uv, 0.0).a <= 0.0 {
+        return rel;
+    }
+    let size = vec2<i32>(textureDimensions(textures[u32(scene.behind.y)]));
+    let at = clamp(vec2<i32>(uv * vec2<f32>(size)), vec2(0), size - vec2(1));
+    let d = textureLoad(textures[u32(scene.behind.y)], at, 0).r;
+    if d <= 1e-7 {
+        return normalize(rel) * MIST_MARCH_FAR;
+    }
+    let w = scene.inv_view_proj * vec4(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0, d, 1.0);
+    let behind = w.xyz / w.w;
+    // Only farther: water and anything drawn after the copy stand nearer and keep their own depth.
+    return select(rel, behind, length(behind) > length(rel) + 1.0);
 }
 
 // A copy of the world before what is seen through is drawn (`Post::copy_behind`): its color and

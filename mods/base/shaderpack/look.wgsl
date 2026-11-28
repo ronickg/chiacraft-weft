@@ -3815,6 +3815,9 @@ const OPT_LAND_SUN_AT: u32 = 110u;
 // 1920 x 1080 frame that grid steps 16 cells per 15 pixels, so the low-discrepancy pattern broke every 15 px both ways and
 // TAA kept the seams: the noon sky's 15 px lattice (Bliss parity 11-28, bliss_source_diff.md row 1).
 const OPT_FOG_PX: u32 = 120u;
+// Row 2 of bliss_source_diff (the noon disc's edge, 11-28): 1 Bliss (default), 2 as made.
+const OPT_CLOUD_CUT: u32 = 121u;
+const OPT_FOG_CLOUD_SPAN: u32 = 122u;
 fn jitter_px(clip: vec4<f32>) -> vec2<f32> {
     let uv = vec2(clip.x, -clip.y) / max(clip.w, 1e-4) * 0.5 + 0.5;
     var size = vec2(2048.0, 1152.0);
