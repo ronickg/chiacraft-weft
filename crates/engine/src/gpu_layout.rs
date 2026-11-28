@@ -1373,6 +1373,8 @@ bindings! {
         SCENE "scene": "Scene",
         GLOW_MAP "glow_map": "array<u32>",
         ITEM_BOXES "item_boxes": "array<Box>",
+        // As the world's (chiacraft): items drawn from block textures read their maps (`mat_at`).
+        MAT_MAP "mat_map": "array<u32>",
     }
     model "model.wgsl" {
         INSTANCES "instances": "array<Instance>",
@@ -1658,6 +1660,10 @@ pub fn prelude(shader: &str, common: &str) -> String {
         s.push_str(LOD_CORNER);
         s.push_str(MAT_AT);
         s.push_str(if RT_PRELUDE.load(std::sync::atomic::Ordering::Relaxed) { RT_SUN } else { RT_SUN_OFF });
+    }
+    // Items from block textures read the same maps (chiacraft, `entity.wgsl`).
+    if shader == "entity.wgsl" {
+        s.push_str(MAT_AT);
     }
     // The ground map (`core:ground_map`) in the world shader only while it is on, so a pack can
     // leave out what reads it (chiacraft's mist banks); the other shaders always have it.
