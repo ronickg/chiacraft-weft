@@ -13,12 +13,15 @@ use super::mesher::Mesh;
 use super::textures::GameTextures;
 use crate::content::Content;
 
+pub(super) mod far_lod;
 mod rt;
 pub use crate::gpu_layout::Globals;
 
 const FACE_WORDS: u32 = 4;
 const QUAD_WORDS: u32 = 8;
 const PAGE_BYTES: u64 = 64 << 20;
+/// upstream Weft: bound LOD geometry independently of the full-detail terrain faces sharing its pool.
+const LOD_FACE_BYTES: usize = 192 << 20;
 /// How far from the camera, in blocks, translucent quads are kept sorted far to near. Past that
 /// overlaps are too small to tell.
 const SORT_REACH: f64 = 48.0;
@@ -65,6 +68,15 @@ impl FreeList {
 impl Pool {
     fn records_per_page(&self) -> u32 {
         (PAGE_BYTES / (self.words as u64 * 4)) as u32
+    }
+
+    /// upstream Weft: `alloc`, or none for more than a page.
+    fn try_alloc(&mut self, gpu: &mut dyn Backend, n: u32) -> Option<Alloc> {
+        (n <= self.records_per_page()).then(|| self.alloc(gpu, n))
+    }
+
+    fn buffer(&self, page: u32) -> BufferId {
+        self.pages[page as usize].0
     }
 
     fn alloc(&mut self, gpu: &mut dyn Backend, n: u32) -> Alloc {
@@ -438,14 +450,31 @@ pub struct WorldRenderer {
     /// A world shader compiling behind for a switched setting (`reload_shaders_behind`), the
     /// pipelines in use drawing until `finish_reload` puts its in.
     reload_pending: Option<PendingReload>,
+    /// `core:rt_prewarm` (chiacraft): the traced world shader and the path tracer compiled behind
+    /// at start into the kept pipeline cache, so a later switch to tracing finds them (`prewarm`):
+    /// its batch's ticket and start while it runs, and whether it was started.
+    prewarm: Option<(u64, std::time::Instant)>,
+    prewarm_started: bool,
     /// How far from the camera (blocks, across) the cubes end while distant terrain is shown; 0:
     /// no fade. Cubes past it aren't drawn.
     pub lod_fade: u32,
-    /// Distant terrain tiles (`lod`): their quads (in `faces`, four words like a face), count,
-    /// the heights they span and the records before its faces; the ones to draw this frame; and the columns whose cubes show
+    /// Distant terrain tiles (`lod`): their quads (in `faces`, four words like a face), counts per
+    /// part and side, the heights they span and how far past the tile they reach; the ones to draw
+    /// this frame and their fade; and the columns whose cubes show
     /// their ground (`Lod::mask`, half its width), where their pixels are left to the cubes.
-    lod: FxHashMap<super::lod::TileKey, (Alloc, u32, (i32, i32), u32)>,
-    pub lod_draw: Vec<super::lod::TileKey>,
+    lod: FxHashMap<super::lod::TileKey, (Alloc, super::lod::Counts, (i32, i32), i32)>,
+    lod_quads: usize,
+    pub lod_draw: Vec<(super::lod::TileKey, f32)>,
+    /// upstream Weft's: the coarsest tiles made and drawn on the GPU alone (`far_lod`), the
+    /// forest atlases (`set_forest`), and its sun-shadow tiles (unused here: our packs' cascades
+    /// draw `lod_draw`).
+    pub(super) far_lod: far_lod::FarLod,
+    forest_textures: Vec<(TextureId, u32)>,
+    pub(super) lod_shadow_tiles: Vec<(super::lod::TileKey, f32)>,
+    pub(super) lod_shadow_hole: i32,
+    /// Distant forests and see-through surfaces (upstream Weft's `vs_forest`/`fs_forest`,
+    /// `fs_lod_surface`), from the engine's world shader where the pack lacks them.
+    lod_extra: Option<[PipelineId; 2]>,
     pub lod_half: u32,
     lod_mask: (BufferId, usize),
     faces: Pool,
@@ -669,6 +698,10 @@ impl WorldRenderer {
         let cutout_split = Self::cutout_split_pipelines(gpu, &shader);
         let shadow_pipes = Self::shadow_pipelines(gpu, &shader);
         let lod_shadow_pipe = Self::lod_shadow_pipeline(gpu, &shader, shadow_pipes.is_some());
+        let lod_engine = Self::lod_engine_shader(&shader, assets);
+        let lod_extra = Self::lod_extra_pipelines(gpu, lod_engine.as_ref().unwrap_or(&shader));
+        let mut far_lod = far_lod::FarLod::default();
+        far_lod.reload(gpu, lod_engine.as_ref().unwrap_or(&shader));
         let tex_shader = shader_table(gpu, c, textures, &slots);
 
         let (tex_info, anim, overlays) = Self::texture_info(gpu, textures);
@@ -714,7 +747,13 @@ impl WorldRenderer {
             fade_pipes,
             lod_fade: 0,
             lod: FxHashMap::default(),
+            lod_quads: 0,
             lod_draw: Vec::new(),
+            far_lod,
+            forest_textures: Vec::new(),
+            lod_shadow_tiles: Vec::new(),
+            lod_shadow_hole: 0,
+            lod_extra,
             lod_half: 0,
             lod_mask: (gpu.create_buffer(4, usage::STORAGE, "lod mask"), 1),
             faces: Pool { words: FACE_WORDS, pages: Vec::new(), label: "face page" },
@@ -796,6 +835,8 @@ impl WorldRenderer {
             calm_since: std::time::Instant::now(),
             calm_ticket: 0,
             reload_pending: None,
+            prewarm: None,
+            prewarm_started: false,
             calm_level: 0,
             lod_drawn: 0,
         };
@@ -942,6 +983,49 @@ impl WorldRenderer {
         );
     }
 
+    /// `core:rt_prewarm` (chiacraft; pt-compile step 3): with the world shader not traced on a GPU
+    /// that can trace, the traced one and the path tracer are compiled behind once the calm
+    /// variants are in, into the kept pipeline cache and nothing else, so switching tracing on
+    /// later makes its pipelines from the cache (0.8 s cached against 133.5 s cold on the 5090,
+    /// ptc1) instead of compiling. Costs CPU at start (about 1300 s of compiling across the
+    /// threads on the 5090 the first time, little once cached), no frame time. Call each frame.
+    pub fn prewarm(&mut self, gpu: &mut dyn Backend, assets: &crate::assets::Assets) {
+        if let Some((ticket, started)) = self.prewarm {
+            if !gpu.warming(ticket) && !gpu.compiling() {
+                log::info!("traced world shader prewarmed in {:.1} s", started.elapsed().as_secs_f32());
+                self.prewarm = None;
+            }
+            return;
+        }
+        let on = crate::config::by_name("core:rt_prewarm").is_some_and(|id| crate::config::get(id) > 0.5);
+        if self.prewarm_started
+            || !on
+            || self.rt_compiled
+            || self.rt_expand.is_none()
+            || !crate::packs::pack_uses("world.wgsl", "rt_sun")
+            || self.reload_pending.is_some()
+            || self.calm_pending.iter().any(Option::is_some)
+        {
+            return;
+        }
+        self.prewarm_started = true;
+        let started = std::time::Instant::now();
+        // Composed as `reload_with` composes it for a switch to tracing, then the prelude put back.
+        crate::gpu_layout::set_rt_prelude(true);
+        let made = world_shader(assets).map(|(s, _)| {
+            let pt = rt::pt_shader(assets);
+            Self::warm(gpu, &[&s], Some(&s), true, pt.as_ref(), true)
+        });
+        crate::gpu_layout::set_rt_prelude(self.rt_compiled);
+        match made {
+            Ok(ticket) => {
+                log::info!("traced world shader prewarming behind (core:rt_prewarm)");
+                self.prewarm = Some((ticket, started));
+            }
+            Err(e) => log::warn!("traced world shader prewarm: {}", e.0),
+        }
+    }
+
     /// The calm shaders' pipelines compiled behind (`warm`), for `finish_calm`.
     fn warm_calm(&mut self, gpu: &mut dyn Backend, calm: [Option<Shader>; 2]) {
         let sets: Vec<&Shader> = calm.iter().flatten().collect();
@@ -1029,6 +1113,7 @@ impl WorldRenderer {
     pub fn set_textures(&mut self, gpu: &mut dyn Backend, textures: &GameTextures) {
         self.glow = textures.glow_buffer();
         self.mat = textures.mat_buffer();
+        textures.release_retired(gpu);
         if self.tex_generation == textures.generation() {
             return;
         }
@@ -1087,6 +1172,59 @@ impl WorldRenderer {
         ];
         let lod = make("distant terrain", "vs_lod", "fs_lod", depth_write, Blend::None, true)?;
         Ok((faces, quads, lod))
+    }
+
+    /// The engine's world shader when `shader` (a pack's) lacks upstream Weft's distant forest,
+    /// surface or far-tile entries; None when it has them all.
+    fn lod_engine_shader(shader: &Shader, assets: &crate::assets::Assets) -> Option<Shader> {
+        let has = |name: &str| shader.module.entry_points.iter().any(|e| e.name == name);
+        if ["vs_forest", "fs_forest", "fs_lod_surface", "vs_lod_far", "fs_lod_far", "fs_lod_far_water"]
+            .iter()
+            .all(|n| has(n))
+        {
+            return None;
+        }
+        crate::packs::compose_engine(assets, "world.wgsl", &[(&HOOK, &[])])
+            .map_err(|e| log::error!("engine world shader for distant terrain: {}", e.0))
+            .ok()
+            .map(|s| s.0)
+    }
+
+    /// `lod_extra`: distant forests, then see-through distant surfaces (upstream Weft).
+    fn lod_extra_pipelines(gpu: &mut dyn Backend, shader: &Shader) -> Option<[PipelineId; 2]> {
+        let mut make = |label, vs, fs, depth, blend, cull| {
+            gpu.create_pipeline(&PipelineDesc {
+                label,
+                shader,
+                vertex: vs,
+                fragment: Some(fs),
+                color: Some(crate::post::world_format()),
+                depth,
+                blend,
+                cull_back: cull,
+                topology: Topology::Triangles,
+                motion: crate::post::motion(),
+            })
+            .map_err(|e| log::error!("distant terrain {label}: {}", e.0))
+            .ok()
+        };
+        let forest = make(
+            "distant forest",
+            "vs_forest",
+            "fs_forest",
+            Some(DepthState { write: true, compare: Compare::GreaterEqual }),
+            Blend::None,
+            false,
+        )?;
+        let surfaces = make(
+            "distant surfaces",
+            "vs_lod",
+            "fs_lod_surface",
+            Some(DepthState { write: false, compare: Compare::GreaterEqual }),
+            Blend::Alpha,
+            true,
+        )?;
+        Some([forest, surfaces])
     }
 
     /// `lod_open_pipe` (`entry` "fs_lod_open") or `lod_end_pipe` ("fs_lod_end"): None when the
@@ -1340,25 +1478,38 @@ impl WorldRenderer {
         // The far cascade: the distant terrain's tiles shown (`lod_draw`) within the light's box,
         // behind the camera too (their shadows fall into view), as `draw` makes their records.
         if cascade == 1 && self.lod_shadow_pipe.is_some() {
-            for key in &self.lod_draw {
-                let Some(&(a, count, (y0, y1), skip)) = self.lod.get(key) else { continue };
+            use super::lod::{ALWAYS, BESIDE_CUBES};
+            for &(key, _) in &self.lod_draw {
+                let Some(&(a, counts, (y0, y1), spill)) = self.lod.get(&key) else { continue };
                 let o = key.origin();
                 let half = Vec3::new(key.size() as f32, (y1 - y0) as f32, key.size() as f32) / 2.0;
                 let center = Vec3::new(o.x as f32, y0 as f32, o.y as f32) + half - (cam_cube * 16).as_vec3() - cam_frac;
                 if !planes
                     .iter()
-                    .all(|pl| pl.dot(center.extend(1.0)) > -half.length())
+                    .all(|pl| pl.dot(center.extend(1.0)) > -(half + Vec3::new(spill as f32, 0.0, spill as f32)).length())
                 {
                     continue;
                 }
+                // The ground and its walls (upstream Weft's first two parts), every side.
+                let count: u32 = counts[ALWAYS].iter().chain(&counts[BESIDE_CUBES]).sum();
+                if count == 0 {
+                    continue;
+                }
                 let args = DrawIndexedArgs {
-                    indices: (count - skip) * 6,
+                    indices: count * 6,
                     instances: 1,
                     first_index: 0,
-                    vertex_offset: ((a.offset + skip) * 4) as i32,
+                    vertex_offset: (a.offset * 4) as i32,
                     first_instance: 0,
                 };
-                draws.push((3, 0, a.page, args, [o.x / 16 - cam_cube.x, -cam_cube.y, o.y / 16 - cam_cube.z, 0], center));
+                let pad = if key.level == 0 { crate::gpu_layout::lod_face::DETAIL_PAD as i32 / 16 } else { 0 };
+                let origin = [
+                    o.x / 16 - cam_cube.x - pad,
+                    -cam_cube.y,
+                    o.y / 16 - cam_cube.z - pad,
+                    crate::gpu_layout::lod_draw_data(key.level, 1.0),
+                ];
+                draws.push((3, 0, a.page, args, origin, center));
             }
         }
         draws.sort_unstable_by_key(|d| (d.0, d.1, d.2));
@@ -1512,6 +1663,9 @@ impl WorldRenderer {
         // Not made later either (`finish_calm` would compile what was left on the main thread):
         // the plain pipelines serve every calm level until this shader's own calm variants are in
         // (or, should this one be dropped as switched back, from then on).
+        if let Some((ticket, _)) = self.prewarm {
+            gpu.cancel_warm(ticket);
+        }
         if self.calm_pending.iter().any(Option::is_some) {
             gpu.cancel_warm(self.calm_ticket);
             self.calm_pending = [None, None];
@@ -1602,6 +1756,12 @@ impl WorldRenderer {
                     self.cutout_split = Self::cutout_split_pipelines(gpu, &s);
                     self.shadow_pipes = Self::shadow_pipelines(gpu, &s);
                     self.lod_shadow_pipe = Self::lod_shadow_pipeline(gpu, &s, self.shadow_pipes.is_some());
+                    for p in self.lod_extra.take().into_iter().flatten() {
+                        gpu.destroy_pipeline(p);
+                    }
+                    let engine = Self::lod_engine_shader(&s, assets);
+                    self.lod_extra = Self::lod_extra_pipelines(gpu, engine.as_ref().unwrap_or(&s));
+                    self.far_lod.reload(gpu, engine.as_ref().unwrap_or(&s));
                     self.terrain_epoch += 1;
                 }
                 gpu.destroy_buffer(self.tex_shader);
@@ -1725,7 +1885,13 @@ impl WorldRenderer {
         self.regions.clear();
         self.table_only.clear();
         self.table.destroy(gpu);
+        self.set_forest(gpu, Vec::new());
         self.lod.clear();
+        self.far_lod.destroy(gpu);
+        self.lod_quads = 0;
+        for p in self.lod_extra.take().into_iter().flatten() {
+            gpu.destroy_pipeline(p);
+        }
         for (b, _) in self.faces.pages.drain(..).chain(self.quads.pages.drain(..)) {
             gpu.destroy_buffer(b);
         }
@@ -1833,35 +1999,99 @@ impl WorldRenderer {
         }
     }
 
-    /// A distant terrain tile's quads (`lod::mesh`), spanning heights `y`; the first `skip`
-    /// records aren't drawn (a smooth tile's corners, which its cells read).
+    pub(super) fn set_forest(&mut self, gpu: &mut dyn Backend, atlases: Vec<Vec<Vec<u8>>>) {
+        for (tex, _) in self.forest_textures.drain(..) {
+            gpu.destroy_texture(tex);
+        }
+        for mips in atlases {
+            let size = crate::gpu_layout::forest::VIEWS * crate::gpu_layout::forest::FRAME;
+            let tex = gpu.create_texture(
+                &TextureDesc {
+                    width: size,
+                    height: crate::gpu_layout::forest::ELEVATIONS * crate::gpu_layout::forest::FRAME,
+                    mips: mips.len() as u32,
+                    format: Format::Rgba8Srgb,
+                    render_target: false,
+                },
+                "distant forest",
+            );
+            for (level, pixels) in mips.iter().enumerate() {
+                gpu.write_texture(tex, level as u32, pixels);
+            }
+            self.forest_textures.push((tex, gpu.texture_index(tex)));
+        }
+    }
+
+    /// A distant terrain tile's quads (`lod::mesh`), spanning heights `y` (upstream Weft).
     pub fn upload_lod(
         &mut self,
         gpu: &mut dyn Backend,
         textures: &GameTextures,
         key: super::lod::TileKey,
         quads: &[[u32; 4]],
-        skip: u32,
+        counts: super::lod::Counts,
         y: (i32, i32),
-    ) {
-        self.remove_lod(key);
-        if quads.len() <= skip as usize {
-            return;
+    ) -> bool {
+        if quads.is_empty() {
+            self.remove_lod(key);
+            return true;
         }
-        let mut used: Vec<u32> = quads[skip as usize..]
+        if self.lod_bytes_except(key) + quads.len() * (FACE_WORDS as usize * 4) > LOD_FACE_BYTES {
+            return false;
+        }
+        let Some(a) = self.faces.try_alloc(gpu, quads.len() as u32) else { return false };
+        self.remove_lod(key);
+        let n = quads.len() - counts[super::lod::FOREST][0] as usize;
+        let (land, forest) = quads.split_at(n);
+        textures.ensure_blocks(
+            gpu,
+            land.iter()
+                .flat_map(|q| std::iter::once(q[1] & crate::gpu_layout::face::TEX_MASK).chain(crate::gpu_layout::lod_cover_pattern(q))),
+        );
+        let buf = self.faces.buffer(a.page);
+        if !land.is_empty() {
+            gpu.write_buffer(buf, a.offset as u64 * 16, bytemuck::cast_slice(land));
+        }
+        if !forest.is_empty() {
+            // Disk tiles store stable prototype numbers. Bindless handles belong to this device.
+            let records: Vec<_> = forest
+                .iter()
+                .map(|&[xz, y, radius, id]| [xz, y, radius, self.forest_textures.get(id as usize).map_or(0, |t| t.1)])
+                .collect();
+            gpu.write_buffer(buf, (a.offset as u64 + n as u64) * 16, bytemuck::cast_slice(&records));
+        }
+        use crate::gpu_layout::lod_face as l;
+        let fine_spill = if key.level == 0 {
+            land.iter()
+                .flat_map(|q| [q[0], q[0] >> l::Z_SHIFT])
+                .map(|v| (v & l::POS_MASK) as i32 - l::DETAIL_PAD as i32)
+                .map(|v| (-v).max(v + 1 - key.size()))
+                .max()
+                .unwrap_or(0)
+        } else {
+            0
+        };
+        let spill = forest
             .iter()
-            .map(|q| q[1] & crate::gpu_layout::face::TEX_MASK)
-            .collect();
-        used.sort_unstable();
-        used.dedup();
-        textures.ensure_blocks(gpu, used);
-        let a = self.faces.alloc(gpu, quads.len() as u32);
-        gpu.write_buffer(self.faces.pages[a.page as usize].0, a.offset as u64 * 16, bytemuck::cast_slice(quads));
-        self.lod.insert(key, (a, quads.len() as u32, y, skip));
+            .map(|r| (2.0 * f32::from_bits(r[2])).ceil() as i32)
+            .max()
+            .unwrap_or(0)
+            .max(fine_spill);
+        self.lod.insert(key, (a, counts, y, spill));
+        self.lod_quads += quads.len();
         self.terrain_epoch += 1;
         if let Some(rt) = &mut self.rt {
             rt.lod_changed(key);
         }
+        true
+    }
+
+    /// upstream Weft frees empty pages here; our pool keeps them.
+    pub(super) fn release_empty_pages(&mut self, _gpu: &mut dyn Backend) {}
+
+    /// upstream Weft's cached sun map; our packs' cascades redraw on `terrain_epoch`.
+    pub(super) fn invalidate_lod_sun(&mut self) {
+        self.terrain_epoch += 1;
     }
 
     /// The columns shown by cubes (`Lod::mask`).
@@ -1875,11 +2105,36 @@ impl WorldRenderer {
 
     /// Distant terrain tiles held and their quads.
     pub fn lod_counts(&self) -> (usize, usize) {
-        (self.lod.len(), self.lod.values().map(|t| (t.1 - t.3) as usize).sum())
+        (self.lod.len() + self.far_lod.len(), self.lod_quads)
+    }
+
+    fn lod_bytes_except(&self, key: super::lod::TileKey) -> usize {
+        let old = self.lod.get(&key).map_or(0, |(a, _, _, _)| a.len as usize);
+        (self.lod_quads - old) * (FACE_WORDS as usize * 4) + self.far_lod.bytes_except(key)
+    }
+
+    /// chiacraft (lod-ab): the share of the far-tile budget in use; lod.rs lowers its memory
+    /// floor again only while it is under half.
+    pub(super) fn lod_budget_used(&self) -> f64 {
+        (self.lod_quads * (FACE_WORDS as usize * 4) + self.far_lod.bytes()) as f64 / LOD_FACE_BYTES as f64
+    }
+
+    pub(super) fn upload_far_lod(&mut self, gpu: &mut dyn Backend, key: super::lod::TileKey, custom: Vec<i32>) -> bool {
+        if self.lod_bytes_except(key) + far_lod::TILE_BYTES as usize > LOD_FACE_BYTES || !self.far_lod.add(gpu, key, custom) {
+            return false;
+        }
+        self.remove_cpu_lod(key);
+        true
     }
 
     pub fn remove_lod(&mut self, key: super::lod::TileKey) {
-        if let Some((a, ..)) = self.lod.remove(&key) {
+        self.far_lod.remove(key);
+        self.remove_cpu_lod(key);
+    }
+
+    fn remove_cpu_lod(&mut self, key: super::lod::TileKey) {
+        if let Some((a, _, _, _)) = self.lod.remove(&key) {
+            self.lod_quads -= a.len as usize;
             self.faces.free(a);
             self.terrain_epoch += 1;
             if let Some(rt) = &mut self.rt {
@@ -1984,7 +2239,9 @@ impl WorldRenderer {
     }
 
     pub fn upload(&mut self, gpu: &mut dyn Backend, textures: &GameTextures, key: MeshKey, mesh: &Mesh) {
+        let part = crate::diag::part("upload: remove old");
         self.remove(key);
+        drop(part);
         if mesh.is_empty() {
             return;
         }
@@ -2016,7 +2273,10 @@ impl WorldRenderer {
             }
             last = id;
         }
+        let part = crate::diag::part("upload: textures");
         textures.ensure_blocks(gpu, used);
+        drop(part);
+        let part = crate::diag::part("upload: alloc and write");
         let face_counts = mesh.faces.each_ref().map(|v| {
             let mut n = [0u32; 6];
             for f in v {
@@ -2060,6 +2320,8 @@ impl WorldRenderer {
             }
             a
         });
+        drop(part);
+        let _part = crate::diag::part("upload: table");
         let slots = if key.0 == 0 {
             self.table
                 .add(key.1, faces, &face_counts, quads, &quad_counts)
@@ -2292,46 +2554,76 @@ impl WorldRenderer {
         let cam_col = IVec2::new(cam_cube.x, cam_cube.z);
         // Each with its box, from the camera's cube in blocks, for the occlusion test to go by
         // (upstream a80a4e07f).
-        let mut lod: Vec<(DrawRecord, [i32; 6])> = self
-            .lod_draw
-            .iter()
-            .filter_map(|key| {
-                let &(a, count, (y0, y1), skip) = self.lod.get(key)?;
-                let o = key.origin();
-                let half = Vec3::new(key.size() as f32, (y1 - y0) as f32, key.size() as f32) / 2.0;
-                let center = Vec3::new(o.x as f32, y0 as f32, o.y as f32) + half - (cam_cube * 16).as_vec3() - cam_frac;
-                if !planes
+        // upstream Weft's: of a tile only its sides that may face the camera, and what is beside a
+        // neighbor as high only where the neighbor's pixels may give way to cubes (`lod_mask`).
+        // Layer 0 its ground (kind 3, 6 or 7 as above), 1 its forest, 2 its see-through surfaces.
+        let mut lod: Vec<(DrawRecord, [i32; 6])> = Vec::new();
+        self.lod_drawn = 0;
+        let masked = [-(self.lod_half as i32) * 16, (self.lod_half as i32 + 1) * 16];
+        for &(key, fade) in &self.lod_draw {
+            let Some(&(a, counts, (y0, y1), spill)) = self.lod.get(&key) else { continue };
+            let o = key.origin();
+            let half = Vec3::new(key.size() as f32, (y1 - y0) as f32, key.size() as f32) / 2.0;
+            let center = Vec3::new(o.x as f32, y0 as f32, o.y as f32) + half - (cam_cube * 16).as_vec3() - cam_frac;
+            if !planes
+                .iter()
+                .all(|pl| pl.dot(center.extend(1.0)) > -(half + Vec3::new(spill as f32, 0.0, spill as f32)).length())
+            {
+                continue;
+            }
+            let lo = [o.x - cam_cube.x * 16, y0 - cam_cube.y * 16, o.y - cam_cube.z * 16];
+            let size = key.size();
+            let bounds = [lo[0] - spill, lo[1], lo[2] - spill, lo[0] + size + spill, lo[1] + (y1 - y0), lo[2] + size + spill];
+            let near_cubes = [0, 2]
+                .iter()
+                .all(|&k| bounds[k] < masked[1] && bounds[k + 3] > masked[0]);
+            let cols =
+                (o.div_euclid(IVec2::splat(16)) - cam_col, (o + IVec2::splat(key.size() - 1)).div_euclid(IVec2::splat(16)) - cam_col);
+            let in_mask = cols.0.x <= mask_half && cols.1.x >= -mask_half && cols.0.y <= mask_half && cols.1.y >= -mask_half;
+            let far = glam::Vec2::new(center.x.abs() + half.x, center.z.abs() + half.z).length();
+            let ground_kind = if in_mask || !open {
+                3
+            } else if end && far > end_from {
+                7
+            } else {
+                6
+            };
+            // A block of margin: the tiles are drawn a little lower than their records say.
+            let extent = half + Vec3::ONE + Vec3::new(spill as f32, 0.0, spill as f32);
+            let seen = seen_sides(center - extent, center + extent);
+            let pad = if key.level == 0 { crate::gpu_layout::lod_face::DETAIL_PAD as i32 / 16 } else { 0 };
+            let origin =
+                [o.x / 16 - cam_cube.x - pad, -cam_cube.y, o.y / 16 - cam_cube.z - pad, crate::gpu_layout::lod_draw_data(key.level, fade)];
+            use super::lod::{ALWAYS, BESIDE_CUBES, FOREST, PLANTS, SURFACE};
+            let mut draw = |layer: u8, s: u32, len: u32| {
+                self.lod_drawn += len as u64;
+                let args =
+                    DrawIndexedArgs { indices: len * 6, instances: 1, first_index: 0, vertex_offset: (s * 4) as i32, first_instance: 0 };
+                let kind = if layer == 0 { ground_kind } else { 3 };
+                lod.push(((kind, layer, a.page, args, origin, center), bounds));
+            };
+            let groups = counts[ALWAYS].iter().zip(seen).chain(
+                counts[BESIDE_CUBES]
                     .iter()
-                    .all(|pl| pl.dot(center.extend(1.0)) > -half.length())
-                {
-                    return None;
-                }
-                let args = DrawIndexedArgs {
-                    indices: (count - skip) * 6,
-                    instances: 1,
-                    first_index: 0,
-                    vertex_offset: ((a.offset + skip) * 4) as i32,
-                    first_instance: 0,
-                };
-                let cols =
-                    (o.div_euclid(IVec2::splat(16)) - cam_col, (o + IVec2::splat(key.size() - 1)).div_euclid(IVec2::splat(16)) - cam_col);
-                let masked = cols.0.x <= mask_half && cols.1.x >= -mask_half && cols.0.y <= mask_half && cols.1.y >= -mask_half;
-                // Its corner farthest across the ground, toward where distant terrain ends.
-                let far = glam::Vec2::new(center.x.abs() + half.x, center.z.abs() + half.z).length();
-                let kind = if masked || !open {
-                    3
-                } else if end && far > end_from {
-                    7
-                } else {
-                    6
-                };
-                let lo = [o.x - cam_cube.x * 16, y0 - cam_cube.y * 16, o.y - cam_cube.z * 16];
-                let size = key.size();
-                let bounds = [lo[0], lo[1], lo[2], lo[0] + size, lo[1] + (y1 - y0), lo[2] + size];
-                Some(((kind, 0, a.page, args, [o.x / 16 - cam_cube.x, -cam_cube.y, o.y / 16 - cam_cube.z, 0], center), bounds))
-            })
-            .collect();
-        lod.sort_by_key(|d| (d.0.0, d.0.2, d.0.5.length_squared().to_bits()));
+                    .zip(seen.map(|s| s && near_cubes)),
+            );
+            runs(a.offset, groups, |s, len| draw(0, s, len));
+            let surface_at = a.offset
+                + counts[ALWAYS]
+                    .iter()
+                    .chain(&counts[BESIDE_CUBES])
+                    .sum::<u32>();
+            runs(surface_at, counts[SURFACE].iter().zip(seen), |s, len| draw(2, s, len));
+            let plants_at = surface_at + counts[SURFACE].iter().sum::<u32>();
+            if counts[PLANTS][0] > 0 {
+                draw(0, plants_at, counts[PLANTS][0]);
+            }
+            if counts[FOREST][0] > 0 && self.lod_extra.is_some() {
+                draw(1, plants_at + counts[PLANTS][0], counts[FOREST][0]);
+            }
+        }
+        // What is opaque first; see-through surfaces after all of it, in `draw_translucent`.
+        lod.sort_by_key(|d| (d.0.1 == 2, d.0.0, d.0.1, d.0.2, d.0.5.length_squared().to_bits()));
         let (lod, lod_bounds): (Vec<DrawRecord>, Vec<[i32; 6]>) = lod.into_iter().unzip();
         let lods = lod.len() as u32;
         let n = opaque + lods + trans.len() as u32;
@@ -2460,13 +2752,19 @@ impl WorldRenderer {
             }
             start += t;
         }
+        let surfaces = lod.iter().position(|d| d.1 == 2).unwrap_or(lod.len());
         for (j, d) in lod.iter().enumerate() {
+            if j == surfaces {
+                self.translucent = runs.len();
+            }
             match runs.last_mut() {
-                Some(r) if r.0 == d.0 && r.2 == d.2 => r.4 += 1,
-                _ => runs.push((d.0, 0, d.2, opaque + j as u32, 1)),
+                Some(r) if (r.0, r.1, r.2) == (d.0, d.1, d.2) && j != surfaces => r.4 += 1,
+                _ => runs.push((d.0, d.1, d.2, opaque + j as u32, 1)),
             }
         }
-        self.translucent = runs.len();
+        if surfaces == lod.len() {
+            self.translucent = runs.len();
+        }
         for (j, d) in trans.iter().enumerate() {
             // Fading ones (kind 2 and 3) run as kinds 4 and 5, like the opaque ones.
             let kind = if d.0 & 2 != 0 { 4 + (d.0 & 1) } else { d.0 };
@@ -2602,6 +2900,11 @@ impl WorldRenderer {
             self.emit(list, 0..firsts);
         }
         self.emit(list, firsts..self.translucent);
+        // upstream Weft's GPU-made far tiles (`far_lod`).
+        if let Some((_, obuf, ..)) = self.buffers {
+            self.far_lod
+                .draw(list, &self.lod_draw, cam_cube, false, |list, pipe, records| self.bind_run(list, pipe, records, obuf));
+        }
     }
 
     /// The translucent part of the last `draw`, after everything that may stand behind it.
@@ -2611,6 +2914,11 @@ impl WorldRenderer {
             list.bind(crate::gpu_layout::bind::world::CLOUD_CELLS, atmosphere.and_then(|a| a.density).unwrap_or(dry));
             list.bind(crate::gpu_layout::bind::world::RAIN_DEPTH, atmosphere.and_then(|a| a.rain).unwrap_or(dry));
             list.bind(crate::gpu_layout::bind::world::RAIN_COVER, atmosphere.and_then(|a| a.cover).unwrap_or(dry));
+        }
+        if let Some((_, origins, ..)) = self.buffers {
+            let cam_cube = crate::world::cube_of(camera.pos.floor().as_ivec3());
+            self.far_lod
+                .draw(list, &self.lod_draw, cam_cube, true, |list, pipe, records| self.bind_run(list, pipe, records, origins));
         }
         let n = self.runs.len();
         if self.buffers.is_some() && self.translucent < n {
@@ -2639,6 +2947,12 @@ impl WorldRenderer {
     fn pipe_of(&self, kind: u8, layer: u8, page: u32) -> (PipelineId, BufferId) {
         match (kind, self.fade_pipes) {
             (0, _) => (self.face_pipes[layer as usize], self.faces.pages[page as usize].0),
+            // upstream Weft's distant forest (1) and see-through surfaces (2).
+            (3 | 6 | 7, _) if layer > 0 => (
+                self.lod_extra
+                    .map_or(self.lod_pipe, |e| e[layer as usize - 1]),
+                self.faces.pages[page as usize].0,
+            ),
             (3, _) => (self.lod_pipe, self.faces.pages[page as usize].0),
             (6, _) => (self.lod_open_pipe.unwrap_or(self.lod_pipe), self.faces.pages[page as usize].0),
             (7, _) => (

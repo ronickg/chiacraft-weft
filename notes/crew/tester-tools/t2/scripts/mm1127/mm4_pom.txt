@@ -1,0 +1,100 @@
+# Material maps round 4 (11-27): sharp parallax (texel walk, wall normals) against smooth, grazing after the cap
+# (both ways, graze_b's yaw fixed), the iron's sparkle (shine off, bloom off), ice, and the path tracer with
+# its bounce/reflection maps on and off. Each shot logs the 30 frames before it (gpu, frame ms).
+# --shader-pack chiacraft, Max preset. Wall x 0-2 pom_test, 3-5 slate_tiles, 6-8 iron_block, 9-11 ice, y 200-203.
+loaded
+idle
+compare on
+chat /tk mode spectator
+chat /tp 4.5 200.4 8.5
+loaded
+idle
+wait 10
+chat /tk fill -4 199 -4 14 199 12 base:stone
+chat /tk fill 0 200 0 2 203 0 base:pom_test
+chat /tk fill 3 200 0 5 203 0 base:slate_tiles
+chat /tk fill 6 200 0 8 203 0 base:iron_block
+chat /tk fill 9 200 0 11 203 0 base:ice
+hour 10
+# --- 2 blocks square on: off, then high and ultra sharp, ultra smooth
+chat /tp 4.5 200.4 2.5
+wait 3
+look 0 0
+set_config base:mat_pom 0
+wait 2
+shot mm4_near_pom0.png
+wait 1
+set_config base:mat_pom 2
+wait 2
+shot mm4_near_pom2_sharp.png
+wait 1
+set_config base:mat_pom 3
+wait 2
+shot mm4_near_pom3_sharp.png
+wait 1
+set_config base:mat_pom_sharp 0
+wait 2
+shot mm4_near_pom3_smooth.png
+wait 1
+set_config base:mat_pom_sharp 1
+# --- grazing 0.8 blocks off the face: from the iron's end looking back (+yaw: toward -x), and from the
+# pom_test's end looking along (-yaw: toward +x)
+chat /tp 12.5 200.4 1.8
+wait 3
+look 70 -5
+set_config base:mat_pom 0
+wait 2
+shot mm4_graze_pom0.png
+wait 1
+set_config base:mat_pom 3
+wait 2
+shot mm4_graze_pom3.png
+wait 1
+chat /tp -0.5 200.4 1.8
+wait 3
+look -70 -5
+wait 2
+shot mm4_graze_b_pom3.png
+wait 1
+# --- ice square on (ultra sharp)
+chat /tp 10.5 200.4 2.5
+wait 3
+look 0 0
+wait 2
+shot mm4_ice_pom3.png
+wait 1
+# --- 6 blocks: the iron's top edge, then shine off
+look 0 0
+chat /tp 6.5 200.4 6.5
+wait 3
+set_config base:mat_pom 2
+wait 2
+shot mm4_mid_pom2.png
+wait 1
+set_config base:mat_specular 0
+wait 2
+shot mm4_mid_noshine.png
+wait 1
+set_config base:mat_specular 1
+# --- path traced, 2 blocks off the pom_test / slate seam: maps at its bounce hits on, then off
+chat /tp 3.0 200.4 2.5
+wait 3
+set_config core:path_traced true
+wait 10
+shot mm4_pt_maps.png
+wait 1
+set_config base:mat_pt_maps 0
+wait 4
+shot mm4_pt_nomaps.png
+wait 1
+set_config base:mat_pt_maps 1
+set_config core:path_traced false
+wait 8
+# --- last: the 6-block view with bloom off (the sparkle's halo)
+chat /tp 6.5 200.4 6.5
+wait 3
+set_config base:fx_bloom 0
+wait 2
+shot mm4_mid_nobloom.png
+wait 1
+quit

@@ -776,6 +776,16 @@ impl Gen {
 
     /// Any column of this dimension, in world coordinates.
     pub fn column(&self, x: i32, z: i32) -> Column {
+        // chiacraft: one of the cube's own from the columns it was given, the same terrain
+        // columns, without the host call (some 200 ns: decorations asking their neighbours a few
+        // thousand times a cube spent most of their time there; lod-ab round 3).
+        let o = self.origin();
+        if let Some(cols) = self.columns()
+            && (x.wrapping_sub(o.x) as u32) < 16
+            && (z.wrapping_sub(o.z) as u32) < 16
+        {
+            return cols[((z - o.z) * 16 + (x - o.x)) as usize];
+        }
         self.view().column(x, z)
     }
 

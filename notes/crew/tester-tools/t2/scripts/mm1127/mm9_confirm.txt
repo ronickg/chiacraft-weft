@@ -1,0 +1,67 @@
+# Material maps round 7 confirm (11-27): stepped cut-off 0.25 (slate walks, iron marches), the smooth
+# march's adaptive steps and halving (iron rivets, slate bevels), bloom's bright pass capped on solids
+# (streaks over the iron), the floor banding with reflections off (longer settle, both orders).
+# Frame times per shot against mm8's same shots for the march's cost.
+loaded
+idle
+compare on
+chat /tk mode spectator
+chat /tp 4.5 200.4 8.5
+loaded
+idle
+wait 10
+chat /tk fill -4 199 -4 14 199 12 base:stone
+chat /tk fill 0 200 0 2 203 0 base:pom_test
+chat /tk fill 3 200 0 5 203 0 base:slate_tiles
+chat /tk fill 6 200 0 8 203 0 base:iron_block
+chat /tk fill 9 200 0 11 203 0 base:ice
+hour 10
+# --- near, ultra, auto then smooth everywhere (cost of the march)
+chat /tp 4.5 200.4 2.5
+wait 3
+look 0 0
+set_config base:mat_pom 3
+set_config base:mat_pom_sharp 1
+wait 5
+shot mm9_near_auto.png
+wait 1
+set_config base:mat_pom_sharp 0
+wait 3
+shot mm9_near_sharp_off.png
+wait 1
+set_config base:mat_pom_sharp 1
+# --- the iron close (rivets, corners)
+chat /tp 6.0 200.4 1.6
+wait 3
+wait 3
+shot mm9_iron_auto.png
+wait 1
+# --- mid: bloom on, reflections on; then off after a long settle; then on again
+set_config base:mat_pom 2
+chat /tp 6.5 200.4 6.5
+wait 8
+shot mm9_mid_reflect1.png
+wait 1
+set_config base:fx_reflect 0
+wait 8
+shot mm9_mid_reflect0.png
+wait 1
+set_config base:fx_reflect 1
+wait 8
+shot mm9_mid_reflect1_again.png
+wait 1
+# --- grazing, ultra, both ways
+set_config base:mat_pom 3
+chat /tp 12.5 200.4 1.8
+wait 3
+look 70 -5
+wait 3
+shot mm9_graze.png
+wait 1
+chat /tp -0.5 200.4 1.8
+wait 3
+look -70 -5
+wait 3
+shot mm9_graze_b.png
+wait 1
+quit

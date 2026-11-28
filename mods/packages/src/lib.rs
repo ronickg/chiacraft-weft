@@ -145,6 +145,18 @@ fn register_current(r: &mut Registry) {
     }
 }
 
+/// An `axis = true` block lies along the face it was placed on.
+fn axis_placement(p: &Place, props: &mut Props) {
+    props.set(
+        "axis",
+        match p.face() {
+            Dir::West | Dir::East => "x",
+            Dir::North | Dir::South => "z",
+            _ => "y",
+        },
+    );
+}
+
 /// `stone` is base's sound group; `othermod:stone` another mod's.
 fn sound_group(group: &str) -> String {
     let (ns, g) = group.split_once(':').unwrap_or(("base", group));
@@ -167,6 +179,36 @@ fn block(r: &mut Registry, id: &str, d: &BlockDef, code: Option<&std::sync::Arc<
             .top(&pick(&f.top))
             .north(&pick(&f.north))
             .south(&pick(&f.south));
+    }
+    if d.axis {
+        // As base's logs: the ends' textures turn to face along x or z, the sides' run along it.
+        let f = d.textures.clone().unwrap_or_default();
+        let one = d.texture.clone().unwrap_or_else(|| id.to_string());
+        let side = f.side.clone().unwrap_or(one);
+        let top = f.top.clone().unwrap_or_else(|| side.clone());
+        let bottom = f.bottom.clone().unwrap_or_else(|| top.clone());
+        b = b
+            .prop("axis", ["y", "x", "z"])
+            .states(move |p, s| match p.get("axis") {
+                "y" => s.texture(&side).top(&top).bottom(&bottom),
+                "x" => s
+                    .west(&top)
+                    .east(&bottom)
+                    .bottom(&side)
+                    .top(&side)
+                    .north(&side)
+                    .south(&side)
+                    .face_turns([0, 0, 1, 1, 1, 1]),
+                _ => s
+                    .west(&side)
+                    .east(&side)
+                    .bottom(&side)
+                    .top(&side)
+                    .north(&top)
+                    .south(&bottom)
+                    .face_turns([1, 1, 0, 0, 0, 0]),
+            })
+            .placement(axis_placement);
     }
     if let Some(h) = d.hardness {
         b = b.hardness(h);

@@ -23,6 +23,7 @@ use crate::world::Cube;
 use crate::gpu_layout::terrain::{self as layout, binding, d, words};
 
 const OUT_WORDS: usize = words::OUT as usize;
+/// chiacraft: per CPU-made feature and cube, its heights at the 256 columns and 25 corners.
 const CUSTOM_WORDS: usize = words::CUSTOM as usize;
 /// Cubes per frame at most.
 const BATCH: usize = 4096;
@@ -44,8 +45,8 @@ pub struct Job {
 }
 
 /// What `terrain.wgsl` reads for dimension `dim`, and the indices of the features made on the
-/// CPU (`Feature::custom`: mods' code; their heights go up with each job); `None` when the GPU
-/// cannot make it.
+/// CPU (chiacraft, `Feature::custom`: mods' code; their heights go up with each job); `None` when
+/// the GPU cannot make it.
 pub fn describe(c: &Content, dim: u32, seed: u64) -> Option<(Vec<i32>, Vec<usize>)> {
     let def = &c.dims[dim as usize];
     let t = def.terrain.as_ref().filter(|_| def.builtin.is_none())?;
@@ -140,246 +141,8 @@ pub fn describe(c: &Content, dim: u32, seed: u64) -> Option<(Vec<i32>, Vec<usize
     Some((w, custom))
 }
 
-/// Appends the steps of `e` (the noise seeds made from `seed`); returns where they start and how many.
-fn steps(w: &mut Vec<i32>, e: &Expr, seed: u64) -> (i32, i32) {
-    let start = w.len() as i32;
-    for s in &e.0 {
-        let noisy = matches!(s.kind, ek::NOISE | ek::SITE);
-        w.extend_from_slice(&[s.kind as i32, if noisy { seed32(seed, s.salt) as i32 } else { 0 }, s.a, s.b, s.c]);
-    }
-    (start, e.0.len() as i32)
-}
-
-/// `describe` for distant terrain, with what steep faces need (`d::FACE_FALL`) and the
-/// dimension's scattered things (trees) after it (`d::SCATTER_OFF` points there): its grid
-/// features drawn by a plan in the vegetation stage (`far_trees`). Per feature its spacing as the
-/// cell, reach, hash seed (`seed ^ salt`), biome count and thinning (`features::Thin`: its mask's
-/// place and length, keep), the mask's steps, then per biome the chance as a threshold on the
-/// start's bits (`features::grid_site`'s test, exactly; 0 where the feature's biomes leave it
-/// out), whether the thinning applies there and the crowns its plan makes there (`crown_of`),
-/// each site drawn with one of them; then the ground it stands on (`Fit::ground`) as state ranges
-/// (count, then first and count each), none for any.
-///
-/// The crowns come from sample runs of the plan on real ground spread over the world: a run at
-/// one spot only said what that spot allowed (a clearing, a rock face), for every site.
-///
-/// chiacraft: a far site is where `features::grid_site` puts the start (`grid_position` with the
-/// whole spacing as room, a plan having no footprint), so far and near trees stand on the same
-/// spots. What the far sites don't see: the `y` range, `max_slope`, and the higher-priority
-/// features that keep a start out (`start_at`'s separation, structures).
-pub fn describe_lod(c: &Content, dim: u32, seed: u64) -> Option<(Vec<i32>, Vec<usize>)> {
-    let (mut w, custom) = describe(c, dim, seed)?;
-    let def = &c.dims[dim as usize];
-    w[d::FACE_FALL as usize] = def
-        .terrain
-        .as_ref()
-        .and_then(|t| t.faces)
-        .map_or(i32::MAX, |f| f.fall);
-    w[d::SCATTER_OFF as usize] = w.len() as i32;
-    let trees: Vec<usize> = (0..def.features.len())
-        .filter(|&fi| far_trees(&def.features[fi]))
-        .collect();
-    w.push(trees.len() as i32);
-    let biomes = c.biomes.len().max(1);
-    // Where the sample runs stand: spread over some 20 km, on the ground there.
-    let spots: Vec<[i32; 3]> = (0..RUN_SPOTS as i32)
-        .filter_map(|k| {
-            let (x, z) = ((k * 2_741 + 113) % 20_011 - 10_000, (k * 7_919 + 457) % 20_021 - 10_000);
-            let col = def.column(seed, x, z)?;
-            (col.height != i32::MIN).then_some([x, col.height + 1, z])
-        })
-        .collect();
-    for &fi in &trees {
-        let f = &def.features[fi];
-        let crate::features::Spread::Grid { spacing, chance } = f.spread else { continue };
-        let key = seed ^ f.salt;
-        w.extend_from_slice(&[spacing, f.reach[0], key as u32 as i32, (key >> 32) as u32 as i32, biomes as i32]);
-        let head = w.len();
-        w.extend_from_slice(&[0, 0, 0]);
-        if let Some(t) = &f.thin {
-            let (start, len) = steps(&mut w, t.mask.expr(), seed);
-            (w[head], w[head + 1], w[head + 2]) = (start, len, t.keep as i32);
-        }
-        for b in 0..biomes as u32 {
-            let allowed = f.biome.as_ref().is_none_or(|set| crate::refs::has(set, b));
-            let density = if allowed { chance.in_biome(c, b) } else { 0.0 };
-            let threshold = (density as f64 * (1u64 << 53) as f64).ceil() as u64;
-            // Each run's crown, with its top for sorting.
-            let mut runs: Vec<(i32, [u32; 2])> = Vec::new();
-            for (k, &pos) in spots.iter().enumerate() {
-                if threshold == 0 || runs.len() >= RUNS {
-                    break;
-                }
-                let pos = IVec3::from_array(pos);
-                let transform = f.transforms.first().copied().unwrap_or_default();
-                let Some(start) = crate::features::make_start(c, def, dim, seed, fi, pos, b, weft_noise::mix(k as u64), transform) else {
-                    continue;
-                };
-                if let Some(run) = crown_of(&run_blocks(&start, pos)) {
-                    runs.push(run);
-                }
-            }
-            let thinned = f.thin.as_ref().is_some_and(|t| t.applies_in(c, b));
-            let mut entry = [0i32; words::SCATTER_BIOME as usize];
-            if !runs.is_empty() {
-                (entry[0], entry[1], entry[2]) = (threshold as u32 as i32, (threshold >> 32) as u32 as i32, thinned as i32);
-                // Crowns spread over the runs from the lowest to the tallest, so the sites keep the
-                // mix of sizes (a forest's few emergents among the rest), not one median tree.
-                runs.sort_by_key(|r| r.0);
-                let n = layout::lod::SHAPES as usize;
-                for i in 0..n {
-                    let run = runs[(2 * i + 1) * runs.len() / (2 * n)].1;
-                    entry[3 + 2 * i] = run[0] as i32;
-                    entry[4 + 2 * i] = run[1] as i32;
-                }
-            }
-            w.extend_from_slice(&entry);
-        }
-        let ground = f.fit.ground.map_or(Vec::new(), |m| state_runs(c, m));
-        w.push(ground.len() as i32);
-        for (first, count) in ground {
-            w.extend_from_slice(&[first as i32, count as i32]);
-        }
-    }
-    Some((w, custom))
-}
-
-/// chiacraft: whether distant terrain draws a feature's starts as far trees: one on a grid drawn
-/// by a plan in the vegetation stage (`r.scatter(..).plan(..)`: trees, boulders, shrubs), as our
-/// scatters were. Structures and villages are not.
-fn far_trees(f: &crate::features::FeatureDef) -> bool {
-    matches!(f.spread, crate::features::Spread::Grid { .. })
-        && matches!(f.shape, crate::features::Shape::Plan(..))
-        && f.stage == weft_abi::stage::VEGETATION
-}
-
-/// chiacraft: what a sample start put, relative to where it stands (`crown_of`): its blocks and
-/// fills (a fill's cells, up to 4096); templates and vein cells, which trees don't use, are left
-/// out.
-fn run_blocks(start: &crate::features::Start, pos: IVec3) -> Vec<RunBlock> {
-    use crate::features::Put;
-    let mut out = Vec::new();
-    for p in &start.puts {
-        match p {
-            Put::Block { at, state, force } => out.push(RunBlock { offset: *at - pos, state: *state, force: *force as u32 }),
-            Put::Fill { lo, hi, state, .. } => {
-                for y in lo.y..=hi.y {
-                    for z in lo.z..=hi.z {
-                        for x in lo.x..=hi.x {
-                            if out.len() >= 4096 {
-                                return out;
-                            }
-                            out.push(RunBlock { offset: IVec3::new(x, y, z) - pos, state: *state, force: 1 });
-                        }
-                    }
-                }
-            }
-            Put::Cells(_) | Put::Piece(_) => {}
-        }
-    }
-    out
-}
-
-/// chiacraft: the states matcher `m` takes, as runs (first, count), for the far sites' ground test.
-fn state_runs(c: &Content, m: u32) -> Vec<(u32, u32)> {
-    let mut out: Vec<(u32, u32)> = Vec::new();
-    for s in 0..c.states.len() as u32 {
-        if !c.matchers.has(m, s) {
-            continue;
-        }
-        match out.last_mut() {
-            Some((first, count)) if *first + *count == s => *count += 1,
-            _ => out.push((s, 1)),
-        }
-    }
-    out
-}
-
-/// A block a sample run put (`crown_of`): where, relative to the site, which state, and whether
-/// it was forced over what was there.
-struct RunBlock {
-    offset: glam::IVec3,
-    state: u32,
-    force: u32,
-}
-
-/// Sample runs of a feature's plan per biome for its crowns, and the spots tried for them.
-const RUNS: usize = 16;
-const RUN_SPOTS: usize = 48;
-
-/// What a run of a scatter's shape looks like from afar (`gpu_layout::terrain::crown`), and its
-/// top: its crown, of the block it puts most into air (a tree's leaves; else the one it forces
-/// most, a boulder's stone, as none at all was air, drawn violet), and the trunk under it. None
-/// when it put nothing.
-fn crown_of(blocks: &[RunBlock]) -> Option<(i32, [u32; 2])> {
-    use layout::crown as cr;
-    let commonest = |forced: bool, keep: &dyn Fn(&RunBlock) -> bool| {
-        let mut n = rustc_hash::FxHashMap::<u32, u32>::default();
-        for b in blocks
-            .iter()
-            .filter(|b| (b.force != 0) == forced && keep(b))
-        {
-            *n.entry(b.state).or_default() += 1;
-        }
-        n.into_iter().max_by_key(|e| (e.1, e.0)).map(|e| e.0)
-    };
-    // chiacraft: counted in the run's upper half, where a crown is: over the whole run a tall tree's
-    // logs (a 2x2 trunk 30 high is 120 of them) outnumbered its leaves, and far off it stood as a
-    // crown of logs from the ground up, a bare pillar (Far view, 11-05: the far forests' pillars).
-    let high = blocks.iter().map(|b| b.offset.y).max()?;
-    let upper = |b: &RunBlock| 2 * b.offset.y >= high;
-    let leaves = commonest(false, &upper).or_else(|| commonest(true, &|_| true))?;
-    let crown: Vec<_> = blocks.iter().filter(|b| b.state == leaves).collect();
-    let top = crown.iter().map(|b| b.offset.y).max()?;
-    let bottom = crown.iter().map(|b| b.offset.y).min()?.clamp(0, top);
-    // Out from the trunk at a layer, and at all.
-    let out = |b: &&RunBlock| ((b.offset.x * b.offset.x + b.offset.z * b.offset.z) as f32).sqrt();
-    let width = |y: i32| {
-        crown
-            .iter()
-            .filter(|b| b.offset.y == y)
-            .map(out)
-            .fold(0.0f32, f32::max)
-    };
-    let radius = crown.iter().map(out).fold(0.0f32, f32::max);
-    // The widest layer, the middle one of a tie.
-    let layers: Vec<f32> = (bottom..=top).map(width).collect();
-    let most = layers.iter().copied().fold(0.0f32, f32::max);
-    let wide: Vec<i32> = (bottom..=top)
-        .filter(|&y| layers[(y - bottom) as usize] >= most - 0.01)
-        .collect();
-    let widest = (wide[0] + wide[wide.len() - 1]) / 2;
-    let fifteenths = |part: i32, whole: i32| if whole <= 0 { 0 } else { ((part * 15 + whole / 2) / whole).clamp(0, 15) };
-    let round =
-        if radius < 0.5 || top == widest { 15 } else { ((width((widest + top + 1) / 2) / radius * 15.0).round() as i32).clamp(1, 15) };
-    // The trunk: what stands under the crown at its middle, as wide as it is at the bottom.
-    let under = |b: &RunBlock| b.state != leaves && b.offset.x.abs() <= 3 && b.offset.z.abs() <= 3 && (0..bottom).contains(&b.offset.y);
-    let trunk = commonest(false, &under).or_else(|| commonest(true, &under));
-    let trunk_width = trunk.map_or(0, |t| {
-        let low = blocks
-            .iter()
-            .filter(|b| b.state == t && under(b))
-            .map(|b| b.offset.y)
-            .min()
-            .unwrap_or(0);
-        let n = blocks
-            .iter()
-            .filter(|b| b.state == t && under(b) && b.offset.y == low)
-            .count();
-        ((n as f32).sqrt().round() as u32).clamp(1, cr::TRUNK_MASK)
-    });
-    let shape = (radius.round() as u32).min(cr::RADIUS_MASK)
-        | (top as u32).min(cr::TOP_MASK) << cr::TOP_SHIFT
-        | (bottom as u32).min(cr::BOTTOM_MASK) << cr::BOTTOM_SHIFT
-        | (fifteenths(widest - bottom, top - bottom) as u32) << cr::WIDEST_SHIFT
-        | (round as u32) << cr::ROUND_SHIFT
-        | trunk_width << cr::TRUNK_SHIFT;
-    // Round 15 is never 0: a crown's first word always says it is there.
-    Some((top, [shape, (leaves & cr::BLOCK_MASK) | (trunk.unwrap_or(0) & cr::BLOCK_MASK) << cr::TRUNK_BLOCK_SHIFT]))
-}
-
-/// Heights of the CPU-made features `custom` at the columns and corners of cube column (`x`, `z`),
-/// for its jobs.
+/// chiacraft: heights of the CPU-made features `custom` at the columns and corners of cube column
+/// (`x`, `z`), for its jobs.
 pub fn custom_heights(c: &Content, dim: u32, seed: u64, x: i32, z: i32, custom: &[usize]) -> Arc<Vec<i32>> {
     let def = &c.dims[dim as usize];
     def.custom_cache.get(seed, x, z, || {
@@ -397,6 +160,59 @@ pub fn custom_heights(c: &Content, dim: u32, seed: u64, x: i32, z: i32, custom: 
     })
 }
 
+/// chiacraft: words per CPU-made feature in a distant tile's job (`terrain.wgsl` `lod_job`): its
+/// samples', then its cave corners'.
+pub const LOD_CUSTOM_WORDS: usize = (layout::lod::SAMPLES + layout::lod::CUSTOM_CORNERS * layout::lod::CUSTOM_CORNERS) as usize;
+
+/// chiacraft: heights of the CPU-made features `custom` at distant tile `(origin, level)`'s samples
+/// and, below level 3 where its caves read them, its cave corners (`terrain.wgsl` `lod`); far
+/// tiles (`far`, `lod_far`) only at their `far_lod::SAMPLES`. Empty when there are none.
+pub fn tile_custom(c: &Content, dim: u32, seed: u64, origin: glam::IVec2, level: u32, far: bool, custom: &[usize]) -> Vec<i32> {
+    if custom.is_empty() {
+        return Vec::new();
+    }
+    let def = &c.dims[dim as usize];
+    let Some(t) = def.terrain.as_ref() else { return Vec::new() };
+    let f = t.fields(seed);
+    let s = 1i32 << level;
+    let at = |i: usize, x: i32, z: i32| t.features[i].height_at(&f, x * 16, z * 16);
+    let mut out: Vec<i32> = Vec::new();
+    if far {
+        let side = layout::far_lod::SIDE as i32;
+        out.reserve(custom.len() * layout::far_lod::SAMPLES as usize);
+        for &i in custom {
+            for k in 0..side * side {
+                out.push(at(i, origin.x + (k % side - 1) * s, origin.y + (k / side - 1) * s));
+            }
+        }
+        return out;
+    }
+    let (side, border) = (layout::lod::SIDE as i32, layout::lod::BORDER as i32);
+    let corners = layout::lod::CUSTOM_CORNERS as i32;
+    let caves = t.caves.is_some() && s < 8;
+    let corner0 = (origin - glam::IVec2::splat(border * s) + glam::IVec2::splat(s / 2)) >> 2i32;
+    out.reserve(custom.len() * LOD_CUSTOM_WORDS);
+    for &i in custom {
+        for k in 0..side * side {
+            out.push(at(i, origin.x + (k % side - border) * s + s / 2, origin.y + (k / side - border) * s + s / 2));
+        }
+        for k in 0..corners * corners {
+            out.push(if caves { at(i, (corner0.x + k % corners) * 4, (corner0.y + k / corners) * 4) } else { 0 });
+        }
+    }
+    out
+}
+
+/// Appends the steps of `e` (the noise seeds made from `seed`); returns where they start and how many.
+fn steps(w: &mut Vec<i32>, e: &Expr, seed: u64) -> (i32, i32) {
+    let start = w.len() as i32;
+    for s in &e.0 {
+        let noisy = matches!(s.kind, ek::NOISE | ek::SITE);
+        w.extend_from_slice(&[s.kind as i32, if noisy { seed32(seed, s.salt) as i32 } else { 0 }, s.a, s.b, s.c]);
+    }
+    (start, e.0.len() as i32)
+}
+
 #[derive(Default)]
 struct Slot {
     desc: Option<(BufferId, usize)>,
@@ -411,33 +227,10 @@ struct Slot {
     reading: [Option<Arc<Readback>>; 2],
     /// The same for distant terrain tiles (`lod`), read back right away (a few kilobytes each).
     lod_desc: Option<(BufferId, usize)>,
-    lod_desc_key: Option<(u32, u64)>,
+    lod_desc_key: Option<u64>,
     lod_jobs: Option<(BufferId, usize)>,
     lod_out: Option<(BufferId, usize)>,
     lod_flight: Vec<super::lod::LodJob>,
-}
-
-type LodDesc = ((u32, u64), Arc<std::sync::OnceLock<Option<(Vec<i32>, usize)>>>);
-
-/// Distant terrain's description of (`dim`, `seed`) and its count of features made on the CPU,
-/// worked out once on LOD's threads (it runs mods' shapes) by whoever asks first: `Lod` asks when
-/// the dimension changes, so it is done by the time the first tile's job is in, not started then
-/// behind every tile's heights. Inside: `None` while not done, then `None` when the GPU can't
-/// make it.
-pub fn lod_desc(dim: u32, seed: u64) -> LodDesc {
-    static LAST: std::sync::Mutex<Option<LodDesc>> = std::sync::Mutex::new(None);
-    let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
-    if let Some(d) = last.as_ref().filter(|d| d.0 == (dim, seed)) {
-        return d.clone();
-    }
-    let cell = Arc::new(std::sync::OnceLock::new());
-    let out = cell.clone();
-    super::lod::pool().spawn(move || {
-        let _ = out.set(describe_lod(content(), dim, seed).map(|(w, custom)| (w, custom.len())));
-    });
-    let d = ((dim, seed), cell);
-    *last = Some(d.clone());
-    d
 }
 
 /// A frame slot's output buffer as workers read it, straight from where the GPU wrote it.
@@ -459,6 +252,7 @@ impl Readback {
 pub struct GpuTerrain {
     pipeline: Option<PipelineId>,
     lod_pipeline: Option<PipelineId>,
+    lod_openings: Option<PipelineId>,
     pub far_lod_pipeline: Option<PipelineId>,
     rx: Receiver<Job>,
     queue: VecDeque<Job>,
@@ -468,24 +262,27 @@ pub struct GpuTerrain {
     lod_rx: Receiver<super::lod::LodJob>,
     lod_queue: VecDeque<super::lod::LodJob>,
     slots: Vec<Slot>,
-    /// (dim, seed) and its description and mod features, for cubes and for tiles.
+    /// (dim, seed) and its description, for cubes and for tiles.
     desc: Option<((u32, u64), Vec<i32>, usize)>,
-    /// The same for tiles, worked out on LOD's threads (it runs mods' shapes): `None` inside
-    /// while not done, then `None` when the GPU can't make it.
-    lod_desc: Option<LodDesc>,
     /// Set once the pipeline works: the terrain thread sends jobs here instead of to the CPU.
     pub on: Arc<AtomicBool>,
 }
 
 /// The terrain's pipelines: label and entry point.
 const PIPELINES: [(&str, &str); 2] = [("terrain", "generate"), ("terrain lod", "lod")];
+const LOD_OPENINGS: (&str, &str) = ("terrain lod openings", "lod_openings");
 const FAR_LOD_PIPELINE: (&str, &str) = ("far terrain lod", "lod_far");
 
-// chiacraft: our far terrain (`client::lod`) stays ours until an A/B against upstream's; its
-// `lod_far` entry (GPU coarse terrain) isn't in our `terrain.wgsl`, so the pipeline isn't made.
-// SYNC: upstream's far LOD (`lod_far`, `world_render::far_lod`) comes back with the LOD A/B.
+fn split_lod(shader: &weft_render::Shader) -> bool {
+    shader
+        .module
+        .entry_points
+        .iter()
+        .any(|e| e.name == LOD_OPENINGS.1)
+}
+
 fn far_lod_enabled() -> bool {
-    false
+    !crate::app::api::launch_options().contains_key("legacy-lod")
 }
 
 impl GpuTerrain {
@@ -499,6 +296,7 @@ impl GpuTerrain {
             Ok(s) => {
                 for (label, entry) in PIPELINES
                     .into_iter()
+                    .chain(split_lod(&s).then_some(LOD_OPENINGS))
                     .chain(far_lod_enabled().then_some(FAR_LOD_PIPELINE))
                 {
                     gpu.precompile(&ComputeDesc { label, shader: &s, entry });
@@ -515,26 +313,40 @@ impl GpuTerrain {
 
     pub fn new(gpu: &mut dyn Backend, assets: &crate::assets::Assets, rx: Receiver<Job>, on: Arc<AtomicBool>) -> GpuTerrain {
         let pipelines = Self::shader(assets).and_then(|s| {
-            let [terrain, lod] = PIPELINES.map(|(label, entry)| {
+            let mut create = |(label, entry)| {
                 gpu.create_compute(&ComputeDesc { label, shader: &s, entry })
                     .map_err(|e| e.0)
-            });
-            let (terrain, lod) = (terrain?, lod?);
+            };
+            let terrain = create(PIPELINES[0])?;
+            let lod = match create(PIPELINES[1]) {
+                Ok(lod) => lod,
+                Err(e) => {
+                    gpu.destroy_pipeline(terrain);
+                    return Err(e);
+                }
+            };
+            let openings = match split_lod(&s).then(|| create(LOD_OPENINGS)).transpose() {
+                Ok(p) => p,
+                Err(e) => {
+                    gpu.destroy_pipeline(lod);
+                    gpu.destroy_pipeline(terrain);
+                    return Err(e);
+                }
+            };
             let far = far_lod_enabled()
                 .then(|| {
-                    let (label, entry) = FAR_LOD_PIPELINE;
-                    gpu.create_compute(&ComputeDesc { label, shader: &s, entry })
-                        .map_err(|e| log::warn!("far LOD compute: {e}"))
+                    create(FAR_LOD_PIPELINE)
+                        .inspect_err(|e| log::warn!("far LOD compute: {e}"))
                         .ok()
                 })
                 .flatten();
-            Ok((terrain, lod, far, s.hash))
+            Ok((terrain, lod, openings, far, s.hash))
         });
-        let (pipeline, lod_pipeline, far_lod_pipeline, lod_shader) = match pipelines {
-            Ok((p, l, far, hash)) => (Some(p), Some(l), far, Some(hash)),
+        let (pipeline, lod_pipeline, lod_openings, far_lod_pipeline, lod_shader) = match pipelines {
+            Ok((p, l, openings, far, hash)) => (Some(p), Some(l), openings, far, Some(hash)),
             Err(e) => {
                 log::error!("terrain on the GPU unavailable, generating on the CPU: {e}");
-                (None, None, None, None)
+                (None, None, None, None, None)
             }
         };
         on.store(pipeline.is_some() && enabled(), Ordering::Relaxed);
@@ -542,6 +354,7 @@ impl GpuTerrain {
         GpuTerrain {
             pipeline,
             lod_pipeline,
+            lod_openings,
             far_lod_pipeline,
             rx,
             queue: VecDeque::new(),
@@ -551,7 +364,6 @@ impl GpuTerrain {
             lod_queue: VecDeque::new(),
             slots: Vec::new(),
             desc: None,
-            lod_desc: None,
             on,
         }
     }
@@ -569,7 +381,7 @@ impl GpuTerrain {
                 gpu.destroy_buffer(b);
             }
         }
-        for p in [self.pipeline.take(), self.lod_pipeline.take(), self.far_lod_pipeline.take()]
+        for p in [self.pipeline.take(), self.lod_pipeline.take(), self.lod_openings.take(), self.far_lod_pipeline.take()]
             .into_iter()
             .flatten()
         {
@@ -590,8 +402,9 @@ impl GpuTerrain {
 
     /// Distant terrain tiles: what came back goes to the workers to mesh, the next ones go up.
     fn tiles(&mut self, gpu: &mut dyn Backend, list: &mut CommandList, slot: usize) {
-        use super::lod::{LOD_WORDS_PER_TILE, SAMPLES};
-        let Some(pipeline) = self.lod_pipeline else { return };
+        use super::lod::LOD_WORDS_PER_TILE;
+        use layout::lod;
+        let Some(surface) = self.lod_pipeline else { return };
         let s = &mut self.slots[slot];
         if !s.lod_flight.is_empty() {
             let (out, _) = s.lod_out.unwrap();
@@ -601,39 +414,31 @@ impl GpuTerrain {
             }
         }
         self.lod_queue.extend(self.lod_rx.try_iter());
-        // Tiles called off meanwhile (`LodJob::live`) aren't made.
-        self.lod_queue.retain(super::lod::LodJob::live);
         let Some(first) = self.lod_queue.front() else { return };
-        let key = (first.dim, first.seed);
-        if self.lod_desc.as_ref().is_none_or(|d| d.0 != key) {
-            self.lod_desc = Some(lod_desc(key.0, key.1));
-        }
-        let cell = self.lod_desc.as_ref().unwrap().1.clone();
-        let Some(made) = cell.get() else { return };
-        let Some((words, custom)) = made else {
-            self.lod_queue.clear();
-            return;
-        };
+        let key = first.description().0;
         let mut batch = Vec::new();
         while batch.len() < LOD_BATCH
             && self
                 .lod_queue
                 .front()
-                .is_some_and(|j| (j.dim, j.seed) == key)
+                .is_some_and(|j| j.description().0 == key)
         {
             batch.push(self.lod_queue.pop_front().unwrap());
         }
-        let stride = 4 + custom * SAMPLES;
+        // chiacraft: each tile's job carries its CPU-made features' heights (`tile_custom`).
+        let custom = batch[0].custom_count();
+        let stride = 4 + custom * LOD_CUSTOM_WORDS;
         let mut jobs = vec![0i32; batch.len() * stride];
         log::debug!(target: "load", "lod dispatch {} tiles", batch.len());
         for (i, j) in batch.iter().enumerate() {
-            let r = i * stride;
             let o = j.key.origin();
-            jobs[r..r + 4].copy_from_slice(&[o.x, o.y, j.key.level as i32, j.key.smooth() as i32]);
-            if j.custom.len() == custom * SAMPLES {
+            let r = i * stride;
+            jobs[r..r + 3].copy_from_slice(&[o.x, o.y, j.key.level as i32]);
+            if j.custom.len() == custom * LOD_CUSTOM_WORDS {
                 jobs[r + 4..r + stride].copy_from_slice(&j.custom);
             }
         }
+        let words = batch[0].description().1;
         let desc = sized(gpu, &mut s.lod_desc, words.len() * 4, usage::STORAGE | usage::HOST, "terrain lod desc");
         if s.lod_desc_key != Some(key) {
             gpu.mapped(desc)[..words.len() * 4].copy_from_slice(bytemuck::cast_slice(words));
@@ -641,14 +446,25 @@ impl GpuTerrain {
         }
         let jobs_buf = sized(gpu, &mut s.lod_jobs, LOD_BATCH * stride * 4, usage::STORAGE | usage::HOST, "terrain lod jobs");
         gpu.mapped(jobs_buf)[..jobs.len() * 4].copy_from_slice(bytemuck::cast_slice(&jobs));
-        let out = sized(gpu, &mut s.lod_out, LOD_BATCH * LOD_WORDS_PER_TILE * 4, usage::STORAGE | usage::READBACK, "terrain lod out");
-        list.push(Cmd::SetPipeline(pipeline));
-        list.bind(binding::DESC, desc);
-        list.bind(binding::JOBS, jobs_buf);
-        list.bind(binding::OUT, out);
-        list.push_constants(&[batch.len() as u32, *custom as u32]);
-        list.push(Cmd::Dispatch { x: batch.len() as u32, y: 1, z: 1 });
-        list.push(Cmd::Barrier);
+        let openings = self
+            .lod_openings
+            .filter(|_| words[d::HAS_CAVES as usize] != 0 && batch.iter().any(|j| 1u32 << j.key.level <= lod::CAVE_REACH));
+        let scratch = if openings.is_some() { (lod::SAMPLES * lod::SCRATCH_WORDS) as usize } else { 0 };
+        let tile_words = LOD_WORDS_PER_TILE + scratch;
+        let out = sized(gpu, &mut s.lod_out, LOD_BATCH * tile_words * 4, usage::STORAGE | usage::READBACK, "terrain lod out");
+        let groups = lod::SIDE.div_ceil(lod::GROUP_SIDE);
+        let tiles = batch.len() as u32;
+        // Resource packs with the original single-pass kernel dispatch one workgroup per tile.
+        let (x, y, z) = if self.lod_openings.is_some() { (groups, groups, tiles) } else { (tiles, 1, 1) };
+        for pipeline in std::iter::once(surface).chain(openings) {
+            list.push(Cmd::SetPipeline(pipeline));
+            list.bind(binding::DESC, desc);
+            list.bind(binding::JOBS, jobs_buf);
+            list.bind(binding::OUT, out);
+            list.push_constants(&[tiles, custom as u32]);
+            list.push(Cmd::Dispatch { x, y, z });
+            list.push(Cmd::Barrier);
+        }
         s.lod_flight = batch;
     }
 
@@ -805,6 +621,14 @@ fn unpack(w: &[u32]) -> Unpacked {
 fn finish(job: Job, (blocks, biomes, cols): Unpacked) {
     let t = std::time::Instant::now();
     let c = content();
+    // chiacraft: its columns kept for the features of the cubes round it (`Terrain::keep_given`).
+    if let Some(t) = c
+        .dims
+        .get(job.dim as usize)
+        .and_then(|d| d.terrain.as_ref())
+    {
+        t.keep_given(job.seed, job.pos.x, job.pos.z, &cols);
+    }
     let mut cube = crate::server::dim::finish_generated(c, job.dim, job.seed, job.pos, blocks, biomes, Some(Arc::new(cols)), false);
     GPU_CUBES.fetch_add(1, Ordering::Relaxed);
     if checking() {

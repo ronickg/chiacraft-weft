@@ -66,6 +66,11 @@ const TABLE: &[(&str, f64, f64, f64)] = &[
     ("rt_shadows", 1.0, 0.70, f64::NAN),
     ("rt_shadows", 2.0, 2.02, f64::NAN),
     ("rt_reflections", 1.0, 0.11, f64::NAN),
+    // Contact shadows (material-maps mm17t, 11-28: 5090 alone, 1080p, a wall's foot and the open
+    // floor beside it, reflections on and off): off 3.41-3.59 ms, low 3.31, on 3.40-3.51, under the
+    // run's ±0.06 ms noise; shown as that much.
+    ("contact", 1.0, 0.05, f64::NAN),
+    ("contact", 2.0, 0.05, f64::NAN),
     // From paired benches (11-06): TAA +0.07-0.10 ms on the PC; on the Pixel the motion image cost
     // its world pass 9 ms and the resolve 2.4 (Android).
     ("aa", 1.0, 0.09, 11.4),
@@ -81,6 +86,8 @@ const TABLE: &[(&str, f64, f64, f64)] = &[
     // at 1280x720, scaled by the pixels). Only while path tracing runs; nothing without it, which a
     // player's own measuring shows.
     ("pt_denoiser", 1.0, 1.1, f64::NAN),
+    // CPU at start (compiling behind), no frame time.
+    ("rt_prewarm", 1.0, 0.0, f64::NAN),
     // The path tracer's lamps (stage 2, 11-26): their own light, at the bounce's surface too, and
     // their draws reused. All three together measured on the 3060 laptop at 1080p (cold
     // blocklight_ab, s2o, dev d559e063f against 5ef3e4f0b): pt_trace +1.46 ms in the cave
@@ -107,6 +114,28 @@ const TABLE: &[(&str, f64, f64, f64)] = &[
     // Not yet measured: a guess from the reflections' own row (0.12 ms with water on most of the
     // screen), in rain with wet ground filling the picture; nothing when dry.
     ("wet_mirror", 1.0, 0.12, f64::NAN),
+    // Material maps (11-27): estimates until the PC's sweep, with a close-up of mapped blocks filling
+    // the screen; nothing where no texture has maps (a player's own measuring shows it). Normals:
+    // one filtered read a pixel; the shine: one read and the GGX sun (its shadow is shared);
+    // parallax: 16 (low), 32 with a 4-step shadow (high), 64 with 8 (ultra) height reads a pixel
+    // out to 16, 24 and 32 blocks.
+    ("mat_normals", 1.0, 0.03, f64::NAN),
+    ("mat_specular", 1.0, 0.05, f64::NAN),
+    ("mat_pom", 1.0, 0.15, f64::NAN),
+    ("mat_pom", 2.0, 0.35, f64::NAN),
+    ("mat_pom", 3.0, 0.8, f64::NAN),
+    // Path traced (mm14b, the 5090 alone at 1920x1080, the demo's ice cave, nave and storeroom, the
+    // worst of the three): the subsurface's back ray 0.27 (ice cave; 0.06-0.15 elsewhere); the maps at
+    // the bounce and reflection hits 0.30 (nave; storeroom 0.22, where they cost 4.6 before the
+    // bounce read them two mips coarser and the cache's bounce none, d62).
+    ("mat_sss", 1.0, 0.27, f64::NAN),
+    // Texel by texel walks fewer cells than the even steps: about the same.
+    ("mat_pom_sharp", 1.0, 0.0, f64::NAN),
+    ("mat_pom_sharp", 2.0, 0.0, f64::NAN),
+    ("pt_mat_maps", 1.0, 0.3, f64::NAN),
+    // Built once as the textures load: nothing a frame.
+    ("alpha_coverage", 1.0, 0.0, f64::NAN),
+    ("alpha_coverage", 2.0, 0.0, f64::NAN),
 ];
 
 /// The 5090 at 1920x1080 against this machine: the pixels the world is drawn at, and how much

@@ -29,6 +29,10 @@ use crate::content::{AIR, Content};
 use crate::saves::{Storage, WorldMeta};
 use crate::world::{Cube, cube};
 
+/// Minecraft properties an `mc:` block may go without: water is placed apart (`in_their_liquid`),
+/// and the rest change nothing in how it looks.
+const IGNORED_PROPS: [&str; 4] = ["waterlogged", "distance", "persistent", "snowy"];
+
 /// Minecraft names to ours, each worked out once.
 struct Resolver<'c> {
     c: &'c Content,
@@ -111,12 +115,14 @@ impl<'c> Resolver<'c> {
         for (i, name) in candidates.iter().enumerate() {
             if let Some(mut s) = self.c.state_by_name(name) {
                 // Our block of Minecraft's own name, named bare: it keeps every property of
-                // Minecraft's state it has too (a chest's or door's facing, a lamp's `lit`).
+                // Minecraft's state it has too (a log's axis, a chest's or door's facing, a lamp's
+                // `lit`). What it can't keep goes in the report's unmapped states (lod-ab, 11-28: by its
+                // name alone every sideways log stood upright).
                 if !name.contains('[') && short(name) == short(mc).trim_start_matches("waxed_") {
                     for &(k, v) in &parsed.props {
                         match self.c.state_with(s, k, v) {
                             Some(t) => s = t,
-                            None if self.c.state_prop(s, k).is_some() => lost.push(format!("{k}={v}")),
+                            None if !IGNORED_PROPS.contains(&k) => lost.push(format!("{k}={v}")),
                             None => {}
                         }
                     }
