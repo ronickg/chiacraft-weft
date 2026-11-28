@@ -79,6 +79,11 @@ impl FarLod {
         (self.tiles.len() - usize::from(self.tiles.contains_key(&key))) * TILE_BYTES as usize
     }
 
+    /// chiacraft (lod-ab): every far tile's bytes.
+    pub fn bytes(&self) -> usize {
+        self.tiles.len() * TILE_BYTES as usize
+    }
+
     pub fn remove(&mut self, key: TileKey) {
         if let Some(old) = self.tiles.remove(&key) {
             self.retired.push(old);
