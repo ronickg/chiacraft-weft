@@ -367,6 +367,29 @@ const OPT_PT_GLOW: u32 = 83u;
 const OPT_PT_GLOW_REMIX: u32 = 85u;
 const PT_GLOW_MASK: vec2<f32> = vec2(0.3, 0.75);
 
+// `base:look_pt_glow_cell` (option 101, 0 as made): whether a surface at `world` facing `ng` is
+// lamp `lp`'s own. As made, the cell half a block behind it: right for a cube's faces, but a plane
+// through its block (a campfire's diagonal flame planes) reached its lamp only on the middle third
+// of its width, and a flame's top above the block not at all, so most of the flame was lit and
+// capped, never glowing (remix-gap row 44: Remix makes every texel of an emissive cutout emit,
+// `opaque_surface_material_interaction.slangh`, MIT). At 1 also the cell just behind the surface,
+// and for a plane not along an axis the lamp's block up to 0.4 above it.
+const OPT_PT_GLOW_CELL: u32 = 101u;
+fn pt_own_cell(lp: vec3<i32>, world: vec3<f32>, ng: vec3<f32>) -> bool {
+    if all(lp == vec3<i32>(floor(world - ng * 0.5))) {
+        return true;
+    }
+    if fantasy_opt(OPT_PT_GLOW_CELL) <= 0.0 {
+        return false;
+    }
+    let c = vec3<i32>(floor(world - ng * 0.01));
+    if all(lp == c) {
+        return true;
+    }
+    let slanted = max(abs(ng.x), max(abs(ng.y), abs(ng.z))) < 0.9;
+    return slanted && all(lp == c - vec3(0, 1, 0)) && world.y - f32(c.y) < 0.4;
+}
+
 fn pt_glow(world: vec3<f32>, ng: vec3<f32>, albedo: vec3<f32>) -> vec3<f32> {
     let g = fantasy_opt(OPT_PT_GLOW);
     let remix = fantasy_opt(OPT_PT_GLOW_REMIX);
@@ -374,14 +397,16 @@ fn pt_glow(world: vec3<f32>, ng: vec3<f32>, albedo: vec3<f32>) -> vec3<f32> {
         return vec3(0.0);
     }
     let cell = vec3<i32>(floor(world - ng * 0.5));
-    let cube = cell >> vec3(4u);
+    // The lamps' list of the cube round the point just behind the surface (as made, `cell`'s; they
+    // differ only at a cube's edge).
+    let cube = select(cell, vec3<i32>(floor(world - ng * 0.01)), fantasy_opt(OPT_PT_GLOW_CELL) > 0.0) >> vec3(4u);
     let r = pt_light_find(cube);
     let base = 2u + pt_lights[0] * 4u;
     let strengths = base + pt_lights[1];
     for (var t = 0u; t < r.y; t++) {
         let l = pt_lights[base + r.x + t];
         let lp = vec3<i32>(i32(l & 63u), i32((l >> 6u) & 63u), i32((l >> 12u) & 63u)) - 16 + cube * 16;
-        if all(lp == cell) {
+        if pt_own_cell(lp, world, ng) {
             let s = f32(pt_lights[strengths + r.x + t] & 15u) * 0.25;
             let m = smoothstep(PT_GLOW_MASK.x, PT_GLOW_MASK.y, sqrt(dot(albedo, vec3(0.2126, 0.7152, 0.0722))));
             if remix > 0.0 {
@@ -434,7 +459,7 @@ fn pt_block_visibility(world: vec3<f32>, rel: vec3<f32>, ng: vec3<f32>, lift: ve
             let small = ((l >> 30u) & 1u) == 1u;
             let j = vec3(pt_rand(px, 40u + k).xy, pt_rand(px, 48u + k).x) * 2.0 - 1.0;
             chosen = vec3<f32>(lp) + select(vec3(0.5) + j * 0.45, vec3(0.5, 0.6, 0.5) + j * PT_FLAME, small);
-            own = all(lp == vec3<i32>(floor(world - ng * 0.5)));
+            own = pt_own_cell(lp, world, ng);
             found = true;
         }
     }
@@ -722,7 +747,7 @@ fn pt_nee_target(world: vec3<f32>, n: vec3<f32>, ng: vec3<f32>, lamp: PtLamp) ->
     if fade <= 0.0 {
         return 0.0;
     }
-    if all(lamp.lp == vec3<i32>(floor(world - ng * 0.5))) {
+    if pt_own_cell(lamp.lp, world, ng) {
         // The surface is the light's own block.
         return lamp.strength * e / 15.0 * PT_NEE_HOT * fade;
     }
@@ -1069,7 +1094,7 @@ fn pt_block_direct(world: vec3<f32>, rel: vec3<f32>, n: vec3<f32>, ng: vec3<f32>
     let level = vec3(f32((l >> 18u) & 15u), f32((l >> 22u) & 15u), f32((l >> 26u) & 15u));
     let at_d = clamp(max(level.r, max(level.g, level.b)) - 1.0, 1.0, PT_NEE_AT);
     let one_off = pt_lamp_hue(pt_nee_one_off(l, world, rel), l, y.tex);
-    if all(lp == vec3<i32>(floor(world - ng * 0.5))) {
+    if pt_own_cell(lp, world, ng) {
         return vec4(pt_nee_cap(one_off * chosen_s * PT_NEE_HOT * ris * pt.emissive), 1.0);
     }
     // A point on the light, a new one each frame (as `pt_block_visibility`), and one shadow ray.
