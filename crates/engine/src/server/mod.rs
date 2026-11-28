@@ -19,6 +19,7 @@ pub mod holder;
 mod lightning;
 mod liquid;
 mod load;
+pub mod lod_store;
 pub mod lod_tops;
 pub mod path;
 mod player_file;
