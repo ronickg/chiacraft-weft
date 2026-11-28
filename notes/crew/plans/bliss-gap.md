@@ -1224,6 +1224,9 @@ Leads from m1, after a look in the region files:
     - shade under the canopy and on the shaded cathedral wall nearly black (mean 135 to 124); Bliss and raster keep it lit;
     - neon green leaf edges and leaf tops (saturated glow, not in raster or Bliss);
     - dark speckle (dotted grain) across leaf faces.
+- **gh (11-28): High against Max** (build 6e88266, gh/ours, sheets gh/sheets/<view>_max_vs_high.png). Mean |diff| raster
+  1.6 / 2.7 / 1.0 / 1.9 (noon / cathedral / dawn west / coast), traced 1.5 / 2.2 / 1.0 / 2.3; Max 0.1 to 0.9 brighter. Side by
+  side the same picture; Max's shade edges are sharper (4096 map, contact 2). Nowhere does Max look worse than High: OK.
 - **Setup audit (11-28, Manager OK).** Pairs from now on: stock Bliss v2.1.2 (no tex4cap strip), Bliss on demo_world_gen3
   (the world ours imports), animals cleared before each shot (`/tk clear_near`), no dead keys, build at 25bd97706 or later
   with stdout.log checked for config warnings. ccap4's scores are kept for the record only (its patch strip was in them).
