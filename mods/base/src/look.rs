@@ -233,8 +233,8 @@ pub static LOOK_FOG_AMT: Config<f32> = Config::named("look_fog_amt");
 /// The fog's sky light (its share lit by the clear sky's average) as a multiple, 1 as made: a
 /// measuring pin to split the mist's light into the sun's and the sky's (mf, 11-27).
 pub static LOOK_FOG_SKY: Config<f32> = Config::named("look_fog_sky");
-/// The sky's multiple scattering's background (`atm_multi_k`) as a multiple, 1 as made: a measuring
-/// pin for Bliss's 0.005 x the average (1/150 of ours, dk, 11-27).
+/// The sky's multiple scattering's background (`atm_multi_k`, Bliss's 0.005 x the sky's average) as a
+/// multiple, 1 as made: a measuring pin (am, 11-27; 150 gives the 0.75 we had).
 pub static LOOK_ATM_MULTI: Config<f32> = Config::named("look_atm_multi");
 /// The engine's map of the ground's height (`client::ground_map`), which the banks lie on: on with
 /// them (`register`'s frame hook keeps it so, however the banks were set).

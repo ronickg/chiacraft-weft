@@ -648,12 +648,14 @@ fn atm_rain(c: vec3<f32>, dir: vec3<f32>, through: vec3<f32>, mean: vec3<f32>) -
     return mix(c, grey, w);
 }
 // The sky's average (Bliss's nine directions), in ours, where Bliss's settles: its multiple
-// scattering is lit by 0.75 x last frame's average (`atm_background`), so frame by frame the average
-// goes to m = once-scattered + multi x 0.75 m, here solved outright (each look's light is linear in
+// scattering is lit by 0.005 x last frame's average (`atm_background`), so frame by frame the average
+// goes to m = once-scattered + multi x 0.005 m, here solved outright (each look's light is linear in
 // its background: `Atm::multi`). Ours took the once-scattered light over the floor alone and one
 // more round from it: the clouds' sky light, the sky straight down (all multiple scattering), came
 // out about 0.7x Bliss's (capture 3: 0.062 0.084 0.114 against its 0.093 0.126 0.147 in ours; the
-// map clouds' sky share 0.7x over five hours, capture 6).
+// map clouds' sky share 0.7x over five hours, capture 6). Those were at our 0.75; at Bliss's 0.005
+// (am, 11-27) the sky straight down falls about 180x and the clouds' sky light wants checking again
+// (compare mode had the clouds off).
 fn atm_mean(sun: vec3<f32>, moon: vec3<f32>, moon_k: f32) -> vec3<f32> {
     var sum = vec3(0.0);
     var multi = vec3(0.0);
@@ -670,20 +672,22 @@ fn atm_mean(sun: vec3<f32>, moon: vec3<f32>, moon_k: f32) -> vec3<f32> {
     // Where k m stays under the floor the floor lights it, as before.
     return select(sum / 9.0, settled, k * settled > ATM_FLOOR);
 }
-// The light scattered more than once is lit by this: Bliss's 0.75 x last frame's averaged sky,
+// The light scattered more than once is lit by this: Bliss's 0.005 x last frame's averaged sky (`atm_multi_k`),
 // over its floor.
 fn atm_background(mean: vec3<f32>) -> vec3<f32> {
     return max(atm_multi_k() * mean, ATM_FLOOR);
 }
-// The multiple scattering's background per unit of the sky's average: 0.75 as made, x
-// `base:look_atm_multi` (a measuring pin, 11-27). Bliss's is averageSkyCol x 2000 in the march's raw
-// light, its averageSkyCol 1.5 x the stored sky (raw / 4000) / 150 (deferred.vsh:145): 0.005 x the
-// raw average, so pin 1/150 (0.00667). Ours left out the / 150 (with `land_ambient`'s 12.3), and
-// its dawn averages came out 0.54 : 0.80 : 1 and 0.50 : 0.74 : 1 against Bliss's 0.80 : 1 : 1 and
-// 0.86 : 1 : 0.93 (mcap); an offline port of the march gives 0.47 : 0.70 : 1 at 0.75 and
-// 0.81 : 1 : 0.96 at 0.005 (sun 5° up).
+// The multiple scattering's background per unit of the sky's average, Bliss's: averageSkyCol x 2000
+// in the march's raw light, its averageSkyCol 1.5 x the stored sky (raw / 4000) / 150
+// (deferred.vsh:145), so 0.005 x the raw average; x `base:look_atm_multi` (a measuring pin, 1 as
+// made). Ours took 0.75 (the / 150 left out): its dawn averages came out 0.54 : 0.80 : 1 and
+// 0.50 : 0.74 : 1 against Bliss's 0.80 : 1 : 1 and 0.86 : 1 : 0.93 (mcap), the mist in the shade
+// blue-grey where Bliss's is golden. At 0.005 (am, 11-27): the land's light 1 : 0.93 : 0.93 and
+// 0.86 : 0.80 : 1 (from 0.93 : 0.86 : 1 and 0.74 : 0.74 : 1; Bliss 1 : 0.86 : 0.80 and
+// 0.93 : 0.93 : 1), coast_morning dE 13.6 -> 12.4, cathedral_dawn 12.1 -> 10.9. The sky straight
+// down (the fog's and clouds' sky light, `bc_ground_sky`) is then almost all once-scattered.
 fn atm_multi_k() -> f32 {
-    return 0.75 * look_opt(OPT_ATM_MULTI, 1.0);
+    return 0.005 * look_opt(OPT_ATM_MULTI, 1.0);
 }
 // The sky's average as Bliss keeps it in rain: its sky turns toward last frame's average (`atm_rain`,
 // deferred.fsh), and that average is taken over the turned sky (deferred.vsh), so frame by frame it
@@ -3556,7 +3560,7 @@ const OPT_AIR_HAZE: u32 = 87u;
 // made (0 reads as 1: pin 0.0001 for none); measuring pins (mf, 11-27).
 const OPT_FOG_AMT: u32 = 88u;
 const OPT_FOG_SKY: u32 = 89u;
-// `base:look_atm_multi`: the sky's multiple scattering's background as a multiple (`atm_multi_k`).
+// `base:look_atm_multi`: the sky's multiple scattering's background as a multiple of Bliss's (`atm_multi_k`).
 const OPT_ATM_MULTI: u32 = 90u;
 const BLISS_SKY_FAR: f32 = 4096.0;
 fn air_sky_on() -> bool {
