@@ -398,9 +398,31 @@ pub fn ground_at(w: &World, pos: [i32; 3]) -> Ground {
 }
 
 /// A biome's own rain in this world (`vitals::climate::spell`): the weather and the ground read
-/// the same schedule.
+/// the same schedule. Keyed by the biome's name (`biome_key`), never its id: ids go in name order
+/// and shift when a biome is added (lod-ab, 11-28: four import-only biomes rolled every later
+/// biome's weather again, lying snow at the seed-1 spawn in summer).
 pub fn rain_key(w: &World, biome: u32) -> u64 {
-    w.seed() ^ (biome as u64).wrapping_mul(0xD6E8_FEB8_6659_FD93)
+    w.seed() ^ biome_key(biome).wrapping_mul(0xD6E8_FEB8_6659_FD93)
+}
+
+/// A biome's stable key: the hash of its full name (`base:forest`), as `dimension_key` is a
+/// dimension's. Anything seeded per biome takes this, not the id (`checks::weather_keys`).
+pub fn biome_key(biome: u32) -> u64 {
+    use std::sync::OnceLock;
+    use std::sync::atomic::{AtomicU64, Ordering};
+    // Its key + 1 per id; 0 not looked up yet.
+    static KEYS: OnceLock<Box<[AtomicU64]>> = OnceLock::new();
+    let keys = KEYS.get_or_init(|| (0..4096).map(|_| AtomicU64::new(0)).collect());
+    let make = || abi::fnv(name_of(abi::entry_kind::BIOME, biome).as_bytes());
+    let Some(slot) = keys.get(biome as usize) else { return make() };
+    match slot.load(Ordering::Relaxed) {
+        0 => {
+            let k = make();
+            slot.store(k.wrapping_add(1), Ordering::Relaxed);
+            k
+        }
+        k => k.wrapping_sub(1),
+    }
 }
 
 /// How much a block heats the air near it (1 lava's). Looked up by name once per block state and
