@@ -286,7 +286,6 @@ unsafe fn load_vulkan(early: &upscale::Early) -> Result<ash::Entry, Error> {
 }
 
 impl VulkanBackend {
-
     /// (chiacraft) A buffer a recorded command names, or a panic that says which: its label, the
     /// binding and the pipeline slot, where `Slab::get`'s "stale render handle" said nothing
     /// (remix-gap row 50: a reload freed a buffer a pass still bound).
@@ -296,7 +295,9 @@ impl VulkanBackend {
             None => panic!(
                 "stale render handle: buffer {} ({:?}, freed) at binding {:?} under pipeline {:?}",
                 id.0,
-                self.buffer_names.get(id.0 as usize).map_or("unnamed", |n| n.as_str()),
+                self.buffer_names
+                    .get(id.0 as usize)
+                    .map_or("unnamed", |n| n.as_str()),
                 binding,
                 pipeline
             ),
@@ -2001,8 +2002,11 @@ impl VulkanBackend {
 
     /// `create_pipeline`, with `extra` color images after the motion image (`create_pipeline_mrt`).
     fn create_pipeline_with(&mut self, desc: &PipelineDesc, extra: &[Format]) -> Result<PipelineId, Error> {
-        let p = self.prepare_pipeline(desc, extra)?;
+        weft_render::compiling(&desc.label);
+        let p = self.prepare_pipeline(desc, extra);
+        let p = p.inspect_err(|_| weft_render::compiling(""))?;
         let result = unsafe { build_pipeline(&self.device, self.pipeline_cache, &p) };
+        weft_render::compiling("");
         unsafe { p.destroy_modules(&self.device) };
         let raw = result.map_err(|e| Error(format!("pipeline {}: {e:?}", desc.label)))?;
         self.cache_dirty = true;
@@ -2634,7 +2638,9 @@ impl Backend for VulkanBackend {
     }
 
     fn create_compute(&mut self, desc: &ComputeDesc) -> Result<PipelineId, Error> {
-        let cs = self.spirv(desc.shader, naga::ShaderStage::Compute, desc.entry)?;
+        weft_render::compiling(&desc.label);
+        let cs = self.spirv(desc.shader, naga::ShaderStage::Compute, desc.entry);
+        let cs = cs.inspect_err(|_| weft_render::compiling(""))?;
         let (layout, set_layout, buffers) = self.layout_for(desc.shader)?;
         let name = CString::new(desc.entry).unwrap();
         let stage = vk::PipelineShaderStageCreateInfo::default()
@@ -2648,6 +2654,7 @@ impl Backend for VulkanBackend {
             self.device
                 .create_compute_pipelines(self.pipeline_cache, &[info], None)
         };
+        weft_render::compiling("");
         unsafe { self.device.destroy_shader_module(cs, None) };
         let raw = result.map_err(|(_, e)| Error(format!("compute pipeline {}: {e:?}", desc.label)))?[0];
         self.cache_dirty = true;

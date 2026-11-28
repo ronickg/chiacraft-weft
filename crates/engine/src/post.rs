@@ -303,7 +303,7 @@ pub struct Post {
     behind: Option<([TextureId; 2], [u32; 2], (u32, u32))>,
     copy_params: Vec<BufferId>,
     /// The HDR world's bloom pyramid and exposure: the pack's three passes (down, up, exposure),
-    /// their images, how many levels to draw (`core:bloom`: 0 none, 4 or 6) and when the last
+    /// their images, how many levels to draw (`core:bloom`: 0 none, 4 or 8) and when the last
     /// frame was, for the exposure's easing.
     bloom_pipes: Option<[PipelineId; 3]>,
     pyramid: Option<Pyramid>,
@@ -1375,10 +1375,12 @@ impl Post {
                 passes.push(entry(py.down[i].1, wider + 1, i, py.up[i].2));
                 pyramid_draws.push((py.up[i].0, pipes[1], (passes.len() - 1) as u32));
             }
-            // The exposure from the narrowest level and last frame's texel.
+            // The exposure from the sixth level (1/64 of the world; the narrowest when there are
+            // fewer) and last frame's texel: the wider levels past it are too coarse to meter.
             let (now_tex, now_idx) = py.exposure[py.flip];
             let before = py.exposure[1 - py.flip].1;
-            passes.push(Pass { spare: py.fresh as u32, ..entry(py.down[levels - 1].1, before + 1, levels - 1, (1, 1)) });
+            let meter = levels.min(6) - 1;
+            passes.push(Pass { spare: py.fresh as u32, ..entry(py.down[meter].1, before + 1, meter, (1, 1)) });
             py.fresh = false;
             pyramid_draws.push((now_tex, pipes[2], (passes.len() - 1) as u32));
             // (chiacraft) The second pyramid (`core:bloom_remix`): its down passes marked `low` 1

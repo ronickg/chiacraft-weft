@@ -1059,6 +1059,21 @@ const OPS: &[(&str, &str, Run)] = &[
             .collect();
         Ok(parts.join(" "))
     }),
+    // Every entity but the players within `r` of this player, despawned (look shots: wild animals and
+    // birds, which `core:mob_spawning 0` doesn't stop, crossed the Bliss pairs; Bliss parity 11-28).
+    // `players()` skips spectators (the look scripts' mode), so the caller is kept by id as well.
+    ("clear_near", "<r:float>", |w, cmd, player, me| {
+        let r = cmd.float("r").ok_or("missing r")?;
+        let mut players = w.players();
+        players.push(player);
+        let ids = w.entities_near([me[0] as f64 + 0.5, me[1] as f64, me[2] as f64 + 0.5], r, None);
+        let mut n = 0;
+        for id in ids.into_iter().filter(|id| !players.contains(id)) {
+            w.despawn(id);
+            n += 1;
+        }
+        Ok(n.to_string())
+    }),
     ("action", "@owner [name:word]", |w, cmd, _, _| {
         w.action_play(owner(w, cmd)?, cmd.text("name").unwrap_or(""), false);
         Ok(String::new())

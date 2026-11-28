@@ -6,7 +6,7 @@ Written from `mods/base/progression` (`cargo run -p progression --bin sheet > mo
 
 | check | result |
 |---|---|
-| every item and block tagged, every made one with a recipe | passes |
+| every item and block tagged, every made one with a recipe | **1 problems** |
 | every recipe in the mods' sources declared | passes |
 | everything reachable from the start | passes |
 | nothing at tier N needs anything above N | passes |
@@ -25,6 +25,10 @@ Written from `mods/base/progression` (`cargo run -p progression --bin sheet > mo
 | bows on the curve: full draw a shot a second, a reference bow's arrows the reference's damage | passes |
 | saddles lift tames by their fitting, as the tame model does, tooltip in step | passes |
 | loot per hour: kill drops priced from their cheapest kill, no kill paying over its time (+30 %, +50 % more for what fights back) | passes |
+
+**every item and block tagged, every made one with a recipe:**
+
+- base:pom_test has no tag (add it to `content::RULES`)
 
 ## The ages
 

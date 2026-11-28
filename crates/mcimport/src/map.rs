@@ -357,9 +357,7 @@ pub fn block(mc: &str) -> (Vec<String>, bool) {
         "poppy" | "red_tulip" => own_or(&["base:rose", "base:dandelion"]),
         "cornflower" | "blue_orchid" => own_or(&["base:lupine", "base:rose"]),
         "lily_of_the_valley" => near(&["base:lily_of_the_valley", "base:wood_anemone", "base:dandelion"]),
-        "oxeye_daisy" | "azure_bluet" | "white_tulip" => {
-            own_or(&["base:lily_of_the_valley", "base:wood_anemone", "base:dandelion"])
-        }
+        "oxeye_daisy" | "azure_bluet" | "white_tulip" => own_or(&["base:lily_of_the_valley", "base:wood_anemone", "base:dandelion"]),
         "allium" | "pink_tulip" | "orange_tulip" => own_or(&["base:foxglove", "base:rose"]),
         // Minecraft's tall flowers (`mc_set.rs` batch 10), both halves; else a near flower of ours
         // below and nothing above.
@@ -516,7 +514,9 @@ pub fn block(mc: &str) -> (Vec<String>, bool) {
             let power = if s.prop("powered") == Some("true") { "on" } else { "off" };
             // A wood's own button where base has its planks (the comparison set, 11-28; other woods'
             // as oak's), else the stone one.
-            let wood = n.strip_suffix("_button").filter(|w| *w != "stone" && *w != "polished_blackstone");
+            let wood = n
+                .strip_suffix("_button")
+                .filter(|w| *w != "stone" && *w != "polished_blackstone");
             let own = wood.map(|w| if WOOD_BUTTONS.contains(&w) { w } else { "oak" });
             let mut v = Vec::new();
             if let Some(w) = own {
@@ -727,9 +727,12 @@ pub fn biome(mc: &str) -> Vec<&'static str> {
         "swamp" | "mangrove_swamp" => vec!["base:swamp"],
         "beach" => vec!["base:beach"],
         "river" | "frozen_river" => vec!["base:river", "base:ocean"],
-        // Not our lagoon: its tropical tint has no Minecraft colour under base:mc_leaf_colours and
-        // bled teal into the shores' trees and grass.
-        "warm_ocean" | "lukewarm_ocean" | "deep_lukewarm_ocean" => vec!["base:ocean"],
+        // Minecraft's warm and lukewarm seas keep their teal and light-blue water (DH's coasts,
+        // lod-ab 11-27): ours with those colours under base:mc_leaf_colours (seasons.rs `mc_water`),
+        // their leaves and grass the ocean's (`mc_foliage`), so the tropical tint's teal no longer
+        // bleeds into the shores' trees as it did when they first mapped here.
+        "warm_ocean" => vec!["base:coral_reef", "base:ocean"],
+        "lukewarm_ocean" | "deep_lukewarm_ocean" => vec!["base:lagoon", "base:ocean"],
         n if n.contains("ocean") => vec!["base:ocean"],
         "dripstone_caves" | "lush_caves" | "deep_dark" | "sulfur_caves" => vec!["base:deep_caves", "base:plains"],
         _ => vec!["base:plains"],
@@ -772,6 +775,8 @@ mod tests {
         assert_eq!(block("minecraft:red_terracotta").0[0], "base:red_terracotta");
         assert_eq!(block("minecraft:grass_block[snowy=false]").0, vec!["base:grass"]);
         assert_eq!(biome("minecraft:deep_cold_ocean"), vec!["base:ocean"]);
+        assert_eq!(biome("minecraft:deep_lukewarm_ocean"), vec!["base:lagoon", "base:ocean"]);
+        assert_eq!(biome("minecraft:warm_ocean"), vec!["base:coral_reef", "base:ocean"]);
     }
 
     #[test]
@@ -834,7 +839,10 @@ mod tests {
             block("minecraft:bamboo_button[face=floor,facing=east,powered=true]").0[0],
             "base:oak_button[attach=down,front=east,power=on]"
         );
-        assert_eq!(block("minecraft:stone_button[face=wall,facing=north,powered=false]").0[0], "base:stone_button[attach=south,front=up,power=off]");
+        assert_eq!(
+            block("minecraft:stone_button[face=wall,facing=north,powered=false]").0[0],
+            "base:stone_button[attach=south,front=up,power=off]"
+        );
         assert_eq!(block("minecraft:infested_stone_bricks").0[0], "base:stone_bricks");
         assert_eq!(block("minecraft:mycelium[snowy=false]").0[0], "base:mycelium");
         assert_eq!(block("minecraft:powder_snow").0, ["base:powder_snow", "base:snow"]);
