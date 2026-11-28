@@ -304,7 +304,8 @@ pub fn block(mc: &str) -> (Vec<String>, bool) {
         | "red_terracotta"
         | "brown_terracotta"
         | "light_gray_terracotta" => own_or(&["base:banded_clay", "base:clay"]),
-        "snow_block" | "powder_snow" => one("base:snow"),
+        "snow_block" => one("base:snow"),
+        "powder_snow" => own_or(&["base:snow"]),
         "snow" => {
             let l = s.prop("layers").unwrap_or("1");
             (vec![format!("base:snow_layer[layers={l}]"), "base:snow_layer".into(), AIR.into()], true)
@@ -833,6 +834,7 @@ mod tests {
         assert_eq!(block("minecraft:stone_button[face=wall,facing=north,powered=false]").0[0], "base:stone_button[attach=south,front=up,power=off]");
         assert_eq!(block("minecraft:infested_stone_bricks").0[0], "base:stone_bricks");
         assert_eq!(block("minecraft:mycelium[snowy=false]").0[0], "base:mycelium");
+        assert_eq!(block("minecraft:powder_snow").0, ["base:powder_snow", "base:snow"]);
         assert!(after_1_21_1("minecraft:leaf_litter[facing=east,segment_amount=2]"));
         assert!(after_1_21_1("minecraft:pale_oak_log[axis=y]") && after_1_21_1("minecraft:waxed_oxidized_copper_chest"));
         assert!(
