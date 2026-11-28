@@ -256,6 +256,18 @@ pub const MC_CAMPFIRE_PICTURES: [&str; 3] = ["campfire_log", "campfire_log_lit",
 /// our own smoke in git, Minecraft's in the comparison's local pack. They play over its life, where
 /// Minecraft's picks one at random (our particles have no such choice).
 pub static MC_CAMPFIRE_SMOKE: Particle = Particle::named("mc_campfire_smoke");
+/// Minecraft's fire (the comparison set, `COMPARISON_SET`, may be removed later): the RTX demo's nave
+/// has an everlasting fire pit in the middle of its path, two `minecraft:fire` on netherrack at
+/// (222, 110, 322-323), which Remix draws burning and the import made air (Manager 11-28). Its model is
+/// Minecraft 1.21.1's for a fire with nothing burning beside it (`blockstates/fire.json`: the floor
+/// model `template_fire_floor`, four planes 22.4 px tall leaning 22.5 degrees, and `template_fire_side`
+/// on all four sides), in `fire_0` / `fire_1` by Minecraft's names (placeholders in git, the engine's
+/// fire; Minecraft's in the comparison's local pack). Light: Minecraft's 15, coloured as Remix's
+/// `WARM` (BlockTextureManager.java:1167; the mod has no light rule for fire, `BlockLightDefaults`,
+/// and lights it only by its flame's emission maps `fire_0_s` / `fire_1_s`). Never crafted.
+pub const MC_FIRE: &str = "mc_fire";
+/// Its pictures, by Minecraft's names.
+pub const MC_FIRE_PICTURES: [&str; 2] = ["fire_0", "fire_1"];
 pub const MC_SMOKE_PICTURES: [&str; 12] = [
     "big_smoke_0",
     "big_smoke_1",
@@ -1052,6 +1064,7 @@ fn comparison_extras(r: &mut Registry) {
         .texture("sweet_berry_bush_stage3")
         .tab(&crate::tabs::NATURAL);
     mc_campfire(r);
+    mc_fire(r);
     // Powder snow: drawn as a cube of its own picture (Minecraft's sinking into it is not ours).
     r.block(Block::generated("powder_snow".to_string()))
         .sound_group("snow")
@@ -1160,6 +1173,54 @@ fn mc_campfire(r: &mut Registry) {
         .set(&LIGHT_STRENGTH, 1.25)
         .hardness(2.0)
         .mined_by("axe", tool_tier::HAND)
+        .tab(&crate::tabs::FUNCTIONAL);
+}
+
+/// `MC_FIRE`: Minecraft's `template_fire_floor` and `template_fire_side` (x4) box by box. Minecraft's
+/// `rescale` (the leaning planes stretched by 1 / cos 22.5 across the turn) is done on the boxes, since
+/// the engine's tilt turns without it; the side planes 0.01 in from each face, drawn both ways.
+fn mc_fire(r: &mut Registry) {
+    const NO: (&str, [f32; 4]) = ("", weft_sdk::abi::UV_NO_FACE);
+    const F0: (&str, [f32; 4]) = ("fire_0", [0.0, 0.0, 16.0, 16.0]);
+    const F1: (&str, [f32; 4]) = ("fire_1", [0.0, 0.0, 16.0, 16.0]);
+    // Rescale about the turn's origin (8): k = 1 / cos(22.5 deg).
+    const K: f32 = 1.082_392_2;
+    let st = |v: f32| 8.0 + (v - 8.0) * K;
+    let (lo, hi) = (st(0.0), st(22.4));
+    let o = [8.0, 8.0, 8.0];
+    r.block(Block::generated(MC_FIRE.to_string()))
+        .not_solid()
+        .cutout()
+        .drops_nothing()
+        .hardness(0.0)
+        .texture("fire_0")
+        // The light's colour first, as `mc_campfire`: a box of no size in the engine fire.
+        .model_box_faces([8.0, 1.0, 8.0], [8.0, 1.0, 8.0], [NO, NO, ("core:fire", [0.0, 0.0, 16.0, 16.0]), NO, NO, NO])
+        .unshaded()
+        // The floor: two planes across z leaning about x, two across x leaning about z.
+        .model_box_faces([0.0, lo, st(8.8)], [16.0, hi, st(8.8)], [NO, NO, NO, NO, NO, F0])
+        .tilted(o, Dir::East, -22.5)
+        .unshaded()
+        .model_box_faces([0.0, lo, st(7.2)], [16.0, hi, st(7.2)], [NO, NO, NO, NO, F0, NO])
+        .tilted(o, Dir::East, 22.5)
+        .unshaded()
+        .model_box_faces([st(8.8), lo, 0.0], [st(8.8), hi, 16.0], [F0, NO, NO, NO, NO, NO])
+        .tilted(o, Dir::South, -22.5)
+        .unshaded()
+        .model_box_faces([st(7.2), lo, 0.0], [st(7.2), hi, 16.0], [NO, F0, NO, NO, NO, NO])
+        .tilted(o, Dir::South, 22.5)
+        .unshaded()
+        // The sides (`fire_side` turned 0, 90, 180, 270 about y), both faces.
+        .model_box_faces([0.0, 0.0, 0.01], [16.0, 22.4, 0.01], [NO, NO, NO, NO, F1, F1])
+        .unshaded()
+        .model_box_faces([15.99, 0.0, 0.0], [15.99, 22.4, 16.0], [F1, F1, NO, NO, NO, NO])
+        .unshaded()
+        .model_box_faces([0.0, 0.0, 15.99], [16.0, 22.4, 15.99], [NO, NO, NO, NO, F1, F1])
+        .unshaded()
+        .model_box_faces([0.01, 0.0, 0.0], [0.01, 22.4, 16.0], [F1, F1, NO, NO, NO, NO])
+        .unshaded()
+        .hitbox([0.0, 0.0, 0.0], [16.0, 1.0, 16.0])
+        .light_rgb(15, 9, 5)
         .tab(&crate::tabs::FUNCTIONAL);
 }
 
@@ -1276,6 +1337,7 @@ pub const COMPARISON_SET: &[&str] = &[
     "sweet_berry_bush",
     "powder_snow",
     "mc_campfire",
+    "mc_fire",
 ];
 
 /// The dyed shaped blocks: `<colour>_stained_glass_pane`, `<colour>_carpet`, `<colour>_candle`.
@@ -1635,13 +1697,13 @@ mod tests {
         for n in COMPARISON_EXTRAS
             .iter()
             .map(|n| n.to_string())
-            .chain([MC_CAMPFIRE.to_string()])
+            .chain([MC_CAMPFIRE.to_string(), MC_FIRE.to_string()])
             .chain(WOOD_BUTTONS.iter().map(|w| format!("{w}_button")))
         {
             let key = format!("block.base.{n} =");
             assert!(en.contains(&key) && ru.contains(&key), "{n}: no name");
         }
-        for t in MC_CAMPFIRE_PICTURES {
+        for t in MC_CAMPFIRE_PICTURES.iter().chain(MC_FIRE_PICTURES.iter()) {
             assert!(tex.join(format!("{t}.png")).exists(), "no texture {t}");
         }
         let particles = tex.parent().unwrap().join("particle");

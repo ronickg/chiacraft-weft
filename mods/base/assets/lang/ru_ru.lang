@@ -2636,6 +2636,7 @@ block.base.mycelium = Мицелий
 block.base.muddy_mangrove_roots = Илистые мангровые корни
 block.base.powder_snow = Рыхлый снег
 block.base.mc_campfire = Костёр (Minecraft)
+block.base.mc_fire = Огонь (Minecraft)
 block.base.sweet_berry_bush = Куст сладких ягод
 block.base.oak_button = Дубовая кнопка
 block.base.spruce_button = Еловая кнопка
