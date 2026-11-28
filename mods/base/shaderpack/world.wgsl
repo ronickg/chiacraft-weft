@@ -1080,6 +1080,7 @@ fn pom_uv(in: VOut, du: vec2<f32>, dv: vec2<f32>) -> vec2<f32> {
         );
         var f_in = 0.0;
         var axis = -1;
+        var h_last = 1.0;
         for (var i = 0; i < rolled(64); i++) {
             if f32(i) >= top {
                 break;
@@ -1089,10 +1090,15 @@ fn pom_uv(in: VOut, du: vec2<f32>, dv: vec2<f32>) -> vec2<f32> {
             if 1.0 - f_in <= h {
                 // Below this texel's top as it came in: its side (or the face itself, first cell).
                 f_hit = f_in;
-                if axis == 0 {
-                    POM_WALL = vec3(-sgn.x, 0.0, 0.0);
-                } else if axis == 1 {
-                    POM_WALL = vec3(0.0, -sgn.y, 0.0);
+                // A side's own normal only where the step is a real one (over 1/16 of the depth):
+                // a smooth slope's one-level steps (the slate's and iron's bevels) kept the map's
+                // normal, or every texel's edge showed as a dark ledge (mm6 shots).
+                if h - h_last > 0.0625 {
+                    if axis == 0 {
+                        POM_WALL = vec3(-sgn.x, 0.0, 0.0);
+                    } else if axis == 1 {
+                        POM_WALL = vec3(0.0, -sgn.y, 0.0);
+                    }
                 }
                 break;
             }
@@ -1103,6 +1109,7 @@ fn pom_uv(in: VOut, du: vec2<f32>, dv: vec2<f32>) -> vec2<f32> {
             if f_out >= 1.0 {
                 break;
             }
+            h_last = h;
             f_in = f_out;
             if t_max.x < t_max.y {
                 cell.x += sgn.x;
@@ -1244,7 +1251,10 @@ fn mat_shine(in: VOut, m_in: Mat, n: vec3<f32>, albedo: vec3<f32>, light: vec3<f
     var out = vec3(0.0);
     if ndl > 0.0 && scene.sun.w > 0.0 {
         let sun = palette().sun * light_strength() * sun_shadow(in, n);
-        out = min(d * vis, 60.0) * f * ndl * sun;
+        // At most 16: a smooth metal's bevel along the sun's mirror way gave several hundred, which
+        // the tone curve shows as white either way but the bloom smeared into streaks over the sky
+        // above the iron block (mm6: gone with the shine or the bloom off).
+        out = min(d * vis, 16.0) * f * ndl * sun;
     }
     let r = reflect(-v, n);
     let sky_seen = mix(sky_color(r), sky_color(vec3(0.0, 1.0, 0.0)), clamp(m.rough * 2.0, 0.0, 1.0));
