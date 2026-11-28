@@ -77,9 +77,28 @@ fn light_texture(c: &Content, looks: &super::looks::Looks, state: u32) -> u32 {
             .find(|&t| t & face::TEX_MASK != 0)
     {
         let t = t & face::TEX_MASK;
-        return c.layers(t).first().map_or(t, |l| l.tex);
+        let t = c.layers(t).first().map_or(t, |l| l.tex);
+        light_texture_log(c, state, "flat box", t, drawn.boxes.iter().map(|b| b.flat).collect());
+        return t;
     }
-    super::lod::face_of(c, looks, state, 0).0
+    let t = super::lod::face_of(c, looks, state, 0).0;
+    light_texture_log(c, state, "face_of", t, drawn.boxes.iter().map(|b| b.flat).collect());
+    t
+}
+// (Temporary, remix-gap row 44: which texture each light-giving state shines in, once per state.)
+fn light_texture_log(c: &Content, state: u32, how: &str, t: u32, flats: Vec<bool>) {
+    static SEEN: std::sync::Mutex<Vec<u32>> = std::sync::Mutex::new(Vec::new());
+    let mut seen = SEEN.lock().unwrap();
+    if seen.contains(&state) {
+        return;
+    }
+    seen.push(state);
+    let info = &c.states[state as usize];
+    log::info!(
+        "lamp texture: state {state} block {} by {how}: {t} {:?} (boxes flat {flats:?})",
+        c.blocks[info.block as usize].name,
+        c.textures.get(t as usize)
+    );
 }
 
 /// The layer a face's pictures over its first go in (`Content::layers`): drawn after the opaque
