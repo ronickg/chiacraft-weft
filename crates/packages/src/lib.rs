@@ -161,6 +161,10 @@ pub struct BlockDef {
     pub item_texture: Option<String>,
     /// Creative inventory tab, e.g. `base:building`.
     pub tab: Option<String>,
+    /// A pillar, like a log: states `axis` `y`, `x` and `z`, its `top` and `bottom` textures on
+    /// its ends, placed along the face clicked. A Minecraft import keeps its blocks' `axis`.
+    #[serde(default)]
+    pub axis: bool,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -541,6 +545,18 @@ mod tests {
         assert_eq!(p.recipes[0].def.result, "gems:ruby_block");
         assert_eq!(p.tags[0].id, "gems/red");
         assert_eq!(p.tags[0].def.entries, ["gems:ruby", "#ores/ruby", "base:redstone"]);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_pillar_says_so() {
+        let d = temp("axis");
+        write(&d, "package.toml", "format = \"1.0\"\nid = \"mc\"\nversion = \"0.1.0\"\n");
+        write(&d, "defs/blocks/jungle_log.toml", "textures = { top = \"jungle_log_top\", side = \"jungle_log\" }\naxis = true\n");
+        write(&d, "defs/blocks/stone.toml", "hardness = 1.5\n");
+        let p = load(&d).unwrap();
+        let axis = |id: &str| p.blocks.iter().find(|b| b.id == id).unwrap().def.axis;
+        assert!(axis("mc:jungle_log") && !axis("mc:stone"));
         let _ = std::fs::remove_dir_all(&d);
     }
 

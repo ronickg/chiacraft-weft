@@ -70,6 +70,7 @@ base = "*"
 | `item` | whether it has an item that places it | `true` |
 | `item_texture` | that item's texture | the block's |
 | `tab` | creative tab, e.g. `base:building` | |
+| `axis` | `true` for a pillar like a log: states `axis` `y`, `x`, `z`, `top`/`bottom` on its ends, placed along the face clicked; a Minecraft import keeps its blocks' `axis` | `false` |
 
 ## Items: `defs/items/<name>.toml`
 
