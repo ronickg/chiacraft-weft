@@ -2705,7 +2705,9 @@ fn bc_clouds(dir: vec3<f32>, far_in: f32, dither: vec2<f32>, sun: vec3<f32>, sky
 fn bc_ground_sky(sun: vec3<f32>, moon: vec3<f32>, moon_k: f32, mean: vec3<f32>) -> vec3<f32> {
     let down = vec3(0.0, -1.0, 0.0);
     let a = atm_march(down, sun, moon, moon_k, atm_background(mean), 4, 2);
-    return atm_rain(a.light, down, a.through, mean);
+    // x `base:look_ground_sky` (a measuring pin, 1 as made; ccap3, 11-28: Bliss's clouds' sky light is
+    // 0.075 / 0.059 of their sun at noon / dawn west, ours 0.052 / 0.040 at the old 0.75).
+    return atm_rain(a.light, down, a.through, mean) * look_opt(OPT_GROUND_SKY, 1.0);
 }
 // The sky and its clouds seen along `dir` (unit), from this frame's panorama (`fs_sky_map`, the
 // engine's `client::sky_map`; gap table #16, 11-26), or the sky alone where there is none.
@@ -3571,6 +3573,8 @@ const OPT_ATM_MULTI: u32 = 90u;
 // `base:look_atm_bg`: the drawn sky's and the sky straight down's background alone, as a multiple
 // (the average keeps `atm_multi_k`): a measuring pin (clk2, 11-27: the clouds lean on the old level).
 const OPT_ATM_BG: u32 = 91u;
+// `base:look_ground_sky`: the sky straight down (the clouds' and fog's sky light) as a multiple.
+const OPT_GROUND_SKY: u32 = 92u;
 const BLISS_SKY_FAR: f32 = 4096.0;
 fn air_sky_on() -> bool {
     return fantasy_opt(OPT_AIR_SKY) > 0.5;
