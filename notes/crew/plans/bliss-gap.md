@@ -1323,6 +1323,13 @@ Leads from m1, after a look in the region files:
         18:00 the skies read like Bliss's in kind: scattered cumulus, wisps, warm low light, sun glow through thin cloud.
         Seen: a few large soft masses with round holes (the |2 large - 1.2| fold, in Bliss's formula too), softer than any
         Bliss cloud at full size.
+      - **The sky's red-brown specks: our birds (content, not the look).** Full size (sk 1-cs3_a_000 at 323, 129) it is a
+        soaring raptor, the animals mod's ambient soarers (`ambient.rs`: eagles / vultures as particles round the player;
+        sk's log "soarers: 3"). Minecraft has none, so Bliss's shots never do. Comparison scripts now send
+        `chat /ambient force` (nothing forced to fly) after the mob rule: hl2, rf2, hl, cw2, sk, fr2, cw. hl2 checks it
+        works under spectator (`tell` skips spectators).
+      - **Next row (Manager 11-28): cloud edges, lobes and cloudlets**, with a listed bug: round holes in large soft masses
+        (sk 7:00 and 18:00 rows); Bliss's skies have none, so where its formula holds the same fold something else differs.
     - **bliss-diff round 2 (sections 5-7), built 11-28:**
       - Section 5, cloud placement: `base:look_cloud_clock` 1 Bliss (drift = (time of day + (day mod 100) x 24000) / 6 from the engine's
         new `Scene.sky_event.w`; 2 as made, the whole tick count mod 2^20, ~80 000 blocks off at rf's day ~20) and `base:look_cloud_day`
