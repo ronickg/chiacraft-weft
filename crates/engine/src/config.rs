@@ -698,8 +698,10 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
         number("core:mc_leaves", ck::BOOL, 0.0, 0.0, 1.0, 0.0),
         // chiacraft: cutout textures' smaller mips keep the full size's coverage at the alpha test
         // (`assets::coverage_mips`): 0 off (plain averages), 1 plants and vines (not leaves), 2 leaves
-        // too. Read when textures load.
-        number("core:alpha_coverage", ck::INT, 1.0, 0.0, 2.0, 1.0),
+        // too. Read when textures load. Off as made: on the PC A/B (mm13c, the demo's nave with its
+        // cave vines at 50-100 blocks and the cherry grove) 1 and 2 thinned the far strands by 1-3
+        // points of cover and changed nothing else to the eye.
+        number("core:alpha_coverage", ck::INT, 0.0, 0.0, 2.0, 1.0),
         // The soft clouds' shadow on the land (with the HDR world; `client::cloud_shadow`).
         number("core:cloud_shadows", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
         // Vanilla's: in GUI pixels, and percent of the dark behind the text.
