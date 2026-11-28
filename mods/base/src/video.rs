@@ -714,6 +714,8 @@ pub static FX_SPARKLE: Config<i32> = Config::named("fx_sparkle");
 /// The sky's clouds: blocky (off) or soft volumetric ones (Lighting's; Ronald: "Both, a setting",
 /// blocky by default). The engine's, at once, no restart.
 static SOFT_CLOUDS: Config<bool> = Config::named("core:soft_clouds");
+/// The engine's coverage-keeping cutout mips (0 off, 1 plants, 2 leaves too), read as textures load.
+static ALPHA_COVERAGE: Config<i32> = Config::named("core:alpha_coverage");
 
 const FANTASY_NAMES: [&str; 3] = ["off", "subtle", "storybook"];
 
@@ -904,7 +906,7 @@ fn row_ui(ui: &mut Ui, rows: &'static [Row], i: usize, step: fn(usize, i32)) {
 /// Players see the features' rows instead (Ronald, 11-24: the tuning "is more for developer
 /// things"). Traced shadows, reflections and the path tracer's denoiser only where the GPU traces
 /// rays (`traced`).
-const PARTS: [Row; 34] = [
+const PARTS: [Row; 35] = [
     Row {
         key: "shadows",
         values: &[0.0, 1.0, 2.0],
@@ -1064,6 +1066,16 @@ const PARTS: [Row; 34] = [
         get: || (crate::look::MAT_SSS.get() > 0.5) as u8 as f64,
         set: |v| crate::look::MAT_SSS.set(if v > 0.0 { 1.0 } else { 0.0 }),
         shown: off_on,
+    },
+    // Cutout textures' small mips keep their full size's coverage (`core:alpha_coverage`, the
+    // engine's `assets::coverage_mips`): far vines, flowers and grass stay whole instead of breaking
+    // into dots; leaves too at All. The textures load again on a change (`register`).
+    Row {
+        key: "alpha_coverage",
+        values: &[0.0, 1.0, 2.0],
+        get: || ALPHA_COVERAGE.get() as f64,
+        set: |v| ALPHA_COVERAGE.set(v as i32),
+        shown: |v| word(["off", "plants", "all"][(v as usize).min(2)]),
     },
     Row { key: "far_detail", values: &[4.0, 8.0, 12.0], get: || LOD_DETAIL.get() as f64, set: |v| LOD_DETAIL.set(v as i32), shown: number },
     Row {
@@ -1370,6 +1382,19 @@ pub fn register(r: &mut Registry) {
         apply_detected([w, h]);
     });
     r.client_frame(take_waiting);
+    // The cutout mips are built as textures load (`alpha_coverage`): a change loads them again.
+    r.client_frame(|c| {
+        use std::sync::atomic::{AtomicI32, Ordering};
+        static LAST: AtomicI32 = AtomicI32::new(i32::MIN);
+        if c.state().flags & weft_sdk::client::client_flags::JOINED == 0 {
+            return;
+        }
+        let now = ALPHA_COVERAGE.get();
+        let was = LAST.swap(now, Ordering::Relaxed);
+        if was != i32::MIN && was != now {
+            c.reload_assets();
+        }
+    });
     // What the HDR world and anti-aliasing started as: their rows say when a change waits.
     r.client_frame(|_| {
         AT_START.get_or_init(|| (HDR_WORLD.get(), AA.get()));

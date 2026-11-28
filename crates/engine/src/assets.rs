@@ -652,7 +652,7 @@ pub fn load_texture(assets: &Assets, name: &str) -> LoadedTexture {
         let size = img.height.next_power_of_two();
         return LoadedTexture {
             size,
-            frames: vec![mip_chain(scale_nearest(&px, img.height, size), size)],
+            frames: vec![coverage_mips(name, mip_chain(scale_nearest(&px, img.height, size), size))],
             glow: vec![None],
             mat: vec![None],
             anim: None,
@@ -665,7 +665,7 @@ pub fn load_texture(assets: &Assets, name: &str) -> LoadedTexture {
     let frames: Vec<Vec<Vec<u8>>> = (0..count as usize)
         .map(|f| {
             let frame = scale_nearest(&img.rgba[f * frame_bytes..(f + 1) * frame_bytes], img.width, size);
-            if dark_leaf_mips(name) { mip_chain_dark(frame, size) } else { mip_chain(frame, size) }
+            if dark_leaf_mips(name) { mip_chain_dark(frame, size) } else { coverage_mips(name, mip_chain(frame, size)) }
         })
         .collect();
     let mask = emission_mask(assets, name).filter(|m| m.width > 0);
@@ -814,6 +814,61 @@ pub(crate) fn mip_chain(mut rgba: Vec<u8>, size: u32) -> Vec<Vec<u8>> {
             None => return out,
         }
     }
+}
+
+/// chiacraft (`core:alpha_coverage`): a cutout texture's smaller mips with their alpha scaled so
+/// as many texels pass the alpha test as at full size (Castaño, "Computing Alpha Mipmaps", 2010;
+/// Minecraft's `scaleAlphaToCoverage`, Unreal's and Unity's "preserve coverage"). Plain averages
+/// thin a texture out at a distance: a vine's or a flower's lone texels average under the 0.1 test
+/// one level after another, so cave vines in the nave 50-100 blocks off broke into dots. Each
+/// level's own coverage is measured on its unscaled average (the scale never compounds), and the
+/// scale found by halving (12 steps between 0 and 16, the smallest that reaches it). Only cutouts (every texel transparent or
+/// opaque at full size, both present: not glass, ice or water). Leaves only at 2, tested at 0.5 as
+/// the pack cuts leaf cubes (`cutout_edge`): scaled, far crowns came out solid against vanilla's
+/// (`mip_chain_dark`'s note), so the default leaves their speckle as it is.
+fn coverage_mips(name: &str, mut levels: Vec<Vec<u8>>) -> Vec<Vec<u8>> {
+    let level = crate::config::by_name("core:alpha_coverage").map_or(1.0, crate::config::get);
+    let leaves = name.contains("leaves");
+    if level < 0.5 || (leaves && level < 1.5) || levels.len() < 2 {
+        return levels;
+    }
+    let cut = if leaves { 0.5 } else { 0.1 };
+    let top = &levels[0];
+    let (mut clear, mut solid) = (0usize, 0usize);
+    for p in top.chunks_exact(4) {
+        match p[3] {
+            0 => clear += 1,
+            255 => solid += 1,
+            _ => {}
+        }
+    }
+    let n = top.len() / 4;
+    // Cutouts only: a few soft texels allowed (a resized picture's edges), no see-through ones.
+    if clear == 0 || solid == 0 || (clear + solid) * 50 < n * 49 {
+        return levels;
+    }
+    let covered = |px: &[u8], scale: f32| {
+        let c = px.chunks_exact(4).filter(|p| p[3] as f32 * scale > cut * 255.0).count();
+        c as f32 / (px.len() / 4) as f32
+    };
+    let want = covered(top, 1.0);
+    for px in levels.iter_mut().skip(1) {
+        let (mut lo, mut hi) = (0.0f32, 16.0f32);
+        for _ in 0..12 {
+            let mid = 0.5 * (lo + hi);
+            if covered(px, mid) < want {
+                lo = mid;
+            } else {
+                hi = mid;
+            }
+        }
+        // The end that reaches the coverage (a small level's steps are coarse: never under it).
+        let scale = hi;
+        for p in px.chunks_exact_mut(4) {
+            p[3] = (p[3] as f32 * scale).round().min(255.0) as u8;
+        }
+    }
+    levels
 }
 
 /// chiacraft, test only (`core:mc_leaves`, the Minecraft comparison): leaves' smaller mips as
