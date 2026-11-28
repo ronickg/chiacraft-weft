@@ -674,8 +674,14 @@ fn atm_mean(sun: vec3<f32>, moon: vec3<f32>, moon_k: f32) -> vec3<f32> {
 }
 // The light scattered more than once is lit by this: Bliss's 0.005 x last frame's averaged sky (`atm_multi_k`),
 // over its floor.
+// STOPGAP (Manager, 11-28): the drawn sky and the sky straight down keep our old 0.75 (150 x Bliss's),
+// the average alone at Bliss's 0.005 (`atm_mean`): Bliss uses one scale, but at 0.005 our clouds'
+// shade went grey (clk2, dawn west dE 23.3 -> 27.7), their sky light being short elsewhere (ccap:
+// Bliss's clouds' sky / sun at least 0.14-0.31, ours 0.03-0.04 at 0.75). Back to one scale once the
+// clouds match. `base:look_atm_bg` 0.00667 gives Bliss's single scale.
+const ATM_BG_STOPGAP: f32 = 150.0;
 fn atm_background(mean: vec3<f32>) -> vec3<f32> {
-    return max(atm_multi_k() * look_opt(OPT_ATM_BG, 1.0) * mean, ATM_FLOOR);
+    return max(atm_multi_k() * ATM_BG_STOPGAP * look_opt(OPT_ATM_BG, 1.0) * mean, ATM_FLOOR);
 }
 // The multiple scattering's background per unit of the sky's average, Bliss's: averageSkyCol x 2000
 // in the march's raw light, its averageSkyCol 1.5 x the stored sky (raw / 4000) / 150

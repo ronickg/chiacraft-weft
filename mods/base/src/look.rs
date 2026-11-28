@@ -237,7 +237,7 @@ pub static LOOK_FOG_SKY: Config<f32> = Config::named("look_fog_sky");
 /// multiple, 1 as made: a measuring pin (am, 11-27; 150 gives the 0.75 we had).
 pub static LOOK_ATM_MULTI: Config<f32> = Config::named("look_atm_multi");
 /// The drawn sky's and the sky straight down's multiple-scattering background alone (`atm_background`),
-/// as a multiple, 1 as made; the average keeps `look_atm_multi`. A measuring pin (clk2, 11-27).
+/// as a multiple, 1 as made (the stopgap 0.75); the average keeps `look_atm_multi`. 0.00667: Bliss's one scale.
 pub static LOOK_ATM_BG: Config<f32> = Config::named("look_atm_bg");
 /// The engine's map of the ground's height (`client::ground_map`), which the banks lie on: on with
 /// them (`register`'s frame hook keeps it so, however the banks were set).
