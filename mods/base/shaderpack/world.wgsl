@@ -1031,7 +1031,25 @@ fn pom_height(ni: u32, uv: vec2<f32>, lod: f32) -> f32 {
     let h10 = textureLoad(textures[ni], vec2(b.x, a.y), 0).a;
     let h01 = textureLoad(textures[ni], vec2(a.x, b.y), 0).a;
     let h11 = textureLoad(textures[ni], b, 0).a;
-    return mix(mix(h00, h10, f.x), mix(h01, h11, f.x), f.y);
+    let top = pom_step_mix(h00, h10, f.x);
+    let bottom = pom_step_mix(h01, h11, f.x);
+    // Down the cell: steep where either column jumps.
+    let fy = select(f.y, pom_steep(f.y), max(abs(h01 - h00), abs(h11 - h10)) >= POM_JUMP);
+    return mix(top, bottom, fy);
+}
+
+// A hard jump between two neighbouring texels' heights (`assets::mat_mips` counts a change of 24 of
+// 255 as big): blended over a whole texel, bilinear, a rivet's one-texel step became a diagonal ramp
+// whose corners the march at a grazing view stretched into saw teeth along the iron's rivets and
+// frame (mm9-mm13a; the step count and full-precision heights didn't touch them). Such a pair is
+// blended over the middle quarter of the texel instead, nearly a wall, and still continuous (the
+// march's refinement finds it); the bevels' gentle changes keep the bilinear ramp.
+const POM_JUMP: f32 = 24.0 / 255.0;
+fn pom_steep(f: f32) -> f32 {
+    return clamp((f - 0.5) * 4.0 + 0.5, 0.0, 1.0);
+}
+fn pom_step_mix(a: f32, b: f32, f: f32) -> f32 {
+    return mix(a, b, select(f, pom_steep(f), abs(b - a) >= POM_JUMP));
 }
 
 // The texture coordinate this pixel sees through its texture's relief (parallax occlusion
