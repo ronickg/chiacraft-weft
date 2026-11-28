@@ -612,7 +612,11 @@ fn lod_vertex(vi: u32, ii: u32) -> LodOut {
     let partial = ((w0 >> LOD_FACE_PARTIAL_SHIFT) & 1u) != 0u;
     let kind = lod_tint(w0);
     let plant = partial && covered && kind == LOD_FACE_PLANT;
-    let grass_wall = covered && !partial && dir != 3u;
+    // chiacraft: a merged far cell of leaves (whole, not a box part) is leaves, not a grass wall:
+    // as one, its light bits were read as a pattern and its gaps filled with the bare tint, pale
+    // and flat (lu25 hills, Manager 11-28).
+    let cell_leaves = covered && !partial && kind == LOD_FACE_FILLED_LEAVES;
+    let grass_wall = covered && !partial && dir != 3u && !cell_leaves;
     let a = select(lod_ao(w3), vec4(3u), grass_wall);
     var c = vi % 4u;
     if a.x + a.z < a.y + a.w {
@@ -635,7 +639,7 @@ fn lod_vertex(vi: u32, ii: u32) -> LodOut {
     out.lod_fade = f32(data & LOD_DRAW_FADE_MASK) / f32(LOD_DRAW_FADE_MASK) * 3.0 - 1.0;
     out.dist = length(pos.xyz);
     out.rel = pos.xyz;
-    out.flags = (dir << LOD_DIR_SHIFT) | select(0u, LOD_BOX, partial) | select(0u, LOD_CUTOUT, partial && covered);
+    out.flags = (dir << LOD_DIR_SHIFT) | select(0u, LOD_BOX, partial) | select(0u, LOD_CUTOUT, (partial && covered) || cell_leaves);
     let o = origin + g.cam_cube;
     let world = vec3<f32>(o.xyz * 16) + local + vec3(0.0, 0.125, 0.0);
     out.uv = lod_uv(dir, world);
@@ -654,7 +658,7 @@ fn lod_vertex(vi: u32, ii: u32) -> LodOut {
     out.layer2 = fr.b;
     out.blend = fr.blend;
     out.light = lod_light(w0, w2, w3);
-    if partial && covered && kind == LOD_FACE_FILLED_LEAVES {
+    if ((partial && covered) || cell_leaves) && kind == LOD_FACE_FILLED_LEAVES {
         out.flags |= LOD_LEAVES;
     }
     var tint = vec3(1.0);

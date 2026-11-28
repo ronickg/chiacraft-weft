@@ -504,7 +504,9 @@ pub fn lod_set_cover_pattern(r: &mut [u32; 4], tex: u16) {
 
 pub fn lod_cover_pattern(r: &[u32; 4]) -> Option<u32> {
     use lod_face as l;
-    (r[3] & (1 << l::COVER_SHIFT) != 0 && r[0] & (1 << l::PARTIAL_SHIFT) == 0 && face_dir_lod(r[0]) != 3).then(|| {
+    // chiacraft: not a merged cell of leaves (world.wgsl `cell_leaves`).
+    let leaves = (r[0] >> l::TINT_SHIFT) & tint::MASK == l::FILLED_LEAVES;
+    (r[3] & (1 << l::COVER_SHIFT) != 0 && r[0] & (1 << l::PARTIAL_SHIFT) == 0 && face_dir_lod(r[0]) != 3 && !leaves).then(|| {
         (r[3] >> l::PATTERN_LOW_SHIFT)
             | (((r[2] >> l::LIGHT_RG_SHIFT) & l::PATTERN_MID_MASK) << 8)
             | (((r[3] >> l::LIGHT_B_SHIFT) & l::PATTERN_HIGH_MASK) << 14)
