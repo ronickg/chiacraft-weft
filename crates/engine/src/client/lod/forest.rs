@@ -637,7 +637,7 @@ mod tests {
         let mips = bake(model, &fence, &colors);
         let solid = |view: u32| {
             (0..FRAME)
-                .flat_map(|y| (0..FRAME).map(move |x| ((2 * FRAME + y) * FRAME * VIEWS + view * FRAME + x) as usize))
+                .flat_map(|y| (0..FRAME).map(move |x| (((ELEVATIONS / 2) * FRAME + y) * FRAME * VIEWS + view * FRAME + x) as usize))
                 .filter(|&i| mips[0][i * 4 + 3] != 0)
                 .count()
         };
