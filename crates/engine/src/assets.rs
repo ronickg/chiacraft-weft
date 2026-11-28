@@ -435,6 +435,28 @@ fn material_maps(assets: &Assets, name: &str, count: u32, size: u32) -> Vec<Opti
         .collect()
 }
 
+/// An entity skin's material maps (chiacraft): its `_s.png` and `_n.png` beside it at the skin's
+/// own size (any shape, one frame), the missing one neutral; `None` with neither or a size other
+/// than the skin's.
+pub fn skin_maps(assets: &Assets, name: &str, width: u32, height: u32) -> Option<MatMaps> {
+    let read = |suffix: &str| {
+        assets
+            .beside(name, "textures", "png", suffix)
+            .and_then(|p| std::fs::read(p).ok())
+            .and_then(|b| decode_png(&b))
+            .filter(|m| m.width == width && m.height == height)
+    };
+    let (spec, normal) = (read("_s"), read("_n"));
+    if spec.is_none() && normal.is_none() {
+        return None;
+    }
+    let n = (width * height) as usize;
+    Some(MatMaps {
+        spec: spec.map_or_else(|| SPEC_NONE.repeat(n), |m| m.rgba),
+        normal: normal.map_or_else(|| NORMAL_NONE.repeat(n), |m| m.rgba),
+    })
+}
+
 /// A picture of the `_e.png` kind as a mask: it glows by its red channel times alpha.
 pub fn glow_mask(rgba: &[u8]) -> Vec<u8> {
     rgba.chunks_exact(4)
