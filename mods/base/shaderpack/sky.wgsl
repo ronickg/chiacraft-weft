@@ -530,8 +530,21 @@ fn fs_cloud_trace(in: CloudOut) -> @location(0) vec4<f32> {
         // blue noise): interleaved gradient noise (Jimenez's published pattern), moved each frame,
         // so neighbours start the march at well-spread depths and TAA averages the grain away.
         let f = f32(n % 64u);
-        let ign = fract(52.9829189 * fract(dot(in.clip.xy + 5.588238 * f, vec2(0.06711056, 0.00583715))));
-        let ign_x = fract(52.9829189 * fract(dot(in.clip.xy + vec2(23.0, 61.0) + 5.588238 * f, vec2(0.06711056, 0.00583715))));
+        var ign = fract(52.9829189 * fract(dot(in.clip.xy + 5.588238 * f, vec2(0.06711056, 0.00583715))));
+        var ign_x = fract(52.9829189 * fract(dot(in.clip.xy + vec2(23.0, 61.0) + 5.588238 * f, vec2(0.06711056, 0.00583715))));
+        // Measuring (lg, 11-28: the checker in our cloud edges, which TAA leaves where Bliss's grain
+        // is random): Bliss's scheme, method only (composite2's Dither: the start a fixed spatial
+        // noise moved by frame / phi, the light taps 1 - R2(pixel + 2 frame), Roberts' published R2).
+        // `base:look_debug` 22: the start's spatial noise IGN, held still; 23: a white hash.
+        let dbg = look_debug();
+        if dbg == 22u || dbg == 23u {
+            let g = f32(n) * 0.6180340;
+            let still = fract(52.9829189 * fract(dot(in.clip.xy, vec2(0.06711056, 0.00583715))));
+            let white = unit(hash(u32(in.clip.x) * 1973u + u32(in.clip.y) * 9277u + 7u));
+            ign = fract(select(still, white, dbg == 23u) + g);
+            let r2 = in.clip.xy + 2.0 * f32(n);
+            ign_x = 1.0 - fract(0.5 + dot(r2, vec2(0.7548776662, 0.5698402910)));
+        }
         return bc_clouds(dir, reach, vec2(ign_x, ign), palette().sun, bc_sky_read());
     }
     return soft_march(s, dir, far, dither);
