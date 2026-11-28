@@ -674,14 +674,16 @@ fn atm_mean(sun: vec3<f32>, moon: vec3<f32>, moon_k: f32) -> vec3<f32> {
 }
 // The light scattered more than once is lit by this: Bliss's 0.005 x last frame's averaged sky (`atm_multi_k`),
 // over its floor.
-// STOPGAP (Manager, 11-28): the drawn sky and the sky straight down keep our old 0.75 (150 x Bliss's),
-// the average alone at Bliss's 0.005 (`atm_mean`): Bliss uses one scale, but at 0.005 our clouds'
-// shade went grey (clk2, dawn west dE 23.3 -> 27.7), their sky light being short elsewhere (ccap:
-// Bliss's clouds' sky / sun at least 0.14-0.31, ours 0.03-0.04 at 0.75). Back to one scale once the
-// clouds match. `base:look_atm_bg` 0.00667 gives Bliss's single scale.
-const ATM_BG_STOPGAP: f32 = 150.0;
+// The sky's looks are lit by the average at 0.005 (`atm_multi_k`); the sky straight down, the clouds'
+// and the fog's sky light (`bc_ground_sky`), at 150 x that (0.75 of the average), as Bliss's measures
+// (ccap4, 11-28, its sky map raw: straight down 0.57 / 0.56 / 0.41 / 0.74 of the nine looks' mean at
+// coast_morning / dawn west / cathedral_dawn / noon, its hue the mean's, warm at dawn: 0.8 : 1 : 1,
+// the mean 0.8 : 1 : 0.93; texel (1,37) is skyGroundCol itself). One factor for both gave either a
+// blue dome and average (0.75: 0.54 : 0.74 : 1) or a dark grey cloud shade and fog (0.005: straight
+// down 266x too dim, clk2). `base:look_atm_bg` multiplies the looks' alone.
+const ATM_DOWN_K: f32 = 150.0;
 fn atm_background(mean: vec3<f32>) -> vec3<f32> {
-    return max(atm_multi_k() * ATM_BG_STOPGAP * look_opt(OPT_ATM_BG, 1.0) * mean, ATM_FLOOR);
+    return max(atm_multi_k() * look_opt(OPT_ATM_BG, 1.0) * mean, ATM_FLOOR);
 }
 // The multiple scattering's background per unit of the sky's average, Bliss's: averageSkyCol x 2000
 // in the march's raw light, its averageSkyCol 1.5 x the stored sky (raw / 4000) / 150
@@ -2704,7 +2706,7 @@ fn bc_clouds(dir: vec3<f32>, far_in: f32, dither: vec2<f32>, sun: vec3<f32>, sky
 // down 0.23 of its average, capture 2), and the noon clouds lit 9x too bright, dawn's flat and grey.
 fn bc_ground_sky(sun: vec3<f32>, moon: vec3<f32>, moon_k: f32, mean: vec3<f32>) -> vec3<f32> {
     let down = vec3(0.0, -1.0, 0.0);
-    let a = atm_march(down, sun, moon, moon_k, atm_background(mean), 4, 2);
+    let a = atm_march(down, sun, moon, moon_k, max(atm_multi_k() * ATM_DOWN_K * mean, ATM_FLOOR), 4, 2);
     // x `base:look_ground_sky` (a measuring pin, 1 as made; ccap3, 11-28: Bliss's clouds' sky light is
     // 0.075 / 0.059 of their sun at noon / dawn west, ours 0.052 / 0.040 at the old 0.75).
     return atm_rain(a.light, down, a.through, mean) * look_opt(OPT_GROUND_SKY, 1.0);
