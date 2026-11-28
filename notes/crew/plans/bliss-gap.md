@@ -1299,6 +1299,14 @@ Leads from m1, after a look in the region files:
         read Bliss's noise through WGSL `select`, which evaluates both sides, so without the texture `bn_tex` indexed
         textures[0xffffffff]. Both are branches now, and `bn_tex` returns grey with no texture. Any build from eef36e6 to
         5f5dedb87 has it (never merged into dev). hl, sk and cw2 rerun on the fix (chain_gd; the lost runs kept as _lost).
+      - **hl (11-28, 747e7d9c7, no device loss; hl/sheets, posted): lod-ab's low smudge.** Bliss's layer 0 sits at y
+        250-350 as ours (settings.glsl:381, volumetricClouds.glsl:27-29; look.wgsl BC_L0 / BC_WIDTH), so a y-330 camera
+        is inside it on both sides. At 8:00 Bliss draws white-grey wisps just below the camera and white cumulus, no bank.
+        Ours with our own noise (`_new`) at this spot: white low wisps too, no smudge. With `look_cloud_fbm` 2, toward the
+        sun (east), a large smooth olive-grey blob lies over the water: no grain at its edges, darker than any Bliss cloud
+        there. That is lod-ab's smudge's look. hl2 (chain_gf) splits its light at that pose: debug 24 / 25 / 12. Also on
+        the sheets: the far land differs (snowy ranges in ours where DH shows sea and islands; the known far-land row), and
+        hard-edged terrace walls at our LOD's left (lod-ab's).
       - **sk (chain_gd, after hl's retry):** the shipped noise's skies, ours only, as cs3 ran it: cs3's 24 noon skies (for
         cloudstats against cs3 Bliss) and its 3 spots x 2 yaws at 500, 1000 and 12000.
     - **bliss-diff round 2 (sections 5-7), built 11-28:**
