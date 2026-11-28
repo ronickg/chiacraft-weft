@@ -49,6 +49,19 @@ pub(super) fn fills(c: &crate::content::Content) -> Vec<f32> {
 /// (kept, it alone held a quarter of the saved columns' memory again: lu17, +4.8 GB on 208k).
 const KEPT: u32 = 2;
 
+/// Levels from which a cell with no saved column is kept as such. Below it an empty cell is found
+/// again from the saved columns (a row lookup per block of its side), not kept: kept, the empty
+/// cells all around an imported world were most of the merge's memory (lu29: 29M slots, 4.4M of
+/// them with a column, 1.4 GB).
+const EMPTY_KEPT: u32 = 9;
+
+/// Whether any column of the cell `cx`, `cz` of `level` is saved.
+fn any_saved(saved: &SavedColumns, level: u32, cx: i32, cz: i32) -> bool {
+    let s = 1 << level;
+    let (x0, z0) = (cx * s, cz * s);
+    (z0..z0 + s).any(|z| saved.range((z, x0)..(z, x0 + s)).next().is_some())
+}
+
 enum Entry {
     /// Made from the columns as they were then.
     Made(Option<Arc<LodColumn>>),
@@ -125,6 +138,9 @@ impl Merged {
         {
             return col.clone();
         }
+        if level < EMPTY_KEPT && !any_saved(saved, level, cx, cz) {
+            return None;
+        }
         let mut middle = None;
         let mut children: Vec<Arc<LodColumn>> = Vec::with_capacity(4);
         for k in 0..4 {
@@ -137,7 +153,7 @@ impl Merged {
         }
         let s = 1 << level;
         let col = (!children.is_empty()).then(|| Arc::new(merge(&children, middle, fill, cx * s + s / 2, cz * s + s / 2)));
-        if level < KEPT {
+        if level < KEPT || col.is_none() && level < EMPTY_KEPT {
             return col;
         }
         let mut cells = shard(&self.cells, key);
