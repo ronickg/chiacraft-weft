@@ -33,7 +33,10 @@ pub static DRYING_RACK: Block = Block::named("drying_rack");
 /// beside it), to rest by (`survival::camp`) and to smoke over (Research round 3, B1).
 pub static CAMPFIRE: Block = Block::named("campfire");
 /// A lit campfire's flame planes: the fire on the two sides of a plane across x (`FLAMES_X`) or z.
-const FIRE: (&str, [f32; 4]) = ("core:fire", [0.0, 0.0, 16.0, 16.0]);
+/// The engine's fire has its flames in its lower 9 rows: those rows (v 7-16) on the planes' part
+/// above the 7 px box (`FLAME_LOW`), or the box hides all but their tips (d61).
+const FIRE: (&str, [f32; 4]) = ("core:fire", [0.0, FLAME_LOW, 16.0, 16.0]);
+const FLAME_LOW: f32 = 7.0;
 const NO_FACE: (&str, [f32; 4]) = ("", weft_sdk::abi::UV_NO_FACE);
 const FLAMES_X: [(&str, [f32; 4]); 6] = [FIRE, FIRE, NO_FACE, NO_FACE, NO_FACE, NO_FACE];
 const FLAMES_Z: [(&str, [f32; 4]); 6] = [NO_FACE, NO_FACE, NO_FACE, NO_FACE, FIRE, FIRE];
@@ -115,9 +118,9 @@ pub fn register(r: &mut Registry) {
         // crossed flame planes) and the path tracer's glow lights them (its own block gives light).
         // The RTX demo's wall braziers are campfires, orange flames on both sides in Remix where
         // ours showed only the ember top (remix-gap row 44). Its shape stays the 7 px box.
-        .model_box_faces([8.0, 0.0, 0.5], [8.0, 16.0, 15.5], FLAMES_X)
+        .model_box_faces([8.0, FLAME_LOW, 0.5], [8.0, 16.0, 15.5], FLAMES_X)
         .unshaded()
-        .model_box_faces([0.5, 0.0, 8.0], [15.5, 16.0, 8.0], FLAMES_Z)
+        .model_box_faces([0.5, FLAME_LOW, 8.0], [15.5, 16.0, 8.0], FLAMES_Z)
         .unshaded()
         .hitbox([0.0, 0.0, 0.0], [16.0, 7.0, 16.0])
         .light_rgb(15, 11, 6)
