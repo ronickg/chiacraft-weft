@@ -1294,7 +1294,12 @@ Leads from m1, after a look in the region files:
         (p10 / 50 / 90 0.012 0.022 0.044, patches 5.6 cells), ours at spread 0.874 0.031 (0.012 0.028 0.051, 6.1). Spread
         0.81 gives 0.025 (0.009 0.022 0.041, 5.4), and at y 265 0.063 against Bliss's 0.063 (0.874: 0.074). The six windows
         behind lc's 0.74 had put Bliss's at 0.017. Default 0.81 for layer 0's large field; the altostratus keeps 0.874.
-      - **sk (chain_gc, after hl's retry):** the shipped noise's skies, ours only, as cs3 ran it: cs3's 24 noon skies (for
+      - **Device lost, found and fixed (747e7d9c7):** hl and cw2 lost the 5090's device (nvlddmkm 153 at 19:05 and 19:38)
+        2 s after the pack's shaders loaded; rf2, the only run with `--bliss-noise`, did not. `bc_alto` and the fog's shape
+        read Bliss's noise through WGSL `select`, which evaluates both sides, so without the texture `bn_tex` indexed
+        textures[0xffffffff]. Both are branches now, and `bn_tex` returns grey with no texture. Any build from eef36e6 to
+        5f5dedb87 has it (never merged into dev). hl, sk and cw2 rerun on the fix (chain_gd; the lost runs kept as _lost).
+      - **sk (chain_gd, after hl's retry):** the shipped noise's skies, ours only, as cs3 ran it: cs3's 24 noon skies (for
         cloudstats against cs3 Bliss) and its 3 spots x 2 yaws at 500, 1000 and 12000.
     - **bliss-diff round 2 (sections 5-7), built 11-28:**
       - Section 5, cloud placement: `base:look_cloud_clock` 1 Bliss (drift = (time of day + (day mod 100) x 24000) / 6 from the engine's
