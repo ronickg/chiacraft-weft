@@ -58,6 +58,23 @@ fn emitter(light: [u8; 3], strength: impl FnOnce() -> f32, tex: impl FnOnce() ->
     Some(u64::from(w) | u64::from(tex().saturating_add(1)) << 32)
 }
 
+/// (chiacraft) The texture a light-giving block shines in for the path tracer (`Mesh::lights`' high
+/// word): a box model's first flat box (drawn without side shading: its glowing part, a campfire's
+/// flames), else its distant face's (`lod::face_of`, the largest box's). By the largest box a lit
+/// campfire shone in its logs' brown and gave no light at all from its surface under
+/// `base:look_pt_glow_remix` (d70, the nave's braziers: wall r/g 0.94 against 0.91 unlit).
+fn light_texture(c: &Content, looks: &super::looks::Looks, state: u32) -> u32 {
+    let info = &c.states[state as usize];
+    let drawn = looks.drawn(state, info);
+    if matches!(drawn.model, BlockModel::Boxes)
+        && let Some(t) = drawn.boxes.iter().filter(|b| b.flat).flat_map(|b| b.textures).find(|&t| t & face::TEX_MASK != 0)
+    {
+        let t = t & face::TEX_MASK;
+        return c.layers(t).first().map_or(t, |l| l.tex);
+    }
+    super::lod::face_of(c, looks, state, 0).0
+}
+
 /// The layer a face's pictures over its first go in (`Content::layers`): drawn after the opaque
 /// and cutout ones on the same corners, blended over them. A translucent block's stay in order
 /// in its own.
@@ -170,7 +187,7 @@ pub fn build(c: &Content, n: &Neighborhood, ctm: &super::ctm::Ctm) -> Mesh {
                     // The cell's light as the lightmap takes it (`CellLayout::light`, all its
                     // parts): a resident's own state gave none for a torch (w55).
                     mesh.lights
-                        .extend(emitter(layout.light(c, states[i]).light, || c.light_strength(states[i]), || super::lod::face_of(c, &looks, states[i], 0).0, x, y, z));
+                        .extend(emitter(layout.light(c, states[i]).light, || c.light_strength(states[i]), || light_texture(c, &looks, states[i]), x, y, z));
                     for &part in &layout.covers {
                         let (owner, resident) = part.owner(glam::IVec3::new(x, y, z));
                         if (owner.cmplt(glam::IVec3::ZERO).any() || owner.cmpge(glam::IVec3::splat(16)).any())
@@ -182,7 +199,7 @@ pub fn build(c: &Content, n: &Neighborhood, ctm: &super::ctm::Ctm) -> Mesh {
                 } else {
                     draw_block(c, n, ctm, &looks, &opaque, &leafy, &mut mesh, x, y, z, Part::aligned(states[i]));
                     mesh.lights
-                        .extend(emitter(c.tight[states[i] as usize].light, || c.light_strength(states[i]), || super::lod::face_of(c, &looks, states[i], 0).0, x, y, z));
+                        .extend(emitter(c.tight[states[i] as usize].light, || c.light_strength(states[i]), || light_texture(c, &looks, states[i]), x, y, z));
                 }
             }
         }
