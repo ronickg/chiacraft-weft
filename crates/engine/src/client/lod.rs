@@ -157,6 +157,8 @@ struct TileTerrain {
     signature: u64,
     stone: u32,
     detail_margin: i32,
+    /// chiacraft: what share of its block each state fills (`merge::fills`).
+    fill: Vec<f32>,
 }
 
 impl TileTerrain {
@@ -223,7 +225,8 @@ impl TileTerrain {
             .map(|f| f.reach[0] + 1)
             .max()
             .unwrap_or(1);
-        Some((Self { forest, cover, description, custom, faces, ctm, signature: hash.finish(), stone, detail_margin }, atlases))
+        let fill = merge::fills(c);
+        Some((Self { forest, cover, description, custom, faces, ctm, signature: hash.finish(), stone, detail_margin, fill }, atlases))
     }
 
     fn far_description(&self, c: &Content, dim: u32, textures: &super::textures::GameTextures) -> Vec<i32> {
@@ -2483,7 +2486,7 @@ impl Lod {
             let probe = !again && key.level < self.max_level && self.cached_heights.contains_key(&key) && !self.cache_misses.contains(&key);
             background().spawn(move || {
                 let (columns, column_hash) =
-                    tile_columns(key, columns.as_deref(), terrain.detail_margin, merged.as_ref().map(|(m, v)| (m.as_ref(), *v)));
+                    tile_columns(key, columns.as_deref(), terrain.detail_margin, merged.as_ref().map(|(m, v)| (m.as_ref(), *v, terrain.fill.as_slice())));
                 let cells = merged.is_some() && key.level >= 2;
                 let edits: Vec<_> = edits
                     .iter()
@@ -2536,19 +2539,19 @@ fn tile_columns(
     key: TileKey,
     saved: Option<&SavedColumns>,
     detail_margin: i32,
-    merged: Option<(&merge::Merged, u64)>,
+    merged: Option<(&merge::Merged, u64, &[f32])>,
 ) -> (Columns, u64) {
     let mut columns = Columns::default();
     let mut hash = DefaultHasher::new();
     if let Some(saved) = saved.filter(|s| !s.is_empty()) {
         let o = key.origin();
         // chiacraft: each cell the merge of every saved column in it (`merge`), not its middle's.
-        if let Some((merged, version)) = merged.filter(|_| key.level >= 2) {
+        if let Some((merged, version, fill)) = merged.filter(|_| key.level >= 2) {
             true.hash(&mut hash);
             let (cx, cz) = (o.x >> key.level, o.y >> key.level);
             for k in 0..SIDE * SIDE {
                 let (i, j) = (k % SIDE - BORDER, k / SIDE - BORDER);
-                if let Some(col) = merged.get(saved, version, key.level, cx + i, cz + j) {
+                if let Some(col) = merged.get(saved, fill, version, key.level, cx + i, cz + j) {
                     col.hash(&mut hash);
                     columns.insert(IVec2::new(col.x, col.z), col);
                 }

@@ -24,6 +24,26 @@ use super::SavedColumns;
 /// high setting 8 to 16).
 const MAX_SPANS: usize = 8;
 
+/// How much of a column's height a part must fill, its blocks' volumes summed over the parts
+/// (a full block 1), to be kept: a wall one column in four stays, a torch, lantern or vine alone
+/// does not stand for a whole cell (lu19: lanterns on a castle's walls as dark whole cells).
+const MIN_FILL: f32 = 0.25;
+
+/// What share of its block each state fills, from its model's boxes (flat ones none).
+pub(super) fn fills(c: &crate::content::Content) -> Vec<f32> {
+    c.states
+        .iter()
+        .map(|st| {
+            st.boxes
+                .iter()
+                .filter(|b| !b.flat)
+                .map(|b| (0..3).map(|a| (b.max[a] - b.min[a]).clamp(0.0, 1.0)).product::<f32>())
+                .sum::<f32>()
+                .min(1.0)
+        })
+        .collect()
+}
+
 /// Levels from which cells are kept: a level-1 cell is four columns, quicker made again than kept
 /// (kept, it alone held a quarter of the saved columns' memory again: lu17, +4.8 GB on 208k).
 const KEPT: u32 = 2;
@@ -74,7 +94,7 @@ impl Merged {
     }
 
     /// The cell `cx`, `cz` of `level` (cells of 2^level blocks) from `saved` at `version`.
-    pub(super) fn get(&self, saved: &SavedColumns, version: u64, level: u32, cx: i32, cz: i32) -> Option<Arc<LodColumn>> {
+    pub(super) fn get(&self, saved: &SavedColumns, fill: &[f32], version: u64, level: u32, cx: i32, cz: i32) -> Option<Arc<LodColumn>> {
         if level == 0 {
             return saved.get(&(cz, cx)).cloned();
         }
@@ -87,7 +107,7 @@ impl Merged {
         let mut middle = None;
         let mut children: Vec<Arc<LodColumn>> = Vec::with_capacity(4);
         for k in 0..4 {
-            if let Some(child) = self.get(saved, version, level - 1, cx * 2 + (k & 1), cz * 2 + (k >> 1)) {
+            if let Some(child) = self.get(saved, fill, version, level - 1, cx * 2 + (k & 1), cz * 2 + (k >> 1)) {
                 if k == 3 {
                     middle = Some(children.len());
                 }
@@ -95,7 +115,7 @@ impl Merged {
             }
         }
         let s = 1 << level;
-        let col = (!children.is_empty()).then(|| Arc::new(merge(&children, middle, cx * s + s / 2, cz * s + s / 2)));
+        let col = (!children.is_empty()).then(|| Arc::new(merge(&children, middle, fill, cx * s + s / 2, cz * s + s / 2)));
         if level < KEPT {
             return col;
         }
@@ -113,7 +133,7 @@ impl Merged {
 
 /// One column for the cell at `x`, `z` from those of its parts that are saved; `middle` is the
 /// part at the cell's middle, whose ground the cell keeps.
-pub(super) fn merge(children: &[Arc<LodColumn>], middle: Option<usize>, x: i32, z: i32) -> LodColumn {
+pub(super) fn merge(children: &[Arc<LodColumn>], middle: Option<usize>, fill: &[f32], x: i32, z: i32) -> LodColumn {
     // The ground: the middle column's, as the one-column draw has it, so the land's height and
     // its top block stay as they were (the highest part's raised whole cells into steps and
     // stood them over the blocks near the player: lu17). Only the builds on it are merged.
@@ -145,7 +165,11 @@ pub(super) fn merge(children: &[Arc<LodColumn>], middle: Option<usize>, x: i32, 
             .filter_map(|c| c.spans.iter().find(|s| s.bottom <= lo && s.top >= lo).copied())
             .filter(|s| s.block != 0)
             .collect();
-        let Some(block) = vote(here.iter().map(|s| s.block)) else { continue };
+        let share = |b: u32| fill.get(b as usize).copied().unwrap_or(1.0);
+        if here.iter().map(|s| share(s.block)).sum::<f32>() < MIN_FILL {
+            continue;
+        }
+        let Some(block) = vote(here.iter().map(|s| s.block), share) else { continue };
         // The brightest of the parts that have it: a cell shows its outside, and an inside part's
         // dark light on a whole cell's face drew a castle's walls in dark patches (lu17).
         let light = here.iter().filter(|s| s.block == block).fold(0, |l, s| brighter(l, s.light));
@@ -168,17 +192,24 @@ pub(super) fn merge(children: &[Arc<LodColumn>], middle: Option<usize>, x: i32, 
     LodColumn { x, z, y, top, under, light, spans, removed_scatter }
 }
 
-/// The block most of them are, the first of them on a tie; none if all are air.
-fn vote(blocks: impl Iterator<Item = u32>) -> Option<u32> {
-    let mut counts: Vec<(u32, usize)> = Vec::with_capacity(4);
+/// The block that fills most of them (each part counted by how much of its block it fills, so a
+/// vine or torch loses to the leaves or wall beside it), the first of them on a tie; none if all
+/// are air.
+fn vote(blocks: impl Iterator<Item = u32>, share: impl Fn(u32) -> f32) -> Option<u32> {
+    let mut counts: Vec<(u32, f32)> = Vec::with_capacity(4);
     for b in blocks.filter(|&b| b != 0) {
         match counts.iter_mut().find(|(k, _)| *k == b) {
-            Some((_, n)) => *n += 1,
-            None => counts.push((b, 1)),
+            Some((_, n)) => *n += share(b),
+            None => counts.push((b, share(b))),
         }
     }
-    // `max_by_key` keeps the last of equals: reversed, the first seen wins a tie.
-    counts.iter().rev().max_by_key(|(_, n)| *n).map(|(b, _)| *b)
+    let mut best: Option<(u32, f32)> = None;
+    for &(b, n) in &counts {
+        if best.is_none_or(|(_, m)| n > m) {
+            best = Some((b, n));
+        }
+    }
+    best.map(|(b, _)| b)
 }
 
 #[cfg(test)]
@@ -209,7 +240,7 @@ mod tests {
             }
         }
         let merged = Merged::default();
-        let cell = merged.get(&saved, 0, 2, 0, 0).unwrap();
+        let cell = merged.get(&saved, &[], 0, 2, 0, 0).unwrap();
         assert_eq!(cell.spans, vec![Span { bottom: 65, top: 80, block: 7, light: 0 }]);
         assert_eq!((cell.x, cell.z, cell.y), (2, 2, 64));
     }
@@ -220,14 +251,14 @@ mod tests {
         let b = col(1, 0, 64, &[(65, 70, 6)]);
         let c = col(0, 1, 64, &[(65, 70, 6)]);
         let d = col(1, 1, 64, &[]);
-        let m = merge(&[a, b, c, d], Some(3), 1, 1);
+        let m = merge(&[a, b, c, d], Some(3), &[], 1, 1);
         assert_eq!(m.spans, vec![Span { bottom: 65, top: 70, block: 6, light: 0 }]);
     }
 
     #[test]
     fn too_many_spans_close_the_smallest_gaps() {
         let spans: Vec<(i32, i32, u32)> = (0..12).map(|k| (70 + k * 3, 70 + k * 3, 9)).collect();
-        let m = merge(&[col(0, 0, 64, &spans)], Some(0), 0, 0);
+        let m = merge(&[col(0, 0, 64, &spans)], Some(0), &[], 0, 0);
         assert!(m.spans.len() <= MAX_SPANS);
         assert_eq!((m.spans[0].bottom, m.spans.last().unwrap().top), (70, 70 + 11 * 3));
     }
@@ -239,9 +270,22 @@ mod tests {
         let merged = Merged::default();
         merged.forget(0, 0, 5, 4);
         // A job with columns from version 4 makes the cell but does not keep it.
-        assert!(merged.get(&saved, 4, 2, 0, 0).is_some());
+        assert!(merged.get(&saved, &[], 4, 2, 0, 0).is_some());
         assert!(matches!(shard(&merged.cells, (2, 0, 0)).get(&(2, 0, 0)), Some(Entry::Stale(5))));
-        merged.get(&saved, 5, 2, 0, 0);
+        merged.get(&saved, &[], 5, 2, 0, 0);
         assert!(matches!(shard(&merged.cells, (2, 0, 0)).get(&(2, 0, 0)), Some(Entry::Made(Some(_)))));
+    }
+
+    #[test]
+    fn a_torch_alone_is_not_a_cell_and_a_vine_loses_to_leaves() {
+        // Block 4 a torch (a twentieth of its block), 5 a vine (flat), 6 leaves.
+        let fill = [0.0, 1.0, 1.0, 1.0, 0.05, 0.0, 1.0];
+        let torch = merge(&[col(0, 0, 64, &[(65, 65, 4)]), col(1, 0, 64, &[]), col(0, 1, 64, &[]), col(1, 1, 64, &[])], Some(3), &fill, 1, 1);
+        assert!(torch.spans.is_empty());
+        let a = col(0, 0, 64, &[(70, 72, 5)]);
+        let b = col(1, 0, 64, &[(70, 72, 5)]);
+        let c = col(0, 1, 64, &[(70, 72, 6)]);
+        let canopy = merge(&[a, b, c, col(1, 1, 64, &[])], Some(3), &fill, 1, 1);
+        assert_eq!(canopy.spans, vec![Span { bottom: 70, top: 72, block: 6, light: 0 }]);
     }
 }
