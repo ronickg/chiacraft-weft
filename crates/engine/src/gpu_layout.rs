@@ -1789,6 +1789,11 @@ struct RtHit {
     tv: vec3<f32>,
 }
 
+// chiacraft: set by a pack (base's `look_pt_glass_remix`) before it traces: a translucent record that
+// isn't tinted (stained glass, ice; not water) stops no ray and lets the sun and the moon through
+// whole, as RTX Remix's thick translucent glass (its shadow rays pass thick media at 1,
+// `visibility.slangh`). False as made: the pane's frame is hit and it colours the light.
+var<private> RT_GLASS_CLEAR: bool = false;
 fn rt_miss() -> RtHit {
     return RtHit(false, 0.0, vec3(0.0), vec3(0.0), vec3(0.0, 1.0, 0.0), vec4(0.0), vec4(0.0), 0u, 0u, false, false, false, 0xFFFFFFFFu, vec2(0.0), vec3(1.0, 0.0, 0.0), vec3(0.0, 1.0, 0.0));
 }
@@ -1821,6 +1826,11 @@ fn rt_sun_soft(rel: vec3<f32>, n: vec3<f32>, l: vec3<f32>, plant: bool, radius: 
 const RT_SUN: &str = "
 enable wgpu_ray_query;
 const RT_ALPHA_MIP: f32 = 2.0;
+// chiacraft: set by a pack (base's `look_pt_glass_remix`) before it traces: a translucent record that
+// isn't tinted (stained glass, ice; not water) stops no ray and lets the sun and the moon through
+// whole, as RTX Remix's thick translucent glass (its shadow rays pass thick media at 1,
+// `visibility.slangh`). False as made: the pane's frame is hit and it colours the light.
+var<private> RT_GLASS_CLEAR: bool = false;
 @group(1) @binding(30) var rt_scene: acceleration_structure;
 @group(1) @binding(31) var<storage, read> rt_inst: array<vec4<u32>>;
 @group(1) @binding(32) var<storage, read> rt_records: array<u32>;
@@ -2055,7 +2065,7 @@ fn rt_seen_through(rel: vec3<f32>, dir: vec3<f32>, t_max: f32, mask: u32) -> boo
         }
         let rec = row.w + h.primitive_index / 2u;
         let texel = rt_texel(row.x, row.z, rec, h.primitive_index % 2u, h.barycentrics);
-        if texel.c.a >= 0.5 || (rec >= row.y && texel.tinted) {
+        if !(RT_GLASS_CLEAR && rec >= row.y && !texel.tinted) && (texel.c.a >= 0.5 || (rec >= row.y && texel.tinted)) {
             rayQueryConfirmIntersection(&rq);
         }
     }
@@ -2081,7 +2091,7 @@ fn rt_hit_mask(rel: vec3<f32>, dir: vec3<f32>, t_max: f32, blur: f32, mask: u32)
         let rec = row.w + h.primitive_index / 2u;
         let texel = rt_texel(row.x, row.z, rec, h.primitive_index % 2u, h.barycentrics);
         // A clear pane is seen through (a skylight shows the sky), its frame and water are hit.
-        if texel.c.a >= 0.5 || (rec >= row.y && texel.tinted) {
+        if !(RT_GLASS_CLEAR && rec >= row.y && !texel.tinted) && (texel.c.a >= 0.5 || (rec >= row.y && texel.tinted)) {
             rayQueryConfirmIntersection(&rq);
         }
     }
@@ -2192,7 +2202,7 @@ fn rt_sun(rel: vec3<f32>, n: vec3<f32>, l: vec3<f32>, plant: bool) -> vec3<f32> 
         let texel = rt_texel(row.x, row.z, rec, h.primitive_index % 2u, h.barycentrics);
         if rec >= row.y {
             // Translucent: water and tinted panes let it through; stained glass colours it.
-            if !texel.tinted {
+            if !texel.tinted && !RT_GLASS_CLEAR {
                 through *= mix(vec3(1.0), texel.c.rgb, texel.c.a);
                 if max(through.r, max(through.g, through.b)) < 0.02 {
                     rayQueryConfirmIntersection(&rq);

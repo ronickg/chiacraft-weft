@@ -504,6 +504,34 @@ const OPT_REMIX_UNITS: u32 = 82u;
 fn remix_grade() -> bool {
     return bliss_chain() && fantasy_opt(OPT_REMIX_GRADE) > 0.5;
 }
+// RTX Remix's stained glass (`base:look_pt_glass_remix`, option 140, 0 as made): thick near-clear
+// glass, the values from the Minecraft mod's source (NVIDIAGameWorks/rtx-remix-minecraft, Apache-2.0;
+// read, none of its code copied): every block on vanilla's translucent layer gets the atlas
+// translucent material (BlockTextureManager.java:634-653), refractive index 1.52, transmittance 0.97
+// over 0.35 of a block (thick, not thin-walled: 0.97^(1/0.35) = 0.917 a block, neutral), no diffuse
+// layer; the texture's colour and alpha never reach it. Its shadow rays pass thick media at 1 (Remix's
+// `visibility.slangh`). So a pane shows what lies behind at (1-F)^2 x 0.917 per block crossed and its
+// ~4% Fresnel reflection: `glass_remix_t`; the rays pass it whole (`RT_GLASS_CLEAR`, the engine's
+// prelude). Plain glass keeps its diffuse frame in Remix too, and is a cutout here: untouched.
+const OPT_PT_GLASS_REMIX: u32 = 140u;
+const GLASS_REMIX_IOR: f32 = 1.52;
+const GLASS_REMIX_PER_BLOCK: f32 = 0.917;
+fn glass_remix() -> bool {
+    return fantasy_opt(OPT_PT_GLASS_REMIX) > 0.0;
+}
+// Schlick's Fresnel from the glass's index (f0 0.043) at the cosine `ndv`.
+fn glass_remix_f(ndv: f32) -> f32 {
+    let f0 = pow((GLASS_REMIX_IOR - 1.0) / (GLASS_REMIX_IOR + 1.0), 2.0);
+    return f0 + (1.0 - f0) * pow(1.0 - clamp(ndv, 0.0, 1.0), 5.0);
+}
+// What one block of it lets through, seen at the cosine `ndv`: in and out of its two faces (the
+// faces between glass blocks and the far one aren't drawn) and the medium over the refracted path.
+fn glass_remix_t(ndv: f32) -> f32 {
+    let f = glass_remix_f(ndv);
+    let s = sqrt(max(1.0 - ndv * ndv, 0.0)) / GLASS_REMIX_IOR;
+    let cos_in = sqrt(max(1.0 - s * s, 1e-4));
+    return (1.0 - f) * (1.0 - f) * pow(GLASS_REMIX_PER_BLOCK, 1.0 / cos_in);
+}
 // The sun's colour under the Remix grade (`base:look_remix_sun`, remix-gap row 45; 0 as made): the
 // demo runs Remix's atmosphere off (demo_rtx.conf), its sun the game's white light, and its stone
 // reads grey in sun (linear r/g 1.00, b/g 1.02 on the nave's stone bricks) and blue in shade (b/g

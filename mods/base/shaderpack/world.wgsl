@@ -473,6 +473,7 @@ fn pt_takes(in: VOut) -> bool {
         PT_TAKES = 0;
         if d > 1e-3 && d <= PT_REACH_WORLD {
             // From the near plane, as `cs_trace`'s own test (a face through the eye is clipped).
+            RT_GLASS_CLEAR = glass_remix();
             if !rt_seen_through(in.rel / d * 0.05, in.rel / d, d * 1.02 + 0.15, 3u) {
                 PT_TAKES = 1;
             }
@@ -576,6 +577,7 @@ fn sun_shadow_near(in: VOut, n: vec3<f32>) -> f32 {
     if pt_takes(in) {
         return cover;
     }
+    RT_GLASS_CLEAR = glass_remix();
     let t = rt_sun_soft(in.rel, n, light_dir(), in.kind.z != 0u, SUN_CONE, in.clip.xy, scene.rt.z > 0.5);
     let traced = min(dot(t, vec3(1.0 / 3.0)), cover) * models_shadow(in.rel, n) * cloud_shadow(in.rel);
     let fade = smoothstep(RT_REACH * 0.8, RT_REACH, in.dist);
@@ -1413,6 +1415,7 @@ fn traced_view(rel: vec3<f32>, r_in: vec3<f32>, blur: f32, cone: f32, px: vec2<f
     if r.y < 0.0 && r_in.y >= 0.0 {
         r = r_in;
     }
+    RT_GLASS_CLEAR = glass_remix();
     let h = rt_hit(rel, r, 384.0, blur);
     if !h.hit {
         return sky_color(r);
@@ -1950,6 +1953,7 @@ fn water(in: VOut, albedo: vec4<f32>, see_through: bool) -> WaterLit {
     // Traced (`core:rt_shadows`): the water's surface everywhere, as the land.
     if scene.rt.x > 0.5 && in.dist < RT_REACH {
         let up = vec3(0.0, 1.0, 0.0);
+        RT_GLASS_CLEAR = glass_remix();
         let traced = vec2(dot(rt_sun_soft(in.rel, up, light_dir(), false, SUN_CONE, in.clip.xy, scene.rt.z > 0.5), vec3(1.0 / 3.0)) * models_shadow(in.rel, up), 1.0);
         near_map = mix(traced, near_map, smoothstep(RT_REACH * 0.8, RT_REACH, in.dist));
     }
@@ -2434,6 +2438,26 @@ fn glass_lit(in: VOut, albedo: vec4<f32>, glass: bool) -> vec4<f32> {
     }
     return vec4(l.rgb, a);
 }
+// `glass_remix` (option 140): no lit layer and no tint. What lies behind shows at the block's
+// transmission T (the blend's 1 - alpha), and the pane adds only its Fresnel reflection of the sky
+// (dimmed under cover as the water's) and the sun's glint: alpha 1 - T, colour that reflection / alpha.
+fn glass_remix_lit(in: VOut) -> vec4<f32> {
+    var n = normalize(in.normal);
+    let v = -normalize(in.rel);
+    if dot(n, v) < 0.0 {
+        n = -n;
+    }
+    let ndv = clamp(dot(n, v), 0.0, 1.0);
+    let f = glass_remix_f(ndv);
+    let r = reflect(-v, n);
+    sky_seen = 1.0;
+    let refl = water_sky(true, normalize(vec3(r.x, max(r.y, 0.03), r.z))) * water_sky_gate(in.light.x);
+    sky_seen = 0.0;
+    let sh = shadow_at(in.rel, n);
+    let glint = bliss_water_glint(n, v, mix(1.0, sh.x, sh.y) * cloud_shadow(in.rel));
+    let a = max(1.0 - glass_remix_t(ndv), 1e-3);
+    return vec4(display(haze_lit((refl * f + glint) / a, in.rel, in.light.x)), a);
+}
 fn translucent(in: VOut) -> vec4<f32> {
     if scene.rt.x > 2.5 {
         return plain_translucent(in);
@@ -2447,6 +2471,9 @@ fn translucent(in: VOut) -> vec4<f32> {
     // (One copy of the glass's lighting for glass and `water_plain`'s water: two made the shader
     // much slower to compile.)
     let is_water = in.kind.x == TINT_WATER;
+    if !is_water && glass_remix() {
+        return glass_remix_lit(in);
+    }
     if is_water && !water_plain(in) {
         let wl = water(in, albedo, true);
         pre = wl.pre;

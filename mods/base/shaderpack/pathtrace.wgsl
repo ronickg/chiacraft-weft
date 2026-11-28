@@ -1513,6 +1513,7 @@ fn cs_trace(@builtin(global_invocation_id) id: vec3<u32>) {
         return;
     }
     let at = (id.y * pt.size.x + id.x) * 3u;
+    RT_GLASS_CLEAR = glass_remix();
     // No lamp kept here unless the lamps' light below keeps one (`pt_block_direct`).
     pt_res[id.y * pt.size.x + id.x] = vec4(0u);
     pt_out[at] = vec4(0.0);
