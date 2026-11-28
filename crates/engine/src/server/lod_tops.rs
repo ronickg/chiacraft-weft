@@ -132,7 +132,7 @@ impl Default for Checks {
 const MAX_RUNS: usize = 6;
 /// Spans sent for one column, the highest of them.
 const MAX_SPANS: usize = 8;
-const MAGIC: &[u8] = b"LOD5";
+const MAGIC: &[u8] = b"LOD6";
 
 /// A dimension's saved cubes' runs, by cube column then cube height.
 #[derive(Default)]
@@ -230,6 +230,17 @@ pub(crate) fn impostor_block(c: &Content, s: u32) -> bool {
 }
 
 /// Each channel the brighter of the two.
+/// chiacraft (lod-ab, lu29): a column's biome rides in the top byte of its runs' and ground's
+/// light (block light fills the low three): biome + 1, 0 for none saved or one past 254. Distant
+/// tiles tint by it instead of the formula's biome, which an imported world's land doesn't follow
+/// (its far jungle leaves came out the formula's savanna brown, read as bare trunks).
+pub const BIOME_SHIFT: u32 = 24;
+
+/// The biome a column's light carries (`BIOME_SHIFT`), if any.
+pub fn light_biome(light: u32) -> Option<u16> {
+    (light >> BIOME_SHIFT).checked_sub(1).map(|b| b as u16)
+}
+
 pub(crate) fn brighter(a: u32, b: u32) -> u32 {
     (0..24)
         .step_by(8)
@@ -264,6 +275,12 @@ fn tops_of(c: &Content, cube: &Cube, around: &Around) -> CubeTops {
     for z in 0..16 {
         for x in 0..16 {
             at[z * 16 + x] = runs.len() as u16;
+            let biome = cube
+                .biomes
+                .as_ref()
+                .map(|b| b[z * 16 + x] as u32)
+                .filter(|&b| b < 255)
+                .map_or(0, |b| (b + 1) << BIOME_SHIFT);
             let mut column: Vec<Span> = Vec::new();
             let mut y = 0;
             while y < 16 {
@@ -276,7 +293,7 @@ fn tops_of(c: &Content, cube: &Cube, around: &Around) -> CubeTops {
                 while y < 16 && cube.get(index(x, y, z)) == s {
                     y += 1;
                 }
-                column.push(Span { bottom: lo as i32, top: y as i32 - 1, block: s, light: light_by(cube, around, x, z, lo, y - 1) });
+                column.push(Span { bottom: lo as i32, top: y as i32 - 1, block: s, light: light_by(cube, around, x, z, lo, y - 1) | biome });
             }
             runs.extend_from_slice(&column[column.len().saturating_sub(MAX_RUNS)..]);
         }
@@ -766,6 +783,10 @@ impl DimTops {
                 y == fy && (top == ftop || ftop == u32::MAX && c.states[top as usize].liquid.is_some())
             };
             let light = here.map_or(0, |h| h.3);
+            // The biome stays with the ground's light only: spans are lit by their low three bytes.
+            for span in &mut spans {
+                span.light &= (1 << BIOME_SHIFT) - 1;
+            }
             let removed_scatter = self.edited_scatter.get(&p).cloned().unwrap_or_default();
             let now = match here.filter(|h| !terrain(h)) {
                 Some((y, top, under, light)) => Some(LodColumn { x, z, y, top, under, light, spans, removed_scatter }),
@@ -1330,7 +1351,7 @@ impl DimTops {
     }
 }
 
-const INDEX_MAGIC: &[u8] = b"LIX2";
+const INDEX_MAGIC: &[u8] = b"LIX3";
 
 /// chiacraft: chunk columns across a region of saved runs and index (`DimTops::write`), and
 /// blocks across it.
