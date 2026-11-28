@@ -48,6 +48,14 @@ pub fn mc_121() -> bool {
     *ON.get_or_init(|| launch_options().contains_key("mc-121"))
 }
 
+/// chiacraft, test only: `--mc-121-blocks`, only the import half of `--mc-121`: a block newer than
+/// Minecraft 1.21.1 comes in as air, as it loads there, and nothing of the look changes (no
+/// `plain()`). For the path-traced pairs against RTX Remix, which runs 1.21.1 and needs the pack.
+pub fn mc_121_blocks() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| mc_121() || launch_options().contains_key("mc-121-blocks"))
+}
+
 /// chiacraft: the plain look, with no shader pack on (or under `--mc-121`), is vanilla's: no rain
 /// veil, no rain mist and no froxel mist, and vanilla 1.21.1's terrain fog where no distant terrain
 /// is drawn (`Client::vanilla_fog`). Ronald, 11-26: "we should be able to like turn off shaders and
