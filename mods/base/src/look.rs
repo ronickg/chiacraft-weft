@@ -223,8 +223,9 @@ pub static LOOK_PT_METAL_DIFFUSE: Config<f32> = Config::named("look_pt_metal_dif
 /// Under path tracing, the lamps light the air (Remix gap row 20, `pt_lamp_air` in the pack's
 /// `pathtrace.wgsl`): an even medium's density per block, each lamp's light scattered toward the eye
 /// from points along the view, shadowed by one ray each, so a brazier glows in the air round it and a
-/// lamp's light shows past what shades it. 0 off (as made): Remix lights such a medium by every
-/// light, the demo's storeroom veiled in its amethyst's purple (d41).
+/// lamp's light shows past what shades it. 0.002 as made (Manager 11-27; d61: it lifts the storeroom's
+/// darks to Remix's, p5 luma 4.1 against 3.8), 0 off: Remix lights such a medium by every light, the
+/// demo's storeroom veiled in its amethyst's purple (d41).
 pub static LOOK_PT_LAMP_AIR: Config<f32> = Config::named("look_pt_lamp_air");
 /// Bliss's soft sun shadows (Variable_Penumbra_Shadows, 1 as made): a blocker search sets each
 /// pixel's filter from 5 to 30 by how far the shadow's caster stands (up to 35 blocks), then 13 taps
@@ -407,7 +408,7 @@ pub fn register(r: &mut Registry) {
     crate::developer::page(r.config(&LOOK_PT_GLOW_REMIX).float(0.0, 0.0, 8192.0));
     crate::developer::page(r.config(&LOOK_PT_GLOW_SAT).float(0.0, 0.0, 4.0));
     crate::developer::page(r.config(&LOOK_PT_METAL_DIFFUSE).float(0.5, 0.0, 1.0));
-    crate::developer::page(r.config(&LOOK_PT_LAMP_AIR).float(0.0, 0.0, 1.0));
+    crate::developer::page(r.config(&LOOK_PT_LAMP_AIR).float(0.002, 0.0, 1.0));
     crate::developer::page(r.config(&LOOK_PCSS).float(1.0, 0.0, 1.0));
     crate::developer::page(r.config(&LOOK_CONTACT_SUN).float(1.0, 0.0, 1.0));
     crate::developer::page(r.config(&LOOK_SSAO).float(0.0, 0.0, 1.0));
