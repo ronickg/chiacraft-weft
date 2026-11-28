@@ -2134,7 +2134,21 @@ impl EntityRenderer {
             // (Our Android hand pass, `Cmd::PassBreak`, went with our Android backend: upstream's
             // came in, Weft sync 11-22.)
             let hand_bob = hand.as_ref().and_then(|h| h.bob);
-            self.draw_own_hand(gpu, list, frame, cam, hand_bob, scene, own, own_first, own_items, &hand_items, boxes.len(), buf, (glow, mats));
+            self.draw_own_hand(
+                gpu,
+                list,
+                frame,
+                cam,
+                hand_bob,
+                scene,
+                own,
+                own_first,
+                own_items,
+                &hand_items,
+                boxes.len(),
+                buf,
+                (glow, mats),
+            );
         }
         self.instances = instances;
     }

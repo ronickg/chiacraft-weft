@@ -4662,7 +4662,11 @@ fn evening_mist_floor(sun: [f32; 4]) -> f32 {
 /// The values of the settings the shader pack reads (`Scene::options`).
 fn pack_options() -> crate::gpu_layout::PackOptions {
     let mut out = crate::gpu_layout::PackOptions::default();
-    for (i, name) in crate::packs::pack_options().iter().enumerate().take(crate::packs::MAX_OPTIONS) {
+    for (i, name) in crate::packs::pack_options()
+        .iter()
+        .enumerate()
+        .take(crate::packs::MAX_OPTIONS)
+    {
         if let Some(id) = crate::config::by_name(name) {
             out.0[i / 4][i % 4] = crate::config::get(id) as f32;
         }

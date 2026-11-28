@@ -323,7 +323,13 @@ mod option_slots {
                 let l = line.trim();
                 let Some(rest) = l.strip_prefix("const OPT_") else { continue };
                 let Some((name, v)) = rest.split_once(": u32 = ") else { continue };
-                let Ok(slot) = v.trim_end_matches(';').trim_end_matches('u').parse::<usize>() else { continue };
+                let Ok(slot) = v
+                    .trim_end_matches(';')
+                    .trim_end_matches('u')
+                    .parse::<usize>()
+                else {
+                    continue;
+                };
                 assert!(slot < super::OPTION_COUNT, "OPT_{name} reads slot {slot}, past OPTIONS' {}", super::OPTION_COUNT);
                 if let Some(other) = seen.insert(slot, name.to_string()) {
                     assert_eq!(other, name, "OPT_{other} and OPT_{name} both read slot {slot}");
