@@ -181,6 +181,30 @@ pub fn register(r: &mut Registry) {
         .set(&GRASS_COVER, vitals::forage::grass_cover("base:swamp").unwrap_or(vitals::forage::GRASS_COVER_ELSE))
         // The Pantanal's acuri palms on the ground above the flood, a few moriches and oaks.
         .set_text(&TREE_KINDS, "base:acuri_palm_log:3 base:moriche_palm_log:1 base:oak_log:1");
+    // Import only (lod-ab 11-28): Minecraft's mangrove swamp and cherry grove, and the swamps'
+    // dark-grass columns, so an imported world keeps their colours (`seasons::mc_foliage`). No
+    // `BiomeRule` lists them, so our worldgen never places them; their own tints are the swamp's
+    // and the forest's.
+    for b in [&MC_SWAMP_DARK, &MC_MANGROVE_SWAMP, &MC_MANGROVE_SWAMP_DARK] {
+        r.biome(b)
+            .set(&CLIMATE, base_api::climate("base:swamp"))
+            .surface("grass", "dirt", 3)
+            .tint(grass, muted(0x6a7039))
+            .tint(foliage, muted(0x6a7039))
+            .tint(&base_api::trees::EVERGREEN, muted(0x6a7039))
+            .tint(&base_api::trees::YELLOW_LEAVES, muted(0x6a7039))
+            .tint(water, 0x617b64)
+            .tag("wet");
+    }
+    r.biome(&MC_CHERRY_GROVE)
+        .set(&CLIMATE, base_api::climate("base:forest"))
+        .surface("grass", "dirt", 3)
+        .tint(grass, muted(0x79c05a))
+        .tint(foliage, muted(0x59ae30))
+        .tint(&base_api::trees::EVERGREEN, muted(0x59ae30))
+        .tint(&base_api::trees::YELLOW_LEAVES, muted(0x59ae30))
+        .tint(water, WATER_TINT)
+        .tag("forest");
     // Rainforest (Ronald, 11-04: "all four"; its look "A + C's giants + some B"), Manaus's terra
     // firme: a canopy at 28-32 of matamatá, andiroba and a few golden ipês, each crown its own
     // colour (`vitals::wild::OWN_COLOURS`); Brazil nuts as the buttressed emergents over it (the
