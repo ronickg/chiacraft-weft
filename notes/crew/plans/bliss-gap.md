@@ -1237,6 +1237,10 @@ Leads from m1, after a look in the region files:
       `base:look_cloud_cut` 1 Bliss (no 0.4 % cut) / 2 as made; `base:look_fog_cloud_span` 1 Bliss (the pre-TAA fog marched
       past a cloud pixel to the land or the sky's 1500) / 2 as made (to the cloud). A/B r2 (noon: made / cut 1 / cut 1 + span 1)
       queued after fx (chain_fs).
+    - **Row 3, sunlit slate's cyan (built 0a164102d; pre-merge 042170586 at slot 99):** `base:mat_sky_bliss` 1 Bliss (a texel
+      mirrors the sky only where F0 (1 - 1.3 r) > 0.01, the sky map at the mirror direction, gate (L - 0.8) x 7, replacing the
+      diffuse by F0 + (1 - F0) Fresnel) / 2 as made (every texel added >= 15 % x Fresnel of the zenith's blue). A/B in the same
+      r2 run: mm26a's slate wall at 10:00, soft clouds on.
     - **rf (11-28): the Bliss half was void.** Iris had shaders off (enableShaders=false in the shared bliss212 instance,
       left by a vanilla run), so it rendered vanilla Minecraft. bliss_run.sh now turns them on in every non-vanilla run and
       records iris.properties with the shots. Rerun chain_fr; the void shots are in rf/bliss_void_vanilla.
