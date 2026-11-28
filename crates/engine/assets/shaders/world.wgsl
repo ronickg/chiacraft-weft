@@ -941,7 +941,7 @@ fn far_lit(in: FarOut) -> vec4<f32> {
     let light = min(vec3(1.0), sky_light + lightning_ground(scene, in.rel, 1.0)) * SHADE[in.dir];
     // Its colour is linear (`TileTerrain::far_description`): in sRGB values times the light.
     let lit = srgb_decode(srgb_encode(in.color.rgb) * light);
-    return vec4(fogged(lit, plain_fog(length(in.rel))), in.color.a);
+    return vec4(fogged(lit, plain_fog(length(in.rel), in.rel)), in.color.a);
 }
 
 @fragment
