@@ -1269,6 +1269,20 @@ Leads from m1, after a look in the region files:
         Noted on both sheets. Tune mist and haze on near land only until lod-ab's far tiles are in.
       - **Noon sun:** ours a crisp disc and wide halo, Bliss's softer inside cloud. Check disc size and bloom alone once the clouds
         match (after rows 2 and 4a).
+    - **rf2 (11-28, 308cbe929 = eef36e6 + notes; "bliss noise: E:" logged, no options dropped; rf2/sheets, posted):**
+      each sheet Bliss | _new / _made | _bn / _fbm2.
+      - **Cloud placement and cover: the noise texture, nothing else.** With Bliss's noises.png (`_bn`, test only) and
+        section 5's clock, all four views put the cumulus, the wisps and the altostratus where Bliss's are: noon's sun sits in
+        the same cloud with the same streak at its left, dawn west has Bliss's two big masses, cathedral Bliss's overcast
+        sheet over the tower. The coast's mist banks follow too, and with them most of the hard dark patch on the near water
+        (the water-shadow row): it softens toward Bliss's even haze. With our procedural noise (`_new`) cover is about a
+        third of Bliss's and in other places; the clock alone doesn't fix it.
+      - **look_cloud_fbm stays 1 (Bliss's method).** `_fbm2` is no closer to Bliss in any view; at noon it grows a large
+        soft blurry mass over the left half (lod-ab's low mass), so 2 stays a test pin.
+      - Next: our own noise to Bliss's statistics. noises.png can't ship (all rights reserved), and placement only matters
+        for A/B work, which `--bliss-noise` covers. What players see is its statistics: per channel histogram and spectrum at
+        the scales the clouds and fog sample. Measure those locally and tune bc_bfk / bc_bf / bc_r (and the fog's
+        density noise) to them; asked the Manager whether that measurement is fine under the licence rules.
     - **bliss-diff round 2 (sections 5-7), built 11-28:**
       - Section 5, cloud placement: `base:look_cloud_clock` 1 Bliss (drift = (time of day + (day mod 100) x 24000) / 6 from the engine's
         new `Scene.sky_event.w`; 2 as made, the whole tick count mod 2^20, ~80 000 blocks off at rf's day ~20) and `base:look_cloud_day`
