@@ -1056,9 +1056,14 @@ fn pom_uv(in: VOut, du: vec2<f32>, dv: vec2<f32>) -> vec2<f32> {
     let tdir = vec2(dot(d, t) / max(dot(t, t), 1e-8), dot(d, b) / max(dot(b, b), 1e-8));
     let span = tdir * depth / max(cos_v, 0.35);
     let lod = mat_lod(in.size, du, dv);
-    // More steps where the ray is long (grazing), Tatarchuk's rule.
+    // More steps where the ray is long (grazing), Tatarchuk's rule, and for the smooth march at
+    // least two a texel it crosses at the mip (up to twice the level's count): a rivet's top
+    // (255 among 116-135 on the iron, half the depth in one texel) is under a texel wide where the
+    // ray skims it, so steps a texel apart caught it in some pixels and missed it in their
+    // neighbours, its edge a saw-tooth (mm8, mm9).
     let top = f32(select(select(16u, 32u, level >= 2u), 64u, level >= 3u));
-    let steps = max(mix(top, top * 0.5, cos_v), 4.0);
+    let texels = length(span * in.size / exp2(lod));
+    let steps = max(max(mix(top, top * 0.5, cos_v), min(2.0 * texels, 2.0 * top)), 4.0);
     let step = 1.0 / steps;
     var f = 0.0;
     var h_prev = 1.0;
@@ -1138,7 +1143,7 @@ fn pom_uv(in: VOut, du: vec2<f32>, dv: vec2<f32>) -> vec2<f32> {
     // saw-tooth, mm8); the crossing then narrowed by halving the last step (3 times, 5 from High)
     // and placed between the two ends by their heights (the secant, from High).
     var st = step;
-    for (var i = 0; i < rolled(64); i++) {
+    for (var i = 0; i < rolled(192); i++) {
         if f < 0.0 {
             break;
         }
