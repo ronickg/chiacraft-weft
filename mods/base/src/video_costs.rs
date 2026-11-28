@@ -81,6 +81,8 @@ const TABLE: &[(&str, f64, f64, f64)] = &[
     // at 1280x720, scaled by the pixels). Only while path tracing runs; nothing without it, which a
     // player's own measuring shows.
     ("pt_denoiser", 1.0, 1.1, f64::NAN),
+    // CPU at start (compiling behind), no frame time.
+    ("rt_prewarm", 1.0, 0.0, f64::NAN),
     // The path tracer's lamps (stage 2, 11-26): their own light, at the bounce's surface too, and
     // their draws reused. All three together measured on the 3060 laptop at 1080p (cold
     // blocklight_ab, s2o, dev d559e063f against 5ef3e4f0b): pt_trace +1.46 ms in the cave
