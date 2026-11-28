@@ -286,7 +286,7 @@ fn fs_bloom_up(in: VOut) -> @location(0) vec4<f32> {
 // The exposure: how bright the view is, as the geometric mean of its luma (a dark forest floor and
 // a bright sky both count, neither swamps), from the pyramid's narrowest level, the middle weighed
 // most, eased over time as the eye does: toward brighter in under a second, toward darker over a
-// few. r the eased log of it, g the mean itself; last frame's in `low` - 1, the seconds since in
+// few. r the eased log of it (a what r's half float lost), g the mean itself; last frame's in `low` - 1, the seconds since in
 // `strength`, `spare` 1 when there is no last frame.
 @fragment
 fn fs_exposure(in: VOut) -> @location(0) vec4<f32> {
@@ -321,7 +321,12 @@ fn fs_exposure(in: VOut) -> @location(0) vec4<f32> {
         if bliss_chain() && fantasy_opt(OPT_AUTO_EXPOSURE) < 0.5 && last.r == last.r && abs(last.r) < 50.0 && last.g > 0.0 {
             return last;
         }
-        let before = last.r;
+        // The eased log in two halves (r, and what r's half float lost in a): the texel is
+        // Rgba16Float, whose step near the night's -7 is 0.004, and a frame's easing at a few
+        // hundred fps is under half that, so a lone r rounded back to last frame's and the meter
+        // stalled up to a factor 2-3 from the view (the lighthouse at night 2.4x darker come in by
+        // day than by night, d54, gap row 38).
+        let before = last.r + select(0.0, last.a, last.a == last.a && abs(last.a) < 0.01);
         if before == before && abs(before) < 50.0 {
             let tau = select(2.5, 0.8, now > before);
             eased = mix(before, now, 1.0 - exp(-pass_.strength / tau));
@@ -331,7 +336,8 @@ fn fs_exposure(in: VOut) -> @location(0) vec4<f32> {
             rod = mix(last.b, rod, 1.0 - exp(-pass_.strength / 1.1));
         }
     }
-    return vec4(eased, exp(eased), clamp(rod, 0.00003051757, 65000.0), 1.0);
+    let hi = unpack2x16float(pack2x16float(vec2(eased, 0.0))).x;
+    return vec4(hi, exp(eased), clamp(rod, 0.00003051757, 65000.0), eased - hi);
 }
 
 // How much brighter or darker the view is taken for how bright it is (`mean`, the exposure's luma):
