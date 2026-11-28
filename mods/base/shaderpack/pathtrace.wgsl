@@ -676,6 +676,16 @@ fn pt_glow_level(word: u32) -> f32 {
     let e = f32(max((word >> 18u) & 15u, max((word >> 22u) & 15u, (word >> 26u) & 15u)));
     return pow(e / 15.0, k);
 }
+// `base:look_pt_own_strength`: under `look_pt_glow_remix`, the strength a lamp's own block is lit
+// by, in place of its `light_strength` (0 as made: its own). Remix draws an emitter's surface from
+// its material and the light it throws apart; ours took both from the strength, so the campfire's
+// light at 1.25 (its glow on the nave's pillar at Remix's level) halved its flame (206 -> 115
+// bright pixels, d99; remix-gap row 44). Option 101.
+const OPT_PT_OWN_STRENGTH: u32 = 101u;
+fn pt_own_strength(s: f32) -> f32 {
+    let k = fantasy_opt(OPT_PT_OWN_STRENGTH);
+    return select(s, k, k > 0.0 && pt_glow_remix() > 0.0);
+}
 fn pt_glow_sat(c: vec3<f32>) -> vec3<f32> {
     let k = max(fantasy_opt(OPT_PT_GLOW_SAT), 0.0);
     let w = vec3(0.2126, 0.7152, 0.0722);
@@ -1070,7 +1080,7 @@ fn pt_block_direct(world: vec3<f32>, rel: vec3<f32>, n: vec3<f32>, ng: vec3<f32>
     let at_d = clamp(max(level.r, max(level.g, level.b)) - 1.0, 1.0, PT_NEE_AT);
     let one_off = pt_lamp_hue(pt_nee_one_off(l, world, rel), l, y.tex);
     if all(lp == vec3<i32>(floor(world - ng * 0.5))) {
-        return vec4(pt_nee_cap(one_off * chosen_s * PT_NEE_HOT * ris * pt.emissive), 1.0);
+        return vec4(pt_nee_cap(one_off * pt_own_strength(y.strength) * fade * PT_NEE_HOT * ris * pt.emissive), 1.0);
     }
     // A point on the light, a new one each frame (as `pt_block_visibility`), and one shadow ray.
     let jit = vec3(pt_rand(px, 40u).xy, pt_rand(px, 48u).x) * 2.0 - 1.0;
