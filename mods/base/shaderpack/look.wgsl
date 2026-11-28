@@ -501,8 +501,8 @@ fn remix_grade() -> bool {
 // and the shade it lights turn bluer. 3: as 1, and the sky's light on the land (`land_ambient`) at
 // `REMIX_SKY_CHROMA` of its colour, its brightness kept (d63: at 1 the nave's shade read b/g 1.79
 // against Remix's 1.29, the warm bounces that had hidden our sky fill's blue gone; Remix lights its
-// shade from its blue-grey sky box). 4: as 3, and the air's scatter grey (`fog_march_parts`'s
-// Rayleigh at its luma, in and out): d64-d65, the shade went bluer with distance in every traced
+// shade from its blue-grey sky box). 4: as 3, and the air's scatter at `REMIX_SKY_CHROMA` of its colour
+// (`fog_march_parts`'s Rayleigh, in and out; grey in d66 made the shade a little warm): d64-d65, the shade went bluer with distance in every traced
 // view, b/g 1.20 near to 2.37 past 70 blocks against Remix's 0.99 to 1.17, the air's blue veil
 // over the dark stone; Remix's atmosphere is off. 0 or without the Remix grade: as before.
 const REMIX_SKY_CHROMA: f32 = 0.4;
@@ -3604,8 +3604,10 @@ fn fog_march_parts(dir: vec3<f32>, span: f32, jitter: f32, sun: vec3<f32>, sky_f
     // In a cave the fog is gone and the air's light with it (Bliss's inACave on its fog's density and
     // its Atmosphere term; the air still dims what lies behind).
     let open = 1.0 - cave_k();
-    // `base:look_remix_sun` 4: the air's Rayleigh grey, its brightness kept (the demo's air has no blue).
-    let rayleigh = select(ATM_RAYLEIGH, vec3(luma(ATM_RAYLEIGH)), remix_sun() > 3.5);
+    // `base:look_remix_sun` 4: the air's Rayleigh at `REMIX_SKY_CHROMA` of its colour, its brightness kept
+    // (d66: grey, the shade came out a little warm, b/g 0.90, where Remix's keeps some blue, 1.29).
+    let ray_grey = vec3(luma(ATM_RAYLEIGH));
+    let rayleigh = select(ATM_RAYLEIGH, ray_grey + (ATM_RAYLEIGH - ray_grey) * REMIX_SKY_CHROMA, remix_sun() > 3.5);
     for (var i = 0u; i < rolled_u(n); i++) {
         let u = (f32(i) + jitter) / f32(n);
         let t = span * (pow(e, u) - 1.0) / (e - 1.0);
