@@ -6162,6 +6162,8 @@ pub mod client_flags {
     pub const MUSIC: u32 = 2048;
     /// Single player stands still: an open screen pauses it.
     pub const PAUSED: u32 = 4096;
+    /// chiacraft: every far (LOD) tile the view wants is made, none being made again.
+    pub const LOD_SETTLED: u32 = 8192;
 }
 
 /// What a client callback can see of the local client, filled by `Host::client_state`.

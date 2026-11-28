@@ -144,6 +144,7 @@ const COMMANDS: &[&str] = &[
     "aim_block",
     "live",
     "reload_pack",
+    "lod_settled",
 ];
 /// Commands that mean nothing without an argument.
 const NEED_ARGS: &[&str] = &[
@@ -492,6 +493,22 @@ async fn run_lines(t: T, src: String) -> R {
                     s.inserted,
                     s.insert_us
                 );
+            }
+            // `lod_settled [secs]`: waits, up to secs (default 120), until every far tile the
+            // view wants is made, and logs how long that took; past the limit it logs so and goes
+            // on (chiacraft, lod-ab: shots independent of the PC's load).
+            "lod_settled" => {
+                let limit = Duration::from_secs_f32(num(0, 120.0));
+                let from = std::time::Instant::now();
+                while !t.flag(cf::LOD_SETTLED) && from.elapsed() < limit {
+                    t.frames(1).await?;
+                }
+                let took = from.elapsed().as_secs_f32();
+                if t.flag(cf::LOD_SETTLED) {
+                    weft_sdk::info!("script: lod settled after {took:.2} s");
+                } else {
+                    weft_sdk::info!("script: lod NOT settled after {took:.2} s (limit)");
+                }
             }
             "press" => t.hold(rest, 0.0),
             // Holds for its seconds before the next line, unless `nowait` (then the next lines run

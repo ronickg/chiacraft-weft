@@ -1382,6 +1382,13 @@ fn add_cells(
     }
 }
 
+static LOD_SETTLED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// chiacraft: every far tile the view wants is made, none waiting to be made again.
+pub fn settled() -> bool {
+    LOD_SETTLED.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 /// chiacraft (lod-ab): how long tiles' columns took, merged and not, logged every 10 s at most.
 fn tile_columns_timed(cells: bool, took: Duration) {
     use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
@@ -1985,6 +1992,16 @@ impl Lod {
                 self.frontier.len(), self.frontier.iter().map(|k| k.level).min(), self.zoom_only.iter().filter(|k| self.ready.contains_key(k)).count(),
                 self.frontier.iter().filter(|key| self.ready.get(key).is_some_and(|t| t.far)).count());
         }
+        // chiacraft (lod-ab): every far tile the view wants is made and none is being remade
+        // (`settled`, testkit's `lod_settled`: shots wait for it, not for luck with the load).
+        let floor = self.memory_min_level.min(self.max_level);
+        LOD_SETTLED.store(
+            self.terrain.is_some()
+                && self.pending.is_empty()
+                && self.stale.is_empty()
+                && self.wanted.iter().all(|k| k.level < floor || self.ready.contains_key(k)),
+            std::sync::atomic::Ordering::Relaxed,
+        );
         if changed || self.hidden != hidden {
             render.invalidate_lod_sun();
             render.lod_shadow_tiles.clear();
