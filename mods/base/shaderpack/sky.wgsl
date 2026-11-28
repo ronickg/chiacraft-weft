@@ -1721,7 +1721,7 @@ fn fs_frame_look(in: CloudOut) -> @location(0) vec4<f32> {
                 var clear = vec3(0.0);
                 for (var i = 0; i < 9; i++) {
                     if i == ATM_MEAN_SKIP { continue; }
-                    let dir = atm_mean_dir(i, sun);
+                    let dir = atm_mean_look(i, sun);
                     let a = atm_march(dir, sun, moon, sky_k, atm_background(mean), atm_mean_n(), atm_mean_nl());
                     wet[i] = atm_rain(a.light, dir, a.through, mean);
                     clear += wet[i];
@@ -1807,7 +1807,7 @@ fn fs_frame_look(in: CloudOut) -> @location(0) vec4<f32> {
                 var clear = vec3(0.0);
                 for (var i = 0; i < 9; i++) {
                     if i == ATM_MEAN_SKIP { continue; }
-                    let dir = atm_mean_dir(i, sun);
+                    let dir = atm_mean_look(i, sun);
                     let a = atm_march(dir, sun, moon, sky_k, atm_background(mean), atm_mean_n(), atm_mean_nl());
                     clear += atm_rain(a.light, dir, a.through, mean);
                 }
@@ -1833,7 +1833,7 @@ fn fs_frame_look(in: CloudOut) -> @location(0) vec4<f32> {
                 var clear = vec3(0.0);
                 for (var i = 0; i < 9; i++) {
                     if i == ATM_MEAN_SKIP { continue; }
-                    let dir = atm_mean_dir(i, sun);
+                    let dir = atm_mean_look(i, sun);
                     let a = atm_march(dir, sun, moon, sky_k, atm_background(mean), atm_mean_n(), atm_mean_nl());
                     clear += atm_rain(a.light, dir, a.through, mean);
                 }
