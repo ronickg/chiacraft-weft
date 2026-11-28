@@ -532,6 +532,10 @@ fn atm_sphere(o: vec3<f32>, d: vec3<f32>, r: f32) -> vec2<f32> {
 }
 // The optical depth from `o` toward `d` to the air's top, in `n` steps.
 fn atm_toward(o: vec3<f32>, d: vec3<f32>, n: i32) -> vec3<f32> {
+    return atm_toward_at(o, d, n, 0.5);
+}
+// The same, each step's air taken `at` of the way along it (0.5 the middle).
+fn atm_toward_at(o: vec3<f32>, d: vec3<f32>, n: i32, at: f32) -> vec3<f32> {
     let far = atm_sphere(o, d, ATM_TOP).y;
     if far <= 0.0 {
         return vec3(0.0);
@@ -539,9 +543,43 @@ fn atm_toward(o: vec3<f32>, d: vec3<f32>, n: i32) -> vec3<f32> {
     let step = far / f32(n);
     var od = vec3(0.0);
     for (var i = 0; i < rolled(n); i++) {
-        od += atm_extinction(atm_density(length(o + d * (f32(i) + 0.5) * step) - ATM_GROUND)) * step;
+        od += atm_extinction(atm_density(length(o + d * (f32(i) + at) * step) - ATM_GROUND)) * step;
     }
     return od;
+}
+// Bliss's march as its code runs it (`base:look_atm_bliss`, 1 as made, 2 ours before; hz, 11-28:
+// our bare dome at dawn west, haze 0 and clouds off, was 1.8-2.1x darker on the screen than Bliss's
+// at the same hue). Ours had taken its sums as an integrator should; its own (ROBOBO_sky.glsl,
+// deferred.fsh, deferred.vsh, method only) differ in four ways, each brightening its sky:
+//  - each of the 10 steps takes its air at the step's start, nudged 0.34 x blue noise (0.17 on
+//    average) along it (`ATM_STEP_AT`), not at its middle: the first step's air is the ground's
+//    over a tenth of the path;
+//  - the ray toward the sun runs along sun x 0.5 + 0.1 unnormalized, its length found as for a unit
+//    ray (`atm_toward`'s sphere), so a shorter, thinner path;
+//  - its map's texel at v looks along cartToSphere's (sin(pi v) round, 2 v - 1 up), not unit length
+//    (0.87 at 30°), which the march takes as is: more air per step, the phase less peaked
+//    (`atm_map_vec`, and the average's nine looks unnormalized);
+//  - the light scattered more than once is lit by averageSkyCol x 2000 = 0.75 x the raw average
+//    (1.5 x the stored / 150, the stored raw / 4000 x 150) for every look, not 0.005: our 0.005 had
+//    been fitted (am, 11-27) to its average's hue on our midpoint march.
+// Offline (bmarch.py) its port gives Bliss's measured dawn average (ccap4) 0.81 : 1 : 0.93 against
+// 0.80 : 1 : 0.93 at 0.9x its level (ours had 0.82 : 1 : 0.93 at 0.68x), and lifts the dawn west
+// dome 1.98 / 1.94 / 1.71x at 50 / 30 / 10° up, where Bliss's leads ours 2.07 / 1.98 / 1.77x.
+const OPT_ATM_BLISS: u32 = 94u;
+fn atm_bliss() -> bool {
+    return look_opt(OPT_ATM_BLISS, 1.0) < 1.5;
+}
+const ATM_STEP_AT: f32 = 0.17;
+// The look Bliss's sky map marches for the unit look `dir` (its texel at v = 0.5 y + 0.5).
+fn atm_map_vec(dir: vec3<f32>) -> vec3<f32> {
+    if !atm_bliss() {
+        return dir;
+    }
+    let flat = vec2(dir.x, dir.z);
+    let l = length(flat);
+    let h = select(vec2(0.0), flat / max(l, 1e-6), l > 1e-6);
+    let round = cos(dir.y * 1.5707964);
+    return vec3(h.x * round, dir.y, h.y * round);
 }
 // The eye in the march: the camera's height in blocks counted as metres over the ground (Bliss's).
 fn atm_eye() -> vec3<f32> {
@@ -581,13 +619,15 @@ fn atm_march(dir: vec3<f32>, sun: vec3<f32>, moon: vec3<f32>, moon_k: f32, backg
     let low = clamp((1.0 - abs(sun.y)) * 3.0 - clamp(pow(max(sun.y + 0.6, 0.0), 5.0), 0.0, 1.0) * 3.0, 1.0, 1.8);
     let on_ground = exp(-100.0 * pow(max(-5.0 * dir.y + 0.1, 0.0), 2.0));
     let darken = max(0.7 * on_ground + 0.3, clamp(2.0 * sun.y, 0.0, 1.0));
-    let to_sun_dir = normalize(sun * 0.5 + vec3(0.1));
+    let bliss = atm_bliss();
+    let to_sun_dir = select(normalize(sun * 0.5 + vec3(0.1)), sun * 0.5 + vec3(0.1), bliss);
+    let at = select(0.5, ATM_STEP_AT, bliss);
     var through = vec3(1.0);
     var s_sun = vec3(0.0);
     var s_moon = vec3(0.0);
     var s_multi = vec3(0.0);
     for (var i = 0; i < rolled(n); i++) {
-        let p = o + dir * (f32(i) + 0.5) * step;
+        let p = o + dir * (f32(i) + at) * step;
         let d = atm_density(length(p) - ATM_GROUND);
         let ext = atm_extinction(d) * step;
         let kept = exp(-ext);
@@ -629,7 +669,7 @@ fn atm_mean_nl() -> i32 {
 // lean. Its x = 0 samples look along +z (sphereToCarte's lon -pi). Its (0, 0) entry is a NaN
 // normalize: the lookup lands on an unwritten texel and adds 0, so its averages are the other
 // eight's sum / 9 (`ATM_MEAN_SKIP`; ours kept it straight up, the bluest of the nine).
-fn atm_mean_dir(i: i32, sun: vec3<f32>) -> vec3<f32> {
+fn atm_mean_texel(i: i32, sun: vec3<f32>) -> vec3<f32> {
     var s = vec2(0.0, -1.0);
     switch i {
         case 0: { s = vec2(-1.0, -0.3); }
@@ -645,7 +685,14 @@ fn atm_mean_dir(i: i32, sun: vec3<f32>) -> vec3<f32> {
     let n = select(vec2(0.0), normalize(s), dot(s, s) > 0.0);
     let y = clamp(1.0 + n.y * 0.9, -1.0, 1.0);
     let across = select(vec3(0.0, 0.0, 1.0), vec3(sign(n.x), 0.0, 0.0), abs(n.x) > 1e-6);
-    return normalize(vec3(0.0, y, 0.0) + across * cos(y * 1.5707964));
+    return vec3(0.0, y, 0.0) + across * cos(y * 1.5707964);
+}
+fn atm_mean_dir(i: i32, sun: vec3<f32>) -> vec3<f32> {
+    return normalize(atm_mean_texel(i, sun));
+}
+// The look the average's march takes for sample `i`: its texel's own (`atm_map_vec`), or unit.
+fn atm_mean_look(i: i32, sun: vec3<f32>) -> vec3<f32> {
+    return select(atm_mean_dir(i, sun), atm_mean_texel(i, sun), atm_bliss());
 }
 // Bliss's (0, 0) sample, which adds nothing to its averages (`atm_mean_dir`).
 const ATM_MEAN_SKIP: i32 = 1;
@@ -674,7 +721,7 @@ fn atm_mean(sun: vec3<f32>, moon: vec3<f32>, moon_k: f32) -> vec3<f32> {
     var multi = vec3(0.0);
     for (var i = 0; i < rolled(9); i++) {
         if i == ATM_MEAN_SKIP { continue; }
-        let a = atm_march(atm_mean_dir(i, sun), sun, moon, moon_k, ATM_FLOOR, atm_mean_n(), atm_mean_nl());
+        let a = atm_march(atm_mean_look(i, sun), sun, moon, moon_k, ATM_FLOOR, atm_mean_n(), atm_mean_nl());
         sum += a.light;
         multi += a.multi;
     }
@@ -693,8 +740,10 @@ fn atm_mean(sun: vec3<f32>, moon: vec3<f32>, moon_k: f32) -> vec3<f32> {
 // coast_morning / dawn west / cathedral_dawn / noon, its hue the mean's, warm at dawn: 0.8 : 1 : 1,
 // the mean 0.8 : 1 : 0.93; texel (1,37) is skyGroundCol itself). One factor for both gave either a
 // blue dome and average (0.75: 0.54 : 0.74 : 1) or a dark grey cloud shade and fog (0.005: straight
-// down 266x too dim, clk2). `base:look_atm_bg` multiplies the looks' alone.
-const ATM_DOWN_K: f32 = 150.0;
+// down 266x too dim, clk2). `base:look_atm_bg` multiplies the looks' alone. Both were fits to our
+// midpoint march: with Bliss's own (`atm_bliss`, hz 11-28) every look takes its code's 0.75.
+// With Bliss's march (`atm_bliss`) every look takes 0.75, the sky straight down as well.
+const ATM_DOWN_BG: f32 = 0.75;
 fn atm_background(mean: vec3<f32>) -> vec3<f32> {
     return max(atm_multi_k() * look_opt(OPT_ATM_BG, 1.0) * mean, ATM_FLOOR);
 }
@@ -708,7 +757,7 @@ fn atm_background(mean: vec3<f32>) -> vec3<f32> {
 // 0.93 : 0.93 : 1), coast_morning dE 13.6 -> 12.4, cathedral_dawn 12.1 -> 10.9. The sky straight
 // down (the fog's and clouds' sky light, `bc_ground_sky`) is then almost all once-scattered.
 fn atm_multi_k() -> f32 {
-    return 0.005 * look_opt(OPT_ATM_MULTI, 1.0);
+    return select(0.005, 0.75, atm_bliss()) * look_opt(OPT_ATM_MULTI, 1.0);
 }
 // The sky's average as Bliss keeps it in rain: its sky turns toward last frame's average (`atm_rain`,
 // deferred.fsh), and that average is taken over the turned sky (deferred.vsh), so frame by frame it
@@ -723,7 +772,7 @@ fn atm_rain_mean(sun: vec3<f32>, moon: vec3<f32>, moon_k: f32) -> vec3<f32> {
         var sum = vec3(0.0);
         for (var i = 0; i < rolled(9); i++) {
             if i == ATM_MEAN_SKIP { continue; }
-            let dir = atm_mean_dir(i, sun);
+            let dir = atm_mean_look(i, sun);
             let a = atm_march(dir, sun, moon, moon_k, atm_background(m), atm_mean_n(), atm_mean_nl());
             sum += atm_rain(a.light, dir, a.through, m);
         }
@@ -736,7 +785,7 @@ fn atm_sky(dir: vec3<f32>, sun: vec3<f32>, moon: vec3<f32>, moon_k: f32) -> vec3
     if rain_amount() > 0.0 {
         mean = atm_rain_mean(sun, moon, moon_k);
     }
-    let a = atm_march(dir, sun, moon, moon_k, atm_background(mean), 10, 4);
+    let a = atm_march(atm_map_vec(dir), sun, moon, moon_k, atm_background(mean), 10, 4);
     return atm_rain(a.light, dir, a.through, mean);
 }
 // The land's light from the same air (Bliss's deferred.vsh): the sun's 4300 K through the air along
@@ -751,7 +800,9 @@ fn land_sun(sun: vec3<f32>, moon_k: f32) -> vec3<f32> {
     if sun_vis > 1e-5 {
         let o = atm_eye();
         let hit = atm_sphere(o, sun, ATM_GROUND * 0.998).x > 0.0;
-        let t = select(exp(-atm_toward(o, sun, 25)), vec3(0.0), hit);
+        // Bliss's sunColor: its march along the sun (25 steps, noise 0), each step's air at its start.
+        let at = select(0.0, 0.5, look_opt(OPT_LAND_SUN_AT, 1.0) > 1.5);
+        let t = select(exp(-atm_toward_at(o, sun, 25, at)), vec3(0.0), hit);
         return sun_kelvin_linear() * t * LAND_SUN * sun_vis;
     }
     let moon_vis = pow(clamp(-e, 0.0, 0.05) / 0.05, 2.0);
@@ -2719,7 +2770,7 @@ fn bc_clouds(dir: vec3<f32>, far_in: f32, dither: vec2<f32>, sun: vec3<f32>, sky
 // down 0.23 of its average, capture 2), and the noon clouds lit 9x too bright, dawn's flat and grey.
 fn bc_ground_sky(sun: vec3<f32>, moon: vec3<f32>, moon_k: f32, mean: vec3<f32>) -> vec3<f32> {
     let down = vec3(0.0, -1.0, 0.0);
-    let a = atm_march(down, sun, moon, moon_k, max(atm_multi_k() * ATM_DOWN_K * mean, ATM_FLOOR), atm_mean_n(), atm_mean_nl());
+    let a = atm_march(down, sun, moon, moon_k, max(ATM_DOWN_BG * look_opt(OPT_ATM_MULTI, 1.0) * mean, ATM_FLOOR), atm_mean_n(), atm_mean_nl());
     // x `base:look_ground_sky` (a measuring pin, 1 as made; ccap3, 11-28: Bliss's clouds' sky light is
     // 0.075 / 0.059 of their sun at noon / dawn west, ours 0.052 / 0.040 at the old 0.75).
     return atm_rain(a.light, down, a.through, mean) * look_opt(OPT_GROUND_SKY, 1.0);
@@ -3593,6 +3644,10 @@ const OPT_GROUND_SKY: u32 = 92u;
 // `base:look_atm_steps`: 2 marches the sky's average and the sky straight down in the old 4 steps
 // (2 toward the sun) instead of Bliss's 10 (4): a measuring pin (as11-28).
 const OPT_ATM_STEPS: u32 = 93u;
+// `base:look_land_sun_at`: 1 as made, the land's sun through Bliss's sunColor march, each of its 25
+// steps' air at the step's start (calculateAtmosphere(.., 25, 0.0)): at a 22° sun 0.94 : 0.90 : 0.79
+// of the midpoint's; 2 the midpoint (ours before).
+const OPT_LAND_SUN_AT: u32 = 95u;
 const BLISS_SKY_FAR: f32 = 4096.0;
 fn air_sky_on() -> bool {
     return fantasy_opt(OPT_AIR_SKY) > 0.5;
