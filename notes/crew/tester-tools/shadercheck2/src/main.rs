@@ -65,12 +65,29 @@ fn main() {
     let common = rd("crates/engine/assets/shaders/common.wgsl");
     let look = rd("mods/base/shaderpack/look.wgsl");
     let pack = |f: &str| format!("// From vitals::air\nconst MIST_TOP: f32 = 18.0;\n{look}\n{}", rd(&format!("mods/base/shaderpack/{f}")));
+    let read_effects = |kind: &str| -> Vec<(String, String)> {
+        let dir = repo.join(format!("mods/base/assets/shaders/{kind}"));
+        let mut v: Vec<(String, String)> = std::fs::read_dir(&dir)
+            .map(|d| d.flatten().filter_map(|e| {
+                let p = e.path();
+                (p.extension()? == "wgsl").then(|| (format!("base:{}", p.file_stem().unwrap().to_string_lossy()), std::fs::read_to_string(&p).unwrap()))
+            }).collect())
+            .unwrap_or_default();
+        v.sort();
+        v
+    };
+    let (post_fx, post_low_fx) = (read_effects("post"), read_effects("post_low"));
+    let effects = |kind: &str| -> &[(String, String)] { if kind == "post" { &post_fx } else { &post_low_fx } };
     let mut bad = 0;
     let mut check = |label: &str, src: String, hooks: &[&Hook]| {
         if only.as_ref().is_some_and(|o| o != label) {
             return;
         }
-        let parts: Vec<(&Hook, &[(String, String)])> = hooks.iter().map(|h| (*h, &[][..])).collect();
+        // post.wgsl with base's effects (`mods/base/assets/shaders/post*/`) as the game composes it.
+        let parts: Vec<(&Hook, &[(String, String)])> = hooks
+            .iter()
+            .map(|h| (*h, if label.starts_with("post.wgsl") { effects(h.kind) } else { &[][..] }))
+            .collect();
         let shader = match shaders::compose(label, &src, &parts) {
             Ok((shader, _)) => shader,
             Err(e) => {

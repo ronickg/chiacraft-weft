@@ -1512,7 +1512,7 @@ fn mat_at_lod(layer: u32, uv: vec2<f32>, lod: f32, albedo: vec3<f32>) -> Mat {
         return m;
     }
     let si = mat_map[layer * 2u];
-    let ni = mat_map[layer * 2u + 1u] & 0x7fffffffu;
+    let ni = mat_map[layer * 2u + 1u] & 0x3fffffffu;
     if si == 0xffffffffu {
         return m;
     }
@@ -1530,7 +1530,7 @@ fn mat_at_lod(layer: u32, uv: vec2<f32>, lod: f32, albedo: vec3<f32>) -> Mat {
     let b = sp.b * 255.0;
     m.porosity = select(0.0, b / 64.0, b <= 64.5);
     m.sss = select(0.0, (b - 65.0) / 190.0, b > 64.5);
-    if ni != 0x7fffffffu {
+    if ni != 0x3fffffffu {
         let nt = textureSampleLevel(textures[ni], linear_mipped, uv, lod);
         let xy = nt.rg * 2.0 - 1.0;
         m.n = vec3(xy, sqrt(max(1.0 - dot(xy, xy), 0.0)));
@@ -1552,7 +1552,17 @@ fn mat_relief(layer: u32) -> u32 {
         return 0xffffffffu;
     }
     let ni = mat_map[layer * 2u + 1u];
-    return select(0xffffffffu, ni & 0x7fffffffu, ni != 0xffffffffu && (ni & 0x80000000u) != 0u);
+    return select(0xffffffffu, ni & 0x3fffffffu, ni != 0xffffffffu && (ni & 0x80000000u) != 0u);
+}
+
+// Whether `layer`'s height is drawn in steps (pixel-art pits and cracks, not smooth bevels): bit 30
+// of its normal word (`MatMips::stepped`).
+fn mat_stepped(layer: u32) -> bool {
+    if layer * 2u + 1u >= arrayLength(&mat_map) {
+        return false;
+    }
+    let ni = mat_map[layer * 2u + 1u];
+    return ni != 0xffffffffu && (ni & 0x40000000u) != 0u;
 }
 
 // The height (1 the surface, 0 a quarter block under it: LabPBR) of normal map `ni` at `uv`, `lod`.

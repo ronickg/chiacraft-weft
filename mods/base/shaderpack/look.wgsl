@@ -498,7 +498,8 @@ const OPT_MAT_POM_DEPTH: u32 = 85u;
 // The maps read at the path tracer's bounce and reflection hits too, and the textures' subsurface.
 const OPT_MAT_PT_MAPS: u32 = 86u;
 const OPT_MAT_SSS: u32 = 87u;
-// Parallax read texel by texel, its walls with their own normals (1, as made), or marched smooth (0).
+// Parallax read texel by texel with its walls' own normals: 0 never, 1 where the height is drawn in
+// steps (as made), 2 always.
 const OPT_MAT_POM_SHARP: u32 = 88u;
 // How much of the sky's light's blue goes by day, with the chain. (The sun's light is already the
 // 4300 K of Ronald's profile through the air, `sun_kelvin_linear`, since 11-06.)

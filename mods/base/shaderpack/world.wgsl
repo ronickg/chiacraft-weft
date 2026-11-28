@@ -959,8 +959,10 @@ fn shade_mat(in: VOut, albedo: vec3<f32>) -> Mat {
     }
     // The settings (`base:mat_normals`, `base:mat_specular`): off, the faces flat and unshaded by
     // the map, or every texel rough stone (no shine, as a texture without maps).
-    if dot(POM_WALL, POM_WALL) > 0.5 {
-        m.n = POM_WALL;
+    // Sharp parallax's side, its weight the vector's length.
+    let wk = length(POM_WALL);
+    if wk > 0.0 {
+        m.n = normalize(mix(m.n, POM_WALL / wk, wk));
     }
     if fantasy_opt(OPT_MAT_NORMALS) < 0.5 {
         m.n = vec3(0.0, 0.0, 1.0);
@@ -985,8 +987,8 @@ var<private> MAT_UV: vec2<f32> = vec2(0.0);
 var<private> MAT_LOD: f32 = -1.0;
 var<private> POM_SUN: f32 = 1.0;
 // Sharp parallax's wall (`base:mat_pom_sharp`): where the ray met a texel's side, that side's normal in
-// the texture's frame (x along u, y along v, as `Mat.n`), which `shade_mat` takes for the map's; zero
-// elsewhere.
+// the texture's frame (x along u, y along v, as `Mat.n`) times how much of it to take (by the step's
+// size), which `shade_mat` blends into the map's; zero elsewhere.
 var<private> POM_WALL: vec3<f32> = vec3(0.0);
 // The mapped normal's change across the pixel (Tokuyoshi and Kaplanyan 2021, geometric specular
 // anti-aliasing: 2 x 0.25 x (|dn/dx|^2 + |dn/dy|^2), at most 0.18), added to the highlight's
@@ -1066,7 +1068,10 @@ fn pom_uv(in: VOut, du: vec2<f32>, dv: vec2<f32>) -> vec2<f32> {
     // walk; Complementary's and Shrimple's sharp parallax): each texel a flat-topped column, the hit
     // exact, on its top (the map's normal) or on its side (the side's normal, `POM_WALL`). Marched in
     // even steps, the side walls of pits and cracks came out as stacked slices (mm3 shots, 11-27).
-    if fantasy_opt(OPT_MAT_POM_SHARP) > 0.5 {
+    // 0 smooth, 1 auto (texel by texel where the texture's height is drawn in steps, `mat_stepped`;
+    // smooth bevels, the iron's and slate's, marched smoothly: walked, they terraced, mm7), 2 always.
+    let sharp = round(fantasy_opt(OPT_MAT_POM_SHARP));
+    if sharp > 1.5 || (sharp > 0.5 && mat_stepped(in.layer)) {
         let li = floor(lod);
         let cells = max(in.size / exp2(li), 1.0);
         let p0 = in.uv * cells;
@@ -1090,15 +1095,14 @@ fn pom_uv(in: VOut, du: vec2<f32>, dv: vec2<f32>) -> vec2<f32> {
             if 1.0 - f_in <= h {
                 // Below this texel's top as it came in: its side (or the face itself, first cell).
                 f_hit = f_in;
-                // A side's own normal only where the step is a real one (over 1/16 of the depth):
-                // a smooth slope's one-level steps (the slate's and iron's bevels) kept the map's
-                // normal, or every texel's edge showed as a dark ledge (mm6 shots).
-                if h - h_last > 0.0625 {
-                    if axis == 0 {
-                        POM_WALL = vec3(-sgn.x, 0.0, 0.0);
-                    } else if axis == 1 {
-                        POM_WALL = vec3(0.0, -sgn.y, 0.0);
-                    }
+                // The side's own normal by the step's size, blended into the map's: full from 1/8 of
+                // the depth, none under 1/32, so a slope's small steps keep the map's normal (as
+                // walls every texel edge of the slate's and iron's bevels showed as a dark ledge, mm6).
+                let k = smoothstep(0.03125, 0.125, h - h_last);
+                if axis == 0 {
+                    POM_WALL = vec3(-sgn.x, 0.0, 0.0) * k;
+                } else if axis == 1 {
+                    POM_WALL = vec3(0.0, -sgn.y, 0.0) * k;
                 }
                 break;
             }

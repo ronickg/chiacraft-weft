@@ -578,6 +578,8 @@ pub fn layered(assets: &Assets, parts: &[(String, u32)]) -> assets::LoadedTextur
 /// Set on a `mat_map` normal word whose height map has depth (`MatMips::relief`); bindless
 /// indices stay far below it. The prelude's `mat_at` masks it off, `mat_relief` reads it.
 const MAT_RELIEF: u32 = 1 << 31;
+/// Set with it where the height is drawn in steps (`MatMips::stepped`), read by `mat_stepped`.
+const MAT_STEPPED: u32 = 1 << 30;
 
 fn set_mat(map: &mut Vec<u32>, color: u32, mat: [u32; 2]) {
     let at = color as usize * 2;
@@ -696,7 +698,7 @@ fn upload(gpu: &mut dyn Backend, i: &mut Inner, l: Loaded) {
                     images.push(t);
                     gpu.texture_index(t)
                 });
-                [s, if mips.relief { n | MAT_RELIEF } else { n }]
+                [s, if mips.relief { n | MAT_RELIEF | if mips.stepped { MAT_STEPPED } else { 0 } } else { n }]
             });
         set_mat(&mut i.mat_map, index, m);
         frames.push(index);
