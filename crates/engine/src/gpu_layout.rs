@@ -634,8 +634,25 @@ wgsl_types! {
     f32 => "f32", 4, 4, u32 => "u32", 4, 4, i32 => "i32", 4, 4,
     [f32; 2] => "vec2<f32>", 8, 8, [f32; 3] => "vec3<f32>", 16, 12, [f32; 4] => "vec4<f32>", 16, 16,
     [u32; 4] => "vec4<u32>", 16, 16, [i32; 4] => "vec4<i32>", 16, 16,
-    [[f32; 4]; 3] => "array<vec4<f32>, 3>", 16, 48, [[f32; 4]; 4] => "mat4x4<f32>", 16, 64, [[f32; 4]; 6] => "array<vec4<f32>, 6>", 16, 96, [[f32; 4]; 8] => "array<vec4<f32>, 8>", 16, 128, [[f32; 4]; 12] => "array<vec4<f32>, 12>", 16, 192, [[f32; 4]; 16] => "array<vec4<f32>, 16>", 16, 256, [[f32; 4]; 20] => "array<vec4<f32>, 20>", 16, 320, [[f32; 4]; 24] => "array<vec4<f32>, 24>", 16, 384,
+    [[f32; 4]; 3] => "array<vec4<f32>, 3>", 16, 48, [[f32; 4]; 4] => "mat4x4<f32>", 16, 64, [[f32; 4]; 6] => "array<vec4<f32>, 6>", 16, 96, [[f32; 4]; 8] => "array<vec4<f32>, 8>", 16, 128, [[f32; 4]; 12] => "array<vec4<f32>, 12>", 16, 192, [[f32; 4]; 16] => "array<vec4<f32>, 16>", 16, 256, [[f32; 4]; 20] => "array<vec4<f32>, 20>", 16, 320, [[f32; 4]; 24] => "array<vec4<f32>, 24>", 16, 384, [[f32; 4]; 48] => "array<vec4<f32>, 48>", 16, 768,
     GpuSky => "Sky", 16, core::mem::size_of::<GpuSky>(),
+}
+
+/// The pack's option values, four to a row (`Scene::options`): its own type, as `Default` stops at
+/// arrays of 32.
+#[repr(transparent)]
+#[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
+pub struct PackOptions(pub [[f32; 4]; crate::packs::MAX_OPTIONS / 4]);
+
+impl Default for PackOptions {
+    fn default() -> Self {
+        Self([[0.0; 4]; crate::packs::MAX_OPTIONS / 4])
+    }
+}
+
+impl Wgsl for PackOptions {
+    const TY: &'static str = <[[f32; 4]; crate::packs::MAX_OPTIONS / 4] as Wgsl>::TY;
+    const LAYOUT: (usize, usize) = <[[f32; 4]; crate::packs::MAX_OPTIONS / 4] as Wgsl>::LAYOUT;
 }
 
 /// Declares a GPU buffer struct: the Rust type and, from the same fields, its WGSL text
@@ -734,11 +751,11 @@ gpu_struct! {
         /// when full, only by day when new), w the light it gives: its phase times how high it
         /// stands, 0 below the horizon. For packs' night light and moon shadows.
         pub moon: [f32; 4],
-        /// The values of the settings the pack names in its `pack.cfg` (`options = a, b, ...`), 96
-        /// at most (16 before chiacraft's fantasy settings, 32 until its leaf light, 48 until its
+        /// The values of the settings the pack names in its `pack.cfg` (`options = a, b, ...`),
+        /// `packs::MAX_OPTIONS` (192) at most (96 until its material maps and RTX parity, 16 before chiacraft's fantasy settings, 32 until its leaf light, 48 until its
         /// Bliss-match settings, 64 until its shadow reach, 80 until its screen-space shade), four to a row in that order (`packs::pack_options`); 0 for one
         /// not found.
-        pub options: [[f32; 4]; 24],
+        pub options: PackOptions,
         /// The light the player holds (a torch, a lantern), for packs' dynamic light: xyz where it
         /// is (camera relative, by the hand), w unused.
         pub hand: [f32; 4],
@@ -1235,6 +1252,11 @@ gpu_struct! {
         /// is the second image they read and `strength` the seconds since the last frame.
         pub bloom: u32,
         pub exposure: u32,
+        /// (chiacraft) 1 on the last effect, which writes the picture opaque; the ones before it
+        /// pass the world image's alpha (a pack's mask) on. Its own word, as `spare`'s bits are taken.
+        pub last: u32,
+        /// Unused: WGSL rounds the struct to 8 bytes (`size`).
+        pub unused: u32,
     }
 }
 
@@ -1334,7 +1356,8 @@ bindings! {
         // (`client::world_render::Solid`); a single word otherwise.
         SOLID "solid": "array<u32>",
         // Material maps per bindless color index (chiacraft): two words each, its LabPBR
-        // specular map's index and its normal map's, all ones: none. `mat_at` reads them.
+        // specular map's index and its normal map's (bit 31 set: its height has depth, for
+        // parallax), all ones: none. `mat_at` and `mat_relief` read them.
         MAT_MAP "mat_map": "array<u32>",
         BODY_ROTATIONS "body_rotations": "array<vec4<f32>>",
         DRY_VOLUMES "dry_volumes": "array<DryVolume>",
@@ -1350,6 +1373,8 @@ bindings! {
         SCENE "scene": "Scene",
         GLOW_MAP "glow_map": "array<u32>",
         ITEM_BOXES "item_boxes": "array<Box>",
+        // As the world's (chiacraft): items drawn from block textures read their maps (`mat_at`).
+        MAT_MAP "mat_map": "array<u32>",
     }
     model "model.wgsl" {
         INSTANCES "instances": "array<Instance>",
@@ -1360,6 +1385,8 @@ bindings! {
         // The same bones last frame, at the same indices, taking this frame's camera-relative
         // positions (this frame's where an entity is new), for the motion image.
         PREV_BONES "prev_bones": "array<Bone>",
+        // As the world's (chiacraft): skins with LabPBR maps beside them read them (`mat_at`).
+        MAT_MAP "mat_map": "array<u32>",
     }
     particle "particle.wgsl" {
         PARTICLES "particles": "array<Particle>",
@@ -1455,7 +1482,8 @@ fn solid_at(p: vec3<i32>) -> bool {
 
 /// `mat_at(layer, uv, albedo)`: the material of a block texel (chiacraft), decoded from its
 /// texture's LabPBR 1.3 maps (`mat_map`, `assets::MatMaps`); a texture without maps is rough
-/// stone (F0 0.04, a flat normal), so a pack calling it changes nothing for those. `mat_normal`
+/// stone (F0 0.04, a flat normal), so a pack calling it changes nothing for those. `mat_at_lod`
+/// reads the maps' mips, `mat_relief` and `mat_height` serve parallax occlusion. `mat_normal`
 /// tilts a face's normal by the map, from the screen's derivatives (fragment shaders only).
 const MAT_AT: &str = "
 struct Mat {
@@ -1497,17 +1525,25 @@ fn mat_metal_f0(id: u32, albedo: vec3<f32>) -> vec3<f32> {
 }
 
 fn mat_at(layer: u32, uv: vec2<f32>, albedo: vec3<f32>) -> Mat {
+    return mat_at_lod(layer, uv, 0.0, albedo);
+}
+
+// `mat_at` at mip `lod` (the albedo's: `mat_lod`): the maps have their own mips, the normals'
+// spread folded into the roughness (`assets::mat_mips`), so far bumpy texels turn rough instead
+// of sparkling. The specular map is read at the nearest level (its ids are not amounts), the
+// normal map filtered (`uv` a pixel-art caller's sharpened coordinate).
+fn mat_at_lod(layer: u32, uv: vec2<f32>, lod: f32, albedo: vec3<f32>) -> Mat {
     var m = mat_none();
     if layer * 2u + 1u >= arrayLength(&mat_map) {
         return m;
     }
     let si = mat_map[layer * 2u];
-    let ni = mat_map[layer * 2u + 1u];
+    let ni = mat_map[layer * 2u + 1u] & 0x3fffffffu;
     if si == 0xffffffffu {
         return m;
     }
     m.has = true;
-    let sp = textureSampleLevel(textures[si], nearest_clamp, uv, 0.0);
+    let sp = textureSampleLevel(textures[si], nearest_mipped, uv, lod);
     m.smoothness = sp.r;
     m.rough = (1.0 - sp.r) * (1.0 - sp.r);
     let g = u32(round(sp.g * 255.0));
@@ -1520,14 +1556,44 @@ fn mat_at(layer: u32, uv: vec2<f32>, albedo: vec3<f32>) -> Mat {
     let b = sp.b * 255.0;
     m.porosity = select(0.0, b / 64.0, b <= 64.5);
     m.sss = select(0.0, (b - 65.0) / 190.0, b > 64.5);
-    if ni != 0xffffffffu {
-        let nt = textureSampleLevel(textures[ni], nearest_clamp, uv, 0.0);
+    if ni != 0x3fffffffu {
+        let nt = textureSampleLevel(textures[ni], linear_mipped, uv, lod);
         let xy = nt.rg * 2.0 - 1.0;
         m.n = vec3(xy, sqrt(max(1.0 - dot(xy, xy), 0.0)));
         m.ao = nt.b;
         m.height = nt.a;
     }
     return m;
+}
+
+// The mip level a texture of `size` texels is read at for uv derivatives `du`, `dv`.
+fn mat_lod(size: f32, du: vec2<f32>, dv: vec2<f32>) -> f32 {
+    return max(log2(max(max(length(du * size), length(dv * size)), 1e-6)), 0.0);
+}
+
+// The normal map of `layer` when its height has depth (LabPBR `_n` alpha under 250 somewhere),
+// for parallax occlusion; all ones otherwise.
+fn mat_relief(layer: u32) -> u32 {
+    if layer * 2u + 1u >= arrayLength(&mat_map) {
+        return 0xffffffffu;
+    }
+    let ni = mat_map[layer * 2u + 1u];
+    return select(0xffffffffu, ni & 0x3fffffffu, ni != 0xffffffffu && (ni & 0x80000000u) != 0u);
+}
+
+// Whether `layer`'s height is drawn in steps (pixel-art pits and cracks, not smooth bevels): bit 30
+// of its normal word (`MatMips::stepped`).
+fn mat_stepped(layer: u32) -> bool {
+    if layer * 2u + 1u >= arrayLength(&mat_map) {
+        return false;
+    }
+    let ni = mat_map[layer * 2u + 1u];
+    return ni != 0xffffffffu && (ni & 0x40000000u) != 0u;
+}
+
+// The height (1 the surface, 0 a quarter block under it: LabPBR) of normal map `ni` at `uv`, `lod`.
+fn mat_height(ni: u32, uv: vec2<f32>, lod: f32) -> f32 {
+    return textureSampleLevel(textures[ni], linear_mipped, uv, lod).a;
 }
 
 // The face's normal `n` tilted by the material's, at camera-relative `rel` and texture `uv`
@@ -1596,6 +1662,10 @@ pub fn prelude(shader: &str, common: &str) -> String {
         s.push_str(LOD_CORNER);
         s.push_str(MAT_AT);
         s.push_str(if RT_PRELUDE.load(std::sync::atomic::Ordering::Relaxed) { RT_SUN } else { RT_SUN_OFF });
+    }
+    // Items from block textures read the same maps (chiacraft, `entity.wgsl`).
+    if shader == "entity.wgsl" || shader == "model.wgsl" {
+        s.push_str(MAT_AT);
     }
     // The ground map (`core:ground_map`) in the world shader only while it is on, so a pack can
     // leave out what reads it (chiacraft's mist banks); the other shaders always have it.
@@ -1669,10 +1739,16 @@ struct RtHit {
     clear: bool,
     // A free quad (a plant's blade, a torch), not a cube's face.
     quad: bool,
+    // Its texture's bindless index (`mat_at`'s `layer`; 0xFFFFFFFF none), the texel's uv, and the
+    // world's way along u and along v there (a normal map's frame, chiacraft's material maps).
+    layer: u32,
+    uv: vec2<f32>,
+    tu: vec3<f32>,
+    tv: vec3<f32>,
 }
 
 fn rt_miss() -> RtHit {
-    return RtHit(false, 0.0, vec3(0.0), vec3(0.0), vec3(0.0, 1.0, 0.0), vec4(0.0), vec4(0.0), 0u, 0u, false, false, false);
+    return RtHit(false, 0.0, vec3(0.0), vec3(0.0), vec3(0.0, 1.0, 0.0), vec4(0.0), vec4(0.0), 0u, 0u, false, false, false, 0xFFFFFFFFu, vec2(0.0), vec3(1.0, 0.0, 0.0), vec3(0.0, 1.0, 0.0));
 }
 fn rt_hit(rel: vec3<f32>, dir: vec3<f32>, t_max: f32, blur: f32) -> RtHit {
     return rt_miss();
@@ -1820,6 +1896,52 @@ fn rt_texel_at(base: u32, kind: u32, rec: u32, tri: u32, b: vec2<f32>, lod: f32)
     return RtTexel(vec4(c.rgb, textureSampleLevel(t, linear_mipped, at, RT_ALPHA_MIP).a), tinted);
 }
 
+// Where on its texture a ray met record `rec` (as `rt_texel_at` reads it) and the face's frame
+// there: the texture's bindless index, the uv, and the world's way per unit of u and of v (from
+// the triangle's corners, as `rt_expand.wgsl` places them), for its material maps (chiacraft).
+struct RtSurf {
+    layer: u32,
+    uv: vec2<f32>,
+    tu: vec3<f32>,
+    tv: vec3<f32>,
+}
+fn rt_surf(base: u32, kind: u32, rec: u32, tri: u32, b: vec2<f32>) -> RtSurf {
+    var uv: array<vec2<f32>, 4>;
+    var p: array<vec3<f32>, 4>;
+    var tex: u32;
+    if kind == 0u {
+        let w0 = rt_records[base + rec * 4u];
+        tex = rt_records[base + rec * 4u + 1u] & FACE_TEX_MASK;
+        let turn = (w0 >> FACE_TURN_SHIFT) & FACE_TURN_MASK;
+        let d = face_dir(w0) * 4u;
+        for (var k = 0u; k < 4u; k++) {
+            uv[k] = UVS[(k + turn) % 4u];
+            p[k] = CORNERS[d + k];
+        }
+    } else {
+        let at = base + rec * 8u;
+        tex = rt_records[at + 4u] & FACE_TEX_MASK;
+        let q = quad_uv_fine(rt_records[at + 5u], rt_records[at], rt_records[at + 1u], rt_records[at + 2u], rt_records[at + 3u]);
+        uv = array<vec2<f32>, 4>(vec2(q.x, q.w), vec2(q.z, q.w), vec2(q.z, q.y), vec2(q.x, q.y));
+        for (var k = 0u; k < 4u; k++) {
+            p[k] = quad_pos(rt_records[at + k]);
+        }
+    }
+    let k1 = select(1u, 2u, tri == 1u);
+    let k2 = select(2u, 3u, tri == 1u);
+    var out: RtSurf;
+    out.layer = tex_info[tex * 4u];
+    out.uv = uv[0] * (1.0 - b.x - b.y) + uv[k1] * b.x + uv[k2] * b.y;
+    let e1 = p[k1] - p[0];
+    let e2 = p[k2] - p[0];
+    let d1 = uv[k1] - uv[0];
+    let d2 = uv[k2] - uv[0];
+    let r = 1.0 / select(d1.x * d2.y - d2.x * d1.y, 1e-8, abs(d1.x * d2.y - d2.x * d1.y) < 1e-12);
+    out.tu = (e1 * d2.y - e2 * d1.y) * r;
+    out.tv = (e2 * d1.x - e1 * d2.x) * r;
+    return out;
+}
+
 // What a ray met (`rt_hit`): `hit` false for nothing (the sky), else how far, where (camera
 // relative and in the world), the surface's facing, its texel (linear, before any tint), its light
 // as the world stores it (x the sky's, yzw the blocks' rgb, 0..1; distant terrain open sky), its
@@ -1839,10 +1961,16 @@ struct RtHit {
     clear: bool,
     // A free quad (a plant's blade, a torch), not a cube's face.
     quad: bool,
+    // Its texture's bindless index (`mat_at`'s `layer`; 0xFFFFFFFF none), the texel's uv, and the
+    // world's way along u and along v there (a normal map's frame, chiacraft's material maps).
+    layer: u32,
+    uv: vec2<f32>,
+    tu: vec3<f32>,
+    tv: vec3<f32>,
 }
 
 fn rt_miss() -> RtHit {
-    return RtHit(false, 0.0, vec3(0.0), vec3(0.0), vec3(0.0, 1.0, 0.0), vec4(0.0), vec4(0.0), 0u, 0u, false, false, false);
+    return RtHit(false, 0.0, vec3(0.0), vec3(0.0), vec3(0.0, 1.0, 0.0), vec4(0.0), vec4(0.0), 0u, 0u, false, false, false, 0xFFFFFFFFu, vec2(0.0), vec3(1.0, 0.0, 0.0), vec3(0.0, 1.0, 0.0));
 }
 
 // The first surface along `dir` (unit) from `rel` (camera relative), out to `t_max` blocks: through
@@ -1918,6 +2046,9 @@ fn rt_hit_mask(rel: vec3<f32>, dir: vec3<f32>, t_max: f32, blur: f32, mask: u32)
     out.albedo = vec4(0.5, 0.5, 0.5, 1.0);
     out.light = vec4(1.0, 0.0, 0.0, 0.0);
     out.n = -dir;
+    out.layer = 0xFFFFFFFFu;
+    out.tu = vec3(1.0, 0.0, 0.0);
+    out.tv = vec3(0.0, 1.0, 0.0);
     if row.x == 0xFFFFFFFFu {
         return out;
     }
@@ -1941,6 +2072,11 @@ fn rt_hit_mask(rel: vec3<f32>, dir: vec3<f32>, t_max: f32, blur: f32, mask: u32)
         let hi = rt_records[at + 3u];
         out.light = corner_light(lo, hi, 0u) * w.x + corner_light(lo, hi, k1) * w.y + corner_light(lo, hi, k2) * w.z;
         out.albedo = rt_texel_at(row.x, 0u, rec, tri, b, lod).c;
+        let sf = rt_surf(row.x, 0u, rec, tri, b);
+        out.layer = sf.layer;
+        out.uv = sf.uv;
+        out.tu = sf.tu;
+        out.tv = sf.tv;
     } else if row.z == 1u {
         let at = row.x + rec * 8u;
         let p0 = quad_pos(rt_records[at]);
@@ -1956,6 +2092,11 @@ fn rt_hit_mask(rel: vec3<f32>, dir: vec3<f32>, t_max: f32, blur: f32, mask: u32)
         let hi = rt_records[at + 7u];
         out.light = corner_light(lo, hi, 0u) * w.x + corner_light(lo, hi, k1) * w.y + corner_light(lo, hi, k2) * w.z;
         out.albedo = rt_texel_at(row.x, 1u, rec, tri, b, lod).c;
+        let sf = rt_surf(row.x, 1u, rec, tri, b);
+        out.layer = sf.layer;
+        out.uv = sf.uv;
+        out.tu = sf.tu;
+        out.tv = sf.tv;
     } else {
         let at = row.x + rec * 4u;
         let w0 = rt_records[at];

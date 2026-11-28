@@ -660,6 +660,11 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
         // lightmap's curve, no grade, no haze), its sky level the traced sky's share and the sun's
         // shadow: what tracing adds over vanilla, for the stage-1 compare (checks, no menu row).
         number("core:pt_plain", ck::BOOL, 0.0, 0.0, 1.0, 0.0),
+        // chiacraft: with tracing off on a GPU that can trace, the traced world shader and the path
+        // tracer compiled behind at start into the pipeline cache, so switching tracing on later
+        // takes about a second instead of minutes (pt-compile step 3). Costs CPU at start, not
+        // frame time; off as made.
+        number("core:rt_prewarm", ck::BOOL, 0.0, 0.0, 1.0, 0.0),
         // chiacraft: how strongly the traced block lights shine (stage 2 of the Remix match: light
         // from the lamp itself, falling off with distance, in place of the lightmap's block light);
         // 0 the lightmap's block light, only shadowed. Live.
@@ -696,6 +701,12 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
         // faces between them drawn and shaded as its smooth light does (`client::mesher`), their
         // smaller mips darkened as its are (`assets::dark_leaf_mips`).
         number("core:mc_leaves", ck::BOOL, 0.0, 0.0, 1.0, 0.0),
+        // chiacraft: cutout textures' smaller mips keep the full size's coverage at the alpha test
+        // (`assets::coverage_mips`): 0 off (plain averages), 1 plants and vines (not leaves), 2 leaves
+        // too. Read when textures load. Off as made: on the PC A/B (mm13c, the demo's nave with its
+        // cave vines at 50-100 blocks and the cherry grove) 1 and 2 thinned the far strands by 1-3
+        // points of cover and changed nothing else to the eye.
+        number("core:alpha_coverage", ck::INT, 0.0, 0.0, 2.0, 1.0),
         // The soft clouds' shadow on the land (with the HDR world; `client::cloud_shadow`).
         number("core:cloud_shadows", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
         // Vanilla's: in GUI pixels, and percent of the dark behind the text.

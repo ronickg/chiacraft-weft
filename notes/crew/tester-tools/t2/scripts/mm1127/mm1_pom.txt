@@ -1,0 +1,79 @@
+# Material maps (11-27): parallax occlusion levels, normals and shine on a test wall (shots; costs in mm1_bench.txt).
+# --shader-pack chiacraft, Max preset. A wall at y 200-203 over a stone floor in the sky (open ground):
+# x 0-2 pom_test (procedural pits and crack), 3-5 slate_tiles (showcase, height 1-154), 6-8 iron_block
+# (metal, no height). Shots full size: relief moves with the view, the crack's own shadow from High,
+# no swimming at the tile wrap, no sparkle at 20 blocks; frame times per level for video_costs.
+loaded
+idle
+compare on
+chat /tk mode spectator
+# The wall's area loaded first (fill refuses unloaded blocks).
+chat /tp 4.5 200.4 8.5
+loaded
+idle
+wait 10
+chat /tk fill -4 199 -4 12 199 12 base:stone
+chat /tk fill 0 200 0 2 203 0 base:pom_test
+chat /tk fill 3 200 0 5 203 0 base:slate_tiles
+chat /tk fill 6 200 0 8 203 0 base:iron_block
+hour 10
+# --- 2 blocks, square on: each parallax level
+chat /tp 4.5 200.4 2.5
+wait 3
+look 0 0
+set_config base:mat_pom 0
+wait 2
+shot mm1_near_pom0.png
+wait 1
+set_config base:mat_pom 1
+wait 2
+shot mm1_near_pom1.png
+wait 1
+set_config base:mat_pom 2
+wait 2
+shot mm1_near_pom2.png
+wait 1
+set_config base:mat_pom 3
+wait 2
+shot mm1_near_pom3.png
+wait 1
+# --- grazing from 0.8 blocks off the face along the wall (both ways: the yaw sign is checked on shot 1)
+chat /tp 9.5 200.4 1.8
+wait 3
+look 70 -5
+set_config base:mat_pom 0
+wait 2
+shot mm1_graze_pom0.png
+wait 1
+set_config base:mat_pom 3
+wait 2
+shot mm1_graze_pom3.png
+wait 1
+look -70 -5
+wait 2
+shot mm1_graze_b_pom3.png
+wait 1
+# --- 6 and 20 blocks (fade and mips: no sparkle, relief gone flat by 32)
+look 0 0
+chat /tp 4.5 200.4 6.5
+wait 3
+shot mm1_mid_pom2.png
+wait 1
+chat /tp 4.5 200.4 20.5
+wait 3
+shot mm1_far_pom2.png
+wait 1
+# --- normals and shine off (2 blocks), then back
+chat /tp 4.5 200.4 2.5
+wait 3
+set_config base:mat_normals 0
+wait 2
+shot mm1_near_nonormals.png
+wait 1
+set_config base:mat_normals 1
+set_config base:mat_specular 0
+wait 2
+shot mm1_near_noshine.png
+wait 1
+set_config base:mat_specular 1
+quit

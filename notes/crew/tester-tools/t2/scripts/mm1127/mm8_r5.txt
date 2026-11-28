@@ -1,0 +1,73 @@
+# Material maps round 5 (11-27): the streaks over the iron at 6 blocks, A/B with screen reflections
+# off/on (fx_reflect), with the reflection's edge normal and highlight clamp fixed; sharp parallax
+# auto vs always at ultra (slate and iron should stay smooth on auto, pom_test and ice stepped);
+# the path tracer's new start log line ("path tracer drawing, N s after ...").
+loaded
+idle
+compare on
+chat /tk mode spectator
+chat /tp 4.5 200.4 8.5
+loaded
+idle
+wait 10
+chat /tk fill -4 199 -4 14 199 12 base:stone
+chat /tk fill 0 200 0 2 203 0 base:pom_test
+chat /tk fill 3 200 0 5 203 0 base:slate_tiles
+chat /tk fill 6 200 0 8 203 0 base:iron_block
+chat /tk fill 9 200 0 11 203 0 base:ice
+hour 10
+# --- streaks: same spot as mm5_mid, reflections off then on
+chat /tp 6.5 200.4 6.5
+wait 3
+look 0 0
+set_config base:mat_pom 2
+set_config base:fx_reflect 0
+wait 3
+shot mm8_mid_reflect0.png
+wait 1
+set_config base:fx_reflect 1
+wait 3
+shot mm8_mid_reflect1.png
+wait 1
+set_config base:fx_bloom 0
+wait 3
+shot mm8_mid_reflect1_nobloom.png
+wait 1
+set_config base:fx_bloom 1
+# --- sharp parallax at ultra: auto, then always, then never
+chat /tp 4.5 200.4 2.5
+wait 3
+set_config base:mat_pom 3
+set_config base:mat_pom_sharp 1
+wait 3
+shot mm8_near_sharp_auto.png
+wait 1
+set_config base:mat_pom_sharp 2
+wait 3
+shot mm8_near_sharp_on.png
+wait 1
+set_config base:mat_pom_sharp 0
+wait 3
+shot mm8_near_sharp_off.png
+wait 1
+# --- the iron and slate close, auto vs on
+chat /tp 6.0 200.4 1.6
+wait 3
+set_config base:mat_pom_sharp 1
+wait 3
+shot mm8_iron_auto.png
+wait 1
+set_config base:mat_pom_sharp 2
+wait 3
+shot mm8_iron_on.png
+wait 1
+set_config base:mat_pom_sharp 1
+set_config base:mat_pom 2
+# --- path tracer: switch on, wait for the compile, log line in stdout
+set_config core:path_traced 1
+wait 300
+shot mm8_pt.png
+wait 1
+set_config core:path_traced 0
+wait 2
+quit

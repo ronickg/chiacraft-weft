@@ -8,18 +8,13 @@
 
 const CONTACT_DIRS: i32 = 8;
 
-fn contact_hash(p: vec2<f32>) -> f32 {
-    let q = vec2<u32>(p);
-    var h = q.x * 2654435u + q.y * 9781u + 1013u;
-    h = (h ^ (h >> 15u)) * 0x2c1b3c6du;
-    h = (h ^ (h >> 12u)) * 0x297a2d39u;
-    return f32((h ^ (h >> 15u)) & 1023u) / 1024.0;
-}
-
 // The surface's normal at `uv` from its neighbours' depth, taking on each axis the neighbour on the
-// same surface (the nearer in depth), so block edges do not smear it.
+// same surface (the nearer in depth), so block edges do not smear it. Two pixels out, not one: on a
+// flat floor seen at a slant the next pixel's depth step was all rounding, and the normal it gave
+// tipped by rows, which the rise test below turned into level bands across the floor (the stone
+// floor with reflections off, mm8-mm9; with them on this pass never ran).
 fn contact_normal(p: PostPixel, uv: vec2<f32>, pos: vec3<f32>) -> vec3<f32> {
-    let px = 1.0 / p.size;
+    let px = 2.0 / p.size;
     let l = post_position(p, uv - vec2(px.x, 0.0)) - pos;
     let r = post_position(p, uv + vec2(px.x, 0.0)) - pos;
     let u = post_position(p, uv - vec2(0.0, px.y)) - pos;
@@ -38,8 +33,8 @@ fn contact_normal(p: PostPixel, uv: vec2<f32>, pos: vec3<f32>) -> vec3<f32> {
     return n;
 }
 
-// How much this pixel darkens (1 not at all).
-fn contact_dark(p: PostPixel) -> f32 {
+// How much this pixel darkens (1 not at all), its directions turned by `turn` (0..1).
+fn contact_dark(p: PostPixel, turn_in: f32) -> f32 {
     let depth = post_depth(p, p.uv);
     // The sky, or the eye in a liquid.
     if depth <= 0.0 || abs(scene.params.x - 0.6 * scene.params.y) > 0.5 {
@@ -60,7 +55,7 @@ fn contact_dark(p: PostPixel) -> f32 {
     let c = scene.view_proj * vec4(pos + vec3(reach, 0.0, 0.0), 1.0);
     let c0 = scene.view_proj * vec4(pos, 1.0);
     let radius = clamp(length(c.xy / c.w - c0.xy / c0.w) * 0.5, 2.0 / p.size.y, 0.12);
-    let turn = contact_hash(p.uv * p.size) * 6.2831853;
+    let turn = turn_in * 6.2831853 / f32(CONTACT_DIRS);
     var closed = 0.0;
     // Strength under 0.75 (the Low setting): as dark, from half the directions.
     let cheap = p.strength < 0.75;
@@ -96,5 +91,16 @@ fn low(p: PostPixel) -> vec4<f32> {
     if scene.frame.x > 0.5 && scene.frame_look.x > 0.5 && scene.options[17][2] > 0.5 && scene.options[17][3] > 0.5 && scene.options[20][1] > 0.5 {
         return vec4(1.0, 0.0, 0.0, 1.0);
     }
-    return vec4(contact_dark(p), 0.0, 0.0, 1.0);
+    // Turned by a 4x4 ordered pattern over this half-size image (2x2 at Low), the same every frame,
+    // as the far shade's (`post_low/far_ao.wgsl`): the full-size part averages each such block on
+    // its own surface (`contact_filtered`), so every turn meets in a pixel and no grain is left.
+    // (A hash per texel, white noise, came out as grain the upsampling could not average away.)
+    let px = vec2<u32>(p.uv * p.size * 0.5);
+    let bayer = array<u32, 16>(0u, 8u, 2u, 10u, 12u, 4u, 14u, 6u, 3u, 11u, 1u, 9u, 15u, 7u, 13u, 5u);
+    let bayer2 = array<u32, 4>(0u, 2u, 3u, 1u);
+    var turn = (f32(bayer[(px.y & 3u) * 4u + (px.x & 3u)]) + 0.5) / 16.0;
+    if p.strength < 0.75 {
+        turn = (f32(bayer2[(px.y & 1u) * 2u + (px.x & 1u)]) + 0.5) / 4.0;
+    }
+    return vec4(contact_dark(p, turn), 0.0, 0.0, 1.0);
 }

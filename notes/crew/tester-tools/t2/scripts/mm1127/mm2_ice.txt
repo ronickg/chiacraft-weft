@@ -1,0 +1,38 @@
+# Material maps (11-27): ice's relief (procedural maps, 7a2efd42d) against flat, the Remix d47 gap. An ice wall
+# and an ice floor over stone in the sky; parallax 0 and 3 square on at 2 blocks, and the floor at a low look.
+loaded
+idle
+compare on
+chat /tk mode spectator
+# The wall's area loaded first (fill refuses unloaded blocks).
+chat /tp 4.5 200.4 8.5
+loaded
+idle
+wait 10
+chat /tk fill -4 199 -4 12 199 12 base:stone
+chat /tk fill 0 200 0 8 203 0 base:ice
+chat /tk fill -4 200 4 12 200 12 base:ice
+hour 10
+chat /tp 4.5 201.4 2.5
+wait 3
+look 0 0
+set_config base:mat_pom 0
+wait 2
+shot mm2_wall_pom0.png
+wait 1
+set_config base:mat_pom 3
+wait 2
+shot mm2_wall_pom3.png
+wait 1
+chat /tp 4.5 201.6 12.5
+wait 3
+look 0 -25
+set_config base:mat_pom 0
+wait 2
+shot mm2_floor_pom0.png
+wait 1
+set_config base:mat_pom 3
+wait 2
+shot mm2_floor_pom3.png
+wait 1
+quit
