@@ -2687,7 +2687,10 @@ fn bc_alto_layer(start: vec3<f32>, dir: vec3<f32>, mult: f32, dither: f32, sky: 
     if alto <= 1e-5 {
         return vec4(0.0, 0.0, 0.0, 1.0);
     }
-    let dens = bc_density(2u);
+    // Debug views 20 / 21 (measuring, alc3 11-28): the sheet's density x 10 / its light x 4, to tell
+    // whether ours hardly shows for its thickness or its light (Bliss's adds +34 / +15 / +4 over a
+    // third of the noon sky, ours +2).
+    let dens = bc_density(2u) * select(1.0, 10.0, look_debug() == 20u);
     let mu_e = alto * dens;
     let l = light_dir();
     var od = 0.0;
@@ -2695,7 +2698,7 @@ fn bc_alto_layer(start: vec3<f32>, dir: vec3<f32>, mult: f32, dither: f32, sky: 
         let q = w + l * (1.0 + f32(j) * dither) / (pow(abs(l.y * 0.5), 3.0) * 0.995 + 0.005);
         od += bc_alto(q) * dens * (1.0 - abs(l.y));
     }
-    let lit = bc_lighting(mu_e, sky, 0.5, od, sun1, sun_multi, distant);
+    let lit = bc_lighting(mu_e, sky, 0.5, od, sun1, sun_multi, distant) * select(1.0, 4.0, look_debug() == 21u);
     let kept = exp(-mult * mu_e);
     return vec4(max(lit - lit * kept, vec3(0.0)), kept);
 }
