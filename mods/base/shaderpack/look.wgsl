@@ -510,13 +510,6 @@ const OPT_REMIX_SUN: u32 = 89u;
 fn remix_sun() -> f32 {
     return select(0.0, fantasy_opt(OPT_REMIX_SUN), remix_grade());
 }
-// The sun's strength on the land under the Remix grade (`base:look_remix_sun_k`, remix-gap row 39;
-// 1 as made, 0 unset): d86, by Remix's fitted sun our sunlit stone read 114.6 against Remix's 63.7
-// where the shade read 2.59 against 2.13. Option 90 for now.
-const OPT_REMIX_SUN_K: u32 = 90u;
-fn remix_sun_k() -> f32 {
-    return select(1.0, look_opt(OPT_REMIX_SUN_K, 1.0), remix_grade());
-}
 fn remix_grade_old() -> bool {
     let g = fantasy_opt(OPT_REMIX_GRADE);
     return bliss_chain() && g > 1.5 && g < 2.5;
@@ -770,7 +763,7 @@ fn land_sun(sun: vec3<f32>, moon_k: f32) -> vec3<f32> {
         let hit = atm_sphere(o, sun, ATM_GROUND * 0.998).x > 0.0;
         let t = select(exp(-atm_toward(o, sun, 25)), vec3(0.0), hit);
         let c = sun_kelvin_linear() * t;
-        return select(c, vec3(luma(c)), remix_sun() > 0.5) * LAND_SUN * sun_vis * remix_sun_k();
+        return select(c, vec3(luma(c)), remix_sun() > 0.5) * LAND_SUN * sun_vis;
     }
     let moon_vis = pow(clamp(-e, 0.0, 0.05) / 0.05, 2.0);
     return moon_kelvin_linear() * LAND_MOON * moon_k * moon_vis;
