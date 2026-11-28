@@ -508,64 +508,72 @@ fn sun_shadow(in: VOut, n: vec3<f32>) -> f32 {
 fn wall_foot_fix(pos: vec3<f32>, rel: vec3<f32>, n: vec3<f32>) -> vec4<f32> {
     let a = abs(n);
     let l = light_dir();
-    let ln = dot(l, n);
-    if max(a.x, max(a.y, a.z)) < 0.99 || ln <= 0.0 {
+    if max(a.x, max(a.y, a.z)) < 0.99 || dot(l, n) <= 0.0 {
         return vec4(0.0, 0.0, 0.0, 1.0);
     }
-    // The near map's texel here, as `shadow_in` takes it.
+    let c = vec3<i32>(floor(pos + n * 0.01));
+    let f = pos - floor(pos + n * 0.01);
+    var u = vec3<i32>(1, 0, 0);
+    var v = vec3<i32>(0, 0, 1);
+    var fu = f.x;
+    var fv = f.z;
+    if a.x > 0.5 {
+        u = vec3(0, 1, 0);
+        fu = f.y;
+    } else if a.z > 0.5 {
+        v = vec3(0, 1, 0);
+        fv = f.y;
+    }
+    // The near map's texel here, as `shadow_in` takes it; most of a face lies farther than the
+    // reach from its cell's edges and asks no block at all.
     var texel = abs(scene.shadow.w);
     if scene.shadow.w < 0.0 {
         let c0 = scene.shadow_view_proj * vec4(rel, 1.0);
         texel *= shadow_warp_texel(length(c0.xy / c0.w));
     }
     let reach = WALL_FOOT_REACH_BLOCKS + WALL_FOOT_REACH_TEXELS * texel;
-    let c = vec3<i32>(floor(pos + n * 0.01));
-    let f = pos - floor(pos + n * 0.01);
+    if min(min(fu, 1.0 - fu), min(fv, 1.0 - fv)) >= reach {
+        return vec4(0.0, 0.0, 0.0, 1.0);
+    }
     let up = vec3<i32>(round(n));
-    var axes = array<vec3<i32>, 2>(vec3(1, 0, 0), vec3(0, 0, 1));
-    if a.x > 0.5 {
-        axes[0] = vec3(0, 1, 0);
-    } else if a.z > 0.5 {
-        axes[1] = vec3(0, 1, 0);
+    var foot = vec4(0.0, 0.0, 0.0, 1.0);
+    foot = wall_foot_side(foot, pos, c, u, 1.0 - fu, reach, l, n, up);
+    foot = wall_foot_side(foot, pos, c, -u, fu, reach, l, n, up);
+    foot = wall_foot_side(foot, pos, c, v, 1.0 - fv, reach, l, n, up);
+    foot = wall_foot_side(foot, pos, c, -v, fv, reach, l, n, up);
+    return foot;
+}
+// One side `s` of `wall_foot_fix`'s cell `c`, its face `d` away: where the block there is solid and
+// within the reach, the map's point moved out and the block's own shade taken in.
+fn wall_foot_side(foot: vec4<f32>, pos: vec3<f32>, c: vec3<i32>, s: vec3<i32>, d: f32, reach: f32, l: vec3<f32>, n: vec3<f32>, up: vec3<i32>) -> vec4<f32> {
+    if d >= reach || !solid_at(c + s) {
+        return foot;
     }
-    var off = vec3(0.0);
-    var lit = 1.0;
-    for (var k = 0; k < 4; k++) {
-        let s = axes[k / 2] * select(1, -1, k % 2 == 1);
-        if !solid_at(c + s) {
-            continue;
-        }
-        let sf = vec3<f32>(s);
-        // Its face's distance from the point.
-        let d = select(dot(f, abs(sf)), 1.0 - dot(f, abs(sf)), (k % 2) == 0);
-        if d >= reach {
-            continue;
-        }
-        off -= sf * (reach - d);
-        // Toward the block: where the ray meets its face's plane, how far up (along `n`) it is.
-        let ls = dot(l, sf);
-        if ls <= 1e-4 {
-            continue;
-        }
-        let t = d / ls;
-        let q = pos + l * t + sf * 0.01;
-        // (Along `n`: a face turned toward -x measures from its cell's top, x = 1, down.)
-        var h = dot(q - floor(q), abs(n));
-        if up.x + up.y + up.z < 0 {
-            h = 1.0 - h;
-        }
-        // Soft by the sun's disc over the ray's length, at least a fiftieth of a block.
-        let pen = max(t * SUN_CONE, 0.02);
-        let cell = vec3<i32>(floor(q));
-        var shade = 0.0;
-        if solid_at(cell) {
-            shade = select(0.5 + 0.5 * min((1.0 - h) / pen, 1.0), 1.0, solid_at(cell + up));
-        } else if solid_at(cell - up) {
-            shade = 0.5 - 0.5 * min(h / pen, 1.0);
-        }
-        lit = min(lit, 1.0 - shade);
+    let sf = vec3<f32>(s);
+    var out = vec4(foot.xyz - sf * (reach - d), foot.w);
+    // Toward the block: where the ray meets its face's plane, how far up (along `n`) it is.
+    let ls = dot(l, sf);
+    if ls <= 1e-4 {
+        return out;
     }
-    return vec4(off, lit);
+    let t = d / ls;
+    let q = pos + l * t + sf * 0.01;
+    // (Along `n`: a face turned toward -x measures from its cell's top, x = 1, down.)
+    var h = dot(q - floor(q), abs(n));
+    if up.x + up.y + up.z < 0 {
+        h = 1.0 - h;
+    }
+    // Soft by the sun's disc over the ray's length, at least a fiftieth of a block.
+    let pen = max(t * SUN_CONE, 0.02);
+    let cell = vec3<i32>(floor(q));
+    var shade = 0.0;
+    if solid_at(cell) {
+        shade = select(0.5 + 0.5 * min((1.0 - h) / pen, 1.0), 1.0, solid_at(cell + up));
+    } else if solid_at(cell - up) {
+        shade = 0.5 - 0.5 * min(h / pen, 1.0);
+    }
+    out.w = min(out.w, 1.0 - shade);
+    return out;
 }
 const WALL_FOOT_REACH_BLOCKS: f32 = 0.08;
 const WALL_FOOT_REACH_TEXELS: f32 = 4.0;
