@@ -4095,10 +4095,45 @@ fn record_passes(r: &mut Running, info: &weft_render::FrameInfo, world_info: &we
         r.list.push(Cmd::EndPass);
     }
     (r.world_list, r.after_list) = (world, after);
-    // Path traced lighting over the world's image (`core:path_traced`), before the effects read it.
+    // Path traced lighting over the world's image (`core:path_traced`), before the effects read it:
+    // the trace, then the denoiser writing its light into the tracer's image (`pt_light`), the
+    // tracer's finish putting it into the world's, and the G-buffer for Ray Reconstruction.
     if let (Some(g), Target::Texture(_)) = (&mut r.game, world_target) {
-        g.client
-            .path_trace(&mut *r.gpu, &mut r.list, info.slot, r.depth.0, world_target, (world_info.width, world_info.height));
+        let size = (world_info.width, world_info.height);
+        let denoised = r.post.denoiser.ready();
+        let (traced, denoised) = g
+            .client
+            .path_trace(&mut *r.gpu, &mut r.list, info.slot, r.depth.0, world_target, size, denoised);
+        let images = (g.client.scene_buffer(info.slot), g.client.render.gb_images, g.client.render.pt_images);
+        if traced && let (Some(scene), Some((albedo, normal, spec, _)), Some((diffuse, specular, _))) = images {
+            if denoised {
+                let light = g.client.render.pt_light(&mut *r.gpu, size);
+                r.post.denoiser.run(
+                    &mut *r.gpu,
+                    &mut r.list,
+                    &crate::denoise::PtFrame {
+                        size,
+                        slot: info.slot,
+                        scene,
+                        depth: r.depth.0,
+                        motion,
+                        albedo,
+                        normal,
+                        spec,
+                        diffuse,
+                        specular,
+                        target: light,
+                        reset: false,
+                        write: true,
+                    },
+                );
+                g.client
+                    .render
+                    .pt_finish(&mut *r.gpu, &mut r.list, info.slot, world_target, size);
+            }
+            r.post
+                .set_pt_guides(crate::post::PtGuides { normal, albedo, spec, specular: Some(specular) });
+        }
     }
     // Over the path tracer's composite (or straight after the pass above without it): the blended
     // particles, the weather, the hand and the overlays, which write no depth for its test.

@@ -187,10 +187,88 @@ pub static LOOK_RAIN_MIRROR: Config<f32> = Config::named("look_rain_mirror");
 /// (the engine's ten seconds without sky light, `Scene::cloud_shadow.z`) and its blue cave fog; 0
 /// neither (feature audit item 4, 11-26).
 pub static LOOK_CAVE_FOG: Config<f32> = Config::named("look_cave_fog");
-/// A test switch for the A/B sheets against RTX Remix (0 as made, never shipped as a look): Remix's
-/// auto exposure, local tonemap and neutral ACES curve in place of the Bliss chain's (`look.wgsl`'s
-/// `remix_grade`; path tracing stage 3, 11-26).
+/// A test switch for the A/B sheets against RTX Remix (0 as made, never shipped as a look), in place
+/// of the Bliss chain's exposure and curve (`look.wgsl`'s `remix_grade`): 1 the demo's own grade (its
+/// auto exposure, local tonemap and BakingLab's ACES with its rtx.conf numbers; stage B, 11-27), 2 the
+/// first try (path tracing stage 3, 11-26), 3 as 1 without the local tonemap (remix-gap row 39: how
+/// much of the lifted shade it gives).
 pub static LOOK_REMIX_GRADE: Config<f32> = Config::named("look_remix_grade");
+/// With `look_remix_grade` 1: our light's units in Remix's, as EV (6.5 as made), fitted on the demo's
+/// frames: Remix clamps the view's mean in its own units before exposing it.
+pub static LOOK_REMIX_UNITS: Config<f32> = Config::named("look_remix_units");
+/// With `look_remix_grade` 1: the sun's colour as the demo's (`look.wgsl`'s `remix_sun`; remix-gap row
+/// 45): 0 Bliss's 4300 K through the air (as made), 1 the sunlight without its hue, 2 also the sky's
+/// source white. The demo runs Remix's atmosphere off and its stone reads grey in sun where ours reads
+/// orange (d61). 3: as 1, and the sky's light on the land at 0.4 of its colour (d63: at 1 the shade read
+/// bluer than Remix's). 4: as 3, and the air's scatter at 0.4 of its colour (d65: the shade's blue grew
+/// with distance, the air's veil; d66: grey overshot, the shade a little warm).
+pub static LOOK_REMIX_SUN: Config<f32> = Config::named("look_remix_sun");
+/// Under path tracing, a light-giving block's own surface glows (Remix gap row 7, `pt_glow` in the
+/// pack's `pathtrace.wgsl`): its strength in the world's light units, times the light's strength and
+/// the surface's albedo, by its texels' brightness; 0 off.
+pub static LOOK_PT_GLOW: Config<f32> = Config::named("look_pt_glow");
+/// Under path tracing, a white block light's traced light takes the colour of its own texture (Remix
+/// gap row 8: Remix's lights are their emissive textures, the demo's amethyst lighting its room
+/// purple), its brightness kept: the share of the way from the lightmap's warm white to the
+/// texture's hue (its bright texels weighed most). 0 as made (the lightmap's colour): at 1 the
+/// redstone torch lit the storeroom's pillar red as Remix's, but the lanterns turned the room yellow
+/// where Remix's is orange (d24), so it stays a test switch until the hue is right. Coloured
+/// lights (`light_rgb`) and entities' (torches as bodies) keep theirs.
+pub static LOOK_PT_LAMP_HUE: Config<f32> = Config::named("look_pt_lamp_hue");
+/// Under path tracing, a light-giving block's surface glows as Remix's emissive textures do (gap
+/// row 7): its texture's colour times this intensity in Remix's units (`look_remix_units` gives
+/// ours), by its texels' brightness, in place of `look_pt_glow`'s. 0 as made (`look_pt_glow`'s):
+/// at Remix's own grade the demo's amethyst burns white at its core and blooms, ours showed its
+/// texture and passed hardly any of Remix's bloom threshold (d27).
+pub static LOOK_PT_GLOW_REMIX: Config<f32> = Config::named("look_pt_glow_remix");
+/// With `look_pt_glow_remix` on, how far its light's colour is pushed past its texture's, its
+/// brightness kept: the colour's distance from its grey times 1 + this. 0 as made (the texture's).
+/// Remix's amethyst lights the storeroom's pale planks at saturation 0.65, ours 0.29 at the same
+/// brightness (d35): its brightest texels, which give its light, are pale lilac (gap row 7).
+pub static LOOK_PT_GLOW_SAT: Config<f32> = Config::named("look_pt_glow_sat");
+/// With `look_pt_glow_remix` on, a lamp's traced light also times its Minecraft light level over 15,
+/// to this power. 0 as made (every lamp by its texture and strength alone). At `core:pt_lamp_reach` 1
+/// the storeroom matches Remix's only under `core:pt_nee_near_cap` (d84, d88), which also clips the
+/// braziers' fire (r/g 1.23 against 1.43 uncapped, Remix 1.50, d87); uncapped, the amethyst
+/// clusters (level 5) flood the room (back wall 136 against 45.5, d88). Tried at reach 3 it read the
+/// raised 15 and did nothing (d84). d90: at 2 with the cap off the braziers keep r/g 1.42 and the
+/// storeroom its local pools (back wall 57 against 45.5). Option 97 (material maps hold 90-96).
+pub static LOOK_PT_GLOW_LEVEL: Config<f32> = Config::named("look_pt_glow_level");
+/// In the path tracer, how many frames the radiance cache averages a cell's light over at the
+/// longest (`pathtrace.wgsl`'s `cs_cache`; remix-gap row 3). 24 as made; the demo keeps SHaRC's for
+/// 1000. Longer is steadier, slower to follow a change of light. Option 98.
+pub static LOOK_PT_CACHE_FRAMES: Config<f32> = Config::named("look_pt_cache_frames");
+/// In the path tracer, the diffuse bounces a pixel traces (remix-gap row 2): 1 as made, the surface
+/// its bounce meets lit with the radiance cache for the rest; 2 a second ray from there (the demo's
+/// `pathMaxBounces` is 4 on Ultra, 2 below). Option 99.
+pub static LOOK_PT_BOUNCES: Config<f32> = Config::named("look_pt_bounces");
+/// Under the Remix grade (`look_remix_grade` 1), where its local tonemap reads the light that sets
+/// each of the three exposures' weights: 0 the bloom's blur round the pixel (as made, wide), 1 the
+/// pixel's own, between a mix. Remix weighs from mip 3 up and fits the result back with guided
+/// upsampling, which keeps light/shade edges, so a sunlit patch takes the darker exposure's weight
+/// where the wide blur gives it the shade's (remix-gap row 31: at units 4 the nave's shade is
+/// Remix's and its sunlit stone 24 % over). Option 100.
+pub static LOOK_REMIX_LOCAL_PX: Config<f32> = Config::named("look_remix_local_px");
+/// Option 101: whether a plane through a lamp's block (a campfire's flame planes) is its own glowing
+/// surface over its whole width (`pathtrace.wgsl` `pt_own_cell`, remix-gap row 44); 0 as made.
+pub static LOOK_PT_GLOW_CELL: Config<f32> = Config::named("look_pt_glow_cell");
+/// Option 102: in the path tracer, a ray that gets out lit by the sky drawn in its way (`sky_color`)
+/// times this, in place of the lightmap's sky (`light_on`'s); 0 as made. Remix's rays that miss read
+/// the game's sky as drawn (its sky probe), so a pale sky lights the land pale and bright (remix-gap
+/// row 27: the cathedral's shaded stone 83 against 126, d102).
+pub static LOOK_PT_SKY_SEEN: Config<f32> = Config::named("look_pt_sky_seen");
+/// In the path tracer, the share of a metal's diffuse light it keeps (LabPBR metals: gold, iron,
+/// copper blocks). 0.5 as made, the world's pass's own (`lit * (1 - 0.5 * metal)`: with none the
+/// storeroom's iron and gold traced near black, pt1_rtxd_m2). 0 is physical and Remix's: a metal
+/// only mirrors, so the demo's gold reads dark where ours shone yellow (d38, gap row 14).
+pub static LOOK_PT_METAL_DIFFUSE: Config<f32> = Config::named("look_pt_metal_diffuse");
+/// Under path tracing, the lamps light the air (Remix gap row 20, `pt_lamp_air` in the pack's
+/// `pathtrace.wgsl`): an even medium's density per block, each lamp's light scattered toward the eye
+/// from points along the view, shadowed by one ray each, so a brazier glows in the air round it and a
+/// lamp's light shows past what shades it. 0.002 as made (Manager 11-27; d61: it lifts the storeroom's
+/// darks to Remix's, p5 luma 4.1 against 3.8), 0 off: Remix lights such a medium by every light, the
+/// demo's storeroom veiled in its amethyst's purple (d41).
+pub static LOOK_PT_LAMP_AIR: Config<f32> = Config::named("look_pt_lamp_air");
 /// Bliss's soft sun shadows (Variable_Penumbra_Shadows, 1 as made): a blocker search sets each
 /// pixel's filter from 5 to 30 by how far the shadow's caster stands (up to 35 blocks), then 13 taps
 /// along its spiral; 0 our fixed 3x3 of the near map (feature audit item 5, 11-26).
@@ -336,7 +414,7 @@ pub fn set_bliss_match(on: bool) {
 pub const OPTIONS: &str = "base:look_exposure, base:look_sun, base:look_sun_warmth, base:look_fill, base:look_fill_cool, \
 base:look_contrast, base:look_saturation, base:look_shade, base:look_haze, base:look_fog, base:night_light, base:night_moon, \
 base:look_canopy, base:look_shafts, core:view_distance, base:look_storybook, base:fx_night_sky, base:fx_shooting_stars, \
-base:moon_size, base:fx_glow, base:fx_biome_air, base:fx_sparkle, base:look_curve, base:look_bloom, base:look_auto_exposure, base:look_sky_light, base:look_foliage_test, base:look_white, base:look_ao_test, base:look_sharpen, base:look_leaf_sun, base:look_leaf_holes, base:look_leaf_light, base:look_debug, base:look_sky_hue, base:look_exposure_abs, base:look_split_warm, base:look_evening_mist, base:look_bloom_add, base:look_cirrus_off, base:look_glare, base:look_ao_power, base:look_water_absorb, base:look_water_foam, base:look_water_mirror, base:look_twilight, base:look_water_body, base:look_low_air, base:look_haze_sun, base:look_sun_glow, base:look_evening_away, base:look_mist_tint, base:look_low_sun_keep, base:look_evening_shade, base:look_air_fade, base:look_glow_fill, base:look_mist_dawn_tint, base:look_mist_domes, base:look_horizon_lift, base:look_sun_disc, base:look_dawn_sky, base:look_bank_dense, base:look_bank_sun, base:look_bank_shade, base:look_shadow_reach, base:look_bank_fall, base:look_bank_edge, base:look_bank_top, base:look_mist_steps, base:look_sky_lobe, base:look_chain, base:look_sky_phys, base:look_fog_one, base:look_chain_night, base:look_weather, base:look_rain_dark, base:look_rain_mirror, base:look_cave_fog, base:look_remix_grade, base:look_pcss, base:look_contact_sun, base:look_ssao, base:look_remix_units, base:look_pt_glow, base:look_pt_lamp_hue, base:look_pt_glow_remix, base:look_pt_glow_sat, base:look_pt_metal_diffuse, base:look_pt_lamp_air, base:look_remix_sun, base:mat_normals, base:mat_specular, base:mat_pom, base:mat_pom_depth, base:mat_pt_maps, base:mat_sss, base:mat_pom_sharp, base:look_exposure_fixed, base:look_air_sky, base:look_cloud_l1, base:look_cloud_l0, base:look_cloud_l1_density, base:look_air_haze, base:look_fog_amt, base:look_fog_sky, base:look_atm_multi, base:look_atm_bg, base:look_ground_sky, base:look_cloud_fbm, base:look_atm_bliss, base:look_land_sun_at";
+base:moon_size, base:fx_glow, base:fx_biome_air, base:fx_sparkle, base:look_curve, base:look_bloom, base:look_auto_exposure, base:look_sky_light, base:look_foliage_test, base:look_white, base:look_ao_test, base:look_sharpen, base:look_leaf_sun, base:look_leaf_holes, base:look_leaf_light, base:look_debug, base:look_sky_hue, base:look_exposure_abs, base:look_split_warm, base:look_evening_mist, base:look_bloom_add, base:look_cirrus_off, base:look_glare, base:look_ao_power, base:look_water_absorb, base:look_water_foam, base:look_water_mirror, base:look_twilight, base:look_water_body, base:look_low_air, base:look_haze_sun, base:look_sun_glow, base:look_evening_away, base:look_mist_tint, base:look_low_sun_keep, base:look_evening_shade, base:look_air_fade, base:look_glow_fill, base:look_mist_dawn_tint, base:look_mist_domes, base:look_horizon_lift, base:look_sun_disc, base:look_dawn_sky, base:look_bank_dense, base:look_bank_sun, base:look_bank_shade, base:look_shadow_reach, base:look_bank_fall, base:look_bank_edge, base:look_bank_top, base:look_mist_steps, base:look_sky_lobe, base:look_chain, base:look_sky_phys, base:look_fog_one, base:look_chain_night, base:look_weather, base:look_rain_dark, base:look_rain_mirror, base:look_cave_fog, base:look_remix_grade, base:look_pcss, base:look_contact_sun, base:look_ssao, base:look_remix_units, base:look_pt_glow, base:look_pt_lamp_hue, base:look_pt_glow_remix, base:look_pt_glow_sat, base:look_pt_metal_diffuse, base:look_pt_lamp_air, base:look_remix_sun, base:mat_normals, base:mat_specular, base:mat_pom, base:mat_pom_depth, base:mat_pt_maps, base:mat_sss, base:mat_pom_sharp, base:look_exposure_fixed, base:look_air_sky, base:look_cloud_l1, base:look_cloud_l0, base:look_cloud_l1_density, base:look_air_haze, base:look_fog_amt, base:look_fog_sky, base:look_atm_multi, base:look_atm_bg, base:look_ground_sky, base:look_cloud_fbm, base:look_atm_bliss, base:look_land_sun_at, base:look_pt_glow_level, base:look_pt_cache_frames, base:look_pt_bounces, base:look_remix_local_px, base:look_pt_glow_cell, base:look_pt_sky_seen";
 
 /// How many settings `OPTIONS` names (its commas plus one).
 pub const OPTION_COUNT: usize = {
@@ -427,7 +505,7 @@ pub fn register(r: &mut Registry) {
     crate::developer::page(r.config(&LOOK_LEAF_SUN).float(1.0, 0.5, 4.0));
     crate::developer::page(r.config(&LOOK_LEAF_HOLES).float(1.0, 0.0, 1.0));
     crate::developer::page(r.config(&LOOK_LEAF_LIGHT).float(0.0, 0.0, 1.0));
-    crate::developer::page(r.config(&LOOK_DEBUG).float(0.0, 0.0, 28.0));
+    crate::developer::page(r.config(&LOOK_DEBUG).float(0.0, 0.0, 30.0));
     crate::developer::page(r.config(&LOOK_SKY_HUE).float(0.0, 0.0, 1.0));
     crate::developer::page(r.config(&LOOK_EXPOSURE_ABS).float(1.0, 0.0, 1.0));
     crate::developer::page(r.config(&LOOK_SPLIT_WARM).float(0.7, 0.0, 1.0));
@@ -472,7 +550,24 @@ pub fn register(r: &mut Registry) {
     crate::developer::page(r.config(&LOOK_RAIN_DARK).float(0.0, 0.0, 1.0));
     crate::developer::page(r.config(&LOOK_RAIN_MIRROR).float(1.0, 0.0, 1.0));
     crate::developer::page(r.config(&LOOK_CAVE_FOG).float(1.0, 0.0, 1.0));
-    crate::developer::page(r.config(&LOOK_REMIX_GRADE).float(0.0, 0.0, 1.0));
+    crate::developer::page(r.config(&LOOK_REMIX_GRADE).float(0.0, 0.0, 3.0));
+    // 6.5: fitted on the demo's day frames (r1, 11-27: cherry -10 and cathedral -14 luma at 6, the
+    // picture doubling a step there, where the demo's day sits past its +1.5 EV clamp).
+    crate::developer::page(r.config(&LOOK_REMIX_UNITS).float(6.5, -16.0, 16.0));
+    crate::developer::page(r.config(&LOOK_REMIX_SUN).float(0.0, 0.0, 4.0).step(1.0));
+    crate::developer::page(r.config(&LOOK_PT_GLOW).float(2.0, 0.0, 8.0));
+    crate::developer::page(r.config(&LOOK_PT_LAMP_HUE).float(0.0, 0.0, 1.0));
+    // (Our `look_pt_glow` 2 is about 226 of Remix's units for a level-5 light: 4-64 were dimmer, d28.)
+    crate::developer::page(r.config(&LOOK_PT_GLOW_REMIX).float(0.0, 0.0, 8192.0));
+    crate::developer::page(r.config(&LOOK_PT_GLOW_SAT).float(0.0, 0.0, 4.0));
+    crate::developer::page(r.config(&LOOK_PT_GLOW_LEVEL).float(0.0, 0.0, 4.0));
+    crate::developer::page(r.config(&LOOK_PT_CACHE_FRAMES).float(24.0, 4.0, 4096.0));
+    crate::developer::page(r.config(&LOOK_PT_BOUNCES).float(1.0, 1.0, 2.0).step(1.0));
+    crate::developer::page(r.config(&LOOK_REMIX_LOCAL_PX).float(0.0, 0.0, 1.0));
+    crate::developer::page(r.config(&LOOK_PT_GLOW_CELL).float(0.0, 0.0, 1.0));
+    crate::developer::page(r.config(&LOOK_PT_SKY_SEEN).float(0.0, 0.0, 16.0));
+    crate::developer::page(r.config(&LOOK_PT_METAL_DIFFUSE).float(0.5, 0.0, 1.0));
+    crate::developer::page(r.config(&LOOK_PT_LAMP_AIR).float(0.002, 0.0, 1.0));
     crate::developer::page(r.config(&LOOK_PCSS).float(1.0, 0.0, 1.0));
     crate::developer::page(r.config(&LOOK_CONTACT_SUN).float(1.0, 0.0, 1.0));
     crate::developer::page(r.config(&LOOK_SSAO).float(1.0, 0.0, 1.0));

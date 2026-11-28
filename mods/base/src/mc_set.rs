@@ -240,6 +240,17 @@ pub const AZALEA_LEAVES: [&str; 2] = ["azalea", "flowering_azalea"];
 /// blossom's art (Minecraft's in the comparison's local pack); it never grows anywhere.
 pub const MC_CHERRY_LEAVES: &str = "mc_cherry_leaves";
 
+/// Minecraft's lit campfire (the comparison set, `COMPARISON_SET`, may be removed later): the RTX
+/// demo's wall braziers are `minecraft:campfire`, which Remix draws in Minecraft's model (four 4 px
+/// logs crossed, a plate of embers, two 16 px fire planes on the diagonals) with Minecraft's
+/// `campfire_fire` and the demo pack's `campfire_log_lit`; ours (`cooking::CAMPFIRE`, a 7 px box with
+/// our own flame) is other content (remix-gap row 44, Manager 11-28). Its light as ours (light 15,
+/// strength 1.25, coloured by the engine fire), so only the drawn content differs. Placeholder
+/// pictures in git; Minecraft's and the demo's in the comparison's local pack. Never crafted.
+pub const MC_CAMPFIRE: &str = "mc_campfire";
+/// Its pictures, by Minecraft's names.
+pub const MC_CAMPFIRE_PICTURES: [&str; 3] = ["campfire_log", "campfire_log_lit", "campfire_fire"];
+
 /// Every block `woods` makes (the shapes come from `#has_shapes` and `fences.rs`).
 pub fn wood_names() -> Vec<String> {
     let mut out = Vec::new();
@@ -985,6 +996,144 @@ fn batch10(r: &mut Registry) {
     small(r, "calibrated_sculk_sensor", &[([0.0, 0.0, 0.0], [16.0, 8.0, 16.0])], 1, "stone", None);
 }
 
+/// The comparison set's third batch (may be removed later; lod-ab's import audit, 11-28): blocks the
+/// demo world has that came in as another. Mycelium (was podzol) and muddy mangrove roots (was dirt) as
+/// cubes with their own tops, sweet berry bushes (were a hazel bush) crossed, wood buttons (were stone
+/// ones) in their planks. Placeholder pictures, named as Minecraft's (Minecraft's in the comparison's
+/// local pack). Not the wildflowers and dry grasses: newer than 1.21.1, which both references (vanilla
+/// and the RTX demo) run, so they load there as air (`mcimport::map::after_1_21_1`).
+pub const COMPARISON_EXTRAS: [&str; 4] = ["mycelium", "muddy_mangrove_roots", "sweet_berry_bush", "powder_snow"];
+/// Its pictures beyond the blocks' own names.
+pub const COMPARISON_PICTURES: [&str; 5] =
+    ["mycelium_top", "mycelium_side", "muddy_mangrove_roots_top", "muddy_mangrove_roots_side", "sweet_berry_bush_stage3"];
+/// The woods whose buttons are their own (base's woods with planks; others' come in as oak's).
+pub const WOOD_BUTTONS: [&str; 8] = SIGN_WOODS;
+
+fn comparison_extras(r: &mut Registry) {
+    r.block(Block::generated("mycelium".to_string()))
+        .sound_group("grass")
+        .texture("mycelium_side")
+        .top("mycelium_top")
+        .bottom("dirt")
+        .hardness(0.6)
+        .mined_by("shovel", tool_tier::HAND)
+        .tab(&crate::tabs::NATURAL);
+    r.block(Block::generated("muddy_mangrove_roots".to_string()))
+        .sound_group("gravel")
+        .texture("muddy_mangrove_roots_side")
+        .top("muddy_mangrove_roots_top")
+        .bottom("muddy_mangrove_roots_top")
+        .hardness(0.7)
+        .mined_by("shovel", tool_tier::HAND)
+        .tab(&crate::tabs::NATURAL);
+    r.block(Block::generated("sweet_berry_bush".to_string()))
+        .plant()
+        .sound_group("grass")
+        .texture("sweet_berry_bush_stage3")
+        .tab(&crate::tabs::NATURAL);
+    mc_campfire(r);
+    // Powder snow: drawn as a cube of its own picture (Minecraft's sinking into it is not ours).
+    r.block(Block::generated("powder_snow".to_string()))
+        .sound_group("snow")
+        .texture("powder_snow")
+        .hardness(0.25)
+        .mined_by("shovel", tool_tier::HAND)
+        .tab(&crate::tabs::NATURAL);
+    for w in WOOD_BUTTONS {
+        let planks = leak(format!("planks_{w}"));
+        crate::redstone::button(r, Block::generated(format!("{w}_button")), planks, planks, "wood");
+    }
+}
+
+/// `MC_CAMPFIRE`: Minecraft's `template_campfire` model box by box, its faces in the engine's order
+/// (west, east, down, up, north, south) with Minecraft's UVs (a reversed u is a mirrored face).
+fn mc_campfire(r: &mut Registry) {
+    const NO: (&str, [f32; 4]) = ("", weft_sdk::abi::UV_NO_FACE);
+    const L: &str = "campfire_log";
+    const LIT: &str = "campfire_log_lit";
+    const FIRE: (&str, [f32; 4]) = ("campfire_fire", [0.0, 0.0, 16.0, 16.0]);
+    // Minecraft's planes run 0.8-15.2 turned 45 degrees and rescaled to the corners: 21.2 wide.
+    const HALF: f32 = 10.6;
+    r.block(Block::generated(MC_CAMPFIRE.to_string()))
+        .sound_group("wood")
+        .texture(L)
+        .model_box_faces(
+            [1.0, 0.0, 0.0],
+            [5.0, 4.0, 16.0],
+            [
+                (L, [16.0, 0.0, 0.0, 4.0]),
+                (LIT, [0.0, 1.0, 16.0, 5.0]),
+                (L, [0.0, 0.0, 16.0, 4.0]),
+                (L, [0.0, 0.0, 16.0, 4.0]),
+                (L, [0.0, 4.0, 4.0, 8.0]),
+                (L, [0.0, 4.0, 4.0, 8.0]),
+            ],
+        )
+        .model_box_faces(
+            [11.0, 0.0, 0.0],
+            [15.0, 4.0, 16.0],
+            [
+                (LIT, [16.0, 1.0, 0.0, 5.0]),
+                (L, [0.0, 0.0, 16.0, 4.0]),
+                (L, [0.0, 0.0, 16.0, 4.0]),
+                (L, [0.0, 0.0, 16.0, 4.0]),
+                (L, [0.0, 4.0, 4.0, 8.0]),
+                (L, [0.0, 4.0, 4.0, 8.0]),
+            ],
+        )
+        .model_box_faces(
+            [0.0, 3.0, 1.0],
+            [16.0, 7.0, 5.0],
+            [
+                (L, [0.0, 4.0, 4.0, 8.0]),
+                (L, [0.0, 4.0, 4.0, 8.0]),
+                (LIT, [0.0, 4.0, 16.0, 8.0]),
+                (L, [0.0, 0.0, 16.0, 4.0]),
+                (LIT, [0.0, 0.0, 16.0, 4.0]),
+                (LIT, [16.0, 0.0, 0.0, 4.0]),
+            ],
+        )
+        .model_box_faces(
+            [0.0, 3.0, 11.0],
+            [16.0, 7.0, 15.0],
+            [
+                (L, [0.0, 4.0, 4.0, 8.0]),
+                (L, [0.0, 4.0, 4.0, 8.0]),
+                (LIT, [0.0, 4.0, 16.0, 8.0]),
+                (L, [0.0, 0.0, 16.0, 4.0]),
+                (LIT, [16.0, 0.0, 0.0, 4.0]),
+                (LIT, [0.0, 0.0, 16.0, 4.0]),
+            ],
+        )
+        .model_box_faces(
+            [5.0, 0.0, 0.0],
+            [11.0, 1.0, 16.0],
+            [
+                NO,
+                NO,
+                (L, [0.0, 8.0, 16.0, 14.0]),
+                (LIT, [0.0, 8.0, 16.0, 14.0]),
+                (L, [0.0, 15.0, 6.0, 16.0]),
+                (L, [10.0, 15.0, 16.0, 16.0]),
+            ],
+        )
+        // The light's colour first, as ours (`cooking.rs`): a box of no size in the engine fire.
+        .model_box_faces([8.0, 1.0, 8.0], [8.0, 1.0, 8.0], [NO, NO, ("core:fire", [0.0, 0.0, 16.0, 16.0]), NO, NO, NO])
+        .unshaded()
+        .model_box_faces([8.0 - HALF, 1.0, 8.0], [8.0 + HALF, 17.0, 8.0], [NO, NO, NO, NO, FIRE, FIRE])
+        .tilted([8.0, 8.0, 8.0], Dir::Up, 45.0)
+        .unshaded()
+        .model_box_faces([8.0, 1.0, 8.0 - HALF], [8.0, 17.0, 8.0 + HALF], [FIRE, FIRE, NO, NO, NO, NO])
+        .tilted([8.0, 8.0, 8.0], Dir::Up, 45.0)
+        .unshaded()
+        .hitbox([0.0, 0.0, 0.0], [16.0, 7.0, 16.0])
+        .light_rgb(15, 11, 6)
+        .set(&LIGHT_STRENGTH, 1.25)
+        .hardness(2.0)
+        .mined_by("axe", tool_tier::HAND)
+        .tab(&crate::tabs::FUNCTIONAL);
+}
+
 /// A cauldron's tub on four feet.
 fn cauldron(s: State<'_>) -> State<'_> {
     let s = tub(s, 3.0);
@@ -1011,6 +1160,7 @@ pub fn register(r: &mut Registry) {
     decorations(r);
     plants(r);
     batch10(r);
+    comparison_extras(r);
     shaped(r);
     for cube in CUBES {
         add(r, cube.name.to_string(), cube);
@@ -1092,6 +1242,11 @@ pub const COMPARISON_SET: &[&str] = &[
     "packed_ice",
     "blue_ice",
     "mc_cherry_leaves",
+    "mycelium",
+    "muddy_mangrove_roots",
+    "sweet_berry_bush",
+    "powder_snow",
+    "mc_campfire",
 ];
 
 /// The dyed shaped blocks: `<colour>_stained_glass_pane`, `<colour>_carpet`, `<colour>_candle`.
@@ -1447,6 +1602,22 @@ mod tests {
             assert!(tex.join(format!("leaves_{a}.png")).exists(), "no texture leaves_{a}");
         }
         assert!(tex.join("cherry_leaves.png").exists(), "no texture cherry_leaves");
+        // The comparison set's third batch.
+        for n in COMPARISON_EXTRAS
+            .iter()
+            .map(|n| n.to_string())
+            .chain([MC_CAMPFIRE.to_string()])
+            .chain(WOOD_BUTTONS.iter().map(|w| format!("{w}_button")))
+        {
+            let key = format!("block.base.{n} =");
+            assert!(en.contains(&key) && ru.contains(&key), "{n}: no name");
+        }
+        for t in MC_CAMPFIRE_PICTURES {
+            assert!(tex.join(format!("{t}.png")).exists(), "no texture {t}");
+        }
+        for t in COMPARISON_PICTURES {
+            assert!(tex.join(format!("{t}.png")).exists(), "no texture {t}");
+        }
         // The shaped blocks: panes draw in their glass, carpets in their wool, the path in its sides.
         for n in shaped_names() {
             let key = format!("block.base.{n} =");

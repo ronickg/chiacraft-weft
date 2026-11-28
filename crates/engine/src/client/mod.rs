@@ -3687,7 +3687,9 @@ impl Client {
         // "it like change in 2 seconds from clear to rain").
         // Under `--test`, upstream's five seconds: its checks wait for the weather's look, and
         // ninety took minutes at CI's frame rates (the client counts a quarter second a frame).
-        let gather = if crate::app::api::launch_options().contains_key("test") { 5.0 } else { GLOOM_SECS };
+        // chiacraft: under `--mc-121` (the vanilla comparison) too, as vanilla's rain level (0.01 a tick).
+        let quick = crate::app::api::launch_options().contains_key("test") || crate::app::api::mc_121();
+        let gather = if quick { 5.0 } else { GLOOM_SECS };
         self.gloom += (share - self.gloom).clamp(-dt / gather, dt / gather);
         let none = weft_abi::WeatherLook::default();
         let to = weather.look;
@@ -3696,7 +3698,7 @@ impl Client {
         let step = dt / 5.0;
         let go = |v: &mut f32, t: f32, step: f32| *v += (t - *v).clamp(-step, step);
         let l = &mut self.look;
-        go(&mut l.falls, falls_to, dt / FALLS_SECS);
+        go(&mut l.falls, falls_to, dt / if quick { 5.0 } else { FALLS_SECS });
         go(&mut l.sky_gray, sky(none.sky_gray, to.sky_gray), step);
         go(&mut l.sky_cover, sky(none.sky_cover, to.sky_cover), step);
         go(&mut l.fog_gray, sky(none.fog_gray, to.fog_gray), step);
@@ -3882,7 +3884,14 @@ impl Client {
             weather: [self.wind.x, self.wind.y, self.fog.max(evening_mist_floor(self.sun())), self.thunder()],
             eye: [cam.pos.x.rem_euclid(8192.0) as f32, cam.pos.y as f32, cam.pos.z.rem_euclid(8192.0) as f32, self.moon_light()],
             ground: [self.snow_cover, self.snowing, self.dust, self.aurora],
-            behind: self.behind,
+            // w: bit 1 vanilla 1.21.1's terrain fog (`vanilla_fog`, `world.wgsl`), bit 2 the plain look (`api::plain`: no rain veil),
+            // bit 4 Minecraft 1.21.1's lightmap (`--mc-121`, `common.wgsl` `lightmap_121`).
+            behind: [
+                self.behind[0],
+                self.behind[1],
+                self.behind[2],
+                (self.vanilla_fog() as u32 + 2 * crate::app::api::plain() as u32 + 4 * crate::app::api::mc_121() as u32) as f32,
+            ],
             clouds: self.sky.cloud_shade[0],
             cloud_cells: self.sky.cloud_shade[1],
             moon: self.moon(),
@@ -4144,7 +4153,10 @@ impl Client {
 
     /// Path traced lighting (`core:path_traced`, `WorldRenderer::path_trace`), after the world's
     /// pass into `target` (the world's image, its size `size`) and before the effects: first the
-    /// G-buffer pass (`WorldRenderer::gbuffer_pass`), then the traced light.
+    /// G-buffer pass (`WorldRenderer::gbuffer_pass`), then the traced light. With `denoised` (a
+    /// denoiser is ready) the composite leaves the light out for `Denoiser::run` and `pt_finish`.
+    /// Whether it traced, and whether that trace was left for the denoiser (never under `pt_debug`).
+    #[allow(clippy::too_many_arguments)]
     pub fn path_trace(
         &mut self,
         gpu: &mut dyn Backend,
@@ -4153,16 +4165,21 @@ impl Client {
         depth: weft_render::TextureId,
         target: weft_render::Target,
         size: (u32, u32),
-    ) {
-        if shadow_setting("core:path_traced", 0.0) > 0.5 {
-            let debug = shadow_setting("core:pt_debug", 0.0) as u32;
-            // The G-buffer (albedo, normal and roughness, spec) the denoisers read: `render.gb_images`.
-            crate::diag::probe(list, "pt_before");
-            self.render.gbuffer_pass(gpu, list, depth, size);
-            crate::diag::probe(list, "pt_gbuffer");
-            self.render
-                .path_trace(gpu, list, slot, depth, target, size, debug, false);
+        denoised: bool,
+    ) -> (bool, bool) {
+        if shadow_setting("core:path_traced", 0.0) <= 0.5 {
+            return (false, false);
         }
+        let debug = shadow_setting("core:pt_debug", 0.0) as u32;
+        let denoised = denoised && debug == 0;
+        // The G-buffer (albedo, normal and roughness, spec) the denoisers read: `render.gb_images`.
+        crate::diag::probe(list, "pt_before");
+        self.render.gbuffer_pass(gpu, list, depth, size);
+        crate::diag::probe(list, "pt_gbuffer");
+        let traced = self
+            .render
+            .path_trace(gpu, list, slot, depth, target, size, debug, denoised);
+        (traced, traced && denoised)
     }
 
     /// Sun shadows (`sun_shadows` packs), first their light, before the world is drawn (its scene
@@ -4513,7 +4530,8 @@ impl Client {
         // Soft clouds trace against the copy of the world (`behind`), made after this.
         self.sky.soft_possible = self.behind[2] > 0.5;
         // The mist's volume, when there is mist and the eye is out of liquids (`fog_through`).
-        self.sky.froxels_possible = self.fog >= 0.005 && self.eye_liquid().is_none();
+        // Not in the plain look (`api::plain`): vanilla has no mist; it is the shader pack's.
+        self.sky.froxels_possible = self.fog >= 0.005 && self.eye_liquid().is_none() && !crate::app::api::plain();
         let ticks = self.smooth_time();
         let weather_ticks = ticks - self.world.time as f64 + self.world.ticks as f64;
         // chiacraft: the sky draws the dimension's cloud picture (our soft clouds and the pack's

@@ -295,7 +295,8 @@ pub(super) fn pre_pipelines(gpu: &mut dyn Backend, shader: &Shader) -> Option<[P
 /// 20; x `i32::MIN` empty); then the lights, each its place from the cube's corner plus 16 (6 bits
 /// an axis, the light may be in a cube next to it), its light per channel (4 bits each) and bit 30
 /// when it is a small light (an entity's: a torch's flame), not a whole glowing block; then
-/// (chiacraft) each listed light's strength in quarters (`Mesh::lights`), a word each in the same
+/// (chiacraft) each listed light's strength in quarters (`Mesh::lights`, bits 0-3) and its texture
+/// plus 1 (bits 8-31, 0 none: the pack tints the traced light by it), a word each in the same
 /// order, at [1] words past the lights' start.
 ///
 /// A cube's list holds only lights whose level is left above 0 somewhere in it (the lightmap's
@@ -307,6 +308,8 @@ pub struct RtLights {
     words: u64,
     /// The frame it was last made (made again at most every `LIGHTS_EVERY` frames).
     made: u64,
+    /// (chiacraft) The `core:pt_lamp_reach` it was made with (made again when that changes).
+    reach: f32,
 }
 
 const LIGHTS_EVERY: u64 = 15;
@@ -324,7 +327,16 @@ fn pt_emissive() -> f32 {
 /// chiacraft: stage 2's parts for `PtArgs::flags`: bit 0 the lamps light the bounce's surface too
 /// (`core:pt_bounce_lights`), bit 1 the lamps' draws reused over frames and neighbours
 /// (`core:pt_restir`), bit 2 the bounce's surface fills its own cell of the radiance cache from a
-/// ray of its own (`core:pt_cache_fill` 1, one pixel in 16), bit 3 from one pixel in 4 (2).
+/// ray of its own (`core:pt_cache_fill` 1, one pixel in 16), bit 3 from one pixel in 4 (2), bit 4
+/// a reused lamp the surface can't see kept at weight 0 (`core:pt_restir_vis`), bit 5 last frame's
+/// reservoirs read where the surface was then (`core:pt_restir_motion`), bit 6 a near reservoir's
+/// draws counted only where the chosen lamp is seen from it (`core:pt_restir_bias`), 7 each draw
+/// of the lamps' light capped at its most (`core:pt_nee_sample_cap`; else fireflies only), 8 and 9
+/// the reuse from near pixels and from last frame's own (`core:pt_restir_spatial`, `_temporal`), 10
+/// reservoirs zeroed and counted by one test, the ray to the lamp's middle (`core:pt_restir_vis_det`), 11
+/// a reservoir's draws counted only where the chosen lamp is in its cube's list (`core:pt_restir_lists`),
+/// 12 each draw capped near the lightmap's block light (`core:pt_nee_near_cap`), 13 the lamps'
+/// levels raised (`core:pt_lamp_reach` above 1: lit past the lightmap's reach, no caps near it).
 fn pt_flags() -> u32 {
     let level = |k: &str| crate::config::by_name(k).map_or(1.0, crate::config::get);
     let on = |k: &str| u32::from(level(k) > 0.5);
@@ -332,6 +344,36 @@ fn pt_flags() -> u32 {
         | on("core:pt_restir") << 1
         | on("core:pt_cache_fill") << 2
         | u32::from(level("core:pt_cache_fill") > 1.5) << 3
+        | on("core:pt_restir_vis") << 4
+        | on("core:pt_restir_motion") << 5
+        | on("core:pt_restir_bias") << 6
+        | on("core:pt_nee_sample_cap") << 7
+        | on("core:pt_restir_spatial") << 8
+        | on("core:pt_restir_temporal") << 9
+        | on("core:pt_restir_vis_det") << 10
+        | on("core:pt_restir_lists") << 11
+        | on("core:pt_nee_near_cap") << 12
+        | u32::from(pt_lamp_reach() > 1.0) << 13
+}
+/// chiacraft: what the radiance cache's light depends on among the settings: the tracer's flags,
+/// the lamps' reach and emission, and the pack's options (its look), hashed.
+fn pt_cache_key() -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = rustc_hash::FxHasher::default();
+    pt_flags().hash(&mut h);
+    pt_lamp_reach().to_bits().hash(&mut h);
+    pt_emissive().to_bits().hash(&mut h);
+    for name in crate::packs::pack_options() {
+        crate::config::by_name(&name)
+            .map_or(0.0, crate::config::get)
+            .to_bits()
+            .hash(&mut h);
+    }
+    h.finish()
+}
+/// chiacraft: `core:pt_lamp_reach`, the traced lamps' levels times this (1 as made).
+fn pt_lamp_reach() -> f32 {
+    (crate::config::by_name("core:pt_lamp_reach").map_or(1.0, crate::config::get) as f32).clamp(1.0, 3.0)
 }
 const LIGHTS_PER_CUBE: usize = 48;
 const LIGHTS_MAX: usize = 1 << 20;
@@ -341,9 +383,24 @@ fn light_hash(c: IVec3) -> u32 {
     (c.x as u32).wrapping_mul(73856093) ^ (c.y as u32).wrapping_mul(19349663) ^ (c.z as u32).wrapping_mul(83492791)
 }
 
+/// A light word's levels (bits 12-23) times `k`, the brightest at most 15, the others scaled alike.
+fn raise_levels(w: u32, k: f32) -> u32 {
+    if k <= 1.0 {
+        return w;
+    }
+    let lv = [(w >> 12) & 15, (w >> 16) & 15, (w >> 20) & 15];
+    let top = lv.iter().copied().max().unwrap_or(0);
+    if top == 0 {
+        return w;
+    }
+    let f = (top as f32 * k).min(15.0) / top as f32;
+    let up = lv.map(|v| ((v as f32 * f).round() as u32).min(15));
+    (w & !0xFFF000) | up[0] << 12 | up[1] << 16 | up[2] << 20
+}
+
 /// The table's words for `lights` (see `RtLights`): each cube's own lights and its neighbours'
 /// that reach into it.
-fn light_words(lights: &FxHashMap<IVec3, Vec<u32>>) -> Vec<u32> {
+fn light_words(lights: &FxHashMap<IVec3, Vec<u64>>, reach: f32) -> Vec<u32> {
     // Every cube a light may reach: those with lights and the 26 round each.
     let mut targets: rustc_hash::FxHashSet<IVec3> = rustc_hash::FxHashSet::default();
     for &c in lights.keys() {
@@ -358,7 +415,7 @@ fn light_words(lights: &FxHashMap<IVec3, Vec<u32>>) -> Vec<u32> {
     let mut blocks: rustc_hash::FxHashSet<IVec3> = rustc_hash::FxHashSet::default();
     for (&c, l) in lights {
         for &w in l {
-            blocks.insert(at(c, w));
+            blocks.insert(at(c, w as u32));
         }
     }
     let field = |p: IVec3| {
@@ -377,7 +434,12 @@ fn light_words(lights: &FxHashMap<IVec3, Vec<u32>>) -> Vec<u32> {
         for d in 0..27 {
             let n = t + IVec3::new(d % 3 - 1, d / 3 % 3 - 1, d / 9 - 1);
             let Some(l) = lights.get(&n) else { continue };
-            for &w in l {
+            for &w64 in l {
+                // (chiacraft) The light's texture plus 1 (`Mesh::lights`' high word), 0 none.
+                let (w, tex) = (w64 as u32, (w64 >> 32) as u32);
+                // (chiacraft) `core:pt_lamp_reach`: the levels raised, the brightest to 15 at most,
+                // the others in proportion (the hue kept).
+                let w = raise_levels(w, reach);
                 let p = at(n, w);
                 let e = ((w >> 12) & 15).max((w >> 16) & 15).max((w >> 20) & 15) as i32;
                 // Its level left at the cube's nearest block, by straight distance: the tracer's
@@ -388,7 +450,7 @@ fn light_words(lights: &FxHashMap<IVec3, Vec<u32>>) -> Vec<u32> {
                 if level > 0 {
                     let o = (p - lo + IVec3::splat(16)).as_uvec3();
                     let word = o.x | o.y << 6 | o.z << 12 | (w >> 12 & 0xFFF) << 18 | (w >> 24 & 1) << 30 | u32::from(field(p)) << 31;
-                    near.push((level, word, w >> 25 & 15));
+                    near.push((level, word, (w >> 25 & 15) | tex.min(0xFF_FFFF) << 8));
                 }
             }
         }
@@ -400,7 +462,10 @@ fn light_words(lights: &FxHashMap<IVec3, Vec<u32>>) -> Vec<u32> {
         // out goes dark in the whole cube. A 10 x 7 lava pit's 70 level-15 lights crowded the
         // ceiling glowstone out of some cubes' 48 and not others, its light ending in a hard
         // line on the floor at a cube's edge (s2s lava_glow).
-        near.sort_unstable_by_key(|n| (n.1 >> 31, std::cmp::Reverse(n.0)));
+        // (chiacraft) Ties by the word (the light's place), so the same lights make the 48 in every
+        // run: by the meshes' order, which follows the chunks' loading, a run kept other ones
+        // (d30: the storeroom at reach 3, the same settings and build, luma 33.6 to 62.6 by run).
+        near.sort_unstable_by_key(|n| (n.1 >> 31, std::cmp::Reverse(n.0), n.1, n.2));
         near.truncate(LIGHTS_PER_CUBE);
         lists.push((t, near.iter().map(|n| (n.1, n.2)).collect()));
     }
@@ -662,7 +727,7 @@ impl WorldRenderer {
     /// the air's share, is written): a denoiser adds it. Nothing without the traced scene, the pack's
     /// path tracer and the G-buffer. `debug`: 0 the picture, 1 albedo, 2 normals, 3 direct light,
     /// 4 the bounce, 5 the specular light, 6 the radiance cache, 7 the picture with a line where
-    /// tracing ends.
+    /// tracing ends. Whether it traced.
     #[allow(clippy::too_many_arguments)]
     pub fn path_trace(
         &mut self,
@@ -674,17 +739,17 @@ impl WorldRenderer {
         size: (u32, u32),
         debug: u32,
         denoised: bool,
-    ) {
+    ) -> bool {
         let (Some([cs, fs, resolve, _]), true, Some(page), Some((albedo, normal, spec, gb_size))) = (
             self.pt_pipes,
             self.rt_traced() || self.rt_reflects() || self.rt.is_some(),
             self.faces.pages.first().map(|p| p.0),
             self.gb_images,
         ) else {
-            return;
+            return false;
         };
         if !self.rt_compiled || self.buffers.is_none() || gb_size != size {
-            return;
+            return false;
         }
         if let Some(t) = self.pt_wait.take() {
             log::info!("path tracer drawing, {:.1} s after the traced scene was switched on", t.elapsed().as_secs_f32());
@@ -716,9 +781,24 @@ impl WorldRenderer {
         let (diffuse, specular, _) = self.pt_images.unwrap();
         use crate::gpu_layout::{PT_CACHE, PT_CACHE_BYTES, pt_bind};
         let lights = self.pt_lights_buffer(gpu, self.rt_frame_no());
+        // (chiacraft) Zeroed again whenever a setting the light depends on changes (the tracer's
+        // flags, the lamps' reach, the pack's options): its cells hold light found under the old
+        // settings and feed it back through every bounce, so an A/B within a run carried the last
+        // setting's light (d32: the storeroom at reach 1 read 42.6-47.0 twenty seconds after reach 3,
+        // 26.8 in a run that never left 1). Not on every setting (`config::generation`): Reflex's
+        // latency is put twice a second, and the cache never filled (d33).
+        let generation = pt_cache_key();
         let cache = match self.pt_cache {
+            Some(c) if generation != self.pt_cache_gen => {
+                log::debug!("radiance cache zeroed: settings changed (generation {generation})");
+                list.push(Cmd::FillBuffer { buffer: c, offset: 0, size: PT_CACHE_BYTES, value: 0 });
+                list.push(Cmd::Barrier);
+                self.pt_cache_gen = generation;
+                c
+            }
             Some(c) => c,
             None => {
+                self.pt_cache_gen = generation;
                 let c = gpu.create_buffer(PT_CACHE_BYTES, usage::STORAGE, "radiance cache");
                 list.push(Cmd::FillBuffer { buffer: c, offset: 0, size: PT_CACHE_BYTES, value: 0 });
                 list.push(Cmd::Barrier);
@@ -782,6 +862,7 @@ impl WorldRenderer {
         list.draw(3, 1);
         list.push(Cmd::EndPass);
         crate::diag::probe(list, "pt_composite");
+        true
     }
 
     /// The image a denoiser writes its denoised light into (diffuse x albedo + specular x
@@ -949,16 +1030,17 @@ impl WorldRenderer {
         let stale = self
             .pt_lights
             .as_ref()
-            .is_none_or(|l| self.lights_dirty && frame >= l.made + LIGHTS_EVERY);
+            .is_none_or(|l| (self.lights_dirty && frame >= l.made + LIGHTS_EVERY) || l.reach != pt_lamp_reach());
+        let reach = pt_lamp_reach();
         if stale {
             let words = if self.body_lights.is_empty() {
-                light_words(&self.cube_lights)
+                light_words(&self.cube_lights, reach)
             } else {
                 let mut all = self.cube_lights.clone();
                 for (&c, l) in &self.body_lights {
                     all.entry(c).or_default().extend_from_slice(l);
                 }
-                light_words(&all)
+                light_words(&all, reach)
             };
             let n = words.len() as u64;
             log::debug!("path traced lights: {} cubes with lights, {} listed, frame {frame}", self.cube_lights.len(), words[1]);
@@ -967,12 +1049,17 @@ impl WorldRenderer {
                     l.destroy(gpu);
                 }
                 let cap = n.next_power_of_two();
-                self.pt_lights =
-                    Some(RtLights { buffer: gpu.create_buffer(cap * 4, usage::STORAGE, "path traced lights"), words: cap, made: 0 });
+                self.pt_lights = Some(RtLights {
+                    buffer: gpu.create_buffer(cap * 4, usage::STORAGE, "path traced lights"),
+                    words: cap,
+                    made: 0,
+                    reach: 1.0,
+                });
             }
             let l = self.pt_lights.as_mut().unwrap();
             gpu.write_buffer(l.buffer, 0, bytemuck::cast_slice(&words));
             l.made = frame;
+            l.reach = reach;
             self.lights_dirty = false;
         }
         self.pt_lights.as_ref().unwrap().buffer
