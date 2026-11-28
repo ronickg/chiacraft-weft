@@ -35,13 +35,15 @@ pub static CAMPFIRE: Block = Block::named("campfire");
 /// A lit campfire's flame planes: the fire on the two sides of a plane across x (`FLAMES_X`) or z.
 /// Its own flame (`campfire_flame`, 6 frames looping, game-art 11-28): a wide flame with a
 /// near-white core, its body in each frame's rows 10-31 and its tongues' tips and embers up to row
-/// 4 (v 2-16), on planes from the 7 px box's top (`FLAME_LOW`) to `FLAME_TOP`, a texel a pixel, as
-/// wide as the block (Minecraft's run corner to corner, 14.4 px).
+/// 4 (v 2-16), on planes from the 7 px box's top (`FLAME_LOW`) to `FLAME_TOP`, a texel a pixel high,
+/// on the block's diagonals as Minecraft's (`FLAME_HALF`).
 /// The engine's fire (its flames in its lower 9 rows, mostly dark red) read as a small lit pot
 /// beside Remix's campfire, 4-5x fewer bright pixels (remix-gap row 44, d92).
 const FIRE: (&str, [f32; 4]) = ("campfire_flame", [0.0, 2.0, 16.0, 16.0]);
 const FLAME_LOW: f32 = 7.0;
 const FLAME_TOP: f32 = 21.0;
+/// Half a flame plane's width: half the block's diagonal less a texel's margin (7.5 x sqrt 2).
+const FLAME_HALF: f32 = 10.6;
 const NO_FACE: (&str, [f32; 4]) = ("", weft_sdk::abi::UV_NO_FACE);
 /// The campfire's light's picture (the engine fire's), on a box of no size (`register`).
 const LIGHT_PICTURE: [(&str, [f32; 4]); 6] = [NO_FACE, NO_FACE, ("core:fire", [0.0, 0.0, 16.0, 16.0]), NO_FACE, NO_FACE, NO_FACE];
@@ -132,9 +134,14 @@ pub fn register(r: &mut Registry) {
         // too lights its campfires apart from their flame's picture.
         .model_box_faces([8.0, 1.0, 8.0], [8.0, 1.0, 8.0], LIGHT_PICTURE)
         .unshaded()
-        .model_box_faces([8.0, FLAME_LOW, 0.5], [8.0, FLAME_TOP, 15.5], FLAMES_X)
+        // The flame planes cross on the diagonals, corner to corner (21.2 px), as Minecraft's
+        // campfire's do (its 14.4 px planes turned 45 degrees and stretched to the corners): along the
+        // axes they showed about half a block's width of flame from the nave (d96).
+        .model_box_faces([8.0, FLAME_LOW, 8.0 - FLAME_HALF], [8.0, FLAME_TOP, 8.0 + FLAME_HALF], FLAMES_X)
+        .tilted([8.0, 8.0, 8.0], Dir::Up, 45.0)
         .unshaded()
-        .model_box_faces([0.5, FLAME_LOW, 8.0], [15.5, FLAME_TOP, 8.0], FLAMES_Z)
+        .model_box_faces([8.0 - FLAME_HALF, FLAME_LOW, 8.0], [8.0 + FLAME_HALF, FLAME_TOP, 8.0], FLAMES_Z)
+        .tilted([8.0, 8.0, 8.0], Dir::Up, 45.0)
         .unshaded()
         .hitbox([0.0, 0.0, 0.0], [16.0, 7.0, 16.0])
         .light_rgb(15, 11, 6)
