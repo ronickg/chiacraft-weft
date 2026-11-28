@@ -1806,6 +1806,13 @@ fn cs_trace(@builtin(global_invocation_id) id: vec3<u32>) {
     var specular = vec3(0.0);
     var specular_t = 0.0;
     let nv = max(dot(n, v), 1e-4);
+    // How open the face's sky is: the lightmap's sky light near full. Under `base:look_pt_open_traced`
+    // only where this pixel's bounce ray also got out (one ray, the denoiser averages it to the share
+    // of the sky seen): the lightmap calls the nave's upper bays open (its sky light passes glass and
+    // leaves), and their faces mirrored the whole sky as lone white squares (d115).
+    let open_map = smoothstep(0.8, 1.0, h.light.x);
+    let open_ray = select(1.0, 0.0, b.hit);
+    let open = select(open_map, min(open_map, open_ray), pt_open_traced());
     let s_alb = pt_env_brdf(f0, rough_p, nv);
     if max(f0.r, max(f0.g, f0.b)) > 0.0 {
         let a = rough_p * rough_p;
@@ -1822,7 +1829,6 @@ fn cs_trace(@builtin(global_invocation_id) id: vec3<u32>) {
         }
         let r = reflect(-v, n);
         let sky_seen = mix(sky_color(r), sky_color(vec3(0.0, 1.0, 0.0)), clamp(a * 2.0, 0.0, 1.0));
-        let open = smoothstep(0.8, 1.0, h.light.x);
         var env = mix(diffuse * 0.5, sky_seen, open * open);
         // The face's own horizon: a normal map tilts some texels (mortar joints, bevels) until they
         // mirror along the face or into it, where the groove and the block itself hide the sky. The
@@ -1892,6 +1898,9 @@ fn cs_trace(@builtin(global_invocation_id) id: vec3<u32>) {
             // 26: the sky's share of the light that `display` turns the night's blue (`NIGHT_SKY_SHARE`,
             // from the lightmap's sky against its block light): white all sky, black all lamp.
             case 26u: { out = vec3(share); }
+            // 27: how open the face's sky is (white squares, d115): red the lightmap's sky light, green
+            // 1 where this pixel's bounce ray got out, blue the `open` the reflection used.
+            case 27u: { out = vec3(h.light.x, open_ray, open); }
             // 22: the G-buffer's material: red F0 (times 10), green 1 - roughness, blue 1 where the
             // reflection ray is traced (roughness squared under 0.5).
             // 23: the cache's reach: red where the bounce ray met a surface whose cell the cache

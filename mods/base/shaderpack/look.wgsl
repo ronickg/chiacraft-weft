@@ -543,6 +543,12 @@ fn sky_dome_light(n: vec3<f32>) -> vec3<f32> {
     }
     return sum * 0.125;
 }
+// The traced sky in a reflection gated by the pixel's own bounce ray (`base:look_pt_open_traced`,
+// option 143, 0 as made): `pathtrace.wgsl`'s specular `open`.
+const OPT_PT_OPEN_TRACED: u32 = 143u;
+fn pt_open_traced() -> bool {
+    return fantasy_opt(OPT_PT_OPEN_TRACED) > 0.5;
+}
 const OPT_PT_GLASS_REMIX: u32 = 140u;
 const GLASS_REMIX_IOR: f32 = 1.52;
 const GLASS_REMIX_PER_BLOCK: f32 = 0.917;
