@@ -2071,7 +2071,7 @@ fn shadow_sliver_soft(radius: f32, texel: f32) -> f32 {
 // 256 blocks), whatever its distortion, so ours by our map's own texel.
 fn shadow_pcss(index: u32, size: i32, texel: f32, depth: f32, rel: vec3<f32>, p: vec2<f32>, z: f32, bias: f32) -> f32 {
     let clip = scene.view_proj * vec4(rel, 1.0);
-    let px = trunc((vec2(clip.x, -clip.y) / max(clip.w, 1e-4) * 0.5 + 0.5) * vec2(2048.0, 1152.0)) + 5.588238 * scene.frame.w;
+    let px = jitter_px(clip);
     let ign = fract(52.9829189 * fract(dot(px, vec2(0.06711056, 0.00583715))));
     let turn = fract(ign + 0.7548777 * fract(scene.frame.w * 0.618034));
     var count = 0.0;
@@ -3671,7 +3671,7 @@ fn fog_through_banks(c: vec3<f32>, rel: vec3<f32>, bank_rel: vec3<f32>, sky: f32
     // frames even while the clock is frozen): temporal anti-aliasing averages it. A hash of the
     // point stood still, a fixed grain on everything in the mist with the volume off.
     let clip = scene.view_proj * vec4(rel, 1.0);
-    let px = trunc((vec2(clip.x, -clip.y) / max(clip.w, 1e-4) * 0.5 + 0.5) * vec2(2048.0, 1152.0)) + 5.588238 * scene.frame.w;
+    let px = jitter_px(clip);
     let jitter = fract(52.9829189 * fract(dot(px, vec2(0.06711056, 0.00583715)))) - 0.5;
     // 8 steps (12 before), and the shadow map asked once for each pair of them, between the two:
     // the jitter blends the coarser shafts (Research round 15: the mist's cost, the shadow taps
@@ -3739,6 +3739,19 @@ const OPT_CLOUD_FBM: u32 = 108u;
 // steps' air at the step's start (calculateAtmosphere(.., 25, 0.0)): at a 22° sun 0.94 : 0.90 : 0.79
 // of the midpoint's; 2 the midpoint (ours before).
 const OPT_LAND_SUN_AT: u32 = 110u;
+// `base:look_fog_px`: the dither's pixel for the air's march, the mist's banks and the soft shadows' turn: 1 (as made) the
+// world's own pixel, as Bliss dithers (composite2's noise at the real pixel); 2 a virtual 2048 x 1152 grid, as before. On a
+// 1920 x 1080 frame that grid steps 16 cells per 15 pixels, so the low-discrepancy pattern broke every 15 px both ways and
+// TAA kept the seams: the noon sky's 15 px lattice (Bliss parity 11-28, bliss_source_diff.md row 1).
+const OPT_FOG_PX: u32 = 111u;
+fn jitter_px(clip: vec4<f32>) -> vec2<f32> {
+    let uv = vec2(clip.x, -clip.y) / max(clip.w, 1e-4) * 0.5 + 0.5;
+    var size = vec2(2048.0, 1152.0);
+    if scene.behind.z > 0.5 && look_opt(OPT_FOG_PX, 1.0) < 1.5 {
+        size = vec2<f32>(textureDimensions(textures[u32(scene.behind.x)]));
+    }
+    return trunc(uv * size) + 5.588238 * scene.frame.w;
+}
 const BLISS_SKY_FAR: f32 = 4096.0;
 fn air_sky_on() -> bool {
     return fantasy_opt(OPT_AIR_SKY) > 0.5;
@@ -4043,7 +4056,7 @@ fn one_fog(c: vec3<f32>, rel: vec3<f32>) -> vec3<f32> {
     let dir = rel / max(dist, 1e-4);
     let eye = scene.eye.xyz;
     let clip = scene.view_proj * vec4(rel, 1.0);
-    let px = trunc((vec2(clip.x, -clip.y) / max(clip.w, 1e-4) * 0.5 + 0.5) * vec2(2048.0, 1152.0)) + 5.588238 * scene.frame.w;
+    let px = jitter_px(clip);
     let jitter = fract(52.9829189 * fract(dot(px, vec2(0.06711056, 0.00583715))));
     let p = palette();
     let sun = p.sun * light_strength();
