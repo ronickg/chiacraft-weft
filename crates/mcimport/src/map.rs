@@ -427,13 +427,15 @@ pub fn block(mc: &str) -> (Vec<String>, bool) {
         // `mc` package has no `copper_beacon` (it was stone; Bliss parity 11-26).
         "rtx-remix-renderer:copper_beacon" => near(&["base:lantern", "base:glowstone", AIR]),
         // Light blocks keep their light: the sea lantern was air (its name holds `lantern`, a small
-        // thing) and the redstone lamp stone (NVIDIA's showcase, w12). Fire has no block of ours.
+        // thing) and the redstone lamp stone (NVIDIA's showcase, w12).
         "sea_lantern" => own_or(&["base:glowstone", "base:stone"]),
         "redstone_lamp" => {
             let lit = if s.prop("lit") == Some("true") { "on" } else { "off" };
             (vec![format!("base:redstone_lamp[power={lit}]"), "base:redstone_lamp".into()], true)
         }
-        "fire" => one(AIR),
+        // Fire as Minecraft draws it (the comparison set's `mc_fire`: the RTX demo's fire pit in the
+        // nave's path, 11-28), else air.
+        "fire" => near(&["base:mc_fire", AIR]),
         "soul_fire" => own_or(&[AIR]),
         // Vines and cave vines: our liana (a hanging climber, crossed planes) in the vine's own cell
         // rather than flat on the wall; air left the showcase's ruins bare (about 280,000 vines,
@@ -848,6 +850,7 @@ mod tests {
         assert_eq!(block("minecraft:powder_snow").0, ["base:powder_snow", "base:snow"]);
         assert_eq!(block("minecraft:campfire[facing=north,lit=true,signal_fire=false,waterlogged=false]").0[0], "base:mc_campfire");
         assert!(block("minecraft:campfire[facing=north,lit=false,signal_fire=false,waterlogged=false]").0[0].starts_with("base:campfire"));
+        assert_eq!(block("minecraft:fire[age=15,east=false,north=false,south=false,up=false,west=false]").0[0], "base:mc_fire");
         assert!(after_1_21_1("minecraft:leaf_litter[facing=east,segment_amount=2]"));
         assert!(after_1_21_1("minecraft:pale_oak_log[axis=y]") && after_1_21_1("minecraft:waxed_oxidized_copper_chest"));
         assert!(
