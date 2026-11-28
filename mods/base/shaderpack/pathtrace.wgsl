@@ -208,6 +208,29 @@ fn pt_light_on(n: vec3<f32>, light: vec4<f32>, sun: f32, pos: vec3<f32>, rel: ve
 // Whether the last bounce hit `pt_lit` lit found its cell in the cache (1) or fell back to its
 // lightmap (0), for debug view 23.
 var<private> PT_BOUNCE_CACHED: f32 = 0.0;
+
+// A bounce's or a reflection's hit with its texture's maps (`base:mat_pt_maps`, with the normal
+// maps on): its normal-mapped normal (xyz) and the map's AO (w), as the G-buffer gives the primary
+// hit. Without it a bumpy wall seen in a mirror or lighting the floor was flat (RTX parity, 11-27).
+// The maps' mip by how far the hit is from the eye, as `rt_hit`'s colour.
+fn pt_hit_mat(b: RtHit) -> vec4<f32> {
+    if b.layer == 0xFFFFFFFFu || b.lod || fantasy_opt(OPT_MAT_PT_MAPS) < 0.5 || fantasy_opt(OPT_MAT_NORMALS) < 0.5 {
+        return vec4(b.n, 1.0);
+    }
+    let lod = clamp(log2(max(length(b.rel) * 0.045, 1.0)), 0.0, 5.0);
+    let m = mat_at_lod(b.layer, b.uv, lod, b.albedo.rgb);
+    if !m.has || m.n.z > 0.9999 {
+        return vec4(b.n, m.ao);
+    }
+    let k = inverseSqrt(max(max(dot(b.tu, b.tu), dot(b.tv, b.tv)), 1e-12));
+    var n = normalize(b.tu * k * m.n.x + b.tv * k * m.n.y + b.n * m.n.z);
+    // Kept on the face's side (a quad's normal faces the ray, whichever its frame's).
+    if dot(n, b.n) < 0.05 {
+        n = normalize(n + b.n * (0.05 - dot(n, b.n)));
+    }
+    return vec4(n, m.ao);
+}
+
 fn pt_lit(b: RtHit, l: vec3<f32>, u: vec2<f32>) -> vec3<f32> {
     var s = 0.0;
     if dot(b.n, l) > 0.0 && light_strength() > 0.0 {
@@ -215,12 +238,13 @@ fn pt_lit(b: RtHit, l: vec3<f32>, u: vec2<f32>) -> vec3<f32> {
     }
     let c = pt_cached(b.world, b.n, length(b.rel), u);
     PT_BOUNCE_CACHED = c.a;
+    let nm = pt_hit_mat(b);
     // Debug view 24: the picture with the cache unread (each bounce hit lit from its lightmap, one
     // bounce): against view 0, the cache's share, the light past the first bounce.
     if c.a > 0.5 && pt.debug != 24u {
-        return pt_albedo(b) * (pt_light_on(b.n, vec4(0.0, b.light.yzw), s, b.world, b.rel) + c.rgb);
+        return pt_albedo(b) * nm.w * (pt_light_on(nm.xyz, vec4(0.0, b.light.yzw), s, b.world, b.rel) + c.rgb);
     }
-    return pt_albedo(b) * pt_light_on(b.n, b.light, s, b.world, b.rel);
+    return pt_albedo(b) * nm.w * pt_light_on(nm.xyz, b.light, s, b.world, b.rel);
 }
 
 // Folds each cell's sums into its light (more samples this frame, a bigger step; never under 1/24,
@@ -1079,6 +1103,27 @@ fn cs_trace(@builtin(global_invocation_id) id: vec3<u32>) {
         let j = pt_cache_find(pt_cell(b.world, bn, length(b.rel), pt_noise(px + vec2(23.0, 31.0))), true);
         if j >= 0 {
             pt_cache_add(u32(j), in2);
+        }
+    }
+    // Light through a subsurface material (LabPBR `_s` blue over 64, the G-buffer's spec alpha;
+    // `base:mat_sss`): the day's scattered light, as the world's `mat_through`, and the sun from
+    // behind the face along one ray through the block (the leaves' holes let it by, a solid block
+    // stops it), in a forward lobe after the world's `leaf_sss` (Bliss's method): a leaf or ice lit
+    // from behind glows, its own colour deepened. Remix's leaves, grass and ice have these maps.
+    let sss = select(0.0, gb_s.a, fantasy_opt(OPT_MAT_SSS) > 0.5);
+    if sss > 0.0 {
+        let day = smoothstep(-0.05, 0.25, scene.sun.w);
+        let outside = sky_color(vec3(0.0, 1.0, 0.0)) * 0.6 + palette().sun * light_strength() * 0.25 * day;
+        let hidden = 1.0 - 0.75 * smoothstep(0.3, 1.0, h.light.x);
+        diffuse += albedo * sss * outside * hidden;
+        if dot(ng, l) < 0.0 && light_strength() > 0.0 {
+            let back = dot(rt_sun(h.rel - lift, -ng, l, false), vec3(1.0 / 3.0)) * cloud_shadow(h.rel);
+            if back > 0.0 {
+                let mu = dot(-v, l);
+                let phase = 1.0 + 3.0 * (exp2(-25.0 * sqrt(max(1.0 - mu, 0.0))) + 0.5 * exp(-10.0 * (1.0 - mu)));
+                let absorb = exp(-max(vec3(luma(albedo)) - albedo * vec3(1.0, 1.1, 1.2), vec3(0.0)) * 15.0);
+                diffuse += palette().sun * light_strength() * 0.25 * absorb * phase * back * sss;
+            }
         }
     }
     if pt.debug == 10u {

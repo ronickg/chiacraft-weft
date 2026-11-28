@@ -71,6 +71,8 @@ default), and it is where the shading lives.
 | `base:mat_specular` | 0 off, 1 on | 1 | Developer: Shine |
 | `base:mat_pom` | 0 off, 1 low, 2 high, 3 ultra | 2 | Developer: Parallax depth |
 | `base:mat_pom_depth` | 0.25 to 2 | 1 | Developer page (tuning) |
+| `base:mat_sss` | 0 off, 1 on | 1 (off at Low) | Developer: Light through |
+| `base:mat_pt_maps` | 0 off, 1 on | 1 | Extra (traced): Bumps in bounces |
 
 The player's row is the feature **Materials** (`material_quality`) on the Video screen: normals and shine on
 at every step, parallax off at Low and Medium, low at High, high at Max, ultra at Ultra. Every row shows its
@@ -97,8 +99,15 @@ hollows. Remove: the folder, `pom_test*.png`, its block in `showcase.rs` and two
   (`mods/base/source/blocks/ice_maps/make.py`: shallow bubble hollows, two cracks, smoothness 235, F0 1.8 %),
   removable once the art task draws its own. The see-through colour behind ice isn't shifted by the parallax
   (only the face's own texel is).
-- **The path tracer**: secondary hits (`rt_hit` texels) read no maps (flat, 4 %), as Remix's default
-  (`enableIndirectHit` off); its sun at the primary hit doesn't take `POM_SUN` (the G-buffer has no channel
+- ~~Path tracer secondary hits~~ (round 3, RTX parity's ask, 11-27): `RtHit` carries the texture's bindless
+  index, uv and the face's u/v frame (engine, `rt_surf`), and `pt_lit` lights bounce and reflection hits with
+  their normal map and AO (`pt_hit_mat`, setting `base:mat_pt_maps`; Remix's `enableIndirectHit` is off by
+  default, ours on). Their specular (secondary shine) still isn't read.
+- ~~Subsurface~~ (round 3, 11-27): `_s` blue 65-255 (`Mat.sss`) behind `base:mat_sss`: the raster pack's
+  `mat_through` (the day's scattered light, as before) and the leaf lobe `leaf_sss` at the map's strength even
+  with the leaf light setting off; the path tracer adds both, its sun from behind along one ray through the
+  block (leaves' holes let it by). Ice's procedural `_s` now says 140 (0.39).
+- **The path tracer**: its sun at the primary hit doesn't take `POM_SUN` (the G-buffer has no channel
   for it); no Schüssler-style microfacet normal mapping (we mirror the bounce over the face, and Remix bends
   the normal so the reflection stays above the face: `getBentNormal`).
 - **Geometric specular AA** (Tokuyoshi & Kaplanyan 2021: alpha² += min(2 sigma² (|dn/dx|² + |dn/dy|²), 0.18)) for

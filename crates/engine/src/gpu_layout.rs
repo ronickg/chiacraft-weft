@@ -1699,10 +1699,16 @@ struct RtHit {
     clear: bool,
     // A free quad (a plant's blade, a torch), not a cube's face.
     quad: bool,
+    // Its texture's bindless index (`mat_at`'s `layer`; 0xFFFFFFFF none), the texel's uv, and the
+    // world's way along u and along v there (a normal map's frame, chiacraft's material maps).
+    layer: u32,
+    uv: vec2<f32>,
+    tu: vec3<f32>,
+    tv: vec3<f32>,
 }
 
 fn rt_miss() -> RtHit {
-    return RtHit(false, 0.0, vec3(0.0), vec3(0.0), vec3(0.0, 1.0, 0.0), vec4(0.0), vec4(0.0), 0u, 0u, false, false, false);
+    return RtHit(false, 0.0, vec3(0.0), vec3(0.0), vec3(0.0, 1.0, 0.0), vec4(0.0), vec4(0.0), 0u, 0u, false, false, false, 0xFFFFFFFFu, vec2(0.0), vec3(1.0, 0.0, 0.0), vec3(0.0, 1.0, 0.0));
 }
 fn rt_hit(rel: vec3<f32>, dir: vec3<f32>, t_max: f32, blur: f32) -> RtHit {
     return rt_miss();
@@ -1850,6 +1856,52 @@ fn rt_texel_at(base: u32, kind: u32, rec: u32, tri: u32, b: vec2<f32>, lod: f32)
     return RtTexel(vec4(c.rgb, textureSampleLevel(t, linear_mipped, at, RT_ALPHA_MIP).a), tinted);
 }
 
+// Where on its texture a ray met record `rec` (as `rt_texel_at` reads it) and the face's frame
+// there: the texture's bindless index, the uv, and the world's way per unit of u and of v (from
+// the triangle's corners, as `rt_expand.wgsl` places them), for its material maps (chiacraft).
+struct RtSurf {
+    layer: u32,
+    uv: vec2<f32>,
+    tu: vec3<f32>,
+    tv: vec3<f32>,
+}
+fn rt_surf(base: u32, kind: u32, rec: u32, tri: u32, b: vec2<f32>) -> RtSurf {
+    var uv: array<vec2<f32>, 4>;
+    var p: array<vec3<f32>, 4>;
+    var tex: u32;
+    if kind == 0u {
+        let w0 = rt_records[base + rec * 4u];
+        tex = rt_records[base + rec * 4u + 1u] & FACE_TEX_MASK;
+        let turn = (w0 >> FACE_TURN_SHIFT) & FACE_TURN_MASK;
+        let d = face_dir(w0) * 4u;
+        for (var k = 0u; k < 4u; k++) {
+            uv[k] = UVS[(k + turn) % 4u];
+            p[k] = CORNERS[d + k];
+        }
+    } else {
+        let at = base + rec * 8u;
+        tex = rt_records[at + 4u] & FACE_TEX_MASK;
+        let q = quad_uv_fine(rt_records[at + 5u], rt_records[at], rt_records[at + 1u], rt_records[at + 2u], rt_records[at + 3u]);
+        uv = array<vec2<f32>, 4>(vec2(q.x, q.w), vec2(q.z, q.w), vec2(q.z, q.y), vec2(q.x, q.y));
+        for (var k = 0u; k < 4u; k++) {
+            p[k] = quad_pos(rt_records[at + k]);
+        }
+    }
+    let k1 = select(1u, 2u, tri == 1u);
+    let k2 = select(2u, 3u, tri == 1u);
+    var out: RtSurf;
+    out.layer = tex_info[tex * 4u];
+    out.uv = uv[0] * (1.0 - b.x - b.y) + uv[k1] * b.x + uv[k2] * b.y;
+    let e1 = p[k1] - p[0];
+    let e2 = p[k2] - p[0];
+    let d1 = uv[k1] - uv[0];
+    let d2 = uv[k2] - uv[0];
+    let r = 1.0 / select(d1.x * d2.y - d2.x * d1.y, 1e-8, abs(d1.x * d2.y - d2.x * d1.y) < 1e-12);
+    out.tu = (e1 * d2.y - e2 * d1.y) * r;
+    out.tv = (e2 * d1.x - e1 * d2.x) * r;
+    return out;
+}
+
 // What a ray met (`rt_hit`): `hit` false for nothing (the sky), else how far, where (camera
 // relative and in the world), the surface's facing, its texel (linear, before any tint), its light
 // as the world stores it (x the sky's, yzw the blocks' rgb, 0..1; distant terrain open sky), its
@@ -1869,10 +1921,16 @@ struct RtHit {
     clear: bool,
     // A free quad (a plant's blade, a torch), not a cube's face.
     quad: bool,
+    // Its texture's bindless index (`mat_at`'s `layer`; 0xFFFFFFFF none), the texel's uv, and the
+    // world's way along u and along v there (a normal map's frame, chiacraft's material maps).
+    layer: u32,
+    uv: vec2<f32>,
+    tu: vec3<f32>,
+    tv: vec3<f32>,
 }
 
 fn rt_miss() -> RtHit {
-    return RtHit(false, 0.0, vec3(0.0), vec3(0.0), vec3(0.0, 1.0, 0.0), vec4(0.0), vec4(0.0), 0u, 0u, false, false, false);
+    return RtHit(false, 0.0, vec3(0.0), vec3(0.0), vec3(0.0, 1.0, 0.0), vec4(0.0), vec4(0.0), 0u, 0u, false, false, false, 0xFFFFFFFFu, vec2(0.0), vec3(1.0, 0.0, 0.0), vec3(0.0, 1.0, 0.0));
 }
 
 // The first surface along `dir` (unit) from `rel` (camera relative), out to `t_max` blocks: through
@@ -1948,6 +2006,9 @@ fn rt_hit_mask(rel: vec3<f32>, dir: vec3<f32>, t_max: f32, blur: f32, mask: u32)
     out.albedo = vec4(0.5, 0.5, 0.5, 1.0);
     out.light = vec4(1.0, 0.0, 0.0, 0.0);
     out.n = -dir;
+    out.layer = 0xFFFFFFFFu;
+    out.tu = vec3(1.0, 0.0, 0.0);
+    out.tv = vec3(0.0, 1.0, 0.0);
     if row.x == 0xFFFFFFFFu {
         return out;
     }
@@ -1971,6 +2032,11 @@ fn rt_hit_mask(rel: vec3<f32>, dir: vec3<f32>, t_max: f32, blur: f32, mask: u32)
         let hi = rt_records[at + 3u];
         out.light = corner_light(lo, hi, 0u) * w.x + corner_light(lo, hi, k1) * w.y + corner_light(lo, hi, k2) * w.z;
         out.albedo = rt_texel_at(row.x, 0u, rec, tri, b, lod).c;
+        let sf = rt_surf(row.x, 0u, rec, tri, b);
+        out.layer = sf.layer;
+        out.uv = sf.uv;
+        out.tu = sf.tu;
+        out.tv = sf.tv;
     } else if row.z == 1u {
         let at = row.x + rec * 8u;
         let p0 = quad_pos(rt_records[at]);
@@ -1986,6 +2052,11 @@ fn rt_hit_mask(rel: vec3<f32>, dir: vec3<f32>, t_max: f32, blur: f32, mask: u32)
         let hi = rt_records[at + 7u];
         out.light = corner_light(lo, hi, 0u) * w.x + corner_light(lo, hi, k1) * w.y + corner_light(lo, hi, k2) * w.z;
         out.albedo = rt_texel_at(row.x, 1u, rec, tri, b, lod).c;
+        let sf = rt_surf(row.x, 1u, rec, tri, b);
+        out.layer = sf.layer;
+        out.uv = sf.uv;
+        out.tu = sf.tu;
+        out.tv = sf.tv;
     } else {
         let at = row.x + rec * 4u;
         let w0 = rt_records[at];

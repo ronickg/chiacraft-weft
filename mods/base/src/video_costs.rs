@@ -117,6 +117,10 @@ const TABLE: &[(&str, f64, f64, f64)] = &[
     ("mat_pom", 1.0, 0.15, f64::NAN),
     ("mat_pom", 2.0, 0.35, f64::NAN),
     ("mat_pom", 3.0, 0.8, f64::NAN),
+    // Estimates until measured: one more ray per subsurface pixel lit from behind; the maps read at
+    // each bounce and reflection hit.
+    ("mat_sss", 1.0, 0.05, f64::NAN),
+    ("pt_mat_maps", 1.0, 0.3, f64::NAN),
 ];
 
 /// The 5090 at 1920x1080 against this machine: the pixels the world is drawn at, and how much

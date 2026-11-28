@@ -93,7 +93,8 @@ of frames, and are read as linear values (not sRGB):
 A texture with either map has both (the missing one is neutral: rough, 4%, flat). Shaders read them through
 `mat_at` (see the [shaders guide](shaders.md)); the engine's own shaders don't, so they change the look only with a
 shader pack that uses them (chiacraft's does: highlights, the sky and the screen mirrored on smooth blocks, normal
-maps and their AO, the path tracer's normals, roughness and metals, and parallax depth from the height).
+maps and their AO, the path tracer's normals, roughness and metals, also at its bounces and reflections,
+parallax depth from the height, and light through subsurface texels: leaves and ice glow lit from behind).
 
 The maps get their own mips when the game loads them, so draw only the full size:
 - normals are averaged and renormalised, and where they disagree (a bumpy patch seen from afar) the smoothness
