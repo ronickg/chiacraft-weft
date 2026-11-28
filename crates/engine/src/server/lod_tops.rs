@@ -230,7 +230,7 @@ pub(crate) fn impostor_block(c: &Content, s: u32) -> bool {
 }
 
 /// Each channel the brighter of the two.
-fn brighter(a: u32, b: u32) -> u32 {
+pub(crate) fn brighter(a: u32, b: u32) -> u32 {
     (0..24)
         .step_by(8)
         .fold(0, |l, s| l | ((a >> s) & 0xFF).max((b >> s) & 0xFF) << s)
