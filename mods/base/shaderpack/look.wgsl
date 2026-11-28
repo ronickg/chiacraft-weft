@@ -492,6 +492,17 @@ const OPT_REMIX_UNITS: u32 = 82u;
 fn remix_grade() -> bool {
     return bliss_chain() && fantasy_opt(OPT_REMIX_GRADE) > 0.5;
 }
+// The sun's colour under the Remix grade (`base:look_remix_sun`, remix-gap row 45; 0 as made): the
+// demo runs Remix's atmosphere off (demo_rtx.conf), its sun the game's white light, and its stone
+// reads grey in sun (linear r/g 1.00, b/g 1.02 on the nave's stone bricks) and blue in shade (b/g
+// 1.32), where ours, lit by Bliss's 4300 K sun through the air, reads orange in sun (1.33, 0.68; white
+// quartz 1.32, 0.75) and grey in shade (d61). 1: the sunlight its own brightness without its hue
+// (`land_sun`, the palette's sun); 2: also the sky's source white (`sun_kelvin_linear`), so the sky
+// and the shade it lights turn bluer. 0 or without the Remix grade: as before.
+const OPT_REMIX_SUN: u32 = 89u;
+fn remix_sun() -> f32 {
+    return select(0.0, fantasy_opt(OPT_REMIX_SUN), remix_grade());
+}
 fn remix_grade_old() -> bool {
     return bliss_chain() && fantasy_opt(OPT_REMIX_GRADE) > 1.5;
 }
@@ -737,7 +748,8 @@ fn land_sun(sun: vec3<f32>, moon_k: f32) -> vec3<f32> {
         let o = atm_eye();
         let hit = atm_sphere(o, sun, ATM_GROUND * 0.998).x > 0.0;
         let t = select(exp(-atm_toward(o, sun, 25)), vec3(0.0), hit);
-        return sun_kelvin_linear() * t * LAND_SUN * sun_vis;
+        let c = sun_kelvin_linear() * t;
+        return select(c, vec3(luma(c)), remix_sun() > 0.5) * LAND_SUN * sun_vis;
     }
     let moon_vis = pow(clamp(-e, 0.0, 0.05) / 0.05, 2.0);
     return moon_kelvin_linear() * LAND_MOON * moon_k * moon_vis;
@@ -1099,7 +1111,8 @@ fn palette_now() -> Palette {
     // lit canopy tops read yellow (hue 52 at 08:00, 62 at noon), ours green (79, 100) under a
     // near-white sun (Trees' measures, 11-06). (It replaces the small warming with the sun high.)
     if scene.frame.x > 0.5 && scene.sun.y > -0.05 {
-        let hue = sun_kelvin_linear() * sky_transmittance(scene.sun.y);
+        var hue = sun_kelvin_linear() * sky_transmittance(scene.sun.y);
+        hue = select(hue, vec3(luma(hue)), remix_sun() > 0.5);
         let day = smoothstep(-0.05, 0.05, scene.sun.y);
         p.sun = mix(p.sun, hue * (luma(p.sun) / max(luma(hue), 1e-4)), day);
     }
@@ -1187,6 +1200,10 @@ const TWILIGHT_RISE: f32 = 2.6;
 // A 4300 K blackbody in linear light, red 1 (Bliss's `blackbody` at Ronald's Sun_temp, computed in
 // the crew's bliss-source notes: linear 1.0 0.668 0.426).
 fn sun_kelvin_linear() -> vec3<f32> {
+    // `base:look_remix_sun` 2: white at the blackbody's brightness (luma 0.7208).
+    if remix_sun() > 1.5 {
+        return vec3(0.7208);
+    }
     return vec3(1.0, 0.668, 0.426);
 }
 
