@@ -3818,6 +3818,8 @@ const OPT_FOG_PX: u32 = 120u;
 // Row 2 of bliss_source_diff (the noon disc's edge, 11-28): 1 Bliss (default), 2 as made.
 const OPT_CLOUD_CUT: u32 = 121u;
 const OPT_FOG_CLOUD_SPAN: u32 = 122u;
+// Row 3 (sunlit slate's cyan): Bliss's sky-mirror rule in `mat_shine`, 1 Bliss (default), 2 as made.
+const OPT_MAT_SKY_BLISS: u32 = 123u;
 fn jitter_px(clip: vec4<f32>) -> vec2<f32> {
     let uv = vec2(clip.x, -clip.y) / max(clip.w, 1e-4) * 0.5 + 0.5;
     var size = vec2(2048.0, 1152.0);

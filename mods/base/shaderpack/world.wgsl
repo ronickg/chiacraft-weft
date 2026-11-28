@@ -887,7 +887,8 @@ fn shade_soft_lit(in: VOut, albedo_in: vec4<f32>, soft: f32) -> vec4<f32> {
     if in.slot == 0u {
         lit = vec4(albedo.rgb * light, albedo.a);
         if mat.has {
-            lit = vec4(lit.rgb * (1.0 - 0.5 * mat.metal) + mat_shine(in, mat, n, albedo.rgb, light), lit.a);
+            let shine = mat_shine(in, mat, n, albedo.rgb, light);
+            lit = vec4(lit.rgb * (1.0 - 0.5 * mat.metal) * MAT_SKY_KEEP + shine, lit.a);
             lit = vec4(lit.rgb + mat_through(in, mat, albedo.rgb), lit.a);
         } else if land_from_sky() {
             lit = vec4(lit.rgb + bliss_sun_sheen(n, in.rel, rain_smooth(in.light.x, in.pos)), lit.a);
@@ -1447,6 +1448,8 @@ fn mat_fresnel(f0: vec3<f32>, cos_v: f32) -> vec3<f32> {
 // (`post/reflect.wgsl`) mirror what's nearby on top (`mirror_alpha`). A metal reflects in its own
 // colour (its albedo as F0, as NVIDIA's RTX mod does): with LabPBR's copper F0 and a bright sky,
 // the hall's copper columns came out pale lavender like glass (PC rsb_hall_rt0, 11-06).
+// What of the lit colour `mat_shine`'s mirror leaves (1 where it only adds; Bliss's rule replaces).
+var<private> MAT_SKY_KEEP: vec3<f32> = vec3(1.0);
 fn mat_shine(in: VOut, m_in: Mat, n: vec3<f32>, albedo: vec3<f32>, light: vec3<f32>) -> vec3<f32> {
     var m = m_in;
     if m.metal > 0.5 {
@@ -1470,6 +1473,27 @@ fn mat_shine(in: VOut, m_in: Mat, n: vec3<f32>, albedo: vec3<f32>, light: vec3<f
         out = min(d * vis, 60.0) * f * ndl * sun;
     }
     let r = reflect(-v, n);
+    MAT_SKY_KEEP = vec3(1.0);
+    // Bliss's rule (`base:mat_sky_bliss` 1, default; bliss_source_diff row 3, 11-28; specular.glsl's
+    // DoSpecularReflections, method only): a texel mirrors the sky only if F0 (1 - 1.3 r) > 0.01
+    // (rough slate never does), it sees the sky with its clouds at the mirror direction (not the zenith),
+    // gated by the sky light (L - 0.8) x 7, and that mirror takes the place of the diffuse by
+    // F0 + (1 - F0) Fresnel rather than adding to it. As made (2) every texel added at least 15 % x
+    // Fresnel of the zenith's blue: sunlit slate's walls and bevels went cyan.
+    if look_opt(OPT_MAT_SKY_BLISS, 1.0) < 1.5 {
+        let gate = clamp((in.light.x - 0.8) * 7.0, 0.0, 1.0);
+        if gate > 0.0 && luma(m.f0) * (1.0 - m.rough * 1.3) > 0.01 {
+            var refl = sky_map_at(r);
+            if scene.rt.w > 0.5 && m.rough < 0.5 && !pt_takes(in) {
+                refl = mix(traced_view(in.rel + n * 0.01, r, m.rough * 6.0, 0.01 + m.rough * 0.5, in.clip.xy), refl, smoothstep(0.1, 0.5, m.rough));
+            }
+            let horizon_b = smoothstep(-0.05, 0.3, dot(r, normalize(in.normal)));
+            let k = gate * horizon_b * mat_fresnel(m.f0, ndv);
+            MAT_SKY_KEEP = 1.0 - k;
+            out += refl * k;
+        }
+        return out;
+    }
     let sky_seen = mix(sky_color(r), sky_color(vec3(0.0, 1.0, 0.0)), clamp(m.rough * 2.0, 0.0, 1.0));
     let open = smoothstep(0.8, 1.0, in.light.x);
     var sky = mix(light * 0.5, sky_seen, open * open);
