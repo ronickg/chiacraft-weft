@@ -237,7 +237,7 @@ pub static LOOK_FOG_SKY: Config<f32> = Config::named("look_fog_sky");
 /// multiple, 1 as made: a measuring pin (am, 11-27; 150 gives the 0.75 we had).
 pub static LOOK_ATM_MULTI: Config<f32> = Config::named("look_atm_multi");
 /// The drawn sky's and the sky straight down's multiple-scattering background alone (`atm_background`),
-/// as a multiple, 1 as made (the stopgap 0.75); the average keeps `look_atm_multi`. 0.00667: Bliss's one scale.
+/// as a multiple, 1 as made (0.005 x the average); the sky straight down keeps its own 0.75 (ATM_DOWN_K).
 pub static LOOK_ATM_BG: Config<f32> = Config::named("look_atm_bg");
 /// The sky straight down (`bc_ground_sky`: the clouds' and the fog's sky light) as a multiple, 1 as
 /// made: a measuring pin (ccap3, 11-28).
