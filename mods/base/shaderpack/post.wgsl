@@ -686,6 +686,9 @@ fn remix_light(col: vec3<f32>, mean: f32, uv: vec2<f32>, pass_: Pass) -> vec3<f3
     let fused = dot(w, vec3(remix_luma(x * hi, false), remix_luma(x, false), remix_luma(x * lo, false)));
     let own = remix_luma(x, true) + 0.00001;
     var gain = max(fused, 0.0) / own;
+    if remix_grade_no_local() {
+        gain = 1.0;
+    }
     if own <= 0.007 {
         gain = mix(1.0, gain, (own / 0.007) * (own / 0.007));
     }

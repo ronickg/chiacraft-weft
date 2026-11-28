@@ -511,7 +511,14 @@ fn remix_sun() -> f32 {
     return select(0.0, fantasy_opt(OPT_REMIX_SUN), remix_grade());
 }
 fn remix_grade_old() -> bool {
-    return bliss_chain() && fantasy_opt(OPT_REMIX_GRADE) > 1.5;
+    let g = fantasy_opt(OPT_REMIX_GRADE);
+    return bliss_chain() && g > 1.5 && g < 2.5;
+}
+// `base:look_remix_grade` 3: the demo's grade (1) without its local tonemap (`post.wgsl`'s
+// `remix_light`, the three exposures' fusion), to see how much of the nave's lifted shade it gives
+// (row 39, d72: our sunlit against shaded stone 6.8:1 in the picture's linear, Remix's 29.7:1).
+fn remix_grade_no_local() -> bool {
+    return remix_grade() && fantasy_opt(OPT_REMIX_GRADE) > 2.5;
 }
 // Krzysztof Narkowicz's fit of the ACES film curve (his published formula, 2016).
 fn aces_fit(x: vec3<f32>) -> vec3<f32> {
