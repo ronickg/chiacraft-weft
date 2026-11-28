@@ -33,10 +33,15 @@ pub static DRYING_RACK: Block = Block::named("drying_rack");
 /// beside it), to rest by (`survival::camp`) and to smoke over (Research round 3, B1).
 pub static CAMPFIRE: Block = Block::named("campfire");
 /// A lit campfire's flame planes: the fire on the two sides of a plane across x (`FLAMES_X`) or z.
-/// The engine's fire has its flames in its lower 9 rows: those rows (v 7-16) on the planes' part
-/// above the 7 px box (`FLAME_LOW`), or the box hides all but their tips (d61).
-const FIRE: (&str, [f32; 4]) = ("core:fire", [0.0, FLAME_LOW, 16.0, 16.0]);
+/// Its own flame (`campfire_flame`, 6 frames looping, game-art 11-28): a wide flame with a
+/// near-white core, its body in each frame's rows 10-31 and its tongues' tips and embers up to row
+/// 4 (v 2-16), on planes from the 7 px box's top (`FLAME_LOW`) to `FLAME_TOP`, a texel a pixel, as
+/// wide as the block (Minecraft's run corner to corner, 14.4 px).
+/// The engine's fire (its flames in its lower 9 rows, mostly dark red) read as a small lit pot
+/// beside Remix's campfire, 4-5x fewer bright pixels (remix-gap row 44, d92).
+const FIRE: (&str, [f32; 4]) = ("campfire_flame", [0.0, 2.0, 16.0, 16.0]);
 const FLAME_LOW: f32 = 7.0;
+const FLAME_TOP: f32 = 21.0;
 const NO_FACE: (&str, [f32; 4]) = ("", weft_sdk::abi::UV_NO_FACE);
 const FLAMES_X: [(&str, [f32; 4]); 6] = [FIRE, FIRE, NO_FACE, NO_FACE, NO_FACE, NO_FACE];
 const FLAMES_Z: [(&str, [f32; 4]); 6] = [NO_FACE, NO_FACE, NO_FACE, NO_FACE, FIRE, FIRE];
@@ -113,14 +118,14 @@ pub fn register(r: &mut Registry) {
         .top("campfire_top")
         .bottom("campfire_side")
         .model_box([0.0, 0.0, 0.0], [16.0, 7.0, 16.0])
-        // Its flames: two planes crossing at its middle, the engine's animated fire on both sides
-        // (`core:block/fire`), unshaded, so a lit campfire shows its fire as Minecraft's does (its
+        // Its flames: two planes crossing at its middle, its animated flame on both sides
+        // (`campfire_flame`), unshaded, so a lit campfire shows its fire as Minecraft's does (its
         // crossed flame planes) and the path tracer's glow lights them (its own block gives light).
         // The RTX demo's wall braziers are campfires, orange flames on both sides in Remix where
         // ours showed only the ember top (remix-gap row 44). Its shape stays the 7 px box.
-        .model_box_faces([8.0, FLAME_LOW, 0.5], [8.0, 16.0, 15.5], FLAMES_X)
+        .model_box_faces([8.0, FLAME_LOW, 0.5], [8.0, FLAME_TOP, 15.5], FLAMES_X)
         .unshaded()
-        .model_box_faces([0.5, FLAME_LOW, 8.0], [15.5, 16.0, 8.0], FLAMES_Z)
+        .model_box_faces([0.5, FLAME_LOW, 8.0], [15.5, FLAME_TOP, 8.0], FLAMES_Z)
         .unshaded()
         .hitbox([0.0, 0.0, 0.0], [16.0, 7.0, 16.0])
         .light_rgb(15, 11, 6)
