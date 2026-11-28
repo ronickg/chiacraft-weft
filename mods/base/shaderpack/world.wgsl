@@ -1012,6 +1012,28 @@ fn pom_wrap(uv: vec2<f32>) -> vec2<f32> {
     return select(uv, fract(uv), (uv < vec2(0.0)) | (uv > vec2(1.0)));
 }
 
+// The smooth march's height at `uv` (wrapped round the tile): near (under mip 1), filtered here in
+// full precision from the four texels round it, wrapping across the tile's edge as the next block
+// continues it. The sampler's bilinear weights come in 1/256 of a texel: where parallax stretches a
+// rivet's side across a hundred pixels, those steps drew its edge as a saw-tooth (mm8-mm10; neither
+// more steps nor finer refinement changed it). Further, the sampler's own filtering.
+fn pom_height(ni: u32, uv: vec2<f32>, lod: f32) -> f32 {
+    if lod >= 1.0 {
+        return mat_height(ni, uv, lod);
+    }
+    let dims = vec2<i32>(textureDimensions(textures[ni], 0));
+    let p = uv * vec2<f32>(dims) - 0.5;
+    let i0 = vec2<i32>(floor(p));
+    let f = p - floor(p);
+    let a = (i0 % dims + dims) % dims;
+    let b = (a + vec2(1)) % dims;
+    let h00 = textureLoad(textures[ni], a, 0).a;
+    let h10 = textureLoad(textures[ni], vec2(b.x, a.y), 0).a;
+    let h01 = textureLoad(textures[ni], vec2(a.x, b.y), 0).a;
+    let h11 = textureLoad(textures[ni], b, 0).a;
+    return mix(mix(h00, h10, f.x), mix(h01, h11, f.x), f.y);
+}
+
 // The texture coordinate this pixel sees through its texture's relief (parallax occlusion
 // mapping, Tatarchuk 2006; packs' method: Complementary's `pomEffects`, Null's Shrimple): the
 // view ray marched down the height map (LabPBR `_n` alpha: 1 the face, 0 a quarter block in) until
@@ -1151,7 +1173,7 @@ fn pom_uv(in: VOut, du: vec2<f32>, dv: vec2<f32>) -> vec2<f32> {
             break;
         }
         let fnext = min(f + st, 1.0);
-        let h = mat_height(ni, pom_wrap(in.uv + span * fnext), lod);
+        let h = pom_height(ni, pom_wrap(in.uv + span * fnext), lod);
         if 1.0 - fnext <= h {
             var lo = f;
             var hi = fnext;
@@ -1163,7 +1185,7 @@ fn pom_uv(in: VOut, du: vec2<f32>, dv: vec2<f32>) -> vec2<f32> {
                     break;
                 }
                 let mid = 0.5 * (lo + hi);
-                let hm = mat_height(ni, pom_wrap(in.uv + span * mid), lod);
+                let hm = pom_height(ni, pom_wrap(in.uv + span * mid), lod);
                 if 1.0 - mid <= hm {
                     hi = mid;
                     h_hi = hm;
@@ -1972,7 +1994,11 @@ fn gbuffer(in: VOut, albedo: vec4<f32>) -> GbOut {
     // A metal keeps half its diffuse light, as the world's pass draws it (`lit * (1 - 0.5 * metal)`,
     // our grade): with none, the storeroom's iron and gold blocks traced near black, mirroring
     // only the dark room (pt1_rtxd_m2).
-    return GbOut(vec4(paint * (1.0 - 0.5 * m.metal), m.metal), vec4(n, 1.0 - m.smoothness), vec4(f0, m.sss));
+    // The map's own AO (LabPBR `_n` blue) in the colour, as a bounce's hit takes it (`pt_hit_mat`)
+    // and the denoisers keep it (they blur the light, not the colour): without it the traced blue ice
+    // was flat where Remix's shows its soft cloudy relief (0.86 to 1 in its map, d62).
+    // (1 without maps or with `base:mat_normals` off, `shade_mat`.)
+    return GbOut(vec4(paint * m.ao * (1.0 - 0.5 * m.metal), m.metal), vec4(n, 1.0 - m.smoothness), vec4(f0, m.sss));
 }
 
 @fragment
