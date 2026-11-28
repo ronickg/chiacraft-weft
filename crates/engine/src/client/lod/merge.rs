@@ -16,7 +16,7 @@ use std::sync::{Arc, Mutex};
 
 use rustc_hash::FxHashMap;
 
-use crate::server::lod_tops::{LodColumn, Span};
+use crate::server::lod_tops::{LodColumn, Span, brighter};
 
 use super::SavedColumns;
 
@@ -146,7 +146,9 @@ pub(super) fn merge(children: &[Arc<LodColumn>], middle: Option<usize>, x: i32, 
             .filter(|s| s.block != 0)
             .collect();
         let Some(block) = vote(here.iter().map(|s| s.block)) else { continue };
-        let light = here.iter().find(|s| s.block == block).map_or(0, |s| s.light);
+        // The brightest of the parts that have it: a cell shows its outside, and an inside part's
+        // dark light on a whole cell's face drew a castle's walls in dark patches (lu17).
+        let light = here.iter().filter(|s| s.block == block).fold(0, |l, s| brighter(l, s.light));
         match spans.last_mut() {
             Some(last) if last.top + 1 == lo && last.block == block && last.light == light => last.top = hi,
             _ => spans.push(Span { bottom: lo, top: hi, block, light }),
