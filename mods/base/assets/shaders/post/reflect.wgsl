@@ -134,8 +134,22 @@ fn reflect_result(p: PostPixel) -> vec4<f32> {
     let pos = post_position(p, p.uv);
     // The surface's slope from its neighbours' depth: only what lies flat, below the eye.
     let px = 1.0 / p.size;
-    let right = post_position(p, p.uv + vec2(px.x, 0.0)) - pos;
-    let down = post_position(p, p.uv + vec2(0.0, px.y)) - pos;
+    var right = post_position(p, p.uv + vec2(px.x, 0.0)) - pos;
+    var down = post_position(p, p.uv + vec2(0.0, px.y)) - pos;
+    // A smooth solid's edge pixel takes its slope from the side that is the same surface (the
+    // nearer neighbour, not the sky's far depth): from the sky above it, the iron block's top row
+    // got a slope that mirrored the bright sky and sun, and the bloom smeared that row into
+    // streaks over the sky above the block (mm6/mm7: gone with these reflections off).
+    if solid {
+        let left = pos - post_position(p, p.uv - vec2(px.x, 0.0));
+        let up = pos - post_position(p, p.uv - vec2(0.0, px.y));
+        if post_depth(p, p.uv + vec2(px.x, 0.0)) <= 0.0 || dot(left, left) < dot(right, right) {
+            right = left;
+        }
+        if post_depth(p, p.uv + vec2(0.0, px.y)) <= 0.0 || dot(up, up) < dot(down, down) {
+            down = up;
+        }
+    }
     var n = normalize(cross(down, right) + vec3(0.0, 1e-6, 0.0));
     if dot(n, pos) > 0.0 {
         n = -n;
@@ -220,7 +234,9 @@ fn reflect_result(p: PostPixel) -> vec4<f32> {
         if !found {
             return vec4(0.0);
         }
-        let sky = textureSampleLevel(textures[p.scene], linear_clamp, at, 0.0).rgb;
+        var sky = textureSampleLevel(textures[p.scene], linear_clamp, at, 0.0).rgb;
+        // A solid mirrors at most a bright sky's light (`reflect_cap`), not the sun disc's thousands.
+        sky = select(sky, reflect_cap(sky), solid);
         let edge = smoothstep(0.0, 0.1, min(min(at.x, 1.0 - at.x), min(at.y, 1.0 - at.y)));
         // The pack's own sky is already in the water at this share; this only replaces it.
         let amount = clamp(fresnel, 0.0, 0.97) * mask * edge * (1.0 - reach);
@@ -237,6 +253,7 @@ fn reflect_result(p: PostPixel) -> vec4<f32> {
     mirrored += textureSampleLevel(textures[p.scene], linear_clamp, clamp(hit + vec2(0.0, spread.y), vec2(0.0), vec2(1.0)), 0.0).rgb;
     mirrored += textureSampleLevel(textures[p.scene], linear_clamp, clamp(hit - vec2(0.0, spread.y), vec2(0.0), vec2(1.0)), 0.0).rgb;
     mirrored /= 6.0;
+    mirrored = select(mirrored, reflect_cap(mirrored), solid);
     // Less toward the screen's edges and far along the ray; as much as the water mirrors at that
     // angle (Fresnel: little looking down, nearly all at a glancing look), the sky's share of
     // which the water already shows.
@@ -249,6 +266,14 @@ fn reflect_result(p: PostPixel) -> vec4<f32> {
     let steep = smoothstep(0.5, 0.9, dot(-v, n));
     let amount = clamp(fresnel + select(0.15 * (1.0 - steep) * (1.0 - reflect_bliss()), 0.0, solid), 0.0, 0.97) * mask * edge * near;
     return vec4(mirrored * amount, amount);
+}
+
+// What a smooth solid may mirror at most (luma 8, a bright sky's few times): the screen's sun disc
+// mirrored in one edge pixel fed the bloom thousands. Water keeps its own (its sun glitter is the
+// pack's). Our sun highlight itself is the world pass's (`mat_shine`).
+fn reflect_cap(c: vec3<f32>) -> vec3<f32> {
+    let l = dot(c, vec3(0.2126, 0.7152, 0.0722));
+    return c * min(1.0, 8.0 / max(l, 1e-4));
 }
 
 fn apply(p: PostPixel) -> vec4<f32> {

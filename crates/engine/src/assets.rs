@@ -303,6 +303,10 @@ pub struct MatMips {
     /// Whether any texel lies under the surface (height under 250): parallax occlusion has
     /// something to show (`mat_map`'s relief bit).
     pub relief: bool,
+    /// Whether the height is drawn in steps (half or more of the neighbouring texels that differ
+    /// differ by 24 or more: pixel-art pits and cracks) rather than smooth slopes (bevels): a
+    /// pack's parallax may walk the first texel by texel and march the second smoothly.
+    pub stepped: bool,
 }
 
 /// `m`'s mip chains, down to 1x1 (notes/crew/plans/material-maps.md):
@@ -329,6 +333,22 @@ pub fn mat_mips(m: &MatMaps, size: u32) -> MatMips {
         a2.push(alpha * alpha);
         relief |= p[3] < 250;
     }
+    let (mut big, mut small) = (0u32, 0u32);
+    let w = size as usize;
+    for y in 0..w {
+        for x in 0..w {
+            let h = m.normal[(y * w + x) * 4 + 3] as i32;
+            for (dx, dy) in [(1, 0), (0, 1)] {
+                let o = m.normal[(((y + dy) % w) * w + (x + dx) % w) * 4 + 3] as i32;
+                match (h - o).abs() {
+                    0 => {}
+                    d if d >= 24 => big += 1,
+                    _ => small += 1,
+                }
+            }
+        }
+    }
+    let stepped = big > 0 && big * 2 >= big + small;
     let mut spec = vec![m.spec.clone()];
     let mut normal = vec![m.normal.clone()];
     let mut s = size;
@@ -372,7 +392,7 @@ pub fn mat_mips(m: &MatMaps, size: u32) -> MatMips {
         normal.push(on);
         (nv, a2, s) = (onv, oa2, h);
     }
-    MatMips { spec, normal, relief }
+    MatMips { spec, normal, relief, stepped }
 }
 
 /// The value most of `v` hold (the first of them on a tie).

@@ -591,6 +591,9 @@ impl WorldRenderer {
     /// binds it is gone.
     pub fn set_rt(&mut self, gpu: &mut dyn Backend, on: bool) {
         let on = on && self.rt_expand.is_some();
+        if on && !self.rt_wanted {
+            self.pt_wait = Some(std::time::Instant::now());
+        }
         self.rt_wanted = on;
         if (on && self.rt_pack) != self.rt_compiled {
             self.rt_reload = true;
@@ -653,6 +656,9 @@ impl WorldRenderer {
         };
         if !self.rt_compiled || self.buffers.is_none() || gb_size != size {
             return;
+        }
+        if let Some(t) = self.pt_wait.take() {
+            log::info!("path tracer drawing, {:.1} s after the traced scene was switched on", t.elapsed().as_secs_f32());
         }
         let n = size.0 * size.1;
         // On the GPU only, one a frame slot, grown to the world's size: three texels a pixel.

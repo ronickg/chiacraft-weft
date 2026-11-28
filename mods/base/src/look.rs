@@ -231,7 +231,8 @@ pub static MAT_POM_DEPTH: Config<f32> = Config::named("mat_pom_depth");
 /// textures' own subsurface (LabPBR `_s` blue over 64: Remix's leaves, grass, ice).
 pub static MAT_PT_MAPS: Config<f32> = Config::named("mat_pt_maps");
 pub static MAT_SSS: Config<f32> = Config::named("mat_sss");
-/// Parallax read texel by texel with its walls' own normals (1, as made), or marched smooth (0).
+/// Parallax read texel by texel with its walls' own normals: 0 never, 1 auto (where the height is drawn
+/// in steps, as made), 2 always.
 pub static MAT_POM_SHARP: Config<f32> = Config::named("mat_pom_sharp");
 pub static LOOK_BLISS: Config<bool> = Config::named("look_bliss");
 /// Each knob, its value in the Bliss match, and as made.
@@ -386,7 +387,7 @@ pub fn register(r: &mut Registry) {
     crate::developer::page(r.config(&MAT_POM_DEPTH).float(1.0, 0.25, 2.0));
     crate::developer::page(r.config(&MAT_PT_MAPS).float(1.0, 0.0, 1.0));
     crate::developer::page(r.config(&MAT_SSS).float(1.0, 0.0, 1.0));
-    crate::developer::page(r.config(&MAT_POM_SHARP).float(1.0, 0.0, 1.0));
+    crate::developer::page(r.config(&MAT_POM_SHARP).float(1.0, 0.0, 2.0));
     r.client_frame(|_| {
         let want = LOOK_MIST_DOMES.get() > 0.0;
         if GROUND_MAP.get() != want {

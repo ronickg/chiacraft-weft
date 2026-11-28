@@ -1048,13 +1048,14 @@ const PARTS: [Row; 34] = [
         set: |v| crate::look::MAT_POM.set(v as f32),
         shown: |v| word(["off", "low", "high", "ultra"][(v as usize).min(3)]),
     },
-    // Parallax texel by texel, its walls with their own normals (the pixel art's look), or smooth.
+    // Parallax texel by texel, its walls with their own normals (the pixel art's look): never, where
+    // a texture's height is drawn in steps (auto), or always.
     Row {
         key: "mat_pom_sharp",
-        values: &[0.0, 1.0],
-        get: || (crate::look::MAT_POM_SHARP.get() > 0.5) as u8 as f64,
-        set: |v| crate::look::MAT_POM_SHARP.set(if v > 0.0 { 1.0 } else { 0.0 }),
-        shown: off_on,
+        values: &[0.0, 1.0, 2.0],
+        get: || crate::look::MAT_POM_SHARP.get().round() as f64,
+        set: |v| crate::look::MAT_POM_SHARP.set(v as f32),
+        shown: |v| word(["off", "auto", "on"][(v as usize).min(2)]),
     },
     // The textures' own subsurface (LabPBR `_s` blue over 64): light through leaves and ice.
     Row {

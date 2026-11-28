@@ -531,6 +531,8 @@ pub struct WorldRenderer {
     /// chiacraft: the lamps' reservoirs (ReSTIR, `core:pt_restir`), 16 bytes a pixel, two that
     /// take turns (this frame's written, last frame's read), made zeroed; and the pixels they hold.
     pt_res: Option<([BufferId; 2], u32)>,
+    /// When the traced scene was last switched on, until the path tracer first draws (its log line).
+    pt_wait: Option<std::time::Instant>,
     /// Each meshed world cube's light-giving blocks (`Mesh::lights`), kept whether or not anything
     /// traces, and whether they changed since the GPU's table (`rt::RtLights`) was made.
     cube_lights: FxHashMap<IVec3, Vec<u32>>,
@@ -753,6 +755,7 @@ impl WorldRenderer {
             pt_out: Vec::new(),
             pt_cache: None,
             pt_res: None,
+            pt_wait: None,
             cube_lights: FxHashMap::default(),
             body_lights: FxHashMap::default(),
             body_epoch: u64::MAX,
