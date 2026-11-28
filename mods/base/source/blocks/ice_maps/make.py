@@ -3,7 +3,7 @@
 The RTX Remix demo's ice shows bubbles and cracks in relief where ours was flat (rtx-parity d47). Until the
 art task draws ice's own maps, these are procedural and our own: a seamless height with shallow round
 hollows (bubbles under the skin) and two long thin cracks, normals from its slopes, AO from its depth; the
-skin smooth (smoothness 235) with ice's reflectance (n 1.31: F0 1.8 %, green 5), the cracks rougher.
+skin smooth (smoothness 235) with ice's reflectance (n 1.31: F0 1.8 %, green 5), the cracks rougher. Blue 140: subsurface 0.39 (light through it, `mat_sss`).
 
 Run from the repo root: python3 mods/base/source/blocks/ice_maps/make.py
 """
@@ -58,7 +58,7 @@ for y in range(S):
         ln = math.sqrt(dx * dx + dy * dy + 1.0)
         v = h[y][x]
         normal.append((round((-dx / ln + 1) * 127.5), round((-dy / ln + 1) * 127.5), round(255 * (1.0 - 0.3 * (1.0 - v))), max(1, round(v * 255))))
-        spec.append((round(235 - 120 * (1.0 - v)), 5, 0, 255))
+        spec.append((round(235 - 120 * (1.0 - v)), 5, 140, 255))
 
 for name, px in (("ice_n", normal), ("ice_s", spec)):
     im = Image.new("RGBA", (S, S))

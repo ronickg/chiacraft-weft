@@ -483,8 +483,9 @@ const FEATURES: [Feature; 7] = [
     // Low and Medium, then low, high, ultra. Costs nothing where no texture has the maps.
     Feature {
         key: "material_quality",
-        parts: &["mat_normals", "mat_specular", "mat_pom"],
-        steps: [&[1.0, 1.0, 0.0], &[1.0, 1.0, 0.0], &[1.0, 1.0, 1.0], &[1.0, 1.0, 2.0], &[1.0, 1.0, 3.0]],
+        // The textures' subsurface (`mat_sss`) from Medium up.
+        parts: &["mat_normals", "mat_specular", "mat_pom", "mat_sss"],
+        steps: [&[1.0, 1.0, 0.0, 0.0], &[1.0, 1.0, 0.0, 1.0], &[1.0, 1.0, 1.0, 1.0], &[1.0, 1.0, 2.0, 1.0], &[1.0, 1.0, 3.0, 1.0]],
     },
 ];
 
@@ -903,7 +904,7 @@ fn row_ui(ui: &mut Ui, rows: &'static [Row], i: usize, step: fn(usize, i32)) {
 /// Players see the features' rows instead (Ronald, 11-24: the tuning "is more for developer
 /// things"). Traced shadows, reflections and the path tracer's denoiser only where the GPU traces
 /// rays (`traced`).
-const PARTS: [Row; 31] = [
+const PARTS: [Row; 33] = [
     Row {
         key: "shadows",
         values: &[0.0, 1.0, 2.0],
@@ -1047,6 +1048,14 @@ const PARTS: [Row; 31] = [
         set: |v| crate::look::MAT_POM.set(v as f32),
         shown: |v| word(["off", "low", "high", "ultra"][(v as usize).min(3)]),
     },
+    // The textures' own subsurface (LabPBR `_s` blue over 64): light through leaves and ice.
+    Row {
+        key: "mat_sss",
+        values: &[0.0, 1.0],
+        get: || (crate::look::MAT_SSS.get() > 0.5) as u8 as f64,
+        set: |v| crate::look::MAT_SSS.set(if v > 0.0 { 1.0 } else { 0.0 }),
+        shown: off_on,
+    },
     Row { key: "far_detail", values: &[4.0, 8.0, 12.0], get: || LOD_DETAIL.get() as f64, set: |v| LOD_DETAIL.set(v as i32), shown: number },
     Row {
         key: "shadow_far",
@@ -1090,6 +1099,15 @@ const PARTS: [Row; 31] = [
         get: || PT_CACHE_FILL.get() as f64,
         set: |v| PT_CACHE_FILL.set(v as i32),
         shown: |v| word(["off", "few", "many"][(v as usize).min(2)]),
+    },
+    // The material maps at the path tracer's bounce and reflection hits (`base:mat_pt_maps`): a
+    // bumpy wall in a mirror or lighting the floor keeps its bumps.
+    Row {
+        key: "pt_mat_maps",
+        values: &[0.0, 1.0],
+        get: || (crate::look::MAT_PT_MAPS.get() > 0.5) as u8 as f64,
+        set: |v| crate::look::MAT_PT_MAPS.set(if v > 0.0 { 1.0 } else { 0.0 }),
+        shown: off_on,
     },
 ];
 
@@ -1227,8 +1245,10 @@ pub(crate) fn measured_rows(tab: crate::video_costs::Tab) -> Vec<crate::video_co
                 ("mat_normals", 0.4),
                 ("mat_specular", 0.4),
                 ("mat_pom", 0.4),
+                ("mat_sss", 0.4),
             ];
             if GPU_RAY_QUERY.get() {
+                keys.push(("pt_mat_maps", 0.6));
                 keys.push(("pt_denoiser", 1.0));
                 keys.push(("pt_emissive", 0.6));
                 keys.push(("pt_bounce_lights", 0.6));

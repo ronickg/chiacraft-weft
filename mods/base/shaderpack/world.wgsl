@@ -600,13 +600,20 @@ fn leaf_light() -> f32 {
 // toward the sun at half Bliss's (x3): at Bliss's x6 the crown over the camera glowed neon at 08:00.
 // At noon its lit leaves 73 against Bliss's 66, hue 100 against 107 (trb_s3_lk4a, with Look's glare
 // meter).
-fn leaf_sss(in: VOut, col: vec3<f32>) -> vec3<f32> {
+// `strength`: the leaf light setting's, or a LabPBR texture's own subsurface (`_s` blue over 64,
+// `mat_sss`), the larger.
+fn leaf_sss(in: VOut, col: vec3<f32>, strength: f32) -> vec3<f32> {
     let mu = dot(normalize(in.rel), light_dir());
     let phase = 1.0 + 3.0 * (exp2(-25.0 * sqrt(max(1.0 - mu, 0.0))) + 0.5 * exp(-10.0 * (1.0 - mu)));
     let depth = max(LEAF_SHADOW * 0.25, 0.01);
     let absorb = exp(-max(vec3(luma(col)) - col * vec3(1.0, 1.1, 1.2), vec3(0.0)) * (20.0 - 19.0 * depth));
     let open = smoothstep(0.4, 0.9, in.light.x);
-    return palette().sun * light_strength() * depth * absorb * phase * open * leaf_light();
+    return palette().sun * light_strength() * depth * absorb * phase * open * strength;
+}
+
+// Whether the textures' own subsurface (LabPBR `_s` blue over 64) is read (`base:mat_sss`).
+fn mat_sss_on() -> bool {
+    return fantasy_opt(OPT_MAT_SSS) > 0.5;
 }
 
 // Bliss's sun highlight on a surface with no material maps (specular.glsl, method only; Ronald's
@@ -793,10 +800,13 @@ fn shade_soft_lit(in: VOut, albedo_in: vec4<f32>, soft: f32) -> vec4<f32> {
             lit = vec4(lit.r * mix(1.0, 0.55, k), lit.g, lit.b, lit.a);
         }
         // Leaves: the brighter of the sun on the face and the sun through the leaf (`leaf_sss`).
-        if LEAF_CUBE && leaf_light() > 0.0 && scene.frame.x > 0.5 {
+        // A leaf texture with its own subsurface (`mat_sss`: Remix's and LabPBR packs' leaves) takes
+        // that lobe at its map's strength, even with the leaf light setting off.
+        let leaf_k = max(leaf_light(), select(0.0, mat.sss, mat_sss_on()));
+        if LEAF_CUBE && leaf_k > 0.0 && scene.frame.x > 0.5 {
             let col = albedo.rgb * mix(in.color, vec3(1.0), snow);
             let direct = palette().sun * light_strength() * sun_facing(n) * LEAF_SHADOW;
-            lit = vec4(lit.rgb + col * max(leaf_sss(in, col) - direct, vec3(0.0)), lit.a);
+            lit = vec4(lit.rgb + col * max(leaf_sss(in, col, leaf_k) - direct, vec3(0.0)), lit.a);
         }
     } else {
         lit = block_shade(in.slot, BlockPixel(in.uv, albedo, light, in.pos, scene.params.w));
@@ -1228,7 +1238,7 @@ fn rain_mirror_alpha(in: VOut) -> f32 {
 // directly, so a tunnel through ice glows and its outside barely changes. A guess at thickness, not a
 // trace: NVIDIA's showcase ice tunnel glowed deep blue where ours was grey (`notes/RTX_SHOWCASE.md`).
 fn mat_through(in: VOut, m: Mat, albedo: vec3<f32>) -> vec3<f32> {
-    if m.sss <= 0.0 {
+    if m.sss <= 0.0 || !mat_sss_on() {
         return vec3(0.0);
     }
     let day = smoothstep(-0.05, 0.25, scene.sun.w);
