@@ -3103,12 +3103,22 @@ pub struct Occlusion {
     last: Option<(Mat4, DVec3)>,
     /// The whole depth for upstream's atmosphere (`capture_buffer`), and its size.
     atmosphere_depth: Option<(BufferId, [u32; 2])>,
+    /// chiacraft: `depths` and `atmosphere_depth` replaced at a new size, destroyed `RETIRE_FRAMES`
+    /// frames on (`release_retired`): this frame's list already bound the old `depths` (`test`, the
+    /// table's `cull`), and destroyed at once its id was freed under a recorded pipeline (stale render
+    /// handle "depth levels", RTX parity d105a, 11-28; before the handle guard its slot went to the
+    /// new buffer at once and the old binding read that by luck).
+    retired: Vec<(BufferId, u8)>,
 }
+
+/// Frames a replaced occlusion buffer lives on (`Occlusion::retired`): past the frame whose list
+/// bound it.
+const RETIRE_FRAMES: u8 = 3;
 
 impl Occlusion {
     /// Without its shader nothing opaque would get drawn, so it is a reason not to start.
     fn new(gpu: &mut dyn Backend, assets: &crate::assets::Assets) -> Result<Occlusion, String> {
-        Ok(Occlusion { on: true, pipes: Some(Self::pipes(gpu, assets)?), depths: None, now: None, last: None, atmosphere_depth: None })
+        Ok(Occlusion { on: true, pipes: Some(Self::pipes(gpu, assets)?), depths: None, now: None, last: None, atmosphere_depth: None, retired: Vec::new() })
     }
 
     fn pipes(gpu: &mut dyn Backend, assets: &crate::assets::Assets) -> Result<[PipelineId; 3], String> {
@@ -3144,6 +3154,20 @@ impl Occlusion {
         if let Some((b, _)) = self.atmosphere_depth.take() {
             gpu.destroy_buffer(b);
         }
+        for (b, _) in self.retired.drain(..) {
+            gpu.destroy_buffer(b);
+        }
+    }
+
+    /// Destroys the buffers replaced `RETIRE_FRAMES` frames ago (once a frame, `take_depth`).
+    fn release_retired(&mut self, gpu: &mut dyn Backend) {
+        self.retired.retain_mut(|(b, left)| {
+            *left = left.saturating_sub(1);
+            if *left == 0 {
+                gpu.destroy_buffer(*b);
+            }
+            *left > 0
+        });
     }
 
     /// What this frame may go by: the last frame's camera, unless it went too far since.
@@ -3196,7 +3220,7 @@ impl Occlusion {
             return buffer;
         }
         if let Some((old, _)) = self.atmosphere_depth.take() {
-            gpu.destroy_buffer(old);
+            self.retired.push((old, RETIRE_FRAMES));
         }
         let buffer = gpu.create_buffer((size[0] as u64 * size[1] as u64).max(1) * 4, usage::STORAGE, "atmosphere depth");
         self.atmosphere_depth = Some((buffer, size));
@@ -3205,6 +3229,7 @@ impl Occlusion {
 
     /// Takes this frame's depth for the next frame to go by. After the world's pass.
     pub fn take_depth(&mut self, gpu: &mut dyn Backend, list: &mut CommandList, depth: TextureId, size: [u32; 2], atmosphere: bool) {
+        self.release_retired(gpu);
         // Upstream's atmosphere reads the world's depth this frame: a whole copy of it, apart from
         // the pyramid (whose levels start under the depth, see below).
         if atmosphere {
@@ -3224,7 +3249,7 @@ impl Occlusion {
             Some(d) => d.0,
             None => {
                 if let Some((old, ..)) = self.depths.take() {
-                    gpu.destroy_buffer(old);
+                    self.retired.push((old, RETIRE_FRAMES));
                 }
                 let b = gpu.create_buffer(texels.max(1) * 4, usage::STORAGE, "depth levels");
                 self.depths = Some((b, size, levels));
