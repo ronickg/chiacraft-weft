@@ -489,17 +489,47 @@ const OPT_PT_LAMP_REMIX: u32 = 119u;
 const PT_LAMP_REMIX_RGB: vec3<f32> = vec3(1.0, 0.1, 0.05);
 const PT_LAMP_REMIX_L: f32 = 562.5;
 const PT_LAMP_REMIX_R: f32 = 0.25;
-// The option's factor for the lamp of listed word `word`, 0 when it isn't a campfire or the option is off.
-fn pt_lamp_remix(word: u32) -> f32 {
-    let k = fantasy_opt(OPT_PT_LAMP_REMIX);
+// `base:look_pt_amethyst_remix` (option 147, 0 as made): an amethyst crystal's light as the Remix
+// mod's, times the option (1 as the mod; remix_source_diff follow-up 4, "Amethyst"). Adapted from RTX
+// Remix for Minecraft (Apache-2.0, see NOTICE): `BlockLightDefaults.java:39, 45, 78-85, 172-185` and
+// `BlockLightRuleManager.java:46` make each crystal a sphere light of colour (0.65, 0.35, 1.0) and
+// radiance level x 5 x 2 (`AMETHYST_INTENSITY_SCALE`): the cluster (level 5) 50 at radius 0.18, the
+// large bud (4) 40 at 0.13, the medium (2) 20 at 0.10, the small (1) 10 at 0.08, in Remix's units
+// as the campfire's. The mod puts the sphere at the crystal's half height along its facing; the
+// lamp list has no facing, so here it sits at the block's middle (at most 0.3 block off).
+// A crystal is told by its grey level with `light_strength` 0.75 a level (mc_set's 3.75, 3, 1.5,
+// 0.75: no other lamp has that pair).
+const OPT_PT_AMETHYST_REMIX: u32 = 147u;
+const PT_AMETHYST_REMIX_RGB: vec3<f32> = vec3(0.65, 0.35, 1.0);
+// The Remix sphere light of the lamp of listed word `word` (light strength `strength`): rgb its
+// colour times its radiance times the option, w its radius; all 0 when it is neither a campfire
+// (`look_pt_lamp_remix`) nor a crystal (`look_pt_amethyst_remix`) or its option is off.
+fn pt_lamp_remix(word: u32, strength: f32) -> vec4<f32> {
     let lv = vec3((word >> 18u) & 15u, (word >> 22u) & 15u, (word >> 26u) & 15u);
-    return select(0.0, k, k > 0.0 && all(lv == vec3(15u, 11u, 6u)));
+    let k = fantasy_opt(OPT_PT_LAMP_REMIX);
+    if k > 0.0 && all(lv == vec3(15u, 11u, 6u)) {
+        return vec4(PT_LAMP_REMIX_RGB * PT_LAMP_REMIX_L * k, PT_LAMP_REMIX_R);
+    }
+    let ka = fantasy_opt(OPT_PT_AMETHYST_REMIX);
+    let q = u32(round(strength * 4.0));
+    if ka > 0.0 && lv.r == lv.g && lv.r == lv.b && q == 3u * lv.r {
+        var r = 0.0;
+        switch lv.r {
+            case 5u: { r = 0.18; }
+            case 4u: { r = 0.13; }
+            case 2u: { r = 0.10; }
+            case 1u: { r = 0.08; }
+            default: {}
+        }
+        return select(vec4(0.0), vec4(PT_AMETHYST_REMIX_RGB * f32(lv.r) * 10.0 * ka, r), r > 0.0);
+    }
+    return vec4(0.0);
 }
 // That lamp's light on a surface facing it at cosine `cs`, `c` from the sphere's middle.
-fn pt_lamp_remix_light(k: f32, c: vec3<f32>, cs: f32) -> vec3<f32> {
-    let r2 = PT_LAMP_REMIX_R * PT_LAMP_REMIX_R;
+fn pt_lamp_remix_light(lr: vec4<f32>, c: vec3<f32>, cs: f32) -> vec3<f32> {
+    let r2 = lr.w * lr.w;
     let units = exp2(clamp(fantasy_opt(OPT_REMIX_UNITS), -16.0, 16.0));
-    return PT_LAMP_REMIX_RGB * (PT_LAMP_REMIX_L * k * r2 / units) * cs / max(dot(c, c), r2);
+    return lr.rgb * (r2 / units) * cs / max(dot(c, c), r2);
 }
 fn pt_firefly(c: vec3<f32>, own: vec3<f32>) -> vec3<f32> {
     let k = fantasy_opt(OPT_PT_FIREFLY);
@@ -885,7 +915,8 @@ fn pt_nee_target(world: vec3<f32>, n: vec3<f32>, ng: vec3<f32>, lamp: PtLamp) ->
     let e = f32(max((l >> 18u) & 15u, max((l >> 22u) & 15u, (l >> 26u) & 15u)));
     let small = ((l >> 30u) & 1u) == 1u;
     let fade = pt_nee_fade(e, vec3<f32>(lamp.lp) + 0.5 - world);
-    if fade <= 0.0 && pt_lamp_remix(l) <= 0.0 {
+    let lr = pt_lamp_remix(l, lamp.strength);
+    if fade <= 0.0 && lr.w <= 0.0 {
         return 0.0;
     }
     if pt_own_cell(lamp.lp, world, ng) {
@@ -893,8 +924,7 @@ fn pt_nee_target(world: vec3<f32>, n: vec3<f32>, ng: vec3<f32>, lamp: PtLamp) ->
         return lamp.strength * e / 15.0 * PT_NEE_HOT * fade;
     }
     var to = vec3<f32>(lamp.lp) + select(vec3(0.5), vec3(0.5, 0.6, 0.5), small) - world;
-    let lr = pt_lamp_remix(l);
-    if lr > 0.0 {
+    if lr.w > 0.0 {
         let c = vec3<f32>(lamp.lp) + 0.5 - world;
         if -dot(c, ng) > 1.0 {
             return 0.0;
@@ -1249,14 +1279,14 @@ fn pt_block_direct(world: vec3<f32>, rel: vec3<f32>, n: vec3<f32>, ng: vec3<f32>
     }
     // A point on the light, a new one each frame (as `pt_block_visibility`), and one shadow ray.
     let jit = vec3(pt_rand(px, 40u).xy, pt_rand(px, 48u).x) * 2.0 - 1.0;
-    // (A Remix campfire, `look_pt_lamp_remix`: a point in its sphere's box at the block's middle.)
-    let lr = pt_lamp_remix(l);
-    var to = vec3<f32>(lp) + select(vec3(0.5, 0.6, 0.5) + jit * PT_FLAME, vec3(0.5) + jit * PT_LAMP_REMIX_R, lr > 0.0) - world;
+    // (A Remix campfire or crystal, `pt_lamp_remix`: a point in its sphere's box at the block's middle.)
+    let lr = pt_lamp_remix(l, y.strength);
+    var to = vec3<f32>(lp) + select(vec3(0.5, 0.6, 0.5) + jit * PT_FLAME, vec3(0.5) + jit * lr.w, lr.w > 0.0) - world;
     var short = 0.9;
     // How far the light is for its falloff: from the block's middle, as `pt_nee_target` and the
     // 5-block match measure it (only which point the ray aims at moves to a face).
     var mid = to;
-    if !small && lr <= 0.0 {
+    if !small && lr.w <= 0.0 {
         // A glowing block shines from its faces: one of the three facing this surface, drawn by
         // how much of it faces it (so on average the whole block's light), a point on it, and
         // the ray stopping at it. A face buried in the floor or ceiling then shades as it should
@@ -1300,8 +1330,8 @@ fn pt_block_direct(world: vec3<f32>, rel: vec3<f32>, n: vec3<f32>, ng: vec3<f32>
         PT_RES_SRC *= 0.25;
         return vec4(0.0, 0.0, 0.0, 1.0);
     }
-    if lr > 0.0 {
-        // The Remix campfire's light (`pt_lamp_remix`): uncapped, near the lightmap too.
+    if lr.w > 0.0 {
+        // The Remix campfire's or crystal's light (`pt_lamp_remix`): uncapped, near the lightmap too.
         PT_REACH_MC = vec3(1e4);
         return vec4(pt_lamp_remix_light(lr, vec3<f32>(lp) + 0.5 - world, cs) * ris * pt.emissive, 1.0);
     }
