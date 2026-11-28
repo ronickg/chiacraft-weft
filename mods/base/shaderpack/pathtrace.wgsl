@@ -229,8 +229,8 @@ fn pt_lit(b: RtHit, l: vec3<f32>, u: vec2<f32>) -> vec3<f32> {
 // `base:look_pt_cache_frames` (remix-gap row 3): how many frames a cell's light is averaged over
 // at the longest, 24 as made (0 unset). The demo keeps SHaRC's for 1000 (`rtx.conf`); under Remix's
 // sun the nave's shade is lit almost only by the bounce, and its speckle is the bounce's (d89).
-// Longer is steadier and slower to follow a change of light. Option 91 for now.
-const OPT_PT_CACHE_FRAMES: u32 = 91u;
+// Longer is steadier and slower to follow a change of light. Option 98.
+const OPT_PT_CACHE_FRAMES: u32 = 98u;
 fn pt_cache_frames() -> f32 {
     let k = fantasy_opt(OPT_PT_CACHE_FRAMES);
     return select(24.0, clamp(k, 4.0, 4096.0), k > 0.0);
@@ -652,9 +652,9 @@ fn pt_lamp_emission(tex: u32) -> vec3<f32> {
 const OPT_PT_GLOW_SAT: u32 = 86u;
 // `base:look_pt_glow_level`: a lamp's light under `look_pt_glow_remix` also times its light level
 // over 15 to this power (0 as made): at lamp reach 1 with the near cap off the storeroom's level-5
-// amethysts flood it where the braziers' fire (15) fits (d87, d88); at 2 both fit (d90). Option 90
-// for now.
-const OPT_PT_GLOW_LEVEL: u32 = 90u;
+// amethysts flood it where the braziers' fire (15) fits (d87, d88); at 2 both fit (d90). Option 97
+// (material maps hold 90-96).
+const OPT_PT_GLOW_LEVEL: u32 = 97u;
 fn pt_glow_level(word: u32) -> f32 {
     let k = fantasy_opt(OPT_PT_GLOW_LEVEL);
     if k <= 0.0 {
