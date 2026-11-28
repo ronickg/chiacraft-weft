@@ -3838,6 +3838,15 @@ const OPT_MAT_SKY_BLISS: u32 = 123u;
 // Bliss's cloud clock and its pinned day (bliss_source_diff section 5).
 const OPT_CLOUD_CLOCK: u32 = 124u;
 const OPT_CLOUD_DAY: u32 = 125u;
+// Bliss's cloudy fog is fixed in the world (overworld_fog.glsl:30-34: no drift); ours slid with the wind.
+// `base:look_fog_still` 1 Bliss (default), 2 as made (bliss_source_diff section 6, 11-28).
+const OPT_FOG_STILL: u32 = 126u;
+fn fog_drift() -> vec3<f32> {
+    if look_opt(OPT_FOG_STILL, 1.0) < 1.5 {
+        return vec3(0.0);
+    }
+    return vec3(wind_now().x, 0.0, wind_now().y) * scene.params.w * 0.6;
+}
 fn jitter_px(clip: vec4<f32>) -> vec2<f32> {
     let uv = vec2(clip.x, -clip.y) / max(clip.w, 1e-4) * 0.5 + 0.5;
     var size = vec2(2048.0, 1152.0);
@@ -4024,7 +4033,7 @@ fn bliss_fog_density(p: vec3<f32>) -> f32 {
         // quarter and the dawn banks came out a thin haze (lkmxO1). `fog_noise` gives ours its
         // spread. Its features: half-correlated at about 24 blocks across and 18 tall for the
         // shape, 3 across and 4.3 tall for the wear (cells 40 x 18 and 4.8 x 4.3 in ours).
-        let q = p - vec3(wind_now().x, 0.0, wind_now().y) * scene.params.w * 0.6;
+        let q = p - fog_drift();
         let shape = 1.0 - fog_noise(q / vec3(40.0, 18.0, 40.0));
         let body = clamp((shape - 0.6) * 2.0, 0.0, 1.0);
         if body > 0.0 {
@@ -4184,7 +4193,7 @@ fn one_fog(c: vec3<f32>, rel: vec3<f32>) -> vec3<f32> {
         return vec3(w.x, w.z, w.w);
     }
     if dbg == 5u {
-        let q = eye + rel - vec3(wind_now().x, 0.0, wind_now().y) * scene.params.w * 0.6;
+        let q = eye + rel - fog_drift();
         let body = clamp((0.4 - noise3(q / vec3(36.0, 18.0, 36.0))) * 2.0, 0.0, 1.0);
         return vec3(body, bliss_fog_density(eye + rel) * 8.0, 0.0);
     }
