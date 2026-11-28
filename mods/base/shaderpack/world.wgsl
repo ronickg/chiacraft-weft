@@ -1133,25 +1133,49 @@ fn pom_uv(in: VOut, du: vec2<f32>, dv: vec2<f32>) -> vec2<f32> {
         f = -1.0;
         MAT_UV_SHARP = pom_wrap(ph / cells);
     }
+    // Smooth: even steps down the ray, halved for a step after one where the height changed by more
+    // than two steps' worth (a rivet's or bevel's edge, which even steps jumped over and drew as a
+    // saw-tooth, mm8); the crossing then narrowed by halving the last step (3 times, 5 from High)
+    // and placed between the two ends by their heights (the secant, from High).
+    var st = step;
     for (var i = 0; i < rolled(64); i++) {
         if f < 0.0 {
             break;
         }
-        if f32(i) >= steps {
+        if f32(i) >= steps * 1.5 || f >= 1.0 {
             break;
         }
-        let fnext = f + step;
+        let fnext = min(f + st, 1.0);
         let h = mat_height(ni, pom_wrap(in.uv + span * fnext), lod);
         if 1.0 - fnext <= h {
-            // Between the last two steps where the ray crosses the height (High on).
-            f_hit = fnext;
+            var lo = f;
+            var hi = fnext;
+            var h_lo = h_prev;
+            var h_hi = h;
+            let halvings = select(3, 5, level >= 2u);
+            for (var j = 0; j < rolled(5); j++) {
+                if j >= halvings {
+                    break;
+                }
+                let mid = 0.5 * (lo + hi);
+                let hm = mat_height(ni, pom_wrap(in.uv + span * mid), lod);
+                if 1.0 - mid <= hm {
+                    hi = mid;
+                    h_hi = hm;
+                } else {
+                    lo = mid;
+                    h_lo = hm;
+                }
+            }
+            f_hit = hi;
             if level >= 2u {
-                let a = (1.0 - f) - h_prev;
-                let c = h - (1.0 - fnext);
-                f_hit = f + step * clamp(a / max(a + c, 1e-5), 0.0, 1.0);
+                let a = (1.0 - lo) - h_lo;
+                let c = h_hi - (1.0 - hi);
+                f_hit = lo + (hi - lo) * clamp(a / max(a + c, 1e-5), 0.0, 1.0);
             }
             break;
         }
+        st = select(step, step * 0.5, abs(h - h_prev) > 2.0 * step);
         f = fnext;
         h_prev = h;
     }

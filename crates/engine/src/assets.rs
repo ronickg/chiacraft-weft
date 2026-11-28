@@ -303,7 +303,7 @@ pub struct MatMips {
     /// Whether any texel lies under the surface (height under 250): parallax occlusion has
     /// something to show (`mat_map`'s relief bit).
     pub relief: bool,
-    /// Whether the height is drawn in steps (half or more of the neighbouring texels that differ
+    /// Whether the height is drawn in steps (a quarter or more of the neighbouring texels that differ
     /// differ by 24 or more: pixel-art pits and cracks) rather than smooth slopes (bevels): a
     /// pack's parallax may walk the first texel by texel and march the second smoothly.
     pub stepped: bool,
@@ -348,7 +348,8 @@ pub fn mat_mips(m: &MatMaps, size: u32) -> MatMips {
             }
         }
     }
-    let stepped = big > 0 && big * 2 >= big + small;
+    // A quarter: slate's tiles (0.27 of their changes big) walk, the iron's bevels (0.23) march.
+    let stepped = big > 0 && big * 4 >= big + small;
     let mut spec = vec![m.spec.clone()];
     let mut normal = vec![m.normal.clone()];
     let mut s = size;
