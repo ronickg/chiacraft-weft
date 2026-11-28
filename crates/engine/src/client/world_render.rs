@@ -1076,6 +1076,7 @@ impl WorldRenderer {
     pub fn set_textures(&mut self, gpu: &mut dyn Backend, textures: &GameTextures) {
         self.glow = textures.glow_buffer();
         self.mat = textures.mat_buffer();
+        textures.release_retired(gpu);
         if self.tex_generation == textures.generation() {
             return;
         }

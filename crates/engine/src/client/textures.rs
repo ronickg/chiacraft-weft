@@ -60,6 +60,11 @@ struct Inner {
     mat_map: Vec<u32>,
     mat_buffer: BufferId,
     mat_capacity: usize,
+    /// Material map buffers replaced (grown, or a reload's), kept this many more frames before
+    /// they are destroyed (`release_retired`): a pass recorded with the old one (the world's,
+    /// the models') still bound it, and destroyed at once it was a freed buffer under a pipeline
+    /// (stale render handle on the 5090, material-maps seamC8_warmB, 11-28).
+    mat_retired: Vec<(BufferId, u8)>,
     generation: u64,
     assets: Assets,
     /// Texture id per look text, made at runtime after the fixed ones.
@@ -174,6 +179,7 @@ impl GameTextures {
                 mat_map: Vec::new(),
                 mat_buffer,
                 mat_capacity: 8192,
+                mat_retired: Vec::new(),
                 generation: next_generation(),
                 assets: assets.clone(),
                 looks: FxHashMap::default(),
@@ -319,6 +325,19 @@ impl GameTextures {
         self.inner.borrow().mat_buffer
     }
 
+    /// Destroys the material map buffers replaced `MAT_RETIRE_FRAMES` frames ago (chiacraft; call
+    /// once a frame: `WorldRenderer::set_textures`).
+    pub fn release_retired(&self, gpu: &mut dyn Backend) {
+        let mut i = self.inner.borrow_mut();
+        i.mat_retired.retain_mut(|(b, left)| {
+            *left = left.saturating_sub(1);
+            if *left == 0 {
+                gpu.destroy_buffer(*b);
+            }
+            *left > 0
+        });
+    }
+
     /// Material maps for a texture made outside the table (chiacraft: an entity skin's), by its
     /// bindless color index: its specular and normal maps' indexes, written with the next flush.
     pub fn set_extra_mat(&self, gpu: &mut dyn Backend, color: u32, mat: [u32; 2]) {
@@ -433,7 +452,8 @@ impl GameTextures {
         gpu.write_buffer(i.glow_buffer, 0, bytemuck::cast_slice(&words));
         let need = i.mat_map.len().max(2);
         if need > i.mat_capacity {
-            gpu.destroy_buffer(i.mat_buffer);
+            let old = i.mat_buffer;
+            i.mat_retired.push((old, MAT_RETIRE_FRAMES));
             i.mat_capacity = need.next_power_of_two();
             i.mat_buffer = gpu.create_buffer(i.mat_capacity as u64 * 4, usage::STORAGE, "material map");
         }
@@ -559,13 +579,21 @@ impl GameTextures {
             }
         }
         gpu.destroy_buffer(old.glow_buffer);
-        gpu.destroy_buffer(old.mat_buffer);
+        {
+            let mut n = self.inner.borrow_mut();
+            n.mat_retired.append(&mut old.mat_retired);
+            n.mat_retired.push((old.mat_buffer, MAT_RETIRE_FRAMES));
+        }
         gpu.destroy_texture(blank);
         self.load_requested(gpu);
         self.flush_glow(gpu);
         log::info!("textures reloaded: {redo} changed, {kept} kept");
     }
 }
+
+/// Frames a replaced material map buffer lives on (`Inner::mat_retired`): more than the frames in
+/// flight and the frame that replaced it.
+const MAT_RETIRE_FRAMES: u8 = 8;
 
 /// A composite changes when any of its parts does.
 fn composite_stamp(assets: &Assets, entries: &[Entry], parts: [u32; 4]) -> u64 {
