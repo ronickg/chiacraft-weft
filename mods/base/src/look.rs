@@ -228,6 +228,13 @@ pub static LOOK_PT_GLOW_REMIX: Config<f32> = Config::named("look_pt_glow_remix")
 /// Remix's amethyst lights the storeroom's pale planks at saturation 0.65, ours 0.29 at the same
 /// brightness (d35): its brightest texels, which give its light, are pale lilac (gap row 7).
 pub static LOOK_PT_GLOW_SAT: Config<f32> = Config::named("look_pt_glow_sat");
+/// With `look_pt_glow_remix` on, a lamp's traced light also times its Minecraft light level over 15,
+/// to this power. 0 as made (every lamp by its texture and strength alone). At `core:pt_lamp_reach` 1
+/// the storeroom matches Remix's only under `core:pt_nee_near_cap` (d84, d88), which also clips the
+/// braziers' fire (r/g 1.23 against 1.43 uncapped, Remix 1.50, d87); uncapped, the amethyst
+/// clusters (level 5) flood the room (back wall 136 against 45.5, d88). Tried at reach 3 it read the
+/// raised 15 and did nothing (d84). Option 91 for now.
+pub static LOOK_PT_GLOW_LEVEL: Config<f32> = Config::named("look_pt_glow_level");
 /// In the path tracer, the share of a metal's diffuse light it keeps (LabPBR metals: gold, iron,
 /// copper blocks). 0.5 as made, the world's pass's own (`lit * (1 - 0.5 * metal)`: with none the
 /// storeroom's iron and gold traced near black, pt1_rtxd_m2). 0 is physical and Remix's: a metal
@@ -324,7 +331,7 @@ pub fn set_bliss_match(on: bool) {
 pub const OPTIONS: &str = "base:look_exposure, base:look_sun, base:look_sun_warmth, base:look_fill, base:look_fill_cool, \
 base:look_contrast, base:look_saturation, base:look_shade, base:look_haze, base:look_fog, base:night_light, base:night_moon, \
 base:look_canopy, base:look_shafts, core:view_distance, base:look_storybook, base:fx_night_sky, base:fx_shooting_stars, \
-base:moon_size, base:fx_glow, base:fx_biome_air, base:fx_sparkle, base:look_curve, base:look_bloom, base:look_auto_exposure, base:look_sky_light, base:look_foliage_test, base:look_white, base:look_ao_test, base:look_sharpen, base:look_leaf_sun, base:look_leaf_holes, base:look_leaf_light, base:look_debug, base:look_sky_hue, base:look_exposure_abs, base:look_split_warm, base:look_evening_mist, base:look_bloom_add, base:look_cirrus_off, base:look_glare, base:look_ao_power, base:look_water_absorb, base:look_water_foam, base:look_water_mirror, base:look_twilight, base:look_water_body, base:look_low_air, base:look_haze_sun, base:look_sun_glow, base:look_evening_away, base:look_mist_tint, base:look_low_sun_keep, base:look_evening_shade, base:look_air_fade, base:look_glow_fill, base:look_mist_dawn_tint, base:look_mist_domes, base:look_horizon_lift, base:look_sun_disc, base:look_dawn_sky, base:look_bank_dense, base:look_bank_sun, base:look_bank_shade, base:look_shadow_reach, base:look_bank_fall, base:look_bank_edge, base:look_bank_top, base:look_mist_steps, base:look_sky_lobe, base:look_chain, base:look_sky_phys, base:look_fog_one, base:look_chain_night, base:look_weather, base:look_rain_dark, base:look_rain_mirror, base:look_cave_fog, base:look_remix_grade, base:look_pcss, base:look_contact_sun, base:look_ssao, base:look_remix_units, base:look_pt_glow, base:look_pt_lamp_hue, base:look_pt_glow_remix, base:look_pt_glow_sat, base:look_pt_metal_diffuse, base:look_pt_lamp_air, base:look_remix_sun, base:look_remix_sun_k";
+base:moon_size, base:fx_glow, base:fx_biome_air, base:fx_sparkle, base:look_curve, base:look_bloom, base:look_auto_exposure, base:look_sky_light, base:look_foliage_test, base:look_white, base:look_ao_test, base:look_sharpen, base:look_leaf_sun, base:look_leaf_holes, base:look_leaf_light, base:look_debug, base:look_sky_hue, base:look_exposure_abs, base:look_split_warm, base:look_evening_mist, base:look_bloom_add, base:look_cirrus_off, base:look_glare, base:look_ao_power, base:look_water_absorb, base:look_water_foam, base:look_water_mirror, base:look_twilight, base:look_water_body, base:look_low_air, base:look_haze_sun, base:look_sun_glow, base:look_evening_away, base:look_mist_tint, base:look_low_sun_keep, base:look_evening_shade, base:look_air_fade, base:look_glow_fill, base:look_mist_dawn_tint, base:look_mist_domes, base:look_horizon_lift, base:look_sun_disc, base:look_dawn_sky, base:look_bank_dense, base:look_bank_sun, base:look_bank_shade, base:look_shadow_reach, base:look_bank_fall, base:look_bank_edge, base:look_bank_top, base:look_mist_steps, base:look_sky_lobe, base:look_chain, base:look_sky_phys, base:look_fog_one, base:look_chain_night, base:look_weather, base:look_rain_dark, base:look_rain_mirror, base:look_cave_fog, base:look_remix_grade, base:look_pcss, base:look_contact_sun, base:look_ssao, base:look_remix_units, base:look_pt_glow, base:look_pt_lamp_hue, base:look_pt_glow_remix, base:look_pt_glow_sat, base:look_pt_metal_diffuse, base:look_pt_lamp_air, base:look_remix_sun, base:look_remix_sun_k, base:look_pt_glow_level";
 
 /// Every setting here is on the Developer page (`developer::page`): players pick presets and
 /// quality on the Video screen, the fitted values are tuned on its Developer tab (Ronald 11-24).
@@ -422,6 +429,7 @@ pub fn register(r: &mut Registry) {
     // (Our `look_pt_glow` 2 is about 226 of Remix's units for a level-5 light: 4-64 were dimmer, d28.)
     crate::developer::page(r.config(&LOOK_PT_GLOW_REMIX).float(0.0, 0.0, 8192.0));
     crate::developer::page(r.config(&LOOK_PT_GLOW_SAT).float(0.0, 0.0, 4.0));
+    crate::developer::page(r.config(&LOOK_PT_GLOW_LEVEL).float(0.0, 0.0, 4.0));
     crate::developer::page(r.config(&LOOK_PT_METAL_DIFFUSE).float(0.5, 0.0, 1.0));
     crate::developer::page(r.config(&LOOK_PT_LAMP_AIR).float(0.002, 0.0, 1.0));
     crate::developer::page(r.config(&LOOK_PCSS).float(1.0, 0.0, 1.0));
