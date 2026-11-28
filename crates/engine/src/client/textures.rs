@@ -424,14 +424,17 @@ impl GameTextures {
         }
         let ids = std::mem::take(&mut i.requests);
         let t = std::time::Instant::now();
+        let p = crate::diag::part("textures: load");
         let loaded = load(&i.entries, &i.assets, &ids);
         let n = loaded.len();
         for l in loaded {
             upload(gpu, &mut i, l);
         }
+        drop(p);
         i.generation = next_generation();
         i.glow_dirty = true;
         drop(i);
+        let _p = crate::diag::part("textures: glow");
         self.flush_glow(gpu);
         log::debug!(target: "load", "loaded {n} textures in {:.1} ms", t.elapsed().as_secs_f64() * 1000.0);
     }

@@ -402,11 +402,17 @@ pub fn register(r: &mut Registry) {
     r.scatter(&TREE_SITES)
         .spacing(5)
         .reach(8)
+        // The rainforest's emergents grow to 38-42 (`colonize::IPE`, `ANDIROBA`, `MATAMATA`'s
+        // `max_height`): at Weft's default 32 up their crowns were cut off ("base:trees put
+        // something past its reach", lod-ab's fly_load, 11-27). A start is planned once and kept,
+        // so a taller reach costs no more plans.
+        .reach_y(48, 16)
         .ground("#plant_soil")
         .density(&TREES)
         // A forest's clearings and its cherry groves keep one tree in four (the groves' own trees,
         // `CHERRY_SITES`, fill them; among a full forest's crowns theirs only showed one or two).
         .thin_in(&STAND_TREES, stand_over(-CLEARING).and(cherry_grove().not()).not(), 4)
+        .impostor()
         .plan(tree);
     r.scatter(&GIANT_SITES)
         .spacing(24)
@@ -415,6 +421,7 @@ pub fn register(r: &mut Registry) {
         .reach_y(96, 16)
         .ground("#plant_soil")
         .density(&GIANT_TREES)
+        .impostor()
         .plan(giant);
     r.scatter(&STAND_SITES)
         .spacing(3)
@@ -422,6 +429,7 @@ pub fn register(r: &mut Registry) {
         .ground("#plant_soil")
         .density(&STAND_TREES)
         .thin(stand_over(STAND + 1).and(cherry_grove().not()).not(), 0)
+        .impostor()
         .plan(tree);
     // Wild cherries in groves (`CHERRY_TREES`): a site per 4 x 4 cell only in the grove patches (a
     // noise some 320 blocks across, about 1.8% of the ground), among the forest's trees; a little taller than the oaks, so
@@ -432,6 +440,7 @@ pub fn register(r: &mut Registry) {
         .ground("#plant_soil")
         .density(&CHERRY_TREES)
         .thin(cherry_grove().not(), 0)
+        .impostor()
         .plan(cherry);
     // Boulders where a biome has them (`BOULDERS`): a heap of stone two to five blocks across, half
     // sunk in the ground, mossy in the woods and the wet.
@@ -456,6 +465,7 @@ pub fn register(r: &mut Registry) {
         .ground("#plant_soil")
         .density(&YOUNG_TREES)
         .thin(stand_over(STAND), 0)
+        .impostor()
         .plan(young_tree);
     r.decoration(decorate);
 }
