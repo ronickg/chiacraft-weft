@@ -1008,8 +1008,50 @@ fn pom_far(level: u32) -> f32 {
 
 // Back into the face's tile: the textures are never tiled (clamped samplers), so a ray that
 // leaves a block's face wraps round to its other side, as a run of the same block continues.
-fn pom_wrap(uv: vec2<f32>) -> vec2<f32> {
+fn pom_wrap(uv_in: vec2<f32>) -> vec2<f32> {
+    let uv = clamp(uv_in, POM_LIM.xy, POM_LIM.zw);
     return select(uv, fract(uv), (uv < vec2(0.0)) | (uv > vec2(1.0)));
+}
+
+// How far the parallax ray may go past each edge of the tile (`pom_edges`): u from x to z, v from y
+// to w. Past an edge the face goes on across (the same surface in the next block) it wraps round the
+// tile as the next block continues it; past one where it doesn't (an open edge, or a corner into the
+// floor or a wall) it stays on the edge's texels. Wrapped there, a slate wall's foot showed blue
+// saw-teeth on the floor seam: the ray took the tile's top rim as the wall's next block, its side
+// normal facing down mirrored the sky (mm17a, with reflections and contact shadows off too).
+var<private> POM_LIM: vec4<f32> = vec4(-1e9, -1e9, 1e9, 1e9);
+
+// Whether the face whose block is `c` (facing `nn`) goes on across its edge toward `step`: the block
+// that way is there (`solid_at`) and its own face this way is open, as this one's.
+fn pom_goes_on(c: vec3<i32>, step: vec3<i32>, nn: vec3<i32>) -> bool {
+    return solid_at(c + step) && !solid_at(c + step + nn);
+}
+
+// `POM_LIM` for this face: `t` and `b`, the world's blocks per unit of u and of v.
+fn pom_edges(in: VOut, t: vec3<f32>, b: vec3<f32>, n: vec3<f32>) {
+    let c = vec3<i32>(floor(in.pos - n * 0.01));
+    let nn = vec3<i32>(round(n));
+    let su = pom_axis(t);
+    let sv = pom_axis(b);
+    let half = 0.5 / in.size;
+    POM_LIM = vec4(
+        select(half, -1e9, pom_goes_on(c, -su, nn)),
+        select(half, -1e9, pom_goes_on(c, -sv, nn)),
+        select(1.0 - half, 1e9, pom_goes_on(c, su, nn)),
+        select(1.0 - half, 1e9, pom_goes_on(c, sv, nn)),
+    );
+}
+
+// The block step along a face direction: its largest axis, signed.
+fn pom_axis(v: vec3<f32>) -> vec3<i32> {
+    let a = abs(v);
+    if a.x >= a.y && a.x >= a.z {
+        return vec3(select(-1, 1, v.x > 0.0), 0, 0);
+    }
+    if a.y >= a.z {
+        return vec3(0, select(-1, 1, v.y > 0.0), 0);
+    }
+    return vec3(0, 0, select(-1, 1, v.z > 0.0));
 }
 
 // The smooth march's height at `uv` (wrapped round the tile): near (under mip 1), filtered here in
@@ -1086,6 +1128,7 @@ fn pom_uv(in: VOut, du: vec2<f32>, dv: vec2<f32>) -> vec2<f32> {
     if cos_v <= 0.02 {
         return in.uv;
     }
+    pom_edges(in, t, b, n);
     let fade = smoothstep(far * 0.6, far, in.dist);
     // The depth at height 0 (blocks): LabPBR's quarter block times `base:mat_pom_depth`.
     // Relief also fades out at near-grazing angles, where long rays tore the tiles (mm3 shots).
