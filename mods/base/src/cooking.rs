@@ -43,6 +43,8 @@ const FIRE: (&str, [f32; 4]) = ("campfire_flame", [0.0, 2.0, 16.0, 16.0]);
 const FLAME_LOW: f32 = 7.0;
 const FLAME_TOP: f32 = 21.0;
 const NO_FACE: (&str, [f32; 4]) = ("", weft_sdk::abi::UV_NO_FACE);
+/// The campfire's light's picture (the engine fire's), on a box of no size (`register`).
+const LIGHT_PICTURE: [(&str, [f32; 4]); 6] = [NO_FACE, NO_FACE, ("core:fire", [0.0, 0.0, 16.0, 16.0]), NO_FACE, NO_FACE, NO_FACE];
 const FLAMES_X: [(&str, [f32; 4]); 6] = [FIRE, FIRE, NO_FACE, NO_FACE, NO_FACE, NO_FACE];
 const FLAMES_Z: [(&str, [f32; 4]); 6] = [NO_FACE, NO_FACE, NO_FACE, NO_FACE, FIRE, FIRE];
 pub static POT_MENU: Menu = Menu::named("cooking_pot");
@@ -123,6 +125,13 @@ pub fn register(r: &mut Registry) {
         // crossed flame planes) and the path tracer's glow lights them (its own block gives light).
         // The RTX demo's wall braziers are campfires, orange flames on both sides in Remix where
         // ours showed only the ember top (remix-gap row 44). Its shape stays the 7 px box.
+        // Its light's colour first: the path tracer lights a block in its first flat box's picture
+        // (the engine's `light_texture`). A box of no size, drawing nothing, in the engine fire's
+        // picture: its dark-red rows gave Remix's glow on the pillars (r/g 2.44 against 2.46 at
+        // 40-80 px, d92), where our own flame's yellow-white core turned it yellow (1.56, d96). Remix
+        // too lights its campfires apart from their flame's picture.
+        .model_box_faces([8.0, 1.0, 8.0], [8.0, 1.0, 8.0], LIGHT_PICTURE)
+        .unshaded()
         .model_box_faces([8.0, FLAME_LOW, 0.5], [8.0, FLAME_TOP, 15.5], FLAMES_X)
         .unshaded()
         .model_box_faces([0.5, FLAME_LOW, 8.0], [15.5, FLAME_TOP, 8.0], FLAMES_Z)
