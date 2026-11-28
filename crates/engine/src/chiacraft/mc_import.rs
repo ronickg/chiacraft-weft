@@ -111,7 +111,10 @@ impl<'c> Resolver<'c> {
         let (s, exact) = chosen.unwrap_or((AIR, false));
         if !left_out.is_empty() {
             let name = format!("{} (left out: {})", self.c.state_name(s), left_out.join(","));
-            self.stand_ins.lock().unwrap().insert(mc.to_string(), (name, 0));
+            self.stand_ins
+                .lock()
+                .unwrap()
+                .insert(mc.to_string(), (name, 0));
         }
         if !exact {
             let name = self.c.state_name(s);
