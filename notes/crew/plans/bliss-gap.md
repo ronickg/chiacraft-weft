@@ -1316,6 +1316,13 @@ Leads from m1, after a look in the region files:
         point BLISS_WORLD there (a client writes to any world it opens; the pregen and import use that folder until then).
       - **sk (chain_gd, after hl's retry):** the shipped noise's skies, ours only, as cs3 ran it: cs3's 24 noon skies (for
         cloudstats against cs3 Bliss) and its 3 spots x 2 yaws at 500, 1000 and 12000.
+        **Result (747e7d9c7, 42 shots, sk/sheets, posted):** cloudstats over cs3's 24 noon skies, Bliss / ours: cover
+        0.40 / 0.37 (cs3f at 0.874: 0.39), patches 32.7 / 23.9 (22.7), size 1.71 / 2.23 % of the frame (2.34), luma sd
+        24.7 / 26.7. The 0.81 spread moved size and count a little toward Bliss's; ours still draws fewer, larger clouds,
+        the open cloud-edge row (Bliss's cauliflower lobes and cloudlets against our smooth rims). By eye at 6:30, 7:00 and
+        18:00 the skies read like Bliss's in kind: scattered cumulus, wisps, warm low light, sun glow through thin cloud.
+        Seen: a few large soft masses with round holes (the |2 large - 1.2| fold, in Bliss's formula too), softer than any
+        Bliss cloud at full size.
     - **bliss-diff round 2 (sections 5-7), built 11-28:**
       - Section 5, cloud placement: `base:look_cloud_clock` 1 Bliss (drift = (time of day + (day mod 100) x 24000) / 6 from the engine's
         new `Scene.sky_event.w`; 2 as made, the whole tick count mod 2^20, ~80 000 blocks off at rf's day ~20) and `base:look_cloud_day`
