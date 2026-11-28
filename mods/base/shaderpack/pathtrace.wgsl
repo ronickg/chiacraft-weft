@@ -1104,7 +1104,8 @@ fn pt_block_direct(world: vec3<f32>, rel: vec3<f32>, n: vec3<f32>, ng: vec3<f32>
 // times the stretch of ray the point stands for. Each point's share is capped at `PT_NEE_MAX`
 // after its weight. Temporal anti-aliasing averages the draws. The medium's own dimming is left out
 // (Remix's lets 0.999 through over 200 m). Only where the pixel is traced (terrain within
-// `PT_REACH`): glass, water, models and the sky keep theirs. 0 off (as made).
+// `PT_REACH`): glass, water, models and the sky keep theirs. 0.002 as made (d61: the storeroom's darks
+// lifted to Remix's), 0 off.
 // (d58, v1: one lamp drawn as likely as any and its light times the list's length, capped before
 // that, two points: the storeroom veiled thick and grainy at 0.005, specks over the nave.)
 const OPT_PT_LAMP_AIR: u32 = 88u;
