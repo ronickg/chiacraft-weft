@@ -696,6 +696,10 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
         // faces between them drawn and shaded as its smooth light does (`client::mesher`), their
         // smaller mips darkened as its are (`assets::dark_leaf_mips`).
         number("core:mc_leaves", ck::BOOL, 0.0, 0.0, 1.0, 0.0),
+        // chiacraft: cutout textures' smaller mips keep the full size's coverage at the alpha test
+        // (`assets::coverage_mips`): 0 off (plain averages), 1 plants and vines (not leaves), 2 leaves
+        // too. Read when textures load.
+        number("core:alpha_coverage", ck::INT, 1.0, 0.0, 2.0, 1.0),
         // The soft clouds' shadow on the land (with the HDR world; `client::cloud_shadow`).
         number("core:cloud_shadows", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
         // Vanilla's: in GUI pixels, and percent of the dark behind the text.

@@ -124,6 +124,9 @@ const TABLE: &[(&str, f64, f64, f64)] = &[
     ("mat_pom_sharp", 1.0, 0.0, f64::NAN),
     ("mat_pom_sharp", 2.0, 0.0, f64::NAN),
     ("pt_mat_maps", 1.0, 0.3, f64::NAN),
+    // Built once as the textures load: nothing a frame.
+    ("alpha_coverage", 1.0, 0.0, f64::NAN),
+    ("alpha_coverage", 2.0, 0.0, f64::NAN),
 ];
 
 /// The 5090 at 1920x1080 against this machine: the pixels the world is drawn at, and how much
