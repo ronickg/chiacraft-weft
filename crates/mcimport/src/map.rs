@@ -709,7 +709,7 @@ pub fn biome(mc: &str) -> Vec<&'static str> {
         "plains" | "sunflower_plains" | "meadow" => vec!["base:plains"],
         "forest" | "flower_forest" => vec!["base:forest"],
         "dappled_forest" => vec!["base:dappled_forest", "base:birch_forest", "base:forest"],
-        "cherry_grove" => vec!["base:mc_cherry_grove", "base:forest"],
+        "cherry_grove" => vec!["base:vanilla_cherry_grove", "base:forest"],
         "birch_forest" | "old_growth_birch_forest" => vec!["base:birch_forest", "base:forest"],
         "dark_forest" | "pale_garden" => vec!["base:old_growth_forest", "base:forest"],
         "taiga" | "old_growth_pine_taiga" | "old_growth_spruce_taiga" => vec!["base:taiga"],
@@ -725,7 +725,7 @@ pub fn biome(mc: &str) -> Vec<&'static str> {
         "badlands" | "wooded_badlands" | "eroded_badlands" => vec!["animals:red_dunes", "base:desert"],
         "jungle" | "sparse_jungle" | "bamboo_jungle" => vec!["base:tropical_forest", "base:forest"],
         "swamp" => vec!["base:swamp"],
-        "mangrove_swamp" => vec!["base:mc_mangrove_swamp", "base:swamp"],
+        "mangrove_swamp" => vec!["base:vanilla_mangrove_swamp", "base:swamp"],
         "beach" => vec!["base:beach"],
         "river" | "frozen_river" => vec!["base:river", "base:ocean"],
         // Minecraft's warm and lukewarm seas keep their teal and light-blue water (DH's coasts,
@@ -744,8 +744,8 @@ pub fn biome(mc: &str) -> Vec<&'static str> {
 /// (`swamp::dark_grass`), for one `biome` gave; `None` for biomes without the noise.
 pub fn dark_swamp(ours: &str) -> Option<&'static str> {
     match ours {
-        "base:swamp" => Some("base:mc_swamp_dark"),
-        "base:mc_mangrove_swamp" => Some("base:mc_mangrove_swamp_dark"),
+        "base:swamp" => Some("base:vanilla_swamp_dark"),
+        "base:vanilla_mangrove_swamp" => Some("base:vanilla_mangrove_swamp_dark"),
         _ => None,
     }
 }
