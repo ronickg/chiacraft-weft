@@ -122,7 +122,14 @@ hollows. Remove: the folder, `pom_test*.png`, its block in `showcase.rs` and two
   (screen reflections, `mirror_alpha`) feeding the bloom over sky pixels. Open.
 - **Sharp parallax on smooth heights**: the iron's lower bevel still shows horizontal terraces at Ultra; heights
   drawn as smooth gradients suit sharp=0 or need more texels.
-- **Entities and items**: their `_n`/`_s` aren't read.
+- **Entities and items** (started 11-28): (1) done: `entity.wgsl` has `mat_map` and `mat_at`, so items drawn
+  from block textures (`BOX_MODE_FACES`/`TEXEL`: dropped, held and falling blocks, block items) can read their
+  maps. (2) next: the pack's `entity.wgsl` passes the face normal (box face index, `NORMAL`) and shades those
+  modes with `mat_normal`, the sun's GGX shine (`mat_shine` as the world's) and metals in their colour; its light
+  is baked per vertex today (`in.color`), so the sun term goes on top as the world's highlight does. (3) skins
+  (`BOX_MODE_SKIN`) and creatures (`model.wgsl`): load `_n`/`_s` beside entity textures (`Assets::beside`) and
+  register them in `mat_map` by their bindless index; `model.wgsl` gets the binding as (1). Settings: the same
+  `base:mat_normals`/`mat_specular`, costs measured on a scene of items.
 - **Our own art's maps**: a later art task (game-art).
 - **The demo's maps for the RTX comparison** go in the matched test pack (RTX parity owns it and `mc_set.rs`),
   as test-only data, never in git: a pack's `_n`/`_s` beside its textures are read as ours are.

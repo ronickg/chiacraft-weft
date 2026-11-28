@@ -1636,6 +1636,7 @@ impl EntityRenderer {
             list.bind(crate::gpu_layout::bind::entity::BOXES, buffer);
             list.bind(crate::gpu_layout::bind::entity::SCENE, scene_buffer);
             list.bind(crate::gpu_layout::bind::entity::GLOW_MAP, textures.glow_buffer());
+            list.bind(crate::gpu_layout::bind::entity::MAT_MAP, textures.mat_buffer());
             list.draw(faces.len() as u32 * 36, 1);
         }
         list.push(Cmd::EndPass);
@@ -2060,12 +2061,14 @@ impl EntityRenderer {
             crate::gpu_layout::frame_buffer(gpu, &mut self.buffers, frame.slot, boxes.len() as u32, 128, usage::STORAGE, "entity boxes");
         gpu.mapped(buf)[..boxes.len() * 128].copy_from_slice(bytemuck::cast_slice(&boxes));
         let glow = textures.glow_buffer();
+        let mats = textures.mat_buffer();
 
         if overlay_start > 0 {
             list.pipeline(self.pipeline);
             list.bind(crate::gpu_layout::bind::entity::BOXES, buf);
             list.bind(crate::gpu_layout::bind::entity::SCENE, vb);
             list.bind(crate::gpu_layout::bind::entity::GLOW_MAP, glow);
+            list.bind(crate::gpu_layout::bind::entity::MAT_MAP, mats);
             list.draw(overlay_start as u32 * 36, 1);
         }
         let item_buf = self.item_buf.map(|b| b.0);
@@ -2074,6 +2077,7 @@ impl EntityRenderer {
             list.bind(crate::gpu_layout::bind::entity::BOXES, buf);
             list.bind(crate::gpu_layout::bind::entity::SCENE, vb);
             list.bind(crate::gpu_layout::bind::entity::GLOW_MAP, glow);
+            list.bind(crate::gpu_layout::bind::entity::MAT_MAP, mats);
             list.bind(crate::gpu_layout::bind::entity::ITEM_BOXES, ib);
             self.draw_item_runs(list, &instances, overlay_end);
         }
@@ -2084,6 +2088,7 @@ impl EntityRenderer {
             list.bind(crate::gpu_layout::bind::entity::BOXES, buf);
             list.bind(crate::gpu_layout::bind::entity::SCENE, vb);
             list.bind(crate::gpu_layout::bind::entity::GLOW_MAP, glow);
+            list.bind(crate::gpu_layout::bind::entity::MAT_MAP, mats);
             list.push(Cmd::Draw {
                 vertices: (overlay_end - overlay_start) as u32 * 36,
                 instances: 1,
@@ -2095,7 +2100,7 @@ impl EntityRenderer {
             // (Our Android hand pass, `Cmd::PassBreak`, went with our Android backend: upstream's
             // came in, Weft sync 11-22.)
             let hand_bob = hand.as_ref().and_then(|h| h.bob);
-            self.draw_own_hand(gpu, list, frame, cam, hand_bob, scene, own, own_first, own_items, &hand_items, boxes.len(), buf, glow);
+            self.draw_own_hand(gpu, list, frame, cam, hand_bob, scene, own, own_first, own_items, &hand_items, boxes.len(), buf, (glow, mats));
         }
         self.instances = instances;
     }
@@ -2182,7 +2187,7 @@ impl EntityRenderer {
         hand_items: &[(GpuBox, u32)],
         boxes: usize,
         buf: BufferId,
-        glow: BufferId,
+        (glow, mats): (BufferId, BufferId),
     ) {
         let aspect = frame.width as f32 / frame.height.max(1) as f32;
         let item_buf = self.item_buf.map(|b| b.0);
@@ -2212,6 +2217,7 @@ impl EntityRenderer {
             list.bind(crate::gpu_layout::bind::entity::BOXES, buf);
             list.bind(crate::gpu_layout::bind::entity::SCENE, hb);
             list.bind(crate::gpu_layout::bind::entity::GLOW_MAP, glow);
+            list.bind(crate::gpu_layout::bind::entity::MAT_MAP, mats);
             list.bind(crate::gpu_layout::bind::entity::ITEM_BOXES, ib);
             let first = boxes - hand_items.len();
             for (k, (_, n)) in hand_items.iter().enumerate() {
