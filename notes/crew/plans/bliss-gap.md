@@ -1216,6 +1216,14 @@ Leads from m1, after a look in the region files:
     the altostratus gap (placement and 0.66 light), and the biggest visible difference on that view.
   - **12-coast: mist too light and flat.** Bliss's banks are darker and deeper, with more contrast between the near trees and
     the haze; ours is paler and even.
+- **gm (11-28): presets against each other** (build 8db081add; runs at images/bliss-parity/2026-11-28/gm/ours_1056, sheets in gm/sheets).
+  - Max traced (RT shadows soft, RT reflections) against Max raster: mean |diff| 0.8 / 2.3 / 1.8 / 1.1 (dawn west / coast /
+    cathedral / noon), the same picture side by side. At least as good: OK.
+  - Ultra (path tracing, DLAA 13, RR) against Max raster: 1.0 / 3.0 / 9.3 / 1.3. Cathedral fails "at least as good"
+    (cathedral_right_raster_vs_ultra.png, full size). Each item is a row (Ultra preset bug, path tracer: RTX parity's area):
+    - shade under the canopy and on the shaded cathedral wall nearly black (mean 135 to 124); Bliss and raster keep it lit;
+    - neon green leaf edges and leaf tops (saturated glow, not in raster or Bliss);
+    - dark speckle (dotted grain) across leaf faces.
 - **Setup audit (11-28, Manager OK).** Pairs from now on: stock Bliss v2.1.2 (no tex4cap strip), Bliss on demo_world_gen3
   (the world ours imports), animals cleared before each shot (`/tk clear_near`), no dead keys, build at 25bd97706 or later
   with stdout.log checked for config warnings. ccap4's scores are kept for the record only (its patch strip was in them).
