@@ -563,6 +563,18 @@ fn pt_nee_one_off(l: u32, world: vec3<f32>, rel: vec3<f32>) -> vec3<f32> {
     return near * (dot(far, vec3(0.2126, 0.7152, 0.0722)) / max(dot(near, vec3(0.2126, 0.7152, 0.0722)), 1e-4));
 }
 
+// The image of texture `tex` (its first frame): an animated texture's first word is where its frames
+// start in `frames`, not an image (`world.wgsl`'s `texture_frame`). Read as an image, a campfire's,
+// lantern's or lava's light took some other texture's colours (d78: the campfire's light carried
+// `core:block/fire`, yet under `look_pt_glow_remix` it lit its wall lavender, d75-d77).
+fn pt_tex_image(tex: u32) -> u32 {
+    let base = tex_info[tex * 4u];
+    if tex_info[tex * 4u + 1u] == 0u {
+        return base;
+    }
+    return frames[base] & 65535u;
+}
+
 // Remix gap row 8 (`base:look_pt_lamp_hue`): a white block light's colour as its own texture's, its
 // brightness kept. Remix's lights are their emissive textures (the demo's amethyst lights its room
 // purple, a redstone torch red); ours took the lightmap's warm white whatever the block. The hue is
@@ -576,7 +588,7 @@ fn pt_lamp_hue(c: vec3<f32>, l: u32, tex: u32) -> vec3<f32> {
     if k <= 0.0 || tex == 0u || r != ((l >> 22u) & 15u) || r != ((l >> 26u) & 15u) {
         return c;
     }
-    let t = textures[tex_info[(tex - 1u) * 4u]];
+    let t = textures[pt_tex_image(tex - 1u)];
     let size = f32(max(textureDimensions(t).x, 4u));
     let mip = max(log2(size / 4.0), 0.0);
     var sum = vec3(0.0);
@@ -611,7 +623,7 @@ fn pt_glow_remix() -> f32 {
     return fantasy_opt(OPT_PT_GLOW_REMIX) / exp2(clamp(fantasy_opt(OPT_REMIX_UNITS), -16.0, 16.0));
 }
 fn pt_lamp_emission(tex: u32) -> vec3<f32> {
-    let t = textures[tex_info[(tex - 1u) * 4u]];
+    let t = textures[pt_tex_image(tex - 1u)];
     let size = f32(max(textureDimensions(t).x, 4u));
     let mip = max(log2(size / 4.0), 0.0);
     var sum = vec3(0.0);
