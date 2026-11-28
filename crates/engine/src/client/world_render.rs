@@ -1984,6 +1984,12 @@ impl WorldRenderer {
         (self.lod_quads - old) * (FACE_WORDS as usize * 4) + self.far_lod.bytes_except(key)
     }
 
+    /// chiacraft (lod-ab): the share of the far-tile budget in use; lod.rs lowers its memory
+    /// floor again only while it is under half.
+    pub(super) fn lod_budget_used(&self) -> f64 {
+        (self.lod_quads * (FACE_WORDS as usize * 4) + self.far_lod.bytes()) as f64 / LOD_FACE_BYTES as f64
+    }
+
     pub(super) fn upload_far_lod(&mut self, gpu: &mut dyn Backend, key: super::lod::TileKey, custom: Vec<i32>) -> bool {
         if self.lod_bytes_except(key) + far_lod::TILE_BYTES as usize > LOD_FACE_BYTES || !self.far_lod.add(gpu, key, custom) {
             return false;

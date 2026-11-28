@@ -1497,6 +1497,9 @@ pub struct Lod {
     cache_misses: FxHashSet<TileKey>,
     memory_min_level: u32,
     memory_retry: Option<Instant>,
+    /// chiacraft (lod-ab): when the floor next tries one level finer, and the wait after that
+    /// (doubled by each raise). Upstream kept the floor until the world changed.
+    memory_recover: Option<(Instant, Duration)>,
     generation: u64,
     pending: FxHashSet<TileKey>,
     /// Tiles wanted, coarse first then nearest, and the view that selected them.
@@ -1578,6 +1581,7 @@ impl Lod {
             cache_misses: FxHashSet::default(),
             memory_min_level: 0,
             memory_retry: None,
+            memory_recover: None,
             generation: 0,
             pending: FxHashSet::default(),
             wanted: Vec::new(),
@@ -1801,6 +1805,7 @@ impl Lod {
             self.cache_misses.clear();
             self.memory_min_level = 0;
             self.memory_retry = None;
+            self.memory_recover = None;
             for (key, _) in self.ready.drain() {
                 render.remove_lod(key);
             }
@@ -1928,7 +1933,7 @@ impl Lod {
                             m.key, m.quads.len(), if self.made_cells.get(&key) == Some(&true) { "cells" } else { "one-column" },
                             self.ready.len(), self.ready.values().map(|t| t.quads).sum::<usize>(), self.memory_min_level
                         );
-                        self.memory_pressure(key);
+                        self.memory_pressure(key, |k| render.remove_lod(k));
                         break;
                     }
                     ReadyTile { y: m.y, quads: m.quads.len(), last_used: self.generation, far: false }
@@ -1936,7 +1941,7 @@ impl Lod {
                 Ok(BuiltTile::Far(key, custom)) => {
                     far_built += 1;
                     if !render.upload_far_lod(gpu, key, custom) {
-                        self.memory_pressure(key);
+                        self.memory_pressure(key, |k| render.remove_lod(k));
                         break;
                     }
                     // The height envelope is only a priority hint. Geometry stays on the GPU.
@@ -1971,6 +1976,21 @@ impl Lod {
         if self.memory_retry.is_some_and(|t| t <= Instant::now()) {
             self.memory_retry = None;
             self.dirty = true;
+        }
+        // chiacraft (lod-ab): one failed upload kept the floor up all session, and with it no spare
+        // tiles: tiles flickering in and out of the view were remade thousands of times a minute.
+        if self.memory_min_level > 0
+            && self.memory_retry.is_none()
+            && let Some((at, wait)) = self.memory_recover
+            && at <= Instant::now()
+        {
+            let used = render.lod_budget_used();
+            if used < 0.5 {
+                self.memory_min_level -= 1;
+                self.dirty = true;
+            }
+            log::info!("lod memory floor {} (budget {:.0}% used, next try in {:?})", self.memory_min_level, used * 100.0, wait);
+            self.memory_recover = (self.memory_min_level > 0).then(|| (Instant::now() + wait, wait));
         }
         let changed = self.dirty
             || released
@@ -2074,13 +2094,35 @@ impl Lod {
         render.release_empty_pages(gpu);
     }
 
-    fn memory_pressure(&mut self, key: TileKey) {
+    fn memory_pressure(&mut self, key: TileKey, mut remove: impl FnMut(TileKey)) {
         self.churn[7] += 1;
+        self.memory_retry = Some(Instant::now() + Duration::from_secs(1));
+        self.dirty = true;
+        // chiacraft (lod-ab): spare tiles go first; detail drops only when the tiles in view fill
+        // the budget by themselves.
+        let mut keep: FxHashSet<TileKey> = self.wanted.iter().chain(&self.frontier).copied().collect();
+        for (&parent, fade) in &self.transitions {
+            keep.insert(parent);
+            keep.extend(&fade.fine);
+        }
+        let spare: Vec<TileKey> = self.ready.keys().copied().filter(|k| !keep.contains(k)).collect();
+        if !spare.is_empty() {
+            for key in spare {
+                self.ready.remove(&key);
+                if !self.pending.contains(&key) {
+                    self.zoom_only.remove(&key);
+                }
+                remove(key);
+                self.churn[6] += 1;
+            }
+            return;
+        }
         log::debug!(target: "alloc", "LOD tile {key:?} could not be uploaded, reducing detail");
         self.memory_min_level = self
             .memory_min_level
             .max((key.level + 1).min(self.max_level));
-        self.memory_retry = Some(Instant::now() + Duration::from_secs(1));
+        let wait = self.memory_recover.map_or(Duration::from_secs(10), |(_, w)| (w * 2).min(Duration::from_secs(160)));
+        self.memory_recover = Some((Instant::now() + wait, wait));
         self.remembered.clear();
         self.dirty = true;
     }
@@ -2201,8 +2243,16 @@ impl Lod {
         }
         let mut count = spare.len();
         // Room for the other directions around the camera, including empty tiles.
-        let limit = if self.memory_min_level == 0 && self.memory_retry.is_none() { 3 * self.wanted.len() } else { 0 };
-        if count <= limit && quads <= SPARE_QUADS {
+        // chiacraft (lod-ab): under a raised floor still a few spares (upstream kept none), or
+        // tiles at the edge of the view are remade every time they flicker back in.
+        let (limit, spare_quads) = if self.memory_retry.is_some() {
+            (0, 0)
+        } else if self.memory_min_level == 0 {
+            (3 * self.wanted.len(), SPARE_QUADS)
+        } else {
+            (self.wanted.len(), SPARE_QUADS / 2)
+        };
+        if count <= limit && quads <= spare_quads {
             return;
         }
         spare.sort_unstable();
@@ -2215,7 +2265,7 @@ impl Lod {
             self.churn[6] += 1;
             quads -= size;
             count -= 1;
-            if count <= limit && quads <= SPARE_QUADS {
+            if count <= limit && quads <= spare_quads {
                 break;
             }
         }
@@ -2866,7 +2916,7 @@ mod tests {
         let mut lod = Lod::new(unbounded().0, PathBuf::new(), None);
         settle(&mut lod, view, heights);
         let fine = lod.wanted.iter().find(|k| k.level == 0).copied().unwrap();
-        lod.memory_pressure(fine);
+        lod.memory_pressure(fine, |_| {});
         let needed = lod.pick(view, heights, None);
         assert!(needed.contains(&fine.parent()));
         assert!(lod.wanted.iter().all(|key| key.level > fine.level));
