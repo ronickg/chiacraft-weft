@@ -242,9 +242,9 @@ pub static LOOK_ATM_BG: Config<f32> = Config::named("look_atm_bg");
 /// The sky straight down (`bc_ground_sky`: the clouds' and the fog's sky light) as a multiple, 1 as
 /// made: a measuring pin (ccap3, 11-28).
 pub static LOOK_GROUND_SKY: Config<f32> = Config::named("look_ground_sky");
-/// The steps of the sky's average and the sky straight down (`atm_mean_n`): 1 as made (Bliss's 10 along
-/// the look, 4 toward the sun), 2 the old 4 and 2: a measuring pin (as, 11-28).
-pub static LOOK_ATM_STEPS: Config<f32> = Config::named("look_atm_steps");
+/// The clouds' B noise fractal as Bliss's texture (`bc_bf`): 1 as made, 2 one octave (before). Its
+/// slot was `look_atm_steps`'s (as, 11-28: Bliss's 10 / 4 steps kept).
+pub static LOOK_CLOUD_FBM: Config<f32> = Config::named("look_cloud_fbm");
 /// The sky's march as Bliss's code runs it (`atm_bliss`): 1 as made, 2 ours before (hz, 11-28).
 pub static LOOK_ATM_BLISS: Config<f32> = Config::named("look_atm_bliss");
 /// The land's sun through Bliss's sunColor march, its steps' air at their start: 1 as made, 2 the
@@ -318,7 +318,7 @@ pub fn set_bliss_match(on: bool) {
 pub const OPTIONS: &str = "base:look_exposure, base:look_sun, base:look_sun_warmth, base:look_fill, base:look_fill_cool, \
 base:look_contrast, base:look_saturation, base:look_shade, base:look_haze, base:look_fog, base:night_light, base:night_moon, \
 base:look_canopy, base:look_shafts, core:view_distance, base:look_storybook, base:fx_night_sky, base:fx_shooting_stars, \
-base:moon_size, base:fx_glow, base:fx_biome_air, base:fx_sparkle, base:look_curve, base:look_bloom, base:look_auto_exposure, base:look_sky_light, base:look_foliage_test, base:look_white, base:look_ao_test, base:look_sharpen, base:look_leaf_sun, base:look_leaf_holes, base:look_leaf_light, base:look_debug, base:look_sky_hue, base:look_exposure_abs, base:look_split_warm, base:look_evening_mist, base:look_bloom_add, base:look_cirrus_off, base:look_glare, base:look_ao_power, base:look_water_absorb, base:look_water_foam, base:look_water_mirror, base:look_twilight, base:look_water_body, base:look_low_air, base:look_haze_sun, base:look_sun_glow, base:look_evening_away, base:look_mist_tint, base:look_low_sun_keep, base:look_evening_shade, base:look_air_fade, base:look_glow_fill, base:look_mist_dawn_tint, base:look_mist_domes, base:look_horizon_lift, base:look_sun_disc, base:look_dawn_sky, base:look_bank_dense, base:look_bank_sun, base:look_bank_shade, base:look_shadow_reach, base:look_bank_fall, base:look_bank_edge, base:look_bank_top, base:look_mist_steps, base:look_sky_lobe, base:look_chain, base:look_sky_phys, base:look_fog_one, base:look_chain_night, base:look_weather, base:look_rain_dark, base:look_rain_mirror, base:look_cave_fog, base:look_remix_grade, base:look_pcss, base:look_contact_sun, base:look_ssao, base:look_exposure_fixed, base:look_air_sky, base:look_cloud_l1, base:look_cloud_l0, base:look_cloud_l1_density, base:look_air_haze, base:look_fog_amt, base:look_fog_sky, base:look_atm_multi, base:look_atm_bg, base:look_ground_sky, base:look_atm_steps, base:look_atm_bliss, base:look_land_sun_at";
+base:moon_size, base:fx_glow, base:fx_biome_air, base:fx_sparkle, base:look_curve, base:look_bloom, base:look_auto_exposure, base:look_sky_light, base:look_foliage_test, base:look_white, base:look_ao_test, base:look_sharpen, base:look_leaf_sun, base:look_leaf_holes, base:look_leaf_light, base:look_debug, base:look_sky_hue, base:look_exposure_abs, base:look_split_warm, base:look_evening_mist, base:look_bloom_add, base:look_cirrus_off, base:look_glare, base:look_ao_power, base:look_water_absorb, base:look_water_foam, base:look_water_mirror, base:look_twilight, base:look_water_body, base:look_low_air, base:look_haze_sun, base:look_sun_glow, base:look_evening_away, base:look_mist_tint, base:look_low_sun_keep, base:look_evening_shade, base:look_air_fade, base:look_glow_fill, base:look_mist_dawn_tint, base:look_mist_domes, base:look_horizon_lift, base:look_sun_disc, base:look_dawn_sky, base:look_bank_dense, base:look_bank_sun, base:look_bank_shade, base:look_shadow_reach, base:look_bank_fall, base:look_bank_edge, base:look_bank_top, base:look_mist_steps, base:look_sky_lobe, base:look_chain, base:look_sky_phys, base:look_fog_one, base:look_chain_night, base:look_weather, base:look_rain_dark, base:look_rain_mirror, base:look_cave_fog, base:look_remix_grade, base:look_pcss, base:look_contact_sun, base:look_ssao, base:look_exposure_fixed, base:look_air_sky, base:look_cloud_l1, base:look_cloud_l0, base:look_cloud_l1_density, base:look_air_haze, base:look_fog_amt, base:look_fog_sky, base:look_atm_multi, base:look_atm_bg, base:look_ground_sky, base:look_cloud_fbm, base:look_atm_bliss, base:look_land_sun_at";
 
 /// Every setting here is on the Developer page (`developer::page`): players pick presets and
 /// quality on the Video screen, the fitted values are tuned on its Developer tab (Ronald 11-24).
@@ -420,7 +420,7 @@ pub fn register(r: &mut Registry) {
     crate::developer::page(r.config(&LOOK_ATM_MULTI).float(1.0, 0.0, 200.0));
     crate::developer::page(r.config(&LOOK_ATM_BG).float(1.0, 0.0, 200.0));
     crate::developer::page(r.config(&LOOK_GROUND_SKY).float(1.0, 0.0, 20.0));
-    crate::developer::page(r.config(&LOOK_ATM_STEPS).float(1.0, 0.0, 2.0));
+    crate::developer::page(r.config(&LOOK_CLOUD_FBM).float(1.0, 0.0, 2.0));
     crate::developer::page(r.config(&LOOK_ATM_BLISS).float(1.0, 0.0, 2.0));
     crate::developer::page(r.config(&LOOK_LAND_SUN_AT).float(1.0, 0.0, 2.0));
     crate::developer::page(r.config(&LOOK_MIST_CLOCK).float(0.0, 0.0, 3.0));
