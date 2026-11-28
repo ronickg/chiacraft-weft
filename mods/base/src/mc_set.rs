@@ -1140,6 +1140,7 @@ fn multiface(r: &mut Registry, name: &str, sides: &'static [&'static str], depth
     for side in sides {
         b = b.prop(side, ["false", "true"]);
     }
+    let tinted = name == "vine";
     let b = b.states(move |p, mut s| {
         for side in sides {
             if !p.is(side, "true") {
@@ -1155,7 +1156,11 @@ fn multiface(r: &mut Registry, name: &str, sides: &'static [&'static str], depth
             };
             s = s.model_box(min, max).unshaded();
         }
-        s
+        // A vine is grey and takes the foliage's colour where it grows, as Minecraft's (whose
+        // grey picture a resource pack brings): untinted, the RTX demo's vines came out beige
+        // where RTX Remix draws them dark green (remix-gap row 42). On the state's own texture,
+        // since upstream's `tint_kind` colours only the faces set so far.
+        if tinted { s.tint_kind(&tints::FOLIAGE) } else { s }
     });
     let b = if light > 0 { b.light(light) } else { b };
     let b = if name == "vine" { b.climbable() } else { b };
