@@ -174,29 +174,40 @@ const HEAD_BOXES: &[BedBox] = &[
 /// The picture of the top of the foot and the head.
 const TOP: [&str; 2] = ["bed_top_foot", "bed_top_head_0"];
 
+/// A bed's shape on `b` (which faces horizontally): one block on two cells, its own the foot, the
+/// head away from the player. Its pictures are base's names (`FOOT_BOXES`, `HEAD_BOXES`, `TOP`) as
+/// `pic` renames them; the planks below stay.
+pub(crate) fn shape<'a>(b: BlockBuilder<'a>, pic: impl Fn(&str) -> String + 'static) -> BlockBuilder<'a> {
+    b.states(move |p, s| {
+        // What the model file of a bed says for one facing south, turned to this one; the head
+        // is the next cell north.
+        let mut s = s
+            .cutout()
+            .orientation(Orientation::new(Dir::Down, p.facing().opposite()))
+            .hitbox([0.0, 0.0, -16.0], [16.0, 9.0, 16.0]);
+        for (head, boxes) in [(false, FOOT_BOXES), (true, HEAD_BOXES)] {
+            let z = if head { -16.0 } else { 0.0 };
+            for b in boxes {
+                let names: [String; 6] = std::array::from_fn(|i| match i {
+                    3 => pic(TOP[head as usize]),
+                    _ if b.2[i].0 == BOTTOM.0 => BOTTOM.0.to_string(),
+                    _ => pic(b.2[i].0),
+                });
+                let faces = std::array::from_fn(|i| (names[i].as_str(), b.2[i].1));
+                s = s.model_box_faces([b.0[0], b.0[1], b.0[2] + z], [b.1[0], b.1[1], b.1[2] + z], faces);
+            }
+        }
+        s
+    })
+}
+
 pub fn register(r: &mut Registry) {
-    r.block(&BED)
+    let b = r
+        .block(&BED)
         .texture("bed_foot_south")
         .sound_group("wood")
-        .facing(Facings::HORIZONTAL, Toward::Player)
-        // One block on two cells, its own the foot, the head away from the player.
-        .states(|p, s| {
-            // What the model file of a bed says for one facing south, turned to this one; the head
-            // is the next cell north.
-            let mut s = s
-                .cutout()
-                .orientation(Orientation::new(Dir::Down, p.facing().opposite()))
-                .hitbox([0.0, 0.0, -16.0], [16.0, 9.0, 16.0]);
-            for (head, boxes) in [(false, FOOT_BOXES), (true, HEAD_BOXES)] {
-                let z = if head { -16.0 } else { 0.0 };
-                for b in boxes {
-                    let mut faces = b.2;
-                    faces[3].0 = TOP[head as usize];
-                    s = s.model_box_faces([b.0[0], b.0[1], b.0[2] + z], [b.1[0], b.1[1], b.1[2] + z], faces);
-                }
-            }
-            s
-        })
+        .facing(Facings::HORIZONTAL, Toward::Player);
+    shape(b, |n| n.to_string())
         .hardness(0.2)
         .mined_by("axe", tool_tier::HAND)
         .drops(BED_ITEM.name(), 1)

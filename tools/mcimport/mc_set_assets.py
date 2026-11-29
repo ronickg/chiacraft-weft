@@ -447,6 +447,19 @@ RU_SINGLE.update({"bell": "Колокол", "tripwire": "Натянутая ни
                   "mangrove_propagule": "Мангровый росток", "bamboo_fence": "Бамбуковый забор", "lightning_rod": "Громоотвод",
                   "turtle_egg": "Черепашье яйцо"})
 names += fifth
+# ... and its beds (COMPARISON_BEDS): each colour's eight pictures base's bed's own as placeholders (all red
+# without the comparison's pack, which draws Minecraft's pictures of each colour).
+RU_KIND["bed"] = ("Bed", "кровать", "f")
+bed_pics = re.findall(r'"(\w+)"', src.split("pub const COMPARISON_BED_PICTURES")[1].split("];")[0])
+beds = re.findall(r'"(\w+)"', src.split("pub const COMPARISON_BEDS")[1].split("];")[0])
+for b in beds:
+    colour = b[: -len("_bed")]
+    for t in bed_pics:
+        pth = os.path.join(TEX, f"{colour}_{t}.png")
+        if not os.path.exists(pth):
+            shutil.copyfile(os.path.join(TEX, t + ".png"), pth)
+            made += 1
+names += beds
 for lang, path in LANG.items():
     text = open(path).read()
     add = [f"block.base.{n} = {en(n) if lang == 'en' else ru(n)}" for n in names if f"block.base.{n} =" not in text]

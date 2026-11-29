@@ -1086,6 +1086,37 @@ pub const COMPARISON_FIFTH: [&str; 8] =
     ["bell", "tripwire", "tripwire_hook", "torchflower", "mangrove_propagule", "bamboo_fence", "lightning_rod", "turtle_egg"];
 /// Its pictures.
 pub const COMPARISON_FIFTH_PICTURES: [&str; 8] = COMPARISON_FIFTH;
+/// The comparison set's beds (11-29): Minecraft's sixteen, each `<colour>_bed` in base's bed shape (one
+/// block over both cells, no sleeping) and Minecraft's pictures of its colour in the comparison's pack.
+pub const COMPARISON_BEDS: [&str; 16] = [
+    "white_bed",
+    "orange_bed",
+    "magenta_bed",
+    "light_blue_bed",
+    "yellow_bed",
+    "lime_bed",
+    "pink_bed",
+    "gray_bed",
+    "light_gray_bed",
+    "cyan_bed",
+    "purple_bed",
+    "blue_bed",
+    "brown_bed",
+    "green_bed",
+    "red_bed",
+    "black_bed",
+];
+/// The pictures of each, by base's bed's names (`beds::shape`): `<colour>_bed_top_head_0` and so on.
+pub const COMPARISON_BED_PICTURES: [&str; 8] = [
+    "bed_top_head_0",
+    "bed_top_foot",
+    "bed_head_west",
+    "bed_head_east",
+    "bed_head_north",
+    "bed_foot_west",
+    "bed_foot_east",
+    "bed_foot_south",
+];
 /// The woods whose buttons are their own (base's woods with planks; others' come in as oak's).
 pub const WOOD_BUTTONS: [&str; 8] = SIGN_WOODS;
 
@@ -1210,6 +1241,20 @@ fn comparison_extras(r: &mut Registry) {
         .cutout()
         .model_box([5.0, 0.0, 4.0], [9.0, 7.0, 8.0])
         .tab(&crate::tabs::NATURAL);
+    // The beds (`COMPARISON_BEDS`): base's bed shape, legs included, in pictures of the colour's own;
+    // Minecraft's two cells import as one (`mcimport` map.rs, as base's bed).
+    for name in COMPARISON_BEDS {
+        let b = r
+            .block(Block::generated(name.to_string()))
+            .sound_group("wood")
+            .texture(&format!("{name}_foot_south"))
+            .facing(Facings::HORIZONTAL, Toward::Player);
+        let colour = name.strip_suffix("_bed").unwrap_or(name);
+        crate::beds::shape(b, move |n| format!("{colour}_{n}"))
+            .hardness(0.2)
+            .mined_by("axe", tool_tier::HAND)
+            .tab(&crate::tabs::FUNCTIONAL);
+    }
 }
 
 /// `MC_CAMPFIRE`: Minecraft's `template_campfire` model box by box, its faces in the engine's order
@@ -1498,6 +1543,22 @@ pub const COMPARISON_SET: &[&str] = &[
     "bamboo_fence",
     "lightning_rod",
     "turtle_egg",
+    "white_bed",
+    "orange_bed",
+    "magenta_bed",
+    "light_blue_bed",
+    "yellow_bed",
+    "lime_bed",
+    "pink_bed",
+    "gray_bed",
+    "light_gray_bed",
+    "cyan_bed",
+    "purple_bed",
+    "blue_bed",
+    "brown_bed",
+    "green_bed",
+    "red_bed",
+    "black_bed",
 ];
 
 /// The dyed shaped blocks: `<colour>_stained_glass_pane`, `<colour>_carpet`, `<colour>_candle`.
@@ -1888,6 +1949,15 @@ mod tests {
         }
         for t in COMPARISON_FIFTH_PICTURES {
             assert!(tex.join(format!("{t}.png")).exists(), "no texture {t}");
+        }
+        // ... and its beds, each in eight pictures of its own.
+        for n in COMPARISON_BEDS {
+            let key = format!("block.base.{n} =");
+            assert!(en.contains(&key) && ru.contains(&key), "{n}: no name");
+            let colour = n.strip_suffix("_bed").unwrap();
+            for t in COMPARISON_BED_PICTURES {
+                assert!(tex.join(format!("{colour}_{t}.png")).exists(), "no texture {colour}_{t}");
+            }
         }
         // The shaped blocks: panes draw in their glass, carpets in their wool, the path in its sides.
         for n in shaped_names() {
