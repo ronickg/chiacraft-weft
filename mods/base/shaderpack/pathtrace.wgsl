@@ -1833,6 +1833,16 @@ fn cs_trace(@builtin(global_invocation_id) id: vec3<u32>) {
     if sss_remix && h.layer != 0xFFFFFFFFu {
         sss_map = mat_sss_at(h.layer, h.uv, 0.0);
     }
+    // Debug 28: the face's subsurface: its `_sss` colour, magenta where only `_s` blue makes it
+    // subsurface, black none.
+    if pt.debug == 28u {
+        var m28 = vec4(0.0);
+        if h.layer != 0xFFFFFFFFu {
+            m28 = mat_sss_at(h.layer, h.uv, 0.0);
+        }
+        pt_out[at] = vec4(select(select(vec3(0.0), vec3(1.0, 0.0, 1.0), gb_s.a > 0.0), m28.rgb, m28.a > 0.0), 1.0);
+        return;
+    }
     var sss = select(0.0, gb_s.a, fantasy_opt(OPT_MAT_SSS) > 0.5);
     if sss_remix {
         sss = select(0.0, 1.0, fantasy_opt(OPT_MAT_SSS) > 0.5 && (gb_s.a > 0.0 || sss_map.a > 0.0));
