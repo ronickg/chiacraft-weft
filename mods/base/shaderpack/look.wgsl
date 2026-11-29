@@ -2556,6 +2556,24 @@ fn bc_value2(q: vec2<f32>, k: i32) -> f32 {
 fn bc_r(q: vec2<f32>, cell: f32) -> f32 {
     return max(0.235 + (bc_value2(q / cell, 3) - 0.5) * 0.62, 0.0);
 }
+// Layer 0's small field with fine octaves (`base:look_cloud_small` 2, measuring, cm 11-28): 3 octaves at 0.5 from
+// 1.2 x the cell, turned. Its texture's R holds 0.051 / 0.015 of its variance at 128-64 / 64-32 m where one octave
+// holds 0.006 / 0.002, and that fine part is what rounds Bliss's low puffs into compact cauliflower clumps: with it
+// swapped in, ours went from strings to Bliss's puffs (topmaps_l0_terms, its texture read locally). This gives
+// 0.060 / 0.010 there, layer 0's patches 443 / 311 a 4 km window at y 265 / 290 (Bliss 457 / 307), cover 0.066
+// (0.064) (smallfbm.py).
+fn bc_rf(q: vec2<f32>, cell: f32) -> f32 {
+    var p = q / (cell * 1.2);
+    var s = 0.0;
+    var w = 1.0;
+    for (var o = 0; o < 3; o++) {
+        s += w * (bc_value2(p, 3 + o * 7) - 0.5);
+        w *= 0.5;
+        p = vec2(0.8 * p.x - 0.6 * p.y, 0.6 * p.x + 0.8 * p.y) * 2.0 + vec2(17.3);
+    }
+    // sqrt(1 + 0.25 + 0.0625) = 1.1456
+    return max(0.235 + s / 1.1456 * 0.62, 0.0);
+}
 fn bc_b(q: vec2<f32>, cell: f32) -> f32 {
     return clamp(0.5 + (bc_value2(q / cell, 11) - 0.5) * 0.843, 0.0, 1.0);
 }
@@ -2667,7 +2685,11 @@ fn bc_coverage(layer: u32, w: vec3<f32>) -> f32 {
             // 0.874 0.031 (0.012 0.028 0.051, 6.1), at 0.81 0.025 (0.009 0.022 0.041, 5.4); at y 265 0.063 /
             // 0.074 / 0.063. The six windows behind 0.74 had put Bliss's at 0.017. Pin 3 keeps 0.74.
             large = bc_bfk(w.xz + m, 912.0, select(0.81, 0.74, abs(look_opt(OPT_CLOUD_FBM, 1.0) - 3.0) < 0.5));
-            small = bc_r(w.xz - m, 117.0);
+            if look_opt(OPT_CLOUD_SMALL, 1.0) > 1.5 {
+                small = bc_rf(w.xz - m, 117.0);
+            } else {
+                small = bc_r(w.xz - m, 117.0);
+            }
         }
         let cov = abs(large * 2.0 - 1.2) * 0.5 - (1.0 - small);
         let l = min(min(cov + bc_cover(0u), clamp(hi - w.y, 0.0, 1.0)), 1.0 - clamp(lo - w.y, 0.0, 1.0));
@@ -3894,6 +3916,7 @@ const OPT_BLISS_NOISE: u32 = 128u;
 // The sun's highlight on a mapped texel (`base:mat_sun_bliss`): 1 Bliss's lobe (x 10, alpha^2 = r^2.5,
 // default), 2 as made (Smith's visibility, no x 10). The Bliss slate pair (sl, 11-28).
 const OPT_MAT_SUN_BLISS: u32 = 129u;
+const OPT_CLOUD_SMALL: u32 = 130u;
 fn bliss_noise_on() -> bool {
     return scene.cloud_shadow.w > 0.5 && look_opt(OPT_BLISS_NOISE, 0.0) > 0.5;
 }
