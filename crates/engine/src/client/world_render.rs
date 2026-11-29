@@ -1161,7 +1161,10 @@ impl WorldRenderer {
     fn warm_calm(&mut self, gpu: &mut dyn Backend, calm: [Option<Shader>; 2]) {
         let sets: Vec<&Shader> = calm.iter().flatten().collect();
         if !sets.is_empty() {
+            // chiacraft: quiet (`Backend::set_warm_quiet`): a world is being played meanwhile.
+            gpu.set_warm_quiet(Some(crate::lower_priority));
             self.calm_ticket = Self::warm(gpu, &sets, None, false, None, Vec::new(), true);
+            gpu.set_warm_quiet(None);
         }
         self.calm_pending = calm;
         self.calm_since = std::time::Instant::now();
