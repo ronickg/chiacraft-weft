@@ -758,8 +758,16 @@ fn bliss_sun_sheen(n: vec3<f32>, rel: vec3<f32>, wet: f32) -> vec3<f32> {
 }
 
 // `paint` the tint the light takes (a biome's grass and leaf colour, `in.color`; white under snow).
+// `base:mat_shadow_flat`: the mapped normal `SHADOW_FOR.xyz` (w 1 when set, by `shade_soft_lit`) asks the
+// sun's map with the face's own `SHADOW_N` instead; any other normal as it is.
+var<private> SHADOW_FOR: vec4<f32> = vec4(0.0);
+var<private> SHADOW_N: vec3<f32> = vec3(0.0);
+fn shadow_normal(n: vec3<f32>) -> vec3<f32> {
+    return select(n, SHADOW_N, SHADOW_FOR.w > 0.5 && all(SHADOW_FOR.xyz == n));
+}
+
 fn surface_light(in: VOut, n: vec3<f32>, paint: vec3<f32>, ao: f32) -> vec3<f32> {
-    let shadow = sun_shadow(in, n);
+    let shadow = sun_shadow(in, shadow_normal(n));
     var light = paint * light_on(n, in.light, shadow, ao, in.pos, in.rel);
     // Where the land is lit from the physical sky, leaves and plants as any block, as Ronald's Bliss
     // (SSS type 3 with no LabPBR pack: no light through them, no extra sun, no hold-back), apart
@@ -888,6 +896,13 @@ fn shade_soft_lit(in: VOut, albedo_in: vec4<f32>, soft: f32) -> vec4<f32> {
     if in.kind.z == 0u {
         snow = snow_on(n, in.pos, in.light.x);
         albedo = vec4(mix(albedo.rgb, vec3(0.86, 0.9, 0.95), snow), albedo.a);
+    }
+    // The sun's map asked off the face's own normal (`base:mat_shadow_flat`), as Bliss's shadow fix: off
+    // the mapped one, each texel's tilt moved the lookup and steep bevels (the slate's grout rows)
+    // crossed the map's texel stairs in dashes.
+    if fantasy_opt(OPT_MAT_SHADOW_FLAT) > 0.5 {
+        SHADOW_FOR = vec4(n, 1.0);
+        SHADOW_N = n0;
     }
     var light = surface_light(in, n, mix(in.color, vec3(1.0), snow), ao);
     // (Not where the land is lit from the physical sky: Ronald's Bliss has no emissive boost, EMISSIVE
@@ -1503,7 +1518,7 @@ fn mat_shine(in: VOut, m_in: Mat, n: vec3<f32>, albedo: vec3<f32>, light: vec3<f
     let f = mat_fresnel(m.f0, max(dot(v, h), 0.0));
     var out = vec3(0.0);
     if ndl > 0.0 && scene.sun.w > 0.0 {
-        let sun = palette().sun * light_strength() * sun_shadow(in, n);
+        let sun = palette().sun * light_strength() * sun_shadow(in, shadow_normal(n));
         if look_opt(OPT_MAT_SUN_BLISS, 1.0) < 1.5 {
             // Bliss's sun on a mapped texel (`base:mat_sun_bliss` 1, default; specular.glsl's GGX and
             // LIGHTSOURCE_REFLECTION, composite1's call, method only): r = (1 - smoothness)^2 as ours, then
@@ -1585,7 +1600,7 @@ fn rain_sun(in: VOut, n: vec3<f32>) -> vec3<f32> {
     let d = a2 / (3.14159265 * dd * dd);
     let vis = 0.5 / max(ndl * sqrt(ndv * ndv * (1.0 - a2) + a2) + ndv * sqrt(ndl * ndl * (1.0 - a2) + a2), 1e-4);
     let f = 0.02 + 0.98 * pow(1.0 - max(dot(v, h), 0.0), 5.0);
-    let sun = palette().sun * light_strength() * sun_shadow(in, n);
+    let sun = palette().sun * light_strength() * sun_shadow(in, shadow_normal(n));
     return min(d * vis, 60.0) * f * ndl * sun * smoothstep(0.0, 0.2, w);
 }
 
