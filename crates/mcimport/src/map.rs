@@ -490,8 +490,9 @@ pub fn block(mc: &str) -> (Vec<String>, bool) {
         // on the floor: its props are the sides it lies on, none of which Minecraft's state names,
         // and a wire on no side is drawn as a whole red cube.
         "redstone_wire" => near(&["base:redstone[down=true]", AIR]),
-        // No string of ours yet: tripwire and its hooks are left out (they came in as stone).
-        "tripwire" | "tripwire_hook" => (vec![AIR.into()], false),
+        // Tripwire and its hook as base's Minecraft-set blocks of their names (the comparison set's
+        // fifth batch, 11-29: 39 and 40 in the RTX demo world, air before), else left out.
+        "tripwire" | "tripwire_hook" => own_or(&[AIR]),
         // Minecraft's door is two blocks, base's one block two tall: the upper half is left
         // empty, the lower is base's oak door, which faces the other way (toward the side its
         // leaf sits on), open and hinged as Minecraft's.
