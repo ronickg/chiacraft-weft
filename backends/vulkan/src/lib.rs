@@ -135,6 +135,9 @@ pub struct VulkanBackend {
     cache_file: Option<std::path::PathBuf>,
     /// The cache started from nothing: its size is written as `clean_size` with each save.
     cache_fresh: bool,
+    /// chiacraft: a warm's thread caches start from the kept one's data (not on MoltenVK, where
+    /// that recompiles every library in it: see `cache_file`).
+    seed_warms: bool,
     cache_dirty: bool,
     /// chiacraft: caches `reset_pipeline_cache` replaced, still possibly read by a compile
     /// thread: destroyed with the device.
@@ -530,6 +533,12 @@ impl VulkanBackend {
                 text(driver.driver_info_as_c_str()),
                 driver.driver_id
             );
+            // chiacraft: MoltenVK turns every shader library in a pipeline cache's data back into a
+            // Metal library when the cache is made from it (MVKPipelineCache::readData), on the
+            // calling thread: a kept 15 MB file hung the start 300 s (crumbw, 11-29), and each warm
+            // thread seeded with the kept data paid it again. Metal keeps its own compiled shaders
+            // across runs, so on MoltenVK no file is kept and no warm is seeded.
+            let moltenvk = driver.driver_id == vk::DriverId::MOLTENVK;
             let images = indexing
                 .max_per_stage_descriptor_update_after_bind_sampled_images
                 .min(indexing.max_descriptor_set_update_after_bind_sampled_images);
@@ -664,7 +673,7 @@ impl VulkanBackend {
             let swapchain_fn = khr::swapchain::Device::new(&instance, &device);
             let draw_count_fn = draw_count.then(|| khr::draw_indirect_count::Device::new(&instance, &device));
             // The driver checks the data is its own and starts empty otherwise.
-            let cache_file = desc.cache.map(|d| d.join("vulkan_pipelines.bin"));
+            let cache_file = desc.cache.filter(|_| !moltenvk).map(|d| d.join("vulkan_pipelines.bin"));
             let mut cached = cache_file
                 .as_ref()
                 .and_then(|f| std::fs::read(f).ok())
@@ -848,6 +857,7 @@ impl VulkanBackend {
                 passes: HashMap::new(),
                 pipeline_cache,
                 cache_file,
+                seed_warms: !moltenvk,
                 cache_fresh,
                 cache_dirty: false,
                 retired_caches: Vec::new(),
@@ -2109,7 +2119,7 @@ impl VulkanBackend {
     /// The kept pipeline cache's data, for a warm's thread caches to start from (none for an empty
     /// batch).
     fn pipeline_cache_seed(&self, pipelines: usize) -> Vec<u8> {
-        if pipelines == 0 {
+        if pipelines == 0 || !self.seed_warms {
             return Vec::new();
         }
         unsafe { self.device.get_pipeline_cache_data(self.pipeline_cache) }.unwrap_or_default()
