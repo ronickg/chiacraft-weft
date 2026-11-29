@@ -1153,7 +1153,12 @@ impl ClientWorld {
                 let mesh = if empty {
                     mesher::Mesh::default()
                 } else {
-                    mesher::build(content(), &neighborhood(&around, hidden, filler, pos, &glow), &ctm)
+                    let n = neighborhood(&around, hidden, filler, pos, &glow);
+                    let mesh = mesher::build(content(), &n, &ctm);
+                    if mesh_check() {
+                        check_mesh(&mesh, &mesher::build_with(content(), &n, &ctm, !mesher::mesh_fast()), pos);
+                    }
+                    mesh
                 };
                 crate::diag::MESHED.add(1);
                 crate::diag::MESH_NS.add(t.elapsed().as_nanos() as u64);
@@ -1261,6 +1266,30 @@ fn glow_around(glow: &super::glow::Glow, pos: IVec3) -> Vec<(usize, [u8; 3])> {
 
 /// What meshing reads around a cube: its blocks and the border's, their light with the
 /// entities' (`glow`) taken where it is brighter.
+/// chiacraft: `core:mesh_check`, every cube meshed with and without `core:mesh_fast`.
+fn mesh_check() -> bool {
+    static ID: std::sync::OnceLock<Option<u32>> = std::sync::OnceLock::new();
+    ID.get_or_init(|| crate::config::by_name("core:mesh_check"))
+        .is_some_and(|id| crate::config::get(id) != 0.0)
+}
+
+/// Logs a cube whose two meshes (`mesh_check`) differ, and a running count of those checked.
+fn check_mesh(a: &mesher::Mesh, b: &mesher::Mesh, pos: IVec3) {
+    use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+    static CHECKED: AtomicU64 = AtomicU64::new(0);
+    static DIFFERENT: AtomicU64 = AtomicU64::new(0);
+    let same = a.faces == b.faces && a.quads == b.quads && a.lights == b.lights && a.bounds == b.bounds;
+    let checked = CHECKED.fetch_add(1, Relaxed) + 1;
+    if !same {
+        let faces = a.faces.iter().zip(&b.faces).map(|(x, y)| x.iter().zip(y).filter(|(p, q)| p != q).count() + x.len().abs_diff(y.len())).sum::<usize>();
+        log::warn!(target: "mesh", "mesh_check: cube {pos} differs ({faces} face records)");
+        DIFFERENT.fetch_add(1, Relaxed);
+    }
+    if checked % 2000 == 0 {
+        log::info!(target: "mesh", "mesh_check: {checked} cubes, {} different", DIFFERENT.load(Relaxed));
+    }
+}
+
 fn neighborhood(around: &[Option<Arc<Cube>>; 27], hidden: u32, filler: u32, pos: IVec3, glow: &[(usize, [u8; 3])]) -> Neighborhood {
     let mut states = Box::new([AIR; PAD_VOLUME]);
     let mut light = Box::new([15u32; PAD_VOLUME]);
