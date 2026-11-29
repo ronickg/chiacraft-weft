@@ -1696,7 +1696,12 @@ impl Running {
         // start, base's `shaderpack`) compiles behind now: said on screen, not a frozen menu.
         self.hold_pack_if_warming();
         if self.shaders_compiling() {
-            if self.entering.is_none() && self.screens.last().is_none_or(|(s, _)| s.name() != "core:compiling") {
+            if self.entering.is_none()
+                && self
+                    .screens
+                    .last()
+                    .is_none_or(|(s, _)| s.name() != "core:compiling")
+            {
                 log::info!("waiting for shaders to compile");
                 self.screens.clear();
                 self.open(Box::new(screens::LoadingWorld::Compiling));
