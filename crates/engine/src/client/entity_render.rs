@@ -478,6 +478,17 @@ impl EntityRenderer {
     }
 
     pub fn reload(&mut self, gpu: &mut dyn Backend, assets: &Assets) {
+        self.reload_with(gpu, assets, false);
+    }
+
+    /// chiacraft: `reload` for a change of shaders only (a shader pack put in or taken out): the
+    /// pipelines made again, models, skins, sprites and item meshes kept (reading the models
+    /// again was 320-360 ms of an M3 Max's pack swap, 11-29). Icons already drawn are kept too.
+    pub fn reload_shaders(&mut self, gpu: &mut dyn Backend, assets: &Assets) {
+        self.reload_with(gpu, assets, true);
+    }
+
+    fn reload_with(&mut self, gpu: &mut dyn Backend, assets: &Assets, shaders_only: bool) {
         // chiacraft: each part's time, logged over 50 ms (a pack swap's stall, 11-29).
         let started = std::time::Instant::now();
         let mut marks: Vec<(&str, f32)> = Vec::new();
@@ -501,33 +512,35 @@ impl EntityRenderer {
             Err(e) => log::error!("model shader: {e}"),
         }
         mark("model pipelines");
-        self.models.reload(gpu, assets);
-        mark("models");
-        self.preloaded = false;
-        // Avatars are models, gone with the others: they come back from what was sent.
-        for (id, a) in self.avatars.drain() {
-            a.destroy(gpu);
-            if let Some(sent) = self.avatar_sent.get(&id) {
-                self.avatar_pending.push((id, sent.clone()));
+        if !shaders_only {
+            self.models.reload(gpu, assets);
+            mark("models");
+            self.preloaded = false;
+            // Avatars are models, gone with the others: they come back from what was sent.
+            for (id, a) in self.avatars.drain() {
+                a.destroy(gpu);
+                if let Some(sent) = self.avatar_sent.get(&id) {
+                    self.avatar_pending.push((id, sent.clone()));
+                }
             }
+            // Painted skins are painted again over the textures as read now; builds are resolved
+            // again against the new models.
+            self.skin_bases.clear();
+            self.painting.clear();
+            self.paint_generation = self.paint_generation.wrapping_add(1);
+            for (_, p) in self.painted.drain() {
+                gpu.destroy_texture(p.tex.0);
+            }
+            for b in self.builds.values_mut() {
+                b.resolved = None;
+            }
+            // Clips and models have new numbers.
+            self.fades.clear();
+            self.icon_of_model.clear();
+            self.icons_todo.clear();
+            // Skins, masks and icons are made again the next time they are used.
+            self.free_loaded(gpu);
         }
-        // Painted skins are painted again over the textures as read now; builds are resolved
-        // again against the new models.
-        self.skin_bases.clear();
-        self.painting.clear();
-        self.paint_generation = self.paint_generation.wrapping_add(1);
-        for (_, p) in self.painted.drain() {
-            gpu.destroy_texture(p.tex.0);
-        }
-        for b in self.builds.values_mut() {
-            b.resolved = None;
-        }
-        // Clips and models have new numbers.
-        self.fades.clear();
-        self.icon_of_model.clear();
-        self.icons_todo.clear();
-        // Skins, masks and icons are made again the next time they are used.
-        self.free_loaded(gpu);
         mark("free");
         if let Ok((a, b)) = Self::item_pipelines(gpu, assets) {
             gpu.destroy_pipeline(self.item_pipe);
@@ -536,9 +549,11 @@ impl EntityRenderer {
         }
         mark("item pipelines");
         // Sprites and the models made of them are read again.
-        self.sprites.clear();
-        self.item_models.clear();
-        self.item_boxes.clear();
+        if !shaders_only {
+            self.sprites.clear();
+            self.item_models.clear();
+            self.item_boxes.clear();
+        }
         match Self::pipelines(gpu, assets) {
             Ok((a, b, preview, translucent)) => {
                 gpu.destroy_pipeline(self.box_preview_pipe);

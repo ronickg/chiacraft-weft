@@ -1250,7 +1250,13 @@ impl Running {
             part("world");
             g.client.render.set_textures(&mut *self.gpu, &self.textures);
             part("set_textures");
-            g.client.entity_render.reload(&mut *self.gpu, &self.assets);
+            if swap {
+                g.client
+                    .entity_render
+                    .reload_shaders(&mut *self.gpu, &self.assets);
+            } else {
+                g.client.entity_render.reload(&mut *self.gpu, &self.assets);
+            }
             part("entities");
             // Slots may show pictures that are gone now.
             self.quads_dirty = true;
