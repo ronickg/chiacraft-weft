@@ -481,8 +481,9 @@ impl Client {
         post.retain(|(_, weight)| weight.is_finite() && *weight > 0.0);
         // chiacraft: the screen effects mods ask for with the chosen pack (base's depth of field,
         // light in the air, bloom: `shaderpack::register_shafts`) wait for it while it is held back
-        // to compile: the plain look meanwhile is vanilla's, clear and sharp (Ronald, 11-29).
-        if crate::hud::LOOK_COMPILING.load(std::sync::atomic::Ordering::Relaxed) {
+        // to compile (or left out after a crash): the plain look meanwhile is vanilla's, clear and
+        // sharp (Ronald, 11-29).
+        if crate::packs::CHOSEN_OUT.load(std::sync::atomic::Ordering::Relaxed) {
             post.clear();
         }
         env.post = post;

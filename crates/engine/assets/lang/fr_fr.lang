@@ -121,6 +121,7 @@ hud.placement.grid = Grille
 hud.placement.gridless = Gridless
 hud.element.core.look_compiling = Note de compilation des shaders
 hud.look_compiling = Compilation des shaders : le rendu complet apparaîtra une fois prêt
+hud.look_skipped = Shaders désactivés cette fois : le pack de shaders a fait planter le pilote graphique la dernière fois. Une mise à jour du pilote ou du jeu le réessaiera.
 key.core.focus_search = Rechercher dans l'inventaire
 key.core.freecam = Caméra libre
 key.core.dismount = Descendre

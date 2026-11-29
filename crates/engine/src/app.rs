@@ -453,6 +453,14 @@ pub(crate) struct Running {
     /// chiacraft: the traced world shader's crash marker (`rt_marker`): since when the traced
     /// shader draws, once it does.
     rt_marker: RtMarker,
+    /// chiacraft: the shader pack's crash marker (`pack_marker`): since when the pack is in use
+    /// with nothing of it compiling, once it is.
+    pack_marker: RtMarker,
+    /// chiacraft: the chosen pack left out for this run: the last run crashed compiling it
+    /// (`pack_crashed`).
+    pack_skipped: Option<PathBuf>,
+    /// When the note saying so went up (`hud::LOOK_NOTE` 2), taken down a minute into a world.
+    skip_note: Option<Instant>,
     /// When the player entered the world and the HUD started fading in.
     hud_since: Option<Instant>,
     /// The HUD's quads among the cached ones.
@@ -851,6 +859,9 @@ impl App {
             pack_warm: None,
             pack_held: false,
             rt_marker: RtMarker::None,
+            pack_marker: RtMarker::None,
+            pack_skipped: None,
+            skip_note: None,
             hud_since: None,
             hud_quads: 0..0,
             reload_requested: false,
@@ -1211,9 +1222,38 @@ impl Running {
         }
     }
 
-    /// The chosen shader pack's folder (`core:shader_pack`), None for the engine's own shaders.
-    fn wanted_pack(&self) -> Option<PathBuf> {
-        crate::settings::shader_pack().map(|p| crate::packs::shader_dir(&self.settings.run_dir).join(p))
+    /// The chosen shader pack's folder (`core:shader_pack`), None for the engine's own shaders,
+    /// or for a pack the last run crashed compiling (`pack_crashed`).
+    fn wanted_pack(&mut self) -> Option<PathBuf> {
+        let dir = crate::settings::shader_pack().map(|p| crate::packs::shader_dir(&self.settings.run_dir).join(p))?;
+        (!self.pack_crashed(&dir)).then_some(dir)
+    }
+
+    /// chiacraft: whether pack `dir` is left out of this run: the last run ended (a crash) while
+    /// this same world shader of it compiled or had just gone in (`pack_marker`). An RTX 3070
+    /// crashed in NVIDIA's compiler on the pack's plain world set at every start (11-29); left
+    /// out, the player plays with the vanilla look, and a build whose pack world shader differs
+    /// tries it again.
+    fn pack_crashed(&mut self, dir: &std::path::Path) -> bool {
+        if self.pack_skipped.as_deref() == Some(dir) {
+            return true;
+        }
+        let marker = self.settings.run_dir.join(PACK_MARKER);
+        let Ok(text) = std::fs::read_to_string(&marker) else { return false };
+        if text.trim() != pack_source_hash(dir, &*self.gpu) {
+            return false;
+        }
+        log::warn!(
+            "shader pack {}: the last run ended while its world shader compiled (a driver crash?): left out this run, the plain look instead; a build with another world shader tries it again",
+            dir.display()
+        );
+        self.pack_skipped = Some(dir.to_path_buf());
+        self.pack_marker = RtMarker::Cleared;
+        crate::hud::LOOK_NOTE.store(2, std::sync::atomic::Ordering::Relaxed);
+        crate::packs::CHOSEN_OUT.store(true, std::sync::atomic::Ordering::Relaxed);
+        self.skip_note = None;
+        self.hud.invalidate();
+        true
     }
 
     /// chiacraft: `WorldRenderer::warm_ahead` for the shaders in use (the engine's own while the
@@ -1269,8 +1309,49 @@ impl Running {
 
     fn set_pack_held(&mut self, held: bool) {
         self.pack_held = held;
-        crate::hud::LOOK_COMPILING.store(held, std::sync::atomic::Ordering::Relaxed);
+        crate::hud::LOOK_NOTE.store(held as u8, std::sync::atomic::Ordering::Relaxed);
+        crate::packs::CHOSEN_OUT.store(held || self.pack_skipped.is_some(), std::sync::atomic::Ordering::Relaxed);
         self.hud.invalidate();
+    }
+
+    /// The pack's crash marker (`pack_crashed`): written with the hash of its world shader while
+    /// any of it compiles, kept a minute once it is in use with nothing compiling, removed then or
+    /// on a clean quit. Call each frame. Also takes the left-out note down a minute into a world.
+    fn pack_marker(&mut self) {
+        use std::sync::atomic::Ordering;
+        if let Some(t) = self.skip_note {
+            if t.elapsed() > Duration::from_secs(60) && crate::hud::LOOK_NOTE.load(Ordering::Relaxed) == 2 {
+                crate::hud::LOOK_NOTE.store(0, Ordering::Relaxed);
+                self.hud.invalidate();
+            }
+        } else if self.game.is_some() && self.pack_skipped.is_some() {
+            self.skip_note = Some(Instant::now());
+        }
+        let compiling = self.pack_warm.as_ref().map(|w| w.1.clone()).or_else(|| self.world_warm.as_ref().and_then(|w| w.1.clone()));
+        let in_use = crate::packs::in_use();
+        let path = self.settings.run_dir.join(PACK_MARKER);
+        let none_wanted = !self.pack_held && self.wanted_pack().is_none();
+        let state = self.pack_marker;
+        self.pack_marker = match state {
+            RtMarker::None if compiling.is_some() => {
+                let dir = compiling.unwrap_or_default();
+                if let Err(e) = std::fs::write(&path, pack_source_hash(&dir, &*self.gpu)) {
+                    log::warn!("{}: {e}", path.display());
+                }
+                RtMarker::Written(None)
+            }
+            RtMarker::Written(None) if compiling.is_none() && in_use => RtMarker::Written(Some(Instant::now())),
+            RtMarker::Written(None) if compiling.is_none() && none_wanted => {
+                let _ = std::fs::remove_file(&path);
+                RtMarker::None
+            }
+            RtMarker::Written(Some(_)) if compiling.is_some() => RtMarker::Written(None),
+            RtMarker::Written(Some(t)) if t.elapsed() > Duration::from_secs(60) => {
+                let _ = std::fs::remove_file(&path);
+                RtMarker::Cleared
+            }
+            m => m,
+        };
     }
 
     /// chiacraft: the held shader pack in use once its world shader is compiled: reloaded as a
@@ -3095,8 +3176,12 @@ impl ApplicationHandler for App {
     fn exiting(&mut self, _el: &ActiveEventLoop) {
         finish_screenshots();
         if let Some(mut r) = self.run.take() {
-            // A clean quit is no crash (`rt_marker`).
+            // A clean quit is no crash (`rt_marker`, `pack_marker`), unless a pack was left out
+            // for one: its marker stays for the next start.
             let _ = std::fs::remove_file(r.settings.run_dir.join(RT_MARKER));
+            if r.pack_skipped.is_none() {
+                let _ = std::fs::remove_file(r.settings.run_dir.join(PACK_MARKER));
+            }
             r.gpu.wait_idle();
             r.leave_world_silent();
             r.close_home();
@@ -3108,6 +3193,22 @@ impl ApplicationHandler for App {
 /// chiacraft: in the run dir while the traced world shader compiles and for its first minute in
 /// use (`Running::rt_marker`): found at a start, the last run crashed there.
 const RT_MARKER: &str = "rt-compiling.marker";
+/// chiacraft: in the run dir while the shader pack's world shader compiles and for its first
+/// minute in use (`Running::pack_marker`), holding that shader's hash (`pack_source_hash`).
+const PACK_MARKER: &str = "pack-compiling.marker";
+
+/// The pack's world shader source with the GPU and its driver, as a hash (FNV-1a of `world.wgsl`,
+/// the GPU's name and the driver's version number; hex): a build that changes the shader, or a
+/// driver update, tries the pack again after a crash (`Running::pack_crashed`).
+fn pack_source_hash(dir: &std::path::Path, gpu: &dyn weft_render::Backend) -> String {
+    let mut bytes = std::fs::read(dir.join("world.wgsl")).unwrap_or_default();
+    bytes.extend_from_slice(gpu.device_name().as_bytes());
+    bytes.extend_from_slice(&gpu.driver_version().to_le_bytes());
+    let h = bytes
+        .iter()
+        .fold(0xcbf2_9ce4_8422_2325u64, |h, b| (h ^ *b as u64).wrapping_mul(0x0100_0000_01b3));
+    format!("{h:016x}")
+}
 
 #[derive(Clone, Copy)]
 enum RtMarker {
@@ -3189,6 +3290,7 @@ fn frame(r: &mut Running, opts: &Options, now: Instant) -> bool {
     r.finish_world_open();
     r.swap_held_pack();
     r.rt_marker();
+    r.pack_marker();
     update_game(r, dt, now);
     r.entity_ticks(dt as f32);
     r.client_packets();
