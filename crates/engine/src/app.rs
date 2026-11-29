@@ -461,6 +461,8 @@ pub(crate) struct Running {
     pack_skipped: Option<PathBuf>,
     /// The pack crash marker as the last run left it, read at start before this run writes one.
     pack_marker_prev: Option<String>,
+    /// The last `swap_held_pack` "still compiling" line, in seconds.
+    pack_warm_said: u64,
     /// When the note saying so went up (`hud::LOOK_NOTE` 2), taken down a minute into a world.
     skip_note: Option<Instant>,
     /// When the player entered the world and the HUD started fading in.
@@ -870,6 +872,7 @@ impl App {
             pack_marker: RtMarker::None,
             pack_skipped: None,
             pack_marker_prev,
+            pack_warm_said: 0,
             skip_note: None,
             hud_since: None,
             hud_quads: 0..0,
@@ -1264,12 +1267,14 @@ impl Running {
         true
     }
 
-    /// The packs chosen changed (`apply_settings`); `shader`: the shader pack was picked or changed.
+    /// The packs chosen changed (`apply_settings`); `shader`: the shader pack was picked or changed,
+    /// `picked`: by the player in Shader Packs (`packs::PICKED`).
     /// chiacraft: picking a pack left out after a crash (`pack_crashed`), or turning it off and on,
     /// tries it again: its marker goes, and it compiles under a new one. In a world, a newly
     /// chosen pack compiles behind as on a join (`warm_pack_behind`), not in the reload.
-    fn packs_changed(&mut self, shader: bool) {
-        if shader && self.pack_skipped.is_some() {
+    fn packs_changed(&mut self, shader: bool, picked: bool) {
+        // Only the player's own pick: a script or mod setting the pack is no retry.
+        if picked && (self.pack_skipped.is_some() || self.pack_marker_prev.is_some()) {
             log::info!("shader pack chosen again after it was left out for a crash: tried again");
             self.forget_pack_crash();
         }
@@ -1481,6 +1486,11 @@ impl Running {
     fn swap_held_pack(&mut self) {
         let Some((t, _, since)) = &self.pack_warm else { return };
         if self.gpu.warming(*t) {
+            let s = since.elapsed().as_secs();
+            if s >= 30 && s % 30 == 0 && self.pack_warm_said != s {
+                self.pack_warm_said = s;
+                log::info!("shader pack's world shader still compiling behind after {s} s");
+            }
             return;
         }
         log::info!("shader pack's world shader compiled behind in {:.1} s: put in use", since.elapsed().as_secs_f32());
@@ -2898,7 +2908,7 @@ impl Running {
                 self.packs_pending = true;
             } else {
                 crate::packs::PICKED.store(false, std::sync::atomic::Ordering::Relaxed);
-                self.packs_changed(picked || now.packs.1 != self.applied.packs.1);
+                self.packs_changed(picked || now.packs.1 != self.applied.packs.1, picked);
             }
         }
         self.applied = now;
