@@ -59,7 +59,7 @@ impl Froxels {
         }
         let mut pipe = |label, fragment| {
             gpu.create_pipeline(&super::sky::half_float_pass(label, shader, fragment))
-            .map_err(|e| e.0)
+                .map_err(|e| e.0)
         };
         match (pipe("froxels light", "fs_froxel_light"), pipe("froxels sum", "fs_froxel_sum")) {
             (Ok(a), Ok(b)) => self.pipes = Some((a, b)),

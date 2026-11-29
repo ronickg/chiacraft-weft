@@ -902,7 +902,15 @@ impl WorldRenderer {
     /// `sets`: the shaders whose colour pipelines to compile; `shadows`: the one whose shadow and
     /// depth-only pipelines to compile too. `behind`: on other threads, `finish_calm` taking them
     /// once done (`Backend::warm_pipelines_behind`).
-    fn warm(gpu: &mut dyn Backend, sets: &[&Shader], shadows: Option<&Shader>, traced: bool, pt: Option<&Shader>, others: Vec<PipelineDesc>, behind: bool) -> u64 {
+    fn warm(
+        gpu: &mut dyn Backend,
+        sets: &[&Shader],
+        shadows: Option<&Shader>,
+        traced: bool,
+        pt: Option<&Shader>,
+        others: Vec<PipelineDesc>,
+        behind: bool,
+    ) -> u64 {
         let depth_write = Some(DepthState { write: true, compare: Compare::GreaterEqual });
         let depth_read = Some(DepthState { write: crate::packs::translucent_depth(), compare: Compare::GreaterEqual });
         let layer_depth = Some(DepthState { write: false, compare: Compare::GreaterEqual });
@@ -1057,9 +1065,24 @@ impl WorldRenderer {
         let weather = super::weather::warm_shader(assets);
         let sky = super::sky::warm_shader(assets);
         let mut others = Vec::new();
-        others.extend(models.as_ref().map(super::entity_render::warm_descs).unwrap_or_default());
-        others.extend(particles.as_ref().map(super::particles::warm_descs).unwrap_or_default());
-        others.extend(weather.as_ref().map(super::weather::warm_descs).unwrap_or_default());
+        others.extend(
+            models
+                .as_ref()
+                .map(super::entity_render::warm_descs)
+                .unwrap_or_default(),
+        );
+        others.extend(
+            particles
+                .as_ref()
+                .map(super::particles::warm_descs)
+                .unwrap_or_default(),
+        );
+        others.extend(
+            weather
+                .as_ref()
+                .map(super::weather::warm_descs)
+                .unwrap_or_default(),
+        );
         others.extend(sky.as_ref().map(super::sky::warm_descs).unwrap_or_default());
         Some(Self::warm(gpu, &[&shader], Some(&shader), rt, pt.as_ref(), others, true))
     }

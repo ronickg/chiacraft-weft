@@ -291,7 +291,9 @@ fn desc(shader: &Shader) -> PipelineDesc<'_> {
 
 /// chiacraft: the weather shader composed for `warm_descs` (`Weather::reload` makes it too).
 pub(crate) fn warm_shader(assets: &Assets) -> Option<Shader> {
-    crate::packs::compose(assets, "weather.wgsl", &[]).ok().map(|(s, _)| s)
+    crate::packs::compose(assets, "weather.wgsl", &[])
+        .ok()
+        .map(|(s, _)| s)
 }
 
 /// chiacraft: the pipeline `Weather::reload` makes, warmed before a shader pack goes in.
