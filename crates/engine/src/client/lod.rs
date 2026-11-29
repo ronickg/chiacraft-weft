@@ -214,6 +214,9 @@ pub struct LodJob {
 /// places already behind and kept the workers from the ones ahead.
 type Alive = Arc<parking_lot::RwLock<FxHashSet<TileKey>>>;
 
+/// chiacraft (lod-ab fast flight): how long a tile no longer wanted keeps its job (`Lod::alive_seen`).
+const ALIVE_GRACE: std::time::Duration = std::time::Duration::from_secs(1);
+
 impl LodJob {
     /// chiacraft (lod-ab fast flight): whether it is still wanted; if not, it goes back as
     /// `Dropped` and is not made.
@@ -1644,7 +1647,15 @@ pub struct Lod {
     /// chiacraft (lod-ab fast flight): the tiles wanted now, shared with the workers, and how
     /// many jobs they passed over.
     alive: Alive,
+    /// chiacraft (lod-ab fast flight): when each tile was last wanted. A tile stays alive for
+    /// `ALIVE_GRACE` after it leaves `wanted`: the set is remade at every view change and tiles at
+    /// its edges came and went frame by frame, so the workers dropped jobs still wanted and they
+    /// were asked again without end (ffb, 11-29: 96,000 a 10 s, the start never settled).
+    alive_seen: FxHashMap<TileKey, Instant>,
     dropped: u64,
+    /// chiacraft (lod-ab diagnostic): picks made and tiles new to the alive set since the last churn log.
+    picks: u64,
+    alive_new: u64,
     dim: u32,
     seed: u64,
     shader: Option<u64>,
@@ -1744,6 +1755,9 @@ impl Lod {
             done: unbounded(),
             inbox: Vec::new(),
             alive: Alive::default(),
+            alive_seen: FxHashMap::default(),
+            picks: 0,
+            alive_new: 0,
             dropped: 0,
             dim: u32::MAX,
             seed: 0,
@@ -2033,6 +2047,8 @@ impl Lod {
             self.inbox.clear();
             self.stale.clear();
             self.wanted.clear();
+            self.alive_seen.clear();
+            self.alive.write().clear();
             self.frontier.clear();
             self.transitions.clear();
             self.solid.clear();
@@ -2942,9 +2958,17 @@ impl Lod {
             self.wanted.extend(wide.difference(&needed).copied());
         }
         {
+            let now = Instant::now();
+            self.picks += 1;
+            for &key in &self.wanted {
+                if self.alive_seen.insert(key, now).is_none() {
+                    self.alive_new += 1;
+                }
+            }
+            self.alive_seen.retain(|_, seen| now.duration_since(*seen) < ALIVE_GRACE);
             let mut alive = self.alive.write();
             alive.clear();
-            alive.extend(self.wanted.iter().copied());
+            alive.extend(self.alive_seen.keys().copied());
         }
         let mut fallback = FxHashSet::default();
         for mut key in self
@@ -3117,7 +3141,7 @@ impl Lod {
             self.churn_logged = Some(Instant::now());
             let c = std::mem::take(&mut self.churn);
             log::info!(
-                "lod churn: asked {} new, {} stale, {} again after a drop; stale by columns {}, near {}, edits {}; dropped near {}, trimmed {}, memory {}, cache misses {}; wanted {}, ready {}, pending {}, stale {}, floor {}; made room by letting {} spares go, {} jobs no longer wanted passed over",
+                "lod churn: asked {} new, {} stale, {} again after a drop; stale by columns {}, near {}, edits {}; dropped near {}, trimmed {}, memory {}, cache misses {}; wanted {}, ready {}, pending {}, stale {}, floor {}; made room by letting {} spares go, {} jobs no longer wanted passed over; {} picks, {} tiles new to the alive set, {} alive",
                 c[0],
                 c[1],
                 c[2],
@@ -3134,7 +3158,10 @@ impl Lod {
                 self.stale.len(),
                 self.memory_min_level,
                 self.room_freed,
-                self.dropped
+                self.dropped,
+                std::mem::take(&mut self.picks),
+                std::mem::take(&mut self.alive_new),
+                self.alive_seen.len()
             );
         }
         // chiacraft (lod-ab diagnostic, lu27: +1.2-1.6 GB with the merge on): what the merged
