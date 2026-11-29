@@ -81,6 +81,16 @@ pub fn set_shader_pack(dir: Option<PathBuf>) {
     *SHADER_PACK.write().unwrap() = dir;
 }
 
+/// chiacraft: the shader pack in use now (None while one is held back or left out).
+pub fn shader_pack_in_use() -> Option<PathBuf> {
+    SHADER_PACK.read().unwrap().clone()
+}
+
+/// chiacraft: a pack (or the built-in shaders) was clicked in the Shader Packs screen, even the one
+/// already chosen: once the screen closes, a pack left out after a crash is tried again
+/// (`Running::packs_changed`).
+pub static PICKED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 /// chiacraft: the chosen shader pack is not in use: held back while it compiles, or left out after
 /// a crash compiling it (`Running::set_pack_held`, `Running::pack_crashed`). The screen effects
 /// mods ask for with it wait meanwhile (`Client::update_environment`).
@@ -531,6 +541,7 @@ impl Screen for ShaderPacks {
                         Style::default().min_h(20.0).pad_xy(6.0, 4.0).stretch(),
                         Rc::new(move |c: &mut Ctx| {
                             crate::settings::set_text("shader_pack", id.as_deref().unwrap_or(""));
+                            PICKED.store(true, std::sync::atomic::Ordering::Relaxed);
                             c.requests.push(Request::Rebuild);
                         }),
                         |ui| {
