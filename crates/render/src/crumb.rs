@@ -127,23 +127,78 @@ pub fn take_tags() -> Vec<WarmTag> {
     NEXT.with(|n| std::mem::take(&mut *n.borrow_mut()))
 }
 
+/// chiacraft: sets whose warm failed without a crash (the driver answered `ERROR_UNKNOWN` or out
+/// of memory: a 3060 Laptop's compile of the pack ran to 60 GB, 11-29), and the device in
+/// trouble while one warmed (a lost surface): the engine leaves the set out for the run and the
+/// next start (`Running::warm_trouble`).
+static FAILED: Mutex<Vec<(WarmTag, String)>> = Mutex::new(Vec::new());
+static TROUBLE: Mutex<Option<String>> = Mutex::new(None);
+
+/// A pipeline of set `tag` failed to compile for `why` (a backend's warm).
+pub fn failed(tag: &WarmTag, why: &str) {
+    if let Ok(mut f) = FAILED.lock()
+        && !f.iter().any(|x| x.0 == *tag)
+    {
+        f.push((tag.clone(), why.to_string()));
+    }
+}
+
+/// The sets whose warm failed since the last call.
+pub fn take_failed() -> Vec<(WarmTag, String)> {
+    FAILED.lock().map(|mut f| std::mem::take(&mut *f)).unwrap_or_default()
+}
+
+/// The device lost its surface (or itself) for `why`; the engine blames a warm running then.
+pub fn device_trouble(why: &str) {
+    if let Ok(mut t) = TROUBLE.lock()
+        && t.is_none()
+    {
+        *t = Some(why.to_string());
+    }
+}
+
+/// `device_trouble`'s since the last call.
+pub fn take_trouble() -> Option<String> {
+    TROUBLE.lock().ok().and_then(|mut t| t.take())
+}
+
 /// `WEFT_TEST_COMPILE_FAULT=pack|traced|pt` (proof runs only): a native fault raised on purpose in
 /// the first compile of that set (a pack's plain set, a traced set, the path tracer), as a
 /// driver's compiler faults, so the crash report, `compile-crash.txt` and the next start's
-/// fallback can be seen without the card that crashes. Call after `compiling`.
-pub fn test_fault(name: &str, tag: Option<&WarmTag>) {
+/// fallback can be seen without the card that crashes. `pack-fail|traced-fail|pt-fail`: that
+/// compile fails instead (true: the caller takes it as `ERROR_UNKNOWN`), as the 3060 Laptop's did.
+/// Call after `compiling`.
+pub fn test_fault(name: &str, tag: Option<&WarmTag>) -> bool {
     static WANT: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
-    let Some(want) = WANT.get_or_init(|| std::env::var("WEFT_TEST_COMPILE_FAULT").ok()) else { return };
-    let Some(t) = tag else { return };
-    let hit = match want.as_str() {
+    let Some(want) = WANT.get_or_init(|| std::env::var("WEFT_TEST_COMPILE_FAULT").ok()) else { return false };
+    let Some(t) = tag else { return false };
+    let (set, fail) = match want.strip_suffix("-fail") {
+        Some(set) => (set, true),
+        None => (want.as_str(), false),
+    };
+    let hit = match set {
         "pack" => t.set == SET_PLAIN && t.shaders.starts_with("pack "),
         "traced" => t.set == SET_TRACED,
         "pt" => t.set == SET_PATH,
         _ => false,
     };
-    if hit {
-        log::warn!("WEFT_TEST_COMPILE_FAULT={want}: a native fault raised on purpose compiling {name} [{t}]");
-        // A write to an unmapped page: SIGSEGV/SIGBUS, or an access violation on Windows.
-        unsafe { std::hint::black_box(16usize as *mut u8).write_volatile(1) };
+    if !hit {
+        return false;
     }
+    if fail {
+        log::warn!("WEFT_TEST_COMPILE_FAULT={want}: {name} [{t}] fails on purpose");
+        return true;
+    }
+    log::warn!("WEFT_TEST_COMPILE_FAULT={want}: a native fault raised on purpose compiling {name} [{t}]");
+    log::logger().flush();
+    // A write to an unmapped page: SIGSEGV/SIGBUS, or an access violation on Windows.
+    unsafe { std::hint::black_box(16usize as *mut u8).write_volatile(1) };
+    false
+}
+
+/// Whether a compile's error means the driver's compiler gave up (what a warm's failure leaves
+/// out, `failed`): unknown, out of memory, or the device lost. Raw `VkResult` codes.
+pub fn gave_up(code: i32) -> bool {
+    // ERROR_OUT_OF_HOST_MEMORY -1, OUT_OF_DEVICE_MEMORY -2, DEVICE_LOST -4, UNKNOWN -13.
+    matches!(code, -1 | -2 | -4 | -13)
 }

@@ -2412,15 +2412,18 @@ fn warm_batch(
                     // that faults here is named in the report, and its set left out next start.
                     // Behind, a pack's or a traced set's pipelines are logged as they start too.
                     let name = p.name();
+                    // Flushed: a driver that aborts (LLVM out of memory, a fail-fast no handler sees,
+                    // 3060 Laptop 11-29) still leaves the line in logs/latest.log.
                     if stop.is_some()
                         && let Some(t) = p.tag.as_ref().filter(|t| t.set != weft_render::crumb::SET_PLAIN || t.shaders != "engine")
                     {
                         log::info!("compiling #{i} {name} [{t}] behind");
+                        log::logger().flush();
                     }
                     weft_render::crumb::compiling(&name, p.tag.as_ref());
-                    weft_render::crumb::test_fault(&name, p.tag.as_ref());
+                    let fail = weft_render::crumb::test_fault(&name, p.tag.as_ref());
                     let one = std::time::Instant::now();
-                    let built = unsafe { build_pipeline(device, cache, p) };
+                    let built = if fail { Err(vk::Result::ERROR_UNKNOWN) } else { unsafe { build_pipeline(device, cache, p) } };
                     weft_render::crumb::done();
                     took.lock().unwrap().push((one.elapsed().as_secs_f32(), i));
                     if let Some(c) = count {
@@ -2428,7 +2431,13 @@ fn warm_batch(
                     }
                     match built {
                         Ok(raw) => unsafe { device.destroy_pipeline(raw, None) },
-                        Err(e) => log::warn!("warming a pipeline: {e:?}"),
+                        Err(e) => {
+                            log::warn!("warming a pipeline: {e:?} ({name})");
+                            // chiacraft: the driver gave up on this set: the engine leaves it out.
+                            if let Some(t) = p.tag.as_ref().filter(|_| weft_render::crumb::gave_up(e.as_raw())) {
+                                weft_render::crumb::failed(t, &format!("{e:?} compiling {name}"));
+                            }
+                        }
                     }
                 }
             });
@@ -2868,12 +2877,20 @@ impl Backend for VulkanBackend {
                     log::info!("compiling {label} [{t}] ahead");
                 }
                 weft_render::crumb::compiling(&label, tag.as_ref());
-                weft_render::crumb::test_fault(&label, tag.as_ref());
-                let made = device.create_compute_pipelines(cache, &[info], None);
+                let made = if weft_render::crumb::test_fault(&label, tag.as_ref()) {
+                    Err((Vec::new(), vk::Result::ERROR_UNKNOWN))
+                } else {
+                    device.create_compute_pipelines(cache, &[info], None)
+                };
                 weft_render::crumb::done();
                 match made {
                     Ok(p) => device.destroy_pipeline(p[0], None),
-                    Err((_, e)) => log::warn!("compiling {label} ahead: {e:?}"),
+                    Err((_, e)) => {
+                        log::warn!("compiling {label} ahead: {e:?}");
+                        if let Some(t) = tag.as_ref().filter(|_| weft_render::crumb::gave_up(e.as_raw())) {
+                            weft_render::crumb::failed(t, &format!("{e:?} compiling {label}"));
+                        }
+                    }
                 }
                 device.destroy_shader_module(cs, None);
                 device.destroy_pipeline_layout(layout, None);
@@ -3412,7 +3429,13 @@ impl Backend for VulkanBackend {
             match result {
                 Ok(suboptimal) if !suboptimal || self.turned => {}
                 Ok(_) | Err(vk::Result::ERROR_OUT_OF_DATE_KHR) => self.dirty_swapchain = true,
-                Err(e) => log::error!("vkQueuePresentKHR: {e:?}"),
+                Err(e) => {
+                    log::error!("vkQueuePresentKHR: {e:?}");
+                    // chiacraft: a warm running now is blamed (`crumb::device_trouble`).
+                    if matches!(e, vk::Result::ERROR_SURFACE_LOST_KHR | vk::Result::ERROR_DEVICE_LOST) {
+                        weft_render::crumb::device_trouble(&format!("{e:?}"));
+                    }
+                }
             }
             result.is_ok()
         };
