@@ -1459,12 +1459,13 @@ impl Running {
         self.hud.invalidate();
     }
 
-    /// chiacraft: the corner note now (`hud::LOOK_NOTE`): the pack held back while it compiles (1),
+    /// chiacraft: the corner note now (`hud::LOOK_NOTE`): the pack held back or compiling again
+    /// behind (`recompile_shaders`, not held) (1),
     /// left out after a crash (2), tracing left out after one (`rt_skipped`, 3 or 4) for the
     /// first minute in a world, else none.
     fn look_note(&self) -> u8 {
         let fresh = self.skip_note.is_none_or(|t| t.elapsed() <= Duration::from_secs(60));
-        if self.pack_held {
+        if self.pack_held || self.pack_warm.is_some() {
             1
         } else if self.pack_skipped.is_some() && fresh {
             2
