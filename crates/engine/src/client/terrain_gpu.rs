@@ -419,6 +419,8 @@ impl GpuTerrain {
             }
         }
         self.lod_queue.extend(self.lod_rx.try_iter());
+        // chiacraft (lod-ab fast flight, 11-29): a tile no longer wanted goes back unmade.
+        self.lod_queue.retain(|j| j.still_wanted());
         let Some(first) = self.lod_queue.front() else { return };
         let key = first.description().0;
         let mut batch = Vec::new();
