@@ -1264,6 +1264,62 @@ impl Running {
         true
     }
 
+    /// The packs chosen changed (`apply_settings`); `shader`: the shader pack was picked or changed.
+    /// chiacraft: picking a pack left out after a crash (`pack_crashed`), or turning it off and on,
+    /// tries it again: its marker goes, and it compiles under a new one. In a world, a newly
+    /// chosen pack compiles behind as on a join (`warm_pack_behind`), not in the reload.
+    fn packs_changed(&mut self, shader: bool) {
+        if shader && self.pack_skipped.is_some() {
+            log::info!("shader pack chosen again after it was left out for a crash: tried again");
+            self.pack_skipped = None;
+            self.pack_marker_prev = None;
+            self.pack_marker = RtMarker::None;
+            self.skip_note = None;
+            let _ = std::fs::remove_file(self.settings.run_dir.join(PACK_MARKER));
+            crate::hud::LOOK_NOTE.store(self.pack_held as u8, std::sync::atomic::Ordering::Relaxed);
+            crate::packs::CHOSEN_OUT.store(self.pack_held, std::sync::atomic::Ordering::Relaxed);
+            self.hud.invalidate();
+        }
+        if shader {
+            self.warm_pack_behind();
+        }
+        self.reload_requested = true;
+    }
+
+    /// chiacraft: a shader pack chosen in a world (turned on, or another one) is held back while
+    /// its world shader compiles behind, as on a join (`hold_pack_if_warming`): the world goes on
+    /// with the engine's own shaders and the note, and `swap_held_pack` puts the pack in once
+    /// compiled. The reload asked for with the change then makes no pack pipeline on the main
+    /// thread (it froze minutes cold). Scripted runs without `WEFT_COMPILE_BEHIND` still compile
+    /// in the reload, as they wait for it.
+    fn warm_pack_behind(&mut self) {
+        let behind = !crate::config::automated() || std::env::var_os("WEFT_COMPILE_BEHIND").is_some();
+        if self.game.is_none() || !behind {
+            return;
+        }
+        let Some(pack) = self.wanted_pack() else { return };
+        if let Some((t, dir, _)) = &self.pack_warm {
+            if *dir == pack && self.gpu.warming(*t) {
+                return;
+            }
+        }
+        if let Some((t, ..)) = self.pack_warm.take() {
+            self.gpu.cancel_warm(t);
+        }
+        let using = crate::packs::shader_pack_in_use();
+        crate::packs::set_shader_pack(Some(pack.clone()));
+        let warm = crate::client::world_render::WorldRenderer::warm_ahead(&mut *self.gpu, &self.assets);
+        crate::packs::set_shader_pack(using);
+        let Some(t) = warm else { return };
+        // A marker for this compile too (`pack_marker`), after one cleared for a pack in use.
+        if matches!(self.pack_marker, RtMarker::Cleared) {
+            self.pack_marker = RtMarker::None;
+        }
+        log::info!("shader pack {} chosen in a world: its world shader compiles behind; the engine's own meanwhile", pack.display());
+        self.pack_warm = Some((t, pack, Instant::now()));
+        self.set_pack_held(true);
+    }
+
     /// chiacraft: `WorldRenderer::warm_ahead` for the shaders in use (the engine's own while the
     /// pack is held), unless it is warming already; the last one for others stopped.
     fn warm_world_ahead(&mut self) {
@@ -2778,7 +2834,8 @@ impl Running {
             self.rebuild_all();
         }
         // Not while choosing: every click would reload everything.
-        if now.packs != self.applied.packs {
+        let picked = crate::packs::PICKED.load(std::sync::atomic::Ordering::Relaxed);
+        if now.packs != self.applied.packs || picked {
             if self
                 .screens
                 .iter()
@@ -2787,7 +2844,8 @@ impl Running {
                 now.packs = self.applied.packs.clone();
                 self.packs_pending = true;
             } else {
-                self.reload_requested = true;
+                crate::packs::PICKED.store(false, std::sync::atomic::Ordering::Relaxed);
+                self.packs_changed(picked || now.packs.1 != self.applied.packs.1);
             }
         }
         self.applied = now;
@@ -3262,7 +3320,7 @@ fn frame(r: &mut Running, opts: &Options, now: Instant) -> bool {
     if crate::chiacraft::worlds::listing::HOST_NOW.swap(false, std::sync::atomic::Ordering::Relaxed) {
         r.host_if_listed();
     }
-    if r.packs_pending
+    if (r.packs_pending || crate::packs::PICKED.load(std::sync::atomic::Ordering::Relaxed))
         && !r
             .screens
             .iter()
