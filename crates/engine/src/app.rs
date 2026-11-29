@@ -465,6 +465,9 @@ pub(crate) struct Running {
     pack_warm_said: u64,
     /// chiacraft: the reload asked for only puts the held pack in (`swap_held_pack`).
     swap_reload: bool,
+    /// chiacraft: the engine's own shaders compiling behind for a pack turned off in a world
+    /// (`warm_plain_behind`): ticket, since when.
+    plain_warm: Option<(u64, Instant)>,
     /// When the note saying so went up (`hud::LOOK_NOTE` 2), taken down a minute into a world.
     skip_note: Option<Instant>,
     /// When the player entered the world and the HUD started fading in.
@@ -876,6 +879,7 @@ impl App {
             pack_marker_prev,
             pack_warm_said: 0,
             swap_reload: false,
+            plain_warm: None,
             skip_note: None,
             hud_since: None,
             hud_quads: 0..0,
@@ -1286,17 +1290,51 @@ impl Running {
     /// chiacraft: picking a pack left out after a crash (`pack_crashed`), or turning it off and on,
     /// tries it again: its marker goes, and it compiles under a new one. In a world, a newly
     /// chosen pack compiles behind as on a join (`warm_pack_behind`), not in the reload.
-    fn packs_changed(&mut self, shader: bool, picked: bool) {
+    fn packs_changed(&mut self, shader: bool, picked: bool, resources: bool) {
         // Only the player's own pick: a script or mod setting the pack is no retry.
         if picked && (self.pack_skipped.is_some() || self.pack_marker_prev.is_some()) {
             log::info!("shader pack chosen again after it was left out for a crash: tried again");
             self.forget_pack_crash();
         }
-        if shader {
-            self.warm_pack_behind();
+        // chiacraft: in a world, the shaders a pack switch needs compile behind and go in with
+        // the swap's reload; what is drawn now stays meanwhile (a reload here made them on the
+        // main thread: ~1 s per toggle on an RTX 3060 laptop, lc2 11-29). Resource packs changed
+        // with it still reload at once.
+        if shader && (self.warm_pack_behind() || self.warm_plain_behind()) {
+            if resources {
+                self.swap_reload = false;
+                self.reload_requested = true;
+            }
+            return;
         }
-        self.swap_reload = false;
+        // Only the shader pack, and nothing of one in use (held while compiling): the engine's
+        // shaders drawing now are the ones wanted.
+        self.swap_reload = shader && !resources && !crate::packs::in_use() && !self.reload_requested;
         self.reload_requested = true;
+    }
+
+    /// chiacraft: the shader pack turned off in a world while one is in use: the engine's own
+    /// world set and renderers compile behind while the pack draws on, then go in as a held
+    /// pack's swap does (`swap_held_pack`). False when there is nothing to do so for.
+    fn warm_plain_behind(&mut self) -> bool {
+        let behind = !crate::config::automated() || std::env::var_os("WEFT_COMPILE_BEHIND").is_some();
+        if self.game.is_none() || !behind || self.wanted_pack().is_some() || !crate::packs::in_use() {
+            return false;
+        }
+        if let Some((t, ..)) = self.pack_warm.take() {
+            self.gpu.cancel_warm(t);
+        }
+        if let Some((t, _)) = self.plain_warm.take() {
+            self.gpu.cancel_warm(t);
+        }
+        let using = crate::packs::shader_pack_in_use();
+        crate::packs::set_shader_pack(None);
+        let warm = crate::client::world_render::WorldRenderer::warm_ahead(&mut *self.gpu, &self.assets);
+        crate::packs::set_shader_pack(using);
+        let Some(t) = warm else { return false };
+        log::info!("shader pack turned off in a world: the engine's own shaders compile behind, the pack drawing meanwhile");
+        self.plain_warm = Some((t, Instant::now()));
+        true
     }
 
     /// chiacraft: a pack left out for a crash (`pack_crashed`) is wanted again: its marker goes,
@@ -1326,6 +1364,9 @@ impl Running {
             self.gpu.cancel_warm(t);
         }
         if let Some((t, _)) = self.world_warm.take() {
+            self.gpu.cancel_warm(t);
+        }
+        if let Some((t, _)) = self.plain_warm.take() {
             self.gpu.cancel_warm(t);
         }
         self.gpu.reset_pipeline_cache();
@@ -1365,15 +1406,18 @@ impl Running {
     /// compiled. The reload asked for with the change then makes no pack pipeline on the main
     /// thread (it froze minutes cold). Scripted runs without `WEFT_COMPILE_BEHIND` still compile
     /// in the reload, as they wait for it.
-    fn warm_pack_behind(&mut self) {
+    fn warm_pack_behind(&mut self) -> bool {
         let behind = !crate::config::automated() || std::env::var_os("WEFT_COMPILE_BEHIND").is_some();
         if self.game.is_none() || !behind {
-            return;
+            return false;
         }
-        let Some(pack) = self.wanted_pack() else { return };
+        let Some(pack) = self.wanted_pack() else { return false };
+        if let Some((t, _)) = self.plain_warm.take() {
+            self.gpu.cancel_warm(t);
+        }
         if let Some((t, dir, _)) = &self.pack_warm {
             if *dir == pack && self.gpu.warming(*t) {
-                return;
+                return true;
             }
         }
         if let Some((t, ..)) = self.pack_warm.take() {
@@ -1383,14 +1427,15 @@ impl Running {
         crate::packs::set_shader_pack(Some(pack.clone()));
         let warm = crate::client::world_render::WorldRenderer::warm_ahead(&mut *self.gpu, &self.assets);
         crate::packs::set_shader_pack(using);
-        let Some(t) = warm else { return };
+        let Some(t) = warm else { return false };
         // A marker for this compile too (`pack_marker`), after one cleared for a pack in use.
         if matches!(self.pack_marker, RtMarker::Cleared) {
             self.pack_marker = RtMarker::None;
         }
-        log::info!("shader pack {} chosen in a world: its world shader compiles behind; the engine's own meanwhile", pack.display());
+        log::info!("shader pack {} chosen in a world: its world shader compiles behind; what is drawn now stays meanwhile", pack.display());
         self.pack_warm = Some((t, pack, Instant::now()));
         self.set_pack_held(true);
+        true
     }
 
     /// chiacraft: `WorldRenderer::warm_ahead` for the shaders in use (the engine's own while the
@@ -1499,6 +1544,14 @@ impl Running {
     /// reload asked for (in a world, after the join and the first terrain: `frame`), its
     /// pipelines found compiled. Call each frame.
     fn swap_held_pack(&mut self) {
+        if let Some((t, since)) = self.plain_warm {
+            if !self.gpu.warming(t) {
+                log::info!("the engine's own shaders compiled behind in {:.1} s: the pack taken out", since.elapsed().as_secs_f32());
+                self.plain_warm = None;
+                self.swap_reload = !self.reload_requested;
+                self.reload_requested = true;
+            }
+        }
         let Some((t, _, since)) = &self.pack_warm else { return };
         if self.gpu.warming(*t) {
             let s = since.elapsed().as_secs();
@@ -2924,7 +2977,7 @@ impl Running {
                 self.packs_pending = true;
             } else {
                 crate::packs::PICKED.store(false, std::sync::atomic::Ordering::Relaxed);
-                self.packs_changed(picked || now.packs.1 != self.applied.packs.1, picked);
+                self.packs_changed(picked || now.packs.1 != self.applied.packs.1, picked, now.packs.0 != self.applied.packs.0);
             }
         }
         self.applied = now;
