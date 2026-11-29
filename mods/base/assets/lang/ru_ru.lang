@@ -2646,3 +2646,6 @@ block.base.acacia_button = Акациевая кнопка
 block.base.dark_oak_button = Тёмно-дубовая кнопка
 block.base.mangrove_button = Мангровая кнопка
 block.base.cherry_button = Вишнёвая кнопка
+# Minecraft's building set (mc_set.rs)
+block.base.terracotta = Терракота
+block.base.polished_andesite = Полированный андезит

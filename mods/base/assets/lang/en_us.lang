@@ -2653,3 +2653,6 @@ block.base.acacia_button = Acacia Button
 block.base.dark_oak_button = Dark Oak Button
 block.base.mangrove_button = Mangrove Button
 block.base.cherry_button = Cherry Button
+# Minecraft's building set (mc_set.rs)
+block.base.terracotta = Terracotta
+block.base.polished_andesite = Polished Andesite

@@ -138,6 +138,16 @@ classed by a run's import report, `classify.py`), against what our runs drew, d1
   cave, 7,900 seen, our glacier ice), andesite walls. Minecraft's `*_wood` (bark on every face: the
   storeroom's table top and beams, stripped oak, spruce and dark oak wood, 3,300 seen) came in as our
   logs showing their end rings: now our log in its `bark` axis.
+- **Third batch** (11-28, "same content, proven": d124's first shot beside Remix's showed other pictures).
+  The local test pack `mcremix` is now Remix's own RTX-Remix-Materials 0.61.0 (the capture's
+  resource pack) over vanilla: `tester-tools/rtx-parity/mcremix_full.py`, checked file by file
+  (`mcremix_full_check.py`, 0 mismatches); the first mcremix had 208 of its 545 block pictures (oak and
+  jungle leaves, grass, fern, glow lichen were vanilla 16 px). Added to the comparison set: plain
+  terracotta (6,423,481 blocks, our banded clay) and polished andesite (4,017, stone), and andesite,
+  polished andesite, diorite and polished diorite in base's shapes (1,038 stairs and slabs) and diorite
+  walls. Still other blocks in d124's import (map.rs): netherrack and magma (red sandstone), deepslate
+  ores (plain ores), raw iron block, crying obsidian, cut sandstone, polished granite, packed mud,
+  large fern (tall grass), kelp plant, tall seagrass; bedrock (stone, under the world) stays.
 - **States**: the storeroom's fifteen candle blocks are all unlit (`lit=false`, 1-4 candles); the package's
   candle and ours glowed at 3 regardless. Base's candles now take `candles` and `lit` (3 a lit candle).
 - **Left as they are** (by design or by Minecraft): grass block, short grass, kelp, snow block as base's

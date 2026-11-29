@@ -84,6 +84,10 @@ pub const CUBES: &[Cube] = &[
     c("mud", "gravel", 0.5, Solid),
     c("packed_ice", "glass", 0.5, Solid),
     c("blue_ice", "glass", 2.8, Solid),
+    // Third (d124's import, same content proven, 11-28): plain terracotta (6,423,481 blocks of the demo
+    // world, our banded clay) and polished andesite (4,017, stone); `map::block` takes both as their own.
+    c("terracotta", "stone", 1.25, Solid),
+    c("polished_andesite", "stone", 1.5, Solid),
     // Batch 4's working blocks, as plain blocks for imported worlds (they do nothing yet).
     c("sculk_catalyst", "stone", 3.0, Light(6)),
     c("barrel", "wood", 2.5, Solid),
@@ -334,6 +338,12 @@ pub const SHAPE_MATERIALS: &[&str] = &[
     "base:prismarine",
     "base:prismarine_bricks",
     "base:dark_prismarine",
+    // The comparison set (`COMPARISON_SET`), may be removed later: the demo world's andesite and diorite
+    // stairs and slabs (d124: 1,038 blocks as stone's shapes).
+    "base:andesite",
+    "base:polished_andesite",
+    "base:diorite",
+    "base:polished_diorite",
 ];
 
 /// Minecraft's walls (batch 3), of these: `<material>_wall`, a post and arms to the walls and
@@ -361,6 +371,7 @@ pub const WALL_MATERIALS: &[&str] = &[
     "base:prismarine",
     // The comparison set (`COMPARISON_SET`), may be removed later.
     "base:andesite",
+    "base:diorite",
 ];
 
 fn walls(r: &mut Registry) {
@@ -1338,6 +1349,8 @@ pub const COMPARISON_SET: &[&str] = &[
     "powder_snow",
     "mc_campfire",
     "mc_fire",
+    "terracotta",
+    "polished_andesite",
 ];
 
 /// The dyed shaped blocks: `<colour>_stained_glass_pane`, `<colour>_carpet`, `<colour>_candle`.

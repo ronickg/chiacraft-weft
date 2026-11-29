@@ -1228,6 +1228,8 @@ pub const RULES: &[Rule] = &[
             "base:powder_snow",
             "base:mc_campfire",
             "base:mc_fire",
+            "base:terracotta",
+            "base:polished_andesite",
             "base:sweet_berry_bush",
             "base:oak_button",
             "base:spruce_button",
