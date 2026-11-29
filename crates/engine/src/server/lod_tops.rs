@@ -511,15 +511,24 @@ impl DimTops {
             log::info!("saved LOD rebuild: {} scatter starts checked in {:.1} s", unique.len(), (t_scatter - t_starts).as_secs_f32());
             let mut order: Vec<IVec2> = refresh.into_iter().collect();
             order.sort_unstable_by_key(|p| (p.x, p.y));
-            let states: Vec<_> = order
-                .par_iter()
-                .map(|&col| if alive.strong_count() == 0 { Vec::new() } else { snapshot.column_states(c, dim, seed, col) })
-                .collect();
-            if alive.strong_count() == 0 {
-                return;
-            }
-            for s in states {
-                snapshot.apply(s);
+            // chiacraft (lod-ab, 11-29): worked out and applied a part at a time. Collected whole
+            // first, every chunk column's states stood beside the columns they made: the 411,610-chunk
+            // import (g3f) held 72 GB mid-rebuild. Applied in the same order, so the same result.
+            for part in order.chunks(REBUILD_PART) {
+                let states: Vec<_> = part
+                    .par_iter()
+                    .map(|&col| if alive.strong_count() == 0 { Vec::new() } else { snapshot.column_states(c, dim, seed, col) })
+                    .collect();
+                if alive.strong_count() == 0 {
+                    return;
+                }
+                for s in states {
+                    snapshot.apply(s);
+                }
+                // The rebuild hands over its columns whole (`finish_rebuild` writes every region
+                // and sends every column): what changed is not kept, one entry a column.
+                snapshot.changed.clear();
+                snapshot.index_dirty.clear();
             }
             log::info!(
                 "saved LOD rebuild: {} chunk columns, {} scatter starts; starts {:.1} s, scatter {:.1} s, columns {:.1} s on {} threads",
@@ -1295,73 +1304,126 @@ impl DimTops {
             ok
         });
         let mut id = |s: u32| if s == 0 || s == u32::MAX { s } else { world_id(s) };
-        // Per region: its columns' bytes and count, its marks' bytes and count.
-        let mut bodies: FxHashMap<IVec2, (Vec<u8>, u64, Vec<u8>, u64)> = FxHashMap::default();
+        // chiacraft (lod-ab, 11-29): a few regions at a time (`WRITE_BATCH`), each region's body
+        // built, written and dropped before the next few. Upstream built every region's body before
+        // writing any: after a rebuild (`all`) that is the whole world's columns twice over (the
+        // 411,610-chunk import, g3f). The columns' keys sorted by region once (8 bytes a column),
+        // so each batch finds its own; the files are byte for byte the same.
         let of = |p: IVec2| p.div_euclid(IVec2::splat(REGION_BLOCKS));
-        for col in self.columns.values() {
-            let r = of(IVec2::new(col.x, col.z));
-            if !(all || dirty.contains(&r)) {
-                continue;
-            }
-            let (b, n, _, _) = bodies.entry(r).or_default();
-            *n += 1;
-            for v in [col.x as u32, col.z as u32, col.y as u32, id(col.top), id(col.under), map_light_biome(col.light, &self.biome_world)] {
-                b.extend_from_slice(&v.to_le_bytes());
-            }
-            b.push(col.spans.len() as u8);
-            for s in &col.spans {
-                for v in [s.bottom as u32, s.top as u32, id(s.block), map_light_biome(s.light, &self.biome_world)] {
-                    b.extend_from_slice(&v.to_le_bytes());
-                }
-            }
-            b.push(col.removed_scatter.len() as u8);
-            for &f in &col.removed_scatter {
-                b.extend_from_slice(&f.to_le_bytes());
-            }
-        }
-        for (p, marks) in &self.edited_scatter {
-            let r = of(*p);
-            if !(all || dirty.contains(&r)) {
-                continue;
-            }
-            let (_, _, b, n) = bodies.entry(r).or_default();
-            *n += 1;
-            for v in [p.x as u32, p.y as u32] {
-                b.extend_from_slice(&v.to_le_bytes());
-            }
-            b.push(marks.len() as u8);
-            for &f in marks {
-                b.extend_from_slice(&f.to_le_bytes());
-            }
-        }
+        let wanted = |r: &IVec2| all || dirty.contains(r);
+        let mut cols: Vec<IVec2> = self
+            .columns
+            .keys()
+            .copied()
+            .filter(|&p| wanted(&of(p)))
+            .collect();
+        cols.par_sort_unstable_by_key(|&p| {
+            let r = of(p);
+            (r.x, r.y)
+        });
+        let mut marks: Vec<IVec2> = self
+            .edited_scatter
+            .keys()
+            .copied()
+            .filter(|&p| wanted(&of(p)))
+            .collect();
+        marks.sort_unstable_by_key(|&p| {
+            let r = of(p);
+            (r.x, r.y)
+        });
+        // Each region with something to write, and where its columns and marks start.
+        let mut regions: Vec<IVec2> = cols.iter().chain(&marks).map(|&p| of(p)).collect();
+        regions.sort_unstable_by_key(|r| (r.x, r.y));
+        regions.dedup();
+        let span = |list: &[IVec2], r: IVec2| {
+            let lo = list.partition_point(|&p| {
+                let q = of(p);
+                (q.x, q.y) < (r.x, r.y)
+            });
+            let hi = list.partition_point(|&p| {
+                let q = of(p);
+                (q.x, q.y) <= (r.x, r.y)
+            });
+            lo..hi
+        };
         // Regions written that now hold nothing: their files go.
+        let has: FxHashSet<IVec2> = regions.iter().copied().collect();
         let emptied: Vec<IVec2> = self
             .index_files
             .iter()
-            .filter(|r| (all || dirty.contains(r)) && !bodies.contains_key(r))
+            .filter(|r| wanted(r) && !has.contains(r))
             .copied()
             .collect();
         for r in emptied {
             let _ = std::fs::remove_file(lod.join(format!("i.{}.{}.bin", r.x, r.y)));
             self.index_files.remove(&r);
         }
-        let failed = bodies
-            .par_iter()
-            .map(|(r, (cols, n_cols, marks, n_marks))| {
-                let mut b = Vec::with_capacity(INDEX_MAGIC.len() + 16 + cols.len() + marks.len());
-                b.extend_from_slice(INDEX_MAGIC);
-                b.extend_from_slice(&n_cols.to_le_bytes());
-                b.extend_from_slice(&n_marks.to_le_bytes());
-                b.extend_from_slice(cols);
-                b.extend_from_slice(marks);
-                let path = lod.join(format!("i.{}.{}.bin", r.x, r.y));
-                std::fs::write(&path, lz4_flex::compress_prepend_size(&b))
-                    .map_err(|e| log::error!("saving {}: {e}", path.display()))
-                    .is_err()
-            })
-            .filter(|&f| f)
-            .count();
-        self.index_files.extend(bodies.keys().copied());
+        let mut failed = 0;
+        let mut columns_written = 0u64;
+        for batch in regions.chunks(WRITE_BATCH) {
+            // Per region: its columns' bytes and count, its marks' bytes and count.
+            let bodies: Vec<IndexBody> = batch
+                .iter()
+                .map(|&r| {
+                    let (mut b, mut n) = (Vec::new(), 0u64);
+                    for p in &cols[span(&cols, r)] {
+                        let col = &self.columns[p];
+                        n += 1;
+                        for v in [
+                            col.x as u32,
+                            col.z as u32,
+                            col.y as u32,
+                            id(col.top),
+                            id(col.under),
+                            map_light_biome(col.light, &self.biome_world),
+                        ] {
+                            b.extend_from_slice(&v.to_le_bytes());
+                        }
+                        b.push(col.spans.len() as u8);
+                        for sp in &col.spans {
+                            for v in [sp.bottom as u32, sp.top as u32, id(sp.block), map_light_biome(sp.light, &self.biome_world)] {
+                                b.extend_from_slice(&v.to_le_bytes());
+                            }
+                        }
+                        b.push(col.removed_scatter.len() as u8);
+                        for &f in &col.removed_scatter {
+                            b.extend_from_slice(&f.to_le_bytes());
+                        }
+                    }
+                    let (mut m, mut k) = (Vec::new(), 0u64);
+                    for p in &marks[span(&marks, r)] {
+                        let list = &self.edited_scatter[p];
+                        k += 1;
+                        for v in [p.x as u32, p.y as u32] {
+                            m.extend_from_slice(&v.to_le_bytes());
+                        }
+                        m.push(list.len() as u8);
+                        for &f in list {
+                            m.extend_from_slice(&f.to_le_bytes());
+                        }
+                    }
+                    (r, b, n, m, k)
+                })
+                .collect();
+            columns_written += bodies.iter().map(|b| b.2).sum::<u64>();
+            failed += bodies
+                .par_iter()
+                .map(|(r, cols, n_cols, marks, n_marks)| {
+                    let mut b = Vec::with_capacity(INDEX_MAGIC.len() + 16 + cols.len() + marks.len());
+                    b.extend_from_slice(INDEX_MAGIC);
+                    b.extend_from_slice(&n_cols.to_le_bytes());
+                    b.extend_from_slice(&n_marks.to_le_bytes());
+                    b.extend_from_slice(cols);
+                    b.extend_from_slice(marks);
+                    let path = lod.join(format!("i.{}.{}.bin", r.x, r.y));
+                    std::fs::write(&path, lz4_flex::compress_prepend_size(&b))
+                        .map_err(|e| log::error!("saving {}: {e}", path.display()))
+                        .is_err()
+                })
+                .filter(|&f| f)
+                .count();
+        }
+        self.index_files.extend(regions.iter().copied());
         if self.index_broken {
             log::error!(
                 "saved LOD index: a region could not be read this run, so no index.bin is written; the next load works it out again"
@@ -1388,9 +1450,10 @@ impl DimTops {
         }
         self.index_hash = hash;
         log::info!(
-            "saved LOD index written: {} of {} regions ({} columns in all) in {:.2} s",
-            bodies.len(),
+            "saved LOD index written: {} of {} regions ({} of {} columns) in {:.2} s",
+            regions.len(),
             self.index_files.len(),
+            columns_written,
             self.columns.len(),
             t0.elapsed().as_secs_f32()
         );
@@ -1449,6 +1512,12 @@ const REGION: i32 = 32;
 const REGION_BLOCKS: i32 = REGION * 16;
 /// Run regions built and written together (`DimTops::write`): about the threads' worth.
 const WRITE_BATCH: usize = 8;
+/// One index region's file before it is packed (`write_index`): the region, its columns' bytes
+/// and count, its scatter marks' bytes and count.
+type IndexBody = (IVec2, Vec<u8>, u64, Vec<u8>, u64);
+/// chiacraft (lod-ab, 11-29): chunk columns a rebuild works out before applying them
+/// (`request`): a few hundred MB of states at most, not the whole world's.
+const REBUILD_PART: usize = 4096;
 
 /// chiacraft: the region of chunk column `col`.
 fn region(col: IVec2) -> IVec2 {
