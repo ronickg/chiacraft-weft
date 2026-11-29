@@ -997,7 +997,8 @@ fn shade_soft_lit(in: VOut, albedo_in: vec4<f32>, soft: f32) -> vec4<f32> {
     if in.slot == 0u {
         lit = vec4(albedo.rgb * light, albedo.a);
         if mat.has {
-            lit = vec4(lit.rgb * (1.0 - 0.5 * mat.metal) + mat_shine(in, mat, n, albedo.rgb, light), lit.a);
+            let shine = mat_shine(in, mat, n, albedo.rgb, light);
+            lit = vec4(lit.rgb * (1.0 - 0.5 * mat.metal) * MAT_SKY_KEEP + shine, lit.a);
             lit = vec4(lit.rgb + mat_through(in, mat, albedo.rgb), lit.a);
         } else if land_from_sky() {
             lit = vec4(lit.rgb + bliss_sun_sheen(n, in.rel, rain_smooth(in.light.x, in.pos)), lit.a);
@@ -1063,6 +1064,11 @@ fn shade_soft_lit(in: VOut, albedo_in: vec4<f32>, soft: f32) -> vec4<f32> {
     let debug = look_debug();
     if debug == 1u || debug == 2u {
         return vec4(select(LIGHT_ALL - LIGHT_SUN, LIGHT_SUN, debug == 1u), lit.a);
+    }
+    // 17: the texel's colour under white light of this pixel's brightness (is the albedo read right?);
+    // 18: the colour times this pixel's light alone, no shine, sheen or light through (slate grout, 11-29).
+    if debug == 17u || debug == 18u {
+        return vec4(select(albedo.rgb * dot(light, vec3(0.2126, 0.7152, 0.0722)), albedo.rgb * light, debug == 18u), lit.a);
     }
     if debug == 15u || debug == 16u {
         let filtered = max(screen_shade_at(in.rel, true), 0.0);
@@ -1500,6 +1506,16 @@ fn pom_uv(in: VOut, du: vec2<f32>, dv: vec2<f32>) -> vec2<f32> {
         }
         POM_SUN = mix(lit, 1.0, fade);
     }
+    // Deep texels out of the sun (`base:mat_pom_deep`), as Bliss's grout: its POM writes the hit's depth
+    // (all_solid.fsh, gl_FragDepth) and its shadow lookup pushes the point out by its normal offset,
+    // max(distance / 128, 0.05) blocks (Shadows.glsl, method only), so a texel deeper under the face than
+    // that falls in the face's own shadow: black grout, lit tile tops, darker lower bevels, near the eye
+    // only. Here the same depth test smoothly (no acne: Ronald's "match without" the blotch). Its sun's
+    // highlight goes too (`sun_shadow` carries `POM_SUN`). The slate's tan grout, sl5 11-29.
+    if cos_l > 0.0 && fantasy_opt(OPT_MAT_POM_DEEP) > 0.5 {
+        let b = max(in.dist / 128.0, 0.05);
+        POM_SUN *= 1.0 - smoothstep(b * 0.6, b * 0.95, f_hit * depth);
+    }
     return uv;
 }
 
@@ -1557,6 +1573,8 @@ fn mat_fresnel(f0: vec3<f32>, cos_v: f32) -> vec3<f32> {
 // (`post/reflect.wgsl`) mirror what's nearby on top (`mirror_alpha`). A metal reflects in its own
 // colour (its albedo as F0, as NVIDIA's RTX mod does): with LabPBR's copper F0 and a bright sky,
 // the hall's copper columns came out pale lavender like glass (PC rsb_hall_rt0, 11-06).
+// What of the lit colour `mat_shine`'s mirror leaves (1 where it only adds; Bliss's rule replaces).
+var<private> MAT_SKY_KEEP: vec3<f32> = vec3(1.0);
 fn mat_shine(in: VOut, m_in: Mat, n: vec3<f32>, albedo: vec3<f32>, light: vec3<f32>) -> vec3<f32> {
     var m = m_in;
     if m.metal > 0.5 {
@@ -1577,9 +1595,44 @@ fn mat_shine(in: VOut, m_in: Mat, n: vec3<f32>, albedo: vec3<f32>, light: vec3<f
     var out = vec3(0.0);
     if ndl > 0.0 && scene.sun.w > 0.0 {
         let sun = palette().sun * light_strength() * sun_shadow(in, n);
-        out = min(d * vis, 60.0) * f * ndl * sun;
+        if look_opt(OPT_MAT_SUN_BLISS, 1.0) < 1.5 {
+            // Bliss's sun on a mapped texel (`base:mat_sun_bliss` 1, default; specular.glsl's GGX and
+            // LIGHTSOURCE_REFLECTION, composite1's call, method only): r = (1 - smoothness)^2 as ours, then
+            // alpha^2 = r^2.5, its Schlick by exp2, visibility 1 / (LH^2 (1 - r^2.5 / 4) + r^2.5 / 4), on the
+            // sun x shadow x n.l with the GGX's own n.l, x Sun_specular_Strength 10. As made (2): Smith's
+            // visibility, alpha^2 = r^2, no x 10: the slate's bevels missed Bliss's sun glints (sl, 11-28).
+            let ab = max(pow(m.rough, 2.5), 1e-4);
+            let db = ndh * ndh * (ab - 1.0) + 1.0;
+            let lh = clamp(dot(l, h), 0.0, 1.0);
+            let fb = m.f0 + (vec3(1.0) - m.f0) * exp2((-5.55473 * lh - 6.98316) * lh);
+            let k2 = 0.25 * ab;
+            out = ab / (3.14159265 * db * db) / (lh * lh * (1.0 - k2) + k2) * fb * ndl * ndl * sun * 10.0;
+        } else {
+            out = min(d * vis, 60.0) * f * ndl * sun;
+        }
     }
     let r = reflect(-v, n);
+    MAT_SKY_KEEP = vec3(1.0);
+    // Bliss's rule (`base:mat_sky_bliss` 1, default; bliss_source_diff row 3, 11-28; specular.glsl's
+    // DoSpecularReflections, method only): a texel mirrors the sky only if F0 (1 - 1.3 r) > 0.01
+    // (rough slate never does), it sees the sky with its clouds at the mirror direction (not the zenith),
+    // gated by the sky light (L - 0.8) x 7, and that mirror takes the place of the diffuse by
+    // F0 + (1 - F0) Fresnel rather than adding to it. As made (2) every texel added at least 15 % x
+    // Fresnel of the zenith's blue: sunlit slate's walls and bevels went cyan.
+    if look_opt(OPT_MAT_SKY_BLISS, 1.0) < 1.5 {
+        let gate = clamp((in.light.x - 0.8) * 7.0, 0.0, 1.0);
+        if gate > 0.0 && luma(m.f0) * (1.0 - m.rough * 1.3) > 0.01 {
+            var refl = sky_map_at(r);
+            if scene.rt.w > 0.5 && m.rough < 0.5 && !pt_takes(in) {
+                refl = mix(traced_view(in.rel + n * 0.01, r, m.rough * 6.0, 0.01 + m.rough * 0.5, in.clip.xy), refl, smoothstep(0.1, 0.5, m.rough));
+            }
+            let horizon_b = smoothstep(-0.05, 0.3, dot(r, normalize(in.normal)));
+            let k = gate * horizon_b * mat_fresnel(m.f0, ndv);
+            MAT_SKY_KEEP = 1.0 - k;
+            out += refl * k;
+        }
+        return out;
+    }
     let sky_seen = mix(sky_color(r), sky_color(vec3(0.0, 1.0, 0.0)), clamp(m.rough * 2.0, 0.0, 1.0));
     let open = smoothstep(0.8, 1.0, in.light.x);
     var sky = mix(light * 0.5, sky_seen, open * open);
