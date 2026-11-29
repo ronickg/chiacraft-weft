@@ -3891,6 +3891,9 @@ const OPT_SHARPEN_FIRST: u32 = 127u;
 // where its clouds and cloudy fog sample it, so every cloud and bank stands where Bliss's do and a
 // comparison judges the light alone. Off (0) by default; without the file our noise stays.
 const OPT_BLISS_NOISE: u32 = 128u;
+// The sun's highlight on a mapped texel (`base:mat_sun_bliss`): 1 Bliss's lobe (x 10, alpha^2 = r^2.5,
+// default), 2 as made (Smith's visibility, no x 10). The Bliss slate pair (sl, 11-28).
+const OPT_MAT_SUN_BLISS: u32 = 129u;
 fn bliss_noise_on() -> bool {
     return scene.cloud_shadow.w > 0.5 && look_opt(OPT_BLISS_NOISE, 0.0) > 0.5;
 }

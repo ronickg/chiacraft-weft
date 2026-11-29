@@ -1568,7 +1568,21 @@ fn mat_shine(in: VOut, m_in: Mat, n: vec3<f32>, albedo: vec3<f32>, light: vec3<f
     var out = vec3(0.0);
     if ndl > 0.0 && scene.sun.w > 0.0 {
         let sun = palette().sun * light_strength() * sun_shadow(in, n);
-        out = min(d * vis, 60.0) * f * ndl * sun;
+        if look_opt(OPT_MAT_SUN_BLISS, 1.0) < 1.5 {
+            // Bliss's sun on a mapped texel (`base:mat_sun_bliss` 1, default; specular.glsl's GGX and
+            // LIGHTSOURCE_REFLECTION, composite1's call, method only): r = (1 - smoothness)^2 as ours, then
+            // alpha^2 = r^2.5, its Schlick by exp2, visibility 1 / (LH^2 (1 - r^2.5 / 4) + r^2.5 / 4), on the
+            // sun x shadow x n.l with the GGX's own n.l, x Sun_specular_Strength 10. As made (2): Smith's
+            // visibility, alpha^2 = r^2, no x 10: the slate's bevels missed Bliss's sun glints (sl, 11-28).
+            let ab = max(pow(m.rough, 2.5), 1e-4);
+            let db = ndh * ndh * (ab - 1.0) + 1.0;
+            let lh = clamp(dot(l, h), 0.0, 1.0);
+            let fb = m.f0 + (vec3(1.0) - m.f0) * exp2((-5.55473 * lh - 6.98316) * lh);
+            let k2 = 0.25 * ab;
+            out = ab / (3.14159265 * db * db) / (lh * lh * (1.0 - k2) + k2) * fb * ndl * ndl * sun * 10.0;
+        } else {
+            out = min(d * vis, 60.0) * f * ndl * sun;
+        }
     }
     let r = reflect(-v, n);
     MAT_SKY_KEEP = vec3(1.0);
