@@ -188,6 +188,8 @@ pub struct VulkanBackend {
     capture_requested: bool,
     capture: Option<(vk::Buffer, Allocation, u32, u32, vk::Format)>,
     device_name: String,
+    /// The driver's own version number (`VkPhysicalDeviceProperties::driverVersion`).
+    driver_version: u32,
     /// `Backend::device_class` and `device_memory_mb`.
     device_class: u32,
     device_memory_mb: u64,
@@ -465,6 +467,7 @@ impl VulkanBackend {
             }
             let (pdev, queue_family, _) = best.ok_or_else(|| Error("no Vulkan 1.1 GPU with presentation".into()))?;
             let props = instance.get_physical_device_properties(pdev);
+            let driver_version = props.driver_version;
             let device_name = props
                 .device_name_as_c_str()
                 .map(|s| s.to_string_lossy().into_owned())
@@ -875,6 +878,7 @@ impl VulkanBackend {
                 capture_requested: false,
                 capture: None,
                 device_name,
+                driver_version,
                 device_class,
                 device_memory_mb,
                 queries,
@@ -2423,6 +2427,10 @@ impl Backend for VulkanBackend {
 
     fn device_name(&self) -> &str {
         &self.device_name
+    }
+
+    fn driver_version(&self) -> u32 {
+        self.driver_version
     }
 
     fn device_class(&self) -> u32 {
