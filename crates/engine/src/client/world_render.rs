@@ -129,6 +129,8 @@ struct GpuMesh {
     face_counts: [[u32; 6]; 4],
     quads: Option<Alloc>,
     quad_counts: [u32; 4],
+    /// chiacraft: per layer, the box its records take (`mesher::Mesh::bounds`).
+    bounds: [super::mesher::Bounds; 4],
 }
 
 #[derive(Clone, Copy)]
@@ -180,7 +182,9 @@ impl Camera {
 
 /// One indirect draw: kind (0 faces, 1 quads, 3 distant terrain), layer, page, arguments, cube origin (w: offset
 /// index), cube center relative to the camera.
-type DrawRecord = (u8, u8, u32, DrawIndexedArgs, [i32; 4], Vec3);
+/// chiacraft: and the box its records take in the cube (`mesher::Bounds`; translucent draws are
+/// tested by it, `core:tight_cull`).
+type DrawRecord = (u8, u8, u32, DrawIndexedArgs, [i32; 4], Vec3, super::mesher::Bounds);
 
 /// A mapped buffer written from every core, each record by one.
 #[derive(Clone, Copy)]
@@ -284,7 +288,7 @@ fn mesh_draws(
             if drawn(layer) {
                 runs(off, counts.iter().zip(seen), |s, len| {
                     faces += len as u64;
-                    out.push((0, layer as u8, a.page, args(s, len), origin, center));
+                    out.push((0, layer as u8, a.page, args(s, len), origin, center, m.bounds[layer]));
                 });
             }
             off += counts.iter().sum::<u32>();
@@ -295,7 +299,7 @@ fn mesh_draws(
         for layer in 0..4 {
             let n = m.quad_counts[layer];
             if n > 0 && drawn(layer) {
-                out.push((1, layer as u8, a.page, args(off, n), origin, center));
+                out.push((1, layer as u8, a.page, args(off, n), origin, center, m.bounds[layer]));
             }
             off += n;
         }
@@ -1562,7 +1566,7 @@ impl WorldRenderer {
                     o.y / 16 - cam_cube.z - pad,
                     crate::gpu_layout::lod_draw_data(key.level, 1.0),
                 ];
-                draws.push((3, 0, a.page, args, origin, center));
+                draws.push((3, 0, a.page, args, origin, center, super::mesher::WHOLE_CUBE));
             }
         }
         draws.sort_unstable_by_key(|d| (d.0, d.1, d.2));
@@ -2393,11 +2397,11 @@ impl WorldRenderer {
         let _part = crate::diag::part("upload: table");
         let slots = if key.0 == 0 {
             self.table
-                .add(key.1, faces, &face_counts, quads, &quad_counts)
+                .add(key.1, faces, &face_counts, quads, &quad_counts, &mesh.bounds)
         } else {
             [u32::MAX; 6]
         };
-        let mesh = GpuMesh { slots, faces, face_counts, quads, quad_counts };
+        let mesh = GpuMesh { slots, faces, face_counts, quads, quad_counts, bounds: mesh.bounds };
         crate::diag::UPLOADS.add(1);
         crate::diag::UPLOAD_NS.add(began.elapsed().as_nanos() as u64);
         if key.0 == 0 && face_counts[2].iter().sum::<u32>() + quad_counts[2] == 0 {
@@ -2669,7 +2673,7 @@ impl WorldRenderer {
                 let args =
                     DrawIndexedArgs { indices: len * 6, instances: 1, first_index: 0, vertex_offset: (s * 4) as i32, first_instance: 0 };
                 let kind = if layer == 0 { ground_kind } else { 3 };
-                lod.push(((kind, layer, a.page, args, origin, center), bounds));
+                lod.push(((kind, layer, a.page, args, origin, center, super::mesher::WHOLE_CUBE), bounds));
             };
             let groups = counts[ALWAYS].iter().zip(seen).chain(
                 counts[BESIDE_CUBES]
@@ -2703,7 +2707,9 @@ impl WorldRenderer {
         let mut runs = std::mem::take(&mut self.runs);
         runs.clear();
         // After the draws' origins, two more for each distant tile: the corners of its box.
-        let obuf = crate::gpu_layout::frame_buffer(gpu, &mut self.origins, frame.slot, n + 2 * lods, 16, usage::STORAGE, "origins");
+        // chiacraft: then one for each translucent draw: the box its records take (`test`).
+        let obuf =
+            crate::gpu_layout::frame_buffer(gpu, &mut self.origins, frame.slot, n + 2 * lods + trans.len() as u32, 16, usage::STORAGE, "origins");
         // Then, for temporal anti-aliasing's motion, two vec4 a structure after them all: where it
         // was last frame (camera relative as now) and how it was turned; their count in entry 0's
         // last slot, which the world's own cubes never read.
@@ -2812,6 +2818,11 @@ impl WorldRenderer {
         for (j, d) in trans.iter().enumerate() {
             put(opaque + lods + j as u32, d);
         }
+        let boxes = &mut gpu.mapped(obuf)[(n + 2 * lods) as usize * 16..(n + 2 * lods + trans.len() as u32) as usize * 16];
+        for (j, d) in trans.iter().enumerate() {
+            let b = [crate::gpu_layout::pack_corner(&d.6[..3]), crate::gpu_layout::pack_corner(&d.6[3..]), 0, 0];
+            boxes[j * 16..j * 16 + 16].copy_from_slice(bytemuck::cast_slice(&b));
+        }
         let mut start = 0;
         for (b, &t) in totals.iter().enumerate() {
             if t > 0 {
@@ -2859,7 +2870,7 @@ impl WorldRenderer {
             skip: [opaque, opaque + lods],
             levels,
             hiz: last_frame.is_some() as u32,
-            pad: [0; 2],
+            pad: [occlusion_flags(), 0],
         };
         let vbuf = crate::gpu_layout::frame_buffer(
             gpu,
@@ -3162,6 +3173,22 @@ struct TableOut {
     capacity: u32,
 }
 
+/// A `CubeTable` place's size on the GPU (48 bytes since it carries its box, chiacraft).
+const ENTRY_BYTES: u64 = size_of::<crate::gpu_layout::CubeEntry>() as u64;
+
+/// chiacraft: `OcclusionView::pad[0]` from `core:tight_cull` and `core:hiz_finer` (both on by default).
+fn occlusion_flags() -> u32 {
+    let on = |name: &str| crate::config::by_name(name).is_none_or(|id| crate::config::get(id) != 0.0);
+    let mut f = 0;
+    if on("core:tight_cull") {
+        f |= crate::gpu_layout::OCCLUSION_TIGHT;
+    }
+    if on("core:hiz_finer") {
+        f |= crate::gpu_layout::OCCLUSION_FINER;
+    }
+    f
+}
+
 /// Direction runs of a cube: as many sides as face a camera outside it, in order.
 const DRAWS_PER_FACES: u32 = 3;
 
@@ -3225,7 +3252,7 @@ impl CubeTable {
             entries: Vec::new(),
             free: Vec::new(),
             dirty: Vec::new(),
-            buffer: gpu.create_buffer(32 * 1024, usage::STORAGE, "cube table"),
+            buffer: gpu.create_buffer(ENTRY_BYTES * 1024, usage::STORAGE, "cube table"),
             capacity: 1024,
             per_bucket: Vec::new(),
             buckets: Vec::new(),
@@ -3239,8 +3266,9 @@ impl CubeTable {
         }
     }
 
-    fn put(&mut self, cube: IVec3, bucket: u32, start: u32, counts: [u32; 3]) -> u32 {
-        let e = crate::gpu_layout::CubeEntry { cube: cube.to_array(), bucket, start, counts };
+    fn put(&mut self, cube: IVec3, bucket: u32, start: u32, counts: [u32; 3], b: &super::mesher::Bounds) -> u32 {
+        let (lo, hi) = (crate::gpu_layout::pack_corner(&b[..3]), crate::gpu_layout::pack_corner(&b[3..]));
+        let e = crate::gpu_layout::CubeEntry { cube: cube.to_array(), bucket, start, counts, lo, hi, pad: [0; 2] };
         let slot = self.free.pop().unwrap_or_else(|| {
             self.entries.push(e);
             self.entries.len() as u32 - 1
@@ -3262,6 +3290,7 @@ impl CubeTable {
         face_counts: &[[u32; 6]; 4],
         quads: Option<Alloc>,
         quad_counts: &[u32; 4],
+        bounds: &[super::mesher::Bounds; 4],
     ) -> [u32; 6] {
         let mut slots = [u32::MAX; 6];
         let mut slot = 0;
@@ -3272,7 +3301,7 @@ impl CubeTable {
                 let total: u32 = c.iter().sum();
                 if total > 0 && layer != 2 {
                     let counts = [c[0] | c[1] << 16, c[2] | c[3] << 16, c[4] | c[5] << 16];
-                    slots[slot] = self.put(cube, a.page * 8 + layer as u32, start, counts);
+                    slots[slot] = self.put(cube, a.page * 8 + layer as u32, start, counts, &bounds[layer]);
                     slot += 1;
                 }
                 start += total;
@@ -3283,7 +3312,7 @@ impl CubeTable {
             for layer in 0..4 {
                 let n = quad_counts[layer];
                 if n > 0 && layer != 2 {
-                    slots[slot] = self.put(cube, a.page * 8 + 4 + layer as u32, start, [n, 0, 0]);
+                    slots[slot] = self.put(cube, a.page * 8 + 4 + layer as u32, start, [n, 0, 0], &bounds[layer]);
                     slot += 1;
                 }
                 start += n;
@@ -3308,7 +3337,7 @@ impl CubeTable {
         if n > self.capacity {
             gpu.destroy_buffer(self.buffer);
             self.capacity = n.next_power_of_two();
-            self.buffer = gpu.create_buffer(self.capacity as u64 * 32, usage::STORAGE, "cube table");
+            self.buffer = gpu.create_buffer(self.capacity as u64 * ENTRY_BYTES, usage::STORAGE, "cube table");
             gpu.write_buffer(self.buffer, 0, bytemuck::cast_slice(&self.entries));
             self.dirty.clear();
             return;
@@ -3323,7 +3352,7 @@ impl CubeTable {
                 end += 1;
             }
             let run = &self.entries[first as usize..first as usize + (end - i)];
-            gpu.write_buffer(self.buffer, first as u64 * 32, bytemuck::cast_slice(run));
+            gpu.write_buffer(self.buffer, first as u64 * ENTRY_BYTES, bytemuck::cast_slice(run));
             i = end;
         }
         self.dirty.clear();
