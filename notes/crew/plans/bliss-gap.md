@@ -1527,3 +1527,5 @@ fixed exposure 0.036, cloud day 0. Not the same: land past 16 chunks (Bliss DH, 
   undefined, so the run is valid. Its soft, multi-block shape looks like the shadow map read at the POM-shifted depth
   (gl_FragDepth, all_solid.fsh:394) rather than a texture relief: an artefact of Bliss's at grazing sun, not a material.
   Question for Ronald via Manager: match it, or match Bliss's look without it (our POM self-shadow only).
+- (11-29) **Slate blotch: closed as a Bliss artefact.** Ronald (via Manager): "Match without it". We don't copy Bliss's POM
+  shadow blotch; our POM keeps only its own shading. Relief depth follows sl3.
