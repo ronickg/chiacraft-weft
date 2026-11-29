@@ -1525,7 +1525,17 @@ impl Running {
     /// reload asked for (in a world, after the join and the first terrain: `frame`), its
     /// pipelines found compiled. Call each frame.
     fn swap_held_pack(&mut self) {
-        let Some((t, _, since)) = &self.pack_warm else { return };
+        let Some((t, _, since)) = &self.pack_warm else {
+            // chiacraft: a hold with nothing compiling for it any more (Recompile Shaders or a pack
+            // chosen in a world stopped its warm and could start none) kept the engine's look and
+            // the "compiling" note for good: let go, the pack reloaded in.
+            if self.pack_held {
+                log::info!("shader pack held with nothing compiling for it: put in use");
+                self.set_pack_held(false);
+                self.reload_requested = true;
+            }
+            return;
+        };
         if self.gpu.warming(*t) {
             return;
         }
