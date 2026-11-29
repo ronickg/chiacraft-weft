@@ -2272,6 +2272,13 @@ impl WorldRenderer {
         (self.lod_quads * (FACE_WORDS as usize * 4) + self.far_lod.bytes()) as f64 / LOD_FACE_BYTES as f64
     }
 
+    /// chiacraft (lod-ab fast flight, 11-29): the share of the far-tile budget a tile of
+    /// `quads` (a GPU-made far tile when `far`) would take, replacing what `key` holds now.
+    pub(super) fn lod_share_after(&self, key: super::lod::TileKey, quads: usize, far: bool) -> f64 {
+        let add = if far { far_lod::TILE_BYTES as usize } else { quads * (FACE_WORDS as usize * 4) };
+        (self.lod_bytes_except(key) + add) as f64 / LOD_FACE_BYTES as f64
+    }
+
     pub(super) fn upload_far_lod(&mut self, gpu: &mut dyn Backend, key: super::lod::TileKey, custom: Vec<i32>) -> bool {
         if self.lod_bytes_except(key) + far_lod::TILE_BYTES as usize > LOD_FACE_BYTES || !self.far_lod.add(gpu, key, custom) {
             return false;
