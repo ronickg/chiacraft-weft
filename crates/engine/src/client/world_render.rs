@@ -2089,6 +2089,15 @@ impl WorldRenderer {
         }
     }
 
+    /// chiacraft (lod-ab, 11-28): forest atlas `i` baked again (the biome colours changed), written
+    /// into its texture in place, so the tiles' records keep their texture index.
+    pub(super) fn refill_forest(&mut self, gpu: &mut dyn Backend, i: usize, mips: &[Vec<u8>]) {
+        let Some(&(tex, _)) = self.forest_textures.get(i) else { return };
+        for (level, pixels) in mips.iter().enumerate() {
+            gpu.write_texture(tex, level as u32, pixels);
+        }
+    }
+
     /// A distant terrain tile's quads (`lod::mesh`), spanning heights `y` (upstream Weft).
     pub fn upload_lod(
         &mut self,

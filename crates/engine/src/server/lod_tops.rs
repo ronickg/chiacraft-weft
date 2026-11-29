@@ -178,6 +178,10 @@ pub struct DimTops {
     /// chiacraft: world ids to this run's (the save's id table, `set_runtime`), for regions read
     /// as they are needed.
     runtime: Arc<Vec<u32>>,
+    /// chiacraft: the biome in a light word (`BIOME_SHIFT`) as saved, world ids to this run's and
+    /// back (`saves::BiomeIds`, `set_biomes`); both empty: as they are.
+    biome_runtime: Arc<Vec<u16>>,
+    biome_world: Arc<Vec<u16>>,
     /// chiacraft: regions read since the last `request`, whose unchecked cubes it checks.
     recheck_regions: Vec<IVec2>,
     /// chiacraft: `lod/` of the dimension's folder (`read`).
@@ -239,6 +243,17 @@ pub const BIOME_SHIFT: u32 = 24;
 /// The biome a column's light carries (`BIOME_SHIFT`), if any.
 pub fn light_biome(light: u32) -> Option<u16> {
     (light >> BIOME_SHIFT).checked_sub(1).map(|b| b as u16)
+}
+
+/// `light` with its biome (`BIOME_SHIFT`) through `table` (saved world ids and this run's, either
+/// way): none where the table has no such biome or one past 254. An empty table: as it is.
+fn map_light_biome(light: u32, table: &[u16]) -> u32 {
+    let (Some(b), false) = (light_biome(light), table.is_empty()) else { return light };
+    let rest = light & ((1 << BIOME_SHIFT) - 1);
+    match table.get(b as usize) {
+        Some(&n) if n < 255 => rest | (n as u32 + 1) << BIOME_SHIFT,
+        _ => rest,
+    }
 }
 
 pub(crate) fn brighter(a: u32, b: u32) -> u32 {
@@ -895,7 +910,7 @@ impl DimTops {
                         for r in rs {
                             b.extend_from_slice(&[r.bottom as u8, r.top as u8]);
                             b.extend_from_slice(&world_id(r.block).to_le_bytes());
-                            b.extend_from_slice(&r.light.to_le_bytes());
+                            b.extend_from_slice(&map_light_biome(r.light, &self.biome_world).to_le_bytes());
                         }
                     }
                 }
@@ -970,7 +985,7 @@ impl DimTops {
         if todo.is_empty() {
             return 0;
         }
-        let lod = &self.lod_dir;
+        let (lod, biomes) = (&self.lod_dir, &self.biome_runtime[..]);
         type Part = (IVec2, Result<Vec<(IVec2, i32, CubeTops)>, String>);
         let parts: Vec<Part> = todo
             .par_iter()
@@ -981,7 +996,7 @@ impl DimTops {
                     .and_then(|raw| lz4_flex::decompress_size_prepended(&raw).map_err(|e| format!("unpacking: {e}")))
                     .and_then(|b| {
                         let body = b.strip_prefix(MAGIC).ok_or("another layout")?;
-                        parse_runs(body, runtime_id).ok_or_else(|| "cut short".to_string())
+                        parse_runs(body, runtime_id, biomes).ok_or_else(|| "cut short".to_string())
                     });
                 (r, read)
             })
@@ -1115,6 +1130,11 @@ impl DimTops {
         self.runtime = table;
     }
 
+    /// chiacraft: the save's biome table (`saves::BiomeIds`): world ids to this run's, and back.
+    pub fn set_biomes(&mut self, runtime: Arc<Vec<u16>>, world: Arc<Vec<u16>>) {
+        (self.biome_runtime, self.biome_world) = (runtime, world);
+    }
+
     /// chiacraft: reads the index files of `regions` (`i.<x>.<z>.bin`), every one on its own
     /// core, without keeping them: their columns and marks.
     fn read_index_regions(&self, regions: &[IVec2]) -> Vec<(IVec2, Option<IndexPart>)> {
@@ -1127,7 +1147,7 @@ impl DimTops {
                 let read = || -> Option<IndexPart> {
                     let raw = std::fs::read(self.lod_dir.join(format!("i.{}.{}.bin", reg.x, reg.y))).ok()?;
                     let b = lz4_flex::decompress_size_prepended(&raw).ok()?;
-                    parse_index(b.strip_prefix(INDEX_MAGIC)?, &id)
+                    parse_index(b.strip_prefix(INDEX_MAGIC)?, &id, &self.biome_runtime)
                 };
                 (reg, read())
             })
@@ -1275,12 +1295,12 @@ impl DimTops {
             }
             let (b, n, _, _) = bodies.entry(r).or_default();
             *n += 1;
-            for v in [col.x as u32, col.z as u32, col.y as u32, id(col.top), id(col.under), col.light] {
+            for v in [col.x as u32, col.z as u32, col.y as u32, id(col.top), id(col.under), map_light_biome(col.light, &self.biome_world)] {
                 b.extend_from_slice(&v.to_le_bytes());
             }
             b.push(col.spans.len() as u8);
             for s in &col.spans {
-                for v in [s.bottom as u32, s.top as u32, id(s.block), s.light] {
+                for v in [s.bottom as u32, s.top as u32, id(s.block), map_light_biome(s.light, &self.biome_world)] {
                     b.extend_from_slice(&v.to_le_bytes());
                 }
             }
@@ -1461,16 +1481,16 @@ fn take_u8(r: &mut &[u8]) -> Option<u8> {
 type IndexPart = (Vec<(IVec2, LodColumn)>, Vec<(IVec2, Vec<u32>)>);
 
 /// One index region file (after `INDEX_MAGIC`); none if it is cut short or runs long.
-fn parse_index(mut r: &[u8], id: &impl Fn(u32) -> u32) -> Option<IndexPart> {
+fn parse_index(mut r: &[u8], id: &impl Fn(u32) -> u32, biomes: &[u16]) -> Option<IndexPart> {
     let (n_cols, n_marks) = (take_u64(&mut r)?, take_u64(&mut r)?);
     let mut columns = Vec::with_capacity(n_cols.min(1 << 20) as usize);
     for _ in 0..n_cols {
         let (x, z, y) = (take_u32(&mut r)? as i32, take_u32(&mut r)? as i32, take_u32(&mut r)? as i32);
-        let (top, under, light) = (id(take_u32(&mut r)?), id(take_u32(&mut r)?), take_u32(&mut r)?);
+        let (top, under, light) = (id(take_u32(&mut r)?), id(take_u32(&mut r)?), map_light_biome(take_u32(&mut r)?, biomes));
         let mut spans = Vec::new();
         for _ in 0..take_u8(&mut r)? {
             let (bottom, top) = (take_u32(&mut r)? as i32, take_u32(&mut r)? as i32);
-            spans.push(Span { bottom, top, block: id(take_u32(&mut r)?), light: take_u32(&mut r)? });
+            spans.push(Span { bottom, top, block: id(take_u32(&mut r)?), light: map_light_biome(take_u32(&mut r)?, biomes) });
         }
         let mut removed_scatter = Vec::new();
         for _ in 0..take_u8(&mut r)? {
@@ -1492,7 +1512,7 @@ fn parse_index(mut r: &[u8], id: &impl Fn(u32) -> u32) -> Option<IndexPart> {
 
 /// The cubes of one run file (after `MAGIC`); none if it is cut short anywhere (upstream kept
 /// the cubes before the cut and dropped the rest without a word).
-fn parse_runs(mut r: &[u8], runtime_id: &impl Fn(u32) -> u32) -> Option<Vec<(IVec2, i32, CubeTops)>> {
+fn parse_runs(mut r: &[u8], runtime_id: &impl Fn(u32) -> u32, biomes: &[u16]) -> Option<Vec<(IVec2, i32, CubeTops)>> {
     let mut out = Vec::new();
     while !r.is_empty() {
         let (x, y, z) = (take_u32(&mut r)?, take_u32(&mut r)?, take_u32(&mut r)?);
@@ -1507,7 +1527,7 @@ fn parse_runs(mut r: &[u8], runtime_id: &impl Fn(u32) -> u32) -> Option<Vec<(IVe
             at[i] = runs.len() as u16;
             for _ in 0..take_u8(&mut r)? {
                 let (lo, hi, block, light) = (take_u8(&mut r)?, take_u8(&mut r)?, take_u32(&mut r)?, take_u32(&mut r)?);
-                runs.push(Span { bottom: lo as i32, top: hi as i32, block: runtime_id(block), light });
+                runs.push(Span { bottom: lo as i32, top: hi as i32, block: runtime_id(block), light: map_light_biome(light, biomes) });
             }
         }
         at[256] = runs.len() as u16;
@@ -1623,6 +1643,23 @@ pub fn index_key(c: &Content, dim: u32, seed: u64) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The biome in a saved light word goes through the save's biome table both ways (lod-ab,
+    /// 11-28: a world's saved oceans read as mangrove swamp once biomes were added before them).
+    #[test]
+    fn saved_biomes_go_by_the_table() {
+        let light = |b: u32| 0x00_12_34_56 | (b + 1) << BIOME_SHIFT;
+        // World ids 0, 1, 2 are this run's 0, 5, (gone); and back.
+        let runtime = [0u16, 5, crate::saves::NO_BIOME];
+        assert_eq!(map_light_biome(light(1), &runtime), light(5));
+        assert_eq!(map_light_biome(light(2), &runtime), 0x00_12_34_56);
+        assert_eq!(map_light_biome(light(9), &runtime), 0x00_12_34_56);
+        let world = [0u16, 0, 0, 0, 0, 1];
+        assert_eq!(map_light_biome(map_light_biome(light(1), &runtime), &world), light(1));
+        // No biome stays none; an empty table leaves it as it is.
+        assert_eq!(map_light_biome(0x00_12_34_56, &runtime), 0x00_12_34_56);
+        assert_eq!(map_light_biome(light(7), &[]), light(7));
+    }
 
     /// A cube whose first column holds one run of block `block`.
     fn cube(block: u32) -> Arc<CubeTops> {

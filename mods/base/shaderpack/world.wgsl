@@ -494,7 +494,9 @@ fn sun_shadow(in: VOut, n: vec3<f32>) -> f32 {
 
 // (chiacraft) How near `pos`, on a face turned `n`, is to the foot of a block standing on that face
 // beside it (a wall on a floor, a trunk on the ground): 1 within a twentieth of a block of it, 0 from
-// three tenths out or with none. The sun's map softens its shadow there (`shadow_sliver_soft`).
+// three tenths out or with none. The sun's map softens its shadow there (`shadow_sliver_soft`): dev's
+// seam fix, kept on the bent map (`core:shadow_warp` 1, the default), whose texels at the feet are
+// fine enough that it shows nothing; the flat map takes `wall_foot_fix` instead.
 fn wall_foot(pos: vec3<f32>, n: vec3<f32>) -> f32 {
     let a = abs(n);
     if max(a.x, max(a.y, a.z)) < 0.99 {
@@ -529,8 +531,95 @@ fn wall_foot(pos: vec3<f32>, n: vec3<f32>) -> f32 {
     return 1.0 - smoothstep(0.05, 0.3, d);
 }
 
+// (chiacraft) The foot of a wall, cleanly. A wall nearly edge-on to the sun casts a sliver a tenth of a
+// block wide along its foot, thinner than the sun's map draws: read there, the map gave its stairs
+// (cyan saw-teeth under TAA), and a filter widened to hide them a smudge (AA on) or a stipple (AA
+// off) (seam-fix, sf9). Here instead, the way the normal offset of Bliss's shadow fix (Gri's and
+// Emin's, Shadows.glsl, method only) keeps a receiver off its own caster's texels, but from the
+// wall: for each solid block standing on the face beside `pos` (a wall on a floor, a trunk on the
+// ground, the floor at a wall's foot), within `WALL_FOOT_REACH` of it. On the flat map only
+// (`core:shadow_warp` 0, `scene.shadow.w` positive): on the bent one, dev's default, the seam fix
+// (`wall_foot`) shows nothing at the feet and this cost about 3 % more GPU (wf7 bench, 11-28).
+//  - the map is asked at the point moved out from that block's face to `WALL_FOOT_REACH` (clear of
+//    its texels, the 2x2 that closes cracks and the normal offset), so it gives the shade of
+//    everything else there, as smooth as anywhere;
+//  - that block's own shade is exact, from the blocks (`solid_at`): the ray to the light crosses its
+//    face's plane at one place, and the point is in its shade where the block there is solid (soft
+//    by the sun's disc toward the wall's top).
+// Returns the offset (camera relative) in xyz and the exact light left in w (1 lit, 0 shaded).
+fn wall_foot_fix(pos: vec3<f32>, n: vec3<f32>) -> vec4<f32> {
+    let a = abs(n);
+    let l = light_dir();
+    if max(a.x, max(a.y, a.z)) < 0.99 || dot(l, n) <= 0.0 {
+        return vec4(0.0, 0.0, 0.0, 1.0);
+    }
+    let c = vec3<i32>(floor(pos + n * 0.01));
+    let f = pos - floor(pos + n * 0.01);
+    var u = vec3<i32>(1, 0, 0);
+    var v = vec3<i32>(0, 0, 1);
+    var fu = f.x;
+    var fv = f.z;
+    if a.x > 0.5 {
+        u = vec3(0, 1, 0);
+        fu = f.y;
+    } else if a.z > 0.5 {
+        v = vec3(0, 1, 0);
+        fv = f.y;
+    }
+    // The flat near map's texel; most of a face lies farther than the reach from its cell's edges
+    // and asks no block at all.
+    let texel = scene.shadow.w;
+    let reach = WALL_FOOT_REACH_BLOCKS + WALL_FOOT_REACH_TEXELS * texel;
+    if min(min(fu, 1.0 - fu), min(fv, 1.0 - fv)) >= reach {
+        return vec4(0.0, 0.0, 0.0, 1.0);
+    }
+    let up = vec3<i32>(round(n));
+    var foot = vec4(0.0, 0.0, 0.0, 1.0);
+    foot = wall_foot_side(foot, pos, c, u, 1.0 - fu, reach, l, n, up);
+    foot = wall_foot_side(foot, pos, c, -u, fu, reach, l, n, up);
+    foot = wall_foot_side(foot, pos, c, v, 1.0 - fv, reach, l, n, up);
+    foot = wall_foot_side(foot, pos, c, -v, fv, reach, l, n, up);
+    return foot;
+}
+// One side `s` of `wall_foot_fix`'s cell `c`, its face `d` away: where the block there is solid and
+// within the reach, the map's point moved out and the block's own shade taken in.
+fn wall_foot_side(foot: vec4<f32>, pos: vec3<f32>, c: vec3<i32>, s: vec3<i32>, d: f32, reach: f32, l: vec3<f32>, n: vec3<f32>, up: vec3<i32>) -> vec4<f32> {
+    if d >= reach || !solid_at(c + s) {
+        return foot;
+    }
+    let sf = vec3<f32>(s);
+    var out = vec4(foot.xyz - sf * (reach - d), foot.w);
+    // Toward the block: where the ray meets its face's plane, how far up (along `n`) it is.
+    let ls = dot(l, sf);
+    if ls <= 1e-4 {
+        return out;
+    }
+    let t = d / ls;
+    let q = pos + l * t + sf * 0.01;
+    // (Along `n`: a face turned toward -x measures from its cell's top, x = 1, down.)
+    var h = dot(q - floor(q), abs(n));
+    if up.x + up.y + up.z < 0 {
+        h = 1.0 - h;
+    }
+    // Soft by the sun's disc over the ray's length, at least a fiftieth of a block.
+    let pen = max(t * SUN_CONE, 0.02);
+    let cell = vec3<i32>(floor(q));
+    var shade = 0.0;
+    if solid_at(cell) {
+        shade = select(0.5 + 0.5 * min((1.0 - h) / pen, 1.0), 1.0, solid_at(cell + up));
+    } else if solid_at(cell - up) {
+        shade = 0.5 - 0.5 * min(h / pen, 1.0);
+    }
+    out.w = min(out.w, 1.0 - shade);
+    return out;
+}
+const WALL_FOOT_REACH_BLOCKS: f32 = 0.08;
+const WALL_FOOT_REACH_TEXELS: f32 = 4.0;
+
 fn sun_shadow_once(in: VOut, n: vec3<f32>) -> f32 {
-    SHADOW_SLIVER = wall_foot(in.pos, n);
+    if scene.shadow.w < 0.0 {
+        SHADOW_SLIVER = wall_foot(in.pos, n);
+    }
     let s = sun_shadow_mapped_or_mask(in, n);
     // Bliss's contact shadows toward the sun on top, the darker of the two (its min()), also past
     // the map's reach and on the far land (`screen_contact`; `base:look_contact_sun`).
@@ -607,7 +696,16 @@ fn sun_shadow_mapped(in: VOut, n: vec3<f32>) -> f32 {
         at = in.rel + (0.25 - 0.5 * fract(in.pos + n * reach * 0.25));
         at_n = vec3(0.0);
     }
-    let mapped = shadow_at(at, at_n);
+    // At a wall's foot on the flat map (`wall_foot_fix`): the map asked clear of the wall, the wall's
+    // own shade exact. (The bent map keeps dev's seam fix, `wall_foot`.)
+    var foot = vec4(0.0, 0.0, 0.0, 1.0);
+    if at_n.x != 0.0 || at_n.y != 0.0 || at_n.z != 0.0 {
+        if scene.shadow.w > 0.0 && in.dist < near_reach() && in.kind.z == 0u {
+            foot = wall_foot_fix(in.pos, n);
+        }
+    }
+    var mapped = shadow_at(at + foot.xyz, at_n);
+    mapped.x *= foot.w;
     // Under a forest's canopy the map's gaps let the sun through where the leaves cut the sky light
     // (`light_on`'s sunflecks).
     let c = min(canopy(), 1.0);
@@ -2606,13 +2704,16 @@ fn vs_lod(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> V
     // A little of the near blocks' corner shading: their slopes' sides darker than their tops.
     out.light = vec4(1.0, 0.0, 0.0, 0.0);
     let o = origin + g.cam_cube;
-    out.pos = vec3<f32>(o.xyz * 16) + local;
+    // A wall a little behind its box, as the engine's `lod_vertex`: it lies on the line between two
+    // columns and is of the one it stands in (`lod_hidden`).
+    out.pos = vec3<f32>(o.xyz * 16) + local - FACE_DIRS[dir] * 0.25;
     out.normal = FACE_DIRS[dir];
     out.ao = mix(0.85, 0.95, clamp(out.normal.y, 0.0, 1.0)) * mix(0.55, 1.0, f32(a[c]) / 3.0);
     // Not traced: it is past the blocks the client keeps. Its tint kind, so far water is drawn as
     // water (and far leaves as leaves); z the tile's fade between detail levels + 1 (`lod_faded`).
     let tint_kind = select(kind, 0u, covered);
-    out.kind = vec4(tint_kind, 1u, (data & LOD_DRAW_FADE_MASK) + 1u, 0u);
+    // y: 1 (not traced), and 2 for a box part's face (`lod_hidden`).
+    out.kind = vec4(tint_kind, select(1u, 3u, partial), (data & LOD_DRAW_FADE_MASK) + 1u, 0u);
     var tint = vec3(1.0);
     if covered {
         // A covered face's own colour (rgb565 times the gain), as the engine's `lod_vertex`.
@@ -2775,18 +2876,45 @@ fn crown_shade(n: vec3<f32>) -> f32 {
     return mix(0.4, 1.0, smoothstep(-0.1, 0.5, dot(normalize(n), light_dir())));
 }
 
-// Whether real cubes show this distant tile pixel's column (`Lod::mask`): then they stand there,
-// and the tile is left out.
-fn lod_hidden(in: VOut) -> bool {
+// Whether cubes show the column at `pos` at its height (the engine's `shown_by_cubes`, `Lod::mask`):
+// its ground (part 0) or its top (part 1, a sea's surface). Upstream Weft's mask since lod-paging:
+// two column parts, then a bit per 16-block layer.
+fn lod_shown(pos: vec3<f32>, part: u32) -> bool {
     let half = i32(g.extra.w & 0x7FFFFFu);
-    let col = vec2<i32>(floor(in.pos.xz / 16.0));
+    let col = vec2<i32>(floor(pos.xz / 16.0));
     let d = col - g.cam_cube.xz;
-    if abs(d.x) <= half && abs(d.y) <= half {
-        let w = 2 * half + 1;
-        let i = u32(((col.y % w) + w) % w * w + ((col.x % w) + w) % w);
-        return ((lod_mask[i / 32u] >> (i % 32u)) & 1u) != 0u;
+    if abs(d.x) > half || abs(d.y) > half {
+        return false;
     }
-    return false;
+    let w = 2 * half + 1;
+    let i = u32(((col.y % w) + w) % w * w + ((col.x % w) + w) % w);
+    let words = (u32(w * w) + 31u) / 32u;
+    if ((lod_mask[i / 32u + part * words] >> (i % 32u)) & 1u) == 0u {
+        return false;
+    }
+    let header = 2u * words;
+    let layer = i32(floor(pos.y / 16.0)) - bitcast<i32>(lod_mask[header]);
+    let stride = lod_mask[header + 1u];
+    if layer < 0 || u32(layer) / 32u >= stride {
+        return false;
+    }
+    let bit = u32(layer);
+    return ((lod_mask[header + 2u + i * stride + bit / 32u] >> (bit % 32u)) & 1u) != 0u;
+}
+
+// Whether real cubes stand where this distant tile pixel is: then the tile is left out (the engine's
+// `fs_lod`). A wall between two columns stays until the column beside it draws cubes too, as a near
+// column may leave out its side against it.
+fn lod_hidden(in: VOut) -> bool {
+    if !lod_shown(in.pos, 0u) {
+        return false;
+    }
+    let n = in.normal;
+    if (in.kind.y & 2u) != 0u || abs(n.y) > 0.5 {
+        return true;
+    }
+    let beside = in.pos + n * 0.5;
+    return lod_shown(beside, 0u) || lod_shown(beside, 1u);
 }
 
 // Distant terrain into the far shadow map: hills and canopies past the render distance cast as the
@@ -2841,6 +2969,213 @@ fn fs_lod_end(in: VOut) -> @location(0) vec4<f32> {
         discard;
     }
     return lod_color(in);
+}
+
+// Upstream Weft's other distant passes in the pack's light (lod-ab, 11-28): the engine takes a pack's
+// only when it has all six (`lod_engine_shader`), else draws them all with its own. Engine-lit next to
+// the pack's tiles, far water came out pale over its sand floor and far forests dark blue-green
+// against the near trees (the pack-on pair pk1).
+
+// See-through distant surfaces (the engine's `fs_lod_surface`, `vs_lod`'s records drawn again over
+// the ground with alpha): a sea's top as the pack's deep far water, opaque as before the lod-paging
+// merge (no floor shows through), anything else at its texture's cover.
+@fragment
+fn fs_lod_surface(in: VOut) -> @location(0) vec4<f32> {
+    if lod_faded(in) || lod_shown(in.pos, 1u) {
+        discard;
+    }
+    let c = lod_color(in);
+    if in.kind.x == TINT_WATER {
+        return vec4(c.rgb, 1.0);
+    }
+    var a = textureSampleLevel(textures[in.layer], linear_mipped, vec2(0.5), 16.0).a;
+    if in.blend > 0.0 {
+        a = mix(a, textureSampleLevel(textures[in.layer2], linear_mipped, vec2(0.5), 16.0).a, in.blend);
+    }
+    return vec4(c.rgb, a);
+}
+
+// The coarsest far tiles (the engine's `vs_lod_far`): faces of a colour each, one tile per draw.
+struct FarDraw {
+    cube: vec3<i32>,
+    step: i32,
+    fade: f32,
+}
+
+var<immediate> far_draw: FarDraw;
+
+@vertex
+fn vs_lod_far(@builtin(vertex_index) vi: u32) -> VOut {
+    let at = 8u + (vi / 6u) * 3u;
+    let face = records[at];
+    let y = records[at + 1u];
+    let rgba = records[at + 2u];
+    let dir = face >> 10u;
+    let tri = array<u32, 6>(0u, 1u, 2u, 0u, 2u, 3u);
+    let corner = CORNERS[dir * 4u + tri[vi % 6u]];
+    let lo = f32(bitcast<i32>(y << 16u) >> 16u);
+    let hi = f32(bitcast<i32>(y) >> 16u);
+    let local = vec3(
+        (f32(face & 31u) + corner.x) * f32(far_draw.step),
+        mix(lo, hi, corner.y) - 0.125,
+        (f32((face >> 5u) & 31u) + corner.z) * f32(far_draw.step)
+    );
+    let rel = vec3<f32>(far_draw.cube) * 16.0 + local - g.cam_frac.xyz;
+    var out: VOut;
+    out.clip = scene.view_proj * vec4(rel, 1.0);
+    out.clip.z -= abs(out.clip.z) * 0.00001;
+    out.rel = rel;
+    out.dist = length(rel);
+    out.pos = rel + vec3<f32>(g.cam_cube.xyz * 16) + g.cam_frac.xyz - FACE_DIRS[dir] * 0.25;
+    out.uv = out.pos.xz;
+    out.normal = FACE_DIRS[dir];
+    out.ao = mix(0.85, 0.95, clamp(out.normal.y, 0.0, 1.0));
+    out.light = vec4(1.0, 0.0, 0.0, 0.0);
+    out.glow = 0xffffffffu;
+    // Its colour, linear and tinted already (`TileTerrain::far_description`), as the albedo.
+    out.tint = vec3<f32>((vec3(rgba) >> vec3(0u, 8u, 16u)) & vec3(255u)) / 255.0;
+    out.color = vec3(1.0);
+    out.size = 1.0;
+    // z: the tile's fade + 1 as `vs_lod`'s (`lod_faded`), 0 when it is not fading.
+    let fade = select(u32(clamp((far_draw.fade + 1.0) / 3.0, 0.0, 1.0) * f32(LOD_DRAW_FADE_MASK)) + 1u, 0u, far_draw.fade > 1.0);
+    out.kind = vec4(0u, 1u, fade, 0u);
+    return out;
+}
+
+// `lod_color`'s light on a far tile's own colour, then the haze (no texture to lay on it).
+fn far_tile_color(in_far: VOut, water: bool) -> vec4<f32> {
+    var in = in_far;
+    in.kind = vec4(select(0u, TINT_WATER, water), 1u, 0u, 0u);
+    let albedo = vec4(in.tint, 1.0);
+    if scene.rt.x > 2.5 {
+        let ao = 0.45 + 0.55 * clamp((in.ao / mix(0.85, 0.95, clamp(in.normal.y, 0.0, 1.0)) - 0.55) / 0.45, 0.0, 1.0);
+        if water {
+            return vec4(plain_far_water(in, albedo, ao), SOLID_ALPHA);
+        }
+        return vec4(plain_shade(in, albedo, ao).rgb, SOLID_ALPHA);
+    }
+    var pre: vec3<f32>;
+    if water {
+        pre = far_water_lit(in);
+    } else {
+        pre = shade_soft_lit(in, albedo, far_soft(in) * smoothstep(450.0, 800.0, in.dist)).rgb;
+    }
+    return vec4(display(haze_lit(pre, in.rel, in.light.x)), SOLID_ALPHA);
+}
+
+@fragment
+fn fs_lod_far(in: VOut) -> @location(0) vec4<f32> {
+    if lod_faded(in) {
+        discard;
+    }
+    if lod_shown(in.pos, 0u) && (in.normal.y > 0.5 || lod_shown(in.pos + in.normal * 0.5, 0u) || lod_shown(in.pos + in.normal * 0.5, 1u)) {
+        discard;
+    }
+    return far_tile_color(in, false);
+}
+
+// A far tile's sea top: the pack's deep far water, opaque.
+@fragment
+fn fs_lod_far_water(in: VOut) -> @location(0) vec4<f32> {
+    if lod_faded(in) || lod_shown(in.pos, 1u) {
+        discard;
+    }
+    return vec4(far_tile_color(in, true).rgb, 1.0);
+}
+
+// Distant forests (the engine's `vs_forest`): a tree drawn as a quad facing the camera, its picture
+// one of `FOREST_VIEWS` x `FOREST_ELEVATIONS` views. Its yaw and elevation in `blend` and `size`.
+@vertex
+fn vs_forest(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> VOut {
+    let f = (vi / 4u) * 4u;
+    let xz = records[f];
+    let y = records[f + 1u];
+    let radius = bitcast<f32>(records[f + 2u]);
+    let data = u32(origins[ii].w);
+    let scale = exp2(f32((data >> LOD_DRAW_SCALE_SHIFT) & LOD_DRAW_SCALE_MASK));
+    let half = vec3(radius, f32(y >> 16u) * 0.5, radius);
+    let center = vec3(f32(xz & 65535u) * scale, f32(i32(y << 16u) >> 16u) + half.y - 0.125, f32(xz >> 16u) * scale);
+    let rel = finish(center, vec4<i32>(origins[ii].xyz, 0)).xyz;
+    let normal = normalize(-rel / half);
+    let yaw = atan2(normal.x, select(1.0, normal.z, dot(normal.xz, normal.xz) > 1e-12));
+    let right = vec3(cos(yaw), 0.0, -sin(yaw));
+    let up = cross(normal, right);
+    let corner = array<vec2<f32>, 4>(vec2(-1.0, -1.0), vec2(1.0, -1.0), vec2(1.0, 1.0), vec2(-1.0, 1.0))[vi % 4u];
+    let offset = (right * corner.x + up * corner.y) * sqrt(3.0) * half;
+    var out: VOut;
+    out.rel = rel + offset;
+    out.clip = scene.view_proj * vec4(out.rel, 1.0);
+    out.uv = corner * vec2(0.5, -0.5) + 0.5;
+    out.layer = records[f + 3u];
+    out.pos = vec3<f32>((origins[ii].xyz + g.cam_cube.xyz) * 16) + center + offset;
+    out.dist = length(out.rel);
+    // Lit as a crown's top: the sun's side of it is what a far tree shows from above and around.
+    out.normal = vec3(0.0, 1.0, 0.0);
+    out.ao = 0.95;
+    out.light = vec4(1.0, 0.0, 0.0, 0.0);
+    out.color = vec3(1.0);
+    out.tint = vec3(1.0);
+    out.glow = 0xffffffffu;
+    let pi = 3.14159265;
+    out.blend = fract(yaw / (2.0 * pi) + 1.0) * f32(FOREST_VIEWS);
+    out.size = (asin(clamp(normal.y, -1.0, 1.0)) / pi + 0.5) * f32(FOREST_ELEVATIONS - 1u);
+    out.kind = vec4(TINT_FOLIAGE, 1u, (data & LOD_DRAW_FADE_MASK) + 1u, 0u);
+    return out;
+}
+
+fn forest_view(layer: u32, local: vec2<f32>, frame: vec2<u32>, level: f32) -> vec4<f32> {
+    let edge = 0.5 * exp2(ceil(level)) / f32(FOREST_FRAME);
+    let uv = (vec2<f32>(frame) + clamp(local, vec2(edge), vec2(1.0 - edge))) / vec2(f32(FOREST_VIEWS), f32(FOREST_ELEVATIONS));
+    let p = textureSampleLevel(textures[layer], linear_mipped, uv, level);
+    return vec4(p.rgb * p.a, p.a);
+}
+
+// Only views near an angular boundary are blended (the engine's `forest_row`).
+fn forest_row(layer: u32, uv: vec2<f32>, frame: vec2<u32>, weight: f32, level: f32) -> vec4<f32> {
+    let first = forest_view(layer, uv, frame, level);
+    if weight <= 0.0 {
+        return first;
+    }
+    let next = vec2((frame.x + 1u) % FOREST_VIEWS, frame.y);
+    return mix(first, forest_view(layer, uv, next, level), weight);
+}
+
+@fragment
+fn fs_forest(in_forest: VOut) -> @location(0) vec4<f32> {
+    let du = dpdx(in_forest.uv);
+    let dv = dpdy(in_forest.uv);
+    let footprint = max(length(du), length(dv)) * f32(FOREST_FRAME);
+    let level = clamp(log2(max(1.0, footprint)), 0.0, log2(f32(FOREST_FRAME)));
+    let uv = nearest_uv(f32(FOREST_FRAME), in_forest.uv, du, dv);
+    if lod_faded(in_forest) || lod_shown(in_forest.pos, 0u) {
+        discard;
+    }
+    let angles = vec2(in_forest.blend, in_forest.size);
+    var weight = smoothstep(vec2(0.25), vec2(0.75), fract(angles));
+    let base = vec2<u32>(angles) + select(vec2(0u), vec2(1u), weight == vec2(1.0));
+    weight = select(weight, vec2(0.0), weight == vec2(1.0));
+    let frame = vec2(base.x % FOREST_VIEWS, min(base.y, FOREST_ELEVATIONS - 1u));
+    var p = forest_row(in_forest.layer, uv, frame, weight.x, level);
+    if weight.y > 0.0 {
+        let next = vec2(frame.x, min(frame.y + 1u, FOREST_ELEVATIONS - 1u));
+        p = mix(p, forest_row(in_forest.layer, uv, next, weight.x, level), weight.y);
+    }
+    if p.a < 0.32 {
+        discard;
+    }
+    // Its picture already holds its tint and its own shade (`client::lod::forest`): lit as the far
+    // tiles' crowns are, with no texture of its own to lay on.
+    var in = in_forest;
+    in.kind = vec4(TINT_FOLIAGE, 1u, 0u, 0u);
+    in.layer = 0u;
+    in.size = 1.0;
+    in.blend = 0.0;
+    let albedo = vec4(p.rgb / p.a, 1.0);
+    if scene.rt.x > 2.5 {
+        return vec4(plain_shade(in, albedo, 1.0).rgb, SOLID_ALPHA);
+    }
+    let pre = shade_soft_lit(in, albedo, 0.0).rgb;
+    return vec4(display(haze_lit(pre, in.rel, in.light.x)), SOLID_ALPHA);
 }
 
 fn lod_color(in_lod: VOut) -> vec4<f32> {
