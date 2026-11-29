@@ -2677,3 +2677,14 @@ block.base.cut_sandstone = Cut Sandstone
 block.base.large_fern = Large Fern
 block.base.tall_seagrass = Tall Seagrass
 block.base.kelp_plant = Kelp Plant
+# Minecraft's building set (mc_set.rs)
+block.base.bamboo_trapdoor = Bamboo Trapdoor
+block.base.iron_trapdoor = Iron Trapdoor
+block.base.bell = Bell
+block.base.tripwire = Tripwire
+block.base.tripwire_hook = Tripwire Hook
+block.base.torchflower = Torchflower
+block.base.mangrove_propagule = Mangrove Propagule
+block.base.bamboo_fence = Bamboo Fence
+block.base.lightning_rod = Lightning Rod
+block.base.turtle_egg = Turtle Egg

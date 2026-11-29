@@ -437,7 +437,10 @@ fn bulbs(r: &mut Registry) {
     }
 }
 
-/// Minecraft's trapdoors (batch 4): of the woods, drawn in their planks, and of copper by age.
+/// Minecraft's trapdoors (batch 4): of the woods, and of copper by age; bamboo's and iron's (the
+/// comparison set's fifth batch, 11-29: 8 and 3 in the RTX demo world, imported as air). Each in a
+/// picture of its own name (the woods' a copy of their planks, Minecraft's in the comparison's local
+/// pack, which had drawn them in the planks before: not the same content).
 /// `half` top or bottom, `open` against the side it faces away from, as Minecraft's.
 pub const TRAPDOOR_WOODS: [&str; 7] = ["oak", "spruce", "birch", "jungle", "acacia", "dark_oak", "mangrove"];
 
@@ -447,19 +450,22 @@ pub fn trapdoor_names() -> Vec<String> {
         .map(|w| format!("{w}_trapdoor"))
         .collect();
     out.extend(BULBS.iter().map(|(age, _)| format!("{age}copper_trapdoor")));
+    out.extend(["bamboo_trapdoor".to_string(), "iron_trapdoor".to_string()]);
     out
 }
 
 fn trapdoors(r: &mut Registry) {
     let mut kinds: Vec<(String, String, &str)> = TRAPDOOR_WOODS
         .iter()
-        .map(|w| (format!("{w}_trapdoor"), format!("planks_{w}"), "wood"))
+        .map(|w| (format!("{w}_trapdoor"), format!("{w}_trapdoor"), "wood"))
         .collect();
     kinds.extend(
         BULBS
             .iter()
             .map(|(age, _)| (format!("{age}copper_trapdoor"), format!("{age}copper_trapdoor"), "metal")),
     );
+    kinds.push(("bamboo_trapdoor".into(), "bamboo_trapdoor".into(), "wood"));
+    kinds.push(("iron_trapdoor".into(), "iron_trapdoor".into(), "metal"));
     for (name, texture, sound) in kinds {
         r.block(Block::generated(name))
             .sound_group(sound)
@@ -1070,6 +1076,16 @@ pub const COMPARISON_FOURTH: [&str; 4] = ["cut_sandstone", "large_fern", "tall_s
 /// Its pictures.
 pub const COMPARISON_FOURTH_PICTURES: [&str; 6] =
     ["cut_sandstone", "large_fern_bottom", "large_fern_top", "tall_seagrass_bottom", "tall_seagrass_top", "kelp_plant"];
+/// The comparison set's fifth batch (may be removed later; 11-29): Minecraft 1.21.1 blocks the RTX demo
+/// world's import had left as air (d125's mc_import report, Manager's same-content check): the bell
+/// (6, a plain box of its body; the frame and posts are left out), tripwire (39) and its hook (40),
+/// torchflower (40), mangrove propagule (15), bamboo fence (6), lightning rod (3, upright only) and
+/// turtle egg (2, one egg whatever the count). Placeholder pictures, named as Minecraft's
+/// (Minecraft's in the comparison's local pack; the bell's is its body cut from its entity picture).
+pub const COMPARISON_FIFTH: [&str; 8] =
+    ["bell", "tripwire", "tripwire_hook", "torchflower", "mangrove_propagule", "bamboo_fence", "lightning_rod", "turtle_egg"];
+/// Its pictures.
+pub const COMPARISON_FIFTH_PICTURES: [&str; 8] = COMPARISON_FIFTH;
 /// The woods whose buttons are their own (base's woods with planks; others' come in as oak's).
 pub const WOOD_BUTTONS: [&str; 8] = SIGN_WOODS;
 
@@ -1138,6 +1154,61 @@ fn comparison_extras(r: &mut Registry) {
         .shares_cell_with("#water")
         .sound_group("grass")
         .texture("kelp_plant")
+        .tab(&crate::tabs::NATURAL);
+    // The fifth batch (`COMPARISON_FIFTH`): simple shapes, Minecraft's pictures in the comparison's pack.
+    // The bell's body (Minecraft's 6 x 7 x 6), hung from above or standing; its frame left out.
+    r.block(Block::generated("bell".to_string()))
+        .sound_group("metal")
+        .texture("bell")
+        .hardness(5.0)
+        .mined_by("pickaxe", 0)
+        .not_solid()
+        .cutout()
+        .prop("attachment", ["floor", "ceiling", "single_wall", "double_wall"])
+        // Each face the whole picture (the body's side, cut from Minecraft's entity picture).
+        .model_box_faces([5.0, 4.0, 5.0], [11.0, 11.0, 11.0], [("", [0.0, 0.0, 16.0, 16.0]); 6])
+        .tab(&crate::tabs::BUILDING);
+    // Tripwire: the string a pixel and a half above the ground across the block.
+    r.block(Block::generated("tripwire".to_string()))
+        .sound_group("cloth")
+        .texture("tripwire")
+        .not_solid()
+        .cutout()
+        .model_box([0.0, 1.0, 0.0], [16.0, 1.5, 16.0])
+        .tab(&crate::tabs::BUILDING);
+    // Its hook: a peg on the wall behind (written facing north, as the trapdoors).
+    r.block(Block::generated("tripwire_hook".to_string()))
+        .sound_group("wood")
+        .texture("tripwire_hook")
+        .not_solid()
+        .cutout()
+        .facing(Facings::HORIZONTAL, Toward::Player)
+        .model_box([6.0, 1.0, 14.0], [10.0, 9.0, 16.0])
+        .tab(&crate::tabs::BUILDING);
+    for name in ["torchflower", "mangrove_propagule"] {
+        r.block(Block::generated(name.to_string()))
+            .plant()
+            .sound_group("grass")
+            .texture(name)
+            .tab(&crate::tabs::NATURAL);
+    }
+    crate::fences::fence_of(r, "bamboo_fence", "bamboo_fence", "wood", "axe");
+    r.block(Block::generated("lightning_rod".to_string()))
+        .sound_group("metal")
+        .texture("lightning_rod")
+        .hardness(3.0)
+        .mined_by("pickaxe", 0)
+        .not_solid()
+        .cutout()
+        .model_box([6.0, 0.0, 6.0], [10.0, 16.0, 10.0])
+        .tab(&crate::tabs::BUILDING);
+    r.block(Block::generated("turtle_egg".to_string()))
+        .sound_group("stone")
+        .texture("turtle_egg")
+        .hardness(0.5)
+        .not_solid()
+        .cutout()
+        .model_box([5.0, 0.0, 4.0], [9.0, 7.0, 8.0])
         .tab(&crate::tabs::NATURAL);
 }
 
@@ -1419,6 +1490,14 @@ pub const COMPARISON_SET: &[&str] = &[
     "large_fern",
     "tall_seagrass",
     "kelp_plant",
+    "bell",
+    "tripwire",
+    "tripwire_hook",
+    "torchflower",
+    "mangrove_propagule",
+    "bamboo_fence",
+    "lightning_rod",
+    "turtle_egg",
 ];
 
 /// The dyed shaped blocks: `<colour>_stained_glass_pane`, `<colour>_carpet`, `<colour>_candle`.
@@ -1800,6 +1879,14 @@ mod tests {
             assert!(en.contains(&key) && ru.contains(&key), "{n}: no name");
         }
         for t in COMPARISON_FOURTH_PICTURES {
+            assert!(tex.join(format!("{t}.png")).exists(), "no texture {t}");
+        }
+        // ... and its fifth.
+        for n in COMPARISON_FIFTH {
+            let key = format!("block.base.{n} =");
+            assert!(en.contains(&key) && ru.contains(&key), "{n}: no name");
+        }
+        for t in COMPARISON_FIFTH_PICTURES {
             assert!(tex.join(format!("{t}.png")).exists(), "no texture {t}");
         }
         // The shaped blocks: panes draw in their glass, carpets in their wool, the path in its sides.

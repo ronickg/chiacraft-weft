@@ -2670,3 +2670,14 @@ block.base.cut_sandstone = Обработанный песчаник
 block.base.large_fern = Большой папоротник
 block.base.tall_seagrass = Высокие водоросли
 block.base.kelp_plant = Стебель ламинарии
+# Minecraft's building set (mc_set.rs)
+block.base.bamboo_trapdoor = Бамбуковый люк
+block.base.iron_trapdoor = Железный люк
+block.base.bell = Колокол
+block.base.tripwire = Натянутая нить
+block.base.tripwire_hook = Крюк
+block.base.torchflower = Факельник
+block.base.mangrove_propagule = Мангровый росток
+block.base.bamboo_fence = Бамбуковый забор
+block.base.lightning_rod = Громоотвод
+block.base.turtle_egg = Черепашье яйцо

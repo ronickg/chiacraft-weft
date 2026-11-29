@@ -3,7 +3,7 @@
 # in the world until the block-textures pipeline paints ours (Ronald approves that art). Only missing keys
 # and missing textures are added. Minecraft's own textures stay in the local test pack, never here.
 # Run from the repo root: python3 -I tools/mcimport/mc_set_assets.py
-import math, os, re, struct, zlib
+import shutil, math, os, re, struct, zlib
 
 SRC = "mods/base/src/mc_set.rs"
 TEX = "mods/base/assets/textures/block"
@@ -242,6 +242,18 @@ RU_TD = {"oak": "Дубовый люк", "spruce": "Еловый люк", "birch
 for w, ru_name in RU_TD.items():
     RU_SINGLE[f"{w}_trapdoor"] = ru_name
     names.append(f"{w}_trapdoor")
+    # (11-29) Each in a picture of its own name, a copy of its planks (Minecraft's in the comparison's pack).
+    pth = os.path.join(TEX, f"{w}_trapdoor.png")
+    if not os.path.exists(pth):
+        shutil.copyfile(os.path.join(TEX, f"planks_{w}.png"), pth)
+        made += 1
+for n, rgb, ru_name in [("bamboo_trapdoor", (190, 170, 80), "Бамбуковый люк"), ("iron_trapdoor", (200, 200, 200), "Железный люк")]:
+    pth = os.path.join(TEX, n + ".png")
+    if not os.path.exists(pth):
+        png(pth, rgb + (255,), tuple(max(0, v - 40) for v in rgb) + (255,), True)
+        made += 1
+    RU_SINGLE[n] = ru_name
+    names.append(n)
 for age, rgb, ru_name in [("", (180, 108, 80), "Медный люк"), ("exposed_", (160, 120, 98), "Потемневший медный люк"),
                           ("weathered_", (108, 150, 110), "Выветренный медный люк"), ("oxidized_", (82, 160, 140), "Окисленный медный люк")]:
     n = f"{age}copper_trapdoor"
@@ -420,6 +432,21 @@ for t in re.findall(r'"(\w+)"', src.split("pub const COMPARISON_FOURTH_PICTURES"
 RU_SINGLE.update({"cut_sandstone": "Обработанный песчаник", "large_fern": "Большой папоротник",
                   "tall_seagrass": "Высокие водоросли", "kelp_plant": "Стебель ламинарии"})
 names += re.findall(r'"(\w+)"', src.split("pub const COMPARISON_FOURTH:")[1].split("];")[0])
+# ... and its fifth (COMPARISON_FIFTH; the pictures are the blocks' names).
+FIFTH_RGB = {"bell": (220, 180, 60), "tripwire": (200, 200, 200), "tripwire_hook": (150, 130, 110),
+             "torchflower": (230, 140, 60), "mangrove_propagule": (110, 140, 60), "bamboo_fence": (190, 170, 80),
+             "lightning_rod": (192, 107, 79), "turtle_egg": (230, 230, 200)}
+fifth = re.findall(r'"(\w+)"', src.split("pub const COMPARISON_FIFTH:")[1].split("];")[0])
+for t in fifth:
+    pth = os.path.join(TEX, t + ".png")
+    if not os.path.exists(pth):
+        rgb = FIFTH_RGB[t]
+        png(pth, rgb + (255,), tuple(max(0, v - 40) for v in rgb) + (255,), t in ("tripwire", "torchflower", "mangrove_propagule"))
+        made += 1
+RU_SINGLE.update({"bell": "Колокол", "tripwire": "Натянутая нить", "tripwire_hook": "Крюк", "torchflower": "Факельник",
+                  "mangrove_propagule": "Мангровый росток", "bamboo_fence": "Бамбуковый забор", "lightning_rod": "Громоотвод",
+                  "turtle_egg": "Черепашье яйцо"})
+names += fifth
 for lang, path in LANG.items():
     text = open(path).read()
     add = [f"block.base.{n} = {en(n) if lang == 'en' else ru(n)}" for n in names if f"block.base.{n} =" not in text]
