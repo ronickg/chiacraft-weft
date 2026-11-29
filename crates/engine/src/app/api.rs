@@ -60,8 +60,11 @@ pub fn mc_121_blocks() -> bool {
 /// veil, no rain mist and no froxel mist, and vanilla 1.21.1's terrain fog where no distant terrain
 /// is drawn (`Client::vanilla_fog`). Ronald, 11-26: "we should be able to like turn off shaders and
 /// then it should pretty much look like Minecraft". The haze belongs to the shader pack.
+/// The pack in use, not the one chosen: a pack held back while its world shader compiles
+/// (`Running::hold_pack_if_warming`) draws the plain look meanwhile, vanilla's too (Ronald, 11-29:
+/// "default mc look till shader compiles as the fog seems very ugly and blurry").
 pub fn plain() -> bool {
-    mc_121() || crate::settings::shader_pack().is_none()
+    mc_121() || !crate::packs::in_use()
 }
 
 /// chiacraft, test only: `--bliss-sun`, Bliss's sun for like-for-like shots against it: Minecraft's

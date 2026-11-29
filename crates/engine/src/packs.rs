@@ -81,6 +81,12 @@ pub fn set_shader_pack(dir: Option<PathBuf>) {
     *SHADER_PACK.write().unwrap() = dir;
 }
 
+/// chiacraft: whether a shader pack is in use now (none while one is held back to compile,
+/// `Running::hold_pack_if_warming`).
+pub fn in_use() -> bool {
+    SHADER_PACK.read().unwrap().is_some()
+}
+
 /// The chosen pack's `pack.cfg` says `translucent_depth = true`: see-through blocks (water,
 /// glass) write depth, so screen effects find the water's surface (reflections), at the price of
 /// hiding blended particles behind them.
