@@ -1017,7 +1017,10 @@ impl WorldRenderer {
         // sets as composed (traced while the prelude is), then the traced and path traced extras.
         use weft_render::crumb::{SET_PATH, SET_PLAIN, SET_TRACED, WarmTag};
         let shaders = crate::packs::shader_pack_in_use()
-            .and_then(|p| p.file_name().map(|n| format!("pack {}", n.to_string_lossy())))
+            .and_then(|p| {
+                p.file_name()
+                    .map(|n| format!("pack {}", n.to_string_lossy()))
+            })
             .unwrap_or_else(|| "engine".into());
         let tag = |set: &'static str| WarmTag { set, shaders: shaders.clone() };
         let world_set = if crate::gpu_layout::rt_prelude() { SET_TRACED } else { SET_PLAIN };

@@ -1290,7 +1290,12 @@ impl Running {
         // chiacraft: the crash named what compiled (`diag::COMPILE_CRASH`), and it was not this
         // pack's plain set (its traced one, the path tracer, the engine's own): the pack is kept,
         // what crashed is left out instead (`rt_marker_at_start`).
-        let name = format!("pack {}", dir.file_name().map(|n| n.to_string_lossy()).unwrap_or_default());
+        let name = format!(
+            "pack {}",
+            dir.file_name()
+                .map(|n| n.to_string_lossy())
+                .unwrap_or_default()
+        );
         if !self.compile_crash.is_empty()
             && !self
                 .compile_crash
@@ -1549,7 +1554,9 @@ impl Running {
     /// left out after a crash (2), tracing left out after one (`rt_skipped`, 3 or 4) for the
     /// first minute in a world, else none.
     fn look_note(&self) -> u8 {
-        let fresh = self.skip_note.is_none_or(|t| t.elapsed() <= Duration::from_secs(60));
+        let fresh = self
+            .skip_note
+            .is_none_or(|t| t.elapsed() <= Duration::from_secs(60));
         if self.pack_skipped.is_some() && fresh {
             2
         } else if self.rt_skipped != 0 && fresh {
@@ -1567,11 +1574,12 @@ impl Running {
     /// each frame.
     fn look_progress(&mut self) {
         use std::sync::atomic::Ordering;
-        let ticket = self
-            .pack_warm
-            .as_ref()
-            .map(|w| w.0)
-            .or_else(|| self.world_warm.as_ref().filter(|w| w.1.is_some()).map(|w| w.0));
+        let ticket = self.pack_warm.as_ref().map(|w| w.0).or_else(|| {
+            self.world_warm
+                .as_ref()
+                .filter(|w| w.1.is_some())
+                .map(|w| w.0)
+        });
         let progress = ticket.and_then(|t| self.gpu.warm_progress(t));
         let packed = progress.map_or(0, |(done, total)| ((done as u64) << 32) | total as u64);
         if crate::hud::LOOK_PROGRESS.swap(packed, Ordering::Relaxed) != packed {
@@ -1588,7 +1596,11 @@ impl Running {
                     }
                 }
                 _ => {
-                    let since = self.pack_warm.as_ref().filter(|w| w.0 == t).map_or_else(Instant::now, |w| w.2);
+                    let since = self
+                        .pack_warm
+                        .as_ref()
+                        .filter(|w| w.0 == t)
+                        .map_or_else(Instant::now, |w| w.2);
                     self.progress_logged = Some((t, since, Instant::now()));
                 }
             },
@@ -1747,12 +1759,24 @@ impl Running {
                 .map(|w| w.1.clone())
                 .or_else(|| self.world_warm.as_ref().and_then(|w| w.1.clone()));
             if let Some(dir) = pack {
-                let shaders = format!("pack {}", dir.file_name().map(|n| n.to_string_lossy()).unwrap_or_default());
+                let shaders = format!(
+                    "pack {}",
+                    dir.file_name()
+                        .map(|n| n.to_string_lossy())
+                        .unwrap_or_default()
+                );
                 failed.push((WarmTag { set: SET_PLAIN, shaders }, format!("{why} while it compiled")));
             }
-            if self.game.as_ref().is_some_and(|g| g.client.render.traced_warming()) {
+            if self
+                .game
+                .as_ref()
+                .is_some_and(|g| g.client.render.traced_warming())
+            {
                 let shaders = crate::packs::shader_pack_in_use()
-                    .and_then(|p| p.file_name().map(|n| format!("pack {}", n.to_string_lossy())))
+                    .and_then(|p| {
+                        p.file_name()
+                            .map(|n| format!("pack {}", n.to_string_lossy()))
+                    })
                     .unwrap_or_else(|| "engine".into());
                 failed.push((WarmTag { set: SET_TRACED, shaders }, format!("{why} while it compiled")));
             }
@@ -1761,7 +1785,11 @@ impl Running {
             }
         }
         for (tag, why) in failed {
-            let skipped = self.pack_skipped.as_ref().and_then(|d| d.file_name()).map(|n| format!("pack {}", n.to_string_lossy()));
+            let skipped = self
+                .pack_skipped
+                .as_ref()
+                .and_then(|d| d.file_name())
+                .map(|n| format!("pack {}", n.to_string_lossy()));
             if tag.set == SET_PLAIN && skipped.as_deref() == Some(tag.shaders.as_str()) {
                 continue;
             }
@@ -1796,7 +1824,13 @@ impl Running {
     /// (`pack_crashed` reads it, `compile-crash.txt` names the set).
     fn pack_failed(&mut self, shaders: &str) {
         let Some(dir) = crate::settings::shader_pack().map(|p| crate::packs::shader_dir(&self.settings.run_dir).join(p)) else { return };
-        if format!("pack {}", dir.file_name().map(|n| n.to_string_lossy()).unwrap_or_default()) != shaders {
+        if format!(
+            "pack {}",
+            dir.file_name()
+                .map(|n| n.to_string_lossy())
+                .unwrap_or_default()
+        ) != shaders
+        {
             return;
         }
         // Left out already: a batch for it started before that failed too (E, 11-29).

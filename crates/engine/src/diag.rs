@@ -763,7 +763,10 @@ fn native_report(what: impl FnOnce() -> String) {
     use std::sync::atomic::{AtomicU8, Ordering};
     // 0 none yet, 1 being written, 2 written.
     static STATE: AtomicU8 = AtomicU8::new(0);
-    if STATE.compare_exchange(0, 1, Ordering::AcqRel, Ordering::Acquire).is_ok() {
+    if STATE
+        .compare_exchange(0, 1, Ordering::AcqRel, Ordering::Acquire)
+        .is_ok()
+    {
         write_report(&what());
         STATE.store(2, Ordering::Release);
         return;

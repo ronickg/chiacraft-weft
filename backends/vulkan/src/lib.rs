@@ -2319,7 +2319,12 @@ struct PreparedPipeline {
 impl PreparedPipeline {
     /// `vs/fs`, as the warm logs name it.
     fn name(&self) -> String {
-        format!("{}/{}", self.vs_name.to_string_lossy(), self.fs.map_or("-".into(), |_| self.fs_name.to_string_lossy()))
+        format!(
+            "{}/{}",
+            self.vs_name.to_string_lossy(),
+            self.fs
+                .map_or("-".into(), |_| self.fs_name.to_string_lossy())
+        )
     }
 
     unsafe fn destroy_modules(&self, device: &ash::Device) {
@@ -2424,7 +2429,10 @@ fn warm_batch(
                     // Flushed: a driver that aborts (LLVM out of memory, a fail-fast no handler sees,
                     // 3060 Laptop 11-29) still leaves the line in logs/latest.log.
                     if stop.is_some()
-                        && let Some(t) = p.tag.as_ref().filter(|t| t.set != weft_render::crumb::SET_PLAIN || t.shaders != "engine")
+                        && let Some(t) = p
+                            .tag
+                            .as_ref()
+                            .filter(|t| t.set != weft_render::crumb::SET_PLAIN || t.shaders != "engine")
                     {
                         log::info!("compiling #{i} {name} [{t}] behind");
                         log::logger().flush();
@@ -2443,7 +2451,11 @@ fn warm_batch(
                         Err(e) => {
                             log::warn!("warming a pipeline: {e:?} ({name})");
                             // chiacraft: the driver gave up on this set: the engine leaves it out.
-                            if let Some(t) = p.tag.as_ref().filter(|_| weft_render::crumb::gave_up(e.as_raw())) {
+                            if let Some(t) = p
+                                .tag
+                                .as_ref()
+                                .filter(|_| weft_render::crumb::gave_up(e.as_raw()))
+                            {
                                 weft_render::crumb::failed(t, &format!("{e:?} compiling {name}"));
                             }
                         }
@@ -2815,7 +2827,8 @@ impl Backend for VulkanBackend {
         let (device, flag) = (self.device.clone(), stop.clone());
         let seed = self.pipeline_cache_seed(prepared.len());
         let count = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
-        self.warm_counts.push((ticket, count.clone(), prepared.len()));
+        self.warm_counts
+            .push((ticket, count.clone(), prepared.len()));
         // Never the kept cache: the threads have caches of their own (else they share none, and
         // a pipeline made meanwhile compiles alone as before), merged into it by `warming`.
         let t = std::thread::spawn(move || {
@@ -2915,7 +2928,10 @@ impl Backend for VulkanBackend {
                     Ok(p) => device.destroy_pipeline(p[0], None),
                     Err((_, e)) => {
                         log::warn!("compiling {label} ahead: {e:?}");
-                        if let Some(t) = tag.as_ref().filter(|_| weft_render::crumb::gave_up(e.as_raw())) {
+                        if let Some(t) = tag
+                            .as_ref()
+                            .filter(|_| weft_render::crumb::gave_up(e.as_raw()))
+                        {
                             weft_render::crumb::failed(t, &format!("{e:?} compiling {label}"));
                         }
                     }
