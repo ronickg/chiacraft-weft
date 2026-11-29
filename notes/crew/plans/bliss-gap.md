@@ -1517,3 +1517,8 @@ fixed exposure 0.036, cloud day 0. Not the same: land past 16 chunks (Bliss DH, 
 - (11-29, RTX parity) More of the comparison set on claude/rtx-parity-1126, to take via dev (not cherry-picked):
   mc_set.rs e2444575d (batch 5: bell, tripwire, torchflower, trapdoors ...) and 8bee3b4ff (16 coloured beds, beds::shape);
   map.rs 26aa51d2d (tripwire) and a3ad85d70 (beds). After the merge, re-check one first shot.
+- (11-29) **cm2, look_cloud_small 2**: sky cover at cm's poses 0.45 against shipped 0.44 (Bliss 0.74). Same weather, puffs
+  change only where low cloud exists. _bn still matches Bliss exactly. Not a fix for the cover question; cmd answers that.
+  Sun read for cmsun: Bliss's drawSun is a disc with a soft edge from 1.8 to 3.2 × 0.0093 rad (about 1.0-1.7° radius),
+  times 0.62 / 0.00088 of the sun colour (lib/sky_gradient.glsl:3-5). Its glare is all bloom. Ours (sky.wgsl:1502, with
+  OPT_SUN_DISC at 1) draws the disc alone; compare our glow lobes (look.wgsl:1907-1943) in the clouds-off pair.
