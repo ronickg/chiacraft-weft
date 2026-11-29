@@ -1010,22 +1010,35 @@ impl WorldRenderer {
         // the 99 s batch on the 5090 (mm7, 11-27), the game standing still even when behind;
         // warmed together the switch waits for the slowest one alone. The path tracer's computes
         // compile on threads of their own (`precompile`), which `finish_reload` waits for too.
+        // chiacraft: each pipeline's set for the crash breadcrumb (`weft_render::crumb`): the world
+        // sets as composed (traced while the prelude is), then the traced and path traced extras.
+        use weft_render::crumb::{SET_PATH, SET_PLAIN, SET_TRACED, WarmTag};
+        let shaders = crate::packs::shader_pack_in_use()
+            .and_then(|p| p.file_name().map(|n| format!("pack {}", n.to_string_lossy())))
+            .unwrap_or_else(|| "engine".into());
+        let tag = |set: &'static str| WarmTag { set, shaders: shaders.clone() };
+        let world_set = if crate::gpu_layout::rt_prelude() { SET_TRACED } else { SET_PLAIN };
+        let mut tags = vec![tag(world_set); descs.len()];
         let mut extras: Vec<&[Format]> = vec![&[]; descs.len()];
         if let (true, Some(&world)) = (traced, sets.first()) {
             for (d, extra) in rt::gb_descs(world) {
                 descs.push(d);
                 extras.push(extra);
+                tags.push(tag(SET_TRACED));
             }
             for d in rt::pre_descs(world) {
                 descs.push(d);
                 extras.push(&[]);
+                tags.push(tag(SET_TRACED));
             }
             if let Some(pt) = pt {
                 for (d, extra) in rt::pt_descs(pt) {
                     descs.push(d);
                     extras.push(extra);
+                    tags.push(tag(SET_PATH));
                 }
                 for (label, entry) in rt::PT_COMPUTES {
+                    weft_render::crumb::tag_next(vec![tag(SET_PATH)]);
                     gpu.precompile(&ComputeDesc { label, shader: pt, entry });
                 }
             }
@@ -1034,7 +1047,9 @@ impl WorldRenderer {
         for d in others {
             descs.push(d);
             extras.push(&[]);
+            tags.push(tag(SET_PLAIN));
         }
+        weft_render::crumb::tag_next(tags);
         gpu.warm_pipelines_with(&descs, &extras, behind)
     }
 
