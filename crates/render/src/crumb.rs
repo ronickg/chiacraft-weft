@@ -126,3 +126,24 @@ pub fn tag_next(tags: Vec<WarmTag>) {
 pub fn take_tags() -> Vec<WarmTag> {
     NEXT.with(|n| std::mem::take(&mut *n.borrow_mut()))
 }
+
+/// `WEFT_TEST_COMPILE_FAULT=pack|traced|pt` (proof runs only): a native fault raised on purpose in
+/// the first compile of that set (a pack's plain set, a traced set, the path tracer), as a
+/// driver's compiler faults, so the crash report, `compile-crash.txt` and the next start's
+/// fallback can be seen without the card that crashes. Call after `compiling`.
+pub fn test_fault(name: &str, tag: Option<&WarmTag>) {
+    static WANT: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+    let Some(want) = WANT.get_or_init(|| std::env::var("WEFT_TEST_COMPILE_FAULT").ok()) else { return };
+    let Some(t) = tag else { return };
+    let hit = match want.as_str() {
+        "pack" => t.set == SET_PLAIN && t.shaders.starts_with("pack "),
+        "traced" => t.set == SET_TRACED,
+        "pt" => t.set == SET_PATH,
+        _ => false,
+    };
+    if hit {
+        log::warn!("WEFT_TEST_COMPILE_FAULT={want}: a native fault raised on purpose compiling {name} [{t}]");
+        // A write to an unmapped page: SIGSEGV/SIGBUS, or an access violation on Windows.
+        unsafe { std::hint::black_box(16usize as *mut u8).write_volatile(1) };
+    }
+}

@@ -1459,18 +1459,19 @@ impl Running {
         self.hud.invalidate();
     }
 
-    /// chiacraft: the corner note now (`hud::LOOK_NOTE`): the pack held back or compiling again
-    /// behind (`recompile_shaders`, not held) (1),
+    /// chiacraft: the corner note now (`hud::LOOK_NOTE`): for the first minute in a world after a
+    /// crash, what was left out for it (the pack 2, tracing 3 or 4); else the pack held back or
+    /// compiling again behind (`recompile_shaders`, not held) (1),
     /// left out after a crash (2), tracing left out after one (`rt_skipped`, 3 or 4) for the
     /// first minute in a world, else none.
     fn look_note(&self) -> u8 {
         let fresh = self.skip_note.is_none_or(|t| t.elapsed() <= Duration::from_secs(60));
-        if self.pack_held || self.pack_warm.is_some() {
-            1
-        } else if self.pack_skipped.is_some() && fresh {
+        if self.pack_skipped.is_some() && fresh {
             2
         } else if self.rt_skipped != 0 && fresh {
             self.rt_skipped
+        } else if self.pack_held || self.pack_warm.is_some() {
+            1
         } else {
             0
         }
@@ -1483,7 +1484,7 @@ impl Running {
         use std::sync::atomic::Ordering;
         if let Some(t) = self.skip_note {
             if t.elapsed() > Duration::from_secs(60) && crate::hud::LOOK_NOTE.load(Ordering::Relaxed) >= 2 {
-                crate::hud::LOOK_NOTE.store(0, Ordering::Relaxed);
+                crate::hud::LOOK_NOTE.store(self.look_note(), Ordering::Relaxed);
                 self.hud.invalidate();
             }
         } else if self.game.is_some() && (self.pack_skipped.is_some() || self.rt_skipped != 0) {

@@ -749,7 +749,7 @@ pub fn install_crash_handler(run_dir: &std::path::Path) {
         write_report(&format!("panic{at}: {msg}"));
         previous(info);
     }));
-    #[cfg(any(windows, target_os = "linux"))]
+    #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
     native::install();
 }
 
@@ -944,7 +944,9 @@ mod native {
 /// Writing the report is not async-signal-safe (it allocates, takes the log lock and reads the
 /// backtrace), so this is best effort like the Windows filter: a fault taken while one of those
 /// locks is held reports as much as it can and then re-raises.
-#[cfg(target_os = "linux")]
+/// chiacraft: macOS too (a fault on a Mac wrote no report at all; the proof runs of the crash
+/// breadcrumb need one there).
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 mod native {
     use std::sync::atomic::{AtomicBool, Ordering};
 
