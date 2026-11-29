@@ -240,7 +240,7 @@ fn apply_detected(window: [u32; 2]) {
     );
     // The RTX switch at the first start: on for an RTX card (as the big RTX games start).
     if RTX.get() < 0 {
-        RTX.set(rtx() as i32);
+        RTX.set(rtx_card() as i32);
     }
     apply(p);
     if half {
@@ -529,10 +529,24 @@ fn runs(key: &str) -> bool {
     !key.starts_with("rt_") || (GPU_RAY_QUERY.get() && !on_phone())
 }
 
-/// An RTX card: rays traced and DLSS (`dlss::available`). The presets under Ultra trace here only
-/// (as the big RTX games turn ray tracing on by default there); elsewhere ray tracing is Ultra's.
+/// An RTX card with DLSS (`dlss::available`): path tracing at Ultra needs its ray reconstruction.
 fn rtx() -> bool {
-    GPU_RAY_QUERY.get() && !on_phone() && crate::dlss::available()
+    rtx_card() && crate::dlss::available()
+}
+
+/// An RTX card: rays traced, and DLSS here or "RTX" in the GPU's name (`--fake-gpu-name`
+/// pretends). A build without DLSS's files (CI's, every player's so far) still knows the card: the
+/// RTX switch starts on there and the presets under Ultra trace (as the big RTX games turn ray
+/// tracing on by default); elsewhere ray tracing is Ultra's. (A 5090 started with the switch off:
+/// sw1, 11-29.)
+fn rtx_card() -> bool {
+    GPU_RAY_QUERY.get()
+        && !on_phone()
+        && (crate::dlss::available()
+            || weft_sdk::client::launch_option("fake-gpu-name")
+                .unwrap_or_else(|| GPU_NAME.get())
+                .to_lowercase()
+                .contains("rtx"))
 }
 
 /// The step whose value traced part `key` takes at feature step `step`: on an RTX 20 or 30
@@ -553,7 +567,7 @@ fn runs_at(key: &str, step: usize, switch: i32) -> bool {
             || match switch {
                 0 => false,
                 1 => true,
-                _ => step >= 4 || rtx(),
+                _ => step >= 4 || rtx_card(),
             })
 }
 
