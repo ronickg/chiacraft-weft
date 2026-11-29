@@ -945,10 +945,50 @@ impl WorldRenderer {
                 }
             }
         }
+        // chiacraft: the distant terrain's pipelines `finish_reload_now` makes from the world shader
+        // itself (a pack with every entry; else from the engine's own, `lod_engine_shader`): made
+        // one at a time on the main thread they froze the held pack's swap (32 s on an M3 Max with
+        // the shrunk pack, ~160 s on the 5090, 11-29).
+        if let Some(&s) = sets.first() {
+            let has = |name: &str| s.module.entry_points.iter().any(|e| e.name == name);
+            let depth_read_only = Some(DepthState { write: false, compare: Compare::GreaterEqual });
+            if ["vs_forest", "fs_forest", "fs_lod_surface", "vs_lod_far", "fs_lod_far", "fs_lod_far_water"]
+                .iter()
+                .all(|n| has(n))
+            {
+                descs.push(desc(s, "vs_forest", Some("fs_forest"), true, depth_write, Blend::None, false));
+                descs.push(desc(s, "vs_lod", Some("fs_lod_surface"), true, depth_read_only, Blend::Alpha, true));
+                if !crate::app::api::launch_options().contains_key("legacy-lod") {
+                    descs.push(desc(s, "vs_lod_far", Some("fs_lod_far"), true, depth_write, Blend::None, true));
+                    descs.push(desc(s, "vs_lod_far", Some("fs_lod_far_water"), true, depth_read_only, Blend::Alpha, true));
+                }
+            }
+        }
         // Shadows and depth-only passes come from the plain shader alone.
         if let Some(shader) = shadows
             && crate::packs::sun_shadows()
         {
+            // chiacraft: the distant trees' shadow and the see-through layer's tint maps, as
+            // `forest_shadow_pipeline` and `shadow_tint_pipelines` make them.
+            if crate::packs::pack_uses("world.wgsl", "vs_forest_shadow") && crate::packs::pack_uses("world.wgsl", "fs_forest_shadow") {
+                descs.push(desc(shader, "vs_forest_shadow", Some("fs_forest_shadow"), false, depth_write, Blend::None, false));
+            }
+            if crate::packs::pack_uses("world.wgsl", "fs_shadow_tint") {
+                for vs in ["vs_face", "vs_quad"] {
+                    descs.push(PipelineDesc {
+                        label: "world (warming)",
+                        shader,
+                        vertex: vs,
+                        fragment: Some("fs_shadow_tint"),
+                        color: Some(Format::Rgba8Unorm),
+                        depth: depth_write,
+                        blend: Blend::None,
+                        cull_back: false,
+                        topology: Topology::Triangles,
+                        motion: false,
+                    });
+                }
+            }
             for vs in ["vs_face", "vs_quad"] {
                 descs.push(desc(shader, vs, None, false, depth_write, Blend::None, false));
                 descs.push(desc(shader, vs, Some("fs_shadow"), false, depth_write, Blend::None, false));
