@@ -463,6 +463,8 @@ pub(crate) struct Running {
     pack_marker_prev: Option<String>,
     /// The last `swap_held_pack` "still compiling" line, in seconds.
     pack_warm_said: u64,
+    /// chiacraft: the reload asked for only puts the held pack in (`swap_held_pack`).
+    swap_reload: bool,
     /// When the note saying so went up (`hud::LOOK_NOTE` 2), taken down a minute into a world.
     skip_note: Option<Instant>,
     /// When the player entered the world and the HUD started fading in.
@@ -873,6 +875,7 @@ impl App {
             pack_skipped: None,
             pack_marker_prev,
             pack_warm_said: 0,
+            swap_reload: false,
             skip_note: None,
             hud_since: None,
             hud_quads: 0..0,
@@ -1200,15 +1203,26 @@ impl Running {
         self.post.reload(&mut *self.gpu, &self.assets);
         self.lang = Lang::load(&self.assets, &crate::settings::language(), self.lang.dev);
         self.look = Look::new(&self.assets, &mod_ids(), &self.lang);
-        self.textures
-            .reload(&mut *self.gpu, content(), &self.assets);
-        if let Some(a) = &mut self.audio {
-            a.reload();
+        // chiacraft: the held pack put in (`swap_held_pack`) changes shaders only: no textures or
+        // sounds read again, and the world set made from what its warm compiled.
+        let swap = std::mem::take(&mut self.swap_reload);
+        if !swap {
+            self.textures
+                .reload(&mut *self.gpu, content(), &self.assets);
+            if let Some(a) = &mut self.audio {
+                a.reload();
+            }
         }
         if let Some(g) = &mut self.game {
-            g.client
-                .render
-                .reload_shaders(&mut *self.gpu, &self.textures, &self.assets);
+            if swap {
+                g.client
+                    .render
+                    .reload_shaders_warmed(&mut *self.gpu, &self.textures, &self.assets);
+            } else {
+                g.client
+                    .render
+                    .reload_shaders(&mut *self.gpu, &self.textures, &self.assets);
+            }
             g.client.render.set_textures(&mut *self.gpu, &self.textures);
             g.client.entity_render.reload(&mut *self.gpu, &self.assets);
             // Slots may show pictures that are gone now.
@@ -1281,6 +1295,7 @@ impl Running {
         if shader {
             self.warm_pack_behind();
         }
+        self.swap_reload = false;
         self.reload_requested = true;
     }
 
@@ -1499,6 +1514,7 @@ impl Running {
         if self.game.is_none() && self.opening_world.is_none() {
             self.reload_assets();
         } else {
+            self.swap_reload = !self.reload_requested;
             self.reload_requested = true;
         }
     }
@@ -3397,6 +3413,7 @@ fn frame(r: &mut Running, opts: &Options, now: Instant) -> bool {
     }
     if r.input.pressed("core:reload") {
         r.reload_requested = true;
+        r.swap_reload = false;
     }
     // Not while a world is opening: a reload before the server let the player in, and once
     // (2026-11-04) one just after while the first terrain was still being built, left the GPU on
