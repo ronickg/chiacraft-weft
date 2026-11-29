@@ -468,6 +468,10 @@ pub(crate) struct Running {
     /// chiacraft: the engine's own shaders compiling behind for a pack turned off in a world
     /// (`warm_plain_behind`): ticket, since when.
     plain_warm: Option<(u64, Instant)>,
+    /// chiacraft: the held pack `swap_held_pack` just put in while a world opens. Its world
+    /// shader is compiled, so the warm the opening's reload starts for it again is waited for,
+    /// not held back once more (that looped every frame on the 5090, 11-29).
+    pack_just_in: Option<PathBuf>,
     /// When the note saying so went up (`hud::LOOK_NOTE` 2), taken down a minute into a world.
     skip_note: Option<Instant>,
     /// When the player entered the world and the HUD started fading in.
@@ -880,6 +884,7 @@ impl App {
             pack_warm_said: 0,
             swap_reload: false,
             plain_warm: None,
+            pack_just_in: None,
             skip_note: None,
             hud_since: None,
             hud_quads: 0..0,
@@ -1357,6 +1362,7 @@ impl Running {
     /// new one in; on the title it is the warm a world opening holds the pack for.
     fn recompile_shaders(&mut self) {
         log::info!("recompile shaders: the kept pipelines dropped, the chosen pack compiled again");
+        self.pack_just_in = None;
         if self.pack_skipped.is_some() || self.pack_marker_prev.is_some() {
             self.forget_pack_crash();
         }
@@ -1463,7 +1469,11 @@ impl Running {
             self.world_warm = None;
             log::info!("world shader warmed ahead");
         }
-        self.gpu.compiling() || self.world_warm.as_ref().is_some_and(|w| w.1.is_none())
+        self.gpu.compiling()
+            || self
+                .world_warm
+                .as_ref()
+                .is_some_and(|w| w.1.is_none() || w.1 == self.pack_just_in)
     }
 
     /// chiacraft: a world about to be drawn while the shader pack's world shader still compiles
@@ -1475,6 +1485,11 @@ impl Running {
             return;
         }
         let Some((t, Some(pack))) = self.world_warm.take() else { return };
+        if self.pack_just_in.as_ref() == Some(&pack) {
+            // Compiled already: a short wait (`shaders_compiling`), not a hold.
+            self.world_warm = Some((t, Some(pack)));
+            return;
+        }
         if !self.gpu.warming(t) {
             log::info!("world shader warmed ahead");
             return;
@@ -1491,6 +1506,9 @@ impl Running {
 
     fn set_pack_held(&mut self, held: bool) {
         self.pack_held = held;
+        if held {
+            self.pack_just_in = None;
+        }
         crate::hud::LOOK_NOTE.store(held as u8, std::sync::atomic::Ordering::Relaxed);
         crate::packs::CHOSEN_OUT.store(held || self.pack_skipped.is_some(), std::sync::atomic::Ordering::Relaxed);
         self.hud.invalidate();
@@ -1562,7 +1580,8 @@ impl Running {
             return;
         }
         log::info!("shader pack's world shader compiled behind in {:.1} s: put in use", since.elapsed().as_secs_f32());
-        self.pack_warm = None;
+        let (_, pack, _) = self.pack_warm.take().unwrap();
+        self.pack_just_in = Some(pack);
         self.set_pack_held(false);
         if self.game.is_none() && self.opening_world.is_none() {
             self.reload_assets();
