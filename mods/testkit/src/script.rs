@@ -132,13 +132,12 @@ impl<F: std::future::Future<Output = R>> std::future::Future for DeathWatch<F> {
         if me.t.flag(cf::DEAD) && !ALLOW_DEATH.with(|a| a.get()) {
             let s = me.t.state();
             let msg = format!(
-                "{VOID}player died at {:.1} s into the script, during {}, at {:.1} {:.1} {:.1} (health {}); the run stops here (allow_death if it is meant)",
+                "{VOID}player died at {:.1} s into the script, during {}, at {:.1} {:.1} {:.1}; the run stops here (allow_death if it is meant)",
                 (crate::runner::script_clock() - me.from).as_secs_f32(),
                 STEP.lock().map(|s| s.clone()).unwrap_or_default(),
                 s.pos.x,
                 s.pos.y,
-                s.pos.z,
-                s.health
+                s.pos.z
             );
             weft_sdk::warn!("{msg}");
             return std::task::Poll::Ready(Err(msg));
@@ -205,6 +204,12 @@ const COMMANDS: &[&str] = &[
     "lod_settled",
     "fly",
     "allow_death",
+    // Run by `run_lines` all along but missing here, so the check before the run refused them
+    // as unknown (11-29).
+    "view",
+    "clouds",
+    "vsync",
+    "occlusion",
 ];
 /// Commands that mean nothing without an argument.
 const NEED_ARGS: &[&str] = &[
@@ -596,12 +601,12 @@ pub async fn run(t: T, src: String) -> R {
     for w in lint(&src) {
         weft_sdk::warn!("script: {w}");
     }
+    for (name, value, by) in launch_pins() {
+        weft_sdk::info!("script: the launch holds {name} = {value} ({by}) for the run");
+    }
     let bad = preflight(&src);
     if !bad.is_empty() {
         return Err(format!("the script has {} bad line(s): {}", bad.len(), bad.join("; ")));
-    }
-    for (name, value, by) in launch_pins() {
-        weft_sdk::info!("script: the launch holds {name} = {value} ({by}) for the run");
     }
     ALLOW_DEATH.with(|a| a.set(false));
     let watch = DeathWatch { t: t.clone(), steps: Box::pin(run_lines(t, src)), from: crate::runner::script_clock() };
