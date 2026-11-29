@@ -1095,13 +1095,38 @@ async fn run_lines(t: T, src: String) -> R {
                     t.until("creative", Duration::from_secs(10), |t| t.state().mode == 1)
                         .await?;
                 }
-                t.c().control(&weft_sdk::abi::PlayerControl {
-                    mask: weft_sdk::abi::control_mask::FLYING,
-                    flying: on as u32,
-                    ..weft_sdk::abi::PlayerControl::DEFAULT
-                });
-                t.until(if on { "flying" } else { "not flying" }, Duration::from_secs(10), move |t| t.flag(cf::FLYING) == on)
-                    .await?;
+                // Physics lands a flying player who stands on the ground (its next tick), and a mode
+                // just changed may undo it once its flight comes a tick later: lifted half a block,
+                // and set again until it has held 10 frames (g6, 11-29: one set on the ground was
+                // undone).
+                let (mut held, deadline) = (0u32, crate::runner::script_clock() + Duration::from_secs(10));
+                while held < 10 {
+                    if crate::runner::script_clock() > deadline {
+                        return Err(format!(
+                            "fly: {} not held within 10 s (flags {:#x}, mode {})",
+                            if on { "flying" } else { "not flying" },
+                            t.state().flags,
+                            t.state().mode
+                        ));
+                    }
+                    if t.flag(cf::FLYING) == on {
+                        held += 1;
+                    } else {
+                        held = 0;
+                        let s = t.state();
+                        let lift = if on && t.flag(cf::ON_GROUND) { 0.5 } else { 0.0 };
+                        let m = weft_sdk::abi::control_mask::FLYING
+                            | if on { weft_sdk::abi::control_mask::POS | weft_sdk::abi::control_mask::VEL } else { 0 };
+                        t.c().control(&weft_sdk::abi::PlayerControl {
+                            mask: m,
+                            flying: on as u32,
+                            pos: [s.pos.x, s.pos.y + lift, s.pos.z].into(),
+                            vel: [0.0; 3].into(),
+                            ..weft_sdk::abi::PlayerControl::DEFAULT
+                        });
+                    }
+                    t.frames(1).await?;
+                }
                 let s = t.state();
                 weft_sdk::info!(
                     "script: fly {}: mode {} flying {} at {:.1} {:.1} {:.1}",
