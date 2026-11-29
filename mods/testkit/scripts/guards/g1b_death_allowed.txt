@@ -1,14 +1,19 @@
-# Guard 1, opted out: with allow_death the script goes on through the death screen. Expect
-# "script: allow_death on", "expect dead: ok", a respawn, "expect alive: ok", exit code 0.
+# Guard 1, opted out: with allow_death the script goes on through the death screen. The same fall.
+# Expect "script: allow_death on", "until dead: met", "expect dead: ok", then after respawn
+# "until alive: met", "expect alive: ok", the shot g1b_after_respawn.png and exit code 0.
 loaded
 allow_death
-chat /tk mode survival
+chat /rule core:mob_spawning 0
+chat /tk mode creative
+chat /tp ~ ~100 ~
 wait 1
-chat /tk hurt_me 1000
-until dead within 10
+chat /tk mode survival
+until dead within 30
 expect dead
+wait 2
 respawn
 until alive within 15
 expect alive
+wait 3
 shot g1b_after_respawn.png
 quit

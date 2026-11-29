@@ -1,10 +1,13 @@
-# Guard 1: a death stops the script. Expect in the log:
-#   WARN ... VOID: player died at <t> s into the script, during line 8 'wait 20' (or 7) ...
-# and the game's exit code 3. The shot after it must NOT exist (g1_after_death.png).
+# Guard 1: a death stops the script. A survival fall of 100 blocks onto the ground.
+# Expect in the log: WARN ... VOID: player died at <t> s into the script, during line 11 'wait 20'
+# (or 10), and the game's exit code 3. The shot after it must NOT exist (g1_after_death.png).
 loaded
-chat /tk mode survival
+chat /rule core:mob_spawning 0
+chat /tk mode creative
+where start
+chat /tp ~ ~100 ~
 wait 1
-chat /tk hurt_me 1000
+chat /tk mode survival
 wait 20
 shot g1_after_death.png
 quit
