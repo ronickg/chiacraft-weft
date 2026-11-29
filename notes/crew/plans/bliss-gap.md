@@ -1604,3 +1604,6 @@ fixed exposure 0.036, cloud day 0. Not the same: land past 16 chunks (Bliss DH, 
   (bliss-parity-<chain>), with deploy.sh's match widened to ^bliss-parity (Manager 11-29), so waiters don't share a place.
   The POM-on-every-texture plan (notes/research/pom-all-textures-2026-11-29.md) builds on mat_pom_deep, the seam fixes and
   the tile brightness row.
+  - (18:36) **sl8 ran but shot nothing:** the tree's first game (78669c062) spent 192 s importing the world and 409 s warming
+    its pipelines (5113 s of compiling), and the 900 s game limit stopped it before the first shot. On resume, rerun sl8
+    on the same tree (now warm) or give a fresh tree's first run 1800 s.
