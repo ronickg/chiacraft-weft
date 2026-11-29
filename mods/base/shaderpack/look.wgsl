@@ -4798,14 +4798,22 @@ fn haze_lit(c_in: vec3<f32>, rel: vec3<f32>, sky: f32) -> vec3<f32> {
     // same colour; each is a dozen powers, Android port, 11-06).
     let to_horizon = smoothstep(end * 0.55, end, dist);
     let air = vec3(dir.x, max(dir.y, 0.0) * 0.35 + 1e-3, dir.z);
+    // (Each asked at one place, in the same order: every call is a whole copy once inlined.)
+    var blue = vec3(0.0);
+    if to_horizon < 1.0 {
+        blue = sky_color(normalize(vec3(dir.x, max(dir.y, 0.0) * 0.35 + 0.1, dir.z)));
+    }
+    var horizon = vec3(0.0);
+    if to_horizon > 0.0 {
+        horizon = sky_color(normalize(air));
+    }
     var color: vec3<f32>;
     if to_horizon <= 0.0 {
-        color = sky_color(normalize(vec3(dir.x, max(dir.y, 0.0) * 0.35 + 0.1, dir.z)));
+        color = blue;
     } else if to_horizon >= 1.0 {
-        color = sky_color(normalize(air));
+        color = horizon;
     } else {
-        let blue = sky_color(normalize(vec3(dir.x, max(dir.y, 0.0) * 0.35 + 0.1, dir.z)));
-        color = mix(blue, sky_color(normalize(air)), to_horizon);
+        color = mix(blue, horizon, to_horizon);
     }
     // In a dust storm the far land goes into the dust, as the sky does (it is fogged over 220
     // blocks): veiled toward the clear sky's colour, far ridges stood blue-lavender against a
@@ -4943,12 +4951,30 @@ fn haze_lit(c_in: vec3<f32>, rel: vec3<f32>, sky: f32) -> vec3<f32> {
     // blue 0.45: warm grey 61 59 45 where ours stood a bare green 35 56 30). Trees' bands, 11-06.
     if scene.frame.x > 0.5 {
         let day_air = smoothstep(-0.08, 0.02, scene.sun.y) * (1.0 - rain_amount());
+        // The blue hour's share (`OPT_TWILIGHT`, below) worked out first, so the sky above the
+        // horizon both ask is asked at one place (the same values: these read no pixel state).
+        let blue_k = max(fantasy_opt(OPT_TWILIGHT), 0.0);
+        var tw = 0.0;
+        var evening = 0.0;
+        if blue_k > 0.0 {
+            evening = 1.0 - smoothstep(-0.05, 0.05, scene.sun.x);
+            // From sunset: begun with the sun 6° up, the 18:30 land went a grey-blue (lsR_tw 0.5: 87 83 88
+            // where Bliss's is dim and warm, 35 36 69).
+            // From about 6° up, under a third by 4° (18:30): with the sun dimmed there the land is
+            // Bliss's blue haze over dark ground, 35 38 74. From sunset ours stayed warm, 66 60 60
+            // (lsY_tw); half by 4° overshot, 69 88 143 (lsZ_tw2).
+            tw = twilight_window() * (1.0 - smoothstep(0.0, 0.1, scene.sun.y)) * evening * (1.0 - rain_amount());
+        }
+        var sky_up = vec3(0.0);
+        if day_air > 0.0 || tw > 0.0 {
+            sky_up = sky_color(normalize(vec3(dir.x, max(dir.y, 0.0) * 0.35 + 0.3, dir.z)));
+        }
         if day_air > 0.0 {
             let fade = 1.0 - smoothstep(300.0, 700.0, dist);
             let high = smoothstep(0.45, 0.8, scene.sun.y);
             let low = 1.0 - smoothstep(0.03, 0.3, scene.sun.y);
             let near = vec3(1.0) - exp(-vec3(4.9e-5, 1.0e-4, 3.5e-4) * min(dist, 250.0));
-            let blue_sky = sky_color(normalize(vec3(dir.x, max(dir.y, 0.0) * 0.35 + 0.3, dir.z)));
+            let blue_sky = sky_up;
             // With the sun low a fifth of it as made; `base:look_low_air` sets that share (Bliss's
             // 08:00 and 18:00 shade is blue, 9 26 58 and 28 35 58, ours green 11 16 22 and 41 47 30:
             // its near air keeps the sky's blue with the sun low, as it is lit by the whole sky).
@@ -4975,20 +5001,9 @@ fn haze_lit(c_in: vec3<f32>, rel: vec3<f32>, sky: f32) -> vec3<f32> {
         // gone and the air between lit by the blue sky. Ours lit the land by that sky and it went
         // grey-green, 22 36 40 (lsO_tw2), not blue. So the air adds the twilight sky's colour,
         // blue first, filled in over the first few hundred blocks, at the setting's strength.
-        let blue_k = max(fantasy_opt(OPT_TWILIGHT), 0.0);
-        if blue_k > 0.0 {
-            let evening = 1.0 - smoothstep(-0.05, 0.05, scene.sun.x);
-            // From sunset: begun with the sun 6° up, the 18:30 land went a grey-blue (lsR_tw 0.5: 87 83 88
-            // where Bliss's is dim and warm, 35 36 69).
-            // From about 6° up, under a third by 4° (18:30): with the sun dimmed there the land is
-            // Bliss's blue haze over dark ground, 35 38 74. From sunset ours stayed warm, 66 60 60
-            // (lsY_tw); half by 4° overshot, 69 88 143 (lsZ_tw2).
-            let tw = twilight_window() * (1.0 - smoothstep(0.0, 0.1, scene.sun.y)) * evening * (1.0 - rain_amount());
-            if tw > 0.0 {
-                let fill = vec3(1.0) - exp(-vec3(1.5e-3, 3.0e-3, 6.0e-3) * min(dist, 600.0));
-                let sky_up = sky_color(normalize(vec3(dir.x, max(dir.y, 0.0) * 0.35 + 0.3, dir.z)));
-                out += sky_up * fill * tw * blue_k * evening_air_fade();
-            }
+        if tw > 0.0 {
+            let fill = vec3(1.0) - exp(-vec3(1.5e-3, 3.0e-3, 6.0e-3) * min(dist, 600.0));
+            out += sky_up * fill * tw * blue_k * evening_air_fade();
         }
     }
     var extra = vec3(0.0);
