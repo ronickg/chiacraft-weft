@@ -442,8 +442,10 @@ messages! {
         /// otherwise they come after it. Clients make them on what they generate.
         Edits { dim: u32, specs: Vec<String>, all: bool },
         /// Columns of dimension `dim` that differ from the terrain, for distant terrain (`top`
-        /// `u32::MAX` for one that doesn't any more); `all`: every one there is.
-        LodColumns { dim: u32, all: bool, cols: Vec<crate::server::lod_tops::LodColumn> },
+        /// `u32::MAX` for one that doesn't any more); `all`: every one there is. chiacraft
+        /// (lod-ab, 11-28): `part`, a later part of such a whole list (`all` on its first only):
+        /// added as the whole list is, nothing made again column by column.
+        LodColumns { dim: u32, all: bool, part: bool, cols: Vec<crate::server::lod_tops::LodColumn> },
         /// chiacraft, test only: an imported world's far terrain for dimension `dim` (`far.bin`,
         /// `chiacraft_mcimport::far`), which distant tiles show instead of the terrain formula;
         /// empty: none.
