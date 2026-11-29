@@ -676,7 +676,11 @@ impl WorldRenderer {
         // with the scene's bindings; should that fail, the shader without (`rt.rs`).
         let rt_expand = rt::RtScene::expand_pipeline(gpu, assets);
         let rt_pack = crate::packs::pack_uses("world.wgsl", "rt_sun");
-        let mut rt_compiled = rt_expand.is_some() && rt::rt_setting() && rt_pack;
+        // chiacraft: the world opens with the plain shader whatever `core:rt_*` say; the traced
+        // one compiles behind from the first frame (`set_rt` asks for it, `reload_shaders_behind`,
+        // `finish_reload`) and goes in once compiled. Made here, it held the join for minutes cold
+        // (a fresh RTX 3070 install sat on the menu ~200 s, then NVIDIA's compiler crashed, 11-29).
+        let mut rt_compiled = false;
         crate::gpu_layout::set_rt_prelude(rt_compiled);
         let ground_compiled = crate::settings::ground_map();
         crate::gpu_layout::set_ground_prelude(ground_compiled);
@@ -987,8 +991,9 @@ impl WorldRenderer {
     /// M3 Max), made in `new` on the main thread: the window stood still on the menu while the
     /// server had already let the player in (Ronald's first start of a CI build, 11-29). The
     /// opening world waits for the ticket (`Backend::warming`) with frames still drawn.
+    /// The plain shader only: `new` opens with it, the traced one compiling behind after.
     pub fn warm_ahead(gpu: &mut dyn Backend, assets: &crate::assets::Assets) -> Option<u64> {
-        let rt = gpu.ray_query() && rt::rt_setting() && crate::packs::pack_uses("world.wgsl", "rt_sun");
+        let rt = false;
         crate::gpu_layout::set_rt_prelude(rt);
         crate::gpu_layout::set_ground_prelude(crate::settings::ground_map());
         let shader = match world_shader(assets) {
