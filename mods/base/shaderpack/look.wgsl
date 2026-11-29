@@ -3373,11 +3373,16 @@ fn remix_clouds(dir: vec3<f32>, far: f32, dither: f32) -> vec4<f32> {
         }
     }
     let p = eye + dir * b;
-    let e = 2.0;
+    // At 4 the normal spans one atlas cell each way at the mean scale (1.95: 1.5, 1.25, 1.5 x it), as
+    // Remix's mesh carries the trilinear gradient at its vertices and blends it over each triangle;
+    // the 2-block difference read the gradient inside one cell, which jumps at every cell's face (the
+    // flat, plaster-like patches of 3, Manager 11-28).
+    let smooth_n = fantasy_opt(OPT_REMIX_CLOUDS) > 3.5;
+    let e = select(vec3(2.0), vec3(2.93, 2.44, 2.93), smooth_n);
     let g = vec3(
-        rc_density(p + vec3(e, 0.0, 0.0), eye) - rc_density(p - vec3(e, 0.0, 0.0), eye),
-        rc_density(p + vec3(0.0, e, 0.0), eye) - rc_density(p - vec3(0.0, e, 0.0), eye),
-        rc_density(p + vec3(0.0, 0.0, e), eye) - rc_density(p - vec3(0.0, 0.0, e), eye),
+        rc_density(p + vec3(e.x, 0.0, 0.0), eye) - rc_density(p - vec3(e.x, 0.0, 0.0), eye),
+        rc_density(p + vec3(0.0, e.y, 0.0), eye) - rc_density(p - vec3(0.0, e.y, 0.0), eye),
+        rc_density(p + vec3(0.0, 0.0, e.z), eye) - rc_density(p - vec3(0.0, 0.0, e.z), eye),
     );
     let n = normalize(-g + vec3(0.0, 1e-4, 0.0));
     let l = light_dir();
@@ -3391,9 +3396,17 @@ fn remix_clouds(dir: vec3<f32>, far: f32, dither: f32) -> vec4<f32> {
     //   +0.14 at t 20, left out);
     // - the sky and the lit ground below through the plain diffuse bounce at albedo 0.99.
     var run = 0.0;
-    for (var i = 1; i <= rolled(12); i++) {
-        if rc_density(p + l * (f32(i) * 8.0), eye) > 0.0 {
-            run += 8.0;
+    if smooth_n {
+        // At 4: in 4-block steps from 2 out, each counted by how far inside it lies (a soft edge over
+        // the atlas's +-0.03 around its surface), so the length doesn't jump 8 blocks at a time.
+        for (var i = 0; i < rolled(24); i++) {
+            run += 4.0 * smoothstep(-0.03, 0.03, rc_density(p + l * (2.0 + f32(i) * 4.0), eye));
+        }
+    } else {
+        for (var i = 1; i <= rolled(12); i++) {
+            if rc_density(p + l * (f32(i) * 8.0), eye) > 0.0 {
+                run += 8.0;
+            }
         }
     }
     let ndl = dot(n, l);

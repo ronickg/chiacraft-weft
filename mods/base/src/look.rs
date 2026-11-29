@@ -327,6 +327,8 @@ pub static LOOK_PT_ROUGH_REMIX: Config<f32> = Config::named("look_pt_rough_remix
 /// the side turned away 0.879 x 2/3 x exp(-t / 49) x the top's cos, plus the ground's bounce).
 /// 3 lit as 2 with the mod's own shapes (`CloudMeshGenerator`'s 32 palette volumes, ported in
 /// `remix_clouds`, placed by palette index from the cell) in place of our noise field.
+/// 4 as 3 with the surface's normal across one atlas cell (Remix's mesh blends its vertices'
+/// gradients over each triangle) and the run toward the sun in soft 4-block steps: 3's flat patches.
 pub static LOOK_REMIX_CLOUDS: Config<f32> = Config::named("look_remix_clouds");
 /// Option 146: RTX Remix's view-distance fade (0 off, else the render distance in chunks): every
 /// surface fades into the sky's colour level with it over 70-80 % of that distance, horizontally
@@ -677,7 +679,7 @@ pub fn register(r: &mut Registry) {
             .float(0.0, 0.0, 1.0)
             .step(1.0),
     );
-    crate::developer::page(r.config(&LOOK_REMIX_CLOUDS).float(0.0, 0.0, 3.0).step(1.0));
+    crate::developer::page(r.config(&LOOK_REMIX_CLOUDS).float(0.0, 0.0, 4.0).step(1.0));
     // At 3 the clouds take the mod's own shapes: its 32 palette volumes (`remix_clouds::atlas`),
     // built on the client once the setting is first on, for the pack at `scene.pack_data.x`.
     r.data_texture(0, "base:look_remix_clouds", crate::remix_clouds::ATLAS_W as u32, crate::remix_clouds::ATLAS_H as u32, |b| {
