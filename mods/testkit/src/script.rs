@@ -2,7 +2,7 @@
 //!
 //! ```text
 //! wait 2.5            # seconds
-//! loaded              # until the world around the player is meshed
+//! loaded [secs]       # until the world around the player is meshed (60 s at most, or secs)
 //! idle                # until nothing is left to generate, light, send or mesh
 //! press core:inventory
 //! hold core:forward 1.5  # held 1.5 s, the next line after it; `hold core:forward 1.5 nowait` goes on at once
@@ -458,7 +458,7 @@ async fn run_lines(t: T, src: String) -> R {
         match cmd {
             "wait" => t.secs(num(0, 1.0)).await?,
             "loaded" => {
-                t.loaded().await?;
+                t.loaded_within(num(0, 60.0)).await?;
                 weft_sdk::info!("script: loaded at {:.2} s", started.elapsed().as_secs_f32());
                 // `--config testkit:compare_mode=1`: compare mode from the first load on.
                 if crate::compare::COMPARE_MODE.get() && !compare_on {
