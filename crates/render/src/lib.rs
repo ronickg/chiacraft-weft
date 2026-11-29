@@ -5,6 +5,7 @@
 //! through push constants (`var<immediate>`). Shaders are WGSL, prefixed with [`PRELUDE`].
 
 mod shader;
+pub mod crumb;
 
 pub use shader::{BufferKind, Shader, ShaderError};
 
@@ -123,24 +124,18 @@ pub struct CountDraw {
 
 /// chiacraft: the pipeline a backend is compiling now (its label), empty between: a crash report
 /// names it when the driver's compiler faults (`weft_engine::diag`; a fault on the Windows main
-/// thread after the pack's pipelines warmed, 11-26).
-static COMPILING: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
-
-/// Mark `label` as compiling (empty: none).
+/// thread after the pack's pipelines warmed, 11-26). Per thread, with its set (`crumb`).
 pub fn compiling(label: &str) {
-    if let Ok(mut s) = COMPILING.lock() {
-        s.clear();
-        s.push_str(label);
+    if label.is_empty() {
+        crumb::done();
+    } else {
+        crumb::compiling(label, None);
     }
 }
 
-/// The pipeline being compiled, if any (never waits: a crash may hold the lock).
+/// The pipeline this thread is compiling, if any (never waits: a crash may hold a lock).
 pub fn compiling_now() -> Option<String> {
-    COMPILING
-        .try_lock()
-        .ok()
-        .map(|s| s.clone())
-        .filter(|s| !s.is_empty())
+    crumb::here().map(|c| c.to_string())
 }
 
 /// The count draws of the pass starting at `cmds[0]`, one after another, and the bytes they take.

@@ -780,6 +780,7 @@ fn write_report(what: &str) {
         std::env::consts::ARCH,
         std::thread::available_parallelism().map_or(0, |n| n.get())
     ));
+    compile_crumbs(&mut r, what, dir);
     r.push_str(&format!("\nBacktrace:\n{}\n", std::backtrace::Backtrace::force_capture()));
     r.push_str("\nLast log lines:\n");
     for line in crate::log::recent() {
@@ -793,6 +794,47 @@ fn write_report(what: &str) {
     }
     crate::log::flush();
 }
+
+/// chiacraft: the pipelines being compiled when it happened (`weft_render::crumb`): this thread's
+/// (`Compiling:`) and the others'. A native fault on a thread compiling one of a tagged set (a
+/// driver's compiler: NVIDIA's `nvgpucomp64.dll` on an RTX 3070, 11-29) also leaves
+/// `compile-crash.txt` in the run dir with that set, so the next start leaves out only it
+/// (`Running::compile_crash`); a fault on a thread compiling nothing, the sets the others compiled.
+fn compile_crumbs(r: &mut String, what: &str, dir: &std::path::Path) {
+    let here = weft_render::crumb::here();
+    let others = weft_render::crumb::others();
+    match &here {
+        Some(c) => r.push_str(&format!("Compiling: {c}\n")),
+        None => r.push_str("Compiling: nothing on this thread\n"),
+    }
+    for c in &others {
+        r.push_str(&format!("Also compiling (another thread): {c}\n"));
+    }
+    if what.starts_with("panic") {
+        return;
+    }
+    let tags: Vec<&weft_render::crumb::WarmTag> = match here.as_ref().and_then(|c| c.tag.as_ref()) {
+        Some(t) => vec![t],
+        None => others.iter().filter_map(|c| c.tag.as_ref()).collect(),
+    };
+    if tags.is_empty() {
+        return;
+    }
+    let mut text = String::new();
+    for t in tags {
+        let line = format!("{}\t{}\n", t.set, t.shaders);
+        if !text.contains(&line) {
+            text.push_str(&line);
+        }
+    }
+    if let Some(run_dir) = dir.parent() {
+        let _ = std::fs::write(run_dir.join(COMPILE_CRASH), text);
+    }
+}
+
+/// chiacraft: in the run dir after a crash while a tagged set compiled (`compile_crumbs`): one
+/// line per set, `set<TAB>shaders` (`weft_render::crumb::WarmTag`).
+pub const COMPILE_CRASH: &str = "compile-crash.txt";
 
 #[cfg(windows)]
 mod native {
@@ -887,10 +929,7 @@ mod native {
             {
                 let _ = std::fs::write(path, b"Vulkan access violation before the first frame\n");
             }
-            let mut at = unsafe { info.as_ref() }.map_or(String::new(), where_);
-            if let Some(p) = weft_render::compiling_now() {
-                at.push_str(&format!("; compiling pipeline {p}"));
-            }
+            let at = unsafe { info.as_ref() }.map_or(String::new(), where_);
             super::write_report(&format!("{name} (code {code:#010x}){at}"));
         }
         // Let Windows end the process as it would have.

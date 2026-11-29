@@ -461,6 +461,12 @@ pub(crate) struct Running {
     pack_skipped: Option<PathBuf>,
     /// The pack crash marker as the last run left it, read at start before this run writes one.
     pack_marker_prev: Option<String>,
+    /// chiacraft: the sets the last run crashed compiling (`diag::COMPILE_CRASH`: set, shaders),
+    /// read once at start: only those are left out (`pack_crashed`, `rt_marker_at_start`).
+    compile_crash: Vec<(String, String)>,
+    /// chiacraft: tracing turned off for this run after such a crash: the note's value
+    /// (`hud::LOOK_NOTE` 3 traced, 4 path traced), 0 none.
+    rt_skipped: u8,
     /// When the note saying so went up (`hud::LOOK_NOTE` 2), taken down a minute into a world.
     skip_note: Option<Instant>,
     /// When the player entered the world and the HUD started fading in.
@@ -789,6 +795,7 @@ impl App {
         let pack_marker_prev = std::fs::read_to_string(settings.run_dir.join(PACK_MARKER))
             .ok()
             .map(|t| t.trim().to_string());
+        let compile_crash = read_compile_crash(&settings.run_dir);
         let mut r = Running {
             upscaler,
             upscale_now: None,
@@ -870,6 +877,8 @@ impl App {
             pack_marker: RtMarker::None,
             pack_skipped: None,
             pack_marker_prev,
+            compile_crash,
+            rt_skipped: 0,
             skip_note: None,
             hud_since: None,
             hud_quads: 0..0,
@@ -1251,6 +1260,25 @@ impl Running {
         if *text != pack_source_hash(dir, &*self.gpu) {
             return false;
         }
+        // chiacraft: the crash named what compiled (`diag::COMPILE_CRASH`), and it was not this
+        // pack's plain set (its traced one, the path tracer, the engine's own): the pack is kept,
+        // what crashed is left out instead (`rt_marker_at_start`).
+        let name = format!("pack {}", dir.file_name().map(|n| n.to_string_lossy()).unwrap_or_default());
+        if !self.compile_crash.is_empty()
+            && !self
+                .compile_crash
+                .iter()
+                .any(|(set, shaders)| set == weft_render::crumb::SET_PLAIN && *shaders == name)
+        {
+            log::warn!(
+                "shader pack {}: the last run crashed compiling {}, not its plain world set: the pack kept",
+                dir.display(),
+                compile_crash_text(&self.compile_crash)
+            );
+            self.pack_marker_prev = None;
+            let _ = std::fs::remove_file(self.settings.run_dir.join(PACK_MARKER));
+            return false;
+        }
         log::warn!(
             "shader pack {}: the last run ended while its world shader compiled (a driver crash?): left out this run, the plain look instead; a driver update or a build with another world shader tries it again",
             dir.display()
@@ -1287,7 +1315,7 @@ impl Running {
         self.pack_marker = RtMarker::None;
         self.skip_note = None;
         let _ = std::fs::remove_file(self.settings.run_dir.join(PACK_MARKER));
-        crate::hud::LOOK_NOTE.store(self.pack_held as u8, std::sync::atomic::Ordering::Relaxed);
+        crate::hud::LOOK_NOTE.store(self.look_note(), std::sync::atomic::Ordering::Relaxed);
         crate::packs::CHOSEN_OUT.store(self.pack_held, std::sync::atomic::Ordering::Relaxed);
         self.hud.invalidate();
     }
@@ -1426,9 +1454,25 @@ impl Running {
 
     fn set_pack_held(&mut self, held: bool) {
         self.pack_held = held;
-        crate::hud::LOOK_NOTE.store(held as u8, std::sync::atomic::Ordering::Relaxed);
+        crate::hud::LOOK_NOTE.store(self.look_note(), std::sync::atomic::Ordering::Relaxed);
         crate::packs::CHOSEN_OUT.store(held || self.pack_skipped.is_some(), std::sync::atomic::Ordering::Relaxed);
         self.hud.invalidate();
+    }
+
+    /// chiacraft: the corner note now (`hud::LOOK_NOTE`): the pack held back while it compiles (1),
+    /// left out after a crash (2), tracing left out after one (`rt_skipped`, 3 or 4) for the
+    /// first minute in a world, else none.
+    fn look_note(&self) -> u8 {
+        let fresh = self.skip_note.is_none_or(|t| t.elapsed() <= Duration::from_secs(60));
+        if self.pack_held {
+            1
+        } else if self.pack_skipped.is_some() && fresh {
+            2
+        } else if self.rt_skipped != 0 && fresh {
+            self.rt_skipped
+        } else {
+            0
+        }
     }
 
     /// The pack's crash marker (`pack_crashed`): written with the hash of its world shader while
@@ -1437,11 +1481,11 @@ impl Running {
     fn pack_marker(&mut self) {
         use std::sync::atomic::Ordering;
         if let Some(t) = self.skip_note {
-            if t.elapsed() > Duration::from_secs(60) && crate::hud::LOOK_NOTE.load(Ordering::Relaxed) == 2 {
+            if t.elapsed() > Duration::from_secs(60) && crate::hud::LOOK_NOTE.load(Ordering::Relaxed) >= 2 {
                 crate::hud::LOOK_NOTE.store(0, Ordering::Relaxed);
                 self.hud.invalidate();
             }
-        } else if self.game.is_some() && self.pack_skipped.is_some() {
+        } else if self.game.is_some() && (self.pack_skipped.is_some() || self.rt_skipped != 0) {
             self.skip_note = Some(Instant::now());
         }
         let compiling = self
@@ -1496,18 +1540,48 @@ impl Running {
     /// chiacraft: a start after one that crashed while the traced world shader compiled or had
     /// just gone in (NVIDIA's compiler on a fresh RTX 3070 install; a lost device on the 5090,
     /// 11-29) turns ray tracing off, so the game starts at all. The player turns it on again.
+    /// Finer when the crash named what compiled (`diag::COMPILE_CRASH`): the traced set turns
+    /// tracing off (and its prewarm, which compiles the same), the path tracer alone path tracing
+    /// alone, and a crash in a plain set leaves tracing as it was (the pack's own fallback,
+    /// `pack_crashed`). A note says so for the first minute in a world.
     fn rt_marker_at_start(&mut self) {
+        use weft_render::crumb::{SET_PATH, SET_TRACED};
         let path = self.settings.run_dir.join(RT_MARKER);
-        if !path.exists() {
+        let marked = path.exists();
+        let _ = std::fs::remove_file(&path);
+        let crashed = |set: &str| self.compile_crash.iter().any(|c| c.0 == set);
+        let off: &[&str] = if crashed(SET_TRACED) {
+            &["core:rt_shadows", "core:rt_reflections", "core:path_traced", "core:rt_prewarm"]
+        } else if crashed(SET_PATH) {
+            &["core:path_traced"]
+        } else if self.compile_crash.is_empty() && marked {
+            &["core:rt_shadows", "core:rt_reflections", "core:path_traced"]
+        } else {
+            if marked {
+                log::info!(
+                    "the last run crashed compiling {}, not a traced set: ray tracing left as it was",
+                    compile_crash_text(&self.compile_crash)
+                );
+            }
             return;
+        };
+        if self.compile_crash.is_empty() {
+            log::warn!("the last run ended while the traced world shader compiled or had just gone in: ray tracing turned off");
+        } else {
+            log::warn!(
+                "the last run crashed compiling {}: {} turned off, the rest kept",
+                compile_crash_text(&self.compile_crash),
+                off.join(", ")
+            );
         }
-        log::warn!("the last run ended while the traced world shader compiled or had just gone in: ray tracing turned off");
-        for name in ["core:rt_shadows", "core:rt_reflections", "core:path_traced"] {
+        for name in off {
             if let Some(id) = crate::config::by_name(name) {
                 crate::config::set(id, 0.0);
             }
         }
-        let _ = std::fs::remove_file(path);
+        self.rt_skipped = if off.len() == 1 { 4 } else { 3 };
+        crate::hud::LOOK_NOTE.store(self.look_note(), std::sync::atomic::Ordering::Relaxed);
+        self.hud.invalidate();
     }
 
     /// The crash marker (`rt_marker_at_start`) kept while the traced world shader compiles and for
@@ -3319,6 +3393,30 @@ const RT_MARKER: &str = "rt-compiling.marker";
 /// chiacraft: in the run dir while the shader pack's world shader compiles and for its first
 /// minute in use (`Running::pack_marker`), holding that shader's hash (`pack_source_hash`).
 const PACK_MARKER: &str = "pack-compiling.marker";
+
+/// chiacraft: the sets the last run crashed compiling (`diag::COMPILE_CRASH`), the file removed:
+/// it speaks for that crash only.
+fn read_compile_crash(run_dir: &std::path::Path) -> Vec<(String, String)> {
+    let path = run_dir.join(crate::diag::COMPILE_CRASH);
+    let Ok(text) = std::fs::read_to_string(&path) else { return Vec::new() };
+    let _ = std::fs::remove_file(&path);
+    let sets: Vec<(String, String)> = text
+        .lines()
+        .filter_map(|l| l.split_once('\t'))
+        .map(|(set, shaders)| (set.trim().to_string(), shaders.trim().to_string()))
+        .collect();
+    if !sets.is_empty() {
+        log::warn!("the last run crashed compiling {}", compile_crash_text(&sets));
+    }
+    sets
+}
+
+fn compile_crash_text(sets: &[(String, String)]) -> String {
+    sets.iter()
+        .map(|(set, shaders)| format!("{shaders}'s {set} set"))
+        .collect::<Vec<_>>()
+        .join(" and ")
+}
 
 /// The pack's world shader source with the GPU and its driver, as a hash (FNV-1a of `world.wgsl`,
 /// the GPU's name and the driver's version number; hex): a build that changes the shader, or a

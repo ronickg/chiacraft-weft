@@ -48,7 +48,8 @@ pub const TAG_CROSSHAIR: u32 = 2;
 
 /// chiacraft: a note in the corner about the chosen shader pack: 1 held back while its world
 /// shader compiles behind (`Running::hold_pack_if_warming`), 2 left out after a crash compiling it
-/// (`Running::pack_crashed`), 0 none.
+/// (`Running::pack_crashed`), 3 ray tracing or 4 path tracing turned off after a crash compiling
+/// it (`Running::rt_marker_at_start`), 0 none.
 pub static LOOK_NOTE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
 /// A status effect's icon in its frame (`data` the effect), fading its last ten seconds.
 pub const TAG_EFFECT: u32 = 3;
@@ -657,7 +658,12 @@ impl Hud {
             Part::PlacementMode => {}
             Part::LookCompiling if editing || look_note != 0 => {
                 // Inset from the window's edge like the minimap (the row's own pad is 2).
-                let key = if look_note == 2 { "hud.look_skipped" } else { "hud.look_compiling" };
+                let key = match look_note {
+                    2 => "hud.look_skipped",
+                    3 => "hud.look_rt_skipped",
+                    4 => "hud.look_pt_skipped",
+                    _ => "hud.look_compiling",
+                };
                 ui.container(Style::default().pad_xy(6.0, 2.0), |ui| {
                     ui.text(text::plain(lang.get(key)), "label");
                 });
