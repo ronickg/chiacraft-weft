@@ -691,7 +691,7 @@ impl WorldRenderer {
             .and_then(|(s, slots)| {
                 calm = Self::calm_shaders(assets);
                 let pt = rt_compiled.then(|| rt::pt_shader(assets)).flatten();
-                Self::warm(gpu, &[&s], Some(&s), rt_compiled, pt.as_ref(), false);
+                Self::warm(gpu, &[&s], Some(&s), rt_compiled, pt.as_ref(), Vec::new(), false);
                 Ok((Self::pipelines(gpu, &s)?, s, slots))
             });
         let made = match made {
@@ -902,7 +902,7 @@ impl WorldRenderer {
     /// `sets`: the shaders whose colour pipelines to compile; `shadows`: the one whose shadow and
     /// depth-only pipelines to compile too. `behind`: on other threads, `finish_calm` taking them
     /// once done (`Backend::warm_pipelines_behind`).
-    fn warm(gpu: &mut dyn Backend, sets: &[&Shader], shadows: Option<&Shader>, traced: bool, pt: Option<&Shader>, behind: bool) -> u64 {
+    fn warm(gpu: &mut dyn Backend, sets: &[&Shader], shadows: Option<&Shader>, traced: bool, pt: Option<&Shader>, others: Vec<PipelineDesc>, behind: bool) -> u64 {
         let depth_write = Some(DepthState { write: true, compare: Compare::GreaterEqual });
         let depth_read = Some(DepthState { write: crate::packs::translucent_depth(), compare: Compare::GreaterEqual });
         let layer_depth = Some(DepthState { write: false, compare: Compare::GreaterEqual });
@@ -1022,6 +1022,11 @@ impl WorldRenderer {
                 }
             }
         }
+        // chiacraft: the other renderers' pipelines a reload makes with these (`warm_ahead`).
+        for d in others {
+            descs.push(d);
+            extras.push(&[]);
+        }
         gpu.warm_pipelines_with(&descs, &extras, behind)
     }
 
@@ -1044,7 +1049,19 @@ impl WorldRenderer {
             }
         };
         let pt = rt.then(|| rt::pt_shader(assets)).flatten();
-        Some(Self::warm(gpu, &[&shader], Some(&shader), rt, pt.as_ref(), true))
+        // chiacraft: with it, what the other renderers make from the same pack at the reload
+        // (models, particles, weather, the sky and its passes): a held pack's swap made them one
+        // at a time on the main thread, 27 s on an M3 Max and ~51 s on the 5090 cold (11-29).
+        let models = super::entity_render::warm_shader(assets);
+        let particles = super::particles::warm_shader(assets);
+        let weather = super::weather::warm_shader(assets);
+        let sky = super::sky::warm_shader(assets);
+        let mut others = Vec::new();
+        others.extend(models.as_ref().map(super::entity_render::warm_descs).unwrap_or_default());
+        others.extend(particles.as_ref().map(super::particles::warm_descs).unwrap_or_default());
+        others.extend(weather.as_ref().map(super::weather::warm_descs).unwrap_or_default());
+        others.extend(sky.as_ref().map(super::sky::warm_descs).unwrap_or_default());
+        Some(Self::warm(gpu, &[&shader], Some(&shader), rt, pt.as_ref(), others, true))
     }
 
     /// The calm shaders' pipelines warmed behind (`calm_pending`, `warm`) made into their sets
@@ -1095,7 +1112,7 @@ impl WorldRenderer {
         crate::gpu_layout::set_rt_prelude(true);
         let made = world_shader(assets).map(|(s, _)| {
             let pt = rt::pt_shader(assets);
-            Self::warm(gpu, &[&s], Some(&s), true, pt.as_ref(), true)
+            Self::warm(gpu, &[&s], Some(&s), true, pt.as_ref(), Vec::new(), true)
         });
         crate::gpu_layout::set_rt_prelude(self.rt_compiled);
         match made {
@@ -1111,7 +1128,7 @@ impl WorldRenderer {
     fn warm_calm(&mut self, gpu: &mut dyn Backend, calm: [Option<Shader>; 2]) {
         let sets: Vec<&Shader> = calm.iter().flatten().collect();
         if !sets.is_empty() {
-            self.calm_ticket = Self::warm(gpu, &sets, None, false, None, true);
+            self.calm_ticket = Self::warm(gpu, &sets, None, false, None, Vec::new(), true);
         }
         self.calm_pending = calm;
         self.calm_since = std::time::Instant::now();
@@ -1856,7 +1873,7 @@ impl WorldRenderer {
         }
         let calm = Self::calm_shaders(assets);
         let pt = rt.then(|| rt::pt_shader(assets)).flatten();
-        let ticket = Self::warm(gpu, &[&shader], Some(&shader), rt, pt.as_ref(), behind);
+        let ticket = Self::warm(gpu, &[&shader], Some(&shader), rt, pt.as_ref(), Vec::new(), behind);
         let p = PendingReload { shader, slots, calm, rt, ground, ticket, started };
         if behind {
             log::info!("world shader compiling behind (traced {rt}, ground map {ground}), the one in use drawing meanwhile");

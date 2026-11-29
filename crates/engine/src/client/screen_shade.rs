@@ -44,18 +44,7 @@ impl ScreenShade {
             return;
         }
         let mut pipe = |label, fragment| {
-            gpu.create_pipeline(&PipelineDesc {
-                label,
-                shader,
-                vertex: "vs_clouds",
-                fragment: Some(fragment),
-                color: Some(Format::Rgba16Float),
-                depth: None,
-                blend: Blend::None,
-                cull_back: false,
-                topology: Topology::Triangles,
-                motion: false,
-            })
+            gpu.create_pipeline(&super::sky::half_float_pass(label, shader, fragment))
             .map_err(|e| e.0)
         };
         match (pipe("screen shade", "fs_screen_shade"), pipe("screen shade blur", "fs_screen_shade_blur")) {
