@@ -1293,7 +1293,11 @@ impl Running {
         if started.elapsed() > Duration::from_millis(100) {
             let mut parts = parts;
             parts.sort_by(|a, b| b.1.total_cmp(&a.1));
-            let list: Vec<String> = parts.iter().filter(|p| p.1 >= 5.0).map(|(n, ms)| format!("{n} {ms:.0}")).collect();
+            let list: Vec<String> = parts
+                .iter()
+                .filter(|p| p.1 >= 5.0)
+                .map(|(n, ms)| format!("{n} {ms:.0}"))
+                .collect();
             let (n, prep, build) = self.gpu.take_make_stats();
             log::info!(
                 "assets reload took {:.0} ms: {}; {n} pipelines made: shader modules {:.0} ms, driver {:.0} ms",
