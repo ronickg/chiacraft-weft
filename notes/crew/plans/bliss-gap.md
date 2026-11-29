@@ -1559,3 +1559,19 @@ fixed exposure 0.036, cloud day 0. Not the same: land past 16 chunks (Bliss DH, 
   Bliss's cauliflower edges, the same as at noon. **Ring loops fixed:** fbm 4 (3-octave fine erosion) removes them
   (rings_zoom). Now as made, 8bbc823b5 (`look_cloud_fbm` 0 keeps the one octave for A/Bs); shadercheck4 all ok. Cost:
   2 more noise3 per erosion read; read from the next look's frame times.
+- (11-29) **Slate grout fixed: sl5 cause, sl6 before/after** (sl6/sheets, posted). sl5's debug 17 (texel colour under white
+  light) read the slate right; 18 (colour x its own light, no shine) had dark grout, so the tan was the sun and its x10
+  highlight. Bliss's direct view: grout 46 with POM, 218 without. Its POM writes the shifted depth (all_solid.fsh
+  gl_FragDepth) and its shadow lookup moves out by clamp(dist/128, 0.05, 1) blocks (Shadows.glsl), so texels deeper than that
+  fall in the face's own shadow (the blotch is this test's edge). Ours: `base:mat_pom_deep` (pom_uv, read raw; off by default).
+  2 (cut from 0.6 of the offset) gives black grout (darkest 8%: 93 before, 48, Bliss 17); 1 (centred) barely moves it (89).
+  At depth 1 every sunlit face loses its sun (tile tops deeper than the offset), so it pairs with depth 0.2.
+  **Default decided (Manager):** mat_pom_depth 0.2 + mat_pom_deep 2, switched on in the commit that closes the seams (issue 3).
+  - **Row: slate tile brightness** (issue 5). Hue matches (tile Lab a/b: ours 2.1/18.5, Bliss 2.0/17.7); lightness doesn't
+    (L* 70.8 against 50.7; the floor 86.7 against 82.5). Over the wall, L p90 211 against 193 but p50 138 against 94: most of
+    the gap is Bliss's tiles losing part of their sun to the same POM shadow test (its direct view: tiles 210 with POM, 255
+    without), the rest our highlight (diffuse alone 154, about +40 with it). Next: both debug views at half exposure (the
+    tops clip at 0.036), then decide between a wider cut and a weaker highlight on slate.
+  - **Row: bloom halo along the grout** (Manager, sl6 zoom): with the grout black, our bloom spreads a warm glow over every
+    line; Bliss has none. Next: fix 2 at bloom 1 against 2, then our bloom's threshold and radius against Bliss's
+    (composite11).
