@@ -564,9 +564,37 @@ fn pt_own_cell(lp: vec3<i32>, world: vec3<f32>, ng: vec3<f32>) -> bool {
     return slanted && all(lp == c - vec3(0, 1, 0)) && world.y - f32(c.y) < 0.4;
 }
 
-fn pt_glow(world: vec3<f32>, ng: vec3<f32>, albedo: vec3<f32>) -> vec3<f32> {
+// `base:look_pt_emit_remix` (option 150, 0 as made): which texels glow under `look_pt_glow_remix`, as
+// the RTX Remix mod's (NVIDIAGameWorks/rtx-remix-minecraft at 7d2ba9f, Apache-2.0, read, no code
+// copied): a texel emits its colour times min(1, a / 254) where its `_s` alpha a is under 255
+// (LabPBR's emission), and nothing where it is 255 or the texture has no `_s`: "vanilla block
+// luminance does not become surface emission" (`LabPBRConverter.blitEmissive`, fallback 0 for the
+// block atlas; `BlockTextureManager.java:463-471`). As made (0) a light-giving block's whole face
+// glows by its texels' brightness (the lamps' list, `PT_GLOW_MASK`): the nave's glow lichen (light 7,
+// `_s` alpha 255 throughout, so dark in Remix) clipped to white squares (d123, debug 16 grey: traced).
+// The mod's own gains (lanterns x 2.5, `BuiltinEmission`) and the sea pickle's mask are the pack's to
+// carry in its `_s` alpha; the intensity stays `look_pt_glow_remix`'s (the mod's is 100,
+// `BASE_TERRAIN_EMISSION_INTENSITY`).
+const OPT_PT_EMIT_REMIX: u32 = 150u;
+// The emission factor of texture `layer` at `uv` under `look_pt_emit_remix` (0 none).
+fn pt_emit_remix_at(layer: u32, uv: vec2<f32>) -> f32 {
+    if layer == 0xffffffffu || layer * 3u + 2u >= arrayLength(&mat_map) {
+        return 0.0;
+    }
+    let si = mat_map[layer * 3u];
+    if si == 0xffffffffu {
+        return 0.0;
+    }
+    let a = round(textureSampleLevel(textures[si], nearest_mipped, uv, 0.0).a * 255.0);
+    return select(0.0, min(1.0, a / 254.0), a < 255.0);
+}
+
+fn pt_glow(world: vec3<f32>, ng: vec3<f32>, albedo: vec3<f32>, layer: u32, uv: vec2<f32>) -> vec3<f32> {
     let g = fantasy_opt(OPT_PT_GLOW);
     let remix = fantasy_opt(OPT_PT_GLOW_REMIX);
+    if remix > 0.0 && fantasy_opt(OPT_PT_EMIT_REMIX) > 0.5 {
+        return vec3(remix / exp2(clamp(fantasy_opt(OPT_REMIX_UNITS), -16.0, 16.0)) * pt_emit_remix_at(layer, uv) * pt.emissive);
+    }
     if (g <= 0.0 && remix <= 0.0) || pt_lights[1] == 0u {
         return vec3(0.0);
     }
@@ -1703,7 +1731,7 @@ fn cs_trace(@builtin(global_invocation_id) id: vec3<u32>) {
             var in2 = vec3(0.0);
             if b2.hit {
                 let b2_alb = pt_albedo(b2);
-                in2 = pt_lit(b2, l, pt_noise(px + vec2(61.0, 17.0)), d2, 0.3, 1u, pt_spread(max(dot(d2, b.n), 1e-3) / 3.14159265)) + b2_alb * pt_glow(b2.world, b2.n, b2_alb);
+                in2 = pt_lit(b2, l, pt_noise(px + vec2(61.0, 17.0)), d2, 0.3, 1u, pt_spread(max(dot(d2, b.n), 1e-3) / 3.14159265)) + b2_alb * pt_glow(b2.world, b2.n, b2_alb, b2.layer, b2.uv);
             } else {
                 in2 = pt_sky_miss(d2, b.world, b.rel);
             }
@@ -1713,7 +1741,7 @@ fn cs_trace(@builtin(global_invocation_id) id: vec3<u32>) {
         }
         // A glowing light block met gives its glow (row 7, `pt_glow`).
         let b_alb = pt_albedo(b);
-        bounce += b_alb * pt_glow(b.world, b.n, b_alb);
+        bounce += b_alb * pt_glow(b.world, b.n, b_alb, b.layer, b.uv);
         // Stage 2 step 2 (`core:pt_bounce_lights`, flags bit 0): the surface met is lit by the
         // lamps as the pixel is (`pt_block_direct`: its own shadow ray), in place of its lightmap's
         // block light; a lamp's own block met gives its glow. The wall a fire lights lights the floor.
@@ -1767,7 +1795,7 @@ fn cs_trace(@builtin(global_invocation_id) id: vec3<u32>) {
     // light has the albedo divided out and is blurred over the face, and a glow on a crystal's bright
     // texels came out spread over the whole block and gone (the storeroom's amethysts dark without
     // Ray Reconstruction, material-maps' mm13b, 11-28). It joins `under`, after the air, below.
-    let glow = pt_glow(h.world, ng, albedo);
+    let glow = pt_glow(h.world, ng, albedo, h.layer, h.uv);
     if pt.mode != 1u {
         diffuse += glow;
     }
@@ -1840,7 +1868,9 @@ fn cs_trace(@builtin(global_invocation_id) id: vec3<u32>) {
         if h.layer != 0xFFFFFFFFu {
             m28 = mat_sss_at(h.layer, h.uv, 0.0);
         }
-        pt_out[at] = vec4(select(select(vec3(0.0), vec3(1.0, 0.0, 1.0), gb_s.a > 0.0), m28.rgb, m28.a > 0.0), 1.0);
+        // (As the other views: w 0 and the third word's w 2, or the frame took it as light, d123.)
+        pt_out[at] = vec4(select(select(vec3(0.0), vec3(1.0, 0.0, 1.0), gb_s.a > 0.0), m28.rgb, m28.a > 0.0), 0.0);
+        pt_out[at + 2u] = vec4(0.0, 0.0, 0.0, 2.0);
         return;
     }
     var sss = select(0.0, gb_s.a, fantasy_opt(OPT_MAT_SSS) > 0.5);
