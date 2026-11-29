@@ -871,9 +871,9 @@ fn shade_soft(in: VOut, albedo_in: vec4<f32>, soft: f32) -> vec4<f32> {
 
 // `shade_soft` before the haze: the light on the surface and the placed lights' glow in the air
 // before it (distant terrain hazes it once for land and water alike, `lod_color`).
-// The uv `mat_normal` differentiates for the normal map's frame (`base:mat_seam_uv`): the face's running uv,
-// as every texture read here, or (0, as made) its per-block `fract`, which jumps a whole tile across a
-// block's edge inside a merged face and gave the pixels on that seam a wrong frame (dashes along it).
+// The uv `mat_normal` differentiates for the normal map's frame (`base:mat_seam_uv`): the face's own uv, as
+// every texture read here, or (0, as made) its `fract`, which wraps a whole tile in the helper lanes a 2x2
+// quad on the face's edge runs just past it, and gave those quads a wrong frame (dashes along block edges).
 fn mat_frame_uv(in: VOut) -> vec2<f32> {
     return select(fract(in.uv), in.uv, fantasy_opt(OPT_MAT_SEAM_UV) > 0.5);
 }

@@ -374,10 +374,11 @@ pub static MAT_POM_DEEP: Config<f32> = Config::named("mat_pom_deep");
 /// along the flat normal (Shadows.glsl, method only). 1 the face's normal, 0 the mapped one (as made; the
 /// default until a run shows it).
 pub static MAT_SHADOW_FLAT: Config<f32> = Config::named("mat_shadow_flat");
-/// The normal map's tangent frame from the face's running uv, not its per-block `fract` (the slate's dashed
-/// line along one block seam, pom-maps' slices 11-29): `mat_normal` takes the uv's screen derivatives, and
-/// across a block's edge inside a merged face `fract` jumps by a whole tile, so the pixels straddling the seam
-/// got a wrong frame and lit in dashes. Every other texture read here already differentiates the running uv.
+/// The normal map's tangent frame from the face's own uv, not its `fract` (the slate's dashed line along a
+/// block edge, pom-maps' slices 11-29): `mat_normal` takes the uv's screen derivatives, and a 2x2 quad on a
+/// face's edge runs its helper lanes a little past the face (uv just over 1 or under 0), where `fract` wraps a
+/// whole tile, so those quads got a wrong frame and lit in quad-sized dashes along the edge. Every other
+/// texture read here already differentiates the plain uv.
 /// 1 the running uv, 0 `fract` (as made; the default until a run shows it).
 pub static MAT_SEAM_UV: Config<f32> = Config::named("mat_seam_uv");
 /// The engine's map of the ground's height (`client::ground_map`), which the banks lie on: on with
