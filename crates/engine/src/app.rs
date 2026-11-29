@@ -1271,19 +1271,72 @@ impl Running {
     fn packs_changed(&mut self, shader: bool) {
         if shader && self.pack_skipped.is_some() {
             log::info!("shader pack chosen again after it was left out for a crash: tried again");
-            self.pack_skipped = None;
-            self.pack_marker_prev = None;
-            self.pack_marker = RtMarker::None;
-            self.skip_note = None;
-            let _ = std::fs::remove_file(self.settings.run_dir.join(PACK_MARKER));
-            crate::hud::LOOK_NOTE.store(self.pack_held as u8, std::sync::atomic::Ordering::Relaxed);
-            crate::packs::CHOSEN_OUT.store(self.pack_held, std::sync::atomic::Ordering::Relaxed);
-            self.hud.invalidate();
+            self.forget_pack_crash();
         }
         if shader {
             self.warm_pack_behind();
         }
         self.reload_requested = true;
+    }
+
+    /// chiacraft: a pack left out for a crash (`pack_crashed`) is wanted again: its marker goes,
+    /// and its next compile writes a new one.
+    fn forget_pack_crash(&mut self) {
+        self.pack_skipped = None;
+        self.pack_marker_prev = None;
+        self.pack_marker = RtMarker::None;
+        self.skip_note = None;
+        let _ = std::fs::remove_file(self.settings.run_dir.join(PACK_MARKER));
+        crate::hud::LOOK_NOTE.store(self.pack_held as u8, std::sync::atomic::Ordering::Relaxed);
+        crate::packs::CHOSEN_OUT.store(self.pack_held, std::sync::atomic::Ordering::Relaxed);
+        self.hud.invalidate();
+    }
+
+    /// chiacraft: "Recompile shaders" (Shader Packs): the way back from a wrong look (a bad kept
+    /// cache) or a pack left out after a crash. The crash marker goes, the kept pipelines are
+    /// dropped (`Backend::reset_pipeline_cache`), and the chosen pack's world set compiles again
+    /// behind: in a world the look in use stays, with the note, until `swap_held_pack` puts the
+    /// new one in; on the title it is the warm a world opening holds the pack for.
+    fn recompile_shaders(&mut self) {
+        log::info!("recompile shaders: the kept pipelines dropped, the chosen pack compiled again");
+        if self.pack_skipped.is_some() || self.pack_marker_prev.is_some() {
+            self.forget_pack_crash();
+        }
+        if let Some((t, ..)) = self.pack_warm.take() {
+            self.gpu.cancel_warm(t);
+        }
+        if let Some((t, _)) = self.world_warm.take() {
+            self.gpu.cancel_warm(t);
+        }
+        self.gpu.reset_pipeline_cache();
+        if self.game.is_none() {
+            if self.pack_held {
+                self.set_pack_held(false);
+            }
+            self.reload_requested = true;
+            return;
+        }
+        let behind = !crate::config::automated() || std::env::var_os("WEFT_COMPILE_BEHIND").is_some();
+        let Some(pack) = self.wanted_pack().filter(|_| behind) else {
+            self.reload_requested = true;
+            return;
+        };
+        let using = crate::packs::shader_pack_in_use();
+        crate::packs::set_shader_pack(Some(pack.clone()));
+        let warm = crate::client::world_render::WorldRenderer::warm_ahead(&mut *self.gpu, &self.assets);
+        crate::packs::set_shader_pack(using);
+        let Some(t) = warm else {
+            self.reload_requested = true;
+            return;
+        };
+        if matches!(self.pack_marker, RtMarker::Cleared) {
+            self.pack_marker = RtMarker::None;
+        }
+        // Not held: what is drawn now stays drawn until the swap (a held reload would make the
+        // engine's own world set on the main thread, from an empty cache).
+        self.pack_warm = Some((t, pack, Instant::now()));
+        crate::hud::LOOK_NOTE.store(1, std::sync::atomic::Ordering::Relaxed);
+        self.hud.invalidate();
     }
 
     /// chiacraft: a shader pack chosen in a world (turned on, or another one) is held back while
@@ -3328,6 +3381,9 @@ fn frame(r: &mut Running, opts: &Options, now: Instant) -> bool {
     {
         r.packs_pending = false;
         r.apply_settings();
+    }
+    if crate::packs::RECOMPILE.swap(false, std::sync::atomic::Ordering::Relaxed) {
+        r.recompile_shaders();
     }
     if r.input.pressed("core:reload") {
         r.reload_requested = true;

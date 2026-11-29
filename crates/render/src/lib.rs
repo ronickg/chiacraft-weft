@@ -807,6 +807,10 @@ pub trait Backend: Send {
     /// The batch `warm_pipelines_behind` gave `ticket` for starts no further pipeline (those it is
     /// at finish, and what they compiled is kept): it was for a shader no longer wanted.
     fn cancel_warm(&mut self, _ticket: u64) {}
+    /// chiacraft: forgets every compiled pipeline kept for this GPU (the cache in memory and its
+    /// file), so what is made or warmed next compiles from the shader again: the player's
+    /// "Recompile shaders" (a wrong look from a bad cache). Pipelines in use stay.
+    fn reset_pipeline_cache(&mut self) {}
     /// Compiles `desc` on another thread into the kept shaders (`BackendDesc::cache`), so that
     /// `create_compute` of it later takes no time: a phone's driver needs most of a minute over a
     /// big shader. Without a cache of its own a backend compiles nothing ahead.
