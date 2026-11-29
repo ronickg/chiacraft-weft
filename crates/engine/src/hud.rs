@@ -51,6 +51,9 @@ pub const TAG_CROSSHAIR: u32 = 2;
 /// (`Running::pack_crashed`), 3 ray tracing or 4 path tracing turned off after a crash compiling
 /// it (`Running::rt_marker_at_start`), 0 none.
 pub static LOOK_NOTE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+/// chiacraft: the compiling note's count (`Running::look_progress`): pipelines compiled in the
+/// high 32 bits, of how many in the low; 0 while not known.
+pub static LOOK_PROGRESS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 /// A status effect's icon in its frame (`data` the effect), fading its last ten seconds.
 pub const TAG_EFFECT: u32 = 3;
 const TAG_EDIT_GRID: u32 = 4;
@@ -274,6 +277,7 @@ pub struct Hud {
     helm_held: u64,
     by_face_placement: bool,
     look_note: u8,
+    look_progress: u64,
     /// Player overrides from `config/hud.txt` by element name.
     layout: rustc_hash::FxHashMap<String, Placement>,
     file: std::path::PathBuf,
@@ -493,10 +497,17 @@ impl Hud {
         let helm_held = pilot.map_or(0, |p| p.held);
         let by_face = client.is_some_and(|cl| cl.by_face_placement);
         let look_note = LOOK_NOTE.load(std::sync::atomic::Ordering::Relaxed);
-        if self.key == Some(key) && self.helm_held == helm_held && self.by_face_placement == by_face && self.look_note == look_note {
+        let look_progress = if look_note == 1 { LOOK_PROGRESS.load(std::sync::atomic::Ordering::Relaxed) } else { 0 };
+        if self.key == Some(key)
+            && self.helm_held == helm_held
+            && self.by_face_placement == by_face
+            && self.look_note == look_note
+            && self.look_progress == look_progress
+        {
             return false;
         }
         self.look_note = look_note;
+        self.look_progress = look_progress;
         self.key = Some(key);
         self.helm_held = helm_held;
         self.by_face_placement = by_face;
@@ -664,8 +675,15 @@ impl Hud {
                     4 => "hud.look_pt_skipped",
                     _ => "hud.look_compiling",
                 };
+                // chiacraft: with its count while it compiles (`LOOK_PROGRESS`): busy, not stuck.
+                let (done, total) = (look_progress >> 32, look_progress & 0xFFFF_FFFF);
+                let line = if look_note == 1 && total > 0 {
+                    text::Msg::new("hud.look_compiling_n", vec![Arg::Int(done as i64), Arg::Int(total as i64)]).text(lang)
+                } else {
+                    lang.get(key).to_string()
+                };
                 ui.container(Style::default().pad_xy(6.0, 2.0), |ui| {
-                    ui.text(text::plain(lang.get(key)), "label");
+                    ui.text(text::plain(&line), "label");
                 });
             }
             Part::LookCompiling => {}

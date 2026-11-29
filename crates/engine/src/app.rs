@@ -464,6 +464,8 @@ pub(crate) struct Running {
     /// chiacraft: the sets the last run crashed compiling (`diag::COMPILE_CRASH`: set, shaders),
     /// read once at start: only those are left out (`pack_crashed`, `rt_marker_at_start`).
     compile_crash: Vec<(String, String)>,
+    /// chiacraft: when the pack's compile behind last logged its count (`look_progress`).
+    progress_logged: Option<Instant>,
     /// chiacraft: tracing turned off for this run after such a crash: the note's value
     /// (`hud::LOOK_NOTE` 3 traced, 4 path traced), 0 none.
     rt_skipped: u8,
@@ -879,6 +881,7 @@ impl App {
             pack_marker_prev,
             compile_crash,
             rt_skipped: 0,
+            progress_logged: None,
             skip_note: None,
             hud_since: None,
             hud_quads: 0..0,
@@ -1474,6 +1477,35 @@ impl Running {
             1
         } else {
             0
+        }
+    }
+
+    /// chiacraft: the shader pack's compile behind, counted (`Backend::warm_progress`): into the
+    /// corner note (`hud::LOOK_PROGRESS`, "Shaders compiling 23/61") and the log every 30 s, so a
+    /// long cold compile (over 10 minutes on a 3060 Laptop, 11-29) reads as busy, not stuck. Call
+    /// each frame.
+    fn look_progress(&mut self) {
+        use std::sync::atomic::Ordering;
+        let ticket = self
+            .pack_warm
+            .as_ref()
+            .map(|w| w.0)
+            .or_else(|| self.world_warm.as_ref().filter(|w| w.1.is_some()).map(|w| w.0));
+        let progress = ticket.and_then(|t| self.gpu.warm_progress(t));
+        let packed = progress.map_or(0, |(done, total)| ((done as u64) << 32) | total as u64);
+        if crate::hud::LOOK_PROGRESS.swap(packed, Ordering::Relaxed) != packed {
+            self.hud.invalidate();
+        }
+        match progress {
+            Some((done, total)) => {
+                if self.progress_logged.is_none_or(|t| t.elapsed() >= Duration::from_secs(30)) {
+                    if self.progress_logged.is_some() {
+                        log::info!("pack compiling behind: {done} of {total} pipelines");
+                    }
+                    self.progress_logged = Some(Instant::now());
+                }
+            }
+            None => self.progress_logged = None,
         }
     }
 
@@ -3527,6 +3559,7 @@ fn frame(r: &mut Running, opts: &Options, now: Instant) -> bool {
     r.swap_held_pack();
     r.rt_marker();
     r.pack_marker();
+    r.look_progress();
     update_game(r, dt, now);
     r.entity_ticks(dt as f32);
     r.client_packets();
