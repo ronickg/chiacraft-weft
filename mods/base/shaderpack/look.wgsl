@@ -2452,11 +2452,13 @@ fn sun_on_body(rel: vec3<f32>, n: vec3<f32>, sky: f32) -> f32 {
     // (composite1, method only; ranked list #9): the map where it reaches, past it the lightmap's
     // (L - 0.8) x 25, and no sky-light gate under the map; ours had cut the sun on a body standing
     // under a sky light below 0.8 even where the map saw it lit.
+    // (The clouds' shadow asked once for both ways: see `soft_cloud_shadow_map`.)
+    let cs = cloud_shadow(rel);
     if land_from_sky() {
-        return mix(clamp((sky - 0.8) * 25.0, 0.0, 1.0), mapped.x, mapped.y) * cloud_shadow(rel);
+        return mix(clamp((sky - 0.8) * 25.0, 0.0, 1.0), mapped.x, mapped.y) * cs;
     }
     let guess = smoothstep(0.8, 1.0, sky);
-    return mix(guess, min(mapped.x, smoothstep(0.3, 0.8, sky)), mapped.y) * cloud_shadow(rel);
+    return mix(guess, min(mapped.x, smoothstep(0.3, 0.8, sky)), mapped.y) * cs;
 }
 
 // ---- the clouds' shadows (`scene.clouds`, the sky's cloud layer) ----
@@ -3059,6 +3061,13 @@ fn soft_cloud_shadow(rel: vec3<f32>) -> f32 {
     if land_from_sky() {
         return bc_shadow(rel);
     }
+    return soft_cloud_shadow_map(rel);
+}
+// (chiacraft, mac-shader-compile) The map's part of `soft_cloud_shadow` and `cloud_shadow`, for a
+// caller that has already taken the physical sky's branch (`bc_shadow`): Metal's compiler inlines
+// every call, so each branch asked again was one more copy of the cloud noise, three of them in the
+// fog's march where one could run, and its loop pass minutes on them at a cold start.
+fn soft_cloud_shadow_map(rel: vec3<f32>) -> f32 {
     let l = light_dir();
     if l.y < 0.03 {
         return 1.0;
@@ -3090,10 +3099,13 @@ fn cloud_shadow(rel: vec3<f32>) -> f32 {
     if land_from_sky() {
         return bc_shadow(rel);
     }
+    return cloud_shadow_map(rel);
+}
+fn cloud_shadow_map(rel: vec3<f32>) -> f32 {
     // In the HDR world the soft clouds' own shadow, where their map is (Bliss's cloud masses throw
     // shadow patches across the land; the blocky picture's matched nothing in the sky).
     if scene.frame.x > 0.5 && scene.cloud_shadow.x > 0.5 {
-        return soft_cloud_shadow(rel);
+        return soft_cloud_shadow_map(rel);
     }
     let c = scene.clouds;
     let l = light_dir();
@@ -4260,7 +4272,7 @@ fn fog_march_parts(dir: vec3<f32>, span: f32, jitter: f32, sun: vec3<f32>, sky_f
         if land_from_sky() {
             lit *= bc_shadow_of(dir * t, true);
         } else {
-            lit *= cloud_shadow(dir * t);
+            lit *= cloud_shadow_map(dir * t);
         }
         let d = bliss_fog_density(at) * open;
         // A storm's dust or blowing snow (ours: Bliss has none), in the same march, its own colour.
@@ -4427,6 +4439,7 @@ fn froxel_fog(c: vec3<f32>, rel: vec3<f32>, sky: f32) -> vec3<f32> {
     if deep > 0.0 {
         light = fog_light(dir);
     }
+    let bounce_sun = palette().sun;
     for (var i = 0; i < 4; i++) {
         let t = mix(a0, dist, (f32(i) + 0.5) / 4.0);
         let d = fog_density_with(scene.eye.xyz + dir * t, flo, banks);
@@ -4435,7 +4448,7 @@ fn froxel_fog(c: vec3<f32>, rel: vec3<f32>, sky: f32) -> vec3<f32> {
             let lit = sun_reaches(dir * t);
             let shade = mix(1.0, MIST_DEEP_SHADE, 1.0 - lit);
             let kept_i = exp(-d * stretch);
-            own += passed * (1.0 - kept_i) * (mix(light.sky * shade, light.sky, lit) + light.sun * lit + mist_bounce(d, lit) * shade);
+            own += passed * (1.0 - kept_i) * (mix(light.sky * shade, light.sky, lit) + light.sun * lit + mist_bounce(d, lit, bounce_sun) * shade);
             passed *= kept_i;
         }
     }
@@ -4525,7 +4538,7 @@ fn froxel_cell(dir: vec3<f32>, at: f32, floor: f32) -> vec4<f32> {
     // light in it less, so shafts and the hollows under the crowns show.
     let deep = clamp(fantasy_opt(OPT_MIST_DOMES), 0.0, 1.0);
     let shade = mix(1.0, MIST_DEEP_SHADE, deep * (1.0 - lit));
-    return vec4(mix(shaded_sky * shade, light.sky, lit) + light.sun * lit + mist_bounce(d, lit) * shade + lightning_glow_at(dir * at) * 0.6, d);
+    return vec4(mix(shaded_sky * shade, light.sky, lit) + light.sun * lit + mist_bounce(d, lit, palette().sun) * shade + lightning_glow_at(dir * at) * 0.6, d);
 }
 
 // Sunlight scattered many times in a dense mist (the HDR world): a thick bank glows all round like
@@ -4533,15 +4546,16 @@ fn froxel_cell(dir: vec3<f32>, at: f32, floor: f32) -> vec4<f32> {
 // scattering alone (forward-peaked) left the valley mist across the sun a dim brown-orange sheet
 // under green hills, where Bliss's is a bright gold sea (spot A's layer sheet, 11-06). Only where
 // the mist is dense (the valley layer, about 0.03 a block), so the thin haze up high stays clear.
-fn mist_bounce(d: f32, lit: f32) -> vec3<f32> {
+// `sun`: the palette's sun (`palette().sun`), read by the caller before its loop: palette()'s cache is a
+// store, and a store in a loop made Metal's compiler (LICM) take minutes over the world shader.
+fn mist_bounce(d: f32, lit: f32, sun: vec3<f32>) -> vec3<f32> {
     if scene.frame.x < 0.5 {
         return vec3(0.0);
     }
-    let p = palette();
     let warm = 1.0 - smoothstep(0.1, 0.65, scene.sun.y);
     let thick = smoothstep(0.003, 0.03, d);
     let tint = mix(vec3(1.0), vec3(1.0, 0.78, 0.5), warm);
-    return p.sun * tint * light_strength() * mix(lit, 1.0, 0.45) * thick * 0.16 * look_opt(OPT_FOG, 1.0);
+    return sun * tint * light_strength() * mix(lit, 1.0, 0.45) * thick * 0.16 * look_opt(OPT_FOG, 1.0);
 }
 
 // How much snow lies on a surface with normal `n` at `pos` (world) with `sky` light: on what
