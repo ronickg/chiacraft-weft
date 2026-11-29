@@ -27,6 +27,7 @@ pub struct Bench {
     probes: Vec<(&'static str, f64)>,
     /// chiacraft: `diag::TERRAIN_GPU_ALL` at the start, for the cubes the GPU made in the bench.
     gpu_cubes: u64,
+    gpu_columns: u64,
 }
 
 impl Bench {
@@ -47,6 +48,7 @@ impl Bench {
             calls: [0; 3],
             probes: Vec::new(),
             gpu_cubes: crate::diag::TERRAIN_GPU_ALL.load(std::sync::atomic::Ordering::Relaxed),
+            gpu_columns: crate::diag::TERRAIN_GPU_COLUMNS_ALL.load(std::sync::atomic::Ordering::Relaxed),
         }
     }
 
@@ -195,7 +197,10 @@ impl Bench {
                 .probes
                 .iter()
                 .find(|p| p.0 == "gen_cubes")
-                .map_or(String::new(), |p| format!(", {cubes} gpu cubes, {:.2} us each", p.1 * 1000.0 / cubes.max(1) as f64));
+                .map_or(String::new(), |p| {
+                    let columns = crate::diag::TERRAIN_GPU_COLUMNS_ALL.load(std::sync::atomic::Ordering::Relaxed) - self.gpu_columns;
+                    format!(", {cubes} gpu cubes in {columns} columns, {:.2} us each", p.1 * 1000.0 / cubes.max(1) as f64)
+                });
             format!(" | gpu probes ms: {}{per_cube}", p.join(", "))
         };
         let srv_avg = self.server.iter().map(|&s| s as f64).sum::<f64>() / self.server.len().max(1) as f64;

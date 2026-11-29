@@ -797,6 +797,9 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
         number("core:fullscreen", ck::BOOL, 0.0, 0.0, 1.0, 0.0),
         number("core:terrain_gpu", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
         number("core:terrain_check", ck::BOOL, 0.0, 0.0, 1.0, 0.0),
+        // chiacraft: GPU terrain works each cube column's columns out once per batch (on), or once
+        // per cube as Weft does (off): the same blocks, for A/B (`terrain_gpu`).
+        number("core:terrain_columns", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
         number("core:client_visibility", ck::INT, 0.0, 0.0, 2.0, 1.0),
         number("core:fov", ck::FLOAT, 70.0, 30.0, 110.0, 1.0),
         // How much sprinting, flying and speed widen the view, as vanilla's FOV effects.

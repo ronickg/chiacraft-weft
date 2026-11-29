@@ -234,6 +234,10 @@ pub mod terrain {
             /// the 25 corners caves measure from, after the job's own words.
             CUSTOM = 281,
             OUT = 2560,
+            /// chiacraft: a cube column's columns, worked out once for all its cubes in a batch
+            /// (`terrain.wgsl` `columns`): 256 heights, 256 biome | rule << 16, 256 cavern roofs,
+            /// 25 corner heights, the highest column.
+            COLUMN = 256 * 3 + 25 + 1,
         }
         /// Sizes of the shader's own arrays: the values of the fields at one column, and what an
         /// expression keeps on its stack.
