@@ -775,6 +775,10 @@ pub trait Backend: Send {
     /// shader pack's world shader took 40 s and more on Metal (MoltenVK) one pipeline at a time.
     /// Without a cache of its own a backend does nothing.
     fn warm_pipelines(&mut self, _descs: &[PipelineDesc]) {}
+    /// chiacraft: the next `warm_pipelines_behind` batches quiet (`Some`): on about a quarter of
+    /// the cores (2 at least), each thread starting with the hook (below-normal priority), for
+    /// warms while a world is played. `None`: as before. Where the backend can't, nothing.
+    fn set_warm_quiet(&mut self, _quiet: Option<fn()>) {}
     /// `warm_pipelines` on other threads: returns at once with a ticket for `warming` (a
     /// `create_pipeline` of one meanwhile compiles it alone, as without warming). Where the
     /// backend can't, the same as `warm_pipelines`.
