@@ -781,14 +781,19 @@ fn write_report(what: &str) {
         std::thread::available_parallelism().map_or(0, |n| n.get())
     ));
     compile_crumbs(&mut r, what, dir);
-    r.push_str(&format!("\nBacktrace:\n{}\n", std::backtrace::Backtrace::force_capture()));
-    r.push_str("\nLast log lines:\n");
+    let mut tail = String::from("\nLast log lines:\n");
     for line in crate::log::recent() {
-        r.push_str(&line);
-        r.push('\n');
+        tail.push_str(&line);
+        tail.push('\n');
     }
+    // chiacraft: written first without the backtrace, then again with it: capturing one in a
+    // signal handler faulted again on macOS and the process died with no report (the crash
+    // breadcrumb's proof run, 11-29); the lines above and the last log lines are what matter.
     let _ = std::fs::create_dir_all(dir);
     let path = dir.join(format!("crash-{}.txt", crate::log::now_stamp()));
+    let _ = std::fs::write(&path, format!("{r}\nBacktrace: (not captured yet)\n{tail}"));
+    r.push_str(&format!("\nBacktrace:\n{}\n", std::backtrace::Backtrace::force_capture()));
+    r.push_str(&tail);
     if std::fs::write(&path, r).is_ok() {
         log::error!("{what}; crash report saved to {}", path.display());
     }
