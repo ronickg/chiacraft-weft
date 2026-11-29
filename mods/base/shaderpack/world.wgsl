@@ -537,6 +537,14 @@ fn wall_foot(pos: vec3<f32>, n: vec3<f32>) -> f32 {
     return 1.0 - smoothstep(0.05, 0.3, d);
 }
 
+// (chiacraft, mac-shader-compile) `sun_shadow` again for the same normal, after `surface_light` has
+// asked it in `shade_soft_lit` (`mat_shine`, `rain_sun`): the memo's value, as `sun_shadow` returns it
+// there. Metal's and NVIDIA's compilers inline every call, and each `sun_shadow` was a whole copy of
+// the shadow chain though only the memo's branch could run.
+fn sun_shadow_again() -> f32 {
+    return SHADOW_MEMO.w * POM_SUN;
+}
+
 fn sun_shadow_once(in: VOut, n: vec3<f32>) -> f32 {
     SHADOW_SLIVER = wall_foot(in.pos, n);
     let s = sun_shadow_mapped_or_mask(in, n);
@@ -562,8 +570,12 @@ fn far_trees_shadow(in: VOut, n: vec3<f32>) -> f32 {
 
 // (Each of the near and the far shade is asked at one place, the clouds' shadow once: see
 // `sky_sun_mask_cs`. The same values as asking them in each branch.)
+// The clouds' shadow at this pixel's `in.rel` as the chain last asked it, for the debug views after
+// `surface_light` (7, 17) without a copy of their own.
+var<private> CLOUD_PX: f32 = 1.0;
 fn sun_shadow_mapped_or_mask(in: VOut, n: vec3<f32>) -> f32 {
     let cs = cloud_shadow(in.rel);
+    CLOUD_PX = cs;
     let reach = fantasy_opt(OPT_SHADOW_REACH);
     var past = 0.0;
     if reach > 0.0 {
@@ -1022,14 +1034,14 @@ fn shade_soft_lit(in: VOut, albedo_in: vec4<f32>, soft: f32) -> vec4<f32> {
         return vec4(clamp(scene.ground.x, 0.0, 1.0), clamp(scene.ground.y, 0.0, 1.0), clamp(scene.canopy.z, 0.0, 1.0), lit.a);
     }
     if debug == 7u {
-        return vec4(cloud_shadow(in.rel), select(0.0, 1.0, in.kind.y == 1u), SHADOW_DEBUG.x, lit.a);
+        return vec4(CLOUD_PX, select(0.0, 1.0, in.kind.y == 1u), SHADOW_DEBUG.x, lit.a);
     }
     // 17: the sun past the map's reach: r the sky light (`in.light.x`), g the mask it gives
     // (`sky_sun_mask`), b how far past the map this point is (0 inside, 1 the mask alone).
     if debug == 17u {
         let reach = fantasy_opt(OPT_SHADOW_REACH);
         let past = select(0.0, smoothstep(reach * 0.8, reach + 16.0, in.dist), reach > 0.0);
-        return vec4(in.light.x, sky_sun_mask(in), past, lit.a);
+        return vec4(in.light.x, sky_sun_mask_cs(in, CLOUD_PX), past, lit.a);
     }
     // Rain on the ground (`rain_on_ground`, look.wgsl: the path tracer's pixels take it too).
     let leafy = in.kind.z != 0u || in.kind.x == TINT_FOLIAGE;
@@ -1524,7 +1536,7 @@ fn mat_shine(in: VOut, m_in: Mat, n: vec3<f32>, albedo: vec3<f32>, light: vec3<f
     let f = mat_fresnel(m.f0, max(dot(v, h), 0.0));
     var out = vec3(0.0);
     if ndl > 0.0 && scene.sun.w > 0.0 {
-        let sun = palette().sun * light_strength() * sun_shadow(in, n);
+        let sun = palette().sun * light_strength() * sun_shadow_again();
         if look_opt(OPT_MAT_SUN_BLISS, 1.0) < 1.5 {
             // Bliss's sun on a mapped texel (`base:mat_sun_bliss` 1, default; specular.glsl's GGX and
             // LIGHTSOURCE_REFLECTION, composite1's call, method only): r = (1 - smoothness)^2 as ours, then
@@ -1616,7 +1628,7 @@ fn rain_sun(in: VOut, n: vec3<f32>) -> vec3<f32> {
     let d = a2 / (3.14159265 * dd * dd);
     let vis = 0.5 / max(ndl * sqrt(ndv * ndv * (1.0 - a2) + a2) + ndv * sqrt(ndl * ndl * (1.0 - a2) + a2), 1e-4);
     let f = 0.02 + 0.98 * pow(1.0 - max(dot(v, h), 0.0), 5.0);
-    let sun = palette().sun * light_strength() * sun_shadow(in, n);
+    let sun = palette().sun * light_strength() * sun_shadow_again();
     return min(d * vis, 60.0) * f * ndl * sun * smoothstep(0.0, 0.2, w);
 }
 
@@ -2525,7 +2537,8 @@ fn glass_lit(in: VOut, albedo: vec4<f32>, glass: bool) -> vec4<f32> {
             let refl = water_sky(true, normalize(vec3(r.x, max(r.y, 0.03), r.z))) * water_sky_gate(in.light.x);
             sky_seen = 0.0;
             let sh = shadow_at(in.rel, n);
-            let glint = bliss_water_glint(n, v, mix(1.0, sh.x, sh.y) * cloud_shadow(in.rel));
+            // (The clouds' shadow at `in.rel` as `shade_soft_lit`'s sun just asked it: `CLOUD_PX`.)
+            let glint = bliss_water_glint(n, v, mix(1.0, sh.x, sh.y) * CLOUD_PX);
             let a2 = 1.0 - (1.0 - a) * (1.0 - f);
             return vec4((l.rgb * a * (1.0 - f) + refl * f + glint) / max(a2, 1e-3), a2);
         }
@@ -2547,6 +2560,9 @@ fn translucent(in: VOut) -> vec4<f32> {
     var pre: vec3<f32>;
     var below = vec3(0.0);
     var a: f32;
+    // Behind a pane with the solid world's copy (below): what shows through it, before the pane.
+    var behind = vec3(0.0);
+    var glass_over = false;
     // (One copy of the glass's lighting for glass and `water_plain`'s water: two made the shader
     // much slower to compile.)
     let is_water = in.kind.x == TINT_WATER;
@@ -2574,24 +2590,29 @@ fn translucent(in: VOut) -> vec4<f32> {
             let px = vec2<i32>(in.clip.xy);
             let size = vec2<f32>(textureDimensions(textures[u32(scene.behind.x)]));
             let b = behind_at(in.clip.xy / size, size);
+            // (The fog and the haze each asked at one place, in the same order: once inlined, every
+            // call is a whole copy, and the haze is the shader's biggest.)
             var back = vec3(0.0);
+            var to = normalize(in.rel) * MIST_MARCH_FAR;
             if b.w > 0.0 {
                 back = textureLoad(textures[u32(scene.behind.x)], px, 0).rgb;
-                if one_fog_on() {
-                    back = one_fog(back, b.xyz);
-                }
+                to = b.xyz;
             } else {
                 back = sky_map_at(normalize(in.rel));
-                if one_fog_on() {
-                    back = one_fog(back, normalize(in.rel) * MIST_MARCH_FAR);
-                }
+            }
+            if one_fog_on() {
+                back = one_fog(back, to);
             }
             let hue = normalize(albedo.rgb + vec3(1e-4)) * 0.9 + 0.1;
-            let front = display(haze_lit(pre, in.rel, in.light.x));
-            return vec4(back * hue * (1.0 - a) + front * a, 1.0);
+            behind = back * hue * (1.0 - a);
+            glass_over = true;
         }
     }
-    return vec4(below + display(haze_lit(pre, in.rel, in.light.x)), a);
+    let front = display(haze_lit(pre, in.rel, in.light.x));
+    if glass_over {
+        return vec4(behind + front * a, 1.0);
+    }
+    return vec4(below + front, a);
 }
 
 @fragment
