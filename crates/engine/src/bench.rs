@@ -218,8 +218,10 @@ impl Bench {
             .zip(self.phases)
             .map(|(k, v)| format!("{k} {:.2}", v / self.server.len().max(1) as f64))
             .collect();
+        // chiacraft (weft-speed, 11-29): frames over 33 ms, the hitches a player feels.
+        let hitches = self.frames.iter().filter(|&&f| f > 33.0).count();
         format!(
-            "BENCH {} | {} frames, {:.0} fps, frame avg {avg:.2} p50 {:.2} p99 {:.2} max {:.2} ms | cpu ms: {} | gpu {gpu_total:.2} ms: {} | per frame: {:.0} draws in {:.0} commands, {:.0} pipeline binds{probes} | server avg {srv_avg:.2} max {srv_max:.2} ms ({}) | mods per tick: {} | {extra}",
+            "BENCH {} | {} frames, {:.0} fps, frame avg {avg:.2} p50 {:.2} p99 {:.2} max {:.2} ms, {hitches} over 33 ms | cpu ms: {} | gpu {gpu_total:.2} ms: {} | per frame: {:.0} draws in {:.0} commands, {:.0} pipeline binds{probes} | server avg {srv_avg:.2} max {srv_max:.2} ms ({}) | mods per tick: {} | {extra}",
             self.label,
             self.frames.len(),
             1000.0 / avg.max(1e-3),
