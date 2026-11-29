@@ -753,6 +753,27 @@ pub fn install_crash_handler(run_dir: &std::path::Path) {
     native::install();
 }
 
+/// chiacraft: a native fault's report, once per process: the first faulting thread writes it, and
+/// a fault on another thread meanwhile (two warm threads in one driver's compiler: the crash
+/// breadcrumb's run A2 on a Mac, 11-29) waits for it, up to 10 s, before the process ends.
+/// Without the wait the second fault ended the process at once: an empty `compile-crash.txt` and
+/// no report.
+#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+fn native_report(what: impl FnOnce() -> String) {
+    use std::sync::atomic::{AtomicU8, Ordering};
+    // 0 none yet, 1 being written, 2 written.
+    static STATE: AtomicU8 = AtomicU8::new(0);
+    if STATE.compare_exchange(0, 1, Ordering::AcqRel, Ordering::Acquire).is_ok() {
+        write_report(&what());
+        STATE.store(2, Ordering::Release);
+        return;
+    }
+    let start = std::time::Instant::now();
+    while STATE.load(Ordering::Acquire) == 1 && start.elapsed() < std::time::Duration::from_secs(10) {
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+}
+
 fn write_report(what: &str) {
     let Some(dir) = CRASH_DIR.get() else { return };
     let thread = std::thread::current()
@@ -913,8 +934,7 @@ mod native {
     }
 
     unsafe extern "system" fn filter(info: *const ExceptionPointers) -> i32 {
-        static ONCE: AtomicBool = AtomicBool::new(false);
-        if !ONCE.swap(true, Ordering::Relaxed) {
+        super::native_report(|| {
             let code = unsafe {
                 info.as_ref()
                     .and_then(|i| i.record.as_ref())
@@ -935,8 +955,8 @@ mod native {
                 let _ = std::fs::write(path, b"Vulkan access violation before the first frame\n");
             }
             let at = unsafe { info.as_ref() }.map_or(String::new(), where_);
-            super::write_report(&format!("{name} (code {code:#010x}){at}"));
-        }
+            format!("{name} (code {code:#010x}){at}")
+        });
         // Let Windows end the process as it would have.
         0
     }
@@ -953,7 +973,6 @@ mod native {
 /// breadcrumb need one there).
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod native {
-    use std::sync::atomic::{AtomicBool, Ordering};
 
     pub fn install() {
         // SAFETY: `sa_sigaction` holds a valid handler with the signature `SA_SIGINFO` asks for,
@@ -962,9 +981,10 @@ mod native {
             for sig in [libc::SIGSEGV, libc::SIGBUS, libc::SIGILL, libc::SIGFPE] {
                 let mut action: libc::sigaction = std::mem::zeroed();
                 action.sa_sigaction = handler as *const () as usize;
-                // Back to the default action on the first delivery, so the re-raise below ends
-                // the process instead of running this again.
-                action.sa_flags = libc::SA_SIGINFO | libc::SA_RESETHAND;
+                // chiacraft: not reset on the first delivery (`SA_RESETHAND`): a fault on another
+                // thread while the report is written comes here too and waits for it
+                // (`native_report`); the handler puts the default action back itself to re-raise.
+                action.sa_flags = libc::SA_SIGINFO;
                 libc::sigemptyset(&mut action.sa_mask);
                 libc::sigaction(sig, &action, std::ptr::null_mut());
             }
@@ -972,8 +992,7 @@ mod native {
     }
 
     extern "C" fn handler(sig: libc::c_int, _info: *mut libc::siginfo_t, _ctx: *mut libc::c_void) {
-        static ONCE: AtomicBool = AtomicBool::new(false);
-        if !ONCE.swap(true, Ordering::Relaxed) {
+        super::native_report(|| {
             let name = match sig {
                 libc::SIGSEGV => "segmentation fault",
                 libc::SIGBUS => "bus error",
@@ -981,8 +1000,8 @@ mod native {
                 libc::SIGFPE => "arithmetic exception",
                 _ => "native signal",
             };
-            super::write_report(&format!("{name} (signal {sig})"));
-        }
+            format!("{name} (signal {sig})")
+        });
         // SAFETY: restoring the default action and re-raising is the documented way to die from a
         // handler; async-signal-safe.
         unsafe {
