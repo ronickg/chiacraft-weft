@@ -3330,6 +3330,18 @@ impl Drop for VulkanBackend {
         for w in &self.warm_behind {
             w.2.store(true, std::sync::atomic::Ordering::Relaxed);
         }
+        // chiacraft: one pipeline of a shader pack's world shader compiled cold on MoltenVK for
+        // minutes, and a quit while one was warming (the first start's world shader, warmed ahead
+        // on the title) waited for it: the game closed minutes later (mmfix1, 11-29). After a short
+        // grace the device is left as it is to the process's end, its threads still using it.
+        let grace = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        while self.warm_behind.iter().any(|w| !w.1.is_finished()) && std::time::Instant::now() < grace {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        if self.warm_behind.iter().any(|w| !w.1.is_finished()) {
+            log::warn!("pipelines still compiling at exit: the GPU device is left to the process's end");
+            return;
+        }
         for (_, t, _) in std::mem::take(&mut self.warm_behind) {
             if let Ok(done) = t.join() {
                 self.finish_warm(done);
