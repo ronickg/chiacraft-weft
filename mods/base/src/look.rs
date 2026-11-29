@@ -380,6 +380,8 @@ pub static LOOK_MIST_CLOCK: Config<f32> = Config::named("look_mist_clock");
 pub static MAT_NORMALS: Config<f32> = Config::named("mat_normals");
 pub static MAT_SPECULAR: Config<f32> = Config::named("mat_specular");
 pub static MAT_POM: Config<f32> = Config::named("mat_pom");
+/// Down to 0.1 since 11-28: the Bliss reference runs with POM_DEPTH 0.05 (Ronald's settings), a 20th of a
+/// block, which is 0.2 here (sl2: our slate tiles stood out as deep steps where Bliss's read as bevels).
 pub static MAT_POM_DEPTH: Config<f32> = Config::named("mat_pom_depth");
 /// The maps at the path tracer's bounce and reflection hits too (RTX parity, 11-27), and the
 /// textures' own subsurface (LabPBR `_s` blue over 64: Remix's leaves, grass, ice).
@@ -631,7 +633,7 @@ pub fn register(r: &mut Registry) {
     crate::developer::page(r.config(&MAT_NORMALS).float(1.0, 0.0, 1.0));
     crate::developer::page(r.config(&MAT_SPECULAR).float(1.0, 0.0, 1.0));
     crate::developer::page(r.config(&MAT_POM).float(2.0, 0.0, 3.0));
-    crate::developer::page(r.config(&MAT_POM_DEPTH).float(1.0, 0.25, 2.0));
+    crate::developer::page(r.config(&MAT_POM_DEPTH).float(1.0, 0.1, 2.0));
     crate::developer::page(r.config(&MAT_PT_MAPS).float(1.0, 0.0, 1.0));
     crate::developer::page(r.config(&MAT_SSS).float(1.0, 0.0, 1.0));
     crate::developer::page(r.config(&MAT_POM_SHARP).float(1.0, 0.0, 2.0));
