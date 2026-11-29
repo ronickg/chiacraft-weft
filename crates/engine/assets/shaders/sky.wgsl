@@ -461,6 +461,15 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
         albedo = textureSampleLevel(textures[s.ids.x], nearest_clamp, uv, 0.0);
     }
     let c = sky_shade(s.ids.z, SkyPixel(dir, local, uv, albedo, vec4(s.color.rgb, 1.0), scene.params.z, scene.params.w));
-    let a = c.a * s.color.a * (1.0 - mist);
+    var a = c.a * s.color.a * (1.0 - mist);
+    // chiacraft (lod-ab, 11-28): a body's picture faded out before its quad's edge, round, from
+    // three quarters of the way out: vanilla's sun has a pale square glow to the very edge of its
+    // picture, and on base's leaned path (noon 55° up) that square's straight corner stood in
+    // the sky over the cherry grove. The picture's bright middle (its inner half) is untouched.
+    if s.ids.y == SKY_BODY {
+        let half = max(abs(s.uv.zw - s.uv.xy) * 0.5, vec2(1e-4));
+        let r = length((in.uv - (s.uv.xy + s.uv.zw) * 0.5) / half);
+        a *= 1.0 - smoothstep(0.75, 1.0, r);
+    }
     return vec4(c.rgb * a, select(a, 0.0, s.ids.w != 0u));
 }
