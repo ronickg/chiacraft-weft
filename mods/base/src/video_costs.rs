@@ -473,6 +473,11 @@ pub fn cost_cell(ui: &mut Ui, key: &'static str, get: fn() -> f64) {
                 return;
             }
         };
+        // A traced row measuring leaves out here (RTX off): "—" in place of the table's guess.
+        if !measured && crate::video::traced_measurable(key) == Some(false) {
+            t.set("video.base.cost.needs_rtx", &[]);
+            return;
+        }
         if ms < 0.005 {
             t.set("video.base.cost.none", &[]);
             return;
