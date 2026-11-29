@@ -193,6 +193,9 @@ pub struct DimTops {
     /// chiacraft (test only): an imported world's cubes (`saved_imported`): our scatter
     /// (impostor trees) was never put there, so its starts are not looked for.
     imported: bool,
+    /// chiacraft: no whole index at load and many run regions: the rebuild reads the runs itself,
+    /// a band of regions at a time (`request`), instead of `read_index` reading them all.
+    stream_runs: bool,
 }
 
 #[derive(Default)]
@@ -461,8 +464,17 @@ impl DimTops {
         let keep_running = Arc::new(());
         let alive = Arc::downgrade(&keep_running);
         let mut snapshot = DimTops { cubes: self.cubes.clone(), imported: self.imported, ..DimTops::default() };
+        let stream = std::mem::take(&mut self.stream_runs);
+        if stream {
+            snapshot.on_disk = self.on_disk.clone();
+            snapshot.lod_dir = self.lod_dir.clone();
+            snapshot.runtime = self.runtime.clone();
+            snapshot.biome_runtime = self.biome_runtime.clone();
+            snapshot.unreadable = self.unreadable.clone();
+            snapshot.resident = self.resident.clone();
+        }
         // chiacraft: cubes saved while their check ran (the game closed) are checked again; till
-        // then they count as they did before.
+        // then they count as they did before. (Streamed runs are checked when read near players.)
         for (col, list) in self.cubes.iter() {
             for (&y, tops) in list.iter().filter(|(_, t)| !t.checked) {
                 self.check(dim, seed, IVec3::new(col.x, y, col.y), tops.clone());
@@ -470,8 +482,37 @@ impl DimTops {
         }
         crate::background().spawn(move || {
             let snap = Snapshot::new(c, dim, seed, u32::MAX);
-            let cols: Vec<_> = snapshot.cubes.keys().copied().collect();
-            let mut refresh = FxHashSet::from_iter(cols.iter().copied());
+            // chiacraft (lod-ab, 11-29): the regions in bands, a row of regions each, low z first;
+            // with every run in memory already, one band of all. A streamed band's runs are read
+            // as it comes and let go once no band left needs them: scatter starts reach at most a
+            // region (their columns are worked out after the next row's starts are marked), and an
+            // imported world has none, so only its own row is in memory.
+            let mut all: FxHashSet<IVec2> = snapshot.cubes.keys().map(|&c| region(c)).collect();
+            all.extend(snapshot.on_disk.keys().copied());
+            let bands: Vec<Vec<IVec2>> = if stream {
+                let mut rows: BTreeMap<i32, Vec<IVec2>> = BTreeMap::new();
+                for r in all {
+                    rows.entry(r.y).or_default().push(r);
+                }
+                rows.into_values().collect()
+            } else {
+                vec![all.into_iter().collect()]
+            };
+            let table = snapshot.runtime.clone();
+            let runtime_id = move |w: u32| if table.is_empty() { w } else { table.get(w as usize).copied().unwrap_or(0) };
+            let cols_of = |t: &DimTops, band: &[IVec2]| -> Vec<IVec2> {
+                let mut out = Vec::new();
+                for &r in band {
+                    for i in 0..REGION * REGION {
+                        let col = r * REGION + IVec2::new(i % REGION, i / REGION);
+                        if t.cubes.contains_key(&col) {
+                            out.push(col);
+                        }
+                    }
+                }
+                out
+            };
+            let mut refresh = FxHashSet::default();
             let mut checked = FxHashSet::default();
             // chiacraft: each column's scatter starts and then its columns worked out on every core
             // (one thread took over 25 minutes for an imported world's 208,000 chunks), stored in
@@ -483,56 +524,106 @@ impl DimTops {
             let pool = crate::pool(&POOL, "lod rebuild", (crate::workers() / 2).max(1), true);
             pool.install(|| {
             let t0 = std::time::Instant::now();
-            let starts: Vec<Vec<Arc<Start>>> = cols
-                .par_iter()
-                .map(|&col| if alive.strong_count() == 0 || snapshot.imported { Vec::new() } else { Self::scatter(snap, col).collect() })
-                .collect();
-            if alive.strong_count() == 0 {
-                return;
-            }
-            let t_starts = t0.elapsed();
-            log::info!("saved LOD rebuild: {} chunk columns, scatter starts found in {:.1} s", cols.len(), t_starts.as_secs_f32());
-            let unique: Vec<Arc<Start>> = starts
-                .into_iter()
-                .flatten()
-                .filter(|start| checked.insert((start.feature, start.pos)))
-                .collect();
-            let edited: Vec<bool> = unique
-                .par_iter()
-                .map(|start| alive.strong_count() != 0 && snapshot.scatter_edited(snap, start))
-                .collect();
-            if alive.strong_count() == 0 {
-                return;
-            }
-            for (start, edited) in unique.iter().zip(edited) {
-                snapshot.mark_scatter(snap, start, edited, &mut refresh);
-            }
-            let t_scatter = t0.elapsed();
-            log::info!("saved LOD rebuild: {} scatter starts checked in {:.1} s", unique.len(), (t_scatter - t_starts).as_secs_f32());
-            let mut order: Vec<IVec2> = refresh.into_iter().collect();
-            order.sort_unstable_by_key(|p| (p.x, p.y));
-            // chiacraft (lod-ab, 11-29): worked out and applied a part at a time. Collected whole
-            // first, every chunk column's states stood beside the columns they made: the 411,610-chunk
-            // import (g3f) held 72 GB mid-rebuild. Applied in the same order, so the same result.
-            for part in order.chunks(REBUILD_PART) {
-                let states: Vec<_> = part
+            let (mut t_starts, mut t_scatter) = (std::time::Duration::ZERO, std::time::Duration::ZERO);
+            let (mut n_cols, mut n_starts, mut most) = (0usize, 0usize, 0usize);
+            // Scatter starts of a band's columns found and checked, their columns marked to work out.
+            let mut scatter = |snapshot: &mut DimTops, band: &[IVec2], refresh: &mut FxHashSet<IVec2>| -> bool {
+                let t = std::time::Instant::now();
+                let cols = cols_of(snapshot, band);
+                let starts: Vec<Vec<Arc<Start>>> = cols
                     .par_iter()
-                    .map(|&col| if alive.strong_count() == 0 { Vec::new() } else { snapshot.column_states(c, dim, seed, col) })
+                    .map(|&col| if alive.strong_count() == 0 || snapshot.imported { Vec::new() } else { Self::scatter(snap, col).collect() })
                     .collect();
                 if alive.strong_count() == 0 {
+                    return false;
+                }
+                t_starts += t.elapsed();
+                let t = std::time::Instant::now();
+                let unique: Vec<Arc<Start>> = starts
+                    .into_iter()
+                    .flatten()
+                    .filter(|start| checked.insert((start.feature, start.pos)))
+                    .collect();
+                let edited: Vec<bool> = unique
+                    .par_iter()
+                    .map(|start| alive.strong_count() != 0 && snapshot.scatter_edited(snap, start))
+                    .collect();
+                if alive.strong_count() == 0 {
+                    return false;
+                }
+                for (start, edited) in unique.iter().zip(edited) {
+                    snapshot.mark_scatter(snap, start, edited, refresh);
+                }
+                n_starts += unique.len();
+                t_scatter += t.elapsed();
+                true
+            };
+            for i in 0..bands.len() {
+                if stream {
+                    let (lo, hi) = if snapshot.imported { (i, i) } else { (i.saturating_sub(1), (i + 2).min(bands.len() - 1)) };
+                    let wanted: FxHashSet<IVec2> = bands[lo..=hi].iter().flatten().copied().collect();
+                    let going: Vec<IVec2> = snapshot.resident.iter().filter(|r| !wanted.contains(r)).copied().collect();
+                    if !going.is_empty() {
+                        let cubes = Arc::make_mut(&mut snapshot.cubes);
+                        for r in &going {
+                            for k in 0..REGION * REGION {
+                                cubes.remove(&(*r * REGION + IVec2::new(k % REGION, k / REGION)));
+                            }
+                            snapshot.resident.remove(r);
+                        }
+                    }
+                    let want: Vec<IVec2> = wanted.into_iter().collect();
+                    snapshot.load(&want, &runtime_id);
+                    snapshot.recheck_regions.clear();
+                    most = most.max(snapshot.cubes.values().map(|l| l.len()).sum());
+                }
+                if i == 0 && !scatter(&mut snapshot, &bands[0], &mut refresh) {
                     return;
                 }
+                if i + 1 < bands.len() && !scatter(&mut snapshot, &bands[i + 1], &mut refresh) {
+                    return;
+                }
+                let band: FxHashSet<IVec2> = bands[i].iter().copied().collect();
+                let own = cols_of(&snapshot, &bands[i]);
+                n_cols += own.len();
+                refresh.extend(own);
+                let mut order: Vec<IVec2> = refresh.iter().filter(|&&c| band.contains(&region(c))).copied().collect();
+                refresh.retain(|c| !band.contains(&region(*c)));
+                order.sort_unstable_by_key(|p| (p.x, p.y));
+                // chiacraft (lod-ab, 11-29): worked out and applied a part at a time. Collected whole
+                // first, every chunk column's states stood beside the columns they made: the 411,610-chunk
+                // import (g3f) held 72 GB mid-rebuild. Applied in the same order, so the same result.
+                for part in order.chunks(REBUILD_PART) {
+                    let states: Vec<_> = part
+                        .par_iter()
+                        .map(|&col| if alive.strong_count() == 0 { Vec::new() } else { snapshot.column_states(c, dim, seed, col) })
+                        .collect();
+                    if alive.strong_count() == 0 {
+                        return;
+                    }
+                    for s in states {
+                        snapshot.apply(s);
+                    }
+                    // The rebuild hands over its columns whole (`finish_rebuild` writes every region
+                    // and sends every column): what changed is not kept, one entry a column.
+                    snapshot.changed.clear();
+                    snapshot.index_dirty.clear();
+                }
+            }
+            // Columns marked outside every band (a start's blocks past the saved regions).
+            let mut order: Vec<IVec2> = refresh.into_iter().collect();
+            order.sort_unstable_by_key(|p| (p.x, p.y));
+            for part in order.chunks(REBUILD_PART) {
+                let states: Vec<_> = part.par_iter().map(|&col| snapshot.column_states(c, dim, seed, col)).collect();
                 for s in states {
                     snapshot.apply(s);
                 }
-                // The rebuild hands over its columns whole (`finish_rebuild` writes every region
-                // and sends every column): what changed is not kept, one entry a column.
                 snapshot.changed.clear();
                 snapshot.index_dirty.clear();
             }
             log::info!(
-                "saved LOD rebuild: {} chunk columns, {} scatter starts; starts {:.1} s, scatter {:.1} s, columns {:.1} s on {} threads",
-                cols.len(), unique.len(), t_starts.as_secs_f32(), (t_scatter - t_starts).as_secs_f32(), (t0.elapsed() - t_scatter).as_secs_f32(), rayon::current_num_threads()
+                "saved LOD rebuild: {} chunk columns in {} bands (at most {} cubes in memory), {} scatter starts; starts {:.1} s, scatter {:.1} s, all {:.1} s on {} threads",
+                n_cols, bands.len(), most, n_starts, t_starts.as_secs_f32(), t_scatter.as_secs_f32(), t0.elapsed().as_secs_f32(), rayon::current_num_threads()
             );
             let _ = done_tx.send(Rebuilt { columns: snapshot.columns, edited_scatter: snapshot.edited_scatter });
             });
@@ -1465,6 +1556,14 @@ impl DimTops {
         if !matches!(self.rebuild, Rebuild::Deferred) || self.try_index(dir) {
             return;
         }
+        // chiacraft (lod-ab, 11-29): many regions are left on disk; the rebuild reads them a band at
+        // a time and lets each go (`request`). Read whole, the 411,610-chunk import held its 9.9
+        // million cubes (about 55 GB) through the rebuild (g3g: 79.5 GB at its peak).
+        if self.on_disk.len() > READ_WHOLE_REGIONS {
+            self.stream_runs = true;
+            log::info!("saved LOD runs: {} regions, read a band at a time by the rebuild", self.on_disk.len());
+            return;
+        }
         // No whole index: every run region is read, and the first `request` works it out.
         let t0 = std::time::Instant::now();
         let all: Vec<IVec2> = self.on_disk.keys().copied().collect();
@@ -1518,6 +1617,9 @@ type IndexBody = (IVec2, Vec<u8>, u64, Vec<u8>, u64);
 /// chiacraft (lod-ab, 11-29): chunk columns a rebuild works out before applying them
 /// (`request`): a few hundred MB of states at most, not the whole world's.
 const REBUILD_PART: usize = 4096;
+/// chiacraft: up to this many run regions (each 32 by 32 chunk columns) a rebuild reads them all
+/// first, as before; more, a band at a time (`stream_runs`).
+const READ_WHOLE_REGIONS: usize = 16;
 
 /// chiacraft: the region of chunk column `col`.
 fn region(col: IVec2) -> IVec2 {
@@ -1810,6 +1912,22 @@ mod tests {
         let mut again = DimTops::read(&dir);
         again.read_index(&dir, &|s| s);
         assert!(again.cubes.contains_key(&IVec2::new(41, 0)));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Many run regions and no index: none read at load; the rebuild reads them a band at a time.
+    #[test]
+    fn many_regions_left_for_the_rebuild() {
+        let dir = temp("stream");
+        let mut t = DimTops::default();
+        for i in 0..=READ_WHOLE_REGIONS as i32 {
+            put(&mut t, IVec2::new(i * REGION, 0), 0, 7);
+        }
+        t.write(&dir, &mut |s| s);
+        let mut back = DimTops::read(&dir);
+        back.read_index(&dir, &|s| s);
+        assert!(back.stream_runs);
+        assert!(back.cubes.is_empty() && back.resident.is_empty());
         let _ = std::fs::remove_dir_all(&dir);
     }
 
