@@ -1240,7 +1240,7 @@ impl Running {
         }
         let marker = self.settings.run_dir.join(PACK_MARKER);
         let Ok(text) = std::fs::read_to_string(&marker) else { return false };
-        if text.trim() != pack_source_hash(dir) {
+        if text.trim() != pack_source_hash(dir, &*self.gpu) {
             return false;
         }
         log::warn!(
@@ -1335,7 +1335,7 @@ impl Running {
         self.pack_marker = match state {
             RtMarker::None if compiling.is_some() => {
                 let dir = compiling.unwrap_or_default();
-                if let Err(e) = std::fs::write(&path, pack_source_hash(&dir)) {
+                if let Err(e) = std::fs::write(&path, pack_source_hash(&dir, &*self.gpu)) {
                     log::warn!("{}: {e}", path.display());
                 }
                 RtMarker::Written(None)
@@ -3192,10 +3192,13 @@ const RT_MARKER: &str = "rt-compiling.marker";
 /// minute in use (`Running::pack_marker`), holding that shader's hash (`pack_source_hash`).
 const PACK_MARKER: &str = "pack-compiling.marker";
 
-/// The pack's world shader source as a hash (FNV-1a of `world.wgsl`, hex): a build that changes
-/// it is tried again after a crash (`Running::pack_crashed`).
-fn pack_source_hash(dir: &std::path::Path) -> String {
-    let bytes = std::fs::read(dir.join("world.wgsl")).unwrap_or_default();
+/// The pack's world shader source with the GPU and its driver, as a hash (FNV-1a of `world.wgsl`,
+/// the GPU's name and the driver's version number; hex): a build that changes the shader, or a
+/// driver update, tries the pack again after a crash (`Running::pack_crashed`).
+fn pack_source_hash(dir: &std::path::Path, gpu: &dyn weft_render::Backend) -> String {
+    let mut bytes = std::fs::read(dir.join("world.wgsl")).unwrap_or_default();
+    bytes.extend_from_slice(gpu.device_name().as_bytes());
+    bytes.extend_from_slice(&gpu.driver_version().to_le_bytes());
     let h = bytes
         .iter()
         .fold(0xcbf2_9ce4_8422_2325u64, |h, b| (h ^ *b as u64).wrapping_mul(0x0100_0000_01b3));
