@@ -1053,6 +1053,11 @@ fn shade_soft_lit(in: VOut, albedo_in: vec4<f32>, soft: f32) -> vec4<f32> {
     if debug == 1u || debug == 2u {
         return vec4(select(LIGHT_ALL - LIGHT_SUN, LIGHT_SUN, debug == 1u), lit.a);
     }
+    // 17: the texel's colour under white light of this pixel's brightness (is the albedo read right?);
+    // 18: the colour times this pixel's light alone, no shine, sheen or light through (slate grout, 11-29).
+    if debug == 17u || debug == 18u {
+        return vec4(select(albedo.rgb * dot(light, vec3(0.2126, 0.7152, 0.0722)), albedo.rgb * light, debug == 18u), lit.a);
+    }
     if debug == 15u || debug == 16u {
         let filtered = max(screen_shade_at(in.rel, true), 0.0);
         var first = max(screen_shade_at(in.rel, false), 0.0);

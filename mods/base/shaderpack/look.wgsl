@@ -243,6 +243,8 @@ const OPT_LEAF_LIGHT: u32 = 32u;
 // 15 and 16, Bliss's SSAO's stages (`screen_shade_at`, world faces only), each x8 of what it takes
 // away: 15 r the unfiltered half-size shade, g the filtered, b what the facing cap takes (1 - the
 // curve the lighting puts it through); 16 r this pixel's own taps worked out here, g the filtered.
+// 17 and 18 (world faces): the texel's colour under white light of the pixel's brightness, and the
+// colour times the pixel's light alone (no shine): where a texel's colour comes from.
 const OPT_DEBUG: u32 = 33u;
 // The HDR world's sky light by day in the upper sky's own hue, as Bliss's ambient (its sky averaged
 // between the horizon and the zenith, normalised: `deferred.vsh:121-151`), `base:look_sky_hue` read
