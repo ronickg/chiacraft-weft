@@ -8,6 +8,7 @@ pub mod account_screen;
 pub mod achievements;
 pub mod achievements_screen;
 pub mod bridge;
+pub mod capture;
 pub mod chain;
 pub mod did;
 pub mod mc_import;

@@ -509,6 +509,21 @@ pub unsafe extern "C" fn client_command(c: *mut abi::ClientCtx, op: u32, text: S
             op_::BENCH => r.bench = Some(crate::bench::Bench::new(&text, num.max(0.1) as f32)),
             op_::RESPAWN => r.handle(vec![Request::Respawn]),
             op_::RUN_COMMAND => return r.run_command(&text) as u64,
+            op_::CAPTURE => {
+                let mut w = text.split_whitespace();
+                match (w.next(), w.next()) {
+                    (Some("start"), Some(name)) => {
+                        let fps = w.next().and_then(|f| f.parse().ok());
+                        let run_dir = r.settings.run_dir.clone();
+                        return r.capture.start(&mut *r.gpu, &run_dir, name, fps) as u64;
+                    }
+                    (Some("stop"), _) => r.capture.stop(&mut *r.gpu),
+                    _ => {
+                        log::warn!("client_op::CAPTURE: '{text}' is not 'start <name> [fps]' or 'stop'");
+                        return 0;
+                    }
+                }
+            }
             op_::MENU_SORT => {
                 let Some(g) = r.game.as_mut().filter(|g| g.client.menu.is_some()) else { return 0 };
                 let slot = if num < 0.0 { u32::MAX } else { num as u32 };
