@@ -2086,6 +2086,9 @@ impl VulkanBackend {
                     .destroy_descriptor_set_layout(p.set_layout, None);
             }
         }
+        // chiacraft: on disk now, not at the next present: a driver that crashes compiling the
+        // next batch (NVIDIA's compiler on a fresh RTX 3070, 11-29) keeps what this one compiled.
+        self.save_pipeline_cache();
     }
 
     fn prepare_pipeline(&mut self, desc: &PipelineDesc, extra: &[Format]) -> Result<PreparedPipeline, Error> {
