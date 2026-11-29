@@ -2067,7 +2067,10 @@ fn shadow_in(m: mat4x4<f32>, info: vec4<f32>, round: f32, depth: f32, rel: vec3<
         var lit4 = vec4(0.0);
         for (var k = 0; k < rolled(4); k++) {
             let t = clamp(base + vec2(k % 2, k / 2), vec2(0), vec2(size - 1));
-            lit4[k] = select(0.0, 1.0, textureLoad(textures[index], t, 0).r <= ndc.z + bias);
+            // Each lane by select, not `lit4[k] =`: a store at a varying index is a local array in
+            // memory to Metal, and its compiler's LICM took minutes over every loop around shadow_at.
+            let v = select(0.0, 1.0, textureLoad(textures[index], t, 0).r <= ndc.z + bias);
+            lit4 = select(lit4, vec4(v), vec4(k) == vec4(0, 1, 2, 3));
         }
         let lit = mix(mix(lit4.x, lit4.y, f.x), mix(lit4.z, lit4.w, f.x), f.y);
         return vec2(lit, (1.0 - smoothstep(0.85, 0.97, reach)) * low);
