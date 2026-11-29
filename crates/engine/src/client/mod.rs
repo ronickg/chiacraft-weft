@@ -967,6 +967,9 @@ pub struct Client {
     /// its fog in caves and adds a cave fog; method only).
     dark_for: f32,
     cave: f32,
+    /// Bliss's noise texture for comparison runs only (`--bliss-noise <png>`, from a local
+    /// reference copy, never in git or shipped): tried once; its bindless index + 1, 0 none.
+    bliss_noise: (bool, f32),
     /// How wet the ground is where the player is, 0..1 (`weather_effects`, `Scene::canopy.y`).
     wet: f32,
     /// How far puddles have grown where the player is, 0..1 (`weather_effects`, `Scene::canopy.z`):
@@ -1387,6 +1390,7 @@ impl Client {
             eye_sky: 1.0,
             dark_for: 0.0,
             cave: 0.0,
+            bliss_noise: (false, 0.0),
             wet: 0.0,
             puddles: 0.0,
             snow_line: SNOW_LINE_NONE,
@@ -3815,6 +3819,36 @@ impl Client {
         self.weather_field(self.ticks() as f64).at_pos(pos)
     }
 
+    /// `Scene::cloud_shadow.w`: Bliss's noise texture's bindless index + 1 when a comparison run
+    /// passed `--bliss-noise <png>` (the pack's `base:look_bliss_noise` reads it); 0 without, or when
+    /// the file can't be read (one log line; the pack keeps its own noise). Test tooling only.
+    fn bliss_noise(&mut self, gpu: &mut dyn Backend) -> f32 {
+        if !self.bliss_noise.0 {
+            self.bliss_noise.0 = true;
+            if let Some(path) = crate::app::api::launch_options().get("bliss-noise") {
+                match crate::assets::decode_png_file(std::path::Path::new(path)) {
+                    Some((width, height, rgba)) => {
+                        let t = gpu.create_texture(
+                            &weft_render::TextureDesc {
+                                width,
+                                height,
+                                mips: 1,
+                                format: weft_render::Format::Rgba8Unorm,
+                                render_target: false,
+                            },
+                            "bliss noise (test)",
+                        );
+                        gpu.write_texture(t, 0, &rgba);
+                        self.bliss_noise.1 = gpu.texture_index(t) as f32 + 1.0;
+                        log::info!("bliss noise: {path} ({width}x{height}), for comparison runs");
+                    }
+                    None => log::warn!("bliss noise: can't read {path}; the pack keeps its own noise"),
+                }
+            }
+        }
+        self.bliss_noise.1
+    }
+
     /// Ticks the dimension ran by now, what entity effects end by.
     pub fn ticks(&self) -> u64 {
         self.world.ticks + self.since_time as u64
@@ -3927,7 +3961,12 @@ impl Client {
             cloud_moved: [0.0; 4],
             // On the real clock (`shaders::clock`): tests pin the shaders' time, and a fireball's
             // countdown and a shower's streaks stood still in their shots.
-            sky_event: [self.sky_event.0 as f32, self.sky_event.1, crate::shaders::clock() - self.sky_event.2, 0.0],
+            sky_event: [
+                self.sky_event.0 as f32,
+                self.sky_event.1,
+                crate::shaders::clock() - self.sky_event.2,
+                (self.smooth_time() % 2_400_000.0) as f32,
+            ],
             sky_landing: match self.sky_landing {
                 Some((at, when)) => (at - cam.pos)
                     .as_vec3()
@@ -4618,6 +4657,7 @@ impl Client {
         scene.sky_map = self.sky.sky_map.scene;
         scene.cloud_shadow = self.sky.cloud_shadow.scene;
         scene.cloud_shadow[2] = self.cave;
+        scene.cloud_shadow[3] = self.bliss_noise(gpu);
         gpu.mapped(scene_buf)[..size_of::<Scene>()].copy_from_slice(bytemuck::bytes_of(&scene));
         self.render
             .draw_translucent(&mut late, &cam, atmosphere.as_ref());
