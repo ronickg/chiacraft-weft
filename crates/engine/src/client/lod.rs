@@ -73,6 +73,9 @@ const MAX_MODEL_BOXES: usize = 6;
 const LOD_FADE: Duration = Duration::from_millis(250);
 /// Extra face records kept on the GPU when a tile leaves the selected tree (32 MiB).
 const SPARE_QUADS: usize = (32 << 20) / 16;
+/// chiacraft (lod-ab fast flight, 11-29): `make_room` keeps the far-tile budget under this
+/// share, so an upload never finds it full.
+const ROOM_SHARE: f64 = 0.85;
 /// After this far below the cave mouth the diffuse sky is gone.
 const CAVE_LIGHT_REACH: i32 = 15;
 
@@ -1562,6 +1565,8 @@ pub struct Lod {
     wanted_at: Option<LodView>,
     // Ordinary-view tiles protected from eviction, and where they were last seen.
     remembered: FxHashMap<TileKey, DVec3>,
+    /// chiacraft (lod-ab): spare tiles `make_room` let go, for the churn log.
+    room_freed: u64,
     /// Ready or pending tiles requested exclusively for a magnified view.
     zoom_only: FxHashSet<TileKey>,
     zooming: bool,
@@ -1646,6 +1651,7 @@ impl Lod {
             wanted: Vec::new(),
             wanted_at: None,
             remembered: FxHashMap::default(),
+            room_freed: 0,
             zoom_only: FxHashSet::default(),
             zooming: false,
             dirty: false,
@@ -2026,6 +2032,12 @@ impl Lod {
             if self.stale.contains(&key) || key.level < self.memory_min_level.min(self.max_level) {
                 continue;
             }
+            // chiacraft (lod-ab fast flight, 11-29): room first, from tiles nothing needs now.
+            match &result {
+                Ok(BuiltTile::Meshed(m)) => self.make_room(key, m.quads.len(), false, render),
+                Ok(BuiltTile::Far(..)) => self.make_room(key, 0, true, render),
+                Err(_) => {}
+            }
             let tile = match result {
                 Ok(BuiltTile::Meshed(m)) => {
                     if !render.upload_lod(gpu, textures, m.key, &m.quads, m.counts, m.y) {
@@ -2342,6 +2354,48 @@ impl Lod {
                 out.extend(fade.fine.iter().map(|&key| (key, detail)));
             }
         }
+    }
+
+    /// chiacraft (lod-ab fast flight, 11-29): before an upload, lets go of the tiles nothing
+    /// shows or fades now (spares kept for turning back, `remembered` ones included), the
+    /// longest unused first and the finest of those first, until the far-tile budget would be
+    /// under `ROOM_SHARE` with this tile in it. Upstream filled the budget with remembered tiles
+    /// (never trimmed at full detail) until an upload failed, then let go of every spare at once
+    /// or lowered the detail (`memory_pressure`): the whole-world import failed uploads at 12.58
+    /// million quads in every run, with holes until the tiles were made again. What is shown is
+    /// never let go, so the picture once settled is the same.
+    fn make_room(&mut self, key: TileKey, quads: usize, far: bool, render: &mut super::world_render::WorldRenderer) {
+        if render.lod_share_after(key, quads, far) <= ROOM_SHARE {
+            return;
+        }
+        let mut keep: FxHashSet<TileKey> = self.wanted.iter().chain(&self.frontier).copied().collect();
+        keep.insert(key);
+        for (&parent, fade) in &self.transitions {
+            keep.insert(parent);
+            keep.extend(&fade.fine);
+        }
+        let mut spare: Vec<(u64, u32, TileKey)> = self
+            .ready
+            .iter()
+            .filter(|(k, _)| !keep.contains(k))
+            .map(|(&k, t)| (t.last_used, k.level, k))
+            .collect();
+        spare.sort_unstable();
+        let mut freed = 0;
+        for (_, _, old) in spare {
+            if render.lod_share_after(key, quads, far) <= ROOM_SHARE {
+                break;
+            }
+            self.ready.remove(&old);
+            self.remembered.remove(&old);
+            if !self.pending.contains(&old) {
+                self.zoom_only.remove(&old);
+            }
+            render.remove_lod(old);
+            self.churn[6] += 1;
+            freed += 1;
+        }
+        self.room_freed += freed;
     }
 
     fn trim(&mut self, needed: &FxHashSet<TileKey>, render: &mut super::world_render::WorldRenderer) {
@@ -2856,7 +2910,7 @@ impl Lod {
             self.churn_logged = Some(Instant::now());
             let c = std::mem::take(&mut self.churn);
             log::info!(
-                "lod churn: asked {} new, {} stale, {} again after a drop; stale by columns {}, near {}, edits {}; dropped near {}, trimmed {}, memory {}, cache misses {}; wanted {}, ready {}, pending {}, stale {}, floor {}",
+                "lod churn: asked {} new, {} stale, {} again after a drop; stale by columns {}, near {}, edits {}; dropped near {}, trimmed {}, memory {}, cache misses {}; wanted {}, ready {}, pending {}, stale {}, floor {}; made room by letting {} spares go",
                 c[0],
                 c[1],
                 c[2],
@@ -2871,7 +2925,8 @@ impl Lod {
                 self.ready.len(),
                 self.pending.len(),
                 self.stale.len(),
-                self.memory_min_level
+                self.memory_min_level,
+                self.room_freed
             );
         }
         // chiacraft (lod-ab diagnostic, lu27: +1.2-1.6 GB with the merge on): what the merged
