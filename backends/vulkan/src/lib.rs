@@ -2095,6 +2095,15 @@ impl VulkanBackend {
         self.save_pipeline_cache();
     }
 
+    /// The kept pipeline cache's data, for a warm's thread caches to start from (none for an empty
+    /// batch).
+    fn pipeline_cache_seed(&self, pipelines: usize) -> Vec<u8> {
+        if pipelines == 0 {
+            return Vec::new();
+        }
+        unsafe { self.device.get_pipeline_cache_data(self.pipeline_cache) }.unwrap_or_default()
+    }
+
     fn prepare_pipeline(&mut self, desc: &PipelineDesc, extra: &[Format]) -> Result<PreparedPipeline, Error> {
         let vs = self.spirv(desc.shader, naga::ShaderStage::Vertex, desc.vertex)?;
         let fs = match desc.fragment {
@@ -2326,6 +2335,7 @@ fn warm_threads(n: usize) -> usize {
 fn warm_batch(
     device: &ash::Device,
     shared: vk::PipelineCache,
+    seed: &[u8],
     prepared: Vec<PreparedPipeline>,
     threads: usize,
     started: std::time::Instant,
@@ -2333,8 +2343,16 @@ fn warm_batch(
 ) -> WarmDone {
     let next = std::sync::atomic::AtomicUsize::new(0);
     let took = std::sync::Mutex::new(Vec::new());
+    // chiacraft: each thread's cache starts from the kept one's data (`seed`), else a warm never
+    // finds what is already compiled and recompiles all of it (11-29: a pack swap on the 5090
+    // compiled its 22 pipelines again for 276 s, on the main thread, after warming them behind).
     let own: Vec<vk::PipelineCache> = (0..threads.min(prepared.len()))
-        .filter_map(|_| unsafe { device.create_pipeline_cache(&Default::default(), None) }.ok())
+        .filter_map(|_| {
+            let info = vk::PipelineCacheCreateInfo::default().initial_data(seed);
+            unsafe { device.create_pipeline_cache(&info, None) }
+                .or_else(|_| unsafe { device.create_pipeline_cache(&Default::default(), None) })
+                .ok()
+        })
         .collect();
     let caches = if own.is_empty() && !prepared.is_empty() { vec![shared] } else { own.clone() };
     std::thread::scope(|scope| {
@@ -2688,7 +2706,8 @@ impl Backend for VulkanBackend {
         let prepared = self.prepare_warm(descs, extras);
         if !behind {
             let threads = warm_threads(prepared.len());
-            let done = warm_batch(&self.device, self.pipeline_cache, prepared, threads, started, None);
+            let seed = self.pipeline_cache_seed(prepared.len());
+            let done = warm_batch(&self.device, self.pipeline_cache, &seed, prepared, threads, started, None);
             self.finish_warm(done);
             return 0;
         }
@@ -2701,9 +2720,10 @@ impl Backend for VulkanBackend {
         let threads = warm_threads(prepared.len()).div_ceil(2);
         let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         let (device, flag) = (self.device.clone(), stop.clone());
+        let seed = self.pipeline_cache_seed(prepared.len());
         // Never the kept cache: the threads have caches of their own (else they share none, and
         // a pipeline made meanwhile compiles alone as before), merged into it by `warming`.
-        let t = std::thread::spawn(move || warm_batch(&device, vk::PipelineCache::null(), prepared, threads, started, Some(&flag)));
+        let t = std::thread::spawn(move || warm_batch(&device, vk::PipelineCache::null(), &seed, prepared, threads, started, Some(&flag)));
         self.warm_behind.push((ticket, t, stop));
         ticket
     }
