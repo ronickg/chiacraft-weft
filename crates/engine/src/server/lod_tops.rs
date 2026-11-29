@@ -857,7 +857,6 @@ impl DimTops {
     /// 60,000 chunks) the u32 size in front of it wrapped, so the next load lost every run
     /// without a word (lod-ab 11-27: a 208,000-chunk world came back with none).
     pub fn write(&mut self, dir: &Path, world_id: &mut impl FnMut(u32) -> u32) {
-        use rayon::prelude::*;
         if self.dirty.is_empty() {
             return;
         }
@@ -890,8 +889,19 @@ impl DimTops {
         if self.imported {
             let _ = std::fs::write(lod.join("imported"), b"");
         }
+        // chiacraft (lod-ab, 11-28): a few regions at a time, each batch built, compressed and
+        // written before the next is built. All of them at once held every region's uncompressed
+        // body together: the whole-world import (498 Minecraft regions, g3full) ran out of memory.
+        let dirty: Vec<IVec2> = dirty.into_iter().collect();
+        for batch in dirty.chunks(WRITE_BATCH) {
+            self.write_batch(&lod, batch, world_id);
+        }
+    }
+
+    fn write_batch(&mut self, lod: &Path, dirty: &[IVec2], world_id: &mut impl FnMut(u32) -> u32) {
+        use rayon::prelude::*;
         let mut bodies = Vec::with_capacity(dirty.len());
-        for &r in &dirty {
+        for &r in dirty {
             let mut b: Vec<u8> = MAGIC.to_vec();
             for i in 0..REGION * REGION {
                 let col = r * REGION + IVec2::new(i % REGION, i / REGION);
@@ -1437,6 +1447,8 @@ const INDEX_MAGIC: &[u8] = b"LIX3";
 /// blocks across it.
 const REGION: i32 = 32;
 const REGION_BLOCKS: i32 = REGION * 16;
+/// Run regions built and written together (`DimTops::write`): about the threads' worth.
+const WRITE_BATCH: usize = 8;
 
 /// chiacraft: the region of chunk column `col`.
 fn region(col: IVec2) -> IVec2 {
