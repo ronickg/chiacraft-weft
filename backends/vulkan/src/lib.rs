@@ -2412,6 +2412,7 @@ fn warm_batch(
                         log::info!("compiling #{i} {name} [{t}] behind");
                     }
                     weft_render::crumb::compiling(&name, p.tag.as_ref());
+                    weft_render::crumb::test_fault(&name, p.tag.as_ref());
                     let one = std::time::Instant::now();
                     let built = unsafe { build_pipeline(device, cache, p) };
                     weft_render::crumb::done();
@@ -2846,6 +2847,7 @@ impl Backend for VulkanBackend {
                     log::info!("compiling {label} [{t}] ahead");
                 }
                 weft_render::crumb::compiling(&label, tag.as_ref());
+                weft_render::crumb::test_fault(&label, tag.as_ref());
                 let made = device.create_compute_pipelines(cache, &[info], None);
                 weft_render::crumb::done();
                 match made {
