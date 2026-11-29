@@ -871,6 +871,13 @@ fn shade_soft(in: VOut, albedo_in: vec4<f32>, soft: f32) -> vec4<f32> {
 
 // `shade_soft` before the haze: the light on the surface and the placed lights' glow in the air
 // before it (distant terrain hazes it once for land and water alike, `lod_color`).
+// The uv `mat_normal` differentiates for the normal map's frame (`base:mat_seam_uv`): the face's running uv,
+// as every texture read here, or (0, as made) its per-block `fract`, which jumps a whole tile across a
+// block's edge inside a merged face and gave the pixels on that seam a wrong frame (dashes along it).
+fn mat_frame_uv(in: VOut) -> vec2<f32> {
+    return select(fract(in.uv), in.uv, fantasy_opt(OPT_MAT_SEAM_UV) > 0.5);
+}
+
 fn shade_soft_lit(in: VOut, albedo_in: vec4<f32>, soft: f32) -> vec4<f32> {
     let n0 = normalize(mix(normalize(in.normal), vec3(0.0, 1.0, 0.0), soft * 0.5));
     // A texture's material maps (LabPBR `_s`/`_n`, the showcase blocks': polished stone, glazed
@@ -878,7 +885,7 @@ fn shade_soft_lit(in: VOut, albedo_in: vec4<f32>, soft: f32) -> vec4<f32> {
     // metal loses its own diffuse light to the sun's highlight and the sky's reflection. Textures
     // without maps are as before.
     let mat = shade_mat(in, albedo_in.rgb);
-    let n = mat_normal(mat, n0, in.rel, fract(in.uv));
+    let n = mat_normal(mat, n0, in.rel, mat_frame_uv(in));
     let dnx = dpdx(n);
     let dny = dpdy(n);
     MAT_NVAR = min(0.5 * (dot(dnx, dnx) + dot(dny, dny)), 0.18);
@@ -2300,7 +2307,7 @@ fn gbuffer(in: VOut, albedo: vec4<f32>) -> GbOut {
         return GbOut(vec4(paint, glow), vec4(normalize(in.normal), 1.0), vec4(0.0));
     }
     let m = shade_mat(in, albedo.rgb);
-    let n = mat_normal(m, normalize(in.normal), in.rel, fract(in.uv));
+    let n = mat_normal(m, normalize(in.normal), in.rel, mat_frame_uv(in));
     let metal = m.metal > 0.5;
     // No maps, no shine (as the world's pass, which adds `mat_shine` only with them): F0 0.
     let f0 = select(select(m.f0, paint, metal), vec3(0.0), !m.has);

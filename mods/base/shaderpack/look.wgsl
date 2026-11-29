@@ -3932,6 +3932,9 @@ const OPT_MAT_POM_DEEP: u32 = 131u;
 // The sun's map asked off the face's own normal (`base:mat_shadow_flat`, read raw: 1 on, 0 the mapped normal,
 // the default until a run shows it; `surface_light`).
 const OPT_MAT_SHADOW_FLAT: u32 = 132u;
+// The normal map's frame from the running uv, not `fract` (`base:mat_seam_uv`, read raw: 1 on, 0 off, the
+// default until a run shows it; `mat_frame_uv`).
+const OPT_MAT_SEAM_UV: u32 = 133u;
 fn bliss_noise_on() -> bool {
     return scene.cloud_shadow.w > 0.5 && look_opt(OPT_BLISS_NOISE, 0.0) > 0.5;
 }
