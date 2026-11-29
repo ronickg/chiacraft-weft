@@ -55,7 +55,14 @@ pub fn shader_dir(run_dir: &Path) -> PathBuf {
 pub fn enabled(run_dir: &Path, ids: &[String]) -> Vec<PathBuf> {
     ids.iter()
         .map(|id| resource_dir(run_dir).join(id))
-        .filter(|p| p.is_dir())
+        .filter(|p| {
+            // chiacraft (lod-ab, 11-28): a named pack with no folder was dropped silently (Weft bug).
+            let found = p.is_dir();
+            if !found {
+                log::warn!("resource pack not found, skipped: {}", p.display());
+            }
+            found
+        })
         .collect()
 }
 
