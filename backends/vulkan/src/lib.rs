@@ -136,6 +136,14 @@ pub struct VulkanBackend {
     /// The cache started from nothing: its size is written as `clean_size` with each save.
     cache_fresh: bool,
     cache_dirty: bool,
+    /// chiacraft: a warm's thread caches start from the kept cache's data (`pipeline_cache_seed`).
+    /// Not on MoltenVK: its cache holds only MSL text, and reading cache data compiles every
+    /// entry's Metal library at `vkCreatePipelineCache`, one after another on the thread making
+    /// the caches, so seeding N thread caches compiled the whole kept cache N times before any
+    /// pipeline started (a batch with 0.1 s of compiling took 3.1 s, one with 0.2 s took 77 s,
+    /// 11-29). Apple's own cache keeps the compiled code, so an empty thread cache recompiles
+    /// nothing either.
+    seed_warm_caches: bool,
     /// chiacraft: caches `reset_pipeline_cache` replaced, still possibly read by a compile
     /// thread: destroyed with the device.
     retired_caches: Vec<vk::PipelineCache>,
@@ -527,6 +535,7 @@ impl VulkanBackend {
                 text(driver.driver_info_as_c_str()),
                 driver.driver_id
             );
+            let seed_warm_caches = driver.driver_id != vk::DriverId::MOLTENVK;
             let images = indexing
                 .max_per_stage_descriptor_update_after_bind_sampled_images
                 .min(indexing.max_descriptor_set_update_after_bind_sampled_images);
@@ -847,6 +856,7 @@ impl VulkanBackend {
                 cache_file,
                 cache_fresh,
                 cache_dirty: false,
+                seed_warm_caches,
                 retired_caches: Vec::new(),
                 compile_threads: Vec::new(),
                 warm_behind: Vec::new(),
@@ -2102,9 +2112,9 @@ impl VulkanBackend {
     }
 
     /// The kept pipeline cache's data, for a warm's thread caches to start from (none for an empty
-    /// batch).
+    /// batch, or on MoltenVK: `seed_warm_caches`).
     fn pipeline_cache_seed(&self, pipelines: usize) -> Vec<u8> {
-        if pipelines == 0 {
+        if pipelines == 0 || !self.seed_warm_caches {
             return Vec::new();
         }
         unsafe { self.device.get_pipeline_cache_data(self.pipeline_cache) }.unwrap_or_default()

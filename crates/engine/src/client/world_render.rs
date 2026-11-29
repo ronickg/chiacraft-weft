@@ -1035,6 +1035,12 @@ impl WorldRenderer {
             descs.push(d);
             extras.push(&[]);
         }
+        // chiacraft: compiled in `warm_order`'s order (the backend's threads take them in turn).
+        let mut slots: Vec<Option<(PipelineDesc, &[Format])>> = descs.into_iter().zip(extras).map(Some).collect();
+        let (descs, extras): (Vec<PipelineDesc>, Vec<&[Format]>) = warm_order(slots.iter().flatten().map(|(d, _)| d))
+            .into_iter()
+            .filter_map(|i| slots[i].take())
+            .unzip();
         gpu.warm_pipelines_with(&descs, &extras, behind)
     }
 
@@ -3957,5 +3963,48 @@ mod indirect_count_tests {
                 assert!(end <= all, "{per_bucket:?}: a group draws past the buffer ({end} > {all})");
             }
         }
+    }
+}
+
+/// chiacraft: the order a warm's pipelines compile in, as indices into `descs`: each fragment's
+/// first pipeline before any other pipeline with the same fragment (same shader, same entry), the
+/// slowest kinds first (`warm_rank`), then those others. A driver compiles a fragment shader once
+/// and a second pipeline with it waits for that compile, holding one of the warm's threads (the
+/// 5090 and the Mac alike: each vs_face/vs_quad pair ended at the same instant, 11-29). In the
+/// order they were asked for, half the threads waited on the first wave and the slowest fragment
+/// started late: the pack's world set took 333 s on the 5090's 8 threads, ~220 s in this order
+/// (modelled from that run's times); its calm sets 586 s, ~342 s; the Mac's (7 threads) 28.9 s,
+/// 23.7 s, the slowest pipeline's own time. The same pipelines, only compiled in another order.
+fn warm_order<'a>(descs: impl Iterator<Item = &'a PipelineDesc<'a>>) -> Vec<usize> {
+    let mut seen = std::collections::HashSet::new();
+    let (mut first, mut again) = (Vec::new(), Vec::new());
+    for (i, d) in descs.enumerate() {
+        let entry = d.fragment.map_or((false, d.vertex), |f| (true, f));
+        if seen.insert((d.shader as *const Shader, entry)) {
+            first.push((warm_rank(d.fragment), i));
+        } else {
+            again.push(i);
+        }
+    }
+    first.sort_by_key(|&(rank, _)| rank);
+    first.into_iter().map(|(_, i)| i).chain(again).collect()
+}
+
+/// chiacraft: how early a world pipeline is compiled in a warm (`warm_order`), slowest kinds
+/// first, by its fragment entry. From the pack's cold compiles (11-29): on the 5090 the
+/// translucent ones ~190-200 s, the glass layers ~145 s, opaque and cutout ~120-130 s, the
+/// distant terrain ~75 s; on the Mac the translucent ones ~23 s and everything else 1.5-4.5 s.
+/// Shadows and depth-only ones are small. Other renderers' and traced pipelines go in between.
+fn warm_rank(fragment: Option<&str>) -> u8 {
+    match fragment {
+        Some("fs_translucent" | "fs_translucent_fade") => 0,
+        Some("fs_layers") => 1,
+        Some("fs_opaque" | "fs_opaque_fade") => 2,
+        Some("fs_cutout" | "fs_cutout_fade") => 3,
+        Some("fs_forest") => 4,
+        Some(f) if f.contains("shadow") => 7,
+        Some(f) if f.starts_with("fs_lod") => 5,
+        Some(_) => 6,
+        None => 8,
     }
 }
