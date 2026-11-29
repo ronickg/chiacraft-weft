@@ -190,4 +190,24 @@ See section 5 for the before/after tables once measured.
 
 ## 5. Before/after
 
-(filled in as runs come back)
+5090, cold (every run salted with `WEFT_SPIRV_SALT`, so the driver cache can't help), back to back
+in one `alone` hold, testkit PASS for all three. Dev 1dd5eb332 + salt vs this branch at 1bf01debb
+(run folders: chiacraft-archive/images/shader-compile/2026-11-29/scQ1A, scQ1B, scQ1G).
+
+| Run | Pack world set behind (47 pipelines) | Calm sets (38) | Peak commit / ceiling | Starts held |
+|---|---|---|---|---|
+| dev (A) | 31.0 s (222.1 s of compiling) | 31.6 s | 5.6 GB private (sampler) | n/a |
+| branch (B) | 26.8 s (193.3 s), -14% | 25.8 s, -18% | 6.3 GB / 39.4 GB | 0 |
+| branch, `WEFT_COMPILE_MEMORY_GB=3` (G) | 48.0 s | 57.7 s | 2.2 / 4.1 / 3.4 / 4.3 GB under 3.9-6.4 GB | 23 / 6 / 12 / 22 |
+
+- The gate's guess (4 KB per inlined expression) puts fs_translucent and fs_translucent_fade at
+  ~1.8 GB each and fs_lod at ~1.2 GB; on the 5090's driver the real cost came out at ~0.45 GB a
+  compile ((6.3 - ~2.7 base) / 8), so the guess is 2-4x safe there. The 3060 laptop's old pack
+  measured ~4 KB, which is why it stays: a small machine is the one it protects.
+- The 3 GB run held every big compile and never went over 4.3 GB; it logged lines like "compile
+  held for memory: vs_face/fs_translucent_fade, 30 s (4 compiling)" and finished every warm.
+- Picture: A and G shot at the same spot and hour are the same picture (only a sheep moved). B's
+  camera ended up elsewhere at spawn, so its pair says nothing either way. No shader source
+  changes in this merge (order and gate only).
+- Path tracing P1 (pathtrace.wgsl, 1.54 M -> 0.93 M inlined expressions) still needs its own
+  cold pair (`sc_pair_pt.sh`).
