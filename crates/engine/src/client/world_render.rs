@@ -1929,13 +1929,15 @@ impl WorldRenderer {
         self.ground_compiled = ground;
         crate::gpu_layout::set_ground_prelude(ground);
         let started = std::time::Instant::now();
-        let (shader, slots) = match world_shader(assets) {
+        let composed = match world_shader(assets) {
             Ok(s) => s,
             Err(e) => {
                 log::error!("world shader: {}", e.0);
                 return;
             }
         };
+        let (shader, slots) = composed;
+        let compose_ms = started.elapsed().as_secs_f32() * 1000.0;
         // The calm variants still warming are the shader being replaced's: stopped, so they don't
         // take the threads from this one (mm7: two such batches ran on through the traced switch).
         // Not made later either (`finish_calm` would compile what was left on the main thread):
@@ -1950,6 +1952,10 @@ impl WorldRenderer {
         }
         let calm = Self::calm_shaders(assets);
         let pt = rt.then(|| rt::pt_shader(assets)).flatten();
+        log::info!(
+            "world shader composed in {compose_ms:.0} ms, calm and traced ones {:.0} ms",
+            started.elapsed().as_secs_f32() * 1000.0 - compose_ms
+        );
         let ticket = if self.skip_warm && !behind && !rt {
             0
         } else {
@@ -2013,10 +2019,10 @@ impl WorldRenderer {
                 }
                 if rt {
                     self.pt_pipes = rt::pt_pipelines(gpu, assets);
-                    if let Ok((s, _)) = world_shader(assets) {
-                        self.gb_pipes = rt::gb_pipelines(gpu, &s);
-                        self.pre_pipes = rt::pre_pipelines(gpu, &s);
-                    }
+                    // chiacraft: the shader just made the pipelines from (composing it again
+                    // gives the same; each compose of a pack's world shader is a big naga parse).
+                    self.gb_pipes = rt::gb_pipelines(gpu, &shader);
+                    self.pre_pipes = rt::pre_pipelines(gpu, &shader);
                 }
                 for p in self
                     .shadow_pipes
@@ -2033,21 +2039,22 @@ impl WorldRenderer {
                 {
                     gpu.destroy_pipeline(p);
                 }
-                if let Ok((s, _)) = world_shader(assets) {
-                    self.fade_pipes = Self::fade_pipelines(gpu, &s);
-                    self.lod_open_pipe = Self::lod_open_pipeline(gpu, &s, "fs_lod_open");
-                    self.lod_end_pipe = Self::lod_open_pipeline(gpu, &s, "fs_lod_end");
-                    self.cutout_split = Self::cutout_split_pipelines(gpu, &s);
-                    self.shadow_pipes = Self::shadow_pipelines(gpu, &s);
-                    self.lod_shadow_pipe = Self::lod_shadow_pipeline(gpu, &s, self.shadow_pipes.is_some());
-                    self.forest_shadow_pipe = Self::forest_shadow_pipeline(gpu, &s, self.shadow_pipes.is_some());
+                {
+                    let s = &shader;
+                    self.fade_pipes = Self::fade_pipelines(gpu, s);
+                    self.lod_open_pipe = Self::lod_open_pipeline(gpu, s, "fs_lod_open");
+                    self.lod_end_pipe = Self::lod_open_pipeline(gpu, s, "fs_lod_end");
+                    self.cutout_split = Self::cutout_split_pipelines(gpu, s);
+                    self.shadow_pipes = Self::shadow_pipelines(gpu, s);
+                    self.lod_shadow_pipe = Self::lod_shadow_pipeline(gpu, s, self.shadow_pipes.is_some());
+                    self.forest_shadow_pipe = Self::forest_shadow_pipeline(gpu, s, self.shadow_pipes.is_some());
                     for p in self.lod_extra.take().into_iter().flatten() {
                         gpu.destroy_pipeline(p);
                     }
-                    let engine = Self::lod_engine_shader(&s, assets);
-                    self.lod_extra = Self::lod_extra_pipelines(gpu, engine.as_ref().unwrap_or(&s));
-                    self.far_lod.reload(gpu, engine.as_ref().unwrap_or(&s));
-                    self.shadow_tint_pipes = Self::shadow_tint_pipelines(gpu, &s, self.shadow_pipes.is_some());
+                    let engine = Self::lod_engine_shader(s, assets);
+                    self.lod_extra = Self::lod_extra_pipelines(gpu, engine.as_ref().unwrap_or(s));
+                    self.far_lod.reload(gpu, engine.as_ref().unwrap_or(s));
+                    self.shadow_tint_pipes = Self::shadow_tint_pipelines(gpu, s, self.shadow_pipes.is_some());
                     self.terrain_epoch += 1;
                 }
                 gpu.destroy_buffer(self.tex_shader);
