@@ -4,7 +4,7 @@ Written by `notes/overview/build.py` from `notes/overview/pieces.json`; edit tha
 
 **The goal.** Players open their own worlds, find other people's without any central service, link them with portals and walk between them; missing mods download on the way; identity and achievements live on Chia. The game in those worlds: survival in the Valheim spirit with real temperatures and seasons, and animals to tame, breed and raise, from real facts.
 
-■ built and seen working: 91 · ◧ partly built: 77 · □ not built yet: 10 · ◌ planned for later: 5
+■ built and seen working: 91 · ◧ partly built: 78 · □ not built yet: 10 · ◌ planned for later: 5
 
 ## Core next
 
@@ -295,11 +295,12 @@ Code: `mods/base/source/ui`, `mods/base/source/items`, `mods/animals/source`. Do
 
 ## Tools and checks
 
-What keeps it all working: game scripts and tests, balance and cross-system checks, generated sheets, this map. 8 of 11 parts built.
+What keeps it all working: game scripts and tests, balance and cross-system checks, generated sheets, this map. 8 of 12 parts built.
 
 | | Part | Notes |
 |---|---|---|
 | ■ | Game scripts and tests | Code: `mods/testkit`. |
+| ◧ | Video and frame capture | Ours (branch claude/frame-capture, 11-29): a scripted run films what is presented, HUD or not, with no screen recorder or window focus. `--capture <dir>[,fps]` films the whole run; a script's `capture start <name> [fps]` / `capture stop` films clips. The Vulkan backend copies frames into a small ring of readback buffers and never waits (a frame with no free buffer is skipped and counted); `chiacraft-capture` writes them on its own threads: an mp4 through ffmpeg (NVENC on the 5090, VideoToolbox on the Mac, else x264), else PNG/QOI frames. Gaps are filled with the frame before, so clips play at real speed. `--capture-fixed` steps the game clock exactly 1/fps a frame for repeatable footage. Off by default, no cost. Waiting: the 5090 proof run (20 s flight at 60 fps, frame times on/off). wgpu can't stream yet. Code: `crates/capture/src/lib.rs`, `crates/engine/src/chiacraft/capture.rs`, `backends/vulkan/src/stream.rs`, `mods/testkit/src/script.rs`. Docs: `mods/testkit/README.md`. |
 | ■ | Balance checks | Code: `mods/base/vitals/src/balance.rs`, `mods/animals/core/src/balance.rs`. |
 | ■ | Cross-system checks | Code: `mods/animals/core/tests/places.rs`. |
 | ■ | Generated sheets | Code: `mods/base/vitals/src/sheet.rs`, `mods/animals/core/src/sheet.rs`, `tools/names/names.py`. |
