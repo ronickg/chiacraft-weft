@@ -237,23 +237,9 @@ impl Particles {
     /// Recompiles the shader with the particle snippets mods and packs have now.
     pub fn reload(&mut self, gpu: &mut dyn Backend, assets: &crate::assets::Assets) {
         let made = shader(assets).and_then(|(s, slots)| {
-            let mut make = |label: &str, fs: &str, depth: DepthState, blend: Blend| {
-                gpu.create_pipeline(&PipelineDesc {
-                    label,
-                    shader: &s,
-                    vertex: "vs",
-                    fragment: Some(fs),
-                    color: Some(crate::post::world_format()),
-                    depth: Some(depth),
-                    blend,
-                    cull_back: false,
-                    topology: Topology::Triangles,
-                    motion: crate::post::motion(),
-                })
-                .map_err(|e| e.0)
-            };
-            let cut = make("particles cutout", "fs_cutout", DepthState { write: true, compare: Compare::GreaterEqual }, Blend::None)?;
-            let blend = make("particles blended", "fs_blend", DepthState { write: false, compare: Compare::GreaterEqual }, Blend::Alpha)?;
+            let [cut, blend] = descs(&s);
+            let cut = gpu.create_pipeline(&cut).map_err(|e| e.0)?;
+            let blend = gpu.create_pipeline(&blend).map_err(|e| e.0)?;
             Ok(([cut, blend], slots))
         });
         match made {
@@ -662,4 +648,34 @@ mod tests {
         assert_eq!((word >> 16) & 31, 0, "bottom");
         assert_eq!((word >> 21) & 31, 8, "top");
     }
+}
+
+/// The particles' two pipelines from their shader: cutout, then blended.
+fn descs(s: &Shader) -> [PipelineDesc<'_>; 2] {
+    let make = |label, fs, depth: DepthState, blend| PipelineDesc {
+        label,
+        shader: s,
+        vertex: "vs",
+        fragment: Some(fs),
+        color: Some(crate::post::world_format()),
+        depth: Some(depth),
+        blend,
+        cull_back: false,
+        topology: Topology::Triangles,
+        motion: crate::post::motion(),
+    };
+    [
+        make("particles cutout", "fs_cutout", DepthState { write: true, compare: Compare::GreaterEqual }, Blend::None),
+        make("particles blended", "fs_blend", DepthState { write: false, compare: Compare::GreaterEqual }, Blend::Alpha),
+    ]
+}
+
+/// chiacraft: the particle shader composed for `warm_descs` (`Particles::reload` makes it too).
+pub(crate) fn warm_shader(assets: &crate::assets::Assets) -> Option<Shader> {
+    shader(assets).ok().map(|(s, _)| s)
+}
+
+/// chiacraft: the pipelines `Particles::reload` makes, warmed before a shader pack goes in.
+pub(crate) fn warm_descs(s: &Shader) -> Vec<PipelineDesc<'_>> {
+    descs(s).into_iter().collect()
 }
