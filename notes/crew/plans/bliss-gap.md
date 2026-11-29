@@ -1369,6 +1369,15 @@ Leads from m1, after a look in the region files:
         erosion and light draw Bliss's rims exactly, given its noise. What's left of the row is the shipped noise's
         statistics: sk's cs3 skies give fewer, larger clouds than Bliss's (patches 23.9 / 32.7, size 2.23 / 1.71 % of the
         frame). Next: an offline sweep of layer 0's patch count and size over 150 windows against Bliss's texture.
+        **The shipped noise's counts, offline** (tester-tools/bliss-parity/patches.py, patches1.py, smalltune.py; Bliss's texture
+        read locally as the measuring stick only, never shipped; 150 random 4 km windows, patches per window / mean size):
+        layer 0 at y 290 Bliss 267 / 5.9, shipped 275 / 5.6; at y 265 447 / 8.8 against 402 / 10.1 (Bliss's small field
+        swapped in: 448 / 9.1, so that term is the lever there; large or erosion swapped: no gain). Layer 1 at y 530 (32 m
+        cells) 418 / 19.3 against 406 / 21.5, cover 0.129 / 0.140 (small and large each half). Our own small field swept
+        (cell 117 / 100 / 85, spread 0.62 / 0.72, 1-2 octaves, 60 windows): two octaves at cell 100 give 446 / 9.6 at y 265
+        but 312 / 5.4 at y 290 (Bliss 267 / 5.9). No variant fits both heights better than the shipped one, which is within
+        about 10 % of Bliss everywhere. So sk's whole-sky gap (patches 23.9 / 32.7 over 24 skies) is mostly its 3 spots'
+        placement, as alc2 found for the altostratus (its field averages 0.027 / 0.032 over 150 spots). Shipped noise kept.
     - **bliss-diff round 2 (sections 5-7), built 11-28:**
       - Section 5, cloud placement: `base:look_cloud_clock` 1 Bliss (drift = (time of day + (day mod 100) x 24000) / 6 from the engine's
         new `Scene.sky_event.w`; 2 as made, the whole tick count mod 2^20, ~80 000 blocks off at rf's day ~20) and `base:look_cloud_day`
