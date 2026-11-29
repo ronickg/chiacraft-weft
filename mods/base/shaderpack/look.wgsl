@@ -3923,6 +3923,8 @@ const OPT_BLISS_NOISE: u32 = 128u;
 // default), 2 as made (Smith's visibility, no x 10). The Bliss slate pair (sl, 11-28).
 const OPT_MAT_SUN_BLISS: u32 = 129u;
 const OPT_CLOUD_SMALL: u32 = 130u;
+// Parallax's deep texels out of the sun (`base:mat_pom_deep`, 1 default, 0 off; `pom_uv`).
+const OPT_MAT_POM_DEEP: u32 = 131u;
 fn bliss_noise_on() -> bool {
     return scene.cloud_shadow.w > 0.5 && look_opt(OPT_BLISS_NOISE, 0.0) > 0.5;
 }
