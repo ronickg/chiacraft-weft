@@ -682,7 +682,10 @@ impl VulkanBackend {
             let swapchain_fn = khr::swapchain::Device::new(&instance, &device);
             let draw_count_fn = draw_count.then(|| khr::draw_indirect_count::Device::new(&instance, &device));
             // The driver checks the data is its own and starts empty otherwise.
-            let cache_file = desc.cache.filter(|_| !moltenvk).map(|d| d.join("vulkan_pipelines.bin"));
+            let cache_file = desc
+                .cache
+                .filter(|_| !moltenvk)
+                .map(|d| d.join("vulkan_pipelines.bin"));
             let mut cached = cache_file
                 .as_ref()
                 .and_then(|f| std::fs::read(f).ok())
@@ -2281,8 +2284,8 @@ impl VulkanBackend {
         {
             let kept = self.spirv_kept.lock().unwrap();
             for d in descs {
-                let stages = std::iter::once((naga::ShaderStage::Vertex, d.vertex))
-                    .chain(d.fragment.map(|f| (naga::ShaderStage::Fragment, f)));
+                let stages =
+                    std::iter::once((naga::ShaderStage::Vertex, d.vertex)).chain(d.fragment.map(|f| (naga::ShaderStage::Fragment, f)));
                 for (stage, entry) in stages {
                     let key = (d.shader.hash, stage, entry.to_string());
                     if !kept.0.contains_key(&key)
