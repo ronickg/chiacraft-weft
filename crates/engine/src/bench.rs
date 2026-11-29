@@ -136,6 +136,17 @@ impl Bench {
         [(1000.0 / avg.max(1e-3)) as f32, avg as f32, p99, gpu as f32, srv as f32]
     }
 
+    /// chiacraft (lod-ab fast flight, 11-29): the frames a player feels as hitches: the median,
+    /// how many took over 33 ms (two refreshes at 60 Hz), the worst, and the frames counted.
+    pub fn hitches(&self) -> String {
+        let mut sorted = self.frames.clone();
+        sorted.sort_by(f32::total_cmp);
+        let p50 = sorted.get(sorted.len() / 2).copied().unwrap_or(0.0);
+        let over = self.frames.iter().filter(|&&f| f > 33.0).count();
+        let worst = sorted.last().copied().unwrap_or(0.0);
+        format!("HITCHES {} | p50 {p50:.2} ms, over 33 ms: {over} of {} frames, worst {worst:.1} ms", self.label, self.frames.len())
+    }
+
     /// How evenly frames came: the share of frame times that took 1, 2, 3 and more of a 120 Hz
     /// display's refreshes (under 12.5, 12.5-20.8, 20.8-29.2 and over 29.2 ms). An average of
     /// 10.6 ms (Ronald's window, 11-04) was mostly 8.3 ms frames with a fifth at 16.7: the

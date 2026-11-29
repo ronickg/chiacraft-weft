@@ -4536,6 +4536,7 @@ fn report_frame(r: &mut Running, dt: f64, now: Instant) {
             let line = b.report(&extra);
             log::info!("{line}");
             log::info!("{}", b.pacing());
+            log::info!("{}", b.hitches());
             r.bench_last = b.summary();
             r.bench_line = line;
             r.benches += 1;
