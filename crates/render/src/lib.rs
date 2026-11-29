@@ -802,6 +802,12 @@ pub trait Backend: Send {
     /// The batch `warm_pipelines_behind` gave `ticket` for starts no further pipeline (those it is
     /// at finish, and what they compiled is kept): it was for a shader no longer wanted.
     fn cancel_warm(&mut self, _ticket: u64) {}
+    /// chiacraft: how far the batch `warm_pipelines_behind` gave `ticket` for has come: pipelines
+    /// compiled, of how many (the corner note's count, `hud::LOOK_PROGRESS`). None when it is not
+    /// warming or the backend can't say.
+    fn warm_progress(&self, _ticket: u64) -> Option<(usize, usize)> {
+        None
+    }
     /// chiacraft: forgets every compiled pipeline kept for this GPU (the cache in memory and its
     /// file), so what is made or warmed next compiles from the shader again: the player's
     /// "Recompile shaders" (a wrong look from a bad cache). Pipelines in use stay.

@@ -146,6 +146,9 @@ pub struct VulkanBackend {
     /// Each with its own stop flag (`cancel_warm`, and all on drop): a batch stopped starts no
     /// further pipeline.
     warm_behind: Vec<(u64, std::thread::JoinHandle<WarmDone>, std::sync::Arc<std::sync::atomic::AtomicBool>)>,
+    /// chiacraft: each batch warming behind's pipelines compiled so far, of how many
+    /// (`warm_progress`).
+    warm_counts: Vec<(u64, std::sync::Arc<std::sync::atomic::AtomicUsize>, usize)>,
     warm_next: u64,
     compiling: std::sync::Arc<std::sync::atomic::AtomicUsize>,
     compiled: std::sync::Arc<std::sync::atomic::AtomicBool>,
@@ -850,6 +853,7 @@ impl VulkanBackend {
                 retired_caches: Vec::new(),
                 compile_threads: Vec::new(),
                 warm_behind: Vec::new(),
+                warm_counts: Vec::new(),
                 warm_next: 0,
                 compiling: Default::default(),
                 compiled: Default::default(),
@@ -2369,6 +2373,7 @@ fn slow_make(label: &str, made: std::time::Instant) {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn warm_batch(
     device: &ash::Device,
     shared: vk::PipelineCache,
@@ -2377,6 +2382,7 @@ fn warm_batch(
     threads: usize,
     started: std::time::Instant,
     stop: Option<&std::sync::atomic::AtomicBool>,
+    count: Option<&std::sync::atomic::AtomicUsize>,
 ) -> WarmDone {
     let next = std::sync::atomic::AtomicUsize::new(0);
     let took = std::sync::Mutex::new(Vec::new());
@@ -2417,6 +2423,9 @@ fn warm_batch(
                     let built = unsafe { build_pipeline(device, cache, p) };
                     weft_render::crumb::done();
                     took.lock().unwrap().push((one.elapsed().as_secs_f32(), i));
+                    if let Some(c) = count {
+                        c.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    }
                     match built {
                         Ok(raw) => unsafe { device.destroy_pipeline(raw, None) },
                         Err(e) => log::warn!("warming a pipeline: {e:?}"),
@@ -2758,7 +2767,7 @@ impl Backend for VulkanBackend {
         if !behind {
             let threads = warm_threads(prepared.len());
             let seed = self.pipeline_cache_seed(prepared.len());
-            let done = warm_batch(&self.device, self.pipeline_cache, &seed, prepared, threads, started, None);
+            let done = warm_batch(&self.device, self.pipeline_cache, &seed, prepared, threads, started, None, None);
             self.finish_warm(done);
             return 0;
         }
@@ -2772,9 +2781,13 @@ impl Backend for VulkanBackend {
         let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         let (device, flag) = (self.device.clone(), stop.clone());
         let seed = self.pipeline_cache_seed(prepared.len());
+        let count = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        self.warm_counts.push((ticket, count.clone(), prepared.len()));
         // Never the kept cache: the threads have caches of their own (else they share none, and
         // a pipeline made meanwhile compiles alone as before), merged into it by `warming`.
-        let t = std::thread::spawn(move || warm_batch(&device, vk::PipelineCache::null(), &seed, prepared, threads, started, Some(&flag)));
+        let t = std::thread::spawn(move || {
+            warm_batch(&device, vk::PipelineCache::null(), &seed, prepared, threads, started, Some(&flag), Some(&count))
+        });
         self.warm_behind.push((ticket, t, stop));
         ticket
     }
@@ -2785,7 +2798,8 @@ impl Backend for VulkanBackend {
             // Merged only with no `precompile` thread in the kept cache: its merge is not
             // internally synchronized.
             if self.warm_behind[i].1.is_finished() && !self.compiling() {
-                let (_, t, _) = self.warm_behind.swap_remove(i);
+                let (done_ticket, t, _) = self.warm_behind.swap_remove(i);
+                self.warm_counts.retain(|c| c.0 != done_ticket);
                 if let Ok(done) = t.join() {
                     self.finish_warm(done);
                 }
@@ -2794,6 +2808,13 @@ impl Backend for VulkanBackend {
             }
         }
         self.warm_behind.iter().any(|w| w.0 == ticket)
+    }
+
+    fn warm_progress(&self, ticket: u64) -> Option<(usize, usize)> {
+        self.warm_counts
+            .iter()
+            .find(|c| c.0 == ticket)
+            .map(|c| (c.1.load(std::sync::atomic::Ordering::Relaxed), c.2))
     }
 
     fn cancel_warm(&mut self, ticket: u64) {
