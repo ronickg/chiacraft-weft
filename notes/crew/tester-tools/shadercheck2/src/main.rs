@@ -96,6 +96,14 @@ fn main() {
                 return;
             }
         };
+        // `SC_SIZES=1`: each entry's SPIR-V size, to see what makes a shader heavy to compile.
+        if std::env::var("SC_SIZES").is_ok() {
+            for ep in shader.module.entry_points.iter() {
+                if let Ok(w) = spirv(&shader, ep.stage, &ep.name) {
+                    println!("     {label} {} {} words", ep.name, w.len());
+                }
+            }
+        }
         if !msl {
             println!("ok   {label}");
             return;
