@@ -1537,6 +1537,8 @@ pub struct Lod {
     ground: Option<((u32, IVec2), i32)>,
     jobs: Sender<LodJob>,
     done: (Sender<TileResult>, Receiver<TileResult>),
+    /// chiacraft (lod-ab fast flight): finished tiles not uploaded yet, most needed last.
+    inbox: Vec<TileResult>,
     dim: u32,
     seed: u64,
     shader: Option<u64>,
@@ -1631,6 +1633,7 @@ impl Lod {
             ground: None,
             jobs,
             done: unbounded(),
+            inbox: Vec::new(),
             dim: u32::MAX,
             seed: 0,
             shader,
@@ -1915,6 +1918,7 @@ impl Lod {
             render.far_lod.invalidate_description(gpu);
             self.pending.clear();
             self.done = unbounded();
+            self.inbox.clear();
             self.stale.clear();
             self.wanted.clear();
             self.frontier.clear();
@@ -2013,8 +2017,34 @@ impl Lod {
         let released = self.zooming && !zooming;
         self.zooming = zooming;
         let mut far_built = 0;
+        // chiacraft (lod-ab fast flight, 11-29): what finished waits in `inbox`, uploaded most
+        // needed first (shown or wanted now, then coarse, then near the camera), not in the order
+        // workers finished: flying fast, tiles for places already behind came first and used the
+        // frame's upload budget while holes in view waited.
+        if self.baking.is_none() {
+            self.inbox.extend(self.done.1.try_iter());
+            if self.inbox.len() > 1 {
+                let wanted = &self.wanted;
+                let frontier = &self.frontier;
+                let p = glam::DVec2::new(cam.x, cam.z);
+                let rank = |r: &TileResult| {
+                    let key = match r {
+                        Ok(BuiltTile::Meshed(m)) => m.key,
+                        Ok(BuiltTile::Far(key, _)) => *key,
+                        Err(key) => *key,
+                    };
+                    let shown = frontier.contains(&key) || wanted.contains(&key);
+                    let half = key.size() as f64 / 2.0;
+                    let mid = key.origin().as_dvec2() + half;
+                    let near = ((mid - p).length() - half * std::f64::consts::SQRT_2).max(0.0);
+                    // Sorted descending: popped from the end, the most needed last.
+                    (std::cmp::Reverse((!shown, std::cmp::Reverse(key.level), near as i64)), key)
+                };
+                self.inbox.sort_by_cached_key(|r| rank(r));
+            }
+        }
         while self.baking.is_none()
-            && let Ok(result) = self.done.1.try_recv()
+            && let Some(result) = self.inbox.pop()
         {
             let key = match &result {
                 Ok(BuiltTile::Meshed(m)) => m.key,
