@@ -1575,3 +1575,32 @@ fixed exposure 0.036, cloud day 0. Not the same: land past 16 chunks (Bliss DH, 
   - **Row: bloom halo along the grout** (Manager, sl6 zoom): with the grout black, our bloom spreads a warm glow over every
     line; Bliss has none. Next: fix 2 at bloom 1 against 2, then our bloom's threshold and radius against Bliss's
     (composite11).
+- (11-29 ~18:25) **PAUSED (Ronald, via Manager: the 5090 and the crew go to speed and LOD pop-in).** Branch head as committed
+  with this note; dev c06b19963 and 17f52e1ea merged in (join fix, wall_foot_fix out, the crash marker read once). Last tree on
+  the 5090: 78669c062. Every new option below is off by default, so the branch draws as dev's look does.
+  Chains: gx12 (sl8) and gx14's cmsun3 pair had already taken slots when the pause came, so those three games were left to
+  finish; gx14 was stopped before cme2 and sl7. A watcher removes E:\gpu.wait.bliss-parity when they end. No chain queued.
+  Where each item stands:
+  - **sl8, the slate's dashed line along a block edge** (Ronald's crop; pom-maps' slices: only on the y 201 edge, with POM
+    off too). sl5's toggles: gone only with normals off (contact, SSAO, sharpen, reflections and the highlight leave it).
+    Cause (pom-maps' reading, agreed): `mat_normal` differentiates `fract(in.uv)`; a 2x2 quad on a face's edge runs its
+    helper lanes just past the face, where fract wraps a tile, so that quad gets a wrong frame. Fix `base:mat_seam_uv`
+    (2cd0ab0a5, notes 78669c062): the frame from in.uv. Also `base:mat_shadow_flat` (e4c4b0572): the sun's lookups with the
+    face's normal, not the mapped one (Bliss's shadow fix). sl8 shoots flat 0/1 x seam 0/1, POM off and 0.2 + deep 2.
+    On resume: read sl8 (images/bliss-parity/2026-11-29/sl8/ours, if the run finished), check its first shot full size, then
+    switch the ones that clear the dashes on together with mat_pom_depth 0.2 + mat_pom_deep 2 (the seam commit). pom-maps'
+    pd1 (bricks, stone bricks: block edges against interior mortar) confirms the seam cause on other textures.
+  - **cmsun3, low-sun haze, fog off on both sides** (Manager: ours milkier and greyer, near trees dull, fewer shafts at
+    cmsun2). If it finished, read it against Bliss's half: if the milk stays with fog off, it is a row (haze or shaft
+    strength at a low sun); researcher's lead: our cloudy fog +10-18% denser below y 80, and our bloom add on auto exposure
+    under look_exposure_fixed (post.wgsl:783).
+  - **cme2, cloud edges: shipped / look_cloud_fbm 5 / Bliss's noise (bn2)** at d03, d09, d20. Not run. If fbm 5 looks like bn2,
+    it becomes the default (Manager). Captioned sheet with capsheet.py.
+  - **sl7, slate tile brightness and the bloom halo**: ours at half exposure 0.018 (plain, sun, sky, d18, no highlight, bloom 1
+    and 2) beside Bliss's plain / DIRECT / INDIRECT at 0.018 (sb_*_half.txt). Not run. Decides a wider cut or a weaker
+    highlight on slate; the halo row then goes to our bloom's threshold and radius against Bliss's composite11.
+  To resume: deploy the branch head (deploy.sh), then one chain: sl8 if not read, cme2, sl7 + the Bliss half-exposure set
+  (chain_gx14.sh's steps after cmsun3 are the template). Give each concurrent chain its own GL_WHO suffix
+  (bliss-parity-<chain>), with deploy.sh's match widened to ^bliss-parity (Manager 11-29), so waiters don't share a place.
+  The POM-on-every-texture plan (notes/research/pom-all-textures-2026-11-29.md) builds on mat_pom_deep, the seam fixes and
+  the tile brightness row.
