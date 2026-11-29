@@ -1607,3 +1607,6 @@ fixed exposure 0.036, cloud day 0. Not the same: land past 16 chunks (Bliss DH, 
   - (18:36) **sl8 ran but shot nothing:** the tree's first game (78669c062) spent 192 s importing the world and 409 s warming
     its pipelines (5113 s of compiling), and the 900 s game limit stopped it before the first shot. On resume, rerun sl8
     on the same tree (now warm) or give a fresh tree's first run 1800 s.
+  - (18:40) **cmsun3 landed, not yet read** (images/bliss-parity/2026-11-29/cmsun3): ours exit 0, six shots (new, noclouds,
+    bn1mist at morning_east and afternoon_west); Bliss's noclouds at both poses. On resume: first shots full size, then the
+    captioned sheet and the milk question against Bliss's half. My wait mark is gone; no bliss-parity slot held.
