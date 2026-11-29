@@ -172,15 +172,13 @@ jobs:
           for f in sl.dlss_d.dll nvngx_dlssd.dll sl.reflex.dll sl.pcl.dll; do
             [ ! -f "$bin/$f" ] || cp "$bin/$f" "$out/"
           done
-          # The licence texts at the SDK's root (Streamline's licence, the DLSS and third-party terms).
-          root=$(dirname "$(dirname "$(dirname "$bin")")")
+          # The licence texts anywhere in the SDK (its root's licence, the DLSS and Reflex terms
+          # beside the DLLs in bin/x64, third-party notices), not the development builds' folder.
           found=0
-          for l in "$root"/*; do
-            case "$(basename "$l" | tr '[:upper:]' '[:lower:]')" in
-              *licen[cs]e*|*eula*|*third*party*|nvidia*rtx*sdk*) cp "$l" "$out/"; found=1 ;;
-            esac
-          done
-          [ "$found" = 1 ] || { echo "no licence text found at $root"; ls "$root"; exit 1; }
+          while IFS= read -r l; do
+            cp "$l" "$out/"; found=1
+          done < <(find "$sdk" -type f -not -path '*development*' \( -iname '*licen[cs]e*' -o -iname '*eula*' -o -iname '*third*party*' \))
+          [ "$found" = 1 ] || { echo "no licence text found in $sdk"; find "$sdk" -maxdepth 2; exit 1; }
           ls -la "$out"
           echo "STREAMLINE_DIR=$out" >> "$GITHUB_ENV"
           echo "CARGO_FEATURES=weft/streamline" >> "$GITHUB_ENV"
