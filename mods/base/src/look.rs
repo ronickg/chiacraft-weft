@@ -364,7 +364,8 @@ pub static MAT_SUN_BLISS: Config<f32> = Config::named("mat_sun_bliss");
 pub static LOOK_CLOUD_SMALL: Config<f32> = Config::named("look_cloud_small");
 /// Parallax's deep texels out of the sun (the slate grout, sl5 11-29): Bliss's POM writes the displaced depth
 /// and its shadow map's normal offset (max(distance / 128, 0.05) blocks) puts texels deeper than that offset
-/// into the face's own shadow, so its grout is black and its tiles lit. 1 that cut, smooth (no acne), 0 off
+/// into the face's own shadow, so its grout is dark and its tiles lit. 1 that cut about the offset (no acne),
+/// 2 from 0.6 of it (the first try, darker), 0 off
 /// (every texel in the face's sun, as before; the default until a run has shown the cut).
 pub static MAT_POM_DEEP: Config<f32> = Config::named("mat_pom_deep");
 /// The engine's map of the ground's height (`client::ground_map`), which the banks lie on: on with
@@ -637,7 +638,7 @@ pub fn register(r: &mut Registry) {
     crate::developer::page(r.config(&LOOK_BLISS_NOISE).float(0.0, 0.0, 3.0));
     crate::developer::page(r.config(&MAT_SUN_BLISS).float(1.0, 0.0, 2.0));
     crate::developer::page(r.config(&LOOK_CLOUD_SMALL).float(1.0, 0.0, 2.0));
-    crate::developer::page(r.config(&MAT_POM_DEEP).float(0.0, 0.0, 1.0));
+    crate::developer::page(r.config(&MAT_POM_DEEP).float(0.0, 0.0, 2.0));
     crate::developer::page(r.config(&LOOK_MIST_CLOCK).float(0.0, 0.0, 3.0));
     crate::developer::page(r.config(&LOOK_BLISS).bool(true));
     crate::developer::page(r.config(&MAT_NORMALS).float(1.0, 0.0, 1.0));

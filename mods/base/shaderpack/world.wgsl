@@ -1500,9 +1500,14 @@ fn pom_uv(in: VOut, du: vec2<f32>, dv: vec2<f32>) -> vec2<f32> {
     // that falls in the face's own shadow: black grout, lit tile tops, darker lower bevels, near the eye
     // only. Here the same depth test smoothly (no acne: Ronald's "match without" the blotch). Its sun's
     // highlight goes too (`sun_shadow` carries `POM_SUN`). The slate's tan grout, sl5 11-29.
-    if cos_l > 0.0 && fantasy_opt(OPT_MAT_POM_DEEP) > 0.5 {
-        let b = max(in.dist / 128.0, 0.05);
-        POM_SUN *= 1.0 - smoothstep(b * 0.6, b * 0.95, f_hit * depth);
+    // 1: dark where the depth passes the offset, as Bliss's compare (no bias; its filter softens it about
+    // it, the researcher's bliss_source_diff section 10), the offset capped at a block as Bliss's; 2: from
+    // 0.6 of it (darker grout, a little on the tile tops; the first try).
+    let deep = round(fantasy_opt(OPT_MAT_POM_DEEP));
+    if cos_l > 0.0 && deep > 0.5 {
+        let b = clamp(in.dist / 128.0, 0.05, 1.0);
+        let z = f_hit * depth;
+        POM_SUN *= 1.0 - select(smoothstep(b * 0.9, b * 1.1, z), smoothstep(b * 0.6, b * 0.95, z), deep > 1.5);
     }
     return uv;
 }
