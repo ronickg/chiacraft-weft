@@ -779,6 +779,11 @@ pub trait Backend: Send {
     /// the cores (2 at least), each thread starting with the hook (below-normal priority), for
     /// warms while a world is played. `None`: as before. Where the backend can't, nothing.
     fn set_warm_quiet(&mut self, _quiet: Option<fn()>) {}
+    /// chiacraft: pipelines made where asked for since the last call: how many, and seconds spent
+    /// preparing them (shader modules) and having the driver build them. Zeros where not counted.
+    fn take_make_stats(&mut self) -> (u32, f32, f32) {
+        (0, 0.0, 0.0)
+    }
     /// `warm_pipelines` on other threads: returns at once with a ticket for `warming` (a
     /// `create_pipeline` of one meanwhile compiles it alone, as without warming). Where the
     /// backend can't, the same as `warm_pipelines`.
