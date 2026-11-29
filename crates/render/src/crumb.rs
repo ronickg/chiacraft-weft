@@ -145,7 +145,10 @@ pub fn failed(tag: &WarmTag, why: &str) {
 
 /// The sets whose warm failed since the last call.
 pub fn take_failed() -> Vec<(WarmTag, String)> {
-    FAILED.lock().map(|mut f| std::mem::take(&mut *f)).unwrap_or_default()
+    FAILED
+        .lock()
+        .map(|mut f| std::mem::take(&mut *f))
+        .unwrap_or_default()
 }
 
 /// The device lost its surface (or itself) for `why`; the engine blames a warm running then.

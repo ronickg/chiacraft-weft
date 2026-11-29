@@ -4,8 +4,8 @@
 //! global bindless table (group 0), per-draw buffers are group 1, small per-draw data may go
 //! through push constants (`var<immediate>`). Shaders are WGSL, prefixed with [`PRELUDE`].
 
-mod shader;
 pub mod crumb;
+mod shader;
 
 pub use shader::{BufferKind, Shader, ShaderError};
 
