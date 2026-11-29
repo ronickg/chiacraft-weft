@@ -469,7 +469,8 @@ pub fn block(mc: &str) -> (Vec<String>, bool) {
                 .collect();
             (vec![format!("base:vine[{}]", faces.join(",")), "base:liana".into(), AIR.into()], true)
         }
-        // Base's bed is one block over both cells, on the foot, its head the way it faces from.
+        // Base's bed is one block over both cells, on the foot, its head the way it faces from: the
+        // Minecraft-set bed of its colour (the comparison set, 11-29), else base's own.
         n if n.ends_with("_bed") => match s.prop("part") {
             Some("head") => (vec![AIR.into()], true),
             _ => {
@@ -479,7 +480,7 @@ pub fn block(mc: &str) -> (Vec<String>, bool) {
                     "east" => "west",
                     _ => "east",
                 };
-                (vec![format!("base:bed[facing={back}]"), "base:bed".into(), AIR.into()], true)
+                (vec![format!("base:{n}[facing={back}]"), format!("base:bed[facing={back}]"), "base:bed".into(), AIR.into()], true)
             }
         },
         // A potted plant as the pot alone (base's flower pot, `mc_set.rs`); muddy mangrove roots
@@ -866,6 +867,8 @@ mod tests {
             "base:oak_door[facing=west,hinge=right,open=true]"
         );
         assert_eq!(block("minecraft:oak_door[facing=east,half=upper,hinge=right,open=true,powered=false]").0, vec![AIR.to_string()]);
+        assert_eq!(block("minecraft:red_bed[facing=west,occupied=false,part=foot]").0[0], "base:red_bed[facing=east]");
+        assert_eq!(block("minecraft:red_bed[facing=west,occupied=false,part=head]").0, vec![AIR.to_string()]);
         assert_eq!(
             block("minecraft:oak_button[face=wall,facing=north,powered=false]").0[0],
             "base:oak_button[attach=south,front=up,power=off]"
