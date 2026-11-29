@@ -1401,9 +1401,10 @@ bindings! {
         // Which blocks around the camera cast shadows, for shader packs that call `solid_at`
         // (`client::world_render::Solid`); a single word otherwise.
         SOLID "solid": "array<u32>",
-        // Material maps per bindless color index (chiacraft): two words each, its LabPBR
-        // specular map's index and its normal map's (bit 31 set: its height has depth, for
-        // parallax), all ones: none. `mat_at` and `mat_relief` read them.
+        // Material maps per bindless color index (chiacraft): three words each, its LabPBR
+        // specular map's index, its normal map's (bit 31 set: its height has depth, for
+        // parallax) and RTX Remix's `_sss` colour map's, all ones: none. `mat_at`, `mat_relief`
+        // and `mat_sss_at` read them.
         MAT_MAP "mat_map": "array<u32>",
         BODY_ROTATIONS "body_rotations": "array<vec4<f32>>",
         DRY_VOLUMES "dry_volumes": "array<DryVolume>",
@@ -1580,11 +1581,11 @@ fn mat_at(layer: u32, uv: vec2<f32>, albedo: vec3<f32>) -> Mat {
 // normal map filtered (`uv` a pixel-art caller's sharpened coordinate).
 fn mat_at_lod(layer: u32, uv: vec2<f32>, lod: f32, albedo: vec3<f32>) -> Mat {
     var m = mat_none();
-    if layer * 2u + 1u >= arrayLength(&mat_map) {
+    if layer * 3u + 2u >= arrayLength(&mat_map) {
         return m;
     }
-    let si = mat_map[layer * 2u];
-    let ni = mat_map[layer * 2u + 1u] & 0x3fffffffu;
+    let si = mat_map[layer * 3u];
+    let ni = mat_map[layer * 3u + 1u] & 0x3fffffffu;
     if si == 0xffffffffu {
         return m;
     }
@@ -1620,21 +1621,34 @@ fn mat_lod(size: f32, du: vec2<f32>, dv: vec2<f32>) -> f32 {
 // The normal map of `layer` when its height has depth (LabPBR `_n` alpha under 250 somewhere),
 // for parallax occlusion; all ones otherwise.
 fn mat_relief(layer: u32) -> u32 {
-    if layer * 2u + 1u >= arrayLength(&mat_map) {
+    if layer * 3u + 2u >= arrayLength(&mat_map) {
         return 0xffffffffu;
     }
-    let ni = mat_map[layer * 2u + 1u];
+    let ni = mat_map[layer * 3u + 1u];
     return select(0xffffffffu, ni & 0x3fffffffu, ni != 0xffffffffu && (ni & 0x80000000u) != 0u);
 }
 
 // Whether `layer`'s height is drawn in steps (pixel-art pits and cracks, not smooth bevels): bit 30
 // of its normal word (`MatMips::stepped`).
 fn mat_stepped(layer: u32) -> bool {
-    if layer * 2u + 1u >= arrayLength(&mat_map) {
+    if layer * 3u + 2u >= arrayLength(&mat_map) {
         return false;
     }
-    let ni = mat_map[layer * 2u + 1u];
+    let ni = mat_map[layer * 3u + 1u];
     return ni != 0xffffffffu && (ni & 0x40000000u) != 0u;
+}
+
+// RTX Remix's subsurface colour of `layer` at `uv`, `lod` (its `<name>_sss.png`, the material map's
+// third word): rgb linear 0-1, a 1; all 0 where the texture has none.
+fn mat_sss_at(layer: u32, uv: vec2<f32>, lod: f32) -> vec4<f32> {
+    if layer * 3u + 2u >= arrayLength(&mat_map) {
+        return vec4(0.0);
+    }
+    let i = mat_map[layer * 3u + 2u];
+    if i == 0xffffffffu {
+        return vec4(0.0);
+    }
+    return vec4(textureSampleLevel(textures[i], linear_mipped, uv, lod).rgb, 1.0);
 }
 
 // The height (1 the surface, 0 a quarter block under it: LabPBR) of normal map `ni` at `uv`, `lod`.

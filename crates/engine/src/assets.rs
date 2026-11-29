@@ -289,11 +289,16 @@ pub struct LoadedTexture {
 /// A frame's material (chiacraft), as LabPBR 1.3 has it: `<name>_s.png` (r smoothness, g F0 or a
 /// metal, b porosity or subsurface, a emission) and `<name>_n.png` (rg the normal, DirectX's y,
 /// b ambient occlusion, a height). Both RGBA at the texture's size, linear; the one a texture
-/// lacks is the format's neutral (`SPEC_NONE`, `NORMAL_NONE`).
+/// lacks is the format's neutral (`SPEC_NONE`, `NORMAL_NONE`). And RTX Remix's `<name>_sss.png`
+/// when there is one (rgb a subsurface colour, linear; alpha unused): `MatMips::sss`.
 #[derive(Clone)]
 pub struct MatMaps {
     pub spec: Vec<u8>,
     pub normal: Vec<u8>,
+    /// Whether `_s` or `_n` was there: false for a texture with only `_sss`, whose specular and
+    /// normal words then stay none (the world draws it as one with no maps, as before).
+    pub lab: bool,
+    pub sss: Option<Vec<u8>>,
 }
 
 /// A frame's material maps with their mip chains (chiacraft, `mat_mips`), full size first.
@@ -307,6 +312,8 @@ pub struct MatMips {
     /// differ by 24 or more: pixel-art pits and cracks) rather than smooth slopes (bevels): a
     /// pack's parallax may walk the first texel by texel and march the second smoothly.
     pub stepped: bool,
+    /// The `_sss` colour's chain, each level the mean of the four under it (a colour, not an id).
+    pub sss: Option<Vec<Vec<u8>>>,
 }
 
 /// `m`'s mip chains, down to 1x1 (notes/crew/plans/material-maps.md):
@@ -395,7 +402,30 @@ pub fn mat_mips(m: &MatMaps, size: u32) -> MatMips {
         normal.push(on);
         (nv, a2, s) = (onv, oa2, h);
     }
-    MatMips { spec, normal, relief, stepped }
+    let sss = m.sss.as_ref().map(|full| {
+        let mut chain = vec![full.clone()];
+        let mut s = size as usize;
+        while s > 1 {
+            let h = s / 2;
+            let from = chain.last().unwrap();
+            let mut out = vec![0u8; h * h * 4];
+            for y in 0..h {
+                for x in 0..h {
+                    for c in 0..4 {
+                        let sum: u32 = [(0, 0), (1, 0), (0, 1), (1, 1)]
+                            .iter()
+                            .map(|&(dx, dy)| from[((y * 2 + dy) * s + x * 2 + dx) * 4 + c] as u32)
+                            .sum();
+                        out[(y * h + x) * 4 + c] = ((sum + 2) / 4) as u8;
+                    }
+                }
+            }
+            chain.push(out);
+            s = h;
+        }
+        chain
+    });
+    MatMips { spec, normal, relief, stepped, sss }
 }
 
 /// The value most of `v` hold (the first of them on a tie).
@@ -412,7 +442,7 @@ pub const SPEC_NONE: [u8; 4] = [0, 10, 0, 255];
 pub const NORMAL_NONE: [u8; 4] = [128, 128, 255, 255];
 
 /// The material maps of texture `name`, per frame at `size` (nearest, as the texture's frames),
-/// or `None` with neither `_s.png` nor `_n.png` beside it.
+/// or `None` with none of `_s.png`, `_n.png` and `_sss.png` beside it.
 fn material_maps(assets: &Assets, name: &str, count: u32, size: u32) -> Vec<Option<MatMaps>> {
     let read = |suffix: &str| {
         assets
@@ -421,10 +451,11 @@ fn material_maps(assets: &Assets, name: &str, count: u32, size: u32) -> Vec<Opti
             .and_then(|b| decode_png(&b))
             .filter(|m| m.width > 0 && m.height >= m.width)
     };
-    let (spec, normal) = (read("_s"), read("_n"));
-    if spec.is_none() && normal.is_none() {
+    let (spec, normal, sss) = (read("_s"), read("_n"), read("_sss"));
+    if spec.is_none() && normal.is_none() && sss.is_none() {
         return vec![None; count as usize];
     }
+    let lab = spec.is_some() || normal.is_some();
     let frame = |img: &Option<Image>, f: u32, none: [u8; 4]| match img {
         Some(m) => {
             let frames = (m.height / m.width).max(1);
@@ -435,13 +466,20 @@ fn material_maps(assets: &Assets, name: &str, count: u32, size: u32) -> Vec<Opti
         None => none.repeat((size * size) as usize),
     };
     (0..count)
-        .map(|f| Some(MatMaps { spec: frame(&spec, f, SPEC_NONE), normal: frame(&normal, f, NORMAL_NONE) }))
+        .map(|f| {
+            Some(MatMaps {
+                spec: frame(&spec, f, SPEC_NONE),
+                normal: frame(&normal, f, NORMAL_NONE),
+                lab,
+                sss: sss.is_some().then(|| frame(&sss, f, [0; 4])),
+            })
+        })
         .collect()
 }
 
 /// An entity skin's material maps (chiacraft): its `_s.png` and `_n.png` beside it at the skin's
-/// own size (any shape, one frame), the missing one neutral; `None` with neither or a size other
-/// than the skin's.
+/// own size (any shape, one frame), the missing one neutral, and its `_sss.png`; `None` with none
+/// of them or a size other than the skin's.
 pub fn skin_maps(assets: &Assets, name: &str, width: u32, height: u32) -> Option<MatMaps> {
     let read = |suffix: &str| {
         assets
@@ -450,14 +488,16 @@ pub fn skin_maps(assets: &Assets, name: &str, width: u32, height: u32) -> Option
             .and_then(|b| decode_png(&b))
             .filter(|m| m.width == width && m.height == height)
     };
-    let (spec, normal) = (read("_s"), read("_n"));
-    if spec.is_none() && normal.is_none() {
+    let (spec, normal, sss) = (read("_s"), read("_n"), read("_sss"));
+    if spec.is_none() && normal.is_none() && sss.is_none() {
         return None;
     }
     let n = (width * height) as usize;
     Some(MatMaps {
+        lab: spec.is_some() || normal.is_some(),
         spec: spec.map_or_else(|| SPEC_NONE.repeat(n), |m| m.rgba),
         normal: normal.map_or_else(|| NORMAL_NONE.repeat(n), |m| m.rgba),
+        sss: sss.map(|m| m.rgba),
     })
 }
 
@@ -754,6 +794,9 @@ pub fn composite_texture(parts: [&LoadedTexture; 4]) -> LoadedTexture {
         .then(|| MatMaps {
             spec: quarters(&|p| p.mat.first().cloned().flatten().map(|m| (m.spec, p.size)), SPEC_NONE),
             normal: quarters(&|p| p.mat.first().cloned().flatten().map(|m| (m.normal, p.size)), NORMAL_NONE),
+            // A part with only `_sss` gets neutral maps here; the subsurface colour isn't composed.
+            lab: true,
+            sss: None,
         });
     LoadedTexture { size, frames: vec![mip_chain(out, size)], glow: vec![None], mat: vec![mat], anim: None }
 }
@@ -805,6 +848,7 @@ pub fn texture_stamp(assets: &Assets, name: &str) -> u64 {
         (format!("{name}_e"), "png"),
         (format!("{name}_s"), "png"),
         (format!("{name}_n"), "png"),
+        (format!("{name}_sss"), "png"),
     ] {
         let meta = assets
             .path(&n, "textures", ext)

@@ -266,7 +266,7 @@ pub struct EntityRenderer {
     /// Skins' LabPBR maps (chiacraft): their textures, and their material-map entries waiting for
     /// the next draw to put them in `GameTextures`' material map (`set_extra_mat`).
     skin_maps: Vec<TextureId>,
-    skin_mats: Vec<(u32, [u32; 2])>,
+    skin_mats: Vec<(u32, [u32; 3])>,
     skin_mapped: Vec<u32>,
     /// Shader slot of each entity kind.
     kind_shaders: Vec<u32>,
@@ -715,7 +715,7 @@ impl EntityRenderer {
         // Their entries in the material map cleared with the next draw: the indexes are reused.
         self.skin_mats.retain(|_| false);
         for index in self.skin_mapped.drain(..) {
-            self.skin_mats.push((index, [u32::MAX; 2]));
+            self.skin_mats.push((index, [u32::MAX; 3]));
         }
         for s in self.icon_sheets.drain(..) {
             gpu.destroy_texture(s.color);
@@ -1287,7 +1287,9 @@ impl EntityRenderer {
             // Its LabPBR maps beside it (chiacraft), in the shared material map by its index,
             // which the pack's `model.wgsl` reads as the world's blocks do.
             if let Some(m) = crate::assets::skin_maps(assets, name, img.width, img.height) {
-                let [s, n] = [&m.spec, &m.normal].map(|data| {
+                // RTX Remix's `_sss` colour third (none without it); a skin with only `_sss` keeps
+                // the first two none.
+                let mut upload = |data: &Vec<u8>| {
                     let t = gpu.create_texture(
                         &TextureDesc { width: img.width, height: img.height, mips: 1, format: Format::Rgba8Unorm, render_target: false },
                         name,
@@ -1295,8 +1297,10 @@ impl EntityRenderer {
                     gpu.write_texture(t, 0, data);
                     self.skin_maps.push(t);
                     gpu.texture_index(t)
-                });
-                self.skin_mats.push((index, [s, n]));
+                };
+                let [s, n] = if m.lab { [upload(&m.spec), upload(&m.normal)] } else { [u32::MAX; 2] };
+                let sss = m.sss.as_ref().map_or(u32::MAX, &mut upload);
+                self.skin_mats.push((index, [s, n, sss]));
                 self.skin_mapped.push(index);
             }
             (t, index, [img.width, img.height])

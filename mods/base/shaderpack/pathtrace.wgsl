@@ -266,8 +266,8 @@ fn pt_spread(pdf: f32) -> f32 {
 // footprint's radius in texels (the map's size over the block's one), slanted by the face.
 fn pt_cone_lod(b: RtHit, dir: vec3<f32>, spread: f32) -> f32 {
     var size = 16.0;
-    if b.layer * 2u + 1u < arrayLength(&mat_map) && mat_map[b.layer * 2u] != 0xffffffffu {
-        size = f32(textureDimensions(textures[mat_map[b.layer * 2u]]).x);
+    if b.layer * 3u + 2u < arrayLength(&mat_map) && mat_map[b.layer * 3u] != 0xffffffffu {
+        size = f32(textureDimensions(textures[mat_map[b.layer * 3u]]).x);
     }
     let r = PT_CONE_R0 + spread * b.t;
     let slant = max(abs(dot(b.n, dir)), 0.05);
@@ -500,6 +500,9 @@ const PT_LAMP_REMIX_R: f32 = 0.25;
 // A crystal is told by its grey level with `light_strength` 0.75 a level (mc_set's 3.75, 3, 1.5,
 // 0.75: no other lamp has that pair).
 const OPT_PT_AMETHYST_REMIX: u32 = 147u;
+// `base:look_pt_sss_remix` (149): the light through subsurface textures as RTX Remix's, from their
+// `_sss` maps (at the primary hit, below).
+const OPT_PT_SSS_REMIX: u32 = 149u;
 const PT_AMETHYST_REMIX_RGB: vec3<f32> = vec3(0.65, 0.35, 1.0);
 // The Remix sphere light of the lamp of listed word `word` (light strength `strength`): rgb its
 // colour times its radiance times the option, w its radius; all 0 when it is neither a campfire
@@ -1817,15 +1820,36 @@ fn cs_trace(@builtin(global_invocation_id) id: vec3<u32>) {
     // (`mat_through`, strongest where the face sees least sky) added on top of the light the tracer
     // already found, and turned the ice cave's thick blue ice milky white (luma 145 against Remix's
     // 58 and 55 without it, d62); thick ice stops the back ray, as it should.
-    let sss = select(0.0, gb_s.a, fantasy_opt(OPT_MAT_SSS) > 0.5);
+    // Under `base:look_pt_sss_remix` (149) as RTX Remix's thin opaque subsurface (remix_source_diff
+    // "`_sss` maps"): a texture is subsurface with `_s` blue over 64 or a `<name>_sss.png` of its
+    // own; the light through it is isotropic (anisotropy 0, BTM:71), its colour the albedo (the
+    // transmittance, multiplied in below) times the `_sss` colour (the single-scattering albedo;
+    // the albedo where the texture has none, BTM:419), a Lambert transmission weighted 0.5
+    // (opaque_surface_material_interaction.slangh, a slab of 0.05 or thinner; the 0.75 slab's own
+    // volume walk is not in: flagged). Remix's solid blocks' diffusion profile (a 1-block blur of
+    // the light, scattering colour `_sss`) is not in either: a solid block stops the back ray.
+    let sss_remix = fantasy_opt(OPT_PT_SSS_REMIX) > 0.5;
+    var sss_map = vec4(0.0);
+    if sss_remix && h.layer != 0xFFFFFFFFu {
+        sss_map = mat_sss_at(h.layer, h.uv, 0.0);
+    }
+    var sss = select(0.0, gb_s.a, fantasy_opt(OPT_MAT_SSS) > 0.5);
+    if sss_remix {
+        sss = select(0.0, 1.0, fantasy_opt(OPT_MAT_SSS) > 0.5 && (gb_s.a > 0.0 || sss_map.a > 0.0));
+    }
     if sss > 0.0 {
         if dot(ng, l) < 0.0 && light_strength() > 0.0 {
             let back = dot(rt_sun(h.rel - lift, -ng, l, false), vec3(1.0 / 3.0)) * cloud_shadow(h.rel);
             if back > 0.0 {
-                let mu = dot(-v, l);
-                let phase = 1.0 + 3.0 * (exp2(-25.0 * sqrt(max(1.0 - mu, 0.0))) + 0.5 * exp(-10.0 * (1.0 - mu)));
-                let absorb = exp(-max(vec3(luma(albedo)) - albedo * vec3(1.0, 1.1, 1.2), vec3(0.0)) * 15.0);
-                diffuse += palette().sun * light_strength() * 0.25 * absorb * phase * back * sss;
+                if sss_remix {
+                    let ss_albedo = select(albedo, sss_map.rgb, sss_map.a > 0.0);
+                    diffuse += palette().sun * light_strength() * 0.5 * max(dot(-ng, l), 0.0) * ss_albedo * back;
+                } else {
+                    let mu = dot(-v, l);
+                    let phase = 1.0 + 3.0 * (exp2(-25.0 * sqrt(max(1.0 - mu, 0.0))) + 0.5 * exp(-10.0 * (1.0 - mu)));
+                    let absorb = exp(-max(vec3(luma(albedo)) - albedo * vec3(1.0, 1.1, 1.2), vec3(0.0)) * 15.0);
+                    diffuse += palette().sun * light_strength() * 0.25 * absorb * phase * back * sss;
+                }
             }
         }
     }
