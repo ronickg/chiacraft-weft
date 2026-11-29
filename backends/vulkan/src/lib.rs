@@ -140,6 +140,10 @@ pub struct VulkanBackend {
     seed_warms: bool,
     /// chiacraft: `Backend::take_make_stats`.
     make_stats: (u32, f32, f32),
+    /// chiacraft: SPIR-V written for (the shader's content hash, stage, entry point), kept so a
+    /// reload or a warm doesn't write a big pack shader again per pipeline (73 pipelines' modules
+    /// took 277 ms of an M3 Max's pack swap). Emptied past `SPIRV_KEEP` bytes.
+    spirv_kept: std::sync::Mutex<(SpirvKept, usize)>,
     cache_dirty: bool,
     /// chiacraft: caches `reset_pipeline_cache` replaced, still possibly read by a compile
     /// thread: destroyed with the device.
@@ -861,6 +865,7 @@ impl VulkanBackend {
                 cache_file,
                 seed_warms: !moltenvk,
                 make_stats: (0, 0.0, 0.0),
+                spirv_kept: Default::default(),
                 cache_fresh,
                 cache_dirty: false,
                 retired_caches: Vec::new(),
@@ -2227,6 +2232,29 @@ impl VulkanBackend {
     }
 
     fn spirv(&self, shader: &Shader, stage: naga::ShaderStage, entry: &str) -> Result<vk::ShaderModule, Error> {
+        let key = (shader.hash, stage, entry.to_string());
+        let kept = self.spirv_kept.lock().unwrap().0.get(&key).cloned();
+        let words = match kept {
+            Some(w) => w,
+            None => {
+                let w = std::sync::Arc::new(Self::spirv_words(shader, stage, entry)?);
+                let mut k = self.spirv_kept.lock().unwrap();
+                if k.1 > SPIRV_KEEP {
+                    *k = Default::default();
+                }
+                k.1 += w.len() * 4;
+                k.0.insert(key, w.clone());
+                w
+            }
+        };
+        unsafe {
+            self.device
+                .create_shader_module(&vk::ShaderModuleCreateInfo::default().code(&words), None)
+                .map_err(err("shader module"))
+        }
+    }
+
+    fn spirv_words(shader: &Shader, stage: naga::ShaderStage, entry: &str) -> Result<Vec<u32>, Error> {
         let mut options = naga::back::spv::Options::default();
         options.lang_version = (1, 3);
         // The prelude's samplers, group 0 bindings 1 to 4, are a set of their own here.
@@ -2245,11 +2273,7 @@ impl VulkanBackend {
         )
         .map_err(|e| Error(format!("SPIR-V for {entry}: {e}")))?;
         non_uniform_samples(&mut words);
-        unsafe {
-            self.device
-                .create_shader_module(&vk::ShaderModuleCreateInfo::default().code(&words), None)
-                .map_err(err("shader module"))
-        }
+        Ok(words)
     }
 
     fn layout_for(&self, shader: &Shader) -> Result<(vk::PipelineLayout, vk::DescriptorSetLayout, Vec<(u32, vk::DescriptorType)>), Error> {
@@ -2347,6 +2371,12 @@ struct WarmDone {
     threads: usize,
     started: std::time::Instant,
 }
+
+/// chiacraft: SPIR-V kept by (shader hash, stage, entry point): `VulkanBackend::spirv_kept`.
+type SpirvKept = HashMap<(u64, naga::ShaderStage, String), std::sync::Arc<Vec<u32>>>;
+
+/// chiacraft: how many bytes of SPIR-V `VulkanBackend::spirv_kept` keeps before starting again.
+const SPIRV_KEEP: usize = 96 << 20;
 
 fn warm_threads(n: usize) -> usize {
     std::thread::available_parallelism()
