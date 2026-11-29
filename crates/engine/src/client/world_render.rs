@@ -403,6 +403,9 @@ pub struct WorldRenderer {
     /// leaves out the columns cubes show, as `fs_lod` does): hills and canopies past the render
     /// distance cast shadows too.
     lod_shadow_pipe: Option<PipelineId>,
+    /// chiacraft (lod-ab, 11-28): the distant trees into the far cascade, each turned to the sun
+    /// (the pack's `vs_forest_shadow`/`fs_forest_shadow`), drawn with `core:shadow_far_trees`.
+    forest_shadow_pipe: Option<PipelineId>,
     /// The see-through layer from the sun into the near cascade's tint maps (`draw_shadow` with
     /// `tint`), when the pack's `world.wgsl` has `fs_shadow_tint`: faces, quads. Each writes the
     /// light a pane lets through (Rgba8Unorm) and its own depth, the nearest pane kept.
@@ -703,6 +706,7 @@ impl WorldRenderer {
         let cutout_split = Self::cutout_split_pipelines(gpu, &shader);
         let shadow_pipes = Self::shadow_pipelines(gpu, &shader);
         let lod_shadow_pipe = Self::lod_shadow_pipeline(gpu, &shader, shadow_pipes.is_some());
+        let forest_shadow_pipe = Self::forest_shadow_pipeline(gpu, &shader, shadow_pipes.is_some());
         let lod_engine = Self::lod_engine_shader(&shader, assets);
         let lod_extra = Self::lod_extra_pipelines(gpu, lod_engine.as_ref().unwrap_or(&shader));
         let mut far_lod = far_lod::FarLod::default();
@@ -740,6 +744,7 @@ impl WorldRenderer {
         let mut renderer = WorldRenderer {
             shadow_pipes,
             lod_shadow_pipe,
+            forest_shadow_pipe,
             shadow_tint_pipes,
             terrain_epoch: 0,
             shadow_origins: Default::default(),
@@ -1390,6 +1395,37 @@ impl WorldRenderer {
         .ok()
     }
 
+    /// chiacraft (lod-ab, 11-28): `forest_shadow_pipe`, None without sun shadows or the pack's
+    /// `vs_forest_shadow` and `fs_forest_shadow`.
+    fn forest_shadow_pipeline(gpu: &mut dyn Backend, shader: &Shader, shadows: bool) -> Option<PipelineId> {
+        if !shadows
+            || !crate::packs::pack_uses("world.wgsl", "vs_forest_shadow")
+            || !crate::packs::pack_uses("world.wgsl", "fs_forest_shadow")
+        {
+            return None;
+        }
+        gpu.create_pipeline(&PipelineDesc {
+            label: "distant trees shadow",
+            shader,
+            vertex: "vs_forest_shadow",
+            fragment: Some("fs_forest_shadow"),
+            color: None,
+            depth: Some(DepthState { write: true, compare: Compare::GreaterEqual }),
+            blend: Blend::None,
+            cull_back: false,
+            topology: Topology::Triangles,
+            motion: false,
+        })
+        .map_err(|e| log::error!("distant trees shadows: {}", e.0))
+        .ok()
+    }
+
+    /// chiacraft (lod-ab, 11-28): whether the far cascade holds the distant trees: asked for
+    /// (`core:shadow_far_trees`) and the pack can draw them (`forest_shadow_pipe`).
+    pub fn forest_shadows(&self) -> bool {
+        self.forest_shadow_pipe.is_some() && crate::config::by_name("core:shadow_far_trees").is_some_and(|e| crate::config::get(e) > 0.5)
+    }
+
     /// Whether the shader pack's sun shadows can be drawn (`draw_shadow`).
     pub fn has_shadows(&self) -> bool {
         self.shadow_pipes.is_some()
@@ -1531,7 +1567,8 @@ impl WorldRenderer {
         // The far cascade: the distant terrain's tiles shown (`lod_draw`) within the light's box,
         // behind the camera too (their shadows fall into view), as `draw` makes their records.
         if cascade == 1 && self.lod_shadow_pipe.is_some() {
-            use super::lod::{ALWAYS, BESIDE_CUBES};
+            use super::lod::{ALWAYS, BESIDE_CUBES, FOREST, PLANTS, SURFACE};
+            let trees = self.forest_shadows();
             for &(key, _) in &self.lod_draw {
                 let Some(&(a, counts, (y0, y1), spill)) = self.lod.get(&key) else { continue };
                 let o = key.origin();
@@ -1545,16 +1582,6 @@ impl WorldRenderer {
                 }
                 // The ground and its walls (upstream Weft's first two parts), every side.
                 let count: u32 = counts[ALWAYS].iter().chain(&counts[BESIDE_CUBES]).sum();
-                if count == 0 {
-                    continue;
-                }
-                let args = DrawIndexedArgs {
-                    indices: count * 6,
-                    instances: 1,
-                    first_index: 0,
-                    vertex_offset: (a.offset * 4) as i32,
-                    first_instance: 0,
-                };
                 let pad = if key.level == 0 { crate::gpu_layout::lod_face::DETAIL_PAD as i32 / 16 } else { 0 };
                 let origin = [
                     o.x / 16 - cam_cube.x - pad,
@@ -1562,7 +1589,22 @@ impl WorldRenderer {
                     o.y / 16 - cam_cube.z - pad,
                     crate::gpu_layout::lod_draw_data(key.level, 1.0),
                 ];
-                draws.push((3, 0, a.page, args, origin, center));
+                let args = |start: u32, n: u32| DrawIndexedArgs {
+                    indices: n * 6,
+                    instances: 1,
+                    first_index: 0,
+                    vertex_offset: (start * 4) as i32,
+                    first_instance: 0,
+                };
+                if count > 0 {
+                    draws.push((3, 0, a.page, args(a.offset, count), origin, center));
+                }
+                // chiacraft (lod-ab, 11-28): its trees (`core:shadow_far_trees`), after its ground,
+                // walls, surfaces and plants, as `draw` finds them.
+                if trees && counts[FOREST][0] > 0 {
+                    let at = a.offset + count + counts[SURFACE].iter().sum::<u32>() + counts[PLANTS][0];
+                    draws.push((8, 0, a.page, args(at, counts[FOREST][0]), origin, center));
+                }
             }
         }
         draws.sort_unstable_by_key(|d| (d.0, d.1, d.2));
@@ -1637,6 +1679,9 @@ impl WorldRenderer {
             } else if kind == 3 {
                 // Only pushed with the pipeline there (above).
                 (self.lod_shadow_pipe.unwrap_or(pipes[0]), self.faces.pages[page as usize].0)
+            } else if kind == 8 {
+                // The distant trees (above): only pushed with their pipeline.
+                (self.forest_shadow_pipe.unwrap_or(pipes[0]), self.faces.pages[page as usize].0)
             } else if kind == 0 {
                 (pipes[cutout], self.faces.pages[page as usize].0)
             } else {
@@ -1797,6 +1842,7 @@ impl WorldRenderer {
                     .into_iter()
                     .flatten()
                     .chain(self.lod_shadow_pipe.take())
+                    .chain(self.forest_shadow_pipe.take())
                     .chain(self.shadow_tint_pipes.take().into_iter().flatten())
                     .chain(self.lod_open_pipe.take())
                     .chain(self.lod_end_pipe.take())
@@ -1812,6 +1858,7 @@ impl WorldRenderer {
                     self.cutout_split = Self::cutout_split_pipelines(gpu, &s);
                     self.shadow_pipes = Self::shadow_pipelines(gpu, &s);
                     self.lod_shadow_pipe = Self::lod_shadow_pipeline(gpu, &s, self.shadow_pipes.is_some());
+                    self.forest_shadow_pipe = Self::forest_shadow_pipeline(gpu, &s, self.shadow_pipes.is_some());
                     for p in self.lod_extra.take().into_iter().flatten() {
                         gpu.destroy_pipeline(p);
                     }
@@ -1985,6 +2032,7 @@ impl WorldRenderer {
             .chain([self.lod_pipe])
             .chain(self.shadow_pipes.take().into_iter().flatten())
             .chain(self.lod_shadow_pipe.take())
+            .chain(self.forest_shadow_pipe.take())
             .chain(self.lod_open_pipe.take())
             .chain(self.lod_end_pipe.take())
             .chain(self.cutout_split.take().into_iter().flatten())

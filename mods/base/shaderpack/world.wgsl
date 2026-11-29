@@ -628,15 +628,27 @@ fn sun_shadow_once(in: VOut, n: vec3<f32>) -> f32 {
     return s;
 }
 
+// chiacraft (lod-ab, 11-28): past the shadows' reach, the far map where it holds the distant trees
+// (`scene.shadow_far.z` 2, `core:shadow_far_trees`): the floor between far trees in their shade, as
+// the near trees' floor is in the near map's. 1 without it (Bliss's mask alone).
+fn far_trees_shadow(in: VOut, n: vec3<f32>) -> f32 {
+    if scene.shadow_far.z < 1.5 {
+        return 1.0;
+    }
+    let far_reach = max(scene.shadow_far.w * scene.shadow_far.y * 0.5, 1.0);
+    let far = shadow_in(scene.shadow_far_view_proj, scene.shadow_far, far_reach, far_reach * 3.0, in.rel, n, true);
+    return mix(1.0, far.x, far.y);
+}
+
 fn sun_shadow_mapped_or_mask(in: VOut, n: vec3<f32>) -> f32 {
     let reach = fantasy_opt(OPT_SHADOW_REACH);
     if reach > 0.0 {
         let past = smoothstep(reach * 0.8, reach + 16.0, in.dist);
         if past >= 1.0 {
-            return sky_sun_mask(in);
+            return sky_sun_mask(in) * far_trees_shadow(in, n);
         }
         if past > 0.0 {
-            return mix(sun_shadow_near(in, n), sky_sun_mask(in), past);
+            return mix(sun_shadow_near(in, n), sky_sun_mask(in) * far_trees_shadow(in, n), past);
         }
     }
     return sun_shadow_near(in, n);
@@ -3094,6 +3106,64 @@ fn vs_forest(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -
     out.size = (asin(clamp(normal.y, -1.0, 1.0)) / pi + 0.5) * f32(FOREST_ELEVATIONS - 1u);
     out.kind = vec4(TINT_FOLIAGE, 1u, (data & LOD_DRAW_FADE_MASK) + 1u, 0u);
     return out;
+}
+
+// chiacraft (lod-ab, 11-28): the distant trees into the far shadow map (`core:shadow_far_trees`,
+// the engine's `forest_shadow_pipe`): each tree's quad turned to the sun, its picture the view
+// from the sun's side and height, moved back to the tree's far side so its own crown stays in the
+// sun while the floor behind it and the trees past it take its shade.
+@vertex
+fn vs_forest_shadow(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> VOut {
+    let f = (vi / 4u) * 4u;
+    let xz = records[f];
+    let y = records[f + 1u];
+    let radius = bitcast<f32>(records[f + 2u]);
+    let data = u32(origins[ii].w);
+    let scale = exp2(f32((data >> LOD_DRAW_SCALE_SHIFT) & LOD_DRAW_SCALE_MASK));
+    let half = vec3(radius, f32(y >> 16u) * 0.5, radius);
+    let center = vec3(f32(xz & 65535u) * scale, f32(i32(y << 16u) >> 16u) + half.y - 0.125, f32(xz >> 16u) * scale);
+    let rel = finish(center, vec4<i32>(origins[ii].xyz, 0)).xyz;
+    let normal = light_dir();
+    let yaw = atan2(normal.x, select(1.0, normal.z, dot(normal.xz, normal.xz) > 1e-12));
+    let right = vec3(cos(yaw), 0.0, -sin(yaw));
+    let up = cross(normal, right);
+    let corner = array<vec2<f32>, 4>(vec2(-1.0, -1.0), vec2(1.0, -1.0), vec2(1.0, 1.0), vec2(-1.0, 1.0))[vi % 4u];
+    let offset = (right * corner.x + up * corner.y) * sqrt(3.0) * half - normal * radius;
+    var out: VOut;
+    out.rel = rel + offset;
+    out.clip = scene.view_proj * vec4(out.rel, 1.0);
+    out.uv = corner * vec2(0.5, -0.5) + 0.5;
+    out.layer = records[f + 3u];
+    out.pos = vec3<f32>((origins[ii].xyz + g.cam_cube.xyz) * 16) + center + offset;
+    out.dist = length(out.rel);
+    out.normal = normal;
+    out.ao = 1.0;
+    out.light = vec4(1.0, 0.0, 0.0, 0.0);
+    out.color = vec3(1.0);
+    out.tint = vec3(1.0);
+    out.glow = 0xffffffffu;
+    let pi = 3.14159265;
+    out.blend = fract(yaw / (2.0 * pi) + 1.0) * f32(FOREST_VIEWS);
+    out.size = (asin(clamp(normal.y, -1.0, 1.0)) / pi + 0.5) * f32(FOREST_ELEVATIONS - 1u);
+    out.kind = vec4(TINT_FOLIAGE, 1u, (data & LOD_DRAW_FADE_MASK) + 1u, 0u);
+    return out;
+}
+
+// Its picture's coverage as `fs_forest` tests it (the nearest view, its mip by the texels a map
+// texel covers); where cubes stand, theirs cast instead.
+@fragment
+fn fs_forest_shadow(in: VOut) {
+    if lod_faded(in) || lod_shown(in.pos, 0u) {
+        discard;
+    }
+    let du = dpdx(in.uv);
+    let dv = dpdy(in.uv);
+    let footprint = max(length(du), length(dv)) * f32(FOREST_FRAME);
+    let level = clamp(log2(max(1.0, footprint)), 0.0, log2(f32(FOREST_FRAME)));
+    let frame = vec2(u32(round(in.blend)) % FOREST_VIEWS, min(u32(round(in.size)), FOREST_ELEVATIONS - 1u));
+    if forest_view(in.layer, in.uv, frame, level).a < 0.32 {
+        discard;
+    }
 }
 
 fn forest_view(layer: u32, local: vec2<f32>, frame: vec2<u32>, level: f32) -> vec4<f32> {

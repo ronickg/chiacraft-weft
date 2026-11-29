@@ -787,6 +787,9 @@ pub struct Client {
     shadow_size: u32,
     /// The far shadow map's reach to each side (blocks, `core:shadow_far`; 400 as made).
     shadow_far_reach: f32,
+    /// chiacraft (lod-ab, 11-28): whether the far map holds the distant trees
+    /// (`core:shadow_far_trees`, `WorldRenderer::forest_shadows`), as last drawn.
+    shadow_far_trees: bool,
     pub target: Option<Hit>,
     pub target_entity: Option<u64>,
     pub selected: usize,
@@ -1280,6 +1283,7 @@ impl Client {
             shadow_far_age: 0,
             shadow_size: 2048,
             shadow_far_reach: FAR_REACH,
+            shadow_far_trees: false,
             target: None,
             target_entity: None,
             selected: 0,
@@ -3938,7 +3942,10 @@ impl Client {
             shadow_far_view_proj: self.shadow_far.0.to_cols_array_2d(),
             shadow_far: match self.shadow_far_map {
                 Some(_) if self.shadow_far.1 => {
-                    [self.shadow_far_index as f32, self.shadow_size as f32, 1.0, 2.0 * self.shadow_far_reach / self.shadow_size as f32]
+                    // z 2 where it holds the distant trees too (`core:shadow_far_trees`): a pack
+                    // may then read it past its own shadows' reach.
+                    let z = if self.shadow_far_trees { 2.0 } else { 1.0 };
+                    [self.shadow_far_index as f32, self.shadow_size as f32, z, 2.0 * self.shadow_far_reach / self.shadow_size as f32]
                 }
                 _ => [0.0; 4],
             },
@@ -4268,6 +4275,12 @@ impl Client {
         let reach = if set <= 0.0 { auto } else { set.clamp(200.0, 2400.0) };
         if reach != self.shadow_far_reach {
             self.shadow_far_reach = reach;
+            self.shadow_far_drawn = None;
+        }
+        // chiacraft: drawn again when the distant trees go into it or out (`core:shadow_far_trees`).
+        let trees = self.render.forest_shadows();
+        if trees != self.shadow_far_trees {
+            self.shadow_far_trees = trees;
             self.shadow_far_drawn = None;
         }
         let cam = self.render_camera();
