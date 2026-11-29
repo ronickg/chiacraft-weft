@@ -1514,3 +1514,6 @@ fixed exposure 0.036, cloud day 0. Not the same: land past 16 chunks (Bliss DH, 
   lighting term, not the slate texture. Contact shadows (sbdnc) and SSS 0 (sbds0) did not remove it either. Direct is
   max(colour·NdotL·Shadows, colour·SSS) (composite1.fsh:1288), so left: NdotL (normal map, POM) or the shadow map's filter.
   Queued chain_gs: POM off (sbdnp), variable penumbra off (sbdnv).
+- (11-29, RTX parity) More of the comparison set on claude/rtx-parity-1126, to take via dev (not cherry-picked):
+  mc_set.rs e2444575d (batch 5: bell, tripwire, torchflower, trapdoors ...) and 8bee3b4ff (16 coloured beds, beds::shape);
+  map.rs 26aa51d2d (tripwire) and a3ad85d70 (beds). After the merge, re-check one first shot.
