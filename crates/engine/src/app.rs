@@ -1188,6 +1188,15 @@ impl Running {
     /// redraws.
     fn reload_assets(&mut self) {
         let run_dir = self.settings.run_dir.clone();
+        // chiacraft: each step's time, logged when the whole took over 100 ms (a pack swap's
+        // main-thread stall, to be cut down).
+        let started = Instant::now();
+        let mut last = started;
+        let mut parts: Vec<(&str, f32)> = Vec::new();
+        let mut part = |name: &'static str| {
+            parts.push((name, last.elapsed().as_secs_f32() * 1000.0));
+            last = Instant::now();
+        };
         self.menu_preview_failed = false;
         if let Some(mut entities) = self.menu_entities.take() {
             entities.destroy(&mut *self.gpu);
@@ -1207,11 +1216,16 @@ impl Running {
         crate::packs::set_shader_pack(if self.pack_held { None } else { wanted });
         self.assets.rescan();
         crate::assets::set_current(&self.assets);
+        part("rescan");
         self.hud.load_layout(&run_dir);
+        part("hud");
         self.ui.reload(&mut *self.gpu, &self.assets);
+        part("ui");
         self.post.reload(&mut *self.gpu, &self.assets);
+        part("post");
         self.lang = Lang::load(&self.assets, &crate::settings::language(), self.lang.dev);
         self.look = Look::new(&self.assets, &mod_ids(), &self.lang);
+        part("lang+look");
         // chiacraft: the held pack put in (`swap_held_pack`) changes shaders only: no textures or
         // sounds read again, and the world set made from what its warm compiled.
         let swap = std::mem::take(&mut self.swap_reload);
@@ -1232,23 +1246,39 @@ impl Running {
                     .render
                     .reload_shaders(&mut *self.gpu, &self.textures, &self.assets);
             }
+            part("world");
             g.client.render.set_textures(&mut *self.gpu, &self.textures);
+            part("set_textures");
             g.client.entity_render.reload(&mut *self.gpu, &self.assets);
+            part("entities");
             // Slots may show pictures that are gone now.
             self.quads_dirty = true;
             g.client.particles.reload(&mut *self.gpu, &self.assets);
+            part("particles");
             g.client.wires.reload(&mut *self.gpu, &self.assets);
+            part("wires");
             g.client.weather_render.reload(&mut *self.gpu, &self.assets);
+            part("weather");
             g.client.wake_render.reload(&mut *self.gpu, &self.assets);
+            part("wakes");
             g.client.sky.reload(&mut *self.gpu, &self.assets);
+            part("sky");
             g.client.world.remesh_all();
             g.client
                 .entities
                 .values_mut()
                 .filter_map(|e| e.structure.as_mut())
                 .for_each(|s| s.remesh_all());
+            part("remesh");
         }
         self.rebuild_all();
+        part("rebuild_all");
+        if started.elapsed() > Duration::from_millis(100) {
+            let mut parts = parts;
+            parts.sort_by(|a, b| b.1.total_cmp(&a.1));
+            let list: Vec<String> = parts.iter().filter(|p| p.1 >= 5.0).map(|(n, ms)| format!("{n} {ms:.0}")).collect();
+            log::info!("assets reload took {:.0} ms: {}", started.elapsed().as_secs_f32() * 1000.0, list.join(", "));
+        }
         log::info!("assets reloaded");
         // No world client yet (the title, or a world still opening): the world shader the shader
         // pack brings is compiled behind, before the world's client makes it (`world_warm`).
