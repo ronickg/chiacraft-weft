@@ -136,6 +136,9 @@ pub struct VulkanBackend {
     /// The cache started from nothing: its size is written as `clean_size` with each save.
     cache_fresh: bool,
     cache_dirty: bool,
+    /// chiacraft: caches `reset_pipeline_cache` replaced, still possibly read by a compile
+    /// thread: destroyed with the device.
+    retired_caches: Vec<vk::PipelineCache>,
     /// `precompile`'s threads, how many are still at it, and whether one finished since the
     /// cache was last written.
     compile_threads: Vec<std::thread::JoinHandle<()>>,
@@ -188,6 +191,8 @@ pub struct VulkanBackend {
     capture_requested: bool,
     capture: Option<(vk::Buffer, Allocation, u32, u32, vk::Format)>,
     device_name: String,
+    /// The driver's own version number (`VkPhysicalDeviceProperties::driverVersion`).
+    driver_version: u32,
     /// `Backend::device_class` and `device_memory_mb`.
     device_class: u32,
     device_memory_mb: u64,
@@ -465,6 +470,7 @@ impl VulkanBackend {
             }
             let (pdev, queue_family, _) = best.ok_or_else(|| Error("no Vulkan 1.1 GPU with presentation".into()))?;
             let props = instance.get_physical_device_properties(pdev);
+            let driver_version = props.driver_version;
             let device_name = props
                 .device_name_as_c_str()
                 .map(|s| s.to_string_lossy().into_owned())
@@ -841,6 +847,7 @@ impl VulkanBackend {
                 cache_file,
                 cache_fresh,
                 cache_dirty: false,
+                retired_caches: Vec::new(),
                 compile_threads: Vec::new(),
                 warm_behind: Vec::new(),
                 warm_next: 0,
@@ -875,6 +882,7 @@ impl VulkanBackend {
                 capture_requested: false,
                 capture: None,
                 device_name,
+                driver_version,
                 device_class,
                 device_memory_mb,
                 queries,
@@ -2005,8 +2013,10 @@ impl VulkanBackend {
         weft_render::compiling(&desc.label);
         let p = self.prepare_pipeline(desc, extra);
         let p = p.inspect_err(|_| weft_render::compiling(""))?;
+        let made = std::time::Instant::now();
         let result = unsafe { build_pipeline(&self.device, self.pipeline_cache, &p) };
         weft_render::compiling("");
+        slow_make(&desc.label, made);
         unsafe { p.destroy_modules(&self.device) };
         let raw = result.map_err(|e| Error(format!("pipeline {}: {e:?}", desc.label)))?;
         self.cache_dirty = true;
@@ -2086,6 +2096,18 @@ impl VulkanBackend {
                     .destroy_descriptor_set_layout(p.set_layout, None);
             }
         }
+        // chiacraft: on disk now, not at the next present: a driver that crashes compiling the
+        // next batch (NVIDIA's compiler on a fresh RTX 3070, 11-29) keeps what this one compiled.
+        self.save_pipeline_cache();
+    }
+
+    /// The kept pipeline cache's data, for a warm's thread caches to start from (none for an empty
+    /// batch).
+    fn pipeline_cache_seed(&self, pipelines: usize) -> Vec<u8> {
+        if pipelines == 0 {
+            return Vec::new();
+        }
+        unsafe { self.device.get_pipeline_cache_data(self.pipeline_cache) }.unwrap_or_default()
     }
 
     fn prepare_pipeline(&mut self, desc: &PipelineDesc, extra: &[Format]) -> Result<PreparedPipeline, Error> {
@@ -2316,9 +2338,19 @@ fn warm_threads(n: usize) -> usize {
 /// cache's lock while it compiles into it, so threads sharing one compiled one at a time (the
 /// Mac: 63 s to 44 s only). Without caches of their own the threads share `shared` (none when
 /// null).
+/// chiacraft: a pipeline made where it is asked for (the main thread, not a warm) that took over
+/// 0.3 s, logged by name: what a swap or a reload still compiles cold, to be warmed ahead.
+fn slow_make(label: &str, made: std::time::Instant) {
+    let took = made.elapsed().as_secs_f32();
+    if took > 0.3 {
+        log::info!("pipeline {label} made in {took:.1} s (not warmed)");
+    }
+}
+
 fn warm_batch(
     device: &ash::Device,
     shared: vk::PipelineCache,
+    seed: &[u8],
     prepared: Vec<PreparedPipeline>,
     threads: usize,
     started: std::time::Instant,
@@ -2326,8 +2358,16 @@ fn warm_batch(
 ) -> WarmDone {
     let next = std::sync::atomic::AtomicUsize::new(0);
     let took = std::sync::Mutex::new(Vec::new());
+    // chiacraft: each thread's cache starts from the kept one's data (`seed`), else a warm never
+    // finds what is already compiled and recompiles all of it (11-29: a pack swap on the 5090
+    // compiled its 22 pipelines again for 276 s, on the main thread, after warming them behind).
     let own: Vec<vk::PipelineCache> = (0..threads.min(prepared.len()))
-        .filter_map(|_| unsafe { device.create_pipeline_cache(&Default::default(), None) }.ok())
+        .filter_map(|_| {
+            let info = vk::PipelineCacheCreateInfo::default().initial_data(seed);
+            unsafe { device.create_pipeline_cache(&info, None) }
+                .or_else(|_| unsafe { device.create_pipeline_cache(&Default::default(), None) })
+                .ok()
+        })
         .collect();
     let caches = if own.is_empty() && !prepared.is_empty() { vec![shared] } else { own.clone() };
     std::thread::scope(|scope| {
@@ -2420,6 +2460,10 @@ impl Backend for VulkanBackend {
 
     fn device_name(&self) -> &str {
         &self.device_name
+    }
+
+    fn driver_version(&self) -> u32 {
+        self.driver_version
     }
 
     fn device_class(&self) -> u32 {
@@ -2650,11 +2694,13 @@ impl Backend for VulkanBackend {
         let info = vk::ComputePipelineCreateInfo::default()
             .stage(stage)
             .layout(layout);
+        let made = std::time::Instant::now();
         let result = unsafe {
             self.device
                 .create_compute_pipelines(self.pipeline_cache, &[info], None)
         };
         weft_render::compiling("");
+        slow_make(&desc.label, made);
         unsafe { self.device.destroy_shader_module(cs, None) };
         let raw = result.map_err(|(_, e)| Error(format!("compute pipeline {}: {e:?}", desc.label)))?[0];
         self.cache_dirty = true;
@@ -2677,7 +2723,8 @@ impl Backend for VulkanBackend {
         let prepared = self.prepare_warm(descs, extras);
         if !behind {
             let threads = warm_threads(prepared.len());
-            let done = warm_batch(&self.device, self.pipeline_cache, prepared, threads, started, None);
+            let seed = self.pipeline_cache_seed(prepared.len());
+            let done = warm_batch(&self.device, self.pipeline_cache, &seed, prepared, threads, started, None);
             self.finish_warm(done);
             return 0;
         }
@@ -2690,9 +2737,10 @@ impl Backend for VulkanBackend {
         let threads = warm_threads(prepared.len()).div_ceil(2);
         let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         let (device, flag) = (self.device.clone(), stop.clone());
+        let seed = self.pipeline_cache_seed(prepared.len());
         // Never the kept cache: the threads have caches of their own (else they share none, and
         // a pipeline made meanwhile compiles alone as before), merged into it by `warming`.
-        let t = std::thread::spawn(move || warm_batch(&device, vk::PipelineCache::null(), prepared, threads, started, Some(&flag)));
+        let t = std::thread::spawn(move || warm_batch(&device, vk::PipelineCache::null(), &seed, prepared, threads, started, Some(&flag)));
         self.warm_behind.push((ticket, t, stop));
         ticket
     }
@@ -2718,6 +2766,23 @@ impl Backend for VulkanBackend {
         for w in self.warm_behind.iter().filter(|w| w.0 == ticket) {
             w.2.store(true, std::sync::atomic::Ordering::Relaxed);
         }
+    }
+
+    fn reset_pipeline_cache(&mut self) {
+        let Ok(fresh) = (unsafe { self.device.create_pipeline_cache(&Default::default(), None) }) else {
+            log::warn!("pipeline cache: no new one made, kept as it was");
+            return;
+        };
+        // A compile or warm thread may still hold the old one.
+        self.retired_caches
+            .push(std::mem::replace(&mut self.pipeline_cache, fresh));
+        if let Some(file) = &self.cache_file {
+            let _ = std::fs::remove_file(file);
+            let _ = std::fs::remove_file(file.with_extension("clean"));
+        }
+        self.cache_fresh = true;
+        self.cache_dirty = false;
+        log::info!("pipeline cache dropped: shaders compile again");
     }
 
     fn precompile(&mut self, desc: &ComputeDesc) {
@@ -3330,6 +3395,18 @@ impl Drop for VulkanBackend {
         for w in &self.warm_behind {
             w.2.store(true, std::sync::atomic::Ordering::Relaxed);
         }
+        // chiacraft: one pipeline of a shader pack's world shader compiled cold on MoltenVK for
+        // minutes, and a quit while one was warming (the first start's world shader, warmed ahead
+        // on the title) waited for it: the game closed minutes later (mmfix1, 11-29). After a short
+        // grace the device is left as it is to the process's end, its threads still using it.
+        let grace = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        while self.warm_behind.iter().any(|w| !w.1.is_finished()) && std::time::Instant::now() < grace {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        if self.warm_behind.iter().any(|w| !w.1.is_finished()) {
+            log::warn!("pipelines still compiling at exit: the GPU device is left to the process's end");
+            return;
+        }
         for (_, t, _) in std::mem::take(&mut self.warm_behind) {
             if let Ok(done) = t.join() {
                 self.finish_warm(done);
@@ -3395,6 +3472,9 @@ impl Drop for VulkanBackend {
             self.save_pipeline_cache();
             self.device
                 .destroy_pipeline_cache(self.pipeline_cache, None);
+            for c in self.retired_caches.drain(..) {
+                self.device.destroy_pipeline_cache(c, None);
+            }
             self.device.destroy_descriptor_pool(self.global_pool, None);
             self.device.destroy_descriptor_pool(self.sampler_pool, None);
             self.device

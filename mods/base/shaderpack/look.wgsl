@@ -243,6 +243,8 @@ const OPT_LEAF_LIGHT: u32 = 32u;
 // 15 and 16, Bliss's SSAO's stages (`screen_shade_at`, world faces only), each x8 of what it takes
 // away: 15 r the unfiltered half-size shade, g the filtered, b what the facing cap takes (1 - the
 // curve the lighting puts it through); 16 r this pixel's own taps worked out here, g the filtered.
+// 17 and 18 (world faces): the texel's colour under white light of the pixel's brightness, and the
+// colour times the pixel's light alone (no shine): where a texel's colour comes from.
 const OPT_DEBUG: u32 = 33u;
 // The HDR world's sky light by day in the upper sky's own hue, as Bliss's ambient (its sky averaged
 // between the horizon and the zenith, normalised: `deferred.vsh:121-151`), `base:look_sky_hue` read
@@ -2142,7 +2144,7 @@ fn shadow_sliver_soft(radius: f32, texel: f32) -> f32 {
 // 256 blocks), whatever its distortion, so ours by our map's own texel.
 fn shadow_pcss(index: u32, size: i32, texel: f32, depth: f32, rel: vec3<f32>, p: vec2<f32>, z: f32, bias: f32) -> f32 {
     let clip = scene.view_proj * vec4(rel, 1.0);
-    let px = trunc((vec2(clip.x, -clip.y) / max(clip.w, 1e-4) * 0.5 + 0.5) * vec2(2048.0, 1152.0)) + 5.588238 * scene.frame.w;
+    let px = jitter_px(clip);
     let ign = fract(52.9829189 * fract(dot(px, vec2(0.06711056, 0.00583715))));
     let turn = fract(ign + 0.7548777 * fract(scene.frame.w * 0.618034));
     var count = 0.0;
@@ -2520,8 +2522,23 @@ fn bc_density(layer: u32) -> f32 {
     return select(select(mix(0.1, 0.05, r), mix(0.5, 0.0, r) * look_opt(OPT_CLOUD_L1_DENSITY, 1.0), layer == 1u), mix(0.5, 1.0, r), layer == 0u);
 }
 // The wind's drift in blocks: Bliss's (ticks / 24 in its sample space, a quarter of the world's).
+// How far the clouds drifted (blocks): Bliss's cloud_movement, (worldTime + (worldDay mod 100) x
+// 24000) / 24 in its quarter-block samples (volumetricClouds.glsl:52), so /6 here.
+// `base:look_cloud_clock` 1 (Bliss, default) reads that clock (`scene.sky_event.w`); 2 as made, the
+// shaders' tick count (days and all, mod 2^20): at /season summer 8, about day 20, the low cumulus
+// stood ~80 000 blocks from Bliss's day 0 and every comparison view saw another part of the sky,
+// and the whole sky jumped every ~43.7 days (bliss_source_diff section 5, 11-28).
+// `base:look_cloud_day` d + 1 pins the clock's day to d (rf's Bliss: day 0, so 1); 0 the world's.
 fn bc_drift() -> f32 {
-    return scene.light.z / 6.0;
+    if look_opt(OPT_CLOUD_CLOCK, 1.0) > 1.5 {
+        return scene.light.z / 6.0;
+    }
+    var clock = scene.sky_event.w;
+    let day = look_opt(OPT_CLOUD_DAY, 0.0);
+    if day >= 1.0 {
+        clock = clock % 24000.0 + f32(u32(day - 1.0) % 100u) * 24000.0;
+    }
+    return clock / 6.0;
 }
 // Its noise texture's channels in ours: R a smooth noise low in its range (mean 0.236, 5 / 95 % at
 // 0.008 / 0.455), B a smooth one about the middle (0.5, sd 0.18); measured on it, 11-25. Our
@@ -2540,6 +2557,24 @@ fn bc_value2(q: vec2<f32>, k: i32) -> f32 {
 // grey-beige cover).
 fn bc_r(q: vec2<f32>, cell: f32) -> f32 {
     return max(0.235 + (bc_value2(q / cell, 3) - 0.5) * 0.62, 0.0);
+}
+// Layer 0's small field with fine octaves (`base:look_cloud_small` 2, measuring, cm 11-28): 3 octaves at 0.5 from
+// 1.2 x the cell, turned. Its texture's R holds 0.051 / 0.015 of its variance at 128-64 / 64-32 m where one octave
+// holds 0.006 / 0.002, and that fine part is what rounds Bliss's low puffs into compact cauliflower clumps: with it
+// swapped in, ours went from strings to Bliss's puffs (topmaps_l0_terms, its texture read locally). This gives
+// 0.060 / 0.010 there, layer 0's patches 443 / 311 a 4 km window at y 265 / 290 (Bliss 457 / 307), cover 0.066
+// (0.064) (smallfbm.py).
+fn bc_rf(q: vec2<f32>, cell: f32) -> f32 {
+    var p = q / (cell * 1.2);
+    var s = 0.0;
+    var w = 1.0;
+    for (var o = 0; o < 3; o++) {
+        s += w * (bc_value2(p, 3 + o * 7) - 0.5);
+        w *= 0.5;
+        p = vec2(0.8 * p.x - 0.6 * p.y, 0.6 * p.x + 0.8 * p.y) * 2.0 + vec2(17.3);
+    }
+    // sqrt(1 + 0.25 + 0.0625) = 1.1456
+    return max(0.235 + s / 1.1456 * 0.62, 0.0);
 }
 fn bc_b(q: vec2<f32>, cell: f32) -> f32 {
     return clamp(0.5 + (bc_value2(q / cell, 11) - 0.5) * 0.843, 0.0, 1.0);
@@ -2560,7 +2595,8 @@ fn bc_bf(q: vec2<f32>, cell: f32) -> f32 {
 // fractal's (p2 0.149 against 0.133), and the low cumulus grows where the large field is low
 // (|2 large - 1.2|): over six 4 km windows at y 290 (cumswap2.py, 11-28, its texture read locally)
 // Bliss's layer 0 covers 0.017 of the plane in patches of 4.5 cells, ours at 0.874 0.029 in 5.5,
-// at 0.74 0.017 in 4.5 (`base:look_cloud_fbm` 3, measuring).
+// at 0.74 0.017 in 4.5 (`base:look_cloud_fbm` 3, measuring). Over 150 windows Bliss's is 0.025: layer 0
+// takes 0.81 (`bc_coverage`).
 fn bc_bfk(q: vec2<f32>, cell: f32, k: f32) -> f32 {
     if abs(look_opt(OPT_CLOUD_FBM, 1.0) - 2.0) < 0.5 {
         return bc_b(q, cell);
@@ -2614,13 +2650,17 @@ fn bc_r3f(p: vec3<f32>, cell: vec2<f32>) -> f32 {
     var z = p.z / (cell.x * 1.2);
     var s = 0.0;
     var w = 1.0;
+    // `base:look_cloud_fbm` 5: the octaves fine in x and z only, y at the first's scale (Bliss's grain is two
+    // 2D slices mixed in y, no vertical detail under their 17 / 6 block spacing; ours doubled y each octave,
+    // ragged bases and loose bits: the researcher's bliss_source_diff section 8, 11-29). For the A/B.
+    let ys = select(2.0, 1.0, abs(look_opt(OPT_CLOUD_FBM, 1.0) - 5.0) < 0.5);
     for (var o = 0; o < 3; o++) {
         s += w * (noise3(vec3(x, y + f32(o) * 31.7, z)) - 0.5);
         w *= 0.5;
         let xr = 0.8 * x - 0.6 * z;
         z = 0.6 * x + 0.8 * z;
         x = xr * 2.0 + 17.3;
-        y *= 2.0;
+        y *= ys;
         z = z * 2.0 + 9.1;
     }
     // sqrt(1 + 0.25 + 0.0625) = 1.1456
@@ -2640,8 +2680,23 @@ fn bc_coverage(layer: u32, w: vec3<f32>) -> f32 {
         }
         let lo = BC_L0;
         let hi = BC_L0 + BC_WIDTH;
-        let large = bc_bfk(w.xz + m, 912.0, select(0.874, 0.74, abs(look_opt(OPT_CLOUD_FBM, 1.0) - 3.0) < 0.5));
-        let small = bc_r(w.xz - m, 117.0);
+        var large = 0.0;
+        var small = 0.0;
+        if bliss_noise_cov() {
+            large = bn_tex((w.xz + m) / 4.0 / 5000.0).b;
+            small = bn_tex((w.xz - m) / 4.0 / 500.0).r;
+        } else {
+            // Spread 0.81 (cover20.py, 11-28, 150 random 4 km windows over its texture read locally): layer 0's
+            // plane cover at y 290 Bliss 0.025 (p10 / 50 / 90 0.012 0.022 0.044, patches 5.6 cells), ours at
+            // 0.874 0.031 (0.012 0.028 0.051, 6.1), at 0.81 0.025 (0.009 0.022 0.041, 5.4); at y 265 0.063 /
+            // 0.074 / 0.063. The six windows behind 0.74 had put Bliss's at 0.017. Pin 3 keeps 0.74.
+            large = bc_bfk(w.xz + m, 912.0, select(0.81, 0.74, abs(look_opt(OPT_CLOUD_FBM, 1.0) - 3.0) < 0.5));
+            if look_opt(OPT_CLOUD_SMALL, 1.0) > 1.5 {
+                small = bc_rf(w.xz - m, 117.0);
+            } else {
+                small = bc_r(w.xz - m, 117.0);
+            }
+        }
         let cov = abs(large * 2.0 - 1.2) * 0.5 - (1.0 - small);
         let l = min(min(cov + bc_cover(0u), clamp(hi - w.y, 0.0, 1.0)), 1.0 - clamp(lo - w.y, 0.0, 1.0));
         let top = max(w.y - (hi - 75.0), 0.0) / 200.0 + max(w.y - (hi - 10.0), 0.0) / 15.0;
@@ -2655,8 +2710,15 @@ fn bc_coverage(layer: u32, w: vec3<f32>) -> f32 {
     }
     let lo = BC_L1;
     let hi = BC_L1 + BC_WIDTH;
-    let large = bc_bf(-(w.zx + m * 2.0), 1823.0);
-    let small = bc_bf(-(w.zx - m * 2.0), 456.0);
+    var large = 0.0;
+    var small = 0.0;
+    if bliss_noise_cov() {
+        large = bn_tex(-(w.zx + m * 2.0) / 4.0 / 10000.0).b;
+        small = bn_tex(-(w.zx - m * 2.0) / 4.0 / 2500.0).b;
+    } else {
+        large = bc_bf(-(w.zx + m * 2.0), 1823.0);
+        small = bc_bf(-(w.zx - m * 2.0), 456.0);
+    }
     let cov = abs(large - 0.8) - small;
     let l = min(min(cov + bc_cover(1u) - 0.5, clamp(hi - w.y, 0.0, 1.0)), 1.0 - clamp(lo - w.y, 0.0, 1.0));
     let top = max(w.y - (hi - 75.0), 0.0) / 200.0 + max(w.y - (hi - 10.0), 0.0) / 15.0;
@@ -2680,8 +2742,22 @@ fn bc_cumulus(layer: u32, w: vec3<f32>, lod: u32) -> f32 {
     p.z += lean;
     // Its grain: about 0.7 blocks a texel in the low layer (1.4 in the high), slices 17 blocks apart.
     let c1 = select(vec2(43.2, 34.6), vec2(21.6, 17.3), layer == 0u);
-    // `base:look_cloud_fbm` 4 (measuring, ld): the view's grain fractal (`bc_r3f`, 3 octaves).
-    let frac = lod > 0u && abs(look_opt(OPT_CLOUD_FBM, 1.0) - 4.0) < 0.5;
+    // The view's grain fractal (`bc_r3f`, 3 octaves), as made since 11-29: one octave's
+    // |noise - k| traced its contours as closed loops round each lattice point, ring-shaped wisps on
+    // thin cloud edges that Bliss's texture doesn't make (cmd d09, cmr rings_zoom). `base:look_cloud_fbm`
+    // 0: one octave (before), for A/Bs.
+    let fbm = look_opt(OPT_CLOUD_FBM, 1.0);
+    let frac = lod > 0u && fbm > 0.5 && abs(fbm - 2.0) >= 0.5;
+    if bliss_noise_ero() {
+        // Its samples: x and z in quarter blocks, y in 192ths; layer 0 at x200 and x600, layer 1 at x100 and x450.
+        let sp = vec3(p.x / 4.0, w.y / 192.0, p.z / 4.0);
+        var nb = (1.0 - bn_density(sp * select(100.0, 200.0, layer == 0u), false)) * sqrt(1.0 - cov);
+        if lod > 0u {
+            nb += abs(bn_density(sp * select(450.0, 600.0, layer == 0u), false) - (1.0 - clamp((hi - w.y) / 100.0, 0.0, 1.0))) * 0.75 * (1.0 - cov);
+        }
+        nb = nb * nb;
+        return max(cov - nb * nb * 0.5, 0.0);
+    }
     var n = (1.0 - select(bc_r3(p, c1), bc_r3f(p, c1), frac)) * sqrt(1.0 - cov);
     if lod > 0u {
         let c2 = select(vec2(9.6, 7.7), vec2(7.2, 5.8), layer == 0u);
@@ -2695,9 +2771,22 @@ fn bc_cumulus(layer: u32, w: vec3<f32>, lod: u32) -> f32 {
 // 340-block patches.
 fn bc_alto(w: vec3<f32>) -> f32 {
     let m = bc_drift() * 0.25;
-    var large = 1.0 - bc_bf(w.xz + m, 4557.0);
+    let tex = bliss_noise_on();
+    // A branch, not `select`: select evaluates both sides, and without the texture `bn_tex` read
+    // textures[0xffffffff] (the GPU lost the device on the 5090, hl / cw2 11-28).
+    var large = 0.0;
+    if tex {
+        large = 1.0 - bn_tex((w.xz + m) / 100000.0).b;
+    } else {
+        large = 1.0 - bc_bf(w.xz + m, 4557.0);
+    }
     large = max(large + bc_cover(2u) - 0.7, 0.0);
-    let medium = 1.0 - bc_bf(w.xz - m + vec2(-large, 1.0 - large) * 1500.0, 342.0);
+    var medium = 0.0;
+    if tex {
+        medium = 1.0 - bn_tex((w.xz - m) / 7500.0 + vec2(-large, 1.0 - large) / 5.0).b;
+    } else {
+        medium = 1.0 - bc_bf(w.xz - m + vec2(-large, 1.0 - large) * 1500.0, 342.0);
+    }
     let shape = max(large - medium * 0.4 * clamp(1.5 - large, 0.0, 1.0), 0.0);
     return shape * shape;
 }
@@ -3742,7 +3831,7 @@ fn fog_through_banks(c: vec3<f32>, rel: vec3<f32>, bank_rel: vec3<f32>, sky: f32
     // frames even while the clock is frozen): temporal anti-aliasing averages it. A hash of the
     // point stood still, a fixed grain on everything in the mist with the volume off.
     let clip = scene.view_proj * vec4(rel, 1.0);
-    let px = trunc((vec2(clip.x, -clip.y) / max(clip.w, 1e-4) * 0.5 + 0.5) * vec2(2048.0, 1152.0)) + 5.588238 * scene.frame.w;
+    let px = jitter_px(clip);
     let jitter = fract(52.9829189 * fract(dot(px, vec2(0.06711056, 0.00583715)))) - 0.5;
     // 8 steps (12 before), and the shadow map asked once for each pair of them, between the two:
     // the jitter blends the coarser shafts (Research round 15: the mist's cost, the shadow taps
@@ -3810,6 +3899,93 @@ const OPT_CLOUD_FBM: u32 = 108u;
 // steps' air at the step's start (calculateAtmosphere(.., 25, 0.0)): at a 22° sun 0.94 : 0.90 : 0.79
 // of the midpoint's; 2 the midpoint (ours before).
 const OPT_LAND_SUN_AT: u32 = 110u;
+// `base:look_fog_px`: the dither's pixel for the air's march, the mist's banks and the soft shadows' turn: 1 (as made) the
+// world's own pixel, as Bliss dithers (composite2's noise at the real pixel); 2 a virtual 2048 x 1152 grid, as before. On a
+// 1920 x 1080 frame that grid steps 16 cells per 15 pixels, so the low-discrepancy pattern broke every 15 px both ways and
+// TAA kept the seams: the noon sky's 15 px lattice (Bliss parity 11-28, bliss_source_diff.md row 1).
+const OPT_FOG_PX: u32 = 120u;
+// Row 2 of bliss_source_diff (the noon disc's edge, 11-28): 1 Bliss (default), 2 as made.
+const OPT_CLOUD_CUT: u32 = 121u;
+const OPT_FOG_CLOUD_SPAN: u32 = 122u;
+// Row 3 (sunlit slate's cyan): Bliss's sky-mirror rule in `mat_shine`, 1 Bliss (default), 2 as made.
+const OPT_MAT_SKY_BLISS: u32 = 123u;
+// Bliss's cloud clock and its pinned day (bliss_source_diff section 5).
+const OPT_CLOUD_CLOCK: u32 = 124u;
+const OPT_CLOUD_DAY: u32 = 125u;
+// Bliss's cloudy fog is fixed in the world (overworld_fog.glsl:30-34: no drift); ours slid with the wind.
+// `base:look_fog_still` 1 Bliss (default), 2 as made (bliss_source_diff section 6, 11-28).
+const OPT_FOG_STILL: u32 = 126u;
+// Bliss sharpens (CAS) and then saturates (composite12.fsh:126-147); we saturated, then sharpened.
+// `base:look_sharpen_first` 1 Bliss's order (default), 2 as made (bliss_source_diff section 6, 11-28).
+const OPT_SHARPEN_FIRST: u32 = 127u;
+// Test tooling (Ronald 11-28, "Yes, test only"): `base:look_bliss_noise` 1 reads Bliss's own noise texture
+// (`--bliss-noise <png>` from the local reference copy, never in git or shipped; `scene.cloud_shadow.w`)
+// where its clouds and cloudy fog sample it, so every cloud and bank stands where Bliss's do and a
+// comparison judges the light alone. Off (0) by default; without the file our noise stays.
+const OPT_BLISS_NOISE: u32 = 128u;
+// The sun's highlight on a mapped texel (`base:mat_sun_bliss`): 1 Bliss's lobe (x 10, alpha^2 = r^2.5,
+// default), 2 as made (Smith's visibility, no x 10). The Bliss slate pair (sl, 11-28).
+const OPT_MAT_SUN_BLISS: u32 = 129u;
+const OPT_CLOUD_SMALL: u32 = 130u;
+// Parallax's deep texels out of the sun (`base:mat_pom_deep`, read raw: 1 on, 0 off, the default until a run shows it; `pom_uv`).
+const OPT_MAT_POM_DEEP: u32 = 131u;
+fn bliss_noise_on() -> bool {
+    return scene.cloud_shadow.w > 0.5 && look_opt(OPT_BLISS_NOISE, 0.0) > 0.5;
+}
+// Test only, one term at a time (the cloud edge split, 11-29): `base:look_bliss_noise` 1 every term,
+// 2 the cumulus erosion alone from Bliss's texture, 3 the cumulus coverage (large and small) alone.
+fn bliss_noise_cov() -> bool {
+    return bliss_noise_on() && abs(look_opt(OPT_BLISS_NOISE, 0.0) - 2.0) >= 0.5;
+}
+fn bliss_noise_ero() -> bool {
+    return bliss_noise_on() && abs(look_opt(OPT_BLISS_NOISE, 0.0) - 3.0) >= 0.5;
+}
+// The texture read bilinearly and wrapped (the engine's samplers clamp), at uv in its periods.
+fn bn_tex(uv: vec2<f32>) -> vec4<f32> {
+    // Never index past the table, whatever calls it: no texture reads as 0.5 grey.
+    if scene.cloud_shadow.w < 0.5 {
+        return vec4(0.5);
+    }
+    let t = u32(scene.cloud_shadow.w) - 1u;
+    let size = vec2<i32>(textureDimensions(textures[t]));
+    let x = uv * vec2<f32>(size) - 0.5;
+    let i = vec2<i32>(floor(x));
+    let f = x - floor(x);
+    let a = textureLoad(textures[t], ((i % size) + size) % size, 0);
+    let b = textureLoad(textures[t], ((i + vec2(1, 0)) % size + size) % size, 0);
+    let c = textureLoad(textures[t], ((i + vec2(0, 1)) % size + size) % size, 0);
+    let d = textureLoad(textures[t], ((i + vec2(1, 1)) % size + size) % size, 0);
+    return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
+}
+// Its 3D noise from the 2D texture (Bliss's densityAtPos / densityAtPosFog, method): x and z at half
+// the scale of y, both / 18; each whole y a row offset of 193 texels; the two channels' ends blended
+// by y's fraction (`eased`: by its smoothstep, the fog's).
+fn bn_density(pos_in: vec3<f32>, eased: bool) -> f32 {
+    var pos = pos_in / 18.0;
+    pos = vec3(pos.x * 0.5, pos.y, pos.z * 0.5);
+    let p = floor(pos);
+    var f = pos - p;
+    if eased {
+        f = f * f * (3.0 - 2.0 * f);
+    }
+    let uv = p.xz + f.xz + vec2(0.0, p.y * 193.0);
+    let gr = bn_tex(uv / 512.0).yx;
+    return mix(gr.x, gr.y, f.y);
+}
+fn fog_drift() -> vec3<f32> {
+    if look_opt(OPT_FOG_STILL, 1.0) < 1.5 {
+        return vec3(0.0);
+    }
+    return vec3(wind_now().x, 0.0, wind_now().y) * scene.params.w * 0.6;
+}
+fn jitter_px(clip: vec4<f32>) -> vec2<f32> {
+    let uv = vec2(clip.x, -clip.y) / max(clip.w, 1e-4) * 0.5 + 0.5;
+    var size = vec2(2048.0, 1152.0);
+    if scene.behind.z > 0.5 && look_opt(OPT_FOG_PX, 1.0) < 1.5 {
+        size = vec2<f32>(textureDimensions(textures[u32(scene.behind.x)]));
+    }
+    return trunc(uv * size) + 5.588238 * scene.frame.w;
+}
 const BLISS_SKY_FAR: f32 = 4096.0;
 fn air_sky_on() -> bool {
     return fantasy_opt(OPT_AIR_SKY) > 0.5;
@@ -3988,11 +4164,25 @@ fn bliss_fog_density(p: vec3<f32>) -> f32 {
         // quarter and the dawn banks came out a thin haze (lkmxO1). `fog_noise` gives ours its
         // spread. Its features: half-correlated at about 24 blocks across and 18 tall for the
         // shape, 3 across and 4.3 tall for the wear (cells 40 x 18 and 4.8 x 4.3 in ours).
-        let q = p - vec3(wind_now().x, 0.0, wind_now().y) * scene.params.w * 0.6;
-        let shape = 1.0 - fog_noise(q / vec3(40.0, 18.0, 40.0));
+        let q = p - fog_drift();
+        let tex = bliss_noise_on();
+        // With Bliss's texture: its samples, (x, y / 24, z) x 24 for the shape and (x, y / 48, z) x 200
+        // less the body x 200 for the wear.
+        // A branch, not `select` (which evaluates both sides; see `bc_alto`).
+        var shape = 0.0;
+        if tex {
+            shape = 1.0 - bn_density(vec3(q.x, q.y / 24.0, q.z) * 24.0, true);
+        } else {
+            shape = 1.0 - fog_noise(q / vec3(40.0, 18.0, 40.0));
+        }
         let body = clamp((shape - 0.6) * 2.0, 0.0, 1.0);
         if body > 0.0 {
-            let erosion = 1.0 - fog_noise(q / vec3(4.8, 4.3, 4.8) - vec3(0.2, 11.0, 0.2) * body);
+            var erosion = 0.0;
+            if tex {
+                erosion = 1.0 - bn_density(vec3(q.x, q.y / 48.0, q.z) * 200.0 - vec3(body * 200.0), true);
+            } else {
+                erosion = 1.0 - fog_noise(q / vec3(4.8, 4.3, 4.8) - vec3(0.2, 11.0, 0.2) * body);
+            }
             d += cloudy_k * max(body - 0.4 * erosion, 0.0) * exp(-0.05 * max(p.y - BLISS_FOG_CLOUDY_TOP, 0.0));
         }
     }
@@ -4118,7 +4308,7 @@ fn one_fog(c: vec3<f32>, rel: vec3<f32>) -> vec3<f32> {
     let dir = rel / max(dist, 1e-4);
     let eye = scene.eye.xyz;
     let clip = scene.view_proj * vec4(rel, 1.0);
-    let px = trunc((vec2(clip.x, -clip.y) / max(clip.w, 1e-4) * 0.5 + 0.5) * vec2(2048.0, 1152.0)) + 5.588238 * scene.frame.w;
+    let px = jitter_px(clip);
     let jitter = fract(52.9829189 * fract(dot(px, vec2(0.06711056, 0.00583715))));
     let p = palette();
     let sun = p.sun * light_strength();
@@ -4148,7 +4338,7 @@ fn one_fog(c: vec3<f32>, rel: vec3<f32>) -> vec3<f32> {
         return vec3(w.x, w.z, w.w);
     }
     if dbg == 5u {
-        let q = eye + rel - vec3(wind_now().x, 0.0, wind_now().y) * scene.params.w * 0.6;
+        let q = eye + rel - fog_drift();
         let body = clamp((0.4 - noise3(q / vec3(36.0, 18.0, 36.0))) * 2.0, 0.0, 1.0);
         return vec3(body, bliss_fog_density(eye + rel) * 8.0, 0.0);
     }
@@ -5002,6 +5192,14 @@ fn display(c: vec3<f32>) -> vec3<f32> {
 }
 
 // The picture finished: exposure, the tone curve and the grade, from linear light to the screen.
+// Bliss's saturation, 0.3 around Rec.601 luma in display space (composite12; Ronald's SATURATION 0.3).
+fn bliss_saturate(t: vec3<f32>) -> vec3<f32> {
+    let g = pow(max(t, vec3(0.0)), vec3(1.0 / 2.2));
+    let gy = dot(g, vec3(0.299, 0.587, 0.114));
+    return pow(max(g + (g - vec3(gy)) * 0.3, vec3(0.0)), vec3(2.2));
+}
+// Off while the sharpening reads the picture before Bliss's saturation (`base:look_sharpen_first` 1).
+var<private> FINISH_SATURATE: bool = true;
 fn finish_picture(c_in: vec3<f32>) -> vec3<f32> {
     // Debug view 6 (`base:look_debug`): the night's rods as Bliss's chain sees this view: r the
     // Purkinje's strength, g the rods' mean / 0.08 (its cap), b the exposure / 2.
@@ -5027,9 +5225,9 @@ fn finish_picture(c_in: vec3<f32>) -> vec3<f32> {
         // display space (composite11, composite12; Ronald's profile SATURATION 0.3).
         let x = bliss_purkinje(max(c_in, vec3(0.0)) * look_opt(OPT_EXPOSURE, 1.0), VIEW_MEAN);
         var t = hejl_bliss(x);
-        let g = pow(max(t, vec3(0.0)), vec3(1.0 / 2.2));
-        let gy = dot(g, vec3(0.299, 0.587, 0.114));
-        t = pow(max(g + (g - vec3(gy)) * 0.3, vec3(0.0)), vec3(2.2));
+        if FINISH_SATURATE {
+            t = bliss_saturate(t);
+        }
         // A blood moon's faint red cast over the night (ours, gameplay).
         t *= mix(vec3(1.0), vec3(1.1, 0.88, 0.86), blood_moon() * 0.6 * (1.0 - smoothstep(-0.05, 0.15, scene.sun.y)));
         return clamp(t, vec3(0.0), vec3(1.0));

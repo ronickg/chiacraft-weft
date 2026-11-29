@@ -787,6 +787,12 @@ pub struct Client {
     shadow_size: u32,
     /// The far shadow map's reach to each side (blocks, `core:shadow_far`; 400 as made).
     shadow_far_reach: f32,
+    /// chiacraft (lod-ab, 11-28): whether the far map holds the distant trees
+    /// (`core:shadow_far_trees`, `WorldRenderer::forest_shadows`), as last drawn.
+    shadow_far_trees: bool,
+    /// chiacraft (lod-ab, 11-28): far map redraws since the last log line (light moved, terrain
+    /// changed) and when that line was written: logged every 10 s while it is drawn.
+    shadow_far_redraws: ([u32; 2], Option<std::time::Instant>),
     pub target: Option<Hit>,
     pub target_entity: Option<u64>,
     pub selected: usize,
@@ -961,6 +967,9 @@ pub struct Client {
     /// its fog in caves and adds a cave fog; method only).
     dark_for: f32,
     cave: f32,
+    /// Bliss's noise texture for comparison runs only (`--bliss-noise <png>`, from a local
+    /// reference copy, never in git or shipped): tried once; its bindless index + 1, 0 none.
+    bliss_noise: (bool, f32),
     /// How wet the ground is where the player is, 0..1 (`weather_effects`, `Scene::canopy.y`).
     wet: f32,
     /// How far puddles have grown where the player is, 0..1 (`weather_effects`, `Scene::canopy.z`):
@@ -1280,6 +1289,8 @@ impl Client {
             shadow_far_age: 0,
             shadow_size: 2048,
             shadow_far_reach: FAR_REACH,
+            shadow_far_trees: false,
+            shadow_far_redraws: ([0; 2], None),
             target: None,
             target_entity: None,
             selected: 0,
@@ -1379,6 +1390,7 @@ impl Client {
             eye_sky: 1.0,
             dark_for: 0.0,
             cave: 0.0,
+            bliss_noise: (false, 0.0),
             wet: 0.0,
             puddles: 0.0,
             snow_line: SNOW_LINE_NONE,
@@ -3807,6 +3819,36 @@ impl Client {
         self.weather_field(self.ticks() as f64).at_pos(pos)
     }
 
+    /// `Scene::cloud_shadow.w`: Bliss's noise texture's bindless index + 1 when a comparison run
+    /// passed `--bliss-noise <png>` (the pack's `base:look_bliss_noise` reads it); 0 without, or when
+    /// the file can't be read (one log line; the pack keeps its own noise). Test tooling only.
+    fn bliss_noise(&mut self, gpu: &mut dyn Backend) -> f32 {
+        if !self.bliss_noise.0 {
+            self.bliss_noise.0 = true;
+            if let Some(path) = crate::app::api::launch_options().get("bliss-noise") {
+                match crate::assets::decode_png_file(std::path::Path::new(path)) {
+                    Some((width, height, rgba)) => {
+                        let t = gpu.create_texture(
+                            &weft_render::TextureDesc {
+                                width,
+                                height,
+                                mips: 1,
+                                format: weft_render::Format::Rgba8Unorm,
+                                render_target: false,
+                            },
+                            "bliss noise (test)",
+                        );
+                        gpu.write_texture(t, 0, &rgba);
+                        self.bliss_noise.1 = gpu.texture_index(t) as f32 + 1.0;
+                        log::info!("bliss noise: {path} ({width}x{height}), for comparison runs");
+                    }
+                    None => log::warn!("bliss noise: can't read {path}; the pack keeps its own noise"),
+                }
+            }
+        }
+        self.bliss_noise.1
+    }
+
     /// Ticks the dimension ran by now, what entity effects end by.
     pub fn ticks(&self) -> u64 {
         self.world.ticks + self.since_time as u64
@@ -3919,7 +3961,12 @@ impl Client {
             cloud_moved: [0.0; 4],
             // On the real clock (`shaders::clock`): tests pin the shaders' time, and a fireball's
             // countdown and a shower's streaks stood still in their shots.
-            sky_event: [self.sky_event.0 as f32, self.sky_event.1, crate::shaders::clock() - self.sky_event.2, 0.0],
+            sky_event: [
+                self.sky_event.0 as f32,
+                self.sky_event.1,
+                crate::shaders::clock() - self.sky_event.2,
+                (self.smooth_time() % 2_400_000.0) as f32,
+            ],
             sky_landing: match self.sky_landing {
                 Some((at, when)) => (at - cam.pos)
                     .as_vec3()
@@ -3938,7 +3985,10 @@ impl Client {
             shadow_far_view_proj: self.shadow_far.0.to_cols_array_2d(),
             shadow_far: match self.shadow_far_map {
                 Some(_) if self.shadow_far.1 => {
-                    [self.shadow_far_index as f32, self.shadow_size as f32, 1.0, 2.0 * self.shadow_far_reach / self.shadow_size as f32]
+                    // z 2 where it holds the distant trees too (`core:shadow_far_trees`): a pack
+                    // may then read it past its own shadows' reach.
+                    let z = if self.shadow_far_trees { 2.0 } else { 1.0 };
+                    [self.shadow_far_index as f32, self.shadow_size as f32, z, 2.0 * self.shadow_far_reach / self.shadow_size as f32]
                 }
                 _ => [0.0; 4],
             },
@@ -4270,6 +4320,12 @@ impl Client {
             self.shadow_far_reach = reach;
             self.shadow_far_drawn = None;
         }
+        // chiacraft: drawn again when the distant trees go into it or out (`core:shadow_far_trees`).
+        let trees = self.render.forest_shadows();
+        if trees != self.shadow_far_trees {
+            self.shadow_far_trees = trees;
+            self.shadow_far_drawn = None;
+        }
         let cam = self.render_camera();
         self.shadow = (light_box(dir, cam.pos, near_shadow_reach().0, SHADOW_DEPTH, size), true);
         // The far map about a place in the world, not the camera: built about the camera, its box
@@ -4383,6 +4439,19 @@ impl Client {
         }
         self.shadow_far_drawn = Some(drawn);
         self.shadow_far_age = 0;
+        self.shadow_far_redraws.0[if light_moved { 0 } else { 1 }] += 1;
+        let now = std::time::Instant::now();
+        let since = *self.shadow_far_redraws.1.get_or_insert(now);
+        if now.duration_since(since).as_secs_f32() >= 10.0 {
+            let [light, terrain] = self.shadow_far_redraws.0;
+            log::info!(
+                "far shadow map: drawn {} times in {:.0} s ({light} light moved, {terrain} terrain changed), {} distant tree quads in it",
+                light + terrain,
+                now.duration_since(since).as_secs_f32(),
+                self.render.far_forest_quads,
+            );
+            self.shadow_far_redraws = ([0; 2], Some(now));
+        }
         while self.shadow_far_bufs.len() < gpu.frames_in_flight() {
             self.shadow_far_bufs.push(gpu.create_buffer(
                 size_of::<Scene>() as u64,
@@ -4588,6 +4657,7 @@ impl Client {
         scene.sky_map = self.sky.sky_map.scene;
         scene.cloud_shadow = self.sky.cloud_shadow.scene;
         scene.cloud_shadow[2] = self.cave;
+        scene.cloud_shadow[3] = self.bliss_noise(gpu);
         gpu.mapped(scene_buf)[..size_of::<Scene>()].copy_from_slice(bytemuck::bytes_of(&scene));
         self.render
             .draw_translucent(&mut late, &cam, atmosphere.as_ref());

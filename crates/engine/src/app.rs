@@ -441,6 +441,28 @@ pub(crate) struct Running {
     entering: Option<Entering>,
     /// The save being opened, then its server streaming the spawn while the preview grows.
     opening_world: Option<OpeningWorld>,
+    /// chiacraft: the world shader compiling behind while no world is open
+    /// (`WorldRenderer::warm_ahead`), and the shader pack it is for (None: the engine's own); a
+    /// world opening waits for it only when it is the engine's (`shaders_compiling`).
+    world_warm: Option<(u64, Option<PathBuf>)>,
+    /// chiacraft: the shader pack held back (`pack_held`) and its world shader still compiling
+    /// behind: the world draws with the engine's own until it is in (`swap_held_pack`).
+    pack_warm: Option<(u64, PathBuf, Instant)>,
+    /// chiacraft: the chosen shader pack is not in use yet (`hold_pack_if_warming`).
+    pack_held: bool,
+    /// chiacraft: the traced world shader's crash marker (`rt_marker`): since when the traced
+    /// shader draws, once it does.
+    rt_marker: RtMarker,
+    /// chiacraft: the shader pack's crash marker (`pack_marker`): since when the pack is in use
+    /// with nothing of it compiling, once it is.
+    pack_marker: RtMarker,
+    /// chiacraft: the chosen pack left out for this run: the last run crashed compiling it
+    /// (`pack_crashed`).
+    pack_skipped: Option<PathBuf>,
+    /// The pack crash marker as the last run left it, read at start before this run writes one.
+    pack_marker_prev: Option<String>,
+    /// When the note saying so went up (`hud::LOOK_NOTE` 2), taken down a minute into a world.
+    skip_note: Option<Instant>,
     /// When the player entered the world and the HUD started fading in.
     hud_since: Option<Instant>,
     /// The HUD's quads among the cached ones.
@@ -761,6 +783,12 @@ impl App {
         if !upscaler.name.is_empty() {
             log::info!("upscaler: {} (core:dlss picks the mode)", upscaler.name);
         }
+        // chiacraft: read before this run writes its own (`pack_marker`), which would otherwise read
+        // as the last run's crash at the next reload (RTX parity, d134: the pack left out on a
+        // start whose pack compiled behind).
+        let pack_marker_prev = std::fs::read_to_string(settings.run_dir.join(PACK_MARKER))
+            .ok()
+            .map(|t| t.trim().to_string());
         let mut r = Running {
             upscaler,
             upscale_now: None,
@@ -835,6 +863,14 @@ impl App {
             preview_shot: None,
             entering: None,
             opening_world: None,
+            world_warm: None,
+            pack_warm: None,
+            pack_held: false,
+            rt_marker: RtMarker::None,
+            pack_marker: RtMarker::None,
+            pack_skipped: None,
+            pack_marker_prev,
+            skip_note: None,
             hud_since: None,
             hud_quads: 0..0,
             reload_requested: false,
@@ -867,6 +903,8 @@ impl App {
             bench_last: [0.0; 5],
             bench_line: String::new(),
         };
+        r.rt_marker_at_start();
+        r.warm_world_ahead();
         if let Some(world) = &self.opts.world {
             let saves_dir = r.settings.saves_dir();
             let meta = saves::list(&saves_dir)
@@ -1142,11 +1180,16 @@ impl Running {
         }
         self.assets
             .set_packs(crate::packs::enabled(&run_dir, &crate::settings::resource_packs()));
-        crate::packs::set_shader_pack(
-            crate::settings::shader_pack()
-                .as_ref()
-                .map(|p| crate::packs::shader_dir(&run_dir).join(p)),
-        );
+        // chiacraft: a pack held back while its world shader compiles behind stays out of use
+        // (`hold_pack_if_warming`); one chosen meanwhile is no longer held.
+        let wanted = self.wanted_pack();
+        if self.pack_held && self.pack_warm.as_ref().map(|w| &w.1) != wanted.as_ref() {
+            if let Some((t, ..)) = self.pack_warm.take() {
+                self.gpu.cancel_warm(t);
+            }
+            self.set_pack_held(false);
+        }
+        crate::packs::set_shader_pack(if self.pack_held { None } else { wanted });
         self.assets.rescan();
         crate::assets::set_current(&self.assets);
         self.hud.load_layout(&run_dir);
@@ -1181,6 +1224,318 @@ impl Running {
         }
         self.rebuild_all();
         log::info!("assets reloaded");
+        // No world client yet (the title, or a world still opening): the world shader the shader
+        // pack brings is compiled behind, before the world's client makes it (`world_warm`).
+        if self.game.is_none() {
+            self.warm_world_ahead();
+        }
+    }
+
+    /// The chosen shader pack's folder (`core:shader_pack`), None for the engine's own shaders,
+    /// or for a pack the last run crashed compiling (`pack_crashed`).
+    fn wanted_pack(&mut self) -> Option<PathBuf> {
+        let dir = crate::settings::shader_pack().map(|p| crate::packs::shader_dir(&self.settings.run_dir).join(p))?;
+        (!self.pack_crashed(&dir)).then_some(dir)
+    }
+
+    /// chiacraft: whether pack `dir` is left out of this run: the last run ended (a crash) while
+    /// this same world shader of it compiled or had just gone in (`pack_marker`). An RTX 3070
+    /// crashed in NVIDIA's compiler on the pack's plain world set at every start (11-29); left
+    /// out, the player plays with the vanilla look, and a build whose pack world shader differs
+    /// tries it again.
+    fn pack_crashed(&mut self, dir: &std::path::Path) -> bool {
+        if self.pack_skipped.as_deref() == Some(dir) {
+            return true;
+        }
+        let Some(text) = &self.pack_marker_prev else { return false };
+        if *text != pack_source_hash(dir, &*self.gpu) {
+            return false;
+        }
+        log::warn!(
+            "shader pack {}: the last run ended while its world shader compiled (a driver crash?): left out this run, the plain look instead; a driver update or a build with another world shader tries it again",
+            dir.display()
+        );
+        self.pack_skipped = Some(dir.to_path_buf());
+        self.pack_marker = RtMarker::Cleared;
+        crate::hud::LOOK_NOTE.store(2, std::sync::atomic::Ordering::Relaxed);
+        crate::packs::CHOSEN_OUT.store(true, std::sync::atomic::Ordering::Relaxed);
+        self.skip_note = None;
+        self.hud.invalidate();
+        true
+    }
+
+    /// The packs chosen changed (`apply_settings`); `shader`: the shader pack was picked or changed.
+    /// chiacraft: picking a pack left out after a crash (`pack_crashed`), or turning it off and on,
+    /// tries it again: its marker goes, and it compiles under a new one. In a world, a newly
+    /// chosen pack compiles behind as on a join (`warm_pack_behind`), not in the reload.
+    fn packs_changed(&mut self, shader: bool) {
+        if shader && self.pack_skipped.is_some() {
+            log::info!("shader pack chosen again after it was left out for a crash: tried again");
+            self.forget_pack_crash();
+        }
+        if shader {
+            self.warm_pack_behind();
+        }
+        self.reload_requested = true;
+    }
+
+    /// chiacraft: a pack left out for a crash (`pack_crashed`) is wanted again: its marker goes,
+    /// and its next compile writes a new one.
+    fn forget_pack_crash(&mut self) {
+        self.pack_skipped = None;
+        self.pack_marker_prev = None;
+        self.pack_marker = RtMarker::None;
+        self.skip_note = None;
+        let _ = std::fs::remove_file(self.settings.run_dir.join(PACK_MARKER));
+        crate::hud::LOOK_NOTE.store(self.pack_held as u8, std::sync::atomic::Ordering::Relaxed);
+        crate::packs::CHOSEN_OUT.store(self.pack_held, std::sync::atomic::Ordering::Relaxed);
+        self.hud.invalidate();
+    }
+
+    /// chiacraft: "Recompile shaders" (Shader Packs): the way back from a wrong look (a bad kept
+    /// cache) or a pack left out after a crash. The crash marker goes, the kept pipelines are
+    /// dropped (`Backend::reset_pipeline_cache`), and the chosen pack's world set compiles again
+    /// behind: in a world the look in use stays, with the note, until `swap_held_pack` puts the
+    /// new one in; on the title it is the warm a world opening holds the pack for.
+    fn recompile_shaders(&mut self) {
+        log::info!("recompile shaders: the kept pipelines dropped, the chosen pack compiled again");
+        if self.pack_skipped.is_some() || self.pack_marker_prev.is_some() {
+            self.forget_pack_crash();
+        }
+        if let Some((t, ..)) = self.pack_warm.take() {
+            self.gpu.cancel_warm(t);
+        }
+        if let Some((t, _)) = self.world_warm.take() {
+            self.gpu.cancel_warm(t);
+        }
+        self.gpu.reset_pipeline_cache();
+        if self.game.is_none() {
+            if self.pack_held {
+                self.set_pack_held(false);
+            }
+            self.reload_requested = true;
+            return;
+        }
+        let behind = !crate::config::automated() || std::env::var_os("WEFT_COMPILE_BEHIND").is_some();
+        let Some(pack) = self.wanted_pack().filter(|_| behind) else {
+            self.reload_requested = true;
+            return;
+        };
+        let using = crate::packs::shader_pack_in_use();
+        crate::packs::set_shader_pack(Some(pack.clone()));
+        let warm = crate::client::world_render::WorldRenderer::warm_ahead(&mut *self.gpu, &self.assets);
+        crate::packs::set_shader_pack(using);
+        let Some(t) = warm else {
+            self.reload_requested = true;
+            return;
+        };
+        if matches!(self.pack_marker, RtMarker::Cleared) {
+            self.pack_marker = RtMarker::None;
+        }
+        // Not held: what is drawn now stays drawn until the swap (a held reload would make the
+        // engine's own world set on the main thread, from an empty cache).
+        self.pack_warm = Some((t, pack, Instant::now()));
+        crate::hud::LOOK_NOTE.store(1, std::sync::atomic::Ordering::Relaxed);
+        self.hud.invalidate();
+    }
+
+    /// chiacraft: a shader pack chosen in a world (turned on, or another one) is held back while
+    /// its world shader compiles behind, as on a join (`hold_pack_if_warming`): the world goes on
+    /// with the engine's own shaders and the note, and `swap_held_pack` puts the pack in once
+    /// compiled. The reload asked for with the change then makes no pack pipeline on the main
+    /// thread (it froze minutes cold). Scripted runs without `WEFT_COMPILE_BEHIND` still compile
+    /// in the reload, as they wait for it.
+    fn warm_pack_behind(&mut self) {
+        let behind = !crate::config::automated() || std::env::var_os("WEFT_COMPILE_BEHIND").is_some();
+        if self.game.is_none() || !behind {
+            return;
+        }
+        let Some(pack) = self.wanted_pack() else { return };
+        if let Some((t, dir, _)) = &self.pack_warm {
+            if *dir == pack && self.gpu.warming(*t) {
+                return;
+            }
+        }
+        if let Some((t, ..)) = self.pack_warm.take() {
+            self.gpu.cancel_warm(t);
+        }
+        let using = crate::packs::shader_pack_in_use();
+        crate::packs::set_shader_pack(Some(pack.clone()));
+        let warm = crate::client::world_render::WorldRenderer::warm_ahead(&mut *self.gpu, &self.assets);
+        crate::packs::set_shader_pack(using);
+        let Some(t) = warm else { return };
+        // A marker for this compile too (`pack_marker`), after one cleared for a pack in use.
+        if matches!(self.pack_marker, RtMarker::Cleared) {
+            self.pack_marker = RtMarker::None;
+        }
+        log::info!("shader pack {} chosen in a world: its world shader compiles behind; the engine's own meanwhile", pack.display());
+        self.pack_warm = Some((t, pack, Instant::now()));
+        self.set_pack_held(true);
+    }
+
+    /// chiacraft: `WorldRenderer::warm_ahead` for the shaders in use (the engine's own while the
+    /// pack is held), unless it is warming already; the last one for others stopped.
+    fn warm_world_ahead(&mut self) {
+        let using = if self.pack_held { None } else { self.wanted_pack() };
+        if let Some((t, pack)) = self.world_warm.take() {
+            if pack == using && self.gpu.warming(t) {
+                self.world_warm = Some((t, pack));
+                return;
+            }
+            self.gpu.cancel_warm(t);
+        }
+        crate::packs::set_shader_pack(using.clone());
+        self.world_warm = crate::client::world_render::WorldRenderer::warm_ahead(&mut *self.gpu, &self.assets).map(|t| (t, using));
+    }
+
+    /// Shaders a world being opened waits for, frames drawn meanwhile: the startup computes
+    /// (`Backend::compiling`) and the engine's own world shader warmed ahead. A shader pack's is
+    /// not waited for: the world opens without it (`hold_pack_if_warming`).
+    fn shaders_compiling(&mut self) -> bool {
+        if let Some((t, _)) = self.world_warm
+            && !self.gpu.warming(t)
+        {
+            self.world_warm = None;
+            log::info!("world shader warmed ahead");
+        }
+        self.gpu.compiling() || self.world_warm.as_ref().is_some_and(|w| w.1.is_none())
+    }
+
+    /// chiacraft: a world about to be drawn while the shader pack's world shader still compiles
+    /// behind (cold, it took over 15 minutes on an M3 Max and 7 on the 5090, 11-29) opens with the
+    /// engine's own shaders: the pack is held back, its compile goes on, and `swap_held_pack`
+    /// puts it in once compiled. Frames drawn all along, a note in the corner meanwhile.
+    fn hold_pack_if_warming(&mut self) {
+        if self.pack_held {
+            return;
+        }
+        let Some((t, Some(pack))) = self.world_warm.take() else { return };
+        if !self.gpu.warming(t) {
+            log::info!("world shader warmed ahead");
+            return;
+        }
+        log::info!(
+            "shader pack {}: its world shader still compiling behind; the world opens with the engine's own, the pack's goes in once compiled",
+            pack.display()
+        );
+        self.pack_warm = Some((t, pack, Instant::now()));
+        self.set_pack_held(true);
+        // The engine's shaders for everything the pack would draw, and its world shader warmed.
+        self.reload_assets();
+    }
+
+    fn set_pack_held(&mut self, held: bool) {
+        self.pack_held = held;
+        crate::hud::LOOK_NOTE.store(held as u8, std::sync::atomic::Ordering::Relaxed);
+        crate::packs::CHOSEN_OUT.store(held || self.pack_skipped.is_some(), std::sync::atomic::Ordering::Relaxed);
+        self.hud.invalidate();
+    }
+
+    /// The pack's crash marker (`pack_crashed`): written with the hash of its world shader while
+    /// any of it compiles, kept a minute once it is in use with nothing compiling, removed then or
+    /// on a clean quit. Call each frame. Also takes the left-out note down a minute into a world.
+    fn pack_marker(&mut self) {
+        use std::sync::atomic::Ordering;
+        if let Some(t) = self.skip_note {
+            if t.elapsed() > Duration::from_secs(60) && crate::hud::LOOK_NOTE.load(Ordering::Relaxed) == 2 {
+                crate::hud::LOOK_NOTE.store(0, Ordering::Relaxed);
+                self.hud.invalidate();
+            }
+        } else if self.game.is_some() && self.pack_skipped.is_some() {
+            self.skip_note = Some(Instant::now());
+        }
+        let compiling = self
+            .pack_warm
+            .as_ref()
+            .map(|w| w.1.clone())
+            .or_else(|| self.world_warm.as_ref().and_then(|w| w.1.clone()));
+        let in_use = crate::packs::in_use();
+        let path = self.settings.run_dir.join(PACK_MARKER);
+        let none_wanted = !self.pack_held && self.wanted_pack().is_none();
+        let state = self.pack_marker;
+        self.pack_marker = match state {
+            RtMarker::None if compiling.is_some() => {
+                let dir = compiling.unwrap_or_default();
+                if let Err(e) = std::fs::write(&path, pack_source_hash(&dir, &*self.gpu)) {
+                    log::warn!("{}: {e}", path.display());
+                }
+                RtMarker::Written(None)
+            }
+            RtMarker::Written(None) if compiling.is_none() && in_use => RtMarker::Written(Some(Instant::now())),
+            RtMarker::Written(None) if compiling.is_none() && none_wanted => {
+                let _ = std::fs::remove_file(&path);
+                RtMarker::None
+            }
+            RtMarker::Written(Some(_)) if compiling.is_some() => RtMarker::Written(None),
+            RtMarker::Written(Some(t)) if t.elapsed() > Duration::from_secs(60) => {
+                let _ = std::fs::remove_file(&path);
+                RtMarker::Cleared
+            }
+            m => m,
+        };
+    }
+
+    /// chiacraft: the held shader pack in use once its world shader is compiled: reloaded as a
+    /// reload asked for (in a world, after the join and the first terrain: `frame`), its
+    /// pipelines found compiled. Call each frame.
+    fn swap_held_pack(&mut self) {
+        let Some((t, _, since)) = &self.pack_warm else { return };
+        if self.gpu.warming(*t) {
+            return;
+        }
+        log::info!("shader pack's world shader compiled behind in {:.1} s: put in use", since.elapsed().as_secs_f32());
+        self.pack_warm = None;
+        self.set_pack_held(false);
+        if self.game.is_none() && self.opening_world.is_none() {
+            self.reload_assets();
+        } else {
+            self.reload_requested = true;
+        }
+    }
+
+    /// chiacraft: a start after one that crashed while the traced world shader compiled or had
+    /// just gone in (NVIDIA's compiler on a fresh RTX 3070 install; a lost device on the 5090,
+    /// 11-29) turns ray tracing off, so the game starts at all. The player turns it on again.
+    fn rt_marker_at_start(&mut self) {
+        let path = self.settings.run_dir.join(RT_MARKER);
+        if !path.exists() {
+            return;
+        }
+        log::warn!("the last run ended while the traced world shader compiled or had just gone in: ray tracing turned off");
+        for name in ["core:rt_shadows", "core:rt_reflections", "core:path_traced"] {
+            if let Some(id) = crate::config::by_name(name) {
+                crate::config::set(id, 0.0);
+            }
+        }
+        let _ = std::fs::remove_file(path);
+    }
+
+    /// The crash marker (`rt_marker_at_start`) kept while the traced world shader compiles and for
+    /// its first minute in use. Call each frame.
+    fn rt_marker(&mut self) {
+        let (compiling, drawn) = self
+            .game
+            .as_ref()
+            .map_or((false, false), |g| g.client.render.traced_state());
+        let path = self.settings.run_dir.join(RT_MARKER);
+        self.rt_marker = match self.rt_marker {
+            RtMarker::None if compiling || drawn => {
+                if let Err(e) = std::fs::write(&path, "the traced world shader compiling or just in\n") {
+                    log::warn!("{}: {e}", path.display());
+                }
+                RtMarker::Written(None)
+            }
+            RtMarker::Written(_) | RtMarker::Cleared if !compiling && !drawn => {
+                let _ = std::fs::remove_file(&path);
+                RtMarker::None
+            }
+            RtMarker::Written(None) if drawn && !compiling => RtMarker::Written(Some(Instant::now())),
+            RtMarker::Written(Some(t)) if t.elapsed() > Duration::from_secs(60) => {
+                let _ = std::fs::remove_file(&path);
+                RtMarker::Cleared
+            }
+            m => m,
+        };
     }
 
     /// After the content was built for another set of data packages (no world loaded): their
@@ -1343,6 +1698,7 @@ impl Running {
         let skin = read_skin(&self.settings.run_dir);
         let avatar = read_avatar(&self.settings.run_dir);
         Client::send_join(&mut conn, crate::settings::name(), key, view, skin.as_ref(), avatar);
+        self.hold_pack_if_warming();
         match Client::new(&mut *self.gpu, &self.assets, &self.textures, &self.cache_dir, conn, view, skin) {
             Ok(mut client) => {
                 client.sent = load_chat_history(&self.settings.run_dir);
@@ -1447,7 +1803,7 @@ impl Running {
         };
         // chiacraft, test only: `--import-mc` loads a Minecraft world into a new world first.
         crate::chiacraft::mc_import::maybe_import(&mut meta, content());
-        if self.gpu.compiling() && self.entering.is_none() {
+        if self.shaders_compiling() && self.entering.is_none() {
             log::info!("waiting for shaders to compile");
             self.screens.clear();
             self.open(Box::new(screens::LoadingWorld::Compiling));
@@ -1473,7 +1829,7 @@ impl Running {
         let seed = storage.meta.seed;
         let name = storage.meta.name.clone();
         let view = crate::settings::view_distance();
-        let preload_view = if self.entering.is_some() || self.gpu.compiling() { view.min(NEAR + 2) } else { view };
+        let preload_view = if self.entering.is_some() || self.shaders_compiling() { view.min(NEAR + 2) } else { view };
         let server = server::spawn(
             ServerConfig { seed, view_radius: preload_view, dedicated: false, whitelist: None, identity: identity.clone() },
             Some(storage),
@@ -1535,7 +1891,23 @@ impl Running {
         }
         // The server can stream ahead while the preview grows. GPU resources
         // still belong to the render thread, behind the full-screen preview.
-        if self.entering.as_ref().is_some_and(|e| !e.expanded) || self.gpu.compiling() {
+        if self.entering.as_ref().is_some_and(|e| !e.expanded) {
+            return;
+        }
+        // chiacraft: a shader pack turned on after the world started opening (a player's first
+        // start, base's `shaderpack`) compiles behind now: said on screen, not a frozen menu.
+        self.hold_pack_if_warming();
+        if self.shaders_compiling() {
+            if self.entering.is_none()
+                && self
+                    .screens
+                    .last()
+                    .is_none_or(|(s, _)| s.name() != "core:compiling")
+            {
+                log::info!("waiting for shaders to compile");
+                self.screens.clear();
+                self.open(Box::new(screens::LoadingWorld::Compiling));
+            }
             return;
         }
         let Some(OpeningWorld::Streaming { mut conn, server, dir, view, skin, chat_history, world, identity }) = self.opening_world.take()
@@ -2515,7 +2887,8 @@ impl Running {
             self.rebuild_all();
         }
         // Not while choosing: every click would reload everything.
-        if now.packs != self.applied.packs {
+        let picked = crate::packs::PICKED.load(std::sync::atomic::Ordering::Relaxed);
+        if now.packs != self.applied.packs || picked {
             if self
                 .screens
                 .iter()
@@ -2524,7 +2897,8 @@ impl Running {
                 now.packs = self.applied.packs.clone();
                 self.packs_pending = true;
             } else {
-                self.reload_requested = true;
+                crate::packs::PICKED.store(false, std::sync::atomic::Ordering::Relaxed);
+                self.packs_changed(picked || now.packs.1 != self.applied.packs.1);
             }
         }
         self.applied = now;
@@ -2925,12 +3299,47 @@ impl ApplicationHandler for App {
     fn exiting(&mut self, _el: &ActiveEventLoop) {
         finish_screenshots();
         if let Some(mut r) = self.run.take() {
+            // A clean quit is no crash (`rt_marker`, `pack_marker`), unless a pack was left out
+            // for one: its marker stays for the next start.
+            let _ = std::fs::remove_file(r.settings.run_dir.join(RT_MARKER));
+            if r.pack_skipped.is_none() {
+                let _ = std::fs::remove_file(r.settings.run_dir.join(PACK_MARKER));
+            }
             r.gpu.wait_idle();
             r.leave_world_silent();
             r.close_home();
             drop(r.gpu);
         }
     }
+}
+
+/// chiacraft: in the run dir while the traced world shader compiles and for its first minute in
+/// use (`Running::rt_marker`): found at a start, the last run crashed there.
+const RT_MARKER: &str = "rt-compiling.marker";
+/// chiacraft: in the run dir while the shader pack's world shader compiles and for its first
+/// minute in use (`Running::pack_marker`), holding that shader's hash (`pack_source_hash`).
+const PACK_MARKER: &str = "pack-compiling.marker";
+
+/// The pack's world shader source with the GPU and its driver, as a hash (FNV-1a of `world.wgsl`,
+/// the GPU's name and the driver's version number; hex): a build that changes the shader, or a
+/// driver update, tries the pack again after a crash (`Running::pack_crashed`).
+fn pack_source_hash(dir: &std::path::Path, gpu: &dyn weft_render::Backend) -> String {
+    let mut bytes = std::fs::read(dir.join("world.wgsl")).unwrap_or_default();
+    bytes.extend_from_slice(gpu.device_name().as_bytes());
+    bytes.extend_from_slice(&gpu.driver_version().to_le_bytes());
+    let h = bytes
+        .iter()
+        .fold(0xcbf2_9ce4_8422_2325u64, |h, b| (h ^ *b as u64).wrapping_mul(0x0100_0000_01b3));
+    format!("{h:016x}")
+}
+
+#[derive(Clone, Copy)]
+enum RtMarker {
+    None,
+    /// Written; since when the traced shader draws, once it does.
+    Written(Option<Instant>),
+    /// Removed after its minute: kept off while ray tracing stays on.
+    Cleared,
 }
 
 /// What a widget does, run once the screen's `Ui` is let go.
@@ -2964,7 +3373,7 @@ fn frame(r: &mut Running, opts: &Options, now: Instant) -> bool {
     if crate::chiacraft::worlds::listing::HOST_NOW.swap(false, std::sync::atomic::Ordering::Relaxed) {
         r.host_if_listed();
     }
-    if r.packs_pending
+    if (r.packs_pending || crate::packs::PICKED.load(std::sync::atomic::Ordering::Relaxed))
         && !r
             .screens
             .iter()
@@ -2973,6 +3382,9 @@ fn frame(r: &mut Running, opts: &Options, now: Instant) -> bool {
         r.packs_pending = false;
         r.apply_settings();
     }
+    if crate::packs::RECOMPILE.swap(false, std::sync::atomic::Ordering::Relaxed) {
+        r.recompile_shaders();
+    }
     if r.input.pressed("core:reload") {
         r.reload_requested = true;
     }
@@ -2980,7 +3392,11 @@ fn frame(r: &mut Running, opts: &Options, now: Instant) -> bool {
     // (2026-11-04) one just after while the first terrain was still being built, left the GPU on
     // work it never finished (NVIDIA: Xid 109; Apple: a hang the whole machine went down with).
     // It waits for the join and the first terrain, but never more than 15 s after the join.
-    if r.reload_requested && !opening {
+    // chiacraft: before the opening world's client is made there is no world on the GPU, and the
+    // world shader the reload brings is made with the client (`world_warm`), not swapped in after
+    // the join (minutes on the main thread with a cold MoltenVK cache: a player's first start).
+    let before_client = opening && r.game.is_none();
+    if r.reload_requested && (!opening || before_client) {
         let joined = r.game.as_ref().is_none_or(|g| g.client.joined);
         let settled = r.game.is_none() || r.load_state().0;
         // Counted from the join.
@@ -2998,6 +3414,9 @@ fn frame(r: &mut Running, opts: &Options, now: Instant) -> bool {
     r.handle(requests);
     soft_keyboard(r);
     r.finish_world_open();
+    r.swap_held_pack();
+    r.rt_marker();
+    r.pack_marker();
     update_game(r, dt, now);
     r.entity_ticks(dt as f32);
     r.client_packets();

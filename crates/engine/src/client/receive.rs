@@ -315,7 +315,7 @@ impl Client {
             }
             ToClient::Cracks(list) => self.others_mining = list,
             ToClient::StopSprint => self.sprint_stopped = true,
-            ToClient::LodColumns { dim, all, cols } => self.lod.set_columns(dim, all, &cols),
+            ToClient::LodColumns { dim, all, part, cols } => self.lod.set_columns(dim, all, part, &cols),
             // chiacraft, test only: an imported world's far grid; upstream's distant terrain
             // doesn't read it (yet, `notes/ENGINE_CHANGES.md`).
             ToClient::LodFar { .. } => {}

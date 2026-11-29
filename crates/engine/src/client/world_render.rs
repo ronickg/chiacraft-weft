@@ -407,6 +407,9 @@ pub struct WorldRenderer {
     /// leaves out the columns cubes show, as `fs_lod` does): hills and canopies past the render
     /// distance cast shadows too.
     lod_shadow_pipe: Option<PipelineId>,
+    /// chiacraft (lod-ab, 11-28): the distant trees into the far cascade, each turned to the sun
+    /// (the pack's `vs_forest_shadow`/`fs_forest_shadow`), drawn with `core:shadow_far_trees`.
+    forest_shadow_pipe: Option<PipelineId>,
     /// The see-through layer from the sun into the near cascade's tint maps (`draw_shadow` with
     /// `tint`), when the pack's `world.wgsl` has `fs_shadow_tint`: faces, quads. Each writes the
     /// light a pane lets through (Rgba8Unorm) and its own depth, the nearest pane kept.
@@ -414,6 +417,8 @@ pub struct WorldRenderer {
     /// Counts every change to the terrain drawn (cubes or distant tiles uploaded or removed): a
     /// cached shadow map is drawn again when it moves (`Client::render_shadows`).
     pub terrain_epoch: u64,
+    /// chiacraft (lod-ab, 11-28): the distant tree quads in the far shadow map as last drawn.
+    pub far_forest_quads: u64,
     /// The shadow pass's own per-frame draws (`draw_shadow`), apart from the camera's.
     /// Per shadow cascade (near, far): each pass writes its own draws.
     /// Per shadow pass (near, far, near tint): each pass writes its own draws.
@@ -675,7 +680,11 @@ impl WorldRenderer {
         // with the scene's bindings; should that fail, the shader without (`rt.rs`).
         let rt_expand = rt::RtScene::expand_pipeline(gpu, assets);
         let rt_pack = crate::packs::pack_uses("world.wgsl", "rt_sun");
-        let mut rt_compiled = rt_expand.is_some() && rt::rt_setting() && rt_pack;
+        // chiacraft: the world opens with the plain shader whatever `core:rt_*` say; the traced
+        // one compiles behind from the first frame (`set_rt` asks for it, `reload_shaders_behind`,
+        // `finish_reload`) and goes in once compiled. Made here, it held the join for minutes cold
+        // (a fresh RTX 3070 install sat on the menu ~200 s, then NVIDIA's compiler crashed, 11-29).
+        let mut rt_compiled = false;
         crate::gpu_layout::set_rt_prelude(rt_compiled);
         let ground_compiled = crate::settings::ground_map();
         crate::gpu_layout::set_ground_prelude(ground_compiled);
@@ -686,7 +695,7 @@ impl WorldRenderer {
             .and_then(|(s, slots)| {
                 calm = Self::calm_shaders(assets);
                 let pt = rt_compiled.then(|| rt::pt_shader(assets)).flatten();
-                Self::warm(gpu, &[&s], Some(&s), rt_compiled, pt.as_ref(), false);
+                Self::warm(gpu, &[&s], Some(&s), rt_compiled, pt.as_ref(), Vec::new(), false);
                 Ok((Self::pipelines(gpu, &s)?, s, slots))
             });
         let made = match made {
@@ -707,6 +716,7 @@ impl WorldRenderer {
         let cutout_split = Self::cutout_split_pipelines(gpu, &shader);
         let shadow_pipes = Self::shadow_pipelines(gpu, &shader);
         let lod_shadow_pipe = Self::lod_shadow_pipeline(gpu, &shader, shadow_pipes.is_some());
+        let forest_shadow_pipe = Self::forest_shadow_pipeline(gpu, &shader, shadow_pipes.is_some());
         let lod_engine = Self::lod_engine_shader(&shader, assets);
         let lod_extra = Self::lod_extra_pipelines(gpu, lod_engine.as_ref().unwrap_or(&shader));
         let mut far_lod = far_lod::FarLod::default();
@@ -744,8 +754,10 @@ impl WorldRenderer {
         let mut renderer = WorldRenderer {
             shadow_pipes,
             lod_shadow_pipe,
+            forest_shadow_pipe,
             shadow_tint_pipes,
             terrain_epoch: 0,
+            far_forest_quads: 0,
             shadow_origins: Default::default(),
             shadow_indirect: Default::default(),
             shadow_offsets: Default::default(),
@@ -894,7 +906,15 @@ impl WorldRenderer {
     /// `sets`: the shaders whose colour pipelines to compile; `shadows`: the one whose shadow and
     /// depth-only pipelines to compile too. `behind`: on other threads, `finish_calm` taking them
     /// once done (`Backend::warm_pipelines_behind`).
-    fn warm(gpu: &mut dyn Backend, sets: &[&Shader], shadows: Option<&Shader>, traced: bool, pt: Option<&Shader>, behind: bool) -> u64 {
+    fn warm(
+        gpu: &mut dyn Backend,
+        sets: &[&Shader],
+        shadows: Option<&Shader>,
+        traced: bool,
+        pt: Option<&Shader>,
+        others: Vec<PipelineDesc>,
+        behind: bool,
+    ) -> u64 {
         let depth_write = Some(DepthState { write: true, compare: Compare::GreaterEqual });
         let depth_read = Some(DepthState { write: crate::packs::translucent_depth(), compare: Compare::GreaterEqual });
         let layer_depth = Some(DepthState { write: false, compare: Compare::GreaterEqual });
@@ -937,10 +957,50 @@ impl WorldRenderer {
                 }
             }
         }
+        // chiacraft: the distant terrain's pipelines `finish_reload_now` makes from the world shader
+        // itself (a pack with every entry; else from the engine's own, `lod_engine_shader`): made
+        // one at a time on the main thread they froze the held pack's swap (32 s on an M3 Max with
+        // the shrunk pack, ~160 s on the 5090, 11-29).
+        if let Some(&s) = sets.first() {
+            let has = |name: &str| s.module.entry_points.iter().any(|e| e.name == name);
+            let depth_read_only = Some(DepthState { write: false, compare: Compare::GreaterEqual });
+            if ["vs_forest", "fs_forest", "fs_lod_surface", "vs_lod_far", "fs_lod_far", "fs_lod_far_water"]
+                .iter()
+                .all(|n| has(n))
+            {
+                descs.push(desc(s, "vs_forest", Some("fs_forest"), true, depth_write, Blend::None, false));
+                descs.push(desc(s, "vs_lod", Some("fs_lod_surface"), true, depth_read_only, Blend::Alpha, true));
+                if !crate::app::api::launch_options().contains_key("legacy-lod") {
+                    descs.push(desc(s, "vs_lod_far", Some("fs_lod_far"), true, depth_write, Blend::None, true));
+                    descs.push(desc(s, "vs_lod_far", Some("fs_lod_far_water"), true, depth_read_only, Blend::Alpha, true));
+                }
+            }
+        }
         // Shadows and depth-only passes come from the plain shader alone.
         if let Some(shader) = shadows
             && crate::packs::sun_shadows()
         {
+            // chiacraft: the distant trees' shadow and the see-through layer's tint maps, as
+            // `forest_shadow_pipeline` and `shadow_tint_pipelines` make them.
+            if crate::packs::pack_uses("world.wgsl", "vs_forest_shadow") && crate::packs::pack_uses("world.wgsl", "fs_forest_shadow") {
+                descs.push(desc(shader, "vs_forest_shadow", Some("fs_forest_shadow"), false, depth_write, Blend::None, false));
+            }
+            if crate::packs::pack_uses("world.wgsl", "fs_shadow_tint") {
+                for vs in ["vs_face", "vs_quad"] {
+                    descs.push(PipelineDesc {
+                        label: "world (warming)",
+                        shader,
+                        vertex: vs,
+                        fragment: Some("fs_shadow_tint"),
+                        color: Some(Format::Rgba8Unorm),
+                        depth: depth_write,
+                        blend: Blend::None,
+                        cull_back: false,
+                        topology: Topology::Triangles,
+                        motion: false,
+                    });
+                }
+            }
             for vs in ["vs_face", "vs_quad"] {
                 descs.push(desc(shader, vs, None, false, depth_write, Blend::None, false));
                 descs.push(desc(shader, vs, Some("fs_shadow"), false, depth_write, Blend::None, false));
@@ -974,7 +1034,61 @@ impl WorldRenderer {
                 }
             }
         }
+        // chiacraft: the other renderers' pipelines a reload makes with these (`warm_ahead`).
+        for d in others {
+            descs.push(d);
+            extras.push(&[]);
+        }
         gpu.warm_pipelines_with(&descs, &extras, behind)
+    }
+
+    /// chiacraft: the world shader `new` will make, warmed behind into the kept pipeline cache while
+    /// no world is open (the title, or a world still opening before its client is made), so `new`
+    /// finds it compiled. A shader pack's world shader cold on MoltenVK took minutes (350 s on an
+    /// M3 Max), made in `new` on the main thread: the window stood still on the menu while the
+    /// server had already let the player in (Ronald's first start of a CI build, 11-29). The
+    /// opening world waits for the ticket (`Backend::warming`) with frames still drawn.
+    /// The plain shader only: `new` opens with it, the traced one compiling behind after.
+    pub fn warm_ahead(gpu: &mut dyn Backend, assets: &crate::assets::Assets) -> Option<u64> {
+        let rt = false;
+        crate::gpu_layout::set_rt_prelude(rt);
+        crate::gpu_layout::set_ground_prelude(crate::settings::ground_map());
+        let shader = match world_shader(assets) {
+            Ok((s, _)) => s,
+            Err(e) => {
+                log::warn!("world shader warmed ahead: {}", e.0);
+                return None;
+            }
+        };
+        let pt = rt.then(|| rt::pt_shader(assets)).flatten();
+        // chiacraft: with it, what the other renderers make from the same pack at the reload
+        // (models, particles, weather, the sky and its passes): a held pack's swap made them one
+        // at a time on the main thread, 27 s on an M3 Max and ~51 s on the 5090 cold (11-29).
+        let models = super::entity_render::warm_shader(assets);
+        let particles = super::particles::warm_shader(assets);
+        let weather = super::weather::warm_shader(assets);
+        let sky = super::sky::warm_shader(assets);
+        let mut others = Vec::new();
+        others.extend(
+            models
+                .as_ref()
+                .map(super::entity_render::warm_descs)
+                .unwrap_or_default(),
+        );
+        others.extend(
+            particles
+                .as_ref()
+                .map(super::particles::warm_descs)
+                .unwrap_or_default(),
+        );
+        others.extend(
+            weather
+                .as_ref()
+                .map(super::weather::warm_descs)
+                .unwrap_or_default(),
+        );
+        others.extend(sky.as_ref().map(super::sky::warm_descs).unwrap_or_default());
+        Some(Self::warm(gpu, &[&shader], Some(&shader), rt, pt.as_ref(), others, true))
     }
 
     /// The calm shaders' pipelines warmed behind (`calm_pending`, `warm`) made into their sets
@@ -1025,7 +1139,7 @@ impl WorldRenderer {
         crate::gpu_layout::set_rt_prelude(true);
         let made = world_shader(assets).map(|(s, _)| {
             let pt = rt::pt_shader(assets);
-            Self::warm(gpu, &[&s], Some(&s), true, pt.as_ref(), true)
+            Self::warm(gpu, &[&s], Some(&s), true, pt.as_ref(), Vec::new(), true)
         });
         crate::gpu_layout::set_rt_prelude(self.rt_compiled);
         match made {
@@ -1041,7 +1155,7 @@ impl WorldRenderer {
     fn warm_calm(&mut self, gpu: &mut dyn Backend, calm: [Option<Shader>; 2]) {
         let sets: Vec<&Shader> = calm.iter().flatten().collect();
         if !sets.is_empty() {
-            self.calm_ticket = Self::warm(gpu, &sets, None, false, None, true);
+            self.calm_ticket = Self::warm(gpu, &sets, None, false, None, Vec::new(), true);
         }
         self.calm_pending = calm;
         self.calm_since = std::time::Instant::now();
@@ -1394,6 +1508,37 @@ impl WorldRenderer {
         .ok()
     }
 
+    /// chiacraft (lod-ab, 11-28): `forest_shadow_pipe`, None without sun shadows or the pack's
+    /// `vs_forest_shadow` and `fs_forest_shadow`.
+    fn forest_shadow_pipeline(gpu: &mut dyn Backend, shader: &Shader, shadows: bool) -> Option<PipelineId> {
+        if !shadows
+            || !crate::packs::pack_uses("world.wgsl", "vs_forest_shadow")
+            || !crate::packs::pack_uses("world.wgsl", "fs_forest_shadow")
+        {
+            return None;
+        }
+        gpu.create_pipeline(&PipelineDesc {
+            label: "distant trees shadow",
+            shader,
+            vertex: "vs_forest_shadow",
+            fragment: Some("fs_forest_shadow"),
+            color: None,
+            depth: Some(DepthState { write: true, compare: Compare::GreaterEqual }),
+            blend: Blend::None,
+            cull_back: false,
+            topology: Topology::Triangles,
+            motion: false,
+        })
+        .map_err(|e| log::error!("distant trees shadows: {}", e.0))
+        .ok()
+    }
+
+    /// chiacraft (lod-ab, 11-28): whether the far cascade holds the distant trees: asked for
+    /// (`core:shadow_far_trees`) and the pack can draw them (`forest_shadow_pipe`).
+    pub fn forest_shadows(&self) -> bool {
+        self.forest_shadow_pipe.is_some() && crate::config::by_name("core:shadow_far_trees").is_some_and(|e| crate::config::get(e) > 0.5)
+    }
+
     /// Whether the shader pack's sun shadows can be drawn (`draw_shadow`).
     pub fn has_shadows(&self) -> bool {
         self.shadow_pipes.is_some()
@@ -1535,7 +1680,9 @@ impl WorldRenderer {
         // The far cascade: the distant terrain's tiles shown (`lod_draw`) within the light's box,
         // behind the camera too (their shadows fall into view), as `draw` makes their records.
         if cascade == 1 && self.lod_shadow_pipe.is_some() {
-            use super::lod::{ALWAYS, BESIDE_CUBES};
+            use super::lod::{ALWAYS, BESIDE_CUBES, FOREST, PLANTS, SURFACE};
+            let trees = self.forest_shadows();
+            self.far_forest_quads = 0;
             for &(key, _) in &self.lod_draw {
                 let Some(&(a, counts, (y0, y1), spill)) = self.lod.get(&key) else { continue };
                 let o = key.origin();
@@ -1549,16 +1696,6 @@ impl WorldRenderer {
                 }
                 // The ground and its walls (upstream Weft's first two parts), every side.
                 let count: u32 = counts[ALWAYS].iter().chain(&counts[BESIDE_CUBES]).sum();
-                if count == 0 {
-                    continue;
-                }
-                let args = DrawIndexedArgs {
-                    indices: count * 6,
-                    instances: 1,
-                    first_index: 0,
-                    vertex_offset: (a.offset * 4) as i32,
-                    first_instance: 0,
-                };
                 let pad = if key.level == 0 { crate::gpu_layout::lod_face::DETAIL_PAD as i32 / 16 } else { 0 };
                 let origin = [
                     o.x / 16 - cam_cube.x - pad,
@@ -1566,7 +1703,23 @@ impl WorldRenderer {
                     o.y / 16 - cam_cube.z - pad,
                     crate::gpu_layout::lod_draw_data(key.level, 1.0),
                 ];
-                draws.push((3, 0, a.page, args, origin, center, super::mesher::WHOLE_CUBE));
+                let args = |start: u32, n: u32| DrawIndexedArgs {
+                    indices: n * 6,
+                    instances: 1,
+                    first_index: 0,
+                    vertex_offset: (start * 4) as i32,
+                    first_instance: 0,
+                };
+                if count > 0 {
+                    draws.push((3, 0, a.page, args(a.offset, count), origin, center, super::mesher::WHOLE_CUBE));
+                }
+                // chiacraft (lod-ab, 11-28): its trees (`core:shadow_far_trees`), after its ground,
+                // walls, surfaces and plants, as `draw` finds them.
+                if trees && counts[FOREST][0] > 0 {
+                    let at = a.offset + count + counts[SURFACE].iter().sum::<u32>() + counts[PLANTS][0];
+                    draws.push((8, 0, a.page, args(at, counts[FOREST][0]), origin, center, super::mesher::WHOLE_CUBE));
+                    self.far_forest_quads += counts[FOREST][0] as u64;
+                }
             }
         }
         draws.sort_unstable_by_key(|d| (d.0, d.1, d.2));
@@ -1641,6 +1794,9 @@ impl WorldRenderer {
             } else if kind == 3 {
                 // Only pushed with the pipeline there (above).
                 (self.lod_shadow_pipe.unwrap_or(pipes[0]), self.faces.pages[page as usize].0)
+            } else if kind == 8 {
+                // The distant trees (above): only pushed with their pipeline.
+                (self.forest_shadow_pipe.unwrap_or(pipes[0]), self.faces.pages[page as usize].0)
             } else if kind == 0 {
                 (pipes[cutout], self.faces.pages[page as usize].0)
             } else {
@@ -1670,13 +1826,19 @@ impl WorldRenderer {
 
     /// `core:ground_map` turned on or off since the world shader was composed (`reload_shaders`
     /// composes it again with or without it).
+    /// chiacraft: whether a traced world shader is compiling behind, and whether one draws
+    /// (`Running::rt_marker`).
+    pub fn traced_state(&self) -> (bool, bool) {
+        (self.reload_pending.as_ref().is_some_and(|p| p.rt), self.rt_compiled)
+    }
+
     pub fn ground_switch(&self) -> bool {
         crate::settings::ground_map() != self.ground_compiled
     }
 
     /// Recompiles the world shader; keeps the old pipelines when the new source has errors.
     pub fn reload_shaders(&mut self, gpu: &mut dyn Backend, textures: &GameTextures, assets: &crate::assets::Assets) {
-        self.reload_with(gpu, textures, assets, false);
+        self.reload_with(gpu, textures, assets, false, false);
     }
 
     /// `reload_shaders` for a setting switched in a world (`core:rt_shadows`, `core:path_traced`,
@@ -1687,13 +1849,20 @@ impl WorldRenderer {
     /// switch shows it, unless `WEFT_COMPILE_BEHIND` is set.
     pub fn reload_shaders_behind(&mut self, gpu: &mut dyn Backend, textures: &GameTextures, assets: &crate::assets::Assets) {
         let behind = !crate::config::automated() || std::env::var_os("WEFT_COMPILE_BEHIND").is_some();
-        self.reload_with(gpu, textures, assets, behind);
+        self.reload_with(gpu, textures, assets, behind, true);
     }
 
-    fn reload_with(&mut self, gpu: &mut dyn Backend, textures: &GameTextures, assets: &crate::assets::Assets, behind: bool) {
+    /// `switch`: asked by `rt_switch` (or the ground map), which may make a traced shader; an
+    /// asset reload never makes one that is not in use already.
+    fn reload_with(&mut self, gpu: &mut dyn Backend, textures: &GameTextures, assets: &crate::assets::Assets, behind: bool, switch: bool) {
         // Traced only with the scene there to bind (`set_rt` makes it first).
         self.rt_pack = crate::packs::pack_uses("world.wgsl", "rt_sun");
-        let rt = self.rt_wanted && self.rt.is_some() && self.rt_pack;
+        // chiacraft: an asset reload (the held shader pack put in) never makes a traced shader not
+        // in use already: `set_rt` asks for it next frame (`rt_switch`), compiled behind, or here
+        // on the main thread for a scripted run without `WEFT_COMPILE_BEHIND` (it waits, as
+        // before). Leaving the switch out too looped: each frame asked again and got the plain
+        // shader (RTX parity d135, 11-29: 227 reloads in 213 s, the memory churning).
+        let rt = self.rt_wanted && self.rt.is_some() && self.rt_pack && (behind || switch || self.rt_compiled);
         let ground = crate::settings::ground_map();
         // Already compiling for the same: `rt_switch` asks each frame until it is in.
         if behind
@@ -1731,7 +1900,7 @@ impl WorldRenderer {
         }
         let calm = Self::calm_shaders(assets);
         let pt = rt.then(|| rt::pt_shader(assets)).flatten();
-        let ticket = Self::warm(gpu, &[&shader], Some(&shader), rt, pt.as_ref(), behind);
+        let ticket = Self::warm(gpu, &[&shader], Some(&shader), rt, pt.as_ref(), Vec::new(), behind);
         let p = PendingReload { shader, slots, calm, rt, ground, ticket, started };
         if behind {
             log::info!("world shader compiling behind (traced {rt}, ground map {ground}), the one in use drawing meanwhile");
@@ -1801,6 +1970,7 @@ impl WorldRenderer {
                     .into_iter()
                     .flatten()
                     .chain(self.lod_shadow_pipe.take())
+                    .chain(self.forest_shadow_pipe.take())
                     .chain(self.shadow_tint_pipes.take().into_iter().flatten())
                     .chain(self.lod_open_pipe.take())
                     .chain(self.lod_end_pipe.take())
@@ -1816,6 +1986,7 @@ impl WorldRenderer {
                     self.cutout_split = Self::cutout_split_pipelines(gpu, &s);
                     self.shadow_pipes = Self::shadow_pipelines(gpu, &s);
                     self.lod_shadow_pipe = Self::lod_shadow_pipeline(gpu, &s, self.shadow_pipes.is_some());
+                    self.forest_shadow_pipe = Self::forest_shadow_pipeline(gpu, &s, self.shadow_pipes.is_some());
                     for p in self.lod_extra.take().into_iter().flatten() {
                         gpu.destroy_pipeline(p);
                     }
@@ -1989,6 +2160,7 @@ impl WorldRenderer {
             .chain([self.lod_pipe])
             .chain(self.shadow_pipes.take().into_iter().flatten())
             .chain(self.lod_shadow_pipe.take())
+            .chain(self.forest_shadow_pipe.take())
             .chain(self.lod_open_pipe.take())
             .chain(self.lod_end_pipe.take())
             .chain(self.cutout_split.take().into_iter().flatten())
