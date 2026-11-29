@@ -1522,3 +1522,8 @@ fixed exposure 0.036, cloud day 0. Not the same: land past 16 chunks (Bliss DH, 
   Sun read for cmsun: Bliss's drawSun is a disc with a soft edge from 1.8 to 3.2 × 0.0093 rad (about 1.0-1.7° radius),
   times 0.62 / 0.00088 of the sun colour (lib/sky_gradient.glsl:3-5). Its glare is all bloom. Ours (sky.wgsl:1502, with
   OPT_SUN_DISC at 1) draws the disc alone; compare our glow lobes (look.wgsl:1907-1943) in the clouds-off pair.
+- (11-29) **The slate blotch is Bliss's POM.** sbdnp (POM off, cloud shadows off, DIRECT view) loses the blotches and the dark
+  bevels; only grout lines stay. Iris writes POM=false as the default (no line in pack_settings_used), settings.glsl leaves POM
+  undefined, so the run is valid. Its soft, multi-block shape looks like the shadow map read at the POM-shifted depth
+  (gl_FragDepth, all_solid.fsh:394) rather than a texture relief: an artefact of Bliss's at grazing sun, not a material.
+  Question for Ronald via Manager: match it, or match Bliss's look without it (our POM self-shadow only).
