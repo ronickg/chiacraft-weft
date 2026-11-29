@@ -1754,7 +1754,7 @@ impl WorldRenderer {
 
     /// Recompiles the world shader; keeps the old pipelines when the new source has errors.
     pub fn reload_shaders(&mut self, gpu: &mut dyn Backend, textures: &GameTextures, assets: &crate::assets::Assets) {
-        self.reload_with(gpu, textures, assets, false);
+        self.reload_with(gpu, textures, assets, false, false);
     }
 
     /// `reload_shaders` for a setting switched in a world (`core:rt_shadows`, `core:path_traced`,
@@ -1765,15 +1765,20 @@ impl WorldRenderer {
     /// switch shows it, unless `WEFT_COMPILE_BEHIND` is set.
     pub fn reload_shaders_behind(&mut self, gpu: &mut dyn Backend, textures: &GameTextures, assets: &crate::assets::Assets) {
         let behind = !crate::config::automated() || std::env::var_os("WEFT_COMPILE_BEHIND").is_some();
-        self.reload_with(gpu, textures, assets, behind);
+        self.reload_with(gpu, textures, assets, behind, true);
     }
 
-    fn reload_with(&mut self, gpu: &mut dyn Backend, textures: &GameTextures, assets: &crate::assets::Assets, behind: bool) {
+    /// `switch`: asked by `rt_switch` (or the ground map), which may make a traced shader; an
+    /// asset reload never makes one that is not in use already.
+    fn reload_with(&mut self, gpu: &mut dyn Backend, textures: &GameTextures, assets: &crate::assets::Assets, behind: bool, switch: bool) {
         // Traced only with the scene there to bind (`set_rt` makes it first).
         self.rt_pack = crate::packs::pack_uses("world.wgsl", "rt_sun");
-        // chiacraft: a traced shader not compiled yet is never made on the main thread (an asset
-        // reload, the held shader pack put in): `set_rt` asks for it next frame, compiled behind.
-        let rt = self.rt_wanted && self.rt.is_some() && self.rt_pack && (behind || self.rt_compiled);
+        // chiacraft: an asset reload (the held shader pack put in) never makes a traced shader not
+        // in use already: `set_rt` asks for it next frame (`rt_switch`), compiled behind, or here
+        // on the main thread for a scripted run without `WEFT_COMPILE_BEHIND` (it waits, as
+        // before). Leaving the switch out too looped: each frame asked again and got the plain
+        // shader (RTX parity d135, 11-29: 227 reloads in 213 s, the memory churning).
+        let rt = self.rt_wanted && self.rt.is_some() && self.rt_pack && (behind || switch || self.rt_compiled);
         let ground = crate::settings::ground_map();
         // Already compiling for the same: `rt_switch` asks each frame until it is in.
         if behind
