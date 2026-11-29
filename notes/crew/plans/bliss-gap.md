@@ -1486,3 +1486,22 @@ Leads from m1, after a look in the region files:
   - **Source reading (11-28), the two sb leads:**
     - *Slate darkening:* Ronald's settings run SSS_TYPE 3, where Bliss takes the _s blue channel raw as subsurface scattering (all_solid.fsh:531-533). Our slate's _s blue is 48-64 (about 0.2), which LabPBR means as porosity (under 65), so Bliss treats our slate as SSS 0.2. That flags ComputeShadowMap's SSS path (composite1.fsh:1045) and Direct = max(NdotL x Shadows, Direct_SSS) (:1288). Bliss's POM also writes depth (all_solid.fsh:394), so its screen-space contact shadows (:1249-1252, on by default) see the relief. chain_gp runs Bliss's DIRECT view twice, with SSS_TYPE 0 and with SCREENSPACE_CONTACT_SHADOWS off, to tell which one makes the blotches. If it is the SSS misread, Bliss's slate is darkened by reading our texture wrongly, and the pair should be judged with SSS_TYPE 0 or a slate whose _s blue is 0.
     - *Indirect colour:* Bliss's ambient is the average of its sky-with-clouds texture over 9 directions near the zenith (deferred.vsh:118-151), normalised, luma x 3 capped at 2.5, times AmbientLight tint 1 1 1 (Ronald's settings keep the defaults). It enters as doIndirectLighting (diffuse_lighting.glsl:65-75, lightmap curve x 0.7). Ours is the palette's ambient, 40 % greyed (CHAIN_AMBIENT_GREY, look.wgsl:1303-1307), with no clouds in it. A candidate to try after sl3: our ambient as the same 9-direction average of our own sky with clouds (`sky_map_at`), behind a pin.
+
+## cm, clouds three ways (11-28/29): Bliss, ours with Bliss's noise (_bn, test only), ours shipped
+
+Ronald (via Manager): "its more bliss clouds i want to match". Sheets: `images/bliss-parity/2026-11-28/cm/sheets/cm_<pose>.png`
+(12 poses, posted). Same on both sides: pose, time, world gen3 imported, vanilla textures (pack lines in both logs), Max raster,
+fixed exposure 0.036, cloud day 0. Not the same: land past 16 chunks (Bliss DH, ours our LOD), so read sky, clouds, near land.
+
+- **_bn matches Bliss cloud for cloud** at all 12 poses (sky cover 0.74 both). Our method (shapes, layers, erosion, light) is
+  Bliss's; what differs in shipped is only the noise field.
+- **Shipped shows less cloud here**: 0.44 mean against 0.74; near clear at 04 dawn west, 06 afternoon north, 08 dusk east,
+  12 early west; more at 01 and 10.
+- **But not less cloud on average**: offline over 400 random 2 km windows at y 265, cover mean 0.065 shipped / 0.068 Bliss,
+  sd 0.047 / 0.053, windows over 0.15: 7% / 9% (`patches.py` terms). Patch counts and sizes match (patches_out.txt). So at
+  these poses shipped simply drew a clearer patch of weather. With Bliss's large field our spread is 0.056 / 10%: Bliss's large
+  field gives slightly more big decks and clear gaps, a small real difference.
+- **Next**: cmd (chain_gr), the same 4 poses at cloud days 3, 9, 20 on both sides, so 12 more skies each, judged as sets by
+  eye (unpaired: each side's weather differs by design). _bn at those days proves our day pin follows Bliss's clock.
+- Other visible differences to check in cmd: sun disc crisper with a wider glare on ours (03, 09); dusk west Bliss golden and
+  heavy, ours lighter with a pink band (07; cover differs there too, so judge it again on a cloudy dusk).
