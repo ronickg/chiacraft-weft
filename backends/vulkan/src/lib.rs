@@ -1778,6 +1778,33 @@ fn raw_buffer(
 
 /// Marks `NonUniform` each sampled image made of a texture that is: naga 30 marks only the texture,
 /// and the rule wants the operand the sampling reads. NVIDIA doesn't mind; Mali samples zeros.
+/// chiacraft (shader-compile, 11-29): `WEFT_SPIRV_SALT=<text>` puts an `OpSourceExtension "salt <text>"`
+/// (debug information: nothing the GPU runs changes) into every module, so the driver's own
+/// shader cache misses and a timing run compiles cold. NVIDIA's Vulkan cache on Windows ignores
+/// `__GL_SHADER_DISK_CACHE_PATH` and its folder is held open, so this is the one way to time a
+/// cold compile of shaders it has already seen. Unset, nothing changes.
+fn spirv_salt(words: &mut Vec<u32>) {
+    static SALT: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+    let Some(salt) = SALT.get_or_init(|| std::env::var("WEFT_SPIRV_SALT").ok().filter(|s| !s.is_empty())) else { return };
+    // The debug section starts after the capabilities, extensions, imports, memory model, entry
+    // points and execution modes.
+    const HEAD: [u32; 7] = [17, 10, 11, 14, 15, 16, 331];
+    let mut at = 5;
+    while at < words.len() && HEAD.contains(&(words[at] & 0xffff)) {
+        let count = (words[at] >> 16) as usize;
+        if count == 0 {
+            return;
+        }
+        at += count;
+    }
+    let mut text = format!("salt {salt}").into_bytes();
+    text.push(0);
+    text.resize(text.len().div_ceil(4) * 4, 0);
+    let mut inst = vec![(((1 + text.len() / 4) as u32) << 16) | 4];
+    inst.extend(text.chunks(4).map(|c| u32::from_le_bytes([c[0], c[1], c[2], c[3]])));
+    words.splice(at..at, inst);
+}
+
 fn non_uniform_samples(words: &mut Vec<u32>) {
     const DECORATE: u32 = 71;
     const SAMPLED_IMAGE: u32 = 86;
@@ -2260,6 +2287,7 @@ impl VulkanBackend {
         )
         .map_err(|e| Error(format!("SPIR-V for {entry}: {e}")))?;
         non_uniform_samples(&mut words);
+        spirv_salt(&mut words);
         unsafe {
             self.device
                 .create_shader_module(&vk::ShaderModuleCreateInfo::default().code(&words), None)
