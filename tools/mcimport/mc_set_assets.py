@@ -37,7 +37,9 @@ WORD_RGB = [("dead_", (130, 123, 119)), ("mossy_stone_bricks", (112, 121, 96)), 
             ("raw_copper", (154, 105, 79)), ("raw_gold", (221, 169, 46)), ("netherite", (66, 61, 63)),
             ("oxidized", (82, 162, 132)), ("weathered", (108, 153, 110)), ("exposed", (161, 125, 103)), ("copper", (192, 107, 79)),
             ("shroomlight", (240, 146, 70)), ("ochre", (250, 245, 206)), ("verdant", (229, 244, 228)),
-            ("pearlescent", (245, 240, 239)), ("bamboo", (127, 144, 57)), ("soul_sand", (81, 62, 50)), ("brewing_stand", (120, 110, 100)), ("dragon_egg", (22, 12, 28)), ("terracotta", (152, 94, 67)), ("polished_andesite", (132, 135, 134)), ("andesite", (136, 136, 137)), ("polished_diorite", (192, 193, 194)), ("diorite", (188, 188, 189)),
+            ("pearlescent", (245, 240, 239)), ("bamboo", (127, 144, 57)), ("soul_sand", (81, 62, 50)), ("brewing_stand", (120, 110, 100)), ("dragon_egg", (22, 12, 28)), ("terracotta", (152, 94, 67)), ("polished_andesite", (132, 135, 134)), ("polished_granite", (154, 106, 89)),
+            ("netherrack", (98, 38, 38)), ("magma_block", (142, 63, 31)), ("crying_obsidian", (33, 10, 60)),
+            ("raw_iron_block", (166, 136, 107)), ("packed_mud", (142, 107, 80)), ("deepslate_", (80, 80, 84)), ("andesite", (136, 136, 137)), ("polished_diorite", (192, 193, 194)), ("diorite", (188, 188, 189)),
             ("calcite", (223, 224, 220)), ("smooth_basalt", (72, 72, 78)), ("dripstone_block", (134, 107, 92)), ("rooted_dirt", (144, 103, 76)),
             ("mud", (60, 57, 60)), ("packed_ice", (141, 180, 250)), ("blue_ice", (116, 167, 253)), ("soul_torch", (90, 200, 210)),
             ("wet_sponge", (171, 181, 70)), ("sponge", (195, 192, 74)), ("bone", (229, 225, 207)), ("basalt", (88, 88, 91)),
@@ -143,6 +145,11 @@ RU_SINGLE = {
     "smooth_basalt": "Гладкий базальт", "dripstone_block": "Натёчный камень", "rooted_dirt": "Земля с корнями",
     "mud": "Грязь", "packed_ice": "Плотный лёд", "blue_ice": "Синий лёд",
     "terracotta": "Терракота", "polished_andesite": "Полированный андезит",
+    "polished_granite": "Полированный гранит", "netherrack": "Незеррак", "magma_block": "Магмовый блок",
+    "crying_obsidian": "Плачущий обсидиан", "raw_iron_block": "Блок необработанного железа", "packed_mud": "Утрамбованная грязь",
+    "deepslate_coal_ore": "Глубинносланцевая угольная руда", "deepslate_iron_ore": "Глубинносланцевая железная руда",
+    "deepslate_copper_ore": "Глубинносланцевая медная руда", "deepslate_gold_ore": "Глубинносланцевая золотая руда",
+    "deepslate_diamond_ore": "Глубинносланцевая алмазная руда", "deepslate_redstone_ore": "Глубинносланцевая редстоуновая руда",
     "moss_carpet": "Моховой ковёр", "pointed_dripstone": "Острый капельник", "lantern": "Фонарь",
     "soul_lantern": "Фонарь душ", "chain": "Цепь", "end_rod": "Стержень Края", "candle": "Свеча",
     "amethyst_cluster": "Аметистовая друза", "large_amethyst_bud": "Большой росток аметиста",
@@ -401,6 +408,18 @@ for k in door_kinds:
         made += 1
     RU_SINGLE[f"{k}_door"] = ru_name
     names.append(f"{k}_door")
+# The comparison set's fourth batch beyond its cubes (mc_set.rs COMPARISON_FOURTH, COMPARISON_FOURTH_PICTURES).
+FOURTH_RGB = {"cut_sandstone": (216, 203, 155), "large_fern_bottom": (150, 150, 150), "large_fern_top": (150, 150, 150),
+              "tall_seagrass_bottom": (60, 130, 40), "tall_seagrass_top": (60, 130, 40), "kelp_plant": (70, 110, 40)}
+for t in re.findall(r'"(\w+)"', src.split("pub const COMPARISON_FOURTH_PICTURES")[1].split("];")[0]):
+    pth = os.path.join(TEX, t + ".png")
+    if not os.path.exists(pth):
+        rgb = FOURTH_RGB[t]
+        png(pth, rgb + (255,), tuple(max(0, v - 40) for v in rgb) + (255,), t != "cut_sandstone")
+        made += 1
+RU_SINGLE.update({"cut_sandstone": "Обработанный песчаник", "large_fern": "Большой папоротник",
+                  "tall_seagrass": "Высокие водоросли", "kelp_plant": "Стебель ламинарии"})
+names += re.findall(r'"(\w+)"', src.split("pub const COMPARISON_FOURTH:")[1].split("];")[0])
 for lang, path in LANG.items():
     text = open(path).read()
     add = [f"block.base.{n} = {en(n) if lang == 'en' else ru(n)}" for n in names if f"block.base.{n} =" not in text]

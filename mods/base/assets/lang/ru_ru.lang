@@ -2649,3 +2649,20 @@ block.base.cherry_button = Вишнёвая кнопка
 # Minecraft's building set (mc_set.rs)
 block.base.terracotta = Терракота
 block.base.polished_andesite = Полированный андезит
+# Minecraft's building set (mc_set.rs)
+block.base.polished_granite = Полированный гранит
+block.base.netherrack = Незеррак
+block.base.magma_block = Магмовый блок
+block.base.crying_obsidian = Плачущий обсидиан
+block.base.raw_iron_block = Блок необработанного железа
+block.base.packed_mud = Утрамбованная грязь
+block.base.deepslate_coal_ore = Глубинносланцевая угольная руда
+block.base.deepslate_iron_ore = Глубинносланцевая железная руда
+block.base.deepslate_copper_ore = Глубинносланцевая медная руда
+block.base.deepslate_gold_ore = Глубинносланцевая золотая руда
+block.base.deepslate_diamond_ore = Глубинносланцевая алмазная руда
+block.base.deepslate_redstone_ore = Глубинносланцевая редстоуновая руда
+block.base.cut_sandstone = Обработанный песчаник
+block.base.large_fern = Большой папоротник
+block.base.tall_seagrass = Высокие водоросли
+block.base.kelp_plant = Стебель ламинарии

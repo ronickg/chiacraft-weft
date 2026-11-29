@@ -2656,3 +2656,20 @@ block.base.cherry_button = Cherry Button
 # Minecraft's building set (mc_set.rs)
 block.base.terracotta = Terracotta
 block.base.polished_andesite = Polished Andesite
+# Minecraft's building set (mc_set.rs)
+block.base.polished_granite = Polished Granite
+block.base.netherrack = Netherrack
+block.base.magma_block = Magma Block
+block.base.crying_obsidian = Crying Obsidian
+block.base.raw_iron_block = Raw Iron Block
+block.base.packed_mud = Packed Mud
+block.base.deepslate_coal_ore = Deepslate Coal Ore
+block.base.deepslate_iron_ore = Deepslate Iron Ore
+block.base.deepslate_copper_ore = Deepslate Copper Ore
+block.base.deepslate_gold_ore = Deepslate Gold Ore
+block.base.deepslate_diamond_ore = Deepslate Diamond Ore
+block.base.deepslate_redstone_ore = Deepslate Redstone Ore
+block.base.cut_sandstone = Cut Sandstone
+block.base.large_fern = Large Fern
+block.base.tall_seagrass = Tall Seagrass
+block.base.kelp_plant = Kelp Plant

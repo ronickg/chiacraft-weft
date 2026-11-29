@@ -88,6 +88,19 @@ pub const CUBES: &[Cube] = &[
     // world, our banded clay) and polished andesite (4,017, stone); `map::block` takes both as their own.
     c("terracotta", "stone", 1.25, Solid),
     c("polished_andesite", "stone", 1.5, Solid),
+    // Fourth (the same import, 11-28): blocks `map::block` took as a near one of ours.
+    c("polished_granite", "stone", 1.5, Solid),
+    c("netherrack", "stone", 0.4, Solid),
+    c("magma_block", "stone", 0.5, Light(3)),
+    c("crying_obsidian", "stone", 50.0, Light(10)),
+    c("raw_iron_block", "stone", 5.0, Solid),
+    c("packed_mud", "gravel", 1.0, Solid),
+    c("deepslate_coal_ore", "stone", 4.5, Solid),
+    c("deepslate_iron_ore", "stone", 4.5, Solid),
+    c("deepslate_copper_ore", "stone", 4.5, Solid),
+    c("deepslate_gold_ore", "stone", 4.5, Solid),
+    c("deepslate_diamond_ore", "stone", 4.5, Solid),
+    c("deepslate_redstone_ore", "stone", 4.5, Solid),
     // Batch 4's working blocks, as plain blocks for imported worlds (they do nothing yet).
     c("sculk_catalyst", "stone", 3.0, Light(6)),
     c("barrel", "wood", 2.5, Solid),
@@ -1049,6 +1062,14 @@ pub const COMPARISON_EXTRAS: [&str; 4] = ["mycelium", "muddy_mangrove_roots", "s
 /// Its pictures beyond the blocks' own names.
 pub const COMPARISON_PICTURES: [&str; 5] =
     ["mycelium_top", "mycelium_side", "muddy_mangrove_roots_top", "muddy_mangrove_roots_side", "sweet_berry_bush_stage3"];
+/// The comparison set's fourth batch beyond its cubes (may be removed later; d124's import, same content
+/// proven, 11-28): cut sandstone (was sandstone) with sandstone's top, the large fern (was tall grass) two
+/// blocks tall and tinted as grass, tall seagrass (was seagrass) and kelp's stem (was kelp's tip), both in
+/// water. Placeholder pictures, named as Minecraft's (Minecraft's in the comparison's local pack).
+pub const COMPARISON_FOURTH: [&str; 4] = ["cut_sandstone", "large_fern", "tall_seagrass", "kelp_plant"];
+/// Its pictures.
+pub const COMPARISON_FOURTH_PICTURES: [&str; 6] =
+    ["cut_sandstone", "large_fern_bottom", "large_fern_top", "tall_seagrass_bottom", "tall_seagrass_top", "kelp_plant"];
 /// The woods whose buttons are their own (base's woods with planks; others' come in as oak's).
 pub const WOOD_BUTTONS: [&str; 8] = SIGN_WOODS;
 
@@ -1087,6 +1108,37 @@ fn comparison_extras(r: &mut Registry) {
         let planks = leak(format!("planks_{w}"));
         crate::redstone::button(r, Block::generated(format!("{w}_button")), planks, planks, "wood");
     }
+    // The fourth batch (`COMPARISON_FOURTH`).
+    r.block(Block::generated("cut_sandstone".to_string()))
+        .sound_group("stone")
+        .texture("cut_sandstone")
+        .top("sandstone_top")
+        .bottom("sandstone_bottom")
+        .hardness(0.8)
+        .mined_by("pickaxe", 0)
+        .tab(&crate::tabs::BUILDING);
+    r.block(Block::generated("large_fern".to_string()))
+        .plant()
+        .sound_group("grass")
+        .prop("half", ["lower", "upper"])
+        .states(|p, s| {
+            s.texture(if p.is("half", "upper") { "large_fern_top" } else { "large_fern_bottom" })
+                .tint_kind(&tints::GRASS)
+        })
+        .tab(&crate::tabs::NATURAL);
+    r.block(Block::generated("tall_seagrass".to_string()))
+        .plant()
+        .shares_cell_with("#water")
+        .sound_group("grass")
+        .prop("half", ["lower", "upper"])
+        .states(|p, s| s.texture(if p.is("half", "upper") { "tall_seagrass_top" } else { "tall_seagrass_bottom" }))
+        .tab(&crate::tabs::NATURAL);
+    r.block(Block::generated("kelp_plant".to_string()))
+        .plant()
+        .shares_cell_with("#water")
+        .sound_group("grass")
+        .texture("kelp_plant")
+        .tab(&crate::tabs::NATURAL);
 }
 
 /// `MC_CAMPFIRE`: Minecraft's `template_campfire` model box by box, its faces in the engine's order
@@ -1351,6 +1403,22 @@ pub const COMPARISON_SET: &[&str] = &[
     "mc_fire",
     "terracotta",
     "polished_andesite",
+    "polished_granite",
+    "netherrack",
+    "magma_block",
+    "crying_obsidian",
+    "raw_iron_block",
+    "packed_mud",
+    "deepslate_coal_ore",
+    "deepslate_iron_ore",
+    "deepslate_copper_ore",
+    "deepslate_gold_ore",
+    "deepslate_diamond_ore",
+    "deepslate_redstone_ore",
+    "cut_sandstone",
+    "large_fern",
+    "tall_seagrass",
+    "kelp_plant",
 ];
 
 /// The dyed shaped blocks: `<colour>_stained_glass_pane`, `<colour>_carpet`, `<colour>_candle`.
@@ -1724,6 +1792,14 @@ mod tests {
             assert!(particles.join(format!("{t}.png")).exists(), "no particle picture {t}");
         }
         for t in COMPARISON_PICTURES {
+            assert!(tex.join(format!("{t}.png")).exists(), "no texture {t}");
+        }
+        // The comparison set's fourth batch.
+        for n in COMPARISON_FOURTH {
+            let key = format!("block.base.{n} =");
+            assert!(en.contains(&key) && ru.contains(&key), "{n}: no name");
+        }
+        for t in COMPARISON_FOURTH_PICTURES {
             assert!(tex.join(format!("{t}.png")).exists(), "no texture {t}");
         }
         // The shaped blocks: panes draw in their glass, carpets in their wool, the path in its sides.
