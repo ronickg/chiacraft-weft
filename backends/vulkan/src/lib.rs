@@ -136,6 +136,9 @@ pub struct VulkanBackend {
     /// The cache started from nothing: its size is written as `clean_size` with each save.
     cache_fresh: bool,
     cache_dirty: bool,
+    /// chiacraft: caches `reset_pipeline_cache` replaced, still possibly read by a compile
+    /// thread: destroyed with the device.
+    retired_caches: Vec<vk::PipelineCache>,
     /// `precompile`'s threads, how many are still at it, and whether one finished since the
     /// cache was last written.
     compile_threads: Vec<std::thread::JoinHandle<()>>,
@@ -844,6 +847,7 @@ impl VulkanBackend {
                 cache_file,
                 cache_fresh,
                 cache_dirty: false,
+                retired_caches: Vec::new(),
                 compile_threads: Vec::new(),
                 warm_behind: Vec::new(),
                 warm_next: 0,
@@ -2764,6 +2768,23 @@ impl Backend for VulkanBackend {
         }
     }
 
+    fn reset_pipeline_cache(&mut self) {
+        let Ok(fresh) = (unsafe { self.device.create_pipeline_cache(&Default::default(), None) }) else {
+            log::warn!("pipeline cache: no new one made, kept as it was");
+            return;
+        };
+        // A compile or warm thread may still hold the old one.
+        self.retired_caches
+            .push(std::mem::replace(&mut self.pipeline_cache, fresh));
+        if let Some(file) = &self.cache_file {
+            let _ = std::fs::remove_file(file);
+            let _ = std::fs::remove_file(file.with_extension("clean"));
+        }
+        self.cache_fresh = true;
+        self.cache_dirty = false;
+        log::info!("pipeline cache dropped: shaders compile again");
+    }
+
     fn precompile(&mut self, desc: &ComputeDesc) {
         use std::sync::atomic::Ordering;
         let Ok(cs) = self.spirv(desc.shader, naga::ShaderStage::Compute, desc.entry) else { return };
@@ -3451,6 +3472,9 @@ impl Drop for VulkanBackend {
             self.save_pipeline_cache();
             self.device
                 .destroy_pipeline_cache(self.pipeline_cache, None);
+            for c in self.retired_caches.drain(..) {
+                self.device.destroy_pipeline_cache(c, None);
+            }
             self.device.destroy_descriptor_pool(self.global_pool, None);
             self.device.destroy_descriptor_pool(self.sampler_pool, None);
             self.device

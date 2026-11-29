@@ -91,6 +91,9 @@ pub fn shader_pack_in_use() -> Option<PathBuf> {
 /// (`Running::packs_changed`).
 pub static PICKED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
+/// chiacraft: "Recompile shaders" was pressed in the Shader Packs screen (`Running::recompile_shaders`).
+pub static RECOMPILE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 /// chiacraft: the chosen shader pack is not in use: held back while it compiles, or left out after
 /// a crash compiling it (`Running::set_pack_held`, `Running::pack_crashed`). The screen effects
 /// mods ask for with it wait meanwhile (`Client::update_environment`).
@@ -483,6 +486,15 @@ impl Screen for ResourcePacks {
                 });
             });
             group_gap(ui, cx);
+            // chiacraft: the way back from a wrong look or a pack left out after a crash: the
+            // kept pipelines dropped and the chosen pack compiled again behind.
+            ui.container(Style::row().justify(Justify::Center), |ui| {
+                let b = button(ui, cx, "packs.recompile", &[], 326.0, |c| {
+                    RECOMPILE.store(true, std::sync::atomic::Ordering::Relaxed);
+                    c.requests.push(Request::Rebuild);
+                });
+                ui.nodes[b].tooltip = Some(cx.t("packs.recompile.tooltip", &[]));
+            });
             ui.container(Style::row().gap(6.0).justify(Justify::Center), |ui| {
                 button(ui, cx, "packs.open_folder", &[], 160.0, move |_| open_folder(&dir));
                 back_button(ui, cx, "menu.done", &[], 160.0, |c| c.requests.push(Request::Close));
