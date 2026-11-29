@@ -53,10 +53,26 @@ pub fn shader_dir(run_dir: &Path) -> PathBuf {
 
 /// Folders of the enabled resource packs that exist, highest priority first.
 pub fn enabled(run_dir: &Path, ids: &[String]) -> Vec<PathBuf> {
-    ids.iter()
+    let found: Vec<PathBuf> = ids
+        .iter()
         .map(|id| resource_dir(run_dir).join(id))
-        .filter(|p| p.is_dir())
-        .collect()
+        .filter(|p| {
+            // chiacraft (lod-ab, 11-28): a named pack with no folder was dropped silently (Weft bug).
+            let found = p.is_dir();
+            if !found {
+                log::warn!("resource pack not found, skipped: {}", p.display());
+            }
+            found
+        })
+        .collect();
+    // The packs a comparison run drew with, proven in its log ("Same content, proven").
+    let names: Vec<_> = found
+        .iter()
+        .filter_map(|p| p.file_name())
+        .map(|n| n.to_string_lossy())
+        .collect();
+    log::info!("resource packs loaded: {}", if names.is_empty() { "none".into() } else { names.join(", ") });
+    found
 }
 
 static SHADER_PACK: RwLock<Option<PathBuf>> = RwLock::new(None);
