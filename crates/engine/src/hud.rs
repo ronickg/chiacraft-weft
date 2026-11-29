@@ -491,7 +491,11 @@ impl Hud {
         let helm_held = pilot.map_or(0, |p| p.held);
         let by_face = client.is_some_and(|cl| cl.by_face_placement);
         let look_compiling = LOOK_COMPILING.load(std::sync::atomic::Ordering::Relaxed);
-        if self.key == Some(key) && self.helm_held == helm_held && self.by_face_placement == by_face && self.look_compiling == look_compiling {
+        if self.key == Some(key)
+            && self.helm_held == helm_held
+            && self.by_face_placement == by_face
+            && self.look_compiling == look_compiling
+        {
             return false;
         }
         self.look_compiling = look_compiling;
