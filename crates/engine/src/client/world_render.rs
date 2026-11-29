@@ -676,7 +676,11 @@ impl WorldRenderer {
         // with the scene's bindings; should that fail, the shader without (`rt.rs`).
         let rt_expand = rt::RtScene::expand_pipeline(gpu, assets);
         let rt_pack = crate::packs::pack_uses("world.wgsl", "rt_sun");
-        let mut rt_compiled = rt_expand.is_some() && rt::rt_setting() && rt_pack;
+        // chiacraft: the world opens with the plain shader whatever `core:rt_*` say; the traced
+        // one compiles behind from the first frame (`set_rt` asks for it, `reload_shaders_behind`,
+        // `finish_reload`) and goes in once compiled. Made here, it held the join for minutes cold
+        // (a fresh RTX 3070 install sat on the menu ~200 s, then NVIDIA's compiler crashed, 11-29).
+        let mut rt_compiled = false;
         crate::gpu_layout::set_rt_prelude(rt_compiled);
         let ground_compiled = crate::settings::ground_map();
         crate::gpu_layout::set_ground_prelude(ground_compiled);
@@ -979,6 +983,28 @@ impl WorldRenderer {
             }
         }
         gpu.warm_pipelines_with(&descs, &extras, behind)
+    }
+
+    /// chiacraft: the world shader `new` will make, warmed behind into the kept pipeline cache while
+    /// no world is open (the title, or a world still opening before its client is made), so `new`
+    /// finds it compiled. A shader pack's world shader cold on MoltenVK took minutes (350 s on an
+    /// M3 Max), made in `new` on the main thread: the window stood still on the menu while the
+    /// server had already let the player in (Ronald's first start of a CI build, 11-29). The
+    /// opening world waits for the ticket (`Backend::warming`) with frames still drawn.
+    /// The plain shader only: `new` opens with it, the traced one compiling behind after.
+    pub fn warm_ahead(gpu: &mut dyn Backend, assets: &crate::assets::Assets) -> Option<u64> {
+        let rt = false;
+        crate::gpu_layout::set_rt_prelude(rt);
+        crate::gpu_layout::set_ground_prelude(crate::settings::ground_map());
+        let shader = match world_shader(assets) {
+            Ok((s, _)) => s,
+            Err(e) => {
+                log::warn!("world shader warmed ahead: {}", e.0);
+                return None;
+            }
+        };
+        let pt = rt.then(|| rt::pt_shader(assets)).flatten();
+        Some(Self::warm(gpu, &[&shader], Some(&shader), rt, pt.as_ref(), true))
     }
 
     /// The calm shaders' pipelines warmed behind (`calm_pending`, `warm`) made into their sets
@@ -1716,6 +1742,12 @@ impl WorldRenderer {
 
     /// `core:ground_map` turned on or off since the world shader was composed (`reload_shaders`
     /// composes it again with or without it).
+    /// chiacraft: whether a traced world shader is compiling behind, and whether one draws
+    /// (`Running::rt_marker`).
+    pub fn traced_state(&self) -> (bool, bool) {
+        (self.reload_pending.as_ref().is_some_and(|p| p.rt), self.rt_compiled)
+    }
+
     pub fn ground_switch(&self) -> bool {
         crate::settings::ground_map() != self.ground_compiled
     }
@@ -1739,7 +1771,9 @@ impl WorldRenderer {
     fn reload_with(&mut self, gpu: &mut dyn Backend, textures: &GameTextures, assets: &crate::assets::Assets, behind: bool) {
         // Traced only with the scene there to bind (`set_rt` makes it first).
         self.rt_pack = crate::packs::pack_uses("world.wgsl", "rt_sun");
-        let rt = self.rt_wanted && self.rt.is_some() && self.rt_pack;
+        // chiacraft: a traced shader not compiled yet is never made on the main thread (an asset
+        // reload, the held shader pack put in): `set_rt` asks for it next frame, compiled behind.
+        let rt = self.rt_wanted && self.rt.is_some() && self.rt_pack && (behind || self.rt_compiled);
         let ground = crate::settings::ground_map();
         // Already compiling for the same: `rt_switch` asks each frame until it is in.
         if behind
