@@ -162,6 +162,9 @@ static FROXELS: Config<i32> = Config::named("core:froxels");
 static CLOUD_SHADOWS: Config<bool> = Config::named("core:cloud_shadows");
 static BLOOM_LEVELS: Config<i32> = Config::named("core:bloom");
 static SHADOW_FAR: Config<i32> = Config::named("core:shadow_far");
+/// The distant trees in the far shadow map, read past the shadows' reach (`core:shadow_far_trees`,
+/// lod-ab 11-28): the floor between far trees in their shade, as the near trees' is.
+static SHADOW_FAR_TREES: Config<bool> = Config::named("core:shadow_far_trees");
 static POST_LOW: Config<bool> = Config::named("core:post_low");
 /// Distant terrain's detail (`core:lod_detail`, Far view): 4 as made, 12 Distant Horizons' cells.
 static LOD_DETAIL: Config<i32> = Config::named("core:lod_detail");
@@ -1125,6 +1128,13 @@ const PARTS: [Row; 40] = [
         shown: |v| if v == 0.0 { word("auto") } else { ("blocks".into(), v as i64) },
     },
     Row {
+        key: "far_tree_shadows",
+        values: &[0.0, 1.0],
+        get: || SHADOW_FAR_TREES.get() as u8 as f64,
+        set: |v| SHADOW_FAR_TREES.set(v > 0.0),
+        shown: off_on,
+    },
+    Row {
         key: "pt_denoiser",
         // Off shows the path tracer's raw light (checks only).
         values: &[0.0, 1.0],
@@ -1326,6 +1336,7 @@ pub(crate) fn measured_rows(tab: crate::video_costs::Tab) -> Vec<crate::video_co
                 ("cloud_shadows", 0.6),
                 ("leaf_holes", 0.4),
                 ("far_detail", 0.6),
+                ("far_tree_shadows", 0.6),
                 ("leaf_light", 0.4),
                 ("wet_mirror", 0.4),
                 ("mat_normals", 0.4),

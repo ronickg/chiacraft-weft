@@ -1675,8 +1675,9 @@ impl Lod {
         }
     }
 
-    /// `ToClient::LodColumns`: tiles with those columns are made again.
-    pub fn set_columns(&mut self, dim: u32, all: bool, cols: &[LodColumn]) {
+    /// `ToClient::LodColumns`: tiles with those columns are made again. `part`: a later part of
+    /// a whole list (chiacraft, lod-ab 11-28), every tile already made again by its first.
+    pub fn set_columns(&mut self, dim: u32, all: bool, part: bool, cols: &[LodColumn]) {
         if all || dim != self.columns_dim {
             // chiacraft (lod-ab, step 2): paged to a swap file past `core:lod_memory` MB.
             self.columns = Arc::new(saved_memory().map_or_else(SavedColumns::default, SavedColumns::paged));
@@ -1687,6 +1688,7 @@ impl Lod {
             self.stale.extend(self.ready.keys().copied());
             self.stale.extend(self.pending.iter().copied());
         }
+        let all = all || part && dim == self.columns_dim;
         let changed = Arc::make_mut(&mut self.columns).set(
             cols.iter()
                 .map(|col| (IVec2::new(col.x, col.z), (col.top != u32::MAX).then_some(col))),

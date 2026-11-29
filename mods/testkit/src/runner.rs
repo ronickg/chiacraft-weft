@@ -228,7 +228,13 @@ impl T {
 
     /// The world around the player is loaded and meshed.
     pub fn loaded(&self) -> Wait<impl FnMut(&T) -> bool + Unpin> {
-        self.until("world loaded", Duration::from_secs(60), |t| t.flag(cf::LOADED))
+        self.loaded_within(60.0)
+    }
+
+    /// As `loaded`, waiting up to `secs` (a script's `loaded 300`): a big world's first open,
+    /// its region files cold, scans them for longer than a minute (lod-ab's g3full, 11-29).
+    pub fn loaded_within(&self, secs: f32) -> Wait<impl FnMut(&T) -> bool + Unpin> {
+        self.until("world loaded", Duration::from_secs_f32(secs.max(1.0)), |t| t.flag(cf::LOADED))
     }
 
     /// Nothing left to generate, send or mesh.

@@ -118,9 +118,12 @@ shared! {
         PATTERN_HIGH_MASK = 3,
     }
     /// A forest atlas has one row per elevation and one column per azimuth.
+    /// chiacraft (lod-ab, 11-28): 7 elevations (30° apart), not 5 (45°): seen from 30-35° above, the
+    /// far trees blended the side view's trunks in and stood as tall trunks with small crowns over
+    /// the floor, where near trees at the same angle close their canopy (pk9).
     forest {
         VIEWS = 8,
-        ELEVATIONS = 5,
+        ELEVATIONS = 7,
         FRAME = 32,
     }
     /// Per-draw distant terrain metadata, sharing the origin's fourth word.
@@ -818,7 +821,9 @@ gpu_struct! {
         pub cloud_moved: [f32; 4],
         /// What happens in the sky (chiacraft, a mod's `set_sky_event`): x the kind
         /// (`weft_abi::sky_event`: 0 none, 1 blood moon, 2 meteors, 3 fireball, 4 aurora storm),
-        /// y how strongly (0..1), z seconds since it began, w unused.
+        /// y how strongly (0..1), z seconds since it began; w the world's ticks within its last
+        /// 100 days (time of day + (day mod 100) x 24000, with the fraction): Bliss's cloud clock,
+        /// which the shaders' tick count (`light.z`, mod 2^20) cannot give.
         pub sky_event: [f32; 4],
         /// What falls from the sky (a mod's `sky_landing`): xyz where it lands (camera relative),
         /// w seconds until it does (negative after; -1e6 when nothing falls).
@@ -852,7 +857,8 @@ gpu_struct! {
         /// The soft clouds' shadow on the land (`client::cloud_shadow`, with the HDR world; a pack
         /// whose sky has `fs_cloud_shadow`): x the map's bindless index + 1 (0: none this frame), y
         /// its texels each way, z how much the eye is in a cave, 0..1 (no sky light at the eye for
-        /// ten seconds, eased; chiacraft, for Bliss's cave fog), w unused.
+        /// ten seconds, eased; chiacraft, for Bliss's cave fog), w the bindless index + 1 of Bliss's
+        /// noise texture in comparison runs (`--bliss-noise <png>`, test only; 0 none).
         pub cloud_shadow: [f32; 4],
         /// The mist's volume (`client::froxels`, `core:froxels`, with a pack whose sky has
         /// `fs_froxel_light` and `fs_froxel_sum`; chiacraft): x the bindless index + 1 of the sums
