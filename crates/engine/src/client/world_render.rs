@@ -1742,6 +1742,12 @@ impl WorldRenderer {
 
     /// `core:ground_map` turned on or off since the world shader was composed (`reload_shaders`
     /// composes it again with or without it).
+    /// chiacraft: whether a traced world shader is compiling behind, and whether one draws
+    /// (`Running::rt_marker`).
+    pub fn traced_state(&self) -> (bool, bool) {
+        (self.reload_pending.as_ref().is_some_and(|p| p.rt), self.rt_compiled)
+    }
+
     pub fn ground_switch(&self) -> bool {
         crate::settings::ground_map() != self.ground_compiled
     }
@@ -1765,7 +1771,9 @@ impl WorldRenderer {
     fn reload_with(&mut self, gpu: &mut dyn Backend, textures: &GameTextures, assets: &crate::assets::Assets, behind: bool) {
         // Traced only with the scene there to bind (`set_rt` makes it first).
         self.rt_pack = crate::packs::pack_uses("world.wgsl", "rt_sun");
-        let rt = self.rt_wanted && self.rt.is_some() && self.rt_pack;
+        // chiacraft: a traced shader not compiled yet is never made on the main thread (an asset
+        // reload, the held shader pack put in): `set_rt` asks for it next frame, compiled behind.
+        let rt = self.rt_wanted && self.rt.is_some() && self.rt_pack && (behind || self.rt_compiled);
         let ground = crate::settings::ground_map();
         // Already compiling for the same: `rt_switch` asks each frame until it is in.
         if behind
