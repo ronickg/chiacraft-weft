@@ -8832,6 +8832,7 @@ name = "weft_render"
 version = "26.11.7"
 dependencies = [
  "bytemuck",
+ "log",
  "naga",
  "raw-window-handle",
  "weft_noise",
