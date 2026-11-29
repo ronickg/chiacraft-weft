@@ -2060,6 +2060,7 @@ impl VulkanBackend {
     /// that `build_pipeline` can run on any thread.
     /// `descs` made ready for `warm_batch`; one that fails is left out (it compiles when made).
     fn prepare_warm(&mut self, descs: &[PipelineDesc], extras: &[&[Format]]) -> Vec<PreparedPipeline> {
+        self.spirv_ahead(descs);
         descs
             .iter()
             .enumerate()
@@ -2251,6 +2252,58 @@ impl VulkanBackend {
             self.device
                 .create_shader_module(&vk::ShaderModuleCreateInfo::default().code(&words), None)
                 .map_err(err("shader module"))
+        }
+    }
+
+    /// chiacraft: the SPIR-V `descs` need and `spirv_kept` lacks, written on several threads at
+    /// once (each a whole pack shader's walk) and kept, so preparing a warm on the main thread
+    /// only finds it: an RT or preset switch spent 335-490 ms there on the 5090 (s1, 11-29).
+    fn spirv_ahead(&self, descs: &[PipelineDesc]) {
+        let mut todo: Vec<(&Shader, naga::ShaderStage, &str)> = Vec::new();
+        {
+            let kept = self.spirv_kept.lock().unwrap();
+            for d in descs {
+                let stages = std::iter::once((naga::ShaderStage::Vertex, d.vertex))
+                    .chain(d.fragment.map(|f| (naga::ShaderStage::Fragment, f)));
+                for (stage, entry) in stages {
+                    let key = (d.shader.hash, stage, entry.to_string());
+                    if !kept.0.contains_key(&key)
+                        && !todo
+                            .iter()
+                            .any(|t| t.0.hash == d.shader.hash && t.1 == stage && t.2 == entry)
+                    {
+                        todo.push((d.shader, stage, entry));
+                    }
+                }
+            }
+        }
+        if todo.len() < 2 {
+            return;
+        }
+        let threads = warm_threads(todo.len());
+        let next = std::sync::atomic::AtomicUsize::new(0);
+        let written = std::sync::Mutex::new(Vec::new());
+        std::thread::scope(|scope| {
+            for _ in 0..threads {
+                scope.spawn(|| {
+                    while let Some(&(shader, stage, entry)) = todo.get(next.fetch_add(1, std::sync::atomic::Ordering::Relaxed)) {
+                        if let Ok(w) = Self::spirv_words(shader, stage, entry) {
+                            written
+                                .lock()
+                                .unwrap()
+                                .push(((shader.hash, stage, entry.to_string()), std::sync::Arc::new(w)));
+                        }
+                    }
+                });
+            }
+        });
+        let mut k = self.spirv_kept.lock().unwrap();
+        for (key, w) in written.into_inner().unwrap() {
+            if k.1 > SPIRV_KEEP {
+                *k = Default::default();
+            }
+            k.1 += w.len() * 4;
+            k.0.insert(key, w);
         }
     }
 
