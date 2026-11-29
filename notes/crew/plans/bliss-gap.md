@@ -1255,6 +1255,18 @@ Leads from m1, after a look in the region files:
         shot shows a cyan cast at this pose. Bliss's method kept as the default; no Bliss shot of this wall exists to score it
         against, so it stays open until a Bliss slate pair (rf3 or later).
       - Not in fr2: the slate script's `base:pom_test` fill is unknown on this build (one strip of wall missing, no effect).
+      - **sl (11-28, the Bliss slate pair; sl/sheets/sl_pair.png, posted):** chain_gi. Bliss half: stock v2.1.2, clk_settings,
+        demo_world_gen3, test-only resource pack `respack_slate/slate_test.zip` (our slate_tiles texture, _n and _s on
+        deepslate_tiles; Bliss loaded it: "Reloading ResourceManager: vanilla, file/slate_test.zip"); `bliss_run.sh` RESPACK
+        put options.txt back and deleted the zip (checked after: resourcePacks:[]). The same wall at the same blocks, 10:00, day 0,
+        two views (mm26a's, ours look 20 -35 = MC 160 35; square on). **No cyan on either side**, with Bliss's rule (1) or as
+        made (2). Slate mean rgb (view b, the same pixels): Bliss 109 94 72, ours 1: 135 126 105, 2: 134 123 102; blue
+        minus red -37 / -30 / -32; darkest 20 % 48 38 26 / 67 62 53. Most of that is the whole frame (far land 1.25x
+        Bliss's, the slate 1.33x), not the slate. **Row 3 proposed closed** (Bliss's rule stays the default). Two things it
+        shows: (a) Bliss's bevel tops catch sharp sun glints (view a's bright lines; its GGX sun lobe x Sun_specular_Strength
+        10, specular.glsl:294-295) where ours are evenly lit: a sun-specular row; (b) at 10:00 our frame is about 1.3x
+        Bliss's at the same fixed exposure 0.036. Content not matched in this pair: floor, iron and ice are our own textures
+        (`/tk fill base:*` doesn't take the mc package's), vanilla in Bliss; only the slate is the same on both sides.
     - **rf sheets (11-28, valid: iris.properties enableShaders=true; rf/sheets, sent to Ronald).** The Manager's rows from them:
       - **Water shadow (coast), ahead of any mist tuning:** our near water has a hard-edged dark shadow (about x 1300-1550,
         y 650-1000); Bliss keeps the water under even haze. Debug run cw queued after fr2 (chain_fu): views 0/7/1/3/4/5, to tell a
