@@ -434,13 +434,20 @@ const RT_REACH: f32 = 256.0;
 // faded in over the reach's last fifth, as Bliss's map fades into its lightmap mask. No map or ray
 // is asked out there.
 fn sky_sun_mask(in: VOut) -> f32 {
+    return sky_sun_mask_cs(in, cloud_shadow(in.rel));
+}
+// (chiacraft, mac-shader-compile) With the clouds' shadow at `in.rel` already worked out (`cs`): the
+// sun-shadow chain asks it once, not once per branch. Metal's compiler inlines every call, and each
+// call of `cloud_shadow` here had been a copy of the whole cloud noise in the world shader (57 of
+// them in fs_opaque), with LLVM's loop pass then minutes on it at a cold start.
+fn sky_sun_mask_cs(in: VOut, cs: f32) -> f32 {
     // Where the land is lit from the physical sky, Bliss's fallback past its map: clamp((L - 0.8) x
     // 25) on its offset lightmap (composite1.fsh, method only).
     if land_from_sky() {
         let l = min(max(in.light.x - 0.05, 0.0) * 1.06, 1.0);
-        return clamp((l - 0.8) * 25.0, 0.0, 1.0) * cloud_shadow(in.rel);
+        return clamp((l - 0.8) * 25.0, 0.0, 1.0) * cs;
     }
-    return smoothstep(0.86, 0.94, in.light.x) * cloud_shadow(in.rel);
+    return smoothstep(0.86, 0.94, in.light.x) * cs;
 }
 
 // The pixel's sun shadow, once: `surface_light` and `mat_shine` both ask it for the same normal,
@@ -553,55 +560,74 @@ fn far_trees_shadow(in: VOut, n: vec3<f32>) -> f32 {
     return mix(1.0, far.x, far.y);
 }
 
+// (Each of the near and the far shade is asked at one place, the clouds' shadow once: see
+// `sky_sun_mask_cs`. The same values as asking them in each branch.)
 fn sun_shadow_mapped_or_mask(in: VOut, n: vec3<f32>) -> f32 {
+    let cs = cloud_shadow(in.rel);
     let reach = fantasy_opt(OPT_SHADOW_REACH);
+    var past = 0.0;
     if reach > 0.0 {
-        let past = smoothstep(reach * 0.8, reach + 16.0, in.dist);
-        if past >= 1.0 {
-            return sky_sun_mask(in) * far_trees_shadow(in, n);
-        }
-        if past > 0.0 {
-            return mix(sun_shadow_near(in, n), sky_sun_mask(in) * far_trees_shadow(in, n), past);
-        }
+        past = smoothstep(reach * 0.8, reach + 16.0, in.dist);
     }
-    return sun_shadow_near(in, n);
+    var near = 0.0;
+    if past < 1.0 {
+        near = sun_shadow_near(in, n, cs);
+    }
+    var far = 0.0;
+    if past > 0.0 {
+        far = sky_sun_mask_cs(in, cs) * far_trees_shadow(in, n);
+    }
+    if past >= 1.0 {
+        return far;
+    }
+    if past > 0.0 {
+        return mix(near, far, past);
+    }
+    return near;
 }
 
-fn sun_shadow_near(in: VOut, n: vec3<f32>) -> f32 {
+fn sun_shadow_near(in: VOut, n: vec3<f32>, cs: f32) -> f32 {
     // Traced (`core:rt_shadows`, a GPU with ray queries): one ray toward the light through the
     // cubes and the distant terrain, by the leaves' holes, so no texels and no acne; still never
     // deep under cover. Its colour through stained glass is kept for later (`rt_sun`'s rgb); here
     // its brightness.
-    if scene.rt.x < 0.5 || in.dist >= RT_REACH {
-        return sun_shadow_mapped(in, n);
+    // (The map is asked at one place below, for both its own way and the trace's fade into it.)
+    let traces = !(scene.rt.x < 0.5 || in.dist >= RT_REACH);
+    var traced = 0.0;
+    var fade = 1.0;
+    if traces {
+        // A solid face turned from the light is in its own shade (leaves and plants let it through).
+        if dot(n, light_dir()) <= 0.0 && in.kind.z == 0u && in.kind.x != TINT_FOLIAGE {
+            return 0.0;
+        }
+        let c = min(canopy(), 1.0);
+        // (Where the land is lit from the physical sky, no sky-light gate: Bliss's sun is its shadow's
+        // alone, lighting cave mouths and overhangs the map or the ray reaches.)
+        let cover = select(smoothstep(mix(0.3, 0.15, c), mix(0.8, 0.5, c), in.light.x), 1.0, land_from_sky());
+        // Deep under cover (a cave, a room): no sun to trace.
+        if cover <= 0.0 {
+            return 0.0;
+        }
+        if pt_takes(in) {
+            return cover;
+        }
+        let t = rt_sun_soft(in.rel, n, light_dir(), in.kind.z != 0u, SUN_CONE, in.clip.xy, scene.rt.z > 0.5);
+        traced = min(dot(t, vec3(1.0 / 3.0)), cover) * models_shadow(in.rel, n) * cs;
+        fade = smoothstep(RT_REACH * 0.8, RT_REACH, in.dist);
+        if fade <= 0.0 {
+            return traced;
+        }
     }
-    // A solid face turned from the light is in its own shade (leaves and plants let it through).
-    if dot(n, light_dir()) <= 0.0 && in.kind.z == 0u && in.kind.x != TINT_FOLIAGE {
-        return 0.0;
+    let mapped = sun_shadow_mapped(in, n, cs);
+    if !traces {
+        return mapped;
     }
-    let c = min(canopy(), 1.0);
-    // (Where the land is lit from the physical sky, no sky-light gate: Bliss's sun is its shadow's
-    // alone, lighting cave mouths and overhangs the map or the ray reaches.)
-    let cover = select(smoothstep(mix(0.3, 0.15, c), mix(0.8, 0.5, c), in.light.x), 1.0, land_from_sky());
-    // Deep under cover (a cave, a room): no sun to trace.
-    if cover <= 0.0 {
-        return 0.0;
-    }
-    if pt_takes(in) {
-        return cover;
-    }
-    let t = rt_sun_soft(in.rel, n, light_dir(), in.kind.z != 0u, SUN_CONE, in.clip.xy, scene.rt.z > 0.5);
-    let traced = min(dot(t, vec3(1.0 / 3.0)), cover) * models_shadow(in.rel, n) * cloud_shadow(in.rel);
-    let fade = smoothstep(RT_REACH * 0.8, RT_REACH, in.dist);
-    if fade <= 0.0 {
-        return traced;
-    }
-    return mix(traced, sun_shadow_mapped(in, n), fade);
+    return mix(traced, mapped, fade);
 }
 
 // Debug view 7's: the sun map's coverage, the clouds' shadow, the map's own shadow (`sun_shadow_mapped`).
 var<private> SHADOW_DEBUG: vec3<f32> = vec3(0.0);
-fn sun_shadow_mapped(in: VOut, n: vec3<f32>) -> f32 {
+fn sun_shadow_mapped(in: VOut, n: vec3<f32>, cs: f32) -> f32 {
     let sky = smoothstep(0.75, 1.0, in.light.x);
     // A plant's blade asks the map from most of a block toward the sun: the blades round it, as
     // thin as a few of the map's texels, shaded each other in fine crossing stripes, pale and
@@ -627,10 +653,10 @@ fn sun_shadow_mapped(in: VOut, n: vec3<f32>) -> f32 {
     // where the map isn't, with no sky-light gate (its cave walls took 3 % of the sun under ours).
     if land_from_sky() {
         let l = min(max(in.light.x - 0.05, 0.0) * 1.06, 1.0);
-        SHADOW_DEBUG = vec3(mapped.y, cloud_shadow(in.rel), mapped.x);
-        return mix(clamp((l - 0.8) * 25.0, 0.0, 1.0), mapped.x, mapped.y) * cloud_shadow(in.rel);
+        SHADOW_DEBUG = vec3(mapped.y, cs, mapped.x);
+        return mix(clamp((l - 0.8) * 25.0, 0.0, 1.0), mapped.x, mapped.y) * cs;
     }
-    return mix(sky, min(mapped.x, smoothstep(mix(0.3, 0.15, c), mix(0.8, 0.5, c), in.light.x)), mapped.y) * cloud_shadow(in.rel);
+    return mix(sky, min(mapped.x, smoothstep(mix(0.3, 0.15, c), mix(0.8, 0.5, c), in.light.x)), mapped.y) * cs;
 }
 
 // The shadow pass (`sun_shadows`): only depth, without the see-through texels of leaves and
@@ -1523,27 +1549,37 @@ fn mat_shine(in: VOut, m_in: Mat, n: vec3<f32>, albedo: vec3<f32>, light: vec3<f
     // gated by the sky light (L - 0.8) x 7, and that mirror takes the place of the diffuse by
     // F0 + (1 - F0) Fresnel rather than adding to it. As made (2) every texel added at least 15 % x
     // Fresnel of the zenith's blue: sunlit slate's walls and bevels went cyan.
-    if look_opt(OPT_MAT_SKY_BLISS, 1.0) < 1.5 {
-        let gate = clamp((in.light.x - 0.8) * 7.0, 0.0, 1.0);
-        if gate > 0.0 && luma(m.f0) * (1.0 - m.rough * 1.3) > 0.01 {
-            var refl = sky_map_at(r);
-            if scene.rt.w > 0.5 && m.rough < 0.5 && !pt_takes(in) {
-                refl = mix(traced_view(in.rel + n * 0.01, r, m.rough * 6.0, 0.01 + m.rough * 0.5, in.clip.xy), refl, smoothstep(0.1, 0.5, m.rough));
-            }
+    // (chiacraft, mac-shader-compile) Both ways ask the traced view at one place, after each one's own
+    // sky and in the same order as before: Metal's compiler inlines every call, and the two calls
+    // had been two copies of the whole traced view in the water and glass shaders.
+    let bliss = look_opt(OPT_MAT_SKY_BLISS, 1.0) < 1.5;
+    var gate = 0.0;
+    var mirror = false;
+    var sky = vec3(0.0);
+    if bliss {
+        gate = clamp((in.light.x - 0.8) * 7.0, 0.0, 1.0);
+        mirror = gate > 0.0 && luma(m.f0) * (1.0 - m.rough * 1.3) > 0.01;
+        if mirror {
+            sky = sky_map_at(r);
+        }
+    } else {
+        let sky_seen = mix(sky_color(r), sky_color(vec3(0.0, 1.0, 0.0)), clamp(m.rough * 2.0, 0.0, 1.0));
+        let open = smoothstep(0.8, 1.0, in.light.x);
+        sky = mix(light * 0.5, sky_seen, open * open);
+    }
+    // Traced (`scene.rt.w`): what really lies that way, the room or the hills, off the screen too;
+    // the rougher, the more it gives way to the blurred guess above.
+    if (!bliss || mirror) && scene.rt.w > 0.5 && m.rough < 0.5 && !pt_takes(in) {
+        sky = mix(traced_view(in.rel + n * 0.01, r, m.rough * 6.0, 0.01 + m.rough * 0.5, in.clip.xy), sky, smoothstep(0.1, 0.5, m.rough));
+    }
+    if bliss {
+        if mirror {
             let horizon_b = smoothstep(-0.05, 0.3, dot(r, normalize(in.normal)));
             let k = gate * horizon_b * mat_fresnel(m.f0, ndv);
             MAT_SKY_KEEP = 1.0 - k;
-            out += refl * k;
+            out += sky * k;
         }
         return out;
-    }
-    let sky_seen = mix(sky_color(r), sky_color(vec3(0.0, 1.0, 0.0)), clamp(m.rough * 2.0, 0.0, 1.0));
-    let open = smoothstep(0.8, 1.0, in.light.x);
-    var sky = mix(light * 0.5, sky_seen, open * open);
-    // Traced (`scene.rt.w`): what really lies that way, the room or the hills, off the screen too;
-    // the rougher, the more it gives way to the blurred guess above.
-    if scene.rt.w > 0.5 && m.rough < 0.5 && !pt_takes(in) {
-        sky = mix(traced_view(in.rel + n * 0.01, r, m.rough * 6.0, 0.01 + m.rough * 0.5, in.clip.xy), sky, smoothstep(0.1, 0.5, m.rough));
     }
     // A rough surface mirrors little (its lobe is spread over the whole sky's dimmer average).
     let gloss = 1.0 - clamp(m.rough * 1.6, 0.0, 0.85);
