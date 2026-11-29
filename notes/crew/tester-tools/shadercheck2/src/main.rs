@@ -150,5 +150,15 @@ fn main() {
     check("engine world.wgsl", builtin, &[&client::world_render::HOOK]);
     let pt = format!("{}{}{}", g::prelude("world.wgsl", &common), g::PT_DECLS, pack("pathtrace.wgsl"));
     check("pathtrace.wgsl", pt, &[]);
+    // The traced variants, as the game composes them under `core:rt_shadows` / `core:path_traced`
+    // (`world_render.rs`: `set_rt_prelude(true)` before the world shader and the path tracer), with
+    // the scene's ray-query bindings (11-29, rtx-parity: d126's DEVICE_LOST hunt).
+    g::set_rt_prelude(true);
+    let traced = with("world.wgsl", "world.wgsl");
+    check("world.wgsl (traced)", traced.clone(), &[&client::world_render::HOOK]);
+    check("world.wgsl (traced, no ground map)", traced.replacen(g::GROUND_MAP_ON, g::GROUND_MAP_OFF, 1), &[&client::world_render::HOOK]);
+    let pt = format!("{}{}{}", g::prelude("world.wgsl", &common), g::PT_DECLS, pack("pathtrace.wgsl"));
+    check("pathtrace.wgsl (traced)", pt, &[]);
+    g::set_rt_prelude(false);
     std::process::exit(if bad > 0 { 1 } else { 0 });
 }
