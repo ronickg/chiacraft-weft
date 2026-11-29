@@ -577,6 +577,10 @@ const GLASS_REMIX_PER_BLOCK: f32 = 0.917;
 fn glass_remix() -> bool {
     return fantasy_opt(OPT_PT_GLASS_REMIX) > 0.0;
 }
+// At 2, stained glass also tints what lies behind it by its texture (`world.wgsl` `glass_remix_lit`).
+fn glass_remix_tinted() -> bool {
+    return fantasy_opt(OPT_PT_GLASS_REMIX) > 1.5;
+}
 // Schlick's Fresnel from the glass's index (f0 0.043) at the cosine `ndv`.
 fn glass_remix_f(ndv: f32) -> f32 {
     let f0 = pow((GLASS_REMIX_IOR - 1.0) / (GLASS_REMIX_IOR + 1.0), 2.0);

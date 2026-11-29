@@ -2505,7 +2505,7 @@ fn glass_lit(in: VOut, albedo: vec4<f32>, glass: bool) -> vec4<f32> {
     }
     return vec4(l.rgb, a);
 }
-// `glass_remix` (option 140): no lit layer and no tint. What lies behind shows at the block's
+// `glass_remix` (option 140): no lit layer, and at 1 no tint. What lies behind shows at the block's
 // transmission T (the blend's 1 - alpha), and the pane adds only its Fresnel reflection of the sky
 // (dimmed under cover as the water's) and the sun's glint: alpha 1 - T, colour that reflection / alpha.
 fn glass_remix_lit(in: VOut) -> vec4<f32> {
@@ -2522,7 +2522,27 @@ fn glass_remix_lit(in: VOut) -> vec4<f32> {
     sky_seen = 0.0;
     let sh = shadow_at(in.rel, n);
     let glint = bliss_water_glint(n, v, mix(1.0, sh.x, sh.y) * cloud_shadow(in.rel));
-    let a = max(1.0 - glass_remix_t(ndv), 1e-3);
+    let t = glass_remix_t(ndv);
+    let a = max(1.0 - t, 1e-3);
+    // At 2, the pane's colour too, as Remix's 8-nave_day shows it (pink, yellow and orange panes, the
+    // frame texels deeper; d137): what lies behind passes at T x lerp(0.97, the texel's sRGB colour,
+    // its alpha), gamma-decoded (the mod's translucent interaction, remix_source_diff.md section 1),
+    // read from the solid world's copy as Bliss's glass tint does, and the sky where it holds none.
+    if glass_remix_tinted() && scene.behind.z > 0.5 {
+        let albedo = translucent_albedo(in);
+        let tint = pow(mix(vec3(0.97), pow(max(albedo.rgb, vec3(0.0)), vec3(1.0 / 2.2)), albedo.a), vec3(2.2));
+        let px = vec2<i32>(in.clip.xy);
+        let size = vec2<f32>(textureDimensions(textures[u32(scene.behind.x)]));
+        let b = behind_at(in.clip.xy / size, size);
+        var back = vec3(0.0);
+        if b.w > 0.0 {
+            back = textureLoad(textures[u32(scene.behind.x)], px, 0).rgb;
+        } else {
+            back = sky_map_at(normalize(in.rel));
+        }
+        let front = display(haze_lit(refl * f + glint, in.rel, in.light.x));
+        return vec4(back * tint * t + front, 1.0);
+    }
     return vec4(display(haze_lit((refl * f + glint) / a, in.rel, in.light.x)), a);
 }
 fn translucent(in: VOut) -> vec4<f32> {

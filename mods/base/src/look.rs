@@ -288,6 +288,9 @@ pub static LOOK_PT_LAMP_REMIX: Config<f32> = Config::named("look_pt_lamp_remix")
 /// Its shadow rays pass it at 1 (Remix's `visibility.slangh:212-233`). So the pane shows what lies
 /// behind at about 0.84 (two faces' Fresnel and the block) plus its ~4% reflection, and the sun goes
 /// through whole. remix_source_diff.md, "Stained glass". Plain glass is a cutout and stays as it is.
+/// 2: the same, and what lies behind takes the pane's colour, lerp(0.97, the texel's colour, its alpha)
+/// gamma-decoded (the mod's translucent interaction colour): Remix's 8-nave_day shows its stained
+/// glass windows pink, yellow and orange with deeper frames, where 1 drew them clear (d137).
 /// Slots 120-139 are Bliss parity's (its names take them when the branches meet).
 pub static LOOK_PT_GLASS_REMIX: Config<f32> = Config::named("look_pt_glass_remix");
 /// Option 141: RTX Remix's sky light in the land's light (0 as made: Bliss's ambient x facing x
@@ -710,7 +713,7 @@ pub fn register(r: &mut Registry) {
     crate::developer::page(r.config(&LOOK_PT_LAMP_REMIX).float(0.0, 0.0, 4.0));
     crate::developer::page(
         r.config(&LOOK_PT_GLASS_REMIX)
-            .float(0.0, 0.0, 1.0)
+            .float(0.0, 0.0, 2.0)
             .step(1.0),
     );
     crate::developer::page(r.config(&LOOK_PT_SKY_DOME).float(0.0, 0.0, 4.0));
