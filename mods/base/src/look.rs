@@ -325,7 +325,8 @@ pub static LOOK_GROUND_SKY: Config<f32> = Config::named("look_ground_sky");
 /// The clouds' B noise fractal as Bliss's texture (`bc_bf`): 1 as made, 2 one octave (before). Its
 /// slot was `look_atm_steps`'s (as, 11-28: Bliss's 10 / 4 steps kept). Since 11-29 the fine erosion
 /// is 3 octaves (`bc_r3f`) at 1, 3 and 4 (one octave drew ring loops on thin edges); 0 the one
-/// octave erosion as before, for A/Bs.
+/// octave erosion as before, for A/Bs. 5: those octaves fine in x and z only, y kept (Bliss's grain has no
+/// vertical detail under its slices' spacing; cloud edges, 11-29).
 pub static LOOK_CLOUD_FBM: Config<f32> = Config::named("look_cloud_fbm");
 /// The sky's march as Bliss's code runs it (`atm_bliss`): 1 as made, 2 ours before (hz, 11-28).
 pub static LOOK_ATM_BLISS: Config<f32> = Config::named("look_atm_bliss");
@@ -622,7 +623,7 @@ pub fn register(r: &mut Registry) {
     crate::developer::page(r.config(&LOOK_ATM_MULTI).float(1.0, 0.0, 200.0));
     crate::developer::page(r.config(&LOOK_ATM_BG).float(1.0, 0.0, 200.0));
     crate::developer::page(r.config(&LOOK_GROUND_SKY).float(1.0, 0.0, 20.0));
-    crate::developer::page(r.config(&LOOK_CLOUD_FBM).float(1.0, 0.0, 4.0));
+    crate::developer::page(r.config(&LOOK_CLOUD_FBM).float(1.0, 0.0, 5.0));
     crate::developer::page(r.config(&LOOK_ATM_BLISS).float(1.0, 0.0, 2.0));
     crate::developer::page(r.config(&LOOK_LAND_SUN_AT).float(1.0, 0.0, 2.0));
     crate::developer::page(r.config(&LOOK_FOG_PX).float(1.0, 0.0, 2.0));
