@@ -396,7 +396,10 @@ impl GpuTerrain {
         while self.slots.len() < gpu.frames_in_flight() {
             self.slots.push(Slot::default());
         }
+        // chiacraft: the cube dispatch timed on its own (`core:gpu_probes`; the bench's per-cube time).
+        crate::diag::probe(list, "gen_pre");
         self.cubes(gpu, list, slot, pipeline);
+        crate::diag::probe(list, "gen_cubes");
         self.tiles(gpu, list, slot);
     }
 
@@ -550,6 +553,7 @@ impl GpuTerrain {
         list.push_constants(&[batch.len() as u32, *custom as u32]);
         list.push(Cmd::Dispatch { x: batch.len() as u32, y: 1, z: 1 });
         crate::diag::TERRAIN_GPU.add(batch.len() as u64);
+        crate::diag::TERRAIN_GPU_ALL.fetch_add(batch.len() as u64, Ordering::Relaxed);
         list.push(Cmd::Barrier);
         s.flight = batch;
     }
