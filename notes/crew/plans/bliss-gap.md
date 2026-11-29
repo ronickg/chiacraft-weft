@@ -1364,6 +1364,11 @@ Leads from m1, after a look in the region files:
         is layer 0 seen from below, and big ones are rare in both (layer 0 at y 290: 4 / 1 of 100+ cells over 150 windows).
         Not a bug against Bliss; keeping them is following Bliss. A plain-sky grain check (high-pass sd on cloudless
         patches): Bliss 1.29 / 1.33, ours 0.46 / 0.78, `_bn` 1.07, so no grain in ours to chase.
+        **ce3, the same clouds at 1:1** (no new run: rf2's `_bn` pairs cloud for cloud with rf's stock Bliss, both at Max raster;
+        ce/sheets/ce3_rims_pair_x1.png, posted): noon and dawn-west rims match lobe for lobe, cloudlets included. Our march,
+        erosion and light draw Bliss's rims exactly, given its noise. What's left of the row is the shipped noise's
+        statistics: sk's cs3 skies give fewer, larger clouds than Bliss's (patches 23.9 / 32.7, size 2.23 / 1.71 % of the
+        frame). Next: an offline sweep of layer 0's patch count and size over 150 windows against Bliss's texture.
     - **bliss-diff round 2 (sections 5-7), built 11-28:**
       - Section 5, cloud placement: `base:look_cloud_clock` 1 Bliss (drift = (time of day + (day mod 100) x 24000) / 6 from the engine's
         new `Scene.sky_event.w`; 2 as made, the whole tick count mod 2^20, ~80 000 blocks off at rf's day ~20) and `base:look_cloud_day`
