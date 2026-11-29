@@ -504,7 +504,10 @@ pub unsafe extern "C" fn client_command(c: *mut abi::ClientCtx, op: u32, text: S
                     r.handle(vec![Request::Close]);
                 }
             }
-            op_::RELOAD_ASSETS => r.reload_requested = true,
+            op_::RELOAD_ASSETS => {
+                r.reload_requested = true;
+                r.swap_reload = false;
+            }
             op_::REBUILD_SCREEN => r.handle(vec![Request::Rebuild]),
             op_::BENCH => r.bench = Some(crate::bench::Bench::new(&text, num.max(0.1) as f32)),
             op_::RESPAWN => r.handle(vec![Request::Respawn]),
