@@ -38,18 +38,7 @@ impl SkyMap {
         {
             return;
         }
-        match gpu.create_pipeline(&PipelineDesc {
-            label: "sky map",
-            shader,
-            vertex: "vs_clouds",
-            fragment: Some("fs_sky_map"),
-            color: Some(Format::Rgba16Float),
-            depth: None,
-            blend: Blend::None,
-            cull_back: false,
-            topology: Topology::Triangles,
-            motion: false,
-        }) {
+        match gpu.create_pipeline(&super::sky::half_float_pass("sky map", shader, "fs_sky_map")) {
             Ok(p) => self.pipe = Some(p),
             Err(e) => log::error!("sky map shader: {}", e.0),
         }
