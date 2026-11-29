@@ -459,6 +459,8 @@ pub(crate) struct Running {
     /// chiacraft: the chosen pack left out for this run: the last run crashed compiling it
     /// (`pack_crashed`).
     pack_skipped: Option<PathBuf>,
+    /// The pack crash marker as the last run left it, read at start before this run writes one.
+    pack_marker_prev: Option<String>,
     /// When the note saying so went up (`hud::LOOK_NOTE` 2), taken down a minute into a world.
     skip_note: Option<Instant>,
     /// When the player entered the world and the HUD started fading in.
@@ -781,6 +783,12 @@ impl App {
         if !upscaler.name.is_empty() {
             log::info!("upscaler: {} (core:dlss picks the mode)", upscaler.name);
         }
+        // chiacraft: read before this run writes its own (`pack_marker`), which would otherwise read
+        // as the last run's crash at the next reload (RTX parity, d134: the pack left out on a
+        // start whose pack compiled behind).
+        let pack_marker_prev = std::fs::read_to_string(settings.run_dir.join(PACK_MARKER))
+            .ok()
+            .map(|t| t.trim().to_string());
         let mut r = Running {
             upscaler,
             upscale_now: None,
@@ -861,6 +869,7 @@ impl App {
             rt_marker: RtMarker::None,
             pack_marker: RtMarker::None,
             pack_skipped: None,
+            pack_marker_prev,
             skip_note: None,
             hud_since: None,
             hud_quads: 0..0,
@@ -1238,13 +1247,12 @@ impl Running {
         if self.pack_skipped.as_deref() == Some(dir) {
             return true;
         }
-        let marker = self.settings.run_dir.join(PACK_MARKER);
-        let Ok(text) = std::fs::read_to_string(&marker) else { return false };
-        if text.trim() != pack_source_hash(dir, &*self.gpu) {
+        let Some(text) = &self.pack_marker_prev else { return false };
+        if *text != pack_source_hash(dir, &*self.gpu) {
             return false;
         }
         log::warn!(
-            "shader pack {}: the last run ended while its world shader compiled (a driver crash?): left out this run, the plain look instead; a build with another world shader tries it again",
+            "shader pack {}: the last run ended while its world shader compiled (a driver crash?): left out this run, the plain look instead; a driver update or a build with another world shader tries it again",
             dir.display()
         );
         self.pack_skipped = Some(dir.to_path_buf());
