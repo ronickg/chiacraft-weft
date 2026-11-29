@@ -81,6 +81,11 @@ pub fn set_shader_pack(dir: Option<PathBuf>) {
     *SHADER_PACK.write().unwrap() = dir;
 }
 
+/// chiacraft: the chosen shader pack is not in use: held back while it compiles, or left out after
+/// a crash compiling it (`Running::set_pack_held`, `Running::pack_crashed`). The screen effects
+/// mods ask for with it wait meanwhile (`Client::update_environment`).
+pub static CHOSEN_OUT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 /// chiacraft: whether a shader pack is in use now (none while one is held back to compile,
 /// `Running::hold_pack_if_warming`).
 pub fn in_use() -> bool {
