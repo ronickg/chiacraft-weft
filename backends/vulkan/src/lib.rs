@@ -2009,8 +2009,10 @@ impl VulkanBackend {
         weft_render::compiling(&desc.label);
         let p = self.prepare_pipeline(desc, extra);
         let p = p.inspect_err(|_| weft_render::compiling(""))?;
+        let made = std::time::Instant::now();
         let result = unsafe { build_pipeline(&self.device, self.pipeline_cache, &p) };
         weft_render::compiling("");
+        slow_make(&desc.label, made);
         unsafe { p.destroy_modules(&self.device) };
         let raw = result.map_err(|e| Error(format!("pipeline {}: {e:?}", desc.label)))?;
         self.cache_dirty = true;
@@ -2332,6 +2334,15 @@ fn warm_threads(n: usize) -> usize {
 /// cache's lock while it compiles into it, so threads sharing one compiled one at a time (the
 /// Mac: 63 s to 44 s only). Without caches of their own the threads share `shared` (none when
 /// null).
+/// chiacraft: a pipeline made where it is asked for (the main thread, not a warm) that took over
+/// 0.3 s, logged by name: what a swap or a reload still compiles cold, to be warmed ahead.
+fn slow_make(label: &str, made: std::time::Instant) {
+    let took = made.elapsed().as_secs_f32();
+    if took > 0.3 {
+        log::info!("pipeline {label} made in {took:.1} s (not warmed)");
+    }
+}
+
 fn warm_batch(
     device: &ash::Device,
     shared: vk::PipelineCache,
@@ -2679,11 +2690,13 @@ impl Backend for VulkanBackend {
         let info = vk::ComputePipelineCreateInfo::default()
             .stage(stage)
             .layout(layout);
+        let made = std::time::Instant::now();
         let result = unsafe {
             self.device
                 .create_compute_pipelines(self.pipeline_cache, &[info], None)
         };
         weft_render::compiling("");
+        slow_make(&desc.label, made);
         unsafe { self.device.destroy_shader_module(cs, None) };
         let raw = result.map_err(|(_, e)| Error(format!("compute pipeline {}: {e:?}", desc.label)))?[0];
         self.cache_dirty = true;

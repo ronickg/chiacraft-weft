@@ -499,10 +499,7 @@ impl EntityRenderer {
         gpu: &mut dyn Backend,
         assets: &Assets,
     ) -> Result<([PipelineId; 3], Option<PipelineId>, Vec<u32>, Vec<u32>), String> {
-        let snippets = crate::shaders::snippets(assets, &HOOK);
-        let effects = crate::shaders::snippets(assets, &EFFECT_HOOK);
-        let (s, mut slots) =
-            crate::packs::compose(assets, "model.wgsl", &[(&HOOK, &snippets), (&EFFECT_HOOK, &effects)]).map_err(|e| e.0)?;
+        let (s, mut slots) = model_shader(assets)?;
         let effect_slots = slots.pop().unwrap_or_default();
         let slots = slots.pop().unwrap_or_default();
         let c = content();
@@ -529,21 +526,7 @@ impl EntityRenderer {
                 slot
             })
             .collect();
-        let mut make = |label: &str, vertex: &str, color: Format| {
-            gpu.create_pipeline(&PipelineDesc {
-                label,
-                shader: &s,
-                vertex,
-                fragment: Some("fs"),
-                color: Some(color),
-                depth: Some(DepthState { write: true, compare: Compare::GreaterEqual }),
-                blend: Blend::None,
-                cull_back: true,
-                topology: Topology::Triangles,
-                motion: color == crate::post::world_format() && crate::post::motion(),
-            })
-            .map_err(|e| e.0)
-        };
+        let mut make = |label: &str, vertex: &str, color: Format| gpu.create_pipeline(&model_desc(label, &s, vertex, color)).map_err(|e| e.0);
         let (world, preview) = (make("models", "vs", crate::post::world_format())?, make("entity preview", "vs", Format::Rgba8Srgb)?);
         // A shader pack's older copy of the file has no `vs_hand`.
         let hand = make("model hand", "vs_hand", crate::post::world_format())
@@ -551,18 +534,7 @@ impl EntityRenderer {
         // Depth only, both sides (a model's thin parts are open boxes), its see-through texels left out.
         let shadow = crate::packs::sun_shadows()
             .then(|| {
-                gpu.create_pipeline(&PipelineDesc {
-                    label: "models shadow",
-                    shader: &s,
-                    vertex: "vs",
-                    fragment: Some("fs_shadow"),
-                    color: None,
-                    depth: Some(DepthState { write: true, compare: Compare::GreaterEqual }),
-                    blend: Blend::None,
-                    cull_back: false,
-                    topology: Topology::Triangles,
-                    motion: false,
-                })
+                gpu.create_pipeline(&model_shadow_desc(&s))
                 .map_err(|e| log::warn!("models cast no sun shadows: {}", e.0))
                 .ok()
             })
@@ -2983,4 +2955,62 @@ mod worn_tests {
         // No layout known: the layer's own size.
         assert_eq!(worn_tex_size([0, 0], [128, 64]), [128.0, 64.0]);
     }
+}
+
+/// The model shader with every entity shader snippet and effect (`EntityRenderer::model_pipelines`).
+fn model_shader(assets: &Assets) -> Result<(Shader, Vec<crate::shaders::Slots>), String> {
+    let snippets = crate::shaders::snippets(assets, &HOOK);
+    let effects = crate::shaders::snippets(assets, &EFFECT_HOOK);
+    crate::packs::compose(assets, "model.wgsl", &[(&HOOK, &snippets), (&EFFECT_HOOK, &effects)]).map_err(|e| e.0)
+}
+
+/// A model pipeline: on screen (the world's format), the inventory figure (`Rgba8Srgb`), the hand.
+fn model_desc<'a>(label: &'a str, s: &'a Shader, vertex: &'a str, color: Format) -> PipelineDesc<'a> {
+    PipelineDesc {
+        label,
+        shader: s,
+        vertex,
+        fragment: Some("fs"),
+        color: Some(color),
+        depth: Some(DepthState { write: true, compare: Compare::GreaterEqual }),
+        blend: Blend::None,
+        cull_back: true,
+        topology: Topology::Triangles,
+        motion: color == crate::post::world_format() && crate::post::motion(),
+    }
+}
+
+/// Depth only, both sides (a model's thin parts are open boxes), its see-through texels left out.
+fn model_shadow_desc(s: &Shader) -> PipelineDesc<'_> {
+    PipelineDesc {
+        label: "models shadow",
+        shader: s,
+        vertex: "vs",
+        fragment: Some("fs_shadow"),
+        color: None,
+        depth: Some(DepthState { write: true, compare: Compare::GreaterEqual }),
+        blend: Blend::None,
+        cull_back: false,
+        topology: Topology::Triangles,
+        motion: false,
+    }
+}
+
+/// chiacraft: the model shader composed for `warm_descs` (`EntityRenderer::reload` makes it too).
+pub(crate) fn warm_shader(assets: &Assets) -> Option<Shader> {
+    model_shader(assets).ok().map(|(s, _)| s)
+}
+
+/// chiacraft: the model pipelines `EntityRenderer::reload` makes, warmed before a shader pack goes in.
+pub(crate) fn warm_descs(s: &Shader) -> Vec<PipelineDesc<'_>> {
+    let hand = if s.module.entry_points.iter().any(|e| e.name == "vs_hand") { "vs_hand" } else { "vs" };
+    let mut descs = vec![
+        model_desc("models", s, "vs", crate::post::world_format()),
+        model_desc("entity preview", s, "vs", Format::Rgba8Srgb),
+        model_desc("model hand", s, hand, crate::post::world_format()),
+    ];
+    if crate::packs::sun_shadows() {
+        descs.push(model_shadow_desc(s));
+    }
+    descs
 }
