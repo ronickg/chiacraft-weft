@@ -19,6 +19,26 @@ use weft_sdk::*;
 
 pub const ID: &str = "chiacraft";
 
+/// A pack was on here once (Ronald, 11-28: a shaders on/off switch that stays as chosen): from
+/// then on an empty `core:shader_pack` is Off as the player chose it (Engine Settings → Shader
+/// Packs → Off, or the Video screen's Shaders row), not "none chosen yet", so a start no longer
+/// turns chiacraft back on. A run dir from before this turns it on once more.
+static CHOSEN: Config<bool> = Config::named("shader_pack_chosen");
+
+/// The Video screen's Shaders switch: a shader pack in use (chiacraft's, or another chosen).
+pub(crate) fn shaders_on() -> bool {
+    !SHADER_PACK.get().is_empty()
+}
+
+/// The Shaders switch: chiacraft's pack on, or none (the engine's own shaders), kept as chosen.
+/// Turned on in a world, the engine compiles its world shader behind (`warm_pack_behind`: the
+/// note, then the swap).
+pub(crate) fn set_shaders(on: bool) {
+    CHOSEN.set(true);
+    SHADER_PACK.set(if on { ID } else { "" });
+    weft_sdk::info!("shader pack: {} (Shaders switch)", if on { ID } else { "off" });
+}
+
 /// `--shader-pack <id>`: a pack picked for this run (a script checking a look). An empty one is
 /// none picked: a later `--shader-pack ""` undoes one a runner always passes (the PC's), for a
 /// run that plays a player's start (`--player-start`).
@@ -157,6 +177,7 @@ pub fn register_shafts(r: &mut Registry) {
 
 pub fn register(r: &mut Registry) {
     static ONCE: Once = Once::new();
+    crate::developer::video(r.config(&CHOSEN).bool(false));
     // At the first frame, before any world's client: the engine holds a reload back itself where
     // it would be unsafe, and the world shader is compiled before the world opens (module doc).
     r.client_frame(|c| ONCE.call_once(|| install(c)));
@@ -217,11 +238,15 @@ fn install(c: &Client) {
             changed = true;
         }
     } else if !automated {
-        if SHADER_PACK.get().is_empty() {
+        if SHADER_PACK.get().is_empty() && CHOSEN.get() {
+            weft_sdk::info!("shader pack: off as chosen");
+        } else if SHADER_PACK.get().is_empty() {
             SHADER_PACK.set(ID);
+            CHOSEN.set(true);
             changed = true;
             weft_sdk::info!("shader pack: none chosen, {ID} on");
         } else {
+            CHOSEN.set(true);
             weft_sdk::info!("shader pack: {} as chosen", SHADER_PACK.get());
         }
     }

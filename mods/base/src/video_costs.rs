@@ -227,6 +227,14 @@ fn estimate(window: [u32; 2], key: &str, value: f64) -> Option<f64> {
 
 /// What `key` at `value` costs over its cheapest here: measured, else estimated.
 pub fn cost(window: [u32; 2], key: &str, value: f64) -> Cost {
+    // The RTX switch (`video.rs`' `SWITCH_ROWS`): on, what its traced parts cost at the features'
+    // steps as they stand; off, nothing.
+    if key == "rtx" {
+        if value < 0.5 {
+            return Cost::None;
+        }
+        return sum(window, crate::video::rtx_parts().into_iter().map(|p| (p, 1.0)));
+    }
     // A feature's row (`video.rs`' `FEATURES`): its parts' costs at that step over its Low step's,
     // measured when every part was.
     if let Some(low) = crate::video::feature_parts(key, 0) {
@@ -236,28 +244,11 @@ pub fn cost(window: [u32; 2], key: &str, value: f64) -> Cost {
         else {
             return Cost::None;
         };
-        let (mut ms, mut all_measured, mut any) = (0.0, true, false);
-        for (parts, sign) in [(at, 1.0), (low, -1.0)] {
-            for (k, v) in parts {
-                match cost(window, k, v) {
-                    Cost::Measured(m) => {
-                        ms += sign * m;
-                        any = true;
-                    }
-                    Cost::Estimate(m) => {
-                        ms += sign * m;
-                        any = true;
-                        all_measured = false;
-                    }
-                    Cost::None => {}
-                }
-            }
-        }
-        return match (any, all_measured) {
-            (false, _) => Cost::None,
-            (true, true) => Cost::Measured(ms.max(0.0)),
-            (true, false) => Cost::Estimate(ms.max(0.0)),
-        };
+        let signed = at
+            .into_iter()
+            .map(|p| (p, 1.0))
+            .chain(low.into_iter().map(|p| (p, -1.0)));
+        return sum(window, signed);
     }
     if let Some(ms) = measured(window, key, value) {
         return Cost::Measured(ms);
@@ -265,6 +256,31 @@ pub fn cost(window: [u32; 2], key: &str, value: f64) -> Cost {
     match estimate(window, key, value) {
         Some(ms) => Cost::Estimate(ms),
         None => Cost::None,
+    }
+}
+
+/// Parts' costs added up, each times its sign (a feature's step over its Low step): measured when
+/// every part was, None when none has a cost.
+fn sum(window: [u32; 2], parts: impl Iterator<Item = ((&'static str, f64), f64)>) -> Cost {
+    let (mut ms, mut all_measured, mut any) = (0.0, true, false);
+    for ((k, v), sign) in parts {
+        match cost(window, k, v) {
+            Cost::Measured(m) => {
+                ms += sign * m;
+                any = true;
+            }
+            Cost::Estimate(m) => {
+                ms += sign * m;
+                any = true;
+                all_measured = false;
+            }
+            Cost::None => {}
+        }
+    }
+    match (any, all_measured) {
+        (false, _) => Cost::None,
+        (true, true) => Cost::Measured(ms.max(0.0)),
+        (true, false) => Cost::Estimate(ms.max(0.0)),
     }
 }
 

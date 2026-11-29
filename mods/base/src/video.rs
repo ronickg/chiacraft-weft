@@ -135,6 +135,12 @@ static GPU_MEMORY: Config<i32> = Config::named("core:gpu_memory_mb");
 /// The GPU can trace rays (`core:gpu_ray_query`): the traced shadows' row is shown.
 static GPU_RAY_QUERY: Config<bool> = Config::named("core:gpu_ray_query");
 static RT_SHADOWS: Config<i32> = Config::named("core:rt_shadows");
+/// The RTX switch (Ronald, 11-28: "presets. Then ... the RTX on off, and then ... the shader on
+/// off as well"): -1 not chosen yet, 0 off, 1 on. Independent of the preset: a preset sets how
+/// much is traced (`FEATURES`' `rt_` parts, path tracing at Ultra), never whether. Chosen at the
+/// first start (on for an RTX card, `apply_detected`), or from what was traced for a player who
+/// had played before it (`pick_rtx`). Scripts leave it at -1, where the presets trace as before.
+pub static RTX: Config<i32> = Config::named("rtx");
 static RT_REFLECTIONS: Config<bool> = Config::named("core:rt_reflections");
 /// The path tracer's denoiser (`core:pt_denoiser`): 0 raw, 1 ours.
 static PT_DENOISER: Config<i32> = Config::named("core:pt_denoiser");
@@ -232,6 +238,10 @@ fn apply_detected(window: [u32; 2]) {
         preset_name(p as i32).unwrap_or("?"),
         if half { ", half render scale" } else { "" }
     );
+    // The RTX switch at the first start: on for an RTX card (as the big RTX games start).
+    if RTX.get() < 0 {
+        RTX.set(rtx() as i32);
+    }
     apply(p);
     if half {
         RENDER_SCALE_NEXT.set(0.5);
@@ -534,10 +544,23 @@ fn rt_step(key: &str, step: usize) -> usize {
     if key.starts_with("rt_") && step < 4 && older_rtx() { step.saturating_sub(1) } else { step }
 }
 
-/// Whether feature step `step` runs traced part `key` here: Ultra wherever the GPU traces rays,
-/// High and Max on an RTX card.
-fn runs_at(key: &str, step: usize) -> bool {
-    runs(key) && (!key.starts_with("rt_") || step >= 4 || rtx())
+/// Whether feature step `step` runs traced part `key` here with the RTX switch at `switch`: every
+/// step with it on, none with it off; not chosen (-1, scripts), Ultra wherever the GPU traces
+/// rays and High and Max on an RTX card, as before the switch.
+fn runs_at(key: &str, step: usize, switch: i32) -> bool {
+    runs(key)
+        && (!key.starts_with("rt_")
+            || match switch {
+                0 => false,
+                1 => true,
+                _ => step >= 4 || rtx(),
+            })
+}
+
+/// A traced part's value at a step with the switch on: at least on (hard traced shadows, traced
+/// reflections) at the steps whose own value is off, so the switch on always traces.
+fn rt_floor(key: &str, v: f64, switch: i32) -> f64 {
+    if switch == 1 && key.starts_with("rt_") { v.max(1.0) } else { v }
 }
 
 fn part(key: &str) -> &'static Row {
@@ -550,15 +573,106 @@ fn part(key: &str) -> &'static Row {
 /// What feature `key`'s step sets each of its parts to here (a part this GPU doesn't run, 0), or
 /// None if `key` is no feature (`video_costs` sums a feature's cost from these).
 pub(crate) fn feature_parts(key: &str, step: usize) -> Option<Vec<(&'static str, f64)>> {
+    feature_parts_with(key, step, RTX.get())
+}
+
+/// `feature_parts` with the RTX switch at `switch`.
+fn feature_parts_with(key: &str, step: usize, switch: i32) -> Option<Vec<(&'static str, f64)>> {
     let f = FEATURES.iter().find(|f| f.key == key)?;
     f.steps.get(step)?;
     Some(
         f.parts
             .iter()
             .enumerate()
-            .map(|(i, &k)| (k, if runs_at(k, step) { f.steps[rt_step(k, step)][i] } else { 0.0 }))
+            .map(|(i, &k)| {
+                let v = if runs_at(k, step, switch) { rt_floor(k, f.steps[rt_step(k, step)][i], switch) } else { 0.0 };
+                (k, v)
+            })
             .collect(),
     )
+}
+
+/// Each feature's step as its row stands (Custom: the last preset's, else High's): what the RTX
+/// switch sets the traced parts by.
+fn feature_steps() -> Vec<usize> {
+    (0..FEATURES.len())
+        .map(|f| {
+            let s = feature_now(f);
+            if s >= 0.0 {
+                s as usize
+            } else {
+                usize::try_from(PRESET_LAST.get())
+                    .ok()
+                    .and_then(preset_step)
+                    .unwrap_or(2)
+            }
+        })
+        .collect()
+}
+
+/// The quality is Ultra, or Custom from it: where path tracing is the preset's.
+fn at_ultra() -> bool {
+    let q = QUALITY.get();
+    q == ULTRA as i32 || (q == 4 && PRESET_LAST.get() == ULTRA as i32)
+}
+
+/// What the traced parts are with the RTX switch on, at the features' steps as they stand, and
+/// path tracing where the preset has it (`video_costs` shows the switch's cost from these).
+pub(crate) fn rtx_parts() -> Vec<(&'static str, f64)> {
+    let mut parts: Vec<(&'static str, f64)> = feature_steps()
+        .into_iter()
+        .enumerate()
+        .flat_map(|(f, s)| feature_parts_with(FEATURES[f].key, s, 1).unwrap_or_default())
+        .filter(|(k, _)| k.starts_with("rt_"))
+        .collect();
+    parts.push(("rt_path_traced", (at_ultra() && rtx()) as u8 as f64));
+    parts
+}
+
+/// Something is traced now (the switch's row before it was chosen).
+fn tracing() -> bool {
+    RT_SHADOWS.get() > 0 || RT_REFLECTIONS.get() || PATH_TRACED.get()
+}
+
+/// The RTX switch turned on or off: the traced parts follow it at the features' steps as they
+/// stand, path tracing at Ultra. The quality stays as it is (the switch is no preset's). Turned
+/// on in a world, the engine compiles the traced world shader behind (`Client::rt_switch`).
+fn set_rtx(on: bool) {
+    let steps = feature_steps();
+    RTX.set(on as i32);
+    for (f, s) in steps.into_iter().enumerate() {
+        for (k, v) in feature_parts(FEATURES[f].key, s).unwrap_or_default() {
+            if k.starts_with("rt_") {
+                (part(k).set)(v);
+            }
+        }
+    }
+    PATH_TRACED.set(on && at_ultra() && rtx());
+    weft_sdk::info!(
+        "video: RTX {} (traced shadows {}, reflections {}, path tracing {})",
+        if on { "on" } else { "off" },
+        RT_SHADOWS.get(),
+        RT_REFLECTIONS.get(),
+        PATH_TRACED.get()
+    );
+}
+
+/// A player who played before the switch: it takes what was traced, once. Scripts, tests and
+/// benchmarks leave it unchosen (their `--config` sets the traced parts per run).
+fn pick_rtx() {
+    if RTX.get() >= 0 || QUALITY.get() < 0 || scripted() {
+        return;
+    }
+    let on = tracing();
+    weft_sdk::info!("video: RTX {} as it was traced", if on { "on" } else { "off" });
+    RTX.set(on as i32);
+}
+
+/// A run whose settings are its own (`--script`, `--test`, `--config`).
+fn scripted() -> bool {
+    ["script", "test", "config"]
+        .iter()
+        .any(|o| weft_sdk::client::launch_option(o).is_some())
 }
 
 /// Whether feature `f`'s parts all hold step `s`'s values.
@@ -617,6 +731,30 @@ const FEATURE_ROWS: [Row; 7] = [
     Row { key: FEATURES[6].key, values: STEPS, get: feature_get_n::<6>, set: feature_set_n::<6>, shown: step_shown },
 ];
 
+/// The two switches independent of the preset (Ronald, 11-28: "if everything is off, then it
+/// should effectively look like Minecraft"): RTX (traced light, shown where the GPU traces rays)
+/// and the shader pack (chiacraft's look, `shaderpack.rs`). Neither makes the quality Custom.
+const SWITCH_ROWS: [Row; 2] = [
+    Row {
+        key: "rtx",
+        values: &[0.0, 1.0],
+        get: || if RTX.get() >= 0 { RTX.get().min(1) as f64 } else { tracing() as u8 as f64 },
+        set: |v| set_rtx(v > 0.0),
+        shown: |v| word(if v > 0.0 { "on" } else { "off" }),
+    },
+    Row {
+        key: "shaders",
+        values: &[0.0, 1.0],
+        get: || crate::shaderpack::shaders_on() as u8 as f64,
+        set: |v| crate::shaderpack::set_shaders(v > 0.0),
+        shown: |v| word(if v > 0.0 { "on" } else { "off" }),
+    },
+];
+
+fn step_switch(i: usize, dir: i32) {
+    step_row(&SWITCH_ROWS[i], dir);
+}
+
 fn off_low_on(v: f64) -> (String, i64) {
     word(["off", "low", "on"][(v as usize).min(2)])
 }
@@ -636,8 +774,9 @@ fn apply(p: usize) {
     PRESET_LAST.set(p as i32);
     weft_sdk::info!("video: the {} preset, every feature at {}", preset_name(p as i32).unwrap_or("?"), STEP_NAMES[at]);
     // Path-traced lighting only at Ultra, and there only on an RTX card, with Ray Reconstruction
-    // (`ultra_extras`): our own denoiser alone was too slow and too noisy for a default.
-    PATH_TRACED.set(p == ULTRA && rtx());
+    // (`ultra_extras`): our own denoiser alone was too slow and too noisy for a default. Never
+    // with the RTX switch off.
+    PATH_TRACED.set(p == ULTRA && rtx() && RTX.get() != 0);
     // The traced lamps' own light at its strength in every preset (Max and Ultra included: it
     // shows only under path tracing).
     PT_EMISSIVE.set(1.0);
@@ -1242,10 +1381,7 @@ fn new_defaults() {
         return;
     }
     // A script's or benchmark's `--config` values are meant as given.
-    if ["script", "test", "config"]
-        .iter()
-        .any(|o| weft_sdk::client::launch_option(o).is_some())
-    {
+    if scripted() {
         return;
     }
     if DEFAULTS.get() >= 1 {
@@ -1384,6 +1520,7 @@ fn after_restart(window: [u32; 2]) -> Option<f64> {
 pub fn register(r: &mut Registry) {
     crate::developer::register(r);
     crate::developer::video(r.config(&QUALITY).int(-1, -1, 6));
+    crate::developer::video(r.config(&RTX).int(-1, -1, 1));
     crate::developer::page(r.config(&PRESET_LAST).int(-1, -1, 6));
     crate::developer::video(r.config(&FX_REFLECT).int(2, 0, 2));
     // Low by default, as every look part (Ronald 11-24: on by default; 11-05 had contact shadows off).
@@ -1414,6 +1551,7 @@ pub fn register(r: &mut Registry) {
     crate::developer::video(r.config(&RENDER_SCALE_NEXT).float(-1.0, -1.0, 1.0));
     crate::developer::video(r.config(&SHADOW_SIZE_NEXT).int(0, 0, 4096));
     r.client_frame(|_| new_defaults());
+    r.client_frame(|_| pick_rtx());
     // The first run: a preset from the screen (a high-density one draws many more pixels).
     r.client_frame(|c| {
         if QUALITY.get() >= 0 {
@@ -1514,17 +1652,16 @@ pub fn register(r: &mut Registry) {
             // Each feature's quality, Low to Ultra (what a preset sets), then the player's own rows,
             // scrolled: they don't fit a 720p window at 2x.
             ui.column(S::column().gap(3.0).h(196.0).scroll(), |ui| {
+                // The two switches first (`SWITCH_ROWS`): RTX where the GPU traces rays (one row
+                // for traced shadows, reflections and path tracing; their own rows are on the
+                // Developer screen), the shader pack everywhere.
+                for (i, r) in SWITCH_ROWS.iter().enumerate() {
+                    if r.key != "rtx" || (GPU_RAY_QUERY.get() && !on_phone()) {
+                        row_ui(ui, &SWITCH_ROWS, i, step_switch);
+                    }
+                }
                 for i in 0..FEATURE_ROWS.len() {
                     row_ui(ui, &FEATURE_ROWS, i, step_feature);
-                }
-                // Ray tracing's own rows where the GPU traces rays (Planner from Ronald, 11-25: each
-                // with its row and cost): traced shadows, reflections, path-traced lighting.
-                if GPU_RAY_QUERY.get() && !on_phone() {
-                    for (i, r) in PARTS.iter().enumerate() {
-                        if ["rt_shadows", "rt_reflections", "rt_path_traced"].contains(&r.key) {
-                            row_ui(ui, &PARTS, i, step_part);
-                        }
-                    }
                 }
                 for i in 0..ROWS.len() {
                     row_ui(ui, &ROWS, i, step);
