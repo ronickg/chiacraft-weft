@@ -1540,3 +1540,9 @@ fixed exposure 0.036, cloud day 0. Not the same: land past 16 chunks (Bliss DH, 
   fine erosion `|bc_r3(q, c2) - k|` (look.wgsl:2755) traces the contours of one octave of value noise, which close into
   loops round each lattice extreme (7-10 blocks). Bliss's texture doesn't make neat loops. Candidate: the 3-octave erosion
   (`bc_r3f`, look_cloud_fbm 4), tested in cmr (chain_gu) with the dusk set: 12000 west, 11500 east at days 3, 9, 20.
+- (11-29) **sl3b, slate relief depth** (rerun after the OOM; sheets sl3_a/b_wall, cropped to wall and floor). 0.2 (Bliss's
+  POM_DEPTH 0.05 in our units) looks closer than 1, whose stepped bulges and deep under-shadows Bliss doesn't have.
+  **Artefact in ours:** one-texel bright dashes along block seams inside the POM sun-shadow band (zoom_seam_pom02;
+  fainter at 1). Suspect the texel-shadow walk `pom_wrap(uv + ldir * rise)` (world.wgsl:1487) wrapping across the tile's
+  edge onto the far row. sl4 (chain_gw) splits it: shadow off (mat_pom 1), smooth march (mat_pom_sharp 0), depth 0.5.
+  The 0.2 default waits for the seam fix.
