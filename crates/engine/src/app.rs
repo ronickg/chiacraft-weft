@@ -441,6 +441,9 @@ pub(crate) struct Running {
     entering: Option<Entering>,
     /// The save being opened, then its server streaming the spawn while the preview grows.
     opening_world: Option<OpeningWorld>,
+    /// chiacraft: the world shader compiling behind while no world is open
+    /// (`WorldRenderer::warm_ahead`); a world opening waits for it, frames drawn meanwhile.
+    world_warm: Option<u64>,
     /// When the player entered the world and the HUD started fading in.
     hud_since: Option<Instant>,
     /// The HUD's quads among the cached ones.
@@ -835,6 +838,7 @@ impl App {
             preview_shot: None,
             entering: None,
             opening_world: None,
+            world_warm: None,
             hud_since: None,
             hud_quads: 0..0,
             reload_requested: false,
@@ -867,6 +871,7 @@ impl App {
             bench_last: [0.0; 5],
             bench_line: String::new(),
         };
+        r.warm_world_ahead();
         if let Some(world) = &self.opts.world {
             let saves_dir = r.settings.saves_dir();
             let meta = saves::list(&saves_dir)
@@ -1181,6 +1186,31 @@ impl Running {
         }
         self.rebuild_all();
         log::info!("assets reloaded");
+        // No world client yet (the title, or a world still opening): the world shader the shader
+        // pack brings is compiled behind, before the world's client makes it (`world_warm`).
+        if self.game.is_none() {
+            self.warm_world_ahead();
+        }
+    }
+
+    /// chiacraft: `WorldRenderer::warm_ahead`, the last one stopped.
+    fn warm_world_ahead(&mut self) {
+        if let Some(t) = self.world_warm.take() {
+            self.gpu.cancel_warm(t);
+        }
+        self.world_warm = crate::client::world_render::WorldRenderer::warm_ahead(&mut *self.gpu, &self.assets);
+    }
+
+    /// Shaders a world being opened waits for: the startup computes (`Backend::compiling`) and
+    /// chiacraft's world shader warmed ahead (`world_warm`).
+    fn shaders_compiling(&mut self) -> bool {
+        if let Some(t) = self.world_warm
+            && !self.gpu.warming(t)
+        {
+            self.world_warm = None;
+            log::info!("world shader warmed ahead");
+        }
+        self.gpu.compiling() || self.world_warm.is_some()
     }
 
     /// After the content was built for another set of data packages (no world loaded): their
@@ -1447,7 +1477,7 @@ impl Running {
         };
         // chiacraft, test only: `--import-mc` loads a Minecraft world into a new world first.
         crate::chiacraft::mc_import::maybe_import(&mut meta, content());
-        if self.gpu.compiling() && self.entering.is_none() {
+        if self.shaders_compiling() && self.entering.is_none() {
             log::info!("waiting for shaders to compile");
             self.screens.clear();
             self.open(Box::new(screens::LoadingWorld::Compiling));
@@ -1473,7 +1503,7 @@ impl Running {
         let seed = storage.meta.seed;
         let name = storage.meta.name.clone();
         let view = crate::settings::view_distance();
-        let preload_view = if self.entering.is_some() || self.gpu.compiling() { view.min(NEAR + 2) } else { view };
+        let preload_view = if self.entering.is_some() || self.shaders_compiling() { view.min(NEAR + 2) } else { view };
         let server = server::spawn(
             ServerConfig { seed, view_radius: preload_view, dedicated: false, whitelist: None, identity: identity.clone() },
             Some(storage),
@@ -1535,7 +1565,17 @@ impl Running {
         }
         // The server can stream ahead while the preview grows. GPU resources
         // still belong to the render thread, behind the full-screen preview.
-        if self.entering.as_ref().is_some_and(|e| !e.expanded) || self.gpu.compiling() {
+        if self.entering.as_ref().is_some_and(|e| !e.expanded) {
+            return;
+        }
+        // chiacraft: a shader pack turned on after the world started opening (a player's first
+        // start, base's `shaderpack`) compiles behind now: said on screen, not a frozen menu.
+        if self.shaders_compiling() {
+            if self.entering.is_none() && self.screens.last().is_none_or(|(s, _)| s.name() != "core:compiling") {
+                log::info!("waiting for shaders to compile");
+                self.screens.clear();
+                self.open(Box::new(screens::LoadingWorld::Compiling));
+            }
             return;
         }
         let Some(OpeningWorld::Streaming { mut conn, server, dir, view, skin, chat_history, world, identity }) = self.opening_world.take()
@@ -2980,7 +3020,11 @@ fn frame(r: &mut Running, opts: &Options, now: Instant) -> bool {
     // (2026-11-04) one just after while the first terrain was still being built, left the GPU on
     // work it never finished (NVIDIA: Xid 109; Apple: a hang the whole machine went down with).
     // It waits for the join and the first terrain, but never more than 15 s after the join.
-    if r.reload_requested && !opening {
+    // chiacraft: before the opening world's client is made there is no world on the GPU, and the
+    // world shader the reload brings is made with the client (`world_warm`), not swapped in after
+    // the join (minutes on the main thread with a cold MoltenVK cache: a player's first start).
+    let before_client = opening && r.game.is_none();
+    if r.reload_requested && (!opening || before_client) {
         let joined = r.game.as_ref().is_none_or(|g| g.client.joined);
         let settled = r.game.is_none() || r.load_state().0;
         // Counted from the join.

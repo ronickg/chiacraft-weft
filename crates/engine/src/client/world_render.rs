@@ -981,6 +981,27 @@ impl WorldRenderer {
         gpu.warm_pipelines_with(&descs, &extras, behind)
     }
 
+    /// chiacraft: the world shader `new` will make, warmed behind into the kept pipeline cache while
+    /// no world is open (the title, or a world still opening before its client is made), so `new`
+    /// finds it compiled. A shader pack's world shader cold on MoltenVK took minutes (350 s on an
+    /// M3 Max), made in `new` on the main thread: the window stood still on the menu while the
+    /// server had already let the player in (Ronald's first start of a CI build, 11-29). The
+    /// opening world waits for the ticket (`Backend::warming`) with frames still drawn.
+    pub fn warm_ahead(gpu: &mut dyn Backend, assets: &crate::assets::Assets) -> Option<u64> {
+        let rt = gpu.ray_query() && rt::rt_setting() && crate::packs::pack_uses("world.wgsl", "rt_sun");
+        crate::gpu_layout::set_rt_prelude(rt);
+        crate::gpu_layout::set_ground_prelude(crate::settings::ground_map());
+        let shader = match world_shader(assets) {
+            Ok((s, _)) => s,
+            Err(e) => {
+                log::warn!("world shader warmed ahead: {}", e.0);
+                return None;
+            }
+        };
+        let pt = rt.then(|| rt::pt_shader(assets)).flatten();
+        Some(Self::warm(gpu, &[&shader], Some(&shader), rt, pt.as_ref(), true))
+    }
+
     /// The calm shaders' pipelines warmed behind (`calm_pending`, `warm`) made into their sets
     /// once the backend is done; until then the plain ones serve every calm level (`set_calm`).
     /// Call each frame, before `set_calm`.
