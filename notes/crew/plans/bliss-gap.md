@@ -1505,3 +1505,7 @@ fixed exposure 0.036, cloud day 0. Not the same: land past 16 chunks (Bliss DH, 
   eye (unpaired: each side's weather differs by design). _bn at those days proves our day pin follows Bliss's clock.
 - Other visible differences to check in cmd: sun disc crisper with a wider glare on ours (03, 09); dusk west Bliss golden and
   heavy, ours lighter with a pink band (07; cover differs there too, so judge it again on a cloudy dusk).
+- (11-29, lod-ab) `core:shadow_far_trees` turns on by default once lod-forest-density (ad6e9568c) is in dev: far forest
+  impostors shade the ground past look_shadow_reach. When this branch merges that dev, add `core:shadow_far_trees=<v>` to
+  the MAX config in the chains so every pair of ours runs with one value, and check what Bliss+DH does past its shadow
+  distance before picking it.
