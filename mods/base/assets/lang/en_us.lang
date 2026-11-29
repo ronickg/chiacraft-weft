@@ -1137,6 +1137,7 @@ video.base.value.half = Half
 video.base.value.full = Full
 video.base.value.blocks = {0} blocks
 video.base.now = {#c6a383}Now:{/} {0}
+video.base.now_cap = {#c6a383}Now:{/} {0}, {1} fps cap
 video.base.detected.preset = {#c6a383}Detected:{/} {0} ({1}): the {2} preset
 video.base.detected.half = {#c6a383}Detected:{/} {0} ({1}): the {2} preset at 50% render scale
 video.base.detected.gpu = {#c6a383}GPU:{/} {0} ({1})
