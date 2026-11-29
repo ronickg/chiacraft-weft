@@ -2676,7 +2676,7 @@ fn bc_coverage(layer: u32, w: vec3<f32>) -> f32 {
         let hi = BC_L0 + BC_WIDTH;
         var large = 0.0;
         var small = 0.0;
-        if bliss_noise_on() {
+        if bliss_noise_cov() {
             large = bn_tex((w.xz + m) / 4.0 / 5000.0).b;
             small = bn_tex((w.xz - m) / 4.0 / 500.0).r;
         } else {
@@ -2706,7 +2706,7 @@ fn bc_coverage(layer: u32, w: vec3<f32>) -> f32 {
     let hi = BC_L1 + BC_WIDTH;
     var large = 0.0;
     var small = 0.0;
-    if bliss_noise_on() {
+    if bliss_noise_cov() {
         large = bn_tex(-(w.zx + m * 2.0) / 4.0 / 10000.0).b;
         small = bn_tex(-(w.zx - m * 2.0) / 4.0 / 2500.0).b;
     } else {
@@ -2742,7 +2742,7 @@ fn bc_cumulus(layer: u32, w: vec3<f32>, lod: u32) -> f32 {
     // 0: one octave (before), for A/Bs.
     let fbm = look_opt(OPT_CLOUD_FBM, 1.0);
     let frac = lod > 0u && fbm > 0.5 && abs(fbm - 2.0) >= 0.5;
-    if bliss_noise_on() {
+    if bliss_noise_ero() {
         // Its samples: x and z in quarter blocks, y in 192ths; layer 0 at x200 and x600, layer 1 at x100 and x450.
         let sp = vec3(p.x / 4.0, w.y / 192.0, p.z / 4.0);
         var nb = (1.0 - bn_density(sp * select(100.0, 200.0, layer == 0u), false)) * sqrt(1.0 - cov);
@@ -3923,6 +3923,14 @@ const OPT_MAT_SUN_BLISS: u32 = 129u;
 const OPT_CLOUD_SMALL: u32 = 130u;
 fn bliss_noise_on() -> bool {
     return scene.cloud_shadow.w > 0.5 && look_opt(OPT_BLISS_NOISE, 0.0) > 0.5;
+}
+// Test only, one term at a time (the cloud edge split, 11-29): `base:look_bliss_noise` 1 every term,
+// 2 the cumulus erosion alone from Bliss's texture, 3 the cumulus coverage (large and small) alone.
+fn bliss_noise_cov() -> bool {
+    return bliss_noise_on() && abs(look_opt(OPT_BLISS_NOISE, 0.0) - 2.0) >= 0.5;
+}
+fn bliss_noise_ero() -> bool {
+    return bliss_noise_on() && abs(look_opt(OPT_BLISS_NOISE, 0.0) - 3.0) >= 0.5;
 }
 // The texture read bilinearly and wrapped (the engine's samplers clamp), at uv in its periods.
 fn bn_tex(uv: vec2<f32>) -> vec4<f32> {
