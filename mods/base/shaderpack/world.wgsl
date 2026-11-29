@@ -1494,6 +1494,16 @@ fn pom_uv(in: VOut, du: vec2<f32>, dv: vec2<f32>) -> vec2<f32> {
         }
         POM_SUN = mix(lit, 1.0, fade);
     }
+    // Deep texels out of the sun (`base:mat_pom_deep`), as Bliss's grout: its POM writes the hit's depth
+    // (all_solid.fsh, gl_FragDepth) and its shadow lookup pushes the point out by its normal offset,
+    // max(distance / 128, 0.05) blocks (Shadows.glsl, method only), so a texel deeper under the face than
+    // that falls in the face's own shadow: black grout, lit tile tops, darker lower bevels, near the eye
+    // only. Here the same depth test smoothly (no acne: Ronald's "match without" the blotch). Its sun's
+    // highlight goes too (`sun_shadow` carries `POM_SUN`). The slate's tan grout, sl5 11-29.
+    if cos_l > 0.0 && look_opt(OPT_MAT_POM_DEEP, 1.0) > 0.5 {
+        let b = max(in.dist / 128.0, 0.05);
+        POM_SUN *= 1.0 - smoothstep(b * 0.6, b * 0.95, f_hit * depth);
+    }
     return uv;
 }
 
