@@ -1354,6 +1354,16 @@ Leads from m1, after a look in the region files:
         wait 5 s (60 ticks), and go back to spectator (all *_ours.txt). (2) ce_bn ran `--bliss-noise` without
         `base:look_bliss_noise=1` on the compare lines, so it is a second copy of ours (identical but for birds: the render
         repeats). ce2 (chain_gh) reruns it with the noise on and `look_cloud_day` 1, so the noon rims pair 1:1 with cs3 Bliss.
+        **ce2 (chain_gh, Bliss's noise on, birds 0; ce/sheets/ce2_pairs.png, ce2_rims_x1.png, posted).** It does not pair
+        cloud for cloud with cs3 Bliss: cs3's Bliss ran on demo_world on another day (even spot b's terrain differs), so the
+        clock puts its clouds elsewhere. In kind, though, the three read alike: at 1:1 Bliss's noon cumulus are soft puffs
+        with some small lobes and cloudlets, and so are `_bn`'s and the shipped noise's (ce 17's has lobed rims and cloudlets).
+        With le's edge widths (all within 1.5 px of Bliss's at Max raster), the "smooth rims against cauliflower" seen before
+        was the half-size trace (`cloud_res` 2, before lg) and a few hand-picked views. **Proposed closed** (Manager's call):
+        cloud edges match in kind at Max. The round holes are Bliss's too: its own fields have as many (offline above), sk's
+        is layer 0 seen from below, and big ones are rare in both (layer 0 at y 290: 4 / 1 of 100+ cells over 150 windows).
+        Not a bug against Bliss; keeping them is following Bliss. A plain-sky grain check (high-pass sd on cloudless
+        patches): Bliss 1.29 / 1.33, ours 0.46 / 0.78, `_bn` 1.07, so no grain in ours to chase.
     - **bliss-diff round 2 (sections 5-7), built 11-28:**
       - Section 5, cloud placement: `base:look_cloud_clock` 1 Bliss (drift = (time of day + (day mod 100) x 24000) / 6 from the engine's
         new `Scene.sky_event.w`; 2 as made, the whole tick count mod 2^20, ~80 000 blocks off at rf's day ~20) and `base:look_cloud_day`
