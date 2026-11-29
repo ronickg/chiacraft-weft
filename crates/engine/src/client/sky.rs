@@ -457,61 +457,60 @@ impl Sky {
         self.assets = assets.clone();
         self.drop_pictures(gpu);
         self.block_colors.get_mut().clear();
-        let made = compose_sky(assets)
-            .and_then(|(shader, mut slots)| {
-                let pipe = gpu
-                    .create_pipeline(&sky_pass("sky", &shader, "vs", "fs", false))
-                    .map_err(|e| e.0)?;
-                // The shader supplies depth for testing against solid geometry. Upstream's clouds
-                // stop writing it, translucents mixing with the cloud color instead of being
-                // rejected by its depth (077bd3318); chiacraft keeps them writing it, as a shader
-                // pack's water and glass don't mix the clouds in themselves (notes/ENGINE_CHANGES.md).
-                let clouds = gpu
-                    .create_pipeline(&sky_pass("clouds", &shader, "vs_clouds", "fs_clouds", true))
-                    .map_err(|e| e.0)?;
-                let atmosphere = gpu
-                    .create_pipeline(&sky_pass("atmosphere", &shader, "vs_atmosphere", "fs_atmosphere", false))
-                    .map_err(|e| log::warn!("atmosphere shader: {e}"))
-                    .ok();
-                let bolt = shader
+        let made = compose_sky(assets).and_then(|(shader, mut slots)| {
+            let pipe = gpu
+                .create_pipeline(&sky_pass("sky", &shader, "vs", "fs", false))
+                .map_err(|e| e.0)?;
+            // The shader supplies depth for testing against solid geometry. Upstream's clouds
+            // stop writing it, translucents mixing with the cloud color instead of being
+            // rejected by its depth (077bd3318); chiacraft keeps them writing it, as a shader
+            // pack's water and glass don't mix the clouds in themselves (notes/ENGINE_CHANGES.md).
+            let clouds = gpu
+                .create_pipeline(&sky_pass("clouds", &shader, "vs_clouds", "fs_clouds", true))
+                .map_err(|e| e.0)?;
+            let atmosphere = gpu
+                .create_pipeline(&sky_pass("atmosphere", &shader, "vs_atmosphere", "fs_atmosphere", false))
+                .map_err(|e| log::warn!("atmosphere shader: {e}"))
+                .ok();
+            let bolt = shader
+                .module
+                .entry_points
+                .iter()
+                .any(|entry| entry.name == "fs_lightning")
+                .then(|| {
+                    gpu.create_pipeline(&sky_pass("lightning", &shader, "vs", "fs_lightning", false))
+                        .map_err(|e| log::warn!("lightning shader: {e}"))
+                        .ok()
+                })
+                .flatten();
+            let mut optional = |entry, label| {
+                shader
                     .module
                     .entry_points
                     .iter()
-                    .any(|entry| entry.name == "fs_lightning")
+                    .any(|p| p.name == entry)
                     .then(|| {
-                        gpu.create_pipeline(&sky_pass("lightning", &shader, "vs", "fs_lightning", false))
-                        .map_err(|e| log::warn!("lightning shader: {e}"))
-                        .ok()
+                        gpu.create_compute(&ComputeDesc { label, shader: &shader, entry })
+                            .map_err(|e| log::warn!("{label}: {e}"))
+                            .ok()
                     })
-                    .flatten();
-                let mut optional = |entry, label| {
-                    shader
-                        .module
-                        .entry_points
-                        .iter()
-                        .any(|p| p.name == entry)
-                        .then(|| {
-                            gpu.create_compute(&ComputeDesc { label, shader: &shader, entry })
-                                .map_err(|e| log::warn!("{label}: {e}"))
-                                .ok()
-                        })
-                        .flatten()
-                };
-                let cache = if atmosphere.is_some() {
-                    let dense = optional("cache_cloud_cells", "cloud density cache");
-                    let media = optional("cache_rain_media", "rain depth cache");
-                    AtmosphereCache {
-                        fill_clouds: dense.or_else(|| optional("cache_cloud_density", "cloud density cache")),
-                        dense_cloud_cells: dense.is_some(),
-                        fill_rain: media.or_else(|| optional("cache_rain_depth", "rain depth cache")),
-                        rain_media: media.is_some(),
-                        ..Default::default()
-                    }
-                } else {
-                    AtmosphereCache::default()
-                };
-                Ok((pipe, clouds, atmosphere, bolt, cache, slots.pop().unwrap_or_default(), shader))
-            });
+                    .flatten()
+            };
+            let cache = if atmosphere.is_some() {
+                let dense = optional("cache_cloud_cells", "cloud density cache");
+                let media = optional("cache_rain_media", "rain depth cache");
+                AtmosphereCache {
+                    fill_clouds: dense.or_else(|| optional("cache_cloud_density", "cloud density cache")),
+                    dense_cloud_cells: dense.is_some(),
+                    fill_rain: media.or_else(|| optional("cache_rain_depth", "rain depth cache")),
+                    rain_media: media.is_some(),
+                    ..Default::default()
+                }
+            } else {
+                AtmosphereCache::default()
+            };
+            Ok((pipe, clouds, atmosphere, bolt, cache, slots.pop().unwrap_or_default(), shader))
+        });
         match made {
             Ok((pipe, clouds, atmosphere, bolt, cache, slots, shader)) => {
                 self.soft.set_shader(gpu, &shader);

@@ -526,7 +526,10 @@ impl EntityRenderer {
                 slot
             })
             .collect();
-        let mut make = |label: &str, vertex: &str, color: Format| gpu.create_pipeline(&model_desc(label, &s, vertex, color)).map_err(|e| e.0);
+        let mut make = |label: &str, vertex: &str, color: Format| {
+            gpu.create_pipeline(&model_desc(label, &s, vertex, color))
+                .map_err(|e| e.0)
+        };
         let (world, preview) = (make("models", "vs", crate::post::world_format())?, make("entity preview", "vs", Format::Rgba8Srgb)?);
         // A shader pack's older copy of the file has no `vs_hand`.
         let hand = make("model hand", "vs_hand", crate::post::world_format())
@@ -535,8 +538,8 @@ impl EntityRenderer {
         let shadow = crate::packs::sun_shadows()
             .then(|| {
                 gpu.create_pipeline(&model_shadow_desc(&s))
-                .map_err(|e| log::warn!("models cast no sun shadows: {}", e.0))
-                .ok()
+                    .map_err(|e| log::warn!("models cast no sun shadows: {}", e.0))
+                    .ok()
             })
             .flatten();
         Ok(([world, preview, hand], shadow, kinds, effect_slots))
