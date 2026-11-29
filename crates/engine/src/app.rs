@@ -1761,6 +1761,10 @@ impl Running {
             }
         }
         for (tag, why) in failed {
+            let skipped = self.pack_skipped.as_ref().and_then(|d| d.file_name()).map(|n| format!("pack {}", n.to_string_lossy()));
+            if tag.set == SET_PLAIN && skipped.as_deref() == Some(tag.shaders.as_str()) {
+                continue;
+            }
             log::warn!("{tag} compile failed ({why}): left out for this run and the next start");
             let line = format!("{}\t{}\n", tag.set, tag.shaders);
             let path = self.settings.run_dir.join(crate::diag::COMPILE_CRASH);
@@ -1793,6 +1797,10 @@ impl Running {
     fn pack_failed(&mut self, shaders: &str) {
         let Some(dir) = crate::settings::shader_pack().map(|p| crate::packs::shader_dir(&self.settings.run_dir).join(p)) else { return };
         if format!("pack {}", dir.file_name().map(|n| n.to_string_lossy()).unwrap_or_default()) != shaders {
+            return;
+        }
+        // Left out already: a batch for it started before that failed too (E, 11-29).
+        if self.pack_skipped.as_ref() == Some(&dir) {
             return;
         }
         if let Some((t, ..)) = self.pack_warm.take() {
