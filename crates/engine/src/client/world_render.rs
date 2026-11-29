@@ -413,6 +413,8 @@ pub struct WorldRenderer {
     /// Counts every change to the terrain drawn (cubes or distant tiles uploaded or removed): a
     /// cached shadow map is drawn again when it moves (`Client::render_shadows`).
     pub terrain_epoch: u64,
+    /// chiacraft (lod-ab, 11-28): the distant tree quads in the far shadow map as last drawn.
+    pub far_forest_quads: u64,
     /// The shadow pass's own per-frame draws (`draw_shadow`), apart from the camera's.
     /// Per shadow cascade (near, far): each pass writes its own draws.
     /// Per shadow pass (near, far, near tint): each pass writes its own draws.
@@ -747,6 +749,7 @@ impl WorldRenderer {
             forest_shadow_pipe,
             shadow_tint_pipes,
             terrain_epoch: 0,
+            far_forest_quads: 0,
             shadow_origins: Default::default(),
             shadow_indirect: Default::default(),
             shadow_offsets: Default::default(),
@@ -1569,6 +1572,7 @@ impl WorldRenderer {
         if cascade == 1 && self.lod_shadow_pipe.is_some() {
             use super::lod::{ALWAYS, BESIDE_CUBES, FOREST, PLANTS, SURFACE};
             let trees = self.forest_shadows();
+            self.far_forest_quads = 0;
             for &(key, _) in &self.lod_draw {
                 let Some(&(a, counts, (y0, y1), spill)) = self.lod.get(&key) else { continue };
                 let o = key.origin();
@@ -1604,6 +1608,7 @@ impl WorldRenderer {
                 if trees && counts[FOREST][0] > 0 {
                     let at = a.offset + count + counts[SURFACE].iter().sum::<u32>() + counts[PLANTS][0];
                     draws.push((8, 0, a.page, args(at, counts[FOREST][0]), origin, center));
+                    self.far_forest_quads += counts[FOREST][0] as u64;
                 }
             }
         }

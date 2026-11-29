@@ -790,6 +790,9 @@ pub struct Client {
     /// chiacraft (lod-ab, 11-28): whether the far map holds the distant trees
     /// (`core:shadow_far_trees`, `WorldRenderer::forest_shadows`), as last drawn.
     shadow_far_trees: bool,
+    /// chiacraft (lod-ab, 11-28): far map redraws since the last log line (light moved, terrain
+    /// changed) and when that line was written: logged every 10 s while it is drawn.
+    shadow_far_redraws: ([u32; 2], Option<std::time::Instant>),
     pub target: Option<Hit>,
     pub target_entity: Option<u64>,
     pub selected: usize,
@@ -1284,6 +1287,7 @@ impl Client {
             shadow_size: 2048,
             shadow_far_reach: FAR_REACH,
             shadow_far_trees: false,
+            shadow_far_redraws: ([0; 2], None),
             target: None,
             target_entity: None,
             selected: 0,
@@ -4396,6 +4400,19 @@ impl Client {
         }
         self.shadow_far_drawn = Some(drawn);
         self.shadow_far_age = 0;
+        self.shadow_far_redraws.0[if light_moved { 0 } else { 1 }] += 1;
+        let now = std::time::Instant::now();
+        let since = *self.shadow_far_redraws.1.get_or_insert(now);
+        if now.duration_since(since).as_secs_f32() >= 10.0 {
+            let [light, terrain] = self.shadow_far_redraws.0;
+            log::info!(
+                "far shadow map: drawn {} times in {:.0} s ({light} light moved, {terrain} terrain changed), {} distant tree quads in it",
+                light + terrain,
+                now.duration_since(since).as_secs_f32(),
+                self.render.far_forest_quads,
+            );
+            self.shadow_far_redraws = ([0; 2], Some(now));
+        }
         while self.shadow_far_bufs.len() < gpu.frames_in_flight() {
             self.shadow_far_bufs.push(gpu.create_buffer(
                 size_of::<Scene>() as u64,
