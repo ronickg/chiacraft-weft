@@ -1532,8 +1532,10 @@ fixed exposure 0.036, cloud day 0. Not the same: land past 16 chunks (Bliss DH, 
 - (11-29) **cmd, many skies** (4 poses x cloud days 3, 9, 20; sheets cmd/sheets, posted). Cover mean Bliss 0.60, _bn 0.60,
   shipped 0.56. Over all 24 poses Bliss 0.67, shipped 0.50, but cm's 12 share one spot and one day, so they count as fewer
   samples. _bn matches Bliss at every day: our day pin follows Bliss's clock.
-- (11-29) **Sun: matches with clouds off** (cmsun). Disc, glow and sky within 1-2 levels; our saturated core about 8%
-  smaller. cm_03 / cm_07's hard disc and glare came from the cloud cover, not the sun.
+- (11-29) **Sun, clouds off (cmsun): VOID.** The frame's land band was all far land (200 m up, the frame's bottom 5° under
+  the horizon, over 2 km out: DH against our LOD), so haze and exposure differ for other reasons (Manager). The disc and glow
+  numbers (within 1-2 levels, our core about 8% smaller) are not proof. Reshot as cmsun2 (chain_gv): (0 110 600), sun about
+  15° up, pitch 12, near land in the frame.
 - (11-29) **Artefact, shipped only: ring loops at thin cloud edges** (cmd d09 afternoon north, zoom_curl_d09.png). The
   fine erosion `|bc_r3(q, c2) - k|` (look.wgsl:2755) traces the contours of one octave of value noise, which close into
   loops round each lattice extreme (7-10 blocks). Bliss's texture doesn't make neat loops. Candidate: the 3-octave erosion
