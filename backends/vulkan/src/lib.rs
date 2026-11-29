@@ -138,6 +138,8 @@ pub struct VulkanBackend {
     /// chiacraft: a warm's thread caches start from the kept one's data (not on MoltenVK, where
     /// that recompiles every library in it: see `cache_file`).
     seed_warms: bool,
+    /// chiacraft: `Backend::take_make_stats`.
+    make_stats: (u32, f32, f32),
     cache_dirty: bool,
     /// chiacraft: caches `reset_pipeline_cache` replaced, still possibly read by a compile
     /// thread: destroyed with the device.
@@ -858,6 +860,7 @@ impl VulkanBackend {
                 pipeline_cache,
                 cache_file,
                 seed_warms: !moltenvk,
+                make_stats: (0, 0.0, 0.0),
                 cache_fresh,
                 cache_dirty: false,
                 retired_caches: Vec::new(),
@@ -2026,12 +2029,16 @@ impl VulkanBackend {
     /// `create_pipeline`, with `extra` color images after the motion image (`create_pipeline_mrt`).
     fn create_pipeline_with(&mut self, desc: &PipelineDesc, extra: &[Format]) -> Result<PipelineId, Error> {
         weft_render::compiling(&desc.label);
+        let prep = std::time::Instant::now();
         let p = self.prepare_pipeline(desc, extra);
         let p = p.inspect_err(|_| weft_render::compiling(""))?;
         let made = std::time::Instant::now();
         let result = unsafe { build_pipeline(&self.device, self.pipeline_cache, &p) };
         weft_render::compiling("");
         slow_make(&desc.label, made);
+        self.make_stats.0 += 1;
+        self.make_stats.1 += (made - prep).as_secs_f32();
+        self.make_stats.2 += made.elapsed().as_secs_f32();
         unsafe { p.destroy_modules(&self.device) };
         let raw = result.map_err(|e| Error(format!("pipeline {}: {e:?}", desc.label)))?;
         self.cache_dirty = true;
@@ -2740,6 +2747,10 @@ impl Backend for VulkanBackend {
 
     fn set_warm_quiet(&mut self, quiet: Option<fn()>) {
         self.warm_quiet = quiet;
+    }
+
+    fn take_make_stats(&mut self) -> (u32, f32, f32) {
+        std::mem::take(&mut self.make_stats)
     }
 
     fn warm_pipelines_with(&mut self, descs: &[PipelineDesc], extras: &[&[Format]], behind: bool) -> u64 {

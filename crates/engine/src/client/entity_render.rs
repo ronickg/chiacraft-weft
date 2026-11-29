@@ -478,6 +478,14 @@ impl EntityRenderer {
     }
 
     pub fn reload(&mut self, gpu: &mut dyn Backend, assets: &Assets) {
+        // chiacraft: each part's time, logged over 50 ms (a pack swap's stall, 11-29).
+        let started = std::time::Instant::now();
+        let mut marks: Vec<(&str, f32)> = Vec::new();
+        let mut last = started;
+        let mut mark = |n: &'static str| {
+            marks.push((n, last.elapsed().as_secs_f32() * 1000.0));
+            last = std::time::Instant::now();
+        };
         match Self::model_pipelines(gpu, assets) {
             Ok(([p, q, h], shadow, kinds, effects)) => {
                 self.effect_slots = effects;
@@ -492,7 +500,9 @@ impl EntityRenderer {
             }
             Err(e) => log::error!("model shader: {e}"),
         }
+        mark("model pipelines");
         self.models.reload(gpu, assets);
+        mark("models");
         self.preloaded = false;
         // Avatars are models, gone with the others: they come back from what was sent.
         for (id, a) in self.avatars.drain() {
@@ -518,11 +528,13 @@ impl EntityRenderer {
         self.icons_todo.clear();
         // Skins, masks and icons are made again the next time they are used.
         self.free_loaded(gpu);
+        mark("free");
         if let Ok((a, b)) = Self::item_pipelines(gpu, assets) {
             gpu.destroy_pipeline(self.item_pipe);
             gpu.destroy_pipeline(self.hand_item_pipe);
             (self.item_pipe, self.hand_item_pipe) = (a, b);
         }
+        mark("item pipelines");
         // Sprites and the models made of them are read again.
         self.sprites.clear();
         self.item_models.clear();
@@ -539,6 +551,11 @@ impl EntityRenderer {
                 self.overlay = b;
             }
             Err(e) => log::error!("entity shader: {e}"),
+        }
+        mark("rest");
+        if started.elapsed().as_millis() > 50 {
+            let list: Vec<String> = marks.iter().map(|(n, ms)| format!("{n} {ms:.0}")).collect();
+            log::info!("entity renderer reloaded in {:.0} ms: {}", started.elapsed().as_secs_f32() * 1000.0, list.join(", "));
         }
     }
 
