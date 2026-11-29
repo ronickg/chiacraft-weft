@@ -464,13 +464,12 @@ pub(crate) struct Running {
     /// chiacraft: the sets the last run crashed compiling (`diag::COMPILE_CRASH`: set, shaders),
     /// read once at start: only those are left out (`pack_crashed`, `rt_marker_at_start`).
     compile_crash: Vec<(String, String)>,
-    /// chiacraft: when the pack's compile behind last logged its count (`look_progress`).
-    progress_logged: Option<Instant>,
+    /// chiacraft: the pack's compile behind (`look_progress`): its ticket, since when, and when it
+    /// last logged its count.
+    progress_logged: Option<(u64, Instant, Instant)>,
     /// chiacraft: tracing turned off for this run after such a crash: the note's value
     /// (`hud::LOOK_NOTE` 3 traced, 4 path traced), 0 none.
     rt_skipped: u8,
-    /// The last `swap_held_pack` "still compiling" line, in seconds.
-    pack_warm_said: u64,
     /// chiacraft: the reload asked for only puts the held pack in (`swap_held_pack`).
     swap_reload: bool,
     /// chiacraft: the engine's own shaders compiling behind for a pack turned off in a world
@@ -893,7 +892,6 @@ impl App {
             compile_crash,
             rt_skipped: 0,
             progress_logged: None,
-            pack_warm_said: 0,
             swap_reload: false,
             plain_warm: None,
             pack_just_in: None,
@@ -1579,16 +1577,22 @@ impl Running {
         if crate::hud::LOOK_PROGRESS.swap(packed, Ordering::Relaxed) != packed {
             self.hud.invalidate();
         }
-        match progress {
-            Some((done, total)) => {
-                if self.progress_logged.is_none_or(|t| t.elapsed() >= Duration::from_secs(30)) {
-                    if self.progress_logged.is_some() {
-                        log::info!("pack compiling behind: {done} of {total} pipelines");
+        // One line every 30 s while the pack compiles behind (mac-menu's "still compiling" folded in).
+        match (progress, ticket) {
+            (Some((done, total)), Some(t)) => match &mut self.progress_logged {
+                Some((was, since, said)) if *was == t => {
+                    if said.elapsed() >= Duration::from_secs(30) {
+                        *said = Instant::now();
+                        let s = since.elapsed().as_secs();
+                        log::info!("pack compiling behind: {done} of {total} pipelines, {s} s");
                     }
-                    self.progress_logged = Some(Instant::now());
                 }
-            }
-            None => self.progress_logged = None,
+                _ => {
+                    let since = self.pack_warm.as_ref().filter(|w| w.0 == t).map_or_else(Instant::now, |w| w.2);
+                    self.progress_logged = Some((t, since, Instant::now()));
+                }
+            },
+            _ => self.progress_logged = None,
         }
     }
 
@@ -1659,12 +1663,8 @@ impl Running {
             }
             return;
         };
+        // Its 30 s line, with the count: `look_progress`.
         if self.gpu.warming(*t) {
-            let s = since.elapsed().as_secs();
-            if s >= 30 && s % 30 == 0 && self.pack_warm_said != s {
-                self.pack_warm_said = s;
-                log::info!("shader pack's world shader still compiling behind after {s} s");
-            }
             return;
         }
         log::info!("shader pack's world shader compiled behind in {:.1} s: put in use", since.elapsed().as_secs_f32());
