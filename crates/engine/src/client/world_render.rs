@@ -1843,6 +1843,23 @@ impl WorldRenderer {
         (self.reload_pending.as_ref().is_some_and(|p| p.rt), self.rt_compiled)
     }
 
+    /// chiacraft: whether a traced world shader compiles behind now (a switch, or the prewarm):
+    /// blamed for a device in trouble meanwhile (`Running::warm_trouble`).
+    pub fn traced_warming(&self) -> bool {
+        self.reload_pending.as_ref().is_some_and(|p| p.rt) || self.prewarm.is_some()
+    }
+
+    /// chiacraft: the traced compiles behind stopped (their set failed, `Running::warm_trouble`):
+    /// no more of their pipelines start, and the plain shader in use stays.
+    pub fn drop_traced_warms(&mut self, gpu: &mut dyn Backend) {
+        if let Some(p) = self.reload_pending.take_if(|p| p.rt) {
+            gpu.cancel_warm(p.ticket);
+        }
+        if let Some((ticket, _)) = self.prewarm.take() {
+            gpu.cancel_warm(ticket);
+        }
+    }
+
     pub fn ground_switch(&self) -> bool {
         crate::settings::ground_map() != self.ground_compiled
     }

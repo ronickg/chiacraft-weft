@@ -1618,6 +1618,12 @@ impl Running {
                 off.join(", ")
             );
         }
+        self.tracing_off(off);
+    }
+
+    /// chiacraft: settings `off` turned off (tracing after a crash or a failed compile of it), the
+    /// note saying so (3, or 4 for path tracing alone).
+    fn tracing_off(&mut self, off: &[&str]) {
         for name in off {
             if let Some(id) = crate::config::by_name(name) {
                 crate::config::set(id, 0.0);
@@ -1626,6 +1632,94 @@ impl Running {
         self.rt_skipped = if off.len() == 1 { 4 } else { 3 };
         crate::hud::LOOK_NOTE.store(self.look_note(), std::sync::atomic::Ordering::Relaxed);
         self.hud.invalidate();
+    }
+
+    /// chiacraft: a set whose compile behind failed without a crash (`weft_render::crumb::failed`:
+    /// the driver answered `ERROR_UNKNOWN` or out of memory; a 3060 Laptop's pack compile ran to
+    /// 60 GB, its surface lost, 11-29), or the device in trouble while one compiled (a warm running
+    /// then is blamed): left out for this run as a crash would leave it out at the next start, and
+    /// for the next start too (the pack's marker, `compile-crash.txt`). Call each frame.
+    fn warm_trouble(&mut self) {
+        use weft_render::crumb::{SET_PATH, SET_PLAIN, SET_TRACED, WarmTag};
+        let mut failed = weft_render::crumb::take_failed();
+        if let Some(why) = weft_render::crumb::take_trouble() {
+            let pack = self
+                .pack_warm
+                .as_ref()
+                .map(|w| w.1.clone())
+                .or_else(|| self.world_warm.as_ref().and_then(|w| w.1.clone()));
+            if let Some(dir) = pack {
+                let shaders = format!("pack {}", dir.file_name().map(|n| n.to_string_lossy()).unwrap_or_default());
+                failed.push((WarmTag { set: SET_PLAIN, shaders }, format!("{why} while it compiled")));
+            }
+            if self.game.as_ref().is_some_and(|g| g.client.render.traced_warming()) {
+                let shaders = crate::packs::shader_pack_in_use()
+                    .and_then(|p| p.file_name().map(|n| format!("pack {}", n.to_string_lossy())))
+                    .unwrap_or_else(|| "engine".into());
+                failed.push((WarmTag { set: SET_TRACED, shaders }, format!("{why} while it compiled")));
+            }
+            if failed.is_empty() {
+                log::warn!("{why} with nothing compiling behind: no set left out");
+            }
+        }
+        for (tag, why) in failed {
+            log::warn!("{tag} compile failed ({why}): left out for this run and the next start");
+            let line = format!("{}\t{}\n", tag.set, tag.shaders);
+            let path = self.settings.run_dir.join(crate::diag::COMPILE_CRASH);
+            let had = std::fs::read_to_string(&path).unwrap_or_default();
+            if !had.contains(&line) {
+                let _ = std::fs::write(&path, had + &line);
+            }
+            match tag.set {
+                SET_TRACED => {
+                    if let Some(g) = &mut self.game {
+                        g.client.render.drop_traced_warms(&mut *self.gpu);
+                    }
+                    self.tracing_off(&["core:rt_shadows", "core:rt_reflections", "core:path_traced", "core:rt_prewarm"]);
+                }
+                SET_PATH => {
+                    if let Some(g) = &mut self.game {
+                        g.client.render.drop_traced_warms(&mut *self.gpu);
+                    }
+                    self.tracing_off(&["core:path_traced"]);
+                }
+                _ if tag.shaders.starts_with("pack ") => self.pack_failed(&tag.shaders),
+                _ => {}
+            }
+        }
+    }
+
+    /// chiacraft: the chosen pack's plain set failed to compile (`warm_trouble`): its warms stopped,
+    /// the pack left out for this run with the note (2), and its marker kept for the next start
+    /// (`pack_crashed` reads it, `compile-crash.txt` names the set).
+    fn pack_failed(&mut self, shaders: &str) {
+        let Some(dir) = crate::settings::shader_pack().map(|p| crate::packs::shader_dir(&self.settings.run_dir).join(p)) else { return };
+        if format!("pack {}", dir.file_name().map(|n| n.to_string_lossy()).unwrap_or_default()) != shaders {
+            return;
+        }
+        if let Some((t, ..)) = self.pack_warm.take() {
+            self.gpu.cancel_warm(t);
+        }
+        if let Some((t, _)) = self.world_warm.take_if(|w| w.1.is_some()) {
+            self.gpu.cancel_warm(t);
+        }
+        let path = self.settings.run_dir.join(PACK_MARKER);
+        if let Err(e) = std::fs::write(&path, pack_source_hash(&dir, &*self.gpu)) {
+            log::warn!("{}: {e}", path.display());
+        }
+        self.pack_marker = RtMarker::Cleared;
+        self.pack_skipped = Some(dir);
+        self.skip_note = None;
+        crate::packs::CHOSEN_OUT.store(true, std::sync::atomic::Ordering::Relaxed);
+        let in_use = !self.pack_held && crate::packs::shader_pack_in_use().is_some();
+        self.set_pack_held(false);
+        // Held, the engine's own look already draws; in use (Recompile), it goes back to it.
+        if in_use || self.game.is_none() {
+            self.reload_requested = true;
+        }
+        if self.game.is_none() {
+            self.warm_world_ahead();
+        }
     }
 
     /// The crash marker (`rt_marker_at_start`) kept while the traced world shader compiles and for
@@ -3559,6 +3653,7 @@ fn frame(r: &mut Running, opts: &Options, now: Instant) -> bool {
     r.swap_held_pack();
     r.rt_marker();
     r.pack_marker();
+    r.warm_trouble();
     r.look_progress();
     update_game(r, dt, now);
     r.entity_ticks(dt as f32);
