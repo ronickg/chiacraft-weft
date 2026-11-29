@@ -45,6 +45,9 @@ pub static MESH_NS: Counter = Counter::new();
 pub static TERRAIN_GPU: Counter = Counter::new();
 /// chiacraft: the most cubes dispatched to the GPU in one frame this second.
 pub static TERRAIN_GPU_MOST: AtomicU64 = AtomicU64::new(0);
+/// chiacraft: every cube dispatched to the GPU so far, never reset (a bench's count of them, with
+/// its `gen_cubes` probe the GPU time per cube).
+pub static TERRAIN_GPU_ALL: AtomicU64 = AtomicU64::new(0);
 /// chiacraft: the client terrain thread's time by part (lod-ab: it is the load's limit).
 pub const TERRAIN_PARTS: [&str; 14] = [
     "messages",
