@@ -468,10 +468,16 @@ impl Sky {
             let clouds = gpu
                 .create_pipeline(&sky_pass("clouds", &shader, "vs_clouds", "fs_clouds", true))
                 .map_err(|e| e.0)?;
-            let atmosphere = gpu
-                .create_pipeline(&sky_pass("atmosphere", &shader, "vs_atmosphere", "fs_atmosphere", false))
-                .map_err(|e| log::warn!("atmosphere shader: {e}"))
-                .ok();
+            // chiacraft: only when the shader has the pass (as `warm_descs`): a pack without one
+            // logged a missing entry point each reload, read as a picture problem.
+            let has = |name: &str| shader.module.entry_points.iter().any(|e| e.name == name);
+            let atmosphere = (has("vs_atmosphere") && has("fs_atmosphere"))
+                .then(|| {
+                    gpu.create_pipeline(&sky_pass("atmosphere", &shader, "vs_atmosphere", "fs_atmosphere", false))
+                        .map_err(|e| log::warn!("atmosphere shader: {e}"))
+                        .ok()
+                })
+                .flatten();
             let bolt = shader
                 .module
                 .entry_points

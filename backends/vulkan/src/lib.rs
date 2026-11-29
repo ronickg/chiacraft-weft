@@ -139,6 +139,9 @@ pub struct VulkanBackend {
     /// chiacraft: caches `reset_pipeline_cache` replaced, still possibly read by a compile
     /// thread: destroyed with the device.
     retired_caches: Vec<vk::PipelineCache>,
+    warm_wait_said: bool,
+    /// chiacraft: `Backend::set_warm_quiet`.
+    warm_quiet: Option<fn()>,
     /// `precompile`'s threads, how many are still at it, and whether one finished since the
     /// cache was last written.
     compile_threads: Vec<std::thread::JoinHandle<()>>,
@@ -146,6 +149,9 @@ pub struct VulkanBackend {
     /// Each with its own stop flag (`cancel_warm`, and all on drop): a batch stopped starts no
     /// further pipeline.
     warm_behind: Vec<(u64, std::thread::JoinHandle<WarmDone>, std::sync::Arc<std::sync::atomic::AtomicBool>)>,
+    /// chiacraft: each batch warming behind's pipelines compiled so far, of how many
+    /// (`warm_progress`).
+    warm_counts: Vec<(u64, std::sync::Arc<std::sync::atomic::AtomicUsize>, usize)>,
     warm_next: u64,
     compiling: std::sync::Arc<std::sync::atomic::AtomicUsize>,
     compiled: std::sync::Arc<std::sync::atomic::AtomicBool>,
@@ -848,8 +854,11 @@ impl VulkanBackend {
                 cache_fresh,
                 cache_dirty: false,
                 retired_caches: Vec::new(),
+                warm_wait_said: false,
+                warm_quiet: None,
                 compile_threads: Vec::new(),
                 warm_behind: Vec::new(),
+                warm_counts: Vec::new(),
                 warm_next: 0,
                 compiling: Default::default(),
                 compiled: Default::default(),
@@ -2032,7 +2041,10 @@ impl VulkanBackend {
     /// What a graphics pipeline needs from the backend (SPIR-V, layout, render pass), made here so
     /// that `build_pipeline` can run on any thread.
     /// `descs` made ready for `warm_batch`; one that fails is left out (it compiles when made).
+    /// chiacraft: each one tagged with its set (`weft_render::crumb::tag_next`, one per desc or
+    /// one for all), for the crash breadcrumb.
     fn prepare_warm(&mut self, descs: &[PipelineDesc], extras: &[&[Format]]) -> Vec<PreparedPipeline> {
+        let tags = weft_render::crumb::take_tags();
         descs
             .iter()
             .enumerate()
@@ -2040,6 +2052,10 @@ impl VulkanBackend {
                 self.prepare_pipeline(d, extras.get(i).copied().unwrap_or(&[]))
                     .map_err(|e| log::warn!("warming {}: {}", d.label, e.0))
                     .ok()
+                    .map(|mut p| {
+                        p.tag = if tags.len() == descs.len() { tags.get(i) } else { tags.first() }.cloned();
+                        p
+                    })
             })
             .collect()
     }
@@ -2059,17 +2075,23 @@ impl VulkanBackend {
         if !prepared.is_empty() {
             self.cache_dirty = true;
             took.sort_by(|a, b| b.0.total_cmp(&a.0));
-            let name = |i: usize| {
-                let p = &prepared[i];
-                format!("{}/{}", p.vs_name.to_string_lossy(), p.fs.map_or("-".into(), |_| p.fs_name.to_string_lossy()))
-            };
+            let name = |i: usize| prepared[i].name();
+            // chiacraft: the sets the batch held (`weft_render::crumb::WarmTag`).
+            let mut sets: Vec<String> = Vec::new();
+            for t in prepared.iter().filter_map(|p| p.tag.as_ref()) {
+                let t = t.to_string();
+                if !sets.contains(&t) {
+                    sets.push(t);
+                }
+            }
+            let sets = if sets.is_empty() { String::new() } else { format!(" [{}]", sets.join("; ")) };
             let slowest: Vec<String> = took
                 .iter()
                 .take(5)
                 .map(|&(t, i)| format!("{} {t:.1} s", name(i)))
                 .collect();
             log::info!(
-                "warmed {} pipelines in {:.1} s on {} threads ({:.1} s of compiling; slowest {})",
+                "warmed {} pipelines{sets} in {:.1} s on {} threads ({:.1} s of compiling; slowest {})",
                 prepared.len(),
                 started.elapsed().as_secs_f32(),
                 threads,
@@ -2201,6 +2223,7 @@ impl VulkanBackend {
             set_layout,
             buffers,
             pass,
+            tag: None,
         })
     }
 
@@ -2288,9 +2311,17 @@ struct PreparedPipeline {
     set_layout: vk::DescriptorSetLayout,
     buffers: Vec<(u32, vk::DescriptorType)>,
     pass: vk::RenderPass,
+    /// chiacraft: the set it was warmed for (`weft_render::crumb::tag_next`), for the crash
+    /// breadcrumb.
+    tag: Option<weft_render::crumb::WarmTag>,
 }
 
 impl PreparedPipeline {
+    /// `vs/fs`, as the warm logs name it.
+    fn name(&self) -> String {
+        format!("{}/{}", self.vs_name.to_string_lossy(), self.fs.map_or("-".into(), |_| self.fs_name.to_string_lossy()))
+    }
+
     unsafe fn destroy_modules(&self, device: &ash::Device) {
         unsafe {
             device.destroy_shader_module(self.vs, None);
@@ -2347,6 +2378,7 @@ fn slow_make(label: &str, made: std::time::Instant) {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn warm_batch(
     device: &ash::Device,
     shared: vk::PipelineCache,
@@ -2355,6 +2387,8 @@ fn warm_batch(
     threads: usize,
     started: std::time::Instant,
     stop: Option<&std::sync::atomic::AtomicBool>,
+    count: Option<&std::sync::atomic::AtomicUsize>,
+    quiet: Option<fn()>,
 ) -> WarmDone {
     let next = std::sync::atomic::AtomicUsize::new(0);
     let took = std::sync::Mutex::new(Vec::new());
@@ -2374,18 +2408,45 @@ fn warm_batch(
         for &cache in &caches {
             let (next, took, prepared) = (&next, &took, &prepared);
             scope.spawn(move || {
+                if let Some(start) = quiet {
+                    start();
+                }
                 loop {
                     if stop.is_some_and(|s| s.load(std::sync::atomic::Ordering::Relaxed)) {
                         break;
                     }
                     let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                     let Some(p) = prepared.get(i) else { break };
+                    // chiacraft: the crash breadcrumb (`weft_render::crumb`): a driver compiler
+                    // that faults here is named in the report, and its set left out next start.
+                    // Behind, a pack's or a traced set's pipelines are logged as they start too.
+                    let name = p.name();
+                    // Flushed: a driver that aborts (LLVM out of memory, a fail-fast no handler sees,
+                    // 3060 Laptop 11-29) still leaves the line in logs/latest.log.
+                    if stop.is_some()
+                        && let Some(t) = p.tag.as_ref().filter(|t| t.set != weft_render::crumb::SET_PLAIN || t.shaders != "engine")
+                    {
+                        log::info!("compiling #{i} {name} [{t}] behind");
+                        log::logger().flush();
+                    }
+                    weft_render::crumb::compiling(&name, p.tag.as_ref());
+                    let fail = weft_render::crumb::test_fault(&name, p.tag.as_ref());
                     let one = std::time::Instant::now();
-                    let built = unsafe { build_pipeline(device, cache, p) };
+                    let built = if fail { Err(vk::Result::ERROR_UNKNOWN) } else { unsafe { build_pipeline(device, cache, p) } };
+                    weft_render::crumb::done();
                     took.lock().unwrap().push((one.elapsed().as_secs_f32(), i));
+                    if let Some(c) = count {
+                        c.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    }
                     match built {
                         Ok(raw) => unsafe { device.destroy_pipeline(raw, None) },
-                        Err(e) => log::warn!("warming a pipeline: {e:?}"),
+                        Err(e) => {
+                            log::warn!("warming a pipeline: {e:?} ({name})");
+                            // chiacraft: the driver gave up on this set: the engine leaves it out.
+                            if let Some(t) = p.tag.as_ref().filter(|_| weft_render::crumb::gave_up(e.as_raw())) {
+                                weft_render::crumb::failed(t, &format!("{e:?} compiling {name}"));
+                            }
+                        }
                     }
                 }
             });
@@ -2718,13 +2779,17 @@ impl Backend for VulkanBackend {
         self.warm_pipelines_with(descs, &[], true)
     }
 
+    fn set_warm_quiet(&mut self, quiet: Option<fn()>) {
+        self.warm_quiet = quiet;
+    }
+
     fn warm_pipelines_with(&mut self, descs: &[PipelineDesc], extras: &[&[Format]], behind: bool) -> u64 {
         let started = std::time::Instant::now();
         let prepared = self.prepare_warm(descs, extras);
         if !behind {
             let threads = warm_threads(prepared.len());
             let seed = self.pipeline_cache_seed(prepared.len());
-            let done = warm_batch(&self.device, self.pipeline_cache, &seed, prepared, threads, started, None);
+            let done = warm_batch(&self.device, self.pipeline_cache, &seed, prepared, threads, started, None, None, None);
             self.finish_warm(done);
             return 0;
         }
@@ -2733,14 +2798,29 @@ impl Backend for VulkanBackend {
         if prepared.is_empty() {
             return ticket;
         }
-        // Half the threads: the frame and the chunk meshers keep going meanwhile.
-        let threads = warm_threads(prepared.len()).div_ceil(2);
+        // Half the threads: the frame and the chunk meshers keep going meanwhile. Quiet (a warm
+        // while a world is played, chiacraft): a quarter, 2 at least, below normal priority
+        // (lc3, a 3060 laptop: 8 threads on the calm variants after a swap took 38-46 fps).
+        let quiet = self.warm_quiet;
+        let threads = match quiet {
+            Some(_) => (warm_threads(usize::MAX) / 4).max(2).min(prepared.len()),
+            None => warm_threads(prepared.len()).div_ceil(2),
+        };
+        log::info!(
+            "warming {} pipelines behind on {threads} threads{} (batch {ticket})",
+            prepared.len(),
+            if quiet.is_some() { ", quiet" } else { "" }
+        );
         let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         let (device, flag) = (self.device.clone(), stop.clone());
         let seed = self.pipeline_cache_seed(prepared.len());
+        let count = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        self.warm_counts.push((ticket, count.clone(), prepared.len()));
         // Never the kept cache: the threads have caches of their own (else they share none, and
         // a pipeline made meanwhile compiles alone as before), merged into it by `warming`.
-        let t = std::thread::spawn(move || warm_batch(&device, vk::PipelineCache::null(), &seed, prepared, threads, started, Some(&flag)));
+        let t = std::thread::spawn(move || {
+            warm_batch(&device, vk::PipelineCache::null(), &seed, prepared, threads, started, Some(&flag), Some(&count), quiet)
+        });
         self.warm_behind.push((ticket, t, stop));
         ticket
     }
@@ -2750,8 +2830,13 @@ impl Backend for VulkanBackend {
         while i < self.warm_behind.len() {
             // Merged only with no `precompile` thread in the kept cache: its merge is not
             // internally synchronized.
+            if self.warm_behind[i].1.is_finished() && self.compiling() && !self.warm_wait_said {
+                self.warm_wait_said = true;
+                log::info!("a warm batch is done; merged once the compiles ahead finish");
+            }
             if self.warm_behind[i].1.is_finished() && !self.compiling() {
-                let (_, t, _) = self.warm_behind.swap_remove(i);
+                let (done_ticket, t, _) = self.warm_behind.swap_remove(i);
+                self.warm_counts.retain(|c| c.0 != done_ticket);
                 if let Ok(done) = t.join() {
                     self.finish_warm(done);
                 }
@@ -2760,6 +2845,13 @@ impl Backend for VulkanBackend {
             }
         }
         self.warm_behind.iter().any(|w| w.0 == ticket)
+    }
+
+    fn warm_progress(&self, ticket: u64) -> Option<(usize, usize)> {
+        self.warm_counts
+            .iter()
+            .find(|c| c.0 == ticket)
+            .map(|c| (c.1.load(std::sync::atomic::Ordering::Relaxed), c.2))
     }
 
     fn cancel_warm(&mut self, ticket: u64) {
@@ -2794,6 +2886,7 @@ impl Backend for VulkanBackend {
         };
         let (device, cache, entry, label) =
             (self.device.clone(), self.pipeline_cache, CString::new(desc.entry).unwrap(), desc.label.to_string());
+        let tag = weft_render::crumb::take_tags().into_iter().next();
         let (left, done) = (self.compiling.clone(), self.compiled.clone());
         left.fetch_add(1, Ordering::SeqCst);
         // The pipeline itself goes: what stays is the driver's compiled code in the cache, which a
@@ -2808,9 +2901,24 @@ impl Backend for VulkanBackend {
                 let info = vk::ComputePipelineCreateInfo::default()
                     .stage(stage)
                     .layout(layout);
-                match device.create_compute_pipelines(cache, &[info], None) {
+                if let Some(t) = &tag {
+                    log::info!("compiling {label} [{t}] ahead");
+                }
+                weft_render::crumb::compiling(&label, tag.as_ref());
+                let made = if weft_render::crumb::test_fault(&label, tag.as_ref()) {
+                    Err((Vec::new(), vk::Result::ERROR_UNKNOWN))
+                } else {
+                    device.create_compute_pipelines(cache, &[info], None)
+                };
+                weft_render::crumb::done();
+                match made {
                     Ok(p) => device.destroy_pipeline(p[0], None),
-                    Err((_, e)) => log::warn!("compiling {label} ahead: {e:?}"),
+                    Err((_, e)) => {
+                        log::warn!("compiling {label} ahead: {e:?}");
+                        if let Some(t) = tag.as_ref().filter(|_| weft_render::crumb::gave_up(e.as_raw())) {
+                            weft_render::crumb::failed(t, &format!("{e:?} compiling {label}"));
+                        }
+                    }
                 }
                 device.destroy_shader_module(cs, None);
                 device.destroy_pipeline_layout(layout, None);
@@ -3349,7 +3457,13 @@ impl Backend for VulkanBackend {
             match result {
                 Ok(suboptimal) if !suboptimal || self.turned => {}
                 Ok(_) | Err(vk::Result::ERROR_OUT_OF_DATE_KHR) => self.dirty_swapchain = true,
-                Err(e) => log::error!("vkQueuePresentKHR: {e:?}"),
+                Err(e) => {
+                    log::error!("vkQueuePresentKHR: {e:?}");
+                    // chiacraft: a warm running now is blamed (`crumb::device_trouble`).
+                    if matches!(e, vk::Result::ERROR_SURFACE_LOST_KHR | vk::Result::ERROR_DEVICE_LOST) {
+                        weft_render::crumb::device_trouble(&format!("{e:?}"));
+                    }
+                }
             }
             result.is_ok()
         };
