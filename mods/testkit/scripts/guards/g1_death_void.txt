@@ -1,0 +1,10 @@
+# Guard 1: a death stops the script. Expect in the log:
+#   WARN ... VOID: player died at <t> s into the script, during line 8 'wait 20' (or 7) ...
+# and the game's exit code 3. The shot after it must NOT exist (g1_after_death.png).
+loaded
+chat /tk mode survival
+wait 1
+chat /tk hurt_me 1000
+wait 20
+shot g1_after_death.png
+quit

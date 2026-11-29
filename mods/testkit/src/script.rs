@@ -39,6 +39,10 @@
 //! rec start|stop     # logs a marker; tools/rec.ps1 presses the OBS hotkeys on it
 //! via x y z yaw pitch # a camera waypoint (eye position), or: via x y z @ tx ty tz (look at a point)
 //! travel 8            # fly through the waypoints in 8 s: spline, eased, a little hand shake
+//! travel 8 linear     # the same at one constant speed from the first frame to the last, no shake
+//!                     # (fast-flight pop-in: the real speed all the way); logs its blocks per second
+//! fly                 # creative, flying on, checked (`fly off`: flying off, still creative)
+//! allow_death         # a death from here on is part of the test (see below); `allow_death off`
 //! glide yaw pitch 3   # turn smoothly in place over 3 s
 //! expect <condition>  # checks it now; a miss fails the run (with its line) and the script goes on
 //! until <condition> [within 30]  # waits for it, seconds; not in time stops the run
@@ -66,7 +70,21 @@
 //! chat text           # a chat line on screen contains it (any case)
 //! screen name         # the top screen (`none` in the world)
 //! players 2           # at least 2 players in the world (the host's view)
+//! pack_ready          # a shader pack is chosen and in use (not held back compiling, no reload waiting)
+//! warmed              # nothing compiling behind: no pack, calm, switched or prewarm compile, no reload;
+//!                     # `until` wants it 2 s in a row (gaps of a frame between two compiles)
+//! compiling 0         # how many compiles go on behind (one per kind, see above); `compiling < 2`
 //! ```
+//!
+//! A death stops a script: once the player is dead (the engine's DEAD flag, on as long as the
+//! death screen shows) the run logs `VOID: player died at <t> s ...`, fails and the game quits with
+//! exit code 3, so no later shot or bench measures the death screen (lod-ab's ffa/ffs, 11-29).
+//! A script that dies on purpose (`/tk hurt_me`, a fall test) says `allow_death` before.
+//!
+//! A setting given at launch (`--config a=b`, `--view`, `--no-vsync`, `--renderer`) holds for the
+//! run: the engine ignores any change of it. A script line that would change one (`set_config`,
+//! `view`, `vsync`, `clouds`, `occlusion`) to another value fails the script before it starts,
+//! naming the key and the launch's value; the same value only notes it.
 //!
 //! Command levels: the `op` step, the `block` and `players` conditions and the `entities` step
 //! ask the server through `/tk` (level 2), and testkit's own client commands (`/compare`,
@@ -90,6 +108,44 @@ use crate::runner::{R, T};
 
 /// The step being run (`line N: text`), for the watchdog to name when the game stops.
 pub static STEP: Mutex<String> = Mutex::new(String::new());
+
+/// The start of a run's error when the player died (`DeathWatch`): the run says nothing.
+pub const VOID: &str = "VOID: ";
+
+thread_local! {
+    /// `allow_death`: a death is part of this script (it hurts or drops the player on purpose).
+    static ALLOW_DEATH: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Runs a script's steps and stops them the frame the player is found dead, unless the script
+/// said `allow_death`: a dead player's shots and benches measure the death screen.
+struct DeathWatch<F> {
+    t: T,
+    steps: std::pin::Pin<Box<F>>,
+    from: Duration,
+}
+
+impl<F: std::future::Future<Output = R>> std::future::Future for DeathWatch<F> {
+    type Output = R;
+    fn poll(mut self: std::pin::Pin<&mut Self>, cx: &mut std::task::Context<'_>) -> std::task::Poll<R> {
+        let me = &mut *self;
+        if me.t.flag(cf::DEAD) && !ALLOW_DEATH.with(|a| a.get()) {
+            let s = me.t.state();
+            let msg = format!(
+                "{VOID}player died at {:.1} s into the script, during {}, at {:.1} {:.1} {:.1} (health {}); the run stops here (allow_death if it is meant)",
+                (crate::runner::script_clock() - me.from).as_secs_f32(),
+                STEP.lock().map(|s| s.clone()).unwrap_or_default(),
+                s.pos.x,
+                s.pos.y,
+                s.pos.z,
+                s.health
+            );
+            weft_sdk::warn!("{msg}");
+            return std::task::Poll::Ready(Err(msg));
+        }
+        me.steps.as_mut().poll(cx)
+    }
+}
 
 /// Every command `run_lines` knows; a new one goes here too (the test `every_command_is_listed`
 /// reads this file). Some come from branches not merged yet (`await_ui` to `await_file` from
@@ -147,6 +203,8 @@ const COMMANDS: &[&str] = &[
     "live",
     "reload_pack",
     "lod_settled",
+    "fly",
+    "allow_death",
 ];
 /// Commands that mean nothing without an argument.
 const NEED_ARGS: &[&str] = &[
@@ -181,6 +239,7 @@ const NEED_ARGS: &[&str] = &[
 /// that can't be read.
 pub fn preflight(src: &str) -> Vec<String> {
     let mut bad = Vec::new();
+    let pins = launch_pins();
     for (n, raw) in src.lines().enumerate() {
         let line = raw.split('#').next().unwrap_or("").trim();
         if line.is_empty() {
@@ -197,9 +256,93 @@ pub fn preflight(src: &str) -> Vec<String> {
             if let Err(e) = Cond::parse(cond) {
                 bad.push(format!("line {}: {e}", n + 1));
             }
+        } else if let Some(e) = refused_by_launch(cmd, rest, &pins) {
+            bad.push(format!("line {}: {e}", n + 1));
         }
     }
     bad
+}
+
+/// Settings this run's launch holds (`config::override_for_run` in the engine): the setting, its
+/// value as given and the option that gave it.
+pub fn launch_pins() -> Vec<(String, String, String)> {
+    pins_from(&std::env::args().collect::<Vec<_>>())
+}
+
+/// `launch_pins` from a command line, as the game reads it: `--no-vsync`, `--view n`,
+/// `--renderer r`, then the last `--config a=b,c=d` (one list: a second `--config` replaces it).
+fn pins_from(args: &[String]) -> Vec<(String, String, String)> {
+    let mut pins: Vec<(String, String, String)> = Vec::new();
+    let mut config = None;
+    let mut i = 0;
+    while i < args.len() {
+        let next = args.get(i + 1).cloned().unwrap_or_default();
+        match args[i].as_str() {
+            "--no-vsync" => pins.push(("core:vsync".into(), "false".into(), "--no-vsync".into())),
+            "--view" => {
+                pins.push(("core:view_distance".into(), next.clone(), format!("--view {next}")));
+                i += 1;
+            }
+            "--renderer" => {
+                pins.push(("core:renderer".into(), next.clone(), format!("--renderer {next}")));
+                i += 1;
+            }
+            "--config" => {
+                config = Some(next);
+                i += 1;
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    for (k, v) in config
+        .iter()
+        .flat_map(|l| l.split(','))
+        .filter_map(|kv| kv.split_once('='))
+    {
+        let (k, v) = (k.trim(), v.trim());
+        pins.push((k.to_string(), v.to_string(), format!("--config {k}={v}")));
+    }
+    pins
+}
+
+/// The setting a script line changes and the value it gives, for lines that change one.
+fn sets(cmd: &str, rest: &str) -> Option<(String, String)> {
+    let rest = rest.trim();
+    Some(match cmd {
+        "set_config" => {
+            let (name, value) = rest.split_once(' ').unwrap_or((rest, "0"));
+            (name.trim().to_string(), value.trim().to_string())
+        }
+        "view" => ("core:view_distance".into(), rest.into()),
+        "clouds" => ("core:cloud_distance".into(), rest.into()),
+        "vsync" => ("core:vsync".into(), (rest == "on").to_string()),
+        "occlusion" => ("core:occlusion_culling".into(), (rest == "on").to_string()),
+        _ => return None,
+    })
+}
+
+/// Two setting values as the same: numbers by value, `true`/`on` as 1 and `false`/`off` as 0.
+fn same_value(a: &str, b: &str) -> bool {
+    let num = |v: &str| match v.trim().to_lowercase().as_str() {
+        "true" | "on" => Some(1.0),
+        "false" | "off" => Some(0.0),
+        t => t.parse::<f64>().ok(),
+    };
+    match (num(a), num(b)) {
+        (Some(x), Some(y)) => (x - y).abs() < 1e-9,
+        _ => a.trim() == b.trim(),
+    }
+}
+
+/// Why a line that changes a setting the launch holds is refused: the engine would keep the
+/// launch's value and the run go on as if it took (11-27, d44a's view 32 stayed 16; 11-29).
+fn refused_by_launch(cmd: &str, rest: &str, pins: &[(String, String, String)]) -> Option<String> {
+    let (name, value) = sets(cmd, rest)?;
+    let (_, held, by) = pins.iter().rev().find(|p| p.0 == name)?;
+    (!same_value(held, &value)).then(|| {
+        format!("'{cmd} {rest}' changes {name}, which the launch holds at {held} ({by}): the engine would ignore it; drop it from the launch or from the script")
+    })
 }
 
 /// Lines that run but probably don't do what was meant: a click or use while the last `look`
@@ -311,6 +454,9 @@ enum Cond {
     Chat(String),
     Screen(String),
     Players(u32),
+    /// Nothing compiling behind (`ClientState::shaders_compiling` 0).
+    Warmed,
+    Compiling(Cmp, f32),
 }
 
 impl Cond {
@@ -335,6 +481,14 @@ impl Cond {
             "flying" => Cond::Flag("flying", cf::FLYING, true),
             "dead" => Cond::Flag("dead", cf::DEAD, true),
             "alive" => Cond::Flag("alive", cf::DEAD, false),
+            "pack_ready" => Cond::Flag("pack ready", cf::PACK_READY, true),
+            "warmed" => Cond::Warmed,
+            // `compiling 0` or `compiling < 2`.
+            "compiling" => match (w.get(1).and_then(|v| v.parse().ok()), cmp()) {
+                (Some(v), _) if w.len() == 2 => Cond::Compiling(Cmp::Eq, v),
+                (_, Some((c, v))) => Cond::Compiling(c, v),
+                _ => return Err(bad("compiling n | compiling <op> n")),
+            },
             "mode" => match w.get(1).copied() {
                 Some("survival") => Cond::Mode(0),
                 Some("creative") => Cond::Mode(1),
@@ -401,8 +555,25 @@ impl Cond {
                 let got: u32 = t.op("players").await?.trim().parse().unwrap_or(0);
                 (got >= *n, format!("{got} players"))
             }
+            Cond::Warmed => (s.shaders_compiling == 0, shader_note(t)),
+            Cond::Compiling(c, v) => (c.holds(s.shaders_compiling as f32, *v), shader_note(t)),
         })
     }
+
+    /// How long it must hold in a row for `until`: `warmed` 2 s, so a frame between one compile
+    /// ending and the next starting (the calm variants after the pack's swap) is not taken for done.
+    fn settle(&self) -> Duration {
+        match self {
+            Cond::Warmed => Duration::from_secs(2),
+            _ => Duration::ZERO,
+        }
+    }
+}
+
+/// The shader state as a script sees it, for `until` and `expect` lines.
+fn shader_note(t: &T) -> String {
+    let s = t.state();
+    format!("{} compiling behind, pack {}", s.shaders_compiling, if s.flags & cf::PACK_READY != 0 { "ready" } else { "not ready" })
 }
 
 /// `want` names the block the server reports (`base:furnace[facing=north,lit=true]`): the whole
@@ -429,10 +600,15 @@ pub async fn run(t: T, src: String) -> R {
     if !bad.is_empty() {
         return Err(format!("the script has {} bad line(s): {}", bad.len(), bad.join("; ")));
     }
-    // A step that stops the run names its line.
-    run_lines(t, src)
+    for (name, value, by) in launch_pins() {
+        weft_sdk::info!("script: the launch holds {name} = {value} ({by}) for the run");
+    }
+    ALLOW_DEATH.with(|a| a.set(false));
+    let watch = DeathWatch { t: t.clone(), steps: Box::pin(run_lines(t, src)), from: crate::runner::script_clock() };
+    // A step that stops the run names its line (a death names it in its own words).
+    watch
         .await
-        .map_err(|e| format!("{}: {e}", STEP.lock().map(|s| s.clone()).unwrap_or_default()))
+        .map_err(|e| if e.starts_with(VOID) { e } else { format!("{}: {e}", STEP.lock().map(|s| s.clone()).unwrap_or_default()) })
 }
 
 async fn run_lines(t: T, src: String) -> R {
@@ -600,6 +776,12 @@ async fn run_lines(t: T, src: String) -> R {
             // A value that isn't a number sets a text setting (`set_config core:resource_packs mcpack`):
             // read as a number it was 0, and the pack never loaded (the Look and Far view test packs, 11-05).
             "set_config" => {
+                // Caught before the run starts too (`preflight`); here for `live` lines.
+                if let Some(e) = refused_by_launch(cmd, rest, &launch_pins()) {
+                    t.fail(e);
+                    t.frames(1).await?;
+                    continue;
+                }
                 let (name, value) = rest.split_once(' ').unwrap_or((rest, "0"));
                 let name: &'static str = Box::leak(name.trim().to_string().into_boxed_str());
                 match value.trim().parse::<f64>() {
@@ -833,7 +1015,8 @@ async fn run_lines(t: T, src: String) -> R {
                 let s = t.state();
                 let mut pts = vec![[s.pos.x, s.pos.y + eye, s.pos.z, (s.yaw as f64).to_degrees(), (s.pitch as f64).to_degrees()]];
                 pts.append(&mut via);
-                fly(&t, pts, num(0, 5.0) as f64, eye).await?;
+                let linear = rest.split_whitespace().any(|w| w == "linear");
+                fly(&t, pts, num(0, 5.0) as f64, eye, linear).await?;
             }
             "glide" => {
                 let s = t.state();
@@ -841,7 +1024,7 @@ async fn run_lines(t: T, src: String) -> R {
                 let eye = t.c().entity(0).map_or(1.62, |e| e.size.eye as f64);
                 let a = [from[0], from[1] + eye, from[2], (s.yaw as f64).to_degrees(), (s.pitch as f64).to_degrees()];
                 let b = [a[0], a[1], a[2], num(0, 0.0) as f64, num(1, 0.0) as f64];
-                fly(&t, vec![a, b], num(2, 2.0) as f64, eye).await?;
+                fly(&t, vec![a, b], num(2, 2.0) as f64, eye, false).await?;
             }
             "expect" => {
                 let cond = Cond::parse(rest)?;
@@ -857,11 +1040,17 @@ async fn run_lines(t: T, src: String) -> R {
                 let cond = Cond::parse(text)?;
                 let waited = crate::runner::script_clock();
                 let deadline = waited + Duration::from_secs_f32(secs);
+                let mut since: Option<Duration> = None;
                 loop {
-                    let (ok, seen) = cond.check(&t).await?;
+                    let (now, seen) = cond.check(&t).await?;
+                    // Held `settle` in a row (`warmed`), at once for the others.
+                    let ok = now && crate::runner::script_clock() - *since.get_or_insert_with(crate::runner::script_clock) >= cond.settle();
+                    if !now {
+                        since = None;
+                    }
                     if ok {
                         weft_sdk::info!(
-                            "script: line {} until {text}: met after {:.1} s ({:.1} s into the script)",
+                            "script: line {} until {text}: met after {:.1} s ({:.1} s into the script; {seen})",
                             n + 1,
                             (crate::runner::script_clock() - waited).as_secs_f32(),
                             started.elapsed().as_secs_f32()
@@ -886,6 +1075,38 @@ async fn run_lines(t: T, src: String) -> R {
                 weft_sdk::info!("script: {msg}");
                 // The engine holds the reload until the world is settled; then the pipelines build.
                 t.secs(3.0).await?;
+            }
+            "allow_death" => {
+                let on = rest != "off";
+                ALLOW_DEATH.with(|a| a.set(on));
+                weft_sdk::info!("script: allow_death {}", if on { "on: a death goes on with the script" } else { "off: a death stops it" });
+            }
+            // Creative, flying on, and checked: test flights (Ronald prefers creative to spectator;
+            // a spectator is left out of the server's world visits, `w.players()`).
+            "fly" => {
+                let on = rest != "off";
+                if t.state().mode != 1 {
+                    t.op("mode creative").await?;
+                    t.until("creative", Duration::from_secs(10), |t| t.state().mode == 1)
+                        .await?;
+                }
+                t.c().control(&weft_sdk::abi::PlayerControl {
+                    mask: weft_sdk::abi::control_mask::FLYING,
+                    flying: on as u32,
+                    ..weft_sdk::abi::PlayerControl::DEFAULT
+                });
+                t.until(if on { "flying" } else { "not flying" }, Duration::from_secs(10), move |t| t.flag(cf::FLYING) == on)
+                    .await?;
+                let s = t.state();
+                weft_sdk::info!(
+                    "script: fly {}: mode {} flying {} at {:.1} {:.1} {:.1}",
+                    if on { "on" } else { "off" },
+                    s.mode,
+                    t.flag(cf::FLYING),
+                    s.pos.x,
+                    s.pos.y,
+                    s.pos.z
+                );
             }
             "quit" => return Ok(()),
             _ => t.fail(format!("unknown script line '{line}'")),
@@ -1164,7 +1385,9 @@ fn catmull(p: [&[f64; 5]; 4], u: f64) -> [f64; 5] {
 
 /// Flies the camera through `pts` (eye position, yaw and pitch in degrees) in `secs`: constant
 /// speed along a spline, eased at both ends, with a slow uneven drift on the aim like a hand.
-async fn fly(t: &T, mut pts: Vec<[f64; 5]>, secs: f64, eye: f64) -> R {
+/// `linear`: one speed from the first frame to the last, by the script clock (frame hitches don't
+/// stretch it), without the drift: fast-flight pop-in measured at the speed it says.
+async fn fly(t: &T, mut pts: Vec<[f64; 5]>, secs: f64, eye: f64, linear: bool) -> R {
     // Yaw takes the short way round between neighbours.
     for i in 1..pts.len() {
         let mut d = (pts[i][3] - pts[i - 1][3]) % 360.0;
@@ -1193,12 +1416,24 @@ async fn fly(t: &T, mut pts: Vec<[f64; 5]>, secs: f64, eye: f64) -> R {
     let turn = len < 1e-3;
     let last = dense.len() - 1;
     let mut elapsed = 0.0;
+    let begun = crate::runner::script_clock();
+    if linear {
+        weft_sdk::info!("script: travel linear: {len:.1} blocks in {secs:.2} s, {:.2} blocks/s", len / secs.max(1e-6));
+    }
     while elapsed < secs {
         t.frames(1).await?;
-        elapsed += (t.state().dt as f64).min(0.1);
+        if linear {
+            elapsed = (crate::runner::script_clock() - begun).as_secs_f64();
+        } else {
+            elapsed += (t.state().dt as f64).min(0.1);
+        }
         let u = (elapsed / secs).min(1.0);
-        let e = u * u * u * (u * (u * 6.0 - 15.0) + 10.0);
-        let e = (e + 0.012 * (std::f64::consts::PI * u).sin() * (u * secs * 1.7).sin()).clamp(0.0, 1.0);
+        let e = if linear {
+            u
+        } else {
+            let e = u * u * u * (u * (u * 6.0 - 15.0) + 10.0);
+            (e + 0.012 * (std::f64::consts::PI * u).sin() * (u * secs * 1.7).sin()).clamp(0.0, 1.0)
+        };
         let i = if turn {
             ((e * last as f64) as usize).min(last)
         } else {
@@ -1219,7 +1454,7 @@ async fn fly(t: &T, mut pts: Vec<[f64; 5]>, secs: f64, eye: f64) -> R {
             p[k] = a[k] + (b[k] - a[k]) * f;
         }
         let tm = elapsed;
-        let shake = (u * std::f64::consts::PI).sin().min(1.0);
+        let shake = if linear { 0.0 } else { (u * std::f64::consts::PI).sin().min(1.0) };
         p[3] += shake * (0.45 * (tm * 0.9).sin() + 0.25 * (tm * 2.3 + 1.0).sin());
         p[4] += shake * (0.35 * (tm * 0.7 + 2.0).sin() + 0.2 * (tm * 1.9).sin());
         let c = t.c();
@@ -1231,6 +1466,9 @@ async fn fly(t: &T, mut pts: Vec<[f64; 5]>, secs: f64, eye: f64) -> R {
             pitch: p[4].to_radians() as f32,
             ..weft_sdk::abi::PlayerControl::DEFAULT
         });
+    }
+    if linear {
+        weft_sdk::info!("script: travel linear done in {:.2} s (asked {secs:.2} s)", (crate::runner::script_clock() - begun).as_secs_f64());
     }
     Ok(())
 }
@@ -1275,6 +1513,35 @@ mod tests {
         assert!(Cond::parse("health about 8").is_err());
         assert_eq!(split_within("players 2 within 90"), ("players 2", 90.0));
         assert_eq!(split_within("on_ground"), ("on_ground", 30.0));
+    }
+
+    #[test]
+    fn new_conditions_read() {
+        assert_eq!(Cond::parse("pack_ready"), Ok(Cond::Flag("pack ready", cf::PACK_READY, true)));
+        assert_eq!(Cond::parse("warmed"), Ok(Cond::Warmed));
+        assert_eq!(Cond::parse("compiling 0"), Ok(Cond::Compiling(Cmp::Eq, 0.0)));
+        assert_eq!(Cond::parse("compiling < 2"), Ok(Cond::Compiling(Cmp::Lt, 2.0)));
+        assert!(Cond::parse("compiling").is_err());
+        assert!(preflight("fly\nallow_death\ntravel 8 linear\nuntil warmed within 600\n").is_empty());
+    }
+
+    #[test]
+    fn launch_pins_refuse_other_values() {
+        let args: Vec<String> =
+            ["weft", "--view", "16", "--no-vsync", "--config", "core:shader_pack=x", "--config", "core:path_traced=1,core:lod_distance=0"]
+                .iter()
+                .map(|s| s.to_string())
+                .collect();
+        let pins = pins_from(&args);
+        // The second --config replaced the first.
+        assert!(!pins.iter().any(|p| p.0 == "core:shader_pack"));
+        assert!(refused_by_launch("view", "32", &pins).is_some());
+        assert!(refused_by_launch("view", "16", &pins).is_none());
+        assert!(refused_by_launch("vsync", "on", &pins).is_some());
+        assert!(refused_by_launch("vsync", "off", &pins).is_none());
+        assert!(refused_by_launch("set_config", "core:path_traced 0", &pins).is_some());
+        assert!(refused_by_launch("set_config", "core:path_traced true", &pins).is_none());
+        assert!(refused_by_launch("set_config", "core:fov 90", &pins).is_none());
     }
 
     #[test]

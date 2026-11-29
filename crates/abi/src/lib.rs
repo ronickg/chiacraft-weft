@@ -6164,6 +6164,9 @@ pub mod client_flags {
     pub const PAUSED: u32 = 4096;
     /// chiacraft: every far (LOD) tile the view wants is made, none being made again.
     pub const LOD_SETTLED: u32 = 8192;
+    /// chiacraft: a shader pack is chosen and in use: not held back while it compiles behind, no
+    /// reload for it waiting (`until pack_ready` in testkit scripts).
+    pub const PACK_READY: u32 = 16384;
 }
 
 /// What a client callback can see of the local client, filled by `Host::client_state`.
@@ -6249,6 +6252,11 @@ pub struct ClientState {
     /// Sounds playing now, and of them those started with a handle (`client_sound_start`).
     pub voices: u32,
     pub handles: u32,
+    /// chiacraft: shader work going on behind the frames, one for each: the pack's world shader
+    /// held back while it compiles, the world shader warmed ahead of a world, the calm variants,
+    /// a switched setting's world shader, the traced shader's prewarm, a reload asked for, the
+    /// startup computes. 0: nothing compiling (`until warmed` in testkit scripts).
+    pub shaders_compiling: u32,
 }
 defaults!(ClientState {
     lod_columns: 0,
@@ -6304,6 +6312,7 @@ defaults!(ClientState {
     lightnings: 0,
     voices: 0,
     handles: 0,
+    shaders_compiling: 0,
 });
 
 /// `Host::client_input` operations. Keys and buttons are held for `x` seconds (0 = one tap).

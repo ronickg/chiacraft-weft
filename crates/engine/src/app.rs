@@ -1401,6 +1401,27 @@ impl Running {
         self.gpu.compiling() || self.world_warm.as_ref().is_some_and(|w| w.1.is_none())
     }
 
+    /// chiacraft: for scripts (`ClientState::shaders_compiling`, `client_flags::PACK_READY`):
+    /// the shader work going on behind the frames, one for each kind, and whether a chosen shader
+    /// pack is in use with nothing about it waiting.
+    pub(crate) fn shader_status(&self) -> (u32, bool) {
+        let render = self
+            .game
+            .as_ref()
+            .map_or(0, |g| g.client.render.behind_jobs());
+        let jobs = self.pack_warm.is_some() as u32
+            + self.world_warm.is_some() as u32
+            + self.reload_requested as u32
+            + self.gpu.compiling() as u32
+            + render;
+        let ready = crate::settings::shader_pack().is_some()
+            && crate::packs::in_use()
+            && !self.pack_held
+            && self.pack_warm.is_none()
+            && !self.reload_requested;
+        (jobs, ready)
+    }
+
     /// chiacraft: a world about to be drawn while the shader pack's world shader still compiles
     /// behind (cold, it took over 15 minutes on an M3 Max and 7 on the 5090, 11-29) opens with the
     /// engine's own shaders: the pack is held back, its compile goes on, and `swap_held_pack`
@@ -3536,6 +3557,18 @@ fn soft_keyboard(r: &mut Running) {
 
 fn start_frame(r: &mut Running, opts: &Options, dt: f64) {
     r.frame_no += 1;
+    // chiacraft: a scripted or test run's manifest (`run.json`), once the mods' first frames have
+    // put their shader pack in place.
+    if r.frame_no == 4 && opts.automated {
+        crate::chiacraft::manifest::write(
+            &r.settings.run_dir,
+            crate::chiacraft::manifest::Gpu {
+                renderer: r.gpu.name().to_string(),
+                device: r.gpu.device_name().to_string(),
+                driver_version: r.gpu.driver_version(),
+            },
+        );
+    }
     // Link requests and answers arrive in the background: the links screen shows them as they do.
     let links_now = crate::links::GENERATION.load(std::sync::atomic::Ordering::Relaxed)
         + crate::friends::GENERATION.load(std::sync::atomic::Ordering::Relaxed)
