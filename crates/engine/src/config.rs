@@ -804,6 +804,10 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
         // same picture, fewer draws), and reads the depth pyramid one level finer: off for A/B.
         number("core:tight_cull", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
         number("core:hiz_finer", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
+        // chiacraft: the mesher's shortcuts (`mesher::mesh_fast`), the same records; off for A/B.
+        // With `mesh_check` every cube is meshed both ways and any difference logged.
+        number("core:mesh_fast", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
+        number("core:mesh_check", ck::BOOL, 0.0, 0.0, 1.0, 0.0),
         number("core:client_visibility", ck::INT, 0.0, 0.0, 2.0, 1.0),
         number("core:fov", ck::FLOAT, 70.0, 30.0, 110.0, 1.0),
         // How much sprinting, flying and speed widen the view, as vanilla's FOV effects.
