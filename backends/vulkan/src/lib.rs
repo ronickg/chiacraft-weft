@@ -139,6 +139,9 @@ pub struct VulkanBackend {
     /// chiacraft: caches `reset_pipeline_cache` replaced, still possibly read by a compile
     /// thread: destroyed with the device.
     retired_caches: Vec<vk::PipelineCache>,
+    warm_wait_said: bool,
+    /// chiacraft: `Backend::set_warm_quiet`.
+    warm_quiet: Option<fn()>,
     /// `precompile`'s threads, how many are still at it, and whether one finished since the
     /// cache was last written.
     compile_threads: Vec<std::thread::JoinHandle<()>>,
@@ -851,6 +854,8 @@ impl VulkanBackend {
                 cache_fresh,
                 cache_dirty: false,
                 retired_caches: Vec::new(),
+                warm_wait_said: false,
+                warm_quiet: None,
                 compile_threads: Vec::new(),
                 warm_behind: Vec::new(),
                 warm_counts: Vec::new(),
@@ -2383,6 +2388,7 @@ fn warm_batch(
     started: std::time::Instant,
     stop: Option<&std::sync::atomic::AtomicBool>,
     count: Option<&std::sync::atomic::AtomicUsize>,
+    quiet: Option<fn()>,
 ) -> WarmDone {
     let next = std::sync::atomic::AtomicUsize::new(0);
     let took = std::sync::Mutex::new(Vec::new());
@@ -2402,6 +2408,9 @@ fn warm_batch(
         for &cache in &caches {
             let (next, took, prepared) = (&next, &took, &prepared);
             scope.spawn(move || {
+                if let Some(start) = quiet {
+                    start();
+                }
                 loop {
                     if stop.is_some_and(|s| s.load(std::sync::atomic::Ordering::Relaxed)) {
                         break;
@@ -2770,13 +2779,17 @@ impl Backend for VulkanBackend {
         self.warm_pipelines_with(descs, &[], true)
     }
 
+    fn set_warm_quiet(&mut self, quiet: Option<fn()>) {
+        self.warm_quiet = quiet;
+    }
+
     fn warm_pipelines_with(&mut self, descs: &[PipelineDesc], extras: &[&[Format]], behind: bool) -> u64 {
         let started = std::time::Instant::now();
         let prepared = self.prepare_warm(descs, extras);
         if !behind {
             let threads = warm_threads(prepared.len());
             let seed = self.pipeline_cache_seed(prepared.len());
-            let done = warm_batch(&self.device, self.pipeline_cache, &seed, prepared, threads, started, None, None);
+            let done = warm_batch(&self.device, self.pipeline_cache, &seed, prepared, threads, started, None, None, None);
             self.finish_warm(done);
             return 0;
         }
@@ -2785,8 +2798,19 @@ impl Backend for VulkanBackend {
         if prepared.is_empty() {
             return ticket;
         }
-        // Half the threads: the frame and the chunk meshers keep going meanwhile.
-        let threads = warm_threads(prepared.len()).div_ceil(2);
+        // Half the threads: the frame and the chunk meshers keep going meanwhile. Quiet (a warm
+        // while a world is played, chiacraft): a quarter, 2 at least, below normal priority
+        // (lc3, a 3060 laptop: 8 threads on the calm variants after a swap took 38-46 fps).
+        let quiet = self.warm_quiet;
+        let threads = match quiet {
+            Some(_) => (warm_threads(usize::MAX) / 4).max(2).min(prepared.len()),
+            None => warm_threads(prepared.len()).div_ceil(2),
+        };
+        log::info!(
+            "warming {} pipelines behind on {threads} threads{} (batch {ticket})",
+            prepared.len(),
+            if quiet.is_some() { ", quiet" } else { "" }
+        );
         let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         let (device, flag) = (self.device.clone(), stop.clone());
         let seed = self.pipeline_cache_seed(prepared.len());
@@ -2795,7 +2819,7 @@ impl Backend for VulkanBackend {
         // Never the kept cache: the threads have caches of their own (else they share none, and
         // a pipeline made meanwhile compiles alone as before), merged into it by `warming`.
         let t = std::thread::spawn(move || {
-            warm_batch(&device, vk::PipelineCache::null(), &seed, prepared, threads, started, Some(&flag), Some(&count))
+            warm_batch(&device, vk::PipelineCache::null(), &seed, prepared, threads, started, Some(&flag), Some(&count), quiet)
         });
         self.warm_behind.push((ticket, t, stop));
         ticket
@@ -2806,6 +2830,10 @@ impl Backend for VulkanBackend {
         while i < self.warm_behind.len() {
             // Merged only with no `precompile` thread in the kept cache: its merge is not
             // internally synchronized.
+            if self.warm_behind[i].1.is_finished() && self.compiling() && !self.warm_wait_said {
+                self.warm_wait_said = true;
+                log::info!("a warm batch is done; merged once the compiles ahead finish");
+            }
             if self.warm_behind[i].1.is_finished() && !self.compiling() {
                 let (done_ticket, t, _) = self.warm_behind.swap_remove(i);
                 self.warm_counts.retain(|c| c.0 != done_ticket);

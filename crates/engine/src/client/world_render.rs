@@ -460,6 +460,8 @@ pub struct WorldRenderer {
     /// A world shader compiling behind for a switched setting (`reload_shaders_behind`), the
     /// pipelines in use drawing until `finish_reload` puts its in.
     reload_pending: Option<PendingReload>,
+    /// chiacraft: `reload_shaders_warmed` is making the pipelines (no warm first).
+    skip_warm: bool,
     /// `core:rt_prewarm` (chiacraft): the traced world shader and the path tracer compiled behind
     /// at start into the kept pipeline cache, so a later switch to tracing finds them (`prewarm`):
     /// its batch's ticket and start while it runs, and whether it was started.
@@ -854,6 +856,7 @@ impl WorldRenderer {
             calm_since: std::time::Instant::now(),
             calm_ticket: 0,
             reload_pending: None,
+            skip_warm: false,
             prewarm: None,
             prewarm_started: false,
             calm_level: 0,
@@ -1076,6 +1079,7 @@ impl WorldRenderer {
         // (models, particles, weather, the sky and its passes): a held pack's swap made them one
         // at a time on the main thread, 27 s on an M3 Max and ~51 s on the 5090 cold (11-29).
         let models = super::entity_render::warm_shader(assets);
+        let entities = super::entity_render::warm_entity_shader(assets);
         let particles = super::particles::warm_shader(assets);
         let weather = super::weather::warm_shader(assets);
         let sky = super::sky::warm_shader(assets);
@@ -1099,6 +1103,12 @@ impl WorldRenderer {
                 .unwrap_or_default(),
         );
         others.extend(sky.as_ref().map(super::sky::warm_descs).unwrap_or_default());
+        others.extend(
+            entities
+                .as_ref()
+                .map(super::entity_render::warm_entity_descs)
+                .unwrap_or_default(),
+        );
         Some(Self::warm(gpu, &[&shader], Some(&shader), rt, pt.as_ref(), others, true))
     }
 
@@ -1166,7 +1176,10 @@ impl WorldRenderer {
     fn warm_calm(&mut self, gpu: &mut dyn Backend, calm: [Option<Shader>; 2]) {
         let sets: Vec<&Shader> = calm.iter().flatten().collect();
         if !sets.is_empty() {
+            // chiacraft: quiet (`Backend::set_warm_quiet`): a world is being played meanwhile.
+            gpu.set_warm_quiet(Some(crate::lower_priority));
             self.calm_ticket = Self::warm(gpu, &sets, None, false, None, Vec::new(), true);
+            gpu.set_warm_quiet(None);
         }
         self.calm_pending = calm;
         self.calm_since = std::time::Instant::now();
@@ -1869,6 +1882,15 @@ impl WorldRenderer {
         self.reload_with(gpu, textures, assets, false, false);
     }
 
+    /// chiacraft: `reload_shaders` for a shader pack whose world set was just warmed behind
+    /// (`Running::swap_held_pack`): its pipelines made from the kept cache without warming them
+    /// all again first (0.4 s on the main thread at an M3 Max's swap).
+    pub fn reload_shaders_warmed(&mut self, gpu: &mut dyn Backend, textures: &GameTextures, assets: &crate::assets::Assets) {
+        self.skip_warm = true;
+        self.reload_with(gpu, textures, assets, false, false);
+        self.skip_warm = false;
+    }
+
     /// `reload_shaders` for a setting switched in a world (`core:rt_shadows`, `core:path_traced`,
     /// `core:ground_map`): the new pipelines compile behind (`Backend::warm_pipelines_behind`)
     /// while the ones in use draw on, and `finish_reload` puts them in once compiled. A cold
@@ -1928,7 +1950,11 @@ impl WorldRenderer {
         }
         let calm = Self::calm_shaders(assets);
         let pt = rt.then(|| rt::pt_shader(assets)).flatten();
-        let ticket = Self::warm(gpu, &[&shader], Some(&shader), rt, pt.as_ref(), Vec::new(), behind);
+        let ticket = if self.skip_warm && !behind && !rt {
+            0
+        } else {
+            Self::warm(gpu, &[&shader], Some(&shader), rt, pt.as_ref(), Vec::new(), behind)
+        };
         let p = PendingReload { shader, slots, calm, rt, ground, ticket, started };
         if behind {
             log::info!("world shader compiling behind (traced {rt}, ground map {ground}), the one in use drawing meanwhile");
