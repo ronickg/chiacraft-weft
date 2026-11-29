@@ -1554,3 +1554,8 @@ fixed exposure 0.036, cloud day 0. Not the same: land past 16 chunks (Bliss DH, 
   65% down and only the grout is lower. _n is DirectX y as the engine reads it, and POM_WALL's signs are right in the
   texture frame. Slate takes the sharp walk (stepped: 0.27 of its height changes big). chain_gw3 (ahead of gv2): ours at
   0.2 sun alone, sky alone, specular off, POM off, texel shadow off, smooth march, 0.5; Bliss INDIRECT (sbdi).
+- (11-29) **cmr: dusk and the rings.** On the cloudy dusk west (d03) ours with Bliss's noise is Bliss's colour (sky mean 228
+  210 181 against 228 211 180), so cm_07's lilac was the clear sky, not the light. Shipped's dusk clouds look softer than
+  Bliss's cauliflower edges, the same as at noon. **Ring loops fixed:** fbm 4 (3-octave fine erosion) removes them
+  (rings_zoom). Now as made, 8bbc823b5 (`look_cloud_fbm` 0 keeps the one octave for A/Bs); shadercheck4 all ok. Cost:
+  2 more noise3 per erosion read; read from the next look's frame times.
