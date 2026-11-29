@@ -1325,7 +1325,7 @@ Leads from m1, after a look in the region files:
         thin smooth sheet just above the water, lit mostly by the sun, the water showing through it (hence its grey-olive).
         Its light is Bliss's method; its shape is fbm 2's density (no detail erosion, so no grain at the rims). The shipped
         `look_cloud_fbm` 1 draws none at this pose (hl `_new`). Closed for the shipped look: lod-ab's smudge came from an
-        fbm-2 run. `/ambient force` works under spectator: 0 soarers, 0 gulls all run (fish 0 jumps).
+        fbm-2 run. (Its 0 soarers were the spot's, not the command's: see ce.)
       - **sk (chain_gd, after hl's retry):** the shipped noise's skies, ours only, as cs3 ran it: cs3's 24 noon skies (for
         cloudstats against cs3 Bliss) and its 3 spots x 2 yaws at 500, 1000 and 12000.
         **Result (747e7d9c7, 42 shots, sk/sheets, posted):** cloudstats over cs3's 24 noon skies, Bliss / ours: cover
@@ -1342,6 +1342,18 @@ Leads from m1, after a look in the region files:
         works under spectator (`tell` skips spectators).
       - **Next row (Manager 11-28): cloud edges, lobes and cloudlets**, with a listed bug: round holes in large soft masses
         (sk 7:00 and 18:00 rows); Bliss's skies have none, so where its formula holds the same fold something else differs.
+      - **ce (11-28, f186b74ae = dev bd486251e merged, chain_gg; ce/sheets): the cloud-edge row and the round holes.**
+        **Holes, offline** (tester-tools/bliss-parity/holes.py, holes_round.py; Bliss's texture read locally, 150 random 4 km
+        windows, enclosed clear areas of 4+ cells of 8 blocks): Bliss's fields hold as many as ours. Layer 0 at y 290 19.5 /
+        19.4 per 10k cloud cells (y 265 20.3 / 20.5); layer 1's plane cover 318 / 300 holes of 100+ cells, roundness (4 pi A /
+        P^2, grid-corrected) median 0.56 / 0.60, rim cover 4 cells out 0.042 / 0.039. So round holes are in Bliss's formula
+        and texture too; whatever hides them in its skies is in the render. **In game** (ce/sheets/ce_hole.png): sk's 7:00
+        spot c yaw 090 hole is layer 0's (opacity red; gone with layer 0 off, unchanged with layer 1 off).
+        **Two run faults:** (1) `/ambient force` doesn't clear the birds under spectator: `tell()` skips spectators, so the
+        forced nothing never lands once a script is in spectator (ce: 3 soarers). Scripts now switch to creative, force,
+        wait 5 s (60 ticks), and go back to spectator (all *_ours.txt). (2) ce_bn ran `--bliss-noise` without
+        `base:look_bliss_noise=1` on the compare lines, so it is a second copy of ours (identical but for birds: the render
+        repeats). ce2 (chain_gh) reruns it with the noise on and `look_cloud_day` 1, so the noon rims pair 1:1 with cs3 Bliss.
     - **bliss-diff round 2 (sections 5-7), built 11-28:**
       - Section 5, cloud placement: `base:look_cloud_clock` 1 Bliss (drift = (time of day + (day mod 100) x 24000) / 6 from the engine's
         new `Scene.sky_event.w`; 2 as made, the whole tick count mod 2^20, ~80 000 blocks off at rf's day ~20) and `base:look_cloud_day`
