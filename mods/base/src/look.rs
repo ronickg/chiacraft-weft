@@ -353,7 +353,8 @@ pub static LOOK_FOG_STILL: Config<f32> = Config::named("look_fog_still");
 pub static LOOK_SHARPEN_FIRST: Config<f32> = Config::named("look_sharpen_first");
 /// Test tooling (Ronald, 11-28: "Yes, test only"): 1 reads Bliss's own noise texture where its clouds and
 /// cloudy fog sample it, when a comparison run passes `--bliss-noise <png>` (a local reference copy, never in
-/// git or shipped). Off (0) by default.
+/// git or shipped). Off (0) by default. 2 the cumulus erosion alone from it, 3 the cumulus coverage alone
+/// (the cloud edge split, 11-29).
 pub static LOOK_BLISS_NOISE: Config<f32> = Config::named("look_bliss_noise");
 /// The sun's highlight on a mapped texel (the Bliss slate pair, sl 11-28): 1 Bliss's lobe (specular.glsl's GGX
 /// x Sun_specular_Strength 10, alpha^2 = r^2.5; default), 2 as made (Smith's visibility, alpha^2 = r^2, no x 10).
@@ -627,7 +628,7 @@ pub fn register(r: &mut Registry) {
     crate::developer::page(r.config(&LOOK_CLOUD_DAY).float(0.0, 0.0, 101.0));
     crate::developer::page(r.config(&LOOK_FOG_STILL).float(1.0, 0.0, 2.0));
     crate::developer::page(r.config(&LOOK_SHARPEN_FIRST).float(1.0, 0.0, 2.0));
-    crate::developer::page(r.config(&LOOK_BLISS_NOISE).float(0.0, 0.0, 1.0));
+    crate::developer::page(r.config(&LOOK_BLISS_NOISE).float(0.0, 0.0, 3.0));
     crate::developer::page(r.config(&MAT_SUN_BLISS).float(1.0, 0.0, 2.0));
     crate::developer::page(r.config(&LOOK_CLOUD_SMALL).float(1.0, 0.0, 2.0));
     crate::developer::page(r.config(&LOOK_MIST_CLOCK).float(0.0, 0.0, 3.0));
