@@ -188,6 +188,8 @@ pub struct VulkanBackend {
     capture_requested: bool,
     capture: Option<(vk::Buffer, Allocation, u32, u32, vk::Format)>,
     device_name: String,
+    /// The driver's own version number (`VkPhysicalDeviceProperties::driverVersion`).
+    driver_version: u32,
     /// `Backend::device_class` and `device_memory_mb`.
     device_class: u32,
     device_memory_mb: u64,
@@ -465,6 +467,7 @@ impl VulkanBackend {
             }
             let (pdev, queue_family, _) = best.ok_or_else(|| Error("no Vulkan 1.1 GPU with presentation".into()))?;
             let props = instance.get_physical_device_properties(pdev);
+            let driver_version = props.driver_version;
             let device_name = props
                 .device_name_as_c_str()
                 .map(|s| s.to_string_lossy().into_owned())
@@ -875,6 +878,7 @@ impl VulkanBackend {
                 capture_requested: false,
                 capture: None,
                 device_name,
+                driver_version,
                 device_class,
                 device_memory_mb,
                 queries,
@@ -2086,6 +2090,9 @@ impl VulkanBackend {
                     .destroy_descriptor_set_layout(p.set_layout, None);
             }
         }
+        // chiacraft: on disk now, not at the next present: a driver that crashes compiling the
+        // next batch (NVIDIA's compiler on a fresh RTX 3070, 11-29) keeps what this one compiled.
+        self.save_pipeline_cache();
     }
 
     fn prepare_pipeline(&mut self, desc: &PipelineDesc, extra: &[Format]) -> Result<PreparedPipeline, Error> {
@@ -2420,6 +2427,10 @@ impl Backend for VulkanBackend {
 
     fn device_name(&self) -> &str {
         &self.device_name
+    }
+
+    fn driver_version(&self) -> u32 {
+        self.driver_version
     }
 
     fn device_class(&self) -> u32 {
@@ -3329,6 +3340,18 @@ impl Drop for VulkanBackend {
         // compiled is kept for the next start.
         for w in &self.warm_behind {
             w.2.store(true, std::sync::atomic::Ordering::Relaxed);
+        }
+        // chiacraft: one pipeline of a shader pack's world shader compiled cold on MoltenVK for
+        // minutes, and a quit while one was warming (the first start's world shader, warmed ahead
+        // on the title) waited for it: the game closed minutes later (mmfix1, 11-29). After a short
+        // grace the device is left as it is to the process's end, its threads still using it.
+        let grace = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        while self.warm_behind.iter().any(|w| !w.1.is_finished()) && std::time::Instant::now() < grace {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        if self.warm_behind.iter().any(|w| !w.1.is_finished()) {
+            log::warn!("pipelines still compiling at exit: the GPU device is left to the process's end");
+            return;
         }
         for (_, t, _) in std::mem::take(&mut self.warm_behind) {
             if let Ok(done) = t.join() {

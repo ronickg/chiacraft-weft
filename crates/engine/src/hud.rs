@@ -27,6 +27,8 @@ enum Part {
     HelmKeys,
     Crosshair,
     PlacementMode,
+    /// chiacraft: the shader pack's look still compiling, or left out (`LOOK_NOTE`).
+    LookCompiling,
     PlayerList,
     Chat,
     /// Text in `PLACES[i]`.
@@ -43,6 +45,11 @@ enum Part {
     Stick,
 }
 pub const TAG_CROSSHAIR: u32 = 2;
+
+/// chiacraft: a note in the corner about the chosen shader pack: 1 held back while its world
+/// shader compiles behind (`Running::hold_pack_if_warming`), 2 left out after a crash compiling it
+/// (`Running::pack_crashed`), 0 none.
+pub static LOOK_NOTE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
 /// A status effect's icon in its frame (`data` the effect), fading its last ten seconds.
 pub const TAG_EFFECT: u32 = 3;
 const TAG_EDIT_GRID: u32 = 4;
@@ -265,6 +272,7 @@ pub struct Hud {
     key: Option<(bool, usize, [u32; 4], bool, bool, u32, u8, (i32, i32), (u32, u32, u8, bool), u64, (bool, [i32; 2], u64), bool)>,
     helm_held: u64,
     by_face_placement: bool,
+    look_note: u8,
     /// Player overrides from `config/hud.txt` by element name.
     layout: rustc_hash::FxHashMap<String, Placement>,
     file: std::path::PathBuf,
@@ -483,9 +491,11 @@ impl Hud {
         let pilot = client.and_then(Client::active_helm_pilot);
         let helm_held = pilot.map_or(0, |p| p.held);
         let by_face = client.is_some_and(|cl| cl.by_face_placement);
-        if self.key == Some(key) && self.helm_held == helm_held && self.by_face_placement == by_face {
+        let look_note = LOOK_NOTE.load(std::sync::atomic::Ordering::Relaxed);
+        if self.key == Some(key) && self.helm_held == helm_held && self.by_face_placement == by_face && self.look_note == look_note {
             return false;
         }
+        self.look_note = look_note;
         self.key = Some(key);
         self.helm_held = helm_held;
         self.by_face_placement = by_face;
@@ -519,6 +529,7 @@ impl Hud {
             ("core:held_name".into(), a::ABOVE_HOTBAR.into(), 0, Part::HeldName),
             ("core:crosshair".into(), CENTER.into(), 0, Part::Crosshair),
             ("core:placement_mode".into(), a::UNDER_CROSSHAIR.into(), 0, Part::PlacementMode),
+            ("core:look_compiling".into(), a::BOTTOM_RIGHT.into(), 0, Part::LookCompiling),
             ("core:player_list".into(), CENTER.into(), 2, Part::PlayerList),
             ("core:chat".into(), CHAT.into(), 0, Part::Chat),
             ("core:debug.help".into(), a::DEBUG_LEFT.into(), i32::MAX, Part::DebugHelp),
@@ -644,6 +655,14 @@ impl Hud {
                 ui.text(text::plain(lang.get("hud.placement.gridless")), "label");
             }
             Part::PlacementMode => {}
+            Part::LookCompiling if editing || look_note != 0 => {
+                // Inset from the window's edge like the minimap (the row's own pad is 2).
+                let key = if look_note == 2 { "hud.look_skipped" } else { "hud.look_compiling" };
+                ui.container(Style::default().pad_xy(6.0, 2.0), |ui| {
+                    ui.text(text::plain(lang.get(key)), "label");
+                });
+            }
+            Part::LookCompiling => {}
             Part::Effects => {
                 // Beneficial ones in a row, harmful ones in the row under it, as vanilla's.
                 ui.container(Style::default().gap(1.0).align(align), |ui| {

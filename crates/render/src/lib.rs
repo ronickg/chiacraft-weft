@@ -725,6 +725,11 @@ pub trait Backend: Send {
     fn device_name(&self) -> &str {
         ""
     }
+    /// chiacraft: the driver's version number, 0 where not known (the shader pack's crash marker,
+    /// so a driver update tries the pack again).
+    fn driver_version(&self) -> u32 {
+        0
+    }
     /// What kind of GPU it is: 0 not known, 1 integrated, 2 discrete, 3 another (virtual, CPU).
     /// The base game picks its first quality preset by it (Research round 19, 7).
     fn device_class(&self) -> u32 {

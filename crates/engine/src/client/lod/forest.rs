@@ -646,7 +646,57 @@ fn bake(model: Model, blocks: &[(IVec3, u32)], colors: &Colors) -> Vec<Vec<u8>> 
     for (level, mip) in mips.iter_mut().enumerate() {
         mip.truncate(((atlas >> level) * ((ELEVATIONS * FRAME) >> level) * 4) as usize);
     }
+    keep_coverage(&mut mips, atlas);
     mips
+}
+
+/// The alpha test both forest shaders cut the atlas at (`fs_forest`, the engine's and the pack's).
+const FOREST_CUT: f32 = 0.32;
+
+/// chiacraft (lod-ab, 11-28): each view's smaller mips with their alpha scaled so as many texels
+/// pass `FOREST_CUT` as at full size (Castaño, "Computing Alpha Mipmaps", 2010, as
+/// `assets::coverage_mips` does for cutout blocks). Plain averages let a crown's edge and gaps
+/// fall under the test level by level, so far crowns shrank to small blobs over open floor where
+/// the near trees, and Minecraft's far canopy, read closed (pk5n against pk5nb, vd3b). Each level
+/// is measured on its own unscaled average; the scale is the smallest of 12 halvings in 0..16
+/// that reaches the full size's coverage.
+fn keep_coverage(mips: &mut [Vec<u8>], atlas: u32) {
+    let cut = FOREST_CUT * 255.0;
+    for row in 0..ELEVATIONS {
+        for col in 0..VIEWS {
+            let texels = |level: usize| {
+                let (w, f) = (atlas >> level, FRAME >> level);
+                (row * f..(row + 1) * f).flat_map(move |y| (col * f..(col + 1) * f).map(move |x| ((y * w + x) * 4 + 3) as usize))
+            };
+            let covered = |px: &[u8], level: usize, scale: f32| {
+                let n = texels(level)
+                    .filter(|&i| px[i] as f32 * scale > cut)
+                    .count();
+                n as f32 / ((FRAME >> level) * (FRAME >> level)) as f32
+            };
+            let want = covered(&mips[0], 0, 1.0);
+            if want <= 0.0 {
+                continue;
+            }
+            for (level, px) in mips.iter_mut().enumerate().skip(1) {
+                if FRAME >> level == 0 {
+                    break;
+                }
+                let (mut lo, mut hi) = (0.0f32, 16.0f32);
+                for _ in 0..12 {
+                    let mid = 0.5 * (lo + hi);
+                    if covered(px, level, mid) < want {
+                        lo = mid;
+                    } else {
+                        hi = mid;
+                    }
+                }
+                for i in texels(level) {
+                    px[i] = (px[i] as f32 * hi).round().min(255.0) as u8;
+                }
+            }
+        }
+    }
 }
 
 #[cfg(test)]
@@ -665,7 +715,7 @@ mod tests {
         let mips = bake(model, &fence, &colors);
         let solid = |view: u32| {
             (0..FRAME)
-                .flat_map(|y| (0..FRAME).map(move |x| ((2 * FRAME + y) * FRAME * VIEWS + view * FRAME + x) as usize))
+                .flat_map(|y| (0..FRAME).map(move |x| (((ELEVATIONS / 2) * FRAME + y) * FRAME * VIEWS + view * FRAME + x) as usize))
                 .filter(|&i| mips[0][i * 4 + 3] != 0)
                 .count()
         };

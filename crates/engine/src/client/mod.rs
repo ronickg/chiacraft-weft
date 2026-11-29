@@ -787,6 +787,12 @@ pub struct Client {
     shadow_size: u32,
     /// The far shadow map's reach to each side (blocks, `core:shadow_far`; 400 as made).
     shadow_far_reach: f32,
+    /// chiacraft (lod-ab, 11-28): whether the far map holds the distant trees
+    /// (`core:shadow_far_trees`, `WorldRenderer::forest_shadows`), as last drawn.
+    shadow_far_trees: bool,
+    /// chiacraft (lod-ab, 11-28): far map redraws since the last log line (light moved, terrain
+    /// changed) and when that line was written: logged every 10 s while it is drawn.
+    shadow_far_redraws: ([u32; 2], Option<std::time::Instant>),
     pub target: Option<Hit>,
     pub target_entity: Option<u64>,
     pub selected: usize,
@@ -1283,6 +1289,8 @@ impl Client {
             shadow_far_age: 0,
             shadow_size: 2048,
             shadow_far_reach: FAR_REACH,
+            shadow_far_trees: false,
+            shadow_far_redraws: ([0; 2], None),
             target: None,
             target_entity: None,
             selected: 0,
@@ -3977,7 +3985,10 @@ impl Client {
             shadow_far_view_proj: self.shadow_far.0.to_cols_array_2d(),
             shadow_far: match self.shadow_far_map {
                 Some(_) if self.shadow_far.1 => {
-                    [self.shadow_far_index as f32, self.shadow_size as f32, 1.0, 2.0 * self.shadow_far_reach / self.shadow_size as f32]
+                    // z 2 where it holds the distant trees too (`core:shadow_far_trees`): a pack
+                    // may then read it past its own shadows' reach.
+                    let z = if self.shadow_far_trees { 2.0 } else { 1.0 };
+                    [self.shadow_far_index as f32, self.shadow_size as f32, z, 2.0 * self.shadow_far_reach / self.shadow_size as f32]
                 }
                 _ => [0.0; 4],
             },
@@ -4309,6 +4320,12 @@ impl Client {
             self.shadow_far_reach = reach;
             self.shadow_far_drawn = None;
         }
+        // chiacraft: drawn again when the distant trees go into it or out (`core:shadow_far_trees`).
+        let trees = self.render.forest_shadows();
+        if trees != self.shadow_far_trees {
+            self.shadow_far_trees = trees;
+            self.shadow_far_drawn = None;
+        }
         let cam = self.render_camera();
         self.shadow = (light_box(dir, cam.pos, near_shadow_reach().0, SHADOW_DEPTH, size), true);
         // The far map about a place in the world, not the camera: built about the camera, its box
@@ -4422,6 +4439,19 @@ impl Client {
         }
         self.shadow_far_drawn = Some(drawn);
         self.shadow_far_age = 0;
+        self.shadow_far_redraws.0[if light_moved { 0 } else { 1 }] += 1;
+        let now = std::time::Instant::now();
+        let since = *self.shadow_far_redraws.1.get_or_insert(now);
+        if now.duration_since(since).as_secs_f32() >= 10.0 {
+            let [light, terrain] = self.shadow_far_redraws.0;
+            log::info!(
+                "far shadow map: drawn {} times in {:.0} s ({light} light moved, {terrain} terrain changed), {} distant tree quads in it",
+                light + terrain,
+                now.duration_since(since).as_secs_f32(),
+                self.render.far_forest_quads,
+            );
+            self.shadow_far_redraws = ([0; 2], Some(now));
+        }
         while self.shadow_far_bufs.len() < gpu.frames_in_flight() {
             self.shadow_far_bufs.push(gpu.create_buffer(
                 size_of::<Scene>() as u64,
