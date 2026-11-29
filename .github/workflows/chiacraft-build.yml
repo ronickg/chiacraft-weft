@@ -38,6 +38,11 @@ env:
   # Upstream Weft's release.yml pins the same MoltenVK; its library is universal (arm64 + x64).
   MOLTENVK: v1.4.2
   MOLTENVK_SHA256: f95765a6229cb7b915990a2890ce12ebe36a730b021545d3d52ae69ce4c4024e
+  # NVIDIA's Streamline SDK (DLSS on Windows), from its official GitHub releases; the version our
+  # bindings follow (backends/vulkan/src/streamline.rs). The checksum is GitHub's digest of the
+  # release asset. Nothing of NVIDIA's is in git: the Windows build downloads it here.
+  STREAMLINE: v2.14.16
+  STREAMLINE_SHA256: 32041e51db0cab709a271b72a352281b690c2abbd669a827809401a5dd23956b
 
 jobs:
   # Which platforms to build, and whether the macOS signing secrets exist (a job's `if` can't read
@@ -140,11 +145,51 @@ jobs:
       # crew's backtraces), and on Linux they stay inside the libraries: 129 MB of the first
       # Linux artifact against 43 (Windows, in .pdb files) and 48 (macOS, left in the object
       # files). `debuginfo` keeps the symbol names, so a backtrace still names functions.
+      # Windows carries NVIDIA's Streamline (DLSS): the game loads its DLLs at run time from
+      # streamline/ beside weft.exe (backends/vulkan/src/streamline.rs) and starts as always
+      # without them. Only the redistributable production DLLs our loader uses, and the SDK's
+      # licence texts beside them; the build turns on the `streamline` feature.
+      - name: Streamline (Windows)
+        if: runner.os == 'Windows'
+        run: |
+          zip="$RUNNER_TEMP/streamline.zip"
+          curl -fsSL -o "$zip" "https://github.com/NVIDIA-RTX/Streamline/releases/download/$STREAMLINE/streamline-sdk-$STREAMLINE.zip"
+          echo "$STREAMLINE_SHA256  $zip" | sha256sum -c -
+          sdk="$RUNNER_TEMP/streamline-sdk"
+          7z x -y -o"$sdk" "$zip" > /dev/null
+          # The production DLLs are in bin/x64 (bin/x64/development holds the debug ones).
+          bin=$(find "$sdk" -type f -name sl.interposer.dll -path '*bin/x64/*' -not -path '*development*' | head -n 1)
+          [ -n "$bin" ] || { echo "no production sl.interposer.dll in the SDK"; find "$sdk" -name '*.dll' | head -50; exit 1; }
+          bin=$(dirname "$bin")
+          echo "Streamline DLLs from $bin:"; ls "$bin"
+          out="$RUNNER_TEMP/streamline"
+          mkdir -p "$out"
+          # Required: the interposer, its common plugin, DLSS Super Resolution and its NGX model.
+          for f in sl.interposer.dll sl.common.dll sl.dlss.dll nvngx_dlss.dll; do
+            cp "$bin/$f" "$out/" || { echo "missing $f in $bin"; exit 1; }
+          done
+          # As far as the SDK has them: Ray Reconstruction, Reflex and PC Latency.
+          for f in sl.dlss_d.dll nvngx_dlssd.dll sl.reflex.dll sl.pcl.dll; do
+            [ ! -f "$bin/$f" ] || cp "$bin/$f" "$out/"
+          done
+          # The licence texts at the SDK's root (Streamline's licence, the DLSS and third-party terms).
+          root=$(dirname "$(dirname "$(dirname "$bin")")")
+          found=0
+          for l in "$root"/*; do
+            case "$(basename "$l" | tr '[:upper:]' '[:lower:]')" in
+              *licen[cs]e*|*eula*|*third*party*|nvidia*rtx*sdk*) cp "$l" "$out/"; found=1 ;;
+            esac
+          done
+          [ "$found" = 1 ] || { echo "no licence text found at $root"; ls "$root"; exit 1; }
+          ls -la "$out"
+          echo "STREAMLINE_DIR=$out" >> "$GITHUB_ENV"
+          echo "CARGO_FEATURES=weft/streamline" >> "$GITHUB_ENV"
+
       - name: Build
         env:
           CARGO_PROFILE_DIST_DEBUG: "0"
           CARGO_PROFILE_DIST_STRIP: debuginfo
-        run: cargo build --profile dist
+        run: cargo build --profile dist --features "${CARGO_FEATURES:-}"
 
       - name: Package
         id: package

@@ -15,7 +15,8 @@
 # <platform> is linux-x64, windows-x64, macos-arm64 or macos-x64 and ends up in the file name;
 # [label] (default: the commit) too: chiacraft-<label>-<platform>.tar.gz (.zip on Windows) in
 # $OUT_DIR (default dist/). On macOS set MOLTENVK_DYLIB (and MOLTENVK_LICENSE) to the
-# libMoltenVK.dylib to bundle. Run it from the repository root. It runs the game only with
+# libMoltenVK.dylib to bundle; on Windows STREAMLINE_DIR (optional) to a folder of NVIDIA's
+# Streamline DLLs and licences, copied to streamline/. Run it from the repository root. It runs the game only with
 # `dist`, which writes the folder and quits: no window, no GPU.
 #
 # Prints the archive's path last, and writes `archive=` and `name=` to $GITHUB_OUTPUT in CI.
@@ -73,6 +74,16 @@ if [[ "$platform" == macos-* ]]; then
 	[ -f "${MOLTENVK_DYLIB:-}" ] || fail "set MOLTENVK_DYLIB to the libMoltenVK.dylib to bundle"
 	cp "$MOLTENVK_DYLIB" "$folder/libMoltenVK.dylib"
 	[ -z "${MOLTENVK_LICENSE:-}" ] || cp "$MOLTENVK_LICENSE" "$folder/MoltenVK-LICENSE"
+fi
+
+# On Windows, NVIDIA's Streamline (DLSS) when STREAMLINE_DIR names its DLLs and licence texts
+# (the CI build downloads them; nothing of NVIDIA's is in git): the game loads them from
+# streamline/ beside weft.exe, and starts as always without them.
+if [[ "$platform" == windows-* ]] && [ -n "${STREAMLINE_DIR:-}" ]; then
+	[ -f "$STREAMLINE_DIR/sl.interposer.dll" ] || fail "STREAMLINE_DIR has no sl.interposer.dll"
+	mkdir -p "$folder/streamline"
+	cp "$STREAMLINE_DIR"/* "$folder/streamline/"
+	ls "$folder/streamline"
 fi
 
 cp LICENSE "$folder/LICENSE"
