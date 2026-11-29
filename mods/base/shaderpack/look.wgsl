@@ -2650,13 +2650,17 @@ fn bc_r3f(p: vec3<f32>, cell: vec2<f32>) -> f32 {
     var z = p.z / (cell.x * 1.2);
     var s = 0.0;
     var w = 1.0;
+    // `base:look_cloud_fbm` 5: the octaves fine in x and z only, y at the first's scale (Bliss's grain is two
+    // 2D slices mixed in y, no vertical detail under their 17 / 6 block spacing; ours doubled y each octave,
+    // ragged bases and loose bits: the researcher's bliss_source_diff section 8, 11-29). For the A/B.
+    let ys = select(2.0, 1.0, abs(look_opt(OPT_CLOUD_FBM, 1.0) - 5.0) < 0.5);
     for (var o = 0; o < 3; o++) {
         s += w * (noise3(vec3(x, y + f32(o) * 31.7, z)) - 0.5);
         w *= 0.5;
         let xr = 0.8 * x - 0.6 * z;
         z = 0.6 * x + 0.8 * z;
         x = xr * 2.0 + 17.3;
-        y *= 2.0;
+        y *= ys;
         z = z * 2.0 + 9.1;
     }
     // sqrt(1 + 0.25 + 0.0625) = 1.1456
