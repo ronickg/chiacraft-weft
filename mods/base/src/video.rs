@@ -1481,8 +1481,19 @@ pub fn register(r: &mut Registry) {
             ui.row(S::row().gap(3.0), |ui| {
                 ui.row(S::row().w(84.0), |_| {});
                 ui.text_bind_styled(S::default().class("dim").no_wrap(), |_, t| {
-                    let name = preset_name(QUALITY.get()).unwrap_or("custom");
-                    t.set("video.base.now", &[Arg::Key(&format!("video.base.preset.{name}"))]);
+                    let q = QUALITY.get();
+                    let name = preset_name(q).unwrap_or("custom");
+                    let preset_key = format!("video.base.preset.{name}");
+                    // A preset with a frame cap says so (Low, Medium, Phone: 60), so 59 fps is no surprise.
+                    match usize::try_from(q)
+                        .ok()
+                        .and_then(preset)
+                        .map(|p| p[4] as i64)
+                        .filter(|&cap| cap > 0)
+                    {
+                        Some(cap) => t.set("video.base.now_cap", &[Arg::Key(&preset_key), Arg::Int(cap)]),
+                        None => t.set("video.base.now", &[Arg::Key(&preset_key)]),
+                    }
                 });
             });
             // What the GPU is, what it chose, and choosing again (Research round 19, 7).
