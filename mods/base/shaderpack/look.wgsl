@@ -2736,8 +2736,12 @@ fn bc_cumulus(layer: u32, w: vec3<f32>, lod: u32) -> f32 {
     p.z += lean;
     // Its grain: about 0.7 blocks a texel in the low layer (1.4 in the high), slices 17 blocks apart.
     let c1 = select(vec2(43.2, 34.6), vec2(21.6, 17.3), layer == 0u);
-    // `base:look_cloud_fbm` 4 (measuring, ld): the view's grain fractal (`bc_r3f`, 3 octaves).
-    let frac = lod > 0u && abs(look_opt(OPT_CLOUD_FBM, 1.0) - 4.0) < 0.5;
+    // The view's grain fractal (`bc_r3f`, 3 octaves), as made since 11-29: one octave's
+    // |noise - k| traced its contours as closed loops round each lattice point, ring-shaped wisps on
+    // thin cloud edges that Bliss's texture doesn't make (cmd d09, cmr rings_zoom). `base:look_cloud_fbm`
+    // 0: one octave (before), for A/Bs.
+    let fbm = look_opt(OPT_CLOUD_FBM, 1.0);
+    let frac = lod > 0u && fbm > 0.5 && abs(fbm - 2.0) >= 0.5;
     if bliss_noise_on() {
         // Its samples: x and z in quarter blocks, y in 192ths; layer 0 at x200 and x600, layer 1 at x100 and x450.
         let sp = vec3(p.x / 4.0, w.y / 192.0, p.z / 4.0);
