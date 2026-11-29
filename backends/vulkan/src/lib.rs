@@ -135,6 +135,15 @@ pub struct VulkanBackend {
     cache_file: Option<std::path::PathBuf>,
     /// The cache started from nothing: its size is written as `clean_size` with each save.
     cache_fresh: bool,
+    /// chiacraft: a warm's thread caches start from the kept one's data (not on MoltenVK, where
+    /// that recompiles every library in it: see `cache_file`).
+    seed_warms: bool,
+    /// chiacraft: `Backend::take_make_stats`.
+    make_stats: (u32, f32, f32),
+    /// chiacraft: SPIR-V written for (the shader's content hash, stage, entry point), kept so a
+    /// reload or a warm doesn't write a big pack shader again per pipeline (73 pipelines' modules
+    /// took 277 ms of an M3 Max's pack swap). Emptied past `SPIRV_KEEP` bytes.
+    spirv_kept: std::sync::Mutex<(SpirvKept, usize)>,
     cache_dirty: bool,
     /// chiacraft: caches `reset_pipeline_cache` replaced, still possibly read by a compile
     /// thread: destroyed with the device.
@@ -533,6 +542,12 @@ impl VulkanBackend {
                 text(driver.driver_info_as_c_str()),
                 driver.driver_id
             );
+            // chiacraft: MoltenVK turns every shader library in a pipeline cache's data back into a
+            // Metal library when the cache is made from it (MVKPipelineCache::readData), on the
+            // calling thread: a kept 15 MB file hung the start 300 s (crumbw, 11-29), and each warm
+            // thread seeded with the kept data paid it again. Metal keeps its own compiled shaders
+            // across runs, so on MoltenVK no file is kept and no warm is seeded.
+            let moltenvk = driver.driver_id == vk::DriverId::MOLTENVK;
             let images = indexing
                 .max_per_stage_descriptor_update_after_bind_sampled_images
                 .min(indexing.max_descriptor_set_update_after_bind_sampled_images);
@@ -667,7 +682,7 @@ impl VulkanBackend {
             let swapchain_fn = khr::swapchain::Device::new(&instance, &device);
             let draw_count_fn = draw_count.then(|| khr::draw_indirect_count::Device::new(&instance, &device));
             // The driver checks the data is its own and starts empty otherwise.
-            let cache_file = desc.cache.map(|d| d.join("vulkan_pipelines.bin"));
+            let cache_file = desc.cache.filter(|_| !moltenvk).map(|d| d.join("vulkan_pipelines.bin"));
             let mut cached = cache_file
                 .as_ref()
                 .and_then(|f| std::fs::read(f).ok())
@@ -851,6 +866,9 @@ impl VulkanBackend {
                 passes: HashMap::new(),
                 pipeline_cache,
                 cache_file,
+                seed_warms: !moltenvk,
+                make_stats: (0, 0.0, 0.0),
+                spirv_kept: Default::default(),
                 cache_fresh,
                 cache_dirty: false,
                 retired_caches: Vec::new(),
@@ -2020,12 +2038,16 @@ impl VulkanBackend {
     /// `create_pipeline`, with `extra` color images after the motion image (`create_pipeline_mrt`).
     fn create_pipeline_with(&mut self, desc: &PipelineDesc, extra: &[Format]) -> Result<PipelineId, Error> {
         weft_render::compiling(&desc.label);
+        let prep = std::time::Instant::now();
         let p = self.prepare_pipeline(desc, extra);
         let p = p.inspect_err(|_| weft_render::compiling(""))?;
         let made = std::time::Instant::now();
         let result = unsafe { build_pipeline(&self.device, self.pipeline_cache, &p) };
         weft_render::compiling("");
         slow_make(&desc.label, made);
+        self.make_stats.0 += 1;
+        self.make_stats.1 += (made - prep).as_secs_f32();
+        self.make_stats.2 += made.elapsed().as_secs_f32();
         unsafe { p.destroy_modules(&self.device) };
         let raw = result.map_err(|e| Error(format!("pipeline {}: {e:?}", desc.label)))?;
         self.cache_dirty = true;
@@ -2045,6 +2067,7 @@ impl VulkanBackend {
     /// one for all), for the crash breadcrumb.
     fn prepare_warm(&mut self, descs: &[PipelineDesc], extras: &[&[Format]]) -> Vec<PreparedPipeline> {
         let tags = weft_render::crumb::take_tags();
+        self.spirv_ahead(descs);
         descs
             .iter()
             .enumerate()
@@ -2126,7 +2149,7 @@ impl VulkanBackend {
     /// The kept pipeline cache's data, for a warm's thread caches to start from (none for an empty
     /// batch).
     fn pipeline_cache_seed(&self, pipelines: usize) -> Vec<u8> {
-        if pipelines == 0 {
+        if pipelines == 0 || !self.seed_warms {
             return Vec::new();
         }
         unsafe { self.device.get_pipeline_cache_data(self.pipeline_cache) }.unwrap_or_default()
@@ -2228,6 +2251,81 @@ impl VulkanBackend {
     }
 
     fn spirv(&self, shader: &Shader, stage: naga::ShaderStage, entry: &str) -> Result<vk::ShaderModule, Error> {
+        let key = (shader.hash, stage, entry.to_string());
+        let kept = self.spirv_kept.lock().unwrap().0.get(&key).cloned();
+        let words = match kept {
+            Some(w) => w,
+            None => {
+                let w = std::sync::Arc::new(Self::spirv_words(shader, stage, entry)?);
+                let mut k = self.spirv_kept.lock().unwrap();
+                if k.1 > SPIRV_KEEP {
+                    *k = Default::default();
+                }
+                k.1 += w.len() * 4;
+                k.0.insert(key, w.clone());
+                w
+            }
+        };
+        unsafe {
+            self.device
+                .create_shader_module(&vk::ShaderModuleCreateInfo::default().code(&words), None)
+                .map_err(err("shader module"))
+        }
+    }
+
+    /// chiacraft: the SPIR-V `descs` need and `spirv_kept` lacks, written on several threads at
+    /// once (each a whole pack shader's walk) and kept, so preparing a warm on the main thread
+    /// only finds it: an RT or preset switch spent 335-490 ms there on the 5090 (s1, 11-29).
+    fn spirv_ahead(&self, descs: &[PipelineDesc]) {
+        let mut todo: Vec<(&Shader, naga::ShaderStage, &str)> = Vec::new();
+        {
+            let kept = self.spirv_kept.lock().unwrap();
+            for d in descs {
+                let stages = std::iter::once((naga::ShaderStage::Vertex, d.vertex))
+                    .chain(d.fragment.map(|f| (naga::ShaderStage::Fragment, f)));
+                for (stage, entry) in stages {
+                    let key = (d.shader.hash, stage, entry.to_string());
+                    if !kept.0.contains_key(&key)
+                        && !todo
+                            .iter()
+                            .any(|t| t.0.hash == d.shader.hash && t.1 == stage && t.2 == entry)
+                    {
+                        todo.push((d.shader, stage, entry));
+                    }
+                }
+            }
+        }
+        if todo.len() < 2 {
+            return;
+        }
+        let threads = warm_threads(todo.len());
+        let next = std::sync::atomic::AtomicUsize::new(0);
+        let written = std::sync::Mutex::new(Vec::new());
+        std::thread::scope(|scope| {
+            for _ in 0..threads {
+                scope.spawn(|| {
+                    while let Some(&(shader, stage, entry)) = todo.get(next.fetch_add(1, std::sync::atomic::Ordering::Relaxed)) {
+                        if let Ok(w) = Self::spirv_words(shader, stage, entry) {
+                            written
+                                .lock()
+                                .unwrap()
+                                .push(((shader.hash, stage, entry.to_string()), std::sync::Arc::new(w)));
+                        }
+                    }
+                });
+            }
+        });
+        let mut k = self.spirv_kept.lock().unwrap();
+        for (key, w) in written.into_inner().unwrap() {
+            if k.1 > SPIRV_KEEP {
+                *k = Default::default();
+            }
+            k.1 += w.len() * 4;
+            k.0.insert(key, w);
+        }
+    }
+
+    fn spirv_words(shader: &Shader, stage: naga::ShaderStage, entry: &str) -> Result<Vec<u32>, Error> {
         let mut options = naga::back::spv::Options::default();
         options.lang_version = (1, 3);
         // The prelude's samplers, group 0 bindings 1 to 4, are a set of their own here.
@@ -2246,11 +2344,7 @@ impl VulkanBackend {
         )
         .map_err(|e| Error(format!("SPIR-V for {entry}: {e}")))?;
         non_uniform_samples(&mut words);
-        unsafe {
-            self.device
-                .create_shader_module(&vk::ShaderModuleCreateInfo::default().code(&words), None)
-                .map_err(err("shader module"))
-        }
+        Ok(words)
     }
 
     fn layout_for(&self, shader: &Shader) -> Result<(vk::PipelineLayout, vk::DescriptorSetLayout, Vec<(u32, vk::DescriptorType)>), Error> {
@@ -2361,6 +2455,12 @@ struct WarmDone {
     threads: usize,
     started: std::time::Instant,
 }
+
+/// chiacraft: SPIR-V kept by (shader hash, stage, entry point): `VulkanBackend::spirv_kept`.
+type SpirvKept = HashMap<(u64, naga::ShaderStage, String), std::sync::Arc<Vec<u32>>>;
+
+/// chiacraft: how many bytes of SPIR-V `VulkanBackend::spirv_kept` keeps before starting again.
+const SPIRV_KEEP: usize = 96 << 20;
 
 fn warm_threads(n: usize) -> usize {
     std::thread::available_parallelism()
@@ -2793,6 +2893,10 @@ impl Backend for VulkanBackend {
 
     fn set_warm_quiet(&mut self, quiet: Option<fn()>) {
         self.warm_quiet = quiet;
+    }
+
+    fn take_make_stats(&mut self) -> (u32, f32, f32) {
+        std::mem::take(&mut self.make_stats)
     }
 
     fn warm_pipelines_with(&mut self, descs: &[PipelineDesc], extras: &[&[Format]], behind: bool) -> u64 {
