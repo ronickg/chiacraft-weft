@@ -800,6 +800,10 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
         // chiacraft: GPU terrain works each cube column's columns out once per batch (on), or once
         // per cube as Weft does (off): the same blocks, for A/B (`terrain_gpu`).
         number("core:terrain_columns", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
+        // chiacraft: occlusion culling tests the box a cube's faces take, not the whole cube (the
+        // same picture, fewer draws), and reads the depth pyramid one level finer: off for A/B.
+        number("core:tight_cull", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
+        number("core:hiz_finer", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
         number("core:client_visibility", ck::INT, 0.0, 0.0, 2.0, 1.0),
         number("core:fov", ck::FLOAT, 70.0, 30.0, 110.0, 1.0),
         // How much sprinting, flying and speed widen the view, as vanilla's FOV effects.

@@ -44,6 +44,44 @@ pub struct Mesh {
     /// plus 1 (`light_texture`), so the tracer can tint its light as its picture (Remix gap
     /// row 8: Remix's lights take their emissive texture's colour).
     pub lights: Vec<u64>,
+    /// chiacraft: per layer, the box its faces and quads take in the cube, in whole blocks from
+    /// the cube's corner (lo x y z, hi x y z; past 0-16 where a model reaches out): what the
+    /// occlusion culling tests instead of the whole cube (`world_render::CubeTable`). Zero for an
+    /// empty layer.
+    pub bounds: [Bounds; 4],
+}
+
+/// A box in whole blocks from a cube's corner: lo x y z, then hi x y z.
+pub type Bounds = [i8; 6];
+
+/// The whole cube.
+pub const WHOLE_CUBE: Bounds = [0, 0, 0, 16, 16, 16];
+
+/// The box around a layer's face records and quads (`Mesh::bounds`).
+fn layer_bounds(faces: &[[u32; 4]], quads: &[[u32; 8]]) -> Bounds {
+    if faces.is_empty() && quads.is_empty() {
+        return [0; 6];
+    }
+    let (mut lo, mut hi) = ([i32::MAX; 3], [i32::MIN; 3]);
+    for f in faces {
+        for a in 0..3 {
+            let p = ((f[0] >> (4 * a)) & face::POS_MASK) as i32;
+            lo[a] = lo[a].min(p);
+            hi[a] = hi[a].max(p + 1);
+        }
+    }
+    for q in quads {
+        for w in &q[..4] {
+            for a in 0..3 {
+                // In sixteenths of a block from the cube's corner.
+                let p = ((w >> (a as u32 * quad::POS_BITS)) & quad::POS_MASK) as i32 - quad::POS_OFFSET as i32;
+                lo[a] = lo[a].min(p.div_euclid(16));
+                hi[a] = hi[a].max((p + 15).div_euclid(16));
+            }
+        }
+    }
+    let c = |v: i32| v.clamp(i8::MIN as i32, i8::MAX as i32) as i8;
+    [c(lo[0]), c(lo[1]), c(lo[2]), c(hi[0]), c(hi[1]), c(hi[2])]
 }
 
 /// A cell's light (`[r, g, b]`) at `x y z` in its cube as `Mesh::lights` holds it, or None.
@@ -242,6 +280,7 @@ pub fn build(c: &Content, n: &Neighborhood, ctm: &super::ctm::Ctm) -> Mesh {
     for faces in &mut mesh.faces {
         faces.sort_by_key(|f| DIR_RANK[crate::gpu_layout::face_dir(f)]);
     }
+    mesh.bounds = std::array::from_fn(|l| layer_bounds(&mesh.faces[l], &mesh.quads[l]));
     mesh
 }
 
