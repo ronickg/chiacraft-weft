@@ -55,6 +55,10 @@ pub(crate) fn enter(guess: u64, label: &str, stop: Option<&std::sync::atomic::At
     let guess = guess + BASE_BYTES;
     let mut s = STATE.lock().unwrap();
     let mut said = false;
+    // While held, a line every 30 s (held, not stuck: the warm's own per-pipeline lines start only
+    // once a compile is let through).
+    let held_since = std::time::Instant::now();
+    let mut next_note = 30;
     loop {
         if stop.is_some_and(|f| f.load(std::sync::atomic::Ordering::Relaxed)) {
             return None;
@@ -82,6 +86,11 @@ pub(crate) fn enter(guess: u64, label: &str, stop: Option<&std::sync::atomic::At
                 gb(s.ceiling),
                 s.running.len()
             );
+        }
+        let waited = held_since.elapsed().as_secs();
+        if waited >= next_note {
+            next_note += 30;
+            log::info!("compile held for memory: {label}, {waited} s ({} compiling)", s.running.len());
         }
         s = DONE.wait_timeout(s, Duration::from_millis(250)).unwrap().0;
     }
