@@ -11,6 +11,8 @@ use gpu_allocator::MemoryLocation;
 use gpu_allocator::vulkan::{Allocation, AllocationCreateDesc, AllocationScheme, Allocator, AllocatorCreateDesc};
 use weft_render::*;
 
+// chiacraft: compiles kept within the machine's memory (shader-compile, 11-29).
+mod compile_gate;
 #[cfg(feature = "ngx")]
 mod ngx;
 mod rt;
@@ -2043,13 +2045,22 @@ impl VulkanBackend {
     /// that `build_pipeline` can run on any thread.
     /// `descs` made ready for `warm_batch`; one that fails is left out (it compiles when made).
     fn prepare_warm(&mut self, descs: &[PipelineDesc], extras: &[&[Format]]) -> Vec<PreparedPipeline> {
+        let mut seen = std::collections::HashSet::new();
         descs
             .iter()
             .enumerate()
             .filter_map(|(i, d)| {
-                self.prepare_pipeline(d, extras.get(i).copied().unwrap_or(&[]))
+                let mut p = self
+                    .prepare_pipeline(d, extras.get(i).copied().unwrap_or(&[]))
                     .map_err(|e| log::warn!("warming {}: {}", d.label, e.0))
-                    .ok()
+                    .ok()?;
+                // chiacraft: its memory guess for `compile_gate`.
+                let first = seen.insert((d.shader as *const Shader, d.fragment.unwrap_or(d.vertex)));
+                if first {
+                    let entries: Vec<&str> = std::iter::once(d.vertex).chain(d.fragment).collect();
+                    p.guess = compile_gate::guess(&d.shader.module, &entries);
+                }
+                Some(p)
             })
             .collect()
     }
@@ -2097,6 +2108,21 @@ impl VulkanBackend {
             if !all.is_empty() {
                 log::info!("warmed pipelines over 1 s: {}", all.join(", "));
             }
+            // chiacraft: what `compile_gate` saw: the biggest guesses, the commit, the starts it held.
+            let (held, peak, ceiling) = compile_gate::take_stats();
+            let mut guesses: Vec<(u64, usize)> = prepared.iter().enumerate().map(|(i, p)| (p.guess, i)).collect();
+            guesses.sort_by_key(|a| std::cmp::Reverse(a.0));
+            let biggest: Vec<String> = guesses
+                .iter()
+                .take(3)
+                .map(|&(g, i)| format!("{} ~{:.1} GB", name(i), compile_gate::gb(g)))
+                .collect();
+            log::info!(
+                "warm memory: peak commit {:.1} GB under a {:.1} GB ceiling, {held} starts held; biggest guesses {}",
+                compile_gate::gb(peak),
+                compile_gate::gb(ceiling),
+                biggest.join(", ")
+            );
         }
         for p in prepared {
             unsafe {
@@ -2211,6 +2237,7 @@ impl VulkanBackend {
             set_layout,
             buffers,
             pass,
+            guess: 0,
         })
     }
 
@@ -2298,6 +2325,10 @@ struct PreparedPipeline {
     set_layout: vk::DescriptorSetLayout,
     buffers: Vec<(u32, vk::DescriptorType)>,
     pass: vk::RenderPass,
+    /// chiacraft: what compiling it is guessed to commit (`compile_gate`); 0 outside a warm, and
+    /// for a pipeline whose fragment an earlier one of its batch already compiles (the driver
+    /// compiles a fragment once and the second waits for it).
+    guess: u64,
 }
 
 impl PreparedPipeline {
@@ -2390,6 +2421,9 @@ fn warm_batch(
                     }
                     let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                     let Some(p) = prepared.get(i) else { break };
+                    // chiacraft: only as many at once as the memory holds (`compile_gate`).
+                    let label = format!("{}/{}", p.vs_name.to_string_lossy(), p.fs_name.to_string_lossy());
+                    let Some(_ticket) = compile_gate::enter(p.guess, &label, stop) else { break };
                     let one = std::time::Instant::now();
                     let built = unsafe { build_pipeline(device, cache, p) };
                     took.lock().unwrap().push((one.elapsed().as_secs_f32(), i));
@@ -2804,12 +2838,15 @@ impl Backend for VulkanBackend {
         };
         let (device, cache, entry, label) =
             (self.device.clone(), self.pipeline_cache, CString::new(desc.entry).unwrap(), desc.label.to_string());
+        // chiacraft: the path tracer's `cs_trace` is the biggest compile of all (`compile_gate`).
+        let guess = compile_gate::guess(&desc.shader.module, &[desc.entry]);
         let (left, done) = (self.compiling.clone(), self.compiled.clone());
         left.fetch_add(1, Ordering::SeqCst);
         // The pipeline itself goes: what stays is the driver's compiled code in the cache, which a
         // layout made alike finds again.
         self.compile_threads
             .push(std::thread::spawn(move || unsafe {
+                let _ticket = compile_gate::enter(guess, &label, None);
                 let started = std::time::Instant::now();
                 let stage = vk::PipelineShaderStageCreateInfo::default()
                     .stage(vk::ShaderStageFlags::COMPUTE)
