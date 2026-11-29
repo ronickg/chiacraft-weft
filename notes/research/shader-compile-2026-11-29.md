@@ -98,6 +98,50 @@ shows the same: 4.2/4.2, 10.4/10.4). The waiting pipeline holds one of the 8 thr
 order only 4 different fragments compile at once, and fs_translucent_fade (186 s) starts only after
 the first wave.
 
+### Path tracing and the traced world (offline, on dev ae56aaf8d's pack)
+
+The 5090's cold numbers (RTX parity's d136, dev f10ab505d, `path_traced=1` with traced shadows and
+reflections): "compiled path trace in 1226.9 s", the traced world shader "reloaded in 1808.1 s". The path
+tracer's two computes already compile on threads of their own, started before the graphics batch
+(`precompile`), so the wall time is `cs_trace`'s own compile on one thread: nothing in the warm order helps it.
+
+NVIDIA inlines every function. Sizes below are naga's SPIR-V (the backend's options), then fully inlined by
+`spirv-opt --eliminate-dead-branches --merge-return --inline-entry-points-exhaustive` (what the driver
+compiles, near enough), from `tester-tools/shader-compile/ptdump` (composes `pathtrace.wgsl` as
+`packs::world_side_shader` does, look.wgsl in front as the pack writes it):
+
+| Entry | SPIR-V words | Inlined words | Ray-query loops | Samples / fetches | Loops |
+|---|---|---|---|---|---|
+| `cs_trace` | 121,179 | **7,337,790** (60x) | 28 | 303 / 4,839 | 1,262 |
+| `cs_cache` | 45,611 | 8,502 | 0 | 0 / 0 | 1 |
+| `fs_pt_finish` | 54,865 | 28,413 | 0 | 0 / 6 | 0 |
+| `fs_pt` | 23,027 | 6,501 | 0 | 0 / 0 | 0 |
+| traced `fs_translucent` (world) | 140,076 | 2,288,562 | 16 | | |
+| plain `fs_translucent` (world) | 131,469 | 2,218,925 | 0 | | |
+| traced `fs_opaque` (world) | 125,395 | 1,200,494 | 9 | | |
+
+So the traced world fragments are only ~3% bigger than the plain ones (the 5090's 202 s for the plain
+translucent is the pack's size, which the speed builder's shrink takes on); `cs_trace` is 3.2x the biggest
+world fragment, and NVIDIA's time grows faster than the size (202 s against 1227 s).
+
+What `cs_trace`'s 1.54 M naga expressions (inlined) are made of, by the calls it makes itself (each callee
+fully inlined, times its call sites):
+
+| Direct call from `cs_trace` | Sites | Inlined each | Total | Share | What makes it big |
+|---|---|---|---|---|---|
+| `pt_block_direct` | 2 | 168,068 | 336,136 | 22% | `pt_nee_one_off` twice (59k each), `pt_reach_cap` (40k) |
+| `pt_lit` (+1 `pt_lit_with`) | 4 (+1) | 75,684 | 378,123 | 24% | `pt_lit_with`: `pt_light_on`, `cloud_shadow`, `pt_hit_mat` |
+| `haze_lit` | 4 | 68,731 | 274,924 | 18% | `sky_color` 7x inside, `fog_through` |
+| `light_on` | 9 | 19,730 | 177,570 | 11% | `soft_cloud_shadow`, `light_on_bliss`, `palette` |
+| `pt_lamp_air` | 2 | 62,341 | 124,682 | 8% | `pt_nee_one_off` (59k) |
+| `pt_sky_miss` | 2 | 43,595 | 87,190 | 6% | `light_on` twice |
+
+`pt_nee_one_off` calls the whole world `light_on` three times (dark, near, far) for a block light alone:
+6 copies of it in `cs_trace`, 18 `light_on`s, ~356k expressions (23%). Below them, the same few sky and
+cloud functions are copied thousands of times: `hash3` 9,192 copies, `palette_made`/`palette_now` 189 each,
+the `bc_*` clouds over 1,000, `sky_color` 41, `lightning_strokes` 478. On the speed builder's shrunk pack
+(adb1b53f0) `cs_trace` is still 6.70 M inlined words (-9%): its shrink makes each copy smaller, not fewer.
+
 ## 3. Ranked options
 
 Gain is wall time to the full look on a first start unless said. Cost includes risk to the picture.
@@ -108,7 +152,7 @@ Gain is wall time to the full look on a first start unless said. Cost includes r
 | 2 | **MoltenVK: warm threads' caches start empty** (not seeded with the kept cache) | MoltenVK compiles every MSL entry of a seed at `vkCreatePipelineCache`, serially, per thread, before any worker starts (read in its source). Seen: a batch with 0.1 s of compiling taking 3.1 s (`cijoin-170837`), one with 0.2 s taking 77.4 s (`mscA2`) | backend only; the seed only saves SPIRV-Cross on MoltenVK (Apple's cache keeps the compiled code), so nothing is compiled twice | **built** |
 | 3 | Shrink the slow fragments (one call site per costly function, `noinline`) | the floor itself: the two translucents are 23 s of the Mac's 23.7 | the speed builder's; same values | in progress there |
 | 4 | Metal `-Os` (MoltenVK patch) | Mac floor 23 → ~9 s, but other pipelines 2x | codegen differs: needs a same-spot A/B and a frame-time bench | offered to the speed builder |
-| 5 | Calm sets only where they pay | the calm sets are more compiling than the pack's own set (Mac 200 vs 120 s CPU; 5090 ~2x) | a frame-time A/B per platform (Pixel 10 gains 1.8 ms; desktop unmeasured) | proposed, not built (Ronald's call) |
+| 5 | Calm sets after the pack's own, lowest priority, the plain set meanwhile | no join cost, the calm gain kept | | **already so on dev** (Manager's 1b): `warm_calm` starts only in `finish_reload_now`, after the pack's set is swapped in, on half the threads; a new reload cancels it; `set_calm` draws with the plain set until `finish_calm` makes the calm one. With item 1 the calm batch also runs slowest first. Lower OS thread priority would need platform calls in the backend: not built without a measured need |
 | 6 | MoltenVK: no kept VkPipelineCache at all | removes the start's eager serial recompile of every kept MSL entry (the old 172 MB hang); minutes when Apple's cache misses (OS update, full dev cache) | loses SPIRV-Cross savings (~0.1-0.3 s per big shader, on warm threads) | proposed, measure first |
 | 7 | Own bundle id for dev runs | dev/test second starts stop sharing the full 1 GB command-line cache | dev tooling only; releases already have one | proposed |
 | 8 | MTLBinaryArchive / offline GPU binaries (metal-tt) / precompiled metallibs | first start near zero on a known OS+GPU | MoltenVK has none (issue #1765); exact descriptor match needed; rebuild per OS | later |
@@ -117,6 +161,15 @@ Gain is wall time to the full look on a first start unless said. Cost includes r
 | 11 | Specialization constants for CALM/DRY | Mac: front end only (~5%); NVIDIA: each value set a full compile | naga substitutes overrides before SPIR-V anyway | no |
 | 12 | `MVK_CONFIG_SHOULD_MAXIMIZE_CONCURRENT_COMPILATION` | measured none | | no |
 | 13 | Godot/Dolphin-style ubershader fallback | we already open with the plain look (Dolphin's lesson: a complete fallback) | | done (mac-menu) |
+
+Path tracing (`cs_trace`, 1227 s cold on the 5090), ranked:
+
+| # | Option | Gain (estimated from the inlined sizes) | Cost / risk | Verdict |
+|---|---|---|---|---|
+| P1 | **One call site per costly helper in `cs_trace`**: `pt_nee_one_off`'s three `light_on`s in one loop over the three lights; `pt_lit`/`pt_lit_with` in the bounce's if/else as one call with its cache value chosen first; `pt_block_direct`'s primary and bounce calls, `haze_lit`'s 4 sites and `pt_sky_miss`'s two `light_on`s each made one call with chosen arguments | ~600-650k of 1.54 M expressions (~40%); NVIDIA's time grows faster than size, so likely more than 40% of the 1227 s | pathtrace.wgsl (RTX parity's file): the same math, done in a loop or with chosen arguments; a driver may still unroll a 3-trip loop | **propose to RTX parity**; 5090 A/B (compile time and a same-spot pair) |
+| P2 | Split `cs_trace` into 2-3 dispatches (primary hit and its direct light; the bounce; the lamps' air) | each compiles on its own thread: the wall time is the biggest part's, not the sum | new storage between passes, more bandwidth per frame; a frame-time bench | after P1, if P1 is not enough |
+| P3 | `core:rt_prewarm` on where the GPU can trace (off today) | a player switching path tracing on finds it in the driver's cache (0.8 s cached against 133.5 s cold, ptc1) | ~1300 s of CPU behind at the first start, no frame time | Ronald's call (CPU and fans at first start) |
+| P4 | `pt.debug` views out of release builds (17 sites in `cs_trace`) | small: the debug branches are a few percent | none at debug 0 | only with P1, if measured |
 
 What shipped games do, in one line each (sources in the appendices): Steam/Fossilize warms the driver
 cache at download; Unreal 5.3 precaches pipelines at load and compiles behind; Unity 6 traces and warms
