@@ -1327,7 +1327,11 @@ impl Running {
         } else if self.game.is_some() && self.pack_skipped.is_some() {
             self.skip_note = Some(Instant::now());
         }
-        let compiling = self.pack_warm.as_ref().map(|w| w.1.clone()).or_else(|| self.world_warm.as_ref().and_then(|w| w.1.clone()));
+        let compiling = self
+            .pack_warm
+            .as_ref()
+            .map(|w| w.1.clone())
+            .or_else(|| self.world_warm.as_ref().and_then(|w| w.1.clone()));
         let in_use = crate::packs::in_use();
         let path = self.settings.run_dir.join(PACK_MARKER);
         let none_wanted = !self.pack_held && self.wanted_pack().is_none();
