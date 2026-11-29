@@ -1546,3 +1546,11 @@ fixed exposure 0.036, cloud day 0. Not the same: land past 16 chunks (Bliss DH, 
   fainter at 1). Suspect the texel-shadow walk `pom_wrap(uv + ldir * rise)` (world.wgsl:1487) wrapping across the tile's
   edge onto the far row. sl4 (chain_gw) splits it: shadow off (mat_pom 1), smooth march (mat_pom_sharp 0), depth 0.5.
   The 0.2 default waits for the seam fix.
+- (11-29) **Slate POM treated as a bug (Ronald on sl3_a_wall: "ours is visually worng idk looks buggy").** Manager's list,
+  full size: (1) grout bright tan, as if lit flat; (2) at 0.2 tiles look like stacked panes, grout drawn over the tile
+  edges, edges doubled; (3) seam dashes; (4) at 1 stepped bulges, chipped edges; (5) tile faces flat and washed out.
+  Facts so far: slate_test.zip's three maps are byte-identical to ours. Grout texels: albedo 38 42 46, height 1/255,
+  one texel wide (rows and columns 7, 15, 23, 31). Tile tops sit at heights 75-100 / 255, so the whole face lies about
+  65% down and only the grout is lower. _n is DirectX y as the engine reads it, and POM_WALL's signs are right in the
+  texture frame. Slate takes the sharp walk (stepped: 0.27 of its height changes big). chain_gw3 (ahead of gv2): ours at
+  0.2 sun alone, sky alone, specular off, POM off, texel shadow off, smooth march, 0.5; Bliss INDIRECT (sbdi).
