@@ -655,7 +655,10 @@ impl Hud {
             }
             Part::PlacementMode => {}
             Part::LookCompiling if editing || look_compiling => {
-                ui.text(text::plain(lang.get("hud.look_compiling")), "label");
+                // Inset from the window's edge like the minimap (the row's own pad is 2).
+                ui.container(Style::default().pad_xy(6.0, 2.0), |ui| {
+                    ui.text(text::plain(lang.get("hud.look_compiling")), "label");
+                });
             }
             Part::LookCompiling => {}
             Part::Effects => {
