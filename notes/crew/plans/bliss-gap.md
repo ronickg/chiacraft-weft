@@ -1509,3 +1509,8 @@ fixed exposure 0.036, cloud day 0. Not the same: land past 16 chunks (Bliss DH, 
   impostors shade the ground past look_shadow_reach. When this branch merges that dev, add `core:shadow_far_trees=<v>` to
   the MAX config in the chains so every pair of ours runs with one value, and check what Bliss+DH does past its shadow
   distance before picking it.
+- (11-29) **Slate blotch is not cloud shadow.** Bliss DIRECT with CLOUDS_SHADOWS=false (sbdcs) keeps it in place; cloud
+  shadows only dim the whole frame 7-10% (mean 196 -> 209, 202 -> 222). Faint blotches on the plain panel too: a direct
+  lighting term, not the slate texture. Contact shadows (sbdnc) and SSS 0 (sbds0) did not remove it either. Direct is
+  max(colour·NdotL·Shadows, colour·SSS) (composite1.fsh:1288), so left: NdotL (normal map, POM) or the shadow map's filter.
+  Queued chain_gs: POM off (sbdnp), variable penumbra off (sbdnv).
