@@ -39,6 +39,8 @@ type Columns = FxHashMap<IVec2, Arc<LodColumn>>;
 // A failed warm-cache probe goes back through normal coarse-first generation.
 enum BuiltTile {
     Meshed(Arc<LodMesh>),
+    /// chiacraft (lod-ab fast flight): no longer wanted when a worker came to it, not made.
+    Dropped(TileKey),
     /// chiacraft: with its samples' CPU-made heights.
     Far(TileKey, Vec<i32>),
 }
@@ -202,9 +204,27 @@ pub struct LodJob {
     pub(super) custom: Vec<i32>,
     /// chiacraft: its columns are whole cells (`merge`), drawn a cell wide.
     cells: bool,
+    /// chiacraft (lod-ab fast flight): the tiles wanted now.
+    alive: Alive,
 }
 
+/// chiacraft (lod-ab fast flight, 11-29): the tiles wanted now, for the workers to pass over
+/// jobs for places the camera has left (Bobby's cancelled loads, Cesium's
+/// `cullRequestsWhileMoving`). Flying fast, most of the 256 jobs in flight finished for
+/// places already behind and kept the workers from the ones ahead.
+type Alive = Arc<parking_lot::RwLock<FxHashSet<TileKey>>>;
+
 impl LodJob {
+    /// chiacraft (lod-ab fast flight): whether it is still wanted; if not, it goes back as
+    /// `Dropped` and is not made.
+    pub(super) fn still_wanted(&self) -> bool {
+        let wanted = self.alive.read().contains(&self.key);
+        if !wanted {
+            let _ = self.done.send(Ok(BuiltTile::Dropped(self.key)));
+        }
+        wanted
+    }
+
     pub(super) fn description(&self) -> (u64, &[i32]) {
         (self.terrain.signature, &self.terrain.description)
     }
@@ -374,6 +394,9 @@ const PARTS: usize = 5;
 pub fn made(job: LodJob, mut words: Vec<u32>) {
     trace::step(job.key, "gpu-made", 0, false);
     background().spawn(move || {
+        if !job.still_wanted() {
+            return;
+        }
         if !job.columns.is_empty() || !job.edits.is_empty() {
             let (s, o) = (1 << job.key.level, job.key.origin());
             let c = content();
@@ -1618,6 +1641,10 @@ pub struct Lod {
     done: (Sender<TileResult>, Receiver<TileResult>),
     /// chiacraft (lod-ab fast flight): finished tiles not uploaded yet, most needed last.
     inbox: Vec<TileResult>,
+    /// chiacraft (lod-ab fast flight): the tiles wanted now, shared with the workers, and how
+    /// many jobs they passed over.
+    alive: Alive,
+    dropped: u64,
     dim: u32,
     seed: u64,
     shader: Option<u64>,
@@ -1716,6 +1743,8 @@ impl Lod {
             jobs,
             done: unbounded(),
             inbox: Vec::new(),
+            alive: Alive::default(),
+            dropped: 0,
             dim: u32::MAX,
             seed: 0,
             shader,
@@ -2114,15 +2143,14 @@ impl Lod {
         if self.baking.is_none() {
             self.inbox.extend(self.done.1.try_iter());
             if self.inbox.len() > 1 {
-                let wanted: FxHashSet<TileKey> = self.wanted.iter().copied().collect();
-                let wanted = &wanted;
+                let wanted = self.alive.read();
                 let frontier = &self.frontier;
                 let p = glam::DVec2::new(cam.x, cam.z);
                 let near_first = near_first();
                 let rank = |r: &TileResult| {
                     let key = match r {
                         Ok(BuiltTile::Meshed(m)) => m.key,
-                        Ok(BuiltTile::Far(key, _)) => *key,
+                        Ok(BuiltTile::Far(key, _) | BuiltTile::Dropped(key)) => *key,
                         Err(key) => *key,
                     };
                     let shown = frontier.contains(&key) || wanted.contains(&key);
@@ -2140,7 +2168,7 @@ impl Lod {
         {
             let key = match &result {
                 Ok(BuiltTile::Meshed(m)) => m.key,
-                Ok(BuiltTile::Far(key, _)) => *key,
+                Ok(BuiltTile::Far(key, _) | BuiltTile::Dropped(key)) => *key,
                 Err(key) => *key,
             };
             self.pending.remove(&key);
@@ -2159,7 +2187,7 @@ impl Lod {
             match &result {
                 Ok(BuiltTile::Meshed(m)) => self.make_room(key, m.quads.len(), false, render),
                 Ok(BuiltTile::Far(..)) => self.make_room(key, 0, true, render),
-                Err(_) => {}
+                Ok(BuiltTile::Dropped(_)) | Err(_) => {}
             }
             let tile = match result {
                 Ok(BuiltTile::Meshed(m)) => {
@@ -2189,6 +2217,10 @@ impl Lod {
                     let y = land.unwrap_or(0);
                     let quads = super::world_render::far_lod::TILE_WORDS.div_ceil(4) as usize;
                     ReadyTile { y: (y.saturating_sub(128), y.saturating_add(128)), quads, last_used: self.generation, far: true }
+                }
+                Ok(BuiltTile::Dropped(_)) => {
+                    self.dropped += 1;
+                    continue;
                 }
                 Err(_) => {
                     self.cache_misses.insert(key);
@@ -2909,6 +2941,11 @@ impl Lod {
         if let Some(wide) = wide {
             self.wanted.extend(wide.difference(&needed).copied());
         }
+        {
+            let mut alive = self.alive.write();
+            alive.clear();
+            alive.extend(self.wanted.iter().copied());
+        }
         let mut fallback = FxHashSet::default();
         for mut key in self
             .cache_misses
@@ -3020,7 +3057,12 @@ impl Lod {
             let dir = self.cache_dir.clone();
             let jobs = self.jobs.clone();
             let probe = !again && key.level < self.max_level && self.cached_heights.contains_key(&key) && !self.cache_misses.contains(&key);
+            let alive = self.alive.clone();
             background().spawn(move || {
+                if !alive.read().contains(&key) {
+                    let _ = done.send(Ok(BuiltTile::Dropped(key)));
+                    return;
+                }
                 let t0 = Instant::now();
                 let (columns, column_hash) = tile_columns(
                     key,
@@ -3061,7 +3103,7 @@ impl Lod {
                 } else {
                     let custom = tile_custom(false);
                     trace::step(key, "to-gpu-queue", 0, false);
-                    let _ = jobs.send(LodJob { dim, seed, key, done, terrain, cache, columns, edits, custom, cells });
+                    let _ = jobs.send(LodJob { dim, seed, key, done, terrain, cache, columns, edits, custom, cells, alive });
                 }
             });
         }
@@ -3075,7 +3117,7 @@ impl Lod {
             self.churn_logged = Some(Instant::now());
             let c = std::mem::take(&mut self.churn);
             log::info!(
-                "lod churn: asked {} new, {} stale, {} again after a drop; stale by columns {}, near {}, edits {}; dropped near {}, trimmed {}, memory {}, cache misses {}; wanted {}, ready {}, pending {}, stale {}, floor {}; made room by letting {} spares go",
+                "lod churn: asked {} new, {} stale, {} again after a drop; stale by columns {}, near {}, edits {}; dropped near {}, trimmed {}, memory {}, cache misses {}; wanted {}, ready {}, pending {}, stale {}, floor {}; made room by letting {} spares go, {} jobs no longer wanted passed over",
                 c[0],
                 c[1],
                 c[2],
@@ -3091,7 +3133,8 @@ impl Lod {
                 self.pending.len(),
                 self.stale.len(),
                 self.memory_min_level,
-                self.room_freed
+                self.room_freed,
+                self.dropped
             );
         }
         // chiacraft (lod-ab diagnostic, lu27: +1.2-1.6 GB with the merge on): what the merged
