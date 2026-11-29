@@ -54,21 +54,7 @@ impl Weather {
     pub fn reload(&mut self, gpu: &mut dyn Backend, assets: &Assets) {
         let made = crate::packs::compose(assets, "weather.wgsl", &[])
             .map_err(|e| e.0)
-            .and_then(|(shader, _)| {
-                gpu.create_pipeline(&PipelineDesc {
-                    label: "weather",
-                    shader: &shader,
-                    vertex: "vs",
-                    fragment: Some("fs"),
-                    color: Some(crate::post::world_format()),
-                    depth: Some(DepthState { write: false, compare: Compare::GreaterEqual }),
-                    blend: Blend::Alpha,
-                    cull_back: false,
-                    topology: Topology::Triangles,
-                    motion: crate::post::motion(),
-                })
-                .map_err(|e| e.0)
-            });
+            .and_then(|(shader, _)| gpu.create_pipeline(&desc(&shader)).map_err(|e| e.0));
         match made {
             Ok(pipe) => {
                 if let Some(old) = self.pipe.replace(pipe) {
@@ -285,4 +271,32 @@ impl Weather {
         list.bind(crate::gpu_layout::bind::weather::SCENE, scene);
         list.push(Cmd::Draw { vertices: 6, instances: n, first_vertex: 0, first_instance: 0 });
     }
+}
+
+/// The rain and snow's pipeline from the weather shader.
+fn desc(shader: &Shader) -> PipelineDesc<'_> {
+    PipelineDesc {
+        label: "weather",
+        shader,
+        vertex: "vs",
+        fragment: Some("fs"),
+        color: Some(crate::post::world_format()),
+        depth: Some(DepthState { write: false, compare: Compare::GreaterEqual }),
+        blend: Blend::Alpha,
+        cull_back: false,
+        topology: Topology::Triangles,
+        motion: crate::post::motion(),
+    }
+}
+
+/// chiacraft: the weather shader composed for `warm_descs` (`Weather::reload` makes it too).
+pub(crate) fn warm_shader(assets: &Assets) -> Option<Shader> {
+    crate::packs::compose(assets, "weather.wgsl", &[])
+        .ok()
+        .map(|(s, _)| s)
+}
+
+/// chiacraft: the pipeline `Weather::reload` makes, warmed before a shader pack goes in.
+pub(crate) fn warm_descs(shader: &Shader) -> Vec<PipelineDesc<'_>> {
+    vec![desc(shader)]
 }

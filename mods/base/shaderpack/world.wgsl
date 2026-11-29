@@ -494,8 +494,8 @@ fn sun_shadow(in: VOut, n: vec3<f32>) -> f32 {
 // (chiacraft) How near `pos`, on a face turned `n`, is to the foot of a block standing on that face
 // beside it (a wall on a floor, a trunk on the ground): 1 within a twentieth of a block of it, 0 from
 // three tenths out or with none. The sun's map softens its shadow there (`shadow_sliver_soft`): dev's
-// seam fix, kept on the bent map (`core:shadow_warp` 1, the default), whose texels at the feet are
-// fine enough that it shows nothing; the flat map takes `wall_foot_fix` instead.
+// seam fix, on both maps. (The flat map's exact fix of 11-28, wall_foot_fix, is gone: its 16 block
+// lookups beside the ray queries made NVIDIA's compiler crash the traced world shader, d126-d132.)
 fn wall_foot(pos: vec3<f32>, n: vec3<f32>) -> f32 {
     let a = abs(n);
     if max(a.x, max(a.y, a.z)) < 0.99 {
@@ -530,95 +530,8 @@ fn wall_foot(pos: vec3<f32>, n: vec3<f32>) -> f32 {
     return 1.0 - smoothstep(0.05, 0.3, d);
 }
 
-// (chiacraft) The foot of a wall, cleanly. A wall nearly edge-on to the sun casts a sliver a tenth of a
-// block wide along its foot, thinner than the sun's map draws: read there, the map gave its stairs
-// (cyan saw-teeth under TAA), and a filter widened to hide them a smudge (AA on) or a stipple (AA
-// off) (seam-fix, sf9). Here instead, the way the normal offset of Bliss's shadow fix (Gri's and
-// Emin's, Shadows.glsl, method only) keeps a receiver off its own caster's texels, but from the
-// wall: for each solid block standing on the face beside `pos` (a wall on a floor, a trunk on the
-// ground, the floor at a wall's foot), within `WALL_FOOT_REACH` of it. On the flat map only
-// (`core:shadow_warp` 0, `scene.shadow.w` positive): on the bent one, dev's default, the seam fix
-// (`wall_foot`) shows nothing at the feet and this cost about 3 % more GPU (wf7 bench, 11-28).
-//  - the map is asked at the point moved out from that block's face to `WALL_FOOT_REACH` (clear of
-//    its texels, the 2x2 that closes cracks and the normal offset), so it gives the shade of
-//    everything else there, as smooth as anywhere;
-//  - that block's own shade is exact, from the blocks (`solid_at`): the ray to the light crosses its
-//    face's plane at one place, and the point is in its shade where the block there is solid (soft
-//    by the sun's disc toward the wall's top).
-// Returns the offset (camera relative) in xyz and the exact light left in w (1 lit, 0 shaded).
-fn wall_foot_fix(pos: vec3<f32>, n: vec3<f32>) -> vec4<f32> {
-    let a = abs(n);
-    let l = light_dir();
-    if max(a.x, max(a.y, a.z)) < 0.99 || dot(l, n) <= 0.0 {
-        return vec4(0.0, 0.0, 0.0, 1.0);
-    }
-    let c = vec3<i32>(floor(pos + n * 0.01));
-    let f = pos - floor(pos + n * 0.01);
-    var u = vec3<i32>(1, 0, 0);
-    var v = vec3<i32>(0, 0, 1);
-    var fu = f.x;
-    var fv = f.z;
-    if a.x > 0.5 {
-        u = vec3(0, 1, 0);
-        fu = f.y;
-    } else if a.z > 0.5 {
-        v = vec3(0, 1, 0);
-        fv = f.y;
-    }
-    // The flat near map's texel; most of a face lies farther than the reach from its cell's edges
-    // and asks no block at all.
-    let texel = scene.shadow.w;
-    let reach = WALL_FOOT_REACH_BLOCKS + WALL_FOOT_REACH_TEXELS * texel;
-    if min(min(fu, 1.0 - fu), min(fv, 1.0 - fv)) >= reach {
-        return vec4(0.0, 0.0, 0.0, 1.0);
-    }
-    let up = vec3<i32>(round(n));
-    var foot = vec4(0.0, 0.0, 0.0, 1.0);
-    foot = wall_foot_side(foot, pos, c, u, 1.0 - fu, reach, l, n, up);
-    foot = wall_foot_side(foot, pos, c, -u, fu, reach, l, n, up);
-    foot = wall_foot_side(foot, pos, c, v, 1.0 - fv, reach, l, n, up);
-    foot = wall_foot_side(foot, pos, c, -v, fv, reach, l, n, up);
-    return foot;
-}
-// One side `s` of `wall_foot_fix`'s cell `c`, its face `d` away: where the block there is solid and
-// within the reach, the map's point moved out and the block's own shade taken in.
-fn wall_foot_side(foot: vec4<f32>, pos: vec3<f32>, c: vec3<i32>, s: vec3<i32>, d: f32, reach: f32, l: vec3<f32>, n: vec3<f32>, up: vec3<i32>) -> vec4<f32> {
-    if d >= reach || !solid_at(c + s) {
-        return foot;
-    }
-    let sf = vec3<f32>(s);
-    var out = vec4(foot.xyz - sf * (reach - d), foot.w);
-    // Toward the block: where the ray meets its face's plane, how far up (along `n`) it is.
-    let ls = dot(l, sf);
-    if ls <= 1e-4 {
-        return out;
-    }
-    let t = d / ls;
-    let q = pos + l * t + sf * 0.01;
-    // (Along `n`: a face turned toward -x measures from its cell's top, x = 1, down.)
-    var h = dot(q - floor(q), abs(n));
-    if up.x + up.y + up.z < 0 {
-        h = 1.0 - h;
-    }
-    // Soft by the sun's disc over the ray's length, at least a fiftieth of a block.
-    let pen = max(t * SUN_CONE, 0.02);
-    let cell = vec3<i32>(floor(q));
-    var shade = 0.0;
-    if solid_at(cell) {
-        shade = select(0.5 + 0.5 * min((1.0 - h) / pen, 1.0), 1.0, solid_at(cell + up));
-    } else if solid_at(cell - up) {
-        shade = 0.5 - 0.5 * min(h / pen, 1.0);
-    }
-    out.w = min(out.w, 1.0 - shade);
-    return out;
-}
-const WALL_FOOT_REACH_BLOCKS: f32 = 0.08;
-const WALL_FOOT_REACH_TEXELS: f32 = 4.0;
-
 fn sun_shadow_once(in: VOut, n: vec3<f32>) -> f32 {
-    if scene.shadow.w < 0.0 {
-        SHADOW_SLIVER = wall_foot(in.pos, n);
-    }
+    SHADOW_SLIVER = wall_foot(in.pos, n);
     let s = sun_shadow_mapped_or_mask(in, n);
     // Bliss's contact shadows toward the sun on top, the darker of the two (its min()), also past
     // the map's reach and on the far land (`screen_contact`; `base:look_contact_sun`).
@@ -628,15 +541,27 @@ fn sun_shadow_once(in: VOut, n: vec3<f32>) -> f32 {
     return s;
 }
 
+// chiacraft (lod-ab, 11-28): past the shadows' reach, the far map where it holds the distant trees
+// (`scene.shadow_far.z` 2, `core:shadow_far_trees`): the floor between far trees in their shade, as
+// the near trees' floor is in the near map's. 1 without it (Bliss's mask alone).
+fn far_trees_shadow(in: VOut, n: vec3<f32>) -> f32 {
+    if scene.shadow_far.z < 1.5 {
+        return 1.0;
+    }
+    let far_reach = max(scene.shadow_far.w * scene.shadow_far.y * 0.5, 1.0);
+    let far = shadow_in(scene.shadow_far_view_proj, scene.shadow_far, far_reach, far_reach * 3.0, in.rel, n, true);
+    return mix(1.0, far.x, far.y);
+}
+
 fn sun_shadow_mapped_or_mask(in: VOut, n: vec3<f32>) -> f32 {
     let reach = fantasy_opt(OPT_SHADOW_REACH);
     if reach > 0.0 {
         let past = smoothstep(reach * 0.8, reach + 16.0, in.dist);
         if past >= 1.0 {
-            return sky_sun_mask(in);
+            return sky_sun_mask(in) * far_trees_shadow(in, n);
         }
         if past > 0.0 {
-            return mix(sun_shadow_near(in, n), sky_sun_mask(in), past);
+            return mix(sun_shadow_near(in, n), sky_sun_mask(in) * far_trees_shadow(in, n), past);
         }
     }
     return sun_shadow_near(in, n);
@@ -694,16 +619,7 @@ fn sun_shadow_mapped(in: VOut, n: vec3<f32>) -> f32 {
         at = in.rel + (0.25 - 0.5 * fract(in.pos + n * reach * 0.25));
         at_n = vec3(0.0);
     }
-    // At a wall's foot on the flat map (`wall_foot_fix`): the map asked clear of the wall, the wall's
-    // own shade exact. (The bent map keeps dev's seam fix, `wall_foot`.)
-    var foot = vec4(0.0, 0.0, 0.0, 1.0);
-    if at_n.x != 0.0 || at_n.y != 0.0 || at_n.z != 0.0 {
-        if scene.shadow.w > 0.0 && in.dist < near_reach() && in.kind.z == 0u {
-            foot = wall_foot_fix(in.pos, n);
-        }
-    }
-    var mapped = shadow_at(at + foot.xyz, at_n);
-    mapped.x *= foot.w;
+    let mapped = shadow_at(at, at_n);
     // Under a forest's canopy the map's gaps let the sun through where the leaves cut the sky light
     // (`light_on`'s sunflecks).
     let c = min(canopy(), 1.0);
@@ -985,7 +901,8 @@ fn shade_soft_lit(in: VOut, albedo_in: vec4<f32>, soft: f32) -> vec4<f32> {
     if in.slot == 0u {
         lit = vec4(albedo.rgb * light, albedo.a);
         if mat.has {
-            lit = vec4(lit.rgb * (1.0 - 0.5 * mat.metal) + mat_shine(in, mat, n, albedo.rgb, light), lit.a);
+            let shine = mat_shine(in, mat, n, albedo.rgb, light);
+            lit = vec4(lit.rgb * (1.0 - 0.5 * mat.metal) * MAT_SKY_KEEP + shine, lit.a);
             lit = vec4(lit.rgb + mat_through(in, mat, albedo.rgb), lit.a);
         } else if land_from_sky() {
             lit = vec4(lit.rgb + bliss_sun_sheen(n, in.rel, rain_smooth(in.light.x, in.pos)), lit.a);
@@ -1051,6 +968,11 @@ fn shade_soft_lit(in: VOut, albedo_in: vec4<f32>, soft: f32) -> vec4<f32> {
     let debug = look_debug();
     if debug == 1u || debug == 2u {
         return vec4(select(LIGHT_ALL - LIGHT_SUN, LIGHT_SUN, debug == 1u), lit.a);
+    }
+    // 17: the texel's colour under white light of this pixel's brightness (is the albedo read right?);
+    // 18: the colour times this pixel's light alone, no shine, sheen or light through (slate grout, 11-29).
+    if debug == 17u || debug == 18u {
+        return vec4(select(albedo.rgb * dot(light, vec3(0.2126, 0.7152, 0.0722)), albedo.rgb * light, debug == 18u), lit.a);
     }
     if debug == 15u || debug == 16u {
         let filtered = max(screen_shade_at(in.rel, true), 0.0);
@@ -1488,6 +1410,16 @@ fn pom_uv(in: VOut, du: vec2<f32>, dv: vec2<f32>) -> vec2<f32> {
         }
         POM_SUN = mix(lit, 1.0, fade);
     }
+    // Deep texels out of the sun (`base:mat_pom_deep`), as Bliss's grout: its POM writes the hit's depth
+    // (all_solid.fsh, gl_FragDepth) and its shadow lookup pushes the point out by its normal offset,
+    // max(distance / 128, 0.05) blocks (Shadows.glsl, method only), so a texel deeper under the face than
+    // that falls in the face's own shadow: black grout, lit tile tops, darker lower bevels, near the eye
+    // only. Here the same depth test smoothly (no acne: Ronald's "match without" the blotch). Its sun's
+    // highlight goes too (`sun_shadow` carries `POM_SUN`). The slate's tan grout, sl5 11-29.
+    if cos_l > 0.0 && fantasy_opt(OPT_MAT_POM_DEEP) > 0.5 {
+        let b = max(in.dist / 128.0, 0.05);
+        POM_SUN *= 1.0 - smoothstep(b * 0.6, b * 0.95, f_hit * depth);
+    }
     return uv;
 }
 
@@ -1545,6 +1477,8 @@ fn mat_fresnel(f0: vec3<f32>, cos_v: f32) -> vec3<f32> {
 // (`post/reflect.wgsl`) mirror what's nearby on top (`mirror_alpha`). A metal reflects in its own
 // colour (its albedo as F0, as NVIDIA's RTX mod does): with LabPBR's copper F0 and a bright sky,
 // the hall's copper columns came out pale lavender like glass (PC rsb_hall_rt0, 11-06).
+// What of the lit colour `mat_shine`'s mirror leaves (1 where it only adds; Bliss's rule replaces).
+var<private> MAT_SKY_KEEP: vec3<f32> = vec3(1.0);
 fn mat_shine(in: VOut, m_in: Mat, n: vec3<f32>, albedo: vec3<f32>, light: vec3<f32>) -> vec3<f32> {
     var m = m_in;
     if m.metal > 0.5 {
@@ -1565,9 +1499,44 @@ fn mat_shine(in: VOut, m_in: Mat, n: vec3<f32>, albedo: vec3<f32>, light: vec3<f
     var out = vec3(0.0);
     if ndl > 0.0 && scene.sun.w > 0.0 {
         let sun = palette().sun * light_strength() * sun_shadow(in, n);
-        out = min(d * vis, 60.0) * f * ndl * sun;
+        if look_opt(OPT_MAT_SUN_BLISS, 1.0) < 1.5 {
+            // Bliss's sun on a mapped texel (`base:mat_sun_bliss` 1, default; specular.glsl's GGX and
+            // LIGHTSOURCE_REFLECTION, composite1's call, method only): r = (1 - smoothness)^2 as ours, then
+            // alpha^2 = r^2.5, its Schlick by exp2, visibility 1 / (LH^2 (1 - r^2.5 / 4) + r^2.5 / 4), on the
+            // sun x shadow x n.l with the GGX's own n.l, x Sun_specular_Strength 10. As made (2): Smith's
+            // visibility, alpha^2 = r^2, no x 10: the slate's bevels missed Bliss's sun glints (sl, 11-28).
+            let ab = max(pow(m.rough, 2.5), 1e-4);
+            let db = ndh * ndh * (ab - 1.0) + 1.0;
+            let lh = clamp(dot(l, h), 0.0, 1.0);
+            let fb = m.f0 + (vec3(1.0) - m.f0) * exp2((-5.55473 * lh - 6.98316) * lh);
+            let k2 = 0.25 * ab;
+            out = ab / (3.14159265 * db * db) / (lh * lh * (1.0 - k2) + k2) * fb * ndl * ndl * sun * 10.0;
+        } else {
+            out = min(d * vis, 60.0) * f * ndl * sun;
+        }
     }
     let r = reflect(-v, n);
+    MAT_SKY_KEEP = vec3(1.0);
+    // Bliss's rule (`base:mat_sky_bliss` 1, default; bliss_source_diff row 3, 11-28; specular.glsl's
+    // DoSpecularReflections, method only): a texel mirrors the sky only if F0 (1 - 1.3 r) > 0.01
+    // (rough slate never does), it sees the sky with its clouds at the mirror direction (not the zenith),
+    // gated by the sky light (L - 0.8) x 7, and that mirror takes the place of the diffuse by
+    // F0 + (1 - F0) Fresnel rather than adding to it. As made (2) every texel added at least 15 % x
+    // Fresnel of the zenith's blue: sunlit slate's walls and bevels went cyan.
+    if look_opt(OPT_MAT_SKY_BLISS, 1.0) < 1.5 {
+        let gate = clamp((in.light.x - 0.8) * 7.0, 0.0, 1.0);
+        if gate > 0.0 && luma(m.f0) * (1.0 - m.rough * 1.3) > 0.01 {
+            var refl = sky_map_at(r);
+            if scene.rt.w > 0.5 && m.rough < 0.5 && !pt_takes(in) {
+                refl = mix(traced_view(in.rel + n * 0.01, r, m.rough * 6.0, 0.01 + m.rough * 0.5, in.clip.xy), refl, smoothstep(0.1, 0.5, m.rough));
+            }
+            let horizon_b = smoothstep(-0.05, 0.3, dot(r, normalize(in.normal)));
+            let k = gate * horizon_b * mat_fresnel(m.f0, ndv);
+            MAT_SKY_KEEP = 1.0 - k;
+            out += refl * k;
+        }
+        return out;
+    }
     let sky_seen = mix(sky_color(r), sky_color(vec3(0.0, 1.0, 0.0)), clamp(m.rough * 2.0, 0.0, 1.0));
     let open = smoothstep(0.8, 1.0, in.light.x);
     var sky = mix(light * 0.5, sky_seen, open * open);
@@ -3096,6 +3065,64 @@ fn vs_forest(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -
     return out;
 }
 
+// chiacraft (lod-ab, 11-28): the distant trees into the far shadow map (`core:shadow_far_trees`,
+// the engine's `forest_shadow_pipe`): each tree's quad turned to the sun, its picture the view
+// from the sun's side and height, moved back to the tree's far side so its own crown stays in the
+// sun while the floor behind it and the trees past it take its shade.
+@vertex
+fn vs_forest_shadow(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> VOut {
+    let f = (vi / 4u) * 4u;
+    let xz = records[f];
+    let y = records[f + 1u];
+    let radius = bitcast<f32>(records[f + 2u]);
+    let data = u32(origins[ii].w);
+    let scale = exp2(f32((data >> LOD_DRAW_SCALE_SHIFT) & LOD_DRAW_SCALE_MASK));
+    let half = vec3(radius, f32(y >> 16u) * 0.5, radius);
+    let center = vec3(f32(xz & 65535u) * scale, f32(i32(y << 16u) >> 16u) + half.y - 0.125, f32(xz >> 16u) * scale);
+    let rel = finish(center, vec4<i32>(origins[ii].xyz, 0)).xyz;
+    let normal = light_dir();
+    let yaw = atan2(normal.x, select(1.0, normal.z, dot(normal.xz, normal.xz) > 1e-12));
+    let right = vec3(cos(yaw), 0.0, -sin(yaw));
+    let up = cross(normal, right);
+    let corner = array<vec2<f32>, 4>(vec2(-1.0, -1.0), vec2(1.0, -1.0), vec2(1.0, 1.0), vec2(-1.0, 1.0))[vi % 4u];
+    let offset = (right * corner.x + up * corner.y) * sqrt(3.0) * half - normal * radius;
+    var out: VOut;
+    out.rel = rel + offset;
+    out.clip = scene.view_proj * vec4(out.rel, 1.0);
+    out.uv = corner * vec2(0.5, -0.5) + 0.5;
+    out.layer = records[f + 3u];
+    out.pos = vec3<f32>((origins[ii].xyz + g.cam_cube.xyz) * 16) + center + offset;
+    out.dist = length(out.rel);
+    out.normal = normal;
+    out.ao = 1.0;
+    out.light = vec4(1.0, 0.0, 0.0, 0.0);
+    out.color = vec3(1.0);
+    out.tint = vec3(1.0);
+    out.glow = 0xffffffffu;
+    let pi = 3.14159265;
+    out.blend = fract(yaw / (2.0 * pi) + 1.0) * f32(FOREST_VIEWS);
+    out.size = (asin(clamp(normal.y, -1.0, 1.0)) / pi + 0.5) * f32(FOREST_ELEVATIONS - 1u);
+    out.kind = vec4(TINT_FOLIAGE, 1u, (data & LOD_DRAW_FADE_MASK) + 1u, 0u);
+    return out;
+}
+
+// Its picture's coverage as `fs_forest` tests it (the nearest view, its mip by the texels a map
+// texel covers); where cubes stand, theirs cast instead.
+@fragment
+fn fs_forest_shadow(in: VOut) {
+    if lod_faded(in) || lod_shown(in.pos, 0u) {
+        discard;
+    }
+    let du = dpdx(in.uv);
+    let dv = dpdy(in.uv);
+    let footprint = max(length(du), length(dv)) * f32(FOREST_FRAME);
+    let level = clamp(log2(max(1.0, footprint)), 0.0, log2(f32(FOREST_FRAME)));
+    let frame = vec2(u32(round(in.blend)) % FOREST_VIEWS, min(u32(round(in.size)), FOREST_ELEVATIONS - 1u));
+    if forest_view(in.layer, in.uv, frame, level).a < 0.32 {
+        discard;
+    }
+}
+
 fn forest_view(layer: u32, local: vec2<f32>, frame: vec2<u32>, level: f32) -> vec4<f32> {
     let edge = 0.5 * exp2(ceil(level)) / f32(FOREST_FRAME);
     let uv = (vec2<f32>(frame) + clamp(local, vec2(edge), vec2(1.0 - edge))) / vec2(f32(FOREST_VIEWS), f32(FOREST_ELEVATIONS));
@@ -3137,9 +3164,12 @@ fn fs_forest(in_forest: VOut) -> @location(0) vec4<f32> {
         discard;
     }
     // Its picture already holds its tint and its own shade (`client::lod::forest`): lit as the far
-    // tiles' crowns are, with no texture of its own to lay on.
+    // tiles' crowns are, with no texture of its own to lay on. With their crown flag (`in.kind.w` 1):
+    // the leaves' extra sun on lit faces and the sun and sky through them (`far_crown_sss`), as near
+    // leaf cubes take theirs (`LEAF_CUBE`); without it they had only the plants' light through and
+    // stood a darker olive than the near crowns beside them (pk2, lod-ab 11-28).
     var in = in_forest;
-    in.kind = vec4(TINT_FOLIAGE, 1u, 0u, 0u);
+    in.kind = vec4(TINT_FOLIAGE, 1u, 0u, 1u);
     in.layer = 0u;
     in.size = 1.0;
     in.blend = 0.0;

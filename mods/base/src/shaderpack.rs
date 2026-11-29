@@ -4,9 +4,12 @@
 //! stays chosen. Each file goes out with `look.wgsl` in front:
 //! the colors of the day, the sky, the light and the grade the files share.
 //!
-//! It waits for the join: turning a pack on in the first frames, before the server let the player
-//! in, hung the GPU (an NVIDIA Xid 109; on an Apple M3 Max the whole machine restarted), and the
-//! engine now holds such a reload back too. Checked on an RTX 5090 and an M3 Max (2026-11-04).
+//! It is turned on at the first frame, on the title or while a world opens: the engine makes the
+//! reload before the world's client is made, or holds it back to the join once the client is
+//! there (a reload in those frames hung the GPU: an NVIDIA Xid 109, on an Apple M3 Max the whole
+//! machine restarted, 2026-11-04), and compiles the pack's world shader behind before the world
+//! opens. Turned on after the join (until 11-29), a first start on a Mac compiled it cold on the
+//! main thread for minutes: the menu stood on screen with the player already in the world.
 
 use std::path::Path;
 use std::sync::Once;
@@ -154,12 +157,9 @@ pub fn register_shafts(r: &mut Registry) {
 
 pub fn register(r: &mut Registry) {
     static ONCE: Once = Once::new();
-    // After the join: a reload before it hung the GPU (the engine now holds one back itself).
-    r.client_frame(|c| {
-        if c.state().flags & weft_sdk::client::client_flags::JOINED != 0 {
-            ONCE.call_once(|| install(c));
-        }
-    });
+    // At the first frame, before any world's client: the engine holds a reload back itself where
+    // it would be unsafe, and the world shader is compiled before the world opens (module doc).
+    r.client_frame(|c| ONCE.call_once(|| install(c)));
 }
 
 /// Brings the folder up to date with this build, and turns it on when no pack is chosen: at every

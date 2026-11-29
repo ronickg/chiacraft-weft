@@ -1223,8 +1223,8 @@ impl Server {
                 })
                 .collect()
         });
-        let Some(s) = &self.storage else { return };
-        let Some(mut s) = s.try_lock() else { return };
+        let Some(storage) = self.storage.clone() else { return };
+        let Some(mut s) = storage.try_lock() else { return };
         if let Some(keep) = keep {
             for dim in 0..s.lod.len() as u32 {
                 let centers: Vec<(glam::IVec2, i32)> = keep
@@ -1245,13 +1245,32 @@ impl Server {
                 let dim = dim as u32;
                 tops.finish_checks(c, dim, seed);
                 let all = tops.finish_rebuild(c, dim, seed);
-                let cols = if all { tops.columns.values().cloned().collect() } else { tops.take_changed() };
+                // A whole list is sent below in parts, straight from the columns.
+                let cols = if all { Vec::new() } else { tops.take_changed() };
                 (dim, all, cols)
             })
             .filter(|(_, all, cols)| *all || !cols.is_empty())
             .collect();
-        drop(s);
         for (dim, all, cols) in changed {
+            if all {
+                // chiacraft (lod-ab, 11-28): the whole list in parts of `LOD_PART` columns, each
+                // sent as it is copied, with the lock held. Copied whole first, the 411,610-chunk
+                // import's 105 million columns asked for one 7.6 GB block and the game died (g3c).
+                let tops = &s.lod[dim as usize];
+                let mut sent = 0usize;
+                let mut part = Vec::with_capacity(LOD_PART.min(tops.columns.len()));
+                for col in tops.columns.values() {
+                    part.push(col.clone());
+                    if part.len() == LOD_PART {
+                        self.send_lod_part(dim, sent == 0, std::mem::take(&mut part));
+                        sent += 1;
+                    }
+                }
+                if !part.is_empty() || sent == 0 {
+                    self.send_lod_part(dim, sent == 0, part);
+                }
+                continue;
+            }
             let cols = lod_columns(cols.iter());
             for p in self
                 .players
@@ -1259,8 +1278,22 @@ impl Server {
                 .filter(|p| p.streams_world() && p.dim == dim)
             {
                 p.conn
-                    .send(ToClient::LodColumns { dim, all, cols: cols.clone() });
+                    .send(ToClient::LodColumns { dim, all, part: false, cols: cols.clone() });
             }
+        }
+        drop(s);
+    }
+
+    /// One part of a dimension's whole list of saved far columns (`send_lod_changes`), to the
+    /// players there: the first replaces what they have, the others add to it.
+    fn send_lod_part(&mut self, dim: u32, first: bool, cols: Vec<lod_tops::LodColumn>) {
+        for p in self
+            .players
+            .iter_mut()
+            .filter(|p| p.streams_world() && p.dim == dim)
+        {
+            p.conn
+                .send(ToClient::LodColumns { dim, all: first, part: !first, cols: cols.clone() });
         }
     }
 
@@ -1861,14 +1894,18 @@ fn near_chunk(pos: DVec3) -> glam::IVec2 {
 /// replaces what the client had); upstream built one message of every column.
 fn lod_region_messages(dim: u32, regions: Vec<Vec<lod_tops::LodColumn>>) -> Vec<ToClient> {
     if regions.is_empty() {
-        return vec![ToClient::LodColumns { dim, all: true, cols: Vec::new() }];
+        return vec![ToClient::LodColumns { dim, all: true, part: false, cols: Vec::new() }];
     }
     regions
         .into_iter()
         .enumerate()
-        .map(|(i, cols)| ToClient::LodColumns { dim, all: i == 0, cols })
+        .map(|(i, cols)| ToClient::LodColumns { dim, all: i == 0, part: i > 0, cols })
         .collect()
 }
+
+/// chiacraft (lod-ab, 11-28): the saved far columns a part of a whole list holds
+/// (`send_lod_changes`): about 72 MB of them.
+const LOD_PART: usize = 1 << 20;
 
 /// The saved far columns as sent (`ToClient::LodColumns`).
 fn lod_columns<'a>(cols: impl Iterator<Item = &'a lod_tops::LodColumn>) -> Vec<lod_tops::LodColumn> {

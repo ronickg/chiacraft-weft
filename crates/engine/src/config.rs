@@ -677,6 +677,12 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
         // measurable cost, more far hills and crowns shadowed: Far view, 11-05) and 400 without
         // (today's look as made); a number sets it (`client::prepare_shadows`).
         number("core:shadow_far", ck::INT, 0.0, 0.0, 2400.0, 100.0),
+        // chiacraft (lod-ab, 11-28): distant trees (the forest impostors) cast into the far map too,
+        // each turned to the sun, and a pack past its shadows' reach reads that map
+        // (`scene.shadow_far.z` 2): the floor between far trees in their shade, as the near
+        // trees' is. On (11-29, pk15: 0.25 ms at the 5090's pk2n poses, the GPU alone); 0 casts
+        // only the far land, as made.
+        number("core:shadow_far_trees", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
         // Sun and moon shadows traced through the scene instead of the shadow maps, on a GPU with
         // ray queries (Vulkan's; not the Mac or phones): ultra, off unless chosen.
         // 2: their soft edges from more rays a pixel (with TAA; about three times the cost).

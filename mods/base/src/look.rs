@@ -323,13 +323,50 @@ pub static LOOK_ATM_BG: Config<f32> = Config::named("look_atm_bg");
 /// made: a measuring pin (ccap3, 11-28).
 pub static LOOK_GROUND_SKY: Config<f32> = Config::named("look_ground_sky");
 /// The clouds' B noise fractal as Bliss's texture (`bc_bf`): 1 as made, 2 one octave (before). Its
-/// slot was `look_atm_steps`'s (as, 11-28: Bliss's 10 / 4 steps kept).
+/// slot was `look_atm_steps`'s (as, 11-28: Bliss's 10 / 4 steps kept). Since 11-29 the fine erosion
+/// is 3 octaves (`bc_r3f`) at 1, 3 and 4 (one octave drew ring loops on thin edges); 0 the one
+/// octave erosion as before, for A/Bs. 5: those octaves fine in x and z only, y kept (Bliss's grain has no
+/// vertical detail under its slices' spacing; cloud edges, 11-29).
 pub static LOOK_CLOUD_FBM: Config<f32> = Config::named("look_cloud_fbm");
 /// The sky's march as Bliss's code runs it (`atm_bliss`): 1 as made, 2 ours before (hz, 11-28).
 pub static LOOK_ATM_BLISS: Config<f32> = Config::named("look_atm_bliss");
 /// The land's sun through Bliss's sunColor march, its steps' air at their start: 1 as made, 2 the
 /// midpoint (ours before).
 pub static LOOK_LAND_SUN_AT: Config<f32> = Config::named("look_land_sun_at");
+/// The dither's pixel for the air, the mist's banks and the soft shadows: 1 (as made) the world's own pixel, as Bliss's; 2
+/// a virtual 2048 x 1152 grid, as before (on 1920 x 1080 it left a 15 px lattice in the noon sky; Bliss parity 11-28).
+pub static LOOK_FOG_PX: Config<f32> = Config::named("look_fog_px");
+/// Row 2 of the Bliss source diff (the noon disc's edge, 11-28), 1 Bliss (default), 2 as made:
+/// the faint-cover cut (no cloud under 0.4 % opacity) and where the fog's march ends on a cloud pixel
+/// (Bliss: behind the cloud, at the sky's end or the land; as made: at the cloud).
+pub static LOOK_CLOUD_CUT: Config<f32> = Config::named("look_cloud_cut");
+pub static LOOK_FOG_CLOUD_SPAN: Config<f32> = Config::named("look_fog_cloud_span");
+/// Row 3 (sunlit slate's cyan, 11-28), 1 Bliss (default), 2 as made: the material's sky mirror by Bliss's rule
+/// (only F0 (1 - 1.3 r) > 0.01, the sky map at the mirror direction, replacing the diffuse) or ours (always, the zenith, added).
+pub static MAT_SKY_BLISS: Config<f32> = Config::named("mat_sky_bliss");
+/// Section 5 of the Bliss source diff (11-28): the clouds' clock, 1 Bliss's (time of day + (day mod 100) x 24000,
+/// default) or 2 as made (the shaders' whole tick count); and the day it reads, 0 the world's own or d + 1 for day d.
+pub static LOOK_CLOUD_CLOCK: Config<f32> = Config::named("look_cloud_clock");
+pub static LOOK_CLOUD_DAY: Config<f32> = Config::named("look_cloud_day");
+/// Section 6 (11-28): the cloudy fog's banks fixed in the world as Bliss's (1, default) or drifting with the wind (2, as made).
+pub static LOOK_FOG_STILL: Config<f32> = Config::named("look_fog_still");
+/// Section 6 (11-28): Bliss's finish order, the sharpening before the saturation (1, default) or after it (2, as made).
+pub static LOOK_SHARPEN_FIRST: Config<f32> = Config::named("look_sharpen_first");
+/// Test tooling (Ronald, 11-28: "Yes, test only"): 1 reads Bliss's own noise texture where its clouds and
+/// cloudy fog sample it, when a comparison run passes `--bliss-noise <png>` (a local reference copy, never in
+/// git or shipped). Off (0) by default. 2 the cumulus erosion alone from it, 3 the cumulus coverage alone
+/// (the cloud edge split, 11-29).
+pub static LOOK_BLISS_NOISE: Config<f32> = Config::named("look_bliss_noise");
+/// The sun's highlight on a mapped texel (the Bliss slate pair, sl 11-28): 1 Bliss's lobe (specular.glsl's GGX
+/// x Sun_specular_Strength 10, alpha^2 = r^2.5; default), 2 as made (Smith's visibility, alpha^2 = r^2, no x 10).
+pub static MAT_SUN_BLISS: Config<f32> = Config::named("mat_sun_bliss");
+/// Layer 0's small cloud field: 1 as made (one octave), 2 with fine octaves (`bc_rf`, cm 11-28, measuring).
+pub static LOOK_CLOUD_SMALL: Config<f32> = Config::named("look_cloud_small");
+/// Parallax's deep texels out of the sun (the slate grout, sl5 11-29): Bliss's POM writes the displaced depth
+/// and its shadow map's normal offset (max(distance / 128, 0.05) blocks) puts texels deeper than that offset
+/// into the face's own shadow, so its grout is black and its tiles lit. 1 that cut, smooth (no acne), 0 off
+/// (every texel in the face's sun, as before; the default until a run has shown the cut).
+pub static MAT_POM_DEEP: Config<f32> = Config::named("mat_pom_deep");
 /// The engine's map of the ground's height (`client::ground_map`), which the banks lie on: on with
 /// them (`register`'s frame hook keeps it so, however the banks were set).
 static GROUND_MAP: Config<bool> = Config::named("core:ground_map");
@@ -352,6 +389,8 @@ pub static LOOK_MIST_CLOCK: Config<f32> = Config::named("look_mist_clock");
 pub static MAT_NORMALS: Config<f32> = Config::named("mat_normals");
 pub static MAT_SPECULAR: Config<f32> = Config::named("mat_specular");
 pub static MAT_POM: Config<f32> = Config::named("mat_pom");
+/// Down to 0.1 since 11-28: the Bliss reference runs with POM_DEPTH 0.05 (Ronald's settings), a 20th of a
+/// block, which is 0.2 here (sl2: our slate tiles stood out as deep steps where Bliss's read as bevels).
 pub static MAT_POM_DEPTH: Config<f32> = Config::named("mat_pom_depth");
 /// The maps at the path tracer's bounce and reflection hits too (RTX parity, 11-27), and the
 /// textures' own subsurface (LabPBR `_s` blue over 64: Remix's leaves, grass, ice).
@@ -411,10 +450,12 @@ pub fn set_bliss_match(on: bool) {
 }
 
 /// The pack's `options` line: the settings in the order `look.wgsl` reads them.
+// Slots from 117 (Manager, 11-28, so two branches never take the same one): RTX parity 117-119 and 140-159, Bliss parity
+// 120-139. A `base:reserved_*` name holds a slot another branch fills on its merge (no such setting: it reads 0).
 pub const OPTIONS: &str = "base:look_exposure, base:look_sun, base:look_sun_warmth, base:look_fill, base:look_fill_cool, \
 base:look_contrast, base:look_saturation, base:look_shade, base:look_haze, base:look_fog, base:night_light, base:night_moon, \
 base:look_canopy, base:look_shafts, core:view_distance, base:look_storybook, base:fx_night_sky, base:fx_shooting_stars, \
-base:moon_size, base:fx_glow, base:fx_biome_air, base:fx_sparkle, base:look_curve, base:look_bloom, base:look_auto_exposure, base:look_sky_light, base:look_foliage_test, base:look_white, base:look_ao_test, base:look_sharpen, base:look_leaf_sun, base:look_leaf_holes, base:look_leaf_light, base:look_debug, base:look_sky_hue, base:look_exposure_abs, base:look_split_warm, base:look_evening_mist, base:look_bloom_add, base:look_cirrus_off, base:look_glare, base:look_ao_power, base:look_water_absorb, base:look_water_foam, base:look_water_mirror, base:look_twilight, base:look_water_body, base:look_low_air, base:look_haze_sun, base:look_sun_glow, base:look_evening_away, base:look_mist_tint, base:look_low_sun_keep, base:look_evening_shade, base:look_air_fade, base:look_glow_fill, base:look_mist_dawn_tint, base:look_mist_domes, base:look_horizon_lift, base:look_sun_disc, base:look_dawn_sky, base:look_bank_dense, base:look_bank_sun, base:look_bank_shade, base:look_shadow_reach, base:look_bank_fall, base:look_bank_edge, base:look_bank_top, base:look_mist_steps, base:look_sky_lobe, base:look_chain, base:look_sky_phys, base:look_fog_one, base:look_chain_night, base:look_weather, base:look_rain_dark, base:look_rain_mirror, base:look_cave_fog, base:look_remix_grade, base:look_pcss, base:look_contact_sun, base:look_ssao, base:look_remix_units, base:look_pt_glow, base:look_pt_lamp_hue, base:look_pt_glow_remix, base:look_pt_glow_sat, base:look_pt_metal_diffuse, base:look_pt_lamp_air, base:look_remix_sun, base:mat_normals, base:mat_specular, base:mat_pom, base:mat_pom_depth, base:mat_pt_maps, base:mat_sss, base:mat_pom_sharp, base:look_exposure_fixed, base:look_air_sky, base:look_cloud_l1, base:look_cloud_l0, base:look_cloud_l1_density, base:look_air_haze, base:look_fog_amt, base:look_fog_sky, base:look_atm_multi, base:look_atm_bg, base:look_ground_sky, base:look_cloud_fbm, base:look_atm_bliss, base:look_land_sun_at, base:look_pt_glow_level, base:look_pt_cache_frames, base:look_pt_bounces, base:look_remix_local_px, base:look_pt_glow_cell, base:look_pt_sky_seen";
+base:moon_size, base:fx_glow, base:fx_biome_air, base:fx_sparkle, base:look_curve, base:look_bloom, base:look_auto_exposure, base:look_sky_light, base:look_foliage_test, base:look_white, base:look_ao_test, base:look_sharpen, base:look_leaf_sun, base:look_leaf_holes, base:look_leaf_light, base:look_debug, base:look_sky_hue, base:look_exposure_abs, base:look_split_warm, base:look_evening_mist, base:look_bloom_add, base:look_cirrus_off, base:look_glare, base:look_ao_power, base:look_water_absorb, base:look_water_foam, base:look_water_mirror, base:look_twilight, base:look_water_body, base:look_low_air, base:look_haze_sun, base:look_sun_glow, base:look_evening_away, base:look_mist_tint, base:look_low_sun_keep, base:look_evening_shade, base:look_air_fade, base:look_glow_fill, base:look_mist_dawn_tint, base:look_mist_domes, base:look_horizon_lift, base:look_sun_disc, base:look_dawn_sky, base:look_bank_dense, base:look_bank_sun, base:look_bank_shade, base:look_shadow_reach, base:look_bank_fall, base:look_bank_edge, base:look_bank_top, base:look_mist_steps, base:look_sky_lobe, base:look_chain, base:look_sky_phys, base:look_fog_one, base:look_chain_night, base:look_weather, base:look_rain_dark, base:look_rain_mirror, base:look_cave_fog, base:look_remix_grade, base:look_pcss, base:look_contact_sun, base:look_ssao, base:look_remix_units, base:look_pt_glow, base:look_pt_lamp_hue, base:look_pt_glow_remix, base:look_pt_glow_sat, base:look_pt_metal_diffuse, base:look_pt_lamp_air, base:look_remix_sun, base:mat_normals, base:mat_specular, base:mat_pom, base:mat_pom_depth, base:mat_pt_maps, base:mat_sss, base:mat_pom_sharp, base:look_exposure_fixed, base:look_air_sky, base:look_cloud_l1, base:look_cloud_l0, base:look_cloud_l1_density, base:look_air_haze, base:look_fog_amt, base:look_fog_sky, base:look_atm_multi, base:look_atm_bg, base:look_ground_sky, base:look_cloud_fbm, base:look_atm_bliss, base:look_land_sun_at, base:look_pt_glow_level, base:look_pt_cache_frames, base:look_pt_bounces, base:look_remix_local_px, base:look_pt_glow_cell, base:look_pt_sky_seen, base:reserved_rtx_117, base:reserved_rtx_118, base:reserved_rtx_119, base:look_fog_px, base:look_cloud_cut, base:look_fog_cloud_span, base:mat_sky_bliss, base:look_cloud_clock, base:look_cloud_day, base:look_fog_still, base:look_sharpen_first, base:look_bliss_noise, base:mat_sun_bliss, base:look_cloud_small, base:mat_pom_deep";
 
 /// How many settings `OPTIONS` names (its commas plus one).
 pub const OPTION_COUNT: usize = {
@@ -582,15 +623,27 @@ pub fn register(r: &mut Registry) {
     crate::developer::page(r.config(&LOOK_ATM_MULTI).float(1.0, 0.0, 200.0));
     crate::developer::page(r.config(&LOOK_ATM_BG).float(1.0, 0.0, 200.0));
     crate::developer::page(r.config(&LOOK_GROUND_SKY).float(1.0, 0.0, 20.0));
-    crate::developer::page(r.config(&LOOK_CLOUD_FBM).float(1.0, 0.0, 4.0));
+    crate::developer::page(r.config(&LOOK_CLOUD_FBM).float(1.0, 0.0, 5.0));
     crate::developer::page(r.config(&LOOK_ATM_BLISS).float(1.0, 0.0, 2.0));
     crate::developer::page(r.config(&LOOK_LAND_SUN_AT).float(1.0, 0.0, 2.0));
+    crate::developer::page(r.config(&LOOK_FOG_PX).float(1.0, 0.0, 2.0));
+    crate::developer::page(r.config(&LOOK_CLOUD_CUT).float(1.0, 0.0, 2.0));
+    crate::developer::page(r.config(&LOOK_FOG_CLOUD_SPAN).float(1.0, 0.0, 2.0));
+    crate::developer::page(r.config(&MAT_SKY_BLISS).float(1.0, 0.0, 2.0));
+    crate::developer::page(r.config(&LOOK_CLOUD_CLOCK).float(1.0, 0.0, 2.0));
+    crate::developer::page(r.config(&LOOK_CLOUD_DAY).float(0.0, 0.0, 101.0));
+    crate::developer::page(r.config(&LOOK_FOG_STILL).float(1.0, 0.0, 2.0));
+    crate::developer::page(r.config(&LOOK_SHARPEN_FIRST).float(1.0, 0.0, 2.0));
+    crate::developer::page(r.config(&LOOK_BLISS_NOISE).float(0.0, 0.0, 3.0));
+    crate::developer::page(r.config(&MAT_SUN_BLISS).float(1.0, 0.0, 2.0));
+    crate::developer::page(r.config(&LOOK_CLOUD_SMALL).float(1.0, 0.0, 2.0));
+    crate::developer::page(r.config(&MAT_POM_DEEP).float(0.0, 0.0, 1.0));
     crate::developer::page(r.config(&LOOK_MIST_CLOCK).float(0.0, 0.0, 3.0));
     crate::developer::page(r.config(&LOOK_BLISS).bool(true));
     crate::developer::page(r.config(&MAT_NORMALS).float(1.0, 0.0, 1.0));
     crate::developer::page(r.config(&MAT_SPECULAR).float(1.0, 0.0, 1.0));
     crate::developer::page(r.config(&MAT_POM).float(2.0, 0.0, 3.0));
-    crate::developer::page(r.config(&MAT_POM_DEPTH).float(1.0, 0.25, 2.0));
+    crate::developer::page(r.config(&MAT_POM_DEPTH).float(1.0, 0.1, 2.0));
     crate::developer::page(r.config(&MAT_PT_MAPS).float(1.0, 0.0, 1.0));
     crate::developer::page(r.config(&MAT_SSS).float(1.0, 0.0, 1.0));
     crate::developer::page(r.config(&MAT_POM_SHARP).float(1.0, 0.0, 2.0));

@@ -4,7 +4,7 @@ Written by `notes/overview/build.py` from `notes/overview/pieces.json`; edit tha
 
 **The goal.** Players open their own worlds, find other people's without any central service, link them with portals and walk between them; missing mods download on the way; identity and achievements live on Chia. The game in those worlds: survival in the Valheim spirit with real temperatures and seasons, and animals to tame, breed and raise, from real facts.
 
-■ built and seen working: 90 · ◧ partly built: 77 · □ not built yet: 10 · ◌ planned for later: 5
+■ built and seen working: 91 · ◧ partly built: 77 · □ not built yet: 10 · ◌ planned for later: 5
 
 ## Core next
 
@@ -33,7 +33,7 @@ What's missing that the rest leans on (marked `core` in the data).
 
 ## Engine
 
-Weft, the voxel engine we forked: world, rendering, interface, modding. We change it only where our goals need it. 8 of 11 parts built.
+Weft, the voxel engine we forked: world, rendering, interface, modding. We change it only where our goals need it. 9 of 12 parts built.
 
 | | Part | Notes |
 |---|---|---|
@@ -48,6 +48,7 @@ Weft, the voxel engine we forked: world, rendering, interface, modding. We chang
 | ◧ | Blocks that stand in water | Ours, generic (2026-11-04): `.holds_liquid(&WATER)` makes a block's states stand in still water (kelp, seagrass, waterlogged slabs). The cell is a source of it for flow, swimming, drowning, light, fog, rain, drips, fish and #water supports; breaking, pistons, fills and mods' set leave the water; placing fills a dry twin, buckets drain it. Unit tests in server/liquid.rs, testkit held_water_*; testmod's waterweed and sea slab. Waiting: Tester's runs. Used by base's kelp and seagrass (Plants by the place). Code: `crates/engine/src/server/liquid.rs`, `crates/engine/src/content.rs`, `crates/engine/src/client/mesher.rs`, `mods/testkit/src/tests/held.rs`. Docs: `docs/modding.md`, `docs/worldgen.md`. |
 | ◧ | Sound: handles, loops, a voice cap | Built on claude/sound-engine (2026-11-04), not yet heard in a run: a client starts a sound with a handle, loops it, eases its volume, pitch, place and a low-pass, and fades it out; at most 64 at once by priority, per-event caps, round robin; files read off the frame's thread, large ones streamed, broken or too large ones play nothing. /sounds lists what plays. Next: room reverb and occlusion per sound, music rules, footstep pieces (reports/sound.md E5-E8). Code: `crates/engine/src/audio.rs`, `crates/sdk/src/effects.rs`. Docs: `docs/modding.md`, `reports/sound.md`. |
 | ◧ | Android | First milestone (2026-11-05, branch claude/android-port-3dedde): tools/release/android.sh builds an APK without Gradle (cargo-ndk; arm64-v8a for phones, x86_64 for the emulator), crates/android is the NativeActivity's library. On the PC's emulator (Android 15, RTX 5090 through gfxstream): title screen, a world with the shader pack, on-screen touch controls (stick, look by drag, jump, sneak, hit, use, inventory, chat, drop, pause, hotbar taps), pause and resume, the back button. On Ronald's Pixel 10 (11-06): same-picture speed-ups (far land without discard, leaves in two passes, a calm world shader: vista 13 -> 31 fps, forest 18 -> 34 at Medium, half scale), an opt-in Phone preset, and an opt-in upscaler for render scale under 100% (`core:upscaler`: FSR 1 EASU or Snapdragon GSR 1). Not yet: a temporal upscaler (GSR 2 or Arm ASR, on the Temporal AA session's jitter and motion), a full touch UI (dragging stacks, text input), controllers, sound checked. Code: `crates/android`, `crates/engine/src/touch.rs`, `tools/release/android.sh`. Docs: `notes/ANDROID.md`. |
+| ■ | Distant terrain (far land) | Ticked off for now (Ronald, 11-28: "if it looks good for now we can tick off distant terain"; the bar was as good as Bliss + Distant Horizons by eye at the standard poses, close enough, no per-block colour matching). Upstream Weft's far tiles out to the far view, with ours on top: saved far columns from the world's own cubes (biomes saved by name, world ids in biomes.txt), far forest impostors from seven elevations with alpha-tested mips that keep their coverage, lit as far crowns; the pack's own far water, far tiles and forest passes; far tints by biome. Minecraft worlds import whole for comparisons (test only): far runs written and far columns sent in parts so a 411,610-chunk world loads (lod-write-batches). A setting, off as made: far tree shadows (core:shadow_far_trees, Video > Extra), the far trees casting into the far shadow map past the near shadows' reach. Not yet: a speed and memory scorecard against Distant Horizons (not needed for now, Ronald 11-28), the import's own peak memory (about 44 GB per 208k chunks). Code: `crates/engine/src/client/lod.rs`, `crates/engine/src/client/lod`, `crates/engine/src/server/lod_tops.rs`, `crates/engine/src/chiacraft/mc_import.rs`, `mods/base/shaderpack/world.wgsl`. Docs: `docs/worldgen.md`, `notes/ENGINE_CHANGES.md`. |
 
 Code: `crates/engine`, `crates/render`, `crates/sdk`, `crates/abi`, `crates/noise`, `crates/app`. Docs: `README.md`, `docs/architecture.html`, `docs/modding.md`.
 

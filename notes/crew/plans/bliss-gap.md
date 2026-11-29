@@ -1221,9 +1221,191 @@ Leads from m1, after a look in the region files:
       **light**, not their cover. No 128-wide or 15-px screen target found in the pack or engine yet (the froxels are 8 / 4 px,
       bloom mips 120 wide, the sky view and sky map are direction panoramas). Next: one debug run, clouds on at noon, each
       layer alone with its light split (sun / sky / bounce), to find the term carrying it.
+    - **nd (11-28, build 3bf596132): corrected.** The lattice has the same strength (15 px fold amplitude 1.06-1.15) in every
+      shot: as made, clouds lit by the sun alone (24) or the sky alone (25), the altostratus hidden (27), each cumulus layer alone.
+      So it is not in the clouds' light: debug 12 had also turned the fog off (`fs_pre_taa` skips it in views 7, 11, 12). The cause is
+      bliss_source_diff.md row 1: `one_fog`, `fog_through_banks` and `shadow_pcss` dither by IGN of a virtual 2048 x 1152 pixel,
+      which skips a cell every 15 px on 1920 x 1080 (x = 7-8 mod 15, the measured phase). Fix: `base:look_fog_px` (be625b737;
+      1 the world's own pixel, as Bliss's; 2 as before), A/B fx queued after rf (pre-merge build + the setting, a4ccc0c18).
     - **The disc's edge**, a lead in code: `soft_pixel` (sky.wgsl) discards where the clouds' cover is under 0.004. Faint
       haze lit by Mie's forward lobe beside the sun is bright enough that cutting it at a cover step can show as a ring.
       Check in the same run (the cut at 0.0005).
+      nd: the cut at 0.0005 (26) changes nothing round the sun beyond the frame's dither (1.5 levels, as elsewhere), only faint halos
+      round small cloudlets, and this pose's sun has a smooth profile (no edge). Row 2 of bliss_source_diff (the fog's span switching
+      from the cloud's depth to 4096 at the same line, f16 transmittance) is the next lead, after row 1.
+      Row 2 built (5de96df04; pre-merge c34771d65 at slots 97/98): the trace stores opacity (f16 keeps 1e-5);
+      `base:look_cloud_cut` 1 Bliss (no 0.4 % cut) / 2 as made; `base:look_fog_cloud_span` 1 Bliss (the pre-TAA fog marched
+      past a cloud pixel to the land or the sky's 1500) / 2 as made (to the cloud). A/B r2 (noon: made / cut 1 / cut 1 + span 1)
+      queued after fx (chain_fs).
+    - **Row 3, sunlit slate's cyan (built 0a164102d; pre-merge 042170586 at slot 99):** `base:mat_sky_bliss` 1 Bliss (a texel
+      mirrors the sky only where F0 (1 - 1.3 r) > 0.01, the sky map at the mirror direction, gate (L - 0.8) x 7, replacing the
+      diffuse by F0 + (1 - F0) Fresnel) / 2 as made (every texel added >= 15 % x Fresnel of the zenith's blue). A/B in the same
+      r2 run: mm26a's slate wall at 10:00, soft clouds on.
+    - **fx (row 1's A/B) void:** the pre-merge engine passed only 96 pack options ("97 options, only the first 96 reach the
+      shaders"), so slot 96 read missing in both shots (pairs differ by ~1 level, frame noise). The pre-merge branch now carries
+      the engine part of 2121cc404 (848f2e9ef, 192 options); rows 1-3 rerun in one launch (fr2, chain_ft). Every run's proof
+      now greps "only the first".
+    - **fr2 (11-28, pre-merge 848f2e9ef, no "only the first"; fr2/ours, sheets in fr2/sheets):**
+      - Row 1 **closed**: noon's 15 px fold amplitude (sky, top third) 0.313 as made → 0.006 with `look_fog_px` 1; lag-15
+        correlation 0.05 → −0.17 (no lattice). Coast morning shows none either way (0.06 / 0.05).
+      - Row 2 **closed**: a x8 high-pass round the sun (row2_sun_highpass_x8.png) shows, as made, small hard-edged faint cloud
+        cut-outs beside the disc; the Bliss cut turns them into soft faint cloud, cut + span leaves none. Edge energy 1.60 → 1.33
+        → 1.18. The bright ring at the disc itself is the same in all three: it is the sun's own disc and bloom (the noon sun row).
+      - Row 3: Bliss's sky reflection makes the wall's mid-tones 1-3 levels bluer (mean +1.5 +2.3 +2.8), not less; neither
+        shot shows a cyan cast at this pose. Bliss's method kept as the default; no Bliss shot of this wall exists to score it
+        against, so it stays open until a Bliss slate pair (rf3 or later).
+      - Not in fr2: the slate script's `base:pom_test` fill is unknown on this build (one strip of wall missing, no effect).
+      - **sl (11-28, the Bliss slate pair; sl/sheets/sl_pair.png, posted):** chain_gi. Bliss half: stock v2.1.2, clk_settings,
+        demo_world_gen3, test-only resource pack `respack_slate/slate_test.zip` (our slate_tiles texture, _n and _s on
+        deepslate_tiles; Bliss loaded it: "Reloading ResourceManager: vanilla, file/slate_test.zip"); `bliss_run.sh` RESPACK
+        put options.txt back and deleted the zip (checked after: resourcePacks:[]). The same wall at the same blocks, 10:00, day 0,
+        two views (mm26a's, ours look 20 -35 = MC 160 35; square on). **No cyan on either side**, with Bliss's rule (1) or as
+        made (2). Slate mean rgb (view b, the same pixels): Bliss 109 94 72, ours 1: 135 126 105, 2: 134 123 102; blue
+        minus red -37 / -30 / -32; darkest 20 % 48 38 26 / 67 62 53. Most of that is the whole frame (far land 1.25x
+        Bliss's, the slate 1.33x), not the slate. **Row 3 proposed closed** (Bliss's rule stays the default). Two things it
+        shows: (a) Bliss's bevel tops catch sharp sun glints (view a's bright lines; its GGX sun lobe x Sun_specular_Strength
+        10, specular.glsl:294-295) where ours are evenly lit: a sun-specular row; (b) at 10:00 our frame is about 1.3x
+        Bliss's at the same fixed exposure 0.036. Content not matched in this pair: floor, iron and ice are our own textures
+        (`/tk fill base:*` doesn't take the mc package's), vanilla in Bliss; only the slate is the same on both sides.
+    - **rf sheets (11-28, valid: iris.properties enableShaders=true; rf/sheets, sent to Ronald).** The Manager's rows from them:
+      - **Water shadow (coast), ahead of any mist tuning:** our near water has a hard-edged dark shadow (about x 1300-1550,
+        y 650-1000); Bliss keeps the water under even haze. Debug run cw queued after fr2 (chain_fu): views 0/7/1/3/4/5, to tell a
+        surface shadow from the fog's.
+        cw (11-28, 848f2e9ef): inconclusive. The water's pixels skip the debug views (world.wgsl's debug returns are on the
+        land's path; the patch reads the same 66-70 grey in views 0, 1 and 7), so they can't split the patch. The land views
+        do show the low 7:00 sun ahead casting the wooded hill's long shadow toward the camera. cw2 (chain_fy, after hl) splits
+        the water's own parts in one launch: as made / screen reflections off / shadows off / Bliss mirror / both off.
+        **cw2 (11-28, 747e7d9c7; cw2/sheets, posted): closed, it follows the mist.** Only shadows off removes the patch
+        (reflections off and Bliss's mirror leave it as is): it is the wooded hill's sun shadow on the water at 7:00. In
+        Bliss's shot that water lies under a mist bank. Mean rgb over the patch (x 1300-1550, y 700-950): Bliss 128 112 92,
+        ours with Bliss's noise (rf2 _bn) 135 120 99, ours with our own noise 78 74 63, shadows off 87 86 73. With the mist
+        where Bliss's is, the water matches; nothing of the water's own to fix.
+      - **Far land is not like for like (dawn, cathedral):** both draw 16 chunks near (Bliss options.txt renderDistance:16, ours
+        --view 16); past that Bliss draws DH at 256 chunks (DistantHorizons.toml lodChunkRenderDistanceRadius = 256) of the real
+        world, ours our LOD (coarse block steps on the pre-merge build; on the merged branch the pack's far tiles aren't drawn yet).
+        Noted on both sheets. Tune mist and haze on near land only until lod-ab's far tiles are in.
+      - **Noon sun:** ours a crisp disc and wide halo, Bliss's softer inside cloud. Check disc size and bloom alone once the clouds
+        match (after rows 2 and 4a).
+    - **rf2 (11-28, built 2b26ff5a1 = eef36e6 + notes (deploy-42.log); "bliss noise: E:" logged, no options dropped; rf2/sheets, posted):**
+      each sheet Bliss | _new / _made | _bn / _fbm2.
+      - **Cloud placement and cover: the noise texture, nothing else.** With Bliss's noises.png (`_bn`, test only) and
+        section 5's clock, all four views put the cumulus, the wisps and the altostratus where Bliss's are: noon's sun sits in
+        the same cloud with the same streak at its left, dawn west has Bliss's two big masses, cathedral Bliss's overcast
+        sheet over the tower. The coast's mist banks follow too, and with them most of the hard dark patch on the near water
+        (the water-shadow row): it softens toward Bliss's even haze. Sky share not blue (b - r < 35, a rough cover):
+        dawn west Bliss 0.91, _bn 0.92, _new 0.26, _made 0.29, _fbm2 0.35; noon Bliss 0.75, _bn 0.77, _new 0.62, _fbm2 0.84
+        (its blur mass); cathedral saturates (haze). Our procedural noise puts less cloud in other places; the clock alone
+        doesn't fix it.
+      - **look_cloud_fbm stays 1 (Bliss's method).** `_fbm2` is no closer to Bliss in any view; at noon it grows a large
+        soft blurry mass over the left half (lod-ab's low mass), so 2 stays a test pin.
+      - Next: our own noise to Bliss's statistics. noises.png can't ship (all rights reserved), and placement only matters
+        for A/B work, which `--bliss-noise` covers. What players see is its statistics: per channel histogram and spectrum at
+        the scales the clouds and fog sample. Measure those locally and tune bc_bfk / bc_bf / bc_r (and the fog's
+        density noise) to them; asked the Manager whether that measurement is fine under the licence rules.
+      - **Manager's targets (11-28):** (1) the shipped noise is judged by its distribution over many skies (cs3's 24 and
+        random spots), never per view; (2) every per-view sheet for Ronald uses `_bn` (Bliss's noise, test only) as ours, like
+        the MC textures, with one line under it saying so: the sheets judge light, colour, haze and effects, not where clouds
+        fall; (3) one ours-only set of skies with our own noise at four times, to read like Bliss's skies in general.
+      - **Layer 0's cover (5f5dedb87):** over 150 random 4 km windows at y 290 (cover20.py, Bliss's texture read locally;
+        test tooling in tester-tools/bliss-parity with cumswap2.py and cumulus.py) Bliss's layer 0 covers 0.025 of the plane
+        (p10 / 50 / 90 0.012 0.022 0.044, patches 5.6 cells), ours at spread 0.874 0.031 (0.012 0.028 0.051, 6.1). Spread
+        0.81 gives 0.025 (0.009 0.022 0.041, 5.4), and at y 265 0.063 against Bliss's 0.063 (0.874: 0.074). The six windows
+        behind lc's 0.74 had put Bliss's at 0.017. Default 0.81 for layer 0's large field; the altostratus keeps 0.874.
+      - **Device lost, found and fixed (747e7d9c7):** hl and cw2 lost the 5090's device (nvlddmkm 153 at 19:05 and 19:38)
+        2 s after the pack's shaders loaded; rf2, the only run with `--bliss-noise`, did not. `bc_alto` and the fog's shape
+        read Bliss's noise through WGSL `select`, which evaluates both sides, so without the texture `bn_tex` indexed
+        textures[0xffffffff]. Both are branches now, and `bn_tex` returns grey with no texture. Any build from eef36e6 to
+        5f5dedb87 has it (never merged into dev). hl, sk and cw2 rerun on the fix (chain_gd; the lost runs kept as _lost).
+      - **hl (11-28, 747e7d9c7, no device loss; hl/sheets, posted): lod-ab's low smudge.** Bliss's layer 0 sits at y
+        250-350 as ours (settings.glsl:381, volumetricClouds.glsl:27-29; look.wgsl BC_L0 / BC_WIDTH), so a y-330 camera
+        is inside it on both sides. At 8:00 Bliss draws white-grey wisps just below the camera and white cumulus, no bank.
+        Ours with our own noise (`_new`) at this spot: white low wisps too, no smudge. With `look_cloud_fbm` 2, toward the
+        sun (east), a large smooth olive-grey blob lies over the water: no grain at its edges, darker than any Bliss cloud
+        there. That is lod-ab's smudge's look. hl2 (chain_gf) splits its light at that pose: debug 24 / 25 / 12. Also on
+        the sheets: the far land differs (snowy ranges in ours where DH shows sea and islands; the known far-land row), and
+        hard-edged terrace walls at our LOD's left (lod-ab's).
+        lod-ab (11-28): both are the import's edge. demo_world_gen3 is generated only to about x -1104 on hl's row; past
+        that our LOD draws our own worldgen. lod-ab is pregenerating a copy out to DH's square (x -4096..6144, z
+        -5120..5120): MC world E:\stageA\lodab_mcserver3\world, our save E:\lod\crowns\run\saves\lod_g3full (copy into
+        our tree's run\saves, run with REUSE). Built with biome-table: use it only on a build with biome-ids merged. Far-land
+        rows (dawn, cathedral, hl) rerun on it once lod-ab says it's ready.
+        Bliss half: only after lod-ab says ready, robocopy E:\stageA\lodab_mcserver3\world to E:\stageA\demo_world_gen3_full and
+        point BLISS_WORLD there (a client writes to any world it opens; the pregen and import use that folder until then).
+      - **hl2 (11-28, 747e7d9c7, chain_gf, no device loss; hl2/sheets/hl2_split.png, posted): the smudge is fbm 2's, sun-lit.**
+        East pose, `look_cloud_fbm` 2, mean rgb over the blob (x 800-940, y 740-840 of 1920x1080): as is 171 170 168, sun
+        alone (debug 24) 165 159 154, sky alone (debug 25) 133 155 175. Debug 12 puts it in layer 0 (red), part opaque: a
+        thin smooth sheet just above the water, lit mostly by the sun, the water showing through it (hence its grey-olive).
+        Its light is Bliss's method; its shape is fbm 2's density (no detail erosion, so no grain at the rims). The shipped
+        `look_cloud_fbm` 1 draws none at this pose (hl `_new`). Closed for the shipped look: lod-ab's smudge came from an
+        fbm-2 run. (Its 0 soarers were the spot's, not the command's: see ce.)
+      - **sk (chain_gd, after hl's retry):** the shipped noise's skies, ours only, as cs3 ran it: cs3's 24 noon skies (for
+        cloudstats against cs3 Bliss) and its 3 spots x 2 yaws at 500, 1000 and 12000.
+        **Result (747e7d9c7, 42 shots, sk/sheets, posted):** cloudstats over cs3's 24 noon skies, Bliss / ours: cover
+        0.40 / 0.37 (cs3f at 0.874: 0.39), patches 32.7 / 23.9 (22.7), size 1.71 / 2.23 % of the frame (2.34), luma sd
+        24.7 / 26.7. The 0.81 spread moved size and count a little toward Bliss's; ours still draws fewer, larger clouds,
+        the open cloud-edge row (Bliss's cauliflower lobes and cloudlets against our smooth rims). By eye at 6:30, 7:00 and
+        18:00 the skies read like Bliss's in kind: scattered cumulus, wisps, warm low light, sun glow through thin cloud.
+        Seen: a few large soft masses with round holes (the |2 large - 1.2| fold, in Bliss's formula too), softer than any
+        Bliss cloud at full size.
+      - **The sky's red-brown specks: our birds (content, not the look).** Full size (sk 1-cs3_a_000 at 323, 129) it is a
+        soaring raptor, the animals mod's ambient soarers (`ambient.rs`: eagles / vultures as particles round the player;
+        sk's log "soarers: 3"). Minecraft has none, so Bliss's shots never do. Comparison scripts now send
+        `chat /ambient force` (nothing forced to fly) after the mob rule: hl2, rf2, hl, cw2, sk, fr2, cw. hl2 checks it
+        works under spectator (`tell` skips spectators).
+      - **Next row (Manager 11-28): cloud edges, lobes and cloudlets**, with a listed bug: round holes in large soft masses
+        (sk 7:00 and 18:00 rows); Bliss's skies have none, so where its formula holds the same fold something else differs.
+      - **ce (11-28, f186b74ae = dev bd486251e merged, chain_gg; ce/sheets): the cloud-edge row and the round holes.**
+        **Holes, offline** (tester-tools/bliss-parity/holes.py, holes_round.py; Bliss's texture read locally, 150 random 4 km
+        windows, enclosed clear areas of 4+ cells of 8 blocks): Bliss's fields hold as many as ours. Layer 0 at y 290 19.5 /
+        19.4 per 10k cloud cells (y 265 20.3 / 20.5); layer 1's plane cover 318 / 300 holes of 100+ cells, roundness (4 pi A /
+        P^2, grid-corrected) median 0.56 / 0.60, rim cover 4 cells out 0.042 / 0.039. So round holes are in Bliss's formula
+        and texture too; whatever hides them in its skies is in the render. **In game** (ce/sheets/ce_hole.png): sk's 7:00
+        spot c yaw 090 hole is layer 0's (opacity red; gone with layer 0 off, unchanged with layer 1 off).
+        **Two run faults:** (1) `/ambient force` doesn't clear the birds under spectator: `tell()` skips spectators, so the
+        forced nothing never lands once a script is in spectator (ce: 3 soarers). Scripts now switch to creative, force,
+        wait 5 s (60 ticks), and go back to spectator (all *_ours.txt). (2) ce_bn ran `--bliss-noise` without
+        `base:look_bliss_noise=1` on the compare lines, so it is a second copy of ours (identical but for birds: the render
+        repeats). ce2 (chain_gh) reruns it with the noise on and `look_cloud_day` 1, so the noon rims pair 1:1 with cs3 Bliss.
+        **ce2 (chain_gh, Bliss's noise on, birds 0; ce/sheets/ce2_pairs.png, ce2_rims_x1.png, posted).** It does not pair
+        cloud for cloud with cs3 Bliss: cs3's Bliss ran on demo_world on another day (even spot b's terrain differs), so the
+        clock puts its clouds elsewhere. In kind, though, the three read alike: at 1:1 Bliss's noon cumulus are soft puffs
+        with some small lobes and cloudlets, and so are `_bn`'s and the shipped noise's (ce 17's has lobed rims and cloudlets).
+        With le's edge widths (all within 1.5 px of Bliss's at Max raster), the "smooth rims against cauliflower" seen before
+        was the half-size trace (`cloud_res` 2, before lg) and a few hand-picked views. **Proposed closed** (Manager's call):
+        cloud edges match in kind at Max. The round holes are Bliss's too: its own fields have as many (offline above), sk's
+        is layer 0 seen from below, and big ones are rare in both (layer 0 at y 290: 4 / 1 of 100+ cells over 150 windows).
+        Not a bug against Bliss; keeping them is following Bliss. A plain-sky grain check (high-pass sd on cloudless
+        patches): Bliss 1.29 / 1.33, ours 0.46 / 0.78, `_bn` 1.07, so no grain in ours to chase.
+        **ce3, the same clouds at 1:1** (no new run: rf2's `_bn` pairs cloud for cloud with rf's stock Bliss, both at Max raster;
+        ce/sheets/ce3_rims_pair_x1.png, posted): noon and dawn-west rims match lobe for lobe, cloudlets included. Our march,
+        erosion and light draw Bliss's rims exactly, given its noise. What's left of the row is the shipped noise's
+        statistics: sk's cs3 skies give fewer, larger clouds than Bliss's (patches 23.9 / 32.7, size 2.23 / 1.71 % of the
+        frame). Next: an offline sweep of layer 0's patch count and size over 150 windows against Bliss's texture.
+        **The shipped noise's counts, offline** (tester-tools/bliss-parity/patches.py, patches1.py, smalltune.py; Bliss's texture
+        read locally as the measuring stick only, never shipped; 150 random 4 km windows, patches per window / mean size):
+        layer 0 at y 290 Bliss 267 / 5.9, shipped 275 / 5.6; at y 265 447 / 8.8 against 402 / 10.1 (Bliss's small field
+        swapped in: 448 / 9.1, so that term is the lever there; large or erosion swapped: no gain). Layer 1 at y 530 (32 m
+        cells) 418 / 19.3 against 406 / 21.5, cover 0.129 / 0.140 (small and large each half). Our own small field swept
+        (cell 117 / 100 / 85, spread 0.62 / 0.72, 1-2 octaves, 60 windows): two octaves at cell 100 give 446 / 9.6 at y 265
+        but 312 / 5.4 at y 290 (Bliss 267 / 5.9). No variant fits both heights better than the shipped one, which is within
+        about 10 % of Bliss everywhere. So sk's whole-sky gap (patches 23.9 / 32.7 over 24 skies) is mostly its 3 spots'
+        placement, as alc2 found for the altostratus (its field averages 0.027 / 0.032 over 150 spots). Shipped noise kept.
+    - **bliss-diff round 2 (sections 5-7), built 11-28:**
+      - Section 5, cloud placement: `base:look_cloud_clock` 1 Bliss (drift = (time of day + (day mod 100) x 24000) / 6 from the engine's
+        new `Scene.sky_event.w`; 2 as made, the whole tick count mod 2^20, ~80 000 blocks off at rf's day ~20) and `base:look_cloud_day`
+        (d + 1 pins day d; rf's Bliss is day 0 → 1). c834c8065, slots 124-125, ENGINE_CHANGES line.
+      - Section 6: `base:look_fog_still` 1 Bliss (the cloudy fog fixed in the world; 2 drifting with the wind), e4a6eb99c, slot 126;
+        `base:look_sharpen_first` 1 Bliss (CAS on the curve's output, then the saturation; 2 as made), 8e87c36e3, slot 127.
+      - **Test tooling, like the MC textures:** `base:look_bliss_noise` (eef36e66e, slot 128; Ronald 11-28 "Yes, test only"). The
+        launch flag `--bliss-noise <png>` reads Bliss's noises.png once from the local reference copy
+        (chiacraft-archive/references/shaders/bliss/pack-v2.1.2/shaders/texture; on the 5090 E:/stageA/bliss_noises.png) into
+        `Scene.cloud_shadow.w`. The cumulus cover and grain, the altostratus and the cloudy fog then sample it as Bliss does. Never in
+        git, never shipped or packaged, off by default; a missing file logs one warning and our noise stays. For comparison runs only.
+      - Proof: rf2 (chain_fv after cw) on eef36e66e, each rf view `_new` (all Bliss defaults, cloud day 1), `_made` (every new
+        setting at 2) and `_bn` (`_new` with Bliss's noise) in one launch, against the valid rf Bliss shots.
+    - **rf (11-28): the Bliss half was void.** Iris had shaders off (enableShaders=false in the shared bliss212 instance,
+      left by a vanilla run), so it rendered vanilla Minecraft. bliss_run.sh now turns them on in every non-vanilla run and
+      records iris.properties with the shots. Rerun chain_fr; the void shots are in rf/bliss_void_vanilla.
   - **2-cathedral: overcast missing.** Bliss's whole top is a warm overcast sheet; ours is clear blue with one cumulus. This is
     the altostratus gap (placement and 0.66 light), and the biggest visible difference on that view.
   - **12-coast: mist too light and flat.** Bliss's banks are darker and deeper, with more contrast between the near trees and
@@ -1239,6 +1421,13 @@ Leads from m1, after a look in the region files:
 - **gh (11-28): High against Max** (build 6e88266, gh/ours, sheets gh/sheets/<view>_max_vs_high.png). Mean |diff| raster
   1.6 / 2.7 / 1.0 / 1.9 (noon / cathedral / dawn west / coast), traced 1.5 / 2.2 / 1.0 / 2.3; Max 0.1 to 0.9 brighter. Side by
   side the same picture; Max's shade edges are sharper (4096 map, contact 2). Nowhere does Max look worse than High: OK.
+- **le (11-28): `base:look_cloud_fbm` 3 / 4 against as made, Max raster** (build 6e88266, le/ours, sheets le/sheet/<view>.png,
+  crops le/sheet/dawn_edges_x2.png; against ccap4, so for the record). The sharpest cloud edges' 10-90 % width, ours as made / fbm3
+  / fbm4 against Bliss: dawn west 10.6 / 9.5 / 10.2 against 9.1 px, noon 9.0 / 9.0 / 9.0 against 8.2, coast 5.9 / 5.7 / 5.8 against
+  5.4, cathedral 5.5 / 5.5 / 5.5 against 5.7. Neither pin moves the edges by a pixel or the picture by eye; both stay off (as made).
+  The difference that shows on dawn west is the **cover**: Bliss's sky there is about four times ours in cumulus (big banks over the
+  top half; ours a few small puffs and one bank at the corner), and its puffs have crisp cauliflower rims where ours fade into wisps.
+  The rf pair (stock Bliss) decides the cover row.
 - **Setup audit (11-28, Manager OK).** Pairs from now on: stock Bliss v2.1.2 (no tex4cap strip), Bliss on demo_world_gen3
   (the world ours imports), animals cleared before each shot (`/tk clear_near`), no dead keys, build at 25bd97706 or later
   with stdout.log checked for config warnings. ccap4's scores are kept for the record only (its patch strip was in them).
@@ -1271,3 +1460,102 @@ Leads from m1, after a look in the region files:
     2. Every effect present and behaving right: clouds, fog, shafts, bloom, reflections, shadows.
     3. No artefact in ours that Bliss doesn't have (checkers, teeth, seams, rings, banding, speckle, hard edges). Each full-size pair is inspected, and every artefact becomes its own row ahead of small tuning.
   - **lc and ld void (11-28).** `base:look_cloud_fbm` was registered with the range 0-2 and the config clamps, so pins 3 and 4 ran as 2, the one-octave B noise (the fb variant). ld4 and lc3 scored identically, which gave it away. The range is 0-4 since b557289ad. lc's "not taken" and ld's in-game result are withdrawn (ld's offline finding stands). Redone as le (chain_fj: deploy, then pins 1 / 3 / 4 at Max raster on the 4 views, after gm and gh); ld2 (running on the old build) is void too. lg and alc3 stand: `look_debug` is registered 0-24.
+- **cm, offline (11-28): top-down, the shapes differ more than the counts** (images/bliss-parity/2026-11-28/cm/offline/topmaps.png, 4 km windows at 8 m a pixel; Bliss's texture read locally as a measuring stick only). Counts match within ~10% per layer (above), but the maps don't look alike:
+  - Layer 0 (y 280): Bliss's puffs sit in **clusters**: rounded cauliflower clumps of 5-15 puffs with clear sky between the groups. Ours scatters the same number of puffs more evenly, as **strings and speckle**: thinner, stringier shapes, more isolated single cells, fewer solid clumps. So our coverage field lacks Bliss's low-frequency grouping, and our erosion breaks the puffs up too much.
+  - Layer 1 (y 530): close in kind. Both have large solid masses with soft rims; ours are a little more ragged at the edges and break into more satellites.
+  - What to tune in our field: stronger large-scale cover modulation (cluster the puffs) and less high-frequency erosion at layer 0, holding cover and count. The cm sheets (12 poses: shipped, _bn, Bliss) will check this by eye before any change.
+  - **Which term (11-28, clusters.py, topmaps_l0_terms.png): the small field.** The pair correlation says ours clusters as much as Bliss's (8.6 / 4.8 / 2.7 at 16-48 / 48-128 / 128-320 m, ours 10.0 / 6.1 / 3.4), so grouping isn't the gap; the puffs' shape is. Swapping one term at a time: with Bliss's small field, our puffs turn round and compact like Bliss's; with Bliss's erosion they stay ragged. Its small field holds 0.051 / 0.015 of its variance at 128-64 / 64-32 m, our one octave 0.006 / 0.002.
+  - **Candidate, ours (61e70c8aa, `base:look_cloud_small` 2, measuring):** `bc_rf`, 3 octaves of our own value noise at 0.5 from 1.2 x the 117 cell: 0.060 / 0.010 in those bands, patches 443 / 311 a window at y 265 / 290 (Bliss 457 / 307, shipped 404 / 295), cover 0.066 (Bliss 0.064). Top-down (topmaps_l0_cand.png) its puffs are rounder and more compact than shipped's, a step toward Bliss's, still a little more ragged. In-game: chain_gm2 (deploy, then cm2: shipped / _s2 at cm's 12 poses), after cm.
+- **sl2 (11-28): the bevel glints come back with Bliss's sun lobe; the bigger gap is relief depth** (sl2/sheets/sl2_a.png, sl2_a_crops.png; ours _new; deployed 8fe2727a8b).
+  - `base:mat_sun_bliss` 1 (the default since 8fe2727a8) puts Bliss's bright top-bevel lines on the tiles, as made (2) has almost none. 99.5th-percentile luma: Bliss 224 / 226, sun 1 240 / 246, sun 2 220 / 236 (views a / b), and ours is 1.1-1.2x brighter overall (the sb row). Bliss glints on every row; ours mostly on the upper rows.
+  - **Relief:** our slate tiles stand out as deep steps with dark ledges and lit side faces; Bliss's read as flat tiles with bevels. The Bliss reference runs with Ronald's settings, POM_DEPTH 0.05 (all_solid.fsh:368-379: the march's depth in tile units, so a 20th of a block); ours is a quarter block (`base:mat_pom_depth` 1). 53b985b42 lets the pin go to 0.1; sl3 (chain_gn, after cm2) shoots 0.2 against 1.
+  - Also seen: Bliss's grout is black, ours is lit tan; and the floor under the wall is world content mapped to our sandstone (Bliss's is Minecraft's). Both come after the depth.
+- **Content fix (11-28, Manager: "the floor still differs"): our PC tree never had the vanilla pack.** sl / sl2 filled the floor with mc:stone on our side and minecraft:stone on Bliss's (both logged 323 blocks), yet ours drew our 32 px stone. weft_run.sh passes `--resource-pack mcvanilla`, but `E:\bliss\chiacraft\run\resourcepacks` held only plants_3d, so the pack was skipped without a log line and every base or mc block in our Bliss-parity shots drew our own textures. Seeded at 23:15 from `E:\chiacraft\run\resourcepacks\mcvanilla` (482 files; `E:\stageA\mcvanilla` has only 152). Slate is not in its MAP, so our slate stays ours on both sides. Runs from sb_ours on have vanilla content. Earlier pairs (sl, sl2, ce*, rf*, hl*) compared Minecraft's textures against ours on the land; their sky and cloud findings stand, and their land colours should be re-read.
+  - **Same content, proven (Ronald via Manager, 11-28: "be more sure u comparing aples to apples").** weft_run.sh now counts the files of every named resource pack in the tree before taking a slot and stops the run as VOID if one is missing or empty. The count goes to the run's packs.txt and proof.txt. bliss_run.sh writes Minecraft's "Reloading ResourceManager" line plus the respack zip's file count the same way, and marks the run VOID if no line is logged. Before reading any pair, shot 1 is opened full size beside the reference's: every block, floor, plant and far-land area must be the same texture and world. A difference voids the pair, to be fixed, never reported as a gap. Sheet captions say what is identical and how it was checked.
+  - **Findings that rested on land colours (re-read on the new runs):**
+    - sl: the frame 1.3x / far land 1.25x and the slate mean rgb (Bliss's vanilla floor and land against our textures). This is the sb row itself; sb reruns with the pack.
+    - sl2: the floor note is void. The glints, relief depth and grout stand, because the slate is the same texture on both sides (test respack).
+    - rf: the mist and haze rows judged on near land, and the "far land not like for like" note. The far part waits for lod-ab's world anyway.
+    - gm: preset dE scores are ours against ours (same textures on both sides), so they stand.
+    - These stand (sky, clouds or water only): hl, hl2, sk, ce, ce2, ce3, rf2's cloud placement, and cw2 (the water patch is the hill's sun shadow; it follows the mist).
+  - **Pending (Manager 11-28): RTX's map.rs commit.** About 12 lines in `crates/mcimport/src/map.rs` (with mc_set.rs blocks) so 1.21.1 blocks import as themselves (polished andesite, andesite and diorite shapes, deepslate ores, magma, netherrack, raw iron block, crying obsidian, cut sandstone, polished granite, packed mud, large fern, kelp, tall seagrass). Those lines are not mine to edit. When RTX sends the hash: merge it into this branch, deploy, and re-check one first shot full size against Bliss's before reading any pair. cm2 and sl3 each carry their own shipped shot, so a deploy between cm and cm2 keeps each pair on one build.
+- **sb (11-28): where the "1.3x frame" comes from** (sb/sheets/sb_a.png, sb_b.png, posted; Bliss sbas / sbd / sbi, ours sb rerun on 8fe2727a8b). Content proven: floor stone vanilla on both (ours mcvanilla 482 files, Bliss "vanilla, file/slate_test.zip"); slate our texture on both; iron and ice vanilla; shot 1 checked full size. The far land differs (gen3 through DH against ours), so only the floor and the wall are read. The debug views aren't equal in absolute terms: Bliss's DIRECT is Direct_lighting + 0.5 (composite1.fsh:1351-1354), ours `look_debug` 1 is the sun light alone. Read them as ratios within a frame.
+  - **Floor (sunlit stone): ours 1.14 / 1.18x Bliss's (views a / b, linear luminance) and cooler**: Bliss 226 202 163, ours 234 214 185.
+  - **Indirect light: Bliss's is warm, ours neutral grey.** On the floor Bliss's is 230 219 204, ours 220 220 221; on the iron 191 175 155 against 175 176 178. That is the colour half of the floor gap: Bliss's ambient carries a warm tint (its sky and ground bounce), ours none.
+  - **The slate wall is the big part: 1.5-2.2x.** The iron beside it gets the same direct light on both sides (view b direct: 243 against 253, both near clip). Bliss's slate gets clearly less than its iron (194 against 243), darkened in blotches a few tiles wide, while ours gets about as much as the iron (239). So Bliss darkens the slate's direct light by material (its POM self-shadow or the shadow test on the POM-shifted surface; the source is next), and our deep POM (0.25 block against 0.05) lights its ledge tops. sl3 (POM 0.2) is queued; then Bliss's term from source.
+  - **Source reading (11-28), the two sb leads:**
+    - *Slate darkening:* Ronald's settings run SSS_TYPE 3, where Bliss takes the _s blue channel raw as subsurface scattering (all_solid.fsh:531-533). Our slate's _s blue is 48-64 (about 0.2), which LabPBR means as porosity (under 65), so Bliss treats our slate as SSS 0.2. That flags ComputeShadowMap's SSS path (composite1.fsh:1045) and Direct = max(NdotL x Shadows, Direct_SSS) (:1288). Bliss's POM also writes depth (all_solid.fsh:394), so its screen-space contact shadows (:1249-1252, on by default) see the relief. chain_gp runs Bliss's DIRECT view twice, with SSS_TYPE 0 and with SCREENSPACE_CONTACT_SHADOWS off, to tell which one makes the blotches. If it is the SSS misread, Bliss's slate is darkened by reading our texture wrongly, and the pair should be judged with SSS_TYPE 0 or a slate whose _s blue is 0.
+    - *Indirect colour:* Bliss's ambient is the average of its sky-with-clouds texture over 9 directions near the zenith (deferred.vsh:118-151), normalised, luma x 3 capped at 2.5, times AmbientLight tint 1 1 1 (Ronald's settings keep the defaults). It enters as doIndirectLighting (diffuse_lighting.glsl:65-75, lightmap curve x 0.7). Ours is the palette's ambient, 40 % greyed (CHAIN_AMBIENT_GREY, look.wgsl:1303-1307), with no clouds in it. A candidate to try after sl3: our ambient as the same 9-direction average of our own sky with clouds (`sky_map_at`), behind a pin.
+
+## cm, clouds three ways (11-28/29): Bliss, ours with Bliss's noise (_bn, test only), ours shipped
+
+Ronald (via Manager): "its more bliss clouds i want to match". Sheets: `images/bliss-parity/2026-11-28/cm/sheets/cm_<pose>.png`
+(12 poses, posted). Same on both sides: pose, time, world gen3 imported, vanilla textures (pack lines in both logs), Max raster,
+fixed exposure 0.036, cloud day 0. Not the same: land past 16 chunks (Bliss DH, ours our LOD), so read sky, clouds, near land.
+
+- **_bn matches Bliss cloud for cloud** at all 12 poses (sky cover 0.74 both). Our method (shapes, layers, erosion, light) is
+  Bliss's; what differs in shipped is only the noise field.
+- **Shipped shows less cloud here**: 0.44 mean against 0.74; near clear at 04 dawn west, 06 afternoon north, 08 dusk east,
+  12 early west; more at 01 and 10.
+- **But not less cloud on average**: offline over 400 random 2 km windows at y 265, cover mean 0.065 shipped / 0.068 Bliss,
+  sd 0.047 / 0.053, windows over 0.15: 7% / 9% (`patches.py` terms). Patch counts and sizes match (patches_out.txt). So at
+  these poses shipped simply drew a clearer patch of weather. With Bliss's large field our spread is 0.056 / 10%: Bliss's large
+  field gives slightly more big decks and clear gaps, a small real difference.
+- **Next**: cmd (chain_gr), the same 4 poses at cloud days 3, 9, 20 on both sides, so 12 more skies each, judged as sets by
+  eye (unpaired: each side's weather differs by design). _bn at those days proves our day pin follows Bliss's clock.
+- Other visible differences to check in cmd: sun disc crisper with a wider glare on ours (03, 09); dusk west Bliss golden and
+  heavy, ours lighter with a pink band (07; cover differs there too, so judge it again on a cloudy dusk).
+- (11-29, lod-ab) `core:shadow_far_trees` turns on by default once lod-forest-density (ad6e9568c) is in dev: far forest
+  impostors shade the ground past look_shadow_reach. When this branch merges that dev, add `core:shadow_far_trees=<v>` to
+  the MAX config in the chains so every pair of ours runs with one value, and check what Bliss+DH does past its shadow
+  distance before picking it.
+- (11-29) **Slate blotch is not cloud shadow.** Bliss DIRECT with CLOUDS_SHADOWS=false (sbdcs) keeps it in place; cloud
+  shadows only dim the whole frame 7-10% (mean 196 -> 209, 202 -> 222). Faint blotches on the plain panel too: a direct
+  lighting term, not the slate texture. Contact shadows (sbdnc) and SSS 0 (sbds0) did not remove it either. Direct is
+  max(colour·NdotL·Shadows, colour·SSS) (composite1.fsh:1288), so left: NdotL (normal map, POM) or the shadow map's filter.
+  Queued chain_gs: POM off (sbdnp), variable penumbra off (sbdnv).
+- (11-29, RTX parity) More of the comparison set on claude/rtx-parity-1126, to take via dev (not cherry-picked):
+  mc_set.rs e2444575d (batch 5: bell, tripwire, torchflower, trapdoors ...) and 8bee3b4ff (16 coloured beds, beds::shape);
+  map.rs 26aa51d2d (tripwire) and a3ad85d70 (beds). After the merge, re-check one first shot.
+- (11-29) **cm2, look_cloud_small 2**: sky cover at cm's poses 0.45 against shipped 0.44 (Bliss 0.74). Same weather, puffs
+  change only where low cloud exists. _bn still matches Bliss exactly. Not a fix for the cover question; cmd answers that.
+  Sun read for cmsun: Bliss's drawSun is a disc with a soft edge from 1.8 to 3.2 × 0.0093 rad (about 1.0-1.7° radius),
+  times 0.62 / 0.00088 of the sun colour (lib/sky_gradient.glsl:3-5). Its glare is all bloom. Ours (sky.wgsl:1502, with
+  OPT_SUN_DISC at 1) draws the disc alone; compare our glow lobes (look.wgsl:1907-1943) in the clouds-off pair.
+- (11-29) **The slate blotch is Bliss's POM.** sbdnp (POM off, cloud shadows off, DIRECT view) loses the blotches and the dark
+  bevels; only grout lines stay. Iris writes POM=false as the default (no line in pack_settings_used), settings.glsl leaves POM
+  undefined, so the run is valid. Its soft, multi-block shape looks like the shadow map read at the POM-shifted depth
+  (gl_FragDepth, all_solid.fsh:394) rather than a texture relief: an artefact of Bliss's at grazing sun, not a material.
+  Question for Ronald via Manager: match it, or match Bliss's look without it (our POM self-shadow only).
+- (11-29) **Slate blotch: closed as a Bliss artefact.** Ronald (via Manager): "Match without it". We don't copy Bliss's POM
+  shadow blotch; our POM keeps only its own shading. Relief depth follows sl3.
+- (11-29) **cmd, many skies** (4 poses x cloud days 3, 9, 20; sheets cmd/sheets, posted). Cover mean Bliss 0.60, _bn 0.60,
+  shipped 0.56. Over all 24 poses Bliss 0.67, shipped 0.50, but cm's 12 share one spot and one day, so they count as fewer
+  samples. _bn matches Bliss at every day: our day pin follows Bliss's clock.
+- (11-29) **Sun, clouds off (cmsun): VOID.** The frame's land band was all far land (200 m up, the frame's bottom 5° under
+  the horizon, over 2 km out: DH against our LOD), so haze and exposure differ for other reasons (Manager). The disc and glow
+  numbers (within 1-2 levels, our core about 8% smaller) are not proof. Reshot as cmsun2 (chain_gv): (0 110 600), sun about
+  15° up, pitch 12, near land in the frame.
+- (11-29) **Artefact, shipped only: ring loops at thin cloud edges** (cmd d09 afternoon north, zoom_curl_d09.png). The
+  fine erosion `|bc_r3(q, c2) - k|` (look.wgsl:2755) traces the contours of one octave of value noise, which close into
+  loops round each lattice extreme (7-10 blocks). Bliss's texture doesn't make neat loops. Candidate: the 3-octave erosion
+  (`bc_r3f`, look_cloud_fbm 4), tested in cmr (chain_gu) with the dusk set: 12000 west, 11500 east at days 3, 9, 20.
+- (11-29) **sl3b, slate relief depth** (rerun after the OOM; sheets sl3_a/b_wall, cropped to wall and floor). 0.2 (Bliss's
+  POM_DEPTH 0.05 in our units) looks closer than 1, whose stepped bulges and deep under-shadows Bliss doesn't have.
+  **Artefact in ours:** one-texel bright dashes along block seams inside the POM sun-shadow band (zoom_seam_pom02;
+  fainter at 1). Suspect the texel-shadow walk `pom_wrap(uv + ldir * rise)` (world.wgsl:1487) wrapping across the tile's
+  edge onto the far row. sl4 (chain_gw) splits it: shadow off (mat_pom 1), smooth march (mat_pom_sharp 0), depth 0.5.
+  The 0.2 default waits for the seam fix.
+- (11-29) **Slate POM treated as a bug (Ronald on sl3_a_wall: "ours is visually worng idk looks buggy").** Manager's list,
+  full size: (1) grout bright tan, as if lit flat; (2) at 0.2 tiles look like stacked panes, grout drawn over the tile
+  edges, edges doubled; (3) seam dashes; (4) at 1 stepped bulges, chipped edges; (5) tile faces flat and washed out.
+  Facts so far: slate_test.zip's three maps are byte-identical to ours. Grout texels: albedo 38 42 46, height 1/255,
+  one texel wide (rows and columns 7, 15, 23, 31). Tile tops sit at heights 75-100 / 255, so the whole face lies about
+  65% down and only the grout is lower. _n is DirectX y as the engine reads it, and POM_WALL's signs are right in the
+  texture frame. Slate takes the sharp walk (stepped: 0.27 of its height changes big). chain_gw3 (ahead of gv2): ours at
+  0.2 sun alone, sky alone, specular off, POM off, texel shadow off, smooth march, 0.5; Bliss INDIRECT (sbdi).
+- (11-29) **cmr: dusk and the rings.** On the cloudy dusk west (d03) ours with Bliss's noise is Bliss's colour (sky mean 228
+  210 181 against 228 211 180), so cm_07's lilac was the clear sky, not the light. Shipped's dusk clouds look softer than
+  Bliss's cauliflower edges, the same as at noon. **Ring loops fixed:** fbm 4 (3-octave fine erosion) removes them
+  (rings_zoom). Now as made, 8bbc823b5 (`look_cloud_fbm` 0 keeps the one octave for A/Bs); shadercheck4 all ok. Cost:
+  2 more noise3 per erosion read; read from the next look's frame times.

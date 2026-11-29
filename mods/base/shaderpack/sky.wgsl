@@ -498,8 +498,15 @@ fn cloud_ign(p: vec2<f32>, n: u32) -> f32 {
 
 // The trace: one look per trace pixel, at a sub-pixel that moves each frame (16 places),
 // dithered along the look; it stops at the world (its depth's copy).
+// The trace keeps opacity (1 - what shows through) in alpha, not transmittance: Rgba16Float steps by
+// 2^-11 near 1, so a faint sheet's 0.0003 opacity stored as 0.9997 read as 1 (none); near 0 it keeps
+// 1e-5 (bliss_source_diff row 2, 11-28; Bliss keeps its in unorm16). Every reader takes it as opacity.
 @fragment
 fn fs_cloud_trace(in: CloudOut) -> @location(0) vec4<f32> {
+    let t = cloud_trace_through(in);
+    return vec4(t.rgb, 1.0 - t.a);
+}
+fn cloud_trace_through(in: CloudOut) -> vec4<f32> {
     let s = sky[in.index];
     let n = u32(scene.cloud_moved.w);
     let px = vec2(dpdx(in.at.x), dpdy(in.at.y));
@@ -660,14 +667,18 @@ fn soft_pixel(in: CloudOut, s: Sky, dir: vec3<f32>) -> CloudPixel {
     if land_from_sky() && scene.behind.z > 0.5 {
         c = bliss_cloud_gather(in.clip.xy, size);
     }
-    let alpha_cloud = 1.0 - c.a;
-    // Debug view 26 (measuring, the noon disc's edge 11-28): the faint-cover cut at 0.0005.
-    if alpha_cloud < select(0.004, 0.0005, look_debug() == 26u) {
+    let alpha_cloud = c.a;
+    // The faint-cover cut, as made (`base:look_cloud_cut` 2): under 0.4 % opacity no cloud. It
+    // turned a thin sheet's forward-lit glow by the sun (about a tenth of the sun at 0.004) off along a
+    // cover line, the noon disc's edge (bliss_source_diff row 2, 11-28). Bliss (1, default) draws every
+    // trace pixel with any cloud. Debug view 26 (measuring): the cut at 0.0005.
+    let cut = select(select(0.0, 0.004, look_opt(OPT_CLOUD_CUT, 1.0) > 1.5), 0.0005, look_debug() == 26u);
+    if alpha_cloud <= cut {
         discard;
     }
     let seen = soft_distance(s, dir);
     let rel = dir * seen;
-    var color = c.rgb / alpha_cloud;
+    var color = c.rgb / max(alpha_cloud, 1e-7);
     sky_seen = 1.0;
     // Bliss's: no hand-over to the sky's colour, no rain mist, no fade (its far ones are lit by the
     // sky alone, `bc_clouds`); the fog's march lays its air over them as over the sky.
