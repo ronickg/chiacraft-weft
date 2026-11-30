@@ -15,7 +15,11 @@ pub struct LoadedMod {
     pub assets: PathBuf,
     source: PathBuf,
     revision: u64,
-    _lib: libloading::Library,
+    /// Never unloaded (chiacraft, Weft bug): mods load once per run, and at quit the engine's
+    /// worker threads can still be in a mod's code, or run its thread-local destructors when they
+    /// end, after `Running` drops. Freeing the library then crashed the quit with an access
+    /// violation in `<pid>-base.dll_unloaded` (11-29). The process frees it when it exits.
+    _lib: std::mem::ManuallyDrop<libloading::Library>,
     decl: &'static abi::ModDecl,
 }
 
@@ -519,7 +523,7 @@ pub fn load(
         if let Ok(file) = std::fs::metadata(versioned) {
             (file.len(), file.modified().ok()).hash(&mut revision);
         }
-        mods.push(LoadedMod { id, assets: dir.join("assets"), source, revision: revision.finish(), _lib: lib, decl });
+        mods.push(LoadedMod { id, assets: dir.join("assets"), source, revision: revision.finish(), _lib: std::mem::ManuallyDrop::new(lib), decl });
     }
     mods.sort_by(|a, b| a.id.cmp(&b.id));
     // Out go the ones turned off, then what needs them, and what needs that.
