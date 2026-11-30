@@ -377,11 +377,33 @@ fn works(exe: &Path, encoder: &str) -> bool {
     cmd.status().is_ok_and(|s| s.success())
 }
 
+/// Chooses the encoder ahead, on a thread of its own, for a game that will capture (`--capture-dir`,
+/// a script with `capture` steps): ffmpeg's test run (0.2-0.5 s) then never falls inside a clip,
+/// whose first frames would overflow the queue while it ran (5 dropped in cs2's first clip, 11-29).
+pub fn warm(s: &Settings) {
+    if !matches!(s.format, Format::Auto | Format::Video) {
+        return;
+    }
+    let (given, codec) = (s.ffmpeg.clone(), s.codec.clone());
+    let _ = std::thread::Builder::new()
+        .name("capture warm".into())
+        .spawn(move || {
+            let t = Instant::now();
+            if let Some(exe) = find_ffmpeg(given.as_deref()) {
+                let (encoder, _) = choose_encoder(&exe, &codec);
+                log::info!("capture: encoder chosen ahead: {encoder} ({:.2} s)", t.elapsed().as_secs_f64());
+            }
+        });
+}
+
 /// The encoder for `codec` with this ffmpeg, and the software one to fall back on: looked up and
 /// test-run once per game (about 0.2 s), then remembered.
 fn choose_encoder(exe: &Path, codec: &str) -> (String, String) {
     type Known = Vec<((PathBuf, String), (String, String))>;
     static KNOWN: Mutex<Known> = Mutex::new(Vec::new());
+    // One test run at a time: a clip starting while `warm` runs waits for its answer.
+    static PROBING: Mutex<()> = Mutex::new(());
+    let _probing = PROBING.lock().unwrap_or_else(|e| e.into_inner());
     let key = (exe.to_path_buf(), codec.to_string());
     if let Some((_, v)) = KNOWN
         .lock()
