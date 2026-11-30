@@ -3408,9 +3408,12 @@ const FRESH: u32 = 1 << 30;
 /// pipelines (`pipe_of` kinds 4 and 5) that dither them into distant terrain; the rest keep early
 /// depth. `occlusion.wgsl`'s `FADING`.
 const FADING: u32 = 8;
-/// How long a place stays fresh: past distant terrain's fade (`core:lod_fade_ms`, 250) and a few
-/// frames more, so the far tile it replaces has left the depth.
-const FRESH_FOR: std::time::Duration = std::time::Duration::from_millis(500);
+/// How long a place stays fresh (`core:cube_fresh_ms`, 500): past distant terrain's fade
+/// (`core:lod_fade_ms`, 250) and a few frames more, so the far tile it replaces has left the depth.
+/// 0: never fresh (tested at once, as upstream).
+fn fresh_for() -> std::time::Duration {
+    std::time::Duration::from_millis(crate::config::by_name("core:cube_fresh_ms").map_or(500, |id| crate::config::get(id).max(0.0) as u64))
+}
 
 /// Every cube of the world with something opaque or cutout to draw, kept on the GPU and changed only
 /// when meshes do: a compute shader makes each frame's draws from it, so the CPU's cost doesn't grow
@@ -3424,7 +3427,7 @@ struct CubeTable {
     /// when. The cull tests cubes against the last frame's depth, and where a cube column has just
     /// taken over from distant terrain that depth is the far tile's, often over the blocks (a coarse
     /// tile's surface is its highest): the new cubes were culled for a frame and the sky showed
-    /// through (Ronald's "blue flash"). A fresh place skips that test until `FRESH_FOR` has passed.
+    /// through (Ronald's "blue flash"). A fresh place skips that test until `fresh_for` has passed.
     fresh: std::collections::VecDeque<(u32, std::time::Instant)>,
     /// Per place when it was last put (for `fresh`).
     put_at: Vec<std::time::Instant>,
@@ -3545,7 +3548,8 @@ impl CubeTable {
     }
 
     fn put(&mut self, cube: IVec3, bucket: u32, start: u32, counts: [u32; 3]) -> u32 {
-        let e = crate::gpu_layout::CubeEntry { cube: cube.to_array(), bucket: bucket | FRESH, start, counts };
+        let fresh = !fresh_for().is_zero();
+        let e = crate::gpu_layout::CubeEntry { cube: cube.to_array(), bucket: if fresh { bucket | FRESH } else { bucket }, start, counts };
         let slot = self.free.pop().unwrap_or_else(|| {
             self.entries.push(e);
             self.entries.len() as u32 - 1
@@ -3557,7 +3561,9 @@ impl CubeTable {
             self.put_at.resize(slot as usize + 1, now);
         }
         self.put_at[slot as usize] = now;
-        self.fresh.push_back((slot, now));
+        if fresh {
+            self.fresh.push_back((slot, now));
+        }
         // Its fading twin (`FADING`) gets room for it too: any cube may stand in the band.
         if self.per_bucket.len() <= (bucket | FADING) as usize {
             self.per_bucket.resize((bucket | FADING) as usize + 1, 0);
@@ -3620,9 +3626,9 @@ impl CubeTable {
     fn upload(&mut self, gpu: &mut dyn Backend) {
         // Fresh places grown old: tested again. A place freed or put again since is left as it is
         // (a newer put has its own record; a free place is EMPTY).
-        let now = std::time::Instant::now();
+        let (now, fresh_for) = (std::time::Instant::now(), fresh_for());
         while let Some(&(slot, at)) = self.fresh.front() {
-            if now.duration_since(at) < FRESH_FOR {
+            if now.duration_since(at) < fresh_for {
                 break;
             }
             self.fresh.pop_front();
