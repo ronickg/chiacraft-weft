@@ -11,6 +11,33 @@ conditions and the `entities` step are refused (wait on a `mark` / `await_file` 
 `until players`). In runs of several games, `--config testkit:op_joiners=true` (or `set_config
 testkit:op_joiners 1` in the host's script before `host`) makes every joiner 4.
 
+## Guards against void runs (11-29)
+
+Each turns a trap the crew hit into something the run catches itself:
+
+- **A death stops the script.** The frame the player is found dead the run logs `VOID: player
+  died at <t> s into the script, during line N '...'` and the game quits with exit code 3 (a failed
+  check is 1). A script that kills or drops its player on purpose says `allow_death` first.
+- **Waiting for shaders, not for a guessed time.** `until pack_ready` (the chosen shader pack in
+  use, nothing about it waiting), `until warmed within 900` (nothing compiling behind for 2 s in a
+  row: pack, calm variants, a switched setting, the traced prewarm, a reload), `until compiling <
+  2`. Each `until` line logs what it saw when met (`0 compiling behind, pack ready`).
+- **Launch-held settings are refused.** A `set_config`, `view`, `vsync`, `clouds` or `occlusion`
+  line that would change a setting given at launch (`--config`, `--view`, `--no-vsync`,
+  `--renderer`) to another value fails the script before it starts, with the key, the launch's
+  value and the option. The run's log lists every held setting at the start.
+- **`run.json`, written by the game** in the run dir four frames in (`crates/engine/src/chiacraft/
+  manifest.rs`): exe sha256, git commit and whether the tree was dirty at build, the command line,
+  every setting (and the held ones apart), the shader pack and its files' hash, the GPU, driver and
+  mods. The log line `run manifest: ... (exe sha256 ..., git ...)` says the same. A copied tree
+  without `.git` builds with `WEFT_GIT_HEAD=<hash> cargo build ...`.
+- **`travel <secs> linear`**: one speed from start to end by the script clock, no hand shake; it
+  logs `travel linear: N blocks in S s, X blocks/s` and how long it took.
+- **`fly`**: creative, flying on, and checked (`fly off` lands). Creative, not spectator: the
+  server's world visits skip spectators.
+
+Test scripts for each are in `scripts/guards/`.
+
 ## Compare mode: like-for-like look shots
 
 Every look compared against a reference (Bliss, vanilla Minecraft) runs in compare mode, so no

@@ -4,6 +4,7 @@
 //! global bindless table (group 0), per-draw buffers are group 1, small per-draw data may go
 //! through push constants (`var<immediate>`). Shaders are WGSL, prefixed with [`PRELUDE`].
 
+pub mod crumb;
 mod shader;
 
 pub use shader::{BufferKind, Shader, ShaderError};
@@ -123,24 +124,18 @@ pub struct CountDraw {
 
 /// chiacraft: the pipeline a backend is compiling now (its label), empty between: a crash report
 /// names it when the driver's compiler faults (`weft_engine::diag`; a fault on the Windows main
-/// thread after the pack's pipelines warmed, 11-26).
-static COMPILING: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
-
-/// Mark `label` as compiling (empty: none).
+/// thread after the pack's pipelines warmed, 11-26). Per thread, with its set (`crumb`).
 pub fn compiling(label: &str) {
-    if let Ok(mut s) = COMPILING.lock() {
-        s.clear();
-        s.push_str(label);
+    if label.is_empty() {
+        crumb::done();
+    } else {
+        crumb::compiling(label, None);
     }
 }
 
-/// The pipeline being compiled, if any (never waits: a crash may hold the lock).
+/// The pipeline this thread is compiling, if any (never waits: a crash may hold a lock).
 pub fn compiling_now() -> Option<String> {
-    COMPILING
-        .try_lock()
-        .ok()
-        .map(|s| s.clone())
-        .filter(|s| !s.is_empty())
+    crumb::here().map(|c| c.to_string())
 }
 
 /// The count draws of the pass starting at `cmds[0]`, one after another, and the bytes they take.
@@ -844,6 +839,15 @@ pub trait Backend: Send {
     /// shader pack's world shader took 40 s and more on Metal (MoltenVK) one pipeline at a time.
     /// Without a cache of its own a backend does nothing.
     fn warm_pipelines(&mut self, _descs: &[PipelineDesc]) {}
+    /// chiacraft: the next `warm_pipelines_behind` batches quiet (`Some`): on about a quarter of
+    /// the cores (2 at least), each thread starting with the hook (below-normal priority), for
+    /// warms while a world is played. `None`: as before. Where the backend can't, nothing.
+    fn set_warm_quiet(&mut self, _quiet: Option<fn()>) {}
+    /// chiacraft: pipelines made where asked for since the last call: how many, and seconds spent
+    /// preparing them (shader modules) and having the driver build them. Zeros where not counted.
+    fn take_make_stats(&mut self) -> (u32, f32, f32) {
+        (0, 0.0, 0.0)
+    }
     /// `warm_pipelines` on other threads: returns at once with a ticket for `warming` (a
     /// `create_pipeline` of one meanwhile compiles it alone, as without warming). Where the
     /// backend can't, the same as `warm_pipelines`.
@@ -871,6 +875,12 @@ pub trait Backend: Send {
     /// The batch `warm_pipelines_behind` gave `ticket` for starts no further pipeline (those it is
     /// at finish, and what they compiled is kept): it was for a shader no longer wanted.
     fn cancel_warm(&mut self, _ticket: u64) {}
+    /// chiacraft: how far the batch `warm_pipelines_behind` gave `ticket` for has come: pipelines
+    /// compiled, of how many (the corner note's count, `hud::LOOK_PROGRESS`). None when it is not
+    /// warming or the backend can't say.
+    fn warm_progress(&self, _ticket: u64) -> Option<(usize, usize)> {
+        None
+    }
     /// chiacraft: forgets every compiled pipeline kept for this GPU (the cache in memory and its
     /// file), so what is made or warmed next compiles from the shader again: the player's
     /// "Recompile shaders" (a wrong look from a bad cache). Pipelines in use stay.
