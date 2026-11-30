@@ -4002,6 +4002,9 @@ fn soft_keyboard(r: &mut Running) {
 
 fn start_frame(r: &mut Running, opts: &Options, dt: f64) {
     r.frame_no += 1;
+    if opts.automated {
+        r.log_slow_load();
+    }
     // chiacraft: a scripted or test run's manifest (`run.json`), once the mods' first frames have
     // put their shader pack in place.
     if r.frame_no == 4 && opts.automated {
