@@ -52,7 +52,9 @@ no screen recorder and no window focus (`crates/engine/src/chiacraft/capture.rs`
   GPU's encoder where it runs (NVENC on Windows, VideoToolbox on the Mac), else x264.
   `--capture-codec h264|h265|<ffmpeg encoder>`, `--capture-quality <crf>` (18; lower is
   better), `--capture-width <px>` (scaled down by ffmpeg). ffmpeg's own messages go to
-  `<clip>.ffmpeg.log`.
+  `<clip>.ffmpeg.log`. `capture start` waits (about half a second, once) until ffmpeg runs at
+  the window's size, so the clip starts clean; frames then wait in memory for ffmpeg
+  (`--capture-buffer-mb`, 256), never in the renderer's buffers.
 - Without ffmpeg, or `--capture-format png|qoi`: numbered frames in a folder
   (`frame_000123.png`, the number is the frame's place on the timeline: a gap is a frame lost).
 - Real time (the default): a frame each 1/fps of real time. A frame the game was too slow for,

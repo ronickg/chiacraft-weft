@@ -8,7 +8,8 @@
 //!   game never runs ahead of real time: frame-exact, repeatable footage, whatever the real frame
 //!   rate (a slower game slows down instead of dropping frames). The server keeps real time.
 //! - `--ffmpeg <path>`, `--capture-format auto|mp4|png|qoi`, `--capture-codec h264|h265|<encoder>`,
-//!   `--capture-quality <crf>` (18), `--capture-width <px>`, `--capture-ring <buffers>`.
+//!   `--capture-quality <crf>` (18), `--capture-width <px>`, `--capture-ring <buffers>`,
+//!   `--capture-buffer-mb <MB>` (256: frames waiting for ffmpeg).
 //!
 //! What is captured is the presented image: what the player sees, the HUD with it unless
 //! `--hide-hud` (or `--record nohud`). Off, none of this runs: no buffers, no copies, no threads.
@@ -75,6 +76,9 @@ fn settings(fps: Option<u32>) -> Settings {
     }
     s.width = option("capture-width").and_then(|v| v.parse().ok());
     s.ring = option("capture-ring").and_then(|v| v.parse().ok()).unwrap_or(0);
+    if let Some(mb) = option("capture-buffer-mb").and_then(|v| v.parse().ok()) {
+        s.buffer_mb = mb;
+    }
     s
 }
 
@@ -124,7 +128,8 @@ impl Capture {
     pub fn start(&mut self, gpu: &mut dyn Backend, run_dir: &std::path::Path, name: &str, fps: Option<u32>) -> bool {
         self.stop(gpu);
         let fixed = option("capture-fixed").is_some();
-        let s = settings(fps);
+        let mut s = settings(fps);
+        s.size = gpu.surface_size();
         let rec = match Recorder::start(&clip_dir(run_dir), name, &s, fixed) {
             Ok(r) => r,
             Err(e) => {
