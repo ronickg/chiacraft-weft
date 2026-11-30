@@ -210,6 +210,7 @@ const COMMANDS: &[&str] = &[
     "clouds",
     "vsync",
     "occlusion",
+    "capture",
 ];
 /// Commands that mean nothing without an argument.
 const NEED_ARGS: &[&str] = &[
@@ -238,6 +239,7 @@ const NEED_ARGS: &[&str] = &[
     "until",
     "live",
     "peek",
+    "capture",
 ];
 
 /// Every problem the script has before it runs: unknown commands, missing arguments, conditions
@@ -835,6 +837,13 @@ async fn run_lines(t: T, src: String) -> R {
                     None => rest.to_string(),
                 };
                 t.c().screenshot(&path);
+            }
+            // chiacraft: `capture start <name> [fps]` / `capture stop`: a clip of what is presented
+            // (mp4 through ffmpeg, else PNG frames), written as the `--capture-*` options say.
+            "capture" => {
+                if !t.c().capture(rest) && rest.starts_with("start") {
+                    t.fail(format!("line {}: capture {rest}: couldn't start (see the log)", n + 1));
+                }
             }
             // A bench that goes on while the next lines run: for measuring while flying.
             "bench_bg" => {

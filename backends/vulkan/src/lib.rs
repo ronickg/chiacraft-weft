@@ -16,6 +16,7 @@ mod compile_gate;
 #[cfg(feature = "ngx")]
 mod ngx;
 mod rt;
+mod stream;
 #[cfg(feature = "streamline")]
 mod streamline;
 mod upscale;
@@ -207,6 +208,8 @@ pub struct VulkanBackend {
     blank_view: vk::ImageView,
     capture_requested: bool,
     capture: Option<(vk::Buffer, Allocation, u32, u32, vk::Format)>,
+    /// chiacraft: streamed capture's readback ring (`stream.rs`).
+    stream: stream::Stream,
     device_name: String,
     /// The driver's own version number (`VkPhysicalDeviceProperties::driverVersion`).
     driver_version: u32,
@@ -913,6 +916,7 @@ impl VulkanBackend {
                 blank_view: vk::ImageView::null(),
                 capture_requested: false,
                 capture: None,
+                stream: Default::default(),
                 device_name,
                 driver_version,
                 device_class,
@@ -3579,7 +3583,13 @@ impl Backend for VulkanBackend {
                 self.rt_build_blases(cmd, &blas_batch);
             }
             let old = self.swapchain.as_ref().unwrap().layouts[image_index as usize];
-            if self.capture_requested {
+            // chiacraft: a streamed capture's frame too (`stream.rs`).
+            if self.stream_wanted() && !self.capture_requested {
+                let fmt = self.swapchain.as_ref().unwrap().format;
+                self.barrier_image(cmd, sc_image, color_range(1), old, vk::ImageLayout::TRANSFER_SRC_OPTIMAL);
+                self.stream_record(cmd, sc_image, sc_extent, fmt);
+                self.barrier_image(cmd, sc_image, color_range(1), vk::ImageLayout::TRANSFER_SRC_OPTIMAL, vk::ImageLayout::PRESENT_SRC_KHR);
+            } else if self.capture_requested {
                 self.capture_requested = false;
                 let (w, h) = (sc_extent.width, sc_extent.height);
                 let (buf, alloc) = raw_buffer(
@@ -3602,8 +3612,9 @@ impl Backend for VulkanBackend {
                     .image_extent(vk::Extent3D { width: w, height: h, depth: 1 })];
                 self.device
                     .cmd_copy_image_to_buffer(cmd, sc_image, vk::ImageLayout::TRANSFER_SRC_OPTIMAL, buf, &region);
-                self.barrier_image(cmd, sc_image, color_range(1), vk::ImageLayout::TRANSFER_SRC_OPTIMAL, vk::ImageLayout::PRESENT_SRC_KHR);
                 let fmt = self.swapchain.as_ref().unwrap().format;
+                self.stream_record(cmd, sc_image, sc_extent, fmt);
+                self.barrier_image(cmd, sc_image, color_range(1), vk::ImageLayout::TRANSFER_SRC_OPTIMAL, vk::ImageLayout::PRESENT_SRC_KHR);
                 self.capture = Some((buf, alloc, w, h, fmt));
             } else {
                 self.barrier_image(cmd, sc_image, color_range(1), old, vk::ImageLayout::PRESENT_SRC_KHR);
@@ -3635,6 +3646,7 @@ impl Backend for VulkanBackend {
             }
             frame.waited = false;
             submitted = std::time::Instant::now();
+            self.stream_submitted();
             if let Some(u) = self.upscaler.as_mut() {
                 u.mark(upscale::Mark::RenderSubmitEnd);
                 u.mark(upscale::Mark::PresentStart);
@@ -3676,6 +3688,26 @@ impl Backend for VulkanBackend {
 
     fn gpu_times(&self) -> &[f32] {
         &self.gpu_times
+    }
+
+    fn set_stream(&mut self, slots: u32) -> bool {
+        self.stream_set(slots)
+    }
+
+    fn stream_frame(&mut self, tag: u64) {
+        self.stream_ask(tag);
+    }
+
+    fn stream_ready(&mut self) -> bool {
+        self.stream_is_ready()
+    }
+
+    fn poll_stream(&mut self) -> Option<FrameGrab> {
+        self.stream_poll()
+    }
+
+    fn stream_skipped(&self) -> u64 {
+        self.stream_skips()
     }
 
     fn take_capture(&mut self) -> Option<Capture> {
@@ -3753,6 +3785,7 @@ impl Drop for VulkanBackend {
                 self.device.destroy_buffer(buf, None);
                 self.allocator.free(alloc).ok();
             }
+            self.stream_drop();
             for i in 0..self.buffers.items.len() as u32 {
                 if let Some(b) = self.buffers.remove(i) {
                     self.device.destroy_buffer(b.raw, None);
