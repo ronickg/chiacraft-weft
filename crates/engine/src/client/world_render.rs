@@ -2984,8 +2984,15 @@ impl WorldRenderer {
         runs.clear();
         // After the draws' origins, two more for each distant tile: the corners of its box.
         // chiacraft: then one for each translucent draw: the box its records take (`test`).
-        let obuf =
-            crate::gpu_layout::frame_buffer(gpu, &mut self.origins, frame.slot, n + 2 * lods + trans.len() as u32, 16, usage::STORAGE, "origins");
+        let obuf = crate::gpu_layout::frame_buffer(
+            gpu,
+            &mut self.origins,
+            frame.slot,
+            n + 2 * lods + trans.len() as u32,
+            16,
+            usage::STORAGE,
+            "origins",
+        );
         // Then, for temporal anti-aliasing's motion, two vec4 a structure after them all: where it
         // was last frame (camera relative as now) and how it was turned; their count in entry 0's
         // last slot, which the world's own cubes never read.

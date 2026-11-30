@@ -334,7 +334,12 @@ impl GpuTerrain {
             let columns = match (create(PIPELINES[2]), create(PIPELINES[3])) {
                 (Ok(c), Ok(each)) => (c, each),
                 (c, each) => {
-                    let e = c.as_ref().err().or(each.as_ref().err()).cloned().unwrap_or_default();
+                    let e = c
+                        .as_ref()
+                        .err()
+                        .or(each.as_ref().err())
+                        .cloned()
+                        .unwrap_or_default();
                     for p in [c.ok(), each.ok()].into_iter().flatten() {
                         gpu.destroy_pipeline(p);
                     }
@@ -494,7 +499,14 @@ impl GpuTerrain {
     }
 
     /// Cubes: what came back goes to the workers to finish, the next batch goes up.
-    fn cubes(&mut self, gpu: &mut dyn Backend, list: &mut CommandList, slot: usize, (columns_pipeline, each): (PipelineId, PipelineId), pipeline: PipelineId) {
+    fn cubes(
+        &mut self,
+        gpu: &mut dyn Backend,
+        list: &mut CommandList,
+        slot: usize,
+        (columns_pipeline, each): (PipelineId, PipelineId),
+        pipeline: PipelineId,
+    ) {
         let by_column = by_column();
         let s = &mut self.slots[slot];
         if !s.flight.is_empty() {
