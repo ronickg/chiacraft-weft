@@ -71,8 +71,15 @@ const IN_FLIGHT: usize = 256;
 const MAX_QUADS: usize = 48_000;
 /// More model boxes than this become one box around all of them.
 const MAX_MODEL_BOXES: usize = 6;
-/// Time taken to dither between a parent tile and its four children.
+/// Time taken to dither between a parent tile and its four children (the default of
+/// `core:lod_fade_ms`).
 const LOD_FADE: Duration = Duration::from_millis(250);
+
+/// chiacraft (lod-ab N3, 11-29): `core:lod_fade_ms`, how long a tile fades between levels and far
+/// tiles thin out over a column the cubes just took; 0 switches at once.
+fn fade_len() -> Duration {
+    config::by_name("core:lod_fade_ms").map_or(LOD_FADE, |id| Duration::from_millis(config::get(id).max(0.0) as u64))
+}
 /// Extra face records kept on the GPU when a tile leaves the selected tree (32 MiB).
 const SPARE_QUADS: usize = (32 << 20) / 16;
 /// chiacraft (lod-ab fast flight, 11-29): `make_room` keeps the far-tile budget under this
@@ -1784,6 +1791,10 @@ pub struct Lod {
     /// chiacraft (lod-ab 11-29): whether the cubes show the ground in the disc `hide` leaves to them
     /// (`update_mask`). After a fast flight they don't, and the tiles there come back meanwhile.
     hide_covered: bool,
+    /// chiacraft (lod-ab N3, 11-29): columns whose ground the cubes just took (their mask slot) and
+    /// since when: far tiles there thin out over `fade_len` in a dither the cubes' pixels complement,
+    /// a byte each after the layers (`fade_words`; 255 done).
+    fading: FxHashMap<usize, Instant>,
     /// chiacraft (lod-ab diagnostic, lu25: merge-on remade tiles without end at one pose): why
     /// tiles are asked for, logged every 10 s (`CHURN` names), and every key ever asked for.
     churn: [u32; 10],
@@ -1872,6 +1883,7 @@ impl Lod {
             mask_changed: false,
             mask_logged: None,
             hide_covered: true,
+            fading: FxHashMap::default(),
             churn: [0; 10],
             churn_logged: None,
             memory_logged: None,
@@ -2452,7 +2464,7 @@ impl Lod {
         }
         if changed || !self.transitions.is_empty() || self.hidden != hidden {
             self.hidden = hidden;
-            if self.transitions.values().all(|f| now - f.start >= LOD_FADE) {
+            if self.transitions.values().all(|f| now - f.start >= fade_len()) {
                 self.transitions.clear();
             }
             render.lod_draw.clear();
@@ -2515,7 +2527,7 @@ impl Lod {
             return;
         }
         let mut old = std::mem::take(&mut self.transitions);
-        old.retain(|_, fade| now - fade.start < LOD_FADE);
+        old.retain(|_, fade| now - fade.start < fade_len());
         let mut groups: FxHashMap<TileKey, (bool, Vec<TileKey>)> = FxHashMap::default();
         let top = self.max_level.max(
             old.keys()
@@ -2554,7 +2566,7 @@ impl Lod {
         }
         for (parent, fade) in old
             .iter()
-            .filter(|(p, f)| !f.refining && next.contains(p) && now - f.start < LOD_FADE)
+            .filter(|(p, f)| !f.refining && next.contains(p) && now - f.start < fade_len())
         {
             groups
                 .entry(*parent)
@@ -2573,10 +2585,10 @@ impl Lod {
             }
             let start = match old.get(&parent) {
                 Some(f) if f.refining == refining => f.start,
-                Some(f) => now - LOD_FADE.saturating_sub(now - f.start),
+                Some(f) => now - fade_len().saturating_sub(now - f.start),
                 None => now,
             };
-            if now - start >= LOD_FADE {
+            if now - start >= fade_len() {
                 continue;
             }
             if refining {
@@ -2601,7 +2613,7 @@ impl Lod {
         }
         out.extend(self.solid.iter().map(|&key| (key, 2.0)));
         for (&parent, fade) in &self.transitions {
-            let progress = ((now - fade.start).as_secs_f32() / LOD_FADE.as_secs_f32()).min(1.0);
+            let progress = ((now - fade.start).as_secs_f32() / fade_len().as_secs_f32().max(1e-3)).min(1.0);
             let detail = if fade.refining { progress } else { 1.0 - progress };
             if detail < 1.0 {
                 out.push((parent, detail - 1.0));
@@ -2808,11 +2820,13 @@ impl Lod {
             let ground = world.column_shown(col, seed, true);
             let surface = world.column_shown(col, seed, false);
             let mut changed = false;
+            let mut taken = false;
             for (part, shown) in [(0, ground), (1, surface)] {
                 let word = part * words + i / 32;
                 let old = mask[word];
                 mask[word] = if shown { old | bit } else { old & !bit };
                 changed |= old != mask[word];
+                taken |= part == 0 && old & bit == 0 && shown;
             }
             let offset = header + info.len() + i * layers;
             // chiacraft: in a column the cubes show, what is over its lowest shown cube is theirs
@@ -2833,13 +2847,20 @@ impl Lod {
                 changed |= *stored != shown;
                 *stored = shown;
             }
-            changed
+            (changed, taken.then_some(i))
         };
         let inside = |col: IVec2, at: IVec2| (col - at).abs().max_element() <= half;
+        let fades_at = header + info.len() + (w * w) as usize * layers;
+        let fade_words = ((w * w) as usize).div_ceil(4);
+        let fade = fade_len();
+        let now = Instant::now();
+        let mut taken = Vec::new();
         if half != self.half || self.mask.get(header..header + info.len()) != Some(&info) {
             self.half = half;
-            self.mask = vec![0; header + info.len() + (w * w) as usize * layers];
+            self.mask = vec![0; fades_at + fade_words];
             self.mask[header..header + info.len()].copy_from_slice(&info);
+            self.mask[fades_at..].fill(u32::MAX);
+            self.fading.clear();
             self.center = center;
             for z in -half..=half {
                 for x in -half..=half {
@@ -2855,15 +2876,45 @@ impl Lod {
                 for x in -half..=half {
                     let col = center + IVec2::new(x, z);
                     if !inside(col, old) {
-                        self.mask_changed |= set(&mut self.mask, col);
+                        // A column come into the window: its slot's fade is the old column's.
+                        if self.fading.remove(&slot(col)).is_some() {
+                            let i = slot(col);
+                            self.mask[fades_at + i / 4] |= 255 << ((i % 4) * 8);
+                        }
+                        let (c, _) = set(&mut self.mask, col);
+                        self.mask_changed |= c;
                     }
                 }
             }
         }
         for col in changed {
             if inside(col, center) {
-                self.mask_changed |= set(&mut self.mask, col);
+                let (c, t) = set(&mut self.mask, col);
+                self.mask_changed |= c;
+                taken.extend(t);
             }
+        }
+        // chiacraft (lod-ab N3): far tiles thin out over columns just taken, so a cube column's
+        // shape and colour cross-fade in rather than switch on one frame. Only for what loading
+        // brings in (`take_changed_columns`), not a window made anew.
+        if !fade.is_zero() {
+            for i in taken {
+                self.fading.insert(i, now);
+            }
+        }
+        let mut fades_changed = false;
+        if !self.fading.is_empty() {
+            fades_changed = true;
+            let mask = &mut self.mask;
+            self.fading.retain(|&i, since| {
+                let shown = mask[i / 32] >> (i % 32) & 1 != 0;
+                let t = (now - *since).as_secs_f32() / fade.as_secs_f32().max(1e-3);
+                let byte = if !shown || t >= 1.0 { 255 } else { (t * 254.0) as u32 };
+                let word = &mut mask[fades_at + i / 4];
+                let at = (i % 4) * 8;
+                *word = *word & !(255 << at) | byte << at;
+                byte != 255
+            });
         }
         render.lod_half = half as u32;
         // chiacraft (lod-ab 11-29): the share of columns in `hide`'s disc (view / 2 cubes) whose ground
@@ -2913,6 +2964,8 @@ impl Lod {
                 );
             }
             render.set_lod_mask(gpu, &self.mask);
+        } else if fades_changed {
+            render.set_lod_mask_from(gpu, fades_at, &self.mask[fades_at..]);
         }
     }
 
