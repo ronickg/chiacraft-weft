@@ -87,6 +87,15 @@ fn settings(fps: Option<u32>) -> Settings {
     s
 }
 
+/// Whether this game will capture later: `--capture-dir` given, or the testkit script has a
+/// `capture` step (its encoder is then chosen at the start, not in its first clip).
+fn will_capture() -> bool {
+    option("capture-dir").is_some()
+        || option("script")
+            .and_then(|p| std::fs::read_to_string(p).ok())
+            .is_some_and(|t| t.lines().any(|l| l.trim_start().starts_with("capture ")))
+}
+
 /// Where clips go.
 fn clip_dir(run_dir: &std::path::Path) -> PathBuf {
     if let Some(d) = option("capture-dir") {
@@ -119,6 +128,8 @@ impl Capture {
             self.launched = true;
             if option("capture").is_some() {
                 self.start(gpu, run_dir, &format!("run-{}", crate::saves::now_secs()), None);
+            } else if will_capture() {
+                chiacraft_capture::warm(&settings(None));
             }
         }
         let Some(a) = &self.active else { return };
