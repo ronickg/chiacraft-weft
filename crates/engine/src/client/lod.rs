@@ -1649,6 +1649,9 @@ pub struct Lod {
     center: IVec2,
     mask_changed: bool,
     mask_logged: Option<Instant>,
+    /// chiacraft (lod-ab 11-29): whether the cubes show the ground in the disc `hide` leaves to them
+    /// (`update_mask`). After a fast flight they don't, and the tiles there come back meanwhile.
+    hide_covered: bool,
     /// chiacraft (lod-ab diagnostic, lu25: merge-on remade tiles without end at one pose): why
     /// tiles are asked for, logged every 10 s (`CHURN` names), and every key ever asked for.
     churn: [u32; 10],
@@ -1731,6 +1734,7 @@ impl Lod {
             center: IVec2::ZERO,
             mask_changed: false,
             mask_logged: None,
+            hide_covered: true,
             churn: [0; 10],
             churn_logged: None,
             memory_logged: None,
@@ -2076,7 +2080,13 @@ impl Lod {
             .terrain
             .as_deref()
             .map_or(0, |t| t.detail_margin.min(lod_face::DETAIL_PAD as i32));
-        let hide = if land.is_some_and(|h| cam.y > (h + view * 8) as f64) { 0 } else { (view / 2 * 16 - spill).max(0) };
+        // chiacraft (lod-ab 11-29): nor where the cubes don't cover the disc yet (fast flight): the tiles
+        // draw there meanwhile, and the mask hides them per column as the cubes come.
+        let hide = if land.is_some_and(|h| cam.y > (h + view * 8) as f64) || !self.hide_covered {
+            0
+        } else {
+            (view / 2 * 16 - spill).max(0)
+        };
         render.lod_shadow_hole = hide;
         let upload_start = Instant::now();
         // An eased FOV can settle a few float steps below its target at high frame rates.
@@ -2710,6 +2720,25 @@ impl Lod {
             }
         }
         render.lod_half = half as u32;
+        // chiacraft (lod-ab 11-29): the share of columns in `hide`'s disc (view / 2 cubes) whose ground
+        // the cubes show; below 60% the tiles come back there, at 90% they go again. pqdevA's 20x stop
+        // had 1 of 1521 columns shown and a sky hole under the camera for seconds.
+        let r = view / 2;
+        let (mut inside_disc, mut shown) = (0u32, 0u32);
+        for z in -r..=r {
+            for x in -r..=r {
+                if x * x + z * z <= r * r {
+                    let i = slot(center + IVec2::new(x, z));
+                    inside_disc += 1;
+                    shown += self.mask[i / 32] >> (i % 32) & 1;
+                }
+            }
+        }
+        let share = shown as f32 / inside_disc.max(1) as f32;
+        if self.hide_covered && share < 0.6 || !self.hide_covered && share >= 0.9 {
+            self.hide_covered = !self.hide_covered;
+            log::info!("lod hide disc {} ({:.0}% of its columns shown)", if self.hide_covered { "left to the cubes" } else { "drawn by tiles" }, share * 100.0);
+        }
         if self.mask_changed {
             self.mask_changed = false;
             // chiacraft (lod-ab, lu21): what the near mask holds, to see why merged cells showed
@@ -2759,11 +2788,11 @@ impl Lod {
             if key.level <= self.memory_min_level {
                 return None;
             }
-            let (low, high) = self
+            let known = self
                 .ready
                 .get(&key)
                 .map(|t| t.y)
-                .or_else(|| self.cached_heights.get(&key).copied())?;
+                .or_else(|| self.cached_heights.get(&key).copied());
             let origin = key.origin();
             let bounds = |height: (f64, f64)| {
                 let min = (DVec3::new(origin.x as f64, height.0, origin.y as f64) - view.pos).as_vec3();
@@ -2776,6 +2805,12 @@ impl Lod {
             if possible == 0.0 {
                 return None;
             }
+            // chiacraft (lod-ab 11-29): a tile not made yet splits on the conservative envelope (below
+            // every made tile, as an unsampled peak), so the finest tiles beside the camera are asked at
+            // once instead of one level per round trip of their parent (up to 7 after a fast flight).
+            let Some((low, high)) = known else {
+                return (possible > 1.0).then_some((false, possible.to_bits(), key));
+            };
             let (min, max) = bounds((low as f64, high as f64));
             let sampled = view.area(min, max, &planes);
             // Drawn bounds prioritize visible geometry. An unsampled peak remains eligible within
