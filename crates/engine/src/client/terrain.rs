@@ -371,6 +371,19 @@ fn band_sky() -> bool {
     crate::config::by_name("core:band_sky").is_none_or(|id| crate::config::get(id) != 0.0)
 }
 
+/// chiacraft (near cubes, 11-30): whether nothing but air lies in a cube's top layer. A band top
+/// with water (or anything) up to its top goes on above it: a lake deeper than the band's margin,
+/// its floor the band. `band_sky` lit such a floor as under open sky, and with the water cubes over
+/// it still to come the lit floor showed through as bright green tiles (nc13: Ultra 20x, the lake at
+/// 8.5 s); dark, as without `band_sky`, it looked like deep water. Not guessed there.
+fn top_layer_air(cube: &Cube) -> bool {
+    use crate::world::cube::{SIZE, index};
+    match cube.uniform_state() {
+        Some(s) => s == crate::content::AIR,
+        None => (0..SIZE).all(|z| (0..SIZE).all(|x| cube.get(index(x, SIZE - 1, z)) == crate::content::AIR)),
+    }
+}
+
 /// Band tops lit as under open sky (`band_sky`), and those whose cube above then came and did
 /// not let full sky through (the guess wrong: lit brighter than true), for the log.
 pub static BAND_SKY_GUESSED: AtomicU64 = AtomicU64::new(0);
@@ -1071,6 +1084,7 @@ impl Terrain {
             if band_sky
                 && !self.done.contains(&col)
                 && let Some(&(_, band_hi)) = self.bands.get(&col)
+                && (top.y < band_hi || top_layer_air(&run[0].1))
             {
                 hi = hi.min(band_hi);
             }
