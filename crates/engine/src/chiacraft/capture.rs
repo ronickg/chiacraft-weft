@@ -55,7 +55,10 @@ fn option(name: &str) -> Option<&'static str> {
 
 fn settings(fps: Option<u32>) -> Settings {
     let mut s = Settings::default();
-    if let Some(f) = option("capture").and_then(|v| v.split_once(',')).and_then(|(_, f)| f.trim().parse().ok()) {
+    if let Some(f) = option("capture")
+        .and_then(|v| v.split_once(','))
+        .and_then(|(_, f)| f.trim().parse().ok())
+    {
         s.fps = f;
     }
     if let Some(f) = fps {
@@ -75,7 +78,9 @@ fn settings(fps: Option<u32>) -> Settings {
         s.quality = q;
     }
     s.width = option("capture-width").and_then(|v| v.parse().ok());
-    s.ring = option("capture-ring").and_then(|v| v.parse().ok()).unwrap_or(0);
+    s.ring = option("capture-ring")
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(0);
     if let Some(mb) = option("capture-buffer-mb").and_then(|v| v.parse().ok()) {
         s.buffer_mb = mb;
     }
@@ -101,7 +106,10 @@ impl Capture {
 
     /// The frame's time step while a fixed-clock capture runs.
     pub fn fixed_dt(&self) -> Option<f64> {
-        self.active.as_ref().filter(|a| a.fixed).map(|a| 1.0 / a.rec.fps as f64)
+        self.active
+            .as_ref()
+            .filter(|a| a.fixed)
+            .map(|a| 1.0 / a.rec.fps as f64)
     }
 
     /// At a frame's start: `--capture` begins with the first; a fixed-clock capture waits so the
@@ -139,7 +147,10 @@ impl Capture {
         };
         if !gpu.set_stream(rec.ring()) {
             log::error!("capture '{name}': this renderer ({}) can't stream frames; use --renderer vulkan", gpu.name());
-            FINISHING.lock().unwrap_or_else(|e| e.into_inner()).push(rec.finish(0));
+            FINISHING
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .push(rec.finish(0));
             return false;
         }
         // Footage moves: water, wind and animated shaders too (a scripted run pins their clock
@@ -147,7 +158,8 @@ impl Capture {
         let was_pinned = crate::shaders::pinned();
         crate::shaders::pin_time(false);
         let time0 = crate::shaders::time();
-        self.active = Some(Active { rec, fixed, started: Instant::now(), frames: 0, asked: None, skipped0: gpu.stream_skipped(), time0, was_pinned });
+        self.active =
+            Some(Active { rec, fixed, started: Instant::now(), frames: 0, asked: None, skipped0: gpu.stream_skipped(), time0, was_pinned });
         true
     }
 
@@ -166,7 +178,10 @@ impl Capture {
             crate::shaders::set_fixed_time(None);
         }
         crate::shaders::pin_time(a.was_pinned);
-        FINISHING.lock().unwrap_or_else(|e| e.into_inner()).push(a.rec.finish(skipped));
+        FINISHING
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push(a.rec.finish(skipped));
     }
 
     /// Before the frame is submitted: asks the renderer for this frame if the clip wants it.

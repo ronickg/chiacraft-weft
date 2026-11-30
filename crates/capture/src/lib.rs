@@ -70,7 +70,17 @@ pub struct Settings {
 
 impl Default for Settings {
     fn default() -> Self {
-        Settings { fps: 60, format: Format::Auto, ffmpeg: None, codec: "h264".into(), quality: 18, width: None, ring: 0, size: (0, 0), buffer_mb: 256 }
+        Settings {
+            fps: 60,
+            format: Format::Auto,
+            ffmpeg: None,
+            codec: "h264".into(),
+            quality: 18,
+            width: None,
+            ring: 0,
+            size: (0, 0),
+            buffer_mb: 256,
+        }
     }
 }
 
@@ -134,7 +144,10 @@ impl Recorder {
                 );
                 // The encoder chosen and ffmpeg running before the clip's clock starts: their
                 // half second cost the first clip's start 27 frames (cp1, 11-29).
-                if ready_rx.recv_timeout(std::time::Duration::from_secs(10)).is_err() {
+                if ready_rx
+                    .recv_timeout(std::time::Duration::from_secs(10))
+                    .is_err()
+                {
                     log::warn!("capture: ffmpeg not ready after 10 s; filming anyway");
                 }
                 // Two in flight on the GPU, two queued, one being copied, one spare.
@@ -219,8 +232,14 @@ fn unique(path: PathBuf) -> PathBuf {
     if !path.exists() {
         return path;
     }
-    let stem = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
-    let ext = path.extension().map(|e| format!(".{}", e.to_string_lossy())).unwrap_or_default();
+    let stem = path
+        .file_stem()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let ext = path
+        .extension()
+        .map(|e| format!(".{}", e.to_string_lossy()))
+        .unwrap_or_default();
     (2..)
         .map(|i| path.with_file_name(format!("{stem}-{i}{ext}")))
         .find(|p| !p.exists())
@@ -271,7 +290,8 @@ fn frames(rx: Arc<Mutex<Receiver<(u64, FrameGrab)>>>, dir: &Path, qoi: bool, st:
             }
             continue;
         }
-        st.write_ns.fetch_add(t.elapsed().as_nanos() as u64, Ordering::Relaxed);
+        st.write_ns
+            .fetch_add(t.elapsed().as_nanos() as u64, Ordering::Relaxed);
         st.written.fetch_add(1, Ordering::Relaxed);
     }
 }
@@ -292,7 +312,9 @@ fn write_png(path: &Path, w: u32, h: u32, px: &[u8]) -> std::io::Result<()> {
 pub fn find_ffmpeg(given: Option<&Path>) -> Option<PathBuf> {
     let exe = if cfg!(windows) { "ffmpeg.exe" } else { "ffmpeg" };
     let in_dir = |d: &Path| -> Option<PathBuf> {
-        [d.join(exe), d.join("bin").join(exe)].into_iter().find(|p| p.is_file())
+        [d.join(exe), d.join("bin").join(exe)]
+            .into_iter()
+            .find(|p| p.is_file())
     };
     let at = |p: &Path| -> Option<PathBuf> { if p.is_file() { Some(p.to_path_buf()) } else { in_dir(p) } };
     if let Some(p) = given {
@@ -333,7 +355,9 @@ pub fn find_ffmpeg(given: Option<&Path>) -> Option<PathBuf> {
 /// The encoders this ffmpeg has (`ffmpeg -encoders`).
 fn encoders(exe: &Path) -> Vec<String> {
     let mut cmd = Command::new(exe);
-    cmd.args(["-hide_banner", "-encoders"]).stdin(Stdio::null()).stderr(Stdio::null());
+    cmd.args(["-hide_banner", "-encoders"])
+        .stdin(Stdio::null())
+        .stderr(Stdio::null());
     no_window(&mut cmd);
     let Ok(out) = cmd.output() else { return Vec::new() };
     String::from_utf8_lossy(&out.stdout)
@@ -372,7 +396,13 @@ fn pick_encoder(codec: &str, have: &[String]) -> (String, String) {
     let hw = hw
         .iter()
         .find(|n| has(n) && (n.ends_with("videotoolbox") == cfg!(target_os = "macos")));
-    let sw = if has(sw) || have.is_empty() { sw } else if codec.starts_with('h') && has("libopenh264") { "libopenh264" } else { "mpeg4" };
+    let sw = if has(sw) || have.is_empty() {
+        sw
+    } else if codec.starts_with('h') && has("libopenh264") {
+        "libopenh264"
+    } else {
+        "mpeg4"
+    };
     (hw.map_or(sw, |v| *v).to_string(), sw.to_string())
 }
 
@@ -418,7 +448,9 @@ impl Video {
             cmd.args(["-preset", "p4", "-tune", "hq", "-rc", "vbr", "-cq", &q, "-b:v", "0"]);
         } else if encoder.ends_with("_videotoolbox") {
             // About 0.25 bits a pixel at quality 18, more for better.
-            let px = self.width.map_or(w as u64 * h as u64, |x| x as u64 * x as u64 * h as u64 / w.max(1) as u64);
+            let px = self
+                .width
+                .map_or(w as u64 * h as u64, |x| x as u64 * x as u64 * h as u64 / w.max(1) as u64);
             let kbps = px * self.fps as u64 * (36 - self.quality.min(35)) as u64 / 72_000;
             cmd.args(["-b:v", &format!("{}k", kbps.max(2000)), "-allow_sw", "1"]);
         }
@@ -433,7 +465,10 @@ impl Video {
             .stderr(Stdio::from(log));
         no_window(&mut cmd);
         let mut child = cmd.spawn()?;
-        let stdin = child.stdin.take().ok_or_else(|| std::io::Error::other("no stdin"))?;
+        let stdin = child
+            .stdin
+            .take()
+            .ok_or_else(|| std::io::Error::other("no stdin"))?;
         log::info!("capture: ffmpeg {encoder} {w}x{h} at {} fps (q {q}) to {}", self.fps, self.path.display());
         Ok((child, stdin))
     }
@@ -553,7 +588,8 @@ impl Video {
                 st.failed.store(true, Ordering::Relaxed);
                 continue;
             }
-            st.write_ns.fetch_add(t.elapsed().as_nanos() as u64, Ordering::Relaxed);
+            st.write_ns
+                .fetch_add(t.elapsed().as_nanos() as u64, Ordering::Relaxed);
             st.written.fetch_add(1, Ordering::Relaxed);
             next += 1;
             last = Some(f);
