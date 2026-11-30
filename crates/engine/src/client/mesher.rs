@@ -188,44 +188,7 @@ fn culls_same(info: &crate::content::StateInfo) -> bool {
     info.layer == RenderLayer::Cutout && info.flags & bf::CULL_SAME != 0
 }
 
-/// chiacraft: the mesher's two shortcuts (`build_with`), each its own setting so each is timed
-/// apart: `core:mesh_light`, faces whose corners all see the same light skip working each corner
-/// out (`even_light`); `core:mesh_group`, faces grouped by direction in one counting pass instead
-/// of sorted (`group_by_rank`). The same records bit for bit (`core:mesh_check` compares).
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub struct Fast {
-    pub light: bool,
-    pub group: bool,
-}
-
-impl Fast {
-    pub const NONE: Fast = Fast { light: false, group: false };
-    pub const ALL: Fast = Fast { light: true, group: true };
-}
-
-pub fn mesh_fast() -> Fast {
-    use std::sync::OnceLock;
-    static LIGHT: OnceLock<Option<u32>> = OnceLock::new();
-    static GROUP: OnceLock<Option<u32>> = OnceLock::new();
-    let on = |id: &OnceLock<Option<u32>>, name| {
-        id.get_or_init(|| crate::config::by_name(name))
-            .is_some_and(|id| crate::config::get(id) != 0.0)
-    };
-    Fast { light: on(&LIGHT, "core:mesh_light"), group: on(&GROUP, "core:mesh_group") }
-}
-
-thread_local! {
-    /// (chiacraft) Each mesher thread's scratch: the per-cell light keys (`mesh_light`) and the
-    /// face list being grouped (`mesh_group`), kept between cubes so neither allocates per cube.
-    static SCRATCH: std::cell::RefCell<(Vec<u32>, Vec<[u32; 4]>)> = const { std::cell::RefCell::new((Vec::new(), Vec::new())) };
-}
-
 pub fn build(c: &Content, n: &Neighborhood, ctm: &super::ctm::Ctm) -> Mesh {
-    build_with(c, n, ctm, mesh_fast())
-}
-
-/// `build`, with the shortcuts (`mesh_fast`) or without.
-pub fn build_with(c: &Content, n: &Neighborhood, ctm: &super::ctm::Ctm, fast: Fast) -> Mesh {
     let mut mesh = Mesh::default();
     let mc_leaves = mc_leaves();
     let states = &n.states;
@@ -260,22 +223,6 @@ pub fn build_with(c: &Content, n: &Neighborhood, ctm: &super::ctm::Ctm, fast: Fa
     for &i in n.extras.keys() {
         filled[i / PAD] |= 1 << (i % PAD);
     }
-    // chiacraft (`mesh_light`): per cell, the light a face corner takes from it when it is one of
-    // the plain cells around the corner, `ABSENT` when not: a cell that shades corners, lets no
-    // light through a side, has no light or a rule draws it with holes (`corner_data`).
-    let mut scratch = SCRATCH.with(|s| std::mem::take(&mut *s.borrow_mut()));
-    let keys = &mut scratch.0;
-    keys.clear();
-    if fast.light {
-        keys.resize(PAD_VOLUME, ABSENT);
-        for (i, k) in keys.iter_mut().enumerate() {
-            let (s, l) = (states[i], n.light[i]);
-            if shades[i / PAD] >> (i % PAD) & 1 == 0 && c.tight[s as usize].seals == 0 && !ctm.is_open(s) {
-                *k = l;
-            }
-        }
-    }
-    let keys: &[u32] = keys;
     let mut outside = rustc_hash::FxHashSet::default();
     let row = |y: i32, z: i32| ((y + 1) as usize) * PAD + (z + 1) as usize;
     // Padded index to whether it shades corners (`shades`).
@@ -295,7 +242,7 @@ pub fn build_with(c: &Content, n: &Neighborhood, ctm: &super::ctm::Ctm, fast: Fa
                 let i = pidx(x, y, z);
                 if let Some(layout) = n.extras.get(&i) {
                     for part in layout.residents(states[i]) {
-                        draw_block(c, n, ctm, &looks, &opaque, &leafy, keys, &mut mesh, x, y, z, part);
+                        draw_block(c, n, ctm, &looks, &opaque, &leafy, &mut mesh, x, y, z, part);
                     }
                     // The cell's light as the lightmap takes it (`CellLayout::light`, all its
                     // parts): a resident's own state gave none for a torch (w55).
@@ -312,11 +259,11 @@ pub fn build_with(c: &Content, n: &Neighborhood, ctm: &super::ctm::Ctm, fast: Fa
                         if (owner.cmplt(glam::IVec3::ZERO).any() || owner.cmpge(glam::IVec3::splat(16)).any())
                             && outside.insert((owner, resident))
                         {
-                            draw_block(c, n, ctm, &looks, &opaque, &leafy, keys, &mut mesh, x, y, z, part);
+                            draw_block(c, n, ctm, &looks, &opaque, &leafy, &mut mesh, x, y, z, part);
                         }
                     }
                 } else {
-                    draw_block(c, n, ctm, &looks, &opaque, &leafy, keys, &mut mesh, x, y, z, Part::aligned(states[i]));
+                    draw_block(c, n, ctm, &looks, &opaque, &leafy, &mut mesh, x, y, z, Part::aligned(states[i]));
                     mesh.lights.extend(emitter(
                         c.tight[states[i] as usize].light,
                         || c.light_strength(states[i]),
@@ -331,71 +278,10 @@ pub fn build_with(c: &Content, n: &Neighborhood, ctm: &super::ctm::Ctm, fast: Fa
     }
     // Grouped by direction so the renderer can skip faces turned away from the camera.
     for faces in &mut mesh.faces {
-        if fast.group {
-            group_by_rank(faces, &mut scratch.1);
-        } else {
-            faces.sort_by_key(|f| DIR_RANK[crate::gpu_layout::face_dir(f)]);
-        }
+        faces.sort_by_key(|f| DIR_RANK[crate::gpu_layout::face_dir(f)]);
     }
-    SCRATCH.with(|s| *s.borrow_mut() = scratch);
     mesh.bounds = std::array::from_fn(|l| layer_bounds(&mesh.faces[l], &mesh.quads[l]));
     mesh
-}
-
-/// (chiacraft, `mesh_group`) Faces in `DIR_RANK` order, each direction's in the order they came: what
-/// the stable sort gives, in one counting pass.
-fn group_by_rank(faces: &mut [[u32; 4]], out: &mut Vec<[u32; 4]>) {
-    let mut start = [0usize; 7];
-    for f in faces.iter() {
-        start[DIR_RANK[crate::gpu_layout::face_dir(f)] as usize + 1] += 1;
-    }
-    if start.iter().filter(|&&n| n != 0).count() <= 1 {
-        return;
-    }
-    for r in 1..7 {
-        start[r] += start[r - 1];
-    }
-    // Grouped into the thread's scratch list, then copied back over `faces` in place: no list is
-    // allocated, and the mesh keeps its own list at its own size.
-    out.clear();
-    out.resize(faces.len(), [0; 4]);
-    for f in faces.iter() {
-        let r = DIR_RANK[crate::gpu_layout::face_dir(f)] as usize;
-        out[start[r]] = *f;
-        start[r] += 1;
-    }
-    faces.copy_from_slice(out);
-}
-
-/// (chiacraft, `mesh_light`) The light of a face toward `dir` when every cell around its corners
-/// gives it the same (`build_with`'s keys): all four corners then take that light and no shade,
-/// as `corner_data` works out.
-#[inline]
-fn even_light(keys: &[u32], x: i32, y: i32, z: i32, dir: usize) -> Option<u32> {
-    if keys.is_empty() {
-        return None;
-    }
-    let [dx, dy, dz] = NORMALS[dir];
-    let base = pidx(x + dx, y + dy, z + dz);
-    // Steps along x, y, z in the padded volume.
-    const STEP: [isize; 3] = [1, (PAD * PAD) as isize, PAD as isize];
-    let (ta, tb) = match dir / 2 {
-        0 => (1, 2),
-        1 => (0, 2),
-        _ => (0, 1),
-    };
-    let l = keys[base];
-    if l == ABSENT {
-        return None;
-    }
-    for a in [-1isize, 0, 1] {
-        for b in [-1isize, 0, 1] {
-            if keys[(base as isize + a * STEP[ta] + b * STEP[tb]) as usize] != l {
-                return None;
-            }
-        }
-    }
-    Some(l)
 }
 
 /// One block of a cell: all there is in a mesh for it.
@@ -407,7 +293,6 @@ fn draw_block(
     looks: &super::looks::Looks,
     opaque: &impl Fn(usize) -> bool,
     leafy: &impl Fn(usize) -> bool,
-    keys: &[u32],
     mesh: &mut Mesh,
     x: i32,
     y: i32,
@@ -462,10 +347,7 @@ fn draw_block(
             if !n.extras.contains_key(&ni) && face_hidden(c, ctm, s, n.states[ni]) {
                 continue;
             }
-            let (ao, light) = match even_light(keys, x, y, z, dir) {
-                Some(l) => (0xFF, [light16(l); 4]),
-                None => corner_data(c, n, ctm, opaque, leafy, x, y, z, dir),
-            };
+            let (ao, light) = corner_data(c, n, ctm, opaque, leafy, x, y, z, dir);
             for (k, l) in face_layers(c, info, textures[dir] & face::TEX_MASK, dir)
                 .iter()
                 .enumerate()
