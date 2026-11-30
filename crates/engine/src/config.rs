@@ -991,6 +991,10 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
         // it, the neighbour's side drawn as open for now (`client::terrain` `release_held`; 0: waits
         // until it comes), live.
         number("core:cube_hold_ms", ck::INT, 250.0, 0.0, 2000.0, 50.0),
+        // chiacraft (near cubes, 11-30): a column's ground band, coming before the cubes over it, lit
+        // as under open sky from the band's top (`client::terrain` `band_sky`; off: no sky light
+        // until the cube above comes, the band drawn dark meanwhile), live.
+        number("core:band_sky", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
         // Far tiles over what the screen showed a few frames ago asked first (a small read-back of
         // the depth pyramid, `client::world_render::Occlusion::read_feedback`), live.
         number("core:lod_feedback", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
