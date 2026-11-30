@@ -3086,7 +3086,15 @@ mod tests {
         let mut lod = Lod::new(unbounded().0, PathBuf::new(), None);
         settle(&mut lod, view, heights);
         let fine = lod.wanted.iter().find(|k| k.level == 0).copied().unwrap();
-        lod.memory_pressure(fine, |_| {});
+        // chiacraft (lod-ab): spare ready tiles go first; detail drops once only the tiles in
+        // view are left.
+        for _ in 0..4 {
+            if lod.memory_min_level > fine.level {
+                break;
+            }
+            lod.memory_pressure(fine, |_| {});
+        }
+        assert!(lod.memory_min_level > fine.level);
         let needed = lod.pick(view, heights, None);
         assert!(needed.contains(&fine.parent()));
         assert!(lod.wanted.iter().all(|key| key.level > fine.level));
@@ -3217,21 +3225,38 @@ mod tests {
 
     #[test]
     fn saved_tile_inputs_follow_the_sampling_border() {
-        let key = TileKey { level: 2, x: -1, z: 1 };
+        // chiacraft: the border rule holds for levels 0 and 1; coarser tiles read only their
+        // samples' columns (bbda9c2df), checked after.
+        let key = TileKey { level: 1, x: -1, z: 1 };
+        let (o, size, b) = (key.origin(), key.size(), sample_margin(1, 1));
+        let (lo, hi) = (o - IVec2::splat(b), o + IVec2::splat(size + b - 1));
         let mut saved = SavedColumns::default();
         let col = |x, z, light| LodColumn { x, z, y: 40, top: 1, under: 2, light, spans: Vec::new(), removed_scatter: Vec::new() };
-        for (x, z) in [(-141, 127), (-140, 116), (-4, 258), (11, 267), (12, 267), (-2, 268)] {
+        let inside = [(lo.x, lo.y), (hi.x, hi.y), (lo.x + 5, hi.y)];
+        let outside = [(lo.x - 1, lo.y), (hi.x + 1, hi.y), (lo.x, hi.y + 1)];
+        for (x, z) in inside.into_iter().chain(outside) {
             saved.set([(IVec2::new(x, z), Some(&col(x, z, 0)))]);
         }
         let (cols, id) = tile_columns(key, Some(&saved), 1, None);
         assert_eq!(cols.len(), 3);
-        for p in [(-140, 116), (-4, 258), (11, 267)] {
+        for p in inside {
             assert!(cols.contains_key(&IVec2::new(p.0, p.1)));
         }
-        saved.set([(IVec2::new(12, 267), None)]);
+        saved.set([(IVec2::new(hi.x + 1, hi.y), None)]);
         assert_eq!(id, tile_columns(key, Some(&saved), 1, None).1);
-        saved.set([(IVec2::new(11, 267), Some(&col(11, 267, 10)))]);
+        saved.set([(IVec2::new(hi.x, hi.y), Some(&col(hi.x, hi.y, 10)))]);
         assert_ne!(id, tile_columns(key, Some(&saved), 1, None).1);
+
+        // A coarse tile: the column at a sample, not one beside it.
+        let coarse = TileKey { level: 2, x: -1, z: 1 };
+        let step = 1 << coarse.level;
+        let at = coarse.origin() + IVec2::splat(-BORDER * step + step / 2);
+        let mut saved = SavedColumns::default();
+        for p in [at, at + IVec2::new(1, 0)] {
+            saved.set([(p, Some(&col(p.x, p.y, 0)))]);
+        }
+        let (cols, _) = tile_columns(coarse, Some(&saved), 1, None);
+        assert_eq!(cols.keys().copied().collect::<Vec<_>>(), vec![at]);
     }
 
     #[test]
