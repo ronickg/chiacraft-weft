@@ -523,7 +523,14 @@ pub fn load(
         if let Ok(file) = std::fs::metadata(versioned) {
             (file.len(), file.modified().ok()).hash(&mut revision);
         }
-        mods.push(LoadedMod { id, assets: dir.join("assets"), source, revision: revision.finish(), _lib: std::mem::ManuallyDrop::new(lib), decl });
+        mods.push(LoadedMod {
+            id,
+            assets: dir.join("assets"),
+            source,
+            revision: revision.finish(),
+            _lib: std::mem::ManuallyDrop::new(lib),
+            decl,
+        });
     }
     mods.sort_by(|a, b| a.id.cmp(&b.id));
     // Out go the ones turned off, then what needs them, and what needs that.
