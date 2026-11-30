@@ -1008,6 +1008,7 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
         // column's ground only once the cube under it is here and drawn too (`shows_ground`'s `open`):
         // the far tile was cut over cubes not here yet, sky-blue rectangles in lakes at 20x. 0 = before.
         number("core:pit_open", ck::BOOL, 0.0, 0.0, 1.0, 0.0),
+        number("core:hide_reach", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
         // chiacraft (near cubes, 11-30): cubes either way of a column's ground asked first (`client::terrain`
         // `band_of`); 0 is a test of `band_sky`'s correction (its guesses wrong under trees), live.
         number("core:band_margin", ck::INT, 2.0, 0.0, 4.0, 1.0),
