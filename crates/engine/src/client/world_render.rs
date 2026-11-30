@@ -386,6 +386,8 @@ struct PendingReload {
     shader: Shader,
     slots: crate::shaders::Slots,
     rt: bool,
+    /// chiacraft: with the path tracer (`core:path_traced`).
+    pt: bool,
     ground: bool,
     ticket: u64,
     started: std::time::Instant,
@@ -568,6 +570,9 @@ pub struct WorldRenderer {
     /// The path tracer's pipelines: the trace, the composite, the radiance cache's resolve, the
     /// finish after a denoiser (`pt_finish`).
     pt_pipes: Option<[PipelineId; 4]>,
+    /// chiacraft: the traced world shader in use was made with the path tracer (`core:path_traced`
+    /// on then): `set_rt` asks for a reload when the setting changes.
+    pt_compiled: bool,
     pt_out: Vec<(BufferId, u32)>,
     /// The radiance cache (`pathtrace.wgsl`'s `pt_cache`, `gpu_layout::PT_CACHE` cells), made zeroed
     /// with the first traced frame.
@@ -695,7 +700,9 @@ impl WorldRenderer {
             .map_err(|e| e.0)
             .and_then(|(s, slots)| {
                 calm = Self::calm_shaders(assets);
-                let pt = rt_compiled.then(|| rt::pt_shader(assets)).flatten();
+                let pt = (rt_compiled && rt::pt_setting())
+                    .then(|| rt::pt_shader(assets))
+                    .flatten();
                 Self::warm(gpu, &[&s], Some(&s), rt_compiled, pt.as_ref(), Vec::new(), false);
                 Ok((Self::pipelines(gpu, &s)?, s, slots))
             });
@@ -825,12 +832,13 @@ impl WorldRenderer {
             rt_wanted: rt_expand.is_some() && rt::rt_setting(),
             rt_pack,
             rt_modes: (false, false),
-            pt_pipes: if rt_compiled {
+            pt_pipes: if rt_compiled && rt::pt_setting() {
                 wait_compiled(gpu);
                 rt::pt_pipelines(gpu, assets)
             } else {
                 None
             },
+            pt_compiled: rt_compiled && rt::pt_setting(),
             pt_out: Vec::new(),
             pt_cache: None,
             pt_cache_gen: 0,
@@ -1059,6 +1067,12 @@ impl WorldRenderer {
             extras.push(&[]);
             tags.push(tag(SET_PLAIN));
         }
+        // chiacraft: compiled in `warm_order`'s order (the backend's threads take them in turn),
+        // each with its breadcrumb tag.
+        let order = warm_order(descs.iter());
+        let mut slots: Vec<_> = descs.into_iter().zip(extras).zip(tags).map(Some).collect();
+        let ((descs, extras), tags): ((Vec<PipelineDesc>, Vec<&[Format]>), Vec<_>) =
+            order.into_iter().filter_map(|i| slots[i].take()).unzip();
         weft_render::crumb::tag_next(tags);
         gpu.warm_pipelines_with(&descs, &extras, behind)
     }
@@ -1081,7 +1095,9 @@ impl WorldRenderer {
                 return None;
             }
         };
-        let pt = rt.then(|| rt::pt_shader(assets)).flatten();
+        let pt = (rt && rt::pt_setting())
+            .then(|| rt::pt_shader(assets))
+            .flatten();
         // chiacraft: with it, what the other renderers make from the same pack at the reload
         // (models, particles, weather, the sky and its passes): a held pack's swap made them one
         // at a time on the main thread, 27 s on an M3 Max and ~51 s on the 5090 cold (11-29).
@@ -1875,6 +1891,12 @@ impl WorldRenderer {
         (self.reload_pending.as_ref().is_some_and(|p| p.rt), self.rt_compiled)
     }
 
+    /// chiacraft: how many of this renderer's compiles go on behind the frames: the calm
+    /// variants, a switched setting's world shader, the traced shader's prewarm.
+    pub fn behind_jobs(&self) -> u32 {
+        self.calm_pending.iter().any(Option::is_some) as u32 + self.reload_pending.is_some() as u32 + self.prewarm.is_some() as u32
+    }
+
     /// chiacraft: whether a traced world shader compiles behind now (a switch, or the prewarm):
     /// blamed for a device in trouble meanwhile (`Running::warm_trouble`).
     pub fn traced_warming(&self) -> bool {
@@ -1932,14 +1954,23 @@ impl WorldRenderer {
         // before). Leaving the switch out too looped: each frame asked again and got the plain
         // shader (RTX parity d135, 11-29: 227 reloads in 213 s, the memory churning).
         let rt = self.rt_wanted && self.rt.is_some() && self.rt_pack && (behind || switch || self.rt_compiled);
+        // chiacraft: the path tracer only with `core:path_traced` on (the Ultra + RTX preset turns it
+        // on): with RT shadows alone its `cs_trace` (~5 GB of driver memory) and radiance cache
+        // compiled for nothing (3060 laptop, 11-29).
+        let pt = rt && rt::pt_setting();
         let ground = crate::settings::ground_map();
         // Already compiling for the same: `rt_switch` asks each frame until it is in.
         if behind
             && self
                 .reload_pending
                 .as_ref()
-                .is_some_and(|p| (p.rt, p.ground) == (rt, ground))
+                .is_some_and(|p| (p.rt, p.pt, p.ground) == (rt, pt, ground))
         {
+            // chiacraft: asked and answered by the reload in flight. Left set (`set_rt` sets it each
+            // frame until the traced shader is in), it reloaded the same traced set again right
+            // after the swap: the 3060 laptop's second traced warm began 0.4 s after the first
+            // went in (rtx3, 11-29).
+            self.rt_reload = false;
             return;
         }
         self.occlusion.reload(gpu, assets);
@@ -1969,7 +2000,7 @@ impl WorldRenderer {
             gpu.cancel_warm(self.calm_ticket);
             self.calm_pending = [None, None];
         }
-        let pt = rt.then(|| rt::pt_shader(assets)).flatten();
+        let pt_shader = pt.then(|| rt::pt_shader(assets)).flatten();
         log::info!(
             "world shader composed in {compose_ms:.0} ms, the path tracer {:.0} ms",
             started.elapsed().as_secs_f32() * 1000.0 - compose_ms
@@ -1977,11 +2008,13 @@ impl WorldRenderer {
         let ticket = if self.skip_warm && !behind && !rt {
             0
         } else {
-            Self::warm(gpu, &[&shader], Some(&shader), rt, pt.as_ref(), Vec::new(), behind)
+            Self::warm(gpu, &[&shader], Some(&shader), rt, pt_shader.as_ref(), Vec::new(), behind)
         };
-        let p = PendingReload { shader, slots, rt, ground, ticket, started };
+        let p = PendingReload { shader, slots, rt, pt, ground, ticket, started };
         if behind {
-            log::info!("world shader compiling behind (traced {rt}, ground map {ground}), the one in use drawing meanwhile");
+            log::info!(
+                "world shader compiling behind (traced {rt}, path traced {pt}, ground map {ground}), the one in use drawing meanwhile"
+            );
             self.reload_pending = Some(p);
         } else {
             self.reload_pending = None;
@@ -2010,7 +2043,7 @@ impl WorldRenderer {
     }
 
     fn finish_reload_now(&mut self, gpu: &mut dyn Backend, textures: &GameTextures, assets: &crate::assets::Assets, p: PendingReload) {
-        let PendingReload { shader, slots, rt, started, .. } = p;
+        let PendingReload { shader, slots, rt, pt, started, .. } = p;
         match Self::pipelines(gpu, &shader) {
             Ok((f, q, l)) => {
                 self.drop_calm(gpu);
@@ -2035,8 +2068,11 @@ impl WorldRenderer {
                 for p in self.pre_pipes.take().into_iter().flatten() {
                     gpu.destroy_pipeline(p);
                 }
+                self.pt_compiled = rt && pt;
                 if rt {
-                    self.pt_pipes = rt::pt_pipelines(gpu, assets);
+                    if pt {
+                        self.pt_pipes = rt::pt_pipelines(gpu, assets);
+                    }
                     // chiacraft: the shader just made the pipelines from (composing it again
                     // gives the same; each compose of a pack's world shader is a big naga parse).
                     self.gb_pipes = rt::gb_pipelines(gpu, &shader);
@@ -4040,5 +4076,48 @@ mod indirect_count_tests {
                 assert!(end <= all, "{per_bucket:?}: a group draws past the buffer ({end} > {all})");
             }
         }
+    }
+}
+
+/// chiacraft: the order a warm's pipelines compile in, as indices into `descs`: each fragment's
+/// first pipeline before any other pipeline with the same fragment (same shader, same entry), the
+/// slowest kinds first (`warm_rank`), then those others. A driver compiles a fragment shader once
+/// and a second pipeline with it waits for that compile, holding one of the warm's threads (the
+/// 5090 and the Mac alike: each vs_face/vs_quad pair ended at the same instant, 11-29). In the
+/// order they were asked for, half the threads waited on the first wave and the slowest fragment
+/// started late: the pack's world set took 333 s on the 5090's 8 threads, ~220 s in this order
+/// (modelled from that run's times); its calm sets 586 s, ~342 s; the Mac's (7 threads) 28.9 s,
+/// 23.7 s, the slowest pipeline's own time. The same pipelines, only compiled in another order.
+fn warm_order<'a>(descs: impl Iterator<Item = &'a PipelineDesc<'a>>) -> Vec<usize> {
+    let mut seen = std::collections::HashSet::new();
+    let (mut first, mut again) = (Vec::new(), Vec::new());
+    for (i, d) in descs.enumerate() {
+        let entry = d.fragment.map_or((false, d.vertex), |f| (true, f));
+        if seen.insert((d.shader as *const Shader, entry)) {
+            first.push((warm_rank(d.fragment), i));
+        } else {
+            again.push(i);
+        }
+    }
+    first.sort_by_key(|&(rank, _)| rank);
+    first.into_iter().map(|(_, i)| i).chain(again).collect()
+}
+
+/// chiacraft: how early a world pipeline is compiled in a warm (`warm_order`), slowest kinds
+/// first, by its fragment entry. From the pack's cold compiles (11-29): on the 5090 the
+/// translucent ones ~190-200 s, the glass layers ~145 s, opaque and cutout ~120-130 s, the
+/// distant terrain ~75 s; on the Mac the translucent ones ~23 s and everything else 1.5-4.5 s.
+/// Shadows and depth-only ones are small. Other renderers' and traced pipelines go in between.
+fn warm_rank(fragment: Option<&str>) -> u8 {
+    match fragment {
+        Some("fs_translucent" | "fs_translucent_fade") => 0,
+        Some("fs_layers") => 1,
+        Some("fs_opaque" | "fs_opaque_fade") => 2,
+        Some("fs_cutout" | "fs_cutout_fade") => 3,
+        Some("fs_forest") => 4,
+        Some(f) if f.contains("shadow") => 7,
+        Some(f) if f.starts_with("fs_lod") => 5,
+        Some(_) => 6,
+        None => 8,
     }
 }
