@@ -1,0 +1,14 @@
+# Guard 6: one line to fly. Expect "script: fly on: mode 1 flying true at ..." and the expects ok;
+# then "fly off: mode 1 flying false".
+loaded
+chat /tk mode survival
+wait 1
+fly
+expect mode creative
+expect flying
+hold core:jump 1
+where flown_up
+fly off
+expect mode creative
+until on_ground within 30
+quit
