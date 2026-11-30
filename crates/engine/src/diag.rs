@@ -749,8 +749,32 @@ pub fn install_crash_handler(run_dir: &std::path::Path) {
         write_report(&format!("panic{at}: {msg}"));
         previous(info);
     }));
-    #[cfg(any(windows, target_os = "linux"))]
+    #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
     native::install();
+}
+
+/// chiacraft: a native fault's report, once per process: the first faulting thread writes it, and
+/// a fault on another thread meanwhile (two warm threads in one driver's compiler: the crash
+/// breadcrumb's run A2 on a Mac, 11-29) waits for it, up to 10 s, before the process ends.
+/// Without the wait the second fault ended the process at once: an empty `compile-crash.txt` and
+/// no report.
+#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+fn native_report(what: impl FnOnce() -> String) {
+    use std::sync::atomic::{AtomicU8, Ordering};
+    // 0 none yet, 1 being written, 2 written.
+    static STATE: AtomicU8 = AtomicU8::new(0);
+    if STATE
+        .compare_exchange(0, 1, Ordering::AcqRel, Ordering::Acquire)
+        .is_ok()
+    {
+        write_report(&what());
+        STATE.store(2, Ordering::Release);
+        return;
+    }
+    let start = std::time::Instant::now();
+    while STATE.load(Ordering::Acquire) == 1 && start.elapsed() < std::time::Duration::from_secs(10) {
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
 }
 
 fn write_report(what: &str) {
@@ -780,19 +804,66 @@ fn write_report(what: &str) {
         std::env::consts::ARCH,
         std::thread::available_parallelism().map_or(0, |n| n.get())
     ));
-    r.push_str(&format!("\nBacktrace:\n{}\n", std::backtrace::Backtrace::force_capture()));
-    r.push_str("\nLast log lines:\n");
+    compile_crumbs(&mut r, what, dir);
+    let mut tail = String::from("\nLast log lines:\n");
     for line in crate::log::recent() {
-        r.push_str(&line);
-        r.push('\n');
+        tail.push_str(&line);
+        tail.push('\n');
     }
+    // chiacraft: written first without the backtrace, then again with it: capturing one in a
+    // signal handler faulted again on macOS and the process died with no report (the crash
+    // breadcrumb's proof run, 11-29); the lines above and the last log lines are what matter.
     let _ = std::fs::create_dir_all(dir);
     let path = dir.join(format!("crash-{}.txt", crate::log::now_stamp()));
+    let _ = std::fs::write(&path, format!("{r}\nBacktrace: (not captured yet)\n{tail}"));
+    r.push_str(&format!("\nBacktrace:\n{}\n", std::backtrace::Backtrace::force_capture()));
+    r.push_str(&tail);
     if std::fs::write(&path, r).is_ok() {
         log::error!("{what}; crash report saved to {}", path.display());
     }
     crate::log::flush();
 }
+
+/// chiacraft: the pipelines being compiled when it happened (`weft_render::crumb`): this thread's
+/// (`Compiling:`) and the others'. A native fault on a thread compiling one of a tagged set (a
+/// driver's compiler: NVIDIA's `nvgpucomp64.dll` on an RTX 3070, 11-29) also leaves
+/// `compile-crash.txt` in the run dir with that set, so the next start leaves out only it
+/// (`Running::compile_crash`); a fault on a thread compiling nothing, the sets the others compiled.
+fn compile_crumbs(r: &mut String, what: &str, dir: &std::path::Path) {
+    let here = weft_render::crumb::here();
+    let others = weft_render::crumb::others();
+    match &here {
+        Some(c) => r.push_str(&format!("Compiling: {c}\n")),
+        None => r.push_str("Compiling: nothing on this thread\n"),
+    }
+    for c in &others {
+        r.push_str(&format!("Also compiling (another thread): {c}\n"));
+    }
+    if what.starts_with("panic") {
+        return;
+    }
+    let tags: Vec<&weft_render::crumb::WarmTag> = match here.as_ref().and_then(|c| c.tag.as_ref()) {
+        Some(t) => vec![t],
+        None => others.iter().filter_map(|c| c.tag.as_ref()).collect(),
+    };
+    if tags.is_empty() {
+        return;
+    }
+    let mut text = String::new();
+    for t in tags {
+        let line = format!("{}\t{}\n", t.set, t.shaders);
+        if !text.contains(&line) {
+            text.push_str(&line);
+        }
+    }
+    if let Some(run_dir) = dir.parent() {
+        let _ = std::fs::write(run_dir.join(COMPILE_CRASH), text);
+    }
+}
+
+/// chiacraft: in the run dir after a crash while a tagged set compiled (`compile_crumbs`): one
+/// line per set, `set<TAB>shaders` (`weft_render::crumb::WarmTag`).
+pub const COMPILE_CRASH: &str = "compile-crash.txt";
 
 #[cfg(windows)]
 mod native {
@@ -866,8 +937,7 @@ mod native {
     }
 
     unsafe extern "system" fn filter(info: *const ExceptionPointers) -> i32 {
-        static ONCE: AtomicBool = AtomicBool::new(false);
-        if !ONCE.swap(true, Ordering::Relaxed) {
+        super::native_report(|| {
             let code = unsafe {
                 info.as_ref()
                     .and_then(|i| i.record.as_ref())
@@ -887,12 +957,9 @@ mod native {
             {
                 let _ = std::fs::write(path, b"Vulkan access violation before the first frame\n");
             }
-            let mut at = unsafe { info.as_ref() }.map_or(String::new(), where_);
-            if let Some(p) = weft_render::compiling_now() {
-                at.push_str(&format!("; compiling pipeline {p}"));
-            }
-            super::write_report(&format!("{name} (code {code:#010x}){at}"));
-        }
+            let at = unsafe { info.as_ref() }.map_or(String::new(), where_);
+            format!("{name} (code {code:#010x}){at}")
+        });
         // Let Windows end the process as it would have.
         0
     }
@@ -905,9 +972,10 @@ mod native {
 /// Writing the report is not async-signal-safe (it allocates, takes the log lock and reads the
 /// backtrace), so this is best effort like the Windows filter: a fault taken while one of those
 /// locks is held reports as much as it can and then re-raises.
-#[cfg(target_os = "linux")]
+/// chiacraft: macOS too (a fault on a Mac wrote no report at all; the proof runs of the crash
+/// breadcrumb need one there).
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 mod native {
-    use std::sync::atomic::{AtomicBool, Ordering};
 
     pub fn install() {
         // SAFETY: `sa_sigaction` holds a valid handler with the signature `SA_SIGINFO` asks for,
@@ -916,9 +984,10 @@ mod native {
             for sig in [libc::SIGSEGV, libc::SIGBUS, libc::SIGILL, libc::SIGFPE] {
                 let mut action: libc::sigaction = std::mem::zeroed();
                 action.sa_sigaction = handler as *const () as usize;
-                // Back to the default action on the first delivery, so the re-raise below ends
-                // the process instead of running this again.
-                action.sa_flags = libc::SA_SIGINFO | libc::SA_RESETHAND;
+                // chiacraft: not reset on the first delivery (`SA_RESETHAND`): a fault on another
+                // thread while the report is written comes here too and waits for it
+                // (`native_report`); the handler puts the default action back itself to re-raise.
+                action.sa_flags = libc::SA_SIGINFO;
                 libc::sigemptyset(&mut action.sa_mask);
                 libc::sigaction(sig, &action, std::ptr::null_mut());
             }
@@ -926,8 +995,7 @@ mod native {
     }
 
     extern "C" fn handler(sig: libc::c_int, _info: *mut libc::siginfo_t, _ctx: *mut libc::c_void) {
-        static ONCE: AtomicBool = AtomicBool::new(false);
-        if !ONCE.swap(true, Ordering::Relaxed) {
+        super::native_report(|| {
             let name = match sig {
                 libc::SIGSEGV => "segmentation fault",
                 libc::SIGBUS => "bus error",
@@ -935,8 +1003,8 @@ mod native {
                 libc::SIGFPE => "arithmetic exception",
                 _ => "native signal",
             };
-            super::write_report(&format!("{name} (signal {sig})"));
-        }
+            format!("{name} (signal {sig})")
+        });
         // SAFETY: restoring the default action and re-raising is the documented way to die from a
         // handler; async-signal-safe.
         unsafe {

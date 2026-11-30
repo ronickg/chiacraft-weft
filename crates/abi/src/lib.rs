@@ -6253,9 +6253,9 @@ pub struct ClientState {
     pub voices: u32,
     pub handles: u32,
     /// chiacraft: shader work going on behind the frames, one for each: the pack's world shader
-    /// held back while it compiles, the world shader warmed ahead of a world, the calm variants,
-    /// a switched setting's world shader, the traced shader's prewarm, a reload asked for, the
-    /// startup computes. 0: nothing compiling (`until warmed` in testkit scripts).
+    /// held back while it compiles, the world shader warmed ahead of a world, the engine's own
+    /// shaders for a pack turned off, the calm variants, a switched setting's world shader, the
+    /// traced shader's prewarm, a reload asked for, the startup computes. 0: nothing compiling (`until warmed` in testkit scripts).
     pub shaders_compiling: u32,
 }
 defaults!(ClientState {

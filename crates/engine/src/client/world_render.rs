@@ -460,6 +460,8 @@ pub struct WorldRenderer {
     /// A world shader compiling behind for a switched setting (`reload_shaders_behind`), the
     /// pipelines in use drawing until `finish_reload` puts its in.
     reload_pending: Option<PendingReload>,
+    /// chiacraft: `reload_shaders_warmed` is making the pipelines (no warm first).
+    skip_warm: bool,
     /// `core:rt_prewarm` (chiacraft): the traced world shader and the path tracer compiled behind
     /// at start into the kept pipeline cache, so a later switch to tracing finds them (`prewarm`):
     /// its batch's ticket and start while it runs, and whether it was started.
@@ -854,6 +856,7 @@ impl WorldRenderer {
             calm_since: std::time::Instant::now(),
             calm_ticket: 0,
             reload_pending: None,
+            skip_warm: false,
             prewarm: None,
             prewarm_started: false,
             calm_level: 0,
@@ -1010,22 +1013,38 @@ impl WorldRenderer {
         // the 99 s batch on the 5090 (mm7, 11-27), the game standing still even when behind;
         // warmed together the switch waits for the slowest one alone. The path tracer's computes
         // compile on threads of their own (`precompile`), which `finish_reload` waits for too.
+        // chiacraft: each pipeline's set for the crash breadcrumb (`weft_render::crumb`): the world
+        // sets as composed (traced while the prelude is), then the traced and path traced extras.
+        use weft_render::crumb::{SET_PATH, SET_PLAIN, SET_TRACED, WarmTag};
+        let shaders = crate::packs::shader_pack_in_use()
+            .and_then(|p| {
+                p.file_name()
+                    .map(|n| format!("pack {}", n.to_string_lossy()))
+            })
+            .unwrap_or_else(|| "engine".into());
+        let tag = |set: &'static str| WarmTag { set, shaders: shaders.clone() };
+        let world_set = if crate::gpu_layout::rt_prelude() { SET_TRACED } else { SET_PLAIN };
+        let mut tags = vec![tag(world_set); descs.len()];
         let mut extras: Vec<&[Format]> = vec![&[]; descs.len()];
         if let (true, Some(&world)) = (traced, sets.first()) {
             for (d, extra) in rt::gb_descs(world) {
                 descs.push(d);
                 extras.push(extra);
+                tags.push(tag(SET_TRACED));
             }
             for d in rt::pre_descs(world) {
                 descs.push(d);
                 extras.push(&[]);
+                tags.push(tag(SET_TRACED));
             }
             if let Some(pt) = pt {
                 for (d, extra) in rt::pt_descs(pt) {
                     descs.push(d);
                     extras.push(extra);
+                    tags.push(tag(SET_PATH));
                 }
                 for (label, entry) in rt::PT_COMPUTES {
+                    weft_render::crumb::tag_next(vec![tag(SET_PATH)]);
                     gpu.precompile(&ComputeDesc { label, shader: pt, entry });
                 }
             }
@@ -1034,7 +1053,9 @@ impl WorldRenderer {
         for d in others {
             descs.push(d);
             extras.push(&[]);
+            tags.push(tag(SET_PLAIN));
         }
+        weft_render::crumb::tag_next(tags);
         gpu.warm_pipelines_with(&descs, &extras, behind)
     }
 
@@ -1061,6 +1082,7 @@ impl WorldRenderer {
         // (models, particles, weather, the sky and its passes): a held pack's swap made them one
         // at a time on the main thread, 27 s on an M3 Max and ~51 s on the 5090 cold (11-29).
         let models = super::entity_render::warm_shader(assets);
+        let entities = super::entity_render::warm_entity_shader(assets);
         let particles = super::particles::warm_shader(assets);
         let weather = super::weather::warm_shader(assets);
         let sky = super::sky::warm_shader(assets);
@@ -1084,6 +1106,12 @@ impl WorldRenderer {
                 .unwrap_or_default(),
         );
         others.extend(sky.as_ref().map(super::sky::warm_descs).unwrap_or_default());
+        others.extend(
+            entities
+                .as_ref()
+                .map(super::entity_render::warm_entity_descs)
+                .unwrap_or_default(),
+        );
         Some(Self::warm(gpu, &[&shader], Some(&shader), rt, pt.as_ref(), others, true))
     }
 
@@ -1151,7 +1179,10 @@ impl WorldRenderer {
     fn warm_calm(&mut self, gpu: &mut dyn Backend, calm: [Option<Shader>; 2]) {
         let sets: Vec<&Shader> = calm.iter().flatten().collect();
         if !sets.is_empty() {
+            // chiacraft: quiet (`Backend::set_warm_quiet`): a world is being played meanwhile.
+            gpu.set_warm_quiet(Some(crate::lower_priority));
             self.calm_ticket = Self::warm(gpu, &sets, None, false, None, Vec::new(), true);
+            gpu.set_warm_quiet(None);
         }
         self.calm_pending = calm;
         self.calm_since = std::time::Instant::now();
@@ -1834,6 +1865,23 @@ impl WorldRenderer {
         self.calm_pending.iter().any(Option::is_some) as u32 + self.reload_pending.is_some() as u32 + self.prewarm.is_some() as u32
     }
 
+    /// chiacraft: whether a traced world shader compiles behind now (a switch, or the prewarm):
+    /// blamed for a device in trouble meanwhile (`Running::warm_trouble`).
+    pub fn traced_warming(&self) -> bool {
+        self.reload_pending.as_ref().is_some_and(|p| p.rt) || self.prewarm.is_some()
+    }
+
+    /// chiacraft: the traced compiles behind stopped (their set failed, `Running::warm_trouble`):
+    /// no more of their pipelines start, and the plain shader in use stays.
+    pub fn drop_traced_warms(&mut self, gpu: &mut dyn Backend) {
+        if let Some(p) = self.reload_pending.take_if(|p| p.rt) {
+            gpu.cancel_warm(p.ticket);
+        }
+        if let Some((ticket, _)) = self.prewarm.take() {
+            gpu.cancel_warm(ticket);
+        }
+    }
+
     pub fn ground_switch(&self) -> bool {
         crate::settings::ground_map() != self.ground_compiled
     }
@@ -1841,6 +1889,15 @@ impl WorldRenderer {
     /// Recompiles the world shader; keeps the old pipelines when the new source has errors.
     pub fn reload_shaders(&mut self, gpu: &mut dyn Backend, textures: &GameTextures, assets: &crate::assets::Assets) {
         self.reload_with(gpu, textures, assets, false, false);
+    }
+
+    /// chiacraft: `reload_shaders` for a shader pack whose world set was just warmed behind
+    /// (`Running::swap_held_pack`): its pipelines made from the kept cache without warming them
+    /// all again first (0.4 s on the main thread at an M3 Max's swap).
+    pub fn reload_shaders_warmed(&mut self, gpu: &mut dyn Backend, textures: &GameTextures, assets: &crate::assets::Assets) {
+        self.skip_warm = true;
+        self.reload_with(gpu, textures, assets, false, false);
+        self.skip_warm = false;
     }
 
     /// `reload_shaders` for a setting switched in a world (`core:rt_shadows`, `core:path_traced`,
@@ -1881,13 +1938,15 @@ impl WorldRenderer {
         self.ground_compiled = ground;
         crate::gpu_layout::set_ground_prelude(ground);
         let started = std::time::Instant::now();
-        let (shader, slots) = match world_shader(assets) {
+        let composed = match world_shader(assets) {
             Ok(s) => s,
             Err(e) => {
                 log::error!("world shader: {}", e.0);
                 return;
             }
         };
+        let (shader, slots) = composed;
+        let compose_ms = started.elapsed().as_secs_f32() * 1000.0;
         // The calm variants still warming are the shader being replaced's: stopped, so they don't
         // take the threads from this one (mm7: two such batches ran on through the traced switch).
         // Not made later either (`finish_calm` would compile what was left on the main thread):
@@ -1902,7 +1961,15 @@ impl WorldRenderer {
         }
         let calm = Self::calm_shaders(assets);
         let pt = rt.then(|| rt::pt_shader(assets)).flatten();
-        let ticket = Self::warm(gpu, &[&shader], Some(&shader), rt, pt.as_ref(), Vec::new(), behind);
+        log::info!(
+            "world shader composed in {compose_ms:.0} ms, calm and traced ones {:.0} ms",
+            started.elapsed().as_secs_f32() * 1000.0 - compose_ms
+        );
+        let ticket = if self.skip_warm && !behind && !rt {
+            0
+        } else {
+            Self::warm(gpu, &[&shader], Some(&shader), rt, pt.as_ref(), Vec::new(), behind)
+        };
         let p = PendingReload { shader, slots, calm, rt, ground, ticket, started };
         if behind {
             log::info!("world shader compiling behind (traced {rt}, ground map {ground}), the one in use drawing meanwhile");
@@ -1961,10 +2028,10 @@ impl WorldRenderer {
                 }
                 if rt {
                     self.pt_pipes = rt::pt_pipelines(gpu, assets);
-                    if let Ok((s, _)) = world_shader(assets) {
-                        self.gb_pipes = rt::gb_pipelines(gpu, &s);
-                        self.pre_pipes = rt::pre_pipelines(gpu, &s);
-                    }
+                    // chiacraft: the shader just made the pipelines from (composing it again
+                    // gives the same; each compose of a pack's world shader is a big naga parse).
+                    self.gb_pipes = rt::gb_pipelines(gpu, &shader);
+                    self.pre_pipes = rt::pre_pipelines(gpu, &shader);
                 }
                 for p in self
                     .shadow_pipes
@@ -1981,21 +2048,22 @@ impl WorldRenderer {
                 {
                     gpu.destroy_pipeline(p);
                 }
-                if let Ok((s, _)) = world_shader(assets) {
-                    self.fade_pipes = Self::fade_pipelines(gpu, &s);
-                    self.lod_open_pipe = Self::lod_open_pipeline(gpu, &s, "fs_lod_open");
-                    self.lod_end_pipe = Self::lod_open_pipeline(gpu, &s, "fs_lod_end");
-                    self.cutout_split = Self::cutout_split_pipelines(gpu, &s);
-                    self.shadow_pipes = Self::shadow_pipelines(gpu, &s);
-                    self.lod_shadow_pipe = Self::lod_shadow_pipeline(gpu, &s, self.shadow_pipes.is_some());
-                    self.forest_shadow_pipe = Self::forest_shadow_pipeline(gpu, &s, self.shadow_pipes.is_some());
+                {
+                    let s = &shader;
+                    self.fade_pipes = Self::fade_pipelines(gpu, s);
+                    self.lod_open_pipe = Self::lod_open_pipeline(gpu, s, "fs_lod_open");
+                    self.lod_end_pipe = Self::lod_open_pipeline(gpu, s, "fs_lod_end");
+                    self.cutout_split = Self::cutout_split_pipelines(gpu, s);
+                    self.shadow_pipes = Self::shadow_pipelines(gpu, s);
+                    self.lod_shadow_pipe = Self::lod_shadow_pipeline(gpu, s, self.shadow_pipes.is_some());
+                    self.forest_shadow_pipe = Self::forest_shadow_pipeline(gpu, s, self.shadow_pipes.is_some());
                     for p in self.lod_extra.take().into_iter().flatten() {
                         gpu.destroy_pipeline(p);
                     }
-                    let engine = Self::lod_engine_shader(&s, assets);
-                    self.lod_extra = Self::lod_extra_pipelines(gpu, engine.as_ref().unwrap_or(&s));
-                    self.far_lod.reload(gpu, engine.as_ref().unwrap_or(&s));
-                    self.shadow_tint_pipes = Self::shadow_tint_pipelines(gpu, &s, self.shadow_pipes.is_some());
+                    let engine = Self::lod_engine_shader(s, assets);
+                    self.lod_extra = Self::lod_extra_pipelines(gpu, engine.as_ref().unwrap_or(s));
+                    self.far_lod.reload(gpu, engine.as_ref().unwrap_or(s));
+                    self.shadow_tint_pipes = Self::shadow_tint_pipelines(gpu, s, self.shadow_pipes.is_some());
                     self.terrain_epoch += 1;
                 }
                 gpu.destroy_buffer(self.tex_shader);
