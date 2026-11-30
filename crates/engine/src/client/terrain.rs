@@ -641,6 +641,21 @@ impl Terrain {
                 .collect();
             self.offsets.sort_by_key(|o| o.length_squared());
         }
+        // chiacraft (lod-ab 11-29, N1): moving, columns nearest the stretch to where the camera will
+        // be first (`lod::ahead`); standing, the nearest, as upstream.
+        if cube_queue_near() {
+            let (a, b) = super::lod::ahead::points();
+            if a.distance(b) > 8.0 {
+                let c = glam::DVec2::new(center.x as f64 * 16.0 + 8.0, center.z as f64 * 16.0 + 8.0);
+                let (a, b) = (a - c, b - c);
+                self.offsets.sort_by_cached_key(|o| {
+                    let p = glam::DVec2::new(o.x as f64 * 16.0, o.y as f64 * 16.0);
+                    super::lod::ahead::to_stretch(p, (a, b)) as i64
+                });
+            } else if self.offsets.windows(2).any(|w| w[0].length_squared() > w[1].length_squared()) {
+                self.offsets.sort_by_key(|o| o.length_squared());
+            }
+        }
         let air = (1..=View::air_probe(radius))
             .take_while(|&d| {
                 self.cubes
