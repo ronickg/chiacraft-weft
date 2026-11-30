@@ -486,15 +486,6 @@ impl Screen for ResourcePacks {
                 });
             });
             group_gap(ui, cx);
-            // chiacraft: the way back from a wrong look or a pack left out after a crash: the
-            // kept pipelines dropped and the chosen pack compiled again behind.
-            ui.container(Style::row().justify(Justify::Center), |ui| {
-                let b = button(ui, cx, "packs.recompile", &[], 326.0, |c| {
-                    RECOMPILE.store(true, std::sync::atomic::Ordering::Relaxed);
-                    c.requests.push(Request::Rebuild);
-                });
-                ui.nodes[b].tooltip = Some(cx.t("packs.recompile.tooltip", &[]));
-            });
             ui.container(Style::row().gap(6.0).justify(Justify::Center), |ui| {
                 button(ui, cx, "packs.open_folder", &[], 160.0, move |_| open_folder(&dir));
                 back_button(ui, cx, "menu.done", &[], 160.0, |c| c.requests.push(Request::Close));
@@ -579,6 +570,15 @@ impl Screen for ShaderPacks {
                 }
             });
             group_gap(ui, cx);
+            // chiacraft: the way back from a wrong look or a pack left out after a crash: the
+            // kept pipelines dropped and the chosen pack compiled again behind.
+            ui.container(Style::row().justify(Justify::Center), |ui| {
+                let b = button(ui, cx, "packs.recompile", &[], 326.0, |c| {
+                    RECOMPILE.store(true, std::sync::atomic::Ordering::Relaxed);
+                    c.requests.push(Request::Rebuild);
+                });
+                ui.nodes[b].tooltip = Some(cx.t("packs.recompile.tooltip", &[]));
+            });
             ui.container(Style::row().gap(6.0).justify(Justify::Center), |ui| {
                 button(ui, cx, "packs.open_folder", &[], 160.0, move |_| open_folder(&dir));
                 back_button(ui, cx, "menu.done", &[], 160.0, |c| c.requests.push(Request::Close));

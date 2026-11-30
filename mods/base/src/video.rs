@@ -1342,6 +1342,25 @@ fn traced(key: &str) -> bool {
     key.starts_with("rt_") || key.starts_with("pt_")
 }
 
+/// Whether measuring may step traced row `key` (None: not a traced row). Only on an RTX card
+/// (`rtx`), and only while what the row needs already runs, so its shaders are compiled and in use:
+/// the traced scene for traced shadows and reflections, path tracing for its own row and the path
+/// tracer's parts. Turning the traced scene on from measuring compiled the traced and path-traced
+/// pipelines cold on the main thread (3060 laptop lc5, 11-29: no frames for 380 s, 17.5 GB).
+pub(crate) fn traced_measurable(key: &str) -> Option<bool> {
+    if !traced(key) {
+        return None;
+    }
+    let scene = RT_SHADOWS.get() > 0 || RT_REFLECTIONS.get() || PATH_TRACED.get();
+    Some(
+        rtx()
+            && match key {
+                "rt_shadows" | "rt_reflections" => scene,
+                _ => PATH_TRACED.get(),
+            },
+    )
+}
+
 /// A part a step on, on the Developer screen: the quality becomes Custom.
 fn step_part(i: usize, dir: i32) {
     step_row(&PARTS[i], dir);
@@ -1458,7 +1477,7 @@ pub(crate) fn measured_rows(tab: crate::video_costs::Tab) -> Vec<crate::video_co
                 keys.push(("rt_reflections", 2.0));
                 keys.push(("rt_path_traced", 2.0));
             }
-            pick(&PARTS, &keys)
+            measurable(pick(&PARTS, &keys))
         }
         Tab::Extra => {
             let mut keys = vec![
@@ -1483,7 +1502,7 @@ pub(crate) fn measured_rows(tab: crate::video_costs::Tab) -> Vec<crate::video_co
                 keys.push(("pt_restir", 0.6));
                 keys.push(("pt_cache_fill", 0.6));
             }
-            pick(&PARTS, &keys)
+            measurable(pick(&PARTS, &keys))
         }
         Tab::Fantasy => pick(
             &FANTASY_ROWS,
@@ -1500,6 +1519,24 @@ pub(crate) fn measured_rows(tab: crate::video_costs::Tab) -> Vec<crate::video_co
         ),
         Tab::Dlss => crate::dlss::measured_rows(),
     }
+}
+
+/// The rows measuring may step: traced rows only where `traced_measurable` (the others show "—").
+fn measurable(rows: Vec<crate::video_costs::Measured>) -> Vec<crate::video_costs::Measured> {
+    let (rows, skipped): (Vec<_>, Vec<_>) = rows
+        .into_iter()
+        .partition(|r| traced_measurable(r.key) != Some(false));
+    // Said once a change (the menu asks for the rows every frame).
+    static SAID: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
+    let keys = skipped.iter().map(|r| r.key).collect::<Vec<_>>().join(", ");
+    let mut said = SAID.lock().unwrap();
+    if *said != keys {
+        if !keys.is_empty() {
+            weft_sdk::info!("video costs: traced rows left out (RTX off or their shaders not in use): {keys}");
+        }
+        *said = keys;
+    }
+    rows
 }
 
 /// How many GPU ms a frame will take more (or less) once the changes waiting for a restart apply:
@@ -1633,8 +1670,19 @@ pub fn register(r: &mut Registry) {
             ui.row(S::row().gap(3.0), |ui| {
                 ui.row(S::row().w(84.0), |_| {});
                 ui.text_bind_styled(S::default().class("dim").no_wrap(), |_, t| {
-                    let name = preset_name(QUALITY.get()).unwrap_or("custom");
-                    t.set("video.base.now", &[Arg::Key(&format!("video.base.preset.{name}"))]);
+                    let q = QUALITY.get();
+                    let name = preset_name(q).unwrap_or("custom");
+                    let preset_key = format!("video.base.preset.{name}");
+                    // A preset with a frame cap says so (Low, Medium, Phone: 60), so 59 fps is no surprise.
+                    match usize::try_from(q)
+                        .ok()
+                        .and_then(preset)
+                        .map(|p| p[4] as i64)
+                        .filter(|&cap| cap > 0)
+                    {
+                        Some(cap) => t.set("video.base.now_cap", &[Arg::Key(&preset_key), Arg::Int(cap)]),
+                        None => t.set("video.base.now", &[Arg::Key(&preset_key)]),
+                    }
                 });
             });
             // What the GPU is, what it chose, and choosing again (Research round 19, 7).

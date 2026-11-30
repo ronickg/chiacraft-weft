@@ -47,6 +47,8 @@ static GPU_NAME: TextConfig = TextConfig::named("core:gpu_name");
 static GPU_CLASS: Config<i32> = Config::named("core:gpu_class");
 static VIEW: Config<i32> = Config::named("core:view_distance");
 static RENDER_SCALE: Config<f32> = Config::named("core:render_scale");
+static VSYNC: Config<bool> = Config::named("core:vsync");
+static FPS_LIMIT: Config<i32> = Config::named("core:fps_limit");
 
 /// The cost of a row's value over its cheapest at 1920x1080 on the PC's RTX 5090 (ms; Max preset
 /// around it, the base game's PC sweep `/videocosts measure` and the benches of 11-06), and on the
@@ -315,6 +317,8 @@ struct Sweep {
     results: Vec<(f64, f64)>,
     before: Vec<f64>,
     window: [u32; 2],
+    /// Vsync and the frame cap before the sweep, which measures with both off (`start`).
+    pace: (bool, i32),
 }
 
 static SWEEP: Mutex<Option<Sweep>> = Mutex::new(None);
@@ -342,7 +346,18 @@ pub fn start(rows: Vec<Measured>, window: [u32; 2]) {
         .flat_map(|(i, r)| r.values.iter().map(move |&v| (i, v)))
         .collect();
     let before = rows.iter().map(|r| (r.get)()).collect();
-    weft_sdk::info!("video costs: measuring {} rows", rows.len());
+    // Measured uncapped: under a frame cap (Low's and Medium's 60) or vsync a laptop GPU lowers its
+    // clocks between frames, and the same work reads up to 1.7x slower (the 3060 laptop, 11-29:
+    // Max 2.55 ms uncapped, 4.21 ms at 60). Both go back in `finish`.
+    let pace = (VSYNC.get(), FPS_LIMIT.get());
+    VSYNC.set(false);
+    FPS_LIMIT.set(0);
+    weft_sdk::info!(
+        "video costs: measuring {} rows, uncapped (vsync {}, frame cap {} until done)",
+        rows.len(),
+        if pace.0 { "on" } else { "off" },
+        pace.1
+    );
     *s = Some(Sweep {
         rows,
         steps,
@@ -355,6 +370,7 @@ pub fn start(rows: Vec<Measured>, window: [u32; 2]) {
         results: Vec::new(),
         before,
         window,
+        pace,
     });
     OFFERED.set(true);
 }
@@ -422,6 +438,8 @@ fn finish(s: &mut Sweep) {
     for (i, r) in s.rows.iter().enumerate() {
         (r.set)(s.before[i]);
     }
+    VSYNC.set(s.pace.0);
+    FPS_LIMIT.set(s.pace.1);
     let sig = signature(s.window);
     // What is kept already for this signature, the sweep's rows replaced.
     let keys: Vec<&str> = s.rows.iter().map(|r| r.key).collect();
@@ -471,6 +489,11 @@ pub fn cost_cell(ui: &mut Ui, key: &'static str, get: fn() -> f64) {
                 return;
             }
         };
+        // A traced row measuring leaves out here (RTX off): "—" in place of the table's guess.
+        if !measured && crate::video::traced_measurable(key) == Some(false) {
+            t.set("video.base.cost.needs_rtx", &[]);
+            return;
+        }
         if ms < 0.005 {
             t.set("video.base.cost.none", &[]);
             return;

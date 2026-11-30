@@ -412,83 +412,15 @@ impl EntityRenderer {
     /// Item models instanced in the world and in the hand.
     fn item_pipelines(gpu: &mut dyn Backend, assets: &Assets) -> Result<(PipelineId, PipelineId), String> {
         let s = crate::packs::shader(assets, "entity.wgsl").map_err(|e| e.0)?;
-        let mut pipe = |label, vertex| {
-            gpu.create_pipeline(&PipelineDesc {
-                label,
-                shader: &s,
-                vertex,
-                fragment: Some("fs"),
-                color: Some(crate::post::world_format()),
-                depth: Some(DepthState { write: true, compare: Compare::GreaterEqual }),
-                blend: Blend::None,
-                cull_back: true,
-                topology: Topology::Triangles,
-                motion: crate::post::motion(),
-            })
-            .map_err(|e| e.0)
-        };
-        Ok((pipe("items", "vs_item")?, pipe("hand item", "vs_hand_item")?))
+        let [items, hand, ..] = entity_descs(&s);
+        Ok((gpu.create_pipeline(&items).map_err(|e| e.0)?, gpu.create_pipeline(&hand).map_err(|e| e.0)?))
     }
 
     fn pipelines(gpu: &mut dyn Backend, assets: &Assets) -> Result<(PipelineId, PipelineId, PipelineId, PipelineId), String> {
         let s = crate::packs::shader(assets, "entity.wgsl").map_err(|e| e.0)?;
-        let main = gpu
-            .create_pipeline(&PipelineDesc {
-                label: "entities",
-                shader: &s,
-                vertex: "vs",
-                fragment: Some("fs"),
-                color: Some(crate::post::world_format()),
-                depth: Some(DepthState { write: true, compare: Compare::GreaterEqual }),
-                blend: Blend::None,
-                cull_back: true,
-                topology: Topology::Triangles,
-                motion: crate::post::motion(),
-            })
-            .map_err(|e| e.0)?;
-        let overlay = gpu
-            .create_pipeline(&PipelineDesc {
-                label: "overlay",
-                shader: &s,
-                vertex: "vs",
-                fragment: Some("fs_overlay"),
-                color: Some(crate::post::world_format()),
-                depth: Some(DepthState { write: false, compare: Compare::GreaterEqual }),
-                blend: Blend::Alpha,
-                cull_back: true,
-                topology: Topology::Triangles,
-                motion: crate::post::motion(),
-            })
-            .map_err(|e| e.0)?;
-        let preview = gpu
-            .create_pipeline(&PipelineDesc {
-                label: "block preview",
-                shader: &s,
-                vertex: "vs",
-                fragment: Some("fs"),
-                color: Some(Format::Rgba8Srgb),
-                depth: Some(DepthState { write: true, compare: Compare::GreaterEqual }),
-                blend: Blend::None,
-                cull_back: true,
-                topology: Topology::Triangles,
-                motion: false,
-            })
-            .map_err(|e| e.0)?;
-        let translucent = gpu
-            .create_pipeline(&PipelineDesc {
-                label: "translucent block preview",
-                shader: &s,
-                vertex: "vs",
-                fragment: Some("fs_overlay"),
-                color: Some(Format::Rgba8Srgb),
-                depth: Some(DepthState { write: false, compare: Compare::GreaterEqual }),
-                blend: Blend::Alpha,
-                cull_back: true,
-                topology: Topology::Triangles,
-                motion: false,
-            })
-            .map_err(|e| e.0)?;
-        Ok((main, overlay, preview, translucent))
+        let [_, _, main, overlay, preview, translucent] = entity_descs(&s);
+        let mut make = |d: PipelineDesc| gpu.create_pipeline(&d).map_err(|e| e.0);
+        Ok((make(main)?, make(overlay)?, make(preview)?, make(translucent)?))
     }
 
     /// The model pipelines (screen, inventory figure image, first person hand) with every entity
@@ -546,6 +478,25 @@ impl EntityRenderer {
     }
 
     pub fn reload(&mut self, gpu: &mut dyn Backend, assets: &Assets) {
+        self.reload_with(gpu, assets, false);
+    }
+
+    /// chiacraft: `reload` for a change of shaders only (a shader pack put in or taken out): the
+    /// pipelines made again, models, skins, sprites and item meshes kept (reading the models
+    /// again was 320-360 ms of an M3 Max's pack swap, 11-29). Icons already drawn are kept too.
+    pub fn reload_shaders(&mut self, gpu: &mut dyn Backend, assets: &Assets) {
+        self.reload_with(gpu, assets, true);
+    }
+
+    fn reload_with(&mut self, gpu: &mut dyn Backend, assets: &Assets, shaders_only: bool) {
+        // chiacraft: each part's time, logged over 50 ms (a pack swap's stall, 11-29).
+        let started = std::time::Instant::now();
+        let mut marks: Vec<(&str, f32)> = Vec::new();
+        let mut last = started;
+        let mut mark = |n: &'static str| {
+            marks.push((n, last.elapsed().as_secs_f32() * 1000.0));
+            last = std::time::Instant::now();
+        };
         match Self::model_pipelines(gpu, assets) {
             Ok(([p, q, h], shadow, kinds, effects)) => {
                 self.effect_slots = effects;
@@ -560,41 +511,49 @@ impl EntityRenderer {
             }
             Err(e) => log::error!("model shader: {e}"),
         }
-        self.models.reload(gpu, assets);
-        self.preloaded = false;
-        // Avatars are models, gone with the others: they come back from what was sent.
-        for (id, a) in self.avatars.drain() {
-            a.destroy(gpu);
-            if let Some(sent) = self.avatar_sent.get(&id) {
-                self.avatar_pending.push((id, sent.clone()));
+        mark("model pipelines");
+        if !shaders_only {
+            self.models.reload(gpu, assets);
+            mark("models");
+            self.preloaded = false;
+            // Avatars are models, gone with the others: they come back from what was sent.
+            for (id, a) in self.avatars.drain() {
+                a.destroy(gpu);
+                if let Some(sent) = self.avatar_sent.get(&id) {
+                    self.avatar_pending.push((id, sent.clone()));
+                }
             }
+            // Painted skins are painted again over the textures as read now; builds are resolved
+            // again against the new models.
+            self.skin_bases.clear();
+            self.painting.clear();
+            self.paint_generation = self.paint_generation.wrapping_add(1);
+            for (_, p) in self.painted.drain() {
+                gpu.destroy_texture(p.tex.0);
+            }
+            for b in self.builds.values_mut() {
+                b.resolved = None;
+            }
+            // Clips and models have new numbers.
+            self.fades.clear();
+            self.icon_of_model.clear();
+            self.icons_todo.clear();
+            // Skins, masks and icons are made again the next time they are used.
+            self.free_loaded(gpu);
         }
-        // Painted skins are painted again over the textures as read now; builds are resolved
-        // again against the new models.
-        self.skin_bases.clear();
-        self.painting.clear();
-        self.paint_generation = self.paint_generation.wrapping_add(1);
-        for (_, p) in self.painted.drain() {
-            gpu.destroy_texture(p.tex.0);
-        }
-        for b in self.builds.values_mut() {
-            b.resolved = None;
-        }
-        // Clips and models have new numbers.
-        self.fades.clear();
-        self.icon_of_model.clear();
-        self.icons_todo.clear();
-        // Skins, masks and icons are made again the next time they are used.
-        self.free_loaded(gpu);
+        mark("free");
         if let Ok((a, b)) = Self::item_pipelines(gpu, assets) {
             gpu.destroy_pipeline(self.item_pipe);
             gpu.destroy_pipeline(self.hand_item_pipe);
             (self.item_pipe, self.hand_item_pipe) = (a, b);
         }
+        mark("item pipelines");
         // Sprites and the models made of them are read again.
-        self.sprites.clear();
-        self.item_models.clear();
-        self.item_boxes.clear();
+        if !shaders_only {
+            self.sprites.clear();
+            self.item_models.clear();
+            self.item_boxes.clear();
+        }
         match Self::pipelines(gpu, assets) {
             Ok((a, b, preview, translucent)) => {
                 gpu.destroy_pipeline(self.box_preview_pipe);
@@ -607,6 +566,11 @@ impl EntityRenderer {
                 self.overlay = b;
             }
             Err(e) => log::error!("entity shader: {e}"),
+        }
+        mark("rest");
+        if started.elapsed().as_millis() > 50 {
+            let list: Vec<String> = marks.iter().map(|(n, ms)| format!("{n} {ms:.0}")).collect();
+            log::info!("entity renderer reloaded in {:.0} ms: {}", started.elapsed().as_secs_f32() * 1000.0, list.join(", "));
         }
     }
 
@@ -2997,6 +2961,46 @@ fn model_shadow_desc(s: &Shader) -> PipelineDesc<'_> {
         topology: Topology::Triangles,
         motion: false,
     }
+}
+
+/// The `entity.wgsl` pipelines (`EntityRenderer::item_pipelines`, `pipelines`): items in the world
+/// and in the hand, entities, their overlay, and the block previews (`Rgba8Srgb`).
+fn entity_descs(s: &Shader) -> [PipelineDesc<'_>; 6] {
+    let world = crate::post::world_format();
+    let motion = crate::post::motion();
+    let solid = Some(DepthState { write: true, compare: Compare::GreaterEqual });
+    let over = Some(DepthState { write: false, compare: Compare::GreaterEqual });
+    let desc = |label, vertex, fragment, color, depth, blend, motion| PipelineDesc {
+        label,
+        shader: s,
+        vertex,
+        fragment: Some(fragment),
+        color: Some(color),
+        depth,
+        blend,
+        cull_back: true,
+        topology: Topology::Triangles,
+        motion,
+    };
+    [
+        desc("items", "vs_item", "fs", world, solid, Blend::None, motion),
+        desc("hand item", "vs_hand_item", "fs", world, solid, Blend::None, motion),
+        desc("entities", "vs", "fs", world, solid, Blend::None, motion),
+        desc("overlay", "vs", "fs_overlay", world, over, Blend::Alpha, motion),
+        desc("block preview", "vs", "fs", Format::Rgba8Srgb, solid, Blend::None, false),
+        desc("translucent block preview", "vs", "fs_overlay", Format::Rgba8Srgb, over, Blend::Alpha, false),
+    ]
+}
+
+/// chiacraft: `entity.wgsl` for `warm_entity_descs`.
+pub(crate) fn warm_entity_shader(assets: &Assets) -> Option<Shader> {
+    crate::packs::shader(assets, "entity.wgsl").ok()
+}
+
+/// chiacraft: the `entity.wgsl` pipelines `EntityRenderer::reload` makes (items, the hand item,
+/// entities: 3 s on the main thread at an M3 Max's swap, cold), warmed before a pack goes in.
+pub(crate) fn warm_entity_descs(s: &Shader) -> Vec<PipelineDesc<'_>> {
+    entity_descs(s).into_iter().collect()
 }
 
 /// chiacraft: the model shader composed for `warm_descs` (`EntityRenderer::reload` makes it too).
