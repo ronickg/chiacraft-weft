@@ -188,10 +188,10 @@ fn culls_same(info: &crate::content::StateInfo) -> bool {
     info.layer == RenderLayer::Cutout && info.flags & bf::CULL_SAME != 0
 }
 
-/// chiacraft: `core:mesh_fast`, the mesher's shortcuts (`build_with`): faces whose corners all
-/// see the same light skip working each corner out (`light`), and faces are grouped by direction
-/// in one pass instead of sorted (`group`). The same records bit for bit (`core:mesh_check`
-/// compares). 0 neither, 1 both, 2 the light one alone, 3 the grouping alone (each timed apart).
+/// chiacraft: the mesher's two shortcuts (`build_with`), each its own setting so each is timed
+/// apart: `core:mesh_light`, faces whose corners all see the same light skip working each corner
+/// out (`even_light`); `core:mesh_group`, faces grouped by direction in one counting pass instead
+/// of sorted (`group_by_rank`). The same records bit for bit (`core:mesh_check` compares).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Fast {
     pub light: bool,
@@ -204,11 +204,20 @@ impl Fast {
 }
 
 pub fn mesh_fast() -> Fast {
-    static ID: std::sync::OnceLock<Option<u32>> = std::sync::OnceLock::new();
-    let mode = ID
-        .get_or_init(|| crate::config::by_name("core:mesh_fast"))
-        .map_or(1, |id| crate::config::get(id) as i32);
-    Fast { light: mode == 1 || mode == 2, group: mode == 1 || mode == 3 }
+    use std::sync::OnceLock;
+    static LIGHT: OnceLock<Option<u32>> = OnceLock::new();
+    static GROUP: OnceLock<Option<u32>> = OnceLock::new();
+    let on = |id: &OnceLock<Option<u32>>, name| {
+        id.get_or_init(|| crate::config::by_name(name))
+            .is_none_or(|id| crate::config::get(id) != 0.0)
+    };
+    Fast { light: on(&LIGHT, "core:mesh_light"), group: on(&GROUP, "core:mesh_group") }
+}
+
+thread_local! {
+    /// (chiacraft) Each mesher thread's scratch: the per-cell light keys (`mesh_light`) and the
+    /// face list being grouped (`mesh_group`), kept between cubes so neither allocates per cube.
+    static SCRATCH: std::cell::RefCell<(Vec<u32>, Vec<[u32; 4]>)> = const { std::cell::RefCell::new((Vec::new(), Vec::new())) };
 }
 
 pub fn build(c: &Content, n: &Neighborhood, ctm: &super::ctm::Ctm) -> Mesh {
@@ -251,21 +260,22 @@ pub fn build_with(c: &Content, n: &Neighborhood, ctm: &super::ctm::Ctm, fast: Fa
     for &i in n.extras.keys() {
         filled[i / PAD] |= 1 << (i % PAD);
     }
-    // chiacraft (`mesh_fast`): per cell, the light a face corner takes from it when it is one of
+    // chiacraft (`mesh_light`): per cell, the light a face corner takes from it when it is one of
     // the plain cells around the corner, `ABSENT` when not: a cell that shades corners, lets no
     // light through a side, has no light or a rule draws it with holes (`corner_data`).
-    let keys: Vec<u32> = if fast.light {
-        let mut keys = vec![ABSENT; PAD_VOLUME];
+    let mut scratch = SCRATCH.with(|s| std::mem::take(&mut *s.borrow_mut()));
+    let keys = &mut scratch.0;
+    keys.clear();
+    if fast.light {
+        keys.resize(PAD_VOLUME, ABSENT);
         for (i, k) in keys.iter_mut().enumerate() {
             let (s, l) = (states[i], n.light[i]);
             if shades[i / PAD] >> (i % PAD) & 1 == 0 && c.tight[s as usize].seals == 0 && !ctm.is_open(s) {
                 *k = l;
             }
         }
-        keys
-    } else {
-        Vec::new()
-    };
+    }
+    let keys: &[u32] = keys;
     let mut outside = rustc_hash::FxHashSet::default();
     let row = |y: i32, z: i32| ((y + 1) as usize) * PAD + (z + 1) as usize;
     // Padded index to whether it shades corners (`shades`).
@@ -285,7 +295,7 @@ pub fn build_with(c: &Content, n: &Neighborhood, ctm: &super::ctm::Ctm, fast: Fa
                 let i = pidx(x, y, z);
                 if let Some(layout) = n.extras.get(&i) {
                     for part in layout.residents(states[i]) {
-                        draw_block(c, n, ctm, &looks, &opaque, &leafy, &keys, &mut mesh, x, y, z, part);
+                        draw_block(c, n, ctm, &looks, &opaque, &leafy, keys, &mut mesh, x, y, z, part);
                     }
                     // The cell's light as the lightmap takes it (`CellLayout::light`, all its
                     // parts): a resident's own state gave none for a torch (w55).
@@ -302,11 +312,11 @@ pub fn build_with(c: &Content, n: &Neighborhood, ctm: &super::ctm::Ctm, fast: Fa
                         if (owner.cmplt(glam::IVec3::ZERO).any() || owner.cmpge(glam::IVec3::splat(16)).any())
                             && outside.insert((owner, resident))
                         {
-                            draw_block(c, n, ctm, &looks, &opaque, &leafy, &keys, &mut mesh, x, y, z, part);
+                            draw_block(c, n, ctm, &looks, &opaque, &leafy, keys, &mut mesh, x, y, z, part);
                         }
                     }
                 } else {
-                    draw_block(c, n, ctm, &looks, &opaque, &leafy, &keys, &mut mesh, x, y, z, Part::aligned(states[i]));
+                    draw_block(c, n, ctm, &looks, &opaque, &leafy, keys, &mut mesh, x, y, z, Part::aligned(states[i]));
                     mesh.lights.extend(emitter(
                         c.tight[states[i] as usize].light,
                         || c.light_strength(states[i]),
@@ -322,18 +332,19 @@ pub fn build_with(c: &Content, n: &Neighborhood, ctm: &super::ctm::Ctm, fast: Fa
     // Grouped by direction so the renderer can skip faces turned away from the camera.
     for faces in &mut mesh.faces {
         if fast.group {
-            group_by_rank(faces);
+            group_by_rank(faces, &mut scratch.1);
         } else {
             faces.sort_by_key(|f| DIR_RANK[crate::gpu_layout::face_dir(f)]);
         }
     }
+    SCRATCH.with(|s| *s.borrow_mut() = scratch);
     mesh.bounds = std::array::from_fn(|l| layer_bounds(&mesh.faces[l], &mesh.quads[l]));
     mesh
 }
 
-/// (chiacraft, `mesh_fast`) Faces in `DIR_RANK` order, each direction's in the order they came: what
+/// (chiacraft, `mesh_group`) Faces in `DIR_RANK` order, each direction's in the order they came: what
 /// the stable sort gives, in one counting pass.
-fn group_by_rank(faces: &mut Vec<[u32; 4]>) {
+fn group_by_rank(faces: &mut [[u32; 4]], out: &mut Vec<[u32; 4]>) {
     let mut start = [0usize; 7];
     for f in faces.iter() {
         start[DIR_RANK[crate::gpu_layout::face_dir(f)] as usize + 1] += 1;
@@ -344,16 +355,19 @@ fn group_by_rank(faces: &mut Vec<[u32; 4]>) {
     for r in 1..7 {
         start[r] += start[r - 1];
     }
-    let mut out = vec![[0u32; 4]; faces.len()];
+    // Grouped into the thread's scratch list, then copied back over `faces` in place: no list is
+    // allocated, and the mesh keeps its own list at its own size.
+    out.clear();
+    out.resize(faces.len(), [0; 4]);
     for f in faces.iter() {
         let r = DIR_RANK[crate::gpu_layout::face_dir(f)] as usize;
         out[start[r]] = *f;
         start[r] += 1;
     }
-    *faces = out;
+    faces.copy_from_slice(out);
 }
 
-/// (chiacraft, `mesh_fast`) The light of a face toward `dir` when every cell around its corners
+/// (chiacraft, `mesh_light`) The light of a face toward `dir` when every cell around its corners
 /// gives it the same (`build_with`'s keys): all four corners then take that light and no shade,
 /// as `corner_data` works out.
 #[inline]
