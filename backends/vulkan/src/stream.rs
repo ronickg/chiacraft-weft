@@ -16,7 +16,11 @@ use crate::{FRAMES, VulkanBackend, raw_buffer};
 enum State {
     Free,
     /// Copied in end_frame number `n`, in frame slot `slot`, for `stream_frame(tag)`.
-    Pending { n: u64, slot: usize, tag: u64 },
+    Pending {
+        n: u64,
+        slot: usize,
+        tag: u64,
+    },
     /// Handed out; free again once the flag is set.
     Out(Arc<AtomicBool>),
 }
@@ -64,7 +68,11 @@ impl VulkanBackend {
     /// A free buffer of the ring sized `w` x `h`, made if there is room; none if all are busy.
     fn stream_take(&mut self, w: u32, h: u32, bgra: bool) -> Option<usize> {
         self.stream_reclaim();
-        let free = self.stream.slots.iter().position(|x| matches!(x.state, State::Free));
+        let free = self
+            .stream
+            .slots
+            .iter()
+            .position(|x| matches!(x.state, State::Free));
         if let Some(i) = free {
             let slot = &self.stream.slots[i];
             if (slot.w, slot.h) == (w, h) {
@@ -94,7 +102,9 @@ impl VulkanBackend {
             self.allocator.free(alloc).ok();
             return None;
         }
-        self.stream.slots.push(Slot { buf, alloc, w, h, bgra, state: State::Free });
+        self.stream
+            .slots
+            .push(Slot { buf, alloc, w, h, bgra, state: State::Free });
         Some(self.stream.slots.len() - 1)
     }
 
@@ -156,7 +166,11 @@ impl VulkanBackend {
 
     pub(crate) fn stream_is_ready(&mut self) -> bool {
         self.stream_reclaim();
-        self.stream.slots.iter().any(|x| matches!(x.state, State::Free)) || self.stream.slots.len() < self.stream.target as usize
+        self.stream
+            .slots
+            .iter()
+            .any(|x| matches!(x.state, State::Free))
+            || self.stream.slots.len() < self.stream.target as usize
     }
 
     pub(crate) fn stream_poll(&mut self) -> Option<FrameGrab> {
