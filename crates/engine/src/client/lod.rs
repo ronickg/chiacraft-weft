@@ -122,6 +122,71 @@ impl TileKey {
     }
 }
 
+/// chiacraft (lod-ab 11-29, diagnostic): `WEFT_LOD_TRACE=<blocks>` logs each tile asked within that
+/// many blocks of the camera through its steps (asked, columns, cache, GPU queue, dispatch, made,
+/// meshed, uploaded) with the time since it was asked and its distance to the camera now, to see where
+/// the time goes for the nearest tiles after a fast flight stops. Off (one check) without the variable.
+pub(super) mod trace {
+    use std::sync::{Mutex, OnceLock};
+    use std::time::Instant;
+
+    use glam::DVec2;
+    use rustc_hash::FxHashMap;
+
+    use super::TileKey;
+
+    struct State {
+        radius: f64,
+        cam: Mutex<DVec2>,
+        asked: Mutex<FxHashMap<TileKey, Instant>>,
+    }
+
+    fn state() -> Option<&'static State> {
+        static S: OnceLock<Option<State>> = OnceLock::new();
+        S.get_or_init(|| {
+            let radius = std::env::var("WEFT_LOD_TRACE").ok()?.parse().ok()?;
+            log::info!("lodtrace on within {radius} blocks");
+            Some(State { radius, cam: Mutex::new(DVec2::ZERO), asked: Mutex::default() })
+        })
+        .as_ref()
+    }
+
+    pub fn on() -> bool {
+        state().is_some()
+    }
+
+    pub fn camera(p: DVec2) {
+        if let Some(s) = state() {
+            *s.cam.lock().unwrap() = p;
+        }
+    }
+
+    /// Asked: its place in the wanted list, the tiles in flight and the list's length.
+    pub fn asked(key: TileKey, rank: usize, pending: usize, wanted: usize) {
+        let Some(s) = state() else { return };
+        let d = key.distance(*s.cam.lock().unwrap()).0;
+        if d > s.radius {
+            return;
+        }
+        s.asked.lock().unwrap().insert(key, Instant::now());
+        log::info!("lodtrace asked L{} {},{} d{d:.0} rank {rank} of {wanted}, {pending} in flight", key.level, key.x, key.z);
+    }
+
+    /// A later step of a traced tile; `last` ends its trace. `n` is a count the step gives (queue length).
+    pub fn step(key: TileKey, what: &str, n: usize, last: bool) {
+        let Some(s) = state() else { return };
+        let mut asked = s.asked.lock().unwrap();
+        let Some(&t) = asked.get(&key) else { return };
+        if last {
+            asked.remove(&key);
+        }
+        drop(asked);
+        let d = key.distance(*s.cam.lock().unwrap()).0;
+        let ms = t.elapsed().as_secs_f64() * 1000.0;
+        log::info!("lodtrace {what} L{} {},{} d{d:.0} +{ms:.0}ms n{n}", key.level, key.x, key.z);
+    }
+}
+
 /// A tile for the GPU to make.
 pub struct LodJob {
     pub dim: u32,
@@ -307,6 +372,7 @@ const PARTS: usize = 5;
 
 /// What came back for `job`, meshed on a worker.
 pub fn made(job: LodJob, mut words: Vec<u32>) {
+    trace::step(job.key, "gpu-made", 0, false);
     background().spawn(move || {
         if !job.columns.is_empty() || !job.edits.is_empty() {
             let (s, o) = (1 << job.key.level, job.key.origin());
@@ -357,6 +423,7 @@ pub fn made(job: LodJob, mut words: Vec<u32>) {
         let snapshot = crate::generation::Snapshot::new(content(), job.dim, job.seed, u32::MAX);
         let (quads, counts, y) = mesh(snapshot, job.key, &words, &job.columns, &job.terrain, job.cells);
         let mesh = Arc::new(LodMesh { key: job.key, quads, counts, y });
+        trace::step(job.key, "meshed", 0, false);
         let _ = job.done.send(Ok(BuiltTile::Meshed(mesh.clone())));
         job.cache.store(&mesh);
     });
@@ -2021,6 +2088,7 @@ impl Lod {
         // needed first (shown or wanted now, then near the camera, then coarse), not in the order
         // workers finished: flying fast, tiles for places already behind came first and used the
         // frame's upload budget while holes in view waited.
+        trace::camera(glam::DVec2::new(cam.x, cam.z));
         if self.baking.is_none() {
             self.inbox.extend(self.done.1.try_iter());
             if self.inbox.len() > 1 {
@@ -2053,6 +2121,7 @@ impl Lod {
             };
             self.pending.remove(&key);
             self.dirty = true;
+            trace::step(key, "popped", self.inbox.len(), false);
             if !zooming && self.zoom_only.contains(&key) {
                 if !self.ready.contains_key(&key) {
                     self.zoom_only.remove(&key);
@@ -2104,6 +2173,7 @@ impl Lod {
                 }
             };
             self.cache_misses.remove(&key);
+            trace::step(key, "uploaded", 0, true);
             self.ready.insert(key, tile);
             if far_built >= FAR_TILES_PER_FRAME || upload_start.elapsed() >= upload_budget {
                 break;
@@ -2863,7 +2933,8 @@ impl Lod {
         let edits = (self.edits_dim == self.dim).then_some(&self.edits);
         // Released zoom jobs may finish, but no longer occupy ordinary request slots.
         let retired = if self.zooming { 0 } else { self.zoom_only.len() };
-        for &key in &self.wanted {
+        let wanted_len = self.wanted.len();
+        for (rank, &key) in self.wanted.iter().enumerate() {
             if self.pending.len() >= IN_FLIGHT + retired {
                 break;
             }
@@ -2883,6 +2954,7 @@ impl Lod {
                 2
             }] += 1;
             self.pending.insert(key);
+            trace::asked(key, rank, self.pending.len(), wanted_len);
             if self.zooming && !self.remembered.contains_key(&key) && !self.ready.contains_key(&key) {
                 self.zoom_only.insert(key);
             }
@@ -2906,6 +2978,7 @@ impl Lod {
                         .map(|(m, v)| (m.as_ref(), *v, terrain.fill.as_slice())),
                 );
                 tile_columns_timed(cells, t0.elapsed());
+                trace::step(key, "columns", 0, false);
                 let edits: Vec<_> = edits
                     .iter()
                     .flat_map(|edits| edits.iter())
@@ -2915,6 +2988,7 @@ impl Lod {
                 let tile_custom =
                     |far| super::terrain_gpu::tile_custom(content(), dim, seed, key.origin(), key.level, far, &terrain.custom);
                 if far && key.level >= FAR_LEVEL && columns.is_empty() && edits.is_empty() {
+                    trace::step(key, "far-made", 0, false);
                     let _ = done.send(Ok(BuiltTile::Far(key, tile_custom(true))));
                     return;
                 }
@@ -2926,11 +3000,14 @@ impl Lod {
                 let edits_hash = if edits.is_empty() { column_hash } else { hash.finish() };
                 let mut cache = cache::Entry::new(&dir, dim, seed, key, terrain.signature, edits_hash);
                 if let Some(mesh) = cache.load(key) {
+                    trace::step(key, "cache-hit", 0, false);
                     let _ = done.send(Ok(BuiltTile::Meshed(Arc::new(mesh))));
                 } else if probe {
+                    trace::step(key, "cache-miss", 0, true);
                     let _ = done.send(Err(key));
                 } else {
                     let custom = tile_custom(false);
+                    trace::step(key, "to-gpu-queue", 0, false);
                     let _ = jobs.send(LodJob { dim, seed, key, done, terrain, cache, columns, edits, custom, cells });
                 }
             });
