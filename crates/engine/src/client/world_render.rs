@@ -2256,6 +2256,14 @@ impl WorldRenderer {
         gpu.write_buffer(self.lod_mask.0, 0, bytemuck::cast_slice(mask));
     }
 
+    /// chiacraft (lod-ab N3): rewrites the mask from word `from` on (its columns' fades), the
+    /// rest as last uploaded by `set_lod_mask`.
+    pub fn set_lod_mask_from(&mut self, gpu: &mut dyn Backend, from: usize, words: &[u32]) {
+        if from + words.len() <= self.lod_mask.1 {
+            gpu.write_buffer(self.lod_mask.0, (from * 4) as u64, bytemuck::cast_slice(words));
+        }
+    }
+
     /// Distant terrain tiles held and their quads.
     pub fn lod_counts(&self) -> (usize, usize) {
         (self.lod.len() + self.far_lod.len(), self.lod_quads)

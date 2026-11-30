@@ -952,6 +952,12 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
         number("core:cube_queue_near", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
         // How far ahead (ms of the flight) the loading queues look (`client::lod::ahead`; 0: none), live.
         number("core:load_ahead_ms", ck::INT, 400.0, 0.0, 1000.0, 50.0),
+        // How long a far tile fades into its finer or coarser level, and far tiles thin out over
+        // a column the cubes just took (`client::lod` `fade_len`; 0: switched at once), live.
+        number("core:lod_fade_ms", ck::INT, 250.0, 0.0, 1000.0, 50.0),
+        // Those fades' dither moving each frame (`Scene::taa_frame` w), so the temporal blend
+        // averages it into a cross-fade; off, a fixed 4x4 pattern as before, live.
+        number("core:lod_fade_moving", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
         number("core:allow_avatars", ck::BOOL, 1.0, 0.0, 1.0, 0.0).set(c::SCOPE, scope::WORLD),
         number("core:keep_inventory", ck::BOOL, 0.0, 0.0, 1.0, 0.0).set(c::SCOPE, scope::WORLD),
         rule("core:ship_thrust", ck::FLOAT, 7.0, 0.0, 64.0),

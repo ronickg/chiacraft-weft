@@ -3904,6 +3904,11 @@ impl Client {
         // Keep voxel detail when a higher resolution or a zoom makes it visible farther away.
         let relative_pixel_scale = (frame.height as f32 / 900.0).clamp(0.5, 2.0) * projection.y_axis.y.abs() * 35.0_f32.to_radians().tan();
         let cloud_lod = (cloud_detail * relative_pixel_scale).max(256.0);
+        // chiacraft: a count of the frames drawn, 0 to 63 and round again, for dithers that
+        // change each frame (Far view, 11-06: the cubes' fade into distant terrain).
+        // Held under an upscaler (`post::dither_moves`).
+        static FRAME: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+        let frame_no = if crate::post::dither_moves() { (FRAME.fetch_add(1, std::sync::atomic::Ordering::Relaxed) % 64) as f32 } else { 0.0 };
         Scene {
             view_proj: (projection * view).to_cols_array_2d(),
             inv_view_proj: (projection * view).inverse().to_cols_array_2d(),
@@ -3954,7 +3959,14 @@ impl Client {
             taa_prev_inv: [[0.0; 4]; 4],
             screen_shade: [0.0; 4],
             sky_map: [0.0; 4],
-            taa_frame: [self.taa_out as f32, crate::post::motion() as u32 as f32, self.motion_out as f32, 0.0],
+            // w, chiacraft (lod-ab N3): the frame count for the far tiles' fades (`lod_threshold`),
+            // 0 with `core:lod_fade_moving` off.
+            taa_frame: [
+                self.taa_out as f32,
+                crate::post::motion() as u32 as f32,
+                self.motion_out as f32,
+                if crate::config::by_name("core:lod_fade_moving").is_none_or(|id| crate::config::get(id) != 0.0) { frame_no } else { 0.0 },
+            ],
             dlss: [crate::post::mip_bias(), 0.0, 0.0, 0.0],
             cloud_shadow: [0.0; 4],
             prev_view_proj: [[0.0; 4]; 4],
@@ -3974,13 +3986,7 @@ impl Client {
                     .to_array(),
                 None => [0.0, 0.0, 0.0, -1e6],
             },
-            frame: [crate::post::hdr() as u32 as f32, crate::post::bloom() as u32 as f32, self.sky.froxels.cell as f32, {
-                // chiacraft: a count of the frames drawn, 0 to 63 and round again, for dithers that
-                // change each frame (Far view, 11-06: the cubes' fade into distant terrain).
-                // Held under an upscaler (`post::dither_moves`).
-                static FRAME: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
-                if crate::post::dither_moves() { (FRAME.fetch_add(1, std::sync::atomic::Ordering::Relaxed) % 64) as f32 } else { 0.0 }
-            }],
+            frame: [crate::post::hdr() as u32 as f32, crate::post::bloom() as u32 as f32, self.sky.froxels.cell as f32, frame_no],
             shadow_view_proj: self.shadow.0.to_cols_array_2d(),
             shadow_far_view_proj: self.shadow_far.0.to_cols_array_2d(),
             shadow_far: match self.shadow_far_map {
