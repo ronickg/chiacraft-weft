@@ -1536,6 +1536,18 @@ fn merge_on() -> bool {
     config::by_name("core:lod_merge").is_none_or(|id| config::get(id) != 0.0)
 }
 
+/// chiacraft (lod-ab 11-29): `core:lod_near_first`, far tiles asked nearest first and split before
+/// their parent is made (on by default; off is upstream's order, for A/B runs).
+fn near_first() -> bool {
+    config::by_name("core:lod_near_first").is_none_or(|id| config::get(id) != 0.0)
+}
+
+/// chiacraft (lod-ab 11-29): `core:lod_hide_cover`, the cube disc drawn by tiles until the cubes
+/// cover it (on by default; off is upstream's fixed `hide`).
+fn hide_cover() -> bool {
+    config::by_name("core:lod_hide_cover").is_none_or(|id| config::get(id) != 0.0)
+}
+
 /// chiacraft: `core:lod_memory`, the bytes of saved far columns held before the rest is paged
 /// to disk; None (0) holds them all.
 fn saved_memory() -> Option<usize> {
@@ -2082,7 +2094,7 @@ impl Lod {
             .map_or(0, |t| t.detail_margin.min(lod_face::DETAIL_PAD as i32));
         // chiacraft (lod-ab 11-29): nor where the cubes don't cover the disc yet (fast flight): the tiles
         // draw there meanwhile, and the mask hides them per column as the cubes come.
-        let hide = if land.is_some_and(|h| cam.y > (h + view * 8) as f64) || !self.hide_covered {
+        let hide = if land.is_some_and(|h| cam.y > (h + view * 8) as f64) || !self.hide_covered && hide_cover() {
             0
         } else {
             (view / 2 * 16 - spill).max(0)
@@ -2106,6 +2118,7 @@ impl Lod {
                 let wanted = &wanted;
                 let frontier = &self.frontier;
                 let p = glam::DVec2::new(cam.x, cam.z);
+                let near_first = near_first();
                 let rank = |r: &TileResult| {
                     let key = match r {
                         Ok(BuiltTile::Meshed(m)) => m.key,
@@ -2116,7 +2129,8 @@ impl Lod {
                     let near = key.distance(p).0;
                     // Sorted descending: popped from the end, the most needed last. Near first, the
                     // coarser first only among tiles as near (as `pick` asks them).
-                    (std::cmp::Reverse((!shown, near as i64, std::cmp::Reverse(key.level))), key)
+                    let (a, b) = if near_first { (near as i64, -(key.level as i64)) } else { (-(key.level as i64), near as i64) };
+                    (std::cmp::Reverse((!shown, a, b)), key)
                 };
                 self.inbox.sort_by_cached_key(|r| rank(r));
             }
@@ -2780,6 +2794,7 @@ impl Lod {
         let budget = (view.tiles_per_screen * 8.0).ceil().max(16.0) as usize;
         let mut tree = FxHashSet::default();
         let mut queue = BinaryHeap::new();
+        let near_first = near_first();
         let in_range = |key: TileKey| {
             let (near, far) = key.distance(p);
             near <= reach && far >= view.hide as f64
@@ -2809,7 +2824,7 @@ impl Lod {
             // every made tile, as an unsampled peak), so the finest tiles beside the camera are asked at
             // once instead of one level per round trip of their parent (up to 7 after a fast flight).
             let Some((low, high)) = known else {
-                return (possible > 1.0).then_some((false, possible.to_bits(), key));
+                return (near_first && possible > 1.0).then_some((false, possible.to_bits(), key));
             };
             let (min, max) = bounds((low as f64, high as f64));
             let sampled = view.area(min, max, &planes);
@@ -2908,6 +2923,7 @@ impl Lod {
                 key = key.parent();
             }
         }
+        let near_first = near_first();
         self.wanted.sort_by_cached_key(|key| {
             let distance = key.distance(p).0.to_bits();
             let cached_leaf = self.cached_heights.contains_key(key)
@@ -2923,8 +2939,10 @@ impl Lod {
                 (0, coarse as u64, distance)
             } else if cached_leaf {
                 (1, key.level as u64, distance)
-            } else {
+            } else if near_first {
                 (2, distance, coarse as u64)
+            } else {
+                (2, coarse as u64, distance)
             }
         });
         needed
