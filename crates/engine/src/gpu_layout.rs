@@ -1779,6 +1779,11 @@ pub fn set_rt_prelude(on: bool) {
     RT_PRELUDE.store(on, std::sync::atomic::Ordering::Relaxed);
 }
 
+/// chiacraft: whether the world shader composed next is traced (`set_rt_prelude`).
+pub fn rt_prelude() -> bool {
+    RT_PRELUDE.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 /// The world shader's group 1 bindings of ray tracing's scene (`client::world_render::rt`): the
 /// TLAS, the frame's instance table, the see-through records' copies.
 /// Kept well past the world's own (`bindings!`, numbered in order), so new ones there never meet

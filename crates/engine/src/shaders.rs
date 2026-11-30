@@ -19,7 +19,27 @@ static PINNED: AtomicBool = AtomicBool::new(false);
 /// Seconds the shaders animate by (text effects, GUI fills, particles, entities, screen effects).
 /// Automated runs pin it, so their screenshots come out the same every time.
 pub fn time() -> f32 {
-    if PINNED.load(Ordering::Relaxed) { 1.0 } else { START.get_or_init(Instant::now).elapsed().as_secs_f32() }
+    if PINNED.load(Ordering::Relaxed) {
+        1.0
+    } else if let Some(t) = fixed_time() {
+        t
+    } else {
+        START.get_or_init(Instant::now).elapsed().as_secs_f32()
+    }
+}
+
+/// chiacraft: the time a fixed-clock capture set for this frame (`chiacraft::capture`), as f32
+/// bits; `u32::MAX` is none.
+static FIXED: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(u32::MAX);
+
+fn fixed_time() -> Option<f32> {
+    let b = FIXED.load(Ordering::Relaxed);
+    (b != u32::MAX).then(|| f32::from_bits(b))
+}
+
+/// chiacraft: shaders animate by `t` (a fixed-clock capture's frame time) until `None`.
+pub fn set_fixed_time(t: Option<f32>) {
+    FIXED.store(t.map_or(u32::MAX, f32::to_bits), Ordering::Relaxed);
 }
 
 /// Real seconds since start, never pinned.

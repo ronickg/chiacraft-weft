@@ -136,9 +136,12 @@ pub(crate) fn same_conditions(c: &Client) {
         }
     }
     // The player's packs would change every picture; a run playing a player's start
-    // (`--player-start`, base's) keeps what that start chose.
+    // (`--player-start`, base's) keeps what that start chose. A `--resource-pack <id>` run keeps
+    // that pack: base turns it on once at the join (plants3d.rs), which may come before this (RTX
+    // parity d136: the join beat the runner's warm-up and the pack was cleared for the whole run).
     let first_start = launch_option("player-start").is_some();
-    let packs = !first_start && (!RESOURCE_PACKS.get().is_empty() || !SHADER_PACK.get().is_empty());
+    let resource_packs = launch_option("resource-pack").unwrap_or_default();
+    let packs = !first_start && (RESOURCE_PACKS.get() != resource_packs || !SHADER_PACK.get().is_empty());
     LANGUAGE.set("en_us");
     GUI_SCALE.set(2);
     VIEW_DISTANCE.set(12);
@@ -147,7 +150,7 @@ pub(crate) fn same_conditions(c: &Client) {
     BRIGHTNESS.set(0.5);
     VSYNC.set(true);
     if !first_start {
-        RESOURCE_PACKS.set("");
+        RESOURCE_PACKS.set(&resource_packs);
         SHADER_PACK.set("");
     }
     DEBUG_GROUPS.set(u32::MAX);
