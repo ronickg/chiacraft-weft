@@ -3752,6 +3752,11 @@ pub struct Occlusion {
     /// and the camera it was drawn from (`view_proj`, place); the next index to use.
     feedback: Vec<Option<(BufferId, [u32; 2], Mat4, DVec3)>>,
     feedback_next: usize,
+    /// chiacraft (lod-ab, testkit): the in-flight measure's copy pipeline and read-back ring, as
+    /// `feedback`'s (`read_flight`).
+    flight_pipe: Option<PipelineId>,
+    flight: Vec<Option<(BufferId, [u32; 2], Mat4, DVec3)>>,
+    flight_next: usize,
     /// Depth and its smaller copies; its size; how many levels.
     depths: Option<(BufferId, [u32; 2], u32)>,
     /// This frame's camera, and the last one's if `depths` has its depth.
@@ -3784,6 +3789,9 @@ impl Occlusion {
             feedback_pipe: Self::feedback_pipe(gpu, assets),
             feedback: Vec::new(),
             feedback_next: 0,
+            flight_pipe: Self::named_pipe(gpu, assets, "flight_copy"),
+            flight: Vec::new(),
+            flight_next: 0,
             depths: None,
             now: None,
             last: None,
@@ -3811,7 +3819,18 @@ impl Occlusion {
         })
     }
 
+    /// chiacraft (lod-ab, testkit): one more entry of `occlusion.wgsl`, None (logged) if it fails.
+    fn named_pipe(gpu: &mut dyn Backend, assets: &crate::assets::Assets, entry: &'static str) -> Option<PipelineId> {
+        let s = crate::packs::engine_shader(assets, "occlusion.wgsl", &crate::gpu_layout::occlusion_prelude()).ok()?;
+        gpu.create_compute(&ComputeDesc { label: entry, shader: &s, entry })
+            .map_err(|e| log::error!("occlusion {entry}: {}", e.0))
+            .ok()
+    }
+
     fn reload(&mut self, gpu: &mut dyn Backend, assets: &crate::assets::Assets) {
+        for p in std::mem::replace(&mut self.flight_pipe, Self::named_pipe(gpu, assets, "flight_copy")) {
+            gpu.destroy_pipeline(p);
+        }
         match Self::pipes(gpu, assets) {
             Ok(new) => {
                 for p in self.pipes.replace(new).into_iter().flatten() {
@@ -3830,6 +3849,12 @@ impl Occlusion {
             gpu.destroy_pipeline(p);
         }
         if let Some((b, ..)) = self.depths.take() {
+            gpu.destroy_buffer(b);
+        }
+        for p in self.flight_pipe.take() {
+            gpu.destroy_pipeline(p);
+        }
+        for (b, ..) in self.flight.drain(..).flatten() {
             gpu.destroy_buffer(b);
         }
         if let Some((b, _)) = self.atmosphere_depth.take() {
@@ -3911,6 +3936,76 @@ impl Occlusion {
         buffer
     }
 
+    /// chiacraft (lod-ab, testkit, 11-29): while `core:flight_measure` is set, reads back what the
+    /// frame that last used this slot showed (the pyramid's first level no wider than 256, each texel
+    /// the farthest depth under it) as places seen and sky below the horizon (`lod::flight`), and copies
+    /// this frame's for a later one. Below the horizon means 5 degrees under it: from 200 up the far
+    /// tiles' end (4096 at lod 256) lies 3 degrees under, and is no hole.
+    fn read_flight(&mut self, gpu: &mut dyn Backend, list: &mut CommandList, depths: BufferId, size: [u32; 2]) {
+        let Some(pipe) = self.flight_pipe else { return };
+        if crate::client::lod::flight::leg() == 0 {
+            for (b, ..) in self.flight.drain(..).flatten() {
+                self.retired.push((b, RETIRE_FRAMES));
+            }
+            return;
+        }
+        let frames = gpu.frames_in_flight().max(1);
+        if self.flight.len() != frames {
+            for (b, ..) in self.flight.drain(..).flatten() {
+                self.retired.push((b, RETIRE_FRAMES));
+            }
+            self.flight.resize(frames, None);
+            self.flight_next = 0;
+        }
+        let i = self.flight_next % frames;
+        self.flight_next = self.flight_next.wrapping_add(1);
+        if let Some((buffer, at, view_proj, pos)) = self.flight[i] {
+            let texels: &[f32] = bytemuck::cast_slice(&gpu.mapped(buffer)[..(at[0] * at[1]) as usize * 4]);
+            let inv = view_proj.inverse();
+            let mut seen = crate::client::lod::flight::Seen { places: Vec::with_capacity(texels.len()), holes: 0, texels: texels.len() as u32 };
+            for y in 0..at[1] {
+                for x in 0..at[0] {
+                    let d = texels[(y * at[0] + x) as usize];
+                    let ndc = Vec3::new((x as f32 + 0.5) / at[0] as f32 * 2.0 - 1.0, 1.0 - (y as f32 + 0.5) / at[1] as f32 * 2.0, d.max(0.0));
+                    if d > 0.0 {
+                        let rel = inv.project_point3(ndc);
+                        seen.places.push((glam::DVec2::new(pos.x + rel.x as f64, pos.z + rel.z as f64), rel.length()));
+                    } else {
+                        let dir = (inv.project_point3(ndc.with_z(1e-4)) - inv.project_point3(ndc.with_z(1.0))).normalize_or_zero();
+                        seen.holes += (dir.y < -0.087) as u32;
+                    }
+                }
+            }
+            crate::client::lod::flight::set(seen);
+        }
+        let (mut s, mut at) = (size.map(|v| v.div_ceil(2)), 0u32);
+        while s[0] > 256 && (s[0] > 1 || s[1] > 1) {
+            at += s[0] * s[1];
+            s = s.map(|v| v.div_ceil(2));
+        }
+        let Some((view_proj, pos)) = self.now else {
+            self.flight[i] = None;
+            return;
+        };
+        let buffer = match self.flight[i] {
+            Some((b, old, ..)) if old == s => b,
+            other => {
+                if let Some((b, ..)) = other {
+                    self.retired.push((b, RETIRE_FRAMES));
+                }
+                gpu.create_buffer((s[0] * s[1]).max(1) as u64 * 4, usage::STORAGE | usage::READBACK, "flight measure")
+            }
+        };
+        use crate::gpu_layout::bind::occlusion as b;
+        list.pipeline(pipe);
+        list.bind(b::DEPTHS, depths);
+        list.bind(b::DRAWS, buffer);
+        list.push_constants(&crate::gpu_layout::OcclusionArgs { size: s, src: at, dst: 0, count: 1, pad: 0 });
+        list.push(Cmd::Dispatch { x: (s[0] * s[1]).div_ceil(256), y: 1, z: 1 });
+        list.push(Cmd::Barrier);
+        self.flight[i] = Some((buffer, s, view_proj, pos));
+    }
+
     /// Takes this frame's depth for the next frame to go by. After the world's pass.
     pub fn take_depth(&mut self, gpu: &mut dyn Backend, list: &mut CommandList, depth: TextureId, size: [u32; 2], atmosphere: bool) {
         self.release_retired(gpu);
@@ -3962,6 +4057,7 @@ impl Occlusion {
             }
             (s, src, from_texture, made) = (ls, at, false, made + count);
         }
+        self.read_flight(gpu, list, buffer, size);
         self.read_feedback(gpu, list, buffer, size);
         self.last = self.now.take();
     }
