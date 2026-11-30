@@ -398,6 +398,19 @@ pub(crate) fn held_for_run(id: u32) -> bool {
     held
 }
 
+/// chiacraft: every setting as it stands now (name, value as the file writes it, and whether a
+/// launch option holds it for the run, `held_for_run`), for the run manifest (`chiacraft::manifest`).
+pub fn snapshot() -> Vec<(String, String, bool)> {
+    let held: Vec<u32> = OVERRIDES.lock().unwrap().iter().map(|o| o.0).collect();
+    content()
+        .game
+        .configs
+        .iter()
+        .enumerate()
+        .map(|(id, d)| (d.name.clone(), shown(id as u32), held.contains(&(id as u32))))
+        .collect()
+}
+
 fn save_of(id: u32) {
     let (Some(dir), Some(d)) = (RUN_DIR.get(), def(id)) else { return };
     if let (Some((ns, _)), false) = (d.name.split_once(':'), d.scope == scope::WORLD) {
