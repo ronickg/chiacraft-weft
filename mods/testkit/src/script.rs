@@ -830,6 +830,14 @@ async fn run_lines(t: T, src: String) -> R {
             "entities" => entities(&t, num(0, 16.0)).await?,
             "rec" => {
                 weft_sdk::info!("REC {rest}");
+                // chiacraft (lod-ab 11-29): `rec leg <name> start|stop` times the leg's frames.
+                let words: Vec<&str> = rest.split_whitespace().collect();
+                if words.first() == Some(&"leg") && words.last() == Some(&"start") {
+                    crate::runner::leg_start(&words[1..words.len() - 1].join(" "));
+                }
+                if words.first() == Some(&"leg") && words.last() == Some(&"stop") {
+                    crate::runner::leg_stop();
+                }
                 // chiacraft (lod-ab 11-29): a leg's stop starts the stop watch `lod_settled` reads.
                 if rest.split_whitespace().any(|w| w == "stop") {
                     let cubes = t.state().cubes;
