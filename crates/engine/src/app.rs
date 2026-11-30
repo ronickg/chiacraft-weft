@@ -3882,27 +3882,52 @@ fn frame(r: &mut Running, opts: &Options, now: Instant) -> bool {
     r.warm_trouble();
     r.look_progress();
     update_game(r, dt, now);
+    // chiacraft (lod-ab): the steps after the client's update, each timed: a frame whose "ui"
+    // part (the time from the client's update to the frame's start) took long names the step
+    // (`diag::slow_main`; 11-30: 204-601 ms ui stalls in Ultra, dev and branch alike).
+    use crate::diag::span;
+    let s = span("main/entity ticks");
     r.entity_ticks(dt as f32);
+    drop(s);
+    let s = span("main/client packets");
     r.client_packets();
+    drop(s);
+    let s = span("main/environment");
     if let Some(g) = &mut r.game {
         g.client
             .update_environment(&r.textures, dt as f32, r.audio.is_some());
     }
+    drop(s);
+    let s = span("main/sounds");
     play_sounds(r);
+    drop(s);
     // A join in progress (chiacraft): what it reports, answered.
+    let s = span("main/join, disconnect, enter");
     r.poll_join();
     handle_disconnect(r);
     enter_world(r);
+    drop(s);
+    let s = span("main/client events");
     client_events(r);
+    drop(s);
+    let s = span("main/world keys, input");
     if r.game.as_ref().is_some_and(|g| g.client.joined) {
         world_keys(r);
     }
     end_input(r);
+    drop(s);
+    let s = span("main/hud");
     refresh_hud(r);
+    drop(s);
+    let s = span("main/bindings");
     r.poll_bindings();
+    drop(s);
+    let s = span("main/layout");
     let text_unit = layout_uis(r, scale);
+    drop(s);
     let t = Instant::now();
     r.prof[1] = (t.duration_since(now).as_secs_f32() * 1000.0 - r.prof[1]).max(0.0);
+    crate::diag::slow_main(r.prof[1]);
     r.gpu.latency_mark(weft_render::LatencyMark::SimulationEnd);
     let Some(info) = r.gpu.begin_frame() else { return false };
     let t2 = Instant::now();
