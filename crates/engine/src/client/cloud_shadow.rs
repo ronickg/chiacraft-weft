@@ -38,18 +38,7 @@ impl CloudShadow {
         {
             return;
         }
-        match gpu.create_pipeline(&PipelineDesc {
-            label: "cloud shadow",
-            shader,
-            vertex: "vs_clouds",
-            fragment: Some("fs_cloud_shadow"),
-            color: Some(Format::Rgba16Float),
-            depth: None,
-            blend: Blend::None,
-            cull_back: false,
-            topology: Topology::Triangles,
-            motion: false,
-        }) {
+        match gpu.create_pipeline(&super::sky::half_float_pass("cloud shadow", shader, "fs_cloud_shadow")) {
             Ok(p) => self.pipe = Some(p),
             Err(e) => log::error!("cloud shadow shader: {}", e.0),
         }

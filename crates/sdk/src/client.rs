@@ -381,6 +381,12 @@ impl Client {
         self.op(abi::client_op::SCREENSHOT, path, 0.0)
     }
 
+    /// chiacraft: `start <name> [fps]` starts recording a clip of what is presented, `stop` ends
+    /// it (`client_op::CAPTURE`). False if it couldn't start.
+    pub fn capture(&self, cmd: &str) -> bool {
+        self.op(abi::client_op::CAPTURE, cmd, 0.0) != 0
+    }
+
     pub fn quit(&self, code: i32) {
         self.op(abi::client_op::QUIT, "", code as f64);
     }

@@ -4,6 +4,7 @@
 //! global bindless table (group 0), per-draw buffers are group 1, small per-draw data may go
 //! through push constants (`var<immediate>`). Shaders are WGSL, prefixed with [`PRELUDE`].
 
+pub mod crumb;
 mod shader;
 
 pub use shader::{BufferKind, Shader, ShaderError};
@@ -123,24 +124,18 @@ pub struct CountDraw {
 
 /// chiacraft: the pipeline a backend is compiling now (its label), empty between: a crash report
 /// names it when the driver's compiler faults (`weft_engine::diag`; a fault on the Windows main
-/// thread after the pack's pipelines warmed, 11-26).
-static COMPILING: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
-
-/// Mark `label` as compiling (empty: none).
+/// thread after the pack's pipelines warmed, 11-26). Per thread, with its set (`crumb`).
 pub fn compiling(label: &str) {
-    if let Ok(mut s) = COMPILING.lock() {
-        s.clear();
-        s.push_str(label);
+    if label.is_empty() {
+        crumb::done();
+    } else {
+        crumb::compiling(label, None);
     }
 }
 
-/// The pipeline being compiled, if any (never waits: a crash may hold the lock).
+/// The pipeline this thread is compiling, if any (never waits: a crash may hold a lock).
 pub fn compiling_now() -> Option<String> {
-    COMPILING
-        .try_lock()
-        .ok()
-        .map(|s| s.clone())
-        .filter(|s| !s.is_empty())
+    crumb::here().map(|c| c.to_string())
 }
 
 /// The count draws of the pass starting at `cmds[0]`, one after another, and the bytes they take.
@@ -691,6 +686,70 @@ pub struct Capture {
     pub rgba: Vec<u8>,
 }
 
+/// chiacraft: one presented frame of a streamed capture (`Backend::stream_frame`), read straight
+/// from the backend's readback buffer. The buffer goes back to the backend's ring when this is
+/// dropped, so a writer thread reads it without a copy on the render thread.
+pub struct FrameGrab {
+    pub width: u32,
+    pub height: u32,
+    /// Bytes from one row to the next.
+    pub stride: u32,
+    /// Blue, green, red, alpha (the usual swapchain order) rather than red first.
+    pub bgra: bool,
+    /// What `stream_frame` was given for it (the capture's frame index).
+    pub tag: u64,
+    data: GrabData,
+    release: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
+}
+
+enum GrabData {
+    Mapped(*const u8, usize),
+    Owned(Vec<u8>),
+}
+
+// The mapped memory stays put and unused by the backend until `release` is set (on drop).
+unsafe impl Send for FrameGrab {}
+
+impl FrameGrab {
+    /// A frame read from mapped memory the backend keeps for it until `release` is set.
+    ///
+    /// # Safety
+    /// `ptr..ptr+len` stays valid and unwritten until `release` is set to true.
+    #[allow(clippy::too_many_arguments)]
+    pub unsafe fn mapped(
+        width: u32,
+        height: u32,
+        stride: u32,
+        bgra: bool,
+        tag: u64,
+        ptr: *const u8,
+        len: usize,
+        release: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    ) -> Self {
+        FrameGrab { width, height, stride, bgra, tag, data: GrabData::Mapped(ptr, len), release: Some(release) }
+    }
+
+    /// A frame in memory of its own (a backend without mapped readback).
+    pub fn owned(width: u32, height: u32, stride: u32, bgra: bool, tag: u64, bytes: Vec<u8>) -> Self {
+        FrameGrab { width, height, stride, bgra, tag, data: GrabData::Owned(bytes), release: None }
+    }
+
+    pub fn bytes(&self) -> &[u8] {
+        match &self.data {
+            GrabData::Mapped(p, n) => unsafe { std::slice::from_raw_parts(*p, *n) },
+            GrabData::Owned(v) => v,
+        }
+    }
+}
+
+impl Drop for FrameGrab {
+    fn drop(&mut self) {
+        if let Some(r) = &self.release {
+            r.store(true, std::sync::atomic::Ordering::Release);
+        }
+    }
+}
+
 #[derive(Debug)]
 pub struct Error(pub String);
 
@@ -780,6 +839,15 @@ pub trait Backend: Send {
     /// shader pack's world shader took 40 s and more on Metal (MoltenVK) one pipeline at a time.
     /// Without a cache of its own a backend does nothing.
     fn warm_pipelines(&mut self, _descs: &[PipelineDesc]) {}
+    /// chiacraft: the next `warm_pipelines_behind` batches quiet (`Some`): on about a quarter of
+    /// the cores (2 at least), each thread starting with the hook (below-normal priority), for
+    /// warms while a world is played. `None`: as before. Where the backend can't, nothing.
+    fn set_warm_quiet(&mut self, _quiet: Option<fn()>) {}
+    /// chiacraft: pipelines made where asked for since the last call: how many, and seconds spent
+    /// preparing them (shader modules) and having the driver build them. Zeros where not counted.
+    fn take_make_stats(&mut self) -> (u32, f32, f32) {
+        (0, 0.0, 0.0)
+    }
     /// `warm_pipelines` on other threads: returns at once with a ticket for `warming` (a
     /// `create_pipeline` of one meanwhile compiles it alone, as without warming). Where the
     /// backend can't, the same as `warm_pipelines`.
@@ -807,6 +875,16 @@ pub trait Backend: Send {
     /// The batch `warm_pipelines_behind` gave `ticket` for starts no further pipeline (those it is
     /// at finish, and what they compiled is kept): it was for a shader no longer wanted.
     fn cancel_warm(&mut self, _ticket: u64) {}
+    /// chiacraft: how far the batch `warm_pipelines_behind` gave `ticket` for has come: pipelines
+    /// compiled, of how many (the corner note's count, `hud::LOOK_PROGRESS`). None when it is not
+    /// warming or the backend can't say.
+    fn warm_progress(&self, _ticket: u64) -> Option<(usize, usize)> {
+        None
+    }
+    /// chiacraft: forgets every compiled pipeline kept for this GPU (the cache in memory and its
+    /// file), so what is made or warmed next compiles from the shader again: the player's
+    /// "Recompile shaders" (a wrong look from a bad cache). Pipelines in use stay.
+    fn reset_pipeline_cache(&mut self) {}
     /// Compiles `desc` on another thread into the kept shaders (`BackendDesc::cache`), so that
     /// `create_compute` of it later takes no time: a phone's driver needs most of a minute over a
     /// big shader. Without a cache of its own a backend compiles nothing ahead.
@@ -827,6 +905,27 @@ pub trait Backend: Send {
     fn request_capture(&mut self);
     /// Stalls until the requested capture is ready. Debug and screenshots only.
     fn take_capture(&mut self) -> Option<Capture>;
+    /// chiacraft: streamed capture (video). `slots` readback buffers in a ring, 0 frees them.
+    /// Returns false if this backend cannot stream.
+    fn set_stream(&mut self, _slots: u32) -> bool {
+        false
+    }
+    /// chiacraft: the next `end_frame` copies the presented image into a free buffer of the ring,
+    /// without waiting for anything; with none free the frame is skipped (`stream_skipped`). The
+    /// grab carries `tag`. Asked again before an `end_frame`, the later tag wins.
+    fn stream_frame(&mut self, _tag: u64) {}
+    /// chiacraft: whether a buffer of the ring is free for `stream_frame` now.
+    fn stream_ready(&mut self) -> bool {
+        false
+    }
+    /// chiacraft: the oldest streamed frame the GPU has finished, never waiting for one.
+    fn poll_stream(&mut self) -> Option<FrameGrab> {
+        None
+    }
+    /// chiacraft: frames `stream_frame` asked for that found no free buffer.
+    fn stream_skipped(&self) -> u64 {
+        0
+    }
     /// GPU milliseconds of the last finished frame, split at [`Cmd::Mark`]s: uploads, then one
     /// entry per mark, then the rest of the frame. Empty if the backend cannot measure.
     fn gpu_times(&self) -> &[f32] {
