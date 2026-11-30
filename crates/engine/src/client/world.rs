@@ -1268,7 +1268,7 @@ fn glow_around(glow: &super::glow::Glow, pos: IVec3) -> Vec<(usize, [u8; 3])> {
 
 /// What meshing reads around a cube: its blocks and the border's, their light with the
 /// entities' (`glow`) taken where it is brighter.
-/// chiacraft: `core:mesh_check`, every cube meshed with and without `core:mesh_fast`.
+/// chiacraft: `core:mesh_check`, every cube meshed with and without the shortcuts (`core:mesh_light`, `core:mesh_group`).
 fn mesh_check() -> bool {
     static ID: std::sync::OnceLock<Option<u32>> = std::sync::OnceLock::new();
     ID.get_or_init(|| crate::config::by_name("core:mesh_check"))
