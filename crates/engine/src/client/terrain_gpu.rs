@@ -418,9 +418,18 @@ impl GpuTerrain {
                 super::lod::made(job, words[i * LOD_WORDS_PER_TILE..(i + 1) * LOD_WORDS_PER_TILE].to_vec());
             }
         }
+        let before = self.lod_queue.len();
         self.lod_queue.extend(self.lod_rx.try_iter());
         // chiacraft (lod-ab fast flight, 11-29): a tile no longer wanted goes back unmade.
         self.lod_queue.retain(|j| j.still_wanted());
+        // chiacraft (lod-ab 11-29, N1): far tiles to the GPU nearest the stretch to where the camera
+        // will be (`lod::ahead`), not in asking order; at most a few hundred, sorted when new ones came.
+        if self.lod_queue.len() > 1 && self.lod_queue.len() != before && super::lod::near_first_on() {
+            let stretch = super::lod::ahead::points();
+            self.lod_queue
+                .make_contiguous()
+                .sort_by_cached_key(|j| (j.description().0, super::lod::ahead_score(j.key, stretch)));
+        }
         let Some(first) = self.lod_queue.front() else { return };
         let key = first.description().0;
         let mut batch = Vec::new();
@@ -514,8 +523,17 @@ impl GpuTerrain {
                             super::terrain::drop_job(&job.done, job.epoch, job.pos, 1);
                             continue;
                         }
-                        crate::client_terrain().spawn(move || {
-                            if near && super::terrain::left_behind(job.pos) {
+                        if !near {
+                            crate::client_terrain().spawn(move || finish(job, unpack(&words)));
+                            continue;
+                        }
+                        // N1: each task the pool runs takes the best cube waiting, not its own: the
+                        // pool has no priorities, so the order lives in `FINISHING`.
+                        let score = cube_score(job.pos, super::lod::ahead::points());
+                        FINISHING.lock().unwrap().push(Finishing { score, seq: FINISH_SEQ.fetch_add(1, Ordering::Relaxed), job, words });
+                        crate::client_terrain().spawn(|| {
+                            let Some(Finishing { job, words, .. }) = FINISHING.lock().unwrap().pop() else { return };
+                            if super::terrain::left_behind(job.pos) {
                                 super::terrain::drop_job(&job.done, job.epoch, job.pos, 2);
                                 return;
                             }
@@ -547,10 +565,11 @@ impl GpuTerrain {
                     }
                     !gone
                 });
-                let c = view.0;
+                // N1: nearest the stretch from the camera to where it will be (`lod::ahead`).
+                let stretch = super::lod::ahead::points();
                 self.queue
                     .make_contiguous()
-                    .sort_by_cached_key(|j| ((glam::IVec2::new(j.pos.x, j.pos.z) - c).length_squared(), std::cmp::Reverse(j.pos.y)));
+                    .sort_by_cached_key(|j| (cube_score(j.pos, stretch), std::cmp::Reverse(j.pos.y)));
             }
             if self.dropped_logged.elapsed().as_secs() >= 10 {
                 self.dropped_logged = std::time::Instant::now();
@@ -671,6 +690,42 @@ fn unpack(w: &[u32]) -> Unpacked {
     });
     (blocks, biomes, cols)
 }
+
+/// chiacraft (lod-ab 11-29, N1): a cube's place in the queues, its column's distance (blocks) to the
+/// stretch from the camera to where it will be (`lod::ahead`).
+fn cube_score(pos: IVec3, stretch: (glam::DVec2, glam::DVec2)) -> i64 {
+    let p = glam::DVec2::new(pos.x as f64 * 16.0 + 8.0, pos.z as f64 * 16.0 + 8.0);
+    super::lod::ahead::to_stretch(p, stretch) as i64
+}
+
+/// Cubes back from the GPU waiting to be finished, best (lowest score, then oldest) first.
+struct Finishing {
+    score: i64,
+    seq: u64,
+    job: Job,
+    words: Vec<u32>,
+}
+
+impl PartialEq for Finishing {
+    fn eq(&self, o: &Self) -> bool {
+        (self.score, self.seq) == (o.score, o.seq)
+    }
+}
+impl Eq for Finishing {}
+impl PartialOrd for Finishing {
+    fn partial_cmp(&self, o: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(o))
+    }
+}
+impl Ord for Finishing {
+    // A max-heap: the lowest score, then the lowest number, is the greatest.
+    fn cmp(&self, o: &Self) -> std::cmp::Ordering {
+        (o.score, o.seq).cmp(&(self.score, self.seq))
+    }
+}
+
+static FINISHING: std::sync::Mutex<std::collections::BinaryHeap<Finishing>> = std::sync::Mutex::new(std::collections::BinaryHeap::new());
+static FINISH_SEQ: AtomicU64 = AtomicU64::new(0);
 
 fn finish(job: Job, (blocks, biomes, cols): Unpacked) {
     let t = std::time::Instant::now();
