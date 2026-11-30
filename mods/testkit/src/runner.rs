@@ -310,25 +310,18 @@ impl T {
 
     /// Runs a command and returns the localized reply for this request.
     pub async fn cmd(&self, line: &str) -> Result<String, String> {
-        let before = self.c().chat_line(0);
-        let marker = self.0.borrow().state.frame;
-        let sent = script_clock();
-        self.c().say(line);
-        let mut seen = String::new();
-        // A reply the same as the line before (time frozen) or none at all (`/rename`) shows as no
-        // change: then 600 frames or 5 s, whichever first, count as answered. Frames alone never
-        // came in time on a software renderer (a few frames a second).
+        // chiacraft (ci-fix-1130): the answer to this command by its id, as upstream Weft's
+        // testkit (`run_command`, `command_reply`). Reading the newest chat line answered a
+        // command with another one's reply when scenarios run side by side (`scene`'s
+        // `set`/`fill` got `/help give`'s text): CI failed them every run since 11-22.
+        let id = self.c().run_command(line);
+        let mut answer = None;
         self.until(&format!("reply to {line}"), Duration::from_secs(10), |t| {
-            let now = t.c().chat_line(0);
-            if now != before || t.state().frame > marker + 600 || script_clock() - sent > Duration::from_secs(5) {
-                seen = now;
-                true
-            } else {
-                false
-            }
+            answer = t.c().command_reply(id);
+            answer.is_some()
         })
         .await?;
-        Ok(seen)
+        Ok(answer.unwrap_or_default())
     }
 
     /// Runs an operation of the testkit's server half (`/tk <op>`, see `server.rs`) and waits
