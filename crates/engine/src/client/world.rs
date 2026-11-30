@@ -1156,7 +1156,9 @@ impl ClientWorld {
                     let n = neighborhood(&around, hidden, filler, pos, &glow);
                     let mesh = mesher::build(content(), &n, &ctm);
                     if mesh_check() {
-                        check_mesh(&mesh, &mesher::build_with(content(), &n, &ctm, !mesher::mesh_fast()), pos);
+                        // Against the other way: none of the shortcuts, or all of them when none are on.
+                        let other = if mesher::mesh_fast() == mesher::Fast::NONE { mesher::Fast::ALL } else { mesher::Fast::NONE };
+                        check_mesh(&mesh, &mesher::build_with(content(), &n, &ctm, other), pos);
                     }
                     mesh
                 };
