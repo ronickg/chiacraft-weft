@@ -36,6 +36,8 @@ sha2.workspace = true
 mimalloc.workspace = true
 # The player's account (MIT, ours): the network key follows the account's 24 words.
 chiacraft-account = { path = "../account" }
+# In-game video and frame capture for test runs (`chiacraft::capture`), MIT, ours.
+chiacraft-capture = { path = "../capture" }
 # The chain (phase 4): reading DIDs (the player's, the world's, a joining player's) through Chia
 # full nodes. Started only when something asks (`chiacraft::chain`), never in the game loop.
 chiacraft-wallet = { path = "../wallet", features = ["chain"] }

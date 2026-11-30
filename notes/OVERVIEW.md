@@ -4,7 +4,7 @@ Written by `notes/overview/build.py` from `notes/overview/pieces.json`; edit tha
 
 **The goal.** Players open their own worlds, find other people's without any central service, link them with portals and walk between them; missing mods download on the way; identity and achievements live on Chia. The game in those worlds: survival in the Valheim spirit with real temperatures and seasons, and animals to tame, breed and raise, from real facts.
 
-■ built and seen working: 91 · ◧ partly built: 77 · □ not built yet: 10 · ◌ planned for later: 5
+■ built and seen working: 91 · ◧ partly built: 78 · □ not built yet: 10 · ◌ planned for later: 5
 
 ## Core next
 
@@ -295,11 +295,12 @@ Code: `mods/base/source/ui`, `mods/base/source/items`, `mods/animals/source`. Do
 
 ## Tools and checks
 
-What keeps it all working: game scripts and tests, balance and cross-system checks, generated sheets, this map. 8 of 11 parts built.
+What keeps it all working: game scripts and tests, balance and cross-system checks, generated sheets, this map. 8 of 12 parts built.
 
 | | Part | Notes |
 |---|---|---|
 | ■ | Game scripts and tests | Code: `mods/testkit`. |
+| ◧ | Video and frame capture | Ours (branch claude/frame-capture, 11-29): a scripted run films what is presented, HUD or not, with no screen recorder or window focus. `--capture <dir>[,fps]` films the whole run; a script's `capture start <name> [fps]` / `capture stop` films clips. The Vulkan backend copies frames into a small ring of readback buffers and never waits (a frame with no free buffer is skipped and counted); `chiacraft-capture` writes them on its own threads: an mp4 through ffmpeg (NVENC on the 5090, VideoToolbox on the Mac, else x264), else PNG/QOI frames. Gaps are filled with the frame before, so clips play at real speed. `--capture-fixed` steps the game clock exactly 1/fps a frame for repeatable footage. Off by default, no cost. Proven on the 5090 (11-29, cp2/cpd2 in one alone hold, 1080p, creative flight at ~220 blocks/s): a 20 s clip at 60 fps through h264_nvenc, 1201 frames, none repeated or dropped (images/capture/2026-11-29/cp2/flight.mp4); capture off matches dev within run noise (6.46 vs 6.54 ms and 7.46 vs 7.35 ms frame avg); on costs about 0.34 ms a frame (7.52 vs 7.18 ms, GPU +0.27 ms, p99 10.73 vs 10.55). Not yet run on the Mac (no release build there); wgpu can't stream yet. Code: `crates/capture/src/lib.rs`, `crates/engine/src/chiacraft/capture.rs`, `backends/vulkan/src/stream.rs`, `mods/testkit/src/script.rs`. Docs: `mods/testkit/README.md`. |
 | ■ | Balance checks | Code: `mods/base/vitals/src/balance.rs`, `mods/animals/core/src/balance.rs`. |
 | ■ | Cross-system checks | Code: `mods/animals/core/tests/places.rs`. |
 | ■ | Generated sheets | Code: `mods/base/vitals/src/sheet.rs`, `mods/animals/core/src/sheet.rs`, `tools/names/names.py`. |
