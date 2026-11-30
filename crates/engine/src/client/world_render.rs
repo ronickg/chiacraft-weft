@@ -1946,6 +1946,11 @@ impl WorldRenderer {
                 .as_ref()
                 .is_some_and(|p| (p.rt, p.pt, p.ground) == (rt, pt, ground))
         {
+            // chiacraft: asked and answered by the reload in flight. Left set (`set_rt` sets it each
+            // frame until the traced shader is in), it reloaded the same traced set again right
+            // after the swap: the 3060 laptop's second traced warm began 0.4 s after the first
+            // went in (rtx3, 11-29).
+            self.rt_reload = false;
             return;
         }
         self.occlusion.reload(gpu, assets);
