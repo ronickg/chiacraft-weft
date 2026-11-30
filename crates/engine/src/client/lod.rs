@@ -245,7 +245,10 @@ pub mod feedback {
 /// A tile's nearest distance to the stretch from the camera to the lead point (`ahead`): the
 /// least of its distances to both ends and the middle.
 fn ahead_distance(key: TileKey, (a, b): (glam::DVec2, glam::DVec2)) -> f64 {
-    key.distance(a).0.min(key.distance(b).0).min(key.distance((a + b) * 0.5).0)
+    key.distance(a)
+        .0
+        .min(key.distance(b).0)
+        .min(key.distance((a + b) * 0.5).0)
 }
 
 /// `ahead_distance` in whole blocks, for the GPU queue's sort.
@@ -304,7 +307,13 @@ pub mod flight {
         if s.is_empty() {
             return;
         }
-        let names = ["coarsest level within 64", "within 128", "within 256", "coarse (>L1) far tiles in cube reach % of screen", "sky below horizon % of screen"];
+        let names = [
+            "coarsest level within 64",
+            "within 128",
+            "within 256",
+            "coarse (>L1) far tiles in cube reach % of screen",
+            "sky below horizon % of screen",
+        ];
         let mut out = String::new();
         for (k, name) in names.iter().enumerate() {
             s.sort_by(|a, b| a[k].total_cmp(&b[k]));
@@ -2261,6 +2270,7 @@ impl Lod {
             // chiacraft: no mask left behind, so `plain_fog` (world.wgsl) is vanilla's again; with
             // far terrain turned off its old half kept Distant Horizons' fog over the cubes alone.
             render.lod_half = 0;
+            render.lod_fade = 0;
             self.dim = u32::MAX;
             self.terrain = None;
             self.baking = None;
@@ -2563,7 +2573,11 @@ impl Lod {
         }
         if changed || !self.transitions.is_empty() || self.hidden != hidden {
             self.hidden = hidden;
-            if self.transitions.values().all(|f| now - f.start >= fade_len()) {
+            if self
+                .transitions
+                .values()
+                .all(|f| now - f.start >= fade_len())
+            {
                 self.transitions.clear();
             }
             render.lod_draw.clear();
@@ -2837,7 +2851,9 @@ impl Lod {
         }
         let w = 2 * half + 1;
         let i = (col.y.rem_euclid(w) * w + col.x.rem_euclid(w)) as usize;
-        self.mask.get(i / 32).is_some_and(|m| m >> (i % 32) & 1 != 0)
+        self.mask
+            .get(i / 32)
+            .is_some_and(|m| m >> (i % 32) & 1 != 0)
     }
 
     /// chiacraft (lod-ab, testkit): one in-flight sample every 0.25 s while `flight::leg()` is set,
@@ -2864,7 +2880,10 @@ impl Lod {
             if n > 1024 {
                 return false;
             }
-            let (a, b) = (IVec2::new(o.x.div_euclid(16), o.y.div_euclid(16)), IVec2::new((o.x + n - 1).div_euclid(16), (o.y + n - 1).div_euclid(16)));
+            let (a, b) = (
+                IVec2::new(o.x.div_euclid(16), o.y.div_euclid(16)),
+                IVec2::new((o.x + n - 1).div_euclid(16), (o.y + n - 1).div_euclid(16)),
+            );
             (a.y..=b.y).all(|z| (a.x..=b.x).all(|x| self.column_ground_shown(IVec2::new(x, z))))
         };
         let mut coarsest = [-1f32; 3];
@@ -2890,7 +2909,8 @@ impl Lod {
                 // The far tile drawn here: the frontier's tile over this place, at whichever level.
                 let level = (0..=self.max_level).find(|&level| {
                     let size = (CELLS << level) as f64;
-                    self.frontier.contains(&TileKey { level, x: (at.x / size).floor() as i32, z: (at.y / size).floor() as i32 })
+                    self.frontier
+                        .contains(&TileKey { level, x: (at.x / size).floor() as i32, z: (at.y / size).floor() as i32 })
                 });
                 n += level.is_some_and(|l| l > 1) as u32;
             }
@@ -2898,7 +2918,8 @@ impl Lod {
             coarse = n as f32 / texels * 100.0;
             hole = seen.holes as f32 / texels * 100.0;
         }
-        l.samples.push([coarsest[0], coarsest[1], coarsest[2], coarse, hole]);
+        l.samples
+            .push([coarsest[0], coarsest[1], coarsest[2], coarse, hole]);
     }
 
     /// Every possible ground-mask lookup for this tile, including the neighbor across a wall,
@@ -3088,6 +3109,11 @@ impl Lod {
             });
         }
         render.lod_half = half as u32;
+        // chiacraft (lod-ab, 11-29): the cubes fade into far tiles over a band before where they end
+        // (`world_render::fade_band`), so the switch from tile to cube is a dither, not a snap (Ronald:
+        // "all of a sudden becomes like cubes"). Ours from 11-04 (dac38cd8d), lost when distant terrain
+        // went back to upstream's code (1d6aa7c0e).
+        render.lod_fade = (view * 16 - 8).max(0) as u32;
         // chiacraft (lod-ab 11-29): the share of columns in `hide`'s disc (view / 2 cubes) whose ground
         // the cubes show; below 60% the tiles come back there, at 90% they go again. pqdevA's 20x stop
         // had 1 of 1521 columns shown and a sky hole under the camera for seconds.
@@ -3105,7 +3131,11 @@ impl Lod {
         let share = shown as f32 / inside_disc.max(1) as f32;
         if self.hide_covered && share < 0.6 || !self.hide_covered && share >= 0.9 {
             self.hide_covered = !self.hide_covered;
-            log::info!("lod hide disc {} ({:.0}% of its columns shown)", if self.hide_covered { "left to the cubes" } else { "drawn by tiles" }, share * 100.0);
+            log::info!(
+                "lod hide disc {} ({:.0}% of its columns shown)",
+                if self.hide_covered { "left to the cubes" } else { "drawn by tiles" },
+                share * 100.0
+            );
         }
         if self.mask_changed {
             self.mask_changed = false;
@@ -3278,7 +3308,8 @@ impl Lod {
                     self.alive_new += 1;
                 }
             }
-            self.alive_seen.retain(|_, seen| now.duration_since(*seen) < ALIVE_GRACE);
+            self.alive_seen
+                .retain(|_, seen| now.duration_since(*seen) < ALIVE_GRACE);
             let mut alive = self.alive.write();
             alive.clear();
             alive.extend(self.alive_seen.keys().copied());

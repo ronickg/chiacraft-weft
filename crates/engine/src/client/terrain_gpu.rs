@@ -530,7 +530,10 @@ impl GpuTerrain {
                         // N1: each task the pool runs takes the best cube waiting, not its own: the
                         // pool has no priorities, so the order lives in `FINISHING`.
                         let score = cube_score(job.pos, super::lod::ahead::points());
-                        FINISHING.lock().unwrap().push(Finishing { score, seq: FINISH_SEQ.fetch_add(1, Ordering::Relaxed), job, words });
+                        FINISHING
+                            .lock()
+                            .unwrap()
+                            .push(Finishing { score, seq: FINISH_SEQ.fetch_add(1, Ordering::Relaxed), job, words });
                         crate::client_terrain().spawn(|| {
                             let Some(Finishing { job, words, .. }) = FINISHING.lock().unwrap().pop() else { return };
                             if super::terrain::left_behind(job.pos) {
@@ -578,7 +581,10 @@ impl GpuTerrain {
                 let (a, b, c) = (n(0), n(1), n(2));
                 let early = super::terrain::CUBES_RELEASED.swap(0, Ordering::Relaxed);
                 if a + b + c + early > 0 || !self.queue.is_empty() {
-                    log::info!("cube jobs dropped out of view: {a} queued, {b} unpacked, {c} before finishing; {} queued now; {early} cubes shown before a neighbour (core:cube_hold_ms)", self.queue.len());
+                    log::info!(
+                        "cube jobs dropped out of view: {a} queued, {b} unpacked, {c} before finishing; {} queued now; {early} cubes shown before a neighbour (core:cube_hold_ms)",
+                        self.queue.len()
+                    );
                 }
             }
         }

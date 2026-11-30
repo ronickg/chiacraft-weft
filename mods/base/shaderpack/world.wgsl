@@ -2439,9 +2439,8 @@ fn cutout_edge(in: VOut, nuv: vec2<f32>, du: vec2<f32>, dv: vec2<f32>) -> f32 {
     return select(1.0, -1.0, a > 0.5);
 }
 
-// Where the cubes end, they fade into distant terrain over this many blocks (as the engine's
-// `FADE_BAND`), so the edge isn't a line (Distant Horizons' fade).
-const FADE_BAND: f32 = 24.0;
+// Where the cubes end, they fade into distant terrain over a band (the engine's `fade_band`,
+// `core:cube_fade_band`: `g.extra.y` from bit 16), so the edge isn't a line (Distant Horizons' fade).
 
 // Whether this pixel, near where the cubes end (`g.extra.y` blocks across from the camera), is
 // left to distant terrain: more of them the nearer the end, in a fine noise over the screen
@@ -2450,12 +2449,20 @@ const FADE_BAND: f32 = 24.0;
 // 5.588238 a frame): fixed on the screen, its dots stood still as a stipple over the mid canopy at
 // view 12 (the Look session, 11-06); moving, they blend in time (and in a temporal AA's history).
 fn faded(in: VOut) -> bool {
-    let end = f32(g.extra.y);
+    return band_faded(in.rel, in.clip.xy);
+}
+
+// `faded` for a place `rel` from the camera at `pixel` (lod-ab 11-29: `g.extra.y` is the end in its low
+// 16 bits, the band from bit 16; distant terrain asks it in `lod_taken`, so every far pixel the cubes
+// leave is drawn, the ground's, a wall's, a sea's or a forest's).
+fn band_faded(rel: vec3<f32>, pixel: vec2<f32>) -> bool {
+    let end = f32(g.extra.y & 65535u);
     if end <= 0.0 {
         return false;
     }
-    let f = clamp((length(in.rel.xz) - (end - FADE_BAND)) / FADE_BAND, 0.0, 1.0);
-    let p = floor(in.clip.xy) + 5.588238 * scene.frame.w;
+    let band = max(f32(g.extra.y >> 16u), 1.0);
+    let f = clamp((length(rel.xz) - (end - band)) / band, 0.0, 1.0);
+    let p = floor(pixel) + 5.588238 * scene.frame.w;
     return fract(52.9829189 * fract(0.06711056 * p.x + 0.00583715 * p.y)) < f;
 }
 
@@ -2914,6 +2921,9 @@ fn lod_shown(pos: vec3<f32>, part: u32) -> bool {
 // reached (a byte a column after the layers; 255 done), the tile drawn in the rest (lod-ab N3).
 fn lod_taken(pos: vec3<f32>, part: u32, pixel: vec2<f32>) -> bool {
     if !lod_shown(pos, part) {
+        return false;
+    }
+    if band_faded(pos - (vec3<f32>(g.cam_cube.xyz * 16) + g.cam_frac.xyz), pixel) {
         return false;
     }
     let half = i32(g.extra.w & 0x7FFFFFu);

@@ -971,6 +971,9 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
         // Those fades' dither moving each frame (`Scene::taa_frame` w), so the temporal blend
         // averages it into a cross-fade; off, a fixed 4x4 pattern as before, live.
         number("core:lod_fade_moving", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
+        // chiacraft (lod-ab, 11-29): blocks over which the cubes dither into far tiles before where
+        // they end (`client::world_render::fade_band`; 0: they end on a line), live.
+        number("core:cube_fade_band", ck::INT, 32.0, 0.0, 96.0, 8.0),
         // How long a made near cube waits for a neighbour still to come before it is shown without
         // it, the neighbour's side drawn as open for now (`client::terrain` `release_held`; 0: waits
         // until it comes), live.
