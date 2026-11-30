@@ -340,6 +340,19 @@ pub const DROPPED: u64 = 1 << 63;
 pub static CUBES_DROPPED: [AtomicU64; 3] = [AtomicU64::new(0), AtomicU64::new(0), AtomicU64::new(0)];
 
 /// `core:cube_queue_near` (on; off is upstream's FIFO with no dropping).
+/// chiacraft (lod-ab N2): how often `release_held` looks.
+const RELEASE_EVERY: std::time::Duration = std::time::Duration::from_millis(50);
+
+/// chiacraft (lod-ab N2, 11-29): cubes handed over early by `release_held`, for the log.
+pub static CUBES_RELEASED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// `core:cube_hold_ms`: how long a made cube waits for a neighbour still to come before it is
+/// handed over without it (0: until it comes, upstream).
+fn cube_hold() -> std::time::Duration {
+    crate::config::by_name("core:cube_hold_ms")
+        .map_or(std::time::Duration::from_millis(250), |id| std::time::Duration::from_millis(crate::config::get(id).max(0.0) as u64))
+}
+
 pub fn cube_queue_near() -> bool {
     crate::config::by_name("core:cube_queue_near").is_none_or(|id| crate::config::get(id) != 0.0)
 }
@@ -411,6 +424,10 @@ struct Terrain {
     /// Cubes not handed to the client world yet (waiting for their neighbors, or just put
     /// in); the others in `cubes` it has. Kept this way round: it is the small set.
     held: FxHashSet<IVec3>,
+    /// chiacraft (lod-ab N2, 11-29): since when each held cube has waited (seen by `release_held`),
+    /// and when that last looked.
+    held_since: FxHashMap<IVec3, std::time::Instant>,
+    released_at: std::time::Instant,
     /// What the fill wants, farthest first, and when it was gathered.
     wanted: Vec<IVec3>,
     wanted_at: Option<std::time::Instant>,
@@ -457,6 +474,8 @@ impl Terrain {
             conn: FxHashMap::default(),
             edited: Vec::new(),
             held: FxHashSet::default(),
+            held_since: FxHashMap::default(),
+            released_at: std::time::Instant::now(),
             wanted: Vec::new(),
             wanted_at: None,
             vis_on: false,
@@ -498,6 +517,10 @@ impl Terrain {
             if self.inserted_at.elapsed() >= INSERT_EVERY || self.waiting.len() >= INSERT_MANY {
                 self.inserted_at = std::time::Instant::now();
                 self.insert_waiting();
+            }
+            if self.released_at.elapsed() >= RELEASE_EVERY {
+                self.released_at = std::time::Instant::now();
+                self.release_held();
             }
             // The client takes a few milliseconds of batches a frame: while it is behind, asking
             // for more would only queue them up (and edits behind them).
@@ -1134,6 +1157,11 @@ impl Terrain {
     /// The cubes around `pos` not to wait for, or `None` while one in view is still to come and
     /// it was not handed over yet.
     fn readiness(&self, pos: IVec3) -> Option<Around> {
+        self.readiness_by(pos, false)
+    }
+
+    /// `readiness`; `early`, a cube in view still to come is taken as sky for now (`release_held`).
+    fn readiness_by(&self, pos: IVec3, early: bool) -> Option<Around> {
         let def = &content().dims[self.dim as usize];
         let mut around = Around::default();
         for i in 0..27u32 {
@@ -1155,7 +1183,9 @@ impl Terrain {
                 }
             }
             if self.in_view(n) && (!self.vis_on || self.vis.seen.contains(&n)) {
-                if self.held.contains(&pos) {
+                if early {
+                    around.sky |= 1 << i;
+                } else if self.held.contains(&pos) {
                     return None;
                 }
             } else {
@@ -1170,6 +1200,37 @@ impl Terrain {
         around.from_server = self.server.contains(&pos);
         self.out
             .push(Out::Cube { pos, cube: self.cubes[&pos].clone(), around });
+    }
+
+    /// chiacraft (lod-ab N2, 11-29): hands over cubes held longer than `core:cube_hold_ms` for a
+    /// neighbour still to come, that neighbour taken as sky: its faces toward it drawn for now, and
+    /// when it comes the client meshes both again (`ClientWorld::insert` touches all around) and a
+    /// light it changes sends the cube again (`insert_waiting`). Held to the end, cubes behind one
+    /// slow neighbour (another job's queue, a column asked late) stood missing for seconds after a
+    /// fast flight. Off (0): held until every neighbour is here, as upstream.
+    fn release_held(&mut self) {
+        let hold = cube_hold();
+        if hold.is_zero() {
+            self.held_since.clear();
+            return;
+        }
+        let now = std::time::Instant::now();
+        let held = &self.held;
+        self.held_since.retain(|p, _| held.contains(p));
+        let mut due = Vec::new();
+        for &p in &self.held {
+            let since = *self.held_since.entry(p).or_insert(now);
+            if now - since >= hold && self.cubes.contains_key(&p) {
+                due.push(p);
+            }
+        }
+        for p in due {
+            if let Some(around) = self.readiness_by(p, true) {
+                self.held_since.remove(&p);
+                CUBES_RELEASED.fetch_add(1, Ordering::Relaxed);
+                self.hand_over(p, around);
+            }
+        }
     }
 
     /// A cube just put in: handed over if it can be, and so are held ones around it that
