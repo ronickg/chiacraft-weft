@@ -201,6 +201,47 @@ pub mod ahead {
     }
 }
 
+/// chiacraft (lod-ab N4, 11-29): what the screen showed a few frames ago, from the depth
+/// (`world_render::Occlusion::feedback`): the finest tiles' cells (`CELLS` blocks) a sample of it
+/// stood on, a sky sample below the horizon put on the sea. Far tiles over them are asked first
+/// (`pick`), so a turn at speed loads what comes into view, and what lies behind a hill waits.
+pub mod feedback {
+    use glam::IVec2;
+    use rustc_hash::FxHashSet;
+    use std::sync::Mutex;
+
+    static CELLS_SEEN: Mutex<Option<FxHashSet<IVec2>>> = Mutex::new(None);
+
+    /// `core:lod_feedback` (on).
+    pub fn on() -> bool {
+        crate::config::by_name("core:lod_feedback").is_none_or(|id| crate::config::get(id) != 0.0)
+    }
+
+    /// The cells the last read-back frame showed.
+    pub fn set(cells: FxHashSet<IVec2>) {
+        *CELLS_SEEN.lock().unwrap() = Some(cells);
+    }
+
+    /// Every tile up to `max_level` over a cell seen (none while nothing was read back).
+    pub(super) fn tiles(max_level: u32) -> rustc_hash::FxHashSet<super::TileKey> {
+        let mut out = rustc_hash::FxHashSet::default();
+        if !on() {
+            return out;
+        }
+        if let Some(cells) = CELLS_SEEN.lock().unwrap().as_ref() {
+            for &c in cells {
+                for level in 0..=max_level {
+                    let k = super::TileKey { level, x: c.x >> level, z: c.y >> level };
+                    if !out.insert(k) {
+                        break;
+                    }
+                }
+            }
+        }
+        out
+    }
+}
+
 /// A tile's nearest distance to the stretch from the camera to the lead point (`ahead`): the
 /// least of its distances to both ends and the middle.
 fn ahead_distance(key: TileKey, (a, b): (glam::DVec2, glam::DVec2)) -> f64 {
@@ -3130,7 +3171,10 @@ impl Lod {
         // chiacraft (N1): nearest the stretch to where the camera will be (`ahead`).
         let (_, lead) = ahead::points();
         let stretch = (p, lead);
+        // chiacraft (N4): tiles over what the screen shows first, among the rest (`feedback`).
+        let seen = feedback::tiles(self.max_level);
         self.wanted.sort_by_cached_key(|key| {
+            let unseen = (!seen.is_empty() && !seen.contains(key)) as u64;
             let distance = if near_first { ahead_distance(*key, stretch) } else { key.distance(p).0 }.to_bits();
             let cached_leaf = self.cached_heights.contains_key(key)
                 && needed.contains(key)
@@ -3142,13 +3186,13 @@ impl Lod {
             // coarse tile out to the horizon: after a fast flight's stop, giant steps and a sky hole
             // next to the player for seconds (pqdevA). Distant Horizons and Voxy queue by distance.
             if fallback.contains(key) {
-                (0, coarse as u64, distance)
+                (0, 0, coarse as u64, distance)
             } else if cached_leaf {
-                (1, key.level as u64, distance)
+                (1, 0, key.level as u64, distance)
             } else if near_first {
-                (2, distance, coarse as u64)
+                (2, unseen, distance, coarse as u64)
             } else {
-                (2, coarse as u64, distance)
+                (2, unseen, coarse as u64, distance)
             }
         });
         needed

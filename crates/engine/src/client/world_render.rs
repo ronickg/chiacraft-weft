@@ -3580,7 +3580,11 @@ const OCCLUSION_MOVE: f64 = 8.0;
 pub struct Occlusion {
     /// The setting.
     pub on: bool,
-    pipes: Option<[PipelineId; 3]>,
+    pipes: Option<[PipelineId; 4]>,
+    /// chiacraft (lod-ab N4): per frame in flight a read-back copy of a small pyramid level, its size,
+    /// and the camera it was drawn from (`view_proj`, place); the next index to use.
+    feedback: Vec<Option<(BufferId, [u32; 2], Mat4, DVec3)>>,
+    feedback_next: usize,
     /// Depth and its smaller copies; its size; how many levels.
     depths: Option<(BufferId, [u32; 2], u32)>,
     /// This frame's camera, and the last one's if `depths` has its depth.
@@ -3596,6 +3600,10 @@ pub struct Occlusion {
     retired: Vec<(BufferId, u8)>,
 }
 
+/// chiacraft (lod-ab N4): the widest pyramid level read back for distant terrain (Call of Duty's
+/// feedback buffer is 240 x 136).
+const FEEDBACK_WIDTH: u32 = 256;
+
 /// Frames a replaced occlusion buffer lives on (`Occlusion::retired`): past the frame whose list
 /// bound it.
 const RETIRE_FRAMES: u8 = 3;
@@ -3606,6 +3614,8 @@ impl Occlusion {
         Ok(Occlusion {
             on: true,
             pipes: Some(Self::pipes(gpu, assets)?),
+            feedback: Vec::new(),
+            feedback_next: 0,
             depths: None,
             now: None,
             last: None,
@@ -3614,7 +3624,7 @@ impl Occlusion {
         })
     }
 
-    fn pipes(gpu: &mut dyn Backend, assets: &crate::assets::Assets) -> Result<[PipelineId; 3], String> {
+    fn pipes(gpu: &mut dyn Backend, assets: &crate::assets::Assets) -> Result<[PipelineId; 4], String> {
         // Not a shader packs may replace: it decides what is drawn, not how it looks.
         let s = crate::packs::engine_shader(assets, "occlusion.wgsl", &crate::gpu_layout::occlusion_prelude());
         s.map_err(|e| e.0).and_then(|s| {
@@ -3622,7 +3632,7 @@ impl Occlusion {
                 gpu.create_compute(&ComputeDesc { label: "occlusion", shader: &s, entry })
                     .map_err(|e| e.0)
             };
-            Ok([pipe("down")?, pipe("test")?, pipe("cull")?])
+            Ok([pipe("down")?, pipe("test")?, pipe("cull")?, pipe("feedback")?])
         })
     }
 
@@ -3645,6 +3655,9 @@ impl Occlusion {
             gpu.destroy_buffer(b);
         }
         if let Some((b, _)) = self.atmosphere_depth.take() {
+            gpu.destroy_buffer(b);
+        }
+        for (b, ..) in self.feedback.drain(..).flatten() {
             gpu.destroy_buffer(b);
         }
         for (b, _) in self.retired.drain(..) {
@@ -3692,7 +3705,7 @@ impl Occlusion {
 
     /// Takes what the last frame shows to be hidden out of the draws the CPU made.
     fn test(&self, list: &mut CommandList, view: BufferId, origins: BufferId, draws: BufferId, count: u32) {
-        let (Some([_, pipe, _]), Some((depths, ..))) = (self.pipes, self.depths) else { return };
+        let (Some([_, pipe, ..]), Some((depths, ..))) = (self.pipes, self.depths) else { return };
         use crate::gpu_layout::bind::occlusion as b;
         list.push(Cmd::Barrier);
         list.pipeline(pipe);
@@ -3771,7 +3784,88 @@ impl Occlusion {
             }
             (s, src, from_texture, made) = (ls, at, false, made + count);
         }
+        self.read_feedback(gpu, list, buffer, size);
         self.last = self.now.take();
+    }
+
+    /// chiacraft (lod-ab N4, 11-29): reads back what the frame that last used this slot showed (its
+    /// pyramid level about `FEEDBACK_WIDTH` wide) and hands the cells it stood on to distant
+    /// terrain (`lod::feedback`), then copies this frame's for a later one. A texel is the farthest
+    /// depth under it: a place seen there. Sky below the horizon goes on the sea (63), so a hole in
+    /// the terrain asks for what belongs there. `core:lod_feedback` off: nothing read or copied.
+    fn read_feedback(&mut self, gpu: &mut dyn Backend, list: &mut CommandList, depths: BufferId, size: [u32; 2]) {
+        let Some([.., pipe]) = self.pipes else { return };
+        if !crate::client::lod::feedback::on() {
+            for (b, ..) in self.feedback.drain(..).flatten() {
+                self.retired.push((b, RETIRE_FRAMES));
+            }
+            return;
+        }
+        let frames = gpu.frames_in_flight().max(1);
+        if self.feedback.len() != frames {
+            for (b, ..) in self.feedback.drain(..).flatten() {
+                self.retired.push((b, RETIRE_FRAMES));
+            }
+            self.feedback.resize(frames, None);
+            self.feedback_next = 0;
+        }
+        let i = self.feedback_next % frames;
+        self.feedback_next = self.feedback_next.wrapping_add(1);
+        if let Some((buffer, at, view_proj, pos)) = self.feedback[i] {
+            let texels: &[f32] = bytemuck::cast_slice(&gpu.mapped(buffer)[..(at[0] * at[1]) as usize * 4]);
+            let inv = view_proj.inverse();
+            let mut cells = rustc_hash::FxHashSet::default();
+            for y in 0..at[1] {
+                for x in 0..at[0] {
+                    let d = texels[(y * at[0] + x) as usize];
+                    let ndc = Vec3::new((x as f32 + 0.5) / at[0] as f32 * 2.0 - 1.0, 1.0 - (y as f32 + 0.5) / at[1] as f32 * 2.0, d.max(0.0));
+                    let place = if d > 0.0 {
+                        pos + inv.project_point3(ndc).as_dvec3()
+                    } else {
+                        // Sky: the ray toward this texel, onto the sea if it goes down to it.
+                        let dir = (inv.project_point3(ndc.with_z(1e-4)) - inv.project_point3(ndc.with_z(1.0))).as_dvec3();
+                        if dir.y > -1e-3 || pos.y <= 63.0 {
+                            continue;
+                        }
+                        let t = (63.0 - pos.y) / dir.y;
+                        pos + dir * t
+                    };
+                    let cell = (glam::DVec2::new(place.x, place.z) / crate::client::lod::CELLS as f64).floor();
+                    if cell.x.abs() < 1e9 && cell.y.abs() < 1e9 {
+                        cells.insert(cell.as_ivec2());
+                    }
+                }
+            }
+            crate::client::lod::feedback::set(cells);
+        }
+        // This frame's: the first level no wider than `FEEDBACK_WIDTH` (levels from 1 on, half size first).
+        let (mut s, mut at) = (size.map(|v| v.div_ceil(2)), 0u32);
+        while s[0] > FEEDBACK_WIDTH && (s[0] > 1 || s[1] > 1) {
+            at += s[0] * s[1];
+            s = s.map(|v| v.div_ceil(2));
+        }
+        let Some((view_proj, pos)) = self.now else {
+            self.feedback[i] = None;
+            return;
+        };
+        let bytes = (s[0] * s[1]).max(1) as u64 * 4;
+        let buffer = match self.feedback[i] {
+            Some((b, old, ..)) if old == s => b,
+            other => {
+                if let Some((b, ..)) = other {
+                    self.retired.push((b, RETIRE_FRAMES));
+                }
+                gpu.create_buffer(bytes, usage::STORAGE | usage::READBACK, "lod feedback")
+            }
+        };
+        use crate::gpu_layout::bind::occlusion as b;
+        list.pipeline(pipe);
+        list.bind(b::DEPTHS, depths);
+        list.bind(b::DRAWS, buffer);
+        list.push_constants(&crate::gpu_layout::OcclusionArgs { size: s, src: at, dst: 0, count: 1, pad: 0 });
+        list.push(Cmd::Dispatch { x: (s[0] * s[1]).div_ceil(256), y: 1, z: 1 });
+        list.push(Cmd::Barrier);
+        self.feedback[i] = Some((buffer, s, view_proj, pos));
     }
 }
 
