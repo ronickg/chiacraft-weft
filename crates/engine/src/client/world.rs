@@ -1283,7 +1283,12 @@ fn check_mesh(a: &mesher::Mesh, b: &mesher::Mesh, pos: IVec3) {
     let same = a.faces == b.faces && a.quads == b.quads && a.lights == b.lights && a.bounds == b.bounds;
     let checked = CHECKED.fetch_add(1, Relaxed) + 1;
     if !same {
-        let faces = a.faces.iter().zip(&b.faces).map(|(x, y)| x.iter().zip(y).filter(|(p, q)| p != q).count() + x.len().abs_diff(y.len())).sum::<usize>();
+        let faces = a
+            .faces
+            .iter()
+            .zip(&b.faces)
+            .map(|(x, y)| x.iter().zip(y).filter(|(p, q)| p != q).count() + x.len().abs_diff(y.len()))
+            .sum::<usize>();
         log::warn!(target: "mesh", "mesh_check: cube {pos} differs ({faces} face records)");
         DIFFERENT.fetch_add(1, Relaxed);
     }
