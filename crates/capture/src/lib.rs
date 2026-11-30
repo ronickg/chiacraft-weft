@@ -62,11 +62,15 @@ pub struct Settings {
     pub width: Option<u32>,
     /// Readback buffers in the renderer's ring; 0: as many as the writer needs.
     pub ring: u32,
+    /// The window's size now: ffmpeg is started for it before the clip begins.
+    pub size: (u32, u32),
+    /// Memory for frames waiting for ffmpeg, in MB (256).
+    pub buffer_mb: u32,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Settings { fps: 60, format: Format::Auto, ffmpeg: None, codec: "h264".into(), quality: 18, width: None, ring: 0 }
+        Settings { fps: 60, format: Format::Auto, ffmpeg: None, codec: "h264".into(), quality: 18, width: None, ring: 0, size: (0, 0), buffer_mb: 256 }
     }
 }
 
@@ -118,14 +122,23 @@ impl Recorder {
                 let path = unique(dir.join(format!("{name}.mp4")));
                 let video = Video::new(exe.clone(), path.clone(), fps, s);
                 let st = stats.clone();
+                // The copy queue: `buffer_mb` of frames at the window's size.
+                let frame = (s.size.0 as usize * s.size.1 as usize * 4).max(1);
+                let queue = (s.buffer_mb as usize * 1024 * 1024 / frame).clamp(4, 240);
+                let hint = s.size;
+                let (ready_tx, ready_rx) = sync_channel::<()>(1);
                 threads.push(
                     std::thread::Builder::new()
                         .name("capture video".into())
-                        .spawn(move || video.run(rx, &st))?,
+                        .spawn(move || video.run(rx, st, hint, queue, ready_tx))?,
                 );
-                // Two in flight on the GPU, two queued, one being written, the last kept to fill
-                // gaps with, one spare.
-                (path, format!("mp4 via {}", exe.display()), 7)
+                // The encoder chosen and ffmpeg running before the clip's clock starts: their
+                // half second cost the first clip's start 27 frames (cp1, 11-29).
+                if ready_rx.recv_timeout(std::time::Duration::from_secs(10)).is_err() {
+                    log::warn!("capture: ffmpeg not ready after 10 s; filming anyway");
+                }
+                // Two in flight on the GPU, two queued, one being copied, one spare.
+                (path, format!("mp4 via {}, {queue} frames queued at most", exe.display()), 6)
             }
             None => {
                 let qoi = s.format == Format::Qoi;
@@ -425,7 +438,33 @@ impl Video {
         Ok((child, stdin))
     }
 
-    fn run(self, rx: Receiver<(u64, FrameGrab)>, st: &Stats) {
+    /// Takes frames off the renderer's readback buffers into memory at once (a queue of up to
+    /// `queue` frames), so ffmpeg starting its encoder or a slow moment of it costs no frame; the
+    /// writer runs on a thread of its own. `ready` is told once ffmpeg runs (started at `hint`, the
+    /// window's size, before the clip's clock starts).
+    fn run(self, rx: Receiver<(u64, FrameGrab)>, st: Arc<Stats>, hint: (u32, u32), queue: usize, ready: SyncSender<()>) {
+        let (tx, wrx) = sync_channel::<Raw>(queue.max(2));
+        let wst = st.clone();
+        let writer = std::thread::Builder::new()
+            .name("capture ffmpeg".into())
+            .spawn(move || self.write(wrx, &wst, hint, ready));
+        let Ok(writer) = writer else {
+            st.failed.store(true, Ordering::Relaxed);
+            return;
+        };
+        while let Ok((index, g)) = rx.recv() {
+            let raw = Raw { index, w: g.width, h: g.height, bgra: g.bgra, px: packed(&g) };
+            // The readback buffer back to the ring at once.
+            drop(g);
+            if tx.send(raw).is_err() {
+                break;
+            }
+        }
+        drop(tx);
+        let _ = writer.join();
+    }
+
+    fn write(self, rx: Receiver<Raw>, st: &Stats, hint: (u32, u32), ready: SyncSender<()>) {
         let have = encoders(&self.exe);
         let (mut encoder, software) = pick_encoder(&self.codec, &have);
         if encoder != software && !works(&self.exe, &encoder) {
@@ -433,65 +472,81 @@ impl Video {
             encoder = software.clone();
         }
         let mut ff: Option<(Child, ChildStdin)> = None;
-        let mut last: Option<FrameGrab> = None;
+        // The swapchain is blue first nearly everywhere; the first frame says for sure.
+        let mut format = (hint.0, hint.1, true);
+        if hint.0 > 0 && hint.1 > 0 {
+            match self.spawn(&encoder, hint.0, hint.1, true) {
+                Ok(f) => ff = Some(f),
+                Err(e) => log::error!("capture: starting {}: {e}", self.exe.display()),
+            }
+        }
+        let _ = ready.send(());
+        let mut last: Option<Raw> = None;
         let mut next = 0u64;
-        let mut size = (0, 0);
-        while let Ok((index, grab)) = rx.recv() {
+        while let Ok(f) = rx.recv() {
             if st.failed.load(Ordering::Relaxed) {
                 continue;
             }
-            if index < next && last.is_some() {
+            if last.is_some() && f.index < next {
                 continue;
             }
-            if ff.is_none() || size != (grab.width, grab.height) {
-                if ff.is_some() {
+            if ff.is_none() || format != (f.w, f.h, f.bgra) {
+                if last.is_some() {
                     // The window changed size: raw frames of another size can't go on in one file.
                     log::warn!("capture: the window changed size; the clip ends here");
                     st.failed.store(true, Ordering::Relaxed);
                     continue;
                 }
-                size = (grab.width, grab.height);
-                match self.spawn(&encoder, grab.width, grab.height, grab.bgra) {
-                    Ok(f) => ff = Some(f),
+                // Started for another size or order before the first frame: started again.
+                if let Some((mut child, stdin)) = ff.take() {
+                    drop(stdin);
+                    let _ = child.wait();
+                }
+                format = (f.w, f.h, f.bgra);
+                match self.spawn(&encoder, f.w, f.h, f.bgra) {
+                    Ok(x) => ff = Some(x),
                     Err(e) => {
                         log::error!("capture: starting {}: {e}", self.exe.display());
                         st.failed.store(true, Ordering::Relaxed);
                         continue;
                     }
                 }
-                next = index;
+            }
+            if last.is_none() {
+                next = f.index;
             }
             let t = Instant::now();
             // Gaps filled with the frame before, so the clip keeps real time.
             let mut ok = true;
-            while next < index {
+            while next < f.index {
                 let Some(prev) = &last else { break };
-                ok &= write_frame(ff.as_mut(), prev);
+                ok &= write_frame(ff.as_mut(), &prev.px);
                 st.repeated.fetch_add(1, Ordering::Relaxed);
                 st.written.fetch_add(1, Ordering::Relaxed);
                 next += 1;
             }
-            next = index;
-            ok &= write_frame(ff.as_mut(), &grab);
+            next = f.index;
+            ok &= write_frame(ff.as_mut(), &f.px);
             if !ok && st.written.load(Ordering::Relaxed) == 0 && encoder != software {
-                // A GPU encoder that wouldn't start (no such GPU, a driver too old): software.
-                let (mut child, stdin) = ff.take().unwrap();
-                drop(stdin);
-                let _ = child.wait();
+                // A GPU encoder that wouldn't start after all: software.
+                if let Some((mut child, stdin)) = ff.take() {
+                    drop(stdin);
+                    let _ = child.wait();
+                }
                 log::warn!(
                     "capture: ffmpeg's {encoder} failed (see {}); {software} instead",
                     self.path.with_extension("ffmpeg.log").display()
                 );
                 encoder = software.clone();
-                match self.spawn(&encoder, grab.width, grab.height, grab.bgra) {
-                    Ok(f) => ff = Some(f),
+                match self.spawn(&encoder, f.w, f.h, f.bgra) {
+                    Ok(x) => ff = Some(x),
                     Err(e) => {
                         log::error!("capture: starting {}: {e}", self.exe.display());
                         st.failed.store(true, Ordering::Relaxed);
                         continue;
                     }
                 }
-                ok = write_frame(ff.as_mut(), &grab);
+                ok = write_frame(ff.as_mut(), &f.px);
             }
             if !ok {
                 log::error!("capture: ffmpeg stopped taking frames (see {})", self.path.with_extension("ffmpeg.log").display());
@@ -501,13 +556,13 @@ impl Video {
             st.write_ns.fetch_add(t.elapsed().as_nanos() as u64, Ordering::Relaxed);
             st.written.fetch_add(1, Ordering::Relaxed);
             next += 1;
-            last = Some(grab);
+            last = Some(f);
         }
-        drop(last);
         if let Some((mut child, stdin)) = ff {
             drop(stdin);
             match child.wait() {
                 Ok(s) if s.success() => {}
+                Ok(s) if last.is_none() => log::info!("capture: no frames came; ffmpeg ended with {s}"),
                 Ok(s) => {
                     log::error!("capture: ffmpeg ended with {s} (see {})", self.path.with_extension("ffmpeg.log").display());
                     st.failed.store(true, Ordering::Relaxed);
@@ -518,14 +573,32 @@ impl Video {
     }
 }
 
-fn write_frame(ff: Option<&mut (Child, ChildStdin)>, g: &FrameGrab) -> bool {
-    let Some((_, stdin)) = ff else { return false };
+/// A frame copied out of its readback buffer, rows packed.
+struct Raw {
+    index: u64,
+    w: u32,
+    h: u32,
+    bgra: bool,
+    px: Vec<u8>,
+}
+
+/// The frame's rows packed tightly, in its own order.
+fn packed(g: &FrameGrab) -> Vec<u8> {
     let row = g.width as usize * 4;
-    if g.stride as usize == row {
-        return stdin.write_all(&g.bytes()[..row * g.height as usize]).is_ok();
-    }
     let b = g.bytes();
-    (0..g.height as usize).all(|y| stdin.write_all(&b[y * g.stride as usize..][..row]).is_ok())
+    if g.stride as usize == row {
+        return b[..row * g.height as usize].to_vec();
+    }
+    let mut out = Vec::with_capacity(row * g.height as usize);
+    for y in 0..g.height as usize {
+        out.extend_from_slice(&b[y * g.stride as usize..][..row]);
+    }
+    out
+}
+
+fn write_frame(ff: Option<&mut (Child, ChildStdin)>, px: &[u8]) -> bool {
+    let Some((_, stdin)) = ff else { return false };
+    stdin.write_all(px).is_ok()
 }
 
 #[cfg(test)]
