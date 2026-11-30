@@ -214,3 +214,14 @@ fn cull(@builtin(global_invocation_id) id: vec3<u32>) {
     }
     atomicAdd(&faces_drawn.count, total);
 }
+
+// chiacraft (lod-ab N4, 11-29): what the screen shows, for distant terrain's requests: a level of the
+// pyramid (`args.size` its size, `args.src` where it starts in `depths`) copied into `draws`, a buffer
+// the CPU reads back (`Occlusion::feedback`).
+@compute @workgroup_size(256)
+fn feedback(@builtin(global_invocation_id) id: vec3<u32>) {
+    if id.x >= args.size.x * args.size.y {
+        return;
+    }
+    draws[id.x] = bitcast<u32>(depths[args.src + id.x]);
+}
