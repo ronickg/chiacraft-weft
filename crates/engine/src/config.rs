@@ -810,11 +810,12 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
         // same picture, fewer draws), and reads the depth pyramid one level finer: off for A/B.
         number("core:tight_cull", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
         number("core:hiz_finer", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
-        // chiacraft: the mesher's two shortcuts (`mesher::mesh_fast`), the same records, each off
-        // for its own A/B: one light for faces with even corners, and grouping without a sort.
+        // chiacraft: the mesher's two shortcuts (`mesher::mesh_fast`), the same records: one light
+        // for faces with even corners, and grouping without a sort. Off by default: both together
+        // meshed slower on the 5090 (11-29); each turns on only once it beats off there.
         // With `mesh_check` every cube is meshed both ways and any difference logged.
-        number("core:mesh_light", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
-        number("core:mesh_group", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
+        number("core:mesh_light", ck::BOOL, 0.0, 0.0, 1.0, 0.0),
+        number("core:mesh_group", ck::BOOL, 0.0, 0.0, 1.0, 0.0),
         number("core:mesh_check", ck::BOOL, 0.0, 0.0, 1.0, 0.0),
         number("core:client_visibility", ck::INT, 0.0, 0.0, 2.0, 1.0),
         number("core:fov", ck::FLOAT, 70.0, 30.0, 110.0, 1.0),
