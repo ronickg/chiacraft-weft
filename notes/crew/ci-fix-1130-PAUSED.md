@@ -28,6 +28,10 @@ on dev 0aa74ae0b (mac-menu's fix). Public branch `ci-fix-1130` (pushed only with
 
 ## Left
 
+- **Next hidden unit check** (CI 46416978007's check job, now past the engine and progression
+  steps): `base_api branchy::tests::every_leaf_grows_within_leaf_reach_of_a_log` fails:
+  `base:andiroba_log 5: a leaf at 8 30 8 is past LEAF_REACH of every log`
+  (mods/base/api/src/branchy.rs:576). A tree shape or the test: route to whoever owns trees.
 - **CI run 46416978007** (fa4751d5a: the cmd fix, walls, unit checks) was still running at the
   pause: https://github.com/ronickg/chiacraft-weft/actions/runs/46416978007 . Read which testkit
   FAILs the cmd fix cleared.
