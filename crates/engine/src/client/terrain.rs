@@ -329,6 +329,53 @@ impl CubeMap for Map<'_> {
 /// A generated cube: the round it was asked in (`Terrain::epoch`), where, what.
 pub type Made = (u64, IVec3, Cube);
 
+/// chiacraft (lod-ab 11-29, fast flight): the terrain thread's view (centre x, z and radius in
+/// cubes, radius 0 for none), read by the GPU queue and the finishing workers to work nearest the
+/// current centre first and to drop jobs for places left behind (`core:cube_queue_near`).
+static CUBE_VIEW: [std::sync::atomic::AtomicI32; 3] =
+    [std::sync::atomic::AtomicI32::new(0), std::sync::atomic::AtomicI32::new(0), std::sync::atomic::AtomicI32::new(0)];
+/// Set in a `Made`'s round: the job was dropped, nothing made (the terrain thread may ask again).
+pub const DROPPED: u64 = 1 << 63;
+/// Cube jobs dropped out of view: in the GPU queue, at unpacking, before finishing.
+pub static CUBES_DROPPED: [AtomicU64; 3] = [AtomicU64::new(0), AtomicU64::new(0), AtomicU64::new(0)];
+
+/// `core:cube_queue_near` (on; off is upstream's FIFO with no dropping).
+/// chiacraft (lod-ab N2): how often `release_held` looks.
+const RELEASE_EVERY: std::time::Duration = std::time::Duration::from_millis(50);
+
+/// chiacraft (lod-ab N2, 11-29): cubes handed over early by `release_held`, for the log.
+pub static CUBES_RELEASED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// `core:cube_hold_ms`: how long a made cube waits for a neighbour still to come before it is
+/// handed over without it (0: until it comes, upstream).
+fn cube_hold() -> std::time::Duration {
+    crate::config::by_name("core:cube_hold_ms")
+        .map_or(std::time::Duration::from_millis(250), |id| std::time::Duration::from_millis(crate::config::get(id).max(0.0) as u64))
+}
+
+pub fn cube_queue_near() -> bool {
+    crate::config::by_name("core:cube_queue_near").is_none_or(|id| crate::config::get(id) != 0.0)
+}
+
+/// The view's centre column and radius now (radius 0: none).
+pub fn cube_view() -> (IVec2, i32) {
+    let v = &CUBE_VIEW;
+    (IVec2::new(v[0].load(Ordering::Relaxed), v[1].load(Ordering::Relaxed)), v[2].load(Ordering::Relaxed))
+}
+
+/// Whether a job at `pos` is for a column more than two cubes past the view now (as `set_view`
+/// unloads them).
+pub fn left_behind(pos: IVec3) -> bool {
+    let (center, radius) = cube_view();
+    radius > 0 && (IVec2::new(pos.x, pos.z) - center).length_squared() > (radius + 2) * (radius + 2)
+}
+
+/// Tells the terrain thread a job was dropped (`stage`: 0 queue, 1 unpacking, 2 finishing).
+pub fn drop_job(done: &Sender<Made>, epoch: u64, pos: IVec3, stage: usize) {
+    CUBES_DROPPED[stage].fetch_add(1, Ordering::Relaxed);
+    let _ = done.send((epoch | DROPPED, pos, Cube::uniform(0, 0)));
+}
+
 struct Terrain {
     dim: u32,
     seed: u64,
@@ -377,6 +424,10 @@ struct Terrain {
     /// Cubes not handed to the client world yet (waiting for their neighbors, or just put
     /// in); the others in `cubes` it has. Kept this way round: it is the small set.
     held: FxHashSet<IVec3>,
+    /// chiacraft (lod-ab N2, 11-29): since when each held cube has waited (seen by `release_held`),
+    /// and when that last looked.
+    held_since: FxHashMap<IVec3, std::time::Instant>,
+    released_at: std::time::Instant,
     /// What the fill wants, farthest first, and when it was gathered.
     wanted: Vec<IVec3>,
     wanted_at: Option<std::time::Instant>,
@@ -423,6 +474,8 @@ impl Terrain {
             conn: FxHashMap::default(),
             edited: Vec::new(),
             held: FxHashSet::default(),
+            held_since: FxHashMap::default(),
+            released_at: std::time::Instant::now(),
             wanted: Vec::new(),
             wanted_at: None,
             vis_on: false,
@@ -464,6 +517,10 @@ impl Terrain {
             if self.inserted_at.elapsed() >= INSERT_EVERY || self.waiting.len() >= INSERT_MANY {
                 self.inserted_at = std::time::Instant::now();
                 self.insert_waiting();
+            }
+            if self.released_at.elapsed() >= RELEASE_EVERY {
+                self.released_at = std::time::Instant::now();
+                self.release_held();
             }
             // The client takes a few milliseconds of batches a frame: while it is behind, asking
             // for more would only queue them up (and edits behind them).
@@ -607,6 +664,25 @@ impl Terrain {
                 .collect();
             self.offsets.sort_by_key(|o| o.length_squared());
         }
+        // chiacraft (lod-ab 11-29, N1): moving, columns nearest the stretch to where the camera will
+        // be first (`lod::ahead`); standing, the nearest, as upstream.
+        if cube_queue_near() {
+            let (a, b) = super::lod::ahead::points();
+            if a.distance(b) > 8.0 {
+                let c = glam::DVec2::new(center.x as f64 * 16.0 + 8.0, center.z as f64 * 16.0 + 8.0);
+                let (a, b) = (a - c, b - c);
+                self.offsets.sort_by_cached_key(|o| {
+                    let p = glam::DVec2::new(o.x as f64 * 16.0, o.y as f64 * 16.0);
+                    super::lod::ahead::to_stretch(p, (a, b)) as i64
+                });
+            } else if self
+                .offsets
+                .windows(2)
+                .any(|w| w[0].length_squared() > w[1].length_squared())
+            {
+                self.offsets.sort_by_key(|o| o.length_squared());
+            }
+        }
         let air = (1..=View::air_probe(radius))
             .take_while(|&d| {
                 self.cubes
@@ -656,6 +732,9 @@ impl Terrain {
             }
         }
         self.saved.retain(|&p| keep.column(p));
+        for (v, x) in CUBE_VIEW.iter().zip([center.x, center.z, radius]) {
+            v.store(x, Ordering::Relaxed);
+        }
         let near = |col: &IVec2| (*col - IVec2::new(center.x, center.z)).length_squared() <= radius * radius;
         self.done.retain(near);
         self.ground_done.retain(near);
@@ -904,6 +983,16 @@ impl Terrain {
     }
 
     fn made(&mut self, (epoch, pos, mut cube): Made) {
+        // chiacraft (lod-ab 11-29): dropped on the way (`drop_job`): asked again if still wanted.
+        if epoch & DROPPED != 0 {
+            if epoch & !DROPPED == self.epoch && self.generating.remove(&pos) {
+                let col = IVec2::new(pos.x, pos.z);
+                if self.done.remove(&col) | self.ground_done.remove(&col) {
+                    (self.cursor, self.rest_cursor) = (0, 0);
+                }
+            }
+            return;
+        }
         if epoch != self.epoch || !self.generating.remove(&pos) {
             return;
         }
@@ -1072,6 +1161,11 @@ impl Terrain {
     /// The cubes around `pos` not to wait for, or `None` while one in view is still to come and
     /// it was not handed over yet.
     fn readiness(&self, pos: IVec3) -> Option<Around> {
+        self.readiness_by(pos, false)
+    }
+
+    /// `readiness`; `early`, a cube in view still to come is taken as sky for now (`release_held`).
+    fn readiness_by(&self, pos: IVec3, early: bool) -> Option<Around> {
         let def = &content().dims[self.dim as usize];
         let mut around = Around::default();
         for i in 0..27u32 {
@@ -1093,7 +1187,9 @@ impl Terrain {
                 }
             }
             if self.in_view(n) && (!self.vis_on || self.vis.seen.contains(&n)) {
-                if self.held.contains(&pos) {
+                if early {
+                    around.sky |= 1 << i;
+                } else if self.held.contains(&pos) {
                     return None;
                 }
             } else {
@@ -1108,6 +1204,37 @@ impl Terrain {
         around.from_server = self.server.contains(&pos);
         self.out
             .push(Out::Cube { pos, cube: self.cubes[&pos].clone(), around });
+    }
+
+    /// chiacraft (lod-ab N2, 11-29): hands over cubes held longer than `core:cube_hold_ms` for a
+    /// neighbour still to come, that neighbour taken as sky: its faces toward it drawn for now, and
+    /// when it comes the client meshes both again (`ClientWorld::insert` touches all around) and a
+    /// light it changes sends the cube again (`insert_waiting`). Held to the end, cubes behind one
+    /// slow neighbour (another job's queue, a column asked late) stood missing for seconds after a
+    /// fast flight. Off (0): held until every neighbour is here, as upstream.
+    fn release_held(&mut self) {
+        let hold = cube_hold();
+        if hold.is_zero() {
+            self.held_since.clear();
+            return;
+        }
+        let now = std::time::Instant::now();
+        let held = &self.held;
+        self.held_since.retain(|p, _| held.contains(p));
+        let mut due = Vec::new();
+        for &p in &self.held {
+            let since = *self.held_since.entry(p).or_insert(now);
+            if now - since >= hold && self.cubes.contains_key(&p) {
+                due.push(p);
+            }
+        }
+        for p in due {
+            if let Some(around) = self.readiness_by(p, true) {
+                self.held_since.remove(&p);
+                CUBES_RELEASED.fetch_add(1, Ordering::Relaxed);
+                self.hand_over(p, around);
+            }
+        }
     }
 
     /// A cube just put in: handed over if it can be, and so are held ones around it that

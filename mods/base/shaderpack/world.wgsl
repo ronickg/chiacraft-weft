@@ -2439,9 +2439,8 @@ fn cutout_edge(in: VOut, nuv: vec2<f32>, du: vec2<f32>, dv: vec2<f32>) -> f32 {
     return select(1.0, -1.0, a > 0.5);
 }
 
-// Where the cubes end, they fade into distant terrain over this many blocks (as the engine's
-// `FADE_BAND`), so the edge isn't a line (Distant Horizons' fade).
-const FADE_BAND: f32 = 24.0;
+// Where the cubes end, they fade into distant terrain over a band (the engine's `fade_band`,
+// `core:cube_fade_band`: `g.extra.y` from bit 16), so the edge isn't a line (Distant Horizons' fade).
 
 // Whether this pixel, near where the cubes end (`g.extra.y` blocks across from the camera), is
 // left to distant terrain: more of them the nearer the end, in a fine noise over the screen
@@ -2450,12 +2449,20 @@ const FADE_BAND: f32 = 24.0;
 // 5.588238 a frame): fixed on the screen, its dots stood still as a stipple over the mid canopy at
 // view 12 (the Look session, 11-06); moving, they blend in time (and in a temporal AA's history).
 fn faded(in: VOut) -> bool {
-    let end = f32(g.extra.y);
+    return band_faded(in.rel, in.clip.xy);
+}
+
+// `faded` for a place `rel` from the camera at `pixel` (lod-ab 11-29: `g.extra.y` is the end in its low
+// 16 bits, the band from bit 16; distant terrain asks it in `lod_taken`, so every far pixel the cubes
+// leave is drawn, the ground's, a wall's, a sea's or a forest's).
+fn band_faded(rel: vec3<f32>, pixel: vec2<f32>) -> bool {
+    let end = f32(g.extra.y & 65535u);
     if end <= 0.0 {
         return false;
     }
-    let f = clamp((length(in.rel.xz) - (end - FADE_BAND)) / FADE_BAND, 0.0, 1.0);
-    let p = floor(in.clip.xy) + 5.588238 * scene.frame.w;
+    let band = max(f32(g.extra.y >> 16u), 1.0);
+    let f = clamp((length(rel.xz) - (end - band)) / band, 0.0, 1.0);
+    let p = floor(pixel) + 5.588238 * scene.frame.w;
     return fract(52.9829189 * fract(0.06711056 * p.x + 0.00583715 * p.y)) < f;
 }
 
@@ -2731,6 +2738,15 @@ fn vs_lod(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> V
     return out;
 }
 
+// A pixel's place in the far tiles' fades (the engine's `lod_threshold`): a 4x4 ordered dither moved
+// 7 of its 16 steps a frame (`scene.taa_frame.w`, 0 with `core:lod_fade_moving` off), so a temporal
+// blend averages a fade into a cross-fade; both sides of a fade read the same one (lod-ab N3, 11-29).
+fn lod_threshold(pixel: vec2<f32>) -> f32 {
+    let bayer = array<u32, 16>(0u, 8u, 2u, 10u, 12u, 4u, 14u, 6u, 3u, 11u, 1u, 9u, 15u, 7u, 13u, 5u);
+    let step = (bayer[(u32(pixel.y) & 3u) * 4u + (u32(pixel.x) & 3u)] + 7u * u32(scene.taa_frame.w)) % 16u;
+    return (f32(step) + 0.5) / 16.0;
+}
+
 // A distant tile fading in or out between detail levels (the engine's `lod_fade_visible`): the
 // pixels its fade (`vs_lod`'s `kind.z`, 0 for anything else) leaves out, an ordered dither.
 fn lod_faded(in: VOut) -> bool {
@@ -2741,8 +2757,7 @@ fn lod_faded(in: VOut) -> bool {
     if fade > 1.0 {
         return false;
     }
-    let bayer = array<u32, 16>(0u, 8u, 2u, 10u, 12u, 4u, 14u, 6u, 3u, 11u, 1u, 9u, 15u, 7u, 13u, 5u);
-    let t = (f32(bayer[(u32(in.clip.y) & 3u) * 4u + (u32(in.clip.x) & 3u)]) + 0.5) / 16.0;
+    let t = lod_threshold(in.clip.xy);
     if fade < 0.0 {
         return t < fade + 1.0;
     }
@@ -2901,11 +2916,31 @@ fn lod_shown(pos: vec3<f32>, part: u32) -> bool {
     return ((lod_mask[header + 2u + i * stride + bit / 32u] >> (bit % 32u)) & 1u) != 0u;
 }
 
+// Whether the cubes have the column at `pos` at this pixel (the engine's `cubes_have`): `lod_shown`,
+// and for a column they took less than `core:lod_fade_ms` ago only the share of pixels its fade has
+// reached (a byte a column after the layers; 255 done), the tile drawn in the rest (lod-ab N3).
+fn lod_taken(pos: vec3<f32>, part: u32, pixel: vec2<f32>) -> bool {
+    if !lod_shown(pos, part) {
+        return false;
+    }
+    if band_faded(pos - (vec3<f32>(g.cam_cube.xyz * 16) + g.cam_frac.xyz), pixel) {
+        return false;
+    }
+    let half = i32(g.extra.w & 0x7FFFFFu);
+    let w = 2 * half + 1;
+    let col = vec2<i32>(floor(pos.xz / 16.0));
+    let i = u32(((col.y % w) + w) % w * w + ((col.x % w) + w) % w);
+    let header = 2u * ((u32(w * w) + 31u) / 32u);
+    let fades = header + 2u + u32(w * w) * lod_mask[header + 1u];
+    let byte = (lod_mask[fades + i / 4u] >> ((i % 4u) * 8u)) & 255u;
+    return byte == 255u || lod_threshold(pixel) < f32(byte) / 254.0;
+}
+
 // Whether real cubes stand where this distant tile pixel is: then the tile is left out (the engine's
 // `fs_lod`). A wall between two columns stays until the column beside it draws cubes too, as a near
 // column may leave out its side against it.
 fn lod_hidden(in: VOut) -> bool {
-    if !lod_shown(in.pos, 0u) {
+    if !lod_taken(in.pos, 0u, in.clip.xy) {
         return false;
     }
     let n = in.normal;
@@ -2980,7 +3015,7 @@ fn fs_lod_end(in: VOut) -> @location(0) vec4<f32> {
 // merge (no floor shows through), anything else at its texture's cover.
 @fragment
 fn fs_lod_surface(in: VOut) -> @location(0) vec4<f32> {
-    if lod_faded(in) || lod_shown(in.pos, 1u) {
+    if lod_faded(in) || lod_taken(in.pos, 1u, in.clip.xy) {
         discard;
     }
     let c = lod_color(in);
@@ -3067,7 +3102,7 @@ fn fs_lod_far(in: VOut) -> @location(0) vec4<f32> {
     if lod_faded(in) {
         discard;
     }
-    if lod_shown(in.pos, 0u) && (in.normal.y > 0.5 || lod_shown(in.pos + in.normal * 0.5, 0u) || lod_shown(in.pos + in.normal * 0.5, 1u)) {
+    if lod_taken(in.pos, 0u, in.clip.xy) && (in.normal.y > 0.5 || lod_shown(in.pos + in.normal * 0.5, 0u) || lod_shown(in.pos + in.normal * 0.5, 1u)) {
         discard;
     }
     return far_tile_color(in, false);
@@ -3076,7 +3111,7 @@ fn fs_lod_far(in: VOut) -> @location(0) vec4<f32> {
 // A far tile's sea top: the pack's deep far water, opaque.
 @fragment
 fn fs_lod_far_water(in: VOut) -> @location(0) vec4<f32> {
-    if lod_faded(in) || lod_shown(in.pos, 1u) {
+    if lod_faded(in) || lod_taken(in.pos, 1u, in.clip.xy) {
         discard;
     }
     return vec4(far_tile_color(in, true).rgb, 1.0);
@@ -3167,7 +3202,7 @@ fn vs_forest_shadow(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii:
 // texel covers); where cubes stand, theirs cast instead.
 @fragment
 fn fs_forest_shadow(in: VOut) {
-    if lod_faded(in) || lod_shown(in.pos, 0u) {
+    if lod_faded(in) || lod_taken(in.pos, 0u, in.clip.xy) {
         discard;
     }
     let du = dpdx(in.uv);
@@ -3204,7 +3239,7 @@ fn fs_forest(in_forest: VOut) -> @location(0) vec4<f32> {
     let footprint = max(length(du), length(dv)) * f32(FOREST_FRAME);
     let level = clamp(log2(max(1.0, footprint)), 0.0, log2(f32(FOREST_FRAME)));
     let uv = nearest_uv(f32(FOREST_FRAME), in_forest.uv, du, dv);
-    if lod_faded(in_forest) || lod_shown(in_forest.pos, 0u) {
+    if lod_faded(in_forest) || lod_taken(in_forest.pos, 0u, in_forest.clip.xy) {
         discard;
     }
     let angles = vec2(in_forest.blend, in_forest.size);

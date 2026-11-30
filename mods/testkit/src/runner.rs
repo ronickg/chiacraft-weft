@@ -57,6 +57,67 @@ pub(crate) fn script_clock() -> Duration {
 }
 
 /// Advances the script clock; called once at the start of every frame.
+/// chiacraft (lod-ab 11-29): from a script's `rec ... stop`, each frame notes when the far tiles
+/// first settled and when the client's cube count last changed, so `lod_settled` reports both from
+/// the stop itself (not from after the shots, and without its 2 s still window).
+pub struct StopWatch {
+    pub from: Instant,
+    pub far: Option<f32>,
+    pub cubes: u32,
+    pub last_change: f32,
+}
+
+thread_local! {
+    pub static STOP_WATCH: RefCell<Option<StopWatch>> = const { RefCell::new(None) };
+    /// chiacraft (lod-ab 11-29): a leg's frame times (`rec leg <name> start` to `... stop`), in ms.
+    pub static LEG_FRAMES: RefCell<Option<(String, Instant, Vec<f32>)>> = const { RefCell::new(None) };
+}
+
+/// Starts timing a leg's frames.
+pub fn leg_start(name: &str) {
+    LEG_FRAMES.with(|l| *l.borrow_mut() = Some((name.to_string(), Instant::now(), Vec::new())));
+}
+
+/// Ends the leg: its frames' median, p99 and worst, and how many took over 33 ms (Ronald via
+/// Manager 11-29: frame spikes in flight are glitches too).
+pub fn leg_stop() {
+    let Some((name, _, mut ms)) = LEG_FRAMES.with(|l| l.borrow_mut().take()) else { return };
+    if ms.is_empty() {
+        return;
+    }
+    let over = ms.iter().filter(|&&m| m > 33.3).count();
+    ms.sort_by(f32::total_cmp);
+    let at = |q: f32| ms[((ms.len() - 1) as f32 * q).round() as usize];
+    weft_sdk::info!(
+        "script: leg {name} frames: {} frames, median {:.2} ms, p99 {:.2} ms, worst {:.2} ms, {over} over 33 ms",
+        ms.len(),
+        at(0.5),
+        at(0.99),
+        ms[ms.len() - 1]
+    );
+}
+
+fn watch_frame(st: &ClientState) {
+    LEG_FRAMES.with(|l| {
+        if let Some((_, last, ms)) = l.borrow_mut().as_mut() {
+            let now = Instant::now();
+            ms.push(now.duration_since(*last).as_secs_f32() * 1000.0);
+            *last = now;
+        }
+    });
+    STOP_WATCH.with(|w| {
+        if let Some(w) = w.borrow_mut().as_mut() {
+            let now = w.from.elapsed().as_secs_f32();
+            if w.far.is_none() && st.flags & cf::LOD_SETTLED != 0 {
+                w.far = Some(now);
+            }
+            if st.cubes != w.cubes {
+                (w.cubes, w.last_change) = (st.cubes, now);
+            }
+        }
+    });
+}
+
 fn tick_script_clock() {
     let now = Instant::now();
     if let Some(last) = LAST_FRAME.with(|l| l.replace(Some(now))) {
@@ -854,6 +915,7 @@ pub fn frame(c: &Client) {
             i.client = Some(*c);
             i.screen = unsafe { st.screen.as_str().to_string() };
             i.state = st;
+            watch_frame(&st);
         }
         let mut cx = Context::from_waker(Waker::noop());
         let result = fut.as_mut().poll(&mut cx);
