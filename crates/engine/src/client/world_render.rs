@@ -3580,7 +3580,9 @@ const OCCLUSION_MOVE: f64 = 8.0;
 pub struct Occlusion {
     /// The setting.
     pub on: bool,
-    pipes: Option<[PipelineId; 4]>,
+    pipes: Option<[PipelineId; 3]>,
+    /// chiacraft (lod-ab N4): `feedback`'s pipeline, apart: without it only the feedback is missing.
+    feedback_pipe: Option<PipelineId>,
     /// chiacraft (lod-ab N4): per frame in flight a read-back copy of a small pyramid level, its size,
     /// and the camera it was drawn from (`view_proj`, place); the next index to use.
     feedback: Vec<Option<(BufferId, [u32; 2], Mat4, DVec3)>>,
@@ -3614,6 +3616,7 @@ impl Occlusion {
         Ok(Occlusion {
             on: true,
             pipes: Some(Self::pipes(gpu, assets)?),
+            feedback_pipe: Self::feedback_pipe(gpu, assets),
             feedback: Vec::new(),
             feedback_next: 0,
             depths: None,
@@ -3624,7 +3627,14 @@ impl Occlusion {
         })
     }
 
-    fn pipes(gpu: &mut dyn Backend, assets: &crate::assets::Assets) -> Result<[PipelineId; 4], String> {
+    fn feedback_pipe(gpu: &mut dyn Backend, assets: &crate::assets::Assets) -> Option<PipelineId> {
+        let s = crate::packs::engine_shader(assets, "occlusion.wgsl", &crate::gpu_layout::occlusion_prelude()).ok()?;
+        gpu.create_compute(&ComputeDesc { label: "lod feedback", shader: &s, entry: "feedback" })
+            .map_err(|e| log::error!("lod feedback shader: {}", e.0))
+            .ok()
+    }
+
+    fn pipes(gpu: &mut dyn Backend, assets: &crate::assets::Assets) -> Result<[PipelineId; 3], String> {
         // Not a shader packs may replace: it decides what is drawn, not how it looks.
         let s = crate::packs::engine_shader(assets, "occlusion.wgsl", &crate::gpu_layout::occlusion_prelude());
         s.map_err(|e| e.0).and_then(|s| {
@@ -3632,7 +3642,7 @@ impl Occlusion {
                 gpu.create_compute(&ComputeDesc { label: "occlusion", shader: &s, entry })
                     .map_err(|e| e.0)
             };
-            Ok([pipe("down")?, pipe("test")?, pipe("cull")?, pipe("feedback")?])
+            Ok([pipe("down")?, pipe("test")?, pipe("cull")?])
         })
     }
 
@@ -3645,10 +3655,13 @@ impl Occlusion {
             }
             Err(e) => log::error!("occlusion shader: {e}"),
         }
+        for p in std::mem::replace(&mut self.feedback_pipe, Self::feedback_pipe(gpu, assets)) {
+            gpu.destroy_pipeline(p);
+        }
     }
 
     fn destroy(&mut self, gpu: &mut dyn Backend) {
-        for p in self.pipes.take().into_iter().flatten() {
+        for p in self.pipes.take().into_iter().flatten().chain(self.feedback_pipe.take()) {
             gpu.destroy_pipeline(p);
         }
         if let Some((b, ..)) = self.depths.take() {
@@ -3794,7 +3807,7 @@ impl Occlusion {
     /// depth under it: a place seen there. Sky below the horizon goes on the sea (63), so a hole in
     /// the terrain asks for what belongs there. `core:lod_feedback` off: nothing read or copied.
     fn read_feedback(&mut self, gpu: &mut dyn Backend, list: &mut CommandList, depths: BufferId, size: [u32; 2]) {
-        let Some([.., pipe]) = self.pipes else { return };
+        let Some(pipe) = self.feedback_pipe else { return };
         if !crate::client::lod::feedback::on() {
             for (b, ..) in self.feedback.drain(..).flatten() {
                 self.retired.push((b, RETIRE_FRAMES));
