@@ -201,6 +201,12 @@ pub mod ahead {
     }
 }
 
+/// chiacraft (lod-ab, 12-02): `core:hide_reach` (on). Off, the far tiles' hole around the camera
+/// is the whole near disc (before lod-20x item 2), whatever the cubes show.
+fn hide_reach() -> bool {
+    crate::config::by_name("core:hide_reach").is_none_or(|id| crate::config::get(id) != 0.0)
+}
+
 /// chiacraft (lod-ab N4, 11-29): what the screen showed a few frames ago, from the depth
 /// (`world_render::Occlusion::feedback`): the finest tiles' cells (`CELLS` blocks) a sample of it
 /// stood on, a sky sample below the horizon put on the sea. Far tiles over them are asked first
@@ -2090,6 +2096,10 @@ pub struct Lod {
     /// chiacraft (lod-ab 11-29): whether the cubes show the ground in the disc `hide` leaves to them
     /// (`update_mask`). After a fast flight they don't, and the tiles there come back meanwhile.
     hide_covered: bool,
+    /// chiacraft (lod-ab 11-30): blocks from the camera's column to the nearest column in that disc
+    /// the cubes don't show yet (`update_mask`): `hide` reaches no further, so no tile is left out
+    /// where a cube is missing.
+    covered_reach: i32,
     /// chiacraft (lod-ab N3, 11-29): columns whose ground the cubes just took (their mask slot) and
     /// since when: far tiles there thin out over `fade_len` in a dither the cubes' pixels complement,
     /// a byte each after the layers (`fade_words`; 255 done).
@@ -2182,6 +2192,7 @@ impl Lod {
             mask_changed: false,
             mask_logged: None,
             hide_covered: true,
+            covered_reach: 0,
             fading: FxHashMap::default(),
             churn: [0; 10],
             churn_logged: None,
@@ -2546,7 +2557,14 @@ impl Lod {
         let hide = if land.is_some_and(|h| cam.y > (h + view * 8) as f64) || !self.hide_covered && hide_cover() {
             0
         } else {
-            (view / 2 * 16 - spill).max(0)
+            // chiacraft (lod-ab 11-30, 20x item 2): only out to the first column the cubes don't
+            // show. Left to the cubes at 90% shown, the disc kept up to 40% of its columns with
+            // neither cubes nor tiles: the sky through square holes beside the camera at 20x (kNxtFU
+            // c20 8.4 s, pale squares with the cubes' sand sides as a rim; dev's 20x sky max 12.6%).
+            (view / 2 * 16)
+                .min(if hide_reach() { self.covered_reach } else { i32::MAX })
+                .saturating_sub(spill)
+                .max(0)
         };
         render.lod_shadow_hole = hide;
         let upload_start = Instant::now();
@@ -3360,15 +3378,28 @@ impl Lod {
         // had 1 of 1521 columns shown and a sky hole under the camera for seconds.
         let r = view / 2;
         let (mut inside_disc, mut shown) = (0u32, 0u32);
+        let mut nearest_missing = i32::MAX;
         for z in -r..=r {
             for x in -r..=r {
                 if x * x + z * z <= r * r {
                     let i = slot(center + IVec2::new(x, z));
                     inside_disc += 1;
-                    shown += self.mask[i / 32] >> (i % 32) & 1;
+                    let bit = self.mask[i / 32] >> (i % 32) & 1;
+                    shown += bit;
+                    if bit == 0 {
+                        nearest_missing = nearest_missing.min(x * x + z * z);
+                    }
                 }
             }
         }
+        // The nearest missing column's near side, less the camera's place in its own column.
+        self.covered_reach = if nearest_missing == i32::MAX {
+            (r + 1) * 16
+        } else {
+            (((nearest_missing as f32).sqrt() - 1.0) * 16.0)
+                .floor()
+                .max(0.0) as i32
+        };
         let share = shown as f32 / inside_disc.max(1) as f32;
         if self.hide_covered && share < 0.6 || !self.hide_covered && share >= 0.9 {
             self.hide_covered = !self.hide_covered;
