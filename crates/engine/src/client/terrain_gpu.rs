@@ -425,6 +425,12 @@ impl GpuTerrain {
         {
             batch.push(self.lod_queue.pop_front().unwrap());
         }
+        // chiacraft (lod-ab 11-29): the trace's dispatch step, with the queue left behind it.
+        if super::lod::trace::on() {
+            for j in &batch {
+                super::lod::trace::step(j.key, "gpu-dispatch", self.lod_queue.len(), false);
+            }
+        }
         // chiacraft: each tile's job carries its CPU-made features' heights (`tile_custom`).
         let custom = batch[0].custom_count();
         let stride = 4 + custom * LOD_CUSTOM_WORDS;
