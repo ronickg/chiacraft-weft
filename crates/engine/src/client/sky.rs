@@ -457,108 +457,66 @@ impl Sky {
         self.assets = assets.clone();
         self.drop_pictures(gpu);
         self.block_colors.get_mut().clear();
-        let snippets = crate::shaders::snippets(assets, &HOOK);
-        let made = crate::packs::compose(assets, "sky.wgsl", &[(&HOOK, &snippets)])
-            .map_err(|e| e.0)
-            .and_then(|(shader, mut slots)| {
-                let pipe = gpu
-                    .create_pipeline(&PipelineDesc {
-                        label: "sky",
-                        shader: &shader,
-                        vertex: "vs",
-                        fragment: Some("fs"),
-                        color: Some(crate::post::world_format()),
-                        // Depth 0 is the far plane: it passes only where nothing was drawn.
-                        depth: Some(DepthState { write: false, compare: Compare::GreaterEqual }),
-                        blend: Blend::Premultiplied,
-                        cull_back: false,
-                        topology: Topology::Triangles,
-                        motion: crate::post::motion(),
-                    })
-                    .map_err(|e| e.0)?;
-                // The shader supplies depth for testing against solid geometry. Upstream's clouds
-                // stop writing it, translucents mixing with the cloud color instead of being
-                // rejected by its depth (077bd3318); chiacraft keeps them writing it, as a shader
-                // pack's water and glass don't mix the clouds in themselves (notes/ENGINE_CHANGES.md).
-                let clouds = gpu
-                    .create_pipeline(&PipelineDesc {
-                        label: "clouds",
-                        shader: &shader,
-                        vertex: "vs_clouds",
-                        fragment: Some("fs_clouds"),
-                        color: Some(crate::post::world_format()),
-                        depth: Some(DepthState { write: true, compare: Compare::GreaterEqual }),
-                        blend: Blend::Premultiplied,
-                        cull_back: false,
-                        topology: Topology::Triangles,
-                        motion: crate::post::motion(),
-                    })
-                    .map_err(|e| e.0)?;
-                let atmosphere = gpu
-                    .create_pipeline(&PipelineDesc {
-                        label: "atmosphere",
-                        shader: &shader,
-                        vertex: "vs_atmosphere",
-                        fragment: Some("fs_atmosphere"),
-                        color: Some(crate::post::world_format()),
-                        depth: Some(DepthState { write: false, compare: Compare::GreaterEqual }),
-                        blend: Blend::Premultiplied,
-                        cull_back: false,
-                        topology: Topology::Triangles,
-                        motion: crate::post::motion(),
-                    })
-                    .map_err(|e| log::warn!("atmosphere shader: {e}"))
-                    .ok();
-                let bolt = shader
+        let made = compose_sky(assets).and_then(|(shader, mut slots)| {
+            let pipe = gpu
+                .create_pipeline(&sky_pass("sky", &shader, "vs", "fs", false))
+                .map_err(|e| e.0)?;
+            // The shader supplies depth for testing against solid geometry. Upstream's clouds
+            // stop writing it, translucents mixing with the cloud color instead of being
+            // rejected by its depth (077bd3318); chiacraft keeps them writing it, as a shader
+            // pack's water and glass don't mix the clouds in themselves (notes/ENGINE_CHANGES.md).
+            let clouds = gpu
+                .create_pipeline(&sky_pass("clouds", &shader, "vs_clouds", "fs_clouds", true))
+                .map_err(|e| e.0)?;
+            // chiacraft: only when the shader has the pass (as `warm_descs`): a pack without one
+            // logged a missing entry point each reload, read as a picture problem.
+            let has = |name: &str| shader.module.entry_points.iter().any(|e| e.name == name);
+            let atmosphere = (has("vs_atmosphere") && has("fs_atmosphere"))
+                .then(|| {
+                    gpu.create_pipeline(&sky_pass("atmosphere", &shader, "vs_atmosphere", "fs_atmosphere", false))
+                        .map_err(|e| log::warn!("atmosphere shader: {e}"))
+                        .ok()
+                })
+                .flatten();
+            let bolt = shader
+                .module
+                .entry_points
+                .iter()
+                .any(|entry| entry.name == "fs_lightning")
+                .then(|| {
+                    gpu.create_pipeline(&sky_pass("lightning", &shader, "vs", "fs_lightning", false))
+                        .map_err(|e| log::warn!("lightning shader: {e}"))
+                        .ok()
+                })
+                .flatten();
+            let mut optional = |entry, label| {
+                shader
                     .module
                     .entry_points
                     .iter()
-                    .any(|entry| entry.name == "fs_lightning")
+                    .any(|p| p.name == entry)
                     .then(|| {
-                        gpu.create_pipeline(&PipelineDesc {
-                            label: "lightning",
-                            shader: &shader,
-                            vertex: "vs",
-                            fragment: Some("fs_lightning"),
-                            color: Some(crate::post::world_format()),
-                            depth: Some(DepthState { write: false, compare: Compare::GreaterEqual }),
-                            blend: Blend::Premultiplied,
-                            cull_back: false,
-                            topology: Topology::Triangles,
-                            motion: crate::post::motion(),
-                        })
-                        .map_err(|e| log::warn!("lightning shader: {e}"))
-                        .ok()
+                        gpu.create_compute(&ComputeDesc { label, shader: &shader, entry })
+                            .map_err(|e| log::warn!("{label}: {e}"))
+                            .ok()
                     })
-                    .flatten();
-                let mut optional = |entry, label| {
-                    shader
-                        .module
-                        .entry_points
-                        .iter()
-                        .any(|p| p.name == entry)
-                        .then(|| {
-                            gpu.create_compute(&ComputeDesc { label, shader: &shader, entry })
-                                .map_err(|e| log::warn!("{label}: {e}"))
-                                .ok()
-                        })
-                        .flatten()
-                };
-                let cache = if atmosphere.is_some() {
-                    let dense = optional("cache_cloud_cells", "cloud density cache");
-                    let media = optional("cache_rain_media", "rain depth cache");
-                    AtmosphereCache {
-                        fill_clouds: dense.or_else(|| optional("cache_cloud_density", "cloud density cache")),
-                        dense_cloud_cells: dense.is_some(),
-                        fill_rain: media.or_else(|| optional("cache_rain_depth", "rain depth cache")),
-                        rain_media: media.is_some(),
-                        ..Default::default()
-                    }
-                } else {
-                    AtmosphereCache::default()
-                };
-                Ok((pipe, clouds, atmosphere, bolt, cache, slots.pop().unwrap_or_default(), shader))
-            });
+                    .flatten()
+            };
+            let cache = if atmosphere.is_some() {
+                let dense = optional("cache_cloud_cells", "cloud density cache");
+                let media = optional("cache_rain_media", "rain depth cache");
+                AtmosphereCache {
+                    fill_clouds: dense.or_else(|| optional("cache_cloud_density", "cloud density cache")),
+                    dense_cloud_cells: dense.is_some(),
+                    fill_rain: media.or_else(|| optional("cache_rain_depth", "rain depth cache")),
+                    rain_media: media.is_some(),
+                    ..Default::default()
+                }
+            } else {
+                AtmosphereCache::default()
+            };
+            Ok((pipe, clouds, atmosphere, bolt, cache, slots.pop().unwrap_or_default(), shader))
+        });
         match made {
             Ok((pipe, clouds, atmosphere, bolt, cache, slots, shader)) => {
                 self.soft.set_shader(gpu, &shader);
@@ -1113,4 +1071,80 @@ impl Sky {
         }
         (cloud, shared)
     }
+}
+
+/// The sky shader with every sky snippet (`Sky::reload`, and warmed ahead by `warm_descs`).
+fn compose_sky(assets: &Assets) -> Result<(Shader, Vec<crate::shaders::Slots>), String> {
+    let snippets = crate::shaders::snippets(assets, &HOOK);
+    crate::packs::compose(assets, "sky.wgsl", &[(&HOOK, &snippets)]).map_err(|e| e.0)
+}
+
+/// A pipeline of the sky drawn into the world's image: the sky itself (depth 0 is the far plane:
+/// it passes only where nothing was drawn), the clouds (`depth_write`), the atmosphere, lightning.
+fn sky_pass<'a>(label: &'a str, shader: &'a Shader, vertex: &'a str, fragment: &'a str, depth_write: bool) -> PipelineDesc<'a> {
+    PipelineDesc {
+        label,
+        shader,
+        vertex,
+        fragment: Some(fragment),
+        color: Some(crate::post::world_format()),
+        depth: Some(DepthState { write: depth_write, compare: Compare::GreaterEqual }),
+        blend: Blend::Premultiplied,
+        cull_back: false,
+        topology: Topology::Triangles,
+        motion: crate::post::motion(),
+    }
+}
+
+/// A full-screen pass of the sky's shader into a half-float image of its own (soft clouds,
+/// froxels, screen shade, sky map, cloud shadow, frame look).
+pub(crate) fn half_float_pass<'a>(label: &'a str, shader: &'a Shader, fragment: &'a str) -> PipelineDesc<'a> {
+    PipelineDesc {
+        label,
+        shader,
+        vertex: "vs_clouds",
+        fragment: Some(fragment),
+        color: Some(Format::Rgba16Float),
+        depth: None,
+        blend: Blend::None,
+        cull_back: false,
+        topology: Topology::Triangles,
+        motion: false,
+    }
+}
+
+/// chiacraft: the sky shader composed for `warm_descs`, None when it fails (made, and its error
+/// logged, by `Sky::reload`).
+pub(crate) fn warm_shader(assets: &Assets) -> Option<Shader> {
+    compose_sky(assets).ok().map(|(s, _)| s)
+}
+
+/// chiacraft: every pipeline `Sky::reload` makes from `shader` (the sky's own and its passes'),
+/// warmed with the world's before a shader pack goes in, so the swap compiles none of them on the
+/// main thread (they took ~4 s of a 27 s swap on an M3 Max, 11-29).
+pub(crate) fn warm_descs(shader: &Shader) -> Vec<PipelineDesc<'_>> {
+    let has = |name: &str| shader.module.entry_points.iter().any(|e| e.name == name);
+    let mut descs = vec![sky_pass("sky", shader, "vs", "fs", false), sky_pass("clouds", shader, "vs_clouds", "fs_clouds", true)];
+    if has("vs_atmosphere") && has("fs_atmosphere") {
+        descs.push(sky_pass("atmosphere", shader, "vs_atmosphere", "fs_atmosphere", false));
+    }
+    if has("fs_lightning") {
+        descs.push(sky_pass("lightning", shader, "vs", "fs_lightning", false));
+    }
+    for (label, one) in [("frame look", "fs_frame_look"), ("sky map", "fs_sky_map"), ("cloud shadow", "fs_cloud_shadow")] {
+        if has(one) {
+            descs.push(half_float_pass(label, shader, one));
+        }
+    }
+    for (label, a, b) in [
+        ("screen shade", "fs_screen_shade", "fs_screen_shade_blur"),
+        ("froxels", "fs_froxel_light", "fs_froxel_sum"),
+        ("soft clouds", "fs_cloud_trace", "fs_cloud_resolve"),
+    ] {
+        if has(a) && has(b) {
+            descs.push(half_float_pass(label, shader, a));
+            descs.push(half_float_pass(label, shader, b));
+        }
+    }
+    descs
 }

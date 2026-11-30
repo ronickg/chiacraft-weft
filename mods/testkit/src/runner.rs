@@ -980,5 +980,12 @@ fn finish(c: &Client, run: &mut Runner) {
             }
         }
     }
-    c.quit(failed.min(100) as i32);
+    // A script whose player died (`script::DeathWatch`): 3, so a runner can mark it void apart
+    // from a failed check.
+    let void = run.done.iter().any(|o| {
+        o.lines
+            .iter()
+            .any(|l| l.starts_with(&format!("ERROR {}", crate::script::VOID)))
+    });
+    c.quit(if void { 3 } else { failed.min(100) as i32 });
 }

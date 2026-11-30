@@ -1,0 +1,15 @@
+# Guard 5: constant-speed travel. Expect "travel linear: ~402 blocks in 8.00 s, ~50 blocks/s" and
+# "travel linear done in 8.0x s (asked 8.00 s)"; then the short leg at ~100 blocks/s. The bench_bg
+# over the first leg gives its frame times: an eased leg would start and end slow, this one not.
+loaded
+fly
+origin
+via 0 40 -400 0 0
+bench_bg 8 linear_leg
+travel 8 linear
+where after_linear
+origin
+via 0 40 -200 0 0
+travel 2 linear
+where after_short_linear_100_blocks_per_s
+quit
