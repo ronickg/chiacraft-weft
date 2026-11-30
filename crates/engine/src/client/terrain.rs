@@ -353,6 +353,21 @@ fn cube_hold() -> std::time::Duration {
         .map_or(std::time::Duration::from_millis(250), |id| std::time::Duration::from_millis(crate::config::get(id).max(0.0) as u64))
 }
 
+/// chiacraft (near cubes, 11-30): `core:band_sky` (on). A column's ground band comes before the
+/// cubes over it (`request`), so its top cube was lit with nothing above and no sky light: the
+/// whole band drew dark (navy under the pack past its shadow reach) until the rest of the column
+/// came. On, a run reaching the band's top in a column not asked whole yet is lit as under open
+/// sky, as `readiness_by` already takes what is above the band for sky. Off: dark until the cube
+/// above comes (the 11-29 behaviour).
+fn band_sky() -> bool {
+    crate::config::by_name("core:band_sky").is_none_or(|id| crate::config::get(id) != 0.0)
+}
+
+/// Band tops lit as under open sky (`band_sky`), and those whose cube above then came and did
+/// not let full sky through (the guess wrong: lit brighter than true), for the log.
+pub static BAND_SKY_GUESSED: AtomicU64 = AtomicU64::new(0);
+pub static BAND_SKY_WRONG: AtomicU64 = AtomicU64::new(0);
+
 pub fn cube_queue_near() -> bool {
     crate::config::by_name("core:cube_queue_near").is_none_or(|id| crate::config::get(id) != 0.0)
 }
@@ -428,6 +443,9 @@ struct Terrain {
     /// and when that last looked.
     held_since: FxHashMap<IVec3, std::time::Instant>,
     released_at: std::time::Instant,
+    /// chiacraft (near cubes): band tops lit as under open sky (`band_sky`) whose cube above has
+    /// not come yet; checked when it does (`check_band_sky`).
+    guessed: FxHashSet<IVec3>,
     /// What the fill wants, farthest first, and when it was gathered.
     wanted: Vec<IVec3>,
     wanted_at: Option<std::time::Instant>,
@@ -476,6 +494,7 @@ impl Terrain {
             held: FxHashSet::default(),
             held_since: FxHashMap::default(),
             released_at: std::time::Instant::now(),
+            guessed: FxHashSet::default(),
             wanted: Vec::new(),
             wanted_at: None,
             vis_on: false,
@@ -581,6 +600,7 @@ impl Terrain {
                 } else {
                     self.held.insert(pos);
                 }
+                self.check_band_sky(pos);
                 // Its light is the server's; light from cubes made here joins it.
                 let changed = self.light_sent(pos);
                 self.arrived(pos);
@@ -732,6 +752,8 @@ impl Terrain {
             }
         }
         self.saved.retain(|&p| keep.column(p));
+        let cubes = &self.cubes;
+        self.guessed.retain(|p| cubes.contains_key(p));
         for (v, x) in CUBE_VIEW.iter().zip([center.x, center.z, radius]) {
             v.store(x, Ordering::Relaxed);
         }
@@ -1018,6 +1040,7 @@ impl Terrain {
                 !self.waiting.contains_key(&above) && !self.generating.contains(&above)
             })
             .collect();
+        let band_sky = band_sky();
         let mut runs = Vec::new();
         for top in tops {
             let mut run = Vec::new();
@@ -1028,9 +1051,25 @@ impl Terrain {
                 }
                 p -= IVec3::Y;
             }
-            if !run.is_empty() {
-                runs.push(run);
+            if run.is_empty() {
+                continue;
             }
+            // Open sky from here up (`light_run`): the view's top, or with `band_sky` the ground
+            // band's top while the column is not asked whole (what is above it comes later).
+            let top = run[0].0;
+            let col = IVec2::new(top.x, top.z);
+            let mut hi = self.hi;
+            if band_sky
+                && !self.done.contains(&col)
+                && let Some(&(_, band_hi)) = self.bands.get(&col)
+            {
+                hi = hi.min(band_hi);
+            }
+            if top.y >= hi && top.y < self.hi && !self.cubes.contains_key(&(top + IVec3::Y)) {
+                self.guessed.insert(top);
+                BAND_SKY_GUESSED.fetch_add(1, Ordering::Relaxed);
+            }
+            runs.push((run, hi));
         }
         if runs.is_empty() {
             return;
@@ -1038,12 +1077,12 @@ impl Terrain {
         use rayon::prelude::*;
         let c: &'static Content = content();
         let def = &c.dims[self.dim as usize];
-        let (cubes, hi) = (&self.cubes, self.hi);
+        let cubes = &self.cubes;
         let mut t = std::time::Instant::now();
         let n = runs.len();
         let lit: Vec<Vec<(IVec3, Cube)>> = pool().install(|| {
             runs.into_par_iter()
-                .map(|run| crate::diag::pool_work(0, || light_run(c, def, cubes, hi, run)))
+                .map(|(run, hi)| crate::diag::pool_work(0, || light_run(c, def, cubes, hi, run)))
                 .collect()
         });
         crate::diag::pool_call(0, n, t);
@@ -1052,6 +1091,7 @@ impl Terrain {
         for (p, cube) in lit.into_iter().flatten() {
             self.cubes.insert(p, Arc::new(cube));
             self.held.insert(p);
+            self.check_band_sky(p);
             new.push(p);
         }
         crate::diag::terrain_part(2, &mut t);
@@ -1123,6 +1163,26 @@ impl Terrain {
             }
         }
         crate::diag::terrain_part(13, &mut t);
+    }
+
+    /// chiacraft (near cubes): a cube just put in over a band top lit as under open sky
+    /// (`band_sky`): the guess was right if it lets full sky through. Light is never taken back,
+    /// so a wrong one leaves the cubes under it brighter than true: counted and logged, to see
+    /// whether it happens at all (a cliff between `band_of`'s samples, a tree over 2 cubes).
+    fn check_band_sky(&mut self, pos: IVec3) {
+        let below = pos - IVec3::Y;
+        if self.guessed.is_empty() || !self.guessed.remove(&below) {
+            return;
+        }
+        if crate::world::light::sky_below(self.cubes.get(&pos).map(|c| &**c), false) != SkyBelow::Full {
+            let n = BAND_SKY_WRONG.fetch_add(1, Ordering::Relaxed) + 1;
+            if n <= 20 || n.is_multiple_of(100) {
+                log::info!(
+                    "band sky guessed wrong under {pos} ({n} of {} guessed so far): lit brighter than true",
+                    BAND_SKY_GUESSED.load(Ordering::Relaxed)
+                );
+            }
+        }
     }
 
     /// Joins the light of a cube the server sent (complete already) with its neighbors; the
