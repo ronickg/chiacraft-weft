@@ -3556,7 +3556,11 @@ fn groups_of(per_bucket: &[u32]) -> Vec<(u8, u8, u32, u32, u32, u32)> {
         // chiacraft (lod-ab, 11-29): `page * 16 + fading * 8 + kind * 4 + layer`; a fading bucket's
         // runs are kinds 4 and 5 (`pipe_of`: the fade pipelines).
         let (page, kind, layer) = (id / 16, ((id >> 2 & 1) + (id >> 3 & 1) * 4) as u8, (id & 3) as u8);
-        let max = n * if kind == 0 { DRAWS_PER_FACES } else { 1 };
+        // Faces by the id's kind bit, as `records_of`, the bases in `cull` and the shader's
+        // `put_draw` go: a fading faces bucket (kind 4) holds up to `DRAWS_PER_FACES` per place too.
+        // Going by `kind == 0` cut its share short and shifted every later group onto another
+        // bucket's records (11-30: cubes from the wrong page floating in the sky on a sprint back).
+        let max = n * if id & 4 == 0 { DRAWS_PER_FACES } else { 1 };
         if n > 0 {
             out.push((kind, layer, page, id, base, max));
         }
@@ -4400,6 +4404,29 @@ mod indirect_count_tests {
                 assert!(end <= all, "{per_bucket:?}: a group draws past the buffer ({end} > {all})");
             }
         }
+    }
+
+    /// chiacraft (lod-ab, 11-30): each group draws exactly the range `cull` gives its bucket (the
+    /// bases it writes for the shader's `put_draw`), fading twins (ids 8..15 of a page) included.
+    #[test]
+    fn groups_draw_the_ranges_the_cull_writes() {
+        let per_bucket: Vec<u32> = (0..40).map(|i| (i * 7 % 5) as u32).collect();
+        let mut base = 0;
+        let mut want = Vec::new();
+        for (id, &n) in per_bucket.iter().enumerate() {
+            let max = n * if id & 4 == 0 { DRAWS_PER_FACES } else { 1 };
+            if n > 0 {
+                want.push((id as u32, base, max));
+            }
+            base += max;
+        }
+        let mut got: Vec<_> = groups_of(&per_bucket)
+            .into_iter()
+            .map(|g| (g.3, g.4, g.5))
+            .collect();
+        got.sort();
+        assert_eq!(got, want);
+        assert_eq!(records_of(&per_bucket), base);
     }
 }
 
