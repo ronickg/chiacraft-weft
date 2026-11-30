@@ -486,6 +486,8 @@ fn cavern_roof(x: i32, z: i32) -> i32 {
 var<workgroup> col_h: array<i32, 256>;
 var<workgroup> col_biome: array<i32, 256>;
 var<workgroup> col_rule: array<i32, 256>;
+// chiacraft: each column's `cavern_roof`, once per column rather than per block.
+var<workgroup> col_closed: array<i32, 256>;
 var<workgroup> biomes: array<i32, 256>;
 var<workgroup> corners: array<i32, 25>;
 var<workgroup> nodes: array<vec2<i32>, 125>;
@@ -630,7 +632,7 @@ fn block(x: u32, y: u32, z: u32, ox: i32, oy: i32, oz: i32, cave: bool) -> u32 {
     if (cave && wy <= h && !(h <= sea && wy > h - 4)) {
         let tunnel = field(x, y, z, 0u) > 0;
         let cavern = field(x, y, z, 1u);
-        let closed = cavern_roof(ox + i32(x), oz + i32(z));
+        let closed = col_closed[i];
         if (carves(tunnel, cavern, closed, surface(x, z) - wy * 16)) {
             let l = lake(wy);
             let in_band = wy >= desc[D_LAVA_FROM] && wy < desc[D_LAVA_TO];
@@ -646,8 +648,124 @@ fn block(x: u32, y: u32, z: u32, ox: i32, oy: i32, oz: i32, cave: bool) -> u32 {
     return u32(s);
 }
 
+// chiacraft: where cube column `k` of the batch keeps its columns (`WORDS_COLUMN`), after the
+// cubes' outputs.
+fn column_words(k: u32) -> u32 {
+    return params.cubes * WORDS_OUT + k * WORDS_COLUMN;
+}
+
+// chiacraft: one workgroup per cube column of the batch (the column list follows the cubes' jobs):
+// its 256 columns, 25 corners and cavern roofs, worked out once for every cube of the column
+// stack instead of once per cube (they cost most of a cube: the description's continents, rivers
+// and feature heights). The same `column_at` and `cavern_roof`, so the same bits.
+@compute @workgroup_size(256)
+fn columns(@builtin(workgroup_id) wg: vec3<u32>, @builtin(local_invocation_index) t: u32) {
+    let k = wg.x;
+    let stride = 4u + params.custom * WORDS_CUSTOM;
+    let job = u32(jobs[params.cubes * stride + k]) * stride;
+    let ox = jobs[job] * 16;
+    let oz = jobs[job + 2u] * 16;
+    if (t == 0u) {
+        atomicStore(&max_h, -2147483647 - 1);
+    }
+    workgroupBarrier();
+    let x = ox + i32(t % 16u);
+    let z = oz + i32(t / 16u);
+    let c = column_at(x, z, job + 4u, WORDS_CUSTOM, t);
+    let o = column_words(k);
+    outp[o + t] = bitcast<u32>(c.height);
+    outp[o + 256u + t] = (u32(c.biome) & 65535u) | (u32(c.rule) << 16u);
+    var closed = 0;
+    if (desc[D_HAS_CAVES] != 0) {
+        closed = cavern_roof(x, z);
+    }
+    outp[o + 512u + t] = bitcast<u32>(closed);
+    atomicMax(&max_h, c.height);
+    if (t < 25u) {
+        outp[o + 768u + t] = bitcast<u32>(column_at(ox + i32(t % 5u) * 4, oz + i32(t / 5u) * 4, job + 4u, WORDS_CUSTOM, 256u + t).height);
+    }
+    workgroupBarrier();
+    if (t == 0u) {
+        outp[o + 793u] = bitcast<u32>(atomicLoad(&max_h));
+    }
+}
+
 @compute @workgroup_size(256)
 fn generate(@builtin(workgroup_id) wg: vec3<u32>, @builtin(local_invocation_index) t: u32) {
+    let cube = wg.x;
+    if (cube >= params.cubes) {
+        return;
+    }
+    let job = cube * (4u + params.custom * WORDS_CUSTOM);
+    let ox = jobs[job] * 16;
+    let oy = jobs[job + 1u] * 16;
+    let oz = jobs[job + 2u] * 16;
+    // chiacraft: the cube column's columns from the `columns` pass.
+    let co = column_words(u32(jobs[job + 3u]));
+    let height = bitcast<i32>(outp[co + t]);
+    let biome_rule = outp[co + 256u + t];
+    let c = Column(height, i32(biome_rule & 65535u), i32(biome_rule >> 16u));
+    col_h[t] = c.height;
+    col_biome[t] = c.biome;
+    col_rule[t] = c.rule;
+    col_closed[t] = bitcast<i32>(outp[co + 512u + t]);
+    if (t < 25u) {
+        corners[t] = bitcast<i32>(outp[co + 768u + t]);
+    }
+    let mh = bitcast<i32>(outp[co + 793u]);
+    var sea = -2147483647 - 1;
+    if (desc[D_HAS_SEA] != 0) {
+        sea = desc[D_SEA];
+    }
+    // chiacraft: a cube over every column and the sea is air: no cave grid, no blocks worked out
+    // (the CPU's `generate` stops 16 higher, with the same air).
+    let empty = oy > max(mh, sea);
+    let cave = desc[D_HAS_CAVES] != 0 && oy <= mh && !empty;
+    if (cave && t < 125u) {
+        nodes[t] = cave_node(ox + i32(t % 5u) * 4, oy + i32(t / 25u) * 4, oz + i32((t / 5u) % 5u) * 4);
+    }
+    workgroupBarrier();
+    let out = cube * WORDS_OUT;
+    // Biome per column: a cave biome deep enough under it, else the column's.
+    var biome = c.biome;
+    let ncb = u32(desc[D_CAVE_BIOMES]);
+    let cbo = u32(desc[D_CAVE_OFF]);
+    for (var k = 0u; k < ncb; k++) {
+        let b = cbo + k * WORDS_CAVE;
+        if (oy + 15 < c.height - desc[b + 1u] &&
+            (desc[b + 3u] <= -ONE ||
+            perlin3(bitcast<u32>(desc[b + 4u]), (ox + i32(t % 16u)) * 16, (oy + 8) * 16, (oz + i32(t / 16u)) * 16, desc[b + 2u], desc[b + 2u], desc[b + 2u]) > desc[b + 3u])) {
+            biome = desc[b];
+            break;
+        }
+    }
+    biomes[t] = biome;
+    outp[out + OUT_HEIGHTS + t] = bitcast<u32>(c.height);
+    workgroupBarrier();
+    if (t < 128u) {
+        outp[out + OUT_BIOMES + t] = u32(biomes[t * 2u]) | (u32(biomes[t * 2u + 1u]) << 16u);
+        outp[out + OUT_COLUMN_BIOMES + t] = u32(col_biome[t * 2u]) | (u32(col_biome[t * 2u + 1u]) << 16u);
+    }
+    // chiacraft: every thread on the blocks, a pair of columns and half their height each (only
+    // half the threads worked before).
+    let p = t % 128u;
+    let z = p / 8u;
+    let x = (p % 8u) * 2u;
+    let y0 = (t / 128u) * 8u;
+    for (var y = y0; y < y0 + 8u; y++) {
+        var a = 0u;
+        var b = 0u;
+        if (!empty) {
+            a = block(x, y, z, ox, oy, oz, cave);
+            b = block(x + 1u, y, z, ox, oy, oz, cave);
+        }
+        outp[out + ((y * 16u + z) * 16u + x) / 2u] = a | (b << 16u);
+    }
+}
+
+// chiacraft: Weft's way, every cube working out its own columns (`core:terrain_columns` off, to compare).
+@compute @workgroup_size(256)
+fn generate_each(@builtin(workgroup_id) wg: vec3<u32>, @builtin(local_invocation_index) t: u32) {
     let cube = wg.x;
     if (cube >= params.cubes) {
         return;
@@ -664,6 +782,10 @@ fn generate(@builtin(workgroup_id) wg: vec3<u32>, @builtin(local_invocation_inde
     col_h[t] = c.height;
     col_biome[t] = c.biome;
     col_rule[t] = c.rule;
+    // chiacraft: `block` reads the cavern roof per column.
+    if (desc[D_HAS_CAVES] != 0) {
+        col_closed[t] = cavern_roof(ox + i32(t % 16u), oz + i32(t / 16u));
+    }
     atomicMax(&max_h, c.height);
     if (t < 25u) {
         corners[t] = column_at(ox + i32(t % 5u) * 4, oz + i32(t / 5u) * 4, job + 4u, WORDS_CUSTOM, 256u + t).height;
