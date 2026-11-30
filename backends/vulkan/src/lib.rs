@@ -11,9 +11,12 @@ use gpu_allocator::MemoryLocation;
 use gpu_allocator::vulkan::{Allocation, AllocationCreateDesc, AllocationScheme, Allocator, AllocatorCreateDesc};
 use weft_render::*;
 
+// chiacraft: compiles kept within the machine's memory (shader-compile, 11-29).
+mod compile_gate;
 #[cfg(feature = "ngx")]
 mod ngx;
 mod rt;
+mod stream;
 #[cfg(feature = "streamline")]
 mod streamline;
 mod upscale;
@@ -205,6 +208,8 @@ pub struct VulkanBackend {
     blank_view: vk::ImageView,
     capture_requested: bool,
     capture: Option<(vk::Buffer, Allocation, u32, u32, vk::Format)>,
+    /// chiacraft: streamed capture's readback ring (`stream.rs`).
+    stream: stream::Stream,
     device_name: String,
     /// The driver's own version number (`VkPhysicalDeviceProperties::driverVersion`).
     driver_version: u32,
@@ -911,6 +916,7 @@ impl VulkanBackend {
                 blank_view: vk::ImageView::null(),
                 capture_requested: false,
                 capture: None,
+                stream: Default::default(),
                 device_name,
                 driver_version,
                 device_class,
@@ -1796,6 +1802,42 @@ fn raw_buffer(
 
 /// Marks `NonUniform` each sampled image made of a texture that is: naga 30 marks only the texture,
 /// and the rule wants the operand the sampling reads. NVIDIA doesn't mind; Mali samples zeros.
+/// chiacraft (shader-compile, 11-29): `WEFT_SPIRV_SALT=<text>` puts an `OpSourceExtension "salt <text>"`
+/// (debug information: nothing the GPU runs changes) into every module, so the driver's own
+/// shader cache misses and a timing run compiles cold. NVIDIA's Vulkan cache on Windows ignores
+/// `__GL_SHADER_DISK_CACHE_PATH` and its folder is held open, so this is the one way to time a
+/// cold compile of shaders it has already seen. Unset, nothing changes.
+fn spirv_salt(words: &mut Vec<u32>) {
+    static SALT: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+    let Some(salt) = SALT.get_or_init(|| {
+        std::env::var("WEFT_SPIRV_SALT")
+            .ok()
+            .filter(|s| !s.is_empty())
+    }) else {
+        return;
+    };
+    // The debug section starts after the capabilities, extensions, imports, memory model, entry
+    // points and execution modes.
+    const HEAD: [u32; 7] = [17, 10, 11, 14, 15, 16, 331];
+    let mut at = 5;
+    while at < words.len() && HEAD.contains(&(words[at] & 0xffff)) {
+        let count = (words[at] >> 16) as usize;
+        if count == 0 {
+            return;
+        }
+        at += count;
+    }
+    let mut text = format!("salt {salt}").into_bytes();
+    text.push(0);
+    text.resize(text.len().div_ceil(4) * 4, 0);
+    let mut inst = vec![(((1 + text.len() / 4) as u32) << 16) | 4];
+    inst.extend(
+        text.chunks(4)
+            .map(|c| u32::from_le_bytes([c[0], c[1], c[2], c[3]])),
+    );
+    words.splice(at..at, inst);
+}
+
 fn non_uniform_samples(words: &mut Vec<u32>) {
     const DECORATE: u32 = 71;
     const SAMPLED_IMAGE: u32 = 86;
@@ -2071,17 +2113,23 @@ impl VulkanBackend {
     fn prepare_warm(&mut self, descs: &[PipelineDesc], extras: &[&[Format]]) -> Vec<PreparedPipeline> {
         let tags = weft_render::crumb::take_tags();
         self.spirv_ahead(descs);
+        let mut seen = std::collections::HashSet::new();
         descs
             .iter()
             .enumerate()
             .filter_map(|(i, d)| {
-                self.prepare_pipeline(d, extras.get(i).copied().unwrap_or(&[]))
+                let mut p = self
+                    .prepare_pipeline(d, extras.get(i).copied().unwrap_or(&[]))
                     .map_err(|e| log::warn!("warming {}: {}", d.label, e.0))
-                    .ok()
-                    .map(|mut p| {
-                        p.tag = if tags.len() == descs.len() { tags.get(i) } else { tags.first() }.cloned();
-                        p
-                    })
+                    .ok()?;
+                p.tag = if tags.len() == descs.len() { tags.get(i) } else { tags.first() }.cloned();
+                // chiacraft: its memory guess for `compile_gate`.
+                let first = seen.insert((d.shader as *const Shader, d.fragment.unwrap_or(d.vertex)));
+                if first {
+                    let entries: Vec<&str> = std::iter::once(d.vertex).chain(d.fragment).collect();
+                    p.guess = compile_gate::guess(&d.shader.module, &entries);
+                }
+                Some(p)
             })
             .collect()
     }
@@ -2135,6 +2183,25 @@ impl VulkanBackend {
             if !all.is_empty() {
                 log::info!("warmed pipelines over 1 s: {}", all.join(", "));
             }
+            // chiacraft: what `compile_gate` saw: the biggest guesses, the commit, the starts it held.
+            let (held, peak, ceiling) = compile_gate::take_stats();
+            let mut guesses: Vec<(u64, usize)> = prepared
+                .iter()
+                .enumerate()
+                .map(|(i, p)| (p.guess, i))
+                .collect();
+            guesses.sort_by_key(|a| std::cmp::Reverse(a.0));
+            let biggest: Vec<String> = guesses
+                .iter()
+                .take(3)
+                .map(|&(g, i)| format!("{} ~{:.1} GB", name(i), compile_gate::gb(g)))
+                .collect();
+            log::info!(
+                "warm memory: peak commit {:.1} GB under a {:.1} GB ceiling, {held} starts held; biggest guesses {}",
+                compile_gate::gb(peak),
+                compile_gate::gb(ceiling),
+                biggest.join(", ")
+            );
         }
         for p in prepared {
             unsafe {
@@ -2150,7 +2217,7 @@ impl VulkanBackend {
     }
 
     /// The kept pipeline cache's data, for a warm's thread caches to start from (none for an empty
-    /// batch).
+    /// batch, or on MoltenVK: `seed_warms`).
     fn pipeline_cache_seed(&self, pipelines: usize) -> Vec<u8> {
         if pipelines == 0 || !self.seed_warms {
             return Vec::new();
@@ -2249,6 +2316,7 @@ impl VulkanBackend {
             set_layout,
             buffers,
             pass,
+            guess: 0,
             tag: None,
         })
     }
@@ -2347,6 +2415,7 @@ impl VulkanBackend {
         )
         .map_err(|e| Error(format!("SPIR-V for {entry}: {e}")))?;
         non_uniform_samples(&mut words);
+        spirv_salt(&mut words);
         Ok(words)
     }
 
@@ -2408,6 +2477,10 @@ struct PreparedPipeline {
     set_layout: vk::DescriptorSetLayout,
     buffers: Vec<(u32, vk::DescriptorType)>,
     pass: vk::RenderPass,
+    /// chiacraft: what compiling it is guessed to commit (`compile_gate`); 0 outside a warm, and
+    /// for a pipeline whose fragment an earlier one of its batch already compiles (the driver
+    /// compiles a fragment once and the second waits for it).
+    guess: u64,
     /// chiacraft: the set it was warmed for (`weft_render::crumb::tag_next`), for the crash
     /// breadcrumb.
     tag: Option<weft_render::crumb::WarmTag>,
@@ -2529,6 +2602,8 @@ fn warm_batch(
                     // that faults here is named in the report, and its set left out next start.
                     // Behind, a pack's or a traced set's pipelines are logged as they start too.
                     let name = p.name();
+                    // chiacraft: only as many at once as the memory holds (`compile_gate`).
+                    let Some(_ticket) = compile_gate::enter(p.guess, &name, stop) else { break };
                     // Flushed: a driver that aborts (LLVM out of memory, a fail-fast no handler sees,
                     // 3060 Laptop 11-29) still leaves the line in logs/latest.log.
                     if stop.is_some()
@@ -3006,6 +3081,8 @@ impl Backend for VulkanBackend {
         };
         let (device, cache, entry, label) =
             (self.device.clone(), self.pipeline_cache, CString::new(desc.entry).unwrap(), desc.label.to_string());
+        // chiacraft: the path tracer's `cs_trace` is the biggest compile of all (`compile_gate`).
+        let guess = compile_gate::guess(&desc.shader.module, &[desc.entry]);
         let tag = weft_render::crumb::take_tags().into_iter().next();
         let (left, done) = (self.compiling.clone(), self.compiled.clone());
         left.fetch_add(1, Ordering::SeqCst);
@@ -3013,6 +3090,7 @@ impl Backend for VulkanBackend {
         // layout made alike finds again.
         self.compile_threads
             .push(std::thread::spawn(move || unsafe {
+                let _ticket = compile_gate::enter(guess, &label, None);
                 let started = std::time::Instant::now();
                 let stage = vk::PipelineShaderStageCreateInfo::default()
                     .stage(vk::ShaderStageFlags::COMPUTE)
@@ -3505,7 +3583,13 @@ impl Backend for VulkanBackend {
                 self.rt_build_blases(cmd, &blas_batch);
             }
             let old = self.swapchain.as_ref().unwrap().layouts[image_index as usize];
-            if self.capture_requested {
+            // chiacraft: a streamed capture's frame too (`stream.rs`).
+            if self.stream_wanted() && !self.capture_requested {
+                let fmt = self.swapchain.as_ref().unwrap().format;
+                self.barrier_image(cmd, sc_image, color_range(1), old, vk::ImageLayout::TRANSFER_SRC_OPTIMAL);
+                self.stream_record(cmd, sc_image, sc_extent, fmt);
+                self.barrier_image(cmd, sc_image, color_range(1), vk::ImageLayout::TRANSFER_SRC_OPTIMAL, vk::ImageLayout::PRESENT_SRC_KHR);
+            } else if self.capture_requested {
                 self.capture_requested = false;
                 let (w, h) = (sc_extent.width, sc_extent.height);
                 let (buf, alloc) = raw_buffer(
@@ -3528,8 +3612,9 @@ impl Backend for VulkanBackend {
                     .image_extent(vk::Extent3D { width: w, height: h, depth: 1 })];
                 self.device
                     .cmd_copy_image_to_buffer(cmd, sc_image, vk::ImageLayout::TRANSFER_SRC_OPTIMAL, buf, &region);
-                self.barrier_image(cmd, sc_image, color_range(1), vk::ImageLayout::TRANSFER_SRC_OPTIMAL, vk::ImageLayout::PRESENT_SRC_KHR);
                 let fmt = self.swapchain.as_ref().unwrap().format;
+                self.stream_record(cmd, sc_image, sc_extent, fmt);
+                self.barrier_image(cmd, sc_image, color_range(1), vk::ImageLayout::TRANSFER_SRC_OPTIMAL, vk::ImageLayout::PRESENT_SRC_KHR);
                 self.capture = Some((buf, alloc, w, h, fmt));
             } else {
                 self.barrier_image(cmd, sc_image, color_range(1), old, vk::ImageLayout::PRESENT_SRC_KHR);
@@ -3561,6 +3646,7 @@ impl Backend for VulkanBackend {
             }
             frame.waited = false;
             submitted = std::time::Instant::now();
+            self.stream_submitted();
             if let Some(u) = self.upscaler.as_mut() {
                 u.mark(upscale::Mark::RenderSubmitEnd);
                 u.mark(upscale::Mark::PresentStart);
@@ -3602,6 +3688,26 @@ impl Backend for VulkanBackend {
 
     fn gpu_times(&self) -> &[f32] {
         &self.gpu_times
+    }
+
+    fn set_stream(&mut self, slots: u32) -> bool {
+        self.stream_set(slots)
+    }
+
+    fn stream_frame(&mut self, tag: u64) {
+        self.stream_ask(tag);
+    }
+
+    fn stream_ready(&mut self) -> bool {
+        self.stream_is_ready()
+    }
+
+    fn poll_stream(&mut self) -> Option<FrameGrab> {
+        self.stream_poll()
+    }
+
+    fn stream_skipped(&self) -> u64 {
+        self.stream_skips()
     }
 
     fn take_capture(&mut self) -> Option<Capture> {
@@ -3679,6 +3785,7 @@ impl Drop for VulkanBackend {
                 self.device.destroy_buffer(buf, None);
                 self.allocator.free(alloc).ok();
             }
+            self.stream_drop();
             for i in 0..self.buffers.items.len() as u32 {
                 if let Some(b) = self.buffers.remove(i) {
                     self.device.destroy_buffer(b.raw, None);
