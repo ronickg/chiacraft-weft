@@ -2304,6 +2304,12 @@ impl Running {
     }
 
     fn finish_world_open(&mut self) {
+        // chiacraft: nothing to finish with no world opening. Called every frame: in a world, a
+        // shader compiled ahead (the path tracer at an Ultra switch, 88 s on the 5090, sv 11-29)
+        // put the full-screen "compiling" screen over the game, the pause menu out of reach.
+        if self.opening_world.is_none() {
+            return;
+        }
         if let Some(OpeningWorld::Reading(opened)) = &self.opening_world {
             match opened.try_recv() {
                 Ok(world) => self.stream_world(world),
@@ -4877,6 +4883,7 @@ fn record_passes(r: &mut Running, info: &weft_render::FrameInfo, world_info: &we
         g.client
             .render
             .finish_reload(&mut *r.gpu, &r.textures, &r.assets);
+        g.client.render.compose_calm(&mut *r.gpu, &r.assets);
         g.client.render.prewarm(&mut *r.gpu, &r.assets);
         // The sun's light for shadow maps (packs that use them), which the world's scene samples.
         g.client.prepare_shadows(&mut *r.gpu);
