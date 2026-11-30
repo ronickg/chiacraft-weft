@@ -237,6 +237,10 @@ pub mod terrain {
             /// the 25 corners caves measure from, after the job's own words.
             CUSTOM = 281,
             OUT = 2560,
+            /// chiacraft: a cube column's columns, worked out once for all its cubes in a batch
+            /// (`terrain.wgsl` `columns`): 256 heights, 256 biome | rule << 16, 256 cavern roofs,
+            /// 25 corner heights, the highest column.
+            COLUMN = 256 * 3 + 25 + 1,
         }
         /// Sizes of the shader's own arrays: the values of the fields at one column, and what an
         /// expression keeps on its stack.
@@ -1153,7 +1157,21 @@ pub struct OcclusionView {
     pub levels: u32,
     /// Whether there is a last frame to go by.
     pub hiz: u32,
+    /// chiacraft: `OCCLUSION_TIGHT` and `OCCLUSION_FINER` (`core:tight_cull`, `core:hiz_finer`),
+    /// then unused.
     pub pad: [u32; 2],
+}
+
+/// chiacraft, `OcclusionView::pad[0]`: cubes are tested by the box their faces take
+/// (`CubeEntry::lo`/`hi`, the translucent draws' boxes after the tiles'), not the whole cube.
+pub const OCCLUSION_TIGHT: u32 = 1;
+/// chiacraft, `OcclusionView::pad[0]`: the depth pyramid read one level finer (a box spans up to
+/// 4 texels a side there, not 2): fewer boxes pass for the far texel of a near one.
+pub const OCCLUSION_FINER: u32 = 2;
+
+/// chiacraft: a `mesher::Bounds` corner as `CubeEntry::lo`/`hi` keep it, a byte an axis plus 128.
+pub fn pack_corner(b: &[i8]) -> u32 {
+    (b[0] as i32 + 128) as u32 | ((b[1] as i32 + 128) as u32) << 8 | ((b[2] as i32 + 128) as u32) << 16
 }
 
 /// A place in `occlusion.wgsl`'s table: a cube's draws of one layer of one kind on one page.
@@ -1167,6 +1185,10 @@ pub struct CubeEntry {
     pub start: u32,
     /// Faces by direction rank, 16 bits each; quads: how many, in the first.
     pub counts: [u32; 3],
+    /// chiacraft: the box its records take in the cube (`mesher::Mesh::bounds`, `pack_corner`).
+    pub lo: u32,
+    pub hi: u32,
+    pub pad: [u32; 2],
 }
 
 /// `particle_sim.wgsl`'s push constants.
@@ -2323,12 +2345,13 @@ pub const DRY_ON: &str = "const DRY: bool = true;\n";
 /// What goes in front of `occlusion.wgsl`.
 pub fn occlusion_prelude() -> String {
     let mut s = String::from(
-        "struct View {\n    prev: mat4x4<f32>,\n    planes: array<vec4<f32>, 4>,\n    moved: vec4<f32>,\n    cam_frac: vec4<f32>,\n    cam_cube: vec4<i32>,\n    size: vec2<u32>,\n    skip: vec2<u32>,\n    levels: u32,\n    hiz: u32,\n    pad: vec2<u32>,\n}\nstruct Entry {\n    cube: vec3<i32>,\n    bucket: u32,\n    start: u32,\n    counts: array<u32, 3>,\n}\nstruct Bucket {\n    count: atomic<u32>,\n    base: u32,\n}\nstruct Counter {\n    count: atomic<u32>,\n}\nstruct Args {\n    size: vec2<u32>,\n    src: u32,\n    dst: u32,\n    count: u32,\n    pad: u32,\n}\nvar<immediate> args: Args;\n",
+        "struct View {\n    prev: mat4x4<f32>,\n    planes: array<vec4<f32>, 4>,\n    moved: vec4<f32>,\n    cam_frac: vec4<f32>,\n    cam_cube: vec4<i32>,\n    size: vec2<u32>,\n    skip: vec2<u32>,\n    levels: u32,\n    hiz: u32,\n    pad: vec2<u32>,\n}\nstruct Entry {\n    cube: vec3<i32>,\n    bucket: u32,\n    start: u32,\n    counts: array<u32, 3>,\n    lo: u32,\n    hi: u32,\n    pad: vec2<u32>,\n}\nstruct Bucket {\n    count: atomic<u32>,\n    base: u32,\n}\nstruct Counter {\n    count: atomic<u32>,\n}\nstruct Args {\n    size: vec2<u32>,\n    src: u32,\n    dst: u32,\n    count: u32,\n    pad: u32,\n}\nvar<immediate> args: Args;\n",
     );
     for (i, (name, ty)) in bindings("occlusion.wgsl").iter().enumerate() {
         let access = if matches!(*name, "origins" | "view" | "table") { "read" } else { "read_write" };
         s.push_str(&format!("@group(1) @binding({i}) var<storage, {access}> {name}: {ty};\n"));
     }
+    s.push_str(&format!("const OCCLUSION_TIGHT: u32 = {OCCLUSION_TIGHT}u;\nconst OCCLUSION_FINER: u32 = {OCCLUSION_FINER}u;\n"));
     s
 }
 
