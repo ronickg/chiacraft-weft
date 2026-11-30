@@ -978,6 +978,9 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
         // Far tiles over what the screen showed a few frames ago asked first (a small read-back of
         // the depth pyramid, `client::world_render::Occlusion::read_feedback`), live.
         number("core:lod_feedback", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
+        // chiacraft (lod-ab, testkit only, no page): the leg a script measures in flight (`client::lod::flight`;
+        // 0: none), live.
+        number("core:flight_measure", ck::INT, 0.0, 0.0, 99.0, 1.0),
         number("core:allow_avatars", ck::BOOL, 1.0, 0.0, 1.0, 0.0).set(c::SCOPE, scope::WORLD),
         number("core:keep_inventory", ck::BOOL, 0.0, 0.0, 1.0, 0.0).set(c::SCOPE, scope::WORLD),
         rule("core:ship_thrust", ck::FLOAT, 7.0, 0.0, 64.0),

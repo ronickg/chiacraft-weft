@@ -258,6 +258,63 @@ pub(super) fn near_first_on() -> bool {
     near_first()
 }
 
+/// chiacraft (lod-ab, testkit, 11-29): what a flight looks like while it flies, not only after its stop
+/// (Ronald via Manager: "popin still has quite a few glitches... its gotta be super clean and smooth";
+/// the stop's settle times missed giant tiles, sky holes and black under the camera mid-flight).
+/// `core:flight_measure` set to a leg's number by a script (`set_config`) turns it on, 0 ends the leg and
+/// logs it. Meanwhile the occlusion pass reads back a small level of the depth each frame
+/// (`world_render::Occlusion::read_flight`: ground places seen, and sky seen below the horizon), and
+/// every 0.25 s `Lod::flight_tick` adds a sample: the coarsest far tile drawn within 64, 128 and 256
+/// blocks (one the cubes cover whole left out), the screen's share that is far tile coarser than level
+/// 1 within the cubes' reach, and its share of sky below the horizon (a hole). The leg's p50, p95 and
+/// max go to the log. Off, nothing is read back.
+pub mod flight {
+    use glam::DVec2;
+    use std::sync::Mutex;
+
+    /// The last read-back frame: ground places seen (x, z, distance) and how many of its texels
+    /// were sky below the horizon, of how many.
+    pub struct Seen {
+        pub places: Vec<(DVec2, f32)>,
+        pub holes: u32,
+        pub texels: u32,
+    }
+
+    pub(super) struct Leg {
+        pub number: u32,
+        pub last: Option<std::time::Instant>,
+        /// Per sample: coarsest level within 64, 128, 256 (-1: none), coarse share %, hole share %.
+        pub samples: Vec<[f32; 5]>,
+    }
+
+    pub(super) static SEEN: Mutex<Option<Seen>> = Mutex::new(None);
+    pub(super) static LEG: Mutex<Option<Leg>> = Mutex::new(None);
+
+    /// The leg being measured (`core:flight_measure`), 0 for none.
+    pub fn leg() -> u32 {
+        crate::config::by_name("core:flight_measure").map_or(0, |id| crate::config::get(id).max(0.0) as u32)
+    }
+
+    pub fn set(seen: Seen) {
+        *SEEN.lock().unwrap() = Some(seen);
+    }
+
+    pub(super) fn log(leg: Leg) {
+        let mut s = leg.samples;
+        if s.is_empty() {
+            return;
+        }
+        let names = ["coarsest level within 64", "within 128", "within 256", "coarse (>L1) far tiles in cube reach % of screen", "sky below horizon % of screen"];
+        let mut out = String::new();
+        for (k, name) in names.iter().enumerate() {
+            s.sort_by(|a, b| a[k].total_cmp(&b[k]));
+            let at = |q: f32| s[((s.len() - 1) as f32 * q).round() as usize][k];
+            out.push_str(&format!("; {name} p50 {:.1} p95 {:.1} max {:.1}", at(0.5), at(0.95), s[s.len() - 1][k]));
+        }
+        log::info!("flight measure leg {}: {} samples{out}", leg.number, s.len());
+    }
+}
+
 pub(super) mod trace {
     use std::sync::{Mutex, OnceLock};
     use std::time::Instant;
@@ -2241,6 +2298,7 @@ impl Lod {
         }
 
         self.update_mask(gpu, render, world, seed, cam, view);
+        self.flight_tick(cam, view);
         // chiacraft: a tile is remade when it crosses the cubes' reach (whole cells past it only).
         let near = (IVec2::new((cam.x / 16.0).floor() as i32, (cam.z / 16.0).floor() as i32) * 16 + 8, (view + MASK_MARGIN + 1) * 16);
         if near != self.near {
@@ -2769,6 +2827,78 @@ impl Lod {
             self.ground = Some(((self.dim, at), height));
         }
         self.ground.map(|g| g.1).filter(|&h| h != i32::MIN)
+    }
+
+    /// chiacraft (lod-ab, testkit): whether the cubes show column `col`'s ground (the mask's part 0).
+    fn column_ground_shown(&self, col: IVec2) -> bool {
+        let half = self.half;
+        if self.mask.is_empty() || (col - self.center).abs().max_element() > half {
+            return false;
+        }
+        let w = 2 * half + 1;
+        let i = (col.y.rem_euclid(w) * w + col.x.rem_euclid(w)) as usize;
+        self.mask.get(i / 32).is_some_and(|m| m >> (i % 32) & 1 != 0)
+    }
+
+    /// chiacraft (lod-ab, testkit): one in-flight sample every 0.25 s while `flight::leg()` is set,
+    /// the leg logged when it goes back to 0 (`flight`).
+    fn flight_tick(&mut self, cam: DVec3, view: i32) {
+        let number = flight::leg();
+        let mut leg = flight::LEG.lock().unwrap();
+        if leg.as_ref().is_some_and(|l| l.number != number) {
+            flight::log(leg.take().unwrap());
+        }
+        if number == 0 {
+            return;
+        }
+        let l = leg.get_or_insert_with(|| flight::Leg { number, last: None, samples: Vec::new() });
+        let now = Instant::now();
+        if l.last.is_some_and(|t| now - t < Duration::from_millis(250)) {
+            return;
+        }
+        l.last = Some(now);
+        let p = glam::DVec2::new(cam.x, cam.z);
+        // A tile drawn whole by cubes is not seen: left out when every column of it shows ground.
+        let covered = |key: TileKey| {
+            let (o, n) = (key.origin(), key.size());
+            if n > 1024 {
+                return false;
+            }
+            let (a, b) = (IVec2::new(o.x.div_euclid(16), o.y.div_euclid(16)), IVec2::new((o.x + n - 1).div_euclid(16), (o.y + n - 1).div_euclid(16)));
+            (a.y..=b.y).all(|z| (a.x..=b.x).all(|x| self.column_ground_shown(IVec2::new(x, z))))
+        };
+        let mut coarsest = [-1f32; 3];
+        for &key in &self.frontier {
+            let near = key.distance(p).0;
+            if near > 256.0 || covered(key) {
+                continue;
+            }
+            for (k, r) in [64.0, 128.0, 256.0].into_iter().enumerate() {
+                if near <= r {
+                    coarsest[k] = coarsest[k].max(key.level as f32);
+                }
+            }
+        }
+        let (mut coarse, mut hole) = (0f32, 0f32);
+        if let Some(seen) = flight::SEEN.lock().unwrap().as_ref() {
+            let reach = (view * 16) as f32;
+            let mut n = 0u32;
+            for &(at, d) in &seen.places {
+                if d > reach || self.column_ground_shown(IVec2::new((at.x / 16.0).floor() as i32, (at.y / 16.0).floor() as i32)) {
+                    continue;
+                }
+                // The far tile drawn here: the frontier's tile over this place, at whichever level.
+                let level = (0..=self.max_level).find(|&level| {
+                    let size = (CELLS << level) as f64;
+                    self.frontier.contains(&TileKey { level, x: (at.x / size).floor() as i32, z: (at.y / size).floor() as i32 })
+                });
+                n += level.is_some_and(|l| l > 1) as u32;
+            }
+            let texels = seen.texels.max(1) as f32;
+            coarse = n as f32 / texels * 100.0;
+            hole = seen.holes as f32 / texels * 100.0;
+        }
+        l.samples.push([coarsest[0], coarsest[1], coarsest[2], coarse, hole]);
     }
 
     /// Every possible ground-mask lookup for this tile, including the neighbor across a wall,

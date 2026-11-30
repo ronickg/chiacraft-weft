@@ -225,3 +225,13 @@ fn feedback(@builtin(global_invocation_id) id: vec3<u32>) {
     }
     draws[id.x] = bitcast<u32>(depths[args.src + id.x]);
 }
+
+// chiacraft (lod-ab, testkit, 11-29): the same copy for the in-flight measure (`Occlusion::read_flight`,
+// `core:flight_measure`), apart from `feedback` so a build without it measures alike.
+@compute @workgroup_size(256)
+fn flight_copy(@builtin(global_invocation_id) id: vec3<u32>) {
+    if id.x >= args.size.x * args.size.y {
+        return;
+    }
+    draws[id.x] = bitcast<u32>(depths[args.src + id.x]);
+}
