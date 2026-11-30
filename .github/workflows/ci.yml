@@ -9,6 +9,8 @@ on:
   push:
     branches: [dev, main]
   pull_request:
+  # A branch's own run before it merges (ci-fix-1130: `gh workflow run CI --ref <branch>`).
+  workflow_dispatch:
 
 # A newer push waits for the run before it rather than stopping it, so every run gets to the end
 # and leaves its cache for the next.
