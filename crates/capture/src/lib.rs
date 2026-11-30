@@ -62,7 +62,7 @@ pub struct Settings {
     pub width: Option<u32>,
     /// Readback buffers in the renderer's ring; 0: as many as the writer needs.
     pub ring: u32,
-    /// The window's size now: ffmpeg is started for it before the clip begins.
+    /// The window's size now: ffmpeg is started for it while the first frames wait.
     pub size: (u32, u32),
     /// Memory for frames waiting for ffmpeg, in MB (256).
     pub buffer_mb: u32,
@@ -136,20 +136,14 @@ impl Recorder {
                 let frame = (s.size.0 as usize * s.size.1 as usize * 4).max(1);
                 let queue = (s.buffer_mb as usize * 1024 * 1024 / frame).clamp(4, 240);
                 let hint = s.size;
-                let (ready_tx, ready_rx) = sync_channel::<()>(1);
+                // The game never waits for ffmpeg: the encoder is chosen and ffmpeg started on
+                // the writer's thread while the first frames wait in the copy queue (waiting here
+                // was a 199 ms frame at every start, cp2 11-29).
                 threads.push(
                     std::thread::Builder::new()
                         .name("capture video".into())
-                        .spawn(move || video.run(rx, st, hint, queue, ready_tx))?,
+                        .spawn(move || video.run(rx, st, hint, queue))?,
                 );
-                // The encoder chosen and ffmpeg running before the clip's clock starts: their
-                // half second cost the first clip's start 27 frames (cp1, 11-29).
-                if ready_rx
-                    .recv_timeout(std::time::Duration::from_secs(10))
-                    .is_err()
-                {
-                    log::warn!("capture: ffmpeg not ready after 10 s; filming anyway");
-                }
                 // Two in flight on the GPU, two queued, one being copied, one spare.
                 (path, format!("mp4 via {}, {queue} frames queued at most", exe.display()), 6)
             }
@@ -383,6 +377,33 @@ fn works(exe: &Path, encoder: &str) -> bool {
     cmd.status().is_ok_and(|s| s.success())
 }
 
+/// The encoder for `codec` with this ffmpeg, and the software one to fall back on: looked up and
+/// test-run once per game (about 0.2 s), then remembered.
+fn choose_encoder(exe: &Path, codec: &str) -> (String, String) {
+    type Known = Vec<((PathBuf, String), (String, String))>;
+    static KNOWN: Mutex<Known> = Mutex::new(Vec::new());
+    let key = (exe.to_path_buf(), codec.to_string());
+    if let Some((_, v)) = KNOWN
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .iter()
+        .find(|(k, _)| *k == key)
+    {
+        return v.clone();
+    }
+    let (mut encoder, software) = pick_encoder(codec, &encoders(exe));
+    if encoder != software && !works(exe, &encoder) {
+        log::info!("capture: ffmpeg's {encoder} doesn't run here; {software} instead");
+        encoder = software.clone();
+    }
+    let v = (encoder, software);
+    KNOWN
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .push((key, v.clone()));
+    v
+}
+
 /// The encoder for `codec`: the GPU's where this ffmpeg has it, else software. The second is the
 /// software one to fall back on.
 fn pick_encoder(codec: &str, have: &[String]) -> (String, String) {
@@ -475,14 +496,14 @@ impl Video {
 
     /// Takes frames off the renderer's readback buffers into memory at once (a queue of up to
     /// `queue` frames), so ffmpeg starting its encoder or a slow moment of it costs no frame; the
-    /// writer runs on a thread of its own. `ready` is told once ffmpeg runs (started at `hint`, the
-    /// window's size, before the clip's clock starts).
-    fn run(self, rx: Receiver<(u64, FrameGrab)>, st: Arc<Stats>, hint: (u32, u32), queue: usize, ready: SyncSender<()>) {
+    /// writer runs on a thread of its own and starts ffmpeg at `hint`, the window's size, while
+    /// the first frames wait here.
+    fn run(self, rx: Receiver<(u64, FrameGrab)>, st: Arc<Stats>, hint: (u32, u32), queue: usize) {
         let (tx, wrx) = sync_channel::<Raw>(queue.max(2));
         let wst = st.clone();
         let writer = std::thread::Builder::new()
             .name("capture ffmpeg".into())
-            .spawn(move || self.write(wrx, &wst, hint, ready));
+            .spawn(move || self.write(wrx, &wst, hint));
         let Ok(writer) = writer else {
             st.failed.store(true, Ordering::Relaxed);
             return;
@@ -499,13 +520,8 @@ impl Video {
         let _ = writer.join();
     }
 
-    fn write(self, rx: Receiver<Raw>, st: &Stats, hint: (u32, u32), ready: SyncSender<()>) {
-        let have = encoders(&self.exe);
-        let (mut encoder, software) = pick_encoder(&self.codec, &have);
-        if encoder != software && !works(&self.exe, &encoder) {
-            log::info!("capture: ffmpeg's {encoder} doesn't run here; {software} instead");
-            encoder = software.clone();
-        }
+    fn write(self, rx: Receiver<Raw>, st: &Stats, hint: (u32, u32)) {
+        let (mut encoder, software) = choose_encoder(&self.exe, &self.codec);
         let mut ff: Option<(Child, ChildStdin)> = None;
         // The swapchain is blue first nearly everywhere; the first frame says for sure.
         let mut format = (hint.0, hint.1, true);
@@ -515,7 +531,6 @@ impl Video {
                 Err(e) => log::error!("capture: starting {}: {e}", self.exe.display()),
             }
         }
-        let _ = ready.send(());
         let mut last: Option<Raw> = None;
         let mut next = 0u64;
         while let Ok(f) = rx.recv() {
