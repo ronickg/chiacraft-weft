@@ -269,6 +269,11 @@ pub unsafe extern "C" fn client_state(c: *mut abi::ClientCtx, out: *mut abi::Cli
             if crate::client::lod::settled() {
                 flags |= cf::LOD_SETTLED;
             }
+            let (compiling, pack_ready) = r.shader_status();
+            s.shaders_compiling = compiling;
+            if pack_ready {
+                flags |= cf::PACK_READY;
+            }
             if let Some((_, ui)) = r.screens.last() {
                 if r.screen_frames >= 2 && !ui.dirty {
                     flags |= cf::SCREEN_READY;

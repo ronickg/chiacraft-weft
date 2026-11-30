@@ -1865,6 +1865,12 @@ impl WorldRenderer {
         (self.reload_pending.as_ref().is_some_and(|p| p.rt), self.rt_compiled)
     }
 
+    /// chiacraft: how many of this renderer's compiles go on behind the frames: the calm
+    /// variants, a switched setting's world shader, the traced shader's prewarm.
+    pub fn behind_jobs(&self) -> u32 {
+        self.calm_pending.iter().any(Option::is_some) as u32 + self.reload_pending.is_some() as u32 + self.prewarm.is_some() as u32
+    }
+
     /// chiacraft: whether a traced world shader compiles behind now (a switch, or the prewarm):
     /// blamed for a device in trouble meanwhile (`Running::warm_trouble`).
     pub fn traced_warming(&self) -> bool {
