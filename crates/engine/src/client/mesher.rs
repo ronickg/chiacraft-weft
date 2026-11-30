@@ -209,7 +209,7 @@ pub fn mesh_fast() -> Fast {
     static GROUP: OnceLock<Option<u32>> = OnceLock::new();
     let on = |id: &OnceLock<Option<u32>>, name| {
         id.get_or_init(|| crate::config::by_name(name))
-            .is_none_or(|id| crate::config::get(id) != 0.0)
+            .is_some_and(|id| crate::config::get(id) != 0.0)
     };
     Fast { light: on(&LIGHT, "core:mesh_light"), group: on(&GROUP, "core:mesh_group") }
 }
