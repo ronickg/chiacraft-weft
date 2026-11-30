@@ -947,6 +947,9 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
         number("core:lod_near_first", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
         // The cube disc drawn by far tiles until the cubes cover it (`client::lod` `hide_covered`), live.
         number("core:lod_hide_cover", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
+        // Near cubes made nearest the view's centre now first, and jobs for places left behind
+        // dropped on the way (`client::terrain` `left_behind`), live.
+        number("core:cube_queue_near", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
         number("core:allow_avatars", ck::BOOL, 1.0, 0.0, 1.0, 0.0).set(c::SCOPE, scope::WORLD),
         number("core:keep_inventory", ck::BOOL, 0.0, 0.0, 1.0, 0.0).set(c::SCOPE, scope::WORLD),
         rule("core:ship_thrust", ck::FLOAT, 7.0, 0.0, 64.0),

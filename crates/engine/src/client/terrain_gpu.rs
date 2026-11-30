@@ -256,6 +256,9 @@ pub struct GpuTerrain {
     pub far_lod_pipeline: Option<PipelineId>,
     rx: Receiver<Job>,
     queue: VecDeque<Job>,
+    /// chiacraft (lod-ab 11-29): the view the queue was last sorted for, and when the drops were logged.
+    sorted_for: (glam::IVec2, i32),
+    dropped_logged: std::time::Instant,
     /// Distant terrain tiles asked for (`lod::Lod`).
     pub lod_tx: Sender<super::lod::LodJob>,
     pub lod_shader: Option<u64>,
@@ -358,6 +361,8 @@ impl GpuTerrain {
             far_lod_pipeline,
             rx,
             queue: VecDeque::new(),
+            sorted_for: (glam::IVec2::ZERO, 0),
+            dropped_logged: std::time::Instant::now(),
             lod_tx,
             lod_shader,
             lod_rx,
@@ -500,8 +505,20 @@ impl GpuTerrain {
                         .collect();
                     drop(back);
                     crate::features::warm(content(), made[0].0.dim, made[0].0.seed, x, z);
+                    let near = super::terrain::cube_queue_near();
                     for (job, words) in made {
-                        crate::client_terrain().spawn(move || finish(job, unpack(&words)));
+                        // chiacraft (lod-ab 11-29): never finished for a place left behind.
+                        if near && super::terrain::left_behind(job.pos) {
+                            super::terrain::drop_job(&job.done, job.epoch, job.pos, 1);
+                            continue;
+                        }
+                        crate::client_terrain().spawn(move || {
+                            if near && super::terrain::left_behind(job.pos) {
+                                super::terrain::drop_job(&job.done, job.epoch, job.pos, 2);
+                                return;
+                            }
+                            finish(job, unpack(&words))
+                        });
                     }
                 });
             }
@@ -514,6 +531,35 @@ impl GpuTerrain {
         }
         let Some(next) = (0..2).find(|&k| s.reading[k].is_none()) else { return };
         self.queue.extend(self.rx.try_iter());
+        // chiacraft (lod-ab 11-29, fast flight): when the view moved, what it left goes and the rest
+        // is made nearest the centre now first (each column still top down); upstream's FIFO kept
+        // seconds of jobs for places behind ahead of the new place's nearest cubes.
+        if super::terrain::cube_queue_near() {
+            let view = super::terrain::cube_view();
+            if view != self.sorted_for && view.1 > 0 {
+                self.sorted_for = view;
+                self.queue.retain(|j| {
+                    let gone = super::terrain::left_behind(j.pos);
+                    if gone {
+                        super::terrain::drop_job(&j.done, j.epoch, j.pos, 0);
+                    }
+                    !gone
+                });
+                let c = view.0;
+                self.queue
+                    .make_contiguous()
+                    .sort_by_cached_key(|j| ((glam::IVec2::new(j.pos.x, j.pos.z) - c).length_squared(), std::cmp::Reverse(j.pos.y)));
+            }
+            if self.dropped_logged.elapsed().as_secs() >= 10 {
+                self.dropped_logged = std::time::Instant::now();
+                let d = &super::terrain::CUBES_DROPPED;
+                let n = |i: usize| d[i].swap(0, Ordering::Relaxed);
+                let (a, b, c) = (n(0), n(1), n(2));
+                if a + b + c > 0 || !self.queue.is_empty() {
+                    log::info!("cube jobs dropped out of view: {a} queued, {b} unpacked, {c} before finishing; {} queued now", self.queue.len());
+                }
+            }
+        }
         let Some(first) = self.queue.front() else { return };
         let key = (first.dim, first.seed);
         if self.desc.as_ref().is_none_or(|d| d.0 != key) {

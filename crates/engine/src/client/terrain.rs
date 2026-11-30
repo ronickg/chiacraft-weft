@@ -329,6 +329,40 @@ impl CubeMap for Map<'_> {
 /// A generated cube: the round it was asked in (`Terrain::epoch`), where, what.
 pub type Made = (u64, IVec3, Cube);
 
+/// chiacraft (lod-ab 11-29, fast flight): the terrain thread's view (centre x, z and radius in
+/// cubes, radius 0 for none), read by the GPU queue and the finishing workers to work nearest the
+/// current centre first and to drop jobs for places left behind (`core:cube_queue_near`).
+static CUBE_VIEW: [std::sync::atomic::AtomicI32; 3] =
+    [std::sync::atomic::AtomicI32::new(0), std::sync::atomic::AtomicI32::new(0), std::sync::atomic::AtomicI32::new(0)];
+/// Set in a `Made`'s round: the job was dropped, nothing made (the terrain thread may ask again).
+pub const DROPPED: u64 = 1 << 63;
+/// Cube jobs dropped out of view: in the GPU queue, at unpacking, before finishing.
+pub static CUBES_DROPPED: [AtomicU64; 3] = [AtomicU64::new(0), AtomicU64::new(0), AtomicU64::new(0)];
+
+/// `core:cube_queue_near` (on; off is upstream's FIFO with no dropping).
+pub fn cube_queue_near() -> bool {
+    crate::config::by_name("core:cube_queue_near").is_none_or(|id| crate::config::get(id) != 0.0)
+}
+
+/// The view's centre column and radius now (radius 0: none).
+pub fn cube_view() -> (IVec2, i32) {
+    let v = &CUBE_VIEW;
+    (IVec2::new(v[0].load(Ordering::Relaxed), v[1].load(Ordering::Relaxed)), v[2].load(Ordering::Relaxed))
+}
+
+/// Whether a job at `pos` is for a column more than two cubes past the view now (as `set_view`
+/// unloads them).
+pub fn left_behind(pos: IVec3) -> bool {
+    let (center, radius) = cube_view();
+    radius > 0 && (IVec2::new(pos.x, pos.z) - center).length_squared() > (radius + 2) * (radius + 2)
+}
+
+/// Tells the terrain thread a job was dropped (`stage`: 0 queue, 1 unpacking, 2 finishing).
+pub fn drop_job(done: &Sender<Made>, epoch: u64, pos: IVec3, stage: usize) {
+    CUBES_DROPPED[stage].fetch_add(1, Ordering::Relaxed);
+    let _ = done.send((epoch | DROPPED, pos, Cube::uniform(0, 0)));
+}
+
 struct Terrain {
     dim: u32,
     seed: u64,
@@ -656,6 +690,9 @@ impl Terrain {
             }
         }
         self.saved.retain(|&p| keep.column(p));
+        for (v, x) in CUBE_VIEW.iter().zip([center.x, center.z, radius]) {
+            v.store(x, Ordering::Relaxed);
+        }
         let near = |col: &IVec2| (*col - IVec2::new(center.x, center.z)).length_squared() <= radius * radius;
         self.done.retain(near);
         self.ground_done.retain(near);
@@ -904,6 +941,16 @@ impl Terrain {
     }
 
     fn made(&mut self, (epoch, pos, mut cube): Made) {
+        // chiacraft (lod-ab 11-29): dropped on the way (`drop_job`): asked again if still wanted.
+        if epoch & DROPPED != 0 {
+            if epoch & !DROPPED == self.epoch && self.generating.remove(&pos) {
+                let col = IVec2::new(pos.x, pos.z);
+                if self.done.remove(&col) | self.ground_done.remove(&col) {
+                    (self.cursor, self.rest_cursor) = (0, 0);
+                }
+            }
+            return;
+        }
         if epoch != self.epoch || !self.generating.remove(&pos) {
             return;
         }
