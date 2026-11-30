@@ -128,6 +128,88 @@ impl TileKey {
 /// many blocks of the camera through its steps (asked, columns, cache, GPU queue, dispatch, made,
 /// meshed, uploaded) with the time since it was asked and its distance to the camera now, to see where
 /// the time goes for the nearest tiles after a fast flight stops. Off (one check) without the variable.
+/// chiacraft (lod-ab 11-29, fast flight N1): where the camera will be. A smoothed velocity gives a
+/// lead point `core:load_ahead_ms` ahead (0: none); the loading queues (far tiles asked and uploaded,
+/// GPU cubes and tiles, cubes finished) score work by its distance to the stretch from the camera to
+/// that point, so terrain the flight is heading into is in flight before it gets there, and at a
+/// stop (no velocity) it is plain nearest first. Cesium, Battlefield 3 and Luanti look ahead too.
+pub mod ahead {
+    use std::sync::Mutex;
+    use std::time::Instant;
+
+    use glam::{DVec2, DVec3};
+
+    struct State {
+        at: Option<(Instant, DVec3)>,
+        velocity: DVec3,
+        lead: DVec2,
+        cam: DVec2,
+    }
+
+    static STATE: Mutex<State> = Mutex::new(State { at: None, velocity: DVec3::ZERO, lead: DVec2::ZERO, cam: DVec2::ZERO });
+
+    fn lead_secs() -> f64 {
+        crate::config::by_name("core:load_ahead_ms").map_or(400.0, crate::config::get) / 1000.0
+    }
+
+    /// Once a frame, from the render thread.
+    pub fn update(cam: DVec3) {
+        let now = Instant::now();
+        let mut s = STATE.lock().unwrap();
+        if let Some((t, p)) = s.at {
+            let dt = (now - t).as_secs_f64();
+            let step = cam - p;
+            // A teleport or a long stall says nothing of the flight.
+            if step.length() > 512.0 || dt > 0.5 {
+                s.velocity = DVec3::ZERO;
+            } else if dt > 0.0 {
+                // About a quarter second of smoothing at 60-240 fps.
+                let k = (dt / 0.25).min(1.0);
+                s.velocity = s.velocity.lerp(step / dt, k);
+            }
+        }
+        s.at = Some((now, cam));
+        let lead = (s.velocity * lead_secs()).clamp_length_max(512.0);
+        s.cam = DVec2::new(cam.x, cam.z);
+        s.lead = s.cam + DVec2::new(lead.x, lead.z);
+    }
+
+    /// The camera and the lead point (x, z), the same when standing or with `core:load_ahead_ms` 0.
+    pub fn points() -> (DVec2, DVec2) {
+        let s = STATE.lock().unwrap();
+        (s.cam, s.lead)
+    }
+
+    /// Distance from `p` to the stretch from `a` to `b`.
+    pub fn to_stretch(p: DVec2, (a, b): (DVec2, DVec2)) -> f64 {
+        let ab = b - a;
+        let t = if ab.length_squared() > 1e-9 { ((p - a).dot(ab) / ab.length_squared()).clamp(0.0, 1.0) } else { 0.0 };
+        p.distance(a + ab * t)
+    }
+
+    /// The horizontal speed now, blocks a second (for logs).
+    pub fn speed() -> f64 {
+        let v = STATE.lock().unwrap().velocity;
+        DVec2::new(v.x, v.z).length()
+    }
+}
+
+/// A tile's nearest distance to the stretch from the camera to the lead point (`ahead`): the
+/// least of its distances to both ends and the middle.
+fn ahead_distance(key: TileKey, (a, b): (glam::DVec2, glam::DVec2)) -> f64 {
+    key.distance(a).0.min(key.distance(b).0).min(key.distance((a + b) * 0.5).0)
+}
+
+/// `ahead_distance` in whole blocks, for the GPU queue's sort.
+pub(super) fn ahead_score(key: TileKey, stretch: (glam::DVec2, glam::DVec2)) -> i64 {
+    ahead_distance(key, stretch) as i64
+}
+
+/// `core:lod_near_first`, for the GPU queue.
+pub(super) fn near_first_on() -> bool {
+    near_first()
+}
+
 pub(super) mod trace {
     use std::sync::{Mutex, OnceLock};
     use std::time::Instant;
@@ -2016,6 +2098,7 @@ impl Lod {
         animate: bool,
     ) {
         let cam = camera.pos;
+        ahead::update(cam);
         let c = content();
         let dim = world.dim;
         let reach = Self::distance();
@@ -2163,6 +2246,7 @@ impl Lod {
                 let frontier = &self.frontier;
                 let p = glam::DVec2::new(cam.x, cam.z);
                 let near_first = near_first();
+                let stretch = (p, ahead::points().1);
                 let rank = |r: &TileResult| {
                     let key = match r {
                         Ok(BuiltTile::Meshed(m)) => m.key,
@@ -2170,7 +2254,7 @@ impl Lod {
                         Err(key) => *key,
                     };
                     let shown = frontier.contains(&key) || wanted.contains(&key);
-                    let near = key.distance(p).0;
+                    let near = ahead_distance(key, stretch);
                     // Sorted descending: popped from the end, the most needed last. Near first, the
                     // coarser first only among tiles as near (as `pick` asks them).
                     let (a, b) = if near_first { (near as i64, -(key.level as i64)) } else { (-(key.level as i64), near as i64) };
@@ -2985,8 +3069,11 @@ impl Lod {
             }
         }
         let near_first = near_first();
+        // chiacraft (N1): nearest the stretch to where the camera will be (`ahead`).
+        let (_, lead) = ahead::points();
+        let stretch = (p, lead);
         self.wanted.sort_by_cached_key(|key| {
-            let distance = key.distance(p).0.to_bits();
+            let distance = if near_first { ahead_distance(*key, stretch) } else { key.distance(p).0 }.to_bits();
             let cached_leaf = self.cached_heights.contains_key(key)
                 && needed.contains(key)
                 && (key.level == 0 || !key.children().iter().any(|k| needed.contains(k)));
