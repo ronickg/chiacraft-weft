@@ -1157,8 +1157,9 @@ pub struct OcclusionView {
     pub levels: u32,
     /// Whether there is a last frame to go by.
     pub hiz: u32,
-    /// chiacraft: `OCCLUSION_TIGHT` and `OCCLUSION_FINER` (`core:tight_cull`, `core:hiz_finer`),
-    /// then unused.
+    /// chiacraft: x `OCCLUSION_TIGHT` and `OCCLUSION_FINER` (`core:tight_cull`, `core:hiz_finer`); y (lod-ab,
+    /// 11-29) where the cubes end, blocks across from the camera, in its low 16 bits and the band before
+    /// it they fade over from bit 16 (`occlusion.wgsl` `cull`; 0: no fade).
     pub pad: [u32; 2],
 }
 
@@ -1179,7 +1180,7 @@ pub fn pack_corner(b: &[i8]) -> u32 {
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
 pub struct CubeEntry {
     pub cube: [i32; 3],
-    /// `page * 8 + kind * 4 + layer` (`mesher::LAYERS`, not 2: translucent ones aren't here),
+    /// `page * 16 + kind * 4 + layer` (chiacraft: + 8 for its fading twin, `world_render::FADING`) (`mesher::LAYERS`, not 2: translucent ones aren't here),
     /// `u32::MAX` for a free place.
     pub bucket: u32,
     pub start: u32,

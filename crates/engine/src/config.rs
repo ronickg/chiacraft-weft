@@ -962,6 +962,41 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
         // The ground's height about the camera for packs (`client::ground_map`; chiacraft's mist
         // banks turn it on with them), live.
         number("core:ground_map", ck::BOOL, 0.0, 0.0, 1.0, 0.0),
+        // chiacraft (lod-ab 11-29, fast flight; no page, for A/B runs): far tiles asked nearest first,
+        // and tiles not made yet split on the height envelope (`client::lod`), live.
+        number("core:lod_near_first", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
+        // The cube disc drawn by far tiles until the cubes cover it (`client::lod` `hide_covered`), live.
+        number("core:lod_hide_cover", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
+        // Near cubes made nearest the view's centre now first, and jobs for places left behind
+        // dropped on the way (`client::terrain` `left_behind`), live.
+        number("core:cube_queue_near", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
+        // How far ahead (ms of the flight) the loading queues look (`client::lod::ahead`; 0: none), live.
+        number("core:load_ahead_ms", ck::INT, 400.0, 0.0, 1000.0, 50.0),
+        // How long a far tile fades into its finer or coarser level, and far tiles thin out over
+        // a column the cubes just took (`client::lod` `fade_len`; 0: switched at once), live.
+        number("core:lod_fade_ms", ck::INT, 250.0, 0.0, 1000.0, 50.0),
+        // Those fades' dither moving each frame (`Scene::taa_frame` w), so the temporal blend
+        // averages it into a cross-fade; off, a fixed 4x4 pattern as before, live.
+        number("core:lod_fade_moving", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
+        // chiacraft (lod-ab, 11-29): blocks over which the cubes dither into far tiles before where
+        // they end (`client::world_render::fade_band`; 0: they end on a line), live.
+        number("core:cube_fade_band", ck::INT, 32.0, 0.0, 96.0, 8.0),
+        // chiacraft (lod-ab, 11-29): a merged-cell far tile come into the cubes' reach stays until its
+        // remake lands, unless the cubes show all its ground (`client::lod::keep_crossing`), live.
+        number("core:lod_keep_crossing", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
+        // chiacraft (lod-ab, 11-29): how long a cube just meshed skips the GPU cull's test against the
+        // last frame's depth (`client::world_render::fresh_for`; 0: tested at once), live.
+        number("core:cube_fresh_ms", ck::INT, 500.0, 0.0, 2000.0, 100.0),
+        // How long a made near cube waits for a neighbour still to come before it is shown without
+        // it, the neighbour's side drawn as open for now (`client::terrain` `release_held`; 0: waits
+        // until it comes), live.
+        number("core:cube_hold_ms", ck::INT, 250.0, 0.0, 2000.0, 50.0),
+        // Far tiles over what the screen showed a few frames ago asked first (a small read-back of
+        // the depth pyramid, `client::world_render::Occlusion::read_feedback`), live.
+        number("core:lod_feedback", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
+        // chiacraft (lod-ab, testkit only, no page): the leg a script measures in flight (`client::lod::flight`;
+        // 0: none), live.
+        number("core:flight_measure", ck::INT, 0.0, 0.0, 99.0, 1.0),
         number("core:allow_avatars", ck::BOOL, 1.0, 0.0, 1.0, 0.0).set(c::SCOPE, scope::WORLD),
         number("core:keep_inventory", ck::BOOL, 0.0, 0.0, 1.0, 0.0).set(c::SCOPE, scope::WORLD),
         rule("core:ship_thrust", ck::FLOAT, 7.0, 0.0, 64.0),

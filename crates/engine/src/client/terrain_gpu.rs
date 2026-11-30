@@ -261,6 +261,9 @@ pub struct GpuTerrain {
     pub far_lod_pipeline: Option<PipelineId>,
     rx: Receiver<Job>,
     queue: VecDeque<Job>,
+    /// chiacraft (lod-ab 11-29): the view the queue was last sorted for, and when the drops were logged.
+    sorted_for: (glam::IVec2, i32),
+    dropped_logged: std::time::Instant,
     /// Distant terrain tiles asked for (`lod::Lod`).
     pub lod_tx: Sender<super::lod::LodJob>,
     pub lod_shader: Option<u64>,
@@ -384,6 +387,8 @@ impl GpuTerrain {
             far_lod_pipeline,
             rx,
             queue: VecDeque::new(),
+            sorted_for: (glam::IVec2::ZERO, 0),
+            dropped_logged: std::time::Instant::now(),
             lod_tx,
             lod_shader,
             lod_rx,
@@ -443,7 +448,18 @@ impl GpuTerrain {
                 super::lod::made(job, words[i * LOD_WORDS_PER_TILE..(i + 1) * LOD_WORDS_PER_TILE].to_vec());
             }
         }
+        let before = self.lod_queue.len();
         self.lod_queue.extend(self.lod_rx.try_iter());
+        // chiacraft (lod-ab fast flight, 11-29): a tile no longer wanted goes back unmade.
+        self.lod_queue.retain(|j| j.still_wanted());
+        // chiacraft (lod-ab 11-29, N1): far tiles to the GPU nearest the stretch to where the camera
+        // will be (`lod::ahead`), not in asking order; at most a few hundred, sorted when new ones came.
+        if self.lod_queue.len() > 1 && self.lod_queue.len() != before && super::lod::near_first_on() {
+            let stretch = super::lod::ahead::points();
+            self.lod_queue
+                .make_contiguous()
+                .sort_by_cached_key(|j| (j.description().0, super::lod::ahead_score(j.key, stretch)));
+        }
         let Some(first) = self.lod_queue.front() else { return };
         let key = first.description().0;
         let mut batch = Vec::new();
@@ -454,6 +470,12 @@ impl GpuTerrain {
                 .is_some_and(|j| j.description().0 == key)
         {
             batch.push(self.lod_queue.pop_front().unwrap());
+        }
+        // chiacraft (lod-ab 11-29): the trace's dispatch step, with the queue left behind it.
+        if super::lod::trace::on() {
+            for j in &batch {
+                super::lod::trace::step(j.key, "gpu-dispatch", self.lod_queue.len(), false);
+            }
         }
         // chiacraft: each tile's job carries its CPU-made features' heights (`tile_custom`).
         let custom = batch[0].custom_count();
@@ -532,8 +554,32 @@ impl GpuTerrain {
                         .collect();
                     drop(back);
                     crate::features::warm(content(), made[0].0.dim, made[0].0.seed, x, z);
+                    let near = super::terrain::cube_queue_near();
                     for (job, words) in made {
-                        crate::client_terrain().spawn(move || finish(job, unpack(&words)));
+                        // chiacraft (lod-ab 11-29): never finished for a place left behind.
+                        if near && super::terrain::left_behind(job.pos) {
+                            super::terrain::drop_job(&job.done, job.epoch, job.pos, 1);
+                            continue;
+                        }
+                        if !near {
+                            crate::client_terrain().spawn(move || finish(job, unpack(&words)));
+                            continue;
+                        }
+                        // N1: each task the pool runs takes the best cube waiting, not its own: the
+                        // pool has no priorities, so the order lives in `FINISHING`.
+                        let score = cube_score(job.pos, super::lod::ahead::points());
+                        FINISHING
+                            .lock()
+                            .unwrap()
+                            .push(Finishing { score, seq: FINISH_SEQ.fetch_add(1, Ordering::Relaxed), job, words });
+                        crate::client_terrain().spawn(|| {
+                            let Some(Finishing { job, words, .. }) = FINISHING.lock().unwrap().pop() else { return };
+                            if super::terrain::left_behind(job.pos) {
+                                super::terrain::drop_job(&job.done, job.epoch, job.pos, 2);
+                                return;
+                            }
+                            finish(job, unpack(&words))
+                        });
                     }
                 });
             }
@@ -546,6 +592,40 @@ impl GpuTerrain {
         }
         let Some(next) = (0..2).find(|&k| s.reading[k].is_none()) else { return };
         self.queue.extend(self.rx.try_iter());
+        // chiacraft (lod-ab 11-29, fast flight): when the view moved, what it left goes and the rest
+        // is made nearest the centre now first (each column still top down); upstream's FIFO kept
+        // seconds of jobs for places behind ahead of the new place's nearest cubes.
+        if super::terrain::cube_queue_near() {
+            let view = super::terrain::cube_view();
+            if view != self.sorted_for && view.1 > 0 {
+                self.sorted_for = view;
+                self.queue.retain(|j| {
+                    let gone = super::terrain::left_behind(j.pos);
+                    if gone {
+                        super::terrain::drop_job(&j.done, j.epoch, j.pos, 0);
+                    }
+                    !gone
+                });
+                // N1: nearest the stretch from the camera to where it will be (`lod::ahead`).
+                let stretch = super::lod::ahead::points();
+                self.queue
+                    .make_contiguous()
+                    .sort_by_cached_key(|j| (cube_score(j.pos, stretch), std::cmp::Reverse(j.pos.y)));
+            }
+            if self.dropped_logged.elapsed().as_secs() >= 10 {
+                self.dropped_logged = std::time::Instant::now();
+                let d = &super::terrain::CUBES_DROPPED;
+                let n = |i: usize| d[i].swap(0, Ordering::Relaxed);
+                let (a, b, c) = (n(0), n(1), n(2));
+                let early = super::terrain::CUBES_RELEASED.swap(0, Ordering::Relaxed);
+                if a + b + c + early > 0 || !self.queue.is_empty() {
+                    log::info!(
+                        "cube jobs dropped out of view: {a} queued, {b} unpacked, {c} before finishing; {} queued now; {early} cubes shown before a neighbour (core:cube_hold_ms)",
+                        self.queue.len()
+                    );
+                }
+            }
+        }
         let Some(first) = self.queue.front() else { return };
         let key = (first.dim, first.seed);
         if self.desc.as_ref().is_none_or(|d| d.0 != key) {
@@ -703,6 +783,42 @@ fn unpack(w: &[u32]) -> Unpacked {
     });
     (blocks, biomes, cols)
 }
+
+/// chiacraft (lod-ab 11-29, N1): a cube's place in the queues, its column's distance (blocks) to the
+/// stretch from the camera to where it will be (`lod::ahead`).
+fn cube_score(pos: IVec3, stretch: (glam::DVec2, glam::DVec2)) -> i64 {
+    let p = glam::DVec2::new(pos.x as f64 * 16.0 + 8.0, pos.z as f64 * 16.0 + 8.0);
+    super::lod::ahead::to_stretch(p, stretch) as i64
+}
+
+/// Cubes back from the GPU waiting to be finished, best (lowest score, then oldest) first.
+struct Finishing {
+    score: i64,
+    seq: u64,
+    job: Job,
+    words: Vec<u32>,
+}
+
+impl PartialEq for Finishing {
+    fn eq(&self, o: &Self) -> bool {
+        (self.score, self.seq) == (o.score, o.seq)
+    }
+}
+impl Eq for Finishing {}
+impl PartialOrd for Finishing {
+    fn partial_cmp(&self, o: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(o))
+    }
+}
+impl Ord for Finishing {
+    // A max-heap: the lowest score, then the lowest number, is the greatest.
+    fn cmp(&self, o: &Self) -> std::cmp::Ordering {
+        (o.score, o.seq).cmp(&(self.score, self.seq))
+    }
+}
+
+static FINISHING: std::sync::Mutex<std::collections::BinaryHeap<Finishing>> = std::sync::Mutex::new(std::collections::BinaryHeap::new());
+static FINISH_SEQ: AtomicU64 = AtomicU64::new(0);
 
 fn finish(job: Job, (blocks, biomes, cols): Unpacked) {
     let t = std::time::Instant::now();

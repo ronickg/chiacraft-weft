@@ -180,16 +180,27 @@ fn put_draw(bucket: u32, rel: vec3<i32>, start: u32, quads: u32) {
 }
 
 const EMPTY: u32 = 4294967295u;
+// chiacraft (lod-ab, 11-29): a place put lately (`CubeTable::fresh`): not tested against the last
+// frame's depth, which where cubes just took over from distant terrain is the far tile's, often over
+// the blocks (the sky showed through for a frame: the "blue flash").
+const FRESH: u32 = 1073741824u;
+// chiacraft (lod-ab, 11-29): a bucket's fading twin (`world_render::FADING`): cubes in the band before
+// where they end (`view.pad.y`: that end, blocks across from the camera, its low 16 bits, and the band
+// from bit 16) draw there, with
+// the pipelines that dither them into distant terrain; past the end they are distant terrain's.
+const FADING: u32 = 8u;
 
 @compute @workgroup_size(256)
 fn cull(@builtin(global_invocation_id) id: vec3<u32>) {
     if id.x >= args.count {
         return;
     }
-    let e = table[id.x];
+    var e = table[id.x];
     if e.bucket == EMPTY {
         return;
     }
+    let fresh = (e.bucket & FRESH) != 0u;
+    e.bucket = e.bucket & ~FRESH;
     let rel = e.cube - view.cam_cube.xyz;
     let corner0 = vec3<f32>(rel) * 16.0 - view.cam_frac.xyz;
     // chiacraft: the box its records take (`OCCLUSION_TIGHT`), else the whole cube.
@@ -207,8 +218,20 @@ fn cull(@builtin(global_invocation_id) id: vec3<u32>) {
             return;
         }
     }
-    if hidden(lo, hi) {
+    if !fresh && hidden(lo, hi) {
         return;
+    }
+    if view.pad.y != 0u {
+        let end = f32(view.pad.y & 65535u);
+        // The whole cube's columns (`corner0`), not the tight box: the band goes by columns.
+        let near = length(clamp(vec2<f32>(0.0), corner0.xz, corner0.xz + vec2<f32>(16.0)));
+        let far = length(max(abs(corner0.xz), abs(corner0.xz + vec2<f32>(16.0))));
+        if near > end {
+            return;
+        }
+        if far > end - f32(view.pad.y >> 16u) {
+            e.bucket = e.bucket | FADING;
+        }
     }
     if (e.bucket & 4u) != 0u {
         put_draw(e.bucket, rel, e.start, e.counts[0]);
@@ -241,4 +264,25 @@ fn cull(@builtin(global_invocation_id) id: vec3<u32>) {
         put_draw(e.bucket, rel, at, run);
     }
     atomicAdd(&faces_drawn.count, total);
+}
+
+// chiacraft (lod-ab N4, 11-29): what the screen shows, for distant terrain's requests: a level of the
+// pyramid (`args.size` its size, `args.src` where it starts in `depths`) copied into `draws`, a buffer
+// the CPU reads back (`Occlusion::feedback`).
+@compute @workgroup_size(256)
+fn feedback(@builtin(global_invocation_id) id: vec3<u32>) {
+    if id.x >= args.size.x * args.size.y {
+        return;
+    }
+    draws[id.x] = bitcast<u32>(depths[args.src + id.x]);
+}
+
+// chiacraft (lod-ab, testkit, 11-29): the same copy for the in-flight measure (`Occlusion::read_flight`,
+// `core:flight_measure`), apart from `feedback` so a build without it measures alike.
+@compute @workgroup_size(256)
+fn flight_copy(@builtin(global_invocation_id) id: vec3<u32>) {
+    if id.x >= args.size.x * args.size.y {
+        return;
+    }
+    draws[id.x] = bitcast<u32>(depths[args.src + id.x]);
 }
