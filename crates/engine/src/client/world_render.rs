@@ -387,6 +387,8 @@ struct PendingReload {
     slots: crate::shaders::Slots,
     calm: [Option<Shader>; 2],
     rt: bool,
+    /// chiacraft: with the path tracer (`core:path_traced`).
+    pt: bool,
     ground: bool,
     ticket: u64,
     started: std::time::Instant,
@@ -565,6 +567,9 @@ pub struct WorldRenderer {
     /// The path tracer's pipelines: the trace, the composite, the radiance cache's resolve, the
     /// finish after a denoiser (`pt_finish`).
     pt_pipes: Option<[PipelineId; 4]>,
+    /// chiacraft: the traced world shader in use was made with the path tracer (`core:path_traced`
+    /// on then): `set_rt` asks for a reload when the setting changes.
+    pt_compiled: bool,
     pt_out: Vec<(BufferId, u32)>,
     /// The radiance cache (`pathtrace.wgsl`'s `pt_cache`, `gpu_layout::PT_CACHE` cells), made zeroed
     /// with the first traced frame.
@@ -692,7 +697,7 @@ impl WorldRenderer {
             .map_err(|e| e.0)
             .and_then(|(s, slots)| {
                 calm = Self::calm_shaders(assets);
-                let pt = rt_compiled.then(|| rt::pt_shader(assets)).flatten();
+                let pt = (rt_compiled && rt::pt_setting()).then(|| rt::pt_shader(assets)).flatten();
                 Self::warm(gpu, &[&s], Some(&s), rt_compiled, pt.as_ref(), Vec::new(), false);
                 Ok((Self::pipelines(gpu, &s)?, s, slots))
             });
@@ -822,12 +827,13 @@ impl WorldRenderer {
             rt_wanted: rt_expand.is_some() && rt::rt_setting(),
             rt_pack,
             rt_modes: (false, false),
-            pt_pipes: if rt_compiled {
+            pt_pipes: if rt_compiled && rt::pt_setting() {
                 wait_compiled(gpu);
                 rt::pt_pipelines(gpu, assets)
             } else {
                 None
             },
+            pt_compiled: rt_compiled && rt::pt_setting(),
             pt_out: Vec::new(),
             pt_cache: None,
             pt_cache_gen: 0,
@@ -1083,7 +1089,7 @@ impl WorldRenderer {
                 return None;
             }
         };
-        let pt = rt.then(|| rt::pt_shader(assets)).flatten();
+        let pt = (rt && rt::pt_setting()).then(|| rt::pt_shader(assets)).flatten();
         // chiacraft: with it, what the other renderers make from the same pack at the reload
         // (models, particles, weather, the sky and its passes): a held pack's swap made them one
         // at a time on the main thread, 27 s on an M3 Max and ~51 s on the 5090 cold (11-29).
@@ -1928,13 +1934,17 @@ impl WorldRenderer {
         // before). Leaving the switch out too looped: each frame asked again and got the plain
         // shader (RTX parity d135, 11-29: 227 reloads in 213 s, the memory churning).
         let rt = self.rt_wanted && self.rt.is_some() && self.rt_pack && (behind || switch || self.rt_compiled);
+        // chiacraft: the path tracer only with `core:path_traced` on (the Ultra + RTX preset turns it
+        // on): with RT shadows alone its `cs_trace` (~5 GB of driver memory) and radiance cache
+        // compiled for nothing (3060 laptop, 11-29).
+        let pt = rt && rt::pt_setting();
         let ground = crate::settings::ground_map();
         // Already compiling for the same: `rt_switch` asks each frame until it is in.
         if behind
             && self
                 .reload_pending
                 .as_ref()
-                .is_some_and(|p| (p.rt, p.ground) == (rt, ground))
+                .is_some_and(|p| (p.rt, p.pt, p.ground) == (rt, pt, ground))
         {
             return;
         }
@@ -1966,7 +1976,7 @@ impl WorldRenderer {
             self.calm_pending = [None, None];
         }
         let calm = Self::calm_shaders(assets);
-        let pt = rt.then(|| rt::pt_shader(assets)).flatten();
+        let pt_shader = pt.then(|| rt::pt_shader(assets)).flatten();
         log::info!(
             "world shader composed in {compose_ms:.0} ms, calm and traced ones {:.0} ms",
             started.elapsed().as_secs_f32() * 1000.0 - compose_ms
@@ -1974,11 +1984,11 @@ impl WorldRenderer {
         let ticket = if self.skip_warm && !behind && !rt {
             0
         } else {
-            Self::warm(gpu, &[&shader], Some(&shader), rt, pt.as_ref(), Vec::new(), behind)
+            Self::warm(gpu, &[&shader], Some(&shader), rt, pt_shader.as_ref(), Vec::new(), behind)
         };
-        let p = PendingReload { shader, slots, calm, rt, ground, ticket, started };
+        let p = PendingReload { shader, slots, calm, rt, pt, ground, ticket, started };
         if behind {
-            log::info!("world shader compiling behind (traced {rt}, ground map {ground}), the one in use drawing meanwhile");
+            log::info!("world shader compiling behind (traced {rt}, path traced {pt}, ground map {ground}), the one in use drawing meanwhile");
             self.reload_pending = Some(p);
         } else {
             self.reload_pending = None;
@@ -2007,7 +2017,7 @@ impl WorldRenderer {
     }
 
     fn finish_reload_now(&mut self, gpu: &mut dyn Backend, textures: &GameTextures, assets: &crate::assets::Assets, p: PendingReload) {
-        let PendingReload { shader, slots, mut calm, rt, started, .. } = p;
+        let PendingReload { shader, slots, mut calm, rt, pt, started, .. } = p;
         match Self::pipelines(gpu, &shader) {
             Ok((f, q, l)) => {
                 self.drop_calm(gpu);
@@ -2032,8 +2042,11 @@ impl WorldRenderer {
                 for p in self.pre_pipes.take().into_iter().flatten() {
                     gpu.destroy_pipeline(p);
                 }
+                self.pt_compiled = rt && pt;
                 if rt {
-                    self.pt_pipes = rt::pt_pipelines(gpu, assets);
+                    if pt {
+                        self.pt_pipes = rt::pt_pipelines(gpu, assets);
+                    }
                     // chiacraft: the shader just made the pipelines from (composing it again
                     // gives the same; each compose of a pack's world shader is a big naga parse).
                     self.gb_pipes = rt::gb_pipelines(gpu, &shader);
