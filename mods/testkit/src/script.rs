@@ -1038,7 +1038,8 @@ async fn run_lines(t: T, src: String) -> R {
                 if rest.split_whitespace().any(|w| w == "stop") {
                     let cubes = t.state().cubes;
                     crate::runner::STOP_WATCH.with(|w| {
-                        *w.borrow_mut() = Some(crate::runner::StopWatch { from: std::time::Instant::now(), far: None, cubes, last_change: 0.0 })
+                        *w.borrow_mut() =
+                            Some(crate::runner::StopWatch { from: std::time::Instant::now(), far: None, cubes, last_change: 0.0 })
                     });
                 }
             }
