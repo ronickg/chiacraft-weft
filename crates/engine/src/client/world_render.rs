@@ -697,7 +697,9 @@ impl WorldRenderer {
             .map_err(|e| e.0)
             .and_then(|(s, slots)| {
                 calm = Self::calm_shaders(assets);
-                let pt = (rt_compiled && rt::pt_setting()).then(|| rt::pt_shader(assets)).flatten();
+                let pt = (rt_compiled && rt::pt_setting())
+                    .then(|| rt::pt_shader(assets))
+                    .flatten();
                 Self::warm(gpu, &[&s], Some(&s), rt_compiled, pt.as_ref(), Vec::new(), false);
                 Ok((Self::pipelines(gpu, &s)?, s, slots))
             });
@@ -1089,7 +1091,9 @@ impl WorldRenderer {
                 return None;
             }
         };
-        let pt = (rt && rt::pt_setting()).then(|| rt::pt_shader(assets)).flatten();
+        let pt = (rt && rt::pt_setting())
+            .then(|| rt::pt_shader(assets))
+            .flatten();
         // chiacraft: with it, what the other renderers make from the same pack at the reload
         // (models, particles, weather, the sky and its passes): a held pack's swap made them one
         // at a time on the main thread, 27 s on an M3 Max and ~51 s on the 5090 cold (11-29).
@@ -1993,7 +1997,9 @@ impl WorldRenderer {
         };
         let p = PendingReload { shader, slots, calm, rt, pt, ground, ticket, started };
         if behind {
-            log::info!("world shader compiling behind (traced {rt}, path traced {pt}, ground map {ground}), the one in use drawing meanwhile");
+            log::info!(
+                "world shader compiling behind (traced {rt}, path traced {pt}, ground map {ground}), the one in use drawing meanwhile"
+            );
             self.reload_pending = Some(p);
         } else {
             self.reload_pending = None;
