@@ -2955,8 +2955,13 @@ impl Lod {
             // chiacraft (lod-ab 11-29): a tile not made yet splits on the conservative envelope (below
             // every made tile, as an unsampled peak), so the finest tiles beside the camera are asked at
             // once instead of one level per round trip of their parent (up to 7 after a fast flight).
+            // Only at the camera itself (within a tile's size of it): split everywhere, the wanted set
+            // filled with fine tiles over the whole reach, and a coarse tile, which goes only once all
+            // four of its children are made, stood as giant steps under the camera for 7-17 s after
+            // the 20x stop (near3 nNfA/nLodA/nAllA against nOffA's 1-2 s, 11-29).
             let Some((low, high)) = known else {
-                return (near_first && possible > 1.0).then_some((false, possible.to_bits(), key));
+                let at_camera = key.distance(p).0 < key.size() as f64;
+                return (near_first && at_camera && possible > 1.0).then_some((false, possible.to_bits(), key));
             };
             let (min, max) = bounds((low as f64, high as f64));
             let sampled = view.area(min, max, &planes);
