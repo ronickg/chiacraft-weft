@@ -11,6 +11,7 @@ pub mod bridge;
 pub mod capture;
 pub mod chain;
 pub mod did;
+pub mod manifest;
 pub mod mc_import;
 pub mod package_trust;
 pub mod worlds;
