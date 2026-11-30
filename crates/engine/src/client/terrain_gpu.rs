@@ -23,6 +23,8 @@ use crate::world::Cube;
 use crate::gpu_layout::terrain::{self as layout, binding, d, words};
 
 const OUT_WORDS: usize = words::OUT as usize;
+/// chiacraft: a cube column's columns, made once per batch for all its cubes (`terrain.wgsl` `columns`).
+const COLUMN_WORDS: usize = words::COLUMN as usize;
 /// chiacraft: per CPU-made feature and cube, its heights at the 256 columns and 25 corners.
 const CUSTOM_WORDS: usize = words::CUSTOM as usize;
 /// Cubes per frame at most.
@@ -251,6 +253,9 @@ impl Readback {
 /// workers.
 pub struct GpuTerrain {
     pipeline: Option<PipelineId>,
+    /// chiacraft: the cube columns' pass before `pipeline` (`columns`), and Weft's one-pass way
+    /// (`generate_each`, `core:terrain_columns` off).
+    columns: Option<(PipelineId, PipelineId)>,
     lod_pipeline: Option<PipelineId>,
     lod_openings: Option<PipelineId>,
     pub far_lod_pipeline: Option<PipelineId>,
@@ -272,7 +277,8 @@ pub struct GpuTerrain {
 }
 
 /// The terrain's pipelines: label and entry point.
-const PIPELINES: [(&str, &str); 2] = [("terrain", "generate"), ("terrain lod", "lod")];
+const PIPELINES: [(&str, &str); 4] =
+    [("terrain", "generate"), ("terrain lod", "lod"), ("terrain columns", "columns"), ("terrain each", "generate_each")];
 const LOD_OPENINGS: (&str, &str) = ("terrain lod openings", "lod_openings");
 const FAR_LOD_PIPELINE: (&str, &str) = ("far terrain lod", "lod_far");
 
@@ -328,9 +334,28 @@ impl GpuTerrain {
                     return Err(e);
                 }
             };
+            let columns = match (create(PIPELINES[2]), create(PIPELINES[3])) {
+                (Ok(c), Ok(each)) => (c, each),
+                (c, each) => {
+                    let e = c
+                        .as_ref()
+                        .err()
+                        .or(each.as_ref().err())
+                        .cloned()
+                        .unwrap_or_default();
+                    for p in [c.ok(), each.ok()].into_iter().flatten() {
+                        gpu.destroy_pipeline(p);
+                    }
+                    gpu.destroy_pipeline(lod);
+                    gpu.destroy_pipeline(terrain);
+                    return Err(e);
+                }
+            };
             let openings = match split_lod(&s).then(|| create(LOD_OPENINGS)).transpose() {
                 Ok(p) => p,
                 Err(e) => {
+                    gpu.destroy_pipeline(columns.0);
+                    gpu.destroy_pipeline(columns.1);
                     gpu.destroy_pipeline(lod);
                     gpu.destroy_pipeline(terrain);
                     return Err(e);
@@ -343,19 +368,20 @@ impl GpuTerrain {
                         .ok()
                 })
                 .flatten();
-            Ok((terrain, lod, openings, far, s.hash))
+            Ok((terrain, lod, openings, far, s.hash, columns))
         });
-        let (pipeline, lod_pipeline, lod_openings, far_lod_pipeline, lod_shader) = match pipelines {
-            Ok((p, l, openings, far, hash)) => (Some(p), Some(l), openings, far, Some(hash)),
+        let (pipeline, lod_pipeline, lod_openings, far_lod_pipeline, lod_shader, columns) = match pipelines {
+            Ok((p, l, openings, far, hash, columns)) => (Some(p), Some(l), openings, far, Some(hash), Some(columns)),
             Err(e) => {
                 log::error!("terrain on the GPU unavailable, generating on the CPU: {e}");
-                (None, None, None, None, None)
+                (None, None, None, None, None, None)
             }
         };
         on.store(pipeline.is_some() && enabled(), Ordering::Relaxed);
         let (lod_tx, lod_rx) = crossbeam_channel::unbounded();
         GpuTerrain {
             pipeline,
+            columns,
             lod_pipeline,
             lod_openings,
             far_lod_pipeline,
@@ -386,7 +412,8 @@ impl GpuTerrain {
                 gpu.destroy_buffer(b);
             }
         }
-        for p in [self.pipeline.take(), self.lod_pipeline.take(), self.lod_openings.take(), self.far_lod_pipeline.take()]
+        let (columns, each) = self.columns.take().unzip();
+        for p in [self.pipeline.take(), columns, each, self.lod_pipeline.take(), self.lod_openings.take(), self.far_lod_pipeline.take()]
             .into_iter()
             .flatten()
         {
@@ -396,12 +423,15 @@ impl GpuTerrain {
 
     /// Takes in what the GPU finished in this slot's last frame and records the next batches.
     pub fn frame(&mut self, gpu: &mut dyn Backend, list: &mut CommandList, slot: usize) {
-        let Some(pipeline) = self.pipeline else { return };
+        let (Some(pipeline), Some(columns)) = (self.pipeline, self.columns) else { return };
         self.on.store(enabled(), Ordering::Relaxed);
         while self.slots.len() < gpu.frames_in_flight() {
             self.slots.push(Slot::default());
         }
-        self.cubes(gpu, list, slot, pipeline);
+        // chiacraft: the cube dispatch timed on its own (`core:gpu_probes`; the bench's per-cube time).
+        crate::diag::probe(list, "gen_pre");
+        self.cubes(gpu, list, slot, columns, pipeline);
+        crate::diag::probe(list, "gen_cubes");
         self.tiles(gpu, list, slot);
     }
 
@@ -491,7 +521,15 @@ impl GpuTerrain {
     }
 
     /// Cubes: what came back goes to the workers to finish, the next batch goes up.
-    fn cubes(&mut self, gpu: &mut dyn Backend, list: &mut CommandList, slot: usize, pipeline: PipelineId) {
+    fn cubes(
+        &mut self,
+        gpu: &mut dyn Backend,
+        list: &mut CommandList,
+        slot: usize,
+        (columns_pipeline, each): (PipelineId, PipelineId),
+        pipeline: PipelineId,
+    ) {
+        let by_column = by_column();
         let s = &mut self.slots[slot];
         if !s.flight.is_empty() {
             let (out, _) = s.out[s.flight_out].unwrap();
@@ -607,29 +645,67 @@ impl GpuTerrain {
         }
         let stride = 4 + custom * CUSTOM_WORDS;
         let mut jobs = vec![0i32; batch.len() * stride];
+        // chiacraft: the batch's cube columns, each made once (`columns`): after the cubes' jobs,
+        // the job each one reads its position and CPU-made heights from; a cube's fourth word is
+        // its column's index. Cubes of one column with other CPU-made heights get one of their own.
+        let mut column_of: rustc_hash::FxHashMap<(i32, i32), Vec<u32>> = Default::default();
+        let mut column_jobs: Vec<i32> = Vec::new();
         for (i, j) in batch.iter().enumerate() {
             let r = i * stride;
             jobs[r..r + 3].copy_from_slice(&j.pos.to_array());
-            if j.custom.len() == custom * CUSTOM_WORDS {
+            let given = j.custom.len() == custom * CUSTOM_WORDS;
+            if given {
                 jobs[r + 4..r + stride].copy_from_slice(&j.custom);
             }
+            let same = |k: &u32| {
+                let o = &batch[column_jobs[*k as usize] as usize];
+                (o.custom.len() == custom * CUSTOM_WORDS) == given && (!given || Arc::ptr_eq(&o.custom, &j.custom) || o.custom == j.custom)
+            };
+            let ks = column_of.entry((j.pos.x, j.pos.z)).or_default();
+            let k = match ks.iter().copied().find(same) {
+                Some(k) => k,
+                None => {
+                    column_jobs.push(i as i32);
+                    ks.push(column_jobs.len() as u32 - 1);
+                    column_jobs.len() as u32 - 1
+                }
+            };
+            jobs[r + 3] = k as i32;
         }
+        // Counted either way: how many columns a batch's cubes share, for the bench line.
+        crate::diag::TERRAIN_GPU_COLUMNS_ALL.fetch_add(column_jobs.len() as u64, Ordering::Relaxed);
+        if !by_column {
+            column_jobs.clear();
+        }
+        jobs.extend_from_slice(&column_jobs);
         let desc = sized(gpu, &mut s.desc, words.len() * 4, usage::STORAGE | usage::HOST, "terrain desc");
         if s.desc_key != Some(key) {
             gpu.mapped(desc)[..words.len() * 4].copy_from_slice(bytemuck::cast_slice(words));
             s.desc_key = Some(key);
         }
-        let jobs_buf = sized(gpu, &mut s.jobs, BATCH * stride * 4, usage::STORAGE | usage::HOST, "terrain jobs");
+        let jobs_buf = sized(gpu, &mut s.jobs, BATCH * (stride + 1) * 4, usage::STORAGE | usage::HOST, "terrain jobs");
         gpu.mapped(jobs_buf)[..jobs.len() * 4].copy_from_slice(bytemuck::cast_slice(&jobs));
-        let out = sized(gpu, &mut s.out[next], BATCH * OUT_WORDS * 4, usage::STORAGE | usage::READBACK, "terrain out");
+        // The cubes' outputs, then the columns' (a batch has at most as many columns as cubes).
+        let out_words = batch.len() * OUT_WORDS + column_jobs.len() * COLUMN_WORDS;
+        let out = sized(gpu, &mut s.out[next], out_words.max(BATCH * OUT_WORDS) * 4, usage::STORAGE | usage::READBACK, "terrain out");
         s.flight_out = next;
-        list.push(Cmd::SetPipeline(pipeline));
+        if by_column {
+            list.push(Cmd::SetPipeline(columns_pipeline));
+            list.bind(binding::DESC, desc);
+            list.bind(binding::JOBS, jobs_buf);
+            list.bind(binding::OUT, out);
+            list.push_constants(&[batch.len() as u32, *custom as u32]);
+            list.push(Cmd::Dispatch { x: column_jobs.len() as u32, y: 1, z: 1 });
+            list.push(Cmd::Barrier);
+        }
+        list.push(Cmd::SetPipeline(if by_column { pipeline } else { each }));
         list.bind(binding::DESC, desc);
         list.bind(binding::JOBS, jobs_buf);
         list.bind(binding::OUT, out);
         list.push_constants(&[batch.len() as u32, *custom as u32]);
         list.push(Cmd::Dispatch { x: batch.len() as u32, y: 1, z: 1 });
         crate::diag::TERRAIN_GPU.add(batch.len() as u64);
+        crate::diag::TERRAIN_GPU_ALL.fetch_add(batch.len() as u64, Ordering::Relaxed);
         list.push(Cmd::Barrier);
         s.flight = batch;
     }
@@ -646,6 +722,16 @@ fn enabled() -> bool {
         .catalog
         .ids(entries::CONFIG)
         .get("core:terrain_gpu")
+        .is_none_or(|&id| crate::config::get(id) != 0.0)
+}
+
+/// chiacraft: `core:terrain_columns`: each cube column's columns once per batch (`columns`).
+fn by_column() -> bool {
+    content()
+        .game
+        .catalog
+        .ids(entries::CONFIG)
+        .get("core:terrain_columns")
         .is_none_or(|&id| crate::config::get(id) != 0.0)
 }
 

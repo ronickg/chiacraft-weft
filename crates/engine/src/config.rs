@@ -816,6 +816,20 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
         number("core:fullscreen", ck::BOOL, 0.0, 0.0, 1.0, 0.0),
         number("core:terrain_gpu", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
         number("core:terrain_check", ck::BOOL, 0.0, 0.0, 1.0, 0.0),
+        // chiacraft: GPU terrain works each cube column's columns out once per batch (on), or once
+        // per cube as Weft does (off): the same blocks, for A/B (`terrain_gpu`).
+        number("core:terrain_columns", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
+        // chiacraft: occlusion culling tests the box a cube's faces take, not the whole cube (the
+        // same picture, fewer draws), and reads the depth pyramid one level finer: off for A/B.
+        number("core:tight_cull", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
+        number("core:hiz_finer", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
+        // chiacraft: the mesher's two shortcuts (`mesher::mesh_fast`), the same records: one light
+        // for faces with even corners, and grouping without a sort. Off by default: both together
+        // meshed slower on the 5090 (11-29); each turns on only once it beats off there.
+        // With `mesh_check` every cube is meshed both ways and any difference logged.
+        number("core:mesh_light", ck::BOOL, 0.0, 0.0, 1.0, 0.0),
+        number("core:mesh_group", ck::BOOL, 0.0, 0.0, 1.0, 0.0),
+        number("core:mesh_check", ck::BOOL, 0.0, 0.0, 1.0, 0.0),
         number("core:client_visibility", ck::INT, 0.0, 0.0, 2.0, 1.0),
         number("core:fov", ck::FLOAT, 70.0, 30.0, 110.0, 1.0),
         // How much sprinting, flying and speed widen the view, as vanilla's FOV effects.
