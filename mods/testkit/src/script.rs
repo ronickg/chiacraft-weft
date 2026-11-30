@@ -538,6 +538,16 @@ async fn run_lines(t: T, src: String) -> R {
                         at(cubes_at)
                     );
                 }
+                // chiacraft (lod-ab 11-29): the same counted from the last `rec ... stop`, if any.
+                if let Some(w) = crate::runner::STOP_WATCH.with(|w| w.borrow_mut().take()) {
+                    weft_sdk::info!(
+                        "script: from the stop: far tiles {}, cube count last changed {:.2} s ({} cubes){}",
+                        at(w.far),
+                        w.last_change,
+                        w.cubes,
+                        if both { "" } else { " (not settled)" }
+                    );
+                }
             }
             "press" => t.hold(rest, 0.0),
             // Holds for its seconds before the next line, unless `nowait` (then the next lines run
@@ -818,7 +828,16 @@ async fn run_lines(t: T, src: String) -> R {
                 weft_sdk::info!("script: where {:.3} {:.3} {:.3} {rest}", s.pos.x, s.pos.y, s.pos.z);
             }
             "entities" => entities(&t, num(0, 16.0)).await?,
-            "rec" => weft_sdk::info!("REC {rest}"),
+            "rec" => {
+                weft_sdk::info!("REC {rest}");
+                // chiacraft (lod-ab 11-29): a leg's stop starts the stop watch `lod_settled` reads.
+                if rest.split_whitespace().any(|w| w == "stop") {
+                    let cubes = t.state().cubes;
+                    crate::runner::STOP_WATCH.with(|w| {
+                        *w.borrow_mut() = Some(crate::runner::StopWatch { from: std::time::Instant::now(), far: None, cubes, last_change: 0.0 })
+                    });
+                }
+            }
             "via" => match waypoint(origin, rest) {
                 Some(mut w) => {
                     for k in 0..3 {

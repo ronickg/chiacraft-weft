@@ -57,6 +57,34 @@ pub(crate) fn script_clock() -> Duration {
 }
 
 /// Advances the script clock; called once at the start of every frame.
+/// chiacraft (lod-ab 11-29): from a script's `rec ... stop`, each frame notes when the far tiles
+/// first settled and when the client's cube count last changed, so `lod_settled` reports both from
+/// the stop itself (not from after the shots, and without its 2 s still window).
+pub struct StopWatch {
+    pub from: Instant,
+    pub far: Option<f32>,
+    pub cubes: u32,
+    pub last_change: f32,
+}
+
+thread_local! {
+    pub static STOP_WATCH: RefCell<Option<StopWatch>> = const { RefCell::new(None) };
+}
+
+fn watch_frame(st: &ClientState) {
+    STOP_WATCH.with(|w| {
+        if let Some(w) = w.borrow_mut().as_mut() {
+            let now = w.from.elapsed().as_secs_f32();
+            if w.far.is_none() && st.flags & cf::LOD_SETTLED != 0 {
+                w.far = Some(now);
+            }
+            if st.cubes != w.cubes {
+                (w.cubes, w.last_change) = (st.cubes, now);
+            }
+        }
+    });
+}
+
 fn tick_script_clock() {
     let now = Instant::now();
     if let Some(last) = LAST_FRAME.with(|l| l.replace(Some(now))) {
@@ -854,6 +882,7 @@ pub fn frame(c: &Client) {
             i.client = Some(*c);
             i.screen = unsafe { st.screen.as_str().to_string() };
             i.state = st;
+            watch_frame(&st);
         }
         let mut cx = Context::from_waker(Waker::noop());
         let result = fut.as_mut().poll(&mut cx);
