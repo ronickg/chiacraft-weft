@@ -974,6 +974,9 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
         // chiacraft (lod-ab, 11-29): blocks over which the cubes dither into far tiles before where
         // they end (`client::world_render::fade_band`; 0: they end on a line), live.
         number("core:cube_fade_band", ck::INT, 32.0, 0.0, 96.0, 8.0),
+        // chiacraft (lod-ab, 11-29): a merged-cell far tile come into the cubes' reach stays until its
+        // remake lands, unless the cubes show all its ground (`client::lod::keep_crossing`), live.
+        number("core:lod_keep_crossing", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
         // chiacraft (lod-ab, 11-29): how long a cube just meshed skips the GPU cull's test against the
         // last frame's depth (`client::world_render::fresh_for`; 0: tested at once), live.
         number("core:cube_fresh_ms", ck::INT, 500.0, 0.0, 2000.0, 100.0),

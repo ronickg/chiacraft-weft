@@ -1753,6 +1753,12 @@ fn wants_cells(key: TileKey, near: (IVec2, i32)) -> bool {
     gap(near.0.x, lo.x).max(gap(near.0.y, lo.y)) > near.1
 }
 
+/// chiacraft (lod-ab, 11-29): `core:lod_keep_crossing`: a merged-cell tile come into the cubes' reach
+/// stays until its remake lands unless the cubes show all its ground (off: it goes at once, as before).
+fn keep_crossing() -> bool {
+    config::by_name("core:lod_keep_crossing").is_none_or(|id| config::get(id) != 0.0)
+}
+
 /// chiacraft: `core:lod_merge`, on unless set off (the old one-column-per-cell draw kept for A/B).
 fn merge_on() -> bool {
     config::by_name("core:lod_merge").is_none_or(|id| config::get(id) != 0.0)
@@ -2319,11 +2325,19 @@ impl Lod {
                 .filter(|&(&key, &cells)| cells != wants_cells(key, near))
                 .map(|(&key, _)| key)
                 .collect();
-            for key in wrong {
+            // chiacraft (lod-ab, 11-29, the Researcher's DH/Voxy round): only where the cubes already
+            // show all its ground. In flight they often don't yet, and the drop was a hole until the
+            // remake landed (102 such drops in a 20x leg): kept, it stands in until then.
+            let keep = keep_crossing();
+            let covered: Vec<bool> = wrong
+                .iter()
+                .map(|&key| !keep || self.cubes_cover(key))
+                .collect();
+            for (key, covered) in wrong.into_iter().zip(covered) {
                 // A tile in whole cells now within the reach goes at once, not when its remake
                 // lands: after a teleport under load it stood in front of the camera (lu23 on23b
                 // forest). A gap there is behind the cubes; a one-column tile now far may stay.
-                if self.made_cells.remove(&key) == Some(true) && self.ready.remove(&key).is_some() {
+                if covered && self.made_cells.remove(&key) == Some(true) && self.ready.remove(&key).is_some() {
                     render.remove_lod(key);
                     self.dirty = true;
                     self.churn[5] += 1;
@@ -2844,6 +2858,14 @@ impl Lod {
     }
 
     /// chiacraft (lod-ab, testkit): whether the cubes show column `col`'s ground (the mask's part 0).
+    /// chiacraft (lod-ab, 11-29): whether the cubes show the ground of every column under `key`.
+    fn cubes_cover(&self, key: TileKey) -> bool {
+        let (o, s) = (key.origin(), key.size());
+        let (a, b) =
+            (IVec2::new(o.x.div_euclid(16), o.y.div_euclid(16)), IVec2::new((o.x + s - 1).div_euclid(16), (o.y + s - 1).div_euclid(16)));
+        (a.y..=b.y).all(|z| (a.x..=b.x).all(|x| self.column_ground_shown(IVec2::new(x, z))))
+    }
+
     fn column_ground_shown(&self, col: IVec2) -> bool {
         let half = self.half;
         if self.mask.is_empty() || (col - self.center).abs().max_element() > half {
