@@ -1805,7 +1805,13 @@ fn raw_buffer(
 /// cold compile of shaders it has already seen. Unset, nothing changes.
 fn spirv_salt(words: &mut Vec<u32>) {
     static SALT: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
-    let Some(salt) = SALT.get_or_init(|| std::env::var("WEFT_SPIRV_SALT").ok().filter(|s| !s.is_empty())) else { return };
+    let Some(salt) = SALT.get_or_init(|| {
+        std::env::var("WEFT_SPIRV_SALT")
+            .ok()
+            .filter(|s| !s.is_empty())
+    }) else {
+        return;
+    };
     // The debug section starts after the capabilities, extensions, imports, memory model, entry
     // points and execution modes.
     const HEAD: [u32; 7] = [17, 10, 11, 14, 15, 16, 331];
@@ -1821,7 +1827,10 @@ fn spirv_salt(words: &mut Vec<u32>) {
     text.push(0);
     text.resize(text.len().div_ceil(4) * 4, 0);
     let mut inst = vec![(((1 + text.len() / 4) as u32) << 16) | 4];
-    inst.extend(text.chunks(4).map(|c| u32::from_le_bytes([c[0], c[1], c[2], c[3]])));
+    inst.extend(
+        text.chunks(4)
+            .map(|c| u32::from_le_bytes([c[0], c[1], c[2], c[3]])),
+    );
     words.splice(at..at, inst);
 }
 
@@ -2172,7 +2181,11 @@ impl VulkanBackend {
             }
             // chiacraft: what `compile_gate` saw: the biggest guesses, the commit, the starts it held.
             let (held, peak, ceiling) = compile_gate::take_stats();
-            let mut guesses: Vec<(u64, usize)> = prepared.iter().enumerate().map(|(i, p)| (p.guess, i)).collect();
+            let mut guesses: Vec<(u64, usize)> = prepared
+                .iter()
+                .enumerate()
+                .map(|(i, p)| (p.guess, i))
+                .collect();
             guesses.sort_by_key(|a| std::cmp::Reverse(a.0));
             let biggest: Vec<String> = guesses
                 .iter()

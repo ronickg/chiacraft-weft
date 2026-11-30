@@ -1059,10 +1059,8 @@ impl WorldRenderer {
         // each with its breadcrumb tag.
         let order = warm_order(descs.iter());
         let mut slots: Vec<_> = descs.into_iter().zip(extras).zip(tags).map(Some).collect();
-        let ((descs, extras), tags): ((Vec<PipelineDesc>, Vec<&[Format]>), Vec<_>) = order
-            .into_iter()
-            .filter_map(|i| slots[i].take())
-            .unzip();
+        let ((descs, extras), tags): ((Vec<PipelineDesc>, Vec<&[Format]>), Vec<_>) =
+            order.into_iter().filter_map(|i| slots[i].take()).unzip();
         weft_render::crumb::tag_next(tags);
         gpu.warm_pipelines_with(&descs, &extras, behind)
     }

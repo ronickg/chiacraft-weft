@@ -146,11 +146,7 @@ pub(crate) fn inlined_size(module: &naga::Module, entry: &str) -> u64 {
             }
         }
     }
-    fn size(
-        f: &naga::Function,
-        module: &naga::Module,
-        memo: &mut std::collections::HashMap<naga::Handle<naga::Function>, u64>,
-    ) -> u64 {
+    fn size(f: &naga::Function, module: &naga::Module, memo: &mut std::collections::HashMap<naga::Handle<naga::Function>, u64>) -> u64 {
         let mut out = Vec::new();
         calls(&f.body, &mut out);
         let mut n = f.expressions.len() as u64;
