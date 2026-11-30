@@ -686,6 +686,70 @@ pub struct Capture {
     pub rgba: Vec<u8>,
 }
 
+/// chiacraft: one presented frame of a streamed capture (`Backend::stream_frame`), read straight
+/// from the backend's readback buffer. The buffer goes back to the backend's ring when this is
+/// dropped, so a writer thread reads it without a copy on the render thread.
+pub struct FrameGrab {
+    pub width: u32,
+    pub height: u32,
+    /// Bytes from one row to the next.
+    pub stride: u32,
+    /// Blue, green, red, alpha (the usual swapchain order) rather than red first.
+    pub bgra: bool,
+    /// What `stream_frame` was given for it (the capture's frame index).
+    pub tag: u64,
+    data: GrabData,
+    release: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
+}
+
+enum GrabData {
+    Mapped(*const u8, usize),
+    Owned(Vec<u8>),
+}
+
+// The mapped memory stays put and unused by the backend until `release` is set (on drop).
+unsafe impl Send for FrameGrab {}
+
+impl FrameGrab {
+    /// A frame read from mapped memory the backend keeps for it until `release` is set.
+    ///
+    /// # Safety
+    /// `ptr..ptr+len` stays valid and unwritten until `release` is set to true.
+    #[allow(clippy::too_many_arguments)]
+    pub unsafe fn mapped(
+        width: u32,
+        height: u32,
+        stride: u32,
+        bgra: bool,
+        tag: u64,
+        ptr: *const u8,
+        len: usize,
+        release: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    ) -> Self {
+        FrameGrab { width, height, stride, bgra, tag, data: GrabData::Mapped(ptr, len), release: Some(release) }
+    }
+
+    /// A frame in memory of its own (a backend without mapped readback).
+    pub fn owned(width: u32, height: u32, stride: u32, bgra: bool, tag: u64, bytes: Vec<u8>) -> Self {
+        FrameGrab { width, height, stride, bgra, tag, data: GrabData::Owned(bytes), release: None }
+    }
+
+    pub fn bytes(&self) -> &[u8] {
+        match &self.data {
+            GrabData::Mapped(p, n) => unsafe { std::slice::from_raw_parts(*p, *n) },
+            GrabData::Owned(v) => v,
+        }
+    }
+}
+
+impl Drop for FrameGrab {
+    fn drop(&mut self) {
+        if let Some(r) = &self.release {
+            r.store(true, std::sync::atomic::Ordering::Release);
+        }
+    }
+}
+
 #[derive(Debug)]
 pub struct Error(pub String);
 
@@ -841,6 +905,27 @@ pub trait Backend: Send {
     fn request_capture(&mut self);
     /// Stalls until the requested capture is ready. Debug and screenshots only.
     fn take_capture(&mut self) -> Option<Capture>;
+    /// chiacraft: streamed capture (video). `slots` readback buffers in a ring, 0 frees them.
+    /// Returns false if this backend cannot stream.
+    fn set_stream(&mut self, _slots: u32) -> bool {
+        false
+    }
+    /// chiacraft: the next `end_frame` copies the presented image into a free buffer of the ring,
+    /// without waiting for anything; with none free the frame is skipped (`stream_skipped`). The
+    /// grab carries `tag`. Asked again before an `end_frame`, the later tag wins.
+    fn stream_frame(&mut self, _tag: u64) {}
+    /// chiacraft: whether a buffer of the ring is free for `stream_frame` now.
+    fn stream_ready(&mut self) -> bool {
+        false
+    }
+    /// chiacraft: the oldest streamed frame the GPU has finished, never waiting for one.
+    fn poll_stream(&mut self) -> Option<FrameGrab> {
+        None
+    }
+    /// chiacraft: frames `stream_frame` asked for that found no free buffer.
+    fn stream_skipped(&self) -> u64 {
+        0
+    }
     /// GPU milliseconds of the last finished frame, split at [`Cmd::Mark`]s: uploads, then one
     /// entry per mark, then the rest of the frame. Empty if the backend cannot measure.
     fn gpu_times(&self) -> &[f32] {

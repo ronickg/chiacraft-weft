@@ -61,3 +61,42 @@ like pausing time no clouds etc").
   12; hours 05-19). A compare is always "our compare mode against `bliss_ctl`".
 - Many variants in one launch: after `compare on` and `hour`, `set_config <key> <value>`, `wait
   2`, `shot` for each variant (settings the shader pack reads change live).
+
+## Video and frame capture
+
+A run films what is presented, the HUD with it unless `--hide-hud` (or `--record nohud`), with
+no screen recorder and no window focus (`crates/engine/src/chiacraft/capture.rs`, written by
+`crates/capture`). Off unless asked; off, it costs nothing.
+
+- In a script: `capture start <name> [fps]` ... `capture stop` (60 fps unless given). A clip
+  still running at `quit` is finished before the game closes. A second `capture start` ends the
+  first.
+- The whole run: `--capture <dir>[,fps]` films from the first frame to the end
+  (`<dir>/run-<time>.mp4`).
+- Where clips go: `--capture-dir <dir>`, else `--capture`'s folder, else `<run>/captures`.
+- As an mp4 when ffmpeg is found: `--ffmpeg <path>` (the file, or its folder or the folder over
+  `bin`), `WEFT_FFMPEG`, the PATH, then `E:\ffmpeg` (the 5090) or Homebrew's folders (Mac). The
+  GPU's encoder where it runs (NVENC on Windows, VideoToolbox on the Mac), else x264.
+  `--capture-codec h264|h265|<ffmpeg encoder>`, `--capture-quality <crf>` (18; lower is
+  better), `--capture-width <px>` (scaled down by ffmpeg). ffmpeg's own messages go to
+  `<clip>.ffmpeg.log`. `capture start` waits (about half a second, once) until ffmpeg runs at
+  the window's size, so the clip starts clean; frames then wait in memory for ffmpeg
+  (`--capture-buffer-mb`, 256), never in the renderer's buffers.
+- Without ffmpeg, or `--capture-format png|qoi`: numbered frames in a folder
+  (`frame_000123.png`, the number is the frame's place on the timeline: a gap is a frame lost).
+- Real time (the default): a frame each 1/fps of real time. A frame the game was too slow for,
+  or one dropped because the writer was behind, is filled with the frame before in an mp4, so
+  the clip plays at real speed. Fast flights for LOD pop-in are filmed this way: what streams in
+  is what a player would see.
+- `--capture-fixed`: the game's clock (and the shaders') steps exactly 1/fps each frame while
+  filming, and the game never runs ahead of real time: frame-exact, repeatable footage of looks
+  and animations, whatever the real frame rate (a slow game slows down instead of losing
+  frames). The server's clock stays real.
+- The shader clock runs while filming (a scripted run pins it for stills): water and wind move.
+- Each clip ends with a `CAPTURE <path>: N frames ...` log line: frames written, repeated to fill
+  gaps, dropped (writer behind), skipped (no free readback buffer), ms per frame written. More
+  readback buffers: `--capture-ring <n>`.
+- Vulkan only for now (`--renderer vulkan`, the default); wgpu can't stream frames yet.
+
+To measure the cost, run the same flight with and without `capture start`, with a `bench_bg`
+over it.

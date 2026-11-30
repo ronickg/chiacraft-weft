@@ -6397,6 +6397,10 @@ pub mod client_op {
     /// chiacraft: builds the top screen again (a mod's screen whose parts follow its own state).
     /// Was 17 before upstream's `MENU_SORT` took it.
     pub const REBUILD_SCREEN: u32 = 18;
+    /// chiacraft: video and frame capture. `text` `start <name> [fps]` starts a clip (ending one
+    /// running), `stop` ends it; how it is written comes from the `--capture-*` launch options.
+    /// Returns 0 if a clip couldn't start.
+    pub const CAPTURE: u32 = 19;
 }
 
 /// `Host::client_text` sources.
