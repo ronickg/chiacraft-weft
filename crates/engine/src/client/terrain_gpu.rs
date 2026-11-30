@@ -576,8 +576,9 @@ impl GpuTerrain {
                 let d = &super::terrain::CUBES_DROPPED;
                 let n = |i: usize| d[i].swap(0, Ordering::Relaxed);
                 let (a, b, c) = (n(0), n(1), n(2));
-                if a + b + c > 0 || !self.queue.is_empty() {
-                    log::info!("cube jobs dropped out of view: {a} queued, {b} unpacked, {c} before finishing; {} queued now", self.queue.len());
+                let early = super::terrain::CUBES_RELEASED.swap(0, Ordering::Relaxed);
+                if a + b + c + early > 0 || !self.queue.is_empty() {
+                    log::info!("cube jobs dropped out of view: {a} queued, {b} unpacked, {c} before finishing; {} queued now; {early} cubes shown before a neighbour (core:cube_hold_ms)", self.queue.len());
                 }
             }
         }

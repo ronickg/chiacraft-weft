@@ -958,6 +958,10 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
         // Those fades' dither moving each frame (`Scene::taa_frame` w), so the temporal blend
         // averages it into a cross-fade; off, a fixed 4x4 pattern as before, live.
         number("core:lod_fade_moving", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
+        // How long a made near cube waits for a neighbour still to come before it is shown without
+        // it, the neighbour's side drawn as open for now (`client::terrain` `release_held`; 0: waits
+        // until it comes), live.
+        number("core:cube_hold_ms", ck::INT, 250.0, 0.0, 2000.0, 50.0),
         number("core:allow_avatars", ck::BOOL, 1.0, 0.0, 1.0, 0.0).set(c::SCOPE, scope::WORLD),
         number("core:keep_inventory", ck::BOOL, 0.0, 0.0, 1.0, 0.0).set(c::SCOPE, scope::WORLD),
         rule("core:ship_thrust", ck::FLOAT, 7.0, 0.0, 64.0),
