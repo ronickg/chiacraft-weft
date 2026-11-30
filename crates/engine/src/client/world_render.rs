@@ -385,7 +385,6 @@ struct ColorPipes {
 struct PendingReload {
     shader: Shader,
     slots: crate::shaders::Slots,
-    calm: [Option<Shader>; 2],
     rt: bool,
     ground: bool,
     ticket: u64,
@@ -462,6 +461,10 @@ pub struct WorldRenderer {
     reload_pending: Option<PendingReload>,
     /// chiacraft: `reload_shaders_warmed` is making the pipelines (no warm first).
     skip_warm: bool,
+    /// chiacraft: the calm variants of the world shader just put in, composed and warmed on a
+    /// later frame (`compose_calm`), not in the switch's (85 ms of an Ultra switch's 221 ms
+    /// frame on the 5090 composed them with the path tracer, sv 11-29).
+    calm_compose: bool,
     /// `core:rt_prewarm` (chiacraft): the traced world shader and the path tracer compiled behind
     /// at start into the kept pipeline cache, so a later switch to tracing finds them (`prewarm`):
     /// its batch's ticket and start while it runs, and whether it was started.
@@ -857,6 +860,7 @@ impl WorldRenderer {
             calm_ticket: 0,
             reload_pending: None,
             skip_warm: false,
+            calm_compose: false,
             prewarm: None,
             prewarm_started: false,
             calm_level: 0,
@@ -1154,6 +1158,7 @@ impl WorldRenderer {
             || !crate::packs::pack_uses("world.wgsl", "rt_sun")
             || self.reload_pending.is_some()
             || self.calm_pending.iter().any(Option::is_some)
+            || self.calm_compose
         {
             return;
         }
@@ -1173,6 +1178,17 @@ impl WorldRenderer {
             }
             Err(e) => log::warn!("traced world shader prewarm: {}", e.0),
         }
+    }
+
+    /// chiacraft: the calm variants of a reloaded world shader composed and warmed behind, a frame
+    /// after it went in (`calm_compose`). Call each frame.
+    pub fn compose_calm(&mut self, gpu: &mut dyn Backend, assets: &crate::assets::Assets) {
+        if !self.calm_compose || self.reload_pending.is_some() {
+            return;
+        }
+        self.calm_compose = false;
+        let calm = Self::calm_shaders(assets);
+        self.warm_calm(gpu, calm);
     }
 
     /// The calm shaders' pipelines compiled behind (`warm`), for `finish_calm`.
@@ -1953,10 +1969,9 @@ impl WorldRenderer {
             gpu.cancel_warm(self.calm_ticket);
             self.calm_pending = [None, None];
         }
-        let calm = Self::calm_shaders(assets);
         let pt = rt.then(|| rt::pt_shader(assets)).flatten();
         log::info!(
-            "world shader composed in {compose_ms:.0} ms, calm and traced ones {:.0} ms",
+            "world shader composed in {compose_ms:.0} ms, the path tracer {:.0} ms",
             started.elapsed().as_secs_f32() * 1000.0 - compose_ms
         );
         let ticket = if self.skip_warm && !behind && !rt {
@@ -1964,7 +1979,7 @@ impl WorldRenderer {
         } else {
             Self::warm(gpu, &[&shader], Some(&shader), rt, pt.as_ref(), Vec::new(), behind)
         };
-        let p = PendingReload { shader, slots, calm, rt, ground, ticket, started };
+        let p = PendingReload { shader, slots, rt, ground, ticket, started };
         if behind {
             log::info!("world shader compiling behind (traced {rt}, ground map {ground}), the one in use drawing meanwhile");
             self.reload_pending = Some(p);
@@ -1995,7 +2010,7 @@ impl WorldRenderer {
     }
 
     fn finish_reload_now(&mut self, gpu: &mut dyn Backend, textures: &GameTextures, assets: &crate::assets::Assets, p: PendingReload) {
-        let PendingReload { shader, slots, mut calm, rt, started, .. } = p;
+        let PendingReload { shader, slots, rt, started, .. } = p;
         match Self::pipelines(gpu, &shader) {
             Ok((f, q, l)) => {
                 self.drop_calm(gpu);
@@ -2064,7 +2079,7 @@ impl WorldRenderer {
                 self.tex_shader = shader_table(gpu, crate::content::content(), textures, &slots);
                 self.solid
                     .set_on(gpu, crate::packs::pack_uses("world.wgsl", "solid_at"));
-                self.warm_calm(gpu, std::mem::take(&mut calm));
+                self.calm_compose = true;
                 log::info!("world shader reloaded in {:.1} s", started.elapsed().as_secs_f32());
             }
             Err(e) => log::error!("world shader: {e}"),
