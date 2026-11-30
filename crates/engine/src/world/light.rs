@@ -552,6 +552,37 @@ impl<'a, M: CubeMap> Lighter<'a, M> {
         }
     }
 
+    /// chiacraft (near cubes, 11-30): cube `cp` was lit as if open sky were above it and the cube
+    /// above has come now: the sky light of its top layer is taken back (with all that came of it,
+    /// in this cube and around) and lit again from what is really there, the cube above included.
+    /// The client's band guess (`client::terrain` `band_sky`), corrected when wrong.
+    pub fn sky_above_came(&mut self, cp: IVec3) {
+        if !self.sky {
+            return;
+        }
+        let base = cp * 16;
+        for z in 0..16 {
+            for x in 0..16 {
+                let p = base + IVec3::new(x, 15, z);
+                let v = self.get(p, SKY).unwrap_or(0);
+                if v > 0 {
+                    self.put(p, SKY, 0);
+                    self.remove.push_back((p, v));
+                }
+            }
+        }
+        self.unpropagate(SKY);
+        for z in 0..16 {
+            for x in 0..16 {
+                let q = base + IVec3::new(x, 16, z);
+                if let Some(v) = self.get(q, SKY).filter(|&v| v > 0) {
+                    self.add.push_back((q, v));
+                }
+            }
+        }
+        self.propagate(SKY);
+    }
+
     fn relight_at(&mut self, p: IVec3, new: Tight, c: usize) {
         {
             let cur = self.get(p, c).unwrap_or(0);
