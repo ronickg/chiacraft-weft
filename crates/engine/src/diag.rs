@@ -1119,6 +1119,23 @@ impl Drop for Span {
 /// Recording frames over this many ms log their steps (`span`).
 const SLOW_RECORD_MS: f32 = 20.0;
 
+/// chiacraft (lod-ab): ends a frame's main-thread steps before its record: with
+/// `--log frame=debug`, a "ui" part over `SLOW_RECORD_MS` logs its timed steps ("main/...", and
+/// any span the client's update left), slowest first; the record's own spans start after.
+pub fn slow_main(ui_ms: f32) {
+    let mut spans = SPANS.with(|s| std::mem::take(&mut *s.borrow_mut()));
+    if ui_ms < SLOW_RECORD_MS {
+        return;
+    }
+    spans.sort_by(|a, b| b.1.total_cmp(&a.1));
+    let steps: Vec<String> = spans
+        .iter()
+        .filter(|s| s.1 >= 0.05)
+        .map(|(name, ms)| format!("{name} {ms:.2}"))
+        .collect();
+    log::debug!(target: "frame", "slow main {ui_ms:.1} ms: {}", steps.join(", "));
+}
+
 /// Ends a frame's record: with `--log frame=debug`, one that took `record_ms` over
 /// `SLOW_RECORD_MS` logs its timed steps, slowest first. The hitches standing still in Ronald's
 /// window (11-04: 25-77 ms frames about once a second, nothing loading) were all in "record".
