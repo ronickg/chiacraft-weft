@@ -189,12 +189,26 @@ fn culls_same(info: &crate::content::StateInfo) -> bool {
 }
 
 /// chiacraft: `core:mesh_fast`, the mesher's shortcuts (`build_with`): faces whose corners all
-/// see the same light skip working each corner out, and faces are grouped by direction in one
-/// pass instead of sorted. The same records bit for bit (`core:mesh_check` compares).
-pub fn mesh_fast() -> bool {
+/// see the same light skip working each corner out (`light`), and faces are grouped by direction
+/// in one pass instead of sorted (`group`). The same records bit for bit (`core:mesh_check`
+/// compares). 0 neither, 1 both, 2 the light one alone, 3 the grouping alone (each timed apart).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Fast {
+    pub light: bool,
+    pub group: bool,
+}
+
+impl Fast {
+    pub const NONE: Fast = Fast { light: false, group: false };
+    pub const ALL: Fast = Fast { light: true, group: true };
+}
+
+pub fn mesh_fast() -> Fast {
     static ID: std::sync::OnceLock<Option<u32>> = std::sync::OnceLock::new();
-    ID.get_or_init(|| crate::config::by_name("core:mesh_fast"))
-        .is_none_or(|id| crate::config::get(id) != 0.0)
+    let mode = ID
+        .get_or_init(|| crate::config::by_name("core:mesh_fast"))
+        .map_or(1, |id| crate::config::get(id) as i32);
+    Fast { light: mode == 1 || mode == 2, group: mode == 1 || mode == 3 }
 }
 
 pub fn build(c: &Content, n: &Neighborhood, ctm: &super::ctm::Ctm) -> Mesh {
@@ -202,7 +216,7 @@ pub fn build(c: &Content, n: &Neighborhood, ctm: &super::ctm::Ctm) -> Mesh {
 }
 
 /// `build`, with the shortcuts (`mesh_fast`) or without.
-pub fn build_with(c: &Content, n: &Neighborhood, ctm: &super::ctm::Ctm, fast: bool) -> Mesh {
+pub fn build_with(c: &Content, n: &Neighborhood, ctm: &super::ctm::Ctm, fast: Fast) -> Mesh {
     let mut mesh = Mesh::default();
     let mc_leaves = mc_leaves();
     let states = &n.states;
@@ -240,7 +254,7 @@ pub fn build_with(c: &Content, n: &Neighborhood, ctm: &super::ctm::Ctm, fast: bo
     // chiacraft (`mesh_fast`): per cell, the light a face corner takes from it when it is one of
     // the plain cells around the corner, `ABSENT` when not: a cell that shades corners, lets no
     // light through a side, has no light or a rule draws it with holes (`corner_data`).
-    let keys: Vec<u32> = if fast {
+    let keys: Vec<u32> = if fast.light {
         let mut keys = vec![ABSENT; PAD_VOLUME];
         for (i, k) in keys.iter_mut().enumerate() {
             let (s, l) = (states[i], n.light[i]);
@@ -307,7 +321,7 @@ pub fn build_with(c: &Content, n: &Neighborhood, ctm: &super::ctm::Ctm, fast: bo
     }
     // Grouped by direction so the renderer can skip faces turned away from the camera.
     for faces in &mut mesh.faces {
-        if fast {
+        if fast.group {
             group_by_rank(faces);
         } else {
             faces.sort_by_key(|f| DIR_RANK[crate::gpu_layout::face_dir(f)]);
