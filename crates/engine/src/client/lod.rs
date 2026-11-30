@@ -1562,7 +1562,7 @@ pub struct Lod {
     memory_recover: Option<(Instant, Duration)>,
     generation: u64,
     pending: FxHashSet<TileKey>,
-    /// Tiles wanted, coarse first then nearest, and the view that selected them.
+    /// Tiles wanted, nearest first (the coarser first among tiles as near; chiacraft, lod-ab 11-29), and the view that selected them.
     wanted: Vec<TileKey>,
     wanted_at: Option<LodView>,
     // Ordinary-view tiles protected from eviction, and where they were last seen.
@@ -2018,13 +2018,14 @@ impl Lod {
         self.zooming = zooming;
         let mut far_built = 0;
         // chiacraft (lod-ab fast flight, 11-29): what finished waits in `inbox`, uploaded most
-        // needed first (shown or wanted now, then coarse, then near the camera), not in the order
+        // needed first (shown or wanted now, then near the camera, then coarse), not in the order
         // workers finished: flying fast, tiles for places already behind came first and used the
         // frame's upload budget while holes in view waited.
         if self.baking.is_none() {
             self.inbox.extend(self.done.1.try_iter());
             if self.inbox.len() > 1 {
-                let wanted = &self.wanted;
+                let wanted: FxHashSet<TileKey> = self.wanted.iter().copied().collect();
+                let wanted = &wanted;
                 let frontier = &self.frontier;
                 let p = glam::DVec2::new(cam.x, cam.z);
                 let rank = |r: &TileResult| {
@@ -2034,11 +2035,10 @@ impl Lod {
                         Err(key) => *key,
                     };
                     let shown = frontier.contains(&key) || wanted.contains(&key);
-                    let half = key.size() as f64 / 2.0;
-                    let mid = key.origin().as_dvec2() + half;
-                    let near = ((mid - p).length() - half * std::f64::consts::SQRT_2).max(0.0);
-                    // Sorted descending: popped from the end, the most needed last.
-                    (std::cmp::Reverse((!shown, std::cmp::Reverse(key.level), near as i64)), key)
+                    let near = key.distance(p).0;
+                    // Sorted descending: popped from the end, the most needed last. Near first, the
+                    // coarser first only among tiles as near (as `pick` asks them).
+                    (std::cmp::Reverse((!shown, near as i64, std::cmp::Reverse(key.level))), key)
                 };
                 self.inbox.sort_by_cached_key(|r| rank(r));
             }
@@ -2809,12 +2809,17 @@ impl Lod {
                 && needed.contains(key)
                 && (key.level == 0 || !key.children().iter().any(|k| needed.contains(k)));
             let coarse = self.max_level - key.level;
+            // chiacraft (lod-ab pop-in, 11-29): the rest nearest first, coarse first only where tiles
+            // are as near (the ones the camera stands in: the root covers before its children). Coarse
+            // first over the whole view kept the finest tiles beside the player waiting behind every
+            // coarse tile out to the horizon: after a fast flight's stop, giant steps and a sky hole
+            // next to the player for seconds (pqdevA). Distant Horizons and Voxy queue by distance.
             if fallback.contains(key) {
-                (0, coarse, distance)
+                (0, coarse as u64, distance)
             } else if cached_leaf {
-                (1, key.level, distance)
+                (1, key.level as u64, distance)
             } else {
-                (2, coarse, distance)
+                (2, distance, coarse as u64)
             }
         });
         needed
