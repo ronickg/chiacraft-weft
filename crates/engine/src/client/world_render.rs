@@ -3138,9 +3138,9 @@ impl WorldRenderer {
             skip: [opaque, opaque + lods],
             levels,
             hiz: last_frame.is_some() as u32,
-            // chiacraft (lod-ab, 11-29): the cubes' end and fade band, for `cull` as for the CPU's
-            // draws above (0: none).
-            fade: [fade, if fade > 0 { band } else { 0 }],
+            // chiacraft (lod-ab, 11-29): y the cubes' end and, from bit 16, their fade band, for `cull`
+            // as for the CPU's draws above (0: none).
+            pad: [0, if fade > 0 { fade | band << 16 } else { 0 }],
         };
         let vbuf = crate::gpu_layout::frame_buffer(
             gpu,
