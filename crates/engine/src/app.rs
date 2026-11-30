@@ -2279,6 +2279,12 @@ impl Running {
     }
 
     fn finish_world_open(&mut self) {
+        // chiacraft: nothing to finish with no world opening. Called every frame: in a world, a
+        // shader compiled ahead (the path tracer at an Ultra switch, 88 s on the 5090, sv 11-29)
+        // put the full-screen "compiling" screen over the game, the pause menu out of reach.
+        if self.opening_world.is_none() {
+            return;
+        }
         if let Some(OpeningWorld::Reading(opened)) = &self.opening_world {
             match opened.try_recv() {
                 Ok(world) => self.stream_world(world),
