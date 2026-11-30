@@ -675,7 +675,11 @@ impl Terrain {
                     let p = glam::DVec2::new(o.x as f64 * 16.0, o.y as f64 * 16.0);
                     super::lod::ahead::to_stretch(p, (a, b)) as i64
                 });
-            } else if self.offsets.windows(2).any(|w| w[0].length_squared() > w[1].length_squared()) {
+            } else if self
+                .offsets
+                .windows(2)
+                .any(|w| w[0].length_squared() > w[1].length_squared())
+            {
                 self.offsets.sort_by_key(|o| o.length_squared());
             }
         }

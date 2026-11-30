@@ -3908,7 +3908,8 @@ impl Client {
         // change each frame (Far view, 11-06: the cubes' fade into distant terrain).
         // Held under an upscaler (`post::dither_moves`).
         static FRAME: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
-        let frame_no = if crate::post::dither_moves() { (FRAME.fetch_add(1, std::sync::atomic::Ordering::Relaxed) % 64) as f32 } else { 0.0 };
+        let frame_no =
+            if crate::post::dither_moves() { (FRAME.fetch_add(1, std::sync::atomic::Ordering::Relaxed) % 64) as f32 } else { 0.0 };
         Scene {
             view_proj: (projection * view).to_cols_array_2d(),
             inv_view_proj: (projection * view).inverse().to_cols_array_2d(),

@@ -381,6 +381,48 @@ fn sample(in: VOut, nuv: vec2<f32>, du: vec2<f32>, dv: vec2<f32>) -> vec4<f32> {
 
 @fragment
 fn fs_opaque(in: VOut) -> @location(0) vec4<f32> {
+    return opaque_color(in);
+}
+
+// chiacraft (lod-ab, 11-29): the cubes in the band before where they end (`g.extra.y`: that end in its
+// low 16 bits, blocks across from the camera, the band from bit 16), drawn by these (`world_render`'s
+// fade pipelines; `occlusion.wgsl` sends them there), dither into distant terrain, which draws exactly
+// the pixels they leave (`cubes_have`): the tile-to-cube switch is a dither over the band, not a snap.
+fn cube_faded(rel: vec3<f32>, pixel: vec2<f32>) -> bool {
+    let end = f32(g.extra.y & 65535u);
+    if end <= 0.0 {
+        return false;
+    }
+    let band = max(f32(g.extra.y >> 16u), 1.0);
+    let f = clamp((length(rel.xz) - (end - band)) / band, 0.0, 1.0);
+    return lod_threshold(pixel) < f;
+}
+
+@fragment
+fn fs_opaque_fade(in: VOut) -> @location(0) vec4<f32> {
+    if cube_faded(in.rel, in.clip.xy) {
+        discard;
+    }
+    return opaque_color(in);
+}
+
+@fragment
+fn fs_cutout_fade(in: VOut) -> @location(0) vec4<f32> {
+    if cube_faded(in.rel, in.clip.xy) {
+        discard;
+    }
+    return cutout_color(in);
+}
+
+@fragment
+fn fs_translucent_fade(in: VOut) -> @location(0) vec4<f32> {
+    if cube_faded(in.rel, in.clip.xy) {
+        discard;
+    }
+    return translucent_color(in);
+}
+
+fn opaque_color(in: VOut) -> vec4<f32> {
     let du = dpdx(in.uv);
     let dv = dpdy(in.uv);
     let nuv = nearest_uv(in.size, in.uv, du, dv);
@@ -414,6 +456,10 @@ fn backed_hole(in: VOut, nuv: vec2<f32>) -> vec4<f32> {
 
 @fragment
 fn fs_cutout(in: VOut) -> @location(0) vec4<f32> {
+    return cutout_color(in);
+}
+
+fn cutout_color(in: VOut) -> vec4<f32> {
     let du = dpdx(in.uv);
     let dv = dpdy(in.uv);
     let nuv = nearest_uv(in.size, in.uv, du, dv);
@@ -494,6 +540,10 @@ fn to_gamma(c: vec3<f32>) -> vec3<f32> {
 
 @fragment
 fn fs_translucent(in: VOut) -> @location(0) vec4<f32> {
+    return translucent_color(in);
+}
+
+fn translucent_color(in: VOut) -> vec4<f32> {
     let albedo = translucent_albedo(in);
     let lit = shade(in, albedo);
     clip_dry_liquid(in);
@@ -754,6 +804,10 @@ fn lod_threshold(pixel: vec2<f32>) -> f32 {
 // reached (a byte a column after the layers, `Lod::update_mask`; 255 done), the tile drawn in the rest.
 fn cubes_have(pos: vec3<f32>, part: u32, pixel: vec2<f32>) -> bool {
     if !shown_by_cubes(pos, part) {
+        return false;
+    }
+    // chiacraft (lod-ab, 11-29): a pixel the cubes leave in their fade band (`cube_faded`) is ours.
+    if cube_faded(pos - (vec3<f32>(g.cam_cube.xyz * 16) + g.cam_frac.xyz), pixel) {
         return false;
     }
     let half = i32(g.extra.w & 0x7FFFFFu);

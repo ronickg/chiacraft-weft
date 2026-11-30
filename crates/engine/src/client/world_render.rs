@@ -196,8 +196,14 @@ impl Mapped {
     }
 }
 
-/// Blocks over which the cubes fade into distant terrain, before `lod_fade`.
-const FADE_BAND: f32 = 24.0;
+/// Blocks over which the cubes fade into distant terrain, before `lod_fade`: `core:cube_fade_band`
+/// (chiacraft, lod-ab 11-29: was 24 fixed; Ronald wants the cube edge invisible in flight, Manager: a
+/// wider overlap band). 0 turns the fade off.
+fn fade_band() -> u32 {
+    crate::config::by_name("core:cube_fade_band")
+        .map_or(32, |id| crate::config::get(id).max(0.0) as u32)
+        .min(255)
+}
 /// The share of distant terrain's reach past which its tiles take `lod_end_pipe` (chiacraft): the
 /// pack fades the land out from there (`fs_lod_end`).
 pub const END_FADE: f32 = 0.85;
@@ -1437,9 +1443,12 @@ impl WorldRenderer {
     /// `fade_pipes`: None when the pack lacks `fs_opaque_fade`, `fs_cutout_fade` or
     /// `fs_translucent_fade`, or one fails.
     fn fade_pipelines(gpu: &mut dyn Backend, shader: &Shader) -> Option<[PipelineId; 6]> {
-        if !["fs_opaque_fade", "fs_cutout_fade", "fs_translucent_fade"]
-            .iter()
-            .all(|e| crate::packs::pack_uses("world.wgsl", e))
+        // chiacraft (lod-ab, 11-29): the engine's own `world.wgsl` has them too (shaders off).
+        let pack = crate::packs::pack_source("world.wgsl").is_some();
+        if pack
+            && !["fs_opaque_fade", "fs_cutout_fade", "fs_translucent_fade"]
+                .iter()
+                .all(|e| crate::packs::pack_uses("world.wgsl", e))
         {
             return None;
         }
@@ -2699,14 +2708,17 @@ impl WorldRenderer {
         let cam_block = cam.pos.floor();
         let cam_cube: IVec3 = cam_block.as_ivec3() >> 4i32;
         let cam_frac = (cam.pos - (cam_cube * 16).as_dvec3()).as_vec3();
-        let fade = if self.fade_pipes.is_some() { self.lod_fade } else { 0 };
+        let band = fade_band();
+        let fade = if self.fade_pipes.is_some() && band > 0 { self.lod_fade.min(65535) } else { 0 };
         let globals = Globals {
             cam_frac: [cam_frac.x, cam_frac.y, cam_frac.z, 0.0],
             ids: [0, 0, (self.biome_table.len() / crate::content::content().tint_kinds.len()) as u32, self.tint_tiles],
             cam_cube: cam_cube.extend(0).to_array(),
             extra: [
                 self.overlays,
-                fade,
+                // Where the cubes end (blocks across from the camera) and, from bit 16, the band they
+                // fade over before it (`faded` in `world.wgsl`; chiacraft).
+                fade | if fade > 0 { band << 16 } else { 0 },
                 crate::content::content().tint_kinds.len() as u32,
                 // chiacraft, test only: bit 23 while leaves' smaller mips darken as Minecraft's
                 // (`core:mc_leaves`), so far tiles can take their opaque texels' colour back.
@@ -2814,7 +2826,7 @@ impl WorldRenderer {
                         if near > fade as f32 {
                             continue;
                         }
-                        fading = far > fade as f32 - FADE_BAND;
+                        fading = far > fade as f32 - band as f32;
                     }
                     if planes.iter().all(|pl| pl.dot(center.extend(1.0)) > -13.86) {
                         let from = out.len();
@@ -3126,7 +3138,9 @@ impl WorldRenderer {
             skip: [opaque, opaque + lods],
             levels,
             hiz: last_frame.is_some() as u32,
-            pad: [0; 2],
+            // chiacraft (lod-ab, 11-29): the cubes' end and fade band, for `cull` as for the CPU's
+            // draws above (0: none).
+            fade: [fade, if fade > 0 { band } else { 0 }],
         };
         let vbuf = crate::gpu_layout::frame_buffer(
             gpu,
@@ -3386,6 +3400,18 @@ impl WorldRenderer {
     }
 }
 
+/// chiacraft (lod-ab, 11-29): `CubeEntry::bucket`'s bit for a place put lately (`CubeTable::fresh`), not
+/// tested against the last frame's depth; `occlusion.wgsl`'s `FRESH`.
+const FRESH: u32 = 1 << 30;
+/// chiacraft (lod-ab, 11-29): a bucket's fading twin, `bucket | FADING`: `cull` sends the draws of
+/// cubes in the band before where they end (`lod_fade`, `fade_band`) there, drawn with the fade
+/// pipelines (`pipe_of` kinds 4 and 5) that dither them into distant terrain; the rest keep early
+/// depth. `occlusion.wgsl`'s `FADING`.
+const FADING: u32 = 8;
+/// How long a place stays fresh: past distant terrain's fade (`core:lod_fade_ms`, 250) and a few
+/// frames more, so the far tile it replaces has left the depth.
+const FRESH_FOR: std::time::Duration = std::time::Duration::from_millis(500);
+
 /// Every cube of the world with something opaque or cutout to draw, kept on the GPU and changed only
 /// when meshes do: a compute shader makes each frame's draws from it, so the CPU's cost doesn't grow
 /// with how many cubes are in view.
@@ -3394,6 +3420,14 @@ struct CubeTable {
     free: Vec<u32>,
     /// Places changed since the last upload.
     dirty: Vec<u32>,
+    /// chiacraft (lod-ab, 11-29): places put lately (`FRESH` set on the GPU's copy), oldest first, with
+    /// when. The cull tests cubes against the last frame's depth, and where a cube column has just
+    /// taken over from distant terrain that depth is the far tile's, often over the blocks (a coarse
+    /// tile's surface is its highest): the new cubes were culled for a frame and the sky showed
+    /// through (Ronald's "blue flash"). A fresh place skips that test until `FRESH_FOR` has passed.
+    fresh: std::collections::VecDeque<(u32, std::time::Instant)>,
+    /// Per place when it was last put (for `fresh`).
+    put_at: Vec<std::time::Instant>,
     /// On the GPU, and how many places it has.
     buffer: BufferId,
     capacity: u32,
@@ -3458,7 +3492,9 @@ fn groups_of(per_bucket: &[u32]) -> Vec<(u8, u8, u32, u32, u32, u32)> {
     let mut out = Vec::new();
     for (id, &n) in per_bucket.iter().enumerate() {
         let id = id as u32;
-        let (page, kind, layer) = (id / 8, (id >> 2 & 1) as u8, (id & 3) as u8);
+        // chiacraft (lod-ab, 11-29): `page * 16 + fading * 8 + kind * 4 + layer`; a fading bucket's
+        // runs are kinds 4 and 5 (`pipe_of`: the fade pipelines).
+        let (page, kind, layer) = (id / 16, ((id >> 2 & 1) + (id >> 3 & 1) * 4) as u8, (id & 3) as u8);
         let max = n * if kind == 0 { DRAWS_PER_FACES } else { 1 };
         if n > 0 {
             out.push((kind, layer, page, id, base, max));
@@ -3492,6 +3528,8 @@ impl CubeTable {
             entries: Vec::new(),
             free: Vec::new(),
             dirty: Vec::new(),
+            fresh: Default::default(),
+            put_at: Vec::new(),
             buffer: gpu.create_buffer(32 * 1024, usage::STORAGE, "cube table"),
             capacity: 1024,
             per_bucket: Vec::new(),
@@ -3507,17 +3545,25 @@ impl CubeTable {
     }
 
     fn put(&mut self, cube: IVec3, bucket: u32, start: u32, counts: [u32; 3]) -> u32 {
-        let e = crate::gpu_layout::CubeEntry { cube: cube.to_array(), bucket, start, counts };
+        let e = crate::gpu_layout::CubeEntry { cube: cube.to_array(), bucket: bucket | FRESH, start, counts };
         let slot = self.free.pop().unwrap_or_else(|| {
             self.entries.push(e);
             self.entries.len() as u32 - 1
         });
         self.entries[slot as usize] = e;
         self.dirty.push(slot);
-        if self.per_bucket.len() <= bucket as usize {
-            self.per_bucket.resize(bucket as usize + 1, 0);
+        let now = std::time::Instant::now();
+        if self.put_at.len() <= slot as usize {
+            self.put_at.resize(slot as usize + 1, now);
+        }
+        self.put_at[slot as usize] = now;
+        self.fresh.push_back((slot, now));
+        // Its fading twin (`FADING`) gets room for it too: any cube may stand in the band.
+        if self.per_bucket.len() <= (bucket | FADING) as usize {
+            self.per_bucket.resize((bucket | FADING) as usize + 1, 0);
         }
         self.per_bucket[bucket as usize] += 1;
+        self.per_bucket[(bucket | FADING) as usize] += 1;
         slot
     }
 
@@ -3539,7 +3585,7 @@ impl CubeTable {
                 let total: u32 = c.iter().sum();
                 if total > 0 && layer != 2 {
                     let counts = [c[0] | c[1] << 16, c[2] | c[3] << 16, c[4] | c[5] << 16];
-                    slots[slot] = self.put(cube, a.page * 8 + layer as u32, start, counts);
+                    slots[slot] = self.put(cube, a.page * 16 + layer as u32, start, counts);
                     slot += 1;
                 }
                 start += total;
@@ -3550,7 +3596,7 @@ impl CubeTable {
             for layer in 0..4 {
                 let n = quad_counts[layer];
                 if n > 0 && layer != 2 {
-                    slots[slot] = self.put(cube, a.page * 8 + 4 + layer as u32, start, [n, 0, 0]);
+                    slots[slot] = self.put(cube, a.page * 16 + 4 + layer as u32, start, [n, 0, 0]);
                     slot += 1;
                 }
                 start += n;
@@ -3562,7 +3608,8 @@ impl CubeTable {
     fn remove(&mut self, slots: [u32; 6]) {
         for slot in slots.into_iter().filter(|s| *s != u32::MAX) {
             let e = &mut self.entries[slot as usize];
-            self.per_bucket[e.bucket as usize] -= 1;
+            self.per_bucket[(e.bucket & !FRESH) as usize] -= 1;
+            self.per_bucket[(e.bucket & !FRESH | FADING) as usize] -= 1;
             e.bucket = u32::MAX;
             self.free.push(slot);
             self.dirty.push(slot);
@@ -3571,6 +3618,20 @@ impl CubeTable {
 
     /// Brings the GPU's copy up to date, in runs of neighbours.
     fn upload(&mut self, gpu: &mut dyn Backend) {
+        // Fresh places grown old: tested again. A place freed or put again since is left as it is
+        // (a newer put has its own record; a free place is EMPTY).
+        let now = std::time::Instant::now();
+        while let Some(&(slot, at)) = self.fresh.front() {
+            if now.duration_since(at) < FRESH_FOR {
+                break;
+            }
+            self.fresh.pop_front();
+            let e = &mut self.entries[slot as usize];
+            if e.bucket != u32::MAX && e.bucket & FRESH != 0 && self.put_at[slot as usize] == at {
+                e.bucket &= !FRESH;
+                self.dirty.push(slot);
+            }
+        }
         let n = self.entries.len() as u32;
         if n > self.capacity {
             gpu.destroy_buffer(self.buffer);
@@ -3845,7 +3906,13 @@ impl Occlusion {
     }
 
     fn destroy(&mut self, gpu: &mut dyn Backend) {
-        for p in self.pipes.take().into_iter().flatten().chain(self.feedback_pipe.take()) {
+        for p in self
+            .pipes
+            .take()
+            .into_iter()
+            .flatten()
+            .chain(self.feedback_pipe.take())
+        {
             gpu.destroy_pipeline(p);
         }
         if let Some((b, ..)) = self.depths.take() {
@@ -3962,14 +4029,17 @@ impl Occlusion {
         if let Some((buffer, at, view_proj, pos)) = self.flight[i] {
             let texels: &[f32] = bytemuck::cast_slice(&gpu.mapped(buffer)[..(at[0] * at[1]) as usize * 4]);
             let inv = view_proj.inverse();
-            let mut seen = crate::client::lod::flight::Seen { places: Vec::with_capacity(texels.len()), holes: 0, texels: texels.len() as u32 };
+            let mut seen =
+                crate::client::lod::flight::Seen { places: Vec::with_capacity(texels.len()), holes: 0, texels: texels.len() as u32 };
             for y in 0..at[1] {
                 for x in 0..at[0] {
                     let d = texels[(y * at[0] + x) as usize];
-                    let ndc = Vec3::new((x as f32 + 0.5) / at[0] as f32 * 2.0 - 1.0, 1.0 - (y as f32 + 0.5) / at[1] as f32 * 2.0, d.max(0.0));
+                    let ndc =
+                        Vec3::new((x as f32 + 0.5) / at[0] as f32 * 2.0 - 1.0, 1.0 - (y as f32 + 0.5) / at[1] as f32 * 2.0, d.max(0.0));
                     if d > 0.0 {
                         let rel = inv.project_point3(ndc);
-                        seen.places.push((glam::DVec2::new(pos.x + rel.x as f64, pos.z + rel.z as f64), rel.length()));
+                        seen.places
+                            .push((glam::DVec2::new(pos.x + rel.x as f64, pos.z + rel.z as f64), rel.length()));
                     } else {
                         let dir = (inv.project_point3(ndc.with_z(1e-4)) - inv.project_point3(ndc.with_z(1.0))).normalize_or_zero();
                         seen.holes += (dir.y < -0.087) as u32;
@@ -4092,7 +4162,8 @@ impl Occlusion {
             for y in 0..at[1] {
                 for x in 0..at[0] {
                     let d = texels[(y * at[0] + x) as usize];
-                    let ndc = Vec3::new((x as f32 + 0.5) / at[0] as f32 * 2.0 - 1.0, 1.0 - (y as f32 + 0.5) / at[1] as f32 * 2.0, d.max(0.0));
+                    let ndc =
+                        Vec3::new((x as f32 + 0.5) / at[0] as f32 * 2.0 - 1.0, 1.0 - (y as f32 + 0.5) / at[1] as f32 * 2.0, d.max(0.0));
                     let place = if d > 0.0 {
                         pos + inv.project_point3(ndc).as_dvec3()
                     } else {

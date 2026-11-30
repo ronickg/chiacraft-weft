@@ -1153,7 +1153,9 @@ pub struct OcclusionView {
     pub levels: u32,
     /// Whether there is a last frame to go by.
     pub hiz: u32,
-    pub pad: [u32; 2],
+    /// chiacraft (lod-ab, 11-29): where the cubes end, blocks across from the camera, and the band
+    /// before it they fade over (`occlusion.wgsl` `cull`; 0: no fade).
+    pub fade: [u32; 2],
 }
 
 /// A place in `occlusion.wgsl`'s table: a cube's draws of one layer of one kind on one page.
@@ -1161,7 +1163,7 @@ pub struct OcclusionView {
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
 pub struct CubeEntry {
     pub cube: [i32; 3],
-    /// `page * 8 + kind * 4 + layer` (`mesher::LAYERS`, not 2: translucent ones aren't here),
+    /// `page * 16 + kind * 4 + layer` (chiacraft: + 8 for its fading twin, `world_render::FADING`) (`mesher::LAYERS`, not 2: translucent ones aren't here),
     /// `u32::MAX` for a free place.
     pub bucket: u32,
     pub start: u32,
@@ -2323,7 +2325,7 @@ pub const DRY_ON: &str = "const DRY: bool = true;\n";
 /// What goes in front of `occlusion.wgsl`.
 pub fn occlusion_prelude() -> String {
     let mut s = String::from(
-        "struct View {\n    prev: mat4x4<f32>,\n    planes: array<vec4<f32>, 4>,\n    moved: vec4<f32>,\n    cam_frac: vec4<f32>,\n    cam_cube: vec4<i32>,\n    size: vec2<u32>,\n    skip: vec2<u32>,\n    levels: u32,\n    hiz: u32,\n    pad: vec2<u32>,\n}\nstruct Entry {\n    cube: vec3<i32>,\n    bucket: u32,\n    start: u32,\n    counts: array<u32, 3>,\n}\nstruct Bucket {\n    count: atomic<u32>,\n    base: u32,\n}\nstruct Counter {\n    count: atomic<u32>,\n}\nstruct Args {\n    size: vec2<u32>,\n    src: u32,\n    dst: u32,\n    count: u32,\n    pad: u32,\n}\nvar<immediate> args: Args;\n",
+        "struct View {\n    prev: mat4x4<f32>,\n    planes: array<vec4<f32>, 4>,\n    moved: vec4<f32>,\n    cam_frac: vec4<f32>,\n    cam_cube: vec4<i32>,\n    size: vec2<u32>,\n    skip: vec2<u32>,\n    levels: u32,\n    hiz: u32,\n    fade: vec2<u32>,\n}\nstruct Entry {\n    cube: vec3<i32>,\n    bucket: u32,\n    start: u32,\n    counts: array<u32, 3>,\n}\nstruct Bucket {\n    count: atomic<u32>,\n    base: u32,\n}\nstruct Counter {\n    count: atomic<u32>,\n}\nstruct Args {\n    size: vec2<u32>,\n    src: u32,\n    dst: u32,\n    count: u32,\n    pad: u32,\n}\nvar<immediate> args: Args;\n",
     );
     for (i, (name, ty)) in bindings("occlusion.wgsl").iter().enumerate() {
         let access = if matches!(*name, "origins" | "view" | "table") { "read" } else { "read_write" };

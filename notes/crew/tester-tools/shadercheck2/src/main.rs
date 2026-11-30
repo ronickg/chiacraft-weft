@@ -150,5 +150,9 @@ fn main() {
     check("engine world.wgsl", builtin, &[&client::world_render::HOOK]);
     let pt = format!("{}{}{}", g::prelude("world.wgsl", &common), g::PT_DECLS, pack("pathtrace.wgsl"));
     check("pathtrace.wgsl", pt, &[]);
+    // The occlusion compute shader (the cubes' GPU cull, the pyramid, chiacraft's read-back copies), as
+    // `packs::engine_shader` composes it: its prelude, then the file (lod-ab 11-29).
+    let occlusion = format!("{}{}", g::occlusion_prelude(), rd("crates/engine/assets/shaders/occlusion.wgsl"));
+    check("engine occlusion.wgsl", occlusion, &[]);
     std::process::exit(if bad > 0 { 1 } else { 0 });
 }

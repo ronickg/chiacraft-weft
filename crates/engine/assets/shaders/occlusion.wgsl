@@ -160,16 +160,26 @@ fn put_draw(bucket: u32, rel: vec3<i32>, start: u32, quads: u32) {
 }
 
 const EMPTY: u32 = 4294967295u;
+// chiacraft (lod-ab, 11-29): a place put lately (`CubeTable::fresh`): not tested against the last
+// frame's depth, which where cubes just took over from distant terrain is the far tile's, often over
+// the blocks (the sky showed through for a frame: the "blue flash").
+const FRESH: u32 = 1073741824u;
+// chiacraft (lod-ab, 11-29): a bucket's fading twin (`world_render::FADING`): cubes in the band before
+// where they end (`view.fade`: that end, blocks across from the camera, and the band) draw there, with
+// the pipelines that dither them into distant terrain; past the end they are distant terrain's.
+const FADING: u32 = 8u;
 
 @compute @workgroup_size(256)
 fn cull(@builtin(global_invocation_id) id: vec3<u32>) {
     if id.x >= args.count {
         return;
     }
-    let e = table[id.x];
+    var e = table[id.x];
     if e.bucket == EMPTY {
         return;
     }
+    let fresh = (e.bucket & FRESH) != 0u;
+    e.bucket = e.bucket & ~FRESH;
     let rel = e.cube - view.cam_cube.xyz;
     let lo = vec3<f32>(rel) * 16.0 - view.cam_frac.xyz;
     let center = vec4<f32>(lo + vec3<f32>(8.0), 1.0);
@@ -179,8 +189,19 @@ fn cull(@builtin(global_invocation_id) id: vec3<u32>) {
             return;
         }
     }
-    if hidden(lo, lo + vec3<f32>(16.0)) {
+    if !fresh && hidden(lo, lo + vec3<f32>(16.0)) {
         return;
+    }
+    if view.fade.x > 0u {
+        let end = f32(view.fade.x);
+        let near = length(clamp(vec2<f32>(0.0), lo.xz, lo.xz + vec2<f32>(16.0)));
+        let far = length(max(abs(lo.xz), abs(lo.xz + vec2<f32>(16.0))));
+        if near > end {
+            return;
+        }
+        if far > end - f32(view.fade.y) {
+            e.bucket = e.bucket | FADING;
+        }
     }
     if (e.bucket & 4u) != 0u {
         put_draw(e.bucket, rel, e.start, e.counts[0]);
