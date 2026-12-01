@@ -2173,7 +2173,10 @@ impl WorldRenderer {
         let key = (0, pos);
         let m = self.table_only.get(&key).or_else(|| {
             let i = *self.meshes.get(&key)?;
-            self.regions.get(&region_of(key)).and_then(|l| l.get(i)).map(|(_, m)| m)
+            self.regions
+                .get(&region_of(key))
+                .and_then(|l| l.get(i))
+                .map(|(_, m)| m)
         })?;
         let n = m.face_counts.iter().flatten().sum::<u32>() + m.quad_counts.iter().sum::<u32>();
         Some((n, m.slots.iter().filter(|s| **s != u32::MAX).count() as u32))
