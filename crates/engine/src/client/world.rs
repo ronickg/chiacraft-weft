@@ -394,6 +394,44 @@ impl ClientWorld {
         })
     }
 
+    /// chiacraft (near cubes, 11-30, debug): `core:pit_log` on. For a column whose far tile was
+    /// just cut (`lod::update_mask`), its cubes from the top of the view down to the first drawn
+    /// ground, when one under the camera is missing or not drawn yet (a gap `column_shown` forgave,
+    /// or one of the per-height bits over it): each `y:` `-` missing, else `S` drawn / `s` not, then
+    /// `a` air / `w` with liquid / `g` other, `^` sky over it (`Around::sky` above), `h` hidden above.
+    pub fn pit_report(&self, col: IVec2) -> Option<String> {
+        let (lo, hi) = self.range;
+        let states = &content().states;
+        let mut out = String::new();
+        let mut odd = false;
+        for y in (lo..=hi).rev() {
+            let Some(s) = self.cubes.get(&IVec3::new(col.x, y, col.y)) else {
+                odd |= y <= self.eye;
+                out.push_str(&format!(" {y}:-"));
+                continue;
+            };
+            let liquid = s.cube.palette().iter().any(|&p| states.get(p as usize).is_some_and(|d| d.liquid.is_some()));
+            let air = s.cube.uniform_state() == Some(AIR);
+            odd |= y <= self.eye && !s.shown;
+            out.push_str(&format!(
+                " {y}:{}{}{}{}",
+                if s.shown { 'S' } else { 's' },
+                if air { 'a' } else if liquid { 'w' } else { 'g' },
+                if s.sky & ABOVE != 0 { "^" } else { "" },
+                if s.hidden & ABOVE != 0 { "h" } else { "" },
+            ));
+            if s.shown && !air && !liquid {
+                break;
+            }
+        }
+        odd.then(|| format!("eye {}:{out}", self.eye))
+    }
+
+    /// `core:pit_log`.
+    pub fn pit_log() -> bool {
+        crate::config::by_name("core:pit_log").is_some_and(|id| crate::config::get(id) != 0.0)
+    }
+
     pub(super) fn lod_range(&self) -> (i32, i32) {
         self.range
     }
