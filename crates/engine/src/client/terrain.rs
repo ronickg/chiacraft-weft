@@ -202,9 +202,12 @@ pub fn pool() -> &'static rayon::ThreadPool {
 /// waited on a neighbour lit already but held, 99 ms on average at 20x). Its light as it changes
 /// goes after it, as for any cube handed over; once settled it is handed over again only if what
 /// the client got differs. Off: held until its 26 are here, as upstream. Read once.
-fn hand_over_lit() -> bool {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| crate::config::by_name("core:hand_over_lit").is_some_and(|id| crate::config::get(id) != 0.0))
+/// 2 (L2b, nc43: 1 sent each early cube again on every light change, +29 % cubes for the client at
+/// 20x and the worst 5x frame 29 -> 37 ms): sent once lit and once settled, not in between; the
+/// client meshes it with the light it had when lit until it settles.
+fn hand_over_lit() -> u8 {
+    static ON: std::sync::OnceLock<u8> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| crate::config::by_name("core:hand_over_lit").map_or(0, |id| crate::config::get(id).clamp(0.0, 2.0) as u8))
 }
 
 /// chiacraft (L2): `core:near_check`, live: set to a new number (a script after a leg), the client
@@ -1640,7 +1643,7 @@ impl Terrain {
             return;
         }
         self.held.insert(pos);
-        if hand_over_lit() {
+        if hand_over_lit() != 0 {
             self.hand_early(pos, around);
         }
     }
@@ -1712,6 +1715,10 @@ impl Terrain {
     fn hand_early(&mut self, pos: IVec3, mut around: Around) {
         around.from_server = self.server.contains(&pos);
         let now = (Arc::as_ptr(&self.cubes[&pos]) as usize, around);
+        // L2b: sent once; what the client has stays recorded, so settling sends it again.
+        if hand_over_lit() == 2 && self.early.contains_key(&pos) {
+            return;
+        }
         match self.early.insert(pos, now) {
             Some(sent) if sent == now => return,
             Some(_) => EARLY_AGAIN.fetch_add(1, Ordering::Relaxed),
