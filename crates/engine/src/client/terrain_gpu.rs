@@ -42,6 +42,9 @@ pub struct Job {
     pub seed: u64,
     pub pos: IVec3,
     pub custom: Arc<Vec<i32>>,
+    /// chiacraft (gpu-land): the tables the GPU landform reads for its cube column
+    /// (`GpuLand::tables`); empty when there is none.
+    pub land: Arc<Vec<i32>>,
     pub edits: Arc<Vec<AreaFill>>,
     pub done: Sender<super::terrain::Made>,
 }
@@ -50,6 +53,13 @@ pub struct Job {
 /// CPU (chiacraft, `Feature::custom`: mods' code; their heights go up with each job); `None` when
 /// the GPU cannot make it.
 pub fn describe(c: &Content, dim: u32, seed: u64) -> Option<(Vec<i32>, Vec<usize>)> {
+    describe_with(c, dim, seed, false).map(|(w, custom, _)| (w, custom))
+}
+
+/// `describe`, chiacraft (gpu-land): with `land`, the first CPU landform that has a GPU twin
+/// (`Feature::gpu`) is made on the GPU (its feature record's last word 0, not among the CPU-made
+/// ones) when the shader took its WGSL (`land_ready`); its index is the third value.
+pub fn describe_with(c: &Content, dim: u32, seed: u64, land: bool) -> Option<(Vec<i32>, Vec<usize>, Option<usize>)> {
     let def = &c.dims[dim as usize];
     let t = def.terrain.as_ref().filter(|_| def.builtin.is_none())?;
     if c.states.len() > 65536 {
@@ -92,15 +102,20 @@ pub fn describe(c: &Content, dim: u32, seed: u64) -> Option<(Vec<i32>, Vec<usize
     let fw = words::FEATURE as usize;
     w.resize(at + t.features.len() * fw, 0);
     let mut custom = Vec::new();
+    let on_gpu = land
+        .then(|| t.features.iter().position(|f| f.gpu.is_some()))
+        .flatten()
+        .filter(|_| land_ready());
     for (i, f) in t.features.iter().enumerate() {
         let (height, mask) = (steps(&mut w, &f.height, seed), f.mask.as_ref().map_or((0, 0), |m| steps(&mut w, m, seed)));
-        let slot = if f.custom.is_some() {
+        let slot = if f.custom.is_some() && on_gpu != Some(i) {
             custom.push(i);
             custom.len() as i32 - 1
         } else {
             -1
         };
-        w[at + i * fw..at + (i + 1) * fw].copy_from_slice(&[height.0, height.1, mask.0, mask.1, slot]);
+        let gpu = if on_gpu == Some(i) { 0 } else { -1 };
+        w[at + i * fw..at + (i + 1) * fw].copy_from_slice(&[height.0, height.1, mask.0, mask.1, slot, gpu]);
     }
     w[d::RULE_OFF as usize] = w.len() as i32;
     let at = w.len();
@@ -140,7 +155,55 @@ pub fn describe(c: &Content, dim: u32, seed: u64) -> Option<(Vec<i32>, Vec<usize
             [b.biome as i32, b.depth, b.size, b.threshold, seed32(seed, weft_noise::fixed::salt::CAVE_BIOME ^ k as u64) as i32];
         w.extend_from_slice(&cave);
     }
-    Some((w, custom))
+    Some((w, custom, on_gpu))
+}
+
+/// chiacraft (gpu-land): `core:gpu_land`, read once.
+pub fn gpu_land_on() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| crate::config::by_name("core:gpu_land").is_some_and(|id| crate::config::get(id) != 0.0))
+}
+
+/// chiacraft (gpu-land): set once the terrain shader compiled with the GPU landforms' WGSL.
+static LAND_READY: AtomicBool = AtomicBool::new(false);
+
+fn land_ready() -> bool {
+    LAND_READY.load(Ordering::Relaxed)
+}
+
+/// chiacraft (gpu-land): the GPU landform's WGSL (the first dimension's that has one) and the
+/// entry the shader's `gpu_landform` calls; a stub returning 0 when there is none (or no content
+/// yet: the title screen's precompile).
+fn land_wgsl() -> (String, bool) {
+    let land = crate::content::try_content().and_then(|c| {
+        c.dims
+            .iter()
+            .filter_map(|d| d.terrain.as_ref())
+            .flat_map(|t| t.features.iter())
+            .find_map(|f| f.gpu.clone())
+    });
+    match land.filter(|_| gpu_land_on()) {
+        Some(g) => (
+            format!(
+                "{}\nfn gpu_landform(x: i32, z: i32, below: i32, t: u32) -> i32 {{\n    return {}(x, z, below, t);\n}}\n",
+                g.source, g.entry
+            ),
+            true,
+        ),
+        None => (land_wgsl_stub(), false),
+    }
+}
+
+fn land_wgsl_stub() -> String {
+    "fn gpu_landform(x: i32, z: i32, below: i32, t: u32) -> i32 {\n    return 0;\n}\n".to_string()
+}
+
+/// chiacraft (gpu-land): the tables the GPU landform `fi` of dimension `dim` reads for cube column
+/// (`x`, `z`): its 256 columns and the cave corners (all inside it, and its +X/+Z edge).
+pub fn land_tables(c: &Content, dim: u32, seed: u64, x: i32, z: i32, fi: usize) -> Arc<Vec<i32>> {
+    let Some(t) = c.dims[dim as usize].terrain.as_ref() else { return Arc::new(Vec::new()) };
+    let Some(g) = t.features.get(fi).and_then(|f| f.gpu.as_ref()) else { return Arc::new(Vec::new()) };
+    Arc::new(g.tables(&t.fields(seed), [x * 16, z * 16, x * 16 + 16, z * 16 + 16]))
 }
 
 /// chiacraft: heights of the CPU-made features `custom` at the columns and corners of cube column
@@ -310,7 +373,7 @@ pub struct GpuTerrain {
     lod_queue: VecDeque<super::lod::LodJob>,
     slots: Vec<Slot>,
     /// (dim, seed) and its description, for cubes and for tiles.
-    desc: Option<((u32, u64), Vec<i32>, usize)>,
+    desc: Option<((u32, u64), Vec<i32>, usize, bool)>,
     /// Set once the pipeline works: the terrain thread sends jobs here instead of to the CPU.
     pub on: Arc<AtomicBool>,
 }
@@ -340,7 +403,7 @@ impl GpuTerrain {
         if !enabled() {
             return;
         }
-        match Self::shader(assets) {
+        match Self::shader(assets, true).0 {
             Ok(s) => {
                 for (label, entry) in PIPELINES
                     .into_iter()
@@ -355,12 +418,25 @@ impl GpuTerrain {
     }
 
     // Not a shader packs may replace: it has to make the CPU's blocks exactly.
-    fn shader(assets: &crate::assets::Assets) -> Result<weft_render::Shader, String> {
-        crate::packs::engine_shader(assets, "terrain.wgsl", &layout::prelude()).map_err(|e| e.0)
+    /// chiacraft (gpu-land): with `land`, the GPU landform's WGSL spliced in after the prelude
+    /// (`land_wgsl`); if that fails to compile, without it (the landform stays on the CPU). The
+    /// second value: whether the landform's WGSL is in.
+    fn shader(assets: &crate::assets::Assets, land: bool) -> (Result<weft_render::Shader, String>, bool) {
+        let (wgsl, has) = land_wgsl();
+        let make =
+            |extra: &str| crate::packs::engine_shader(assets, "terrain.wgsl", &format!("{}{extra}", layout::prelude())).map_err(|e| e.0);
+        if land && has {
+            match make(&wgsl) {
+                Ok(s) => return (Ok(s), true),
+                Err(e) => log::error!("GPU landform shader, its landform stays on the CPU: {e}"),
+            }
+        }
+        (make(&land_wgsl_stub()), false)
     }
 
     pub fn new(gpu: &mut dyn Backend, assets: &crate::assets::Assets, rx: Receiver<Job>, on: Arc<AtomicBool>) -> GpuTerrain {
-        let pipelines = Self::shader(assets).and_then(|s| {
+        let (shader, land) = Self::shader(assets, true);
+        let pipelines = shader.and_then(|s| {
             let mut create = |(label, entry)| {
                 gpu.create_compute(&ComputeDesc { label, shader: &s, entry })
                     .map_err(|e| e.0)
@@ -417,6 +493,10 @@ impl GpuTerrain {
             }
         };
         on.store(pipeline.is_some() && enabled(), Ordering::Relaxed);
+        LAND_READY.store(pipeline.is_some() && land, Ordering::Relaxed);
+        if gpu_land_on() {
+            log::info!("GPU landform: {}", if pipeline.is_some() && land { "on" } else { "off, its landform stays on the CPU" });
+        }
         let (lod_tx, lod_rx) = crossbeam_channel::unbounded();
         GpuTerrain {
             pipeline,
@@ -559,7 +639,7 @@ impl GpuTerrain {
             list.bind(binding::DESC, desc);
             list.bind(binding::JOBS, jobs_buf);
             list.bind(binding::OUT, out);
-            list.push_constants(&[tiles, custom as u32]);
+            list.push_constants(&[tiles, custom as u32, 0]);
             list.push(Cmd::Dispatch { x, y, z });
             list.push(Cmd::Barrier);
         }
@@ -660,21 +740,24 @@ impl GpuTerrain {
         let Some(first) = self.queue.front() else { return };
         let key = (first.dim, first.seed);
         if self.desc.as_ref().is_none_or(|d| d.0 != key) {
-            let Some((words, custom)) = describe(content(), key.0, key.1) else {
+            let Some((words, custom, land)) = describe_with(content(), key.0, key.1, gpu_land_on()) else {
                 // The terrain thread asked for a dimension the GPU cannot make: done by the CPU.
                 for job in self.queue.drain(..) {
                     crate::client_terrain().spawn(move || cpu(job));
                 }
                 return;
             };
-            self.desc = Some((key, words, custom.len()));
+            self.desc = Some((key, words, custom.len(), land.is_some()));
         }
-        let (_, words, custom) = self.desc.as_ref().unwrap();
+        let (_, words, custom, land) = self.desc.as_ref().unwrap();
+        let land = *land as usize;
         let mut batch = Vec::new();
         while batch.len() < BATCH && self.queue.front().is_some_and(|j| (j.dim, j.seed) == key) {
             batch.push(self.queue.pop_front().unwrap());
         }
-        let stride = 4 + custom * CUSTOM_WORDS;
+        // chiacraft (gpu-land): with a GPU landform, one more word: where its column's tables
+        // start in `jobs` (after the column list), -1 for none.
+        let stride = 4 + custom * CUSTOM_WORDS + land;
         let mut jobs = vec![0i32; batch.len() * stride];
         // chiacraft: the batch's cube columns, each made once (`columns`): after the cubes' jobs,
         // the job each one reads its position and CPU-made heights from; a cube's fourth word is
@@ -686,7 +769,7 @@ impl GpuTerrain {
             jobs[r..r + 3].copy_from_slice(&j.pos.to_array());
             let given = j.custom.len() == custom * CUSTOM_WORDS;
             if given {
-                jobs[r + 4..r + stride].copy_from_slice(&j.custom);
+                jobs[r + 4..r + 4 + custom * CUSTOM_WORDS].copy_from_slice(&j.custom);
             }
             let same = |k: &u32| {
                 let o = &batch[column_jobs[*k as usize] as usize];
@@ -709,12 +792,29 @@ impl GpuTerrain {
             column_jobs.clear();
         }
         jobs.extend_from_slice(&column_jobs);
+        // chiacraft (gpu-land): each cube column's tables once, after the column list.
+        if land == 1 {
+            let mut at: rustc_hash::FxHashMap<*const Vec<i32>, i32> = Default::default();
+            for (i, j) in batch.iter().enumerate() {
+                let w = i * stride + 4 + custom * CUSTOM_WORDS;
+                let start = if j.land.is_empty() {
+                    -1
+                } else {
+                    *at.entry(Arc::as_ptr(&j.land)).or_insert_with(|| {
+                        let start = jobs.len() as i32;
+                        jobs.extend_from_slice(&j.land);
+                        start
+                    })
+                };
+                jobs[w] = start;
+            }
+        }
         let desc = sized(gpu, &mut s.desc, words.len() * 4, usage::STORAGE | usage::HOST, "terrain desc");
         if s.desc_key != Some(key) {
             gpu.mapped(desc)[..words.len() * 4].copy_from_slice(bytemuck::cast_slice(words));
             s.desc_key = Some(key);
         }
-        let jobs_buf = sized(gpu, &mut s.jobs, BATCH * (stride + 1) * 4, usage::STORAGE | usage::HOST, "terrain jobs");
+        let jobs_buf = sized(gpu, &mut s.jobs, (BATCH * (stride + 1)).max(jobs.len()) * 4, usage::STORAGE | usage::HOST, "terrain jobs");
         gpu.mapped(jobs_buf)[..jobs.len() * 4].copy_from_slice(bytemuck::cast_slice(&jobs));
         // The cubes' outputs, then the columns' (a batch has at most as many columns as cubes).
         let out_words = batch.len() * OUT_WORDS + column_jobs.len() * COLUMN_WORDS;
@@ -725,7 +825,7 @@ impl GpuTerrain {
             list.bind(binding::DESC, desc);
             list.bind(binding::JOBS, jobs_buf);
             list.bind(binding::OUT, out);
-            list.push_constants(&[batch.len() as u32, *custom as u32]);
+            list.push_constants(&[batch.len() as u32, *custom as u32, land as u32]);
             list.push(Cmd::Dispatch { x: column_jobs.len() as u32, y: 1, z: 1 });
             list.push(Cmd::Barrier);
         }
@@ -733,7 +833,7 @@ impl GpuTerrain {
         list.bind(binding::DESC, desc);
         list.bind(binding::JOBS, jobs_buf);
         list.bind(binding::OUT, out);
-        list.push_constants(&[batch.len() as u32, *custom as u32]);
+        list.push_constants(&[batch.len() as u32, *custom as u32, land as u32]);
         list.push(Cmd::Dispatch { x: batch.len() as u32, y: 1, z: 1 });
         super::cube_times::stamp_all(batch.iter().map(|j| j.pos), super::cube_times::Stage::Dispatched);
         crate::diag::TERRAIN_GPU.add(batch.len() as u64);
@@ -779,6 +879,28 @@ fn unpack_column(x: i32, z: i32, jobs: Vec<(usize, Job)>, back: Arc<Readback>) {
             ct::UNPACK_SKIPPED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         }
         return;
+    }
+    // chiacraft (gpu-land): with `core:terrain_check`, the column's heights made with the GPU
+    // landform against the CPU's; on any difference its cubes are made on the CPU instead.
+    if checking() && made.first().is_some_and(|(j, _)| !j.land.is_empty()) {
+        let cols = unpack_columns(&made[0].1);
+        let differ = content().dims[dim as usize]
+            .terrain
+            .as_ref()
+            .map_or(0, |t| t.check_gpu_columns(seed, x, z, &cols));
+        if differ > 0 {
+            for (job, _) in made {
+                crate::client_terrain().spawn(move || cpu(job));
+            }
+            return;
+        }
+    }
+    // chiacraft (gpu-land): no CPU-made heights for `warm`'s columns (X4), so the GPU's columns
+    // of this cube column kept before it (`finish` keeps them too, after).
+    if made.first().is_some_and(|(j, _)| !j.land.is_empty()) {
+        if let Some(t) = content().dims[dim as usize].terrain.as_ref() {
+            t.keep_given(seed, x, z, &unpack_columns(&made[0].1));
+        }
     }
     let t = std::time::Instant::now();
     crate::features::warm(content(), dim, seed, x, z, timed);
@@ -974,6 +1096,16 @@ fn cpu(job: Job) {
 /// Unpacks what the GPU made and finishes the cube like the CPU would.
 /// A cube as the GPU made it: blocks, biomes, columns.
 type Unpacked = (Vec<u32>, [u16; 256], [TerrainColumn; 256]);
+
+/// A cube's columns as the GPU made them (`unpack`'s third part).
+fn unpack_columns(w: &[u32]) -> [TerrainColumn; 256] {
+    use crate::gpu_layout::terrain::out;
+    let half = |at: usize, i: usize| ((w[at + i / 2] >> ((i & 1) * 16)) & 0xFFFF) as u16;
+    std::array::from_fn(|i| TerrainColumn {
+        height: w[out::HEIGHTS as usize + i] as i32,
+        biome: half(out::COLUMN_BIOMES as usize, i) as u32,
+    })
+}
 
 fn unpack(w: &[u32]) -> Unpacked {
     let blocks: Vec<u32> = (0..4096)
