@@ -410,13 +410,23 @@ impl ClientWorld {
                 out.push_str(&format!(" {y}:-"));
                 continue;
             };
-            let liquid = s.cube.palette().iter().any(|&p| states.get(p as usize).is_some_and(|d| d.liquid.is_some()));
+            let liquid = s
+                .cube
+                .palette()
+                .iter()
+                .any(|&p| states.get(p as usize).is_some_and(|d| d.liquid.is_some()));
             let air = s.cube.uniform_state() == Some(AIR);
             odd |= y <= self.eye && !s.shown;
             out.push_str(&format!(
                 " {y}:{}{}{}{}",
                 if s.shown { 'S' } else { 's' },
-                if air { 'a' } else if liquid { 'w' } else { 'g' },
+                if air {
+                    'a'
+                } else if liquid {
+                    'w'
+                } else {
+                    'g'
+                },
                 if s.sky & ABOVE != 0 { "^" } else { "" },
                 if s.hidden & ABOVE != 0 { "h" } else { "" },
             ));
