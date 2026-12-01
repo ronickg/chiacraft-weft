@@ -1065,12 +1065,14 @@ impl Terrain {
             if custom.is_empty() {
                 send(Arc::new(Vec::new()));
             } else {
-                // Mods' features run their code: on a worker, not here.
-                crate::client_terrain().spawn(move || {
-                    super::cube_times::busy(super::cube_times::FINISH, || {
+                // Mods' features run their code: on a worker, not here. chiacraft (near cubes C):
+                // counted apart from finishing (`cube_times::CUSTOM`); with `core:custom_first`, run
+                // before any cube waiting to be finished (`terrain_gpu::spawn_custom`).
+                super::terrain_gpu::spawn_custom(Box::new(move || {
+                    super::cube_times::busy(super::cube_times::CUSTOM, || {
                         send(super::terrain_gpu::custom_heights(c, dim, seed, first.x, first.z, &custom))
                     })
-                });
+                }));
             }
         }
         for pos in on_cpu {

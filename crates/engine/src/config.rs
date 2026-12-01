@@ -1041,6 +1041,10 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
         // terrain, one column, where nothing before its stage can change whether it fits
         // (`features::site_surface`); off: from a snapshot cube made on the CPU, as Weft. Read once.
         number("core:site_surface", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
+        // chiacraft (near cubes C, 12-01, no page): a cube column's mods' heights (the jobs' "custom"
+        // stage) run on the finish pool before any cube waiting to be finished (`terrain_gpu::
+        // spawn_custom`); off: in turn behind them, as before. Read once.
+        number("core:custom_first", ck::BOOL, 0.0, 0.0, 1.0, 0.0),
         number("core:start_cells", ck::INT, 4096.0, 1024.0, 4194304.0, 1024.0),
         // chiacraft (sounds-freeze, 11-30): the game's music opened on the sound files' thread and
         // `name*` sound files listed from the asset index, not the disk (`audio::off_thread`); off:

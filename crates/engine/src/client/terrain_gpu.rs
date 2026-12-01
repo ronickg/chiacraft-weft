@@ -811,18 +811,57 @@ fn unpack_column(x: i32, z: i32, jobs: Vec<(usize, Job)>, back: Arc<Readback>) {
             .lock()
             .unwrap()
             .push(Finishing { score, seq: FINISH_SEQ.fetch_add(1, Ordering::Relaxed), job, words });
-        crate::client_terrain().spawn(|| {
-            super::cube_times::busy(super::cube_times::FINISH, || {
-                let Some(Finishing { job, words, .. }) = FINISHING.lock().unwrap().pop() else { return };
-                if super::terrain::left_behind(job.pos) {
-                    super::terrain::drop_job(&job.done, job.epoch, job.pos, 2);
-                    return;
-                }
-                super::cube_times::stamp(job.pos, super::cube_times::Stage::FinishStart);
-                finish(job, unpack(&words))
-            })
-        });
+        crate::client_terrain().spawn(run_pooled);
     }
+}
+
+/// The best cube waiting in `FINISHING`, finished.
+fn finish_best() {
+    super::cube_times::busy(super::cube_times::FINISH, || {
+        let Some(Finishing { job, words, .. }) = FINISHING.lock().unwrap().pop() else { return };
+        if super::terrain::left_behind(job.pos) {
+            super::terrain::drop_job(&job.done, job.epoch, job.pos, 2);
+            return;
+        }
+        super::cube_times::stamp(job.pos, super::cube_times::Stage::FinishStart);
+        finish(job, unpack(&words))
+    })
+}
+
+/// chiacraft (near cubes C): mods' heights for cube columns asked (`custom_heights`), waiting for
+/// the finish pool. With `core:custom_first` every task of the pool takes one of these before a
+/// cube to finish (`run_pooled`): the pool has no priorities, and they waited behind every cube
+/// queued before them (nc35 t4x1, Ultra view 32 at 20x: the "custom" stage 396-767 ms p50 at the
+/// peak, the pool 99-100 % busy).
+type Work = Box<dyn FnOnce() + Send>;
+static CUSTOMS: std::sync::Mutex<VecDeque<Work>> = std::sync::Mutex::new(VecDeque::new());
+
+/// Runs `work` (a cube column's mods' heights) on the finish pool: first, with `core:custom_first`;
+/// in turn otherwise, as before.
+pub fn spawn_custom(work: Work) {
+    if !custom_first() {
+        crate::client_terrain().spawn(work);
+        return;
+    }
+    CUSTOMS.lock().unwrap().push_back(work);
+    crate::client_terrain().spawn(run_pooled);
+}
+
+/// One piece of the finish pool's queued work: a cube column's mods' heights if one waits (only
+/// with `core:custom_first`), else the best cube to finish. As many tasks are spawned as pieces
+/// are queued, so each piece is run once.
+fn run_pooled() {
+    let custom = CUSTOMS.lock().unwrap().pop_front();
+    match custom {
+        Some(work) => work(),
+        None => finish_best(),
+    }
+}
+
+/// chiacraft (near cubes C): `core:custom_first`, read once.
+fn custom_first() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| crate::config::by_name("core:custom_first").is_some_and(|id| crate::config::get(id) != 0.0))
 }
 
 /// chiacraft (near cubes): a cube column back from the GPU waiting to be unpacked, best (lowest
