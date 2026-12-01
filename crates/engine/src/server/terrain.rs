@@ -196,6 +196,44 @@ pub struct Feature {
     pub custom: Option<(ModId, Callback)>,
     /// chiacraft (far-g4a): the same heights for many points in one call (`abi::FeatureBatchArgs`).
     pub custom_batch: Option<(ModId, Callback)>,
+    /// chiacraft (gpu-land): its twin on the GPU (`abi::GpuLandform`), with `core:gpu_land` run
+    /// there instead of `custom`, and the callback giving the tables it reads for an area.
+    pub gpu: Option<GpuLand>,
+}
+
+/// chiacraft (gpu-land): a CPU landform's WGSL twin (`comp::terrain::GPU_HEIGHT`).
+#[derive(Clone)]
+pub struct GpuLand {
+    pub source: std::sync::Arc<str>,
+    pub entry: String,
+    pub tables: (ModId, Callback),
+}
+
+impl GpuLand {
+    /// The words its WGSL reads for the points (`x0..=x1`, `z0..=z1`, blocks) of one job.
+    pub fn tables(&self, f: &Fields, [x0, z0, x1, z1]: [i32; 4]) -> Vec<i32> {
+        let mut out = vec![0i32; 1024];
+        loop {
+            let mut args = abi::GpuTablesArgs {
+                seed: f.seed,
+                continent_scale: f.continent_scale,
+                x0,
+                z0,
+                x1,
+                z1,
+                cap: out.len() as u32,
+                len: 0,
+                out: out.as_mut_ptr(),
+            };
+            crate::host::invoke(self.tables.0, self.tables.1, &mut args);
+            let n = args.len as usize;
+            if n <= out.len() {
+                out.truncate(n);
+                return out;
+            }
+            out = vec![0; n];
+        }
+    }
 }
 
 impl Feature {
@@ -570,8 +608,14 @@ pub fn build(dimension: &str, e: &Entry, names: &Names, errors: &mut Vec<String>
         let custom = e.callback(&format!("{}{}", t::CPU_HEIGHT, f.name));
         let height = if custom.is_some() { Ok(Expr::default()) } else { height };
         let custom_batch = e.callback(&format!("{}{}", t::CPU_HEIGHT_BATCH, f.name));
+        // chiacraft (gpu-land): a CPU landform's GPU twin, with its tables.
+        let gpu = custom.and_then(|_| {
+            let src = e.get::<abi::GpuLandform>(&format!("{}{}", t::GPU_HEIGHT, f.name))?;
+            let tables = e.callback(&format!("{}{}", t::GPU_TABLES, f.name))?;
+            Some(GpuLand { source: src.source.into(), entry: src.entry, tables })
+        });
         match (height, mask) {
-            (Ok(height), Ok(mask)) => features.push(Feature { name: f.name.clone(), height, mask, custom, custom_batch }),
+            (Ok(height), Ok(mask)) => features.push(Feature { name: f.name.clone(), height, mask, custom, custom_batch, gpu }),
             (h, m) => errors.extend(
                 h.err()
                     .map(|e| format!("{what}: height {e}"))
@@ -883,6 +927,33 @@ impl Terrain {
             }
         }
         (col, true)
+    }
+
+    /// chiacraft (gpu-land, `core:terrain_check`): how many of cube column (`cx`, `cz`)'s columns
+    /// `cols` (made on the GPU with a GPU landform) differ from the CPU's, worked out again here;
+    /// the first few differences are logged, and a running tally.
+    pub fn check_gpu_columns(&self, seed: u64, cx: i32, cz: i32, cols: &[TerrainColumn; 256]) -> usize {
+        use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+        static COLUMNS: AtomicU64 = AtomicU64::new(0);
+        static DIFFER: AtomicU64 = AtomicU64::new(0);
+        static CUBE_COLUMNS: AtomicU64 = AtomicU64::new(0);
+        let mut differ = 0;
+        for (i, got) in cols.iter().enumerate() {
+            let (x, z) = (cx * 16 + (i % 16) as i32, cz * 16 + (i / 16) as i32);
+            let want = self.compute(seed, x, z).0;
+            if want != *got {
+                differ += 1;
+                let n = DIFFER.fetch_add(1, Relaxed) + 1;
+                if n <= 20 || n.is_multiple_of(1000) {
+                    log::warn!("terrain check: GPU land column {x} {z} {got:?} differs from the CPU's {want:?} ({n} so far)");
+                }
+            }
+        }
+        let n = COLUMNS.fetch_add(256, Relaxed) + 256;
+        if CUBE_COLUMNS.fetch_add(1, Relaxed).is_multiple_of(500) {
+            log::info!("terrain check: {n} GPU land columns compared with the CPU's, {} differ", DIFFER.load(Relaxed));
+        }
+        differ
     }
 
     /// The features made on the CPU (mods' code).
@@ -1233,7 +1304,7 @@ mod tests {
     fn hills(height: i32, size: i32) -> Feature {
         let height =
             expr(vec![step(ek::X, 0), step(ek::Z, 0), noise(salt::HILLS, size * 16, 4), step(ek::CONST, height * 16), step(ek::MUL, 0)]);
-        Feature { name: String::new(), height, mask: None, custom: None, custom_batch: None }
+        Feature { name: String::new(), height, mask: None, custom: None, custom_batch: None, gpu: None }
     }
 
     /// Ridge lines `width` blocks apart, squared, with rough detail on top.
@@ -1266,7 +1337,7 @@ mod tests {
             step(ek::DIV, 0),
             step(ek::ADD, 0),
         ]);
-        Feature { name: String::new(), height: expr(steps), mask: None, custom: None, custom_batch: None }
+        Feature { name: String::new(), height: expr(steps), mask: None, custom: None, custom_batch: None, gpu: None }
     }
 
     fn rule(biome: u32) -> Rule {

@@ -66,7 +66,7 @@ fn ring(x: i32, z: i32, r: i32) -> impl Iterator<Item = (i32, i32)> {
 }
 
 /// Cell (`cx`, `cz`)'s tarn, if it has one. `ground(x, z)`: the ground (blocks) before the tarns.
-fn tarn(f: &Fields, cx: i32, cz: i32, ground: &dyn Fn(i32, i32) -> i32) -> Option<Tarn> {
+pub(super) fn tarn(f: &Fields, cx: i32, cz: i32, ground: &dyn Fn(i32, i32) -> i32) -> Option<Tarn> {
     let key = (f.seed, cx, cz);
     if let Some(hit) = SITES.with(|c| c.borrow().get(&key).copied()) {
         return hit;
