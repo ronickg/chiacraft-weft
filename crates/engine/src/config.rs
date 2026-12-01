@@ -1063,6 +1063,12 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
         // with the terrain thread's and logs it (`ClientWorld::near_check`); scripts, after a leg.
         number("core:near_check", ck::INT, 0.0, 0.0, 1000.0, 1.0),
         number("core:start_cells", ck::INT, 4096.0, 1024.0, 4194304.0, 1024.0),
+        // chiacraft (gpu-land, 12-01, no page): a CPU landform with a GPU twin (`Landform::gpu`:
+        // base's land) worked out in the GPU's terrain pass from per-area tables, instead of mods'
+        // heights carried in every cube and tile job; off: on the CPU, as before. With
+        // `core:terrain_check` each cube column's heights are compared with the CPU's, which are
+        // kept on any difference. Read once.
+        number("core:gpu_land", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
         // chiacraft (sounds-freeze, 11-30): the game's music opened on the sound files' thread and
         // `name*` sound files listed from the asset index, not the disk (`audio::off_thread`); off:
         // both on the frame's thread as upstream (a 165-209 ms frame when a track started), live.
