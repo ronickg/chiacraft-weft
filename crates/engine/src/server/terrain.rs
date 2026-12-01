@@ -667,18 +667,21 @@ impl Terrain {
         let v = self.field_values(seed, fx, fz);
         let f = self.fields(seed);
         let mut h = self.base;
+        // chiacraft (12-01, debug): inside a counted `warm`, the CPU-made features' time apart.
+        let counting = crate::features::warm_stats::COUNTING.with(|k| k.get());
         for feat in &self.features {
             let w = feat
                 .mask
                 .as_ref()
                 .map_or(ONE, |m| m.eval(&v, seed, fx, fz).min(ONE));
             if w > 0 {
-                h = h.wrapping_add(
-                    (w * feat
-                        .height_with(&v, &f, fx, fz)
-                        .clamp(-HEIGHT_LIMIT, HEIGHT_LIMIT))
-                        >> 12,
-                );
+                let t = (counting && feat.custom.is_some()).then(std::time::Instant::now);
+                let fh = feat.height_with(&v, &f, fx, fz);
+                if let Some(t) = t {
+                    crate::features::warm_stats::COLUMN_CUSTOM_NS
+                        .fetch_add(t.elapsed().as_nanos() as u64, std::sync::atomic::Ordering::Relaxed);
+                }
+                h = h.wrapping_add((w * fh.clamp(-HEIGHT_LIMIT, HEIGHT_LIMIT)) >> 12);
             }
         }
         let height = h >> 4;
