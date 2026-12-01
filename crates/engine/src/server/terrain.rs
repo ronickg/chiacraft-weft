@@ -373,7 +373,7 @@ impl Drop for JobCustoms {
 }
 
 /// `core:terrain_check`: columns from the jobs' custom heights compared with the CPU's.
-fn check_on() -> bool {
+pub(crate) fn check_on() -> bool {
     static ID: std::sync::OnceLock<Option<u32>> = std::sync::OnceLock::new();
     ID.get_or_init(|| crate::config::by_name("core:terrain_check"))
         .is_some_and(|id| crate::config::get(id) != 0.0)
@@ -768,12 +768,30 @@ impl Terrain {
             }
         }
         let height = h >> 4;
-        let rule = self
-            .rules
+        let rule = self.rule_for(&v, height);
+        (TerrainColumn { height, biome: self.rules.get(rule).map_or(0, |r| r.biome) }, rule as u32)
+    }
+
+    /// The rule of a column `height` high with field values `v` (`compute`'s choice).
+    fn rule_for(&self, v: &[i32; limit::FIELDS as usize], height: i32) -> usize {
+        self.rules
             .iter()
             .position(|b| height >= b.height.0 && height <= b.height.1 && b.ranges.iter().all(|&(f, lo, hi)| v[f] >= lo && v[f] < hi))
-            .unwrap_or(self.rules.len().saturating_sub(1));
-        (TerrainColumn { height, biome: self.rules.get(rule).map_or(0, |r| r.biome) }, rule as u32)
+            .unwrap_or(self.rules.len().saturating_sub(1))
+    }
+
+    /// chiacraft (near cubes B, `core:site_surface`): the block at the top of column (`x`, `z`),
+    /// `h` high (`column`'s height), as `read` gives it, without its whole cube column: the rule
+    /// from the cache when the cube column is there, else from the field values alone (`compute`
+    /// without the features, whose only part in the rule is the height). And where it came from: 0
+    /// the cache, 1 the field values.
+    pub fn site_surface(&self, seed: u64, x: i32, z: i32, h: i32) -> (u32, usize) {
+        let i = (z.rem_euclid(16) * 16 + x.rem_euclid(16)) as usize;
+        let (rule, from) = match self.cache.peek(seed, x.div_euclid(16), z.div_euclid(16)) {
+            Some(c) => (c.rules[i], 0),
+            None => (self.rule_for(&self.field_values(seed, x * 16, z * 16), h) as u32, 1),
+        };
+        (self.state(seed, h, h, rule, self.carved_with(seed, x, h, z, h)), from)
     }
 
     /// Column (`x`, `z`) from the cache when its cube column is there, computed otherwise (a
@@ -917,7 +935,11 @@ impl Terrain {
     }
 
     fn carved_at(&self, seed: u64, x: i32, y: i32, z: i32) -> bool {
-        let h = self.column(seed, x, z).height;
+        self.carved_with(seed, x, y, z, self.column(seed, x, z).height)
+    }
+
+    /// `carved_at` with column (`x`, `z`)'s height `h` known.
+    fn carved_with(&self, seed: u64, x: i32, y: i32, z: i32, h: i32) -> bool {
         if self.caves.is_none() || y > h || self.sea.is_some_and(|s| h <= s.0 && y > h - 4) {
             return false;
         }
