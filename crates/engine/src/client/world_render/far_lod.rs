@@ -189,9 +189,13 @@ impl FarLod {
             if tiles.get(key) == Some(buffer) {
                 let bytes = gpu.mapped(*buffer);
                 let at = TILE_BYTES as usize;
-                if bytes.len() >= at + 4 {
+                if bytes.len() >= at + 16 {
                     n += 1;
-                    differ += usize::from(u32::from_le_bytes([bytes[at], bytes[at + 1], bytes[at + 2], bytes[at + 3]]) != 0);
+                    let w: [i32; 4] = std::array::from_fn(|i| i32::from_le_bytes(bytes[at + i * 4..at + i * 4 + 4].try_into().unwrap()));
+                    if w[0] != 0 {
+                        differ += 1;
+                        crate::client::terrain_gpu::log_tile_diff("far", key.origin(), key.level, true, [w[1], w[2], w[3]]);
+                    }
                 }
             }
             false
