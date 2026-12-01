@@ -16,22 +16,22 @@ use crate::SEA;
 
 /// A tower: its middle (blocks), radius and height (blocks).
 #[derive(Clone, Copy)]
-struct Tower {
-    x: i32,
-    z: i32,
-    radius: i32,
-    height: i32,
+pub(super) struct Tower {
+    pub x: i32,
+    pub z: i32,
+    pub radius: i32,
+    pub height: i32,
 }
 
 /// Towers stand only in water this shallow at most (blocks): not out of the deep sea.
-const KARST_DEEPEST: i32 = 8;
+pub(super) const KARST_DEEPEST: i32 = 8;
 
 thread_local! {
     static SITES: RefCell<HashMap<(u64, i32, i32), Option<Tower>>> = RefCell::new(HashMap::new());
 }
 
 /// Cell (`cx`, `cz`)'s tower, if it has one.
-fn tower(h: &Here, cx: i32, cz: i32) -> Option<Tower> {
+pub(super) fn tower(h: &Here, cx: i32, cz: i32) -> Option<Tower> {
     let key = (h.f.seed, cx, cz);
     if let Some(hit) = SITES.with(|c| c.borrow().get(&key).copied()) {
         return hit;
@@ -101,10 +101,10 @@ pub(super) fn add(h: &Here, base: i32) -> i32 {
 
 /// A sinkhole (cenote): its middle (blocks) and radius.
 #[derive(Clone, Copy)]
-struct Sink {
-    x: i32,
-    z: i32,
-    radius: i32,
+pub(super) struct Sink {
+    pub x: i32,
+    pub z: i32,
+    pub radius: i32,
 }
 
 thread_local! {
@@ -113,7 +113,7 @@ thread_local! {
 
 /// Cell (`cx`, `cz`)'s sinkhole, if it has one: kept with `SINK_CHANCE` times the karst area's
 /// strength, on land `SINK_LAND` over the sea, clear of the towers' feet by `SINK_CLEAR` blocks.
-fn sink_site(h: &Here, cx: i32, cz: i32) -> Option<Sink> {
+pub(super) fn sink_site(h: &Here, cx: i32, cz: i32) -> Option<Sink> {
     let key = (h.f.seed, cx, cz);
     if let Some(hit) = SINKS.with(|c| c.borrow().get(&key).copied()) {
         return hit;
