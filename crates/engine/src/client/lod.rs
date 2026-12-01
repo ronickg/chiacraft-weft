@@ -3221,6 +3221,9 @@ impl Lod {
         let info = [low as u32, layers as u32];
         let changed = world.take_changed_columns();
         let world = &*world;
+        // chiacraft (near cubes, 11-30, debug): `core:pit_log`.
+        let pit = super::world::ClientWorld::pit_log();
+        let (ready, wanted) = (&self.ready, &self.wanted);
         let set = |mask: &mut Vec<u32>, col: IVec2| {
             let i = slot(col);
             let bit = 1u32 << (i % 32);
@@ -3234,6 +3237,13 @@ impl Lod {
                 mask[word] = if shown { old | bit } else { old & !bit };
                 changed |= old != mask[word];
                 taken |= part == 0 && old & bit == 0 && shown;
+            }
+            if pit && changed && (ground || surface) && let Some(r) = world.pit_report(col) {
+                // The far tiles over the column: the finest made and the finest wanted level (-1: none).
+                let key = |level: u32| TileKey { level, x: (col.x * 16).div_euclid(CELLS << level), z: (col.y * 16).div_euclid(CELLS << level) };
+                let made = (0..=MAX_LEVEL).find(|&l| ready.contains_key(&key(l))).map_or(-1, |l| l as i32);
+                let want = (0..=MAX_LEVEL).find(|&l| wanted.contains(&key(l))).map_or(-1, |l| l as i32);
+                log::info!("pit: col {} {} ground {ground} surface {surface} tile L{made} want L{want} cam {:.0} {:.0} {:.0} {r}", col.x, col.y, cam.x, cam.y, cam.z);
             }
             let offset = header + info.len() + i * layers;
             // chiacraft: in a column the cubes show, what is over its lowest shown cube is theirs
