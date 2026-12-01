@@ -535,6 +535,7 @@ impl GpuTerrain {
             let (out, _) = s.out[s.flight_out].unwrap();
             let words: &[u32] = bytemuck::cast_slice(&gpu.mapped(out)[..s.flight.len() * OUT_WORDS * 4]);
             let back = Arc::new(Readback(words.as_ptr(), words.len()));
+            super::cube_times::stamp_all(s.flight.iter().map(|j| j.pos), super::cube_times::Stage::ReadBack);
             // A column's cubes come together: what they share is worked out first, once.
             let mut columns: rustc_hash::FxHashMap<(i32, i32), Vec<(usize, Job)>> = Default::default();
             for (i, job) in s.flight.drain(..).enumerate() {
@@ -548,39 +549,52 @@ impl GpuTerrain {
             for ((x, z), jobs) in columns {
                 let back = back.clone();
                 unpacking().spawn(move || {
-                    let made: Vec<(Job, Vec<u32>)> = jobs
-                        .into_iter()
-                        .map(|(i, job)| (job, back.cube(i).to_vec()))
-                        .collect();
-                    drop(back);
-                    crate::features::warm(content(), made[0].0.dim, made[0].0.seed, x, z);
-                    let near = super::terrain::cube_queue_near();
-                    for (job, words) in made {
-                        // chiacraft (lod-ab 11-29): never finished for a place left behind.
-                        if near && super::terrain::left_behind(job.pos) {
-                            super::terrain::drop_job(&job.done, job.epoch, job.pos, 1);
-                            continue;
-                        }
-                        if !near {
-                            crate::client_terrain().spawn(move || finish(job, unpack(&words)));
-                            continue;
-                        }
-                        // N1: each task the pool runs takes the best cube waiting, not its own: the
-                        // pool has no priorities, so the order lives in `FINISHING`.
-                        let score = cube_score(job.pos, super::lod::ahead::points());
-                        FINISHING
-                            .lock()
-                            .unwrap()
-                            .push(Finishing { score, seq: FINISH_SEQ.fetch_add(1, Ordering::Relaxed), job, words });
-                        crate::client_terrain().spawn(|| {
-                            let Some(Finishing { job, words, .. }) = FINISHING.lock().unwrap().pop() else { return };
-                            if super::terrain::left_behind(job.pos) {
-                                super::terrain::drop_job(&job.done, job.epoch, job.pos, 2);
-                                return;
+                    super::cube_times::busy(super::cube_times::UNPACK, || {
+                        let made: Vec<(Job, Vec<u32>)> = jobs
+                            .into_iter()
+                            .map(|(i, job)| (job, back.cube(i).to_vec()))
+                            .collect();
+                        drop(back);
+                        crate::features::warm(content(), made[0].0.dim, made[0].0.seed, x, z);
+                        let near = super::terrain::cube_queue_near();
+                        for (job, words) in made {
+                            // chiacraft (lod-ab 11-29): never finished for a place left behind.
+                            if near && super::terrain::left_behind(job.pos) {
+                                super::terrain::drop_job(&job.done, job.epoch, job.pos, 1);
+                                continue;
                             }
-                            finish(job, unpack(&words))
-                        });
-                    }
+                            super::cube_times::stamp(job.pos, super::cube_times::Stage::Unpacked);
+                            if !near {
+                                crate::client_terrain().spawn(move || {
+                                    super::cube_times::busy(super::cube_times::FINISH, || {
+                                        super::cube_times::stamp(job.pos, super::cube_times::Stage::FinishStart);
+                                        finish(job, unpack(&words))
+                                    })
+                                });
+                                continue;
+                            }
+                            // N1: each task the pool runs takes the best cube waiting, not its own: the
+                            // pool has no priorities, so the order lives in `FINISHING`.
+                            let score = cube_score(job.pos, super::lod::ahead::points());
+                            FINISHING.lock().unwrap().push(Finishing {
+                                score,
+                                seq: FINISH_SEQ.fetch_add(1, Ordering::Relaxed),
+                                job,
+                                words,
+                            });
+                            crate::client_terrain().spawn(|| {
+                                super::cube_times::busy(super::cube_times::FINISH, || {
+                                    let Some(Finishing { job, words, .. }) = FINISHING.lock().unwrap().pop() else { return };
+                                    if super::terrain::left_behind(job.pos) {
+                                        super::terrain::drop_job(&job.done, job.epoch, job.pos, 2);
+                                        return;
+                                    }
+                                    super::cube_times::stamp(job.pos, super::cube_times::Stage::FinishStart);
+                                    finish(job, unpack(&words))
+                                })
+                            });
+                        }
+                    })
                 });
             }
             s.reading[s.flight_out] = Some(back);
@@ -704,6 +718,7 @@ impl GpuTerrain {
         list.bind(binding::OUT, out);
         list.push_constants(&[batch.len() as u32, *custom as u32]);
         list.push(Cmd::Dispatch { x: batch.len() as u32, y: 1, z: 1 });
+        super::cube_times::stamp_all(batch.iter().map(|j| j.pos), super::cube_times::Stage::Dispatched);
         crate::diag::TERRAIN_GPU.add(batch.len() as u64);
         crate::diag::TERRAIN_GPU_ALL.fetch_add(batch.len() as u64, Ordering::Relaxed);
         list.push(Cmd::Barrier);
@@ -711,9 +726,12 @@ impl GpuTerrain {
     }
 }
 
+/// The unpacking pool's threads.
+pub const UNPACK_THREADS: usize = 4;
+
 fn unpacking() -> &'static rayon::ThreadPool {
     static POOL: crate::Pool = crate::Pool::new();
-    crate::pool(&POOL, "terrain unpack", 4, true)
+    crate::pool(&POOL, "terrain unpack", UNPACK_THREADS, true)
 }
 
 fn enabled() -> bool {
@@ -832,6 +850,7 @@ fn finish(job: Job, (blocks, biomes, cols): Unpacked) {
         t.keep_given(job.seed, job.pos.x, job.pos.z, &cols);
     }
     let mut cube = crate::server::dim::finish_generated(c, job.dim, job.seed, job.pos, blocks, biomes, Some(Arc::new(cols)), false);
+    super::cube_times::stamp(job.pos, super::cube_times::Stage::PhaseA);
     GPU_CUBES.fetch_add(1, Ordering::Relaxed);
     if checking() {
         let want = crate::server::dim::generate(c, job.dim, job.seed, job.pos);
@@ -865,6 +884,7 @@ fn finish(job: Job, (blocks, biomes, cols): Unpacked) {
 
 fn done(c: &Content, job: Job, cube: &mut Cube) {
     crate::server::dim::prepare(c, job.dim, &job.edits, job.pos, cube);
+    super::cube_times::stamp(job.pos, super::cube_times::Stage::Prelit);
     let _ = job
         .done
         .send((job.epoch, job.pos, std::mem::replace(cube, Cube::uniform(0, 0))));

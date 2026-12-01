@@ -2,6 +2,7 @@ mod acoustics;
 pub mod camera;
 pub mod cloud_shadow;
 pub mod ctm;
+pub mod cube_times;
 pub mod entity_render;
 pub mod environment;
 pub mod frame_look;
@@ -2710,6 +2711,7 @@ impl Client {
 
     fn upload_meshes(&mut self, gpu: &mut dyn Backend, textures: &GameTextures) {
         self.preload_block_textures(gpu, textures);
+        cube_times::tick();
         let center: IVec3 = (self.player.pos.floor().as_ivec3()) >> 4;
         // Wide enough for every column the server keeps sent (view radius + 2).
         let reach = self.view_radius + 3;
