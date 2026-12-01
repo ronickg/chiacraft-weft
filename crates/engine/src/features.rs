@@ -848,11 +848,18 @@ pub fn warm(c: &Content, dim: u32, seed: u64, x: i32, z: i32, count: bool) {
                 warm_stats::COLUMNS_KNOWN.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             }
         }
+        let _customs = site_customs().then(|| crate::server::terrain::JobCustoms::new(&def.custom_cache));
         column_starts(c, def, dim, seed, x, z);
         if count {
             warm_stats::COUNTING.with(|k| k.set(false));
         }
     }
+}
+
+/// chiacraft (near cubes X4): `core:site_customs`, read once.
+fn site_customs() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| crate::config::by_name("core:site_customs").is_none_or(|id| crate::config::get(id) != 0.0))
 }
 
 /// chiacraft (near cubes U1, `core:load_times`): what `warm` costs, by grid cell. A start is
@@ -890,16 +897,20 @@ pub mod warm_stats {
     pub static F_SHAPE_NS: [AtomicU64; MAX] = [const { AtomicU64::new(0) }; MAX];
 
     /// Terrain columns asked in a counted `warm` (`server::terrain::Terrain::column`): from the
-    /// GPU's (`given`), from the cache, worked out here; and the time working them out.
-    pub static COLUMN_FROM: [AtomicU64; 3] = [const { AtomicU64::new(0) }; 3];
+    /// GPU's (`given`), from the cache, worked out here (with mods' code), worked out with the
+    /// cube jobs' CPU-made heights (X4); and the time working them out.
+    pub static COLUMN_FROM: [AtomicU64; 4] = [const { AtomicU64::new(0) }; 4];
     pub static COLUMN_NS: AtomicU64 = AtomicU64::new(0);
+    /// The time working them out with the cube jobs' CPU-made heights (X4).
+    pub static COLUMN_JOBS_NS: AtomicU64 = AtomicU64::new(0);
     /// Of that, the CPU-made terrain features' heights (mods' code: still the CPU's for a column
     /// the GPU works out, `custom_heights`).
     pub static COLUMN_CUSTOM_NS: AtomicU64 = AtomicU64::new(0);
     pub fn column_from(k: usize, t: Option<std::time::Instant>) {
         COLUMN_FROM[k].fetch_add(1, Ordering::Relaxed);
         if let Some(t) = t {
-            COLUMN_NS.fetch_add(t.elapsed().as_nanos() as u64, Ordering::Relaxed);
+            let ns = if k == 3 { &COLUMN_JOBS_NS } else { &COLUMN_NS };
+            ns.fetch_add(t.elapsed().as_nanos() as u64, Ordering::Relaxed);
         }
     }
 
@@ -993,8 +1004,9 @@ pub mod warm_stats {
         let from = COLUMN_FROM.each_ref().map(|a| a.swap(0, Ordering::Relaxed));
         let made_ns = COLUMN_NS.swap(0, Ordering::Relaxed);
         let custom_ns = COLUMN_CUSTOM_NS.swap(0, Ordering::Relaxed);
+        let jobs_ns = COLUMN_JOBS_NS.swap(0, Ordering::Relaxed);
         Some(format!(
-            "warm by feature: {cols} columns worked out, {:.0} us a column, own {:.0} ms (site {:.0}, shape {:.0}); terrain columns asked {} from the GPU's, {} cached, {} worked out ({:.0} ms, {:.0} us each, {:.0} ms of it CPU-made features); {}{}",
+            "warm by feature: {cols} columns worked out, {:.0} us a column, own {:.0} ms (site {:.0}, shape {:.0}); terrain columns asked {} from the GPU's, {} cached, {} worked out ({:.0} ms, {:.0} us each, {:.0} ms of it CPU-made features), {} with the jobs' CPU-made heights ({:.0} ms, {:.0} us each); {}{}",
             all_col as f64 / cols.max(1) as f64 / 1000.0,
             all_self as f64 / 1e6,
             all_site as f64 / 1e6,
@@ -1005,6 +1017,9 @@ pub mod warm_stats {
             made_ns as f64 / 1e6,
             made_ns as f64 / from[2].max(1) as f64 / 1000.0,
             custom_ns as f64 / 1e6,
+            from[3],
+            jobs_ns as f64 / 1e6,
+            jobs_ns as f64 / from[3].max(1) as f64 / 1000.0,
             rows.into_iter()
                 .take(top)
                 .map(|r| r.1)
