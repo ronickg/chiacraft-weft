@@ -4238,6 +4238,7 @@ fn play_sounds(r: &mut Running) {
     let mut music_ended = false;
     if let Some(a) = &mut r.audio {
         let listener = r.game.as_ref().map(|g| g.client.listener());
+        let s = crate::diag::span("sounds/local music");
         if let Some(g) = &mut r.game
             && let Some(listener) = &listener
         {
@@ -4253,7 +4254,13 @@ fn play_sounds(r: &mut Running) {
             .game
             .as_ref()
             .is_some_and(|g| g.client.local_music.source().is_some());
+        drop(s);
+        let s = crate::diag::span("sounds/update");
         a.update(&r.assets, listener.as_ref(), local_playing);
+        drop(s);
+        // chiacraft (sounds-freeze): the sounds asked this frame, traced through the world
+        // (`client::acoustics`) and started.
+        let _s = crate::diag::span("sounds/play");
         if let Some(g) = &mut r.game
             && let Some(listener) = listener
         {
