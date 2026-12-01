@@ -10,9 +10,10 @@ fn bl_w(t: u32, i: u32) -> i32 {
     return jobs[t + i];
 }
 
-// A seed from the table's header (`BL_SALTS`).
+// A seed (`BL_SALTS`) from the table's seed block (its first word: where that starts, from `t`;
+// a tile's tables share one).
 fn bl_seed(t: u32, k: u32) -> u32 {
-    return bitcast<u32>(jobs[t + k]);
+    return bitcast<u32>(jobs[u32(i32(t) + jobs[t]) + k]);
 }
 
 fn bl_fbm(t: u32, k: u32, x: i32, z: i32, scale: i32, octaves: u32) -> i32 {
@@ -221,16 +222,20 @@ fn bl_reef_add(t: u32, x: i32, z: i32, base: i32) -> i32 {
     if (base >= BL_SEA || bl_reef_warm(t, x, z) < BL_Q12_05) {
         return 0;
     }
-    // The shore distances of the nodes over the job (`shore_distance`): -1 none.
+    // The shore distance of the column's node (`shore_distance`): records node x, z, distance;
+    // none listed, no shore.
+    let i = div_floor(x >> 4u, BL_REEF_STEP).x;
+    let j = div_floor(z >> 4u, BL_REEF_STEP).x;
     let at = u32(bl_w(t, BLT_REEF));
-    let i = div_floor(x >> 4u, BL_REEF_STEP).x - bl_w(t, at);
-    let j = div_floor(z >> 4u, BL_REEF_STEP).x - bl_w(t, at + 1u);
-    let wide = bl_w(t, at + 2u);
-    let high = bl_w(t, at + 3u);
-    if (i < 0 || j < 0 || i >= wide || j >= high) {
-        return 0;
+    let n = u32(bl_w(t, at));
+    var d = -1;
+    for (var k = 0u; k < n; k++) {
+        let r = at + 1u + k * 3u;
+        if (bl_w(t, r) == i && bl_w(t, r + 1u) == j) {
+            d = bl_w(t, r + 2u);
+            break;
+        }
     }
-    let d = bl_w(t, at + 4u + u32(j * wide + i));
     if (d < 0) {
         return 0;
     }

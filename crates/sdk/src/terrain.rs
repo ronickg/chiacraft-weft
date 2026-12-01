@@ -247,6 +247,15 @@ impl Neg for Expr {
     }
 }
 
+/// chiacraft (gpu-land): what a GPU landform's tables are for (`Landform::gpu`).
+pub enum GpuAsk<'a> {
+    /// The points `[x0, z0, x1, z1]` (blocks, inclusive) of a near cube column: one table.
+    Area([i32; 4]),
+    /// Groups of points (blocks; a distant tile's samples): a word per group holding where its
+    /// table starts (from the first word), then the tables.
+    Groups(&'a [&'a [(i32, i32)]]),
+}
+
 /// Adds to the height of every column, scaled by its mask.
 pub struct Landform {
     name: String,
@@ -302,13 +311,31 @@ impl Landform {
     /// chiacraft (gpu-land): a `custom` landform's twin on the GPU, for native mods: `source` is
     /// WGSL defining `fn <entry>(x: i32, z: i32, below: i32, t: u32) -> i32` (`abi::GpuLandform`),
     /// which must give exactly what the CPU callback gives; `tables` writes the words it reads
-    /// for the points of an area (`[x0, z0, x1, z1]`, blocks, inclusive). The engine runs it with
-    /// `core:gpu_land` on, and with `core:terrain_check` compares it with the CPU's and keeps the
-    /// CPU's on any difference.
-    pub fn gpu(mut self, source: &str, entry: &str, tables: impl Fn(&Fields, [i32; 4], &mut Vec<i32>) + Send + Sync + 'static) -> Landform {
+    /// for what the engine asks (`GpuAsk`). The engine runs it with `core:gpu_land` (near cube
+    /// columns) and `core:gpu_land_tiles` (distant tiles) on, and with `core:terrain_check`
+    /// compares it with the CPU's and keeps the CPU's on any difference.
+    pub fn gpu(mut self, source: &str, entry: &str, tables: impl Fn(&Fields, GpuAsk, &mut Vec<i32>) + Send + Sync + 'static) -> Landform {
         let cb = callback(move |a: &mut abi::GpuTablesArgs| {
             let mut words = Vec::new();
-            tables(&Fields::with_continent_scale(a.seed, a.continent_scale), [a.x0, a.z0, a.x1, a.z1], &mut words);
+            let f = Fields::with_continent_scale(a.seed, a.continent_scale);
+            if a.groups == 0 || a.points.is_null() || a.ends.is_null() {
+                tables(&f, GpuAsk::Area([a.x0, a.z0, a.x1, a.z1]), &mut words);
+            } else {
+                // Safety: the engine passes `groups` ends and as many pairs as the last end
+                // (`abi::GpuTablesArgs`).
+                let ends = unsafe { std::slice::from_raw_parts(a.ends, a.groups as usize) };
+                let n = ends.last().copied().unwrap_or(0) as usize;
+                let raw = unsafe { std::slice::from_raw_parts(a.points, n * 2) };
+                let points: Vec<(i32, i32)> = raw.as_chunks::<2>().0.iter().map(|p| (p[0], p[1])).collect();
+                let mut groups = Vec::with_capacity(ends.len());
+                let mut from = 0usize;
+                for &e in ends {
+                    let e = (e as usize).clamp(from, n);
+                    groups.push(&points[from..e]);
+                    from = e;
+                }
+                tables(&f, GpuAsk::Groups(&groups), &mut words);
+            }
             a.len = words.len() as u32;
             if words.len() <= a.cap as usize && !a.out.is_null() {
                 // Safety: the engine passes room for `cap` words at `out` (`abi::GpuTablesArgs`).

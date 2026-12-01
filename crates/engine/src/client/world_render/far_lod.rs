@@ -10,6 +10,9 @@ use crate::gpu_layout::terrain::{binding, far_lod as layout};
 
 pub(in crate::client) const TILE_WORDS: u32 = layout::SCRATCH + layout::SAMPLES * 3;
 pub(super) const TILE_BYTES: u64 = TILE_WORDS as u64 * 4;
+/// chiacraft (gpu-land tiles, `core:terrain_check`): a tile buffer's word after its own, set when
+/// one of its samples' GPU landform differs from its CPU-made height (`terrain.wgsl` `lod_far`).
+const CHECK_BYTES: u64 = 16;
 
 #[derive(Default)]
 pub(in crate::client) struct FarLod {
@@ -20,6 +23,9 @@ pub(in crate::client) struct FarLod {
     retired: Vec<BufferId>,
     jobs: Vec<(BufferId, u32)>,
     description: Option<BufferId>,
+    /// chiacraft (gpu-land tiles, `core:terrain_check`): tiles made with check words, and how
+    /// many more frames before theirs can be read.
+    checks: Vec<(TileKey, BufferId, usize)>,
 }
 
 impl FarLod {
@@ -67,7 +73,10 @@ impl FarLod {
     }
 
     pub fn add(&mut self, gpu: &mut dyn Backend, key: TileKey, custom: Vec<i32>) -> bool {
-        let Some(buffer) = gpu.try_create_buffer(TILE_BYTES, usage::STORAGE | usage::INDIRECT, "far LOD tile") else { return false };
+        // chiacraft (gpu-land tiles): read back too under `core:terrain_check` (its check word).
+        let check = crate::client::terrain_gpu::checking() && crate::client::terrain_gpu::gpu_land_tiles_on();
+        let (bytes, extra) = if check { (TILE_BYTES + CHECK_BYTES, usage::READBACK) } else { (TILE_BYTES, 0) };
+        let Some(buffer) = gpu.try_create_buffer(bytes, usage::STORAGE | usage::INDIRECT | extra, "far LOD tile") else { return false };
         if let Some(old) = self.tiles.insert(key, buffer) {
             self.retired.push(old);
         }
@@ -110,8 +119,10 @@ impl FarLod {
         compute: PipelineId,
         palette: usize,
         custom: usize,
+        land: bool,
         description: impl FnOnce() -> Vec<i32>,
     ) {
+        self.read_checks(gpu);
         self.build
             .retain(|(key, buffer, _)| self.tiles.get(key) == Some(buffer));
         if self.build.is_empty() {
@@ -123,37 +134,71 @@ impl FarLod {
             gpu.write_buffer(desc, 0, bytemuck::cast_slice(&words));
             desc
         });
-        // chiacraft: a job's four words, then its samples' CPU-made heights per such feature.
-        let stride = 4 + custom * layout::SAMPLES as usize;
-        let jobs = crate::gpu_layout::frame_buffer(
-            gpu,
-            &mut self.jobs,
-            slot,
-            self.build.len() as u32,
-            stride as u64 * 4,
-            usage::STORAGE,
-            "far LOD jobs",
-        );
+        // chiacraft: a job's four words, then its samples' CPU-made heights per such feature;
+        // chiacraft (gpu-land tiles): then a word per sample with where its group's land tables
+        // start, the tables after all the jobs (`terrain_gpu::place_job`).
+        let mode = crate::client::terrain_gpu::land_mode(land);
+        let land_words = if mode != 0 { layout::SAMPLES as usize } else { 0 };
+        let stride = 4 + custom * layout::SAMPLES as usize + land_words;
+        let mut all = vec![0i32; self.build.len() * stride];
+        for (i, (key, _, heights)) in self.build.iter().enumerate() {
+            let o = key.origin();
+            let r = i * stride;
+            all[r..r + 4].copy_from_slice(&[o.x, o.y, key.level as i32, palette as i32]);
+            crate::client::terrain_gpu::place_job(&mut all, r + 4, stride - 4, land_words, heights);
+        }
+        let jobs = crate::gpu_layout::frame_buffer(gpu, &mut self.jobs, slot, all.len() as u32, 4, usage::STORAGE, "far LOD jobs");
         {
             let words: &mut [i32] = bytemuck::cast_slice_mut(gpu.mapped(jobs));
-            for ((key, _, heights), job) in self.build.iter().zip(words.chunks_exact_mut(stride)) {
-                let o = key.origin();
-                job[..4].copy_from_slice(&[o.x, o.y, key.level as i32, palette as i32]);
-                if heights.len() == stride - 4 {
-                    job[4..].copy_from_slice(heights);
-                }
-            }
+            words[..all.len()].copy_from_slice(&all);
         }
         early.pipeline(compute);
         early.bind(binding::DESC, desc);
         early.bind(binding::JOBS, jobs);
         log::debug!(target: "load", "far lod dispatch {} tiles", self.build.len());
-        for (index, (_, buffer, _)) in self.build.drain(..).enumerate() {
+        let check = mode == 3;
+        for (index, (key, buffer, _)) in self.build.drain(..).enumerate() {
+            if check {
+                early.push(Cmd::FillBuffer { buffer, offset: TILE_BYTES, size: CHECK_BYTES, value: 0 });
+                early.push(Cmd::Barrier);
+                self.checks.push((key, buffer, gpu.frames_in_flight() + 1));
+                early.pipeline(compute);
+                early.bind(binding::DESC, desc);
+                early.bind(binding::JOBS, jobs);
+            }
             early.bind(binding::OUT, buffer);
-            early.push_constants(&[index as u32, custom as u32, 0]);
+            early.push_constants(&[index as u32, custom as u32, mode]);
             early.push(Cmd::Dispatch { x: 1, y: 1, z: 1 });
         }
         early.push(Cmd::Barrier);
+    }
+
+    /// chiacraft (gpu-land tiles, `core:terrain_check`): the check words of tiles whose frame is
+    /// done, counted (`terrain_gpu::count_tile_checks`).
+    fn read_checks(&mut self, gpu: &mut dyn Backend) {
+        if self.checks.is_empty() {
+            return;
+        }
+        let (mut n, mut differ) = (0, 0);
+        let tiles = &self.tiles;
+        self.checks.retain_mut(|(key, buffer, wait)| {
+            if *wait > 0 {
+                *wait -= 1;
+                return true;
+            }
+            if tiles.get(key) == Some(buffer) {
+                let bytes = gpu.mapped(*buffer);
+                let at = TILE_BYTES as usize;
+                if bytes.len() >= at + 4 {
+                    n += 1;
+                    differ += usize::from(u32::from_le_bytes([bytes[at], bytes[at + 1], bytes[at + 2], bytes[at + 3]]) != 0);
+                }
+            }
+            false
+        });
+        if n > 0 {
+            crate::client::terrain_gpu::count_tile_checks("far", differ, n);
+        }
     }
 
     pub fn draw(

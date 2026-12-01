@@ -56,10 +56,41 @@ pub fn describe(c: &Content, dim: u32, seed: u64) -> Option<(Vec<i32>, Vec<usize
     describe_with(c, dim, seed, false).map(|(w, custom, _)| (w, custom))
 }
 
+/// chiacraft (gpu-land tiles): `describe` for distant tiles: with `core:gpu_land_tiles`, the GPU
+/// landform made on the GPU from each sample's tables; with `core:terrain_check` too its CPU-made
+/// heights still among the custom ones, for the GPU to compare (`land_mode`).
+pub fn describe_tiles(c: &Content, dim: u32, seed: u64) -> Option<(Vec<i32>, Vec<usize>, Option<usize>)> {
+    let d = describe_both(c, dim, seed, gpu_land_tiles_on(), checking());
+    if gpu_land_tiles_on() {
+        log::info!(
+            "GPU land tiles, dimension {dim}: {}",
+            if d.as_ref().is_some_and(|d| d.2.is_some()) { "on" } else { "off, the shader has no GPU landform yet" }
+        );
+    }
+    d
+}
+
+/// chiacraft (gpu-land tiles): the `params.land` of a distant tile's dispatch: 0 no GPU landform,
+/// 2 each sample's tables, 3 the same compared with its CPU-made heights (`terrain.wgsl`
+/// `column_at`).
+pub fn land_mode(land: bool) -> u32 {
+    match (land, checking()) {
+        (false, _) => 0,
+        (true, false) => 2,
+        (true, true) => 3,
+    }
+}
+
 /// `describe`, chiacraft (gpu-land): with `land`, the first CPU landform that has a GPU twin
 /// (`Feature::gpu`) is made on the GPU (its feature record's last word 0, not among the CPU-made
 /// ones) when the shader took its WGSL (`land_ready`); its index is the third value.
 pub fn describe_with(c: &Content, dim: u32, seed: u64, land: bool) -> Option<(Vec<i32>, Vec<usize>, Option<usize>)> {
+    describe_both(c, dim, seed, land, false)
+}
+
+/// `describe_with`; with `keep_cpu`, the GPU landform's CPU-made heights stay among the custom
+/// ones too (its record's slot and last word both set).
+fn describe_both(c: &Content, dim: u32, seed: u64, land: bool, keep_cpu: bool) -> Option<(Vec<i32>, Vec<usize>, Option<usize>)> {
     let def = &c.dims[dim as usize];
     let t = def.terrain.as_ref().filter(|_| def.builtin.is_none())?;
     if c.states.len() > 65536 {
@@ -108,7 +139,7 @@ pub fn describe_with(c: &Content, dim: u32, seed: u64, land: bool) -> Option<(Ve
         .filter(|_| land_ready());
     for (i, f) in t.features.iter().enumerate() {
         let (height, mask) = (steps(&mut w, &f.height, seed), f.mask.as_ref().map_or((0, 0), |m| steps(&mut w, m, seed)));
-        let slot = if f.custom.is_some() && on_gpu != Some(i) {
+        let slot = if f.custom.is_some() && (on_gpu != Some(i) || keep_cpu) {
             custom.push(i);
             custom.len() as i32 - 1
         } else {
@@ -164,6 +195,12 @@ pub fn gpu_land_on() -> bool {
     *ON.get_or_init(|| crate::config::by_name("core:gpu_land").is_some_and(|id| crate::config::get(id) != 0.0))
 }
 
+/// chiacraft (gpu-land tiles): `core:gpu_land_tiles`, read once.
+pub fn gpu_land_tiles_on() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| crate::config::by_name("core:gpu_land_tiles").is_some_and(|id| crate::config::get(id) != 0.0))
+}
+
 /// chiacraft (gpu-land): set once the terrain shader compiled with the GPU landforms' WGSL.
 static LAND_READY: AtomicBool = AtomicBool::new(false);
 
@@ -182,7 +219,7 @@ fn land_wgsl() -> (String, bool) {
             .flat_map(|t| t.features.iter())
             .find_map(|f| f.gpu.clone())
     });
-    match land.filter(|_| gpu_land_on()) {
+    match land.filter(|_| gpu_land_on() || gpu_land_tiles_on()) {
         Some(g) => (
             format!(
                 "{}\nfn gpu_landform(x: i32, z: i32, below: i32, t: u32) -> i32 {{\n    return {}(x, z, below, t);\n}}\n",
@@ -262,8 +299,21 @@ pub const LOD_CUSTOM_WORDS: usize = (layout::lod::SAMPLES + layout::lod::CUSTOM_
 /// chiacraft: heights of the CPU-made features `custom` at distant tile `(origin, level)`'s samples
 /// and, below level 3 where its caves read them, its cave corners (`terrain.wgsl` `lod`); far
 /// tiles (`far`, `lod_far`) only at their `far_lod::SAMPLES`. Empty when there are none.
-pub fn tile_custom(c: &Content, dim: u32, seed: u64, origin: glam::IVec2, level: u32, far: bool, custom: &[usize]) -> Vec<i32> {
-    if custom.is_empty() {
+///
+/// chiacraft (gpu-land tiles): with `land` (the tile terrain's GPU landform, `describe_tiles`),
+/// after them a word per such point (as many as the heights of one feature) holding where its
+/// group's tables start (from the first word after those), then the tables (`tile_land_tables`).
+pub fn tile_custom(
+    c: &Content,
+    dim: u32,
+    seed: u64,
+    origin: glam::IVec2,
+    level: u32,
+    far: bool,
+    custom: &[usize],
+    land: Option<usize>,
+) -> Vec<i32> {
+    if custom.is_empty() && land.is_none() {
         return Vec::new();
     }
     let def = &c.dims[dim as usize];
@@ -304,7 +354,99 @@ pub fn tile_custom(c: &Content, dim: u32, seed: u64, origin: glam::IVec2, level:
         t.features[i].heights_at(&f, &xs, &zs, part);
         check_batch(&t.features[i], &f, &xs, &zs, part);
     }
+    if let Some(g) = land
+        .and_then(|i| t.features.get(i))
+        .and_then(|f| f.gpu.as_ref())
+    {
+        tile_land_tables(g, &f, &points, s, words, &mut out);
+    }
     out
+}
+
+/// chiacraft (gpu-land tiles): a tile job's words after its first four (`len` of them, from
+/// `at`) from its `custom` (`tile_custom`): the CPU-made heights and its last `land` words (one
+/// per point, where its group's table starts) as they are; the tables after them appended to
+/// `jobs`, each land word made to point at its table there.
+pub(in crate::client) fn place_job(jobs: &mut Vec<i32>, at: usize, len: usize, land: usize, custom: &[i32]) {
+    if custom.len() < len {
+        // No heights made (a tile with no CPU-made features): zeros, and no land (-1).
+        if custom.len() == len - land {
+            jobs[at..at + custom.len()].copy_from_slice(custom);
+        }
+        jobs[at + len - land..at + len].fill(-1);
+        return;
+    }
+    jobs[at..at + len].copy_from_slice(&custom[..len]);
+    let base = jobs.len() as i32;
+    jobs.extend_from_slice(&custom[len..]);
+    for w in &mut jobs[at + len - land..at + len] {
+        if *w >= 0 {
+            *w += base;
+        }
+    }
+}
+
+/// chiacraft (gpu-land tiles, `core:terrain_check`): tiles of `kind` checked, `differ` of `n`
+/// with a sample whose GPU landform differed from its CPU-made height; a running tally logged.
+pub(in crate::client) fn count_tile_checks(kind: &str, differ: usize, n: usize) {
+    use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+    static TILES: AtomicU64 = AtomicU64::new(0);
+    static DIFFER: AtomicU64 = AtomicU64::new(0);
+    let before = TILES.fetch_add(n as u64, Relaxed);
+    let d = DIFFER.fetch_add(differ as u64, Relaxed) + differ as u64;
+    if differ > 0 {
+        log::warn!("terrain check: {differ} of {n} {kind} tiles with GPU land differ from the CPU's ({d} so far)");
+    }
+    if before / 500 != (before + n as u64) / 500 || before == 0 {
+        log::info!("terrain check: {} tiles with GPU land compared with the CPU's, {d} differ", before + n as u64);
+    }
+}
+
+/// chiacraft (gpu-land tiles): blocks a group of a tile's samples spans at most: one table each,
+/// so the sites the group shares are looked up once and the GPU scans few records.
+const LAND_GROUP_SPAN: i32 = 128;
+
+/// chiacraft (gpu-land tiles): a tile's points (`points`, blocks, `step` apart) in groups by
+/// where they lie (`LAND_GROUP_SPAN`), their tables from the landform `g`, appended to `out`: a word
+/// per point slot (`words` of them; a slot past the points holds -1) with where its group's table
+/// starts (from the first word after them), then the tables (`GpuLand::tables_groups`).
+fn tile_land_tables(
+    g: &crate::server::terrain::GpuLand,
+    f: &weft_noise::fixed::Fields,
+    points: &[(i32, i32)],
+    step: i32,
+    words: usize,
+    out: &mut Vec<i32>,
+) {
+    let span = (LAND_GROUP_SPAN / step.max(1)).max(1) * step.max(1);
+    let mut by: rustc_hash::FxHashMap<(i32, i32), u32> = Default::default();
+    let mut group = Vec::with_capacity(points.len());
+    for &(x, z) in points {
+        let key = (x.div_euclid(span), z.div_euclid(span));
+        let n = by.len() as u32;
+        group.push(*by.entry(key).or_insert(n));
+    }
+    let mut members: Vec<Vec<usize>> = vec![Vec::new(); by.len()];
+    for (k, &gi) in group.iter().enumerate() {
+        members[gi as usize].push(k);
+    }
+    let mut flat = Vec::with_capacity(points.len() * 2);
+    let mut ends = Vec::with_capacity(members.len());
+    for m in &members {
+        for &k in m {
+            flat.extend_from_slice(&[points[k].0, points[k].1]);
+        }
+        ends.push((flat.len() / 2) as u32);
+    }
+    let tables = g.tables_groups(f, &flat, &ends);
+    let at = out.len();
+    out.extend((0..words).map(|k| {
+        group
+            .get(k)
+            .map_or(-1, |&gi| tables.get(gi as usize).copied().unwrap_or(-1))
+    }));
+    debug_assert_eq!(out.len() - at, words);
+    out.extend_from_slice(&tables);
 }
 
 /// Appends the steps of `e` (the noise seeds made from `seed`); returns where they start and how many.
@@ -335,6 +477,8 @@ struct Slot {
     lod_jobs: Option<(BufferId, usize)>,
     lod_out: Option<(BufferId, usize)>,
     lod_flight: Vec<super::lod::LodJob>,
+    /// chiacraft (gpu-land tiles): whether the tiles in flight carry check words.
+    lod_checked: bool,
 }
 
 /// A frame slot's output buffer as workers read it, straight from where the GPU wrote it.
@@ -494,8 +638,13 @@ impl GpuTerrain {
         };
         on.store(pipeline.is_some() && enabled(), Ordering::Relaxed);
         LAND_READY.store(pipeline.is_some() && land, Ordering::Relaxed);
-        if gpu_land_on() {
-            log::info!("GPU landform: {}", if pipeline.is_some() && land { "on" } else { "off, its landform stays on the CPU" });
+        if gpu_land_on() || gpu_land_tiles_on() {
+            log::info!(
+                "GPU landform (near {}, tiles {}): {}",
+                gpu_land_on(),
+                gpu_land_tiles_on(),
+                if pipeline.is_some() && land { "on" } else { "off, its landform stays on the CPU" }
+            );
         }
         let (lod_tx, lod_rx) = crossbeam_channel::unbounded();
         GpuTerrain {
@@ -562,7 +711,14 @@ impl GpuTerrain {
         let s = &mut self.slots[slot];
         if !s.lod_flight.is_empty() {
             let (out, _) = s.lod_out.unwrap();
-            let words: &[u32] = bytemuck::cast_slice(&gpu.mapped(out)[..s.lod_flight.len() * LOD_WORDS_PER_TILE * 4]);
+            let n = s.lod_flight.len();
+            // chiacraft (gpu-land tiles): the tiles' check words (`lod_check`), counted.
+            if s.lod_checked {
+                let at = n * (LOD_WORDS_PER_TILE + (layout::lod::SAMPLES * layout::lod::SCRATCH_WORDS) as usize);
+                let flags: &[u32] = bytemuck::cast_slice(&gpu.mapped(out)[at * 4..(at + n) * 4]);
+                count_tile_checks("lod", flags.iter().filter(|&&f| f != 0).count(), n);
+            }
+            let words: &[u32] = bytemuck::cast_slice(&gpu.mapped(out)[..n * LOD_WORDS_PER_TILE * 4]);
             for (i, job) in s.lod_flight.drain(..).enumerate() {
                 super::lod::made(job, words[i * LOD_WORDS_PER_TILE..(i + 1) * LOD_WORDS_PER_TILE].to_vec());
             }
@@ -605,16 +761,17 @@ impl GpuTerrain {
         }
         // chiacraft: each tile's job carries its CPU-made features' heights (`tile_custom`).
         let custom = batch[0].custom_count();
-        let stride = 4 + custom * LOD_CUSTOM_WORDS;
+        // chiacraft (gpu-land tiles): then a word per sample and cave corner with where its
+        // group's land tables start; the tables after all the jobs (`tile_custom`).
+        let land = land_mode(batch[0].has_land());
+        let stride = 4 + custom * LOD_CUSTOM_WORDS + if land != 0 { LOD_CUSTOM_WORDS } else { 0 };
         let mut jobs = vec![0i32; batch.len() * stride];
         log::debug!(target: "load", "lod dispatch {} tiles", batch.len());
         for (i, j) in batch.iter().enumerate() {
             let o = j.key.origin();
             let r = i * stride;
             jobs[r..r + 3].copy_from_slice(&[o.x, o.y, j.key.level as i32]);
-            if j.custom.len() == custom * LOD_CUSTOM_WORDS {
-                jobs[r + 4..r + stride].copy_from_slice(&j.custom);
-            }
+            place_job(&mut jobs, r + 4, stride - 4, if land != 0 { LOD_CUSTOM_WORDS } else { 0 }, &j.custom);
         }
         let words = batch[0].description().1;
         let desc = sized(gpu, &mut s.lod_desc, words.len() * 4, usage::STORAGE | usage::HOST, "terrain lod desc");
@@ -622,14 +779,27 @@ impl GpuTerrain {
             gpu.mapped(desc)[..words.len() * 4].copy_from_slice(bytemuck::cast_slice(words));
             s.lod_desc_key = Some(key);
         }
-        let jobs_buf = sized(gpu, &mut s.lod_jobs, LOD_BATCH * stride * 4, usage::STORAGE | usage::HOST, "terrain lod jobs");
+        let jobs_buf =
+            sized(gpu, &mut s.lod_jobs, (LOD_BATCH * stride).max(jobs.len()) * 4, usage::STORAGE | usage::HOST, "terrain lod jobs");
         gpu.mapped(jobs_buf)[..jobs.len() * 4].copy_from_slice(bytemuck::cast_slice(&jobs));
         let openings = self
             .lod_openings
             .filter(|_| words[d::HAS_CAVES as usize] != 0 && batch.iter().any(|j| 1u32 << j.key.level <= lod::CAVE_REACH));
         let scratch = if openings.is_some() { (lod::SAMPLES * lod::SCRATCH_WORDS) as usize } else { 0 };
         let tile_words = LOD_WORDS_PER_TILE + scratch;
-        let out = sized(gpu, &mut s.lod_out, LOD_BATCH * tile_words * 4, usage::STORAGE | usage::READBACK, "terrain lod out");
+        // chiacraft (gpu-land tiles, `core:terrain_check`): a word per tile after everything,
+        // set when one of its samples' GPU landform differs from its CPU-made height
+        // (`terrain.wgsl` `lod_check`), zeroed first.
+        let checked = land == 3;
+        let check_at = LOD_BATCH * (LOD_WORDS_PER_TILE + (lod::SAMPLES * lod::SCRATCH_WORDS) as usize);
+        let out_words = if checked { check_at + LOD_BATCH } else { LOD_BATCH * tile_words };
+        let out = sized(gpu, &mut s.lod_out, out_words * 4, usage::STORAGE | usage::READBACK, "terrain lod out");
+        let flags = batch.len() * (LOD_WORDS_PER_TILE + (lod::SAMPLES * lod::SCRATCH_WORDS) as usize);
+        if checked {
+            list.push(Cmd::FillBuffer { buffer: out, offset: flags as u64 * 4, size: batch.len() as u64 * 4, value: 0 });
+            list.push(Cmd::Barrier);
+        }
+        s.lod_checked = checked;
         let groups = lod::SIDE.div_ceil(lod::GROUP_SIDE);
         let tiles = batch.len() as u32;
         // Resource packs with the original single-pass kernel dispatch one workgroup per tile.
@@ -639,7 +809,7 @@ impl GpuTerrain {
             list.bind(binding::DESC, desc);
             list.bind(binding::JOBS, jobs_buf);
             list.bind(binding::OUT, out);
-            list.push_constants(&[tiles, custom as u32, 0]);
+            list.push_constants(&[tiles, custom as u32, land]);
             list.push(Cmd::Dispatch { x, y, z });
             list.push(Cmd::Barrier);
         }
@@ -1099,7 +1269,7 @@ fn by_column() -> bool {
         .is_none_or(|&id| crate::config::get(id) != 0.0)
 }
 
-fn checking() -> bool {
+pub(in crate::client) fn checking() -> bool {
     let c = content();
     c.game
         .catalog
