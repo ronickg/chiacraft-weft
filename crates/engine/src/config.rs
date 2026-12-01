@@ -1009,10 +1009,6 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
         // is copied out and its column's starts are worked out (`terrain_gpu::cubes`); off: after, as
         // before. Read as each column is unpacked.
         number("core:unpack_drop_first", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
-        // chiacraft (near cubes U2, 12-01, no page): each grid feature's start cache holds as many cells
-        // as its grid has over a view of 32 cubes (`features::start_cache_cells`, 4096 to 256k), not
-        // 4096; off: 4096, as upstream. Read once, at the first start worked out.
-        number("core:start_cache_sized", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
         number("core:allow_avatars", ck::BOOL, 1.0, 0.0, 1.0, 0.0).set(c::SCOPE, scope::WORLD),
         number("core:keep_inventory", ck::BOOL, 0.0, 0.0, 1.0, 0.0).set(c::SCOPE, scope::WORLD),
         rule("core:ship_thrust", ck::FLOAT, 7.0, 0.0, 64.0),
