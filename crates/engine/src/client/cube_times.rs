@@ -318,8 +318,10 @@ pub fn tick() {
     let (known, lookups, made, remade, made_ns) =
         (take(&ws::COLUMNS_KNOWN), take(&ws::LOOKUPS), take(&ws::MADE), take(&ws::REMADE), take(&ws::MADE_NS));
     let unpack = if cols > 0 {
+        let (held, bytes) = crate::features::start_cache_size(crate::content::content());
         format!(
-            "; unpack {cols} columns: {copied} cubes copied ({:.0} us a column), {dropped} dropped first; {warmed} warmed ({:.0} us each, {known} already known), {skipped} skipped; warm cells {lookups} looked up, {made} worked out ({remade} again), {:.0} ms of it working out",
+            "; start caches {held} cells, ~{:.1} MB; unpack {cols} columns: {copied} cubes copied ({:.0} us a column), {dropped} dropped first; {warmed} warmed ({:.0} us each, {known} already known), {skipped} skipped; warm cells {lookups} looked up, {made} worked out ({remade} again), {:.0} ms of it working out",
+            bytes as f64 / 1e6,
             copy_ns as f64 / cols as f64 / 1000.0,
             warm_ns as f64 / warmed.max(1) as f64 / 1000.0,
             made_ns as f64 / 1e6
