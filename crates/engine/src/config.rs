@@ -1025,6 +1025,11 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
         // stretch the camera flies first (`terrain_gpu::UNPACKING`, as finishing's `FINISHING`); off:
         // in the batch's order, as before. Under `core:cube_queue_near`, live.
         number("core:unpack_near_first", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
+        // chiacraft (near cubes X4, 12-01, no page): working out a cube column's grid sites, a terrain
+        // column not in a cache takes its CPU-made features' heights (base's land: rivers, lakes,
+        // mesas) from the cube jobs that already worked them out (`server::terrain::JobCustoms`);
+        // off: runs their code again. Read once.
+        number("core:site_customs", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
         // chiacraft (sounds-freeze, 11-30): the game's music opened on the sound files' thread and
         // `name*` sound files listed from the asset index, not the disk (`audio::off_thread`); off:
         // both on the frame's thread as upstream (a 165-209 ms frame when a track started), live.
