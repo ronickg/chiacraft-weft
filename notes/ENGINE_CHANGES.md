@@ -972,6 +972,7 @@ One line per file, against the merge base after the 11-22 sync (upstream `cab2d5
 | `crates/sdk/src/terrain.rs` |  | +129 / −5 | 0 | keep in engine | `lod-trees-crowns` 86, `terrain-cpu-features` 23, `biome-tints-season` 9, `continent-scale` 5 |
 | `crates/sdk/src/ui.rs` |  | +57 / −0 | 0 | keep in engine | `entities-animals` 20, `ui-pixel-kit` 17, `item-stacks-tools` 10, `movement-climb-glide-grapple` 10 |
 | `crates/sdk/src/world.rs` |  | +17 / −0 | 0 | keep in engine | `felling-lean` 9, `sync-port` 8 |
+| core:lod_flap_log (debug, off): far tiles shown again within 2 s of leaving the shown set, and the selection's split budget | `crates/engine/src/client/lod.rs`, `crates/engine/src/config.rs` | lod-ab, branch stab, 12-01: names the cause of the distant mountains flipping shape (stability films). Debug only |
 
 ## 13. The trial merge's engine conflicts (2026-11-22): used, done
 
