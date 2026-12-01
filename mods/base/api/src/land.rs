@@ -778,7 +778,8 @@ pub fn features() -> Vec<Landform> {
             .named("mountain_rise"),
         // Mesas, canyons, karst, reefs, lakes, rivers, craters, tarns and their streams: one
         // callback, so a column's ground under them is worked out once (`customs`).
-        Landform::custom(customs).named("land"),
+        // chiacraft (far-g4a): a near cube column's or a distant tile's points in one call.
+        Landform::custom_batch(customs, customs_batch).named("land"),
     ]
 }
 
@@ -854,6 +855,15 @@ pub fn customs(f: &Fields, x: i32, z: i32) -> i32 {
     let tarns = tarns::cut(f, x, z, &before, &|x, z| before_tarns(f, x * 16, z * 16) >> 4);
     let streams = stream_cut(f, x, z, || before() + tarns);
     mesa + canyons + karst + reefs + lakes + rivers + craters + tarns + streams
+}
+
+/// `customs` at each (`xs[i]`, `zs[i]`) (Q4) into `out[i]`: the engine asks a near cube column's
+/// or a distant tile's points in one call (`Landform::custom_batch`), so the host's cost per call
+/// is paid once. Exactly `customs` at each point (`core:terrain_check` compares them).
+pub fn customs_batch(f: &Fields, xs: &[i32], zs: &[i32], out: &mut [i32]) {
+    for ((o, &x), &z) in out.iter_mut().zip(xs).zip(zs) {
+        *o = customs(f, x, z);
+    }
 }
 
 /// The ground before the karst towers (which stand on it, or rise out of the water over it).

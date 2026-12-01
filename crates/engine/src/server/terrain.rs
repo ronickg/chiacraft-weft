@@ -194,6 +194,8 @@ pub struct Feature {
     /// chiacraft: its height from a CPU callback (`abi::FeatureArgs`) instead of `height`: the
     /// GPU can't run it, so distant terrain gets these heights from the CPU.
     pub custom: Option<(ModId, Callback)>,
+    /// chiacraft (far-g4a): the same heights for many points in one call (`abi::FeatureBatchArgs`).
+    pub custom_batch: Option<(ModId, Callback)>,
 }
 
 impl Feature {
@@ -213,6 +215,38 @@ impl Feature {
         crate::host::invoke(owner, cb, &mut args);
         args.height
     }
+
+    /// chiacraft (far-g4a): `height_at` at each (`xs[i]`, `zs[i]`) into `out[i]`: one call for
+    /// them all where the mod gives a batch callback and `core:custom_batch` is on (the default),
+    /// otherwise one call each. 0 for one made of steps.
+    pub fn heights_at(&self, f: &Fields, xs: &[i32], zs: &[i32], out: &mut [i32]) {
+        debug_assert!(xs.len() == zs.len() && zs.len() == out.len());
+        match self.custom_batch.filter(|_| batch_on()) {
+            Some((owner, cb)) if self.custom.is_some() => {
+                let mut args = abi::FeatureBatchArgs {
+                    seed: f.seed,
+                    continent_scale: f.continent_scale,
+                    n: out.len() as u32,
+                    xs: xs.as_ptr(),
+                    zs: zs.as_ptr(),
+                    heights: out.as_mut_ptr(),
+                };
+                crate::host::invoke(owner, cb, &mut args);
+            }
+            _ => {
+                for ((o, &x), &z) in out.iter_mut().zip(xs).zip(zs) {
+                    *o = self.height_at(f, x, z);
+                }
+            }
+        }
+    }
+}
+
+/// chiacraft (far-g4a): `core:custom_batch`, CPU landforms' heights asked many points a call.
+fn batch_on() -> bool {
+    static ID: std::sync::OnceLock<Option<u32>> = std::sync::OnceLock::new();
+    ID.get_or_init(|| crate::config::by_name("core:custom_batch"))
+        .is_none_or(|id| crate::config::get(id) != 0.0)
 }
 
 /// chiacraft: where a scatter's sites are thinned (`abi::ScatterDesc::thin`): an expression over
@@ -502,8 +536,9 @@ pub fn build(dimension: &str, e: &Entry, names: &Names, errors: &mut Vec<String>
         // chiacraft: a CPU feature's height is its callback's; `height` is left empty (0).
         let custom = e.callback(&format!("{}{}", t::CPU_HEIGHT, f.name));
         let height = if custom.is_some() { Ok(Expr::default()) } else { height };
+        let custom_batch = e.callback(&format!("{}{}", t::CPU_HEIGHT_BATCH, f.name));
         match (height, mask) {
-            (Ok(height), Ok(mask)) => features.push(Feature { name: f.name.clone(), height, mask, custom }),
+            (Ok(height), Ok(mask)) => features.push(Feature { name: f.name.clone(), height, mask, custom, custom_batch }),
             (h, m) => errors.extend(
                 h.err()
                     .map(|e| format!("{what}: height {e}"))
@@ -1037,7 +1072,7 @@ mod tests {
     fn hills(height: i32, size: i32) -> Feature {
         let height =
             expr(vec![step(ek::X, 0), step(ek::Z, 0), noise(salt::HILLS, size * 16, 4), step(ek::CONST, height * 16), step(ek::MUL, 0)]);
-        Feature { name: String::new(), height, mask: None, custom: None }
+        Feature { name: String::new(), height, mask: None, custom: None, custom_batch: None }
     }
 
     /// Ridge lines `width` blocks apart, squared, with rough detail on top.
@@ -1070,7 +1105,7 @@ mod tests {
             step(ek::DIV, 0),
             step(ek::ADD, 0),
         ]);
-        Feature { name: String::new(), height: expr(steps), mask: None, custom: None }
+        Feature { name: String::new(), height: expr(steps), mask: None, custom: None, custom_batch: None }
     }
 
     fn rule(biome: u32) -> Rule {

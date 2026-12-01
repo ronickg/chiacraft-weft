@@ -254,12 +254,14 @@ pub struct Landform {
     mask: Option<Expr>,
     /// chiacraft: `FeatureArgs`, a CPU height instead of `height`.
     custom: Option<abi::Callback>,
+    /// chiacraft (far-g4a): `FeatureBatchArgs`, the same heights for many points at once.
+    batch: Option<abi::Callback>,
 }
 
 impl Landform {
     /// A landform adding `height` (a length) at every column.
     pub fn new(height: Expr) -> Landform {
-        Landform { name: String::new(), height, mask: None, custom: None }
+        Landform { name: String::new(), height, mask: None, custom: None, batch: None }
     }
 
     /// chiacraft: a landform of your own computed on the CPU: the height it adds at (x, z).
@@ -270,7 +272,29 @@ impl Landform {
     pub fn custom(height: impl Fn(&Fields, i32, i32) -> i32 + Send + Sync + 'static) -> Landform {
         let custom =
             callback(move |a: &mut abi::FeatureArgs| a.height = height(&Fields::with_continent_scale(a.seed, a.continent_scale), a.x, a.z));
-        Landform { name: String::new(), height: Expr::int(0), mask: None, custom: Some(custom) }
+        Landform { name: String::new(), height: Expr::int(0), mask: None, custom: Some(custom), batch: None }
+    }
+
+    /// chiacraft (far-g4a): `custom`, with `many` giving its heights for many points at once
+    /// (`out[i]` at (`xs[i]`, `zs[i]`)): the engine asks a near cube column's or a distant tile's
+    /// points in one call, so what they share (neighbour searches, sites) is worked out once.
+    /// `many` must give exactly what `one` gives at each point.
+    pub fn custom_batch(
+        one: impl Fn(&Fields, i32, i32) -> i32 + Send + Sync + 'static,
+        many: impl Fn(&Fields, &[i32], &[i32], &mut [i32]) + Send + Sync + 'static,
+    ) -> Landform {
+        let batch = callback(move |a: &mut abi::FeatureBatchArgs| {
+            let n = a.n as usize;
+            if n == 0 {
+                return;
+            }
+            // Safety: the engine passes `n` values behind each pointer (`abi::FeatureBatchArgs`).
+            let (xs, zs, out) = unsafe {
+                (std::slice::from_raw_parts(a.xs, n), std::slice::from_raw_parts(a.zs, n), std::slice::from_raw_parts_mut(a.heights, n))
+            };
+            many(&Fields::with_continent_scale(a.seed, a.continent_scale), xs, zs, out)
+        });
+        Landform { batch: Some(batch), ..Landform::custom(one) }
     }
 
     /// Other mods find the landform by this name.
@@ -598,6 +622,7 @@ impl TerrainBuilder<'_> {
         // chiacraft: a CPU landform's height goes as a callback under its name
         // (`comp::terrain::CPU_HEIGHT`), so it needs one: an unnamed one gets its own.
         let custom = f.custom.take();
+        let batch = f.batch.take();
         if custom.is_some() && f.name.is_empty() {
             static UNNAMED: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
             f.name = format!("cpu_landform_{}", UNNAMED.fetch_add(1, std::sync::atomic::Ordering::Relaxed));
@@ -610,7 +635,15 @@ impl TerrainBuilder<'_> {
                 // Registered once per landform at load: the component's name lives on.
                 let key: &'static str = Box::leak(format!("{}{name}", abi::comp::terrain::CPU_HEIGHT).into_boxed_str());
                 let comp: &'static Component<abi::Callback, crate::kind::Terrain> = Box::leak(Box::new(Component::named(key)));
-                s.set(comp, cb)
+                let s = s.set(comp, cb);
+                match batch {
+                    Some(cb) => {
+                        let key: &'static str = Box::leak(format!("{}{name}", abi::comp::terrain::CPU_HEIGHT_BATCH).into_boxed_str());
+                        let comp: &'static Component<abi::Callback, crate::kind::Terrain> = Box::leak(Box::new(Component::named(key)));
+                        s.set(comp, cb)
+                    }
+                    None => s,
+                }
             }
             None => s,
         }

@@ -816,6 +816,10 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
         number("core:fullscreen", ck::BOOL, 0.0, 0.0, 1.0, 0.0),
         number("core:terrain_gpu", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
         number("core:terrain_check", ck::BOOL, 0.0, 0.0, 1.0, 0.0),
+        // chiacraft (far-g4a): CPU landforms' heights (`Landform::custom_batch`) asked a near cube
+        // column's or a distant tile's points in one call (on), or one call a point (off): the same
+        // heights, for A/B (`server::terrain::Feature::heights_at`).
+        number("core:custom_batch", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
         // chiacraft: GPU terrain works each cube column's columns out once per batch (on), or once
         // per cube as Weft does (off): the same blocks, for A/B (`terrain_gpu`).
         number("core:terrain_columns", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
