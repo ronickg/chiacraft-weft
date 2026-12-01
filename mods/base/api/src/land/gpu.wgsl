@@ -1,0 +1,697 @@
+// base's land on the GPU (`land::gpu`): `customs` line by line, the same integers. Spliced into the
+// engine's terrain shader after its prelude (`abi::GpuLandform`); its noise (`fbm`, `ramp`, `hash`,
+// `fmix`, `div_floor`) is the engine's copy of `weft_noise::fixed`. The constants (`BL_*`) and the
+// areas (`bl_area_*`) are written from the Rust ones (`land::gpu::source`); the sites near a job
+// come in its tables (`land::gpu::tables`), worked out on the CPU as `customs` works them out:
+// `jobs[t + ...]`, laid out as `BLT_*` says.
+
+// The table's words from `t`.
+fn bl_w(t: u32, i: u32) -> i32 {
+    return jobs[t + i];
+}
+
+// A seed from the table's header (`BL_SALTS`).
+fn bl_seed(t: u32, k: u32) -> u32 {
+    return bitcast<u32>(jobs[t + k]);
+}
+
+fn bl_fbm(t: u32, k: u32, x: i32, z: i32, scale: i32, octaves: u32) -> i32 {
+    return fbm(bl_seed(t, k), x, z, scale, octaves);
+}
+
+// `Fields::continent`, `temperature`, `humidity`.
+fn bl_continent(t: u32, x: i32, z: i32) -> i32 {
+    return ((bl_fbm(t, BLS_CONTINENT, x, z, desc[D_CONT_SCALE], 4u) * 6554) >> 12u) + 614;
+}
+
+fn bl_temperature(t: u32, x: i32, z: i32) -> i32 {
+    return (bl_fbm(t, BLS_TEMPERATURE, x, z, 1100 * 16, 3u) * 5734) >> 12u;
+}
+
+fn bl_humidity(t: u32, x: i32, z: i32) -> i32 {
+    return (bl_fbm(t, BLS_HUMIDITY, x, z, 800 * 16, 3u) * 5734) >> 12u;
+}
+
+// The square root of `n`, rounded down (`u64::isqrt` for values under 2^32).
+fn bl_isqrt(n: u32) -> u32 {
+    var v = n;
+    var x = 0u;
+    var b = 1u << 30u;
+    while (b > v) {
+        b = b >> 2u;
+    }
+    while (b != 0u) {
+        if (v >= x + b) {
+            v = v - (x + b);
+            x = (x >> 1u) + b;
+        } else {
+            x = x >> 1u;
+        }
+        b = b >> 2u;
+    }
+    return x;
+}
+
+// `a * b` (unsigned) as (low, high) words.
+fn bl_mul32(a: u32, b: u32) -> vec2<u32> {
+    let a0 = a & 65535u;
+    let a1 = a >> 16u;
+    let b0 = b & 65535u;
+    let b1 = b >> 16u;
+    let p00 = a0 * b0;
+    let p01 = a0 * b1;
+    let p10 = a1 * b0;
+    let mid = (p00 >> 16u) + (p01 & 65535u) + (p10 & 65535u);
+    return vec2<u32>((p00 & 65535u) | (mid << 16u), a1 * b1 + (p01 >> 16u) + (p10 >> 16u) + (mid >> 16u));
+}
+
+fn bl_le64(a: vec2<u32>, b: vec2<u32>) -> bool {
+    return a.y < b.y || (a.y == b.y && a.x <= b.x);
+}
+
+// `((a as i64 * b as i64) >> 12) as i32`, for `b` in 0..=4096.
+fn bl_mul_shr12(a: i32, b: i32) -> i32 {
+    let m = bl_mul32(u32(abs(a)), u32(b));
+    // The magnitude shifted, then negated with floor's rounding for negative products.
+    let q = (m.x >> 12u) | (m.y << 20u);
+    if (a >= 0) {
+        return i32(q);
+    }
+    let exact = (m.x & 4095u) == 0u;
+    return -i32(q) - select(1, 0, exact);
+}
+
+// A preset's height times its area's strength (`masked`), with the strength given.
+fn bl_masked(w: i32, height: i32) -> i32 {
+    if (w > 0) {
+        return (w * height) >> 12u;
+    }
+    return 0;
+}
+
+// ---- mesas ----
+
+fn bl_mesa(t: u32, x: i32, z: i32) -> i32 {
+    let w = bl_area_mesa(t, x, z);
+    if (w == 0) {
+        return 0;
+    }
+    let n = ramp(bl_fbm(t, BLS_MESAS, x, z, BL_MESA_SIZE, 4u), BL_MESA_FROM, BL_MESA_TO);
+    if (n == 0) {
+        return 0;
+    }
+    let v = (((n * w) >> 12u) * BL_MESA_HEIGHT) >> 12u;
+    let step = max(BL_MESA_HEIGHT / BL_MESA_TIERS, 1);
+    let d = div_floor(v, step);
+    return d.x * step + min(d.y * ONE / max(BL_MESA_CLIFF, 1), step);
+}
+
+// ---- canyons ----
+
+fn bl_canyon_line(t: u32, x: i32, z: i32) -> i32 {
+    let wx = x + ((bl_fbm(t, BLS_CANYON_WARP, x, z, BL_CANYON_WARP_SCALE, 2u) * BL_CANYON_WARP) >> 12u);
+    let wz = z + ((bl_fbm(t, BLS_CANYON_WARP_1, x, z, BL_CANYON_WARP_SCALE, 2u) * BL_CANYON_WARP) >> 12u);
+    return abs(bl_fbm(t, BLS_CANYONS, wx, wz, BL_CANYON_SCALE, 3u));
+}
+
+// `canyons::cut` (which is 0 wherever `canyons::near` is false).
+fn bl_canyon_cut(t: u32, x: i32, z: i32, base: i32) -> i32 {
+    let w = bl_area_canyon(t, x, z);
+    if (w == 0) {
+        return 0;
+    }
+    let half = BL_CANYON_WIDTH;
+    let d = bl_canyon_line(t, x, z);
+    if (d >= half) {
+        return 0;
+    }
+    var u = ONE - d * ONE / half;
+    let depth = (BL_CANYON_DEPTH * ramp(w, 0, BL_CANYON_FULL)) >> 12u;
+    let tier = BL_CANYON_TIER;
+    let tiers = max(depth / tier, 1);
+    u = min(u * 3 / 2, ONE);
+    let span = max(ONE / tiers, 1);
+    let kd = div_floor(u, span);
+    let wall = ramp(kd.y, 0, span / 5);
+    let down = min((kd.x * ONE / tiers) + ((wall * (ONE / tiers)) >> 12u), ONE);
+    let cut = -((depth * down) >> 12u);
+    return max(cut, min(BL_CANYON_FLOOR - base, 0));
+}
+
+// ---- karst ----
+
+fn bl_karst_add(t: u32, x: i32, z: i32, base: i32) -> i32 {
+    if (base < BL_SEA - BL_KARST_DEEPEST || bl_area_karst(t, x, z) == 0) {
+        return 0;
+    }
+    let bx = x >> 4u;
+    let bz = z >> 4u;
+    let cx = div_floor(bx, BL_KARST_CELL).x;
+    let cz = div_floor(bz, BL_KARST_CELL).x;
+    let at = u32(bl_w(t, BLT_TOWERS));
+    let n = u32(bl_w(t, at));
+    var add = 0;
+    for (var k = 0u; k < n; k++) {
+        let r = at + 1u + k * BLT_TOWER;
+        let tcx = bl_w(t, r);
+        let tcz = bl_w(t, r + 1u);
+        if (abs(tcx - cx) > 1 || abs(tcz - cz) > 1) {
+            continue;
+        }
+        let tx = bl_w(t, r + 2u);
+        let tz = bl_w(t, r + 3u);
+        let radius = bl_w(t, r + 4u);
+        let height = bl_w(t, r + 5u);
+        let reach = radius + radius / 2 + 1;
+        if (abs(bx - tx) > reach || abs(bz - tz) > reach) {
+            continue;
+        }
+        let ex = bx - tx;
+        let ez = bz - tz;
+        let d = i32(bl_isqrt(u32(ex * ex + ez * ez) * 256u));
+        let wobble = bl_fbm(t, BLS_KARST_WOBBLE, x, z, 9 * 16, 2u);
+        let rq = radius * 16;
+        let rr = rq + ((rq * wobble) >> 12u) / 2;
+        if (d >= rr) {
+            continue;
+        }
+        let u = d * ONE / max(rr, 1);
+        let side = ONE - ramp(u, BL_Q12_075, ONE);
+        let dome = ONE - ((((u * u) >> 12u) * BL_Q12_012) >> 12u);
+        let top = max(base, BL_SEA) + (((height * 16) * ((side * dome) >> 12u)) >> 12u);
+        add = max(add, top - base);
+    }
+    return add;
+}
+
+fn bl_karst_sink(t: u32, x: i32, z: i32, base: i32) -> i32 {
+    let bx = x >> 4u;
+    let bz = z >> 4u;
+    let cx = div_floor(bx, BL_SINK_CELL).x;
+    let cz = div_floor(bz, BL_SINK_CELL).x;
+    let at = u32(bl_w(t, BLT_SINKS));
+    let n = u32(bl_w(t, at));
+    for (var k = 0u; k < n; k++) {
+        let r = at + 1u + k * BLT_SINK;
+        if (bl_w(t, r) != cx || bl_w(t, r + 1u) != cz) {
+            continue;
+        }
+        let ex = x - bl_w(t, r + 2u) * 16;
+        let ez = z - bl_w(t, r + 3u) * 16;
+        let d = i32(bl_isqrt(u32(ex * ex + ez * ez)));
+        let rq = bl_w(t, r + 4u) * 16;
+        if (d < rq) {
+            return min(BL_SINK_BOTTOM - base, 0);
+        } else if (d < rq + 32) {
+            return -max((32 - (d - rq)) / 2, 0);
+        }
+        return 0;
+    }
+    return 0;
+}
+
+// ---- reefs ----
+
+fn bl_reef_warm(t: u32, x: i32, z: i32) -> i32 {
+    return ramp(bl_temperature(t, x, z), BL_REEF_WARM_FROM, BL_REEF_WARM_TO);
+}
+
+// `reefs::add` (0 where `warm` is under a half).
+fn bl_reef_add(t: u32, x: i32, z: i32, base: i32) -> i32 {
+    if (base >= BL_SEA || bl_reef_warm(t, x, z) < BL_Q12_05) {
+        return 0;
+    }
+    // The shore distances of the nodes over the job (`shore_distance`): -1 none.
+    let at = u32(bl_w(t, BLT_REEF));
+    let i = div_floor(x >> 4u, BL_REEF_STEP).x - bl_w(t, at);
+    let j = div_floor(z >> 4u, BL_REEF_STEP).x - bl_w(t, at + 1u);
+    let wide = bl_w(t, at + 2u);
+    let high = bl_w(t, at + 3u);
+    if (i < 0 || j < 0 || i >= wide || j >= high) {
+        return 0;
+    }
+    let d = bl_w(t, at + 4u + u32(j * wide + i));
+    if (d < 0) {
+        return 0;
+    }
+    let ground = base >> 4u;
+    var goal = 0;
+    if (d < BL_REEF_SHORE) {
+        return 0;
+    } else if (d < BL_REEF_OUT_0) {
+        goal = clamp(ground, BL_SEA_BLOCKS - BL_REEF_LAGOON_1, BL_SEA_BLOCKS - BL_REEF_LAGOON_0);
+    } else if (d <= BL_REEF_OUT_1) {
+        let patches = bl_fbm(t, BLS_REEFS, x, z, BL_REEF_PATCH_SIZE, 3u);
+        if (patches > BL_REEF_PATCHES) {
+            goal = BL_SEA_BLOCKS - 2;
+        } else {
+            goal = max(ground, BL_SEA_BLOCKS - BL_REEF_LAGOON_1 - 1);
+        }
+    } else {
+        goal = max(ground, BL_SEA_BLOCKS - BL_REEF_LAGOON_1 - 4);
+    }
+    return goal * 16 - base;
+}
+
+// ---- lakes ----
+
+// `ground_on`: the ground before the lakes and rivers over `base`.
+fn bl_ground_on(t: u32, x: i32, z: i32, base: i32) -> i32 {
+    return base + bl_canyon_cut(t, x, z, base) + bl_karst_add(t, x, z, base) + bl_karst_sink(t, x, z, base) + bl_reef_add(t, x, z, base);
+}
+
+
+// One lake's cut (`lake_cut`) from its record at `r` (`BLT_LAKE` words: x, z, radius (Q4), depth
+// (Q4), axis, stretch, wobble size (Q4), widest (Q4)); `ground` the ground before it.
+fn bl_lake_cut(t: u32, x: i32, z: i32, r: u32, ground: i32) -> i32 {
+    let bx = x >> 4u;
+    let bz = z >> 4u;
+    let axis = bl_axis(u32(bl_w(t, r + 4u)));
+    let ux = axis.x;
+    let uz = axis.y;
+    let dx = bx - bl_w(t, r);
+    let dz = bz - bl_w(t, r + 1u);
+    let along = (dx * ux + dz * uz) / 64;
+    var across = (dz * ux - dx * uz) / 64;
+    across = across * bl_w(t, r + 5u) / 16;
+    let d = i32(bl_isqrt(u32(along * along + across * across))) * 16;
+    let rq = bl_w(t, r + 2u);
+    let widest = bl_w(t, r + 7u);
+    if (d >= widest + BL_LAKE_SHORE_MOST) {
+        return 0;
+    }
+    let wobble = bl_fbm(t, BLS_LAKE_SHORE, x, z, bl_w(t, r + 6u), 4u);
+    let rr = max(rq + ((((rq * wobble) >> 12u) * BL_LAKE_WOBBLE) >> 12u), 16 * 8);
+    if (d >= rr + BL_LAKE_SHORE_MOST) {
+        return 0;
+    }
+    var goal = 0;
+    if (d < rr) {
+        let tt = d * ONE / rr;
+        let edge = BL_LAKE_EDGE;
+        let shallow = BL_LAKE_SHALLOW;
+        let shelf = BL_LAKE_SHELF;
+        var bed = 0;
+        if (tt >= edge) {
+            bed = BL_SEA - shallow - (((shelf - shallow) * ramp(tt, ONE, edge)) >> 12u);
+        } else {
+            let u = tt * ONE / max(edge, 1);
+            let bowl = ONE - ((u * u) >> 12u);
+            let deepest = max(bl_w(t, r + 3u), shelf);
+            bed = BL_SEA - shelf - (((deepest - shelf) * bowl) >> 12u);
+        }
+        let inner = ramp(tt, ONE, BL_LAKE_ISLAND_INNER);
+        let n = bl_fbm(t, BLS_LAKE_ISLANDS, x, z, BL_LAKE_ISLAND_SIZE, 3u);
+        let lift = (ramp(n, BL_LAKE_ISLANDS_FROM, BL_LAKE_ISLANDS_TO) * inner) >> 12u;
+        let island = BL_SEA - 16 + ((BL_LAKE_ISLAND_TOP * lift) >> 12u);
+        if (lift > 0) {
+            goal = max(bed, island);
+        } else {
+            goal = bed;
+        }
+    } else {
+        let rise = clamp((ground - BL_SEA) >> 4u, 0, BL_LAKE_SHORE_RISE);
+        let beach = BL_LAKE_BEACH;
+        let width = (BL_LAKE_SHORE_BLOCKS + ((BL_LAKE_SHORE_PER_BLOCK * rise) >> 4u)) * 16;
+        if (d >= rr + beach + width) {
+            return 0;
+        }
+        let tt = max(d - rr - beach, 0) * ONE / width;
+        let eased = (((tt * tt) >> 12u) * (3 * ONE - 2 * tt)) >> 12u;
+        goal = BL_SEA + (((ground - BL_SEA) * eased) >> 12u);
+    }
+    return min(goal - ground, 0);
+}
+
+// `lakes_on` with the ground before them `ground` (worked out by the caller: it is pure).
+fn bl_lakes(t: u32, x: i32, z: i32, ground: i32) -> i32 {
+    let bx = x >> 4u;
+    let bz = z >> 4u;
+    let cx = div_floor(bx, BL_LAKE_CELL).x;
+    let cz = div_floor(bz, BL_LAKE_CELL).x;
+    var cut = 0;
+    // The basins' lakes of the 3 by 3 cells whose middles are within reach.
+    let at = u32(bl_w(t, BLT_LAKES));
+    let n = u32(bl_w(t, at));
+    for (var k = 0u; k < n; k++) {
+        let r = at + 1u + k * (2u + BLT_LAKE);
+        if (abs(bl_w(t, r) - cx) > 1 || abs(bl_w(t, r + 1u) - cz) > 1) {
+            continue;
+        }
+        let l = r + 2u;
+        // `lake_middle`: the reach test is on the middle, which is the lake's own.
+        if (abs(bx - bl_w(t, l)) > BL_LAKE_REACH || abs(bz - bl_w(t, l + 1u)) > BL_LAKE_REACH) {
+            continue;
+        }
+        cut = min(cut, bl_lake_cut(t, x, z, l, ground));
+    }
+    // The lakes at rivers' ends listed for the column's river cell.
+    let rc = bl_river_cell(t, bx, bz);
+    if (rc != 0u) {
+        let ns = u32(bl_w(t, rc + 2u));
+        let nl = u32(bl_w(t, rc + 3u));
+        let l0 = rc + 4u + ns * BLT_SEG;
+        for (var k = 0u; k < nl; k++) {
+            cut = min(cut, bl_lake_cut(t, x, z, l0 + k * BLT_LAKE, ground));
+        }
+    }
+    return cut;
+}
+
+// ---- rivers ----
+
+// The column's river cell's record (`net::Region::cell`), 0 if the job's tables have none.
+fn bl_river_cell(t: u32, bx: i32, bz: i32) -> u32 {
+    let ci = div_floor(bx, BL_RIVER_NODE).x;
+    let cj = div_floor(bz, BL_RIVER_NODE).x;
+    let at = u32(bl_w(t, BLT_RIVERS));
+    let n = u32(bl_w(t, at));
+    var r = at + 1u;
+    for (var k = 0u; k < n; k++) {
+        if (bl_w(t, r) == ci && bl_w(t, r + 1u) == cj) {
+            return r;
+        }
+        r = r + 4u + u32(bl_w(t, r + 2u)) * BLT_SEG + u32(bl_w(t, r + 3u)) * BLT_LAKE;
+    }
+    return 0u;
+}
+
+fn bl_mountains(t: u32, x: i32, z: i32) -> i32 {
+    return ONE - ramp(bl_area_mountains(t, x, z), BL_RIVER_MOUNTAINS_FROM, BL_RIVER_MOUNTAINS_TO);
+}
+
+struct BlShape {
+    half: i32,
+    depth: i32,
+    floodplain: i32,
+    strength: i32,
+}
+
+fn bl_shape(flow: i32, mountains: i32) -> BlShape {
+    let size = ramp(flow, BL_RIVER_FLOW_1, BL_RIVER_FLOW_2);
+    let strength = ramp(flow, BL_RIVER_FLOW_0, BL_RIVER_FLOW_1);
+    return BlShape(
+        max(BL_RIVER_HALF_0 + (((BL_RIVER_HALF_1 - BL_RIVER_HALF_0) * size) >> 12u), 16),
+        BL_RIVER_DEPTH_0 + (((BL_RIVER_DEPTH_1 - BL_RIVER_DEPTH_0) * size) >> 12u),
+        BL_RIVER_FLOOD_0 + (((BL_RIVER_FLOOD_1 - BL_RIVER_FLOOD_0) * size) >> 12u),
+        (strength * mountains) >> 12u,
+    );
+}
+
+fn bl_terraced(raise: i32) -> i32 {
+    let step = BL_RIVER_TERRACE;
+    let kf = div_floor(max(raise, 0), step);
+    let bench = step - ((step * BL_RIVER_TERRACE_RISER) >> 12u);
+    let u = ramp(kf.y, bench, step);
+    let s = (((u * u) >> 12u) * (3 * ONE - 2 * u)) >> 12u;
+    return kf.x * step + ((step * s) >> 12u);
+}
+
+// `Seg::place`: the meandered point's distance (Q4) from segment `r`'s middle line, and the flow.
+fn bl_place(t: u32, r: u32, px: i32, pz: i32) -> vec2<i32> {
+    let ax = bl_w(t, r);
+    let az = bl_w(t, r + 1u);
+    let ex = bl_w(t, r + 2u) - ax;
+    let ez = bl_w(t, r + 3u) - az;
+    let len2 = max(ex * ex + ez * ez, 1);
+    let num = (px - ax) * ex + (pz - az) * ez;
+    // `num * 4096 / len2` clamped to 0..=4096, without 64 bits: 4096 = 64 * 64.
+    var tt = 0;
+    if (num >= len2) {
+        tt = 4096;
+    } else if (num > 0) {
+        let q1 = (num * 64) / len2;
+        let r1 = (num * 64) % len2;
+        tt = q1 * 64 + (r1 * 64) / len2;
+    }
+    let cx = ax + ex * tt / 4096 - px;
+    let cz = az + ez * tt / 4096 - pz;
+    let d = i32(bl_isqrt(u32(cx * cx + cz * cz)));
+    let f0 = bl_w(t, r + 4u);
+    let f1 = bl_w(t, r + 5u);
+    return vec2<i32>(d, f0 + bl_mul_shr12(f1 - f0, tt));
+}
+
+fn bl_drain_rivers(t: u32, x: i32, z: i32, land: i32) -> i32 {
+    let bx = x >> 4u;
+    let bz = z >> 4u;
+    let rc = bl_river_cell(t, bx, bz);
+    if (rc == 0u) {
+        return 0;
+    }
+    let ns = u32(bl_w(t, rc + 2u));
+    if (ns == 0u) {
+        return 0;
+    }
+    let px = x + ((bl_fbm(t, BLS_RIVER_WARP_X, x, z, BL_RIVER_WARP_SCALE, 2u) * BL_RIVER_WARP) >> 12u);
+    let pz = z + ((bl_fbm(t, BLS_RIVER_WARP_Z, x, z, BL_RIVER_WARP_SCALE, 2u) * BL_RIVER_WARP) >> 12u);
+    let mountains = bl_mountains(t, x, z);
+    if (mountains == 0) {
+        return 0;
+    }
+    let h0 = land;
+    var cut = 0;
+    for (var k = 0u; k < ns; k++) {
+        let r = rc + 4u + k * BLT_SEG;
+        let srise = bl_w(t, r + 6u);
+        let df = bl_place(t, r, px, pz);
+        let d = df.x;
+        let flow = df.y;
+        let sh = bl_shape(flow, mountains);
+        if (sh.strength == 0 || d >= sh.half + sh.floodplain + BL_RIVER_BANKS + BL_RIVER_VALLEY_PER_BLOCK * srise) {
+            continue;
+        }
+        let rise = (h0 - BL_SEA) >> 4u;
+        if (rise < 0) {
+            return 0;
+        }
+        let deep = sh.strength;
+        let flat = sh.half + ((sh.floodplain * deep) >> 12u);
+        let banks = ((BL_RIVER_BANKS + BL_RIVER_VALLEY_PER_BLOCK * min(rise, srise)) * bl_shape(flow, ONE).strength) >> 12u;
+        if (d >= flat + banks) {
+            continue;
+        }
+        var goal = 0;
+        if (d < sh.half) {
+            let tt = d * ONE / sh.half;
+            let bowl = ONE - ((tt * tt) >> 12u);
+            goal = BL_SEA - 16 - (((sh.depth - 16) * bowl) >> 12u);
+        } else if (d < flat) {
+            goal = BL_SEA;
+        } else {
+            let tt = (d - flat) * ONE / max(banks, 1);
+            let eased = (((tt * tt) >> 12u) * (3 * ONE - 2 * tt)) >> 12u;
+            let raise = ((h0 - BL_SEA) * eased) >> 12u;
+            let benches = ramp(flow, BL_RIVER_TERRACE_FLOW_0, BL_RIVER_TERRACE_FLOW_1);
+            goal = BL_SEA + raise + (((bl_terraced(raise) - raise) * benches) >> 12u);
+        }
+        cut = min(cut, ((min(goal - h0, 0)) * deep) >> 12u);
+    }
+    return cut;
+}
+
+// `q12(hypot(dx, dz) / 1000)` for `d2 = dx² + dz²` (at most 2 * 56²): the n with
+// (2n - 1)² * 15625 <= d2 * 2^20 < (2n + 1)² * 15625, exactly (`land::gpu` checks every d2 once).
+fn bl_waystone_q12(d2: u32) -> i32 {
+    let want = bl_mul32(d2, 1048576u);
+    var n = u32(floor(4.096 * sqrt(f32(d2)) + 0.5));
+    // Up or down to the n that fits.
+    for (var k = 0; k < 4; k++) {
+        if (n > 0u && !bl_le64(bl_mul32((2u * n - 1u) * (2u * n - 1u), 15625u), want)) {
+            n = n - 1u;
+        } else if (bl_le64(bl_mul32((2u * n + 1u) * (2u * n + 1u), 15625u), want)) {
+            n = n + 1u;
+        }
+    }
+    return i32(n);
+}
+
+fn bl_line_rivers(t: u32, x: i32, z: i32, land: i32) -> i32 {
+    let n = bl_fbm(t, BLS_RIVER_LINES, x, z, BL_RIVER_LINE_SCALE, 2u);
+    if (abs(n) > BL_Q12_03) {
+        return 0;
+    }
+    let s = BL_RIVER_LINE_SLOPE;
+    let gx = bl_fbm(t, BLS_RIVER_LINES, x + s * 16, z, BL_RIVER_LINE_SCALE, 2u) - bl_fbm(t, BLS_RIVER_LINES, x - s * 16, z, BL_RIVER_LINE_SCALE, 2u);
+    let gz = bl_fbm(t, BLS_RIVER_LINES, x, z + s * 16, BL_RIVER_LINE_SCALE, 2u) - bl_fbm(t, BLS_RIVER_LINES, x, z - s * 16, BL_RIVER_LINE_SCALE, 2u);
+    let slope = max(i32(bl_isqrt(u32(gx * gx + gz * gz))), 1);
+    let d = (abs(n) * 16 * 2 * s) / slope;
+    let size = ramp(bl_fbm(t, BLS_RIVER_LINES_1, x, z, BL_RIVER_LINE_WIDTH_SIZE, 2u), -BL_Q12_03, BL_Q12_03);
+    let half = BL_RIVER_LINE_HALF_0 + (((BL_RIVER_LINE_HALF_1 - BL_RIVER_LINE_HALF_0) * size) >> 12u);
+    let most = BL_RIVER_BANKS + BL_RIVER_VALLEY_PER_BLOCK * BL_RIVER_VALLEY_RISE;
+    if (d >= half + BL_RIVER_LINE_FLOODPLAIN + most) {
+        return 0;
+    }
+    let mountains = bl_mountains(t, x, z);
+    if (mountains == 0) {
+        return 0;
+    }
+    // Round a waystone: its nearest node within reach (on each axis).
+    let bx = x >> 4u;
+    let bz = z >> 4u;
+    let at = u32(bl_w(t, BLT_WAYSTONES));
+    let nw = u32(bl_w(t, at));
+    var near = 0xffffffffu;
+    for (var k = 0u; k < nw; k++) {
+        let dx = bl_w(t, at + 1u + 2u * k) - bx;
+        let dz = bl_w(t, at + 2u + 2u * k) - bz;
+        if (abs(dx) <= BL_RIVER_LINE_WAYSTONE_1 && abs(dz) <= BL_RIVER_LINE_WAYSTONE_1) {
+            near = min(near, u32(dx * dx + dz * dz));
+        }
+    }
+    var away = ONE;
+    if (near != 0xffffffffu) {
+        away = ramp(bl_waystone_q12(near), BL_RIVER_LINE_WAYSTONE_Q_0, BL_RIVER_LINE_WAYSTONE_Q_1);
+    }
+    let strength = (mountains * away) >> 12u;
+    if (strength <= 0) {
+        return 0;
+    }
+    let flat = half + BL_RIVER_LINE_FLOODPLAIN;
+    let h0 = land;
+    let rise = (h0 - BL_SEA) >> 4u;
+    if (rise < 0) {
+        return 0;
+    }
+    let banks = BL_RIVER_BANKS + BL_RIVER_VALLEY_PER_BLOCK * min(rise, BL_RIVER_VALLEY_RISE);
+    if (d >= flat + banks) {
+        return 0;
+    }
+    var goal = 0;
+    if (d < half) {
+        let tt = d * ONE / max(half, 1);
+        let bowl = ONE - ((tt * tt) >> 12u);
+        goal = BL_SEA - 16 - (((BL_RIVER_LINE_DEPTH - 16) * bowl) >> 12u);
+    } else if (d < flat) {
+        goal = BL_SEA;
+    } else {
+        let tt = (d - flat) * ONE / max(banks, 1);
+        let eased = (((tt * tt) >> 12u) * (3 * ONE - 2 * tt)) >> 12u;
+        goal = BL_SEA + (((h0 - BL_SEA) * eased) >> 12u);
+    }
+    return ((min(goal - h0, 0)) * strength) >> 12u;
+}
+
+// ---- craters, tarns, streams ----
+
+fn bl_craters(t: u32, x: i32, z: i32, base: i32) -> i32 {
+    let bx = x >> 4u;
+    let bz = z >> 4u;
+    let cx = div_floor(bx, BL_CRATER_CELL).x;
+    let cz = div_floor(bz, BL_CRATER_CELL).x;
+    let at = u32(bl_w(t, BLT_CRATERS));
+    let n = u32(bl_w(t, at));
+    for (var k = 0u; k < n; k++) {
+        let r = at + 1u + k * BLT_CRATER;
+        if (bl_w(t, r) != cx || bl_w(t, r + 1u) != cz) {
+            continue;
+        }
+        let mx = bl_w(t, r + 2u);
+        let mz = bl_w(t, r + 3u);
+        if (abs(bx - mx) > BL_CRATER_REACH || abs(bz - mz) > BL_CRATER_REACH) {
+            return 0;
+        }
+        let ex = x - mx * 16;
+        let ez = z - mz * 16;
+        let d = i32(bl_isqrt(u32(ex * ex + ez * ez)));
+        let u = d * ONE / (bl_w(t, r + 4u) * 16);
+        let out = BL_CRATER_RIM_OUT;
+        if (u >= out) {
+            return 0;
+        }
+        let rim = bl_w(t, r + 6u) * 16;
+        let ground = bl_w(t, r + 7u);
+        if (u < ONE) {
+            let u2 = (u * u) >> 12u;
+            let u6 = (((u2 * u2) >> 12u) * u2) >> 12u;
+            return ground - (((bl_w(t, r + 5u) * 16) * (ONE - u2)) >> 12u) + ((rim * u6) >> 12u) - base;
+        }
+        let v = (out - u) * ONE / (out - ONE);
+        let w = (v * v) >> 12u;
+        let crest = ground + ((rim * w) >> 12u);
+        return ((crest - base) * w) >> 12u;
+    }
+    return 0;
+}
+
+fn bl_tarns(t: u32, x: i32, z: i32, base: i32) -> i32 {
+    let bx = x >> 4u;
+    let bz = z >> 4u;
+    let cx = div_floor(bx, BL_TARN_CELL).x;
+    let cz = div_floor(bz, BL_TARN_CELL).x;
+    let at = u32(bl_w(t, BLT_TARNS));
+    let n = u32(bl_w(t, at));
+    for (var k = 0u; k < n; k++) {
+        let r = at + 1u + k * BLT_TARN;
+        if (bl_w(t, r) != cx || bl_w(t, r + 1u) != cz) {
+            continue;
+        }
+        let mx = bl_w(t, r + 2u);
+        let mz = bl_w(t, r + 3u);
+        let radius = bl_w(t, r + 4u);
+        let level = bl_w(t, r + 5u);
+        let depth = bl_w(t, r + 6u);
+        let dx = bx - mx;
+        let dz = bz - mz;
+        if (dx * dx + dz * dz > radius * radius) {
+            return 0;
+        }
+        let ex = x - mx * 16;
+        let ez = z - mz * 16;
+        let d = i32(bl_isqrt(u32(ex * ex + ez * ez)));
+        let rq = radius * 16;
+        if (d > rq) {
+            return 0;
+        }
+        let u = d * 4096 / rq;
+        let deep = ((depth - 1) * (4096 - ((u * u) >> 12u))) >> 12u;
+        let bed = level - 1 - deep;
+        return min(bed * 16 + 8 - base, 0);
+    }
+    return 0;
+}
+
+fn bl_streams(t: u32, x: i32, z: i32, ground: i32) -> i32 {
+    let bx = x >> 4u;
+    let bz = z >> 4u;
+    let at = u32(bl_w(t, BLT_STREAMS));
+    let n = u32(bl_w(t, at));
+    var bed = 0x7fffffff;
+    for (var k = 0u; k < n; k++) {
+        let r = at + 1u + k * 3u;
+        if (bl_w(t, r) == bx && bl_w(t, r + 1u) == bz) {
+            bed = min(bed, bl_w(t, r + 2u));
+        }
+    }
+    if (bed == 0x7fffffff) {
+        return 0;
+    }
+    return min(bed * 16 + 8 - ground, 0);
+}
+
+// ---- the whole ----
+
+// `customs` at (`x`, `z`) (Q4): the engine's sum of the landforms before this one is `below`, so
+// the ground under the mesas (`base_ground`) is `below` plus the mesas.
+fn bl_land(x: i32, z: i32, below: i32, t: u32) -> i32 {
+    let mesa = bl_mesa(t, x, z);
+    let base = below + mesa;
+    let canyons = bl_canyon_cut(t, x, z, base);
+    var karst = bl_karst_sink(t, x, z, base);
+    if (bl_area_karst(t, x, z) != 0) {
+        karst += bl_karst_add(t, x, z, base);
+    }
+    var reefs = 0;
+    if (bl_reef_warm(t, x, z) >= BL_Q12_05) {
+        reefs = bl_reef_add(t, x, z, base);
+    }
+    let ground = base + canyons + karst + reefs;
+    let lakes = bl_lakes(t, x, z, ground);
+    let land = ground + lakes;
+    let rivers = min(bl_drain_rivers(t, x, z, land), bl_line_rivers(t, x, z, land));
+    let craters = bl_craters(t, x, z, land + rivers);
+    let before = land + rivers + craters;
+    let tarns = bl_tarns(t, x, z, before);
+    let streams = bl_streams(t, x, z, before + tarns);
+    return mesa + canyons + karst + reefs + lakes + rivers + craters + tarns + streams;
+}

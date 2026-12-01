@@ -407,7 +407,14 @@ fn column_at(bx: i32, bz: i32, base: u32, per: u32, ci: u32) -> Column {
         }
         if (w > 0) {
             var fh = 0;
-            if (desc[f + 4u] >= 0 && base != NO_CUSTOM) {
+            if (desc[f + 5u] == 0 && base != NO_CUSTOM && params.land != 0u) {
+                // chiacraft (gpu-land): the landform made here, from its column's tables (their
+                // start in the job's word after the CPU-made heights; -1: none, 0 added).
+                let t = jobs[base + params.custom * per];
+                if (t >= 0) {
+                    fh = gpu_landform(x, z, h, u32(t));
+                }
+            } else if (desc[f + 4u] >= 0 && base != NO_CUSTOM) {
                 fh = jobs[base + u32(desc[f + 4u]) * per + ci];
             } else {
                 fh = eval(u32(desc[f]), u32(desc[f + 1u]), x, z, &fv);
@@ -661,7 +668,7 @@ fn column_words(k: u32) -> u32 {
 @compute @workgroup_size(256)
 fn columns(@builtin(workgroup_id) wg: vec3<u32>, @builtin(local_invocation_index) t: u32) {
     let k = wg.x;
-    let stride = 4u + params.custom * WORDS_CUSTOM;
+    let stride = 4u + params.custom * WORDS_CUSTOM + params.land;
     let job = u32(jobs[params.cubes * stride + k]) * stride;
     let ox = jobs[job] * 16;
     let oz = jobs[job + 2u] * 16;
@@ -696,7 +703,7 @@ fn generate(@builtin(workgroup_id) wg: vec3<u32>, @builtin(local_invocation_inde
     if (cube >= params.cubes) {
         return;
     }
-    let job = cube * (4u + params.custom * WORDS_CUSTOM);
+    let job = cube * (4u + params.custom * WORDS_CUSTOM + params.land);
     let ox = jobs[job] * 16;
     let oy = jobs[job + 1u] * 16;
     let oz = jobs[job + 2u] * 16;
@@ -770,7 +777,7 @@ fn generate_each(@builtin(workgroup_id) wg: vec3<u32>, @builtin(local_invocation
     if (cube >= params.cubes) {
         return;
     }
-    let job = cube * (4u + params.custom * WORDS_CUSTOM);
+    let job = cube * (4u + params.custom * WORDS_CUSTOM + params.land);
     let ox = jobs[job] * 16;
     let oy = jobs[job + 1u] * 16;
     let oz = jobs[job + 2u] * 16;
