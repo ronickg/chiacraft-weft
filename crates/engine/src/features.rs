@@ -427,12 +427,23 @@ pub fn start_at(c: &Content, def: &DimensionDef, dim: u32, seed: u64, fi: usize,
     let counting = warm_stats::COUNTING.with(|k| k.get());
     if counting {
         warm_stats::LOOKUPS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        warm_stats::add(&warm_stats::F_LOOKUPS, fi, 1);
     }
     let made = cache.get(seed, cell.0, cell.1, || {
         let _made = counting.then(|| warm_stats::Made::new(fi, cell));
         let f = &def.features[fi];
-        let (pos, biome, random, t) = grid_site(c, def, dim, f, seed, cell)?;
-        let start = make_start(c, def, dim, seed, fi, pos, biome, random, t)?;
+        let t0 = counting.then(std::time::Instant::now);
+        let site = grid_site(c, def, dim, f, seed, cell);
+        if let Some(t0) = t0 {
+            warm_stats::add(&warm_stats::F_SITE_NS, fi, t0.elapsed().as_nanos() as u64);
+        }
+        let (pos, biome, random, t) = site?;
+        let t0 = counting.then(std::time::Instant::now);
+        let start = make_start(c, def, dim, seed, fi, pos, biome, random, t);
+        if let Some(t0) = t0 {
+            warm_stats::add(&warm_stats::F_SHAPE_NS, fi, t0.elapsed().as_nanos() as u64);
+        }
+        let start = start?;
         let room = IVec3::new(f.separation, 0, f.separation);
         for (gi, g) in def.features.iter().enumerate() {
             let Some(spacing) = g
@@ -449,6 +460,9 @@ pub fn start_at(c: &Content, def: &DimensionDef, dim: u32, seed: u64, fi: usize,
                     }
                 }
             }
+        }
+        if counting {
+            warm_stats::add(&warm_stats::F_STOOD, fi, 1);
         }
         Some(Arc::new(start))
     });
@@ -805,6 +819,16 @@ fn grid_starts(c: &Content, def: &DimensionDef, dim: u32, seed: u64, fi: usize, 
 /// same for every cube of the column, so worked out once for it.
 pub(crate) fn column_starts(c: &Content, def: &DimensionDef, dim: u32, seed: u64, x: i32, z: i32) -> Arc<Vec<Arc<Start>>> {
     def.sites.get(seed, x, z, || {
+        if warm_stats::COUNTING.with(|k| k.get()) {
+            warm_stats::COLUMNS_WORKED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let mut out = Vec::new();
+            for fi in 0..def.features.len() {
+                let t = std::time::Instant::now();
+                out.extend(grid_starts(c, def, dim, seed, fi, x, z));
+                warm_stats::add(&warm_stats::F_COLUMN_NS, fi, t.elapsed().as_nanos() as u64);
+            }
+            return out;
+        }
         (0..def.features.len())
             .flat_map(|fi| grid_starts(c, def, dim, seed, fi, x, z))
             .collect()
@@ -818,6 +842,7 @@ pub fn warm(c: &Content, dim: u32, seed: u64, x: i32, z: i32, count: bool) {
     let def = &c.dims[dim as usize];
     if def.features.iter().any(|f| f.grid().is_some()) {
         if count {
+            warm_stats::DIM.store(dim, std::sync::atomic::Ordering::Relaxed);
             warm_stats::COUNTING.with(|k| k.set(true));
             if def.sites.peek(seed, x, z).is_some() {
                 warm_stats::COLUMNS_KNOWN.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -873,7 +898,35 @@ pub mod warm_stats {
     thread_local! {
         /// Inside a counted `warm` on this thread.
         pub static COUNTING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-        static DEPTH: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+        /// The cells being worked out on this thread, innermost last: the time of the cells
+        /// worked out inside each (a start's room check), to give each its own time.
+        static NESTED: std::cell::RefCell<Vec<u64>> = const { std::cell::RefCell::new(Vec::new()) };
+    }
+    /// chiacraft (near cubes, 12-01, debug): the same by feature (index in the dimension's
+    /// features, the last dimension warmed: `DIM`), for the `warm by feature` log line. Features
+    /// past `MAX` are not counted.
+    pub const MAX: usize = 128;
+    pub static DIM: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    /// Columns whose starts a counted `warm` worked out (not known yet).
+    pub static COLUMNS_WORKED: AtomicU64 = AtomicU64::new(0);
+    /// Per feature: cells looked up, worked out the first time, again, standing (a start there).
+    pub static F_LOOKUPS: [AtomicU64; MAX] = [const { AtomicU64::new(0) }; MAX];
+    pub static F_FIRST: [AtomicU64; MAX] = [const { AtomicU64::new(0) }; MAX];
+    pub static F_AGAIN: [AtomicU64; MAX] = [const { AtomicU64::new(0) }; MAX];
+    pub static F_STOOD: [AtomicU64; MAX] = [const { AtomicU64::new(0) }; MAX];
+    /// Per feature: time in its `grid_starts` for the columns worked out (with the other
+    /// features' cells its room checks work out), its cells' own time (without those), and of
+    /// that the site (`grid_site`: the terrain column sampled at the cell) and the shape
+    /// (`make_start`); the rest of its own time is the room check's looking.
+    pub static F_COLUMN_NS: [AtomicU64; MAX] = [const { AtomicU64::new(0) }; MAX];
+    pub static F_SELF_NS: [AtomicU64; MAX] = [const { AtomicU64::new(0) }; MAX];
+    pub static F_SITE_NS: [AtomicU64; MAX] = [const { AtomicU64::new(0) }; MAX];
+    pub static F_SHAPE_NS: [AtomicU64; MAX] = [const { AtomicU64::new(0) }; MAX];
+
+    pub fn add(a: &[AtomicU64; MAX], fi: usize, v: u64) {
+        if let Some(a) = a.get(fi) {
+            a.fetch_add(v, Ordering::Relaxed);
+        }
     }
     /// Columns asked whose starts were already worked out (a second warm of a column).
     pub static COLUMNS_KNOWN: AtomicU64 = AtomicU64::new(0);
@@ -887,33 +940,89 @@ pub mod warm_stats {
     /// Every cell worked out while counting, to tell a repeat.
     static EVER: Mutex<Option<rustc_hash::FxHashSet<(usize, i32, i32)>>> = Mutex::new(None);
 
-    /// One cell being worked out: counted on creation, its time added when dropped.
-    pub struct Made(Option<std::time::Instant>);
+    /// One cell being worked out: counted on creation, its time added when dropped (its own to
+    /// its feature, all of it to the cell it was worked out inside, or to `MADE_NS` outermost).
+    pub struct Made(usize, std::time::Instant);
     impl Made {
         pub fn new(fi: usize, cell: (i32, i32)) -> Made {
             MADE.fetch_add(1, Ordering::Relaxed);
             let mut ever = EVER.lock().unwrap();
-            if !ever
+            let again = !ever
                 .get_or_insert_with(Default::default)
-                .insert((fi, cell.0, cell.1))
-            {
-                REMADE.fetch_add(1, Ordering::Relaxed);
-            }
+                .insert((fi, cell.0, cell.1));
             drop(ever);
-            let outer = DEPTH.with(|d| {
-                d.set(d.get() + 1);
-                d.get() == 1
-            });
-            Made(outer.then(std::time::Instant::now))
+            if again {
+                REMADE.fetch_add(1, Ordering::Relaxed);
+                add(&F_AGAIN, fi, 1);
+            } else {
+                add(&F_FIRST, fi, 1);
+            }
+            NESTED.with(|n| n.borrow_mut().push(0));
+            Made(fi, std::time::Instant::now())
         }
     }
     impl Drop for Made {
         fn drop(&mut self) {
-            DEPTH.with(|d| d.set(d.get() - 1));
-            if let Some(t) = self.0 {
-                MADE_NS.fetch_add(t.elapsed().as_nanos() as u64, Ordering::Relaxed);
-            }
+            let ns = self.1.elapsed().as_nanos() as u64;
+            NESTED.with(|n| {
+                let mut n = n.borrow_mut();
+                let inner = n.pop().unwrap_or(0);
+                add(&F_SELF_NS, self.0, ns.saturating_sub(inner));
+                match n.last_mut() {
+                    Some(outer) => *outer += ns,
+                    None => {
+                        MADE_NS.fetch_add(ns, Ordering::Relaxed);
+                    }
+                }
+            });
         }
+    }
+
+    /// chiacraft (12-01, debug): the `warm by feature` line since the last, the features taking
+    /// most of the column time first (at most `top`), and the counts taken back to 0.
+    pub fn by_feature(c: &crate::content::Content, top: usize) -> Option<String> {
+        let take = |a: &[AtomicU64; MAX], i: usize| a[i].swap(0, Ordering::Relaxed);
+        let cols = COLUMNS_WORKED.swap(0, Ordering::Relaxed);
+        let def = c.dims.get(DIM.load(Ordering::Relaxed) as usize)?;
+        let mut rows: Vec<(u64, String)> = Vec::new();
+        let (mut all_col, mut all_self, mut all_site, mut all_shape) = (0u64, 0u64, 0u64, 0u64);
+        for (fi, f) in def.features.iter().enumerate().take(MAX) {
+            let (look, first, again, stood) = (take(&F_LOOKUPS, fi), take(&F_FIRST, fi), take(&F_AGAIN, fi), take(&F_STOOD, fi));
+            let (col, own, site, shape) = (take(&F_COLUMN_NS, fi), take(&F_SELF_NS, fi), take(&F_SITE_NS, fi), take(&F_SHAPE_NS, fi));
+            (all_col, all_self, all_site, all_shape) = (all_col + col, all_self + own, all_site + site, all_shape + shape);
+            if look + first + again + col + own == 0 {
+                continue;
+            }
+            rows.push((
+                col.max(own),
+                format!(
+                    "{} {:.0} us/col, own {:.0} ms (site {:.0}, shape {:.0}), cells {look} looked up {first} first {again} again {stood} stood",
+                    f.name,
+                    col as f64 / cols.max(1) as f64 / 1000.0,
+                    own as f64 / 1e6,
+                    site as f64 / 1e6,
+                    shape as f64 / 1e6
+                ),
+            ));
+        }
+        if cols == 0 && rows.is_empty() {
+            return None;
+        }
+        rows.sort_by_key(|r| std::cmp::Reverse(r.0));
+        let n = rows.len();
+        Some(format!(
+            "warm by feature: {cols} columns worked out, {:.0} us a column, own {:.0} ms (site {:.0}, shape {:.0}); {}{}",
+            all_col as f64 / cols.max(1) as f64 / 1000.0,
+            all_self as f64 / 1e6,
+            all_site as f64 / 1e6,
+            all_shape as f64 / 1e6,
+            rows.into_iter()
+                .take(top)
+                .map(|r| r.1)
+                .collect::<Vec<_>>()
+                .join("; "),
+            if n > top { format!("; {} more", n - top) } else { String::new() }
+        ))
     }
     /// Forgets the cells seen (when the counting stops).
     pub fn reset() {

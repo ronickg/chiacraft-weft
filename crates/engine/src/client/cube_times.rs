@@ -335,4 +335,8 @@ pub fn tick() {
         if parts.is_empty() { "none shown".to_string() } else { parts.join(", ") },
         pools.join(", ")
     );
+    // chiacraft (12-01, debug): where `warm`'s time goes, by feature, over the same 5 s.
+    if let Some(line) = ws::by_feature(crate::content::content(), 12) {
+        log::info!(target: "load", "{line}");
+    }
 }
