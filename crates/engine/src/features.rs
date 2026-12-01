@@ -424,6 +424,15 @@ pub fn grid_site(
 /// out.
 pub fn start_at(c: &Content, def: &DimensionDef, dim: u32, seed: u64, fi: usize, cell: (i32, i32)) -> Option<Arc<Start>> {
     let cache = def.starts.get(fi)?;
+    // chiacraft (near cubes, warm A): sized from `core:start_cells` on first use (the settings are
+    // read after content is made).
+    def.starts_sized.get_or_init(|| {
+        let n = start_cells();
+        for s in &def.starts {
+            s.set_capacity(n);
+        }
+        n
+    });
     let counting = warm_stats::COUNTING.with(|k| k.get());
     if counting {
         warm_stats::LOOKUPS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -856,6 +865,17 @@ pub fn warm(c: &Content, dim: u32, seed: u64, x: i32, z: i32, count: bool) {
     }
 }
 
+/// chiacraft (near cubes, warm A): `core:start_cells`, the grid cells each grid feature's starts
+/// cache holds (Weft: 4096, which a view of 32 (some 42k tree cells, 116k stand cells) turned over
+/// several times a second: 65-76% of the cells worked out in a 20x flight were worked out again).
+fn start_cells() -> usize {
+    crate::content::try_content()
+        .and_then(|_| crate::config::by_name("core:start_cells"))
+        .map_or(START_CELLS, |id| crate::config::get(id) as usize)
+        .clamp(1024, 1 << 22)
+}
+const START_CELLS: usize = 131072;
+
 /// chiacraft (near cubes X4): `core:site_customs`, read once.
 fn site_customs() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
@@ -1011,7 +1031,7 @@ pub mod warm_stats {
         let jobs_ns = COLUMN_JOBS_NS.swap(0, Ordering::Relaxed);
         let (job_cubes, mod_cubes) = (JOB_CUBE_COLUMNS.swap(0, Ordering::Relaxed), MOD_CUBE_COLUMNS.swap(0, Ordering::Relaxed));
         Some(format!(
-            "warm by feature: {cols} columns worked out, {:.0} us a column, own {:.0} ms (site {:.0}, shape {:.0}); terrain columns asked {} from the GPU's, {} cached, {} worked out ({:.0} ms, {:.0} us each, {:.0} ms of it CPU-made features), {} with the jobs' CPU-made heights ({:.0} ms, {:.0} us each); whole cube columns {} with the jobs' heights, {} with mods' code; {}{}",
+            "warm by feature: {cols} columns worked out, {:.0} us a column, own {:.0} ms (site {:.0}, shape {:.0}); terrain columns asked {} from the GPU's, {} cached, {} worked out ({:.0} ms, {:.0} us each, {:.0} ms of it CPU-made features), {} with the jobs' CPU-made heights ({:.0} ms, {:.0} us each); whole cube columns {} with the jobs' heights, {} with mods' code; starts kept {} cells (at most {} a feature); {}{}",
             all_col as f64 / cols.max(1) as f64 / 1000.0,
             all_self as f64 / 1e6,
             all_site as f64 / 1e6,
@@ -1027,6 +1047,8 @@ pub mod warm_stats {
             jobs_ns as f64 / from[3].max(1) as f64 / 1000.0,
             job_cubes,
             mod_cubes,
+            def.starts.iter().map(|s| s.len()).sum::<usize>(),
+            def.starts_sized.get().copied().unwrap_or(0),
             rows.into_iter()
                 .take(top)
                 .map(|r| r.1)
