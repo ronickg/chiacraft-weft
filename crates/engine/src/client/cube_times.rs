@@ -207,7 +207,7 @@ pub fn busy_add(i: usize, ns: u64) {
 
 fn threads(i: usize) -> usize {
     match i {
-        UNPACK => super::terrain_gpu::UNPACK_THREADS,
+        UNPACK => super::terrain_gpu::unpack_threads(),
         FINISH => crate::client_terrain().current_num_threads(),
         PHASE_B => (super::phase_b::THREADS)(),
         LIGHT => super::terrain::pool().current_num_threads(),

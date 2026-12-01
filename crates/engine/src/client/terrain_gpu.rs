@@ -863,8 +863,12 @@ fn unpack_near_first() -> bool {
         .is_none_or(|id| crate::config::get(id) != 0.0)
 }
 
-/// The unpacking pool's threads.
-pub const UNPACK_THREADS: usize = 4;
+/// The unpacking pool's threads: chiacraft (near cubes, 12-01) `core:unpack_threads` (4, as the
+/// constant it was), read once when the pool starts.
+pub fn unpack_threads() -> usize {
+    static N: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    *N.get_or_init(|| crate::config::by_name("core:unpack_threads").map_or(4, |id| (crate::config::get(id) as usize).clamp(1, 32)))
+}
 
 /// chiacraft (U1): `core:unpack_drop_first`, read as each column is unpacked.
 fn unpack_drop_first() -> bool {
@@ -875,7 +879,7 @@ fn unpack_drop_first() -> bool {
 
 fn unpacking() -> &'static rayon::ThreadPool {
     static POOL: crate::Pool = crate::Pool::new();
-    crate::pool(&POOL, "terrain unpack", UNPACK_THREADS, true)
+    crate::pool(&POOL, "terrain unpack", unpack_threads(), true)
 }
 
 fn enabled() -> bool {

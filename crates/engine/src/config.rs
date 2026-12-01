@@ -1026,6 +1026,10 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
         // in the batch's order, as before. Under `core:cube_queue_near`, live. Off by default (nc31, 12-01:
         // Ultra 20x p95 1241 -> 846 ms, but the 0.5 s frames moved the holes near the camera, not fewer).
         number("core:unpack_near_first", ck::BOOL, 0.0, 0.0, 1.0, 0.0),
+        // chiacraft (near cubes, 12-01, no page): threads unpacking cube columns back from the GPU and
+        // working out their grid sites (`terrain_gpu::unpacking`); 4 as before. At view 32 and 20x the 4
+        // were all busy (nc34). Read once when the pool starts, so set at launch.
+        number("core:unpack_threads", ck::INT, 4.0, 1.0, 32.0, 1.0),
         // chiacraft (near cubes X4, 12-01, no page): working out a cube column's grid sites, a terrain
         // column not in a cache takes its CPU-made features' heights (base's land: rivers, lakes,
         // mesas) from the cube jobs that already worked them out (`server::terrain::JobCustoms`);
