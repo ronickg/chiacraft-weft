@@ -815,6 +815,9 @@ impl ClientWorld {
             cube.set(i as usize, now);
         }
         let opaque = |s: u32| s != u32::MAX && c.tight[s as usize].flags & weft_abi::block_flags::OPAQUE != 0;
+        // A neighbor not here yet draws this cube again when it comes (`insert` touches all round
+        // it), with the swap in: it needs no mesh now.
+        let hides = |s: u32| s == u32::MAX || opaque(s);
         let shows: Vec<IVec3> = set
             .iter()
             .map(|&(i, ..)| pos * 16 + crate::world::cube::offset(i as usize))
@@ -824,7 +827,7 @@ impl ClientWorld {
                     || !opaque(now)
                     || (0..27)
                         .filter(|&k| k != 13)
-                        .any(|k| !opaque(self.block(p + crate::world::cube::around(k))))
+                        .any(|k| !hides(self.block(p + crate::world::cube::around(k))))
             })
             .map(|(p, _)| p)
             .collect();

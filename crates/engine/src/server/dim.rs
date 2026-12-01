@@ -351,14 +351,17 @@ pub fn finish_split(
     }
     crate::generation::validate(c, dim, &mut blocks, "generator");
     gen_stage(1, &mut t);
-    let mut before = (buried > 0 && blocks.iter().all(|&b| b <= u16::MAX as u32)).then(|| Unfinished {
-        blocks: blocks.iter().map(|&b| b as u16).collect(),
-        biomes,
-        touched: [0; 64],
-    });
+    // chiacraft (G1): split only a cube phase B can change (one with a cell its features replace).
+    let takes = &crate::features::buried(c, dim).takes;
+    let split = buried > 0
+        && blocks.iter().all(|&b| b <= u16::MAX as u32)
+        && blocks
+            .iter()
+            .any(|&b| takes.get(b as usize).copied().unwrap_or(false));
+    let mut before = split.then(|| Unfinished { blocks: blocks.iter().map(|&b| b as u16).collect(), biomes, touched: [0; 64] });
     let (changed, mut generated) = match &mut before {
         Some(u) => {
-            let puts = crate::features::puts_of(c, dim, buried);
+            let puts = &crate::features::buried(c, dim).puts;
             crate::features::place_range(
                 c,
                 dim,
@@ -369,7 +372,7 @@ pub fn finish_split(
                 columns,
                 u32::MAX,
                 buried..usize::MAX,
-                Some((&mut u.touched, &puts)),
+                Some((&mut u.touched, puts)),
             )
         }
         None => crate::features::place(c, dim, seed, pos, &mut blocks, &mut biomes, columns),

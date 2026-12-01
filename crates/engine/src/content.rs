@@ -821,7 +821,7 @@ pub struct DimensionDef {
     pub custom_cache: weft_noise::cache::ColumnCache<Vec<i32>>,
     /// chiacraft (G1): how many of the first features only touch buried cells
     /// (`features::buried_prefix`), worked out once.
-    pub buried: std::sync::OnceLock<usize>,
+    pub buried: std::sync::OnceLock<crate::features::Buried>,
 }
 
 impl DimensionDef {

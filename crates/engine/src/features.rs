@@ -1334,14 +1334,31 @@ pub fn place_range(
     (g.changed, g.generated)
 }
 
+/// chiacraft (G1, two-phase finishing): a dimension's leading buried-only features (`buried`).
+#[derive(Default)]
+pub struct Buried {
+    /// How many: 0 none.
+    pub n: usize,
+    /// The states they may put (what phase B may add: `place_range`'s assumed states).
+    pub puts: Vec<u32>,
+    /// By state: whether one of them may replace it. A cube with none of these is the same after
+    /// them, so it is finished in one phase.
+    pub takes: Vec<bool>,
+}
+
 /// chiacraft (G1, two-phase finishing): how many of dimension `dim`'s first features only ever
 /// touch buried cells, so a cube may be shown before them and get them later (phase B): ore veins
 /// placed per cube whose blocks and what they replace are never air or a liquid. A later feature
 /// that runs a mod's code over the whole cube (`Spread::EveryCube`) is tracked like the rest: the
 /// cells of the cube its callback reads (`ReadCtx::touched`) or writes. 0: none.
 pub fn buried_prefix(c: &Content, dim: u32) -> usize {
+    buried(c, dim).n
+}
+
+/// `buried_prefix` with what those features put and replace, worked out once per dimension.
+pub fn buried(c: &Content, dim: u32) -> &Buried {
     let def = &c.dims[dim as usize];
-    *def.buried.get_or_init(|| {
+    def.buried.get_or_init(|| {
         let open = |s: u32| s == AIR || c.states.get(s as usize).is_some_and(|i| i.liquid.is_some());
         let opens: Vec<u32> = (0..c.states.len() as u32).filter(|&s| open(s)).collect();
         let takes_open = |m: u32| opens.iter().any(|&s| c.matchers.has(m, s));
@@ -1356,20 +1373,29 @@ pub fn buried_prefix(c: &Content, dim: u32) -> usize {
                     .all(|&(m, s)| !takes_open(m) && !open(s))
         };
         let n = def.features.iter().take_while(|f| buried(f)).count();
-        log::info!(target: "load", "two-phase finishing in {}: {n} buried features of {} put in later", def.name, def.features.len());
-        n
+        let firsts = &def.features[..n];
+        let mut puts: Vec<u32> = firsts
+            .iter()
+            .flat_map(|f| std::iter::once(f.write.block).chain(f.write.variants.iter().map(|v| v.1)))
+            .collect();
+        puts.sort_unstable();
+        puts.dedup();
+        let takes: Vec<bool> = (0..c.states.len() as u32)
+            .map(|s| {
+                firsts
+                    .iter()
+                    .any(|f| f.write.state_in(&c.matchers, s).is_some())
+            })
+            .collect();
+        log::info!(
+            target: "load",
+            "two-phase finishing in {}: {n} buried features of {} put in later, {} states they replace",
+            def.name,
+            def.features.len(),
+            takes.iter().filter(|&&t| t).count()
+        );
+        Buried { n, puts, takes }
     })
-}
-
-/// The states the first `n` features of dimension `dim` may put (phase B's, `buried_prefix`).
-pub fn puts_of(c: &Content, dim: u32, n: usize) -> Vec<u32> {
-    let mut v: Vec<u32> = c.dims[dim as usize].features[..n]
-        .iter()
-        .flat_map(|f| std::iter::once(f.write.block).chain(f.write.variants.iter().map(|v| v.1)))
-        .collect();
-    v.sort_unstable();
-    v.dedup();
-    v
 }
 
 /// Generation time by feature, in ns summed over the workers, per dimension (the first four):
