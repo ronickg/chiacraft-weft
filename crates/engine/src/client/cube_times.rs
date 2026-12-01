@@ -116,15 +116,6 @@ pub static BANDS_WAITED: AtomicU64 = AtomicU64::new(0);
 pub static BANDS_WAIT_NS: AtomicU64 = AtomicU64::new(0);
 pub static BAND_FROM: [AtomicU64; 4] = [const { AtomicU64::new(0) }; 4];
 
-/// chiacraft (`core:bands_from_tiles`): bands taken from a distant tile's heights, by its level;
-/// columns no kept tile covered; and with `core:terrain_check`, tile bands holding band_of's,
-/// their extra height (cubes, summed), and those that would have been narrower.
-pub static TILE_BAND_LEVEL: [AtomicU64; 5] = [const { AtomicU64::new(0) }; 5];
-pub static TILE_BAND_MISS: AtomicU64 = AtomicU64::new(0);
-pub static TILE_BAND_INSIDE: AtomicU64 = AtomicU64::new(0);
-pub static TILE_BAND_WIDER: AtomicU64 = AtomicU64::new(0);
-pub static TILE_BAND_OUTSIDE: AtomicU64 = AtomicU64::new(0);
-
 static ON: AtomicBool = AtomicBool::new(false);
 
 struct State {
@@ -384,32 +375,9 @@ pub fn tick() {
     } else {
         String::new()
     };
-    let levels: Vec<u64> = TILE_BAND_LEVEL.iter().map(take).collect();
-    let (t_miss, t_in, t_wider, t_out) = (take(&TILE_BAND_MISS), take(&TILE_BAND_INSIDE), take(&TILE_BAND_WIDER), take(&TILE_BAND_OUTSIDE));
-    let t_all: u64 = levels.iter().sum();
-    let tiles = if t_all + t_miss > 0 {
-        let check = if t_in + t_out > 0 {
-            format!(
-                "; checked: band_of inside {t_in} ({:.2} cubes wider a column, {t_wider} cubes in all), outside {t_out}",
-                t_wider as f64 / t_in.max(1) as f64
-            )
-        } else {
-            String::new()
-        };
-        format!(
-            "; bands from tiles {t_all} (levels 0-4: {}), no tile {t_miss}{check}",
-            levels
-                .iter()
-                .map(|n| n.to_string())
-                .collect::<Vec<_>>()
-                .join("/")
-        )
-    } else {
-        String::new()
-    };
     log::info!(
         target: "load",
-        "load times per {secs:.1} s (ms p50/p95/max): {}; {open} open; pools busy: {}{phase_b}{unpack}{client}{bands}{tiles}",
+        "load times per {secs:.1} s (ms p50/p95/max): {}; {open} open; pools busy: {}{phase_b}{unpack}{client}{bands}",
         if parts.is_empty() { "none shown".to_string() } else { parts.join(", ") },
         pools.join(", ")
     );

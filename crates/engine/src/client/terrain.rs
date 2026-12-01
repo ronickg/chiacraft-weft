@@ -174,52 +174,6 @@ fn band_of(def: &crate::content::DimensionDef, seed: u64, col: IVec2) -> Option<
     Some(((lo >> 4) - m, (hi >> 4) + m))
 }
 
-/// chiacraft (near loading, `core:bands_from_tiles`): `band_of` from the ground heights of a
-/// distant tile kept near the camera (`lod::tile_heights`), where one covers the column: the lowest
-/// and highest of its samples over the column and a cell around it (band_of reads five of its
-/// columns), with `band_margin` and the sea as band_of. Without a tile, `band_of`. With
-/// `core:terrain_check` band_of is worked out too and the two compared: a tile's band may only be
-/// wider (more cubes asked), never narrower (cubes skipped, holes); where it would be narrower
-/// band_of's is taken and the column logged.
-fn band_tiled(def: &crate::content::DimensionDef, dim: u32, seed: u64, col: IVec2) -> Option<(i32, i32)> {
-    use super::cube_times as ct;
-    use super::lod::tile_heights;
-    if !tile_heights::on() {
-        return band_of(def, seed, col);
-    }
-    def.terrain.as_ref()?;
-    let Some((lo, hi, level)) = tile_heights::span(dim, seed, col.x * 16, col.y * 16, 16) else {
-        ct::TILE_BAND_MISS.fetch_add(1, Ordering::Relaxed);
-        return band_of(def, seed, col);
-    };
-    ct::TILE_BAND_LEVEL[level as usize].fetch_add(1, Ordering::Relaxed);
-    let hi = hi.max(def.sea_level().unwrap_or(i32::MIN));
-    let m = band_margin();
-    let band = ((lo >> 4) - m, (hi >> 4) + m);
-    if !crate::server::terrain::check_on() {
-        return Some(band);
-    }
-    let exact = band_of(def, seed, col)?;
-    if exact.0 >= band.0 && exact.1 <= band.1 {
-        ct::TILE_BAND_INSIDE.fetch_add(1, Ordering::Relaxed);
-        ct::TILE_BAND_WIDER.fetch_add(((band.1 - band.0) - (exact.1 - exact.0)) as u64, Ordering::Relaxed);
-        Some(band)
-    } else {
-        let n = ct::TILE_BAND_OUTSIDE.fetch_add(1, Ordering::Relaxed);
-        if n < 50 {
-            log::warn!(
-                target: "load",
-                "band from tiles narrower than band_of: column {col}, tile level {level} cubes {}..{}, band_of {}..{}",
-                band.0,
-                band.1,
-                exact.0,
-                exact.1
-            );
-        }
-        Some(exact)
-    }
-}
-
 /// Threads for lighting what arrived: the background pool's queue is long with generation and
 /// meshing while loading, and the terrain thread waits for this. Below normal priority like the
 /// other bulk work: the frame's culling comes first.
@@ -1079,10 +1033,9 @@ impl Terrain {
             }
         }
         let next: Vec<IVec2> = next.into_iter().collect();
-        let dim = self.dim;
         let found: Vec<(IVec2, Option<(i32, i32)>)> = pool().install(|| {
             next.par_iter()
-                .map(|&col| (col, band_tiled(def, dim, seed, col)))
+                .map(|&col| (col, band_of(def, seed, col)))
                 .collect()
         });
         self.bands
