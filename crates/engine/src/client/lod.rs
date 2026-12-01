@@ -77,6 +77,13 @@ const LOD_FADE: Duration = Duration::from_millis(250);
 
 /// chiacraft (lod-ab N3, 11-29): `core:lod_fade_ms`, how long a tile fades between levels and far
 /// tiles thin out over a column the cubes just took; 0 switches at once.
+/// chiacraft (lod-ab, 12-01): `core:lod_flap_log` (debug, off): a tile shown again within 2 s of leaving
+/// the shown set (a level flapping back and forth: the distant mountains' shape flicker) is logged
+/// with its level, its distance and how long it was away.
+fn flap_log() -> bool {
+    config::by_name("core:lod_flap_log").is_some_and(|id| config::get(id) != 0.0)
+}
+
 fn fade_len() -> Duration {
     config::by_name("core:lod_fade_ms").map_or(LOD_FADE, |id| Duration::from_millis(config::get(id).max(0.0) as u64))
 }
@@ -2120,6 +2127,8 @@ pub struct Lod {
     solid: Vec<TileKey>,
     frontier: FxHashSet<TileKey>,
     hidden: bool,
+    /// chiacraft (lod-ab, 12-01, `core:lod_flap_log`): when each tile last left the shown set.
+    left_at: FxHashMap<TileKey, Instant>,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -2200,6 +2209,7 @@ impl Lod {
             solid: Vec::new(),
             frontier: FxHashSet::default(),
             hidden: false,
+            left_at: FxHashMap::default(),
         }
     }
 
@@ -2846,6 +2856,34 @@ impl Lod {
         if self.frontier == next {
             return;
         }
+        if flap_log() {
+            let p = self
+                .wanted_at
+                .map_or(glam::DVec2::ZERO, |v| glam::DVec2::new(v.pos.x, v.pos.z));
+            for &key in next.difference(&self.frontier) {
+                if let Some(&t) = self.left_at.get(&key)
+                    && now - t < Duration::from_secs(2)
+                {
+                    let (near, far) = key.distance(p);
+                    log::info!(
+                        "lod flap: L{} {} {} back after {:.0} ms, {:.0}-{:.0} blocks away, shown {} -> {}",
+                        key.level,
+                        key.x,
+                        key.z,
+                        (now - t).as_secs_f64() * 1e3,
+                        near,
+                        far,
+                        self.frontier.len(),
+                        next.len()
+                    );
+                }
+            }
+            for &key in self.frontier.difference(&next) {
+                self.left_at.insert(key, now);
+            }
+            self.left_at
+                .retain(|_, t| now - *t < Duration::from_secs(2));
+        }
         let mut old = std::mem::take(&mut self.transitions);
         old.retain(|_, fade| now - fade.start < fade_len());
         let mut groups: FxHashMap<TileKey, (bool, Vec<TileKey>)> = FxHashMap::default();
@@ -3450,10 +3488,12 @@ impl Lod {
             }
         }
         let mut leaves = tree.len();
+        let mut refused = 0;
         while let Some((_, _, key)) = queue.pop() {
             let children = key.children().map(|child| in_range(child).then_some(child));
             let count = children.iter().flatten().count();
             if leaves + count - 1 > budget {
+                refused += 1;
                 continue;
             }
             leaves = leaves + count - 1;
@@ -3463,6 +3503,9 @@ impl Lod {
                     queue.push(candidate);
                 }
             }
+        }
+        if flap_log() {
+            log::info!("lod budget: {leaves} leaves of {budget}, {refused} splits refused, tree {}", tree.len());
         }
         tree
     }
