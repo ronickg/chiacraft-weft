@@ -422,6 +422,12 @@ pub fn by_name(name: &str) -> Option<u32> {
     content().game.catalog.find(ek::CONFIG, name)
 }
 
+/// chiacraft: [`by_name`], None while no content is frozen (unit tests of code that reads its
+/// switches, which then take their defaults).
+pub fn try_by_name(name: &str) -> Option<u32> {
+    crate::content::try_content()?.game.catalog.find(ek::CONFIG, name)
+}
+
 pub fn automated() -> bool {
     AUTOMATED.load(Ordering::Relaxed)
 }

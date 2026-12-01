@@ -78,7 +78,7 @@ const LOD_FADE: Duration = Duration::from_millis(250);
 /// chiacraft (lod-ab N3, 11-29): `core:lod_fade_ms`, how long a tile fades between levels and far
 /// tiles thin out over a column the cubes just took; 0 switches at once.
 fn fade_len() -> Duration {
-    config::by_name("core:lod_fade_ms").map_or(LOD_FADE, |id| Duration::from_millis(config::get(id).max(0.0) as u64))
+    config::try_by_name("core:lod_fade_ms").map_or(LOD_FADE, |id| Duration::from_millis(config::get(id).max(0.0) as u64))
 }
 /// Extra face records kept on the GPU when a tile leaves the selected tree (32 MiB).
 const SPARE_QUADS: usize = (32 << 20) / 16;
@@ -156,7 +156,7 @@ pub mod ahead {
     static STATE: Mutex<State> = Mutex::new(State { at: None, velocity: DVec3::ZERO, lead: DVec2::ZERO, cam: DVec2::ZERO });
 
     fn lead_secs() -> f64 {
-        crate::config::by_name("core:load_ahead_ms").map_or(400.0, crate::config::get) / 1000.0
+        crate::config::try_by_name("core:load_ahead_ms").map_or(400.0, crate::config::get) / 1000.0
     }
 
     /// Once a frame, from the render thread.
@@ -214,7 +214,7 @@ pub mod feedback {
 
     /// `core:lod_feedback` (on).
     pub fn on() -> bool {
-        crate::config::by_name("core:lod_feedback").is_none_or(|id| crate::config::get(id) != 0.0)
+        crate::config::try_by_name("core:lod_feedback").is_none_or(|id| crate::config::get(id) != 0.0)
     }
 
     /// The cells the last read-back frame showed.
@@ -295,7 +295,7 @@ pub mod flight {
 
     /// The leg being measured (`core:flight_measure`), 0 for none.
     pub fn leg() -> u32 {
-        crate::config::by_name("core:flight_measure").map_or(0, |id| crate::config::get(id).max(0.0) as u32)
+        crate::config::try_by_name("core:flight_measure").map_or(0, |id| crate::config::get(id).max(0.0) as u32)
     }
 
     pub fn set(seen: Seen) {
@@ -1942,30 +1942,30 @@ fn wants_cells(key: TileKey, near: (IVec2, i32)) -> bool {
 /// chiacraft (lod-ab, 11-29): `core:lod_keep_crossing`: a merged-cell tile come into the cubes' reach
 /// stays until its remake lands unless the cubes show all its ground (off: it goes at once, as before).
 fn keep_crossing() -> bool {
-    config::by_name("core:lod_keep_crossing").is_none_or(|id| config::get(id) != 0.0)
+    config::try_by_name("core:lod_keep_crossing").is_none_or(|id| config::get(id) != 0.0)
 }
 
 /// chiacraft: `core:lod_merge`, on unless set off (the old one-column-per-cell draw kept for A/B).
 fn merge_on() -> bool {
-    config::by_name("core:lod_merge").is_none_or(|id| config::get(id) != 0.0)
+    config::try_by_name("core:lod_merge").is_none_or(|id| config::get(id) != 0.0)
 }
 
 /// chiacraft (lod-ab 11-29): `core:lod_near_first`, far tiles asked nearest first and split before
 /// their parent is made (on by default; off is upstream's order, for A/B runs).
 fn near_first() -> bool {
-    config::by_name("core:lod_near_first").is_none_or(|id| config::get(id) != 0.0)
+    config::try_by_name("core:lod_near_first").is_none_or(|id| config::get(id) != 0.0)
 }
 
 /// chiacraft (lod-ab 11-29): `core:lod_hide_cover`, the cube disc drawn by tiles until the cubes
 /// cover it (on by default; off is upstream's fixed `hide`).
 fn hide_cover() -> bool {
-    config::by_name("core:lod_hide_cover").is_none_or(|id| config::get(id) != 0.0)
+    config::try_by_name("core:lod_hide_cover").is_none_or(|id| config::get(id) != 0.0)
 }
 
 /// chiacraft: `core:lod_memory`, the bytes of saved far columns held before the rest is paged
 /// to disk; None (0) holds them all.
 fn saved_memory() -> Option<usize> {
-    let mb = config::by_name("core:lod_memory").map_or(0.0, config::get);
+    let mb = config::try_by_name("core:lod_memory").map_or(0.0, config::get);
     (mb > 0.0).then(|| mb as usize * (1 << 20))
 }
 
@@ -2665,7 +2665,7 @@ impl Lod {
         timing::report(self.pending.len(), self.inbox.len());
         let viewport = (frame.width, frame.height);
         let far_compute = far_compute.filter(|_| render.far_lod.enabled());
-        let quality = config::by_name("core:lod_detail").map_or(4.0, config::get);
+        let quality = config::try_by_name("core:lod_detail").map_or(4.0, config::get);
         let aspect = viewport.0.max(1) as f32 / viewport.1.max(1) as f32;
         let guard = super::world_render::Camera { fov: (camera.fov * 1.1).min(175.0), ..*camera };
         let selection = LodView {
@@ -3935,11 +3935,13 @@ mod tests {
         settle(&mut lod, selection(70.0, 1080, 16 * 1_048_576), (0.0, 256.0));
         assert!(lod.max_level > 5);
         assert!(lod.wanted.len() < normal * 8, "{} -> {} tiles", normal, lod.wanted.len());
-        assert!(
-            lod.wanted
-                .windows(2)
-                .all(|pair| pair[0].level >= pair[1].level)
-        );
+        // chiacraft (lod-ab, `core:lod_near_first`, on): asked nearest first, coarse first only
+        // among tiles as near (upstream asks coarse first over the whole view).
+        let stretch = (glam::DVec2::new(0.0, 0.0), ahead::points().1);
+        assert!(lod.wanted.windows(2).all(|pair| {
+            let (a, b) = (ahead_distance(pair[0], stretch), ahead_distance(pair[1], stretch));
+            a < b || a == b && pair[0].level >= pair[1].level
+        }));
         let far = lod.wanted.len();
         settle(&mut lod, selection(1.4, 1080, 16 * 1_048_576), (0.0, 256.0));
         assert!(lod.wanted.len() < 8192, "extreme zoom requests {} tiles", lod.wanted.len());
