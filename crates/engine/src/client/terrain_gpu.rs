@@ -670,29 +670,66 @@ impl GpuTerrain {
                     .or_default()
                     .push((i, job));
             }
+            // chiacraft (gpu-land): with a GPU landform the jobs carry no CPU-made heights for
+            // `warm`'s neighbour columns (X4), so the batch's columns are all kept first
+            // (`Terrain::keep_given`), before any of its cube columns is warmed; one task does it,
+            // then hands the unpacks out. Not under `core:terrain_check`, whose columns are kept
+            // only once compared.
+            let land: Vec<(u32, u64, i32, i32, usize)> = if checking() {
+                Vec::new()
+            } else {
+                columns
+                    .iter()
+                    .filter(|(_, jobs)| !jobs[0].1.land.is_empty())
+                    .map(|(&(x, z), jobs)| (jobs[0].1.dim, jobs[0].1.seed, x, z, jobs[0].0))
+                    .collect()
+            };
+            let all = back.clone();
             // Unpacked on threads of their own (the other pools are busy while loading): the
             // slot waits for it.
             // chiacraft (near cubes, `core:unpack_near_first`): the columns taken nearest the stretch
             // the camera flies first, as finishing does (`UNPACKING`); off: in the batch's order.
-            let near_first = super::terrain::cube_queue_near() && unpack_near_first();
-            let stretch = super::lod::ahead::points();
-            for ((x, z), jobs) in columns {
-                let back = back.clone();
-                if near_first {
-                    let score = cube_score(IVec3::new(x, 0, z), stretch);
-                    UNPACKING
-                        .lock()
-                        .unwrap()
-                        .push(Unpacking { score, seq: FINISH_SEQ.fetch_add(1, Ordering::Relaxed), x, z, jobs, back });
-                    unpacking().spawn(|| {
-                        super::cube_times::busy(super::cube_times::UNPACK, || {
-                            let Some(Unpacking { x, z, jobs, back, .. }) = UNPACKING.lock().unwrap().pop() else { return };
-                            unpack_column(x, z, jobs, back)
-                        })
-                    });
-                } else {
-                    unpacking().spawn(move || super::cube_times::busy(super::cube_times::UNPACK, || unpack_column(x, z, jobs, back)));
+            let spawn_all = move || {
+                let back = all;
+                let near_first = super::terrain::cube_queue_near() && unpack_near_first();
+                let stretch = super::lod::ahead::points();
+                for ((x, z), jobs) in columns {
+                    let back = back.clone();
+                    if near_first {
+                        let score = cube_score(IVec3::new(x, 0, z), stretch);
+                        UNPACKING.lock().unwrap().push(Unpacking {
+                            score,
+                            seq: FINISH_SEQ.fetch_add(1, Ordering::Relaxed),
+                            x,
+                            z,
+                            jobs,
+                            back,
+                        });
+                        unpacking().spawn(|| {
+                            super::cube_times::busy(super::cube_times::UNPACK, || {
+                                let Some(Unpacking { x, z, jobs, back, .. }) = UNPACKING.lock().unwrap().pop() else { return };
+                                unpack_column(x, z, jobs, back)
+                            })
+                        });
+                    } else {
+                        unpacking().spawn(move || super::cube_times::busy(super::cube_times::UNPACK, || unpack_column(x, z, jobs, back)));
+                    }
                 }
+            };
+            if land.is_empty() {
+                spawn_all();
+            } else {
+                let keep = back.clone();
+                unpacking().spawn(move || {
+                    let c = content();
+                    for (dim, seed, x, z, i) in land {
+                        if let Some(t) = c.dims[dim as usize].terrain.as_ref() {
+                            t.keep_given(seed, x, z, &unpack_columns(keep.cube(i)));
+                        }
+                    }
+                    drop(keep);
+                    spawn_all();
+                });
             }
             s.reading[s.flight_out] = Some(back);
         }
