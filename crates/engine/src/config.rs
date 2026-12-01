@@ -1054,6 +1054,12 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
         // cache or the cube jobs' heights (`client::terrain::find_bands_ahead`); off: worked out
         // while the terrain thread waits, as before. The same bands. Read once.
         number("core:bands_ahead", ck::BOOL, 0.0, 0.0, 1.0, 0.0),
+        // chiacraft (near loading, 12-01, no page): a column's ground band from the heights of a
+        // distant tile near the camera, kept after it was meshed (`client::lod::tile_heights`,
+        // `client::terrain::band_tiled`): never narrower than worked out, checked under
+        // core:terrain_check; off, or no tile: five columns worked out with mods' code, as before.
+        // Read once.
+        number("core:bands_from_tiles", ck::BOOL, 0.0, 0.0, 1.0, 0.0),
         number("core:start_cells", ck::INT, 4096.0, 1024.0, 4194304.0, 1024.0),
         // chiacraft (sounds-freeze, 11-30): the game's music opened on the sound files' thread and
         // `name*` sound files listed from the asset index, not the disk (`audio::off_thread`); off:
