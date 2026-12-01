@@ -923,6 +923,17 @@ pub mod warm_stats {
     pub static F_SITE_NS: [AtomicU64; MAX] = [const { AtomicU64::new(0) }; MAX];
     pub static F_SHAPE_NS: [AtomicU64; MAX] = [const { AtomicU64::new(0) }; MAX];
 
+    /// Terrain columns asked in a counted `warm` (`server::terrain::Terrain::column`): from the
+    /// GPU's (`given`), from the cache, worked out here; and the time working them out.
+    pub static COLUMN_FROM: [AtomicU64; 3] = [const { AtomicU64::new(0) }; 3];
+    pub static COLUMN_NS: AtomicU64 = AtomicU64::new(0);
+    pub fn column_from(k: usize, t: Option<std::time::Instant>) {
+        COLUMN_FROM[k].fetch_add(1, Ordering::Relaxed);
+        if let Some(t) = t {
+            COLUMN_NS.fetch_add(t.elapsed().as_nanos() as u64, Ordering::Relaxed);
+        }
+    }
+
     pub fn add(a: &[AtomicU64; MAX], fi: usize, v: u64) {
         if let Some(a) = a.get(fi) {
             a.fetch_add(v, Ordering::Relaxed);
@@ -1010,12 +1021,19 @@ pub mod warm_stats {
         }
         rows.sort_by_key(|r| std::cmp::Reverse(r.0));
         let n = rows.len();
+        let from = COLUMN_FROM.each_ref().map(|a| a.swap(0, Ordering::Relaxed));
+        let made_ns = COLUMN_NS.swap(0, Ordering::Relaxed);
         Some(format!(
-            "warm by feature: {cols} columns worked out, {:.0} us a column, own {:.0} ms (site {:.0}, shape {:.0}); {}{}",
+            "warm by feature: {cols} columns worked out, {:.0} us a column, own {:.0} ms (site {:.0}, shape {:.0}); terrain columns asked {} from the GPU's, {} cached, {} worked out ({:.0} ms, {:.0} us each); {}{}",
             all_col as f64 / cols.max(1) as f64 / 1000.0,
             all_self as f64 / 1e6,
             all_site as f64 / 1e6,
             all_shape as f64 / 1e6,
+            from[0],
+            from[1],
+            from[2],
+            made_ns as f64 / 1e6,
+            made_ns as f64 / from[2].max(1) as f64 / 1000.0,
             rows.into_iter()
                 .take(top)
                 .map(|r| r.1)
