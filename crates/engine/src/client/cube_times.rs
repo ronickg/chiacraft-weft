@@ -78,6 +78,17 @@ pub static PHASE_B_NS: AtomicU64 = AtomicU64::new(0);
 pub static PHASE_B_REMESHED: AtomicU64 = AtomicU64::new(0);
 pub static PHASE_B_REPLAYED: AtomicU64 = AtomicU64::new(0);
 
+/// chiacraft (U1): the unpacking pool's work per cube column: columns, cubes copied out, cubes
+/// dropped before (left behind, `core:unpack_drop_first`), columns warmed, warms skipped (every cube
+/// of the column left behind), and the copying's and warming's time.
+pub static UNPACK_COLUMNS: AtomicU64 = AtomicU64::new(0);
+pub static UNPACK_COPIED: AtomicU64 = AtomicU64::new(0);
+pub static UNPACK_DROPPED: AtomicU64 = AtomicU64::new(0);
+pub static UNPACK_WARMED: AtomicU64 = AtomicU64::new(0);
+pub static UNPACK_SKIPPED: AtomicU64 = AtomicU64::new(0);
+pub static UNPACK_COPY_NS: AtomicU64 = AtomicU64::new(0);
+pub static UNPACK_WARM_NS: AtomicU64 = AtomicU64::new(0);
+
 static ON: AtomicBool = AtomicBool::new(false);
 
 struct State {
@@ -232,6 +243,9 @@ pub fn tick() {
         for b in &BUSY_NS {
             b.store(0, Ordering::Relaxed);
         }
+        if !want {
+            crate::features::warm_stats::reset();
+        }
         ON.store(want, Ordering::Relaxed);
     }
     let Some(s) = g.as_mut() else { return };
@@ -290,9 +304,32 @@ pub fn tick() {
         String::new()
     };
     drop(g);
+    let take = |a: &AtomicU64| a.swap(0, Ordering::Relaxed);
+    let (cols, copied, dropped, warmed, skipped, copy_ns, warm_ns) = (
+        take(&UNPACK_COLUMNS),
+        take(&UNPACK_COPIED),
+        take(&UNPACK_DROPPED),
+        take(&UNPACK_WARMED),
+        take(&UNPACK_SKIPPED),
+        take(&UNPACK_COPY_NS),
+        take(&UNPACK_WARM_NS),
+    );
+    use crate::features::warm_stats as ws;
+    let (known, lookups, made, remade, made_ns) =
+        (take(&ws::COLUMNS_KNOWN), take(&ws::LOOKUPS), take(&ws::MADE), take(&ws::REMADE), take(&ws::MADE_NS));
+    let unpack = if cols > 0 {
+        format!(
+            "; unpack {cols} columns: {copied} cubes copied ({:.0} us a column), {dropped} dropped first; {warmed} warmed ({:.0} us each, {known} already known), {skipped} skipped; warm cells {lookups} looked up, {made} worked out ({remade} again), {:.0} ms of it working out",
+            copy_ns as f64 / cols as f64 / 1000.0,
+            warm_ns as f64 / warmed.max(1) as f64 / 1000.0,
+            made_ns as f64 / 1e6
+        )
+    } else {
+        String::new()
+    };
     log::info!(
         target: "load",
-        "load times per {secs:.1} s (ms p50/p95/max): {}; {open} open; pools busy: {}{phase_b}",
+        "load times per {secs:.1} s (ms p50/p95/max): {}; {open} open; pools busy: {}{phase_b}{unpack}",
         if parts.is_empty() { "none shown".to_string() } else { parts.join(", ") },
         pools.join(", ")
     );

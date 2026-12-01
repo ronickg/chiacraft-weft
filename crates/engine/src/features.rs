@@ -424,7 +424,12 @@ pub fn grid_site(
 /// out.
 pub fn start_at(c: &Content, def: &DimensionDef, dim: u32, seed: u64, fi: usize, cell: (i32, i32)) -> Option<Arc<Start>> {
     let cache = def.starts.get(fi)?;
+    let counting = warm_stats::COUNTING.with(|k| k.get());
+    if counting {
+        warm_stats::LOOKUPS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    }
     let made = cache.get(seed, cell.0, cell.1, || {
+        let _made = counting.then(|| warm_stats::Made::new(fi, cell));
         let f = &def.features[fi];
         let (pos, biome, random, t) = grid_site(c, def, dim, f, seed, cell)?;
         let start = make_start(c, def, dim, seed, fi, pos, biome, random, t)?;
@@ -807,11 +812,78 @@ pub(crate) fn column_starts(c: &Content, def: &DimensionDef, dim: u32, seed: u64
 }
 
 /// Works out the starts of cube column (`x`, `z`) ahead of its cubes: they all need them, and the
-/// ones finished meanwhile waited for whichever was working them out.
-pub fn warm(c: &Content, dim: u32, seed: u64, x: i32, z: i32) {
+/// ones finished meanwhile waited for whichever was working them out. chiacraft (U1): with `count`,
+/// the grid cells it looks up and works out are counted (`warm_stats`).
+pub fn warm(c: &Content, dim: u32, seed: u64, x: i32, z: i32, count: bool) {
     let def = &c.dims[dim as usize];
     if def.features.iter().any(|f| f.grid().is_some()) {
+        if count {
+            warm_stats::COUNTING.with(|k| k.set(true));
+            if def.sites.peek(seed, x, z).is_some() {
+                warm_stats::COLUMNS_KNOWN.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            }
+        }
         column_starts(c, def, dim, seed, x, z);
+        if count {
+            warm_stats::COUNTING.with(|k| k.set(false));
+        }
+    }
+}
+
+/// chiacraft (near cubes U1, `core:load_times`): what `warm` costs, by grid cell. A start is
+/// cached per grid cell and feature (`DimensionDef::starts`, 4096 cells each), so a cell shared
+/// by neighbouring columns is worked out once unless it was dropped from the cache since.
+pub mod warm_stats {
+    use std::sync::Mutex;
+    use std::sync::atomic::{AtomicU64, Ordering};
+    thread_local! {
+        /// Inside a counted `warm` on this thread.
+        pub static COUNTING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+        static DEPTH: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+    }
+    /// Columns asked whose starts were already worked out (a second warm of a column).
+    pub static COLUMNS_KNOWN: AtomicU64 = AtomicU64::new(0);
+    /// Grid cells looked up (`start_at`), worked out, worked out again (made before, dropped from
+    /// the cache since), and the time working them out (outermost only: a start's room check
+    /// works out other cells inside it).
+    pub static LOOKUPS: AtomicU64 = AtomicU64::new(0);
+    pub static MADE: AtomicU64 = AtomicU64::new(0);
+    pub static REMADE: AtomicU64 = AtomicU64::new(0);
+    pub static MADE_NS: AtomicU64 = AtomicU64::new(0);
+    /// Every cell worked out while counting, to tell a repeat.
+    static EVER: Mutex<Option<rustc_hash::FxHashSet<(usize, i32, i32)>>> = Mutex::new(None);
+
+    /// One cell being worked out: counted on creation, its time added when dropped.
+    pub struct Made(Option<std::time::Instant>);
+    impl Made {
+        pub fn new(fi: usize, cell: (i32, i32)) -> Made {
+            MADE.fetch_add(1, Ordering::Relaxed);
+            let mut ever = EVER.lock().unwrap();
+            if !ever
+                .get_or_insert_with(Default::default)
+                .insert((fi, cell.0, cell.1))
+            {
+                REMADE.fetch_add(1, Ordering::Relaxed);
+            }
+            drop(ever);
+            let outer = DEPTH.with(|d| {
+                d.set(d.get() + 1);
+                d.get() == 1
+            });
+            Made(outer.then(std::time::Instant::now))
+        }
+    }
+    impl Drop for Made {
+        fn drop(&mut self) {
+            DEPTH.with(|d| d.set(d.get() - 1));
+            if let Some(t) = self.0 {
+                MADE_NS.fetch_add(t.elapsed().as_nanos() as u64, Ordering::Relaxed);
+            }
+        }
+    }
+    /// Forgets the cells seen (when the counting stops).
+    pub fn reset() {
+        *EVER.lock().unwrap() = None;
     }
 }
 
