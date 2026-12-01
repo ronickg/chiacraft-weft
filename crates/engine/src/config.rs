@@ -1037,6 +1037,10 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
         number("core:site_customs", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
         // chiacraft (near cubes, warm A): grid cells kept per grid feature (Weft: 4096); read at
         // the first start worked out.
+        // chiacraft (near cubes B, 12-01, no page): a grid site (trees) reads its surface block from the
+        // terrain, one column, where nothing before its stage can change whether it fits
+        // (`features::site_surface`); off: from a snapshot cube made on the CPU, as Weft. Read once.
+        number("core:site_surface", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
         number("core:start_cells", ck::INT, 4096.0, 1024.0, 4194304.0, 1024.0),
         // chiacraft (sounds-freeze, 11-30): the game's music opened on the sound files' thread and
         // `name*` sound files listed from the asset index, not the disk (`audio::off_thread`); off:

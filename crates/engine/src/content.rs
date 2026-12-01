@@ -814,6 +814,9 @@ pub struct DimensionDef {
     /// chiacraft (near cubes, warm A): the cells each of `starts` holds, once `core:start_cells`
     /// was read (`features::start_at`).
     pub starts_sized: std::sync::OnceLock<usize>,
+    /// chiacraft (near cubes B): per (stage, ground) of its grid features, whether a site reads its
+    /// surface block from the terrain (`features::site_reads_terrain`), worked out once.
+    pub site_terrain: std::sync::OnceLock<Vec<(u32, Option<u32>, bool)>>,
     /// Columns from `column`, for a dimension without a terrain.
     pub column_cache: weft_noise::cache::ColumnCache<[abi::TerrainColumn; 256]>,
     /// Per cube column, the starts on a grid that reach into it (`features::column_starts`):
@@ -1837,6 +1840,7 @@ fn bake_dimension(e: &Entry) -> DimensionDef {
         features: Vec::new(),
         starts: Vec::new(),
         starts_sized: Default::default(),
+        site_terrain: Default::default(),
         column_cache: weft_noise::cache::ColumnCache::new(4096),
         sites: weft_noise::cache::ColumnCache::new(32768),
         custom_cache: weft_noise::cache::ColumnCache::new(32768),
@@ -1882,6 +1886,7 @@ fn void_dimension() -> DimensionDef {
         features: Vec::new(),
         starts: Vec::new(),
         starts_sized: Default::default(),
+        site_terrain: Default::default(),
         column_cache: weft_noise::cache::ColumnCache::new(1),
         sites: weft_noise::cache::ColumnCache::new(1),
         custom_cache: weft_noise::cache::ColumnCache::new(1),
