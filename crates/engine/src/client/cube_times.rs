@@ -179,6 +179,12 @@ struct State {
     /// chiacraft (G0b, Manager 12-01): per distance from the camera's column when shown (`band`):
     /// asked to shown, taken to ready (waiting on the cubes around), lit to handed over (held), µs.
     bands: [[Vec<u32>; 3]; 3],
+    /// chiacraft (near stages, Manager 12-01): per band when shown, every interval (`INTERVALS`), µs;
+    /// the band each cube was in when asked for (`band_asked`), and per band when shown, how many
+    /// were asked in each band (asked while far and come near, or asked when near already).
+    band_stages: Vec<Vec<Vec<u32>>>,
+    asked_in: FxHashMap<IVec3, u8>,
+    band_asked: [[u64; 3]; 3],
 }
 
 /// chiacraft (G0b): the distance band of `pos` from the camera's column, horizontally: within
@@ -252,6 +258,7 @@ pub fn stamp_all(pos: impl IntoIterator<Item = IVec3>, stage: Stage) {
         for p in pos {
             if stage == Stage::Asked {
                 s.cubes.insert(p, [0; STAGES]);
+                s.asked_in.insert(p, band(p) as u8);
             }
             if let Some(t) = s.cubes.get_mut(&p) {
                 t[stage as usize] = now;
@@ -379,7 +386,17 @@ pub fn shown(pos: IVec3) {
             s.times[INTERVALS.len() + 1].push(now - meshed);
         }
         // G0b: by distance.
-        let b = &mut s.bands[band(pos)];
+        let here = band(pos);
+        for (k, &(_, a, z)) in INTERVALS.iter().enumerate() {
+            let (a, z) = (t[a as usize], t[z as usize]);
+            if a != 0 && z >= a {
+                s.band_stages[here][k].push(z - a);
+            }
+        }
+        if let Some(was) = s.asked_in.remove(&pos) {
+            s.band_asked[here][was as usize] += 1;
+        }
+        let b = &mut s.bands[here];
         if asked != 0 {
             b[0].push(now - asked);
         }
@@ -465,6 +482,9 @@ pub fn tick() {
             b_lag: Vec::new(),
             shown_at: FxHashMap::default(),
             bands: Default::default(),
+            band_stages: vec![vec![Vec::new(); INTERVALS.len()]; 3],
+            asked_in: FxHashMap::default(),
+            band_asked: [[0; 3]; 3],
         });
         for b in &BUSY_NS {
             b.store(0, Ordering::Relaxed);
@@ -513,6 +533,8 @@ pub fn tick() {
     // Records of cubes dropped on the way never close: gone after a minute.
     let old = us(s).saturating_sub(60_000_000);
     s.cubes.retain(|_, t| t[Stage::Asked as usize] >= old);
+    let cubes = &s.cubes;
+    s.asked_in.retain(|p, _| cubes.contains_key(p));
     s.shown_at.retain(|_, t| *t >= old);
     let open = s.cubes.len();
     let by_band: Vec<String> = ["<128", "128-256", "256+"]
@@ -540,6 +562,27 @@ pub fn tick() {
         })
         .collect();
     let by_band = format!("; by distance (blocks, ms p50/p95): {}", by_band.join("; "));
+    // Near stages: each band's stages, and where its cubes were when asked for.
+    let near: Vec<String> = ["<128", "128-256", "256+"]
+        .iter()
+        .enumerate()
+        .map(|(i, name)| {
+            let asked = std::mem::take(&mut s.band_asked[i]);
+            let stages: Vec<String> = INTERVALS
+                .iter()
+                .zip(s.band_stages[i].iter_mut())
+                .filter(|(_, v)| !v.is_empty())
+                .map(|(iv, v)| {
+                    v.sort_unstable();
+                    let q = format!("{} {:.1}/{:.1}", iv.0, pct(v, 0.5), pct(v, 0.95));
+                    v.clear();
+                    q
+                })
+                .collect();
+            format!("{name} asked when <128 {}, 128-256 {}, 256+ {}: {}", asked[0], asked[1], asked[2], stages.join(", "))
+        })
+        .collect();
+    let by_band = format!("{by_band}; stages by distance: {}", near.join(" | "));
     let mut lag = std::mem::take(&mut s.b_lag);
     lag.sort_unstable();
     let waiting = super::phase_b::pending();
