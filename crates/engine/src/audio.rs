@@ -522,6 +522,7 @@ fn reader(jobs: Receiver<Job>, done: Sender<Done>) {
                 done.send(Done::Opened(id, data))
             }
             Job::Music(n, track, path) => {
+                let t = Instant::now();
                 let mut data = None;
                 guard(&track, &mut || {
                     if std::fs::metadata(&path).is_ok_and(|m| m.len() > MAX_FILE * 4) {
@@ -532,6 +533,7 @@ fn reader(jobs: Receiver<Job>, done: Sender<Done>) {
                     data = Some(StreamingSoundData::from_file(&path).map_err(|e| e.to_string())?);
                     Ok(())
                 });
+                log::debug!("music {track}: opened in {:.2} ms on the sound files' thread", t.elapsed().as_secs_f64() * 1000.0);
                 done.send(Done::Music(n, track, data))
             }
         };
@@ -1393,6 +1395,7 @@ impl Audio {
             }
         }
         let s = crate::diag::span("sounds/music open");
+        let t = Instant::now();
         if std::fs::metadata(&path).is_ok_and(|m| m.len() > MAX_FILE * 4) {
             log::warn!("music {track}: too large, skipped");
             return;
@@ -1400,6 +1403,7 @@ impl Audio {
         // Opening only reads the header; the stream decodes on kira's own thread.
         let opened = StreamingSoundData::from_file(&path);
         drop(s);
+        log::debug!("music {track}: opened in {:.2} ms on the frame's thread", t.elapsed().as_secs_f64() * 1000.0);
         match opened {
             Ok(data) => self.start_music(&track, data),
             Err(e) => log::warn!("music {track}: {e}"),
@@ -1408,11 +1412,12 @@ impl Audio {
 
     fn start_music(&mut self, track: &str, data: StreamingSoundData<FromFileError>) {
         let _s = crate::diag::span("sounds/music play");
+        let t = Instant::now();
         match self.groups[crate::registry::MUSIC_CATEGORY as usize]
             .play(data.fade_in_tween(Tween { duration: Duration::from_secs(3), ..Default::default() }))
         {
             Ok(h) => {
-                log::debug!("music: {track}");
+                log::debug!("music: {track} (started in {:.2} ms)", t.elapsed().as_secs_f64() * 1000.0);
                 self.music = Some(h);
             }
             Err(e) => log::warn!("music {track}: {e}"),
