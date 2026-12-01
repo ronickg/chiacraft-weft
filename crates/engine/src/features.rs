@@ -927,6 +927,9 @@ pub mod warm_stats {
     /// GPU's (`given`), from the cache, worked out here; and the time working them out.
     pub static COLUMN_FROM: [AtomicU64; 3] = [const { AtomicU64::new(0) }; 3];
     pub static COLUMN_NS: AtomicU64 = AtomicU64::new(0);
+    /// Of that, the CPU-made terrain features' heights (mods' code: still the CPU's for a column
+    /// the GPU works out, `custom_heights`).
+    pub static COLUMN_CUSTOM_NS: AtomicU64 = AtomicU64::new(0);
     pub fn column_from(k: usize, t: Option<std::time::Instant>) {
         COLUMN_FROM[k].fetch_add(1, Ordering::Relaxed);
         if let Some(t) = t {
@@ -1023,8 +1026,9 @@ pub mod warm_stats {
         let n = rows.len();
         let from = COLUMN_FROM.each_ref().map(|a| a.swap(0, Ordering::Relaxed));
         let made_ns = COLUMN_NS.swap(0, Ordering::Relaxed);
+        let custom_ns = COLUMN_CUSTOM_NS.swap(0, Ordering::Relaxed);
         Some(format!(
-            "warm by feature: {cols} columns worked out, {:.0} us a column, own {:.0} ms (site {:.0}, shape {:.0}); terrain columns asked {} from the GPU's, {} cached, {} worked out ({:.0} ms, {:.0} us each); {}{}",
+            "warm by feature: {cols} columns worked out, {:.0} us a column, own {:.0} ms (site {:.0}, shape {:.0}); terrain columns asked {} from the GPU's, {} cached, {} worked out ({:.0} ms, {:.0} us each, {:.0} ms of it CPU-made features); {}{}",
             all_col as f64 / cols.max(1) as f64 / 1000.0,
             all_self as f64 / 1e6,
             all_site as f64 / 1e6,
@@ -1034,6 +1038,7 @@ pub mod warm_stats {
             from[2],
             made_ns as f64 / 1e6,
             made_ns as f64 / from[2].max(1) as f64 / 1000.0,
+            custom_ns as f64 / 1e6,
             rows.into_iter()
                 .take(top)
                 .map(|r| r.1)
