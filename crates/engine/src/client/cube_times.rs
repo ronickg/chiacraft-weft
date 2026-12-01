@@ -176,7 +176,33 @@ struct State {
     b_lag: Vec<u32>,
     /// When cubes were shown (µs), for `b_lag`; gone after a minute.
     shown_at: FxHashMap<IVec3, u32>,
+    /// chiacraft (G0b, Manager 12-01): per distance from the camera's column when shown (`band`):
+    /// asked to shown, taken to ready (waiting on the cubes around), lit to handed over (held), µs.
+    bands: [[Vec<u32>; 3]; 3],
 }
+
+/// chiacraft (G0b): the distance band of `pos` from the camera's column, horizontally: within
+/// 128 blocks (0), 128-256 (1), beyond (2). Past 256 the far tiles cover a late cube; what shows
+/// as pop-in is nearer.
+fn band(pos: IVec3) -> usize {
+    let (center, radius) = super::terrain::cube_view();
+    if radius == 0 {
+        return 2;
+    }
+    let d = (IVec2::new(pos.x, pos.z) - center).as_vec2().length() * 16.0;
+    if d < 128.0 {
+        0
+    } else if d < 256.0 {
+        1
+    } else {
+        2
+    }
+}
+
+/// chiacraft (G0b): per distance band, cubes whose last neighbour still being made was mostly
+/// asked later, or mostly made slower.
+pub static BAND_ASKED_LATER: [AtomicU64; 3] = [const { AtomicU64::new(0) }; 3];
+pub static BAND_SLOWER: [AtomicU64; 3] = [const { AtomicU64::new(0) }; 3];
 
 static STATE: Mutex<Option<State>> = Mutex::new(None);
 
@@ -308,6 +334,7 @@ pub fn ready(pos: IVec3, around: &[IVec3]) {
             ORDER_P_CUSTOM_US.fetch_add(custom(&me, p_asked), Ordering::Relaxed);
             if later > n_make.saturating_sub(p_make) {
                 ORDER_MOSTLY_ASKED.fetch_add(1, Ordering::Relaxed);
+                BAND_ASKED_LATER[band(pos)].fetch_add(1, Ordering::Relaxed);
                 // G0b: where the neighbour asked later was.
                 let (center, radius) = super::terrain::cube_view();
                 let d = (IVec2::new(pos.x, pos.z) - center).as_vec2().length();
@@ -322,6 +349,7 @@ pub fn ready(pos: IVec3, around: &[IVec3]) {
                 us_.fetch_add(later, Ordering::Relaxed);
             } else {
                 ORDER_MOSTLY_SLOWER.fetch_add(1, Ordering::Relaxed);
+                BAND_SLOWER[band(pos)].fetch_add(1, Ordering::Relaxed);
             }
         }
     });
@@ -349,6 +377,20 @@ pub fn shown(pos: IVec3) {
         let meshed = t[Stage::Meshed as usize];
         if meshed != 0 && now >= meshed {
             s.times[INTERVALS.len() + 1].push(now - meshed);
+        }
+        // G0b: by distance.
+        let b = &mut s.bands[band(pos)];
+        if asked != 0 {
+            b[0].push(now - asked);
+        }
+        for (k, (from, to)) in [(Stage::Taken, Stage::Ready), (Stage::Lit, Stage::Handed)]
+            .into_iter()
+            .enumerate()
+        {
+            let (a, z) = (t[from as usize], t[to as usize]);
+            if a != 0 && z >= a {
+                b[k + 1].push(z - a);
+            }
         }
     });
 }
@@ -422,6 +464,7 @@ pub fn tick() {
             last: Instant::now(),
             b_lag: Vec::new(),
             shown_at: FxHashMap::default(),
+            bands: Default::default(),
         });
         for b in &BUSY_NS {
             b.store(0, Ordering::Relaxed);
@@ -472,6 +515,31 @@ pub fn tick() {
     s.cubes.retain(|_, t| t[Stage::Asked as usize] >= old);
     s.shown_at.retain(|_, t| *t >= old);
     let open = s.cubes.len();
+    let by_band: Vec<String> = ["<128", "128-256", "256+"]
+        .iter()
+        .enumerate()
+        .map(|(i, name)| {
+            let b = &mut s.bands[i];
+            let mut q = [String::new(), String::new(), String::new()];
+            for (k, v) in b.iter_mut().enumerate() {
+                v.sort_unstable();
+                q[k] = format!("{:.1}/{:.1}", pct(v, 0.5), pct(v, 0.95));
+            }
+            let n = b[0].len();
+            for v in b.iter_mut() {
+                v.clear();
+            }
+            format!(
+                "{name} total {} n{n}, to ready {}, held {}, still being made mostly asked later {} made slower {}",
+                q[0],
+                q[1],
+                q[2],
+                BAND_ASKED_LATER[i].swap(0, Ordering::Relaxed),
+                BAND_SLOWER[i].swap(0, Ordering::Relaxed)
+            )
+        })
+        .collect();
+    let by_band = format!("; by distance (blocks, ms p50/p95): {}", by_band.join("; "));
     let mut lag = std::mem::take(&mut s.b_lag);
     lag.sort_unstable();
     let waiting = super::phase_b::pending();
@@ -598,7 +666,7 @@ pub fn tick() {
     };
     log::info!(
         target: "load",
-        "load times per {secs:.1} s (ms p50/p95/max): {}; {open} open; pools busy: {}{phase_b}{unpack}{client}{bands}{wait}{order}{early}",
+        "load times per {secs:.1} s (ms p50/p95/max): {}; {open} open; pools busy: {}{phase_b}{unpack}{client}{bands}{wait}{order}{early}{by_band}",
         if parts.is_empty() { "none shown".to_string() } else { parts.join(", ") },
         pools.join(", ")
     );
