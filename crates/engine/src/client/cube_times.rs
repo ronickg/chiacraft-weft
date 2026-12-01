@@ -62,14 +62,17 @@ const INTERVALS: [(&str, Stage, Stage); 12] = [
 ];
 
 /// The near cubes' pools whose busy time is logged.
-pub const POOLS: [&str; 6] = ["unpack", "finish", "light", "mesh", "mesh urgent", "phase B"];
+/// chiacraft (near cubes C): "custom" is the finish pool's time on mods' heights for cube columns
+/// asked (`terrain_gpu::custom_heights`), apart from its finishing.
+pub const POOLS: [&str; 7] = ["unpack", "finish", "light", "mesh", "mesh urgent", "phase B", "custom"];
 pub const UNPACK: usize = 0;
 pub const FINISH: usize = 1;
 pub const LIGHT: usize = 2;
 pub const MESH: usize = 3;
 pub const MESH_URGENT: usize = 4;
 pub const PHASE_B: usize = 5;
-static BUSY_NS: [AtomicU64; 6] = [const { AtomicU64::new(0) }; 6];
+pub const CUSTOM: usize = 6;
+static BUSY_NS: [AtomicU64; 7] = [const { AtomicU64::new(0) }; 7];
 
 /// Phase B of two-phase finishing: how many were done and their time, how many were meshed again
 /// (it changed a cell that can be seen) and how many had their features placed again whole.
@@ -208,7 +211,7 @@ pub fn busy_add(i: usize, ns: u64) {
 fn threads(i: usize) -> usize {
     match i {
         UNPACK => super::terrain_gpu::unpack_threads(),
-        FINISH => crate::client_terrain().current_num_threads(),
+        FINISH | CUSTOM => crate::client_terrain().current_num_threads(),
         PHASE_B => (super::phase_b::THREADS)(),
         LIGHT => super::terrain::pool().current_num_threads(),
         MESH => crate::meshing().current_num_threads(),
