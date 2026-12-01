@@ -131,102 +131,6 @@ impl TileKey {
     }
 }
 
-/// chiacraft (near loading, `core:bands_from_tiles`): the ground heights of the distant tiles made
-/// near the camera, kept after meshing (upstream drops the GPU's samples once the tile is meshed) so
-/// the terrain thread can take a column's ground band from them instead of working five of its
-/// columns out with mods' code (nc38 tt1U, Ultra 20x: 83k of 92k band points from mods' code). A
-/// tile's heights are the GPU's (with gpu-land's `core:gpu_land_tiles`, all of them), read here,
-/// not through the customs. Two generations of at most `KEEP` tiles each: bounded, no camera needed.
-pub mod tile_heights {
-    use std::sync::{Arc, OnceLock};
-
-    use parking_lot::RwLock;
-    use rustc_hash::FxHashMap;
-
-    use super::{BORDER, SIDE, TileKey, WORDS};
-
-    /// Finest to coarsest level kept: cells of up to 4 blocks (nc39 btchk: levels 3 and 4, 8 and
-    /// 16 blocks a cell, missed a valley's floor by a cube in 6 of 11k columns).
-    pub const MAX_LEVEL: u32 = 2;
-    const KEEP: usize = 4096;
-
-    type Key = (u32, u64, TileKey);
-    type Grid = Arc<[i16]>;
-
-    #[derive(Default)]
-    struct Store {
-        now: FxHashMap<Key, Grid>,
-        old: FxHashMap<Key, Grid>,
-    }
-
-    fn store() -> &'static RwLock<Store> {
-        static STORE: OnceLock<RwLock<Store>> = OnceLock::new();
-        STORE.get_or_init(|| RwLock::new(Store::default()))
-    }
-
-    /// `core:bands_from_tiles`, read once.
-    pub fn on() -> bool {
-        static ON: OnceLock<bool> = OnceLock::new();
-        *ON.get_or_init(|| crate::config::by_name("core:bands_from_tiles").is_some_and(|id| crate::config::get(id) != 0.0))
-    }
-
-    /// Keeps tile `key`'s ground heights as the terrain has them (`TerrainColumn::height`, caves
-    /// aside): the first word of each sample, and where a cave opens there (`terrain.wgsl` `lod`:
-    /// the ground set to the cave's floor, the third word the cut's depth with nothing in its high
-    /// half, as a sea would have) that depth added back (nc39 btchk: 50 of 32k columns' bands a
-    /// cube or two short at the top, all at cave mouths' depth).
-    pub(super) fn keep(dim: u32, seed: u64, key: TileKey, words: &[u32]) {
-        if !on() || key.level > MAX_LEVEL {
-            return;
-        }
-        let grid: Grid = words
-            .as_chunks::<WORDS>()
-            .0
-            .iter()
-            .map(|w| {
-                let cut = if w[2] >> 16 == 0 { (w[2] & 0xFFFF) as i32 } else { 0 };
-                (i32::from(w[0] as u16 as i16) + cut).clamp(i32::from(i16::MIN), i32::from(i16::MAX)) as i16
-            })
-            .collect();
-        let mut s = store().write();
-        if s.now.len() >= KEEP {
-            s.old = std::mem::take(&mut s.now);
-        }
-        s.now.insert((dim, seed, key), grid);
-    }
-
-    /// The lowest and highest ground of the finest kept tile over blocks `x0..x0 + w`, `z0..z0 + w`
-    /// (`w` a power of two up to a level-0 tile's width, `x0`, `z0` multiples of it) and a cell
-    /// around them, and that tile's level.
-    pub fn span(dim: u32, seed: u64, x0: i32, z0: i32, w: i32) -> Option<(i32, i32, u32)> {
-        let s = store().read();
-        for level in 0..=MAX_LEVEL {
-            let size = super::CELLS << level;
-            let key = TileKey { level, x: x0.div_euclid(size), z: z0.div_euclid(size) };
-            let Some(grid) = s
-                .now
-                .get(&(dim, seed, key))
-                .or_else(|| s.old.get(&(dim, seed, key)))
-            else {
-                continue;
-            };
-            let o = key.origin();
-            let cell = 1 << level;
-            let (i0, i1) = ((x0 - o.x).div_euclid(cell) - 1, (x0 + w - 1 - o.x).div_euclid(cell) + 1);
-            let (j0, j1) = ((z0 - o.y).div_euclid(cell) - 1, (z0 + w - 1 - o.y).div_euclid(cell) + 1);
-            let (mut lo, mut hi) = (i32::MAX, i32::MIN);
-            for j in j0..=j1 {
-                for i in i0..=i1 {
-                    let h = i32::from(grid[((j + BORDER) * SIDE + i + BORDER) as usize]);
-                    (lo, hi) = (lo.min(h), hi.max(h));
-                }
-            }
-            return Some((lo, hi, level));
-        }
-        None
-    }
-}
-
 /// chiacraft (lod-ab 11-29, diagnostic): `WEFT_LOD_TRACE=<blocks>` logs each tile asked within that
 /// many blocks of the camera through its steps (asked, columns, cache, GPU queue, dispatch, made,
 /// meshed, uploaded) with the time since it was asked and its distance to the camera now, to see where
@@ -876,9 +780,6 @@ pub fn made(job: LodJob, mut words: Vec<u32>) {
         if !job.still_wanted() {
             return;
         }
-        // chiacraft (`core:bands_from_tiles`): the ground as generated, before the saved columns
-        // and edits below (the bands it gives are for generating the cubes).
-        tile_heights::keep(job.dim, job.seed, job.key, &words);
         if !job.columns.is_empty() || !job.edits.is_empty() {
             let (s, o) = (1 << job.key.level, job.key.origin());
             let c = content();
