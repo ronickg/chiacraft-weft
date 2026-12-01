@@ -540,6 +540,15 @@ fn cave_mouths(g: &mut Gen) {
 /// under that a falling column down to the sea's surface, which doesn't spread over the sea.
 fn landmarks(g: &mut Gen) {
     let [ox, oy, oz] = g.origin().to_array();
+    // far-g4a (11-30): nothing of theirs in a cube wholly under its ground (most cubes, which all
+    // asked for the sites near): an arch only stands over its column's ground, a meteorite lies at
+    // most `CRATER_METEORITE_DEPTH` under the floor of a column of this cube, and a waterfall's
+    // spring two under its cliff's top (its front over the sea, cut below).
+    if let Some(cols) = g.columns()
+        && oy + 15 < cols.iter().map(|c| c.height).min().unwrap_or(i32::MIN) - l::CRATER_METEORITE_DEPTH.1.max(2)
+    {
+        return;
+    }
     let seed = g.seed();
     let f = l::fields(seed);
     let inside = |x: i32, y: i32, z: i32| (ox..ox + 16).contains(&x) && (oy..oy + 16).contains(&y) && (oz..oz + 16).contains(&z);
