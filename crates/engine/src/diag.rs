@@ -81,7 +81,9 @@ pub static TERRAIN_POOL_ITEMS: [AtomicU64; 4] = [const { AtomicU64::new(0) }; 4]
 pub fn pool_work<R>(i: usize, f: impl FnOnce() -> R) -> R {
     let t = Instant::now();
     let r = f();
-    TERRAIN_POOL_WORK_NS[i].fetch_add(t.elapsed().as_nanos() as u64, Ordering::Relaxed);
+    let ns = t.elapsed().as_nanos() as u64;
+    TERRAIN_POOL_WORK_NS[i].fetch_add(ns, Ordering::Relaxed);
+    crate::client::cube_times::busy_add(crate::client::cube_times::LIGHT, ns);
     r
 }
 

@@ -950,9 +950,11 @@ impl Terrain {
             .into_iter()
             .partition(|p| gpu.is_some() && self.gpu_custom.is_some() && p.y >= def.min_cube_y && p.y <= def.max_cube_y);
         self.generating.extend(on_gpu.iter().chain(&on_cpu));
+        super::cube_times::stamp_all(on_gpu.iter().chain(&on_cpu).copied(), super::cube_times::Stage::Asked);
         if let (Some(gpu), Some(custom), Some(&first)) = (gpu, self.gpu_custom.clone(), on_gpu.first()) {
             let (tx, edits) = (tx.clone(), edits.clone());
             let send = move |heights: Arc<Vec<i32>>| {
+                super::cube_times::stamp_all(on_gpu.iter().copied(), super::cube_times::Stage::Custom);
                 for pos in on_gpu {
                     let _ = gpu.send(super::terrain_gpu::Job {
                         epoch,
@@ -969,15 +971,23 @@ impl Terrain {
                 send(Arc::new(Vec::new()));
             } else {
                 // Mods' features run their code: on a worker, not here.
-                crate::client_terrain().spawn(move || send(super::terrain_gpu::custom_heights(c, dim, seed, first.x, first.z, &custom)));
+                crate::client_terrain().spawn(move || {
+                    super::cube_times::busy(super::cube_times::FINISH, || {
+                        send(super::terrain_gpu::custom_heights(c, dim, seed, first.x, first.z, &custom))
+                    })
+                });
             }
         }
         for pos in on_cpu {
             let (tx, edits) = (tx.clone(), edits.clone());
             crate::client_terrain().spawn(move || {
-                let mut cube = crate::server::dim::generate(c, dim, seed, pos);
-                crate::server::dim::prepare(c, dim, &edits, pos, &mut cube);
-                let _ = tx.send((epoch, pos, cube));
+                super::cube_times::busy(super::cube_times::FINISH, || {
+                    let mut cube = crate::server::dim::generate(c, dim, seed, pos);
+                    super::cube_times::stamp(pos, super::cube_times::Stage::PhaseA);
+                    crate::server::dim::prepare(c, dim, &edits, pos, &mut cube);
+                    super::cube_times::stamp(pos, super::cube_times::Stage::Prelit);
+                    let _ = tx.send((epoch, pos, cube));
+                })
             });
         }
     }
@@ -999,6 +1009,7 @@ impl Terrain {
         if self.server.contains(&pos) || self.saved.contains(&pos) || !self.in_view(pos) {
             return;
         }
+        super::cube_times::stamp(pos, super::cube_times::Stage::Made);
         // Edits that came while it was being made.
         let lit = !area::catch_up(&self.edits, pos, &mut cube);
         self.waiting.insert(pos, (cube, lit));
@@ -1054,6 +1065,7 @@ impl Terrain {
             self.held.insert(p);
             new.push(p);
         }
+        super::cube_times::stamp_all(new.iter().copied(), super::cube_times::Stage::Lit);
         crate::diag::terrain_part(2, &mut t);
         let read = Read(&self.cubes);
         let seeds: Vec<(IVec3, u8, u8)> = if new.len() < POOL_MIN {
@@ -1201,6 +1213,7 @@ impl Terrain {
 
     fn hand_over(&mut self, pos: IVec3, mut around: Around) {
         self.held.remove(&pos);
+        super::cube_times::stamp(pos, super::cube_times::Stage::Handed);
         around.from_server = self.server.contains(&pos);
         self.out
             .push(Out::Cube { pos, cube: self.cubes[&pos].clone(), around });

@@ -997,6 +997,9 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
         // chiacraft (lod-ab, testkit only, no page): the leg a script measures in flight (`client::lod::flight`;
         // 0: none), live.
         number("core:flight_measure", ck::INT, 0.0, 0.0, 99.0, 1.0),
+        // chiacraft (near cubes, 11-30, no page): each near cube's time from asked to shown by stage,
+        // and the near pools' busy time, every 5 s on the `load` channel (`client::cube_times`), live.
+        number("core:load_times", ck::BOOL, 0.0, 0.0, 1.0, 0.0),
         number("core:allow_avatars", ck::BOOL, 1.0, 0.0, 1.0, 0.0).set(c::SCOPE, scope::WORLD),
         number("core:keep_inventory", ck::BOOL, 0.0, 0.0, 1.0, 0.0).set(c::SCOPE, scope::WORLD),
         rule("core:ship_thrust", ck::FLOAT, 7.0, 0.0, 64.0),

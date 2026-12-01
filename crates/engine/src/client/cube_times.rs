@@ -1,0 +1,286 @@
+//! chiacraft (near cubes, 11-30): `core:load_times`, how long a near cube takes from asked to shown,
+//! stage by stage, and how busy the near cubes' pools are. Off by default; on, each stage stamps the
+//! cube's position (`stamp`), the first `shown` after an ask closes its record, and every 5 s one
+//! summary goes to the `load` channel: per interval p50/p95/max ms and how many, then each pool's
+//! busy time against its threads × the wall time. Stamps from many threads go through one lock,
+//! taken only while it is on.
+
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::time::{Duration, Instant};
+
+use glam::IVec3;
+use rustc_hash::FxHashMap;
+
+/// A near cube's stages, in the order it passes them.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Stage {
+    /// The terrain thread asked for it (`terrain.rs` `ask_column`).
+    Asked,
+    /// Its column's CPU-made heights (`terrain_gpu::custom_heights`) done, its job sent to the GPU's queue.
+    Custom,
+    /// In a batch dispatched to the GPU (`terrain_gpu` `cubes`).
+    Dispatched,
+    /// Its batch read back, handed to an unpacking thread.
+    ReadBack,
+    /// Unpacked, waiting to be finished (`FINISHING`).
+    Unpacked,
+    /// Taken by a finishing task.
+    FinishStart,
+    /// The features that change what is drawn placed (two-phase finishing off: all of them).
+    PhaseA,
+    /// Its edits caught up and lit inside itself on the worker (`dim::prepare`), sent to the terrain thread.
+    Prelit,
+    /// Arrived on the terrain thread (`terrain.rs` `made`).
+    Made,
+    /// Lit with the cubes round it and put in (`insert_waiting`).
+    Lit,
+    /// Handed to the client world (`hand_over`).
+    Handed,
+    /// A meshing task took it.
+    MeshStart,
+    /// Its mesh made.
+    Meshed,
+}
+
+const STAGES: usize = 13;
+
+/// The intervals logged: name, from, to.
+const INTERVALS: [(&str, Stage, Stage); 12] = [
+    ("custom", Stage::Asked, Stage::Custom),
+    ("gpu queue", Stage::Custom, Stage::Dispatched),
+    ("gpu", Stage::Dispatched, Stage::ReadBack),
+    ("unpack", Stage::ReadBack, Stage::Unpacked),
+    ("finish queue", Stage::Unpacked, Stage::FinishStart),
+    ("phase A", Stage::FinishStart, Stage::PhaseA),
+    ("prelight", Stage::PhaseA, Stage::Prelit),
+    ("to terrain", Stage::Prelit, Stage::Made),
+    ("above+light", Stage::Made, Stage::Lit),
+    ("held", Stage::Lit, Stage::Handed),
+    ("mesh queue", Stage::Handed, Stage::MeshStart),
+    ("mesh", Stage::MeshStart, Stage::Meshed),
+];
+
+/// The near cubes' pools whose busy time is logged.
+pub const POOLS: [&str; 5] = ["unpack", "finish", "light", "mesh", "mesh urgent"];
+pub const UNPACK: usize = 0;
+pub const FINISH: usize = 1;
+pub const LIGHT: usize = 2;
+pub const MESH: usize = 3;
+pub const MESH_URGENT: usize = 4;
+static BUSY_NS: [AtomicU64; 5] = [const { AtomicU64::new(0) }; 5];
+
+/// Phase B of two-phase finishing: how many were done and their time, how many were meshed again
+/// (it changed a cell that can be seen) and how many had their features placed again whole.
+pub static PHASE_B_DONE: AtomicU64 = AtomicU64::new(0);
+pub static PHASE_B_NS: AtomicU64 = AtomicU64::new(0);
+pub static PHASE_B_REMESHED: AtomicU64 = AtomicU64::new(0);
+pub static PHASE_B_REPLAYED: AtomicU64 = AtomicU64::new(0);
+
+static ON: AtomicBool = AtomicBool::new(false);
+
+struct State {
+    start: Instant,
+    cubes: FxHashMap<IVec3, [u32; STAGES]>,
+    /// Per interval, then the total and the time from meshed to shown, in µs, since the last summary.
+    times: Vec<Vec<u32>>,
+    last: Instant,
+    /// How long phase B came after the cube was shown, µs.
+    b_lag: Vec<u32>,
+}
+
+static STATE: Mutex<Option<State>> = Mutex::new(None);
+
+/// Whether stamps are taken (`core:load_times`), as of the last `tick`.
+pub fn on() -> bool {
+    ON.load(Ordering::Relaxed)
+}
+
+fn with(f: impl FnOnce(&mut State)) {
+    if let Some(s) = STATE.lock().unwrap().as_mut() {
+        f(s)
+    }
+}
+
+/// µs since it was turned on, never 0 (0: not stamped).
+fn us(s: &State) -> u32 {
+    (s.start.elapsed().as_micros() as u64).min(u32::MAX as u64 - 1) as u32 + 1
+}
+
+/// `pos` passed `stage` now (the last time counts, so a cube meshed again keeps its latest).
+pub fn stamp(pos: IVec3, stage: Stage) {
+    stamp_all([pos], stage)
+}
+
+/// `stamp` for many.
+pub fn stamp_all(pos: impl IntoIterator<Item = IVec3>, stage: Stage) {
+    if !on() {
+        return;
+    }
+    with(|s| {
+        let now = us(s);
+        for p in pos {
+            if stage == Stage::Asked {
+                s.cubes.insert(p, [0; STAGES]);
+            }
+            if let Some(t) = s.cubes.get_mut(&p) {
+                t[stage as usize] = now;
+            }
+        }
+    });
+}
+
+/// `pos`'s mesh was uploaded and is drawn: its record closes.
+pub fn shown(pos: IVec3) {
+    if !on() {
+        return;
+    }
+    with(|s| {
+        let Some(t) = s.cubes.remove(&pos) else { return };
+        let now = us(s);
+        for (k, &(_, a, b)) in INTERVALS.iter().enumerate() {
+            let (a, b) = (t[a as usize], t[b as usize]);
+            if a != 0 && b >= a {
+                s.times[k].push(b - a);
+            }
+        }
+        let asked = t[Stage::Asked as usize];
+        if asked != 0 {
+            s.times[INTERVALS.len()].push(now - asked);
+        }
+        let meshed = t[Stage::Meshed as usize];
+        if meshed != 0 && now >= meshed {
+            s.times[INTERVALS.len() + 1].push(now - meshed);
+        }
+    });
+}
+
+/// A phase B done in `took`, `lag` after its cube was shown (none when it was not shown yet).
+pub fn phase_b(lag: Option<Duration>, took: Duration) {
+    if !on() {
+        return;
+    }
+    PHASE_B_DONE.fetch_add(1, Ordering::Relaxed);
+    PHASE_B_NS.fetch_add(took.as_nanos() as u64, Ordering::Relaxed);
+    if let Some(lag) = lag {
+        with(|s| s.b_lag.push(lag.as_micros().min(u32::MAX as u128) as u32));
+    }
+}
+
+/// Runs `f` as work of pool `i`, adding its time to the pool's busy time (only while on).
+pub fn busy<R>(i: usize, f: impl FnOnce() -> R) -> R {
+    if !on() {
+        return f();
+    }
+    let t = Instant::now();
+    let r = f();
+    BUSY_NS[i].fetch_add(t.elapsed().as_nanos() as u64, Ordering::Relaxed);
+    r
+}
+
+/// Adds `ns` of work to pool `i`'s busy time (only while on).
+pub fn busy_add(i: usize, ns: u64) {
+    if on() {
+        BUSY_NS[i].fetch_add(ns, Ordering::Relaxed);
+    }
+}
+
+fn threads(i: usize) -> usize {
+    match i {
+        UNPACK => super::terrain_gpu::UNPACK_THREADS,
+        FINISH => crate::client_terrain().current_num_threads(),
+        LIGHT => super::terrain::pool().current_num_threads(),
+        MESH => crate::meshing().current_num_threads(),
+        _ => crate::meshing_urgent().current_num_threads(),
+    }
+}
+
+/// The `p` quantile of sorted `v`, in ms.
+fn pct(v: &[u32], p: f64) -> f64 {
+    if v.is_empty() {
+        return 0.0;
+    }
+    v[((v.len() - 1) as f64 * p).round() as usize] as f64 / 1000.0
+}
+
+/// Called once a frame: follows the setting, and every 5 s logs the summary.
+pub fn tick() {
+    static ID: std::sync::OnceLock<Option<u32>> = std::sync::OnceLock::new();
+    let want = ID
+        .get_or_init(|| crate::config::by_name("core:load_times"))
+        .is_some_and(|id| crate::config::get(id) != 0.0);
+    let mut g = STATE.lock().unwrap();
+    if want != g.is_some() {
+        *g = want.then(|| State {
+            start: Instant::now(),
+            cubes: FxHashMap::default(),
+            times: vec![Vec::new(); INTERVALS.len() + 2],
+            last: Instant::now(),
+            b_lag: Vec::new(),
+        });
+        for b in &BUSY_NS {
+            b.store(0, Ordering::Relaxed);
+        }
+        ON.store(want, Ordering::Relaxed);
+    }
+    let Some(s) = g.as_mut() else { return };
+    let wall = s.last.elapsed();
+    if wall < Duration::from_secs(5) {
+        return;
+    }
+    s.last = Instant::now();
+    let mut parts = Vec::new();
+    let names = INTERVALS
+        .iter()
+        .map(|i| i.0)
+        .chain(["meshed>shown", "total"]);
+    let order = (0..INTERVALS.len()).chain([INTERVALS.len() + 1, INTERVALS.len()]);
+    for (name, k) in names.zip(order) {
+        let v = &mut s.times[k];
+        if v.is_empty() {
+            continue;
+        }
+        v.sort_unstable();
+        parts.push(format!("{name} {:.1}/{:.1}/{:.1} n{}", pct(v, 0.5), pct(v, 0.95), pct(v, 1.0), v.len()));
+        v.clear();
+    }
+    let secs = wall.as_secs_f64();
+    let pools: Vec<String> = POOLS
+        .iter()
+        .enumerate()
+        .map(|(i, name)| {
+            let ns = BUSY_NS[i].swap(0, Ordering::Relaxed) as f64;
+            format!("{name} {:.0}% of {}", ns / 1e9 / secs / threads(i) as f64 * 100.0, threads(i))
+        })
+        .collect();
+    let (b, b_ns, remeshed, replayed) = (
+        PHASE_B_DONE.swap(0, Ordering::Relaxed),
+        PHASE_B_NS.swap(0, Ordering::Relaxed),
+        PHASE_B_REMESHED.swap(0, Ordering::Relaxed),
+        PHASE_B_REPLAYED.swap(0, Ordering::Relaxed),
+    );
+    // Records of cubes dropped on the way never close: gone after a minute.
+    let old = us(s).saturating_sub(60_000_000);
+    s.cubes.retain(|_, t| t[Stage::Asked as usize] >= old);
+    let open = s.cubes.len();
+    let mut lag = std::mem::take(&mut s.b_lag);
+    lag.sort_unstable();
+    let phase_b = if b > 0 {
+        format!(
+            "; phase B {b} ({:.0} us each), {remeshed} meshed again, {replayed} placed again whole, after shown {:.1}/{:.1}/{:.1} ms",
+            b_ns as f64 / b as f64 / 1000.0,
+            pct(&lag, 0.5),
+            pct(&lag, 0.95),
+            pct(&lag, 1.0)
+        )
+    } else {
+        String::new()
+    };
+    drop(g);
+    log::info!(
+        target: "load",
+        "load times per {secs:.1} s (ms p50/p95/max): {}; {open} open; pools busy: {}{phase_b}",
+        if parts.is_empty() { "none shown".to_string() } else { parts.join(", ") },
+        pools.join(", ")
+    );
+}

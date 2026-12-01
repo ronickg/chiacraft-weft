@@ -352,6 +352,7 @@ impl ClientWorld {
     pub fn mark_shown(&mut self, pos: IVec3) {
         if let Some(s) = self.cubes.get_mut(&pos).filter(|s| !s.shown) {
             s.shown = true;
+            super::cube_times::shown(pos);
             self.changed_columns.insert(IVec2::new(pos.x, pos.z));
         }
     }
@@ -1144,20 +1145,25 @@ impl ClientWorld {
             let filler = self.filler;
             let ctm = super::ctm::current();
             let pool = if urgent { crate::meshing_urgent() } else { crate::meshing() };
+            let busy = if urgent { super::cube_times::MESH_URGENT } else { super::cube_times::MESH };
             pool.spawn(move || {
-                let t = std::time::Instant::now();
-                // Faces belong to the blocks they are on: air has none, whatever is around it.
-                let empty = around[13]
-                    .as_ref()
-                    .is_some_and(|c| c.uniform_state() == Some(crate::content::AIR));
-                let mesh = if empty {
-                    mesher::Mesh::default()
-                } else {
-                    mesher::build(content(), &neighborhood(&around, hidden, filler, pos, &glow), &ctm)
-                };
-                crate::diag::MESHED.add(1);
-                crate::diag::MESH_NS.add(t.elapsed().as_nanos() as u64);
-                let _ = tx.send(MeshResult { pos, version, mesh });
+                super::cube_times::busy(busy, || {
+                    super::cube_times::stamp(pos, super::cube_times::Stage::MeshStart);
+                    let t = std::time::Instant::now();
+                    // Faces belong to the blocks they are on: air has none, whatever is around it.
+                    let empty = around[13]
+                        .as_ref()
+                        .is_some_and(|c| c.uniform_state() == Some(crate::content::AIR));
+                    let mesh = if empty {
+                        mesher::Mesh::default()
+                    } else {
+                        mesher::build(content(), &neighborhood(&around, hidden, filler, pos, &glow), &ctm)
+                    };
+                    crate::diag::MESHED.add(1);
+                    crate::diag::MESH_NS.add(t.elapsed().as_nanos() as u64);
+                    super::cube_times::stamp(pos, super::cube_times::Stage::Meshed);
+                    let _ = tx.send(MeshResult { pos, version, mesh });
+                })
             });
         }
     }
