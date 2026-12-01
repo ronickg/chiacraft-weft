@@ -469,15 +469,20 @@ pub fn make_start(
         Shape::Template(id) => {
             let palette = (!f.palettes.is_empty()).then(|| f.palettes[(random >> 48) as usize % f.palettes.len()]);
             let variant = c.templates[*id as usize].variant(c, t, palette);
-            let view =
-                crate::generation::ReadCtx { snapshot: crate::generation::Snapshot::new(c, dim, seed, f.stage), local: None, plan: None };
+            let view = crate::generation::ReadCtx {
+                snapshot: crate::generation::Snapshot::new(c, dim, seed, f.stage),
+                local: None,
+                plan: None,
+                touched: std::ptr::null(),
+            };
             let piece = make_piece(&view, pos, variant, f.write.foundation, f.write.clear_above);
             add_piece(&mut start, piece);
         }
         Shape::Plan(owner, cb) => {
             let mut ctx = PlanCtx { c, def, dim, seed, fi, random, start, warned: false };
             let snapshot = crate::generation::Snapshot::new(c, dim, seed, f.stage);
-            let read = crate::generation::ReadCtx { snapshot, local: None, plan: Some(std::ptr::addr_of!(ctx.start)) };
+            let read =
+                crate::generation::ReadCtx { snapshot, local: None, plan: Some(std::ptr::addr_of!(ctx.start)), touched: std::ptr::null() };
             let mut args = abi::PlanArgs {
                 source: snapshot.source(&read),
                 seed,
@@ -652,7 +657,12 @@ impl PlanCtx<'_> {
                     return false;
                 }
                 let snapshot = crate::generation::Snapshot::new(c, self.dim, self.seed, f.stage);
-                let view = crate::generation::ReadCtx { snapshot, local: None, plan: Some(std::ptr::addr_of!(self.start)) };
+                let view = crate::generation::ReadCtx {
+                    snapshot,
+                    local: None,
+                    plan: Some(std::ptr::addr_of!(self.start)),
+                    touched: std::ptr::null(),
+                };
                 let piece = make_piece(&view, pos, variant, op.state, op.flags & abi::piece_flags::CLEAR_ABOVE != 0);
                 add_piece(&mut self.start, piece);
             }
@@ -1283,7 +1293,10 @@ pub fn place_range(
                 let mut written = [0u64; 64];
                 let mut biomes_written = [0u64; 4];
                 let snapshot = crate::generation::Snapshot::new(c, dim, seed, f.stage);
-                let read = crate::generation::ReadCtx { snapshot, local: Some((pos, blocks.as_ptr())), plan: None };
+                // chiacraft (G1): with tracking on, the callback's reads of this cube are tracked
+                // (`ReadCtx::touched`) and so are the cells it writes, below.
+                let touched = g.touched.as_ref().map_or(std::ptr::null(), |t| t.as_ptr());
+                let read = crate::generation::ReadCtx { snapshot, local: Some((pos, blocks.as_ptr())), plan: None, touched };
                 let mut args = abi::GenArgs {
                     source: snapshot.source(&read),
                     written: written.as_mut_ptr(),
@@ -1299,6 +1312,7 @@ pub fn place_range(
                 for (i, (&old, &new)) in input.iter().zip(&blocks).enumerate() {
                     if old != new || written[i / 64] & (1 << (i % 64)) != 0 {
                         g.blocks[i] = new;
+                        g.touch(i);
                     }
                 }
                 for (i, (&old, &new)) in input_biomes.iter().zip(&next_biomes).enumerate() {
@@ -1322,8 +1336,9 @@ pub fn place_range(
 
 /// chiacraft (G1, two-phase finishing): how many of dimension `dim`'s first features only ever
 /// touch buried cells, so a cube may be shown before them and get them later (phase B): ore veins
-/// placed per cube whose blocks and what they replace are never air or a liquid. Only while no
-/// later feature runs a mod's code over the whole cube (the cells it reads are not known). 0: none.
+/// placed per cube whose blocks and what they replace are never air or a liquid. A later feature
+/// that runs a mod's code over the whole cube (`Spread::EveryCube`) is tracked like the rest: the
+/// cells of the cube its callback reads (`ReadCtx::touched`) or writes. 0: none.
 pub fn buried_prefix(c: &Content, dim: u32) -> usize {
     let def = &c.dims[dim as usize];
     *def.buried.get_or_init(|| {
@@ -1341,14 +1356,6 @@ pub fn buried_prefix(c: &Content, dim: u32) -> usize {
                     .all(|&(m, s)| !takes_open(m) && !open(s))
         };
         let n = def.features.iter().take_while(|f| buried(f)).count();
-        let n = if def.features[n..]
-            .iter()
-            .any(|f| matches!(f.spread, Spread::EveryCube(..)))
-        {
-            0
-        } else {
-            n
-        };
         log::info!(target: "load", "two-phase finishing in {}: {n} buried features of {} put in later", def.name, def.features.len());
         n
     })
