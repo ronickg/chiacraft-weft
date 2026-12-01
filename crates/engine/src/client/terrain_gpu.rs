@@ -151,15 +151,45 @@ pub fn custom_heights(c: &Content, dim: u32, seed: u64, x: i32, z: i32, custom: 
         let Some(t) = def.terrain.as_ref() else { return Vec::new() };
         let f = t.fields(seed);
         let (ox, oz) = (x * 16, z * 16);
-        let mut out = Vec::with_capacity(custom.len() * CUSTOM_WORDS);
-        for &i in custom {
-            for ci in 0..CUSTOM_WORDS as i32 {
-                let (x, z) = if ci < 256 { (ox + ci % 16, oz + ci / 16) } else { (ox + (ci - 256) % 5 * 4, oz + (ci - 256) / 5 * 4) };
-                out.push(t.features[i].height_at(&f, x * 16, z * 16));
-            }
+        // chiacraft (far-g4a): each feature's points in one call (`Feature::heights_at`).
+        let (mut xs, mut zs) = (Vec::with_capacity(CUSTOM_WORDS), Vec::with_capacity(CUSTOM_WORDS));
+        for ci in 0..CUSTOM_WORDS as i32 {
+            let (x, z) = if ci < 256 { (ox + ci % 16, oz + ci / 16) } else { (ox + (ci - 256) % 5 * 4, oz + (ci - 256) / 5 * 4) };
+            xs.push(x * 16);
+            zs.push(z * 16);
+        }
+        let mut out = vec![0; custom.len() * CUSTOM_WORDS];
+        for (k, &i) in custom.iter().enumerate() {
+            let part = &mut out[k * CUSTOM_WORDS..(k + 1) * CUSTOM_WORDS];
+            t.features[i].heights_at(&f, &xs, &zs, part);
+            check_batch(&t.features[i], &f, &xs, &zs, part);
         }
         out
     })
+}
+
+/// chiacraft (far-g4a): with `core:terrain_check` on, a batch's heights against one call a
+/// point's; differences are logged.
+fn check_batch(feature: &crate::server::terrain::Feature, f: &weft_noise::fixed::Fields, xs: &[i32], zs: &[i32], got: &[i32]) {
+    if !checking() {
+        return;
+    }
+    use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+    static BATCHES: AtomicU64 = AtomicU64::new(0);
+    static POINTS: AtomicU64 = AtomicU64::new(0);
+    static DIFFER: AtomicU64 = AtomicU64::new(0);
+    let differ = (0..got.len())
+        .filter(|&i| feature.height_at(f, xs[i], zs[i]) != got[i])
+        .count();
+    let points = POINTS.fetch_add(got.len() as u64, Relaxed) + got.len() as u64;
+    let total = DIFFER.fetch_add(differ as u64, Relaxed) + differ as u64;
+    if differ > 0 {
+        log::warn!("terrain check: {differ} of {} custom heights of {} differ from one call a point", got.len(), feature.name);
+    }
+    // A running tally, so a clean run shows the check ran (not only its silence).
+    if BATCHES.fetch_add(1, Relaxed) % 500 == 0 {
+        log::info!("terrain check: {points} batched custom heights compared so far, {total} differ");
+    }
 }
 
 /// chiacraft: words per CPU-made feature in a distant tile's job (`terrain.wgsl` `lod_job`): its
@@ -177,30 +207,39 @@ pub fn tile_custom(c: &Content, dim: u32, seed: u64, origin: glam::IVec2, level:
     let Some(t) = def.terrain.as_ref() else { return Vec::new() };
     let f = t.fields(seed);
     let s = 1i32 << level;
-    let at = |i: usize, x: i32, z: i32| t.features[i].height_at(&f, x * 16, z * 16);
-    let mut out: Vec<i32> = Vec::new();
+    // chiacraft (far-g4a): the points first, then each feature's heights at all of them in one
+    // call (`Feature::heights_at`); the same words in the same order as one call a point.
+    let mut points: Vec<(i32, i32)> = Vec::new();
+    // Where the cave corners are not asked (level 3 and up), their words stay 0.
+    let words;
     if far {
         let side = layout::far_lod::SIDE as i32;
-        out.reserve(custom.len() * layout::far_lod::SAMPLES as usize);
-        for &i in custom {
-            for k in 0..side * side {
-                out.push(at(i, origin.x + (k % side - 1) * s, origin.y + (k / side - 1) * s));
+        for k in 0..side * side {
+            points.push((origin.x + (k % side - 1) * s, origin.y + (k / side - 1) * s));
+        }
+        words = points.len();
+    } else {
+        let (side, border) = (layout::lod::SIDE as i32, layout::lod::BORDER as i32);
+        let corners = layout::lod::CUSTOM_CORNERS as i32;
+        let corner0 = (origin - glam::IVec2::splat(border * s) + glam::IVec2::splat(s / 2)) >> 2i32;
+        for k in 0..side * side {
+            points.push((origin.x + (k % side - border) * s + s / 2, origin.y + (k / side - border) * s + s / 2));
+        }
+        if t.caves.is_some() && s < 8 {
+            for k in 0..corners * corners {
+                points.push(((corner0.x + k % corners) * 4, (corner0.y + k / corners) * 4));
             }
         }
-        return out;
+        words = LOD_CUSTOM_WORDS;
     }
-    let (side, border) = (layout::lod::SIDE as i32, layout::lod::BORDER as i32);
-    let corners = layout::lod::CUSTOM_CORNERS as i32;
-    let caves = t.caves.is_some() && s < 8;
-    let corner0 = (origin - glam::IVec2::splat(border * s) + glam::IVec2::splat(s / 2)) >> 2i32;
-    out.reserve(custom.len() * LOD_CUSTOM_WORDS);
-    for &i in custom {
-        for k in 0..side * side {
-            out.push(at(i, origin.x + (k % side - border) * s + s / 2, origin.y + (k / side - border) * s + s / 2));
-        }
-        for k in 0..corners * corners {
-            out.push(if caves { at(i, (corner0.x + k % corners) * 4, (corner0.y + k / corners) * 4) } else { 0 });
-        }
+    let asked = points.len();
+    let xs: Vec<i32> = points.iter().map(|p| p.0 * 16).collect();
+    let zs: Vec<i32> = points.iter().map(|p| p.1 * 16).collect();
+    let mut out = vec![0; custom.len() * words];
+    for (k, &i) in custom.iter().enumerate() {
+        let part = &mut out[k * words..k * words + asked];
+        t.features[i].heights_at(&f, &xs, &zs, part);
+        check_batch(&t.features[i], &f, &xs, &zs, part);
     }
     out
 }
@@ -470,6 +509,13 @@ impl GpuTerrain {
                 .is_some_and(|j| j.description().0 == key)
         {
             batch.push(self.lod_queue.pop_front().unwrap());
+        }
+        // chiacraft (far-g4a 11-30): far-tile stage timers (`lod::timing`).
+        if super::lod::timing::enabled() {
+            super::lod::timing::GPU_QUEUE.store(self.lod_queue.len() as u64, std::sync::atomic::Ordering::Relaxed);
+            for j in &batch {
+                super::lod::timing::stamp(j.key, super::lod::timing::Stage::Dispatched);
+            }
         }
         // chiacraft (lod-ab 11-29): the trace's dispatch step, with the queue left behind it.
         if super::lod::trace::on() {
