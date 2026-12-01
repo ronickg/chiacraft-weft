@@ -816,6 +816,10 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
         number("core:fullscreen", ck::BOOL, 0.0, 0.0, 1.0, 0.0),
         number("core:terrain_gpu", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
         number("core:terrain_check", ck::BOOL, 0.0, 0.0, 1.0, 0.0),
+        // chiacraft (far-g4a): CPU landforms' heights (`Landform::custom_batch`) asked a near cube
+        // column's or a distant tile's points in one call (on), or one call a point (off): the same
+        // heights, for A/B (`server::terrain::Feature::heights_at`).
+        number("core:custom_batch", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
         // chiacraft: GPU terrain works each cube column's columns out once per batch (on), or once
         // per cube as Weft does (off): the same blocks, for A/B (`terrain_gpu`).
         number("core:terrain_columns", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
@@ -991,6 +995,13 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
         // it, the neighbour's side drawn as open for now (`client::terrain` `release_held`; 0: waits
         // until it comes), live.
         number("core:cube_hold_ms", ck::INT, 250.0, 0.0, 2000.0, 50.0),
+        // chiacraft (near cubes, 11-30): a column's ground band, coming before the cubes over it, lit
+        // as under open sky from the band's top (`client::terrain` `band_sky`; off: no sky light
+        // until the cube above comes, the band drawn dark meanwhile), live.
+        number("core:band_sky", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
+        // chiacraft (near cubes, 11-30): cubes either way of a column's ground asked first (`client::terrain`
+        // `band_of`); 0 is a test of `band_sky`'s correction (its guesses wrong under trees), live.
+        number("core:band_margin", ck::INT, 2.0, 0.0, 4.0, 1.0),
         // Far tiles over what the screen showed a few frames ago asked first (a small read-back of
         // the depth pyramid, `client::world_render::Occlusion::read_feedback`), live.
         number("core:lod_feedback", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
@@ -1009,6 +1020,10 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
         // is copied out and its column's starts are worked out (`terrain_gpu::cubes`); off: after, as
         // before. Read as each column is unpacked.
         number("core:unpack_drop_first", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
+        // chiacraft (sounds-freeze, 11-30): the game's music opened on the sound files' thread and
+        // `name*` sound files listed from the asset index, not the disk (`audio::off_thread`); off:
+        // both on the frame's thread as upstream (a 165-209 ms frame when a track started), live.
+        number("core:sound_off_thread", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
         number("core:allow_avatars", ck::BOOL, 1.0, 0.0, 1.0, 0.0).set(c::SCOPE, scope::WORLD),
         number("core:keep_inventory", ck::BOOL, 0.0, 0.0, 1.0, 0.0).set(c::SCOPE, scope::WORLD),
         rule("core:ship_thrust", ck::FLOAT, 7.0, 0.0, 64.0),

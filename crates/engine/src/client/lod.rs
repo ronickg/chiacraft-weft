@@ -385,6 +385,187 @@ pub(super) mod trace {
     }
 }
 
+/// chiacraft (far-g4a, 11-30): each far tile's time from asked to shown, stage by stage
+/// (`reports/fast-flight-gpu.md`, question 5). Off unless the `load` channel is at debug; then a
+/// summary every 5 s: per kind of tile (GPU-made, far, from the cache) the count and asked-to-shown
+/// p50/p95/max, each stage's p50/p95/max, the tiles in flight and queued, and how busy the
+/// background pool was with tile jobs and meshing.
+pub(super) mod timing {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::sync::{Mutex, OnceLock};
+    use std::time::Instant;
+
+    use log::Level;
+    use rustc_hash::FxHashMap;
+
+    use super::TileKey;
+    use crate::log::{Channel, on};
+
+    /// The stages, in order; each one's time is from the latest stage before it that the tile went through.
+    #[derive(Clone, Copy)]
+    pub enum Stage {
+        Asked,
+        /// Its job began on the background pool: the wait before is the pool's.
+        Started,
+        /// The server's columns for it (`tile_columns`).
+        Columns,
+        /// Edits found, the hash made and the disk cache looked in.
+        Cached,
+        /// Its CPU-made features' heights (`terrain_gpu::tile_custom`).
+        Custom,
+        /// Taken off the GPU queue into a batch.
+        Dispatched,
+        /// Its batch's words back from the GPU (the sample and the readback, a slot later).
+        Read,
+        /// Its mesh job began on the background pool.
+        MeshStart,
+        Meshed,
+        /// Taken from the inbox on the frame thread.
+        Popped,
+        /// Uploaded (a far tile: its custom heights to the GPU) and shown.
+        Shown,
+    }
+    const STAGES: usize = 11;
+    const NAMES: [&str; STAGES] =
+        ["asked", "pool wait", "columns", "edits, cache", "custom", "gpu queue", "gpu, readback", "mesh wait", "mesh", "inbox", "upload"];
+
+    /// The kinds of tile: made on the GPU (it has a `Read` stage), far (`far`), or from the cache.
+    const KINDS: [&str; 3] = ["gpu-made", "far", "cache"];
+
+    #[derive(Default)]
+    struct State {
+        stamps: FxHashMap<TileKey, [Option<Instant>; STAGES]>,
+        /// Per kind: each shown tile's stage times and its total, ms.
+        done: [Vec<[f32; STAGES]>; 3],
+        last: Option<Instant>,
+    }
+
+    fn state() -> &'static Mutex<State> {
+        static S: OnceLock<Mutex<State>> = OnceLock::new();
+        S.get_or_init(Mutex::default)
+    }
+
+    /// Background pool time on tile jobs (0) and meshes (1), ns.
+    static BUSY: [AtomicU64; 2] = [const { AtomicU64::new(0) }; 2];
+    /// Tiles waiting for the GPU (`terrain_gpu` `lod_queue`).
+    pub static GPU_QUEUE: AtomicU64 = AtomicU64::new(0);
+
+    #[inline]
+    pub fn enabled() -> bool {
+        on(Channel::Load, Level::Debug)
+    }
+
+    pub fn stamp(key: TileKey, stage: Stage) {
+        if !enabled() {
+            return;
+        }
+        let now = Instant::now();
+        let mut s = state().lock().unwrap();
+        if matches!(stage, Stage::Asked) {
+            let mut t = [None; STAGES];
+            t[0] = Some(now);
+            s.stamps.insert(key, t);
+        } else if let Some(t) = s.stamps.get_mut(&key) {
+            t[stage as usize] = Some(now);
+        }
+    }
+
+    /// Shown: its times go to the summary.
+    pub fn shown(key: TileKey, far: bool) {
+        if !enabled() {
+            return;
+        }
+        let now = Instant::now();
+        let mut s = state().lock().unwrap();
+        let Some(mut t) = s.stamps.remove(&key) else { return };
+        t[Stage::Shown as usize] = Some(now);
+        let mut ms = [f32::NAN; STAGES];
+        let mut prev = t[0].unwrap();
+        for i in 1..STAGES {
+            if let Some(at) = t[i] {
+                ms[i] = at.saturating_duration_since(prev).as_secs_f32() * 1000.0;
+                prev = at;
+            }
+        }
+        ms[0] = now.saturating_duration_since(t[0].unwrap()).as_secs_f32() * 1000.0;
+        let kind = if far {
+            1
+        } else if t[Stage::Read as usize].is_some() {
+            0
+        } else {
+            2
+        };
+        s.done[kind].push(ms);
+    }
+
+    /// Not shown (dropped, stale, a cache miss): forgotten.
+    pub fn forget(key: TileKey) {
+        if enabled() {
+            state().lock().unwrap().stamps.remove(&key);
+        }
+    }
+
+    /// When on, now: for `busy`.
+    pub fn start() -> Option<Instant> {
+        enabled().then(Instant::now)
+    }
+
+    /// Background pool time spent on a tile job (`mesh` false) or a mesh, from `t` (`start`).
+    pub fn busy(mesh: bool, t: Option<Instant>) {
+        if let Some(t) = t {
+            BUSY[mesh as usize].fetch_add(t.elapsed().as_nanos() as u64, Ordering::Relaxed);
+        }
+    }
+
+    /// Every 5 s from the frame thread: the summary, with `pending` tiles in flight and `inbox` done but not shown.
+    pub fn report(pending: usize, inbox: usize) {
+        if !enabled() {
+            return;
+        }
+        let now = Instant::now();
+        let mut s = state().lock().unwrap();
+        let last = *s.last.get_or_insert(now);
+        let secs = now.saturating_duration_since(last).as_secs_f64();
+        if secs < 5.0 {
+            return;
+        }
+        s.last = Some(now);
+        s.stamps
+            .retain(|_, t| t[0].is_some_and(|a| now.saturating_duration_since(a).as_secs() < 60));
+        let threads = crate::background().current_num_threads() as f64;
+        let busy: Vec<f64> = BUSY
+            .iter()
+            .map(|b| b.swap(0, Ordering::Relaxed) as f64 / 1e9 / secs / threads * 100.0)
+            .collect();
+        log::debug!(
+            target: "load",
+            "far tiles per {secs:.1} s: {pending} in flight, {} waiting for the GPU, {inbox} in the inbox, {} not shown yet; background pool ({threads:.0} threads) busy {:.0}% on tile jobs, {:.0}% on meshes",
+            GPU_QUEUE.load(Ordering::Relaxed),
+            s.stamps.len(),
+            busy[0],
+            busy[1],
+        );
+        for (k, done) in s.done.iter_mut().enumerate() {
+            if done.is_empty() {
+                continue;
+            }
+            let mut parts = Vec::new();
+            for i in 0..STAGES {
+                let mut v: Vec<f32> = done.iter().map(|d| d[i]).filter(|x| !x.is_nan()).collect();
+                if v.is_empty() {
+                    continue;
+                }
+                v.sort_by(f32::total_cmp);
+                let at = |q: f32| v[((v.len() - 1) as f32 * q).round() as usize];
+                let name = if i == 0 { "asked to shown" } else { NAMES[i] };
+                parts.push(format!("{name} p50 {:.1} p95 {:.1} max {:.1}", at(0.5), at(0.95), v[v.len() - 1]));
+            }
+            log::debug!(target: "load", "far tiles {} shown {}: {}", KINDS[k], done.len(), parts.join("; "));
+            done.clear();
+        }
+    }
+}
+
 /// A tile for the GPU to make.
 pub struct LodJob {
     pub dim: u32,
@@ -592,7 +773,10 @@ const PARTS: usize = 5;
 /// What came back for `job`, meshed on a worker.
 pub fn made(job: LodJob, mut words: Vec<u32>) {
     trace::step(job.key, "gpu-made", 0, false);
+    timing::stamp(job.key, timing::Stage::Read);
     background().spawn(move || {
+        let busy = timing::start();
+        timing::stamp(job.key, timing::Stage::MeshStart);
         if !job.still_wanted() {
             return;
         }
@@ -646,8 +830,10 @@ pub fn made(job: LodJob, mut words: Vec<u32>) {
         let (quads, counts, y) = mesh(snapshot, job.key, &words, &job.columns, &job.terrain, job.cells);
         let mesh = Arc::new(LodMesh { key: job.key, quads, counts, y });
         trace::step(job.key, "meshed", 0, false);
+        timing::stamp(job.key, timing::Stage::Meshed);
         let _ = job.done.send(Ok(BuiltTile::Meshed(mesh.clone())));
         job.cache.store(&mesh);
+        timing::busy(true, busy);
     });
 }
 
@@ -2409,13 +2595,16 @@ impl Lod {
             self.pending.remove(&key);
             self.dirty = true;
             trace::step(key, "popped", self.inbox.len(), false);
+            timing::stamp(key, timing::Stage::Popped);
             if !zooming && self.zoom_only.contains(&key) {
+                timing::forget(key);
                 if !self.ready.contains_key(&key) {
                     self.zoom_only.remove(&key);
                 }
                 continue;
             }
             if self.stale.contains(&key) || key.level < self.memory_min_level.min(self.max_level) {
+                timing::forget(key);
                 continue;
             }
             // chiacraft (lod-ab fast flight, 11-29): room first, from tiles nothing needs now.
@@ -2455,9 +2644,11 @@ impl Lod {
                 }
                 Ok(BuiltTile::Dropped(_)) => {
                     self.dropped += 1;
+                    timing::forget(key);
                     continue;
                 }
                 Err(_) => {
+                    timing::forget(key);
                     self.cache_misses.insert(key);
                     self.churn[8] += 1;
                     continue;
@@ -2465,11 +2656,13 @@ impl Lod {
             };
             self.cache_misses.remove(&key);
             trace::step(key, "uploaded", 0, true);
+            timing::shown(key, matches!(tile, ReadyTile { far: true, .. }));
             self.ready.insert(key, tile);
             if far_built >= FAR_TILES_PER_FRAME || upload_start.elapsed() >= upload_budget {
                 break;
             }
         }
+        timing::report(self.pending.len(), self.inbox.len());
         let viewport = (frame.width, frame.height);
         let far_compute = far_compute.filter(|_| render.far_lod.enabled());
         let quality = config::by_name("core:lod_detail").map_or(4.0, config::get);
@@ -3441,6 +3634,7 @@ impl Lod {
             }] += 1;
             self.pending.insert(key);
             trace::asked(key, rank, self.pending.len(), wanted_len);
+            timing::stamp(key, timing::Stage::Asked);
             if self.zooming && !self.remembered.contains_key(&key) && !self.ready.contains_key(&key) {
                 self.zoom_only.insert(key);
             }
@@ -3455,6 +3649,8 @@ impl Lod {
             let probe = !again && key.level < self.max_level && self.cached_heights.contains_key(&key) && !self.cache_misses.contains(&key);
             let alive = self.alive.clone();
             background().spawn(move || {
+                let busy = timing::start();
+                timing::stamp(key, timing::Stage::Started);
                 if !alive.read().contains(&key) {
                     let _ = done.send(Ok(BuiltTile::Dropped(key)));
                     return;
@@ -3470,17 +3666,23 @@ impl Lod {
                 );
                 tile_columns_timed(cells, t0.elapsed());
                 trace::step(key, "columns", 0, false);
+                timing::stamp(key, timing::Stage::Columns);
                 let edits: Vec<_> = edits
                     .iter()
                     .flat_map(|edits| edits.iter())
                     .filter(|edit| tile_meets_edit(key, edit, terrain.detail_margin))
                     .cloned()
                     .collect();
-                let tile_custom =
-                    |far| super::terrain_gpu::tile_custom(content(), dim, seed, key.origin(), key.level, far, &terrain.custom);
+                let tile_custom = |far| {
+                    let custom = super::terrain_gpu::tile_custom(content(), dim, seed, key.origin(), key.level, far, &terrain.custom);
+                    timing::stamp(key, timing::Stage::Custom);
+                    custom
+                };
                 if far && key.level >= FAR_LEVEL && columns.is_empty() && edits.is_empty() {
+                    let custom = tile_custom(true);
                     trace::step(key, "far-made", 0, false);
-                    let _ = done.send(Ok(BuiltTile::Far(key, tile_custom(true))));
+                    let _ = done.send(Ok(BuiltTile::Far(key, custom)));
+                    timing::busy(false, busy);
                     return;
                 }
                 let mut hash = DefaultHasher::new();
@@ -3490,7 +3692,9 @@ impl Lod {
                 }
                 let edits_hash = if edits.is_empty() { column_hash } else { hash.finish() };
                 let mut cache = cache::Entry::new(&dir, dim, seed, key, terrain.signature, edits_hash);
-                if let Some(mesh) = cache.load(key) {
+                let loaded = cache.load(key);
+                timing::stamp(key, timing::Stage::Cached);
+                if let Some(mesh) = loaded {
                     trace::step(key, "cache-hit", 0, false);
                     let _ = done.send(Ok(BuiltTile::Meshed(Arc::new(mesh))));
                 } else if probe {
@@ -3501,6 +3705,7 @@ impl Lod {
                     trace::step(key, "to-gpu-queue", 0, false);
                     let _ = jobs.send(LodJob { dim, seed, key, done, terrain, cache, columns, edits, custom, cells, alive });
                 }
+                timing::busy(false, busy);
             });
         }
         self.stale
