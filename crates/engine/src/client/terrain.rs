@@ -439,6 +439,8 @@ struct Terrain {
     whole: bool,
     /// chiacraft (lod-ab): when the waiting cubes were last joined (`insert_waiting`).
     inserted_at: std::time::Instant,
+    /// chiacraft (near cubes, `core:load_times`): when the cube queue's line was last logged.
+    queue_logged: std::time::Instant,
 }
 
 impl Terrain {
@@ -482,6 +484,7 @@ impl Terrain {
             gpu_on: false,
             whole: false,
             inserted_at: std::time::Instant::now(),
+            queue_logged: std::time::Instant::now(),
         }
     }
 
@@ -526,6 +529,19 @@ impl Terrain {
             // for more would only queue them up (and edits behind them).
             if out_tx.len() < BACKLOG {
                 self.request();
+            }
+            // chiacraft (near cubes, `core:load_times`): every quarter second, the nearest column in view
+            // whose ground is not shown yet (the flight legs read it in flight and after a stop).
+            if super::cube_times::on() && self.queue_logged.elapsed() >= Duration::from_millis(250) {
+                self.queue_logged = std::time::Instant::now();
+                let n = self.nearest_missing();
+                log::info!(
+                    target: "load",
+                    "cube queue: {} asked, {} waiting, nearest column not shown {} b",
+                    self.generating.len(),
+                    self.waiting.len(),
+                    if n < 0 { "-".to_string() } else { n.to_string() }
+                );
             }
             let mut t2 = std::time::Instant::now();
             if !(self.out.is_empty() && self.landings.is_empty())
@@ -645,6 +661,33 @@ impl Terrain {
                 self.emit_all(dirty);
             }
         }
+    }
+
+    /// chiacraft (near cubes): the nearest column in view (blocks from the view's centre) whose ground
+    /// cubes are not all handed to the client world, or -1.
+    fn nearest_missing(&self) -> i64 {
+        if !self.active || self.view.radius == 0 {
+            return -1;
+        }
+        let center = IVec2::new(self.view.center.x, self.view.center.z);
+        let mut best = i32::MAX;
+        for o in &self.offsets {
+            let d = o.length_squared();
+            if d >= best {
+                continue;
+            }
+            let col = center + *o;
+            let shown = self.bands.get(&col).is_some_and(|&(lo, hi)| {
+                ((lo + BAND).max(self.lo)..=(hi - BAND).min(self.hi)).all(|y| {
+                    let p = IVec3::new(col.x, y, col.y);
+                    self.cubes.contains_key(&p) && !self.held.contains(&p)
+                })
+            });
+            if !shown {
+                best = d;
+            }
+        }
+        if best == i32::MAX { -1 } else { ((best as f64).sqrt() * 16.0) as i64 }
     }
 
     fn in_view(&self, p: IVec3) -> bool {
