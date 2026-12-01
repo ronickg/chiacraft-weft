@@ -471,6 +471,13 @@ impl GpuTerrain {
         {
             batch.push(self.lod_queue.pop_front().unwrap());
         }
+        // chiacraft (far-g4a 11-30): far-tile stage timers (`lod::timing`).
+        if super::lod::timing::enabled() {
+            super::lod::timing::GPU_QUEUE.store(self.lod_queue.len() as u64, std::sync::atomic::Ordering::Relaxed);
+            for j in &batch {
+                super::lod::timing::stamp(j.key, super::lod::timing::Stage::Dispatched);
+            }
+        }
         // chiacraft (lod-ab 11-29): the trace's dispatch step, with the queue left behind it.
         if super::lod::trace::on() {
             for j in &batch {
