@@ -1021,6 +1021,10 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
         // before. Read as each column is unpacked. Off by default (Manager 12-01): at 20x the 0.5 s
         // frames show holes near the camera at other moments than dev's, not fewer.
         number("core:unpack_drop_first", ck::BOOL, 0.0, 0.0, 1.0, 0.0),
+        // chiacraft (near cubes, 12-01, no page): cube columns back from the GPU unpacked nearest the
+        // stretch the camera flies first (`terrain_gpu::UNPACKING`, as finishing's `FINISHING`); off:
+        // in the batch's order, as before. Under `core:cube_queue_near`, live.
+        number("core:unpack_near_first", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
         // chiacraft (sounds-freeze, 11-30): the game's music opened on the sound files' thread and
         // `name*` sound files listed from the asset index, not the disk (`audio::off_thread`); off:
         // both on the frame's thread as upstream (a 165-209 ms frame when a track started), live.
