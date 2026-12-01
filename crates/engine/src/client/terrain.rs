@@ -1166,7 +1166,12 @@ impl Terrain {
         };
         crate::diag::pool_call(2, new.len(), t);
         crate::diag::terrain_part(11, &mut t);
-        let mut look: FxHashSet<IVec3> = new.into_iter().chain(around).chain(changed).chain(relit).collect();
+        let mut look: FxHashSet<IVec3> = new
+            .into_iter()
+            .chain(around)
+            .chain(changed)
+            .chain(relit)
+            .collect();
         look.retain(|p| self.cubes.contains_key(p));
         crate::diag::terrain_part(12, &mut t);
         let this = &*self;
