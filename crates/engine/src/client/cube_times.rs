@@ -179,6 +179,21 @@ pub fn stamp(pos: IVec3, stage: Stage) {
     stamp_all([pos], stage)
 }
 
+/// chiacraft (L2): `stamp`, kept if stamped already (a cube sent again waited no longer).
+pub fn stamp_first(pos: IVec3, stage: Stage) {
+    if !on() {
+        return;
+    }
+    with(|s| {
+        let now = us(s);
+        if let Some(t) = s.cubes.get_mut(&pos)
+            && t[stage as usize] == 0
+        {
+            t[stage as usize] = now;
+        }
+    });
+}
+
 /// `stamp` for many.
 pub fn stamp_all(pos: impl IntoIterator<Item = IVec3>, stage: Stage) {
     if !on() {
@@ -461,6 +476,13 @@ pub fn tick() {
     let (rw, rg, rh, rc) = (take(&READY_WAITED), take(&READY_GEN_US), take(&READY_HELD_US), take(&READY_CLIENT_US));
     let (rmg, rmh, rn, ru) = (take(&READY_MOSTLY_GEN), take(&READY_MOSTLY_HELD), take(&READY_NONE), take(&READY_UNKNOWN));
     let (so, sr, sns) = (take(&SORTS), take(&SORT_READY), take(&SORT_NS));
+    use super::terrain::{EARLY_AGAIN, EARLY_KEPT, EARLY_SENT};
+    let (es, ea, ek) = (take(&EARLY_SENT), take(&EARLY_AGAIN), take(&EARLY_KEPT));
+    let early = if es + ea + ek > 0 {
+        format!("; handed over once lit {es}, sent again as their light changed {ea}, not sent again when settled {ek}")
+    } else {
+        String::new()
+    };
     let wait = if rw + rn + ru + so > 0 {
         let per = |us: u64| us as f64 / 1000.0 / rw.max(1) as f64;
         format!(
@@ -477,7 +499,7 @@ pub fn tick() {
     };
     log::info!(
         target: "load",
-        "load times per {secs:.1} s (ms p50/p95/max): {}; {open} open; pools busy: {}{phase_b}{unpack}{client}{bands}{wait}",
+        "load times per {secs:.1} s (ms p50/p95/max): {}; {open} open; pools busy: {}{phase_b}{unpack}{client}{bands}{wait}{early}",
         if parts.is_empty() { "none shown".to_string() } else { parts.join(", ") },
         pools.join(", ")
     );
