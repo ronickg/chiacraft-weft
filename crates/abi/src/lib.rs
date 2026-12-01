@@ -1225,6 +1225,10 @@ pub mod comp {
         /// (worker threads, pure) instead of from its `height` expression, at the strength of its
         /// mask. Distant terrain gets its heights from the CPU too.
         pub const CPU_HEIGHT: &str = "terrain.cpu_height.";
+        /// chiacraft (far-g4a, `callback`, `FeatureBatchArgs`): a prefix like `CPU_HEIGHT`: the
+        /// same landform's heights for many points in one call. Optional: without it, or with
+        /// `core:custom_batch` off, the engine calls `CPU_HEIGHT` for each point.
+        pub const CPU_HEIGHT_BATCH: &str = "terrain.cpu_height_batch.";
         /// chiacraft (`callback`, `FaceArgs`): what steep faces show where the generator's own
         /// passes make them bare (rock), for ground falling `FACE_FALL` (`i32`) blocks or more to a
         /// neighbour. Distant terrain, which runs no decorations, asks it, and puts no scattered
@@ -6552,6 +6556,20 @@ pub struct FeatureArgs {
     pub z: i32,
     /// Output: the height added at (x, z) at full strength.
     pub height: i32,
+}
+
+/// chiacraft (far-g4a, 11-30): `FeatureArgs` for `n` points at once (a near cube column's, a
+/// distant tile's), so a mod works out what they share once (`comp::terrain::CPU_HEIGHT_BATCH`).
+/// `xs`, `zs` and `heights` each point at `n` values; the mod writes every `heights[i]`, the same
+/// as `FeatureArgs` would give at (`xs[i]`, `zs[i]`).
+#[repr(C)]
+pub struct FeatureBatchArgs {
+    pub seed: u64,
+    pub continent_scale: i32,
+    pub n: u32,
+    pub xs: *const i32,
+    pub zs: *const i32,
+    pub heights: *mut i32,
 }
 
 crate::data! {
