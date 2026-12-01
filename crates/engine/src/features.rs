@@ -423,7 +423,7 @@ pub fn grid_site(
 /// worked out once. One of a higher priority that would come within its separation keeps it
 /// out.
 pub fn start_at(c: &Content, def: &DimensionDef, dim: u32, seed: u64, fi: usize, cell: (i32, i32)) -> Option<Arc<Start>> {
-    let cache = start_caches(def).get(fi)?;
+    let cache = def.starts.get(fi)?;
     let counting = warm_stats::COUNTING.with(|k| k.get());
     if counting {
         warm_stats::LOOKUPS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -853,40 +853,6 @@ pub fn warm(c: &Content, dim: u32, seed: u64, x: i32, z: i32, count: bool) {
             warm_stats::COUNTING.with(|k| k.set(false));
         }
     }
-}
-
-/// chiacraft (near cubes U2): how many grid cells feature `f`'s start cache holds while
-/// `core:start_cache_sized` is on: as many as its grid has over a view of 32 cubes and its reach
-/// (4096 to 256k). Off, 4096 each: at 20x 59-62 % of the cells `warm` worked out had been worked
-/// out before and dropped (a full shard of 128 drops a quarter of it).
-pub fn start_cache_cells(f: &FeatureDef) -> usize {
-    match f.grid() {
-        Some(spacing) if spacing > 0 => {
-            let side = ((2 * 34 + 1) * 16 + 2 * f.reach[0].max(0)) as usize / spacing as usize + 2;
-            (side * side).clamp(4096, 1 << 18)
-        }
-        _ => 4096,
-    }
-}
-
-/// The start caches in use (`core:start_cache_sized`, read once).
-pub fn start_caches(def: &DimensionDef) -> &[weft_noise::cache::ColumnCache<Option<Arc<Start>>>] {
-    static SIZED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    let sized = *SIZED.get_or_init(|| crate::config::by_name("core:start_cache_sized").is_none_or(|id| crate::config::get(id) != 0.0));
-    if sized && def.starts_sized.len() == def.features.len() { &def.starts_sized } else { &def.starts }
-}
-
-/// chiacraft (U2, `core:load_times`): the start caches' cells held in all dimensions, and the
-/// memory of their maps (key, the shared cell and its value: about 96 bytes a cell; the starts
-/// themselves are mostly held by the columns' `sites` too).
-pub fn start_cache_size(c: &Content) -> (usize, usize) {
-    let cells: usize = c
-        .dims
-        .iter()
-        .flat_map(|d| start_caches(d).iter())
-        .map(|k| k.len())
-        .sum();
-    (cells, cells * 96)
 }
 
 /// chiacraft (near cubes U1, `core:load_times`): what `warm` costs, by grid cell. A start is
