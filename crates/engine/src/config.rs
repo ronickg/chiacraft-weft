@@ -1045,6 +1045,15 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
         // stage) run on the finish pool before any cube waiting to be finished (`terrain_gpu::
         // spawn_custom`); off: in turn behind them, as before. Read once.
         number("core:custom_first", ck::BOOL, 0.0, 0.0, 1.0, 0.0),
+        // chiacraft (terrain thread T1, 12-01, no page): the client terrain thread lights cubes
+        // with the light pool instead of waiting on it (`client::terrain::helped`); off: as
+        // before. The same results in the same order. Read once.
+        number("core:terrain_helps", ck::BOOL, 0.0, 0.0, 1.0, 0.0),
+        // chiacraft (terrain thread T2, 12-01, no page): the ground bands of the next columns to
+        // ask worked out ahead on the light pool, columns already known taken from the GPU's, the
+        // cache or the cube jobs' heights (`client::terrain::find_bands_ahead`); off: worked out
+        // while the terrain thread waits, as before. The same bands. Read once.
+        number("core:bands_ahead", ck::BOOL, 0.0, 0.0, 1.0, 0.0),
         number("core:start_cells", ck::INT, 4096.0, 1024.0, 4194304.0, 1024.0),
         // chiacraft (sounds-freeze, 11-30): the game's music opened on the sound files' thread and
         // `name*` sound files listed from the asset index, not the disk (`audio::off_thread`); off:

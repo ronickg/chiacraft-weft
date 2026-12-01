@@ -37,16 +37,20 @@ pub enum Stage {
     Lit,
     /// Handed to the client world (`hand_over`).
     Handed,
+    /// chiacraft (terrain thread T0): taken into the client world (`ClientWorld::insert`).
+    Taken,
     /// A meshing task took it.
     MeshStart,
     /// Its mesh made.
     Meshed,
 }
 
-const STAGES: usize = 13;
+const STAGES: usize = 14;
 
 /// The intervals logged: name, from, to.
-const INTERVALS: [(&str, Stage, Stage); 12] = [
+/// chiacraft (T0): "mesh queue" split in two, "to client" (the batch's way to the client world, its
+/// frame budget included) and "to mesh" (ready, waiting for a meshing task).
+const INTERVALS: [(&str, Stage, Stage); 14] = [
     ("custom", Stage::Asked, Stage::Custom),
     ("gpu queue", Stage::Custom, Stage::Dispatched),
     ("gpu", Stage::Dispatched, Stage::ReadBack),
@@ -58,6 +62,8 @@ const INTERVALS: [(&str, Stage, Stage); 12] = [
     ("above+light", Stage::Made, Stage::Lit),
     ("held", Stage::Lit, Stage::Handed),
     ("mesh queue", Stage::Handed, Stage::MeshStart),
+    ("to client", Stage::Handed, Stage::Taken),
+    ("to mesh", Stage::Taken, Stage::MeshStart),
     ("mesh", Stage::MeshStart, Stage::Meshed),
 ];
 
@@ -91,6 +97,24 @@ pub static UNPACK_WARMED: AtomicU64 = AtomicU64::new(0);
 pub static UNPACK_SKIPPED: AtomicU64 = AtomicU64::new(0);
 pub static UNPACK_COPY_NS: AtomicU64 = AtomicU64::new(0);
 pub static UNPACK_WARM_NS: AtomicU64 = AtomicU64::new(0);
+
+/// chiacraft (terrain thread T0): the client's taking of terrain batches (`take_terrain`): its time,
+/// cubes put in, batches cut at the frame's budget, and frames it ended with batches still waiting.
+pub static TAKE_NS: AtomicU64 = AtomicU64::new(0);
+pub static TAKE_CUBES: AtomicU64 = AtomicU64::new(0);
+pub static TAKE_CUT: AtomicU64 = AtomicU64::new(0);
+pub static TAKE_LEFT: AtomicU64 = AtomicU64::new(0);
+pub static TAKE_FRAMES: AtomicU64 = AtomicU64::new(0);
+
+/// chiacraft (terrain thread T2, `core:bands_ahead`): bands worked out ahead on the pool, worked
+/// out on the terrain thread, the times it waited for a job and how long; and where the columns
+/// bands read came from (`TerrainGen::column_source`: the GPU's, the cache, worked out with mods'
+/// code, the cube jobs' CPU-made heights).
+pub static BANDS_AHEAD_N: AtomicU64 = AtomicU64::new(0);
+pub static BANDS_HERE: AtomicU64 = AtomicU64::new(0);
+pub static BANDS_WAITED: AtomicU64 = AtomicU64::new(0);
+pub static BANDS_WAIT_NS: AtomicU64 = AtomicU64::new(0);
+pub static BAND_FROM: [AtomicU64; 4] = [const { AtomicU64::new(0) }; 4];
 
 static ON: AtomicBool = AtomicBool::new(false);
 
@@ -330,9 +354,30 @@ pub fn tick() {
     } else {
         String::new()
     };
+    let (tk_ns, tk_cubes, tk_cut, tk_left, tk_frames) =
+        (take(&TAKE_NS), take(&TAKE_CUBES), take(&TAKE_CUT), take(&TAKE_LEFT), take(&TAKE_FRAMES));
+    let client = format!(
+        "; client took {tk_cubes} cubes in {:.0} ms a second ({:.2} ms a frame over {tk_frames} frames), {tk_cut} batches cut at the budget, {tk_left} frames ended with batches waiting",
+        tk_ns as f64 / 1e6 / secs,
+        tk_ns as f64 / 1e6 / tk_frames.max(1) as f64
+    );
+    let (b_ahead, b_here, b_waited, b_wait_ns) = (take(&BANDS_AHEAD_N), take(&BANDS_HERE), take(&BANDS_WAITED), take(&BANDS_WAIT_NS));
+    let from: Vec<u64> = BAND_FROM.iter().map(take).collect();
+    let bands = if b_ahead + b_here > 0 || from.iter().any(|&n| n > 0) {
+        format!(
+            "; bands {b_ahead} ahead, {b_here} on the terrain thread, waited {b_waited} times ({:.1} ms); band columns from the GPU's {}, the cache {}, the jobs' heights {}, mods' code {}",
+            b_wait_ns as f64 / 1e6,
+            from[0],
+            from[1],
+            from[3],
+            from[2]
+        )
+    } else {
+        String::new()
+    };
     log::info!(
         target: "load",
-        "load times per {secs:.1} s (ms p50/p95/max): {}; {open} open; pools busy: {}{phase_b}{unpack}",
+        "load times per {secs:.1} s (ms p50/p95/max): {}; {open} open; pools busy: {}{phase_b}{unpack}{client}{bands}",
         if parts.is_empty() { "none shown".to_string() } else { parts.join(", ") },
         pools.join(", ")
     );

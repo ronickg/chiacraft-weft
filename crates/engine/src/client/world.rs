@@ -617,6 +617,7 @@ impl ClientWorld {
 
     /// `around`: the cubes around it not to wait for.
     pub fn insert(&mut self, pos: IVec3, cube: Arc<Cube>, around: super::terrain::Around) {
+        super::cube_times::stamp(pos, super::cube_times::Stage::Taken);
         self.glow.changed(pos);
         self.index_exhaust(pos, &cube);
         let wired = self.has_wire(&cube);
