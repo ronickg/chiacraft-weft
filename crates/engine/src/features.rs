@@ -867,14 +867,15 @@ pub fn warm(c: &Content, dim: u32, seed: u64, x: i32, z: i32, count: bool) {
 
 /// chiacraft (near cubes, warm A): `core:start_cells`, the grid cells each grid feature's starts
 /// cache holds (Weft: 4096, which a view of 32 (some 42k tree cells, 116k stand cells) turned over
-/// several times a second: 65-76% of the cells worked out in a 20x flight were worked out again).
+/// several times a second: 65-76% of the cells worked out in a 20x flight were worked out again). Kept
+/// at 4096 by default: U2 (nc27) showed the repeats were cheap cells, warm barely faster.
 fn start_cells() -> usize {
     crate::content::try_content()
         .and_then(|_| crate::config::by_name("core:start_cells"))
         .map_or(START_CELLS, |id| crate::config::get(id) as usize)
         .clamp(1024, 1 << 22)
 }
-const START_CELLS: usize = 131072;
+const START_CELLS: usize = 4096;
 
 /// chiacraft (near cubes X4): `core:site_customs`, read once.
 fn site_customs() -> bool {
