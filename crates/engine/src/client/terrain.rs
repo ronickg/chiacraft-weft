@@ -79,6 +79,10 @@ pub enum Out {
         lo: i32,
         hi: i32,
     },
+    /// chiacraft (mesh wait L2, `core:near_check`): every cube the client world should have, as
+    /// this thread has it now, for the client to compare with its own (`ClientWorld::near_check`).
+    /// After everything handed over before it, so the client has all of those.
+    Check(Vec<(IVec3, Arc<Cube>)>),
 }
 
 /// What one round handed over: the resets it comes after, whether it has to be shown whole
@@ -191,6 +195,29 @@ pub fn pool() -> &'static rayon::ThreadPool {
     // busy (light runs 368 ms of wall a second for 214 ms of work).
     crate::pool(&POOL, "terrain light", crate::workers(), false)
 }
+
+/// chiacraft (mesh wait L2, 12-01): `core:hand_over_lit` (off). A cube goes to the client world
+/// once lit, not held until the 26 around it are here too: the client waits for its 26 to come
+/// itself, so a cube no longer waits for its neighbours' neighbours (M0, m0U: 99 % of near cubes
+/// waited on a neighbour lit already but held, 99 ms on average at 20x). Its light as it changes
+/// goes after it, as for any cube handed over; once settled it is handed over again only if what
+/// the client got differs. Off: held until its 26 are here, as upstream. Read once.
+fn hand_over_lit() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| crate::config::by_name("core:hand_over_lit").is_some_and(|id| crate::config::get(id) != 0.0))
+}
+
+/// chiacraft (L2): `core:near_check`, live: set to a new number (a script after a leg), the client
+/// compares every cube it has with this thread's (`Out::Check`).
+fn near_check_asked() -> f64 {
+    crate::config::by_name("core:near_check").map_or(0.0, crate::config::get)
+}
+
+/// chiacraft (L2): cubes handed over once lit (`hand_early`), sent again as their light changed,
+/// and not sent again when settled (the client had them as they are), for the log.
+pub static EARLY_SENT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+pub static EARLY_AGAIN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+pub static EARLY_KEPT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 /// chiacraft (terrain thread T1, `core:terrain_helps`): the terrain thread takes part in its own
 /// calls on the light pool instead of waiting idle on them (nc36 b1U, Ultra 20x: "insert: light
@@ -551,6 +578,13 @@ struct Terrain {
     /// and when that last looked.
     held_since: FxHashMap<IVec3, std::time::Instant>,
     released_at: std::time::Instant,
+    /// chiacraft (mesh wait L2, `core:hand_over_lit`): held cubes the client world has already, as
+    /// handed over once lit (`hand_early`): the copy it got (its address) and what it was told
+    /// not to wait for. Held still, so all that settles a held cube settles these; handed over
+    /// for good, they are not sent again unless that changed.
+    early: FxHashMap<IVec3, (usize, Around)>,
+    /// chiacraft (L2): the last `core:near_check` seen; a new one sends `Out::Check`.
+    near_check: f64,
     /// chiacraft (near cubes): band tops lit as under open sky (`band_sky`) whose cube above has
     /// not come yet; checked when it does (`check_band_sky`).
     guessed: FxHashSet<IVec3>,
@@ -609,6 +643,8 @@ impl Terrain {
             held: FxHashSet::default(),
             held_since: FxHashMap::default(),
             released_at: std::time::Instant::now(),
+            early: FxHashMap::default(),
+            near_check: 0.0,
             guessed: FxHashSet::default(),
             wanted: Vec::new(),
             wanted_at: None,
@@ -659,6 +695,13 @@ impl Terrain {
             if self.released_at.elapsed() >= RELEASE_EVERY {
                 self.released_at = std::time::Instant::now();
                 self.release_held();
+                let asked = near_check_asked();
+                if asked != self.near_check {
+                    self.near_check = asked;
+                    if asked != 0.0 {
+                        self.send_check();
+                    }
+                }
             }
             // The client takes a few milliseconds of batches a frame: while it is behind, asking
             // for more would only queue them up (and edits behind them).
@@ -819,7 +862,7 @@ impl Terrain {
             let shown = self.bands.get(&col).is_some_and(|&(lo, hi)| {
                 ((lo + BAND).max(self.lo)..=(hi - BAND).min(self.hi)).all(|y| {
                     let p = IVec3::new(col.x, y, col.y);
-                    self.cubes.contains_key(&p) && !self.held.contains(&p)
+                    self.cubes.contains_key(&p) && (!self.held.contains(&p) || self.early.contains_key(&p))
                 })
             });
             if !shown {
@@ -910,7 +953,9 @@ impl Terrain {
             self.cubes.remove(&p);
             self.server.remove(&p);
             self.conn.remove(&p);
-            if !self.held.remove(&p) {
+            // chiacraft (L2): a held cube handed over once lit is in the client world.
+            let early = self.early.remove(&p).is_some();
+            if !self.held.remove(&p) || early {
                 self.out.push(Out::Unload(p));
             }
         }
@@ -1339,6 +1384,12 @@ impl Terrain {
                     }
                     if !cells.is_empty() && !self.held.contains(&pos) {
                         self.out.push(Out::Swap(pos, cells));
+                    } else if !cells.is_empty()
+                        && let Some(&(_, around)) = self.early.get(&pos)
+                    {
+                        // chiacraft (L2): handed over once lit: sent again whole, not as cells, so
+                        // the client shares this copy again and a change to it shows (`hand_early`).
+                        self.hand_early(pos, around);
                     }
                 }
             }
@@ -1347,6 +1398,8 @@ impl Terrain {
                 if self.waiting.contains_key(&pos) || self.cubes.remove(&pos).is_some() {
                     self.held.remove(&pos);
                     self.held_since.remove(&pos);
+                    // chiacraft (L2): the client keeps the copy it has until this one is handed over.
+                    self.early.remove(&pos);
                     self.waiting.insert(pos, (cube, lit));
                 }
             }
@@ -1505,8 +1558,8 @@ impl Terrain {
         look.retain(|p| self.cubes.contains_key(p));
         crate::diag::terrain_part(12, &mut t);
         let this = &*self;
-        let ready_at = |p: IVec3| crate::diag::pool_work(3, || (p, this.readiness(p)));
-        let ready: Vec<(IVec3, Option<Around>)> = if look.len() < POOL_MIN {
+        let ready_at = |p: IVec3| crate::diag::pool_work(3, || (p, this.around_of(p, false)));
+        let ready: Vec<(IVec3, (Around, bool))> = if look.len() < POOL_MIN {
             look.iter().map(|&p| ready_at(p)).collect()
         } else if terrain_helps() {
             // The set's own order, as `par_iter` gives it (`helped` keeps it).
@@ -1518,12 +1571,7 @@ impl Terrain {
         crate::diag::pool_call(3, look.len(), t);
         crate::diag::terrain_part(4, &mut t);
         for (p, r) in ready {
-            match r {
-                Some(around) => self.hand_over(p, around),
-                None => {
-                    self.held.insert(p);
-                }
-            }
+            self.place(p, r);
         }
         crate::diag::terrain_part(13, &mut t);
     }
@@ -1580,24 +1628,37 @@ impl Terrain {
         if !self.cubes.contains_key(&pos) {
             return;
         }
-        match self.readiness(pos) {
-            Some(around) => self.hand_over(pos, around),
-            None => {
-                self.held.insert(pos);
-            }
+        let r = self.around_of(pos, false);
+        self.place(pos, r);
+    }
+
+    /// A cube looked at: handed over if it waits for nothing (`around_of`), else held, and with
+    /// `core:hand_over_lit` handed over as it is all the same (`hand_early`).
+    fn place(&mut self, pos: IVec3, (around, waits): (Around, bool)) {
+        if !waits {
+            self.hand_over(pos, around);
+            return;
+        }
+        self.held.insert(pos);
+        if hand_over_lit() {
+            self.hand_early(pos, around);
         }
     }
 
-    /// The cubes around `pos` not to wait for, or `None` while one in view is still to come and
-    /// it was not handed over yet.
-    fn readiness(&self, pos: IVec3) -> Option<Around> {
-        self.readiness_by(pos, false)
+    /// The cubes around `pos` not to wait for, or `None` while it waits (`around_of`); `early`, a
+    /// cube in view still to come is taken as sky for now (`release_held`).
+    fn readiness_by(&self, pos: IVec3, early: bool) -> Option<Around> {
+        let (around, waits) = self.around_of(pos, early);
+        (!waits).then_some(around)
     }
 
-    /// `readiness`; `early`, a cube in view still to come is taken as sky for now (`release_held`).
-    fn readiness_by(&self, pos: IVec3, early: bool) -> Option<Around> {
+    /// The cubes around `pos` not to wait for, and whether it waits: one in view is still to come
+    /// and it was not handed over yet (`early`: none waited for, taken as sky). Those it waits for
+    /// are in neither mask: the client waits for them to come.
+    fn around_of(&self, pos: IVec3, early: bool) -> (Around, bool) {
         let def = &content().dims[self.dim as usize];
         let mut around = Around::default();
+        let mut waits = false;
         for i in 0..27u32 {
             let n = pos + crate::world::cube::around(i as i32);
             if i == 13 || n.y < def.min_cube_y || n.y > def.max_cube_y || self.cubes.contains_key(&n) {
@@ -1620,21 +1681,68 @@ impl Terrain {
                 if early {
                     around.sky |= 1 << i;
                 } else if self.held.contains(&pos) {
-                    return None;
+                    waits = true;
                 }
             } else {
                 around.hidden |= 1 << i;
             }
         }
-        Some(around)
+        (around, waits)
     }
 
     fn hand_over(&mut self, pos: IVec3, mut around: Around) {
         self.held.remove(&pos);
-        super::cube_times::stamp(pos, super::cube_times::Stage::Handed);
         around.from_server = self.server.contains(&pos);
+        // chiacraft (L2): handed over once lit, and the client has it as it is now.
+        if let Some(sent) = self.early.remove(&pos) {
+            if sent == (Arc::as_ptr(&self.cubes[&pos]) as usize, around) {
+                EARLY_KEPT.fetch_add(1, Ordering::Relaxed);
+                return;
+            }
+        } else {
+            super::cube_times::stamp(pos, super::cube_times::Stage::Handed);
+        }
         self.out
             .push(Out::Cube { pos, cube: self.cubes[&pos].clone(), around });
+    }
+
+    /// chiacraft (mesh wait L2): a held cube to the client world as it is, `around` telling it not
+    /// to wait for what will not come; those still to come it waits for itself. Again only when
+    /// its copy here changed (light that came, phase B cells) or `around` did.
+    fn hand_early(&mut self, pos: IVec3, mut around: Around) {
+        around.from_server = self.server.contains(&pos);
+        let now = (Arc::as_ptr(&self.cubes[&pos]) as usize, around);
+        match self.early.insert(pos, now) {
+            Some(sent) if sent == now => return,
+            Some(_) => EARLY_AGAIN.fetch_add(1, Ordering::Relaxed),
+            None => {
+                super::cube_times::stamp(pos, super::cube_times::Stage::Handed);
+                EARLY_SENT.fetch_add(1, Ordering::Relaxed)
+            }
+        };
+        self.out
+            .push(Out::Cube { pos, cube: self.cubes[&pos].clone(), around });
+    }
+
+    /// chiacraft (L2, `core:near_check`): every cube the client world should have, as here.
+    fn send_check(&mut self) {
+        let early = &self.early;
+        let held = &self.held;
+        let all: Vec<(IVec3, Arc<Cube>)> = self
+            .cubes
+            .iter()
+            .filter(|(p, _)| !held.contains(*p) || early.contains_key(*p))
+            .map(|(p, c)| (*p, c.clone()))
+            .collect();
+        log::info!(
+            target: "load",
+            "near check {}: {} cubes here for the client ({} held, {} of them handed over once lit)",
+            self.near_check,
+            all.len(),
+            held.len(),
+            early.len()
+        );
+        self.out.push(Out::Check(all));
     }
 
     /// chiacraft (lod-ab N2, 11-29): hands over cubes held longer than `core:cube_hold_ms` for a

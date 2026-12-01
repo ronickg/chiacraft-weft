@@ -1054,6 +1054,13 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
         // cache or the cube jobs' heights (`client::terrain::find_bands_ahead`); off: worked out
         // while the terrain thread waits, as before. The same bands. Read once.
         number("core:bands_ahead", ck::BOOL, 0.0, 0.0, 1.0, 0.0),
+        // chiacraft (mesh wait L2, 12-01, no page): a near cube goes to the client world once lit,
+        // not held until the 26 around it are here too (`client::terrain::hand_over_lit`); the
+        // client still meshes it once its own 26 are there. Off: held, as upstream. Read once.
+        number("core:hand_over_lit", ck::BOOL, 0.0, 0.0, 1.0, 0.0),
+        // chiacraft (L2, no page): set to a new number, the client world compares every near cube
+        // with the terrain thread's and logs it (`ClientWorld::near_check`); scripts, after a leg.
+        number("core:near_check", ck::INT, 0.0, 0.0, 1000.0, 1.0),
         number("core:start_cells", ck::INT, 4096.0, 1024.0, 4194304.0, 1024.0),
         // chiacraft (sounds-freeze, 11-30): the game's music opened on the sound files' thread and
         // `name*` sound files listed from the asset index, not the disk (`audio::off_thread`); off:
