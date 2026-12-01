@@ -427,6 +427,30 @@ impl ClientWorld {
         odd.then(|| format!("eye {}:{out}", self.eye))
     }
 
+    /// chiacraft (lod-ab, 12-01, `core:pit_log`): per column within `r` of the camera's, its top
+    /// cube that is drawn, holds blocks and has open sky over it (nothing above it, or air): the
+    /// one whose faces must be on screen when the column's ground hides the distant terrain.
+    pub fn exposed_tops(&self, center: IVec3, r: i32) -> Vec<IVec3> {
+        let (lo, hi) = self.range;
+        let mut out = Vec::new();
+        for z in -r..=r {
+            for x in -r..=r {
+                let (cx, cz) = (center.x + x, center.z + z);
+                for y in (lo..=hi.min(self.eye)).rev() {
+                    let Some(s) = self.cubes.get(&IVec3::new(cx, y, cz)) else { continue };
+                    if s.cube.uniform_state() == Some(AIR) {
+                        continue;
+                    }
+                    if s.shown && s.sky & ABOVE != 0 {
+                        out.push(IVec3::new(cx, y, cz));
+                    }
+                    break;
+                }
+            }
+        }
+        out
+    }
+
     /// `core:pit_log`.
     pub fn pit_log() -> bool {
         crate::config::by_name("core:pit_log").is_some_and(|id| crate::config::get(id) != 0.0)

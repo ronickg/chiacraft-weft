@@ -2771,6 +2771,26 @@ impl Client {
         }
         self.meshes.extend(later);
         drop(p);
+        // chiacraft (lod-ab, 12-01, `core:pit_log`): the sky rectangles at view 32. Every 6th frame,
+        // the exposed top cubes within 6 columns: marked drawn but with no mesh, or none of it in
+        // the cube table, is a gap the CPU made; all there means the GPU's draws lose it.
+        static GAP_FRAME: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+        if GAP_FRAME.fetch_add(1, std::sync::atomic::Ordering::Relaxed) % 6 == 0 && world::ClientWorld::pit_log() {
+            let tops = self.world.exposed_tops(center, 6);
+            let (mut none, mut untabled, mut empty) = (Vec::new(), 0, 0);
+            for &p in &tops {
+                match self.render.cube_mesh(p) {
+                    None => none.push(p),
+                    Some((0, _)) => empty += 1,
+                    Some((_, 0)) => untabled += 1,
+                    _ => {}
+                }
+            }
+            if !none.is_empty() || untabled > 0 || empty > 0 {
+                let ex: Vec<String> = none.iter().take(6).map(|p| format!("{} {} {}", p.x, p.y, p.z)).collect();
+                log::info!("drawgap: cam {} {} {}: {} exposed tops, {} no mesh, {} empty, {} not in table; no mesh at {}", center.x, center.y, center.z, tops.len(), none.len(), empty, untabled, ex.join(", "));
+            }
+        }
         let _p = crate::diag::part("uploads (budget)");
         // Uploads too, oldest first; the rest wait for the next frame (dropped if their cube
         // changed or left meanwhile).

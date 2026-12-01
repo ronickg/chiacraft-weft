@@ -2167,6 +2167,18 @@ impl WorldRenderer {
         gpu.write_buffer(self.biomes, ((self.biome_table.len() + slot * tints.len()) * 4) as u64, bytemuck::cast_slice(tints));
     }
 
+    /// chiacraft (lod-ab, 12-01, `core:pit_log`): what the renderer holds for cube `pos`: none
+    /// (no mesh), or its records (faces + quads) and how many of its places are in the cube table.
+    pub fn cube_mesh(&self, pos: IVec3) -> Option<(u32, u32)> {
+        let key = (0, pos);
+        let m = self.table_only.get(&key).or_else(|| {
+            let i = *self.meshes.get(&key)?;
+            self.regions.get(&region_of(key)).and_then(|l| l.get(i)).map(|(_, m)| m)
+        })?;
+        let n = m.face_counts.iter().flatten().sum::<u32>() + m.quad_counts.iter().sum::<u32>();
+        Some((n, m.slots.iter().filter(|s| **s != u32::MAX).count() as u32))
+    }
+
     pub fn remove(&mut self, key: MeshKey) {
         self.terrain_epoch += 1;
         if key.0 == 0 && self.cube_lights.remove(&key.1).is_some() {
