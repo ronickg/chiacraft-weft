@@ -145,8 +145,9 @@ pub mod tile_heights {
 
     use super::{BORDER, SIDE, TileKey, WORDS};
 
-    /// Finest to coarsest level kept: past this a cell is wider than a cube column.
-    pub const MAX_LEVEL: u32 = 4;
+    /// Finest to coarsest level kept: cells of up to 4 blocks (nc39 btchk: levels 3 and 4, 8 and
+    /// 16 blocks a cell, missed a valley's floor by a cube in 6 of 11k columns).
+    pub const MAX_LEVEL: u32 = 2;
     const KEEP: usize = 4096;
 
     type Key = (u32, u64, TileKey);
@@ -169,7 +170,11 @@ pub mod tile_heights {
         *ON.get_or_init(|| crate::config::by_name("core:bands_from_tiles").is_some_and(|id| crate::config::get(id) != 0.0))
     }
 
-    /// Keeps tile `key`'s ground heights (the first word of each sample, as the GPU made them).
+    /// Keeps tile `key`'s ground heights as the terrain has them (`TerrainColumn::height`, caves
+    /// aside): the first word of each sample, and where a cave opens there (`terrain.wgsl` `lod`:
+    /// the ground set to the cave's floor, the third word the cut's depth with nothing in its high
+    /// half, as a sea would have) that depth added back (nc39 btchk: 50 of 32k columns' bands a
+    /// cube or two short at the top, all at cave mouths' depth).
     pub(super) fn keep(dim: u32, seed: u64, key: TileKey, words: &[u32]) {
         if !on() || key.level > MAX_LEVEL {
             return;
@@ -178,7 +183,10 @@ pub mod tile_heights {
             .as_chunks::<WORDS>()
             .0
             .iter()
-            .map(|w| w[0] as u16 as i16)
+            .map(|w| {
+                let cut = if w[2] >> 16 == 0 { (w[2] & 0xFFFF) as i32 } else { 0 };
+                (i32::from(w[0] as u16 as i16) + cut).clamp(i32::from(i16::MIN), i32::from(i16::MAX)) as i16
+            })
             .collect();
         let mut s = store().write();
         if s.now.len() >= KEEP {
