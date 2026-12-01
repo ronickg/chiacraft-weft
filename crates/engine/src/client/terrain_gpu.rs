@@ -804,7 +804,7 @@ fn unpack(w: &[u32]) -> Unpacked {
 
 /// chiacraft (lod-ab 11-29, N1): a cube's place in the queues, its column's distance (blocks) to the
 /// stretch from the camera to where it will be (`lod::ahead`).
-fn cube_score(pos: IVec3, stretch: (glam::DVec2, glam::DVec2)) -> i64 {
+pub(super) fn cube_score(pos: IVec3, stretch: (glam::DVec2, glam::DVec2)) -> i64 {
     let p = glam::DVec2::new(pos.x as f64 * 16.0 + 8.0, pos.z as f64 * 16.0 + 8.0);
     super::lod::ahead::to_stretch(p, stretch) as i64
 }
@@ -849,12 +849,18 @@ fn finish(job: Job, (blocks, biomes, cols): Unpacked) {
     {
         t.keep_given(job.seed, job.pos.x, job.pos.z, &cols);
     }
-    let mut cube = crate::server::dim::finish_generated(c, job.dim, job.seed, job.pos, blocks, biomes, Some(Arc::new(cols)), false);
+    // chiacraft (G1): two-phase finishing, the buried-only features left for phase B (`phase_b`).
+    let cols = Arc::new(cols);
+    let buried = if super::phase_b::on() { crate::features::buried_prefix(c, job.dim) } else { 0 };
+    let (mut cube, before) =
+        crate::server::dim::finish_split(c, job.dim, job.seed, job.pos, blocks, biomes, Some(cols.clone()), false, buried);
     super::cube_times::stamp(job.pos, super::cube_times::Stage::PhaseA);
     GPU_CUBES.fetch_add(1, Ordering::Relaxed);
-    if checking() {
+    let check = checking();
+    if check {
         let want = crate::server::dim::generate(c, job.dim, job.seed, job.pos);
-        let differs = (0..4096).find(|&i| cube.get(i) != want.get(i));
+        // Split, its blocks are checked after phase B (`phase_b::check`).
+        let differs = (0..4096).find(|&i| before.is_none() && cube.get(i) != want.get(i));
         let biome_differs = (0..256).find(|&i| cube.biome(i % 16, i / 16) != want.biome(i % 16, i / 16));
         // Light too, against the way it was done before (lit as it will be below).
         let mut lit = cube.clone();
@@ -877,7 +883,22 @@ fn finish(job: Job, (blocks, biomes, cols): Unpacked) {
             }
         }
     }
+    let phase_b = before.map(|before| super::phase_b::Job {
+        epoch: job.epoch,
+        dim: job.dim,
+        seed: job.seed,
+        pos: job.pos,
+        before,
+        cols: Some(cols),
+        edits: job.edits.clone(),
+        done: job.done.clone(),
+        air: (0..4096).any(|i| cube.get(i) == crate::content::AIR),
+        check: check.then(|| (0..4096).map(|i| cube.get(i)).collect()),
+    });
     done(c, job, &mut cube);
+    if let Some(b) = phase_b {
+        super::phase_b::push(b);
+    }
     crate::diag::TERRAIN_FINISHED.add(1);
     crate::diag::TERRAIN_FINISH_NS.add(t.elapsed().as_nanos() as u64);
 }
@@ -887,5 +908,5 @@ fn done(c: &Content, job: Job, cube: &mut Cube) {
     super::cube_times::stamp(job.pos, super::cube_times::Stage::Prelit);
     let _ = job
         .done
-        .send((job.epoch, job.pos, std::mem::replace(cube, Cube::uniform(0, 0))));
+        .send((job.epoch, job.pos, std::mem::replace(cube, Cube::uniform(0, 0)), None));
 }

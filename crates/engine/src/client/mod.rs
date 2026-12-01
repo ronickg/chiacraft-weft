@@ -17,6 +17,7 @@ pub mod mesher;
 pub mod models;
 pub mod modui;
 pub mod particles;
+pub mod phase_b;
 mod receive;
 pub mod screen_shade;
 pub mod sky;
@@ -2029,6 +2030,14 @@ impl Client {
         use crate::registry::attr::{BLOCK_REACH, ENTITY_REACH};
         let reach = self.attribute(BLOCK_REACH) as f64;
         self.target = if spectator { None } else { self.raycast(eye, look, reach) };
+        // chiacraft (G1): the block aimed at is read as it really is (breaking, picking, its hit
+        // sound): its cube's buried ores go in first, if they still wait (`phase_b`).
+        if let Some(h) = self.target.filter(|h| h.frame == 0) {
+            let cube = crate::world::cube_of(h.block);
+            if let Some(cells) = phase_b::force(cube) {
+                self.world.swap(cube, &cells);
+            }
+        }
         // Vanilla's: whichever comes first along the look is all that is aimed at.
         let block_dist = self.target.map_or(f64::INFINITY, |h| h.dist);
         self.target_entity =

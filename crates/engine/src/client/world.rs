@@ -322,6 +322,7 @@ impl ClientWorld {
                 }
             }
             Out::Unload(pos) => self.remove(pos),
+            Out::Swap(pos, cells) => self.swap(pos, &cells),
             Out::Range { lo, hi } => self.set_range(lo, hi),
         }
         if self.bounded {
@@ -791,6 +792,57 @@ impl ClientWorld {
         let l = p & 15;
         self.touch(cp, around_mask(l.x, l.y, l.z));
         self.relight_at(p, Some(was));
+    }
+
+    /// chiacraft (G1): phase B's cells for the cube at `pos` (`phase_b`), where it still holds what it
+    /// held. The light is the same (`phase_b` sends anything else whole). Meshed again only when a
+    /// changed cell or one of the 26 round it isn't opaque, or is in a cube not here (a face toward
+    /// it may be drawn for now): an ore inside the rock changes nothing seen.
+    pub fn swap(&mut self, pos: IVec3, cells: &[super::phase_b::SwapCell]) {
+        let c = content();
+        let Some(slot) = self.cubes.get_mut(&pos) else { return };
+        let mut set = Vec::new();
+        for &(i, was, now) in cells {
+            if slot.cube.get(i as usize) == was {
+                set.push((i, was, now));
+            }
+        }
+        if set.is_empty() {
+            return;
+        }
+        let cube = Arc::make_mut(&mut slot.cube);
+        for &(i, _, now) in &set {
+            cube.set(i as usize, now);
+        }
+        let opaque = |s: u32| s != u32::MAX && c.tight[s as usize].flags & weft_abi::block_flags::OPAQUE != 0;
+        let shows: Vec<IVec3> = set
+            .iter()
+            .map(|&(i, ..)| pos * 16 + crate::world::cube::offset(i as usize))
+            .zip(&set)
+            .filter(|&(p, &(_, was, now))| {
+                !opaque(was)
+                    || !opaque(now)
+                    || (0..27)
+                        .filter(|&k| k != 13)
+                        .any(|k| !opaque(self.block(p + crate::world::cube::around(k))))
+            })
+            .map(|(p, _)| p)
+            .collect();
+        if shows.is_empty() {
+            return;
+        }
+        super::cube_times::PHASE_B_REMESHED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        self.next_rev += 1;
+        if let Some(slot) = self.cubes.get_mut(&pos) {
+            (slot.rev, slot.stamp) = (self.next_rev, self.next_rev);
+        }
+        if let Some(b) = &mut self.open {
+            b.update = true;
+        }
+        for p in shows {
+            let l = p & 15;
+            self.touch(pos, around_mask(l.x, l.y, l.z));
+        }
     }
 
     /// Cubes whose light the client changed, to draw again.

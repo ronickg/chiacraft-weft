@@ -62,13 +62,14 @@ const INTERVALS: [(&str, Stage, Stage); 12] = [
 ];
 
 /// The near cubes' pools whose busy time is logged.
-pub const POOLS: [&str; 5] = ["unpack", "finish", "light", "mesh", "mesh urgent"];
+pub const POOLS: [&str; 6] = ["unpack", "finish", "light", "mesh", "mesh urgent", "phase B"];
 pub const UNPACK: usize = 0;
 pub const FINISH: usize = 1;
 pub const LIGHT: usize = 2;
 pub const MESH: usize = 3;
 pub const MESH_URGENT: usize = 4;
-static BUSY_NS: [AtomicU64; 5] = [const { AtomicU64::new(0) }; 5];
+pub const PHASE_B: usize = 5;
+static BUSY_NS: [AtomicU64; 6] = [const { AtomicU64::new(0) }; 6];
 
 /// Phase B of two-phase finishing: how many were done and their time, how many were meshed again
 /// (it changed a cell that can be seen) and how many had their features placed again whole.
@@ -87,6 +88,8 @@ struct State {
     last: Instant,
     /// How long phase B came after the cube was shown, µs.
     b_lag: Vec<u32>,
+    /// When cubes were shown (µs), for `b_lag`; gone after a minute.
+    shown_at: FxHashMap<IVec3, u32>,
 }
 
 static STATE: Mutex<Option<State>> = Mutex::new(None);
@@ -136,8 +139,9 @@ pub fn shown(pos: IVec3) {
         return;
     }
     with(|s| {
-        let Some(t) = s.cubes.remove(&pos) else { return };
         let now = us(s);
+        s.shown_at.insert(pos, now);
+        let Some(t) = s.cubes.remove(&pos) else { return };
         for (k, &(_, a, b)) in INTERVALS.iter().enumerate() {
             let (a, b) = (t[a as usize], t[b as usize]);
             if a != 0 && b >= a {
@@ -155,16 +159,21 @@ pub fn shown(pos: IVec3) {
     });
 }
 
-/// A phase B done in `took`, `lag` after its cube was shown (none when it was not shown yet).
-pub fn phase_b(lag: Option<Duration>, took: Duration) {
+/// The phase B of the cube at `pos` done in `took` (its time after the cube was shown is kept).
+pub fn phase_b(pos: IVec3, took: Duration) {
     if !on() {
         return;
     }
     PHASE_B_DONE.fetch_add(1, Ordering::Relaxed);
     PHASE_B_NS.fetch_add(took.as_nanos() as u64, Ordering::Relaxed);
-    if let Some(lag) = lag {
-        with(|s| s.b_lag.push(lag.as_micros().min(u32::MAX as u128) as u32));
-    }
+    with(|s| {
+        let now = us(s);
+        if let Some(at) = s.shown_at.get(&pos)
+            && now >= *at
+        {
+            s.b_lag.push(now - at);
+        }
+    });
 }
 
 /// Runs `f` as work of pool `i`, adding its time to the pool's busy time (only while on).
@@ -189,6 +198,7 @@ fn threads(i: usize) -> usize {
     match i {
         UNPACK => super::terrain_gpu::UNPACK_THREADS,
         FINISH => crate::client_terrain().current_num_threads(),
+        PHASE_B => (super::phase_b::THREADS)(),
         LIGHT => super::terrain::pool().current_num_threads(),
         MESH => crate::meshing().current_num_threads(),
         _ => crate::meshing_urgent().current_num_threads(),
@@ -217,6 +227,7 @@ pub fn tick() {
             times: vec![Vec::new(); INTERVALS.len() + 2],
             last: Instant::now(),
             b_lag: Vec::new(),
+            shown_at: FxHashMap::default(),
         });
         for b in &BUSY_NS {
             b.store(0, Ordering::Relaxed);
@@ -262,13 +273,15 @@ pub fn tick() {
     // Records of cubes dropped on the way never close: gone after a minute.
     let old = us(s).saturating_sub(60_000_000);
     s.cubes.retain(|_, t| t[Stage::Asked as usize] >= old);
+    s.shown_at.retain(|_, t| *t >= old);
     let open = s.cubes.len();
     let mut lag = std::mem::take(&mut s.b_lag);
     lag.sort_unstable();
-    let phase_b = if b > 0 {
+    let waiting = super::phase_b::pending();
+    let phase_b = if b > 0 || waiting > 0 {
         format!(
-            "; phase B {b} ({:.0} us each), {remeshed} meshed again, {replayed} placed again whole, after shown {:.1}/{:.1}/{:.1} ms",
-            b_ns as f64 / b as f64 / 1000.0,
+            "; phase B {b} ({:.0} us each), {waiting} waiting, {remeshed} meshed again, {replayed} placed again whole, after shown {:.1}/{:.1}/{:.1} ms",
+            b_ns as f64 / b.max(1) as f64 / 1000.0,
             pct(&lag, 0.5),
             pct(&lag, 0.95),
             pct(&lag, 1.0)

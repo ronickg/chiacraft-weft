@@ -813,6 +813,15 @@ pub trait Cells {
     fn get(&self, p: IVec3) -> Option<u32>;
     fn set(&mut self, p: IVec3, state: u32);
     fn add_part(&mut self, p: IVec3, part: crate::world::placement::Part);
+    /// Whether `p` is air, `None` past the bounds. chiacraft (G1): apart from `get`, which counts as
+    /// reading the block (`CubeGen::touched`); buried-only features never make or take air.
+    fn is_air(&self, p: IVec3) -> Option<bool> {
+        self.get(p).map(|s| s == AIR)
+    }
+    /// Whether `p` is within the bounds (chiacraft, G1: no read of the block).
+    fn inside(&self, p: IVec3) -> bool {
+        self.get(p).is_some()
+    }
 }
 
 struct PreviewCells<'a> {
@@ -862,7 +871,7 @@ pub fn write_start(c: &Content, def: &DimensionDef, seed: u64, start: &Start, to
     for put in &start.puts {
         match put {
             Put::Block { at, state, force } => {
-                if to.get(*at).is_some_and(|s| *force || s == AIR) {
+                if if *force { to.inside(*at) } else { to.is_air(*at) == Some(true) } {
                     to.set(*at, *state);
                 }
             }
@@ -901,7 +910,7 @@ fn write_cell(c: &Content, f: &FeatureDef, to: &mut impl Cells, p: IVec3, h: u64
     let bare = f.write.exposed > 0.0
         && crate::world::DIRS
             .iter()
-            .any(|d| to.get(p + *d) == Some(AIR))
+            .any(|d| to.is_air(p + *d) == Some(true))
         && weft_noise::unit(hash(h, p.x as i64, p.y as i64, p.z as i64)) < f.write.exposed as f64;
     if !bare && let Some(s) = f.write.state_in(&c.matchers, here) {
         to.set(p, s);
@@ -913,7 +922,7 @@ fn write_piece(piece: &Piece, to: &mut impl Cells) {
     let (lo, hi) = to.bounds();
     for &(p, state) in &v.cells {
         let at = piece.at + p;
-        if to.get(at).is_none() {
+        if !to.inside(at) {
             continue;
         }
         let state = match (state, piece.column(p.x, p.z).1) {
@@ -976,6 +985,11 @@ pub struct CubeGen<'a> {
     /// States in the cube, once a per-cube feature asked.
     present: Option<Vec<u32>>,
     pub changed: bool,
+    /// chiacraft (G1, two-phase finishing): when kept, a bit per cell the features read (`get`) or
+    /// wrote; phase B's ores swap in later only where none did.
+    touched: Option<[std::cell::Cell<u64>; 64]>,
+    /// States counted as present (`place_range`'s `track`).
+    assumed: &'a [u32],
 }
 
 impl Cells for CubeGen<'_> {
@@ -983,10 +997,20 @@ impl Cells for CubeGen<'_> {
         (self.origin(), self.origin() + IVec3::splat(15))
     }
     fn get(&self, p: IVec3) -> Option<u32> {
-        self.local(p).map(|i| self.blocks[i])
+        self.local(p).map(|i| {
+            self.touch(i);
+            self.blocks[i]
+        })
+    }
+    fn is_air(&self, p: IVec3) -> Option<bool> {
+        self.local(p).map(|i| self.blocks[i] == AIR)
+    }
+    fn inside(&self, p: IVec3) -> bool {
+        self.local(p).is_some()
     }
     fn set(&mut self, p: IVec3, state: u32) {
         let Some(i) = self.local(p) else { return };
+        self.touch(i);
         self.generated.layouts.remove(&i);
         if self.blocks[i] != state {
             self.blocks[i] = state;
@@ -1000,6 +1024,7 @@ impl Cells for CubeGen<'_> {
     }
     fn add_part(&mut self, p: IVec3, part: crate::world::placement::Part) {
         let Some(i) = self.local(p) else { return };
+        self.touch(i);
         let layout = self.generated.layouts.entry(i).or_default();
         let mut parts: Vec<_> = layout.residents(self.blocks[i]).collect();
         if !parts.contains(&part) {
@@ -1012,7 +1037,14 @@ impl Cells for CubeGen<'_> {
 
 impl<'a> CubeGen<'a> {
     pub fn new(c: &'a Content, def: &'a DimensionDef, seed: u64, pos: IVec3, blocks: &'a mut [u32]) -> CubeGen<'a> {
-        CubeGen { c, def, seed, pos, blocks, generated: Generated::default(), present: None, changed: false }
+        CubeGen { c, def, seed, pos, blocks, generated: Generated::default(), present: None, changed: false, touched: None, assumed: &[] }
+    }
+
+    fn touch(&self, i: usize) {
+        if let Some(t) = &self.touched {
+            let w = &t[i / 64];
+            w.set(w.get() | 1 << (i % 64));
+        }
     }
 
     fn origin(&self) -> IVec3 {
@@ -1057,8 +1089,10 @@ impl<'a> CubeGen<'a> {
         // the most of what is generated), and a look costs far less than its veins.
         if matches!(f.shape, Shape::Vein { .. } | Shape::Steps(_)) {
             let blocks = &*self.blocks;
+            let assumed = self.assumed;
             let present = self.present.get_or_insert_with(|| {
-                let mut v = vec![blocks[0]];
+                let mut v = assumed.to_vec();
+                v.push(blocks[0]);
                 let mut last = blocks[0];
                 for &b in blocks.iter() {
                     if b != last {
@@ -1169,8 +1203,39 @@ pub fn place_before(
     columns: *const abi::TerrainColumn,
     before: u32,
 ) -> (bool, Generated) {
+    place_range(c, dim, seed, pos, blocks, biomes, columns, before, 0..usize::MAX, None)
+}
+
+/// A bit per cell of a cube (`local_index`).
+pub type CellBits = [u64; 64];
+
+/// chiacraft (G1, two-phase finishing): `place_before` over the features `range` only (indices in
+/// the dimension's order). With `track`, the cells they read or wrote are set in its bits, and its
+/// states count as in the cube already (what phase B may put: a later vein that could take one
+/// runs as it would with them there).
+#[allow(clippy::too_many_arguments)]
+pub fn place_range(
+    c: &Content,
+    dim: u32,
+    seed: u64,
+    pos: IVec3,
+    blocks: &mut [u32],
+    biomes: &mut [u16; 256],
+    columns: *const abi::TerrainColumn,
+    before: u32,
+    range: std::ops::Range<usize>,
+    track: Option<(&mut CellBits, &[u32])>,
+) -> (bool, Generated) {
     let def = &c.dims[dim as usize];
     let mut g = CubeGen::new(c, def, seed, pos, blocks);
+    let (touched, assumed) = match track {
+        Some((bits, states)) => (Some(bits), states),
+        None => (None, &[][..]),
+    };
+    if touched.is_some() {
+        g.touched = Some(std::array::from_fn(|_| std::cell::Cell::new(0)));
+    }
+    g.assumed = assumed;
     let mut t = std::time::Instant::now();
     let starts =
         (before == u32::MAX && def.features.iter().any(|f| f.grid().is_some())).then(|| column_starts(c, def, dim, seed, pos.x, pos.z));
@@ -1183,6 +1248,8 @@ pub fn place_before(
         .iter()
         .enumerate()
         .take_while(|(_, f)| f.stage < before)
+        .skip(range.start)
+        .take(range.end.saturating_sub(range.start))
     {
         if phase != Some(f.stage) {
             phase = Some(f.stage);
@@ -1245,7 +1312,57 @@ pub fn place_before(
         }
         feature_time(dim, fi, &mut t);
     }
+    if let (Some(out), Some(t)) = (touched, &g.touched) {
+        for (o, w) in out.iter_mut().zip(t) {
+            *o = w.get();
+        }
+    }
     (g.changed, g.generated)
+}
+
+/// chiacraft (G1, two-phase finishing): how many of dimension `dim`'s first features only ever
+/// touch buried cells, so a cube may be shown before them and get them later (phase B): ore veins
+/// placed per cube whose blocks and what they replace are never air or a liquid. Only while no
+/// later feature runs a mod's code over the whole cube (the cells it reads are not known). 0: none.
+pub fn buried_prefix(c: &Content, dim: u32) -> usize {
+    let def = &c.dims[dim as usize];
+    *def.buried.get_or_init(|| {
+        let open = |s: u32| s == AIR || c.states.get(s as usize).is_some_and(|i| i.liquid.is_some());
+        let opens: Vec<u32> = (0..c.states.len() as u32).filter(|&s| open(s)).collect();
+        let takes_open = |m: u32| opens.iter().any(|&s| c.matchers.has(m, s));
+        let buried = |f: &FeatureDef| {
+            matches!(f.spread, Spread::PerCube { .. })
+                && matches!(f.shape, Shape::Vein { .. })
+                && f.write.replaces.is_some_and(|r| !takes_open(r))
+                && !open(f.write.block)
+                && f.write
+                    .variants
+                    .iter()
+                    .all(|&(m, s)| !takes_open(m) && !open(s))
+        };
+        let n = def.features.iter().take_while(|f| buried(f)).count();
+        let n = if def.features[n..]
+            .iter()
+            .any(|f| matches!(f.spread, Spread::EveryCube(..)))
+        {
+            0
+        } else {
+            n
+        };
+        log::info!(target: "load", "two-phase finishing in {}: {n} buried features of {} put in later", def.name, def.features.len());
+        n
+    })
+}
+
+/// The states the first `n` features of dimension `dim` may put (phase B's, `buried_prefix`).
+pub fn puts_of(c: &Content, dim: u32, n: usize) -> Vec<u32> {
+    let mut v: Vec<u32> = c.dims[dim as usize].features[..n]
+        .iter()
+        .flat_map(|f| std::iter::once(f.write.block).chain(f.write.variants.iter().map(|v| v.1)))
+        .collect();
+    v.sort_unstable();
+    v.dedup();
+    v
 }
 
 /// Generation time by feature, in ns summed over the workers, per dimension (the first four):
