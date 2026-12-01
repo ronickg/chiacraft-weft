@@ -1021,6 +1021,31 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
         // before. Read as each column is unpacked. Off by default (Manager 12-01): at 20x the 0.5 s
         // frames show holes near the camera at other moments than dev's, not fewer.
         number("core:unpack_drop_first", ck::BOOL, 0.0, 0.0, 1.0, 0.0),
+        // chiacraft (near cubes, 12-01, no page): cube columns back from the GPU unpacked nearest the
+        // stretch the camera flies first (`terrain_gpu::UNPACKING`, as finishing's `FINISHING`); off:
+        // in the batch's order, as before. Under `core:cube_queue_near`, live. Off by default (nc31, 12-01:
+        // Ultra 20x p95 1241 -> 846 ms, but the 0.5 s frames moved the holes near the camera, not fewer).
+        number("core:unpack_near_first", ck::BOOL, 0.0, 0.0, 1.0, 0.0),
+        // chiacraft (near cubes, 12-01, no page): threads unpacking cube columns back from the GPU and
+        // working out their grid sites (`terrain_gpu::unpacking`); 4 as before. At view 32 and 20x the 4
+        // were all busy (nc34). Read once when the pool starts, so set at launch.
+        number("core:unpack_threads", ck::INT, 4.0, 1.0, 32.0, 1.0),
+        // chiacraft (near cubes X4, 12-01, no page): working out a cube column's grid sites, a terrain
+        // column not in a cache takes its CPU-made features' heights (base's land: rivers, lakes,
+        // mesas) from the cube jobs that already worked them out (`server::terrain::JobCustoms`);
+        // off: runs their code again. Read once.
+        number("core:site_customs", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
+        // chiacraft (near cubes, warm A): grid cells kept per grid feature (Weft: 4096); read at
+        // the first start worked out.
+        // chiacraft (near cubes B, 12-01, no page): a grid site (trees) reads its surface block from the
+        // terrain, one column, where nothing before its stage can change whether it fits
+        // (`features::site_surface`); off: from a snapshot cube made on the CPU, as Weft. Read once.
+        number("core:site_surface", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
+        // chiacraft (near cubes C, 12-01, no page): a cube column's mods' heights (the jobs' "custom"
+        // stage) run on the finish pool before any cube waiting to be finished (`terrain_gpu::
+        // spawn_custom`); off: in turn behind them, as before. Read once.
+        number("core:custom_first", ck::BOOL, 0.0, 0.0, 1.0, 0.0),
+        number("core:start_cells", ck::INT, 4096.0, 1024.0, 4194304.0, 1024.0),
         // chiacraft (sounds-freeze, 11-30): the game's music opened on the sound files' thread and
         // `name*` sound files listed from the asset index, not the disk (`audio::off_thread`); off:
         // both on the frame's thread as upstream (a 165-209 ms frame when a track started), live.
