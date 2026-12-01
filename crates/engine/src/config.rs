@@ -1051,7 +1051,7 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
         // heights carried in every cube and tile job; off: on the CPU, as before. With
         // `core:terrain_check` each cube column's heights are compared with the CPU's, which are
         // kept on any difference. Read once.
-        number("core:gpu_land", ck::BOOL, 0.0, 0.0, 1.0, 0.0),
+        number("core:gpu_land", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
         // chiacraft (gpu-land tiles, 12-01): the same for distant tiles (lod and far): each sample
         // reads its group's tables (`land::gpu::tables_groups`) instead of CPU-made heights. With
         // `core:terrain_check` the tiles carry the CPU's heights too, the GPU counts the samples
