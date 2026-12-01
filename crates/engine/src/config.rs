@@ -1002,8 +1002,9 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
         number("core:load_times", ck::BOOL, 0.0, 0.0, 1.0, 0.0),
         // chiacraft (near cubes G1, 11-30, no page): the client shows a cube it made before its buried
         // ore veins, which come later on low-priority threads (`client::phase_b`); off: all at once, as
-        // upstream. Read as each cube is finished.
-        number("core:finish_two_phase", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
+        // upstream. Read as each cube is finished. Off by default: on the 5090 it gained nothing (12-01:
+        // phase A is 0.1 ms, phase B meshes 15-18 % of its cubes again); kept for weaker CPUs.
+        number("core:finish_two_phase", ck::BOOL, 0.0, 0.0, 1.0, 0.0),
         number("core:allow_avatars", ck::BOOL, 1.0, 0.0, 1.0, 0.0).set(c::SCOPE, scope::WORLD),
         number("core:keep_inventory", ck::BOOL, 0.0, 0.0, 1.0, 0.0).set(c::SCOPE, scope::WORLD),
         rule("core:ship_thrust", ck::FLOAT, 7.0, 0.0, 64.0),
