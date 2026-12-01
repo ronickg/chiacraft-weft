@@ -121,7 +121,11 @@ fn lod_far(@builtin(local_invocation_index) t: u32) {
     }
     // chiacraft (gpu-land tiles, `core:terrain_check`): the word after the tile's (`far_lod`).
     if (land_differs) {
-        outp[FAR_LOD_SCRATCH + FAR_LOD_SAMPLES * 3u] = 1u;
+        let c = FAR_LOD_SCRATCH + FAR_LOD_SAMPLES * 3u;
+        outp[c] = 1u;
+        outp[c + 1u] = bitcast<u32>(land_diff.x);
+        outp[c + 2u] = bitcast<u32>(land_diff.y);
+        outp[c + 3u] = bitcast<u32>(land_diff.z);
     }
     if t == 0u {
         atomicStore(&far_solid_count, FAR_LOD_CELLS * FAR_LOD_CELLS);
@@ -392,6 +396,9 @@ fn column(bx: i32, bz: i32) -> Column {
 // chiacraft (gpu-land tiles, `core:terrain_check`): set by `column_at` when a GPU landform's
 // height differed from the CPU-made one the job carried (`params.land` 3).
 var<private> land_differs: bool = false;
+// chiacraft (gpu-land tiles, `core:terrain_check`): the last such column's point word (`ci`), the
+// GPU's height and the CPU's (written after the flag, so a log can name the sample).
+var<private> land_diff: vec3<i32> = vec3<i32>(0, 0, 0);
 
 // chiacraft: none of the job's words hold CPU-made heights (`column_at`).
 const NO_CUSTOM: u32 = 0xffffffffu;
@@ -429,7 +436,7 @@ fn column_at(bx: i32, bz: i32, base: u32, per: u32, ci: u32) -> Column {
                     ti += ci;
                 }
                 let t = jobs[ti];
-                if (t >= 0) {
+                if (t >= 0 && u32(t) < arrayLength(&jobs)) {
                     fh = gpu_landform(x, z, h, u32(t));
                 }
                 // chiacraft (gpu-land tiles, `core:terrain_check`): 3, its CPU-made height is
@@ -438,6 +445,7 @@ fn column_at(bx: i32, bz: i32, base: u32, per: u32, ci: u32) -> Column {
                     let cpu = jobs[base + u32(desc[f + 4u]) * per + ci];
                     if (cpu != fh) {
                         land_differs = true;
+                        land_diff = vec3<i32>(i32(ci), fh, cpu);
                     }
                     fh = cpu;
                 }
@@ -889,8 +897,17 @@ fn lod_job(tile: u32) -> u32 {
 
 // chiacraft (gpu-land tiles, `core:terrain_check`): the tile's check word, after every tile's
 // samples and scratch (`terrain_gpu` reads it back).
+// Four words a tile: the flag, then `land_diff` (`lod_differs`).
 fn lod_check(tile: u32) -> u32 {
-    return params.cubes * LOD_SAMPLES * (LOD_WORDS + LOD_SCRATCH_WORDS) + tile;
+    return params.cubes * LOD_SAMPLES * (LOD_WORDS + LOD_SCRATCH_WORDS) + tile * 4u;
+}
+
+fn lod_differs(tile: u32) {
+    let c = lod_check(tile);
+    outp[c] = 1u;
+    outp[c + 1u] = bitcast<u32>(land_diff.x);
+    outp[c + 2u] = bitcast<u32>(land_diff.y);
+    outp[c + 3u] = bitcast<u32>(land_diff.z);
 }
 
 fn lod_scratch(tile: u32, k: u32) -> u32 {
@@ -925,7 +942,7 @@ fn lod(@builtin(workgroup_id) wg: vec3<u32>, @builtin(local_invocation_index) la
         }
     }
     if (land_differs) {
-        outp[lod_check(tile)] = 1u;
+        lod_differs(tile);
     }
     workgroupBarrier();
     if any(id.xy >= vec2(LOD_SIDE)) { return; }
@@ -942,7 +959,7 @@ fn lod(@builtin(workgroup_id) wg: vec3<u32>, @builtin(local_invocation_index) la
     var open_floor = 0u;
     let c = column_at(bx, bz, job + 4u, LOD_CUSTOM_WORDS, k);
     if (land_differs) {
-        outp[lod_check(tile)] = 1u;
+        lod_differs(tile);
     }
     var y = c.height;
     let biome = c.biome;

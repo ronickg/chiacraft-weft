@@ -33,7 +33,7 @@ const BATCH: usize = 4096;
 const LOD_BATCH: usize = 64;
 /// chiacraft (gpu-land tiles): the same with base's land made on the GPU: each sample runs the
 /// whole landform there, so fewer a frame keep the frame's GPU time down.
-const LOD_LAND_BATCH: usize = 16;
+const LOD_LAND_BATCH: usize = 4;
 
 pub static GPU_CUBES: AtomicU64 = AtomicU64::new(0);
 pub static GPU_MISMATCHES: AtomicU64 = AtomicU64::new(0);
@@ -405,6 +405,28 @@ pub(in crate::client) fn count_tile_checks(kind: &str, differ: usize, n: usize) 
     }
 }
 
+/// chiacraft (gpu-land tiles, `core:terrain_check`): the sample a differing tile named
+/// (`terrain.wgsl` `land_diff`: its point word, the GPU's height, the CPU's; Q4) logged with
+/// where it lies, the first 40 of a run.
+pub(in crate::client) fn log_tile_diff(kind: &str, origin: glam::IVec2, level: u32, far: bool, [ci, gpu, cpu]: [i32; 3]) {
+    use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
+    static LOGGED: AtomicU32 = AtomicU32::new(0);
+    if LOGGED.fetch_add(1, Relaxed) >= 40 {
+        return;
+    }
+    let s = 1i32 << level;
+    let at = if far {
+        let side = layout::far_lod::SIDE as i32;
+        Some((origin.x + (ci % side - 1) * s, origin.y + (ci / side - 1) * s))
+    } else {
+        let (side, border) = (layout::lod::SIDE as i32, layout::lod::BORDER as i32);
+        (ci < side * side).then(|| (origin.x + (ci % side - border) * s + s / 2, origin.y + (ci / side - border) * s + s / 2))
+    };
+    log::warn!(
+        "terrain check: {kind} tile {origin} level {level}: point {ci} at {at:?} (blocks; None: a cave corner) GPU land {gpu} CPU {cpu} (Q4)"
+    );
+}
+
 /// chiacraft (gpu-land tiles): blocks a group of a tile's samples spans at most: one table each,
 /// so the sites the group shares are looked up once and the GPU scans few records. The GPU scans a
 /// group's records for each of its samples, so the work goes with the span squared: 128 made the
@@ -723,8 +745,15 @@ impl GpuTerrain {
             // chiacraft (gpu-land tiles): the tiles' check words (`lod_check`), counted.
             if s.lod_checked {
                 let at = n * (LOD_WORDS_PER_TILE + (layout::lod::SAMPLES * layout::lod::SCRATCH_WORDS) as usize);
-                let flags: &[u32] = bytemuck::cast_slice(&gpu.mapped(out)[at * 4..(at + n) * 4]);
-                count_tile_checks("lod", flags.iter().filter(|&&f| f != 0).count(), n);
+                let flags: &[i32] = bytemuck::cast_slice(&gpu.mapped(out)[at * 4..(at + n * 4) * 4]);
+                let mut differ = 0;
+                for (job, w) in s.lod_flight.iter().zip(flags.chunks_exact(4)) {
+                    if w[0] != 0 {
+                        differ += 1;
+                        log_tile_diff("lod", job.key.origin(), job.key.level, false, [w[1], w[2], w[3]]);
+                    }
+                }
+                count_tile_checks("lod", differ, n);
             }
             let words: &[u32] = bytemuck::cast_slice(&gpu.mapped(out)[..n * LOD_WORDS_PER_TILE * 4]);
             for (i, job) in s.lod_flight.drain(..).enumerate() {
@@ -801,11 +830,11 @@ impl GpuTerrain {
         // (`terrain.wgsl` `lod_check`), zeroed first.
         let checked = land == 3;
         let check_at = LOD_BATCH * (LOD_WORDS_PER_TILE + (lod::SAMPLES * lod::SCRATCH_WORDS) as usize);
-        let out_words = if checked { check_at + LOD_BATCH } else { LOD_BATCH * tile_words };
+        let out_words = if checked { check_at + LOD_BATCH * 4 } else { LOD_BATCH * tile_words };
         let out = sized(gpu, &mut s.lod_out, out_words * 4, usage::STORAGE | usage::READBACK, "terrain lod out");
         let flags = batch.len() * (LOD_WORDS_PER_TILE + (lod::SAMPLES * lod::SCRATCH_WORDS) as usize);
         if checked {
-            list.push(Cmd::FillBuffer { buffer: out, offset: flags as u64 * 4, size: batch.len() as u64 * 4, value: 0 });
+            list.push(Cmd::FillBuffer { buffer: out, offset: flags as u64 * 4, size: batch.len() as u64 * 16, value: 0 });
             list.push(Cmd::Barrier);
         }
         s.lod_checked = checked;
