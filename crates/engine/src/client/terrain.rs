@@ -145,6 +145,13 @@ const BACKLOG: usize = 8;
 /// the ground of every column in view has.
 const BAND: i32 = 2;
 
+/// chiacraft (near cubes, 11-30): `core:band_margin`, `BAND` (2) unless set: 0 puts a band's top
+/// at its highest ground, under trees and cliff lips, so `band_sky` guesses wrong often (a test
+/// of its correction, `check_band_sky`).
+fn band_margin() -> i32 {
+    crate::config::by_name("core:band_margin").map_or(BAND, |id| crate::config::get(id) as i32)
+}
+
 /// Cubes queued at most for the rest of the columns while the player moves, so that the ground
 /// of columns coming into view never waits long behind them.
 const REST_BACKLOG: usize = 8192;
@@ -161,7 +168,8 @@ fn band_of(def: &crate::content::DimensionDef, seed: u64, col: IVec2) -> Option<
         let h = def.column(seed, x + dx, z + dz)?.height;
         (lo, hi) = (lo.min(h), hi.max(h));
     }
-    Some(((lo >> 4) - BAND, (hi >> 4) + BAND))
+    let m = band_margin();
+    Some(((lo >> 4) - m, (hi >> 4) + m))
 }
 
 /// Threads for lighting what arrived: the background pool's queue is long with generation and
@@ -353,6 +361,34 @@ fn cube_hold() -> std::time::Duration {
         .map_or(std::time::Duration::from_millis(250), |id| std::time::Duration::from_millis(crate::config::get(id).max(0.0) as u64))
 }
 
+/// chiacraft (near cubes, 11-30): `core:band_sky` (on). A column's ground band comes before the
+/// cubes over it (`request`), so its top cube was lit with nothing above and no sky light: the
+/// whole band drew dark (navy under the pack past its shadow reach) until the rest of the column
+/// came. On, a run reaching the band's top in a column not asked whole yet is lit as under open
+/// sky, as `readiness_by` already takes what is above the band for sky. Off: dark until the cube
+/// above comes (the 11-29 behaviour).
+fn band_sky() -> bool {
+    crate::config::by_name("core:band_sky").is_none_or(|id| crate::config::get(id) != 0.0)
+}
+
+/// chiacraft (near cubes, 11-30): whether nothing but air lies in a cube's top layer. A band top
+/// with water (or anything) up to its top goes on above it: a lake deeper than the band's margin,
+/// its floor the band. `band_sky` lit such a floor as under open sky, and with the water cubes over
+/// it still to come the lit floor showed through as bright green tiles (nc13: Ultra 20x, the lake at
+/// 8.5 s); dark, as without `band_sky`, it looked like deep water. Not guessed there.
+fn top_layer_air(cube: &Cube) -> bool {
+    use crate::world::cube::{SIZE, index};
+    match cube.uniform_state() {
+        Some(s) => s == crate::content::AIR,
+        None => (0..SIZE).all(|z| (0..SIZE).all(|x| cube.get(index(x, SIZE - 1, z)) == crate::content::AIR)),
+    }
+}
+
+/// Band tops lit as under open sky (`band_sky`), and those whose cube above then came and did
+/// not let full sky through (the guess wrong: lit brighter than true), for the log.
+pub static BAND_SKY_GUESSED: AtomicU64 = AtomicU64::new(0);
+pub static BAND_SKY_WRONG: AtomicU64 = AtomicU64::new(0);
+
 pub fn cube_queue_near() -> bool {
     crate::config::by_name("core:cube_queue_near").is_none_or(|id| crate::config::get(id) != 0.0)
 }
@@ -428,6 +464,9 @@ struct Terrain {
     /// and when that last looked.
     held_since: FxHashMap<IVec3, std::time::Instant>,
     released_at: std::time::Instant,
+    /// chiacraft (near cubes): band tops lit as under open sky (`band_sky`) whose cube above has
+    /// not come yet; checked when it does (`check_band_sky`).
+    guessed: FxHashSet<IVec3>,
     /// What the fill wants, farthest first, and when it was gathered.
     wanted: Vec<IVec3>,
     wanted_at: Option<std::time::Instant>,
@@ -476,6 +515,7 @@ impl Terrain {
             held: FxHashSet::default(),
             held_since: FxHashMap::default(),
             released_at: std::time::Instant::now(),
+            guessed: FxHashSet::default(),
             wanted: Vec::new(),
             wanted_at: None,
             vis_on: false,
@@ -581,8 +621,10 @@ impl Terrain {
                 } else {
                     self.held.insert(pos);
                 }
+                let relit = self.check_band_sky(pos);
                 // Its light is the server's; light from cubes made here joins it.
-                let changed = self.light_sent(pos);
+                let mut changed = self.light_sent(pos);
+                changed.extend(relit);
                 self.arrived(pos);
                 self.emit_all(changed);
             }
@@ -732,6 +774,8 @@ impl Terrain {
             }
         }
         self.saved.retain(|&p| keep.column(p));
+        let cubes = &self.cubes;
+        self.guessed.retain(|p| cubes.contains_key(p));
         for (v, x) in CUBE_VIEW.iter().zip([center.x, center.z, radius]) {
             v.store(x, Ordering::Relaxed);
         }
@@ -1018,6 +1062,7 @@ impl Terrain {
                 !self.waiting.contains_key(&above) && !self.generating.contains(&above)
             })
             .collect();
+        let band_sky = band_sky();
         let mut runs = Vec::new();
         for top in tops {
             let mut run = Vec::new();
@@ -1028,9 +1073,26 @@ impl Terrain {
                 }
                 p -= IVec3::Y;
             }
-            if !run.is_empty() {
-                runs.push(run);
+            if run.is_empty() {
+                continue;
             }
+            // Open sky from here up (`light_run`): the view's top, or with `band_sky` the ground
+            // band's top while the column is not asked whole (what is above it comes later).
+            let top = run[0].0;
+            let col = IVec2::new(top.x, top.z);
+            let mut hi = self.hi;
+            if band_sky
+                && !self.done.contains(&col)
+                && let Some(&(_, band_hi)) = self.bands.get(&col)
+                && (top.y < band_hi || top_layer_air(&run[0].1))
+            {
+                hi = hi.min(band_hi);
+            }
+            if top.y >= hi && top.y < self.hi && !self.cubes.contains_key(&(top + IVec3::Y)) {
+                self.guessed.insert(top);
+                BAND_SKY_GUESSED.fetch_add(1, Ordering::Relaxed);
+            }
+            runs.push((run, hi));
         }
         if runs.is_empty() {
             return;
@@ -1038,20 +1100,22 @@ impl Terrain {
         use rayon::prelude::*;
         let c: &'static Content = content();
         let def = &c.dims[self.dim as usize];
-        let (cubes, hi) = (&self.cubes, self.hi);
+        let cubes = &self.cubes;
         let mut t = std::time::Instant::now();
         let n = runs.len();
         let lit: Vec<Vec<(IVec3, Cube)>> = pool().install(|| {
             runs.into_par_iter()
-                .map(|run| crate::diag::pool_work(0, || light_run(c, def, cubes, hi, run)))
+                .map(|(run, hi)| crate::diag::pool_work(0, || light_run(c, def, cubes, hi, run)))
                 .collect()
         });
         crate::diag::pool_call(0, n, t);
         crate::diag::terrain_part(2, &mut t);
         let mut new = Vec::new();
+        let mut relit = FxHashSet::default();
         for (p, cube) in lit.into_iter().flatten() {
             self.cubes.insert(p, Arc::new(cube));
             self.held.insert(p);
+            relit.extend(self.check_band_sky(p));
             new.push(p);
         }
         crate::diag::terrain_part(2, &mut t);
@@ -1102,7 +1166,12 @@ impl Terrain {
         };
         crate::diag::pool_call(2, new.len(), t);
         crate::diag::terrain_part(11, &mut t);
-        let mut look: FxHashSet<IVec3> = new.into_iter().chain(around).chain(changed).collect();
+        let mut look: FxHashSet<IVec3> = new
+            .into_iter()
+            .chain(around)
+            .chain(changed)
+            .chain(relit)
+            .collect();
         look.retain(|p| self.cubes.contains_key(p));
         crate::diag::terrain_part(12, &mut t);
         let this = &*self;
@@ -1123,6 +1192,33 @@ impl Terrain {
             }
         }
         crate::diag::terrain_part(13, &mut t);
+    }
+
+    /// chiacraft (near cubes): a cube just put in over a band top lit as under open sky
+    /// (`band_sky`): the guess was right if it lets full sky through. If not (an overhang, a
+    /// canopy, a cliff's lip over the band), the sky that came in at the top is taken back and lit
+    /// again from what is there (`Lighter::sky_above_came`); the cubes whose light changed, to be
+    /// sent again (meshed again on the client).
+    fn check_band_sky(&mut self, pos: IVec3) -> FxHashSet<IVec3> {
+        let below = pos - IVec3::Y;
+        if self.guessed.is_empty() || !self.guessed.remove(&below) {
+            return FxHashSet::default();
+        }
+        if light::sky_below(self.cubes.get(&pos).map(|c| &**c), false) == SkyBelow::Full || !self.cubes.contains_key(&below) {
+            return FxHashSet::default();
+        }
+        let n = BAND_SKY_WRONG.fetch_add(1, Ordering::Relaxed) + 1;
+        if n <= 20 || n.is_multiple_of(100) {
+            log::info!(
+                "band sky guessed wrong under {pos} ({n} of {} guessed so far): lit again",
+                BAND_SKY_GUESSED.load(Ordering::Relaxed)
+            );
+        }
+        let c: &Content = content();
+        let mut map = Map(&mut self.cubes);
+        let mut lighter = Lighter::new(&mut map, c, c.dims[self.dim as usize].sky_light);
+        lighter.sky_above_came(below);
+        std::mem::take(&mut lighter.changed)
     }
 
     /// Joins the light of a cube the server sent (complete already) with its neighbors; the
