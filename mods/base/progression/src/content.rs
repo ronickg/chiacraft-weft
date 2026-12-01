@@ -578,6 +578,14 @@ pub const RULES: &[Rule] = &[
     r(&["base:polished_obsidian"], 3, Tech, Building, Made),
     r(&["base:bronze_lantern"], 1, Tech, Light, Made),
     n(
+        &["base:pom_test"],
+        1,
+        Tech,
+        Building,
+        Not,
+        "a test block for parallax occlusion (material-maps, 11-27; `showcase.rs`), removable",
+    ),
+    n(
         &["base:verdigris_copper"],
         1,
         Tech,
