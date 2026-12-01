@@ -9,7 +9,7 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
-use glam::IVec3;
+use glam::{IVec2, IVec3};
 use rustc_hash::FxHashMap;
 
 /// A near cube's stages, in the order it passes them.
@@ -149,6 +149,15 @@ pub static ORDER_N_CUSTOM_US: AtomicU64 = AtomicU64::new(0);
 pub static ORDER_P_CUSTOM_US: AtomicU64 = AtomicU64::new(0);
 pub static ORDER_MOSTLY_ASKED: AtomicU64 = AtomicU64::new(0);
 pub static ORDER_MOSTLY_SLOWER: AtomicU64 = AtomicU64::new(0);
+/// chiacraft (G0b): of the cubes whose last neighbour was mostly asked later, where: the cube within
+/// a cube of the view's edge (its neighbour may have come into view only then), the neighbour in
+/// another column, in the same column (above or below), and the ms it was asked later for each.
+pub static ORDER_EDGE: AtomicU64 = AtomicU64::new(0);
+pub static ORDER_EDGE_US: AtomicU64 = AtomicU64::new(0);
+pub static ORDER_OTHER_COL: AtomicU64 = AtomicU64::new(0);
+pub static ORDER_OTHER_COL_US: AtomicU64 = AtomicU64::new(0);
+pub static ORDER_SAME_COL: AtomicU64 = AtomicU64::new(0);
+pub static ORDER_SAME_COL_US: AtomicU64 = AtomicU64::new(0);
 /// chiacraft (M0): the meshing order sorted again (`ClientWorld::schedule_meshing`): times, the
 /// ready cubes sorted (summed), and the time.
 pub static SORTS: AtomicU64 = AtomicU64::new(0);
@@ -243,11 +252,13 @@ pub fn ready(pos: IVec3, around: &[IVec3]) {
             return;
         }
         let (mut last, mut unknown) = (None::<[u32; STAGES]>, false);
+        let mut last_at = pos;
         for n in around {
             match s.cubes.get(n) {
                 Some(r) if r[Stage::Taken as usize] != 0 => {
                     if last.is_none_or(|l| r[Stage::Taken as usize] > l[Stage::Taken as usize]) {
                         last = Some(*r);
+                        last_at = *n;
                     }
                 }
                 // Shown already (its record closed): it came before.
@@ -297,6 +308,18 @@ pub fn ready(pos: IVec3, around: &[IVec3]) {
             ORDER_P_CUSTOM_US.fetch_add(custom(&me, p_asked), Ordering::Relaxed);
             if later > n_make.saturating_sub(p_make) {
                 ORDER_MOSTLY_ASKED.fetch_add(1, Ordering::Relaxed);
+                // G0b: where the neighbour asked later was.
+                let (center, radius) = super::terrain::cube_view();
+                let d = (IVec2::new(pos.x, pos.z) - center).as_vec2().length();
+                let (n_, us_) = if radius > 0 && d >= radius as f32 - 1.0 {
+                    (&ORDER_EDGE, &ORDER_EDGE_US)
+                } else if last_at.x != pos.x || last_at.z != pos.z {
+                    (&ORDER_OTHER_COL, &ORDER_OTHER_COL_US)
+                } else {
+                    (&ORDER_SAME_COL, &ORDER_SAME_COL_US)
+                };
+                n_.fetch_add(1, Ordering::Relaxed);
+                us_.fetch_add(later, Ordering::Relaxed);
             } else {
                 ORDER_MOSTLY_SLOWER.fetch_add(1, Ordering::Relaxed);
             }
@@ -528,12 +551,18 @@ pub fn tick() {
         &ORDER_P_CUSTOM_US,
         &ORDER_MOSTLY_ASKED,
         &ORDER_MOSTLY_SLOWER,
+        &ORDER_EDGE,
+        &ORDER_EDGE_US,
+        &ORDER_OTHER_COL,
+        &ORDER_OTHER_COL_US,
+        &ORDER_SAME_COL,
+        &ORDER_SAME_COL_US,
     ]
     .map(take);
     let order = if on[0] > 0 {
         let per = |us: u64| us as f64 / 1000.0 / on[0] as f64;
         format!(
-            "; still being made: {} cubes, their last neighbour asked {:.1} ms after them ({} asked before them), made in {:.1} ms (custom {:.1}) against their own {:.1} ms (custom {:.1}); {} mostly asked later, {} mostly made slower",
+            "; still being made: {} cubes, their last neighbour asked {:.1} ms after them ({} asked before them), made in {:.1} ms (custom {:.1}) against their own {:.1} ms (custom {:.1}); {} mostly asked later, {} mostly made slower; asked later: at the view's edge {} ({:.1} ms), in another column {} ({:.1} ms), in the same column {} ({:.1} ms)",
             on[0],
             per(on[1]),
             on[2],
@@ -542,7 +571,13 @@ pub fn tick() {
             per(on[4]),
             per(on[6]),
             on[7],
-            on[8]
+            on[8],
+            on[9],
+            on[10] as f64 / 1000.0 / on[9].max(1) as f64,
+            on[11],
+            on[12] as f64 / 1000.0 / on[11].max(1) as f64,
+            on[13],
+            on[14] as f64 / 1000.0 / on[13].max(1) as f64
         )
     } else {
         String::new()
