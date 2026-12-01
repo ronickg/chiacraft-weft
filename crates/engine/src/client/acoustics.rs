@@ -193,6 +193,7 @@ impl Soundscape {
                     .push(Emission { play, received: now, age_at_receipt: 0.0 });
             }
         }
+        let _s = crate::diag::span("sounds/play/streams");
         audio.update_streams(listener, |source| {
             let reach = crate::audio::STREAM_REACH;
             if source.distance_squared(listener) >= reach * reach {
