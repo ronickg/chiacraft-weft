@@ -492,6 +492,15 @@ impl ClientWorld {
                     .send(MeshResult { pos: p, version, mesh: Mesh::default() });
                 return;
             }
+            // chiacraft (mesh wait M0, `core:load_times`): what it waited on, once it is meshable.
+            if super::cube_times::on() && !self.ready.contains(&p) {
+                let skip = self.cubes.get(&p).map_or(0, |s| s.hidden | s.sky);
+                let around: Vec<IVec3> = (0..27)
+                    .filter(|&i| i != 13 && skip & (1 << i) == 0)
+                    .map(|i| p + crate::world::cube::around(i))
+                    .collect();
+                super::cube_times::ready(p, &around);
+            }
             self.ready.insert(p);
         } else {
             self.ready.remove(&p);
@@ -1153,6 +1162,8 @@ impl ClientWorld {
         }
         let moved = (center - self.order_center).abs().max_element() > 1;
         if moved || self.order.is_empty() || self.ready.len() > self.order_size + self.order_size / 4 + 64 {
+            // chiacraft (M0, `core:load_times`): how often the order is sorted again, over how many.
+            let _sorting = super::cube_times::on().then(|| SortTimer(std::time::Instant::now(), self.ready.len()));
             self.order.clear();
             self.order.extend(self.ready.iter().copied());
             self.order
@@ -1520,5 +1531,17 @@ mod tests {
                 }
             }
         }
+    }
+}
+
+/// chiacraft (mesh wait M0): counts a sort of the meshing order and its time when dropped.
+struct SortTimer(std::time::Instant, usize);
+
+impl Drop for SortTimer {
+    fn drop(&mut self) {
+        use std::sync::atomic::Ordering::Relaxed;
+        super::cube_times::SORTS.fetch_add(1, Relaxed);
+        super::cube_times::SORT_READY.fetch_add(self.1 as u64, Relaxed);
+        super::cube_times::SORT_NS.fetch_add(self.0.elapsed().as_nanos() as u64, Relaxed);
     }
 }

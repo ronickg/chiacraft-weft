@@ -39,18 +39,23 @@ pub enum Stage {
     Handed,
     /// chiacraft (terrain thread T0): taken into the client world (`ClientWorld::insert`).
     Taken,
+    /// chiacraft (mesh wait M0): meshable, all 26 around it in the client world or not waited for
+    /// (`ClientWorld::set_ready`).
+    Ready,
     /// A meshing task took it.
     MeshStart,
     /// Its mesh made.
     Meshed,
 }
 
-const STAGES: usize = 14;
+const STAGES: usize = 15;
 
 /// The intervals logged: name, from, to.
 /// chiacraft (T0): "mesh queue" split in two, "to client" (the batch's way to the client world, its
 /// frame budget included) and "to mesh" (ready, waiting for a meshing task).
-const INTERVALS: [(&str, Stage, Stage); 14] = [
+/// chiacraft (M0): "to mesh" split again, "to ready" (waiting for the cubes around it) and "ready to
+/// mesh" (waiting for the scheduler and a meshing task).
+const INTERVALS: [(&str, Stage, Stage); 16] = [
     ("custom", Stage::Asked, Stage::Custom),
     ("gpu queue", Stage::Custom, Stage::Dispatched),
     ("gpu", Stage::Dispatched, Stage::ReadBack),
@@ -64,6 +69,8 @@ const INTERVALS: [(&str, Stage, Stage); 14] = [
     ("mesh queue", Stage::Handed, Stage::MeshStart),
     ("to client", Stage::Handed, Stage::Taken),
     ("to mesh", Stage::Taken, Stage::MeshStart),
+    ("to ready", Stage::Taken, Stage::Ready),
+    ("ready to mesh", Stage::Ready, Stage::MeshStart),
     ("mesh", Stage::MeshStart, Stage::Meshed),
 ];
 
@@ -116,6 +123,25 @@ pub static BANDS_WAITED: AtomicU64 = AtomicU64::new(0);
 pub static BANDS_WAIT_NS: AtomicU64 = AtomicU64::new(0);
 pub static BAND_FROM: [AtomicU64; 4] = [const { AtomicU64::new(0) }; 4];
 
+/// chiacraft (mesh wait M0): of the cubes that became meshable later than they came, the cube
+/// around each that came last, and how long after it the waiting one had come it was still being
+/// made (not lit on the terrain thread yet), held there (lit, waiting for its own neighbours: the
+/// second ring) and on its way to the client (µs, summed); how many waited mostly on each; how many
+/// waited on none (their last one came first), and how many could not be told (no record).
+pub static READY_WAITED: AtomicU64 = AtomicU64::new(0);
+pub static READY_GEN_US: AtomicU64 = AtomicU64::new(0);
+pub static READY_HELD_US: AtomicU64 = AtomicU64::new(0);
+pub static READY_CLIENT_US: AtomicU64 = AtomicU64::new(0);
+pub static READY_MOSTLY_GEN: AtomicU64 = AtomicU64::new(0);
+pub static READY_MOSTLY_HELD: AtomicU64 = AtomicU64::new(0);
+pub static READY_NONE: AtomicU64 = AtomicU64::new(0);
+pub static READY_UNKNOWN: AtomicU64 = AtomicU64::new(0);
+/// chiacraft (M0): the meshing order sorted again (`ClientWorld::schedule_meshing`): times, the
+/// ready cubes sorted (summed), and the time.
+pub static SORTS: AtomicU64 = AtomicU64::new(0);
+pub static SORT_READY: AtomicU64 = AtomicU64::new(0);
+pub static SORT_NS: AtomicU64 = AtomicU64::new(0);
+
 static ON: AtomicBool = AtomicBool::new(false);
 
 struct State {
@@ -167,6 +193,63 @@ pub fn stamp_all(pos: impl IntoIterator<Item = IVec3>, stage: Stage) {
             if let Some(t) = s.cubes.get_mut(&p) {
                 t[stage as usize] = now;
             }
+        }
+    });
+}
+
+/// chiacraft (M0): `pos` is meshable now (stamped `Ready`); `around`, the cubes round it it waited
+/// for. The one of them taken last tells what `pos` waited on (`READY_*`).
+pub fn ready(pos: IVec3, around: &[IVec3]) {
+    if !on() {
+        return;
+    }
+    with(|s| {
+        let now = us(s);
+        let taken = {
+            let Some(t) = s.cubes.get_mut(&pos) else { return };
+            t[Stage::Ready as usize] = now;
+            t[Stage::Taken as usize]
+        };
+        if taken == 0 {
+            return;
+        }
+        let (mut last, mut unknown) = (None::<[u32; STAGES]>, false);
+        for n in around {
+            match s.cubes.get(n) {
+                Some(r) if r[Stage::Taken as usize] != 0 => {
+                    if last.is_none_or(|l| r[Stage::Taken as usize] > l[Stage::Taken as usize]) {
+                        last = Some(*r);
+                    }
+                }
+                // Shown already (its record closed): it came before.
+                None => {}
+                Some(_) => unknown = true,
+            }
+        }
+        let Some(n) = last.filter(|n| n[Stage::Taken as usize] > taken) else {
+            if unknown {
+                READY_UNKNOWN.fetch_add(1, Ordering::Relaxed);
+            } else {
+                READY_NONE.fetch_add(1, Ordering::Relaxed);
+            }
+            return;
+        };
+        let (lit, handed, n_taken) = (n[Stage::Lit as usize], n[Stage::Handed as usize], n[Stage::Taken as usize]);
+        if lit == 0 || handed < lit || n_taken < handed {
+            READY_UNKNOWN.fetch_add(1, Ordering::Relaxed);
+            return;
+        }
+        let made = lit.saturating_sub(taken) as u64;
+        let held = handed.saturating_sub(lit.max(taken)) as u64;
+        let client = n_taken.saturating_sub(handed.max(taken)) as u64;
+        READY_WAITED.fetch_add(1, Ordering::Relaxed);
+        READY_GEN_US.fetch_add(made, Ordering::Relaxed);
+        READY_HELD_US.fetch_add(held, Ordering::Relaxed);
+        READY_CLIENT_US.fetch_add(client, Ordering::Relaxed);
+        if made > held {
+            READY_MOSTLY_GEN.fetch_add(1, Ordering::Relaxed);
+        } else {
+            READY_MOSTLY_HELD.fetch_add(1, Ordering::Relaxed);
         }
     });
 }
@@ -375,9 +458,26 @@ pub fn tick() {
     } else {
         String::new()
     };
+    let (rw, rg, rh, rc) = (take(&READY_WAITED), take(&READY_GEN_US), take(&READY_HELD_US), take(&READY_CLIENT_US));
+    let (rmg, rmh, rn, ru) = (take(&READY_MOSTLY_GEN), take(&READY_MOSTLY_HELD), take(&READY_NONE), take(&READY_UNKNOWN));
+    let (so, sr, sns) = (take(&SORTS), take(&SORT_READY), take(&SORT_NS));
+    let wait = if rw + rn + ru + so > 0 {
+        let per = |us: u64| us as f64 / 1000.0 / rw.max(1) as f64;
+        format!(
+            "; to ready: {rw} waited on a cube around them, after them its last one still being made {:.1} ms, held for its own {:.1} ms, on its way {:.1} ms on average ({rmg} mostly made, {rmh} mostly held), {rn} waited on none, {ru} not told; mesh order sorted {:.1} times a second ({:.0} ready on average, {:.1} ms a second)",
+            per(rg),
+            per(rh),
+            per(rc),
+            so as f64 / secs,
+            sr as f64 / so.max(1) as f64,
+            sns as f64 / 1e6 / secs
+        )
+    } else {
+        String::new()
+    };
     log::info!(
         target: "load",
-        "load times per {secs:.1} s (ms p50/p95/max): {}; {open} open; pools busy: {}{phase_b}{unpack}{client}{bands}",
+        "load times per {secs:.1} s (ms p50/p95/max): {}; {open} open; pools busy: {}{phase_b}{unpack}{client}{bands}{wait}",
         if parts.is_empty() { "none shown".to_string() } else { parts.join(", ") },
         pools.join(", ")
     );
