@@ -702,18 +702,21 @@ impl Terrain {
         let v = self.field_values(seed, fx, fz);
         let f = self.fields(seed);
         let mut h = self.base;
+        // chiacraft (12-01, debug): inside a counted `warm`, the CPU-made features' time apart.
+        let counting = crate::features::warm_stats::COUNTING.with(|k| k.get());
         for feat in &self.features {
             let w = feat
                 .mask
                 .as_ref()
                 .map_or(ONE, |m| m.eval(&v, seed, fx, fz).min(ONE));
             if w > 0 {
-                h = h.wrapping_add(
-                    (w * feat
-                        .height_with(&v, &f, fx, fz)
-                        .clamp(-HEIGHT_LIMIT, HEIGHT_LIMIT))
-                        >> 12,
-                );
+                let t = (counting && feat.custom.is_some()).then(std::time::Instant::now);
+                let fh = feat.height_with(&v, &f, fx, fz);
+                if let Some(t) = t {
+                    crate::features::warm_stats::COLUMN_CUSTOM_NS
+                        .fetch_add(t.elapsed().as_nanos() as u64, std::sync::atomic::Ordering::Relaxed);
+                }
+                h = h.wrapping_add((w * fh.clamp(-HEIGHT_LIMIT, HEIGHT_LIMIT)) >> 12);
             }
         }
         let height = h >> 4;
@@ -729,20 +732,40 @@ impl Terrain {
     /// single lookup should not cost a whole cube column).
     pub fn column(&self, seed: u64, x: i32, z: i32) -> TerrainColumn {
         let i = ((z & 15) * 16 + (x & 15)) as usize;
+        // chiacraft (12-01, debug, `core:load_times`): inside a counted `warm`, where each column
+        // asked came from (`warm_stats::COLUMN_FROM`: the GPU's, the cache, worked out here).
+        let counting = crate::features::warm_stats::COUNTING.with(|k| k.get());
         if let Some(c) = self.given.peek(seed, x >> 4, z >> 4) {
+            if counting {
+                crate::features::warm_stats::column_from(0, None);
+            }
             return c[i];
         }
-        match self.cache.peek(seed, x >> 4, z >> 4) {
-            Some(c) => c.cols[i],
-            // chiacraft: a feature generating a cube asks the columns round it, many times each
-            // (base's decorations: its four neighbours per surface column, a cave mouth's ring);
-            // a cube the GPU made never filled the cache, so each ask worked a column out again
-            // (lod-ab, 11-27: most of 480 s on workers loading fly_load's view). There the whole
-            // cube column is worked out once and kept. The same `compute` per column.
-            None if crate::generation::generating() && !ONE_COLUMN.get() => {
-                self.columns(seed, x >> 4, z >> 4).cols[((z & 15) * 16 + (x & 15)) as usize]
+        if let Some(c) = self.cache.peek(seed, x >> 4, z >> 4) {
+            if counting {
+                crate::features::warm_stats::column_from(1, None);
             }
-            None => self.compute(seed, x, z).0,
+            return c.cols[i];
+        }
+        let t = counting.then(std::time::Instant::now);
+        let col = self.column_worked_out(seed, x, z, i);
+        if let Some(t) = t {
+            crate::features::warm_stats::column_from(2, Some(t));
+        }
+        col
+    }
+
+    /// Column (`x`, `z`), not in a cache.
+    fn column_worked_out(&self, seed: u64, x: i32, z: i32, i: usize) -> TerrainColumn {
+        // chiacraft: a feature generating a cube asks the columns round it, many times each
+        // (base's decorations: its four neighbours per surface column, a cave mouth's ring);
+        // a cube the GPU made never filled the cache, so each ask worked a column out again
+        // (lod-ab, 11-27: most of 480 s on workers loading fly_load's view). There the whole
+        // cube column is worked out once and kept. The same `compute` per column.
+        if crate::generation::generating() && !ONE_COLUMN.get() {
+            self.columns(seed, x >> 4, z >> 4).cols[i]
+        } else {
+            self.compute(seed, x, z).0
         }
     }
 

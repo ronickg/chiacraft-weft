@@ -177,7 +177,7 @@ pub fn run_generator(
     if let Some((owner, cb)) = def.generator {
         let mut snapshot = Snapshot::new(c, dim, seed, 0);
         snapshot.terrain_only = true;
-        let ctx = ReadCtx { snapshot, local: Some((pos, blocks.as_ptr())), plan: None };
+        let ctx = ReadCtx { snapshot, local: Some((pos, blocks.as_ptr())), plan: None, touched: std::ptr::null() };
         let mut args = abi::GenArgs {
             source: snapshot.source(&ctx),
             written: std::ptr::null_mut(),
@@ -198,6 +198,9 @@ pub struct ReadCtx<'a> {
     pub snapshot: Snapshot<'a>,
     pub local: Option<(IVec3, *const u32)>,
     pub plan: Option<*const Start>,
+    /// chiacraft (G1, two-phase finishing): when not null, a bit per cell of the `local` cube
+    /// (`local_index`, 64 words) set for every cell of it read.
+    pub touched: *const std::cell::Cell<u64>,
 }
 impl ReadCtx<'_> {
     pub fn surface_block(&self, x: i32, z: i32) -> u32 {
@@ -216,7 +219,12 @@ impl ReadCtx<'_> {
         if let Some((cube, blocks)) = self.local {
             let local = p - cube * 16;
             if local.cmpge(IVec3::ZERO).all() && local.cmplt(IVec3::splat(16)).all() {
-                return unsafe { *blocks.add(local_index(local)) };
+                let i = local_index(local);
+                if !self.touched.is_null() {
+                    let w = unsafe { &*self.touched.add(i / 64) };
+                    w.set(w.get() | 1 << (i % 64));
+                }
+                return unsafe { *blocks.add(i) };
             }
         }
         let mut point = Point { pos: p, state: self.snapshot.read(p) };

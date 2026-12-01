@@ -322,6 +322,7 @@ impl ClientWorld {
                 }
             }
             Out::Unload(pos) => self.remove(pos),
+            Out::Swap(pos, cells) => self.swap(pos, &cells),
             Out::Range { lo, hi } => self.set_range(lo, hi),
         }
         if self.bounded {
@@ -352,6 +353,7 @@ impl ClientWorld {
     pub fn mark_shown(&mut self, pos: IVec3) {
         if let Some(s) = self.cubes.get_mut(&pos).filter(|s| !s.shown) {
             s.shown = true;
+            super::cube_times::shown(pos);
             self.changed_columns.insert(IVec2::new(pos.x, pos.z));
         }
     }
@@ -792,6 +794,60 @@ impl ClientWorld {
         self.relight_at(p, Some(was));
     }
 
+    /// chiacraft (G1): phase B's cells for the cube at `pos` (`phase_b`), where it still holds what it
+    /// held. The light is the same (`phase_b` sends anything else whole). Meshed again only when a
+    /// changed cell or one of the 26 round it isn't opaque, or is in a cube not here (a face toward
+    /// it may be drawn for now): an ore inside the rock changes nothing seen.
+    pub fn swap(&mut self, pos: IVec3, cells: &[super::phase_b::SwapCell]) {
+        let c = content();
+        let Some(slot) = self.cubes.get_mut(&pos) else { return };
+        let mut set = Vec::new();
+        for &(i, was, now) in cells {
+            if slot.cube.get(i as usize) == was {
+                set.push((i, was, now));
+            }
+        }
+        if set.is_empty() {
+            return;
+        }
+        let cube = Arc::make_mut(&mut slot.cube);
+        for &(i, _, now) in &set {
+            cube.set(i as usize, now);
+        }
+        let opaque = |s: u32| s != u32::MAX && c.tight[s as usize].flags & weft_abi::block_flags::OPAQUE != 0;
+        // A neighbor not here yet draws this cube again when it comes (`insert` touches all round
+        // it), with the swap in: it needs no mesh now.
+        let hides = |s: u32| s == u32::MAX || opaque(s);
+        let shows: Vec<IVec3> = set
+            .iter()
+            .map(|&(i, ..)| pos * 16 + crate::world::cube::offset(i as usize))
+            .zip(&set)
+            .filter(|&(p, &(_, was, now))| {
+                !opaque(was)
+                    || !opaque(now)
+                    || (0..27)
+                        .filter(|&k| k != 13)
+                        .any(|k| !hides(self.block(p + crate::world::cube::around(k))))
+            })
+            .map(|(p, _)| p)
+            .collect();
+        if shows.is_empty() {
+            return;
+        }
+        super::cube_times::PHASE_B_REMESHED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        self.next_rev += 1;
+        if let Some(slot) = self.cubes.get_mut(&pos) {
+            (slot.rev, slot.stamp) = (self.next_rev, self.next_rev);
+        }
+        if let Some(b) = &mut self.open {
+            b.update = true;
+        }
+        for p in shows {
+            let l = p & 15;
+            self.touch(pos, around_mask(l.x, l.y, l.z));
+        }
+    }
+
     /// Cubes whose light the client changed, to draw again.
     pub(super) fn relit(&mut self, changed: Vec<IVec3>) {
         for n in changed {
@@ -1144,20 +1200,25 @@ impl ClientWorld {
             let filler = self.filler;
             let ctm = super::ctm::current();
             let pool = if urgent { crate::meshing_urgent() } else { crate::meshing() };
+            let busy = if urgent { super::cube_times::MESH_URGENT } else { super::cube_times::MESH };
             pool.spawn(move || {
-                let t = std::time::Instant::now();
-                // Faces belong to the blocks they are on: air has none, whatever is around it.
-                let empty = around[13]
-                    .as_ref()
-                    .is_some_and(|c| c.uniform_state() == Some(crate::content::AIR));
-                let mesh = if empty {
-                    mesher::Mesh::default()
-                } else {
-                    mesher::build(content(), &neighborhood(&around, hidden, filler, pos, &glow), &ctm)
-                };
-                crate::diag::MESHED.add(1);
-                crate::diag::MESH_NS.add(t.elapsed().as_nanos() as u64);
-                let _ = tx.send(MeshResult { pos, version, mesh });
+                super::cube_times::busy(busy, || {
+                    super::cube_times::stamp(pos, super::cube_times::Stage::MeshStart);
+                    let t = std::time::Instant::now();
+                    // Faces belong to the blocks they are on: air has none, whatever is around it.
+                    let empty = around[13]
+                        .as_ref()
+                        .is_some_and(|c| c.uniform_state() == Some(crate::content::AIR));
+                    let mesh = if empty {
+                        mesher::Mesh::default()
+                    } else {
+                        mesher::build(content(), &neighborhood(&around, hidden, filler, pos, &glow), &ctm)
+                    };
+                    crate::diag::MESHED.add(1);
+                    crate::diag::MESH_NS.add(t.elapsed().as_nanos() as u64);
+                    super::cube_times::stamp(pos, super::cube_times::Stage::Meshed);
+                    let _ = tx.send(MeshResult { pos, version, mesh });
+                })
             });
         }
     }
