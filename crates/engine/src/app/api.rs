@@ -226,6 +226,40 @@ impl Running {
         (loaded, idle)
     }
 
+    /// chiacraft: a joined world that is still not loaded (`load_state`, what scripts' `loaded`
+    /// waits on) after 20 s says why every 10 s: CI's testkit timed out on `world loaded` with
+    /// the world in view (11-30).
+    pub(super) fn log_slow_load(&self) {
+        use std::sync::Mutex;
+        static SINCE: Mutex<Option<(Instant, Instant)>> = Mutex::new(None);
+        let Some(g) = self.game.as_ref().filter(|g| g.client.joined) else {
+            *SINCE.lock().unwrap() = None;
+            return;
+        };
+        if self.load_state().0 {
+            *SINCE.lock().unwrap() = None;
+            return;
+        }
+        let now = Instant::now();
+        let mut since = SINCE.lock().unwrap();
+        let (start, last) = since.get_or_insert((now, now));
+        if now - *start < Duration::from_secs(20) || now - *last < Duration::from_secs(10) {
+            return;
+        }
+        *last = now;
+        let (waiting, meshing, some) = g.client.world.mesh_backlog();
+        log::warn!(
+            "slow load: not loaded {:.0} s after joining: {} cubes (needs > 50), {waiting} waiting to mesh {some:?}, {meshing} meshing, {} meshes not taken in, terrain thread {} left",
+            (now - *start).as_secs_f32(),
+            g.client.world.len(),
+            g.client.meshes_waiting(),
+            g.client
+                .terrain
+                .pending
+                .load(std::sync::atomic::Ordering::Relaxed),
+        );
+    }
+
     fn hold(&mut self, k: Key, secs: f32) {
         // A key still held from the last tap would not count as pressed again.
         self.input.key_up(k);
