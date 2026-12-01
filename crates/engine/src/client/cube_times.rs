@@ -136,6 +136,19 @@ pub static READY_MOSTLY_GEN: AtomicU64 = AtomicU64::new(0);
 pub static READY_MOSTLY_HELD: AtomicU64 = AtomicU64::new(0);
 pub static READY_NONE: AtomicU64 = AtomicU64::new(0);
 pub static READY_UNKNOWN: AtomicU64 = AtomicU64::new(0);
+/// chiacraft (generation order G0): of the cubes whose last neighbour was lit only after they were
+/// taken (`READY_GEN_US`), how far apart they were asked for and made: the neighbour asked after
+/// it (ms, never below 0), its asked-to-lit and the cube's own, of those the custom stage (asked
+/// to custom), and whether being asked later or being made slower was the larger part.
+pub static ORDER_N: AtomicU64 = AtomicU64::new(0);
+pub static ORDER_ASKED_US: AtomicU64 = AtomicU64::new(0);
+pub static ORDER_ASKED_BEFORE: AtomicU64 = AtomicU64::new(0);
+pub static ORDER_N_MAKE_US: AtomicU64 = AtomicU64::new(0);
+pub static ORDER_P_MAKE_US: AtomicU64 = AtomicU64::new(0);
+pub static ORDER_N_CUSTOM_US: AtomicU64 = AtomicU64::new(0);
+pub static ORDER_P_CUSTOM_US: AtomicU64 = AtomicU64::new(0);
+pub static ORDER_MOSTLY_ASKED: AtomicU64 = AtomicU64::new(0);
+pub static ORDER_MOSTLY_SLOWER: AtomicU64 = AtomicU64::new(0);
 /// chiacraft (M0): the meshing order sorted again (`ClientWorld::schedule_meshing`): times, the
 /// ready cubes sorted (summed), and the time.
 pub static SORTS: AtomicU64 = AtomicU64::new(0);
@@ -220,11 +233,12 @@ pub fn ready(pos: IVec3, around: &[IVec3]) {
     }
     with(|s| {
         let now = us(s);
-        let taken = {
+        let me = {
             let Some(t) = s.cubes.get_mut(&pos) else { return };
             t[Stage::Ready as usize] = now;
-            t[Stage::Taken as usize]
+            *t
         };
+        let taken = me[Stage::Taken as usize];
         if taken == 0 {
             return;
         }
@@ -265,6 +279,27 @@ pub fn ready(pos: IVec3, around: &[IVec3]) {
             READY_MOSTLY_GEN.fetch_add(1, Ordering::Relaxed);
         } else {
             READY_MOSTLY_HELD.fetch_add(1, Ordering::Relaxed);
+        }
+        // G0: a neighbour still being made: asked for later, or made slower?
+        let (n_asked, p_asked) = (n[Stage::Asked as usize], me[Stage::Asked as usize]);
+        if made > 0 && n_asked != 0 && p_asked != 0 && me[Stage::Lit as usize] >= p_asked {
+            let later = n_asked.saturating_sub(p_asked) as u64;
+            let (n_make, p_make) = ((lit - n_asked) as u64, (me[Stage::Lit as usize] - p_asked) as u64);
+            let custom = |r: &[u32; STAGES], a: u32| r[Stage::Custom as usize].saturating_sub(a) as u64;
+            ORDER_N.fetch_add(1, Ordering::Relaxed);
+            ORDER_ASKED_US.fetch_add(later, Ordering::Relaxed);
+            if n_asked < p_asked {
+                ORDER_ASKED_BEFORE.fetch_add(1, Ordering::Relaxed);
+            }
+            ORDER_N_MAKE_US.fetch_add(n_make, Ordering::Relaxed);
+            ORDER_P_MAKE_US.fetch_add(p_make, Ordering::Relaxed);
+            ORDER_N_CUSTOM_US.fetch_add(custom(&n, n_asked), Ordering::Relaxed);
+            ORDER_P_CUSTOM_US.fetch_add(custom(&me, p_asked), Ordering::Relaxed);
+            if later > n_make.saturating_sub(p_make) {
+                ORDER_MOSTLY_ASKED.fetch_add(1, Ordering::Relaxed);
+            } else {
+                ORDER_MOSTLY_SLOWER.fetch_add(1, Ordering::Relaxed);
+            }
         }
     });
 }
@@ -483,6 +518,35 @@ pub fn tick() {
     } else {
         String::new()
     };
+    let on = [
+        &ORDER_N,
+        &ORDER_ASKED_US,
+        &ORDER_ASKED_BEFORE,
+        &ORDER_N_MAKE_US,
+        &ORDER_P_MAKE_US,
+        &ORDER_N_CUSTOM_US,
+        &ORDER_P_CUSTOM_US,
+        &ORDER_MOSTLY_ASKED,
+        &ORDER_MOSTLY_SLOWER,
+    ]
+    .map(take);
+    let order = if on[0] > 0 {
+        let per = |us: u64| us as f64 / 1000.0 / on[0] as f64;
+        format!(
+            "; still being made: {} cubes, their last neighbour asked {:.1} ms after them ({} asked before them), made in {:.1} ms (custom {:.1}) against their own {:.1} ms (custom {:.1}); {} mostly asked later, {} mostly made slower",
+            on[0],
+            per(on[1]),
+            on[2],
+            per(on[3]),
+            per(on[5]),
+            per(on[4]),
+            per(on[6]),
+            on[7],
+            on[8]
+        )
+    } else {
+        String::new()
+    };
     let wait = if rw + rn + ru + so > 0 {
         let per = |us: u64| us as f64 / 1000.0 / rw.max(1) as f64;
         format!(
@@ -499,7 +563,7 @@ pub fn tick() {
     };
     log::info!(
         target: "load",
-        "load times per {secs:.1} s (ms p50/p95/max): {}; {open} open; pools busy: {}{phase_b}{unpack}{client}{bands}{wait}{early}",
+        "load times per {secs:.1} s (ms p50/p95/max): {}; {open} open; pools busy: {}{phase_b}{unpack}{client}{bands}{wait}{order}{early}",
         if parts.is_empty() { "none shown".to_string() } else { parts.join(", ") },
         pools.join(", ")
     );
