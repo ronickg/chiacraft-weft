@@ -194,7 +194,7 @@ fn land_wgsl() -> (String, bool) {
     }
 }
 
-fn land_wgsl_stub() -> String {
+pub(crate) fn land_wgsl_stub() -> String {
     "fn gpu_landform(x: i32, z: i32, below: i32, t: u32) -> i32 {\n    return 0;\n}\n".to_string()
 }
 
