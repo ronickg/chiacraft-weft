@@ -210,6 +210,35 @@ fn hand_over_lit() -> u8 {
     *ON.get_or_init(|| crate::config::by_name("core:hand_over_lit").map_or(0, |id| crate::config::get(id).clamp(0.0, 2.0) as u8))
 }
 
+/// chiacraft (generation order G1, 12-01): `core:ask_groups` (0, off). The columns of the view asked
+/// in world-aligned squares of this many columns a side, each square when its first column's turn
+/// comes, so the cubes around a cube are asked together, not hundreds of columns apart (G0b, g0bU:
+/// at Ultra 20x the neighbour a cube waited on longest was in another column in 110k of 113k
+/// cubes, asked 116 ms after it on average). The order of the squares stays the view's. Read once.
+fn ask_groups() -> i32 {
+    static N: std::sync::OnceLock<i32> = std::sync::OnceLock::new();
+    *N.get_or_init(|| crate::config::by_name("core:ask_groups").map_or(0, |id| crate::config::get(id) as i32))
+}
+
+/// G1: `offsets` (in the view's order around `center`) put in squares of `n` columns a side,
+/// world-aligned: each square at its first column's place, its columns in their own order.
+fn group_columns(offsets: &mut [IVec2], center: IVec2, n: i32) {
+    let mut first: FxHashMap<IVec2, usize> = FxHashMap::default();
+    let key = |o: IVec2| IVec2::new((center.x + o.x).div_euclid(n), (center.y + o.y).div_euclid(n));
+    for (i, &o) in offsets.iter().enumerate() {
+        first.entry(key(o)).or_insert(i);
+    }
+    let mut ranked: Vec<(usize, usize, IVec2)> = offsets
+        .iter()
+        .enumerate()
+        .map(|(i, &o)| (first[&key(o)], i, o))
+        .collect();
+    ranked.sort_unstable_by_key(|&(g, i, _)| (g, i));
+    for (slot, (_, _, o)) in offsets.iter_mut().zip(ranked) {
+        *slot = o;
+    }
+}
+
 /// chiacraft (L2): `core:near_check`, live: set to a new number (a script after a leg), the client
 /// compares every cube it has with this thread's (`Out::Check`).
 fn near_check_asked() -> f64 {
@@ -916,6 +945,11 @@ impl Terrain {
             {
                 self.offsets.sort_by_key(|o| o.length_squared());
             }
+        }
+        // chiacraft (G1): columns asked in groups (`ask_groups`).
+        let groups = ask_groups();
+        if groups > 1 {
+            group_columns(&mut self.offsets, IVec2::new(center.x, center.z), groups);
         }
         let air = (1..=View::air_probe(radius))
             .take_while(|&d| {
