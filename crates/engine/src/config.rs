@@ -999,6 +999,11 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
         // as under open sky from the band's top (`client::terrain` `band_sky`; off: no sky light
         // until the cube above comes, the band drawn dark meanwhile), live.
         number("core:band_sky", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
+        // chiacraft (pit, 12-01): a lake's surface cube with some floor in it counts as the column's
+        // ground only once the cube under its water is drawn too (`client/world.rs` `shows_ground`'s
+        // `wet`): the far tile was cut over undrawn lake floor, sky-blue pits near the camera at
+        // 20x under the pack. 0 = before.
+        number("core:pit_floor", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
         // chiacraft (near cubes, 11-30): cubes either way of a column's ground asked first (`client::terrain`
         // `band_of`); 0 is a test of `band_sky`'s correction (its guesses wrong under trees), live.
         number("core:band_margin", ck::INT, 2.0, 0.0, 4.0, 1.0),

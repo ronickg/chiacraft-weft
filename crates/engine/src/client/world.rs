@@ -379,10 +379,18 @@ impl ClientWorld {
             Some(state) => see(state),
             None => through && s.cube.palette().iter().all(|&p| see(p)),
         };
+        // chiacraft (pit, 12-01): a cube that is ground but also holds water (a lake's surface cube
+        // with some floor or plants in it) only shows the ground where it has some: through its
+        // water the cube under it shows, and must be drawn too (`shows_ground`'s `wet`).
+        let floor = through && pit_floor();
+        let wet = |s: &Slot| floor && s.cube.uniform_state().is_none() && s.cube.palette().iter().any(|&p| p != AIR && see(p));
         shows_ground(self.range, self.eye, land_below, |y| {
-            self.cubes
-                .get(&IVec3::new(col.x, y, col.y))
-                .map(|s| (s.shown, clear(s), s.sky & ABOVE != 0))
+            self.cubes.get(&IVec3::new(col.x, y, col.y)).map(|s| Seen {
+                shown: s.shown,
+                air: clear(s),
+                sky: s.sky & ABOVE != 0,
+                wet: wet(s),
+            })
         })
     }
 
@@ -1411,22 +1419,50 @@ const ABOVE: u32 = 1 << 22;
 /// `column_shown` over a column's cubes by height: (drawn, all air, nothing but sky above it for
 /// now), `None` when not here. Cubes missing under the camera may still hold ground, unless the
 /// next one down says they are the sky over a column whose ground came first.
-fn shows_ground(range: (i32, i32), eye: i32, land_below: impl FnOnce() -> bool, cube: impl Fn(i32) -> Option<(bool, bool, bool)>) -> bool {
+/// What `shows_ground` needs of one cube of a column.
+#[derive(Clone, Copy)]
+struct Seen {
+    /// Here and drawn.
+    shown: bool,
+    /// Nothing in it hides what is under it.
+    air: bool,
+    /// What is missing over it is sky.
+    sky: bool,
+    /// Ground, but with water (or other see-through blocks) beside it: what is under it shows too.
+    wet: bool,
+}
+
+/// chiacraft (pit, 12-01): `core:pit_floor` (on). Off, the scan stopped at a lake's surface cube as
+/// soon as it held any floor or plant, so the far tile was cut while the floor under its water was
+/// not drawn yet: sky-blue pits in lakes near the camera at 20x (nc21 pit_log: water cube drawn,
+/// cube under it not, 101 columns at 7-8.6 s; dev too).
+fn pit_floor() -> bool {
+    crate::config::by_name("core:pit_floor").is_none_or(|id| crate::config::get(id) != 0.0)
+}
+
+fn shows_ground(range: (i32, i32), eye: i32, land_below: impl FnOnce() -> bool, cube: impl Fn(i32) -> Option<Seen>) -> bool {
     let (lo, hi) = range;
     let mut gap = false;
+    // A wet ground cube was met: the cubes under it are needed drawn, down to one that is dry
+    // ground (or the bottom of the view).
+    let mut wet = false;
     for y in (lo..=hi).rev() {
         match cube(y) {
-            Some((true, air, sky)) => {
+            Some(Seen { shown: true, air, sky, wet: w }) => {
                 gap &= !sky;
-                if !air {
+                if !air && !w {
                     return !gap;
                 }
+                wet |= !air && w;
             }
-            None if y > eye => {}
-            None => gap = true,
-            Some((false, true, _)) if y > eye => {}
+            None if y > eye && !wet => {}
+            None if !wet => gap = true,
+            Some(Seen { shown: false, air: true, .. }) if y > eye && !wet => {}
             _ => return false,
         }
+    }
+    if wet {
+        return hi >= lo && !gap;
     }
     hi >= lo && !gap && !land_below()
 }
@@ -1435,22 +1471,56 @@ fn shows_ground(range: (i32, i32), eye: i32, land_below: impl FnOnce() -> bool, 
 mod tests {
     use super::*;
 
+    fn seen(shown: bool, air: bool, sky: bool) -> Seen {
+        Seen { shown, air, sky, wet: false }
+    }
+
+    /// A lake's surface cube holds some floor: the cube under its water shows too, so the column is
+    /// shown only once that one is drawn (the far tile stays until then: no sky pit).
+    #[test]
+    fn wet_ground_needs_the_cube_under_it() {
+        let wet = Seen { shown: true, air: false, sky: false, wet: true };
+        let cube = |y: i32| match y {
+            3 => Some(wet),
+            2 => Some(seen(false, false, false)),
+            _ => None,
+        };
+        assert!(!shows_ground((0, 4), 4, || true, cube), "the floor under the water not drawn");
+        let cube = |y: i32| match y {
+            3 => Some(wet),
+            2 => Some(seen(true, false, false)),
+            _ => None,
+        };
+        assert!(shows_ground((0, 4), 4, || true, cube), "the floor under the water drawn");
+        let cube = |y: i32| match y {
+            3 => Some(wet),
+            _ => None,
+        };
+        assert!(!shows_ground((0, 4), 4, || true, cube), "nothing under the water yet");
+        let cube = |y: i32| match y {
+            3 => Some(wet),
+            0..=2 => Some(seen(true, true, false)),
+            _ => None,
+        };
+        assert!(shows_ground((0, 4), 4, || true, cube), "water down to the bottom of the view, all drawn");
+    }
+
     /// Rising, the view's new top cubes arrive after the ground is drawn: those above the camera
     /// do not hand the column back to distant terrain, a gap below it does.
     #[test]
     fn column_shown_while_rising() {
         // Ground at 0, air at 1, the rest not here yet.
         let cube = |y: i32| match y {
-            0 => Some((true, false, false)),
-            1 => Some((true, true, false)),
+            0 => Some(seen(true, false, false)),
+            1 => Some(seen(true, true, false)),
             _ => None,
         };
         assert!(shows_ground((0, 4), 1, || false, cube), "missing cubes above the camera");
         assert!(!shows_ground((0, 4), 4, || false, cube), "missing cubes below the camera");
         // The ground came first: what is missing over it is sky.
         let cube = |y: i32| match y {
-            0 => Some((true, false, false)),
-            1 => Some((true, true, true)),
+            0 => Some(seen(true, false, false)),
+            1 => Some(seen(true, true, true)),
             _ => None,
         };
         assert!(shows_ground((0, 4), 4, || false, cube), "only sky missing below the camera");
@@ -1459,7 +1529,7 @@ mod tests {
     /// High up, all the air the view reaches isn't what the column looks like: the land is below.
     #[test]
     fn column_of_air_over_land_is_not_shown() {
-        let air = |_: i32| Some((true, true, true));
+        let air = |_: i32| Some(seen(true, true, true));
         assert!(!shows_ground((60, 70), 65, || true, air), "land under what the view reaches");
         assert!(shows_ground((60, 70), 65, || false, air), "dug out, or nothing there");
     }
