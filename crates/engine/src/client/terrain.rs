@@ -72,6 +72,8 @@ pub enum Out {
     },
     Blocks(Vec<(IVec3, u32)>, Vec<(IVec3, crate::world::placement::CellLayout)>),
     Unload(IVec3),
+    /// chiacraft (G1): phase B's cells for a cube the client world has (`phase_b`).
+    Swap(IVec3, Vec<super::phase_b::SwapCell>),
     /// The view now spans cubes `lo..=hi` up and down.
     Range {
         lo: i32,
@@ -327,7 +329,8 @@ impl CubeMap for Map<'_> {
 }
 
 /// A generated cube: the round it was asked in (`Terrain::epoch`), where, what.
-pub type Made = (u64, IVec3, Cube);
+/// (round, cube, what was made, chiacraft G1: phase B's cells to swap in, `phase_b`).
+pub type Made = (u64, IVec3, Cube, Option<Vec<super::phase_b::SwapCell>>);
 
 /// chiacraft (lod-ab 11-29, fast flight): the terrain thread's view (centre x, z and radius in
 /// cubes, radius 0 for none), read by the GPU queue and the finishing workers to work nearest the
@@ -336,6 +339,9 @@ static CUBE_VIEW: [std::sync::atomic::AtomicI32; 3] =
     [std::sync::atomic::AtomicI32::new(0), std::sync::atomic::AtomicI32::new(0), std::sync::atomic::AtomicI32::new(0)];
 /// Set in a `Made`'s round: the job was dropped, nothing made (the terrain thread may ask again).
 pub const DROPPED: u64 = 1 << 63;
+/// chiacraft (G1): set in a `Made`'s round: the cube placed again whole after phase B, in place of
+/// the one made before (`phase_b`).
+pub const REPLACE: u64 = 1 << 62;
 /// Cube jobs dropped out of view: in the GPU queue, at unpacking, before finishing.
 pub static CUBES_DROPPED: [AtomicU64; 3] = [AtomicU64::new(0), AtomicU64::new(0), AtomicU64::new(0)];
 
@@ -373,7 +379,7 @@ pub fn left_behind(pos: IVec3) -> bool {
 /// Tells the terrain thread a job was dropped (`stage`: 0 queue, 1 unpacking, 2 finishing).
 pub fn drop_job(done: &Sender<Made>, epoch: u64, pos: IVec3, stage: usize) {
     CUBES_DROPPED[stage].fetch_add(1, Ordering::Relaxed);
-    let _ = done.send((epoch | DROPPED, pos, Cube::uniform(0, 0)));
+    let _ = done.send((epoch | DROPPED, pos, Cube::uniform(0, 0), None));
 }
 
 struct Terrain {
@@ -591,6 +597,8 @@ impl Terrain {
                 self.whole |= edit;
                 self.server.insert(pos);
                 self.waiting.remove(&pos);
+                // chiacraft (G1): the server's is whole; its phase B is not needed.
+                super::phase_b::forget(pos);
                 if self.cubes.insert(pos, cube).is_some() {
                     self.conn.remove(&pos);
                     self.edited.push(pos);
@@ -1029,13 +1037,13 @@ impl Terrain {
                     super::cube_times::stamp(pos, super::cube_times::Stage::PhaseA);
                     crate::server::dim::prepare(c, dim, &edits, pos, &mut cube);
                     super::cube_times::stamp(pos, super::cube_times::Stage::Prelit);
-                    let _ = tx.send((epoch, pos, cube));
+                    let _ = tx.send((epoch, pos, cube, None));
                 })
             });
         }
     }
 
-    fn made(&mut self, (epoch, pos, mut cube): Made) {
+    fn made(&mut self, (epoch, pos, mut cube, swap): Made) {
         // chiacraft (lod-ab 11-29): dropped on the way (`drop_job`): asked again if still wanted.
         if epoch & DROPPED != 0 {
             if epoch & !DROPPED == self.epoch && self.generating.remove(&pos) {
@@ -1043,6 +1051,13 @@ impl Terrain {
                 if self.done.remove(&col) | self.ground_done.remove(&col) {
                     (self.cursor, self.rest_cursor) = (0, 0);
                 }
+            }
+            return;
+        }
+        // chiacraft (G1): a cube's phase B, after the cube itself came.
+        if swap.is_some() || epoch & REPLACE != 0 {
+            if epoch & !REPLACE == self.epoch && !self.server.contains(&pos) && !self.saved.contains(&pos) && self.in_view(pos) {
+                self.phase_b(pos, cube, swap);
             }
             return;
         }
@@ -1056,6 +1071,43 @@ impl Terrain {
         // Edits that came while it was being made.
         let lit = !area::catch_up(&self.edits, pos, &mut cube);
         self.waiting.insert(pos, (cube, lit));
+    }
+
+    /// chiacraft (G1): phase B of a cube made here. Its cells go in where it still holds what it held,
+    /// to the client world too once it has the cube; a cube placed again whole goes in as if just
+    /// made, lit again with the cubes round it and handed over anew.
+    fn phase_b(&mut self, pos: IVec3, mut cube: Cube, swap: Option<Vec<super::phase_b::SwapCell>>) {
+        match swap {
+            Some(cells) => {
+                if let Some((w, _)) = self.waiting.get_mut(&pos) {
+                    for &(i, was, now) in &cells {
+                        if w.get(i as usize) == was {
+                            w.set(i as usize, now);
+                        }
+                    }
+                } else if let Some(arc) = self.cubes.get_mut(&pos) {
+                    let held = Arc::make_mut(arc);
+                    let cells: Vec<_> = cells
+                        .into_iter()
+                        .filter(|&(i, was, _)| held.get(i as usize) == was)
+                        .collect();
+                    for &(i, _, now) in &cells {
+                        held.set(i as usize, now);
+                    }
+                    if !cells.is_empty() && !self.held.contains(&pos) {
+                        self.out.push(Out::Swap(pos, cells));
+                    }
+                }
+            }
+            None => {
+                let lit = !area::catch_up(&self.edits, pos, &mut cube);
+                if self.waiting.contains_key(&pos) || self.cubes.remove(&pos).is_some() {
+                    self.held.remove(&pos);
+                    self.held_since.remove(&pos);
+                    self.waiting.insert(pos, (cube, lit));
+                }
+            }
+        }
     }
 
     /// Inserts generated cubes whose cube above is there (or never coming). Each run down a

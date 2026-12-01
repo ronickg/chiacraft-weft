@@ -1000,6 +1000,10 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
         // chiacraft (near cubes, 11-30, no page): each near cube's time from asked to shown by stage,
         // and the near pools' busy time, every 5 s on the `load` channel (`client::cube_times`), live.
         number("core:load_times", ck::BOOL, 0.0, 0.0, 1.0, 0.0),
+        // chiacraft (near cubes G1, 11-30, no page): the client shows a cube it made before its buried
+        // ore veins, which come later on low-priority threads (`client::phase_b`); off: all at once, as
+        // upstream. Read as each cube is finished.
+        number("core:finish_two_phase", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
         number("core:allow_avatars", ck::BOOL, 1.0, 0.0, 1.0, 0.0).set(c::SCOPE, scope::WORLD),
         number("core:keep_inventory", ck::BOOL, 0.0, 0.0, 1.0, 0.0).set(c::SCOPE, scope::WORLD),
         rule("core:ship_thrust", ck::FLOAT, 7.0, 0.0, 64.0),

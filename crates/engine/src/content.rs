@@ -819,6 +819,9 @@ pub struct DimensionDef {
     /// Per cube column, the heights of mods' own landforms the GPU's terrain takes
     /// (`terrain_gpu::custom_heights`, chiacraft): their code runs once per column.
     pub custom_cache: weft_noise::cache::ColumnCache<Vec<i32>>,
+    /// chiacraft (G1): how many of the first features only touch buried cells
+    /// (`features::buried_prefix`), worked out once.
+    pub buried: std::sync::OnceLock<usize>,
 }
 
 impl DimensionDef {
@@ -1833,6 +1836,7 @@ fn bake_dimension(e: &Entry) -> DimensionDef {
         column_cache: weft_noise::cache::ColumnCache::new(4096),
         sites: weft_noise::cache::ColumnCache::new(32768),
         custom_cache: weft_noise::cache::ColumnCache::new(32768),
+        buried: Default::default(),
     }
 }
 
@@ -1876,6 +1880,7 @@ fn void_dimension() -> DimensionDef {
         column_cache: weft_noise::cache::ColumnCache::new(1),
         sites: weft_noise::cache::ColumnCache::new(1),
         custom_cache: weft_noise::cache::ColumnCache::new(1),
+        buried: Default::default(),
     }
 }
 
