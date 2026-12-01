@@ -31,6 +31,9 @@ const CUSTOM_WORDS: usize = words::CUSTOM as usize;
 const BATCH: usize = 4096;
 /// Distant terrain tiles per frame at most (`lod`).
 const LOD_BATCH: usize = 64;
+/// chiacraft (gpu-land tiles): the same with base's land made on the GPU: each sample runs the
+/// whole landform there, so fewer a frame keep the frame's GPU time down.
+const LOD_LAND_BATCH: usize = 16;
 
 pub static GPU_CUBES: AtomicU64 = AtomicU64::new(0);
 pub static GPU_MISMATCHES: AtomicU64 = AtomicU64::new(0);
@@ -403,8 +406,11 @@ pub(in crate::client) fn count_tile_checks(kind: &str, differ: usize, n: usize) 
 }
 
 /// chiacraft (gpu-land tiles): blocks a group of a tile's samples spans at most: one table each,
-/// so the sites the group shares are looked up once and the GPU scans few records.
-const LAND_GROUP_SPAN: i32 = 128;
+/// so the sites the group shares are looked up once and the GPU scans few records. The GPU scans a
+/// group's records for each of its samples, so the work goes with the span squared: 128 made the
+/// first batch of 64 tiles take over 2 s on the 5090 (gl4chk, the driver reset the device); 32 is
+/// about a near cube column's (16) lists.
+const LAND_GROUP_SPAN: i32 = 32;
 
 /// chiacraft (gpu-land tiles): a tile's points (`points`, blocks, `step` apart) in groups by
 /// where they lie (`LAND_GROUP_SPAN`), their tables from the landform `g`, appended to `out`: a word
@@ -701,6 +707,8 @@ impl GpuTerrain {
         self.cubes(gpu, list, slot, columns, pipeline);
         crate::diag::probe(list, "gen_cubes");
         self.tiles(gpu, list, slot);
+        // chiacraft (gpu-land tiles): the distant tiles' dispatch timed too (their GPU land).
+        crate::diag::probe(list, "gen_tiles");
     }
 
     /// Distant terrain tiles: what came back goes to the workers to mesh, the next ones go up.
@@ -738,7 +746,8 @@ impl GpuTerrain {
         let Some(first) = self.lod_queue.front() else { return };
         let key = first.description().0;
         let mut batch = Vec::new();
-        while batch.len() < LOD_BATCH
+        let most = if first.has_land() { LOD_LAND_BATCH } else { LOD_BATCH };
+        while batch.len() < most
             && self
                 .lod_queue
                 .front()
