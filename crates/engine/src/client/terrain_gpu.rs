@@ -174,11 +174,21 @@ fn check_batch(feature: &crate::server::terrain::Feature, f: &weft_noise::fixed:
     if !checking() {
         return;
     }
+    use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+    static BATCHES: AtomicU64 = AtomicU64::new(0);
+    static POINTS: AtomicU64 = AtomicU64::new(0);
+    static DIFFER: AtomicU64 = AtomicU64::new(0);
     let differ = (0..got.len())
         .filter(|&i| feature.height_at(f, xs[i], zs[i]) != got[i])
         .count();
+    let points = POINTS.fetch_add(got.len() as u64, Relaxed) + got.len() as u64;
+    let total = DIFFER.fetch_add(differ as u64, Relaxed) + differ as u64;
     if differ > 0 {
         log::warn!("terrain check: {differ} of {} custom heights of {} differ from one call a point", got.len(), feature.name);
+    }
+    // A running tally, so a clean run shows the check ran (not only its silence).
+    if BATCHES.fetch_add(1, Relaxed) % 500 == 0 {
+        log::info!("terrain check: {points} batched custom heights compared so far, {total} differ");
     }
 }
 
