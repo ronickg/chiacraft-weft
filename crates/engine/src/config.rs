@@ -1005,6 +1005,10 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
         // upstream. Read as each cube is finished. Off by default: on the 5090 it gained nothing (12-01:
         // phase A is 0.1 ms, phase B meshes 15-18 % of its cubes again); kept for weaker CPUs.
         number("core:finish_two_phase", ck::BOOL, 0.0, 0.0, 1.0, 0.0),
+        // chiacraft (near cubes U1, 12-01, no page): a GPU-made cube left behind is dropped before it
+        // is copied out and its column's starts are worked out (`terrain_gpu::cubes`); off: after, as
+        // before. Read as each column is unpacked.
+        number("core:unpack_drop_first", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
         number("core:allow_avatars", ck::BOOL, 1.0, 0.0, 1.0, 0.0).set(c::SCOPE, scope::WORLD),
         number("core:keep_inventory", ck::BOOL, 0.0, 0.0, 1.0, 0.0).set(c::SCOPE, scope::WORLD),
         rule("core:ship_thrust", ck::FLOAT, 7.0, 0.0, 64.0),

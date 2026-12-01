@@ -550,12 +550,47 @@ impl GpuTerrain {
                 let back = back.clone();
                 unpacking().spawn(move || {
                     super::cube_times::busy(super::cube_times::UNPACK, || {
+                        use super::cube_times as ct;
+                        let timed = ct::on();
+                        let t = std::time::Instant::now();
+                        // chiacraft (U1, `core:unpack_drop_first`): cubes left behind dropped before
+                        // their copy and their column's starts are worked out (most of this pool's
+                        // work while flying fast went to columns the camera had passed).
+                        let first = super::terrain::cube_queue_near() && unpack_drop_first();
+                        let (dim, seed) = (jobs[0].1.dim, jobs[0].1.seed);
+                        let mut dropped = 0u64;
                         let made: Vec<(Job, Vec<u32>)> = jobs
                             .into_iter()
-                            .map(|(i, job)| (job, back.cube(i).to_vec()))
+                            .filter_map(|(i, job)| {
+                                if first && super::terrain::left_behind(job.pos) {
+                                    super::terrain::drop_job(&job.done, job.epoch, job.pos, 1);
+                                    dropped += 1;
+                                    return None;
+                                }
+                                Some((job, back.cube(i).to_vec()))
+                            })
                             .collect();
                         drop(back);
-                        crate::features::warm(content(), made[0].0.dim, made[0].0.seed, x, z);
+                        if timed {
+                            use std::sync::atomic::Ordering::Relaxed;
+                            ct::UNPACK_COLUMNS.fetch_add(1, Relaxed);
+                            ct::UNPACK_COPIED.fetch_add(made.len() as u64, Relaxed);
+                            ct::UNPACK_DROPPED.fetch_add(dropped, Relaxed);
+                            ct::UNPACK_COPY_NS.fetch_add(t.elapsed().as_nanos() as u64, Relaxed);
+                        }
+                        if made.is_empty() {
+                            if timed {
+                                ct::UNPACK_SKIPPED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                            }
+                            return;
+                        }
+                        let t = std::time::Instant::now();
+                        crate::features::warm(content(), dim, seed, x, z, timed);
+                        if timed {
+                            use std::sync::atomic::Ordering::Relaxed;
+                            ct::UNPACK_WARMED.fetch_add(1, Relaxed);
+                            ct::UNPACK_WARM_NS.fetch_add(t.elapsed().as_nanos() as u64, Relaxed);
+                        }
                         let near = super::terrain::cube_queue_near();
                         for (job, words) in made {
                             // chiacraft (lod-ab 11-29): never finished for a place left behind.
@@ -728,6 +763,13 @@ impl GpuTerrain {
 
 /// The unpacking pool's threads.
 pub const UNPACK_THREADS: usize = 4;
+
+/// chiacraft (U1): `core:unpack_drop_first`, read as each column is unpacked.
+fn unpack_drop_first() -> bool {
+    static ID: std::sync::OnceLock<Option<u32>> = std::sync::OnceLock::new();
+    ID.get_or_init(|| crate::config::by_name("core:unpack_drop_first"))
+        .is_none_or(|id| crate::config::get(id) != 0.0)
+}
 
 fn unpacking() -> &'static rayon::ThreadPool {
     static POOL: crate::Pool = crate::Pool::new();
