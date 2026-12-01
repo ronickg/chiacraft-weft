@@ -253,7 +253,10 @@ impl Running {
             (now - *start).as_secs_f32(),
             g.client.world.len(),
             g.client.meshes_waiting(),
-            g.client.terrain.pending.load(std::sync::atomic::Ordering::Relaxed),
+            g.client
+                .terrain
+                .pending
+                .load(std::sync::atomic::Ordering::Relaxed),
         );
     }
 
