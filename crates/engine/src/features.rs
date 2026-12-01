@@ -903,6 +903,10 @@ pub mod warm_stats {
     pub static COLUMN_NS: AtomicU64 = AtomicU64::new(0);
     /// The time working them out with the cube jobs' CPU-made heights (X4).
     pub static COLUMN_JOBS_NS: AtomicU64 = AtomicU64::new(0);
+    /// Whole cube columns worked out (`Terrain::columns`, `surface_block` reads them) with the cube
+    /// jobs' CPU-made heights (X4), and in a counted `warm` with mods' code.
+    pub static JOB_CUBE_COLUMNS: AtomicU64 = AtomicU64::new(0);
+    pub static MOD_CUBE_COLUMNS: AtomicU64 = AtomicU64::new(0);
     /// Of that, the CPU-made terrain features' heights (mods' code: still the CPU's for a column
     /// the GPU works out, `custom_heights`).
     pub static COLUMN_CUSTOM_NS: AtomicU64 = AtomicU64::new(0);
@@ -1005,8 +1009,9 @@ pub mod warm_stats {
         let made_ns = COLUMN_NS.swap(0, Ordering::Relaxed);
         let custom_ns = COLUMN_CUSTOM_NS.swap(0, Ordering::Relaxed);
         let jobs_ns = COLUMN_JOBS_NS.swap(0, Ordering::Relaxed);
+        let (job_cubes, mod_cubes) = (JOB_CUBE_COLUMNS.swap(0, Ordering::Relaxed), MOD_CUBE_COLUMNS.swap(0, Ordering::Relaxed));
         Some(format!(
-            "warm by feature: {cols} columns worked out, {:.0} us a column, own {:.0} ms (site {:.0}, shape {:.0}); terrain columns asked {} from the GPU's, {} cached, {} worked out ({:.0} ms, {:.0} us each, {:.0} ms of it CPU-made features), {} with the jobs' CPU-made heights ({:.0} ms, {:.0} us each); {}{}",
+            "warm by feature: {cols} columns worked out, {:.0} us a column, own {:.0} ms (site {:.0}, shape {:.0}); terrain columns asked {} from the GPU's, {} cached, {} worked out ({:.0} ms, {:.0} us each, {:.0} ms of it CPU-made features), {} with the jobs' CPU-made heights ({:.0} ms, {:.0} us each); whole cube columns {} with the jobs' heights, {} with mods' code; {}{}",
             all_col as f64 / cols.max(1) as f64 / 1000.0,
             all_self as f64 / 1e6,
             all_site as f64 / 1e6,
@@ -1020,6 +1025,8 @@ pub mod warm_stats {
             from[3],
             jobs_ns as f64 / 1e6,
             jobs_ns as f64 / from[3].max(1) as f64 / 1000.0,
+            job_cubes,
+            mod_cubes,
             rows.into_iter()
                 .take(top)
                 .map(|r| r.1)
