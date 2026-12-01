@@ -1035,6 +1035,9 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
         // mesas) from the cube jobs that already worked them out (`server::terrain::JobCustoms`);
         // off: runs their code again. Read once.
         number("core:site_customs", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
+        // chiacraft (near cubes, warm A): grid cells kept per grid feature (Weft: 4096); read at
+        // the first start worked out.
+        number("core:start_cells", ck::INT, 131072.0, 1024.0, 4194304.0, 1024.0),
         // chiacraft (sounds-freeze, 11-30): the game's music opened on the sound files' thread and
         // `name*` sound files listed from the asset index, not the disk (`audio::off_thread`); off:
         // both on the frame's thread as upstream (a 165-209 ms frame when a track started), live.
