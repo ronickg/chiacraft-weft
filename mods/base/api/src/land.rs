@@ -33,6 +33,7 @@ use crate::SEA;
 mod canyons;
 pub mod caves;
 mod craters;
+pub mod erosion;
 pub mod gpu;
 mod karst;
 pub mod landmarks;
@@ -1008,7 +1009,7 @@ fn ground_on(h: &Here, base: i32) -> i32 {
     base + canyons::cut(h, base) + karst::add(h, base) + karst::sink(h, || base) + reefs::add(h, base)
 }
 
-/// What the custom features add at (`x`, `z`) (Q4), summed: the mesas, canyons, karst, reefs,
+/// What the custom features add at (`x`, `z`) (Q4), summed: the mesas, the erosion, canyons, karst, reefs,
 /// lakes, rivers, craters, tarns and their streams, each as its own function gives it, with the
 /// ground under them (`base_ground`, `land_height`, the ground before the tarns) worked out once
 /// and only where one asks. Distant terrain asks this at every sample of every far tile: as nine
@@ -1017,9 +1018,12 @@ pub fn customs(f: &Fields, x: i32, z: i32) -> i32 {
     use std::cell::OnceCell;
     let h = Here::new(f, x, z);
     let (base, land, before) = (OnceCell::new(), OnceCell::new(), OnceCell::new());
-    let base = || *base.get_or_init(|| base_ground(&h));
+    let under = OnceCell::new();
+    let under = || *under.get_or_init(|| base_under(&h));
+    let erosion = erosion::erode(&h, under);
+    let base = || *base.get_or_init(|| under() + erosion);
     let land = || *land.get_or_init(|| land_on(&h, base()));
-    let mesa = mesa_at(&h);
+    let mesa = mesa_at(&h) + erosion;
     let canyons = if !canyons::near(&h) { 0 } else { canyons::cut(&h, base()) };
     let karst = if KARST_AREA.at(&h) == 0 { 0 } else { karst::add(&h, base()) } + karst::sink(&h, base);
     let reefs = if reefs::warm(&h) < q12(0.5) { 0 } else { reefs::add(&h, base()) };
@@ -1044,6 +1048,18 @@ pub fn customs_batch(f: &Fields, xs: &[i32], zs: &[i32], out: &mut [i32]) {
 
 /// The ground before the karst towers (which stand on it, or rise out of the water over it).
 fn base_ground(h: &Here) -> i32 {
+    let under = base_under(h);
+    under + erosion::erode(h, || under)
+}
+
+/// What the erosion filter adds (Q4) at (`x`, `z`) (Q4), as `customs` adds it.
+pub fn erosion(f: &Fields, x: i32, z: i32) -> i32 {
+    let h = Here::new(f, x, z);
+    erosion::erode(&h, || base_under(&h))
+}
+
+/// `base_ground` without the erosion, which `customs` works out once for both.
+fn base_under(h: &Here) -> i32 {
     let (f, x, z) = (h.f, h.x, h.z);
     q4(SEA as f64)
         + shape::continents(f, x, z, q4(CONTINENTS))
@@ -2958,6 +2974,43 @@ mod tests {
             assert_eq!(biome_at(&f, x * 16, z * 16, line), "mountains");
         }
         assert!(checked > 1000 && bands > 0, "{checked} {bands}");
+    }
+
+    /// The erosion filter (terrain-wins step 4): nothing where neither the hills nor the ranges
+    /// stand, gullies on the ranges' slopes that cut as deep as they raise (so the snow line and
+    /// the rivers stay put on average), never deeper than its octaves' depths together, and
+    /// changing across a few blocks (gullies, not a tilt).
+    #[test]
+    fn erosion_cuts_gullies() {
+        use erosion::{EROSION_OCTAVES, EROSION_SLOPE, EROSION_WAVE, erode};
+        let f = fields(1);
+        let most: f64 = (0..EROSION_OCTAVES).map(|o| EROSION_SLOPE * EROSION_WAVE / (1u32 << o) as f64 / std::f64::consts::TAU).sum();
+        let (mut on, mut sum, mut abs, mut flat, mut steps) = (0i64, 0i64, 0i64, 0, 0i64);
+        for z in (-4000..4000).step_by(37) {
+            for x in (-4000..4000).step_by(41) {
+                let h = Here::new(&f, x * 16, z * 16);
+                let e = erode(&h, || base_under(&h));
+                assert!(e.abs() as f64 <= q4(most) as f64 + 16.0, "{e} at {x} {z}");
+                if MOUNTAINS_RISE.at(&h) == 0 && HILLS_AREA.at(&h) == 0 && HILLS_INLAND.at(&h) == 0 {
+                    assert_eq!(e, 0, "{x} {z}");
+                    flat += 1;
+                    continue;
+                }
+                if MOUNTAINS_RISE.at(&h) < q12(0.5) {
+                    continue;
+                }
+                on += 1;
+                sum += e as i64;
+                abs += e.abs() as i64;
+                let n = Here::new(&f, (x + 6) * 16, z * 16);
+                steps += (erode(&n, || base_under(&n)) - e).abs() as i64;
+            }
+        }
+        assert!(on > 500 && flat > 100, "{on} {flat}");
+        let (mean, mean_abs) = (sum as f64 / on as f64 / 16.0, abs as f64 / on as f64 / 16.0);
+        // Gullies a few blocks deep on the ranges, cut and raised alike.
+        assert!(mean_abs > 1.5 && mean.abs() < mean_abs * 0.35, "mean {mean:.2} mean_abs {mean_abs:.2}");
+        assert!(steps as f64 / on as f64 / 16.0 > 0.5, "{}", steps as f64 / on as f64 / 16.0);
     }
 
     /// The woods' gradients (terrain-wins step 3): a dense wood thins at its edge toward a sparser
