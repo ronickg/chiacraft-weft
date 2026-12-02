@@ -101,6 +101,21 @@ pub fn heading(ui: &mut Ui, t: f32, key: &str) {
     ui.text_styled(S::default().class("title").scale(t).no_wrap(), key, &[]);
 }
 
+/// Rows built inside `f` are greyed (`dimmed`): what only the shader pack draws, while it is off.
+/// They still step, so a value picked meanwhile holds for when it is back.
+static DIM: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub fn dimmed(on: bool, f: impl FnOnce()) {
+    let was = DIM.swap(on, Ordering::Relaxed);
+    f();
+    DIM.store(was, Ordering::Relaxed);
+}
+
+/// The text class of a row's name and value: dim inside `dimmed`.
+fn row_class() -> &'static str {
+    if DIM.load(Ordering::Relaxed) { "dim" } else { "" }
+}
+
 /// A row: `name` (what it does in its tooltip, `tip`), the value `value` writes between its less
 /// and more arrows, then `after` (its cost).
 #[allow(clippy::too_many_arguments)]
@@ -116,10 +131,11 @@ pub fn row(
 ) {
     let (name, tip) = (name.to_string(), tip.to_string());
     ui.row(S::row().gap(GAP * t), move |ui| {
-        ui.text_styled(S::default().w(NAME_W * t).scale(t).tooltip(&tip), &name, &[]);
+        let class = row_class();
+        ui.text_styled(S::default().class(class).w(NAME_W * t).scale(t).tooltip(&tip), &name, &[]);
         arrow(ui, t, "video.base.less", less);
         ui.row(S::row().w(VALUE_W * t).center(), move |ui| {
-            ui.text_bind_styled(S::default().scale(t), value);
+            ui.text_bind_styled(S::default().class(class).scale(t), value);
         });
         arrow(ui, t, "video.base.more", more);
         after(ui);

@@ -44,7 +44,7 @@ wait 1.5
 shot b1_23_video_extra.png
 key Escape
 wait 1
-screen base:video_fantasy
+screen base:video_shader
 wait 1.5
 shot b1_24_video_fantasy.png
 key Escape
