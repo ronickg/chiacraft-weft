@@ -205,6 +205,24 @@ pub mod ahead {
 /// (`world_render::Occlusion::feedback`): the finest tiles' cells (`CELLS` blocks) a sample of it
 /// stood on, a sky sample below the horizon put on the sea. Far tiles over them are asked first
 /// (`pick`), so a turn at speed loads what comes into view, and what lies behind a hill waits.
+/// chiacraft (lod-ab, 12-02): the window's size this frame, for how many far tiles the screen
+/// holds (`core:lod_screen_size`): the world's frame is smaller under `core:render_scale` or an
+/// upscaler, and the tiles were picked for it (0.25: 20 shown, finest level 4, against 310 and 0).
+pub mod screen {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static SIZE: AtomicU64 = AtomicU64::new(0);
+    /// Set by the app each frame, before the world is drawn.
+    pub fn set(width: u32, height: u32) {
+        SIZE.store((width as u64) << 32 | height as u64, Ordering::Relaxed);
+    }
+    /// The window's size, or the world frame's when unset or `core:lod_screen_size` is off.
+    pub fn of(world: (u32, u32)) -> (u32, u32) {
+        let on = crate::config::by_name("core:lod_screen_size").is_none_or(|id| crate::config::get(id) != 0.0);
+        let s = SIZE.load(Ordering::Relaxed);
+        if !on || s == 0 { world } else { ((s >> 32) as u32, s as u32) }
+    }
+}
+
 pub mod feedback {
     use glam::IVec2;
     use rustc_hash::FxHashSet;
@@ -2671,7 +2689,10 @@ impl Lod {
             }
         }
         timing::report(self.pending.len(), self.inbox.len());
-        let viewport = (frame.width, frame.height);
+        // chiacraft (lod-ab, 12-02): the tiles a screen holds by the window's pixels, not the world's
+        // (smaller under render scale or an upscaler): a low render scale blurs, it doesn't coarsen
+        // the far terrain (`screen`).
+        let viewport = screen::of((frame.width, frame.height));
         let far_compute = far_compute.filter(|_| render.far_lod.enabled());
         let quality = config::try_by_name("core:lod_detail").map_or(4.0, config::get);
         let aspect = viewport.0.max(1) as f32 / viewport.1.max(1) as f32;
