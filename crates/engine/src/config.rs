@@ -1009,6 +1009,8 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
         number("core:band_margin", ck::INT, 2.0, 0.0, 4.0, 1.0),
         // chiacraft (near cubes, 11-30): a debug log, `pit:` lines (`ClientWorld::pit_report`).
         number("core:pit_log", ck::BOOL, 0.0, 0.0, 1.0, 0.0),
+        // chiacraft (lod-ab, 12-01): checks only, each world pass drawn in its own flat colour (`pass_tint`).
+        number("core:pass_colour", ck::BOOL, 0.0, 0.0, 1.0, 0.0),
         // Far tiles over what the screen showed a few frames ago asked first (a small read-back of
         // the depth pyramid, `client::world_render::Occlusion::read_feedback`), live.
         number("core:lod_feedback", ck::BOOL, 1.0, 0.0, 1.0, 0.0),

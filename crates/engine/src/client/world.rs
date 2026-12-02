@@ -437,11 +437,19 @@ impl ClientWorld {
         odd.then(|| format!("eye {}:{out}", self.eye))
     }
 
-    /// chiacraft (lod-ab, 12-01, `core:pit_log`): per column within `r` of the camera's, its top
-    /// cube that is drawn, holds blocks and has open sky over it (nothing above it, or air): the
-    /// one whose faces must be on screen when the column's ground hides the distant terrain.
-    pub fn exposed_tops(&self, center: IVec3, r: i32) -> Vec<IVec3> {
+    /// chiacraft (lod-ab, 12-01, `core:pit_log`): per column within `r` of `center`'s, its top drawn
+    /// cube open to the sky (the first not all air from the eye down), whether it holds liquid, and
+    /// how many cubes under it, down to the first drawn one with neither air nor liquid, are not in
+    /// the map at all (a gap the far tile's cut doesn't see, which the old audit skipped).
+    pub fn exposed_tops(&self, center: IVec3, r: i32) -> Vec<(IVec3, bool, u32)> {
         let (lo, hi) = self.range;
+        let states = &content().states;
+        let liquid = |s: &Slot| {
+            s.cube
+                .palette()
+                .iter()
+                .any(|&p| states.get(p as usize).is_some_and(|d| d.liquid.is_some()))
+        };
         let mut out = Vec::new();
         for z in -r..=r {
             for x in -r..=r {
@@ -452,7 +460,15 @@ impl ClientWorld {
                         continue;
                     }
                     if s.shown && s.sky & ABOVE != 0 {
-                        out.push(IVec3::new(cx, y, cz));
+                        let mut absent = 0;
+                        for y2 in (lo..y).rev() {
+                            match self.cubes.get(&IVec3::new(cx, y2, cz)) {
+                                None => absent += 1,
+                                Some(t) if t.shown && t.cube.uniform_state() != Some(AIR) && !liquid(t) => break,
+                                _ => {}
+                            }
+                        }
+                        out.push((IVec3::new(cx, y, cz), liquid(s), absent));
                     }
                     break;
                 }

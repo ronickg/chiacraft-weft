@@ -2777,31 +2777,73 @@ impl Client {
         static GAP_FRAME: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
         if GAP_FRAME.fetch_add(1, std::sync::atomic::Ordering::Relaxed) % 6 == 0 && world::ClientWorld::pit_log() {
             let tops = self.world.exposed_tops(center, 24);
-            let (mut none, mut untabled, mut empty) = (Vec::new(), 0, 0);
-            for &p in &tops {
+            let d = |p: IVec3| (p.x - center.x).abs().max((p.z - center.z).abs());
+            let (mut none, mut empty, mut untabled, mut dry, mut unlisted, mut holes) = (Vec::new(), 0, 0, Vec::new(), 0, Vec::new());
+            let (mut wet, mut absent) = (0, 0);
+            for &(p, liquid, gap) in &tops {
+                wet += liquid as u32;
+                absent += gap;
+                if gap > 0 {
+                    holes.push((p, gap));
+                }
                 match self.render.cube_mesh(p) {
                     None => none.push(p),
-                    Some((0, _)) => empty += 1,
-                    Some((_, 0)) => untabled += 1,
-                    _ => {}
+                    Some((s, w, t, listed)) => {
+                        if s + w == 0 {
+                            empty += 1;
+                        } else if t == 0 {
+                            untabled += 1;
+                        }
+                        if liquid && w == 0 {
+                            dry.push(p);
+                        }
+                        if w > 0 && !listed {
+                            unlisted += 1;
+                        }
+                    }
                 }
             }
-            if !none.is_empty() || untabled > 0 || empty > 0 {
-                let ex: Vec<String> = none
+            if !none.is_empty() || untabled > 0 || empty > 0 || !dry.is_empty() || unlisted > 0 || !holes.is_empty() {
+                let at = |v: &[IVec3]| {
+                    v.iter()
+                        .take(6)
+                        .map(|p| format!("{} {} {} (d {})", p.x, p.y, p.z, d(*p)))
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                };
+                let gaps = holes
                     .iter()
-                    .take(8)
-                    .map(|p| format!("{} {} {} (d {})", p.x, p.y, p.z, (p.x - center.x).abs().max((p.z - center.z).abs())))
-                    .collect();
+                    .take(6)
+                    .map(|(p, n)| format!("{} {} {} (d {}) {n}", p.x, p.y, p.z, d(*p)))
+                    .collect::<Vec<_>>()
+                    .join(", ");
                 log::info!(
-                    "drawgap: cam {} {} {}: {} exposed tops, {} no mesh, {} empty, {} not in table; no mesh at {}",
+                    "drawgap: cam {} {} {}: {} exposed tops ({} with liquid), {} no mesh, {} empty, {} not in table, {} liquid with no water faces, {} water not listed for draw, {} cubes absent under {} tops; no mesh at {}; dry at {}; absent under {}",
                     center.x,
                     center.y,
                     center.z,
                     tops.len(),
+                    wet,
                     none.len(),
                     empty,
                     untabled,
-                    ex.join(", ")
+                    dry.len(),
+                    unlisted,
+                    absent,
+                    holes.len(),
+                    at(&none),
+                    at(&dry),
+                    gaps
+                );
+            } else if GAP_FRAME.load(std::sync::atomic::Ordering::Relaxed) % 600 == 1 {
+                // Proof the audit ran: a line every 100 audits with nothing wrong.
+                log::info!(
+                    "drawgap: cam {} {} {}: {} exposed tops ({} with liquid), all drawn",
+                    center.x,
+                    center.y,
+                    center.z,
+                    tops.len(),
+                    wet
                 );
             }
         }
@@ -4013,7 +4055,13 @@ impl Client {
                 self.motion_out as f32,
                 if crate::config::by_name("core:lod_fade_moving").is_none_or(|id| crate::config::get(id) != 0.0) { frame_no } else { 0.0 },
             ],
-            dlss: [crate::post::mip_bias(), 0.0, 0.0, 0.0],
+            // w, chiacraft (lod-ab, 12-01): `core:pass_colour`, each pass in its own colour (`pass_tint`).
+            dlss: [
+                crate::post::mip_bias(),
+                0.0,
+                0.0,
+                crate::config::by_name("core:pass_colour").map_or(0.0, |id| (crate::config::get(id) != 0.0) as u32 as f32),
+            ],
             cloud_shadow: [0.0; 4],
             prev_view_proj: [[0.0; 4]; 4],
             cloud_moved: [0.0; 4],

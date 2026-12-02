@@ -2167,10 +2167,13 @@ impl WorldRenderer {
         gpu.write_buffer(self.biomes, ((self.biome_table.len() + slot * tints.len()) * 4) as u64, bytemuck::cast_slice(tints));
     }
 
-    /// chiacraft (lod-ab, 12-01, `core:pit_log`): what the renderer holds for cube `pos`: none
-    /// (no mesh), or its records (faces + quads) and how many of its places are in the cube table.
-    pub fn cube_mesh(&self, pos: IVec3) -> Option<(u32, u32)> {
+    /// chiacraft (lod-ab, 12-01, `core:pit_log`'s audit): a world cube's mesh, if it has one: its solid
+    /// records (faces and quads of every layer but the see-through one), its see-through (water,
+    /// glass: layer 2), its places in the cube table and whether it is listed for `draw` (`regions`:
+    /// the see-through layer is drawn only from there; a mesh with none of it is `table_only`).
+    pub fn cube_mesh(&self, pos: IVec3) -> Option<(u32, u32, u32, bool)> {
         let key = (0, pos);
+        let listed = self.meshes.contains_key(&key);
         let m = self.table_only.get(&key).or_else(|| {
             let i = *self.meshes.get(&key)?;
             self.regions
@@ -2178,8 +2181,8 @@ impl WorldRenderer {
                 .and_then(|l| l.get(i))
                 .map(|(_, m)| m)
         })?;
-        let n = m.face_counts.iter().flatten().sum::<u32>() + m.quad_counts.iter().sum::<u32>();
-        Some((n, m.slots.iter().filter(|s| **s != u32::MAX).count() as u32))
+        let layer = |l: usize| m.face_counts[l].iter().sum::<u32>() + m.quad_counts[l];
+        Some((layer(0) + layer(1) + layer(3), layer(2), m.slots.iter().filter(|s| **s != u32::MAX).count() as u32, listed))
     }
 
     pub fn remove(&mut self, key: MeshKey) {
