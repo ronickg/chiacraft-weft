@@ -1997,9 +1997,13 @@ pub async fn burning(t: T) -> R {
     let f = t.feet();
     let pool = add(f, [6, -1, 0]);
     t.fill(pool, add(pool, [1, 0, 1]), "lava").await?;
+    // Hurt by it, from the health before: the survival vitals set max health from the stomach
+    // (about 10.8, `max_health`), so "16 of 20" held at once and the player left the lava
+    // before it set them alight (CI, every run since the vitals).
+    let before = t.state().health;
     t.c()
         .teleport([pool[0] as f64 + 0.5, pool[1] as f64 + 0.1, pool[2] as f64 + 0.5]);
-    t.until("hurt by lava", Duration::from_secs(5), |t| t.state().health <= 16.0)
+    t.until("hurt by lava", Duration::from_secs(5), |t| t.state().health <= before - 2.0)
         .await?;
     t.c()
         .teleport([f[0] as f64 + 0.5, f[1] as f64, f[2] as f64 + 0.5]);
