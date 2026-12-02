@@ -61,14 +61,27 @@ async fn click_seen(t: &T, query: &str) -> Result<bool, String> {
 /// while the text is not in the focused field (CI 12-02: on the screen opened a second time the
 /// first click on the restore field took no focus, the words went nowhere: "0 words").
 async fn type_into(t: &T, query: &str, text: &str) -> R {
-    for _ in 0..3 {
+    for i in 0..3 {
         t.check(click_seen(t, query).await?, &format!("the field {query}"));
         t.frames(2).await?;
-        if t.c().focused_text().is_empty() {
+        // chiacraft (ci-skipsw-1202): what each try saw (12-02 CI: the restore field stayed empty
+        // over all three on the reopened screen).
+        let before = t.c().focused_text();
+        if before.is_empty() {
             t.c().input_type(text);
             t.frames(2).await?;
         }
-        if t.c().focused_text() == text {
+        let after = t.c().focused_text();
+        t.note(format!(
+            "try {}: {query} on screen {}, at {:?}; focused text before {:?} ({} chars), after {} chars",
+            i + 1,
+            t.c().screen(),
+            t.c().ui_rect(query).map(|r| (r.x, r.y, r.w, r.h)),
+            before.chars().take(24).collect::<String>(),
+            before.chars().count(),
+            after.chars().count()
+        ));
+        if after == text {
             return Ok(());
         }
         t.frames(6).await?;

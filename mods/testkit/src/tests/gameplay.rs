@@ -779,8 +779,31 @@ pub async fn beds(t: T) -> R {
         t.look_at(add(foot, [0, -1, 0]));
         t.frames(2).await?;
         t.press("core:use");
-        t.until(&format!("the {facing} bed"), Duration::from_secs(3), |t| t.c().block(head).is_some_and(|s| s != 0))
-            .await?;
+        let placed = t
+            .until(&format!("the {facing} bed"), Duration::from_secs(3), |t| t.c().block(head).is_some_and(|s| s != 0))
+            .await;
+        if placed.is_err() {
+            // chiacraft (ci-skipsw-1202): where it went instead (12-02 CI: the east bed timed out
+            // with a bed under the crosshair). Every cell around the foot and head, as the server
+            // has it, the player's place and what they aimed at.
+            let mut cells = Vec::new();
+            for dx in -2..=2 {
+                for dz in -2..=2 {
+                    let p = add(foot, [dx, 0, dz]);
+                    let b = t.block(p).await?;
+                    if b != "core:air" {
+                        cells.push(format!("{p:?} {b}"));
+                    }
+                }
+            }
+            t.note(format!(
+                "the {facing} bed: foot {foot:?}, head {head:?}, player at {:?} with {} beds held; not air around: {}",
+                t.state().pos,
+                beds_held(&t),
+                cells.join(", ")
+            ));
+        }
+        placed?;
         let (a, b) = (t.block(foot).await?, t.block(head).await?);
         t.check(a == b && a.contains(&format!("facing={facing}")), format!("one bed on both cells: {a}, {b}"));
     }

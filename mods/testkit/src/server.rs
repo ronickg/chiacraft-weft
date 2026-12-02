@@ -1287,6 +1287,22 @@ const OPS: &[(&str, &str, Run)] = &[
         }
         Ok(format!("{} {} {} {}", n[0], n[1], n[2], n[3]))
     }),
+    ("offset", "<id:int> <from:int>", |w, cmd, _, _| {
+        // Where one entity is from another, both read in the same tick (two `entity` reads are
+        // two round trips, and a deck flying 6 a second moves on between them), then whether it
+        // is on the ground and still walking somewhere (body_walking).
+        let id = int::<u64>(cmd, "id")?;
+        let e = w.entity(id).ok_or("no such entity")?;
+        let from = w.entity(int(cmd, "from")?).ok_or("no such entity")?;
+        Ok(format!(
+            "{:.2} {:.2} {:.2} {} {}",
+            e.pos.x - from.pos.x,
+            e.pos.y - from.pos.y,
+            e.pos.z - from.pos.z,
+            e.on_ground,
+            w.navigating(id) as u32
+        ))
+    }),
     ("onto", "<id:int> <h:float> [rider:int]", |w, cmd, player, _| {
         // The player (or the rider) on top of an entity `h` high, in the same tick (moving
         // platforms move on while a teleport by command makes its way).

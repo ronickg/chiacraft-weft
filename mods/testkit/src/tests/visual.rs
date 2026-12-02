@@ -312,7 +312,11 @@ pub async fn liquid_layers(t: T) -> R {
     t.frames(30).await?;
     let pool = t.shot("pool").await?;
     let water = around(&t, &pool, [f[0] as f64, f[1] as f64 - 0.1, f[2] as f64 - 4.5], 0.03, probe::blue);
-    t.probe("the pool is drawn blue", water, water > 0.5);
+    // CI's software Vulkan draws no see-through pass here (notes/ENGINE_CHANGES.md, open item):
+    // left out there by `ci-skip.txt`, judged on every real GPU.
+    if !t.ci_skips("pool_blue") {
+        t.probe("the pool is drawn blue", water, water > 0.5);
+    }
     // Our lava is red, orange and yellow with deep red troughs, not one orange: any warm color.
     let warm = |c: probe::C| c[0] > 100 && c[0] as i32 > c[1] as i32 + 30 && c[2] < 110;
     let lava = around(&t, &pool, [f[0] as f64 + 4.0, f[1] as f64 - 0.1, f[2] as f64 - 5.0], 0.02, warm);
@@ -328,7 +332,9 @@ pub async fn liquid_layers(t: T) -> R {
     let over = t.shot("outline_water").await?;
     let violet = over.share(0.2, 0.2, 0.8, 0.9, probe::under_water);
     let pink = over.share(0.2, 0.2, 0.8, 0.9, |c| c[0] > 200 && c[1] > 120 && c[2] > 120 && c[0] as i32 > c[2] as i32 + 30);
-    t.probe("the pig under water is tinted violet", violet, violet > 0.005);
+    if !t.ci_skips("pig_violet") {
+        t.probe("the pig under water is tinted violet", violet, violet > 0.005);
+    }
     t.probe("and not drawn pink", pink, pink < 0.002);
     t.cmd(&format!("/tp {} {} {}", f[0] as f64 + 2.5, f[1], f[2] as f64 - 4.5))
         .await?;

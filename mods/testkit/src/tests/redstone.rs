@@ -1096,25 +1096,46 @@ pub async fn body_walking(t: T) -> R {
         .await?;
     t.op(&format!("onto {id} 1.0 {pig}")).await?;
     t.secs(0.5).await?;
-    let pos = |t: T, id: String| async move {
-        let line = t.op(&format!("entity {id}")).await?;
-        Ok::<Vec<f64>, String>(
-            line.split_whitespace()
-                .skip(1)
-                .take(3)
+    // The pig from the deck, read in one tick: x, y, z, on the ground, walking.
+    let offset = |t: T| {
+        let pig = pig.trim().to_string();
+        async move {
+            let line = t.op(&format!("offset {pig} {id}")).await?;
+            let v: Vec<f64> = line
+                .split_whitespace()
                 .filter_map(|s| s.parse().ok())
-                .collect(),
-        )
+                .collect();
+            if v.len() < 5 {
+                return Err(format!("no offset read: {line}"));
+            }
+            Ok::<Vec<f64>, String>(v)
+        }
     };
-    let (b, p) = (pos(t.clone(), id.to_string()).await?, pos(t.clone(), pig.clone()).await?);
-    let start_z = p[2] - b[2];
+    // Carried before it is told to walk: the engine keeps a walk's target on a body only for a
+    // walker already on it, and a target in the world is left behind at 6 a second (12-02 CI:
+    // -0.70 along the deck). Carried means on the ground with its place on the deck held.
+    let mut start = offset(t.clone()).await?;
+    for _ in 0..12 {
+        t.secs(0.25).await?;
+        let now = offset(t.clone()).await?;
+        let held = (now[0] - start[0]).abs() < 0.1 && (now[2] - start[2]).abs() < 0.1;
+        start = now;
+        if held && start[3] != 0.0 {
+            break;
+        }
+    }
+    t.note(format!("on the deck before the walk: {start:?}"));
     // Somewhere on the deck: two blocks on from where it stands when the order arrives (the deck
     // flies at 6 a second; a point read a round trip before was off it on CI).
-    t.op(&format!("navigate_by {pig} 0 0 2")).await?;
-    t.secs(3.0).await?;
-    let (b, p) = (pos(t.clone(), id.to_string()).await?, pos(t.clone(), pig.clone()).await?);
-    t.check(p[1] > b[1] + 0.5, format!("it is still on the deck: {p:?} on {b:?}"));
-    t.probe("how far along the deck it walked", (p[2] - b[2] - start_z) as f32, p[2] - b[2] - start_z > 0.8);
+    t.op(&format!("navigate_by {} 0 0 2", pig.trim())).await?;
+    let mut end = start.clone();
+    for i in 0..6 {
+        t.secs(0.5).await?;
+        end = offset(t.clone()).await?;
+        t.note(format!("walk {:.1} s: {end:?}", 0.5 * (i + 1) as f64));
+    }
+    t.check(end[1] > 0.5, format!("it is still on the deck: {end:?} above it"));
+    t.probe("how far along the deck it walked", (end[2] - start[2]) as f32, end[2] - start[2] > 0.8);
     Ok(())
 }
 
