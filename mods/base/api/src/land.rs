@@ -199,7 +199,10 @@ impl Area {
 /// could reach), so every threshold sits inside that and each biome turns up within a few
 /// kilometres (`biome_shares` is tested). The biomes take them in `mods/base/src/worldgen.rs`,
 /// tried in the order of `overworld_biome`; the features' climate ramps below match them.
-/// Snowy plains colder than this, taiga colder than `TAIGA_BELOW`.
+/// Snowy plains colder than this, taiga colder than `TAIGA_BELOW`. The snowy plains take the
+/// field's own temperature, not the one cooled by the height (terrain-wins tw4, 12-02): tundra up a
+/// slope is the mountains' alpine band, over the treeline; cooled, a taiga upland far under its
+/// treeline turned into a treeless white sheet.
 pub const SNOWY_BELOW: f64 = -0.22;
 pub const TAIGA_BELOW: f64 = -0.12;
 /// Desert from this temperature and under this humidity; savanna likewise, after it.
@@ -729,9 +732,10 @@ pub const SNOW_SLOPE_REACH: f64 = 6.0;
 /// (above: the mountains' biome, alpine grass and shrubs, no trees), the forest thinning over
 /// `TREELINE_BAND` blocks under the treeline (`treeline_share`), its last trees stunted from
 /// `STUNTED_FROM` of the way up the band. The real treeline sits some 300-1000 m under the snow;
-/// game-scaled like the snow line.
+/// game-scaled like the snow line (about 31 m a block). 20, not 28 (terrain-wins tw4, 12-02): at 28 a
+/// cool coast's 55-block hills stood bare, which read as low hills above their treeline.
 pub const ROCK_BELOW: f64 = 12.0;
-pub const TREELINE_BELOW: f64 = 28.0;
+pub const TREELINE_BELOW: f64 = 20.0;
 pub const TREELINE_BAND: f64 = 20.0;
 pub const STUNTED_FROM: f64 = 0.6;
 /// Where the alpine ground and the bare rock begin is one ragged band, not a contour (Ronald,
@@ -751,7 +755,7 @@ pub const ROCK_COLD: f64 = SNOW_COLD + ROCK_BELOW * SNOW_COOLING;
 pub const TREE_COLD: f64 = SNOW_COLD + TREELINE_BELOW * SNOW_COOLING;
 /// The biomes are chosen by the temperature cooled this much a block above the sea (terrain-wins
 /// step 2: a desert no longer stays a desert up a mountain): a temperate plain (0) turns taiga
-/// (`TAIGA_BELOW`) about 37 blocks up, under its treeline (y 128); a hot desert (0.2) gives way to
+/// (`TAIGA_BELOW`) about 37 blocks up, under its treeline (y 136); a hot desert (0.2) gives way to
 /// savanna some 20 blocks up and to broadleaf woods by about 30. Game-scaled, as the snow line.
 pub const BIOME_COOLING: f64 = 1.0 / 310.0;
 /// Snow doesn't stick where the ridges are steeper than about 45-50° (rise over run 1 is 45°): the
@@ -1818,12 +1822,13 @@ pub const EDGE_BAND: f64 = 0.03;
 /// the treeline.
 fn climate_biome(t: i32, hu: i32, c: i32, h: i32, mountain: bool, grove: bool, old: bool) -> &'static str {
     let at = q12;
+    let sea_t = t;
     let t = biome_temperature(t, h);
     if mountain {
         "mountains"
     } else if grove && sequoia_fits(t, hu, h) {
         "sequoia_grove"
-    } else if t < at(SNOWY_BELOW) {
+    } else if sea_t < at(SNOWY_BELOW) {
         "snowy_plains"
     } else if t < at(TAIGA_BELOW) {
         "taiga"
@@ -1955,10 +1960,14 @@ pub fn surface_of(biome: &str) -> (&'static str, &'static str) {
 /// (a test of the climate against their thresholds first).
 pub fn fray(f: &Fields, x: i32, z: i32, height: i32) -> Option<(&'static str, &'static str)> {
     let here = Here::new(f, x, z);
-    let (t, hu) = (here.temperature(), here.humidity());
+    let (sea_t, hu) = (here.temperature(), here.humidity());
+    // The borders the height cools (taiga up a slope, a desert's edge) are tested on the cooled
+    // field, as the biomes are picked (terrain-wins tw4, 12-02: tested on the field's own value, a
+    // border the height made never frayed and stood as a clean contour).
+    let t = biome_temperature(sea_t, height);
     let band = q12(EDGE_BAND);
     let close = |v: i32, at: f64| (v - q12(at)).abs() < band;
-    let ground_border = close(t, SNOWY_BELOW)
+    let ground_border = close(sea_t, SNOWY_BELOW)
         || close(t, TAIGA_BELOW)
         || (close(t, DESERT.0) && hu < q12(DESERT.1) + band)
         || (close(hu, DESERT.1) && t >= q12(DESERT.0) - band);
@@ -2306,7 +2315,9 @@ pub fn overworld_biome(f: &Fields, x: i32, z: i32) -> &'static str {
 fn biome_at(f: &Fields, x: i32, z: i32, h: i32) -> &'static str {
     let here = Here::new(f, x, z);
     let (t, hu, c) = (here.temperature(), here.humidity(), here.continent());
-    // The biomes' temperature ranges are cooled by the height (`BIOME_COOLING`).
+    // The biomes' temperature ranges are cooled by the height (`BIOME_COOLING`), the snowy plains'
+    // not (`SNOWY_BELOW`).
+    let sea_t = t;
     let t = biome_temperature(t, h);
     let at = |v: f64| q12(v);
     if let Some(top) = reefs::part(&here, h) {
@@ -2314,13 +2325,13 @@ fn biome_at(f: &Fields, x: i32, z: i32, h: i32) -> &'static str {
     } else if h <= SEA - 2 && c < at(OCEAN_CONTINENT) {
         "ocean"
     } else if h <= SEA + 1 && c < at(BEACH_CONTINENT) {
-        if t < at(SNOWY_BELOW) { "snowy_plains" } else { "beach" }
+        if sea_t < at(SNOWY_BELOW) { "snowy_plains" } else { "beach" }
     } else if snowy(f, x, z, h) || above_treeline(&here, h) || (h <= SEA && MOUNTAINS_AREA.at(&here) >= at(MOUNTAIN_BIOME)) {
         // Snow, bare rock and alpine ground over the treeline; a creek's gravel in a range.
         "mountains"
     } else if sequoia_fits(t, hu, h) && SEQUOIA_AREA.at(&here) >= at(SEQUOIA_GROVE) {
         "sequoia_grove"
-    } else if t < at(SNOWY_BELOW) {
+    } else if sea_t < at(SNOWY_BELOW) {
         "snowy_plains"
     } else if t < at(TAIGA_BELOW) {
         "taiga"
@@ -3050,6 +3061,35 @@ mod tests {
         }
         assert!(hi - lo > 10.0, "the band moves {lo:.1} to {hi:.1}");
         assert!(steps / n < 1.5, "neighbours differ by {:.2} blocks on average", steps / n);
+    }
+
+    /// Snowy plains only by the climate, never by the height (terrain-wins tw4): any column picked
+    /// snowy plains is colder than `SNOWY_BELOW` on the field itself, and the height still cools
+    /// warmer land into taiga (on some upland of the sample). Borders the height made fray: a taiga
+    /// border cooled into reach of `TAIGA_BELOW` is tested on the cooled field.
+    #[test]
+    fn snowy_plains_by_climate_only() {
+        let f = fields(1);
+        let (mut cooled_taiga, mut frayed) = (0, 0);
+        for z in (-6000..6000).step_by(53) {
+            for x in (-6000..6000).step_by(59) {
+                let h = height(&f, x * 16, z * 16) >> 4;
+                let here = Here::new(&f, x * 16, z * 16);
+                let t = here.temperature();
+                let b = overworld_biome(&f, x * 16, z * 16);
+                if b == "snowy_plains" {
+                    assert!(t < q12(SNOWY_BELOW), "snowy plains at {x} {z} (y {h}) on a field of {t}");
+                }
+                if b == "taiga" && t >= q12(TAIGA_BELOW) {
+                    cooled_taiga += 1;
+                    if (biome_temperature(t, h) - q12(TAIGA_BELOW)).abs() < q12(EDGE_BAND) && fray(&f, x * 16, z * 16, h).is_some() {
+                        frayed += 1;
+                    }
+                }
+            }
+        }
+        assert!(cooled_taiga > 20, "taiga up the slopes: {cooled_taiga}");
+        assert!(frayed > 0, "no height-made taiga border frayed");
     }
 
     /// The erosion filter (terrain-wins step 4): nothing where neither the hills nor the ranges
