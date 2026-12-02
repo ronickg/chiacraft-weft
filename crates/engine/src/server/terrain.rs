@@ -730,6 +730,26 @@ pub fn build(dimension: &str, e: &Entry, names: &Names, errors: &mut Vec<String>
 
 thread_local! {
     static ONE_COLUMN: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// chiacraft (unpack order U3): inside a `features::warm` with `core:warm_single_columns`.
+    static WARM_SINGLE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// chiacraft (unpack order U3, `core:warm_single_columns`): runs `f` (a cube column's starts worked
+/// out) with a column `Terrain::column` has to work out worked out alone, not its whole cube column:
+/// a tree's plan looking at the slope or a wall by its site (`land::site_on_rock`,
+/// `site_under_wall`) asked one or a few columns of the cube column next to it, which the GPU had
+/// not handed over yet, and paid for all 256 (some 5 ms; nc52: 1.5-2k of them per 5 s at Ultra 20x,
+/// 9-10 s of the warm pool's 14). The same `compute` per column; `surface_block` is untouched (its
+/// own `one_column` leaves the cave test out). Put back on the way out, a panic included.
+pub fn warm_single<R>(f: impl FnOnce() -> R) -> R {
+    struct Restore(bool);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            WARM_SINGLE.set(self.0);
+        }
+    }
+    let _restore = Restore(WARM_SINGLE.replace(true));
+    f()
 }
 
 /// chiacraft: runs `f` with this thread's `Terrain::surface_block` working out only the column
@@ -936,7 +956,7 @@ impl Terrain {
         // a cube the GPU made never filled the cache, so each ask worked a column out again
         // (lod-ab, 11-27: most of 480 s on workers loading fly_load's view). There the whole
         // cube column is worked out once and kept. The same `compute` per column.
-        let col = if crate::generation::generating() && !ONE_COLUMN.get() {
+        let col = if crate::generation::generating() && !ONE_COLUMN.get() && !WARM_SINGLE.get() {
             self.columns(seed, x >> 4, z >> 4).cols[i]
         } else {
             self.compute(seed, x, z).0

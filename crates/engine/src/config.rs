@@ -1051,6 +1051,10 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
         // chiacraft (U2, no page): single terrain columns worked out kept, so one asked again is
         // not worked out again (`server::terrain::Terrain::column`); the same columns. Off as before.
         number("core:column_memo", ck::BOOL, 0.0, 0.0, 1.0, 0.0),
+        // chiacraft (U3, no page): while a cube column's starts are worked out, a terrain column
+        // not yet known worked out alone instead of with its whole cube column
+        // (`server::terrain::warm_single`); the same columns. Off as before. Read once.
+        number("core:warm_single_columns", ck::BOOL, 0.0, 0.0, 1.0, 0.0),
         // chiacraft (near cubes, 12-01, no page): threads unpacking cube columns back from the GPU and
         // working out their grid sites (`terrain_gpu::unpacking`); 4 as before. At view 32 and 20x the 4
         // were all busy (nc34). Read once when the pool starts, so set at launch.
