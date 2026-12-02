@@ -1,0 +1,61 @@
+# Settings menu cleanup (branch settings-menu-cleanup, 12-02): every settings page in its new
+# order, each shot once laid out. Run it twice on one build:
+#   GUI scale 2 (scripts pin it):  weft --world sm1202_s2 --script settings_pages.txt
+#   GUI scale auto:                weft --world sm1202_auto --script settings_pages.txt --config "core:gui_scale=0"
+# (one --config only: a second replaces the first). Fresh world names each run.
+# Look for: rows in the order of the report's table, group headings (Display: Screen, Clouds,
+# Advanced; Graphics: Distance, Effects, Ray tracing on RTX GPUs, Frame), Graphics first on the
+# Settings page, the Graphics tabs in the same order on every tab (Graphics, Fantasy, DLSS,
+# Developer), no text past its frame.
+loaded
+wait 2
+screen core:settings
+wait 1
+shot sm_01_settings.png
+cursor 0.5 0.6
+scroll -20
+wait 0.5
+shot sm_02_settings_scrolled.png
+screen core:video
+wait 1
+shot sm_03_display.png
+cursor 0.5 0.6
+scroll -20
+wait 0.5
+shot sm_04_display_scrolled.png
+screen base:video
+wait 1
+shot sm_05_graphics.png
+cursor 0.5 0.6
+scroll -10
+wait 0.5
+shot sm_06_graphics_mid.png
+scroll -20
+wait 0.5
+shot sm_07_graphics_end.png
+# The tab bar keeps its order: Fantasy pressed in second place.
+tap_once base:video text:Fantasy
+wait 1
+shot sm_08_fantasy_tab.png
+screen base:video_dlss
+wait 1
+shot sm_09_dlss.png
+screen core:controls
+wait 1
+shot sm_10_controls.png
+screen core:sound
+wait 1
+shot sm_11_sound.png
+screen core:chat_settings
+wait 1
+shot sm_12_chat.png
+screen core:accessibility
+wait 1
+shot sm_13_accessibility.png
+screen core:mod_settings
+wait 1
+shot sm_14_mod_settings.png
+screen core:profile
+wait 1
+shot sm_15_profile.png
+quit

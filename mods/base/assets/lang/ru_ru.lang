@@ -998,8 +998,12 @@ item.base.grappling_hook.tooltip = Бросьте её действием: он�
 death.base.dropped = Надгробию негде было встать: ваши вещи упали там, где вы погибли.
 item.base.wool_cloak.tooltip = Носится поверх одежды и доспехов. Мокрым почти не теряет тепла.
 item.base.fur_robe.tooltip = Носится поверх одежды и доспехов: самая тёплая накидка, летом в ней жарко.
-video.base.open = Графика и качество
-video.base.title = Графика и качество
+video.base.open = Графика
+video.base.title = Графика
+video.base.group.distance = Дальность
+video.base.group.effects = Эффекты
+video.base.group.ray_tracing = Трассировка лучей
+video.base.group.frame = Кадр
 video.base.quality = Качество
 video.base.preset.phone = Телефон
 video.base.preset.low = Низкое
@@ -2019,6 +2023,9 @@ web.base.tip.pick3 = {color:title}{0}{/} {color:dim}(уровень предме
 
 # Вкладка апскейлера (DLSS: mods/base/src/dlss.rs)
 video.base.dlss.title = DLSS
+video.base.value.needs_dlss = DLSS выкл.
+video.base.value.needs_rr = RR выкл.
+video.base.value.needs_dlss5 = DLSS 5 выкл.
 video.base.dlss.name = Апскейлер: {0}
 video.base.dlss = Режим
 video.base.dlss.what = Мир рисуется в части разрешения и восстанавливается DLSS: «Авто» выбирает по экрану («Качество» до 1440p, «Производительность» в 4K), DLAA — в полном размере, от «Качества» до «Ультрапроизводительности» — меньше пикселей ради кадров
