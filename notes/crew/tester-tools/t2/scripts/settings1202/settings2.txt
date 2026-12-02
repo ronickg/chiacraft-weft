@@ -22,12 +22,12 @@ scroll -30
 wait 0.5
 shot s2_05_graphics_end.png
 # mc-look's row (top, under Look) on: the rows it turns off say so in their cost cells.
-set_config core:mc_look true
+set_config core:mc_look 1
 wait 2
 screen base:video
 wait 1
 shot s2_05b_graphics_mc_look.png
-set_config core:mc_look false
+set_config core:mc_look 0
 wait 2
 screen base:video
 wait 1

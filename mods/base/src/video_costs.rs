@@ -511,8 +511,9 @@ pub fn cost_cell(ui: &mut Ui, t: f32, key: &'static str, get: fn() -> f64, note:
 /// 12-02: the header took half the window). How long it takes is in the button's tooltip.
 pub fn measure_line(ui: &mut Ui, t: f32, rows: fn() -> Vec<Measured>, after: fn([u32; 2]) -> Option<f64>) {
     let secs = sweep_secs(&rows()).ceil() as i64;
-    ui.row(S::row().gap(3.0 * t).center(), move |ui| {
-        let w = (crate::settings_ui::NAME_W + crate::settings_ui::VALUE_W + 24.0) * t;
+    // Left, as the rows under it, with the button over their costs.
+    ui.row(S::row().gap(crate::settings_ui::gap(t)), move |ui| {
+        let w = crate::settings_ui::before_cost_w(t);
         ui.text_bind_styled(S::default().scale(t).w(w), move |_, out| {
             if let Some((at, n)) = progress() {
                 out.set("video.base.cost.measuring", &[Arg::Int(at as i64 + 1), Arg::Int(n as i64)]);

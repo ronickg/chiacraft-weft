@@ -115,7 +115,7 @@ pub fn row(
     after: impl FnOnce(&mut Ui),
 ) {
     let (name, tip) = (name.to_string(), tip.to_string());
-    ui.row(S::row().gap(GAP * t).center(), move |ui| {
+    ui.row(S::row().gap(GAP * t), move |ui| {
         ui.text_styled(S::default().w(NAME_W * t).scale(t).tooltip(&tip), &name, &[]);
         arrow(ui, t, "video.base.less", less);
         ui.row(S::row().w(VALUE_W * t).center(), move |ui| {
@@ -129,7 +129,7 @@ pub fn row(
 /// A row without arrows: `name`, then what `value` writes (frame generation where it can't run).
 pub fn note_row(ui: &mut Ui, t: f32, name: &str, value: impl Fn(&ClientView, &mut TextOut) + Send + Sync + 'static) {
     let name = name.to_string();
-    ui.row(S::row().gap(GAP * t).center(), move |ui| {
+    ui.row(S::row().gap(GAP * t), move |ui| {
         ui.text_styled(S::default().w(NAME_W * t).scale(t), &name, &[]);
         ui.text_bind_styled(S::default().class("dim").scale(t).max_w((VALUE_W + COST_W + 2.0 * ARROW + 2.0 * GAP) * t), value);
     });
@@ -150,6 +150,17 @@ fn arrow(ui: &mut Ui, t: f32, key: &str, f: impl Fn(&ClientView) + Send + Sync +
 /// A whole row's width at `t` (a note across the rows).
 pub fn row_w(t: f32) -> f32 {
     (NAME_W + VALUE_W + COST_W + 2.0 * ARROW + 4.0 * GAP) * t
+}
+
+/// Where the cost column starts in a row at `t`: a line without arrows (the measuring line) puts
+/// its button there, so it lines up with the costs under it.
+pub fn before_cost_w(t: f32) -> f32 {
+    (NAME_W + VALUE_W + 2.0 * ARROW + 3.0 * GAP) * t + 4.0
+}
+
+/// The gap between a row's columns at `t`.
+pub fn gap(t: f32) -> f32 {
+    GAP * t
 }
 
 /// The cost column's width at `t`.

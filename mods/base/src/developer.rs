@@ -100,7 +100,7 @@ pub fn knob_rows(ui: &mut Ui, t: f32) {
     let name_w = crate::settings_ui::NAME_W * t;
     let slider_w = (crate::settings_ui::VALUE_W + 20.0) * t;
     for &(knob, name, min, max) in KNOBS.iter() {
-        ui.row(S::row().gap(2.0 * t).center(), move |ui| {
+        ui.row(S::row().gap(2.0 * t), move |ui| {
             ui.text_styled(S::default().w(name_w).scale(t), "video.base.developer.knob", &[Arg::Text(name)]);
             ui.slider(
                 S::default().w(slider_w).h(6.0 * t),
