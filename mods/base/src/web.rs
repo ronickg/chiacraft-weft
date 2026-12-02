@@ -138,7 +138,7 @@ pub fn register(r: &mut Registry) {
             c.client().menu_open(&SCREEN);
         });
     });
-    r.menu(&SCREEN).screen(screen).on_key(|c, key| {
+    r.menu(&SCREEN).game_window().screen(screen).on_key(|c, key| {
         let step = PAN_STEP / ZOOMS[view().zoom];
         let pan = match key {
             "KeyW" | "ArrowUp" => Some((0.0, -step)),

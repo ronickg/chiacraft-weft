@@ -1478,6 +1478,10 @@ pub mod comp {
         /// Like the chat screen: the HUD leaves the messages to it, and Enter sends the text of its
         /// INPUT of class `chat`.
         pub const SHOWS_CHAT: &str = "menu.shows_chat";
+        /// One of the game's own windows (the inventory, skill tree, stats, advancements): opened
+        /// while another is up, it replaces that one and whatever stands on it, so one Escape
+        /// leaves (chiacraft). Other screens stack as before.
+        pub const GAME_WINDOW: &str = "menu.game_window";
     }
 
     /// An entity kind's (`entry_kind::ENTITY`, the engine's `core:player`, `core:item`,
