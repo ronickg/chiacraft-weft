@@ -27,16 +27,21 @@ impl<'a> Detail<'a> {
         Self { snapshot, cubes: FxHashMap::default() }
     }
 
-    fn block(&mut self, p: IVec3) -> u32 {
+    /// `plant`: asked by `plant` (else by `structures`), for the counters (finish pool D0).
+    fn block(&mut self, p: IVec3, plant: bool) -> u32 {
         let side = IVec3::splat(16);
         let cube = p.div_euclid(side);
         let def = self.snapshot.def();
         if !(def.min_cube_y..=def.max_cube_y).contains(&cube.y) {
             return 0;
         }
-        self.cubes
-            .entry(cube)
-            .or_insert_with(|| self.snapshot.cube(cube))[crate::world::local_index(p.rem_euclid(side))]
+        let snapshot = self.snapshot;
+        self.cubes.entry(cube).or_insert_with(|| {
+            let t = std::time::Instant::now();
+            let (v, made) = snapshot.cube_made(cube);
+            crate::generation::detail_cube(snapshot.dim, cube, plant, made, t.elapsed().as_nanos() as u64);
+            v
+        })[crate::world::local_index(p.rem_euclid(side))]
     }
 
     pub(super) fn structures(
@@ -90,7 +95,7 @@ impl<'a> Detail<'a> {
                         if here
                             && local.min_element() >= -(lod_face::DETAIL_PAD as i32)
                             && local.max_element() <= (lod_face::POS_MASK - lod_face::DETAIL_PAD) as i32
-                            && self.block(p) == state
+                            && self.block(p, false) == state
                             && !saved.get(&at).is_some_and(|col| {
                                 col.top != 0 && p.y <= col.y || col.spans.iter().any(|s| s.bottom <= p.y && p.y <= s.top)
                             })
@@ -142,7 +147,7 @@ impl<'a> Detail<'a> {
     }
 
     pub(super) fn plant(&mut self, key: TileKey, p: IVec3, biome: u32, light: u32, out: &mut Vec<[u32; 4]>) -> i32 {
-        let state = self.block(p);
+        let state = self.block(p, true);
         let c = self.snapshot.c;
         let info = &c.states[state as usize];
         if info.layer != RenderLayer::Cutout || info.solid() {

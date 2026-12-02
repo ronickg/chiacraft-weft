@@ -226,10 +226,14 @@ impl<'a> Snapshot<'a> {
             .map_or(0, |c| self.read(IVec3::new(x, c.height, z)))
     }
     pub(crate) fn cube(&self, pos: IVec3) -> Arc<Vec<u32>> {
+        self.cube_made(pos).0
+    }
+    /// `cube`, and whether it was made for this read (not kept).
+    pub(crate) fn cube_made(&self, pos: IVec3) -> (Arc<Vec<u32>>, bool) {
         use std::sync::atomic::Ordering::Relaxed;
         let key = (self.seed, self.before, self.terrain_only, pos);
         if let Some(v) = self.cached(key) {
-            return v;
+            return (v, false);
         }
         let made = Arc::new(self.make(key));
         let mut cache = self.def().snapshots.0.lock().unwrap();
@@ -237,7 +241,7 @@ impl<'a> Snapshot<'a> {
             SNAPSHOT_CUBES[4].fetch_add(1, Relaxed);
             cache.clear();
         }
-        cache.entry(key).or_insert_with(|| made.clone()).clone()
+        (cache.entry(key).or_insert_with(|| made.clone()).clone(), true)
     }
     /// Snapshot cube `key` if it is kept. chiacraft (finish pool F0b): counts its reads, the time
     /// waiting for the lock, its hits and their time, by the stage it is before (`stage_bucket`).
@@ -372,6 +376,74 @@ pub fn snapshot_stages_line() -> String {
         })
         .collect::<Vec<_>>()
         .join("; ")
+}
+
+/// chiacraft (finish pool D0, counters only): the one-block far tiles' snapshot cubes of every
+/// feature (`client::lod::detail::Detail`): asked for trees (`structures`) and plants (`plant`),
+/// how many of each were made for it and their nanoseconds; then of the cubes made, how many the
+/// server later finished (`server::dim::finish_split`), and after how long, by bucket (under 1 s,
+/// 1-5, 5-15, 15-60, over 60 s).
+pub static DETAIL_CUBES: [std::sync::atomic::AtomicU64; 13] = [const { std::sync::atomic::AtomicU64::new(0) }; 13];
+static DETAIL_MADE: std::sync::LazyLock<Mutex<FxHashMap<(u32, IVec3), std::time::Instant>>> =
+    std::sync::LazyLock::new(|| Mutex::new(FxHashMap::default()));
+
+/// A far tile asked for snapshot cube `pos` of dimension `dim` (`plant`: for its plants, else its
+/// trees); `made`: made for it, in `ns`.
+pub fn detail_cube(dim: u32, pos: IVec3, plant: bool, made: bool, ns: u64) {
+    use std::sync::atomic::Ordering::Relaxed;
+    let k = if plant { 3 } else { 0 };
+    DETAIL_CUBES[k].fetch_add(1, Relaxed);
+    if made {
+        DETAIL_CUBES[k + 1].fetch_add(1, Relaxed);
+        DETAIL_CUBES[k + 2].fetch_add(ns, Relaxed);
+        DETAIL_MADE
+            .lock()
+            .unwrap()
+            .entry((dim, pos))
+            .or_insert_with(std::time::Instant::now);
+    }
+}
+
+/// The server finished cube `pos` of dimension `dim`: counted if a far tile made it first.
+pub fn detail_finished(dim: u32, pos: IVec3) {
+    use std::sync::atomic::Ordering::Relaxed;
+    let Some(at) = DETAIL_MADE.lock().unwrap().remove(&(dim, pos)) else { return };
+    let ms = at.elapsed().as_millis() as u64;
+    DETAIL_CUBES[6].fetch_add(1, Relaxed);
+    DETAIL_CUBES[7].fetch_add(ms, Relaxed);
+    let bucket = match ms {
+        0..1000 => 8,
+        1000..5000 => 9,
+        5000..15000 => 10,
+        15000..60000 => 11,
+        _ => 12,
+    };
+    DETAIL_CUBES[bucket].fetch_add(1, Relaxed);
+}
+
+/// `DETAIL_CUBES` as a log line.
+pub fn detail_cubes_line() -> String {
+    use std::sync::atomic::Ordering::Relaxed;
+    let d = DETAIL_CUBES.each_ref().map(|a| a.load(Relaxed));
+    let waiting = DETAIL_MADE.lock().unwrap().len();
+    format!(
+        "trees asked {} made {} ({:.1} s, {:.0} us each); plants asked {} made {} ({:.1} s, {:.0} us each); the server finished {} of them later ({:.1} s after on average; under 1 s {}, 1-5 s {}, 5-15 s {}, 15-60 s {}, over 60 s {}), {waiting} not (yet)",
+        d[0],
+        d[1],
+        d[2] as f64 / 1e9,
+        d[2] as f64 / d[1].max(1) as f64 / 1e3,
+        d[3],
+        d[4],
+        d[5] as f64 / 1e9,
+        d[5] as f64 / d[4].max(1) as f64 / 1e3,
+        d[6],
+        d[7] as f64 / d[6].max(1) as f64 / 1e3,
+        d[8],
+        d[9],
+        d[10],
+        d[11],
+        d[12]
+    )
 }
 
 /// `SNAPSHOT_CUBES` as a log line.
