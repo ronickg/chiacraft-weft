@@ -153,7 +153,8 @@ fn frame(c: &Client) {
         .map_or(0.0, |l| now.duration_since(l).as_secs_f32())
         .min(0.25);
     s.last = Some(now);
-    let setting = crate::video::FX_FIREFLIES.get().clamp(0, 2) as usize;
+    // None in the Minecraft look (`mc_look.rs`): base's own life, not vanilla's.
+    let setting = if crate::mc_look::on() { 0 } else { crate::video::FX_FIREFLIES.get().clamp(0, 2) as usize };
     let view = c.view();
     let (me, share) = (view.player_state(), view.component(&HERE));
     if s.logged

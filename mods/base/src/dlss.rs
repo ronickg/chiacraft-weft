@@ -124,7 +124,7 @@ fn row_costed(ui: &mut Ui, t: f32, key: &'static str, shown: fn() -> (String, i6
         move |c| arrow(c, -1),
         move |c| arrow(c, 1),
         |ui| match value {
-            Some(get) => crate::video_costs::cost_cell(ui, t, key, get, |_| false),
+            Some(get) => crate::video_costs::cost_cell(ui, t, key, get, |_| None),
             None => ui.row(S::row().w(crate::settings_ui::cost_w(t)), |_| {}),
         },
     );
