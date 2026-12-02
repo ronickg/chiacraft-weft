@@ -496,8 +496,9 @@ fn cave_mouths(g: &mut Gen) {
 pub static MOUTH_COLUMN: Config<bool> = Config::named("mouth_column");
 
 /// chiacraft (finish pool F2, 12-02): whether rock faces take each column's fall from their cube
-/// column's, worked out once (`column_falls`), and landmarks pass over a cube column with none near
-/// (`landmarks_near`); `base:column_skips`, on the Developer page, off as before. The same blocks.
+/// column's, worked out once (`column_falls`), landmarks pass over a cube column with none near
+/// (`landmarks_near`) and tarn water keeps its cube column's tarns for every worker
+/// (`tarn_shared`); `base:column_skips`, on the Developer page, off as before. The same blocks.
 pub static COLUMN_SKIPS: Config<bool> = Config::named("column_skips");
 
 /// Kept for every worker (a cube column's cubes are finished on any of them), keyed by (seed,
@@ -800,7 +801,15 @@ fn tarn_water(g: &mut Gen) {
     // each of their 256 columns (95 s of 640 on workers in lod-ab's fly_load, 11-27).
     // chiacraft (lod-ab round 4): the highest tarn and each column's level kept per worker for the
     // cube column, which every cube over and under it asked again (15.5 s of fly_load's workers).
-    let top = tarn_column(seed, ox, oz, |c| c.top);
+    // chiacraft (finish pool F2): with `base:column_skips`, kept for every worker (`tarn_shared`):
+    // per worker, the cube column's other cubes (finished on any of 14 workers) mostly missed it.
+    let shared = COLUMN_SKIPS
+        .get()
+        .then(|| tarn_shared(seed, g.dimension(), ox, oz));
+    let top = match &shared {
+        Some(t) => t.top,
+        None => tarn_column(seed, ox, oz, |c| c.top),
+    };
     if top.is_none_or(|top| oy > top) {
         return;
     }
@@ -812,12 +821,21 @@ fn tarn_water(g: &mut Gen) {
             }
             // A tarn's stream: a block of still water on its bed.
             let i = (z * 16 + x) as usize;
-            let level = tarn_column(seed, ox, oz, |c| {
-                *c.levels[i].get_or_insert_with(|| match l::tarn_level(&f, ox + x, oz + z) {
-                    Some(level) => Some(level),
-                    None => l::stream_bed(&f, ox + x, oz + z).map(|bed| bed + 1),
-                })
-            });
+            let level_here = || match l::tarn_level(&f, ox + x, oz + z) {
+                Some(level) => Some(level),
+                None => l::stream_bed(&f, ox + x, oz + z).map(|bed| bed + 1),
+            };
+            let level = match &shared {
+                Some(t) => {
+                    let known = t.levels.lock().unwrap()[i];
+                    known.unwrap_or_else(|| {
+                        let level = level_here();
+                        t.levels.lock().unwrap()[i] = Some(level);
+                        level
+                    })
+                }
+                None => tarn_column(seed, ox, oz, |c| *c.levels[i].get_or_insert_with(level_here)),
+            };
             let Some(level) = level else { continue };
             let (xu, zu) = (x as usize, z as usize);
             for wy in (h - 1)..=level {
@@ -852,15 +870,33 @@ fn tarn_column<R>(seed: u64, ox: i32, oz: i32, f: impl FnOnce(&mut TarnColumn) -
         if m.len() > 4096 && !m.contains_key(&(seed, ox, oz)) {
             m.clear();
         }
-        let c = m.entry((seed, ox, oz)).or_insert_with(|| {
-            let fl = l::fields(seed);
-            let top = l::tarns_near(&fl, ox + 8, oz + 8, 8 + 2 * l::TARN_CELL)
-                .iter()
-                .map(|t| t.3)
-                .max();
-            Box::new(TarnColumn { top, levels: [None; 256] })
-        });
+        let c = m
+            .entry((seed, ox, oz))
+            .or_insert_with(|| Box::new(TarnColumn { top: tarn_top(seed, ox, oz), levels: [None; 256] }));
         f(c)
+    })
+}
+
+/// The highest tarn's water near cube column (`ox`, `oz`), `None` with none.
+fn tarn_top(seed: u64, ox: i32, oz: i32) -> Option<i32> {
+    let fl = l::fields(seed);
+    l::tarns_near(&fl, ox + 8, oz + 8, 8 + 2 * l::TARN_CELL)
+        .iter()
+        .map(|t| t.3)
+        .max()
+}
+
+/// chiacraft (finish pool F2, 12-02): `TarnColumn` kept for every worker (`kept`), its levels
+/// filled in as asked (two workers asking at once may both work one out: the same level).
+struct TarnShared {
+    top: Option<i32>,
+    levels: std::sync::Mutex<[Option<Option<i32>>; 256]>,
+}
+
+fn tarn_shared(seed: u64, dimension: u32, ox: i32, oz: i32) -> std::sync::Arc<TarnShared> {
+    static TARNS: ColumnKept<std::sync::Arc<TarnShared>> = column_kept();
+    kept(&TARNS, (seed, dimension, ox, oz), || {
+        std::sync::Arc::new(TarnShared { top: tarn_top(seed, ox, oz), levels: std::sync::Mutex::new([None; 256]) })
     })
 }
 
