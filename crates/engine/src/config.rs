@@ -1147,6 +1147,13 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
         // 2 runs each: 20x total p50/p95 off 108/637 -> 103/570 and 103/555; features 298 -> 240-243
         // us a cube decorated). Read once.
         number("core:decoration_fast", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
+        // chiacraft (finish pool S1, 12-02, no page): the snapshot cubes that reads outside a cube go
+        // through (`generation::Snapshot::cube`) kept in 16 shards by cube column, each up to this
+        // many cubes lately and as many before them (16 KB a cube), a full shard dropping only its
+        // older half; 0: the 128 shared, all dropped when full, as before. nc65: 65k misses at
+        // about 1.15 ms each (75 s of finish time at Ultra 20x), the lock itself free. The same
+        // cubes. Read once.
+        number("core:snapshot_cache", ck::INT, 0.0, 0.0, 4096.0, 1.0),
         // chiacraft (terrain thread T1, 12-01, no page): the client terrain thread lights cubes
         // with the light pool instead of waiting on it (`client::terrain::helped`), on (nc40:
         // 20x p95 ~190 ms better in both runs); off: as before. The same results in the same
