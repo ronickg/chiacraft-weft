@@ -326,7 +326,12 @@ impl Landform {
                 let ends = unsafe { std::slice::from_raw_parts(a.ends, a.groups as usize) };
                 let n = ends.last().copied().unwrap_or(0) as usize;
                 let raw = unsafe { std::slice::from_raw_parts(a.points, n * 2) };
-                let points: Vec<(i32, i32)> = raw.as_chunks::<2>().0.iter().map(|p| (p[0], p[1])).collect();
+                let points: Vec<(i32, i32)> = raw
+                    .as_chunks::<2>()
+                    .0
+                    .iter()
+                    .map(|p| (p[0], p[1]))
+                    .collect();
                 let mut groups = Vec::with_capacity(ends.len());
                 let mut from = 0usize;
                 for &e in ends {
