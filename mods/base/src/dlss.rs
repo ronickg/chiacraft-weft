@@ -95,48 +95,45 @@ fn model_word(keys: &[(i32, &'static str)], id: i32) -> (String, i64) {
 }
 
 /// A row: its name, its value (a word, or a number with an empty word), the arrows step it and
-/// with `rebuild` open the tab again (rows that come and go with it), and what it does.
-fn row(ui: &mut Ui, key: &'static str, shown: fn() -> (String, i64), step: fn(i32), rebuild: bool) {
-    row_costed(ui, key, shown, step, rebuild, None);
+/// with `rebuild` open the tab again, what it does in its name's tooltip.
+fn row(ui: &mut Ui, t: f32, key: &'static str, shown: fn() -> (String, i64), step: fn(i32), rebuild: bool) {
+    row_costed(ui, t, key, shown, step, rebuild, None);
 }
 
 /// `row`, with what its value costs here (`video_costs`) from `value` (the setting as a number).
-fn row_costed(ui: &mut Ui, key: &'static str, shown: fn() -> (String, i64), step: fn(i32), rebuild: bool, value: Option<fn() -> f64>) {
-    ui.row(S::row().gap(3.0).center(), move |ui| {
-        ui.text_styled(S::default().w(84.0).no_wrap(), &format!("video.base.{key}"), &[]);
-        ui.button("video.base.less", S::default().size(12.0, 12.0).pad(0.5), move |c| {
-            step(-1);
-            if rebuild {
-                c.client().menu_open(&SCREEN);
-            }
-        });
-        ui.row(S::row().w(96.0).center(), move |ui| {
-            ui.text_bind_styled(S::default().no_wrap(), move |_, t| {
-                let (k, n) = shown();
-                if k.is_empty() {
-                    t.set("video.base.value.number", &[Arg::Int(n)]);
-                } else {
-                    t.set(&format!("video.base.value.{k}"), &[Arg::Int(n)]);
-                }
-            });
-        });
-        ui.button("video.base.more", S::default().size(12.0, 12.0).pad(0.5), move |c| {
-            step(1);
-            if rebuild {
-                c.client().menu_open(&SCREEN);
-            }
-        });
-        match value {
-            Some(get) => crate::video_costs::cost_cell(ui, key, get),
-            None => ui.row(S::row().w(40.0), |_| {}),
+fn row_costed(ui: &mut Ui, t: f32, key: &'static str, shown: fn() -> (String, i64), step: fn(i32), rebuild: bool, value: Option<fn() -> f64>) {
+    let arrow = move |c: &ClientView, dir: i32| {
+        step(dir);
+        if rebuild {
+            c.client().menu_open(&SCREEN);
         }
-        ui.text_styled(S::default().class("dim").max_w(150.0), &format!("video.base.{key}.what"), &[]);
-    });
+    };
+    crate::settings_ui::row(
+        ui,
+        t,
+        &format!("video.base.{key}"),
+        &format!("video.base.{key}.what"),
+        move |_, out| {
+            let (k, n) = shown();
+            if k.is_empty() {
+                out.set("video.base.value.number", &[Arg::Int(n)]);
+            } else {
+                out.set(&format!("video.base.value.{k}"), &[Arg::Int(n)]);
+            }
+        },
+        move |c| arrow(c, -1),
+        move |c| arrow(c, 1),
+        |ui| match value {
+            Some(get) => crate::video_costs::cost_cell(ui, t, key, get, |_| None),
+            None => ui.row(S::row().w(crate::settings_ui::cost_w(t)), |_| {}),
+        },
+    );
 }
 
-fn mode_row(ui: &mut Ui) {
+fn mode_row(ui: &mut Ui, t: f32) {
     row_costed(
         ui,
+        t,
         "dlss",
         || {
             if AUTO.get() { (format!("auto_{}", MODE_NAMES[mode() as usize]), 0) } else { (MODE_NAMES[mode() as usize].to_string(), 0) }
@@ -227,9 +224,10 @@ pub(crate) fn measured_rows() -> Vec<crate::video_costs::Measured> {
     rows
 }
 
-fn model_row(ui: &mut Ui) {
+fn model_row(ui: &mut Ui, t: f32) {
     row(
         ui,
+        t,
         "dlss_model",
         || if mode() == 0 { word("needs_dlss") } else { model_word(&MODEL_KEYS, MODEL[(mode() - 1).max(0) as usize].get()) },
         |dir| {
@@ -244,9 +242,10 @@ fn model_row(ui: &mut Ui) {
     );
 }
 
-fn rr_row(ui: &mut Ui) {
+fn rr_row(ui: &mut Ui, t: f32) {
     row_costed(
         ui,
+        t,
         "dlss_rr",
         || if mode() == 0 { word("needs_dlss") } else { (if RR.get() { "on" } else { "off" }.into(), 0) },
         |_| {
@@ -259,9 +258,10 @@ fn rr_row(ui: &mut Ui) {
     );
 }
 
-fn rr_model_row(ui: &mut Ui) {
+fn rr_model_row(ui: &mut Ui, t: f32) {
     row(
         ui,
+        t,
         "dlss_rr_model",
         || {
             if mode() == 0 {
@@ -283,11 +283,12 @@ fn rr_model_row(ui: &mut Ui) {
     );
 }
 
-fn dlss5_rows(ui: &mut Ui) {
-    row(ui, "dlss5", || (if DLSS5.get() { "on" } else { "off" }.into(), 0), |_| DLSS5.set(!DLSS5.get()), true);
+fn dlss5_rows(ui: &mut Ui, t: f32) {
+    row(ui, t, "dlss5", || (if DLSS5.get() { "on" } else { "off" }.into(), 0), |_| DLSS5.set(!DLSS5.get()), true);
     {
         row(
             ui,
+            t,
             "dlss5_intensity",
             || if DLSS5.get() { ("percent".into(), (DLSS5_INTENSITY.get() * 100.0).round() as i64) } else { word("needs_dlss5") },
             |dir| {
@@ -305,38 +306,33 @@ fn dlss5_rows(ui: &mut Ui) {
     }
 }
 
-fn reflex_rows(ui: &mut Ui) {
+fn reflex_rows(ui: &mut Ui, t: f32) {
     row(
         ui,
+        t,
         "reflex",
         || (["off", "on", "reflex_boost"][REFLEX.get().clamp(0, 2) as usize].into(), 0),
         |dir| REFLEX.set((REFLEX.get() + dir).rem_euclid(3)),
         false,
     );
-    ui.row(S::row().gap(3.0), |ui| {
-        ui.row(S::row().w(84.0), |_| {});
-        ui.text_bind_styled(S::default().class("dim").max_w(260.0), |_, t| {
-            let ms = LATENCY.get();
-            if REFLEX.get() == 0 || ms <= 0.0 {
-                t.set("video.base.reflex.latency_none", &[]);
-            } else {
-                t.set("video.base.reflex.latency", &[Arg::Text(&format!("{ms:.1}"))]);
-            }
-        });
+    crate::settings_ui::note_row(ui, t, "video.base.reflex.latency_label", |_, out| {
+        let ms = LATENCY.get();
+        if REFLEX.get() == 0 || ms <= 0.0 {
+            out.set("video.base.reflex.latency_none", &[]);
+        } else {
+            out.set("video.base.reflex.latency_ms", &[Arg::Text(&format!("{ms:.1}"))]);
+        }
     });
 }
 
-fn frame_gen_row(ui: &mut Ui) {
+fn frame_gen_row(ui: &mut Ui, t: f32) {
     if FRAME_GEN_OK.get() > 0 {
-        row(ui, "frame_gen", || (if FRAME_GEN.get() { "on" } else { "off" }.into(), 0), |_| FRAME_GEN.set(!FRAME_GEN.get()), false);
+        row(ui, t, "frame_gen", || (if FRAME_GEN.get() { "on" } else { "off" }.into(), 0), |_| FRAME_GEN.set(!FRAME_GEN.get()), false);
         return;
     }
-    ui.row(S::row().gap(3.0).center(), |ui| {
-        ui.text_styled(S::default().w(84.0).no_wrap(), "video.base.frame_gen", &[]);
-        ui.text_bind_styled(S::default().class("dim").max_w(260.0), |_, t| {
-            let why = FRAME_GEN_WHY.get();
-            t.set(&format!("video.base.frame_gen.why_{}", if why.is_empty() { "none" } else { &why }), &[]);
-        });
+    crate::settings_ui::note_row(ui, t, "video.base.frame_gen", |_, out| {
+        let why = FRAME_GEN_WHY.get();
+        out.set(&format!("video.base.frame_gen.why_{}", if why.is_empty() { "none" } else { &why }), &[]);
     });
 }
 
@@ -345,34 +341,36 @@ pub fn register(r: &mut Registry) {
     r.client_frame(follow_auto);
     r.menu(&SCREEN).screen(|ui| {
         let tabs = crate::video::tabs();
-        crate::window::window_tabbed(ui, crate::video::tab_window(), "video.base.dlss.title", &tabs, |ui| {
-            crate::video_costs::top_line(ui, &SCREEN, measured_rows, |_| None);
-            ui.row(S::row().gap(3.0), |ui| {
-                ui.row(S::row().w(84.0), |_| {});
-                ui.text_bind_styled(S::default().class("dim").max_w(260.0), |_, t| {
-                    t.set("video.base.dlss.name", &[Arg::Text(&NAME.get())]);
-                });
-            });
+        crate::settings_ui::settings_window(ui, "video.base.dlss.title", &tabs, |ui, t, scroll| {
+            crate::video_costs::measure_line(ui, t, measured_rows, |_| None);
             // Every row stays in its place whatever the values (settings-menu, 12-02: rows
             // came and went with the mode, and the ones under them jumped); one that doesn't apply
             // now says what it waits for. Only what the GPU has decides which rows there are.
-            mode_row(ui);
-            if MODELS.get() != 0 {
-                model_row(ui);
-            }
-            if RR_OK.get() {
-                rr_row(ui);
-                if RR_MODELS.get() != 0 {
-                    rr_model_row(ui);
+            ui.column(S::column().gap(2.0).h(scroll).scroll(), move |ui| {
+                // Which upscaler, where it says (12-02: an empty name left "Upscaler:" alone).
+                if !NAME.get().is_empty() {
+                    ui.text_bind_styled(S::default().class("dim").scale(t).max_w(crate::settings_ui::row_w(t)), |_, out| {
+                        out.set("video.base.dlss.name", &[Arg::Text(&NAME.get())]);
+                    });
                 }
-            }
-            if DLSS5_OK.get() {
-                dlss5_rows(ui);
-            }
-            if REFLEX_OK.get() {
-                reflex_rows(ui);
-            }
-            frame_gen_row(ui);
+                mode_row(ui, t);
+                if MODELS.get() != 0 {
+                    model_row(ui, t);
+                }
+                if RR_OK.get() {
+                    rr_row(ui, t);
+                    if RR_MODELS.get() != 0 {
+                        rr_model_row(ui, t);
+                    }
+                }
+                if DLSS5_OK.get() {
+                    dlss5_rows(ui, t);
+                }
+                if REFLEX_OK.get() {
+                    reflex_rows(ui, t);
+                }
+                frame_gen_row(ui, t);
+            });
         });
     });
 }

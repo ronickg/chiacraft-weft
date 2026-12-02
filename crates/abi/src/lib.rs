@@ -4349,6 +4349,9 @@ pub mod ui_flags {
     pub const SLIDER_ORDERED: u32 = 128;
     /// Use `count` equally spaced intervals for pointer input as well as arrow keys.
     pub const SLIDER_SNAP: u32 = 256;
+    /// A button that leaves the screen as Escape does (its X, its Done): the engine then draws no
+    /// close icon of its own in the screen's corner (chiacraft 12-02: two Xs on base's screens).
+    pub const CLOSES: u32 = 512;
 }
 
 #[repr(C)]
