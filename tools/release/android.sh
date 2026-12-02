@@ -16,7 +16,9 @@
 # ANDROID_HOME (default ~/Android/Sdk), ANDROID_NDK_HOME (default its newest ndk/), JOBS (4).
 # VALIDATION_LAYERS: the folder of Khronos's android-binaries release (<abi>/libVkLayer_khronos_
 # validation.so) to pack beside the game, for a debug run with --gpu-debug in args.txt.
-# The APK lands in $OUT_DIR (default dist/) as chiacraft-<label>-android.apk, signed with a debug
+# The APK lands in $OUT_DIR (default dist/) as chiacraft-<label>-android.apk. With ANDROID_KEYSTORE
+# (a keystore file), ANDROID_KEYSTORE_PASSWORD and ANDROID_KEY_ALIAS (default chiacraft) it is
+# signed with that release key and not debuggable (players' builds); otherwise with a debug
 # key made once in ~/.android/debug.keystore (as Android Studio does). Install: adb install -r.
 # Niced, so the machine stays usable. Run it from the repository root.
 set -euo pipefail
@@ -98,13 +100,16 @@ for abi in $abis; do
 done
 
 version_code="$(git rev-list --count HEAD 2> /dev/null || echo 1)"
+# Debuggable only when debug-signed: a release-signed APK is what players install.
+debug_mode=(--debug-mode)
+[ -z "${ANDROID_KEYSTORE:-}" ] || debug_mode=()
 "$tools/aapt2" compile --dir "$stage/res" -o "$stage/res.zip"
 "$tools/aapt2" link -o "$stage/unaligned.apk" \
 	--manifest tools/release/android/AndroidManifest.xml -I "$jar" \
 	-A "$stage/apk-assets" -R "$stage/res.zip" --auto-add-overlay \
 	--min-sdk-version "$min_sdk" --target-sdk-version "$api" \
 	--version-code "$version_code" --version-name "$label" \
-	--debug-mode -0 zip -0 stamp
+	${debug_mode[@]+"${debug_mode[@]}"} -0 zip -0 stamp
 python3 -I - "$stage/unaligned.apk" "$stage/apk" << 'PY'
 import sys, zipfile
 from pathlib import Path
@@ -115,14 +120,24 @@ with zipfile.ZipFile(apk, "a", zipfile.ZIP_DEFLATED) as z:
 PY
 "$tools/zipalign" -f -P 16 4 "$stage/unaligned.apk" "$stage/aligned.apk"
 
-keystore="${ANDROID_KEYSTORE:-$HOME/.android/debug.keystore}"
-if [ ! -f "$keystore" ]; then
-	mkdir -p "$(dirname "$keystore")"
-	keytool -genkeypair -keystore "$keystore" -storepass android -keypass android -alias androiddebugkey \
-		-keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Android Debug,O=Android,C=US"
-fi
 mkdir -p "$out_dir"
-"$tools/apksigner" sign --ks "$keystore" --ks-pass pass:android --key-pass pass:android --out "$apk" "$stage/aligned.apk"
+if [ -n "${ANDROID_KEYSTORE:-}" ]; then
+	# The release key (players' APKs, chiacraft-build.yml): its password from the environment,
+	# read by apksigner itself so it never shows on a command line.
+	[ -f "$ANDROID_KEYSTORE" ] || { echo "android: no keystore $ANDROID_KEYSTORE" >&2; exit 1; }
+	[ -n "${ANDROID_KEYSTORE_PASSWORD:-}" ] || { echo "android: ANDROID_KEYSTORE_PASSWORD not set" >&2; exit 1; }
+	"$tools/apksigner" sign --ks "$ANDROID_KEYSTORE" --ks-key-alias "${ANDROID_KEY_ALIAS:-chiacraft}" \
+		--ks-pass env:ANDROID_KEYSTORE_PASSWORD --key-pass env:ANDROID_KEYSTORE_PASSWORD \
+		--out "$apk" "$stage/aligned.apk"
+else
+	keystore="$HOME/.android/debug.keystore"
+	if [ ! -f "$keystore" ]; then
+		mkdir -p "$(dirname "$keystore")"
+		keytool -genkeypair -keystore "$keystore" -storepass android -keypass android -alias androiddebugkey \
+			-keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Android Debug,O=Android,C=US"
+	fi
+	"$tools/apksigner" sign --ks "$keystore" --ks-pass pass:android --key-pass pass:android --out "$apk" "$stage/aligned.apk"
+fi
 "$tools/apksigner" verify "$apk"
 du -h "$apk"
 echo "$apk"

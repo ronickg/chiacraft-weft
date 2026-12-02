@@ -405,7 +405,9 @@ fn bliss_exposure(mean: f32) -> f32 {
         // + 1.045) x 0.62, which ours takes as 2.2.
         return fixed * 2.2 * log2(2.5 * 0.35 * BLISS_UNITS + 1.045) / (0.18 * 0.62);
     }
-    return 2.2 * log2(2.5 * 0.35 * BLISS_UNITS + 1.045) / log2(2.5 * max(mean, 1e-6) * BLISS_UNITS + 1.045);
+    let k = log2(2.5 * 0.35 * BLISS_UNITS + 1.045) / log2(2.5 * max(mean, 1e-6) * BLISS_UNITS + 1.045);
+    // `base:look_exposure_lift`: the share of the view's own exposure kept (1 as made).
+    return 2.2 * pow(k, look_opt(OPT_EXPOSURE_LIFT, 1.0));
 }
 // Bliss's Purkinje (composite11.fsh, method): with a dark view the dim pixels slide toward its
 // rods' blue-grey (0.4 0.7 1.0 x 5 of their luma), by its rod exposure from the rods' own mean
@@ -877,7 +879,7 @@ fn land_sun(sun: vec3<f32>, moon_k: f32) -> vec3<f32> {
         // Bliss's sunColor: its march along the sun (25 steps, noise 0), each step's air at its start.
         let at = select(0.0, 0.5, look_opt(OPT_LAND_SUN_AT, 1.0) > 1.5);
         let t = select(exp(-atm_toward_at(o, sun, 25, at)), vec3(0.0), hit);
-        let c = sun_kelvin_linear() * t;
+        let c = sun_white(sun_kelvin_linear() * t);
         return select(c, vec3(luma(c)), remix_sun() > 0.5) * LAND_SUN * sun_vis;
     }
     let moon_vis = pow(clamp(-e, 0.0, 0.05) / 0.05, 2.0);
@@ -894,6 +896,16 @@ fn land_ambient(mean: vec3<f32>) -> vec3<f32> {
     }
     // To the land's light: its / 30 of the stored (x 150), / 41.
     return amb * 0.122;
+}
+// The HDR world's sunlight (Bliss's 4300 K through the air along the sun's path, `c`) kept at
+// `base:look_sun_white` of its colour toward grey, its brightness kept (0.4 as made; pin 0.0001 for
+// Bliss's whole colour, 1 for white). On our own world's foliage the whole colour turned close crowns
+// and grass a flat lime with the sun 30-45 degrees up (the Mac look test's view A, 128 132 82; 0.4:
+// 120 133 96, green crowns with dark sides). Taking out only the air's reddening was not enough (0.6:
+// 124 132 88). Against Bliss on its own scene (hv1202 round 2): the canopy closer, the cherry and
+// snow poses a little bluer.
+fn sun_white(c: vec3<f32>) -> vec3<f32> {
+    return mix(c, vec3(luma(c)), clamp(look_opt(OPT_SUN_WHITE, 0.4), 0.0, 1.0));
 }
 fn moon_kelvin_linear() -> vec3<f32> {
     return vec3(0.448, 0.599, 1.0);
@@ -1251,7 +1263,7 @@ fn palette_now() -> Palette {
     // lit canopy tops read yellow (hue 52 at 08:00, 62 at noon), ours green (79, 100) under a
     // near-white sun (Trees' measures, 11-06). (It replaces the small warming with the sun high.)
     if scene.frame.x > 0.5 && scene.sun.y > -0.05 {
-        var hue = sun_kelvin_linear() * sky_transmittance(scene.sun.y);
+        var hue = sun_white(sun_kelvin_linear() * sky_transmittance(scene.sun.y));
         hue = select(hue, vec3(luma(hue)), remix_sun() > 0.5);
         let day = smoothstep(-0.05, 0.05, scene.sun.y);
         p.sun = mix(p.sun, hue * (luma(p.sun) / max(luma(hue), 1e-4)), day);
@@ -3958,6 +3970,13 @@ const OPT_MAT_SUN_BLISS: u32 = 129u;
 const OPT_CLOUD_SMALL: u32 = 130u;
 // Parallax's deep texels out of the sun (`base:mat_pom_deep`, read raw: 1 on, 0 off, the default until a run shows it; `pom_uv`).
 const OPT_MAT_POM_DEEP: u32 = 131u;
+// The HDR picture with Bliss's chain (the Mac look test, 12-02): Hejl's white point (`hejl_bliss`, 3 as made),
+// the metered exposure's share (`bliss_exposure`) and the hue kept through the curve (`hejl_bliss`, 0 as made).
+const OPT_HEJL_WHITE: u32 = 132u;
+const OPT_EXPOSURE_LIFT: u32 = 133u;
+const OPT_HUE_KEEP: u32 = 134u;
+// The HDR sun's colour toward grey (`sun_white`, 0.4 as made).
+const OPT_SUN_WHITE: u32 = 135u;
 fn bliss_noise_on() -> bool {
     return scene.cloud_shadow.w > 0.5 && look_opt(OPT_BLISS_NOISE, 0.0) > 0.5;
 }
@@ -5131,7 +5150,21 @@ var<private> LAND_PIXEL: f32 = 1.0;
 // Bliss's chain of Hejl's 2015 fit (0.85 in, 1.75, white 3), output taken as the light itself
 // (`finish_picture`, `base:look_curve` 1).
 fn hejl_bliss(x: vec3<f32>) -> vec3<f32> {
-    let vb = vec4(x * 0.389 * 0.85, 3.0);
+    let white = look_opt(OPT_HEJL_WHITE, 3.0);
+    let per = hejl_bliss_w(x, white);
+    // `base:look_hue_keep`: the curve on the brightest channel and the others scaled with it, so a
+    // bright colour keeps its hue instead of the shoulder pulling its channels together (sunlit
+    // green leaves toward yellow).
+    let keep = clamp(fantasy_opt(OPT_HUE_KEEP), 0.0, 1.0);
+    if keep <= 0.0 {
+        return per;
+    }
+    let m = max(max(x.r, x.g), max(x.b, 1e-6));
+    let kept = hejl_bliss_w(vec3(m), white).r * x / m;
+    return mix(per, kept, keep);
+}
+fn hejl_bliss_w(x: vec3<f32>, white: f32) -> vec3<f32> {
+    let vb = vec4(x * 0.389 * 0.85, white);
     let ab = 1.75 * vb + vec4(0.05);
     let fb = (vb * ab + vec4(0.004)) / (vb * (ab + vec4(0.55)) + vec4(0.0491)) - vec4(0.0821 - 0.000633604888);
     return max(fb.rgb / fb.w, vec3(0.0));
