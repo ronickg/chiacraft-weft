@@ -334,7 +334,8 @@ pub async fn liquid_layers(t: T) -> R {
 pub async fn translucent_probe(t: T) -> R {
     t.flat().await?;
     t.op("time 6000").await?;
-    t.op("mode spectator").await?;
+    // Standing on the ground, as liquid_layers frames the pool (12-02 CI: in spectator the pool
+    // came out far up the screen and every box read 0).
     let f = t.feet();
     t.fill(add(f, [-3, -3, -7]), add(f, [1, -1, -3]), "water")
         .await?;
@@ -360,7 +361,7 @@ pub async fn translucent_probe(t: T) -> R {
     };
     let base = t.shot("as_is").await?;
     let mut best = look("as is", &base);
-    for (name, off) in [
+    let suspects = [
         ("core:occlusion_culling", 0.0),
         ("core:tight_cull", 0.0),
         ("core:hiz_finer", 0.0),
@@ -368,7 +369,9 @@ pub async fn translucent_probe(t: T) -> R {
         ("core:lod_feedback", 0.0),
         ("core:cube_fresh_ms", 0.0),
         ("core:lod_distance", 0.0),
-    ] {
+        ("core:cube_fade_band", 0.0),
+    ];
+    for (name, off) in suspects {
         let setting = Config::<f64>::named(name);
         let was = setting.get();
         setting.set(off);
@@ -380,9 +383,24 @@ pub async fn translucent_probe(t: T) -> R {
         setting.set(was);
         t.frames(10).await?;
     }
+    // All of them off at once: if the pool is still missing, none of these settings hides it.
+    let all: Vec<_> = suspects
+        .iter()
+        .map(|&(name, off)| {
+            let setting = Config::<f64>::named(name);
+            let was = setting.get();
+            setting.set(off);
+            (setting, was)
+        })
+        .collect();
+    t.frames(20).await?;
+    let shot = t.shot("all_off").await?;
+    best = best.max(look("all of them 0", &shot));
+    for (setting, was) in all {
+        setting.set(was);
+    }
     t.probe("the pool is drawn blue with one of them", best, best > 0.5);
     t.cmd("/tick unfreeze").await?;
-    t.op("mode survival").await?;
     Ok(())
 }
 
