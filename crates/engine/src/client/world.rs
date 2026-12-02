@@ -1528,12 +1528,13 @@ struct Seen {
     open: bool,
 }
 
-/// chiacraft (lod-ab, 12-02): `core:pit_open` (on). Off, a ground cube with air in it (treetops, the
+/// chiacraft (lod-ab, 12-02): `core:pit_open` (off by default until the rectangle is gone: x37b, on cut
+/// the sky through lakes ~20% but left the rectangles). Off, a ground cube with air in it (treetops, the
 /// top of a bank) ended the scan, so the far tile was cut while the cubes under it were not here:
 /// sky-blue rectangles in lakes near the camera at 20x, walls of far ground round them (x36 pass
 /// colour; the audit: a shown top with ~20 cubes absent under it, 3 cubes from the camera).
 fn pit_open() -> bool {
-    crate::config::by_name("core:pit_open").is_none_or(|id| crate::config::get(id) != 0.0)
+    crate::config::by_name("core:pit_open").is_some_and(|id| crate::config::get(id) != 0.0)
 }
 
 /// chiacraft (pit, 12-01): `core:pit_floor` (on). Off, the scan stopped at a lake's surface cube as
