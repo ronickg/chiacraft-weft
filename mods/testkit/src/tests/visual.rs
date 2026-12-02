@@ -324,6 +324,68 @@ pub async fn liquid_layers(t: T) -> R {
     Ok(())
 }
 
+/// CI only, for now (12-02): which setting brings back the translucent blocks CI's software Vulkan
+/// stopped drawing between dev 9e0f05651 (`liquid_layers` pool 0.517 blue) and 03db89988 (0.0000),
+/// the merges of capture-warm, weft-speed (the mesher back to Weft's) and ff-next (fast-flight
+/// pop-in: fresh places, the fade band, depth feedback). Water and ice in a pit draw nothing, slime
+/// above ground does (`translucent_order`): so slime in the pit and ice above ground say whether
+/// it goes by the place or the block, and each setting turned off in turn says which part hides it.
+/// Every value is logged; it fails only while the pool stays clear with all of them.
+pub async fn translucent_probe(t: T) -> R {
+    t.flat().await?;
+    t.op("time 6000").await?;
+    t.op("mode spectator").await?;
+    let f = t.feet();
+    t.fill(add(f, [-3, -3, -7]), add(f, [1, -1, -3]), "water")
+        .await?;
+    t.fill(add(f, [-3, -1, -7]), add(f, [-2, -1, -3]), "ice")
+        .await?;
+    // Slime in the pit (where water and ice vanish), ice above the ground (where slime shows).
+    t.set(add(f, [1, -1, -3]), "base:slime_block").await?;
+    t.set(add(f, [-5, 0, -6]), "ice").await?;
+    t.idle().await?;
+    t.cmd("/tick freeze").await?;
+    t.c().set_look(0.0, -40.0);
+    t.frames(30).await?;
+    let pool_at = [f[0] as f64, f[1] as f64 - 0.1, f[2] as f64 - 4.5];
+    let slime_at = [f[0] as f64 + 1.5, f[1] as f64 - 0.05, f[2] as f64 - 2.5];
+    let ice_at = [f[0] as f64 - 4.5, f[1] as f64 + 0.5, f[2] as f64 - 5.0];
+    let green = |c: probe::C| c[1] as i32 > c[0] as i32 + 25 && c[1] as i32 > c[2] as i32 + 25;
+    let look = |name: &str, shot: &Shot| {
+        let pool = around(&t, shot, pool_at, 0.03, probe::blue);
+        let slime = around(&t, shot, slime_at, 0.015, green);
+        let ice = around(&t, shot, ice_at, 0.015, probe::blue);
+        t.probe(&format!("{name}: pool blue {pool:.4}, slime in the pit {slime:.4}, ice above ground {ice:.4}"), pool, true);
+        pool
+    };
+    let base = t.shot("as_is").await?;
+    let mut best = look("as is", &base);
+    for (name, off) in [
+        ("core:occlusion_culling", 0.0),
+        ("core:tight_cull", 0.0),
+        ("core:hiz_finer", 0.0),
+        ("core:depth_prepass", 0.0),
+        ("core:lod_feedback", 0.0),
+        ("core:cube_fresh_ms", 0.0),
+        ("core:lod_distance", 0.0),
+    ] {
+        let setting = Config::<f64>::named(name);
+        let was = setting.get();
+        setting.set(off);
+        t.frames(20).await?;
+        let shot = t
+            .shot(&format!("{}_off", name.trim_start_matches("core:")))
+            .await?;
+        best = best.max(look(&format!("{name} {off}"), &shot));
+        setting.set(was);
+        t.frames(10).await?;
+    }
+    t.probe("the pool is drawn blue with one of them", best, best > 0.5);
+    t.cmd("/tick unfreeze").await?;
+    t.op("mode survival").await?;
+    Ok(())
+}
+
 /// Cracks cover a block's model (a ladder's board, not its cube), and instant breaks show none:
 /// in creative the next block under a held button stays clean while the break waits.
 pub async fn break_overlay(t: T) -> R {
