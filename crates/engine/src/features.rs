@@ -988,7 +988,11 @@ pub fn warm(c: &Content, dim: u32, seed: u64, x: i32, z: i32, count: bool) {
             }
         }
         let _customs = site_customs().then(|| crate::server::terrain::JobCustoms::new(&def.custom_cache));
-        column_starts(c, def, dim, seed, x, z);
+        if warm_single_columns() {
+            crate::server::terrain::warm_single(|| column_starts(c, def, dim, seed, x, z));
+        } else {
+            column_starts(c, def, dim, seed, x, z);
+        }
         if count {
             warm_stats::COUNTING.with(|k| k.set(false));
         }
@@ -1006,6 +1010,12 @@ fn start_cells() -> usize {
         .clamp(1024, 1 << 22)
 }
 const START_CELLS: usize = 4096;
+
+/// chiacraft (unpack order U3): `core:warm_single_columns`, read once.
+fn warm_single_columns() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| crate::config::by_name("core:warm_single_columns").is_some_and(|id| crate::config::get(id) != 0.0))
+}
 
 /// chiacraft (near cubes X4): `core:site_customs`, read once.
 fn site_customs() -> bool {
