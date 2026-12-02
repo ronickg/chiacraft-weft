@@ -99,8 +99,18 @@ fn ble_relief(t: u32, x: i32, z: i32, rise: i32, hills: i32) -> i32 {
 }
 
 // `erosion::erode` at (`x`, `z`) (Q4) over ground `under` (the engine's `below` plus the mesas).
+// The ranges' fade (Q12): a smoothstep over their rise (`ranges_fade`).
+fn ble_ranges(rise: i32) -> i32 {
+    let r = ramp(rise, BLE_RANGES_FROM, BLE_RANGES_TO);
+    return (((r * r) >> 12u) * (3 * ONE - 2 * r)) >> 12u;
+}
+
 fn bl_erode(t: u32, x: i32, z: i32, under: i32) -> i32 {
     let rise = bl_area_rise(t, x, z);
+    let ranges = ble_ranges(rise);
+    if (ranges == 0) {
+        return 0;
+    }
     let hills = (bl_area_hills(t, x, z) * BLE_HILLS_COAST + bl_area_hills_inland(t, x, z) * BLE_HILLS_INLAND) >> 12u;
     if (rise == 0 && hills == 0) {
         return 0;
@@ -110,7 +120,7 @@ fn bl_erode(t: u32, x: i32, z: i32, under: i32) -> i32 {
     let gz = clamp((ble_relief(t, x, z + d, rise, hills) - ble_relief(t, x, z - d, rise, hills)) * ONE / (2 * d), -4 * ONE, 4 * ONE);
     let slope = ble_isqrt(gx * gx + gz * gz);
     let shore = ramp(under, BLE_SHORE_FROM, BLE_SHORE_TO);
-    var mask = (ble_ease_out(slope * ONE / BLE_FULL_SLOPE) * shore) >> 12u;
+    var mask = (((ble_ease_out(slope * ONE / BLE_FULL_SLOPE) * shore) >> 12u) * ranges) >> 12u;
     if (mask == 0) {
         return 0;
     }

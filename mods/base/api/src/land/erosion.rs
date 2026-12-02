@@ -42,6 +42,13 @@ pub const EROSION_CELL: f64 = 0.7;
 pub const EROSION_REACH: f64 = 4.0;
 /// The heights (blocks) over which the erosion fades in above the sea.
 pub const EROSION_SHORE: (f64, f64) = (SEA as f64 + 1.0, SEA as f64 + 8.0);
+/// Where the gullies cut (Manager, 12-02: keep the foothills walkable), as the ranges' band
+/// (`MOUNTAINS_AREA`'s band, read through `MOUNTAINS_RISE`, which squares it): none up to the
+/// first, all from the second, a smoothstep between. The walkable flanks (area 0.1 to 0.45,
+/// `foothills_are_walkable`, as many 2-block faces as without erosion) and the plain hills keep
+/// their lines; the high slopes and spines take the gullies (a sixth of the area they cut before,
+/// all of the spines').
+pub const EROSION_RANGES: (f64, f64) = (0.5, 0.75);
 /// How round the ranges' crests are for the base slope (Q12 of the ridge noise).
 const CREST: i64 = 1229;
 /// Octaves of the ranges' and hills' noise the base slope is read from.
@@ -197,6 +204,10 @@ pub fn erode(h: &Here, under: impl FnOnce() -> i32) -> i32 {
         return 0;
     }
     let rise = MOUNTAINS_RISE.at(h);
+    let ranges = ranges_fade(rise);
+    if ranges == 0 {
+        return 0;
+    }
     let hills = ((HILLS_AREA.at(h) as i64 * q4(HILLS.0 * COAST_CALM) as i64
         + HILLS_INLAND.at(h) as i64 * q4(HILLS.0 * (1.0 - COAST_CALM)) as i64)
         >> 12) as i32;
@@ -212,7 +223,7 @@ pub fn erode(h: &Here, under: impl FnOnce() -> i32) -> i32 {
     let gz = ((r(0, d) - r(0, -d)) as i64 * ONE as i64 / (2 * d as i64)).clamp(-most, most);
     let slope = isqrt(gx * gx + gz * gz);
     let shore = ramp(under(), q4(EROSION_SHORE.0), q4(EROSION_SHORE.1)) as i64;
-    let mut mask = (ease_out(slope * ONE as i64 / q12(EROSION_FULL_SLOPE) as i64) * shore) >> 12;
+    let mut mask = (((ease_out(slope * ONE as i64 / q12(EROSION_FULL_SLOPE) as i64) * shore) >> 12) * ranges) >> 12;
     if mask == 0 {
         return 0;
     }
@@ -241,6 +252,19 @@ pub fn erode(h: &Here, under: impl FnOnce() -> i32) -> i32 {
     out as i32
 }
 
+/// The ranges' fade (Q12) at their rise `rise` (Q12, `MOUNTAINS_RISE`): a smoothstep from
+/// `EROSION_RANGES.0` to `.1` of the area.
+fn ranges_fade(rise: i32) -> i64 {
+    let (from, to) = ranges_rise();
+    let t = ramp(rise, from, to) as i64;
+    (((t * t) >> 12) * (3 * ONE as i64 - 2 * t)) >> 12
+}
+
+/// `EROSION_RANGES` as rises (squared, Q12).
+fn ranges_rise() -> (i32, i32) {
+    (q12(EROSION_RANGES.0 * EROSION_RANGES.0), q12(EROSION_RANGES.1 * EROSION_RANGES.1))
+}
+
 /// The GPU twin (`erosion.wgsl`) with its constants (`BLE_*`) in front, for `land::gpu::source`.
 pub fn wgsl() -> String {
     let consts: &[(&str, i32)] = &[
@@ -262,6 +286,8 @@ pub fn wgsl() -> String {
         ("ONSET", q12(EROSION_ONSET)),
         ("CELL", q4(EROSION_WAVE * EROSION_CELL)),
         ("DEPTH", depth0()),
+        ("RANGES_FROM", ranges_rise().0),
+        ("RANGES_TO", ranges_rise().1),
     ];
     let mut s = String::new();
     for (name, v) in consts {

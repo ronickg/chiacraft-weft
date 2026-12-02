@@ -2990,12 +2990,13 @@ mod tests {
     }
 
     /// The erosion filter (terrain-wins step 4): nothing where neither the hills nor the ranges
-    /// stand, gullies on the ranges' slopes that cut as deep as they raise (so the snow line and
+    /// stand, nor on the walkable flanks and plain hills (under `EROSION_RANGES`), gullies on the
+    /// ranges' high slopes that cut as deep as they raise (so the snow line and
     /// the rivers stay put on average), never deeper than its octaves' depths together, and
     /// changing across a few blocks (gullies, not a tilt).
     #[test]
     fn erosion_cuts_gullies() {
-        use erosion::{EROSION_OCTAVES, EROSION_SLOPE, EROSION_WAVE, erode};
+        use erosion::{EROSION_OCTAVES, EROSION_RANGES, EROSION_SLOPE, EROSION_WAVE, erode};
         let f = fields(1);
         erosion::set_on(false);
         assert_eq!(erode(&Here::new(&f, -1900 * 16, 400 * 16), || q4(SEA as f64 + 40.0)), 0, "off by default");
@@ -3012,7 +3013,13 @@ mod tests {
                     flat += 1;
                     continue;
                 }
-                if MOUNTAINS_RISE.at(&h) < q12(0.5) {
+                let rise = MOUNTAINS_RISE.at(&h);
+                if rise < q12(EROSION_RANGES.0 * EROSION_RANGES.0) {
+                    assert_eq!(e, 0, "flank or hills at {x} {z}");
+                    flat += 1;
+                    continue;
+                }
+                if rise < q12(EROSION_RANGES.1 * EROSION_RANGES.1) {
                     continue;
                 }
                 on += 1;
@@ -3024,7 +3031,7 @@ mod tests {
         }
         assert!(on > 500 && flat > 100, "{on} {flat}");
         let (mean, mean_abs) = (sum as f64 / on as f64 / 16.0, abs as f64 / on as f64 / 16.0);
-        // Gullies a few blocks deep on the ranges, cut and raised alike.
+        // Gullies a few blocks deep on the ranges' high slopes, cut and raised alike.
         assert!(mean_abs > 1.5 && mean.abs() < mean_abs * 0.35, "mean {mean:.2} mean_abs {mean_abs:.2}");
         assert!(steps as f64 / on as f64 / 16.0 > 0.5, "{}", steps as f64 / on as f64 / 16.0);
     }
