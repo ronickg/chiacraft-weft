@@ -110,11 +110,19 @@ impl<'a> Snapshot<'a> {
             .map_or(0, |c| self.read(IVec3::new(x, c.height, z)))
     }
     pub(crate) fn cube(&self, pos: IVec3) -> Arc<Vec<u32>> {
+        use std::sync::atomic::Ordering::Relaxed;
         let key = (self.seed, self.before, self.terrain_only, pos);
         let cache = &self.def().snapshots.0;
-        if let Some(v) = cache.lock().unwrap().get(&key).cloned() {
+        // chiacraft (finish pool F0b): its reads, the time waiting for the lock, misses and making them.
+        let asked = std::time::Instant::now();
+        let held = cache.lock().unwrap();
+        SNAPSHOT_CUBES[0].fetch_add(1, Relaxed);
+        SNAPSHOT_CUBES[1].fetch_add(asked.elapsed().as_nanos() as u64, Relaxed);
+        if let Some(v) = held.get(&key).cloned() {
             return v;
         }
+        drop(held);
+        let making = std::time::Instant::now();
         // Compute outside the lock: earlier phases can be queried recursively.
         let mut base = base(self.c, self.dim, self.seed, pos);
         if !self.terrain_only {
@@ -128,12 +136,34 @@ impl<'a> Snapshot<'a> {
             validate(self.c, self.dim, &mut base.blocks, "feature");
         }
         let made = Arc::new(base.blocks);
+        SNAPSHOT_CUBES[2].fetch_add(1, Relaxed);
+        SNAPSHOT_CUBES[3].fetch_add(making.elapsed().as_nanos() as u64, Relaxed);
         let mut cache = cache.lock().unwrap();
         if cache.len() >= 128 {
+            SNAPSHOT_CUBES[4].fetch_add(1, Relaxed);
             cache.clear();
         }
         cache.entry(key).or_insert_with(|| made.clone()).clone()
     }
+}
+
+/// chiacraft (finish pool F0b, 12-02): the snapshot cubes' cache over the run (`Snapshot::cube`): reads,
+/// nanoseconds waiting for its lock, misses, nanoseconds making them (a miss's own reads of earlier
+/// stages count again inside it), times it was cleared full.
+pub static SNAPSHOT_CUBES: [std::sync::atomic::AtomicU64; 5] = [const { std::sync::atomic::AtomicU64::new(0) }; 5];
+
+/// `SNAPSHOT_CUBES` as a log line.
+pub fn snapshot_cubes_line() -> String {
+    use std::sync::atomic::Ordering::Relaxed;
+    let [reads, wait, misses, make, clears] = SNAPSHOT_CUBES.each_ref().map(|a| a.load(Relaxed));
+    format!(
+        "{reads} reads, waited {:.1} s on the lock ({:.1} us a read), {misses} missed ({:.1} %), {:.1} s making them ({:.0} us each), cleared {clears} times",
+        wait as f64 / 1e9,
+        wait as f64 / reads.max(1) as f64 / 1e3,
+        misses as f64 * 100.0 / reads.max(1) as f64,
+        make as f64 / 1e9,
+        make as f64 / misses.max(1) as f64 / 1e3
+    )
 }
 
 pub struct Base {
