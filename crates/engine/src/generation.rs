@@ -71,9 +71,9 @@ type Key = (u64, u32, bool, IVec3);
 pub struct Snapshots(Mutex<FxHashMap<Key, Arc<Vec<u32>>>>);
 
 /// chiacraft (finish pool S2): `core:snapshot_point`, read once.
-fn snapshot_point() -> bool {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| crate::config::by_name("core:snapshot_point").is_some_and(|id| crate::config::get(id) != 0.0))
+fn snapshot_point() -> u8 {
+    static LEVEL: std::sync::OnceLock<u8> = std::sync::OnceLock::new();
+    *LEVEL.get_or_init(|| crate::config::by_name("core:snapshot_point").map_or(0, |id| crate::config::get(id).clamp(0.0, 2.0) as u8))
 }
 
 #[derive(Clone, Copy)]
@@ -107,13 +107,23 @@ impl<'a> Snapshot<'a> {
                 .as_ref()
                 .map_or(0, |t| t.read(self.seed, p.x, p.y, p.z));
         }
-        // chiacraft (finish pool S2): a cube already kept is cheaper than the terrain's point.
-        if snapshot_point() {
-            if let Some(v) = self.cached((self.seed, self.before, self.terrain_only, cube)) {
-                return v[local_index(p.rem_euclid(IVec3::splat(16)))];
+        // chiacraft (finish pool S2): a cube already kept is cheaper than the terrain's point. S3
+        // (level 2): the point first, before the cache: with points the cubes they stand for are
+        // hardly ever kept (nc68: 194 hits in 3.9M reads), so looking first cost a lock a read.
+        match snapshot_point() {
+            0 => {}
+            1 => {
+                if let Some(v) = self.cached((self.seed, self.before, self.terrain_only, cube)) {
+                    return v[local_index(p.rem_euclid(IVec3::splat(16)))];
+                }
+                if let Some(s) = self.read_unveined(p, false) {
+                    return s;
+                }
             }
-            if let Some(s) = self.read_unveined(p) {
-                return s;
+            _ => {
+                if let Some(s) = self.read_unveined(p, true) {
+                    return s;
+                }
             }
         }
         self.cube(cube)[local_index(p.rem_euclid(IVec3::splat(16)))]
@@ -122,9 +132,13 @@ impl<'a> Snapshot<'a> {
     /// one column and one cave sample, where the snapshot is the terrain with only the dimension's
     /// leading buried veins on it (`features::buried`) and the terrain's block there is none they
     /// replace: they never put or replace air or a liquid, and a block none of them takes stays as it
-    /// is, so the snapshot's block is the terrain's. Exact by construction. `None`: the whole cube.
-    /// With `core:terrain_check` on, the cube's is read too and a difference logged (the cube's kept).
-    fn read_unveined(&self, p: IVec3) -> Option<u32> {
+    /// is, so the snapshot's block is the terrain's. S3 (`starts`, level 2): where only grid features come between
+    /// those veins and the snapshot's stage, their starts whose box holds `p` (from every grid cell
+    /// within the feature's reach, whichever column it is in) are then written onto that one block in the dimension's order, as `place_range` writes them onto the
+    /// cube; one putting a placement part there falls back. Exact by construction. `None`: the
+    /// whole cube. With `core:terrain_check` on, the cube's is read too and a difference logged (the
+    /// cube's kept).
+    fn read_unveined(&self, p: IVec3, starts: bool) -> Option<u32> {
         use std::sync::atomic::Ordering::Relaxed;
         if self.terrain_only {
             return None;
@@ -135,23 +149,59 @@ impl<'a> Snapshot<'a> {
             return None;
         }
         let b = crate::features::buried(self.c, self.dim);
-        if def
+        let n = def
             .features
             .iter()
             .take_while(|f| f.stage < self.before)
-            .count()
-            > b.n
+            .count();
+        if n > b.n
+            && (!starts
+                || def.features[b.n..n]
+                    .iter()
+                    .any(|f| !matches!(f.spread, crate::features::Spread::Grid { .. })))
         {
             return None;
         }
         let asked = std::time::Instant::now();
-        let s = t.read_point(self.seed, p.x, p.y, p.z);
-        SNAPSHOT_CUBES[8].fetch_add(asked.elapsed().as_nanos() as u64, Relaxed);
+        let mut s = t.read_point(self.seed, p.x, p.y, p.z);
         if b.takes.get(s as usize).copied().unwrap_or(true) {
             SNAPSHOT_CUBES[7].fetch_add(1, Relaxed);
+            SNAPSHOT_CUBES[8].fetch_add(asked.elapsed().as_nanos() as u64, Relaxed);
             return None;
         }
+        if n > b.n {
+            // As `grid_starts` for the cube's column, narrowed to `p`: a start whose box holds `p`
+            // began within its feature's reach of it, in whichever column. The same order, and
+            // `write_start` skips a start whose box misses `p`. Only features before this stage, so
+            // working a start out never asks for one being worked out.
+            let mut point = ExactPoint { pos: p, state: s, part: false };
+            for fi in b.n..n {
+                let f = &def.features[fi];
+                let Some(spacing) = f.grid() else { continue };
+                let r = f.reach[0];
+                for cz in (p.z - r).div_euclid(spacing)..=(p.z + r).div_euclid(spacing) {
+                    for cx in (p.x - r).div_euclid(spacing)..=(p.x + r).div_euclid(spacing) {
+                        if let Some(start) = crate::features::start_at(self.c, def, self.dim, self.seed, fi, (cx, cz)) {
+                            crate::features::write_start(self.c, def, self.seed, &start, &mut point);
+                        }
+                    }
+                }
+            }
+            if point.part {
+                SNAPSHOT_CUBES[10].fetch_add(1, Relaxed);
+                SNAPSHOT_CUBES[8].fetch_add(asked.elapsed().as_nanos() as u64, Relaxed);
+                return None;
+            }
+            SNAPSHOT_CUBES[9].fetch_add(1, Relaxed);
+            // How many a start changed: the exactness run's proof it read forests.
+            if point.state != s {
+                SNAPSHOT_CUBES[11].fetch_add(1, Relaxed);
+            }
+            s = point.state;
+        }
+        SNAPSHOT_CUBES[8].fetch_add(asked.elapsed().as_nanos() as u64, Relaxed);
         SNAPSHOT_CUBES[6].fetch_add(1, Relaxed);
+        SNAPSHOT_STAGES[stage_bucket(self.before)][5].fetch_add(1, Relaxed);
         if crate::server::terrain::check_on() {
             static DIFFER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
             let old = self.cube(p.div_euclid(IVec3::splat(16)))[local_index(p.rem_euclid(IVec3::splat(16)))];
@@ -252,12 +302,40 @@ impl<'a> Snapshot<'a> {
 /// stages count again inside it), times it was cleared full,
 /// misses of a cube made before, reads answered from the terrain alone (`core:snapshot_point`) and
 /// those it could not (a block the veins take), nanoseconds reading those points.
-pub static SNAPSHOT_CUBES: [std::sync::atomic::AtomicU64; 9] = [const { std::sync::atomic::AtomicU64::new(0) }; 9];
+pub static SNAPSHOT_CUBES: [std::sync::atomic::AtomicU64; 12] = [const { std::sync::atomic::AtomicU64::new(0) }; 12];
+
+/// chiacraft (finish pool S3): one block of a snapshot with grid starts written onto it
+/// (`Snapshot::read_unveined`). A placement part there (a block of several residents, which a cube
+/// keeps in its layouts) is noted instead, and the whole cube read.
+struct ExactPoint {
+    pos: IVec3,
+    state: u32,
+    part: bool,
+}
+impl Cells for ExactPoint {
+    fn bounds(&self) -> (IVec3, IVec3) {
+        (self.pos, self.pos)
+    }
+    fn get(&self, p: IVec3) -> Option<u32> {
+        (p == self.pos).then_some(self.state)
+    }
+    fn set(&mut self, p: IVec3, state: u32) {
+        if p == self.pos {
+            self.state = state;
+        }
+    }
+    fn add_part(&mut self, p: IVec3, _part: crate::world::placement::Part) {
+        if p == self.pos {
+            self.part = true;
+        }
+    }
+}
 
 /// chiacraft (finish pool F0b): per stage a snapshot is before (`stage_bucket`: 0 to 13 that stage, 14 a
 /// later one, 15 all of them, `u32::MAX`, the far tiles' and placing's), its reads, hits, the hits'
-/// nanoseconds, misses made, and their own nanoseconds (without what they made inside).
-pub static SNAPSHOT_STAGES: [[std::sync::atomic::AtomicU64; 5]; 16] = [const { [const { std::sync::atomic::AtomicU64::new(0) }; 5] }; 16];
+/// nanoseconds, misses made, their own nanoseconds (without what they made inside), and reads answered
+/// by a point instead (`core:snapshot_point`).
+pub static SNAPSHOT_STAGES: [[std::sync::atomic::AtomicU64; 6]; 16] = [const { [const { std::sync::atomic::AtomicU64::new(0) }; 6] }; 16];
 
 thread_local! {
     /// The nanoseconds snapshot cubes made inside the one being made on this thread took.
@@ -277,15 +355,15 @@ pub fn snapshot_stages_line() -> String {
     use std::sync::atomic::Ordering::Relaxed;
     (0..16)
         .filter_map(|i| {
-            let [reads, hits, hit_ns, made, own_ns] = SNAPSHOT_STAGES[i].each_ref().map(|a| a.load(Relaxed));
+            let [reads, hits, hit_ns, made, own_ns, points] = SNAPSHOT_STAGES[i].each_ref().map(|a| a.load(Relaxed));
             let name = match i {
                 15 => "all".to_string(),
                 14 => "later".to_string(),
                 i => i.to_string(),
             };
-            (reads > 0).then(|| {
+            (reads + points > 0).then(|| {
                 format!(
-                    "before {name}: {reads} reads, {hits} hits ({:.2} us each), {made} made, {:.1} s of their own ({:.0} us each)",
+                    "before {name}: {points} points, {reads} reads, {hits} hits ({:.2} us each), {made} made, {:.1} s of their own ({:.0} us each)",
                     hit_ns as f64 / hits.max(1) as f64 / 1e3,
                     own_ns as f64 / 1e9,
                     own_ns as f64 / made.max(1) as f64 / 1e3
@@ -299,15 +377,16 @@ pub fn snapshot_stages_line() -> String {
 /// `SNAPSHOT_CUBES` as a log line.
 pub fn snapshot_cubes_line() -> String {
     use std::sync::atomic::Ordering::Relaxed;
-    let [reads, wait, misses, make, clears, again, points, taken, point_ns] = SNAPSHOT_CUBES.each_ref().map(|a| a.load(Relaxed));
+    let [reads, wait, misses, make, clears, again, points, taken, point_ns, started, parts, changed] =
+        SNAPSHOT_CUBES.each_ref().map(|a| a.load(Relaxed));
     format!(
-        "{reads} reads, waited {:.1} s on the lock ({:.1} us a read), {misses} missed ({:.1} %), {:.1} s making them ({:.0} us each), cleared {clears} times, {again} made again; {points} points from the terrain ({:.1} us each), {taken} on a block veins take",
+        "{reads} reads, waited {:.1} s on the lock ({:.1} us a read), {misses} missed ({:.1} %), {:.1} s making them ({:.0} us each), cleared {clears} times, {again} made again; {points} points from the terrain ({:.1} us each), {taken} on a block veins take, {started} with grid starts written ({changed} changed by one), {parts} on a placement part",
         wait as f64 / 1e9,
         wait as f64 / reads.max(1) as f64 / 1e3,
         misses as f64 * 100.0 / reads.max(1) as f64,
         make as f64 / 1e9,
         make as f64 / misses.max(1) as f64 / 1e3,
-        point_ns as f64 / (points + taken).max(1) as f64 / 1e3
+        point_ns as f64 / (points + taken + parts).max(1) as f64 / 1e3
     )
 }
 
