@@ -362,6 +362,11 @@ impl T {
     pub async fn world(&self, seed: u64) -> R {
         let name = format!("test-{}", self.name());
         self.c().world_create(&name, seed);
+        // chiacraft (ci-old-1202): the state read before this frame still says the world being
+        // left is joined; asked at once, a second world in one test (`food`'s second `flat`) ran
+        // its `/rule` on the new game before it joined, the server dropped it, and its reply
+        // never came (since replies go by id, ci-fix-1130).
+        self.frames(2).await?;
         self.until("joined", Duration::from_secs(60), |t| t.flag(cf::JOINED))
             .await?;
         // Mobs only where a test puts them, so pictures repeat.
