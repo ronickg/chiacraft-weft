@@ -196,14 +196,15 @@ pub async fn broken_shader_pack(t: T) -> R {
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     let world = include_str!("../../../../crates/engine/assets/shaders/world.wgsl");
     // (Ours fogs as vanilla and Distant Horizons do: `fogged` and `plain_fog`, chiacraft stage 1.)
-    let ending = "    return vec4(fogged(lit.rgb, plain_fog(in.dist)), lit.a);";
+    // (`plain_fog` takes the offset too since 11-26, 5f3968f3a: vanilla 1.21's cylinder fog.)
+    let ending = "    return vec4(fogged(lit.rgb, plain_fog(in.dist, in.rel)), lit.a);";
     t.check(world.contains(ending), "the world shader still ends its shading like this");
     // Packs are copies of it, from whenever they were made: four words a texture since Weft
     // 26.11.2 (chiacraft's pack world.wgsl reads it so too).
     t.check(world.contains("tex_info[name * 4u]"), "the texture table still reads as packs read it");
     let sepia = world.replace(
         ending,
-        "    let y = dot(fogged(lit.rgb, plain_fog(in.dist)), vec3(0.3, 0.59, 0.11));
+        "    let y = dot(fogged(lit.rgb, plain_fog(in.dist, in.rel)), vec3(0.3, 0.59, 0.11));
     return vec4(vec3(y * 1.2, y, y * 0.75), lit.a);",
     );
     std::fs::write(format!("{dir}/world.wgsl"), sepia).map_err(|e| e.to_string())?;
@@ -368,7 +369,9 @@ pub async fn rich_text(t: T) -> R {
     t.frames(4).await?;
     let sneak = t.shot("rune_sneak").await?;
     let d = T::differ(&rune.px, &sneak.px) as f32;
-    t.probe("sneaking changes the tooltip ({on_key})", d, d > 0.002);
+    // One line of the tooltip swaps ("Hold [Left Shift] for details" for the long text): on CI's
+    // 1600x900 shots that is 0.0017 of the screen (12-02), right but under the 0.002 asked before.
+    t.probe("sneaking changes the tooltip ({on_key})", d, d > 0.001);
     t.c().input_release_all();
     t.c().menu_close();
     t.no_screen().await
@@ -687,8 +690,10 @@ pub async fn block_dust_scatters(t: T) -> R {
         .await?;
     t.look_at(b);
     t.secs(0.3).await?;
-    // Darker than the sky and any cloud.
-    let piece = |c: probe::C| c.iter().all(|&v| v < 170);
+    // Darker than the sky and any cloud. chiacraft (ci-old2-1202): stone's own greys (60-100);
+    // under 170 caught the clouds too, whose grey goes from about 165 to 190 between frames on CI
+    // (12-02: 13-20% of the sides "pieces" before the break, 0.5% after).
+    let piece = |c: probe::C| c.iter().all(|&v| v < 130);
     // Wide: at 3.6 blocks a second they leave a narrow strip within half a second, and fall.
     // Clear of the HUD at the edges and the chat line at the bottom.
     let sides = |s: &crate::runner::Shot| [s.share(0.12, 0.22, 0.42, 0.82, piece), s.share(0.58, 0.22, 0.88, 0.82, piece)];
