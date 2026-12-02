@@ -398,6 +398,7 @@ mod tests {
         let msgs = [
             ToServer::Join { name: "Ann".into(), key: "k".into(), account: "id:sig".into(), did: "l:o:s".into() },
             ToServer::Ready,
+            ToServer::Loading(4321),
             ToServer::Use {
                 pos: IVec3::new(-5, 70, 3),
                 part: Part { state: 7, offset: IVec3::new(0, 32768, 0) },

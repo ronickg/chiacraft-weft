@@ -129,7 +129,7 @@ impl Server {
             return !p.streams_world();
         }
         if p.arrival.is_some() {
-            return matches!(msg, M::Ready | M::View(_) | M::Skin(_) | M::Avatar(_));
+            return matches!(msg, M::Ready | M::Loading(_) | M::View(_) | M::Skin(_) | M::Avatar(_));
         }
         if matches!(msg, M::Ready) {
             return false;
@@ -225,6 +225,11 @@ impl Server {
             ToServer::Ready => {
                 if let Some(arrival) = &mut self.players[pi].arrival {
                     arrival.ready = true;
+                }
+            }
+            ToServer::Loading(progress) => {
+                if let Some(arrival) = &mut self.players[pi].arrival {
+                    arrival.progressed(progress);
                 }
             }
             ToServer::StartBreak { pos, part, frame } => {
