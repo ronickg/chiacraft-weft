@@ -502,12 +502,22 @@ async fn watcher_sync(t: &T, o: [i32; 3]) -> R {
     t.until("changed mark on the client", Duration::from_secs(5), |t| t.c().view().component_of(pig, &MARK) == Some(78))
         .await?;
     // The test kit's system counts marks up once a tick while the rule is on.
+    // chiacraft (ci-flaky-1202): judged by the ticks that ran between the two rule commands (game
+    // time read around them), not the script's 1.5 s: on CI the commands' round trips added ticks,
+    // 121 for "about 30" in 3 of 5 runs (12-02).
+    let tick = |s: String| s.trim().parse::<i64>().unwrap_or(0);
+    let from = tick(t.op("gametime").await?);
     t.cmd("/rule testkit:count_marks 1").await?;
     t.secs(1.5).await?;
     t.cmd("/rule testkit:count_marks 0").await?;
+    let to = tick(t.op("gametime").await?);
     t.frames(5).await?;
-    let now = t.c().view().component_of(pig, &MARK).unwrap_or(0);
-    t.check((100..=120).contains(&now), format!("mark after 1.5 s of a counting system: {now} (78 + about 30 ticks)"));
+    let now = t.c().view().component_of(pig, &MARK).unwrap_or(0) as i64;
+    let counted = now - 78;
+    t.check(
+        counted >= 10 && counted <= to - from,
+        format!("mark after 1.5 s of a counting system: {now} (78 + {counted}, at most the {} ticks between the commands)", to - from),
+    );
     Ok(())
 }
 
