@@ -2749,7 +2749,18 @@ fn vs_lod(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> V
     // water (and far leaves as leaves); z the tile's fade between detail levels + 1 (`lod_faded`).
     let tint_kind = select(kind, 0u, covered);
     // y: 1 (not traced), and 2 for a box part's face (`lod_hidden`).
-    out.kind = vec4(tint_kind, select(1u, 3u, partial), (data & LOD_DRAW_FADE_MASK) + 1u, 0u);
+    // `base:look_crown_test` 32 / 64 (sweep, 0 as made): a merged far cell of leaves (an imported
+    // world's trees: blocks, not the forest's crowns) is covered, so it reaches the fragment with no
+    // leaf tint and no crown flag, and none of the crowns' or leaves' light. 32 gives it the crown
+    // flag (w 1); 64 only marks it (w 4) for `lod_color` to take its colour from the opaque texels.
+    let ct = u32(fantasy_opt(OPT_CROWN_TEST));
+    var w = 0u;
+    if cell_leaves && (ct & 32u) != 0u {
+        w = 1u;
+    } else if cell_leaves && (ct & 64u) != 0u {
+        w = 4u;
+    }
+    out.kind = vec4(tint_kind, select(1u, 3u, partial), (data & LOD_DRAW_FADE_MASK) + 1u, w);
     var tint = vec3(1.0);
     if covered {
         // A covered face's own colour (rgb565 times the gain), as the engine's `lod_vertex`.
@@ -3312,7 +3323,9 @@ fn lod_color(in_lod: VOut) -> vec4<f32> {
     in.slot = 0u;
     in.overlay = 0u;
     in.light = vec4(1.0, 0.0, 0.0, 0.0);
-    in.kind = vec4(in_lod.kind.x, 1u, 0u, in_lod.kind.w);
+    // `look_crown_test` 64: a merged leaf cell marked by `vs_lod` (w 4), not a crown.
+    let leaf_cell = in_lod.kind.w == 4u;
+    in.kind = vec4(in_lod.kind.x, 1u, 0u, select(in_lod.kind.w, 0u, leaf_cell));
     // A texture per block, laid from the world position on the face's plane (top
     // faces and gentle slopes by x and z, walls by their side and height, up the right way), its
     // gradients from that unbroken position so block borders don't jump to a coarse mip. Far off
@@ -3385,6 +3398,9 @@ fn lod_color(in_lod: VOut) -> vec4<f32> {
         // clumped crowns (`crown_clumps`), faded in where the far boxes stand for more than a tree and out
         // where a crown is under a couple of pixels (its domes would only shimmer).
         var lit_in = in;
+        if leaf_cell {
+            albedo = vec4(albedo.rgb / max(avg.a, 0.2), albedo.a);
+        }
         if in.kind.w != 0u {
             // `base:look_crown_test`, a sweep knob (F2 forest, 12-02; 0 as made): bits leave out the
             // crown's bottom shade (1), its turned-face shade (2), the clumps (4), the sun and sky through it (16, at
