@@ -460,12 +460,12 @@ fn finish(s: &mut Sweep) {
     weft_sdk::info!("video costs: done ({sig})");
 }
 
-/// A row's cost, after its value, at text size `t`; "after a restart" in its place while the
-/// row's value waits for the next start (`waits`).
-pub fn cost_cell(ui: &mut Ui, t: f32, key: &'static str, get: fn() -> f64, waits: fn(&str) -> bool) {
+/// A row's cost, after its value, at text size `t`; what `note` gives in its place (a value
+/// waiting for the next start, a row the Minecraft look turns off).
+pub fn cost_cell(ui: &mut Ui, t: f32, key: &'static str, get: fn() -> f64, note: fn(&str) -> Option<&'static str>) {
     ui.text_bind_styled(S::default().w(crate::settings_ui::cost_w(t)).scale(t).no_wrap(), move |_, out| {
-        if waits(key) {
-            out.set("video.base.after_restart_short", &[]);
+        if let Some(k) = note(key) {
+            out.set(k, &[]);
             return;
         }
         let window = window();

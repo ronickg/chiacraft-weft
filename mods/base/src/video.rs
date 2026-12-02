@@ -631,6 +631,37 @@ const FEATURE_ROWS: [Row; 7] = [
     Row { key: FEATURES[6].key, values: STEPS, get: feature_get_n::<6>, set: feature_set_n::<6>, shown: step_shown },
 ];
 
+/// The Minecraft look (`mc_look.rs`): one row, first on the Quality tab, apart from the preset
+/// (it never makes the quality Custom).
+const LOOK_ROWS: [Row; 1] = [Row {
+    key: "mc_look",
+    values: &[0.0, 1.0],
+    get: || crate::mc_look::on() as u8 as f64,
+    set: |v| crate::mc_look::set(v > 0.0),
+    shown: |v| word(if v > 0.0 { "on" } else { "off" }),
+}];
+
+/// A row whose look the Minecraft look leaves out: the effects (the shader pack's) and ray tracing.
+fn looks_off(key: &str) -> bool {
+    FEATURES.iter().any(|f| f.key == key) || ["rt_shadows", "rt_reflections", "rt_path_traced"].contains(&key)
+}
+
+/// What a row's cost cell says instead of its cost: a value waiting for the next start, or a
+/// row the Minecraft look turns off (it said so in place of what the row does, mc-look).
+fn row_note(key: &str) -> Option<&'static str> {
+    if waiting(key) {
+        Some("video.base.after_restart_short")
+    } else if crate::mc_look::on() && looks_off(key) {
+        Some("video.base.mc_look.off_short")
+    } else {
+        None
+    }
+}
+
+fn step_look(i: usize, dir: i32) {
+    step_row(&LOOK_ROWS[i], dir);
+}
+
 fn off_low_on(v: f64) -> (String, i64) {
     word(["off", "low", "on"][(v as usize).min(2)])
 }
@@ -677,6 +708,8 @@ fn apply(p: usize) {
         crate::dlss::REFLEX.set(1);
     }
     fantasy_caps(p, true);
+    // With the Minecraft look on, what the preset traced and smoothed waits for it to go.
+    crate::mc_look::after_preset();
 }
 
 /// One player's row a step on (`dir` 1) or back (-1); a row a preset sets makes the quality Custom.
@@ -960,7 +993,7 @@ fn row_ui(ui: &mut Ui, t: f32, rows: &'static [Row], i: usize, step: fn(usize, i
         move |c| quality_changing(c, || step(i, -1)),
         move |c| quality_changing(c, || step(i, 1)),
         // What its value costs here (`video_costs`); "after a restart" while it waits for one.
-        |ui| crate::video_costs::cost_cell(ui, t, row.key, row.get, waiting),
+        |ui| crate::video_costs::cost_cell(ui, t, row.key, row.get, row_note),
     );
 }
 
@@ -1569,6 +1602,9 @@ pub fn register(r: &mut Registry) {
             // used first): how far, the effects (what a preset sets, Low to Ultra), ray tracing where
             // the GPU traces rays, then the frame's own rows.
             ui.column(S::column().gap(2.0).h(scroll).scroll(), move |ui| {
+                // The Minecraft look first (`mc_look.rs`): the look as a whole, before what it costs.
+                group_heading(ui, t, "look");
+                row_ui(ui, t, &LOOK_ROWS, 0, step_look);
                 group_heading(ui, t, "distance");
                 for i in [ROW_VIEW, ROW_LOD] {
                     row_ui(ui, t, &ROWS, i, step);

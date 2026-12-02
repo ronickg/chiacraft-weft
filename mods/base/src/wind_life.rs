@@ -262,7 +262,8 @@ fn noise3(p: [f32; 3]) -> f32 {
 }
 
 fn frame(c: &Client) {
-    let density = wl::DENSITY[crate::video::FX_WIND_LIFE.get().clamp(0, 3) as usize];
+    // None in the Minecraft look (`mc_look.rs`): base's own life, not vanilla's.
+    let density = wl::DENSITY[if crate::mc_look::on() { 0 } else { crate::video::FX_WIND_LIFE.get().clamp(0, 3) as usize }];
     let st = c.state();
     let mut guard = LIFE.lock().unwrap();
     let life = guard.get_or_insert_with(|| Life {
