@@ -531,7 +531,11 @@ impl T {
         // A scripted click holds its button at least 0.05 s: one still down from the last click
         // (a stack just picked up) sweeps the cells the cursor moves over, and the first right
         // click into a grid went back to where the stack came from.
+        // chiacraft (ci-old-1202): and through the next frame (`Running::hold`): on CI's slow
+        // frames the last right click was still down after 0.08 s, the move dragged it over the
+        // next cell, and the click there put a second ruby in (`packages`: 1, 2, 2, 2, 2).
         self.secs(0.08).await?;
+        self.frames(3).await?;
         let Some(Rect { x, y, w, h }) = self.c().ui_rect(query) else {
             return Err(format!("no UI element {query} on {}", self.0.borrow().screen));
         };

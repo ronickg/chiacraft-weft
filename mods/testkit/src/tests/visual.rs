@@ -395,20 +395,25 @@ pub async fn multiplayer(t: T) -> R {
     let _ = std::fs::create_dir_all(&dir);
     let ticket = format!("{dir}/ticket.txt");
     let script = format!("{dir}/join.txt");
+    // chiacraft (ci-old-1202): hosting hands out a world address, `chiacraft://w/<key>?n=..&r=..&a=..`
+    // (`world_address::address`), not Weft's `key;relay;addresses` ticket: the split found no ';'
+    // ("invalid host ticket" on every CI run since 11-22). The second game gets the key and the
+    // host's port on this computer only.
     let advertised = t.c().ticket();
-    let (key, _, addresses) = advertised
-        .split_once(';')
-        .and_then(|(key, rest)| {
-            rest.split_once(';')
-                .map(|(relay, addresses)| (key, relay, addresses))
-        })
-        .ok_or("invalid host ticket")?;
+    let rest = advertised
+        .strip_prefix("chiacraft://w/")
+        .ok_or_else(|| format!("invalid host address: {advertised}"))?;
+    let (key, query) = rest.split_once('?').unwrap_or((rest, ""));
+    let addresses = query
+        .split('&')
+        .find_map(|pair| pair.strip_prefix("a="))
+        .unwrap_or("");
     let port = addresses
         .split(',')
         .find_map(|address| address.parse::<std::net::SocketAddrV4>().ok())
-        .ok_or("the host did not advertise an IPv4 port")?
+        .ok_or_else(|| format!("the host did not advertise an IPv4 port: {advertised}"))?
         .port();
-    std::fs::write(&ticket, format!("{key};;127.0.0.1:{port}")).map_err(|e| e.to_string())?;
+    std::fs::write(&ticket, format!("chiacraft://w/{key}?a=127.0.0.1:{port}")).map_err(|e| e.to_string())?;
     std::fs::write(
         &script,
         format!("join {ticket}\nloaded\nchat hello from the second player\nwait 3\nsay_config testmod:wisp_sparks\nwait 1\nquit\n"),
