@@ -79,7 +79,7 @@ pub fn register(r: &mut Registry) {
         .tint(water, WATER_TINT)
         .set(&CLIMATE, base_api::climate("base:birch_forest"))
         .set(&BOULDERS, 0.1)
-        .temperature(..land::BIRCH.0)
+        .cooled("temperature", ..land::BIRCH.0, land::BIOME_COOLING, SEA)
         .humidity(land::BIRCH.1..)
         .surface("grass", "dirt", 3)
         .tint(grass, muted(0x88bb67))
@@ -95,7 +95,7 @@ pub fn register(r: &mut Registry) {
     r.biome(&TAIGA)
         .set(&CLIMATE, base_api::climate("base:taiga"))
         .set(&BOULDERS, 0.25)
-        .temperature(..land::TAIGA_BELOW)
+        .cooled("temperature", ..land::TAIGA_BELOW, land::BIOME_COOLING, SEA)
         .surface("podzol", "dirt", 3)
         .tint(grass, muted(0x86b783))
         .tint(foliage, muted(0x68a464))
@@ -113,7 +113,7 @@ pub fn register(r: &mut Registry) {
         .set(&CLIMATE, base_api::climate("base:snowy_plains"))
         .set(&BOULDERS, 0.2)
         .snows()
-        .temperature(..land::SNOWY_BELOW)
+        .cooled("temperature", ..land::SNOWY_BELOW, land::BIOME_COOLING, SEA)
         .surface("snowy_grass", "dirt", 3)
         .frozen("ice")
         .tint(grass, muted(0x80b497))
@@ -129,7 +129,7 @@ pub fn register(r: &mut Registry) {
         .tint(water, WATER_TINT)
         .set(&CLIMATE, base_api::climate("base:desert"))
         .set(&BOULDERS, 0.04)
-        .temperature(land::DESERT.0..)
+        .cooled("temperature", land::DESERT.0.., land::BIOME_COOLING, SEA)
         .humidity(..land::DESERT.1)
         .surface("sand", "sand", 3)
         .under("sandstone", 1)
@@ -147,7 +147,7 @@ pub fn register(r: &mut Registry) {
         .tint(water, WATER_TINT)
         .set(&CLIMATE, base_api::climate("base:savanna"))
         .set(&BOULDERS, 0.04)
-        .temperature(land::SAVANNA.0..)
+        .cooled("temperature", land::SAVANNA.0.., land::BIOME_COOLING, SEA)
         .humidity(..land::SAVANNA.1)
         .surface("grass", "dirt", 3)
         // A calmer grass yellow than the desert's: it greens in the rains and goes straw when dry
@@ -165,7 +165,7 @@ pub fn register(r: &mut Registry) {
     // Warm, wet lowland: still, dark water, low trees.
     r.biome(&SWAMP)
         .set(&CLIMATE, base_api::climate("base:swamp"))
-        .temperature(land::SWAMP.0..)
+        .cooled("temperature", land::SWAMP.0.., land::BIOME_COOLING, SEA)
         .humidity(land::SWAMP.1..)
         .surface("grass", "dirt", 3)
         .tint(grass, muted(0x6a7039))
@@ -214,7 +214,7 @@ pub fn register(r: &mut Registry) {
         .tint(water, 0x5d7f6a)
         .set(&CLIMATE, base_api::climate("base:tropical_forest"))
         .set(&BOULDERS, 0.01)
-        .temperature(land::TROPICAL.0..)
+        .cooled("temperature", land::TROPICAL.0.., land::BIOME_COOLING, SEA)
         .humidity(land::TROPICAL.1..)
         .surface("grass", "dirt", 3)
         .tint(grass, muted(0x4f9e35))
@@ -238,7 +238,6 @@ pub fn register(r: &mut Registry) {
         .set(&CLIMATE, base_api::climate("base:mountains"))
         .set(&BOULDERS, 0.4)
         .surface("grass", "dirt", 3)
-        .bare_above(130)
         .tint(grass, muted(0x8ab689))
         .tint(foliage, muted(0x6da36b))
         .tint(&base_api::trees::EVERGREEN, muted(0x6da36b))
@@ -256,7 +255,7 @@ pub fn register(r: &mut Registry) {
     r.biome(&SEQUOIA_GROVE)
         .tint(water, WATER_TINT)
         .set(&CLIMATE, base_api::climate("base:sequoia_grove"))
-        .temperature(land::SEQUOIA_TEMPERATURE.0..land::SEQUOIA_TEMPERATURE.1)
+        .cooled("temperature", land::SEQUOIA_TEMPERATURE.0..land::SEQUOIA_TEMPERATURE.1, land::BIOME_COOLING, SEA)
         .humidity(land::SEQUOIA_HUMIDITY..)
         .set(&BOULDERS, 0.08)
         .surface("grass", "dirt", 5)
@@ -418,11 +417,11 @@ pub fn register(r: &mut Registry) {
     crate::land::terrain(r);
     crate::land::mc_forest_terrain(r);
 
-    // Trees wherever a biome asks for them, in any dimension.
     // Trees wherever a biome asks for them, in any dimension: a site per 5 x 5 cell, left open in
     // a forest's clearings; and where a forest stands thick (`STAND_TREES`), more in its stands, a
     // site per 3 x 3 cell. Stands and clearings follow one smooth noise (`stand`), so woods have
-    // groves and glades instead of trees spread evenly.
+    // groves and glades instead of trees spread evenly. Every tree scatter thins up toward the
+    // treeline (`thin_by_height`, `base_api::land::treeline_thin`: none over it), near and far alike.
     r.scatter(&TREE_SITES)
         .spacing(5)
         .reach(8)
@@ -436,6 +435,7 @@ pub fn register(r: &mut Registry) {
         // A forest's clearings and its cherry groves keep one tree in four (the groves' own trees,
         // `CHERRY_SITES`, fill them; among a full forest's crowns theirs only showed one or two).
         .thin_in(&STAND_TREES, stand_over(-CLEARING).and(cherry_grove().not()).not(), 4)
+        .thin_by_height(land::treeline_thin(), land::TREELINE_THIN_PER_BLOCK, SEA)
         .impostor()
         .plan(tree);
     r.scatter(&GIANT_SITES)
@@ -445,6 +445,7 @@ pub fn register(r: &mut Registry) {
         .reach_y(96, 16)
         .ground("#plant_soil")
         .density(&GIANT_TREES)
+        .thin_by_height(land::treeline_thin(), land::TREELINE_THIN_PER_BLOCK, SEA)
         .impostor()
         .plan(giant);
     r.scatter(&STAND_SITES)
@@ -453,6 +454,7 @@ pub fn register(r: &mut Registry) {
         .ground("#plant_soil")
         .density(&STAND_TREES)
         .thin(stand_over(STAND + 1).and(cherry_grove().not()).not(), 0)
+        .thin_by_height(land::treeline_thin(), land::TREELINE_THIN_PER_BLOCK, SEA)
         .impostor()
         .plan(tree);
     // Wild cherries in groves (`CHERRY_TREES`): a site per 4 x 4 cell only in the grove patches (a
@@ -464,6 +466,7 @@ pub fn register(r: &mut Registry) {
         .ground("#plant_soil")
         .density(&CHERRY_TREES)
         .thin(cherry_grove().not(), 0)
+        .thin_by_height(land::treeline_thin(), land::TREELINE_THIN_PER_BLOCK, SEA)
         .impostor()
         .plan(cherry);
     // Boulders where a biome has them (`BOULDERS`): a heap of stone two to five blocks across, half
@@ -489,6 +492,7 @@ pub fn register(r: &mut Registry) {
         .ground("#plant_soil")
         .density(&YOUNG_TREES)
         .thin(stand_over(STAND), 0)
+        .thin_by_height(land::treeline_thin(), land::TREELINE_THIN_PER_BLOCK, SEA)
         .impostor()
         .plan(young_tree);
     // chiacraft (finish pool F5): where decorate's time goes, timed in one cube in 16 (`decor_lap`).

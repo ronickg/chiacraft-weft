@@ -118,7 +118,8 @@ fn coasts(t: TerrainBuilder<'_>) -> TerrainBuilder<'_> {
     )
 }
 
-/// The heights' rules: snow over its line, the mountains' own ground.
+/// The heights' rules: snow over its line, then bare rock, then alpine ground to the treeline (the
+/// mountains' biome over it; under it the climate's biomes, cooled by the height).
 fn heights(mut t: TerrainBuilder<'_>) -> TerrainBuilder<'_> {
     // Snow on the heights (`base_api::land::snowy`): where the climate cooled by the height and the
     // slope's aspect is cold enough (one smooth line, terrain-wins 12-02), `SNOW_DRIFT` blocks lower
@@ -139,12 +140,25 @@ fn heights(mut t: TerrainBuilder<'_>) -> TerrainBuilder<'_> {
             snow("snow_drift", l::SNOW_COLD + l::SNOW_DRIFT as f64 * l::SNOW_COOLING)
                 .field(l::SNOW_DRIFT_FIELD, l::SNOW_DRIFT_FROM..),
         );
-    // A creek in the mountains lies on gravel.
-    t.rule(
+    // The mountains' bands on the same cooled field as the snow (terrain-wins step 2): bare rock
+    // `ROCK_BELOW` under the snow line, alpine ground from the treeline `TREELINE_BELOW` under it
+    // (its trees taken away by the scatters' `thin_by_height`); under the treeline, the climate's
+    // own biomes (`BIOME_COOLING`: taiga up a temperate range's flank).
+    let band = |name: &str, cold: f64, below: f64| {
         BiomeRule::new("mountains")
-            .field(l::MOUNTAINS_FIELD, l::MOUNTAIN_BIOME..)
-            .deep_top("gravel", SEA),
-    )
+            .named(name)
+            .height(l::snow_line_lowest() - below as i32..)
+            .cooled(l::SNOW_COLD_FIELD, ..cold, l::SNOW_COOLING, SEA)
+    };
+    t.rule(band("mountain_rock", l::ROCK_COLD, l::ROCK_BELOW).bare_above(i32::MIN))
+        .rule(band("alpine", l::TREE_COLD, l::TREELINE_BELOW).deep_top("gravel", SEA))
+        // A creek in the mountains lies on gravel.
+        .rule(
+            BiomeRule::new("mountains")
+                .height(..=SEA)
+                .field(l::MOUNTAINS_FIELD, l::MOUNTAIN_BIOME..)
+                .deep_top("gravel", SEA),
+        )
 }
 
 /// What every terrain on the overworld's land ends with: the deep caves, lava, the far crowns'

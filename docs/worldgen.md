@@ -54,7 +54,8 @@ r.ore(&TIN_ORE).y(-64, 90).per_cube(5).vein_size(8).replaces("#stone_ore_replace
 - `vein(Vein::blob(9))`: what a vein looks like, a random walk of `vein_size` blocks unless you say otherwise. `Vein::sphere(r)` and `Vein::disk(r, thickness)` (clay and gravel under water, with `replaces("#dirt")`) are the others, and `Vein::shape(&shape)` takes any shape a fill does, about the start; none goes further than 16 blocks from its start
 - `per_cube(n)`: how many veins are started per cube (4 unless said)
 - `vein_size(n)`: blocks in a vein
-- `dimension(&D)`: only there (call it again for more). Another mod's dimension is a handle with its full name, `Dimension::named("base:overworld")`
+- `dimension(&D)`: only there
+- `thin(mask, keep)` and `thin_in(&COMPONENT, mask, keep)` (chiacraft): where a mask of the standard fields is over 0, only one spot in `keep` stays; `thin_by_height(mask, per_block, from)` takes away the share `mask` plus `per_block` times the ground's height above `from` (a forest thinning to its treeline). Distant terrain thins its far trees alike (call it again for more). Another mod's dimension is a handle with its full name, `Dimension::named("base:overworld")`
 - `replaces(..)`: which blocks the ore may replace ([written like this](modding.md#references)); without it, anything
 - `replaces_with("#granite", &GRANITE_IRON_ORE)`: where the vein meets these, that block goes instead, so a vein doesn't stop at a stone border
 - `exposed(0.5)`: leaves out that share of what would touch a cave, as vanilla's gold and diamonds
@@ -272,6 +273,7 @@ The name is used as written, so give yours your mod's prefix. A field can only u
 A rule puts a biome into a terrain. It starts from the biome's climate and surface, so `BiomeRule::new("desert")` is a whole rule. Rules are tried in order and the **first one that fits wins**, so specific ones go first and a plain catch-all goes last. What a rule adds is where else it must hold:
 - `height(..)`: the surface height, like `..=SEA + 1`
 - `field(name, range)`: where a field is in a range like `0.45..` (from inclusive, to exclusive); `temperature(..)`, `humidity(..)` and `continent(..)` are the same for those three
+- `cooled(name, range, per_block, from)` (chiacraft): `field`, with the field cooled by the height: it tests the field less `per_block` times the surface's height above `from`, so a climate band climbs or falls with the ground (base's snow line and its biomes up a mountain). Also on a biome, `BiomeBuilder::cooled`
 
 Any of the biome's own settings (`temperature`, `surface`, `frozen`...) can also be given on a rule, and then that rule uses its own.
 

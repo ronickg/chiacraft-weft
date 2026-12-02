@@ -4,7 +4,7 @@ Written by `notes/overview/build.py` from `notes/overview/pieces.json`; edit tha
 
 **The goal.** Players open their own worlds, find other people's without any central service, link them with portals and walk between them; missing mods download on the way; identity and achievements live on Chia. The game in those worlds: survival in the Valheim spirit with real temperatures and seasons, and animals to tame, breed and raise, from real facts.
 
-■ built and seen working: 91 · ◧ partly built: 81 · □ not built yet: 13 · ◌ planned for later: 12
+■ built and seen working: 91 · ◧ partly built: 82 · □ not built yet: 12 · ◌ planned for later: 12
 
 ## Core next
 
@@ -267,7 +267,7 @@ How the overworld's land, water, snow and forests are laid out, judged by what a
 | | Part | Notes |
 |---|---|---|
 | ◧ | Snow from climate: one smooth line, aspect, slope, season | terrain-wins 12-02: the lasting snow lies where the temperature, cooled by the height (SNOW_COOLING: a biome rule's condition cooled by the column's height, an engine hook) and by the slope's aspect (SNOW_ASPECT, pole-facing slopes lower), is cold enough: one smooth line instead of three steps (y 146/162/180), none on ridges past about 45-50 deg (SNOW_STEEP). The season's snow lying and the pack's far dusting read each biome's snow by height (vitals::air::SnowProfile, told to the client as the tint kind base:snow_line), no longer the player's own cover for the whole view. One lapse (vitals::air::LAPSE) for the weather and body warmth. Not yet: far shots on the 5090. Docs: `reports/terrain-2026-12-02.md`. |
-| □ | Altitude cools the biome; a treeline | Height lowers the temperature the biomes are chosen by (taiga, then alpine, before bare mountains); forest thins over a band under a treeline isotherm, stunted trees near it. Docs: `reports/terrain-2026-12-02.md`. |
+| ◧ | Altitude cools the biome; a treeline | terrain-wins 12-02: the biomes' temperature ranges are cooled by the height (BIOME_COOLING, the rules' height-cooled conditions): a desert gives way to savanna and woods up a slope, a temperate flank turns taiga. The mountains' biome now stands only over the treeline (TREELINE_BELOW under the snow line on the snow's cooled field, aspect and all): alpine grass, then bare rock ROCK_BELOW under the snow (no longer bare above y 130 everywhere), then snow. Forests thin over TREELINE_BAND blocks under the treeline (an engine hook: grid starts thinned by height, near and far alike), the last trees stunted. Not yet: far shots on the 5090. Docs: `reports/terrain-2026-12-02.md`. |
 | □ | Forest edges and riverside strips | Tree density by gradients: thinner at biome and forest edges and on steep slopes, thicker along rivers and lakes, meadows in dips; far LOD trees follow. Docs: `reports/terrain-2026-12-02.md`. |
 | □ | Erosion filter (Runevision's method) | Gullies and ridges per column on hills and mountains, on the CPU and in gpu-land's shader (MPL-2.0 method). Docs: `reports/terrain-2026-12-02.md`. |
 | ◌ | Two-level drainage: trunk rivers to the sea | A coarse trunk grid routes rivers to the sea; width and depth from discharge, size classes, estuaries. Docs: `reports/terrain-2026-12-02.md`. |
