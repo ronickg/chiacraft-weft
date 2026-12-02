@@ -879,7 +879,7 @@ fn land_sun(sun: vec3<f32>, moon_k: f32) -> vec3<f32> {
         // Bliss's sunColor: its march along the sun (25 steps, noise 0), each step's air at its start.
         let at = select(0.0, 0.5, look_opt(OPT_LAND_SUN_AT, 1.0) > 1.5);
         let t = select(exp(-atm_toward_at(o, sun, 25, at)), vec3(0.0), hit);
-        let c = sun_kelvin_linear() * sun_air_tint(t);
+        let c = sun_white(sun_kelvin_linear() * t);
         return select(c, vec3(luma(c)), remix_sun() > 0.5) * LAND_SUN * sun_vis;
     }
     let moon_vis = pow(clamp(-e, 0.0, 0.05) / 0.05, 2.0);
@@ -897,14 +897,15 @@ fn land_ambient(mean: vec3<f32>) -> vec3<f32> {
     // To the land's light: its / 30 of the stored (x 150), / 41.
     return amb * 0.122;
 }
-// The air's reddening of the sunlight (`t`, its transmittance along the sun's path) kept at
-// `base:look_sun_white` of its colour toward grey, its brightness kept (0.6 as made; pin 0.0001 for all of
-// it, 1 for none). Taken whole, a sun 30-45 degrees up came out too orange beside Bliss's on the same
-// scene (hv1202 F1, 08:00: our near land 90 96 77 against Bliss's 71 83 89), and on our own world's
-// spring foliage it turned close crowns and grass a flat lime (the Mac look test's view A); at noon
-// the path is short and nearly grey, so the high sun stays as Bliss's (F2 within 3 of 255).
-fn sun_air_tint(t: vec3<f32>) -> vec3<f32> {
-    return mix(t, vec3(luma(t)), clamp(look_opt(OPT_SUN_WHITE, 0.6), 0.0, 1.0));
+// The HDR world's sunlight (Bliss's 4300 K through the air along the sun's path, `c`) kept at
+// `base:look_sun_white` of its colour toward grey, its brightness kept (0.4 as made; pin 0.0001 for
+// Bliss's whole colour, 1 for white). On our own world's foliage the whole colour turned close crowns
+// and grass a flat lime with the sun 30-45 degrees up (the Mac look test's view A, 128 132 82; 0.4:
+// 120 133 96, green crowns with dark sides). Taking out only the air's reddening was not enough (0.6:
+// 124 132 88). Against Bliss on its own scene (hv1202 round 2): the canopy closer, the cherry and
+// snow poses a little bluer.
+fn sun_white(c: vec3<f32>) -> vec3<f32> {
+    return mix(c, vec3(luma(c)), clamp(look_opt(OPT_SUN_WHITE, 0.4), 0.0, 1.0));
 }
 fn moon_kelvin_linear() -> vec3<f32> {
     return vec3(0.448, 0.599, 1.0);
@@ -1251,7 +1252,7 @@ fn palette_now() -> Palette {
     // lit canopy tops read yellow (hue 52 at 08:00, 62 at noon), ours green (79, 100) under a
     // near-white sun (Trees' measures, 11-06). (It replaces the small warming with the sun high.)
     if scene.frame.x > 0.5 && scene.sun.y > -0.05 {
-        var hue = sun_kelvin_linear() * sun_air_tint(sky_transmittance(scene.sun.y));
+        var hue = sun_white(sun_kelvin_linear() * sky_transmittance(scene.sun.y));
         hue = select(hue, vec3(luma(hue)), remix_sun() > 0.5);
         let day = smoothstep(-0.05, 0.05, scene.sun.y);
         p.sun = mix(p.sun, hue * (luma(p.sun) / max(luma(hue), 1e-4)), day);

@@ -376,8 +376,8 @@ pub static LOOK_HEJL_WHITE: Config<f32> = Config::named("look_hejl_white");
 pub static LOOK_EXPOSURE_LIFT: Config<f32> = Config::named("look_exposure_lift");
 pub static LOOK_HUE_KEEP: Config<f32> = Config::named("look_hue_keep");
 pub static LOOK_CHAIN_SAT: Config<f32> = Config::named("look_chain_sat");
-/// The HDR world's sunlight: how much of the air's reddening along the sun's path is taken out, its brightness kept
-/// (0 as made, 0.6; 0.0001 the air's whole colour, 1 none: the 4300 K sun alone). Look.wgsl `sun_air_tint`.
+/// The HDR world's sunlight toward grey, its brightness kept (0 as made, 0.4; 0.0001 Bliss's whole 4300 K through
+/// the air, 1 white). Look.wgsl `sun_white`.
 pub static LOOK_SUN_WHITE: Config<f32> = Config::named("look_sun_white");
 /// The engine's map of the ground's height (`client::ground_map`), which the banks lie on: on with
 /// them (`register`'s frame hook keeps it so, however the banks were set).
