@@ -1382,13 +1382,12 @@ fn pop_custom() -> Option<Work> {
     heap.pop().map(|c| c.work)
 }
 
-/// Runs `work` (cube column (`x`, `z`)'s mods' heights): chiacraft (custom stage C2) with
-/// `core:custom_threads` above 0 on a pool of their own, nearest the flight first; else on the
-/// finish pool, with `core:custom_first` before any cube to finish (nearest first), otherwise in
-/// turn behind them, as before. The same heights either way.
+/// Runs `work` (cube column (`x`, `z`)'s mods' heights) on the finish pool: with
+/// `core:custom_first` before any cube to finish, nearest the flight first (custom stage C3);
+/// otherwise in turn behind them, as before. The same heights either way. (C2, a pool of their
+/// own, was taken out: it hung loading after a /tp, nc59 c2a, cause unknown.)
 pub fn spawn_custom(x: i32, z: i32, work: Work) {
-    let threads = custom_threads();
-    if threads == 0 && !custom_first() {
+    if !custom_first() {
         crate::client_terrain().spawn(work);
         return;
     }
@@ -1397,15 +1396,7 @@ pub fn spawn_custom(x: i32, z: i32, work: Work) {
         .lock()
         .unwrap()
         .push(Custom { score, seq: FINISH_SEQ.fetch_add(1, Ordering::Relaxed), x, z, work });
-    if threads > 0 {
-        customing().spawn(|| {
-            if let Some(work) = pop_custom() {
-                work()
-            }
-        });
-    } else {
-        crate::client_terrain().spawn(run_pooled);
-    }
+    crate::client_terrain().spawn(run_pooled);
 }
 
 /// One piece of the finish pool's queued work: a cube column's mods' heights if one waits (only
@@ -1416,17 +1407,6 @@ fn run_pooled() {
         Some(work) => work(),
         None => finish_best(),
     }
-}
-
-/// chiacraft (custom stage C2): `core:custom_threads` (0: none of their own, as before), read once.
-pub fn custom_threads() -> usize {
-    static N: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
-    *N.get_or_init(|| crate::config::by_name("core:custom_threads").map_or(0, |id| (crate::config::get(id) as usize).min(16)))
-}
-
-fn customing() -> &'static rayon::ThreadPool {
-    static POOL: crate::Pool = crate::Pool::new();
-    crate::pool(&POOL, "terrain custom", custom_threads().max(1), true)
 }
 
 /// chiacraft (near cubes C): `core:custom_first`, read once.
