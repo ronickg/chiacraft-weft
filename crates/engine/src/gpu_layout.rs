@@ -219,7 +219,9 @@ pub mod terrain {
             /// then its place among the features made on the CPU (`Feature::custom`), whose heights
             /// come with each job (`CUSTOM`, or a tile's `lod::SAMPLES`) instead of its steps
             /// (-1: none).
-            FEATURE = 5,
+            /// chiacraft (gpu-land): last, 0 for the landform made on the GPU (`gpu_landform`, its
+            /// tables' start in the job's word after the CPU-made heights), else -1.
+            FEATURE = 6,
             RULE = 15,
             /// A condition of a rule: the field, from, to.
             COND = 3,
@@ -388,6 +390,7 @@ pub mod terrain {
             "struct Params {
     cubes: u32,
     custom: u32,
+    land: u32,
 }
 ",
             "var<immediate> params: Params;
@@ -2476,7 +2479,9 @@ mod tests {
         use terrain::*;
         assert_eq!(d::SEEDS as usize + SEEDS.len(), d::FIELD_OFF as usize);
         assert!(d::SCATTER_OFF < d::LEN);
-        let src = prelude() + include_str!("../assets/shaders/terrain.wgsl");
+        // chiacraft (gpu-land): the shader calls `gpu_landform`, spliced in after the prelude
+        // (the stub the shader falls back to when no landform's WGSL compiles).
+        let src = prelude() + &crate::client::terrain_gpu::land_wgsl_stub() + include_str!("../assets/shaders/terrain.wgsl");
         let module = naga::front::wgsl::parse_str(&src).expect("terrain shader parses");
         naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all())
             .validate(&module)

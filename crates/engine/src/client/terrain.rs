@@ -539,6 +539,9 @@ struct Terrain {
     /// The features of this dimension whose heights the CPU gives the GPU (chiacraft, mods'
     /// own features); `None`: the GPU cannot make its terrain.
     gpu_custom: Option<Arc<Vec<usize>>>,
+    /// chiacraft (gpu-land): the landform made on the GPU (`terrain_gpu::describe_with`), whose
+    /// tables each cube column's jobs carry.
+    gpu_land: Option<usize>,
     vis: crate::server::visibility::Visibility,
     /// Which faces of each cube see each other, for `vis`; cubes changed since go into
     /// `edited`, and the fill looks at them again.
@@ -603,6 +606,7 @@ impl Terrain {
             pending,
             gpu: None,
             gpu_custom: None,
+            gpu_land: None,
             vis: crate::server::visibility::Visibility::new(),
             conn: FxHashMap::default(),
             edited: Vec::new(),
@@ -718,7 +722,9 @@ impl Terrain {
                     ..Terrain::new(self.pending.clone(), self.gen_tx.clone())
                 };
                 (self.dim, self.seed, self.active) = (dim, seed, true);
-                self.gpu_custom = super::terrain_gpu::describe(c, dim, seed).map(|(_, custom)| Arc::new(custom));
+                let described = super::terrain_gpu::describe_with(c, dim, seed, super::terrain_gpu::gpu_land_on());
+                self.gpu_land = described.as_ref().and_then(|d| d.2);
+                self.gpu_custom = described.map(|(_, custom, _)| Arc::new(custom));
                 self.view.radius = 0;
             }
             In::View { center, radius } => self.set_view(center, radius),
@@ -1245,7 +1251,11 @@ impl Terrain {
         super::cube_times::stamp_all(on_gpu.iter().chain(&on_cpu).copied(), super::cube_times::Stage::Asked);
         if let (Some(gpu), Some(custom), Some(&first)) = (gpu, self.gpu_custom.clone(), on_gpu.first()) {
             let (tx, edits) = (tx.clone(), edits.clone());
+            let land = self.gpu_land;
             let send = move |heights: Arc<Vec<i32>>| {
+                // chiacraft (gpu-land): the GPU landform's tables for this cube column.
+                let land =
+                    land.map_or_else(|| Arc::new(Vec::new()), |fi| super::terrain_gpu::land_tables(c, dim, seed, first.x, first.z, fi));
                 super::cube_times::stamp_all(on_gpu.iter().copied(), super::cube_times::Stage::Custom);
                 for pos in on_gpu {
                     let _ = gpu.send(super::terrain_gpu::Job {
@@ -1254,12 +1264,13 @@ impl Terrain {
                         seed,
                         pos,
                         custom: heights.clone(),
+                        land: land.clone(),
                         edits: edits.clone(),
                         done: tx.clone(),
                     });
                 }
             };
-            if custom.is_empty() {
+            if custom.is_empty() && land.is_none() {
                 send(Arc::new(Vec::new()));
             } else {
                 // Mods' features run their code: on a worker, not here. chiacraft (near cubes C):
@@ -1267,7 +1278,11 @@ impl Terrain {
                 // before any cube waiting to be finished (`terrain_gpu::spawn_custom`).
                 super::terrain_gpu::spawn_custom(Box::new(move || {
                     super::cube_times::busy(super::cube_times::CUSTOM, || {
-                        send(super::terrain_gpu::custom_heights(c, dim, seed, first.x, first.z, &custom))
+                        send(if custom.is_empty() {
+                            Arc::new(Vec::new())
+                        } else {
+                            super::terrain_gpu::custom_heights(c, dim, seed, first.x, first.z, &custom)
+                        })
                     })
                 }));
             }

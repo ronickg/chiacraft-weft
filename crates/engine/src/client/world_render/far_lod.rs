@@ -150,7 +150,7 @@ impl FarLod {
         log::debug!(target: "load", "far lod dispatch {} tiles", self.build.len());
         for (index, (_, buffer, _)) in self.build.drain(..).enumerate() {
             early.bind(binding::OUT, buffer);
-            early.push_constants(&[index as u32, custom as u32]);
+            early.push_constants(&[index as u32, custom as u32, 0]);
             early.push(Cmd::Dispatch { x: 1, y: 1, z: 1 });
         }
         early.push(Cmd::Barrier);
