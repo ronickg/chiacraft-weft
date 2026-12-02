@@ -47,7 +47,7 @@ shot fit_settings.png
 cursor 0.5 0.5
 scroll -40
 wait 1
-tap_once core:settings text:Video and Quality
+tap_once core:settings text:Graphics
 wait 1.5
 shot fit_video.png
 quit
