@@ -1444,6 +1444,12 @@ const OPS: &[(&str, &str, Run)] = &[
             .push((int(cmd, "id")?, dir, int(cmd, "ticks")?));
         Ok(String::new())
     }),
+    // Puts an entity at a spot (a test's spawned mobs wander off before they're held).
+    ("place_entity", "<id:int> <x:float> <y:float> <z:float>", |w, cmd, _, _| {
+        let at = ["x", "y", "z"].map(|a| cmd.float(a).unwrap_or(0.0));
+        w.teleport(int(cmd, "id")?, None, at);
+        Ok(String::new())
+    }),
     ("health", "[id:int]", |w, cmd, player, _| {
         let id = cmd.int("id").map_or(player, |i| i as u64);
         Ok(w.entity(id)
