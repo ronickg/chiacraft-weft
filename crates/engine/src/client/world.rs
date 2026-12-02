@@ -384,12 +384,17 @@ impl ClientWorld {
         // water the cube under it shows, and must be drawn too (`shows_ground`'s `wet`).
         let floor = through && pit_floor();
         let wet = |s: &Slot| floor && s.cube.uniform_state().is_none() && s.cube.palette().iter().any(|&p| p != AIR && see(p));
+        // chiacraft (lod-ab, 12-02): a ground cube with air in it (a tree's crown, a bank's top) is
+        // seen through too: the cube under it must be here and drawn (`shows_ground`'s `open`).
+        let gap = through && pit_open();
+        let open = |s: &Slot| gap && s.cube.uniform_state().is_none() && s.cube.palette().contains(&AIR);
         shows_ground(self.range, self.eye, land_below, |y| {
             self.cubes.get(&IVec3::new(col.x, y, col.y)).map(|s| Seen {
                 shown: s.shown,
                 air: clear(s),
                 sky: s.sky & ABOVE != 0,
                 wet: wet(s),
+                open: open(s),
             })
         })
     }
@@ -440,7 +445,8 @@ impl ClientWorld {
     /// chiacraft (lod-ab, 12-01, `core:pit_log`): per column within `r` of `center`'s, its top drawn
     /// cube open to the sky (the first not all air from the eye down), whether it holds liquid, and
     /// how many cubes under it, down to the first drawn one with neither air nor liquid, are not in
-    /// the map at all (a gap the far tile's cut doesn't see, which the old audit skipped).
+    /// the map at all (a gap the far tile's cut doesn't see, which the old audit skipped). Since 12-02
+    /// any top, not only one whose cube above is missing: a lake's surface has stored air over it.
     pub fn exposed_tops(&self, center: IVec3, r: i32) -> Vec<(IVec3, bool, u32)> {
         let (lo, hi) = self.range;
         let states = &content().states;
@@ -459,7 +465,7 @@ impl ClientWorld {
                     if s.cube.uniform_state() == Some(AIR) {
                         continue;
                     }
-                    if s.shown && s.sky & ABOVE != 0 {
+                    if s.shown {
                         let mut absent = 0;
                         for y2 in (lo..y).rev() {
                             match self.cubes.get(&IVec3::new(cx, y2, cz)) {
@@ -1518,6 +1524,16 @@ struct Seen {
     sky: bool,
     /// Ground, but with water (or other see-through blocks) beside it: what is under it shows too.
     wet: bool,
+    /// Ground, but with air in it: the cube under it shows through it, so it must be here and drawn.
+    open: bool,
+}
+
+/// chiacraft (lod-ab, 12-02): `core:pit_open` (on). Off, a ground cube with air in it (treetops, the
+/// top of a bank) ended the scan, so the far tile was cut while the cubes under it were not here:
+/// sky-blue rectangles in lakes near the camera at 20x, walls of far ground round them (x36 pass
+/// colour; the audit: a shown top with ~20 cubes absent under it, 3 cubes from the camera).
+fn pit_open() -> bool {
+    crate::config::by_name("core:pit_open").is_none_or(|id| crate::config::get(id) != 0.0)
 }
 
 /// chiacraft (pit, 12-01): `core:pit_floor` (on). Off, the scan stopped at a lake's surface cube as
@@ -1534,11 +1550,30 @@ fn shows_ground(range: (i32, i32), eye: i32, land_below: impl FnOnce() -> bool, 
     // A wet ground cube was met: the cubes under it are needed drawn, down to one that is dry
     // ground (or the bottom of the view).
     let mut wet = false;
+    // An open ground cube was met: the next one down must be here and drawn (once: under that, a
+    // ground cube ends the scan as before).
+    let (mut open, mut opened) = (false, false);
     for y in (lo..=hi).rev() {
-        match cube(y) {
-            Some(Seen { shown: true, air, sky, wet: w }) => {
+        let seen = cube(y);
+        if open {
+            match seen {
+                Some(Seen { shown: true, air, .. }) => {
+                    open = false;
+                    if !air {
+                        return !gap;
+                    }
+                }
+                _ => return false,
+            }
+        }
+        match seen {
+            Some(Seen { shown: true, air, sky, wet: w, open: o }) => {
                 gap &= !sky;
                 if !air && !w {
+                    if o && !opened {
+                        (open, opened) = (true, true);
+                        continue;
+                    }
                     return !gap;
                 }
                 wet |= !air && w;
@@ -1549,7 +1584,7 @@ fn shows_ground(range: (i32, i32), eye: i32, land_below: impl FnOnce() -> bool, 
             _ => return false,
         }
     }
-    if wet {
+    if wet || open {
         return hi >= lo && !gap;
     }
     hi >= lo && !gap && !land_below()
@@ -1560,14 +1595,14 @@ mod tests {
     use super::*;
 
     fn seen(shown: bool, air: bool, sky: bool) -> Seen {
-        Seen { shown, air, sky, wet: false }
+        Seen { shown, air, sky, wet: false, open: false }
     }
 
     /// A lake's surface cube holds some floor: the cube under its water shows too, so the column is
     /// shown only once that one is drawn (the far tile stays until then: no sky pit).
     #[test]
     fn wet_ground_needs_the_cube_under_it() {
-        let wet = Seen { shown: true, air: false, sky: false, wet: true };
+        let wet = Seen { shown: true, air: false, sky: false, wet: true, open: false };
         let cube = |y: i32| match y {
             3 => Some(wet),
             2 => Some(seen(false, false, false)),
@@ -1591,6 +1626,36 @@ mod tests {
             _ => None,
         };
         assert!(shows_ground((0, 4), 4, || true, cube), "water down to the bottom of the view, all drawn");
+    }
+
+    /// A ground cube with air in it (a treetop) shows the cube under it: the column is shown only
+    /// once that one is here and drawn (the far tile stays until then: no sky hole under the crown).
+    #[test]
+    fn open_ground_needs_the_cube_under_it() {
+        let open = Seen { shown: true, air: false, sky: true, wet: false, open: true };
+        let cube = |y: i32| match y {
+            3 => Some(open),
+            _ => None,
+        };
+        assert!(!shows_ground((0, 4), 4, || false, cube), "nothing under the crown yet");
+        let cube = |y: i32| match y {
+            3 => Some(open),
+            2 => Some(seen(false, false, false)),
+            _ => None,
+        };
+        assert!(!shows_ground((0, 4), 4, || false, cube), "the cube under it not drawn");
+        let cube = |y: i32| match y {
+            3 => Some(open),
+            2 => Some(seen(true, false, false)),
+            _ => None,
+        };
+        assert!(shows_ground((0, 4), 4, || false, cube), "the ground under it drawn");
+        let cube = |y: i32| match y {
+            3 => Some(open),
+            2 => Some(Seen { open: true, ..seen(true, false, false) }),
+            _ => None,
+        };
+        assert!(shows_ground((0, 4), 4, || false, cube), "one cube under it is enough");
     }
 
     /// Rising, the view's new top cubes arrive after the ground is drawn: those above the camera
