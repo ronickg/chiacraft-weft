@@ -457,6 +457,45 @@ pub async fn advancements(t: T) -> R {
     Ok(())
 }
 
+/// chiacraft (player test 12-02): the game's windows (inventory, skills, stats, advancements)
+/// replace each other instead of stacking. Ten switches between the inventory and the skill tree,
+/// then ten between Stats and Advancements, and one Escape is back in the game (it took one per
+/// switch). The inventory's server menu closes when the skill tree replaces it.
+pub async fn game_windows_replace(t: T) -> R {
+    t.flat().await?;
+    for i in 0..10 {
+        t.open_screen("core:menu", |t| {
+            t.c().menu_open(&Menu::named("core:inventory"));
+        })
+        .await?;
+        t.frames(2).await?;
+        // The inventory's own tab, as a player clicks it.
+        t.click_until_screen("text:Skills", "base:web").await?;
+        t.until("the inventory's menu closed", Duration::from_secs(3), |t| t.c().menu().is_none())
+            .await
+            .map_err(|e| format!("switch {i}: {e}"))?;
+    }
+    for _ in 0..5 {
+        t.click_until_screen("text:Stats", "base:stats").await?;
+        t.frames(2).await?;
+        t.click_until_screen("text:Advancements", "base:advancements").await?;
+        t.frames(2).await?;
+    }
+    t.c().input_key("Escape", 0.0);
+    t.no_screen().await?;
+    t.frames(10).await?;
+    t.check(t.c().screen().is_empty(), "a screen came back after one Escape");
+    // A real sub-screen still stacks: Advancements from the pause menu returns to it.
+    t.c().menu_open(&screens::PAUSE);
+    t.screen("core:pause").await?;
+    t.c().menu_open(&Menu::named("base:advancements"));
+    t.screen("base:advancements").await?;
+    t.c().input_key("Escape", 0.0);
+    t.screen("core:pause").await?;
+    t.c().input_key("Escape", 0.0);
+    t.no_screen().await
+}
+
 fn bed_spawn(t: &T) -> Option<[i32; 3]> {
     t.c()
         .view()
