@@ -445,6 +445,72 @@ fn cave_mouths(g: &mut Gen) {
         return;
     }
     let seed = g.seed();
+    let Some(nears) = mouth_column(g, seed, ox, oz, min_h, max_h) else { return };
+    let soil = [GRASS.id(), SNOWY_GRASS.id(), PODZOL.id(), SAND.id(), DIRT.id(), GRAVEL.id(), STONE.id()];
+    for z in 0..16i32 {
+        for x in 0..16i32 {
+            let near = nears[(z * 16 + x) as usize];
+            if near == NO_MOUTH {
+                continue;
+            }
+            let near = near as i32;
+            let (wx, wz) = (ox + x, oz + z);
+            let h = g.column(wx, wz).height;
+            let col = cols[(z * 16 + x) as usize];
+            let set = rocks(g, wx, wz, h, g.surface_block(wx, wz));
+            let mossy = WET.on_biome(col.biome) || WOODS.on_biome(col.biome);
+            // The rock: in the mouth its walls four deep, beside it three, at the lip's edge the top.
+            let deep = match near {
+                0 => 4,
+                1 => 3,
+                _ => 1,
+            };
+            for wy in (h - deep + 1).max(oy)..=h.min(oy + 15) {
+                let y = (wy - oy) as usize;
+                if soil.contains(&g.get(x as usize, y, z as usize)) {
+                    g.set(x as usize, y, z as usize, rock(set.block(seed, [wx, wy, wz], mossy)));
+                }
+            }
+            // Right beside a mouth the slit widens a block, where nothing stands on the ground.
+            if near == 1 && h > oy && h < oy + 15 {
+                let y = (h - oy) as usize;
+                if g.get(x as usize, y + 1, z as usize) == 0 {
+                    g.set(x as usize, y, z as usize, 0);
+                }
+            }
+        }
+    }
+}
+
+/// No mouth near the column (or a lip's column outside its patches), in `mouth_column`'s array.
+const NO_MOUTH: u8 = u8::MAX;
+
+/// chiacraft (finish pool F1, 12-02): for cube column (`ox`, `oz`), how near a cave mouth each of
+/// its columns is (Chebyshev blocks, 0 in one; `NO_MOUTH` none, or a lip's column left out of the
+/// lip's patches), `None` with no mouth in reach. It depends on the cube column only (its heights
+/// and the caves), so it is worked out once and kept per worker (4096 cube columns at most) for
+/// the 2-4 cubes of a hillside's surface; before, every one of them worked it out again (the
+/// costliest decoration but the plants at Ultra 20x, nc film uwU). The same blocks.
+fn mouth_column(g: &Gen, seed: u64, ox: i32, oz: i32, min_h: i32, max_h: i32) -> Option<[u8; 256]> {
+    type Kept = std::collections::HashMap<(u64, u32, i32, i32), Option<Box<[u8; 256]>>>;
+    thread_local! {
+        static COLS: std::cell::RefCell<Kept> = Default::default();
+    }
+    let key = (seed, g.dimension(), ox, oz);
+    if let Some(kept) = COLS.with_borrow(|m| m.get(&key).map(|k| k.as_deref().copied())) {
+        return kept;
+    }
+    let nears = mouth_nears(g, seed, ox, oz, min_h, max_h);
+    COLS.with_borrow_mut(|m| {
+        if m.len() > 4096 {
+            m.clear();
+        }
+        m.insert(key, nears.map(Box::new));
+    });
+    nears
+}
+
+fn mouth_nears(g: &Gen, seed: u64, ox: i32, oz: i32, min_h: i32, max_h: i32) -> Option<[u8; 256]> {
     // The columns round the cube (as far as a mouth's reach and its five by five) and their
     // cells' corners.
     const M: i32 = l::MOUTH_LIP + 2;
@@ -479,7 +545,7 @@ fn cave_mouths(g: &mut Gen) {
         }
     }
     if !open.iter().any(|&o| o) {
-        return;
+        return None;
     }
     let at = |i: i32, j: i32| (0..N).contains(&i) && (0..N).contains(&j) && open[(j * N + i) as usize];
     // A mouth: enough open columns in its five by five.
@@ -491,7 +557,7 @@ fn cave_mouths(g: &mut Gen) {
                 .count()
                 >= l::MOUTH_MIN
     };
-    let soil = [GRASS.id(), SNOWY_GRASS.id(), PODZOL.id(), SAND.id(), DIRT.id(), GRAVEL.id(), STONE.id()];
+    let mut nears = [NO_MOUTH; 256];
     for z in 0..16i32 {
         for x in 0..16i32 {
             let (i, j) = (x + M, z + M);
@@ -507,31 +573,10 @@ fn cave_mouths(g: &mut Gen) {
             {
                 continue;
             }
-            let h = height(g, wx, wz);
-            let col = cols[(z * 16 + x) as usize];
-            let set = rocks(g, wx, wz, h, g.surface_block(wx, wz));
-            let mossy = WET.on_biome(col.biome) || WOODS.on_biome(col.biome);
-            // The rock: in the mouth its walls four deep, beside it three, at the lip's edge the top.
-            let deep = match near {
-                0 => 4,
-                1 => 3,
-                _ => 1,
-            };
-            for wy in (h - deep + 1).max(oy)..=h.min(oy + 15) {
-                let y = (wy - oy) as usize;
-                if soil.contains(&g.get(x as usize, y, z as usize)) {
-                    g.set(x as usize, y, z as usize, rock(set.block(seed, [wx, wy, wz], mossy)));
-                }
-            }
-            // Right beside a mouth the slit widens a block, where nothing stands on the ground.
-            if near == 1 && h > oy && h < oy + 15 {
-                let y = (h - oy) as usize;
-                if g.get(x as usize, y + 1, z as usize) == 0 {
-                    g.set(x as usize, y, z as usize, 0);
-                }
-            }
+            nears[(z * 16 + x) as usize] = near as u8;
         }
     }
+    Some(nears)
 }
 
 /// Landmarks built from blocks (`base_api::land::landmarks`): natural arches of their land's rock
