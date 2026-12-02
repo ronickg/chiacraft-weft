@@ -2481,7 +2481,9 @@ mod tests {
         use terrain::*;
         assert_eq!(d::SEEDS as usize + SEEDS.len(), d::FIELD_OFF as usize);
         assert!(d::SCATTER_OFF < d::LEN);
-        let src = prelude() + include_str!("../assets/shaders/terrain.wgsl");
+        // chiacraft (gpu-land): the shader calls `gpu_landform`, spliced in after the prelude
+        // (the stub the shader falls back to when no landform's WGSL compiles).
+        let src = prelude() + &crate::client::terrain_gpu::land_wgsl_stub() + include_str!("../assets/shaders/terrain.wgsl");
         let module = naga::front::wgsl::parse_str(&src).expect("terrain shader parses");
         naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all())
             .validate(&module)

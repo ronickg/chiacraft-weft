@@ -71,11 +71,12 @@ pub static TERRAIN_PART_NS: [AtomicU64; 14] = [const { AtomicU64::new(0) }; 14];
 /// chiacraft (lod-ab): the client terrain thread's calls on the "terrain light" pool (light runs,
 /// outward, around, ready): their wall time, the time their tasks took summed over the pool's
 /// threads, how many calls and items. Work over wall is how many threads it had on average.
-pub const TERRAIN_POOL_PARTS: [&str; 4] = ["light runs", "outward", "around", "ready"];
-pub static TERRAIN_POOL_WALL_NS: [AtomicU64; 4] = [const { AtomicU64::new(0) }; 4];
-pub static TERRAIN_POOL_WORK_NS: [AtomicU64; 4] = [const { AtomicU64::new(0) }; 4];
-pub static TERRAIN_POOL_CALLS: [AtomicU64; 4] = [const { AtomicU64::new(0) }; 4];
-pub static TERRAIN_POOL_ITEMS: [AtomicU64; 4] = [const { AtomicU64::new(0) }; 4];
+/// chiacraft (T2): "bands", the ground bands worked out ahead (`core:bands_ahead`; work only).
+pub const TERRAIN_POOL_PARTS: [&str; 5] = ["light runs", "outward", "around", "ready", "bands"];
+pub static TERRAIN_POOL_WALL_NS: [AtomicU64; 5] = [const { AtomicU64::new(0) }; 5];
+pub static TERRAIN_POOL_WORK_NS: [AtomicU64; 5] = [const { AtomicU64::new(0) }; 5];
+pub static TERRAIN_POOL_CALLS: [AtomicU64; 5] = [const { AtomicU64::new(0) }; 5];
+pub static TERRAIN_POOL_ITEMS: [AtomicU64; 5] = [const { AtomicU64::new(0) }; 5];
 
 /// Runs `f` on pool part `i`'s item, adding its time to the part's work.
 pub fn pool_work<R>(i: usize, f: impl FnOnce() -> R) -> R {
@@ -541,7 +542,7 @@ impl Reporter {
                 .collect();
             if busy > 0 {
                 log::debug!(target: "load", "terrain thread ms a second: {}", parts.join(", "));
-                let pool: Vec<String> = (0..4)
+                let pool: Vec<String> = (0..5)
                     .map(|i| {
                         let wall = TERRAIN_POOL_WALL_NS[i].swap(0, Ordering::Relaxed) as f64;
                         let work = TERRAIN_POOL_WORK_NS[i].swap(0, Ordering::Relaxed) as f64;

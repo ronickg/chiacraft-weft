@@ -885,6 +885,22 @@ impl Terrain {
         col
     }
 
+    /// chiacraft (terrain thread T2, `core:load_times`): where `column` takes (`x`, `z`) from: 0 the
+    /// GPU's columns, 1 the cache, 3 the cube jobs' CPU-made heights (in a `JobCustoms`), 2 worked
+    /// out with mods' code (`warm_stats::COLUMN_FROM`'s numbers).
+    pub fn column_source(&self, seed: u64, x: i32, z: i32) -> usize {
+        let (cx, cz) = (x >> 4, z >> 4);
+        if self.given.peek(seed, cx, cz).is_some() {
+            0
+        } else if self.cache.peek(seed, cx, cz).is_some() {
+            1
+        } else if self.job_words(seed, cx, cz).is_some() {
+            3
+        } else {
+            2
+        }
+    }
+
     /// Column (`x`, `z`), not in a cache, and how it was worked out (`warm_stats::COLUMN_FROM`: 2
     /// with mods' code, 3 with the cube jobs' CPU-made heights).
     fn column_worked_out(&self, seed: u64, x: i32, z: i32, i: usize) -> (TerrainColumn, usize) {
