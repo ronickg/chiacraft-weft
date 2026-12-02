@@ -422,6 +422,15 @@ pub fn by_name(name: &str) -> Option<u32> {
     content().game.catalog.find(ek::CONFIG, name)
 }
 
+/// chiacraft: [`by_name`], None while no content is frozen (unit tests of code that reads its
+/// switches, which then take their defaults).
+pub fn try_by_name(name: &str) -> Option<u32> {
+    crate::content::try_content()?
+        .game
+        .catalog
+        .find(ek::CONFIG, name)
+}
+
 pub fn automated() -> bool {
     AUTOMATED.load(Ordering::Relaxed)
 }
@@ -492,6 +501,36 @@ fn put_value(id: u32, v: &str) -> bool {
     }
 }
 
+/// A value read back from a saved file for setting `d`: one outside its range (an older game's,
+/// written before the range changed) is its default, not the nearest end. chiacraft (12-02):
+/// `core:render_scale = 0`, the 4 Nov "Auto", was clamped to 0.25 and drew Ronald's game at a
+/// quarter of its pixels. None if the text is no value of it at all.
+fn saved_value(d: &ConfigDef, v: &str) -> Option<f64> {
+    let n = d.parse(v)?;
+    match d.read(v) {
+        Some(n) => Some(n),
+        None => {
+            log::warn!("config {}: saved {n} is outside its range {} to {}, using its default {}", d.name, d.min, d.max, d.show(d.default));
+            Some(d.default)
+        }
+    }
+}
+
+/// `put_value` for a saved file's line (`saved_value`).
+fn put_saved(id: u32, v: &str) -> bool {
+    let Some(d) = def(id) else { return false };
+    if d.kind == ck::TEXT {
+        return put_value(id, v);
+    }
+    match saved_value(d, v) {
+        Some(n) => {
+            put(id, n);
+            true
+        }
+        None => false,
+    }
+}
+
 /// Every setting back to its default, then each namespace's `config/<ns>.txt` (not the world's);
 /// missing lines keep their defaults, unknown or bad ones are reported.
 pub fn load(run_dir: &Path) {
@@ -517,7 +556,7 @@ pub fn load(run_dir: &Path) {
             let name = format!("{ns}:{k}");
             match by_name(&name).filter(|&id| c.game.configs[id as usize].scope != scope::WORLD) {
                 Some(id) => {
-                    if !put_value(id, v) {
+                    if !put_saved(id, v) {
                         let d = &c.game.configs[id as usize];
                         log::warn!("config {name}: cannot use '{}', keeping {}", v.trim(), d.show(d.default));
                     }
@@ -637,6 +676,10 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
         number("core:lod_distance", ck::INT, if phone { 32.0 } else { 256.0 }, 0.0, 1_048_576.0, 16.0).tag("config.logarithmic"),
         // Quality maps to a target cell size of 24 / quality render pixels.
         number("core:lod_detail", ck::FLOAT, if phone { 2.0 } else { 4.0 }, 1.0, 4.0, 0.5),
+        // chiacraft (lod-ab, 12-02): far tiles picked for the window's pixels, not the world's
+        // (`core:render_scale`, an upscaler): at 0.25 the budget was 1/16th, 512-block tiles swapping
+        // in the distance (`client::lod::screen`). 0 = before.
+        number("core:lod_screen_size", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
         // chiacraft: far tiles' cells from every saved column in them (`client::lod::merge`), not
         // only the one at their middle; off for A/B against the upstream draw.
         number("core:lod_merge", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
@@ -794,6 +837,9 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
         // faces between them drawn and shaded as its smooth light does (`client::mesher`), their
         // smaller mips darkened as its are (`assets::dark_leaf_mips`).
         number("core:mc_leaves", ck::BOOL, 0.0, 0.0, 1.0, 0.0),
+        // chiacraft: the Minecraft look (base's Graphics row): the plain look as vanilla 1.21.1 draws
+        // it (`app::api::mc_look`). Base turns the shader pack off with it.
+        number("core:mc_look", ck::BOOL, 0.0, 0.0, 1.0, 0.0),
         // chiacraft: cutout textures' smaller mips keep the full size's coverage at the alpha test
         // (`assets::coverage_mips`): 0 off (plain averages), 1 plants and vines (not leaves), 2 leaves
         // too. Read when textures load. Off as made: on the PC A/B (mm13c, the demo's nave with its
@@ -979,9 +1025,19 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
         // How long a far tile fades into its finer or coarser level, and far tiles thin out over
         // a column the cubes just took (`client::lod` `fade_len`; 0: switched at once), live.
         number("core:lod_fade_ms", ck::INT, 250.0, 0.0, 1000.0, 50.0),
+        // chiacraft (lod-ab, 12-01): debug, off: far tiles shown again within 2 s of leaving (`client::lod` `flap_log`).
+        number("core:lod_flap_log", ck::BOOL, 0.0, 0.0, 1.0, 0.0),
+        // chiacraft (lod-ab, 12-01): a far tile split now stays split up to this share over the split budget
+        // (`client::lod` `select`); 0: no gap, as before.
+        number("core:lod_split_keep", ck::FLOAT, 0.125, 0.0, 0.5, 0.025),
+        // chiacraft (lod-ab, 12-01): a far tile shown within this long is not dropped as a spare (`trim`); 0: as before.
+        number("core:lod_trim_recent_ms", ck::INT, 3000.0, 0.0, 10000.0, 500.0),
         // Those fades' dither moving each frame (`Scene::taa_frame` w), so the temporal blend
         // averages it into a cross-fade; off, a fixed 4x4 pattern as before, live.
         number("core:lod_fade_moving", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
+        // chiacraft (lod-ab, 12-01): the fades' dither moves only where frames are gathered (TAA on, no
+        // upscaler); 0: moving whenever `core:lod_fade_moving` says, as before.
+        number("core:lod_fade_still", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
         // chiacraft (lod-ab, 11-29): blocks over which the cubes dither into far tiles before where
         // they end (`client::world_render::fade_band`; 0: they end on a line), live.
         number("core:cube_fade_band", ck::INT, 32.0, 0.0, 96.0, 8.0),
@@ -1035,6 +1091,91 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
         // before. Read as each column is unpacked. Off by default (Manager 12-01): at 20x the 0.5 s
         // frames show holes near the camera at other moments than dev's, not fewer.
         number("core:unpack_drop_first", ck::BOOL, 0.0, 0.0, 1.0, 0.0),
+        // chiacraft (near cubes, 12-01, no page): cube columns back from the GPU unpacked nearest the
+        // stretch the camera flies first (`terrain_gpu::UNPACKING`, as finishing's `FINISHING`); off:
+        // in the batch's order, as before. Under `core:cube_queue_near`, live. Off by default (nc31, 12-01:
+        // Ultra 20x p95 1241 -> 846 ms, but the 0.5 s frames moved the holes near the camera, not fewer).
+        number("core:unpack_near_first", ck::BOOL, 0.0, 0.0, 1.0, 0.0),
+        // chiacraft (unpack order U1, 12-01, no page): the unpacking and finishing queues' scores
+        // worked out again for the stretch now when it moved 16 blocks (`client::terrain_gpu::
+        // rescore`), not kept as when the cube came back; off: as before. Order only. Read once.
+        number("core:queue_rescore", ck::BOOL, 0.0, 0.0, 1.0, 0.0),
+        // chiacraft (U1, no page): a batch back from the GPU copied out at once on a thread of its
+        // own, so the GPU's buffer goes back (`client::terrain_gpu::readback_copying`); off: held
+        // until each of its columns' unpack has started, as before. Read once.
+        number("core:readback_copy", ck::BOOL, 0.0, 0.0, 1.0, 0.0),
+        // chiacraft (U2, no page): where a cube column's starts are worked out
+        // (`client::terrain_gpu::unpack_column`): 1 in its unpack, before its cubes go on (as
+        // before); 2 on a pool of their own, nearest the flight first, its cubes handed on at once;
+        // 0 by its first cube to be finished. The same starts either way. 2 by default since U4 (nc57,
+        // Ultra 20x: 20x total 256/591 -> 202/545 ms p50/p95, the unpack queue 140-190 -> 5 ms). Read once.
+        number("core:unpack_warm", ck::INT, 2.0, 0.0, 2.0, 1.0),
+        // chiacraft (U2, no page): single terrain columns worked out kept, so one asked again is
+        // not worked out again (`server::terrain::Terrain::column`); the same columns. On since U4
+        // (with `core:warm_single_columns`: about 40 % of the columns they work out were repeats).
+        number("core:column_memo", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
+        // chiacraft (U3, no page): while a cube column's starts are worked out, a terrain column
+        // not yet known worked out alone instead of with its whole cube column
+        // (`server::terrain::warm_single`); the same columns. On since U4 (nc57: with the memo and
+        // `core:unpack_warm` 2 the same speed at about half the warm pool's CPU). Read once.
+        number("core:warm_single_columns", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
+        // chiacraft (near cubes, 12-01, no page): threads unpacking cube columns back from the GPU and
+        // working out their grid sites (`terrain_gpu::unpacking`); 4 as before. At view 32 and 20x the 4
+        // were all busy (nc34). Read once when the pool starts, so set at launch.
+        number("core:unpack_threads", ck::INT, 4.0, 1.0, 32.0, 1.0),
+        // chiacraft (near cubes X4, 12-01, no page): working out a cube column's grid sites, a terrain
+        // column not in a cache takes its CPU-made features' heights (base's land: rivers, lakes,
+        // mesas) from the cube jobs that already worked them out (`server::terrain::JobCustoms`);
+        // off: runs their code again. Read once.
+        number("core:site_customs", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
+        // chiacraft (near cubes, warm A): grid cells kept per grid feature (Weft: 4096); read at
+        // the first start worked out.
+        // chiacraft (near cubes B, 12-01, no page): a grid site (trees) reads its surface block from the
+        // terrain, one column, where nothing before its stage can change whether it fits
+        // (`features::site_surface`); off: from a snapshot cube made on the CPU, as Weft. Read once.
+        number("core:site_surface", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
+        // chiacraft (near cubes C, 12-01, no page): a cube column's mods' heights (the jobs' "custom"
+        // stage) run on the finish pool before any cube waiting to be finished (`terrain_gpu::
+        // spawn_custom`); off: in turn behind them, as before. Read once.
+        number("core:custom_first", ck::BOOL, 0.0, 0.0, 1.0, 0.0),
+        // chiacraft (terrain thread T1, 12-01, no page): the client terrain thread lights cubes
+        // with the light pool instead of waiting on it (`client::terrain::helped`), on (nc40:
+        // 20x p95 ~190 ms better in both runs); off: as before. The same results in the same
+        // order. Read once.
+        number("core:terrain_helps", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
+        // chiacraft (terrain thread T2, 12-01, no page): the ground bands of the next columns to
+        // ask worked out ahead on the light pool, columns already known taken from the GPU's, the
+        // cache or the cube jobs' heights (`client::terrain::find_bands_ahead`); off: worked out
+        // while the terrain thread waits, as before. The same bands. Read once.
+        number("core:bands_ahead", ck::BOOL, 0.0, 0.0, 1.0, 0.0),
+        // chiacraft (mesh wait L2, 12-01, no page): a near cube goes to the client world once lit,
+        // not held until the 26 around it are here too (`client::terrain::hand_over_lit`); the
+        // client still meshes it once its own 26 are there. Off: held, as upstream. Read once.
+        // 2 (L2b, the default since nc46): sent once lit and once settled, not on every light
+        // change in between.
+        number("core:hand_over_lit", ck::INT, 2.0, 0.0, 2.0, 1.0),
+        // chiacraft (L2, no page): set to a new number, the client world compares every near cube
+        // with the terrain thread's and logs it (`ClientWorld::near_check`); scripts, after a leg.
+        number("core:near_check", ck::INT, 0.0, 0.0, 1000.0, 1.0),
+        // chiacraft (generation order G1, 12-01, no page): the view's columns asked in squares of
+        // this many a side, so a cube's neighbours are asked together (`client::terrain::ask_groups`);
+        // 0 or 1: one column at a time, as before. 2 by default (nc47: no loss anywhere; 3 is
+        // better at 20x but a little worse at 5x). Read once.
+        number("core:ask_groups", ck::INT, 2.0, 0.0, 8.0, 1.0),
+        number("core:start_cells", ck::INT, 4096.0, 1024.0, 4194304.0, 1024.0),
+        // chiacraft (gpu-land, 12-01, no page): a CPU landform with a GPU twin (`Landform::gpu`:
+        // base's land) worked out in the GPU's terrain pass from per-area tables, instead of mods'
+        // heights carried in every cube and tile job; off: on the CPU, as before. With
+        // `core:terrain_check` each cube column's heights are compared with the CPU's, which are
+        // kept on any difference. Read once.
+        number("core:gpu_land", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
+        // chiacraft (gpu-land tiles, 12-01; on 12-02 after gl10): the same for lod tiles (far
+        // tiles keep the CPU's heights, B5): each sample
+        // reads its group's tables (`land::gpu::tables_groups`) instead of CPU-made heights. With
+        // `core:terrain_check` the tiles carry the CPU's heights too, the GPU counts the samples
+        // that differ and draws the CPU's. Read once; needs the GPU landform (`core:gpu_land`'s
+        // shader), which it compiles in by itself.
+        number("core:gpu_land_tiles", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
         // chiacraft (sounds-freeze, 11-30): the game's music opened on the sound files' thread and
         // `name*` sound files listed from the asset index, not the disk (`audio::off_thread`); off:
         // both on the frame's thread as upstream (a 165-209 ms frame when a track started), live.
@@ -1055,35 +1196,8 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
         keys.iter()
             .map(|(action, key)| string(&format!("core:key.{action}"), key)),
     );
-    // The settings pages, in the order they show.
-    let pages: [(&str, &[&str]); 6] = [
-        // What anyone changes now and then; the rest is a page away.
-        ("core:settings", &["fov", "view_distance"]),
-        (
-            "core:video",
-            &[
-                "gui_scale",
-                "render_scale",
-                "brightness",
-                "lod_distance",
-                "lod_detail",
-                "lod_merge",
-                "lod_memory",
-                "cloud_height",
-                "cloud_distance",
-                "cloud_impostor_distance",
-                "vsync",
-                "fps_limit",
-                "fullscreen",
-                "renderer",
-                "terrain_gpu",
-            ],
-        ),
-        ("core:controls", &["sensitivity", "invert_y", "auto_jump"]),
-        ("core:accessibility", &["fov_effects", "camera_bob"]),
-        ("core:profile", &["skin_model", "first_person_model", "show_avatars"]),
-        ("core:chat_settings", &["chat_width", "chat_height", "chat_height_closed", "chat_opacity", "chat_visibility"]),
-    ];
+    // The settings pages, in the order they show (`PAGES`).
+    let pages = PAGES;
     let percent = ["core:sensitivity", "core:brightness", "core:fov_effects", "core:render_scale"];
     // Applied on the way, the scale would move the slider under the cursor.
     let on_release = ["core:gui_scale"];
@@ -1102,6 +1216,49 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
                 None => e,
             }
         })
+        .collect()
+}
+
+/// The settings pages and their rows, in the order they show; a `#name` starts a group with its
+/// heading (`settings.group.<name>`, `page_headings`). chiacraft (settings-menu, 12-02): render
+/// scale, distant terrain, VSync, the frame limit and the view distance are set on base's Graphics
+/// screen alone (its presets and costs; render scale there waits for the next start, where the
+/// slider here changed it mid-game), so they left Settings and Video; Video is "Display", grouped.
+const PAGES: [(&str, &[&str]); 6] = [
+    // What anyone changes now and then; the rest is a page away.
+    ("core:settings", &["fov"]),
+    (
+        "core:video",
+        &[
+            "#screen",
+            "gui_scale",
+            "brightness",
+            "fullscreen",
+            "#clouds",
+            "cloud_height",
+            "cloud_distance",
+            "cloud_impostor_distance",
+            "#advanced",
+            "lod_detail",
+            "lod_merge",
+            "lod_memory",
+            "renderer",
+            "terrain_gpu",
+        ],
+    ),
+    ("core:controls", &["sensitivity", "invert_y", "auto_jump"]),
+    ("core:accessibility", &["fov_effects", "camera_bob"]),
+    ("core:profile", &["skin_model", "first_person_model", "show_avatars"]),
+    ("core:chat_settings", &["chat_width", "chat_height", "chat_height_closed", "chat_opacity", "chat_visibility"]),
+];
+
+/// The group headings on settings page `page`: (the order of the first row under it, its key).
+pub fn page_headings(page: &str) -> Vec<(i32, String)> {
+    PAGES
+        .iter()
+        .filter(|(p, _)| *p == page)
+        .flat_map(|(_, names)| names.iter().enumerate())
+        .filter_map(|(i, n)| n.strip_prefix('#').map(|h| (i as i32, format!("settings.group.{h}"))))
         .collect()
 }
 
@@ -1196,6 +1353,20 @@ mod tests {
         // And back: the added ones go, the rest stay.
         let (b2, t2) = rekeyed(&new, &b, &t, &old);
         assert_eq!((t2[1].as_str(), f64::from_bits(b2[2])), ("bob", 7.0));
+    }
+
+    /// A saved value outside a setting's range loads as its default, not the nearest end:
+    /// Ronald's `core:render_scale = 0` (the 4 Nov "Auto") is 1.0, not 0.25 (12-02).
+    #[test]
+    fn a_saved_value_out_of_range_is_its_default() {
+        let scale = num_def("core:render_scale", ck::FLOAT, 1.0, 0.25, 1.0, 0.05);
+        assert_eq!(saved_value(&scale, "0"), Some(1.0));
+        assert_eq!(saved_value(&scale, "7.5"), Some(1.0));
+        assert_eq!(saved_value(&scale, "0.65"), Some(0.65));
+        assert_eq!(saved_value(&scale, "0.25"), Some(0.25));
+        assert_eq!(saved_value(&scale, "blurry"), None);
+        let view = num_def("core:view_distance", ck::INT, 12.0, 2.0, 64.0, 1.0);
+        assert_eq!((saved_value(&view, "1"), saved_value(&view, "99"), saved_value(&view, "16")), (Some(12.0), Some(12.0), Some(16.0)));
     }
 
     #[test]

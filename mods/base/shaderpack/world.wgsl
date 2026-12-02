@@ -357,14 +357,20 @@ fn vs_quad(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> 
     if (tint_kind == TINT_GRASS || tint_kind == TINT_FOLIAGE || flat_) && tint_kind != TINT_WATER && origins[ii].w == 0 {
         let lo = min(min(p0.y, p1.y), min(p2.y, p3.y));
         let hi = max(max(p0.y, p1.y), max(p2.y, p3.y));
-        let up = clamp((local.y - lo) / max(hi - lo, 0.001), 0.0, 1.0) * step(0.2, hi - lo);
+        // The upper half of a double plant (`QUAD_STACKED`) moves whole, as the top of the half
+        // below it does: wind and parting taken at its foot, where that top is. Bent from its own
+        // foot, the halves came apart at the seam (tall grass, 12-02).
+        let stacked = flat_ && ((uvw >> QUAD_TINT_SHIFT) & QUAD_STACKED) != 0u;
+        let up = select(clamp((local.y - lo) / max(hi - lo, 0.001), 0.0, 1.0) * step(0.2, hi - lo), 1.0, stacked);
+        let down = vec3(0.0, select(0.0, local.y - lo, stacked), 0.0);
+        let at = world - down;
         let rest = pos.xyz;
-        let part = parted(rest, world) * up;
-        pos = vec4(rest + wind(floor(world) + vec3(0.5)) * 0.11 * up + part, 1.0);
+        let part = parted(rest - down, at) * up;
+        pos = vec4(rest + wind(floor(at) + vec3(0.5)) * 0.11 * up + part, 1.0);
         out.clip = scene.view_proj * pos;
         // (The parting follows the player, who moved too; taken as it is now.)
         if taa_moving() && up > 0.0 {
-            let was = rest + wind_at(floor(world) + vec3(0.5), scene.taa.w) * 0.11 * up + part;
+            let was = rest + wind_at(floor(at) + vec3(0.5), scene.taa.w) * 0.11 * up + part;
             out.motion = vec3(screen_motion(out.clip, scene.taa_prev * vec4(was, 1.0), scene.taa.xy), 1.0);
         }
     }

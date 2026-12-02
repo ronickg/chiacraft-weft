@@ -79,6 +79,10 @@ pub enum Out {
         lo: i32,
         hi: i32,
     },
+    /// chiacraft (mesh wait L2, `core:near_check`): every cube the client world should have, as
+    /// this thread has it now, for the client to compare with its own (`ClientWorld::near_check`).
+    /// After everything handed over before it, so the client has all of those.
+    Check(Vec<(IVec3, Arc<Cube>)>),
 }
 
 /// What one round handed over: the resets it comes after, whether it has to be shown whole
@@ -190,6 +194,142 @@ pub fn pool() -> &'static rayon::ThreadPool {
     // with meshing and generation filling every core, fly_load's calls had under one of its threads
     // busy (light runs 368 ms of wall a second for 214 ms of work).
     crate::pool(&POOL, "terrain light", crate::workers(), false)
+}
+
+/// chiacraft (mesh wait L2, 12-01): `core:hand_over_lit` (off). A cube goes to the client world
+/// once lit, not held until the 26 around it are here too: the client waits for its 26 to come
+/// itself, so a cube no longer waits for its neighbours' neighbours (M0, m0U: 99 % of near cubes
+/// waited on a neighbour lit already but held, 99 ms on average at 20x). Its light as it changes
+/// goes after it, as for any cube handed over; once settled it is handed over again only if what
+/// the client got differs. Off: held until its 26 are here, as upstream. Read once.
+/// 2 (L2b, nc43: 1 sent each early cube again on every light change, +29 % cubes for the client at
+/// 20x and the worst 5x frame 29 -> 37 ms): sent once lit and once settled, not in between; the
+/// client meshes it with the light it had when lit until it settles.
+fn hand_over_lit() -> u8 {
+    static ON: std::sync::OnceLock<u8> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| crate::config::by_name("core:hand_over_lit").map_or(0, |id| crate::config::get(id).clamp(0.0, 2.0) as u8))
+}
+
+/// chiacraft (generation order G1, 12-01): `core:ask_groups` (0, off). The columns of the view asked
+/// in world-aligned squares of this many columns a side, each square when its first column's turn
+/// comes, so the cubes around a cube are asked together, not hundreds of columns apart (G0b, g0bU:
+/// at Ultra 20x the neighbour a cube waited on longest was in another column in 110k of 113k
+/// cubes, asked 116 ms after it on average). The order of the squares stays the view's. Read once.
+fn ask_groups() -> i32 {
+    static N: std::sync::OnceLock<i32> = std::sync::OnceLock::new();
+    *N.get_or_init(|| crate::config::by_name("core:ask_groups").map_or(0, |id| crate::config::get(id) as i32))
+}
+
+/// G1: `offsets` (in the view's order around `center`) put in squares of `n` columns a side,
+/// world-aligned: each square at its first column's place, its columns in their own order.
+fn group_columns(offsets: &mut [IVec2], center: IVec2, n: i32) {
+    let mut first: FxHashMap<IVec2, usize> = FxHashMap::default();
+    let key = |o: IVec2| IVec2::new((center.x + o.x).div_euclid(n), (center.y + o.y).div_euclid(n));
+    for (i, &o) in offsets.iter().enumerate() {
+        first.entry(key(o)).or_insert(i);
+    }
+    let mut ranked: Vec<(usize, usize, IVec2)> = offsets
+        .iter()
+        .enumerate()
+        .map(|(i, &o)| (first[&key(o)], i, o))
+        .collect();
+    ranked.sort_unstable_by_key(|&(g, i, _)| (g, i));
+    for (slot, (_, _, o)) in offsets.iter_mut().zip(ranked) {
+        *slot = o;
+    }
+}
+
+/// chiacraft (L2): `core:near_check`, live: set to a new number (a script after a leg), the client
+/// compares every cube it has with this thread's (`Out::Check`).
+fn near_check_asked() -> f64 {
+    crate::config::by_name("core:near_check").map_or(0.0, crate::config::get)
+}
+
+/// chiacraft (L2): cubes handed over once lit (`hand_early`), sent again as their light changed,
+/// and not sent again when settled (the client had them as they are), for the log.
+pub static EARLY_SENT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+pub static EARLY_AGAIN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+pub static EARLY_KEPT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// chiacraft (terrain thread T1, `core:terrain_helps`): the terrain thread takes part in its own
+/// calls on the light pool instead of waiting idle on them (nc36 b1U, Ultra 20x: "insert: light
+/// runs" 300-470 ms of wall a second for 50-390 ms of work, 0.2-0.8 of the pool's 14 threads,
+/// which the full finish, unpack and mesh pools kept off the CPU). Read once.
+fn terrain_helps() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| crate::config::by_name("core:terrain_helps").is_some_and(|id| crate::config::get(id) != 0.0))
+}
+
+/// chiacraft (T1): `f` over `0..n` cut in runs of `per`, on the light pool and on this thread
+/// alike: each takes the next run until none is left, so this thread never waits while there is
+/// work it could do. The results in the runs' order, as a parallel `collect` gives them.
+fn helped<R: Send>(n: usize, per: usize, f: impl Fn(std::ops::Range<usize>) -> R + Sync) -> Vec<R> {
+    use std::sync::atomic::AtomicUsize;
+    let per = per.max(1);
+    let runs = n.div_ceil(per);
+    let next = AtomicUsize::new(0);
+    let done: std::sync::Mutex<Vec<(usize, R)>> = std::sync::Mutex::new(Vec::with_capacity(runs));
+    let work = || {
+        let mut mine = Vec::new();
+        loop {
+            let k = next.fetch_add(1, Ordering::Relaxed);
+            if k >= runs {
+                break;
+            }
+            mine.push((k, f(k * per..((k + 1) * per).min(n))));
+        }
+        done.lock().unwrap().extend(mine);
+    };
+    let helpers = runs.saturating_sub(1).min(pool().current_num_threads());
+    pool().in_place_scope(|s| {
+        for _ in 0..helpers {
+            s.spawn(|_| work());
+        }
+        work();
+    });
+    let mut done = done.into_inner().unwrap();
+    done.sort_unstable_by_key(|d| d.0);
+    done.into_iter().map(|d| d.1).collect()
+}
+
+/// chiacraft (T1): items per run for `helped` over `n` cheap items (a few per thread and more).
+fn helped_per(n: usize) -> usize {
+    n / (pool().current_num_threads() * 4).max(1)
+}
+
+/// chiacraft (terrain thread T2, `core:bands_ahead`): the next `BANDS_AHEAD` columns' ground
+/// bands worked out on the light pool while the terrain thread asks for these, instead of it
+/// waiting for them (nc36 b1U: "request: bands" up to 300 ms a second); and a column whose cube
+/// column's heights the GPU's columns, the cache or the cube jobs' CPU-made heights already hold
+/// takes them there (`band_known`). Read once.
+fn bands_ahead() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| crate::config::by_name("core:bands_ahead").is_some_and(|id| crate::config::get(id) != 0.0))
+}
+
+/// chiacraft (T2): bands found for columns (`band_of`'s `None` kept, as it found none).
+type Bands = Vec<(IVec2, Option<(i32, i32)>)>;
+
+/// Columns whose bands one job works out ahead (as `find_bands_inner`'s 1024, and the columns
+/// beside them).
+const BANDS_AHEAD: usize = 1024;
+
+/// chiacraft (T2): `band_of` with the cube jobs' CPU-made heights in reach of `TerrainGen::column`
+/// (as `warm` has them with `core:site_customs`, compared under `core:terrain_check`): a column
+/// whose cube column was asked takes its mods' heights from there. The same entry point
+/// (`DimensionDef::column`) as `band_of`, the same values. With `core:load_times`, where each
+/// of its columns came from is counted (`cube_times::BAND_FROM`).
+fn band_known(def: &crate::content::DimensionDef, seed: u64, col: IVec2) -> Option<(i32, i32)> {
+    let _jobs = crate::server::terrain::JobCustoms::new(&def.custom_cache);
+    if super::cube_times::on()
+        && let Some(t) = &def.terrain
+    {
+        for (dx, dz) in [(8, 8), (0, 0), (15, 0), (0, 15), (15, 15)] {
+            let from = t.column_source(seed, col.x * 16 + dx, col.y * 16 + dz);
+            super::cube_times::BAND_FROM[from].fetch_add(1, Ordering::Relaxed);
+        }
+    }
+    band_of(def, seed, col)
 }
 
 /// The terrain as the visibility fill sees it.
@@ -458,6 +598,9 @@ struct Terrain {
     /// The features of this dimension whose heights the CPU gives the GPU (chiacraft, mods'
     /// own features); `None`: the GPU cannot make its terrain.
     gpu_custom: Option<Arc<Vec<usize>>>,
+    /// chiacraft (gpu-land): the landform made on the GPU (`terrain_gpu::describe_with`), whose
+    /// tables each cube column's jobs carry.
+    gpu_land: Option<usize>,
     vis: crate::server::visibility::Visibility,
     /// Which faces of each cube see each other, for `vis`; cubes changed since go into
     /// `edited`, and the fill looks at them again.
@@ -470,6 +613,13 @@ struct Terrain {
     /// and when that last looked.
     held_since: FxHashMap<IVec3, std::time::Instant>,
     released_at: std::time::Instant,
+    /// chiacraft (mesh wait L2, `core:hand_over_lit`): held cubes the client world has already, as
+    /// handed over once lit (`hand_early`): the copy it got (its address) and what it was told
+    /// not to wait for. Held still, so all that settles a held cube settles these; handed over
+    /// for good, they are not sent again unless that changed.
+    early: FxHashMap<IVec3, (usize, Around)>,
+    /// chiacraft (L2): the last `core:near_check` seen; a new one sends `Out::Check`.
+    near_check: f64,
     /// chiacraft (near cubes): band tops lit as under open sky (`band_sky`) whose cube above has
     /// not come yet; checked when it does (`check_band_sky`).
     guessed: FxHashSet<IVec3>,
@@ -486,6 +636,11 @@ struct Terrain {
     inserted_at: std::time::Instant,
     /// chiacraft (near cubes, `core:load_times`): when the cube queue's line was last logged.
     queue_logged: std::time::Instant,
+    /// chiacraft (T2, `core:bands_ahead`): the bands being worked out ahead, the columns they are
+    /// for, and from which `offsets` index the next job starts.
+    bands_job: Option<Receiver<Bands>>,
+    bands_flight: FxHashSet<IVec2>,
+    bands_from: usize,
 }
 
 impl Terrain {
@@ -517,12 +672,15 @@ impl Terrain {
             pending,
             gpu: None,
             gpu_custom: None,
+            gpu_land: None,
             vis: crate::server::visibility::Visibility::new(),
             conn: FxHashMap::default(),
             edited: Vec::new(),
             held: FxHashSet::default(),
             held_since: FxHashMap::default(),
             released_at: std::time::Instant::now(),
+            early: FxHashMap::default(),
+            near_check: 0.0,
             guessed: FxHashSet::default(),
             wanted: Vec::new(),
             wanted_at: None,
@@ -531,6 +689,9 @@ impl Terrain {
             whole: false,
             inserted_at: std::time::Instant::now(),
             queue_logged: std::time::Instant::now(),
+            bands_job: None,
+            bands_flight: FxHashSet::default(),
+            bands_from: 0,
         }
     }
 
@@ -570,6 +731,13 @@ impl Terrain {
             if self.released_at.elapsed() >= RELEASE_EVERY {
                 self.released_at = std::time::Instant::now();
                 self.release_held();
+                let asked = near_check_asked();
+                if asked != self.near_check {
+                    self.near_check = asked;
+                    if asked != 0.0 {
+                        self.send_check();
+                    }
+                }
             }
             // The client takes a few milliseconds of batches a frame: while it is behind, asking
             // for more would only queue them up (and edits behind them).
@@ -629,7 +797,9 @@ impl Terrain {
                     ..Terrain::new(self.pending.clone(), self.gen_tx.clone())
                 };
                 (self.dim, self.seed, self.active) = (dim, seed, true);
-                self.gpu_custom = super::terrain_gpu::describe(c, dim, seed).map(|(_, custom)| Arc::new(custom));
+                let described = super::terrain_gpu::describe_with(c, dim, seed, super::terrain_gpu::gpu_land_on());
+                self.gpu_land = described.as_ref().and_then(|d| d.2);
+                self.gpu_custom = described.map(|(_, custom, _)| Arc::new(custom));
                 self.view.radius = 0;
             }
             In::View { center, radius } => self.set_view(center, radius),
@@ -730,7 +900,7 @@ impl Terrain {
             let shown = self.bands.get(&col).is_some_and(|&(lo, hi)| {
                 ((lo + BAND).max(self.lo)..=(hi - BAND).min(self.hi)).all(|y| {
                     let p = IVec3::new(col.x, y, col.y);
-                    self.cubes.contains_key(&p) && !self.held.contains(&p)
+                    self.cubes.contains_key(&p) && (!self.held.contains(&p) || self.early.contains_key(&p))
                 })
             });
             if !shown {
@@ -776,6 +946,11 @@ impl Terrain {
                 self.offsets.sort_by_key(|o| o.length_squared());
             }
         }
+        // chiacraft (G1): columns asked in groups (`ask_groups`).
+        let groups = ask_groups();
+        if groups > 1 {
+            group_columns(&mut self.offsets, IVec2::new(center.x, center.z), groups);
+        }
         let air = (1..=View::air_probe(radius))
             .take_while(|&d| {
                 self.cubes
@@ -795,6 +970,7 @@ impl Terrain {
         (self.view, self.lo, self.hi) = (view, lo, hi);
         self.cursor = 0;
         self.rest_cursor = 0;
+        self.bands_from = 0;
         self.moved = std::time::Instant::now();
         // What left the view goes (a cube more around it, against flicker at the edge). A step
         // sideways only loses columns on the side left behind: a look at the columns that were
@@ -820,7 +996,9 @@ impl Terrain {
             self.cubes.remove(&p);
             self.server.remove(&p);
             self.conn.remove(&p);
-            if !self.held.remove(&p) {
+            // chiacraft (L2): a held cube handed over once lit is in the client world.
+            let early = self.early.remove(&p).is_some();
+            if !self.held.remove(&p) || early {
                 self.out.push(Out::Unload(p));
             }
         }
@@ -918,6 +1096,10 @@ impl Terrain {
 
     fn find_bands_inner(&mut self, center: IVec2) {
         use rayon::prelude::*;
+        if bands_ahead() {
+            self.find_bands_ahead(center);
+            return;
+        }
         if self
             .bands
             .contains_key(&(center + self.offsets[self.cursor]))
@@ -946,6 +1128,109 @@ impl Terrain {
         });
         self.bands
             .extend(found.into_iter().filter_map(|(col, b)| b.map(|b| (col, b))));
+    }
+
+    /// chiacraft (T2, `core:bands_ahead`): `find_bands_inner` without waiting on the pool. The
+    /// bands of the next `BANDS_AHEAD` columns (and those beside them) are worked out on the pool
+    /// once the scan is halfway through the ones before; the column at the scan takes its band
+    /// from there, waits only if its own job is still on the way, and is worked out here (with
+    /// those beside it) only if no job had it. The same `band_of` values, at most one job ahead
+    /// of the old window.
+    fn find_bands_ahead(&mut self, center: IVec2) {
+        let c: &'static Content = content();
+        let (def, seed) = (&c.dims[self.dim as usize], self.seed);
+        self.take_bands(false);
+        let col = center + self.offsets[self.cursor];
+        if !self.bands.contains_key(&col) && self.bands_flight.contains(&col) {
+            let t = std::time::Instant::now();
+            self.take_bands(true);
+            super::cube_times::BANDS_WAITED.fetch_add(1, Ordering::Relaxed);
+            super::cube_times::BANDS_WAIT_NS.fetch_add(t.elapsed().as_nanos() as u64, Ordering::Relaxed);
+        }
+        if !self.bands.contains_key(&col) {
+            let cols = self.band_cols(center, self.cursor, 1);
+            super::cube_times::BANDS_HERE.fetch_add(cols.len() as u64, Ordering::Relaxed);
+            let found: Vec<(IVec2, Option<(i32, i32)>)> = cols
+                .into_iter()
+                .map(|col| (col, band_known(def, seed, col)))
+                .collect();
+            self.add_bands(found);
+        }
+        self.bands_from = self.bands_from.max(self.cursor);
+        if self.bands_job.is_none() && self.bands_from < self.offsets.len() && self.bands_from <= self.cursor + BANDS_AHEAD / 2 {
+            let cols = self.band_cols(center, self.bands_from, BANDS_AHEAD);
+            self.bands_from += BANDS_AHEAD;
+            if cols.is_empty() {
+                return;
+            }
+            super::cube_times::BANDS_AHEAD_N.fetch_add(cols.len() as u64, Ordering::Relaxed);
+            self.bands_flight.extend(cols.iter().copied());
+            let (tx, rx) = crossbeam_channel::bounded(1);
+            self.bands_job = Some(rx);
+            pool().spawn(move || {
+                use rayon::prelude::*;
+                let found: Vec<(IVec2, Option<(i32, i32)>)> = cols
+                    .par_iter()
+                    .map(|&col| (col, crate::diag::pool_work(4, || band_known(def, seed, col))))
+                    .collect();
+                let _ = tx.send(found);
+            });
+        }
+    }
+
+    /// chiacraft (T2): the columns of `offsets[from..]` (the first `count`) and those beside them,
+    /// in view, without a band and not on the way.
+    fn band_cols(&self, center: IVec2, from: usize, count: usize) -> Vec<IVec2> {
+        let radius = self.view.radius;
+        let mut next: FxHashSet<IVec2> = FxHashSet::default();
+        for o in self.offsets[from.min(self.offsets.len())..]
+            .iter()
+            .take(count)
+        {
+            for dz in -1..=1 {
+                for dx in -1..=1 {
+                    let col = center + *o + IVec2::new(dx, dz);
+                    if (col - center).length_squared() <= radius * radius
+                        && !self.bands.contains_key(&col)
+                        && !self.bands_flight.contains(&col)
+                    {
+                        next.insert(col);
+                    }
+                }
+            }
+        }
+        next.into_iter().collect()
+    }
+
+    /// chiacraft (T2): the bands worked out ahead, if they came (`wait`: once they come).
+    fn take_bands(&mut self, wait: bool) {
+        let Some(rx) = &self.bands_job else { return };
+        let found = if wait {
+            rx.recv().ok()
+        } else {
+            match rx.try_recv() {
+                Ok(found) => Some(found),
+                Err(crossbeam_channel::TryRecvError::Empty) => return,
+                Err(crossbeam_channel::TryRecvError::Disconnected) => None,
+            }
+        };
+        self.bands_job = None;
+        self.bands_flight.clear();
+        if let Some(found) = found {
+            self.add_bands(found);
+        }
+    }
+
+    /// chiacraft (T2): bands found, kept for the columns in view now (the view may have moved
+    /// while they were worked out).
+    fn add_bands(&mut self, found: Bands) {
+        let (center, radius) = (IVec2::new(self.view.center.x, self.view.center.z), self.view.radius);
+        self.bands.extend(
+            found
+                .into_iter()
+                .filter(|(col, _)| (*col - center).length_squared() <= radius * radius)
+                .filter_map(|(col, b)| b.map(|b| (col, b))),
+        );
     }
 
     /// Asks for the missing cubes of a column between two heights, from the top down, up to a
@@ -1048,7 +1333,11 @@ impl Terrain {
         super::cube_times::stamp_all(on_gpu.iter().chain(&on_cpu).copied(), super::cube_times::Stage::Asked);
         if let (Some(gpu), Some(custom), Some(&first)) = (gpu, self.gpu_custom.clone(), on_gpu.first()) {
             let (tx, edits) = (tx.clone(), edits.clone());
+            let land = self.gpu_land;
             let send = move |heights: Arc<Vec<i32>>| {
+                // chiacraft (gpu-land): the GPU landform's tables for this cube column.
+                let land =
+                    land.map_or_else(|| Arc::new(Vec::new()), |fi| super::terrain_gpu::land_tables(c, dim, seed, first.x, first.z, fi));
                 super::cube_times::stamp_all(on_gpu.iter().copied(), super::cube_times::Stage::Custom);
                 for pos in on_gpu {
                     let _ = gpu.send(super::terrain_gpu::Job {
@@ -1057,20 +1346,27 @@ impl Terrain {
                         seed,
                         pos,
                         custom: heights.clone(),
+                        land: land.clone(),
                         edits: edits.clone(),
                         done: tx.clone(),
                     });
                 }
             };
-            if custom.is_empty() {
+            if custom.is_empty() && land.is_none() {
                 send(Arc::new(Vec::new()));
             } else {
-                // Mods' features run their code: on a worker, not here.
-                crate::client_terrain().spawn(move || {
-                    super::cube_times::busy(super::cube_times::FINISH, || {
-                        send(super::terrain_gpu::custom_heights(c, dim, seed, first.x, first.z, &custom))
+                // Mods' features run their code: on a worker, not here. chiacraft (near cubes C):
+                // counted apart from finishing (`cube_times::CUSTOM`); with `core:custom_first`, run
+                // before any cube waiting to be finished (`terrain_gpu::spawn_custom`).
+                super::terrain_gpu::spawn_custom(Box::new(move || {
+                    super::cube_times::busy(super::cube_times::CUSTOM, || {
+                        send(if custom.is_empty() {
+                            Arc::new(Vec::new())
+                        } else {
+                            super::terrain_gpu::custom_heights(c, dim, seed, first.x, first.z, &custom)
+                        })
                     })
-                });
+                }));
             }
         }
         for pos in on_cpu {
@@ -1140,6 +1436,12 @@ impl Terrain {
                     }
                     if !cells.is_empty() && !self.held.contains(&pos) {
                         self.out.push(Out::Swap(pos, cells));
+                    } else if !cells.is_empty()
+                        && let Some(&(_, around)) = self.early.get(&pos)
+                    {
+                        // chiacraft (L2): handed over once lit: sent again whole, not as cells, so
+                        // the client shares this copy again and a change to it shows (`hand_early`).
+                        self.hand_early(pos, around);
                     }
                 }
             }
@@ -1148,6 +1450,8 @@ impl Terrain {
                 if self.waiting.contains_key(&pos) || self.cubes.remove(&pos).is_some() {
                     self.held.remove(&pos);
                     self.held_since.remove(&pos);
+                    // chiacraft (L2): the client keeps the copy it has until this one is handed over.
+                    self.early.remove(&pos);
                     self.waiting.insert(pos, (cube, lit));
                 }
             }
@@ -1209,11 +1513,24 @@ impl Terrain {
         let cubes = &self.cubes;
         let mut t = std::time::Instant::now();
         let n = runs.len();
-        let lit: Vec<Vec<(IVec3, Cube)>> = pool().install(|| {
-            runs.into_par_iter()
-                .map(|(run, hi)| crate::diag::pool_work(0, || light_run(c, def, cubes, hi, run)))
-                .collect()
-        });
+        let lit: Vec<Vec<(IVec3, Cube)>> = if terrain_helps() {
+            // chiacraft (T1): this thread lights runs too; each run is lit against the same map
+            // and the results are joined in the runs' order, as before.
+            let runs: Vec<std::sync::Mutex<Option<_>>> = runs
+                .into_iter()
+                .map(|r| std::sync::Mutex::new(Some(r)))
+                .collect();
+            helped(n, 1, |k| {
+                let (run, hi) = runs[k.start].lock().unwrap().take().unwrap();
+                crate::diag::pool_work(0, || light_run(c, def, cubes, hi, run))
+            })
+        } else {
+            pool().install(|| {
+                runs.into_par_iter()
+                    .map(|(run, hi)| crate::diag::pool_work(0, || light_run(c, def, cubes, hi, run)))
+                    .collect()
+            })
+        };
         crate::diag::pool_call(0, n, t);
         crate::diag::terrain_part(2, &mut t);
         let mut new = Vec::new();
@@ -1233,6 +1550,15 @@ impl Terrain {
                 crate::diag::pool_work(1, || crate::world::light::outward(&read, c, def.sky_light, p, &mut out));
             }
             out
+        } else if terrain_helps() {
+            helped(new.len(), helped_per(new.len()), |k| {
+                let mut out = Vec::new();
+                for &p in &new[k] {
+                    crate::diag::pool_work(1, || crate::world::light::outward(&read, c, def.sky_light, p, &mut out));
+                }
+                out
+            })
+            .concat()
         } else {
             pool().install(|| {
                 new.par_iter()
@@ -1268,6 +1594,8 @@ impl Terrain {
         };
         let around: Vec<IVec3> = if new.len() < POOL_MIN {
             new.iter().flat_map(|&p| near(p)).collect()
+        } else if terrain_helps() {
+            helped(new.len(), helped_per(new.len()), |k| new[k].iter().flat_map(|&p| near(p)).collect::<Vec<_>>()).concat()
         } else {
             pool().install(|| new.par_iter().flat_map_iter(|&p| near(p)).collect())
         };
@@ -1282,21 +1610,20 @@ impl Terrain {
         look.retain(|p| self.cubes.contains_key(p));
         crate::diag::terrain_part(12, &mut t);
         let this = &*self;
-        let ready_at = |p: IVec3| crate::diag::pool_work(3, || (p, this.readiness(p)));
-        let ready: Vec<(IVec3, Option<Around>)> = if look.len() < POOL_MIN {
+        let ready_at = |p: IVec3| crate::diag::pool_work(3, || (p, this.around_of(p, false)));
+        let ready: Vec<(IVec3, (Around, bool))> = if look.len() < POOL_MIN {
             look.iter().map(|&p| ready_at(p)).collect()
+        } else if terrain_helps() {
+            // The set's own order, as `par_iter` gives it (`helped` keeps it).
+            let look: Vec<IVec3> = look.iter().copied().collect();
+            helped(look.len(), helped_per(look.len()), |k| look[k].iter().map(|&p| ready_at(p)).collect::<Vec<_>>()).concat()
         } else {
             pool().install(|| look.par_iter().map(|&p| ready_at(p)).collect())
         };
         crate::diag::pool_call(3, look.len(), t);
         crate::diag::terrain_part(4, &mut t);
         for (p, r) in ready {
-            match r {
-                Some(around) => self.hand_over(p, around),
-                None => {
-                    self.held.insert(p);
-                }
-            }
+            self.place(p, r);
         }
         crate::diag::terrain_part(13, &mut t);
     }
@@ -1353,24 +1680,37 @@ impl Terrain {
         if !self.cubes.contains_key(&pos) {
             return;
         }
-        match self.readiness(pos) {
-            Some(around) => self.hand_over(pos, around),
-            None => {
-                self.held.insert(pos);
-            }
+        let r = self.around_of(pos, false);
+        self.place(pos, r);
+    }
+
+    /// A cube looked at: handed over if it waits for nothing (`around_of`), else held, and with
+    /// `core:hand_over_lit` handed over as it is all the same (`hand_early`).
+    fn place(&mut self, pos: IVec3, (around, waits): (Around, bool)) {
+        if !waits {
+            self.hand_over(pos, around);
+            return;
+        }
+        self.held.insert(pos);
+        if hand_over_lit() != 0 {
+            self.hand_early(pos, around);
         }
     }
 
-    /// The cubes around `pos` not to wait for, or `None` while one in view is still to come and
-    /// it was not handed over yet.
-    fn readiness(&self, pos: IVec3) -> Option<Around> {
-        self.readiness_by(pos, false)
+    /// The cubes around `pos` not to wait for, or `None` while it waits (`around_of`); `early`, a
+    /// cube in view still to come is taken as sky for now (`release_held`).
+    fn readiness_by(&self, pos: IVec3, early: bool) -> Option<Around> {
+        let (around, waits) = self.around_of(pos, early);
+        (!waits).then_some(around)
     }
 
-    /// `readiness`; `early`, a cube in view still to come is taken as sky for now (`release_held`).
-    fn readiness_by(&self, pos: IVec3, early: bool) -> Option<Around> {
+    /// The cubes around `pos` not to wait for, and whether it waits: one in view is still to come
+    /// and it was not handed over yet (`early`: none waited for, taken as sky). Those it waits for
+    /// are in neither mask: the client waits for them to come.
+    fn around_of(&self, pos: IVec3, early: bool) -> (Around, bool) {
         let def = &content().dims[self.dim as usize];
         let mut around = Around::default();
+        let mut waits = false;
         for i in 0..27u32 {
             let n = pos + crate::world::cube::around(i as i32);
             if i == 13 || n.y < def.min_cube_y || n.y > def.max_cube_y || self.cubes.contains_key(&n) {
@@ -1393,21 +1733,72 @@ impl Terrain {
                 if early {
                     around.sky |= 1 << i;
                 } else if self.held.contains(&pos) {
-                    return None;
+                    waits = true;
                 }
             } else {
                 around.hidden |= 1 << i;
             }
         }
-        Some(around)
+        (around, waits)
     }
 
     fn hand_over(&mut self, pos: IVec3, mut around: Around) {
         self.held.remove(&pos);
-        super::cube_times::stamp(pos, super::cube_times::Stage::Handed);
         around.from_server = self.server.contains(&pos);
+        // chiacraft (L2): handed over once lit, and the client has it as it is now.
+        if let Some(sent) = self.early.remove(&pos) {
+            if sent == (Arc::as_ptr(&self.cubes[&pos]) as usize, around) {
+                EARLY_KEPT.fetch_add(1, Ordering::Relaxed);
+                return;
+            }
+        } else {
+            super::cube_times::stamp(pos, super::cube_times::Stage::Handed);
+        }
         self.out
             .push(Out::Cube { pos, cube: self.cubes[&pos].clone(), around });
+    }
+
+    /// chiacraft (mesh wait L2): a held cube to the client world as it is, `around` telling it not
+    /// to wait for what will not come; those still to come it waits for itself. Again only when
+    /// its copy here changed (light that came, phase B cells) or `around` did.
+    fn hand_early(&mut self, pos: IVec3, mut around: Around) {
+        around.from_server = self.server.contains(&pos);
+        let now = (Arc::as_ptr(&self.cubes[&pos]) as usize, around);
+        // L2b: sent once; what the client has stays recorded, so settling sends it again.
+        if hand_over_lit() == 2 && self.early.contains_key(&pos) {
+            return;
+        }
+        match self.early.insert(pos, now) {
+            Some(sent) if sent == now => return,
+            Some(_) => EARLY_AGAIN.fetch_add(1, Ordering::Relaxed),
+            None => {
+                super::cube_times::stamp(pos, super::cube_times::Stage::Handed);
+                EARLY_SENT.fetch_add(1, Ordering::Relaxed)
+            }
+        };
+        self.out
+            .push(Out::Cube { pos, cube: self.cubes[&pos].clone(), around });
+    }
+
+    /// chiacraft (L2, `core:near_check`): every cube the client world should have, as here.
+    fn send_check(&mut self) {
+        let early = &self.early;
+        let held = &self.held;
+        let all: Vec<(IVec3, Arc<Cube>)> = self
+            .cubes
+            .iter()
+            .filter(|(p, _)| !held.contains(*p) || early.contains_key(*p))
+            .map(|(p, c)| (*p, c.clone()))
+            .collect();
+        log::info!(
+            target: "load",
+            "near check {}: {} cubes here for the client ({} held, {} of them handed over once lit)",
+            self.near_check,
+            all.len(),
+            held.len(),
+            early.len()
+        );
+        self.out.push(Out::Check(all));
     }
 
     /// chiacraft (lod-ab N2, 11-29): hands over cubes held longer than `core:cube_hold_ms` for a

@@ -1,0 +1,77 @@
+# settings-menu round 2 (12-02): the Graphics screens in the menus' window (3x title, 2x rows, Done), the
+# two-row header, one X on base's screens, base named chiacraft in Mod Settings. GUI scale 2, then ru at 2,
+# then en at 4 (the window's 1x text). Look for: the same frame on every tab, no text past it, one X.
+loaded
+wait 2
+chat /developer_menu on
+wait 0.5
+screen core:settings
+wait 1
+shot s2_01_settings.png
+screen core:video
+wait 1
+shot s2_02_display.png
+screen base:video
+wait 1
+shot s2_03_graphics.png
+cursor 0.5 0.6
+scroll -10
+wait 0.5
+shot s2_04_graphics_mid.png
+scroll -30
+wait 0.5
+shot s2_05_graphics_end.png
+# mc-look's row (top, under Look) on: the rows it turns off say so in their cost cells.
+set_config core:mc_look 1
+wait 2
+screen base:video
+wait 1
+shot s2_05b_graphics_mc_look.png
+set_config core:mc_look 0
+wait 2
+screen base:video
+wait 1
+tap_once base:video text:Fantasy
+wait 1
+shot s2_06_fantasy.png
+screen base:video_dlss
+wait 1
+shot s2_07_dlss.png
+screen base:video_developer
+wait 1
+shot s2_08_developer.png
+screen core:mod_settings
+wait 1
+shot s2_09_mod_settings.png
+screen base:stats
+wait 1
+shot s2_10_stats.png
+screen base:advancements
+wait 1
+shot s2_11_advancements.png
+key Escape
+wait 0.5
+set_config core:language ru_ru
+wait 1.5
+screen base:video
+wait 1
+shot s2_12_ru_graphics.png
+screen base:video_fantasy
+wait 1
+shot s2_13_ru_fantasy.png
+screen base:video_dlss
+wait 1
+shot s2_14_ru_dlss.png
+key Escape
+wait 0.5
+set_config core:language en_us
+wait 1
+set_config core:gui_scale 4
+wait 1.5
+screen base:video
+wait 1
+shot s2_15_graphics_scale4.png
+screen core:video
+wait 1
+shot s2_16_display_scale4.png
+quit

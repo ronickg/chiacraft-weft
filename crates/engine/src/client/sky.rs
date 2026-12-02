@@ -51,7 +51,8 @@ pub(super) fn turn_of(s: &SkyDef, d: &DimensionDef, time: f64) -> f64 {
     // Minecraft's, so like-for-like shots of an evening aren't skewed by our gibbous moon high in
     // the sky (Planner, 11-06).
     static MC_MOON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    let mc_moon = *MC_MOON.get_or_init(|| crate::app::api::launch_options().contains_key("mc-moon"));
+    // The Minecraft look (`app::api::mc_look`) puts it there too.
+    let mc_moon = *MC_MOON.get_or_init(|| crate::app::api::launch_options().contains_key("mc-moon")) || crate::app::api::mc_look();
     let moved = if s.orbit.is_infinite() || (mc_moon && s.orbit > 0.0) {
         d.day_turn(time)
     } else if s.orbit == 0.0 {
@@ -68,12 +69,13 @@ pub(super) fn frame_of(s: &SkyDef, turn: f64) -> Mat3 {
 }
 
 /// chiacraft: its path's lean, `app::api::sun_tilt` when a run sets one, none under the test flag
-/// `--mc-days` (`app::api::mc_days`).
+/// `--mc-days` (`app::api::mc_days`) or the Minecraft look (`app::api::mc_look`: vanilla's sun goes
+/// straight overhead).
 fn tilt_of(s: &SkyDef) -> f32 {
     if let Some(t) = crate::app::api::sun_tilt() {
         return t;
     }
-    if crate::app::api::mc_days() { 0.0 } else { s.tilt }
+    if crate::app::api::mc_days() || crate::app::api::mc_look() { 0.0 } else { s.tilt }
 }
 
 /// How far around the sunset of a body is at `height` (the sine of its elevation): how much it
@@ -783,7 +785,11 @@ impl Sky {
             let opacity = (s.opacity[0] + (s.opacity[1] - s.opacity[0]) * night)
                 * if matches!(s.kind, sky_kind::BODY | sky_kind::STARS) { 1.0 - environment.sky_cover } else { 1.0 }
                 * environment.sky_opacity
-                * weights.get(&s.name).copied().unwrap_or(1.0);
+                * weights.get(&s.name).copied().unwrap_or(1.0)
+                // chiacraft: the Minecraft look's stars as bright as vanilla 1.21.1's at midnight
+                // (its star brightness 0.5 is both their colour and their alpha in an additive blend
+                // in sRGB values: 0.25, about 64 of 255; ours drew 129, mc1202 r2's night shots).
+                * if s.kind == sky_kind::STARS && crate::app::api::mc_look() { 0.23 } else { 1.0 };
             if opacity <= 0.0 || (s.kind == sky_kind::CLOUDS && (environment.cloud_opacity <= 0.0 || environment.cloud_fog_end <= 0.0)) {
                 continue;
             }
@@ -796,7 +802,12 @@ impl Sky {
                         .get(name)
                         .map_or(0.0, |&id| crate::config::get(id))
                 };
-                let lifted = s.height as f64 + setting("core:cloud_height");
+                // chiacraft: the Minecraft look (`app::api::mc_look`) puts them where vanilla 1.21.1
+                // does, their underside at 192.33 (the overworld's cloud level, 192, plus 0.33); at
+                // Weft's 224.33 they stood 32 blocks higher, smaller and farther into the fog
+                // (mc1202 r2, the sunset coast).
+                let height = if crate::app::api::mc_look() { 192.33 } else { s.height as f64 };
+                let lifted = height + setting("core:cloud_height");
                 let low = (lifted - cam.pos.y) as f32;
                 let height = if weather.clouds.is_some() { CLOUD_HEIGHT } else { 4.0 };
                 if low >= environment.cloud_fog_end || low + height <= -environment.cloud_fog_end {
@@ -877,7 +888,8 @@ impl Sky {
                     // chiacraft, test only: `--mc-clouds` ends them as vanilla's do, a little past the
                     // view distance where its fog closes (Bliss's instance at 32 chunks: they stop
                     // about 600 blocks out and leave a clear pale band over the horizon; 11-06).
-                    let reach = if crate::app::api::launch_options().contains_key("mc-clouds") {
+                    // The Minecraft look (`app::api::mc_look`) ends them there too.
+                    let reach = if crate::app::api::launch_options().contains_key("mc-clouds") || crate::app::api::mc_look() {
                         setting("core:view_distance") * 16.0 * 1.2
                     } else {
                         (setting("core:view_distance") * 16.0)
@@ -894,7 +906,12 @@ impl Sky {
                         // here let the blue sky (clouds b-r +10..+23 against vanilla's neutral,
                         // Bliss's world) and the sun show through (Weft bug; Planner's stage 1
                         // review, MC import's s6 sheet, 11-06).
-                        0.96 + 0.04 * cover,
+                        // chiacraft: the Minecraft look (`app::api::mc_look`) takes vanilla's 0.8:
+                        // 1.21.1's fancy clouds draw their depth first, then colour only where a
+                        // face is nearest, so one face shows (mc1202 r3, rain: vanilla's underside
+                        // 106 110 117 = 0.8 of 111 grey over the 103 113 137 sky; 0.96 gave 110
+                        // 111 112, the sky hidden).
+                        if crate::app::api::mc_look() { 0.8 } else { 0.96 + 0.04 * cover },
                         [size as f32, height, low, reach as f32],
                     )
                 } else {
@@ -975,6 +992,7 @@ impl Sky {
             .position(|&(_, at)| self.list[at as usize].ids[1] == kind::BODY)
             .map_or(draws.len(), |p| p + 1);
         let glowing: Vec<(Vec3, Vec3, f32, f32)> = glows(dim, d, time, weights).collect();
+        let first_glow = self.list.len() as u32;
         for (n, (flat, color, strength, along)) in glowing.into_iter().enumerate() {
             let at = self.list.len() as u32;
             self.list.push(GpuSky {
@@ -989,6 +1007,15 @@ impl Sky {
                 cloud_sun: [0.0; 4],
             });
             draws.insert(first_body + n, (3, at));
+        }
+        // chiacraft: each body knows the sunsets' entries (`extra.yz`), so the Minecraft look can
+        // add it to the sky behind as vanilla does, in sRGB values (`sky.wgsl` `fs`).
+        let glow_count = self.list.len() as u32 - first_glow;
+        for s in &mut self.list[..first_glow as usize] {
+            if s.ids[1] == kind::BODY {
+                s.extra[1] = first_glow as f32 + 1.0;
+                s.extra[2] = glow_count as f32;
+            }
         }
 
         let bolt_from = self.list.len() as u32;

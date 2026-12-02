@@ -432,7 +432,11 @@ fn cloud_volume(s: Sky, dir: vec3<f32>, near: f32, far: f32, view: Scene) -> Clo
 fn trace_cloud(s: Sky, dir: vec3<f32>, limit: f32, view: Scene) -> CloudHit {
     let size = s.extra.x;
     let low = s.extra.z;
-    let reach = view.environment.z;
+    // chiacraft: the Minecraft look with vanilla's terrain fog (`Scene.behind.w` bits 8 and 1) draws
+    // the clouds as vanilla 1.21.1 does: as far as its cloud mesh goes (`s.extra.w`, a little past the
+    // view) and fogged as the terrain is, below.
+    let vanilla = (u32(view.behind.w) & 9u) == 9u;
+    let reach = select(view.environment.z, s.extra.w, vanilla);
     let high = low + s.extra.y;
     var near = 0.0;
     var far = min(reach, limit);
@@ -495,6 +499,19 @@ fn trace_cloud(s: Sky, dir: vec3<f32>, limit: f32, view: Scene) -> CloudHit {
     // as they were, the 0.7 underside read about 0.85 and the clouds stood brighter than vanilla's,
     // luma 212-218 against 190-197 in Bliss's world; Shader, 11-06).
     shade = pow(shade, 2.2);
+    if vanilla {
+        // Vanilla's terrain fog on the clouds (`FOG_TERRAIN` at the render distance; `fog.glsl`'s
+        // cylinder and smoothstep, mixed in the screen's sRGB values): its far clouds go to the fog's
+        // colour but keep their alpha, the pale band over the horizon. Faded out by distance instead,
+        // ours ran to the horizon as hard thin slats (mc1202 r1: cherry, snow, the ice cave).
+        let at = dir * t;
+        let d = max(length(at.xz), abs(at.y));
+        let f = select(smoothstep(view.params.x, view.params.y, d), 1.0, d >= view.params.y);
+        let gamma = vec3(1.0 / 2.2);
+        let lit = pow(max(s.color.rgb * shade, vec3(0.0)), gamma);
+        let color = pow(mix(lit, pow(max(view.fog_color.rgb, vec3(0.0)), gamma), f), vec3(2.2));
+        return CloudHit(vec4(color, s.color.a), t, t);
+    }
     let fog = fog_amount(t, view.environment.y, reach);
     let haze = max(smoothstep(0.0, 1.0, fog), rain_mist_amount(t, view));
     let color = mix(s.color.rgb * shade, view.fog_color.rgb, haze);

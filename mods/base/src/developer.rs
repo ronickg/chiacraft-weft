@@ -95,18 +95,20 @@ pub static KNOBS: [(&Config<f32>, &str, f32, f32); 59] = {
 };
 
 /// Each knob on a line: its setting's name, a slider over its range, its value.
-pub fn knob_rows(ui: &mut Ui) {
-    ui.text_styled(S::default().class("dim").max_w(320.0), "video.base.developer.knobs", &[]);
+pub fn knob_rows(ui: &mut Ui, t: f32) {
+    crate::settings_ui::note(ui, t, "video.base.developer.knobs");
+    let name_w = crate::settings_ui::NAME_W * t;
+    let slider_w = (crate::settings_ui::VALUE_W + 20.0) * t;
     for &(knob, name, min, max) in KNOBS.iter() {
-        ui.row(S::row().gap(3.0).center(), move |ui| {
-            ui.text_styled(S::default().w(110.0).no_wrap(), "video.base.developer.knob", &[Arg::Text(name)]);
+        ui.row(S::row().gap(2.0 * t), move |ui| {
+            ui.text_styled(S::default().w(name_w).scale(t), "video.base.developer.knob", &[Arg::Text(name)]);
             ui.slider(
-                S::default().w(140.0).h(10.0),
+                S::default().w(slider_w).h(6.0 * t),
                 move |_| ((knob.get() - min) / (max - min)).clamp(0.0, 1.0),
                 move |_, v| knob.set(min + v.clamp(0.0, 1.0) * (max - min)),
             );
-            ui.text_bind_styled(S::default().w(40.0).no_wrap(), move |_, t| {
-                t.set("video.base.developer.value", &[Arg::Text(&format!("{:.2}", knob.get()))]);
+            ui.text_bind_styled(S::default().w(crate::settings_ui::cost_w(t)).scale(t).no_wrap(), move |_, out| {
+                out.set("video.base.developer.value", &[Arg::Text(&format!("{:.2}", knob.get()))]);
             });
         });
     }

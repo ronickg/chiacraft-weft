@@ -196,6 +196,64 @@ pub struct Feature {
     pub custom: Option<(ModId, Callback)>,
     /// chiacraft (far-g4a): the same heights for many points in one call (`abi::FeatureBatchArgs`).
     pub custom_batch: Option<(ModId, Callback)>,
+    /// chiacraft (gpu-land): its twin on the GPU (`abi::GpuLandform`), with `core:gpu_land` run
+    /// there instead of `custom`, and the callback giving the tables it reads for an area.
+    pub gpu: Option<GpuLand>,
+}
+
+/// chiacraft (gpu-land): a CPU landform's WGSL twin (`comp::terrain::GPU_HEIGHT`).
+#[derive(Clone)]
+pub struct GpuLand {
+    pub source: std::sync::Arc<str>,
+    pub entry: String,
+    pub tables: (ModId, Callback),
+}
+
+impl GpuLand {
+    /// The words its WGSL reads for the points (`x0..=x1`, `z0..=z1`, blocks) of one job.
+    pub fn tables(&self, f: &Fields, [x0, z0, x1, z1]: [i32; 4]) -> Vec<i32> {
+        self.ask(f, [x0, z0, x1, z1], &[], &[])
+    }
+
+    /// chiacraft (gpu-land tiles): the words for groups of points (`points` x, z pairs, blocks;
+    /// group `g` up to pair `ends[g]`): a word per group holding where its table starts (from
+    /// the first word), then the tables (`abi::GpuTablesArgs`).
+    pub fn tables_groups(&self, f: &Fields, points: &[i32], ends: &[u32]) -> Vec<i32> {
+        self.ask(f, [0; 4], points, ends)
+    }
+
+    fn ask(&self, f: &Fields, [x0, z0, x1, z1]: [i32; 4], points: &[i32], ends: &[u32]) -> Vec<i32> {
+        // A tile's tables run to tens of thousands of words: room for the largest of its kind
+        // asked so far, so the mod's work is rarely done twice.
+        use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
+        static ROOM: [AtomicUsize; 2] = [AtomicUsize::new(1024), AtomicUsize::new(1024)];
+        let room = &ROOM[usize::from(!ends.is_empty())];
+        let mut out = vec![0i32; room.load(Relaxed)];
+        loop {
+            let mut args = abi::GpuTablesArgs {
+                seed: f.seed,
+                continent_scale: f.continent_scale,
+                x0,
+                z0,
+                x1,
+                z1,
+                cap: out.len() as u32,
+                len: 0,
+                out: out.as_mut_ptr(),
+                groups: ends.len() as u32,
+                points: if ends.is_empty() { std::ptr::null() } else { points.as_ptr() },
+                ends: if ends.is_empty() { std::ptr::null() } else { ends.as_ptr() },
+            };
+            crate::host::invoke(self.tables.0, self.tables.1, &mut args);
+            let n = args.len as usize;
+            if n <= out.len() {
+                out.truncate(n);
+                return out;
+            }
+            room.fetch_max(n.next_power_of_two(), Relaxed);
+            out = vec![0; n];
+        }
+    }
 }
 
 impl Feature {
@@ -346,7 +404,61 @@ pub struct Terrain {
     /// measure depth from this smoothed surface, so steep slopes do not leave single-column
     /// pillars.
     corners: ColumnCache<[i32; 25]>,
+    /// chiacraft (unpack order U2, `core:column_memo`): single columns worked out (`column`), kept
+    /// per cube column (`memo_word`; 0 not yet), so a column asked again is not worked out again:
+    /// the starts of a cube column look into the columns round its sites (a site's slope, a wall
+    /// near it) and the sites of the cube columns next to it ask many of the same.
+    memo: ColumnCache<[std::sync::atomic::AtomicU64; 256]>,
 }
+
+/// chiacraft (U2): `core:column_memo`, off by default.
+fn column_memo() -> bool {
+    static ID: std::sync::OnceLock<Option<u32>> = std::sync::OnceLock::new();
+    ID.get_or_init(|| crate::config::by_name("core:column_memo"))
+        .is_some_and(|id| crate::config::get(id) != 0.0)
+}
+
+/// A column as the memo keeps it (never 0), if its biome fits.
+fn memo_word(c: TerrainColumn) -> Option<u64> {
+    (c.biome < 1 << 31).then(|| 1 << 63 | (c.biome as u64) << 32 | c.height as u32 as u64)
+}
+
+fn memo_column(w: u64) -> Option<TerrainColumn> {
+    (w != 0).then(|| TerrainColumn { height: w as u32 as i32, biome: ((w >> 32) & 0x7FFF_FFFF) as u32 })
+}
+
+/// chiacraft (near cubes X4): words per CPU-made feature in a cube job (`terrain_gpu::custom_heights`).
+const CUSTOM_WORDS: usize = crate::gpu_layout::terrain::words::CUSTOM as usize;
+
+thread_local! {
+    /// chiacraft (near cubes X4): while a `warm` runs on this thread with `core:site_customs` on,
+    /// the dimension's cube jobs' CPU-made heights (`DimensionDef::custom_cache`): a column worked
+    /// out takes them there instead of running mods' code again (`column_worked_out`).
+    static JOB_CUSTOMS: std::cell::Cell<*const ColumnCache<Vec<i32>>> = const { std::cell::Cell::new(std::ptr::null()) };
+}
+
+/// Sets `JOB_CUSTOMS` to `cache` until dropped.
+pub struct JobCustoms(std::marker::PhantomData<*const ()>);
+impl JobCustoms {
+    pub fn new(cache: &ColumnCache<Vec<i32>>) -> JobCustoms {
+        JOB_CUSTOMS.with(|g| g.set(cache));
+        JobCustoms(std::marker::PhantomData)
+    }
+}
+impl Drop for JobCustoms {
+    fn drop(&mut self) {
+        JOB_CUSTOMS.with(|g| g.set(std::ptr::null()));
+    }
+}
+
+/// `core:terrain_check`: columns from the jobs' custom heights compared with the CPU's.
+pub(crate) fn check_on() -> bool {
+    static ID: std::sync::OnceLock<Option<u32>> = std::sync::OnceLock::new();
+    ID.get_or_init(|| crate::config::by_name("core:terrain_check"))
+        .is_some_and(|id| crate::config::get(id) != 0.0)
+}
+static CUSTOMS_CHECKED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static CUSTOMS_DIFFER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 /// chiacraft: a clone (a content switch keeps a dimension's definition) is the same terrain with
 /// empty caches: what they held is computed again on demand.
@@ -537,8 +649,14 @@ pub fn build(dimension: &str, e: &Entry, names: &Names, errors: &mut Vec<String>
         let custom = e.callback(&format!("{}{}", t::CPU_HEIGHT, f.name));
         let height = if custom.is_some() { Ok(Expr::default()) } else { height };
         let custom_batch = e.callback(&format!("{}{}", t::CPU_HEIGHT_BATCH, f.name));
+        // chiacraft (gpu-land): a CPU landform's GPU twin, with its tables.
+        let gpu = custom.and_then(|_| {
+            let src = e.get::<abi::GpuLandform>(&format!("{}{}", t::GPU_HEIGHT, f.name))?;
+            let tables = e.callback(&format!("{}{}", t::GPU_TABLES, f.name))?;
+            Some(GpuLand { source: src.source.into(), entry: src.entry, tables })
+        });
         match (height, mask) {
-            (Ok(height), Ok(mask)) => features.push(Feature { name: f.name.clone(), height, mask, custom, custom_batch }),
+            (Ok(height), Ok(mask)) => features.push(Feature { name: f.name.clone(), height, mask, custom, custom_batch, gpu }),
             (h, m) => errors.extend(
                 h.err()
                     .map(|e| format!("{what}: height {e}"))
@@ -632,6 +750,26 @@ pub fn build(dimension: &str, e: &Entry, names: &Names, errors: &mut Vec<String>
 
 thread_local! {
     static ONE_COLUMN: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// chiacraft (unpack order U3): inside a `features::warm` with `core:warm_single_columns`.
+    static WARM_SINGLE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// chiacraft (unpack order U3, `core:warm_single_columns`): runs `f` (a cube column's starts worked
+/// out) with a column `Terrain::column` has to work out worked out alone, not its whole cube column:
+/// a tree's plan looking at the slope or a wall by its site (`land::site_on_rock`,
+/// `site_under_wall`) asked one or a few columns of the cube column next to it, which the GPU had
+/// not handed over yet, and paid for all 256 (some 5 ms; nc52: 1.5-2k of them per 5 s at Ultra 20x,
+/// 9-10 s of the warm pool's 14). The same `compute` per column; `surface_block` is untouched (its
+/// own `one_column` leaves the cave test out). Put back on the way out, a panic included.
+pub fn warm_single<R>(f: impl FnOnce() -> R) -> R {
+    struct Restore(bool);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            WARM_SINGLE.set(self.0);
+        }
+    }
+    let _restore = Restore(WARM_SINGLE.replace(true));
+    f()
 }
 
 /// chiacraft: runs `f` with this thread's `Terrain::surface_block` working out only the column
@@ -673,6 +811,7 @@ impl Terrain {
             continent_scale: weft_noise::fixed::CONTINENT_SCALE,
             cache: ColumnCache::new(32768),
             given: ColumnCache::new(32768),
+            memo: ColumnCache::new(8192),
             corners: ColumnCache::new(32768),
         }
     }
@@ -698,18 +837,33 @@ impl Terrain {
 
     /// Height, biome and rule of column (`x`, `z`).
     fn compute(&self, seed: u64, x: i32, z: i32) -> (TerrainColumn, u32) {
+        self.compute_with(seed, x, z, None)
+    }
+
+    /// `compute`, chiacraft (near cubes X4): with `customs`, the CPU-made features' heights taken
+    /// from a cube column's job words (`terrain_gpu::custom_heights`: per such feature in order,
+    /// `CUSTOM` words, the column's at `ci`) instead of running their code again.
+    fn compute_with(&self, seed: u64, x: i32, z: i32, customs: Option<(&[i32], usize)>) -> (TerrainColumn, u32) {
         let (fx, fz) = (x * 16, z * 16);
         let v = self.field_values(seed, fx, fz);
         let f = self.fields(seed);
         let mut h = self.base;
         // chiacraft (12-01, debug): inside a counted `warm`, the CPU-made features' time apart.
         let counting = crate::features::warm_stats::COUNTING.with(|k| k.get());
+        let mut k = 0usize;
         for feat in &self.features {
+            let slot = k;
+            k += feat.custom.is_some() as usize;
             let w = feat
                 .mask
                 .as_ref()
                 .map_or(ONE, |m| m.eval(&v, seed, fx, fz).min(ONE));
             if w > 0 {
+                if let (Some((words, ci)), Some(_)) = (customs, feat.custom) {
+                    let fh = words[slot * CUSTOM_WORDS + ci];
+                    h = h.wrapping_add((w * fh.clamp(-HEIGHT_LIMIT, HEIGHT_LIMIT)) >> 12);
+                    continue;
+                }
                 let t = (counting && feat.custom.is_some()).then(std::time::Instant::now);
                 let fh = feat.height_with(&v, &f, fx, fz);
                 if let Some(t) = t {
@@ -720,12 +874,30 @@ impl Terrain {
             }
         }
         let height = h >> 4;
-        let rule = self
-            .rules
+        let rule = self.rule_for(&v, height);
+        (TerrainColumn { height, biome: self.rules.get(rule).map_or(0, |r| r.biome) }, rule as u32)
+    }
+
+    /// The rule of a column `height` high with field values `v` (`compute`'s choice).
+    fn rule_for(&self, v: &[i32; limit::FIELDS as usize], height: i32) -> usize {
+        self.rules
             .iter()
             .position(|b| height >= b.height.0 && height <= b.height.1 && b.ranges.iter().all(|&(f, lo, hi)| v[f] >= lo && v[f] < hi))
-            .unwrap_or(self.rules.len().saturating_sub(1));
-        (TerrainColumn { height, biome: self.rules.get(rule).map_or(0, |r| r.biome) }, rule as u32)
+            .unwrap_or(self.rules.len().saturating_sub(1))
+    }
+
+    /// chiacraft (near cubes B, `core:site_surface`): the block at the top of column (`x`, `z`),
+    /// `h` high (`column`'s height), as `read` gives it, without its whole cube column: the rule
+    /// from the cache when the cube column is there, else from the field values alone (`compute`
+    /// without the features, whose only part in the rule is the height). And where it came from: 0
+    /// the cache, 1 the field values.
+    pub fn site_surface(&self, seed: u64, x: i32, z: i32, h: i32) -> (u32, usize) {
+        let i = (z.rem_euclid(16) * 16 + x.rem_euclid(16)) as usize;
+        let (rule, from) = match self.cache.peek(seed, x.div_euclid(16), z.div_euclid(16)) {
+            Some(c) => (c.rules[i], 0),
+            None => (self.rule_for(&self.field_values(seed, x * 16, z * 16), h) as u32, 1),
+        };
+        (self.state(seed, h, h, rule, self.carved_with(seed, x, h, z, h)), from)
     }
 
     /// Column (`x`, `z`) from the cache when its cube column is there, computed otherwise (a
@@ -747,26 +919,143 @@ impl Terrain {
             }
             return c.cols[i];
         }
+        let memo = column_memo().then(|| {
+            self.memo
+                .get(seed, x >> 4, z >> 4, || std::array::from_fn(|_| Default::default()))
+        });
+        if let Some(c) = memo
+            .as_ref()
+            .and_then(|m| memo_column(m[i].load(std::sync::atomic::Ordering::Relaxed)))
+        {
+            if counting {
+                crate::features::warm_stats::MEMO_HITS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            }
+            return c;
+        }
         let t = counting.then(std::time::Instant::now);
-        let col = self.column_worked_out(seed, x, z, i);
+        let (col, from) = self.column_worked_out(seed, x, z, i);
         if let Some(t) = t {
-            crate::features::warm_stats::column_from(2, Some(t));
+            if from == 2 {
+                crate::features::warm_stats::worked(x, z, t.elapsed().as_nanos() as u64);
+            }
+            crate::features::warm_stats::column_from(from, Some(t));
+        }
+        if let (Some(m), Some(w)) = (memo, memo_word(col)) {
+            m[i].store(w, std::sync::atomic::Ordering::Relaxed);
         }
         col
     }
 
-    /// Column (`x`, `z`), not in a cache.
-    fn column_worked_out(&self, seed: u64, x: i32, z: i32, i: usize) -> TerrainColumn {
+    /// chiacraft (terrain thread T2, `core:load_times`): where `column` takes (`x`, `z`) from: 0 the
+    /// GPU's columns, 1 the cache, 3 the cube jobs' CPU-made heights (in a `JobCustoms`), 2 worked
+    /// out with mods' code (`warm_stats::COLUMN_FROM`'s numbers).
+    pub fn column_source(&self, seed: u64, x: i32, z: i32) -> usize {
+        let (cx, cz) = (x >> 4, z >> 4);
+        if self.given.peek(seed, cx, cz).is_some() {
+            0
+        } else if self.cache.peek(seed, cx, cz).is_some() {
+            1
+        } else if self.job_words(seed, cx, cz).is_some() {
+            3
+        } else {
+            2
+        }
+    }
+
+    /// Column (`x`, `z`), not in a cache, and how it was worked out (`warm_stats::COLUMN_FROM`: 2
+    /// with mods' code, 3 with the cube jobs' CPU-made heights).
+    fn column_worked_out(&self, seed: u64, x: i32, z: i32, i: usize) -> (TerrainColumn, usize) {
+        // chiacraft (near cubes X4, `core:site_customs`): in a `warm`, a column whose cube column
+        // the GPU was asked for takes the CPU-made features' heights its job carries.
+        if let Some(words) = self.job_words(seed, x >> 4, z >> 4) {
+            let (col, jobs) = self.compute_from_jobs(seed, x, z, &words, i);
+            return (col.0, if jobs { 3 } else { 2 });
+        }
         // chiacraft: a feature generating a cube asks the columns round it, many times each
         // (base's decorations: its four neighbours per surface column, a cave mouth's ring);
         // a cube the GPU made never filled the cache, so each ask worked a column out again
         // (lod-ab, 11-27: most of 480 s on workers loading fly_load's view). There the whole
         // cube column is worked out once and kept. The same `compute` per column.
-        if crate::generation::generating() && !ONE_COLUMN.get() {
+        let col = if crate::generation::generating() && !ONE_COLUMN.get() && !WARM_SINGLE.get() {
             self.columns(seed, x >> 4, z >> 4).cols[i]
         } else {
             self.compute(seed, x, z).0
+        };
+        (col, 2)
+    }
+
+    /// chiacraft (near cubes X4): inside a `warm` with `core:site_customs` on (`JobCustoms`), the
+    /// CPU-made features' heights of cube column (`cx`, `cz`) its GPU job carries, if it had one.
+    fn job_words(&self, seed: u64, cx: i32, cz: i32) -> Option<Arc<Vec<i32>>> {
+        let given = JOB_CUSTOMS.with(|g| g.get());
+        if given.is_null() {
+            return None;
         }
+        // Safety: set by `JobCustoms` for the length of a `warm`, which borrows the cache.
+        let cache = unsafe { &*given };
+        cache
+            .peek(seed, cx, cz)
+            .filter(|w| !w.is_empty() && w.len() == self.custom_count() * CUSTOM_WORDS)
+    }
+
+    /// chiacraft (near cubes X4): column (`x`, `z`) with the CPU-made features' heights from its
+    /// cube job's `words` (the column's at `ci`), and whether they were used. With
+    /// `core:terrain_check` on it is also worked out the old way; a difference is logged and the
+    /// old way's column kept, so it can never change the world.
+    fn compute_from_jobs(&self, seed: u64, x: i32, z: i32, words: &[i32], ci: usize) -> ((TerrainColumn, u32), bool) {
+        let col = self.compute_with(seed, x, z, Some((words, ci)));
+        if check_on() {
+            let plain = self.compute(seed, x, z);
+            if plain != col {
+                let n = CUSTOMS_DIFFER.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+                if n <= 20 || n.is_multiple_of(1000) {
+                    log::warn!(
+                        "terrain check: column {x} {z} from the jobs' custom heights {col:?} differs from the CPU's {plain:?} ({n} so far)"
+                    );
+                }
+                return (plain, false);
+            }
+            let n = CUSTOMS_CHECKED.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+            if n == 1 || n.is_multiple_of(20_000) {
+                log::info!(
+                    "terrain check: {n} columns from the jobs' custom heights the same as the CPU's, {} differ",
+                    CUSTOMS_DIFFER.load(std::sync::atomic::Ordering::Relaxed)
+                );
+            }
+        }
+        (col, true)
+    }
+
+    /// chiacraft (gpu-land, `core:terrain_check`): how many of cube column (`cx`, `cz`)'s columns
+    /// `cols` (made on the GPU with a GPU landform) differ from the CPU's, worked out again here;
+    /// the first few differences are logged, and a running tally.
+    pub fn check_gpu_columns(&self, seed: u64, cx: i32, cz: i32, cols: &[TerrainColumn; 256]) -> usize {
+        use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+        static COLUMNS: AtomicU64 = AtomicU64::new(0);
+        static DIFFER: AtomicU64 = AtomicU64::new(0);
+        static CUBE_COLUMNS: AtomicU64 = AtomicU64::new(0);
+        let mut differ = 0;
+        for (i, got) in cols.iter().enumerate() {
+            let (x, z) = (cx * 16 + (i % 16) as i32, cz * 16 + (i / 16) as i32);
+            let want = self.compute(seed, x, z).0;
+            if want != *got {
+                differ += 1;
+                let n = DIFFER.fetch_add(1, Relaxed) + 1;
+                if n <= 20 || n.is_multiple_of(1000) {
+                    log::warn!("terrain check: GPU land column {x} {z} {got:?} differs from the CPU's {want:?} ({n} so far)");
+                }
+            }
+        }
+        let n = COLUMNS.fetch_add(256, Relaxed) + 256;
+        if CUBE_COLUMNS.fetch_add(1, Relaxed).is_multiple_of(500) {
+            log::info!("terrain check: {n} GPU land columns compared with the CPU's, {} differ", DIFFER.load(Relaxed));
+        }
+        differ
+    }
+
+    /// The features made on the CPU (mods' code).
+    fn custom_count(&self) -> usize {
+        self.features.iter().filter(|f| f.custom.is_some()).count()
     }
 
     /// chiacraft: cube columns held in the caches and their bytes (lod-ab's load profile).
@@ -786,8 +1075,21 @@ impl Terrain {
     pub fn columns(&self, seed: u64, cx: i32, cz: i32) -> Arc<Columns> {
         self.cache.get(seed, cx, cz, || {
             let mut c = Columns { cols: [TerrainColumn::default(); 256], rules: [0; 256] };
+            // chiacraft (near cubes X4): in a `warm` (`surface_block` reads the cube column whole),
+            // the CPU-made features' heights from the cube's GPU job when it had one.
+            let words = self.job_words(seed, cx, cz);
             for i in 0..256 {
-                (c.cols[i], c.rules[i]) = self.compute(seed, cx * 16 + (i % 16) as i32, cz * 16 + (i / 16) as i32);
+                let (x, z) = (cx * 16 + (i % 16) as i32, cz * 16 + (i / 16) as i32);
+                (c.cols[i], c.rules[i]) = match &words {
+                    Some(w) => self.compute_from_jobs(seed, x, z, w, i).0,
+                    None => self.compute(seed, x, z),
+                };
+            }
+            use crate::features::warm_stats as ws;
+            if words.is_some() {
+                ws::JOB_CUBE_COLUMNS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            } else if ws::COUNTING.with(|k| k.get()) {
+                ws::MOD_CUBE_COLUMNS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             }
             c
         })
@@ -801,7 +1103,11 @@ impl Terrain {
     }
 
     fn carved_at(&self, seed: u64, x: i32, y: i32, z: i32) -> bool {
-        let h = self.column(seed, x, z).height;
+        self.carved_with(seed, x, y, z, self.column(seed, x, z).height)
+    }
+
+    /// `carved_at` with column (`x`, `z`)'s height `h` known.
+    fn carved_with(&self, seed: u64, x: i32, y: i32, z: i32, h: i32) -> bool {
         if self.caves.is_none() || y > h || self.sea.is_some_and(|s| h <= s.0 && y > h - 4) {
             return false;
         }
@@ -1095,7 +1401,7 @@ mod tests {
     fn hills(height: i32, size: i32) -> Feature {
         let height =
             expr(vec![step(ek::X, 0), step(ek::Z, 0), noise(salt::HILLS, size * 16, 4), step(ek::CONST, height * 16), step(ek::MUL, 0)]);
-        Feature { name: String::new(), height, mask: None, custom: None, custom_batch: None }
+        Feature { name: String::new(), height, mask: None, custom: None, custom_batch: None, gpu: None }
     }
 
     /// Ridge lines `width` blocks apart, squared, with rough detail on top.
@@ -1128,7 +1434,7 @@ mod tests {
             step(ek::DIV, 0),
             step(ek::ADD, 0),
         ]);
-        Feature { name: String::new(), height: expr(steps), mask: None, custom: None, custom_batch: None }
+        Feature { name: String::new(), height: expr(steps), mask: None, custom: None, custom_batch: None, gpu: None }
     }
 
     fn rule(biome: u32) -> Rule {

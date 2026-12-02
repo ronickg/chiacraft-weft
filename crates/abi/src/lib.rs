@@ -1229,6 +1229,14 @@ pub mod comp {
         /// same landform's heights for many points in one call. Optional: without it, or with
         /// `core:custom_batch` off, the engine calls `CPU_HEIGHT` for each point.
         pub const CPU_HEIGHT_BATCH: &str = "terrain.cpu_height_batch.";
+        /// chiacraft (gpu-land, `GpuLandform`): a prefix like `CPU_HEIGHT`: the same landform's
+        /// height as WGSL the engine's GPU terrain runs, a twin of its CPU callback giving the same
+        /// integers (`core:terrain_check` compares them). Native mods only: a sandboxed package's
+        /// shader could hang the GPU. Only with `CPU_HEIGHT` (the CPU's way stays the reference).
+        pub const GPU_HEIGHT: &str = "terrain.gpu_height.";
+        /// chiacraft (gpu-land, `callback`, `GpuTablesArgs`): a prefix like `CPU_HEIGHT`: the
+        /// words the landform's WGSL reads for an area (its sites near it, worked out on the CPU).
+        pub const GPU_TABLES: &str = "terrain.gpu_tables.";
         /// chiacraft (`callback`, `FaceArgs`): what steep faces show where the generator's own
         /// passes make them bare (rock), for ground falling `FACE_FALL` (`i32`) blocks or more to a
         /// neighbour. Distant terrain, which runs no decorations, asks it, and puts no scattered
@@ -4341,6 +4349,9 @@ pub mod ui_flags {
     pub const SLIDER_ORDERED: u32 = 128;
     /// Use `count` equally spaced intervals for pointer input as well as arrow keys.
     pub const SLIDER_SNAP: u32 = 256;
+    /// A button that leaves the screen as Escape does (its X, its Done): the engine then draws no
+    /// close icon of its own in the screen's corner (chiacraft 12-02: two Xs on base's screens).
+    pub const CLOSES: u32 = 512;
 }
 
 #[repr(C)]
@@ -6556,6 +6567,40 @@ pub struct FeatureArgs {
     pub z: i32,
     /// Output: the height added at (x, z) at full strength.
     pub height: i32,
+}
+
+crate::data! {
+    /// chiacraft (gpu-land, `comp::terrain::GPU_HEIGHT`): a landform's height on the GPU. `source`
+    /// is WGSL spliced into the engine's terrain shader (after its prelude and noise: `fbm`,
+    /// `ramp`, `div_floor`, `hash`, `fmix`, the `ONE` constant); it defines
+    /// `fn <entry>(x: i32, z: i32, below: i32, t: u32) -> i32`: the height (Q4) added at (`x`,
+    /// `z`) (Q4) at full strength, `below` the column's height (Q4) from the landforms before it,
+    /// `t` where the area's tables start in `jobs` (`GpuTablesArgs`). It reads them with
+    /// `jobs[t + i]`. Names in it should carry the mod's prefix.
+    pub struct GpuLandform { pub source: alloc::string::String, pub entry: alloc::string::String }
+}
+
+/// chiacraft (gpu-land, `comp::terrain::GPU_TABLES`): the words a GPU landform reads for the
+/// points (`x0..=x1`, `z0..=z1`, blocks) of one job (a cube column). With `groups` over 0 (a
+/// distant tile's samples), instead for `groups` groups of points: `points` holds x, z pairs
+/// (blocks), group `g` the pairs up to `ends[g]` (from the last group's end); the words are then
+/// one per group, where its table starts (from the first word), then whatever the tables need.
+/// The mod writes up to `cap` words at `out` and sets `len` to how many it needs; when that is
+/// over `cap`, the engine calls again with room for them.
+#[repr(C)]
+pub struct GpuTablesArgs {
+    pub seed: u64,
+    pub continent_scale: i32,
+    pub x0: i32,
+    pub z0: i32,
+    pub x1: i32,
+    pub z1: i32,
+    pub cap: u32,
+    pub len: u32,
+    pub out: *mut i32,
+    pub groups: u32,
+    pub points: *const i32,
+    pub ends: *const u32,
 }
 
 /// chiacraft (far-g4a, 11-30): `FeatureArgs` for `n` points at once (a near cube column's, a
