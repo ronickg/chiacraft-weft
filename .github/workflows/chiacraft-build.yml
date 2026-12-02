@@ -266,7 +266,12 @@ jobs:
           apk="dist/chiacraft-$LABEL-android-arm64.apk"
           python3 .github/android/build.py "$apk"
           rm -f "$RUNNER_TEMP/release.keystore"
-          "$(find "$ANDROID_HOME/build-tools" -mindepth 1 -maxdepth 1 | sort -V | tail -1)/apksigner" verify --print-certs "$apk" | grep -i "signer #1 certificate DN"
+          # The signer's certificate, printed whole (its line names vary with the signing scheme:
+          # "Signer #1 certificate DN" or "Signer (minSdkVersion=…) certificate DN"); a release key
+          # must be ours.
+          certs="$("$(find "$ANDROID_HOME/build-tools" -mindepth 1 -maxdepth 1 | sort -V | tail -1)/apksigner" verify --verbose --print-certs "$apk" 2> /dev/null)"
+          echo "$certs" | grep -iE "verified|certificate DN|SHA-256"
+          if [ -n "${WEFT_KEYSTORE:-}" ]; then echo "$certs" | grep -q "CN=Chiacraft"; fi
           echo "APK=$apk" >> "$GITHUB_ENV"
 
       - name: Clean up
