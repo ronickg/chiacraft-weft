@@ -77,6 +77,24 @@ const LOD_FADE: Duration = Duration::from_millis(250);
 
 /// chiacraft (lod-ab N3, 11-29): `core:lod_fade_ms`, how long a tile fades between levels and far
 /// tiles thin out over a column the cubes just took; 0 switches at once.
+/// chiacraft (lod-ab, 12-01): `core:lod_flap_log` (debug, off): a tile shown again within 2 s of leaving
+/// the shown set (a level flapping back and forth: the distant mountains' shape flicker) is logged
+/// with its level, its distance and how long it was away.
+fn flap_log() -> bool {
+    config::by_name("core:lod_flap_log").is_some_and(|id| config::get(id) != 0.0)
+}
+
+/// `core:lod_split_keep`: how far over the split budget a tile split now may stay split (`select`).
+fn split_keep() -> f64 {
+    config::by_name("core:lod_split_keep").map_or(0.125, |id| config::get(id).max(0.0))
+}
+
+/// `core:lod_trim_recent_ms`: how long a far tile that left the shown set is kept from `trim`.
+fn trim_recent() -> Duration {
+    config::by_name("core:lod_trim_recent_ms")
+        .map_or(Duration::from_millis(3000), |id| Duration::from_millis(config::get(id).max(0.0) as u64))
+}
+
 fn fade_len() -> Duration {
     config::try_by_name("core:lod_fade_ms").map_or(LOD_FADE, |id| Duration::from_millis(config::get(id).max(0.0) as u64))
 }
@@ -2128,6 +2146,8 @@ pub struct Lod {
     solid: Vec<TileKey>,
     frontier: FxHashSet<TileKey>,
     hidden: bool,
+    /// chiacraft (lod-ab, 12-01, `core:lod_flap_log`): when each tile last left the shown set.
+    left_at: FxHashMap<TileKey, Instant>,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -2208,6 +2228,7 @@ impl Lod {
             solid: Vec::new(),
             frontier: FxHashSet::default(),
             hidden: false,
+            left_at: FxHashMap::default(),
         }
     }
 
@@ -2859,6 +2880,36 @@ impl Lod {
         if self.frontier == next {
             return;
         }
+        if flap_log() {
+            let p = self
+                .wanted_at
+                .map_or(glam::DVec2::ZERO, |v| glam::DVec2::new(v.pos.x, v.pos.z));
+            for &key in next.difference(&self.frontier) {
+                if let Some(&t) = self.left_at.get(&key)
+                    && now - t < Duration::from_secs(2)
+                {
+                    let (near, far) = key.distance(p);
+                    log::info!(
+                        "lod flap: L{} {} {} back after {:.0} ms, {:.0}-{:.0} blocks away, shown {} -> {}",
+                        key.level,
+                        key.x,
+                        key.z,
+                        (now - t).as_secs_f64() * 1e3,
+                        near,
+                        far,
+                        self.frontier.len(),
+                        next.len()
+                    );
+                }
+            }
+        }
+        // chiacraft (lod-ab, 12-01): when each tile last left the shown set, for the flap log and for
+        // `trim`, which keeps a tile shown within `core:lod_trim_recent_ms` (`trim_recent`).
+        let window = trim_recent().max(Duration::from_secs(2));
+        for &key in self.frontier.difference(&next) {
+            self.left_at.insert(key, now);
+        }
+        self.left_at.retain(|_, t| now - *t < window);
         let mut old = std::mem::take(&mut self.transitions);
         old.retain(|_, fade| now - fade.start < fade_len());
         let mut groups: FxHashMap<TileKey, (bool, Vec<TileKey>)> = FxHashMap::default();
@@ -3004,7 +3055,14 @@ impl Lod {
         let mut spare = Vec::new();
         let mut quads = 0;
         for (&key, tile) in &mut self.ready {
-            if needed.contains(&key) || self.memory_min_level == 0 && self.remembered.contains_key(&key) {
+            // chiacraft (lod-ab, 12-01): nor one shown within `core:lod_trim_recent_ms`: dropped
+            // as a spare the moment its level was left, it had to be made again when the selection
+            // came back to it a moment later, the coarser level standing in meanwhile.
+            let recent = self
+                .left_at
+                .get(&key)
+                .is_some_and(|t| t.elapsed() < trim_recent());
+            if needed.contains(&key) || recent || self.memory_min_level == 0 && self.remembered.contains_key(&key) {
                 tile.last_used = self.generation;
             } else {
                 quads += tile.quads;
@@ -3463,10 +3521,34 @@ impl Lod {
             }
         }
         let mut leaves = tree.len();
+        let mut refused = 0;
+        // chiacraft (lod-ab, 12-01): `core:lod_split_keep` (0.125): a tile split now (shown finer)
+        // stays split while the tree is within the budget and this share over it; a new split needs the
+        // budget itself. Without the gap, two tiles near the budget's edge traded places as the camera
+        // moved a little, and a distant mountain flipped between a smooth hill and its spires.
+        let keep = split_keep();
+        let split_now: FxHashSet<TileKey> = if keep > 0.0 {
+            let mut set = FxHashSet::default();
+            for &k in &self.frontier {
+                let mut k = k;
+                while k.level < self.max_level {
+                    k = k.parent();
+                    if !set.insert(k) {
+                        break;
+                    }
+                }
+            }
+            set
+        } else {
+            FxHashSet::default()
+        };
+        let roomy = budget + (budget as f64 * keep) as usize;
         while let Some((_, _, key)) = queue.pop() {
             let children = key.children().map(|child| in_range(child).then_some(child));
             let count = children.iter().flatten().count();
-            if leaves + count - 1 > budget {
+            let limit = if split_now.contains(&key) { roomy } else { budget };
+            if leaves + count - 1 > limit {
+                refused += 1;
                 continue;
             }
             leaves = leaves + count - 1;
@@ -3476,6 +3558,9 @@ impl Lod {
                     queue.push(candidate);
                 }
             }
+        }
+        if flap_log() {
+            log::info!("lod budget: {leaves} leaves of {budget}, {refused} splits refused, tree {}", tree.len());
         }
         tree
     }
