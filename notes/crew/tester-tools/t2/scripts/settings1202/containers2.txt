@@ -1,0 +1,88 @@
+# settings1202: base's block menus opened on a real block (/tk set, then /tk menu), with their slots, for anything hidden
+# under the corner buttons (base's sort and put-away, the window's X, the engine's X in the screen corner).
+loaded
+wait 2
+chat /tk mode survival
+wait 0.5
+chat /tk give base:cobblestone 64
+chat /tk give base:oak_log 32
+chat /tk give base:torch 16
+wait 0.5
+chat /tk set ~3 ~0 ~-4 base:chest
+wait 0.5
+chat /tk menu base:chest ~3 ~0 ~-4
+wait 1.5
+shot cm_02_chest.png
+key Escape
+wait 0.5
+chat /tk set ~3 ~0 ~-2 base:furnace
+wait 0.5
+chat /tk menu base:furnace ~3 ~0 ~-2
+wait 1.5
+shot cm_03_furnace.png
+key Escape
+wait 0.5
+chat /tk set ~3 ~0 ~0 base:crafting_table
+wait 0.5
+chat /tk menu base:crafting_table ~3 ~0 ~0
+wait 1.5
+shot cm_04_crafting_table.png
+key Escape
+wait 0.5
+chat /tk set ~3 ~0 ~2 base:campfire
+wait 0.5
+chat /tk menu base:campfire ~3 ~0 ~2
+wait 1.5
+shot cm_05_campfire.png
+key Escape
+wait 0.5
+chat /tk set ~3 ~0 ~4 base:forge
+wait 0.5
+chat /tk menu base:forge ~3 ~0 ~4
+wait 1.5
+shot cm_06_forge.png
+key Escape
+wait 0.5
+chat /tk set ~3 ~0 ~6 base:cooking_pot
+wait 0.5
+chat /tk menu base:cooking_pot ~3 ~0 ~6
+wait 1.5
+shot cm_07_cooking_pot.png
+key Escape
+wait 0.5
+chat /tk set ~3 ~0 ~8 base:dispenser
+wait 0.5
+chat /tk menu base:dispenser ~3 ~0 ~8
+wait 1.5
+shot cm_08_dispenser.png
+key Escape
+wait 0.5
+chat /tk set ~3 ~0 ~10 base:woodcutter
+wait 0.5
+chat /tk menu base:woodcutter ~3 ~0 ~10
+wait 1.5
+shot cm_09_woodcutter.png
+key Escape
+wait 0.5
+chat /tk set ~3 ~0 ~12 base:crucible
+wait 0.5
+chat /tk menu base:crucible ~3 ~0 ~12
+wait 1.5
+shot cm_10_crucible.png
+key Escape
+wait 0.5
+chat /tk set ~3 ~0 ~14 base:drying_rack
+wait 0.5
+chat /tk menu base:drying_rack ~3 ~0 ~14
+wait 1.5
+shot cm_11_drying_rack.png
+key Escape
+wait 0.5
+chat /tk set ~3 ~0 ~16 base:charcoal_clamp
+wait 0.5
+chat /tk menu base:charcoal_clamp ~3 ~0 ~16
+wait 1.5
+shot cm_12_charcoal_clamp.png
+key Escape
+wait 0.5
+quit

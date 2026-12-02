@@ -386,6 +386,20 @@ fn number(v: f64) -> (String, i64) {
 /// preset but Ultra changes them and they never make the quality Custom.
 const PRESET_ROWS: usize = 5;
 
+/// `ROWS`' places, for the Graphics tab's groups (its order there is its own).
+const ROW_RENDER_SCALE: usize = 0;
+const ROW_VIEW: usize = 1;
+const ROW_LOD: usize = 2;
+const ROW_VSYNC: usize = 3;
+const ROW_FPS_CAP: usize = 4;
+const ROW_AA: usize = 5;
+const ROW_UPSCALER: usize = 6;
+
+/// A group's heading on the Graphics tab (`video.base.group.<name>`).
+fn group_heading(ui: &mut Ui, name: &str) {
+    ui.text_styled(S::default().class("title").no_wrap(), &format!("video.base.group.{name}"), &[]);
+}
+
 const ROWS: [Row; 7] = [
     Row {
         key: "render_scale",
@@ -617,6 +631,25 @@ const FEATURE_ROWS: [Row; 7] = [
     Row { key: FEATURES[6].key, values: STEPS, get: feature_get_n::<6>, set: feature_set_n::<6>, shown: step_shown },
 ];
 
+/// The Minecraft look (`mc_look.rs`): one row, first on the Quality tab, apart from the preset
+/// (it never makes the quality Custom).
+const LOOK_ROWS: [Row; 1] = [Row {
+    key: "mc_look",
+    values: &[0.0, 1.0],
+    get: || crate::mc_look::on() as u8 as f64,
+    set: |v| crate::mc_look::set(v > 0.0),
+    shown: |v| word(if v > 0.0 { "on" } else { "off" }),
+}];
+
+/// A row whose look the Minecraft look leaves out: the effects (the shader pack's) and ray tracing.
+fn looks_off(key: &str) -> bool {
+    FEATURES.iter().any(|f| f.key == key) || ["rt_shadows", "rt_reflections", "rt_path_traced"].contains(&key)
+}
+
+fn step_look(i: usize, dir: i32) {
+    step_row(&LOOK_ROWS[i], dir);
+}
+
 fn off_low_on(v: f64) -> (String, i64) {
     word(["off", "low", "on"][(v as usize).min(2)])
 }
@@ -663,6 +696,8 @@ fn apply(p: usize) {
         crate::dlss::REFLEX.set(1);
     }
     fantasy_caps(p, true);
+    // With the Minecraft look on, what the preset traced and smoothed waits for it to go.
+    crate::mc_look::after_preset();
 }
 
 /// One player's row a step on (`dir` 1) or back (-1); a row a preset sets makes the quality Custom.
@@ -919,6 +954,8 @@ fn row_ui(ui: &mut Ui, rows: &'static [Row], i: usize, step: fn(usize, i32)) {
         ui.text_bind_styled(S::default().class("dim").max_w(150.0), move |_, t| {
             if waiting(key) {
                 t.set("video.base.after_restart", &[]);
+            } else if crate::mc_look::on() && looks_off(key) {
+                t.set("video.base.mc_look.off_here", &[]);
             } else {
                 t.set(&format!("video.base.{key}.what"), &[]);
             }
@@ -1217,9 +1254,17 @@ fn step_part(i: usize, dir: i32) {
 /// The Developer screen (`developer.rs`): the parts' rows, then the look's tuning knobs.
 pub static DEV_SCREEN: Menu = Menu::named("video_developer");
 
-/// The Video screens' tabs, but the one shown (`here`, its title key): Video, Fantasy, DLSS where
-/// the renderer has it, and Developer while `base:developer_menu` is on.
-pub(crate) fn tabs(here: &str) -> Vec<crate::window::Tab> {
+/// The Graphics screens' window: a little over the Graphics tab's size (GUI px, measured at
+/// 1920x1080 scale 2), so every tab draws the same frame and the window stays where it is when a
+/// tab is switched (centred by its own size, a shorter tab moved the tab bar down by 8 to 150 px,
+/// and 436x298 still left Fantasy and DLSS 3x5 px smaller: settings1202's shots, 12-02).
+pub(crate) fn tab_window() -> S {
+    S::column().pad(8.0).gap(3.0).min_w(442.0).min_h(306.0)
+}
+
+/// The Graphics screens' tabs, always in this order (`window::window_tabbed` presses the open one
+/// where it stands).
+pub(crate) fn tabs() -> Vec<crate::window::Tab> {
     let mut tabs: Vec<crate::window::Tab> = vec![
         ("video.base.title", |c| {
             c.client().menu_open(&SCREEN);
@@ -1238,7 +1283,6 @@ pub(crate) fn tabs(here: &str) -> Vec<crate::window::Tab> {
             c.client().menu_open(&DEV_SCREEN);
         }));
     }
-    tabs.retain(|t| t.0 != here);
     tabs
 }
 
@@ -1494,8 +1538,8 @@ pub fn register(r: &mut Registry) {
         AT_START.get_or_init(|| (HDR_WORLD.get(), AA.get()));
     });
     r.menu(&SCREEN).screen(|ui| {
-        let tabs = tabs("video.base.title");
-        crate::window::window_titled(ui, S::column().pad(8.0).gap(3.0), "video.base.title", &tabs, |ui| {
+        let tabs = tabs();
+        crate::window::window_tabbed(ui, tab_window(), "video.base.title", &tabs, |ui| {
             crate::video_costs::top_line(ui, &SCREEN, || measured_rows(crate::video_costs::Tab::Video), after_restart);
             // The presets, and which one the settings are now.
             ui.row(S::row().gap(3.0).center(), |ui| {
@@ -1559,15 +1603,26 @@ pub fn register(r: &mut Registry) {
                     quality_changing(c, || apply_detected(c.client().state().window))
                 });
             });
-            // Each feature's quality, Low to Ultra (what a preset sets), then the player's own rows,
-            // scrolled: they don't fit a 720p window at 2x.
+            // The rows in groups under headings, in a fixed order (settings-menu, 12-02: the most
+            // used first): how far, the effects (what a preset sets, Low to Ultra), ray tracing where
+            // the GPU traces rays, then the frame's own rows. Scrolled: they don't fit a 720p
+            // window at 2x.
             ui.column(S::column().gap(3.0).h(196.0).scroll(), |ui| {
+                // The Minecraft look first (`mc_look.rs`): the look as a whole, before what it costs.
+                group_heading(ui, "look");
+                row_ui(ui, &LOOK_ROWS, 0, step_look);
+                group_heading(ui, "distance");
+                for i in [ROW_VIEW, ROW_LOD] {
+                    row_ui(ui, &ROWS, i, step);
+                }
+                group_heading(ui, "effects");
                 for i in 0..FEATURE_ROWS.len() {
                     row_ui(ui, &FEATURE_ROWS, i, step_feature);
                 }
                 // Ray tracing's own rows where the GPU traces rays (Planner from Ronald, 11-25: each
                 // with its row and cost): traced shadows, reflections, path-traced lighting.
                 if GPU_RAY_QUERY.get() && !on_phone() {
+                    group_heading(ui, "ray_tracing");
                     if ["rt_shadows", "rt_reflections", "rt_path_traced"]
                         .iter()
                         .any(|k| traced_measurable(k) == Some(false))
@@ -1580,7 +1635,8 @@ pub fn register(r: &mut Registry) {
                         }
                     }
                 }
-                for i in 0..ROWS.len() {
+                group_heading(ui, "frame");
+                for i in [ROW_RENDER_SCALE, ROW_UPSCALER, ROW_AA, ROW_VSYNC, ROW_FPS_CAP] {
                     row_ui(ui, &ROWS, i, step);
                 }
             });
@@ -1589,8 +1645,8 @@ pub fn register(r: &mut Registry) {
     // The Developer screen: shown only with `base:developer_menu` on (its tab, `tabs`); a menu
     // opened another way says so and shows nothing.
     r.menu(&DEV_SCREEN).screen(|ui| {
-        let tabs = tabs("video.base.developer.title");
-        crate::window::window_titled(ui, S::column().pad(8.0).gap(3.0), "video.base.developer.title", &tabs, |ui| {
+        let tabs = tabs();
+        crate::window::window_tabbed(ui, tab_window(), "video.base.developer.title", &tabs, |ui| {
             if !crate::developer::MENU.get() {
                 ui.text_styled(S::default().class("dim").max_w(320.0), "video.base.developer.off", &[]);
                 return;
@@ -1610,8 +1666,8 @@ pub fn register(r: &mut Registry) {
         });
     });
     r.menu(&FANTASY_SCREEN).screen(|ui| {
-        let tabs = tabs("video.base.fantasy.title");
-        crate::window::window_titled(ui, S::column().pad(8.0).gap(3.0), "video.base.fantasy.title", &tabs, |ui| {
+        let tabs = tabs();
+        crate::window::window_tabbed(ui, tab_window(), "video.base.fantasy.title", &tabs, |ui| {
             crate::video_costs::top_line(ui, &FANTASY_SCREEN, || measured_rows(crate::video_costs::Tab::Fantasy), after_restart);
             // The master, and which of its looks the rows are now.
             ui.row(S::row().gap(3.0).center(), |ui| {

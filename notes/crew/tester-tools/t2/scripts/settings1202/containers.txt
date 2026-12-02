@@ -1,0 +1,49 @@
+# settings1202: base's own menus with slots, for anything hidden under the corner buttons (base's sort and
+# put-away, the window's X, the engine's X in the screen corner). Items in the hotbar so slots show filled.
+loaded
+wait 2
+chat /tk mode survival
+wait 0.5
+chat /tk give base:cobblestone 64
+chat /tk give base:oak_log 32
+chat /tk give base:torch 16
+wait 0.5
+key KeyE
+wait 1
+shot ct_01_inventory.png
+key Escape
+wait 0.5
+screen base:chest
+wait 1
+shot ct_02_chest.png
+screen base:furnace
+wait 1
+shot ct_03_furnace.png
+screen base:crafting_table
+wait 1
+shot ct_04_crafting_table.png
+screen base:campfire
+wait 1
+shot ct_05_campfire.png
+screen base:forge
+wait 1
+shot ct_06_forge.png
+screen base:cooking_pot
+wait 1
+shot ct_07_cooking_pot.png
+screen base:dispenser
+wait 1
+shot ct_08_dispenser.png
+screen base:woodcutter
+wait 1
+shot ct_09_woodcutter.png
+screen base:stats
+wait 1
+shot ct_10_stats.png
+screen base:advancements
+wait 1
+shot ct_11_advancements.png
+screen animals:journal
+wait 1
+shot ct_12_journal.png
+quit

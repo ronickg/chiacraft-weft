@@ -67,6 +67,36 @@ pub fn plain() -> bool {
     mc_121() || !crate::packs::in_use()
 }
 
+/// chiacraft: the Minecraft look (`core:mc_look`, base's Graphics row "Minecraft look"): the plain
+/// look as vanilla 1.21.1 draws it, the one the 1:1 sheets against it were proven on (Ronald,
+/// 12-02: one choice that looks like vanilla Minecraft). Base turns the shader pack off with it
+/// (so `plain` holds); here it adds what `--mc-121` adds to the look (1.21.1's lightmap, its quick
+/// rain), Minecraft's fancy leaves (`mc_leaves`) and its sky's path: the sun straight overhead
+/// (`client::sky::tilt_of`) and the moon opposite it (`client::sky::turn_of`). Only the look:
+/// days, seasons and the moon's phase stay the world's.
+pub fn mc_look() -> bool {
+    static ID: OnceLock<Option<u32>> = OnceLock::new();
+    ID.get_or_init(|| crate::config::try_by_name("core:mc_look"))
+        .is_some_and(|id| crate::config::get(id) != 0.0)
+}
+
+/// chiacraft: vanilla 1.21.1's look where it differs from the 26.x one the plain pipeline follows
+/// (its lightmap, its rain's quick start): under `--mc-121` or the Minecraft look (`mc_look`).
+pub fn mc_121_look() -> bool {
+    mc_121() || mc_look()
+}
+
+/// chiacraft: leaves as Minecraft's fancy leaves (`client::mesher`, `assets::dark_leaf_mips`): the
+/// test switch `core:mc_leaves` or the Minecraft look (`mc_look`). Read as terrain is meshed and
+/// as textures load: base reloads the assets when the look changes.
+pub fn mc_leaves() -> bool {
+    static ID: OnceLock<Option<u32>> = OnceLock::new();
+    mc_look()
+        || ID
+            .get_or_init(|| crate::config::try_by_name("core:mc_leaves"))
+            .is_some_and(|id| crate::config::get(id) != 0.0)
+}
+
 /// chiacraft, test only: `--bliss-sun`, Bliss's sun for like-for-like shots against it: Minecraft's
 /// clock (no day swing, as `mc_days`) but the path still leaned, as Bliss leans it
 /// (`sunPathRotation`, 35 degrees by default; base's sun leans 35 too). With `--sun-tilt <degrees>`
