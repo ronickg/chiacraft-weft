@@ -7,7 +7,7 @@
 #     (Plain v* tags belong to upstream Weft's release.yml, which checks Weft's own version.)
 # macOS builds come out unsigned. When the signing secrets are set, a second job signs (and
 # notarizes) them, and those replace the unsigned ones in the release.
-# android-arm64: one APK for phones (tools/release/android.sh), signed with the release key from
+# android-arm64: one APK for phones (.github/android/build.py), signed with the release key from
 # the secrets ANDROID_KEYSTORE (the keystore, base64) and ANDROID_KEYSTORE_PASSWORD; without them
 # debug-signed, which can't update an APK installed from a release-signed build.
 name: chiacraft build
@@ -192,22 +192,22 @@ jobs:
           path: ${{ steps.package.outputs.testkit }}
           if-no-files-found: error
 
-  # Phones: one APK for 64-bit ARM (tools/release/android.sh: cargo-ndk, aapt2, zipalign,
-  # apksigner; no Gradle). Release-signed when the ANDROID_KEYSTORE secrets are set.
+  # Phones: one APK for 64-bit ARM with upstream Weft's builder (.github/android/build.py:
+  # crates/android's libmain.so, every shipped mod's library, the game's files as game.zip; plain
+  # cargo with the NDK's clang, no Gradle). Since the 11-22 sync the Android crate is upstream's,
+  # so tools/release/android.sh (our first port's) no longer matches it. Only the app's identity
+  # is ours: the manifest copy in this run says Chiacraft and net.chiacraft.game. Release-signed
+  # when the ANDROID_KEYSTORE secrets are set.
   android:
     needs: plan
     if: needs.plan.outputs.android == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 300
-    env:
-      NDK_VERSION: 28.2.13676358
     steps:
-      # The whole history: the APK's version code is the commit count, which must grow for an
-      # installed APK to take an update.
       - uses: actions/checkout@v7
         with:
           ref: ${{ inputs.ref || github.ref }}
-          fetch-depth: 0
+          fetch-depth: 1
 
       - name: Name
         env:
@@ -224,42 +224,55 @@ jobs:
           fi
           echo "LABEL=$label" >> "$GITHUB_ENV"
 
-      # Room for the dist build: the runner's tools that the APK doesn't use (keeps Android).
-      - name: Disk space
-        run: sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL
-
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: aarch64-linux-android
       - uses: Swatinem/rust-cache@v2
         with:
-          key: dist-android-arm64
+          key: android-arm64
           cache-on-failure: true
 
-      # The runner's SDK ($ANDROID_HOME) with the NDK, platform and build tools android.sh wants.
-      - name: Android SDK
+      # Chiacraft's name and package id on upstream's manifest (this checkout only). The id is for
+      # good: with the release key it is what lets a later APK update an installed one.
+      - name: Identity
         run: |
-          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null || true
-          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-35" "build-tools;35.0.1" "ndk;$NDK_VERSION" > /dev/null
-          echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/$NDK_VERSION" >> "$GITHUB_ENV"
-          cargo install cargo-ndk --locked
+          m=.github/android/AndroidManifest.xml
+          sed -i -e 's/package="org.weft.game"/package="net.chiacraft.game"/' -e 's/android:label="Weft"/android:label="Chiacraft"/' "$m"
+          grep -q 'package="net.chiacraft.game"' "$m" && grep -q 'android:label="Chiacraft"' "$m"
 
       - name: APK
         env:
           KEYSTORE: ${{ secrets.ANDROID_KEYSTORE }}
-          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          WEFT_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
         run: |
-          if [ -n "$KEYSTORE" ] && [ -n "$ANDROID_KEYSTORE_PASSWORD" ]; then
+          if [ -n "$KEYSTORE" ] && [ -n "$WEFT_KEYSTORE_PASSWORD" ]; then
             printf %s "$KEYSTORE" | base64 --decode > "$RUNNER_TEMP/release.keystore"
-            export ANDROID_KEYSTORE="$RUNNER_TEMP/release.keystore"
+            export WEFT_KEYSTORE="$RUNNER_TEMP/release.keystore"
           else
-            unset ANDROID_KEYSTORE_PASSWORD
+            unset WEFT_KEYSTORE_PASSWORD
             echo "No ANDROID_KEYSTORE / ANDROID_KEYSTORE_PASSWORD secrets: the APK is debug-signed." >> "$GITHUB_STEP_SUMMARY"
           fi
-          OUT_DIR=dist JOBS=4 tools/release/android.sh "$LABEL"
+          # From our first port (tools/release/android.sh): aws-lc-sys (the wallet's TLS) with its own
+          # C builder, as CMake finds no make program there; C libraries built with CMake (zlib-ng)
+          # get the NDK's toolchain for 64-bit ARM (its file alone builds 32-bit ARM). build.py
+          # uses ANDROID_NDK_LATEST_HOME.
+          export AWS_LC_SYS_CMAKE_BUILDER=0
+          tc="$RUNNER_TEMP/android.toolchain.cmake"
+          printf 'set(ANDROID_ABI arm64-v8a)\nset(ANDROID_PLATFORM android-26)\ninclude(%s/build/cmake/android.toolchain.cmake)\n' "$ANDROID_NDK_LATEST_HOME" > "$tc"
+          export CMAKE_TOOLCHAIN_FILE_aarch64_linux_android="$tc"
+          # aws-lc-sys makes its Rust bindings with bindgen for Android, whose clang otherwise reads
+          # the runner's own /usr/include: point it at the NDK's sysroot, with the API level the NDK wants.
+          export BINDGEN_EXTRA_CLANG_ARGS_aarch64_linux_android="--target=aarch64-linux-android26 --sysroot=$ANDROID_NDK_LATEST_HOME/toolchains/llvm/prebuilt/linux-x86_64/sysroot"
+          apk="dist/chiacraft-$LABEL-android-arm64.apk"
+          python3 .github/android/build.py "$apk"
           rm -f "$RUNNER_TEMP/release.keystore"
-          mv "dist/chiacraft-$LABEL-android.apk" "dist/chiacraft-$LABEL-android-arm64.apk"
-          echo "APK=dist/chiacraft-$LABEL-android-arm64.apk" >> "$GITHUB_ENV"
+          # The signer's certificate, printed whole (its line names vary with the signing scheme:
+          # "Signer #1 certificate DN" or "Signer (minSdkVersion=…) certificate DN"); a release key
+          # must be ours.
+          certs="$("$(find "$ANDROID_HOME/build-tools" -mindepth 1 -maxdepth 1 | sort -V | tail -1)/apksigner" verify --verbose --print-certs "$apk" 2> /dev/null)"
+          echo "$certs" | grep -iE "verified|certificate DN|SHA-256"
+          if [ -n "${WEFT_KEYSTORE:-}" ]; then echo "$certs" | grep -q "CN=Chiacraft"; fi
+          echo "APK=$apk" >> "$GITHUB_ENV"
 
       - name: Clean up
         if: always()
