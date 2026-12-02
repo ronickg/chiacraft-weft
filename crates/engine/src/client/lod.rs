@@ -1272,7 +1272,12 @@ fn mesh(
                     } else {
                         ny + 1
                     };
-                    let open_sky = key.level == 0 && cave_cut(words, ni, nj) && cave_has_floor(words, ni, nj);
+                    // chiacraft (cave-sky, 12-02): a cut with its floor in reach is a sinkhole open
+                    // to the sky at every level, from whichever column the mouth is (upstream: level
+                    // 0 only and the neighbor's: a coarser tile drew a lit sinkhole floor between
+                    // walls black from 15 under its lip, nc73 cl2).
+                    let open_cut = |a: i32, b: i32| cave_cut(words, a, b) && cave_has_floor(words, a, b);
+                    let open_sky = if cave_mouth(ni, nj).is_some() { open_cut(ni, nj) } else { open_cut(i, j) };
                     let sky = (bottom, y + 1, if open_sky { None } else { mouth });
                     let below_roof = other_gap.map(|(a, b)| (a, b, Some(b + CAVE_LIGHT_REACH / 2)));
                     let mut emit = |from: i32, to: i32, state: u32, mouth: Option<i32>| {
