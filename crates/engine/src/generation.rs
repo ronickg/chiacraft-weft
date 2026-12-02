@@ -138,7 +138,9 @@ impl<'a> Snapshot<'a> {
         {
             return None;
         }
-        let s = t.read(self.seed, p.x, p.y, p.z);
+        let asked = std::time::Instant::now();
+        let s = t.read_point(self.seed, p.x, p.y, p.z);
+        SNAPSHOT_CUBES[8].fetch_add(asked.elapsed().as_nanos() as u64, Relaxed);
         if b.takes.get(s as usize).copied().unwrap_or(true) {
             SNAPSHOT_CUBES[7].fetch_add(1, Relaxed);
             return None;
@@ -225,20 +227,21 @@ impl<'a> Snapshot<'a> {
 /// nanoseconds waiting for its lock, misses, nanoseconds making them (a miss's own reads of earlier
 /// stages count again inside it), times it was cleared full,
 /// misses of a cube made before, reads answered from the terrain alone (`core:snapshot_point`) and
-/// those it could not (a block the veins take).
-pub static SNAPSHOT_CUBES: [std::sync::atomic::AtomicU64; 8] = [const { std::sync::atomic::AtomicU64::new(0) }; 8];
+/// those it could not (a block the veins take), nanoseconds reading those points.
+pub static SNAPSHOT_CUBES: [std::sync::atomic::AtomicU64; 9] = [const { std::sync::atomic::AtomicU64::new(0) }; 9];
 
 /// `SNAPSHOT_CUBES` as a log line.
 pub fn snapshot_cubes_line() -> String {
     use std::sync::atomic::Ordering::Relaxed;
-    let [reads, wait, misses, make, clears, again, points, taken] = SNAPSHOT_CUBES.each_ref().map(|a| a.load(Relaxed));
+    let [reads, wait, misses, make, clears, again, points, taken, point_ns] = SNAPSHOT_CUBES.each_ref().map(|a| a.load(Relaxed));
     format!(
-        "{reads} reads, waited {:.1} s on the lock ({:.1} us a read), {misses} missed ({:.1} %), {:.1} s making them ({:.0} us each), cleared {clears} times, {again} made again; {points} points from the terrain, {taken} on a block veins take",
+        "{reads} reads, waited {:.1} s on the lock ({:.1} us a read), {misses} missed ({:.1} %), {:.1} s making them ({:.0} us each), cleared {clears} times, {again} made again; {points} points from the terrain ({:.1} us each), {taken} on a block veins take",
         wait as f64 / 1e9,
         wait as f64 / reads.max(1) as f64 / 1e3,
         misses as f64 * 100.0 / reads.max(1) as f64,
         make as f64 / 1e9,
-        make as f64 / misses.max(1) as f64 / 1e3
+        make as f64 / misses.max(1) as f64 / 1e3,
+        point_ns as f64 / (points + taken).max(1) as f64 / 1e3
     )
 }
 
