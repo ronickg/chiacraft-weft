@@ -57,6 +57,9 @@ fn main() {
         l::snow_cold(&h) + l::snow_steep(&h)
     });
     println!("  snow fields: about {:.2} ms a chunk column (half the line above)", snow * 281.0 / 2e6);
+    // terrain-wins (12-02): the erosion filter (`land::erosion`), a custom term each column asks
+    // once: the base slope from four relief samples, then three octaves of 16 cells each.
+    time("erosion", &|x, z| l::erosion(&f, x, z));
     // terrain-wins (12-02): the trees' shares, asked once per tree site (a 5 x 5 grid: about 10 a
     // chunk column per scatter), near and on far tiles: the treeline's mask, the woods' edges,
     // slopes and dips, and the riverside scatter's banks.
