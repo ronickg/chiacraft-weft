@@ -1155,12 +1155,13 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
         // `core:terrain_check` each cube column's heights are compared with the CPU's, which are
         // kept on any difference. Read once.
         number("core:gpu_land", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
-        // chiacraft (gpu-land tiles, 12-01): the same for distant tiles (lod and far): each sample
+        // chiacraft (gpu-land tiles, 12-01; on 12-02 after gl10): the same for lod tiles (far
+        // tiles keep the CPU's heights, B5): each sample
         // reads its group's tables (`land::gpu::tables_groups`) instead of CPU-made heights. With
         // `core:terrain_check` the tiles carry the CPU's heights too, the GPU counts the samples
         // that differ and draws the CPU's. Read once; needs the GPU landform (`core:gpu_land`'s
         // shader), which it compiles in by itself.
-        number("core:gpu_land_tiles", ck::BOOL, 0.0, 0.0, 1.0, 0.0),
+        number("core:gpu_land_tiles", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
         // chiacraft (sounds-freeze, 11-30): the game's music opened on the sound files' thread and
         // `name*` sound files listed from the asset index, not the disk (`audio::off_thread`); off:
         // both on the frame's thread as upstream (a 165-209 ms frame when a track started), live.
