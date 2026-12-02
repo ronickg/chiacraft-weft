@@ -1,0 +1,58 @@
+# Tall grass seam (12-02, branch claude/tall-grass-align-072e4e): do the two halves of a two-block plant
+# meet? Before the fix the pack's sway bent each half from its own foot, so the lower half's top moved in
+# the wind while the upper half's foot stayed put: the plant broke at the seam. Run the same script on dev
+# (before) and the branch (after), shader pack on (the sway is the pack's). A row on grass at y 199, open air,
+# spectator: tall grass (x 0-6), banana (8-9), philodendron (11-12), a three-high sugar cane (14).
+# Strong wind across the view (/air: no mist, 9 m/s) so the sway shows; noon frozen. Shots at eye height
+# on the seam (y 201), from the front and from the side. Add `-- --record 1` to see the plants move: the
+# testkit pins the shader clock, so a still shot shows one moment of the sway.
+loaded
+idle
+chat /rule core:mob_spawning 0
+chat /weather clear 99999
+chat /season summer 8
+chat /time set 6000
+chat /tk mode spectator
+chat /tp 7.5 199.4 2.5
+wait 10
+loaded
+chat /tk fill -6 199 -10 20 199 6 base:grass
+chat /tk fill 0 200 -3 6 200 -3 base:tall_grass_double[half=lower]
+chat /tk fill 0 201 -3 6 201 -3 base:tall_grass_double[half=upper]
+chat /tk fill 8 200 -3 9 200 -3 base:banana[half=lower]
+chat /tk fill 8 201 -3 9 201 -3 base:banana[half=upper]
+chat /tk fill 11 200 -3 12 200 -3 base:philodendron[half=lower]
+chat /tk fill 11 201 -3 12 201 -3 base:philodendron[half=upper]
+chat /tk fill 15 199 -3 15 199 -3 base:water
+chat /tk fill 14 200 -3 14 202 -3 base:sugar_cane
+chat /air 0.0 9 90 mist
+wait 6
+chat /time set 6000
+wait 1
+chat /tick freeze
+wait 6
+# The whole row from the front, eye on the seam.
+look 0 0
+where row
+shot tgs_1_row_front.png
+# Close on the tall grass (x 2-4), a block and a half away.
+chat /tp 3.5 199.4 -1.2
+wait 4
+look 0 0
+shot tgs_2_grass_close.png
+# The same grass from the side, along the row (the wind's lean now toward or away from the eye).
+chat /tp -2.0 199.4 -3.0
+wait 4
+look -90 0
+shot tgs_3_grass_side.png
+# Close on the banana and philodendron.
+chat /tp 10.0 199.4 -1.0
+wait 4
+look 0 0
+shot tgs_4_big_leaf_close.png
+# The cane's two seams, looking up a little.
+chat /tp 14.5 199.4 -1.0
+wait 4
+look 0 10
+shot tgs_5_cane.png
+quit

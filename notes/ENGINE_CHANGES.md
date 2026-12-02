@@ -265,6 +265,8 @@ Weft's shader packs could only replace shaders. Our pack needed data the engine 
   `crafting::looks::bow_skin`), keeping Weft's model and its bending draw. Names with no `|` load as
   before. *Upstream?* Maybe, as per-stack skins for item models.
 
+- **A double plant's upper half marked for the pack's sway (`quad::STACKED`)** (branch `claude/tall-grass-align-072e4e`, 12-02): `gpu_layout.rs` `quad::STACKED` (128, the tint byte's free top bit, so `QUAD_STACKED` in the WGSL prelude); `client/mesher.rs` `stacked` sets it on a flat (plant) box whose cell stands on the same block (a two-block plant's upper half, a cane's upper blocks) or a tall plant's box in its upper cell, and a test (`two_block_plant_halves_move_together`). *Why:* the pack's `vs_quad` bends every plant quad from its own foot, so tall grass's lower half swayed at its top while the upper half stayed rooted at the seam: the halves came apart (Ronald's shot 12-02). The pack now moves a `STACKED` quad whole by the wind and parting at its foot, where the lower half's top is (the way Minecraft shader packs treat a double plant's upper half). Single plants and every other quad unchanged; Weft's own shaders ignore the bit. *Upstream?* No: only our pack sways.
+
 ## 3. Distant terrain (LOD) and world generation hooks
 
 - **Trees per site, rock on steep faces, stable levels; smooth, morphing far ground; skirts under edges; a tall crown tapers** (747f25bc, 87aa8332, e2c0d171, 0399162b). *Why:* distant forests and mountains looked blocky or wrong, and giant sequoias showed flat-topped.
