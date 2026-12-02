@@ -216,13 +216,17 @@ impl Running {
                 .terrain
                 .pending
                 .load(std::sync::atomic::Ordering::Relaxed);
-            g.client.joined && g.client.world.len() > 50 && g.client.pending_meshes() == 0 && terrain == 0
+            // chiacraft (ci-snow-load): the cubes never drawn, not every mesh: snow building up
+            // beside a fresh world's player meshes drawn cubes again for minutes, and on CI's
+            // software Vulkan they never all finished (testkit's `world loaded` timeouts, 12-01).
+            g.client.joined && g.client.world.len() > 50 && g.client.first_meshes_pending() == 0 && terrain == 0
         });
+        // Idle stays strict: every mesh made, after an edit too (tests shoot what they placed).
         let idle = loaded
             && self
                 .game
                 .as_ref()
-                .is_some_and(|g| g.server.as_ref().is_none_or(|s| s.idle()));
+                .is_some_and(|g| g.client.pending_meshes() == 0 && g.server.as_ref().is_none_or(|s| s.idle()));
         (loaded, idle)
     }
 
