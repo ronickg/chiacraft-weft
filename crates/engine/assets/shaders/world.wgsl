@@ -1012,7 +1012,7 @@ fn far_vertex(vi: u32) -> FarOut {
     let face = records[at];
     let y = records[at + 1u];
     let rgba = records[at + 2u];
-    let dir = face >> 10u;
+    let dir = (face >> 10u) & 7u;
     let tri = array<u32, 6>(0u, 1u, 2u, 0u, 2u, 3u);
     let corner = CORNERS[dir * 4u + tri[vi % 6u]];
     let lo = f32(bitcast<i32>(y << 16u) >> 16u);

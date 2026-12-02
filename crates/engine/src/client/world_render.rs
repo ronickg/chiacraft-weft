@@ -744,6 +744,11 @@ impl WorldRenderer {
 
         let (tex_info, anim, overlays) = Self::texture_info(gpu, textures);
 
+        // chiacraft (terrain-wins): far faces keep a biome in 5 bits (`far_lod::WORDS`); past 30 the
+        // pack's far snow falls back to the camera's for those biomes.
+        if c.biomes.len() > 31 {
+            log::warn!("{} biomes: far tiles carry only the first 31 for snow", c.biomes.len());
+        }
         // Tint kind colors per biome, then the blended columns (`set_tint_tiles`).
         let biome_data: Vec<u32> = if c.biomes.is_empty() {
             c.tint_kinds.iter().map(|k| k.1).collect()
