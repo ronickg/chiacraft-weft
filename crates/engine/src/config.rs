@@ -1108,8 +1108,10 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
         number("core:site_surface", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
         // chiacraft (near cubes C, 12-01, no page): a cube column's mods' heights (the jobs' "custom"
         // stage) run on the finish pool before any cube waiting to be finished (`terrain_gpu::
-        // spawn_custom`); off: in turn behind them, as before. Read once.
-        number("core:custom_first", ck::BOOL, 0.0, 0.0, 1.0, 0.0),
+        // spawn_custom`), nearest the flight first (custom stage C3); off: in turn behind them. On by
+        // default since 12-02 (nc59/nc61, Ultra 20x popQ, 2 runs each: 20x total 215-240/663-677 ->
+        // 91-106/517-573 ms p50/p95, near (<128) 258-271/483-524 -> 65-70/131-144). Read once.
+        number("core:custom_first", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
         // chiacraft (terrain thread T1, 12-01, no page): the client terrain thread lights cubes
         // with the light pool instead of waiting on it (`client::terrain::helped`), on (nc40:
         // 20x p95 ~190 ms better in both runs); off: as before. The same results in the same
