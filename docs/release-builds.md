@@ -14,8 +14,10 @@ touches it.
     default leaves out Intel Macs.
 
   From a terminal: `gh workflow run chiacraft-build.yml --ref dev` (add `-f platforms=linux-x64`
-  for one). The archives are the run's artifacts, kept 90 days; download them from the run's
-  page or with `gh run download <run id>`.
+  for one). The archives are the run's artifacts, kept 90 days, each uploaded as the file itself
+  (`chiacraft-<label>-<platform>.zip` / `.tar.gz`, not a zip around it); download them from the
+  run's page or with `gh run download <run id>`. The platform-named copies beside them (kept a
+  day) are for the signing and release jobs.
 - **On a tag** `chiacraft-v<version>` (e.g. `chiacraft-v0.1.0`): all four platforms, then a
   GitHub **pre-release** named after the tag with every archive attached. Nothing is published
   unless every build passed. Plain `v*` tags start upstream's `release.yml` instead, which fails
