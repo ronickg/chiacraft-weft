@@ -119,7 +119,9 @@ fn every_box_fits_its_model() {
     for e in std::fs::read_dir(&dir).expect("the models").flatten() {
         let name = e.file_name().to_string_lossy().to_string();
         let Some(model) = name.strip_suffix(".geo.json") else { continue };
-        if !model.ends_with("_fly") && !BOXES.iter().any(|(m, _)| *m == model) {
+        // A carried pelt (`pelt_fur`, `pelt_hide`: `src/pelt_look.rs`) is worn by the player, not
+        // a creature.
+        if !model.ends_with("_fly") && !model.starts_with("pelt_") && !BOXES.iter().any(|(m, _)| *m == model) {
             problems.push(format!("{model}: a model with no box in bodies::BOXES"));
         }
     }

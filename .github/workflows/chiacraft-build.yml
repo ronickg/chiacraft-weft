@@ -157,6 +157,14 @@ jobs:
           if-no-files-found: error
           compression-level: 0
 
+      # The test kit built with this game (testkit.zip and its mod-abi.txt), for test machines:
+      # scripts run with it in run/mods. Not part of a player's archive or the release.
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ${{ matrix.platform }}-testkit
+          path: ${{ steps.package.outputs.testkit }}
+          if-no-files-found: error
+
   sign-macos:
     needs: [plan, build]
     if: needs.plan.outputs.sign == 'true'
@@ -258,7 +266,7 @@ jobs:
         run: |
           mkdir release
           for dir in artifacts/*; do
-            case "$dir" in *-signed) continue ;; esac
+            case "$dir" in *-signed | *-testkit) continue ;; esac
             if [ -d "$dir-signed" ]; then cp "$dir-signed"/* release/; else cp "$dir"/* release/; fi
           done
           ls -l release
