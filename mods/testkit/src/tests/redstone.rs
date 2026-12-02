@@ -1128,14 +1128,18 @@ pub async fn body_walking(t: T) -> R {
     // Somewhere on the deck: two blocks on from where it stands when the order arrives (the deck
     // flies at 6 a second; a point read a round trip before was off it on CI).
     t.op(&format!("navigate_by {} 0 0 2", pig.trim())).await?;
+    // The furthest it got: done with the walk, a pig strolls off by itself (12-02 CI: +1.24 at
+    // 0.5 s, the walk done, then its own stroll back to -1.78 by 3 s).
     let mut end = start.clone();
+    let mut furthest = f64::MIN;
     for i in 0..6 {
         t.secs(0.5).await?;
         end = offset(t.clone()).await?;
+        furthest = furthest.max(end[2] - start[2]);
         t.note(format!("walk {:.1} s: {end:?}", 0.5 * (i + 1) as f64));
     }
     t.check(end[1] > 0.5, format!("it is still on the deck: {end:?} above it"));
-    t.probe("how far along the deck it walked", (end[2] - start[2]) as f32, end[2] - start[2] > 0.8);
+    t.probe("how far along the deck it walked", furthest as f32, furthest > 0.8);
     Ok(())
 }
 
