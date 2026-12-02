@@ -100,6 +100,7 @@ impl Server {
                 // chiacraft (finish pool F0b): the snapshot cubes their reads outside the cube go through.
                 log::debug!(target: "load", "snapshot cubes so far: {}", crate::generation::snapshot_cubes_line());
                 log::debug!(target: "load", "snapshot cubes by stage so far: {}", crate::generation::snapshot_stages_line());
+                log::debug!(target: "load", "far scatter so far: {}", super::lod_tops::scatter_reads_line());
             }
         }
         if !crate::log::on(crate::log::Channel::Load, log::Level::Trace) || self.backlog.is_empty() {
