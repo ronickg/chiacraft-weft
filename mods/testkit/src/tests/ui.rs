@@ -706,8 +706,12 @@ pub async fn chat(t: T) -> R {
         ("/feed 20", "stomach filled with 18 units", "желудок заполнен: 18 единиц"),
         ("/give @p base:nothing", "usage: /give", "использование: /give"),
     ];
-    for (line, _, _) in replies {
-        t.cmd(line).await?;
+    // Typed, as a player does: `t.cmd`'s answers come back by id and never reach the chat
+    // (ci-fix-1130), and the lines read were the join message (ci-old-1202).
+    for (line, want_en, _) in replies {
+        t.c().say(line);
+        t.until(&format!("{line} answered in the chat"), Duration::from_secs(5), |t| t.c().chat_line(0).contains(want_en))
+            .await?;
     }
     let lines = |t: &T| (0..3).rev().map(|i| t.c().chat_line(i)).collect::<Vec<_>>();
     let en = lines(&t);
