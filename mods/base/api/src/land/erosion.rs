@@ -48,6 +48,31 @@ const CREST: i64 = 1229;
 pub const EROSION_RELIEF_OCTAVES: u32 = 2;
 pub const SALT: u64 = 0xE205;
 
+/// The world's erosion setting (`base:erosion`, a world setting, off by default until its GPU twin
+/// passes an exactness run under `core:terrain_check`: gpu-land, 12-02). Read through `refresh`
+/// by the land's callbacks, since only a mod's own threads can read a setting.
+pub static EROSION: weft_sdk::Config<bool> = weft_sdk::Config::named("erosion");
+
+std::thread_local! {
+    static ON: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Whether this thread's land has the erosion (`refresh`, or `set_on` off the game: the checks,
+/// sheets and maps).
+pub fn on() -> bool {
+    ON.with(|o| o.get())
+}
+
+/// Turns the erosion on or off for this thread's land.
+pub fn set_on(on: bool) {
+    ON.with(|o| o.set(on));
+}
+
+/// This thread's erosion from the world's setting: the land's callbacks call it first.
+pub fn refresh() {
+    set_on(EROSION.get());
+}
+
 fn isqrt(v: i64) -> i64 {
     if v <= 0 {
         return 0;
@@ -168,6 +193,9 @@ fn relief(f: &Fields, x: i32, z: i32, rise: i32, hills: i32) -> i32 {
 /// hills' and the ranges' slopes, none on level ground or where neither stands, faded out toward
 /// the sea (`EROSION_SHORE`), so coasts and sea floors keep their lines.
 pub fn erode(h: &Here, under: impl FnOnce() -> i32) -> i32 {
+    if !on() {
+        return 0;
+    }
     let rise = MOUNTAINS_RISE.at(h);
     let hills = ((HILLS_AREA.at(h) as i64 * q4(HILLS.0 * COAST_CALM) as i64
         + HILLS_INLAND.at(h) as i64 * q4(HILLS.0 * (1.0 - COAST_CALM)) as i64)

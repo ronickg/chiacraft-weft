@@ -819,11 +819,24 @@ pub fn features() -> Vec<Landform> {
         // chiacraft (far-g4a): a near cube column's or a distant tile's points in one call.
         // chiacraft (gpu-land): its twin on the GPU (`gpu`), run with `core:gpu_land` (near cube
         // columns) and `core:gpu_land_tiles` (distant tiles).
-        Landform::custom_batch(customs, customs_batch)
-            .gpu(&gpu::source(), gpu::ENTRY, |f, ask, out| match ask {
+        // terrain-wins: each reads the world's erosion setting first (`erosion::refresh`).
+        Landform::custom_batch(
+            |f, x, z| {
+                erosion::refresh();
+                customs(f, x, z)
+            },
+            |f, xs, zs, out| {
+                erosion::refresh();
+                customs_batch(f, xs, zs, out)
+            },
+        )
+        .gpu(&gpu::source(), gpu::ENTRY, |f, ask, out| {
+            erosion::refresh();
+            match ask {
                 GpuAsk::Area(area) => gpu::tables(f, area, out),
                 GpuAsk::Groups(groups) => gpu::tables_groups(f, groups, out),
-            })
+            }
+        })
             .named("land"),
     ]
 }
@@ -2984,6 +2997,9 @@ mod tests {
     fn erosion_cuts_gullies() {
         use erosion::{EROSION_OCTAVES, EROSION_SLOPE, EROSION_WAVE, erode};
         let f = fields(1);
+        erosion::set_on(false);
+        assert_eq!(erode(&Here::new(&f, -1900 * 16, 400 * 16), || q4(SEA as f64 + 40.0)), 0, "off by default");
+        erosion::set_on(true);
         let most: f64 = (0..EROSION_OCTAVES).map(|o| EROSION_SLOPE * EROSION_WAVE / (1u32 << o) as f64 / std::f64::consts::TAU).sum();
         let (mut on, mut sum, mut abs, mut flat, mut steps) = (0i64, 0i64, 0i64, 0, 0i64);
         for z in (-4000..4000).step_by(37) {

@@ -11,6 +11,7 @@ fn main() {
         .and_then(|s| s.parse().ok())
         .unwrap_or(1);
     let f = l::fields(seed);
+    l::erosion::set_on(true);
     // The river network, a region at a time (each worked out once and kept): fresh regions far
     // from the columns timed below.
     let region = l::RIVER_REGION * l::RIVER_NODE;
