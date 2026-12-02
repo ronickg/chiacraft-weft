@@ -807,6 +807,8 @@ pub struct Client {
     last_break: Option<(u64, IVec3, crate::world::placement::Part)>,
     melee_recovery: f32,
     use_delay: f32,
+    /// chiacraft (ci-old-1202): a use happened last frame (`use_repeats`).
+    used_last_frame: bool,
     /// Each action as the server last heard of it (`send_keys`).
     keys_down: Vec<bool>,
     helm_pilot: Option<crate::controller::Pilot>,
@@ -1302,6 +1304,7 @@ impl Client {
             last_break: None,
             melee_recovery: 0.0,
             use_delay: 0.0,
+            used_last_frame: false,
             keys_down: Vec::new(),
             helm_pilot: None,
             grabbed_body: None,
@@ -2442,7 +2445,13 @@ impl Client {
             if !self.held_without_helm(input, "core:use") {
                 self.using = None;
             }
-        } else if self.pressed_without_helm(input, "core:use") || (self.held_without_helm(input, "core:use") && self.use_delay <= 0.0) {
+        } else if use_repeats(
+            self.pressed_without_helm(input, "core:use"),
+            self.held_without_helm(input, "core:use"),
+            self.use_delay,
+            std::mem::take(&mut self.used_last_frame),
+        ) {
+            self.used_last_frame = true;
             send_look.send(&mut self.conn);
             if let Some(id) = self.target_entity {
                 self.conn.send(ToServer::Interact(id));
@@ -5143,4 +5152,29 @@ fn step_player(p: &mut LocalPlayer, input: &Input, block: &impl physics::Cells, 
     }
     p.on_ground = w.on_ground || (p.pos == before && p.on_ground);
     p.landed |= p.on_ground;
+}
+
+/// chiacraft (ci-old-1202): whether `core:use` acts this frame: a new press always; held, once
+/// `use_delay` ran out, but never in the frame right after a use. One frame longer than the delay
+/// (CI's software Vulkan; a game under 5 fps) made a single tap act twice: a tap stays down into
+/// the next frame (`Running::hold`), and both eggs went, two blocks were placed, a bow shot twice.
+fn use_repeats(pressed: bool, held: bool, use_delay: f32, used_last_frame: bool) -> bool {
+    pressed || held && use_delay <= 0.0 && !used_last_frame
+}
+
+#[cfg(test)]
+mod use_repeat_tests {
+    use super::use_repeats;
+
+    #[test]
+    fn a_tap_over_a_slow_frame_uses_once() {
+        // The press frame, then the same tap still down after a 0.25 s frame: delay 0.2 - 0.25.
+        assert!(use_repeats(true, true, 0.0, false));
+        assert!(!use_repeats(false, true, -0.05, true));
+        // Held on: the frame after that repeats, as holding the button always did.
+        assert!(use_repeats(false, true, -0.3, false));
+        // Not yet time, or let go.
+        assert!(!use_repeats(false, true, 0.1, false));
+        assert!(!use_repeats(false, false, -1.0, false));
+    }
 }
