@@ -1,0 +1,33 @@
+# settings-menu round 3 (12-02), item (a): chiacraft's shader pack off (launched with no pack, as Ronald left it), the Graphics
+# and Fantasy tabs say so over their rows and in each pack-drawn row's cost cell, en and ru, then "Turn on".
+loaded
+wait 2
+screen base:video
+wait 1
+shot s3_a1_graphics_off.png
+screen base:video_fantasy
+wait 1
+shot s3_a2_fantasy_off.png
+set_config core:language ru_ru
+wait 1.5
+screen base:video
+wait 1
+shot s3_a3_ru_graphics_off.png
+screen base:video_fantasy
+wait 1
+shot s3_a4_ru_fantasy_off.png
+set_config core:language en_us
+wait 1.5
+screen base:video
+wait 1
+tap_once base:video text:Turn on
+wait 4
+screen base:video
+wait 1
+shot s3_a5_turned_on.png
+key Escape
+wait 0.5
+key Escape
+wait 3
+shot s3_a6_world_after.png
+quit

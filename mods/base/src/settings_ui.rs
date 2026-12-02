@@ -135,6 +135,16 @@ pub fn note_row(ui: &mut Ui, t: f32, name: &str, value: impl Fn(&ClientView, &mu
     });
 }
 
+/// A line of text (`key`, wrapping) with a button over the cost column (`button`): a note the
+/// player can act on at once (the shader pack off, and "Turn on").
+pub fn line_button(ui: &mut Ui, t: f32, key: &str, button_key: &str, f: impl Fn(&ClientView) + Send + Sync + 'static) {
+    ui.row(S::row().gap(gap(t)), |ui| {
+        ui.text_styled(S::default().scale(t).w(before_cost_w(t) - 8.0 * t), key, &[]);
+        ui.row(S::row().w(8.0 * t - gap(t)), |_| {});
+        button(ui, t, button_key, S::default(), f);
+    });
+}
+
 /// A line of text across the rows, dim, at `t` (a note under a group).
 pub fn note(ui: &mut Ui, t: f32, key: &str) {
     ui.text_styled(S::default().class("dim").scale(t).max_w(row_w(t)), key, &[]);

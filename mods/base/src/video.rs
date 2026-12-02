@@ -648,11 +648,43 @@ fn looks_off(key: &str) -> bool {
 
 /// What a row's cost cell says instead of its cost: a value waiting for the next start, or a
 /// row the Minecraft look turns off (it said so in place of what the row does, mc-look).
+/// A row whose look is drawn by chiacraft's shader pack: the effects and the fantasy rows the pack
+/// reads (`look.rs`' options). Fireflies, wind life and the clouds are the game's own, and work
+/// without it.
+fn in_pack(key: &str) -> bool {
+    FEATURES.iter().any(|f| f.key == key)
+        || ["storybook", "night_sky", "shooting_stars", "moon_size", "glow", "biome_air", "sky_events", "sparkle"].contains(&key)
+}
+
+/// A preset row's cost cell: "Shaders: off" while chiacraft's pack is off (the master sets only
+/// what the pack draws).
+fn pack_note_cell(ui: &mut Ui, t: f32) {
+    ui.text_bind_styled(S::default().w(crate::settings_ui::cost_w(t)).scale(t).no_wrap(), |_, out| {
+        if crate::shaderpack::off() {
+            out.set("video.base.pack_off_short", &[]);
+        } else {
+            out.set("video.base.cost.none", &[]);
+        }
+    });
+}
+
+/// The note over a tab's rows while chiacraft's pack is off, with the button that turns it back on.
+fn pack_off_line(ui: &mut Ui, t: f32) {
+    if crate::shaderpack::off() {
+        crate::settings_ui::line_button(ui, t, "video.base.pack_off", "video.base.pack_turn_on", |c| {
+            crate::shaderpack::turn_on();
+            c.client().rebuild_screen();
+        });
+    }
+}
+
 fn row_note(key: &str) -> Option<&'static str> {
     if waiting(key) {
         Some("video.base.after_restart_short")
     } else if crate::mc_look::on() && looks_off(key) {
         Some("video.base.mc_look.off_short")
+    } else if crate::shaderpack::off() && in_pack(key) {
+        Some("video.base.pack_off_short")
     } else {
         None
     }
@@ -1602,6 +1634,7 @@ pub fn register(r: &mut Registry) {
             // used first): how far, the effects (what a preset sets, Low to Ultra), ray tracing where
             // the GPU traces rays, then the frame's own rows.
             ui.column(S::column().gap(2.0).h(scroll).scroll(), move |ui| {
+                pack_off_line(ui, t);
                 // The Minecraft look first (`mc_look.rs`): the look as a whole, before what it costs.
                 group_heading(ui, t, "look");
                 row_ui(ui, t, &LOOK_ROWS, 0, step_look);
@@ -1647,6 +1680,7 @@ pub fn register(r: &mut Registry) {
             }
             crate::video_costs::measure_line(ui, t, || measured_rows(crate::video_costs::Tab::Extra), after_restart);
             ui.column(S::column().gap(2.0).h(scroll).scroll(), move |ui| {
+                pack_off_line(ui, t);
                 crate::settings_ui::note(ui, t, "video.base.developer.parts");
                 for i in 0..PARTS.len() {
                     // Traced shadows, reflections and the denoiser only where the GPU traces rays.
@@ -1683,10 +1717,11 @@ pub fn register(r: &mut Registry) {
                     step_fantasy_master(1);
                     c.client().rebuild_screen();
                 },
-                |ui| ui.row(S::row().w(crate::settings_ui::cost_w(t)), |_| {}),
+                |ui| pack_note_cell(ui, t),
             );
             crate::video_costs::measure_line(ui, t, || measured_rows(crate::video_costs::Tab::Fantasy), after_restart);
             ui.column(S::column().gap(2.0).h(scroll).scroll(), move |ui| {
+                pack_off_line(ui, t);
                 for i in 0..FANTASY_ROWS.len() {
                     row_ui(ui, t, &FANTASY_ROWS, i, step_fantasy);
                 }
