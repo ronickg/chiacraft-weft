@@ -19,10 +19,15 @@ pub enum Stage {
     Asked,
     /// Its column's CPU-made heights (`terrain_gpu::custom_heights`) done, its job sent to the GPU's queue.
     Custom,
+    /// chiacraft (unpack order U0): taken into the GPU thread's sorted queue (`terrain_gpu` `cubes`),
+    /// which happens only when one of the slot's two read-back buffers is free.
+    Queued,
     /// In a batch dispatched to the GPU (`terrain_gpu` `cubes`).
     Dispatched,
     /// Its batch read back, handed to an unpacking thread.
     ReadBack,
+    /// chiacraft (U0): an unpacking thread took its cube column (`terrain_gpu::unpack_column`).
+    UnpackStart,
     /// Unpacked, waiting to be finished (`FINISHING`).
     Unpacked,
     /// Taken by a finishing task.
@@ -48,18 +53,25 @@ pub enum Stage {
     Meshed,
 }
 
-const STAGES: usize = 15;
+const STAGES: usize = 17;
 
 /// The intervals logged: name, from, to.
 /// chiacraft (T0): "mesh queue" split in two, "to client" (the batch's way to the client world, its
 /// frame budget included) and "to mesh" (ready, waiting for a meshing task).
 /// chiacraft (M0): "to mesh" split again, "to ready" (waiting for the cubes around it) and "ready to
 /// mesh" (waiting for the scheduler and a meshing task).
-const INTERVALS: [(&str, Stage, Stage); 16] = [
+const INTERVALS: [(&str, Stage, Stage); 20] = [
     ("custom", Stage::Asked, Stage::Custom),
     ("gpu queue", Stage::Custom, Stage::Dispatched),
+    // chiacraft (U0): "gpu queue" in two: waiting for a free read-back buffer, then in the sorted queue.
+    ("to gpu queue", Stage::Custom, Stage::Queued),
+    ("in gpu queue", Stage::Queued, Stage::Dispatched),
     ("gpu", Stage::Dispatched, Stage::ReadBack),
     ("unpack", Stage::ReadBack, Stage::Unpacked),
+    // chiacraft (U0): "unpack" in two: waiting for an unpacking thread (the batch's GPU-land keep
+    // task included), then the column's copy, keep and warm.
+    ("unpack queue", Stage::ReadBack, Stage::UnpackStart),
+    ("unpack work", Stage::UnpackStart, Stage::Unpacked),
     ("finish queue", Stage::Unpacked, Stage::FinishStart),
     ("phase A", Stage::FinishStart, Stage::PhaseA),
     ("prelight", Stage::PhaseA, Stage::Prelit),
@@ -77,7 +89,9 @@ const INTERVALS: [(&str, Stage, Stage); 16] = [
 /// The near cubes' pools whose busy time is logged.
 /// chiacraft (near cubes C): "custom" is the finish pool's time on mods' heights for cube columns
 /// asked (`terrain_gpu::custom_heights`), apart from its finishing.
-pub const POOLS: [&str; 7] = ["unpack", "finish", "light", "mesh", "mesh urgent", "phase B", "custom"];
+/// chiacraft (unpack order U2): "warm" the pool working out cube columns' starts with
+/// `core:unpack_warm` 2 (`terrain_gpu::warming`).
+pub const POOLS: [&str; 8] = ["unpack", "finish", "light", "mesh", "mesh urgent", "phase B", "custom", "warm"];
 pub const UNPACK: usize = 0;
 pub const FINISH: usize = 1;
 pub const LIGHT: usize = 2;
@@ -85,7 +99,8 @@ pub const MESH: usize = 3;
 pub const MESH_URGENT: usize = 4;
 pub const PHASE_B: usize = 5;
 pub const CUSTOM: usize = 6;
-static BUSY_NS: [AtomicU64; 7] = [const { AtomicU64::new(0) }; 7];
+pub const WARM: usize = 7;
+static BUSY_NS: [AtomicU64; 8] = [const { AtomicU64::new(0) }; 8];
 
 /// Phase B of two-phase finishing: how many were done and their time, how many were meshed again
 /// (it changed a cell that can be seen) and how many had their features placed again whole.
@@ -104,6 +119,21 @@ pub static UNPACK_WARMED: AtomicU64 = AtomicU64::new(0);
 pub static UNPACK_SKIPPED: AtomicU64 = AtomicU64::new(0);
 pub static UNPACK_COPY_NS: AtomicU64 = AtomicU64::new(0);
 pub static UNPACK_WARM_NS: AtomicU64 = AtomicU64::new(0);
+/// chiacraft (U0): the batch-wide GPU-land keep task (`Terrain::keep_given` for every column of a
+/// batch before any of its unpacks): batches, columns kept, time; and the GPU thread's turns at a
+/// slot with no free read-back buffer (its next batch waits for the unpacks of an earlier one).
+pub static UNPACK_KEEP_BATCHES: AtomicU64 = AtomicU64::new(0);
+pub static UNPACK_KEEP_COLS: AtomicU64 = AtomicU64::new(0);
+pub static UNPACK_KEEP_NS: AtomicU64 = AtomicU64::new(0);
+pub static SLOT_TURNS: AtomicU64 = AtomicU64::new(0);
+pub static SLOT_FULL: AtomicU64 = AtomicU64::new(0);
+/// chiacraft (U1): the waiting queues' scores worked out again (`core:queue_rescore`): times, entries,
+/// time; batches copied out at read-back (`core:readback_copy`) and that time.
+pub static RESCORES: AtomicU64 = AtomicU64::new(0);
+pub static RESCORED: AtomicU64 = AtomicU64::new(0);
+pub static RESCORE_NS: AtomicU64 = AtomicU64::new(0);
+pub static COPY_BATCHES: AtomicU64 = AtomicU64::new(0);
+pub static COPY_NS: AtomicU64 = AtomicU64::new(0);
 
 /// chiacraft (terrain thread T0): the client's taking of terrain batches (`take_terrain`): its time,
 /// cubes put in, batches cut at the frame's budget, and frames it ended with batches still waiting.
@@ -450,6 +480,7 @@ pub fn busy_add(i: usize, ns: u64) {
 fn threads(i: usize) -> usize {
     match i {
         UNPACK => super::terrain_gpu::unpack_threads(),
+        WARM => super::terrain_gpu::warm_threads(),
         FINISH | CUSTOM => crate::client_terrain().current_num_threads(),
         PHASE_B => (super::phase_b::THREADS)(),
         LIGHT => super::terrain::pool().current_num_threads(),
@@ -611,12 +642,19 @@ pub fn tick() {
     use crate::features::warm_stats as ws;
     let (known, lookups, made, remade, made_ns) =
         (take(&ws::COLUMNS_KNOWN), take(&ws::LOOKUPS), take(&ws::MADE), take(&ws::REMADE), take(&ws::MADE_NS));
+    let (keep_b, keep_c, keep_ns, turns, full) =
+        (take(&UNPACK_KEEP_BATCHES), take(&UNPACK_KEEP_COLS), take(&UNPACK_KEEP_NS), take(&SLOT_TURNS), take(&SLOT_FULL));
+    let (rs, rs_n, rs_ns, cp_b, cp_ns) = (take(&RESCORES), take(&RESCORED), take(&RESCORE_NS), take(&COPY_BATCHES), take(&COPY_NS));
     let unpack = if cols > 0 {
         format!(
-            "; unpack {cols} columns: {copied} cubes copied ({:.0} us a column), {dropped} dropped first; {warmed} warmed ({:.0} us each, {known} already known), {skipped} skipped; warm cells {lookups} looked up, {made} worked out ({remade} again), {:.0} ms of it working out",
+            "; unpack {cols} columns: {copied} cubes copied ({:.0} us a column), {dropped} dropped first; {warmed} warmed ({:.0} us each, {known} already known), {skipped} skipped; warm cells {lookups} looked up, {made} worked out ({remade} again), {:.0} ms of it working out; batch keep {keep_b} batches, {keep_c} columns, {:.0} ms ({:.1} ms a batch); GPU slot turns {turns}, {full} with no free read-back; queues scored again {rs} times ({rs_n} entries, {:.1} ms); {cp_b} batches copied out ({:.1} ms)",
             copy_ns as f64 / cols as f64 / 1000.0,
             warm_ns as f64 / warmed.max(1) as f64 / 1000.0,
-            made_ns as f64 / 1e6
+            made_ns as f64 / 1e6,
+            keep_ns as f64 / 1e6,
+            keep_ns as f64 / 1e6 / keep_b.max(1) as f64,
+            rs_ns as f64 / 1e6,
+            cp_ns as f64 / 1e6
         )
     } else {
         String::new()
