@@ -513,7 +513,9 @@ const fn column_kept<T>() -> ColumnKept<T> {
 /// The value kept for `key`, made with `make` the first time (two workers asking at once may
 /// both make it: the same value).
 fn kept<T: Clone>(m: &ColumnKept<T>, key: ColumnKey, make: impl FnOnce() -> T) -> T {
-    let shard = &m[(key.2.wrapping_mul(31).wrapping_add(key.3) & 15) as usize];
+    // By the cube column's index, not its block coordinates: those are multiples of 16, which put
+    // every key in shard 0 (nc62: all 14 workers on one lock, wiped every 1024 cube columns).
+    let shard = &m[((key.2 >> 4).wrapping_mul(31).wrapping_add(key.3 >> 4) & 15) as usize];
     if let Some(v) = shard.lock().unwrap().get(&key).cloned() {
         return v;
     }
@@ -531,7 +533,10 @@ fn kept<T: Clone>(m: &ColumnKept<T>, key: ColumnKey, make: impl FnOnce() -> T) -
 fn column_falls(g: &Gen, cols: &[Column; 256], ox: i32, oz: i32) -> std::sync::Arc<[i32; 256]> {
     static FALLS: ColumnKept<std::sync::Arc<[i32; 256]>> = column_kept();
     kept(&FALLS, (g.seed(), g.dimension(), ox, oz), || {
-        std::sync::Arc::new(std::array::from_fn(|i| fall(g, ox + (i % 16) as i32, oz + (i / 16) as i32, cols[i].height)))
+        // Not under the sea: rock faces pass those columns over (`rock_faces`).
+        std::sync::Arc::new(std::array::from_fn(|i| {
+            if cols[i].height < SEA { 0 } else { fall(g, ox + (i % 16) as i32, oz + (i / 16) as i32, cols[i].height) }
+        }))
     })
 }
 
