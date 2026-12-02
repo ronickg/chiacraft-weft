@@ -380,6 +380,10 @@ pub async fn skiff_smooth(t: T) -> R {
     // A jump is what a step has beyond its 6 blocks a second: a long frame of the machine's makes
     // a long step of a steady glide too, seen a frame later.
     let (mut turns, mut dir, mut jump, mut slip, mut longest, mut before) = (0, 0.0f64, 0.0f64, 0.0f64, 0.0f64, 0.0f64);
+    // What the client's 0.25 s step cap (`accum += dt.min(0.25)`) dropped of the last frame: its
+    // body clock snaps that back later, a step of 6 a second times it (12-02 CI: a 292 ms frame,
+    // a 0.169 step). Nothing on a machine whose frames stay under the cap.
+    let mut lost_before = 0.0f64;
     let (mut last, mut rel) = (x(&t, skiff), x(&t, idol) - x(&t, skiff));
     let start = std::time::Instant::now();
     while start.elapsed().as_secs_f64() < 3.5 {
@@ -394,8 +398,9 @@ pub async fn skiff_smooth(t: T) -> R {
             }
             dir = d.signum();
         }
-        (jump, slip) = (jump.max(d.abs() - 6.0 * (dt + before)), slip.max((now_rel - rel).abs()));
-        (last, rel, before) = (now, now_rel, dt);
+        let lost = (dt - 0.25).max(0.0);
+        (jump, slip) = (jump.max(d.abs() - 6.0 * (dt + before + lost + lost_before)), slip.max((now_rel - rel).abs()));
+        (last, rel, before, lost_before) = (now, now_rel, dt, lost);
     }
     t.note(format!(
         "{turns} reversals in 3.5 s, jumps up to {jump:.3}, longest frame {:.0} ms, rider moves on the deck up to {slip:.4} a frame",
