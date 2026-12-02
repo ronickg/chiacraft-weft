@@ -7,9 +7,59 @@ pub(super) struct Arrival {
     pub data: PlayerData,
     clock: u64,
     started: Instant,
+    /// chiacraft (ci-entry-1202): when the client last said its entry grew (`ToServer::Loading`),
+    /// and to what. From `started` for a client that never says.
+    progressed: Instant,
+    progress: u32,
     pub ready: bool,
     /// Through a portal (chiacraft, `travel`): a few seconds before anything can hurt them.
     portal: bool,
+}
+
+impl Arrival {
+    /// The client's entry grew to `progress` (`ToServer::Loading`): the stall clock starts over.
+    pub(super) fn progressed(&mut self, progress: u32) {
+        if progress > self.progress {
+            (self.progress, self.progressed) = (progress, Instant::now());
+        }
+    }
+}
+
+/// chiacraft (ci-entry-1202): a joining client that stops loading is let go `ENTRY_STALL` after
+/// its last progress, and any after `ENTRY_CAP`. Weft's 60 s from arrival also dropped slow
+/// machines still loading (two games on CI's software Vulkan took 59-73 s).
+const ENTRY_STALL: Duration = Duration::from_secs(60);
+const ENTRY_CAP: Duration = Duration::from_secs(300);
+
+/// Why a world entry is given up after `since_arrival` with its last progress `since_progress`
+/// ago, or `None` while it may go on.
+fn entry_given_up(since_arrival: Duration, since_progress: Duration) -> Option<&'static str> {
+    if since_arrival >= ENTRY_CAP {
+        Some("over the cap")
+    } else if since_progress >= ENTRY_STALL {
+        Some("no progress")
+    } else {
+        None
+    }
+}
+
+#[cfg(test)]
+mod entry_tests {
+    use super::*;
+
+    #[test]
+    fn a_slow_entry_goes_on_while_it_loads_a_stalled_or_endless_one_does_not() {
+        let s = Duration::from_secs;
+        // Slow but loading: 90 s in, progress 5 s ago.
+        assert_eq!(entry_given_up(s(90), s(5)), None);
+        // Stalled: nothing for 60 s.
+        assert_eq!(entry_given_up(s(61), s(60)), Some("no progress"));
+        // A client that never reports counts from arrival, as Weft's 60 s did.
+        assert_eq!(entry_given_up(s(60), s(60)), Some("no progress"));
+        assert_eq!(entry_given_up(s(59), s(59)), None);
+        // Progress forever is still capped.
+        assert_eq!(entry_given_up(s(300), s(1)), Some("over the cap"));
+    }
 }
 
 impl Server {
@@ -124,7 +174,9 @@ impl Server {
         p.identity = Arc::new(PlayerIdentity { name, key });
         p.dim = dim;
         let portal = arrived.is_some();
-        p.arrival = Some(Arrival { data, clock: self.dims[dim as usize].time, started: Instant::now(), ready: false, portal });
+        let now = Instant::now();
+        p.arrival =
+            Some(Arrival { data, clock: self.dims[dim as usize].time, started: now, progressed: now, progress: 0, ready: false, portal });
         log::debug!(target: "load", "streaming spawn for {} before joining", p.identity.name);
         p.conn
             .send(ToClient::PrepareJoin { dim, pos, seed: self.cfg.seed, look });
@@ -153,7 +205,10 @@ impl Server {
             } else if arrival.ready {
                 let arrival = p.arrival.take().unwrap();
                 self.join(c, pi, arrival);
-            } else if (self.cfg.dedicated || pi != 0) && arrival.started.elapsed() >= Duration::from_secs(60) {
+            } else if (self.cfg.dedicated || pi != 0)
+                && let Some(why) = entry_given_up(arrival.started.elapsed(), arrival.progressed.elapsed())
+            {
+                log::info!("{}: world entry given up ({why})", p.identity.name);
                 p.conn
                     .send(ToClient::Disconnect("world entry timed out".into()));
                 p.conn.close();

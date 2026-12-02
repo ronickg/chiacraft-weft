@@ -542,8 +542,18 @@ pub async fn clouds(t: T) -> R {
         .await?;
     t.c().teleport([s.pos.x, 150.0, s.pos.z]);
     t.c().set_look(0.0, 35.0);
-    t.secs(1.0).await?;
-    let wall = t.shot("wall").await?.share(0.2, 0.3, 0.8, 0.7, white);
+    // chiacraft (ci-entry-1202): after the drop from 330 the new wall's sections can take
+    // more than a second to show on CI's llvmpipe (46933951000's shot was open sky, "0% of its
+    // columns shown"), so shoot again until it hides them or 10 s pass.
+    let mut wall = 1.0;
+    for i in 0..10 {
+        t.secs(1.0).await?;
+        wall = t.shot("wall").await?.share(0.2, 0.3, 0.8, 0.7, white);
+        t.note(format!("wall try {i}: white {wall:.3}"));
+        if wall < 0.005 {
+            break;
+        }
+    }
     t.check(wall < 0.005, format!("clouds through a wall: {wall:.3}"));
     // Weather supplies cloud appearance to the same environment as external sources.
     // Seed 5 has a cloud in this cell. Frame its interior so sky gaps don't dominate the tint probes.

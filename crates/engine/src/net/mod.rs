@@ -671,6 +671,10 @@ messages! {
         /// The player's credentials for the achievement the world asked about
         /// (`ToClient::AskAchievement`; chiacraft): JSON, at most a few.
         Proofs(Vec<String>),
+        /// chiacraft (ci-entry-1202): how far the world entry has come (`Client::entry_progress`),
+        /// sent while preparing when it grew; the server's stalled-entry limit counts from the
+        /// last growth (`player_file::finish_joins`).
+        Loading(u32),
     }
 }
 
