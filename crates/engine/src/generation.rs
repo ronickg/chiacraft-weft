@@ -81,6 +81,12 @@ pub struct Kept {
     before: FxHashMap<Key, Arc<Vec<u32>>>,
 }
 
+/// chiacraft (finish pool S2): `core:snapshot_point`, read once.
+fn snapshot_point() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| crate::config::by_name("core:snapshot_point").is_some_and(|id| crate::config::get(id) != 0.0))
+}
+
 /// `core:snapshot_cache`: cubes a shard keeps lately (0: the 128 shared, as before). Read once.
 fn snapshot_cache() -> usize {
     static N: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
@@ -118,7 +124,59 @@ impl<'a> Snapshot<'a> {
                 .as_ref()
                 .map_or(0, |t| t.read(self.seed, p.x, p.y, p.z));
         }
+        if let Some(s) = self.read_unveined(p) {
+            return s;
+        }
         self.cube(cube)[local_index(p.rem_euclid(IVec3::splat(16)))]
+    }
+    /// chiacraft (finish pool S2, `core:snapshot_point`): the block at `p` from the terrain alone,
+    /// one column and one cave sample, where the snapshot is the terrain with only the dimension's
+    /// leading buried veins on it (`features::buried`) and the terrain's block there is none they
+    /// replace: they never put or replace air or a liquid, and a block none of them takes stays as it
+    /// is, so the snapshot's block is the terrain's. Exact by construction. `None`: the whole cube.
+    /// With `core:terrain_check` on, the cube's is read too and a difference logged (the cube's kept).
+    fn read_unveined(&self, p: IVec3) -> Option<u32> {
+        use std::sync::atomic::Ordering::Relaxed;
+        if !snapshot_point() || self.terrain_only {
+            return None;
+        }
+        let def = self.def();
+        let t = def.terrain.as_ref()?;
+        if def.builtin.is_some() || def.generator.is_some() {
+            return None;
+        }
+        let b = crate::features::buried(self.c, self.dim);
+        if def
+            .features
+            .iter()
+            .take_while(|f| f.stage < self.before)
+            .count()
+            > b.n
+        {
+            return None;
+        }
+        let s = t.read(self.seed, p.x, p.y, p.z);
+        if b.takes.get(s as usize).copied().unwrap_or(true) {
+            SNAPSHOT_CUBES[7].fetch_add(1, Relaxed);
+            return None;
+        }
+        SNAPSHOT_CUBES[6].fetch_add(1, Relaxed);
+        if crate::server::terrain::check_on() {
+            static DIFFER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+            let old = self.cube(p.div_euclid(IVec3::splat(16)))[local_index(p.rem_euclid(IVec3::splat(16)))];
+            if old != s {
+                let n = DIFFER.fetch_add(1, Relaxed) + 1;
+                if n <= 20 || n.is_multiple_of(1000) {
+                    log::warn!(
+                        "terrain check: snapshot point {p} of {} before stage {}: the terrain's {s}, the cube's {old} ({n} so far)",
+                        def.name,
+                        self.before
+                    );
+                }
+                return Some(old);
+            }
+        }
+        Some(s)
     }
     pub fn surface_block(&self, x: i32, z: i32) -> u32 {
         self.def()
@@ -223,15 +281,16 @@ impl Kept {
 /// chiacraft (finish pool F0b, 12-02): the snapshot cubes' cache over the run (`Snapshot::cube`): reads,
 /// nanoseconds waiting for its lock, misses, nanoseconds making them (a miss's own reads of earlier
 /// stages count again inside it), times it was cleared full (a shard's turn with `core:snapshot_cache`),
-/// misses of a cube made before.
-pub static SNAPSHOT_CUBES: [std::sync::atomic::AtomicU64; 6] = [const { std::sync::atomic::AtomicU64::new(0) }; 6];
+/// misses of a cube made before, reads answered from the terrain alone (`core:snapshot_point`) and
+/// those it could not (a block the veins take).
+pub static SNAPSHOT_CUBES: [std::sync::atomic::AtomicU64; 8] = [const { std::sync::atomic::AtomicU64::new(0) }; 8];
 
 /// `SNAPSHOT_CUBES` as a log line.
 pub fn snapshot_cubes_line() -> String {
     use std::sync::atomic::Ordering::Relaxed;
-    let [reads, wait, misses, make, clears, again] = SNAPSHOT_CUBES.each_ref().map(|a| a.load(Relaxed));
+    let [reads, wait, misses, make, clears, again, points, taken] = SNAPSHOT_CUBES.each_ref().map(|a| a.load(Relaxed));
     format!(
-        "{reads} reads, waited {:.1} s on the lock ({:.1} us a read), {misses} missed ({:.1} %), {:.1} s making them ({:.0} us each), cleared {clears} times, {again} made again",
+        "{reads} reads, waited {:.1} s on the lock ({:.1} us a read), {misses} missed ({:.1} %), {:.1} s making them ({:.0} us each), cleared {clears} times, {again} made again; {points} points from the terrain, {taken} on a block veins take",
         wait as f64 / 1e9,
         wait as f64 / reads.max(1) as f64 / 1e3,
         misses as f64 * 100.0 / reads.max(1) as f64,
