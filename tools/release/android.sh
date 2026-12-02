@@ -1,4 +1,8 @@
 #!/usr/bin/env bash
+# STALE since the 11-22 Weft sync: crates/android is upstream's now (package weft_android,
+# libmain.so, mods as folders in game.zip), which this script and android-pack.py don't match.
+# Build APKs with upstream's .github/android/build.py (the "chiacraft build" workflow does).
+#
 # Builds chiacraft for Android and packs a debug-signed APK, without Gradle, Android Studio or CI:
 # cargo-ndk builds the game (crates/android, libchiacraft.so, the NativeActivity's library) and
 # every mod not marked `dist = false` as .so files per CPU; aapt2, zipalign and apksigner from the
