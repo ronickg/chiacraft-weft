@@ -500,40 +500,44 @@ pub static MOUTH_COLUMN: Config<bool> = Config::named("mouth_column");
 /// (`landmarks_near`); `base:column_skips`, on the Developer page, off as before. The same blocks.
 pub static COLUMN_SKIPS: Config<bool> = Config::named("column_skips");
 
-/// Kept per worker for up to 4096 cube columns, keyed by (seed, dimension, x, z).
-type ColumnKept<T> = std::cell::RefCell<std::collections::HashMap<(u64, u32, i32, i32), T>>;
+/// Kept for every worker (a cube column's cubes are finished on any of them), keyed by (seed,
+/// dimension, x, z), in 16 shards of up to 1024 cube columns each.
+type ColumnKey = (u64, u32, i32, i32);
+type ColumnKept<T> = std::sync::LazyLock<[std::sync::Mutex<std::collections::HashMap<ColumnKey, T>>; 16]>;
 
-fn kept<T: Clone>(m: &'static std::thread::LocalKey<ColumnKept<T>>, key: (u64, u32, i32, i32), make: impl FnOnce() -> T) -> T {
-    if let Some(v) = m.with_borrow(|m| m.get(&key).cloned()) {
+const fn column_kept<T>() -> ColumnKept<T> {
+    std::sync::LazyLock::new(|| std::array::from_fn(|_| Default::default()))
+}
+
+/// The value kept for `key`, made with `make` the first time (two workers asking at once may
+/// both make it: the same value).
+fn kept<T: Clone>(m: &ColumnKept<T>, key: ColumnKey, make: impl FnOnce() -> T) -> T {
+    let shard = &m[(key.2.wrapping_mul(31).wrapping_add(key.3) & 15) as usize];
+    if let Some(v) = shard.lock().unwrap().get(&key).cloned() {
         return v;
     }
     let v = make();
-    m.with_borrow_mut(|m| {
-        if m.len() > 4096 {
-            m.clear();
-        }
-        m.insert(key, v.clone());
-    });
+    let mut map = shard.lock().unwrap();
+    if map.len() >= 1024 {
+        map.clear();
+    }
+    map.insert(key, v.clone());
     v
 }
 
 /// Each column's `fall` in cube column (`ox`, `oz`), from its height in `cols`: it depends on the
 /// cube column only, so the 2-4 cubes of a steep column's face share it.
-fn column_falls(g: &Gen, cols: &[Column; 256], ox: i32, oz: i32) -> std::rc::Rc<[i32; 256]> {
-    thread_local! {
-        static FALLS: ColumnKept<std::rc::Rc<[i32; 256]>> = Default::default();
-    }
+fn column_falls(g: &Gen, cols: &[Column; 256], ox: i32, oz: i32) -> std::sync::Arc<[i32; 256]> {
+    static FALLS: ColumnKept<std::sync::Arc<[i32; 256]>> = column_kept();
     kept(&FALLS, (g.seed(), g.dimension(), ox, oz), || {
-        std::rc::Rc::new(std::array::from_fn(|i| fall(g, ox + (i % 16) as i32, oz + (i / 16) as i32, cols[i].height)))
+        std::sync::Arc::new(std::array::from_fn(|i| fall(g, ox + (i % 16) as i32, oz + (i / 16) as i32, cols[i].height)))
     })
 }
 
 /// Whether any arch, buried meteorite or waterfall that `landmarks` looks up lies near cube
 /// column (`ox`, `oz`): with none, it writes nothing in any of its cubes.
 fn landmarks_near(f: &weft_sdk::noise::fixed::Fields, seed: u64, dimension: u32, ox: i32, oz: i32) -> bool {
-    thread_local! {
-        static NEAR: ColumnKept<bool> = Default::default();
-    }
+    static NEAR: ColumnKept<bool> = column_kept();
     kept(&NEAR, (seed, dimension, ox, oz), || {
         !l::landmarks::arches_near(f, ox + 8, oz + 8, 9).is_empty()
             || !l::crater_meteorites(f, ox + 8, oz + 8, 8 + (l::CRATER_RADIUS.1 as f64 * l::CRATER_METEORITE_SPREAD) as i32 + 1).is_empty()
@@ -547,26 +551,12 @@ const NO_MOUTH: u8 = u8::MAX;
 /// chiacraft (finish pool F1, 12-02): for cube column (`ox`, `oz`), how near a cave mouth each of
 /// its columns is (Chebyshev blocks, 0 in one; `NO_MOUTH` none, or a lip's column left out of the
 /// lip's patches), `None` with no mouth in reach. It depends on the cube column only (its heights
-/// and the caves), so it is worked out once and kept per worker (4096 cube columns at most) for
-/// the 2-4 cubes of a hillside's surface; before, every one of them worked it out again (the
+/// and the caves), so it is worked out once and kept for every worker (`kept`) for the 2-4 cubes
+/// of a hillside's surface; before, every one of them worked it out again (the
 /// costliest decoration but the plants at Ultra 20x, nc film uwU). The same blocks.
 fn mouth_column(g: &Gen, seed: u64, ox: i32, oz: i32, min_h: i32, max_h: i32) -> Option<[u8; 256]> {
-    type Kept = std::collections::HashMap<(u64, u32, i32, i32), Option<Box<[u8; 256]>>>;
-    thread_local! {
-        static COLS: std::cell::RefCell<Kept> = Default::default();
-    }
-    let key = (seed, g.dimension(), ox, oz);
-    if let Some(kept) = COLS.with_borrow(|m| m.get(&key).map(|k| k.as_deref().copied())) {
-        return kept;
-    }
-    let nears = mouth_nears(g, seed, ox, oz, min_h, max_h);
-    COLS.with_borrow_mut(|m| {
-        if m.len() > 4096 {
-            m.clear();
-        }
-        m.insert(key, nears.map(Box::new));
-    });
-    nears
+    static MOUTHS: ColumnKept<Option<std::sync::Arc<[u8; 256]>>> = column_kept();
+    kept(&MOUTHS, (seed, g.dimension(), ox, oz), || mouth_nears(g, seed, ox, oz, min_h, max_h).map(std::sync::Arc::new)).map(|n| *n)
 }
 
 fn mouth_nears(g: &Gen, seed: u64, ox: i32, oz: i32, min_h: i32, max_h: i32) -> Option<[u8; 256]> {
