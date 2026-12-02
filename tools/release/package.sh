@@ -100,9 +100,18 @@ else
 	tar -czf "$archive" -C "$out_dir" chiacraft
 fi
 
-du -sh "$folder" "$archive"
+# The test kit of this same build, beside the player's archive and not in it (`dist = false`):
+# testkit.zip and the mod-abi.txt it was built against. A test machine puts it in run/mods; an
+# older one, built against another ABI, was turned off and left scripts idling (11-30).
+testkit_dir="$out_dir/$name-testkit"
+rm -rf "$testkit_dir"
+python3 -I tools/release/cross-pack.py --mod testkit "$build" "$exe" "$testkit_dir"
+cmp -s "$testkit_dir/mod-abi.txt" "$folder/mod-abi.txt" || fail "testkit's mod-abi.txt differs from the game's"
+
+du -sh "$folder" "$archive" "$testkit_dir"
 if [ -n "${GITHUB_OUTPUT:-}" ]; then
 	echo "archive=$archive" >> "$GITHUB_OUTPUT"
 	echo "name=$name" >> "$GITHUB_OUTPUT"
+	echo "testkit=$testkit_dir" >> "$GITHUB_OUTPUT"
 fi
 echo "$archive"

@@ -621,6 +621,13 @@ impl App {
         let mods =
             modloader::load(&self.opts.mod_dirs, &self.opts.package_dirs, &self.opts.cache_dir, &off, &self.opts.mods_off, &core_assets)?;
         modloader::tidy_store(&self.opts.run_dir.join("saves"));
+        // chiacraft: a scripted or test run (`--script`, `--test`) is the test kit's to run: with
+        // it off (an older testkit.zip built against another ABI, 11-30) the game only idled
+        // until the runner's time limit. It stops here instead, saying why.
+        if self.opts.automated && !modloader::mod_loaded("testkit") {
+            let why = modloader::load_error("testkit").unwrap_or("not found in the mod folders");
+            return Err(format!("--script/--test needs the testkit mod, which is off: {why}"));
+        }
         crate::config::set_automated(self.opts.automated);
         // The account, before anything needs the network key: made quietly on the first start.
         // Automated runs keep theirs in the run directory's file store, never the OS keystore.
@@ -4027,6 +4034,9 @@ fn soft_keyboard(r: &mut Running) {
 
 fn start_frame(r: &mut Running, opts: &Options, dt: f64) {
     r.frame_no += 1;
+    if opts.automated {
+        r.log_slow_load();
+    }
     // chiacraft: a scripted or test run's manifest (`run.json`), once the mods' first frames have
     // put their shader pack in place.
     if r.frame_no == 4 && opts.automated {

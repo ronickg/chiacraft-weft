@@ -2820,7 +2820,8 @@ pub async fn names_translated(t: T) -> R {
                 .strip_prefix("base:")
                 // Named after what hatches from them, or what they are made of.
                 .filter(|n| {
-                    !["_spawn_egg", "_stairs", "_slab", "_beam", "_eighth"]
+                    // Shapes (`shapes_of`: stairs, slabs, walls...) are named after their source.
+                    !["_spawn_egg", "_stairs", "_slab", "_wall", "_beam", "_eighth"]
                         .iter()
                         .any(|end| n.ends_with(end))
                 })

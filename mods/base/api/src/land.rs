@@ -33,6 +33,7 @@ use crate::SEA;
 mod canyons;
 pub mod caves;
 mod craters;
+pub mod gpu;
 mod karst;
 pub mod landmarks;
 mod net;
@@ -779,7 +780,10 @@ pub fn features() -> Vec<Landform> {
         // Mesas, canyons, karst, reefs, lakes, rivers, craters, tarns and their streams: one
         // callback, so a column's ground under them is worked out once (`customs`).
         // chiacraft (far-g4a): a near cube column's or a distant tile's points in one call.
-        Landform::custom_batch(customs, customs_batch).named("land"),
+        // chiacraft (gpu-land): its twin on the GPU (`gpu`), run with `core:gpu_land`.
+        Landform::custom_batch(customs, customs_batch)
+            .gpu(&gpu::source(), gpu::ENTRY, gpu::tables)
+            .named("land"),
     ]
 }
 

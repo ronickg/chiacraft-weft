@@ -1292,6 +1292,12 @@ impl ClientWorld {
     pub fn pending_meshes(&self) -> usize {
         self.ready.len() + self.in_flight.len()
     }
+
+    /// chiacraft: `pending_meshes` in its parts (cubes waiting to mesh, meshing), with up to
+    /// three of the waiting ones, for the slow-load log (`Running::log_slow_load`).
+    pub fn mesh_backlog(&self) -> (usize, usize, Vec<IVec3>) {
+        (self.ready.len(), self.in_flight.len(), self.ready.iter().take(3).copied().collect())
+    }
 }
 
 /// The cubes of `mask` around `pos` (`cube::around_mask`), loaded or not.
