@@ -206,6 +206,7 @@ fn init(r: &mut Registry) {
     shaderpack::register_for_scripts(r);
     shaderpack::register_shafts(r);
     video::register(r);
+    settings_ui::register(r);
     video_costs::register(r, video::measured_rows);
     dlss::register(r);
     // Upstream's new content (Weft sync 11-22), each in its own file: doors, potion effects,

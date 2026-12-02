@@ -5,13 +5,34 @@
 //! (no fallback as the engine's `fit`), so the whole window drops to 1x where 2x has no room
 //! (`text_scale`).
 
+use std::sync::atomic::{AtomicU32, Ordering};
+
 use weft_sdk::*;
 
-/// The screen in GUI pixels.
-fn gui_size(ui: &Ui) -> [f32; 2] {
-    let st = ui.view().client().state();
-    let g = st.gui_scale.max(1.0);
-    [st.window[0] as f32 / g, st.window[1] as f32 / g]
+/// The screen in GUI pixels, as the last frame saw it (`register`): a screen's build has no
+/// client state of its own (`client_state` reads zeros there, so the first try drew 1x).
+static GUI_W: AtomicU32 = AtomicU32::new(0);
+static GUI_H: AtomicU32 = AtomicU32::new(0);
+
+fn gui_size(_ui: &Ui) -> [f32; 2] {
+    let [w, h] = [GUI_W.load(Ordering::Relaxed), GUI_H.load(Ordering::Relaxed)];
+    if w == 0 || h == 0 {
+        // Before a frame: 1920x1080 at GUI scale 2.
+        return [960.0, 540.0];
+    }
+    [f32::from_bits(w), f32::from_bits(h)]
+}
+
+/// Keeps the screen's size in GUI pixels for the windows' builds.
+pub fn register(r: &mut Registry) {
+    r.client_frame(|c| {
+        let st = c.state();
+        let g = st.gui_scale.max(1.0);
+        if st.window[0] > 0 && st.window[1] > 0 {
+            GUI_W.store((st.window[0] as f32 / g).to_bits(), Ordering::Relaxed);
+            GUI_H.store((st.window[1] as f32 / g).to_bits(), Ordering::Relaxed);
+        }
+    });
 }
 
 /// The window's text size: 2x as the engine's menus where the rows fit (1280x720 at GUI scale 2,
