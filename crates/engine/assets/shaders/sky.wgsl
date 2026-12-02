@@ -462,6 +462,21 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
     }
     let c = sky_shade(s.ids.z, SkyPixel(dir, local, uv, albedo, vec4(s.color.rgb, 1.0), scene.params.z, scene.params.w));
     var a = c.a * s.color.a * (1.0 - mist);
+    // chiacraft: the Minecraft look (`Scene.behind.w` bit 8) adds a body as vanilla's blend does,
+    // to the sky's sRGB values: its sun's dim square glow (texels up to 40 of 255) shows pale round
+    // it and its yellow rim goes white on the sky, where added in linear light the glow was gone
+    // and the rim stayed yellow (mc1202 r3, sunset). The sky behind is made again here: the
+    // gradient (`sky[0]`) and the sunsets over it (`extra.yz`: the first's index + 1, how many).
+    if s.ids.y == SKY_BODY && s.ids.w != 0u && (u32(scene.behind.w) & 8u) != 0u {
+        var back = gradient(dir, sky[0]).rgb;
+        for (var i = 0u; i < u32(s.extra.z); i++) {
+            let g = glow(dir, sky[u32(s.extra.y) - 1u + i]);
+            back = g.rgb * g.a + back * (1.0 - g.a);
+        }
+        back = max(back, vec3(0.0));
+        let added = pow(min(pow(back, vec3(1.0 / 2.2)) + pow(max(c.rgb, vec3(0.0)), vec3(1.0 / 2.2)) * a, vec3(1.0)), vec3(2.2));
+        return vec4(max(added - back, vec3(0.0)), 0.0);
+    }
     // chiacraft (lod-ab, 11-28): a body's picture faded out before its quad's edge, round, from
     // three quarters of the way out: vanilla's sun has a pale square glow to the very edge of its
     // picture, and on base's leaned path (noon 55° up) that square's straight corner stood in

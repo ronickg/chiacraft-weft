@@ -906,7 +906,12 @@ impl Sky {
                         // here let the blue sky (clouds b-r +10..+23 against vanilla's neutral,
                         // Bliss's world) and the sun show through (Weft bug; Planner's stage 1
                         // review, MC import's s6 sheet, 11-06).
-                        0.96 + 0.04 * cover,
+                        // chiacraft: the Minecraft look (`app::api::mc_look`) takes vanilla's 0.8:
+                        // 1.21.1's fancy clouds draw their depth first, then colour only where a
+                        // face is nearest, so one face shows (mc1202 r3, rain: vanilla's underside
+                        // 106 110 117 = 0.8 of 111 grey over the 103 113 137 sky; 0.96 gave 110
+                        // 111 112, the sky hidden).
+                        if crate::app::api::mc_look() { 0.8 } else { 0.96 + 0.04 * cover },
                         [size as f32, height, low, reach as f32],
                     )
                 } else {
@@ -987,6 +992,7 @@ impl Sky {
             .position(|&(_, at)| self.list[at as usize].ids[1] == kind::BODY)
             .map_or(draws.len(), |p| p + 1);
         let glowing: Vec<(Vec3, Vec3, f32, f32)> = glows(dim, d, time, weights).collect();
+        let first_glow = self.list.len() as u32;
         for (n, (flat, color, strength, along)) in glowing.into_iter().enumerate() {
             let at = self.list.len() as u32;
             self.list.push(GpuSky {
@@ -1001,6 +1007,15 @@ impl Sky {
                 cloud_sun: [0.0; 4],
             });
             draws.insert(first_body + n, (3, at));
+        }
+        // chiacraft: each body knows the sunsets' entries (`extra.yz`), so the Minecraft look can
+        // add it to the sky behind as vanilla does, in sRGB values (`sky.wgsl` `fs`).
+        let glow_count = self.list.len() as u32 - first_glow;
+        for s in &mut self.list[..first_glow as usize] {
+            if s.ids[1] == kind::BODY {
+                s.extra[1] = first_glow as f32 + 1.0;
+                s.extra[2] = glow_count as f32;
+            }
         }
 
         let bolt_from = self.list.len() as u32;
