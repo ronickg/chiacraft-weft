@@ -722,10 +722,17 @@ impl GpuTerrain {
                 let keep = back.clone();
                 unpacking().spawn(move || {
                     let c = content();
+                    let (timed, t, n) = (super::cube_times::on(), std::time::Instant::now(), land.len() as u64);
                     for (dim, seed, x, z, i) in land {
                         if let Some(t) = c.dims[dim as usize].terrain.as_ref() {
                             t.keep_given(seed, x, z, &unpack_columns(keep.cube(i)));
                         }
+                    }
+                    if timed {
+                        use super::cube_times as ct;
+                        ct::UNPACK_KEEP_BATCHES.fetch_add(1, Ordering::Relaxed);
+                        ct::UNPACK_KEEP_COLS.fetch_add(n, Ordering::Relaxed);
+                        ct::UNPACK_KEEP_NS.fetch_add(t.elapsed().as_nanos() as u64, Ordering::Relaxed);
                     }
                     drop(keep);
                     spawn_all();
@@ -738,8 +745,23 @@ impl GpuTerrain {
                 *r = None;
             }
         }
-        let Some(next) = (0..2).find(|&k| s.reading[k].is_none()) else { return };
+        // chiacraft (U0): how often a slot has no free read-back buffer, and when a job is taken
+        // into the sorted queue.
+        let timed = super::cube_times::on();
+        if timed {
+            super::cube_times::SLOT_TURNS.fetch_add(1, Ordering::Relaxed);
+        }
+        let Some(next) = (0..2).find(|&k| s.reading[k].is_none()) else {
+            if timed {
+                super::cube_times::SLOT_FULL.fetch_add(1, Ordering::Relaxed);
+            }
+            return;
+        };
+        let before = self.queue.len();
         self.queue.extend(self.rx.try_iter());
+        if timed && self.queue.len() > before {
+            super::cube_times::stamp_all(self.queue.iter().skip(before).map(|j| j.pos), super::cube_times::Stage::Queued);
+        }
         // chiacraft (lod-ab 11-29, fast flight): when the view moved, what it left goes and the rest
         // is made nearest the centre now first (each column still top down); upstream's FIFO kept
         // seconds of jobs for places behind ahead of the new place's nearest cubes.
@@ -890,6 +912,9 @@ fn unpack_column(x: i32, z: i32, jobs: Vec<(usize, Job)>, back: Arc<Readback>) {
     // their copy and their column's starts are worked out (most of this pool's
     // work while flying fast went to columns the camera had passed).
     let first = super::terrain::cube_queue_near() && unpack_drop_first();
+    if timed {
+        ct::stamp_all(jobs.iter().map(|(_, j)| j.pos), ct::Stage::UnpackStart);
+    }
     let (dim, seed) = (jobs[0].1.dim, jobs[0].1.seed);
     let mut dropped = 0u64;
     let made: Vec<(Job, Vec<u32>)> = jobs
