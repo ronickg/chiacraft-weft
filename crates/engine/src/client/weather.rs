@@ -111,10 +111,14 @@ impl Weather {
     fn look_up(&mut self, eye: IVec3, world: &ClientWorld) {
         let c = content();
         self.columns.clear();
+        // chiacraft: the Minecraft look (`app::api::mc_look`) has vanilla's whole square of columns,
+        // the camera's own and its neighbours too: the drops there are vanilla's wide near streaks
+        // (mc1202 r3, rain: ours thin without them).
+        let mc = crate::app::api::mc_look();
         for dz in -RADIUS..=RADIUS {
             for dx in -RADIUS..=RADIUS {
                 // Not right in front of the eyes, where a drop would be as wide as a block.
-                if !(9..=RADIUS * RADIUS).contains(&(dx * dx + dz * dz)) {
+                if !mc && !(9..=RADIUS * RADIUS).contains(&(dx * dx + dz * dz)) {
                     continue;
                 }
                 let (x, z) = (eye.x + dx, eye.z + dz);
@@ -189,9 +193,10 @@ impl Weather {
             self.built = None;
             return;
         }
+        // The Minecraft look: vanilla's rain doesn't stop at the clouds.
         let ceiling = field
             .clouds
-            .filter(|_| field.forced.is_none())
+            .filter(|_| field.forced.is_none() && !crate::app::api::mc_look())
             .map_or(f64::INFINITY, |cloud| {
                 cloud.height + crate::config::by_name("core:cloud_height").map_or(0.0, crate::config::get) as f64
             });
@@ -217,7 +222,8 @@ impl Weather {
             let rain = p.name == "core:rain";
             let random = (c.seed & 255) as f64 / 255.0;
             let rel = DVec3::new(c.x as f64 + 0.5, 0.0, c.z as f64 + 0.5) - DVec3::new(cam.pos.x, 0.0, cam.pos.z);
-            let dist = (rel.length() as f32 / RADIUS as f32).min(1.0);
+            // The Minecraft look: vanilla's fade, out to the square's corners (none past 1.41).
+            let dist = (rel.length() as f32 / RADIUS as f32).min(if crate::app::api::mc_look() { 2.0f32.sqrt() } else { 1.0 });
             // Rain falls quickly, three times vanilla's speed, each column a little differently;
             // what is much slower (snow) drifts sideways as it comes down.
             let speed = p.speed as f64;

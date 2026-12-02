@@ -676,6 +676,10 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
         number("core:lod_distance", ck::INT, if phone { 32.0 } else { 256.0 }, 0.0, 1_048_576.0, 16.0).tag("config.logarithmic"),
         // Quality maps to a target cell size of 24 / quality render pixels.
         number("core:lod_detail", ck::FLOAT, if phone { 2.0 } else { 4.0 }, 1.0, 4.0, 0.5),
+        // chiacraft (lod-ab, 12-02): far tiles picked for the window's pixels, not the world's
+        // (`core:render_scale`, an upscaler): at 0.25 the budget was 1/16th, 512-block tiles swapping
+        // in the distance (`client::lod::screen`). 0 = before.
+        number("core:lod_screen_size", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
         // chiacraft: far tiles' cells from every saved column in them (`client::lod::merge`), not
         // only the one at their middle; off for A/B against the upstream draw.
         number("core:lod_merge", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
@@ -1021,9 +1025,19 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
         // How long a far tile fades into its finer or coarser level, and far tiles thin out over
         // a column the cubes just took (`client::lod` `fade_len`; 0: switched at once), live.
         number("core:lod_fade_ms", ck::INT, 250.0, 0.0, 1000.0, 50.0),
+        // chiacraft (lod-ab, 12-01): debug, off: far tiles shown again within 2 s of leaving (`client::lod` `flap_log`).
+        number("core:lod_flap_log", ck::BOOL, 0.0, 0.0, 1.0, 0.0),
+        // chiacraft (lod-ab, 12-01): a far tile split now stays split up to this share over the split budget
+        // (`client::lod` `select`); 0: no gap, as before.
+        number("core:lod_split_keep", ck::FLOAT, 0.125, 0.0, 0.5, 0.025),
+        // chiacraft (lod-ab, 12-01): a far tile shown within this long is not dropped as a spare (`trim`); 0: as before.
+        number("core:lod_trim_recent_ms", ck::INT, 3000.0, 0.0, 10000.0, 500.0),
         // Those fades' dither moving each frame (`Scene::taa_frame` w), so the temporal blend
         // averages it into a cross-fade; off, a fixed 4x4 pattern as before, live.
         number("core:lod_fade_moving", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
+        // chiacraft (lod-ab, 12-01): the fades' dither moves only where frames are gathered (TAA on, no
+        // upscaler); 0: moving whenever `core:lod_fade_moving` says, as before.
+        number("core:lod_fade_still", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
         // chiacraft (lod-ab, 11-29): blocks over which the cubes dither into far tiles before where
         // they end (`client::world_render::fade_band`; 0: they end on a line), live.
         number("core:cube_fade_band", ck::INT, 32.0, 0.0, 96.0, 8.0),
