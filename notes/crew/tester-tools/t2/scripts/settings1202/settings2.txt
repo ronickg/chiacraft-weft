@@ -31,7 +31,7 @@ set_config core:mc_look 0
 wait 2
 screen base:video
 wait 1
-tap_once base:video text:Fantasy
+tap_once base:video text:Shader settings
 wait 1
 shot s2_06_fantasy.png
 screen base:video_dlss
@@ -56,7 +56,7 @@ wait 1.5
 screen base:video
 wait 1
 shot s2_12_ru_graphics.png
-screen base:video_fantasy
+screen base:video_shader
 wait 1
 shot s2_13_ru_fantasy.png
 screen base:video_dlss

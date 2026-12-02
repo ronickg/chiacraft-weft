@@ -38,7 +38,7 @@ peek core:chat
 peek core:controller
 peek core:editor
 peek base:video
-peek base:video_fantasy
+peek base:video_shader
 peek base:video_dlss
 peek base:video_developer
 peek base:map
@@ -133,7 +133,7 @@ peek core:chat
 peek core:controller
 peek core:editor
 peek base:video
-peek base:video_fantasy
+peek base:video_shader
 peek base:video_dlss
 peek base:video_developer
 peek base:map
@@ -228,7 +228,7 @@ peek core:chat
 peek core:controller
 peek core:editor
 peek base:video
-peek base:video_fantasy
+peek base:video_shader
 peek base:video_dlss
 peek base:video_developer
 peek base:map
@@ -323,7 +323,7 @@ peek core:chat
 peek core:controller
 peek core:editor
 peek base:video
-peek base:video_fantasy
+peek base:video_shader
 peek base:video_dlss
 peek base:video_developer
 peek base:map
@@ -420,7 +420,7 @@ peek core:chat
 peek core:controller
 peek core:editor
 peek base:video
-peek base:video_fantasy
+peek base:video_shader
 peek base:video_dlss
 peek base:video_developer
 peek base:map
@@ -515,7 +515,7 @@ peek core:chat
 peek core:controller
 peek core:editor
 peek base:video
-peek base:video_fantasy
+peek base:video_shader
 peek base:video_dlss
 peek base:video_developer
 peek base:map
@@ -610,7 +610,7 @@ peek core:chat
 peek core:controller
 peek core:editor
 peek base:video
-peek base:video_fantasy
+peek base:video_shader
 peek base:video_dlss
 peek base:video_developer
 peek base:map
@@ -705,7 +705,7 @@ peek core:chat
 peek core:controller
 peek core:editor
 peek base:video
-peek base:video_fantasy
+peek base:video_shader
 peek base:video_dlss
 peek base:video_developer
 peek base:map
@@ -802,7 +802,7 @@ peek core:chat
 peek core:controller
 peek core:editor
 peek base:video
-peek base:video_fantasy
+peek base:video_shader
 peek base:video_dlss
 peek base:video_developer
 peek base:map
@@ -897,7 +897,7 @@ peek core:chat
 peek core:controller
 peek core:editor
 peek base:video
-peek base:video_fantasy
+peek base:video_shader
 peek base:video_dlss
 peek base:video_developer
 peek base:map
@@ -992,7 +992,7 @@ peek core:chat
 peek core:controller
 peek core:editor
 peek base:video
-peek base:video_fantasy
+peek base:video_shader
 peek base:video_dlss
 peek base:video_developer
 peek base:map
@@ -1087,7 +1087,7 @@ peek core:chat
 peek core:controller
 peek core:editor
 peek base:video
-peek base:video_fantasy
+peek base:video_shader
 peek base:video_dlss
 peek base:video_developer
 peek base:map
@@ -1184,7 +1184,7 @@ peek core:chat
 peek core:controller
 peek core:editor
 peek base:video
-peek base:video_fantasy
+peek base:video_shader
 peek base:video_dlss
 peek base:video_developer
 peek base:map
@@ -1279,7 +1279,7 @@ peek core:chat
 peek core:controller
 peek core:editor
 peek base:video
-peek base:video_fantasy
+peek base:video_shader
 peek base:video_dlss
 peek base:video_developer
 peek base:map
@@ -1374,7 +1374,7 @@ peek core:chat
 peek core:controller
 peek core:editor
 peek base:video
-peek base:video_fantasy
+peek base:video_shader
 peek base:video_dlss
 peek base:video_developer
 peek base:map
@@ -1469,7 +1469,7 @@ peek core:chat
 peek core:controller
 peek core:editor
 peek base:video
-peek base:video_fantasy
+peek base:video_shader
 peek base:video_dlss
 peek base:video_developer
 peek base:map

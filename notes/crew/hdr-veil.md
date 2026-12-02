@@ -12,7 +12,7 @@ From the Mac look test (`notes/crew/mac-look-test-1202.md`): close crowns and gr
 - **The HDR sun 0.4 toward grey** (`look.wgsl` `sun_white`, in `land_sun` and the palette's HDR sun), its brightness
   kept. `base:look_sun_white` sets it (0 as made, 0.0001 Bliss's whole 4300 K through the air, 1 white). Taking out
   only the air's reddening (round 3, aa34490db) left view A lime (124 132 88), so the whole colour it is.
-- Sweep knobs, as made by default (left in for later tuning): `look_hejl_white`, `look_exposure_lift`, `look_hue_keep`, `look_chain_sat`
+- Sweep knobs, as made by default (left in for later tuning): `look_hejl_white`, `look_exposure_lift`, `look_hue_keep` (`look_chain_sat` dropped at the merge: dev's `look_saturation` does it)
   (none chosen: exposure, the white point and hue keeping only made the lime darker or lighter).
 
 ## Why (PC 5090 sweeps, `~/Coding/chiacraft-archive/tester-tools/hv1202/`, sheets in

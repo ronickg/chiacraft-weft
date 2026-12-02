@@ -501,7 +501,7 @@ fn pct(v: &[u32], p: f64) -> f64 {
 pub fn tick() {
     static ID: std::sync::OnceLock<Option<u32>> = std::sync::OnceLock::new();
     let want = ID
-        .get_or_init(|| crate::config::by_name("core:load_times"))
+        .get_or_init(|| crate::config::try_by_name("core:load_times"))
         .is_some_and(|id| crate::config::get(id) != 0.0);
     let mut g = STATE.lock().unwrap();
     if want != g.is_some() {

@@ -303,7 +303,7 @@ impl Feature {
 /// chiacraft (far-g4a): `core:custom_batch`, CPU landforms' heights asked many points a call.
 fn batch_on() -> bool {
     static ID: std::sync::OnceLock<Option<u32>> = std::sync::OnceLock::new();
-    ID.get_or_init(|| crate::config::by_name("core:custom_batch"))
+    ID.get_or_init(|| crate::config::try_by_name("core:custom_batch"))
         .is_none_or(|id| crate::config::get(id) != 0.0)
 }
 
@@ -414,7 +414,7 @@ pub struct Terrain {
 /// chiacraft (U2): `core:column_memo`, off by default.
 fn column_memo() -> bool {
     static ID: std::sync::OnceLock<Option<u32>> = std::sync::OnceLock::new();
-    ID.get_or_init(|| crate::config::by_name("core:column_memo"))
+    ID.get_or_init(|| crate::config::try_by_name("core:column_memo"))
         .is_some_and(|id| crate::config::get(id) != 0.0)
 }
 
@@ -454,7 +454,7 @@ impl Drop for JobCustoms {
 /// `core:terrain_check`: columns from the jobs' custom heights compared with the CPU's.
 pub(crate) fn check_on() -> bool {
     static ID: std::sync::OnceLock<Option<u32>> = std::sync::OnceLock::new();
-    ID.get_or_init(|| crate::config::by_name("core:terrain_check"))
+    ID.get_or_init(|| crate::config::try_by_name("core:terrain_check"))
         .is_some_and(|id| crate::config::get(id) != 0.0)
 }
 static CUSTOMS_CHECKED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
@@ -1150,6 +1150,20 @@ impl Terrain {
             return self.surface_of(rule, col.height);
         }
         self.read(seed, x, self.column(seed, x, z).height, z)
+    }
+
+    /// chiacraft (finish pool S2): `read` of one cell from its own column only, as `site_surface`
+    /// reads one: the column from the GPU's, the cache, the memo or worked out alone (`column`),
+    /// its rule from the cache when its cube column is there, else from the column's fields;
+    /// `read` works out the whole cube column (256 columns) when it isn't cached.
+    pub fn read_point(&self, seed: u64, x: i32, y: i32, z: i32) -> u32 {
+        let h = self.column(seed, x, z).height;
+        let i = (z.rem_euclid(16) * 16 + x.rem_euclid(16)) as usize;
+        let rule = match self.cache.peek(seed, x.div_euclid(16), z.div_euclid(16)) {
+            Some(c) => c.rules[i],
+            None => self.rule_for(&self.field_values(seed, x * 16, z * 16), h) as u32,
+        };
+        self.state(seed, y, h, rule, self.carved_with(seed, x, y, z, h))
     }
 
     /// The same cell evaluation as cube generation, without generating a cube.
