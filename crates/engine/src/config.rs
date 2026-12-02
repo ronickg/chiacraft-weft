@@ -646,6 +646,10 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
         number("core:lod_distance", ck::INT, if phone { 32.0 } else { 256.0 }, 0.0, 1_048_576.0, 16.0).tag("config.logarithmic"),
         // Quality maps to a target cell size of 24 / quality render pixels.
         number("core:lod_detail", ck::FLOAT, if phone { 2.0 } else { 4.0 }, 1.0, 4.0, 0.5),
+        // chiacraft (lod-ab, 12-02): far tiles picked for the window's pixels, not the world's
+        // (`core:render_scale`, an upscaler): at 0.25 the budget was 1/16th, 512-block tiles swapping
+        // in the distance (`client::lod::screen`). 0 = before.
+        number("core:lod_screen_size", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
         // chiacraft: far tiles' cells from every saved column in them (`client::lod::merge`), not
         // only the one at their middle; off for A/B against the upstream draw.
         number("core:lod_merge", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
