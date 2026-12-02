@@ -150,12 +150,23 @@ jobs:
         id: package
         run: tools/release/package.sh "${{ matrix.platform }}" "$LABEL"
 
+      # The player's archive as it is (archive: false), so a download from the run's page is the
+      # .zip / .tar.gz itself and not a zip around it (Ronald, 12-02: "double archived").
+      - uses: actions/upload-artifact@v7
+        with:
+          path: ${{ steps.package.outputs.archive }}
+          archive: false
+          if-no-files-found: error
+
+      # The same archive under the platform's name, for the signing and release jobs below
+      # (they find it by name); kept a day only.
       - uses: actions/upload-artifact@v7
         with:
           name: ${{ matrix.platform }}
           path: ${{ steps.package.outputs.archive }}
           if-no-files-found: error
           compression-level: 0
+          retention-days: 1
 
       # The test kit built with this game (testkit.zip and its mod-abi.txt), for test machines:
       # scripts run with it in run/mods. Not part of a player's archive or the release.
@@ -261,6 +272,8 @@ jobs:
       - uses: actions/download-artifact@v8
         with:
           path: artifacts
+          # only the platform-named ones (the plain archives above are the same files)
+          pattern: "{windows,linux,macos}-*"
 
       - name: Publish
         run: |
