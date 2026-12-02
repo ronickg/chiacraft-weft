@@ -1160,12 +1160,6 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
         // each against 1: 20x total p50+p95 776 and 904 -> 684 and 557; exact on popQ and the seed-1
         // old growth, 4.18M points, 0 differ; snapshot cubes made 36.3k -> 12.5k/9.6k). Read once.
         number("core:snapshot_point", ck::INT, 2.0, 0.0, 2.0, 1.0),
-        // chiacraft (finish pool S4, 12-02, no page): whether a far tree's block missing from a saved
-        // cube was edited away is answered from that cube's check where it found the column as
-        // generation makes it (`server::lod_tops::generation_has`), instead of a snapshot read of
-        // every feature (nc70: 10.5k whole cubes, ~2.3 ms each); off: as before. Exact by
-        // construction; `core:terrain_check` compares. Read once.
-        number("core:scatter_checked", ck::BOOL, 0.0, 0.0, 1.0, 0.0),
         // chiacraft (terrain thread T1, 12-01, no page): the client terrain thread lights cubes
         // with the light pool instead of waiting on it (`client::terrain::helped`), on (nc40:
         // 20x p95 ~190 ms better in both runs); off: as before. The same results in the same

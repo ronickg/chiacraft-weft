@@ -96,49 +96,6 @@ impl CubeTops {
     }
 }
 
-/// chiacraft (finish pool S4): `core:scatter_checked`, read once.
-fn scatter_checked() -> bool {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| crate::config::try_by_name("core:scatter_checked").is_some_and(|id| crate::config::get(id) != 0.0))
-}
-
-/// chiacraft (finish pool S4): `scatter_edited`'s all-features reads made (each a whole snapshot
-/// cube of every feature on a miss), the ones `core:scatter_checked` answered from the check
-/// instead, and `column_states`' reads.
-pub static SCATTER_READS: [std::sync::atomic::AtomicU64; 3] = [const { std::sync::atomic::AtomicU64::new(0) }; 3];
-
-/// `SCATTER_READS` as a log line.
-pub fn scatter_reads_line() -> String {
-    use std::sync::atomic::Ordering::Relaxed;
-    let [read, skipped, states] = SCATTER_READS.each_ref().map(|a| a.load(Relaxed));
-    format!("scatter edits read {read} blocks of generation, {skipped} answered by the saved cube's check; column states read {states}")
-}
-
-/// chiacraft: whether generation leaves `state` at `p`, in saved cube `tops` whose column `i` has
-/// no run of it there (`DimTops::scatter_edited`). Weft reads it from a snapshot of every feature:
-/// a whole cube made on a miss. With `core:scatter_checked` (finish pool S4), where the cube's check
-/// has found column `i` as generation makes it (`checked`, its `differs` bit clear), generation's
-/// runs there are these runs, so it has no run of `state` there either (`state` is drawn, and kept
-/// runs reach down to `p`: the caller's `MAX_RUNS` test): no. Exact by construction. With
-/// `core:terrain_check` on the snapshot is read too and a difference logged (the snapshot's kept).
-fn generation_has(snap: Snapshot<'_>, tops: &CubeTops, i: usize, p: IVec3, state: u32) -> bool {
-    use std::sync::atomic::Ordering::Relaxed;
-    if scatter_checked() && tops.checked && !tops.differs(i) {
-        SCATTER_READS[1].fetch_add(1, Relaxed);
-        if super::terrain::check_on() && snap.read(p) == state {
-            static DIFFER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-            let n = DIFFER.fetch_add(1, Relaxed) + 1;
-            if n <= 20 || n.is_multiple_of(1000) {
-                log::warn!("terrain check: scatter checked {p} {state}: the check's column has no run of it, generation has ({n} so far)");
-            }
-            return true;
-        }
-        return false;
-    }
-    SCATTER_READS[0].fetch_add(1, Relaxed);
-    snap.read(p) == state
-}
-
 /// chiacraft: the cube at `pos` as generation makes it, its runs.
 fn generated_tops(c: &Content, dim: u32, seed: u64, pos: IVec3) -> CubeTops {
     tops_of(c, &super::dim::generate(c, dim, seed, pos), &[None, None, None, None])
@@ -714,11 +671,12 @@ impl DimTops {
         })
     }
 
-    fn saved_tops(&self, p: IVec3) -> Option<&CubeTops> {
+    fn saved_runs(&self, p: IVec3) -> Option<&[Span]> {
         Some(
             self.cubes
                 .get(&IVec2::new(p.x.div_euclid(16), p.z.div_euclid(16)))?
-                .get(&p.y.div_euclid(16))?,
+                .get(&p.y.div_euclid(16))?
+                .column(((p.z & 15) * 16 + (p.x & 15)) as usize),
         )
     }
 
@@ -733,9 +691,7 @@ impl DimTops {
         let f = &snap.def().features[start.feature];
         let preview = Snapshot { before: f.stage, ..snap };
         start.lod_blocks(preview).iter().any(|&(p, state)| {
-            let Some(tops) = self.saved_tops(p) else { return false };
-            let i = ((p.z & 15) * 16 + (p.x & 15)) as usize;
-            let runs = tops.column(i);
+            let Some(runs) = self.saved_runs(p) else { return false };
             let y = p.y.rem_euclid(16);
             if runs.len() == MAX_RUNS && y < runs[0].bottom {
                 return false;
@@ -744,7 +700,7 @@ impl DimTops {
                 && !runs
                     .iter()
                     .any(|span| span.bottom <= y && y <= span.top && span.block == state)
-                && generation_has(snap, tops, i, p, state)
+                && snap.read(p) == state
         })
     }
 
@@ -849,10 +805,7 @@ impl DimTops {
                 let index = ((p.z & 15) * 16 + (p.x & 15)) as usize;
                 if !edited {
                     natural[index].push((p.y, state));
-                } else if !list.contains_key(&p.y.div_euclid(16)) && {
-                    SCATTER_READS[2].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                    snap.read(p) == state
-                } {
+                } else if !list.contains_key(&p.y.div_euclid(16)) && snap.read(p) == state {
                     remaining[index].push(Span { bottom: p.y, top: p.y, block: state, light: 0 });
                 }
             }
