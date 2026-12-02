@@ -124,6 +124,13 @@ pub static UNPACK_KEEP_COLS: AtomicU64 = AtomicU64::new(0);
 pub static UNPACK_KEEP_NS: AtomicU64 = AtomicU64::new(0);
 pub static SLOT_TURNS: AtomicU64 = AtomicU64::new(0);
 pub static SLOT_FULL: AtomicU64 = AtomicU64::new(0);
+/// chiacraft (U1): the waiting queues' scores worked out again (`core:queue_rescore`): times, entries,
+/// time; batches copied out at read-back (`core:readback_copy`) and that time.
+pub static RESCORES: AtomicU64 = AtomicU64::new(0);
+pub static RESCORED: AtomicU64 = AtomicU64::new(0);
+pub static RESCORE_NS: AtomicU64 = AtomicU64::new(0);
+pub static COPY_BATCHES: AtomicU64 = AtomicU64::new(0);
+pub static COPY_NS: AtomicU64 = AtomicU64::new(0);
 
 /// chiacraft (terrain thread T0): the client's taking of terrain batches (`take_terrain`): its time,
 /// cubes put in, batches cut at the frame's budget, and frames it ended with batches still waiting.
@@ -633,14 +640,17 @@ pub fn tick() {
         (take(&ws::COLUMNS_KNOWN), take(&ws::LOOKUPS), take(&ws::MADE), take(&ws::REMADE), take(&ws::MADE_NS));
     let (keep_b, keep_c, keep_ns, turns, full) =
         (take(&UNPACK_KEEP_BATCHES), take(&UNPACK_KEEP_COLS), take(&UNPACK_KEEP_NS), take(&SLOT_TURNS), take(&SLOT_FULL));
+    let (rs, rs_n, rs_ns, cp_b, cp_ns) = (take(&RESCORES), take(&RESCORED), take(&RESCORE_NS), take(&COPY_BATCHES), take(&COPY_NS));
     let unpack = if cols > 0 {
         format!(
-            "; unpack {cols} columns: {copied} cubes copied ({:.0} us a column), {dropped} dropped first; {warmed} warmed ({:.0} us each, {known} already known), {skipped} skipped; warm cells {lookups} looked up, {made} worked out ({remade} again), {:.0} ms of it working out; batch keep {keep_b} batches, {keep_c} columns, {:.0} ms ({:.1} ms a batch); GPU slot turns {turns}, {full} with no free read-back",
+            "; unpack {cols} columns: {copied} cubes copied ({:.0} us a column), {dropped} dropped first; {warmed} warmed ({:.0} us each, {known} already known), {skipped} skipped; warm cells {lookups} looked up, {made} worked out ({remade} again), {:.0} ms of it working out; batch keep {keep_b} batches, {keep_c} columns, {:.0} ms ({:.1} ms a batch); GPU slot turns {turns}, {full} with no free read-back; queues scored again {rs} times ({rs_n} entries, {:.1} ms); {cp_b} batches copied out ({:.1} ms)",
             copy_ns as f64 / cols as f64 / 1000.0,
             warm_ns as f64 / warmed.max(1) as f64 / 1000.0,
             made_ns as f64 / 1e6,
             keep_ns as f64 / 1e6,
-            keep_ns as f64 / 1e6 / keep_b.max(1) as f64
+            keep_ns as f64 / 1e6 / keep_b.max(1) as f64,
+            rs_ns as f64 / 1e6,
+            cp_ns as f64 / 1e6
         )
     } else {
         String::new()
