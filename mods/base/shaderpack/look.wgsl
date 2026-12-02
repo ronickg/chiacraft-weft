@@ -405,7 +405,9 @@ fn bliss_exposure(mean: f32) -> f32 {
         // + 1.045) x 0.62, which ours takes as 2.2.
         return fixed * 2.2 * log2(2.5 * 0.35 * BLISS_UNITS + 1.045) / (0.18 * 0.62);
     }
-    return 2.2 * log2(2.5 * 0.35 * BLISS_UNITS + 1.045) / log2(2.5 * max(mean, 1e-6) * BLISS_UNITS + 1.045);
+    let k = log2(2.5 * 0.35 * BLISS_UNITS + 1.045) / log2(2.5 * max(mean, 1e-6) * BLISS_UNITS + 1.045);
+    // `base:look_exposure_lift`: the share of the view's own exposure kept (1 as made).
+    return 2.2 * pow(k, look_opt(OPT_EXPOSURE_LIFT, 1.0));
 }
 // Bliss's Purkinje (composite11.fsh, method): with a dark view the dim pixels slide toward its
 // rods' blue-grey (0.4 0.7 1.0 x 5 of their luma), by its rod exposure from the rods' own mean
@@ -3944,6 +3946,13 @@ const OPT_MAT_SUN_BLISS: u32 = 129u;
 const OPT_CLOUD_SMALL: u32 = 130u;
 // Parallax's deep texels out of the sun (`base:mat_pom_deep`, read raw: 1 on, 0 off, the default until a run shows it; `pom_uv`).
 const OPT_MAT_POM_DEEP: u32 = 131u;
+// The HDR picture with Bliss's chain (the Mac look test, 12-02): Hejl's white point (`hejl_bliss`, 3 as made),
+// the metered exposure's share (`bliss_exposure`), the hue kept through the curve (`hejl_bliss`, 0 as made)
+// and the colour added after it (`bliss_saturate`, 0.3 as made).
+const OPT_HEJL_WHITE: u32 = 132u;
+const OPT_EXPOSURE_LIFT: u32 = 133u;
+const OPT_HUE_KEEP: u32 = 134u;
+const OPT_CHAIN_SAT: u32 = 135u;
 fn bliss_noise_on() -> bool {
     return scene.cloud_shadow.w > 0.5 && look_opt(OPT_BLISS_NOISE, 0.0) > 0.5;
 }
@@ -5117,7 +5126,21 @@ var<private> LAND_PIXEL: f32 = 1.0;
 // Bliss's chain of Hejl's 2015 fit (0.85 in, 1.75, white 3), output taken as the light itself
 // (`finish_picture`, `base:look_curve` 1).
 fn hejl_bliss(x: vec3<f32>) -> vec3<f32> {
-    let vb = vec4(x * 0.389 * 0.85, 3.0);
+    let white = look_opt(OPT_HEJL_WHITE, 3.0);
+    let per = hejl_bliss_w(x, white);
+    // `base:look_hue_keep`: the curve on the brightest channel and the others scaled with it, so a
+    // bright colour keeps its hue instead of the shoulder pulling its channels together (sunlit
+    // green leaves toward yellow).
+    let keep = clamp(fantasy_opt(OPT_HUE_KEEP), 0.0, 1.0);
+    if keep <= 0.0 {
+        return per;
+    }
+    let m = max(max(x.r, x.g), max(x.b, 1e-6));
+    let kept = hejl_bliss_w(vec3(m), white).r * x / m;
+    return mix(per, kept, keep);
+}
+fn hejl_bliss_w(x: vec3<f32>, white: f32) -> vec3<f32> {
+    let vb = vec4(x * 0.389 * 0.85, white);
     let ab = 1.75 * vb + vec4(0.05);
     let fb = (vb * ab + vec4(0.004)) / (vb * (ab + vec4(0.55)) + vec4(0.0491)) - vec4(0.0821 - 0.000633604888);
     return max(fb.rgb / fb.w, vec3(0.0));
@@ -5228,7 +5251,8 @@ fn display(c: vec3<f32>) -> vec3<f32> {
 fn bliss_saturate(t: vec3<f32>) -> vec3<f32> {
     let g = pow(max(t, vec3(0.0)), vec3(1.0 / 2.2));
     let gy = dot(g, vec3(0.299, 0.587, 0.114));
-    return pow(max(g + (g - vec3(gy)) * 0.3, vec3(0.0)), vec3(2.2));
+    // `base:look_chain_sat`: the colour added (0.3 as made; read from 0.0001).
+    return pow(max(g + (g - vec3(gy)) * look_opt(OPT_CHAIN_SAT, 0.3), vec3(0.0)), vec3(2.2));
 }
 // Off while the sharpening reads the picture before Bliss's saturation (`base:look_sharpen_first` 1).
 var<private> FINISH_SATURATE: bool = true;
