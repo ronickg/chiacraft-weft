@@ -460,26 +460,31 @@ fn finish(s: &mut Sweep) {
     weft_sdk::info!("video costs: done ({sig})");
 }
 
-/// A row's cost, between its value and what it does.
-pub fn cost_cell(ui: &mut Ui, key: &'static str, get: fn() -> f64) {
-    ui.text_bind_styled(S::default().w(40.0).no_wrap(), move |_, t| {
+/// A row's cost, after its value, at text size `t`; "after a restart" in its place while the
+/// row's value waits for the next start (`waits`).
+pub fn cost_cell(ui: &mut Ui, t: f32, key: &'static str, get: fn() -> f64, waits: fn(&str) -> bool) {
+    ui.text_bind_styled(S::default().w(crate::settings_ui::cost_w(t)).scale(t).no_wrap(), move |_, out| {
+        if waits(key) {
+            out.set("video.base.after_restart_short", &[]);
+            return;
+        }
         let window = window();
         let frame = LIVE.lock().unwrap()[0].max(0.1) as f64;
         let (ms, measured) = match cost(window, key, get()) {
             Cost::Measured(ms) => (ms, true),
             Cost::Estimate(ms) => (ms, false),
             Cost::None => {
-                t.set("video.base.cost.none", &[]);
+                out.set("video.base.cost.none", &[]);
                 return;
             }
         };
         // A traced row measuring leaves out here (RTX off): "—" in place of the table's guess.
         if !measured && crate::video::traced_measurable(key) == Some(false) {
-            t.set("video.base.cost.needs_rtx", &[]);
+            out.set("video.base.cost.needs_rtx", &[]);
             return;
         }
         if ms < 0.005 {
-            t.set("video.base.cost.none", &[]);
+            out.set("video.base.cost.none", &[]);
             return;
         }
         let high = ms >= 1.0 || ms > frame * 0.1;
@@ -496,52 +501,42 @@ pub fn cost_cell(ui: &mut Ui, key: &'static str, get: fn() -> f64) {
             (false, false) => "video.base.cost.estimate",
             (false, true) => "video.base.cost.high_estimate",
         };
-        t.set(key, &[Arg::Text(&shown)]);
+        out.set(key, &[Arg::Text(&shown)]);
     });
 }
 
-/// The top of a tab: the frame now (and after a restart, `after`: ms more or less than now, an
-/// estimate), the Measure button for `rows`, and once, in a world, the offer to measure.
-pub fn top_line(ui: &mut Ui, screen: &'static Menu, rows: fn() -> Vec<Measured>, after: fn([u32; 2]) -> Option<f64>) {
-    ui.row(S::row().gap(3.0).center(), move |ui| {
-        ui.text_bind_styled(S::default().max_w(250.0), move |_, t| {
+/// The tab's measuring line, one row at text size `t`: the GPU's time now (and after a restart,
+/// `after`), or how far a measuring is, and the Measure button for `rows`, amber until the costs
+/// were measured once (it was a second row asking "Measure now / Not now", settings-menu round 2,
+/// 12-02: the header took half the window). How long it takes is in the button's tooltip.
+pub fn measure_line(ui: &mut Ui, t: f32, rows: fn() -> Vec<Measured>, after: fn([u32; 2]) -> Option<f64>) {
+    let secs = sweep_secs(&rows()).ceil() as i64;
+    ui.row(S::row().gap(3.0 * t).center(), move |ui| {
+        let w = (crate::settings_ui::NAME_W + crate::settings_ui::VALUE_W + 24.0) * t;
+        ui.text_bind_styled(S::default().scale(t).w(w), move |_, out| {
+            if let Some((at, n)) = progress() {
+                out.set("video.base.cost.measuring", &[Arg::Int(at as i64 + 1), Arg::Int(n as i64)]);
+                return;
+            }
             let l = *LIVE.lock().unwrap();
-            let gpu = format!("{:.2}", l[0]);
+            let gpu = format!("{:.1}", l[0]);
             let fps = format!("{:.0}", l[2]);
-            let frame = format!("{:.1}", l[1]);
             match after(window()) {
-                Some(d) if d.abs() >= 0.01 => {
-                    let then = format!("{:.2}", (l[0] as f64 + d).max(0.0));
-                    t.set("video.base.cost.now_after", &[Arg::Text(&gpu), Arg::Text(&fps), Arg::Text(&frame), Arg::Text(&then)]);
+                Some(d) if d.abs() >= 0.05 => {
+                    let then = format!("{:.1}", (l[0] as f64 + d).max(0.0));
+                    out.set("video.base.cost.gpu_after", &[Arg::Text(&gpu), Arg::Text(&fps), Arg::Text(&then)]);
                 }
-                _ => t.set("video.base.cost.now", &[Arg::Text(&gpu), Arg::Text(&fps), Arg::Text(&frame)]),
+                _ => out.set("video.base.cost.gpu", &[Arg::Text(&gpu), Arg::Text(&fps)]),
             }
         });
-        ui.button("video.base.cost.measure", S::default().h(12.0).pad_xy(5.0, 2.0), move |_| {
+        let s = S::default()
+            .selected(!OFFERED.get())
+            .tooltip_args("video.base.cost.measure_tip", &[Arg::Int(secs)]);
+        crate::settings_ui::button(ui, t, "video.base.cost.measure", s, move |c| {
             start(rows(), window());
-        });
-        ui.text_bind_styled(S::default().class("dim").max_w(120.0), move |_, t| match progress() {
-            Some((at, n)) => t.set("video.base.cost.measuring", &[Arg::Int(at as i64 + 1), Arg::Int(n as i64)]),
-            None => {
-                let secs = sweep_secs(&rows()).ceil() as i64;
-                t.set("video.base.cost.how", &[Arg::Int(secs)]);
-            }
+            c.client().rebuild_screen();
         });
     });
-    // Once, the first time a tab opens in a world: measure now?
-    if !OFFERED.get() {
-        ui.row(S::row().gap(3.0).center(), move |ui| {
-            ui.text_styled(S::default().class("dim").max_w(250.0), "video.base.cost.offer", &[]);
-            ui.button("video.base.cost.measure_now", S::default().h(12.0).pad_xy(5.0, 2.0), move |c| {
-                start(rows(), window());
-                c.client().menu_open(screen);
-            });
-            ui.button("video.base.cost.not_now", S::default().h(12.0).pad_xy(5.0, 2.0), move |c| {
-                OFFERED.set(true);
-                c.client().menu_open(screen);
-            });
-        });
-    }
 }
 
 pub fn register(r: &mut Registry, all: fn(Tab) -> Vec<Measured>) {

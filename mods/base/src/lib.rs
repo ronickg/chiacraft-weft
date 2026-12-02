@@ -18,6 +18,7 @@ mod crafts;
 mod crops;
 mod death;
 mod developer;
+mod settings_ui;
 mod discovery;
 mod dlss;
 mod doors;
