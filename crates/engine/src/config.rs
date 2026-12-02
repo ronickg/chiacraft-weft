@@ -501,6 +501,36 @@ fn put_value(id: u32, v: &str) -> bool {
     }
 }
 
+/// A value read back from a saved file for setting `d`: one outside its range (an older game's,
+/// written before the range changed) is its default, not the nearest end. chiacraft (12-02):
+/// `core:render_scale = 0`, the 4 Nov "Auto", was clamped to 0.25 and drew Ronald's game at a
+/// quarter of its pixels. None if the text is no value of it at all.
+fn saved_value(d: &ConfigDef, v: &str) -> Option<f64> {
+    let n = d.parse(v)?;
+    match d.read(v) {
+        Some(n) => Some(n),
+        None => {
+            log::warn!("config {}: saved {n} is outside its range {} to {}, using its default {}", d.name, d.min, d.max, d.show(d.default));
+            Some(d.default)
+        }
+    }
+}
+
+/// `put_value` for a saved file's line (`saved_value`).
+fn put_saved(id: u32, v: &str) -> bool {
+    let Some(d) = def(id) else { return false };
+    if d.kind == ck::TEXT {
+        return put_value(id, v);
+    }
+    match saved_value(d, v) {
+        Some(n) => {
+            put(id, n);
+            true
+        }
+        None => false,
+    }
+}
+
 /// Every setting back to its default, then each namespace's `config/<ns>.txt` (not the world's);
 /// missing lines keep their defaults, unknown or bad ones are reported.
 pub fn load(run_dir: &Path) {
@@ -526,7 +556,7 @@ pub fn load(run_dir: &Path) {
             let name = format!("{ns}:{k}");
             match by_name(&name).filter(|&id| c.game.configs[id as usize].scope != scope::WORLD) {
                 Some(id) => {
-                    if !put_value(id, v) {
+                    if !put_saved(id, v) {
                         let d = &c.game.configs[id as usize];
                         log::warn!("config {name}: cannot use '{}', keeping {}", v.trim(), d.show(d.default));
                     }
@@ -1114,35 +1144,8 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
         keys.iter()
             .map(|(action, key)| string(&format!("core:key.{action}"), key)),
     );
-    // The settings pages, in the order they show.
-    let pages: [(&str, &[&str]); 6] = [
-        // What anyone changes now and then; the rest is a page away.
-        ("core:settings", &["fov", "view_distance"]),
-        (
-            "core:video",
-            &[
-                "gui_scale",
-                "render_scale",
-                "brightness",
-                "lod_distance",
-                "lod_detail",
-                "lod_merge",
-                "lod_memory",
-                "cloud_height",
-                "cloud_distance",
-                "cloud_impostor_distance",
-                "vsync",
-                "fps_limit",
-                "fullscreen",
-                "renderer",
-                "terrain_gpu",
-            ],
-        ),
-        ("core:controls", &["sensitivity", "invert_y", "auto_jump"]),
-        ("core:accessibility", &["fov_effects", "camera_bob"]),
-        ("core:profile", &["skin_model", "first_person_model", "show_avatars"]),
-        ("core:chat_settings", &["chat_width", "chat_height", "chat_height_closed", "chat_opacity", "chat_visibility"]),
-    ];
+    // The settings pages, in the order they show (`PAGES`).
+    let pages = PAGES;
     let percent = ["core:sensitivity", "core:brightness", "core:fov_effects", "core:render_scale"];
     // Applied on the way, the scale would move the slider under the cursor.
     let on_release = ["core:gui_scale"];
@@ -1161,6 +1164,49 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
                 None => e,
             }
         })
+        .collect()
+}
+
+/// The settings pages and their rows, in the order they show; a `#name` starts a group with its
+/// heading (`settings.group.<name>`, `page_headings`). chiacraft (settings-menu, 12-02): render
+/// scale, distant terrain, VSync, the frame limit and the view distance are set on base's Graphics
+/// screen alone (its presets and costs; render scale there waits for the next start, where the
+/// slider here changed it mid-game), so they left Settings and Video; Video is "Display", grouped.
+const PAGES: [(&str, &[&str]); 6] = [
+    // What anyone changes now and then; the rest is a page away.
+    ("core:settings", &["fov"]),
+    (
+        "core:video",
+        &[
+            "#screen",
+            "gui_scale",
+            "brightness",
+            "fullscreen",
+            "#clouds",
+            "cloud_height",
+            "cloud_distance",
+            "cloud_impostor_distance",
+            "#advanced",
+            "lod_detail",
+            "lod_merge",
+            "lod_memory",
+            "renderer",
+            "terrain_gpu",
+        ],
+    ),
+    ("core:controls", &["sensitivity", "invert_y", "auto_jump"]),
+    ("core:accessibility", &["fov_effects", "camera_bob"]),
+    ("core:profile", &["skin_model", "first_person_model", "show_avatars"]),
+    ("core:chat_settings", &["chat_width", "chat_height", "chat_height_closed", "chat_opacity", "chat_visibility"]),
+];
+
+/// The group headings on settings page `page`: (the order of the first row under it, its key).
+pub fn page_headings(page: &str) -> Vec<(i32, String)> {
+    PAGES
+        .iter()
+        .filter(|(p, _)| *p == page)
+        .flat_map(|(_, names)| names.iter().enumerate())
+        .filter_map(|(i, n)| n.strip_prefix('#').map(|h| (i as i32, format!("settings.group.{h}"))))
         .collect()
 }
 
@@ -1255,6 +1301,20 @@ mod tests {
         // And back: the added ones go, the rest stay.
         let (b2, t2) = rekeyed(&new, &b, &t, &old);
         assert_eq!((t2[1].as_str(), f64::from_bits(b2[2])), ("bob", 7.0));
+    }
+
+    /// A saved value outside a setting's range loads as its default, not the nearest end:
+    /// Ronald's `core:render_scale = 0` (the 4 Nov "Auto") is 1.0, not 0.25 (12-02).
+    #[test]
+    fn a_saved_value_out_of_range_is_its_default() {
+        let scale = num_def("core:render_scale", ck::FLOAT, 1.0, 0.25, 1.0, 0.05);
+        assert_eq!(saved_value(&scale, "0"), Some(1.0));
+        assert_eq!(saved_value(&scale, "7.5"), Some(1.0));
+        assert_eq!(saved_value(&scale, "0.65"), Some(0.65));
+        assert_eq!(saved_value(&scale, "0.25"), Some(0.25));
+        assert_eq!(saved_value(&scale, "blurry"), None);
+        let view = num_def("core:view_distance", ck::INT, 12.0, 2.0, 64.0, 1.0);
+        assert_eq!((saved_value(&view, "1"), saved_value(&view, "99"), saved_value(&view, "16")), (Some(12.0), Some(12.0), Some(16.0)));
     }
 
     #[test]
