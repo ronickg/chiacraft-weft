@@ -119,7 +119,8 @@ pub fn register(r: &mut Registry) {
         .set(&CLIMATE, base_api::climate("base:snowy_plains"))
         .set(&BOULDERS, 0.2)
         .snows()
-        .cooled("temperature", ..land::SNOWY_BELOW, land::BIOME_COOLING, SEA)
+        // The field's own temperature, not cooled by the height (`land::SNOWY_BELOW`).
+        .temperature(..land::SNOWY_BELOW)
         .surface("snowy_grass", "dirt", 3)
         .frozen("ice")
         .tint(grass, muted(0x80b497))
