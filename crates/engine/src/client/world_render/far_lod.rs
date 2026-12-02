@@ -259,3 +259,23 @@ impl FarLod {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    /// chiacraft (terrain-wins): far faces carry their biome at bits 13-17 (the pack's far snow), so
+    /// every reader of the face word masks the direction and the writer keeps the biome under 31.
+    #[test]
+    fn far_face_biome_bits() {
+        let terrain = include_str!("../../../assets/shaders/terrain.wgsl");
+        assert!(terrain.contains("(select(0u, biome + 1u, biome < 31u) << 13u)"));
+        assert!(terrain.contains("bitcast<i32>(outp[FAR_LOD_SCRATCH + i * 3u] << 16u) >> 16u"));
+        let engine = include_str!("../../../assets/shaders/world.wgsl");
+        let pack = include_str!("../../../../../mods/base/shaderpack/world.wgsl");
+        for src in [engine, pack] {
+            let far = &src[src.find("fn vs_lod_far").unwrap()..];
+            let far = &far[..far.find("\n}\n").unwrap()];
+            assert!(far.contains("let dir = (face >> 10u) & 7u;"));
+        }
+        assert!(pack.contains("out.slot = ((face >> 13u) & 31u) << 16u;"));
+    }
+}

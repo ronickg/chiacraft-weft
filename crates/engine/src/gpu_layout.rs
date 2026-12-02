@@ -295,7 +295,11 @@ pub mod terrain {
             HEADER = 8,
             SOLID_MAX = 32 * 32 * 3 + 64,
             WATER_MAX = 32 * 32,
+            /// A face: x 0-4, z 5-9, dir 10-12 (readers mask it, `& 7u`), chiacraft (terrain-wins):
+            /// biome + 1 at 13-17 for the pack's snow, 0 unknown or 31 and up; then y, then rgba.
             WORDS = 3,
+            /// chiacraft (terrain-wins): a scratch sample's first word is y in its low 16 bits and
+            /// the biome in its high 16; read it through `terrain.wgsl`'s `far_sample`/`far_y`.
             SCRATCH = HEADER + (SOLID_MAX + WATER_MAX) * WORDS,
         }
         /// A sampled crown (`terrain_gpu::describe_lod`), first word: radius, top above the site,
