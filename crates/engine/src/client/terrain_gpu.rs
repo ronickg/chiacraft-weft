@@ -338,16 +338,32 @@ struct Slot {
 }
 
 /// A frame slot's output buffer as workers read it, straight from where the GPU wrote it.
-struct Readback(*const u32, usize);
+struct Readback {
+    at: *const u32,
+    len: usize,
+    /// chiacraft (U1): the copy `at` points into, when it is one.
+    _own: Option<Box<[u32]>>,
+}
 
-// The buffer is neither written nor freed while anyone holds this (`Slot::reading`).
+// The buffer is neither written nor freed while anyone holds this (`Slot::reading`); an owned copy
+// (chiacraft U1) is its own.
 unsafe impl Send for Readback {}
 unsafe impl Sync for Readback {}
 
 impl Readback {
+    fn mapped(words: &[u32]) -> Self {
+        Readback { at: words.as_ptr(), len: words.len(), _own: None }
+    }
+
+    /// chiacraft (U1, `core:readback_copy`): the words copied out, so the GPU's buffer can go back.
+    fn copied(&self) -> Self {
+        let own: Box<[u32]> = unsafe { std::slice::from_raw_parts(self.at, self.len) }.into();
+        Readback { at: own.as_ptr(), len: own.len(), _own: Some(own) }
+    }
+
     fn cube(&self, i: usize) -> &[u32] {
-        assert!((i + 1) * OUT_WORDS <= self.1);
-        unsafe { std::slice::from_raw_parts(self.0.add(i * OUT_WORDS), OUT_WORDS) }
+        assert!((i + 1) * OUT_WORDS <= self.len);
+        unsafe { std::slice::from_raw_parts(self.at.add(i * OUT_WORDS), OUT_WORDS) }
     }
 }
 
@@ -660,7 +676,7 @@ impl GpuTerrain {
         if !s.flight.is_empty() {
             let (out, _) = s.out[s.flight_out].unwrap();
             let words: &[u32] = bytemuck::cast_slice(&gpu.mapped(out)[..s.flight.len() * OUT_WORDS * 4]);
-            let back = Arc::new(Readback(words.as_ptr(), words.len()));
+            let back = Arc::new(Readback::mapped(words));
             super::cube_times::stamp_all(s.flight.iter().map(|j| j.pos), super::cube_times::Stage::ReadBack);
             // A column's cubes come together: what they share is worked out first, once.
             let mut columns: rustc_hash::FxHashMap<(i32, i32), Vec<(usize, Job)>> = Default::default();
@@ -684,13 +700,11 @@ impl GpuTerrain {
                     .map(|(&(x, z), jobs)| (jobs[0].1.dim, jobs[0].1.seed, x, z, jobs[0].0))
                     .collect()
             };
-            let all = back.clone();
             // Unpacked on threads of their own (the other pools are busy while loading): the
             // slot waits for it.
             // chiacraft (near cubes, `core:unpack_near_first`): the columns taken nearest the stretch
             // the camera flies first, as finishing does (`UNPACKING`); off: in the batch's order.
-            let spawn_all = move || {
-                let back = all;
+            let spawn_all = move |back: Arc<Readback>| {
                 let near_first = super::terrain::cube_queue_near() && unpack_near_first();
                 let stretch = super::lod::ahead::points();
                 for ((x, z), jobs) in columns {
@@ -707,7 +721,7 @@ impl GpuTerrain {
                         });
                         unpacking().spawn(|| {
                             super::cube_times::busy(super::cube_times::UNPACK, || {
-                                let Some(Unpacking { x, z, jobs, back, .. }) = UNPACKING.lock().unwrap().pop() else { return };
+                                let Some(Unpacking { x, z, jobs, back, .. }) = pop_unpacking() else { return };
                                 unpack_column(x, z, jobs, back)
                             })
                         });
@@ -716,16 +730,14 @@ impl GpuTerrain {
                     }
                 }
             };
-            if land.is_empty() {
-                spawn_all();
-            } else {
-                let keep = back.clone();
-                unpacking().spawn(move || {
+            let no_land = land.is_empty();
+            let keep_all = move |back: Arc<Readback>| {
+                if !land.is_empty() {
                     let c = content();
                     let (timed, t, n) = (super::cube_times::on(), std::time::Instant::now(), land.len() as u64);
                     for (dim, seed, x, z, i) in land {
                         if let Some(t) = c.dims[dim as usize].terrain.as_ref() {
-                            t.keep_given(seed, x, z, &unpack_columns(keep.cube(i)));
+                            t.keep_given(seed, x, z, &unpack_columns(back.cube(i)));
                         }
                     }
                     if timed {
@@ -734,9 +746,31 @@ impl GpuTerrain {
                         ct::UNPACK_KEEP_COLS.fetch_add(n, Ordering::Relaxed);
                         ct::UNPACK_KEEP_NS.fetch_add(t.elapsed().as_nanos() as u64, Ordering::Relaxed);
                     }
-                    drop(keep);
-                    spawn_all();
+                }
+                spawn_all(back);
+            };
+            // chiacraft (unpack order U1, `core:readback_copy`): the batch copied out at once on a
+            // thread of its own, the GPU's buffer given back, then its columns kept and handed to
+            // the unpacking pool; off: the keep task and every unpack queue on that pool, and the
+            // slot takes no new batch until the last of them has copied its cubes.
+            if readback_copy() {
+                let mapped = back.clone();
+                readback_copying().spawn(move || {
+                    let t = std::time::Instant::now();
+                    let owned = Arc::new(mapped.copied());
+                    drop(mapped);
+                    if super::cube_times::on() {
+                        use super::cube_times as ct;
+                        ct::COPY_BATCHES.fetch_add(1, Ordering::Relaxed);
+                        ct::COPY_NS.fetch_add(t.elapsed().as_nanos() as u64, Ordering::Relaxed);
+                    }
+                    keep_all(owned);
                 });
+            } else if no_land {
+                keep_all(back.clone());
+            } else {
+                let b = back.clone();
+                unpacking().spawn(move || keep_all(b));
             }
             s.reading[s.flight_out] = Some(back);
         }
@@ -1002,7 +1036,7 @@ fn unpack_column(x: i32, z: i32, jobs: Vec<(usize, Job)>, back: Arc<Readback>) {
 /// The best cube waiting in `FINISHING`, finished.
 fn finish_best() {
     super::cube_times::busy(super::cube_times::FINISH, || {
-        let Some(Finishing { job, words, .. }) = FINISHING.lock().unwrap().pop() else { return };
+        let Some(Finishing { job, words, .. }) = pop_finishing() else { return };
         if super::terrain::left_behind(job.pos) {
             super::terrain::drop_job(&job.done, job.epoch, job.pos, 2);
             return;
@@ -1218,6 +1252,77 @@ impl Ord for Finishing {
 
 static FINISHING: std::sync::Mutex<std::collections::BinaryHeap<Finishing>> = std::sync::Mutex::new(std::collections::BinaryHeap::new());
 static FINISH_SEQ: AtomicU64 = AtomicU64::new(0);
+
+/// chiacraft (unpack order U1, `core:queue_rescore`): how far (blocks) either end of the stretch
+/// moves before a waiting queue's scores are worked out again.
+const RESCORE_BLOCKS: f64 = 16.0;
+type Stretch = (glam::DVec2, glam::DVec2);
+static UNPACK_SCORED: std::sync::Mutex<Option<Stretch>> = std::sync::Mutex::new(None);
+static FINISH_SCORED: std::sync::Mutex<Option<Stretch>> = std::sync::Mutex::new(None);
+
+/// chiacraft (U1): `heap`'s scores worked out again for the stretch now, when either end moved
+/// `RESCORE_BLOCKS` or more since they were (`core:queue_rescore`); a score taken when the cube
+/// came back is a place the camera has left at 20x within ~0.1 s. Off: kept as pushed, as before.
+/// Only the order changes.
+fn rescore<T: Ord>(
+    heap: &mut std::collections::BinaryHeap<T>,
+    scored: &std::sync::Mutex<Option<Stretch>>,
+    pos: impl Fn(&T) -> IVec3,
+    score: impl Fn(&mut T) -> &mut i64,
+) {
+    if heap.len() < 2 || !queue_rescore() {
+        return;
+    }
+    let now = super::lod::ahead::points();
+    let mut last = scored.lock().unwrap();
+    if last.is_some_and(|(a, b)| a.distance(now.0) < RESCORE_BLOCKS && b.distance(now.1) < RESCORE_BLOCKS) {
+        return;
+    }
+    *last = Some(now);
+    let t = std::time::Instant::now();
+    let mut all = std::mem::take(heap).into_vec();
+    for w in &mut all {
+        let p = pos(w);
+        *score(w) = cube_score(p, now);
+    }
+    let n = all.len() as u64;
+    *heap = std::collections::BinaryHeap::from(all);
+    if super::cube_times::on() {
+        use super::cube_times as ct;
+        ct::RESCORES.fetch_add(1, Ordering::Relaxed);
+        ct::RESCORED.fetch_add(n, Ordering::Relaxed);
+        ct::RESCORE_NS.fetch_add(t.elapsed().as_nanos() as u64, Ordering::Relaxed);
+    }
+}
+
+fn pop_unpacking() -> Option<Unpacking> {
+    let mut heap = UNPACKING.lock().unwrap();
+    rescore(&mut heap, &UNPACK_SCORED, |u| IVec3::new(u.x, 0, u.z), |u| &mut u.score);
+    heap.pop()
+}
+
+fn pop_finishing() -> Option<Finishing> {
+    let mut heap = FINISHING.lock().unwrap();
+    rescore(&mut heap, &FINISH_SCORED, |f| f.job.pos, |f| &mut f.score);
+    heap.pop()
+}
+
+/// chiacraft (U1): `core:queue_rescore` and `core:readback_copy`, read once.
+fn queue_rescore() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| crate::config::by_name("core:queue_rescore").is_some_and(|id| crate::config::get(id) != 0.0))
+}
+
+fn readback_copy() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| crate::config::by_name("core:readback_copy").is_some_and(|id| crate::config::get(id) != 0.0))
+}
+
+/// chiacraft (U1): the one thread that copies batches out (`core:readback_copy`).
+fn readback_copying() -> &'static rayon::ThreadPool {
+    static POOL: crate::Pool = crate::Pool::new();
+    crate::pool(&POOL, "terrain copy", 1, true)
+}
 
 fn finish(job: Job, (blocks, biomes, cols): Unpacked) {
     let t = std::time::Instant::now();

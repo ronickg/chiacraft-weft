@@ -1035,6 +1035,14 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
         // in the batch's order, as before. Under `core:cube_queue_near`, live. Off by default (nc31, 12-01:
         // Ultra 20x p95 1241 -> 846 ms, but the 0.5 s frames moved the holes near the camera, not fewer).
         number("core:unpack_near_first", ck::BOOL, 0.0, 0.0, 1.0, 0.0),
+        // chiacraft (unpack order U1, 12-01, no page): the unpacking and finishing queues' scores
+        // worked out again for the stretch now when it moved 16 blocks (`client::terrain_gpu::
+        // rescore`), not kept as when the cube came back; off: as before. Order only. Read once.
+        number("core:queue_rescore", ck::BOOL, 0.0, 0.0, 1.0, 0.0),
+        // chiacraft (U1, no page): a batch back from the GPU copied out at once on a thread of its
+        // own, so the GPU's buffer goes back (`client::terrain_gpu::readback_copying`); off: held
+        // until each of its columns' unpack has started, as before. Read once.
+        number("core:readback_copy", ck::BOOL, 0.0, 0.0, 1.0, 0.0),
         // chiacraft (near cubes, 12-01, no page): threads unpacking cube columns back from the GPU and
         // working out their grid sites (`terrain_gpu::unpacking`); 4 as before. At view 32 and 20x the 4
         // were all busy (nc34). Read once when the pool starts, so set at launch.
