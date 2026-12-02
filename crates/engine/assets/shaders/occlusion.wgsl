@@ -156,6 +156,11 @@ fn test(@builtin(global_invocation_id) id: vec3<u32>) {
     }
     let lo = vec3<f32>(o.xyz) * 16.0 - view.cam_frac.xyz;
     // chiacraft: a translucent draw (after the tiles) by its box, which follows the tiles' boxes.
+    // Its third word set: a cube put lately, not tested against the last frame's depth (`FRESH`,
+    // `world_render::FRESH_DRAW`).
+    if i >= view.skip.y && origins[args.count + 2u * (view.skip.y - view.skip.x) + (i - view.skip.y)].z != 0 {
+        return;
+    }
     if tight() && i >= view.skip.y {
         let b = origins[args.count + 2u * (view.skip.y - view.skip.x) + (i - view.skip.y)];
         if hidden(lo + corner(u32(b.x)), lo + corner(u32(b.y))) {

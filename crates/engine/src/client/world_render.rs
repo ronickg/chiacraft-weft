@@ -131,6 +131,8 @@ struct GpuMesh {
     quad_counts: [u32; 4],
     /// chiacraft: per layer, the box its records take (`mesher::Mesh::bounds`).
     bounds: [super::mesher::Bounds; 4],
+    /// chiacraft (12-02): when it was put, for its translucent draws' `FRESH_DRAW` (`fresh_for`).
+    put: std::time::Instant,
 }
 
 #[derive(Clone, Copy)]
@@ -2716,7 +2718,7 @@ impl WorldRenderer {
         } else {
             [u32::MAX; 6]
         };
-        let mesh = GpuMesh { slots, faces, face_counts, quads, quad_counts, bounds: mesh.bounds };
+        let mesh = GpuMesh { slots, faces, face_counts, quads, quad_counts, bounds: mesh.bounds, put: std::time::Instant::now() };
         crate::diag::UPLOADS.add(1);
         crate::diag::UPLOAD_NS.add(began.elapsed().as_nanos() as u64);
         if key.0 == 0 && face_counts[2].iter().sum::<u32>() + quad_counts[2] == 0 {
@@ -2753,6 +2755,8 @@ impl WorldRenderer {
         let cam_frac = (cam.pos - (cam_cube * 16).as_dvec3()).as_vec3();
         let band = fade_band();
         let fade = if self.fade_pipes.is_some() && band > 0 { self.lod_fade.min(65535) } else { 0 };
+        // How long a cube put lately skips the last frame's depth (`FRESH_DRAW`), read once a frame.
+        let fresh_draws = fresh_for();
         let globals = Globals {
             cam_frac: [cam_frac.x, cam_frac.y, cam_frac.z, 0.0],
             ids: [0, 0, (self.biome_table.len() / crate::content::content().tint_kinds.len()) as u32, self.tint_tiles],
@@ -2877,6 +2881,13 @@ impl WorldRenderer {
                         if fading {
                             for d in out[from..].iter_mut() {
                                 d.0 |= 2;
+                            }
+                        }
+                        // A cube put lately: its translucent draws skip the last frame's depth, as
+                        // its other layers do (`CubeTable::fresh`).
+                        if k == 0 && m.put.elapsed() < fresh_draws {
+                            for d in out[from..].iter_mut() {
+                                d.0 |= FRESH_DRAW;
                             }
                         }
                     }
@@ -3145,7 +3156,8 @@ impl WorldRenderer {
         }
         let boxes = &mut gpu.mapped(obuf)[(n + 2 * lods) as usize * 16..(n + 2 * lods + trans.len() as u32) as usize * 16];
         for (j, d) in trans.iter().enumerate() {
-            let b = [crate::gpu_layout::pack_corner(&d.6[..3]), crate::gpu_layout::pack_corner(&d.6[3..]), 0, 0];
+            let fresh = u32::from(d.0 & FRESH_DRAW != 0);
+            let b = [crate::gpu_layout::pack_corner(&d.6[..3]), crate::gpu_layout::pack_corner(&d.6[3..]), fresh, 0];
             boxes[j * 16..j * 16 + 16].copy_from_slice(bytemuck::cast_slice(&b));
         }
         let mut start = 0;
@@ -3172,7 +3184,7 @@ impl WorldRenderer {
         }
         for (j, d) in trans.iter().enumerate() {
             // Fading ones (kind 2 and 3) run as kinds 4 and 5, like the opaque ones.
-            let kind = if d.0 & 2 != 0 { 4 + (d.0 & 1) } else { d.0 };
+            let kind = if d.0 & 2 != 0 { 4 + (d.0 & 1) } else { d.0 & 1 };
             match runs.last_mut() {
                 Some(r) if r.1 == 2 && (r.0, r.1, r.2) == (kind, d.1, d.2) => r.4 += 1,
                 _ => runs.push((kind, d.1, d.2, opaque + lods + j as u32, 1)),
@@ -3460,6 +3472,11 @@ impl WorldRenderer {
 /// chiacraft (lod-ab, 11-29): `CubeEntry::bucket`'s bit for a place put lately (`CubeTable::fresh`), not
 /// tested against the last frame's depth; `occlusion.wgsl`'s `FRESH`.
 const FRESH: u32 = 1 << 30;
+/// chiacraft (12-02): a translucent draw's (`DrawRecord`'s kind) bit for a cube put lately: the
+/// third word of its box says so to `occlusion.wgsl`'s `test`, which then leaves it drawn. Without
+/// it, water and ice put in a pit were tested against the depth from before (CI's software Vulkan:
+/// `liquid_layers` 0.0000 blue from ff-next on).
+const FRESH_DRAW: u8 = 16;
 /// chiacraft (lod-ab, 11-29): a bucket's fading twin, `bucket | FADING`: `cull` sends the draws of
 /// cubes in the band before where they end (`lod_fade`, `fade_band`) there, drawn with the fade
 /// pipelines (`pipe_of` kinds 4 and 5) that dither them into distant terrain; the rest keep early
