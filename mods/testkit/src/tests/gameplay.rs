@@ -1789,6 +1789,11 @@ pub async fn cell_parts(t: T) -> R {
     aim(&t, centre(pool, 0.5, 0.8, 1.0));
     t.frames(3).await?;
     t.press("core:attack");
+    // chiacraft (ci-flaky-1202): a scripted tap stays down through the next frame's start, and a
+    // CI frame (~0.5 s) outlasts creative's 0.25 s wait between breaks: that frame took the other
+    // half too ("" or the water flowing, 3 of 5 CI runs, 12-02). Looking up for it: one break.
+    t.frames(1).await?;
+    t.c().set_look(0.0, 89.0);
     t.secs(0.3).await?;
     let half = t.op(&parts(pool)).await?;
     t.check(half.contains("type=bottom"), format!("a hit takes the half aimed at: {half}"));
