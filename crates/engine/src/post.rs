@@ -233,6 +233,10 @@ pub struct PtGuides {
     pub specular: Option<TextureId>,
 }
 
+/// (chiacraft) The pyramid levels the exposure needs whatever the bloom: it meters the sixth (1/64 of
+/// the world, `fs_exposure`).
+const METER_LEVELS: usize = 6;
+
 static BLOOM: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// Whether the last frame drew the HDR world's bloom pyramid (`Pass::bloom`): a pack's own bloom
@@ -1340,10 +1344,16 @@ impl Post {
         // The HDR world's bloom pyramid and exposure, after the half-size parts' entries: their
         // images, pipelines and entries (`pyramid_draws`), and the effects told where to find them.
         let mut pyramid_draws: Vec<(TextureId, PipelineId, u32)> = Vec::new();
-        let pipes = self.bloom_pipes.filter(|_| hdr() && self.bloom_levels > 0);
-        BLOOM.store(pipes.is_some(), std::sync::atomic::Ordering::Relaxed);
+        // (chiacraft) The pyramid's lower levels are the exposure's meter too, so it is drawn with
+        // `core:bloom` 0 as well (at least the six levels the meter reads), and the glow takes only
+        // the levels `core:bloom` asks for: turning the bloom off or down took the exposure with it
+        // (off, the view metered as the average sunlit view's, the whole frame 30 of 255 darker:
+        // Mac look test 12-02).
+        let pipes = self.bloom_pipes.filter(|_| hdr());
+        let glow_levels = self.bloom_levels as usize;
+        BLOOM.store(pipes.is_some() && glow_levels > 0, std::sync::atomic::Ordering::Relaxed);
         if let Some(pipes) = pipes {
-            self.ensure_pyramid(gpu, fx.width, fx.height, self.bloom_levels as usize, bloom_remix());
+            self.ensure_pyramid(gpu, fx.width, fx.height, glow_levels.max(METER_LEVELS), bloom_remix() && glow_levels > 0);
             let now = std::time::Instant::now();
             let dt = self
                 .last_frame
@@ -1363,6 +1373,8 @@ impl Post {
                 ..Pass::default()
             };
             let levels = py.down.len();
+            // The levels the glow reads (`core:bloom`; the rest are the meter's alone).
+            let gl = glow_levels.min(levels);
             for i in 0..levels {
                 let from = if i == 0 { src } else { py.down[i - 1].1 };
                 passes.push(entry(from, 0, i, py.down[i].2));
@@ -1370,8 +1382,9 @@ impl Post {
             }
             // Back up: each level below blended with the wider one over it (the narrowest is its
             // own), so the widest holds every scale.
-            for i in (0..py.up.len()).rev() {
-                let wider = if i + 1 == py.up.len() { py.down[i + 1].1 } else { py.up[i + 1].1 };
+            let ups = gl.saturating_sub(1);
+            for i in (0..ups).rev() {
+                let wider = if i + 1 == ups { py.down[i + 1].1 } else { py.up[i + 1].1 };
                 passes.push(entry(py.down[i].1, wider + 1, i, py.up[i].2));
                 pyramid_draws.push((py.up[i].0, pipes[1], (passes.len() - 1) as u32));
             }
@@ -1386,21 +1399,24 @@ impl Post {
             // (chiacraft) The second pyramid (`core:bloom_remix`): its down passes marked `low` 1
             // (the pack thresholds its first level), its up passes as the first's.
             let mut glow = 0;
-            if !py.glow_down.is_empty() {
-                let gl = py.glow_down.len();
+            if !py.glow_down.is_empty() && gl > 0 {
                 for i in 0..gl {
                     let from = if i == 0 { src } else { py.glow_down[i - 1].1 };
                     passes.push(entry(from, 1, i, py.glow_down[i].2));
                     pyramid_draws.push((py.glow_down[i].0, pipes[0], (passes.len() - 1) as u32));
                 }
-                for i in (0..py.glow_up.len()).rev() {
-                    let wider = if i + 1 == py.glow_up.len() { py.glow_down[i + 1].1 } else { py.glow_up[i + 1].1 };
+                for i in (0..ups).rev() {
+                    let wider = if i + 1 == ups { py.glow_down[i + 1].1 } else { py.glow_up[i + 1].1 };
                     passes.push(entry(py.glow_down[i].1, wider + 1, i, py.glow_up[i].2));
                     pyramid_draws.push((py.glow_up[i].0, pipes[1], (passes.len() - 1) as u32));
                 }
-                glow = py.glow_up.first().map_or(py.glow_down[0].1, |u| u.1) + 1;
+                glow = if ups > 0 { py.glow_up[0].1 } else { py.glow_down[0].1 } + 1;
             }
-            let bloom = py.up.first().map_or(py.down[0].1, |u| u.1) + 1;
+            let bloom = match gl {
+                0 => 0,
+                1 => py.down[0].1 + 1,
+                _ => py.up[0].1 + 1,
+            };
             for p in &mut passes[..n] {
                 p.bloom = bloom;
                 p.exposure = now_idx + 1;
