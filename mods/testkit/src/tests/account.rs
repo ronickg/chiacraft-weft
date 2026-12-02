@@ -21,13 +21,24 @@ async fn wait_text(t: &T, text: &str) -> R {
         .await
 }
 
+/// chiacraft (ci-old-1202): the profile's account buttons sit under its fold since style 1 (11-24):
+/// a click on them, out of sight, did nothing. Scrolled down to them first.
+async fn scroll_to_account(t: &T) -> R {
+    t.c().input_cursor(0.5, 0.5);
+    t.frames(1).await?;
+    t.c().input_scroll(-40.0);
+    t.frames(3).await
+}
+
 pub async fn account(t: T) -> R {
     t.screen("core:title").await?;
     t.check(t.c().menu_open(&screens::PROFILE), "cannot open the profile");
     t.screen("core:profile").await?;
     t.frames(2).await?;
     t.shot("profile").await?;
-    t.laid_out(&["text:from your account's 24 words", "text:Copy Key", "text:Account and Words"]);
+    // The key's label, shortened on 11-24 (839314851: "Your key: worlds know you by it").
+    scroll_to_account(&t).await?;
+    t.laid_out(&["text:Your key", "text:Copy Key", "text:Account and Words"]);
     let needs_backup = shown(&t, "aren't written down");
 
     t.click_until_screen("text:Account and Words", "core:account")
@@ -79,6 +90,7 @@ pub async fn account(t: T) -> R {
     // A fresh screen has an empty field.
     t.c().menu_close();
     t.screen("core:profile").await?;
+    scroll_to_account(&t).await?;
     t.click_until_screen("text:Account and Words", "core:account")
         .await?;
     t.frames(2).await?;
