@@ -934,13 +934,13 @@ fn coverage_mips(name: &str, mut levels: Vec<Vec<u8>>) -> Vec<Vec<u8>> {
     levels
 }
 
-/// chiacraft, test only (`core:mc_leaves`, the Minecraft comparison): leaves' smaller mips as
+/// chiacraft (`core:mc_leaves`, the Minecraft comparison, or the Minecraft look): leaves' smaller mips as
 /// Minecraft's darken them. Its leaves average a texel's colour with the holes beside it as
 /// black, so far and grazing leaves go darker and duller; ours keep their full colour (Trees'
 /// measure in Bliss's world, shaders off: the vista's mid and shaded leaves G +8 over vanilla's,
 /// lit tops the same, close up the same).
 fn dark_leaf_mips(name: &str) -> bool {
-    name.contains("leaves") && crate::config::by_name("core:mc_leaves").is_some_and(|id| crate::config::get(id) != 0.0)
+    name.contains("leaves") && crate::app::api::mc_leaves()
 }
 
 /// `mip_chain` as Minecraft makes leaves' (`dark_leaf_mips`, its dark cutout): each smaller texel's

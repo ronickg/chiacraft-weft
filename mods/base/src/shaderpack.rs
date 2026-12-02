@@ -76,6 +76,10 @@ pub fn register_for_scripts(r: &mut Registry) {
     static TIMES: AtomicU32 = AtomicU32::new(0);
     r.client_frame(|c| {
         let Some(pack) = launch_pack() else { return };
+        // The Minecraft look keeps every pack off while it is on (`mc_look.rs`).
+        if crate::mc_look::on() {
+            return;
+        }
         let after: f32 = weft_sdk::client::launch_option("shader-pack-after")
             .and_then(|s| s.parse().ok())
             .unwrap_or(0.0);
@@ -210,14 +214,18 @@ fn install(c: &Client) {
         }
     }
     let mut changed = files_changed && SHADER_PACK.get() == ID;
-    // `--shader-pack <id>` picks one for this run (a script checking the look).
-    if let Some(pack) = launch_pack() {
+    // `--shader-pack <id>` picks one for this run (a script checking the look), unless the
+    // Minecraft look is on (`mc_look.rs`: it keeps packs off).
+    if let Some(pack) = launch_pack().filter(|_| !crate::mc_look::on()) {
         if SHADER_PACK.get() != pack {
             SHADER_PACK.set(&pack);
             changed = true;
         }
     } else if !automated {
-        if SHADER_PACK.get().is_empty() {
+        if SHADER_PACK.get().is_empty() && crate::mc_look::on() {
+            // The Minecraft look (`mc_look.rs`) keeps it off.
+            weft_sdk::info!("shader pack: off for the Minecraft look");
+        } else if SHADER_PACK.get().is_empty() {
             SHADER_PACK.set(ID);
             changed = true;
             weft_sdk::info!("shader pack: none chosen, {ID} on");

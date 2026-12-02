@@ -120,7 +120,9 @@ fn biomes() -> &'static [(u32, Climate)] {
 fn tick(w: &World) {
     // A second at a time, and only on a new quarter day (or a time set by hand), or when the
     // Minecraft leaf colours were turned on or off.
-    let mc = MC_LEAF_COLOURS.get() == 1;
+    // The Minecraft look (`mc_look.rs`, a client setting: in a game this process hosts, the host's
+    // look; a dedicated server's is off) takes Minecraft's colours too.
+    let mc = MC_LEAF_COLOURS.get() == 1 || crate::mc_look::on();
     if w.game_time() % 20 != 0 || (!mc && SEASONS.on_dimension(w.dimension()).unwrap_or(0) != calendars::FOUR) {
         return;
     }
