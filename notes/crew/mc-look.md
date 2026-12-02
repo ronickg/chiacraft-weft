@@ -96,6 +96,9 @@ r4 (after = the look on mc-look2, commit 9a982e4; before as r3):
 | 9-dawn_cathedral | 3.5 | 3.4 | 10% |
 | 15-rain_cherry | 7.4 | 7.2 | 28% |
 
+r5 (commit 5cafc62, sunsets and nights again, `chain5.sh`, `sheets_r5/`): 7-sunset_coast 3.5, 8-sunset_nave 3.0,
+11-night_lighthouse 1.0, 12-night_coast 1.2.
+
 The other poses as r3. Rain's number is mostly the drops' places (each run's columns fall at their own phase).
 
 (r2 and r3's "before" carry vanilla's sky pictures, r1's base's own, so their before numbers differ from r1's.)
@@ -131,7 +134,10 @@ Fixed on mc-look2 (12-02, r4; all only with the look on):
   rain clouds' "warmer grey": the same underside without the sky through it.
 - **Sunset sun**: vanilla adds sun.png (opaque, a dim square glow up to 40 of 255 round an 8-texel core) to the
   screen's sRGB values; ours added it in linear light, where 40 of 255 is nearly nothing and the yellow rim stayed
-  yellow. Now added as vanilla's blend does, the sky behind made again in the body's pixel (`sky.wgsl`).
+  yellow. Now added as vanilla's blend does, the sky behind made again in the body's pixel (`sky.wgsl`), with the
+  exact sRGB curve both ways (r4 used pow 2.2, which turned the picture's 1/255 border into 6/255: a pale hard-edged
+  square round the sun; r5, 5cafc62, fades softly as vanilla's). The moon's faint blue halo (in vanilla's
+  moon_phases.png itself) now shows as vanilla's does (r5 poses 16, 17: overhead and low, ours only).
 - **Rain**: Weft left out the 3 nearest rings of columns, where vanilla's wide near streaks are (its rain.png's
   1-texel streaks a block from the eye); now vanilla's whole 21 by 21 square, faded to its corners, not stopped at the
   clouds.
@@ -148,8 +154,8 @@ Left:
   `core:simulation_distance 16`, occlusion culling off) looks the same as r4_look. Next suspects: the imported save has
   no floor there (vanilla generates missing chunks itself during its run; the import doesn't), or the floor's cubes
   are dark. Check the import's chunks at x 600-850, z -60..60 and a spectator shot under the water there.
-- **Sun glow over the horizon band**: the glow's square edge shows faintly over the peach band under the sun, where
-  vanilla's melts into it (the sky behind, made again in the pixel, a little off there).
+- **Night sky's top**: at the zenith ours goes near black (2 3 9 at pose 12's top) where vanilla's stays dark slate
+  (9 11 18); small in the numbers (night poses dE00 1.0-1.2), from before mc-look2.
 
 For RTX parity (`mc_set.rs`, theirs; not the look):
 - redstone torches drawn as unlit torches;
