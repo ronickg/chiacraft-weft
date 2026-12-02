@@ -456,6 +456,9 @@ async fn place_bed(t: &T) -> Result<[i32; 3], String> {
     t.op("put me 0 bed 1").await?;
     t.c().select_slot(0);
     let foot = add(f, [0, 0, -2]);
+    // Snow off the two cells, just before: on CI (12-02) it kept falling after /weather clear,
+    // and a layer on them left "core:air, base:snow_layer".
+    t.fill(foot, add(foot, [0, 0, -1]), "air").await?;
     t.look_at(add(foot, [0, -1, 0]));
     t.frames(2).await?;
     t.press("core:use");
@@ -750,6 +753,7 @@ pub async fn beds(t: T) -> R {
         t.op("put me 0 bed 1").await?;
         let foot = [f[0] + d[0] * 2, f[1], f[2] + d[2] * 2];
         let head = add(foot, d);
+        t.fill(foot, head, "air").await?;
         t.look_at(add(foot, [0, -1, 0]));
         t.frames(2).await?;
         t.press("core:use");
