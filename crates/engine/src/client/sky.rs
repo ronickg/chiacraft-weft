@@ -51,7 +51,8 @@ pub(super) fn turn_of(s: &SkyDef, d: &DimensionDef, time: f64) -> f64 {
     // Minecraft's, so like-for-like shots of an evening aren't skewed by our gibbous moon high in
     // the sky (Planner, 11-06).
     static MC_MOON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    let mc_moon = *MC_MOON.get_or_init(|| crate::app::api::launch_options().contains_key("mc-moon"));
+    // The Minecraft look (`app::api::mc_look`) puts it there too.
+    let mc_moon = *MC_MOON.get_or_init(|| crate::app::api::launch_options().contains_key("mc-moon")) || crate::app::api::mc_look();
     let moved = if s.orbit.is_infinite() || (mc_moon && s.orbit > 0.0) {
         d.day_turn(time)
     } else if s.orbit == 0.0 {
@@ -68,12 +69,13 @@ pub(super) fn frame_of(s: &SkyDef, turn: f64) -> Mat3 {
 }
 
 /// chiacraft: its path's lean, `app::api::sun_tilt` when a run sets one, none under the test flag
-/// `--mc-days` (`app::api::mc_days`).
+/// `--mc-days` (`app::api::mc_days`) or the Minecraft look (`app::api::mc_look`: vanilla's sun goes
+/// straight overhead).
 fn tilt_of(s: &SkyDef) -> f32 {
     if let Some(t) = crate::app::api::sun_tilt() {
         return t;
     }
-    if crate::app::api::mc_days() { 0.0 } else { s.tilt }
+    if crate::app::api::mc_days() || crate::app::api::mc_look() { 0.0 } else { s.tilt }
 }
 
 /// How far around the sunset of a body is at `height` (the sine of its elevation): how much it
@@ -877,7 +879,8 @@ impl Sky {
                     // chiacraft, test only: `--mc-clouds` ends them as vanilla's do, a little past the
                     // view distance where its fog closes (Bliss's instance at 32 chunks: they stop
                     // about 600 blocks out and leave a clear pale band over the horizon; 11-06).
-                    let reach = if crate::app::api::launch_options().contains_key("mc-clouds") {
+                    // The Minecraft look (`app::api::mc_look`) ends them there too.
+                    let reach = if crate::app::api::launch_options().contains_key("mc-clouds") || crate::app::api::mc_look() {
                         setting("core:view_distance") * 16.0 * 1.2
                     } else {
                         (setting("core:view_distance") * 16.0)

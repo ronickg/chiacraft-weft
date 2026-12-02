@@ -617,6 +617,25 @@ const FEATURE_ROWS: [Row; 7] = [
     Row { key: FEATURES[6].key, values: STEPS, get: feature_get_n::<6>, set: feature_set_n::<6>, shown: step_shown },
 ];
 
+/// The Minecraft look (`mc_look.rs`): one row, first on the Quality tab, apart from the preset
+/// (it never makes the quality Custom).
+const LOOK_ROWS: [Row; 1] = [Row {
+    key: "mc_look",
+    values: &[0.0, 1.0],
+    get: || crate::mc_look::on() as u8 as f64,
+    set: |v| crate::mc_look::set(v > 0.0),
+    shown: |v| word(if v > 0.0 { "on" } else { "off" }),
+}];
+
+/// A row whose look the Minecraft look leaves out: the effects (the shader pack's) and ray tracing.
+fn looks_off(key: &str) -> bool {
+    FEATURES.iter().any(|f| f.key == key) || ["rt_shadows", "rt_reflections", "rt_path_traced"].contains(&key)
+}
+
+fn step_look(i: usize, dir: i32) {
+    step_row(&LOOK_ROWS[i], dir);
+}
+
 fn off_low_on(v: f64) -> (String, i64) {
     word(["off", "low", "on"][(v as usize).min(2)])
 }
@@ -663,6 +682,8 @@ fn apply(p: usize) {
         crate::dlss::REFLEX.set(1);
     }
     fantasy_caps(p, true);
+    // With the Minecraft look on, what the preset traced and smoothed waits for it to go.
+    crate::mc_look::after_preset();
 }
 
 /// One player's row a step on (`dir` 1) or back (-1); a row a preset sets makes the quality Custom.
@@ -919,6 +940,8 @@ fn row_ui(ui: &mut Ui, rows: &'static [Row], i: usize, step: fn(usize, i32)) {
         ui.text_bind_styled(S::default().class("dim").max_w(150.0), move |_, t| {
             if waiting(key) {
                 t.set("video.base.after_restart", &[]);
+            } else if crate::mc_look::on() && looks_off(key) {
+                t.set("video.base.mc_look.off_here", &[]);
             } else {
                 t.set(&format!("video.base.{key}.what"), &[]);
             }
@@ -1562,6 +1585,8 @@ pub fn register(r: &mut Registry) {
             // Each feature's quality, Low to Ultra (what a preset sets), then the player's own rows,
             // scrolled: they don't fit a 720p window at 2x.
             ui.column(S::column().gap(3.0).h(196.0).scroll(), |ui| {
+                // The Minecraft look first (`mc_look.rs`): the look as a whole, before what it costs.
+                row_ui(ui, &LOOK_ROWS, 0, step_look);
                 for i in 0..FEATURE_ROWS.len() {
                     row_ui(ui, &FEATURE_ROWS, i, step_feature);
                 }

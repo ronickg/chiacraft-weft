@@ -176,11 +176,10 @@ fn light16(l: u32) -> u32 {
     crate::gpu_layout::corner_light([l & 0xFF, (l >> 8) & 0xFF, (l >> 16) & 0xFF, l >> 24])
 }
 
-/// chiacraft, test only: `core:mc_leaves`, leaves as Minecraft's fancy leaves.
+/// chiacraft: leaves as Minecraft's fancy leaves (`core:mc_leaves` or the Minecraft look,
+/// `app::api::mc_leaves`).
 fn mc_leaves() -> bool {
-    static ID: std::sync::OnceLock<Option<u32>> = std::sync::OnceLock::new();
-    ID.get_or_init(|| crate::config::by_name("core:mc_leaves"))
-        .is_some_and(|id| crate::config::get(id) != 0.0)
+    crate::app::api::mc_leaves()
 }
 
 /// Whether a state is drawn with holes and hides its own kind's faces (leaves).
