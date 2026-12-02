@@ -1043,6 +1043,14 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
         // own, so the GPU's buffer goes back (`client::terrain_gpu::readback_copying`); off: held
         // until each of its columns' unpack has started, as before. Read once.
         number("core:readback_copy", ck::BOOL, 0.0, 0.0, 1.0, 0.0),
+        // chiacraft (U2, no page): where a cube column's starts are worked out
+        // (`client::terrain_gpu::unpack_column`): 1 in its unpack, before its cubes go on (as
+        // before); 2 on a pool of their own, nearest the flight first, its cubes handed on at once;
+        // 0 by its first cube to be finished. The same starts either way. Read once.
+        number("core:unpack_warm", ck::INT, 1.0, 0.0, 2.0, 1.0),
+        // chiacraft (U2, no page): single terrain columns worked out kept, so one asked again is
+        // not worked out again (`server::terrain::Terrain::column`); the same columns. Off as before.
+        number("core:column_memo", ck::BOOL, 0.0, 0.0, 1.0, 0.0),
         // chiacraft (near cubes, 12-01, no page): threads unpacking cube columns back from the GPU and
         // working out their grid sites (`terrain_gpu::unpacking`); 4 as before. At view 32 and 20x the 4
         // were all busy (nc34). Read once when the pool starts, so set at launch.

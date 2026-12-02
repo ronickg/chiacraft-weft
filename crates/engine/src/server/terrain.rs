@@ -384,6 +384,27 @@ pub struct Terrain {
     /// measure depth from this smoothed surface, so steep slopes do not leave single-column
     /// pillars.
     corners: ColumnCache<[i32; 25]>,
+    /// chiacraft (unpack order U2, `core:column_memo`): single columns worked out (`column`), kept
+    /// per cube column (`memo_word`; 0 not yet), so a column asked again is not worked out again:
+    /// the starts of a cube column look into the columns round its sites (a site's slope, a wall
+    /// near it) and the sites of the cube columns next to it ask many of the same.
+    memo: ColumnCache<[std::sync::atomic::AtomicU64; 256]>,
+}
+
+/// chiacraft (U2): `core:column_memo`, off by default.
+fn column_memo() -> bool {
+    static ID: std::sync::OnceLock<Option<u32>> = std::sync::OnceLock::new();
+    ID.get_or_init(|| crate::config::by_name("core:column_memo"))
+        .is_some_and(|id| crate::config::get(id) != 0.0)
+}
+
+/// A column as the memo keeps it (never 0), if its biome fits.
+fn memo_word(c: TerrainColumn) -> Option<u64> {
+    (c.biome < 1 << 31).then(|| 1 << 63 | (c.biome as u64) << 32 | c.height as u32 as u64)
+}
+
+fn memo_column(w: u64) -> Option<TerrainColumn> {
+    (w != 0).then(|| TerrainColumn { height: w as u32 as i32, biome: ((w >> 32) & 0x7FFF_FFFF) as u32 })
 }
 
 /// chiacraft (near cubes X4): words per CPU-made feature in a cube job (`terrain_gpu::custom_heights`).
@@ -750,6 +771,7 @@ impl Terrain {
             continent_scale: weft_noise::fixed::CONTINENT_SCALE,
             cache: ColumnCache::new(32768),
             given: ColumnCache::new(32768),
+            memo: ColumnCache::new(8192),
             corners: ColumnCache::new(32768),
         }
     }
@@ -857,10 +879,29 @@ impl Terrain {
             }
             return c.cols[i];
         }
+        let memo = column_memo().then(|| {
+            self.memo
+                .get(seed, x >> 4, z >> 4, || std::array::from_fn(|_| Default::default()))
+        });
+        if let Some(c) = memo
+            .as_ref()
+            .and_then(|m| memo_column(m[i].load(std::sync::atomic::Ordering::Relaxed)))
+        {
+            if counting {
+                crate::features::warm_stats::MEMO_HITS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            }
+            return c;
+        }
         let t = counting.then(std::time::Instant::now);
         let (col, from) = self.column_worked_out(seed, x, z, i);
         if let Some(t) = t {
+            if from == 2 {
+                crate::features::warm_stats::worked(x, z, t.elapsed().as_nanos() as u64);
+            }
             crate::features::warm_stats::column_from(from, Some(t));
+        }
+        if let (Some(m), Some(w)) = (memo, memo_word(col)) {
+            m[i].store(w, std::sync::atomic::Ordering::Relaxed);
         }
         col
     }
