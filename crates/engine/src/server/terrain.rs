@@ -303,7 +303,7 @@ impl Feature {
 /// chiacraft (far-g4a): `core:custom_batch`, CPU landforms' heights asked many points a call.
 fn batch_on() -> bool {
     static ID: std::sync::OnceLock<Option<u32>> = std::sync::OnceLock::new();
-    ID.get_or_init(|| crate::config::by_name("core:custom_batch"))
+    ID.get_or_init(|| crate::config::try_by_name("core:custom_batch"))
         .is_none_or(|id| crate::config::get(id) != 0.0)
 }
 
@@ -414,7 +414,7 @@ pub struct Terrain {
 /// chiacraft (U2): `core:column_memo`, off by default.
 fn column_memo() -> bool {
     static ID: std::sync::OnceLock<Option<u32>> = std::sync::OnceLock::new();
-    ID.get_or_init(|| crate::config::by_name("core:column_memo"))
+    ID.get_or_init(|| crate::config::try_by_name("core:column_memo"))
         .is_some_and(|id| crate::config::get(id) != 0.0)
 }
 
@@ -454,7 +454,7 @@ impl Drop for JobCustoms {
 /// `core:terrain_check`: columns from the jobs' custom heights compared with the CPU's.
 pub(crate) fn check_on() -> bool {
     static ID: std::sync::OnceLock<Option<u32>> = std::sync::OnceLock::new();
-    ID.get_or_init(|| crate::config::by_name("core:terrain_check"))
+    ID.get_or_init(|| crate::config::try_by_name("core:terrain_check"))
         .is_some_and(|id| crate::config::get(id) != 0.0)
 }
 static CUSTOMS_CHECKED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
