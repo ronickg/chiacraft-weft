@@ -1006,7 +1006,8 @@ fn shade_soft_lit(in: VOut, albedo_in: vec4<f32>, soft: f32) -> vec4<f32> {
         // Far crowns (the far land's crown flag) where the land is lit from the physical sky: the
         // brighter of the sun on the face and the sun through the leaves (`far_crown_sss`), as Ronald's
         // Bliss gives every Distant Horizons leaf SSS whatever its SSS type (gap table #4, 11-26).
-        if land_from_sky() && in.kind.y == 1u && in.kind.w != 0u && scene.frame.x > 0.5 {
+        // (`base:look_crown_test` 16 leaves this out, a sweep knob.)
+        if land_from_sky() && in.kind.y == 1u && in.kind.w != 0u && scene.frame.x > 0.5 && (u32(fantasy_opt(OPT_CROWN_TEST)) & 16u) == 0u {
             let col = albedo.rgb * mix(in.color, vec3(1.0), snow);
             lit = vec4(lit.rgb + col * max(far_crown_sss(in, col, LEAF_SHADOW) - LIGHT_SUN, vec3(0.0)), lit.a);
             // The sky's light through them (Bliss's Ambient_SSS, method only; gap table #4, 11-26),
@@ -3386,7 +3387,8 @@ fn lod_color(in_lod: VOut) -> vec4<f32> {
         var lit_in = in;
         if in.kind.w != 0u {
             // `base:look_crown_test`, a sweep knob (F2 forest, 12-02; 0 as made): bits leave out the
-            // crown's bottom shade (1), its turned-face shade (2), the clumps (4), and (8) take its
+            // crown's bottom shade (1), its turned-face shade (2), the clumps (4), the sun and sky through it (16, at
+            // `far_crown_sss`), and (8) take its
             // colour from the leaves' opaque texels (the average over the alpha): `core:mc_leaves`'s
             // mips count the holes as black, which a solid crown box shows as a darker leaf.
             let ct = u32(fantasy_opt(OPT_CROWN_TEST));

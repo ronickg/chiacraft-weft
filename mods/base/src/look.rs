@@ -379,7 +379,8 @@ pub static LOOK_HUE_KEEP: Config<f32> = Config::named("look_hue_keep");
 /// the air, 1 white). Look.wgsl `sun_white`.
 pub static LOOK_SUN_WHITE: Config<f32> = Config::named("look_sun_white");
 /// Far crowns' terms left out, bits (0 as made; a sweep knob, F2 forest 12-02): 1 the bottom shade, 2 the turned-face
-/// shade, 4 the clumps, 8 the colour from the leaves' opaque texels. World.wgsl `lod_color`.
+/// shade, 4 the clumps, 8 the colour from the leaves' opaque texels, 16 the sun and sky through them
+/// (`far_crown_sss`). World.wgsl `lod_color`.
 pub static LOOK_CROWN_TEST: Config<f32> = Config::named("look_crown_test");
 /// The engine's map of the ground's height (`client::ground_map`), which the banks lie on: on with
 /// them (`register`'s frame hook keeps it so, however the banks were set).
@@ -657,7 +658,7 @@ pub fn register(r: &mut Registry) {
     crate::developer::page(r.config(&LOOK_EXPOSURE_LIFT).float(0.0, 0.0, 2.0));
     crate::developer::page(r.config(&LOOK_HUE_KEEP).float(0.0, 0.0, 1.0));
     crate::developer::page(r.config(&LOOK_SUN_WHITE).float(0.0, 0.0, 1.0));
-    crate::developer::page(r.config(&LOOK_CROWN_TEST).float(0.0, 0.0, 15.0));
+    crate::developer::page(r.config(&LOOK_CROWN_TEST).float(0.0, 0.0, 31.0));
     crate::developer::page(r.config(&LOOK_MIST_CLOCK).float(0.0, 0.0, 3.0));
     crate::developer::page(r.config(&LOOK_BLISS).bool(true));
     crate::developer::page(r.config(&MAT_NORMALS).float(1.0, 0.0, 1.0));
