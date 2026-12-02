@@ -54,8 +54,7 @@ r.ore(&TIN_ORE).y(-64, 90).per_cube(5).vein_size(8).replaces("#stone_ore_replace
 - `vein(Vein::blob(9))`: what a vein looks like, a random walk of `vein_size` blocks unless you say otherwise. `Vein::sphere(r)` and `Vein::disk(r, thickness)` (clay and gravel under water, with `replaces("#dirt")`) are the others, and `Vein::shape(&shape)` takes any shape a fill does, about the start; none goes further than 16 blocks from its start
 - `per_cube(n)`: how many veins are started per cube (4 unless said)
 - `vein_size(n)`: blocks in a vein
-- `dimension(&D)`: only there
-- `thin(mask, keep)` and `thin_in(&COMPONENT, mask, keep)` (chiacraft): where a mask of the standard fields is over 0, only one spot in `keep` stays; `thin_by_height(mask, per_block, from)` takes away the share `mask` plus `per_block` times the ground's height above `from` (a forest thinning to its treeline). Distant terrain thins its far trees alike (call it again for more). Another mod's dimension is a handle with its full name, `Dimension::named("base:overworld")`
+- `dimension(&D)`: only there (call it again for more). Another mod's dimension is a handle with its full name, `Dimension::named("base:overworld")`
 - `replaces(..)`: which blocks the ore may replace ([written like this](modding.md#references)); without it, anything
 - `replaces_with("#granite", &GRANITE_IRON_ORE)`: where the vein meets these, that block goes instead, so a vein doesn't stop at a stone border
 - `exposed(0.5)`: leaves out that share of what would touch a cave, as vanilla's gold and diamonds
@@ -299,6 +298,7 @@ r.scatter(&TREE_SITES).spacing(5).reach(3).density(&TREES).plan(|p| {
 - `ground("#plant_soil")`: only on these
 - `plan(f)`: the blocks, in world coordinates. `p.biome()` and `p.random()` (the same bits every time) pick the kind
 - `dimension(&D)`: only there
+- `thin(mask, keep)` and `thin_in(&COMPONENT, mask, keep)` (chiacraft): where a mask of the standard fields is over 0, only one spot in `keep` stays. `thin_by_height(mask, per_block, from)` takes away the share `mask` plus `per_block` times the ground's height above `from` (a forest thinning to its treeline), and `thin_share(f)` adds a share your code works out per spot (a river's bank). Distant terrain thins its far trees alike
 
 `r.edit(&TREE_SITES)` changes another mod's scatter by its handle.
 

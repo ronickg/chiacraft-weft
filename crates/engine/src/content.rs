@@ -3411,6 +3411,7 @@ fn freeze_features(
         let mut def = FeatureDef {
             thin,
             grade,
+            thin_share: e.callback(f::THIN_SHARE),
             impostor: e.has(f::IMPOSTOR),
             surface_cover: e
                 .has(f::SURFACE_PROJECTION)

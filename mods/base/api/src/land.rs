@@ -1786,14 +1786,23 @@ fn climate_biome(t: i32, hu: i32, c: i32, h: i32, mountain: bool, grove: bool, o
 /// height rules); the mountains' edge is the treeline (`above_treeline`, the cooled field crossing
 /// `TREE_COLD`).
 pub fn biome_edge(f: &Fields, x: i32, z: i32, height: i32) -> Option<Edge> {
-    let here = Here::new(f, x, z);
+    biome_edge_of(&Here::new(f, x, z), height).1
+}
+
+/// `biome_edge`, with the column's own biome by climate (`climate_biome`).
+fn biome_edge_of(here: &Here, height: i32) -> (&'static str, Option<Edge>) {
     let (t, hu, c) = (here.temperature(), here.humidity(), here.continent());
     // Turned round so that more is further up, as the area was: the mountains where `m >= line`.
-    let m = -alpine_cold(&here, height);
+    let m = -alpine_cold(here, height);
     let line = 1 - q12(TREE_COLD);
-    let grove = SEQUOIA_AREA.at(&here) >= q12(SEQUOIA_GROVE);
-    let old = OLD_GROWTH_AREA.at(&here) >= q12(OLD_GROWTH_FROM);
+    let grove = SEQUOIA_AREA.at(here) >= q12(SEQUOIA_GROVE);
+    let old = OLD_GROWTH_AREA.at(here) >= q12(OLD_GROWTH_FROM);
     let own = climate_biome(t, hu, c, height, m >= line, grove, old);
+    (own, edge_from(own, t, hu, c, height, m, line, grove, old))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn edge_from(own: &'static str, t: i32, hu: i32, c: i32, height: i32, m: i32, line: i32, grove: bool, old: bool) -> Option<Edge> {
     let band = q12(EDGE_BAND);
     let mut best: Option<Edge> = None;
     for k in 1..=3 {
@@ -1812,6 +1821,49 @@ pub fn biome_edge(f: &Fields, x: i32, z: i32, height: i32) -> Option<Edge> {
         }
     }
     None
+}
+
+/// The woods' gradients (terrain-wins step 3, 12-02; `reports/terrain-2026-12-02.md`): the share of
+/// a wood's trees taken away (`tree_share`, the tree scatters' `thin_share`, near and far alike), on
+/// top of the treeline's. A dense wood (`DENSE_WOODS`) thins toward a sparser neighbour over its
+/// edge band (`EDGE_BAND`, `biome_edge`) by up to `EDGE_THIN`; steep ground (the ranges' slopes,
+/// rise over run `SLOPE_STEEP`) loses up to `SLOPE_THIN`; dips in the hills (their noise under
+/// `MEADOW_DIP`) open into meadows, up to `MEADOW_THIN`. Along rivers and lakes a scatter of its
+/// own (`riverside_share`) adds trees on the banks.
+pub const EDGE_THIN: f64 = 0.6;
+pub const SLOPE_THIN: f64 = 0.5;
+pub const SLOPE_STEEP: (f64, f64) = (0.55, 1.0);
+pub const MEADOW_THIN: f64 = 0.85;
+pub const MEADOW_DIP: (f64, f64) = (-0.3, -0.5);
+pub const DENSE_WOODS: [&str; 7] = ["forest", "birch_forest", "taiga", "tropical_forest", "old_growth_forest", "sequoia_grove", "swamp"];
+
+/// How steep the ranges' ridges are at column `h`, 0 at rise over run `from`, 1 at `to`.
+fn ridge_steepness(h: &Here, from: f64, to: f64) -> i32 {
+    let (north, east) = ridge_slopes(h);
+    let d = 2.0 * SNOW_SLOPE_REACH;
+    ramp(north.abs().max(east.abs()), q4(d * from), q4(d * to))
+}
+
+/// The share (Q12) of a wood's trees taken away at (`x`, `z`) (blocks) on ground `ground` high
+/// (blocks), beside the treeline's: its edge, its slope and its dips.
+pub fn tree_share(f: &Fields, x: i32, z: i32, ground: i32) -> i32 {
+    let here = Here::new(f, x * 16, z * 16);
+    let mut s = 0;
+    if let (own, Some(e)) = biome_edge_of(&here, ground)
+        && DENSE_WOODS.contains(&own)
+        && !DENSE_WOODS.contains(&e.to)
+    {
+        s += mul(q12(EDGE_THIN), e.near);
+    }
+    s += mul(q12(SLOPE_THIN), ridge_steepness(&here, SLOPE_STEEP.0, SLOPE_STEEP.1));
+    let dip = ramp(f.fbm(fixed::salt::HILLS, here.x, here.z, q4(HILLS.1), 4), q12(MEADOW_DIP.0), q12(MEADOW_DIP.1));
+    s + mul(q12(MEADOW_THIN), dip)
+}
+
+/// The share (Q12) of the riverside scatter's sites taken away at (`x`, `z`) (blocks): all but on
+/// a river's or lake's bank (`bank`), fewer the wetter it is.
+pub fn riverside_share(f: &Fields, x: i32, z: i32, _ground: i32) -> i32 {
+    bank(f, x * 16, z * 16).filter(|b| !b.in_water).map_or(ONE, |b| ONE - b.wet)
 }
 
 /// Biome borders that fray (Ronald, 11-04: "All 3: 1, 2, 3"): where two biomes with different
@@ -2906,6 +2958,45 @@ mod tests {
             assert_eq!(biome_at(&f, x * 16, z * 16, line), "mountains");
         }
         assert!(checked > 1000 && bands > 0, "{checked} {bands}");
+    }
+
+    /// The woods' gradients (terrain-wins step 3): a dense wood thins at its edge toward a sparser
+    /// neighbour, not deep inside; dips and steep ranges thin it; the riverside scatter keeps only
+    /// the banks, the wettest most.
+    #[test]
+    fn woods_have_gradients() {
+        let f = fields(1);
+        let (mut edges, mut inside, mut banks) = (0, 0, 0);
+        for i in 0..20000 {
+            let (x, z) = ((i % 200) * 23 - 2300, (i / 200) * 29 - 1450);
+            let here = Here::new(&f, x * 16, z * 16);
+            let ground = height(&f, x * 16, z * 16) >> 4;
+            let (own, edge) = biome_edge_of(&here, ground);
+            let steep = ridge_steepness(&here, SLOPE_STEEP.0, SLOPE_STEEP.1);
+            let dip = ramp(f.fbm(fixed::salt::HILLS, here.x, here.z, q4(HILLS.1), 4), q12(MEADOW_DIP.0), q12(MEADOW_DIP.1));
+            let share = tree_share(&f, x, z, ground);
+            assert!(share >= mul(q12(MEADOW_THIN), dip) && share >= mul(q12(SLOPE_THIN), steep));
+            match edge {
+                Some(e) if DENSE_WOODS.contains(&own) && !DENSE_WOODS.contains(&e.to) && e.near == ONE => {
+                    edges += 1;
+                    assert!(share >= q12(EDGE_THIN) - 1, "{x} {z}: {own} to {} {share}", e.to);
+                }
+                None if steep == 0 && dip == 0 => {
+                    inside += 1;
+                    assert_eq!(share, 0, "{x} {z}");
+                }
+                _ => {}
+            }
+            match bank(&f, x * 16, z * 16) {
+                Some(b) if !b.in_water && b.wet > 0 => {
+                    banks += 1;
+                    assert!(riverside_share(&f, x, z, ground) < ONE);
+                }
+                None => assert_eq!(riverside_share(&f, x, z, ground), ONE),
+                _ => {}
+            }
+        }
+        assert!(edges > 20 && inside > 1000 && banks > 20, "{edges} {inside} {banks}");
     }
 
     /// Tester 2 found no desert in 114 spots out to 18,000 blocks on seed 1 while the desert's

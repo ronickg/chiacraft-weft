@@ -48,8 +48,10 @@ pub struct FeatureDef {
     /// chiacraft: starts on a grid thinned by where they stand (`comp::feature::THIN`), before
     /// the shape is worked out; distant terrain thins its far trees alike.
     pub thin: Option<Thin>,
-    /// chiacraft (terrain-wins): starts thinned by their height as well (`comp::feature::THIN_GRADE`).
+    /// chiacraft (terrain-wins): starts thinned by their height as well (`comp::feature::THIN_GRADE`),
+    /// and by a share the mod works out (`THIN_SHARE`).
     pub grade: Option<Grade>,
+    pub thin_share: Option<(ModId, abi::Callback)>,
 }
 
 /// chiacraft: where `mask` is over 0, one start in `keep` stays (0: none), in biomes with
@@ -100,11 +102,22 @@ impl Grade {
             .clamp(0, 4096)
     }
 
-    /// Whether it takes away the start at (`x`, `z`) on ground `height` high with random bits
-    /// `random`.
-    pub fn removes(&self, f: &weft_noise::fixed::Fields, x: i32, z: i32, height: i32, random: u64) -> bool {
-        (((random >> 24) & 4095) as i32) < self.share(f, x, z, height)
+}
+
+/// chiacraft (terrain-wins): whether a grid start at (`x`, `z`) (blocks) on ground `height` high
+/// with random bits `random` is taken away by its height thinning (`Grade`) and the mod's share
+/// (`THIN_SHARE`), their shares added, 0 to 1, drawn from bits 24 up.
+pub fn thinned_by_share(grade: Option<&Grade>, share: Option<(ModId, abi::Callback)>, f: &weft_noise::fixed::Fields, x: i32, z: i32, height: i32, random: u64) -> bool {
+    if grade.is_none() && share.is_none() {
+        return false;
     }
+    let mut s = grade.map_or(0, |g| g.share(f, x, z, height));
+    if let Some((owner, cb)) = share {
+        let mut a = abi::ThinShareArgs { seed: f.seed, continent_scale: f.continent_scale, x, z, ground: height, share: 0 };
+        crate::host::invoke(owner, cb, &mut a);
+        s = s.saturating_add(a.share);
+    }
+    (((random >> 24) & 4095) as i32) < s.clamp(0, 4096)
 }
 
 /// Where a feature on a grid may stand.
@@ -431,9 +444,7 @@ pub fn grid_site(
         .thin
         .as_ref()
         .is_some_and(|t| t.removes(c, &def.fields(seed), x, z, col.biome, random))
-        || f.grade
-            .as_ref()
-            .is_some_and(|g| g.removes(&def.fields(seed), x, z, col.height, random));
+        || thinned_by_share(f.grade.as_ref(), f.thin_share, &def.fields(seed), x, z, col.height, random);
     timed(0, t);
     if thinned {
         return None;

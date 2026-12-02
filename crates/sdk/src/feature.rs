@@ -28,6 +28,7 @@ mod ours {
     pub static THIN_GRADE: Component<Vec<abi::ExprStep>, Feature> = Component::named(f::THIN_GRADE);
     pub static THIN_GRADE_PER_BLOCK: Component<f32, Feature> = Component::named(f::THIN_GRADE_PER_BLOCK);
     pub static THIN_GRADE_FROM: Component<i32, Feature> = Component::named(f::THIN_GRADE_FROM);
+    pub static THIN_SHARE: Component<abi::Callback, Feature> = Component::named(f::THIN_SHARE);
 }
 
 /// One of the 8 ways a template is placed: quarter turns clockwise seen from above, after a
@@ -263,6 +264,18 @@ impl FeatureBuilder<'_> {
         self.set(&ours::THIN_GRADE, mask.into_steps())
             .set(&ours::THIN_GRADE_PER_BLOCK, per_block)
             .set(&ours::THIN_GRADE_FROM, from)
+    }
+    /// chiacraft (terrain-wins): beside `thin_by_height`, a share of starts taken away (or, below
+    /// 0, kept) that the mod works out: `share(fields, x, z, ground)` (blocks; Q12), added to the
+    /// height thinning's before its draw. For what a mask can't say, such as nearness to the mod's
+    /// own rivers. Asked once per start, near and far; it must give the same for the same place.
+    pub fn thin_share(self, share: impl Fn(&crate::noise::fixed::Fields, i32, i32, i32) -> i32 + Send + Sync + 'static) -> Self {
+        self.set(
+            &ours::THIN_SHARE,
+            crate::callback(move |a: &mut abi::ThinShareArgs| {
+                a.share = share(&crate::noise::fixed::Fields::with_continent_scale(a.seed, a.continent_scale), a.x, a.z, a.ground)
+            }),
+        )
     }
     /// Show the shape of this grid feature as an impostor in distant terrain.
     pub fn impostor(self) -> Self {

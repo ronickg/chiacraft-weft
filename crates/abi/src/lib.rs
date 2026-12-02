@@ -1138,6 +1138,10 @@ pub mod comp {
         pub const THIN_GRADE: &str = "feature.thin_grade";
         pub const THIN_GRADE_PER_BLOCK: &str = "feature.thin_grade_per_block";
         pub const THIN_GRADE_FROM: &str = "feature.thin_grade_from";
+        /// chiacraft (terrain-wins, 12-02): a callback (`ThinShareArgs`, pure) adding its share to
+        /// `THIN_GRADE`'s: what a mask can't say (near a river of the mod's own). Distant terrain
+        /// asks it for its far trees alike.
+        pub const THIN_SHARE: &str = "feature.thin_share";
     }
 
     /// A liquid's flow (`entry_kind::LIQUID`; its block has 16 states: 0 the source, 1..7 flowing
@@ -6563,6 +6567,20 @@ crate::data! {
         pub height: alloc::vec::Vec<ExprStep>,
         pub mask: alloc::vec::Vec<ExprStep>,
     }
+}
+
+/// chiacraft (terrain-wins, `comp::feature::THIN_SHARE`): a grid start at (`x`, `z`) (blocks) on
+/// ground `ground` high (blocks); the mod sets `share` (Q12, may be negative: fewer taken away) to
+/// add to the start's height thinning (`THIN_GRADE`).
+#[repr(C)]
+pub struct ThinShareArgs {
+    pub seed: u64,
+    /// The dimension's continent scale (Q4), for the fields.
+    pub continent_scale: i32,
+    pub x: i32,
+    pub z: i32,
+    pub ground: i32,
+    pub share: i32,
 }
 
 /// Positions and the height in 1/16 block: terrain is integers only (`weft_noise::fixed`).

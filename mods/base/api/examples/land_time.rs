@@ -57,6 +57,17 @@ fn main() {
         l::snow_cold(&h) + l::snow_steep(&h)
     });
     println!("  snow fields: about {:.2} ms a chunk column (half the line above)", snow * 281.0 / 2e6);
+    // terrain-wins (12-02): the trees' shares, asked once per tree site (a 5 x 5 grid: about 10 a
+    // chunk column per scatter), near and on far tiles: the treeline's mask, the woods' edges,
+    // slopes and dips, and the riverside scatter's banks.
+    let tl = time("treeline", &|x, z| l::treeline_share(&f, x >> 4, z >> 4, 120));
+    let ts = time("woods", &|x, z| l::tree_share(&f, x >> 4, z >> 4, 80));
+    let rs = time("riverside", &|x, z| l::riverside_share(&f, x >> 4, z >> 4, 70));
+    println!(
+        "  tree shares: {:.0} us a chunk column for one scatter's ~10 sites, {:.0} us for the riverside's",
+        (tl + ts) * 10.24 / 1e3,
+        (tl + rs) * 10.24 / 1e3
+    );
     println!(
         "  mods' features: {:.2} ms a chunk column, the lakes {:.0}% of it ({sum})",
         (mesa + lakes + rivers) * 281.0 / 1e6,
