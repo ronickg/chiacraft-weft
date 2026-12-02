@@ -148,14 +148,15 @@ Left:
 - **Clouds' places**: vanilla moves them by a client tick counter from launch (`ticks * 0.03`), so where a cloud stands
   differs run to run; not a look difference.
 - **The sea's far floor** (7, and through the ice cave's mouth): vanilla's seabed shows through the water out to the
-  fog: dark kelp against a lighter fogged floor. Ours is inverted: pale kelp against navy, which is the water's own
-  fallback (`world.wgsl` `far_water`, a dark bed where nothing is drawn under it), so no floor is drawn behind the
-  kelp. Not the water's mix (vanilla's, in gamma), not loading and not occlusion: r4_diag (poses 7 and 14 with
-  `core:simulation_distance 16`, occlusion culling off) looks the same as r4_look. Next suspects: the imported save has
-  no floor there (vanilla generates missing chunks itself during its run; the import doesn't), or the floor's cubes
-  are dark. Check the import's chunks at x 600-850, z -60..60 and a spectator shot under the water there.
-- **Night sky's top**: at the zenith ours goes near black (2 3 9 at pose 12's top) where vanilla's stays dark slate
-  (9 11 18); small in the numbers (night poses dE00 1.0-1.2), from before mc-look2.
+  fog: dark kelp against a lighter fogged floor. Ours is inverted: pale kelp against navy. Ruled out (mc-look3):
+  the water's mix (vanilla's, in gamma); loading and occlusion (r4_diag: simulation distance 16, occlusion culling
+  off, the same); content (the demo save has every chunk from x 224 to 832, z -384 to 48 at status full, the floor's
+  sand, clay and kelp in them; checked in the region files); time to load (r6 pose 7w waits 60 s before freezing,
+  the same). Left: a render difference, how the deep floor far off is lit or drawn under our water (its sky light
+  through the water, `far_water`'s dark bed taking over, or the water face's alpha far off). Its own item.
+- (fixed on mc-look3) **Night sky**: the fog and sky colours went linear with pow 2.2, which crushed the dark end
+  (vanilla's night fog 10 12 20 came out 3 4 13); now the exact sRGB curve (`environment.rs` `to_linear`, the
+  sky's gradient). r6: 10 11 20 against vanilla's 10 12 20; night poses dE00 0.9 and 0.9.
 
 For RTX parity (`mc_set.rs`, theirs; not the look):
 - redstone torches drawn as unlit torches;
