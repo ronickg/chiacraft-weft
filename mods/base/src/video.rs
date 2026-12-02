@@ -1672,6 +1672,10 @@ pub fn register(r: &mut Registry) {
                 for i in [ROW_VIEW, ROW_LOD] {
                     row_ui(ui, t, &ROWS, i, step);
                 }
+                // The distant terrain's detail: the engine's, so here with the pack on or off.
+                if let Some(i) = PARTS.iter().position(|r| r.key == "far_detail") {
+                    row_ui(ui, t, &PARTS, i, step_part);
+                }
                 // Ray tracing's own rows where the GPU traces rays (Planner from Ronald, 11-25: each
                 // with its row and cost): traced shadows, reflections, path-traced lighting.
                 if GPU_RAY_QUERY.get() && !on_phone() {
