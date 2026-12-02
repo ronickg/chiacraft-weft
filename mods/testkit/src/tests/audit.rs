@@ -61,8 +61,17 @@ pub async fn death_is_a_state(t: T) -> R {
     t.check_eq(t.op("inv me").await?, String::new(), "picked up nothing, carried nothing");
     let f = t.feet();
     let near = t.op(&format!("near {} 8", at(f))).await?;
-    // The cursor's stack falls loose; the rest falls loose too, or (Survival) into a tombstone.
-    let kept = near.matches("core:item").count() >= 2 || (near.contains("core:item") && near.contains("tombstone"));
+    // The cursor's stack falls loose; the rest falls loose too, or (Survival) into a tombstone:
+    // base's is a block at or over the spot (`levels::tombstone`), not an entity `near` lists
+    // (CI 12-02: one loose item, the gold in the tombstone).
+    let mut grave = false;
+    for dy in 0..8 {
+        if t.block(add(f, [0, dy, 0])).await?.contains("tombstone") {
+            grave = true;
+            break;
+        }
+    }
+    let kept = near.matches("core:item").count() >= 2 || (near.contains("core:item") && grave);
     t.check(kept, format!("the cursor fell with the rest: {near}"));
     // And leaving doesn't undo it.
     reopen(&t, 1).await?;

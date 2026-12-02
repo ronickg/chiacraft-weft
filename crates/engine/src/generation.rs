@@ -71,9 +71,9 @@ type Key = (u64, u32, bool, IVec3);
 pub struct Snapshots(Mutex<FxHashMap<Key, Arc<Vec<u32>>>>);
 
 /// chiacraft (finish pool S2): `core:snapshot_point`, read once.
-fn snapshot_point() -> bool {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| crate::config::by_name("core:snapshot_point").is_some_and(|id| crate::config::get(id) != 0.0))
+fn snapshot_point() -> u8 {
+    static LEVEL: std::sync::OnceLock<u8> = std::sync::OnceLock::new();
+    *LEVEL.get_or_init(|| crate::config::by_name("core:snapshot_point").map_or(0, |id| crate::config::get(id).clamp(0.0, 2.0) as u8))
 }
 
 #[derive(Clone, Copy)]
@@ -107,13 +107,24 @@ impl<'a> Snapshot<'a> {
                 .as_ref()
                 .map_or(0, |t| t.read(self.seed, p.x, p.y, p.z));
         }
-        // chiacraft (finish pool S2, S3): the point where one can be worked out, before the cache:
-        // with points, the cubes they stand for are hardly ever kept (nc68: 194 hits in 3.9M reads),
-        // so looking first cost a lock a read for nothing.
-        if snapshot_point()
-            && let Some(s) = self.read_unveined(p)
-        {
-            return s;
+        // chiacraft (finish pool S2): a cube already kept is cheaper than the terrain's point. S3
+        // (level 2): the point first, before the cache: with points the cubes they stand for are
+        // hardly ever kept (nc68: 194 hits in 3.9M reads), so looking first cost a lock a read.
+        match snapshot_point() {
+            0 => {}
+            1 => {
+                if let Some(v) = self.cached((self.seed, self.before, self.terrain_only, cube)) {
+                    return v[local_index(p.rem_euclid(IVec3::splat(16)))];
+                }
+                if let Some(s) = self.read_unveined(p, false) {
+                    return s;
+                }
+            }
+            _ => {
+                if let Some(s) = self.read_unveined(p, true) {
+                    return s;
+                }
+            }
         }
         self.cube(cube)[local_index(p.rem_euclid(IVec3::splat(16)))]
     }
@@ -121,13 +132,13 @@ impl<'a> Snapshot<'a> {
     /// one column and one cave sample, where the snapshot is the terrain with only the dimension's
     /// leading buried veins on it (`features::buried`) and the terrain's block there is none they
     /// replace: they never put or replace air or a liquid, and a block none of them takes stays as it
-    /// is, so the snapshot's block is the terrain's. S3: where only grid features come between
+    /// is, so the snapshot's block is the terrain's. S3 (`starts`, level 2): where only grid features come between
     /// those veins and the snapshot's stage, their starts whose box holds `p` (from every grid cell
     /// within the feature's reach, whichever column it is in) are then written onto that one block in the dimension's order, as `place_range` writes them onto the
     /// cube; one putting a placement part there falls back. Exact by construction. `None`: the
     /// whole cube. With `core:terrain_check` on, the cube's is read too and a difference logged (the
     /// cube's kept).
-    fn read_unveined(&self, p: IVec3) -> Option<u32> {
+    fn read_unveined(&self, p: IVec3, starts: bool) -> Option<u32> {
         use std::sync::atomic::Ordering::Relaxed;
         if self.terrain_only {
             return None;
@@ -143,9 +154,11 @@ impl<'a> Snapshot<'a> {
             .iter()
             .take_while(|f| f.stage < self.before)
             .count();
-        if def.features[b.n.min(n)..n]
-            .iter()
-            .any(|f| !matches!(f.spread, crate::features::Spread::Grid { .. }))
+        if n > b.n
+            && (!starts
+                || def.features[b.n..n]
+                    .iter()
+                    .any(|f| !matches!(f.spread, crate::features::Spread::Grid { .. })))
         {
             return None;
         }

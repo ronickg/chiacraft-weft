@@ -30,11 +30,25 @@ fn launch_pack() -> Option<String> {
 /// with one change, picked with `--shader-pack chiacraft_<name>`): both get the screen effects, so
 /// a shader change can be tried on a PC run without a build of its own (Trees, 11-06). Only
 /// `chiacraft` itself is written and kept up to date by the game.
-fn is_ours(pack: &str) -> bool {
+pub(crate) fn is_ours(pack: &str) -> bool {
     pack == ID
         || pack
             .strip_prefix(ID)
             .is_some_and(|rest| rest.starts_with('_'))
+}
+
+/// chiacraft's pack is off (turned off in Shader Packs, or another pack chosen) and not by the
+/// Minecraft look: the presets and the effect rows then change nothing, and the Graphics tabs say
+/// so (Mac look test, 12-02: Ronald turned the pack off, picked High and Max, and saw nothing
+/// change). The shader switch stays apart from the presets: none of them turns it back on.
+pub(crate) fn off() -> bool {
+    !is_ours(&SHADER_PACK.get()) && !crate::mc_look::on()
+}
+
+/// Turns chiacraft's pack back on (the Graphics tabs' "Turn on"): the engine loads it at the next
+/// frame, as when it is picked in Shader Packs.
+pub(crate) fn turn_on() {
+    SHADER_PACK.set(ID);
 }
 
 const LOOK: &str = include_str!("../shaderpack/look.wgsl");
