@@ -325,8 +325,16 @@ pub async fn liquid_slot(t: T) -> R {
     click(28)?;
     t.secs(0.4).await?;
     click(0)?;
-    t.secs(0.4).await?;
-    t.check_eq(t.slot(&at, 0).await?, ("base:water".into(), 1000, 0), "a bucket poured in");
+    // Read until the server has it, as the scoop below (12-02 CI: read empty at 0.4 s).
+    let mut poured = t.slot(&at, 0).await?;
+    for _ in 0..12 {
+        if poured.1 != 0 {
+            break;
+        }
+        t.secs(0.25).await?;
+        poured = t.slot(&at, 0).await?;
+    }
+    t.check_eq(poured, ("base:water".into(), 1000, 0), "a bucket poured in");
     t.check_eq(item_name(t.c().cursor_stack().item), "base:bucket", "the empty bucket on the cursor");
     t.c().input_cursor(0.2, 0.2);
     t.frames(3).await?;
