@@ -3341,7 +3341,9 @@ fn light_on(n: vec3<f32>, light: vec4<f32>, shadow: f32, ao_in: f32, pos: vec3<f
 fn light_on_bliss(n: vec3<f32>, light: vec4<f32>, shadow: f32, ao: f32, pos: vec3<f32>, rel: vec3<f32>) -> vec3<f32> {
     let p = palette();
     let l = min(max(light.x - 0.05, 0.0) * 1.06, 1.0);
-    let curve = (pow(l, 15.0) * 2.0 + pow(l, 2.5)) * 0.5;
+    // `look_shade` steepens or flattens the fall-off under cover (0: none, the open's light everywhere).
+    let steep = look_knob(OPT_SHADE);
+    let curve = (pow(l, 15.0 * steep) * 2.0 + pow(l, 2.5 * steep)) * 0.5;
     let dir_y = n.y / max(abs(n.x) + abs(n.y) + abs(n.z), 1e-4) * 1.5;
     var facing = max(pow(n.y * 0.5 + 0.5, 0.1) + dir_y, 0.2 + (1.0 - l) * 0.8);
     // Bliss's SSAO (`base:look_ssao`): the sky's facing capped where the point is closed in, and the
@@ -3356,7 +3358,8 @@ fn light_on_bliss(n: vec3<f32>, light: vec4<f32>, shadow: f32, ao: f32, pos: vec
         facing = min(facing, mix(0.95, 2.5, open));
         shade = min(ao, pow(s, 6.0));
     }
-    var indirect = p.ambient * facing * curve * 0.7;
+    // `look_fill`: the sky's light in the shade (0: none, sun and block light only).
+    var indirect = p.ambient * facing * curve * 0.7 * look_knob(OPT_FILL);
     var held = vec3(0.0);
     if !CALM {
         indirect += lightning_glow_at(rel) * curve;
@@ -5390,7 +5393,8 @@ fn finish_picture(c_in: vec3<f32>) -> vec3<f32> {
         // With Bliss's chain, its +30 % of colour in display space by day, in place of ours.
         let g = pow(max(t, vec3(0.0)), vec3(1.0 / 2.2));
         let gy = dot(g, vec3(0.299, 0.587, 0.114));
-        t = pow(max(g + (g - vec3(gy)) * 0.3 * day, vec3(0.0)), vec3(2.2));
+        // `look_saturation` scales the colour (0: grey), as `sat` does in our own chain.
+        t = pow(max(vec3(gy) + (g - vec3(gy)) * (1.0 + 0.3 * day) * look_knob(OPT_SATURATION), vec3(0.0)), vec3(2.2));
     } else {
         t = max(mix(vec3(y), t, mix(1.0, sat, day)), vec3(0.0));
     }

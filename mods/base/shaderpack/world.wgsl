@@ -825,6 +825,15 @@ fn surface_light(in: VOut, n: vec3<f32>, paint: vec3<f32>, ao: f32) -> vec3<f32>
         if LEAF_CUBE || (in.kind.y == 1u && in.kind.w != 0u) {
             LEAF_SHADOW = shadow;
         }
+        // `look_leaf_sun` on leaves (not plants), as below: their sun times the knob, never below none.
+        let k_sun = look_knob(OPT_LEAF_SUN);
+        let leafy = in.kind.x == TINT_FOLIAGE || (in.kind.y == 1u && in.kind.w == 1u);
+        if k_sun != 1.0 && leafy && in.kind.z == 0u {
+            let extra = LIGHT_SUN * (k_sun - 1.0);
+            light = max(light + paint * extra, vec3(0.0));
+            LIGHT_SUN = max(LIGHT_SUN + extra, vec3(0.0));
+            LIGHT_ALL = max(LIGHT_ALL + extra, vec3(0.0));
+        }
         return light;
     }
     // Leaves and plants let some sun through when it is behind them.
