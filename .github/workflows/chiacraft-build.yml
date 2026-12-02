@@ -151,8 +151,11 @@ jobs:
         run: tools/release/package.sh "${{ matrix.platform }}" "$LABEL"
 
       # The player's archive as it is (archive: false), so a download from the run's page is the
-      # .zip / .tar.gz itself and not a zip around it (Ronald, 12-02: "double archived").
+      # .zip / .tar.gz / .dmg itself and not a zip around it (Ronald, 12-02: "double archived").
+      # A Mac .dmg that the sign job will replace is left out, so the run lists only the signed one
+      # under that name (Ronald downloaded the unsigned one and Chrome blocked it, 12-02).
       - uses: actions/upload-artifact@v7
+        if: ${{ !(startsWith(matrix.platform, 'macos-') && needs.plan.outputs.sign == 'true') }}
         with:
           path: ${{ steps.package.outputs.archive }}
           archive: false
@@ -256,12 +259,21 @@ jobs:
           [ -z "${KEYCHAIN:-}" ] || security delete-keychain "$KEYCHAIN" || true
           rm -f "$RUNNER_TEMP/cert.p12" "$RUNNER_TEMP/AuthKey.p8"
 
+      # The signed .dmg as it is, the one players download from the run's page.
+      - uses: actions/upload-artifact@v7
+        with:
+          path: signed/*.dmg
+          archive: false
+          if-no-files-found: error
+
+      # The same under the platform's name, for the release job; kept a day only.
       - uses: actions/upload-artifact@v7
         with:
           name: ${{ matrix.platform }}-signed
           path: signed/*.dmg
           if-no-files-found: error
           compression-level: 0
+          retention-days: 1
 
   # Only for a pushed chiacraft-v* tag: a pre-release with every archive, the signed macOS ones
   # in place of the unsigned when signing ran. Nothing is published unless every build passed.
