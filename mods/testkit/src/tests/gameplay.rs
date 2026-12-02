@@ -774,7 +774,12 @@ pub async fn beds(t: T) -> R {
         t.op("put me 0 bed 1").await?;
         let foot = [f[0] + d[0] * 2, f[1], f[2] + d[2] * 2];
         let head = add(foot, d);
-        t.fill(foot, head, "air").await?;
+        // The cell between the player and the foot too: snow lies here on CI (12-02, Spring 2,
+        // whatever the weather), and a layer in it takes the click and is replaced by the bed's
+        // foot, one cell short ("the east bed" timed out with it at [93] and [92], not [92] and [91]).
+        let between = add(f, d);
+        t.fill(between, head, "air").await?;
+        clear_on_client(&t, between, foot).await?;
         clear_on_client(&t, foot, head).await?;
         t.look_at(add(foot, [0, -1, 0]));
         t.frames(2).await?;
