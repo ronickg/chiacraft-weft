@@ -1004,6 +1004,10 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
         // `wet`): the far tile was cut over undrawn lake floor, sky-blue pits near the camera at
         // 20x under the pack. 0 = before.
         number("core:pit_floor", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
+        // chiacraft (lod-ab, 12-02): a ground cube with air in it (a treetop, a bank's top) counts as the
+        // column's ground only once the cube under it is here and drawn too (`shows_ground`'s `open`):
+        // the far tile was cut over cubes not here yet, sky-blue rectangles in lakes at 20x. 0 = before.
+        number("core:pit_open", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
         // chiacraft (near cubes, 11-30): cubes either way of a column's ground asked first (`client::terrain`
         // `band_of`); 0 is a test of `band_sky`'s correction (its guesses wrong under trees), live.
         number("core:band_margin", ck::INT, 2.0, 0.0, 4.0, 1.0),
