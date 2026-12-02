@@ -150,6 +150,7 @@ pub fn all() -> Vec<TestDef> {
         sync::menu_sync,
         sync::displayed_stacks,
         visual::liquid_layers,
+        visual::translucent_probe,
         visual::break_overlay,
         visual::tooltips,
         visual::night_light,
