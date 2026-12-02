@@ -39,8 +39,8 @@ Tools in `~/Coding/chiacraft-archive/tester-tools/mc1202/` (5090 Windows, every 
   (vanilla | before | after), `sheet_all.jpg`, `numbers.md` (CIEDE2000 mean and share over 10, luma,
   saturation, on a 480-wide copy).
 
-Sheets: `~/Coding/chiacraft-archive/images/mc1202/2026-12-02/sheets/` (r1), `sheets_r2/` (r2) and `sheets_r3/` (r3,
-the final). `chain_def.sh` checks the default look (chiacraft pack, the look off) on the branch against the dev commit
+Sheets: `~/Coding/chiacraft-archive/images/mc1202/2026-12-02/sheets/` (r1), `sheets_r2/` (r2), `sheets_r3/` (r3) and
+`sheets_r4/` (r4, mc-look2, the final; its vanilla and before sets are r1's and r3's, `chain4.sh`). `chain_def.sh` checks the default look (chiacraft pack, the look off) on the branch against the dev commit
 under it (`r3_def` vs `r3_defbase`).
 
 ## Results
@@ -85,6 +85,19 @@ r3 (before = shaders off, after = the look, commit d43a926b5):
 | 14-cave_ice | 2.9 | 4% | 1.3 | 0% |
 | 15-rain_cherry | 8.0 | 35% | 7.4 | 33% |
 
+r4 (after = the look on mc-look2, commit 9a982e4; before as r3):
+
+| pose | r3 after dE00 | r4 after dE00 | r4 >10 |
+|---|---|---|---|
+| 1-day_cherry | 5.0 | 4.3 | 16% |
+| 2-day_canopy | 5.3 | 5.2 | 13% |
+| 4-snow | 3.4 | 2.9 | 10% |
+| 7-sunset_coast | 3.8 | 3.4 | 10% |
+| 9-dawn_cathedral | 3.5 | 3.4 | 10% |
+| 15-rain_cherry | 7.4 | 7.2 | 28% |
+
+The other poses as r3. Rain's number is mostly the drops' places (each run's columns fall at their own phase).
+
 (r2 and r3's "before" carry vanilla's sky pictures, r1's base's own, so their before numbers differ from r1's.)
 The day shots' remaining numbers are mostly the clouds' places (below).
 
@@ -111,19 +124,38 @@ same clouds at the same height and the same stars; the only places that differ a
 
 ## Gaps left
 
-- **Clouds' places**: vanilla moves them by a client tick counter from launch (`ticks * 0.03`), so where a
-  cloud stands differs run to run; not a look difference (a slab overhead in one, sky in the other).
-- **Cloud alpha**: vanilla's 0.8 per face lets a near tower show through a cloud's side; ours 0.96 (Weft's
-  choice from stage 1, from below vanilla's faces stack to about that).
-- **Rain**: vanilla's near rain streaks are wide columns, ours thin; our rain clouds a little warmer grey
-  (blue 126 against 137) and the rain sky a touch brighter.
-- **Sunset sun**: vanilla's has a soft blue-white glow round it, ours a cleaner square.
-- **Far sea toward the sun** (7): vanilla's fogged seabed bands show lighter through the water near the
-  horizon; ours stays navy to the fog's edge.
-- **Ice cave** (14): the near left wall a little darker in ours.
-- **Blocks, not look** (`mc_set.rs`, RTX parity's): redstone torches drawn as unlit torches, powered rails as
-  plain rails, three of four candles missing; vanilla's particles (cherry petals, campfire smoke, redstone)
-  don't show.
+Fixed on mc-look2 (12-02, r4; all only with the look on):
+- **Cloud alpha**: vanilla's 0.8. 1.21.1's fancy clouds draw their depth first and then colour only where a face is
+  nearest, so one face shows; Weft's 0.96 (stage 1's "faces stack") hid the sky. Checked on r3's rain shot: vanilla's
+  underside 106 110 117 = 0.8 of its 111 grey over the 103 113 137 sky; ours at 0.96 was 110 111 112. This was also the
+  rain clouds' "warmer grey": the same underside without the sky through it.
+- **Sunset sun**: vanilla adds sun.png (opaque, a dim square glow up to 40 of 255 round an 8-texel core) to the
+  screen's sRGB values; ours added it in linear light, where 40 of 255 is nearly nothing and the yellow rim stayed
+  yellow. Now added as vanilla's blend does, the sky behind made again in the body's pixel (`sky.wgsl`).
+- **Rain**: Weft left out the 3 nearest rings of columns, where vanilla's wide near streaks are (its rain.png's
+  1-texel streaks a block from the eye); now vanilla's whole 21 by 21 square, faded to its corners, not stopped at the
+  clouds.
+- **Ice cave wall**: not a difference. Brightened three times the left walls match within 1-3 of 255; the shot's
+  remaining number is the sea through the mouth (below).
+
+Left:
+- **Clouds' places**: vanilla moves them by a client tick counter from launch (`ticks * 0.03`), so where a cloud stands
+  differs run to run; not a look difference.
+- **The sea's far floor** (7, and through the ice cave's mouth): vanilla's seabed shows through the water out to the
+  fog: dark kelp against a lighter fogged floor. Ours is inverted: pale kelp against navy, which is the water's own
+  fallback (`world.wgsl` `far_water`, a dark bed where nothing is drawn under it), so no floor is drawn behind the
+  kelp. Not the water's mix (vanilla's, in gamma), not loading and not occlusion: r4_diag (poses 7 and 14 with
+  `core:simulation_distance 16`, occlusion culling off) looks the same as r4_look. Next suspects: the imported save has
+  no floor there (vanilla generates missing chunks itself during its run; the import doesn't), or the floor's cubes
+  are dark. Check the import's chunks at x 600-850, z -60..60 and a spectator shot under the water there.
+- **Sun glow over the horizon band**: the glow's square edge shows faintly over the peach band under the sun, where
+  vanilla's melts into it (the sky behind, made again in the pixel, a little off there).
+
+For RTX parity (`mc_set.rs`, theirs; not the look):
+- redstone torches drawn as unlit torches;
+- powered rails drawn as plain rails;
+- three of four candles missing in a group;
+- vanilla's particles don't show (cherry petals, campfire smoke, redstone dust).
 
 ## Merging
 
