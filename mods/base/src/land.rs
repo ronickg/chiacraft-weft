@@ -42,6 +42,9 @@ pub fn terrain(r: &mut Registry) {
     crate::developer::page(r.config(&MOUTH_COLUMN).bool(false));
     // chiacraft (finish pool F2): rock faces' falls and landmarks' "anything here" per cube column.
     crate::developer::page(r.config(&COLUMN_SKIPS).bool(false));
+    // chiacraft (tarn-touch): tarn water says it touches a cube only where a column's water reaches
+    // over that column's ground in it, off as before (every cube under the highest tarn near).
+    crate::developer::page(r.config(&TARN_TOUCH).bool(false));
     // finish pool S5b: what each says of the trees (distant trees read as points where nothing
     // after them may write). Rock faces, cave mouths, glaciers, the fray and sea sand write only
     // at or under their column's ground (`spares_trees`); tarns, coral, landmarks and tropical
@@ -106,14 +109,35 @@ fn landmarks_touch(seed: u64, dimension: u32, [ox, oy, oz]: [i32; 3], cols: Opti
 }
 
 /// finish pool S5b: whether `tarn_water` may write into the cube: its own early returns.
+///
+/// chiacraft (tarn-touch, 12-02): only its water over a column's ground can take a tree's block (the
+/// stone it lays goes at or under the ground, into air), so it touches only where a column's water
+/// level reaches over that column's ground inside the cube: the levels `tarn_water` reads, kept for
+/// it (upstream S5b: every cube under the highest tarn near, 3,210 of popQ's 3,664 cubes not spared).
 fn tarn_touches(seed: u64, dimension: u32, [ox, oy, oz]: [i32; 3], cols: Option<&[Column; 256]>) -> bool {
     let Some(cols) = cols else { return false };
     let lowest = cols.iter().map(|c| c.height).min().unwrap_or(0);
     if oy + 15 < lowest - 1 || oy + 15 <= SEA {
         return false;
     }
-    let top = if COLUMN_SKIPS.get() { tarn_shared(seed, dimension, ox, oz).top } else { tarn_column(seed, ox, oz, |c| c.top) };
-    !top.is_none_or(|top| oy > top)
+    let shared = COLUMN_SKIPS
+        .get()
+        .then(|| tarn_shared(seed, dimension, ox, oz));
+    let top = match &shared {
+        Some(t) => t.top,
+        None => tarn_column(seed, ox, oz, |c| c.top),
+    };
+    if top.is_none_or(|top| oy > top) {
+        return false;
+    }
+    if !TARN_TOUCH.get() {
+        return true;
+    }
+    let f = l::fields(seed);
+    cols.iter().enumerate().any(|(i, c)| {
+        let over = oy.max(c.height + 1);
+        over <= oy + 15 && tarn_level_kept(&shared, seed, ox, oz, i, &f).is_some_and(|level| level >= over)
+    })
 }
 
 /// finish pool S5b: whether `tropical_water` may write into the cube: its own early returns (its
@@ -572,6 +596,12 @@ pub static MOUTH_COLUMN: Config<bool> = Config::named("mouth_column");
 /// (`tarn_shared`); `base:column_skips`, on the Developer page, off as before. The same blocks.
 pub static COLUMN_SKIPS: Config<bool> = Config::named("column_skips");
 
+/// chiacraft (tarn-touch, 12-02): whether `tarn_touches` asks each column's water level
+/// (`tarn_level_kept`) instead of saying yes under the highest tarn near; `base:tarn_touch`, on the
+/// Developer page, off as before. The same blocks either way (it only says which cubes
+/// `core:tree_point` may read trees in as points).
+pub static TARN_TOUCH: Config<bool> = Config::named("tarn_touch");
+
 /// Kept for every worker (a cube column's cubes are finished on any of them), keyed by (seed,
 /// dimension, x, z), in 16 shards of up to 1024 cube columns each.
 type ColumnKey = (u64, u32, i32, i32);
@@ -897,22 +927,7 @@ fn tarn_water(g: &mut Gen) {
             }
             // A tarn's stream: a block of still water on its bed.
             let i = (z * 16 + x) as usize;
-            let level_here = || match l::tarn_level(&f, ox + x, oz + z) {
-                Some(level) => Some(level),
-                None => l::stream_bed(&f, ox + x, oz + z).map(|bed| bed + 1),
-            };
-            let level = match &shared {
-                Some(t) => {
-                    let known = t.levels.lock().unwrap()[i];
-                    known.unwrap_or_else(|| {
-                        let level = level_here();
-                        t.levels.lock().unwrap()[i] = Some(level);
-                        level
-                    })
-                }
-                None => tarn_column(seed, ox, oz, |c| *c.levels[i].get_or_insert_with(level_here)),
-            };
-            let Some(level) = level else { continue };
+            let Some(level) = tarn_level_kept(&shared, seed, ox, oz, i, &f) else { continue };
             let (xu, zu) = (x as usize, z as usize);
             for wy in (h - 1)..=level {
                 if !(oy..oy + 16).contains(&wy) {
@@ -926,6 +941,34 @@ fn tarn_water(g: &mut Gen) {
                 }
             }
         }
+    }
+}
+
+/// Column `i` of cube column (`ox`, `oz`)'s water level (a tarn's, or a stream's bed plus one), kept
+/// in `shared` (`base:column_skips`) or per worker as `tarn_water` and `tarn_touches` ask it.
+fn tarn_level_kept(
+    shared: &Option<std::sync::Arc<TarnShared>>,
+    seed: u64,
+    ox: i32,
+    oz: i32,
+    i: usize,
+    f: &weft_sdk::noise::fixed::Fields,
+) -> Option<i32> {
+    let (x, z) = (i as i32 % 16, i as i32 / 16);
+    let level_here = || match l::tarn_level(f, ox + x, oz + z) {
+        Some(level) => Some(level),
+        None => l::stream_bed(f, ox + x, oz + z).map(|bed| bed + 1),
+    };
+    match shared {
+        Some(t) => {
+            let known = t.levels.lock().unwrap()[i];
+            known.unwrap_or_else(|| {
+                let level = level_here();
+                t.levels.lock().unwrap()[i] = Some(level);
+                level
+            })
+        }
+        None => tarn_column(seed, ox, oz, |c| *c.levels[i].get_or_insert_with(level_here)),
     }
 }
 
