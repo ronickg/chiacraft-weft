@@ -3998,7 +3998,18 @@ impl Client {
                 self.taa_out as f32,
                 crate::post::motion() as u32 as f32,
                 self.motion_out as f32,
-                if crate::config::by_name("core:lod_fade_moving").is_none_or(|id| crate::config::get(id) != 0.0) { frame_no } else { 0.0 },
+                // chiacraft (lod-ab, 12-01): `core:lod_fade_still` (on): only where frames are
+                // gathered (temporal anti-aliasing on, no upscaler: `post::taa_active`,
+                // `dither_moves`); without, a moving dither is a fade flickering every frame (the
+                // distant mountains' shape flicker with shaders off, stability films).
+                if crate::config::by_name("core:lod_fade_moving").is_none_or(|id| crate::config::get(id) != 0.0)
+                    && (crate::config::by_name("core:lod_fade_still").is_some_and(|id| crate::config::get(id) == 0.0)
+                        || crate::post::taa_active() && crate::post::dither_moves())
+                {
+                    frame_no
+                } else {
+                    0.0
+                },
             ],
             dlss: [crate::post::mip_bias(), 0.0, 0.0, 0.0],
             cloud_shadow: [0.0; 4],
