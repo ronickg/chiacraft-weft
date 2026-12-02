@@ -76,6 +76,9 @@ shared! {
         LIQUID = 32,
         /// A clipped model face has uniform light in word 6 and its six clipping planes in word 7.
         CLIP = 64,
+        /// chiacraft: with `FLAT`, a plant's box on more of the same plant (a double plant's
+        /// upper half): a pack sways it whole with the top of the one below, not from its foot.
+        STACKED = 128,
     }
     /// Distant terrain record (`client::lod`), four words in the faces' pages: x, z in the tile
     /// (10 bits each), direction, tint kind, sky light; texture and biome like a face's; y
