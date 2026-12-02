@@ -650,6 +650,9 @@ pub async fn beds(t: T) -> R {
             .sum()
     }
     t.world(3).await?;
+    // No snow: on CI (12-02, Spring 2) it fell on the cleared stone, and a bed's head went on a
+    // snow layer or not at all ("the north bed" timed out).
+    t.cmd("/weather clear").await?;
     t.op("mode survival").await?;
     t.op("time 6000").await?;
     let f = t.feet();
