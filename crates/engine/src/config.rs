@@ -1021,9 +1021,19 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
         // How long a far tile fades into its finer or coarser level, and far tiles thin out over
         // a column the cubes just took (`client::lod` `fade_len`; 0: switched at once), live.
         number("core:lod_fade_ms", ck::INT, 250.0, 0.0, 1000.0, 50.0),
+        // chiacraft (lod-ab, 12-01): debug, off: far tiles shown again within 2 s of leaving (`client::lod` `flap_log`).
+        number("core:lod_flap_log", ck::BOOL, 0.0, 0.0, 1.0, 0.0),
+        // chiacraft (lod-ab, 12-01): a far tile split now stays split up to this share over the split budget
+        // (`client::lod` `select`); 0: no gap, as before.
+        number("core:lod_split_keep", ck::FLOAT, 0.125, 0.0, 0.5, 0.025),
+        // chiacraft (lod-ab, 12-01): a far tile shown within this long is not dropped as a spare (`trim`); 0: as before.
+        number("core:lod_trim_recent_ms", ck::INT, 3000.0, 0.0, 10000.0, 500.0),
         // Those fades' dither moving each frame (`Scene::taa_frame` w), so the temporal blend
         // averages it into a cross-fade; off, a fixed 4x4 pattern as before, live.
         number("core:lod_fade_moving", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
+        // chiacraft (lod-ab, 12-01): the fades' dither moves only where frames are gathered (TAA on, no
+        // upscaler); 0: moving whenever `core:lod_fade_moving` says, as before.
+        number("core:lod_fade_still", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
         // chiacraft (lod-ab, 11-29): blocks over which the cubes dither into far tiles before where
         // they end (`client::world_render::fade_band`; 0: they end on a line), live.
         number("core:cube_fade_band", ck::INT, 32.0, 0.0, 96.0, 8.0),
@@ -1068,6 +1078,29 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
         // in the batch's order, as before. Under `core:cube_queue_near`, live. Off by default (nc31, 12-01:
         // Ultra 20x p95 1241 -> 846 ms, but the 0.5 s frames moved the holes near the camera, not fewer).
         number("core:unpack_near_first", ck::BOOL, 0.0, 0.0, 1.0, 0.0),
+        // chiacraft (unpack order U1, 12-01, no page): the unpacking and finishing queues' scores
+        // worked out again for the stretch now when it moved 16 blocks (`client::terrain_gpu::
+        // rescore`), not kept as when the cube came back; off: as before. Order only. Read once.
+        number("core:queue_rescore", ck::BOOL, 0.0, 0.0, 1.0, 0.0),
+        // chiacraft (U1, no page): a batch back from the GPU copied out at once on a thread of its
+        // own, so the GPU's buffer goes back (`client::terrain_gpu::readback_copying`); off: held
+        // until each of its columns' unpack has started, as before. Read once.
+        number("core:readback_copy", ck::BOOL, 0.0, 0.0, 1.0, 0.0),
+        // chiacraft (U2, no page): where a cube column's starts are worked out
+        // (`client::terrain_gpu::unpack_column`): 1 in its unpack, before its cubes go on (as
+        // before); 2 on a pool of their own, nearest the flight first, its cubes handed on at once;
+        // 0 by its first cube to be finished. The same starts either way. 2 by default since U4 (nc57,
+        // Ultra 20x: 20x total 256/591 -> 202/545 ms p50/p95, the unpack queue 140-190 -> 5 ms). Read once.
+        number("core:unpack_warm", ck::INT, 2.0, 0.0, 2.0, 1.0),
+        // chiacraft (U2, no page): single terrain columns worked out kept, so one asked again is
+        // not worked out again (`server::terrain::Terrain::column`); the same columns. On since U4
+        // (with `core:warm_single_columns`: about 40 % of the columns they work out were repeats).
+        number("core:column_memo", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
+        // chiacraft (U3, no page): while a cube column's starts are worked out, a terrain column
+        // not yet known worked out alone instead of with its whole cube column
+        // (`server::terrain::warm_single`); the same columns. On since U4 (nc57: with the memo and
+        // `core:unpack_warm` 2 the same speed at about half the warm pool's CPU). Read once.
+        number("core:warm_single_columns", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
         // chiacraft (near cubes, 12-01, no page): threads unpacking cube columns back from the GPU and
         // working out their grid sites (`terrain_gpu::unpacking`); 4 as before. At view 32 and 20x the 4
         // were all busy (nc34). Read once when the pool starts, so set at launch.
