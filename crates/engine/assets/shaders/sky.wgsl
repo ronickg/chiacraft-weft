@@ -361,6 +361,12 @@ fn gradient(dir: vec3<f32>, s: Sky) -> vec4<f32> {
     // Mixed as vanilla mixes them, in sRGB (chiacraft: mixed in linear light the fog's bright colour
     // took over too early, the low sky about 10-15 brighter than vanilla's; Shader, 11-06).
     let g = clamp(0.0625 / dir.y, 0.0, 1.0);
+    // The Minecraft look (`Scene.behind.w` bit 8): the exact sRGB curve, as its colours are made
+    // (`environment::to_linear`) and as the screen writes.
+    if (u32(scene.behind.w) & 8u) != 0u {
+        let exact = mix(body_srgb_encode(s.color.rgb), body_srgb_encode(scene.fog_color.rgb), g);
+        return vec4(body_srgb_decode(exact) * s.color.a, s.color.a);
+    }
     let srgb = mix(pow(s.color.rgb, vec3(1.0 / 2.2)), pow(scene.fog_color.rgb, vec3(1.0 / 2.2)), g);
     return vec4(pow(srgb, vec3(2.2)) * s.color.a, s.color.a);
 }
