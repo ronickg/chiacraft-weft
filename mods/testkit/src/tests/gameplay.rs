@@ -856,9 +856,12 @@ pub async fn explosions_and_water(t: T) -> R {
     t.c()
         .teleport([f[0] as f64 + 0.5, f[1] as f64 + 1.0, f[2] as f64 + 0.5]);
     t.secs(0.2).await?;
-    t.op("crater_fast 3").await?;
     let hole = add(f, [0, 1, 2]);
-    t.until("the hole", Duration::from_secs(2), |t| t.c().block(hole) == Some(0))
+    let source = t.c().block(hole);
+    t.op("crater_fast 3").await?;
+    // The source blown out: air, or already water flowing back (CI 12-02, slow frames: the
+    // client saw the hole only after the water had come back into it, and "the hole" timed out).
+    t.until("the hole", Duration::from_secs(2), |t| t.c().block(hole) != source)
         .await?;
     t.until("water flowing back in", Duration::from_secs(6), |t| t.c().block(hole).is_some_and(|s| s != 0))
         .await?;
