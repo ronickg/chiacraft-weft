@@ -257,7 +257,7 @@ impl Running {
             .map(|k| format!("{} {} (last {:?})", crate::client::world::BUMP_CAUSES[k], counts[k], lasts[k]))
             .collect();
         log::warn!(
-            "slow load: not loaded {:.0} s after joining: {} cubes (needs > 50), {waiting} waiting to mesh {some:?}, {meshing} meshing, {} meshes not taken in, terrain thread {} left; marked to mesh again: {}",
+            "slow load: not loaded {:.0} s after joining: {} cubes (needs > 50), {waiting} waiting to mesh {some:?}, {meshing} meshing, {} meshes not taken in, terrain thread {} left; since the last line, cubes marked to mesh again and what the server sent (a block at its block position): {}",
             (now - *start).as_secs_f32(),
             g.client.world.len(),
             g.client.meshes_waiting(),

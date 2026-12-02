@@ -77,17 +77,22 @@ impl Client {
             }
             ToClient::Cube { dim, frame, pos, cube, edit } if dim == self.world.dim => {
                 if frame == 0 {
+                    super::world::note_received(10, pos);
                     fwd.push(terrain::In::Cube { pos, cube, edit });
                 } else if let Some(space) = self.space_mut(frame) {
                     space.apply_update(terrain::Out::Cube { pos, cube, around: Default::default() });
                 }
             }
             ToClient::Unload { dim, pos } if dim == self.world.dim => {
+                super::world::note_received(12, pos);
                 self.wires.cube_gone(0, pos);
                 fwd.push(terrain::In::Unload(pos));
             }
             ToClient::Blocks { dim, frame, changes, extras } if dim == self.world.dim => {
                 if frame == 0 {
+                    for &(p, _) in &changes {
+                        super::world::note_received(11, p);
+                    }
                     fwd.push(terrain::In::Blocks(changes, extras));
                 } else if let Some(space) = self.space_mut(frame) {
                     space.apply_update(terrain::Out::Blocks(changes, extras));
