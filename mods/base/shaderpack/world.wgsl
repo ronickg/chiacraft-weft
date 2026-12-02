@@ -577,7 +577,7 @@ fn far_trees_shadow(in: VOut, n: vec3<f32>) -> f32 {
 // (Each of the near and the far shade is asked at one place, the clouds' shadow once: see
 // `sky_sun_mask_cs`. The same values as asking them in each branch.)
 // The clouds' shadow at this pixel's `in.rel` as the chain last asked it, for the debug views after
-// `surface_light` (7, 17) without a copy of their own.
+// `surface_light` (7, 19) without a copy of their own.
 var<private> CLOUD_PX: f32 = 1.0;
 fn sun_shadow_mapped_or_mask(in: VOut, n: vec3<f32>) -> f32 {
     let cs = cloud_shadow(in.rel);
@@ -1064,9 +1064,10 @@ fn shade_soft_lit(in: VOut, albedo_in: vec4<f32>, soft: f32) -> vec4<f32> {
     if debug == 7u {
         return vec4(CLOUD_PX, select(0.0, 1.0, in.kind.y == 1u), SHADOW_DEBUG.x, lit.a);
     }
-    // 17: the sun past the map's reach: r the sky light (`in.light.x`), g the mask it gives
+    // 19: the sun past the map's reach: r the sky light (`in.light.x`), g the mask it gives
     // (`sky_sun_mask`), b how far past the map this point is (0 inside, 1 the mask alone).
-    if debug == 17u {
+    // (It was 17, which the albedo view above always took first.)
+    if debug == 19u {
         let reach = fantasy_opt(OPT_SHADOW_REACH);
         let past = select(0.0, smoothstep(reach * 0.8, reach + 16.0, in.dist), reach > 0.0);
         return vec4(in.light.x, sky_sun_mask_cs(in, CLOUD_PX), past, lit.a);
@@ -3384,14 +3385,26 @@ fn lod_color(in_lod: VOut) -> vec4<f32> {
         // where a crown is under a couple of pixels (its domes would only shimmer).
         var lit_in = in;
         if in.kind.w != 0u {
+            // `base:look_crown_test`, a sweep knob (F2 forest, 12-02; 0 as made): bits leave out the
+            // crown's bottom shade (1), its turned-face shade (2), the clumps (4), and (8) take its
+            // colour from the leaves' opaque texels (the average over the alpha): `core:mc_leaves`'s
+            // mips count the holes as black, which a solid crown box shows as a darker leaf.
+            let ct = u32(fantasy_opt(OPT_CROWN_TEST));
+            if (ct & 8u) != 0u {
+                albedo = vec4(albedo.rgb / max(avg.a, 0.2), albedo.a);
+            }
             lit_in.ao = 0.95;
-            albedo = vec4(albedo.rgb * in.ao, albedo.a);
+            if (ct & 1u) == 0u {
+                albedo = vec4(albedo.rgb * in.ao, albedo.a);
+            }
             // The side of a crown turned from the sun is dark, the sky's light cut hard: Distant Horizons
             // + Bliss's far crowns are yellow-green where the sun falls and near black on their shaded
             // side and in the gaps, ours sat mid-green with the shade lifted by the sky (spot C sheet,
             // 11-05). Down to 0.4 of the albedo as a face turns away (`crown_shade`).
-            albedo = vec4(albedo.rgb * crown_shade(in.normal), albedo.a);
-            if in.normal.y > 0.5 {
+            if (ct & 2u) == 0u {
+                albedo = vec4(albedo.rgb * crown_shade(in.normal), albedo.a);
+            }
+            if in.normal.y > 0.5 && (ct & 4u) == 0u {
                 // Faded by the pixel's smaller side on the ground (seen at a slant its long side runs away
                 // and spans blocks), and toward the domes' mean darkness, not to none: a canopy too far
                 // for its crowns still lies darker than open ground, the shade between the trees in it.
@@ -3404,7 +3417,9 @@ fn lod_color(in_lod: VOut) -> vec4<f32> {
                     albedo = vec4(albedo.rgb * mix(1.0, shade, amount), albedo.a);
                     lit_in.normal = normalize(vec3(k.y * 1.5 * amount * resolved, 1.0, k.z * 1.5 * amount * resolved));
                     // The dome's own slope turned from the sun is shaded too (its top's `crown_shade` was flat).
-                    albedo = vec4(albedo.rgb * crown_shade(lit_in.normal) / crown_shade(in.normal), albedo.a);
+                    if (ct & 2u) == 0u {
+                        albedo = vec4(albedo.rgb * crown_shade(lit_in.normal) / crown_shade(in.normal), albedo.a);
+                    }
                 }
             }
         }

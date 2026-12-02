@@ -3977,6 +3977,8 @@ const OPT_EXPOSURE_LIFT: u32 = 133u;
 const OPT_HUE_KEEP: u32 = 134u;
 // The HDR sun's colour toward grey (`sun_white`, 0.4 as made).
 const OPT_SUN_WHITE: u32 = 135u;
+// `base:look_crown_test`: far crowns' terms left out, a sweep knob (`lod_color`; 0 as made).
+const OPT_CROWN_TEST: u32 = 136u;
 fn bliss_noise_on() -> bool {
     return scene.cloud_shadow.w > 0.5 && look_opt(OPT_BLISS_NOISE, 0.0) > 0.5;
 }
