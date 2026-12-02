@@ -40,6 +40,8 @@ pub fn terrain(r: &mut Registry) {
 
     // chiacraft (finish pool F1): cave mouths' grid kept per cube column (`mouth_column`), off as before.
     crate::developer::page(r.config(&MOUTH_COLUMN).bool(false));
+    // chiacraft (finish pool F2): rock faces' falls and landmarks' "anything here" per cube column.
+    crate::developer::page(r.config(&COLUMN_SKIPS).bool(false));
     r.decoration(rock_faces).dimension(&crate::OVERWORLD);
     r.decoration(rock_faces).dimension(&crate::MC_FOREST);
     r.decoration(cave_mouths).dimension(&crate::OVERWORLD);
@@ -359,6 +361,7 @@ fn rock_faces(g: &mut Gen) {
     if oy > max_h || oy + 15 < min_h - l::ROCK_MAX_DEPTH {
         return;
     }
+    let falls = COLUMN_SKIPS.get().then(|| column_falls(g, &cols, ox, oz));
     for z in 0..16usize {
         for x in 0..16usize {
             let col = cols[z * 16 + x];
@@ -367,7 +370,10 @@ fn rock_faces(g: &mut Gen) {
             if h < SEA || h < oy || h - l::ROCK_MAX_DEPTH > oy + 15 {
                 continue;
             }
-            let fall = fall(g, wx, wz, h);
+            let fall = match &falls {
+                Some(f) => f[z * 16 + x],
+                None => fall(g, wx, wz, h),
+            };
             if fall < l::SNOW_FALL {
                 continue;
             }
@@ -489,6 +495,52 @@ fn cave_mouths(g: &mut Gen) {
 /// the Developer page, off as before): the same blocks either way.
 pub static MOUTH_COLUMN: Config<bool> = Config::named("mouth_column");
 
+/// chiacraft (finish pool F2, 12-02): whether rock faces take each column's fall from their cube
+/// column's, worked out once (`column_falls`), and landmarks pass over a cube column with none near
+/// (`landmarks_near`); `base:column_skips`, on the Developer page, off as before. The same blocks.
+pub static COLUMN_SKIPS: Config<bool> = Config::named("column_skips");
+
+/// Kept per worker for up to 4096 cube columns, keyed by (seed, dimension, x, z).
+type ColumnKept<T> = std::cell::RefCell<std::collections::HashMap<(u64, u32, i32, i32), T>>;
+
+fn kept<T: Clone>(m: &'static std::thread::LocalKey<ColumnKept<T>>, key: (u64, u32, i32, i32), make: impl FnOnce() -> T) -> T {
+    if let Some(v) = m.with_borrow(|m| m.get(&key).cloned()) {
+        return v;
+    }
+    let v = make();
+    m.with_borrow_mut(|m| {
+        if m.len() > 4096 {
+            m.clear();
+        }
+        m.insert(key, v.clone());
+    });
+    v
+}
+
+/// Each column's `fall` in cube column (`ox`, `oz`), from its height in `cols`: it depends on the
+/// cube column only, so the 2-4 cubes of a steep column's face share it.
+fn column_falls(g: &Gen, cols: &[Column; 256], ox: i32, oz: i32) -> std::rc::Rc<[i32; 256]> {
+    thread_local! {
+        static FALLS: ColumnKept<std::rc::Rc<[i32; 256]>> = Default::default();
+    }
+    kept(&FALLS, (g.seed(), g.dimension(), ox, oz), || {
+        std::rc::Rc::new(std::array::from_fn(|i| fall(g, ox + (i % 16) as i32, oz + (i / 16) as i32, cols[i].height)))
+    })
+}
+
+/// Whether any arch, buried meteorite or waterfall that `landmarks` looks up lies near cube
+/// column (`ox`, `oz`): with none, it writes nothing in any of its cubes.
+fn landmarks_near(f: &weft_sdk::noise::fixed::Fields, seed: u64, dimension: u32, ox: i32, oz: i32) -> bool {
+    thread_local! {
+        static NEAR: ColumnKept<bool> = Default::default();
+    }
+    kept(&NEAR, (seed, dimension, ox, oz), || {
+        !l::landmarks::arches_near(f, ox + 8, oz + 8, 9).is_empty()
+            || !l::crater_meteorites(f, ox + 8, oz + 8, 8 + (l::CRATER_RADIUS.1 as f64 * l::CRATER_METEORITE_SPREAD) as i32 + 1).is_empty()
+            || !l::landmarks::waterfalls_near(f, ox + 8, oz + 8, 9).is_empty()
+    })
+}
+
 /// No mouth near the column (or a lip's column outside its patches), in `mouth_column`'s array.
 const NO_MOUTH: u8 = u8::MAX;
 
@@ -603,6 +655,9 @@ fn landmarks(g: &mut Gen) {
     }
     let seed = g.seed();
     let f = l::fields(seed);
+    if COLUMN_SKIPS.get() && !landmarks_near(&f, seed, g.dimension(), ox, oz) {
+        return;
+    }
     let inside = |x: i32, y: i32, z: i32| (ox..ox + 16).contains(&x) && (oy..oy + 16).contains(&y) && (oz..oz + 16).contains(&z);
     for a in l::landmarks::arches_near(&f, ox + 8, oz + 8, 9) {
         let (x0, x1, z0, z1, top) = a.reach();
