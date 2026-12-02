@@ -5,7 +5,7 @@
 # spectator: tall grass (x 0-6), banana (8-9), philodendron (11-12), a three-high sugar cane (14).
 # Strong wind across the view (/air: no mist, 9 m/s) so the sway shows; noon frozen. Shots at eye height
 # on the seam (y 201), from the front and from the side. Add `-- --record 1` to see the plants move: the
-# testkit pins the shader clock, so a still shot shows one moment of the sway.
+# testkit pins the shader clock, so a still shot shows one moment of the sway; the clips at the end need it.
 loaded
 idle
 chat /rule core:mob_spawning 0
@@ -55,4 +55,20 @@ chat /tp 14.5 199.4 -1.0
 wait 4
 look 0 10
 shot tgs_5_cane.png
+# Clips (run with `-- --record 1`, else the shader clock is pinned and nothing moves): ticks running, since a
+# frozen tick stops the shader clock too. Close on the grass, then the row.
+chat /tick unfreeze
+chat /time set 6000
+chat /tp 3.5 199.4 -1.2
+wait 3
+look 0 0
+capture start tgs_grass 60
+wait 10
+capture stop
+chat /tp 7.5 199.4 2.5
+wait 3
+look 0 0
+capture start tgs_row 60
+wait 8
+capture stop
 quit
