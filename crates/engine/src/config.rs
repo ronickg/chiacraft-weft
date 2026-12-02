@@ -1057,8 +1057,9 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
         // chiacraft (mesh wait L2, 12-01, no page): a near cube goes to the client world once lit,
         // not held until the 26 around it are here too (`client::terrain::hand_over_lit`); the
         // client still meshes it once its own 26 are there. Off: held, as upstream. Read once.
-        // 2 (L2b): sent once lit and once settled, not on every light change in between.
-        number("core:hand_over_lit", ck::INT, 0.0, 0.0, 2.0, 1.0),
+        // 2 (L2b, the default since nc46): sent once lit and once settled, not on every light
+        // change in between.
+        number("core:hand_over_lit", ck::INT, 2.0, 0.0, 2.0, 1.0),
         // chiacraft (L2, no page): set to a new number, the client world compares every near cube
         // with the terrain thread's and logs it (`ClientWorld::near_check`); scripts, after a leg.
         number("core:near_check", ck::INT, 0.0, 0.0, 1000.0, 1.0),
