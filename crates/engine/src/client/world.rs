@@ -589,7 +589,7 @@ impl ClientWorld {
                 self.mark_shown(p);
                 continue;
             };
-            self.bump(p);
+            cause(4, || self.bump(p));
             self.set_ready(p, known);
             if b.update && b.whole {
                 b.members.insert(p);
@@ -605,6 +605,12 @@ impl ClientWorld {
     /// Marks it dirty, for a job of a new version.
     fn bump(&mut self, pos: IVec3) {
         if let Some(s) = self.cubes.get_mut(&pos) {
+            let k = BUMP_CAUSE.with(|c| c.get());
+            BUMPS.with(|b| {
+                let mut b = b.borrow_mut();
+                b.0[k] += 1;
+                b.1[k] = Some(pos);
+            });
             self.next_version += 1;
             (s.version, s.dirty) = (self.next_version, true);
         }
@@ -663,7 +669,7 @@ impl ClientWorld {
                     b.fresh.push(pos);
                 }
                 self.columns.get_mut(&col).unwrap().cubes += 1;
-                self.touch(pos, ALL_AROUND);
+                cause(1, || self.touch(pos, ALL_AROUND));
             }
             std::collections::hash_map::Entry::Occupied(mut e) => {
                 let s = e.get_mut();
@@ -676,12 +682,12 @@ impl ClientWorld {
                     s.rev = self.next_rev;
                 }
                 if fresh_hidden {
-                    self.touch(pos, ALL_AROUND);
+                    cause(2, || self.touch(pos, ALL_AROUND));
                 } else if let Some(b) = &mut self.open {
                     b.update = true;
                     b.resent.push((pos, old));
                 } else if let Some(mask) = self.cubes[&pos].cube.changed_around(&old) {
-                    self.touch(pos, mask);
+                    cause(3, || self.touch(pos, mask));
                 }
             }
         }
@@ -802,7 +808,7 @@ impl ClientWorld {
             b.update = true;
         }
         let l = p & 15;
-        self.touch(cp, around_mask(l.x, l.y, l.z));
+        cause(5, || self.touch(cp, around_mask(l.x, l.y, l.z)));
         self.relight_at(p, Some(was));
     }
 
@@ -856,7 +862,7 @@ impl ClientWorld {
         }
         for p in shows {
             let l = p & 15;
-            self.touch(pos, around_mask(l.x, l.y, l.z));
+            cause(6, || self.touch(pos, around_mask(l.x, l.y, l.z)));
         }
     }
 
@@ -867,7 +873,7 @@ impl ClientWorld {
             if let Some(slot) = self.cubes.get_mut(&n) {
                 (slot.rev, slot.stamp) = (self.next_rev, self.next_rev);
             }
-            self.touch(n, ALL_AROUND);
+            cause(7, || self.touch(n, ALL_AROUND));
         }
     }
 
@@ -912,7 +918,7 @@ impl ClientWorld {
         self.next_rev += 1;
         (slot.rev, slot.stamp) = (self.next_rev, self.next_rev);
         let l = p & 15;
-        self.touch(cp, around_mask(l.x, l.y, l.z));
+        cause(8, || self.touch(cp, around_mask(l.x, l.y, l.z)));
         if relight {
             self.relight_at(p, None);
         }
@@ -943,7 +949,7 @@ impl ClientWorld {
     pub fn remesh_all(&mut self) {
         let all: Vec<IVec3> = self.cubes.keys().copied().collect();
         for p in all {
-            self.touch(p, 1 << 13);
+            cause(9, || self.touch(p, 1 << 13));
         }
     }
 
@@ -1306,11 +1312,76 @@ impl ClientWorld {
         self.ready.len() + self.in_flight.len()
     }
 
+    /// chiacraft (ci-snow-load): `pending_meshes` of cubes not drawn yet (`Slot::shown`): what a
+    /// world's first load waits on (`Running::load_state`). A cube already drawn and meshed again
+    /// (snow building up near the player, a block placed) still shows its last mesh.
+    pub fn first_meshes_pending(&self) -> usize {
+        first_meshes(self.ready.iter().chain(self.in_flight.iter()).copied(), |p| self.shown(p))
+    }
+
+    /// Whether a mesh of the cube at `p` has been drawn (or it is air).
+    pub fn shown(&self, p: IVec3) -> bool {
+        self.cubes.get(&p).is_some_and(|s| s.shown)
+    }
+
     /// chiacraft: `pending_meshes` in its parts (cubes waiting to mesh, meshing), with up to
     /// three of the waiting ones, for the slow-load log (`Running::log_slow_load`).
     pub fn mesh_backlog(&self) -> (usize, usize, Vec<IVec3>) {
         (self.ready.len(), self.in_flight.len(), self.ready.iter().take(3).copied().collect())
     }
+}
+
+/// How many of the cubes meshing or waiting to (`pending`, each once) were never drawn.
+fn first_meshes(pending: impl Iterator<Item = IVec3>, shown: impl Fn(IVec3) -> bool) -> usize {
+    let mut seen = FxHashSet::default();
+    pending.filter(|&p| seen.insert(p) && !shown(p)).count()
+}
+
+/// chiacraft (ci-load): why cubes were marked for a new mesh, counted per cause on the thread that
+/// owns the world, for the slow-load log (`Running::log_slow_load`): CI's testkit waited on
+/// `world loaded` while the same few cubes near the player meshed again and again (12-01).
+/// The last three are what the server sent (`note_received`), not marks.
+pub const BUMP_CAUSES: [&str; 13] = [
+    "other",
+    "new cube",
+    "resent hidden/sky",
+    "resent blocks",
+    "batch",
+    "set_block",
+    "swap",
+    "relit",
+    "layout",
+    "remesh_all",
+    "server sent a cube",
+    "server sent a block",
+    "server unloaded a cube",
+];
+
+thread_local! {
+    static BUMP_CAUSE: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static BUMPS: std::cell::RefCell<([u64; 13], [Option<IVec3>; 13])> = const { std::cell::RefCell::new(([0; 13], [None; 13])) };
+}
+
+/// Runs `f` with its cube marks counted as `cause` (an index into `BUMP_CAUSES`).
+fn cause<R>(cause: usize, f: impl FnOnce() -> R) -> R {
+    let was = BUMP_CAUSE.with(|c| c.replace(cause));
+    let r = f();
+    BUMP_CAUSE.with(|c| c.set(was));
+    r
+}
+
+/// Counts something the server sent (`k`: 10 a cube, 11 a block, 12 an unload) at `pos`.
+pub fn note_received(k: usize, pos: IVec3) {
+    BUMPS.with(|b| {
+        let mut b = b.borrow_mut();
+        b.0[k] += 1;
+        b.1[k] = Some(pos);
+    });
+}
+
+/// The cube marks by cause since the last call, with the last cube of each, then cleared.
+pub fn take_bumps() -> ([u64; 13], [Option<IVec3>; 13]) {
+    BUMPS.with(|b| std::mem::take(&mut *b.borrow_mut()))
 }
 
 /// The cubes of `mask` around `pos` (`cube::around_mask`), loaded or not.
@@ -1482,6 +1553,20 @@ mod tests {
         let air = |_: i32| Some((true, true, true));
         assert!(!shows_ground((60, 70), 65, || true, air), "land under what the view reaches");
         assert!(shows_ground((60, 70), 65, || false, air), "dug out, or nothing there");
+    }
+
+    /// A world's first load waits on the cubes never drawn, not on drawn ones meshed again: on
+    /// CI snow building up beside the player kept a few drawn cubes meshing for minutes and every
+    /// later test timed out on `world loaded` (12-01).
+    #[test]
+    fn first_load_waits_only_on_cubes_never_drawn() {
+        let drawn = [IVec3::new(11, 4, -10), IVec3::new(11, 5, -12)];
+        let shown = |p: IVec3| drawn.contains(&p);
+        // Snow on drawn cubes: meshing, but the load is done.
+        assert_eq!(first_meshes(drawn.iter().copied(), shown), 0);
+        // A cube still to draw counts once, waiting and meshing alike.
+        let new = IVec3::new(0, 3, 0);
+        assert_eq!(first_meshes([drawn[0], new, new].into_iter(), shown), 1);
     }
 
     /// The whole-cube copy gives what reading every block does.
