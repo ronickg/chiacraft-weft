@@ -840,14 +840,15 @@ fn surface_light(in: VOut, n: vec3<f32>, paint: vec3<f32>, ao: f32) -> vec3<f32>
         // took it down, not up).
         // Leaves only, not plants (`in.kind.z`): on tall grass it bleached the sunlit blades pale
         // yellow-white beside black gaps (Tester 2's calm noon, -470 520, HDR on against off).
-        let k_sun = look_opt(OPT_LEAF_SUN, 1.0);
+        let k_sun = look_knob(OPT_LEAF_SUN);
         if k_sun != 1.0 && in.kind.z == 0u {
             let c_open = min(canopy(), 1.0);
             let open = smoothstep(mix(0.5, 0.25, c_open), mix(0.95, 0.55, c_open), in.light.x);
             let extra = palette().sun * light_strength() * sun_facing(n) * shadow * open * (k_sun - 1.0);
-            light += paint * extra;
-            LIGHT_SUN += extra;
-            LIGHT_ALL += extra;
+            // At 0 the lit faces lose their sun (`extra` takes it away): never below none.
+            light = max(light + paint * extra, vec3(0.0));
+            LIGHT_SUN = max(LIGHT_SUN + extra, vec3(0.0));
+            LIGHT_ALL = max(LIGHT_ALL + extra, vec3(0.0));
         }
         // A leaf cube's light through it is `leaf_sss`'s (`shade_soft_lit`), from its colour, and
         // only with the leaf light on; off, none, as Ronald's Bliss (no SSS). With `leaf_through`'s

@@ -1,0 +1,71 @@
+# settings-menu round 3 (12-02), items (b) and (e).
+# (b) the five look knobs at 0 at the old-growth spot (seed 1): look_shade, look_fill, look_saturation,
+# look_canopy, look_leaf_sun, each against the base. Before the change their minimum (0.5/0.5/0.7/0.2/0.5) held.
+# (e) a live FOV change with TAA (core:aa 1, the default) at the far-tree pose: the Mac look test drew only the
+# sky after `set_config core:fov 30`.
+loaded
+idle
+chat /tk mode creative
+wait 1
+chat /rule core:mob_spawning 0
+chat /weather clear 99999
+chat /time set 2000
+wait 1
+chat /tk mode spectator
+set_config core:fov 70
+set_config core:lod_distance 256
+chat /tp -4232 210 -392
+wait 4
+loaded
+look 30 -10
+until compiling < 1 within 300
+lod_settled 300
+chat /tick freeze
+wait 4
+shot s3_b0_base.png
+set_config base:look_shade 0
+wait 3
+shot s3_b1_shade0.png
+set_config base:look_shade 1
+set_config base:look_fill 0
+wait 3
+shot s3_b2_fill0.png
+set_config base:look_fill 1
+set_config base:look_saturation 0
+wait 3
+shot s3_b3_saturation0.png
+set_config base:look_saturation 1
+set_config base:look_canopy 0
+wait 3
+shot s3_b4_canopy0.png
+set_config base:look_canopy 1
+set_config base:look_leaf_sun 0
+wait 3
+shot s3_b5_leafsun0.png
+set_config base:look_leaf_sun 1
+wait 3
+shot s3_b6_base_again.png
+chat /tick unfreeze
+chat /tp 0 200 0
+wait 4
+loaded
+look 0 -10
+until compiling < 1 within 300
+lod_settled 300
+chat /tick freeze
+look 270 -6
+wait 4
+shot s3_e1_fov70.png
+set_config core:fov 30
+wait 4
+shot s3_e2_fov30.png
+wait 10
+shot s3_e3_fov30_later.png
+look 262 -8
+wait 4
+shot s3_e4_fov30_turned.png
+set_config core:fov 70
+wait 4
+shot s3_e5_back70.png
+where end
+quit
