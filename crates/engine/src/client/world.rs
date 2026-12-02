@@ -1694,25 +1694,31 @@ mod tests {
     /// shown only once that one is drawn (the far tile stays until then: no sky pit).
     #[test]
     fn wet_ground_needs_the_cube_under_it() {
+        // The camera's own cube (4) here and drawn, air: missing, it is a gap and nothing shows
+        // (ci-rest2-1202: the test left it out and failed once it ran, behind "content not frozen").
         let wet = Seen { shown: true, air: false, sky: false, wet: true, open: false };
         let cube = |y: i32| match y {
+            4 => Some(seen(true, true, false)),
             3 => Some(wet),
             2 => Some(seen(false, false, false)),
             _ => None,
         };
         assert!(!shows_ground((0, 4), 4, || true, cube), "the floor under the water not drawn");
         let cube = |y: i32| match y {
+            4 => Some(seen(true, true, false)),
             3 => Some(wet),
             2 => Some(seen(true, false, false)),
             _ => None,
         };
         assert!(shows_ground((0, 4), 4, || true, cube), "the floor under the water drawn");
         let cube = |y: i32| match y {
+            4 => Some(seen(true, true, false)),
             3 => Some(wet),
             _ => None,
         };
         assert!(!shows_ground((0, 4), 4, || true, cube), "nothing under the water yet");
         let cube = |y: i32| match y {
+            4 => Some(seen(true, true, false)),
             3 => Some(wet),
             0..=2 => Some(seen(true, true, false)),
             _ => None,
