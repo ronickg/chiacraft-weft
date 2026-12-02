@@ -60,7 +60,7 @@ static SEQ: AtomicU64 = AtomicU64::new(0);
 /// `core:finish_two_phase` (on).
 pub fn on() -> bool {
     static ID: std::sync::OnceLock<Option<u32>> = std::sync::OnceLock::new();
-    ID.get_or_init(|| crate::config::by_name("core:finish_two_phase"))
+    ID.get_or_init(|| crate::config::try_by_name("core:finish_two_phase"))
         .is_none_or(|id| crate::config::get(id) != 0.0)
 }
 
