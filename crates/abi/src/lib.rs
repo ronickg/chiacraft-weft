@@ -6578,9 +6578,12 @@ crate::data! {
 }
 
 /// chiacraft (gpu-land, `comp::terrain::GPU_TABLES`): the words a GPU landform reads for the
-/// points (`x0..=x1`, `z0..=z1`, blocks) of one job (a cube column, a distant tile). The mod
-/// writes up to `cap` words at `out` and sets `len` to how many it needs; when that is over
-/// `cap`, the engine calls again with room for them.
+/// points (`x0..=x1`, `z0..=z1`, blocks) of one job (a cube column). With `groups` over 0 (a
+/// distant tile's samples), instead for `groups` groups of points: `points` holds x, z pairs
+/// (blocks), group `g` the pairs up to `ends[g]` (from the last group's end); the words are then
+/// one per group, where its table starts (from the first word), then whatever the tables need.
+/// The mod writes up to `cap` words at `out` and sets `len` to how many it needs; when that is
+/// over `cap`, the engine calls again with room for them.
 #[repr(C)]
 pub struct GpuTablesArgs {
     pub seed: u64,
@@ -6592,6 +6595,9 @@ pub struct GpuTablesArgs {
     pub cap: u32,
     pub len: u32,
     pub out: *mut i32,
+    pub groups: u32,
+    pub points: *const i32,
+    pub ends: *const u32,
 }
 
 /// chiacraft (far-g4a, 11-30): `FeatureArgs` for `n` points at once (a near cube column's, a
