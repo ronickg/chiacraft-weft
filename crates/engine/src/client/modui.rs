@@ -368,6 +368,10 @@ pub unsafe extern "C" fn ui_open(u: *mut abi::UiCtx, node: *const abi::UiNode) {
                         .push(crate::app::Request::ModCall(owner, cb, data))
                 });
                 let (enabled, selected) = (!flag(abi::ui_flags::DISABLED), flag(abi::ui_flags::SELECTED));
+                // The screen's own way out: no fallback X in the corner as well (`App::build_screen`).
+                if flag(abi::ui_flags::CLOSES) {
+                    b.ui.has_close = true;
+                }
                 // Unless the mod sizes it, as high and padded as the engine's buttons.
                 let mut style = style;
                 if style.min[1] == 0.0 && style.h == Len::Auto {
