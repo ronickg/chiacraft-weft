@@ -54,6 +54,8 @@ pub mod salt {
     pub const MESA_AREA: u64 = 0x3E5B;
     pub const HIGHLANDS: u64 = 0x416A;
     pub const SNOW_DRIFT: u64 = 0x5A0D;
+    pub const ALPINE_WANDER: u64 = 0xA1B1;
+    pub const ALPINE_PATCHES: u64 = 0xA1B2;
     pub const MOUNTAIN_AREA: u64 = 0x44;
     pub const RANGE_GAPS: u64 = 0x45;
     pub const SEQUOIA: u64 = 0x5E0A;
@@ -732,6 +734,19 @@ pub const ROCK_BELOW: f64 = 12.0;
 pub const TREELINE_BELOW: f64 = 28.0;
 pub const TREELINE_BAND: f64 = 20.0;
 pub const STUNTED_FROM: f64 = 0.6;
+/// Where the alpine ground and the bare rock begin is one ragged band, not a contour (Ronald,
+/// 12-02: "a very hard cut horizontal… the biomes need to blend cleanly"): the cooled field those
+/// rules read (`ALPINE_COLD_FIELD`, `alpine_ground_cold`) is the snow's (`SNOW_COLD_FIELD`) moved up
+/// and down by two noises, a wander `ALPINE_WANDER` (blocks across, blocks up or down) and patches
+/// `ALPINE_PATCHES`, so the border wanders along a slope and frays into tongues and islands of
+/// gravel in the grass and grass in the gravel: on seed 1 within 11.5 blocks of the line (rms 2.7,
+/// neighbours half a block apart), at most `ALPINE_REACH` (the noises' full reach). The
+/// method is Minecraft 1.18's surface rules (a noise threshold, a height dithered by noise) on our
+/// cooled field. The trees still end at the smooth treeline (`treeline_thin`): gravel patches come
+/// down among the last stunted trees, grass tongues go up bare.
+pub const ALPINE_WANDER: (f64, f64) = (56.0, 18.0);
+pub const ALPINE_PATCHES: (f64, f64) = (10.0, 12.0);
+pub const ALPINE_REACH: i32 = (ALPINE_WANDER.1 + ALPINE_PATCHES.1) as i32;
 pub const ROCK_COLD: f64 = SNOW_COLD + ROCK_BELOW * SNOW_COOLING;
 pub const TREE_COLD: f64 = SNOW_COLD + TREELINE_BELOW * SNOW_COOLING;
 /// The biomes are chosen by the temperature cooled this much a block above the sea (terrain-wins
@@ -854,6 +869,9 @@ pub const RIDGE_FIELDS: [&str; 4] = ["base:ridges_s", "base:ridges_n", "base:rid
 /// The temperature field with the slope's aspect (`snow_cold`), which rules cool by the height
 /// (`SNOW_COOLING`): where the lasting snow lies (and, from step 2, the treeline).
 pub const SNOW_COLD_FIELD: &str = "base:snow_cold";
+/// `SNOW_COLD_FIELD` moved by the alpine band's noises (`ALPINE_WANDER`, `ALPINE_PATCHES`): where
+/// the alpine ground and the bare rock begin.
+pub const ALPINE_COLD_FIELD: &str = "base:alpine_cold";
 /// How steep the ridges are, 0 to 1 over `SNOW_STEEP` (`snow_steep`).
 pub const SNOW_STEEP_FIELD: &str = "base:snow_steep";
 
@@ -891,6 +909,7 @@ pub fn rule_fields() -> Vec<(&'static str, Expr)> {
         (RIDGE_FIELDS[2], re),
         (RIDGE_FIELDS[3], rw),
         (SNOW_COLD_FIELD, snow_cold_of(s, n)),
+        (ALPINE_COLD_FIELD, Expr::field(SNOW_COLD_FIELD) + alpine_jitter_expr()),
         (
             SNOW_STEEP_FIELD,
             north
@@ -941,10 +960,29 @@ pub fn alpine_cold(h: &Here, height: i32) -> i32 {
     cooled(snow_cold(h), SNOW_COOLING, height)
 }
 
+/// How far the alpine band's noises move the cooled field (field units): `ALPINE_WANDER`'s and
+/// `ALPINE_PATCHES`' blocks times `SNOW_COOLING`, warmer (the band higher) where they are up.
+fn alpine_jitter_expr() -> Expr {
+    Expr::fbm(salt::ALPINE_WANDER, ALPINE_WANDER.0, 3) * Expr::value(ALPINE_WANDER.1 * SNOW_COOLING)
+        + Expr::fbm(salt::ALPINE_PATCHES, ALPINE_PATCHES.0, 2) * Expr::value(ALPINE_PATCHES.1 * SNOW_COOLING)
+}
+
+/// `alpine_jitter_expr` at column `h`: the same integers.
+pub fn alpine_jitter(h: &Here) -> i32 {
+    mul(h.f.fbm(salt::ALPINE_WANDER, h.x, h.z, q4(ALPINE_WANDER.0), 3), q12(ALPINE_WANDER.1 * SNOW_COOLING))
+        + mul(h.f.fbm(salt::ALPINE_PATCHES, h.x, h.z, q4(ALPINE_PATCHES.0), 2), q12(ALPINE_PATCHES.1 * SNOW_COOLING))
+}
+
+/// `ALPINE_COLD_FIELD` cooled to ground `height` (blocks) at column `h`: under `TREE_COLD` the
+/// alpine ground, under `ROCK_COLD` bare rock (the rules' ragged band).
+pub fn alpine_ground_cold(h: &Here, height: i32) -> i32 {
+    cooled(snow_cold(h) + alpine_jitter(h), SNOW_COOLING, height)
+}
+
 /// Whether ground `height` (blocks) high at column `h` is above the treeline (the mountains'
-/// biome: alpine grass, rock, snow; the rules in `mods/base/src/land.rs`).
+/// biome: alpine grass, rock, snow; the rules in `mods/base/src/land.rs`), on the ragged band.
 pub fn above_treeline(h: &Here, height: i32) -> bool {
-    height >= snow_line_lowest() - TREELINE_BELOW as i32 && alpine_cold(h, height) < q12(TREE_COLD)
+    height >= snow_line_lowest() - TREELINE_BELOW as i32 - ALPINE_REACH && alpine_ground_cold(h, height) < q12(TREE_COLD)
 }
 
 /// The treeline's thinning mask for the tree scatters' `thin_by_height` (a thinning mask sees only
@@ -1822,7 +1860,7 @@ pub fn biome_edge(f: &Fields, x: i32, z: i32, height: i32) -> Option<Edge> {
 fn biome_edge_of(here: &Here, height: i32) -> (&'static str, Option<Edge>) {
     let (t, hu, c) = (here.temperature(), here.humidity(), here.continent());
     // Turned round so that more is further up, as the area was: the mountains where `m >= line`.
-    let m = -alpine_cold(here, height);
+    let m = -alpine_ground_cold(here, height);
     let line = 1 - q12(TREE_COLD);
     let grove = SEQUOIA_AREA.at(here) >= q12(SEQUOIA_GROVE);
     let old = OLD_GROWTH_AREA.at(here) >= q12(OLD_GROWTH_FROM);
@@ -2970,23 +3008,48 @@ mod tests {
             let here = Here::new(&f, x * 16, z * 16);
             // From over the beaches (a coast's rules come first), and only where the treeline is
             // above that.
-            let from = (snow_line_lowest() - TREELINE_BELOW as i32).max(SEA + 2);
+            let from = (snow_line_lowest() - TREELINE_BELOW as i32 - ALPINE_REACH).max(SEA + 2);
+            // The trees' smooth treeline, and the alpine ground's ragged one within its reach.
+            let trees = (from..400).find(|&h| alpine_cold(&here, h) < q12(TREE_COLD));
             let line = (from..400).find(|&h| above_treeline(&here, h));
-            let Some(line) = line.filter(|&l| l > from) else { continue };
+            let (Some(trees), Some(line)) = (trees.filter(|&l| l > from + ALPINE_REACH), line) else { continue };
             checked += 1;
+            assert!((line - trees).abs() <= ALPINE_REACH, "{x} {z}: alpine from {line}, trees to {trees}");
             // At the treeline no tree is left; a band's height under it, all of them.
-            assert!(treeline_share(&f, x, z, line) >= ONE - 8, "{x} {z} {line}: {}", treeline_share(&f, x, z, line));
-            assert_eq!(treeline_share(&f, x, z, line - TREELINE_BAND as i32 - 2), 0);
-            // Rock over the treeline, snow over the rock.
-            let rock = (line..400).find(|&h| alpine_cold(&here, h) < q12(ROCK_COLD)).unwrap();
+            assert!(treeline_share(&f, x, z, trees) >= ONE - 8, "{x} {z} {trees}: {}", treeline_share(&f, x, z, trees));
+            assert_eq!(treeline_share(&f, x, z, trees - TREELINE_BAND as i32 - 2), 0);
+            // Rock over the alpine ground (the same band, `ROCK_BELOW` higher), snow over the trees
+            // (where the band reaches it, the snow's rule comes first).
+            let rock = (line..400).find(|&h| alpine_ground_cold(&here, h) < q12(ROCK_COLD)).unwrap();
             let snow = (line..400).find(|&h| alpine_cold(&here, h) < q12(SNOW_COLD)).unwrap();
-            assert!(line < rock && rock < snow, "{line} {rock} {snow}");
-            if snow - line == (TREELINE_BELOW as i32).abs() {
+            assert!(line < rock && trees < snow, "{line} {rock} {trees} {snow}");
+            if snow - trees == (TREELINE_BELOW as i32).abs() {
                 bands += 1;
             }
             assert_eq!(biome_at(&f, x * 16, z * 16, line), "mountains");
         }
         assert!(checked > 1000 && bands > 0, "{checked} {bands}");
+    }
+
+    /// The alpine band is ragged (Ronald, 12-02: no hard cut): the noises move it up and down by
+    /// several blocks, never past `ALPINE_REACH`, and neighbouring columns mostly by a block or
+    /// two (patches and tongues, not noise).
+    #[test]
+    fn alpine_band_is_ragged() {
+        let f = fields(1);
+        let block = q12(SNOW_COOLING) as f64;
+        let (mut lo, mut hi, mut steps, mut n) = (0f64, 0f64, 0f64, 0f64);
+        for i in 0..4000 {
+            let (x, z) = ((i % 80) * 3 - 120, (i / 80) * 41 - 1000);
+            let j = alpine_jitter(&Here::new(&f, x * 16, z * 16)) as f64 / block;
+            let k = alpine_jitter(&Here::new(&f, (x + 1) * 16, z * 16)) as f64 / block;
+            assert!(j.abs() <= ALPINE_REACH as f64 + 0.5, "{j} at {x} {z}");
+            (lo, hi) = (lo.min(j), hi.max(j));
+            steps += (k - j).abs();
+            n += 1.0;
+        }
+        assert!(hi - lo > 10.0, "the band moves {lo:.1} to {hi:.1}");
+        assert!(steps / n < 1.5, "neighbours differ by {:.2} blocks on average", steps / n);
     }
 
     /// The erosion filter (terrain-wins step 4): nothing where neither the hills nor the ranges

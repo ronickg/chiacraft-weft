@@ -144,11 +144,13 @@ fn heights(mut t: TerrainBuilder<'_>) -> TerrainBuilder<'_> {
     // `ROCK_BELOW` under the snow line, alpine ground from the treeline `TREELINE_BELOW` under it
     // (its trees taken away by the scatters' `thin_by_height`); under the treeline, the climate's
     // own biomes (`BIOME_COOLING`: taiga up a temperate range's flank).
+    // Both on the ragged band (`ALPINE_COLD_FIELD`: the snow's field moved up and down by noise,
+    // `ALPINE_WANDER`, `ALPINE_PATCHES`), so neither begins on a contour.
     let band = |name: &str, cold: f64, below: f64| {
         BiomeRule::new("mountains")
             .named(name)
-            .height(l::snow_line_lowest() - below as i32..)
-            .cooled(l::SNOW_COLD_FIELD, ..cold, l::SNOW_COOLING, SEA)
+            .height(l::snow_line_lowest() - below as i32 - l::ALPINE_REACH..)
+            .cooled(l::ALPINE_COLD_FIELD, ..cold, l::SNOW_COOLING, SEA)
     };
     t.rule(band("mountain_rock", l::ROCK_COLD, l::ROCK_BELOW).bare_above(i32::MIN))
         .rule(band("alpine", l::TREE_COLD, l::TREELINE_BELOW).deep_top("gravel", SEA))
