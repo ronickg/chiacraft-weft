@@ -201,6 +201,25 @@ Signing on his own Mac works with the same script, with the certificate in the l
 `SIGN_IDENTITY="Developer ID Application: …" NOTARY_PROFILE=<profile> tools/release/macos-sign.sh in.tar.gz out.tar.gz`,
 after `xcrun notarytool store-credentials <profile>` once.
 
+## Android: the signed APK
+
+`android-arm64` (in the default platforms and on every tag) builds one APK for 64-bit ARM phones
+in a job of its own on Linux: `tools/release/android.sh` with the runner's Android SDK, NDK
+28.2.13676358 and cargo-ndk (no Gradle). It comes out as `chiacraft-<label>-android-arm64.apk`
+and installs with `adb install -r` or by opening it on the phone (allow installs from that
+source). Its version code is the commit count, so a newer build updates an installed one.
+
+**Signing.** With the secrets `ANDROID_KEYSTORE` (the keystore, base64) and
+`ANDROID_KEYSTORE_PASSWORD`, the APK is signed with the release key (alias `chiacraft`) and is
+not debuggable. Without them it is debug-signed, and the run's summary says so. Android only
+takes an update signed with the same key as the installed app, so a debug-signed APK and a
+release-signed one can't replace each other without an uninstall.
+
+Ronald makes the key once and sets both secrets with `~/.chiacraft-signing/set-android-secrets.sh`
+(keytool, a random password kept beside the keystore in that folder, then `gh secret set`).
+**Back up `android-release.keystore` and `android-release.password`**: without them no later
+build can update the game on players' phones.
+
 ## Windows: signing (not set up)
 
 The Windows zip is unsigned, so SmartScreen says "Windows protected your PC" until the player
