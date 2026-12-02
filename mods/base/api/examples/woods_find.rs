@@ -12,6 +12,7 @@ fn main() {
     let radius: i32 = a.get(1).and_then(|s| s.parse().ok()).unwrap_or(4000);
     let dist: i32 = a.get(2).and_then(|s| s.parse().ok()).unwrap_or(400);
     let f = l::fields(seed);
+    l::erosion::set_on(true);
     let ground = |x: i32, z: i32| l::height(&f, x * 16, z * 16) >> 4;
     let camera = |what: &str, x: i32, z: i32| {
         let cz = z + dist;
@@ -32,14 +33,14 @@ fn main() {
             let ang = i as f64 * std::f64::consts::TAU / n as f64;
             let (x, z) = ((ang.cos() * r as f64) as i32, (ang.sin() * r as f64) as i32);
             let biome = l::overworld_biome(&f, x * 16, z * 16);
-            if rivers < 2 && matches!(biome, "plains" | "forest" | "birch_forest") {
-                if let Some(b) = l::bank(&f, x * 16, z * 16)
-                    && !b.in_water
-                    && b.wet > 2048
-                {
-                    camera("riverside woods", x, z);
-                    rivers += 1;
-                }
+            if rivers < 2
+                && matches!(biome, "plains" | "forest" | "birch_forest")
+                && let Some(b) = l::bank(&f, x * 16, z * 16)
+                && !b.in_water
+                && b.wet > 2048
+            {
+                camera("riverside woods", x, z);
+                rivers += 1;
             }
             // The erosion over a 64-block patch.
             let mut cut = 0;

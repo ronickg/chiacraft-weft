@@ -19,6 +19,7 @@ fn main() {
         .cloned()
         .unwrap_or_else(|| "erosion_map.png".into());
     let f = l::fields(seed);
+    l::erosion::set_on(true);
     let n = (across / step) as usize;
     let (x0, z0) = (cx - across / 2, cz - across / 2);
     // Heights in blocks (f32) with and without the erosion, one more row and column for the shade.
