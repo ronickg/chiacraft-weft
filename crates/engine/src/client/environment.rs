@@ -60,6 +60,17 @@ impl Environment {
     }
 }
 
+/// The fog's and the sky's colours (sRGB values, as vanilla's) to linear light: pow 2.2, or under the
+/// Minecraft look (`app::api::mc_look`) the exact sRGB curve the screen writes with (chiacraft): with
+/// pow 2.2 vanilla's night fog, 10 12 20, came out 3 4 13, the dark end crushed (mc1202 r5, night).
+fn to_linear(c: Vec3) -> Vec3 {
+    if !crate::app::api::mc_look() {
+        return c.powf(2.2);
+    }
+    let f = |v: f32| if v <= 0.04045 { v / 12.92 } else { ((v.max(0.0) + 0.055) / 1.055).powf(2.4) };
+    Vec3::new(f(c.x), f(c.y), f(c.z))
+}
+
 fn approach(value: f32, target: f32, seconds: f32, dt: f32) -> f32 {
     if seconds <= 0.0 { target } else { value + (target - value).clamp(-dt / seconds, dt / seconds) }
 }
@@ -214,10 +225,8 @@ impl Client {
             fog = fog.lerp(sky::rgb(d.sky_color) * day, toward);
         }
         let mut values = Values {
-            fog_color: fog.powf(2.2).to_array(),
-            sky_color: (sky::rgb(d.sky_color) * if d.sky_light { day } else { 1.0 })
-                .powf(2.2)
-                .to_array(),
+            fog_color: to_linear(fog).to_array(),
+            sky_color: to_linear(sky::rgb(d.sky_color) * if d.sky_light { day } else { 1.0 }).to_array(),
             cloud_color: Vec3::new(cloud_day * 0.9 + 0.1, cloud_day * 0.9 + 0.1, cloud_day * 0.85 + 0.15)
                 .powf(2.2)
                 .to_array(),
@@ -429,8 +438,7 @@ impl Client {
                 *old = abi::environment::mix_value(*old, object.weight, active.layer.blend, active.weight);
             }
         }
-        values.fog_color = sky::warmed_by_glows(self.world.dim as usize, d, self.smooth_time(), fog, cam.forward(), &sky_weights)
-            .powf(2.2)
+        values.fog_color = to_linear(sky::warmed_by_glows(self.world.dim as usize, d, self.smooth_time(), fog, cam.forward(), &sky_weights))
             .to_array();
         for (_, active) in &ordered {
             values.mix(&active.layer.values, active.layer.blend, active.weight);

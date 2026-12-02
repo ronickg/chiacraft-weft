@@ -3939,6 +3939,8 @@ fn frame(r: &mut Running, opts: &Options, now: Instant) -> bool {
     let Some(info) = r.gpu.begin_frame() else { return false };
     let t2 = Instant::now();
     r.prof[2] = t2.duration_since(t).as_secs_f32() * 1000.0;
+    // chiacraft (lod-ab, 12-02): far tiles are picked for the window's pixels (`core:lod_screen_size`).
+    crate::client::lod::screen::set(info.width, info.height);
     let world = match upscale_frame(r, &info) {
         Some(w) => w,
         None => world_frame(r, &info),

@@ -676,6 +676,10 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
         number("core:lod_distance", ck::INT, if phone { 32.0 } else { 256.0 }, 0.0, 1_048_576.0, 16.0).tag("config.logarithmic"),
         // Quality maps to a target cell size of 24 / quality render pixels.
         number("core:lod_detail", ck::FLOAT, if phone { 2.0 } else { 4.0 }, 1.0, 4.0, 0.5),
+        // chiacraft (lod-ab, 12-02): far tiles picked for the window's pixels, not the world's
+        // (`core:render_scale`, an upscaler): at 0.25 the budget was 1/16th, 512-block tiles swapping
+        // in the distance (`client::lod::screen`). 0 = before.
+        number("core:lod_screen_size", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
         // chiacraft: far tiles' cells from every saved column in them (`client::lod::merge`), not
         // only the one at their middle; off for A/B against the upstream draw.
         number("core:lod_merge", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
@@ -1021,9 +1025,19 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
         // How long a far tile fades into its finer or coarser level, and far tiles thin out over
         // a column the cubes just took (`client::lod` `fade_len`; 0: switched at once), live.
         number("core:lod_fade_ms", ck::INT, 250.0, 0.0, 1000.0, 50.0),
+        // chiacraft (lod-ab, 12-01): debug, off: far tiles shown again within 2 s of leaving (`client::lod` `flap_log`).
+        number("core:lod_flap_log", ck::BOOL, 0.0, 0.0, 1.0, 0.0),
+        // chiacraft (lod-ab, 12-01): a far tile split now stays split up to this share over the split budget
+        // (`client::lod` `select`); 0: no gap, as before.
+        number("core:lod_split_keep", ck::FLOAT, 0.125, 0.0, 0.5, 0.025),
+        // chiacraft (lod-ab, 12-01): a far tile shown within this long is not dropped as a spare (`trim`); 0: as before.
+        number("core:lod_trim_recent_ms", ck::INT, 3000.0, 0.0, 10000.0, 500.0),
         // Those fades' dither moving each frame (`Scene::taa_frame` w), so the temporal blend
         // averages it into a cross-fade; off, a fixed 4x4 pattern as before, live.
         number("core:lod_fade_moving", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
+        // chiacraft (lod-ab, 12-01): the fades' dither moves only where frames are gathered (TAA on, no
+        // upscaler); 0: moving whenever `core:lod_fade_moving` says, as before.
+        number("core:lod_fade_still", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
         // chiacraft (lod-ab, 11-29): blocks over which the cubes dither into far tiles before where
         // they end (`client::world_render::fade_band`; 0: they end on a line), live.
         number("core:cube_fade_band", ck::INT, 32.0, 0.0, 96.0, 8.0),
@@ -1041,9 +1055,23 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
         // as under open sky from the band's top (`client::terrain` `band_sky`; off: no sky light
         // until the cube above comes, the band drawn dark meanwhile), live.
         number("core:band_sky", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
+        // chiacraft (pit, 12-01): a lake's surface cube with some floor in it counts as the column's
+        // ground only once the cube under its water is drawn too (`client/world.rs` `shows_ground`'s
+        // `wet`): the far tile was cut over undrawn lake floor, sky-blue pits near the camera at
+        // 20x under the pack. 0 = before.
+        number("core:pit_floor", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
+        // chiacraft (lod-ab, 12-02): a ground cube with air in it (a treetop, a bank's top) counts as the
+        // column's ground only once the cube under it is here and drawn too (`shows_ground`'s `open`):
+        // the far tile was cut over cubes not here yet, sky-blue rectangles in lakes at 20x. 0 = before.
+        number("core:pit_open", ck::BOOL, 0.0, 0.0, 1.0, 0.0),
+        number("core:hide_reach", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
         // chiacraft (near cubes, 11-30): cubes either way of a column's ground asked first (`client::terrain`
         // `band_of`); 0 is a test of `band_sky`'s correction (its guesses wrong under trees), live.
         number("core:band_margin", ck::INT, 2.0, 0.0, 4.0, 1.0),
+        // chiacraft (near cubes, 11-30): a debug log, `pit:` lines (`ClientWorld::pit_report`).
+        number("core:pit_log", ck::BOOL, 0.0, 0.0, 1.0, 0.0),
+        // chiacraft (lod-ab, 12-01): checks only, each world pass drawn in its own flat colour (`pass_tint`).
+        number("core:pass_colour", ck::BOOL, 0.0, 0.0, 1.0, 0.0),
         // Far tiles over what the screen showed a few frames ago asked first (a small read-back of
         // the depth pyramid, `client::world_render::Occlusion::read_feedback`), live.
         number("core:lod_feedback", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
@@ -1108,8 +1136,10 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
         number("core:site_surface", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
         // chiacraft (near cubes C, 12-01, no page): a cube column's mods' heights (the jobs' "custom"
         // stage) run on the finish pool before any cube waiting to be finished (`terrain_gpu::
-        // spawn_custom`); off: in turn behind them, as before. Read once.
-        number("core:custom_first", ck::BOOL, 0.0, 0.0, 1.0, 0.0),
+        // spawn_custom`), nearest the flight first (custom stage C3); off: in turn behind them. On by
+        // default since 12-02 (nc59/nc61, Ultra 20x popQ, 2 runs each: 20x total 215-240/663-677 ->
+        // 91-106/517-573 ms p50/p95, near (<128) 258-271/483-524 -> 65-70/131-144). Read once.
+        number("core:custom_first", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
         // chiacraft (finish pool F4, 12-02, no page): cube-wide features (decorations) share one
         // buffer per cube and their writes are taken 64 cells at a time (`features::place_range`):
         // the same blocks; off as before. F0's counters had the engine's part at about 5.5 us a
@@ -1146,12 +1176,13 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
         // `core:terrain_check` each cube column's heights are compared with the CPU's, which are
         // kept on any difference. Read once.
         number("core:gpu_land", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
-        // chiacraft (gpu-land tiles, 12-01): the same for distant tiles (lod and far): each sample
+        // chiacraft (gpu-land tiles, 12-01; on 12-02 after gl10): the same for lod tiles (far
+        // tiles keep the CPU's heights, B5): each sample
         // reads its group's tables (`land::gpu::tables_groups`) instead of CPU-made heights. With
         // `core:terrain_check` the tiles carry the CPU's heights too, the GPU counts the samples
         // that differ and draws the CPU's. Read once; needs the GPU landform (`core:gpu_land`'s
         // shader), which it compiles in by itself.
-        number("core:gpu_land_tiles", ck::BOOL, 0.0, 0.0, 1.0, 0.0),
+        number("core:gpu_land_tiles", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
         // chiacraft (sounds-freeze, 11-30): the game's music opened on the sound files' thread and
         // `name*` sound files listed from the asset index, not the disk (`audio::off_thread`); off:
         // both on the frame's thread as upstream (a 165-209 ms frame when a track started), live.

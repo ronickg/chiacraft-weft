@@ -542,7 +542,8 @@ fn framed_close(ui: &mut Ui) {
             .class("close")
             .size(7.0, 7.0)
             .pad(0.5)
-            .tooltip("window.base.close_tip"),
+            .tooltip("window.base.close_tip")
+            .closes(),
         |c| c.client().menu_close(),
     );
     ui.row(S::row().w(4.0), |_| {});

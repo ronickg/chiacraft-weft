@@ -679,6 +679,18 @@ fn sun_shadow_mapped(in: VOut, n: vec3<f32>, cs: f32) -> f32 {
 
 // The shadow pass (`sun_shadows`): only depth, without the see-through texels of leaves and
 // plants, so they cast dappled shade.
+// chiacraft (lod-ab, 12-01, `core:pass_colour`, checks only): each pass draws its own flat colour,
+// shaded by the picture's own brightness, so a frame shows which pass won each pixel: near solid
+// cubes red, near water and glass blue (at their own cover), far ground green, far water cyan, far
+// forests yellow; the sky as it is (`Scene::dlss.w`).
+fn pass_tint(c: vec4<f32>, t: vec3<f32>, keep_alpha: bool) -> vec4<f32> {
+    if scene.dlss.w < 0.5 {
+        return c;
+    }
+    let l = dot(c.rgb, vec3(0.299, 0.587, 0.114));
+    return vec4(t * (0.35 + 0.65 * clamp(l * 2.0, 0.0, 1.0)), select(1.0, c.a, keep_alpha));
+}
+
 @fragment
 fn fs_shadow(in: VOut) {
     // A plant's flat quad nearly edge-on to the light casts nothing: as a sliver it would draw a
@@ -2278,7 +2290,7 @@ fn sample_cutout(in: VOut, nuv: vec2<f32>, du: vec2<f32>, dv: vec2<f32>) -> vec4
 @fragment
 fn fs_opaque(in: VOut) -> WorldOut {
     PT_CAND = scene.rt.x > 1.5 && in.kind.z == 0u && in.kind.x != TINT_FOLIAGE;
-    return world_out(in, opaque(in));
+    return world_out(in, pass_tint(opaque(in), vec3(1.0, 0.15, 0.15), false));
 }
 
 @fragment
@@ -2302,7 +2314,7 @@ fn fs_cutout(in: VOut) -> WorldOut {
     if in.kind.z == 0u {
         albedo = far_flat(in, albedo);
     }
-    return world_out(in, vec4(shade(in, albedo).rgb, SOLID_ALPHA));
+    return world_out(in, pass_tint(vec4(shade(in, albedo).rgb, SOLID_ALPHA), vec3(1.0, 0.15, 0.15), false));
 }
 
 // ---- the path tracer's G-buffer (`core:path_traced`, the engine's `draw_gbuffer`) ----
@@ -2425,7 +2437,7 @@ fn fs_cutout_shade(in: VOut) -> WorldOut {
     if in.kind.z == 0u {
         albedo = far_flat(in, albedo);
     }
-    return world_out(in, vec4(shade(in, albedo).rgb, SOLID_ALPHA));
+    return world_out(in, pass_tint(vec4(shade(in, albedo).rgb, SOLID_ALPHA), vec3(1.0, 0.15, 0.15), false));
 }
 
 // Where a cutout's texel is cut: at alpha 0.1, but in the HDR world a leaf cube (a cutout cube:
@@ -2479,7 +2491,7 @@ fn fs_opaque_fade(in: VOut) -> WorldOut {
     if faded(in) {
         discard;
     }
-    return world_out(in, opaque(in));
+    return world_out(in, pass_tint(opaque(in), vec3(1.0, 0.15, 0.15), false));
 }
 
 @fragment
@@ -2500,7 +2512,7 @@ fn fs_cutout_fade(in: VOut) -> WorldOut {
         }
         albedo = backed_hole(in, nuv);
     }
-    return world_out(in, vec4(shade(in, albedo).rgb, SOLID_ALPHA));
+    return world_out(in, pass_tint(vec4(shade(in, albedo).rgb, SOLID_ALPHA), vec3(1.0, 0.15, 0.15), false));
 }
 
 // A see-through face's picture, before it is lit.
@@ -2630,7 +2642,7 @@ fn translucent(in: VOut) -> vec4<f32> {
 
 @fragment
 fn fs_translucent(in: VOut) -> @location(0) vec4<f32> {
-    return translucent(in);
+    return pass_tint(translucent(in), vec3(0.15, 0.35, 1.0), true);
 }
 
 // Near water (and glass) where the cubes end fades with them, distant terrain's water taking the
@@ -2640,7 +2652,7 @@ fn fs_translucent_fade(in: VOut) -> @location(0) vec4<f32> {
     if faded(in) {
         discard;
     }
-    return translucent(in);
+    return pass_tint(translucent(in), vec3(0.15, 0.35, 1.0), true);
 }
 
 // A face's upper layers (a grass side's overlay; `mesher::UPPER`): what `fs_translucent` draws
@@ -2650,10 +2662,10 @@ fn fs_translucent_fade(in: VOut) -> @location(0) vec4<f32> {
 @fragment
 fn fs_layers(in: VOut) -> @location(0) vec4<f32> {
     if scene.rt.x > 2.5 {
-        return plain_shade(in, translucent_albedo(in), in.ao);
+        return pass_tint(plain_shade(in, translucent_albedo(in), in.ao), vec3(1.0, 0.15, 0.15), false);
     }
     let g = glass_lit(in, translucent_albedo(in), true);
-    return vec4(display(haze_lit(g.rgb, in.rel, in.light.x)), g.a);
+    return pass_tint(vec4(display(haze_lit(g.rgb, in.rel, in.light.x)), g.a), vec3(1.0, 0.15, 0.15), false);
 }
 
 // Distances (blocks) over which distant terrain's textures give way to their average color.
@@ -2973,7 +2985,7 @@ fn fs_lod(in: VOut) -> @location(0) vec4<f32> {
     if (lod_hidden(in) && !faded(in)) || lod_faded(in) {
         discard;
     }
-    return lod_color(in);
+    return pass_tint(lod_color(in), vec3(0.15, 1.0, 0.15), false);
 }
 
 // The tiles wholly outside the cubes' mask (the engine's `lod_open_pipe`): `fs_lod` without its
@@ -2982,7 +2994,7 @@ fn fs_lod(in: VOut) -> @location(0) vec4<f32> {
 @fragment
 fn fs_lod_open(in: VOut) -> @location(0) vec4<f32> {
     // (No `lod_faded` here either: a tile fading between detail levels is drawn whole for its moment.)
-    return lod_color(in);
+    return pass_tint(lod_color(in), vec3(0.15, 1.0, 0.15), false);
 }
 
 // The tiles reaching toward where distant terrain ends (the engine's `lod_end_pipe`, past
@@ -3008,7 +3020,7 @@ fn fs_lod_end(in: VOut) -> @location(0) vec4<f32> {
     if t < f || lod_faded(in) {
         discard;
     }
-    return lod_color(in);
+    return pass_tint(lod_color(in), vec3(0.15, 1.0, 0.15), false);
 }
 
 // Upstream Weft's other distant passes in the pack's light (lod-ab, 11-28): the engine takes a pack's
@@ -3026,13 +3038,13 @@ fn fs_lod_surface(in: VOut) -> @location(0) vec4<f32> {
     }
     let c = lod_color(in);
     if in.kind.x == TINT_WATER {
-        return vec4(c.rgb, 1.0);
+        return pass_tint(vec4(c.rgb, 1.0), vec3(0.1, 1.0, 1.0), false);
     }
     var a = textureSampleLevel(textures[in.layer], linear_mipped, vec2(0.5), 16.0).a;
     if in.blend > 0.0 {
         a = mix(a, textureSampleLevel(textures[in.layer2], linear_mipped, vec2(0.5), 16.0).a, in.blend);
     }
-    return vec4(c.rgb, a);
+    return pass_tint(vec4(c.rgb, a), vec3(0.1, 1.0, 1.0), false);
 }
 
 // The coarsest far tiles (the engine's `vs_lod_far`): faces of a colour each, one tile per draw.
@@ -3111,7 +3123,7 @@ fn fs_lod_far(in: VOut) -> @location(0) vec4<f32> {
     if lod_taken(in.pos, 0u, in.clip.xy) && (in.normal.y > 0.5 || lod_shown(in.pos + in.normal * 0.5, 0u) || lod_shown(in.pos + in.normal * 0.5, 1u)) {
         discard;
     }
-    return far_tile_color(in, false);
+    return pass_tint(far_tile_color(in, false), vec3(0.15, 1.0, 0.15), false);
 }
 
 // A far tile's sea top: the pack's deep far water, opaque.
@@ -3120,7 +3132,7 @@ fn fs_lod_far_water(in: VOut) -> @location(0) vec4<f32> {
     if lod_faded(in) || lod_taken(in.pos, 1u, in.clip.xy) {
         discard;
     }
-    return vec4(far_tile_color(in, true).rgb, 1.0);
+    return pass_tint(vec4(far_tile_color(in, true).rgb, 1.0), vec3(0.1, 1.0, 1.0), false);
 }
 
 // Distant forests (the engine's `vs_forest`): a tree drawn as a quad facing the camera, its picture
@@ -3273,10 +3285,10 @@ fn fs_forest(in_forest: VOut) -> @location(0) vec4<f32> {
     in.blend = 0.0;
     let albedo = vec4(p.rgb / p.a, 1.0);
     if scene.rt.x > 2.5 {
-        return vec4(plain_shade(in, albedo, 1.0).rgb, SOLID_ALPHA);
+        return pass_tint(vec4(plain_shade(in, albedo, 1.0).rgb, SOLID_ALPHA), vec3(1.0, 1.0, 0.1), false);
     }
     let pre = shade_soft_lit(in, albedo, 0.0).rgb;
-    return vec4(display(haze_lit(pre, in.rel, in.light.x)), SOLID_ALPHA);
+    return pass_tint(vec4(display(haze_lit(pre, in.rel, in.light.x)), SOLID_ALPHA), vec3(1.0, 1.0, 0.1), false);
 }
 
 fn lod_color(in_lod: VOut) -> vec4<f32> {
