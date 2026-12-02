@@ -1142,9 +1142,11 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
         number("core:custom_first", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
         // chiacraft (finish pool F4, 12-02, no page): cube-wide features (decorations) share one
         // buffer per cube and their writes are taken 64 cells at a time (`features::place_range`):
-        // the same blocks; off as before. F0's counters had the engine's part at about 5.5 us a
-        // decoration call (Ultra 20x, nc60 f0a). Read once.
-        number("core:decoration_fast", ck::BOOL, 0.0, 0.0, 1.0, 0.0),
+        // the same blocks; off: as before. F0's counters had the engine's part at about 5.5 us a
+        // decoration call (Ultra 20x, nc60 f0a). On by default since 12-02 (nc64, Ultra 20x popQ,
+        // 2 runs each: 20x total p50/p95 off 108/637 -> 103/570 and 103/555; features 298 -> 240-243
+        // us a cube decorated). Read once.
+        number("core:decoration_fast", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
         // chiacraft (terrain thread T1, 12-01, no page): the client terrain thread lights cubes
         // with the light pool instead of waiting on it (`client::terrain::helped`), on (nc40:
         // 20x p95 ~190 ms better in both runs); off: as before. The same results in the same
