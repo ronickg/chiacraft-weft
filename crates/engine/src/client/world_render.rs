@@ -3353,6 +3353,11 @@ impl WorldRenderer {
     /// 5 faces and quads fading where the cubes end (`fade_pipes`, the plain ones without them).
     fn pipe_of(&self, kind: u8, layer: u8, page: u32) -> (PipelineId, BufferId) {
         match (kind, self.fade_pipes) {
+            // EXPERIMENT (ci-translucent-exp-1202): plain see-through draws through the fading
+            // pipelines (whose fragment may discard: late depth), to see whether that alone
+            // brings CI's water back with core:cube_fade_band 0. Not for merging.
+            (0, Some(f)) if layer == 2 => (f[2], self.faces.pages[page as usize].0),
+            (1, Some(f)) if layer == 2 => (f[5], self.quads.pages[page as usize].0),
             (0, _) => (self.face_pipes[layer as usize], self.faces.pages[page as usize].0),
             // upstream Weft's distant forest (1) and see-through surfaces (2).
             (3 | 6 | 7, _) if layer > 0 => (
