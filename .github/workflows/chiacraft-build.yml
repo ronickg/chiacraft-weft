@@ -158,12 +158,14 @@ jobs:
           archive: false
           if-no-files-found: error
 
-      # The same archive under the platform's name, for the signing and release jobs below
-      # (they find it by name); kept a day only.
+      # The same under the platform's name, for the signing and release jobs below (they find it
+      # by name), with the macOS folder's .tar.gz beside its .dmg for signing; kept a day only.
       - uses: actions/upload-artifact@v7
         with:
           name: ${{ matrix.platform }}
-          path: ${{ steps.package.outputs.archive }}
+          path: |
+            ${{ steps.package.outputs.archive }}
+            ${{ steps.package.outputs.folder_archive }}
           if-no-files-found: error
           compression-level: 0
           retention-days: 1
@@ -238,7 +240,14 @@ jobs:
             export NOTARY_APPLE_ID="$APPLE_ID"
           fi
           archive=$(ls unsigned/*.tar.gz)
-          tools/release/macos-sign.sh "$archive" "signed/$(basename "$archive")"
+          # The folder's code signed (no notarizing yet), then made into Chiacraft.app and its
+          # .dmg, which is signed, notarized and stapled.
+          env -u NOTARY_KEY -u NOTARY_APPLE_ID -u NOTARY_PROFILE \
+            tools/release/macos-sign.sh "$archive" "$RUNNER_TEMP/signed.tar.gz"
+          mkdir -p "$RUNNER_TEMP/game" signed
+          tar -xzf "$RUNNER_TEMP/signed.tar.gz" -C "$RUNNER_TEMP/game"
+          dmg=$(basename "$(ls unsigned/*.dmg)")
+          tools/release/macos-app.sh "$RUNNER_TEMP/game/chiacraft" "signed/$dmg"
           rm -f "$RUNNER_TEMP/AuthKey.p8"
 
       - name: Clean up
@@ -250,7 +259,7 @@ jobs:
       - uses: actions/upload-artifact@v7
         with:
           name: ${{ matrix.platform }}-signed
-          path: signed/*.tar.gz
+          path: signed/*.dmg
           if-no-files-found: error
           compression-level: 0
 
@@ -280,7 +289,9 @@ jobs:
           mkdir release
           for dir in artifacts/*; do
             case "$dir" in *-signed | *-testkit) continue ;; esac
-            if [ -d "$dir-signed" ]; then cp "$dir-signed"/* release/; else cp "$dir"/* release/; fi
+            if [ -d "$dir-signed" ]; then cp "$dir-signed"/* release/
+            elif ls "$dir"/*.dmg > /dev/null 2>&1; then cp "$dir"/*.dmg release/
+            else cp "$dir"/* release/; fi
           done
           ls -l release
           gh release create "$GITHUB_REF_NAME" release/* --verify-tag --prerelease \
