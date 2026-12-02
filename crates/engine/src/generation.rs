@@ -67,30 +67,13 @@ pub fn validate(c: &Content, dim: u32, blocks: &mut [u32], what: &'static str) {
 }
 
 type Key = (u64, u32, bool, IVec3);
-/// The snapshot cubes kept: up to 128, all dropped when full (as before), or with
-/// `core:snapshot_cache` above 0 in its 16 shards (`Kept`, finish pool S1).
 #[derive(Default)]
-pub struct Snapshots(Mutex<FxHashMap<Key, Arc<Vec<u32>>>>, [Mutex<Kept>; 16]);
-
-/// chiacraft (finish pool S1, 12-02): one shard of the snapshot cubes, by cube column: up to
-/// `core:snapshot_cache` cubes made or asked for lately, then those before them; a full shard's
-/// lately become its before, the older ones dropped. The same cubes, made again less often.
-#[derive(Default)]
-pub struct Kept {
-    lately: FxHashMap<Key, Arc<Vec<u32>>>,
-    before: FxHashMap<Key, Arc<Vec<u32>>>,
-}
+pub struct Snapshots(Mutex<FxHashMap<Key, Arc<Vec<u32>>>>);
 
 /// chiacraft (finish pool S2): `core:snapshot_point`, read once.
 fn snapshot_point() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| crate::config::by_name("core:snapshot_point").is_some_and(|id| crate::config::get(id) != 0.0))
-}
-
-/// `core:snapshot_cache`: cubes a shard keeps lately (0: the 128 shared, as before). Read once.
-fn snapshot_cache() -> usize {
-    static N: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
-    *N.get_or_init(|| crate::config::by_name("core:snapshot_cache").map_or(0, |id| crate::config::get(id).max(0.0) as usize))
 }
 
 #[derive(Clone, Copy)]
@@ -187,10 +170,6 @@ impl<'a> Snapshot<'a> {
     pub(crate) fn cube(&self, pos: IVec3) -> Arc<Vec<u32>> {
         use std::sync::atomic::Ordering::Relaxed;
         let key = (self.seed, self.before, self.terrain_only, pos);
-        let per = snapshot_cache();
-        if per > 0 {
-            return self.cube_kept(key, per);
-        }
         let cache = &self.def().snapshots.0;
         // chiacraft (finish pool F0b): its reads, the time waiting for the lock, misses and making them.
         let asked = std::time::Instant::now();
@@ -208,32 +187,6 @@ impl<'a> Snapshot<'a> {
             cache.clear();
         }
         cache.entry(key).or_insert_with(|| made.clone()).clone()
-    }
-    /// `cube` with `core:snapshot_cache` above 0 (finish pool S1): in its cube column's shard, kept
-    /// lately up to `per` cubes, then before them.
-    fn cube_kept(&self, key: Key, per: usize) -> Arc<Vec<u32>> {
-        use std::sync::atomic::Ordering::Relaxed;
-        let pos = key.3;
-        let shard = &self.def().snapshots.1[(pos.x.wrapping_mul(31).wrapping_add(pos.z) & 15) as usize];
-        let asked = std::time::Instant::now();
-        let mut held = shard.lock().unwrap();
-        SNAPSHOT_CUBES[0].fetch_add(1, Relaxed);
-        SNAPSHOT_CUBES[1].fetch_add(asked.elapsed().as_nanos() as u64, Relaxed);
-        if let Some(v) = held.lately.get(&key) {
-            return v.clone();
-        }
-        if let Some(v) = held.before.remove(&key) {
-            held.keep(key, v.clone(), per);
-            return v;
-        }
-        drop(held);
-        let made = Arc::new(self.make(key));
-        let mut held = shard.lock().unwrap();
-        if let Some(v) = held.lately.get(&key) {
-            return v.clone();
-        }
-        held.keep(key, made.clone(), per);
-        made
     }
     /// Snapshot cube `key` worked out: the base, the generator and the features before its stage.
     fn make(&self, key: Key) -> Vec<u32> {
@@ -268,19 +221,9 @@ impl<'a> Snapshot<'a> {
     }
 }
 
-impl Kept {
-    fn keep(&mut self, key: Key, v: Arc<Vec<u32>>, per: usize) {
-        if self.lately.len() >= per {
-            SNAPSHOT_CUBES[4].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-            self.before = std::mem::take(&mut self.lately);
-        }
-        self.lately.insert(key, v);
-    }
-}
-
 /// chiacraft (finish pool F0b, 12-02): the snapshot cubes' cache over the run (`Snapshot::cube`): reads,
 /// nanoseconds waiting for its lock, misses, nanoseconds making them (a miss's own reads of earlier
-/// stages count again inside it), times it was cleared full (a shard's turn with `core:snapshot_cache`),
+/// stages count again inside it), times it was cleared full,
 /// misses of a cube made before, reads answered from the terrain alone (`core:snapshot_point`) and
 /// those it could not (a block the veins take).
 pub static SNAPSHOT_CUBES: [std::sync::atomic::AtomicU64; 8] = [const { std::sync::atomic::AtomicU64::new(0) }; 8];
