@@ -1020,7 +1020,7 @@ impl Dim {
             }
             used = true;
         } else if def.on_use.is_none() {
-            if let Some(after) = self.use_container(space_id, c, entity, held) {
+            if let Some(after) = self.use_container_on(space_id, c, entity, held, target) {
                 if after != held {
                     self.entities.set_slot(entity, slot, after);
                 }

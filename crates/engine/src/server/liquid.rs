@@ -251,13 +251,43 @@ impl Dim {
     /// Bucket logic for `player` holding `held`: pour a liquid item, or fill an empty container
     /// from a source it looks at. The new held stack, or `None` if nothing happened.
     pub fn use_container(&mut self, space_id: u64, c: &'static Content, player: u64, held: ItemStack) -> Option<ItemStack> {
+        self.use_container_on(space_id, c, player, held, None)
+    }
+
+    /// `use_container`, with the block and face the player clicked when there was one.
+    /// chiacraft (ci-water-1202): a full container pours where the click was, as a block is
+    /// placed: the client showed it there, and the server's own look ray could miss it (testkit's
+    /// `bucket` on CI: the bucket emptied, then came back full with no water).
+    pub fn use_container_on(
+        &mut self,
+        space_id: u64,
+        c: &'static Content,
+        player: u64,
+        held: ItemStack,
+        clicked: Option<(IVec3, u8)>,
+    ) -> Option<ItemStack> {
         if held.is_empty() {
             return None;
         }
         let liquid = c.item_liquid.get(&held.item).copied();
         let reach = self.block_reach(space_id, c, player);
-        let flags = if liquid.is_none() { crate::physics::LIQUID_SOURCES } else { weft_abi::ray::BLOCKS };
-        let hit = self.look_ray(space_id, c, player, reach, flags)?;
+        let hit = match clicked.filter(|_| liquid.is_some()) {
+            Some((pos, face)) => {
+                let e = self.entities.get(player)?;
+                let eye = self
+                    .space_pose(space_id)
+                    .to_local(e.pos + DVec3::Y * e.eye(c));
+                if face >= 6 || !super::actions::within(eye, pos, reach) {
+                    return None;
+                }
+                let state = self.get(space_id, pos)?;
+                crate::physics::Hit { block: pos, origin: pos, offset: IVec3::ZERO, frame: space_id, face, state, dist: 0.0 }
+            }
+            None => {
+                let flags = if liquid.is_none() { crate::physics::LIQUID_SOURCES } else { weft_abi::ray::BLOCKS };
+                self.look_ray(space_id, c, player, reach, flags)?
+            }
+        };
         self.with_space(c, hit.frame, |region, _, _| region.use_container_at(c, player, held, hit, liquid))?
     }
 
