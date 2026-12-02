@@ -89,7 +89,9 @@ const INTERVALS: [(&str, Stage, Stage); 20] = [
 /// The near cubes' pools whose busy time is logged.
 /// chiacraft (near cubes C): "custom" is the finish pool's time on mods' heights for cube columns
 /// asked (`terrain_gpu::custom_heights`), apart from its finishing.
-pub const POOLS: [&str; 7] = ["unpack", "finish", "light", "mesh", "mesh urgent", "phase B", "custom"];
+/// chiacraft (unpack order U2): "warm" the pool working out cube columns' starts with
+/// `core:unpack_warm` 2 (`terrain_gpu::warming`).
+pub const POOLS: [&str; 8] = ["unpack", "finish", "light", "mesh", "mesh urgent", "phase B", "custom", "warm"];
 pub const UNPACK: usize = 0;
 pub const FINISH: usize = 1;
 pub const LIGHT: usize = 2;
@@ -97,7 +99,8 @@ pub const MESH: usize = 3;
 pub const MESH_URGENT: usize = 4;
 pub const PHASE_B: usize = 5;
 pub const CUSTOM: usize = 6;
-static BUSY_NS: [AtomicU64; 7] = [const { AtomicU64::new(0) }; 7];
+pub const WARM: usize = 7;
+static BUSY_NS: [AtomicU64; 8] = [const { AtomicU64::new(0) }; 8];
 
 /// Phase B of two-phase finishing: how many were done and their time, how many were meshed again
 /// (it changed a cell that can be seen) and how many had their features placed again whole.
@@ -477,6 +480,7 @@ pub fn busy_add(i: usize, ns: u64) {
 fn threads(i: usize) -> usize {
     match i {
         UNPACK => super::terrain_gpu::unpack_threads(),
+        WARM => super::terrain_gpu::warm_threads(),
         FINISH | CUSTOM => crate::client_terrain().current_num_threads(),
         PHASE_B => (super::phase_b::THREADS)(),
         LIGHT => super::terrain::pool().current_num_threads(),

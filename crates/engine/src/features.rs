@@ -567,13 +567,17 @@ pub fn start_at(c: &Content, def: &DimensionDef, dim: u32, seed: u64, fi: usize,
         let _made = counting.then(|| warm_stats::Made::new(fi, cell));
         let f = &def.features[fi];
         let t0 = counting.then(std::time::Instant::now);
+        let phase = counting.then(|| warm_stats::Phase::set(warm_stats::SITE));
         let site = grid_site(c, def, dim, f, seed, cell);
+        drop(phase);
         if let Some(t0) = t0 {
             warm_stats::add(&warm_stats::F_SITE_NS, fi, t0.elapsed().as_nanos() as u64);
         }
         let (pos, biome, random, t) = site?;
         let t0 = counting.then(std::time::Instant::now);
+        let phase = counting.then(|| warm_stats::Phase::set(warm_stats::SHAPE));
         let start = make_start(c, def, dim, seed, fi, pos, biome, random, t);
+        drop(phase);
         if let Some(t0) = t0 {
             warm_stats::add(&warm_stats::F_SHAPE_NS, fi, t0.elapsed().as_nanos() as u64);
         }
@@ -978,6 +982,7 @@ pub fn warm(c: &Content, dim: u32, seed: u64, x: i32, z: i32, count: bool) {
         if count {
             warm_stats::DIM.store(dim, std::sync::atomic::Ordering::Relaxed);
             warm_stats::COUNTING.with(|k| k.set(true));
+            warm_stats::AT.with(|k| k.set((x, z)));
             if def.sites.peek(seed, x, z).is_some() {
                 warm_stats::COLUMNS_KNOWN.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             }
@@ -1020,6 +1025,53 @@ pub mod warm_stats {
         /// The cells being worked out on this thread, innermost last: the time of the cells
         /// worked out inside each (a start's room check), to give each its own time.
         static NESTED: std::cell::RefCell<Vec<u64>> = const { std::cell::RefCell::new(Vec::new()) };
+        /// chiacraft (unpack order U2): the cube column a counted `warm` works out on this thread,
+        /// and what it is doing: a grid site (`SITE`), a start's shape (`SHAPE`) or else (`OTHER`).
+        pub static AT: std::cell::Cell<(i32, i32)> = const { std::cell::Cell::new((0, 0)) };
+        static PHASE: std::cell::Cell<usize> = const { std::cell::Cell::new(OTHER) };
+    }
+    pub const SITE: usize = 0;
+    pub const SHAPE: usize = 1;
+    pub const OTHER: usize = 2;
+    /// chiacraft (U2): what a counted `warm` is doing on this thread until dropped (then what it
+    /// was doing before).
+    pub struct Phase(usize);
+    impl Phase {
+        pub fn set(p: usize) -> Phase {
+            Phase(PHASE.with(|k| k.replace(p)))
+        }
+    }
+    impl Drop for Phase {
+        fn drop(&mut self) {
+            PHASE.with(|k| k.set(self.0));
+        }
+    }
+    /// chiacraft (U2): terrain columns a counted `warm` worked out on the CPU (`COLUMN_FROM[2]`),
+    /// by what asked (site, shape, else) with their time, by how far from the warmed cube column
+    /// (in it, the ring of cube columns round it, further), and how many were worked out before
+    /// (since counting began); and the ones `core:column_memo` gave instead.
+    pub static WORKED_BY: [AtomicU64; 3] = [const { AtomicU64::new(0) }; 3];
+    pub static WORKED_BY_NS: [AtomicU64; 3] = [const { AtomicU64::new(0) }; 3];
+    pub static WORKED_RING: [AtomicU64; 3] = [const { AtomicU64::new(0) }; 3];
+    pub static WORKED_AGAIN: AtomicU64 = AtomicU64::new(0);
+    pub static MEMO_HITS: AtomicU64 = AtomicU64::new(0);
+    static EVER_COLUMNS: Mutex<Option<rustc_hash::FxHashSet<(i32, i32)>>> = Mutex::new(None);
+    /// Column (`x`, `z`) worked out on the CPU in a counted `warm`, taking `ns`.
+    pub fn worked(x: i32, z: i32, ns: u64) {
+        let p = PHASE.with(|k| k.get());
+        WORKED_BY[p].fetch_add(1, Ordering::Relaxed);
+        WORKED_BY_NS[p].fetch_add(ns, Ordering::Relaxed);
+        let (ax, az) = AT.with(|k| k.get());
+        let ring = ((x >> 4) - ax).abs().max(((z >> 4) - az).abs()).min(2) as usize;
+        WORKED_RING[ring].fetch_add(1, Ordering::Relaxed);
+        let again = !EVER_COLUMNS
+            .lock()
+            .unwrap()
+            .get_or_insert_with(Default::default)
+            .insert((x, z));
+        if again {
+            WORKED_AGAIN.fetch_add(1, Ordering::Relaxed);
+        }
     }
     /// chiacraft (near cubes, 12-01, debug): the same by feature (index in the dimension's
     /// features, the last dimension warmed: `DIM`), for the `warm by feature` log line. Features
@@ -1163,42 +1215,55 @@ pub mod warm_stats {
         let (job_cubes, mod_cubes) = (JOB_CUBE_COLUMNS.swap(0, Ordering::Relaxed), MOD_CUBE_COLUMNS.swap(0, Ordering::Relaxed));
         let site_ns = SITE_NS.each_ref().map(|a| a.swap(0, Ordering::Relaxed));
         let site_from = SITE_FROM.each_ref().map(|a| a.swap(0, Ordering::Relaxed));
-        Some(format!(
-            "warm by feature: {cols} columns worked out, {:.0} us a column, own {:.0} ms (site {:.0}, shape {:.0}); terrain columns asked {} from the GPU's, {} cached, {} worked out ({:.0} ms, {:.0} us each, {:.0} ms of it CPU-made features), {} with the jobs' CPU-made heights ({:.0} ms, {:.0} us each); whole cube columns {} with the jobs' heights, {} with mods' code; starts kept {} cells (at most {} a feature); sites thinning {:.0} ms, surface {:.0} ms ({} from the terrain, rule cached, {} rule from fields, {} from snapshot cubes), slope {:.0} ms; {}{}",
-            all_col as f64 / cols.max(1) as f64 / 1000.0,
-            all_self as f64 / 1e6,
-            all_site as f64 / 1e6,
-            all_shape as f64 / 1e6,
-            from[0],
-            from[1],
-            from[2],
-            made_ns as f64 / 1e6,
-            made_ns as f64 / from[2].max(1) as f64 / 1000.0,
-            custom_ns as f64 / 1e6,
-            from[3],
-            jobs_ns as f64 / 1e6,
-            jobs_ns as f64 / from[3].max(1) as f64 / 1000.0,
-            job_cubes,
-            mod_cubes,
-            def.starts.iter().map(|s| s.len()).sum::<usize>(),
-            def.starts_sized.get().copied().unwrap_or(0),
-            site_ns[0] as f64 / 1e6,
-            site_ns[1] as f64 / 1e6,
-            site_from[0],
-            site_from[1],
-            site_from[2],
-            site_ns[2] as f64 / 1e6,
-            rows.into_iter()
-                .take(top)
-                .map(|r| r.1)
-                .collect::<Vec<_>>()
-                .join("; "),
-            if n > top { format!("; {} more", n - top) } else { String::new() }
-        ))
+        let by = WORKED_BY.each_ref().map(|a| a.swap(0, Ordering::Relaxed));
+        let by_ns = WORKED_BY_NS
+            .each_ref()
+            .map(|a| a.swap(0, Ordering::Relaxed) as f64 / 1e6);
+        let ring = WORKED_RING.each_ref().map(|a| a.swap(0, Ordering::Relaxed));
+        let (again, memo) = (WORKED_AGAIN.swap(0, Ordering::Relaxed), MEMO_HITS.swap(0, Ordering::Relaxed));
+        let worked = format!(
+            "; worked out for sites {} ({:.0} ms), shapes {} ({:.0} ms), else {} ({:.0} ms); in the cube column {}, the ring round it {}, further {}; {again} worked out before; {memo} from the memo",
+            by[0], by_ns[0], by[1], by_ns[1], by[2], by_ns[2], ring[0], ring[1], ring[2]
+        );
+        Some(
+            format!(
+                "warm by feature: {cols} columns worked out, {:.0} us a column, own {:.0} ms (site {:.0}, shape {:.0}); terrain columns asked {} from the GPU's, {} cached, {} worked out ({:.0} ms, {:.0} us each, {:.0} ms of it CPU-made features), {} with the jobs' CPU-made heights ({:.0} ms, {:.0} us each); whole cube columns {} with the jobs' heights, {} with mods' code; starts kept {} cells (at most {} a feature); sites thinning {:.0} ms, surface {:.0} ms ({} from the terrain, rule cached, {} rule from fields, {} from snapshot cubes), slope {:.0} ms; {}{}",
+                all_col as f64 / cols.max(1) as f64 / 1000.0,
+                all_self as f64 / 1e6,
+                all_site as f64 / 1e6,
+                all_shape as f64 / 1e6,
+                from[0],
+                from[1],
+                from[2],
+                made_ns as f64 / 1e6,
+                made_ns as f64 / from[2].max(1) as f64 / 1000.0,
+                custom_ns as f64 / 1e6,
+                from[3],
+                jobs_ns as f64 / 1e6,
+                jobs_ns as f64 / from[3].max(1) as f64 / 1000.0,
+                job_cubes,
+                mod_cubes,
+                def.starts.iter().map(|s| s.len()).sum::<usize>(),
+                def.starts_sized.get().copied().unwrap_or(0),
+                site_ns[0] as f64 / 1e6,
+                site_ns[1] as f64 / 1e6,
+                site_from[0],
+                site_from[1],
+                site_from[2],
+                site_ns[2] as f64 / 1e6,
+                rows.into_iter()
+                    .take(top)
+                    .map(|r| r.1)
+                    .collect::<Vec<_>>()
+                    .join("; "),
+                if n > top { format!("; {} more", n - top) } else { String::new() }
+            ) + &worked,
+        )
     }
     /// Forgets the cells seen (when the counting stops).
     pub fn reset() {
         *EVER.lock().unwrap() = None;
+        *EVER_COLUMNS.lock().unwrap() = None;
     }
 }
 

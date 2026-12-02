@@ -998,12 +998,27 @@ fn unpack_column(x: i32, z: i32, jobs: Vec<(usize, Job)>, back: Arc<Readback>) {
             t.keep_given(seed, x, z, &unpack_columns(&made[0].1));
         }
     }
-    let t = std::time::Instant::now();
-    crate::features::warm(content(), dim, seed, x, z, timed);
-    if timed {
-        use std::sync::atomic::Ordering::Relaxed;
-        ct::UNPACK_WARMED.fetch_add(1, Relaxed);
-        ct::UNPACK_WARM_NS.fetch_add(t.elapsed().as_nanos() as u64, Relaxed);
+    // chiacraft (unpack order U2, `core:unpack_warm`): 1 the column's starts worked out here, before
+    // its cubes go on (as before); 2 on a pool of their own, nearest the flight first, its cubes
+    // handed on at once; 0 not ahead at all, the column's first cube to be finished works them out
+    // (the finish pool takes the nearest first). The starts are the same either way.
+    match unpack_warm() {
+        1 => warm_column(dim, seed, x, z),
+        2 => {
+            let score = cube_score(IVec3::new(x, 0, z), super::lod::ahead::points());
+            WARMING
+                .lock()
+                .unwrap()
+                .push(Warming { score, seq: FINISH_SEQ.fetch_add(1, Ordering::Relaxed), dim, seed, x, z });
+            warming().spawn(|| {
+                super::cube_times::busy(super::cube_times::WARM, || {
+                    if let Some(Warming { dim, seed, x, z, .. }) = pop_warming() {
+                        warm_column(dim, seed, x, z);
+                    }
+                })
+            });
+        }
+        _ => {}
     }
     let near = super::terrain::cube_queue_near();
     for (job, words) in made {
@@ -1031,6 +1046,73 @@ fn unpack_column(x: i32, z: i32, jobs: Vec<(usize, Job)>, back: Arc<Readback>) {
             .push(Finishing { score, seq: FINISH_SEQ.fetch_add(1, Ordering::Relaxed), job, words });
         crate::client_terrain().spawn(run_pooled);
     }
+}
+
+/// Works out the starts of cube column (`x`, `z`) (`features::warm`), timed with `core:load_times`.
+fn warm_column(dim: u32, seed: u64, x: i32, z: i32) {
+    use super::cube_times as ct;
+    let timed = ct::on();
+    let t = std::time::Instant::now();
+    crate::features::warm(content(), dim, seed, x, z, timed);
+    if timed {
+        use std::sync::atomic::Ordering::Relaxed;
+        ct::UNPACK_WARMED.fetch_add(1, Relaxed);
+        ct::UNPACK_WARM_NS.fetch_add(t.elapsed().as_nanos() as u64, Relaxed);
+    }
+}
+
+/// chiacraft (unpack order U2): a cube column waiting for its starts to be worked out on the warm
+/// pool (`core:unpack_warm` 2), best (lowest score, then oldest) first.
+struct Warming {
+    score: i64,
+    seq: u64,
+    dim: u32,
+    seed: u64,
+    x: i32,
+    z: i32,
+}
+
+impl PartialEq for Warming {
+    fn eq(&self, o: &Self) -> bool {
+        (self.score, self.seq) == (o.score, o.seq)
+    }
+}
+impl Eq for Warming {}
+impl PartialOrd for Warming {
+    fn partial_cmp(&self, o: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(o))
+    }
+}
+impl Ord for Warming {
+    // A max-heap: the lowest score, then the lowest number, is the greatest.
+    fn cmp(&self, o: &Self) -> std::cmp::Ordering {
+        (o.score, o.seq).cmp(&(self.score, self.seq))
+    }
+}
+
+static WARMING: std::sync::Mutex<std::collections::BinaryHeap<Warming>> = std::sync::Mutex::new(std::collections::BinaryHeap::new());
+static WARM_SCORED: std::sync::Mutex<Option<Stretch>> = std::sync::Mutex::new(None);
+
+fn pop_warming() -> Option<Warming> {
+    let mut heap = WARMING.lock().unwrap();
+    rescore(&mut heap, &WARM_SCORED, |w| IVec3::new(w.x, 0, w.z), |w| &mut w.score);
+    heap.pop()
+}
+
+/// chiacraft (U2): `core:unpack_warm` (1, as before), read once.
+fn unpack_warm() -> u32 {
+    static N: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
+    *N.get_or_init(|| crate::config::by_name("core:unpack_warm").map_or(1, |id| crate::config::get(id) as u32))
+}
+
+/// The warm pool's threads (`core:unpack_warm` 2): as many as the unpacking pool's.
+pub fn warm_threads() -> usize {
+    unpack_threads()
+}
+
+fn warming() -> &'static rayon::ThreadPool {
+    static POOL: crate::Pool = crate::Pool::new();
+    crate::pool(&POOL, "terrain warm", warm_threads(), true)
 }
 
 /// The best cube waiting in `FINISHING`, finished.
