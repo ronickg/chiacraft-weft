@@ -134,7 +134,9 @@ archive:
 3. `tools/release/macos-app.sh` with `SIGN_IDENTITY`: makes `Chiacraft.app` of the signed folder,
    signs the bundle and the `.dmg`, sends the `.dmg` to Apple's notary, waits for "Accepted"
    and staples the ticket to it;
-4. uploads `<platform>-signed` (the `.dmg`), which replaces the unsigned one in a tag's release.
+4. uploads the signed `.dmg` under its own file name (the download on the run's page; the
+   unsigned one is then not uploaded there at all) and as `<platform>-signed`, which replaces the
+   unsigned one in a tag's release.
 
 Without the secrets the `.app` is signed ad hoc (Apple silicon starts nothing unsigned), and
 macOS asks once before the first start.
