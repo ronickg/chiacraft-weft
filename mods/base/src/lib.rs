@@ -47,6 +47,7 @@ mod levels;
 mod ley;
 mod look;
 mod map;
+mod mc_look;
 pub mod mc_set;
 mod metals;
 mod meteors;
@@ -198,6 +199,7 @@ fn init(r: &mut Registry) {
     impact::register(r);
     redstone::register(r);
     look::register(r);
+    mc_look::register(r);
     shaderpack::register(r);
     plants3d::register(r);
     shaderpack::register_for_scripts(r);

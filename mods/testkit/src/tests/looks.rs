@@ -150,7 +150,7 @@ pub async fn pack_lang(t: T) -> R {
     t.c().menu_open(&screens::SETTINGS);
     t.screen("core:settings").await?;
     t.frames(2).await?;
-    t.laid_out(&["text:Pack Done", "text:View distance", "text:Language"]);
+    t.laid_out(&["text:Pack Done", "text:Field of view", "text:Language"]);
     t.c().menu_close();
     weft_sdk::settings::RESOURCE_PACKS.set("");
     drop(std::fs::remove_dir_all(&pack));
