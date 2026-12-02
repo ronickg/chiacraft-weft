@@ -1714,6 +1714,10 @@ pub fn place_range(
     feature_time(dim, FEATURE_SLOTS - 1, &mut t);
     let mut phase = None;
     let mut input = Vec::new();
+    // chiacraft (finish pool F4): with `core:decoration_fast`, one buffer for every cube-wide
+    // feature of the cube instead of a copy of its own each.
+    let fast = decoration_fast();
+    let mut scratch = Vec::new();
     let mut input_biomes = *biomes;
     for (fi, f) in def
         .features
@@ -1752,7 +1756,15 @@ pub fn place_range(
                 }
             }
             Spread::EveryCube(owner, cb) => {
-                let mut blocks = input.clone();
+                let mut owned;
+                let blocks = if fast {
+                    scratch.clear();
+                    scratch.extend_from_slice(&input);
+                    &mut scratch
+                } else {
+                    owned = input.clone();
+                    &mut owned
+                };
                 let mut next_biomes = input_biomes;
                 let mut written = [0u64; 64];
                 let mut biomes_written = [0u64; 4];
@@ -1775,11 +1787,35 @@ pub fn place_range(
                 let called = std::time::Instant::now();
                 crate::generation::during(snapshot, || crate::host::invoke(*owner, *cb, &mut args));
                 own_ns = called.elapsed().as_nanos() as u64;
-                for (i, (&old, &new)) in input.iter().zip(&blocks).enumerate() {
-                    if old != new || written[i / 64] & (1 << (i % 64)) != 0 {
-                        g.blocks[i] = new;
-                        g.touch(i);
-                        wrote = true;
+                if fast {
+                    // The same cells as below, 64 at a time: a run neither written nor changed
+                    // (most of a cube, for most features) is passed over with one compare.
+                    debug_assert_eq!(input.len(), 64 * written.len());
+                    for (k, (old, new)) in input
+                        .as_chunks::<64>()
+                        .0
+                        .iter()
+                        .zip(blocks.as_chunks::<64>().0)
+                        .enumerate()
+                    {
+                        if written[k] == 0 && old == new {
+                            continue;
+                        }
+                        for j in 0..64 {
+                            if old[j] != new[j] || written[k] & (1 << j) != 0 {
+                                g.blocks[k * 64 + j] = new[j];
+                                g.touch(k * 64 + j);
+                                wrote = true;
+                            }
+                        }
+                    }
+                } else {
+                    for (i, (&old, &new)) in input.iter().zip(blocks.iter()).enumerate() {
+                        if old != new || written[i / 64] & (1 << (i % 64)) != 0 {
+                            g.blocks[i] = new;
+                            g.touch(i);
+                            wrote = true;
+                        }
                     }
                 }
                 for (i, (&old, &new)) in input_biomes.iter().zip(&next_biomes).enumerate() {
@@ -1879,6 +1915,12 @@ fn feature_time(dim: u32, fi: usize, t: &mut std::time::Instant) {
         slots[fi.min(FEATURE_SLOTS - 1)].fetch_add((now - *t).as_nanos() as u64, std::sync::atomic::Ordering::Relaxed);
     }
     *t = now;
+}
+
+/// chiacraft (finish pool F4, 12-02): `core:decoration_fast` (off as before), read once.
+fn decoration_fast() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| crate::config::by_name("core:decoration_fast").is_some_and(|id| crate::config::get(id) != 0.0))
 }
 
 /// chiacraft (finish pool F0, 12-02): per dimension and feature, its calls; of a cube-wide feature
