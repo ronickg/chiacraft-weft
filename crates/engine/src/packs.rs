@@ -569,6 +569,9 @@ impl Screen for ShaderPacks {
                     }
                 }
             });
+            // chiacraft: mods' parts under the list (base's "Shader settings": the pack's own rows,
+            // as Iris and OptiFine keep them by the packs; settings-menu round 3, 12-02).
+            crate::screens::menu_parts(ui, cx, "core:shader_packs", "buttons");
             group_gap(ui, cx);
             // chiacraft: the way back from a wrong look or a pack left out after a crash: the
             // kept pipelines dropped and the chosen pack compiled again behind.

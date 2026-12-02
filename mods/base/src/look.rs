@@ -516,11 +516,11 @@ pub fn register(r: &mut Registry) {
     crate::developer::page(r.config(&LOOK_EXPOSURE).float(1.0, 0.5, 2.0));
     crate::developer::page(r.config(&LOOK_SUN).float(1.0, 0.5, 2.0));
     crate::developer::page(r.config(&LOOK_SUN_WARMTH).float(0.0, -1.0, 1.0));
-    crate::developer::page(r.config(&LOOK_FILL).float(1.0, 0.5, 2.0));
+    crate::developer::page(r.config(&LOOK_FILL).float(1.0, 0.0, 2.0));
     crate::developer::page(r.config(&LOOK_FILL_COOL).float(0.0, -1.0, 1.0));
     crate::developer::page(r.config(&LOOK_CONTRAST).float(1.0, 0.8, 1.3));
-    crate::developer::page(r.config(&LOOK_SATURATION).float(1.0, 0.7, 1.3));
-    crate::developer::page(r.config(&LOOK_SHADE).float(1.0, 0.5, 2.0));
+    crate::developer::page(r.config(&LOOK_SATURATION).float(1.0, 0.0, 1.3));
+    crate::developer::page(r.config(&LOOK_SHADE).float(1.0, 0.0, 2.0));
     // 1.6: Ronald's pick, "crisp + more depth" (11-05).
     crate::developer::page(r.config(&LOOK_HAZE).float(1.6, 0.0, 3.0));
     crate::developer::page(r.config(&LOOK_FOG).float(1.0, 0.0, 2.0));
@@ -530,7 +530,7 @@ pub fn register(r: &mut Registry) {
     // Under a forest's canopy (how closed it is comes from the biome, `vitals::air::CANOPY`): how
     // dim and green the shade under the leaves is, with its sunflecks, and how strong the light
     // shafts through the crown gaps are.
-    crate::developer::page(r.config(&LOOK_CANOPY).float(1.0, 0.2, 2.0));
+    crate::developer::page(r.config(&LOOK_CANOPY).float(1.0, 0.0, 2.0));
     crate::developer::page(r.config(&LOOK_SHAFTS).float(1.0, 0.2, 3.0));
     // The HDR world's picture: 0 Lottes's curve (the look as made), 1 Hejl's (the default, Ronald's
     // pick of 11-05: "Hejl 2015"), 2 AgX; bloom 0 none to 3;
@@ -543,7 +543,7 @@ pub fn register(r: &mut Registry) {
     crate::developer::page(r.config(&LOOK_WHITE).float(1.6, -1.0, 2.5));
     crate::developer::page(r.config(&LOOK_AO_TEST).float(0.0, 0.0, 1.0));
     crate::developer::page(r.config(&LOOK_SHARPEN).float(0.4, 0.0, 1.0));
-    crate::developer::page(r.config(&LOOK_LEAF_SUN).float(1.0, 0.5, 4.0));
+    crate::developer::page(r.config(&LOOK_LEAF_SUN).float(1.0, 0.0, 4.0));
     crate::developer::page(r.config(&LOOK_LEAF_HOLES).float(1.0, 0.0, 1.0));
     crate::developer::page(r.config(&LOOK_LEAF_LIGHT).float(0.0, 0.0, 1.0));
     crate::developer::page(r.config(&LOOK_DEBUG).float(0.0, 0.0, 30.0));
