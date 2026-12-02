@@ -265,6 +265,11 @@ pub struct TextNode {
     /// 3x, without widening a narrow box): measured 1x wide and `fit` tall, and centred in its
     /// box. 0 for none.
     pub fit: f32,
+    /// With `fit`: the text stays at that scale and takes a second line in its box (when it
+    /// wraps) instead of falling back to 1x, measured at it, so a column of them grows to fit
+    /// (chiacraft settings-menu, 12-02: a settings slider's long name at 1x beside 2x ones
+    /// looked broken, Ronald via Manager).
+    pub keep_fit: bool,
     pub color: Option<u32>,
     pub center: bool,
     /// Class for the default color (`ui::look`).
@@ -781,6 +786,7 @@ impl Ui {
                 mono: false,
                 scale: 1.0,
                 fit: 0.0,
+                keep_fit: false,
                 color: None,
                 center: false,
                 class: class.to_string(),
@@ -801,6 +807,7 @@ impl Ui {
                 mono: false,
                 scale: 1.0,
                 fit: 0.0,
+                keep_fit: false,
                 color: None,
                 center: false,
                 class: class.to_string(),
@@ -956,9 +963,13 @@ impl Ui {
 
         let unit = self.text_unit;
         let content = if let Kind::Text(t) = &mut self.nodes[id].kind {
-            let max = if t.wrap { Some(inner_avail[0].max(8.0) / (t.scale * unit)) } else { None };
+            let kept = t.fit > 0.0 && t.keep_fit;
+            let at = if kept { t.fit } else { t.scale };
+            let max = if t.wrap { Some(inner_avail[0].max(8.0) / (at * unit)) } else { None };
             t.layout = text::layout_with(&t.spans, font, max, t.line.unwrap_or(font.line_height), t.mono);
-            if t.fit > 0.0 {
+            if kept {
+                [t.layout.width * t.fit * unit, t.layout.height * t.fit * unit]
+            } else if t.fit > 0.0 {
                 [t.layout.width * unit, t.layout.height * t.fit * unit]
             } else {
                 [t.layout.width * t.scale * unit, t.layout.height * t.scale * unit]
@@ -1041,6 +1052,11 @@ impl Ui {
         // the middle of the `fit`-tall room it was measured for.
         let mut lower = 0.0;
         if let Kind::Text(t) = &mut self.nodes[id].kind
+            && t.fit > 0.0
+            && t.keep_fit
+        {
+            t.scale = t.fit;
+        } else if let Kind::Text(t) = &mut self.nodes[id].kind
             && t.fit > 0.0
         {
             // The largest whole scale from `fit` down that fits, 1 at least.

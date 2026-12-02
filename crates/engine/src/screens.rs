@@ -1119,9 +1119,19 @@ fn settings_links(cx: &BuildCx) -> Vec<(&'static str, &'static str)> {
     v
 }
 
+/// A `big_label` that stays at its 2x (`ui::TextNode::keep_fit`), on more lines where `wrap`.
+fn keep_2x(ui: &mut Ui, t: NodeId, wrap: bool) {
+    if let Some(text) = ui.text_mut(t)
+        && text.fit > 0.0
+    {
+        text.keep_fit = true;
+        text.wrap = wrap;
+    }
+}
+
 /// Style 1's slider rows: the name's and the value's least widths, columns that grow to the
 /// widest in the list (`Ui::layout`).
-const SLIDER_NAME_W: f32 = 96.0;
+const SLIDER_NAME_W: f32 = 110.0;
 const SLIDER_VALUE_W: f32 = 36.0;
 
 /// A setting's row: a toggle or a choice as a button, a number as a label over a slider; locked
@@ -1272,10 +1282,14 @@ fn config_row(ui: &mut Ui, cx: &BuildCx, id: u32, d: &crate::config::ConfigDef, 
                         let k2 = key.clone();
                         let name = ui.text_bound(class, Box::new(move |_: &Ctx| ("mods.plain".into(), vec![Arg::Key(k2.clone())])));
                         big_label(ui, name, class);
+                        // At the buttons' 2x always: a long name takes two lines, a value its
+                        // room (`keep_fit`; at 1x beside 2x they looked broken, 12-02).
+                        keep_2x(ui, name, true);
                         ui.nodes[name].style = ui.nodes[name].style.w(SLIDER_NAME_W);
                         add_slider(ui, Style::default().h(20.0).grow());
                         let v = ui.text_bound(class, Box::new(move |c: &Ctx| ("mods.plain".into(), vec![value(c).1[1].clone()])));
                         big_label(ui, v, class);
+                        keep_2x(ui, v, false);
                         ui.nodes[v].style = ui.nodes[v].style.w(SLIDER_VALUE_W);
                     });
                 } else {
