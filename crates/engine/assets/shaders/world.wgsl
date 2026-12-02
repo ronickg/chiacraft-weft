@@ -379,9 +379,21 @@ fn sample(in: VOut, nuv: vec2<f32>, du: vec2<f32>, dv: vec2<f32>) -> vec4<f32> {
     return mix(a, b, in.blend);
 }
 
+// chiacraft (lod-ab, 12-01, `core:pass_colour`, checks only): each pass draws its own flat colour,
+// shaded by the picture's own brightness, so a frame shows which pass won each pixel: near solid
+// cubes red, near water and glass blue (at their own cover), far ground green, far water cyan, far
+// forests yellow; the sky as it is (`Scene::dlss.w`).
+fn pass_tint(c: vec4<f32>, t: vec3<f32>, keep_alpha: bool) -> vec4<f32> {
+    if scene.dlss.w < 0.5 {
+        return c;
+    }
+    let l = dot(c.rgb, vec3(0.299, 0.587, 0.114));
+    return vec4(t * (0.35 + 0.65 * clamp(l * 2.0, 0.0, 1.0)), select(1.0, c.a, keep_alpha));
+}
+
 @fragment
 fn fs_opaque(in: VOut) -> @location(0) vec4<f32> {
-    return opaque_color(in);
+    return pass_tint(opaque_color(in), vec3(1.0, 0.15, 0.15), false);
 }
 
 // chiacraft (lod-ab, 11-29): the cubes in the band before where they end (`g.extra.y`: that end in its
@@ -403,7 +415,7 @@ fn fs_opaque_fade(in: VOut) -> @location(0) vec4<f32> {
     if cube_faded(in.rel, in.clip.xy) {
         discard;
     }
-    return opaque_color(in);
+    return pass_tint(opaque_color(in), vec3(1.0, 0.15, 0.15), false);
 }
 
 @fragment
@@ -411,7 +423,7 @@ fn fs_cutout_fade(in: VOut) -> @location(0) vec4<f32> {
     if cube_faded(in.rel, in.clip.xy) {
         discard;
     }
-    return cutout_color(in);
+    return pass_tint(cutout_color(in), vec3(1.0, 0.15, 0.15), false);
 }
 
 @fragment
@@ -419,7 +431,7 @@ fn fs_translucent_fade(in: VOut) -> @location(0) vec4<f32> {
     if cube_faded(in.rel, in.clip.xy) {
         discard;
     }
-    return translucent_color(in);
+    return pass_tint(translucent_color(in), vec3(0.15, 0.35, 1.0), true);
 }
 
 fn opaque_color(in: VOut) -> vec4<f32> {
@@ -456,7 +468,7 @@ fn backed_hole(in: VOut, nuv: vec2<f32>) -> vec4<f32> {
 
 @fragment
 fn fs_cutout(in: VOut) -> @location(0) vec4<f32> {
-    return cutout_color(in);
+    return pass_tint(cutout_color(in), vec3(1.0, 0.15, 0.15), false);
 }
 
 fn cutout_color(in: VOut) -> vec4<f32> {
@@ -540,7 +552,7 @@ fn to_gamma(c: vec3<f32>) -> vec3<f32> {
 
 @fragment
 fn fs_translucent(in: VOut) -> @location(0) vec4<f32> {
-    return translucent_color(in);
+    return pass_tint(translucent_color(in), vec3(0.15, 0.35, 1.0), true);
 }
 
 fn translucent_color(in: VOut) -> vec4<f32> {
@@ -572,7 +584,7 @@ fn translucent_color(in: VOut) -> vec4<f32> {
 fn fs_layers(in: VOut) -> @location(0) vec4<f32> {
     let color = translucent(in);
     clip_dry_liquid(in);
-    return color;
+    return pass_tint(color, vec3(1.0, 0.15, 0.15), false);
 }
 
 // Water at `albedo`'s alpha over a dark sea floor, mixed in gamma, then fogged (`fs_lod`'s far water).
@@ -916,7 +928,7 @@ fn fs_forest(in: VOut) -> @location(0) vec4<f32> {
     if p.a < 0.32 {
         discard;
     }
-    return vec4(shade(in, vec4(p.rgb / p.a, 1.0)).rgb, 1.0);
+    return pass_tint(vec4(shade(in, vec4(p.rgb / p.a, 1.0)).rgb, 1.0), vec3(1.0, 1.0, 0.1), false);
 }
 
 @fragment
@@ -944,7 +956,7 @@ fn fs_lod(v: LodOut) -> @location(0) vec4<f32> {
         } else if albedo.a <= 0.1 {
             discard;
         }
-        return vec4(shade(in, albedo).rgb, 1.0);
+        return pass_tint(vec4(shade(in, albedo).rgb, 1.0), vec3(0.15, 1.0, 0.15), false);
     }
     let cover = smoothstep(0.1, 0.6, albedo.a);
     let tinted = (v.flags & LOD_TINTED) != 0u;
@@ -955,7 +967,7 @@ fn fs_lod(v: LodOut) -> @location(0) vec4<f32> {
         let leaf = dot(plant.rgb, vec3(0.2126, 0.7152, 0.0722));
         albedo = vec4(albedo.rgb * mix(0.75, 1.25 + 0.35 * leaf, plant.a), 1.0);
     }
-    return vec4(shade(in, albedo).rgb, 1.0);
+    return pass_tint(vec4(shade(in, albedo).rgb, 1.0), vec3(0.15, 1.0, 0.15), false);
 }
 
 // A see-through surface far off (a sea), as a near liquid's top is drawn: its picture's own
@@ -972,7 +984,7 @@ fn fs_lod_surface(v: LodOut) -> @location(0) vec4<f32> {
         discard;
     }
     let nuv = nearest_uv(in.size, fract(in.uv), du, dv);
-    return through_world_atmosphere(shade(in, sample(in, nuv, du, dv)), in.rel, in.clip.xy);
+    return pass_tint(through_world_atmosphere(shade(in, sample(in, nuv, du, dv)), in.rel, in.clip.xy), vec3(0.1, 1.0, 1.0), false);
 }
 
 struct FarDraw {
@@ -1036,7 +1048,7 @@ fn fs_lod_far(in: FarOut) -> @location(0) vec4<f32> {
     if cubes_have(p, 0u, in.clip.xy) && (in.dir == 3u || shown_beside(p + FACE_DIRS[in.dir] * 0.5)) {
         discard;
     }
-    return vec4(far_lit(in).rgb, 1.0);
+    return pass_tint(vec4(far_lit(in).rgb, 1.0), vec3(0.15, 1.0, 0.15), false);
 }
 
 @fragment
@@ -1045,5 +1057,5 @@ fn fs_lod_far_water(in: FarOut) -> @location(0) vec4<f32> {
     if !lod_fade_visible(far_draw.fade, in.clip.xy) || cubes_have(p, 1u, in.clip.xy) {
         discard;
     }
-    return through_world_atmosphere(far_lit(in), in.rel, in.clip.xy);
+    return pass_tint(through_world_atmosphere(far_lit(in), in.rel, in.clip.xy), vec3(0.1, 1.0, 1.0), false);
 }

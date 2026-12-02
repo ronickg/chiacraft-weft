@@ -2787,6 +2787,82 @@ impl Client {
         }
         self.meshes.extend(later);
         drop(p);
+        // chiacraft (lod-ab, 12-01, `core:pit_log`): the sky rectangles at view 32. Every 6th frame,
+        // the exposed top cubes within 24 columns (the 20x rectangles were 10-15 columns ahead): marked drawn but with no mesh, or none of it in
+        // the cube table, is a gap the CPU made; all there means the GPU's draws lose it.
+        static GAP_FRAME: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+        if GAP_FRAME.fetch_add(1, std::sync::atomic::Ordering::Relaxed) % 6 == 0 && world::ClientWorld::pit_log() {
+            let tops = self.world.exposed_tops(center, 24);
+            let d = |p: IVec3| (p.x - center.x).abs().max((p.z - center.z).abs());
+            let (mut none, mut empty, mut untabled, mut dry, mut unlisted, mut holes) = (Vec::new(), 0, 0, Vec::new(), 0, Vec::new());
+            let (mut wet, mut absent) = (0, 0);
+            for &(p, liquid, gap) in &tops {
+                wet += liquid as u32;
+                absent += gap;
+                if gap > 0 {
+                    holes.push((p, gap));
+                }
+                match self.render.cube_mesh(p) {
+                    None => none.push(p),
+                    Some((s, w, t, listed)) => {
+                        if s + w == 0 {
+                            empty += 1;
+                        } else if t == 0 {
+                            untabled += 1;
+                        }
+                        if liquid && w == 0 {
+                            dry.push(p);
+                        }
+                        if w > 0 && !listed {
+                            unlisted += 1;
+                        }
+                    }
+                }
+            }
+            if !none.is_empty() || untabled > 0 || empty > 0 || !dry.is_empty() || unlisted > 0 || !holes.is_empty() {
+                let at = |v: &[IVec3]| {
+                    v.iter()
+                        .take(6)
+                        .map(|p| format!("{} {} {} (d {})", p.x, p.y, p.z, d(*p)))
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                };
+                let gaps = holes
+                    .iter()
+                    .take(6)
+                    .map(|(p, n)| format!("{} {} {} (d {}) {n}", p.x, p.y, p.z, d(*p)))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                log::info!(
+                    "drawgap: cam {} {} {}: {} exposed tops ({} with liquid), {} no mesh, {} empty, {} not in table, {} liquid with no water faces, {} water not listed for draw, {} cubes absent under {} tops; no mesh at {}; dry at {}; absent under {}",
+                    center.x,
+                    center.y,
+                    center.z,
+                    tops.len(),
+                    wet,
+                    none.len(),
+                    empty,
+                    untabled,
+                    dry.len(),
+                    unlisted,
+                    absent,
+                    holes.len(),
+                    at(&none),
+                    at(&dry),
+                    gaps
+                );
+            } else if GAP_FRAME.load(std::sync::atomic::Ordering::Relaxed) % 600 == 1 {
+                // Proof the audit ran: a line every 100 audits with nothing wrong.
+                log::info!(
+                    "drawgap: cam {} {} {}: {} exposed tops ({} with liquid), all drawn",
+                    center.x,
+                    center.y,
+                    center.z,
+                    tops.len(),
+                    wet
+                );
+            }
+        }
         let _p = crate::diag::part("uploads (budget)");
         // Uploads too, oldest first; the rest wait for the next frame (dropped if their cube
         // changed or left meanwhile).
@@ -3998,9 +4074,26 @@ impl Client {
                 self.taa_out as f32,
                 crate::post::motion() as u32 as f32,
                 self.motion_out as f32,
-                if crate::config::by_name("core:lod_fade_moving").is_none_or(|id| crate::config::get(id) != 0.0) { frame_no } else { 0.0 },
+                // chiacraft (lod-ab, 12-01): `core:lod_fade_still` (on): only where frames are
+                // gathered (temporal anti-aliasing on, no upscaler: `post::taa_active`,
+                // `dither_moves`); without, a moving dither is a fade flickering every frame (the
+                // distant mountains' shape flicker with shaders off, stability films).
+                if crate::config::by_name("core:lod_fade_moving").is_none_or(|id| crate::config::get(id) != 0.0)
+                    && (crate::config::by_name("core:lod_fade_still").is_some_and(|id| crate::config::get(id) == 0.0)
+                        || crate::post::taa_active() && crate::post::dither_moves())
+                {
+                    frame_no
+                } else {
+                    0.0
+                },
             ],
-            dlss: [crate::post::mip_bias(), 0.0, 0.0, 0.0],
+            // w, chiacraft (lod-ab, 12-01): `core:pass_colour`, each pass in its own colour (`pass_tint`).
+            dlss: [
+                crate::post::mip_bias(),
+                0.0,
+                0.0,
+                crate::config::by_name("core:pass_colour").map_or(0.0, |id| (crate::config::get(id) != 0.0) as u32 as f32),
+            ],
             cloud_shadow: [0.0; 4],
             prev_view_proj: [[0.0; 4]; 4],
             cloud_moved: [0.0; 4],
