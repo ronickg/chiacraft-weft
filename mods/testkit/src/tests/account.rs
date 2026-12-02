@@ -35,6 +35,7 @@ async fn scroll_to_account(t: &T) -> R {
 /// nothing (CI 12-02: "marked as written down" never came). Scrolls the cards until `query` is
 /// inside them, then clicks it.
 async fn click_seen(t: &T, query: &str) -> Result<bool, String> {
+    let mut scrolled = false;
     for _ in 0..24 {
         let (Some(r), Some(v)) = (t.c().ui_rect(query), t.c().ui_rect("id:account_cards")) else { break };
         let mid = r.y + r.h / 2.0;
@@ -46,6 +47,12 @@ async fn click_seen(t: &T, query: &str) -> Result<bool, String> {
         t.c()
             .input_scroll(if mid >= v.y + v.h { -5.0 } else { 5.0 });
         t.frames(2).await?;
+        scrolled = true;
+    }
+    // The scroll eases in over frames: a click while it moves lands where the element was (CI
+    // 12-02: the restore field missed after a fresh screen's scroll, "0 words").
+    if scrolled {
+        t.frames(12).await?;
     }
     Ok(t.click_ui(query, 0))
 }

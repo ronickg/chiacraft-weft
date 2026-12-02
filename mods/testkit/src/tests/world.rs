@@ -249,7 +249,9 @@ pub async fn entity_modify(t: T) -> R {
     let d = (dx * dx + dz * dz).sqrt().max(0.1);
     t.op(&format!("hit_falling {hit} 5")).await?;
     let (mut away, mut seen) = (f64::NEG_INFINITY, Vec::new());
-    let end = crate::runner::script_clock() + Duration::from_secs_f32(0.5);
+    // 1.5 s of samples: on CI a frame takes most of half a second, and the one sample came at
+    // 0.63 to 1.06 of the push by when it fell (12-02).
+    let end = crate::runner::script_clock() + Duration::from_secs_f32(1.5);
     while crate::runner::script_clock() < end {
         let now = xz(t.op(&format!("entity {near}")).await?);
         let a = ((now.0 - before.0) * dx + (now.1 - before.1) * dz) / d;
