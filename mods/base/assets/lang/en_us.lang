@@ -1006,8 +1006,12 @@ death.base.dropped = There was nowhere for a tombstone: your things fell where y
 item.base.wool_cloak.tooltip = Worn over clothes and armor. Keeps most of its warmth wet.
 item.base.fur_robe.tooltip = Worn over clothes and armor: the warmest cloak, too warm in summer.
 # Video and quality (video.rs)
-video.base.open = Video and Quality
-video.base.title = Video and Quality
+video.base.open = Graphics
+video.base.title = Graphics
+video.base.group.distance = Distance
+video.base.group.effects = Effects
+video.base.group.ray_tracing = Ray tracing
+video.base.group.frame = Frame
 video.base.quality = Quality
 video.base.preset.phone = Phone
 video.base.preset.low = Low
@@ -2022,6 +2026,9 @@ web.base.tip.pick3 = {color:title}{0}{/} {color:dim}(item level {1}){/}
 
 # The upscaler's tab (DLSS: mods/base/src/dlss.rs)
 video.base.dlss.title = DLSS
+video.base.value.needs_dlss = DLSS off
+video.base.value.needs_rr = RR off
+video.base.value.needs_dlss5 = DLSS 5 off
 video.base.dlss.name = Upscaler: {0}
 video.base.dlss = Mode
 video.base.dlss.what = Drawn at a share of the screen and rebuilt by DLSS: Auto picks by the screen (Quality to 1440p, Performance at 4K), DLAA keeps the full size, Quality to Ultra Performance draw fewer pixels for more frames
