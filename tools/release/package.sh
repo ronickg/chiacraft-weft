@@ -14,7 +14,9 @@
 #
 # <platform> is linux-x64, windows-x64, macos-arm64 or macos-x64 and ends up in the file name;
 # [label] (default: the commit) too: chiacraft-<label>-<platform>.tar.gz (.zip on Windows) in
-# $OUT_DIR (default dist/). On macOS set MOLTENVK_DYLIB (and MOLTENVK_LICENSE) to the
+# $OUT_DIR (default dist/); on macOS players get chiacraft-<label>-<platform>.dmg with
+# Chiacraft.app (tools/release/macos-app.sh), the .tar.gz staying for the signing job. On Windows
+# the executable is Chiacraft.exe. On macOS set MOLTENVK_DYLIB (and MOLTENVK_LICENSE) to the
 # libMoltenVK.dylib to bundle. Run it from the repository root. It runs the game only with
 # `dist`, which writes the folder and quits: no window, no GPU.
 #
@@ -84,7 +86,14 @@ cp tools/release/README.txt "$folder/README.txt"
 	[ -z "${TARGET:-}" ] || echo "target $TARGET, cross-compiled on $(uname -s)"
 } > "$folder/BUILD.txt"
 
+# Windows: the game started as Chiacraft.exe (the engine finds its files beside whatever it is
+# called), at the top of the folder.
+if [[ "$platform" == windows-* ]]; then
+	mv "$folder/$exe" "$folder/Chiacraft.exe"
+fi
+
 # Windows gets a zip (Explorer opens it); the others a tar, which keeps the permission to run.
+# On macOS the tar is for the signing job; players get Chiacraft.app in a .dmg (below).
 if [[ "$platform" == windows-* ]]; then
 	archive="$out_dir/$name.zip"
 	rm -f "$archive"
@@ -99,6 +108,11 @@ else
 	archive="$out_dir/$name.tar.gz"
 	tar -czf "$archive" -C "$out_dir" chiacraft
 fi
+folder_archive="$archive"
+if [[ "$platform" == macos-* ]]; then
+	archive="$out_dir/$name.dmg"
+	tools/release/macos-app.sh "$folder" "$archive"
+fi
 
 # The test kit of this same build, beside the player's archive and not in it (`dist = false`):
 # testkit.zip and the mod-abi.txt it was built against. A test machine puts it in run/mods; an
@@ -111,6 +125,7 @@ cmp -s "$testkit_dir/mod-abi.txt" "$folder/mod-abi.txt" || fail "testkit's mod-a
 du -sh "$folder" "$archive" "$testkit_dir"
 if [ -n "${GITHUB_OUTPUT:-}" ]; then
 	echo "archive=$archive" >> "$GITHUB_OUTPUT"
+	echo "folder_archive=$folder_archive" >> "$GITHUB_OUTPUT"
 	echo "name=$name" >> "$GITHUB_OUTPUT"
 	echo "testkit=$testkit_dir" >> "$GITHUB_OUTPUT"
 fi
