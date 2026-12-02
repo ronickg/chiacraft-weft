@@ -279,8 +279,10 @@ pub mod terrain {
             CAVE_ROOF_SHIFT = 8,
             SOIL_DEPTH_SHIFT = 16,
             /// chiacraft: CPU-made heights at a tile's cave corners (`terrain.wgsl` `lod`): a grid
-            /// every 4 blocks, this many a side, from its first sample's (level 2 spans 38).
-            CUSTOM_CORNERS = 40,
+            /// every 4 blocks, this many a side, from its first sample's. Level 2's last workgroup
+            /// reads corners 0..=40 (its span's +2), so 41: with 40 its last row read past the
+            /// corners into the next words and its last column wrapped (gl7chk, 1926 lod tiles).
+            CUSTOM_CORNERS = 41,
         }
         /// GPU-only distant terrain: one shared corner grid, and two indirect draws
         /// followed by compact ground/wall and water records.
