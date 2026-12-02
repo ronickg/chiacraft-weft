@@ -60,10 +60,12 @@ pub fn describe(c: &Content, dim: u32, seed: u64) -> Option<(Vec<i32>, Vec<usize
 }
 
 /// chiacraft (gpu-land tiles): `describe` for distant tiles: with `core:gpu_land_tiles`, the GPU
-/// landform made on the GPU from each sample's tables; with `core:terrain_check` too its CPU-made
-/// heights still among the custom ones, for the GPU to compare (`land_mode`).
+/// landform made on the GPU from each sample's tables in lod tiles; its CPU-made heights stay
+/// among the custom ones, for far tiles (made from them, `land_mode` 0: gl8, far tiles' samples
+/// 32+ blocks apart each took a table of its own, their custom stage 122/697 -> 595/3646 ms) and
+/// for `core:terrain_check` to compare (`tile_custom` leaves them 0 in lod tiles otherwise).
 pub fn describe_tiles(c: &Content, dim: u32, seed: u64) -> Option<(Vec<i32>, Vec<usize>, Option<usize>)> {
-    let d = describe_both(c, dim, seed, gpu_land_tiles_on(), checking());
+    let d = describe_both(c, dim, seed, gpu_land_tiles_on(), true);
     if gpu_land_tiles_on() {
         log::info!(
             "GPU land tiles, dimension {dim}: {}",
@@ -323,6 +325,10 @@ pub fn tile_custom(
     let Some(t) = def.terrain.as_ref() else { return Vec::new() };
     let f = t.fields(seed);
     let s = 1i32 << level;
+    // Far tiles are made from the land's CPU heights (`describe_tiles`); lod tiles from the GPU's,
+    // so there those are only made under `core:terrain_check`, to compare.
+    let land = if far { None } else { land };
+    let skip = land.filter(|_| !checking());
     // chiacraft (far-g4a): the points first, then each feature's heights at all of them in one
     // call (`Feature::heights_at`); the same words in the same order as one call a point.
     let mut points: Vec<(i32, i32)> = Vec::new();
@@ -353,6 +359,9 @@ pub fn tile_custom(
     let zs: Vec<i32> = points.iter().map(|p| p.1 * 16).collect();
     let mut out = vec![0; custom.len() * words];
     for (k, &i) in custom.iter().enumerate() {
+        if skip == Some(i) {
+            continue;
+        }
         let part = &mut out[k * words..k * words + asked];
         t.features[i].heights_at(&f, &xs, &zs, part);
         check_batch(&t.features[i], &f, &xs, &zs, part);

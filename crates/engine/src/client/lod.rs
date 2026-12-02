@@ -2808,7 +2808,8 @@ impl Lod {
                 compute,
                 terrain.description.len(),
                 terrain.custom.len(),
-                terrain.land.is_some(),
+                // chiacraft (gpu-land tiles): far tiles take the land's CPU heights (`describe_tiles`).
+                false,
                 || terrain.far_description(c, dim, textures),
             );
         }
