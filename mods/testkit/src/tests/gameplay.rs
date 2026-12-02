@@ -2062,6 +2062,13 @@ pub async fn burning(t: T) -> R {
     let f = t.feet();
     let pool = add(f, [6, -1, 0]);
     t.fill(pool, add(pool, [1, 0, 1]), "lava").await?;
+    // Room to burn: on CI's half-second frames the dip and the way out cost more than the vitals'
+    // ~10.8 health, and the player died in the lava before the fire after it could be seen
+    // (12-02, death.lava; 2 of 6 runs).
+    t.op("attr_mod me core:max_health testkit:lava_room core:add 40 0")
+        .await?;
+    t.op("heal").await?;
+    t.frames(2).await?;
     // Hurt by it, from the health before: the survival vitals set max health from the stomach
     // (about 10.8, `max_health`), so "16 of 20" held at once and the player left the lava
     // before it set them alight (CI, every run since the vitals).
@@ -2075,8 +2082,11 @@ pub async fn burning(t: T) -> R {
     t.until("back on dry ground", Duration::from_secs(5), |t| t.feet() == f)
         .await?;
     let out = t.state().health;
-    t.until("fire still deals damage after the lava", Duration::from_secs(4), |t| t.state().health < out)
-        .await
+    let burned = t
+        .until("fire still deals damage after the lava", Duration::from_secs(4), |t| t.state().health < out)
+        .await;
+    t.op("attr_rm me core:max_health testkit:lava_room").await?;
+    burned
 }
 
 static ON_FIRE: Component<u8> = Component::named("core:burning");
