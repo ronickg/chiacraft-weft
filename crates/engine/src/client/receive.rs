@@ -77,17 +77,22 @@ impl Client {
             }
             ToClient::Cube { dim, frame, pos, cube, edit } if dim == self.world.dim => {
                 if frame == 0 {
+                    super::world::note_received(10, pos);
                     fwd.push(terrain::In::Cube { pos, cube, edit });
                 } else if let Some(space) = self.space_mut(frame) {
                     space.apply_update(terrain::Out::Cube { pos, cube, around: Default::default() });
                 }
             }
             ToClient::Unload { dim, pos } if dim == self.world.dim => {
+                super::world::note_received(12, pos);
                 self.wires.cube_gone(0, pos);
                 fwd.push(terrain::In::Unload(pos));
             }
             ToClient::Blocks { dim, frame, changes, extras } if dim == self.world.dim => {
                 if frame == 0 {
+                    for &(p, _) in &changes {
+                        super::world::note_received(11, p);
+                    }
                     fwd.push(terrain::In::Blocks(changes, extras));
                 } else if let Some(space) = self.space_mut(frame) {
                     space.apply_update(terrain::Out::Blocks(changes, extras));
@@ -557,6 +562,10 @@ impl Client {
     /// is taken whole.
     fn take_terrain(&mut self) {
         let start = Instant::now();
+        // chiacraft (terrain thread T0, `core:load_times`): its time, cubes and cuts a second.
+        let counting = super::cube_times::on();
+        let mut cubes = 0u64;
+        let mut cut = 0u64;
         while start.elapsed() < self.budget {
             let batch = match self.terrain_left.take() {
                 Some(b) => b,
@@ -573,10 +582,14 @@ impl Client {
             self.world.begin_batch(whole);
             let mut items = batch.out.into_iter();
             while let Some(o) = items.next() {
+                if counting && matches!(o, terrain::Out::Cube { .. }) {
+                    cubes += 1;
+                }
                 self.world.apply_update(o);
                 if !whole && start.elapsed() >= self.budget {
                     let out: Vec<terrain::Out> = items.collect();
                     if !out.is_empty() {
+                        cut += 1;
                         self.terrain_left = Some(terrain::Batch { resets, whole, out, landings: std::mem::take(&mut landings) });
                     }
                     break;
@@ -588,6 +601,17 @@ impl Client {
                 if let Some(landing) = self.landings.get_mut(&frame) {
                     landing.ready = true;
                 }
+            }
+        }
+        if counting {
+            use super::cube_times as ct;
+            use std::sync::atomic::Ordering::Relaxed;
+            ct::TAKE_NS.fetch_add(start.elapsed().as_nanos() as u64, Relaxed);
+            ct::TAKE_CUBES.fetch_add(cubes, Relaxed);
+            ct::TAKE_CUT.fetch_add(cut, Relaxed);
+            ct::TAKE_FRAMES.fetch_add(1, Relaxed);
+            if self.terrain_left.is_some() || !self.terrain.rx.is_empty() {
+                ct::TAKE_LEFT.fetch_add(1, Relaxed);
             }
         }
     }

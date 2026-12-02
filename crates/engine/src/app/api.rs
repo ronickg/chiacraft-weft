@@ -216,14 +216,61 @@ impl Running {
                 .terrain
                 .pending
                 .load(std::sync::atomic::Ordering::Relaxed);
-            g.client.joined && g.client.world.len() > 50 && g.client.pending_meshes() == 0 && terrain == 0
+            // chiacraft (ci-snow-load): the cubes never drawn, not every mesh: snow building up
+            // beside a fresh world's player meshes drawn cubes again for minutes, and on CI's
+            // software Vulkan they never all finished (testkit's `world loaded` timeouts, 12-01).
+            g.client.joined && g.client.world.len() > 50 && g.client.first_meshes_pending() == 0 && terrain == 0
         });
+        // Idle stays strict: every mesh made, after an edit too (tests shoot what they placed).
         let idle = loaded
             && self
                 .game
                 .as_ref()
-                .is_some_and(|g| g.server.as_ref().is_none_or(|s| s.idle()));
+                .is_some_and(|g| g.client.pending_meshes() == 0 && g.server.as_ref().is_none_or(|s| s.idle()));
         (loaded, idle)
+    }
+
+    /// chiacraft: a joined world that is still not loaded (`load_state`, what scripts' `loaded`
+    /// waits on) after 20 s says why every 10 s: CI's testkit timed out on `world loaded` with
+    /// the world in view (11-30).
+    pub(super) fn log_slow_load(&self) {
+        use std::sync::Mutex;
+        static SINCE: Mutex<Option<(Instant, Instant)>> = Mutex::new(None);
+        let Some(g) = self.game.as_ref().filter(|g| g.client.joined) else {
+            *SINCE.lock().unwrap() = None;
+            crate::client::world::take_bumps();
+            return;
+        };
+        if self.load_state().0 {
+            *SINCE.lock().unwrap() = None;
+            crate::client::world::take_bumps();
+            return;
+        }
+        let now = Instant::now();
+        let mut since = SINCE.lock().unwrap();
+        let (start, last) = since.get_or_insert((now, now));
+        if now - *start < Duration::from_secs(20) || now - *last < Duration::from_secs(10) {
+            return;
+        }
+        *last = now;
+        let (waiting, meshing, some) = g.client.world.mesh_backlog();
+        // chiacraft (ci-load): what marked cubes for a new mesh since the last line, with the last cube of each.
+        let (counts, lasts) = crate::client::world::take_bumps();
+        let marks: Vec<String> = (0..counts.len())
+            .filter(|&k| counts[k] > 0)
+            .map(|k| format!("{} {} (last {:?})", crate::client::world::BUMP_CAUSES[k], counts[k], lasts[k]))
+            .collect();
+        log::warn!(
+            "slow load: not loaded {:.0} s after joining: {} cubes (needs > 50), {waiting} waiting to mesh {some:?}, {meshing} meshing, {} meshes not taken in, terrain thread {} left; since the last line, cubes marked to mesh again and what the server sent (a block at its block position): {}",
+            (now - *start).as_secs_f32(),
+            g.client.world.len(),
+            g.client.meshes_waiting(),
+            g.client
+                .terrain
+                .pending
+                .load(std::sync::atomic::Ordering::Relaxed),
+            if marks.is_empty() { "nothing".to_string() } else { marks.join(", ") },
+        );
     }
 
     fn hold(&mut self, k: Key, secs: f32) {

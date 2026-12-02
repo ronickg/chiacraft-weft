@@ -640,6 +640,9 @@ impl Variant {
 pub fn varied(r: &Recipe, v: Variant) -> Recipe {
     match v {
         Variant::Standing => *r,
+        // (A giant's recipe, its own `reach`, keeps its size, as in `tiered`: andiroba's grown big
+        // left a leaf on its crown's corner past `LEAF_REACH` of every log.)
+        Variant::Big if r.reach > 0 => *r,
         // (A trunk already 2 x 2 only grows taller: wider, an araucaria's passed a stone axe.)
         Variant::Big if r.width >= 1.5 => Recipe { height: r.height * 1.1, ..*r },
         Variant::Big => Recipe { height: r.height * 1.15, width: r.width * 1.1, ..*r },
