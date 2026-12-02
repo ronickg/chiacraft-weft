@@ -1099,10 +1099,10 @@ fn pop_warming() -> Option<Warming> {
     heap.pop()
 }
 
-/// chiacraft (U2): `core:unpack_warm` (1, as before), read once.
+/// chiacraft (U2): `core:unpack_warm` (2 since U4; 1 as before), read once.
 fn unpack_warm() -> u32 {
     static N: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
-    *N.get_or_init(|| crate::config::by_name("core:unpack_warm").map_or(1, |id| crate::config::get(id) as u32))
+    *N.get_or_init(|| crate::config::by_name("core:unpack_warm").map_or(2, |id| crate::config::get(id) as u32))
 }
 
 /// The warm pool's threads (`core:unpack_warm` 2): as many as the unpacking pool's.
