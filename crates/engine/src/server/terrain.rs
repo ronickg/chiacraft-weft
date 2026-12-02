@@ -212,7 +212,23 @@ pub struct GpuLand {
 impl GpuLand {
     /// The words its WGSL reads for the points (`x0..=x1`, `z0..=z1`, blocks) of one job.
     pub fn tables(&self, f: &Fields, [x0, z0, x1, z1]: [i32; 4]) -> Vec<i32> {
-        let mut out = vec![0i32; 1024];
+        self.ask(f, [x0, z0, x1, z1], &[], &[])
+    }
+
+    /// chiacraft (gpu-land tiles): the words for groups of points (`points` x, z pairs, blocks;
+    /// group `g` up to pair `ends[g]`): a word per group holding where its table starts (from
+    /// the first word), then the tables (`abi::GpuTablesArgs`).
+    pub fn tables_groups(&self, f: &Fields, points: &[i32], ends: &[u32]) -> Vec<i32> {
+        self.ask(f, [0; 4], points, ends)
+    }
+
+    fn ask(&self, f: &Fields, [x0, z0, x1, z1]: [i32; 4], points: &[i32], ends: &[u32]) -> Vec<i32> {
+        // A tile's tables run to tens of thousands of words: room for the largest of its kind
+        // asked so far, so the mod's work is rarely done twice.
+        use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
+        static ROOM: [AtomicUsize; 2] = [AtomicUsize::new(1024), AtomicUsize::new(1024)];
+        let room = &ROOM[usize::from(!ends.is_empty())];
+        let mut out = vec![0i32; room.load(Relaxed)];
         loop {
             let mut args = abi::GpuTablesArgs {
                 seed: f.seed,
@@ -224,6 +240,9 @@ impl GpuLand {
                 cap: out.len() as u32,
                 len: 0,
                 out: out.as_mut_ptr(),
+                groups: ends.len() as u32,
+                points: if ends.is_empty() { std::ptr::null() } else { points.as_ptr() },
+                ends: if ends.is_empty() { std::ptr::null() } else { ends.as_ptr() },
             };
             crate::host::invoke(self.tables.0, self.tables.1, &mut args);
             let n = args.len as usize;
@@ -231,6 +250,7 @@ impl GpuLand {
                 out.truncate(n);
                 return out;
             }
+            room.fetch_max(n.next_power_of_two(), Relaxed);
             out = vec![0; n];
         }
     }
