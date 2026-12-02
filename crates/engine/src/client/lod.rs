@@ -613,6 +613,11 @@ impl LodJob {
     pub(super) fn custom_count(&self) -> usize {
         self.terrain.custom.len()
     }
+
+    /// chiacraft (gpu-land tiles): whether its terrain's landform is made on the GPU.
+    pub(super) fn has_land(&self) -> bool {
+        self.terrain.land.is_some()
+    }
 }
 
 struct TileTerrain {
@@ -621,6 +626,9 @@ struct TileTerrain {
     description: Vec<i32>,
     /// chiacraft: the features made on the CPU (`terrain_gpu::describe`).
     custom: Vec<usize>,
+    /// chiacraft (gpu-land tiles): the landform made on the GPU from each sample's tables
+    /// (`terrain_gpu::describe_tiles`, `core:gpu_land_tiles`).
+    land: Option<usize>,
     faces: Vec<[(u32, u32); 6]>,
     ctm: Arc<super::ctm::Ctm>,
     signature: u64,
@@ -641,7 +649,7 @@ impl TileTerrain {
     ) -> Option<(Self, Receiver<forest::Atlases>)> {
         // chiacraft (lod-ab): each part timed on the load channel; fly_load's first update took 9.5 s.
         let t0 = std::time::Instant::now();
-        let (description, custom) = super::terrain_gpu::describe(c, dim, seed)?;
+        let (description, custom, land) = super::terrain_gpu::describe_tiles(c, dim, seed)?;
         let t_describe = t0.elapsed();
         let looks = super::looks::current();
         let ctm = super::ctm::current();
@@ -696,7 +704,7 @@ impl TileTerrain {
             .max()
             .unwrap_or(1);
         let fill = merge::fills(c);
-        Some((Self { forest, cover, description, custom, faces, ctm, signature: hash.finish(), stone, detail_margin, fill }, atlases))
+        Some((Self { forest, cover, description, custom, land, faces, ctm, signature: hash.finish(), stone, detail_margin, fill }, atlases))
     }
 
     fn far_description(&self, c: &Content, dim: u32, textures: &super::textures::GameTextures) -> Vec<i32> {
@@ -2793,11 +2801,16 @@ impl Lod {
             }
         }
         if let (Some(compute), Some(terrain)) = (far_compute, &self.terrain) {
-            render
-                .far_lod
-                .prepare(gpu, early, frame.slot, compute, terrain.description.len(), terrain.custom.len(), || {
-                    terrain.far_description(c, dim, textures)
-                });
+            render.far_lod.prepare(
+                gpu,
+                early,
+                frame.slot,
+                compute,
+                terrain.description.len(),
+                terrain.custom.len(),
+                terrain.land.is_some(),
+                || terrain.far_description(c, dim, textures),
+            );
         }
         render.release_empty_pages(gpu);
     }
@@ -3674,7 +3687,8 @@ impl Lod {
                     .cloned()
                     .collect();
                 let tile_custom = |far| {
-                    let custom = super::terrain_gpu::tile_custom(content(), dim, seed, key.origin(), key.level, far, &terrain.custom);
+                    let custom =
+                        super::terrain_gpu::tile_custom(content(), dim, seed, key.origin(), key.level, far, &terrain.custom, terrain.land);
                     timing::stamp(key, timing::Stage::Custom);
                     custom
                 };

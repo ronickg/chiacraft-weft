@@ -283,6 +283,9 @@ pub async fn held_water_mesh(t: T) -> R {
         .await?;
     t.op(&format!("fillpart {} {} {SLAB}", at(add(f, [2, -3, -10])), at(add(f, [4, -3, -4]))))
         .await?;
+    // Every mesh made: on CI (software Vulkan) a second was no longer enough, and the shot showed
+    // the pit as grass (12-01).
+    t.idle().await?;
     t.secs(1.0).await?;
     t.c().set_look(0.0, -45.0);
     t.frames(30).await?;
