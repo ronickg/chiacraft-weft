@@ -45,7 +45,7 @@
 //! allow_death         # a death from here on is part of the test (see below); `allow_death off`
 //! glide yaw pitch 3   # turn smoothly in place over 3 s
 //! expect <condition>  # checks it now; a miss fails the run (with its line) and the script goes on
-//! until <condition> [within 30]  # waits for it, seconds; not in time stops the run
+//! until <condition> [within 30]  # waits for it, seconds (warmed: 600 without it); not in time stops the run
 //! op trace 0 4 0 9 6 9 40   # a testkit server operation (`/tk`), its answer into the log
 //! respawn             # back from the death screen (the server ignores it while alive)
 //! aim 8               # face the nearest living creature within 8 blocks (its middle), if any
@@ -567,6 +567,17 @@ impl Cond {
         })
     }
 
+    /// How long `until` waits without `within`: `warmed` 600 s, the others 30. A pack's shaders not
+    /// yet in the pipeline cache compile cold for minutes (a launch with `core:hdr_world=false`, whose
+    /// variants the cache lacked, took 38 s on the 5090's quiet batch and failed a 30 s wait by one
+    /// second, hv1202 12-02; the whole pack cold took 7 minutes, 11-29).
+    fn default_within(&self) -> f32 {
+        match self {
+            Cond::Warmed => 600.0,
+            _ => 30.0,
+        }
+    }
+
     /// How long it must hold in a row for `until`: `warmed` 2 s, so a frame between one compile
     /// ending and the next starting (the calm variants after the pack's swap) is not taken for done.
     fn settle(&self) -> Duration {
@@ -1080,6 +1091,7 @@ async fn run_lines(t: T, src: String) -> R {
             "until" => {
                 let (text, secs) = split_within(rest);
                 let cond = Cond::parse(text)?;
+                let secs = if text == rest { cond.default_within() } else { secs };
                 let waited = crate::runner::script_clock();
                 let deadline = waited + Duration::from_secs_f32(secs);
                 let mut since: Option<Duration> = None;
@@ -1580,6 +1592,8 @@ mod tests {
         assert!(Cond::parse("health about 8").is_err());
         assert_eq!(split_within("players 2 within 90"), ("players 2", 90.0));
         assert_eq!(split_within("on_ground"), ("on_ground", 30.0));
+        assert_eq!(Cond::Warmed.default_within(), 600.0);
+        assert_eq!(Cond::parse("on_ground").map(|c| c.default_within()), Ok(30.0));
     }
 
     #[test]
