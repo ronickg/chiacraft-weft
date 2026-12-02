@@ -183,3 +183,20 @@ Sheets:
 - **(d) Far veil:** see "Far trees pale". First check that `look_fog_amt`/`look_air_haze` take
   (launch `--config`), then find which `one_fog` term gives about 0.5 opacity at 100 blocks by day.
 - **(e)** Look into the FOV change with TAA that leaves the land undrawn (`ft_zoom_sheet.png`).
+
+## See-through cubes with `core:cube_fade_band 0` (Manager's CI question, 12-02)
+
+CI's software Vulkan drew water, ice and slime only through the fading pipelines and lost them at band
+0. **On the Mac (M3 Max, the same CI dmg) they draw at band 0**, pack off and pack on.
+
+Scene: a stone slab in open air at y 238–240 (seed 42, Ronald's config copy), with a 3x3 water pool,
+two ice blocks, a slime block, and two empty pits that each get a fresh water source shot 2 s later
+(ticks frozen, so the source stays one block). Two launches, band 32 and band 0, pinned with
+`--config`; the run log confirms "the launch holds core:cube_fade_band = 0". The pack is turned on
+live mid-run.
+
+Sheet: `fw4_sheet.png` (`fw4_band{32,0}/{off,on}_{static,water2s}.png`). The four band-0 shots look
+the same as band 32. Script: `tester-tools/mac1202/scripts/fade_water4.txt`.
+
+Script trap: fills sent before the `/tp` (from spawn) failed silently because the chunks weren't
+loaded yet, which cost three tries (fw, fw2, fw3). Build a scene after `tp` + `loaded`.
