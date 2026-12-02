@@ -105,7 +105,9 @@ Fixed after r2:
 - **Stars**: 129 of 255 against vanilla's 64 at midnight; now vanilla's.
 
 All of these apply only with the look on (`api::mc_look`, bit 8); the default and Bliss looks keep their
-clouds and stars (`chain_def.sh`).
+clouds and stars. Checked (`chain_def.sh`, `sheet_def.py`, `sheets_def/`): the default look (chiacraft pack) on
+the branch against dev a21001d under it, all 15 poses dE00 0.14-0.40 (rain 0.89: where the streaks fall), the
+same clouds at the same height and the same stars; the only places that differ are birds and rain.
 
 ## Gaps left
 
@@ -125,8 +127,7 @@ clouds and stars (`chain_def.sh`).
 
 ## Merging
 
-- settings-menu-cleanup (73b7913ca) groups the Graphics tab: the look's row goes under a "Look" heading at the
-  top (`group_heading(ui, "look"); row_ui(ui, &LOOK_ROWS, 0, step_look);` before `group_heading(ui,
-  "distance")`); its text `video.base.group.look` is in this branch. Whichever merges second adds the line.
+- settings-menu-cleanup is merged in (dev 4cda2f3): the look's row stands under a "Look" heading at the top of
+  the grouped Graphics tab.
 - The Shaders and RTX switches (settings-three-switches) should go off with the look as the pack and ray
   tracing do here (`mc_look.rs` `turn_off`).
