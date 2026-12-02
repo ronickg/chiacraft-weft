@@ -39,3 +39,19 @@ From the Mac look test (`notes/crew/mac-look-test-1202.md`): close crowns and gr
   is hazier). The morning veil's lilac-grey is the warm sun's Rayleigh light; with the sun 0.4 toward grey it turns
   bluer, toward Bliss's.
 - Nothing changed in the air: lighter far haze is `base:look_air_haze` (0.5 halves it), a look choice for Ronald.
+
+## Proof (round 4, 1d92cfb3d on the 5090; sheets `proof_*.jpg` / `.txt` in the folder above)
+
+| shot | before (Bliss's whole sun) | after (0.4) | Bliss / HDR off |
+|---|---|---|---|
+| view A (15:00, the lime) | 128 132 82 | 120 133 96, green crowns, dark sides | HDR off 86 100 65 |
+| F1 demo 08:00, whole frame | 146 149 151 | 137 150 169 | Bliss 141 149 163 |
+| F1 near land | 90 95 77 | 80 96 98 | Bliss 71 83 89 |
+| F2 demo noon | 114 140 173 | 107 140 181 | Bliss 112 141 175 |
+| canopy demo noon | 88 92 89 | 83 92 97 | Bliss 82 98 99 |
+| Bliss spot 08:00 (seed 1) | 113 141 168 | 105 142 177 | HDR off 111 133 141 |
+
+Left: the sun's glow in the morning haze is now white-blue where Bliss's is cream (the air takes the same sun);
+noon and snow a little bluer than Bliss (within 8 of 255). The exposure is Bliss's (it matches Bliss's luma on its
+scenes within 1-6), so our own world stays brighter than HDR off (view A luma 127 vs 95). View A/B with HDR off at
+launch did not run: `until warmed` never passes with the HDR world off (the Mac test's own HDR-off shots stand in).
