@@ -252,6 +252,14 @@ jobs:
             unset WEFT_KEYSTORE_PASSWORD
             echo "No ANDROID_KEYSTORE / ANDROID_KEYSTORE_PASSWORD secrets: the APK is debug-signed." >> "$GITHUB_STEP_SUMMARY"
           fi
+          # From our first port (tools/release/android.sh): aws-lc-sys (the wallet's TLS) with its own
+          # C builder, as CMake finds no make program there; C libraries built with CMake (zlib-ng)
+          # get the NDK's toolchain for 64-bit ARM (its file alone builds 32-bit ARM). build.py
+          # uses ANDROID_NDK_LATEST_HOME.
+          export AWS_LC_SYS_CMAKE_BUILDER=0
+          tc="$RUNNER_TEMP/android.toolchain.cmake"
+          printf 'set(ANDROID_ABI arm64-v8a)\nset(ANDROID_PLATFORM android-26)\ninclude(%s/build/cmake/android.toolchain.cmake)\n' "$ANDROID_NDK_LATEST_HOME" > "$tc"
+          export CMAKE_TOOLCHAIN_FILE_aarch64_linux_android="$tc"
           apk="dist/chiacraft-$LABEL-android-arm64.apk"
           python3 .github/android/build.py "$apk"
           rm -f "$RUNNER_TEMP/release.keystore"
