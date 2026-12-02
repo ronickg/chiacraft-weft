@@ -1055,9 +1055,10 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
         // spawn_custom`); off: in turn behind them, as before. Read once.
         number("core:custom_first", ck::BOOL, 0.0, 0.0, 1.0, 0.0),
         // chiacraft (terrain thread T1, 12-01, no page): the client terrain thread lights cubes
-        // with the light pool instead of waiting on it (`client::terrain::helped`); off: as
-        // before. The same results in the same order. Read once.
-        number("core:terrain_helps", ck::BOOL, 0.0, 0.0, 1.0, 0.0),
+        // with the light pool instead of waiting on it (`client::terrain::helped`), on (nc40:
+        // 20x p95 ~190 ms better in both runs); off: as before. The same results in the same
+        // order. Read once.
+        number("core:terrain_helps", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
         // chiacraft (terrain thread T2, 12-01, no page): the ground bands of the next columns to
         // ask worked out ahead on the light pool, columns already known taken from the GPU's, the
         // cache or the cube jobs' heights (`client::terrain::find_bands_ahead`); off: worked out
