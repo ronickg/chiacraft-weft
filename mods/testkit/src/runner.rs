@@ -362,6 +362,11 @@ impl T {
     pub async fn world(&self, seed: u64) -> R {
         let name = format!("test-{}", self.name());
         self.c().world_create(&name, seed);
+        // chiacraft (ci-old-1202): the state read before this frame still says the world being
+        // left is joined; asked at once, a second world in one test (`food`'s second `flat`) ran
+        // its `/rule` on the new game before it joined, the server dropped it, and its reply
+        // never came (since replies go by id, ci-fix-1130).
+        self.frames(2).await?;
         self.until("joined", Duration::from_secs(60), |t| t.flag(cf::JOINED))
             .await?;
         // Mobs only where a test puts them, so pictures repeat.
@@ -526,7 +531,11 @@ impl T {
         // A scripted click holds its button at least 0.05 s: one still down from the last click
         // (a stack just picked up) sweeps the cells the cursor moves over, and the first right
         // click into a grid went back to where the stack came from.
+        // chiacraft (ci-old-1202): and through the next frame (`Running::hold`): on CI's slow
+        // frames the last right click was still down after 0.08 s, the move dragged it over the
+        // next cell, and the click there put a second ruby in (`packages`: 1, 2, 2, 2, 2).
         self.secs(0.08).await?;
+        self.frames(3).await?;
         let Some(Rect { x, y, w, h }) = self.c().ui_rect(query) else {
             return Err(format!("no UI element {query} on {}", self.0.borrow().screen));
         };
