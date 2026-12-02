@@ -4694,7 +4694,12 @@ fn under_water_bliss(c: vec3<f32>, rel: vec3<f32>) -> vec3<f32> {
     let ambient = p.ambient * pow(dir.y * 0.3 + 0.7, 1.5) * low;
     let sun = p.sun * light_strength() * phase * low * abs(l.y);
     let surface = water_surface();
-    let dither = fract(52.9829189 * fract(dot(rel.xz * 3.1 + rel.y, vec2(0.06711056, 0.00583715))));
+    // The steps' offset by the pixel and the frame (as the air's march, `one_fog`), which TAA averages.
+    // It was the noise's formula on the seen point's own place (rel.xz x 3.1 + rel.y): a linear
+    // function of the place, so its fract laid straight stripes about 11 a block across every floor
+    // and the surface overhead, and the eight steps' light followed them: fans of streaks
+    // converging on their vanishing point (a player's 3070, underwater_streaks, 12-02).
+    let dither = fract(52.9829189 * fract(dot(jitter_px(scene.view_proj * vec4(rel, 1.0)), vec2(0.06711056, 0.00583715))));
     var vl = vec3(0.0);
     var through = vec3(1.0);
     for (var i = 0; i < rolled(8); i++) {
