@@ -24,7 +24,7 @@ pub async fn screens(t: T) -> R {
     t.c().menu_close();
     t.screen("core:title").await?;
     for (screen, texts) in [
-        (&screens::SETTINGS, &["text:View distance", "text:Language", "text:Controls", "text:Shader Packs", "text:Done"][..]),
+        (&screens::SETTINGS, &["text:Field of view", "text:Language", "text:Controls", "text:Shader Packs", "text:Done"][..]),
         (&screens::LANGUAGE, &["text:English", "text:Done"][..]),
         (&screens::CONTROLS, &["text:Reset All", "text:Done"][..]),
         (&screens::WORLDS, &["text:Create New World", "id:saves_folder"][..]),

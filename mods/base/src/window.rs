@@ -35,6 +35,38 @@ pub fn window_titled(ui: &mut Ui, s: S, title: &str, tabs: &[Tab], body: impl Fn
     framed(ui, s, Some(title), tabs, false, body);
 }
 
+/// A window among neighbours that keep their places: every tab in `tabs`' order, the one named
+/// `here` (its title) pressed where it stands. With `window_titled` the open one came first, so
+/// the tabs changed places at each switch (Ronald, 12-02: "switching menu items switches the
+/// order").
+pub fn window_tabbed(ui: &mut Ui, s: S, here: &str, tabs: &[Tab], body: impl FnOnce(&mut Ui)) {
+    ui.column(S::column().stretch().gap(-1.5), |ui| {
+        ui.row(S::row().gap(2.0).pad(0.0), |ui| {
+            ui.row(S::row().w(6.0), |_| {});
+            // A screen opened while its own tab isn't offered (Developer with its menu off) still
+            // shows its name, first.
+            if !tabs.iter().any(|t| t.0 == here) {
+                ui.panel("tab_pressed", S::row().pad_xy(TAB_PAD_X, TAB_PAD).h(TAB_H).center(), |ui| {
+                    ui.text_styled(S::default().no_wrap(), here, &[]);
+                });
+            }
+            for &(key, open) in tabs {
+                if key == here {
+                    ui.panel("tab_pressed", S::row().pad_xy(TAB_PAD_X, TAB_PAD).h(TAB_H).center(), |ui| {
+                        ui.text_styled(S::default().no_wrap(), key, &[]);
+                    });
+                } else {
+                    ui.button(key, S::default().class("tab").h(TAB_H).pad_xy(TAB_PAD_X, TAB_PAD), open);
+                }
+            }
+            ui.spacer();
+            ui.icon_button("base:gui/icon_close", 8.0, 8.0, S::default().tooltip("window.base.close_tip"), |c| c.client().menu_close());
+            ui.row(S::row().w(4.0), |_| {});
+        });
+        ui.panel("panel", s, body);
+    });
+}
+
 /// A window of the inventory's family (`FAMILY`): other mods' tabs after its own.
 pub fn family_window(ui: &mut Ui, s: S, title: Option<&str>, tabs: &[Tab], body: impl FnOnce(&mut Ui)) {
     framed(ui, s, title, tabs, true, body);

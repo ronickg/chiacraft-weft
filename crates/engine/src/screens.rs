@@ -1389,6 +1389,10 @@ impl Screen for ConfigScreen {
                         if std::mem::replace(linked, true) {
                             return;
                         }
+                        // Mods' own buttons first (base's Graphics, the most used), then the
+                        // engine's screens (chiacraft settings-menu, 12-02: Graphics came last,
+                        // after a second "Video").
+                        menu_parts(ui, cx, "core:settings", "buttons");
                         for pair in settings_links(cx).chunks(2) {
                             // Centred in style 1's list, which is wider by a scrollbar's room
                             // that a short page doesn't use.
@@ -1401,11 +1405,21 @@ impl Screen for ConfigScreen {
                                 }
                             });
                         }
-                        menu_parts(ui, cx, "core:settings", "buttons");
                     };
+                    // A page's groups under their headings (`config::page_headings`), each before
+                    // the first row of its group, in the page's fixed order.
+                    let mut headings = match shown {
+                        Shown::Page(p) => crate::config::page_headings(p),
+                        _ => Vec::new(),
+                    }
+                    .into_iter()
+                    .peekable();
                     for (id, d) in listed {
                         if d.order >= LINKS_AT {
                             links(ui, &mut linked);
+                        }
+                        while let Some((_, key)) = headings.next_if(|h| h.0 <= d.order) {
+                            heading(ui, cx, &key);
                         }
                         config_row(ui, cx, id as u32, d, rules_locked);
                     }

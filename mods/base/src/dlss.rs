@@ -83,6 +83,10 @@ fn mode() -> i32 {
     MODE.get().clamp(0, 5)
 }
 
+fn word(k: &str) -> (String, i64) {
+    (k.to_string(), 0)
+}
+
 fn model_word(keys: &[(i32, &'static str)], id: i32) -> (String, i64) {
     match keys.iter().find(|k| k.0 == id) {
         Some((_, key)) => (format!("model_{key}"), 0),
@@ -227,8 +231,11 @@ fn model_row(ui: &mut Ui) {
     row(
         ui,
         "dlss_model",
-        || model_word(&MODEL_KEYS, MODEL[(mode() - 1).max(0) as usize].get()),
+        || if mode() == 0 { word("needs_dlss") } else { model_word(&MODEL_KEYS, MODEL[(mode() - 1).max(0) as usize].get()) },
         |dir| {
+            if mode() == 0 {
+                return;
+            }
             let c = &MODEL[(mode() - 1).max(0) as usize];
             let ids: Vec<i32> = MODEL_KEYS.iter().map(|k| k.0).collect();
             c.set(cycle(&ids, c.get(), dir, |id| bit(MODELS.get(), id)));
@@ -241,8 +248,12 @@ fn rr_row(ui: &mut Ui) {
     row_costed(
         ui,
         "dlss_rr",
-        || (if RR.get() { "on" } else { "off" }.into(), 0),
-        |_| RR.set(!RR.get()),
+        || if mode() == 0 { word("needs_dlss") } else { (if RR.get() { "on" } else { "off" }.into(), 0) },
+        |_| {
+            if mode() != 0 {
+                RR.set(!RR.get());
+            }
+        },
         true,
         Some(|| RR.get() as u8 as f64),
     );
@@ -252,8 +263,19 @@ fn rr_model_row(ui: &mut Ui) {
     row(
         ui,
         "dlss_rr_model",
-        || model_word(&RR_MODEL_KEYS, RR_MODEL.get()),
+        || {
+            if mode() == 0 {
+                word("needs_dlss")
+            } else if !RR.get() {
+                word("needs_rr")
+            } else {
+                model_word(&RR_MODEL_KEYS, RR_MODEL.get())
+            }
+        },
         |dir| {
+            if mode() == 0 || !RR.get() {
+                return;
+            }
             let ids: Vec<i32> = RR_MODEL_KEYS.iter().map(|k| k.0).collect();
             RR_MODEL.set(cycle(&ids, RR_MODEL.get(), dir, |id| bit(RR_MODELS.get(), id)));
         },
@@ -263,12 +285,15 @@ fn rr_model_row(ui: &mut Ui) {
 
 fn dlss5_rows(ui: &mut Ui) {
     row(ui, "dlss5", || (if DLSS5.get() { "on" } else { "off" }.into(), 0), |_| DLSS5.set(!DLSS5.get()), true);
-    if DLSS5.get() {
+    {
         row(
             ui,
             "dlss5_intensity",
-            || ("percent".into(), (DLSS5_INTENSITY.get() * 100.0).round() as i64),
+            || if DLSS5.get() { ("percent".into(), (DLSS5_INTENSITY.get() * 100.0).round() as i64) } else { word("needs_dlss5") },
             |dir| {
+                if !DLSS5.get() {
+                    return;
+                }
                 let at = INTENSITIES
                     .iter()
                     .position(|&v| (v - DLSS5_INTENSITY.get()).abs() < 0.01)
@@ -319,8 +344,8 @@ pub fn register(r: &mut Registry) {
     crate::developer::video(r.config(&AUTO).bool(false));
     r.client_frame(follow_auto);
     r.menu(&SCREEN).screen(|ui| {
-        let tabs = crate::video::tabs("video.base.dlss.title");
-        crate::window::window_titled(ui, S::column().pad(8.0).gap(3.0), "video.base.dlss.title", &tabs, |ui| {
+        let tabs = crate::video::tabs();
+        crate::window::window_tabbed(ui, S::column().pad(8.0).gap(3.0), "video.base.dlss.title", &tabs, |ui| {
             crate::video_costs::top_line(ui, &SCREEN, measured_rows, |_| None);
             ui.row(S::row().gap(3.0), |ui| {
                 ui.row(S::row().w(84.0), |_| {});
@@ -328,16 +353,17 @@ pub fn register(r: &mut Registry) {
                     t.set("video.base.dlss.name", &[Arg::Text(&NAME.get())]);
                 });
             });
+            // Every row stays in its place whatever the values (settings-menu, 12-02: rows
+            // came and went with the mode, and the ones under them jumped); one that doesn't apply
+            // now says what it waits for. Only what the GPU has decides which rows there are.
             mode_row(ui);
-            if mode() != 0 {
-                if MODELS.get() != 0 {
-                    model_row(ui);
-                }
-                if RR_OK.get() {
-                    rr_row(ui);
-                    if RR.get() && RR_MODELS.get() != 0 {
-                        rr_model_row(ui);
-                    }
+            if MODELS.get() != 0 {
+                model_row(ui);
+            }
+            if RR_OK.get() {
+                rr_row(ui);
+                if RR_MODELS.get() != 0 {
+                    rr_model_row(ui);
                 }
             }
             if DLSS5_OK.get() {
