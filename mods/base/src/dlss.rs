@@ -345,7 +345,7 @@ pub fn register(r: &mut Registry) {
     r.client_frame(follow_auto);
     r.menu(&SCREEN).screen(|ui| {
         let tabs = crate::video::tabs();
-        crate::window::window_tabbed(ui, S::column().pad(8.0).gap(3.0), "video.base.dlss.title", &tabs, |ui| {
+        crate::window::window_tabbed(ui, crate::video::tab_window(), "video.base.dlss.title", &tabs, |ui| {
             crate::video_costs::top_line(ui, &SCREEN, measured_rows, |_| None);
             ui.row(S::row().gap(3.0), |ui| {
                 ui.row(S::row().w(84.0), |_| {});

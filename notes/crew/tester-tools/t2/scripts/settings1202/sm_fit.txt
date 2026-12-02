@@ -1,0 +1,128 @@
+# settings1202: the text-fit check (run with -- --ui-audit) over the settings screens and the Graphics tabs,
+# ru and the pseudo-locale, GUI scale auto, 2, 4, 6. From fit_gen.py's method.
+loaded
+idle
+wait 2
+chat /developer_menu on
+wait 0.5
+cursor 0.02 0.02
+set_config core:language ru_ru
+wait 1.5
+set_config core:gui_scale 0
+wait 1
+# ru_ru at auto
+peek core:settings
+peek core:video
+peek core:controls
+peek core:sound
+peek core:chat_settings
+peek core:accessibility
+peek core:mod_settings
+peek base:video
+peek base:video_fantasy
+peek base:video_dlss
+peek base:video_developer
+set_config core:gui_scale 2
+wait 1
+# ru_ru at 2
+peek core:settings
+peek core:video
+peek core:controls
+peek core:sound
+peek core:chat_settings
+peek core:accessibility
+peek core:mod_settings
+peek base:video
+peek base:video_fantasy
+peek base:video_dlss
+peek base:video_developer
+set_config core:gui_scale 4
+wait 1
+# ru_ru at 4
+peek core:settings
+peek core:video
+peek core:controls
+peek core:sound
+peek core:chat_settings
+peek core:accessibility
+peek core:mod_settings
+peek base:video
+peek base:video_fantasy
+peek base:video_dlss
+peek base:video_developer
+set_config core:gui_scale 6
+wait 1
+# ru_ru at 6
+peek core:settings
+peek core:video
+peek core:controls
+peek core:sound
+peek core:chat_settings
+peek core:accessibility
+peek core:mod_settings
+peek base:video
+peek base:video_fantasy
+peek base:video_dlss
+peek base:video_developer
+set_config core:language en_xa
+wait 1.5
+set_config core:gui_scale 0
+wait 1
+# en_xa at auto
+peek core:settings
+peek core:video
+peek core:controls
+peek core:sound
+peek core:chat_settings
+peek core:accessibility
+peek core:mod_settings
+peek base:video
+peek base:video_fantasy
+peek base:video_dlss
+peek base:video_developer
+set_config core:gui_scale 2
+wait 1
+# en_xa at 2
+peek core:settings
+peek core:video
+peek core:controls
+peek core:sound
+peek core:chat_settings
+peek core:accessibility
+peek core:mod_settings
+peek base:video
+peek base:video_fantasy
+peek base:video_dlss
+peek base:video_developer
+set_config core:gui_scale 4
+wait 1
+# en_xa at 4
+peek core:settings
+peek core:video
+peek core:controls
+peek core:sound
+peek core:chat_settings
+peek core:accessibility
+peek core:mod_settings
+peek base:video
+peek base:video_fantasy
+peek base:video_dlss
+peek base:video_developer
+set_config core:gui_scale 6
+wait 1
+# en_xa at 6
+peek core:settings
+peek core:video
+peek core:controls
+peek core:sound
+peek core:chat_settings
+peek core:accessibility
+peek core:mod_settings
+peek base:video
+peek base:video_fantasy
+peek base:video_dlss
+peek base:video_developer
+set_config core:language en_us
+set_config core:gui_scale 2
+wait 1
+quit
