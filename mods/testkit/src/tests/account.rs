@@ -39,7 +39,11 @@ async fn click_seen(t: &T, query: &str) -> Result<bool, String> {
     for _ in 0..24 {
         let (Some(r), Some(v)) = (t.c().ui_rect(query), t.c().ui_rect("id:account_cards")) else { break };
         let mid = r.y + r.h / 2.0;
-        if mid > v.y && mid < v.y + v.h {
+        // Whole and clear of the fold, not just its middle: a field across the cards' lower edge
+        // took no focus from a click on its middle (CI 12-02: the restore field at 0.83-0.88 of
+        // the window, three clicks, 0 chars each time).
+        let margin = r.h / 2.0;
+        if r.y > v.y + margin && r.y + r.h < v.y + v.h - margin {
             break;
         }
         t.c().input_cursor(v.x + v.w / 2.0, v.y + v.h / 2.0);
