@@ -486,7 +486,7 @@ impl ClientWorld {
 
     /// `core:pit_log`.
     pub fn pit_log() -> bool {
-        crate::config::by_name("core:pit_log").is_some_and(|id| crate::config::get(id) != 0.0)
+        crate::config::try_by_name("core:pit_log").is_some_and(|id| crate::config::get(id) != 0.0)
     }
 
     pub(super) fn lod_range(&self) -> (i32, i32) {
@@ -1625,7 +1625,7 @@ struct Seen {
 /// sky-blue rectangles in lakes near the camera at 20x, walls of far ground round them (x36 pass
 /// colour; the audit: a shown top with ~20 cubes absent under it, 3 cubes from the camera).
 fn pit_open() -> bool {
-    crate::config::by_name("core:pit_open").is_some_and(|id| crate::config::get(id) != 0.0)
+    crate::config::try_by_name("core:pit_open").is_some_and(|id| crate::config::get(id) != 0.0)
 }
 
 /// chiacraft (pit, 12-01): `core:pit_floor` (on). Off, the scan stopped at a lake's surface cube as
@@ -1633,7 +1633,7 @@ fn pit_open() -> bool {
 /// not drawn yet: sky-blue pits in lakes near the camera at 20x (nc21 pit_log: water cube drawn,
 /// cube under it not, 101 columns at 7-8.6 s; dev too).
 fn pit_floor() -> bool {
-    crate::config::by_name("core:pit_floor").is_none_or(|id| crate::config::get(id) != 0.0)
+    crate::config::try_by_name("core:pit_floor").is_none_or(|id| crate::config::get(id) != 0.0)
 }
 
 fn shows_ground(range: (i32, i32), eye: i32, land_below: impl FnOnce() -> bool, cube: impl Fn(i32) -> Option<Seen>) -> bool {
@@ -1694,25 +1694,31 @@ mod tests {
     /// shown only once that one is drawn (the far tile stays until then: no sky pit).
     #[test]
     fn wet_ground_needs_the_cube_under_it() {
+        // The camera's own cube (4) here and drawn, air: missing, it is a gap and nothing shows
+        // (ci-rest2-1202: the test left it out and failed once it ran, behind "content not frozen").
         let wet = Seen { shown: true, air: false, sky: false, wet: true, open: false };
         let cube = |y: i32| match y {
+            4 => Some(seen(true, true, false)),
             3 => Some(wet),
             2 => Some(seen(false, false, false)),
             _ => None,
         };
         assert!(!shows_ground((0, 4), 4, || true, cube), "the floor under the water not drawn");
         let cube = |y: i32| match y {
+            4 => Some(seen(true, true, false)),
             3 => Some(wet),
             2 => Some(seen(true, false, false)),
             _ => None,
         };
         assert!(shows_ground((0, 4), 4, || true, cube), "the floor under the water drawn");
         let cube = |y: i32| match y {
+            4 => Some(seen(true, true, false)),
             3 => Some(wet),
             _ => None,
         };
         assert!(!shows_ground((0, 4), 4, || true, cube), "nothing under the water yet");
         let cube = |y: i32| match y {
+            4 => Some(seen(true, true, false)),
             3 => Some(wet),
             0..=2 => Some(seen(true, true, false)),
             _ => None,

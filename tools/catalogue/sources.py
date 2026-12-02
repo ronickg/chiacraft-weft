@@ -174,6 +174,35 @@ def wildcard(pat, i):
     return True
 
 
+def number(root, arg):
+    """A number argument: a literal, or a path to a field of a vitals constant's element
+    (`vitals::ruins::KINDS[0].find_em`), read from its source. None when neither."""
+    arg = arg.strip()
+    try:
+        return float(arg.removesuffix("f32").rstrip("_"))
+    except ValueError:
+        pass
+    m = re.fullmatch(r"vitals::(\w+)::(\w+)\[(\d+)\]\.(\w+)", arg)
+    if not m:
+        return None
+    module, const, index, field = m.group(1), m.group(2), int(m.group(3)), m.group(4)
+    try:
+        text = strip_comments(open(f"{root}/mods/base/vitals/src/{module}.rs").read())
+    except OSError:
+        return None
+    start = text.find(f"pub const {const}:")
+    if start < 0:
+        return None
+    body = text[start:]
+    body = body[body.index("= &[") + 4:]
+    body = body[:body.index("];")]
+    items = [i for i in split_top(body) if i.strip()]
+    if index >= len(items):
+        return None
+    fm = re.search(rf"\b{field}:\s*([-0-9.]+)", items[index])
+    return float(fm.group(1)) if fm else None
+
+
 def rules(root):
     """`content::RULES`: [{pats, tier, path, kind, get, note}], first match wins."""
     text = strip_comments(open(f"{root}/mods/base/progression/src/content.rs").read())
@@ -193,9 +222,9 @@ def rules(root):
             args = split_top(gm.group(2))
             if g["how"] == "World":
                 g["needs"] = consts.get(args[0], args[0])
-                g["em"] = float(args[1])
+                g["em"] = number(root, args[1])
             elif g["how"] == "Drop":
-                g["em"] = float(args[0])
+                g["em"] = number(root, args[0])
         out.append({
             "pats": strings(a[0]),
             "tier": int(a[1]),
