@@ -39,6 +39,24 @@ fn changed(a: &[u8], b: &[u8], w: u32, h: u32, [x0, y0, x1, y1]: [f32; 4], delta
     n / all.max(1.0)
 }
 
+/// The share of the box (fractions of the window) where `a` is darker than `b` by more than
+/// `delta` in luminance (0-255): cracks are near-black, the pieces a broken block throws are its
+/// own colour, so this sees cracks and not the pieces.
+fn darkened(a: &[u8], b: &[u8], w: u32, h: u32, [x0, y0, x1, y1]: [f32; 4], delta: f32) -> f32 {
+    let (ax, ay, bx, by) =
+        ((x0 * w as f32) as u32, (y0 * h as f32) as u32, ((x1 * w as f32) as u32).min(w), ((y1 * h as f32) as u32).min(h));
+    let luma = |p: &[u8], i: usize| 0.3 * p[i] as f32 + 0.59 * p[i + 1] as f32 + 0.11 * p[i + 2] as f32;
+    let (mut n, mut all) = (0.0f32, 0.0f32);
+    for y in ay..by {
+        for x in ax..bx {
+            let i = ((y * w + x) * 4) as usize;
+            n += (luma(b, i) - luma(a, i) > delta) as u8 as f32;
+            all += 1.0;
+        }
+    }
+    n / all.max(1.0)
+}
+
 /// F1 takes the hotbar, crosshair, hand and block outline off the picture, and F1 brings them back.
 pub async fn hide_hud(t: T) -> R {
     t.flat().await?;
@@ -386,8 +404,11 @@ pub async fn break_overlay(t: T) -> R {
     let p = t
         .block_on_screen(next, [0.0, 0.0, 0.5])
         .unwrap_or((0.5, 0.45));
-    let v = changed(&held, &clean, w, h, [p.0 - 0.05, p.1 - 0.05, p.0 + 0.05, p.1 + 0.05], 20);
-    t.probe("no cracks on the next block of an instant break", v, v < 0.03);
+    // Darker, not changed: both frames come right after a break, and its pieces fly over the next
+    // block in different places each time (12-02 CI: 0.039 changed with no cracks in either shot;
+    // 0.000 darker by 30, where the ladder's cracks darken 0.034 of its box).
+    let v = darkened(&held, &clean, w, h, [p.0 - 0.05, p.1 - 0.05, p.0 + 0.05, p.1 + 0.05], 30.0);
+    t.probe("no cracks on the next block of an instant break", v, v < 0.01);
     Ok(())
 }
 
@@ -431,6 +452,11 @@ pub async fn multiplayer(t: T) -> R {
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
     let mut child = std::process::Command::new(exe)
         .args(["--run-dir", &dir, "--script", &script, "--size", "640x360"])
+        // chiacraft (ci-waterframe-1202): a short view, so its spawn streams in well inside the
+        // host's 60 s world entry limit (`player_file::finish_joins`). Two games on CI's software
+        // Vulkan took 59 s to enter with 8376 cubes queued (12-02, passed) and over 60 s the next
+        // run ("world entry timed out", then no chat in 90 s).
+        .args(["--view", "4"])
         .args(crate::package_args())
         // The host runs the test-only mods (testmod), which a `--script` game leaves out: the
         // joining game needs the same code mods.

@@ -332,8 +332,20 @@ pub async fn liquid_slot(t: T) -> R {
     t.frames(3).await?;
     t.shot("poured").await?;
     click(0)?;
-    t.secs(0.4).await?;
-    t.check(t.slot(&at, 0).await?.1 == 0, "scooped out again");
+    // chiacraft (ci-waterframe-1202): read until the server has it. The cursor shows the full bucket
+    // as soon as the client takes the click, the tank only once the server has, and on CI (half
+    // second frames, the click held over two) 0.4 s read the tank still full while the cursor
+    // already held the full bucket (12-02: "scooped out again" failed, "a full bucket back" passed,
+    // so no second click poured it back).
+    let mut left = t.slot(&at, 0).await?.1;
+    for _ in 0..12 {
+        if left == 0 {
+            break;
+        }
+        t.secs(0.25).await?;
+        left = t.slot(&at, 0).await?.1;
+    }
+    t.check(left == 0, "scooped out again");
     t.check_eq(item_name(t.c().cursor_stack().item), "base:water_bucket", "a full bucket back");
     click(28)?;
     t.secs(0.4).await?;
