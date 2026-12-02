@@ -1231,13 +1231,12 @@ fn step_part(i: usize, dir: i32) {
 /// The Developer screen (`developer.rs`): the parts' rows, then the look's tuning knobs.
 pub static DEV_SCREEN: Menu = Menu::named("video_developer");
 
-/// The Video screens' tabs, but the one shown (`here`, its title key): Video, Fantasy, DLSS where
-/// the renderer has it, and Developer while `base:developer_menu` is on.
-/// The Graphics screens' window: at least the Graphics tab's size (GUI px, measured at 1920x1080
-/// scale 2), so the window stays where it is when a tab is switched (centred by its own size, a
-/// shorter tab moved the tab bar down by 8 to 150 px: settings1202's shots, 12-02).
+/// The Graphics screens' window: a little over the Graphics tab's size (GUI px, measured at
+/// 1920x1080 scale 2), so every tab draws the same frame and the window stays where it is when a
+/// tab is switched (centred by its own size, a shorter tab moved the tab bar down by 8 to 150 px,
+/// and 436x298 still left Fantasy and DLSS 3x5 px smaller: settings1202's shots, 12-02).
 pub(crate) fn tab_window() -> S {
-    S::column().pad(8.0).gap(3.0).min_w(436.0).min_h(298.0)
+    S::column().pad(8.0).gap(3.0).min_w(442.0).min_h(306.0)
 }
 
 /// The Graphics screens' tabs, always in this order (`window::window_tabbed` presses the open one
