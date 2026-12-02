@@ -49,7 +49,10 @@ async fn click_seen(t: &T, query: &str) -> Result<bool, String> {
         t.c().input_cursor(v.x + v.w / 2.0, v.y + v.h / 2.0);
         t.frames(1).await?;
         t.c()
-            .input_scroll(if mid >= v.y + v.h { -5.0 } else { 5.0 });
+            // Against the view's middle: a field across the lower fold has its middle inside, and
+            // judged against the bottom it was scrolled further down. Negative brings lower
+            // content up (`scroll_to_account`'s -40 reaches the cards below).
+            .input_scroll(if mid > v.y + v.h / 2.0 { -5.0 } else { 5.0 });
         t.frames(2).await?;
         scrolled = true;
     }
