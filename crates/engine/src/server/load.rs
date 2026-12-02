@@ -97,6 +97,8 @@ impl Server {
                     content().dims[dim as usize].name,
                     crate::features::feature_calls_line(content(), dim, 12)
                 );
+                // chiacraft (finish pool F0b): the snapshot cubes their reads outside the cube go through.
+                log::debug!(target: "load", "snapshot cubes so far: {}", crate::generation::snapshot_cubes_line());
             }
         }
         if !crate::log::on(crate::log::Channel::Load, log::Level::Trace) || self.backlog.is_empty() {
