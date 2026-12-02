@@ -545,8 +545,17 @@ pub async fn skiff_blocks(t: T) -> R {
     // Down at the deck ahead: the block goes on top of it.
     t.c().set_look(0.0, -60.0);
     t.secs(0.2).await?;
-    t.press("core:use");
-    t.secs(0.5).await?;
+    // chiacraft (ci-flaky-1202): the server places from where this client last said the player was,
+    // a slow CI frame behind a deck flying 6 blocks a second: the click went off the deck in 4 of
+    // 5 CI runs (12-02). Clicked again, as `look` below is asked again, until it lands (4 s).
+    let end = crate::runner::script_clock() + Duration::from_secs(4);
+    loop {
+        t.press("core:use");
+        t.secs(0.5).await?;
+        if t.op(&sb([0, 1, -1])).await? == "base:stone" || crate::runner::script_clock() >= end {
+            break;
+        }
+    }
     t.check_eq(t.op(&sb([0, 1, -1])).await?, "base:stone".to_string(), "a stone placed on the flying deck");
     // The server's pick (what mods' `look_at` gets) sees the structure's blocks too.
     // The server picks from where this client last said the player was, a frame behind a deck
