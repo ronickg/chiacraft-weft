@@ -3389,6 +3389,19 @@ fn freeze_features(
                     id.unwrap_or(u32::MAX)
                 }),
         });
+        // chiacraft (terrain-wins): thinning by height (`comp::feature::THIN_GRADE`).
+        let grade_steps: Vec<abi::ExprStep> = e.or(f::THIN_GRADE, Vec::new());
+        let grade = crate::server::terrain::Mask::from_steps(&grade_steps).map(|mask| crate::features::Grade {
+            mask,
+            per_block: crate::server::terrain::per_block_q20(e.or(f::THIN_GRADE_PER_BLOCK, 0.0f32) as f64),
+            from: e.or(f::THIN_GRADE_FROM, 0i32),
+        });
+        if !grade_steps.is_empty() && grade.is_none() {
+            errors.push(format!("{what}: malformed height thinning mask (it may use only temperature, humidity and continent)"));
+        }
+        if grade.is_some() && !matches!(spread, Spread::Grid { .. }) {
+            errors.push(format!("{what}: only starts on a grid (`spacing`) are thinned"));
+        }
         if !thin_steps.is_empty() && thin.is_none() {
             errors.push(format!("{what}: malformed thinning mask (it may use only temperature, humidity and continent)"));
         }
@@ -3397,6 +3410,7 @@ fn freeze_features(
         }
         let mut def = FeatureDef {
             thin,
+            grade,
             impostor: e.has(f::IMPOSTOR),
             surface_cover: e
                 .has(f::SURFACE_PROJECTION)

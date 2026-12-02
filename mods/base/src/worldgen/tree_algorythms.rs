@@ -365,6 +365,18 @@ pub(super) fn tree_of(s: &mut Plan, log: u32) {
         }
         return;
     }
+    // Near the treeline the last trees are stunted (terrain-wins step 2): young ones' size.
+    if base_api::land::treeline_share(&base_api::land::fields(s.seed()), x, z, y - 1) >= weft_sdk::noise::fixed::q12(base_api::land::STUNTED_FROM) {
+        base_api::trees::young_tree_blocks(log, x, y, z, h >> 8, |x, y, z, state, force| {
+            let state = made_leaves(state);
+            if force {
+                s.set([x, y, z], state);
+            } else {
+                s.put([x, y, z], state);
+            }
+        });
+        return;
+    }
     // Its layer of the stand (`vitals::canopy`): under the canopy, in it, or over it.
     let roll = (hash(h, 0x71E2, 0, 0) >> 40) as f32 / (1u64 << 24) as f32;
     let tier = vitals::canopy::tier(name_of(abi::entry_kind::BIOME, s.biome()), roll);

@@ -48,6 +48,8 @@ pub struct FeatureDef {
     /// chiacraft: starts on a grid thinned by where they stand (`comp::feature::THIN`), before
     /// the shape is worked out; distant terrain thins its far trees alike.
     pub thin: Option<Thin>,
+    /// chiacraft (terrain-wins): starts thinned by their height as well (`comp::feature::THIN_GRADE`).
+    pub grade: Option<Grade>,
 }
 
 /// chiacraft: where `mask` is over 0, one start in `keep` stays (0: none), in biomes with
@@ -75,6 +77,33 @@ impl Thin {
     pub fn applies_in(&self, c: &Content, biome: u32) -> bool {
         self.biomes
             .is_none_or(|b| c.components.has(crate::components::BIOME, biome, b))
+    }
+}
+
+/// chiacraft (terrain-wins): the share of starts taken away at a column is `mask` plus `per_block`
+/// (Q20 share a block) times the ground's height above `from`, 0 to 1 (Q12), drawn from the start's
+/// random bits (24 up, apart from `Thin`'s `keep` and the plans' picks from 40 up).
+#[derive(Clone)]
+pub struct Grade {
+    pub mask: crate::server::terrain::Mask,
+    pub per_block: i32,
+    pub from: i32,
+}
+
+impl Grade {
+    /// The share (Q12, 0 to 4096) taken away at (`x`, `z`) (blocks) on ground `height` high.
+    pub fn share(&self, f: &weft_noise::fixed::Fields, x: i32, z: i32, height: i32) -> i32 {
+        let up = (height - self.from).clamp(-32767, 32767);
+        self.mask
+            .value(f, x * 16, z * 16)
+            .saturating_add(self.per_block.wrapping_mul(up) >> 8)
+            .clamp(0, 4096)
+    }
+
+    /// Whether it takes away the start at (`x`, `z`) on ground `height` high with random bits
+    /// `random`.
+    pub fn removes(&self, f: &weft_noise::fixed::Fields, x: i32, z: i32, height: i32, random: u64) -> bool {
+        (((random >> 24) & 4095) as i32) < self.share(f, x, z, height)
     }
 }
 
@@ -401,7 +430,10 @@ pub fn grid_site(
     let thinned = f
         .thin
         .as_ref()
-        .is_some_and(|t| t.removes(c, &def.fields(seed), x, z, col.biome, random));
+        .is_some_and(|t| t.removes(c, &def.fields(seed), x, z, col.biome, random))
+        || f.grade
+            .as_ref()
+            .is_some_and(|g| g.removes(&def.fields(seed), x, z, col.height, random));
     timed(0, t);
     if thinned {
         return None;

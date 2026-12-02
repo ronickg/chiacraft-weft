@@ -409,6 +409,9 @@ impl Forest {
                     if f.thin
                         .as_ref()
                         .is_some_and(|t| t.removes(c, &fields, site.x, site.y, biome, random))
+                        || f.grade
+                            .as_ref()
+                            .is_some_and(|g| g.removes(&fields, site.x, site.y, base - 1, random))
                     {
                         continue;
                     }

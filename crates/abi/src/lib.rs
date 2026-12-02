@@ -1130,6 +1130,14 @@ pub mod comp {
         pub const THIN: &str = "feature.thin";
         pub const THIN_KEEP: &str = "feature.thin_keep";
         pub const THIN_BIOMES: &str = "feature.thin_biomes";
+        /// chiacraft (terrain-wins, 12-02): starts thinned by their height too: the share taken
+        /// away is this mask (`[ExprStep]`, Q12, only the standard fields) plus `THIN_GRADE_PER_BLOCK`
+        /// (`f32`, share a block) times the ground's height above `THIN_GRADE_FROM` (`i32`),
+        /// drawn from each start's random bits: a treeline's forest thins up the slope. Distant
+        /// terrain applies it alike.
+        pub const THIN_GRADE: &str = "feature.thin_grade";
+        pub const THIN_GRADE_PER_BLOCK: &str = "feature.thin_grade_per_block";
+        pub const THIN_GRADE_FROM: &str = "feature.thin_grade_from";
     }
 
     /// A liquid's flow (`entry_kind::LIQUID`; its block has 16 states: 0 the source, 1..7 flowing
