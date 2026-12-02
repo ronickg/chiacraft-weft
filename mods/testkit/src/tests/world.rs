@@ -224,6 +224,13 @@ pub async fn entity_modify(t: T) -> R {
     // carries it as it would one, and its herd's pull (it walked back to the other pig in 5 of 8
     // runs, peaking at 0.45 or 0.65) isn't measured.
     t.op(&format!("drive {near} 0 0 60")).await?;
+    // Side by side again, once held: on CI they had wandered 2.3 to 2.55 apart before the holds
+    // took (12-02) and the smash didn't reach the second; 1.06 and 0.82 when 1.2 to 1.5 apart.
+    let (cx, cz) = (f[0] as f64 + 0.5, f[2] as f64 - 2.5);
+    t.op(&format!("place_entity {hit} {cx} {} {cz}", f[1]))
+        .await?;
+    t.op(&format!("place_entity {near} {} {} {cz}", cx + 1.2, f[1]))
+        .await?;
     while tick(t.clone()).await? < held + 12 {
         t.frames(1).await?;
     }
