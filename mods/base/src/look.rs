@@ -375,8 +375,8 @@ pub static MAT_POM_DEEP: Config<f32> = Config::named("mat_pom_deep");
 pub static LOOK_HEJL_WHITE: Config<f32> = Config::named("look_hejl_white");
 pub static LOOK_EXPOSURE_LIFT: Config<f32> = Config::named("look_exposure_lift");
 pub static LOOK_HUE_KEEP: Config<f32> = Config::named("look_hue_keep");
-/// The HDR world's sunlight toward grey, its brightness kept (0 as made, 0.4; 0.0001 Bliss's whole 4300 K through
-/// the air, 1 white). Look.wgsl `sun_white`.
+/// The HDR world's sunlight toward grey, its brightness kept (0 as made: Bliss's whole 4300 K through the air,
+/// Ronald 12-02; 0.4 the hdr-veil grey, 1 white). Look.wgsl `sun_white`.
 pub static LOOK_SUN_WHITE: Config<f32> = Config::named("look_sun_white");
 /// Far crowns' terms left out, bits (0 as made; a sweep knob, F2 forest 12-02): 1 the bottom shade, 2 the turned-face
 /// shade, 4 the clumps, 8 the colour from the leaves' opaque texels, 16 the sun and sky through them
