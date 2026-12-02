@@ -38,6 +38,8 @@ pub fn terrain(r: &mut Registry) {
     }
     finish(t);
 
+    // chiacraft (finish pool F1): cave mouths' grid kept per cube column (`mouth_column`), off as before.
+    crate::developer::page(r.config(&MOUTH_COLUMN).bool(false));
     r.decoration(rock_faces).dimension(&crate::OVERWORLD);
     r.decoration(rock_faces).dimension(&crate::MC_FOREST);
     r.decoration(cave_mouths).dimension(&crate::OVERWORLD);
@@ -445,7 +447,8 @@ fn cave_mouths(g: &mut Gen) {
         return;
     }
     let seed = g.seed();
-    let Some(nears) = mouth_column(g, seed, ox, oz, min_h, max_h) else { return };
+    let nears = if MOUTH_COLUMN.get() { mouth_column(g, seed, ox, oz, min_h, max_h) } else { mouth_nears(g, seed, ox, oz, min_h, max_h) };
+    let Some(nears) = nears else { return };
     let soil = [GRASS.id(), SNOWY_GRASS.id(), PODZOL.id(), SAND.id(), DIRT.id(), GRAVEL.id(), STONE.id()];
     for z in 0..16i32 {
         for x in 0..16i32 {
@@ -481,6 +484,10 @@ fn cave_mouths(g: &mut Gen) {
         }
     }
 }
+
+/// Whether cave mouths keep their grid per cube column (`mouth_column`; `base:mouth_column`, on
+/// the Developer page, off as before): the same blocks either way.
+pub static MOUTH_COLUMN: Config<bool> = Config::named("mouth_column");
 
 /// No mouth near the column (or a lip's column outside its patches), in `mouth_column`'s array.
 const NO_MOUTH: u8 = u8::MAX;
