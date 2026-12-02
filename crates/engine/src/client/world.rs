@@ -324,6 +324,7 @@ impl ClientWorld {
             Out::Unload(pos) => self.remove(pos),
             Out::Swap(pos, cells) => self.swap(pos, &cells),
             Out::Range { lo, hi } => self.set_range(lo, hi),
+            Out::Check(all) => self.near_check(&all),
         }
         if self.bounded {
             self.scan_bounds();
@@ -492,6 +493,15 @@ impl ClientWorld {
                     .send(MeshResult { pos: p, version, mesh: Mesh::default() });
                 return;
             }
+            // chiacraft (mesh wait M0, `core:load_times`): what it waited on, once it is meshable.
+            if super::cube_times::on() && !self.ready.contains(&p) {
+                let skip = self.cubes.get(&p).map_or(0, |s| s.hidden | s.sky);
+                let around: Vec<IVec3> = (0..27)
+                    .filter(|&i| i != 13 && skip & (1 << i) == 0)
+                    .map(|i| p + crate::world::cube::around(i))
+                    .collect();
+                super::cube_times::ready(p, &around);
+            }
             self.ready.insert(p);
         } else {
             self.ready.remove(&p);
@@ -617,7 +627,8 @@ impl ClientWorld {
 
     /// `around`: the cubes around it not to wait for.
     pub fn insert(&mut self, pos: IVec3, cube: Arc<Cube>, around: super::terrain::Around) {
-        super::cube_times::stamp(pos, super::cube_times::Stage::Taken);
+        // chiacraft (L2): the first time it came; sent again (its light) it waited no longer.
+        super::cube_times::stamp_first(pos, super::cube_times::Stage::Taken);
         self.glow.changed(pos);
         self.index_exhaust(pos, &cube);
         let wired = self.has_wire(&cube);
@@ -1153,6 +1164,8 @@ impl ClientWorld {
         }
         let moved = (center - self.order_center).abs().max_element() > 1;
         if moved || self.order.is_empty() || self.ready.len() > self.order_size + self.order_size / 4 + 64 {
+            // chiacraft (M0, `core:load_times`): how often the order is sorted again, over how many.
+            let _sorting = super::cube_times::on().then(|| SortTimer(std::time::Instant::now(), self.ready.len()));
             self.order.clear();
             self.order.extend(self.ready.iter().copied());
             self.order
@@ -1526,5 +1539,66 @@ mod tests {
                 }
             }
         }
+    }
+}
+
+/// chiacraft (mesh wait M0): counts a sort of the meshing order and its time when dropped.
+struct SortTimer(std::time::Instant, usize);
+
+impl Drop for SortTimer {
+    fn drop(&mut self) {
+        use std::sync::atomic::Ordering::Relaxed;
+        super::cube_times::SORTS.fetch_add(1, Relaxed);
+        super::cube_times::SORT_READY.fetch_add(self.1 as u64, Relaxed);
+        super::cube_times::SORT_NS.fetch_add(self.0.elapsed().as_nanos() as u64, Relaxed);
+    }
+}
+
+impl ClientWorld {
+    /// chiacraft (mesh wait L2, `core:near_check`): every cube the terrain thread says this world
+    /// should have (`terrain::Out::Check`), compared with what it has: the same blocks and light,
+    /// and its mesh up to date. Logged, for a script after each leg (`core:hand_over_lit` must
+    /// leave the same world as without it).
+    fn near_check(&self, all: &[(IVec3, Arc<Cube>)]) {
+        let same = |a: &Cube, b: &Cube| -> (bool, bool) {
+            if a.changed_around(b).is_none() {
+                return (true, true);
+            }
+            let blocks = a.same_blocks(b) || (0..crate::world::cube::VOLUME).all(|i| a.get(i) == b.get(i));
+            let light = (0..crate::world::cube::VOLUME).all(|i| a.light(i) == b.light(i));
+            (blocks, light)
+        };
+        let (mut equal, mut blocks, mut light, mut missing, mut stale) = (0u64, 0u64, 0u64, 0u64, 0u64);
+        let mut listed = FxHashSet::default();
+        let mut shown = Vec::new();
+        for (p, theirs) in all {
+            listed.insert(*p);
+            let Some(slot) = self.cubes.get(p) else {
+                missing += 1;
+                continue;
+            };
+            let (b, l) = if Arc::ptr_eq(&slot.cube, theirs) { (true, true) } else { same(&slot.cube, theirs) };
+            match (b, l) {
+                (true, true) => equal += 1,
+                (false, _) => blocks += 1,
+                (true, false) => light += 1,
+            }
+            if !(b && l) && shown.len() < 5 {
+                shown.push(format!("{p}{}", if b { " light" } else { " blocks" }));
+            }
+            if slot.dirty {
+                stale += 1;
+            }
+        }
+        let extra = self.cubes.keys().filter(|p| !listed.contains(*p)).count();
+        let dirty = self.cubes.values().filter(|s| s.dirty).count();
+        log::info!(
+            target: "load",
+            "near check: {} cubes the terrain thread has for the client: {equal} the same here, {blocks} other blocks, {light} other light, {missing} not here{}; {extra} here it does not have; meshes out of date {stale} of them ({dirty} in all, {} ready to mesh, {} meshing)",
+            all.len(),
+            if shown.is_empty() { String::new() } else { format!(" ({})", shown.join(", ")) },
+            self.ready.len(),
+            self.in_flight.len()
+        );
     }
 }
