@@ -50,8 +50,9 @@ const SALTS: [(&str, u64); 15] = [
 /// The areas the WGSL asks for (`bl_area_<name>`).
 const AREAS: [(&str, Area); 4] = [("mesa", MESA_AREA), ("canyon", CANYON_AREA), ("karst", KARST_AREA), ("mountains", MOUNTAINS_AREA)];
 
-/// The table's sections after the seeds, each a word in the header holding its start (from the
-/// table's first word): `BLT_<name>`.
+/// The table's sections, each a word in the header (after its first, which holds where its seeds
+/// start, from the table's first word: a tile's tables share one seed block) holding its start
+/// (from the table's first word): `BLT_<name>`.
 const SECTIONS: [&str; 9] = ["TOWERS", "SINKS", "REEF", "LAKES", "RIVERS", "CRATERS", "TARNS", "STREAMS", "WAYSTONES"];
 
 /// Words per record (`BLT_<name>`).
@@ -84,9 +85,8 @@ pub fn source() -> String {
     for (i, (name, _)) in SALTS.iter().enumerate() {
         let _ = writeln!(s, "const BLS_{name}: u32 = {i}u;");
     }
-    let header = all.len();
     for (i, name) in SECTIONS.iter().enumerate() {
-        let _ = writeln!(s, "const BLT_{name}: u32 = {}u;", header + i);
+        let _ = writeln!(s, "const BLT_{name}: u32 = {}u;", 1 + i);
     }
     for (name, n) in [("TOWER", TOWER), ("SINK", SINK), ("LAKE", LAKE), ("SEG", SEG), ("CRATER", CRATER), ("TARN", TARN)] {
         let _ = writeln!(s, "const BLT_{name}: u32 = {n}u;");
@@ -226,16 +226,57 @@ fn cells(a: i32, b: i32, cell: i32) -> std::ops::RangeInclusive<i32> {
     div_floor(a, cell).0..=div_floor(b, cell).0
 }
 
-/// The table for the points of the area `[x0, z0, x1, z1]` (blocks, inclusive): the seeds, then
-/// each section (`SECTIONS`), each a count and its records, as `gpu.wgsl` reads them.
+/// The table for the points of the area `[x0, z0, x1, z1]` (blocks, inclusive; a near cube
+/// column's): its header, its seeds, then each section (`SECTIONS`), as `gpu.wgsl` reads them.
 pub fn tables(f: &Fields, [x0, z0, x1, z1]: [i32; 4], out: &mut Vec<i32>) {
+    let points: Vec<(i32, i32)> = (z0..=z1)
+        .flat_map(|z| (x0..=x1).map(move |x| (x, z)))
+        .collect();
     let start = out.len();
-    let at = |out: &Vec<i32>| (out.len() - start) as i32;
+    out.push(1 + SECTIONS.len() as i32);
+    out.extend(std::iter::repeat_n(0, SECTIONS.len()));
+    seeds(f, out);
+    sections(f, &points, start, out);
+}
+
+/// The tables for groups of points (a distant tile's samples, `Landform::gpu`'s groups): a word
+/// per group holding where its table starts (from the first word), the seeds they share, then
+/// each group's table (a header pointing at those seeds, then its sections).
+pub fn tables_groups(f: &Fields, groups: &[&[(i32, i32)]], out: &mut Vec<i32>) {
+    let start = out.len();
+    out.extend(std::iter::repeat_n(0, groups.len()));
+    let shared = out.len();
+    seeds(f, out);
+    for (g, points) in groups.iter().enumerate() {
+        let table = out.len();
+        out[start + g] = (table - start) as i32;
+        out.push(shared as i32 - table as i32);
+        out.extend(std::iter::repeat_n(0, SECTIONS.len()));
+        sections(f, points, table, out);
+    }
+}
+
+/// The header's seeds (`salts`).
+fn seeds(f: &Fields, out: &mut Vec<i32>) {
     for s in salts() {
         out.push(fixed::seed32(f.seed, s) as i32);
     }
-    let head = out.len();
-    out.extend(std::iter::repeat_n(0, SECTIONS.len()));
+}
+
+/// The sections of the table at `start` (its header written, each section's start word 0) for
+/// `points` (blocks): the sites any of them reads, as `customs` finds them. A table holding more
+/// sites than a point reads gives it the same: `gpu.wgsl` takes each by its cell or reach.
+fn sections(f: &Fields, points: &[(i32, i32)], start: usize, out: &mut Vec<i32>) {
+    let at = |out: &Vec<i32>| (out.len() - start) as i32;
+    let (mut x0, mut z0, mut x1, mut z1) = (i32::MAX, i32::MAX, i32::MIN, i32::MIN);
+    for &(x, z) in points {
+        (x0, z0, x1, z1) = (x0.min(x), z0.min(z), x1.max(x), z1.max(z));
+    }
+    if points.is_empty() {
+        (x0, z0, x1, z1) = (0, 0, 0, 0);
+    }
+    let set: std::collections::HashSet<(i32, i32)> = points.iter().copied().collect();
+    let head = start + 1;
     let here = Here::new(f, x0 * 16, z0 * 16);
     let section = |out: &mut Vec<i32>, i: usize| {
         let a = at(out);
@@ -271,20 +312,24 @@ pub fn tables(f: &Fields, [x0, z0, x1, z1]: [i32; 4], out: &mut Vec<i32>) {
     }
     count(out, c, n);
 
-    // Reef shores: the distance at each node over the area, only where a column's sea could be
-    // warm enough (`reefs::add` asks nowhere else; a cold area builds no shore grid).
+    // Reef shores: the distance at the node of each point whose sea could be warm enough
+    // (`reefs::add` asks nowhere else), each node once: node, distance; a node with no shore left out.
     let c = section(out, 2);
-    let (i0, j0) = (div_floor(x0, REEF_STEP).0, div_floor(z0, REEF_STEP).0);
-    let warm = (z0..=z1).any(|z| (x0..=x1).any(|x| reefs::warm(&Here::new(f, x * 16, z * 16)) >= q12(0.5)));
-    let (wide, high) = if warm { (div_floor(x1, REEF_STEP).0 - i0 + 1, div_floor(z1, REEF_STEP).0 - j0 + 1) } else { (0, 0) };
-    out[c] = i0;
-    out.extend_from_slice(&[j0, wide, high]);
-    for j in 0..high {
-        for i in 0..wide {
-            let h = Here::new(f, (i0 + i) * REEF_STEP * 16, (j0 + j) * REEF_STEP * 16);
-            out.push(reefs::shore_distance(&h).unwrap_or(-1));
+    let mut n = 0;
+    let mut nodes = std::collections::HashSet::new();
+    for &(x, z) in points {
+        let node = (div_floor(x, REEF_STEP).0, div_floor(z, REEF_STEP).0);
+        if nodes.contains(&node) || reefs::warm(&Here::new(f, x * 16, z * 16)) < q12(0.5) {
+            continue;
+        }
+        nodes.insert(node);
+        let h = Here::new(f, node.0 * REEF_STEP * 16, node.1 * REEF_STEP * 16);
+        if let Some(d) = reefs::shore_distance(&h) {
+            out.extend_from_slice(&[node.0, node.1, d]);
+            n += 1;
         }
     }
+    count(out, c, n);
 
     // The basins' lakes: the cells round each column's whose middle is within reach.
     let c = section(out, 3);
@@ -353,14 +398,14 @@ pub fn tables(f: &Fields, [x0, z0, x1, z1]: [i32; 4], out: &mut Vec<i32>) {
     }
     count(out, c, n);
 
-    // The tarns' streams: the columns of the area on the streams of the cells round them.
+    // The tarns' streams: the points on the streams of the cells round them.
     let ground = |x: i32, z: i32| with_tarns(f, x * 16, z * 16) >> 4;
     let c = section(out, 7);
     let mut n = 0;
     for cz in div_floor(z0, TARN_CELL).0 - 1..=div_floor(z1, TARN_CELL).0 + 1 {
         for cx in div_floor(x0, TARN_CELL).0 - 1..=div_floor(x1, TARN_CELL).0 + 1 {
             for (x, z, bed) in tarns::stream_path(f, cx, cz, &before, &ground) {
-                if (x0..=x1).contains(&x) && (z0..=z1).contains(&z) {
+                if set.contains(&(x, z)) {
                     out.extend_from_slice(&[x, z, bed]);
                     n += 1;
                 }

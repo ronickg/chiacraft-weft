@@ -6,13 +6,33 @@
 // `jobs[t + ...]`, laid out as `BLT_*` says.
 
 // The table's words from `t`.
+// Past the buffer: 0 (the backends have no robust buffer access, and a read past it read garbage
+// counts that looped the GPU past the driver's 2 s limit: gl6chk, 12-01).
 fn bl_w(t: u32, i: u32) -> i32 {
-    return jobs[t + i];
+    let at = t + i;
+    if (at >= arrayLength(&jobs)) {
+        return 0;
+    }
+    return jobs[at];
 }
 
-// A seed from the table's header (`BL_SALTS`).
+// Most records a table section holds: a count over it is garbage, read as none (the CPU's height
+// then differs, which `core:terrain_check` shows), so no loop runs on for seconds.
+const BL_MOST: u32 = 4096u;
+
+// A section's count at `t + i`, 0 when it is not one (`BL_MOST`).
+fn bl_n(t: u32, i: u32) -> u32 {
+    let n = bl_w(t, i);
+    if (n < 0 || u32(n) > BL_MOST) {
+        return 0u;
+    }
+    return u32(n);
+}
+
+// A seed (`BL_SALTS`) from the table's seed block (its first word: where that starts, from `t`;
+// a tile's tables share one).
 fn bl_seed(t: u32, k: u32) -> u32 {
-    return bitcast<u32>(jobs[t + k]);
+    return bitcast<u32>(bl_w(u32(i32(t) + bl_w(t, 0u)), k));
 }
 
 fn bl_fbm(t: u32, k: u32, x: i32, z: i32, scale: i32, octaves: u32) -> i32 {
@@ -149,7 +169,7 @@ fn bl_karst_add(t: u32, x: i32, z: i32, base: i32) -> i32 {
     let cx = div_floor(bx, BL_KARST_CELL).x;
     let cz = div_floor(bz, BL_KARST_CELL).x;
     let at = u32(bl_w(t, BLT_TOWERS));
-    let n = u32(bl_w(t, at));
+    let n = bl_n(t, at);
     var add = 0;
     for (var k = 0u; k < n; k++) {
         let r = at + 1u + k * BLT_TOWER;
@@ -190,7 +210,7 @@ fn bl_karst_sink(t: u32, x: i32, z: i32, base: i32) -> i32 {
     let cx = div_floor(bx, BL_SINK_CELL).x;
     let cz = div_floor(bz, BL_SINK_CELL).x;
     let at = u32(bl_w(t, BLT_SINKS));
-    let n = u32(bl_w(t, at));
+    let n = bl_n(t, at);
     for (var k = 0u; k < n; k++) {
         let r = at + 1u + k * BLT_SINK;
         if (bl_w(t, r) != cx || bl_w(t, r + 1u) != cz) {
@@ -221,16 +241,20 @@ fn bl_reef_add(t: u32, x: i32, z: i32, base: i32) -> i32 {
     if (base >= BL_SEA || bl_reef_warm(t, x, z) < BL_Q12_05) {
         return 0;
     }
-    // The shore distances of the nodes over the job (`shore_distance`): -1 none.
+    // The shore distance of the column's node (`shore_distance`): records node x, z, distance;
+    // none listed, no shore.
+    let i = div_floor(x >> 4u, BL_REEF_STEP).x;
+    let j = div_floor(z >> 4u, BL_REEF_STEP).x;
     let at = u32(bl_w(t, BLT_REEF));
-    let i = div_floor(x >> 4u, BL_REEF_STEP).x - bl_w(t, at);
-    let j = div_floor(z >> 4u, BL_REEF_STEP).x - bl_w(t, at + 1u);
-    let wide = bl_w(t, at + 2u);
-    let high = bl_w(t, at + 3u);
-    if (i < 0 || j < 0 || i >= wide || j >= high) {
-        return 0;
+    let n = bl_n(t, at);
+    var d = -1;
+    for (var k = 0u; k < n; k++) {
+        let r = at + 1u + k * 3u;
+        if (bl_w(t, r) == i && bl_w(t, r + 1u) == j) {
+            d = bl_w(t, r + 2u);
+            break;
+        }
     }
-    let d = bl_w(t, at + 4u + u32(j * wide + i));
     if (d < 0) {
         return 0;
     }
@@ -332,7 +356,7 @@ fn bl_lakes(t: u32, x: i32, z: i32, ground: i32) -> i32 {
     var cut = 0;
     // The basins' lakes of the 3 by 3 cells whose middles are within reach.
     let at = u32(bl_w(t, BLT_LAKES));
-    let n = u32(bl_w(t, at));
+    let n = bl_n(t, at);
     for (var k = 0u; k < n; k++) {
         let r = at + 1u + k * (2u + BLT_LAKE);
         if (abs(bl_w(t, r) - cx) > 1 || abs(bl_w(t, r + 1u) - cz) > 1) {
@@ -348,8 +372,8 @@ fn bl_lakes(t: u32, x: i32, z: i32, ground: i32) -> i32 {
     // The lakes at rivers' ends listed for the column's river cell.
     let rc = bl_river_cell(t, bx, bz);
     if (rc != 0u) {
-        let ns = u32(bl_w(t, rc + 2u));
-        let nl = u32(bl_w(t, rc + 3u));
+        let ns = bl_n(t, rc + 2u);
+        let nl = bl_n(t, rc + 3u);
         let l0 = rc + 4u + ns * BLT_SEG;
         for (var k = 0u; k < nl; k++) {
             cut = min(cut, bl_lake_cut(t, x, z, l0 + k * BLT_LAKE, ground));
@@ -365,13 +389,13 @@ fn bl_river_cell(t: u32, bx: i32, bz: i32) -> u32 {
     let ci = div_floor(bx, BL_RIVER_NODE).x;
     let cj = div_floor(bz, BL_RIVER_NODE).x;
     let at = u32(bl_w(t, BLT_RIVERS));
-    let n = u32(bl_w(t, at));
+    let n = bl_n(t, at);
     var r = at + 1u;
     for (var k = 0u; k < n; k++) {
         if (bl_w(t, r) == ci && bl_w(t, r + 1u) == cj) {
             return r;
         }
-        r = r + 4u + u32(bl_w(t, r + 2u)) * BLT_SEG + u32(bl_w(t, r + 3u)) * BLT_LAKE;
+        r = r + 4u + bl_n(t, r + 2u) * BLT_SEG + bl_n(t, r + 3u) * BLT_LAKE;
     }
     return 0u;
 }
@@ -439,7 +463,7 @@ fn bl_drain_rivers(t: u32, x: i32, z: i32, land: i32) -> i32 {
     if (rc == 0u) {
         return 0;
     }
-    let ns = u32(bl_w(t, rc + 2u));
+    let ns = bl_n(t, rc + 2u);
     if (ns == 0u) {
         return 0;
     }
@@ -530,7 +554,7 @@ fn bl_line_rivers(t: u32, x: i32, z: i32, land: i32) -> i32 {
     let bx = x >> 4u;
     let bz = z >> 4u;
     let at = u32(bl_w(t, BLT_WAYSTONES));
-    let nw = u32(bl_w(t, at));
+    let nw = bl_n(t, at);
     var near = 0xffffffffu;
     for (var k = 0u; k < nw; k++) {
         let dx = bl_w(t, at + 1u + 2u * k) - bx;
@@ -580,7 +604,7 @@ fn bl_craters(t: u32, x: i32, z: i32, base: i32) -> i32 {
     let cx = div_floor(bx, BL_CRATER_CELL).x;
     let cz = div_floor(bz, BL_CRATER_CELL).x;
     let at = u32(bl_w(t, BLT_CRATERS));
-    let n = u32(bl_w(t, at));
+    let n = bl_n(t, at);
     for (var k = 0u; k < n; k++) {
         let r = at + 1u + k * BLT_CRATER;
         if (bl_w(t, r) != cx || bl_w(t, r + 1u) != cz) {
@@ -620,7 +644,7 @@ fn bl_tarns(t: u32, x: i32, z: i32, base: i32) -> i32 {
     let cx = div_floor(bx, BL_TARN_CELL).x;
     let cz = div_floor(bz, BL_TARN_CELL).x;
     let at = u32(bl_w(t, BLT_TARNS));
-    let n = u32(bl_w(t, at));
+    let n = bl_n(t, at);
     for (var k = 0u; k < n; k++) {
         let r = at + 1u + k * BLT_TARN;
         if (bl_w(t, r) != cx || bl_w(t, r + 1u) != cz) {
@@ -655,7 +679,7 @@ fn bl_streams(t: u32, x: i32, z: i32, ground: i32) -> i32 {
     let bx = x >> 4u;
     let bz = z >> 4u;
     let at = u32(bl_w(t, BLT_STREAMS));
-    let n = u32(bl_w(t, at));
+    let n = bl_n(t, at);
     var bed = 0x7fffffff;
     for (var k = 0u; k < n; k++) {
         let r = at + 1u + k * 3u;
