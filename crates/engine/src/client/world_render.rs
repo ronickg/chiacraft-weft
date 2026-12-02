@@ -3196,6 +3196,35 @@ impl WorldRenderer {
                 _ => runs.push((kind, d.1, d.2, opaque + lods + j as u32, 1)),
             }
         }
+        // chiacraft (ci-translucent-log-1202), diagnostic: where the see-through runs start and
+        // what they are, once every 2 s, to see why CI's water went missing (12-02).
+        {
+            static LAST: std::sync::Mutex<Option<std::time::Instant>> = std::sync::Mutex::new(None);
+            let mut last = LAST.lock().unwrap();
+            if last.is_none_or(|t| t.elapsed().as_secs() >= 2) {
+                *last = Some(std::time::Instant::now());
+                let at = self.translucent.min(runs.len());
+                let after: Vec<_> = runs[at..]
+                    .iter()
+                    .take(6)
+                    .map(|r| format!("{}/{}/{}@{}+{}", r.0, r.1, r.2, r.3, r.4))
+                    .collect();
+                let before = at
+                    .checked_sub(1)
+                    .map(|i| runs[i])
+                    .map(|r| format!("{}/{}/{}@{}+{}", r.0, r.1, r.2, r.3, r.4));
+                log::info!(
+                    "translucent runs: {} of {} from {at} (trans {} draws, lod {} with surfaces from {surfaces}, opaque {opaque}, fade {fade}, far tiles {}); before {:?}, first {:?}",
+                    runs.len() - at,
+                    runs.len(),
+                    trans.len(),
+                    lod.len(),
+                    self.far_lod.len(),
+                    before,
+                    after
+                );
+            }
+        }
         (self.parts, self.trans, self.runs) = (parts, trans, runs);
         self.buffers = Some((gbuf, obuf, ibuf, fbuf, scene, rbuf, dry_buf));
         let moved = last_frame.map_or(Vec3::ZERO, |l| (cam.pos - l.1).as_vec3());

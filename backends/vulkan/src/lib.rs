@@ -3427,6 +3427,14 @@ impl Backend for VulkanBackend {
                             .cmd_set_scissor(cmd, 0, &[vk::Rect2D { offset: Default::default(), extent }]);
                     }
                     Cmd::EndPass => {
+                        // chiacraft (ci-translucent-log-1202): every compacted draw of the pass taken by
+                        // its count draw; a mismatch would hand later draws another's records.
+                        if !compacted.is_empty() {
+                            static ONCE: std::sync::Once = std::sync::Once::new();
+                            let left = compacted.len();
+                            ONCE.call_once(|| log::warn!("draw compaction: {left} compacted draws left unused at a pass's end"));
+                            compacted.clear();
+                        }
                         self.device.cmd_end_render_pass(cmd);
                         // What the pass drew its depth into can be read now.
                         if let Some(t) = in_pass_depth.take() {
