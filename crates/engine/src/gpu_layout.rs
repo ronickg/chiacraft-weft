@@ -913,7 +913,7 @@ gpu_struct! {
         pub taa_frame: [f32; 4],
         /// Under the backend's upscaler (DLSS, `post::set_upscaling`): x the texture mip bias, in
         /// levels (NVIDIA's log2(render / output) - 1; 0 without), which a pack's world shader adds
-        /// to its block textures' level; yzw unused.
+        /// to its block textures' level; yz unused; w chiacraft's `core:pass_colour` (`pass_tint`).
         pub dlss: [f32; 4],
         // Upstream Weft's, after chiacraft's (whose shader pack reads the fields above).
         /// x solar sky-light multiplier, yz cloud fog start/end in blocks, w local rain mist.
