@@ -1233,6 +1233,13 @@ pub static DEV_SCREEN: Menu = Menu::named("video_developer");
 
 /// The Video screens' tabs, but the one shown (`here`, its title key): Video, Fantasy, DLSS where
 /// the renderer has it, and Developer while `base:developer_menu` is on.
+/// The Graphics screens' window: at least the Graphics tab's size (GUI px, measured at 1920x1080
+/// scale 2), so the window stays where it is when a tab is switched (centred by its own size, a
+/// shorter tab moved the tab bar down by 8 to 150 px: settings1202's shots, 12-02).
+pub(crate) fn tab_window() -> S {
+    S::column().pad(8.0).gap(3.0).min_w(436.0).min_h(298.0)
+}
+
 /// The Graphics screens' tabs, always in this order (`window::window_tabbed` presses the open one
 /// where it stands).
 pub(crate) fn tabs() -> Vec<crate::window::Tab> {
@@ -1510,7 +1517,7 @@ pub fn register(r: &mut Registry) {
     });
     r.menu(&SCREEN).screen(|ui| {
         let tabs = tabs();
-        crate::window::window_tabbed(ui, S::column().pad(8.0).gap(3.0), "video.base.title", &tabs, |ui| {
+        crate::window::window_tabbed(ui, tab_window(), "video.base.title", &tabs, |ui| {
             crate::video_costs::top_line(ui, &SCREEN, || measured_rows(crate::video_costs::Tab::Video), after_restart);
             // The presets, and which one the settings are now.
             ui.row(S::row().gap(3.0).center(), |ui| {
@@ -1614,7 +1621,7 @@ pub fn register(r: &mut Registry) {
     // opened another way says so and shows nothing.
     r.menu(&DEV_SCREEN).screen(|ui| {
         let tabs = tabs();
-        crate::window::window_tabbed(ui, S::column().pad(8.0).gap(3.0), "video.base.developer.title", &tabs, |ui| {
+        crate::window::window_tabbed(ui, tab_window(), "video.base.developer.title", &tabs, |ui| {
             if !crate::developer::MENU.get() {
                 ui.text_styled(S::default().class("dim").max_w(320.0), "video.base.developer.off", &[]);
                 return;
@@ -1635,7 +1642,7 @@ pub fn register(r: &mut Registry) {
     });
     r.menu(&FANTASY_SCREEN).screen(|ui| {
         let tabs = tabs();
-        crate::window::window_tabbed(ui, S::column().pad(8.0).gap(3.0), "video.base.fantasy.title", &tabs, |ui| {
+        crate::window::window_tabbed(ui, tab_window(), "video.base.fantasy.title", &tabs, |ui| {
             crate::video_costs::top_line(ui, &FANTASY_SCREEN, || measured_rows(crate::video_costs::Tab::Fantasy), after_restart);
             // The master, and which of its looks the rows are now.
             ui.row(S::row().gap(3.0).center(), |ui| {
