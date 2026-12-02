@@ -481,6 +481,7 @@ fn threads(i: usize) -> usize {
     match i {
         UNPACK => super::terrain_gpu::unpack_threads(),
         WARM => super::terrain_gpu::warm_threads(),
+        CUSTOM if super::terrain_gpu::custom_threads() > 0 => super::terrain_gpu::custom_threads(),
         FINISH | CUSTOM => crate::client_terrain().current_num_threads(),
         PHASE_B => (super::phase_b::THREADS)(),
         LIGHT => super::terrain::pool().current_num_threads(),

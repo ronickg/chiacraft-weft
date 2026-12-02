@@ -1342,28 +1342,91 @@ fn finish_best() {
 /// queued before them (nc35 t4x1, Ultra view 32 at 20x: the "custom" stage 396-767 ms p50 at the
 /// peak, the pool 99-100 % busy).
 type Work = Box<dyn FnOnce() + Send>;
-static CUSTOMS: std::sync::Mutex<VecDeque<Work>> = std::sync::Mutex::new(VecDeque::new());
 
-/// Runs `work` (a cube column's mods' heights) on the finish pool: first, with `core:custom_first`;
-/// in turn otherwise, as before.
-pub fn spawn_custom(work: Work) {
-    if !custom_first() {
+/// chiacraft (custom stage C3): a cube column's mods' heights waiting, best (lowest score: the
+/// column's distance to the stretch the camera flies, then oldest) first, as the unpack and finish
+/// queues are; before, a first-come queue (custom stage 290 ms p50 for near cubes at Ultra 20x,
+/// the same in every band).
+struct Custom {
+    score: i64,
+    seq: u64,
+    x: i32,
+    z: i32,
+    work: Work,
+}
+
+impl PartialEq for Custom {
+    fn eq(&self, o: &Self) -> bool {
+        (self.score, self.seq) == (o.score, o.seq)
+    }
+}
+impl Eq for Custom {}
+impl PartialOrd for Custom {
+    fn partial_cmp(&self, o: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(o))
+    }
+}
+impl Ord for Custom {
+    // A max-heap: the lowest score, then the lowest number, is the greatest.
+    fn cmp(&self, o: &Self) -> std::cmp::Ordering {
+        (o.score, o.seq).cmp(&(self.score, self.seq))
+    }
+}
+
+static CUSTOMS: std::sync::Mutex<std::collections::BinaryHeap<Custom>> = std::sync::Mutex::new(std::collections::BinaryHeap::new());
+static CUSTOM_SCORED: std::sync::Mutex<Option<Stretch>> = std::sync::Mutex::new(None);
+
+fn pop_custom() -> Option<Work> {
+    let mut heap = CUSTOMS.lock().unwrap();
+    rescore(&mut heap, &CUSTOM_SCORED, |c| IVec3::new(c.x, 0, c.z), |c| &mut c.score);
+    heap.pop().map(|c| c.work)
+}
+
+/// Runs `work` (cube column (`x`, `z`)'s mods' heights): chiacraft (custom stage C2) with
+/// `core:custom_threads` above 0 on a pool of their own, nearest the flight first; else on the
+/// finish pool, with `core:custom_first` before any cube to finish (nearest first), otherwise in
+/// turn behind them, as before. The same heights either way.
+pub fn spawn_custom(x: i32, z: i32, work: Work) {
+    let threads = custom_threads();
+    if threads == 0 && !custom_first() {
         crate::client_terrain().spawn(work);
         return;
     }
-    CUSTOMS.lock().unwrap().push_back(work);
-    crate::client_terrain().spawn(run_pooled);
+    let score = cube_score(IVec3::new(x, 0, z), super::lod::ahead::points());
+    CUSTOMS
+        .lock()
+        .unwrap()
+        .push(Custom { score, seq: FINISH_SEQ.fetch_add(1, Ordering::Relaxed), x, z, work });
+    if threads > 0 {
+        customing().spawn(|| {
+            if let Some(work) = pop_custom() {
+                work()
+            }
+        });
+    } else {
+        crate::client_terrain().spawn(run_pooled);
+    }
 }
 
 /// One piece of the finish pool's queued work: a cube column's mods' heights if one waits (only
 /// with `core:custom_first`), else the best cube to finish. As many tasks are spawned as pieces
 /// are queued, so each piece is run once.
 fn run_pooled() {
-    let custom = CUSTOMS.lock().unwrap().pop_front();
-    match custom {
+    match pop_custom() {
         Some(work) => work(),
         None => finish_best(),
     }
+}
+
+/// chiacraft (custom stage C2): `core:custom_threads` (0: none of their own, as before), read once.
+pub fn custom_threads() -> usize {
+    static N: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    *N.get_or_init(|| crate::config::by_name("core:custom_threads").map_or(0, |id| (crate::config::get(id) as usize).min(16)))
+}
+
+fn customing() -> &'static rayon::ThreadPool {
+    static POOL: crate::Pool = crate::Pool::new();
+    crate::pool(&POOL, "terrain custom", custom_threads().max(1), true)
 }
 
 /// chiacraft (near cubes C): `core:custom_first`, read once.
