@@ -1152,6 +1152,20 @@ impl Terrain {
         self.read(seed, x, self.column(seed, x, z).height, z)
     }
 
+    /// chiacraft (finish pool S2): `read` of one cell from its own column only, as `site_surface`
+    /// reads one: the column from the GPU's, the cache, the memo or worked out alone (`column`),
+    /// its rule from the cache when its cube column is there, else from the column's fields;
+    /// `read` works out the whole cube column (256 columns) when it isn't cached.
+    pub fn read_point(&self, seed: u64, x: i32, y: i32, z: i32) -> u32 {
+        let h = self.column(seed, x, z).height;
+        let i = (z.rem_euclid(16) * 16 + x.rem_euclid(16)) as usize;
+        let rule = match self.cache.peek(seed, x.div_euclid(16), z.div_euclid(16)) {
+            Some(c) => c.rules[i],
+            None => self.rule_for(&self.field_values(seed, x * 16, z * 16), h) as u32,
+        };
+        self.state(seed, y, h, rule, self.carved_with(seed, x, y, z, h))
+    }
+
     /// The same cell evaluation as cube generation, without generating a cube.
     pub fn read(&self, seed: u64, x: i32, y: i32, z: i32) -> u32 {
         let cols = self.columns(seed, x.div_euclid(16), z.div_euclid(16));
