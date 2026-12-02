@@ -4,6 +4,11 @@ Windows build cross-compiled on a Mac): the executable, the engine's assets in a
 every mod not marked `dist = false` packed into run/mods/<mod>.zip with its library.
 
     tools/release/cross-pack.py <build dir> <exe name> <out folder>
+    tools/release/cross-pack.py --mod <mod> <build dir> <exe name> <out folder>
+
+With --mod it packs only that mod, even one marked `dist = false` (the test kit), into
+<out folder>/<mod>.zip, with mod-abi.txt beside it: a test machine runs scripts with the test kit
+of the build it runs (package.sh; an older testkit.zip was turned off for its ABI, 11-30).
 
 e.g. tools/release/cross-pack.py target/x86_64-pc-windows-gnu/dist weft.exe dist/chiacraft
 
@@ -24,7 +29,7 @@ from pathlib import Path
 def library(build: Path, exe: str, name: str) -> Path:
     if exe.endswith(".exe"):
         file = f"{name}.dll"
-    elif "apple-darwin" in str(build):
+    elif "apple-darwin" in str(build) or (sys.platform == "darwin" and (build / f"lib{name}.dylib").is_file()):
         file = f"lib{name}.dylib"
     else:
         file = f"lib{name}.so"
@@ -65,12 +70,23 @@ def pack(mod: Path, lib: Path, out: Path) -> Path:
 
 
 def main() -> None:
-    if len(sys.argv) != 4:
+    args = sys.argv[1:]
+    only = None
+    if args[:1] == ["--mod"] and len(args) >= 2:
+        only, args = args[1], args[2:]
+    if len(args) != 3:
         sys.exit(__doc__)
-    build, exe, out = Path(sys.argv[1]), sys.argv[2], Path(sys.argv[3])
+    build, exe, out = Path(args[0]), args[1], Path(args[2])
     root = Path.cwd()
     if not (root / "Cargo.toml").is_file() or not (root / "mods" / "base").is_dir():
         sys.exit("cross-pack: run from the repository root")
+    if only is not None:
+        mod = root / "mods" / only
+        if not mod.is_dir():
+            sys.exit(f"cross-pack: no mod {only} in mods/")
+        print(pack(mod, library(build, exe, only), out))
+        (out / "mod-abi.txt").write_text(abi_version(root))
+        return
     if not (build / exe).is_file():
         sys.exit(f"cross-pack: {build / exe} is not built")
     out.mkdir(parents=True, exist_ok=True)

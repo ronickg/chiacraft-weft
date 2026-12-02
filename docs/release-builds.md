@@ -14,8 +14,10 @@ touches it.
     default leaves out Intel Macs.
 
   From a terminal: `gh workflow run chiacraft-build.yml --ref dev` (add `-f platforms=linux-x64`
-  for one). The archives are the run's artifacts, kept 90 days; download them from the run's
-  page or with `gh run download <run id>`.
+  for one). The archives are the run's artifacts, kept 90 days, each uploaded as the file itself
+  (`chiacraft-<label>-<platform>.zip` / `.tar.gz`, not a zip around it); download them from the
+  run's page or with `gh run download <run id>`. The platform-named copies beside them (kept a
+  day) are for the signing and release jobs.
 - **On a tag** `chiacraft-v<version>` (e.g. `chiacraft-v0.1.0`): all four platforms, then a
   GitHub **pre-release** named after the tag with every archive attached. Nothing is published
   unless every build passed. Plain `v*` tags start upstream's `release.yml` instead, which fails
@@ -33,11 +35,15 @@ you need (`-f platforms=...`); the cargo cache makes later runs of the same bran
 ## What comes out
 
 `chiacraft-<label>-<platform>.tar.gz` (`.zip` on Windows), where `<label>` is the tag's version,
-or `<branch>-<commit>`. Inside, one folder `chiacraft/`:
+or `<branch>-<commit>`. On macOS players get `chiacraft-<label>-<platform>.dmg` instead: open it
+and drag `Chiacraft.app` onto Applications (`tools/release/macos-app.sh`; the folder below sits
+inside the bundle, code in `Contents/MacOS`, the rest in `Contents/Resources` with links back, so
+the game finds its files beside its executable as before; the `.tar.gz` is kept a day for the
+signing job). Inside, one folder `chiacraft/`:
 
 | file | what |
 |---|---|
-| `weft` / `weft.exe` | the game |
+| `weft` / `Chiacraft.exe` | the game (on Windows renamed Chiacraft.exe; the engine finds its files beside it whatever it is called) |
 | `assets/core/` | the engine's assets (shaders, textures, fonts, sounds, languages) |
 | `run/mods/*.zip` | our mods, each with its library and assets: base (which carries the chiacraft shader pack and writes it to `shaderpacks/chiacraft/` on the first start), animals, portals, packages. The test kit and testmod are left out (`dist = false`). |
 | `libMoltenVK.dylib`, `MoltenVK-LICENSE` | macOS only: Vulkan on Metal, so players need no Vulkan SDK |
@@ -125,13 +131,17 @@ archive:
    notary looks into nested archives). The game gets `tools/release/macos/entitlements.plist`:
    library validation off (players' mods are other people's native libraries), and JIT memory
    for wasmtime (the sandboxed mods);
-3. sends it to Apple's notary and waits for "Accepted";
-4. uploads `<platform>-signed`, which replaces the unsigned archive in a tag's release.
+3. `tools/release/macos-app.sh` with `SIGN_IDENTITY`: makes `Chiacraft.app` of the signed folder,
+   signs the bundle and the `.dmg`, sends the `.dmg` to Apple's notary, waits for "Accepted"
+   and staples the ticket to it;
+4. uploads the signed `.dmg` under its own file name (the download on the run's page; the
+   unsigned one is then not uploaded there at all) and as `<platform>-signed`, which replaces the
+   unsigned one in a tag's release.
 
-A bare executable can't carry a stapled ticket (only an `.app`, `.dmg` or `.pkg` can), so the
-first start checks the notarization online. Making the game an `.app` bundle would allow stapling
-and a Finder icon; that needs the game to find `assets/` and `run/` inside the bundle, an engine
-change left for later.
+Without the secrets the `.app` is signed ad hoc (Apple silicon starts nothing unsigned), and
+macOS asks once before the first start.
+
+The ticket is stapled to the `.dmg`, so a player's Mac needs no online check on the first start.
 
 Without secrets the job doesn't start at all, so no Mac runner is spent on it.
 

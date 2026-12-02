@@ -76,6 +76,9 @@ shared! {
         LIQUID = 32,
         /// A clipped model face has uniform light in word 6 and its six clipping planes in word 7.
         CLIP = 64,
+        /// chiacraft: with `FLAT`, a plant's box on more of the same plant (a double plant's
+        /// upper half): a pack sways it whole with the top of the one below, not from its foot.
+        STACKED = 128,
     }
     /// Distant terrain record (`client::lod`), four words in the faces' pages: x, z in the tile
     /// (10 bits each), direction, tint kind, sky light; texture and biome like a face's; y
@@ -276,8 +279,10 @@ pub mod terrain {
             CAVE_ROOF_SHIFT = 8,
             SOIL_DEPTH_SHIFT = 16,
             /// chiacraft: CPU-made heights at a tile's cave corners (`terrain.wgsl` `lod`): a grid
-            /// every 4 blocks, this many a side, from its first sample's (level 2 spans 38).
-            CUSTOM_CORNERS = 40,
+            /// every 4 blocks, this many a side, from its first sample's. Level 2's last workgroup
+            /// reads corners 0..=40 (its span's +2), so 41: with 40 its last row read past the
+            /// corners into the next words and its last column wrapped (gl7chk, 1926 lod tiles).
+            CUSTOM_CORNERS = 41,
         }
         /// GPU-only distant terrain: one shared corner grid, and two indirect draws
         /// followed by compact ground/wall and water records.
@@ -2479,7 +2484,9 @@ mod tests {
         use terrain::*;
         assert_eq!(d::SEEDS as usize + SEEDS.len(), d::FIELD_OFF as usize);
         assert!(d::SCATTER_OFF < d::LEN);
-        let src = prelude() + include_str!("../assets/shaders/terrain.wgsl");
+        // chiacraft (gpu-land): the shader calls `gpu_landform`, spliced in after the prelude
+        // (the stub the shader falls back to when no landform's WGSL compiles).
+        let src = prelude() + &crate::client::terrain_gpu::land_wgsl_stub() + include_str!("../assets/shaders/terrain.wgsl");
         let module = naga::front::wgsl::parse_str(&src).expect("terrain shader parses");
         naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all())
             .validate(&module)

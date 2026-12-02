@@ -1542,6 +1542,22 @@ impl Client {
         self.world.pending_meshes() + self.meshes.len()
     }
 
+    /// chiacraft (ci-snow-load): meshes still to come or to upload of cubes never drawn: a
+    /// world's first load (`Running::load_state`); drawn cubes meshed again don't hold it.
+    pub fn first_meshes_pending(&self) -> usize {
+        self.world.first_meshes_pending()
+            + self
+                .meshes
+                .iter()
+                .filter(|m| !self.world.shown(m.pos))
+                .count()
+    }
+
+    /// chiacraft: meshes made and not yet taken in, for the slow-load log.
+    pub fn meshes_waiting(&self) -> usize {
+        self.meshes.len()
+    }
+
     /// The key that swaps what is in the two hands.
     fn swap_hands(&mut self, input: &Input) {
         if input.captured && !self.mode.has(crate::tag_bits::game_mode::NO_INTERACT) && self.pressed_without_helm(input, "core:swap_hands")

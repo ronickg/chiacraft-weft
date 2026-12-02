@@ -422,6 +422,15 @@ pub fn by_name(name: &str) -> Option<u32> {
     content().game.catalog.find(ek::CONFIG, name)
 }
 
+/// chiacraft: [`by_name`], None while no content is frozen (unit tests of code that reads its
+/// switches, which then take their defaults).
+pub fn try_by_name(name: &str) -> Option<u32> {
+    crate::content::try_content()?
+        .game
+        .catalog
+        .find(ek::CONFIG, name)
+}
+
 pub fn automated() -> bool {
     AUTOMATED.load(Ordering::Relaxed)
 }
@@ -1055,6 +1064,30 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
         // stage) run on the finish pool before any cube waiting to be finished (`terrain_gpu::
         // spawn_custom`); off: in turn behind them, as before. Read once.
         number("core:custom_first", ck::BOOL, 0.0, 0.0, 1.0, 0.0),
+        // chiacraft (terrain thread T1, 12-01, no page): the client terrain thread lights cubes
+        // with the light pool instead of waiting on it (`client::terrain::helped`), on (nc40:
+        // 20x p95 ~190 ms better in both runs); off: as before. The same results in the same
+        // order. Read once.
+        number("core:terrain_helps", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
+        // chiacraft (terrain thread T2, 12-01, no page): the ground bands of the next columns to
+        // ask worked out ahead on the light pool, columns already known taken from the GPU's, the
+        // cache or the cube jobs' heights (`client::terrain::find_bands_ahead`); off: worked out
+        // while the terrain thread waits, as before. The same bands. Read once.
+        number("core:bands_ahead", ck::BOOL, 0.0, 0.0, 1.0, 0.0),
+        // chiacraft (mesh wait L2, 12-01, no page): a near cube goes to the client world once lit,
+        // not held until the 26 around it are here too (`client::terrain::hand_over_lit`); the
+        // client still meshes it once its own 26 are there. Off: held, as upstream. Read once.
+        // 2 (L2b, the default since nc46): sent once lit and once settled, not on every light
+        // change in between.
+        number("core:hand_over_lit", ck::INT, 2.0, 0.0, 2.0, 1.0),
+        // chiacraft (L2, no page): set to a new number, the client world compares every near cube
+        // with the terrain thread's and logs it (`ClientWorld::near_check`); scripts, after a leg.
+        number("core:near_check", ck::INT, 0.0, 0.0, 1000.0, 1.0),
+        // chiacraft (generation order G1, 12-01, no page): the view's columns asked in squares of
+        // this many a side, so a cube's neighbours are asked together (`client::terrain::ask_groups`);
+        // 0 or 1: one column at a time, as before. 2 by default (nc47: no loss anywhere; 3 is
+        // better at 20x but a little worse at 5x). Read once.
+        number("core:ask_groups", ck::INT, 2.0, 0.0, 8.0, 1.0),
         number("core:start_cells", ck::INT, 4096.0, 1024.0, 4194304.0, 1024.0),
         // chiacraft (gpu-land, 12-01, no page): a CPU landform with a GPU twin (`Landform::gpu`:
         // base's land) worked out in the GPU's terrain pass from per-area tables, instead of mods'
@@ -1062,6 +1095,12 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
         // `core:terrain_check` each cube column's heights are compared with the CPU's, which are
         // kept on any difference. Read once.
         number("core:gpu_land", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
+        // chiacraft (gpu-land tiles, 12-01): the same for distant tiles (lod and far): each sample
+        // reads its group's tables (`land::gpu::tables_groups`) instead of CPU-made heights. With
+        // `core:terrain_check` the tiles carry the CPU's heights too, the GPU counts the samples
+        // that differ and draws the CPU's. Read once; needs the GPU landform (`core:gpu_land`'s
+        // shader), which it compiles in by itself.
+        number("core:gpu_land_tiles", ck::BOOL, 0.0, 0.0, 1.0, 0.0),
         // chiacraft (sounds-freeze, 11-30): the game's music opened on the sound files' thread and
         // `name*` sound files listed from the asset index, not the disk (`audio::off_thread`); off:
         // both on the frame's thread as upstream (a 165-209 ms frame when a track started), live.
