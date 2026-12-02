@@ -5242,7 +5242,8 @@ fn display(c: vec3<f32>) -> vec3<f32> {
 fn bliss_saturate(t: vec3<f32>) -> vec3<f32> {
     let g = pow(max(t, vec3(0.0)), vec3(1.0 / 2.2));
     let gy = dot(g, vec3(0.299, 0.587, 0.114));
-    return pow(max(g + (g - vec3(gy)) * 0.3, vec3(0.0)), vec3(2.2));
+    // `look_saturation` scales the colour (0: grey; 1 Bliss's +30 % as made).
+    return pow(max(vec3(gy) + (g - vec3(gy)) * 1.3 * look_knob(OPT_SATURATION), vec3(0.0)), vec3(2.2));
 }
 // Off while the sharpening reads the picture before Bliss's saturation (`base:look_sharpen_first` 1).
 var<private> FINISH_SATURATE: bool = true;

@@ -3,6 +3,8 @@
 # look_canopy, look_leaf_sun, each against the base. Before the change their minimum (0.5/0.5/0.7/0.2/0.5) held.
 # (e) a live FOV change with TAA (core:aa 1, the default) at the far-tree pose: the Mac look test drew only the
 # sky after `set_config core:fov 30`.
+# Then look_shade and look_fill under a roof: a stone floor in the sky, half roofed (shade acts only under cover, so the
+# old-growth vista from above, all open sky, cannot show it).
 loaded
 idle
 chat /tk mode creative
@@ -67,5 +69,28 @@ shot s3_e4_fov30_turned.png
 set_config core:fov 70
 wait 4
 shot s3_e5_back70.png
+chat /tick unfreeze
+chat /tk fill -8 239 -12 8 239 4 base:stone
+chat /tk fill -8 244 -12 0 244 4 base:stone
+chat /tk fill -8 240 -12 -8 243 4 base:stone
+chat /tp 4.5 241.6 9.5
+wait 4
+look 0 -20
+chat /tick freeze
+wait 4
+shot s3_c0_roof_base.png
+set_config base:look_shade 0
+wait 3
+shot s3_c1_roof_shade0.png
+set_config base:look_shade 2
+wait 3
+shot s3_c2_roof_shade2.png
+set_config base:look_shade 1
+set_config base:look_fill 0
+wait 3
+shot s3_c3_roof_fill0.png
+set_config base:look_fill 1
+wait 3
+shot s3_c4_roof_base_again.png
 where end
 quit
