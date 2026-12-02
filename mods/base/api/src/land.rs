@@ -17,7 +17,7 @@
 //! - **Mesas** in the hot, dry land: flat tops on two or three tiers, each a steep cliff and a
 //!   ledge, the cliffs bare (`ROCK_FALL`).
 //!
-//! Snow lies above a snow line that falls with the climate's temperature (`SNOW_LINES`), lower in
+//! Snow lies above a snow line that falls with the climate's temperature (`snow_line`), lower in
 //! drifts (`SNOW_DRIFT`); steep faces are bare rock in patches of stone and cobbles.
 //!
 //! Positions are in 1/16 block (Q4) and noise values in 1/4096 (`ONE`), as in
@@ -702,9 +702,27 @@ pub const RIVER_BEDS: [(&str, &str); 10] = [
     ("plains", "sand"),
 ];
 
-/// Snow lies above these heights, by the climate's temperature: (below this temperature, the
-/// line), coldest first; the last band holds for everything warmer.
-pub const SNOW_LINES: [(f64, i32); 3] = [(-0.15, 146), (0.12, 162), (f64::INFINITY, 180)];
+/// The permanent snow (terrain-wins, 12-02: one smooth line, no longer three steps of y 146, 162
+/// and 180 by the temperature, which jumped 16-18 blocks along a range): it lies where the
+/// temperature field, cooled `SNOW_COOLING` a block above the sea and by the slope's aspect
+/// (`SNOW_ASPECT`), is under `SNOW_COLD` (`snow_cold`): `SNOW_LINE_SEA` blocks over the sea where
+/// the field is 0, `SNOW_PER_T` blocks higher per unit warmer (the old steps' middles: y 146 at
+/// -0.15, 162 at 0.12; a hot desert's peaks, 0.5, about y 185). Game-scaled: the air's real-world
+/// lapse (`vitals::air::LAPSE`, what the weather, body warmth, the snow lying and the biomes' cooling
+/// read) would put a temperate peak's lasting snow 400 blocks up, over every mountain.
+pub const SNOW_LINE_SEA: f64 = 93.0;
+pub const SNOW_PER_T: f64 = 60.0;
+pub const SNOW_COOLING: f64 = 1.0 / SNOW_PER_T;
+pub const SNOW_COLD: f64 = -SNOW_LINE_SEA * SNOW_COOLING;
+/// Slopes facing the pole (falling to -z, north: the sun's tilted path runs through the south, +z)
+/// hold their snow this many blocks lower, slopes facing the sun as much higher (the real gap is
+/// 100-300 m), all of it from 45°: by the ridges' slope (`ridges`) over `SNOW_SLOPE_REACH` blocks
+/// either way.
+pub const SNOW_ASPECT: f64 = 10.0;
+pub const SNOW_SLOPE_REACH: f64 = 6.0;
+/// Snow doesn't stick where the ridges are steeper than about 45-50° (rise over run 1 is 45°): the
+/// steepness field (`SNOW_STEEP_FIELD`) ramps over `SNOW_STEEP` and snow holds under half of it.
+pub const SNOW_STEEP: (f64, f64) = (0.9, 1.25);
 /// In drifts the snow comes this many blocks lower: patches about `SNOW_DRIFT_SIZE` blocks
 /// across, where the drift noise is over `SNOW_DRIFT_FROM`.
 pub const SNOW_DRIFT: i32 = 9;
@@ -798,14 +816,96 @@ pub const MOUNTAINS_FIELD: &str = "base:mountains";
 pub const SEQUOIA_FIELD: &str = "base:sequoia_groves";
 pub const SNOW_DRIFT_FIELD: &str = "base:snow_drift";
 pub const OLD_GROWTH_FIELD: &str = "base:old_growth";
+/// The ridges' height (`ridges`, Q4) `SNOW_SLOPE_REACH` blocks to the south (+z), north, east and
+/// west, each worked out once: the slope the snow reads.
+pub const RIDGE_FIELDS: [&str; 4] = ["base:ridges_s", "base:ridges_n", "base:ridges_e", "base:ridges_w"];
+/// The temperature field with the slope's aspect (`snow_cold`), which rules cool by the height
+/// (`SNOW_COOLING`): where the lasting snow lies (and, from step 2, the treeline).
+pub const SNOW_COLD_FIELD: &str = "base:snow_cold";
+/// How steep the ridges are, 0 to 1 over `SNOW_STEEP` (`snow_steep`).
+pub const SNOW_STEEP_FIELD: &str = "base:snow_steep";
 
 pub fn rule_fields() -> Vec<(&'static str, Expr)> {
+    let d = SNOW_SLOPE_REACH;
+    let at = |dx: f64, dz: f64| ridges_expr().at(Expr::x() + Expr::blocks(dx), Expr::z() + Expr::blocks(dz));
+    let [s, n, e, w] = RIDGE_FIELDS.map(Expr::field);
+    let rise = MOUNTAINS_RISE.mask();
+    // Ground rising to the south faces north; both slopes at the middle's rise (one mask, read
+    // where the column is).
+    let north = (s - n) * rise.clone();
+    let east = (e - w) * rise;
     vec![
         (MOUNTAINS_FIELD, MOUNTAINS_AREA.mask()),
         (SEQUOIA_FIELD, SEQUOIA_AREA.mask()),
         (SNOW_DRIFT_FIELD, Expr::fbm(salt::SNOW_DRIFT, SNOW_DRIFT_SIZE, 3).ramp(-0.2, 0.2)),
         (OLD_GROWTH_FIELD, OLD_GROWTH_AREA.mask()),
+        (RIDGE_FIELDS[0], at(0.0, d)),
+        (RIDGE_FIELDS[1], at(0.0, -d)),
+        (RIDGE_FIELDS[2], at(d, 0.0)),
+        (RIDGE_FIELDS[3], at(-d, 0.0)),
+        (
+            SNOW_COLD_FIELD,
+            Expr::temperature() - Expr::value(2.0 * SNOW_ASPECT * SNOW_COOLING) * north.clone().ramp_blocks(-2.0 * d, 2.0 * d)
+                + Expr::value(SNOW_ASPECT * SNOW_COOLING),
+        ),
+        (
+            SNOW_STEEP_FIELD,
+            north
+                .abs()
+                .max(east.abs())
+                .ramp_blocks(2.0 * d * SNOW_STEEP.0, 2.0 * d * SNOW_STEEP.1),
+        ),
     ]
+}
+
+/// The mountains' ridges alone (`shape::mountains` without its hills and without its rise), Q4:
+/// the slopes the snow reads come from them (`rule_fields`).
+fn ridges_expr() -> Expr {
+    let r = || Expr::ridge(fixed::salt::MOUNTAINS, MOUNTAINS.1);
+    r() * r() * Expr::blocks(MOUNTAINS.0)
+}
+
+/// `ridges_expr` at (`x`, `z`) (Q4): the same integers.
+fn ridges(f: &Fields, x: i32, z: i32) -> i32 {
+    let r = f.ridge(fixed::salt::MOUNTAINS, x, z, q4(MOUNTAINS.1));
+    (((r * r) >> 12) * q4(MOUNTAINS.0)) >> 12
+}
+
+/// The engine's `MUL`: each side held to +-46340, the product over 4096.
+fn mul(a: i32, b: i32) -> i32 {
+    const LIMIT: i32 = 46340;
+    (a.clamp(-LIMIT, LIMIT) * b.clamp(-LIMIT, LIMIT)) >> 12
+}
+
+/// The ridges' slopes at column `h` (Q4 rises over `2 * SNOW_SLOPE_REACH`, at its rise): toward
+/// the north (ground rising to the south: the slope faces north) and toward the east.
+fn ridge_slopes(h: &Here) -> (i32, i32) {
+    let d = q4(SNOW_SLOPE_REACH);
+    let rise = MOUNTAINS_RISE.at(h);
+    let r = |dx: i32, dz: i32| ridges(h.f, h.x + dx, h.z + dz);
+    (mul(r(0, d) - r(0, -d), rise), mul(r(d, 0) - r(-d, 0), rise))
+}
+
+/// `SNOW_COLD_FIELD` at column `h`: its temperature, colder facing the pole, warmer facing the sun.
+pub fn snow_cold(h: &Here) -> i32 {
+    let (north, _) = ridge_slopes(h);
+    let d = q4(2.0 * SNOW_SLOPE_REACH);
+    h.temperature() - mul(q12(2.0 * SNOW_ASPECT * SNOW_COOLING), ramp(north, -d, d)) + q12(SNOW_ASPECT * SNOW_COOLING)
+}
+
+/// `SNOW_STEEP_FIELD` at column `h`.
+pub fn snow_steep(h: &Here) -> i32 {
+    let (north, east) = ridge_slopes(h);
+    let d = 2.0 * SNOW_SLOPE_REACH;
+    ramp(north.abs().max(east.abs()), q4(d * SNOW_STEEP.0), q4(d * SNOW_STEEP.1))
+}
+
+/// A climate field's value `v` (Q12) cooled by `per_block` (field units a block) times the height
+/// `h` (blocks) above the sea: what a rule `cooled` by the height tests (the engine's
+/// `server::terrain::Cond::value`, the same integers).
+pub fn cooled(v: i32, per_block: f64, h: i32) -> i32 {
+    let k = (per_block * (1 << 20) as f64).round().clamp(-65536.0, 65536.0) as i32;
+    v.wrapping_sub(k.wrapping_mul((h - SEA).clamp(-32767, 32767)) >> 8)
 }
 
 /// A preset's height times its area's strength, as the engine adds it.
@@ -1734,20 +1834,42 @@ pub fn tropical_water(f: &Fields, x: i32, z: i32, h: i32) -> Option<i32> {
     None
 }
 
-/// The snow line (blocks) at temperature `t` (Q12): the band's height from `SNOW_LINES`.
+/// The lasting snow's line (blocks) on level ground at temperature `t` (Q12), no aspect: the lowest
+/// height where `cooled(t, SNOW_COOLING, ..)` is under `SNOW_COLD` (the tarns and glaciers sit by it).
 pub fn snow_line(t: i32) -> i32 {
-    SNOW_LINES
-        .iter()
-        .find(|(below, _)| t < q12(*below))
-        .map_or(SNOW_LINES[SNOW_LINES.len() - 1].1, |b| b.1)
+    let cold = q12(SNOW_COLD);
+    // About right from the line's formula, then to the exact integer.
+    let mut h = SEA + ((t - cold) as f64 / 4096.0 * SNOW_PER_T).ceil() as i32;
+    while cooled(t, SNOW_COOLING, h - 1) < cold {
+        h -= 1;
+    }
+    while cooled(t, SNOW_COOLING, h) >= cold {
+        h += 1;
+    }
+    h
+}
+
+/// The lowest the lasting snow comes anywhere (the coldest field, a pole-facing slope, a drift).
+pub fn snow_line_lowest() -> i32 {
+    snow_line(q12(-1.4)) - SNOW_ASPECT.ceil() as i32 - SNOW_DRIFT
 }
 
 /// Whether snow lies on ground at `height` (blocks) at (`x`, `z`) (Q4), as the snow rules decide
-/// (`mods/base/src/land.rs`): above the snow line, or `SNOW_DRIFT` lower in a drift.
+/// (`mods/base/src/land.rs`): where the field cooled by the height and the aspect (`snow_cold`) is
+/// under `SNOW_COLD`, or `SNOW_DRIFT` blocks' worth lower in a drift, and the ridges not too steep
+/// (`snow_steep`).
 pub fn snowy(f: &Fields, x: i32, z: i32, height: i32) -> bool {
-    let line = snow_line(f.temperature(x, z));
+    if height < snow_line_lowest() {
+        return false;
+    }
+    let here = Here::new(f, x, z);
+    let v = cooled(snow_cold(&here), SNOW_COOLING, height);
+    let cold = q12(SNOW_COLD);
+    if v >= q12(SNOW_COLD + SNOW_DRIFT as f64 * SNOW_COOLING) || snow_steep(&here) >= q12(0.5) {
+        return false;
+    }
     let drift = ramp(f.fbm(salt::SNOW_DRIFT, x, z, q4(SNOW_DRIFT_SIZE), 3), q12(-0.2), q12(0.2));
-    height >= line || (height >= line - SNOW_DRIFT && drift >= q12(SNOW_DRIFT_FROM))
+    v < cold || drift >= q12(SNOW_DRIFT_FROM)
 }
 
 /// The rocks a column's face shows (`rock_set`).
@@ -2623,15 +2745,52 @@ mod tests {
         assert!(STRATA.iter().all(|r| rocks.contains(r)), "{rocks:?}");
     }
 
+    /// One smooth line (terrain-wins, 12-02): it falls with the cold a block or so per step of the
+    /// field, never in the old 16-18-block jumps, sits where the old steps' middles were, and is
+    /// exactly where a rule cooled by the height turns.
     #[test]
-    fn snow_lines_fall_with_the_cold() {
-        assert!(
-            SNOW_LINES
-                .windows(2)
-                .all(|w| w[0].0 < w[1].0 && w[0].1 < w[1].1)
-        );
-        assert_eq!(snow_line(q12(-0.5)), SNOW_LINES[0].1);
-        assert_eq!(snow_line(q12(0.9)), SNOW_LINES[2].1);
+    fn snow_line_is_smooth_and_falls_with_the_cold() {
+        let lines: Vec<i32> = (-140..=140).map(|t| snow_line(q12(t as f64 / 100.0))).collect();
+        assert!(lines.windows(2).all(|w| w[0] <= w[1] && w[1] - w[0] <= 1), "{lines:?}");
+        assert!((snow_line(q12(-0.15)) - 146).abs() <= 2, "{}", snow_line(q12(-0.15)));
+        assert!((snow_line(q12(0.12)) - 162).abs() <= 2, "{}", snow_line(q12(0.12)));
+        assert!(snow_line_lowest() < snow_line(q12(-1.4)));
+        for t in [-0.5, 0.0, 0.2, 0.5] {
+            let line = snow_line(q12(t));
+            assert!(cooled(q12(t), SNOW_COOLING, line) < q12(SNOW_COLD));
+            assert!(cooled(q12(t), SNOW_COOLING, line - 1) >= q12(SNOW_COLD));
+        }
+    }
+
+    /// The rules' fields and their Rust mirrors give the same integers, so `snowy` (the tarns,
+    /// glaciers and planting read it) is where the snow rules put snow; pole-facing slopes hold it
+    /// lower than sun-facing ones, and the steepest ridges hold none.
+    #[test]
+    fn snow_reads_aspect_and_slope() {
+        let f = fields(1);
+        let (mut north, mut south, mut steep) = (0, 0, 0);
+        for i in 0..4000 {
+            let (x, z) = ((i % 64) * 16 * 37 - 20000 * 16, (i / 64) * 16 * 41 - 20000 * 16);
+            let h = Here::new(&f, x, z);
+            if MOUNTAINS_RISE.at(&h) < q12(0.5) {
+                continue;
+            }
+            let (n, _) = ridge_slopes(&h);
+            let warm = snow_cold(&h) - h.temperature();
+            if n > q4(4.0) {
+                north += 1;
+                assert!(warm < 0, "a pole-facing slope is colder: {warm}");
+            } else if n < -q4(4.0) {
+                south += 1;
+                assert!(warm > 0, "a sun-facing slope is warmer: {warm}");
+            }
+            if snow_steep(&h) >= q12(0.5) {
+                steep += 1;
+                assert!(!snowy(&f, x, z, snow_line_lowest() + 400));
+            }
+        }
+        assert!(north > 20 && south > 20, "{north} {south}");
+        let _ = steep;
     }
 
     /// Tester 2 found no desert in 114 spots out to 18,000 blocks on seed 1 while the desert's

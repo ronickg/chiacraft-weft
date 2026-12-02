@@ -6623,8 +6623,10 @@ crate::data! {
 }
 
 crate::data! {
-    /// A rule's condition: field `name` is in `min <= value < max`.
-    pub struct RuleRange { pub name: alloc::string::String, pub min: f64, pub max: f64 }
+    /// A rule's condition: field `name` is in `min <= value < max`. chiacraft (terrain-wins):
+    /// with `per_block` (field units per block, 0: none) the value tested is the field less
+    /// `per_block` times the column's height above `from` (blocks): a climate cooled by height.
+    pub struct RuleRange { pub name: alloc::string::String, pub min: f64, pub max: f64, pub per_block: f64, pub from: i32 }
 }
 
 crate::data! {

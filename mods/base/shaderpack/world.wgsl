@@ -84,6 +84,49 @@ fn glow_of(tex: u32) -> u32 {
     return glow_map[tex];
 }
 
+// `VOut::slot`: the block shader's slot in the low 16 bits, the surface's biome + 1 above them (0:
+// not known) for the snow lying by height (`snow_cover`; terrain-wins, 12-02).
+const SLOT_BIOME_MASK: u32 = 0xffff0000u;
+
+fn slot_biome(biome: u32) -> u32 {
+    return min(biome + 1u, 65535u) << 16u;
+}
+
+fn slot_shader(in: VOut) -> u32 {
+    return in.slot & 0xffffu;
+}
+
+// A biome's snow by height (`vitals::air::SnowProfile::pack`: r the cover at the sea, g where more
+// begins to lie and b where it is full, in 4-block steps) as the cover `up` blocks above the sea.
+fn profile_cover(c: u32, up: f32) -> f32 {
+    let sea = f32((c >> 16u) & 255u) / 255.0;
+    let lo = f32((c >> 8u) & 255u) * 4.0;
+    let hi = f32(c & 255u) * 4.0;
+    if up <= lo || hi <= lo {
+        return select(sea, 1.0, up >= hi);
+    }
+    return sea + (1.0 - sea) * clamp((up - lo) / (hi - lo), 0.0, 1.0);
+}
+
+// The snow lying on a surface at `pos` (world) of biome `biome1` - 1: its biome's profile at its
+// height (the weather's, `seasons.rs` tells it as the tint kind `TINT_SNOW`), so a far desert is not
+// dusted with the player's snow and winter's snow lies lower on far hills. Where the surface doesn't
+// say (a merged far cell, a far tile), the profile of the camera's column; the player's own cover
+// where there is none yet.
+fn snow_cover(biome1: u32, pos: vec3<f32>) -> f32 {
+    var c = 0u;
+    if biome1 != 0u {
+        c = biomes[(biome1 - 1u) * g.extra.z + TINT_SNOW - 1u];
+    } else {
+        let cam = g.cam_cube.xyz * 16 + vec3<i32>(floor(g.cam_frac.xyz));
+        c = column_tint(cam.x, cam.z, TINT_SNOW) & 0xffffffu;
+    }
+    if c == 0u {
+        return scene.ground.x;
+    }
+    return profile_cover(c, pos.y - SEA_LEVEL);
+}
+
 fn unpack_rgb(c: u32) -> vec3<f32> {
     return vec3<f32>(f32((c >> 16u) & 255u), f32((c >> 8u) & 255u), f32(c & 255u)) / 255.0;
 }
@@ -303,7 +346,7 @@ fn vs_face(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> 
     out.blend = fr.blend;
     out.glow = glow_of(fr.a);
     out.light = on_body(corner_light(w2, w3, c), origins[ii].w);
-    out.slot = shader_of(tex_id);
+    out.slot = shader_of(tex_id) | slot_biome(w1 >> FACE_BIOME_SHIFT);
     out.pos = world;
     // A structure's blocks: where they are in the world (its own coordinates, turned and moved).
     if origins[ii].w != 0 {
@@ -390,7 +433,7 @@ fn vs_quad(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> 
     out.blend = fr.blend;
     out.glow = glow_of(fr.a);
     out.light = on_body(corner_light(records[base + 6u], records[base + 7u], c), origins[ii].w);
-    out.slot = shader_of(tex_id);
+    out.slot = shader_of(tex_id) | slot_biome(w4 >> FACE_BIOME_SHIFT);
     out.pos = world;
     // A structure's blocks: where they are in the world (its own coordinates, turned and moved).
     if origins[ii].w != 0 {
@@ -952,7 +995,7 @@ fn shade_soft_lit(in: VOut, albedo_in: vec4<f32>, soft: f32) -> vec4<f32> {
     // land stayed green at any cover (Terrain's edge look, 11-04).
     var snow = 0.0;
     if in.kind.z == 0u {
-        snow = snow_on(n, in.pos, in.light.x);
+        snow = snow_on(n, in.pos, in.light.x, snow_cover(in.slot >> 16u, in.pos));
         albedo = vec4(mix(albedo.rgb, vec3(0.86, 0.9, 0.95), snow), albedo.a);
     }
     var light = surface_light(in, n, mix(in.color, vec3(1.0), snow), ao);
@@ -964,7 +1007,7 @@ fn shade_soft_lit(in: VOut, albedo_in: vec4<f32>, soft: f32) -> vec4<f32> {
         light = max(light, select(pow(in.tint, vec3(2.2)), vec3(1.0), in.overlay != 0u) * e * 1.7);
     }
     var lit: vec4<f32>;
-    if in.slot == 0u {
+    if slot_shader(in) == 0u {
         lit = vec4(albedo.rgb * light, albedo.a);
         if mat.has {
             let shine = mat_shine(in, mat, n, albedo.rgb, light);
@@ -1027,7 +1070,7 @@ fn shade_soft_lit(in: VOut, albedo_in: vec4<f32>, soft: f32) -> vec4<f32> {
             }
         }
     } else {
-        lit = block_shade(in.slot, BlockPixel(in.uv, albedo, light, in.pos, scene.params.w));
+        lit = block_shade(slot_shader(in), BlockPixel(in.uv, albedo, light, in.pos, scene.params.w));
     }
     // The debug view: the sun's or the sky's light alone, on white (`look_debug` 1 and 2; 3 to 5 are
     // the mist banks', `bank_march`).
@@ -1074,7 +1117,7 @@ fn shade_soft_lit(in: VOut, albedo_in: vec4<f32>, soft: f32) -> vec4<f32> {
     // Rain on the ground (`rain_on_ground`, look.wgsl: the path tracer's pixels take it too).
     let leafy = in.kind.z != 0u || in.kind.x == TINT_FOLIAGE;
     lit = vec4(rain_on_ground(lit.rgb, n, in.rel, in.pos, in.light.x, leafy), lit.a);
-    if fantasy_opt(OPT_RAIN_DARK) < 0.5 && !(land_from_sky() && in.slot == 0u && !mat.has) {
+    if fantasy_opt(OPT_RAIN_DARK) < 0.5 && !(land_from_sky() && slot_shader(in) == 0u && !mat.has) {
         lit = vec4(lit.rgb + rain_sun(in, n), lit.a);
     }
     // The air before it glows with the placed lights' light (the held one is in `haze_lit`).
@@ -1134,10 +1177,10 @@ fn plain_lit(in: VOut, albedo: vec4<f32>, ao: f32) -> vec4<f32> {
         let e = textureSampleLevel(textures[in.glow], nearest_clamp, in.uv, 0.0).r;
         light = max(light, in.tint * e);
     }
-    if in.slot == 0u {
+    if slot_shader(in) == 0u {
         return vec4(plain_srgb_decode(plain_srgb_encode(albedo.rgb) * light), albedo.a);
     }
-    return block_shade(in.slot, BlockPixel(in.uv, albedo, pow(light, vec3(2.2)), in.pos, scene.params.w));
+    return block_shade(slot_shader(in), BlockPixel(in.uv, albedo, pow(light, vec3(2.2)), in.pos, scene.params.w));
 }
 
 // The engine's `shade`: lit, then fogged.
@@ -1175,7 +1218,7 @@ fn plain_translucent(in: VOut) -> vec4<f32> {
 
 // The material at this pixel: none for distant terrain, plants, models and far off (from 96 blocks).
 fn shade_mat(in: VOut, albedo: vec3<f32>) -> Mat {
-    if in.dist > 96.0 || in.kind.y != 0u || in.kind.z != 0u || in.slot != 0u {
+    if in.dist > 96.0 || in.kind.y != 0u || in.kind.z != 0u || slot_shader(in) != 0u {
         return mat_none();
     }
     // Where the entry placed the texel (`mat_place`: parallax's shifted texel, the albedo's mip),
@@ -1295,7 +1338,7 @@ fn pom_uv(in: VOut, du: vec2<f32>, dv: vec2<f32>) -> vec2<f32> {
     let du2 = dpdy(in.uv);
     let level = pom_level();
     let far = pom_far(level);
-    if level == 0u || scene.rt.x > 2.5 || in.dist > far || in.kind.y != 0u || in.kind.z != 0u || in.slot != 0u || in.kind.x == TINT_WATER {
+    if level == 0u || scene.rt.x > 2.5 || in.dist > far || in.kind.y != 0u || in.kind.z != 0u || slot_shader(in) != 0u || in.kind.x == TINT_WATER {
         return in.uv;
     }
     let ni = mat_relief(in.layer);
@@ -2733,7 +2776,9 @@ fn vs_lod(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> V
     out.layer2 = fr.b;
     out.blend = fr.blend;
     out.glow = 0xffffffffu;
-    out.slot = 0u;
+    // No block shader; its biome for the snow lying (`snow_cover`), unless a merged far cell's
+    // colour holds its place (`covered`).
+    out.slot = select(slot_biome(w1 >> FACE_BIOME_SHIFT), 0u, covered);
     out.overlay = 0u;
     // A little of the near blocks' corner shading: their slopes' sides darker than their tops.
     out.light = vec4(1.0, 0.0, 0.0, 0.0);
@@ -3307,7 +3352,7 @@ fn lod_color(in_lod: VOut) -> vec4<f32> {
     // through the interpolants. The same colours from a smaller shader (Android port, 11-06).
     var in = in_lod;
     in.glow = 0xffffffffu;
-    in.slot = 0u;
+    in.slot = in_lod.slot & SLOT_BIOME_MASK;
     in.overlay = 0u;
     in.light = vec4(1.0, 0.0, 0.0, 0.0);
     in.kind = vec4(in_lod.kind.x, 1u, 0u, in_lod.kind.w);

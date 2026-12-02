@@ -1,9 +1,9 @@
 //! The overworld's land (`reports/world-looks.md`, change 5): its shape, where each biome stands,
 //! snow on the heights, and bare rock on steep faces. The numbers and the shapes are in
 //! `base_api::land`; other mods edit the terrain by the names here (`base:desert`,
-//! `base:mountains`, `base:snow_1`, the features `mountains`, `mesas`, `rivers`).
+//! `base:mountains`, `base:snow`, the features `mountains`, `mesas`, `rivers`).
 
-use base_api::land::{self as l, SNOW_LINES};
+use base_api::land as l;
 use weft_sdk::terrain::*;
 use weft_sdk::*;
 
@@ -120,24 +120,25 @@ fn coasts(t: TerrainBuilder<'_>) -> TerrainBuilder<'_> {
 
 /// The heights' rules: snow over its line, the mountains' own ground.
 fn heights(mut t: TerrainBuilder<'_>) -> TerrainBuilder<'_> {
-    // Snow on the heights, the line lower in the cold and in drifts (`base_api::land::snowy`); the
-    // ground is the mountains' (their climate), only its surface is snow.
-    let mut low = f64::NEG_INFINITY;
-    for (i, &(below, line)) in SNOW_LINES.iter().enumerate() {
-        let snow = |name: String| {
-            BiomeRule::new("mountains")
-                .named(&name)
-                .temperature(low..below)
-                .surface("snow", "snow", l::SNOW_DEPTH - 1)
-                .bare_above(i32::MAX)
-        };
-        t = t.rule(snow(format!("snow_{i}")).height(line..)).rule(
-            snow(format!("snow_{i}_drift"))
-                .height(line - l::SNOW_DRIFT..)
+    // Snow on the heights (`base_api::land::snowy`): where the climate cooled by the height and the
+    // slope's aspect is cold enough (one smooth line, terrain-wins 12-02), `SNOW_DRIFT` blocks lower
+    // in drifts, never on the steepest ridges. The ground is the mountains' (their climate), only
+    // its surface is snow.
+    let snow = |name: &str, cold: f64| {
+        BiomeRule::new("mountains")
+            .named(name)
+            .height(l::snow_line_lowest()..)
+            .cooled(l::SNOW_COLD_FIELD, ..cold, l::SNOW_COOLING, SEA)
+            .field(l::SNOW_STEEP_FIELD, ..0.5)
+            .surface("snow", "snow", l::SNOW_DEPTH - 1)
+            .bare_above(i32::MAX)
+    };
+    t = t
+        .rule(snow("snow", l::SNOW_COLD))
+        .rule(
+            snow("snow_drift", l::SNOW_COLD + l::SNOW_DRIFT as f64 * l::SNOW_COOLING)
                 .field(l::SNOW_DRIFT_FIELD, l::SNOW_DRIFT_FROM..),
         );
-        low = below;
-    }
     // A creek in the mountains lies on gravel.
     t.rule(
         BiomeRule::new("mountains")
@@ -710,7 +711,7 @@ fn glaciers(g: &mut Gen) {
     let max_h = cols.iter().map(|c| c.height).max().unwrap_or(0);
     let min_h = cols.iter().map(|c| c.height).min().unwrap_or(0);
     // High ground only: the lowest snow line less the glaciers' reach under it.
-    let lowest = SNOW_LINES.iter().map(|&(_, line)| line).min().unwrap_or(0) - l::GLACIER_BELOW;
+    let lowest = l::snow_line_lowest() - l::GLACIER_BELOW;
     if max_h < lowest || oy > max_h || oy + 15 < min_h - l::GLACIER_THICK {
         return;
     }

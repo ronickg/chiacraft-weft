@@ -1,11 +1,11 @@
-//! Snow lying as blocks (`notes/SYSTEMS.md`, "Snow lying"): the weather's snow cover per biome
-//! (`vitals::air::Place::snow_lying`, kept by `weather::snow_in`) lies as `base:snow_layer`, an
+//! Snow lying as blocks (`notes/SYSTEMS.md`, "Snow lying"): the weather's snow cover per biome and
+//! height (`vitals::air::SnowProfile`, kept by `weather::snow_profile`) lies as `base:snow_layer`, an
 //! eighth of a block a layer, on open ground near players, and melts back. Cheaply: no column
 //! is scanned every tick. Each tick a few columns at random near each player move a layer toward
 //! the cover (`air::SNOW_SAMPLES`, `air::SNOW_REACH`), and each layer block steps down on its own
 //! while there is less snow than it and the air is above freezing (`air::SNOW_MELT_SECS`, `air::melt_chance`: a growth step, so land away from
 //! players melts too and catches up when it loads). Far land shows the cover in the shader
-//! pack's dusting (`snow_on`). Still water freezes the same way (`air::freeze_chance`): its open top
+//! pack's dusting (`snow_on`), by the same profile per biome (`seasons.rs`, `base:snow_line`). Still water freezes the same way (`air::freeze_chance`): its open top
 //! turns to ice in the cold, and ice on water thaws in the warmth. A pond's rim dries in its dry
 //! season on the same visits (`waterholes`). The cover is blended over the biomes round a column (`cover_at`).
 
@@ -77,13 +77,16 @@ fn melts(w: &World, pos: [i32; 3]) -> bool {
     (w.random_below(1 << 16) as f32) < air::melt_chance(here.celsius) * (1 << 16) as f32
 }
 
-/// The snow cover at `pos`, blended over the biomes round it (`vitals::air::AIR_BLEND`), so the
-/// layers thin out across a border instead of stopping at it; `None` before the weather's first
-/// look.
+/// The snow cover at `pos` at its height (`vitals::air::SnowProfile`: deeper up a mountain, the air
+/// `air::LAPSE` a block colder), blended over the biomes round it (`vitals::air::AIR_BLEND`), so
+/// the layers thin out across a border instead of stopping at it; `None` before the weather's
+/// first look.
 fn cover_at(w: &World, pos: [i32; 3]) -> Option<f32> {
-    let mid = weather::snow_in(w.biome(pos))?;
+    let up = (pos[1] - base_api::SEA) as f32;
+    let at = |id: u32| weather::snow_profile(id).map(|p| p.cover(up));
+    let mid = at(w.biome(pos))?;
     let ring = air::ring(pos[0], pos[2], air::AIR_BLEND / 2);
-    Some(air::blend(ring.map(|(x, z)| weather::snow_in(w.biome([x, pos[1], z])).unwrap_or(mid))))
+    Some(air::blend(ring.map(|(x, z)| at(w.biome([x, pos[1], z])).unwrap_or(mid))))
 }
 
 /// How many layers `state` (a snow layer's) has.
