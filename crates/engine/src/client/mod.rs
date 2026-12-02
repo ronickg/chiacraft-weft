@@ -809,6 +809,8 @@ pub struct Client {
     use_delay: f32,
     /// chiacraft (ci-old-1202): a use happened last frame (`use_repeats`).
     used_last_frame: bool,
+    /// chiacraft (ci-flaky-1202): a block broke last frame (`break_waits`).
+    broke_last_frame: bool,
     /// Each action as the server last heard of it (`send_keys`).
     keys_down: Vec<bool>,
     helm_pilot: Option<crate::controller::Pilot>,
@@ -1305,6 +1307,7 @@ impl Client {
             melee_recovery: 0.0,
             use_delay: 0.0,
             used_last_frame: false,
+            broke_last_frame: false,
             keys_down: Vec::new(),
             helm_pilot: None,
             grabbed_body: None,
@@ -2140,6 +2143,8 @@ impl Client {
     fn act(&mut self, input: &Input, dt: f64, look: DVec3) {
         self.placement_preview = None;
         self.break_delay -= dt as f32;
+        // Only for the frame right after a break (`break_waits`), wherever this one looks.
+        let broke_last_frame = std::mem::take(&mut self.broke_last_frame);
         self.melee_recovery -= dt as f32 * self.tick_rate as f32;
         self.use_delay -= dt as f32;
         // The server judges actions by where the player looks, which it only hears 20 times a
@@ -2178,11 +2183,11 @@ impl Client {
                     .then_some((hit.frame, p, part))
             });
         }
-        self.attack(input, dt, &mut send_look);
+        self.attack(input, dt, &mut send_look, broke_last_frame);
         self.use_held(input, dt, look, &mut send_look);
     }
 
-    fn attack(&mut self, input: &Input, dt: f64, send_look: &mut LookOnce) {
+    fn attack(&mut self, input: &Input, dt: f64, send_look: &mut LookOnce, broke_last_frame: bool) {
         let c = content();
         let target = self.target;
         self.refused_break = self
@@ -2231,8 +2236,13 @@ impl Client {
                 };
                 self.breaking_part = hit.part();
                 let progress = if rate >= 1.0 { 1.0 } else { done + dt as f32 * self.tick_rate as f32 * rate };
-                let waiting = self.break_delay > 0.0
-                    && (self.last_break == Some(target) || (creative && !self.pressed_without_helm(input, "core:attack")));
+                let waiting = break_waits(
+                    self.break_delay,
+                    self.last_break == Some(target),
+                    creative,
+                    self.pressed_without_helm(input, "core:attack"),
+                    broke_last_frame,
+                );
                 if progress >= 1.0 && !waiting {
                     send_look.send(&mut self.conn);
                     let at = self.hit_point(&hit, hit.origin);
@@ -2251,6 +2261,7 @@ impl Client {
                     self.breaking = None;
                     self.last_break = Some(target);
                     self.break_delay = 0.25;
+                    self.broke_last_frame = true;
                     self.swing_arm();
                 } else if rate < 1.0 {
                     self.breaking = Some((hit.frame, hit.origin, progress.min(1.0)));
@@ -5258,6 +5269,36 @@ fn step_player(p: &mut LocalPlayer, input: &Input, block: &impl physics::Cells, 
 /// the next frame (`Running::hold`), and both eggs went, two blocks were placed, a bow shot twice.
 fn use_repeats(pressed: bool, held: bool, use_delay: f32, used_last_frame: bool) -> bool {
     pressed || held && use_delay <= 0.0 && !used_last_frame
+}
+
+/// chiacraft (ci-flaky-1202): whether a break waits this frame, as `use_repeats` for use: the
+/// block just broken waits out `break_delay`; in creative a held button waits it out for the next
+/// block too, and never breaks in the frame right after a break unless pressed anew. A frame
+/// longer than the delay (CI's software Vulkan; a game under 4 fps) made one tap of attack take
+/// both halves of a slab, or the block behind the one broken (cell_parts, break_overlay).
+fn break_waits(break_delay: f32, same_target: bool, creative: bool, pressed: bool, broke_last_frame: bool) -> bool {
+    break_delay > 0.0 && (same_target || creative && !pressed) || broke_last_frame && !pressed
+}
+
+#[cfg(test)]
+mod break_wait_tests {
+    use super::break_waits;
+
+    #[test]
+    fn a_tap_over_a_slow_frame_breaks_once() {
+        // Creative: the press frame breaks; the same tap still down after a 0.5 s frame (delay
+        // 0.25 - 0.5) waits, on the other half as on the same block.
+        assert!(!break_waits(0.0, false, true, true, false));
+        assert!(break_waits(-0.25, false, true, false, true));
+        assert!(break_waits(-0.25, true, false, false, true));
+        // Held on: the frame after that breaks the next, as holding the button always did.
+        assert!(!break_waits(-0.3, false, true, false, false));
+        // Not yet time under a held button; a new press goes at once.
+        assert!(break_waits(0.1, false, true, false, false));
+        assert!(!break_waits(0.1, false, true, true, true));
+        // The block just broken waits out the delay even when pressed again.
+        assert!(break_waits(0.1, true, false, true, false));
+    }
 }
 
 #[cfg(test)]
