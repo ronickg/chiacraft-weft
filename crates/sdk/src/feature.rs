@@ -25,6 +25,7 @@ mod ours {
     pub static THIN: Component<Vec<abi::ExprStep>, Feature> = Component::named(f::THIN);
     pub static THIN_KEEP: Component<u32, Feature> = Component::named(f::THIN_KEEP);
     pub static THIN_BIOMES: Component<Text, Feature> = Component::named(f::THIN_BIOMES);
+    pub static TOUCHES: Component<abi::Callback, Feature> = Component::named(f::TOUCHES);
 }
 
 /// One of the 8 ways a template is placed: quarter turns clockwise seen from above, after a
@@ -312,6 +313,30 @@ impl FeatureBuilder<'_> {
                 }
             }),
         )
+    }
+
+    /// chiacraft (finish pool S5b): for a feature after the trees (a decoration): whether it may
+    /// write into the cube at `origin` (its lowest corner) of dimension `dim`, given the cube
+    /// column's terrain columns (`Gen::columns`; none in a dimension without). Answer `true` when
+    /// unsure: where every such feature answers `false`, distant terrain reads a tree's blocks
+    /// one by one instead of generating the whole cube, so a `false` where it writes draws a tree
+    /// block that isn't there. Cheap: it runs once a cube, before any of it is made. A feature
+    /// that says neither this nor `spares_trees` counts as touching every cube.
+    pub fn touches(self, f: impl Fn(u64, u32, [i32; 3], Option<&[Column; 256]>) -> bool + Send + Sync + 'static) -> Self {
+        self.set(
+            &ours::TOUCHES,
+            callback(move |a: &mut abi::TouchesArgs| {
+                let columns = (!a.columns.is_null()).then(|| unsafe { &*a.columns.cast::<[Column; 256]>() });
+                a.touches = f(a.seed, a.dim, [a.origin.x, a.origin.y, a.origin.z], columns) as u32;
+            }),
+        )
+    }
+    /// chiacraft (finish pool S5b): for a feature after the trees: over its column's ground
+    /// (`Column::height`) it writes only into air or a liquid (plants on the ground, moss beside a
+    /// trunk), so never into a tree standing there; at or under the ground it may write anything.
+    /// Check what you write over the ground is air before writing it.
+    pub fn spares_trees(self) -> Self {
+        self.tag(abi::comp::feature::SPARES_TREES)
     }
 
     // Shape.

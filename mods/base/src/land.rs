@@ -42,22 +42,93 @@ pub fn terrain(r: &mut Registry) {
     crate::developer::page(r.config(&MOUTH_COLUMN).bool(false));
     // chiacraft (finish pool F2): rock faces' falls and landmarks' "anything here" per cube column.
     crate::developer::page(r.config(&COLUMN_SKIPS).bool(false));
-    r.decoration(rock_faces).dimension(&crate::OVERWORLD);
-    r.decoration(rock_faces).dimension(&crate::MC_FOREST);
-    r.decoration(cave_mouths).dimension(&crate::OVERWORLD);
-    r.decoration(cave_mouths).dimension(&crate::MC_FOREST);
-    r.decoration(glaciers).dimension(&crate::OVERWORLD);
-    r.decoration(glaciers).dimension(&crate::MC_FOREST);
-    r.decoration(tarn_water).dimension(&crate::OVERWORLD);
-    r.decoration(tarn_water).dimension(&crate::MC_FOREST);
+    // finish pool S5b: what each says of the trees (distant trees read as points where nothing
+    // after them may write). Rock faces, cave mouths, glaciers, the fray and sea sand write only
+    // at or under their column's ground (`spares_trees`); tarns, coral, landmarks and tropical
+    // water write water, rock or coral over it whatever is there, so they say where they may
+    // (`touches`: their own early returns, which leave a cube untouched).
+    r.decoration(rock_faces)
+        .dimension(&crate::OVERWORLD)
+        .spares_trees();
+    r.decoration(rock_faces)
+        .dimension(&crate::MC_FOREST)
+        .spares_trees();
+    r.decoration(cave_mouths)
+        .dimension(&crate::OVERWORLD)
+        .spares_trees();
+    r.decoration(cave_mouths)
+        .dimension(&crate::MC_FOREST)
+        .spares_trees();
+    r.decoration(glaciers)
+        .dimension(&crate::OVERWORLD)
+        .spares_trees();
+    r.decoration(glaciers)
+        .dimension(&crate::MC_FOREST)
+        .spares_trees();
+    r.decoration(tarn_water)
+        .dimension(&crate::OVERWORLD)
+        .touches(tarn_touches);
+    r.decoration(tarn_water)
+        .dimension(&crate::MC_FOREST)
+        .touches(tarn_touches);
     // Not in the test world: its biomes are the mix's, not the overworld's climate, and the fray
     // put the overworld's taiga and snowy plains ground (snowy grass, podzol) in its old growth.
-    r.decoration(fray_borders).dimension(&crate::OVERWORLD);
-    r.decoration(sea_sand).dimension(&crate::OVERWORLD);
-    r.decoration(sea_sand).dimension(&crate::MC_FOREST);
-    r.decoration(coral).dimension(&crate::OVERWORLD);
-    r.decoration(landmarks).dimension(&crate::OVERWORLD);
-    r.decoration(tropical_water).dimension(&crate::OVERWORLD);
+    r.decoration(fray_borders)
+        .dimension(&crate::OVERWORLD)
+        .spares_trees();
+    r.decoration(sea_sand)
+        .dimension(&crate::OVERWORLD)
+        .spares_trees();
+    r.decoration(sea_sand)
+        .dimension(&crate::MC_FOREST)
+        .spares_trees();
+    r.decoration(coral)
+        .dimension(&crate::OVERWORLD)
+        .touches(coral_touches);
+    r.decoration(landmarks)
+        .dimension(&crate::OVERWORLD)
+        .touches(landmarks_touch);
+    r.decoration(tropical_water)
+        .dimension(&crate::OVERWORLD)
+        .touches(tropical_touches);
+}
+
+/// finish pool S5b: whether `landmarks` may write into the cube at `[ox, oy, oz]`: its own early
+/// returns (a cube under every column's ground, no landmark near), `landmarks_near` whether or not
+/// `COLUMN_SKIPS` is on (it is the sites near, which `landmarks` then places).
+fn landmarks_touch(seed: u64, dimension: u32, [ox, oy, oz]: [i32; 3], cols: Option<&[Column; 256]>) -> bool {
+    if let Some(cols) = cols
+        && oy + 15 < cols.iter().map(|c| c.height).min().unwrap_or(i32::MIN) - l::CRATER_METEORITE_DEPTH.1.max(2)
+    {
+        return false;
+    }
+    landmarks_near(&l::fields(seed), seed, dimension, ox, oz)
+}
+
+/// finish pool S5b: whether `tarn_water` may write into the cube: its own early returns.
+fn tarn_touches(seed: u64, dimension: u32, [ox, oy, oz]: [i32; 3], cols: Option<&[Column; 256]>) -> bool {
+    let Some(cols) = cols else { return false };
+    let lowest = cols.iter().map(|c| c.height).min().unwrap_or(0);
+    if oy + 15 < lowest - 1 || oy + 15 <= SEA {
+        return false;
+    }
+    let top = if COLUMN_SKIPS.get() { tarn_shared(seed, dimension, ox, oz).top } else { tarn_column(seed, ox, oz, |c| c.top) };
+    !top.is_none_or(|top| oy > top)
+}
+
+/// finish pool S5b: whether `tropical_water` may write into the cube: its own early returns (its
+/// biome in the cube, the cube about the sea's level).
+fn tropical_touches(_: u64, _: u32, [_, oy, _]: [i32; 3], cols: Option<&[Column; 256]>) -> bool {
+    let Some(cols) = cols else { return false };
+    let tropical = crate::worldgen::TROPICAL_FOREST.id();
+    cols.iter().any(|c| c.biome == tropical) && oy <= SEA + l::IGAPO_RISE.max(l::IGARAPE_RISE) && oy + 15 >= SEA - 1
+}
+
+/// finish pool S5b: whether `coral` may write into the cube: its own early returns.
+fn coral_touches(_: u64, _: u32, [_, oy, _]: [i32; 3], cols: Option<&[Column; 256]>) -> bool {
+    let Some(cols) = cols else { return false };
+    let (reef, lagoon) = (crate::worldgen::CORAL_REEF.id(), crate::worldgen::LAGOON.id());
+    oy <= SEA && oy + 15 >= SEA - 8 && cols.iter().any(|c| c.biome == reef || c.biome == lagoon)
 }
 
 /// The overworld's land, for it and for the test world on the same seed (`MC_FOREST`): its stone,

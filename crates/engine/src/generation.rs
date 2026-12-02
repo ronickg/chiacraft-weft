@@ -76,6 +76,12 @@ fn snapshot_point() -> u8 {
     *LEVEL.get_or_init(|| crate::config::by_name("core:snapshot_point").map_or(0, |id| crate::config::get(id).clamp(0.0, 2.0) as u8))
 }
 
+/// chiacraft (finish pool S5b): `core:tree_point` (off by default), read once.
+pub fn tree_point_on() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| crate::config::by_name("core:tree_point").is_some_and(|id| crate::config::get(id) != 0.0))
+}
+
 #[derive(Clone, Copy)]
 pub struct Snapshot<'a> {
     pub c: &'a Content,
@@ -218,6 +224,157 @@ impl<'a> Snapshot<'a> {
             }
         }
         Some(s)
+    }
+    /// chiacraft (finish pool S5b, `core:tree_point`): whether no feature after the trees
+    /// (`stage::DECORATION` and later) may write into `cube`, each asked by what it said
+    /// (`features::Touches`): then a block of this snapshot of every feature is the one before
+    /// decoration (`tree_point`). One saying nothing touches every cube. Counted (`TREE_POINTS`).
+    pub(crate) fn spares_trees(&self, cube: IVec3) -> bool {
+        use crate::features::Touches;
+        use std::sync::atomic::Ordering::Relaxed;
+        let asked = std::time::Instant::now();
+        let def = self.def();
+        let mut columns: Option<Option<Arc<[abi::TerrainColumn; 256]>>> = None;
+        let mut by = None;
+        for (fi, f) in def
+            .features
+            .iter()
+            .enumerate()
+            .skip_while(|(_, f)| f.stage < abi::stage::DECORATION)
+        {
+            let touches = match f.touches {
+                Touches::Never => false,
+                Touches::Unknown => {
+                    TREE_POINTS[2].fetch_add(1, Relaxed);
+                    true
+                }
+                Touches::Asked(owner, cb) => {
+                    let cols = columns.get_or_insert_with(|| match &def.terrain {
+                        Some(t) => Some(Arc::new(t.columns(self.seed, cube.x, cube.z).cols)),
+                        None => def.columns(self.seed, cube.x, cube.z),
+                    });
+                    let o = cube * 16;
+                    let mut args = abi::TouchesArgs {
+                        seed: self.seed,
+                        dim: self.dim,
+                        origin: o.to_array().into(),
+                        columns: cols.as_ref().map_or(std::ptr::null(), |c| c.as_ptr()),
+                        touches: 1,
+                    };
+                    crate::host::invoke(owner, cb, &mut args);
+                    if args.touches != 0 {
+                        TREE_POINTS[3].fetch_add(1, Relaxed);
+                    }
+                    args.touches != 0
+                }
+            };
+            if touches {
+                by = Some(fi);
+                break;
+            }
+        }
+        TREE_POINTS[0].fetch_add(1, Relaxed);
+        TREE_POINTS[8].fetch_add(asked.elapsed().as_nanos() as u64, Relaxed);
+        match by {
+            None => {
+                TREE_POINTS[1].fetch_add(1, Relaxed);
+                true
+            }
+            Some(fi) => {
+                *TOUCHED_BY
+                    .lock()
+                    .unwrap()
+                    .entry((self.dim, fi))
+                    .or_default() += 1;
+                false
+            }
+        }
+    }
+    /// chiacraft (finish pool S5b): the block at `p` of this snapshot of every feature (`before`
+    /// past the last stage), in a cube no later feature touches but those that spare trees
+    /// (`spares_trees`): the one before decoration, read as a point (S3, `read_unveined`: the
+    /// terrain, the buried veins, the grid starts within reach), where it stands over its column's
+    /// ground and is neither air nor a liquid, which such a feature never writes into there.
+    /// `None`: the whole cube. With `core:terrain_check` on, the cube of
+    /// every feature is read too, and a difference logged with the feature that wrote the block
+    /// (a `touches` too narrow, or one that should not say `spares_trees`).
+    pub(crate) fn tree_point(&self, p: IVec3) -> Option<u32> {
+        use std::sync::atomic::Ordering::Relaxed;
+        let asked = std::time::Instant::now();
+        TREE_POINTS[4].fetch_add(1, Relaxed);
+        let over = self
+            .def()
+            .column(self.seed, p.x, p.z)
+            .is_some_and(|c| p.y > c.height);
+        let point = over
+            .then(|| Snapshot { before: abi::stage::DECORATION, ..*self }.read_unveined(p, true))
+            .flatten()
+            .filter(|&s| {
+                s != crate::content::AIR
+                    && self
+                        .c
+                        .states
+                        .get(s as usize)
+                        .is_some_and(|i| i.liquid.is_none())
+            });
+        let Some(s) = point else {
+            TREE_POINTS[6].fetch_add(1, Relaxed);
+            return None;
+        };
+        TREE_POINTS[5].fetch_add(1, Relaxed);
+        TREE_POINTS[7].fetch_add(asked.elapsed().as_nanos() as u64, Relaxed);
+        if crate::server::terrain::check_on() {
+            let cube = p.div_euclid(IVec3::splat(16));
+            let old = self.cube(cube)[local_index(p.rem_euclid(IVec3::splat(16)))];
+            if old != s {
+                let n = TREE_POINTS[9].fetch_add(1, Relaxed) + 1;
+                if n <= 50 || n.is_multiple_of(1000) {
+                    log::warn!(
+                        "terrain check: tree point {p} of {}: before decoration {s}, the cube's {old}, written by {} ({n} so far)",
+                        self.def().name,
+                        self.writer(p)
+                    );
+                }
+                return Some(old);
+            }
+        }
+        Some(s)
+    }
+    /// chiacraft (finish pool S5b, for `tree_point`'s check): which feature after the trees changed
+    /// the block at `p`: the cube made before decoration, then each later feature placed alone.
+    fn writer(&self, p: IVec3) -> String {
+        let def = self.def();
+        let cube = p.div_euclid(IVec3::splat(16));
+        let i = local_index(p.rem_euclid(IVec3::splat(16)));
+        let mut b = base(self.c, self.dim, self.seed, cube);
+        run_generator(self.c, self.dim, self.seed, cube, &mut b.blocks, &mut b.biomes, b.columns.as_deref());
+        let columns = b.columns.as_ref().map_or(std::ptr::null(), |v| v.as_ptr());
+        crate::features::place_before(self.c, self.dim, self.seed, cube, &mut b.blocks, &mut b.biomes, columns, abi::stage::DECORATION);
+        let n = def
+            .features
+            .iter()
+            .take_while(|f| f.stage < abi::stage::DECORATION)
+            .count();
+        for fi in n..def.features.len() {
+            let was = b.blocks[i];
+            crate::features::place_range(
+                self.c,
+                self.dim,
+                self.seed,
+                cube,
+                &mut b.blocks,
+                &mut b.biomes,
+                columns,
+                u32::MAX,
+                fi..fi + 1,
+                None,
+            );
+            if b.blocks[i] != was {
+                let f = &def.features[fi];
+                return format!("{} ({}; {was} -> {})", f.name, f.touches.said(), b.blocks[i]);
+            }
+        }
+        "no later feature (the point read differs)".to_string()
     }
     pub fn surface_block(&self, x: i32, z: i32) -> u32 {
         self.def()
@@ -376,6 +533,54 @@ pub fn snapshot_stages_line() -> String {
         })
         .collect::<Vec<_>>()
         .join("; ")
+}
+
+/// chiacraft (finish pool S5b, `core:tree_point`): cubes asked whether a later feature touches
+/// them, spared, touched by a feature saying nothing, touched by one asked; tree blocks read as a
+/// point, answered, fallen back to the cube; nanoseconds of the points, of the asking; differences
+/// found by `core:terrain_check`.
+pub static TREE_POINTS: [std::sync::atomic::AtomicU64; 10] = [const { std::sync::atomic::AtomicU64::new(0) }; 10];
+/// The first feature touching each cube asked (dimension, feature index), for the log.
+static TOUCHED_BY: std::sync::LazyLock<Mutex<FxHashMap<(u32, usize), u64>>> = std::sync::LazyLock::new(Default::default);
+
+/// `TREE_POINTS` as a log line.
+pub fn tree_points_line(c: &Content) -> String {
+    use std::sync::atomic::Ordering::Relaxed;
+    let d = TREE_POINTS.each_ref().map(|a| a.load(Relaxed));
+    let mut by: Vec<_> = TOUCHED_BY
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|(&k, &n)| (n, k))
+        .collect();
+    by.sort_unstable_by(|a, b| b.cmp(a));
+    let top: Vec<String> = by
+        .iter()
+        .take(8)
+        .map(|&(n, (dim, fi))| {
+            format!(
+                "{} {n}",
+                c.dims
+                    .get(dim as usize)
+                    .and_then(|d| d.features.get(fi))
+                    .map_or("?", |f| f.name.as_str())
+            )
+        })
+        .collect();
+    format!(
+        "cubes asked {} ({:.1} us each): {} spared, {} touched by a feature saying nothing, {} by one asked (first: {}); tree blocks {}: {} read as a point ({:.1} us each), {} from the cube; {} differed (check)",
+        d[0],
+        d[8] as f64 / d[0].max(1) as f64 / 1e3,
+        d[1],
+        d[2],
+        d[3],
+        if top.is_empty() { "none".to_string() } else { top.join(", ") },
+        d[4],
+        d[5],
+        d[7] as f64 / d[5].max(1) as f64 / 1e3,
+        d[6],
+        d[9]
+    )
 }
 
 /// chiacraft (finish pool D0, counters only): the one-block far tiles' snapshot cubes of every
