@@ -1308,12 +1308,26 @@ impl ClientWorld {
 /// chiacraft (ci-load): why cubes were marked for a new mesh, counted per cause on the thread that
 /// owns the world, for the slow-load log (`Running::log_slow_load`): CI's testkit waited on
 /// `world loaded` while the same few cubes near the player meshed again and again (12-01).
-pub const BUMP_CAUSES: [&str; 10] =
-    ["other", "new cube", "resent hidden/sky", "resent blocks", "batch", "set_block", "swap", "relit", "layout", "remesh_all"];
+/// The last three are what the server sent (`note_received`), not marks.
+pub const BUMP_CAUSES: [&str; 13] = [
+    "other",
+    "new cube",
+    "resent hidden/sky",
+    "resent blocks",
+    "batch",
+    "set_block",
+    "swap",
+    "relit",
+    "layout",
+    "remesh_all",
+    "server sent a cube",
+    "server sent a block",
+    "server unloaded a cube",
+];
 
 thread_local! {
     static BUMP_CAUSE: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
-    static BUMPS: std::cell::RefCell<([u64; 10], [Option<IVec3>; 10])> = const { std::cell::RefCell::new(([0; 10], [None; 10])) };
+    static BUMPS: std::cell::RefCell<([u64; 13], [Option<IVec3>; 13])> = const { std::cell::RefCell::new(([0; 13], [None; 13])) };
 }
 
 /// Runs `f` with its cube marks counted as `cause` (an index into `BUMP_CAUSES`).
@@ -1324,8 +1338,17 @@ fn cause<R>(cause: usize, f: impl FnOnce() -> R) -> R {
     r
 }
 
+/// Counts something the server sent (`k`: 10 a cube, 11 a block, 12 an unload) at `pos`.
+pub fn note_received(k: usize, pos: IVec3) {
+    BUMPS.with(|b| {
+        let mut b = b.borrow_mut();
+        b.0[k] += 1;
+        b.1[k] = Some(pos);
+    });
+}
+
 /// The cube marks by cause since the last call, with the last cube of each, then cleared.
-pub fn take_bumps() -> ([u64; 10], [Option<IVec3>; 10]) {
+pub fn take_bumps() -> ([u64; 13], [Option<IVec3>; 13]) {
     BUMPS.with(|b| std::mem::take(&mut *b.borrow_mut()))
 }
 
