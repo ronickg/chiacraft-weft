@@ -207,9 +207,12 @@ fn lattice(p: i32, scale: i32) -> vec2<i32> {
     return vec2<i32>(d.x, i32((u32(d.y) * 4096u) / u32(s)));
 }
 
+// fixed.rs `fade`: Horner's form with spare bits, so the small t's bits are kept (largest product 2^30).
 fn fade(t: i32) -> i32 {
-    let t3 = (((t * t) >> 12u) * t) >> 12u;
-    return (t3 * (((t * (t * 6 - 15 * ONE)) >> 12u) + 10 * ONE)) >> 12u;
+    let b = ((t * (t * 6 - 15 * ONE)) >> 8u) + ((10 * ONE) << 4u);
+    let c = (t * b) >> 11u;
+    let d = (t * c) >> 11u;
+    return (t * d) >> 18u;
 }
 
 fn lerp(a: i32, b: i32, t: i32) -> i32 {
