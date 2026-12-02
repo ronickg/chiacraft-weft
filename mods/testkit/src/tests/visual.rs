@@ -285,6 +285,8 @@ pub async fn liquid_layers(t: T) -> R {
         .await?;
     t.op(&format!("spawn pig {} {} {}", f[0], f[1] - 3, f[2] - 5))
         .await?;
+    // Every mesh made before the shot: on CI the pool drew 0.0000 blue (12-01, meshing behind).
+    t.idle().await?;
     // Time stands still from here: the pig swims about, and on CI the shot over the pool came 15 s
     // after the spawn with the pig at the window's lower edge, out of the box (violet 0.0029).
     t.cmd("/tick freeze").await?;
