@@ -1147,6 +1147,15 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
         // 2 runs each: 20x total p50/p95 off 108/637 -> 103/570 and 103/555; features 298 -> 240-243
         // us a cube decorated). Read once.
         number("core:decoration_fast", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
+        // chiacraft (finish pool S2, 12-02, no page): a snapshot read of one block (decorations'
+        // ground in the cube below, rock faces') from the terrain alone where only buried ore veins
+        // come before its stage and the terrain's block is none they replace (`generation::
+        // Snapshot::read_unveined`), instead of the whole cube made (nc65: 65k at ~1.15 ms each);
+        // off: as before. Exact by construction; `core:terrain_check` compares (nc68 qk: 91.6k
+        // points, 0 differ). On by default since 12-02 (nc68, Ultra 20x popQ, 2 runs each: 20x
+        // total p50+p95 off 753 and 672 -> 713 and 659; snapshot cubes made 69.3k/64.4k ->
+        // 36.8k/33.2k). Read once.
+        number("core:snapshot_point", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
         // chiacraft (terrain thread T1, 12-01, no page): the client terrain thread lights cubes
         // with the light pool instead of waiting on it (`client::terrain::helped`), on (nc40:
         // 20x p95 ~190 ms better in both runs); off: as before. The same results in the same

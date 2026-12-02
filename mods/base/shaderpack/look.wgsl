@@ -1144,12 +1144,23 @@ fn look_opt(i: u32, missing: f32) -> f32 {
     return select(v, missing, v == 0.0);
 }
 
+// A knob whose 0 is off (`look_fill`, `look_shade`, `look_saturation`, `look_canopy`,
+// `look_leaf_sun`: settings freedom, Mac look test 12-02), read as it is once the options are there;
+// before (a preview, a reload's first frame) 1, as made. `look_exposure` (slot 0) is never 0 once
+// they are: its setting stops at 0.5.
+fn look_knob(i: u32) -> f32 {
+    if scene.options[0][0] == 0.0 {
+        return 1.0;
+    }
+    return scene.options[i / 4u][i % 4u];
+}
+
 // ---- under the leaves ----
 
 // How closed the forest's canopy is where the player is (`scene.canopy`, from the biome's air:
 // `vitals::air::CANOPY`, 1 a rainforest's), times its knob.
 fn canopy() -> f32 {
-    return clamp(scene.canopy.x * look_opt(OPT_CANOPY, 1.0), 0.0, 2.0);
+    return clamp(scene.canopy.x * look_knob(OPT_CANOPY), 0.0, 2.0);
 }
 
 // The light that comes down through leaves is green (they pass green and swallow red and blue):
@@ -1394,7 +1405,7 @@ fn palette_made() -> Palette {
     let sun_hue = select(mix(vec3(1.0, 0.91, 0.81), vec3(1.0, 0.97, 0.94), -warmth), mix(vec3(1.0, 0.91, 0.81), vec3(1.0, 0.74, 0.52), warmth), warmth >= 0.0);
     let cool = look_opt(OPT_FILL_COOL, 0.0);
     let fill_hue = select(mix(vec3(0.85, 0.95, 1.2), vec3(1.0, 1.0, 1.0), -cool), mix(vec3(0.85, 0.95, 1.2), vec3(0.7, 0.92, 1.45), cool), cool >= 0.0);
-    let day = key(vec3(0.137, 0.289, 0.612), vec3(0.378, 0.538, 0.797), vec3(1.0, 0.92, 0.78), sun_hue * 1.92 * look_opt(OPT_SUN, 1.0), fill_hue * 0.3 * look_opt(OPT_FILL, 1.0));
+    let day = key(vec3(0.137, 0.289, 0.612), vec3(0.378, 0.538, 0.797), vec3(1.0, 0.92, 0.78), sun_hue * 1.92 * look_opt(OPT_SUN, 1.0), fill_hue * 0.3 * look_knob(OPT_FILL));
     // Golden hour is orange, not white: a warm horizon, an orange glow and sun.
     // Golder sunrises and sunsets with the sun just up (0-12°): horizons and glow toward gold-yellow,
     // less red-violet (the Look session's Bliss checkpoint, 11-05: ours read pink-lavender at
@@ -1424,7 +1435,7 @@ fn palette_made() -> Palette {
     // 0.62 0.58 0.56, and a paler gold sun, 05:00 and 19:00 went a pale cream haze and 06:00-07:00
     // barely changed, PC run sh3.)
     // (Variant B: a deeper gold sun, the horizon and the shade a little warm too.)
-    let warm = key(vec3(0.13, 0.27, 0.66), vec3(0.54, 0.53, 0.62), vec3(1.0, 0.68, 0.38), vec3(1.0, 0.68, 0.38) * 2.0 * look_opt(OPT_SUN, 1.0), mix(fill_hue, vec3(1.0, 0.9, 0.85), 0.25) * 0.3 * look_opt(OPT_FILL, 1.0));
+    let warm = key(vec3(0.13, 0.27, 0.66), vec3(0.54, 0.53, 0.62), vec3(1.0, 0.68, 0.38), vec3(1.0, 0.68, 0.38) * 2.0 * look_opt(OPT_SUN, 1.0), mix(fill_hue, vec3(1.0, 0.9, 0.85), 0.25) * 0.3 * look_knob(OPT_FILL));
     var p: Palette;
     if e > 0.4 {
         // A gentle warmth through mid-morning and mid-afternoon, clear only about noon (the MC
@@ -3257,7 +3268,7 @@ fn light_on(n: vec3<f32>, light: vec4<f32>, shadow: f32, ao_in: f32, pos: vec3<f
     // The sky's light falls off steeply under cover (Bliss's lightmap, (L^15 x 2 + L^2.5) / 3: 1 in the
     // open, 0.39 a step under, 0.21 two): a forest floor sits a few times below open shade, the open
     // stays as it was.
-    let steep = look_opt(OPT_SHADE, 1.0);
+    let steep = look_knob(OPT_SHADE);
     // In the HDR world halved, not a third (Bliss's own curve: 1.5 in the open): a forest floor
     // under a canopy sits at sky light 13-14 of 15, where a third gave it a third of Bliss's
     // ambient (floor 44-51 against Bliss's 127-149; Trees' /tk light grid, 11-06).
@@ -3342,7 +3353,9 @@ fn light_on(n: vec3<f32>, light: vec4<f32>, shadow: f32, ao_in: f32, pos: vec3<f
 fn light_on_bliss(n: vec3<f32>, light: vec4<f32>, shadow: f32, ao: f32, pos: vec3<f32>, rel: vec3<f32>) -> vec3<f32> {
     let p = palette();
     let l = min(max(light.x - 0.05, 0.0) * 1.06, 1.0);
-    let curve = (pow(l, 15.0) * 2.0 + pow(l, 2.5)) * 0.5;
+    // `look_shade` steepens or flattens the fall-off under cover (0: none, the open's light everywhere).
+    let steep = look_knob(OPT_SHADE);
+    let curve = (pow(l, 15.0 * steep) * 2.0 + pow(l, 2.5 * steep)) * 0.5;
     let dir_y = n.y / max(abs(n.x) + abs(n.y) + abs(n.z), 1e-4) * 1.5;
     var facing = max(pow(n.y * 0.5 + 0.5, 0.1) + dir_y, 0.2 + (1.0 - l) * 0.8);
     // Bliss's SSAO (`base:look_ssao`): the sky's facing capped where the point is closed in, and the
@@ -3357,7 +3370,8 @@ fn light_on_bliss(n: vec3<f32>, light: vec4<f32>, shadow: f32, ao: f32, pos: vec
         facing = min(facing, mix(0.95, 2.5, open));
         shade = min(ao, pow(s, 6.0));
     }
-    var indirect = p.ambient * facing * curve * 0.7;
+    // `look_fill`: the sky's light in the shade (0: none, sun and block light only).
+    var indirect = p.ambient * facing * curve * 0.7 * look_knob(OPT_FILL);
     var held = vec3(0.0);
     if !CALM {
         indirect += lightning_glow_at(rel) * curve;
@@ -3957,14 +3971,12 @@ const OPT_CLOUD_SMALL: u32 = 130u;
 // Parallax's deep texels out of the sun (`base:mat_pom_deep`, read raw: 1 on, 0 off, the default until a run shows it; `pom_uv`).
 const OPT_MAT_POM_DEEP: u32 = 131u;
 // The HDR picture with Bliss's chain (the Mac look test, 12-02): Hejl's white point (`hejl_bliss`, 3 as made),
-// the metered exposure's share (`bliss_exposure`), the hue kept through the curve (`hejl_bliss`, 0 as made)
-// and the colour added after it (`bliss_saturate`, 0.3 as made).
+// the metered exposure's share (`bliss_exposure`) and the hue kept through the curve (`hejl_bliss`, 0 as made).
 const OPT_HEJL_WHITE: u32 = 132u;
 const OPT_EXPOSURE_LIFT: u32 = 133u;
 const OPT_HUE_KEEP: u32 = 134u;
-const OPT_CHAIN_SAT: u32 = 135u;
-// The HDR sun's colour toward white (`palette`, 0 as made: Bliss's 4300 K through the air).
-const OPT_SUN_WHITE: u32 = 136u;
+// The HDR sun's colour toward grey (`sun_white`, 0.4 as made).
+const OPT_SUN_WHITE: u32 = 135u;
 fn bliss_noise_on() -> bool {
     return scene.cloud_shadow.w > 0.5 && look_opt(OPT_BLISS_NOISE, 0.0) > 0.5;
 }
@@ -5263,8 +5275,8 @@ fn display(c: vec3<f32>) -> vec3<f32> {
 fn bliss_saturate(t: vec3<f32>) -> vec3<f32> {
     let g = pow(max(t, vec3(0.0)), vec3(1.0 / 2.2));
     let gy = dot(g, vec3(0.299, 0.587, 0.114));
-    // `base:look_chain_sat`: the colour added (0.3 as made; read from 0.0001).
-    return pow(max(g + (g - vec3(gy)) * look_opt(OPT_CHAIN_SAT, 0.3), vec3(0.0)), vec3(2.2));
+    // `look_saturation` scales the colour (0: grey; 1 Bliss's +30 % as made).
+    return pow(max(vec3(gy) + (g - vec3(gy)) * 1.3 * look_knob(OPT_SATURATION), vec3(0.0)), vec3(2.2));
 }
 // Off while the sharpening reads the picture before Bliss's saturation (`base:look_sharpen_first` 1).
 var<private> FINISH_SATURATE: bool = true;
@@ -5410,12 +5422,13 @@ fn finish_picture(c_in: vec3<f32>) -> vec3<f32> {
     // Bliss's 72 at 08:00, 61 against 92 at noon, where 17:00 matched (75 against 83). A quarter
     // more there (the canopy sweep cs1: x1.25 took 08:00 to 67, noon to 78), as it was with the sun
     // under about 20°.
-    let sat = 1.2 * look_opt(OPT_SATURATION, 1.0) * select(1.0, mix(low_sat, 0.85, smoothstep(0.38, 0.55, scene.sun.y)), scene.frame.x > 0.5);
+    let sat = 1.2 * look_knob(OPT_SATURATION) * select(1.0, mix(low_sat, 0.85, smoothstep(0.38, 0.55, scene.sun.y)), scene.frame.x > 0.5);
     if scene.frame.x > 0.5 && curve > 0.5 && curve < 1.5 {
         // With Bliss's chain, its +30 % of colour in display space by day, in place of ours.
         let g = pow(max(t, vec3(0.0)), vec3(1.0 / 2.2));
         let gy = dot(g, vec3(0.299, 0.587, 0.114));
-        t = pow(max(g + (g - vec3(gy)) * 0.3 * day, vec3(0.0)), vec3(2.2));
+        // `look_saturation` scales the colour (0: grey), as `sat` does in our own chain.
+        t = pow(max(vec3(gy) + (g - vec3(gy)) * (1.0 + 0.3 * day) * look_knob(OPT_SATURATION), vec3(0.0)), vec3(2.2));
     } else {
         t = max(mix(vec3(y), t, mix(1.0, sat, day)), vec3(0.0));
     }

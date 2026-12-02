@@ -26,3 +26,7 @@ body_sneak_edge                        sneaking at a moving structure's edge, fr
 recipe_viewer                          opens its screen a few frames at a time; passes on the Mac's GPU at c1afd614 (2026-11-05)
 redstone_floater/rider                 a rider on a floater at 7.5 blocks a second: the client finds the body under its feet only between slow frames (2026-11-24)
 skiff_smooth/rider_view                the deck in front of a rider measured frame by frame; frames past the 0.25 s step cap (2026-11-24)
+# The see-through pass draws nothing on llvmpipe (water, ice, slime gone; lava and cubes drawn): notes/ENGINE_CHANGES.md's open item. Real GPUs draw it.
+liquid_layers/pool_blue                software Vulkan drops the see-through pass, see ENGINE_CHANGES open item (2026-12-02)
+liquid_layers/pig_violet               software Vulkan drops the see-through pass, see ENGINE_CHANGES open item (2026-12-02)
+held_water_mesh/above_blue             software Vulkan drops the see-through pass, see ENGINE_CHANGES open item (2026-12-02)

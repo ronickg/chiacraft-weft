@@ -1920,7 +1920,7 @@ fn feature_time(dim: u32, fi: usize, t: &mut std::time::Instant) {
 /// chiacraft (finish pool F4, 12-02): `core:decoration_fast` (off as before), read once.
 fn decoration_fast() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| crate::config::by_name("core:decoration_fast").is_some_and(|id| crate::config::get(id) != 0.0))
+    *ON.get_or_init(|| crate::config::try_by_name("core:decoration_fast").is_some_and(|id| crate::config::get(id) != 0.0))
 }
 
 /// chiacraft (finish pool F0, 12-02): per dimension and feature, its calls; of a cube-wide feature

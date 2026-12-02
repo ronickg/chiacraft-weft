@@ -213,20 +213,23 @@ pub async fn entity_modify(t: T) -> R {
     let near = t
         .op(&format!("spawn base:pig {} {} {}", f[0] + 1, f[1], f[2] - 3))
         .await?;
-    // Held still until the hit, and measured away from the one hit: spawned pigs wander off at
-    // once, the same way each run, and read along x alone the push came out at 0.12 of 1.14. The
-    // hit comes by game ticks, just after the hold ends (by the script clock it fell before or
-    // after), and the push is its farthest in the half second after, sampled each frame.
-    let tick = |t: T| async move { Ok::<u64, String>(t.op("gametime").await?.parse().unwrap_or(0)) };
-    let held = tick(t.clone()).await?;
-    t.op(&format!("drive {hit} 0 0 10")).await?;
+    // Held still through the hit, and measured away from the one hit: spawned pigs wander off at
+    // once, the same way each run, and read along x alone the push came out at 0.12 of 1.14. Held
+    // by game ticks long enough for CI (12-02: a frame there is several ticks, and a 10-tick hold
+    // had ended before the pigs were put side by side: 3.09 apart at the hit, no push).
+    t.op(&format!("drive {hit} 0 0 200")).await?;
     // The pig beside stays held through the measure: as a player standing still, so the push
     // carries it as it would one, and its herd's pull (it walked back to the other pig in 5 of 8
     // runs, peaking at 0.45 or 0.65) isn't measured.
-    t.op(&format!("drive {near} 0 0 60")).await?;
-    while tick(t.clone()).await? < held + 12 {
-        t.frames(1).await?;
-    }
+    t.op(&format!("drive {near} 0 0 200")).await?;
+    // Side by side again, once held: on CI they had wandered 2.3 to 2.55 apart before the holds
+    // took (12-02) and the smash didn't reach the second; 1.06 and 0.82 when 1.2 to 1.5 apart.
+    let (cx, cz) = (f[0] as f64 + 0.5, f[2] as f64 - 2.5);
+    t.op(&format!("place_entity {hit} {cx} {} {cz}", f[1]))
+        .await?;
+    t.op(&format!("place_entity {near} {} {} {cz}", cx + 1.2, f[1]))
+        .await?;
+    t.frames(2).await?;
     let xz = |s: String| {
         let v: Vec<f64> = s
             .split_whitespace()
@@ -242,7 +245,9 @@ pub async fn entity_modify(t: T) -> R {
     let d = (dx * dx + dz * dz).sqrt().max(0.1);
     t.op(&format!("hit_falling {hit} 5")).await?;
     let (mut away, mut seen) = (f64::NEG_INFINITY, Vec::new());
-    let end = crate::runner::script_clock() + Duration::from_secs_f32(0.5);
+    // 1.5 s of samples: on CI a frame takes most of half a second, and the one sample came at
+    // 0.63 to 1.06 of the push by when it fell (12-02).
+    let end = crate::runner::script_clock() + Duration::from_secs_f32(1.5);
     while crate::runner::script_clock() < end {
         let now = xz(t.op(&format!("entity {near}")).await?);
         let a = ((now.0 - before.0) * dx + (now.1 - before.1) * dz) / d;

@@ -70,6 +70,12 @@ type Key = (u64, u32, bool, IVec3);
 #[derive(Default)]
 pub struct Snapshots(Mutex<FxHashMap<Key, Arc<Vec<u32>>>>);
 
+/// chiacraft (finish pool S2): `core:snapshot_point`, read once.
+fn snapshot_point() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| crate::config::by_name("core:snapshot_point").is_some_and(|id| crate::config::get(id) != 0.0))
+}
+
 #[derive(Clone, Copy)]
 pub struct Snapshot<'a> {
     pub c: &'a Content,
@@ -101,7 +107,67 @@ impl<'a> Snapshot<'a> {
                 .as_ref()
                 .map_or(0, |t| t.read(self.seed, p.x, p.y, p.z));
         }
+        // chiacraft (finish pool S2): a cube already kept is cheaper than the terrain's point.
+        if snapshot_point() {
+            if let Some(v) = self.cached((self.seed, self.before, self.terrain_only, cube)) {
+                return v[local_index(p.rem_euclid(IVec3::splat(16)))];
+            }
+            if let Some(s) = self.read_unveined(p) {
+                return s;
+            }
+        }
         self.cube(cube)[local_index(p.rem_euclid(IVec3::splat(16)))]
+    }
+    /// chiacraft (finish pool S2, `core:snapshot_point`): the block at `p` from the terrain alone,
+    /// one column and one cave sample, where the snapshot is the terrain with only the dimension's
+    /// leading buried veins on it (`features::buried`) and the terrain's block there is none they
+    /// replace: they never put or replace air or a liquid, and a block none of them takes stays as it
+    /// is, so the snapshot's block is the terrain's. Exact by construction. `None`: the whole cube.
+    /// With `core:terrain_check` on, the cube's is read too and a difference logged (the cube's kept).
+    fn read_unveined(&self, p: IVec3) -> Option<u32> {
+        use std::sync::atomic::Ordering::Relaxed;
+        if self.terrain_only {
+            return None;
+        }
+        let def = self.def();
+        let t = def.terrain.as_ref()?;
+        if def.builtin.is_some() || def.generator.is_some() {
+            return None;
+        }
+        let b = crate::features::buried(self.c, self.dim);
+        if def
+            .features
+            .iter()
+            .take_while(|f| f.stage < self.before)
+            .count()
+            > b.n
+        {
+            return None;
+        }
+        let asked = std::time::Instant::now();
+        let s = t.read_point(self.seed, p.x, p.y, p.z);
+        SNAPSHOT_CUBES[8].fetch_add(asked.elapsed().as_nanos() as u64, Relaxed);
+        if b.takes.get(s as usize).copied().unwrap_or(true) {
+            SNAPSHOT_CUBES[7].fetch_add(1, Relaxed);
+            return None;
+        }
+        SNAPSHOT_CUBES[6].fetch_add(1, Relaxed);
+        if crate::server::terrain::check_on() {
+            static DIFFER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+            let old = self.cube(p.div_euclid(IVec3::splat(16)))[local_index(p.rem_euclid(IVec3::splat(16)))];
+            if old != s {
+                let n = DIFFER.fetch_add(1, Relaxed) + 1;
+                if n <= 20 || n.is_multiple_of(1000) {
+                    log::warn!(
+                        "terrain check: snapshot point {p} of {} before stage {}: the terrain's {s}, the cube's {old} ({n} so far)",
+                        def.name,
+                        self.before
+                    );
+                }
+                return Some(old);
+            }
+        }
+        Some(s)
     }
     pub fn surface_block(&self, x: i32, z: i32) -> u32 {
         self.def()
@@ -112,17 +178,41 @@ impl<'a> Snapshot<'a> {
     pub(crate) fn cube(&self, pos: IVec3) -> Arc<Vec<u32>> {
         use std::sync::atomic::Ordering::Relaxed;
         let key = (self.seed, self.before, self.terrain_only, pos);
-        let cache = &self.def().snapshots.0;
-        // chiacraft (finish pool F0b): its reads, the time waiting for the lock, misses and making them.
-        let asked = std::time::Instant::now();
-        let held = cache.lock().unwrap();
-        SNAPSHOT_CUBES[0].fetch_add(1, Relaxed);
-        SNAPSHOT_CUBES[1].fetch_add(asked.elapsed().as_nanos() as u64, Relaxed);
-        if let Some(v) = held.get(&key).cloned() {
+        if let Some(v) = self.cached(key) {
             return v;
         }
+        let made = Arc::new(self.make(key));
+        let mut cache = self.def().snapshots.0.lock().unwrap();
+        if cache.len() >= 128 {
+            SNAPSHOT_CUBES[4].fetch_add(1, Relaxed);
+            cache.clear();
+        }
+        cache.entry(key).or_insert_with(|| made.clone()).clone()
+    }
+    /// Snapshot cube `key` if it is kept. chiacraft (finish pool F0b): counts its reads, the time
+    /// waiting for the lock, its hits and their time, by the stage it is before (`stage_bucket`).
+    fn cached(&self, key: Key) -> Option<Arc<Vec<u32>>> {
+        use std::sync::atomic::Ordering::Relaxed;
+        let asked = std::time::Instant::now();
+        let held = self.def().snapshots.0.lock().unwrap();
+        SNAPSHOT_CUBES[0].fetch_add(1, Relaxed);
+        SNAPSHOT_CUBES[1].fetch_add(asked.elapsed().as_nanos() as u64, Relaxed);
+        let v = held.get(&key).cloned();
         drop(held);
+        let b = &SNAPSHOT_STAGES[stage_bucket(key.1)];
+        b[0].fetch_add(1, Relaxed);
+        if v.is_some() {
+            b[1].fetch_add(1, Relaxed);
+            b[2].fetch_add(asked.elapsed().as_nanos() as u64, Relaxed);
+        }
+        v
+    }
+    /// Snapshot cube `key` worked out: the base, the generator and the features before its stage.
+    fn make(&self, key: Key) -> Vec<u32> {
+        use std::sync::atomic::Ordering::Relaxed;
+        let pos = key.3;
         let making = std::time::Instant::now();
+        let outer = MAKING_INNER.replace(0);
         // Compute outside the lock: earlier phases can be queried recursively.
         let mut base = base(self.c, self.dim, self.seed, pos);
         if !self.terrain_only {
@@ -135,34 +225,89 @@ impl<'a> Snapshot<'a> {
             crate::features::place_before(self.c, self.dim, self.seed, pos, &mut base.blocks, &mut base.biomes, columns, self.before);
             validate(self.c, self.dim, &mut base.blocks, "feature");
         }
-        let made = Arc::new(base.blocks);
+        let took = making.elapsed().as_nanos() as u64;
         SNAPSHOT_CUBES[2].fetch_add(1, Relaxed);
-        SNAPSHOT_CUBES[3].fetch_add(making.elapsed().as_nanos() as u64, Relaxed);
-        let mut cache = cache.lock().unwrap();
-        if cache.len() >= 128 {
-            SNAPSHOT_CUBES[4].fetch_add(1, Relaxed);
-            cache.clear();
+        SNAPSHOT_CUBES[3].fetch_add(took, Relaxed);
+        // Its own time, without the snapshot cubes it made inside (an earlier stage's).
+        let b = &SNAPSHOT_STAGES[stage_bucket(key.1)];
+        b[3].fetch_add(1, Relaxed);
+        b[4].fetch_add(took.saturating_sub(MAKING_INNER.get()), Relaxed);
+        MAKING_INNER.set(outer + took);
+        // chiacraft (finish pool F0b): misses of a cube made before in the run, what a bigger
+        // cache could save at best (keys kept up to 4M, then forgotten).
+        static MADE: std::sync::LazyLock<Mutex<rustc_hash::FxHashSet<Key>>> = std::sync::LazyLock::new(Default::default);
+        let mut made = MADE.lock().unwrap();
+        if made.len() >= 4 << 20 {
+            made.clear();
         }
-        cache.entry(key).or_insert_with(|| made.clone()).clone()
+        if !made.insert(key) {
+            SNAPSHOT_CUBES[5].fetch_add(1, Relaxed);
+        }
+        base.blocks
     }
 }
 
 /// chiacraft (finish pool F0b, 12-02): the snapshot cubes' cache over the run (`Snapshot::cube`): reads,
 /// nanoseconds waiting for its lock, misses, nanoseconds making them (a miss's own reads of earlier
-/// stages count again inside it), times it was cleared full.
-pub static SNAPSHOT_CUBES: [std::sync::atomic::AtomicU64; 5] = [const { std::sync::atomic::AtomicU64::new(0) }; 5];
+/// stages count again inside it), times it was cleared full,
+/// misses of a cube made before, reads answered from the terrain alone (`core:snapshot_point`) and
+/// those it could not (a block the veins take), nanoseconds reading those points.
+pub static SNAPSHOT_CUBES: [std::sync::atomic::AtomicU64; 9] = [const { std::sync::atomic::AtomicU64::new(0) }; 9];
+
+/// chiacraft (finish pool F0b): per stage a snapshot is before (`stage_bucket`: 0 to 13 that stage, 14 a
+/// later one, 15 all of them, `u32::MAX`, the far tiles' and placing's), its reads, hits, the hits'
+/// nanoseconds, misses made, and their own nanoseconds (without what they made inside).
+pub static SNAPSHOT_STAGES: [[std::sync::atomic::AtomicU64; 5]; 16] = [const { [const { std::sync::atomic::AtomicU64::new(0) }; 5] }; 16];
+
+thread_local! {
+    /// The nanoseconds snapshot cubes made inside the one being made on this thread took.
+    static MAKING_INNER: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+fn stage_bucket(before: u32) -> usize {
+    match before {
+        u32::MAX => 15,
+        b if b < 14 => b as usize,
+        _ => 14,
+    }
+}
+
+/// `SNAPSHOT_STAGES` as a log line: the stages with any reads.
+pub fn snapshot_stages_line() -> String {
+    use std::sync::atomic::Ordering::Relaxed;
+    (0..16)
+        .filter_map(|i| {
+            let [reads, hits, hit_ns, made, own_ns] = SNAPSHOT_STAGES[i].each_ref().map(|a| a.load(Relaxed));
+            let name = match i {
+                15 => "all".to_string(),
+                14 => "later".to_string(),
+                i => i.to_string(),
+            };
+            (reads > 0).then(|| {
+                format!(
+                    "before {name}: {reads} reads, {hits} hits ({:.2} us each), {made} made, {:.1} s of their own ({:.0} us each)",
+                    hit_ns as f64 / hits.max(1) as f64 / 1e3,
+                    own_ns as f64 / 1e9,
+                    own_ns as f64 / made.max(1) as f64 / 1e3
+                )
+            })
+        })
+        .collect::<Vec<_>>()
+        .join("; ")
+}
 
 /// `SNAPSHOT_CUBES` as a log line.
 pub fn snapshot_cubes_line() -> String {
     use std::sync::atomic::Ordering::Relaxed;
-    let [reads, wait, misses, make, clears] = SNAPSHOT_CUBES.each_ref().map(|a| a.load(Relaxed));
+    let [reads, wait, misses, make, clears, again, points, taken, point_ns] = SNAPSHOT_CUBES.each_ref().map(|a| a.load(Relaxed));
     format!(
-        "{reads} reads, waited {:.1} s on the lock ({:.1} us a read), {misses} missed ({:.1} %), {:.1} s making them ({:.0} us each), cleared {clears} times",
+        "{reads} reads, waited {:.1} s on the lock ({:.1} us a read), {misses} missed ({:.1} %), {:.1} s making them ({:.0} us each), cleared {clears} times, {again} made again; {points} points from the terrain ({:.1} us each), {taken} on a block veins take",
         wait as f64 / 1e9,
         wait as f64 / reads.max(1) as f64 / 1e3,
         misses as f64 * 100.0 / reads.max(1) as f64,
         make as f64 / 1e9,
-        make as f64 / misses.max(1) as f64 / 1e3
+        make as f64 / misses.max(1) as f64 / 1e3,
+        point_ns as f64 / (points + taken).max(1) as f64 / 1e3
     )
 }
 
