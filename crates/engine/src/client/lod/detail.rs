@@ -20,11 +20,13 @@ pub(super) struct Structures {
 pub(super) struct Detail<'a> {
     snapshot: Snapshot<'a>,
     cubes: FxHashMap<IVec3, Arc<Vec<u32>>>,
+    /// chiacraft (finish pool S5b): whether no later feature touches a cube (`Snapshot::spares_trees`).
+    spared: FxHashMap<IVec3, bool>,
 }
 
 impl<'a> Detail<'a> {
     pub(super) fn new(snapshot: Snapshot<'a>) -> Self {
-        Self { snapshot, cubes: FxHashMap::default() }
+        Self { snapshot, cubes: FxHashMap::default(), spared: FxHashMap::default() }
     }
 
     /// `plant`: asked by `plant` (else by `structures`), for the counters (finish pool D0).
@@ -36,12 +38,28 @@ impl<'a> Detail<'a> {
             return 0;
         }
         let snapshot = self.snapshot;
+        let i = crate::world::local_index(p.rem_euclid(side));
+        if let Some(v) = self.cubes.get(&cube) {
+            return v[i];
+        }
+        // chiacraft (finish pool S5b, `core:tree_point`): a tree's block as a point where no
+        // feature after the trees may write into its cube.
+        if !plant
+            && crate::generation::tree_point_on()
+            && *self
+                .spared
+                .entry(cube)
+                .or_insert_with(|| snapshot.spares_trees(cube))
+            && let Some(s) = snapshot.tree_point(p)
+        {
+            return s;
+        }
         self.cubes.entry(cube).or_insert_with(|| {
             let t = std::time::Instant::now();
             let (v, made) = snapshot.cube_made(cube);
             crate::generation::detail_cube(snapshot.dim, cube, plant, made, t.elapsed().as_nanos() as u64);
             v
-        })[crate::world::local_index(p.rem_euclid(side))]
+        })[i]
     }
 
     pub(super) fn structures(

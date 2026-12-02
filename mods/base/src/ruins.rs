@@ -110,7 +110,11 @@ pub fn register(r: &mut Registry) {
         }
         Verdict::Deny
     });
-    r.decoration(ruins).dimension(&crate::OVERWORLD);
+    // finish pool S5b: a ruin's blocks go in whatever is there; it touches the cube columns of the
+    // ruins near (`ruins`' own early returns; any height).
+    r.decoration(ruins)
+        .dimension(&crate::OVERWORLD)
+        .touches(|seed, _, [ox, _, oz], _| PEDESTAL.id() != u32::MAX && !near_cube(seed, ox, oz).is_empty());
     r.command("ruin", "[what:word] [which:word] [how:word]", command);
 }
 
