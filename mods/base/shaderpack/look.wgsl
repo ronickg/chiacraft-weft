@@ -879,7 +879,9 @@ fn land_sun(sun: vec3<f32>, moon_k: f32) -> vec3<f32> {
         // Bliss's sunColor: its march along the sun (25 steps, noise 0), each step's air at its start.
         let at = select(0.0, 0.5, look_opt(OPT_LAND_SUN_AT, 1.0) > 1.5);
         let t = select(exp(-atm_toward_at(o, sun, 25, at)), vec3(0.0), hit);
-        let c = sun_kelvin_linear() * t;
+        var c = sun_kelvin_linear() * t;
+        // `base:look_sun_white`: the sun's colour toward white, its brightness kept (0 as made, 1 white).
+        c = mix(c, vec3(luma(c)), clamp(fantasy_opt(OPT_SUN_WHITE), 0.0, 1.0));
         return select(c, vec3(luma(c)), remix_sun() > 0.5) * LAND_SUN * sun_vis;
     }
     let moon_vis = pow(clamp(-e, 0.0, 0.05) / 0.05, 2.0);
@@ -1244,6 +1246,8 @@ fn palette_now() -> Palette {
     if scene.frame.x > 0.5 && scene.sun.y > -0.05 {
         var hue = sun_kelvin_linear() * sky_transmittance(scene.sun.y);
         hue = select(hue, vec3(luma(hue)), remix_sun() > 0.5);
+        // `base:look_sun_white`: the sun's colour toward white, its brightness kept (0 as made, 1 white).
+        hue = mix(hue, vec3(luma(hue)), clamp(fantasy_opt(OPT_SUN_WHITE), 0.0, 1.0));
         let day = smoothstep(-0.05, 0.05, scene.sun.y);
         p.sun = mix(p.sun, hue * (luma(p.sun) / max(luma(hue), 1e-4)), day);
     }
@@ -3953,6 +3957,8 @@ const OPT_HEJL_WHITE: u32 = 132u;
 const OPT_EXPOSURE_LIFT: u32 = 133u;
 const OPT_HUE_KEEP: u32 = 134u;
 const OPT_CHAIN_SAT: u32 = 135u;
+// The HDR sun's colour toward white (`palette`, 0 as made: Bliss's 4300 K through the air).
+const OPT_SUN_WHITE: u32 = 136u;
 fn bliss_noise_on() -> bool {
     return scene.cloud_shadow.w > 0.5 && look_opt(OPT_BLISS_NOISE, 0.0) > 0.5;
 }
