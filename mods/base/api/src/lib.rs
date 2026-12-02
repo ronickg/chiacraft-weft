@@ -161,9 +161,6 @@ pub fn difficulty() -> vitals::difficulty::Difficulty {
 
 /// The overworld's sea level: heights for the air's temperature are counted from it.
 pub const SEA: i32 = 63;
-/// Metres a block of height stands for in the air's temperature: the game's mountains are a few
-/// hundred blocks where real ones are kilometres (proposed).
-const ALTITUDE: f32 = 6.0;
 
 /// The air where a body stands, and what made it so (`air_at`).
 #[derive(Clone, Copy, Debug, Default)]
@@ -241,7 +238,7 @@ pub fn air_at(w: &World, pos: [f64; 3], height: f32, in_water: bool, reach: i32,
     let mut place = temperature::Place {
         biome_c: climate.celsius,
         humidity: climate.humidity,
-        altitude: (feet[1] - SEA) as f32 * ALTITUDE,
+        altitude: (feet[1] - SEA) as f32,
         hour,
         open_sky: sky >= 15,
         // Rain by biome and season (`weather.rs`): here, not just somewhere in the dimension.
@@ -377,7 +374,7 @@ pub fn ground_at(w: &World, pos: [i32; 3]) -> Ground {
     let time = w.grow_time();
     let seasons = SEASONS.on_dimension(w.dimension()).unwrap_or(0) > 0;
     let date = calendar::date(time);
-    let height = (pos[1] - SEA).max(0) as f32 * ALTITUDE;
+    let height = (pos[1] - SEA).max(0) as f32;
     let mean = if seasons { plants::mean_air(c.celsius, c.seasons, date.day as f32 + date.fraction) } else { c.celsius };
     let by_water = (-WATER_REACH..=WATER_REACH).any(|dx| {
         (-WATER_REACH..=WATER_REACH).any(|dz| {
@@ -394,7 +391,7 @@ pub fn ground_at(w: &World, pos: [i32; 3]) -> Ground {
     } else {
         plants::soil_water(c.rain, c.celsius, c.seasons, seasons, rain_key(w, biome), time / calendar::DAY_TICKS)
     };
-    Ground { mean_air: mean - 0.0065 * height, soil, season: seasons.then(|| date.season.index() as usize) }
+    Ground { mean_air: mean - vitals::air::LAPSE * height, soil, season: seasons.then(|| date.season.index() as usize) }
 }
 
 /// A biome's own rain in this world (`vitals::climate::spell`): the weather and the ground read

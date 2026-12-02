@@ -226,8 +226,10 @@ pub mod terrain {
             /// tables' start in the job's word after the CPU-made heights), else -1.
             FEATURE = 6,
             RULE = 15,
-            /// A condition of a rule: the field, from, to.
-            COND = 3,
+            /// A condition of a rule: the field, from, to; chiacraft (terrain-wins): then its
+            /// cooling by height (`Cond::per_block`, Q20 field units a block) and the height it
+            /// counts from.
+            COND = 5,
             CAVE = 5,
             /// Per far-tree feature (a grid feature's plan, `terrain_gpu::describe_lod`): spacing,
             /// reach, hash seed (two words), biomes, its thinning mask's steps (where they start

@@ -469,7 +469,9 @@ fn column_at(bx: i32, bz: i32, base: u32, per: u32, ci: u32) -> Column {
         var ok = height >= desc[r + 1u] && height <= desc[r + 2u];
         for (var k = 0u; ok && k < u32(desc[r + 4u]); k++) {
             let c = u32(desc[r + 3u]) + k * WORDS_COND;
-            let v = fv[u32(desc[c])];
+            // chiacraft (terrain-wins): the field cooled by the height above `c + 4` (`Cond::value`).
+            let up = clamp(height - desc[c + 4u], -32767, 32767);
+            let v = fv[u32(desc[c])] - ((desc[c + 3u] * up) >> 8u);
             ok = v >= desc[c + 1u] && v < desc[c + 2u];
         }
         if (ok) {

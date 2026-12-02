@@ -233,6 +233,25 @@
       ]
     },
     {
+      "id": "worldgen",
+      "name": "World generation",
+      "what": "How the overworld's land, water, snow and forests are laid out, judged by what a several-km view shows (reports/terrain-2026-12-02.md: five far-view gaps and a ranked build list).",
+      "code": ["mods/base/api/src/land.rs", "mods/base/src/land.rs", "mods/base/src/worldgen", "crates/engine/src/server/terrain.rs"],
+      "docs": ["reports/terrain-2026-12-02.md", "docs/worldgen.md", "notes/SYSTEMS.md"],
+      "parts": [
+        {"name": "Snow from climate: one smooth line, aspect, slope, season", "status": "partial", "note": "terrain-wins 12-02: the lasting snow lies where the temperature, cooled by the height (SNOW_COOLING: a biome rule's condition cooled by the column's height, an engine hook) and by the slope's aspect (SNOW_ASPECT, pole-facing slopes lower), is cold enough: one smooth line instead of three steps (y 146/162/180), none on ridges past about 45-50 deg (SNOW_STEEP). The season's snow lying and the pack's far dusting read each biome's snow by height (vitals::air::SnowProfile, told to the client as the tint kind base:snow_line), no longer the player's own cover for the whole view. One lapse (vitals::air::LAPSE) for the weather and body warmth. Not yet: far shots on the 5090.", "docs": ["reports/terrain-2026-12-02.md"]},
+        {"name": "Altitude cools the biome; a treeline", "status": "missing", "note": "Height lowers the temperature the biomes are chosen by (taiga, then alpine, before bare mountains); forest thins over a band under a treeline isotherm, stunted trees near it.", "docs": ["reports/terrain-2026-12-02.md"]},
+        {"name": "Forest edges and riverside strips", "status": "missing", "note": "Tree density by gradients: thinner at biome and forest edges and on steep slopes, thicker along rivers and lakes, meadows in dips; far LOD trees follow.", "docs": ["reports/terrain-2026-12-02.md"]},
+        {"name": "Erosion filter (Runevision's method)", "status": "missing", "note": "Gullies and ridges per column on hills and mountains, on the CPU and in gpu-land's shader (MPL-2.0 method).", "docs": ["reports/terrain-2026-12-02.md"]},
+        {"name": "Two-level drainage: trunk rivers to the sea", "status": "later", "note": "A coarse trunk grid routes rivers to the sea; width and depth from discharge, size classes, estuaries.", "docs": ["reports/terrain-2026-12-02.md"]},
+        {"name": "Water above sea level", "status": "later", "note": "Pits filled to their spill level, lakes up in the land, sloping rivers, falls; needs a water level per area in the LOD.", "docs": ["reports/terrain-2026-12-02.md"]},
+        {"name": "Rivers through mountains", "status": "later", "note": "Gorges, valleys or rare tunnels, so ranges stop walling rivers.", "docs": ["reports/terrain-2026-12-02.md"]},
+        {"name": "Coasts by rock and shelf", "status": "later", "note": "Cliffs on hard rock, beaches at river mouths, fjords.", "docs": ["reports/terrain-2026-12-02.md"]},
+        {"name": "Far view gets the post-terrain steps", "status": "later", "note": "Tarn water, glaciers, coast sand, flood water in far tiles; wide rivers kept at coarse LOD.", "docs": ["reports/terrain-2026-12-02.md"]},
+        {"name": "Stream-power erosion on the coarse grid", "status": "later", "note": "Valleys and rivers from one drainage, after the trunk rivers.", "docs": ["reports/terrain-2026-12-02.md"]}
+      ]
+    },
+    {
       "id": "look",
       "name": "Look and feel",
       "what": "One warm pixel style: a copper-bronze UI kit, generated icons, box models painted like illustrations.",

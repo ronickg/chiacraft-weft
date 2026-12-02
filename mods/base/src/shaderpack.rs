@@ -56,7 +56,13 @@ const LOOK: &str = include_str!("../shaderpack/look.wgsl");
 /// Numbers the pack shares with the game's own code, written in front of every file so there is
 /// one value of each (`vitals`).
 fn shared_numbers() -> String {
-    format!("// From vitals::air (mods/base/src/shaderpack.rs).\nconst MIST_TOP: f32 = {:.1};\n", vitals::air::MIST_TOP)
+    format!(
+        "// From vitals::air (mods/base/src/shaderpack.rs).\nconst MIST_TOP: f32 = {:.1};\n\
+         // The snow lying by height per biome (`seasons::SNOW_LINE`, `vitals::air::SnowProfile::pack`): its tint kind.\n\
+         const TINT_SNOW: u32 = {}u;\n",
+        vitals::air::MIST_TOP,
+        crate::seasons::SNOW_LINE.id() + 1
+    )
 }
 
 const FILES: [(&str, &str); 8] = [

@@ -49,6 +49,14 @@ fn main() {
     time("bank", &|x, z| l::bank(&f, x, z).map_or(0, |b| b.wet));
     time("edge", &|x, z| l::biome_edge(&f, x, z, 80).map_or(0, |e| e.near));
     time("fray", &|x, z| l::fray(&f, x, z, 70).map_or(0, |g| g.0.len() as i32));
+    // terrain-wins (12-02): the snow's rule fields (the ridges 6 blocks each way, the aspect and
+    // the steepness), as the engine works them out once a column; their mirrors here do the same
+    // noise (`snow_cold` and `snow_steep` each read the four ridges, so half of this is the fields').
+    let snow = time("snow", &|x, z| {
+        let h = l::Here::new(&f, x, z);
+        l::snow_cold(&h) + l::snow_steep(&h)
+    });
+    println!("  snow fields: about {:.2} ms a chunk column (half the line above)", snow * 281.0 / 2e6);
     println!(
         "  mods' features: {:.2} ms a chunk column, the lakes {:.0}% of it ({sum})",
         (mesa + lakes + rivers) * 281.0 / 1e6,

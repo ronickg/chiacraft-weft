@@ -4591,10 +4591,10 @@ fn mist_bounce(d: f32, lit: f32, sun: vec3<f32>) -> vec3<f32> {
     return sun * tint * light_strength() * mix(lit, 1.0, 0.45) * thick * 0.16 * look_opt(OPT_FOG, 1.0);
 }
 
-// How much snow lies on a surface with normal `n` at `pos` (world) with `sky` light: on what
-// faces up under the open sky, in patches that join up as it deepens.
-fn snow_on(n: vec3<f32>, pos: vec3<f32>, sky: f32) -> f32 {
-    let deep = scene.ground.x;
+// How much snow lies on a surface with normal `n` at `pos` (world) with `sky` light, where the
+// cover is `deep` (0..1, its biome's at its height: `snow_cover` in `world.wgsl`): on what faces up
+// under the open sky, in patches that join up as it deepens.
+fn snow_on(n: vec3<f32>, pos: vec3<f32>, sky: f32, deep: f32) -> f32 {
     if DRY || deep <= 0.0 {
         return 0.0;
     }

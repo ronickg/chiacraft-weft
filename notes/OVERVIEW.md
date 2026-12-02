@@ -4,7 +4,7 @@ Written by `notes/overview/build.py` from `notes/overview/pieces.json`; edit tha
 
 **The goal.** Players open their own worlds, find other people's without any central service, link them with portals and walk between them; missing mods download on the way; identity and achievements live on Chia. The game in those worlds: survival in the Valheim spirit with real temperatures and seasons, and animals to tame, breed and raise, from real facts.
 
-■ built and seen working: 91 · ◧ partly built: 80 · □ not built yet: 10 · ◌ planned for later: 6
+■ built and seen working: 91 · ◧ partly built: 81 · □ not built yet: 13 · ◌ planned for later: 12
 
 ## Core next
 
@@ -259,6 +259,25 @@ What the world is made of: blocks, items, recipes, biomes, mobs. 4 of 29 parts b
 | ◧ | Waystones and the map (core) | Built 11-05 (branch claude/ley-lines-feba12; Ronald's pick after the ley lines). Waking: the dowsing rod held on use for 4 s at a sleeping waystone with one tektite as the offering (5 EM): a ley flare and a chime, the perk web's stone may drop from its heart. Each player's own atlas on the server (tiles of 16 blocks seen within 4 tiles of where they walk, a bit each in regions of 32 x 32, and the waystones they woke), saved per player in the world's mods/base/maps/<key>.bin, the key a number on the player; a tribe can merge files later. The map (M): a painted chart of what the player walked or saw over parchment, the biomes' colours from the seed with water and the slope's light, the explored edge inked, a red arrow for the player, woken waystones marked, the ley lines with the rod or ley sight; zoom 1-8 blocks a pixel, WASD pan. Its picture is a runtime GUI image (a Weft addition: Client::set_image, notes/ENGINE_CHANGES.md), its tiles coloured on a thread of their own. Travel: using a woken waystone opens the map to pick another; a 5 s channel that moving, breaking or being hurt cancels; the stomach pays a fifth of the walk's digestion. Woken waystones give off a slow rise of light for the player who woke them. The minimap (Ronald: "need a mini map"): round (Ronald: "a kind of round mini map", the compass map on his UI sheet): the same picture 64 px across cut to a circle in the HUD's top right, in a bronze ring drawn on the kit's grid (notes/ui/kit2/minimap_ring.py) with N, E, S and W plates (the game writes the letters), the player's arrow, woken waystones and the ley lines with the rod; repainted only as the player moves a pixel or turns (at most every 0.4 s), from the atlas, no world rendering; off in Mod Settings, N steps its zoom (1, 2, 4 blocks a pixel). Creatures on both (11-22, Ronald: "show all mobs in a certain area that are visible"): the creatures within 48 blocks whose eyes the player's eyes can see (a ray through the client's blocks, so not behind hills or walls), the nearest 24, as small rimmed dots: hostile mobs red, wild animals pale, the player's own tames green (base_api::TAME_OF, kept by animals); looked for at the minimap's pace (0.4 s); off in Mod Settings (base:map_creatures); numbers in vitals::waystones (MARK_*), checks creatures_are_marked_by_kind and sight_stops_at_walls_and_hills. The in-game look: mods/testkit/scripts/map_minimap.txt (a flight, the minimap's zooms, a woken waystone, the map's zooms and pan, the creatures and the setting off). Not yet: seen in the game (PC looks: map_minimap.txt sent 11-22), map art beyond the UI kit (a marker), tribes sharing, other dimensions, passengers and tames on a trip. Code: `mods/base/vitals/src/waystones.rs`, `mods/base/src/waystones.rs`, `mods/base/src/map.rs`, `mods/animals/src/animal.rs`, `crates/engine/src/ui/render.rs`. Docs: `notes/PROGRESSION.md`, `notes/SYSTEMS.md`, `notes/ENGINE_CHANGES.md`. |
 
 Code: `mods/base/src`, `mods/base/assets`. Docs: `docs/worldgen.md`, `notes/PLAN.md`.
+
+## World generation
+
+How the overworld's land, water, snow and forests are laid out, judged by what a several-km view shows (reports/terrain-2026-12-02.md: five far-view gaps and a ranked build list). 0 of 10 parts built.
+
+| | Part | Notes |
+|---|---|---|
+| ◧ | Snow from climate: one smooth line, aspect, slope, season | terrain-wins 12-02: the lasting snow lies where the temperature, cooled by the height (SNOW_COOLING: a biome rule's condition cooled by the column's height, an engine hook) and by the slope's aspect (SNOW_ASPECT, pole-facing slopes lower), is cold enough: one smooth line instead of three steps (y 146/162/180), none on ridges past about 45-50 deg (SNOW_STEEP). The season's snow lying and the pack's far dusting read each biome's snow by height (vitals::air::SnowProfile, told to the client as the tint kind base:snow_line), no longer the player's own cover for the whole view. One lapse (vitals::air::LAPSE) for the weather and body warmth. Not yet: far shots on the 5090. Docs: `reports/terrain-2026-12-02.md`. |
+| □ | Altitude cools the biome; a treeline | Height lowers the temperature the biomes are chosen by (taiga, then alpine, before bare mountains); forest thins over a band under a treeline isotherm, stunted trees near it. Docs: `reports/terrain-2026-12-02.md`. |
+| □ | Forest edges and riverside strips | Tree density by gradients: thinner at biome and forest edges and on steep slopes, thicker along rivers and lakes, meadows in dips; far LOD trees follow. Docs: `reports/terrain-2026-12-02.md`. |
+| □ | Erosion filter (Runevision's method) | Gullies and ridges per column on hills and mountains, on the CPU and in gpu-land's shader (MPL-2.0 method). Docs: `reports/terrain-2026-12-02.md`. |
+| ◌ | Two-level drainage: trunk rivers to the sea | A coarse trunk grid routes rivers to the sea; width and depth from discharge, size classes, estuaries. Docs: `reports/terrain-2026-12-02.md`. |
+| ◌ | Water above sea level | Pits filled to their spill level, lakes up in the land, sloping rivers, falls; needs a water level per area in the LOD. Docs: `reports/terrain-2026-12-02.md`. |
+| ◌ | Rivers through mountains | Gorges, valleys or rare tunnels, so ranges stop walling rivers. Docs: `reports/terrain-2026-12-02.md`. |
+| ◌ | Coasts by rock and shelf | Cliffs on hard rock, beaches at river mouths, fjords. Docs: `reports/terrain-2026-12-02.md`. |
+| ◌ | Far view gets the post-terrain steps | Tarn water, glaciers, coast sand, flood water in far tiles; wide rivers kept at coarse LOD. Docs: `reports/terrain-2026-12-02.md`. |
+| ◌ | Stream-power erosion on the coarse grid | Valleys and rivers from one drainage, after the trunk rivers. Docs: `reports/terrain-2026-12-02.md`. |
+
+Code: `mods/base/api/src/land.rs`, `mods/base/src/land.rs`, `mods/base/src/worldgen`, `crates/engine/src/server/terrain.rs`. Docs: `reports/terrain-2026-12-02.md`, `docs/worldgen.md`, `notes/SYSTEMS.md`.
 
 ## Look and feel
 
