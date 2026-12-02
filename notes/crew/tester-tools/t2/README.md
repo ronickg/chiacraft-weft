@@ -14,3 +14,9 @@ PC (`ronaldg@192.168.1.13`, `~/looktest/queue/runner.py`, log `queue/runner.log`
   `~/Coding/chiacraft-archive/images/tester-2/<date>/runs/t2_<id>/`.
 - A build needs its source staged first (`~/stage_<commit>`, written by `git archive`); `t2q.py` does it, and drops the job only once
   the copy is whole (queueing a job by hand before the copy ends builds a half tree).
+
+## Script traps
+
+- `/tk fill` sent before the `/tp` and its `loaded` fails silently: the target chunks are not loaded yet (from spawn), and
+  nothing is placed and no error is shown. Build a scene after `tp` + `loaded` (mac1202 fade-band check, 12-02: three tries
+  lost to it).

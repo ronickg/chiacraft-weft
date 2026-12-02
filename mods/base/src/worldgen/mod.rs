@@ -491,6 +491,8 @@ pub fn register(r: &mut Registry) {
         .thin(stand_over(STAND), 0)
         .impostor()
         .plan(young_tree);
+    // chiacraft (finish pool F5): where decorate's time goes, timed in one cube in 16 (`decor_lap`).
+    crate::developer::page(r.config(&decor::DECOR_LAP).bool(false));
     r.decoration(decorate);
 }
 

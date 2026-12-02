@@ -1714,6 +1714,10 @@ pub fn place_range(
     feature_time(dim, FEATURE_SLOTS - 1, &mut t);
     let mut phase = None;
     let mut input = Vec::new();
+    // chiacraft (finish pool F4): with `core:decoration_fast`, one buffer for every cube-wide
+    // feature of the cube instead of a copy of its own each.
+    let fast = decoration_fast();
+    let mut scratch = Vec::new();
     let mut input_biomes = *biomes;
     for (fi, f) in def
         .features
@@ -1734,6 +1738,8 @@ pub fn place_range(
                 input_biomes = *biomes;
             }
         }
+        // chiacraft (finish pool F0): whether a cube-wide feature wrote anything, and its own call.
+        let (mut wrote, mut own_ns) = (false, 0u64);
         match &f.spread {
             Spread::PerCube { .. } => g.per_cube(dim, fi, biomes),
             Spread::Grid { .. } => {
@@ -1750,7 +1756,15 @@ pub fn place_range(
                 }
             }
             Spread::EveryCube(owner, cb) => {
-                let mut blocks = input.clone();
+                let mut owned;
+                let blocks = if fast {
+                    scratch.clear();
+                    scratch.extend_from_slice(&input);
+                    &mut scratch
+                } else {
+                    owned = input.clone();
+                    &mut owned
+                };
                 let mut next_biomes = input_biomes;
                 let mut written = [0u64; 64];
                 let mut biomes_written = [0u64; 4];
@@ -1770,11 +1784,38 @@ pub fn place_range(
                     dim,
                     columns,
                 };
+                let called = std::time::Instant::now();
                 crate::generation::during(snapshot, || crate::host::invoke(*owner, *cb, &mut args));
-                for (i, (&old, &new)) in input.iter().zip(&blocks).enumerate() {
-                    if old != new || written[i / 64] & (1 << (i % 64)) != 0 {
-                        g.blocks[i] = new;
-                        g.touch(i);
+                own_ns = called.elapsed().as_nanos() as u64;
+                if fast {
+                    // The same cells as below, 64 at a time: a run neither written nor changed
+                    // (most of a cube, for most features) is passed over with one compare.
+                    debug_assert_eq!(input.len(), 64 * written.len());
+                    for (k, (old, new)) in input
+                        .as_chunks::<64>()
+                        .0
+                        .iter()
+                        .zip(blocks.as_chunks::<64>().0)
+                        .enumerate()
+                    {
+                        if written[k] == 0 && old == new {
+                            continue;
+                        }
+                        for j in 0..64 {
+                            if old[j] != new[j] || written[k] & (1 << j) != 0 {
+                                g.blocks[k * 64 + j] = new[j];
+                                g.touch(k * 64 + j);
+                                wrote = true;
+                            }
+                        }
+                    }
+                } else {
+                    for (i, (&old, &new)) in input.iter().zip(blocks.iter()).enumerate() {
+                        if old != new || written[i / 64] & (1 << (i % 64)) != 0 {
+                            g.blocks[i] = new;
+                            g.touch(i);
+                            wrote = true;
+                        }
                     }
                 }
                 for (i, (&old, &new)) in input_biomes.iter().zip(&next_biomes).enumerate() {
@@ -1786,6 +1827,7 @@ pub fn place_range(
                 g.present = None;
             }
         }
+        feature_calls(dim, fi, t.elapsed().as_nanos() as u64, wrote, own_ns);
         feature_time(dim, fi, &mut t);
     }
     if let (Some(out), Some(t)) = (touched, &g.touched) {
@@ -1873,6 +1915,61 @@ fn feature_time(dim: u32, fi: usize, t: &mut std::time::Instant) {
         slots[fi.min(FEATURE_SLOTS - 1)].fetch_add((now - *t).as_nanos() as u64, std::sync::atomic::Ordering::Relaxed);
     }
     *t = now;
+}
+
+/// chiacraft (finish pool F4, 12-02): `core:decoration_fast` (off as before), read once.
+fn decoration_fast() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| crate::config::by_name("core:decoration_fast").is_some_and(|id| crate::config::get(id) != 0.0))
+}
+
+/// chiacraft (finish pool F0, 12-02): per dimension and feature, its calls; of a cube-wide feature
+/// (decorations), the calls that wrote a block, their time, and the time in its own code (the rest
+/// is the engine's copy and compare round it). Read by `feature_calls_line`, on the `load` channel.
+static FEATURE_CALLS: [[[std::sync::atomic::AtomicU64; 4]; FEATURE_SLOTS]; 4] =
+    [const { [const { [const { std::sync::atomic::AtomicU64::new(0) }; 4] }; FEATURE_SLOTS] }; 4];
+
+fn feature_calls(dim: u32, fi: usize, ns: u64, wrote: bool, own_ns: u64) {
+    use std::sync::atomic::Ordering::Relaxed;
+    let Some(slots) = FEATURE_CALLS.get(dim as usize) else { return };
+    let s = &slots[fi.min(FEATURE_SLOTS - 1)];
+    s[0].fetch_add(1, Relaxed);
+    if wrote {
+        s[1].fetch_add(1, Relaxed);
+        s[2].fetch_add(ns, Relaxed);
+    }
+    s[3].fetch_add(own_ns, Relaxed);
+}
+
+/// The calls of dimension `dim`'s `n` costliest features so far (`FEATURE_CALLS`): for each, its
+/// calls, those that wrote a block, the microseconds of a call and of a writing call, and the
+/// share of its time in its own code.
+pub fn feature_calls_line(c: &Content, dim: u32, n: usize) -> String {
+    use std::sync::atomic::Ordering::Relaxed;
+    let (Some(slots), Some(times)) = (FEATURE_CALLS.get(dim as usize), FEATURE_NS.get(dim as usize)) else { return String::new() };
+    let names = &c.dims[dim as usize].features;
+    let mut v: Vec<(usize, u64)> = (0..FEATURE_SLOTS - 1)
+        .map(|i| (i, times[i].load(Relaxed)))
+        .filter(|&(i, ns)| ns > 0 && slots[i][0].load(Relaxed) > 0)
+        .collect();
+    v.sort_by_key(|a| std::cmp::Reverse(a.1));
+    v.truncate(n);
+    v.iter()
+        .map(|&(i, ns)| {
+            let s = &slots[i];
+            let (calls, wrote, wrote_ns, own) = (s[0].load(Relaxed), s[1].load(Relaxed), s[2].load(Relaxed), s[3].load(Relaxed));
+            let name = names
+                .get(i)
+                .map_or_else(|| format!("#{i}"), |f| f.name.clone());
+            format!(
+                "{name} {calls} calls {:.1} us, {wrote} wrote {:.1} us, own code {:.0} %",
+                ns as f64 / calls as f64 / 1e3,
+                wrote_ns as f64 / wrote.max(1) as f64 / 1e3,
+                own as f64 * 100.0 / ns as f64
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("; ")
 }
 
 /// The costliest features of dimension `dim` so far: (name, seconds summed over the workers).
