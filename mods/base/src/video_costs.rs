@@ -513,7 +513,8 @@ pub fn measure_line(ui: &mut Ui, t: f32, rows: fn() -> Vec<Measured>, after: fn(
     let secs = sweep_secs(&rows()).ceil() as i64;
     // Left, as the rows under it, with the button over their costs.
     ui.row(S::row().gap(crate::settings_ui::gap(t)), move |ui| {
-        let w = crate::settings_ui::before_cost_w(t);
+        // 8 short of the costs: a gap before the button however long the line (it wraps in ru).
+        let w = crate::settings_ui::before_cost_w(t) - 8.0 * t;
         ui.text_bind_styled(S::default().scale(t).w(w), move |_, out| {
             if let Some((at, n)) = progress() {
                 out.set("video.base.cost.measuring", &[Arg::Int(at as i64 + 1), Arg::Int(n as i64)]);
@@ -530,6 +531,7 @@ pub fn measure_line(ui: &mut Ui, t: f32, rows: fn() -> Vec<Measured>, after: fn(
                 _ => out.set("video.base.cost.gpu", &[Arg::Text(&gpu), Arg::Text(&fps)]),
             }
         });
+        ui.row(S::row().w(8.0 * t - crate::settings_ui::gap(t)), |_| {});
         let s = S::default()
             .selected(!OFFERED.get())
             .tooltip_args("video.base.cost.measure_tip", &[Arg::Int(secs)]);
