@@ -18,13 +18,13 @@ use crate::SEA;
 /// A crater: its middle (blocks), radius to the rim's crest, depth and rim height (blocks), and
 /// the ground at its middle before it (Q4), which its floor and rim are measured from.
 #[derive(Clone, Copy)]
-struct Crater {
-    x: i32,
-    z: i32,
-    radius: i32,
-    depth: i32,
-    rim: i32,
-    ground: i32,
+pub(super) struct Crater {
+    pub x: i32,
+    pub z: i32,
+    pub radius: i32,
+    pub depth: i32,
+    pub rim: i32,
+    pub ground: i32,
 }
 
 /// The ground round a crater's site may rise and fall this much (blocks) at most: on a slope a
@@ -39,12 +39,12 @@ thread_local! {
 }
 
 /// How far a crater reaches past its middle (blocks): its rim's outer foot.
-fn reach() -> i32 {
+pub(super) fn reach() -> i32 {
     ((CRATER_RADIUS.1 as f64) * CRATER_RIM_OUT) as i32 + 2
 }
 
 /// Cell (`cx`, `cz`)'s crater, if it has one.
-fn crater(h: &Here, cx: i32, cz: i32) -> Option<Crater> {
+pub(super) fn crater(h: &Here, cx: i32, cz: i32) -> Option<Crater> {
     let key = (h.f.seed, cx, cz);
     if let Some(hit) = SITES.with(|c| c.borrow().get(&key).copied()) {
         return hit;

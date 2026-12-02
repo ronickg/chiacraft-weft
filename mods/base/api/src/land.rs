@@ -26,13 +26,14 @@
 use std::cell::Cell;
 
 use weft_sdk::noise::fixed::{self, Fields, ONE, div_floor, q4, q12, ramp, shape};
-use weft_sdk::terrain::{Expr, Landform, preset};
+use weft_sdk::terrain::{Expr, GpuAsk, Landform, preset};
 
 use crate::SEA;
 
 mod canyons;
 pub mod caves;
 mod craters;
+pub mod gpu;
 mod karst;
 pub mod landmarks;
 mod net;
@@ -779,7 +780,14 @@ pub fn features() -> Vec<Landform> {
         // Mesas, canyons, karst, reefs, lakes, rivers, craters, tarns and their streams: one
         // callback, so a column's ground under them is worked out once (`customs`).
         // chiacraft (far-g4a): a near cube column's or a distant tile's points in one call.
-        Landform::custom_batch(customs, customs_batch).named("land"),
+        // chiacraft (gpu-land): its twin on the GPU (`gpu`), run with `core:gpu_land` (near cube
+        // columns) and `core:gpu_land_tiles` (distant tiles).
+        Landform::custom_batch(customs, customs_batch)
+            .gpu(&gpu::source(), gpu::ENTRY, |f, ask, out| match ask {
+                GpuAsk::Area(area) => gpu::tables(f, area, out),
+                GpuAsk::Groups(groups) => gpu::tables_groups(f, groups, out),
+            })
+            .named("land"),
     ]
 }
 

@@ -1542,6 +1542,22 @@ impl Client {
         self.world.pending_meshes() + self.meshes.len()
     }
 
+    /// chiacraft (ci-snow-load): meshes still to come or to upload of cubes never drawn: a
+    /// world's first load (`Running::load_state`); drawn cubes meshed again don't hold it.
+    pub fn first_meshes_pending(&self) -> usize {
+        self.world.first_meshes_pending()
+            + self
+                .meshes
+                .iter()
+                .filter(|m| !self.world.shown(m.pos))
+                .count()
+    }
+
+    /// chiacraft: meshes made and not yet taken in, for the slow-load log.
+    pub fn meshes_waiting(&self) -> usize {
+        self.meshes.len()
+    }
+
     /// The key that swaps what is in the two hands.
     fn swap_hands(&mut self, input: &Input) {
         if input.captured && !self.mode.has(crate::tag_bits::game_mode::NO_INTERACT) && self.pressed_without_helm(input, "core:swap_hands")
@@ -3786,8 +3802,9 @@ impl Client {
         // "it like change in 2 seconds from clear to rain").
         // Under `--test`, upstream's five seconds: its checks wait for the weather's look, and
         // ninety took minutes at CI's frame rates (the client counts a quarter second a frame).
-        // chiacraft: under `--mc-121` (the vanilla comparison) too, as vanilla's rain level (0.01 a tick).
-        let quick = crate::app::api::launch_options().contains_key("test") || crate::app::api::mc_121();
+        // chiacraft: under `--mc-121` (the vanilla comparison) and the Minecraft look too, as vanilla's
+        // rain level (0.01 a tick).
+        let quick = crate::app::api::launch_options().contains_key("test") || crate::app::api::mc_121_look();
         let gather = if quick { 5.0 } else { GLOOM_SECS };
         self.gloom += (share - self.gloom).clamp(-dt / gather, dt / gather);
         let none = weft_abi::WeatherLook::default();
@@ -4020,12 +4037,16 @@ impl Client {
             eye: [cam.pos.x.rem_euclid(8192.0) as f32, cam.pos.y as f32, cam.pos.z.rem_euclid(8192.0) as f32, self.moon_light()],
             ground: [self.snow_cover, self.snowing, self.dust, self.aurora],
             // w: bit 1 vanilla 1.21.1's terrain fog (`vanilla_fog`, `world.wgsl`), bit 2 the plain look (`api::plain`: no rain veil),
-            // bit 4 Minecraft 1.21.1's lightmap (`--mc-121`, `common.wgsl` `lightmap_121`).
+            // bit 4 Minecraft 1.21.1's lightmap (`--mc-121` or the Minecraft look, `api::mc_121_look`; `common.wgsl` `lightmap_121`),
+            // bit 8 the Minecraft look (`api::mc_look`: with bit 1, vanilla's clouds, `common.wgsl` `trace_cloud`).
             behind: [
                 self.behind[0],
                 self.behind[1],
                 self.behind[2],
-                (self.vanilla_fog() as u32 + 2 * crate::app::api::plain() as u32 + 4 * crate::app::api::mc_121() as u32) as f32,
+                (self.vanilla_fog() as u32
+                    + 2 * crate::app::api::plain() as u32
+                    + 4 * crate::app::api::mc_121_look() as u32
+                    + 8 * crate::app::api::mc_look() as u32) as f32,
             ],
             clouds: self.sky.cloud_shade[0],
             cloud_cells: self.sky.cloud_shade[1],
@@ -4053,7 +4074,18 @@ impl Client {
                 self.taa_out as f32,
                 crate::post::motion() as u32 as f32,
                 self.motion_out as f32,
-                if crate::config::by_name("core:lod_fade_moving").is_none_or(|id| crate::config::get(id) != 0.0) { frame_no } else { 0.0 },
+                // chiacraft (lod-ab, 12-01): `core:lod_fade_still` (on): only where frames are
+                // gathered (temporal anti-aliasing on, no upscaler: `post::taa_active`,
+                // `dither_moves`); without, a moving dither is a fade flickering every frame (the
+                // distant mountains' shape flicker with shaders off, stability films).
+                if crate::config::by_name("core:lod_fade_moving").is_none_or(|id| crate::config::get(id) != 0.0)
+                    && (crate::config::by_name("core:lod_fade_still").is_some_and(|id| crate::config::get(id) == 0.0)
+                        || crate::post::taa_active() && crate::post::dither_moves())
+                {
+                    frame_no
+                } else {
+                    0.0
+                },
             ],
             // w, chiacraft (lod-ab, 12-01): `core:pass_colour`, each pass in its own colour (`pass_tint`).
             dlss: [

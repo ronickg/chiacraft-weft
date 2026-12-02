@@ -1,6 +1,7 @@
 //! Data computed once per column of cubes (heightmaps, biomes) and shared by every cube of it.
 
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 
 const SHARDS: usize = 32;
@@ -12,12 +13,24 @@ type Shard<T> = HashMap<(u64, i32, i32), Arc<OnceLock<Arc<T>>>>;
 /// view of 64, some 13k columns, compute most columns twice).
 pub struct ColumnCache<T> {
     shards: [Mutex<Shard<T>>; SHARDS],
-    per_shard: usize,
+    /// chiacraft (near cubes, warm A): atomic, so a cache made before the settings were read can
+    /// be sized after (`set_capacity`).
+    per_shard: AtomicUsize,
 }
 
 impl<T> ColumnCache<T> {
     pub fn new(capacity: usize) -> ColumnCache<T> {
-        ColumnCache { shards: std::array::from_fn(|_| Mutex::new(HashMap::new())), per_shard: capacity.div_ceil(SHARDS).max(1) }
+        ColumnCache {
+            shards: std::array::from_fn(|_| Mutex::new(HashMap::new())),
+            per_shard: AtomicUsize::new(capacity.div_ceil(SHARDS).max(1)),
+        }
+    }
+
+    /// chiacraft (near cubes, warm A): how many it may hold from now on (a shard over its share
+    /// drops a quarter at its next new entry, as before).
+    pub fn set_capacity(&self, capacity: usize) {
+        self.per_shard
+            .store(capacity.div_ceil(SHARDS).max(1), Ordering::Relaxed);
     }
 
     fn shard(&self, x: i32, z: i32) -> MutexGuard<'_, Shard<T>> {
@@ -55,7 +68,7 @@ impl<T> ColumnCache<T> {
             match map.get(&(seed, x, z)) {
                 Some(cell) => cell.clone(),
                 None => {
-                    if map.len() >= self.per_shard {
+                    if map.len() >= self.per_shard.load(Ordering::Relaxed) {
                         let mut n = 0usize;
                         map.retain(|_, _| {
                             n += 1;

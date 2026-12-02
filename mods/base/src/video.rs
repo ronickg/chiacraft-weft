@@ -386,6 +386,20 @@ fn number(v: f64) -> (String, i64) {
 /// preset but Ultra changes them and they never make the quality Custom.
 const PRESET_ROWS: usize = 5;
 
+/// `ROWS`' places, for the Graphics tab's groups (its order there is its own).
+const ROW_RENDER_SCALE: usize = 0;
+const ROW_VIEW: usize = 1;
+const ROW_LOD: usize = 2;
+const ROW_VSYNC: usize = 3;
+const ROW_FPS_CAP: usize = 4;
+const ROW_AA: usize = 5;
+const ROW_UPSCALER: usize = 6;
+
+/// A group's heading on the Graphics tab (`video.base.group.<name>`).
+fn group_heading(ui: &mut Ui, t: f32, name: &str) {
+    crate::settings_ui::heading(ui, t, &format!("video.base.group.{name}"));
+}
+
 const ROWS: [Row; 7] = [
     Row {
         key: "render_scale",
@@ -617,6 +631,37 @@ const FEATURE_ROWS: [Row; 7] = [
     Row { key: FEATURES[6].key, values: STEPS, get: feature_get_n::<6>, set: feature_set_n::<6>, shown: step_shown },
 ];
 
+/// The Minecraft look (`mc_look.rs`): one row, first on the Quality tab, apart from the preset
+/// (it never makes the quality Custom).
+const LOOK_ROWS: [Row; 1] = [Row {
+    key: "mc_look",
+    values: &[0.0, 1.0],
+    get: || crate::mc_look::on() as u8 as f64,
+    set: |v| crate::mc_look::set(v > 0.0),
+    shown: |v| word(if v > 0.0 { "on" } else { "off" }),
+}];
+
+/// A row whose look the Minecraft look leaves out: the effects (the shader pack's) and ray tracing.
+fn looks_off(key: &str) -> bool {
+    FEATURES.iter().any(|f| f.key == key) || ["rt_shadows", "rt_reflections", "rt_path_traced"].contains(&key)
+}
+
+/// What a row's cost cell says instead of its cost: a value waiting for the next start, or a
+/// row the Minecraft look turns off (it said so in place of what the row does, mc-look).
+fn row_note(key: &str) -> Option<&'static str> {
+    if waiting(key) {
+        Some("video.base.after_restart_short")
+    } else if crate::mc_look::on() && looks_off(key) {
+        Some("video.base.mc_look.off_short")
+    } else {
+        None
+    }
+}
+
+fn step_look(i: usize, dir: i32) {
+    step_row(&LOOK_ROWS[i], dir);
+}
+
 fn off_low_on(v: f64) -> (String, i64) {
     word(["off", "low", "on"][(v as usize).min(2)])
 }
@@ -663,6 +708,8 @@ fn apply(p: usize) {
         crate::dlss::REFLEX.set(1);
     }
     fantasy_caps(p, true);
+    // With the Minecraft look on, what the preset traced and smoothed waits for it to go.
+    crate::mc_look::after_preset();
 }
 
 /// One player's row a step on (`dir` 1) or back (-1); a row a preset sets makes the quality Custom.
@@ -896,34 +943,58 @@ fn quality_changing(c: &ClientView, f: impl FnOnce()) {
     }
 }
 
-fn row_ui(ui: &mut Ui, rows: &'static [Row], i: usize, step: fn(usize, i32)) {
+/// The presets the Quality row steps through, in order: Phone on a phone, Low to Max, Ultra.
+fn preset_list() -> Vec<usize> {
+    let mut list = Vec::new();
+    if on_phone() {
+        list.push(PHONE);
+    }
+    list.extend(0..PRESET_NAMES.len());
+    list.push(ULTRA);
+    list
+}
+
+/// The Quality row's arrows: the next preset, stopping at the ends; from Custom the lowest or the
+/// highest.
+fn step_preset(dir: i32) {
+    let list = preset_list();
+    let q = QUALITY.get();
+    let next = match list.iter().position(|&p| p as i32 == q) {
+        Some(at) => list[(at as i32 + dir).clamp(0, list.len() as i32 - 1) as usize],
+        None if dir > 0 => list[0],
+        None => list[list.len() - 1],
+    };
+    apply(next);
+}
+
+/// The Fantasy row's arrows: Off, Subtle, Storybook, stopping at the ends; from Custom the nearest end.
+fn step_fantasy_master(dir: i32) {
+    let last = FANTASY_NAMES.len() as i32 - 1;
+    let f = FANTASY.get();
+    let next = if (0..=last).contains(&f) { (f + dir).clamp(0, last) } else if dir > 0 { 0 } else { last };
+    apply_fantasy(next as usize);
+}
+
+fn row_ui(ui: &mut Ui, t: f32, rows: &'static [Row], i: usize, step: fn(usize, i32)) {
     let row = &rows[i];
-    ui.row(S::row().gap(3.0).center(), move |ui| {
-        ui.text_styled(S::default().w(84.0).no_wrap(), &format!("video.base.{}", row.key), &[]);
-        ui.button("video.base.less", S::default().size(12.0, 12.0).pad(0.5), move |c| quality_changing(c, || step(i, -1)));
-        ui.row(S::row().w(96.0).center(), move |ui| {
-            ui.text_bind_styled(S::default().no_wrap(), move |_, t| {
-                let (k, n) = (rows[i].shown)((rows[i].get)());
-                if k.is_empty() {
-                    t.set("video.base.value.number", &[Arg::Int(n)]);
-                } else {
-                    t.set(&format!("video.base.value.{k}"), &[Arg::Int(n)]);
-                }
-            });
-        });
-        ui.button("video.base.more", S::default().size(12.0, 12.0).pad(0.5), move |c| quality_changing(c, || step(i, 1)));
-        // What its value costs here (`video_costs`).
-        crate::video_costs::cost_cell(ui, row.key, row.get);
-        // A value waiting for the next start says so in place of what the row does.
-        let key = row.key;
-        ui.text_bind_styled(S::default().class("dim").max_w(150.0), move |_, t| {
-            if waiting(key) {
-                t.set("video.base.after_restart", &[]);
+    crate::settings_ui::row(
+        ui,
+        t,
+        &format!("video.base.{}", row.key),
+        &format!("video.base.{}.what", row.key),
+        move |_, out| {
+            let (k, n) = (rows[i].shown)((rows[i].get)());
+            if k.is_empty() {
+                out.set("video.base.value.number", &[Arg::Int(n)]);
             } else {
-                t.set(&format!("video.base.{key}.what"), &[]);
+                out.set(&format!("video.base.value.{k}"), &[Arg::Int(n)]);
             }
-        });
-    });
+        },
+        move |c| quality_changing(c, || step(i, -1)),
+        move |c| quality_changing(c, || step(i, 1)),
+        // What its value costs here (`video_costs`); "after a restart" while it waits for one.
+        |ui| crate::video_costs::cost_cell(ui, t, row.key, row.get, row_note),
+    );
 }
 
 /// Every part the features set, and the parts no feature steps, each a row of its own on the
@@ -1217,9 +1288,9 @@ fn step_part(i: usize, dir: i32) {
 /// The Developer screen (`developer.rs`): the parts' rows, then the look's tuning knobs.
 pub static DEV_SCREEN: Menu = Menu::named("video_developer");
 
-/// The Video screens' tabs, but the one shown (`here`, its title key): Video, Fantasy, DLSS where
-/// the renderer has it, and Developer while `base:developer_menu` is on.
-pub(crate) fn tabs(here: &str) -> Vec<crate::window::Tab> {
+/// The Graphics screens' tabs, always in this order (`settings_ui::settings_window` presses the open one
+/// where it stands).
+pub(crate) fn tabs() -> Vec<crate::window::Tab> {
     let mut tabs: Vec<crate::window::Tab> = vec![
         ("video.base.title", |c| {
             c.client().menu_open(&SCREEN);
@@ -1238,7 +1309,6 @@ pub(crate) fn tabs(here: &str) -> Vec<crate::window::Tab> {
             c.client().menu_open(&DEV_SCREEN);
         }));
     }
-    tabs.retain(|t| t.0 != here);
     tabs
 }
 
@@ -1494,94 +1564,74 @@ pub fn register(r: &mut Registry) {
         AT_START.get_or_init(|| (HDR_WORLD.get(), AA.get()));
     });
     r.menu(&SCREEN).screen(|ui| {
-        let tabs = tabs("video.base.title");
-        crate::window::window_titled(ui, S::column().pad(8.0).gap(3.0), "video.base.title", &tabs, |ui| {
-            crate::video_costs::top_line(ui, &SCREEN, || measured_rows(crate::video_costs::Tab::Video), after_restart);
-            // The presets, and which one the settings are now.
-            ui.row(S::row().gap(3.0).center(), |ui| {
-                ui.text_styled(S::default().w(84.0).no_wrap(), "video.base.quality", &[]);
-                // The preset the settings are now stands pressed (amber); none while Custom.
-                let preset = |ui: &mut Ui, name: &str, p: usize| {
-                    let on = QUALITY.get() == p as i32;
-                    ui.button(&format!("video.base.preset.{name}"), S::default().w(52.0).selected(on), move |c| {
-                        quality_changing(c, || apply(p))
-                    });
-                };
-                if on_phone() {
-                    preset(ui, "phone", PHONE);
-                }
-                for (p, name) in PRESET_NAMES.iter().enumerate() {
-                    preset(ui, name, p);
-                }
-                preset(ui, "ultra", ULTRA);
-            });
-            ui.row(S::row().gap(3.0), |ui| {
-                ui.row(S::row().w(84.0), |_| {});
-                ui.text_bind_styled(S::default().class("dim").no_wrap(), |_, t| {
-                    let q = QUALITY.get();
-                    let name = preset_name(q).unwrap_or("custom");
-                    let preset_key = format!("video.base.preset.{name}");
-                    // A preset with a frame cap says so (Low, Medium, Phone: 60), so 59 fps is no surprise.
-                    match usize::try_from(q)
-                        .ok()
-                        .and_then(preset)
-                        .map(|p| p[4] as i64)
-                        .filter(|&cap| cap > 0)
-                    {
-                        Some(cap) => t.set("video.base.now_cap", &[Arg::Key(&preset_key), Arg::Int(cap)]),
-                        None => t.set("video.base.now", &[Arg::Key(&preset_key)]),
-                    }
-                });
-            });
-            // What the GPU is, what it chose, and choosing again (Research round 19, 7).
-            ui.row(S::row().gap(3.0).center(), |ui| {
-                ui.row(S::row().w(84.0), |_| {});
-                ui.text_bind_styled(S::default().class("dim").max_w(260.0), |_, t| {
+        let tabs = tabs();
+        crate::settings_ui::settings_window(ui, "video.base.title", &tabs, |ui, t, scroll| {
+            // The presets as a row of their own, stepped as the rows under them (five buttons
+            // and two lines about them took a third of the window, settings-menu round 2), and
+            // Auto: the preset this GPU gets (what it detected in its tooltip).
+            crate::settings_ui::row(
+                ui,
+                t,
+                "video.base.quality",
+                "video.base.quality.what",
+                |_, out| {
+                    let name = preset_name(QUALITY.get()).unwrap_or("custom");
+                    out.set(&format!("video.base.preset.{name}"), &[]);
+                },
+                |c| quality_changing(c, || step_preset(-1)),
+                |c| quality_changing(c, || step_preset(1)),
+                |ui| {
                     let name = GPU_NAME.get();
-                    let class = ["unknown", "integrated", "discrete", "other"][gpu_class().clamp(0, 3) as usize];
                     let shown = if name.is_empty() { "?".to_string() } else { name };
-                    match preset_name(DETECTED.get()) {
-                        Some(p) => {
-                            let key = if DETECTED_HALF.get() { "video.base.detected.half" } else { "video.base.detected.preset" };
-                            t.set(
-                                key,
-                                &[
-                                    Arg::Text(&shown),
-                                    Arg::Key(&format!("video.base.gpu.{class}")),
-                                    Arg::Key(&format!("video.base.preset.{p}")),
-                                ],
-                            );
-                        }
-                        None => t.set("video.base.detected.gpu", &[Arg::Text(&shown), Arg::Key(&format!("video.base.gpu.{class}"))]),
-                    }
-                });
-                ui.button("video.base.detect", S::default().h(12.0).pad_xy(5.0, 2.0), |c| {
-                    quality_changing(c, || apply_detected(c.client().state().window))
-                });
-            });
-            // Each feature's quality, Low to Ultra (what a preset sets), then the player's own rows,
-            // scrolled: they don't fit a 720p window at 2x.
-            ui.column(S::column().gap(3.0).h(196.0).scroll(), |ui| {
+                    let class = ["unknown", "integrated", "discrete", "other"][gpu_class().clamp(0, 3) as usize];
+                    let class = format!("video.base.gpu.{class}");
+                    let tip = match preset_name(DETECTED.get()) {
+                        Some(p) => S::default().tooltip_args(
+                            if DETECTED_HALF.get() { "video.base.detected.half" } else { "video.base.detected.preset" },
+                            &[Arg::Text(&shown), Arg::Key(&class), Arg::Key(&format!("video.base.preset.{p}"))],
+                        ),
+                        None => S::default().tooltip_args("video.base.detected.gpu", &[Arg::Text(&shown), Arg::Key(&class)]),
+                    };
+                    crate::settings_ui::button(ui, t, "video.base.detect", tip, |c| {
+                        quality_changing(c, || apply_detected(c.client().state().window))
+                    });
+                },
+            );
+            crate::video_costs::measure_line(ui, t, || measured_rows(crate::video_costs::Tab::Video), after_restart);
+            // The rows in groups under headings, in a fixed order (settings-menu, 12-02: the most
+            // used first): how far, the effects (what a preset sets, Low to Ultra), ray tracing where
+            // the GPU traces rays, then the frame's own rows.
+            ui.column(S::column().gap(2.0).h(scroll).scroll(), move |ui| {
+                // The Minecraft look first (`mc_look.rs`): the look as a whole, before what it costs.
+                group_heading(ui, t, "look");
+                row_ui(ui, t, &LOOK_ROWS, 0, step_look);
+                group_heading(ui, t, "distance");
+                for i in [ROW_VIEW, ROW_LOD] {
+                    row_ui(ui, t, &ROWS, i, step);
+                }
+                group_heading(ui, t, "effects");
                 for i in 0..FEATURE_ROWS.len() {
-                    row_ui(ui, &FEATURE_ROWS, i, step_feature);
+                    row_ui(ui, t, &FEATURE_ROWS, i, step_feature);
                 }
                 // Ray tracing's own rows where the GPU traces rays (Planner from Ronald, 11-25: each
                 // with its row and cost): traced shadows, reflections, path-traced lighting.
                 if GPU_RAY_QUERY.get() && !on_phone() {
+                    group_heading(ui, t, "ray_tracing");
                     if ["rt_shadows", "rt_reflections", "rt_path_traced"]
                         .iter()
                         .any(|k| traced_measurable(k) == Some(false))
                     {
-                        ui.text_styled(S::default().class("dim").max_w(320.0), "video.base.cost.needs_rtx_note", &[]);
+                        crate::settings_ui::note(ui, t, "video.base.cost.needs_rtx_note");
                     }
                     for (i, r) in PARTS.iter().enumerate() {
                         if ["rt_shadows", "rt_reflections", "rt_path_traced"].contains(&r.key) {
-                            row_ui(ui, &PARTS, i, step_part);
+                            row_ui(ui, t, &PARTS, i, step_part);
                         }
                     }
                 }
-                for i in 0..ROWS.len() {
-                    row_ui(ui, &ROWS, i, step);
+                group_heading(ui, t, "frame");
+                for i in [ROW_RENDER_SCALE, ROW_UPSCALER, ROW_AA, ROW_VSYNC, ROW_FPS_CAP] {
+                    row_ui(ui, t, &ROWS, i, step);
                 }
             });
         });
@@ -1589,52 +1639,56 @@ pub fn register(r: &mut Registry) {
     // The Developer screen: shown only with `base:developer_menu` on (its tab, `tabs`); a menu
     // opened another way says so and shows nothing.
     r.menu(&DEV_SCREEN).screen(|ui| {
-        let tabs = tabs("video.base.developer.title");
-        crate::window::window_titled(ui, S::column().pad(8.0).gap(3.0), "video.base.developer.title", &tabs, |ui| {
+        let tabs = tabs();
+        crate::settings_ui::settings_window(ui, "video.base.developer.title", &tabs, |ui, t, scroll| {
             if !crate::developer::MENU.get() {
-                ui.text_styled(S::default().class("dim").max_w(320.0), "video.base.developer.off", &[]);
+                crate::settings_ui::note(ui, t, "video.base.developer.off");
                 return;
             }
-            crate::video_costs::top_line(ui, &DEV_SCREEN, || measured_rows(crate::video_costs::Tab::Extra), after_restart);
-            ui.column(S::column().gap(3.0).h(240.0).scroll(), |ui| {
-                ui.text_styled(S::default().class("dim").max_w(320.0), "video.base.developer.parts", &[]);
+            crate::video_costs::measure_line(ui, t, || measured_rows(crate::video_costs::Tab::Extra), after_restart);
+            ui.column(S::column().gap(2.0).h(scroll).scroll(), move |ui| {
+                crate::settings_ui::note(ui, t, "video.base.developer.parts");
                 for i in 0..PARTS.len() {
                     // Traced shadows, reflections and the denoiser only where the GPU traces rays.
                     if traced(PARTS[i].key) && !GPU_RAY_QUERY.get() {
                         continue;
                     }
-                    row_ui(ui, &PARTS, i, step_part);
+                    row_ui(ui, t, &PARTS, i, step_part);
                 }
-                crate::developer::knob_rows(ui);
+                crate::developer::knob_rows(ui, t);
             });
         });
     });
     r.menu(&FANTASY_SCREEN).screen(|ui| {
-        let tabs = tabs("video.base.fantasy.title");
-        crate::window::window_titled(ui, S::column().pad(8.0).gap(3.0), "video.base.fantasy.title", &tabs, |ui| {
-            crate::video_costs::top_line(ui, &FANTASY_SCREEN, || measured_rows(crate::video_costs::Tab::Fantasy), after_restart);
-            // The master, and which of its looks the rows are now.
-            ui.row(S::row().gap(3.0).center(), |ui| {
-                ui.text_styled(S::default().w(84.0).no_wrap(), "video.base.fantasy", &[]);
-                for (f, name) in FANTASY_NAMES.iter().enumerate() {
-                    ui.button(&format!("video.base.fantasy.{name}"), S::default().w(70.0), move |_| apply_fantasy(f));
-                }
-            });
-            ui.row(S::row().gap(3.0), |ui| {
-                ui.row(S::row().w(84.0), |_| {});
-                ui.text_bind_styled(S::default().class("dim").no_wrap(), |_, t| {
+        let tabs = tabs();
+        crate::settings_ui::settings_window(ui, "video.base.fantasy.title", &tabs, |ui, t, scroll| {
+            // The master as a row of its own (Off, Subtle, Storybook), as the Graphics tab's presets.
+            crate::settings_ui::row(
+                ui,
+                t,
+                "video.base.fantasy",
+                "video.base.fantasy.what",
+                |_, out| {
                     let name = FANTASY_NAMES
                         .get(FANTASY.get() as usize)
                         .copied()
                         .unwrap_or("custom");
-                    t.set("video.base.now", &[Arg::Key(&format!("video.base.fantasy.{name}"))]);
-                });
-            });
-            // Scrolled as the Video tab's: in a long language the rows pass a 720p window at 2x
-            // (the text-fit check, pseudo-locale: 6.5 GUI px off the screen).
-            ui.column(S::column().gap(3.0).h(196.0).scroll(), |ui| {
+                    out.set(&format!("video.base.fantasy.{name}"), &[]);
+                },
+                |c| {
+                    step_fantasy_master(-1);
+                    c.client().rebuild_screen();
+                },
+                |c| {
+                    step_fantasy_master(1);
+                    c.client().rebuild_screen();
+                },
+                |ui| ui.row(S::row().w(crate::settings_ui::cost_w(t)), |_| {}),
+            );
+            crate::video_costs::measure_line(ui, t, || measured_rows(crate::video_costs::Tab::Fantasy), after_restart);
+            ui.column(S::column().gap(2.0).h(scroll).scroll(), move |ui| {
                 for i in 0..FANTASY_ROWS.len() {
-                    row_ui(ui, &FANTASY_ROWS, i, step_fantasy);
+                    row_ui(ui, t, &FANTASY_ROWS, i, step_fantasy);
                 }
             });
         });

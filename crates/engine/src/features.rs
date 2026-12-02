@@ -388,35 +388,160 @@ pub fn grid_site(
     if weft_noise::unit(h.rotate_left(17)) >= chance as f64 {
         return None;
     }
-    // chiacraft: thinned where it stands, as distant terrain does (`terrain_gpu::describe_lod`).
-    if f.thin
-        .as_ref()
-        .is_some_and(|t| t.removes(c, &def.fields(seed), x, z, col.biome, random))
-    {
-        return None;
-    }
-    let surface = (fit.ground.is_some() || !fit.over_caves)
-        .then(|| crate::generation::Snapshot::new(c, dim, seed, f.stage).surface_block(mid.0, mid.1));
-    if let Some(ground) = fit.ground {
-        let state = surface.unwrap_or(0);
-        if state == 0 || !c.matchers.has(ground, state) {
-            return None;
+    // chiacraft (near cubes B): inside a counted `warm`, the site's thinning, surface and slope
+    // time apart (`warm_stats::SITE_NS`).
+    let counting = warm_stats::COUNTING.with(|k| k.get());
+    let timed = |k: usize, t: Option<std::time::Instant>| {
+        if let Some(t) = t {
+            warm_stats::SITE_NS[k].fetch_add(t.elapsed().as_nanos() as u64, std::sync::atomic::Ordering::Relaxed);
         }
-    }
-    if !fit.over_caves && surface == Some(0) {
+    };
+    // chiacraft: thinned where it stands, as distant terrain does (`terrain_gpu::describe_lod`).
+    let t = counting.then(std::time::Instant::now);
+    let thinned = f
+        .thin
+        .as_ref()
+        .is_some_and(|t| t.removes(c, &def.fields(seed), x, z, col.biome, random));
+    timed(0, t);
+    if thinned {
         return None;
     }
-    if let Some(most) = fit.max_slope {
+    let t = counting.then(std::time::Instant::now);
+    let surface = (fit.ground.is_some() || !fit.over_caves).then(|| site_surface(c, def, dim, f, seed, mid, col.height));
+    timed(1, t);
+    if !site_fits(c, fit, surface) {
+        return None;
+    }
+    let t = counting.then(std::time::Instant::now);
+    let steep = fit.max_slope.is_some_and(|most| {
         let (x1, z1) = (x + (foot.x - 1).max(0), z + (foot.z - 1).max(0));
         let heights = [(x, z), (x1, z), (x, z1), (x1, z1)].map(|(x, z)| def.column(seed, x, z).map_or(col.height, |c| c.height));
         let (lo, hi) = heights
             .iter()
             .fold((col.height, col.height), |(a, b), &v| (a.min(v), b.max(v)));
-        if hi - lo > most {
-            return None;
-        }
+        hi - lo > most
+    });
+    timed(2, t);
+    if steep {
+        return None;
     }
     Some((IVec3::new(x, col.height + 1 - fit.buried, z), col.biome, random, transform))
+}
+
+/// Whether a grid site's surface block (`surface`, asked only when `fit` needs it) lets it stand.
+fn site_fits(c: &Content, fit: &Fit, surface: Option<u32>) -> bool {
+    if let Some(ground) = fit.ground {
+        let state = surface.unwrap_or(0);
+        if state == 0 || !c.matchers.has(ground, state) {
+            return false;
+        }
+    }
+    fit.over_caves || surface != Some(0)
+}
+
+/// chiacraft (near cubes B, `core:site_surface`): grid site `f`'s surface block at `mid`, its
+/// column `h` high. Weft reads it from a snapshot of the cube before the feature's stage: the
+/// whole cube generated on the CPU (terrain, caves, the earlier stages' ores), a 128-cube cache
+/// cleared whole when full, and its terrain the whole cube column with mods' code. Where nothing
+/// before that stage can change what `site_fits` makes of it (`site_reads_terrain`), it is read
+/// from the terrain alone, one column (`Terrain::site_surface`). With `core:terrain_check` on, the
+/// snapshot's is read too; a different fit is logged and the snapshot's kept.
+#[allow(clippy::too_many_arguments)]
+fn site_surface(c: &Content, def: &DimensionDef, dim: u32, f: &FeatureDef, seed: u64, mid: (i32, i32), h: i32) -> u32 {
+    let snapshot = || crate::generation::Snapshot::new(c, dim, seed, f.stage).surface_block(mid.0, mid.1);
+    let fast = site_surface_on()
+        .then_some(def.terrain.as_deref())
+        .flatten()
+        .filter(|_| site_reads_terrain(c, def, dim, f.stage, f.fit.ground));
+    let Some(t) = fast else {
+        if warm_stats::COUNTING.with(|k| k.get()) {
+            warm_stats::SITE_FROM[2].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        }
+        return snapshot();
+    };
+    // As `Snapshot::read`: nothing outside the dimension's cubes.
+    let cy = h.div_euclid(16);
+    let (state, from) = if cy < def.min_cube_y || cy > def.max_cube_y { (0, 1) } else { t.site_surface(seed, mid.0, mid.1, h) };
+    if warm_stats::COUNTING.with(|k| k.get()) {
+        warm_stats::SITE_FROM[from].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    }
+    if crate::server::terrain::check_on() {
+        use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+        static SAME: AtomicU64 = AtomicU64::new(0);
+        static STATE_DIFFERS: AtomicU64 = AtomicU64::new(0);
+        static DIFFER: AtomicU64 = AtomicU64::new(0);
+        let old = snapshot();
+        if site_fits(c, &f.fit, Some(old)) != site_fits(c, &f.fit, Some(state)) {
+            let n = DIFFER.fetch_add(1, Relaxed) + 1;
+            if n <= 20 || n.is_multiple_of(1000) {
+                log::warn!(
+                    "terrain check: site surface of {} at {} {} from the terrain {state} fits unlike the snapshot's {old} ({n} so far)",
+                    f.name,
+                    mid.0,
+                    mid.1
+                );
+            }
+            return old;
+        }
+        let d = STATE_DIFFERS.fetch_add((old != state) as u64, Relaxed) + (old != state) as u64;
+        let n = SAME.fetch_add(1, Relaxed) + 1;
+        if n == 1 || n.is_multiple_of(20_000) {
+            log::info!(
+                "terrain check: {n} site surfaces from the terrain fit as the snapshot's ({d} another block that fits alike), {} differ",
+                DIFFER.load(Relaxed)
+            );
+        }
+    }
+    state
+}
+
+/// chiacraft (near cubes B): `core:site_surface`, read once.
+fn site_surface_on() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| crate::config::by_name("core:site_surface").is_none_or(|id| crate::config::get(id) != 0.0))
+}
+
+/// chiacraft (near cubes B): whether a grid site at `stage` fitting `ground` may read its surface
+/// block from the terrain instead of a snapshot of the cube before `stage`. So when the snapshot is
+/// the terrain (no builtin or generator) with only the dimension's leading buried features on it
+/// (`buried`: ore veins per cube that never put or replace air or a liquid), and none of the
+/// states they put or replace is `ground`: such a vein turns a block that is not air and not
+/// `ground` into another such block, so `site_fits` says the same of either. Exact by construction;
+/// worked out once per (stage, ground).
+fn site_reads_terrain(c: &Content, def: &DimensionDef, dim: u32, stage: u32, ground: Option<u32>) -> bool {
+    let known = def.site_terrain.get_or_init(|| {
+        let b = buried(c, dim);
+        let plain = def.builtin.is_none() && def.generator.is_none() && def.terrain.is_some();
+        let mut out: Vec<(u32, Option<u32>, bool)> = Vec::new();
+        for g in def.features.iter().filter(|g| g.grid().is_some()) {
+            let key = (g.stage, g.fit.ground);
+            if out.iter().any(|o| (o.0, o.1) == key) {
+                continue;
+            }
+            let before = def
+                .features
+                .iter()
+                .take_while(|e| e.stage < g.stage)
+                .count();
+            let ok = plain
+                && before <= b.n
+                && g.fit.ground.is_none_or(|m| {
+                    !b.puts.iter().any(|&s| c.matchers.has(m, s))
+                        && !b
+                            .takes
+                            .iter()
+                            .enumerate()
+                            .any(|(s, &t)| t && c.matchers.has(m, s as u32))
+                });
+            log::info!(target: "load", "site surface in {}: stage {} ground {:?} from the terrain: {ok}", def.name, g.stage, g.fit.ground);
+            out.push((key.0, key.1, ok));
+        }
+        out
+    });
+    known
+        .iter()
+        .find(|o| (o.0, o.1) == (stage, ground))
+        .is_some_and(|o| o.2)
 }
 
 /// Start `fi` of the dimension's features in grid cell `cell`, if it stands there: what it puts,
@@ -424,6 +549,15 @@ pub fn grid_site(
 /// out.
 pub fn start_at(c: &Content, def: &DimensionDef, dim: u32, seed: u64, fi: usize, cell: (i32, i32)) -> Option<Arc<Start>> {
     let cache = def.starts.get(fi)?;
+    // chiacraft (near cubes, warm A): sized from `core:start_cells` on first use (the settings are
+    // read after content is made).
+    def.starts_sized.get_or_init(|| {
+        let n = start_cells();
+        for s in &def.starts {
+            s.set_capacity(n);
+        }
+        n
+    });
     let counting = warm_stats::COUNTING.with(|k| k.get());
     if counting {
         warm_stats::LOOKUPS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -433,13 +567,17 @@ pub fn start_at(c: &Content, def: &DimensionDef, dim: u32, seed: u64, fi: usize,
         let _made = counting.then(|| warm_stats::Made::new(fi, cell));
         let f = &def.features[fi];
         let t0 = counting.then(std::time::Instant::now);
+        let phase = counting.then(|| warm_stats::Phase::set(warm_stats::SITE));
         let site = grid_site(c, def, dim, f, seed, cell);
+        drop(phase);
         if let Some(t0) = t0 {
             warm_stats::add(&warm_stats::F_SITE_NS, fi, t0.elapsed().as_nanos() as u64);
         }
         let (pos, biome, random, t) = site?;
         let t0 = counting.then(std::time::Instant::now);
+        let phase = counting.then(|| warm_stats::Phase::set(warm_stats::SHAPE));
         let start = make_start(c, def, dim, seed, fi, pos, biome, random, t);
+        drop(phase);
         if let Some(t0) = t0 {
             warm_stats::add(&warm_stats::F_SHAPE_NS, fi, t0.elapsed().as_nanos() as u64);
         }
@@ -844,15 +982,45 @@ pub fn warm(c: &Content, dim: u32, seed: u64, x: i32, z: i32, count: bool) {
         if count {
             warm_stats::DIM.store(dim, std::sync::atomic::Ordering::Relaxed);
             warm_stats::COUNTING.with(|k| k.set(true));
+            warm_stats::AT.with(|k| k.set((x, z)));
             if def.sites.peek(seed, x, z).is_some() {
                 warm_stats::COLUMNS_KNOWN.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             }
         }
-        column_starts(c, def, dim, seed, x, z);
+        let _customs = site_customs().then(|| crate::server::terrain::JobCustoms::new(&def.custom_cache));
+        if warm_single_columns() {
+            crate::server::terrain::warm_single(|| column_starts(c, def, dim, seed, x, z));
+        } else {
+            column_starts(c, def, dim, seed, x, z);
+        }
         if count {
             warm_stats::COUNTING.with(|k| k.set(false));
         }
     }
+}
+
+/// chiacraft (near cubes, warm A): `core:start_cells`, the grid cells each grid feature's starts
+/// cache holds (Weft: 4096, which a view of 32 (some 42k tree cells, 116k stand cells) turned over
+/// several times a second: 65-76% of the cells worked out in a 20x flight were worked out again). Kept
+/// at 4096 by default: U2 (nc27) showed the repeats were cheap cells, warm barely faster.
+fn start_cells() -> usize {
+    crate::content::try_content()
+        .and_then(|_| crate::config::by_name("core:start_cells"))
+        .map_or(START_CELLS, |id| crate::config::get(id) as usize)
+        .clamp(1024, 1 << 22)
+}
+const START_CELLS: usize = 4096;
+
+/// chiacraft (unpack order U3): `core:warm_single_columns`, read once.
+fn warm_single_columns() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| crate::config::by_name("core:warm_single_columns").is_some_and(|id| crate::config::get(id) != 0.0))
+}
+
+/// chiacraft (near cubes X4): `core:site_customs`, read once.
+fn site_customs() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| crate::config::by_name("core:site_customs").is_none_or(|id| crate::config::get(id) != 0.0))
 }
 
 /// chiacraft (near cubes U1, `core:load_times`): what `warm` costs, by grid cell. A start is
@@ -867,6 +1035,53 @@ pub mod warm_stats {
         /// The cells being worked out on this thread, innermost last: the time of the cells
         /// worked out inside each (a start's room check), to give each its own time.
         static NESTED: std::cell::RefCell<Vec<u64>> = const { std::cell::RefCell::new(Vec::new()) };
+        /// chiacraft (unpack order U2): the cube column a counted `warm` works out on this thread,
+        /// and what it is doing: a grid site (`SITE`), a start's shape (`SHAPE`) or else (`OTHER`).
+        pub static AT: std::cell::Cell<(i32, i32)> = const { std::cell::Cell::new((0, 0)) };
+        static PHASE: std::cell::Cell<usize> = const { std::cell::Cell::new(OTHER) };
+    }
+    pub const SITE: usize = 0;
+    pub const SHAPE: usize = 1;
+    pub const OTHER: usize = 2;
+    /// chiacraft (U2): what a counted `warm` is doing on this thread until dropped (then what it
+    /// was doing before).
+    pub struct Phase(usize);
+    impl Phase {
+        pub fn set(p: usize) -> Phase {
+            Phase(PHASE.with(|k| k.replace(p)))
+        }
+    }
+    impl Drop for Phase {
+        fn drop(&mut self) {
+            PHASE.with(|k| k.set(self.0));
+        }
+    }
+    /// chiacraft (U2): terrain columns a counted `warm` worked out on the CPU (`COLUMN_FROM[2]`),
+    /// by what asked (site, shape, else) with their time, by how far from the warmed cube column
+    /// (in it, the ring of cube columns round it, further), and how many were worked out before
+    /// (since counting began); and the ones `core:column_memo` gave instead.
+    pub static WORKED_BY: [AtomicU64; 3] = [const { AtomicU64::new(0) }; 3];
+    pub static WORKED_BY_NS: [AtomicU64; 3] = [const { AtomicU64::new(0) }; 3];
+    pub static WORKED_RING: [AtomicU64; 3] = [const { AtomicU64::new(0) }; 3];
+    pub static WORKED_AGAIN: AtomicU64 = AtomicU64::new(0);
+    pub static MEMO_HITS: AtomicU64 = AtomicU64::new(0);
+    static EVER_COLUMNS: Mutex<Option<rustc_hash::FxHashSet<(i32, i32)>>> = Mutex::new(None);
+    /// Column (`x`, `z`) worked out on the CPU in a counted `warm`, taking `ns`.
+    pub fn worked(x: i32, z: i32, ns: u64) {
+        let p = PHASE.with(|k| k.get());
+        WORKED_BY[p].fetch_add(1, Ordering::Relaxed);
+        WORKED_BY_NS[p].fetch_add(ns, Ordering::Relaxed);
+        let (ax, az) = AT.with(|k| k.get());
+        let ring = ((x >> 4) - ax).abs().max(((z >> 4) - az).abs()).min(2) as usize;
+        WORKED_RING[ring].fetch_add(1, Ordering::Relaxed);
+        let again = !EVER_COLUMNS
+            .lock()
+            .unwrap()
+            .get_or_insert_with(Default::default)
+            .insert((x, z));
+        if again {
+            WORKED_AGAIN.fetch_add(1, Ordering::Relaxed);
+        }
     }
     /// chiacraft (near cubes, 12-01, debug): the same by feature (index in the dimension's
     /// features, the last dimension warmed: `DIM`), for the `warm by feature` log line. Features
@@ -890,16 +1105,29 @@ pub mod warm_stats {
     pub static F_SHAPE_NS: [AtomicU64; MAX] = [const { AtomicU64::new(0) }; MAX];
 
     /// Terrain columns asked in a counted `warm` (`server::terrain::Terrain::column`): from the
-    /// GPU's (`given`), from the cache, worked out here; and the time working them out.
-    pub static COLUMN_FROM: [AtomicU64; 3] = [const { AtomicU64::new(0) }; 3];
+    /// GPU's (`given`), from the cache, worked out here (with mods' code), worked out with the
+    /// cube jobs' CPU-made heights (X4); and the time working them out.
+    pub static COLUMN_FROM: [AtomicU64; 4] = [const { AtomicU64::new(0) }; 4];
     pub static COLUMN_NS: AtomicU64 = AtomicU64::new(0);
+    /// The time working them out with the cube jobs' CPU-made heights (X4).
+    pub static COLUMN_JOBS_NS: AtomicU64 = AtomicU64::new(0);
+    /// Whole cube columns worked out (`Terrain::columns`, `surface_block` reads them) with the cube
+    /// jobs' CPU-made heights (X4), and in a counted `warm` with mods' code.
+    pub static JOB_CUBE_COLUMNS: AtomicU64 = AtomicU64::new(0);
+    pub static MOD_CUBE_COLUMNS: AtomicU64 = AtomicU64::new(0);
+    /// chiacraft (near cubes B): grid sites' time thinning, reading their surface block and
+    /// checking their slope (`grid_site`), and where the surface blocks came from: the terrain with
+    /// the rule from the cache, the terrain with the rule from the field values, a snapshot cube.
+    pub static SITE_NS: [AtomicU64; 3] = [const { AtomicU64::new(0) }; 3];
+    pub static SITE_FROM: [AtomicU64; 3] = [const { AtomicU64::new(0) }; 3];
     /// Of that, the CPU-made terrain features' heights (mods' code: still the CPU's for a column
     /// the GPU works out, `custom_heights`).
     pub static COLUMN_CUSTOM_NS: AtomicU64 = AtomicU64::new(0);
     pub fn column_from(k: usize, t: Option<std::time::Instant>) {
         COLUMN_FROM[k].fetch_add(1, Ordering::Relaxed);
         if let Some(t) = t {
-            COLUMN_NS.fetch_add(t.elapsed().as_nanos() as u64, Ordering::Relaxed);
+            let ns = if k == 3 { &COLUMN_JOBS_NS } else { &COLUMN_NS };
+            ns.fetch_add(t.elapsed().as_nanos() as u64, Ordering::Relaxed);
         }
     }
 
@@ -993,29 +1221,59 @@ pub mod warm_stats {
         let from = COLUMN_FROM.each_ref().map(|a| a.swap(0, Ordering::Relaxed));
         let made_ns = COLUMN_NS.swap(0, Ordering::Relaxed);
         let custom_ns = COLUMN_CUSTOM_NS.swap(0, Ordering::Relaxed);
-        Some(format!(
-            "warm by feature: {cols} columns worked out, {:.0} us a column, own {:.0} ms (site {:.0}, shape {:.0}); terrain columns asked {} from the GPU's, {} cached, {} worked out ({:.0} ms, {:.0} us each, {:.0} ms of it CPU-made features); {}{}",
-            all_col as f64 / cols.max(1) as f64 / 1000.0,
-            all_self as f64 / 1e6,
-            all_site as f64 / 1e6,
-            all_shape as f64 / 1e6,
-            from[0],
-            from[1],
-            from[2],
-            made_ns as f64 / 1e6,
-            made_ns as f64 / from[2].max(1) as f64 / 1000.0,
-            custom_ns as f64 / 1e6,
-            rows.into_iter()
-                .take(top)
-                .map(|r| r.1)
-                .collect::<Vec<_>>()
-                .join("; "),
-            if n > top { format!("; {} more", n - top) } else { String::new() }
-        ))
+        let jobs_ns = COLUMN_JOBS_NS.swap(0, Ordering::Relaxed);
+        let (job_cubes, mod_cubes) = (JOB_CUBE_COLUMNS.swap(0, Ordering::Relaxed), MOD_CUBE_COLUMNS.swap(0, Ordering::Relaxed));
+        let site_ns = SITE_NS.each_ref().map(|a| a.swap(0, Ordering::Relaxed));
+        let site_from = SITE_FROM.each_ref().map(|a| a.swap(0, Ordering::Relaxed));
+        let by = WORKED_BY.each_ref().map(|a| a.swap(0, Ordering::Relaxed));
+        let by_ns = WORKED_BY_NS
+            .each_ref()
+            .map(|a| a.swap(0, Ordering::Relaxed) as f64 / 1e6);
+        let ring = WORKED_RING.each_ref().map(|a| a.swap(0, Ordering::Relaxed));
+        let (again, memo) = (WORKED_AGAIN.swap(0, Ordering::Relaxed), MEMO_HITS.swap(0, Ordering::Relaxed));
+        let worked = format!(
+            "; worked out for sites {} ({:.0} ms), shapes {} ({:.0} ms), else {} ({:.0} ms); in the cube column {}, the ring round it {}, further {}; {again} worked out before; {memo} from the memo",
+            by[0], by_ns[0], by[1], by_ns[1], by[2], by_ns[2], ring[0], ring[1], ring[2]
+        );
+        Some(
+            format!(
+                "warm by feature: {cols} columns worked out, {:.0} us a column, own {:.0} ms (site {:.0}, shape {:.0}); terrain columns asked {} from the GPU's, {} cached, {} worked out ({:.0} ms, {:.0} us each, {:.0} ms of it CPU-made features), {} with the jobs' CPU-made heights ({:.0} ms, {:.0} us each); whole cube columns {} with the jobs' heights, {} with mods' code; starts kept {} cells (at most {} a feature); sites thinning {:.0} ms, surface {:.0} ms ({} from the terrain, rule cached, {} rule from fields, {} from snapshot cubes), slope {:.0} ms; {}{}",
+                all_col as f64 / cols.max(1) as f64 / 1000.0,
+                all_self as f64 / 1e6,
+                all_site as f64 / 1e6,
+                all_shape as f64 / 1e6,
+                from[0],
+                from[1],
+                from[2],
+                made_ns as f64 / 1e6,
+                made_ns as f64 / from[2].max(1) as f64 / 1000.0,
+                custom_ns as f64 / 1e6,
+                from[3],
+                jobs_ns as f64 / 1e6,
+                jobs_ns as f64 / from[3].max(1) as f64 / 1000.0,
+                job_cubes,
+                mod_cubes,
+                def.starts.iter().map(|s| s.len()).sum::<usize>(),
+                def.starts_sized.get().copied().unwrap_or(0),
+                site_ns[0] as f64 / 1e6,
+                site_ns[1] as f64 / 1e6,
+                site_from[0],
+                site_from[1],
+                site_from[2],
+                site_ns[2] as f64 / 1e6,
+                rows.into_iter()
+                    .take(top)
+                    .map(|r| r.1)
+                    .collect::<Vec<_>>()
+                    .join("; "),
+                if n > top { format!("; {} more", n - top) } else { String::new() }
+            ) + &worked,
+        )
     }
     /// Forgets the cells seen (when the counting stops).
     pub fn reset() {
         *EVER.lock().unwrap() = None;
+        *EVER_COLUMNS.lock().unwrap() = None;
     }
 }
 

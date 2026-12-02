@@ -2781,10 +2781,10 @@ impl WorldRenderer {
                 // fade over before it (`faded` in `world.wgsl`; chiacraft).
                 fade | if fade > 0 { band << 16 } else { 0 },
                 crate::content::content().tint_kinds.len() as u32,
-                // chiacraft, test only: bit 23 while leaves' smaller mips darken as Minecraft's
-                // (`core:mc_leaves`), so far tiles can take their opaque texels' colour back.
+                // chiacraft: bit 23 while leaves' smaller mips darken as Minecraft's
+                // (`core:mc_leaves` or the Minecraft look), so far tiles can take their opaque texels' colour back.
                 self.lod_half
-                    | (crate::config::by_name("core:mc_leaves").is_some_and(|id| crate::config::get(id) != 0.0) as u32) << 23
+                    | (crate::app::api::mc_leaves() as u32) << 23
                     | (crate::config::by_name("core:far_look").map_or(1, |id| crate::config::get(id) as u32) & 255) << 24,
             ],
         };
