@@ -107,8 +107,14 @@ impl<'a> Snapshot<'a> {
                 .as_ref()
                 .map_or(0, |t| t.read(self.seed, p.x, p.y, p.z));
         }
-        if let Some(s) = self.read_unveined(p) {
-            return s;
+        // chiacraft (finish pool S2): a cube already kept is cheaper than the terrain's point.
+        if snapshot_point() {
+            if let Some(v) = self.cached((self.seed, self.before, self.terrain_only, cube)) {
+                return v[local_index(p.rem_euclid(IVec3::splat(16)))];
+            }
+            if let Some(s) = self.read_unveined(p) {
+                return s;
+            }
         }
         self.cube(cube)[local_index(p.rem_euclid(IVec3::splat(16)))]
     }
@@ -120,7 +126,7 @@ impl<'a> Snapshot<'a> {
     /// With `core:terrain_check` on, the cube's is read too and a difference logged (the cube's kept).
     fn read_unveined(&self, p: IVec3) -> Option<u32> {
         use std::sync::atomic::Ordering::Relaxed;
-        if !snapshot_point() || self.terrain_only {
+        if self.terrain_only {
             return None;
         }
         let def = self.def();
@@ -172,29 +178,41 @@ impl<'a> Snapshot<'a> {
     pub(crate) fn cube(&self, pos: IVec3) -> Arc<Vec<u32>> {
         use std::sync::atomic::Ordering::Relaxed;
         let key = (self.seed, self.before, self.terrain_only, pos);
-        let cache = &self.def().snapshots.0;
-        // chiacraft (finish pool F0b): its reads, the time waiting for the lock, misses and making them.
-        let asked = std::time::Instant::now();
-        let held = cache.lock().unwrap();
-        SNAPSHOT_CUBES[0].fetch_add(1, Relaxed);
-        SNAPSHOT_CUBES[1].fetch_add(asked.elapsed().as_nanos() as u64, Relaxed);
-        if let Some(v) = held.get(&key).cloned() {
+        if let Some(v) = self.cached(key) {
             return v;
         }
-        drop(held);
         let made = Arc::new(self.make(key));
-        let mut cache = cache.lock().unwrap();
+        let mut cache = self.def().snapshots.0.lock().unwrap();
         if cache.len() >= 128 {
             SNAPSHOT_CUBES[4].fetch_add(1, Relaxed);
             cache.clear();
         }
         cache.entry(key).or_insert_with(|| made.clone()).clone()
     }
+    /// Snapshot cube `key` if it is kept. chiacraft (finish pool F0b): counts its reads, the time
+    /// waiting for the lock, its hits and their time, by the stage it is before (`stage_bucket`).
+    fn cached(&self, key: Key) -> Option<Arc<Vec<u32>>> {
+        use std::sync::atomic::Ordering::Relaxed;
+        let asked = std::time::Instant::now();
+        let held = self.def().snapshots.0.lock().unwrap();
+        SNAPSHOT_CUBES[0].fetch_add(1, Relaxed);
+        SNAPSHOT_CUBES[1].fetch_add(asked.elapsed().as_nanos() as u64, Relaxed);
+        let v = held.get(&key).cloned();
+        drop(held);
+        let b = &SNAPSHOT_STAGES[stage_bucket(key.1)];
+        b[0].fetch_add(1, Relaxed);
+        if v.is_some() {
+            b[1].fetch_add(1, Relaxed);
+            b[2].fetch_add(asked.elapsed().as_nanos() as u64, Relaxed);
+        }
+        v
+    }
     /// Snapshot cube `key` worked out: the base, the generator and the features before its stage.
     fn make(&self, key: Key) -> Vec<u32> {
         use std::sync::atomic::Ordering::Relaxed;
         let pos = key.3;
         let making = std::time::Instant::now();
+        let outer = MAKING_INNER.replace(0);
         // Compute outside the lock: earlier phases can be queried recursively.
         let mut base = base(self.c, self.dim, self.seed, pos);
         if !self.terrain_only {
@@ -207,8 +225,14 @@ impl<'a> Snapshot<'a> {
             crate::features::place_before(self.c, self.dim, self.seed, pos, &mut base.blocks, &mut base.biomes, columns, self.before);
             validate(self.c, self.dim, &mut base.blocks, "feature");
         }
+        let took = making.elapsed().as_nanos() as u64;
         SNAPSHOT_CUBES[2].fetch_add(1, Relaxed);
-        SNAPSHOT_CUBES[3].fetch_add(making.elapsed().as_nanos() as u64, Relaxed);
+        SNAPSHOT_CUBES[3].fetch_add(took, Relaxed);
+        // Its own time, without the snapshot cubes it made inside (an earlier stage's).
+        let b = &SNAPSHOT_STAGES[stage_bucket(key.1)];
+        b[3].fetch_add(1, Relaxed);
+        b[4].fetch_add(took.saturating_sub(MAKING_INNER.get()), Relaxed);
+        MAKING_INNER.set(outer + took);
         // chiacraft (finish pool F0b): misses of a cube made before in the run, what a bigger
         // cache could save at best (keys kept up to 4M, then forgotten).
         static MADE: std::sync::LazyLock<Mutex<rustc_hash::FxHashSet<Key>>> = std::sync::LazyLock::new(Default::default);
@@ -229,6 +253,48 @@ impl<'a> Snapshot<'a> {
 /// misses of a cube made before, reads answered from the terrain alone (`core:snapshot_point`) and
 /// those it could not (a block the veins take), nanoseconds reading those points.
 pub static SNAPSHOT_CUBES: [std::sync::atomic::AtomicU64; 9] = [const { std::sync::atomic::AtomicU64::new(0) }; 9];
+
+/// chiacraft (finish pool F0b): per stage a snapshot is before (`stage_bucket`: 0 to 13 that stage, 14 a
+/// later one, 15 all of them, `u32::MAX`, the far tiles' and placing's), its reads, hits, the hits'
+/// nanoseconds, misses made, and their own nanoseconds (without what they made inside).
+pub static SNAPSHOT_STAGES: [[std::sync::atomic::AtomicU64; 5]; 16] = [const { [const { std::sync::atomic::AtomicU64::new(0) }; 5] }; 16];
+
+thread_local! {
+    /// The nanoseconds snapshot cubes made inside the one being made on this thread took.
+    static MAKING_INNER: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+fn stage_bucket(before: u32) -> usize {
+    match before {
+        u32::MAX => 15,
+        b if b < 14 => b as usize,
+        _ => 14,
+    }
+}
+
+/// `SNAPSHOT_STAGES` as a log line: the stages with any reads.
+pub fn snapshot_stages_line() -> String {
+    use std::sync::atomic::Ordering::Relaxed;
+    (0..16)
+        .filter_map(|i| {
+            let [reads, hits, hit_ns, made, own_ns] = SNAPSHOT_STAGES[i].each_ref().map(|a| a.load(Relaxed));
+            let name = match i {
+                15 => "all".to_string(),
+                14 => "later".to_string(),
+                i => i.to_string(),
+            };
+            (reads > 0).then(|| {
+                format!(
+                    "before {name}: {reads} reads, {hits} hits ({:.2} us each), {made} made, {:.1} s of their own ({:.0} us each)",
+                    hit_ns as f64 / hits.max(1) as f64 / 1e3,
+                    own_ns as f64 / 1e9,
+                    own_ns as f64 / made.max(1) as f64 / 1e3
+                )
+            })
+        })
+        .collect::<Vec<_>>()
+        .join("; ")
+}
 
 /// `SNAPSHOT_CUBES` as a log line.
 pub fn snapshot_cubes_line() -> String {
