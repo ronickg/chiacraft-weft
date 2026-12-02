@@ -1156,8 +1156,10 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
         // total p50+p95 off 753 and 672 -> 713 and 659; snapshot cubes made 69.3k/64.4k ->
         // 36.8k/33.2k). 2 (finish pool S3, 12-02): the point first, before the cache, and before a
         // stage with only grid features after the veins (decorate's reads of the cube below) their
-        // starts within reach written onto it. Read once.
-        number("core:snapshot_point", ck::INT, 1.0, 0.0, 2.0, 1.0),
+        // starts within reach written onto it. 2 by default since 12-02 (nc70, Ultra 20x popQ, 2 runs
+        // each against 1: 20x total p50+p95 776 and 904 -> 684 and 557; exact on popQ and the seed-1
+        // old growth, 4.18M points, 0 differ; snapshot cubes made 36.3k -> 12.5k/9.6k). Read once.
+        number("core:snapshot_point", ck::INT, 2.0, 0.0, 2.0, 1.0),
         // chiacraft (terrain thread T1, 12-01, no page): the client terrain thread lights cubes
         // with the light pool instead of waiting on it (`client::terrain::helped`), on (nc40:
         // 20x p95 ~190 ms better in both runs); off: as before. The same results in the same
