@@ -81,17 +81,17 @@ const LOD_FADE: Duration = Duration::from_millis(250);
 /// the shown set (a level flapping back and forth: the distant mountains' shape flicker) is logged
 /// with its level, its distance and how long it was away.
 fn flap_log() -> bool {
-    config::by_name("core:lod_flap_log").is_some_and(|id| config::get(id) != 0.0)
+    config::try_by_name("core:lod_flap_log").is_some_and(|id| config::get(id) != 0.0)
 }
 
 /// `core:lod_split_keep`: how far over the split budget a tile split now may stay split (`select`).
 fn split_keep() -> f64 {
-    config::by_name("core:lod_split_keep").map_or(0.125, |id| config::get(id).max(0.0))
+    config::try_by_name("core:lod_split_keep").map_or(0.125, |id| config::get(id).max(0.0))
 }
 
 /// `core:lod_trim_recent_ms`: how long a far tile that left the shown set is kept from `trim`.
 fn trim_recent() -> Duration {
-    config::by_name("core:lod_trim_recent_ms")
+    config::try_by_name("core:lod_trim_recent_ms")
         .map_or(Duration::from_millis(3000), |id| Duration::from_millis(config::get(id).max(0.0) as u64))
 }
 
@@ -222,7 +222,7 @@ pub mod ahead {
 /// chiacraft (lod-ab, 12-02): `core:hide_reach` (on). Off, the far tiles' hole around the camera
 /// is the whole near disc (before lod-20x item 2), whatever the cubes show.
 fn hide_reach() -> bool {
-    crate::config::by_name("core:hide_reach").is_none_or(|id| crate::config::get(id) != 0.0)
+    crate::config::try_by_name("core:hide_reach").is_none_or(|id| crate::config::get(id) != 0.0)
 }
 
 /// chiacraft (lod-ab N4, 11-29): what the screen showed a few frames ago, from the depth
@@ -241,7 +241,7 @@ pub mod screen {
     }
     /// The window's size, or the world frame's when unset or `core:lod_screen_size` is off.
     pub fn of(world: (u32, u32)) -> (u32, u32) {
-        let on = crate::config::by_name("core:lod_screen_size").is_none_or(|id| crate::config::get(id) != 0.0);
+        let on = crate::config::try_by_name("core:lod_screen_size").is_none_or(|id| crate::config::get(id) != 0.0);
         let s = SIZE.load(Ordering::Relaxed);
         if !on || s == 0 { world } else { ((s >> 32) as u32, s as u32) }
     }

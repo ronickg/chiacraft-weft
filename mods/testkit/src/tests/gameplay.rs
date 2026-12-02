@@ -445,6 +445,14 @@ fn bed_spawn(t: &T) -> Option<[i32; 3]> {
         .map(|s| s.bed)
 }
 
+/// chiacraft (ci-rest2-1202): waits until the client has the bed's two cells empty. Base lays snow
+/// by the biome's cover whatever the weather, and a click while the client still showed a thick
+/// layer there (the fill not come yet) placed nothing (CI 12-02: "the west bed").
+async fn clear_on_client(t: &T, foot: [i32; 3], head: [i32; 3]) -> R {
+    t.until("the bed's cells empty on the client", Duration::from_secs(3), |t| t.c().block(foot) == Some(0) && t.c().block(head) == Some(0))
+        .await
+}
+
 /// Clears room around the player and places a bed two blocks north the way a player does: gives
 /// its foot.
 async fn place_bed(t: &T) -> Result<[i32; 3], String> {
@@ -456,6 +464,10 @@ async fn place_bed(t: &T) -> Result<[i32; 3], String> {
     t.op("put me 0 bed 1").await?;
     t.c().select_slot(0);
     let foot = add(f, [0, 0, -2]);
+    // Snow off the two cells, just before: on CI (12-02) it kept falling after /weather clear,
+    // and a layer on them left "core:air, base:snow_layer".
+    t.fill(foot, add(foot, [0, 0, -1]), "air").await?;
+    clear_on_client(t, foot, add(foot, [0, 0, -1])).await?;
     t.look_at(add(foot, [0, -1, 0]));
     t.frames(2).await?;
     t.press("core:use");
@@ -650,6 +662,9 @@ pub async fn beds(t: T) -> R {
             .sum()
     }
     t.world(3).await?;
+    // No snow: on CI (12-02, Spring 2) it fell on the cleared stone, and a bed's head went on a
+    // snow layer or not at all ("the north bed" timed out).
+    t.cmd("/weather clear").await?;
     t.op("mode survival").await?;
     t.op("time 6000").await?;
     let f = t.feet();
@@ -747,6 +762,8 @@ pub async fn beds(t: T) -> R {
         t.op("put me 0 bed 1").await?;
         let foot = [f[0] + d[0] * 2, f[1], f[2] + d[2] * 2];
         let head = add(foot, d);
+        t.fill(foot, head, "air").await?;
+        clear_on_client(&t, foot, head).await?;
         t.look_at(add(foot, [0, -1, 0]));
         t.frames(2).await?;
         t.press("core:use");
@@ -853,9 +870,12 @@ pub async fn explosions_and_water(t: T) -> R {
     t.c()
         .teleport([f[0] as f64 + 0.5, f[1] as f64 + 1.0, f[2] as f64 + 0.5]);
     t.secs(0.2).await?;
-    t.op("crater_fast 3").await?;
     let hole = add(f, [0, 1, 2]);
-    t.until("the hole", Duration::from_secs(2), |t| t.c().block(hole) == Some(0))
+    let source = t.c().block(hole);
+    t.op("crater_fast 3").await?;
+    // The source blown out: air, or already water flowing back (CI 12-02, slow frames: the
+    // client saw the hole only after the water had come back into it, and "the hole" timed out).
+    t.until("the hole", Duration::from_secs(2), |t| t.c().block(hole) != source)
         .await?;
     t.until("water flowing back in", Duration::from_secs(6), |t| t.c().block(hole).is_some_and(|s| s != 0))
         .await?;
@@ -1994,9 +2014,13 @@ pub async fn burning(t: T) -> R {
     let f = t.feet();
     let pool = add(f, [6, -1, 0]);
     t.fill(pool, add(pool, [1, 0, 1]), "lava").await?;
+    // Hurt by it, from the health before: the survival vitals set max health from the stomach
+    // (about 10.8, `max_health`), so "16 of 20" held at once and the player left the lava
+    // before it set them alight (CI, every run since the vitals).
+    let before = t.state().health;
     t.c()
         .teleport([pool[0] as f64 + 0.5, pool[1] as f64 + 0.1, pool[2] as f64 + 0.5]);
-    t.until("hurt by lava", Duration::from_secs(5), |t| t.state().health <= 16.0)
+    t.until("hurt by lava", Duration::from_secs(5), |t| t.state().health <= before - 2.0)
         .await?;
     t.c()
         .teleport([f[0] as f64 + 0.5, f[1] as f64, f[2] as f64 + 0.5]);

@@ -30,6 +30,53 @@ async fn scroll_to_account(t: &T) -> R {
     t.frames(3).await
 }
 
+/// chiacraft (ci-rest-1202): the account screen's cards scroll, and since the DID card (phase 4)
+/// the words' buttons and Restore sit below the cards' fold: a click there, out of sight, did
+/// nothing (CI 12-02: "marked as written down" never came). Scrolls the cards until `query` is
+/// inside them, then clicks it.
+async fn click_seen(t: &T, query: &str) -> Result<bool, String> {
+    let mut scrolled = false;
+    for _ in 0..24 {
+        let (Some(r), Some(v)) = (t.c().ui_rect(query), t.c().ui_rect("id:account_cards")) else { break };
+        let mid = r.y + r.h / 2.0;
+        if mid > v.y && mid < v.y + v.h {
+            break;
+        }
+        t.c().input_cursor(v.x + v.w / 2.0, v.y + v.h / 2.0);
+        t.frames(1).await?;
+        t.c()
+            .input_scroll(if mid >= v.y + v.h { -5.0 } else { 5.0 });
+        t.frames(2).await?;
+        scrolled = true;
+    }
+    // The scroll eases in over frames: a click while it moves lands where the element was (CI
+    // 12-02: the restore field missed after a fresh screen's scroll, "0 words").
+    if scrolled {
+        t.frames(12).await?;
+    }
+    Ok(t.click_ui(query, 0))
+}
+
+/// chiacraft (ci-rest2-1202): clicks the field `query` and types `text` into it, clicking again
+/// while the text is not in the focused field (CI 12-02: on the screen opened a second time the
+/// first click on the restore field took no focus, the words went nowhere: "0 words").
+async fn type_into(t: &T, query: &str, text: &str) -> R {
+    for _ in 0..3 {
+        t.check(click_seen(t, query).await?, &format!("the field {query}"));
+        t.frames(2).await?;
+        if t.c().focused_text().is_empty() {
+            t.c().input_type(text);
+            t.frames(2).await?;
+        }
+        if t.c().focused_text() == text {
+            return Ok(());
+        }
+        t.frames(6).await?;
+    }
+    t.check_eq(t.c().focused_text(), text.to_string(), &format!("{query} holds the text"));
+    Ok(())
+}
+
 pub async fn account(t: T) -> R {
     t.screen("core:title").await?;
     t.check(t.c().menu_open(&screens::PROFILE), "cannot open the profile");
@@ -57,7 +104,7 @@ pub async fn account(t: T) -> R {
 
     // The words appear only on request, in 24 numbered places.
     t.check(!shown(&t, "Anyone with these words"), "the words are hidden until asked for");
-    t.check(t.click_ui("text:Show My 24 Words", 0), "the Show My 24 Words button");
+    t.check(click_seen(&t, "text:Show My 24 Words").await?, "the Show My 24 Words button");
     wait_text(&t, "Anyone with these words").await?;
     t.frames(2).await?;
     t.shot("words").await?;
@@ -65,24 +112,21 @@ pub async fn account(t: T) -> R {
     t.check(!shown(&t, "25. "), "exactly 24 words");
 
     if needs_backup {
-        t.check(t.click_ui("text:I Wrote Them Down", 0), "the I Wrote Them Down button");
+        t.check(click_seen(&t, "text:I Wrote Them Down").await?, "the I Wrote Them Down button");
         wait_text(&t, "marked as written down").await?;
         t.check(!shown(&t, "Anyone with these words"), "the words hide again once written down");
         t.check(!shown(&t, "Write your 24 words down"), "no backup reminder once written down");
         t.shot("backed_up").await?;
     } else {
         t.note("this run's account was already written down: the reminder is not checked");
-        t.check(t.click_ui("text:Hide Words", 0), "the Hide Words button");
+        t.check(click_seen(&t, "text:Hide Words").await?, "the Hide Words button");
         t.until("the words hidden", Duration::from_secs(3), |t| !shown(t, "Anyone with these words"))
             .await?;
     }
 
     // Words that are not a phrase are refused; a phrase becomes the account from the next start.
-    t.check(t.click_ui("id:restore_words", 0), "the restore field");
-    t.frames(2).await?;
-    t.c().input_type("these are not the words");
-    t.frames(2).await?;
-    t.check(t.click_ui("id:restore", 0), "the Restore button");
+    type_into(&t, "id:restore_words", "these are not the words").await?;
+    t.check(click_seen(&t, "id:restore").await?, "the Restore button");
     t.frames(6).await?;
     t.shot("restore_refused").await?;
     t.check(!shown(&t, "Restored account"), "nonsense words restore nothing");
@@ -94,11 +138,8 @@ pub async fn account(t: T) -> R {
     t.click_until_screen("text:Account and Words", "core:account")
         .await?;
     t.frames(2).await?;
-    t.check(t.click_ui("id:restore_words", 0), "the restore field again");
-    t.frames(2).await?;
-    t.c().input_type(WORDS);
-    t.frames(2).await?;
-    t.check(t.click_ui("id:restore", 0), "the Restore button again");
+    type_into(&t, "id:restore_words", WORDS).await?;
+    t.check(click_seen(&t, "id:restore").await?, "the Restore button again");
     wait_text(&t, "Restored account").await?;
     t.shot("restored").await?;
 
