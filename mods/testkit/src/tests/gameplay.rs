@@ -2487,8 +2487,14 @@ pub async fn swimming(t: T) -> R {
         t.hold("core:forward", 2.0);
         t.secs(1.0).await?;
         let from = t.state().pos;
+        let t0 = t.op("ticks").await?.trim().parse::<f64>().unwrap_or(0.0);
+        let w0 = std::time::Instant::now();
         t.secs(0.8).await?;
         let to = t.state().pos;
+        let t1 = t.op("ticks").await?.trim().parse::<f64>().unwrap_or(0.0);
+        // The server's pace over the window (CI 12-02 read 2.99 blocks/s here: slow ticks or not?).
+        let wall = w0.elapsed().as_secs_f64();
+        t.note(format!("window: {:.0} ticks in {wall:.2} s ({:.1} ticks/s)", t1 - t0, (t1 - t0) / wall));
         t.secs(1.0).await?;
         Ok::<(f64, f64), String>((((to.x - from.x).powi(2) + (to.z - from.z).powi(2)).sqrt() / 0.8, to.y - from.y))
     };
