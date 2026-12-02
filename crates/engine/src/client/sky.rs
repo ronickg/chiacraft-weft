@@ -785,7 +785,11 @@ impl Sky {
             let opacity = (s.opacity[0] + (s.opacity[1] - s.opacity[0]) * night)
                 * if matches!(s.kind, sky_kind::BODY | sky_kind::STARS) { 1.0 - environment.sky_cover } else { 1.0 }
                 * environment.sky_opacity
-                * weights.get(&s.name).copied().unwrap_or(1.0);
+                * weights.get(&s.name).copied().unwrap_or(1.0)
+                // chiacraft: the Minecraft look's stars as bright as vanilla 1.21.1's at midnight
+                // (its star brightness 0.5 is both their colour and their alpha in an additive blend
+                // in sRGB values: 0.25, about 64 of 255; ours drew 129, mc1202 r2's night shots).
+                * if s.kind == sky_kind::STARS && crate::app::api::mc_look() { 0.23 } else { 1.0 };
             if opacity <= 0.0 || (s.kind == sky_kind::CLOUDS && (environment.cloud_opacity <= 0.0 || environment.cloud_fog_end <= 0.0)) {
                 continue;
             }
@@ -798,7 +802,12 @@ impl Sky {
                         .get(name)
                         .map_or(0.0, |&id| crate::config::get(id))
                 };
-                let lifted = s.height as f64 + setting("core:cloud_height");
+                // chiacraft: the Minecraft look (`app::api::mc_look`) puts them where vanilla 1.21.1
+                // does, their underside at 192.33 (the overworld's cloud level, 192, plus 0.33); at
+                // Weft's 224.33 they stood 32 blocks higher, smaller and farther into the fog
+                // (mc1202 r2, the sunset coast).
+                let height = if crate::app::api::mc_look() { 192.33 } else { s.height as f64 };
+                let lifted = height + setting("core:cloud_height");
                 let low = (lifted - cam.pos.y) as f32;
                 let height = if weather.clouds.is_some() { CLOUD_HEIGHT } else { 4.0 };
                 if low >= environment.cloud_fog_end || low + height <= -environment.cloud_fog_end {
