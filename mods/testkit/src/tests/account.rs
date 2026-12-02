@@ -57,6 +57,26 @@ async fn click_seen(t: &T, query: &str) -> Result<bool, String> {
     Ok(t.click_ui(query, 0))
 }
 
+/// chiacraft (ci-rest2-1202): clicks the field `query` and types `text` into it, clicking again
+/// while the text is not in the focused field (CI 12-02: on the screen opened a second time the
+/// first click on the restore field took no focus, the words went nowhere: "0 words").
+async fn type_into(t: &T, query: &str, text: &str) -> R {
+    for _ in 0..3 {
+        t.check(click_seen(t, query).await?, &format!("the field {query}"));
+        t.frames(2).await?;
+        if t.c().focused_text().is_empty() {
+            t.c().input_type(text);
+            t.frames(2).await?;
+        }
+        if t.c().focused_text() == text {
+            return Ok(());
+        }
+        t.frames(6).await?;
+    }
+    t.check_eq(t.c().focused_text(), text.to_string(), &format!("{query} holds the text"));
+    Ok(())
+}
+
 pub async fn account(t: T) -> R {
     t.screen("core:title").await?;
     t.check(t.c().menu_open(&screens::PROFILE), "cannot open the profile");
@@ -105,10 +125,7 @@ pub async fn account(t: T) -> R {
     }
 
     // Words that are not a phrase are refused; a phrase becomes the account from the next start.
-    t.check(click_seen(&t, "id:restore_words").await?, "the restore field");
-    t.frames(2).await?;
-    t.c().input_type("these are not the words");
-    t.frames(2).await?;
+    type_into(&t, "id:restore_words", "these are not the words").await?;
     t.check(click_seen(&t, "id:restore").await?, "the Restore button");
     t.frames(6).await?;
     t.shot("restore_refused").await?;
@@ -121,10 +138,7 @@ pub async fn account(t: T) -> R {
     t.click_until_screen("text:Account and Words", "core:account")
         .await?;
     t.frames(2).await?;
-    t.check(click_seen(&t, "id:restore_words").await?, "the restore field again");
-    t.frames(2).await?;
-    t.c().input_type(WORDS);
-    t.frames(2).await?;
+    type_into(&t, "id:restore_words", WORDS).await?;
     t.check(click_seen(&t, "id:restore").await?, "the Restore button again");
     wait_text(&t, "Restored account").await?;
     t.shot("restored").await?;

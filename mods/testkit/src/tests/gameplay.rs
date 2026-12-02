@@ -445,6 +445,14 @@ fn bed_spawn(t: &T) -> Option<[i32; 3]> {
         .map(|s| s.bed)
 }
 
+/// chiacraft (ci-rest2-1202): waits until the client has the bed's two cells empty. Base lays snow
+/// by the biome's cover whatever the weather, and a click while the client still showed a thick
+/// layer there (the fill not come yet) placed nothing (CI 12-02: "the west bed").
+async fn clear_on_client(t: &T, foot: [i32; 3], head: [i32; 3]) -> R {
+    t.until("the bed's cells empty on the client", Duration::from_secs(3), |t| t.c().block(foot) == Some(0) && t.c().block(head) == Some(0))
+        .await
+}
+
 /// Clears room around the player and places a bed two blocks north the way a player does: gives
 /// its foot.
 async fn place_bed(t: &T) -> Result<[i32; 3], String> {
@@ -459,6 +467,7 @@ async fn place_bed(t: &T) -> Result<[i32; 3], String> {
     // Snow off the two cells, just before: on CI (12-02) it kept falling after /weather clear,
     // and a layer on them left "core:air, base:snow_layer".
     t.fill(foot, add(foot, [0, 0, -1]), "air").await?;
+    clear_on_client(t, foot, add(foot, [0, 0, -1])).await?;
     t.look_at(add(foot, [0, -1, 0]));
     t.frames(2).await?;
     t.press("core:use");
@@ -754,6 +763,7 @@ pub async fn beds(t: T) -> R {
         let foot = [f[0] + d[0] * 2, f[1], f[2] + d[2] * 2];
         let head = add(foot, d);
         t.fill(foot, head, "air").await?;
+        clear_on_client(&t, foot, head).await?;
         t.look_at(add(foot, [0, -1, 0]));
         t.frames(2).await?;
         t.press("core:use");
