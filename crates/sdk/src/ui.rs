@@ -297,6 +297,11 @@ impl S {
         self.scale = s;
         self
     }
+    /// A button that leaves the screen (its X, its Done): the engine adds no close icon of its own.
+    pub fn closes(mut self) -> S {
+        self.flags |= abi::ui_flags::CLOSES;
+        self
+    }
     /// A button or slider that can't be used now.
     pub fn disabled(mut self, yes: bool) -> S {
         if yes {
