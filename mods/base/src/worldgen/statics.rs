@@ -18,6 +18,10 @@ pub static BOULDERS: Component<f32> = Component::named("boulders");
 /// (Research round 7): a 5 x 5 site at 0.4 is 160, a 3 x 3 one at 0.12 adds 130 in the stands (the
 /// trees grown from branches are wide: denser, the forest and taiga read as walls of leaves).
 pub static STAND_TREES: Component<f32> = Component::named("stand_trees");
+/// Trees on a river's or lake's banks (terrain-wins step 3): the chance of one per 5 x 5 cell
+/// where the bank is wettest (`base_api::land::riverside_share`), on top of `TREES`: gallery woods
+/// along the plains' and savanna's rivers.
+pub static RIVERSIDE_TREES: Component<f32> = Component::named("riverside_trees");
 pub static GRASS_COVER: Component<f32> = Component::named("grass");
 /// The logs of the trees a biome grows, with weights: `"base:birch_log:1 base:oak_log:4"`
 /// (oaks where unset).
@@ -105,6 +109,7 @@ pub(super) static GIANT_SITES: Feature = Feature::named("giant_trees");
 pub(super) static BOULDER_SITES: Feature = Feature::named("boulders");
 pub(super) static SHRUB_SITES: Feature = Feature::named("shrubs");
 pub(super) static YOUNG_SITES: Feature = Feature::named("young_trees");
+pub(super) static RIVERSIDE_SITES: Feature = Feature::named("riverside_trees");
 pub(super) static LOGS: Tag = Tag::named("logs");
 pub(super) static LEAVES: Tag = Tag::named("leaves");
 pub(super) static WET: Tag = Tag::named("wet");

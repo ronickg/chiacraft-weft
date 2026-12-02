@@ -55,6 +55,7 @@ pub fn register(r: &mut Registry) {
         .tag("animals")
         .tag("spawn_biome")
         .set(&TREES, 0.025)
+        .set(&RIVERSIDE_TREES, 0.35)
         .set(&GRASS_COVER, vitals::forage::grass_cover("base:plains").unwrap_or(vitals::forage::GRASS_COVER_ELSE));
     r.biome(&FOREST)
         .tint(water, WATER_TINT)
@@ -72,6 +73,7 @@ pub fn register(r: &mut Registry) {
         // the stands: the stand's layers' crowns (`vitals::canopy`) are Minecraft-sized, and at 0.4
         // the forest stood two fifths open (forest_canopy, 11-06).
         .set(&TREES, 0.55)
+        .set(&RIVERSIDE_TREES, 0.2)
         .set(&STAND_TREES, 0.12)
         .set(&GRASS_COVER, vitals::forage::grass_cover("base:forest").unwrap_or(vitals::forage::GRASS_COVER_ELSE))
         .set_text(&TREE_KINDS, "base:birch_log:1 base:oak_log:4");
@@ -89,6 +91,7 @@ pub fn register(r: &mut Registry) {
         .tag("forest")
         .tag("animals")
         .set(&TREES, 0.55)
+        .set(&RIVERSIDE_TREES, 0.2)
         .set(&GRASS_COVER, vitals::forage::grass_cover("base:birch_forest").unwrap_or(vitals::forage::GRASS_COVER_ELSE))
         .set(&STAND_TREES, 0.15)
         .set_text(&TREE_KINDS, "base:birch_log");
@@ -106,6 +109,7 @@ pub fn register(r: &mut Registry) {
         .tag("cold")
         .tag("animals")
         .set(&TREES, 0.55)
+        .set(&RIVERSIDE_TREES, 0.2)
         .set(&GRASS_COVER, vitals::forage::grass_cover("base:taiga").unwrap_or(vitals::forage::GRASS_COVER_ELSE))
         .set(&STAND_TREES, 0.12)
         .set_text(&TREE_KINDS, "base:spruce_log");
@@ -124,6 +128,7 @@ pub fn register(r: &mut Registry) {
         .tag("cold")
         .tag("animals")
         .set(&TREES, 0.03)
+        .set(&RIVERSIDE_TREES, 0.15)
         .set_text(&TREE_KINDS, "base:spruce_log");
     r.biome(&DESERT)
         .tint(water, WATER_TINT)
@@ -141,6 +146,7 @@ pub fn register(r: &mut Registry) {
         .tag("hot")
         // Mesquite along the washes.
         .set(&TREES, 0.008)
+        .set(&RIVERSIDE_TREES, 0.25)
         .set_text(&TREE_KINDS, "base:mesquite_log");
     // Hot grassland with few trees, between the desert and the forests (wet and dry seasons).
     r.biome(&SAVANNA)
@@ -159,6 +165,7 @@ pub fn register(r: &mut Registry) {
         .tag("hot")
         .tag("animals")
         .set(&TREES, 0.04)
+        .set(&RIVERSIDE_TREES, 0.4)
         .set(&GRASS_COVER, vitals::forage::grass_cover("base:savanna").unwrap_or(vitals::forage::GRASS_COVER_ELSE))
         // Acacias and mesquite in the open, moriche palms along the streams (morichales).
         .set_text(&TREE_KINDS, "base:acacia_log:3 base:mesquite_log:1 base:moriche_palm_log:2");
@@ -176,6 +183,7 @@ pub fn register(r: &mut Registry) {
         .tag("wet")
         .tag("animals")
         .set(&TREES, 0.12)
+        .set(&RIVERSIDE_TREES, 0.2)
         // Palm groves on the higher ground (the Pantanal's capões).
         .set(&STAND_TREES, 0.1)
         .set(&GRASS_COVER, vitals::forage::grass_cover("base:swamp").unwrap_or(vitals::forage::GRASS_COVER_ELSE))
@@ -225,6 +233,7 @@ pub fn register(r: &mut Registry) {
         .tag("wet")
         .tag("animals")
         .set(&TREES, 0.6)
+        .set(&RIVERSIDE_TREES, 0.2)
         .set(&STAND_TREES, 0.15)
         .set(&GRASS_COVER, vitals::forage::grass_cover("base:tropical_forest").unwrap_or(vitals::forage::GRASS_COVER_ELSE))
         .set_text(
@@ -435,6 +444,7 @@ pub fn register(r: &mut Registry) {
         // A forest's clearings and its cherry groves keep one tree in four (the groves' own trees,
         // `CHERRY_SITES`, fill them; among a full forest's crowns theirs only showed one or two).
         .thin_in(&STAND_TREES, stand_over(-CLEARING).and(cherry_grove().not()).not(), 4)
+        .thin_share(land::tree_share)
         .thin_by_height(land::treeline_thin(), land::TREELINE_THIN_PER_BLOCK, SEA)
         .impostor()
         .plan(tree);
@@ -454,6 +464,20 @@ pub fn register(r: &mut Registry) {
         .ground("#plant_soil")
         .density(&STAND_TREES)
         .thin(stand_over(STAND + 1).and(cherry_grove().not()).not(), 0)
+        .thin_share(land::tree_share)
+        .thin_by_height(land::treeline_thin(), land::TREELINE_THIN_PER_BLOCK, SEA)
+        .impostor()
+        .plan(tree);
+    // Gallery woods on the banks of rivers and lakes (terrain-wins step 3): a site per 5 x 5 cell
+    // where a biome has `RIVERSIDE_TREES`, kept only on a bank, the more the wetter
+    // (`riverside_share`), so the plains' and savanna's rivers read as lines of trees from afar.
+    r.scatter(&RIVERSIDE_SITES)
+        .spacing(5)
+        .reach(8)
+        .reach_y(48, 16)
+        .ground("#plant_soil")
+        .density(&RIVERSIDE_TREES)
+        .thin_share(land::riverside_share)
         .thin_by_height(land::treeline_thin(), land::TREELINE_THIN_PER_BLOCK, SEA)
         .impostor()
         .plan(tree);
