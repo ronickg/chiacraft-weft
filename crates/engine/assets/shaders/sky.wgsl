@@ -365,6 +365,17 @@ fn gradient(dir: vec3<f32>, s: Sky) -> vec4<f32> {
     return vec4(pow(srgb, vec3(2.2)) * s.color.a, s.color.a);
 }
 
+// The sRGB curve (`world.wgsl`'s `srgb_encode`/`srgb_decode`, which this shader doesn't include).
+fn body_srgb_encode(l: vec3<f32>) -> vec3<f32> {
+    let c = max(l, vec3(0.0));
+    return select(1.055 * pow(c, vec3(1.0 / 2.4)) - 0.055, c * 12.92, c <= vec3(0.0031308));
+}
+
+fn body_srgb_decode(s: vec3<f32>) -> vec3<f32> {
+    let c = max(s, vec3(0.0));
+    return select(pow((c + 0.055) / 1.055, vec3(2.4)), c / 12.92, c <= vec3(0.04045));
+}
+
 // Vanilla's sunset fan: an oval lying on the horizon on the side of the body.
 fn glow(dir: vec3<f32>, s: Sky) -> vec4<f32> {
     let toward = dot(dir, s.axes[0].xyz);
@@ -474,7 +485,10 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
             back = g.rgb * g.a + back * (1.0 - g.a);
         }
         back = max(back, vec3(0.0));
-        let added = pow(min(pow(back, vec3(1.0 / 2.2)) + pow(max(c.rgb, vec3(0.0)), vec3(1.0 / 2.2)) * a, vec3(1.0)), vec3(2.2));
+        // The exact sRGB curve both ways, as the texture was read and as the screen writes: with
+        // pow 2.2 a texel of 1 of 255 (the picture's dark border) came back as 6, a pale hard-edged
+        // square round the sun (mc1202 r4).
+        let added = body_srgb_decode(min(body_srgb_encode(back) + body_srgb_encode(c.rgb) * a, vec3(1.0)));
         return vec4(max(added - back, vec3(0.0)), 0.0);
     }
     // chiacraft (lod-ab, 11-28): a body's picture faded out before its quad's edge, round, from
