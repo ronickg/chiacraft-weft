@@ -1110,6 +1110,10 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
         // stage) run on the finish pool before any cube waiting to be finished (`terrain_gpu::
         // spawn_custom`); off: in turn behind them, as before. Read once.
         number("core:custom_first", ck::BOOL, 0.0, 0.0, 1.0, 0.0),
+        // chiacraft (custom stage C2, 12-02, no page): threads of a pool of their own for cube
+        // columns' mods' heights, nearest the flight first (`terrain_gpu::spawn_custom`); 0: none,
+        // on the finish pool as before (first with `core:custom_first`). Read once.
+        number("core:custom_threads", ck::INT, 0.0, 0.0, 16.0, 1.0),
         // chiacraft (terrain thread T1, 12-01, no page): the client terrain thread lights cubes
         // with the light pool instead of waiting on it (`client::terrain::helped`), on (nc40:
         // 20x p95 ~190 ms better in both runs); off: as before. The same results in the same
@@ -1229,7 +1233,10 @@ pub fn page_headings(page: &str) -> Vec<(i32, String)> {
         .iter()
         .filter(|(p, _)| *p == page)
         .flat_map(|(_, names)| names.iter().enumerate())
-        .filter_map(|(i, n)| n.strip_prefix('#').map(|h| (i as i32, format!("settings.group.{h}"))))
+        .filter_map(|(i, n)| {
+            n.strip_prefix('#')
+                .map(|h| (i as i32, format!("settings.group.{h}")))
+        })
         .collect()
 }
 
