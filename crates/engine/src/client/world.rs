@@ -1292,11 +1292,29 @@ impl ClientWorld {
         self.ready.len() + self.in_flight.len()
     }
 
+    /// chiacraft (ci-snow-load): `pending_meshes` of cubes not drawn yet (`Slot::shown`): what a
+    /// world's first load waits on (`Running::load_state`). A cube already drawn and meshed again
+    /// (snow building up near the player, a block placed) still shows its last mesh.
+    pub fn first_meshes_pending(&self) -> usize {
+        first_meshes(self.ready.iter().chain(self.in_flight.iter()).copied(), |p| self.shown(p))
+    }
+
+    /// Whether a mesh of the cube at `p` has been drawn (or it is air).
+    pub fn shown(&self, p: IVec3) -> bool {
+        self.cubes.get(&p).is_some_and(|s| s.shown)
+    }
+
     /// chiacraft: `pending_meshes` in its parts (cubes waiting to mesh, meshing), with up to
     /// three of the waiting ones, for the slow-load log (`Running::log_slow_load`).
     pub fn mesh_backlog(&self) -> (usize, usize, Vec<IVec3>) {
         (self.ready.len(), self.in_flight.len(), self.ready.iter().take(3).copied().collect())
     }
+}
+
+/// How many of the cubes meshing or waiting to (`pending`, each once) were never drawn.
+fn first_meshes(pending: impl Iterator<Item = IVec3>, shown: impl Fn(IVec3) -> bool) -> usize {
+    let mut seen = FxHashSet::default();
+    pending.filter(|&p| seen.insert(p) && !shown(p)).count()
 }
 
 /// The cubes of `mask` around `pos` (`cube::around_mask`), loaded or not.
@@ -1468,6 +1486,20 @@ mod tests {
         let air = |_: i32| Some((true, true, true));
         assert!(!shows_ground((60, 70), 65, || true, air), "land under what the view reaches");
         assert!(shows_ground((60, 70), 65, || false, air), "dug out, or nothing there");
+    }
+
+    /// A world's first load waits on the cubes never drawn, not on drawn ones meshed again: on
+    /// CI snow building up beside the player kept a few drawn cubes meshing for minutes and every
+    /// later test timed out on `world loaded` (12-01).
+    #[test]
+    fn first_load_waits_only_on_cubes_never_drawn() {
+        let drawn = [IVec3::new(11, 4, -10), IVec3::new(11, 5, -12)];
+        let shown = |p: IVec3| drawn.contains(&p);
+        // Snow on drawn cubes: meshing, but the load is done.
+        assert_eq!(first_meshes(drawn.iter().copied(), shown), 0);
+        // A cube still to draw counts once, waiting and meshing alike.
+        let new = IVec3::new(0, 3, 0);
+        assert_eq!(first_meshes([drawn[0], new, new].into_iter(), shown), 1);
     }
 
     /// The whole-cube copy gives what reading every block does.
