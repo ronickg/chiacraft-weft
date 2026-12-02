@@ -1,33 +1,53 @@
-# settings-menu round 3 (12-02), item (a): chiacraft's shader pack off (launched with no pack, as Ronald left it), the Graphics
-# and Fantasy tabs say so over their rows and in each pack-drawn row's cost cell, en and ru, then "Turn on".
+# settings-menu round 3 (12-02), item (a): the Shader settings page (the pack's own rows, off Graphics) and
+# chiacraft's shader pack off (launched with no pack, as Ronald left it): Graphics says what the look is then,
+# Shader settings greys its rows under one line, en and ru; then Turn on, both pages with the pack on, and the
+# Shader Packs screen's way in.
 loaded
 wait 2
 screen base:video
 wait 1
 shot s3_a1_graphics_off.png
-screen base:video_fantasy
+cursor 0.5 0.6
+scroll -40
+wait 0.5
+shot s3_a1b_graphics_off_end.png
+screen base:video_shader
 wait 1
-shot s3_a2_fantasy_off.png
+shot s3_a2_shader_off.png
+cursor 0.5 0.6
+scroll -40
+wait 0.5
+shot s3_a2b_shader_off_end.png
 set_config core:language ru_ru
 wait 1.5
 screen base:video
 wait 1
 shot s3_a3_ru_graphics_off.png
-screen base:video_fantasy
+screen base:video_shader
 wait 1
-shot s3_a4_ru_fantasy_off.png
+shot s3_a4_ru_shader_off.png
 set_config core:language en_us
 wait 1.5
 screen base:video
 wait 1
 tap_once base:video text:Turn on
-wait 4
+wait 5
 screen base:video
 wait 1
-shot s3_a5_turned_on.png
+shot s3_a5_graphics_on.png
+screen base:video_shader
+wait 1
+shot s3_a6_shader_on.png
+cursor 0.5 0.6
+scroll -40
+wait 0.5
+shot s3_a6b_shader_on_end.png
+screen core:shader_packs
+wait 1
+shot s3_a7_shader_packs.png
 key Escape
 wait 0.5
 key Escape
 wait 3
-shot s3_a6_world_after.png
+shot s3_a8_world_after.png
 quit

@@ -646,18 +646,34 @@ fn looks_off(key: &str) -> bool {
     FEATURES.iter().any(|f| f.key == key) || ["rt_shadows", "rt_reflections", "rt_path_traced"].contains(&key)
 }
 
-/// What a row's cost cell says instead of its cost: a value waiting for the next start, or a
-/// row the Minecraft look turns off (it said so in place of what the row does, mc-look).
-/// A row whose look is drawn by chiacraft's shader pack: the effects and the fantasy rows the pack
-/// reads (`look.rs`' options). Fireflies, wind life and the clouds are the game's own, and work
-/// without it.
+/// A row only chiacraft's shader pack draws (Ronald via Manager, 12-02: "some settings go into the
+/// shader settings"): the effects (each a preset step), the pack's own parts on the Shader settings
+/// page, its fantasy rows (`look.rs`' options), and ray tracing (the pack's world and path tracer
+/// draw it). With the pack off they change nothing, and say so.
 fn in_pack(key: &str) -> bool {
     FEATURES.iter().any(|f| f.key == key)
-        || ["storybook", "night_sky", "shooting_stars", "moon_size", "glow", "biome_air", "sky_events", "sparkle"].contains(&key)
+        || SHADER_PARTS.iter().any(|g| g.1.contains(&key))
+        || FANTASY_PACK.contains(&key)
+        || ["rt_shadows", "rt_reflections", "rt_path_traced"].contains(&key)
 }
 
-/// A preset row's cost cell: "Shaders: off" while chiacraft's pack is off (the master sets only
-/// what the pack draws).
+/// The Shader settings page's groups: a heading, then its parts (`PARTS` rows) under the group's
+/// effect (`FEATURES`, the step a preset sets), if it has one.
+const SHADER_PARTS: [(&str, &[&str], Option<&str>); 6] = [
+    ("shadows", &["shadow_far", "far_tree_shadows"], Some("shadow_quality")),
+    ("shade", &["leaf_holes", "leaf_light"], Some("shade_quality")),
+    ("air", &["mist_banks", "cloud_shadows"], Some("air_quality")),
+    ("water", &["wet_mirror"], Some("reflect_quality")),
+    ("picture", &["hdr"], Some("bloom_quality")),
+    ("materials", &[], Some("material_quality")),
+];
+
+/// The fantasy rows the pack draws (the rest, World life on Graphics, are the game's own:
+/// fireflies, motes, wind life, sky events, the clouds).
+const FANTASY_PACK: [&str; 7] = ["storybook", "night_sky", "shooting_stars", "moon_size", "glow", "biome_air", "sparkle"];
+const WORLD_LIFE: [&str; 5] = ["fireflies", "motes", "wind_life", "sky_events", "clouds"];
+
+/// The fantasy master's cost cell: "Needs shaders" while chiacraft's pack is off.
 fn pack_note_cell(ui: &mut Ui, t: f32) {
     ui.text_bind_styled(S::default().w(crate::settings_ui::cost_w(t)).scale(t).no_wrap(), |_, out| {
         if crate::shaderpack::off() {
@@ -668,16 +684,21 @@ fn pack_note_cell(ui: &mut Ui, t: f32) {
     });
 }
 
-/// The note over a tab's rows while chiacraft's pack is off, with the button that turns it back on.
-fn pack_off_line(ui: &mut Ui, t: f32) {
+/// The line over a page's rows while chiacraft's pack is off (`key`: the Graphics page's says what
+/// the look is then, the Shader settings page's that its rows wait), with the button that turns
+/// it back on.
+fn pack_off_line(ui: &mut Ui, t: f32, key: &str) {
     if crate::shaderpack::off() {
-        crate::settings_ui::line_button(ui, t, "video.base.pack_off", "video.base.pack_turn_on", |c| {
+        crate::settings_ui::line_button(ui, t, key, "video.base.pack_turn_on", |c| {
             crate::shaderpack::turn_on();
             c.client().rebuild_screen();
         });
     }
 }
 
+/// What a row's cost cell says instead of its cost: a value waiting for the next start, a row the
+/// Minecraft look turns off (it said so in place of what the row does, mc-look), or one only the
+/// shader pack draws while it is off.
 fn row_note(key: &str) -> Option<&'static str> {
     if waiting(key) {
         Some("video.base.after_restart_short")
@@ -797,7 +818,7 @@ fn step_row(row: &Row, dir: i32) {
 /// rows. The quality presets touch only what costs (`fantasy_caps`). The pack reads the look
 /// rows through its options (Lighting's `look.rs`); fireflies, motes and sky events are the base
 /// mod's own.
-pub static FANTASY_SCREEN: Menu = Menu::named("video_fantasy");
+pub static SHADER_SCREEN: Menu = Menu::named("video_shader");
 /// 0 off, 1 subtle, 2 storybook, 3 custom.
 pub static FANTASY: Config<i32> = Config::named("fantasy");
 pub static FX_FIREFLIES: Config<i32> = Config::named("fx_fireflies");
@@ -1327,8 +1348,8 @@ pub(crate) fn tabs() -> Vec<crate::window::Tab> {
         ("video.base.title", |c| {
             c.client().menu_open(&SCREEN);
         }),
-        ("video.base.fantasy.title", |c| {
-            c.client().menu_open(&FANTASY_SCREEN);
+        ("video.base.shader.title", |c| {
+            c.client().menu_open(&SHADER_SCREEN);
         }),
     ];
     if crate::dlss::available() {
@@ -1397,6 +1418,14 @@ fn new_defaults() {
 /// and distant terrain (their land loads for long after), vsync and the frame cap (not costs), nor
 /// the far shadows' reach (its map is drawn again only when the light moves) or the looks that cost
 /// nothing (storybook, moon, glow, sky events).
+/// What the Shader settings page measures: the effects' parts and the pack's fantasy rows.
+fn shader_measured() -> Vec<crate::video_costs::Measured> {
+    let mut rows = measured_rows(crate::video_costs::Tab::Video);
+    rows.retain(|m| !["rt_shadows", "rt_reflections", "rt_path_traced"].contains(&m.key));
+    rows.extend(measured_rows(crate::video_costs::Tab::Fantasy));
+    rows
+}
+
 pub(crate) fn measured_rows(tab: crate::video_costs::Tab) -> Vec<crate::video_costs::Measured> {
     use crate::video_costs::{Measured, Tab};
     let pick = |rows: &'static [Row], keys: &[(&str, f32)]| -> Vec<Measured> {
@@ -1630,21 +1659,18 @@ pub fn register(r: &mut Registry) {
                 },
             );
             crate::video_costs::measure_line(ui, t, || measured_rows(crate::video_costs::Tab::Video), after_restart);
-            // The rows in groups under headings, in a fixed order (settings-menu, 12-02: the most
-            // used first): how far, the effects (what a preset sets, Low to Ultra), ray tracing where
-            // the GPU traces rays, then the frame's own rows.
+            // The engine's rows, which work with the shader pack on or off, in groups under headings
+            // (settings-menu, 12-02: the most used first): the look, how far, ray tracing where the
+            // GPU traces rays, the frame, then the world's life. What only the pack draws is on the
+            // Shader settings page (round 3: Ronald, "some settings go into the shader settings").
             ui.column(S::column().gap(2.0).h(scroll).scroll(), move |ui| {
-                pack_off_line(ui, t);
+                pack_off_line(ui, t, "video.base.pack_off_graphics");
                 // The Minecraft look first (`mc_look.rs`): the look as a whole, before what it costs.
                 group_heading(ui, t, "look");
                 row_ui(ui, t, &LOOK_ROWS, 0, step_look);
                 group_heading(ui, t, "distance");
                 for i in [ROW_VIEW, ROW_LOD] {
                     row_ui(ui, t, &ROWS, i, step);
-                }
-                group_heading(ui, t, "effects");
-                for i in 0..FEATURE_ROWS.len() {
-                    row_ui(ui, t, &FEATURE_ROWS, i, step_feature);
                 }
                 // Ray tracing's own rows where the GPU traces rays (Planner from Ronald, 11-25: each
                 // with its row and cost): traced shadows, reflections, path-traced lighting.
@@ -1656,15 +1682,26 @@ pub fn register(r: &mut Registry) {
                     {
                         crate::settings_ui::note(ui, t, "video.base.cost.needs_rtx_note");
                     }
-                    for (i, r) in PARTS.iter().enumerate() {
-                        if ["rt_shadows", "rt_reflections", "rt_path_traced"].contains(&r.key) {
-                            row_ui(ui, t, &PARTS, i, step_part);
+                    // The pack's world and path tracer draw it: greyed while the pack is off.
+                    crate::settings_ui::dimmed(crate::shaderpack::off(), || {
+                        for (i, r) in PARTS.iter().enumerate() {
+                            if ["rt_shadows", "rt_reflections", "rt_path_traced"].contains(&r.key) {
+                                row_ui(ui, t, &PARTS, i, step_part);
+                            }
                         }
-                    }
+                    });
                 }
                 group_heading(ui, t, "frame");
                 for i in [ROW_RENDER_SCALE, ROW_UPSCALER, ROW_AA, ROW_VSYNC, ROW_FPS_CAP] {
                     row_ui(ui, t, &ROWS, i, step);
+                }
+                // The game's own life and clouds (fireflies, motes, wind life, sky events, the soft
+                // clouds): no pack needed.
+                group_heading(ui, t, "world_life");
+                for (i, r) in FANTASY_ROWS.iter().enumerate() {
+                    if WORLD_LIFE.contains(&r.key) {
+                        row_ui(ui, t, &FANTASY_ROWS, i, step_fantasy);
+                    }
                 }
             });
         });
@@ -1680,7 +1717,7 @@ pub fn register(r: &mut Registry) {
             }
             crate::video_costs::measure_line(ui, t, || measured_rows(crate::video_costs::Tab::Extra), after_restart);
             ui.column(S::column().gap(2.0).h(scroll).scroll(), move |ui| {
-                pack_off_line(ui, t);
+                pack_off_line(ui, t, "video.base.pack_off");
                 crate::settings_ui::note(ui, t, "video.base.developer.parts");
                 for i in 0..PARTS.len() {
                     // Traced shadows, reflections and the denoiser only where the GPU traces rays.
@@ -1693,39 +1730,65 @@ pub fn register(r: &mut Registry) {
             });
         });
     });
-    r.menu(&FANTASY_SCREEN).screen(|ui| {
+    // The Shader settings page (round 3, 12-02; Iris's and OptiFine's pattern): every row only
+    // chiacraft's shader pack draws, reached from the Graphics tabs and from Shader Packs. With the
+    // pack off its rows are greyed under one line and a Turn on; presets still set them, so a
+    // preset picked meanwhile holds when the pack is back.
+    r.menu(&SHADER_SCREEN).screen(|ui| {
         let tabs = tabs();
-        crate::settings_ui::settings_window(ui, "video.base.fantasy.title", &tabs, |ui, t, scroll| {
-            // The master as a row of its own (Off, Subtle, Storybook), as the Graphics tab's presets.
-            crate::settings_ui::row(
-                ui,
-                t,
-                "video.base.fantasy",
-                "video.base.fantasy.what",
-                |_, out| {
-                    let name = FANTASY_NAMES
-                        .get(FANTASY.get() as usize)
-                        .copied()
-                        .unwrap_or("custom");
-                    out.set(&format!("video.base.fantasy.{name}"), &[]);
-                },
-                |c| {
-                    step_fantasy_master(-1);
-                    c.client().rebuild_screen();
-                },
-                |c| {
-                    step_fantasy_master(1);
-                    c.client().rebuild_screen();
-                },
-                |ui| pack_note_cell(ui, t),
-            );
-            crate::video_costs::measure_line(ui, t, || measured_rows(crate::video_costs::Tab::Fantasy), after_restart);
+        crate::settings_ui::settings_window(ui, "video.base.shader.title", &tabs, |ui, t, scroll| {
+            crate::video_costs::measure_line(ui, t, shader_measured, after_restart);
             ui.column(S::column().gap(2.0).h(scroll).scroll(), move |ui| {
-                pack_off_line(ui, t);
-                for i in 0..FANTASY_ROWS.len() {
-                    row_ui(ui, t, &FANTASY_ROWS, i, step_fantasy);
-                }
+                pack_off_line(ui, t, "video.base.pack_off");
+                crate::settings_ui::dimmed(crate::shaderpack::off(), || {
+                    for (group, parts, feature) in SHADER_PARTS.iter() {
+                        group_heading(ui, t, group);
+                        if let Some(i) = feature.and_then(|k| FEATURE_ROWS.iter().position(|r| r.key == k)) {
+                            row_ui(ui, t, &FEATURE_ROWS, i, step_feature);
+                        }
+                        for (i, r) in PARTS.iter().enumerate() {
+                            if parts.contains(&r.key) {
+                                row_ui(ui, t, &PARTS, i, step_part);
+                            }
+                        }
+                    }
+                    // Fantasy: the master (Off, Subtle, Storybook), then the rows the pack draws.
+                    group_heading(ui, t, "fantasy");
+                    crate::settings_ui::row(
+                        ui,
+                        t,
+                        "video.base.fantasy",
+                        "video.base.fantasy.what",
+                        |_, out| {
+                            let name = FANTASY_NAMES
+                                .get(FANTASY.get() as usize)
+                                .copied()
+                                .unwrap_or("custom");
+                            out.set(&format!("video.base.fantasy.{name}"), &[]);
+                        },
+                        |c| {
+                            step_fantasy_master(-1);
+                            c.client().rebuild_screen();
+                        },
+                        |c| {
+                            step_fantasy_master(1);
+                            c.client().rebuild_screen();
+                        },
+                        |ui| pack_note_cell(ui, t),
+                    );
+                    for (i, r) in FANTASY_ROWS.iter().enumerate() {
+                        if FANTASY_PACK.contains(&r.key) {
+                            row_ui(ui, t, &FANTASY_ROWS, i, step_fantasy);
+                        }
+                    }
+                });
             });
+        });
+    });
+    // On Shader Packs, under the list (the engine's `core:shader_packs` "buttons" area).
+    r.screen_part(&screens::SHADER_PACKS, "buttons", 0, |ui| {
+        ui.button("video.base.shader.open", S::column().min_w(200.0).self_align(abi::ui_align::CENTER), |c| {
+            c.client().menu_open(&SHADER_SCREEN);
         });
     });
     // On the settings screen, beside the engine's own.
