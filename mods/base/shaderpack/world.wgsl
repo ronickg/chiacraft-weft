@@ -158,6 +158,46 @@ fn tint_color(tint: u32, biome: u32, x: i32, z: i32) -> vec3<f32> {
     return unpack_rgb(biomes[biome * g.extra.z + tint - 1u]);
 }
 
+// Variety A2 (Ronald, 12-03: "different tree colors"): a wood in stands a little warmer or cooler,
+// as real woods are patchy, from a smooth noise of the world position some `STAND_SIZE` blocks across,
+// so neighbouring trees share it. Near leaves (`stand_leaf`), far tiles' leaves (`vs_lod`) and the far
+// trees (`fs_forest`) all take it from where they stand, so a tree keeps its colour from near to far.
+// `STAND_HUE` how far: warm adds red and takes blue, cool the other way (some 9% at the full).
+const STAND_SIZE: f32 = 18.0;
+const STAND_HUE: f32 = 0.09;
+
+fn stand_value(xz: vec2<f32>) -> f32 {
+    let p = xz / STAND_SIZE;
+    let i = vec2<i32>(floor(p));
+    let f = fract(p);
+    let u = f * f * (3.0 - 2.0 * f);
+    let a = hash3(vec3(i.x, 91, i.y));
+    let b = hash3(vec3(i.x + 1, 91, i.y));
+    let c = hash3(vec3(i.x, 91, i.y + 1));
+    let d = hash3(vec3(i.x + 1, 91, i.y + 1));
+    return mix(mix(a, b, u.x), mix(c, d, u.x), u.y) * 2.0 - 1.0;
+}
+
+// The stand's tint at `xz` (world), a gamma-space factor on a leaf's tint.
+fn stand_hue(xz: vec2<f32>) -> vec3<f32> {
+    let n = stand_value(xz);
+    let warm = vec3(1.0) + STAND_HUE * vec3(1.0, 0.4, -1.4);
+    let cool = vec3(1.0) + STAND_HUE * vec3(-1.2, -0.5, 0.5);
+    return mix(vec3(1.0), select(cool, warm, n > 0.0), clamp(abs(n) * 1.6, 0.0, 1.0));
+}
+
+// A cutout cube's fragment with its stand's colour on a leaf (`LEAF_CUBE`: a tinted cutout cube
+// that is not grass).
+fn stand_leaf(in: VOut) -> VOut {
+    var o = in;
+    if in.kind.z == 0u && in.kind.x != 0u && in.kind.x != TINT_GRASS && in.overlay == 0u {
+        let h = stand_hue(in.pos.xz);
+        o.tint = in.tint * h;
+        o.color = in.color * pow(h, vec3(2.2));
+    }
+    return o;
+}
+
 struct Frame {
     a: u32,
     b: u32,
@@ -2349,7 +2389,8 @@ fn fs_opaque(in: VOut) -> WorldOut {
 }
 
 @fragment
-fn fs_cutout(in: VOut) -> WorldOut {
+fn fs_cutout(in_leaf: VOut) -> WorldOut {
+    let in = stand_leaf(in_leaf);
     LEAF_CUBE = in.kind.z == 0u;
     BLADE_N = blade_normal(in);
     if cutout_thinned(in) {
@@ -2485,7 +2526,8 @@ fn fs_cutout_depth(in: VOut) {
 }
 
 @fragment
-fn fs_cutout_shade(in: VOut) -> WorldOut {
+fn fs_cutout_shade(in_leaf: VOut) -> WorldOut {
+    let in = stand_leaf(in_leaf);
     LEAF_CUBE = in.kind.z == 0u;
     BLADE_N = blade_normal(in);
     var albedo = cutout_albedo(in);
@@ -2550,7 +2592,8 @@ fn fs_opaque_fade(in: VOut) -> WorldOut {
 }
 
 @fragment
-fn fs_cutout_fade(in: VOut) -> WorldOut {
+fn fs_cutout_fade(in_leaf: VOut) -> WorldOut {
+    let in = stand_leaf(in_leaf);
     LEAF_CUBE = in.kind.z == 0u;
     BLADE_N = blade_normal(in);
     if faded(in) {
@@ -2814,10 +2857,18 @@ fn vs_lod(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> V
         if grass_wall {
             out.ao = mix(out.ao, 1.0, 0.65);
         }
+        // A merged far cell of leaves: its stand's colour too.
+        if cell_leaves {
+            tint *= stand_hue(out.pos.xz);
+        }
     } else if kind != 0u && frames[g.extra.x + (w1 & FACE_TEX_MASK)] == 0u {
         // Not with an overlay: then the tint is the overlay's, and far off only the base is drawn (a
         // cherry's pink blossom tinted whole came out brown-red).
         tint = unpack_rgb(biomes[(w1 >> FACE_BIOME_SHIFT) * g.extra.z + kind - 1u]);
+        // Its stand's colour on a leaf (`stand_hue`), as the near leaves take it.
+        if kind != TINT_GRASS && kind != TINT_WATER {
+            tint *= stand_hue(out.pos.xz);
+        }
     }
     out.tint = tint;
     out.color = pow(tint, vec3(2.2)) * select(vec3(1.0), foliage_test(), tint_kind == TINT_GRASS || tint_kind == TINT_FOLIAGE);
@@ -3357,7 +3408,8 @@ fn fs_forest(in_forest: VOut) -> @location(0) vec4<f32> {
     in.layer = 0u;
     in.size = 1.0;
     in.blend = 0.0;
-    let albedo = vec4(p.rgb / p.a, 1.0);
+    // Its stand's colour (`stand_hue`), as its near leaves take it.
+    let albedo = vec4(p.rgb / p.a * pow(stand_hue(in_forest.pos.xz), vec3(2.2)), 1.0);
     if scene.rt.x > 2.5 {
         return pass_tint(vec4(plain_shade(in, albedo, 1.0).rgb, SOLID_ALPHA), vec3(1.0, 1.0, 0.1), false);
     }
