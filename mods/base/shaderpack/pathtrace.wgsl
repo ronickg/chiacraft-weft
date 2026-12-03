@@ -822,6 +822,16 @@ fn pt_reach_cap(c: vec3<f32>, level: vec3<f32>, lp: vec3<i32>, world: vec3<f32>,
     return c * min(1.0, PT_NEE_NEAR * dot(mc, w) / max(dot(c, w), 1e-6));
 }
 
+// The near cap is applied to each lamp's own light, before the draw is weighed by its chance
+// (rt-accuracy s2/s3): held to a cap after that weighing, a rarely drawn lamp's large draws were
+// cut and its light lost from the mean (a red lamp beside a blue one kept 0.56 of its red). The
+// caller sets the block light to hold it to (`PT_NEAR_BLOCK`) and whether the cap is on.
+var<private> PT_NEAR_BLOCK: vec3<f32>;
+var<private> PT_NEAR_ON: bool;
+fn pt_near(c: vec3<f32>) -> vec3<f32> {
+    return select(c, pt_nee_near_cap(c, PT_NEAR_BLOCK, PT_NEE_NEAR), PT_NEAR_ON);
+}
+
 fn pt_nee_near_cap(c: vec3<f32>, block: vec3<f32>, k: f32) -> vec3<f32> {
     let w = vec3(0.2126, 0.7152, 0.0722);
     var b = dot(block, w);
@@ -1337,7 +1347,7 @@ fn pt_block_direct(world: vec3<f32>, rel: vec3<f32>, n: vec3<f32>, ng: vec3<f32>
     let at_d = clamp(max(level.r, max(level.g, level.b)) - 1.0, 1.0, PT_NEE_AT);
     let one_off = pt_lamp_hue(pt_nee_one_off(l, world, rel), l, y.tex);
     if pt_own_cell(lp, world, ng) {
-        return vec4(pt_nee_cap(one_off * chosen_s * PT_NEE_HOT * ris * pt.emissive), 1.0);
+        return vec4(pt_nee_cap(pt_near(one_off * chosen_s * PT_NEE_HOT * pt.emissive) * ris), 1.0);
     }
     // A point on the light, a new one each frame (as `pt_block_visibility`), and one shadow ray.
     let jit = vec3(pt_rand(px, 40u).xy, pt_rand(px, 48u).x) * 2.0 - 1.0;
@@ -1395,7 +1405,7 @@ fn pt_block_direct(world: vec3<f32>, rel: vec3<f32>, n: vec3<f32>, ng: vec3<f32>
     if lr.w > 0.0 {
         // The Remix campfire's or crystal's light (`pt_lamp_remix`): uncapped, near the lightmap too.
         PT_REACH_MC = vec3(1e4);
-        return vec4(pt_lamp_remix_light(lr, vec3<f32>(lp) + 0.5 - world, cs) * ris * pt.emissive, 1.0);
+        return vec4(pt_near(pt_lamp_remix_light(lr, vec3<f32>(lp) + 0.5 - world, cs) * pt.emissive) * ris, 1.0);
     }
     let r2 = select(PT_NEE_R2_BLOCK, PT_NEE_R2_FLAME, small);
     let glow = pt_glow_remix();
@@ -1409,10 +1419,10 @@ fn pt_block_direct(world: vec3<f32>, rel: vec3<f32>, n: vec3<f32>, ng: vec3<f32>
             PT_NEE_DBG = pt_lamp_emission(y.tex) * 4.0;
         }
         let fe = pt_glow_sat(pt_lamp_emission(y.tex)) * glow * pt_glow_level(y.word) * chosen_s * cs / (select(d2, dot(mid, mid), !small) + r2);
-        return vec4(pt_nee_cap(fe * ris * pt.emissive), 1.0);
+        return vec4(pt_nee_cap(pt_near(fe * pt.emissive) * ris), 1.0);
     }
     let f = pt_reach_cap(one_off * chosen_s * cs * pt_nee_falloff(select(d2, dot(mid, mid), !small), r2, at_d), level, lp, world, ng, rel);
-    return vec4(pt_nee_cap(f * ris * pt.emissive), 1.0);
+    return vec4(pt_nee_cap(pt_near(f * pt.emissive) * ris), 1.0);
 }
 
 // ---- the lamps light the air (Remix gap row 20, `base:look_pt_lamp_air`) ----
@@ -1780,9 +1790,12 @@ fn cs_trace(@builtin(global_invocation_id) id: vec3<u32>) {
         if pt.emissive > 0.0 && (pt.flags & 1u) != 0u {
             let b_block = max(light_on(b.n, vec4(0.0, b.light.yzw), 0.0, 1.0, b.world, b.rel) - light_on(b.n, vec4(0.0), 0.0, 1.0, b.world, b.rel), vec3(0.0));
             if max(b_block.r, max(b_block.g, b_block.b)) > 1e-4 || pt_reach_on() {
+                PT_NEAR_BLOCK = b_block;
+                PT_NEAR_ON = true;
                 let e = pt_block_direct(b.world, b.rel, b.n, b.n, b.n * 0.02, px + vec2(37.0, 53.0), 0xffffffffu, vec2(0), pt_reach_most(b_block));
                 if e.a > 0.5 {
-                    bounce += pt_albedo(b) * (pt_nee_near_cap(e.rgb, b_block, PT_NEE_NEAR) - b_block);
+                    // (Near-capped lamp by lamp inside, `pt_near`.)
+                    bounce += pt_albedo(b) * (e.rgb - b_block);
                 }
             }
         }
@@ -1813,11 +1826,14 @@ fn cs_trace(@builtin(global_invocation_id) id: vec3<u32>) {
     if max(block.r, max(block.g, block.b)) > 1e-4 || (pt_reach_on() && pt.emissive > 0.0) {
         if pt.emissive > 0.0 {
             // The lamps' own light in place of the lightmap's, where a light of the list reaches.
+            PT_NEAR_BLOCK = block;
+            PT_NEAR_ON = (pt.flags & 4096u) != 0u;
             let e = pt_block_direct(h.world, h.rel, n, ng, lift, px, id.y * pt.size.x + id.x, vec2<i32>(id.xy), pt_reach_most(block));
             block_vis = vec2(select(0.0, 1.0, max(e.r, max(e.g, e.b)) > 0.0), e.a);
             if e.a > 0.5 {
-                // (`core:pt_nee_near_cap` 0, flags bit 12 clear: uncapped, for A/B.)
-                direct = select(e.rgb, pt_nee_near_cap(e.rgb, block, PT_NEE_NEAR), (pt.flags & 4096u) != 0u);
+                // (Near-capped lamp by lamp inside, `pt_near`; `core:pt_nee_near_cap` 0, flags bit 12
+                // clear: uncapped, for A/B.)
+                direct = e.rgb;
                 diffuse += direct - block;
             } else {
                 direct = block;
