@@ -150,3 +150,21 @@ TAA): relative spread per pixel T 0.13 / 0.01 / 0.03 / 0.05 (A B C D), W 0.65 / 
 speckles over 4 x the ring's mean: none in any arm but WA (0.9 per 1000 px-frames); in the shots
 none. The clamps take out no noise here: the sphere light, sampled by solid angle, is as quiet as
 today. (A one-frame probe is the tracer's own output, before TAA.)
+
+### Run s7: the default confirm (12-03, 5090, exe 88f746b9a, no lamp settings set)
+
+`base:look_pt_lamp_sphere` 0.09 is the default since 88f746b9a, and a flame's light skips the near
+cap too. Run with defaults only (`s7.txt`, arm Z):
+
+| | T r^3/h at 0.5, 1, 1.5, 2, 3, 4, 6, 8 | T at the foot | W floor 0.6 ... 6.6 |
+|---|---|---|---|
+| s7 Z (defaults) | 1.00 1.06 1.06 1.04 1 0.94 0.79 0.59 | 3.60 | 0.58 0.72 0.78 0.98 1 0.93 0.85 0.76 |
+| s6 D | 1.01 1.06 1.06 1.04 1 0.94 0.79 0.59 | 3.65 | 0.92 1.11 1.09 1.05 1 0.93 0.85 0.76 |
+
+The floor torch matches D. The wall torch does not: it is the same as A, because it is not listed as a
+flame (bit 30 of its light word, set only from bit 24 of a listed light, `world_render.rs`
+`set_body_lights`; the mesher's `emitter` never sets it). So it takes the glowing-block path (a
+0.5-block light aimed at its faces) and keeps the near cap; in s6 D's wall-torch change came from
+`core:pt_nee_near_cap` 0 for every lamp, not from the sphere. Why the floor torch is listed as a
+flame and the wall torch is not is open (follow-up). Noise: TZ ring rel. spread 0.053 (D 0.052), WZ
+0.655 (A 0.653), speckles as before.
