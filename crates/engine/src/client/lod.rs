@@ -1344,7 +1344,10 @@ fn mesh(
                                 }
                             });
                             let lit = mouth.map_or(light, |h| shade_sky(light, (h - (start + (end - start) / 2)).min(side)));
-                            let ao = ao_span(&h, i, j, dir, end - 1, start);
+                            // A cave's gap is air to the wall's corners, not rock.
+                            let ao = ao_span_with(&h, i, j, dir, end - 1, start, |x, y, z| {
+                                cave_gap(words, x, z).is_some_and(|(floor, roof)| (floor..roof).contains(&y))
+                            });
                             faces.push(Face {
                                 dir: dir as u32,
                                 at: [i * s, start, j * s],
@@ -1532,7 +1535,7 @@ mod mesh_time {
     pub fn add(took: Duration) {
         let mesh = MESH_NS.fetch_add(took.as_nanos() as u64, Relaxed) + took.as_nanos() as u64;
         let tiles = TILES.fetch_add(1, Relaxed) + 1;
-        if tiles % 512 == 0 {
+        if tiles.is_multiple_of(512) {
             let reach = REACH_NS.load(Relaxed);
             log::debug!(
                 target: "load",
@@ -1651,6 +1654,14 @@ fn column(h: &[[i32; GRID]; GRID], i: i32, j: i32) -> i32 {
 }
 
 fn ao_bits(h: &[[i32; GRID]; GRID], i: i32, j: i32, dir: usize, by: i32) -> u32 {
+    ao_bits_with(h, i, j, dir, by, |_, _, _| false)
+}
+
+/// `ao_bits` with `air(i, y, j)` saying which blocks under a column's top are open: a cave's gap
+/// (chiacraft, cave-sky 12-03; the height grid alone took everything under a column's top for
+/// rock, so a wall in a cave beside a sinkhole's shaft had every corner shut, ao 0: cv1, the far
+/// wall a flat dark band where the cubes' wall goes from lit to dark).
+fn ao_bits_with(h: &[[i32; GRID]; GRID], i: i32, j: i32, dir: usize, by: i32, air: impl Fn(i32, i32, i32) -> bool) -> u32 {
     let nrm = FACE_DIRS[dir];
     let axis = dir / 2;
     let (ta, tb) = match axis {
@@ -1670,7 +1681,7 @@ fn ao_bits(h: &[[i32; GRID]; GRID], i: i32, j: i32, dir: usize, by: i32) -> u32 
         p2[tb] += sb;
         p3[ta] += sa;
         p3[tb] += sb;
-        let solid = |p: [i32; 3]| column(h, p[0], p[2]) >= p[1];
+        let solid = |p: [i32; 3]| column(h, p[0], p[2]) >= p[1] && !air(p[0], p[1], p[2]);
         let (s1, s2, s3) = (solid(p1), solid(p2), solid(p3));
         let ao = if s1 && s2 { 0 } else { 3 - u32::from(s1) - u32::from(s2) - u32::from(s3) };
         bits |= ao << (2 * k);
@@ -1679,8 +1690,13 @@ fn ao_bits(h: &[[i32; GRID]; GRID], i: i32, j: i32, dir: usize, by: i32) -> u32 
 }
 
 fn ao_span(h: &[[i32; GRID]; GRID], i: i32, j: i32, dir: usize, top: i32, bot: i32) -> u32 {
-    let hi = ao_bits(h, i, j, dir, top);
-    let lo = ao_bits(h, i, j, dir, bot);
+    ao_span_with(h, i, j, dir, top, bot, |_, _, _| false)
+}
+
+/// `ao_span` with `air` as in `ao_bits_with`.
+fn ao_span_with(h: &[[i32; GRID]; GRID], i: i32, j: i32, dir: usize, top: i32, bot: i32, air: impl Fn(i32, i32, i32) -> bool) -> u32 {
+    let hi = ao_bits_with(h, i, j, dir, top, &air);
+    let lo = ao_bits_with(h, i, j, dir, bot, &air);
     let mut bits = 0u32;
     for (k, c) in CORNERS[dir].iter().enumerate() {
         let src = if c[1] == 1 { hi } else { lo };
