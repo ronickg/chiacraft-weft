@@ -154,12 +154,20 @@ fn unpack(archive: &Path, cache: &Path, name: &str) -> Result<PathBuf, String> {
             }
         }
     }
+    let t = std::time::Instant::now();
     let file = std::fs::File::open(archive).map_err(|e| e.to_string())?;
     let mut zip = zip::ZipArchive::new(file).map_err(|e| e.to_string())?;
     zip.extract(&dest).map_err(|e| e.to_string())?;
     std::fs::write(dest.join(".done"), b"").map_err(|e| e.to_string())?;
-    log::info!("unpacked mod {name}");
+    log::info!("unpacked mod {name} in {:.2} s", t.elapsed().as_secs_f32());
     Ok(dest)
+}
+
+/// chiacraft (join-speed): files that are compressed already, stored as they are: deflating
+/// base's 2,351 PNGs and 417 OGGs again saved almost nothing and cost most of its packing.
+fn compressed_already(path: &str) -> bool {
+    let ext = path.rsplit_once('.').map_or("", |(_, e)| e).to_ascii_lowercase();
+    matches!(ext.as_str(), "png" | "ogg" | "jpg" | "jpeg" | "webp" | "zip" | "gz" | "zst" | "mp3" | "ktx2")
 }
 
 /// Where a mod keeps its library for Android phones: the same file name as Linux's.
@@ -203,28 +211,47 @@ pub fn pack(dir: &Path, out: &Path) -> Result<PathBuf, String> {
     }
     std::fs::create_dir_all(out).map_err(|e| e.to_string())?;
     let path = out.join(format!("{name}.zip"));
-    let mut zip = zip::ZipWriter::new(std::fs::File::create(&path).map_err(|e| e.to_string())?);
-    let opts = zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
-    let mut add = |rel: String, src: &Path| -> Result<(), String> {
-        zip.start_file(rel, opts).map_err(|e| e.to_string())?;
-        zip.write_all(&std::fs::read(src).map_err(|e| e.to_string())?)
-            .map_err(|e| e.to_string())
-    };
-    for (file, lib) in &libs {
-        add(file.clone(), lib)?;
-    }
+    let mut entries: Vec<(String, PathBuf)> = libs.clone();
     let mut files = Vec::new();
     collect(&dir.join("assets"), &mut files);
-    for f in &files {
+    for f in files {
         let rel = f
             .strip_prefix(dir)
             .unwrap()
             .to_string_lossy()
             .replace('\\', "/");
-        add(rel, f)?;
+        entries.push((rel, f));
+    }
+    // chiacraft (join-speed, 12-03): the files read and compressed in parallel, a part of the
+    // list into an archive in memory each, then those copied whole into the one file in order.
+    // One at a time, base took 7 s on the 5090 (11-30 ero0), mostly each small file's open.
+    use rayon::prelude::*;
+    let parts: Vec<Vec<u8>> = entries
+        .par_chunks(64)
+        .map(|chunk| -> Result<Vec<u8>, String> {
+            let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+            for (rel, src) in chunk {
+                let method = if compressed_already(rel) { zip::CompressionMethod::Stored } else { zip::CompressionMethod::Deflated };
+                let opts = zip::write::SimpleFileOptions::default()
+                    .compression_method(method)
+                    .large_file(false);
+                zip.start_file(rel.as_str(), opts).map_err(|e| e.to_string())?;
+                zip.write_all(&std::fs::read(src).map_err(|e| format!("{}: {e}", src.display()))?)
+                    .map_err(|e| e.to_string())?;
+            }
+            Ok(zip.finish().map_err(|e| e.to_string())?.into_inner())
+        })
+        .collect::<Result<_, _>>()?;
+    let mut zip = zip::ZipWriter::new(std::io::BufWriter::new(std::fs::File::create(&path).map_err(|e| e.to_string())?));
+    for part in parts {
+        let part = zip::ZipArchive::new(std::io::Cursor::new(part)).map_err(|e| e.to_string())?;
+        zip.merge_archive(part).map_err(|e| e.to_string())?;
     }
     zip.set_comment(fingerprint(dir, &name));
-    zip.finish().map_err(|e| e.to_string())?;
+    zip.finish()
+        .map_err(|e| e.to_string())?
+        .flush()
+        .map_err(|e| e.to_string())?;
     Ok(path)
 }
 
@@ -1051,6 +1078,35 @@ mod tests {
         assert_eq!(found.len(), 1);
         assert_eq!(std::fs::read_to_string(&found[0].library).unwrap(), "mine");
         assert_eq!(found[0].source.parent(), Some(zips[0].as_path()));
+        std::fs::remove_dir_all(&tmp).unwrap();
+    }
+
+    /// chiacraft (join-speed): packed in parts, every file comes back as it was, and the archive's fingerprint still says it is current.
+    #[test]
+    fn a_zip_packed_in_parts_unpacks_whole() {
+        let tmp = std::env::temp_dir().join(format!("weft-pack-parts-{}", std::process::id()));
+        let dir = tmp.join("src").join("bigmod");
+        let files: Vec<(String, Vec<u8>)> = (0..300)
+            .map(|i| {
+                let ext = ["png", "ogg", "json", "txt"][i % 4];
+                (format!("assets/d{}/f{i}.{ext}", i % 7), format!("file {i} ").repeat(i + 1).into_bytes())
+            })
+            .collect();
+        for (rel, data) in &files {
+            let p = dir.join(rel);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(p, data).unwrap();
+        }
+        std::fs::write(dir.join("bigmod.dll"), "lib").unwrap();
+        let mods = tmp.join("mods");
+        let (zip, written) = pack_if_stale(&dir, &mods).unwrap();
+        assert!(written);
+        assert!(!pack_if_stale(&dir, &mods).unwrap().1, "the fingerprint survives the merge");
+        let out = unpack(&zip, &tmp.join("cache"), "bigmod").unwrap();
+        for (rel, data) in &files {
+            assert_eq!(&std::fs::read(out.join(rel)).unwrap(), data, "{rel}");
+        }
+        assert_eq!(std::fs::read(out.join("bigmod.dll")).unwrap(), b"lib");
         std::fs::remove_dir_all(&tmp).unwrap();
     }
 

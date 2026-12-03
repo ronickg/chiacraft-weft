@@ -468,15 +468,6 @@ impl BiomeIds {
         std::sync::Arc::new(self.to_world.clone())
     }
 
-    fn to_runtime(&self, biomes: &mut [u16; 256]) {
-        for b in biomes.iter_mut() {
-            *b = match self.to_runtime.get(*b as usize) {
-                Some(&r) if r != NO_BIOME => r,
-                _ => 0,
-            };
-        }
-    }
-
     fn to_world(&self, biomes: &mut [u16; 256]) {
         for b in biomes.iter_mut() {
             *b = self.to_world.get(*b as usize).copied().unwrap_or(*b);
@@ -598,9 +589,12 @@ pub struct Storage {
     /// Region files on disk, listed once: most cubes were never saved, and asking the file
     /// system about each of them costs far more than generating it.
     on_disk: FxHashSet<(u32, IVec3)>,
-    /// Per dimension, the cubes saved: what differs from generation (clients generate the
-    /// rest themselves).
-    saved: Vec<FxHashSet<IVec3>>,
+    /// The cubes saved, by region: what differs from generation (clients generate the rest
+    /// themselves). chiacraft (join-speed, 12-03): a region's header is read the first time a
+    /// view or a load touches it (`saved_mask`), not every region's at open: 48 s before the join
+    /// on the 5090 at 22,844 region files (lc9), and every 10 ticks `send_far` walked all
+    /// 8.7 million of them for the few in view. One bit per cube of the region (`region_of`).
+    saved: FxHashMap<(u32, IVec3), [u64; ENTRIES / 64]>,
     /// Blocks of missing mods or packages in loaded cubes: (dimension, cube) to (block index,
     /// world id), so saving the cube writes their real names back while they are untouched.
     unknown: FxHashMap<(u32, IVec3), Vec<(usize, u32)>>,
@@ -608,9 +602,114 @@ pub struct Storage {
     last_written: FxHashMap<(u32, IVec3), u64>,
     /// Per dimension, what distant terrain needs of the saved cubes (`lod_tops`).
     pub lod: Vec<crate::server::lod_tops::DimTops>,
+    /// chiacraft (join-speed): the id tables `RawCube::decode` reads with (`decode_tables`).
+    tables: Option<std::sync::Arc<DecodeTables>>,
     /// chiacraft, test only: per dimension, an imported world's far terrain (`far.bin`,
     /// `chiacraft_mcimport::far`), sent to clients as it is (`ToClient::LodFar`).
     pub far: Vec<Option<std::sync::Arc<Vec<u8>>>>,
+}
+
+/// chiacraft (join-speed): what reading a stored cube needs of the world's id tables, shared.
+pub struct DecodeTables {
+    key: (usize, usize),
+    blocks: Vec<u32>,
+    missing: FxHashSet<u32>,
+    biomes: Vec<u16>,
+}
+
+/// A stored cube's bytes as read from its region (`Storage::load_raw`), decoded without the
+/// storage (`decode`).
+pub struct RawCube {
+    pub dim: u32,
+    pub pos: IVec3,
+    raw: Vec<u8>,
+    tables: std::sync::Arc<DecodeTables>,
+}
+
+impl RawCube {
+    /// The world has blocks of missing content: `Storage::loaded_unknown` is needed after
+    /// `decode` (without, nothing of a loaded cube is kept in the storage).
+    pub fn missing_content(&self) -> bool {
+        !self.tables.missing.is_empty()
+    }
+
+    /// The cube (none if corrupt: generated again), its entities' bytes, and the cells of
+    /// blocks of missing content (for `Storage::loaded_unknown`).
+    pub fn decode(self) -> (Option<Cube>, Vec<u8>, Option<Vec<(usize, u32)>>) {
+        let Self { dim, pos, raw, tables } = self;
+        let corrupt = || {
+            log::error!("corrupt cube {pos} in dimension {dim}, regenerating it");
+            (None, Vec::new(), None)
+        };
+        let Ok(data) = lz4_flex::decompress_size_prepended(&raw) else { return corrupt() };
+        let Some(len) = data.get(..4).map(|b| u32::from_le_bytes(b.try_into().unwrap()) as usize) else { return corrupt() };
+        let Some(body) = data.get(4..4 + len) else { return corrupt() };
+        let mut cube = Cube::read(&mut &body[..], |w| tables.blocks.get(w as usize).copied().unwrap_or(AIR));
+        if let Some(b) = cube.as_mut().and_then(|c| c.biomes.as_mut()) {
+            for b in b.iter_mut() {
+                *b = match tables.biomes.get(*b as usize) {
+                    Some(&r) if r != NO_BIOME => r,
+                    _ => 0,
+                };
+            }
+        }
+        if cube.is_none() {
+            log::error!("corrupt cube {pos} in dimension {dim}, regenerating it");
+        }
+        // Read again as world ids to remember which blocks were of missing content.
+        let mut unknown = None;
+        if !tables.missing.is_empty()
+            && let Some(raw) = Cube::read(&mut &body[..], |w| w)
+            && raw.palette().iter().any(|w| tables.missing.contains(w))
+        {
+            unknown = Some(
+                (0..crate::world::cube::VOLUME)
+                    .filter_map(|i| Some((i, raw.get(i))).filter(|(_, w)| tables.missing.contains(w)))
+                    .collect(),
+            );
+        }
+        (cube, data[4 + len..].to_vec(), unknown)
+    }
+}
+
+/// The cube at index `i` of region `r` (`region_of` the other way).
+fn cube_in_region(r: IVec3, i: usize) -> IVec3 {
+    let i = i as i32;
+    r * REGION + IVec3::new(i % REGION, i / (REGION * REGION), i / REGION % REGION)
+}
+
+/// A region file's position from its name (`r.<x>.<y>.<z>.bin`).
+fn region_name(name: &str) -> Option<IVec3> {
+    let parts: Vec<i32> = name
+        .strip_prefix("r.")?
+        .strip_suffix(".bin")?
+        .split('.')
+        .map(|v| v.parse().ok())
+        .collect::<Option<_>>()?;
+    match parts[..] {
+        [x, y, z] => Some(IVec3::new(x, y, z)),
+        _ => None,
+    }
+}
+
+/// One bit per entry with a length (a saved cube), from a region header's lengths.
+fn mask_of(lengths: impl Iterator<Item = u32>) -> [u64; ENTRIES / 64] {
+    let mut mask = [0u64; ENTRIES / 64];
+    for (i, l) in lengths.enumerate() {
+        if l != 0 {
+            mask[i / 64] |= 1 << (i % 64);
+        }
+    }
+    mask
+}
+
+/// The saved-cube bits of the region file at `path`, from its header (none if it can't be read).
+fn read_region_mask(path: &Path) -> [u64; ENTRIES / 64] {
+    let mut raw = vec![0u8; ENTRIES * 8];
+    if File::open(path).and_then(|mut f| f.read_exact(&mut raw)).is_err() {
+        return [0; ENTRIES / 64];
+    }
+    mask_of((0..ENTRIES).map(|i| u32::from_le_bytes(raw[i * 8 + 4..i * 8 + 8].try_into().unwrap())))
 }
 
 fn region_of(cube: IVec3) -> (IVec3, usize) {
@@ -648,10 +747,11 @@ impl Storage {
             .iter()
             .map(|d| meta.dir.join("dims").join(d.name.replace(':', "_")))
             .collect();
-        // chiacraft: every region's header read in parallel and timed. Upstream opened them one
-        // after another: about 45 s at 207,711 imported chunks on Windows, before anything else.
-        let t_headers = std::time::Instant::now();
-        let files: Vec<(usize, IVec3, PathBuf)> = dim_dirs
+        // chiacraft (join-speed, 12-03): only the region files' names are listed here; their
+        // headers are read as views reach them (`saved_mask`). Was: every header read in parallel
+        // at open (7713ca141), 48 s at 22,844 files on the 5090 (lc9), all before the join.
+        let t_list = std::time::Instant::now();
+        let on_disk: FxHashSet<(u32, IVec3)> = dim_dirs
             .iter()
             .enumerate()
             .flat_map(|(dim, dir)| {
@@ -659,54 +759,11 @@ impl Storage {
                     .into_iter()
                     .flatten()
                     .flatten()
-                    .filter_map(move |e| {
-                        let name = e.file_name().to_string_lossy().into_owned();
-                        let parts: Vec<i32> = name
-                            .strip_prefix("r.")
-                            .and_then(|n| n.strip_suffix(".bin"))
-                            .map_or(Vec::new(), |n| n.split('.').filter_map(|v| v.parse().ok()).collect());
-                        match parts[..] {
-                            [x, y, z] => Some((dim, IVec3::new(x, y, z), e.path())),
-                            _ => None,
-                        }
-                    })
+                    .filter_map(move |e| Some((dim as u32, region_name(&e.file_name().to_string_lossy())?)))
             })
             .collect();
-        let headers: Vec<Vec<IVec3>> = {
-            use rayon::prelude::*;
-            files
-                .par_iter()
-                .map(|(_, r, path)| {
-                    // The header says which of its cubes are there.
-                    let mut raw = vec![0u8; ENTRIES * 8];
-                    if File::open(path)
-                        .and_then(|mut f| f.read_exact(&mut raw))
-                        .is_err()
-                    {
-                        return Vec::new();
-                    }
-                    (0..ENTRIES)
-                        .filter(|&i| raw[i * 8 + 4..i * 8 + 8] != [0; 4])
-                        .map(|i| {
-                            let i = i as i32;
-                            *r * REGION + IVec3::new(i % REGION, i / (REGION * REGION), i / REGION % REGION)
-                        })
-                        .collect()
-                })
-                .collect()
-        };
-        let mut on_disk = FxHashSet::default();
-        let mut saved = vec![FxHashSet::default(); dim_dirs.len()];
-        for ((dim, r, _), cubes) in files.iter().zip(headers) {
-            on_disk.insert((*dim as u32, *r));
-            saved[*dim].extend(cubes);
-        }
-        log::info!(
-            "saved regions found: {} files, {} cubes, in {:.2} s",
-            files.len(),
-            saved.iter().map(|s| s.len()).sum::<usize>(),
-            t_headers.elapsed().as_secs_f32()
-        );
+        log::info!("saved regions listed: {} files in {:.3} s (their cubes read as views reach them)", on_disk.len(), t_list.elapsed().as_secs_f32());
+        crate::chiacraft::join_timeline::mark(format_args!("storage: {} region files listed", on_disk.len()));
         let lod = dim_dirs
             .iter()
             .enumerate()
@@ -721,6 +778,7 @@ impl Storage {
                 tops
             })
             .collect();
+        crate::chiacraft::join_timeline::mark("storage: saved far columns' index read (lod_tops)");
         let far = dim_dirs
             .iter()
             .map(|dir| {
@@ -729,6 +787,7 @@ impl Storage {
                     .map(std::sync::Arc::new)
             })
             .collect();
+        crate::chiacraft::join_timeline::mark("storage: far.bin read (imported worlds)");
         Storage {
             meta,
             ids,
@@ -736,11 +795,12 @@ impl Storage {
             regions: FxHashMap::default(),
             dim_dirs,
             on_disk,
-            saved,
+            saved: FxHashMap::default(),
             unknown: FxHashMap::default(),
             last_written: FxHashMap::default(),
             lod,
             far,
+            tables: None,
         }
     }
 
@@ -773,9 +833,72 @@ impl Storage {
         self.on_disk.contains(&(dim, r))
     }
 
-    /// Cubes of dimension `dim` that were saved.
-    pub fn saved(&self, dim: u32) -> &FxHashSet<IVec3> {
-        &self.saved[dim as usize]
+    /// Which cubes of region `r` of dimension `dim` were saved, one bit each (`region_of`): read
+    /// from its header the first time (none for a region with no file).
+    fn saved_mask(&mut self, dim: u32, r: IVec3) -> &mut [u64; ENTRIES / 64] {
+        if !self.saved.contains_key(&(dim, r)) {
+            let mask = match self.regions.get(&(dim, r)) {
+                Some(reg) => mask_of(reg.header.iter().map(|h| h.1)),
+                None if self.region_exists(dim, r) => self.read_mask(dim, r),
+                None => [0; ENTRIES / 64],
+            };
+            self.saved.insert((dim, r), mask);
+        }
+        self.saved.get_mut(&(dim, r)).expect("just inserted")
+    }
+
+    /// The saved-cube bits of a region on disk, from its header alone.
+    fn read_mask(&self, dim: u32, r: IVec3) -> [u64; ENTRIES / 64] {
+        read_region_mask(&self.region_path(dim, r))
+    }
+
+    fn region_path(&self, dim: u32, r: IVec3) -> PathBuf {
+        self.dim_dirs[dim as usize].join(format!("r.{}.{}.{}.bin", r.x, r.y, r.z))
+    }
+
+    /// The saved cubes of dimension `dim` inside the box `lo..=hi` (cube positions) for which
+    /// `keep` holds. chiacraft (join-speed): what `send_far` asked of the whole saved set, now
+    /// only the regions the box touches; those not read yet are read together (in parallel).
+    pub fn saved_in(&mut self, dim: u32, lo: IVec3, hi: IVec3, mut keep: impl FnMut(IVec3) -> bool) -> Vec<IVec3> {
+        let (rlo, rhi) = (lo.div_euclid(IVec3::splat(REGION)), hi.div_euclid(IVec3::splat(REGION)));
+        let mut regions = Vec::new();
+        for y in rlo.y..=rhi.y {
+            for z in rlo.z..=rhi.z {
+                for x in rlo.x..=rhi.x {
+                    regions.push(IVec3::new(x, y, z));
+                }
+            }
+        }
+        // Headers not read yet, read at once: one at a time they wait on the disk in turn.
+        let unread: Vec<IVec3> = regions
+            .iter()
+            .copied()
+            .filter(|&r| !self.saved.contains_key(&(dim, r)) && !self.regions.contains_key(&(dim, r)) && self.region_exists(dim, r))
+            .collect();
+        if unread.len() > 1 {
+            use rayon::prelude::*;
+            let paths: Vec<PathBuf> = unread.iter().map(|&r| self.region_path(dim, r)).collect();
+            let masks: Vec<[u64; ENTRIES / 64]> = paths.par_iter().map(|p| read_region_mask(p)).collect();
+            for (r, m) in unread.into_iter().zip(masks) {
+                self.saved.insert((dim, r), m);
+            }
+        }
+        let mut out = Vec::new();
+        for r in regions {
+            let mask = *self.saved_mask(dim, r);
+            for (w, &bits) in mask.iter().enumerate() {
+                let mut bits = bits;
+                while bits != 0 {
+                    let i = w * 64 + bits.trailing_zeros() as usize;
+                    bits &= bits - 1;
+                    let q = cube_in_region(r, i);
+                    if q.cmpge(lo).all() && q.cmple(hi).all() && keep(q) {
+                        out.push(q);
+                    }
+                }
+            }
+        }
+        out
     }
 
     /// chiacraft: keeps only the saved far runs near `centers` (chunk columns and view radius)
@@ -798,34 +921,56 @@ impl Storage {
 
     /// The cube and the serialized entities that were in it.
     pub fn load(&mut self, dim: u32, pos: IVec3) -> Option<(Cube, Vec<u8>)> {
+        let (cube, entities, unknown) = self.load_raw(dim, pos)?.decode();
+        self.loaded_unknown(dim, pos, unknown);
+        Some((cube?, entities))
+    }
+
+    /// chiacraft (join-speed, 12-03): `load`'s part that needs the storage: the cube's bytes as
+    /// stored. `RawCube::decode` (no lock) and `loaded_unknown` (only with missing content) do
+    /// the rest. Whole under the server's storage lock, the spawn's 3,307 saved cubes waited on
+    /// each other's decompressing and reading (742 us each, all in turn; lc9).
+    pub fn load_raw(&mut self, dim: u32, pos: IVec3) -> Option<RawCube> {
         let (r, i) = region_of(pos);
         if !self.region_exists(dim, r) {
             return None;
         }
+        // chiacraft (join-speed): a cube never saved is not looked for in its region's file.
+        if self.saved_mask(dim, r)[i / 64] & (1 << (i % 64)) == 0 {
+            return None;
+        }
         let raw = self.region(dim, r)?.read(i)?;
-        let data = lz4_flex::decompress_size_prepended(&raw).ok()?;
-        let len = u32::from_le_bytes(data.get(..4)?.try_into().ok()?) as usize;
-        let ids = &self.ids;
-        let mut cube = Cube::read(&mut data.get(4..4 + len)?, |w| ids.runtime_id(w));
-        if let Some(b) = cube.as_mut().and_then(|c| c.biomes.as_mut()) {
-            self.biomes.to_runtime(b);
-        }
-        if cube.is_none() {
-            log::error!("corrupt cube {pos} in dimension {dim}, regenerating it");
-        }
-        // Read again as world ids to remember which blocks were of missing content.
-        self.unknown.remove(&(dim, pos));
-        if !ids.missing.is_empty() {
-            if let Some(raw) = Cube::read(&mut data.get(4..4 + len)?, |w| w) {
-                if raw.palette().iter().any(|w| ids.missing.contains(w)) {
-                    let cells: Vec<(usize, u32)> = (0..crate::world::cube::VOLUME)
-                        .filter_map(|i| Some((i, raw.get(i))).filter(|(_, w)| ids.missing.contains(w)))
-                        .collect();
-                    self.unknown.insert((dim, pos), cells);
-                }
+        Some(RawCube { dim, pos, raw, tables: self.decode_tables() })
+    }
+
+    /// The tables a stored cube is read with, made again only when the world's ids grew.
+    fn decode_tables(&mut self) -> std::sync::Arc<DecodeTables> {
+        let key = (self.ids.names.len(), self.biomes.names.len());
+        match &self.tables {
+            Some(t) if t.key == key => t.clone(),
+            _ => {
+                let t = std::sync::Arc::new(DecodeTables {
+                    key,
+                    blocks: self.ids.to_runtime.clone(),
+                    missing: self.ids.missing.clone(),
+                    biomes: self.biomes.to_runtime.clone(),
+                });
+                self.tables = Some(t.clone());
+                t
             }
         }
-        Some((cube?, data[4 + len..].to_vec()))
+    }
+
+    /// After a cube of `dim` at `pos` was read (`RawCube::decode`): the blocks of missing content
+    /// it holds, kept so saving it writes their names back (`unknown`).
+    pub fn loaded_unknown(&mut self, dim: u32, pos: IVec3, cells: Option<Vec<(usize, u32)>>) {
+        if self.ids.missing.is_empty() && self.unknown.is_empty() {
+            return;
+        }
+        self.unknown.remove(&(dim, pos));
+        if let Some(cells) = cells {
+            self.unknown.insert((dim, pos), cells);
+        }
     }
 
     pub fn save(&mut self, c: &Content, dim: u32, pos: IVec3, cube: &Cube, around: &crate::server::lod_tops::Around, entities: &[u8]) {
@@ -922,7 +1067,7 @@ impl Storage {
                 log::error!("saving cube {pos}: {e}");
             }
         }
-        self.saved[dim as usize].insert(pos);
+        self.saved_mask(dim, r)[i / 64] |= 1 << (i % 64);
         if let Some(around) = around {
             let seed = self.meta.seed;
             // chiacraft: its run region read first, when only part of the dimension's is in memory.
@@ -1366,6 +1511,31 @@ mod tests {
         for seed in [0, 5, u64::MAX, 1 << 63, 0x9E37_79B9_7F4A_7C15] {
             assert_eq!(parse_seed(&shown_seed(seed)), seed);
         }
+    }
+
+    /// chiacraft (join-speed): a cube's index in its region and back, and a region file's
+    /// header read as the bits of its saved cubes (`saved_in`, `load`).
+    #[test]
+    fn saved_bits_name_the_cubes_written() {
+        for cube in [IVec3::ZERO, IVec3::new(-1, -9, 17), IVec3::new(123, -64, -4097)] {
+            let (r, i) = region_of(cube);
+            assert_eq!(cube_in_region(r, i), cube);
+        }
+        assert_eq!(region_name("r.-3.0.12.bin"), Some(IVec3::new(-3, 0, 12)));
+        assert_eq!(region_name("r.1.2.bin"), None);
+        assert_eq!(region_name("lod"), None);
+        let dir = std::env::temp_dir().join(format!("weft-saved-bits-{}", std::process::id()));
+        let path = dir.join("r.0.0.0.bin");
+        let mut region = Region::open(&path).unwrap();
+        for i in [0, 63, 64, 300, ENTRIES - 1] {
+            region.write(i, &[1, 2, 3]).unwrap();
+        }
+        drop(region);
+        let mask = read_region_mask(&path);
+        let set: Vec<usize> = (0..ENTRIES).filter(|&i| mask[i / 64] & (1 << (i % 64)) != 0).collect();
+        assert_eq!(set, vec![0, 63, 64, 300, ENTRIES - 1]);
+        assert_eq!(read_region_mask(&dir.join("r.9.9.9.bin")), [0; ENTRIES / 64]);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

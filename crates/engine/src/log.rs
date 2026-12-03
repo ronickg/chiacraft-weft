@@ -182,6 +182,7 @@ fn is_ours(target: &str) -> bool {
         || target.starts_with("chiacraft")
         || target.starts_with("mod:")
         || target == "vulkan"
+        || target == "join" // chiacraft (join-speed): the join timeline, info like the rest of ours
         || CHANNELS.iter().any(|c| c.0 == target)
 }
 
