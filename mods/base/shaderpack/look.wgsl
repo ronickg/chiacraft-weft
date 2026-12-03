@@ -498,6 +498,10 @@ fn sun_cone() -> f32 {
     let k = fantasy_opt(OPT_SUN_CONE);
     return select(0.012, k * 0.001, k > 0.0);
 }
+// `base:look_pt_sss_walk` (option 155): how far the path tracer's subsurface back-ray starts inside
+// the block, in quarter blocks (0 as made: just behind the face).
+const OPT_PT_SSS_WALK: u32 = 155u;
+fn sss_walk() -> f32 { return fantasy_opt(OPT_PT_SSS_WALK); }
 // The sky's march (`atm_sky`), Bliss's (ROBOBO_sky.glsl, method only; rebuilt from its source
 // 11-25, Ronald's "nearly one-to-one"): Rayleigh, Mie and Bliss's ozone (its cross-section x number
 // density, peaking at 35 km: about a tenth of real air's, which tinted our twilight purple).
