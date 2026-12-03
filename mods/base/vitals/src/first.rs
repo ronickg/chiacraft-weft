@@ -78,7 +78,7 @@ pub const COPPER_LOOK: i32 = 64;
 /// flaker): where the deer live (`animals_core`'s white-tailed and red deer and the reindeer,
 /// `animals_core::needs::antler_lands_are_the_deers`), a buck sheds his antlers each late winter and they lie on the
 /// forest floor until gnawed (shed hunters find a few a day's walk in good deer country).
-pub const ANTLER_LANDS: [&str; 11] = [
+pub const ANTLER_LANDS: [&str; 12] = [
     "base:plains",
     "base:savanna",
     "base:forest",
@@ -87,6 +87,7 @@ pub const ANTLER_LANDS: [&str; 11] = [
     "base:sequoia_grove",
     "base:western_redwoods",
     "base:wooded_parkland",
+    "base:woodland_hardwoods",
     "base:mountains",
     "base:taiga",
     "base:snowy_plains",

@@ -86,7 +86,7 @@ const fn f(block: &'static str, found: &'static [&'static str], ground: Ground, 
     Flower { block, found, ground, blooms }
 }
 const PLAINS: &[&str] = &["base:plains"];
-const FOREST: &[&str] = &["base:forest", "base:old_growth_forest"];
+const FOREST: &[&str] = &["base:forest", "base:woodland_hardwoods", "base:old_growth_forest"];
 const BIRCH: &[&str] = &["base:birch_forest"];
 const TAIGA: &[&str] = &["base:taiga"];
 const SNOWY: &[&str] = &["base:snowy_plains"];
@@ -164,12 +164,14 @@ pub fn flowers(biome: &str, ground: Ground) -> impl Iterator<Item = &'static Flo
 }
 
 /// How a tree's leaves turn in autumn (world-looks #7, with the lighting session's seasonal tints):
-/// evergreens never, birch-like trees yellow, the rest orange to brown.
+/// evergreens never, birch-like trees yellow, the rest orange to brown; the red maple and sumac
+/// scarlet (variety C2, B4).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Turn {
     Evergreen,
     Yellow,
     Orange,
+    Red,
 }
 
 impl Turn {
@@ -179,15 +181,17 @@ impl Turn {
             Turn::Evergreen => "base:evergreen",
             Turn::Yellow => "base:yellow_leaves",
             Turn::Orange => "core:foliage",
+            Turn::Red => "base:red_leaves",
         }
     }
     /// The colour at autumn's height, for the leaves' tint (`None`: it doesn't turn): a birch's or
-    /// a ginkgo's gold, an oak's russet.
+    /// a ginkgo's gold, an oak's russet, a red maple's scarlet.
     pub fn autumn(self) -> Option<u32> {
         match self {
             Turn::Evergreen => None,
             Turn::Yellow => Some(0xd9b23a),
             Turn::Orange => Some(0xb8622a),
+            Turn::Red => Some(0xb8281e),
         }
     }
 }
@@ -195,7 +199,7 @@ impl Turn {
 /// Every tree's leaves and how they turn: the conifers, palms and the tree fern stay green;
 /// birches and ginkgos go gold; oaks, acacias, mesquite and the swamp cypress (a deciduous conifer)
 /// go russet.
-pub const LEAVES: [(&str, Turn); 31] = [
+pub const LEAVES: [(&str, Turn); 33] = [
     ("base:oak_leaves", Turn::Orange),
     ("base:birch_leaves", Turn::Yellow),
     ("base:spruce_leaves", Turn::Evergreen),
@@ -208,6 +212,10 @@ pub const LEAVES: [(&str, Turn); 31] = [
     // The larch, a conifer that turns gold and drops its needles; the aspen all gold (variety C3, C4).
     ("base:larch_leaves", Turn::Yellow),
     ("base:aspen_leaves", Turn::Yellow),
+    // The red maple of New England's hardwoods and the plains' smooth sumac, scarlet in autumn
+    // (variety C2, B4).
+    ("base:maple_leaves", Turn::Red),
+    ("base:sumac_leaves", Turn::Red),
     // The tropical forest's, evergreen as the forest is.
     ("base:brazil_nut_leaves", Turn::Evergreen),
     ("base:cacao_leaves", Turn::Evergreen),
@@ -343,10 +351,12 @@ pub const TUNDRA: &[&str] = &["base:snowy_plains", "base:taiga"];
 pub const NORTH: &[&str] = &["base:snowy_plains", "base:taiga", "base:mountains"];
 pub const BOREAL: &[&str] = &["base:taiga", "base:birch_forest", "base:mountains"];
 pub const SEDGE_LANDS: &[&str] = &["base:snowy_plains", "base:taiga", "base:swamp"];
-pub const MEADOWS: &[&str] = &["base:plains", "base:forest", "base:birch_forest", "base:mountains", "base:wooded_parkland"];
+pub const MEADOWS: &[&str] =
+    &["base:plains", "base:forest", "base:woodland_hardwoods", "base:birch_forest", "base:mountains", "base:wooded_parkland"];
 pub const WOODS: &[&str] = &["base:forest", "base:birch_forest", "base:plains"];
 pub const BRAMBLES: &[&str] = &[
     "base:forest",
+    "base:woodland_hardwoods",
     "base:old_growth_forest",
     "base:birch_forest",
     "base:plains",
@@ -355,17 +365,26 @@ pub const BRAMBLES: &[&str] = &[
     "base:western_redwoods",
     "base:wooded_parkland",
 ];
-pub const FOREST_FLOOR: &[&str] =
-    &["base:forest", "base:old_growth_forest", "base:birch_forest", "base:taiga", "base:mountains", "base:western_redwoods"];
-pub const AGARICS: &[&str] = &["base:forest", "base:old_growth_forest", "base:birch_forest", "base:taiga"];
+pub const FOREST_FLOOR: &[&str] = &[
+    "base:forest",
+    "base:woodland_hardwoods",
+    "base:old_growth_forest",
+    "base:birch_forest",
+    "base:taiga",
+    "base:mountains",
+    "base:western_redwoods",
+];
+pub const AGARICS: &[&str] = &["base:forest", "base:woodland_hardwoods", "base:old_growth_forest", "base:birch_forest", "base:taiga"];
 /// Where the berry bush (blueberries) grows: the forests' floor (the redwoods' evergreen
 /// huckleberry).
-pub const FORESTS: &[&str] = &["base:forest", "base:old_growth_forest", "base:birch_forest", "base:taiga", "base:western_redwoods"];
+pub const FORESTS: &[&str] =
+    &["base:forest", "base:woodland_hardwoods", "base:old_growth_forest", "base:birch_forest", "base:taiga", "base:western_redwoods"];
 pub const WETLANDS: &[&str] = &["base:swamp", "base:savanna"];
 /// Foxfire: the damp forests, where wood rots on the floor, and the sequoia grove's fallen
 /// wood (Ronald, 11-24: "Keep foxfire").
 pub const FOXFIRE_WOODS: &[&str] = &[
     "base:forest",
+    "base:woodland_hardwoods",
     "base:old_growth_forest",
     "base:birch_forest",
     "base:taiga",
@@ -376,7 +395,7 @@ pub const FOXFIRE_WOODS: &[&str] = &[
 ];
 /// Glow mycena: the warm wet forests.
 pub const MYCENA_WOODS: &[&str] = &["base:tropical_forest", "base:swamp"];
-pub const MARSHES: &[&str] = &["base:swamp", "base:plains", "base:forest", "base:taiga", "base:savanna"];
+pub const MARSHES: &[&str] = &["base:swamp", "base:plains", "base:forest", "base:woodland_hardwoods", "base:taiga", "base:savanna"];
 pub const DESERT: &[&str] = &["base:desert"];
 pub const PRAIRIE: &[&str] = &["base:plains"];
 /// The Cretaceous (the animals mod's): its cycads and bennettitaleans all over, its early
