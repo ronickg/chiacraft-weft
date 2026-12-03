@@ -1262,21 +1262,29 @@ impl Server {
             .collect();
         for (dim, all, cols) in changed {
             if all {
-                // chiacraft (lod-ab, 11-28): the whole list in parts of `LOD_PART` columns, each
-                // sent as it is copied, with the lock held. Copied whole first, the 411,610-chunk
+                // chiacraft (lod-ab, 11-28): the whole list in parts, each sent as it is copied,
+                // with the lock held. Copied whole first, the 411,610-chunk
                 // import's 105 million columns asked for one 7.6 GB block and the game died (g3c).
+                // chiacraft (join-speed, 12-03): a region a part, nearest the players' first one
+                // first (`DimTops::for_each_region`), so a part fills whole blocks of the client's
+                // store instead of touching all of them.
                 let tops = &s.lod[dim as usize];
+                let near = self
+                    .players
+                    .iter()
+                    .find(|p| p.streams_world() && p.dim == dim)
+                    .map_or(glam::IVec2::ZERO, |p| {
+                        let d = &self.dims[p.dim as usize];
+                        let pos = d.entity(p.entity).map_or(DVec3::ZERO, |e| e.pos);
+                        glam::IVec2::new(pos.x.floor() as i32, pos.z.floor() as i32)
+                    });
                 let mut sent = 0usize;
-                let mut part = Vec::with_capacity(LOD_PART.min(tops.columns.len()));
-                for col in tops.columns.values() {
-                    part.push(col.clone());
-                    if part.len() == LOD_PART {
-                        self.send_lod_part(dim, sent == 0, std::mem::take(&mut part));
-                        sent += 1;
-                    }
-                }
-                if !part.is_empty() || sent == 0 {
+                tops.for_each_region(near, |part| {
                     self.send_lod_part(dim, sent == 0, part);
+                    sent += 1;
+                });
+                if sent == 0 {
+                    self.send_lod_part(dim, true, Vec::new());
                 }
                 continue;
             }
@@ -1912,9 +1920,6 @@ fn lod_region_messages(dim: u32, regions: Vec<Vec<lod_tops::LodColumn>>) -> Vec<
         .collect()
 }
 
-/// chiacraft (lod-ab, 11-28): the saved far columns a part of a whole list holds
-/// (`send_lod_changes`): about 72 MB of them.
-const LOD_PART: usize = 1 << 20;
 
 /// The saved far columns as sent (`ToClient::LodColumns`).
 fn lod_columns<'a>(cols: impl Iterator<Item = &'a lod_tops::LodColumn>) -> Vec<lod_tops::LodColumn> {

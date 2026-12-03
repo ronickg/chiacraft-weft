@@ -51,7 +51,19 @@ impl Client {
         let t = Instant::now();
         while t.elapsed() < budget {
             let Some((dim, all, part, cols, done)) = self.lod_inbox.front_mut() else { break };
-            let end = (*done + SLICE).min(cols.len());
+            let block = |c: &crate::server::lod_tops::LodColumn| crate::server::lod_store::block_of(c.x, c.z);
+            // Ordered by the store's blocks first (the server sends whole lists so already), so
+            // each slice fills whole blocks: one rebuild each.
+            if *done == 0 && !cols.is_sorted_by_key(|c| (block(c).y, block(c).x)) {
+                let mut keyed: Vec<_> = std::mem::take(cols).into_iter().map(|c| ((block(&c).y, block(&c).x), c)).collect();
+                keyed.sort_unstable_by_key(|k| k.0);
+                *cols = keyed.into_iter().map(|k| k.1).collect();
+            }
+            // At least a slice, then on to the end of the block it ends in.
+            let mut end = (*done + SLICE).min(cols.len());
+            while end < cols.len() && block(&cols[end]) == block(&cols[end - 1]) {
+                end += 1;
+            }
             let (first, dim, all, part) = (*done == 0, *dim, *all, *part);
             let slice = &cols[*done..end];
             let n = slice.len();
