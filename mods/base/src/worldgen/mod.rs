@@ -55,6 +55,8 @@ pub fn register(r: &mut Registry) {
         .tint(foliage, muted(ENGINE_FOLIAGE))
         .tint(&base_api::trees::EVERGREEN, muted(evergreen_of(ENGINE_FOLIAGE)))
         .tint(&base_api::trees::YELLOW_LEAVES, muted(yellow_of(ENGINE_FOLIAGE)))
+        // The thickets' sumac, scarlet in autumn from the plains' green.
+        .tint(&base_api::trees::RED_LEAVES, muted(ENGINE_FOLIAGE))
         .tint(water, WATER_TINT)
         .set(&CLIMATE, base_api::climate("base:plains"))
         .set(&BOULDERS, 0.05)
@@ -367,6 +369,28 @@ pub fn register(r: &mut Registry) {
         .set(&RIVERSIDE_TREES, 0.3)
         .set(&GRASS_COVER, vitals::forage::grass_cover("base:wooded_parkland").unwrap_or(vitals::forage::GRASS_COVER_ELSE))
         .set_text(&TREE_KINDS, "base:aspen_log:6 base:spruce_log:1");
+    // Autumn hardwood forest (variety C2): New England's northern hardwoods, Hubbard Brook's, the
+    // forest's cool end: red maples among yellow birches, a few oaks and spruces. Green as the
+    // forest in summer; in autumn scarlet maples, gold birches and russet oaks side by side.
+    r.biome(&WOODLAND_HARDWOODS)
+        .tint(water, WATER_TINT)
+        .set(&CLIMATE, base_api::climate("base:woodland_hardwoods"))
+        .set(&BOULDERS, 0.15)
+        .cooled("temperature", land::TAIGA_BELOW..land::HARDWOODS, land::BIOME_COOLING, SEA)
+        .humidity(land::FOREST_HUMIDITY..)
+        .surface("grass", "dirt", 3)
+        .tint(grass, muted(0x72b058))
+        .tint(foliage, muted(0x53a334))
+        .tint(&base_api::trees::EVERGREEN, muted(evergreen_of(0x53a334)))
+        .tint(&base_api::trees::YELLOW_LEAVES, muted(yellow_of(0x53a334)))
+        .tint(&base_api::trees::RED_LEAVES, muted(0x53a334))
+        .tag("forest")
+        .tag("animals")
+        .set(&TREES, 0.55)
+        .set(&RIVERSIDE_TREES, 0.2)
+        .set(&STAND_TREES, 0.12)
+        .set(&GRASS_COVER, vitals::forage::grass_cover("base:woodland_hardwoods").unwrap_or(vitals::forage::GRASS_COVER_ELSE))
+        .set_text(&TREE_KINDS, "base:maple_log:4 base:birch_log:2 base:oak_log:1 base:spruce_log:1");
     r.biome(&OCEAN)
         .tint(grass, muted(ENGINE_GRASS))
         .tint(foliage, muted(ENGINE_FOLIAGE))

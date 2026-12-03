@@ -105,6 +105,7 @@ fn mc_foliage() -> Vec<(u32, u32, u32)> {
         (&SEQUOIA_GROVE, 0x68a464, 0x86b87f),     // old growth spruce taiga
         (&WESTERN_REDWOODS, 0x68a464, 0x86b87f),  // old growth spruce taiga
         (&WOODED_PARKLAND, 0x6ba941, 0x88bb67),   // birch forest
+        (&WOODLAND_HARDWOODS, 0x59ae30, 0x79c05a), // forest
         (&OLD_GROWTH_FOREST, 0x59ae30, 0x507a32), // dark forest
         (&OCEAN, 0x71a74d, 0x8eb971),             // ocean
         (&LAGOON, 0x71a74d, 0x8eb971),            // lukewarm ocean (Minecraft's oceans share one)
@@ -221,7 +222,7 @@ fn tick(w: &World) {
             continue;
         }
         // Grass, and the leaves that turn (evergreens keep the biome's color).
-        let turning = [Turn::Yellow, Turn::Orange].into_iter().filter_map(|t| {
+        let turning = [Turn::Yellow, Turn::Orange, Turn::Red].into_iter().filter_map(|t| {
             t.autumn()
                 .map(|a| (base_api::trees::leaf_tint(t), foliage::Part::Leaves { autumn: a }))
         });

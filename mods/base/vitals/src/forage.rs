@@ -86,19 +86,20 @@ const TURF: &[&str] = &[
     "base:sequoia_grove",
     "base:western_redwoods",
     "base:wooded_parkland",
+    "base:woodland_hardwoods",
     "animals:scrubland",
     "animals:floodplain",
     "animals:fern_forest",
     "animals:crags",
 ];
 /// Where oaks grow (the plains' and swamp's few trees are oaks, the forest's mostly).
-const OAKS: &[&str] = &["base:forest", "base:old_growth_forest", "base:plains", "base:swamp"];
+const OAKS: &[&str] = &["base:forest", "base:old_growth_forest", "base:plains", "base:swamp", "base:woodland_hardwoods"];
 const MESQUITE: &[&str] = &["base:desert", "base:savanna"];
 const ARAUCARIAS: &[&str] = &["animals:scrubland", "animals:floodplain", "animals:fern_forest", "animals:crags"];
 const SCALE_CONIFERS: &[&str] = &["animals:red_dunes", "animals:scrubland", "animals:crags"];
-const BIRCHES: &[&str] = &["base:forest", "base:old_growth_forest", "base:birch_forest"];
+const BIRCHES: &[&str] = &["base:forest", "base:old_growth_forest", "base:birch_forest", "base:woodland_hardwoods"];
 
-pub const SOURCES: [Source; 93] = [
+pub const SOURCES: [Source; 94] = [
     // A tuft of tall grass feeds 2 (it fed 10): a grazer crops five tufts for what it used to eat
     // of one, so herds crop their ground as real ones do, 25-50% of a biome's regrowth in its
     // best season (`GRAZED`, Ronald 11-05: "Real levels, 25-50%"; with Animals' stocking).
@@ -112,6 +113,8 @@ pub const SOURCES: [Source; 93] = [
     browse("base:birch_leaves", Category::Leaves, 4, BIRCHES, GREEN),
     // Aspen, the parkland's browse (elk and deer live on its leaves and suckers).
     browse("base:aspen_leaves", Category::Leaves, 4, &["base:wooded_parkland"], GREEN),
+    // Red maple, the hardwoods' commonest browse (deer and moose).
+    browse("base:maple_leaves", Category::Leaves, 4, &["base:woodland_hardwoods"], GREEN),
     // Evergreen: a winter's browse (and the tundra's few trees).
     browse(
         "base:spruce_leaves",
@@ -141,6 +144,7 @@ pub const SOURCES: [Source; 93] = [
             "base:sequoia_grove",
             "base:western_redwoods",
             "base:wooded_parkland",
+            "base:woodland_hardwoods",
             "base:beach",
         ],
         SUMMER_AUTUMN,
@@ -357,7 +361,7 @@ pub fn of(block: &str, age: Option<u8>, eats: impl Fn(Category) -> bool, season:
 /// `cretaceous.rs` read it): the grass that grazers eat and that grows back. A biome not listed
 /// gets the world's default (`GRASS_COVER_ELSE`) wherever its ground takes plants; frozen ground
 /// and sand take none (`grass_grows`).
-pub const GRASS_COVER: [(&str, f32); 16] = [
+pub const GRASS_COVER: [(&str, f32); 17] = [
     ("base:plains", 0.25),
     ("base:forest", 0.12),
     // Under the closed canopy, grass only in the clearings and along the water.
@@ -373,6 +377,7 @@ pub const GRASS_COVER: [(&str, f32); 16] = [
     ("base:western_redwoods", 0.06),
     // The parkland's open grass between its aspen groves (variety C3).
     ("base:wooded_parkland", 0.22),
+    ("base:woodland_hardwoods", 0.1),
     // The rainforest's canopy shades out grass: a little in its gaps.
     ("base:tropical_forest", 0.03),
     ("animals:red_dunes", 0.0),

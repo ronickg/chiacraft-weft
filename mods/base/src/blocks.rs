@@ -75,6 +75,8 @@ pub static REDWOOD_SORREL: Block = Block::named("redwood_sorrel");
 pub static TRILLIUM: Block = Block::named("trillium");
 pub static SALAL_LEAVES: Block = Block::named("salal_leaves");
 pub static RHODODENDRON_LEAVES: Block = Block::named("rhododendron_leaves");
+/// The plains' thickets' smooth sumac (variety B4).
+pub static SUMAC_LEAVES: Block = Block::named("sumac_leaves");
 pub static CREOSOTE_LEAVES: Block = Block::named("creosote_leaves");
 /// Grass two blocks tall (the prairie's big bluestem, the llanos' grasses): `half` lower, upper.
 pub static TALL_GRASS_DOUBLE: Block = Block::named("tall_grass_double");
@@ -173,9 +175,10 @@ pub(crate) fn log(r: &mut Registry, handle: &'static Block, wood: &str, leaves: 
 /// fruit. The coast redwood of the fog belt's forests (variety D), taller and slimmer than the
 /// sequoia (`tree_recipes::REDWOOD`), its cones planting it (the sequoia's art stands in until its
 /// own comes). The golden larch of the mountains (variety C4) and the quaking aspen of the parkland
-/// (C3), both gold in autumn; the aspen drops no fruit (""). The spruce's and the birch's art stand
-/// in until their own comes.
-const WOODS: [(&str, Option<&str>, &str); 13] = [
+/// (C3), both gold in autumn; the aspen drops no fruit (""). The red maple of the autumn hardwoods
+/// (C2), scarlet in autumn, its winged seeds planting it. The spruce's, the birch's and the oak's
+/// art stand in until their own comes.
+const WOODS: [(&str, Option<&str>, &str); 14] = [
     ("mesquite", Some("flat_tree"), "mesquite_pod"),
     ("acuri_palm", Some("palm_tree"), "acuri_nut"),
     ("moriche_palm", Some("palm_tree"), "moriche_fruit"),
@@ -183,6 +186,7 @@ const WOODS: [(&str, Option<&str>, &str); 13] = [
     ("redwood", Some("cone_tree"), "redwood_cone"),
     ("larch", Some("cone_tree"), "larch_cone"),
     ("aspen", Some("slim_tree"), ""),
+    ("maple", None, "maple_seed"),
     ("brazil_nut", None, "brazil_nut"),
     ("cacao", None, "cacao_pod"),
     ("andiroba", None, "andiroba_seed"),
@@ -480,6 +484,9 @@ fn plant(r: &mut Registry, handle: &'static Block, tex: &str) {
 fn redwoods(r: &mut Registry) {
     plant(r, &REDWOOD_SORREL, "clover");
     plant(r, &TRILLIUM, "wood_anemone");
+    // Smooth sumac (variety B4): the plains' thickets, tinted and scarlet in autumn (`Turn::Red`),
+    // its leaves the oak's until its own come.
+    leaves(r, &SUMAC_LEAVES, "leaves_oak", "stick", None);
     for (b, shut, open) in [
         (&SALAL_LEAVES, "leaves_dogwood_green", "leaves_dogwood_green"),
         (&RHODODENDRON_LEAVES, "leaves_azalea", "leaves_flowering_azalea"),
@@ -510,6 +517,7 @@ pub fn register(r: &mut Registry) {
     // The leaves' tint kinds besides foliage (`base_api::trees`), as green as foliage by default.
     r.tint_kind(&base_api::trees::EVERGREEN, vitals::foliage::muted(vitals::foliage::LEAVES));
     r.tint_kind(&base_api::trees::YELLOW_LEAVES, vitals::foliage::muted(vitals::foliage::LEAVES));
+    r.tint_kind(&base_api::trees::RED_LEAVES, vitals::foliage::muted(vitals::foliage::LEAVES));
     // Any block of any mod tagged so comes in these too.
     r.tag(
         "has_shapes",
