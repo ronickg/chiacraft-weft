@@ -504,14 +504,18 @@ impl BiomeRule {
     /// Where the field (`temperature`, `humidity`, `continent` or one the terrain declares) is in
     /// `range`, like `0.35..` or `..-0.45` (from inclusive, to exclusive). Given again for the
     /// same field, the new range replaces the old.
-    pub fn field(mut self, name: &str, range: impl RangeBounds<f64>) -> Self {
+    pub fn field(self, name: &str, range: impl RangeBounds<f64>) -> Self {
+        self.cooled(name, range, 0.0, 0)
+    }
+    /// chiacraft (terrain-wins): `field`, the field cooled by height: the value tested is the
+    /// field less `per_block` (field units a block) times the column's height above `from`
+    /// (blocks). A climate that is colder up a mountain (`base_api::land::cooled`).
+    pub fn cooled(mut self, name: &str, range: impl RangeBounds<f64>, per_block: f64, from: i32) -> Self {
         let (min, max) = range_f64(range);
+        let r = abi::RuleRange { name: name.to_string(), min, max, per_block, from };
         match self.0.ranges.iter_mut().find(|r| r.name == name) {
-            Some(r) => (r.min, r.max) = (min, max),
-            None => self
-                .0
-                .ranges
-                .push(abi::RuleRange { name: name.to_string(), min, max }),
+            Some(x) => *x = r,
+            None => self.0.ranges.push(r),
         }
         self.0.fields |= rf::RANGES;
         self

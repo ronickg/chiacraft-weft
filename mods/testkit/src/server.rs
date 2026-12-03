@@ -90,6 +90,8 @@ static RANG_KINDS: AtomicU32 = AtomicU32::new(0);
 /// A key whose presses reach the server (`on_server`); `/tk pings` counts them (`extend::key_to_server`).
 static PING: Key = Key::named("ping");
 static PINGS: AtomicU32 = AtomicU32::new(0);
+/// World ticks run since the mod loaded (`ticks`): a test's own clock in ticks, not wall time.
+static TICKS: AtomicU32 = AtomicU32::new(0);
 /// Mobs walked by tests (`drive`): (entity, direction, ticks left).
 static DRIVEN: std::sync::Mutex<Vec<(u64, [f32; 2], u32)>> = std::sync::Mutex::new(Vec::new());
 /// A box watched tick by tick (`trace`): dimension, corners, ticks left, what each cell last was,
@@ -364,6 +366,7 @@ pub fn register(r: &mut Registry) {
     r.on_event(&SMELTED, |b| count(7, b.len()));
     // A mob walks where a test says for a while, after its own AI had its say.
     r.world_tick(|w| {
+        TICKS.fetch_add(1, Ordering::Relaxed);
         let mut driven = DRIVEN.lock().unwrap();
         for (id, dir, left) in driven.iter_mut() {
             if w.entity(*id).is_some() && *left > 0 {
@@ -879,6 +882,7 @@ const OPS: &[(&str, &str, Run)] = &[
         let p = pos(cmd, "pos")?;
         Ok(format!("{} {} {}", w.seed(), w.seed_at(p), w.seed_of_cube(p)))
     }),
+    ("ticks", "", |_, _, _, _| Ok(TICKS.load(Ordering::Relaxed).to_string())),
     ("skip", "<ticks:int>", |w, cmd, _, _| {
         w.skip_ticks(int(cmd, "ticks")?);
         Ok(String::new())

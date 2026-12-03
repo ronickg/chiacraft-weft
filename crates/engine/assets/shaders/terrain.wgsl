@@ -16,6 +16,8 @@ struct FarSample {
     y: i32,
     land: u32,
     water: u32,
+    // chiacraft (terrain-wins): the column's biome, for the face word's bits 13-17 (`far_face`).
+    biome: u32,
 }
 
 var<workgroup> far_solid_count: atomic<u32>;
@@ -67,35 +69,39 @@ fn far_corner(x: i32, z: i32, palette: u32, job: u32, k: u32) -> FarSample {
     if desc[D_HAS_SEA] != 0 && y < desc[D_SEA] {
         surface = far_color(u32(water), u32(c.biome), palette);
         if surface >> 24u == 255u {
-            return FarSample(clamp(desc[D_SEA], -32766, 32766), surface, 0u);
+            return FarSample(clamp(desc[D_SEA], -32766, 32766), surface, 0u, u32(c.biome));
         }
     }
-    return FarSample(y, far_color(u32(top), u32(c.biome), palette), surface);
+    return FarSample(y, far_color(u32(top), u32(c.biome), palette), surface, u32(c.biome));
 }
 
+// chiacraft (terrain-wins): a scratch sample's first word is its y (clamped to +-32766) in the low
+// 16 bits and its biome in the high 16; read it only through `far_sample` and `far_y`.
 fn far_sample(i: u32) -> FarSample {
     let at = FAR_LOD_SCRATCH + i * 3u;
-    return FarSample(bitcast<i32>(outp[at]), outp[at + 1u], outp[at + 2u]);
+    return FarSample(far_y(i), outp[at + 1u], outp[at + 2u], outp[at] >> 16u);
 }
 
 fn far_y(i: u32) -> i32 {
-    return bitcast<i32>(outp[FAR_LOD_SCRATCH + i * 3u]);
+    return bitcast<i32>(outp[FAR_LOD_SCRATCH + i * 3u] << 16u) >> 16u;
 }
 
 fn far_top(sum: i32) -> i32 {
     return ((sum + 2) >> 2u) + 1;
 }
 
-fn far_face(at: u32, x: u32, z: u32, dir: u32, lo: i32, hi: i32, color: u32) {
-    outp[at] = x | (z << 5u) | (dir << 10u);
+// chiacraft (terrain-wins): bits 13-17 hold the biome + 1 for the pack's snow, 0 when it is 31 or
+// more (the pack then takes the camera's); readers mask the direction with `& 7u`.
+fn far_face(at: u32, x: u32, z: u32, dir: u32, lo: i32, hi: i32, color: u32, biome: u32) {
+    outp[at] = x | (z << 5u) | (dir << 10u) | (select(0u, biome + 1u, biome < 31u) << 13u);
     outp[at + 1u] = (u32(lo) & 65535u) | (u32(hi) << 16u);
     outp[at + 2u] = color;
 }
 
-fn far_wall(x: u32, z: u32, dir: u32, lo: i32, hi: i32, color: u32) {
+fn far_wall(x: u32, z: u32, dir: u32, lo: i32, hi: i32, color: u32, biome: u32) {
     if lo < hi {
         let at = atomicAdd(&far_solid_count, 1u);
-        far_face(FAR_LOD_HEADER + at * FAR_LOD_WORDS, x, z, dir, lo, hi, color);
+        far_face(FAR_LOD_HEADER + at * FAR_LOD_WORDS, x, z, dir, lo, hi, color, biome);
     }
 }
 
@@ -115,7 +121,7 @@ fn lod_far(@builtin(local_invocation_index) t: u32) {
         let z = jobs[job + 1u] + (i32(k / FAR_LOD_SIDE) - 1) * step;
         let sample = far_corner(x, z, palette, job, k);
         let at = FAR_LOD_SCRATCH + k * 3u;
-        outp[at] = bitcast<u32>(sample.y);
+        outp[at] = (bitcast<u32>(sample.y) & 65535u) | (sample.biome << 16u);
         outp[at + 1u] = sample.land;
         outp[at + 2u] = sample.water;
     }
@@ -144,7 +150,7 @@ fn lod_far(@builtin(local_invocation_index) t: u32) {
         let d = far_sample(i + stride + 1u);
         let h = far_top(a.y + b.y + c.y + d.y);
         let color = far_pack((far_rgba(a.land) + far_rgba(b.land) + far_rgba(c.land) + far_rgba(d.land) + vec4(2u)) / 4u);
-        far_face(FAR_LOD_HEADER + k * FAR_LOD_WORDS, x, z, 3u, h, h, color);
+        far_face(FAR_LOD_HEADER + k * FAR_LOD_WORDS, x, z, 3u, h, h, color, a.biome);
         // Each shared edge is owned by its higher cell. The border skirts
         // cover the difference in sampling between neighboring LOD levels.
         let skirt = max(-32768, h - min(step, 256));
@@ -152,10 +158,10 @@ fn lod_far(@builtin(local_invocation_index) t: u32) {
         let right = far_top(b.y + d.y + far_y(i + 2u) + far_y(i + stride + 2u));
         let back = far_top(a.y + b.y + far_y(i - stride) + far_y(i - stride + 1u));
         let front = far_top(c.y + d.y + far_y(i + stride * 2u) + far_y(i + stride * 2u + 1u));
-        far_wall(x, z, 0u, select(left, min(left, skirt), x == 0u), h, color);
-        far_wall(x, z, 1u, select(right, min(right, skirt), x + 1u == FAR_LOD_CELLS), h, color);
-        far_wall(x, z, 4u, select(back, min(back, skirt), z == 0u), h, color);
-        far_wall(x, z, 5u, select(front, min(front, skirt), z + 1u == FAR_LOD_CELLS), h, color);
+        far_wall(x, z, 0u, select(left, min(left, skirt), x == 0u), h, color, a.biome);
+        far_wall(x, z, 1u, select(right, min(right, skirt), x + 1u == FAR_LOD_CELLS), h, color, a.biome);
+        far_wall(x, z, 4u, select(back, min(back, skirt), z == 0u), h, color, a.biome);
+        far_wall(x, z, 5u, select(front, min(front, skirt), z + 1u == FAR_LOD_CELLS), h, color, a.biome);
         let sea = clamp(desc[D_SEA], -32766, 32766) + 1;
         if desc[D_HAS_SEA] != 0 && h < sea {
             let count = countOneBits(select(0u, 1u, a.water != 0u) | select(0u, 2u, b.water != 0u)
@@ -163,7 +169,7 @@ fn lod_far(@builtin(local_invocation_index) t: u32) {
             if count > 0u {
                 let at = atomicAdd(&far_water_count, 1u) + FAR_LOD_SOLID_MAX;
                 let wet = far_pack((far_rgba(a.water) + far_rgba(b.water) + far_rgba(c.water) + far_rgba(d.water)) / count);
-                far_face(FAR_LOD_HEADER + at * FAR_LOD_WORDS, x, z, 3u, sea, sea, wet);
+                far_face(FAR_LOD_HEADER + at * FAR_LOD_WORDS, x, z, 3u, sea, sea, wet, a.biome);
             }
         }
     }
@@ -207,9 +213,12 @@ fn lattice(p: i32, scale: i32) -> vec2<i32> {
     return vec2<i32>(d.x, i32((u32(d.y) * 4096u) / u32(s)));
 }
 
+// fixed.rs `fade`: Horner's form with spare bits, so the small t's bits are kept (largest product 2^30).
 fn fade(t: i32) -> i32 {
-    let t3 = (((t * t) >> 12u) * t) >> 12u;
-    return (t3 * (((t * (t * 6 - 15 * ONE)) >> 12u) + 10 * ONE)) >> 12u;
+    let b = ((t * (t * 6 - 15 * ONE)) >> 8u) + ((10 * ONE) << 4u);
+    let c = (t * b) >> 11u;
+    let d = (t * c) >> 11u;
+    return (t * d) >> 18u;
 }
 
 fn lerp(a: i32, b: i32, t: i32) -> i32 {
@@ -469,7 +478,9 @@ fn column_at(bx: i32, bz: i32, base: u32, per: u32, ci: u32) -> Column {
         var ok = height >= desc[r + 1u] && height <= desc[r + 2u];
         for (var k = 0u; ok && k < u32(desc[r + 4u]); k++) {
             let c = u32(desc[r + 3u]) + k * WORDS_COND;
-            let v = fv[u32(desc[c])];
+            // chiacraft (terrain-wins): the field cooled by the height above `c + 4` (`Cond::value`).
+            let up = clamp(height - desc[c + 4u], -32767, 32767);
+            let v = fv[u32(desc[c])] - ((desc[c + 3u] * up) >> 8u);
             ok = v >= desc[c + 1u] && v < desc[c + 2u];
         }
         if (ok) {

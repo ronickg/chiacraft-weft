@@ -17,7 +17,7 @@
 //! - **Mesas** in the hot, dry land: flat tops on two or three tiers, each a steep cliff and a
 //!   ledge, the cliffs bare (`ROCK_FALL`).
 //!
-//! Snow lies above a snow line that falls with the climate's temperature (`SNOW_LINES`), lower in
+//! Snow lies above a snow line that falls with the climate's temperature (`snow_line`), lower in
 //! drifts (`SNOW_DRIFT`); steep faces are bare rock in patches of stone and cobbles.
 //!
 //! Positions are in 1/16 block (Q4) and noise values in 1/4096 (`ONE`), as in
@@ -33,6 +33,7 @@ use crate::SEA;
 mod canyons;
 pub mod caves;
 mod craters;
+pub mod erosion;
 pub mod gpu;
 mod karst;
 pub mod landmarks;
@@ -53,6 +54,8 @@ pub mod salt {
     pub const MESA_AREA: u64 = 0x3E5B;
     pub const HIGHLANDS: u64 = 0x416A;
     pub const SNOW_DRIFT: u64 = 0x5A0D;
+    pub const ALPINE_WANDER: u64 = 0xA1B1;
+    pub const ALPINE_PATCHES: u64 = 0xA1B2;
     pub const MOUNTAIN_AREA: u64 = 0x44;
     pub const RANGE_GAPS: u64 = 0x45;
     pub const SEQUOIA: u64 = 0x5E0A;
@@ -196,7 +199,10 @@ impl Area {
 /// could reach), so every threshold sits inside that and each biome turns up within a few
 /// kilometres (`biome_shares` is tested). The biomes take them in `mods/base/src/worldgen.rs`,
 /// tried in the order of `overworld_biome`; the features' climate ramps below match them.
-/// Snowy plains colder than this, taiga colder than `TAIGA_BELOW`.
+/// Snowy plains colder than this, taiga colder than `TAIGA_BELOW`. The snowy plains take the
+/// field's own temperature, not the one cooled by the height (terrain-wins tw4, 12-02): tundra up a
+/// slope is the mountains' alpine band, over the treeline; cooled, a taiga upland far under its
+/// treeline turned into a treeless white sheet.
 pub const SNOWY_BELOW: f64 = -0.22;
 pub const TAIGA_BELOW: f64 = -0.12;
 /// Desert from this temperature and under this humidity; savanna likewise, after it.
@@ -702,9 +708,59 @@ pub const RIVER_BEDS: [(&str, &str); 10] = [
     ("plains", "sand"),
 ];
 
-/// Snow lies above these heights, by the climate's temperature: (below this temperature, the
-/// line), coldest first; the last band holds for everything warmer.
-pub const SNOW_LINES: [(f64, i32); 3] = [(-0.15, 146), (0.12, 162), (f64::INFINITY, 180)];
+/// The permanent snow (terrain-wins, 12-02: one smooth line, no longer three steps of y 146, 162
+/// and 180 by the temperature, which jumped 16-18 blocks along a range): it lies where the
+/// temperature field, cooled `SNOW_COOLING` a block above the sea and by the slope's aspect
+/// (`SNOW_ASPECT`), is under `SNOW_COLD` (`snow_cold`): `SNOW_LINE_SEA` blocks over the sea where
+/// the field is 0, `SNOW_PER_T` blocks higher per unit warmer (the old steps' middles: y 146 at
+/// -0.15, 162 at 0.12; a hot desert's peaks, 0.5, about y 185). Game-scaled: the air's real-world
+/// lapse (`vitals::air::LAPSE`, what the weather, body warmth, the snow lying and the biomes' cooling
+/// read) would put a temperate peak's lasting snow 400 blocks up, over every mountain.
+pub const SNOW_LINE_SEA: f64 = 93.0;
+pub const SNOW_PER_T: f64 = 60.0;
+pub const SNOW_COOLING: f64 = 1.0 / SNOW_PER_T;
+pub const SNOW_COLD: f64 = -SNOW_LINE_SEA * SNOW_COOLING;
+/// Slopes facing the pole (falling to -z, north: the sun's tilted path runs through the south, +z)
+/// hold their snow this many blocks lower, slopes facing the sun as much higher (the real gap is
+/// 100-300 m), all of it from 45°: by the ridges' slope (`ridges`) over `SNOW_SLOPE_REACH` blocks
+/// either way.
+pub const SNOW_ASPECT: f64 = 10.0;
+pub const SNOW_SLOPE_REACH: f64 = 6.0;
+/// The mountains' bands under the lasting snow (terrain-wins step 2, 12-02), each a height under the
+/// snow line on the same cooled field (`SNOW_COLD_FIELD`, aspect and all), so they rise and fall
+/// with it: bare rock from `ROCK_BELOW` blocks under it, the treeline `TREELINE_BELOW` under it
+/// (above: the mountains' biome, alpine grass and shrubs, no trees), the forest thinning over
+/// `TREELINE_BAND` blocks under the treeline (`treeline_share`), its last trees stunted from
+/// `STUNTED_FROM` of the way up the band. The real treeline sits some 300-1000 m under the snow;
+/// game-scaled like the snow line (about 31 m a block). 20, not 28 (terrain-wins tw4, 12-02): at 28 a
+/// cool coast's 55-block hills stood bare, which read as low hills above their treeline.
+pub const ROCK_BELOW: f64 = 12.0;
+pub const TREELINE_BELOW: f64 = 20.0;
+pub const TREELINE_BAND: f64 = 20.0;
+pub const STUNTED_FROM: f64 = 0.6;
+/// Where the alpine ground and the bare rock begin is one ragged band, not a contour (Ronald,
+/// 12-02: "a very hard cut horizontal… the biomes need to blend cleanly"): the cooled field those
+/// rules read (`ALPINE_COLD_FIELD`, `alpine_ground_cold`) is the snow's (`SNOW_COLD_FIELD`) moved up
+/// and down by two noises, a wander `ALPINE_WANDER` (blocks across, blocks up or down) and patches
+/// `ALPINE_PATCHES`, so the border wanders along a slope and frays into tongues and islands of
+/// gravel in the grass and grass in the gravel: on seed 1 within 11.5 blocks of the line (rms 2.7,
+/// neighbours half a block apart), at most `ALPINE_REACH` (the noises' full reach). The
+/// method is Minecraft 1.18's surface rules (a noise threshold, a height dithered by noise) on our
+/// cooled field. The trees still end at the smooth treeline (`treeline_thin`): gravel patches come
+/// down among the last stunted trees, grass tongues go up bare.
+pub const ALPINE_WANDER: (f64, f64) = (56.0, 18.0);
+pub const ALPINE_PATCHES: (f64, f64) = (10.0, 12.0);
+pub const ALPINE_REACH: i32 = (ALPINE_WANDER.1 + ALPINE_PATCHES.1) as i32;
+pub const ROCK_COLD: f64 = SNOW_COLD + ROCK_BELOW * SNOW_COOLING;
+pub const TREE_COLD: f64 = SNOW_COLD + TREELINE_BELOW * SNOW_COOLING;
+/// The biomes are chosen by the temperature cooled this much a block above the sea (terrain-wins
+/// step 2: a desert no longer stays a desert up a mountain): a temperate plain (0) turns taiga
+/// (`TAIGA_BELOW`) about 37 blocks up, under its treeline (y 136); a hot desert (0.2) gives way to
+/// savanna some 20 blocks up and to broadleaf woods by about 30. Game-scaled, as the snow line.
+pub const BIOME_COOLING: f64 = 1.0 / 310.0;
+/// Snow doesn't stick where the ridges are steeper than about 45-50° (rise over run 1 is 45°): the
+/// steepness field (`SNOW_STEEP_FIELD`) ramps over `SNOW_STEEP` and snow holds under half of it.
+pub const SNOW_STEEP: (f64, f64) = (0.9, 1.25);
 /// In drifts the snow comes this many blocks lower: patches about `SNOW_DRIFT_SIZE` blocks
 /// across, where the drift noise is over `SNOW_DRIFT_FROM`.
 pub const SNOW_DRIFT: i32 = 9;
@@ -782,11 +838,24 @@ pub fn features() -> Vec<Landform> {
         // chiacraft (far-g4a): a near cube column's or a distant tile's points in one call.
         // chiacraft (gpu-land): its twin on the GPU (`gpu`), run with `core:gpu_land` (near cube
         // columns) and `core:gpu_land_tiles` (distant tiles).
-        Landform::custom_batch(customs, customs_batch)
-            .gpu(&gpu::source(), gpu::ENTRY, |f, ask, out| match ask {
+        // terrain-wins: each reads the world's erosion setting first (`erosion::refresh`).
+        Landform::custom_batch(
+            |f, x, z| {
+                erosion::refresh();
+                customs(f, x, z)
+            },
+            |f, xs, zs, out| {
+                erosion::refresh();
+                customs_batch(f, xs, zs, out)
+            },
+        )
+        .gpu(&gpu::source(), gpu::ENTRY, |f, ask, out| {
+            erosion::refresh();
+            match ask {
                 GpuAsk::Area(area) => gpu::tables(f, area, out),
                 GpuAsk::Groups(groups) => gpu::tables_groups(f, groups, out),
-            })
+            }
+        })
             .named("land"),
     ]
 }
@@ -798,14 +867,169 @@ pub const MOUNTAINS_FIELD: &str = "base:mountains";
 pub const SEQUOIA_FIELD: &str = "base:sequoia_groves";
 pub const SNOW_DRIFT_FIELD: &str = "base:snow_drift";
 pub const OLD_GROWTH_FIELD: &str = "base:old_growth";
+/// The ridges' height (`ridges`, Q4) `SNOW_SLOPE_REACH` blocks to the south (+z), north, east and
+/// west, each worked out once: the slope the snow reads.
+pub const RIDGE_FIELDS: [&str; 4] = ["base:ridges_s", "base:ridges_n", "base:ridges_e", "base:ridges_w"];
+/// The temperature field with the slope's aspect (`snow_cold`), which rules cool by the height
+/// (`SNOW_COOLING`): where the lasting snow lies (and, from step 2, the treeline).
+pub const SNOW_COLD_FIELD: &str = "base:snow_cold";
+/// `SNOW_COLD_FIELD` moved by the alpine band's noises (`ALPINE_WANDER`, `ALPINE_PATCHES`): where
+/// the alpine ground and the bare rock begin.
+pub const ALPINE_COLD_FIELD: &str = "base:alpine_cold";
+/// How steep the ridges are, 0 to 1 over `SNOW_STEEP` (`snow_steep`).
+pub const SNOW_STEEP_FIELD: &str = "base:snow_steep";
+
+/// The ridges `SNOW_SLOPE_REACH` blocks to the south, north, east and west (Q4).
+fn ridges_around() -> [Expr; 4] {
+    let d = SNOW_SLOPE_REACH;
+    let at = |dx: f64, dz: f64| ridges_expr().at(Expr::x() + Expr::blocks(dx), Expr::z() + Expr::blocks(dz));
+    [at(0.0, d), at(0.0, -d), at(d, 0.0), at(-d, 0.0)]
+}
+
+/// `SNOW_COLD_FIELD` from the ridges around (`ridges_around` or their fields): the temperature less
+/// the aspect's cooling. Ground rising to the south faces north; the slope at the middle's rise
+/// (one mask, read where the column is).
+fn snow_cold_of(s: Expr, n: Expr) -> Expr {
+    let d = SNOW_SLOPE_REACH;
+    let north = (s - n) * MOUNTAINS_RISE.mask();
+    Expr::temperature() - Expr::value(2.0 * SNOW_ASPECT * SNOW_COOLING) * north.ramp_blocks(-2.0 * d, 2.0 * d)
+        + Expr::value(SNOW_ASPECT * SNOW_COOLING)
+}
 
 pub fn rule_fields() -> Vec<(&'static str, Expr)> {
+    let d = SNOW_SLOPE_REACH;
+    let [rs, rn, re, rw] = ridges_around();
+    let [s, n, e, w] = RIDGE_FIELDS.map(Expr::field);
+    let rise = MOUNTAINS_RISE.mask();
+    let north = (s.clone() - n.clone()) * rise.clone();
+    let east = (e - w) * rise;
     vec![
         (MOUNTAINS_FIELD, MOUNTAINS_AREA.mask()),
         (SEQUOIA_FIELD, SEQUOIA_AREA.mask()),
         (SNOW_DRIFT_FIELD, Expr::fbm(salt::SNOW_DRIFT, SNOW_DRIFT_SIZE, 3).ramp(-0.2, 0.2)),
         (OLD_GROWTH_FIELD, OLD_GROWTH_AREA.mask()),
+        (RIDGE_FIELDS[0], rs),
+        (RIDGE_FIELDS[1], rn),
+        (RIDGE_FIELDS[2], re),
+        (RIDGE_FIELDS[3], rw),
+        (SNOW_COLD_FIELD, snow_cold_of(s, n)),
+        (ALPINE_COLD_FIELD, Expr::field(SNOW_COLD_FIELD) + alpine_jitter_expr()),
+        (
+            SNOW_STEEP_FIELD,
+            north
+                .abs()
+                .max(east.abs())
+                .ramp_blocks(2.0 * d * SNOW_STEEP.0, 2.0 * d * SNOW_STEEP.1),
+        ),
     ]
+}
+
+/// The mountains' ridges alone (`shape::mountains` without its hills and without its rise), Q4:
+/// the slopes the snow reads come from them (`rule_fields`).
+fn ridges_expr() -> Expr {
+    let r = || Expr::ridge(fixed::salt::MOUNTAINS, MOUNTAINS.1);
+    r() * r() * Expr::blocks(MOUNTAINS.0)
+}
+
+/// `ridges_expr` at (`x`, `z`) (Q4): the same integers.
+fn ridges(f: &Fields, x: i32, z: i32) -> i32 {
+    let r = f.ridge(fixed::salt::MOUNTAINS, x, z, q4(MOUNTAINS.1));
+    (((r * r) >> 12) * q4(MOUNTAINS.0)) >> 12
+}
+
+/// The engine's `MUL`: each side held to +-46340, the product over 4096.
+fn mul(a: i32, b: i32) -> i32 {
+    const LIMIT: i32 = 46340;
+    (a.clamp(-LIMIT, LIMIT) * b.clamp(-LIMIT, LIMIT)) >> 12
+}
+
+/// The ridges' slopes at column `h` (Q4 rises over `2 * SNOW_SLOPE_REACH`, at its rise): toward
+/// the north (ground rising to the south: the slope faces north) and toward the east.
+fn ridge_slopes(h: &Here) -> (i32, i32) {
+    let d = q4(SNOW_SLOPE_REACH);
+    let rise = MOUNTAINS_RISE.at(h);
+    let r = |dx: i32, dz: i32| ridges(h.f, h.x + dx, h.z + dz);
+    (mul(r(0, d) - r(0, -d), rise), mul(r(d, 0) - r(-d, 0), rise))
+}
+
+/// The biomes' temperature at ground `height` (blocks) for field value `t` (Q12): what the biome
+/// rules test (`cooled` by `BIOME_COOLING`).
+pub fn biome_temperature(t: i32, height: i32) -> i32 {
+    cooled(t, BIOME_COOLING, height)
+}
+
+/// `SNOW_COLD_FIELD` cooled to ground `height` (blocks) at column `h`: under `SNOW_COLD` snow lies,
+/// under `ROCK_COLD` the ground is bare, under `TREE_COLD` it is above the treeline.
+pub fn alpine_cold(h: &Here, height: i32) -> i32 {
+    cooled(snow_cold(h), SNOW_COOLING, height)
+}
+
+/// How far the alpine band's noises move the cooled field (field units): `ALPINE_WANDER`'s and
+/// `ALPINE_PATCHES`' blocks times `SNOW_COOLING`, warmer (the band higher) where they are up.
+fn alpine_jitter_expr() -> Expr {
+    Expr::fbm(salt::ALPINE_WANDER, ALPINE_WANDER.0, 3) * Expr::value(ALPINE_WANDER.1 * SNOW_COOLING)
+        + Expr::fbm(salt::ALPINE_PATCHES, ALPINE_PATCHES.0, 2) * Expr::value(ALPINE_PATCHES.1 * SNOW_COOLING)
+}
+
+/// `alpine_jitter_expr` at column `h`: the same integers.
+pub fn alpine_jitter(h: &Here) -> i32 {
+    mul(h.f.fbm(salt::ALPINE_WANDER, h.x, h.z, q4(ALPINE_WANDER.0), 3), q12(ALPINE_WANDER.1 * SNOW_COOLING))
+        + mul(h.f.fbm(salt::ALPINE_PATCHES, h.x, h.z, q4(ALPINE_PATCHES.0), 2), q12(ALPINE_PATCHES.1 * SNOW_COOLING))
+}
+
+/// `ALPINE_COLD_FIELD` cooled to ground `height` (blocks) at column `h`: under `TREE_COLD` the
+/// alpine ground, under `ROCK_COLD` bare rock (the rules' ragged band).
+pub fn alpine_ground_cold(h: &Here, height: i32) -> i32 {
+    cooled(snow_cold(h) + alpine_jitter(h), SNOW_COOLING, height)
+}
+
+/// Whether ground `height` (blocks) high at column `h` is above the treeline (the mountains'
+/// biome: alpine grass, rock, snow; the rules in `mods/base/src/land.rs`), on the ragged band.
+pub fn above_treeline(h: &Here, height: i32) -> bool {
+    height >= snow_line_lowest() - TREELINE_BELOW as i32 - ALPINE_REACH && alpine_ground_cold(h, height) < q12(TREE_COLD)
+}
+
+/// The treeline's thinning mask for the tree scatters' `thin_by_height` (a thinning mask sees only
+/// the standard fields, so the snow's cooled field is worked out again here, aspect and all, per
+/// tree site): with `TREELINE_THIN_PER_BLOCK` a block above the sea, the share of trees taken away,
+/// 0 `TREELINE_BAND` blocks under the treeline, all at it, where the alpine ground begins.
+pub fn treeline_thin() -> Expr {
+    let band = TREELINE_BAND * SNOW_COOLING;
+    let [s, n, _, _] = ridges_around();
+    (Expr::value(TREE_COLD + band) - snow_cold_of(s, n)) * Expr::value(1.0 / band)
+}
+pub const TREELINE_THIN_PER_BLOCK: f32 = (1.0 / TREELINE_BAND) as f32;
+
+/// The share (Q12, 0 to 4096) of the trees `treeline_thin` takes away at (`x`, `z`) (blocks) on
+/// ground `height` high: the engine's integers (`features::Grade::share`).
+pub fn treeline_share(f: &Fields, x: i32, z: i32, height: i32) -> i32 {
+    let band = TREELINE_BAND * SNOW_COOLING;
+    let mask = mul(q12(TREE_COLD + band) - snow_cold(&Here::new(f, x * 16, z * 16)), q12(1.0 / band));
+    let k = (TREELINE_THIN_PER_BLOCK as f64 * (1 << 20) as f64).round().clamp(-65536.0, 65536.0) as i32;
+    mask.saturating_add(k.wrapping_mul((height - SEA).clamp(-32767, 32767)) >> 8)
+        .clamp(0, ONE)
+}
+
+/// `SNOW_COLD_FIELD` at column `h`: its temperature, colder facing the pole, warmer facing the sun.
+pub fn snow_cold(h: &Here) -> i32 {
+    let (north, _) = ridge_slopes(h);
+    let d = q4(2.0 * SNOW_SLOPE_REACH);
+    h.temperature() - mul(q12(2.0 * SNOW_ASPECT * SNOW_COOLING), ramp(north, -d, d)) + q12(SNOW_ASPECT * SNOW_COOLING)
+}
+
+/// `SNOW_STEEP_FIELD` at column `h`.
+pub fn snow_steep(h: &Here) -> i32 {
+    let (north, east) = ridge_slopes(h);
+    let d = 2.0 * SNOW_SLOPE_REACH;
+    ramp(north.abs().max(east.abs()), q4(d * SNOW_STEEP.0), q4(d * SNOW_STEEP.1))
+}
+
+/// A climate field's value `v` (Q12) cooled by `per_block` (field units a block) times the height
+/// `h` (blocks) above the sea: what a rule `cooled` by the height tests (the engine's
+/// `server::terrain::Cond::value`, the same integers).
+pub fn cooled(v: i32, per_block: f64, h: i32) -> i32 {
+    let k = (per_block * (1 << 20) as f64).round().clamp(-65536.0, 65536.0) as i32;
+    v.wrapping_sub(k.wrapping_mul((h - SEA).clamp(-32767, 32767)) >> 8)
 }
 
 /// A preset's height times its area's strength, as the engine adds it.
@@ -840,7 +1064,7 @@ fn ground_on(h: &Here, base: i32) -> i32 {
     base + canyons::cut(h, base) + karst::add(h, base) + karst::sink(h, || base) + reefs::add(h, base)
 }
 
-/// What the custom features add at (`x`, `z`) (Q4), summed: the mesas, canyons, karst, reefs,
+/// What the custom features add at (`x`, `z`) (Q4), summed: the mesas, the erosion, canyons, karst, reefs,
 /// lakes, rivers, craters, tarns and their streams, each as its own function gives it, with the
 /// ground under them (`base_ground`, `land_height`, the ground before the tarns) worked out once
 /// and only where one asks. Distant terrain asks this at every sample of every far tile: as nine
@@ -849,9 +1073,12 @@ pub fn customs(f: &Fields, x: i32, z: i32) -> i32 {
     use std::cell::OnceCell;
     let h = Here::new(f, x, z);
     let (base, land, before) = (OnceCell::new(), OnceCell::new(), OnceCell::new());
-    let base = || *base.get_or_init(|| base_ground(&h));
+    let under = OnceCell::new();
+    let under = || *under.get_or_init(|| base_under(&h));
+    let erosion = erosion::erode(&h, under);
+    let base = || *base.get_or_init(|| under() + erosion);
     let land = || *land.get_or_init(|| land_on(&h, base()));
-    let mesa = mesa_at(&h);
+    let mesa = mesa_at(&h) + erosion;
     let canyons = if !canyons::near(&h) { 0 } else { canyons::cut(&h, base()) };
     let karst = if KARST_AREA.at(&h) == 0 { 0 } else { karst::add(&h, base()) } + karst::sink(&h, base);
     let reefs = if reefs::warm(&h) < q12(0.5) { 0 } else { reefs::add(&h, base()) };
@@ -876,6 +1103,18 @@ pub fn customs_batch(f: &Fields, xs: &[i32], zs: &[i32], out: &mut [i32]) {
 
 /// The ground before the karst towers (which stand on it, or rise out of the water over it).
 fn base_ground(h: &Here) -> i32 {
+    let under = base_under(h);
+    under + erosion::erode(h, || under)
+}
+
+/// What the erosion filter adds (Q4) at (`x`, `z`) (Q4), as `customs` adds it.
+pub fn erosion(f: &Fields, x: i32, z: i32) -> i32 {
+    let h = Here::new(f, x, z);
+    erosion::erode(&h, || base_under(&h))
+}
+
+/// `base_ground` without the erosion, which `customs` works out once for both.
+fn base_under(h: &Here) -> i32 {
     let (f, x, z) = (h.f, h.x, h.z);
     q4(SEA as f64)
         + shape::continents(f, x, z, q4(CONTINENTS))
@@ -1579,13 +1818,17 @@ pub struct Edge {
 pub const EDGE_BAND: f64 = 0.03;
 
 /// The biome the climate rules pick for these fields (`overworld_biome` without the coasts).
+/// The field's `t`, cooled by the height for the biomes (`biome_temperature`); `mountain`: above
+/// the treeline.
 fn climate_biome(t: i32, hu: i32, c: i32, h: i32, mountain: bool, grove: bool, old: bool) -> &'static str {
     let at = q12;
-    if mountain || h >= snow_line(t) {
+    let sea_t = t;
+    let t = biome_temperature(t, h);
+    if mountain {
         "mountains"
     } else if grove && sequoia_fits(t, hu, h) {
         "sequoia_grove"
-    } else if t < at(SNOWY_BELOW) {
+    } else if sea_t < at(SNOWY_BELOW) {
         "snowy_plains"
     } else if t < at(TAIGA_BELOW) {
         "taiga"
@@ -1612,15 +1855,26 @@ fn climate_biome(t: i32, hu: i32, c: i32, h: i32, mountain: bool, grove: bool, o
 
 /// The nearest other biome by climate at (`x`, `z`) (Q4), ground `height` (blocks) high, if a
 /// border is within `EDGE_BAND`: which it is and how near. Climate borders only (not the coasts'
-/// height rules); the mountains' edge counts where their area crosses `MOUNTAIN_BIOME`.
+/// height rules); the mountains' edge is the treeline (`above_treeline`, the cooled field crossing
+/// `TREE_COLD`).
 pub fn biome_edge(f: &Fields, x: i32, z: i32, height: i32) -> Option<Edge> {
-    let here = Here::new(f, x, z);
+    biome_edge_of(&Here::new(f, x, z), height).1
+}
+
+/// `biome_edge`, with the column's own biome by climate (`climate_biome`).
+fn biome_edge_of(here: &Here, height: i32) -> (&'static str, Option<Edge>) {
     let (t, hu, c) = (here.temperature(), here.humidity(), here.continent());
-    let m = MOUNTAINS_AREA.at(&here);
-    let line = q12(MOUNTAIN_BIOME);
-    let grove = SEQUOIA_AREA.at(&here) >= q12(SEQUOIA_GROVE);
-    let old = OLD_GROWTH_AREA.at(&here) >= q12(OLD_GROWTH_FROM);
+    // Turned round so that more is further up, as the area was: the mountains where `m >= line`.
+    let m = -alpine_ground_cold(here, height);
+    let line = 1 - q12(TREE_COLD);
+    let grove = SEQUOIA_AREA.at(here) >= q12(SEQUOIA_GROVE);
+    let old = OLD_GROWTH_AREA.at(here) >= q12(OLD_GROWTH_FROM);
     let own = climate_biome(t, hu, c, height, m >= line, grove, old);
+    (own, edge_from(own, t, hu, c, height, m, line, grove, old))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn edge_from(own: &'static str, t: i32, hu: i32, c: i32, height: i32, m: i32, line: i32, grove: bool, old: bool) -> Option<Edge> {
     let band = q12(EDGE_BAND);
     let mut best: Option<Edge> = None;
     for k in 1..=3 {
@@ -1639,6 +1893,49 @@ pub fn biome_edge(f: &Fields, x: i32, z: i32, height: i32) -> Option<Edge> {
         }
     }
     None
+}
+
+/// The woods' gradients (terrain-wins step 3, 12-02; `reports/terrain-2026-12-02.md`): the share of
+/// a wood's trees taken away (`tree_share`, the tree scatters' `thin_share`, near and far alike), on
+/// top of the treeline's. A dense wood (`DENSE_WOODS`) thins toward a sparser neighbour over its
+/// edge band (`EDGE_BAND`, `biome_edge`) by up to `EDGE_THIN`; steep ground (the ranges' slopes,
+/// rise over run `SLOPE_STEEP`) loses up to `SLOPE_THIN`; dips in the hills (their noise under
+/// `MEADOW_DIP`) open into meadows, up to `MEADOW_THIN`. Along rivers and lakes a scatter of its
+/// own (`riverside_share`) adds trees on the banks.
+pub const EDGE_THIN: f64 = 0.6;
+pub const SLOPE_THIN: f64 = 0.5;
+pub const SLOPE_STEEP: (f64, f64) = (0.55, 1.0);
+pub const MEADOW_THIN: f64 = 0.85;
+pub const MEADOW_DIP: (f64, f64) = (-0.3, -0.5);
+pub const DENSE_WOODS: [&str; 7] = ["forest", "birch_forest", "taiga", "tropical_forest", "old_growth_forest", "sequoia_grove", "swamp"];
+
+/// How steep the ranges' ridges are at column `h`, 0 at rise over run `from`, 1 at `to`.
+fn ridge_steepness(h: &Here, from: f64, to: f64) -> i32 {
+    let (north, east) = ridge_slopes(h);
+    let d = 2.0 * SNOW_SLOPE_REACH;
+    ramp(north.abs().max(east.abs()), q4(d * from), q4(d * to))
+}
+
+/// The share (Q12) of a wood's trees taken away at (`x`, `z`) (blocks) on ground `ground` high
+/// (blocks), beside the treeline's: its edge, its slope and its dips.
+pub fn tree_share(f: &Fields, x: i32, z: i32, ground: i32) -> i32 {
+    let here = Here::new(f, x * 16, z * 16);
+    let mut s = 0;
+    if let (own, Some(e)) = biome_edge_of(&here, ground)
+        && DENSE_WOODS.contains(&own)
+        && !DENSE_WOODS.contains(&e.to)
+    {
+        s += mul(q12(EDGE_THIN), e.near);
+    }
+    s += mul(q12(SLOPE_THIN), ridge_steepness(&here, SLOPE_STEEP.0, SLOPE_STEEP.1));
+    let dip = ramp(f.fbm(fixed::salt::HILLS, here.x, here.z, q4(HILLS.1), 4), q12(MEADOW_DIP.0), q12(MEADOW_DIP.1));
+    s + mul(q12(MEADOW_THIN), dip)
+}
+
+/// The share (Q12) of the riverside scatter's sites taken away at (`x`, `z`) (blocks): all but on
+/// a river's or lake's bank (`bank`), fewer the wetter it is.
+pub fn riverside_share(f: &Fields, x: i32, z: i32, _ground: i32) -> i32 {
+    bank(f, x * 16, z * 16).filter(|b| !b.in_water).map_or(ONE, |b| ONE - b.wet)
 }
 
 /// Biome borders that fray (Ronald, 11-04: "All 3: 1, 2, 3"): where two biomes with different
@@ -1663,10 +1960,14 @@ pub fn surface_of(biome: &str) -> (&'static str, &'static str) {
 /// (a test of the climate against their thresholds first).
 pub fn fray(f: &Fields, x: i32, z: i32, height: i32) -> Option<(&'static str, &'static str)> {
     let here = Here::new(f, x, z);
-    let (t, hu) = (here.temperature(), here.humidity());
+    let (sea_t, hu) = (here.temperature(), here.humidity());
+    // The borders the height cools (taiga up a slope, a desert's edge) are tested on the cooled
+    // field, as the biomes are picked (terrain-wins tw4, 12-02: tested on the field's own value, a
+    // border the height made never frayed and stood as a clean contour).
+    let t = biome_temperature(sea_t, height);
     let band = q12(EDGE_BAND);
     let close = |v: i32, at: f64| (v - q12(at)).abs() < band;
-    let ground_border = close(t, SNOWY_BELOW)
+    let ground_border = close(sea_t, SNOWY_BELOW)
         || close(t, TAIGA_BELOW)
         || (close(t, DESERT.0) && hu < q12(DESERT.1) + band)
         || (close(hu, DESERT.1) && t >= q12(DESERT.0) - band);
@@ -1734,20 +2035,42 @@ pub fn tropical_water(f: &Fields, x: i32, z: i32, h: i32) -> Option<i32> {
     None
 }
 
-/// The snow line (blocks) at temperature `t` (Q12): the band's height from `SNOW_LINES`.
+/// The lasting snow's line (blocks) on level ground at temperature `t` (Q12), no aspect: the lowest
+/// height where `cooled(t, SNOW_COOLING, ..)` is under `SNOW_COLD` (the tarns and glaciers sit by it).
 pub fn snow_line(t: i32) -> i32 {
-    SNOW_LINES
-        .iter()
-        .find(|(below, _)| t < q12(*below))
-        .map_or(SNOW_LINES[SNOW_LINES.len() - 1].1, |b| b.1)
+    let cold = q12(SNOW_COLD);
+    // About right from the line's formula, then to the exact integer.
+    let mut h = SEA + ((t - cold) as f64 / 4096.0 * SNOW_PER_T).ceil() as i32;
+    while cooled(t, SNOW_COOLING, h - 1) < cold {
+        h -= 1;
+    }
+    while cooled(t, SNOW_COOLING, h) >= cold {
+        h += 1;
+    }
+    h
+}
+
+/// The lowest the lasting snow comes anywhere (the coldest field, a pole-facing slope, a drift).
+pub fn snow_line_lowest() -> i32 {
+    snow_line(q12(-1.4)) - SNOW_ASPECT.ceil() as i32 - SNOW_DRIFT
 }
 
 /// Whether snow lies on ground at `height` (blocks) at (`x`, `z`) (Q4), as the snow rules decide
-/// (`mods/base/src/land.rs`): above the snow line, or `SNOW_DRIFT` lower in a drift.
+/// (`mods/base/src/land.rs`): where the field cooled by the height and the aspect (`snow_cold`) is
+/// under `SNOW_COLD`, or `SNOW_DRIFT` blocks' worth lower in a drift, and the ridges not too steep
+/// (`snow_steep`).
 pub fn snowy(f: &Fields, x: i32, z: i32, height: i32) -> bool {
-    let line = snow_line(f.temperature(x, z));
+    if height < snow_line_lowest() {
+        return false;
+    }
+    let here = Here::new(f, x, z);
+    let v = cooled(snow_cold(&here), SNOW_COOLING, height);
+    let cold = q12(SNOW_COLD);
+    if v >= q12(SNOW_COLD + SNOW_DRIFT as f64 * SNOW_COOLING) || snow_steep(&here) >= q12(0.5) {
+        return false;
+    }
     let drift = ramp(f.fbm(salt::SNOW_DRIFT, x, z, q4(SNOW_DRIFT_SIZE), 3), q12(-0.2), q12(0.2));
-    height >= line || (height >= line - SNOW_DRIFT && drift >= q12(SNOW_DRIFT_FROM))
+    v < cold || drift >= q12(SNOW_DRIFT_FROM)
 }
 
 /// The rocks a column's face shows (`rock_set`).
@@ -1992,18 +2315,23 @@ pub fn overworld_biome(f: &Fields, x: i32, z: i32) -> &'static str {
 fn biome_at(f: &Fields, x: i32, z: i32, h: i32) -> &'static str {
     let here = Here::new(f, x, z);
     let (t, hu, c) = (here.temperature(), here.humidity(), here.continent());
+    // The biomes' temperature ranges are cooled by the height (`BIOME_COOLING`), the snowy plains'
+    // not (`SNOWY_BELOW`).
+    let sea_t = t;
+    let t = biome_temperature(t, h);
     let at = |v: f64| q12(v);
     if let Some(top) = reefs::part(&here, h) {
         if top { "coral_reef" } else { "lagoon" }
     } else if h <= SEA - 2 && c < at(OCEAN_CONTINENT) {
         "ocean"
     } else if h <= SEA + 1 && c < at(BEACH_CONTINENT) {
-        if t < at(SNOWY_BELOW) { "snowy_plains" } else { "beach" }
-    } else if MOUNTAINS_AREA.at(&here) >= at(MOUNTAIN_BIOME) || snowy(f, x, z, h) {
+        if sea_t < at(SNOWY_BELOW) { "snowy_plains" } else { "beach" }
+    } else if snowy(f, x, z, h) || above_treeline(&here, h) || (h <= SEA && MOUNTAINS_AREA.at(&here) >= at(MOUNTAIN_BIOME)) {
+        // Snow, bare rock and alpine ground over the treeline; a creek's gravel in a range.
         "mountains"
     } else if sequoia_fits(t, hu, h) && SEQUOIA_AREA.at(&here) >= at(SEQUOIA_GROVE) {
         "sequoia_grove"
-    } else if t < at(SNOWY_BELOW) {
+    } else if sea_t < at(SNOWY_BELOW) {
         "snowy_plains"
     } else if t < at(TAIGA_BELOW) {
         "taiga"
@@ -2623,15 +2951,231 @@ mod tests {
         assert!(STRATA.iter().all(|r| rocks.contains(r)), "{rocks:?}");
     }
 
+    /// One smooth line (terrain-wins, 12-02): it falls with the cold a block or so per step of the
+    /// field, never in the old 16-18-block jumps, sits where the old steps' middles were, and is
+    /// exactly where a rule cooled by the height turns.
     #[test]
-    fn snow_lines_fall_with_the_cold() {
-        assert!(
-            SNOW_LINES
-                .windows(2)
-                .all(|w| w[0].0 < w[1].0 && w[0].1 < w[1].1)
-        );
-        assert_eq!(snow_line(q12(-0.5)), SNOW_LINES[0].1);
-        assert_eq!(snow_line(q12(0.9)), SNOW_LINES[2].1);
+    fn snow_line_is_smooth_and_falls_with_the_cold() {
+        let lines: Vec<i32> = (-140..=140).map(|t| snow_line(q12(t as f64 / 100.0))).collect();
+        assert!(lines.windows(2).all(|w| w[0] <= w[1] && w[1] - w[0] <= 1), "{lines:?}");
+        assert!((snow_line(q12(-0.15)) - 146).abs() <= 2, "{}", snow_line(q12(-0.15)));
+        assert!((snow_line(q12(0.12)) - 162).abs() <= 2, "{}", snow_line(q12(0.12)));
+        assert!(snow_line_lowest() < snow_line(q12(-1.4)));
+        for t in [-0.5, 0.0, 0.2, 0.5] {
+            let line = snow_line(q12(t));
+            assert!(cooled(q12(t), SNOW_COOLING, line) < q12(SNOW_COLD));
+            assert!(cooled(q12(t), SNOW_COOLING, line - 1) >= q12(SNOW_COLD));
+        }
+    }
+
+    /// The rules' fields and their Rust mirrors give the same integers, so `snowy` (the tarns,
+    /// glaciers and planting read it) is where the snow rules put snow; pole-facing slopes hold it
+    /// lower than sun-facing ones, and the steepest ridges hold none.
+    #[test]
+    fn snow_reads_aspect_and_slope() {
+        let f = fields(1);
+        let (mut north, mut south, mut steep) = (0, 0, 0);
+        for i in 0..4000 {
+            let (x, z) = ((i % 64) * 16 * 37 - 20000 * 16, (i / 64) * 16 * 41 - 20000 * 16);
+            let h = Here::new(&f, x, z);
+            if MOUNTAINS_RISE.at(&h) < q12(0.5) {
+                continue;
+            }
+            let (n, _) = ridge_slopes(&h);
+            let warm = snow_cold(&h) - h.temperature();
+            if n > q4(4.0) {
+                north += 1;
+                assert!(warm < 0, "a pole-facing slope is colder: {warm}");
+            } else if n < -q4(4.0) {
+                south += 1;
+                assert!(warm > 0, "a sun-facing slope is warmer: {warm}");
+            }
+            if snow_steep(&h) >= q12(0.5) {
+                steep += 1;
+                assert!(!snowy(&f, x, z, snow_line_lowest() + 400));
+            }
+        }
+        assert!(north > 20 && south > 20, "{north} {south}");
+        let _ = steep;
+    }
+
+    /// Altitude cools the biomes (terrain-wins step 2): the same climate turns from desert or
+    /// plains to taiga and then the mountains' alpine ground as the ground rises; the forest thins
+    /// to none at the treeline exactly where the alpine ground begins; bare rock and snow come
+    /// above it in that order.
+    #[test]
+    fn mountains_have_bands() {
+        let f = fields(1);
+        // A temperate climate: plains at the sea, taiga up the flank, alpine over the treeline.
+        let warm = |t: f64, h: i32| climate_biome(q12(t), q12(-0.2), q12(0.3), h, false, false, false);
+        assert_eq!(warm(0.0, SEA + 5), "plains");
+        assert_eq!(warm(0.0, SEA + 45), "taiga");
+        assert_eq!(warm(0.2, SEA + 2), "desert");
+        assert_ne!(warm(0.2, SEA + 40), "desert");
+        assert!(biome_temperature(q12(0.1), SEA + 100) < biome_temperature(q12(0.1), SEA));
+        let (mut checked, mut bands) = (0, 0);
+        for i in 0..3000 {
+            let (x, z) = ((i % 60) * 53 - 1500, (i / 60) * 59 - 1500);
+            let here = Here::new(&f, x * 16, z * 16);
+            // From over the beaches (a coast's rules come first), and only where the treeline is
+            // above that.
+            let from = (snow_line_lowest() - TREELINE_BELOW as i32 - ALPINE_REACH).max(SEA + 2);
+            // The trees' smooth treeline, and the alpine ground's ragged one within its reach.
+            let trees = (from..400).find(|&h| alpine_cold(&here, h) < q12(TREE_COLD));
+            let line = (from..400).find(|&h| above_treeline(&here, h));
+            let (Some(trees), Some(line)) = (trees.filter(|&l| l > from + ALPINE_REACH), line) else { continue };
+            checked += 1;
+            assert!((line - trees).abs() <= ALPINE_REACH, "{x} {z}: alpine from {line}, trees to {trees}");
+            // At the treeline no tree is left; a band's height under it, all of them.
+            assert!(treeline_share(&f, x, z, trees) >= ONE - 8, "{x} {z} {trees}: {}", treeline_share(&f, x, z, trees));
+            assert_eq!(treeline_share(&f, x, z, trees - TREELINE_BAND as i32 - 2), 0);
+            // Rock over the alpine ground (the same band, `ROCK_BELOW` higher), snow over the trees
+            // (where the band reaches it, the snow's rule comes first).
+            let rock = (line..400).find(|&h| alpine_ground_cold(&here, h) < q12(ROCK_COLD)).unwrap();
+            let snow = (line..400).find(|&h| alpine_cold(&here, h) < q12(SNOW_COLD)).unwrap();
+            assert!(line < rock && trees < snow, "{line} {rock} {trees} {snow}");
+            if snow - trees == (TREELINE_BELOW as i32).abs() {
+                bands += 1;
+            }
+            assert_eq!(biome_at(&f, x * 16, z * 16, line), "mountains");
+        }
+        assert!(checked > 1000 && bands > 0, "{checked} {bands}");
+    }
+
+    /// The alpine band is ragged (Ronald, 12-02: no hard cut): the noises move it up and down by
+    /// several blocks, never past `ALPINE_REACH`, and neighbouring columns mostly by a block or
+    /// two (patches and tongues, not noise).
+    #[test]
+    fn alpine_band_is_ragged() {
+        let f = fields(1);
+        let block = q12(SNOW_COOLING) as f64;
+        let (mut lo, mut hi, mut steps, mut n) = (0f64, 0f64, 0f64, 0f64);
+        for i in 0..4000 {
+            let (x, z) = ((i % 80) * 3 - 120, (i / 80) * 41 - 1000);
+            let j = alpine_jitter(&Here::new(&f, x * 16, z * 16)) as f64 / block;
+            let k = alpine_jitter(&Here::new(&f, (x + 1) * 16, z * 16)) as f64 / block;
+            assert!(j.abs() <= ALPINE_REACH as f64 + 0.5, "{j} at {x} {z}");
+            (lo, hi) = (lo.min(j), hi.max(j));
+            steps += (k - j).abs();
+            n += 1.0;
+        }
+        assert!(hi - lo > 10.0, "the band moves {lo:.1} to {hi:.1}");
+        assert!(steps / n < 1.5, "neighbours differ by {:.2} blocks on average", steps / n);
+    }
+
+    /// Snowy plains only by the climate, never by the height (terrain-wins tw4): any column picked
+    /// snowy plains is colder than `SNOWY_BELOW` on the field itself, and the height still cools
+    /// warmer land into taiga (on some upland of the sample). Borders the height made fray: a taiga
+    /// border cooled into reach of `TAIGA_BELOW` is tested on the cooled field.
+    #[test]
+    fn snowy_plains_by_climate_only() {
+        let f = fields(1);
+        let (mut cooled_taiga, mut frayed) = (0, 0);
+        for z in (-6000..6000).step_by(53) {
+            for x in (-6000..6000).step_by(59) {
+                let h = height(&f, x * 16, z * 16) >> 4;
+                let here = Here::new(&f, x * 16, z * 16);
+                let t = here.temperature();
+                let b = overworld_biome(&f, x * 16, z * 16);
+                if b == "snowy_plains" {
+                    assert!(t < q12(SNOWY_BELOW), "snowy plains at {x} {z} (y {h}) on a field of {t}");
+                }
+                if b == "taiga" && t >= q12(TAIGA_BELOW) {
+                    cooled_taiga += 1;
+                    if (biome_temperature(t, h) - q12(TAIGA_BELOW)).abs() < q12(EDGE_BAND) && fray(&f, x * 16, z * 16, h).is_some() {
+                        frayed += 1;
+                    }
+                }
+            }
+        }
+        assert!(cooled_taiga > 20, "taiga up the slopes: {cooled_taiga}");
+        assert!(frayed > 0, "no height-made taiga border frayed");
+    }
+
+    /// The erosion filter (terrain-wins step 4): nothing where neither the hills nor the ranges
+    /// stand, nor on the walkable flanks and plain hills (under `EROSION_RANGES`), gullies on the
+    /// ranges' high slopes that cut as deep as they raise (so the snow line and
+    /// the rivers stay put on average), never deeper than its octaves' depths together, and
+    /// changing across a few blocks (gullies, not a tilt).
+    #[test]
+    fn erosion_cuts_gullies() {
+        use erosion::{EROSION_OCTAVES, EROSION_RANGES, EROSION_SLOPE, EROSION_WAVE, erode};
+        let f = fields(1);
+        erosion::set_on(false);
+        assert_eq!(erode(&Here::new(&f, -1900 * 16, 400 * 16), || q4(SEA as f64 + 40.0)), 0, "off by default");
+        erosion::set_on(true);
+        let most: f64 = (0..EROSION_OCTAVES).map(|o| EROSION_SLOPE * EROSION_WAVE / (1u32 << o) as f64 / std::f64::consts::TAU).sum();
+        let (mut on, mut sum, mut abs, mut flat, mut steps) = (0i64, 0i64, 0i64, 0, 0i64);
+        for z in (-4000..4000).step_by(37) {
+            for x in (-4000..4000).step_by(41) {
+                let h = Here::new(&f, x * 16, z * 16);
+                let e = erode(&h, || base_under(&h));
+                assert!(e.abs() as f64 <= q4(most) as f64 + 16.0, "{e} at {x} {z}");
+                if MOUNTAINS_RISE.at(&h) == 0 && HILLS_AREA.at(&h) == 0 && HILLS_INLAND.at(&h) == 0 {
+                    assert_eq!(e, 0, "{x} {z}");
+                    flat += 1;
+                    continue;
+                }
+                let rise = MOUNTAINS_RISE.at(&h);
+                if rise < q12(EROSION_RANGES.0 * EROSION_RANGES.0) {
+                    assert_eq!(e, 0, "flank or hills at {x} {z}");
+                    flat += 1;
+                    continue;
+                }
+                if rise < q12(EROSION_RANGES.1 * EROSION_RANGES.1) {
+                    continue;
+                }
+                on += 1;
+                sum += e as i64;
+                abs += e.abs() as i64;
+                let n = Here::new(&f, (x + 6) * 16, z * 16);
+                steps += (erode(&n, || base_under(&n)) - e).abs() as i64;
+            }
+        }
+        assert!(on > 500 && flat > 100, "{on} {flat}");
+        let (mean, mean_abs) = (sum as f64 / on as f64 / 16.0, abs as f64 / on as f64 / 16.0);
+        // Gullies a few blocks deep on the ranges' high slopes, cut and raised alike.
+        assert!(mean_abs > 1.5 && mean.abs() < mean_abs * 0.35, "mean {mean:.2} mean_abs {mean_abs:.2}");
+        assert!(steps as f64 / on as f64 / 16.0 > 0.5, "{}", steps as f64 / on as f64 / 16.0);
+    }
+
+    /// The woods' gradients (terrain-wins step 3): a dense wood thins at its edge toward a sparser
+    /// neighbour, not deep inside; dips and steep ranges thin it; the riverside scatter keeps only
+    /// the banks, the wettest most.
+    #[test]
+    fn woods_have_gradients() {
+        let f = fields(1);
+        let (mut edges, mut inside, mut banks) = (0, 0, 0);
+        for i in 0..20000 {
+            let (x, z) = ((i % 200) * 23 - 2300, (i / 200) * 29 - 1450);
+            let here = Here::new(&f, x * 16, z * 16);
+            let ground = height(&f, x * 16, z * 16) >> 4;
+            let (own, edge) = biome_edge_of(&here, ground);
+            let steep = ridge_steepness(&here, SLOPE_STEEP.0, SLOPE_STEEP.1);
+            let dip = ramp(f.fbm(fixed::salt::HILLS, here.x, here.z, q4(HILLS.1), 4), q12(MEADOW_DIP.0), q12(MEADOW_DIP.1));
+            let share = tree_share(&f, x, z, ground);
+            assert!(share >= mul(q12(MEADOW_THIN), dip) && share >= mul(q12(SLOPE_THIN), steep));
+            match edge {
+                Some(e) if DENSE_WOODS.contains(&own) && !DENSE_WOODS.contains(&e.to) && e.near == ONE => {
+                    edges += 1;
+                    assert!(share >= q12(EDGE_THIN) - 1, "{x} {z}: {own} to {} {share}", e.to);
+                }
+                None if steep == 0 && dip == 0 => {
+                    inside += 1;
+                    assert_eq!(share, 0, "{x} {z}");
+                }
+                _ => {}
+            }
+            match bank(&f, x * 16, z * 16) {
+                Some(b) if !b.in_water && b.wet > 0 => {
+                    banks += 1;
+                    assert!(riverside_share(&f, x, z, ground) < ONE);
+                }
+                None => assert_eq!(riverside_share(&f, x, z, ground), ONE),
+                _ => {}
+            }
+        }
+        assert!(edges > 20 && inside > 1000 && banks > 20, "{edges} {inside} {banks}");
     }
 
     /// Tester 2 found no desert in 114 spots out to 18,000 blocks on seed 1 while the desert's

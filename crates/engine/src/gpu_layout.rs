@@ -226,8 +226,10 @@ pub mod terrain {
             /// tables' start in the job's word after the CPU-made heights), else -1.
             FEATURE = 6,
             RULE = 15,
-            /// A condition of a rule: the field, from, to.
-            COND = 3,
+            /// A condition of a rule: the field, from, to; chiacraft (terrain-wins): then its
+            /// cooling by height (`Cond::per_block`, Q20 field units a block) and the height it
+            /// counts from.
+            COND = 5,
             CAVE = 5,
             /// Per far-tree feature (a grid feature's plan, `terrain_gpu::describe_lod`): spacing,
             /// reach, hash seed (two words), biomes, its thinning mask's steps (where they start
@@ -293,7 +295,11 @@ pub mod terrain {
             HEADER = 8,
             SOLID_MAX = 32 * 32 * 3 + 64,
             WATER_MAX = 32 * 32,
+            /// A face: x 0-4, z 5-9, dir 10-12 (readers mask it, `& 7u`), chiacraft (terrain-wins):
+            /// biome + 1 at 13-17 for the pack's snow, 0 unknown or 31 and up; then y, then rgba.
             WORDS = 3,
+            /// chiacraft (terrain-wins): a scratch sample's first word is y in its low 16 bits and
+            /// the biome in its high 16; read it through `terrain.wgsl`'s `far_sample`/`far_y`.
             SCRATCH = HEADER + (SOLID_MAX + WATER_MAX) * WORDS,
         }
         /// A sampled crown (`terrain_gpu::describe_lod`), first word: radius, top above the site,
@@ -921,7 +927,10 @@ gpu_struct! {
         pub taa_frame: [f32; 4],
         /// Under the backend's upscaler (DLSS, `post::set_upscaling`): x the texture mip bias, in
         /// levels (NVIDIA's log2(render / output) - 1; 0 without), which a pack's world shader adds
-        /// to its block textures' level; yz unused; w chiacraft's `core:pass_colour` (`pass_tint`).
+        /// to its block textures' level; y chiacraft: the bindless index + 1 of the path tracer's
+        /// diffuse light image as last frame left it (each traced pixel's light / albedo; 0 when
+        /// it did not trace), for models, which it does not trace; z unused; w chiacraft's
+        /// `core:pass_colour` (`pass_tint`).
         pub dlss: [f32; 4],
         // Upstream Weft's, after chiacraft's (whose shader pack reads the fields above).
         /// x solar sky-light multiplier, yz cloud fog start/end in blocks, w local rain mist.

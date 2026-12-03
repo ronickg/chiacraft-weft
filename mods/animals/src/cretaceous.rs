@@ -290,7 +290,8 @@ pub fn init(r: &mut Registry) {
     .rule(BiomeRule::new("scrubland"))
     .rule(BiomeRule::new("fern_forest"));
 
-    r.decoration(ferns).dimension(&CRETACEOUS);
+    // Into air only (finish pool S5b: distant trees read as points).
+    r.decoration(ferns).dimension(&CRETACEOUS).spares_trees();
 }
 
 /// The Cretaceous's trees (`reports/ecology/Cretaceous food webs.md`), which base's worldgen grows

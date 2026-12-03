@@ -729,6 +729,8 @@ pub struct Client {
     /// so the app can hand off the loading screen on that frame.
     pub(crate) preparing_since: Option<Instant>,
     ready_sent: bool,
+    /// chiacraft (ci-entry-1202): the entry progress last told the server, and when.
+    entry_told: (u32, Option<Instant>),
     pub player_id: u64,
     /// The local player as an entity: what the server says of it (health, actions, look) and
     /// what its own animation works out, brought up to date each frame (`sync_me`).
@@ -921,6 +923,11 @@ pub struct Client {
     /// What is drawn over the path tracer's composite (`over_pt`): the blended particles, the
     /// weather, the hand and the overlays, none of which write the depth its test reads.
     over_pt: CommandList,
+    /// chiacraft (look-bugs, 12-02): the bindless index + 1 of the path tracer's diffuse light image
+    /// (`WorldRenderer::pt_images`, each traced pixel's light / albedo) when the last frame traced,
+    /// else 0: `Scene::dlss` y, for the models, which the tracer leaves out, to take the light it
+    /// found round them.
+    pt_diffuse: f32,
     /// The world's copy for what is seen through (`gpu_layout::Scene::behind`), set by the app each
     /// frame. What is drawn after the opaque world goes into `render`'s `after` list, which the app
     /// puts after the occlusion's depth (and after the copy, with it on).
@@ -1262,6 +1269,7 @@ impl Client {
             blocks_preloaded: false,
             preparing_since: None,
             ready_sent: false,
+            entry_told: (0, None),
             player_id: 0,
             sprint_stopped: false,
             me: ClientEntity::new(content().game.player_kind, DVec3::ZERO, 0.0, 0.0),
@@ -1341,6 +1349,7 @@ impl Client {
             late: CommandList::default(),
             hand_late: CommandList::default(),
             over_pt: CommandList::default(),
+            pt_diffuse: 0.0,
             behind: [0.0; 4],
             taa_last: None,
             taa_out: 0,
@@ -1446,6 +1455,36 @@ impl Client {
 
     fn has_world(&self) -> bool {
         self.joined || self.preparing_since.is_some()
+    }
+
+    /// chiacraft (ci-entry-1202): how far the world entry has come: cubes received, columns near
+    /// the player shown, and the distant terrain ready. Grows while a slow machine loads.
+    fn entry_progress(&self) -> u32 {
+        let at = crate::world::cube_of(self.player.pos.floor().as_ivec3());
+        let shown = (-2..=2)
+            .flat_map(|x| (-2..=2).map(move |z| glam::IVec2::new(at.x + x, at.z + z)))
+            .filter(|&c| self.world.column_shown(c, self.seed, false))
+            .count();
+        self.world.len() as u32 + shown as u32 + self.lod_ready_for_entry() as u32
+    }
+
+    /// While preparing to enter, tells the server the entry still grows, at most every 2 s.
+    fn tell_entry_progress(&mut self) {
+        if self.joined || self.ready_sent || self.preparing_since.is_none() {
+            return;
+        }
+        if self
+            .entry_told
+            .1
+            .is_some_and(|t| t.elapsed() < std::time::Duration::from_secs(2))
+        {
+            return;
+        }
+        let progress = self.entry_progress();
+        if progress > self.entry_told.0 {
+            self.conn.send(ToServer::Loading(progress));
+            self.entry_told = (progress, Some(Instant::now()));
+        }
     }
 
     pub(crate) fn ready_to_join(&mut self) {
@@ -1595,6 +1634,7 @@ impl Client {
         let p = crate::diag::part("messages and terrain");
         let was_joined = self.joined;
         self.take_messages(dt);
+        self.tell_entry_progress();
         drop(p);
         // The frame that receives the welcome may include time spent loading.
         let dt = if !was_joined && self.joined { 0.0 } else { dt };
@@ -4108,9 +4148,10 @@ impl Client {
                 },
             ],
             // w, chiacraft (lod-ab, 12-01): `core:pass_colour`, each pass in its own colour (`pass_tint`).
+            // y, chiacraft (look-bugs, 12-02): the path tracer's diffuse light last frame (`pt_diffuse`).
             dlss: [
                 crate::post::mip_bias(),
-                0.0,
+                self.pt_diffuse,
                 0.0,
                 crate::config::by_name("core:pass_colour").map_or(0.0, |id| (crate::config::get(id) != 0.0) as u32 as f32),
             ],
@@ -4369,6 +4410,7 @@ impl Client {
         size: (u32, u32),
         denoised: bool,
     ) -> (bool, bool) {
+        self.pt_diffuse = 0.0;
         if shadow_setting("core:path_traced", 0.0) <= 0.5 {
             return (false, false);
         }
@@ -4381,6 +4423,9 @@ impl Client {
         let traced = self
             .render
             .path_trace(gpu, list, slot, depth, target, size, debug, denoised);
+        if traced && let Some((diffuse, _, _)) = self.render.pt_images {
+            self.pt_diffuse = gpu.texture_index(diffuse) as f32 + 1.0;
+        }
         (traced, traced && denoised)
     }
 

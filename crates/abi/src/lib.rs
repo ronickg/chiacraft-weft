@@ -1130,6 +1130,28 @@ pub mod comp {
         pub const THIN: &str = "feature.thin";
         pub const THIN_KEEP: &str = "feature.thin_keep";
         pub const THIN_BIOMES: &str = "feature.thin_biomes";
+        /// chiacraft (terrain-wins, 12-02): starts thinned by their height too: the share taken
+        /// away is this mask (`[ExprStep]`, Q12, only the standard fields) plus `THIN_GRADE_PER_BLOCK`
+        /// (`f32`, share a block) times the ground's height above `THIN_GRADE_FROM` (`i32`),
+        /// drawn from each start's random bits: a treeline's forest thins up the slope. Distant
+        /// terrain applies it alike.
+        pub const THIN_GRADE: &str = "feature.thin_grade";
+        pub const THIN_GRADE_PER_BLOCK: &str = "feature.thin_grade_per_block";
+        pub const THIN_GRADE_FROM: &str = "feature.thin_grade_from";
+        /// chiacraft (terrain-wins, 12-02): a callback (`ThinShareArgs`, pure) adding its share to
+        /// `THIN_GRADE`'s: what a mask can't say (near a river of the mod's own). Distant terrain
+        /// asks it for its far trees alike.
+        pub const THIN_SHARE: &str = "feature.thin_share";
+        /// chiacraft (finish pool S5b): a feature after the trees (`stage::DECORATION` and
+        /// later) that may write into a cube: a callback (`TouchesArgs`) answering whether it may
+        /// in the cube given. Distant terrain then reads a tree's blocks one by one where no such
+        /// feature may, not the whole cube. A feature saying neither counts as touching every cube.
+        pub const TOUCHES: &str = "feature.touches";
+        /// chiacraft (finish pool S5b): a tag: over its column's ground (`TerrainColumn::height`)
+        /// this feature writes only into air or a liquid (plants on the ground, moss beside a
+        /// trunk); at or under the ground it may write anything. So it never changes a tree's
+        /// block standing over the ground.
+        pub const SPARES_TREES: &str = "feature.spares_trees";
     }
 
     /// A liquid's flow (`entry_kind::LIQUID`; its block has 16 states: 0 the source, 1..7 flowing
@@ -1478,6 +1500,10 @@ pub mod comp {
         /// Like the chat screen: the HUD leaves the messages to it, and Enter sends the text of its
         /// INPUT of class `chat`.
         pub const SHOWS_CHAT: &str = "menu.shows_chat";
+        /// One of the game's own windows (the inventory, skill tree, stats, advancements): opened
+        /// while another is up, it replaces that one and whatever stands on it, so one Escape
+        /// leaves (chiacraft). Other screens stack as before.
+        pub const GAME_WINDOW: &str = "menu.game_window";
     }
 
     /// An entity kind's (`entry_kind::ENTITY`, the engine's `core:player`, `core:item`,
@@ -6272,6 +6298,12 @@ pub struct ClientState {
     /// shaders for a pack turned off, the calm variants, a switched setting's world shader, the
     /// traced shader's prewarm, a reload asked for, the startup computes. 0: nothing compiling (`until warmed` in testkit scripts).
     pub shaders_compiling: u32,
+    /// chiacraft (terrain-check-ci, `core:tree_point`): distant one-block far tiles' tree blocks
+    /// read as a point (as they stand before decoration), and of them those `core:terrain_check`
+    /// found differing from the cube: a feature after the trees writing where its `touches`
+    /// answers no.
+    pub tree_points: u64,
+    pub tree_point_diffs: u64,
 }
 defaults!(ClientState {
     lod_columns: 0,
@@ -6328,6 +6360,8 @@ defaults!(ClientState {
     voices: 0,
     handles: 0,
     shaders_compiling: 0,
+    tree_points: 0,
+    tree_point_diffs: 0,
 });
 
 /// `Host::client_input` operations. Keys and buttons are held for `x` seconds (0 = one tap).
@@ -6478,6 +6512,19 @@ pub struct TerrainColumn {
     pub biome: u32,
 }
 
+/// chiacraft (finish pool S5b): asks a feature whether it may write into the cube at `origin`
+/// (its lowest corner, in blocks) of dimension `dim` (`comp::feature::TOUCHES`). `columns`: the
+/// cube column's 256 terrain columns (x fastest), as `GenArgs::columns`; null when the dimension
+/// has none. The feature sets `touches` to 1 if it may.
+#[repr(C)]
+pub struct TouchesArgs {
+    pub seed: u64,
+    pub dim: u32,
+    pub origin: BlockPos,
+    pub columns: *const TerrainColumn,
+    pub touches: u32,
+}
+
 /// A visual sample of the low vegetation on one terrain column before structures.
 #[repr(C)]
 pub struct SurfaceCoverArgs {
@@ -6557,6 +6604,20 @@ crate::data! {
     }
 }
 
+/// chiacraft (terrain-wins, `comp::feature::THIN_SHARE`): a grid start at (`x`, `z`) (blocks) on
+/// ground `ground` high (blocks); the mod sets `share` (Q12, may be negative: fewer taken away) to
+/// add to the start's height thinning (`THIN_GRADE`).
+#[repr(C)]
+pub struct ThinShareArgs {
+    pub seed: u64,
+    /// The dimension's continent scale (Q4), for the fields.
+    pub continent_scale: i32,
+    pub x: i32,
+    pub z: i32,
+    pub ground: i32,
+    pub share: i32,
+}
+
 /// Positions and the height in 1/16 block: terrain is integers only (`weft_noise::fixed`).
 #[repr(C)]
 pub struct FeatureArgs {
@@ -6623,8 +6684,10 @@ crate::data! {
 }
 
 crate::data! {
-    /// A rule's condition: field `name` is in `min <= value < max`.
-    pub struct RuleRange { pub name: alloc::string::String, pub min: f64, pub max: f64 }
+    /// A rule's condition: field `name` is in `min <= value < max`. chiacraft (terrain-wins):
+    /// with `per_block` (field units per block, 0: none) the value tested is the field less
+    /// `per_block` times the column's height above `from` (blocks): a climate cooled by height.
+    pub struct RuleRange { pub name: alloc::string::String, pub min: f64, pub max: f64, pub per_block: f64, pub from: i32 }
 }
 
 crate::data! {

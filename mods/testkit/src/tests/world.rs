@@ -1458,6 +1458,65 @@ pub async fn gpu_terrain(t: T) -> R {
     out
 }
 
+/// chiacraft (terrain-check-ci, `core:tree_point`): distant trees read as points are the world's.
+/// A one-block far tile reads a tree's block as it stands before decoration where no feature
+/// after the trees may write into its cube (each says `spares_trees`, or its `touches` answers
+/// no); `core:terrain_check` makes each such cube whole too and counts the blocks that differ: a
+/// mod's `touches` declared too narrowly, or a `spares_trees` said wrongly. Seed 1 at spawn (a
+/// ruin, a tarn and forest in the far tiles), over its flooded tropical forest (standing water
+/// among the trees) and over a second one. With `core:touches_narrow` on (every `touches` taken as
+/// no, on purpose) it fails: the check's own proof. Each stop waits for the far tiles at most
+/// 40 s of wall time (CI's software Vulkan is slow), so the test stays under 3 minutes.
+pub async fn tree_points(t: T) -> R {
+    use weft_sdk::client::client_flags as cf;
+    static CHECK: Config<i32> = Config::named("core:terrain_check");
+    static VIEW: Config<i32> = Config::named("core:view_distance");
+    static LOD: Config<i32> = Config::named("core:lod_distance");
+    let before = (CHECK.get(), VIEW.get(), LOD.get());
+    CHECK.set(1);
+    VIEW.set(6);
+    LOD.set(64);
+    let out = async {
+        let s = t.state();
+        let (read0, diff0) = (s.tree_points, s.tree_point_diffs);
+        t.world(1).await?;
+        t.idle().await?;
+        t.op("mode spectator").await?;
+        for (name, at) in [("spawn", None), ("the flooded forest", Some((400, 512))), ("a second flooded forest", Some((-416, -800)))] {
+            if let Some((x, z)) = at {
+                t.cmd(&format!("/tp {x} 200 {z}")).await?;
+                // The far tiles' pick sees the new place before `settled` is asked.
+                t.secs(1.0).await?;
+            }
+            let stop = std::time::Instant::now() + Duration::from_secs(40);
+            t.until(&format!("far tiles at {name}"), Duration::from_secs(600), |t| {
+                t.flag(cf::LOD_SETTLED) || std::time::Instant::now() >= stop
+            })
+            .await?;
+            let s = t.state();
+            t.note(format!(
+                "{name}: far tiles {}, {} tree blocks read as a point so far, {} differing",
+                if t.flag(cf::LOD_SETTLED) { "settled" } else { "not settled in 40 s" },
+                s.tree_points - read0,
+                s.tree_point_diffs - diff0
+            ));
+        }
+        let s = t.state();
+        t.check(s.tree_points > read0, "distant tree blocks were read as points (else nothing was checked)");
+        t.check_eq(
+            s.tree_point_diffs - diff0,
+            0,
+            "distant tree blocks read as a point that differ from the cube (a feature after the trees writes where its touches() answers no; the log's \"terrain check: tree point\" lines name it)",
+        );
+        Ok(())
+    }
+    .await;
+    CHECK.set(before.0);
+    VIEW.set(before.1);
+    LOD.set(before.2);
+    out
+}
+
 // Restored from dev b5815f09 (Weft v26.11.2 removed them): see notes/crew/upstream/lost-tests.md
 
 async fn sky_column(t: &T) -> R {

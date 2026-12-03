@@ -156,8 +156,10 @@ pub const SNOWS_BELOW: f32 = 1.0;
 /// How much colder the air is per block up from the sea, °C: game-scaled, 6.5 °C per 150 blocks
 /// (the real lapse is 6.5 °C per km; with a block a metre, a peak 250 blocks up was only 1.6 °C
 /// colder and a snow line would hardly ever show). Ronald's pick (A) via Planner, 11-06 (the
-/// Recrafted study, item 6). The snow line reads it; body warmth on peaks and the snow lying on
-/// the ground should read it too (later: `notes/SYSTEMS.md`).
+/// Recrafted study, item 6). The one lapse (terrain-wins, 12-02): the weather's snow line, body
+/// warmth (`temperature::air`, `Place::altitude` in blocks), the ground's air for plants
+/// (`base_api::ground`), the snow lying by height (`SnowProfile`) and the biomes' cooling with
+/// height (`base_api::land::COOLING`) all read it.
 pub const LAPSE: f32 = 6.5 / 150.0;
 
 /// Where what falls turns from rain to snow, blocks above the sea, in air of `sea_air` °C at sea
@@ -293,6 +295,38 @@ impl Place {
         climate::rains(self.rain, self.season(day), key, day, hour) && self.air(day, hour, true) < SNOWS_BELOW
     }
 
+    /// This place `up` blocks above the sea: its air `LAPSE` a block colder.
+    pub fn up(&self, up: f32) -> Place {
+        Place { celsius: self.celsius - LAPSE * up, ..*self }
+    }
+
+    /// The snow lying by height at `hour` of `day` (`SnowProfile`): the cover at the sea, and the
+    /// heights where more begins to lie and where it is full, each found by halving (the cover
+    /// never thins going up: the air only gets colder).
+    pub fn snow_profile(&self, key: u64, day: u64, hour: f32) -> SnowProfile {
+        let at = |up: f32| self.up(up).snow_lying(key, day, hour);
+        let sea = at(0.0);
+        // The lowest height (to 4 blocks) where `more` holds, or the top.
+        let lowest = |more: &dyn Fn(f32) -> bool| {
+            if !more(SNOW_PROFILE_TOP) {
+                return SNOW_PROFILE_TOP;
+            }
+            let (mut lo, mut hi) = (0.0f32, SNOW_PROFILE_TOP);
+            while hi - lo > 4.0 {
+                let mid = ((lo + hi) / 8.0).round() * 4.0;
+                if more(mid) { hi = mid } else { lo = mid }
+            }
+            hi
+        };
+        if sea >= SNOW_FULL {
+            return SnowProfile { sea, from: 0.0, full: 0.0 };
+        }
+        let from = lowest(&|up| at(up) > sea + 0.02);
+        let full = lowest(&|up| at(up) >= SNOW_FULL).max(from);
+        // `from` is where the cover leaves the sea's: a step's worth below it it was still the sea's.
+        SnowProfile { sea, from: (from - 4.0).max(0.0).min(full), full }
+    }
+
     /// The snow lying at `hour` of `day`: the last days' snowfalls, melted by the warm days since.
     pub fn snow_lying(&self, key: u64, day: u64, hour: f32) -> f32 {
         let mut snow: f32 = 0.0;
@@ -313,6 +347,55 @@ impl Place {
             snow = (snow + fell * SNOWFALL - warmth * MELT).clamp(0.0, 1.0);
         }
         snow
+    }
+}
+
+/// The snow lying in a place by height (terrain-wins, 12-02: it lay by the biome alone, the same
+/// on a valley floor and a summit, and the pack dusted all the land in view with the player's
+/// own): `sea` the cover at sea level, more lying from `from` blocks above the sea, all of it
+/// (`SNOW_FULL`) by `full` (`Place::snow_profile`). The air cools `LAPSE` a block, so up a
+/// mountain winter's snow lies sooner and stays longer. One rule for the snow layers near players
+/// (`mods/base/src/snow.rs`) and the pack's dusting near and far (`pack`, `snow_on`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SnowProfile {
+    pub sea: f32,
+    pub from: f32,
+    pub full: f32,
+}
+
+/// The cover a profile counts as full (`SnowProfile::full`).
+pub const SNOW_FULL: f32 = 0.95;
+/// How high a profile looks (blocks above the sea): no more snow comes past it.
+pub const SNOW_PROFILE_TOP: f32 = 1016.0;
+
+impl SnowProfile {
+    /// The same cover at every height (`/air`'s snow, a world without seasons' fixed cover).
+    pub fn flat(cover: f32) -> SnowProfile {
+        SnowProfile { sea: cover, from: SNOW_PROFILE_TOP, full: SNOW_PROFILE_TOP }
+    }
+
+    /// The cover (0 bare to 1) `up` blocks above the sea: the sea's up to `from`, then straight up
+    /// to full by `full`.
+    pub fn cover(&self, up: f32) -> f32 {
+        if up <= self.from || self.full <= self.from {
+            return if up >= self.full { 1.0 } else { self.sea };
+        }
+        let t = ((up - self.from) / (self.full - self.from)).clamp(0.0, 1.0);
+        self.sea + (1.0 - self.sea) * t
+    }
+
+    /// As 0xRRGGBB for the shader pack (a tint kind's colour per biome, `base:snow_line`): r the
+    /// sea's cover in 255ths, g `from` and b `full` in 4-block steps (255: none below the top).
+    /// The pack's `snow_profile` reads it back.
+    pub fn pack(&self) -> u32 {
+        let r = (self.sea.clamp(0.0, 1.0) * 255.0).round() as u32;
+        let step = |h: f32| (h.max(0.0) / 4.0).round().min(255.0) as u32;
+        r << 16 | step(self.from) << 8 | step(self.full)
+    }
+
+    /// `pack` read back (to 4 blocks and a 255th).
+    pub fn unpack(c: u32) -> SnowProfile {
+        SnowProfile { sea: (c >> 16 & 255) as f32 / 255.0, from: (c >> 8 & 255) as f32 * 4.0, full: (c & 255) as f32 * 4.0 }
     }
 }
 
@@ -450,6 +533,41 @@ mod tests {
         assert_eq!(snow_line_bits(SNOWS_BELOW + 6.5), 1 + 38);
         assert_eq!(snow_line_bits(30.0), 0);
         assert!((0..400).all(|i| snow_line_bits(i as f32 * 0.1 - 5.0) < 64));
+    }
+
+    /// Snow by height (terrain-wins): in a mountain winter the cover is deeper up the slopes than
+    /// in the valley, never thinner going up, and none lies on a desert at any height it has;
+    /// the pack's colour reads back what was packed.
+    #[test]
+    fn snow_lies_by_height() {
+        let place = |name: &str| {
+            let c = BIOMES.iter().find(|c| c.biome == name).unwrap();
+            Place { celsius: c.celsius, humidity: c.humidity, seasons: c.seasons, rain: c.rain, calendar: true }
+        };
+        // Deep winter (the year's day 3 from midwinter, about), every key: some day has snow.
+        let winter = calendar::YEAR_DAYS as u64 * 3 + calendar::SEASON_DAYS as u64 * 3 + 6;
+        let mountains = place("base:mountains");
+        let mut deeper = 0;
+        for key in 0..40 {
+            let p = mountains.snow_profile(key, winter, 12.0);
+            assert!(p.sea <= p.cover(100.0) + 1e-6 && p.cover(100.0) <= p.cover(200.0) + 1e-6, "{p:?}");
+            assert!(p.from <= p.full, "{p:?}");
+            let lying = |up: f32| mountains.up(up).snow_lying(key, winter, 12.0);
+            // The profile follows the cover itself within a little.
+            for up in [0.0, 60.0, 120.0, 240.0] {
+                assert!((p.cover(up) - lying(up)).abs() < 0.35, "key {key} up {up}: {p:?} vs {}", lying(up));
+            }
+            deeper += (lying(150.0) > lying(0.0) + 0.1) as u32;
+        }
+        assert!(deeper > 10, "only {deeper} of 40 winters lay deeper 150 up");
+        let desert = place("base:desert");
+        for key in 0..20 {
+            assert!(desert.snow_profile(key, winter, 12.0).cover(120.0) < 0.05);
+        }
+        for p in [SnowProfile { sea: 0.3, from: 40.0, full: 200.0 }, SnowProfile::flat(0.6), SnowProfile { sea: 0.0, from: 0.0, full: 0.0 }] {
+            let q = SnowProfile::unpack(p.pack());
+            assert!((q.sea - p.sea).abs() < 0.01 && (q.from - p.from.min(1020.0)).abs() <= 2.0 && (q.full - p.full.min(1020.0)).abs() <= 2.0, "{p:?} {q:?}");
+        }
     }
 
     /// Dawn mist: every calm clear morning, a veil in dry air and the most in damp air; none in
