@@ -733,9 +733,10 @@ fn apply(p: usize) {
     QUALITY.set(p as i32);
     PRESET_LAST.set(p as i32);
     weft_sdk::info!("video: the {} preset, every feature at {}", preset_name(p as i32).unwrap_or("?"), STEP_NAMES[at]);
-    // Path-traced lighting only at Ultra, and there only on an RTX card, with Ray Reconstruction
-    // (`ultra_extras`): our own denoiser alone was too slow and too noisy for a default.
-    PATH_TRACED.set(p == ULTRA && rtx());
+    // Path-traced lighting is opt-in (Ronald, 12-02: "experimental, should not go on by
+    // default"): no preset turns it on, and choosing one turns it off; the player switches it on
+    // on the Video screen (best at Ultra on an RTX card, with Ray Reconstruction: `ultra_extras`).
+    PATH_TRACED.set(false);
     // The traced lamps' own light at its strength in every preset (Max and Ultra included: it
     // shows only under path tracing).
     PT_EMISSIVE.set(1.0);
@@ -1099,7 +1100,7 @@ const PARTS: [Row; 40] = [
         shown: off_on,
     },
     // Path-traced lighting: the sun, the sky, a bounce and the lamps traced in place of the
-    // lightmap's (Ultra on an RTX card).
+    // lightmap's (opt-in, experimental: no preset turns it on).
     Row {
         key: "rt_path_traced",
         values: &[0.0, 1.0],
