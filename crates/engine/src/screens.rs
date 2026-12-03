@@ -864,10 +864,15 @@ impl Screen for Title {
     /// the rest of the window for whatever packs and mods show there (`menu.news`, the `side` place).
     fn build(&mut self, ui: &mut Ui, cx: &BuildCx) {
         ui.root_style(Style::default().stretch());
+        // chiacraft (android-hud-fit): tighter on a phone, where the bottom row ran off the screen.
+        let tight = short(cx);
+        // The logo narrower too: with "Write Down Your Words" six buttons and the footer stand
+        // in the 270 GUI pixels a phone has.
+        let (outer, rail, gap, logo_w) = if tight { (4.0, 10.0, 4.0, 112.0) } else { (16.0, 20.0, 7.0, 156.0) };
         ui.panel("background", Style::row().grow().stretch(), |ui| {
             ui.container(
                 Style::default()
-                    .pad(16.0)
+                    .pad(outer)
                     .justify(Justify::Center)
                     .stretch(),
                 |ui| {
@@ -877,8 +882,8 @@ impl Screen for Title {
                     // tall, the logo near the top frame, the buttons 77% of the width.
                     // The rail is 10 thick: 10 more above the logo and below the last row (it
                     // touched the top frame, Planner 11-24); 12 at the sides with the column's 6.
-                    let mut style = Style::default().w(188.0).gap(7.0);
-                    style.pad = [16.0, 20.0, 16.0, 20.0];
+                    let mut style = Style::default().w(188.0).gap(gap);
+                    style.pad = [16.0, rail, 16.0, rail];
                     ui.panel(frame, style, |ui| {
                         // The `logo` texture across the bar: whole multiples of its pixels while it fits.
                         if let Some(logo) = cx.look.texture("logo", "") {
@@ -887,13 +892,16 @@ impl Screen for Title {
                                 .read(&logo, "textures", "png")
                                 .and_then(|b| crate::assets::decode_png(&b))
                                 .map_or([1.0, 1.0], |i| [i.width as f32, i.height as f32]);
-                            let k = if size[0] <= 156.0 { (156.0 / size[0]).floor() } else { 156.0 / size[0] };
-                            ui.add(Kind::Image { texture: logo, color: 0xFFFFFFFF }, Style::default().w(size[0] * k).h(size[1] * k));
+                            let k = if size[0] <= logo_w { (logo_w / size[0]).floor() } else { logo_w / size[0] };
+                            ui.add(
+                                Kind::Image { texture: logo, color: 0xFFFFFFFF },
+                                Style::default().w(size[0] * k).h(size[1] * k).self_align(crate::ui::Align::Center),
+                            );
                         }
                         // The buttons in a narrower column than the logo, its width fixed: the
                         // version line under them wraps instead of widening every button past the
                         // rail (Planner 11-24, after the version text grew).
-                        let mut column = Style::default().gap(7.0).stretch().w(156.0);
+                        let mut column = Style::default().gap(gap).stretch().w(156.0);
                         column.pad = [6.0, 0.0, 6.0, 0.0];
                         ui.container(column, |ui| {
                             // Style 1's own button classes, cut at the buttons' height so their bands never
@@ -1010,20 +1018,58 @@ impl Screen for Pause {
     }
 }
 
+/// GUI pixels of height under which menus pack tighter (chiacraft, android-hud-fit 12-03): a
+/// phone held sideways has 270 (GUI scale 4 at 1080, `settings::GUI_MIN_TOUCH`), where the pause
+/// menu's six buttons in a column ran past the window's bottom ("Save and Quit to Title" on the
+/// frame's corners; a window is as tall as the screen at most and does not scroll, and a finger
+/// does not drag a list). A computer's window has 320 or more (`settings::GUI_MIN`).
+const SHORT_UNDER: f32 = 300.0;
+
+/// Whether the screen is a short one (`SHORT_UNDER`), whose menus pack tighter.
+pub fn short(cx: &BuildCx) -> bool {
+    cx.size.y < SHORT_UNDER
+}
+
 fn pause_buttons(ui: &mut Ui, cx: &BuildCx) {
-    back_button(ui, cx, "menu.resume", &[], 200.0, |c| c.requests.push(Request::Close));
+    let pairs = short(cx);
+    // Two to a row on a short screen, each half of it; one per row otherwise, as before.
+    let row = |ui: &mut Ui, f: &dyn Fn(&mut Ui)| {
+        if !pairs {
+            f(ui);
+            return;
+        }
+        let r = ui.container(Style::row().gap(8.0).self_align(crate::ui::Align::Stretch), |ui| f(ui));
+        // Each as wide as its words at least (no label squeezed), the row's room shared out.
+        for b in ui.nodes[r].children.clone() {
+            ui.nodes[b].style.grow = 1.0;
+        }
+    };
+    let wide = |ui: &mut Ui, id: NodeId| {
+        if pairs {
+            ui.nodes[id].style = ui.nodes[id].style.self_align(crate::ui::Align::Stretch);
+        }
+    };
+    let width = if pairs { 150.0 } else { 200.0 };
+    let id = back_button(ui, cx, "menu.resume", &[], 200.0, |c| c.requests.push(Request::Close));
+    wide(ui, id);
     // Back to your own world from a visit elsewhere (chiacraft).
     if let Some(home) = cx.home {
-        button(ui, cx, "menu.return_home", &[Arg::Text(home.to_string())], 200.0, |c| c.requests.push(Request::ReturnHome));
+        let id = button(ui, cx, "menu.return_home", &[Arg::Text(home.to_string())], 200.0, |c| c.requests.push(Request::ReturnHome));
+        wide(ui, id);
     }
-    button(ui, cx, "menu.multiplayer", &[], 200.0, |c| open(c, "core:multiplayer"));
-    // Who may come into your world (chiacraft): only in a world this game runs.
-    if cx.in_game && !cx.remote {
-        button(ui, cx, "menu.admission", &[], 200.0, |c| open(c, "core:admission"));
-    }
-    button(ui, cx, "menu.settings", &[], 200.0, |c| open(c, "core:settings"));
-    menu_parts(ui, cx, "core:pause", "buttons");
-    button(ui, cx, "menu.save_quit", &[], 200.0, |c| c.requests.push(Request::LeaveWorld));
+    row(ui, &|ui| {
+        button(ui, cx, "menu.multiplayer", &[], width, |c| open(c, "core:multiplayer"));
+        // Who may come into your world (chiacraft): only in a world this game runs.
+        if cx.in_game && !cx.remote {
+            button(ui, cx, "menu.admission", &[], width, |c| open(c, "core:admission"));
+        }
+    });
+    row(ui, &|ui| {
+        button(ui, cx, "menu.settings", &[], width, |c| open(c, "core:settings"));
+        menu_parts(ui, cx, "core:pause", "buttons");
+    });
+    let id = button(ui, cx, "menu.save_quit", &[], 200.0, |c| c.requests.push(Request::LeaveWorld));
+    wide(ui, id);
 }
 
 // ---------------------------------------------------------------- settings

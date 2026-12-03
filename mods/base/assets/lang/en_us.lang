@@ -56,6 +56,10 @@ color.chip = {#e8d6b0}
 color.chip_shadow = none
 color.chip_points = {#fff0cf}
 color.chip_points_shadow = none
+# The stats lines under the bars (nutrients, air, effects): outlined so they read over bright sky and grass on a phone (12-03).
+color.hud_stat = {#f0e2c0}
+color.hud_stat_shadow = none
+color.hud_stat_outline = {#0e0a07}
 color.input = {#e8d6b0}
 color.news = {#e8d6b0}
 color.tooltip = {#e8d6b0}

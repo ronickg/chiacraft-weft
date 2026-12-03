@@ -552,6 +552,10 @@ pub fn run(renderers: Renderers, opts: Options) -> Result<(), String> {
 pub fn run_android(app: winit::platform::android::activity::AndroidApp, renderers: Renderers, opts: Options) -> Result<(), String> {
     use winit::platform::android::EventLoopBuilderExtAndroid;
     crate::clipboard::init(app.clone());
+    // chiacraft (android-hud-fit): the screen's density, for the HUD's safe area (`touch`).
+    // Android's "any" and "none" densities are 0xfffe and 0xffff: taken as the medium one.
+    let density = app.config().density().filter(|d| (1..0xfffe).contains(d)).unwrap_or(160);
+    crate::touch::set_px_per_dp(density as f32 / 160.0);
     run_on(
         EventLoop::builder()
             .with_android_app(app)
@@ -4515,6 +4519,7 @@ fn refresh_hud(r: &mut Running) {
         // Any other screen over play (chiacraft): the HUD shows what it shows under a menu.
         let menu_open = top.is_some() && !chat_open;
         r.hud.knob = r.touches.knob();
+        r.hud.safe = crate::touch::safe_area(r.gui_scale());
         if r.hud.update(
             r.game.as_ref().map(|g| &g.client),
             r.debug,

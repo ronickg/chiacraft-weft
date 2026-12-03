@@ -171,6 +171,11 @@ fn food_tile(ui: &mut Ui, k: usize) {
     });
 }
 
+/// Fingers play: the HUD leaves out key hints and the longest lines (`TOUCH_CONTROLS`).
+fn touch() -> bool {
+    weft_sdk::settings::TOUCH_CONTROLS.get()
+}
+
 const SHORTCUTS: [&str; 4] = ["inventory", "recipes", "stats", "advancements"];
 
 /// The max health the HUD shows, in the vitals' units: the engine's whole max (base's fed max with
@@ -282,7 +287,7 @@ pub fn register(r: &mut Registry) {
                     food_tile(ui, k);
                 }
             });
-            ui.text_bind_styled(S::default().no_wrap(), |c, t| {
+            ui.text_bind_styled(S::default().no_wrap().class("hud_stat"), |c, t| {
                 let Some(v) = vitals_of(c) else { return t.text("") };
                 let s = v.stomach();
                 if s.used() <= 0.0 {
@@ -300,7 +305,7 @@ pub fn register(r: &mut Registry) {
     // and the air's temperature.
     r.hud_element(&HUD_TEMPERATURE, hud_anchor::TOP_LEFT, 4, |ui| {
         ui.row(S::row().gap(3.0).center(), |ui| {
-            ui.text_bind_styled(S::default().no_wrap(), |c, t| {
+            ui.text_bind_styled(S::default().no_wrap().class("hud_stat"), |c, t| {
                 let Some(v) = vitals_of(c) else { return t.text("") };
                 use vitals::temperature::Feeling as F;
                 let icon = match vitals::temperature::feeling(v.core) {
@@ -317,7 +322,7 @@ pub fn register(r: &mut Registry) {
                 // The kit's gauge: the gradient starts 2 of its 128 pixels in and spans 124.
                 (2.0 + ((v.core - COLDEST) / (HOTTEST - COLDEST)).clamp(0.0, 1.0) * 124.0) / 128.0
             });
-            ui.text_bind_styled(S::default().no_wrap(), |c, t| {
+            ui.text_bind_styled(S::default().no_wrap().class("hud_stat"), |c, t| {
                 let Some(v) = vitals_of(c) else { return t.text("") };
                 t.set("hud.base.outside", &[Arg::Int(v.outside.round() as i64)]);
             });
@@ -327,7 +332,7 @@ pub fn register(r: &mut Registry) {
     // minutes after them.
     r.hud_element(&HUD_EFFECTS, hud_anchor::TOP_LEFT, 5, |ui| {
         ui.row(S::row().gap(4.0), |ui| {
-            ui.text_bind_styled(S::default().no_wrap(), |c, t| {
+            ui.text_bind_styled(S::default().no_wrap().class("hud_stat"), |c, t| {
                 let Some(v) = vitals_of(c) else { return t.text("") };
                 let on: Vec<String> = effects::ALL
                     .iter()
@@ -341,12 +346,12 @@ pub fn register(r: &mut Registry) {
                 let args: Vec<Arg> = on.iter().map(|k| Arg::Key(k)).collect();
                 t.set(&format!("hud.base.effects_{}", args.len()), &args);
             });
-            ui.text_bind_styled(S::default().no_wrap(), |c, t| match vitals_of(c).filter(|v| v.has(effects::Effect::Rested)) {
+            ui.text_bind_styled(S::default().no_wrap().class("hud_stat"), |c, t| match vitals_of(c).filter(|v| v.has(effects::Effect::Rested)) {
                 Some(v) => t.set("hud.base.effect.rested", &[Arg::Int((v.rested / 60.0).ceil() as i64)]),
                 None => t.text(""),
             });
             // Resting by a fire: the seconds until rested; rested: the comfort that sets how long.
-            ui.text_bind_styled(S::default().no_wrap(), |c, t| {
+            ui.text_bind_styled(S::default().no_wrap().class("hud_stat"), |c, t| {
                 let Some(v) = vitals_of(c) else { return t.text("") };
                 if v.resting > 0.0 && v.resting < crate::survival::REST_SECS {
                     t.set("hud.base.resting", &[Arg::Int((crate::survival::REST_SECS - v.resting) as i64)]);
@@ -398,8 +403,13 @@ pub fn register(r: &mut Registry) {
             t.set("hud.base.position", &[Arg::Int(me.pos.x.floor() as i64), Arg::Int(me.pos.z.floor() as i64)]);
         });
     });
-    // A framed picture per screen, its key beside it.
+    // A framed picture per screen, its key beside it. Not on a phone, which has no keys: its
+    // inventory button opens the inventory, whose tabs lead to Stats and Advancements, and the
+    // pause menu has Advancements too (Pixel 10, 12-03: "E Inventory", "R Recipes" hints).
     r.hud_element(&HUD_SHORTCUTS, hud_anchor::TOP_LEFT, 10, |ui| {
+        if touch() {
+            return;
+        }
         ui.column(S::column().gap(2.0), |ui| {
             for name in SHORTCUTS {
                 ui.row(S::row().gap(3.0).center(), |ui| {
