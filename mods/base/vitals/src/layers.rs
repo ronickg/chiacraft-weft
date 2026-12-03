@@ -122,7 +122,15 @@ pub const LAYERS: [Layers; 15] = [
         grasses: "base:tall_grass:2 base:short_grass:2",
         herbs: "base:inula:1 base:verbascum:1",
         herb_share: 0.03,
-        ..l("base:forest", "base:leaf_litter:3 base:moss_block:1", 0.25, 0.05, 0.2, "base:hazel_leaves:2 base:hornbeam_leaves:1 base:oak_leaves:1", 0.15)
+        ..l(
+            "base:forest",
+            "base:leaf_litter:3 base:moss_block:1",
+            0.25,
+            0.05,
+            0.2,
+            "base:hazel_leaves:2 base:hornbeam_leaves:1 base:oak_leaves:1",
+            0.15,
+        )
     },
     // Hubbard Brook's northern hardwoods (variety C2): a deep leaf litter, hobblebush and striped
     // maple under the canopy (dogwood and the maple's own young stand in), ferns and fungi, young
@@ -176,7 +184,15 @@ pub const LAYERS: [Layers; 15] = [
         mushrooms: "base:chanterelle:2 base:porcini:2 base:mushroom_red:1",
         mushroom_cover: 0.1,
         grasses: "base:tall_grass:2 base:bluegrass:1",
-        ..l("base:taiga", "base:moss_block:3 base:podzol:1", 0.2, 0.03, 0.16, "base:willow_leaves:2 base:juniper_leaves:1 base:alder_leaves:1", 0.25)
+        ..l(
+            "base:taiga",
+            "base:moss_block:3 base:podzol:1",
+            0.2,
+            0.03,
+            0.16,
+            "base:willow_leaves:2 base:juniper_leaves:1 base:alder_leaves:1",
+            0.25,
+        )
     },
     // The tundra's dwarf birch and dwarf willow mats, knee-high (variety B5).
     l("base:snowy_plains", "", 0.0, 0.0, 0.1, "base:dwarf_willow_leaves:2 base:dwarf_birch_leaves:1", 0.0),

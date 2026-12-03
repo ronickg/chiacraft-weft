@@ -194,14 +194,7 @@ pub const MAPLE: Colonize = Colonize { log: "base:maple_log", trunk: 3.5, crown_
 
 /// A black alder (Alnus glutinosa, variety B6) by the water: the birch's straight trunk under a
 /// narrow oval crown, darker and fuller.
-pub const ALDER: Colonize = Colonize {
-    log: "base:alder_log",
-    trunk: 3.0,
-    crown_h: 8.0,
-    crown_r: 2.6,
-    shape: Shape::Oval,
-    ..BIRCH
-};
+pub const ALDER: Colonize = Colonize { log: "base:alder_log", trunk: 3.0, crown_h: 8.0, crown_r: 2.6, shape: Shape::Oval, ..BIRCH };
 
 /// A quaking aspen (Populus tremuloides, variety C3): the birch's way of growing on a taller bare
 /// white trunk, its crown shorter and rounder.
