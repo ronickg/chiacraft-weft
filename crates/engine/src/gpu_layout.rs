@@ -1977,6 +1977,31 @@ struct RtTexel {
     tinted: bool,
 }
 
+// chiacraft (rtx-parity 12-03): the image texture `tex` shows now. An animated texture's first
+// word is where its frames start in `frames`, not an image (`texture_frame` in the world shaders);
+// read as one, a ray's hit on fire, a campfire's flame, lava or a lantern sampled another
+// texture's colour and alpha (the RTX demo's flames drew as round orange domes, d137). Its frame
+// by the same clock as the raster's, without the blend.
+fn rt_tex_layer(tex: u32) -> u32 {
+    let base = tex_info[tex * 4u];
+    let info = tex_info[tex * 4u + 1u];
+    if info == 0u {
+        return base;
+    }
+    let count = info & 65535u;
+    let total = max(f32((info >> 16u) & 32767u), 1.0);
+    let t = scene.light.z - floor(scene.light.z / total) * total;
+    var acc = 0.0;
+    for (var i = 0u; i < count; i++) {
+        let e = frames[base + i];
+        acc += f32(e >> 16u);
+        if t < acc || i + 1u == count {
+            return e & 65535u;
+        }
+    }
+    return frames[base] & 65535u;
+}
+
 // The texel a see-through record shows where a ray met it: record `rec` of the copy at word
 // `base`, kind 0 a face, 1 a free quad, its triangle `tri` (0: corners 0 1 2, 1: 0 2 3) at
 // barycentrics `b`. Its alpha from a smaller mip (a few texels wide): a leaf's single-texel holes,
@@ -2011,7 +2036,7 @@ fn rt_texel_at(base: u32, kind: u32, rec: u32, tri: u32, b: vec2<f32>, lod: f32)
     let k1 = select(1u, 2u, tri == 1u);
     let k2 = select(2u, 3u, tri == 1u);
     let at = uv[0] * (1.0 - b.x - b.y) + uv[k1] * b.x + uv[k2] * b.y;
-    let t = textures[tex_info[tex * 4u]];
+    let t = textures[rt_tex_layer(tex)];
     let c = textureSampleLevel(t, nearest_mipped, at, lod);
     return RtTexel(vec4(c.rgb, textureSampleLevel(t, linear_mipped, at, RT_ALPHA_MIP).a), tinted);
 }
@@ -2050,7 +2075,7 @@ fn rt_surf(base: u32, kind: u32, rec: u32, tri: u32, b: vec2<f32>) -> RtSurf {
     let k1 = select(1u, 2u, tri == 1u);
     let k2 = select(2u, 3u, tri == 1u);
     var out: RtSurf;
-    out.layer = tex_info[tex * 4u];
+    out.layer = rt_tex_layer(tex);
     out.uv = uv[0] * (1.0 - b.x - b.y) + uv[k1] * b.x + uv[k2] * b.y;
     let e1 = p[k1] - p[0];
     let e2 = p[k2] - p[0];
@@ -2241,7 +2266,7 @@ fn rt_hit_mask(rel: vec3<f32>, dir: vec3<f32>, t_max: f32, blur: f32, mask: u32)
         let a = abs(out.n);
         let uv = fract(select(select(p.xy, p.xz, a.y > 0.5), p.zy, a.x > 0.5));
         let tex = w1 & FACE_TEX_MASK;
-        out.albedo = textureSampleLevel(textures[tex_info[tex * 4u]], nearest_mipped, vec2(uv.x, 1.0 - uv.y), max(lod, 2.0));
+        out.albedo = textureSampleLevel(textures[rt_tex_layer(tex)], nearest_mipped, vec2(uv.x, 1.0 - uv.y), max(lod, 2.0));
     }
     return out;
 }
