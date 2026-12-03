@@ -22,6 +22,10 @@ const QUAD_WORDS: u32 = 8;
 const PAGE_BYTES: u64 = 64 << 20;
 /// upstream Weft: bound LOD geometry independently of the full-detail terrain faces sharing its pool.
 const LOD_FACE_BYTES: usize = 192 << 20;
+/// chiacraft (ringbudget): the far-tile budget in quads, for lod.rs's log.
+pub(super) fn lod_budget_quads() -> usize {
+    LOD_FACE_BYTES / (FACE_WORDS as usize * 4)
+}
 /// How far from the camera, in blocks, translucent quads are kept sorted far to near. Past that
 /// overlaps are too small to tell.
 const SORT_REACH: f64 = 48.0;
