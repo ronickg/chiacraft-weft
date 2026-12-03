@@ -2745,7 +2745,10 @@ fn vs_lod(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> V
     let dir = lod_dir(w0);
     let covered = ((w3 >> LOD_FACE_COVER_SHIFT) & 1u) != 0u;
     let partial = ((w0 >> LOD_FACE_PARTIAL_SHIFT) & 1u) != 0u;
-    let kind = lod_tint(w0);
+    let kind_raw = lod_tint(w0);
+    // chiacraft (lod-ab step 2b): a far leaf box tinted from the table is leaves as any other.
+    let table_leaves = kind_raw == LOD_FACE_TABLE_LEAVES;
+    let kind = select(kind_raw, LOD_FACE_FILLED_LEAVES, table_leaves);
     let plant = partial && covered && kind == LOD_FACE_PLANT;
     // A tile the cubes cover whole, or a far plant: not drawn.
     if ((data >> LOD_DRAW_COVERED_SHIFT) & 1u) != 0u || plant {
@@ -2811,6 +2814,15 @@ fn vs_lod(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> V
         // A covered face's own colour (rgb565 times the gain), as the engine's `lod_vertex`.
         let rgb = w1 >> FACE_BIOME_SHIFT;
         tint = f32(LOD_FACE_COVER_GAIN) * vec3(f32(rgb >> 11u) / 31.0, f32((rgb >> 5u) & 63u) / 63.0, f32(rgb & 31u) / 31.0);
+        // chiacraft (lod-ab step 2b, `core:lod_leaf_table`): a far leaf box carries its biome and
+        // tint kind instead (`lod_leaf_table`), tinted from the live table as the cubes are.
+        if table_leaves {
+            let k = rgb >> 8u;
+            tint = vec3(1.0);
+            if k != 0u {
+                tint = unpack_rgb(biomes[(rgb & 255u) * g.extra.z + k - 1u]);
+            }
+        }
         if grass_wall {
             out.ao = mix(out.ao, 1.0, 0.65);
         }
