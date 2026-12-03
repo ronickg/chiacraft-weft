@@ -1031,6 +1031,27 @@ struct PtLamp {
     strength: f32,
     // Its texture plus 1 (`pt_lamp_hue`), 0 none.
     tex: u32,
+    // (living fire) 1 a flame's light (the list's strength word, bit 4): it flickers (`pt_flame`).
+    flame: u32,
+}
+
+// (living fire, 12-03) A flame lamp's flicker this frame: xyz how far its light has moved (blocks),
+// w its power's scale, uncapped; the raster pack's own (`flame_flicker` by `flame_seed` of its block,
+// as `scene.flames` and the drawn flame), so every path flickers each flame alike. Not a flame, or
+// `base:fx_fire` 0: still.
+fn pt_flame(lamp: PtLamp) -> vec4<f32> {
+    if lamp.flame == 0u || fire_strength() <= 0.0 {
+        return vec4(0.0, 0.0, 0.0, 1.0);
+    }
+    let fl = flame_flicker(flame_seed(lamp.lp), fire_time());
+    return vec4(fl.yzw, fl.x);
+}
+
+// A lamp's middle as its light leaves it: a flame (bit 30) a little above its block's middle, moved
+// with its flicker; a glowing block its middle.
+fn pt_lamp_mid(lamp: PtLamp) -> vec3<f32> {
+    let small = ((lamp.word >> 30u) & 1u) == 1u;
+    return vec3<f32>(lamp.lp) + select(vec3(0.5), vec3(0.5, 0.6, 0.5) + pt_flame(lamp).xyz, small);
 }
 
 // What a lamp is likely to give a surface at `world` (normals `n`, `ng`): the draws' weight, as the
@@ -1040,15 +1061,15 @@ fn pt_nee_target(world: vec3<f32>, n: vec3<f32>, ng: vec3<f32>, lamp: PtLamp) ->
     let e = f32(max((l >> 18u) & 15u, max((l >> 22u) & 15u, (l >> 26u) & 15u)));
     let small = ((l >> 30u) & 1u) == 1u;
     let fade = pt_nee_fade(e, vec3<f32>(lamp.lp) + 0.5 - world);
-    let lr = pt_lamp_remix(l, lamp.strength);
+    let lr = pt_lamp_remix(l, lamp.strength * pt_flame(lamp).w);
     if fade <= 0.0 && lr.w <= 0.0 {
         return 0.0;
     }
     if pt_own_cell(lamp.lp, world, ng) {
         // The surface is the light's own block.
-        return lamp.strength * e / 15.0 * PT_NEE_HOT * fade;
+        return lamp.strength * pt_flame(lamp).w * e / 15.0 * PT_NEE_HOT * fade;
     }
-    var to = vec3<f32>(lamp.lp) + select(vec3(0.5), vec3(0.5, 0.6, 0.5), small) - world;
+    var to = pt_lamp_mid(lamp) - world;
     if lr.w > 0.0 {
         let c = vec3<f32>(lamp.lp) + 0.5 - world;
         if -dot(c, ng) > 1.0 {
@@ -1070,7 +1091,7 @@ fn pt_nee_target(world: vec3<f32>, n: vec3<f32>, ng: vec3<f32>, lamp: PtLamp) ->
     if cs <= 0.0 {
         return 0.0;
     }
-    return lamp.strength * e / 15.0 * cs * pt_nee_falloff(d2, r2, clamp(e - 1.0, 1.0, PT_NEE_AT)) * fade;
+    return lamp.strength * pt_flame(lamp).w * e / 15.0 * cs * pt_nee_falloff(d2, r2, clamp(e - 1.0, 1.0, PT_NEE_AT)) * fade;
 }
 
 // ---- the lamps' draws reused (ReSTIR, `core:pt_restir`: `PtArgs::flags` bit 1) ----
@@ -1108,7 +1129,7 @@ fn pt_nee_tests(world: vec3<f32>, n: vec3<f32>, ng: vec3<f32>, lamp: PtLamp) -> 
     let e = f32(max((l >> 18u) & 15u, max((l >> 22u) & 15u, (l >> 26u) & 15u)));
     let small = ((l >> 30u) & 1u) == 1u;
     let fade = pt_nee_fade(e, vec3<f32>(lamp.lp) + 0.5 - world);
-    var to = vec3<f32>(lamp.lp) + select(vec3(0.5), vec3(0.5, 0.6, 0.5), small) - world;
+    var to = pt_lamp_mid(lamp) - world;
     let behind = -dot(to, ng);
     if behind >= 0.0 {
         to += ng * (behind + 0.05);
@@ -1123,7 +1144,7 @@ fn pt_nee_tests(world: vec3<f32>, n: vec3<f32>, ng: vec3<f32>, lamp: PtLamp) -> 
 // lamp's own block.
 fn pt_res_sees(world: vec3<f32>, rel: vec3<f32>, ng: vec3<f32>, lift: vec3<f32>, y: PtLamp) -> bool {
     let small = ((y.word >> 30u) & 1u) == 1u;
-    var to = vec3<f32>(y.lp) + select(vec3(0.5), vec3(0.5, 0.6, 0.5), small) - world;
+    var to = pt_lamp_mid(y) - world;
     let behind = -dot(to, ng);
     if behind >= 0.0 {
         to += ng * (behind + 0.05);
@@ -1172,10 +1193,10 @@ fn pt_block_direct(world: vec3<f32>, rel: vec3<f32>, n: vec3<f32>, ng: vec3<f32>
     let total = r.y;
     // A draw kept for the lamps alone and one for a field's, each among its own by weight: the
     // field's share is scaled to its cap below, before one of the two is taken.
-    var y = PtLamp(vec3(0), 0u, 0.0, 0u);
+    var y = PtLamp(vec3(0), 0u, 0.0, 0u, 0u);
     var y_p = 0.0;
     var w_sum = 0.0;
-    var yf = PtLamp(vec3(0), 0u, 0.0, 0u);
+    var yf = PtLamp(vec3(0), 0u, 0.0, 0u, 0u);
     var yf_p = 0.0;
     var w_field = 0.0;
     var m = 0.0;
@@ -1188,7 +1209,7 @@ fn pt_block_direct(world: vec3<f32>, rel: vec3<f32>, n: vec3<f32>, ng: vec3<f32>
             let t = min(u32(pt_rand(px, 16u + k * 2u).x * f32(total)), total - 1u);
             let l = pt_lights[base + r.x + t];
             let sw = pt_lights[strengths + r.x + t];
-            let lamp = PtLamp(vec3<i32>(i32(l & 63u), i32((l >> 6u) & 63u), i32((l >> 12u) & 63u)) - 16 + cube * 16, l, f32(sw & 15u) * 0.25, sw >> 8u);
+            let lamp = PtLamp(vec3<i32>(i32(l & 63u), i32((l >> 6u) & 63u), i32((l >> 12u) & 63u)) - 16 + cube * 16, l, f32(sw & 15u) * 0.25, sw >> 8u, (sw >> 4u) & 1u);
             m += 1.0;
             if k == 0u && pt.debug == 21u {
                 PT_NEE_DBG = pt_nee_tests(world, n, ng, lamp) * select(1.0, 0.5, lamp.strength <= 0.0);
@@ -1259,7 +1280,7 @@ fn pt_block_direct(world: vec3<f32>, rel: vec3<f32>, n: vec3<f32>, ng: vec3<f32>
             if (j == 0u && any(dc != vec3(0))) || any(abs(dc) > vec3(2)) {
                 continue;
             }
-            let lamp = PtLamp(cell + dc + vec3<i32>(i32(v.x & 63u), i32((v.x >> 6u) & 63u), i32((v.x >> 12u) & 63u)) - 32, v.x, f32(v.y & 15u) * 0.25, v.y >> 12u);
+            let lamp = PtLamp(cell + dc + vec3<i32>(i32(v.x & 63u), i32((v.x >> 6u) & 63u), i32((v.x >> 12u) & 63u)) - 32, v.x, f32(v.y & 15u) * 0.25, (v.y >> 12u) & 0x7FFFFu, v.y >> 31u);
             let mq = min(f32((v.y >> 4u) & 255u), PT_RES_CAP);
             res_m[j] = mq;
             res_dc[j] = dc;
@@ -1383,8 +1404,8 @@ fn pt_block_direct(world: vec3<f32>, rel: vec3<f32>, n: vec3<f32>, ng: vec3<f32>
         if all(o >= vec3(0)) && all(o < vec3(64)) {
             let word = u32(o.x) | (u32(o.y) << 6u) | (u32(o.z) << 12u) | (l & 0xFFFC0000u);
             let q = u32(round(y.strength * 4.0)) & 15u;
-            // y: the strength (bits 0-3), the draws (4-11), the texture plus 1 (12-31).
-            kept = vec4(word, q | (u32(min(m, PT_RES_CAP)) << 4u) | (min(y.tex, 0xFFFFFu) << 12u), bitcast<u32>(ris), check);
+            // y: the strength (bits 0-3), the draws (4-11), the texture plus 1 (12-30), a flame (31).
+            kept = vec4(word, q | (u32(min(m, PT_RES_CAP)) << 4u) | (min(y.tex, 0x7FFFFu) << 12u) | (y.flame << 31u), bitcast<u32>(ris), check);
             keep = true;
             pt_res[at] = kept;
             if det && (pt.flags & 16u) != 0u && !pt_res_sees(world, rel, ng, lift, y) {
@@ -1394,7 +1415,9 @@ fn pt_block_direct(world: vec3<f32>, rel: vec3<f32>, n: vec3<f32>, ng: vec3<f32>
     }
     let small = ((l >> 30u) & 1u) == 1u;
     let fade = pt_nee_fade(f32(max((l >> 18u) & 15u, max((l >> 22u) & 15u, (l >> 26u) & 15u))), vec3<f32>(lp) + 0.5 - world);
-    let chosen_s = y.strength * fade;
+    // (living fire) A flame's flicker: its power and where its light now comes from.
+    let flick = pt_flame(y);
+    let chosen_s = y.strength * flick.w * fade;
     // Its colour where it matches the lightmap, facing it.
     let level = vec3(f32((l >> 18u) & 15u), f32((l >> 22u) & 15u), f32((l >> 26u) & 15u));
     let at_d = clamp(max(level.r, max(level.g, level.b)) - 1.0, 1.0, PT_NEE_AT);
@@ -1405,8 +1428,8 @@ fn pt_block_direct(world: vec3<f32>, rel: vec3<f32>, n: vec3<f32>, ng: vec3<f32>
     // A point on the light, a new one each frame (as `pt_block_visibility`), and one shadow ray.
     let jit = vec3(pt_rand(px, 40u).xy, pt_rand(px, 48u).x) * 2.0 - 1.0;
     // (A Remix campfire or crystal, `pt_lamp_remix`: a point in its sphere's box at the block's middle.)
-    let lr = pt_lamp_remix(l, y.strength);
-    var to = vec3<f32>(lp) + select(vec3(0.5, 0.6, 0.5) + jit * PT_FLAME, vec3(0.5) + jit * lr.w, lr.w > 0.0) - world;
+    let lr = pt_lamp_remix(l, y.strength * flick.w);
+    var to = vec3<f32>(lp) + select(vec3(0.5, 0.6, 0.5) + flick.xyz + jit * PT_FLAME, vec3(0.5) + jit * lr.w, lr.w > 0.0) - world;
     var short = 0.9;
     // How far the light is for its falloff: from the block's middle, as `pt_nee_target` and the
     // 5-block match measure it (only which point the ray aims at moves to a face).
@@ -1441,7 +1464,7 @@ fn pt_block_direct(world: vec3<f32>, rel: vec3<f32>, n: vec3<f32>, ng: vec3<f32>
     let rs = select(0.0, pt_lamp_sphere(), small && lr.w <= 0.0);
     var omega = 0.0;
     if rs > 0.0 {
-        let sd = pt_sphere_draw(vec3<f32>(lp) + vec3(0.5, 0.6, 0.5) - world, rs, jit.xy * 0.5 + 0.5);
+        let sd = pt_sphere_draw(vec3<f32>(lp) + vec3(0.5, 0.6, 0.5) + flick.xyz - world, rs, jit.xy * 0.5 + 0.5);
         to = sd.xyz;
         omega = sd.w;
         short = 0.01;
@@ -1528,13 +1551,13 @@ fn pt_air_target(world: vec3<f32>, lamp: PtLamp) -> f32 {
     let l = lamp.word;
     let e = f32(max((l >> 18u) & 15u, max((l >> 22u) & 15u, (l >> 26u) & 15u)));
     let small = ((l >> 30u) & 1u) == 1u;
-    let to = vec3<f32>(lamp.lp) + select(vec3(0.5), vec3(0.5, 0.6, 0.5), small) - world;
+    let to = pt_lamp_mid(lamp) - world;
     if all(lamp.lp == vec3<i32>(floor(world))) {
         return 0.0;
     }
     let fade = pt_nee_fade(e, to);
     let r2 = select(PT_NEE_R2_BLOCK, PT_NEE_R2_FLAME, small);
-    return lamp.strength * e / 15.0 * fade * pt_nee_falloff(dot(to, to), r2, clamp(e - 1.0, 1.0, PT_NEE_AT));
+    return lamp.strength * pt_flame(lamp).w * e / 15.0 * fade * pt_nee_falloff(dot(to, to), r2, clamp(e - 1.0, 1.0, PT_NEE_AT));
 }
 
 fn pt_lamp_air(rel: vec3<f32>, px: vec2<f32>) -> vec3<f32> {
@@ -1564,7 +1587,7 @@ fn pt_lamp_air(rel: vec3<f32>, px: vec2<f32>) -> vec3<f32> {
             continue;
         }
         // The candidates, one kept by weight (each drawn 1 in the list's length).
-        var y = PtLamp(vec3(0), 0u, 0.0, 0u);
+        var y = PtLamp(vec3(0), 0u, 0.0, 0u, 0u);
         var y_p = 0.0;
         var w_sum = 0.0;
         for (var c = 0u; c < PT_AIR_CANDIDATES; c++) {
@@ -1572,7 +1595,7 @@ fn pt_lamp_air(rel: vec3<f32>, px: vec2<f32>) -> vec3<f32> {
             let j = min(u32(v.x * f32(r.y)), r.y - 1u);
             let l = pt_lights[base + r.x + j];
             let sw = pt_lights[strengths + r.x + j];
-            let lamp = PtLamp(vec3<i32>(i32(l & 63u), i32((l >> 6u) & 63u), i32((l >> 12u) & 63u)) - 16 + cube * 16, l, f32(sw & 15u) * 0.25, sw >> 8u);
+            let lamp = PtLamp(vec3<i32>(i32(l & 63u), i32((l >> 6u) & 63u), i32((l >> 12u) & 63u)) - 16 + cube * 16, l, f32(sw & 15u) * 0.25, sw >> 8u, (sw >> 4u) & 1u);
             let p = pt_air_target(world, lamp);
             if p <= 0.0 {
                 continue;
@@ -1589,7 +1612,7 @@ fn pt_lamp_air(rel: vec3<f32>, px: vec2<f32>) -> vec3<f32> {
         }
         let l = y.word;
         let small = ((l >> 30u) & 1u) == 1u;
-        let to = vec3<f32>(y.lp) + select(vec3(0.5), vec3(0.5, 0.6, 0.5), small) - world;
+        let to = pt_lamp_mid(y) - world;
         let d2 = dot(to, to);
         let d = sqrt(d2);
         let hit = rt_hit(at_rel, to / max(d, 1e-4), max(d - select(0.55, 0.9, small), 0.0), 0.0);
@@ -1598,7 +1621,7 @@ fn pt_lamp_air(rel: vec3<f32>, px: vec2<f32>) -> vec3<f32> {
         }
         let level = vec3(f32((l >> 18u) & 15u), f32((l >> 22u) & 15u), f32((l >> 26u) & 15u));
         let e = max(level.r, max(level.g, level.b));
-        let s = y.strength * pt_nee_fade(e, to);
+        let s = y.strength * pt_flame(y).w * pt_nee_fade(e, to);
         let r2 = select(PT_NEE_R2_BLOCK, PT_NEE_R2_FLAME, small);
         var light: vec3<f32>;
         if glow > 0.0 && y.tex != 0u {
