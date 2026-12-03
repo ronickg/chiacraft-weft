@@ -431,6 +431,15 @@ pub struct ColumnStore {
     pager: Option<Arc<Pager>>,
 }
 
+/// chiacraft (join-speed): the store's block of column `x`, `z`: columns given together by
+/// block are each block's one rebuild (`ColumnStore::set`).
+pub fn block_of(x: i32, z: i32) -> IVec2 {
+    split(x, z).0
+}
+
+/// chiacraft (join-speed): a block's side in columns.
+pub const BLOCK_SIDE: i32 = SIDE;
+
 fn split(x: i32, z: i32) -> (IVec2, usize) {
     (IVec2::new(x >> SHIFT, z >> SHIFT), ((z & (SIDE - 1)) * SIDE + (x & (SIDE - 1))) as usize)
 }

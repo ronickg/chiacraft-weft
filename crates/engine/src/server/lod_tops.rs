@@ -1358,6 +1358,41 @@ impl DimTops {
     /// chiacraft: the saved far columns for a player joining near chunk column `near`, by index
     /// region nearest first: those in memory as they are, the others read from their files and
     /// not kept. Upstream sent every column of the dimension from memory in one message.
+    /// chiacraft (join-speed, 12-03): every column in memory, one region at a time, nearest
+    /// `near` (a block column) first, each region's block by block, handed to `f` without copying
+    /// the whole list at once. Sent in the map's own order, every part of a whole list touched
+    /// nearly every block of the client's store, which rebuilt them all again for each part: a
+    /// fresh import's 92 million columns stalled the client for minutes and wrote 30 GB of swap
+    /// (lc11g0).
+    pub fn for_each_region(&self, near: IVec2, mut f: impl FnMut(Vec<LodColumn>)) {
+        let regions: FxHashSet<IVec2> = self
+            .columns
+            .keys()
+            .map(|p| p.div_euclid(IVec2::splat(REGION_BLOCKS)))
+            .collect();
+        let at = near.div_euclid(IVec2::splat(REGION_BLOCKS));
+        let mut regions: Vec<IVec2> = regions.into_iter().collect();
+        regions.sort_unstable_by_key(|r| ((*r - at).length_squared(), r.x, r.y));
+        for r in regions {
+            let origin = r * REGION_BLOCKS;
+            let side = super::lod_store::BLOCK_SIDE;
+            let mut part = Vec::new();
+            // Block by block of the client's store (`lod_store::block_of`), rows inside each.
+            for bz in (0..REGION_BLOCKS).step_by(side as usize) {
+                for bx in (0..REGION_BLOCKS).step_by(side as usize) {
+                    for z in bz..bz + side {
+                        for x in bx..bx + side {
+                            if let Some(col) = self.columns.get(&(origin + IVec2::new(x, z))) {
+                                part.push(col.clone());
+                            }
+                        }
+                    }
+                }
+            }
+            f(part);
+        }
+    }
+
     pub fn columns_by_region(&self, near: IVec2) -> Vec<Vec<LodColumn>> {
         let mut by: FxHashMap<IVec2, Vec<LodColumn>> = FxHashMap::default();
         for col in self.columns.values() {
