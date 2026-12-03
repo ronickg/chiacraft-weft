@@ -96,6 +96,7 @@ block.base.dead_bush = Dead Bush
 block.base.fern = Fern
 block.base.leaf_litter = Leaf Litter
 block.base.moss_block = Moss Block
+block.base.heather_turf = Heather Turf
 block.base.coarse_dirt = Coarse Dirt
 block.base.willow_leaves = Willow Leaves
 block.base.juniper_leaves = Juniper

@@ -287,6 +287,7 @@ pub const RULES: &[Rule] = &[
             "base:podzol",
             "base:coarse_dirt",
             "base:moss_block",
+            "base:heather_turf",
             "base:snow",
             "base:snow_layer",
             "base:dried_mud",
