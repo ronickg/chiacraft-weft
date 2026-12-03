@@ -84,6 +84,23 @@ pub const CUBES: &[Cube] = &[
     c("mud", "gravel", 0.5, Solid),
     c("packed_ice", "glass", 0.5, Solid),
     c("blue_ice", "glass", 2.8, Solid),
+    // Third (d124's import, same content proven, 11-28): plain terracotta (6,423,481 blocks of the demo
+    // world, our banded clay) and polished andesite (4,017, stone); `map::block` takes both as their own.
+    c("terracotta", "stone", 1.25, Solid),
+    c("polished_andesite", "stone", 1.5, Solid),
+    // Fourth (the same import, 11-28): blocks `map::block` took as a near one of ours.
+    c("polished_granite", "stone", 1.5, Solid),
+    c("netherrack", "stone", 0.4, Solid),
+    c("magma_block", "stone", 0.5, Light(3)),
+    c("crying_obsidian", "stone", 50.0, Light(10)),
+    c("raw_iron_block", "stone", 5.0, Solid),
+    c("packed_mud", "gravel", 1.0, Solid),
+    c("deepslate_coal_ore", "stone", 4.5, Solid),
+    c("deepslate_iron_ore", "stone", 4.5, Solid),
+    c("deepslate_copper_ore", "stone", 4.5, Solid),
+    c("deepslate_gold_ore", "stone", 4.5, Solid),
+    c("deepslate_diamond_ore", "stone", 4.5, Solid),
+    c("deepslate_redstone_ore", "stone", 4.5, Solid),
     // Batch 4's working blocks, as plain blocks for imported worlds (they do nothing yet).
     c("sculk_catalyst", "stone", 3.0, Light(6)),
     c("barrel", "wood", 2.5, Solid),
@@ -250,6 +267,38 @@ pub const MC_CHERRY_LEAVES: &str = "mc_cherry_leaves";
 pub const MC_CAMPFIRE: &str = "mc_campfire";
 /// Its pictures, by Minecraft's names.
 pub const MC_CAMPFIRE_PICTURES: [&str; 3] = ["campfire_log", "campfire_log_lit", "campfire_fire"];
+/// Its smoke, as Minecraft's cosy campfire smoke (the Remix demo's braziers send it up 4-5 blocks):
+/// shown at any distance it is drawn (`far_particles`), rising 1.4 blocks a second for 4-6.5 s,
+/// 0.6-1.2 blocks across. Its frames by Minecraft's names (`big_smoke_0..11`): placeholders cut from
+/// our own smoke in git, Minecraft's in the comparison's local pack. They play over its life, where
+/// Minecraft's picks one at random (our particles have no such choice).
+pub static MC_CAMPFIRE_SMOKE: Particle = Particle::named("mc_campfire_smoke");
+/// Minecraft's fire (the comparison set, `COMPARISON_SET`, may be removed later): the RTX demo's nave
+/// has an everlasting fire pit in the middle of its path, two `minecraft:fire` on netherrack at
+/// (222, 110, 322-323), which Remix draws burning and the import made air (Manager 11-28). Its model is
+/// Minecraft 1.21.1's for a fire with nothing burning beside it (`blockstates/fire.json`: the floor
+/// model `template_fire_floor`, four planes 22.4 px tall leaning 22.5 degrees, and `template_fire_side`
+/// on all four sides), in `fire_0` / `fire_1` by Minecraft's names (placeholders in git, the engine's
+/// fire; Minecraft's in the comparison's local pack). Light: Minecraft's 15, coloured as Remix's
+/// `WARM` (BlockTextureManager.java:1167; the mod has no light rule for fire, `BlockLightDefaults`,
+/// and lights it only by its flame's emission maps `fire_0_s` / `fire_1_s`). Never crafted.
+pub const MC_FIRE: &str = "mc_fire";
+/// Its pictures, by Minecraft's names.
+pub const MC_FIRE_PICTURES: [&str; 2] = ["fire_0", "fire_1"];
+pub const MC_SMOKE_PICTURES: [&str; 12] = [
+    "big_smoke_0",
+    "big_smoke_1",
+    "big_smoke_2",
+    "big_smoke_3",
+    "big_smoke_4",
+    "big_smoke_5",
+    "big_smoke_6",
+    "big_smoke_7",
+    "big_smoke_8",
+    "big_smoke_9",
+    "big_smoke_10",
+    "big_smoke_11",
+];
 
 /// Every block `woods` makes (the shapes come from `#has_shapes` and `fences.rs`).
 pub fn wood_names() -> Vec<String> {
@@ -302,6 +351,12 @@ pub const SHAPE_MATERIALS: &[&str] = &[
     "base:prismarine",
     "base:prismarine_bricks",
     "base:dark_prismarine",
+    // The comparison set (`COMPARISON_SET`), may be removed later: the demo world's andesite and diorite
+    // stairs and slabs (d124: 1,038 blocks as stone's shapes).
+    "base:andesite",
+    "base:polished_andesite",
+    "base:diorite",
+    "base:polished_diorite",
 ];
 
 /// Minecraft's walls (batch 3), of these: `<material>_wall`, a post and arms to the walls and
@@ -329,6 +384,7 @@ pub const WALL_MATERIALS: &[&str] = &[
     "base:prismarine",
     // The comparison set (`COMPARISON_SET`), may be removed later.
     "base:andesite",
+    "base:diorite",
 ];
 
 fn walls(r: &mut Registry) {
@@ -381,7 +437,10 @@ fn bulbs(r: &mut Registry) {
     }
 }
 
-/// Minecraft's trapdoors (batch 4): of the woods, drawn in their planks, and of copper by age.
+/// Minecraft's trapdoors (batch 4): of the woods, and of copper by age; bamboo's and iron's (the
+/// comparison set's fifth batch, 11-29: 8 and 3 in the RTX demo world, imported as air). Each in a
+/// picture of its own name (the woods' a copy of their planks, Minecraft's in the comparison's local
+/// pack, which had drawn them in the planks before: not the same content).
 /// `half` top or bottom, `open` against the side it faces away from, as Minecraft's.
 pub const TRAPDOOR_WOODS: [&str; 7] = ["oak", "spruce", "birch", "jungle", "acacia", "dark_oak", "mangrove"];
 
@@ -391,19 +450,22 @@ pub fn trapdoor_names() -> Vec<String> {
         .map(|w| format!("{w}_trapdoor"))
         .collect();
     out.extend(BULBS.iter().map(|(age, _)| format!("{age}copper_trapdoor")));
+    out.extend(["bamboo_trapdoor".to_string(), "iron_trapdoor".to_string()]);
     out
 }
 
 fn trapdoors(r: &mut Registry) {
     let mut kinds: Vec<(String, String, &str)> = TRAPDOOR_WOODS
         .iter()
-        .map(|w| (format!("{w}_trapdoor"), format!("planks_{w}"), "wood"))
+        .map(|w| (format!("{w}_trapdoor"), format!("{w}_trapdoor"), "wood"))
         .collect();
     kinds.extend(
         BULBS
             .iter()
             .map(|(age, _)| (format!("{age}copper_trapdoor"), format!("{age}copper_trapdoor"), "metal")),
     );
+    kinds.push(("bamboo_trapdoor".into(), "bamboo_trapdoor".into(), "wood"));
+    kinds.push(("iron_trapdoor".into(), "iron_trapdoor".into(), "metal"));
     for (name, texture, sound) in kinds {
         r.block(Block::generated(name))
             .sound_group(sound)
@@ -657,7 +719,11 @@ fn decorations(r: &mut Registry) {
             .facing(Facings::HORIZONTAL, Toward::Face)
             .states(|_, s| s.model_box([0.0, 4.33, 14.67], [16.0, 12.33, 16.0]))
             .tab(&crate::tabs::BUILDING);
-        // Hanging under a ceiling on two chains, turned by `rotation`.
+        // Hanging under a ceiling, turned by `rotation`: on two chains, or `attached` (hung under
+        // something narrower than a block, or placed so) on one hook, Minecraft's "V chains": its
+        // sign texture's chain links from the board's two top corners up to one point (the RTX
+        // demo's spruce sign at 230 113 321, a dark arch over it in Remix's 8-nave_day, rtx-parity
+        // 12-03). Drawn as a one-texel staircase of chain, as the links are pixels on that plane.
         r.block(Block::generated(format!("{wood}_hanging_sign")))
             .not_solid()
             .cutout()
@@ -665,15 +731,31 @@ fn decorations(r: &mut Registry) {
             .sound_group("wood")
             .texture(planks)
             .prop("rotation", ROTATIONS)
+            .prop("attached", ["false", "true"])
             .states(move |p, s| {
                 let deg = rotation(p);
-                s.model_box_faces([1.0, 0.0, 7.0], [15.0, 10.0, 9.0], all(planks))
-                    .tilted([8.0, 8.0, 8.0], Dir::Up, deg)
-                    .model_box_faces([2.0, 10.0, 7.5], [3.0, 16.0, 8.5], all("chain"))
-                    .tilted([8.0, 8.0, 8.0], Dir::Up, deg)
-                    .model_box_faces([13.0, 10.0, 7.5], [14.0, 16.0, 8.5], all("chain"))
-                    .tilted([8.0, 8.0, 8.0], Dir::Up, deg)
-                    .hitbox([1.0, 0.0, 4.0], [15.0, 16.0, 12.0])
+                let mut s = s
+                    .model_box_faces([1.0, 0.0, 7.0], [15.0, 10.0, 9.0], all(planks))
+                    .tilted([8.0, 8.0, 8.0], Dir::Up, deg);
+                if p.is("attached", "true") {
+                    // A fully opaque texel of the chain picture (its links' dark iron).
+                    let link = [("chain", [1.0, 1.0, 2.0, 2.0]); 6];
+                    for i in 0..6 {
+                        let (i, y) = (i as f32, 10.0 + i as f32);
+                        s = s
+                            .model_box_faces([2.0 + i, y, 7.5], [3.0 + i, y + 1.0, 8.5], link)
+                            .tilted([8.0, 8.0, 8.0], Dir::Up, deg)
+                            .model_box_faces([13.0 - i, y, 7.5], [14.0 - i, y + 1.0, 8.5], link)
+                            .tilted([8.0, 8.0, 8.0], Dir::Up, deg);
+                    }
+                } else {
+                    s = s
+                        .model_box_faces([2.0, 10.0, 7.5], [3.0, 16.0, 8.5], all("chain"))
+                        .tilted([8.0, 8.0, 8.0], Dir::Up, deg)
+                        .model_box_faces([13.0, 10.0, 7.5], [14.0, 16.0, 8.5], all("chain"))
+                        .tilted([8.0, 8.0, 8.0], Dir::Up, deg);
+                }
+                s.hitbox([1.0, 0.0, 4.0], [15.0, 16.0, 12.0])
             })
             .tab(&crate::tabs::BUILDING);
         // From a wall: a bar out of it, the board hanging under on chains (written facing north).
@@ -1006,6 +1088,55 @@ pub const COMPARISON_EXTRAS: [&str; 4] = ["mycelium", "muddy_mangrove_roots", "s
 /// Its pictures beyond the blocks' own names.
 pub const COMPARISON_PICTURES: [&str; 5] =
     ["mycelium_top", "mycelium_side", "muddy_mangrove_roots_top", "muddy_mangrove_roots_side", "sweet_berry_bush_stage3"];
+/// The comparison set's fourth batch beyond its cubes (may be removed later; d124's import, same content
+/// proven, 11-28): cut sandstone (was sandstone) with sandstone's top, the large fern (was tall grass) two
+/// blocks tall and tinted as grass, tall seagrass (was seagrass) and kelp's stem (was kelp's tip), both in
+/// water. Placeholder pictures, named as Minecraft's (Minecraft's in the comparison's local pack).
+pub const COMPARISON_FOURTH: [&str; 4] = ["cut_sandstone", "large_fern", "tall_seagrass", "kelp_plant"];
+/// Its pictures.
+pub const COMPARISON_FOURTH_PICTURES: [&str; 6] =
+    ["cut_sandstone", "large_fern_bottom", "large_fern_top", "tall_seagrass_bottom", "tall_seagrass_top", "kelp_plant"];
+/// The comparison set's fifth batch (may be removed later; 11-29): Minecraft 1.21.1 blocks the RTX demo
+/// world's import had left as air (d125's mc_import report, Manager's same-content check): the bell
+/// (6, a plain box of its body; the frame and posts are left out), tripwire (39) and its hook (40),
+/// torchflower (40), mangrove propagule (15), bamboo fence (6), lightning rod (3, upright only) and
+/// turtle egg (2, one egg whatever the count). Placeholder pictures, named as Minecraft's
+/// (Minecraft's in the comparison's local pack; the bell's is its body cut from its entity picture).
+pub const COMPARISON_FIFTH: [&str; 8] =
+    ["bell", "tripwire", "tripwire_hook", "torchflower", "mangrove_propagule", "bamboo_fence", "lightning_rod", "turtle_egg"];
+/// Its pictures.
+pub const COMPARISON_FIFTH_PICTURES: [&str; 8] = COMPARISON_FIFTH;
+/// The comparison set's beds (11-29): Minecraft's sixteen, each `<colour>_bed` in base's bed shape (one
+/// block over both cells, no sleeping) and Minecraft's pictures of its colour in the comparison's pack.
+pub const COMPARISON_BEDS: [&str; 16] = [
+    "white_bed",
+    "orange_bed",
+    "magenta_bed",
+    "light_blue_bed",
+    "yellow_bed",
+    "lime_bed",
+    "pink_bed",
+    "gray_bed",
+    "light_gray_bed",
+    "cyan_bed",
+    "purple_bed",
+    "blue_bed",
+    "brown_bed",
+    "green_bed",
+    "red_bed",
+    "black_bed",
+];
+/// The pictures of each, by base's bed's names (`beds::shape`): `<colour>_bed_top_head_0` and so on.
+pub const COMPARISON_BED_PICTURES: [&str; 8] = [
+    "bed_top_head_0",
+    "bed_top_foot",
+    "bed_head_west",
+    "bed_head_east",
+    "bed_head_north",
+    "bed_foot_west",
+    "bed_foot_east",
+    "bed_foot_south",
+];
 /// The woods whose buttons are their own (base's woods with planks; others' come in as oak's).
 pub const WOOD_BUTTONS: [&str; 8] = SIGN_WOODS;
 
@@ -1032,6 +1163,7 @@ fn comparison_extras(r: &mut Registry) {
         .texture("sweet_berry_bush_stage3")
         .tab(&crate::tabs::NATURAL);
     mc_campfire(r);
+    mc_fire(r);
     // Powder snow: drawn as a cube of its own picture (Minecraft's sinking into it is not ours).
     r.block(Block::generated("powder_snow".to_string()))
         .sound_group("snow")
@@ -1042,6 +1174,106 @@ fn comparison_extras(r: &mut Registry) {
     for w in WOOD_BUTTONS {
         let planks = leak(format!("planks_{w}"));
         crate::redstone::button(r, Block::generated(format!("{w}_button")), planks, planks, "wood");
+    }
+    // The fourth batch (`COMPARISON_FOURTH`).
+    r.block(Block::generated("cut_sandstone".to_string()))
+        .sound_group("stone")
+        .texture("cut_sandstone")
+        .top("sandstone_top")
+        .bottom("sandstone_bottom")
+        .hardness(0.8)
+        .mined_by("pickaxe", 0)
+        .tab(&crate::tabs::BUILDING);
+    r.block(Block::generated("large_fern".to_string()))
+        .plant()
+        .sound_group("grass")
+        .prop("half", ["lower", "upper"])
+        .states(|p, s| {
+            s.texture(if p.is("half", "upper") { "large_fern_top" } else { "large_fern_bottom" })
+                .tint_kind(&tints::GRASS)
+        })
+        .tab(&crate::tabs::NATURAL);
+    r.block(Block::generated("tall_seagrass".to_string()))
+        .plant()
+        .shares_cell_with("#water")
+        .sound_group("grass")
+        .prop("half", ["lower", "upper"])
+        .states(|p, s| s.texture(if p.is("half", "upper") { "tall_seagrass_top" } else { "tall_seagrass_bottom" }))
+        .tab(&crate::tabs::NATURAL);
+    r.block(Block::generated("kelp_plant".to_string()))
+        .plant()
+        .shares_cell_with("#water")
+        .sound_group("grass")
+        .texture("kelp_plant")
+        .tab(&crate::tabs::NATURAL);
+    // The fifth batch (`COMPARISON_FIFTH`): simple shapes, Minecraft's pictures in the comparison's pack.
+    // The bell's body (Minecraft's 6 x 7 x 6), hung from above or standing; its frame left out.
+    r.block(Block::generated("bell".to_string()))
+        .sound_group("metal")
+        .texture("bell")
+        .hardness(5.0)
+        .mined_by("pickaxe", 0)
+        .not_solid()
+        .cutout()
+        .prop("attachment", ["floor", "ceiling", "single_wall", "double_wall"])
+        // Each face the whole picture (the body's side, cut from Minecraft's entity picture).
+        .model_box_faces([5.0, 4.0, 5.0], [11.0, 11.0, 11.0], [("", [0.0, 0.0, 16.0, 16.0]); 6])
+        .tab(&crate::tabs::BUILDING);
+    // Tripwire: the string a pixel and a half above the ground across the block.
+    r.block(Block::generated("tripwire".to_string()))
+        .sound_group("cloth")
+        .texture("tripwire")
+        .not_solid()
+        .cutout()
+        .model_box([0.0, 1.0, 0.0], [16.0, 1.5, 16.0])
+        .tab(&crate::tabs::BUILDING);
+    // Its hook: a peg on the wall behind (written facing north, as the trapdoors).
+    r.block(Block::generated("tripwire_hook".to_string()))
+        .sound_group("wood")
+        .texture("tripwire_hook")
+        .not_solid()
+        .cutout()
+        .facing(Facings::HORIZONTAL, Toward::Player)
+        .model_box([6.0, 1.0, 14.0], [10.0, 9.0, 16.0])
+        .tab(&crate::tabs::BUILDING);
+    for name in ["torchflower", "mangrove_propagule"] {
+        r.block(Block::generated(name.to_string()))
+            .plant()
+            .sound_group("grass")
+            .texture(name)
+            .tab(&crate::tabs::NATURAL);
+    }
+    crate::fences::fence_of(r, "bamboo_fence", "bamboo_fence", "wood", "axe");
+    r.block(Block::generated("lightning_rod".to_string()))
+        .sound_group("metal")
+        .texture("lightning_rod")
+        .hardness(3.0)
+        .mined_by("pickaxe", 0)
+        .not_solid()
+        .cutout()
+        .model_box([6.0, 0.0, 6.0], [10.0, 16.0, 10.0])
+        .tab(&crate::tabs::BUILDING);
+    r.block(Block::generated("turtle_egg".to_string()))
+        .sound_group("stone")
+        .texture("turtle_egg")
+        .hardness(0.5)
+        .not_solid()
+        .cutout()
+        .model_box([5.0, 0.0, 4.0], [9.0, 7.0, 8.0])
+        .tab(&crate::tabs::NATURAL);
+    // The beds (`COMPARISON_BEDS`): base's bed shape, legs included, in pictures of the colour's own;
+    // Minecraft's two cells import as one (`mcimport` map.rs, as base's bed).
+    for name in COMPARISON_BEDS {
+        let b = r
+            .block(Block::generated(name.to_string()))
+            .sound_group("wood")
+            .texture(&format!("{name}_foot_south"))
+            .facing(Facings::HORIZONTAL, Toward::Player);
+        let colour = name.strip_suffix("_bed").unwrap_or(name);
+        crate::beds::shape(b, move |n| format!("{colour}_{n}"))
+            .hardness(0.2)
+            .mined_by("axe", tool_tier::HAND)
+            .tab(&crate::tabs::FUNCTIONAL);
     }
 }
 
@@ -1054,8 +1286,17 @@ fn mc_campfire(r: &mut Registry) {
     const FIRE: (&str, [f32; 4]) = ("campfire_fire", [0.0, 0.0, 16.0, 16.0]);
     // Minecraft's planes run 0.8-15.2 turned 45 degrees and rescaled to the corners: 21.2 wide.
     const HALF: f32 = 10.6;
+    r.particle(&MC_CAMPFIRE_SMOKE)
+        .textures(&MC_SMOKE_PICTURES)
+        .life(4.0, 6.5)
+        .size(0.6, 1.2)
+        .gravity(0.0)
+        .drag(1.0)
+        .color(0xffff_fff2, 0xffff_ff00)
+        .translucent();
     r.block(Block::generated(MC_CAMPFIRE.to_string()))
         .sound_group("wood")
+        .far_particles(&["mc_campfire_smoke"])
         .texture(L)
         .model_box_faces(
             [1.0, 0.0, 0.0],
@@ -1131,6 +1372,54 @@ fn mc_campfire(r: &mut Registry) {
         .set(&LIGHT_STRENGTH, 1.25)
         .hardness(2.0)
         .mined_by("axe", tool_tier::HAND)
+        .tab(&crate::tabs::FUNCTIONAL);
+}
+
+/// `MC_FIRE`: Minecraft's `template_fire_floor` and `template_fire_side` (x4) box by box. Minecraft's
+/// `rescale` (the leaning planes stretched by 1 / cos 22.5 across the turn) is done on the boxes, since
+/// the engine's tilt turns without it; the side planes 0.01 in from each face, drawn both ways.
+fn mc_fire(r: &mut Registry) {
+    const NO: (&str, [f32; 4]) = ("", weft_sdk::abi::UV_NO_FACE);
+    const F0: (&str, [f32; 4]) = ("fire_0", [0.0, 0.0, 16.0, 16.0]);
+    const F1: (&str, [f32; 4]) = ("fire_1", [0.0, 0.0, 16.0, 16.0]);
+    // Rescale about the turn's origin (8): k = 1 / cos(22.5 deg).
+    const K: f32 = 1.082_392_2;
+    let st = |v: f32| 8.0 + (v - 8.0) * K;
+    let (lo, hi) = (st(0.0), st(22.4));
+    let o = [8.0, 8.0, 8.0];
+    r.block(Block::generated(MC_FIRE.to_string()))
+        .not_solid()
+        .cutout()
+        .drops_nothing()
+        .hardness(0.0)
+        .texture("fire_0")
+        // The light's colour first, as `mc_campfire`: a box of no size in the engine fire.
+        .model_box_faces([8.0, 1.0, 8.0], [8.0, 1.0, 8.0], [NO, NO, ("core:fire", [0.0, 0.0, 16.0, 16.0]), NO, NO, NO])
+        .unshaded()
+        // The floor: two planes across z leaning about x, two across x leaning about z.
+        .model_box_faces([0.0, lo, st(8.8)], [16.0, hi, st(8.8)], [NO, NO, NO, NO, NO, F0])
+        .tilted(o, Dir::East, -22.5)
+        .unshaded()
+        .model_box_faces([0.0, lo, st(7.2)], [16.0, hi, st(7.2)], [NO, NO, NO, NO, F0, NO])
+        .tilted(o, Dir::East, 22.5)
+        .unshaded()
+        .model_box_faces([st(8.8), lo, 0.0], [st(8.8), hi, 16.0], [F0, NO, NO, NO, NO, NO])
+        .tilted(o, Dir::South, -22.5)
+        .unshaded()
+        .model_box_faces([st(7.2), lo, 0.0], [st(7.2), hi, 16.0], [NO, F0, NO, NO, NO, NO])
+        .tilted(o, Dir::South, 22.5)
+        .unshaded()
+        // The sides (`fire_side` turned 0, 90, 180, 270 about y), both faces.
+        .model_box_faces([0.0, 0.0, 0.01], [16.0, 22.4, 0.01], [NO, NO, NO, NO, F1, F1])
+        .unshaded()
+        .model_box_faces([15.99, 0.0, 0.0], [15.99, 22.4, 16.0], [F1, F1, NO, NO, NO, NO])
+        .unshaded()
+        .model_box_faces([0.0, 0.0, 15.99], [16.0, 22.4, 15.99], [NO, NO, NO, NO, F1, F1])
+        .unshaded()
+        .model_box_faces([0.01, 0.0, 0.0], [0.01, 22.4, 16.0], [F1, F1, NO, NO, NO, NO])
+        .unshaded()
+        .hitbox([0.0, 0.0, 0.0], [16.0, 1.0, 16.0])
+        .light_rgb(15, 9, 5)
         .tab(&crate::tabs::FUNCTIONAL);
 }
 
@@ -1247,6 +1536,49 @@ pub const COMPARISON_SET: &[&str] = &[
     "sweet_berry_bush",
     "powder_snow",
     "mc_campfire",
+    "mc_fire",
+    "terracotta",
+    "polished_andesite",
+    "polished_granite",
+    "netherrack",
+    "magma_block",
+    "crying_obsidian",
+    "raw_iron_block",
+    "packed_mud",
+    "deepslate_coal_ore",
+    "deepslate_iron_ore",
+    "deepslate_copper_ore",
+    "deepslate_gold_ore",
+    "deepslate_diamond_ore",
+    "deepslate_redstone_ore",
+    "cut_sandstone",
+    "large_fern",
+    "tall_seagrass",
+    "kelp_plant",
+    "bell",
+    "tripwire",
+    "tripwire_hook",
+    "torchflower",
+    "mangrove_propagule",
+    "bamboo_fence",
+    "lightning_rod",
+    "turtle_egg",
+    "white_bed",
+    "orange_bed",
+    "magenta_bed",
+    "light_blue_bed",
+    "yellow_bed",
+    "lime_bed",
+    "pink_bed",
+    "gray_bed",
+    "light_gray_bed",
+    "cyan_bed",
+    "purple_bed",
+    "blue_bed",
+    "brown_bed",
+    "green_bed",
+    "red_bed",
+    "black_bed",
 ];
 
 /// The dyed shaped blocks: `<colour>_stained_glass_pane`, `<colour>_carpet`, `<colour>_candle`.
@@ -1606,17 +1938,46 @@ mod tests {
         for n in COMPARISON_EXTRAS
             .iter()
             .map(|n| n.to_string())
-            .chain([MC_CAMPFIRE.to_string()])
+            .chain([MC_CAMPFIRE.to_string(), MC_FIRE.to_string()])
             .chain(WOOD_BUTTONS.iter().map(|w| format!("{w}_button")))
         {
             let key = format!("block.base.{n} =");
             assert!(en.contains(&key) && ru.contains(&key), "{n}: no name");
         }
-        for t in MC_CAMPFIRE_PICTURES {
+        for t in MC_CAMPFIRE_PICTURES.iter().chain(MC_FIRE_PICTURES.iter()) {
             assert!(tex.join(format!("{t}.png")).exists(), "no texture {t}");
+        }
+        let particles = tex.parent().unwrap().join("particle");
+        for t in MC_SMOKE_PICTURES {
+            assert!(particles.join(format!("{t}.png")).exists(), "no particle picture {t}");
         }
         for t in COMPARISON_PICTURES {
             assert!(tex.join(format!("{t}.png")).exists(), "no texture {t}");
+        }
+        // The comparison set's fourth batch.
+        for n in COMPARISON_FOURTH {
+            let key = format!("block.base.{n} =");
+            assert!(en.contains(&key) && ru.contains(&key), "{n}: no name");
+        }
+        for t in COMPARISON_FOURTH_PICTURES {
+            assert!(tex.join(format!("{t}.png")).exists(), "no texture {t}");
+        }
+        // ... and its fifth.
+        for n in COMPARISON_FIFTH {
+            let key = format!("block.base.{n} =");
+            assert!(en.contains(&key) && ru.contains(&key), "{n}: no name");
+        }
+        for t in COMPARISON_FIFTH_PICTURES {
+            assert!(tex.join(format!("{t}.png")).exists(), "no texture {t}");
+        }
+        // ... and its beds, each in eight pictures of its own.
+        for n in COMPARISON_BEDS {
+            let key = format!("block.base.{n} =");
+            assert!(en.contains(&key) && ru.contains(&key), "{n}: no name");
+            let colour = n.strip_suffix("_bed").unwrap();
+            for t in COMPARISON_BED_PICTURES {
+                assert!(tex.join(format!("{colour}_{t}.png")).exists(), "no texture {colour}_{t}");
+            }
         }
         // The shaped blocks: panes draw in their glass, carpets in their wool, the path in its sides.
         for n in shaped_names() {

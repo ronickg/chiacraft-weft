@@ -2251,6 +2251,18 @@ impl<'a> BlockBuilder<'a> {
         self.set_text(&c::AMBIENT_PARTICLE, &kinds)
     }
 
+    /// chiacraft: particles of `kinds` clients show over this block at any distance it is drawn,
+    /// not only near the player (vanilla's campfire smoke): each tick a chance of 0.11 of two or
+    /// three. Only for a block that gives light (clients find it through the lights they draw).
+    pub fn far_particles(self, kinds: &[&str]) -> Self {
+        let kinds = kinds
+            .iter()
+            .map(|k| crate::full_name(k))
+            .collect::<Vec<_>>()
+            .join(",");
+        self.set_text(&c::AMBIENT_FAR, &kinds)
+    }
+
     pub fn on_use(self, f: impl Fn(&mut Use) -> bool + Send + Sync + 'static) -> Self {
         let cb = callback(move |a: &mut abi::UseArgs| {
             let handled = f(Use::wrap(a));
