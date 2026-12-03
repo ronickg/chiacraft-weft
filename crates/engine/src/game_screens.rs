@@ -224,6 +224,14 @@ impl Screen for MenuScreen {
         true
     }
 
+    fn game_window(&self) -> bool {
+        content()
+            .game
+            .menus
+            .get(self.kind as usize)
+            .is_some_and(|m| m.flags & crate::tag_bits::screen::GAME_WINDOW != 0)
+    }
+
     fn build(&mut self, ui: &mut Ui, cx: &BuildCx) {
         let c = content();
         ui.root_style(Style::default().stretch());
