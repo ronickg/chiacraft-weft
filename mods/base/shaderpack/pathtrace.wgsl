@@ -17,7 +17,6 @@
 // diffuse and specular to the engine's images and the picture itself (`pt.mode` 0), or only B
 // for a denoiser to add the light onto (1).
 
-const PT_SUN_CONE: f32 = 0.012;
 const PT_REACH: f32 = 384.0;
 
 fn pt_unpack_rgb(c: u32) -> vec3<f32> {
@@ -1684,7 +1683,7 @@ fn cs_trace(@builtin(global_invocation_id) id: vec3<u32>) {
     let l = light_dir();
     var sun = 0.0;
     if dot(ng, l) > 0.0 && light_strength() > 0.0 {
-        sun = dot(rt_sun_soft(h.rel + lift, ng, l, false, PT_SUN_CONE, px, false), vec3(1.0 / 3.0));
+        sun = dot(rt_sun_soft(h.rel + lift, ng, l, false, sun_cone(), px, false), vec3(1.0 / 3.0));
         // As the world's traced sun (`world.wgsl` `sun_shadow_near`): the models' shadows (mobs
         // and players are not in the traced scene) and the clouds'. Without them a rainy day's
         // ground stayed sunlit where the world's lay under its clouds (w33).

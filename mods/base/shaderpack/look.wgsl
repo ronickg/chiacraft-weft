@@ -490,6 +490,14 @@ const OPT_RT_ALPHA_EXACT: u32 = 152u;
 fn rt_alpha_exact() -> bool {
     return fantasy_opt(OPT_RT_ALPHA_EXACT) > 0.5;
 }
+// `base:look_sun_cone` (option 153): the radius of the sun's (and moon's) disc the traced shadow rays
+// aim into (`rt_sun_soft`), in thousandths of a radian; 0 as made: 0.012, the softer disc (2.6x the
+// real sun's). 4.65: the real sun's 0.00465 (0.27 degrees), penumbrae the width it casts.
+const OPT_SUN_CONE: u32 = 153u;
+fn sun_cone() -> f32 {
+    let k = fantasy_opt(OPT_SUN_CONE);
+    return select(0.012, k * 0.001, k > 0.0);
+}
 // The sky's march (`atm_sky`), Bliss's (ROBOBO_sky.glsl, method only; rebuilt from its source
 // 11-25, Ronald's "nearly one-to-one"): Rayleigh, Mie and Bliss's ozone (its cross-section x number
 // density, peaking at 35 km: about a tenth of real air's, which tinted our twilight purple).

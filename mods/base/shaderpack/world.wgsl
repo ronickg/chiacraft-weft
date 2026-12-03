@@ -469,8 +469,8 @@ fn vs_quad(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> 
 const PLANT_SHADOW_LIFT: f32 = 0.7;
 // Traced shadows: the radius of the sun's (and moon's) disc the rays aim into (radians), with
 // temporal anti-aliasing on (`rt_sun_soft`): soft edges that widen with the distance to what casts
-// them. The real sun's is 0.0047; a little more, as shader packs' suns, reads as softer light.
-const SUN_CONE: f32 = 0.012;
+// them. The real sun's is 0.0047; 0.012 as made, as shader packs' suns, reads as softer light
+// (`base:look_sun_cone`, `sun_cone`).
 
 // Traced shadows reach this far from the eye (blocks); the far shadow map (the terrain alone while
 // tracing) takes over past it, over the last fifth. At view 32 the far land is most of the frame,
@@ -676,7 +676,7 @@ fn sun_shadow_near(in: VOut, n: vec3<f32>, cs: f32) -> f32 {
         }
         RT_GLASS_CLEAR = glass_remix();
         RT_ALPHA_EXACT = rt_alpha_exact();
-        let t = rt_sun_soft(in.rel, n, light_dir(), in.kind.z != 0u, SUN_CONE, in.clip.xy, scene.rt.z > 0.5);
+        let t = rt_sun_soft(in.rel, n, light_dir(), in.kind.z != 0u, sun_cone(), in.clip.xy, scene.rt.z > 0.5);
         traced = min(dot(t, vec3(1.0 / 3.0)), cover) * models_shadow(in.rel, n) * cs;
         fade = smoothstep(RT_REACH * 0.8, RT_REACH, in.dist);
         if fade <= 0.0 {
@@ -2144,7 +2144,7 @@ fn water(in: VOut, albedo: vec4<f32>, see_through: bool) -> WaterLit {
         let up = vec3(0.0, 1.0, 0.0);
         RT_GLASS_CLEAR = glass_remix();
         RT_ALPHA_EXACT = rt_alpha_exact();
-        let traced = vec2(dot(rt_sun_soft(in.rel, up, light_dir(), false, SUN_CONE, in.clip.xy, scene.rt.z > 0.5), vec3(1.0 / 3.0)) * models_shadow(in.rel, up), 1.0);
+        let traced = vec2(dot(rt_sun_soft(in.rel, up, light_dir(), false, sun_cone(), in.clip.xy, scene.rt.z > 0.5), vec3(1.0 / 3.0)) * models_shadow(in.rel, up), 1.0);
         near_map = mix(traced, near_map, smoothstep(RT_REACH * 0.8, RT_REACH, in.dist));
     }
     let shadow = mix(1.0, min(near_map.x, smoothstep(0.3, 0.8, in.light.x)), near_map.y) * smoothstep(0.75, 1.0, max(in.light.x, near_map.y)) * cloud_shadow(in.rel);
