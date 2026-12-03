@@ -877,7 +877,9 @@ pub fn made(job: LodJob, mut words: Vec<u32>) {
             }
         }
         let snapshot = crate::generation::Snapshot::new(content(), job.dim, job.seed, u32::MAX);
+        let meshing = Instant::now();
         let (quads, counts, y) = mesh(snapshot, job.key, &words, &job.columns, &job.terrain, job.cells);
+        mesh_time::add(meshing.elapsed());
         let mesh = Arc::new(LodMesh { key: job.key, quads, counts, y });
         trace::step(job.key, "meshed", 0, false);
         timing::stamp(job.key, timing::Stage::Meshed);
@@ -1180,13 +1182,56 @@ fn mesh(
             .as_ref()
             .and_then(|cells| cells[(i + 1) as usize][(j + 1) as usize])
     };
+    // chiacraft (cave-sky, 12-03): how far a cave under a roof lies from an open cut, in blocks
+    // through the cave's columns, up to the sky's reach. A sinkhole's shaft is wider below than
+    // its mouth: the walls and faces under its rim take the shaft's light from the side, as the
+    // cubes' sky light spreads (upstream shaded them by depth under the roof only: nc87 cs7,
+    // seed 5's sinkhole walls black under a 5-block rim beside the open shaft).
+    let open_reach = {
+        let bfs = Instant::now();
+        let span = -BORDER..SIDE - BORDER;
+        let index = |i: i32, j: i32| ((j + BORDER) * SIDE + i + BORDER) as usize;
+        let mut queue = std::collections::VecDeque::new();
+        for j in span.clone() {
+            for i in span.clone() {
+                if cave_cut(words, i, j) {
+                    queue.push_back((i, j));
+                }
+            }
+        }
+        // A tile with no cut has nothing to spread: no grid at all.
+        let mut reach = if queue.is_empty() { Vec::new() } else { vec![i32::MAX; (SIDE * SIDE) as usize] };
+        for &(i, j) in &queue {
+            reach[index(i, j)] = 0;
+        }
+        let spread = !queue.is_empty();
+        while let Some((i, j)) = queue.pop_front() {
+            let next = reach[index(i, j)] + s;
+            if next >= CAVE_LIGHT_REACH {
+                continue;
+            }
+            for (ni, nj) in [(i - 1, j), (i + 1, j), (i, j - 1), (i, j + 1)] {
+                if span.contains(&ni) && span.contains(&nj) && reach[index(ni, nj)] > next && cave_gap(words, ni, nj).is_some() {
+                    reach[index(ni, nj)] = next;
+                    queue.push_back((ni, nj));
+                }
+            }
+        }
+        mesh_time::add_open_reach(bfs.elapsed(), spread);
+        move |i: i32, j: i32| {
+            if !reach.is_empty() && span.contains(&i) && span.contains(&j) { reach[index(i, j)] } else { i32::MAX }
+        }
+    };
     for j in 0..CELLS {
         for i in 0..CELLS {
             let y = column(&h, i, j);
             let (top, biome, _, light) = at(i, j);
             let lit = ground_light(i, j, y, light);
             let lit = cave_mouth(i, j).map_or(lit, |mouth| {
-                let loss = if key.level == 0 && cave_has_floor(words, i, j) { 0 } else { mouth - y };
+                // chiacraft (cave-sky, 12-02): a cut's floor in reach lies open to the sky at every
+                // level (upstream: level 0 only; nc76 cp0: a level-2 tile drew seed 5's sinkhole floor
+                // at sky-15, black, where its cubes are lit stone).
+                let loss = if cave_has_floor(words, i, j) { 0 } else { mouth - y };
                 shade_sky(lit, loss)
             });
             let (tex, tint) = face_of(top, 3);
@@ -1219,7 +1264,7 @@ fn mesh(
                         tint,
                         biome,
                         ao: 0xFF,
-                        light: shade_sky(light, CAVE_LIGHT_REACH),
+                        light: shade_sky(light, CAVE_LIGHT_REACH.min(open_reach(i, j))),
                         part: ALWAYS,
                         cover: None,
                     });
@@ -1272,10 +1317,17 @@ fn mesh(
                     } else {
                         ny + 1
                     };
-                    let open_sky = key.level == 0 && cave_cut(words, ni, nj) && cave_has_floor(words, ni, nj);
-                    let sky = (bottom, y + 1, if open_sky { None } else { mouth });
-                    let below_roof = other_gap.map(|(a, b)| (a, b, Some(b + CAVE_LIGHT_REACH / 2)));
-                    let mut emit = |from: i32, to: i32, state: u32, mouth: Option<i32>| {
+                    // chiacraft (cave-sky, 12-02): a cut with its floor in reach is a sinkhole open
+                    // to the sky at every level, from whichever column the mouth is (upstream: level
+                    // 0 only and the neighbor's: a coarser tile drew a lit sinkhole floor between
+                    // walls black from 15 under its lip, nc73 cl2).
+                    let open_cut = |a: i32, b: i32| cave_cut(words, a, b) && cave_has_floor(words, a, b);
+                    let open_sky = if cave_mouth(ni, nj).is_some() { open_cut(ni, nj) } else { open_cut(i, j) };
+                    let sky = (bottom, y + 1, if open_sky { None } else { mouth }, i32::MAX);
+                    // Under the cave's roof the wall is lit from the side as far as the cave beside
+                    // it lies from an open cut (`open_reach`).
+                    let below_roof = other_gap.map(|(a, b)| (a, b, Some(b + CAVE_LIGHT_REACH / 2), open_reach(ni, nj)));
+                    let mut emit = |from: i32, to: i32, state: u32, mouth: Option<i32>, side: i32| {
                         if from >= to {
                             return;
                         }
@@ -1291,8 +1343,11 @@ fn mesh(
                                     to
                                 }
                             });
-                            let lit = mouth.map_or(light, |h| shade_sky(light, h - (start + (end - start) / 2)));
-                            let ao = ao_span(&h, i, j, dir, end - 1, start);
+                            let lit = mouth.map_or(light, |h| shade_sky(light, (h - (start + (end - start) / 2)).min(side)));
+                            // A cave's gap is air to the wall's corners, not rock.
+                            let ao = ao_span_with(&h, i, j, dir, end - 1, start, |x, y, z| {
+                                cave_gap(words, x, z).is_some_and(|(floor, roof)| (floor..roof).contains(&y))
+                            });
                             faces.push(Face {
                                 dir: dir as u32,
                                 at: [i * s, start, j * s],
@@ -1310,12 +1365,12 @@ fn mesh(
                         }
                     };
                     let under_floor = if cave_has_floor(words, i, j) { i16::MIN as i32 } else { floor };
-                    for (a, b, shadow) in std::iter::once(sky).chain(below_roof) {
+                    for (a, b, shadow, side) in std::iter::once(sky).chain(below_roof) {
                         for (solid_lo, solid_hi) in [(under_floor, floor), (roof, y + 1)] {
                             let (lo, hi) = (a.max(solid_lo), b.min(solid_hi));
-                            emit(lo, hi.min(y - soil), terrain.stone, shadow);
-                            emit(lo.max(y - soil), hi.min(y), under, shadow);
-                            emit(lo.max(y), hi, top, shadow);
+                            emit(lo, hi.min(y - soil), terrain.stone, shadow, side);
+                            emit(lo.max(y - soil), hi.min(y), under, shadow, side);
+                            emit(lo.max(y), hi, top, shadow, side);
                         }
                     }
                     continue;
@@ -1462,6 +1517,38 @@ fn mesh(
     (parts.concat(), counts, (lo, hi))
 }
 
+/// chiacraft (cave-sky, 12-03): the far mesher's time per tile and the part of it `open_reach`
+/// takes, on the `load` channel at debug every 512 tiles (Manager: show the BFS costs next to nothing).
+mod mesh_time {
+    use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+    use std::time::Duration;
+    static TILES: AtomicU64 = AtomicU64::new(0);
+    static MESH_NS: AtomicU64 = AtomicU64::new(0);
+    static REACH_NS: AtomicU64 = AtomicU64::new(0);
+    static SPREAD: AtomicU64 = AtomicU64::new(0);
+
+    pub fn add_open_reach(took: Duration, spread: bool) {
+        REACH_NS.fetch_add(took.as_nanos() as u64, Relaxed);
+        SPREAD.fetch_add(spread as u64, Relaxed);
+    }
+
+    pub fn add(took: Duration) {
+        let mesh = MESH_NS.fetch_add(took.as_nanos() as u64, Relaxed) + took.as_nanos() as u64;
+        let tiles = TILES.fetch_add(1, Relaxed) + 1;
+        if tiles.is_multiple_of(512) {
+            let reach = REACH_NS.load(Relaxed);
+            log::debug!(
+                target: "load",
+                "far mesh time: {tiles} tiles, {:.1} us a tile, of it open_reach {:.2} us ({:.2}%), {} tiles with a cut",
+                mesh as f64 / tiles as f64 / 1e3,
+                reach as f64 / tiles as f64 / 1e3,
+                reach as f64 * 100.0 / mesh.max(1) as f64,
+                SPREAD.load(Relaxed),
+            );
+        }
+    }
+}
+
 fn shade_sky(light: u32, loss: i32) -> u32 {
     let lost = (loss.clamp(0, 15) as u32).max(light >> 24);
     light & 0xFF_FFFF | (lost << 24)
@@ -1567,6 +1654,14 @@ fn column(h: &[[i32; GRID]; GRID], i: i32, j: i32) -> i32 {
 }
 
 fn ao_bits(h: &[[i32; GRID]; GRID], i: i32, j: i32, dir: usize, by: i32) -> u32 {
+    ao_bits_with(h, i, j, dir, by, |_, _, _| false)
+}
+
+/// `ao_bits` with `air(i, y, j)` saying which blocks under a column's top are open: a cave's gap
+/// (chiacraft, cave-sky 12-03; the height grid alone took everything under a column's top for
+/// rock, so a wall in a cave beside a sinkhole's shaft had every corner shut, ao 0: cv1, the far
+/// wall a flat dark band where the cubes' wall goes from lit to dark).
+fn ao_bits_with(h: &[[i32; GRID]; GRID], i: i32, j: i32, dir: usize, by: i32, air: impl Fn(i32, i32, i32) -> bool) -> u32 {
     let nrm = FACE_DIRS[dir];
     let axis = dir / 2;
     let (ta, tb) = match axis {
@@ -1586,7 +1681,7 @@ fn ao_bits(h: &[[i32; GRID]; GRID], i: i32, j: i32, dir: usize, by: i32) -> u32 
         p2[tb] += sb;
         p3[ta] += sa;
         p3[tb] += sb;
-        let solid = |p: [i32; 3]| column(h, p[0], p[2]) >= p[1];
+        let solid = |p: [i32; 3]| column(h, p[0], p[2]) >= p[1] && !air(p[0], p[1], p[2]);
         let (s1, s2, s3) = (solid(p1), solid(p2), solid(p3));
         let ao = if s1 && s2 { 0 } else { 3 - u32::from(s1) - u32::from(s2) - u32::from(s3) };
         bits |= ao << (2 * k);
@@ -1595,8 +1690,13 @@ fn ao_bits(h: &[[i32; GRID]; GRID], i: i32, j: i32, dir: usize, by: i32) -> u32 
 }
 
 fn ao_span(h: &[[i32; GRID]; GRID], i: i32, j: i32, dir: usize, top: i32, bot: i32) -> u32 {
-    let hi = ao_bits(h, i, j, dir, top);
-    let lo = ao_bits(h, i, j, dir, bot);
+    ao_span_with(h, i, j, dir, top, bot, |_, _, _| false)
+}
+
+/// `ao_span` with `air` as in `ao_bits_with`.
+fn ao_span_with(h: &[[i32; GRID]; GRID], i: i32, j: i32, dir: usize, top: i32, bot: i32, air: impl Fn(i32, i32, i32) -> bool) -> u32 {
+    let hi = ao_bits_with(h, i, j, dir, top, &air);
+    let lo = ao_bits_with(h, i, j, dir, bot, &air);
     let mut bits = 0u32;
     for (k, c) in CORNERS[dir].iter().enumerate() {
         let src = if c[1] == 1 { hi } else { lo };

@@ -55,3 +55,9 @@ Left: the sun's glow in the morning haze is now white-blue where Bliss's is crea
 noon and snow a little bluer than Bliss (within 8 of 255). The exposure is Bliss's (it matches Bliss's luma on its
 scenes within 1-6), so our own world stays brighter than HDR off (view A luma 127 vs 95). View A/B with HDR off at
 launch did not run: `until warmed` never passes with the HDR world off (the Mac test's own HDR-off shots stand in).
+
+## Bliss's sun (12-02, branch f2-forest)
+
+Ronald: "Yes, Bliss's sun". `look_sun_white` as made is now 0 (Bliss's whole 4300 K through the air); 0.4 cast the demo
+world's crowns blue-grey against Bliss's (hv1202 round 6, F2 near leaves 51 78 28; Bliss's sun 56 77 19; Bliss 68 92 19).
+The veil and the rest unchanged. Before/after in round 7 (`sheets/r7_*`).
