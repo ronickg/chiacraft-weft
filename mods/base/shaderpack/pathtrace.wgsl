@@ -1038,13 +1038,45 @@ struct PtLamp {
 // (living fire, 12-03) A flame lamp's flicker this frame: xyz how far its light has moved (blocks),
 // w its power's scale, uncapped; the raster pack's own (`flame_flicker` by `flame_seed` of its block,
 // as `scene.flames` and the drawn flame), so every path flickers each flame alike. Not a flame, or
-// `base:fx_fire` 0: still.
+// `base:fx_fire` 0: still. Under a denoiser (mode 1) its power stays steady: the denoiser's ~20
+// frames of history averaged a flicker away (f1pt: a torch's pool moved 0.4 % where raster's moved
+// 3 %), so there `fs_pt_finish` scales the denoised light by it instead (`pt_fire_factor`).
 fn pt_flame(lamp: PtLamp) -> vec4<f32> {
     if lamp.flame == 0u || fire_strength() <= 0.0 {
         return vec4(0.0, 0.0, 0.0, 1.0);
     }
     let fl = flame_flicker(flame_seed(lamp.lp), fire_time());
-    return vec4(fl.yzw, fl.x);
+    return vec4(fl.yzw, select(fl.x, 1.0, pt.mode == 1u));
+}
+
+// (living fire) Under a denoiser: how much this pixel's light flickers this frame, for
+// `fs_pt_finish` to scale the denoised light by. The flames whose lightmap level matches the hit's
+// (`fire_lit`, as the raster pass weighs them), on the lamps' share of the light (`share` the sky's,
+// `night_sky_share`): sunlight by a torch stays still.
+fn pt_fire_factor(block: vec3<f32>, rel: vec3<f32>, share: f32) -> f32 {
+    if pt.mode != 1u {
+        return 1.0;
+    }
+    _ = fire_lit(block, rel);
+    return 1.0 + (FIRE_GAIN - 1.0) * (1.0 - share);
+}
+
+// The kind's alpha (1 to 1.25: traced) carries the sky's share and the fire's factor to
+// `fs_pt_finish`, 6 bits each: the share 0..1, the factor 0.5..1.5 (in 62 steps, so 1 stays 1).
+fn pt_kind_alpha(share: f32, fire: f32) -> f32 {
+    let s = round(clamp(share, 0.0, 1.0) * 63.0);
+    let f = round(clamp(fire - 0.5, 0.0, 1.0) * 62.0);
+    return 1.0 + (s + 64.0 * f) / 16384.0;
+}
+
+fn pt_kind_share(a: f32) -> f32 {
+    let v = u32(round(max(a - 1.0, 0.0) * 16384.0));
+    return f32(v & 63u) / 63.0;
+}
+
+fn pt_kind_fire(a: f32) -> f32 {
+    let v = u32(round(max(a - 1.0, 0.0) * 16384.0));
+    return 0.5 + f32((v >> 6u) & 63u) / 62.0;
 }
 
 // A lamp's middle as its light leaves it: a flame (bit 30) a little above its block's middle, moved
@@ -2225,8 +2257,8 @@ fn cs_trace(@builtin(global_invocation_id) id: vec3<u32>) {
     // The light alone for the denoisers (with the air's share through it under one, mode 1).
     pt_out[at] = vec4(dif, diffuse_t);
     pt_out[at + 1u] = vec4(spe, specular_t);
-    // The share rides in the kind (1 to 1.25: traced) for `fs_pt_finish`.
-    pt_out[at + 2u] = vec4(under, 1.0 + 0.25 * share);
+    // The share and the fire's flicker ride in the kind (1 to 1.25: traced) for `fs_pt_finish`.
+    pt_out[at + 2u] = vec4(under, pt_kind_alpha(share, pt_fire_factor(h.light.yzw, h.rel, share)));
 }
 
 struct PtOut {
@@ -2275,9 +2307,11 @@ fn fs_pt_finish(in: PtOut) -> @location(0) vec4<f32> {
     let light = textureLoad(textures[pt.light], vec2<i32>(px), 0).rgb;
     // The pixel's sky share as `cs_trace` found it: left at 1, the whole denoised light went
     // the night's blue, a fire's with it.
-    NIGHT_SKY_SHARE = clamp((kind.a - 1.0) * 4.0, 0.0, 1.0);
+    NIGHT_SKY_SHARE = pt_kind_share(kind.a);
+    // The flames' flicker this frame (`pt_fire_factor`): the denoised light is their steady power's.
+    let lit = light * pt_kind_fire(kind.a);
     if pt.plain != 0u {
-        return vec4(kind.rgb + light, 0.0);
+        return vec4(kind.rgb + lit, 0.0);
     }
-    return vec4(display(kind.rgb + light), 0.0);
+    return vec4(display(kind.rgb + lit), 0.0);
 }

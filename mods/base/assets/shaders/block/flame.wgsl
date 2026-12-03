@@ -49,7 +49,7 @@ fn shade(p: BlockPixel) -> vec4<f32> {
     let x = (q.x - 0.5) * 2.0;
     let y = 1.0 - q.y;
     // Taller as it burns brighter.
-    let h = clamp(0.8 + (fl.x - 1.0) * 1.8 + 0.07 * fire_noise(t * 3.1 + o, s), 0.55, 1.0);
+    let h = clamp(0.8 + (fl.x - 1.0) * 0.75 + 0.07 * fire_noise(t * 3.1 + o, s), 0.55, 1.0);
     let r = y / h;
     // It leans with its draught (the light's sideways move) and its own slow sway, more higher up.
     let lean = (fl.y + fl.w) * 4.0 + 0.18 * k * fire_noise(t * 1.3 + o + plane, s + 1u);

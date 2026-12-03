@@ -3857,8 +3857,9 @@ fn fire_noise(x: f32, s: u32) -> f32 {
 // edge waver. Three bands at rates no two of which share a beat (0.53, 2.3 and 7.4 Hz, amplitudes
 // falling about as 1/f), and a draught: a slow envelope that now and then rises and sets the flame
 // swinging at ~5 Hz for a few seconds, brighter while it lasts (a candle in a gust, cpldcpu's
-// photodiode). At strength 1 the brightness spans about +-10 %, the light's middle a few
-// hundredths of a block, more upward than sideways. Strength 0: still.
+// photodiode). At strength 1 the brightness spans about +-25 %, the light's middle a few
+// hundredths of a block, more upward than sideways. Strength 0: still. (+-10 % at first: f1 at
+// night, a torch's pool on the floor moved 3 % on screen, the room under 1 %: no flicker to see.)
 fn flame_flicker(seed: f32, t: f32) -> vec4<f32> {
     let k = fire_strength();
     if k <= 0.0 {
@@ -3872,7 +3873,7 @@ fn flame_flicker(seed: f32, t: f32) -> vec4<f32> {
     let gust = pow(max(fire_noise(t * 0.17 + o * 0.3, s + 3u), 0.0), 2.0);
     let swing = sin(t * 31.4 + o * 6.28) * gust;
     let n = slow * 0.45 + mid * 0.33 + fast * 0.17 + swing * 0.5 + gust * 0.25;
-    let bright = max(1.0 + 0.09 * k * n, 0.3);
+    let bright = max(1.0 + 0.22 * k * n, 0.3);
     let side = vec2(fire_noise(t * 1.7 + o * 1.3, s + 4u), fire_noise(t * 1.9 + o * 2.1, s + 5u)) * 0.03 + vec2(swing * 0.04, 0.0);
     let up = (mid * 0.5 + fast * 0.5) * 0.035;
     return vec4(bright, vec3(side.x, up, side.y) * k);

@@ -73,3 +73,26 @@ two torches move together. The same function drives:
    lands in dev).
 
 A setting `base:look_fire_flicker` (0..2, 1 as made: on by default, strength only).
+
+## First results (f1, 5090, 12-03)
+
+A torch-lit stone room at midnight, clips with fire on and off (`base:fx_fire`), raster and path
+traced. Mean luma of a floor patch beside the floor torch, over 12 s:
+
+| path | fire on: range (sd) | fire off |
+|---|---|---|
+| raster | 2.7 of 87 (0.8) | 0.13 |
+| path traced | 0.43 of 110 (0.13) | 0.13 |
+
+- The design's +-10 % came out about +-1.5 % on screen in raster (several torches and the ambient
+  share each pixel; the tone curve squeezes the rest): there, but nobody would call it flicker.
+  Now +-25 % (`0.22` in `flame_flicker`); the drawn flame's height follows it a third as much.
+- Path traced it was all but gone: our denoiser (SVGF, `denoise.wgsl`) blends a new frame in at
+  5 %, ~20 frames of history, which keeps about 20 % of a 2.3 Hz flicker at 60 fps and 6 % of a
+  7.4 Hz one. So under the denoiser the lamps' power stays steady in the tracer, and the pack's
+  `fs_pt_finish` scales the denoised light by the flicker of this frame instead: the tracer works
+  out each pixel's factor as the raster pass does (`fire_lit` on the hit's lightmap, on the lamps'
+  share of its light) and hands it on in the kind's alpha beside the sky share. No engine change.
+  Without a denoiser (or under DLSS's own) the tracer's lamps still flicker themselves.
+- The floor torch's drawn flame reads well (licking tongues, white-yellow core, red rim). Wall
+  torches showed no flame in either path: f2 shoots them from the side to see where it goes.
