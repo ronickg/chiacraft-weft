@@ -3215,7 +3215,9 @@ fn vs_forest(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -
     out.rel = rel + offset;
     out.clip = scene.view_proj * vec4(out.rel, 1.0);
     out.uv = corner * vec2(0.5, -0.5) + 0.5;
-    out.layer = records[f + 3u];
+    out.layer = records[f + 3u] & 0xffffu;
+    // The tree's biome + 1 (the engine's `instance_atlas`, 0 unknown) for `snow_cover`, as `slot_biome` puts it.
+    out.slot = (records[f + 3u] >> 16u) << 16u;
     out.pos = vec3<f32>((origins[ii].xyz + g.cam_cube.xyz) * 16) + center + offset;
     out.dist = length(out.rel);
     // Lit as a crown's top: the sun's side of it is what a far tree shows from above and around.
@@ -3257,7 +3259,9 @@ fn vs_forest_shadow(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii:
     out.rel = rel + offset;
     out.clip = scene.view_proj * vec4(out.rel, 1.0);
     out.uv = corner * vec2(0.5, -0.5) + 0.5;
-    out.layer = records[f + 3u];
+    out.layer = records[f + 3u] & 0xffffu;
+    // The tree's biome + 1 (the engine's `instance_atlas`, 0 unknown) for `snow_cover`, as `slot_biome` puts it.
+    out.slot = (records[f + 3u] >> 16u) << 16u;
     out.pos = vec3<f32>((origins[ii].xyz + g.cam_cube.xyz) * 16) + center + offset;
     out.dist = length(out.rel);
     out.normal = normal;
