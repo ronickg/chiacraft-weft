@@ -378,8 +378,10 @@ pub static LOOK_SUN_CONE: Config<f32> = Config::named("look_sun_cone");
 /// the plateau. For Ronald's before/after: the default stays until he picks.
 pub static LOOK_PT_LAMP_HOT: Config<f32> = Config::named("look_pt_lamp_hot");
 /// Option 156: under path tracing, a flame (torch, candle) as a sphere light of this radius in blocks,
-/// sampled by solid angle: the exact inverse square outside it, its own radiance inside, no plateau
-/// and no per-draw cap (0 as made: off; 0.09 a torch's flame). Ronald's arm D (rt-accuracy s6).
+/// sampled by solid angle: the exact inverse square outside it, its own radiance inside, no plateau,
+/// no per-draw cap and no near cap on a flame's light (glowing blocks keep theirs). 0.09 as made, a
+/// torch's flame (Ronald 12-03, "make D default"); 0 the old flame, so arms A to C stay choosable with
+/// `look_pt_lamp_hot` and `core:pt_nee_near_cap`. Rt-accuracy s6 arm D.
 pub static LOOK_PT_LAMP_SPHERE: Config<f32> = Config::named("look_pt_lamp_sphere");
 /// In the path tracer, the share of a metal's diffuse light it keeps (LabPBR metals: gold, iron,
 /// copper blocks). 0.5 as made, the world's pass's own (`lit * (1 - 0.5 * metal)`: with none the
@@ -783,7 +785,7 @@ pub fn register(r: &mut Registry) {
     crate::developer::page(r.config(&LOOK_RT_ALPHA_EXACT).float(1.0, 0.0, 1.0).step(1.0));
     crate::developer::page(r.config(&LOOK_SUN_CONE).float(4.65, 0.0, 30.0));
     crate::developer::page(r.config(&LOOK_PT_LAMP_HOT).float(0.0, 0.0, 1000.0));
-    crate::developer::page(r.config(&LOOK_PT_LAMP_SPHERE).float(0.0, 0.0, 0.5));
+    crate::developer::page(r.config(&LOOK_PT_LAMP_SPHERE).float(0.09, 0.0, 0.5));
     crate::developer::page(r.config(&LOOK_PT_METAL_DIFFUSE).float(0.5, 0.0, 1.0));
     crate::developer::page(r.config(&LOOK_PT_LAMP_AIR).float(0.002, 0.0, 1.0));
     crate::developer::page(r.config(&LOOK_PCSS).float(1.0, 0.0, 1.0));
