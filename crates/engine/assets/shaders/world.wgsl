@@ -684,8 +684,10 @@ fn lod_vertex(vi: u32, ii: u32) -> LodOut {
     let covered = ((w3 >> LOD_FACE_COVER_SHIFT) & 1u) != 0u;
     let partial = ((w0 >> LOD_FACE_PARTIAL_SHIFT) & 1u) != 0u;
     let kind_raw = lod_tint(w0);
-    // chiacraft (lod-ab step 2b): a far leaf box tinted from the table is leaves as any other.
-    let table_leaves = kind_raw == LOD_FACE_TABLE_LEAVES;
+    // chiacraft (lod-ab step 2b): a far leaf box tinted from the table is leaves as any other. Only
+    // on a covered face: elsewhere the field is the tint kind, and kind 3 is water (fc3: far water
+    // tinted as grass, a pale yellow bay).
+    let table_leaves = covered && kind_raw == LOD_FACE_TABLE_LEAVES;
     let kind = select(kind_raw, LOD_FACE_FILLED_LEAVES, table_leaves);
     let plant = partial && covered && kind == LOD_FACE_PLANT;
     // chiacraft: a merged far cell of leaves (whole, not a box part) is leaves, not a grass wall:
