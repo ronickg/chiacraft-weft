@@ -1920,7 +1920,6 @@ fn lod_region_messages(dim: u32, regions: Vec<Vec<lod_tops::LodColumn>>) -> Vec<
         .collect()
 }
 
-
 /// The saved far columns as sent (`ToClient::LodColumns`).
 fn lod_columns<'a>(cols: impl Iterator<Item = &'a lod_tops::LodColumn>) -> Vec<lod_tops::LodColumn> {
     cols.cloned().collect()

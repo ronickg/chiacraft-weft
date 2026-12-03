@@ -642,7 +642,12 @@ impl RawCube {
             (None, Vec::new(), None)
         };
         let Ok(data) = lz4_flex::decompress_size_prepended(&raw) else { return corrupt() };
-        let Some(len) = data.get(..4).map(|b| u32::from_le_bytes(b.try_into().unwrap()) as usize) else { return corrupt() };
+        let Some(len) = data
+            .get(..4)
+            .map(|b| u32::from_le_bytes(b.try_into().unwrap()) as usize)
+        else {
+            return corrupt();
+        };
         let Some(body) = data.get(4..4 + len) else { return corrupt() };
         let mut cube = Cube::read(&mut &body[..], |w| tables.blocks.get(w as usize).copied().unwrap_or(AIR));
         if let Some(b) = cube.as_mut().and_then(|c| c.biomes.as_mut()) {
@@ -706,7 +711,10 @@ fn mask_of(lengths: impl Iterator<Item = u32>) -> [u64; ENTRIES / 64] {
 /// The saved-cube bits of the region file at `path`, from its header (none if it can't be read).
 fn read_region_mask(path: &Path) -> [u64; ENTRIES / 64] {
     let mut raw = vec![0u8; ENTRIES * 8];
-    if File::open(path).and_then(|mut f| f.read_exact(&mut raw)).is_err() {
+    if File::open(path)
+        .and_then(|mut f| f.read_exact(&mut raw))
+        .is_err()
+    {
         return [0; ENTRIES / 64];
     }
     mask_of((0..ENTRIES).map(|i| u32::from_le_bytes(raw[i * 8 + 4..i * 8 + 8].try_into().unwrap())))
@@ -762,7 +770,11 @@ impl Storage {
                     .filter_map(move |e| Some((dim as u32, region_name(&e.file_name().to_string_lossy())?)))
             })
             .collect();
-        log::info!("saved regions listed: {} files in {:.3} s (their cubes read as views reach them)", on_disk.len(), t_list.elapsed().as_secs_f32());
+        log::info!(
+            "saved regions listed: {} files in {:.3} s (their cubes read as views reach them)",
+            on_disk.len(),
+            t_list.elapsed().as_secs_f32()
+        );
         crate::chiacraft::join_timeline::mark(format_args!("storage: {} region files listed", on_disk.len()));
         let lod = dim_dirs
             .iter()
@@ -1532,7 +1544,9 @@ mod tests {
         }
         drop(region);
         let mask = read_region_mask(&path);
-        let set: Vec<usize> = (0..ENTRIES).filter(|&i| mask[i / 64] & (1 << (i % 64)) != 0).collect();
+        let set: Vec<usize> = (0..ENTRIES)
+            .filter(|&i| mask[i / 64] & (1 << (i % 64)) != 0)
+            .collect();
         assert_eq!(set, vec![0, 63, 64, 300, ENTRIES - 1]);
         assert_eq!(read_region_mask(&dir.join("r.9.9.9.bin")), [0; ENTRIES / 64]);
         let _ = std::fs::remove_dir_all(&dir);

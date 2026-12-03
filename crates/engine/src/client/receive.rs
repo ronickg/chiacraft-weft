@@ -50,11 +50,7 @@ impl Client {
         // Behind the loading screen 25 ms a frame. In play what the last frame left over under its
         // interval (2 ms kept back), 3 ms at least and 8 at most: the far view fills fast while
         // frames have room and never makes a frame late.
-        let ms = if self.joined {
-            (self.lod_frame_spare_ms + self.lod_spent_ms - 2.0).clamp(3.0, 8.0)
-        } else {
-            25.0
-        };
+        let ms = if self.joined { (self.lod_frame_spare_ms + self.lod_spent_ms - 2.0).clamp(3.0, 8.0) } else { 25.0 };
         let budget = std::time::Duration::from_secs_f32(ms / 1000.0);
         let t = Instant::now();
         if self.joined && self.far_fill.is_none() && !self.far_fill_logged {
@@ -66,7 +62,10 @@ impl Client {
             // Ordered by the store's blocks first (the server sends whole lists so already), so
             // each slice fills whole blocks: one rebuild each.
             if *done == 0 && !cols.is_sorted_by_key(|c| (block(c).y, block(c).x)) {
-                let mut keyed: Vec<_> = std::mem::take(cols).into_iter().map(|c| ((block(&c).y, block(&c).x), c)).collect();
+                let mut keyed: Vec<_> = std::mem::take(cols)
+                    .into_iter()
+                    .map(|c| ((block(&c).y, block(&c).x), c))
+                    .collect();
                 keyed.sort_unstable_by_key(|k| k.0);
                 *cols = keyed.into_iter().map(|k| k.1).collect();
             }
@@ -86,10 +85,12 @@ impl Client {
             // A part of a whole list after the frame its first part came: what was made since
             // without these columns is made again.
             if !first || part && !all {
-                let (lo, hi) = slice.iter().fold((glam::IVec2::MAX, glam::IVec2::MIN), |(lo, hi), c| {
-                    let p = glam::IVec2::new(c.x, c.z);
-                    (lo.min(p), hi.max(p))
-                });
+                let (lo, hi) = slice
+                    .iter()
+                    .fold((glam::IVec2::MAX, glam::IVec2::MIN), |(lo, hi), c| {
+                        let p = glam::IVec2::new(c.x, c.z);
+                        (lo.min(p), hi.max(p))
+                    });
                 if !slice.is_empty() {
                     self.lod.columns_area_changed(lo, hi);
                 }
