@@ -2175,6 +2175,19 @@ impl LodView {
 }
 
 /// The client's distant terrain: which tiles to show, asking for missing ones, taking made ones.
+/// chiacraft (lod-ab fb1, 12-03): the dimensions (bit per id, under 64) whose world is an imported
+/// one: the server sent a far grid for them (`ToClient::LodFar`, sent only where the save has a
+/// `far.bin`). Their land is the import's, not our formula's, so the far forest (`forest.rs`
+/// `instances`) places none of our scatter trees there (on lod_hv7imp groves of our savanna trees
+/// stood on the import's land 740-1040 blocks out). The server already leaves our scatter out of an
+/// import's saved columns (`lod_tops`, `imported`).
+static IMPORTED_DIMS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Whether dimension `dim`'s world is an imported one (`IMPORTED_DIMS`).
+pub(crate) fn imported(dim: u32) -> bool {
+    dim < 64 && IMPORTED_DIMS.load(std::sync::atomic::Ordering::Relaxed) >> dim & 1 != 0
+}
+
 pub struct Lod {
     /// The land's height at the camera's column, kept while it stays in it.
     ground: Option<((u32, IVec2), i32)>,
@@ -2363,6 +2376,31 @@ impl Lod {
 
     /// `ToClient::LodColumns`: tiles with those columns are made again. `part`: a later part of
     /// a whole list (chiacraft, lod-ab 11-28), every tile already made again by its first.
+    /// chiacraft (lod-ab fb1): dimension `dim` is (or isn't) an imported world (`IMPORTED_DIMS`); on
+    /// a change every tile is made again, as its far forest differs.
+    pub fn set_imported(&mut self, dim: u32, on: bool) {
+        if dim >= 64 {
+            return;
+        }
+        let bit = 1u64 << dim;
+        let old = IMPORTED_DIMS.load(std::sync::atomic::Ordering::Relaxed);
+        let new = if on { old | bit } else { old & !bit };
+        if new == old {
+            return;
+        }
+        IMPORTED_DIMS.store(new, std::sync::atomic::Ordering::Relaxed);
+        log::info!(
+            "lod: dimension {dim} {} an imported world: far forests {}",
+            if on { "is" } else { "is not" },
+            if on { "left out" } else { "drawn" }
+        );
+        self.stale.extend(self.ready.keys().copied());
+        self.stale.extend(self.pending.iter().copied());
+        if !self.stale.is_empty() {
+            self.dirty = true;
+        }
+    }
+
     pub fn set_columns(&mut self, dim: u32, all: bool, part: bool, cols: &[LodColumn]) {
         if all || dim != self.columns_dim {
             // chiacraft (lod-ab, step 2): paged to a swap file past `core:lod_memory` MB.
@@ -4002,7 +4040,7 @@ impl Lod {
                     edit.spec(content()).hash(&mut hash);
                 }
                 let edits_hash = if edits.is_empty() { column_hash } else { hash.finish() };
-                let mut cache = cache::Entry::new(&dir, dim, seed, key, terrain.signature, edits_hash);
+                let mut cache = cache::Entry::new(&dir, dim, seed, key, terrain.signature, edits_hash, cells);
                 let loaded = cache.load(key);
                 timing::stamp(key, timing::Stage::Cached);
                 if let Some(mesh) = loaded {
