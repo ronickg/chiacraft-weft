@@ -1457,6 +1457,7 @@ fn pt_plain(at: u32, px: vec2<f32>, h: RtHit, ng: vec3<f32>, lift: vec3<f32>, su
 
 @compute @workgroup_size(8, 8)
 fn cs_trace(@builtin(global_invocation_id) id: vec3<u32>) {
+    look_init();
     if id.x >= pt.size.x || id.y >= pt.size.y {
         return;
     }
@@ -1938,6 +1939,7 @@ fn fs_pt(in: PtOut) -> PtFrag {
 // wrote (`textures[pt.light]`), finished as the world's pass finishes (`display`).
 @fragment
 fn fs_pt_finish(in: PtOut) -> @location(0) vec4<f32> {
+    look_init();
     let px = vec2<u32>(in.clip.xy);
     let kind = pt_in[(px.y * pt.size.x + px.x) * 3u + 2u];
     if kind.a < 0.5 || kind.a > 1.5 {

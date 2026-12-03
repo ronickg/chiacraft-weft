@@ -82,6 +82,7 @@ fn vs(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> VOut 
 // on the color the one before left; only the first sees the image's alpha.
 @fragment
 fn fs(in: VOut) -> @location(0) vec4<f32> {
+    look_init();
     let first = passes[in.pass_index];
     // Scaled up by `core:upscaler`'s filter when the world is drawn smaller (`world_upscaled`).
     var color = world_upscaled(first.scene, in.uv, in.clip.xy, scene.upscale.x);
@@ -214,6 +215,7 @@ fn fs_low(in: VOut) -> @location(0) vec4<f32> {
 // as before, so TAA still blends the steps.
 @fragment
 fn fs_pre_taa(in: VOut) -> @location(0) vec4<f32> {
+    look_init();
     let pass_ = passes[in.pass_index];
     let px = vec2<i32>(in.clip.xy);
     let color = textureLoad(textures[pass_.scene], px, 0);

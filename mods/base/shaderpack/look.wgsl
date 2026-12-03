@@ -1218,14 +1218,20 @@ fn blend(a: Palette, b: Palette, t: f32) -> Palette {
 // and the far land's pixel calls it some ten times (the haze's two sky colours, the light, the
 // water); on the Pixel 10 the world pass went 52.3 -> 45.0 ms at the vista, 42.0 -> 37.0 in the
 // forest, the same values (Android port, 11-06).
+// Worked out once at the top of every entry point that reads it (`look_init`), not where it is
+// first asked: a driver that inlines every call (PowerVR, NVIDIA) copied the whole of
+// `palette_now` into each of `palette`'s call sites, 86 in the translucent world shader: 200 k of
+// its 484 k expressions, and the Pixel 10's driver compiled it for 584 s, then gave up (12-03).
+// The same values, once per invocation as before.
 var<private> PAL: Palette;
-var<private> PAL_READ: bool = false;
+
+// The pack's per-invocation values, worked out once: the first line of every entry point that
+// reads them (shadercheck2 checks it).
+fn look_init() {
+    PAL = palette_now();
+}
 
 fn palette() -> Palette {
-    if !PAL_READ {
-        PAL = palette_now();
-        PAL_READ = true;
-    }
     return PAL;
 }
 
@@ -3366,8 +3372,11 @@ fn light_on(n: vec3<f32>, light: vec4<f32>, shadow: f32, ao_in: f32, pos: vec3<f
     // In the HDR world a cloud overhead takes some of the sky's light too, not the sun's alone: with
     // the sky's full fill a cloud's shadow kept the land at about 0.72 of its lit brightness, where
     // Bliss's shaded forest falls to 0.4-0.6 (PC shcs_off/shcs_on against Bliss's vista, 11-06).
+    // (The map's part alone: the physical sky's branch returned above. `soft_cloud_shadow` asked
+    // `land_from_sky` again, and every `light_on` carried a dead copy of the whole cloud noise, ~12 k
+    // expressions, into a driver that inlines it: PowerVR, Pixel 10, 12-03. The same value.)
     if scene.frame.x > 0.5 && scene.cloud_shadow.x > 0.5 {
-        c *= mix(0.6, 1.0, soft_cloud_shadow(rel));
+        c *= mix(0.6, 1.0, soft_cloud_shadow_map(rel));
     }
     // Under a forest's canopy most of the floor's light is the sun's, come down through the leaves:
     // green and soft (a rainforest's floor gets 1-2 % of the sun, more of it this way than from the

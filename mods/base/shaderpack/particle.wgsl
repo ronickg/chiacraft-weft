@@ -100,6 +100,7 @@ fn shade(in: VOut) -> vec4<f32> {
 
 @fragment
 fn fs_cutout(in: VOut) -> @location(0) vec4<f32> {
+    look_init();
     let c = shade(in);
     if c.a < 0.5 {
         discard;
@@ -109,6 +110,7 @@ fn fs_cutout(in: VOut) -> @location(0) vec4<f32> {
 
 @fragment
 fn fs_blend(in: VOut) -> @location(0) vec4<f32> {
+    look_init();
     let c = shade(in);
     if c.a < 0.01 {
         discard;

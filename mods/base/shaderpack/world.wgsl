@@ -2384,12 +2384,14 @@ fn sample_cutout(in: VOut, nuv: vec2<f32>, du: vec2<f32>, dv: vec2<f32>) -> vec4
 
 @fragment
 fn fs_opaque(in: VOut) -> WorldOut {
+    look_init();
     PT_CAND = scene.rt.x > 1.5 && in.kind.z == 0u && in.kind.x != TINT_FOLIAGE;
     return world_out(in, pass_tint(opaque(in), vec3(1.0, 0.15, 0.15), false));
 }
 
 @fragment
 fn fs_cutout(in_leaf: VOut) -> WorldOut {
+    look_init();
     let in = stand_leaf(in_leaf);
     LEAF_CUBE = in.kind.z == 0u;
     BLADE_N = blade_normal(in);
@@ -2527,6 +2529,7 @@ fn fs_cutout_depth(in: VOut) {
 
 @fragment
 fn fs_cutout_shade(in_leaf: VOut) -> WorldOut {
+    look_init();
     let in = stand_leaf(in_leaf);
     LEAF_CUBE = in.kind.z == 0u;
     BLADE_N = blade_normal(in);
@@ -2585,6 +2588,7 @@ fn band_faded(rel: vec3<f32>, pixel: vec2<f32>) -> bool {
 // early depth).
 @fragment
 fn fs_opaque_fade(in: VOut) -> WorldOut {
+    look_init();
     if faded(in) {
         discard;
     }
@@ -2593,6 +2597,7 @@ fn fs_opaque_fade(in: VOut) -> WorldOut {
 
 @fragment
 fn fs_cutout_fade(in_leaf: VOut) -> WorldOut {
+    look_init();
     let in = stand_leaf(in_leaf);
     LEAF_CUBE = in.kind.z == 0u;
     BLADE_N = blade_normal(in);
@@ -2740,6 +2745,7 @@ fn translucent(in: VOut) -> vec4<f32> {
 
 @fragment
 fn fs_translucent(in: VOut) -> @location(0) vec4<f32> {
+    look_init();
     return pass_tint(translucent(in), vec3(0.15, 0.35, 1.0), true);
 }
 
@@ -2747,6 +2753,7 @@ fn fs_translucent(in: VOut) -> @location(0) vec4<f32> {
 // pixels it leaves: otherwise the near water ran on over the band and stopped in the meshes' steps.
 @fragment
 fn fs_translucent_fade(in: VOut) -> @location(0) vec4<f32> {
+    look_init();
     if faded(in) {
         discard;
     }
@@ -2759,6 +2766,7 @@ fn fs_translucent_fade(in: VOut) -> @location(0) vec4<f32> {
 // with the water's code each took as long to compile (NVIDIA about 42 s each, 6 per pack load).
 @fragment
 fn fs_layers(in: VOut) -> @location(0) vec4<f32> {
+    look_init();
     if scene.rt.x > 2.5 {
         return pass_tint(plain_shade(in, translucent_albedo(in), in.ao), vec3(1.0, 0.15, 0.15), false);
     }
@@ -3114,6 +3122,7 @@ fn fs_lod_shadow(in: VOut) {
 
 @fragment
 fn fs_lod(in: VOut) -> @location(0) vec4<f32> {
+    look_init();
     // Where cubes show the ground they stand there, except for the pixels they leave as they fade.
     if (lod_hidden(in) && !faded(in)) || lod_faded(in) {
         discard;
@@ -3126,6 +3135,7 @@ fn fs_lod(in: VOut) -> @location(0) vec4<f32> {
 // land: on the Pixel 10 (PowerVR) the discard alone cost a third of the world pass at the vista.
 @fragment
 fn fs_lod_open(in: VOut) -> @location(0) vec4<f32> {
+    look_init();
     // (No `lod_faded` here either: a tile fading between detail levels is drawn whole for its moment.)
     return pass_tint(lod_color(in), vec3(0.15, 1.0, 0.15), false);
 }
@@ -3142,6 +3152,7 @@ const END_FADE_FROM: f32 = 0.85;
 
 @fragment
 fn fs_lod_end(in: VOut) -> @location(0) vec4<f32> {
+    look_init();
     let end = scene.params.y;
     let f = smoothstep(END_FADE_FROM * end, end, length(in.rel.xz));
     // Each pixel's threshold steps by the golden ratio a frame from its own place in the pattern,
@@ -3166,6 +3177,7 @@ fn fs_lod_end(in: VOut) -> @location(0) vec4<f32> {
 // merge (no floor shows through), anything else at its texture's cover.
 @fragment
 fn fs_lod_surface(in: VOut) -> @location(0) vec4<f32> {
+    look_init();
     if lod_faded(in) || lod_taken(in.pos, 1u, in.clip.xy) {
         discard;
     }
@@ -3252,6 +3264,7 @@ fn far_tile_color(in_far: VOut, water: bool) -> vec4<f32> {
 
 @fragment
 fn fs_lod_far(in: VOut) -> @location(0) vec4<f32> {
+    look_init();
     if lod_faded(in) {
         discard;
     }
@@ -3264,6 +3277,7 @@ fn fs_lod_far(in: VOut) -> @location(0) vec4<f32> {
 // A far tile's sea top: the pack's deep far water, opaque.
 @fragment
 fn fs_lod_far_water(in: VOut) -> @location(0) vec4<f32> {
+    look_init();
     if lod_faded(in) || lod_taken(in.pos, 1u, in.clip.xy) {
         discard;
     }
@@ -3391,6 +3405,7 @@ fn forest_row(layer: u32, uv: vec2<f32>, frame: vec2<u32>, weight: f32, level: f
 
 @fragment
 fn fs_forest(in_forest: VOut) -> @location(0) vec4<f32> {
+    look_init();
     let du = dpdx(in_forest.uv);
     let dv = dpdy(in_forest.uv);
     let footprint = max(length(du), length(dv)) * f32(FOREST_FRAME);

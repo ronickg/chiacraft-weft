@@ -503,6 +503,7 @@ fn cloud_ign(p: vec2<f32>, n: u32) -> f32 {
 // 1e-5 (bliss_source_diff row 2, 11-28; Bliss keeps its in unorm16). Every reader takes it as opacity.
 @fragment
 fn fs_cloud_trace(in: CloudOut) -> @location(0) vec4<f32> {
+    look_init();
     let t = cloud_trace_through(in);
     return vec4(t.rgb, 1.0 - t.a);
 }
@@ -727,6 +728,7 @@ const SKY_ROD_SHARE: f32 = 0.7;
 
 @fragment
 fn fs_clouds(in: CloudOut) -> CloudPixel {
+    look_init();
     NIGHT_SKY_SHARE = SKY_ROD_SHARE;
     let s = sky[in.index];
     let dir = normalize(mat(sky[0]) * in.at);
@@ -1418,6 +1420,7 @@ fn plain_sky(in: VOut, s: Sky, dir: vec3<f32>) -> vec4<f32> {
 
 @fragment
 fn fs(in: VOut) -> @location(0) vec4<f32> {
+    look_init();
     NIGHT_SKY_SHARE = SKY_ROD_SHARE;
     let s = sky[in.index];
     if s.ids.y == SKY_OVERLAY {
@@ -1572,6 +1575,7 @@ fn froxel_cell_of(px: vec2<f32>) -> vec3<i32> {
 // `fog_through` takes it from the surface it ends at.
 @fragment
 fn fs_froxel_light(in: CloudOut) -> @location(0) vec4<f32> {
+    look_init();
     let c = froxel_cell_of(in.clip.xy);
     let uv = (vec2<f32>(c.xy) + 0.5) / scene.froxels.zw;
     let ndc = vec2(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0);
@@ -1637,6 +1641,7 @@ fn shade_point(px: vec2<i32>) -> vec4<f32> {
 // physical sky, or under cover or in a liquid, the sky alone.
 @fragment
 fn fs_sky_map(in: CloudOut) -> @location(0) vec4<f32> {
+    look_init();
     let size = max(scene.sky_map.zw, vec2(1.0));
     let uv = in.clip.xy / size;
     let lon = (uv.x - 0.5) * 6.2831853;
@@ -1777,7 +1782,6 @@ fn fs_frame_look(in: CloudOut) -> @location(0) vec4<f32> {
                 {
                     // No night share here (`palette_now`): Bliss's night sky colours as marched.
                     PAL = Palette(p.zenith, p.horizon, p.glow, land_sun(sun, moon_k), land_ambient(clear / 9.0));
-                    PAL_READ = true;
                     // And the fog over both, as in Bliss's map (deferred.fsh: GetVolumetricFog 1024 blocks
                     // along each look, lit by the same sun and sky light as its clouds, its air by the
                     // cloudy average, here this frame's clear one: this pass may not read its own
