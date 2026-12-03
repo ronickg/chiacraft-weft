@@ -3113,8 +3113,11 @@ mod tests {
     fn erosion_cuts_gullies() {
         use erosion::{EROSION_OCTAVES, EROSION_RANGES, EROSION_SLOPE, EROSION_WAVE, erode};
         let f = fields(1);
+        // Off the game a thread that never pinned it has none (the setting needs the host), and a
+        // pin holds (`erosion::on`).
+        assert!(!std::thread::spawn(erosion::on).join().unwrap(), "unpinned off the game");
         erosion::set_on(false);
-        assert_eq!(erode(&Here::new(&f, -1900 * 16, 400 * 16), || q4(SEA as f64 + 40.0)), 0, "off by default");
+        assert_eq!(erode(&Here::new(&f, -1900 * 16, 400 * 16), || q4(SEA as f64 + 40.0)), 0, "pinned off");
         erosion::set_on(true);
         let most: f64 = (0..EROSION_OCTAVES)
             .map(|o| EROSION_SLOPE * EROSION_WAVE / (1u32 << o) as f64 / std::f64::consts::TAU)
