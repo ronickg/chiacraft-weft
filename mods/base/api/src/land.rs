@@ -242,6 +242,10 @@ pub const BIRCH: (f64, f64) = (0.05, 0.0);
 /// this temperature (cooled by the height, from the taiga's `TAIGA_BELOW` up) and this humidity,
 /// where the plains' cold end was: aspen groves in grass, Edmonton's parkland belt.
 pub const PARKLAND: (f64, f64) = (-0.07, 0.0);
+/// Autumn hardwood forest (variety C2, 12-03): the forest's cool end, from the taiga's `TAIGA_BELOW`
+/// to this temperature (cooled by the height) where it is wet enough for forest
+/// (`FOREST_HUMIDITY`): New England's maples, birches and beeches, Hubbard Brook's.
+pub const HARDWOODS: f64 = -0.06;
 
 /// Giant sequoia groves (Ronald, 11-04: "the massive Giant sequoia"): the Sierra Nevada's west
 /// slope, groves of 1-1,000 ha among the mixed conifers at 1,400-2,100 m, where the winters are
@@ -741,7 +745,7 @@ pub const SEA_SAND_DEEP: i32 = 3;
 /// The land's biome rules in the order they're tried, after the coasts and the mountains, with
 /// the bed under their water: gravel in the north and the birch woods, sand in the warm lands,
 /// mud (dirt) in the swamp.
-pub const RIVER_BEDS: [(&str, &str); 12] = [
+pub const RIVER_BEDS: [(&str, &str); 13] = [
     ("snowy_plains", "gravel"),
     ("taiga", "gravel"),
     ("desert", "sand"),
@@ -752,6 +756,8 @@ pub const RIVER_BEDS: [(&str, &str); 12] = [
     // Before the swamp: the old growth takes its low wet land too (rivers and lakes in the woods).
     ("old_growth_forest", "sand"),
     ("swamp", "dirt"),
+    // The forest's cool end, before the forest.
+    ("woodland_hardwoods", "gravel"),
     ("forest", "sand"),
     // The cool dry fringe before the birch woods and plains (disjoint from both by humidity).
     ("wooded_parkland", "gravel"),
@@ -1754,7 +1760,14 @@ pub fn spawn_where(seed: u64, open: &dyn Fn(i32, i32) -> bool) -> [i32; 3] {
             && near(x, z, SPAWN_WOODS, 8, &|px, pz| {
                 matches!(
                     biome(px, pz),
-                    "forest" | "birch_forest" | "taiga" | "sequoia_grove" | "tropical_forest" | "old_growth_forest" | "western_redwoods"
+                    "forest"
+                        | "birch_forest"
+                        | "taiga"
+                        | "sequoia_grove"
+                        | "tropical_forest"
+                        | "old_growth_forest"
+                        | "western_redwoods"
+                        | "woodland_hardwoods"
                 )
             })
     };
@@ -1911,6 +1924,8 @@ fn climate_biome(t: i32, hu: i32, c: i32, h: i32, mountain: bool, grove: bool, o
         "old_growth_forest"
     } else if t >= at(SWAMP.0) && hu >= at(SWAMP.1) && h <= SEA + 12 && c >= at(0.1) {
         "swamp"
+    } else if t < at(HARDWOODS) && hu >= at(FOREST_HUMIDITY) {
+        "woodland_hardwoods"
     } else if hu >= at(FOREST_HUMIDITY) {
         "forest"
     } else if t < at(PARKLAND.0) && hu < at(PARKLAND.1) {
@@ -1988,8 +2003,17 @@ pub const SLOPE_THIN: f64 = 0.5;
 pub const SLOPE_STEEP: (f64, f64) = (0.55, 1.0);
 pub const MEADOW_THIN: f64 = 0.85;
 pub const MEADOW_DIP: (f64, f64) = (-0.3, -0.5);
-pub const DENSE_WOODS: [&str; 8] =
-    ["forest", "birch_forest", "taiga", "tropical_forest", "old_growth_forest", "sequoia_grove", "swamp", "western_redwoods"];
+pub const DENSE_WOODS: [&str; 9] = [
+    "forest",
+    "birch_forest",
+    "taiga",
+    "tropical_forest",
+    "old_growth_forest",
+    "sequoia_grove",
+    "swamp",
+    "western_redwoods",
+    "woodland_hardwoods",
+];
 
 /// How steep the ranges' ridges are at column `h`, 0 at rise over run `from`, 1 at `to`.
 fn ridge_steepness(h: &Here, from: f64, to: f64) -> i32 {
@@ -2433,6 +2457,8 @@ fn biome_at(f: &Fields, x: i32, z: i32, h: i32) -> &'static str {
         "old_growth_forest"
     } else if t >= at(SWAMP.0) && hu >= at(SWAMP.1) && h <= SEA + 12 && c >= at(0.1) {
         "swamp"
+    } else if t < at(HARDWOODS) && hu >= at(FOREST_HUMIDITY) {
+        "woodland_hardwoods"
     } else if hu >= at(FOREST_HUMIDITY) {
         "forest"
     } else if t < at(PARKLAND.0) && hu < at(PARKLAND.1) {
@@ -2989,6 +3015,29 @@ mod tests {
                 let t = biome_temperature(here.temperature(), h);
                 assert!(t >= q12(TAIGA_BELOW) && t < q12(PARKLAND.0), "parkland at {} {} out of its temperature", x >> 4, z >> 4);
                 assert!(here.humidity() < q12(PARKLAND.1), "parkland at {} {} too wet", x >> 4, z >> 4);
+            }
+        }
+    }
+
+    #[test]
+    fn hardwoods_are_the_forests_cool_end() {
+        for seed in [1, 2, 3, 7, 42, 1234] {
+            let shares = biome_shares(seed, 8000, 32);
+            let share = shares
+                .iter()
+                .find(|e| e.0 == "woodland_hardwoods")
+                .map_or(0.0, |e| e.1);
+            assert!(share > 0.01 && share < 0.25, "seed {seed}: hardwoods are {:.2}% of the land", share * 100.0);
+        }
+        let f = fields(1);
+        for i in 0..20_000 {
+            let (x, z) = ((i % 200 - 100) * 40 * 16, (i / 200 - 50) * 40 * 16);
+            let h = height(&f, x, z) >> 4;
+            if biome_at(&f, x, z, h) == "woodland_hardwoods" {
+                let here = Here::new(&f, x, z);
+                let t = biome_temperature(here.temperature(), h);
+                assert!(t >= q12(TAIGA_BELOW) && t < q12(HARDWOODS), "hardwoods at {} {} out of their temperature", x >> 4, z >> 4);
+                assert!(here.humidity() >= q12(FOREST_HUMIDITY), "hardwoods at {} {} too dry", x >> 4, z >> 4);
             }
         }
     }

@@ -94,6 +94,8 @@ pub static OLD_GROWTH_FOREST: Biome = Biome::named("old_growth_forest");
 pub static WESTERN_REDWOODS: Biome = Biome::named("western_redwoods");
 /// Aspen parkland (`base_api::land::PARKLAND`, variety C3), named to sort after the redwoods.
 pub static WOODED_PARKLAND: Biome = Biome::named("wooded_parkland");
+/// Autumn hardwood forest (`base_api::land::HARDWOODS`, variety C2), named to sort after the parkland.
+pub static WOODLAND_HARDWOODS: Biome = Biome::named("woodland_hardwoods");
 /// Import only (`mcimport::map::biome`, lod-ab 11-28): Minecraft biomes ours has no match for, so
 /// a Minecraft world keeps their colours (`seasons::mc_foliage`). No rule places them in our
 /// worldgen. The `_dark` swamps are the columns where Minecraft's swamp grass noise gives its

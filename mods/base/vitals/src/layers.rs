@@ -98,7 +98,7 @@ const fn l(
 /// willow at the edges and juniper; Konza's dogwood and sumac thickets (oak leaves stand in); the
 /// llanos' and the Pantanal's scattered shrubs; Davos' juniper mats; the tundra's dwarf willow;
 /// Sonora's creosote bush.
-pub const LAYERS: [Layers; 14] = [
+pub const LAYERS: [Layers; 15] = [
     // Konza's tallgrass: big bluestem two metres high among the shorter grasses, Kentucky
     // bluegrass in patches, mullein on the disturbed ground (naturalised across the prairie).
     Layers {
@@ -107,7 +107,9 @@ pub const LAYERS: [Layers; 14] = [
         tall_grasses: "base:tall_tallgrass:3 base:tall_grass_double:2",
         herbs: "base:verbascum",
         herb_share: 0.015,
-        ..l("base:plains", "base:coarse_dirt", 0.03, 0.0, 0.06, "base:oak_leaves", 0.0)
+        // Konza's thickets: smooth sumac (scarlet in autumn, variety B4) and roughleaf dogwood (oak
+        // leaves stand in).
+        ..l("base:plains", "base:coarse_dirt", 0.03, 0.0, 0.06, "base:sumac_leaves:2 base:oak_leaves:1", 0.0)
     },
     // Mushrooms round trunks: Białowieża's honey fungus on the oaks' roots and ceps; Moscow's
     // chanterelles under birches; the taiga's chanterelles and ceps under spruce.
@@ -120,6 +122,17 @@ pub const LAYERS: [Layers; 14] = [
         herbs: "base:inula:1 base:verbascum:1",
         herb_share: 0.03,
         ..l("base:forest", "base:leaf_litter:3 base:moss_block:1", 0.25, 0.05, 0.2, "base:oak_leaves:3 base:birch_leaves:1", 0.15)
+    },
+    // Hubbard Brook's northern hardwoods (variety C2): a deep leaf litter, hobblebush and striped
+    // maple under the canopy (dogwood and the maple's own young stand in), ferns and fungi, young
+    // maples and birches in the gaps.
+    Layers {
+        mushrooms: "base:honey_fungus:2 base:chanterelle:1 base:mushroom_brown:1",
+        mushroom_cover: 0.1,
+        grasses: "base:tall_grass:1 base:short_grass:2",
+        young_kinds: "base:maple_log:3 base:birch_log:1",
+        gaps: 0.05,
+        ..l("base:woodland_hardwoods", "base:leaf_litter:4 base:moss_block:1", 0.35, 0.08, 0.14, "base:dogwood_leaves:1 base:maple_leaves:1", 0.2)
     },
     // Białowieża's strict reserve: deep litter and moss on a dark floor, more ferns and fungi on the
     // dead wood than the managed forest, hazel and hornbeam under the oaks, young oaks and
