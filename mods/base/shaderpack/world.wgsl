@@ -2817,10 +2817,10 @@ fn vs_lod(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> V
         // chiacraft (lod-ab step 2b, `core:lod_leaf_table`): a far leaf box carries its biome and
         // tint kind instead (`lod_leaf_table`), tinted from the live table as the cubes are.
         if table_leaves {
-            let k = rgb >> 8u;
+            let k = rgb >> 10u;
             tint = vec3(1.0);
             if k != 0u {
-                tint = unpack_rgb(biomes[(rgb & 255u) * g.extra.z + k - 1u]);
+                tint = unpack_rgb(biomes[(rgb & 1023u) * g.extra.z + k - 1u]);
             }
         }
         if grass_wall {

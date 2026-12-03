@@ -545,9 +545,10 @@ pub fn lod_color_gain(gain: [f32; 3]) -> u16 {
 /// chiacraft (lod-ab step 2b, `core:lod_leaf_table`): a far leaf box's (`lod_face::FILLED_LEAVES`)
 /// word-1 slot as its biome and tint kind, not a colour: the shader tints it from the live biome
 /// table as the cubes are (`mc_leaf_colours`, the seasons), where a baked colour was the content's
-/// own muted one. Kind 0: untinted.
+/// own muted one. Kind 0: untinted. Ten bits of biome (1023), six of kind (63; the game has 6).
 pub fn lod_leaf_table(biome: u16, kind: u8) -> u16 {
-    (biome.min(255)) | u16::from(kind) << 8
+    debug_assert!(biome < 1024 && kind < 64, "far leaf table: biome {biome} or tint kind {kind} too large");
+    biome.min(1023) | u16::from(kind.min(63)) << 10
 }
 
 pub fn lod_set_gain(r: &mut [u32; 4], gain: u16) {
