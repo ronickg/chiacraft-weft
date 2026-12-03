@@ -2449,9 +2449,12 @@ impl Lod {
     /// (`Client::take_lod_columns`) was added after other frames: the merged cells are made again
     /// and the tiles over its area (`lo..=hi`, block columns) that were made or asked since are
     /// made again. In one frame, as all parts came before, no tile was made in between.
+    /// chiacraft (v64-speed): only the merged cells over the area are made again; all of them
+    /// cleared at each slice freed ~1 GB at view 64 (an 842 ms frame in flight).
     pub fn columns_area_changed(&mut self, lo: IVec2, hi: IVec2) {
-        self.merged.clear();
         self.columns_version += 1;
+        self.merged
+            .forget_area(lo, hi, self.columns_version, MAX_LEVEL);
         if self.ready.is_empty() && self.pending.is_empty() {
             return;
         }

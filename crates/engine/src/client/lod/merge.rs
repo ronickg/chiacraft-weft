@@ -118,8 +118,29 @@ impl Merged {
 
     /// Everything again (a new dimension or a whole new set of columns).
     pub(super) fn clear(&self) {
-        for cells in self.cells.iter() {
-            cells.lock().unwrap().clear();
+        // chiacraft (v64-speed): taken out under the locks and freed on a thread of its own: at
+        // view 64 the cells held ~1 GB (7 million, 12 million spans) and freeing them stalled
+        // the frame thread 842 ms.
+        let old: Vec<_> = self
+            .cells
+            .iter()
+            .map(|cells| std::mem::take(&mut *cells.lock().unwrap()))
+            .collect();
+        if old.iter().map(|m| m.len()).sum::<usize>() > 4096 {
+            std::thread::spawn(move || drop(old));
+        }
+    }
+
+    /// chiacraft (v64-speed): the columns in `lo..=hi` changed at `version`: every cell over them
+    /// is made again (`forget` for an area, a few hundred cells for a store block).
+    pub(super) fn forget_area(&self, lo: glam::IVec2, hi: glam::IVec2, version: u64, max_level: u32) {
+        for level in KEPT..=max_level {
+            for cz in (lo.y >> level)..=(hi.y >> level) {
+                for cx in (lo.x >> level)..=(hi.x >> level) {
+                    let key = (level, cx, cz);
+                    shard(&self.cells, key).insert(key, Entry::Stale(version));
+                }
+            }
         }
     }
 
