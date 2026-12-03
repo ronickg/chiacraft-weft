@@ -448,7 +448,7 @@ pub struct Terrain {
     rule_fields: Vec<u32>,
 }
 
-/// chiacraft (column-cheap): `core:lazy_fields`, off by default. Read once.
+/// chiacraft (column-cheap): `core:lazy_fields`, on by default since nc94/nc97. Read once.
 fn lazy_fields() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| crate::config::try_by_name("core:lazy_fields").is_some_and(|id| crate::config::get(id) != 0.0))

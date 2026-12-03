@@ -1120,8 +1120,9 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
         // chiacraft (column-cheap, no page): a terrain column worked out on the CPU works out only
         // the fields its features read, and a rule's only once the column's height is in the
         // rule's range (`server::terrain::Terrain::compute_with`); the same columns. base's snow
-        // and ridge fields were ~1.6 of a column's ~5.6 us (`column_time`). Read once.
-        number("core:lazy_fields", ck::BOOL, 0.0, 0.0, 1.0, 0.0),
+        // and ridge fields were ~1.6 of a column's ~5.6 us (`column_time`). Read once. On since
+        // nc94/nc97 (the engine's part of a column worked out in the game 7-35 % less).
+        number("core:lazy_fields", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
         // chiacraft (U3, no page): while a cube column's starts are worked out, a terrain column
         // not yet known worked out alone instead of with its whole cube column
         // (`server::terrain::warm_single`); the same columns. On since U4 (nc57: with the memo and
