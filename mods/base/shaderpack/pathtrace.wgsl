@@ -751,9 +751,20 @@ const PT_NEE_MAX: f32 = 1.5;
 // mottled a wall the fire's light grazed: s2a and s2b fire18000.)
 const PT_NEE_DETAIL: f32 = 0.2;
 
+// `base:look_pt_lamp_hot` (option 154, 0 as made = `PT_NEE_HOT` 3): how much brighter than at its
+// 5-block match a lamp's light may get nearer. At 3 the light is flat with distance within 2.9
+// blocks: a torch's pool is about 13 x dimmer at its foot than the inverse square gives (rt-accuracy
+// s2). 1000 lifts the plateau, the inverse square all the way in (then the near cap, 1.25 x the
+// lightmap, still holds it unless `core:pt_nee_near_cap` is 0). For Ronald's before/after (s5).
+const OPT_PT_LAMP_HOT: u32 = 154u;
+fn pt_lamp_hot() -> f32 {
+    let k = fantasy_opt(OPT_PT_LAMP_HOT);
+    return select(PT_NEE_HOT, k, k > 0.0);
+}
+
 // The falloff at `d2` (squared distance) from a light of size `r2` whose match lies `at` blocks off.
 fn pt_nee_falloff(d2: f32, r2: f32, at: f32) -> f32 {
-    return min((at * at + r2) / (d2 + r2), PT_NEE_HOT);
+    return min((at * at + r2) / (d2 + r2), pt_lamp_hot());
 }
 
 // How much of a light of level `e` reaches a surface `to` off its middle: (1 - x^2)^2 by x, the
