@@ -491,6 +491,10 @@ pub(crate) struct Running {
     /// shader is compiled, so the warm the opening's reload starts for it again is waited for,
     /// not held back once more (that looped every frame on the 5090, 11-29).
     pack_just_in: Option<PathBuf>,
+    /// chiacraft: the world shader hash (`pack_source_hash`) of the pack held at the title
+    /// (`hold_pack_at_title`): files changed since (a new build's, written by its mod) restart its
+    /// compile behind.
+    pack_hold_hash: Option<String>,
     /// When the note saying so went up (`hud::LOOK_NOTE` 2), taken down a minute into a world.
     skip_note: Option<Instant>,
     /// When the player entered the world and the HUD started fading in.
@@ -928,6 +932,7 @@ impl App {
             swap_reload: false,
             plain_warm: None,
             pack_just_in: None,
+            pack_hold_hash: None,
             skip_note: None,
             hud_since: None,
             hud_quads: 0..0,
@@ -1277,6 +1282,9 @@ impl Running {
                 self.gpu.cancel_warm(t);
             }
             self.set_pack_held(false);
+        }
+        if let Some(pack) = wanted.clone() {
+            self.hold_pack_at_title(pack);
         }
         crate::packs::set_shader_pack(if self.pack_held { None } else { wanted });
         self.assets.rescan();
@@ -1683,6 +1691,65 @@ impl Running {
         self.set_pack_held(true);
         // The engine's shaders for everything the pack would draw, and its world shader warmed.
         self.reload_assets();
+    }
+
+    /// chiacraft: at the title (no world open or opening), a chosen shader pack whose shaders are
+    /// not all compiled yet (its warm still busy after `TITLE_WAIT`) is held back as on a join
+    /// (`hold_pack_if_warming`): the title and a world opened meanwhile draw with the engine's own
+    /// shaders, and `swap_held_pack` puts the pack in once its warm is done. Before, the start's
+    /// reload made the pack's post pipelines on the main thread: 19 s on a Pixel 10 (12-03) before
+    /// the world could open. Pack files changed since the hold (a new build's, written by its mod
+    /// at the first frame) start its warm again.
+    fn hold_pack_at_title(&mut self, pack: PathBuf) {
+        const TITLE_WAIT: Duration = Duration::from_millis(1500);
+        let behind = !crate::config::automated() || std::env::var_os("WEFT_COMPILE_BEHIND").is_some();
+        if !behind || self.game.is_some() || self.opening_world.is_some() {
+            return;
+        }
+        let hash = pack_source_hash(&pack, &*self.gpu);
+        if self.pack_just_in.as_ref() == Some(&pack) {
+            if self.pack_hold_hash.as_ref() == Some(&hash) {
+                return;
+            }
+            self.pack_just_in = None;
+        }
+        if self.pack_held {
+            if self.pack_hold_hash.as_ref() == Some(&hash) {
+                return;
+            }
+            log::info!("shader pack {}: its files changed while held: compiled behind again", pack.display());
+            if let Some((t, ..)) = self.pack_warm.take() {
+                self.gpu.cancel_warm(t);
+            }
+            self.set_pack_held(false);
+        }
+        if let Some((t, _)) = self.world_warm.take() {
+            self.gpu.cancel_warm(t);
+        }
+        let using = crate::packs::shader_pack_in_use();
+        crate::packs::set_shader_pack(Some(pack.clone()));
+        let warm = crate::client::world_render::WorldRenderer::warm_ahead(&mut *self.gpu, &self.assets);
+        crate::packs::set_shader_pack(using);
+        let Some(t) = warm else { return };
+        let waited = Instant::now();
+        while self.gpu.warming(t) && waited.elapsed() < TITLE_WAIT {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        self.pack_hold_hash = Some(hash);
+        if !self.gpu.warming(t) {
+            // All in the pipeline cache: in use now, with no hold.
+            self.pack_just_in = Some(pack);
+            return;
+        }
+        log::info!(
+            "shader pack {}: not all compiled: the engine's own shaders until it is, its compile behind",
+            pack.display()
+        );
+        if matches!(self.pack_marker, RtMarker::Cleared) {
+            self.pack_marker = RtMarker::None;
+        }
+        self.pack_warm = Some((t, pack, Instant::now()));
+        self.set_pack_held(true);
     }
 
     fn set_pack_held(&mut self, held: bool) {

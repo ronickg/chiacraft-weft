@@ -708,6 +708,54 @@ impl Post {
         self.slots.slot(name) != 0
     }
 
+    /// chiacraft: post.wgsl composed as `reload` composes it, and whether it has half-size parts
+    /// (`fs_low`), for `warm_descs`.
+    pub(crate) fn warm_shader(assets: &Assets) -> Option<(Shader, bool)> {
+        let snippets = crate::shaders::snippets(assets, &HOOK);
+        let low_snippets = crate::shaders::snippets(assets, &HOOK_LOW);
+        let (s, slots) = crate::packs::compose(assets, "post.wgsl", &[(&HOOK, &snippets), (&HOOK_LOW, &low_snippets)]).ok()?;
+        let low = slots.last().is_some_and(|l| !l.names.is_empty());
+        Some((s, low))
+    }
+
+    /// chiacraft: every pipeline `reload` makes from `shader`, alike, warmed with the world's
+    /// before a shader pack goes in: a pack's post took 19 s on a Pixel 10's main thread at the
+    /// start (post 7.4, post last 9.0, pre taa 2.4 s, 12-03), before the world could open.
+    pub(crate) fn warm_descs(shader: &Shader, low: bool) -> Vec<PipelineDesc<'_>> {
+        let has = |name: &str| shader.module.entry_points.iter().any(|e| e.name == name);
+        let pass = |label: &'static str, fragment: &'static str, color: Format, depth: Option<DepthState>| PipelineDesc {
+            label,
+            shader,
+            vertex: "vs",
+            fragment: Some(fragment),
+            color: Some(color),
+            depth,
+            blend: Blend::None,
+            cull_back: false,
+            topology: Topology::Triangles,
+            motion: false,
+        };
+        let mut descs = vec![pass("post", "fs", world_format(), None)];
+        if low && has("fs_low") {
+            descs.push(pass("post low", "fs_low", Format::Rgba16Float, None));
+        }
+        if has("fs_copy_behind") {
+            descs.push(pass("post copy behind", "fs_copy_behind", world_format(), Some(DepthState { write: true, compare: Compare::Always })));
+        }
+        if has("fs_pre_taa") {
+            descs.push(pass("post pre taa", "fs_pre_taa", world_format(), None));
+        }
+        if hdr() {
+            descs.push(pass("post last", "fs", Format::Surface, None));
+            if has("fs_bloom_down") && has("fs_bloom_up") && has("fs_exposure") {
+                for (label, fragment) in [("bloom down", "fs_bloom_down"), ("bloom up", "fs_bloom_up"), ("exposure", "fs_exposure")] {
+                    descs.push(pass(label, fragment, Format::Rgba16Float, None));
+                }
+            }
+        }
+        descs
+    }
+
     /// Whether this frame needs the scene drawn into an image first.
     pub fn on(&self) -> bool {
         self.pipeline.is_some() && !self.active.is_empty()

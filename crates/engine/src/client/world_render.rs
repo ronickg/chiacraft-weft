@@ -1121,6 +1121,7 @@ impl WorldRenderer {
         let particles = super::particles::warm_shader(assets);
         let weather = super::weather::warm_shader(assets);
         let sky = super::sky::warm_shader(assets);
+        let post = crate::post::Post::warm_shader(assets);
         let mut others = Vec::new();
         others.extend(
             models
@@ -1141,6 +1142,11 @@ impl WorldRenderer {
                 .unwrap_or_default(),
         );
         others.extend(sky.as_ref().map(super::sky::warm_descs).unwrap_or_default());
+        others.extend(
+            post.as_ref()
+                .map(|(s, low)| crate::post::Post::warm_descs(s, *low))
+                .unwrap_or_default(),
+        );
         others.extend(
             entities
                 .as_ref()
