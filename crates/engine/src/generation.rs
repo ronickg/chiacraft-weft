@@ -333,6 +333,7 @@ impl<'a> Snapshot<'a> {
         TREE_POINTS[5].fetch_add(1, Relaxed);
         TREE_POINTS[7].fetch_add(asked.elapsed().as_nanos() as u64, Relaxed);
         if crate::server::terrain::check_on() {
+            TREE_POINTS_CHECKED.fetch_add(1, Relaxed);
             let cube = p.div_euclid(IVec3::splat(16));
             let old = self.cube(cube)[local_index(p.rem_euclid(IVec3::splat(16)))];
             if old != s {
@@ -599,21 +600,27 @@ pub fn tree_points_read() -> (u64, u64) {
     (TREE_POINTS[5].load(Relaxed), TREE_POINTS[9].load(Relaxed))
 }
 
-/// chiacraft (terrain-check-ci): with `core:terrain_check` on, at exit, how many distant tree
-/// blocks read as a point differed from the cube: for a mod's author, whose feature's `touches`
-/// answers no where it writes (the "terrain check: tree point" lines name it), without reading
-/// the whole log.
+/// chiacraft (terrain-check-ci): tree blocks read as a point while `core:terrain_check` was on,
+/// each compared with the cube (a test turns the check on for a while: `tree_points_exit_report`).
+static TREE_POINTS_CHECKED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// chiacraft (terrain-check-ci): at exit, if `core:terrain_check` compared any distant tree block
+/// read as a point with the cube in this run, how many differed: for a mod's author, whose
+/// feature's `touches` answers no where it writes (the "terrain check: tree point" lines name
+/// it), without reading the whole log.
 pub fn tree_points_exit_report() {
-    if !crate::server::terrain::check_on() {
+    use std::sync::atomic::Ordering::Relaxed;
+    let checked = TREE_POINTS_CHECKED.load(Relaxed);
+    if checked == 0 {
         return;
     }
-    let (read, differed) = tree_points_read();
+    let differed = TREE_POINTS[9].load(Relaxed);
     if differed > 0 {
         log::warn!(
-            "terrain check: {differed} of {read} distant tree blocks read as a point differed from the cube: a feature after the trees writes where its touches() answers no, or says spares_trees wrongly (the \"terrain check: tree point\" lines name it)"
+            "terrain check: {differed} of {checked} distant tree blocks read as a point differed from the cube: a feature after the trees writes where its touches() answers no, or says spares_trees wrongly (the \"terrain check: tree point\" lines name it)"
         );
     } else {
-        log::info!("terrain check: {read} distant tree blocks read as a point, none differed from the cube");
+        log::info!("terrain check: {checked} distant tree blocks read as a point, none differed from the cube");
     }
 }
 
