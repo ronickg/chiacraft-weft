@@ -164,7 +164,47 @@ fn scan(file: &syn::File, out: &mut Vec<Method>) {
     }
 }
 
+/// chiacraft (cave-sky, 12-03): `WEFT_LOD_MESHER`, a hash of the sources that make a far tile's
+/// mesh: its cache (`client/lod/cache.rs`) keys on it, so a build with another mesher never draws
+/// the last one's meshes (nc88 cs8 did; upstream relied on a hand-bumped version, and players
+/// would see old far meshes after an update).
+fn mesher_hash() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let lod = root.join("src/client/lod");
+    let mut files: Vec<_> = std::fs::read_dir(&lod)
+        .unwrap()
+        .filter_map(|e| e.ok().map(|e| e.path()))
+        .filter(|p| p.extension().is_some_and(|e| e == "rs"))
+        .collect();
+    files.extend(
+        ["src/client/lod.rs", "src/gpu_layout.rs", "src/server/lod_tops.rs", "assets/shaders/terrain.wgsl"]
+            .iter()
+            .map(|f| root.join(f)),
+    );
+    files.sort();
+    println!("cargo:rerun-if-changed={}", lod.display());
+    let mut hash = std::hash::DefaultHasher::new();
+    for path in &files {
+        println!("cargo:rerun-if-changed={}", path.display());
+        // Line ends aside: a CRLF checkout must not change the key.
+        let text = std::fs::read_to_string(path)
+            .unwrap_or_default()
+            .replace("\r\n", "\n");
+        std::hash::Hash::hash(
+            &path
+                .strip_prefix(root)
+                .unwrap_or(path)
+                .to_string_lossy()
+                .replace('\\', "/"),
+            &mut hash,
+        );
+        std::hash::Hash::hash(&text, &mut hash);
+    }
+    println!("cargo:rustc-env=WEFT_LOD_MESHER={:016x}", std::hash::Hasher::finish(&hash));
+}
+
 fn main() {
+    mesher_hash();
     let sdk = Path::new(env!("CARGO_MANIFEST_DIR")).join("../sdk/src");
     println!("cargo:rerun-if-changed={}", sdk.display());
     let mut methods = Vec::new();

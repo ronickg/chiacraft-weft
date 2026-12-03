@@ -620,7 +620,7 @@ fn far_trees_shadow(in: VOut, n: vec3<f32>) -> f32 {
 // (Each of the near and the far shade is asked at one place, the clouds' shadow once: see
 // `sky_sun_mask_cs`. The same values as asking them in each branch.)
 // The clouds' shadow at this pixel's `in.rel` as the chain last asked it, for the debug views after
-// `surface_light` (7, 17) without a copy of their own.
+// `surface_light` (7, 19) without a copy of their own.
 var<private> CLOUD_PX: f32 = 1.0;
 fn sun_shadow_mapped_or_mask(in: VOut, n: vec3<f32>) -> f32 {
     let cs = cloud_shadow(in.rel);
@@ -1049,7 +1049,8 @@ fn shade_soft_lit(in: VOut, albedo_in: vec4<f32>, soft: f32) -> vec4<f32> {
         // Far crowns (the far land's crown flag) where the land is lit from the physical sky: the
         // brighter of the sun on the face and the sun through the leaves (`far_crown_sss`), as Ronald's
         // Bliss gives every Distant Horizons leaf SSS whatever its SSS type (gap table #4, 11-26).
-        if land_from_sky() && in.kind.y == 1u && in.kind.w != 0u && scene.frame.x > 0.5 {
+        // (`base:look_crown_test` 16 leaves this out, a sweep knob.)
+        if land_from_sky() && in.kind.y == 1u && in.kind.w != 0u && scene.frame.x > 0.5 && (u32(fantasy_opt(OPT_CROWN_TEST)) & 16u) == 0u {
             let col = albedo.rgb * mix(in.color, vec3(1.0), snow);
             lit = vec4(lit.rgb + col * max(far_crown_sss(in, col, LEAF_SHADOW) - LIGHT_SUN, vec3(0.0)), lit.a);
             // The sky's light through them (Bliss's Ambient_SSS, method only; gap table #4, 11-26),
@@ -1107,9 +1108,10 @@ fn shade_soft_lit(in: VOut, albedo_in: vec4<f32>, soft: f32) -> vec4<f32> {
     if debug == 7u {
         return vec4(CLOUD_PX, select(0.0, 1.0, in.kind.y == 1u), SHADOW_DEBUG.x, lit.a);
     }
-    // 17: the sun past the map's reach: r the sky light (`in.light.x`), g the mask it gives
+    // 19: the sun past the map's reach: r the sky light (`in.light.x`), g the mask it gives
     // (`sky_sun_mask`), b how far past the map this point is (0 inside, 1 the mask alone).
-    if debug == 17u {
+    // (It was 17, which the albedo view above always took first.)
+    if debug == 19u {
         let reach = fantasy_opt(OPT_SHADOW_REACH);
         let past = select(0.0, smoothstep(reach * 0.8, reach + 16.0, in.dist), reach > 0.0);
         return vec4(in.light.x, sky_sun_mask_cs(in, CLOUD_PX), past, lit.a);
@@ -2792,7 +2794,18 @@ fn vs_lod(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> V
     // water (and far leaves as leaves); z the tile's fade between detail levels + 1 (`lod_faded`).
     let tint_kind = select(kind, 0u, covered);
     // y: 1 (not traced), and 2 for a box part's face (`lod_hidden`).
-    out.kind = vec4(tint_kind, select(1u, 3u, partial), (data & LOD_DRAW_FADE_MASK) + 1u, 0u);
+    // `base:look_crown_test` 32 / 64 (sweep, 0 as made): a merged far cell of leaves (an imported
+    // world's trees: blocks, not the forest's crowns) is covered, so it reaches the fragment with no
+    // leaf tint and no crown flag, and none of the crowns' or leaves' light. 32 gives it the crown
+    // flag (w 1); 64 only marks it (w 4) for `lod_color` to take its colour from the opaque texels.
+    let ct = u32(fantasy_opt(OPT_CROWN_TEST));
+    var w = 0u;
+    if cell_leaves && (ct & 32u) != 0u {
+        w = 1u;
+    } else if cell_leaves && (ct & 64u) != 0u {
+        w = 4u;
+    }
+    out.kind = vec4(tint_kind, select(1u, 3u, partial), (data & LOD_DRAW_FADE_MASK) + 1u, w);
     var tint = vec3(1.0);
     if covered {
         // A covered face's own colour (rgb565 times the gain), as the engine's `lod_vertex`.
@@ -3361,7 +3374,9 @@ fn lod_color(in_lod: VOut) -> vec4<f32> {
     in.slot = in_lod.slot & SLOT_BIOME_MASK;
     in.overlay = 0u;
     in.light = vec4(1.0, 0.0, 0.0, 0.0);
-    in.kind = vec4(in_lod.kind.x, 1u, 0u, in_lod.kind.w);
+    // `look_crown_test` 64: a merged leaf cell marked by `vs_lod` (w 4), not a crown.
+    let leaf_cell = in_lod.kind.w == 4u;
+    in.kind = vec4(in_lod.kind.x, 1u, 0u, select(in_lod.kind.w, 0u, leaf_cell));
     // A texture per block, laid from the world position on the face's plane (top
     // faces and gentle slopes by x and z, walls by their side and height, up the right way), its
     // gradients from that unbroken position so block borders don't jump to a coarse mip. Far off
@@ -3434,15 +3449,31 @@ fn lod_color(in_lod: VOut) -> vec4<f32> {
         // clumped crowns (`crown_clumps`), faded in where the far boxes stand for more than a tree and out
         // where a crown is under a couple of pixels (its domes would only shimmer).
         var lit_in = in;
+        if leaf_cell {
+            albedo = vec4(albedo.rgb / max(avg.a, 0.2), albedo.a);
+        }
         if in.kind.w != 0u {
+            // `base:look_crown_test`, a sweep knob (F2 forest, 12-02; 0 as made): bits leave out the
+            // crown's bottom shade (1), its turned-face shade (2), the clumps (4), the sun and sky through it (16, at
+            // `far_crown_sss`), and (8) take its
+            // colour from the leaves' opaque texels (the average over the alpha): `core:mc_leaves`'s
+            // mips count the holes as black, which a solid crown box shows as a darker leaf.
+            let ct = u32(fantasy_opt(OPT_CROWN_TEST));
+            if (ct & 8u) != 0u {
+                albedo = vec4(albedo.rgb / max(avg.a, 0.2), albedo.a);
+            }
             lit_in.ao = 0.95;
-            albedo = vec4(albedo.rgb * in.ao, albedo.a);
+            if (ct & 1u) == 0u {
+                albedo = vec4(albedo.rgb * in.ao, albedo.a);
+            }
             // The side of a crown turned from the sun is dark, the sky's light cut hard: Distant Horizons
             // + Bliss's far crowns are yellow-green where the sun falls and near black on their shaded
             // side and in the gaps, ours sat mid-green with the shade lifted by the sky (spot C sheet,
             // 11-05). Down to 0.4 of the albedo as a face turns away (`crown_shade`).
-            albedo = vec4(albedo.rgb * crown_shade(in.normal), albedo.a);
-            if in.normal.y > 0.5 {
+            if (ct & 2u) == 0u {
+                albedo = vec4(albedo.rgb * crown_shade(in.normal), albedo.a);
+            }
+            if in.normal.y > 0.5 && (ct & 4u) == 0u {
                 // Faded by the pixel's smaller side on the ground (seen at a slant its long side runs away
                 // and spans blocks), and toward the domes' mean darkness, not to none: a canopy too far
                 // for its crowns still lies darker than open ground, the shade between the trees in it.
@@ -3455,7 +3486,9 @@ fn lod_color(in_lod: VOut) -> vec4<f32> {
                     albedo = vec4(albedo.rgb * mix(1.0, shade, amount), albedo.a);
                     lit_in.normal = normalize(vec3(k.y * 1.5 * amount * resolved, 1.0, k.z * 1.5 * amount * resolved));
                     // The dome's own slope turned from the sun is shaded too (its top's `crown_shade` was flat).
-                    albedo = vec4(albedo.rgb * crown_shade(lit_in.normal) / crown_shade(in.normal), albedo.a);
+                    if (ct & 2u) == 0u {
+                        albedo = vec4(albedo.rgb * crown_shade(lit_in.normal) / crown_shade(in.normal), albedo.a);
+                    }
                 }
             }
         }
