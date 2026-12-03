@@ -77,6 +77,19 @@ static DIRT: Block = Block::named("base:dirt");
 static TALL_GRASS: Block = Block::named("base:tall_grass");
 /// A shelf fungus on dead wood, on a trunk's north side (base's `bracket_fungus`).
 static BRACKET_FUNGUS: Block = Block::named("base:bracket_fungus");
+/// The other shelves on dead wood (variety B8): oyster mushrooms and turkey-tail, a quarter each.
+static OYSTER_MUSHROOM: Block = Block::named("base:oyster_mushroom");
+static TURKEY_TAIL: Block = Block::named("base:turkey_tail");
+
+/// The shelf fungus on a dead tree `t`: a bracket fungus, else (a quarter each, by its seed) an
+/// oyster mushroom or turkey-tail.
+fn shelf(t: &TreeAt) -> u32 {
+    match t.seed >> 32 & 3 {
+        0 => OYSTER_MUSHROOM.id(),
+        1 => TURKEY_TAIL.id(),
+        _ => BRACKET_FUNGUS.id(),
+    }
+}
 
 /// A tree's crown, by its log's tag.
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -261,7 +274,7 @@ pub fn tree_blocks(t: &TreeAt, mut put: impl FnMut(i32, i32, i32, u32, bool)) {
             }
             // Shelf fungus on its north side, on half of them.
             if t.seed >> 30 & 1 == 0 {
-                put(t.x + t.lean.0, t.y, t.z + t.lean.1 - 1, BRACKET_FUNGUS.id(), false);
+                put(t.x + t.lean.0, t.y, t.z + t.lean.1 - 1, shelf(t), false);
             }
             return;
         }
@@ -275,7 +288,7 @@ pub fn tree_blocks(t: &TreeAt, mut put: impl FnMut(i32, i32, i32, u32, bool)) {
             put(t.x + t.lean.0, top - 2, t.z + t.lean.1, state_with(log, "axis", axis).unwrap_or(log), false);
             // Shelf fungus rotting it, on its north side, on half of them.
             if t.seed >> 30 & 1 == 0 {
-                put(t.x, t.y + 1 + (t.seed >> 31 & 1) as i32, t.z - 1, BRACKET_FUNGUS.id(), false);
+                put(t.x, t.y + 1 + (t.seed >> 31 & 1) as i32, t.z - 1, shelf(t), false);
             }
             put(t.x, t.y - 1, t.z, DIRT.id(), true);
             return;
@@ -285,7 +298,7 @@ pub fn tree_blocks(t: &TreeAt, mut put: impl FnMut(i32, i32, i32, u32, bool)) {
                 put(t.x, y, t.z, log, true);
             }
             if t.seed >> 30 & 1 == 0 {
-                put(t.x, t.y, t.z - 1, BRACKET_FUNGUS.id(), false);
+                put(t.x, t.y, t.z - 1, shelf(t), false);
             }
             put(t.x, t.y - 1, t.z, DIRT.id(), true);
             return;
