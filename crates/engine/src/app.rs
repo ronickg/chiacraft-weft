@@ -463,6 +463,12 @@ pub(crate) struct Running {
     pack_skipped: Option<PathBuf>,
     /// The pack crash marker as the last run left it, read at start before this run writes one.
     pack_marker_prev: Option<String>,
+    /// chiacraft: the pack's world shader hash from a compile that failed cleanly (`PACK_FAILED`,
+    /// `pack_failed`), read at start: the same hash leaves the pack out, with a note saying it
+    /// failed (not that it crashed).
+    pack_failed_prev: Option<String>,
+    /// chiacraft: `pack_skipped` is for a clean compile failure (`PACK_FAILED`), not a crash.
+    pack_skip_failed: bool,
     /// chiacraft: the sets the last run crashed compiling (`diag::COMPILE_CRASH`: set, shaders),
     /// read once at start: only those are left out (`pack_crashed`, `rt_marker_at_start`).
     compile_crash: Vec<(String, String)>,
@@ -823,6 +829,9 @@ impl App {
         let pack_marker_prev = std::fs::read_to_string(settings.run_dir.join(PACK_MARKER))
             .ok()
             .map(|t| t.trim().to_string());
+        let pack_failed_prev = std::fs::read_to_string(settings.run_dir.join(PACK_FAILED))
+            .ok()
+            .and_then(|t| t.lines().next().map(|l| l.trim().to_string()));
         let compile_crash = read_compile_crash(&settings.run_dir);
         let mut r = Running {
             upscaler,
@@ -906,6 +915,8 @@ impl App {
             pack_marker: RtMarker::None,
             pack_skipped: None,
             pack_marker_prev,
+            pack_failed_prev,
+            pack_skip_failed: false,
             compile_crash,
             rt_skipped: 0,
             progress_logged: None,
@@ -1360,6 +1371,22 @@ impl Running {
         if self.pack_skipped.as_deref() == Some(dir) {
             return true;
         }
+        // chiacraft: a compile that failed cleanly last time (`pack_failed`) with this same world
+        // shader on this same driver: it would fail again, after as long (584 s on a Pixel 10's
+        // PowerVR, 12-03), so it stays out until either changes or the player picks it again.
+        if self.pack_failed_prev.as_deref().is_some_and(|h| h == pack_source_hash(dir, &*self.gpu)) {
+            log::warn!(
+                "shader pack {}: its world shader failed to compile on this driver last time: left out, the plain look instead; a driver update, a build with another world shader or picking it again tries it again",
+                dir.display()
+            );
+            self.pack_skipped = Some(dir.to_path_buf());
+            self.pack_skip_failed = true;
+            crate::hud::LOOK_NOTE.store(5, std::sync::atomic::Ordering::Relaxed);
+            crate::packs::CHOSEN_OUT.store(true, std::sync::atomic::Ordering::Relaxed);
+            self.skip_note = None;
+            self.hud.invalidate();
+            return true;
+        }
         let Some(text) = &self.pack_marker_prev else { return false };
         if *text != pack_source_hash(dir, &*self.gpu) {
             return false;
@@ -1393,6 +1420,7 @@ impl Running {
             dir.display()
         );
         self.pack_skipped = Some(dir.to_path_buf());
+        self.pack_skip_failed = false;
         self.pack_marker = RtMarker::Cleared;
         crate::hud::LOOK_NOTE.store(2, std::sync::atomic::Ordering::Relaxed);
         crate::packs::CHOSEN_OUT.store(true, std::sync::atomic::Ordering::Relaxed);
@@ -1408,7 +1436,7 @@ impl Running {
     /// chosen pack compiles behind as on a join (`warm_pack_behind`), not in the reload.
     fn packs_changed(&mut self, shader: bool, picked: bool, resources: bool) {
         // Only the player's own pick: a script or mod setting the pack is no retry.
-        if picked && (self.pack_skipped.is_some() || self.pack_marker_prev.is_some()) {
+        if picked && (self.pack_skipped.is_some() || self.pack_marker_prev.is_some() || self.pack_failed_prev.is_some()) {
             log::info!("shader pack chosen again after it was left out for a crash: tried again");
             self.forget_pack_crash();
         }
@@ -1457,10 +1485,13 @@ impl Running {
     /// and its next compile writes a new one.
     fn forget_pack_crash(&mut self) {
         self.pack_skipped = None;
+        self.pack_skip_failed = false;
         self.pack_marker_prev = None;
+        self.pack_failed_prev = None;
         self.pack_marker = RtMarker::None;
         self.skip_note = None;
         let _ = std::fs::remove_file(self.settings.run_dir.join(PACK_MARKER));
+        let _ = std::fs::remove_file(self.settings.run_dir.join(PACK_FAILED));
         crate::hud::LOOK_NOTE.store(self.look_note(), std::sync::atomic::Ordering::Relaxed);
         crate::packs::CHOSEN_OUT.store(self.pack_held, std::sync::atomic::Ordering::Relaxed);
         self.hud.invalidate();
@@ -1657,7 +1688,7 @@ impl Running {
             .skip_note
             .is_none_or(|t| t.elapsed() <= Duration::from_secs(60));
         if self.pack_skipped.is_some() && fresh {
-            2
+            if self.pack_skip_failed { 5 } else { 2 }
         } else if self.rt_skipped != 0 && fresh {
             self.rt_skipped
         } else if self.pack_held || self.pack_warm.is_some() {
@@ -1893,11 +1924,15 @@ impl Running {
                 continue;
             }
             log::warn!("{tag} compile failed ({why}): left out for this run and the next start");
-            let line = format!("{}\t{}\n", tag.set, tag.shaders);
-            let path = self.settings.run_dir.join(crate::diag::COMPILE_CRASH);
-            let had = std::fs::read_to_string(&path).unwrap_or_default();
-            if !had.contains(&line) {
-                let _ = std::fs::write(&path, had + &line);
+            // A pack's plain set keeps its failure in its own marker (`pack_failed`, `PACK_FAILED`):
+            // `compile-crash.txt` would tell the next start it crashed.
+            if !(tag.set == SET_PLAIN && tag.shaders.starts_with("pack ")) {
+                let line = format!("{}\t{}\n", tag.set, tag.shaders);
+                let path = self.settings.run_dir.join(crate::diag::COMPILE_CRASH);
+                let had = std::fs::read_to_string(&path).unwrap_or_default();
+                if !had.contains(&line) {
+                    let _ = std::fs::write(&path, had + &line);
+                }
             }
             match tag.set {
                 SET_TRACED => {
@@ -1912,7 +1947,7 @@ impl Running {
                     }
                     self.tracing_off(&["core:path_traced"]);
                 }
-                _ if tag.shaders.starts_with("pack ") => self.pack_failed(&tag.shaders),
+                _ if tag.shaders.starts_with("pack ") => self.pack_failed(&tag.shaders, &why),
                 _ => {}
             }
         }
@@ -1921,7 +1956,7 @@ impl Running {
     /// chiacraft: the chosen pack's plain set failed to compile (`warm_trouble`): its warms stopped,
     /// the pack left out for this run with the note (2), and its marker kept for the next start
     /// (`pack_crashed` reads it, `compile-crash.txt` names the set).
-    fn pack_failed(&mut self, shaders: &str) {
+    fn pack_failed(&mut self, shaders: &str, why: &str) {
         let Some(dir) = crate::settings::shader_pack().map(|p| crate::packs::shader_dir(&self.settings.run_dir).join(p)) else { return };
         if format!(
             "pack {}",
@@ -1942,11 +1977,17 @@ impl Running {
         if let Some((t, _)) = self.world_warm.take_if(|w| w.1.is_some()) {
             self.gpu.cancel_warm(t);
         }
-        let path = self.settings.run_dir.join(PACK_MARKER);
-        if let Err(e) = std::fs::write(&path, pack_source_hash(&dir, &*self.gpu)) {
+        // A clean failure is no crash: the crash marker goes (it made every later start say the
+        // pack "crashed the graphics driver", Pixel 10, 12-03), and the failure is kept on its own
+        // with the hash and why (`pack_crashed` reads it at the next start).
+        let _ = std::fs::remove_file(self.settings.run_dir.join(PACK_MARKER));
+        self.pack_marker_prev = None;
+        let path = self.settings.run_dir.join(PACK_FAILED);
+        if let Err(e) = std::fs::write(&path, format!("{}\n{why}\n", pack_source_hash(&dir, &*self.gpu))) {
             log::warn!("{}: {e}", path.display());
         }
         self.pack_marker = RtMarker::Cleared;
+        self.pack_skip_failed = true;
         self.pack_skipped = Some(dir);
         self.skip_note = None;
         self.pack_just_in = None;
@@ -3808,6 +3849,9 @@ const RT_MARKER: &str = "rt-compiling.marker";
 /// chiacraft: in the run dir while the shader pack's world shader compiles and for its first
 /// minute in use (`Running::pack_marker`), holding that shader's hash (`pack_source_hash`).
 const PACK_MARKER: &str = "pack-compiling.marker";
+/// chiacraft: in the run dir after the shader pack's world shader failed to compile without a
+/// crash (`Running::pack_failed`): its hash (`pack_source_hash`) on the first line, why on the next.
+const PACK_FAILED: &str = "pack-failed.marker";
 
 /// chiacraft: the sets the last run crashed compiling (`diag::COMPILE_CRASH`), the file removed:
 /// it speaks for that crash only.
