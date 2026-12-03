@@ -1186,7 +1186,10 @@ fn mesh(
             let (top, biome, _, light) = at(i, j);
             let lit = ground_light(i, j, y, light);
             let lit = cave_mouth(i, j).map_or(lit, |mouth| {
-                let loss = if key.level == 0 && cave_has_floor(words, i, j) { 0 } else { mouth - y };
+                // chiacraft (cave-sky, 12-02): a cut's floor in reach lies open to the sky at every
+                // level (upstream: level 0 only; nc76 cp0: a level-2 tile drew seed 5's sinkhole floor
+                // at sky-15, black, where its cubes are lit stone).
+                let loss = if cave_has_floor(words, i, j) { 0 } else { mouth - y };
                 shade_sky(lit, loss)
             });
             let (tex, tint) = face_of(top, 3);
