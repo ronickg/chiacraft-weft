@@ -155,48 +155,12 @@ fn unpack(archive: &Path, cache: &Path, name: &str) -> Result<PathBuf, String> {
         }
     }
     let t = std::time::Instant::now();
-    extract_parallel(archive, &dest)?;
+    let file = std::fs::File::open(archive).map_err(|e| e.to_string())?;
+    let mut zip = zip::ZipArchive::new(file).map_err(|e| e.to_string())?;
+    zip.extract(&dest).map_err(|e| e.to_string())?;
     std::fs::write(dest.join(".done"), b"").map_err(|e| e.to_string())?;
     log::info!("unpacked mod {name} in {:.2} s", t.elapsed().as_secs_f32());
     Ok(dest)
-}
-
-/// chiacraft (join-speed, 12-03): a mod archive's files written by several threads at once,
-/// each with its own reader of the archive. One at a time, base's 2,800 files took 3.1 s on the
-/// 5090 (each file's open and close waits on the disk and the virus scanner, not the CPU).
-fn extract_parallel(archive: &Path, dest: &Path) -> Result<(), String> {
-    use rayon::prelude::*;
-    let open = || -> Result<zip::ZipArchive<std::fs::File>, String> {
-        zip::ZipArchive::new(std::fs::File::open(archive).map_err(|e| e.to_string())?).map_err(|e| e.to_string())
-    };
-    let count = open()?.len();
-    let threads = rayon::current_num_threads().clamp(1, 8);
-    (0..threads).into_par_iter().try_for_each(|k| -> Result<(), String> {
-        let mut zip = open()?;
-        for i in (k..count).step_by(threads) {
-            let mut file = zip.by_index(i).map_err(|e| e.to_string())?;
-            // Only paths inside the folder (no `..`, no absolute ones), as `extract` does.
-            let Some(rel) = file.enclosed_name() else {
-                return Err(format!("{} names a file outside its folder", file.name()));
-            };
-            let out = dest.join(rel);
-            if file.is_dir() {
-                std::fs::create_dir_all(&out).map_err(|e| e.to_string())?;
-                continue;
-            }
-            if let Some(dir) = out.parent() {
-                std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
-            }
-            let mut w = std::fs::File::create(&out).map_err(|e| format!("{}: {e}", out.display()))?;
-            std::io::copy(&mut file, &mut w).map_err(|e| format!("{}: {e}", out.display()))?;
-            #[cfg(unix)]
-            if let Some(mode) = file.unix_mode() {
-                use std::os::unix::fs::PermissionsExt;
-                let _ = std::fs::set_permissions(&out, std::fs::Permissions::from_mode(mode));
-            }
-        }
-        Ok(())
-    })
 }
 
 /// chiacraft (join-speed): files that are compressed already, stored as they are: deflating
@@ -1117,8 +1081,7 @@ mod tests {
         std::fs::remove_dir_all(&tmp).unwrap();
     }
 
-    /// chiacraft (join-speed): packed in parts and unpacked by several threads, every file comes
-    /// back as it was, and the archive's fingerprint still says it is current.
+    /// chiacraft (join-speed): packed in parts, every file comes back as it was, and the archive's fingerprint still says it is current.
     #[test]
     fn a_zip_packed_in_parts_unpacks_whole() {
         let tmp = std::env::temp_dir().join(format!("weft-pack-parts-{}", std::process::id()));
