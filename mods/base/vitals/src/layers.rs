@@ -98,7 +98,7 @@ const fn l(
 /// willow at the edges and juniper; Konza's dogwood and sumac thickets (oak leaves stand in); the
 /// llanos' and the Pantanal's scattered shrubs; Davos' juniper mats; the tundra's dwarf willow;
 /// Sonora's creosote bush.
-pub const LAYERS: [Layers; 13] = [
+pub const LAYERS: [Layers; 14] = [
     // Konza's tallgrass: big bluestem two metres high among the shorter grasses, Kentucky
     // bluegrass in patches, mullein on the disturbed ground (naturalised across the prairie).
     Layers {
@@ -157,6 +157,13 @@ pub const LAYERS: [Layers; 13] = [
         ..l("base:taiga", "base:moss_block:3 base:podzol:1", 0.2, 0.03, 0.16, "base:willow_leaves:2 base:juniper_leaves:1", 0.25)
     },
     l("base:snowy_plains", "", 0.0, 0.0, 0.1, "base:willow_leaves", 0.0),
+    // Edmonton's parkland: rough fescue and bluegrass between the groves, snowberry and willow
+    // thickets at their edges, aspen suckers spreading the groves (variety C3).
+    Layers {
+        grasses: "base:tall_grass:2 base:bluegrass:2 base:short_grass:1",
+        young_kinds: "base:aspen_log",
+        ..l("base:wooded_parkland", "base:leaf_litter", 0.06, 0.02, 0.12, "base:snowberry_leaves:1 base:willow_leaves:1", 0.2)
+    },
     // The llanos' bunch grasses, the tallest over a man's head in the wet season.
     Layers {
         tall_grass: 0.5,

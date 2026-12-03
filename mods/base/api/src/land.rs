@@ -238,6 +238,10 @@ pub const TROPICAL: (f64, f64) = (0.1, 0.07);
 /// Forest from this humidity; birch forest under this temperature and from this humidity.
 pub const FOREST_HUMIDITY: f64 = 0.07;
 pub const BIRCH: (f64, f64) = (0.05, 0.0);
+/// Aspen parkland (variety C3, 12-03): the cool, drier fringe between the plains and the taiga, under
+/// this temperature (cooled by the height, from the taiga's `TAIGA_BELOW` up) and this humidity,
+/// where the plains' cold end was: aspen groves in grass, Edmonton's parkland belt.
+pub const PARKLAND: (f64, f64) = (-0.07, 0.0);
 
 /// Giant sequoia groves (Ronald, 11-04: "the massive Giant sequoia"): the Sierra Nevada's west
 /// slope, groves of 1-1,000 ha among the mixed conifers at 1,400-2,100 m, where the winters are
@@ -737,7 +741,7 @@ pub const SEA_SAND_DEEP: i32 = 3;
 /// The land's biome rules in the order they're tried, after the coasts and the mountains, with
 /// the bed under their water: gravel in the north and the birch woods, sand in the warm lands,
 /// mud (dirt) in the swamp.
-pub const RIVER_BEDS: [(&str, &str); 11] = [
+pub const RIVER_BEDS: [(&str, &str); 12] = [
     ("snowy_plains", "gravel"),
     ("taiga", "gravel"),
     ("desert", "sand"),
@@ -749,6 +753,8 @@ pub const RIVER_BEDS: [(&str, &str); 11] = [
     ("old_growth_forest", "sand"),
     ("swamp", "dirt"),
     ("forest", "sand"),
+    // The cool dry fringe before the birch woods and plains (disjoint from both by humidity).
+    ("wooded_parkland", "gravel"),
     ("birch_forest", "gravel"),
     ("plains", "sand"),
 ];
@@ -1907,6 +1913,8 @@ fn climate_biome(t: i32, hu: i32, c: i32, h: i32, mountain: bool, grove: bool, o
         "swamp"
     } else if hu >= at(FOREST_HUMIDITY) {
         "forest"
+    } else if t < at(PARKLAND.0) && hu < at(PARKLAND.1) {
+        "wooded_parkland"
     } else if t < at(BIRCH.0) && hu >= at(BIRCH.1) {
         "birch_forest"
     } else {
@@ -2427,6 +2435,8 @@ fn biome_at(f: &Fields, x: i32, z: i32, h: i32) -> &'static str {
         "swamp"
     } else if hu >= at(FOREST_HUMIDITY) {
         "forest"
+    } else if t < at(PARKLAND.0) && hu < at(PARKLAND.1) {
+        "wooded_parkland"
     } else if t < at(BIRCH.0) && hu >= at(BIRCH.1) {
         "birch_forest"
     } else {
@@ -2954,6 +2964,28 @@ mod tests {
             if overworld_biome(&f, x, z) == "western_redwoods" {
                 let c = Here::new(&f, x, z).continent();
                 assert!(c >= q12(0.03) && c < q12(0.35), "redwoods at {} {} away from the coast", x >> 4, z >> 4);
+            }
+        }
+    }
+
+    /// The aspen parkland (variety C3) takes the plains' cool, dry end: some of the land on every
+    /// seed, always colder than the plains' warm side and drier than the birch woods.
+    #[test]
+    fn parkland_lies_between_plains_and_taiga() {
+        for seed in [1, 2, 3, 7, 42, 1234] {
+            let shares = biome_shares(seed, 8000, 32);
+            let share = shares.iter().find(|e| e.0 == "wooded_parkland").map_or(0.0, |e| e.1);
+            assert!(share > 0.01 && share < 0.2, "seed {seed}: parkland is {:.2}% of the land", share * 100.0);
+        }
+        let f = fields(1);
+        for i in 0..20_000 {
+            let (x, z) = ((i % 200 - 100) * 40 * 16, (i / 200 - 50) * 40 * 16);
+            let h = height(&f, x, z) >> 4;
+            if biome_at(&f, x, z, h) == "wooded_parkland" {
+                let here = Here::new(&f, x, z);
+                let t = biome_temperature(here.temperature(), h);
+                assert!(t >= q12(TAIGA_BELOW) && t < q12(PARKLAND.0), "parkland at {} {} out of its temperature", x >> 4, z >> 4);
+                assert!(here.humidity() < q12(PARKLAND.1), "parkland at {} {} too wet", x >> 4, z >> 4);
             }
         }
     }
