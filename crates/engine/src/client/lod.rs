@@ -2389,7 +2389,11 @@ impl Lod {
             return;
         }
         IMPORTED_DIMS.store(new, std::sync::atomic::Ordering::Relaxed);
-        log::info!("lod: dimension {dim} {} an imported world: far forests {}", if on { "is" } else { "is not" }, if on { "left out" } else { "drawn" });
+        log::info!(
+            "lod: dimension {dim} {} an imported world: far forests {}",
+            if on { "is" } else { "is not" },
+            if on { "left out" } else { "drawn" }
+        );
         self.stale.extend(self.ready.keys().copied());
         self.stale.extend(self.pending.iter().copied());
         if !self.stale.is_empty() {
