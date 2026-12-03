@@ -469,6 +469,10 @@ pub(crate) struct Running {
     pack_failed_prev: Option<String>,
     /// chiacraft: `pack_skipped` is for a clean compile failure (`PACK_FAILED`), not a crash.
     pack_skip_failed: bool,
+    /// chiacraft: the world shader hash (`pack_source_hash`) the pack was left out for: a reload
+    /// that finds the pack's files changed (a new build's, written by its mod after the start's
+    /// check) tries it again (`reload_assets`).
+    pack_skip_hash: Option<String>,
     /// chiacraft: the sets the last run crashed compiling (`diag::COMPILE_CRASH`: set, shaders),
     /// read once at start: only those are left out (`pack_crashed`, `rt_marker_at_start`).
     compile_crash: Vec<(String, String)>,
@@ -917,6 +921,7 @@ impl App {
             pack_marker_prev,
             pack_failed_prev,
             pack_skip_failed: false,
+            pack_skip_hash: None,
             compile_crash,
             rt_skipped: 0,
             progress_logged: None,
@@ -1255,6 +1260,15 @@ impl Running {
         }
         self.assets
             .set_packs(crate::packs::enabled(&run_dir, &crate::settings::resource_packs()));
+        // chiacraft: a pack left out for a crash or a failed compile whose files changed since (a
+        // new build's pack, which its mod writes after the start's check: on a Pixel 10 the new
+        // build was left out for the old one's marker, 12-03) is tried again.
+        if let (Some(dir), Some(hash)) = (self.pack_skipped.clone(), self.pack_skip_hash.clone())
+            && pack_source_hash(&dir, &*self.gpu) != hash
+        {
+            log::info!("shader pack {}: its world shader changed since it was left out: tried again", dir.display());
+            self.forget_pack_crash();
+        }
         // chiacraft: a pack held back while its world shader compiles behind stays out of use
         // (`hold_pack_if_warming`); one chosen meanwhile is no longer held.
         let wanted = self.wanted_pack();
@@ -1380,6 +1394,7 @@ impl Running {
                 dir.display()
             );
             self.pack_skipped = Some(dir.to_path_buf());
+            self.pack_skip_hash = self.pack_failed_prev.clone();
             self.pack_skip_failed = true;
             crate::hud::LOOK_NOTE.store(5, std::sync::atomic::Ordering::Relaxed);
             crate::packs::CHOSEN_OUT.store(true, std::sync::atomic::Ordering::Relaxed);
@@ -1387,7 +1402,7 @@ impl Running {
             self.hud.invalidate();
             return true;
         }
-        let Some(text) = &self.pack_marker_prev else { return false };
+        let Some(text) = self.pack_marker_prev.clone() else { return false };
         if *text != pack_source_hash(dir, &*self.gpu) {
             return false;
         }
@@ -1420,6 +1435,7 @@ impl Running {
             dir.display()
         );
         self.pack_skipped = Some(dir.to_path_buf());
+        self.pack_skip_hash = Some(text.clone());
         self.pack_skip_failed = false;
         self.pack_marker = RtMarker::Cleared;
         crate::hud::LOOK_NOTE.store(2, std::sync::atomic::Ordering::Relaxed);
@@ -1485,6 +1501,7 @@ impl Running {
     /// and its next compile writes a new one.
     fn forget_pack_crash(&mut self) {
         self.pack_skipped = None;
+        self.pack_skip_hash = None;
         self.pack_skip_failed = false;
         self.pack_marker_prev = None;
         self.pack_failed_prev = None;
@@ -1983,7 +2000,9 @@ impl Running {
         let _ = std::fs::remove_file(self.settings.run_dir.join(PACK_MARKER));
         self.pack_marker_prev = None;
         let path = self.settings.run_dir.join(PACK_FAILED);
-        if let Err(e) = std::fs::write(&path, format!("{}\n{why}\n", pack_source_hash(&dir, &*self.gpu))) {
+        let hash = pack_source_hash(&dir, &*self.gpu);
+        self.pack_skip_hash = Some(hash.clone());
+        if let Err(e) = std::fs::write(&path, format!("{hash}\n{why}\n")) {
             log::warn!("{}: {e}", path.display());
         }
         self.pack_marker = RtMarker::Cleared;
