@@ -28,6 +28,27 @@ pub const RECIPES: &[Recipe] = &[
         ragged: 0.45,
         ..Recipe::BASE
     },
+    // A red maple (Acer rubrum, variety C2): the oak's way, taller and less spreading, a rounder
+    // crown; its young here (the grown one colonizes, `colonize::MAPLE`).
+    Recipe {
+        log: "base:maple_log",
+        height: 9.0,
+        size_var: 0.25,
+        width: 1.35,
+        width_loss: 0.09,
+        drift: 5.0,
+        droop: 0.0,
+        branch_start: 0.3,
+        branch_every: 0.8,
+        branch_angle: 48.0,
+        branch_width: 0.7,
+        branch_len: 0.7,
+        taper: 0.45,
+        leaf_r: 2.6,
+        leaf_ry: 2.3,
+        ragged: 0.45,
+        ..Recipe::BASE
+    },
     // A birch (Betula pendula): tall and slim, its white trunk straight up through the crown,
     // short thin branches steep up and drooping at their ends, leaves along them: a narrow oval
     // crown of fine twigs, no thick wood showing in it.
@@ -120,6 +141,27 @@ pub const RECIPES: &[Recipe] = &[
         branch_len: 0.35,
         taper: 0.6,
         leaf_r: 1.3,
+        leaf_ry: 1.1,
+        ragged: 0.5,
+        leaf_along: true,
+        ..Recipe::BASE
+    },
+    // A black alder (Alnus glutinosa, variety B6): the aspen's young, a fuller crown lower down;
+    // the grown one colonizes (`colonize::ALDER`).
+    Recipe {
+        log: "base:alder_log",
+        height: 10.0,
+        width_loss: 0.07,
+        drift: 3.0,
+        droop: 0.2,
+        branch_start: 0.4,
+        branch_every: 0.9,
+        branch_angle: 45.0,
+        branch_width: 0.4,
+        orders: 1,
+        branch_len: 0.35,
+        taper: 0.6,
+        leaf_r: 1.5,
         leaf_ry: 1.1,
         ragged: 0.5,
         leaf_along: true,
@@ -709,6 +751,8 @@ pub const COLONIZED: &[crate::colonize::Colonize] = &[
     // to the top"), its fine twigs branch blocks.
     crate::colonize::BIRCH,
     crate::colonize::ASPEN,
+    crate::colonize::MAPLE,
+    crate::colonize::ALDER,
     crate::colonize::ACACIA,
     crate::colonize::IPE,
     crate::colonize::ANDIROBA,
