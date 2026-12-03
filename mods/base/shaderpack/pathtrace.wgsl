@@ -17,7 +17,6 @@
 // diffuse and specular to the engine's images and the picture itself (`pt.mode` 0), or only B
 // for a denoiser to add the light onto (1).
 
-const PT_SUN_CONE: f32 = 0.012;
 const PT_REACH: f32 = 384.0;
 
 fn pt_unpack_rgb(c: u32) -> vec3<f32> {
@@ -49,8 +48,8 @@ fn pt_tint(tint: u32, biome: u32, x: i32, z: i32) -> vec3<f32> {
 }
 
 fn pt_albedo(h: RtHit) -> vec3<f32> {
-    // The white furnace (debug 29, rt-accuracy): every surface white.
-    if pt.debug == 29u {
+    // The white furnace (debug 32, rt-accuracy): every surface white.
+    if pt.debug == 32u {
         return vec3(1.0);
     }
     return h.albedo.rgb * pt_tint(h.tint, h.biome, i32(floor(h.world.x)), i32(floor(h.world.z)));
@@ -211,9 +210,9 @@ fn pt_cached(world: vec3<f32>, n: vec3<f32>, dist: f32, u: vec2<f32>) -> vec4<f3
 // `sun` is the traced sun's rgb (`rt_sun`: a stained pane colours it; rt-accuracy, 12-03: as a grey
 // mean, `dot(.., 1/3)`, the patch a red pane throws came out grey).
 fn pt_light_on(n: vec3<f32>, light: vec4<f32>, sun: vec3<f32>, pos: vec3<f32>, rel: vec3<f32>) -> vec3<f32> {
-    // The white furnace (debug 29): no sun, lamps or floor light; the sky's light 1 all round, so the
+    // The white furnace (debug 32): no sun, lamps or floor light; the sky's light 1 all round, so the
     // lightmap's fallback for a surface is its sky level.
-    if pt.debug == 29u {
+    if pt.debug == 32u {
         LIGHT_SUN = vec3(0.0);
         return vec3(light.x);
     }
@@ -284,8 +283,8 @@ fn pt_spread(pdf: f32) -> f32 {
 // footprint's radius in texels (the map's size over the block's one), slanted by the face.
 fn pt_cone_lod(b: RtHit, dir: vec3<f32>, spread: f32) -> f32 {
     var size = 16.0;
-    if b.layer * 2u + 1u < arrayLength(&mat_map) && mat_map[b.layer * 2u] != 0xffffffffu {
-        size = f32(textureDimensions(textures[mat_map[b.layer * 2u]]).x);
+    if b.layer * 3u + 2u < arrayLength(&mat_map) && mat_map[b.layer * 3u] != 0xffffffffu {
+        size = f32(textureDimensions(textures[mat_map[b.layer * 3u]]).x);
     }
     let r = PT_CONE_R0 + spread * b.t;
     let slant = max(abs(dot(b.n, dir)), 0.05);
@@ -489,8 +488,88 @@ const PT_GLOW_MASK: vec2<f32> = vec2(0.3, 0.75);
 // sky about the ray (`light_on`'s tops 1, sides 0.75, bottoms 0.5). Above 0: the sky as drawn in the
 // ray's way (`sky_color`) times it, as Remix's missed rays read the game's sky (remix-gap row 27).
 const OPT_PT_SKY_SEEN: u32 = 116u;
+// `base:look_pt_firefly` (option 117): one bounce's light at most this many times the pixel's own
+// (`lit`, the lightmap's), keeping its colour; 0 as made, no cap. SVGF keeps a rare bright bounce
+// (shade onto a sunlit or lamp-lit face) as a white speck for frames; Remix filters them out.
+const OPT_PT_FIREFLY: u32 = 117u;
+// `base:look_pt_lamp_remix` (option 119, 0 as made): a campfire's light (its lamp's levels 15, 11, 6,
+// ours and Minecraft's: no other lamp has them) as the Remix mod's, times the option (1 as the mod;
+// remix_source_diff row 4). Adapted from RTX Remix for Minecraft (Apache-2.0, see NOTICE):
+// `BlockLightDefaults.java:41, 86-88` makes a lit campfire a sphere light of radius 0.25 at the
+// block's middle, colour (1, 0.1, 0.05), radiance 15 x `RADIANCE_PER_LIGHT_LEVEL` 5 x
+// `CAMPFIRE_AUTHORED_INTENSITY_MULTIPLIER` 7.5 (`LightManager.java:940-945`), in Remix's units
+// (`look_remix_units`, as the glow's). A surface facing it d off takes L r^2 cos / d^2 (its
+// irradiance pi L r^2 cos / d^2 over pi, counted as the glow's light is), d from the sphere's middle:
+// the pure inverse square, with no `PT_NEE_HOT` plateau, no reach window (`pt_nee_fade`) and no cap
+// (`PT_NEE_MAX`, the near cap). Its draws are weighed by the same light (`pt_nee_target`).
+const OPT_PT_LAMP_REMIX: u32 = 119u;
+const PT_LAMP_REMIX_RGB: vec3<f32> = vec3(1.0, 0.1, 0.05);
+const PT_LAMP_REMIX_L: f32 = 562.5;
+const PT_LAMP_REMIX_R: f32 = 0.25;
+// `base:look_pt_amethyst_remix` (option 147, 0 as made): an amethyst crystal's light as the Remix
+// mod's, times the option (1 as the mod; remix_source_diff follow-up 4, "Amethyst"). Adapted from RTX
+// Remix for Minecraft (Apache-2.0, see NOTICE): `BlockLightDefaults.java:39, 45, 78-85, 172-185` and
+// `BlockLightRuleManager.java:46` make each crystal a sphere light of colour (0.65, 0.35, 1.0) and
+// radiance level x 5 x 2 (`AMETHYST_INTENSITY_SCALE`): the cluster (level 5) 50 at radius 0.18, the
+// large bud (4) 40 at 0.13, the medium (2) 20 at 0.10, the small (1) 10 at 0.08, in Remix's units
+// as the campfire's. The mod puts the sphere at the crystal's half height along its facing; the
+// lamp list has no facing, so here it sits at the block's middle (at most 0.3 block off).
+// A crystal is told by its grey level with `light_strength` 0.75 a level (mc_set's 3.75, 3, 1.5,
+// 0.75: no other lamp has that pair).
+const OPT_PT_AMETHYST_REMIX: u32 = 147u;
+// `base:look_pt_sss_remix` (149): the light through subsurface textures as RTX Remix's, from their
+// `_sss` maps (at the primary hit, below).
+const OPT_PT_SSS_REMIX: u32 = 149u;
+const PT_AMETHYST_REMIX_RGB: vec3<f32> = vec3(0.65, 0.35, 1.0);
+// The Remix sphere light of the lamp of listed word `word` (light strength `strength`): rgb its
+// colour times its radiance times the option, w its radius; all 0 when it is neither a campfire
+// (`look_pt_lamp_remix`) nor a crystal (`look_pt_amethyst_remix`) or its option is off.
+fn pt_lamp_remix(word: u32, strength: f32) -> vec4<f32> {
+    let lv = vec3((word >> 18u) & 15u, (word >> 22u) & 15u, (word >> 26u) & 15u);
+    let k = fantasy_opt(OPT_PT_LAMP_REMIX);
+    if k > 0.0 && all(lv == vec3(15u, 11u, 6u)) {
+        return vec4(PT_LAMP_REMIX_RGB * PT_LAMP_REMIX_L * k, PT_LAMP_REMIX_R);
+    }
+    let ka = fantasy_opt(OPT_PT_AMETHYST_REMIX);
+    let q = u32(round(strength * 4.0));
+    if ka > 0.0 && lv.r == lv.g && lv.r == lv.b && q == 3u * lv.r {
+        var r = 0.0;
+        switch lv.r {
+            case 5u: { r = 0.18; }
+            case 4u: { r = 0.13; }
+            case 2u: { r = 0.10; }
+            case 1u: { r = 0.08; }
+            default: {}
+        }
+        return select(vec4(0.0), vec4(PT_AMETHYST_REMIX_RGB * f32(lv.r) * 10.0 * ka, r), r > 0.0);
+    }
+    return vec4(0.0);
+}
+// That lamp's light on a surface facing it at cosine `cs`, `c` from the sphere's middle.
+fn pt_lamp_remix_light(lr: vec4<f32>, c: vec3<f32>, cs: f32) -> vec3<f32> {
+    let r2 = lr.w * lr.w;
+    let units = exp2(clamp(fantasy_opt(OPT_REMIX_UNITS), -16.0, 16.0));
+    return lr.rgb * (r2 / units) * cs / max(dot(c, c), r2);
+}
+fn pt_firefly(c: vec3<f32>, own: vec3<f32>) -> vec3<f32> {
+    let k = fantasy_opt(OPT_PT_FIREFLY);
+    let y = dot(c, vec3(0.2126, 0.7152, 0.0722));
+    let most = k * max(dot(own, vec3(0.2126, 0.7152, 0.0722)), 0.01);
+    return select(c, c * (most / max(y, 1e-6)), k > 0.0 && y > most);
+}
+// The cosine-weighted mean of `pt_sky_miss` over the half-sphere about `n` (debug view 33): cells of
+// equal cos-weight, u in sin^2 of the angle from `n` and an even turn, the middle of each.
+fn pt_sky_quadrature(n: vec3<f32>, world: vec3<f32>, rel: vec3<f32>) -> vec3<f32> {
+    var sum = vec3(0.0);
+    for (var i = 0u; i < 24u; i++) {
+        for (var j = 0u; j < 24u; j++) {
+            sum += pt_sky_miss(pt_cosine(n, (vec2(f32(i), f32(j)) + 0.5) / 24.0), world, rel);
+        }
+    }
+    return sum / 576.0;
+}
 fn pt_sky_miss(dir: vec3<f32>, world: vec3<f32>, rel: vec3<f32>) -> vec3<f32> {
-    if pt.debug == 29u {
+    if pt.debug == 32u {
         return vec3(1.0);
     }
     let k = fantasy_opt(OPT_PT_SKY_SEEN);
@@ -516,9 +595,37 @@ fn pt_own_cell(lp: vec3<i32>, world: vec3<f32>, ng: vec3<f32>) -> bool {
     return slanted && all(lp == c - vec3(0, 1, 0)) && world.y - f32(c.y) < 0.4;
 }
 
-fn pt_glow(world: vec3<f32>, ng: vec3<f32>, albedo: vec3<f32>) -> vec3<f32> {
+// `base:look_pt_emit_remix` (option 150, 0 as made): which texels glow under `look_pt_glow_remix`, as
+// the RTX Remix mod's (NVIDIAGameWorks/rtx-remix-minecraft at 7d2ba9f, Apache-2.0, read, no code
+// copied): a texel emits its colour times min(1, a / 254) where its `_s` alpha a is under 255
+// (LabPBR's emission), and nothing where it is 255 or the texture has no `_s`: "vanilla block
+// luminance does not become surface emission" (`LabPBRConverter.blitEmissive`, fallback 0 for the
+// block atlas; `BlockTextureManager.java:463-471`). As made (0) a light-giving block's whole face
+// glows by its texels' brightness (the lamps' list, `PT_GLOW_MASK`): the nave's glow lichen (light 7,
+// `_s` alpha 255 throughout, so dark in Remix) clipped to white squares (d123, debug 16 grey: traced).
+// The mod's own gains (lanterns x 2.5, `BuiltinEmission`) and the sea pickle's mask are the pack's to
+// carry in its `_s` alpha; the intensity stays `look_pt_glow_remix`'s (the mod's is 100,
+// `BASE_TERRAIN_EMISSION_INTENSITY`).
+const OPT_PT_EMIT_REMIX: u32 = 150u;
+// The emission factor of texture `layer` at `uv` under `look_pt_emit_remix` (0 none).
+fn pt_emit_remix_at(layer: u32, uv: vec2<f32>) -> f32 {
+    if layer == 0xffffffffu || layer * 3u + 2u >= arrayLength(&mat_map) {
+        return 0.0;
+    }
+    let si = mat_map[layer * 3u];
+    if si == 0xffffffffu {
+        return 0.0;
+    }
+    let a = round(textureSampleLevel(textures[si], nearest_mipped, uv, 0.0).a * 255.0);
+    return select(0.0, min(1.0, a / 254.0), a < 255.0);
+}
+
+fn pt_glow(world: vec3<f32>, ng: vec3<f32>, albedo: vec3<f32>, layer: u32, uv: vec2<f32>) -> vec3<f32> {
     let g = fantasy_opt(OPT_PT_GLOW);
     let remix = fantasy_opt(OPT_PT_GLOW_REMIX);
+    if remix > 0.0 && fantasy_opt(OPT_PT_EMIT_REMIX) > 0.5 {
+        return vec3(remix / exp2(clamp(fantasy_opt(OPT_REMIX_UNITS), -16.0, 16.0)) * pt_emit_remix_at(layer, uv) * pt.emissive);
+    }
     if (g <= 0.0 && remix <= 0.0) || pt_lights[1] == 0u {
         return vec3(0.0);
     }
@@ -870,7 +977,8 @@ fn pt_nee_target(world: vec3<f32>, n: vec3<f32>, ng: vec3<f32>, lamp: PtLamp) ->
     let e = f32(max((l >> 18u) & 15u, max((l >> 22u) & 15u, (l >> 26u) & 15u)));
     let small = ((l >> 30u) & 1u) == 1u;
     let fade = pt_nee_fade(e, vec3<f32>(lamp.lp) + 0.5 - world);
-    if fade <= 0.0 {
+    let lr = pt_lamp_remix(l, lamp.strength);
+    if fade <= 0.0 && lr.w <= 0.0 {
         return 0.0;
     }
     if pt_own_cell(lamp.lp, world, ng) {
@@ -878,6 +986,14 @@ fn pt_nee_target(world: vec3<f32>, n: vec3<f32>, ng: vec3<f32>, lamp: PtLamp) ->
         return lamp.strength * e / 15.0 * PT_NEE_HOT * fade;
     }
     var to = vec3<f32>(lamp.lp) + select(vec3(0.5), vec3(0.5, 0.6, 0.5), small) - world;
+    if lr.w > 0.0 {
+        let c = vec3<f32>(lamp.lp) + 0.5 - world;
+        if -dot(c, ng) > 1.0 {
+            return 0.0;
+        }
+        let cs = pt_nee_cos(n, ng, normalize(c));
+        return select(0.0, luma(pt_lamp_remix_light(lr, c, cs)), cs > 0.0);
+    }
     let behind = -dot(to, ng);
     if behind > 1.0 {
         return 0.0;
@@ -1225,12 +1341,14 @@ fn pt_block_direct(world: vec3<f32>, rel: vec3<f32>, n: vec3<f32>, ng: vec3<f32>
     }
     // A point on the light, a new one each frame (as `pt_block_visibility`), and one shadow ray.
     let jit = vec3(pt_rand(px, 40u).xy, pt_rand(px, 48u).x) * 2.0 - 1.0;
-    var to = vec3<f32>(lp) + vec3(0.5, 0.6, 0.5) + jit * PT_FLAME - world;
+    // (A Remix campfire or crystal, `pt_lamp_remix`: a point in its sphere's box at the block's middle.)
+    let lr = pt_lamp_remix(l, y.strength);
+    var to = vec3<f32>(lp) + select(vec3(0.5, 0.6, 0.5) + jit * PT_FLAME, vec3(0.5) + jit * lr.w, lr.w > 0.0) - world;
     var short = 0.9;
     // How far the light is for its falloff: from the block's middle, as `pt_nee_target` and the
     // 5-block match measure it (only which point the ray aims at moves to a face).
     var mid = to;
-    if !small {
+    if !small && lr.w <= 0.0 {
         // A glowing block shines from its faces: one of the three facing this surface, drawn by
         // how much of it faces it (so on average the whole block's light), a point on it, and
         // the ray stopping at it. A face buried in the floor or ceiling then shades as it should
@@ -1273,6 +1391,11 @@ fn pt_block_direct(world: vec3<f32>, rel: vec3<f32>, n: vec3<f32>, ng: vec3<f32>
         }
         PT_RES_SRC *= 0.25;
         return vec4(0.0, 0.0, 0.0, 1.0);
+    }
+    if lr.w > 0.0 {
+        // The Remix campfire's or crystal's light (`pt_lamp_remix`): uncapped, near the lightmap too.
+        PT_REACH_MC = vec3(1e4);
+        return vec4(pt_lamp_remix_light(lr, vec3<f32>(lp) + 0.5 - world, cs) * ris * pt.emissive, 1.0);
     }
     let r2 = select(PT_NEE_R2_BLOCK, PT_NEE_R2_FLAME, small);
     let glow = pt_glow_remix();
@@ -1482,6 +1605,8 @@ fn cs_trace(@builtin(global_invocation_id) id: vec3<u32>) {
         return;
     }
     let at = (id.y * pt.size.x + id.x) * 3u;
+    RT_GLASS_CLEAR = glass_remix();
+    RT_ALPHA_EXACT = rt_alpha_exact();
     // No lamp kept here unless the lamps' light below keeps one (`pt_block_direct`).
     pt_res[id.y * pt.size.x + id.x] = vec4(0u);
     pt_out[at] = vec4(0.0);
@@ -1582,12 +1707,15 @@ fn cs_trace(@builtin(global_invocation_id) id: vec3<u32>) {
     // Rays leave a little off the face, more with the distance: the hit point comes from the
     // primary ray's length, less exact than the world's own points.
     let lift = ng * (0.01 + dist * 3e-4);
-    let rough_p = gb_n.w;
+    // Perceptual roughness, the G-buffer's 1 - smoothness; under `base:look_pt_rough_remix` squared
+    // once more as RTX Remix reads LabPBR (its roughness texture (1 - s)^2 taken as perceptual):
+    // the demo's gold mirrors at 0.08 where ours blurred at 0.28.
+    let rough_p = select(gb_n.w, gb_n.w * gb_n.w, pt_rough_remix());
     let f0 = gb_s.rgb;
     let l = light_dir();
     var sun = vec3(0.0);
     if dot(ng, l) > 0.0 && light_strength() > 0.0 {
-        sun = rt_sun_soft(h.rel + lift, ng, l, false, PT_SUN_CONE, px, false);
+        sun = rt_sun_soft(h.rel + lift, ng, l, false, sun_cone(), px, false);
         // As the world's traced sun (`world.wgsl` `sun_shadow_near`): the models' shadows (mobs
         // and players are not in the traced scene) and the clouds'. Without them a rainy day's
         // ground stayed sunlit where the world's lay under its clouds (w33).
@@ -1635,7 +1763,7 @@ fn cs_trace(@builtin(global_invocation_id) id: vec3<u32>) {
             var in2 = vec3(0.0);
             if b2.hit {
                 let b2_alb = pt_albedo(b2);
-                in2 = pt_lit(b2, l, pt_noise(px + vec2(61.0, 17.0)), d2, 0.3, 1u, pt_spread(max(dot(d2, b.n), 1e-3) / 3.14159265)) + b2_alb * pt_glow(b2.world, b2.n, b2_alb);
+                in2 = pt_lit(b2, l, pt_noise(px + vec2(61.0, 17.0)), d2, 0.3, 1u, pt_spread(max(dot(d2, b.n), 1e-3) / 3.14159265)) + b2_alb * pt_glow(b2.world, b2.n, b2_alb, b2.layer, b2.uv);
             } else {
                 in2 = pt_sky_miss(d2, b.world, b.rel);
             }
@@ -1645,7 +1773,7 @@ fn cs_trace(@builtin(global_invocation_id) id: vec3<u32>) {
         }
         // A glowing light block met gives its glow (row 7, `pt_glow`).
         let b_alb = pt_albedo(b);
-        bounce += b_alb * pt_glow(b.world, b.n, b_alb);
+        bounce += b_alb * pt_glow(b.world, b.n, b_alb, b.layer, b.uv);
         // Stage 2 step 2 (`core:pt_bounce_lights`, flags bit 0): the surface met is lit by the
         // lamps as the pixel is (`pt_block_direct`: its own shadow ray), in place of its lightmap's
         // block light; a lamp's own block met gives its glow. The wall a fire lights lights the floor.
@@ -1669,11 +1797,11 @@ fn cs_trace(@builtin(global_invocation_id) id: vec3<u32>) {
     if !b.hit {
         sky_way = pt_sky_miss(bdir, h.world, h.rel);
     }
-    let indirect = select(sky_way, bounce, b.hit);
+    let indirect = pt_firefly(select(sky_way, bounce, b.hit), lit);
     var diffuse = lit - sky_part + indirect;
-    // The white furnace (debug 29, rt-accuracy): a uniform sky of 1 and white surfaces, nothing else.
+    // The white furnace (debug 32, rt-accuracy): a uniform sky of 1 and white surfaces, nothing else.
     // Every traced pixel's light must come out 1, whatever the shapes round it (energy kept, not made).
-    if pt.debug == 29u {
+    if pt.debug == 32u {
         diffuse = indirect;
     }
     // The block light, shadowed: its share of the world's light, as much of it as reaches the
@@ -1704,7 +1832,7 @@ fn cs_trace(@builtin(global_invocation_id) id: vec3<u32>) {
     // light has the albedo divided out and is blurred over the face, and a glow on a crystal's bright
     // texels came out spread over the whole block and gone (the storeroom's amethysts dark without
     // Ray Reconstruction, material-maps' mm13b, 11-28). It joins `under`, after the air, below.
-    let glow = pt_glow(h.world, ng, albedo);
+    let glow = pt_glow(h.world, ng, albedo, h.layer, h.uv);
     if pt.mode != 1u {
         diffuse += glow;
     }
@@ -1738,6 +1866,9 @@ fn cs_trace(@builtin(global_invocation_id) id: vec3<u32>) {
         var in2 = vec3(0.0);
         if b2.hit {
             in2 = pt_lit(b2, l, pt_noise(px + vec2(41.0, 13.0)), d2, 0.3, 0u, 0.0);
+        } else if sky_dome_k() > 0.0 {
+            // `base:look_pt_sky_dome`: the sky this ray meets, as a missed primary bounce reads it.
+            in2 = pt_sky_miss(d2, b.world, b.rel);
         } else {
             // As every other ray that gets out (`pt_sky_miss`: the same at `look_pt_sky_seen` 0; under
             // it, this fill had still read the lightmap's sky).
@@ -1756,15 +1887,49 @@ fn cs_trace(@builtin(global_invocation_id) id: vec3<u32>) {
     // (`mat_through`, strongest where the face sees least sky) added on top of the light the tracer
     // already found, and turned the ice cave's thick blue ice milky white (luma 145 against Remix's
     // 58 and 55 without it, d62); thick ice stops the back ray, as it should.
-    let sss = select(0.0, gb_s.a, fantasy_opt(OPT_MAT_SSS) > 0.5);
-    if sss > 0.0 && pt.debug != 29u {
+    // Under `base:look_pt_sss_remix` (149) as RTX Remix's thin opaque subsurface (remix_source_diff
+    // "`_sss` maps"): a texture is subsurface with `_s` blue over 64 or a `<name>_sss.png` of its
+    // own; the light through it is isotropic (anisotropy 0, BTM:71), its colour the albedo (the
+    // transmittance, multiplied in below) times the `_sss` colour (the single-scattering albedo;
+    // the albedo where the texture has none, BTM:419), a Lambert transmission weighted 0.5
+    // (opaque_surface_material_interaction.slangh, a slab of 0.05 or thinner; the 0.75 slab's own
+    // volume walk is not in: flagged). Remix's solid blocks' diffusion profile (a 1-block blur of
+    // the light, scattering colour `_sss`) is not in either: a solid block stops the back ray.
+    let sss_remix = fantasy_opt(OPT_PT_SSS_REMIX) > 0.5;
+    var sss_map = vec4(0.0);
+    if sss_remix && h.layer != 0xFFFFFFFFu {
+        sss_map = mat_sss_at(h.layer, h.uv, 0.0);
+    }
+    // Debug 28: the face's subsurface: its `_sss` colour, magenta where only `_s` blue makes it
+    // subsurface, black none.
+    if pt.debug == 28u {
+        var m28 = vec4(0.0);
+        if h.layer != 0xFFFFFFFFu {
+            m28 = mat_sss_at(h.layer, h.uv, 0.0);
+        }
+        // (As the other views: w 0 and the third word's w 2, or the frame took it as light, d123.)
+        pt_out[at] = vec4(select(select(vec3(0.0), vec3(1.0, 0.0, 1.0), gb_s.a > 0.0), m28.rgb, m28.a > 0.0), 0.0);
+        pt_out[at + 2u] = vec4(0.0, 0.0, 0.0, 2.0);
+        return;
+    }
+    var sss = select(0.0, gb_s.a, fantasy_opt(OPT_MAT_SSS) > 0.5);
+    if sss_remix {
+        sss = select(0.0, 1.0, fantasy_opt(OPT_MAT_SSS) > 0.5 && (gb_s.a > 0.0 || sss_map.a > 0.0));
+    }
+    if sss > 0.0 && pt.debug != 32u {
         if dot(ng, l) < 0.0 && light_strength() > 0.0 {
-            let back = dot(rt_sun(h.rel - lift, -ng, l, false), vec3(1.0 / 3.0)) * cloud_shadow(h.rel);
-            if back > 0.0 {
-                let mu = dot(-v, l);
-                let phase = 1.0 + 3.0 * (exp2(-25.0 * sqrt(max(1.0 - mu, 0.0))) + 0.5 * exp(-10.0 * (1.0 - mu)));
-                let absorb = exp(-max(vec3(luma(albedo)) - albedo * vec3(1.0, 1.1, 1.2), vec3(0.0)) * 15.0);
-                diffuse += palette().sun * light_strength() * 0.25 * absorb * phase * back * sss;
+            // The sun's rgb through what lies behind (a stained pane colours it, as the front sun's).
+            let back = rt_sun(h.rel - lift, -ng, l, false) * cloud_shadow(h.rel);
+            if max(back.r, max(back.g, back.b)) > 0.0 {
+                if sss_remix {
+                    let ss_albedo = select(albedo, sss_map.rgb, sss_map.a > 0.0);
+                    diffuse += palette().sun * light_strength() * 0.5 * max(dot(-ng, l), 0.0) * ss_albedo * back;
+                } else {
+                    let mu = dot(-v, l);
+                    let phase = 1.0 + 3.0 * (exp2(-25.0 * sqrt(max(1.0 - mu, 0.0))) + 0.5 * exp(-10.0 * (1.0 - mu)));
+                    let absorb = exp(-max(vec3(luma(albedo)) - albedo * vec3(1.0, 1.1, 1.2), vec3(0.0)) * 15.0);
+                    diffuse += palette().sun * light_strength() * 0.25 * absorb * phase * back * sss;
+                }
             }
         }
     }
@@ -1778,6 +1943,13 @@ fn cs_trace(@builtin(global_invocation_id) id: vec3<u32>) {
     var specular = vec3(0.0);
     var specular_t = 0.0;
     let nv = max(dot(n, v), 1e-4);
+    // How open the face's sky is: the lightmap's sky light near full. Under `base:look_pt_open_traced`
+    // only where this pixel's bounce ray also got out (one ray, the denoiser averages it to the share
+    // of the sky seen): the lightmap calls the nave's upper bays open (its sky light passes glass and
+    // leaves), and their faces mirrored the whole sky as lone white squares (d115).
+    let open_map = smoothstep(0.8, 1.0, h.light.x);
+    let open_ray = select(1.0, 0.0, b.hit);
+    let open = select(open_map, min(open_map, open_ray), pt_open_traced());
     let s_alb = pt_env_brdf(f0, rough_p, nv);
     if max(f0.r, max(f0.g, f0.b)) > 0.0 {
         let a = rough_p * rough_p;
@@ -1794,7 +1966,6 @@ fn cs_trace(@builtin(global_invocation_id) id: vec3<u32>) {
         }
         let r = reflect(-v, n);
         let sky_seen = mix(sky_color(r), sky_color(vec3(0.0, 1.0, 0.0)), clamp(a * 2.0, 0.0, 1.0));
-        let open = smoothstep(0.8, 1.0, h.light.x);
         var env = mix(diffuse * 0.5, sky_seen, open * open);
         // The face's own horizon: a normal map tilts some texels (mortar joints, bevels) until they
         // mirror along the face or into it, where the groove and the block itself hide the sky. The
@@ -1864,12 +2035,21 @@ fn cs_trace(@builtin(global_invocation_id) id: vec3<u32>) {
             // 26: the sky's share of the light that `display` turns the night's blue (`NIGHT_SKY_SHARE`,
             // from the lightmap's sky against its block light): white all sky, black all lamp.
             case 26u: { out = vec3(share); }
-            // 27 and 28 (rt-accuracy, for `core:pt_probe`'s numbers): the surface's world position and
+            // 27: how open the face's sky is (white squares, d115): red the lightmap's sky light, green
+            // 1 where this pixel's bounce ray got out, blue the `open` the reflection used.
+            case 27u: { out = vec3(h.light.x, open_ray, open); }
+            // 30 and 31 (rt-accuracy, for `core:pt_probe`'s numbers): the surface's world position and
             // its face's normal, raw, so a probe's pixel maps to a point of the scene.
-            case 27u: { out = h.world; }
-            case 28u: { out = ng; }
-            // 29: the white furnace (above): the diffuse light alone, 1 where energy is kept.
-            case 29u: { out = diffuse; }
+            case 30u: { out = h.world; }
+            case 31u: { out = ng; }
+            // 32: the white furnace (above): the diffuse light alone, 1 where energy is kept.
+            case 32u: { out = diffuse; }
+            // 33: what view 17's sky must average to on an open face (rt-accuracy, 12-03): the
+            // cosine-weighted mean of `pt_sky_miss` over the face's half-sphere, by a fixed 24 x 24
+            // quadrature (equal-area rings in cos^2, so each cell holds the same cosine weight), no
+            // rays. Against 4 x view 17 where every bounce ray gets out: equal if the traced sky is
+            // unbiased.
+            case 33u: { out = pt_sky_quadrature(ng, h.world, h.rel); }
             // 22: the G-buffer's material: red F0 (times 10), green 1 - roughness, blue 1 where the
             // reflection ray is traced (roughness squared under 0.5).
             // 23: the cache's reach: red where the bounce ray met a surface whose cell the cache

@@ -254,6 +254,7 @@ pub static HOST: Host = Host {
     set_entity_size,
     set_entity_appearance,
     reg_entity_skin,
+    reg_data_texture,
     entity_kind_size,
     set_entity_scale,
     entity_fly,
@@ -2710,6 +2711,16 @@ unsafe extern "C" fn reg_entity_skin(r: *mut abi::Registrar, kind: Str, comp: St
         r.game
             .skin_painters
             .push(registry::SkinPainter { kind: kind.as_str().to_string(), comp: comp.as_str().to_string(), owner, cb });
+    }
+}
+
+unsafe extern "C" fn reg_data_texture(r: *mut abi::Registrar, slot: u32, config: Str, width: u32, height: u32, cb: Callback) {
+    unsafe {
+        let r = reg(r);
+        let owner = r.owner;
+        r.game
+            .data_textures
+            .push(registry::DataTexture { slot, config: config.as_str().to_string(), width, height, owner, cb });
     }
 }
 

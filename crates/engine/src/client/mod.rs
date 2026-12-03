@@ -2,6 +2,7 @@ mod acoustics;
 pub mod camera;
 pub mod cloud_shadow;
 pub mod ctm;
+pub mod data_textures;
 pub mod cube_times;
 pub mod entity_render;
 pub mod environment;
@@ -774,6 +775,9 @@ pub struct Client {
     tick_rate: f64,
     /// Particle kind per block state shown around the player (`ambient`), `u32::MAX` none.
     ambient_kinds: Option<Vec<(Vec<u32>, Option<u32>)>>,
+    /// (chiacraft) Each state's far particle kinds (`abi::comp::AMBIENT_FAR`), None until read;
+    /// empty when no state has any.
+    far_kinds: Option<Vec<Vec<u32>>>,
     /// The frame's `Scene`, one buffer per frame in flight.
     scene_bufs: Vec<BufferId>,
     /// Sun shadows (`sun_shadows` packs): the shadow map, the shadow pass's scene per frame, and
@@ -790,6 +794,8 @@ pub struct Client {
     shadow_far_map: Option<weft_render::TextureId>,
     /// The ground's height about the camera for packs (`core:ground_map`, chiacraft's mist).
     ground_map: ground_map::GroundMap,
+    /// Mods' data textures for the pack (`Scene::pack_data`).
+    data_textures: data_textures::DataTextures,
     shadow_far: (glam::Mat4, bool),
     shadow_far_bufs: Vec<BufferId>,
     shadow_far_index: u32,
@@ -1308,6 +1314,7 @@ impl Client {
             since_time: 0.0,
             tick_rate: crate::world::TPS as f64,
             ambient_kinds: None,
+            far_kinds: None,
             scene_bufs: Vec::new(),
             shadow_map: None,
             shadow_bufs: Vec::new(),
@@ -1316,6 +1323,7 @@ impl Client {
             shadow_tint: None,
             shadow_far_map: None,
             ground_map: Default::default(),
+            data_textures: Default::default(),
             shadow_far: (glam::Mat4::IDENTITY, false),
             shadow_far_bufs: Vec::new(),
             shadow_far_index: 0,
@@ -3142,8 +3150,65 @@ impl Client {
                 }
             }
         }
+        self.far_ambient(&mut bursts);
         for b in bursts {
             self.particles.spawn(&b, &self.world);
+        }
+    }
+
+    /// (chiacraft) Far particles (`abi::comp::AMBIENT_FAR`): over every light-giving block drawn
+    /// whose state names some, as vanilla's campfire does each tick (a chance of 0.11 of two or
+    /// three puffs, from the block's middle out to a third of a block, up to two blocks high,
+    /// rising 0.07 a tick), at any distance it is drawn (`addAlwaysVisibleParticle`), up to
+    /// `core:far_particles` blocks.
+    fn far_ambient(&mut self, bursts: &mut Vec<weft_abi::ParticleBurst>) {
+        let c = content();
+        let kinds = self.far_kinds.get_or_insert_with(|| {
+            let Some(id) = c.components.id(weft_abi::comp::AMBIENT_FAR) else { return Vec::new() };
+            let all: Vec<Vec<u32>> = (0..c.states.len() as u32)
+                .map(|s| {
+                    c.components
+                        .text(crate::components::BLOCK, s, id)
+                        .map_or(Vec::new(), |names| {
+                            names
+                                .split(',')
+                                .filter_map(|n| c.game.catalog.find(ek::PARTICLE, n))
+                                .collect()
+                        })
+                })
+                .collect();
+            if all.iter().all(Vec::is_empty) { Vec::new() } else { all }
+        });
+        let reach = crate::settings::far_particles();
+        if kinds.is_empty() || reach <= 0.0 {
+            return;
+        }
+        let (eye, reach2) = (self.player.pos, reach * reach);
+        for p in self.render.lit_blocks() {
+            if (p.as_dvec3() - eye).length_squared() > reach2 {
+                continue;
+            }
+            let Some(own) = kinds
+                .get(self.world.block(p) as usize)
+                .filter(|k| !k.is_empty())
+            else {
+                continue;
+            };
+            let r = self.rng.next();
+            if (r % 1000) >= 110 {
+                continue;
+            }
+            for &kind in own {
+                bursts.push(weft_abi::ParticleBurst {
+                    kind,
+                    pos: [p.x as f64 + 0.5, p.y as f64 + 1.0, p.z as f64 + 0.5].into(),
+                    spread: [0.33, 1.0, 0.33].into(),
+                    velocity: [0.0, 1.4, 0.0].into(),
+                    speed: 0.02,
+                    count: 2 + ((r >> 16) & 1) as u32,
+                    ..weft_abi::ParticleBurst::DEFAULT
+                });
+            }
         }
     }
 
@@ -3833,6 +3898,7 @@ impl Client {
             }
         }
         self.ground_map.destroy(gpu);
+        self.data_textures.destroy(gpu);
         self.shadow_far_drawn = None;
         for b in self.shadow_far_bufs.drain(..) {
             gpu.destroy_buffer(b);
@@ -4113,6 +4179,7 @@ impl Client {
             atmosphere_cache: [0; 4],
             rain_cover: [0.0; 4],
             ground_map: self.ground_map.scene,
+            pack_data: self.data_textures.scene,
             lightning_start,
             lightning_end,
             weather: [self.wind.x, self.wind.y, self.fog.max(evening_mist_floor(self.sun())), self.thunder()],
@@ -4733,6 +4800,7 @@ impl Client {
         // The ground's height for the pack (chiacraft's mist banks), before the scene reads it.
         self.ground_map
             .frame(gpu, crate::settings::ground_map(), cam.pos, &self.world);
+        self.data_textures.frame(gpu);
         let mut scene = self.scene(&cam, frame);
         (scene.taa, scene.taa_prev, scene.taa_prev_inv) = self.taa_frame(&cam, frame);
         let aspect = frame.width as f32 / frame.height.max(1) as f32;
