@@ -762,14 +762,15 @@ fn pt_lamp_hot() -> f32 {
     return select(PT_NEE_HOT, k, k > 0.0);
 }
 
-// `base:look_pt_lamp_sphere` (option 156, 0 as made = off): a flame (a torch's, a candle's: a listed
-// lamp with the flame bit) as a sphere light of this radius in blocks (0.09 a torch's 2 x 2 x 3-pixel
-// flame) at its block's (0.5, 0.6, 0.5), sampled by solid angle (`pt_sphere_draw`): its light
-// L cos over the cone it fills, exact inverse square outside it and bounded by its own radiance
-// inside, as Blender's and RTX Remix's sphere lights. No plateau, no softening term, no per-draw cap
-// (`pt_nee_cap`) on its light; the near cap stays `core:pt_nee_near_cap`'s. Its radiance is
-// matched to the lightmap where the falloff was (`PT_NEE_AT` blocks off). For Ronald's arm D
-// (rt-accuracy s6).
+// `base:look_pt_lamp_sphere` (option 156, 0.09 as made, Ronald 12-03 "make D default"; 0 the old
+// flame): a flame (a torch's, a candle's: a listed lamp with the flame bit) as a sphere light of this
+// radius in blocks (0.09 a torch's 2 x 2 x 3-pixel flame) at its block's (0.5, 0.6, 0.5), sampled by
+// solid angle (`pt_sphere_draw`): its light L cos over the cone it fills, exact inverse square
+// outside it and bounded by its own radiance inside, as Blender's and RTX Remix's sphere lights. No
+// plateau (`look_pt_lamp_hot`), no softening term, no per-draw cap (`pt_nee_cap`) and no near cap
+// (`pt_near`, pixel and bounce) on its light: those stay for glowing blocks and Remix lamps. Its
+// radiance is matched to the lightmap where the falloff was (`PT_NEE_AT` blocks off). Measured in
+// rt-accuracy s6 (arm D): the inverse square from half a block out, no more noise than the clamps.
 const OPT_PT_LAMP_SPHERE: u32 = 156u;
 fn pt_lamp_sphere() -> f32 {
     return clamp(fantasy_opt(OPT_PT_LAMP_SPHERE), 0.0, 0.5);
@@ -1483,7 +1484,7 @@ fn pt_block_direct(world: vec3<f32>, rel: vec3<f32>, n: vec3<f32>, ng: vec3<f32>
         if rs > 0.0 {
             // The sphere's light: L cos over its cone, L its radiance (its light 1 block off over pi rs^2).
             let fs = pt_glow_sat(pt_lamp_emission(y.tex)) * glow * pt_glow_level(y.word) * chosen_s * cs * omega / (3.14159265 * rs * rs);
-            return vec4(pt_near(fs * pt.emissive) * ris, 1.0);
+            return vec4(fs * pt.emissive * ris, 1.0);
         }
         let fe = pt_glow_sat(pt_lamp_emission(y.tex)) * glow * pt_glow_level(y.word) * chosen_s * cs / (select(d2, dot(mid, mid), !small) + r2);
         return vec4(pt_nee_cap(pt_near(fe * pt.emissive) * ris), 1.0);
@@ -1491,7 +1492,7 @@ fn pt_block_direct(world: vec3<f32>, rel: vec3<f32>, n: vec3<f32>, ng: vec3<f32>
     if rs > 0.0 {
         // The sphere's light, its radiance matched to the lightmap `at_d` blocks off (at_d^2 / pi rs^2).
         let fs = pt_reach_cap(one_off * chosen_s * cs * omega * at_d * at_d / (3.14159265 * rs * rs), level, lp, world, ng, rel);
-        return vec4(pt_near(fs * pt.emissive) * ris, 1.0);
+        return vec4(fs * pt.emissive * ris, 1.0);
     }
     let f = pt_reach_cap(one_off * chosen_s * cs * pt_nee_falloff(select(d2, dot(mid, mid), !small), r2, at_d), level, lp, world, ng, rel);
     return vec4(pt_nee_cap(pt_near(f * pt.emissive) * ris), 1.0);

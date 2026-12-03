@@ -2494,7 +2494,13 @@ fn shadow_pcss(index: u32, size: i32, texel: f32, depth: f32, rel: vec3<f32>, p:
 // for the point at camera-relative `rel` drawn at pixel `frag`: 16 steps of 3 pixels across the
 // screen along the light's direction there (a jittered start), each reading the solid world's depth;
 // a step whose depth stands in front of the ray, within the ray's own depth over that step and
-// within 3.5 % of its distance, puts it in shade (0, else 1). Bliss marches this frame's depth before
+// within 3.5 % of its distance, puts it in shade (0, else 1). The ray's depth over a step is Bliss's:
+// from the jittered start, its nearer side widened by Bliss's 0.0001 / linZ of the depth read (its
+// `far` x 4 our view's end, `scene.params.y`), so deep at a distance (~245 blocks at 200 across)
+// that only the 3.5 % decides there: a plant's tuft or a stone a few blocks before the ray shades it
+// (near-slope, 12-03: ours widened it by 0.1 % and started it behind the jitter, so a ray climbing
+// toward the eye over far ground, as the sun's from a hill below, met nearly nothing: the near slope's
+// plants cast no speckle against Bliss+DH's). Bliss marches this frame's depth before
 // it lights; our world is lit as it is drawn, so ours reads last frame's solid world (`scene.behind`,
 // copied after the world's pass) through last frame's camera (`taa_prev`, this frame's positions).
 // It reaches past the shadow map and over the far land, as Bliss's does over Distant Horizons.
@@ -2534,9 +2540,13 @@ fn screen_contact(rel: vec3<f32>, frag: vec2<f32>) -> f32 {
     d = d / px * 3.0;
     let noise = fract(52.9829189 * fract(dot(frag + 5.588238 * scene.frame.w, vec2(0.06711056, 0.00583715))));
     var p = pa + d * noise;
-    // In reverse depth: larger is nearer. The ray's depth over the step just taken, a hair widened.
-    var near_z = pa.z;
-    var far_z = pa.z;
+    // In reverse depth (0.05 / distance): larger is nearer. The ray's depth over the step just taken,
+    // Bliss's minZ and maxZ: `far_z` the ray's own (from the jittered start), `near_z` the one before
+    // it widened toward the eye. Bliss's 0.0001 / linZ(read) in its depth (linZ = 2z / (z + F), its
+    // near 0.05, F its far x 4) is 0.001 z (z + F) blocks deep, in ours 0.00005 + 0.001 F x read.
+    let wide = 0.001 * 4.0 * max(scene.params.y, 16.0);
+    var near_z = p.z;
+    var far_z = p.z;
     for (var i = 0; i < rolled(16); i++) {
         if p.x < 0.0 || p.y < 0.0 || p.x >= dims.x || p.y >= dims.y || p.z <= 0.0 {
             break;
@@ -2549,7 +2559,7 @@ fn screen_contact(rel: vec3<f32>, frag: vec2<f32>) -> f32 {
                 return 0.0;
             }
         }
-        near_z = far_z + far_z * 0.001;
+        near_z = far_z + 0.00005 + wide * stored;
         far_z += d.z;
         p += d;
     }

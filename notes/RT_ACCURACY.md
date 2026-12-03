@@ -125,3 +125,46 @@ to 3 blocks out (T) or 3.6 out (W); physics is 1 everywhere until the reach wind
   The 0.23 left at 0.5 blocks is most likely the lamp's own softening radius in `pt_nee_falloff`
   ((at^2 + r^2)/(d^2 + r^2)), which keeps a point light finite at its source.
 - Nothing changed by default; Ronald picks.
+
+### Run s6: arm D, the flame as a sphere light (12-03, 5090, exe 13ad36fad)
+
+s5's arms plus D: `base:look_pt_lamp_sphere` 0.09 (option 156, a torch's 2 x 2 x 3-pixel flame as a
+sphere of the same volume), plateau and near cap off. D is sampled by solid angle over the cone the
+sphere fills (`pt_sphere_draw`): exact inverse square outside it, bounded by its own radiance inside,
+and it skips `pt_nee_cap`, the per-draw cap of 1.5 (`core:pt_nee_sample_cap` 1, on by default). That
+cap is what still held C at 0.23 half a block out, not the softening radius (its share there is 6 %).
+Sheet: `.../2026-12-03/s6/sheet_torch_abcd.png` (rows T, W; columns A B C D).
+
+| arm | T r^3/h at 0.5, 1, 1.5, 2, 3, 4, 6, 8 | T whole light at the foot | W floor 0.6 ... 6.6 |
+|---|---|---|---|
+| A | 0.07 0.17 0.33 0.54 1 0.96 0.80 0.60 | 0.26 | 0.58 0.72 0.78 0.98 1 0.93 0.85 0.76 |
+| B | 0.12 0.36 0.80 1.03 1 0.95 0.79 0.59 | 0.43 | as A |
+| C | 0.23 0.74 1.05 1.04 1 0.95 0.79 0.59 | 0.84 | 0.92 1.11 1.10 1.05 1 0.94 0.85 0.76 |
+| D | 1.01 1.06 1.06 1.04 1 0.94 0.79 0.59 | 3.65 | as C |
+
+D is the physics from half a block out (the 0.79 and 0.59 past 5 blocks are the reach window, the
+same in every arm). The wall torch's floor is 2.6+ blocks from the flame, so there D = C.
+
+Noise near the flame (ring 0.3-1.3 blocks from it, whole light, 8 one-frame probes; the shot after
+TAA): relative spread per pixel T 0.13 / 0.01 / 0.03 / 0.05 (A B C D), W 0.65 / 0.53 / 0.64 / 0.63;
+speckles over 4 x the ring's mean: none in any arm but WA (0.9 per 1000 px-frames); in the shots
+none. The clamps take out no noise here: the sphere light, sampled by solid angle, is as quiet as
+today. (A one-frame probe is the tracer's own output, before TAA.)
+
+### Run s7: the default confirm (12-03, 5090, exe 88f746b9a, no lamp settings set)
+
+`base:look_pt_lamp_sphere` 0.09 is the default since 88f746b9a, and a flame's light skips the near
+cap too. Run with defaults only (`s7.txt`, arm Z):
+
+| | T r^3/h at 0.5, 1, 1.5, 2, 3, 4, 6, 8 | T at the foot | W floor 0.6 ... 6.6 |
+|---|---|---|---|
+| s7 Z (defaults) | 1.00 1.06 1.06 1.04 1 0.94 0.79 0.59 | 3.60 | 0.58 0.72 0.78 0.98 1 0.93 0.85 0.76 |
+| s6 D | 1.01 1.06 1.06 1.04 1 0.94 0.79 0.59 | 3.65 | 0.92 1.11 1.09 1.05 1 0.93 0.85 0.76 |
+
+The floor torch matches D. The wall torch does not: it is the same as A, because it is not listed as a
+flame (bit 30 of its light word, set only from bit 24 of a listed light, `world_render.rs`
+`set_body_lights`; the mesher's `emitter` never sets it). So it takes the glowing-block path (a
+0.5-block light aimed at its faces) and keeps the near cap; in s6 D's wall-torch change came from
+`core:pt_nee_near_cap` 0 for every lamp, not from the sphere. Why the floor torch is listed as a
+flame and the wall torch is not is open (follow-up). Noise: TZ ring rel. spread 0.053 (D 0.052), WZ
+0.655 (A 0.653), speckles as before.

@@ -99,17 +99,19 @@ fn mc_foliage() -> Vec<(u32, u32, u32)> {
         (&MC_SWAMP_DARK, 0x6a7039, MC_SWAMP_DARK_GRASS), // swamp, the noise's dark side
         (&MC_MANGROVE_SWAMP, 0x8db127, 0x6a7039),        // mangrove swamp (fixed foliage, swamp grass)
         (&MC_MANGROVE_SWAMP_DARK, 0x8db127, MC_SWAMP_DARK_GRASS),
-        (&MC_CHERRY_GROVE, 0xb6db61, 0xb6db61),   // cherry grove (fixed)
-        (&TROPICAL_FOREST, 0x30bb0b, 0x59c93c),   // jungle
-        (&MOUNTAINS, 0x6da36b, 0x8ab689),         // windswept hills
-        (&SEQUOIA_GROVE, 0x68a464, 0x86b87f),     // old growth spruce taiga
-        (&WESTERN_REDWOODS, 0x68a464, 0x86b87f),  // old growth spruce taiga
-        (&WOODED_PARKLAND, 0x6ba941, 0x88bb67),   // birch forest
-        (&OLD_GROWTH_FOREST, 0x59ae30, 0x507a32), // dark forest
-        (&OCEAN, 0x71a74d, 0x8eb971),             // ocean
-        (&LAGOON, 0x71a74d, 0x8eb971),            // lukewarm ocean (Minecraft's oceans share one)
-        (&CORAL_REEF, 0x71a74d, 0x8eb971),        // warm ocean
-        (&BEACH, 0x77ab2f, 0x91bd59),             // beach
+        (&MC_CHERRY_GROVE, 0xb6db61, 0xb6db61),    // cherry grove (fixed)
+        (&TROPICAL_FOREST, 0x30bb0b, 0x59c93c),    // jungle
+        (&MOUNTAINS, 0x6da36b, 0x8ab689),          // windswept hills
+        (&SEQUOIA_GROVE, 0x68a464, 0x86b87f),      // old growth spruce taiga
+        (&WESTERN_REDWOODS, 0x68a464, 0x86b87f),   // old growth spruce taiga
+        (&WOODED_PARKLAND, 0x6ba941, 0x88bb67),    // birch forest
+        (&WOODLAND_HARDWOODS, 0x59ae30, 0x79c05a), // forest
+        (&YORKSHIRE_MOOR, 0x6ba941, 0x88bb67),     // birch forest
+        (&OLD_GROWTH_FOREST, 0x59ae30, 0x507a32),  // dark forest
+        (&OCEAN, 0x71a74d, 0x8eb971),              // ocean
+        (&LAGOON, 0x71a74d, 0x8eb971),             // lukewarm ocean (Minecraft's oceans share one)
+        (&CORAL_REEF, 0x71a74d, 0x8eb971),         // warm ocean
+        (&BEACH, 0x77ab2f, 0x91bd59),              // beach
     ]
     .into_iter()
     .map(|(b, f, g)| (b.id(), f, g))
@@ -221,10 +223,12 @@ fn tick(w: &World) {
             continue;
         }
         // Grass, and the leaves that turn (evergreens keep the biome's color).
-        let turning = [Turn::Yellow, Turn::Orange].into_iter().filter_map(|t| {
-            t.autumn()
-                .map(|a| (base_api::trees::leaf_tint(t), foliage::Part::Leaves { autumn: a }))
-        });
+        let turning = [Turn::Yellow, Turn::Orange, Turn::Red]
+            .into_iter()
+            .filter_map(|t| {
+                t.autumn()
+                    .map(|a| (base_api::trees::leaf_tint(t), foliage::Part::Leaves { autumn: a }))
+            });
         for (kind, part) in std::iter::once((&tints::GRASS, foliage::Part::Grass)).chain(turning) {
             let base = w.content_tint(id, kind);
             let now = foliage::tint(base, part, day, strength);

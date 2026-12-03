@@ -94,6 +94,29 @@ fn block_ring(view: i32) -> i32 {
     if r == 0 || view <= 0 { 0 } else { view * 16 - 8 + r }
 }
 
+/// chiacraft (ringbudget, 12-03): `core:lod_ring_share` (0.75): the share of the far-tile
+/// budget the selection may fill, in quads, before the block ring's splits stop (`select`). The
+/// rest is room for fades, start-up overlap and spares (`ROOM_SHARE` 0.85 is where `make_room` lets
+/// spares go).
+fn ring_share() -> f64 {
+    config::try_by_name("core:lod_ring_share").map_or(0.75, |id| config::get(id).clamp(0.0, 1.0))
+}
+
+/// A tile's quads before any of its level is made, by level, a little over the means measured on
+/// the import (fcr, fcp2: 7.4-7.8k at level 0, 17.1k at 1, 10-11k above); only until the level's
+/// mean is known. A flat 8k (fcp2) let the first selection, picked before any tile was made, ask
+/// for 12.58M real quads under a 10M cap: uploads failed at once and the floor rose to 7.
+fn guess_quads(level: u32) -> usize {
+    match level {
+        0 => 8_500,
+        1 => 18_500,
+        _ => 12_000,
+    }
+}
+/// chiacraft (ringbudget, 12-03): the share of the far-tile memory the wanted set may fill, in quads;
+/// the rest is room for fades (old and new tiles both held) and start-up overlap, so no upload fails.
+const SELECT_SHARE: f64 = 0.8;
+
 fn split_keep() -> f64 {
     config::try_by_name("core:lod_split_keep").map_or(0.125, |id| config::get(id).max(0.0))
 }
@@ -2254,6 +2277,10 @@ pub struct Lod {
     refill: std::collections::VecDeque<(usize, Vec<Vec<u8>>)>,
     /// Drawn height bounds guide priorities, never conservative visibility bounds.
     ready: FxHashMap<TileKey, ReadyTile>,
+    /// chiacraft (ringbudget, 12-03): each tile's quads as last meshed, uploaded or not, so the
+    /// lod memory line can say what the wanted set would take (a ring past the cubes overflowed the
+    /// budget on the import: fc3b/fc3c).
+    made_quads: FxHashMap<TileKey, u32>,
     cached_heights: cache::Heights,
     cache_misses: FxHashSet<TileKey>,
     memory_min_level: u32,
@@ -2373,6 +2400,7 @@ impl Lod {
             generation: 0,
             pending: FxHashSet::default(),
             wanted: Vec::new(),
+            made_quads: FxHashMap::default(),
             wanted_at: None,
             remembered: FxHashMap::default(),
             room_freed: 0,
@@ -2895,7 +2923,10 @@ impl Lod {
             }
             // chiacraft (lod-ab fast flight, 11-29): room first, from tiles nothing needs now.
             match &result {
-                Ok(BuiltTile::Meshed(m)) => self.make_room(key, m.quads.len(), false, render),
+                Ok(BuiltTile::Meshed(m)) => {
+                    self.made_quads.insert(key, m.quads.len() as u32);
+                    self.make_room(key, m.quads.len(), false, render)
+                }
                 Ok(BuiltTile::Far(..)) => self.make_room(key, 0, true, render),
                 Ok(BuiltTile::Dropped(_)) | Err(_) => {}
             }
@@ -2977,11 +3008,29 @@ impl Lod {
             && at <= Instant::now()
         {
             let used = render.lod_budget_used();
-            if used < 0.5 {
+            // chiacraft (ringbudget, 12-03): also down a step while the tiles the view wants fit under
+            // `select`'s cap, which then holds the finer set too (a failure again only doubles the
+            // wait): with the wanted set held near 0.8 of the budget, `used` (spares too) stayed over
+            // 0.5 and one failed upload kept the floor up all run (fdt: core:lod_detail 6, floor 2
+            // for 20 minutes, wanted 0.77-0.80).
+            let wanted: usize = self
+                .wanted
+                .iter()
+                .filter_map(|k| self.made_quads.get(k))
+                .map(|&q| q as usize)
+                .sum();
+            let wanted_share = wanted as f64 / super::world_render::lod_budget_quads() as f64;
+            if used < 0.5 || wanted_share <= SELECT_SHARE + 0.02 {
                 self.memory_min_level -= 1;
                 self.dirty = true;
             }
-            log::info!("lod memory floor {} (budget {:.0}% used, next try in {:?})", self.memory_min_level, used * 100.0, wait);
+            log::info!(
+                "lod memory floor {} (budget {:.0}% used, wanted {:.0}%, next try in {:?})",
+                self.memory_min_level,
+                used * 100.0,
+                wanted_share * 100.0,
+                wait
+            );
             self.memory_recover = (self.memory_min_level > 0).then(|| (Instant::now() + wait, wait));
         }
         let changed = self.dirty
@@ -3053,6 +3102,10 @@ impl Lod {
         let floor = self.memory_min_level.min(self.max_level);
         LOD_SETTLED.store(
             self.terrain.is_some()
+                // chiacraft (ringbudget, 12-03): not while a failed upload holds the memory floor up:
+                // its tiles are coarser than the view wants (fc3c's first C1 shot, 64-block slabs
+                // under floor 6, counted settled).
+                && self.memory_min_level == 0
                 && self.pending.is_empty()
                 // Stale tiles the view no longer wants wait for the trim, never for a remake.
                 && !self.wanted.iter().any(|k| self.stale.contains(k))
@@ -3823,6 +3876,30 @@ impl Lod {
         }
         let mut leaves = tree.len();
         let mut refused = 0;
+        // chiacraft (ringbudget, 12-03): the ring's splits are held to the far-tile memory, in
+        // quads: each tile's as last meshed, else its level's mean among the tiles made. At view 32
+        // on the import the ring at 96 wanted 11.5-11.8M of the 12.58M quads (fcr; 6.4-7.7M without
+        // it), and any fade or start-up overlap then failed an upload and raised the floor (fc3c:
+        // 64-block slabs). Ring splits stop at `ring_share()` of the budget; the nearest, largest
+        // tiles split first, so the ground just past the cubes keeps its blocks.
+        let mean = {
+            let mut sum = [(0usize, 0usize); MAX_LEVEL as usize + 1];
+            for (k, &q) in &self.made_quads {
+                let e = &mut sum[k.level as usize];
+                *e = (e.0 + q as usize, e.1 + 1);
+            }
+            sum.map(|(q, n)| q.checked_div(n).unwrap_or(0))
+        };
+        let quads_of = |k: &TileKey| -> usize {
+            self.made_quads
+                .get(k)
+                .map_or_else(|| if mean[k.level as usize] > 0 { mean[k.level as usize] } else { guess_quads(k.level) }, |&q| q as usize)
+        };
+        let cap = (super::world_render::lod_budget_quads() as f64 * ring_share()) as usize;
+        let mut quads: usize = tree.iter().map(quads_of).sum();
+        let mut ring_held = 0;
+        let total_cap = (super::world_render::lod_budget_quads() as f64 * SELECT_SHARE) as usize;
+        let mut total_held = 0;
         // chiacraft (lod-ab, 12-01): `core:lod_split_keep` (0.125): a tile split now (shown finer)
         // stays split while the tree is within the budget and this share over it; a new split needs the
         // budget itself. Without the gap, two tiles near the budget's edge traded places as the camera
@@ -3852,11 +3929,31 @@ impl Lod {
             // level 0 (1-block cells) over the budget, so the first tiles past the cubes are as fine
             // as they are (lc13: level 1-2 there at fov 70, their crowns 2-4-block boxes).
             let in_ring = key.level > 0 && (key.distance(p).0 as i32) < view.ring;
-            if !in_ring && leaves + count - 1 > limit {
+            let added = children
+                .iter()
+                .flatten()
+                .map(quads_of)
+                .sum::<usize>()
+                .saturating_sub(quads_of(&key));
+            // chiacraft (ringbudget, 12-03): no split at all past `SELECT_SHARE` of the budget. fcp: the
+            // ring cap alone held only splits over the tile count; under it the ring's level-0 tiles
+            // still split, the wanted set reached 12.62M of 12.58M, uploads failed and the floor rose
+            // to 6 (lod_settled never held, 300 s per pose).
+            if quads + added > total_cap {
+                refused += 1;
+                total_held += 1;
+                continue;
+            }
+            let ring_room = in_ring && quads + added <= cap;
+            if in_ring && !ring_room {
+                ring_held += 1;
+            }
+            if !ring_room && leaves + count - 1 > limit {
                 refused += 1;
                 continue;
             }
             leaves = leaves + count - 1;
+            quads += added;
             for child in children.into_iter().flatten() {
                 tree.insert(child);
                 if let Some(candidate) = priority(child) {
@@ -3865,7 +3962,13 @@ impl Lod {
             }
         }
         if flap_log() {
-            log::info!("lod budget: {leaves} leaves of {budget}, {refused} splits refused, tree {}", tree.len());
+            log::info!(
+                "lod budget: {leaves} leaves of {budget}, {refused} splits refused, tree {}, ~{:.2}M quads (ring cap {:.2}M, {ring_held} ring splits held; total cap {:.2}M, {total_held} splits held)",
+                tree.len(),
+                quads as f64 / 1e6,
+                cap as f64 / 1e6,
+                total_cap as f64 / 1e6
+            );
         }
         tree
     }
@@ -4161,6 +4264,46 @@ impl Lod {
                 saved_bytes >> 20,
                 on_disk >> 20,
                 self.ready.values().map(|t| t.quads).sum::<usize>()
+            );
+            // What the wanted set takes by level (quads as last meshed; GPU-made far tiles and tiles
+            // not meshed yet unknown), against the far-tile budget.
+            if self.made_quads.len() > 1 << 17 {
+                let keep: FxHashSet<TileKey> = self
+                    .wanted
+                    .iter()
+                    .chain(self.ready.keys())
+                    .copied()
+                    .collect();
+                self.made_quads.retain(|k, _| keep.contains(k));
+            }
+            let mut by_level = [0usize; MAX_LEVEL as usize + 1];
+            let mut tiles = [0usize; MAX_LEVEL as usize + 1];
+            let mut unknown = 0;
+            for k in &self.wanted {
+                match self.made_quads.get(k) {
+                    Some(&q) => {
+                        by_level[k.level as usize] += q as usize;
+                        tiles[k.level as usize] += 1;
+                    }
+                    None => unknown += 1,
+                }
+            }
+            let total: usize = by_level.iter().sum();
+            let levels: Vec<String> = by_level
+                .iter()
+                .zip(&tiles)
+                .enumerate()
+                .filter(|(_, (_, n))| **n > 0)
+                .map(|(l, (q, n))| format!("L{l} {n} tiles {:.2}M", *q as f64 / 1e6))
+                .collect();
+            log::info!(
+                "lod wanted quads: {:.2}M of the budget's {:.2}M in {} tiles ({} not meshed or GPU-made); {}; floor {}",
+                total as f64 / 1e6,
+                super::world_render::lod_budget_quads() as f64 / 1e6,
+                self.wanted.len(),
+                unknown,
+                levels.join(", "),
+                self.memory_min_level
             );
         }
     }
