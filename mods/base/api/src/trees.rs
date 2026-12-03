@@ -600,8 +600,9 @@ fn ring(cx: i32, y: i32, cz: i32, r: f32, ragged: f32, seed: u64, leaves: u32, p
 }
 
 /// Giants grown from their own recipe in every tree style (`giant_tree_blocks`): logs and leaves
-/// only, no branch blocks, so a simple world takes them as they are.
-const RECIPE_GIANTS: [&str; 1] = ["base:redwood_log"];
+/// only, no branch blocks, so a simple world takes them as they are. The giant sequoia too: as a
+/// simple cone it stood some 25 blocks of its recipe's 72 (Manager, 12-03: a bug, not a look).
+const RECIPE_GIANTS: [&str; 2] = ["base:redwood_log", "base:sequoia_log"];
 
 /// A grown giant of `log` (its recipe's full size, `tree_recipes::of`; a sequoia's 60 blocks), for
 /// a scatter of its own: nothing for a log without a recipe. Calls `put(x, y, z, state, force)`.
