@@ -89,7 +89,11 @@ pub fn register(r: &mut Registry) {
     r.entity_component(&base_api::LEY_SIGHT, 0.0, component_flags::SAVE | component_flags::SYNC_OWNER | component_flags::KEEP_ON_RESPAWN);
     r.edit(&PLAYER).attach(&base_api::LEY_SIGHT);
     r.world_tick(hand_seed);
-    r.decoration(waystones).dimension(&crate::OVERWORLD);
+    // finish pool S5b: a waystone's blocks go in whatever is there; it touches the cube columns of
+    // the waystones near (`waystones`' own early returns; any height).
+    r.decoration(waystones)
+        .dimension(&crate::OVERWORLD)
+        .touches(|seed, _, [ox, _, oz], _| WAYSTONE.id() != u32::MAX && !waystones_column(seed, ox, oz).is_empty());
     r.client_frame(frame);
     r.command("ley", "", |cmd| {
         let w = cmd.world();

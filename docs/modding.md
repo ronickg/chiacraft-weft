@@ -77,6 +77,7 @@ Each guide starts with the common case and goes on to the rare ones. The referen
 | Add commands | [commands](details/commands.md) | [reference](reference/commands.md) |
 | Work with the world from code | [world API](world-api.md), [hitboxes](details/hitboxes.md), [world blocks](details/world-blocks.md), [world entities](details/world-entities.md) | [reference](reference/world.md) |
 | Read or post-process generation | [reading generation](worldgen.md#reading-generation) | |
+| Say where a decoration may write over trees (`touches`, `spares_trees`), so distant trees stay cheap | [decorations](worldgen.md#decorations) | |
 | Change another mod's content | [editing others](details/editing-others.md) | |
 
 **Client side and looks**

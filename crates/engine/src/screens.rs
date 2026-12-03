@@ -93,6 +93,11 @@ pub trait Screen: std::any::Any {
     fn closes_on_respawn(&self) -> bool {
         false
     }
+    /// One of the game's own windows (`abi::comp::menu::GAME_WINDOW`): opening one replaces the
+    /// one already up, with what stands on it (chiacraft).
+    fn game_window(&self) -> bool {
+        false
+    }
     /// Lists the installed languages (read when it opens).
     fn needs_languages(&self) -> bool {
         false
@@ -451,6 +456,10 @@ impl Screen for ModScreen {
 
     fn closes_on_respawn(&self) -> bool {
         self.has(crate::tag_bits::screen::CLOSES_ON_RESPAWN)
+    }
+
+    fn game_window(&self) -> bool {
+        self.has(crate::tag_bits::screen::GAME_WINDOW)
     }
 
     fn shows_chat(&self) -> bool {

@@ -1811,6 +1811,11 @@ impl MenuBuilder<'_> {
     pub fn shows_chat(self) -> Self {
         self.tag(abi::comp::menu::SHOWS_CHAT)
     }
+    /// One of the game's own windows (the inventory, skill tree, stats): opened while another is
+    /// up, it replaces that one, so switching between them never piles screens up (chiacraft).
+    pub fn game_window(self) -> Self {
+        self.tag(abi::comp::menu::GAME_WINDOW)
+    }
     /// Keys pressed while it is on top, by their settings name (`Enter`, `KeyE`, `mouse3`), before
     /// Escape and the other global keys.
     pub fn on_key(self, f: impl Fn(&crate::ClientView, &str) + Send + Sync + 'static) -> Self {

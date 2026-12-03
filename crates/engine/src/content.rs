@@ -3417,6 +3417,12 @@ fn freeze_features(
                 .has(f::SURFACE_PROJECTION)
                 .then(|| e.callback(f::SURFACE_COVER))
                 .flatten(),
+            touches: if e.has(f::SPARES_TREES) {
+                crate::features::Touches::Never
+            } else {
+                e.callback(f::TOUCHES)
+                    .map_or(crate::features::Touches::Unknown, |(owner, cb)| crate::features::Touches::Asked(owner, cb))
+            },
             name: e.name.clone(),
             id,
             owner: e.owner,
