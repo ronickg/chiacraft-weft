@@ -36,6 +36,10 @@ pub fn terrain(r: &mut Registry) {
                 .height(..=SEA + l::REDWOODS_TOP)
                 .field(l::REDWOODS_FIELD, l::REDWOODS_FROM..);
         }
+        // Heather moor in its patches of the cool damp uplands (`base_api::land::MOOR_AREA`).
+        if biome == "yorkshire_moor" {
+            rule = rule.height(SEA + l::MOOR_RISE..).field(l::MOOR_FIELD, l::MOOR_FROM..);
+        }
         if biome == "old_growth_forest" {
             rule = rule
                 .height(..=SEA + l::OLD_GROWTH_TOP)

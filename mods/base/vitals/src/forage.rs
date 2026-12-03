@@ -87,6 +87,7 @@ const TURF: &[&str] = &[
     "base:western_redwoods",
     "base:wooded_parkland",
     "base:woodland_hardwoods",
+    "base:yorkshire_moor",
     "animals:scrubland",
     "animals:floodplain",
     "animals:fern_forest",
@@ -99,7 +100,7 @@ const ARAUCARIAS: &[&str] = &["animals:scrubland", "animals:floodplain", "animal
 const SCALE_CONIFERS: &[&str] = &["animals:red_dunes", "animals:scrubland", "animals:crags"];
 const BIRCHES: &[&str] = &["base:forest", "base:old_growth_forest", "base:birch_forest", "base:woodland_hardwoods"];
 
-pub const SOURCES: [Source; 98] = [
+pub const SOURCES: [Source; 100] = [
     // A tuft of tall grass feeds 2 (it fed 10): a grazer crops five tufts for what it used to eat
     // of one, so herds crop their ground as real ones do, 25-50% of a biome's regrowth in its
     // best season (`GRAZED`, Ronald 11-05: "Real levels, 25-50%"; with Animals' stocking).
@@ -121,6 +122,10 @@ pub const SOURCES: [Source; 98] = [
     browse("base:hazel_leaves", Category::Leaves, 3, &["base:forest", "base:old_growth_forest", "base:birch_forest"], GREEN),
     browse("base:alder_leaves", Category::Leaves, 2, &["base:taiga"], GREEN),
     browse("base:dwarf_willow_leaves", Category::Leaves, 3, &["base:snowy_plains"], GREEN),
+    // Heather, the moor's food the year round (red deer, hares and sheep in winter), and the gorse's
+    // young shoots (variety C5).
+    browse("base:heather", Category::Leaves, 3, &["base:yorkshire_moor"], ALL_YEAR),
+    browse("base:gorse_leaves", Category::Leaves, 2, &["base:yorkshire_moor"], ALL_YEAR),
     // Evergreen: a winter's browse (and the tundra's few trees).
     browse(
         "base:spruce_leaves",
@@ -367,7 +372,7 @@ pub fn of(block: &str, age: Option<u8>, eats: impl Fn(Category) -> bool, season:
 /// `cretaceous.rs` read it): the grass that grazers eat and that grows back. A biome not listed
 /// gets the world's default (`GRASS_COVER_ELSE`) wherever its ground takes plants; frozen ground
 /// and sand take none (`grass_grows`).
-pub const GRASS_COVER: [(&str, f32); 17] = [
+pub const GRASS_COVER: [(&str, f32); 18] = [
     ("base:plains", 0.25),
     ("base:forest", 0.12),
     // Under the closed canopy, grass only in the clearings and along the water.
@@ -384,6 +389,9 @@ pub const GRASS_COVER: [(&str, f32); 17] = [
     // The parkland's open grass between its aspen groves (variety C3).
     ("base:wooded_parkland", 0.22),
     ("base:woodland_hardwoods", 0.1),
+    // The moor: heather more than grass (the heather is its tufts, `vitals::layers`), on poor
+    // peat and stony ground.
+    ("base:yorkshire_moor", 0.3),
     // The rainforest's canopy shades out grass: a little in its gaps.
     ("base:tropical_forest", 0.03),
     ("animals:red_dunes", 0.0),

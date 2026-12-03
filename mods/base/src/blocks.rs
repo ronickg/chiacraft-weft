@@ -84,6 +84,9 @@ pub static HAZEL_LEAVES: Block = Block::named("hazel_leaves");
 pub static HORNBEAM_LEAVES: Block = Block::named("hornbeam_leaves");
 pub static DWARF_BIRCH_LEAVES: Block = Block::named("dwarf_birch_leaves");
 pub static DWARF_WILLOW_LEAVES: Block = Block::named("dwarf_willow_leaves");
+/// The moor's heather and gorse (variety C5).
+pub static HEATHER: Block = Block::named("heather");
+pub static GORSE_LEAVES: Block = Block::named("gorse_leaves");
 pub static CREOSOTE_LEAVES: Block = Block::named("creosote_leaves");
 /// Grass two blocks tall (the prairie's big bluestem, the llanos' grasses): `half` lower, upper.
 pub static TALL_GRASS_DOUBLE: Block = Block::named("tall_grass_double");
@@ -492,6 +495,8 @@ fn plant(r: &mut Registry, handle: &'static Block, tex: &str) {
 fn redwoods(r: &mut Registry) {
     plant(r, &REDWOOD_SORREL, "clover");
     plant(r, &TRILLIUM, "wood_anemone");
+    // The moor's heather (variety C5): lavender stands in until its own comes.
+    plant(r, &HEATHER, "lavender");
     // Smooth sumac (variety B4): the plains' thickets, tinted and scarlet in autumn (`Turn::Red`),
     // its leaves the oak's until its own come.
     leaves(r, &SUMAC_LEAVES, "leaves_oak", "stick", None);
@@ -1185,7 +1190,13 @@ pub fn register(r: &mut Registry) {
             .tab(&crate::tabs::NATURAL);
     }
     // The shrubs' leaves (`vitals::layers`), drawn in their own colours: not tinted.
-    for (b, tex) in [(&WILLOW_LEAVES, "leaves_willow"), (&JUNIPER_LEAVES, "leaves_juniper"), (&CREOSOTE_LEAVES, "leaves_creosote")] {
+    // The moor's gorse (variety C5): the juniper's leaves stand in until its own come.
+    for (b, tex) in [
+        (&WILLOW_LEAVES, "leaves_willow"),
+        (&JUNIPER_LEAVES, "leaves_juniper"),
+        (&CREOSOTE_LEAVES, "leaves_creosote"),
+        (&GORSE_LEAVES, "leaves_juniper"),
+    ] {
         let builder = r.block(b).sound_group("grass").texture(tex);
         bloom(builder, b.name(), leak(format!("{tex}_bloom")), tex, None)
             .hardness(0.2)

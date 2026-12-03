@@ -99,7 +99,7 @@ const fn l(
 /// llanos' and the Pantanal's scattered shrubs; Davos' juniper mats; the tundra's dwarf willow and
 /// dwarf birch; Sonora's creosote bush (variety B2-B6: the rowan's, hazel's, hornbeam's and dwarf
 /// shrubs' art stands in from the birch's and oak's until their own comes).
-pub const LAYERS: [Layers; 15] = [
+pub const LAYERS: [Layers; 16] = [
     // Konza's tallgrass: big bluestem two metres high among the shorter grasses, Kentucky
     // bluegrass in patches, mullein on the disturbed ground (naturalised across the prairie).
     Layers {
@@ -131,6 +131,14 @@ pub const LAYERS: [Layers; 15] = [
             "base:hazel_leaves:2 base:hornbeam_leaves:1 base:oak_leaves:1",
             0.15,
         )
+    },
+    // The North York Moors (variety C5): heather in great patches with bilberry and moor grass
+    // between, bare peat and stony ground, bracken on the slopes, gorse thickets, a few birch and
+    // pine seedlings.
+    Layers {
+        grasses: "base:heather:5 base:short_grass:2 base:tall_grass:1",
+        young_kinds: "base:birch_log:2 base:spruce_log:1",
+        ..l("base:yorkshire_moor", "base:podzol:2 base:coarse_dirt:1", 0.15, 0.12, 0.08, "base:gorse_leaves", 0.03)
     },
     // Hubbard Brook's northern hardwoods (variety C2): a deep leaf litter, hobblebush and striped
     // maple under the canopy (dogwood and the maple's own young stand in), ferns and fungi, young
@@ -278,7 +286,7 @@ pub fn of(biome: &str) -> Option<&'static Layers> {
 /// block), the rest reach two.
 pub fn shrub_height(biome: &str) -> i32 {
     match biome {
-        "base:snowy_plains" | "base:mountains" | "base:desert" => 1,
+        "base:snowy_plains" | "base:mountains" | "base:desert" | "base:yorkshire_moor" => 1,
         _ => 2,
     }
 }
