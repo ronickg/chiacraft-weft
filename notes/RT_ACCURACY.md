@@ -100,3 +100,28 @@ Sealed white room, eye inside, furnace sky 1 outside (view 32, 256 frames, s3 `F
 eye was in the ceiling): answer 0, measured mean 0.00014 (the look's minimum light), max 0.042 over
 921 600 pixels. The same room from outside (`F_outside`): mean 0.980. **Pass: no light through
 walls in the furnace either.**
+
+### Run s5: the torch's near plateau, before/after for Ronald (12-03, 5090, exe b47644be2)
+
+Three arms, same camera, auto exposure off, midnight. A = today (`look_pt_lamp_hot` 0, so
+`PT_NEE_HOT` 3, near cap on); B = plateau off (`look_pt_lamp_hot` 1000); C = plateau off and
+`core:pt_nee_near_cap` 0. T = a torch on the floor of the sealed room; W = a wall torch (flame
+2.6 up) in a cobblestone room with furniture. Lamp light (view 19, 256 frames) x r^3/h, relative
+to 3 blocks out (T) or 3.6 out (W); physics is 1 everywhere until the reach window. Sheet:
+`.../2026-12-03/s5/sheet_torch.png` (rows T, W; columns A B C, 1280 x 720 each).
+
+| arm | T at 0.5, 1, 1.5, 2, 3, 4, 5, 6, 8 blocks | T whole light at the foot / 3 off | W floor 0.6 ... 6.6 from the wall |
+|---|---|---|---|
+| A today | 0.07 0.17 0.33 0.54 1 0.96 0.88 0.80 0.60 | 0.259 / 0.060 | 0.58 0.72 0.78 0.98 1 0.93 0.85 0.76 |
+| B plateau off | 0.12 0.36 0.81 1.03 1 0.95 0.87 0.79 0.59 | 0.427 / 0.060 | the same as A |
+| C plateau + near cap off | 0.23 0.74 1.04 1.04 1 0.95 0.87 0.79 0.59 | 0.840 / 0.060 | 0.92 1.11 1.10 1.05 1 0.94 0.85 0.76 |
+
+- Past 2 blocks every arm is the same: the change only touches the pool at the flame's foot.
+- The plateau alone (B) makes a floor torch right from 1.5 blocks; within 1 block the near cap
+  (1.25 x the lightmap's block light) still holds it down. A wall torch's floor is far enough from
+  the flame that the plateau never acts there (A = B); the near cap is what flattens it.
+- With both off (C) the floor torch is right from 1 block out and its foot is 3.2 x today's; the
+  wall torch shows a bright patch round itself on the wall and floor near the wall up to 1.6 x.
+  The 0.23 left at 0.5 blocks is most likely the lamp's own softening radius in `pt_nee_falloff`
+  ((at^2 + r^2)/(d^2 + r^2)), which keeps a point light finite at its source.
+- Nothing changed by default; Ronald picks.
