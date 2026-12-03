@@ -198,7 +198,9 @@ fn pt_cached(world: vec3<f32>, n: vec3<f32>, dist: f32, u: vec2<f32>) -> vec4<f3
 // world lets the sun in only where the sky light is high (`light_on`'s `open`), to keep its shadow
 // map's gaps out of caves; the traced shadow has no gaps, and with the gate the sun through a 2x2
 // roof hole never reached the cave floor (w41 cave_sky). The ambient-occlusion term is 1 here.
-fn pt_light_on(n: vec3<f32>, light: vec4<f32>, sun: f32, pos: vec3<f32>, rel: vec3<f32>) -> vec3<f32> {
+// `sun` is the traced sun's rgb (`rt_sun`: a stained pane colours it; rt-accuracy, 12-03: as a grey
+// mean, `dot(.., 1/3)`, the patch a red pane throws came out grey).
+fn pt_light_on(n: vec3<f32>, light: vec4<f32>, sun: vec3<f32>, pos: vec3<f32>, rel: vec3<f32>) -> vec3<f32> {
     let c = light_on(n, light, 0.0, 1.0, pos, rel);
     let sun_part = palette().sun * light_strength() * sun_facing(n) * sun;
     LIGHT_SUN = sun_part;
@@ -284,9 +286,9 @@ fn pt_lit(b: RtHit, l: vec3<f32>, u: vec2<f32>, dir: vec3<f32>, a_min: f32, deta
 // `pt_lit` with the surface's indirect light given (`c`, a: 1 to use it, 0 the lightmap's sky):
 // the cache's, or a ray of its own (`base:look_pt_bounces` 2).
 fn pt_lit_with(b: RtHit, l: vec3<f32>, c: vec4<f32>, dir: vec3<f32>, a_min: f32, detail: u32, spread: f32) -> vec3<f32> {
-    var s = 0.0;
+    var s = vec3(0.0);
     if dot(b.n, l) > 0.0 && light_strength() > 0.0 {
-        s = dot(rt_sun(b.rel, b.n, l, false), vec3(1.0 / 3.0)) * models_shadow(b.rel, b.n) * cloud_shadow(b.rel);
+        s = rt_sun(b.rel, b.n, l, false) * models_shadow(b.rel, b.n) * cloud_shadow(b.rel);
     }
     PT_BOUNCE_CACHED = c.a;
     let nm = pt_hit_mat(b, detail, dir, spread);
@@ -296,7 +298,7 @@ fn pt_lit_with(b: RtHit, l: vec3<f32>, c: vec4<f32>, dir: vec3<f32>, a_min: f32,
     // Its mirrored surroundings would take one more ray: not traced.
     var shine = vec3(0.0);
     var keep = 1.0;
-    if m.has && s > 0.0 {
+    if m.has && max(s.r, max(s.g, s.b)) > 0.0 {
         let v = -dir;
         let n = nm.xyz;
         let ndl = max(dot(n, l), 0.0);
@@ -1564,16 +1566,16 @@ fn cs_trace(@builtin(global_invocation_id) id: vec3<u32>) {
     let rough_p = gb_n.w;
     let f0 = gb_s.rgb;
     let l = light_dir();
-    var sun = 0.0;
+    var sun = vec3(0.0);
     if dot(ng, l) > 0.0 && light_strength() > 0.0 {
-        sun = dot(rt_sun_soft(h.rel + lift, ng, l, false, PT_SUN_CONE, px, false), vec3(1.0 / 3.0));
+        sun = rt_sun_soft(h.rel + lift, ng, l, false, PT_SUN_CONE, px, false);
         // As the world's traced sun (`world.wgsl` `sun_shadow_near`): the models' shadows (mobs
         // and players are not in the traced scene) and the clouds'. Without them a rainy day's
         // ground stayed sunlit where the world's lay under its clouds (w33).
         sun *= models_shadow(h.rel, n) * cloud_shadow(h.rel);
     }
     if pt.plain != 0u {
-        pt_plain(at, px, h, ng, lift, sun, albedo, textureLoad(textures[pt.albedo], ip, 0).a);
+        pt_plain(at, px, h, ng, lift, dot(sun, vec3(1.0 / 3.0)), albedo, textureLoad(textures[pt.albedo], ip, 0).a);
         return;
     }
     // Diffuse. The world's light (its sky light from the lightmap); the sky's share of it, as the
