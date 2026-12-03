@@ -845,6 +845,7 @@ pub const RULES: &[Rule] = &[
             "base:honey_fungus",
             "base:chanterelle",
             "base:puffball",
+            "base:saguaro",
             "base:oyster_mushroom",
             "base:turkey_tail",
             "base:porcini",

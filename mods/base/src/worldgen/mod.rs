@@ -168,7 +168,9 @@ pub fn register(r: &mut Registry) {
         .set(&RIVERSIDE_TREES, 0.25)
         .set_text(&TREE_KINDS, "base:mesquite_log")
         // Palo verdes along the washes (variety B9), mesquite between.
-        .set_text(&RIVERSIDE_KINDS, "base:palo_verde_log:2 base:mesquite_log:1");
+        .set_text(&RIVERSIDE_KINDS, "base:palo_verde_log:2 base:mesquite_log:1")
+        // Saguaros, the Sonoran desert's columns (variety B11).
+        .set(&SAGUAROS, 0.08);
     // Hot grassland with few trees, between the desert and the forests (wet and dry seasons).
     r.biome(&SAVANNA)
         .tint(water, WATER_TINT)
@@ -611,6 +613,15 @@ pub fn register(r: &mut Registry) {
     // Wild cherries in groves (`CHERRY_TREES`): a site per 4 x 4 cell only in the grove patches (a
     // noise some 320 blocks across, about 1.8% of the ground), among the forest's trees; a little taller than the oaks, so
     // their spring blossom shows over the canopy.
+    // Saguaros on the desert's sand (`SAGUAROS`, variety B11), standing alone, far apart.
+    r.scatter(&SAGUARO_SITES)
+        .spacing(6)
+        .reach(2)
+        .reach_y(16, 0)
+        .ground("#sand")
+        .density(&SAGUAROS)
+        .impostor()
+        .plan(saguaro);
     r.scatter(&CHERRY_SITES)
         .spacing(4)
         .reach(8)

@@ -644,6 +644,7 @@ block.base.maple_leaves = Листва красного клёна
 block.base.maple_sapling = Саженец красного клёна
 item.base.maple_seed = Крылатка клёна
 block.base.sumac_leaves = Сумах
+block.base.saguaro = Сагуаро
 block.base.stripped_palo_verde_log = Окорённое бревно паркинсонии
 block.base.palo_verde_log = Бревно паркинсонии
 block.base.palo_verde_planks = Доски паркинсонии
