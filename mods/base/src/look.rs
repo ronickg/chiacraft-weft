@@ -357,9 +357,9 @@ pub static LOOK_PT_SSS_REMIX: Config<f32> = Config::named("look_pt_sss_remix");
 /// under 255 (LabPBR emission, factor alpha / 254), nothing else, so glow lichen (alpha 255) stays
 /// dark as in Remix; remix_source_diff "White squares".
 pub static LOOK_PT_EMIT_REMIX: Config<f32> = Config::named("look_pt_emit_remix");
-/// Option 151: under the Remix grade, no air over the land (0 as made): neither the one fog's march
-/// nor the old fog and haze, as the demo runs Remix's atmosphere off (remix_source_diff row 6). The
-/// nave's shade had a blue veil rising with distance (d143: the one fog ~50% opaque at the far wall).
+/// Option 151: under the Remix grade, our air over the land (0 as made: none, Remix's clear air, its
+/// atmosphere off in the demo; remix_source_diff row 6). 1 keeps the one fog's march and the old fog
+/// and haze under the grade. d146: the shade's blue veil gone in the nave, cherry and cathedral views.
 pub static LOOK_REMIX_AIR: Config<f32> = Config::named("look_remix_air");
 /// In the path tracer, the share of a metal's diffuse light it keeps (LabPBR metals: gold, iron,
 /// copper blocks). 0.5 as made, the world's pass's own (`lit * (1 - 0.5 * metal)`: with none the
