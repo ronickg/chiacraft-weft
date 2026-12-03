@@ -719,7 +719,11 @@ fn decorations(r: &mut Registry) {
             .facing(Facings::HORIZONTAL, Toward::Face)
             .states(|_, s| s.model_box([0.0, 4.33, 14.67], [16.0, 12.33, 16.0]))
             .tab(&crate::tabs::BUILDING);
-        // Hanging under a ceiling on two chains, turned by `rotation`.
+        // Hanging under a ceiling, turned by `rotation`: on two chains, or `attached` (hung under
+        // something narrower than a block, or placed so) on one hook, Minecraft's "V chains": its
+        // sign texture's chain links from the board's two top corners up to one point (the RTX
+        // demo's spruce sign at 230 113 321, a dark arch over it in Remix's 8-nave_day, rtx-parity
+        // 12-03). Drawn as a one-texel staircase of chain, as the links are pixels on that plane.
         r.block(Block::generated(format!("{wood}_hanging_sign")))
             .not_solid()
             .cutout()
@@ -727,15 +731,31 @@ fn decorations(r: &mut Registry) {
             .sound_group("wood")
             .texture(planks)
             .prop("rotation", ROTATIONS)
+            .prop("attached", ["false", "true"])
             .states(move |p, s| {
                 let deg = rotation(p);
-                s.model_box_faces([1.0, 0.0, 7.0], [15.0, 10.0, 9.0], all(planks))
-                    .tilted([8.0, 8.0, 8.0], Dir::Up, deg)
-                    .model_box_faces([2.0, 10.0, 7.5], [3.0, 16.0, 8.5], all("chain"))
-                    .tilted([8.0, 8.0, 8.0], Dir::Up, deg)
-                    .model_box_faces([13.0, 10.0, 7.5], [14.0, 16.0, 8.5], all("chain"))
-                    .tilted([8.0, 8.0, 8.0], Dir::Up, deg)
-                    .hitbox([1.0, 0.0, 4.0], [15.0, 16.0, 12.0])
+                let mut s = s
+                    .model_box_faces([1.0, 0.0, 7.0], [15.0, 10.0, 9.0], all(planks))
+                    .tilted([8.0, 8.0, 8.0], Dir::Up, deg);
+                if p.is("attached", "true") {
+                    // A fully opaque texel of the chain picture (its links' dark iron).
+                    let link = [("chain", [1.0, 1.0, 2.0, 2.0]); 6];
+                    for i in 0..6 {
+                        let (i, y) = (i as f32, 10.0 + i as f32);
+                        s = s
+                            .model_box_faces([2.0 + i, y, 7.5], [3.0 + i, y + 1.0, 8.5], link)
+                            .tilted([8.0, 8.0, 8.0], Dir::Up, deg)
+                            .model_box_faces([13.0 - i, y, 7.5], [14.0 - i, y + 1.0, 8.5], link)
+                            .tilted([8.0, 8.0, 8.0], Dir::Up, deg);
+                    }
+                } else {
+                    s = s
+                        .model_box_faces([2.0, 10.0, 7.5], [3.0, 16.0, 8.5], all("chain"))
+                        .tilted([8.0, 8.0, 8.0], Dir::Up, deg)
+                        .model_box_faces([13.0, 10.0, 7.5], [14.0, 16.0, 8.5], all("chain"))
+                        .tilted([8.0, 8.0, 8.0], Dir::Up, deg);
+                }
+                s.hitbox([1.0, 0.0, 4.0], [15.0, 16.0, 12.0])
             })
             .tab(&crate::tabs::BUILDING);
         // From a wall: a bar out of it, the board hanging under on chains (written facing north).
