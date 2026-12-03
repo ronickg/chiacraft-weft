@@ -3061,6 +3061,10 @@ impl Lod {
         let floor = self.memory_min_level.min(self.max_level);
         LOD_SETTLED.store(
             self.terrain.is_some()
+                // chiacraft (ringbudget, 12-03): not while a failed upload holds the memory floor up:
+                // its tiles are coarser than the view wants (fc3c's first C1 shot, 64-block slabs
+                // under floor 6, counted settled).
+                && self.memory_min_level == 0
                 && self.pending.is_empty()
                 // Stale tiles the view no longer wants wait for the trim, never for a remake.
                 && !self.wanted.iter().any(|k| self.stale.contains(k))
