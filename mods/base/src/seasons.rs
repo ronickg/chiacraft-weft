@@ -38,9 +38,15 @@ const MC_MANGROVE: u32 = 0x92c648;
 /// grey-green beside vanilla's bright jungle green (mc1202 r1, `3-forest_oak` and `9-dawn_cathedral`).
 fn mc_evergreen(id: u32, foliage: u32) -> u32 {
     use crate::worldgen::*;
-    if [&TAIGA, &SNOWY, &SEQUOIA_GROVE, &MOUNTAINS].iter().any(|b| b.id() == id) {
+    if [&TAIGA, &SNOWY, &SEQUOIA_GROVE, &MOUNTAINS]
+        .iter()
+        .any(|b| b.id() == id)
+    {
         MC_SPRUCE
-    } else if [&MC_MANGROVE_SWAMP, &MC_MANGROVE_SWAMP_DARK].iter().any(|b| b.id() == id) {
+    } else if [&MC_MANGROVE_SWAMP, &MC_MANGROVE_SWAMP_DARK]
+        .iter()
+        .any(|b| b.id() == id)
+    {
         MC_MANGROVE
     } else {
         foliage

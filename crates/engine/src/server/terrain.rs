@@ -381,7 +381,9 @@ impl Cond {
 
 /// `per_block` (field units a block) as `Cond::per_block` (Q20).
 pub fn per_block_q20(per_block: f64) -> i32 {
-    (per_block * (1 << 20) as f64).round().clamp(-65536.0, 65536.0) as i32
+    (per_block * (1 << 20) as f64)
+        .round()
+        .clamp(-65536.0, 65536.0) as i32
 }
 
 #[derive(Clone)]
@@ -1807,7 +1809,10 @@ mod tests {
             .push(t::RULES, biome_rule("", "a:desert"))
             .build(&names);
         assert!(errors.is_empty(), "{errors:?}");
-        assert_eq!((&t.rules[0].ranges[..], t.rules[0].height, t.rules[0].top), (&[Cond { field: 0, lo: 0, hi: ONE, per_block: 0, from: 0 }][..], (0, 64), Some(2)));
+        assert_eq!(
+            (&t.rules[0].ranges[..], t.rules[0].height, t.rules[0].top),
+            (&[Cond { field: 0, lo: 0, hi: ONE, per_block: 0, from: 0 }][..], (0, 64), Some(2))
+        );
         assert_eq!(
             (&t.rules[1].ranges[..], t.rules[1].height, t.rules[1].top),
             (&[Cond { field: 0, lo: q12(0.35), hi: 1 << 18, per_block: 0, from: 0 }][..], (i32::MIN, i32::MAX), Some(2))

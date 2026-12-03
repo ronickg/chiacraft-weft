@@ -564,9 +564,13 @@ mod tests {
         for key in 0..20 {
             assert!(desert.snow_profile(key, winter, 12.0).cover(120.0) < 0.05);
         }
-        for p in [SnowProfile { sea: 0.3, from: 40.0, full: 200.0 }, SnowProfile::flat(0.6), SnowProfile { sea: 0.0, from: 0.0, full: 0.0 }] {
+        for p in [SnowProfile { sea: 0.3, from: 40.0, full: 200.0 }, SnowProfile::flat(0.6), SnowProfile { sea: 0.0, from: 0.0, full: 0.0 }]
+        {
             let q = SnowProfile::unpack(p.pack());
-            assert!((q.sea - p.sea).abs() < 0.01 && (q.from - p.from.min(1020.0)).abs() <= 2.0 && (q.full - p.full.min(1020.0)).abs() <= 2.0, "{p:?} {q:?}");
+            assert!(
+                (q.sea - p.sea).abs() < 0.01 && (q.from - p.from.min(1020.0)).abs() <= 2.0 && (q.full - p.full.min(1020.0)).abs() <= 2.0,
+                "{p:?} {q:?}"
+            );
         }
     }
 

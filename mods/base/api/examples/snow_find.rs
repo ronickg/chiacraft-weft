@@ -72,7 +72,9 @@ fn main() {
             );
             for (name, cz, yaw) in [("south", z + dist, 0), ("north", z - dist, 180)] {
                 let y = eye(x, z, h, x, cz);
-                let pitch = ((h as f64 * 0.85 - y as f64) / dist as f64).atan().to_degrees();
+                let pitch = ((h as f64 * 0.85 - y as f64) / dist as f64)
+                    .atan()
+                    .to_degrees();
                 println!("#   from the {name}: chat /tp {x} {y} {cz}   look {yaw} {pitch:.1}");
             }
         }
@@ -93,8 +95,13 @@ fn main() {
                     let b = l::overworld_biome(&f, cx * 16, cz * 16);
                     if b == "snowy_plains" || b == "taiga" {
                         let y = eye(x, z, ground(x, z), cx, cz);
-                        let yaw = ((x - cx) as f64).atan2(-(z - cz) as f64).to_degrees().rem_euclid(360.0);
-                        let pitch = ((ground(x, z) as f64 - y as f64) / d as f64).atan().to_degrees();
+                        let yaw = ((x - cx) as f64)
+                            .atan2(-(z - cz) as f64)
+                            .to_degrees()
+                            .rem_euclid(360.0);
+                        let pitch = ((ground(x, z) as f64 - y as f64) / d as f64)
+                            .atan()
+                            .to_degrees();
                         println!("# desert at {x} {z} from {b} {d} blocks away: chat /tp {cx} {y} {cz}   look {yaw:.0} {pitch:.1}");
                         done += 1;
                         if done >= 2 {

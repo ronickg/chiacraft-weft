@@ -257,5 +257,9 @@ pub fn snow_profile(id: u32) -> Option<air::SnowProfile> {
 
 /// Every biome's snow profile now, packed for the shader pack (`SnowProfile::pack`), by biome id.
 pub fn snow_profiles() -> Vec<(u32, u32)> {
-    SNOW.lock().unwrap().iter().map(|a| (a.0, a.1.pack())).collect()
+    SNOW.lock()
+        .unwrap()
+        .iter()
+        .map(|a| (a.0, a.1.pack()))
+        .collect()
 }

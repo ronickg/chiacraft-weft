@@ -20,18 +20,28 @@ fn main() {
                 for d in (40..400).step_by(20) {
                     for dx in [-120, -60, 0, 60, 120] {
                         let (px, pz) = (x + dx * d / 400, z - d);
-                        if l::overworld_biome(&f, px * 16, pz * 16) == want && ground(px, pz) > base_api::SEA + 1 { hits += 1; }
+                        if l::overworld_biome(&f, px * 16, pz * 16) == want && ground(px, pz) > base_api::SEA + 1 {
+                            hits += 1;
+                        }
                     }
                 }
-                if best.is_none_or(|b| hits > b.2) { best = Some((x, z, hits)); }
+                if best.is_none_or(|b| hits > b.2) {
+                    best = Some((x, z, hits));
+                }
             }
-            if best.is_some_and(|b| b.2 >= 90) { break; }
+            if best.is_some_and(|b| b.2 >= 90) {
+                break;
+            }
         }
         let (x, z, hits) = best.unwrap();
         let mut top = ground(x, z);
-        for d in (0..400).step_by(10) { top = top.max(ground(x, z - d) - d / 12); }
+        for d in (0..400).step_by(10) {
+            top = top.max(ground(x, z - d) - d / 12);
+        }
         let y = top + 30;
-        let pitch = ((ground(x, z - 200) - y) as f64 / 200.0).atan().to_degrees();
+        let pitch = ((ground(x, z - 200) - y) as f64 / 200.0)
+            .atan()
+            .to_degrees();
         println!("{want}: {hits}/90 of the view; chat /tp {x} {y} {z}   look 0 {pitch:.1}   (ground {})", ground(x, z));
     }
 }

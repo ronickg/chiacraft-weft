@@ -240,9 +240,15 @@ fn import_ground() -> bool {
 /// chiacraft (lod-leaves): a tree's trunk, not the ground under it: tagged `logs`, or named as
 /// Minecraft's trunks are (the `mc` test package's `mc:oak_log` has no tag).
 fn trunk(c: &Content, s: u32) -> bool {
-    let tagged = c.components.id("logs").is_some_and(|tag| c.components.has(crate::components::BLOCK, s, tag));
+    let tagged = c
+        .components
+        .id("logs")
+        .is_some_and(|tag| c.components.has(crate::components::BLOCK, s, tag));
     let name = c.block_of(s).name.as_str();
-    tagged || ["_log", "_wood", "_stem", "_hyphae"].iter().any(|end| name.ends_with(end))
+    tagged
+        || ["_log", "_wood", "_stem", "_hyphae"]
+            .iter()
+            .any(|end| name.ends_with(end))
 }
 
 /// chiacraft (lod-leaves): an imported column's own ground (column `i` of `list`'s cubes): the top

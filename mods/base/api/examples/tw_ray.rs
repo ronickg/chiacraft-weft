@@ -6,7 +6,10 @@
 use base_api::land::{self as l, Here};
 
 fn main() {
-    let a: Vec<f64> = std::env::args().skip(1).map(|s| s.parse().unwrap()).collect();
+    let a: Vec<f64> = std::env::args()
+        .skip(1)
+        .map(|s| s.parse().unwrap())
+        .collect();
     l::erosion::set_on(a[0] != 0.0);
     let f = l::fields(1);
     let (cx, cy, cz, yaw, pitch, fov) = (a[1], a[2] + 1.62, a[3], a[4].to_radians(), a[5].to_radians(), a[6].to_radians());
@@ -19,7 +22,9 @@ fn main() {
         let fwd = [-yaw.sin() * fh, fy, -yaw.cos() * fh];
         let right = [yaw.cos(), 0.0, -yaw.sin()];
         let up = [right[1] * fwd[2] - right[2] * fwd[1], right[2] * fwd[0] - right[0] * fwd[2], right[0] * fwd[1] - right[1] * fwd[0]];
-        let d: Vec<f64> = (0..3).map(|i| fwd[i] + right[i] * sx + up[i] * sy).collect();
+        let d: Vec<f64> = (0..3)
+            .map(|i| fwd[i] + right[i] * sx + up[i] * sy)
+            .collect();
         let n = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
         let mut hit = None;
         for s in 1..12000 {
@@ -31,12 +36,16 @@ fn main() {
                 break;
             }
         }
-        let Some((x, z, r)) = hit else { println!("px {:?}: sky", p); continue };
+        let Some((x, z, r)) = hit else {
+            println!("px {:?}: sky", p);
+            continue;
+        };
         let g = ground(x, z);
         let h = Here::new(&f, x * 16, z * 16);
         println!(
             "px ({}, {}): hits ({x}, {z}) {r:.0} blocks out, ground {g}, biome {}, treeline lowest {}, above_treeline {}, alpine_ground_cold {:.3} (tree {:.3}), snowy {}, temperature {:.3}",
-            p[0], p[1],
+            p[0],
+            p[1],
             l::overworld_biome(&f, x * 16, z * 16),
             l::snow_line_lowest() - l::TREELINE_BELOW as i32 - l::ALPINE_REACH,
             l::above_treeline(&h, g),

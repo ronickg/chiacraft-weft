@@ -101,7 +101,15 @@ fn row(ui: &mut Ui, t: f32, key: &'static str, shown: fn() -> (String, i64), ste
 }
 
 /// `row`, with what its value costs here (`video_costs`) from `value` (the setting as a number).
-fn row_costed(ui: &mut Ui, t: f32, key: &'static str, shown: fn() -> (String, i64), step: fn(i32), rebuild: bool, value: Option<fn() -> f64>) {
+fn row_costed(
+    ui: &mut Ui,
+    t: f32,
+    key: &'static str,
+    shown: fn() -> (String, i64),
+    step: fn(i32),
+    rebuild: bool,
+    value: Option<fn() -> f64>,
+) {
     let arrow = move |c: &ClientView, dir: i32| {
         step(dir);
         if rebuild {
@@ -349,9 +357,15 @@ pub fn register(r: &mut Registry) {
             ui.column(S::column().gap(2.0).h(scroll).scroll(), move |ui| {
                 // Which upscaler, where it says (12-02: an empty name left "Upscaler:" alone).
                 if !NAME.get().is_empty() {
-                    ui.text_bind_styled(S::default().class("dim").scale(t).max_w(crate::settings_ui::row_w(t)), |_, out| {
-                        out.set("video.base.dlss.name", &[Arg::Text(&NAME.get())]);
-                    });
+                    ui.text_bind_styled(
+                        S::default()
+                            .class("dim")
+                            .scale(t)
+                            .max_w(crate::settings_ui::row_w(t)),
+                        |_, out| {
+                            out.set("video.base.dlss.name", &[Arg::Text(&NAME.get())]);
+                        },
+                    );
                 }
                 mode_row(ui, t);
                 if MODELS.get() != 0 {
