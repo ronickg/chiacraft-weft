@@ -8,8 +8,12 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use super::{Counts, LodMesh, MAX_QUADS, TileKey};
 use rustc_hash::FxHashMap;
 
-// Bump when the mesher or packed face format changes.
+// Bump when the packed face or file format changes.
 const VERSION: u32 = 10;
+// chiacraft (cave-sky, 12-03): the mesher's sources, hashed at build time (`build.rs`): any change to
+// them makes a new key, with no hand bump (upstream: VERSION only; nc88 cs8 drew cs7's cached
+// sinkhole walls after the mesher changed).
+const MESHER: &str = env!("WEFT_LOD_MESHER");
 pub(super) const SLOTS: u64 = 4096;
 const MAX_FILE: usize = 128 << 10;
 const HEADER: usize = size_of::<Counts>() + 8;
@@ -27,7 +31,7 @@ impl Entry {
         let address = hash.finish();
         let slot = address % SLOTS;
         let other = (slot + ((address >> 32) | 1)) % SLOTS;
-        (VERSION, terrain, columns).hash(&mut hash);
+        (VERSION, MESHER, terrain, columns).hash(&mut hash);
         Self { path: dir.join(format!("{slot:03x}")), alternate: dir.join(format!("{other:03x}")), signature: hash.finish() }
     }
 
@@ -117,7 +121,7 @@ fn view_file(dir: &Path, dim: u32, seed: u64, terrain: u64) -> (PathBuf, [u8; 8]
     (dim, seed).hash(&mut hash);
     // At most 64 world/dimension indices, about 5 MiB across all worlds.
     let path = dir.join(format!("view-{:02x}", hash.finish() % 64));
-    (VERSION, terrain).hash(&mut hash);
+    (VERSION, MESHER, terrain).hash(&mut hash);
     (path, hash.finish().to_le_bytes())
 }
 
