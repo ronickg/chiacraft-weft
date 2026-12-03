@@ -1106,7 +1106,7 @@ impl WorldRenderer {
     }
 
     fn mesh_of(&self, key: MeshKey) -> Option<&GpuMesh> {
-        if let Some(m) = self.table_only.get(&key) {
+        if let Some((m, _)) = self.table_only.get(&key) {
             return Some(m);
         }
         let i = *self.meshes.get(&key)?;

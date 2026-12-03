@@ -706,6 +706,11 @@ const INTERP_TICKS: f64 = 1.5;
 const FRAME_TARGET: f64 = 0.016;
 const MIN_BUDGET: f64 = 0.002;
 const MAX_BUDGET: f64 = 0.005;
+/// chiacraft (v64-speed): with more meshes than this waiting, uploads take this share of the rest
+/// of a frame, up to `UPLOAD_MAX`: only a frame far over the target gets more than `MAX_BUDGET`.
+const UPLOAD_BACKLOG: usize = 512;
+const UPLOAD_SHARE: f64 = 0.2;
+const UPLOAD_MAX: f64 = 0.012;
 
 pub(crate) struct ClientBlock {
     pub view: crate::net::BlockView,
@@ -801,6 +806,9 @@ pub struct Client {
     shadow_far_anchored: glam::Mat4,
     /// Frames since the far map was last drawn (terrain that changed waits a little).
     shadow_far_age: u32,
+    /// chiacraft (v64-speed): when the far map was last drawn for terrain and what drawing it cost
+    /// the frame thread: loading terrain waits at least FAR_TERRAIN_SHARE times that.
+    shadow_far_cost: (Option<std::time::Instant>, f32),
     /// The maps' size in texels (`core:shadow_size`), as they were made.
     shadow_size: u32,
     /// The far shadow map's reach to each side (blocks, `core:shadow_far`; 400 as made).
@@ -848,6 +856,9 @@ pub struct Client {
     /// Time each of taking terrain and uploading meshes may take this frame (`FRAME_TARGET`),
     /// and how long they took in the last one.
     budget: std::time::Duration,
+    /// chiacraft (v64-speed): the uploads' own, `budget` or more while many meshes wait on slow
+    /// frames (`UPLOAD_SHARE`).
+    upload_budget: std::time::Duration,
     spent: f64,
     /// The rest of a frame (seconds), smoothed.
     rest: f64,
@@ -1322,6 +1333,7 @@ impl Client {
             shadow_far_drawn: None,
             shadow_far_anchored: glam::Mat4::IDENTITY,
             shadow_far_age: 0,
+            shadow_far_cost: (None, 0.0),
             shadow_size: 2048,
             shadow_far_reach: FAR_REACH,
             shadow_far_trees: false,
@@ -1352,6 +1364,7 @@ impl Client {
             meshes: std::collections::VecDeque::new(),
             terrain_left: None,
             budget: std::time::Duration::from_secs_f64(MIN_BUDGET),
+            upload_budget: std::time::Duration::from_secs_f64(MIN_BUDGET),
             spent: 0.0,
             rest: 0.0,
             fov: 70.0,
@@ -1721,7 +1734,14 @@ impl Client {
         // Smoothed: from one frame alone, a quick frame gave the next a long budget, which made
         // it slow, and so on.
         self.rest += (dt - self.spent - self.rest) * 0.1;
-        self.budget = std::time::Duration::from_secs_f64(((FRAME_TARGET - self.rest) / 2.0).clamp(MIN_BUDGET, MAX_BUDGET));
+        let budget = ((FRAME_TARGET - self.rest) / 2.0).clamp(MIN_BUDGET, MAX_BUDGET);
+        self.budget = std::time::Duration::from_secs_f64(budget);
+        // chiacraft (v64-speed): frames far over the target (a view of 64 loading draws at 3-11 fps)
+        // left the uploads their 2 ms floor, 2 % of a frame, while tens of thousands of finished
+        // meshes waited: with many waiting they take a share of the frame's rest instead, so the
+        // view fills in a fraction of the time and a frame grows by that share at most.
+        let upload = if self.meshes.len() > UPLOAD_BACKLOG { budget.max(self.rest * UPLOAD_SHARE).min(UPLOAD_MAX) } else { budget };
+        self.upload_budget = std::time::Duration::from_secs_f64(upload);
         let t = Instant::now();
         self.receive();
         self.spent = t.elapsed().as_secs_f64();
@@ -2961,7 +2981,7 @@ impl Client {
             }
         }
         let start = Instant::now();
-        while start.elapsed() < self.budget {
+        while start.elapsed() < self.upload_budget {
             let Some(r) = self.meshes.pop_front() else { break };
             if self.world.current(&r) {
                 self.render.upload(gpu, textures, (0, r.pos), &r.mesh);
@@ -4653,9 +4673,15 @@ impl Client {
         let drawn = (self.shadow_far_anchored.to_cols_array(), self.render.terrain_epoch);
         let light_moved = self.shadow_far_drawn.is_none_or(|d| d.0 != drawn.0);
         let terrain_moved = self.shadow_far_drawn.is_some_and(|d| d.1 != drawn.1);
-        if !light_moved && (!terrain_moved || self.shadow_far_age < FAR_TERRAIN_WAIT) {
+        // chiacraft (v64-speed): and a time of its cost's share, so a big view's map (3 million
+        // records at view 64, 20-50 ms to draw) stays a small part of the frames while terrain
+        // streams in at any frame rate: 10 frames at 100 fps redrew it ten times a second.
+        let (last, cost) = self.shadow_far_cost;
+        let waited = last.is_none_or(|t| t.elapsed().as_secs_f32() >= cost * FAR_TERRAIN_SHARE);
+        if !light_moved && (!terrain_moved || self.shadow_far_age < FAR_TERRAIN_WAIT || !waited) {
             return;
         }
+        let began = std::time::Instant::now();
         self.shadow_far_drawn = Some(drawn);
         self.shadow_far_age = 0;
         self.shadow_far_redraws.0[if light_moved { 0 } else { 1 }] += 1;
@@ -4686,6 +4712,7 @@ impl Client {
         self.render
             .draw_shadow(gpu, list, frame, cam, far, far_buf, 1, &[], false);
         list.push(weft_render::Cmd::EndPass);
+        self.shadow_far_cost = (Some(began), began.elapsed().as_secs_f32());
     }
 
     /// `list` goes in the world's pass, `early` before it.
@@ -5016,6 +5043,9 @@ fn smoothstep(a: f32, b: f32, x: f32) -> f32 {
 
 /// Frames the far map waits before drawing in terrain that changed (about a sixth of a second).
 const FAR_TERRAIN_WAIT: u32 = 10;
+/// And at least this many times what its last drawing took the frame thread (chiacraft,
+/// v64-speed): about 5 % of the time while terrain streams in, whatever the frame rate.
+const FAR_TERRAIN_SHARE: f32 = 20.0;
 const FAR_DEPTH: f32 = 1200.0;
 
 /// The mist the pack's evening layer brings with it (chiacraft, `base:look_evening_mist`, 0 as made

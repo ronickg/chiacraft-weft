@@ -512,7 +512,11 @@ pub struct WorldRenderer {
     regions: FxHashMap<(u64, IVec3), Vec<(MeshKey, GpuMesh)>>,
     /// Meshes the CPU has nothing to do for each frame, there being no translucent draws: they are
     /// in `table` and not in `regions`.
-    table_only: FxHashMap<MeshKey, GpuMesh>,
+    table_only: FxHashMap<MeshKey, (GpuMesh, u32)>,
+    /// chiacraft (v64-speed): `table_only`'s cubes by region (with each one's index in its list
+    /// beside it there), so the sun-shadow passes cull regions first: they went through every
+    /// mesh in the world each frame, 20-50 ms at view 64.
+    table_only_regions: FxHashMap<IVec3, Vec<IVec3>>,
     table: CubeTable,
     globals: Vec<BufferId>,
     /// The sun-shadow passes' own (`draw_shadow`, no fade): they are recorded after the world's,
@@ -807,6 +811,7 @@ impl WorldRenderer {
             meshes: FxHashMap::default(),
             regions: FxHashMap::default(),
             table_only: FxHashMap::default(),
+            table_only_regions: FxHashMap::default(),
             table: CubeTable::new(gpu),
             parts: Vec::new(),
             offsets: Vec::new(),
@@ -1729,11 +1734,23 @@ impl WorldRenderer {
         }
         // The world's meshes with nothing translucent are kept only for `CubeTable` (`table_only`),
         // not in `regions`: they cast too (chiacraft's sun shadows), or most terrain would cast none.
-        for (&key, m) in &self.table_only {
-            let lo = (key.1 - cam_cube).as_vec3() * 16.0 - cam_frac;
-            let c = lo + Vec3::splat(8.0);
-            if planes.iter().all(|pl| pl.dot(c.extend(1.0)) > -13.86) {
-                mesh_draws(m, key, c, 0, cam_cube, sides, 0, &mut draws);
+        // By region, culled as a whole first (chiacraft, v64-speed).
+        for (&r, cubes) in &self.table_only_regions {
+            let center = ((r << REGION) - cam_cube).as_vec3() * 16.0 - cam_frac + Vec3::splat(side / 2.0);
+            if !planes
+                .iter()
+                .all(|pl| pl.dot(center.extend(1.0)) > -side * 0.8661)
+            {
+                continue;
+            }
+            for &pos in cubes {
+                let key = (0, pos);
+                let Some((m, _)) = self.table_only.get(&key) else { continue };
+                let lo = (pos - cam_cube).as_vec3() * 16.0 - cam_frac;
+                let c = lo + Vec3::splat(8.0);
+                if planes.iter().all(|pl| pl.dot(c.extend(1.0)) > -13.86) {
+                    mesh_draws(m, key, c, 0, cam_cube, sides, 0, &mut draws);
+                }
             }
         }
         // Leaning structures (a falling tree), every face (the light's side turns with them).
@@ -2179,7 +2196,7 @@ impl WorldRenderer {
     pub fn cube_mesh(&self, pos: IVec3) -> Option<(u32, u32, u32, bool)> {
         let key = (0, pos);
         let listed = self.meshes.contains_key(&key);
-        let m = self.table_only.get(&key).or_else(|| {
+        let m = self.table_only.get(&key).map(|(m, _)| m).or_else(|| {
             let i = *self.meshes.get(&key)?;
             self.regions
                 .get(&region_of(key))
@@ -2198,7 +2215,19 @@ impl WorldRenderer {
         if let Some(rt) = &mut self.rt {
             rt.mesh_changed(key);
         }
-        let m = if let Some(m) = self.table_only.remove(&key) {
+        let m = if let Some((m, i)) = self.table_only.remove(&key) {
+            let r = key.1 >> REGION;
+            if let Some(list) = self.table_only_regions.get_mut(&r) {
+                list.swap_remove(i as usize);
+                if let Some(&moved) = list.get(i as usize) {
+                    if let Some(e) = self.table_only.get_mut(&(0, moved)) {
+                        e.1 = i;
+                    }
+                }
+                if list.is_empty() {
+                    self.table_only_regions.remove(&r);
+                }
+            }
             m
         } else {
             let Some(i) = self.meshes.remove(&key) else { return };
@@ -2267,6 +2296,7 @@ impl WorldRenderer {
         self.meshes.clear();
         self.regions.clear();
         self.table_only.clear();
+        self.table_only_regions.clear();
         self.table.destroy(gpu);
         self.set_forest(gpu, Vec::new());
         self.lod.clear();
@@ -2750,7 +2780,10 @@ impl WorldRenderer {
         crate::diag::UPLOADS.add(1);
         crate::diag::UPLOAD_NS.add(began.elapsed().as_nanos() as u64);
         if key.0 == 0 && face_counts[2].iter().sum::<u32>() + quad_counts[2] == 0 {
-            self.table_only.insert(key, mesh);
+            // (`remove` above took any old one out of its region's list.)
+            let list = self.table_only_regions.entry(key.1 >> REGION).or_default();
+            self.table_only.insert(key, (mesh, list.len() as u32));
+            list.push(key.1);
             return;
         }
         let list = self.regions.entry(region_of(key)).or_default();
