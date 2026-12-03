@@ -41,6 +41,8 @@ pub fn terrain(r: &mut Registry) {
     // chiacraft (finish pool F1): cave mouths' grid kept per cube column (`mouth_column`), off as before.
     crate::developer::page(r.config(&MOUTH_COLUMN).bool(false));
     crate::developer::page(r.config(&MOUTH_LAP).bool(false));
+    // chiacraft (cave-mouth-fast): cave mouths ask a column only when their search reaches it.
+    crate::developer::page(r.config(&MOUTH_LAZY).bool(false));
     // chiacraft (finish pool F2): rock faces' falls and landmarks' "anything here" per cube column.
     crate::developer::page(r.config(&COLUMN_SKIPS).bool(false));
     // chiacraft (tarn-touch): tarn water says it touches a cube only where a column's water reaches
@@ -784,6 +786,9 @@ fn mouth_column(g: &Gen, seed: u64, ox: i32, oz: i32, min_h: i32, max_h: i32, la
 }
 
 fn mouth_nears(g: &Gen, seed: u64, ox: i32, oz: i32, min_h: i32, max_h: i32, lap: &mut mouth_lap::Lap) -> Option<[u8; 256]> {
+    if MOUTH_LAZY.get() {
+        return mouth_lazy(g, seed, ox, oz, min_h, max_h, lap);
+    }
     lap.enter(mouth_lap::HEIGHTS);
     // The columns round the cube (as far as a mouth's reach and its five by five) and their
     // cells' corners.
@@ -866,6 +871,142 @@ fn mouth_nears(g: &Gen, seed: u64, ox: i32, oz: i32, min_h: i32, max_h: i32, lap
         }
     }
     Some(nears)
+}
+
+/// chiacraft (cave-mouth-fast, 12-03): whether cave mouths ask a column's height and caves only
+/// when their search reaches it (`mouth_lazy`; `base:mouth_lazy`, on the Developer page, off as
+/// before): the same blocks either way.
+pub static MOUTH_LAZY: Config<bool> = Config::named("mouth_lazy");
+
+/// `mouth_nears` asking each column only when the search reaches it (`MOUTH_LAZY`). nc92 (Ultra
+/// 20x popQ): 85 % of cave mouths' time was the window's heights, a terrain column worked out on
+/// the CPU for each one outside the cube (some 20 us) where its cube column wasn't made yet, against
+/// 6 % for the caves' tests. The search only looks at mouths within `MOUTH_LIP` of the cube, and a
+/// mouth's five by five only past its own open middle, so most of the window's outer four rings is
+/// never asked. Some(nears) only with a mouth near (an empty grid writes nothing either way).
+fn mouth_lazy(g: &Gen, seed: u64, ox: i32, oz: i32, min_h: i32, max_h: i32, lap: &mut mouth_lap::Lap) -> Option<[u8; 256]> {
+    const M: i32 = l::MOUTH_LIP + 2;
+    const N: i32 = 16 + 2 * M;
+    // Heights kept on a grid over the window and its cells' corners, as in `mouth_nears`.
+    const W: i32 = N + 10;
+    lap.enter(mouth_lap::OVER);
+    let caves = l::caves::Caves::over(seed, (ox - M, ox + 16 + M), (oz - M, oz + 16 + M), (min_h.max(SEA) - 8, max_h + 8));
+    lap.enter(mouth_lap::NEARS);
+    struct Window<'a, 'l> {
+        g: &'a Gen,
+        lap: &'l mut mouth_lap::Lap,
+        caves: l::caves::Caves,
+        /// The window's lowest column (`ox - M`, `oz - M`) and the height grid's.
+        at: (i32, i32),
+        low: (i32, i32),
+        heights: Vec<i32>,
+        /// Per window column: 0 not asked yet, 1 closed, 2 open; per middle: 0, 1 no mouth, 2 a mouth.
+        open: Vec<u8>,
+        mouths: Vec<u8>,
+    }
+    impl Window<'_, '_> {
+        fn height(&mut self, x: i32, z: i32) -> i32 {
+            let (i, j) = (x - self.low.0, z - self.low.1);
+            if !(0..W).contains(&i) || !(0..W).contains(&j) {
+                return self.g.column(x, z).height;
+            }
+            let h = &mut self.heights[(j * W + i) as usize];
+            if *h == i32::MIN {
+                *h = self.g.column(x, z).height;
+            }
+            *h
+        }
+        /// Whether the caves took window column (`i`, `j`)'s surface (`at` in `mouth_nears`).
+        fn open(&mut self, i: i32, j: i32) -> bool {
+            if !(0..N).contains(&i) || !(0..N).contains(&j) {
+                return false;
+            }
+            let k = (j * N + i) as usize;
+            if self.open[k] == 0 {
+                let (x, z) = (self.at.0 + i, self.at.1 + j);
+                self.lap.enter(mouth_lap::HEIGHTS);
+                let h = self.height(x, z);
+                let open = h > SEA && {
+                    let (gx, gz) = (x.div_euclid(4) * 4, z.div_euclid(4) * 4);
+                    let corners = [self.height(gx, gz), self.height(gx + 4, gz), self.height(gx, gz + 4), self.height(gx + 4, gz + 4)];
+                    self.lap.enter(mouth_lap::TESTS);
+                    self.lap.count(mouth_lap::TESTED);
+                    self.caves.mouth(x, z, h, corners)
+                };
+                self.lap.enter(mouth_lap::NEARS);
+                if open {
+                    self.lap.count(mouth_lap::OPEN_COLUMNS);
+                }
+                self.open[k] = 1 + open as u8;
+            }
+            self.open[k] == 2
+        }
+        /// A mouth: enough open columns in its five by five (`mouth` in `mouth_nears`).
+        fn mouth(&mut self, i: i32, j: i32) -> bool {
+            if !(0..N).contains(&i) || !(0..N).contains(&j) {
+                return false;
+            }
+            let k = (j * N + i) as usize;
+            if self.mouths[k] == 0 {
+                let mut yes = false;
+                if self.open(i, j) {
+                    let mut n = 0;
+                    'count: for b in -2..=2 {
+                        for a in -2..=2 {
+                            if self.open(i + a, j + b) {
+                                n += 1;
+                                if n >= l::MOUTH_MIN {
+                                    yes = true;
+                                    break 'count;
+                                }
+                            }
+                        }
+                    }
+                }
+                self.mouths[k] = 1 + yes as u8;
+            }
+            self.mouths[k] == 2
+        }
+    }
+    let mut w = Window {
+        g,
+        lap,
+        caves,
+        at: (ox - M, oz - M),
+        low: (ox - M - 5, oz - M - 5),
+        heights: vec![i32::MIN; (W * W) as usize],
+        open: vec![0; (N * N) as usize],
+        mouths: vec![0; (N * N) as usize],
+    };
+    let mut nears = [NO_MOUTH; 256];
+    let mut any = false;
+    for z in 0..16i32 {
+        for x in 0..16i32 {
+            let (i, j) = (x + M, z + M);
+            // How near a mouth (Chebyshev, blocks): 0 in one.
+            let mut near = None;
+            'near: for d in 0..=l::MOUTH_LIP {
+                for b in -d..=d {
+                    for a in -d..=d {
+                        if (a.abs() == d || b.abs() == d) && w.mouth(i + a, j + b) {
+                            near = Some(d);
+                            break 'near;
+                        }
+                    }
+                }
+            }
+            let Some(near) = near else { continue };
+            let (wx, wz) = (ox + x, oz + z);
+            if near == l::MOUTH_LIP
+                && (noise::fixed::hash(noise::fixed::seed32(seed, 0x30C7), wx, 0, wz) & 4095) >= (l::MOUTH_LIP_PATCHES * 4096.0) as u32
+            {
+                continue;
+            }
+            nears[(z * 16 + x) as usize] = near as u8;
+            any = true;
+        }
+    }
+    any.then_some(nears)
 }
 
 /// Landmarks built from blocks (`base_api::land::landmarks`): natural arches of their land's rock
