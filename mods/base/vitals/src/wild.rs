@@ -351,10 +351,12 @@ pub const TUNDRA: &[&str] = &["base:snowy_plains", "base:taiga"];
 pub const NORTH: &[&str] = &["base:snowy_plains", "base:taiga", "base:mountains"];
 pub const BOREAL: &[&str] = &["base:taiga", "base:birch_forest", "base:mountains"];
 pub const SEDGE_LANDS: &[&str] = &["base:snowy_plains", "base:taiga", "base:swamp"];
-pub const MEADOWS: &[&str] = &["base:plains", "base:forest", "base:woodland_hardwoods", "base:birch_forest", "base:mountains", "base:wooded_parkland"];
+pub const MEADOWS: &[&str] =
+    &["base:plains", "base:forest", "base:woodland_hardwoods", "base:birch_forest", "base:mountains", "base:wooded_parkland"];
 pub const WOODS: &[&str] = &["base:forest", "base:birch_forest", "base:plains"];
 pub const BRAMBLES: &[&str] = &[
-    "base:forest", "base:woodland_hardwoods",
+    "base:forest",
+    "base:woodland_hardwoods",
     "base:old_growth_forest",
     "base:birch_forest",
     "base:plains",
@@ -363,17 +365,26 @@ pub const BRAMBLES: &[&str] = &[
     "base:western_redwoods",
     "base:wooded_parkland",
 ];
-pub const FOREST_FLOOR: &[&str] =
-    &["base:forest", "base:woodland_hardwoods", "base:old_growth_forest", "base:birch_forest", "base:taiga", "base:mountains", "base:western_redwoods"];
+pub const FOREST_FLOOR: &[&str] = &[
+    "base:forest",
+    "base:woodland_hardwoods",
+    "base:old_growth_forest",
+    "base:birch_forest",
+    "base:taiga",
+    "base:mountains",
+    "base:western_redwoods",
+];
 pub const AGARICS: &[&str] = &["base:forest", "base:woodland_hardwoods", "base:old_growth_forest", "base:birch_forest", "base:taiga"];
 /// Where the berry bush (blueberries) grows: the forests' floor (the redwoods' evergreen
 /// huckleberry).
-pub const FORESTS: &[&str] = &["base:forest", "base:woodland_hardwoods", "base:old_growth_forest", "base:birch_forest", "base:taiga", "base:western_redwoods"];
+pub const FORESTS: &[&str] =
+    &["base:forest", "base:woodland_hardwoods", "base:old_growth_forest", "base:birch_forest", "base:taiga", "base:western_redwoods"];
 pub const WETLANDS: &[&str] = &["base:swamp", "base:savanna"];
 /// Foxfire: the damp forests, where wood rots on the floor, and the sequoia grove's fallen
 /// wood (Ronald, 11-24: "Keep foxfire").
 pub const FOXFIRE_WOODS: &[&str] = &[
-    "base:forest", "base:woodland_hardwoods",
+    "base:forest",
+    "base:woodland_hardwoods",
     "base:old_growth_forest",
     "base:birch_forest",
     "base:taiga",

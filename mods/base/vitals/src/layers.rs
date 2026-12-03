@@ -132,7 +132,15 @@ pub const LAYERS: [Layers; 15] = [
         grasses: "base:tall_grass:1 base:short_grass:2",
         young_kinds: "base:maple_log:3 base:birch_log:1",
         gaps: 0.05,
-        ..l("base:woodland_hardwoods", "base:leaf_litter:4 base:moss_block:1", 0.35, 0.08, 0.14, "base:dogwood_leaves:1 base:maple_leaves:1", 0.2)
+        ..l(
+            "base:woodland_hardwoods",
+            "base:leaf_litter:4 base:moss_block:1",
+            0.35,
+            0.08,
+            0.14,
+            "base:dogwood_leaves:1 base:maple_leaves:1",
+            0.2,
+        )
     },
     // Białowieża's strict reserve: deep litter and moss on a dark floor, more ferns and fungi on the
     // dead wood than the managed forest, hazel and hornbeam under the oaks, young oaks and

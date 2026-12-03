@@ -190,12 +190,7 @@ pub const BIRCH: Colonize = Colonize {
 };
 
 /// A red maple (Acer rubrum, variety C2): the oak's way of growing, taller and rounder.
-pub const MAPLE: Colonize = Colonize {
-    log: "base:maple_log",
-    trunk: 3.5,
-    crown_h: 9.0,
-    ..OAK
-};
+pub const MAPLE: Colonize = Colonize { log: "base:maple_log", trunk: 3.5, crown_h: 9.0, ..OAK };
 
 /// A quaking aspen (Populus tremuloides, variety C3): the birch's way of growing on a taller bare
 /// white trunk, its crown shorter and rounder.
