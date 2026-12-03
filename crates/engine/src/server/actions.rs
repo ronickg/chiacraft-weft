@@ -12,11 +12,29 @@ use weft_abi::entry_kind as ek;
 impl Server {
     pub(super) fn handle_messages(&mut self, c: &'static Content) {
         for pi in 0..self.players.len() {
-            while let Some(msg) = self.players[pi].conn.recv() {
+            while !self.players[pi].conn.is_closed()
+                && let Some(msg) = self.players[pi].conn.recv()
+            {
+                let request = match &msg {
+                    ToServer::Use { menu_request, .. } => *menu_request,
+                    _ => 0,
+                };
+                let window = self.players[pi].window;
+                self.players[pi].menu_request = request;
                 self.handle(c, pi, msg);
+                self.settle(c);
+                let player = &mut self.players[pi];
+                player.menu_request = 0;
+                if request != 0 && player.window == window {
+                    player.conn.send(ToClient::MenuRefused(request));
+                }
+            }
+            if self.players[pi].conn.is_closed() && self.players[pi].streams_world() {
+                self.leave(c, pi, ToClient::Disconnect("bye".into()));
                 self.settle(c);
             }
         }
+        self.players.retain(|p| !p.conn.is_closed());
     }
 
     /// The hands to try, in order, for the player's right click.
@@ -149,7 +167,7 @@ impl Server {
             }
             M::ControllerSave { .. } | M::HelmHeld { .. } => e.alive() && !e.mode.has(crate::tag_bits::game_mode::NO_INTERACT),
             M::GrabBody | M::TurnGrab(_) => e.alive() && !e.mode.has(crate::tag_bits::game_mode::NO_INTERACT),
-            M::MenuMove { .. } => e.alive() && !e.mode.has(crate::tag_bits::game_mode::NO_INTERACT),
+            M::MenuMove { .. } | M::WriteSign { .. } => e.alive() && !e.mode.has(crate::tag_bits::game_mode::NO_INTERACT),
             M::Move { .. } | M::OpenInventory | M::Click { .. } | M::Drag { .. } | M::CreativeTake { .. } | M::Pick { .. } => e.alive(),
             _ => true,
         }
@@ -376,10 +394,11 @@ impl Server {
                 e.pose = pose;
                 let dims = e.dims(c);
                 let dry = r.dry_volumes();
-                let seen = crate::physics::ObservedCells { cells: super::space::CubeCells(&r.space.cubes), dry: &dry };
+                let bodies = r.contact_bodies(c);
+                let seen = crate::physics::ObservedCells { cells: super::space::CubeCells(&r.space.cubes), dry: &dry, bodies: &bodies };
                 let here = crate::physics::around(c, &seen, pos, dims.height, dims.half_width);
                 let Some(e) = r.entities.get_mut(entity) else { return };
-                let splash = entity::splashes(e.in_liquid, here.in_liquid, -walked.y);
+                let splash = entity::splashes(e.in_liquid, here.in_liquid, -walked.y).then_some(e.pos);
                 // Held on to a wall or gliding, as its client moved it: no fall builds up.
                 let held = crate::conditions::asks_hold(c, pose.def().when);
                 let fell = entity::track_fall(&mut e.fall, walked.y, on_ground, here.in_liquid || here.climbing || held);
@@ -464,7 +483,7 @@ impl Server {
                 }
             }
 
-            ToServer::Use { pos, part, face, look, hit, sneak, by_face, frame, placed } => {
+            ToServer::Use { pos, part, face, look, hit, sneak, by_face, frame, placed, .. } => {
                 let Some((r, entity)) = self.region(pi) else { return };
                 // What the client shows there is set right at the end of the tick, placed or not.
                 if let Some(p) = placed.filter(|_| r.has_space(frame)) {
@@ -627,13 +646,19 @@ impl Server {
                     self.open_menu(c, pi, m, None, 0);
                 }
             }
-            ToServer::Click { slot, button, shift } => {
+            ToServer::Click { window, sequence, slot, button, shift } => {
                 let Server { players, dims, .. } = self;
                 let p = &mut players[pi];
-                if let (Some(m), Some(r)) = (&mut p.menu, dims[p.dim as usize].entity_region(p.entity))
-                    && !menu::out_of_reach(m, r, p.entity)
+                if p.window == window
+                    && let Some(m) = &mut p.menu
+                    && sequence > m.click_sequence
                 {
-                    menu::click(m, r, c, p.entity, slot, button, shift);
+                    m.click_sequence = sequence;
+                    if let Some(r) = dims[p.dim as usize].entity_region(p.entity)
+                        && !menu::out_of_reach(m, r, p.entity)
+                    {
+                        menu::click(m, r, c, p.entity, slot, button, shift);
+                    }
                 }
             }
             ToServer::MenuMove { window, moves } => {
@@ -671,18 +696,41 @@ impl Server {
                     };
                 }
             }
-            ToServer::Drag { slots, button } => {
+            ToServer::Drag { window, sequence, slots, button } => {
                 let Server { players, dims, .. } = self;
                 let p = &mut players[pi];
-                if let (Some(m), Some(r)) = (&mut p.menu, dims[p.dim as usize].entity_region(p.entity))
-                    && !menu::out_of_reach(m, r, p.entity)
+                if p.window == window
+                    && let Some(m) = &mut p.menu
+                    && sequence > m.click_sequence
                 {
-                    menu::drag(m, r, c, p.entity, &slots, button);
+                    m.click_sequence = sequence;
+                    if let Some(r) = dims[p.dim as usize].entity_region(p.entity)
+                        && !menu::out_of_reach(m, r, p.entity)
+                    {
+                        menu::drag(m, r, c, p.entity, &slots, button);
+                    }
                 }
             }
-            ToServer::CloseMenu => {
+            ToServer::WriteSign { window, lines } => {
+                let p = &mut self.players[pi];
+                let Some(m) = p.menu.as_ref().filter(|m| m.on_block && window == p.window) else { return };
+                let Some(r) = self.dims[p.dim as usize].entity_region(p.entity) else { return };
+                if menu::out_of_reach(m, r, p.entity) || lines.len() > 4 {
+                    return;
+                }
+                let Some(comp) = c.components.id(abi::comp::SIGN_TEXT) else { return };
+                let owner = m.owner();
+                let text = crate::sign_text::sanitize(lines);
+                if holder::set_component(r, c, holder::At::Block(owner), comp, Some(text.as_bytes())) {
+                    r.entities.dirty_comp.insert((owner, comp));
+                }
+            }
+            ToServer::CloseMenu(window) => {
                 let Server { players, dims, .. } = self;
                 let p = &mut players[pi];
+                if window != p.window {
+                    return;
+                }
                 if let (Some(m), Some(r)) = (p.menu.take(), dims[p.dim as usize].entity_region(p.entity)) {
                     menu::close(m, r, c, p.entity);
                 }
@@ -872,6 +920,7 @@ impl Server {
             r.entities.remove(p.entity, abi::removal::LEFT);
         }
         p.conn.send(last);
+        p.conn.close();
         identities.write().remove(&p.entity);
         p.joined = false;
     }

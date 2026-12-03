@@ -42,8 +42,11 @@ const BANS_ALPN: &[u8] = b"chiacraft/bans/1";
 /// bodies; peers must agree on deterministic terrain and weather as well as the wire format),
 /// with ours on top (`ToClient::Clock`'s day rate, `ShapeField::scale`). 26: Weft's block-entity
 /// rework (27e103032: block views instead of block entities, its protocol 27). 27: Weft's block
-/// animations (be14c5a8d: a block's animated model and clip, its protocol 28).
-pub const PROTOCOL: u32 = 27;
+/// animations (be14c5a8d: a block's animated model and clip, its protocol 28). 28: Weft's protocol
+/// 33 merged in at the 12-03 sync (writable signs, the player list, debug gizmos, predicted menu
+/// actions, mob AI), with ours on top. The hello stays ours (it carries a portal's travel ticket),
+/// without Weft's game version after it.
+pub const PROTOCOL: u32 = 28;
 pub const MAX_FRAME: usize = 64 << 20;
 
 /// A data package the host's world plays with: id, version, hash (hex), size in bytes, its
@@ -127,7 +130,7 @@ pub fn content_hash() -> u64 {
             h = weft_noise::fnv_step(h, b as u64);
         }
     };
-    for m in &c.mods {
+    for m in shared_mods() {
         eat(&m.id);
         eat(&m.version);
         eat(m.package.as_deref().unwrap_or(""));
@@ -174,13 +177,18 @@ pub fn content_hash() -> u64 {
 }
 
 fn mod_list() -> String {
-    crate::content::content()
-        .mods
-        .iter()
+    shared_mods()
         .filter(|m| m.package.is_none())
         .map(|m| format!("{} {}", m.id, m.version))
         .collect::<Vec<_>>()
         .join(", ")
+}
+
+fn shared_mods() -> impl Iterator<Item = &'static crate::content::ModMeta> {
+    crate::content::content()
+        .mods
+        .iter()
+        .filter(|m| m.side == weft_abi::ModSide::Both)
 }
 
 fn relay_mode() -> RelayMode {
@@ -955,13 +963,16 @@ async fn accept(
     };
     write_frame(&mut send, refusal.as_bytes()).await?;
     if !refusal.is_empty() {
+        send.finish().map_err(|e| e.to_string())?;
+        // Keep the connection alive until the peer has received the rejection (upstream Weft).
+        let _ = tokio::time::timeout(Duration::from_secs(3), send.stopped()).await;
         return Err(refusal);
     }
     log::info!("player {peer} connected");
     let (to_server_tx, to_server_rx) = unbounded::<ToServer>();
     let (to_client_tx, to_client_rx) = unbounded::<ToClient>();
     connect
-        .send(Conn::new(to_client_tx, to_server_rx))
+        .send(Conn::new(to_client_tx, to_server_rx).with_transport(conn.clone()))
         .map_err(|_| "server stopped")?;
     let peer_key = peer.to_string();
     // Incoming: the authenticated key replaces whatever key the client claims.
@@ -1462,13 +1473,14 @@ pub fn start_join(ticket: &str, settings: &Settings) -> Result<Joining, String> 
                 let (to_client_tx, to_client_rx) = unbounded::<ToClient>();
                 let _ = events.send(JoinEvent::Admitted(Conn::new(to_server_tx, to_client_rx)));
                 let reader = tokio::spawn(async move {
-                    while let Ok(frame) = read_frame(&mut recv).await {
-                        let Some(msg) = codec::decode_client(&frame) else { break };
+                    let reason = loop {
+                        let Ok(frame) = read_frame(&mut recv).await else { break "connection closed" };
+                        let Some(msg) = codec::decode_client(&frame) else { break "unrecognized server message (check the game versions)" };
                         if to_client_tx.send(msg).is_err() {
-                            break;
+                            return;
                         }
-                    }
-                    let _ = to_client_tx.send(ToClient::Disconnect("connection closed".into()));
+                    };
+                    let _ = to_client_tx.send(ToClient::Disconnect(reason.into()));
                 });
                 pump_out(to_server_rx, send, codec::encode_server).await;
                 reader.abort();

@@ -626,7 +626,7 @@ impl App {
         let core_assets = engine_assets(self.opts.dev);
         // chiacraft: our data packages' folders (`package_dirs`, phase 2) after the mods' folders.
         let mods =
-            modloader::load(&self.opts.mod_dirs, &self.opts.package_dirs, &self.opts.cache_dir, &off, &self.opts.mods_off, &core_assets)?;
+            modloader::load(&self.opts.mod_dirs, &self.opts.package_dirs, &self.opts.cache_dir, &off, &self.opts.mods_off, &core_assets, false)?;
         modloader::tidy_store(&self.opts.run_dir.join("saves"));
         // chiacraft: a scripted or test run (`--script`, `--test`) is the test kit's to run: with
         // it off (an older testkit.zip built against another ABI, 11-30) the game only idled
@@ -661,6 +661,7 @@ impl App {
                 crate::config::override_for_run(name.trim(), value.trim());
             }
         }
+        modloader::after_init(&self.opts.run_dir, false);
         let mut settings = Settings::new(&self.opts.run_dir);
         log::info!("player name '{}' (setting core:name)", crate::settings::name());
         // Links between worlds, and the inbox for them, open while the game runs (chiacraft).
@@ -2227,6 +2228,7 @@ impl Running {
             log::error!("world '{}' was saved in format {}, this build reads {}", meta.name, meta.format, saves::SAVE_FORMAT);
             self.entering = None;
             self.screens.clear();
+            self.open(screens::engine("core:title"));
             self.open(Box::new(screens::Message { title: "world.open_failed".into(), args: vec![Arg::Key("world.old_format".into())] }));
             return;
         }
@@ -2285,7 +2287,14 @@ impl Running {
         let view = crate::settings::view_distance();
         let preload_view = if self.entering.is_some() || self.shaders_compiling() { view.min(NEAR + 2) } else { view };
         let server = server::spawn(
-            ServerConfig { seed, view_radius: preload_view, dedicated: false, whitelist: None, identity: identity.clone() },
+            ServerConfig {
+                seed,
+                view_radius: preload_view,
+                dedicated: false,
+                whitelist: None,
+                identity: identity.clone(),
+                player_list: crate::paths::config(&self.settings.run_dir).join("player_list.json"),
+            },
             Some(storage),
         );
         self.play_local(server, name, identity, preload_view, skin, avatar, chat_history);
@@ -2413,6 +2422,7 @@ impl Running {
         crate::chiacraft::join_timeline::end(format_args!("opening failed: {reason}"));
         self.entering = None;
         self.screens.clear();
+        self.open(screens::engine("core:title"));
         self.open(Box::new(screens::Message { title: "world.open_failed".into(), args: vec![Arg::Text(reason)] }));
     }
 
@@ -2725,7 +2735,7 @@ impl Running {
                             }
                         }
                         Err(e) => {
-                            self.open(Box::new(screens::Message { title: "multiplayer.disconnected".into(), args: vec![Arg::Text(e)] }))
+                            self.open(Box::new(screens::Message::join_error(e)))
                         }
                     }
                 }
@@ -2880,10 +2890,9 @@ impl Running {
             {
                 let (button, slots) = g.client.drag.take().unwrap();
                 if slots.len() == 1 {
-                    g.client
-                        .send(net::ToServer::Click { slot: slots[0], button, shift: false });
+                    g.client.click_menu(slots[0], button, false);
                 } else {
-                    g.client.send(net::ToServer::Drag { slots, button });
+                    g.client.drag_menu(slots, button);
                 }
                 self.quads_dirty = true;
             }
@@ -2895,8 +2904,7 @@ impl Running {
             if let Some(s) = slot.filter(|_| self.input.scroll() != 0.0) {
                 let button = if self.input.scroll() > 0.0 { WHEEL_UP } else { WHEEL_DOWN };
                 for _ in 0..(self.input.scroll().abs().round() as u32).max(1) {
-                    g.client
-                        .send(net::ToServer::Click { slot: s, button, shift });
+                    g.client.click_menu(s, button, shift);
                 }
             }
             for button in [0u8, 1] {
@@ -2918,8 +2926,7 @@ impl Running {
                     match slot {
                         // The server tries to gather or applies a normal click with its cursor state.
                         Some(s) if double && !shift => {
-                            g.client
-                                .send(net::ToServer::Click { slot: s, button: GATHER, shift: false });
+                            g.client.click_menu(s, GATHER, false);
                             g.client.last_click = None;
                         }
                         Some(s) if holding && !shift && self.input.held_button(button) && g.client.drag.is_none() => {
@@ -2927,29 +2934,24 @@ impl Running {
                             self.quads_dirty = true;
                         }
                         Some(s) => {
-                            g.client
-                                .send(net::ToServer::Click { slot: s, button, shift });
+                            g.client.click_menu(s, button, shift);
                             if button == 0 && !shift {
                                 g.client.picking = vec![s];
                             }
                         }
-                        None if !inside => g
-                            .client
-                            .send(net::ToServer::Click { slot: u32::MAX, button, shift: false }),
+                        None if !inside => g.client.click_menu(u32::MAX, button, false),
                         None => {}
                     }
                 }
             }
             if let Some(s) = slot.filter(|_| self.input.pressed_button(2)) {
-                g.client
-                    .send(net::ToServer::Click { slot: s, button: CLONE, shift: false });
+                g.client.click_menu(s, CLONE, false);
             }
             // Shift with the left button held: every slot swept over is shift-clicked.
             if shift && self.input.held_button(0) && !holding {
                 if let Some(s) = slot.filter(|s| !g.client.sweep.contains(s)) {
                     g.client.sweep.push(s);
-                    g.client
-                        .send(net::ToServer::Click { slot: s, button: 0, shift: true });
+                    g.client.click_menu(s, 0, true);
                 }
             } else if !self.input.held_button(0) {
                 g.client.sweep.clear();
@@ -2959,16 +2961,14 @@ impl Running {
                 g.client.picking.clear();
             } else if let Some(s) = slot.filter(|s| !g.client.picking.is_empty() && !g.client.picking.contains(s)) {
                 g.client.picking.push(s);
-                g.client
-                    .send(net::ToServer::Click { slot: s, button: PICK_SAME, shift: false });
+                g.client.click_menu(s, PICK_SAME, false);
             }
             // Number keys over a slot swap it with that hotbar slot, the drop keys throw from
             // it, unless typing a search.
             if let Some(s) = slot.filter(|_| !typing) {
                 for (n, action) in crate::input::HOTBAR.into_iter().enumerate() {
                     if self.input.pressed(action) {
-                        g.client
-                            .send(net::ToServer::Click { slot: s, button: HOTBAR_SWAP + n as u8, shift: false });
+                        g.client.click_menu(s, HOTBAR_SWAP + n as u8, false);
                     }
                 }
                 let throw = if self.input.pressed("core:drop_all") {
@@ -2983,8 +2983,7 @@ impl Running {
                     None
                 };
                 if let Some(button) = throw.filter(|_| !holding) {
-                    g.client
-                        .send(net::ToServer::Click { slot: s, button, shift: false });
+                    g.client.click_menu(s, button, false);
                 }
             }
             if let Some((button, slots)) = &mut g.client.drag {
@@ -4384,7 +4383,8 @@ fn world_keys(r: &mut Running) {
     if r.game.is_some() && r.screens.is_empty() {
         let command = r.input.pressed("core:command");
         if command || r.input.pressed("core:chat") {
-            r.open(Box::new(crate::game_screens::Chat::new(if command { "/" } else { "" })));
+            let client = r.game.as_ref().map(|g| &g.client);
+            r.open(Box::new(crate::game_screens::Chat::new(if command { "/" } else { "" }, client)));
             r.input.typed.clear();
         }
         // The recipe keys in the game itself: what the held item is made from (or used in), or
@@ -4564,6 +4564,7 @@ fn layout_uis(r: &mut Running, scale: f32) -> f32 {
     // A phone's keyboard covers the bottom of the window: screens are laid out above it, so the
     // chat line stays in sight while it is typed in. The HUD keeps the whole window.
     let screen_size = Vec2::new(gui_size.x, visible_height(r).map_or(gui_size.y, |h| (h / scale).min(gui_size.y)));
+    let update_hud = r.hud.ui.dirty || r.hud.ui.size != gui_size || r.hud.ui.text_unit != text_unit;
     {
         let mut uis: Vec<(&mut Ui, Vec2)> = Vec::new();
         if r.game.is_some() || r.hud.editing() {
@@ -4599,6 +4600,9 @@ fn layout_uis(r: &mut Running, scale: f32) -> f32 {
             let faults = crate::ui::audit::check(ui, [screen_size.x, screen_size.y], &mut |class| insets.get(&r.look, &r.assets, class));
             insets.log(screen.name(), &faults, &r.lang.code, scale, window);
         }
+    }
+    if update_hud {
+        r.hud.hide_covered_elements();
     }
     text_unit
 }
@@ -4709,44 +4713,64 @@ fn draw_overlays(r: &mut Running, info: &weft_render::FrameInfo, scale: f32, tex
         for s in &r.mod_gizmos {
             crate::client::gizmo::shape(s, &mut cl.gizmo_lines, &mut cl.gizmo_fills, &mut cl.gizmo_labels);
         }
+        if let Some(color) = cl.gizmo_tint {
+            r.ui.rect(crate::ui::Rect { x: 0.0, y: 0.0, w: info.width as f32, h: info.height as f32 }, color);
+            r.ui.quads.rotate_right(1);
+        }
     }
     // Gizmo labels and mods' screen text: text nodes placed at points (GUI pixels), the same
     // text as anywhere else.
-    let mut labels: Vec<(f32, f32, &crate::ui::text::Msg, u32, f32, f32)> = Vec::new();
+    let mut labels: Vec<(f32, f32, Vec<crate::ui::text::Span>, u32, f32, f32, f32)> = Vec::new();
     if let Some(g) = &r.game {
         let cam = g.client.render_camera();
-        let view_proj = cam.proj_plain(info.width as f32 / info.height.max(1) as f32) * cam.view();
+        let projection = cam.proj_plain(info.width as f32 / info.height.max(1) as f32);
+        let view_proj = projection * cam.view();
         for (pos, text, color, size) in &g.client.gizmo_labels {
             let clip = view_proj * (*pos - cam.pos).as_vec3().extend(1.0);
             if clip.w < 0.1 || (*pos - cam.pos).length_squared() > 24.0 * 24.0 {
                 continue;
             }
             let (x, y) = ((clip.x / clip.w * 0.5 + 0.5) * info.width as f32, (0.5 - clip.y / clip.w * 0.5) * info.height as f32);
-            labels.push((x / scale, y / scale - 4.0, text, *color, *size, 0.0));
+            labels.push((x / scale, y / scale - 4.0, text.spans(&r.lang, Some(&r.input)), *color, *size, 0.0, 0.0));
+        }
+        if r.screens.is_empty() && !r.hud_off && !hud_hidden() && g.client.camera_has(crate::tag_bits::camera::HUD) {
+            for p in &g.client.player_list {
+                let Some(pos) = g.client.player_tag_anchor(p.entity) else { continue };
+                let offset = pos - cam.pos;
+                if offset.length_squared() > 32.0 * 32.0 {
+                    continue;
+                }
+                let clip = view_proj * offset.as_vec3().extend(1.0);
+                if clip.w <= 0.1 || clip.x.abs() > clip.w || clip.y.abs() > clip.w || !g.client.player_tag_visible(cam.pos, pos) {
+                    continue;
+                }
+                let x = (clip.x / clip.w * 0.5 + 0.5) * info.width as f32;
+                let y = (0.5 - clip.y / clip.w * 0.5) * info.height as f32;
+                let pixels_per_block = projection.y_axis.y * info.height as f32 * 0.5 / clip.w;
+                let size = pixels_per_block * (1.0 / 96.0) / (scale * text_unit);
+                labels.push((x / scale, y / scale, crate::ui::text::plain(&p.name), 0xFFFFFFFF, size, 0.0, 1.0));
+            }
         }
     }
     let (sw, sh) = r.gpu.surface_size();
     if !hud_hidden() && !(r.hud_off && r.screens.is_empty()) {
-        labels.extend(
-            r.mod_screen_text
-                .iter()
-                .map(|(x, y, text, color, size, wrap)| (x * sw as f32 / scale, y * sh as f32 / scale, text, *color, *size, *wrap)),
-        );
+        labels.extend(r.mod_screen_text.iter().map(|(x, y, text, color, size, wrap)| {
+            (x * sw as f32 / scale, y * sh as f32 / scale, text.spans(&r.lang, Some(&r.input)), *color, *size, *wrap, 0.0)
+        }));
     }
     if !labels.is_empty() {
         let mut o = crate::ui::Ui::new();
         o.text_unit = text_unit;
-        for (x, y, text, color, size, wrap) in labels {
+        for (x, y, mut spans, color, size, wrap, anchor_y) in labels {
             // A negative width: on the HUD's plate, wrapped to the width.
             let plate = wrap < 0.0;
             let wrap = wrap.abs();
-            let mut spans = text.spans(&r.lang, Some(&r.input));
             if wrap > 0.0 {
                 for s in &mut spans {
                     s.align = crate::ui::text::align::CENTER;
                 }
             }
-            let at = crate::ui::Style::default().at(x, y, [0.5, 0.0]);
+            let at = crate::ui::Style::default().at(x, y, [0.5, anchor_y]);
             if plate {
                 o.open(crate::ui::Kind::Container { class: Some("hud_plate".into()) }, at.pad(4.0));
             }
@@ -5007,9 +5031,10 @@ fn record_passes(r: &mut Running, info: &weft_render::FrameInfo, world_info: &we
         g.client.exposure_last = r.post.exposure_last();
         g.client.motion_out = r.post.motion_index();
         let s = crate::diag::span("client render");
+        let signs = crate::sign_text::boxes(&g.client, &mut r.ui, &mut *r.gpu, &r.assets, &r.lang, &r.textures);
         atmosphere = g
             .client
-            .render(&mut *r.gpu, &mut world, &mut after, &mut r.list, world_info, &r.textures, r.entering.is_none());
+            .render(&mut *r.gpu, &mut world, &mut after, &mut r.list, world_info, &r.textures, &signs, r.entering.is_none());
         drop(s);
         // (Named GPU times inside "shadows" with `core:gpu_probes`: each step's own.)
         crate::diag::probe(&mut r.list, "client_pre");

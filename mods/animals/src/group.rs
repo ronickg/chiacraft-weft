@@ -12,7 +12,7 @@
 //! Only the wander: fear, hunts, water, food, rest and love go first as before (`choose.rs`), so a
 //! thirsty member still goes to drink on its own, and comes back to its place after.
 
-use weft_sdk::ai::Goal;
+use goals::Goal;
 use weft_sdk::*;
 
 use animals_core::groups::{self, CATCH_UP, FOLLOW_EVERY, FOLLOW_FROM, GROUP};

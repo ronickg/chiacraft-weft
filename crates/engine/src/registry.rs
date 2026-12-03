@@ -116,6 +116,7 @@ pub struct EntityKind {
     pub bone_models: Vec<(String, String)>,
     /// The kind's own callbacks (empty or one).
     pub on_tick: Vec<(ModId, Callback)>,
+    pub(crate) brain: Vec<crate::server::brain::Rule>,
     pub on_interact: Vec<(ModId, Callback)>,
     /// Every frame on the client for each one, in order (`comp::entity::FRAMES`).
     pub frames: Vec<(ModId, Callback)>,
@@ -277,6 +278,10 @@ impl GroupDef {
                     .is_none_or(|bits| crate::refs::has(bits, item)))
     }
 
+    pub fn prediction_limit(&self) -> u32 {
+        if self.accepted.is_none() { self.capacity(u32::MAX) } else { 0 }
+    }
+
     pub fn capacity(&self, max_stack: u32) -> u32 {
         if self.limit == 0 { max_stack } else { self.limit.min(max_stack) }
     }
@@ -421,6 +426,32 @@ impl Recipe {
     }
 }
 
+/// Recipes exposed by a kind, optionally restricted to an item's uses or outputs.
+pub fn recipe_indices<'a>(list: &'a [Recipe], c: &'a Components, item: u32, flags: u32) -> impl Iterator<Item = usize> + 'a {
+    use weft_abi::recipe_query as q;
+    let hidden = c
+        .id(weft_abi::comp::recipe::HIDDEN)
+        .filter(|_| flags & q::INCLUDE_HIDDEN == 0);
+    list.iter().enumerate().filter_map(move |(index, recipe)| {
+        if hidden.is_some_and(|h| c.has(weft_abi::entry_kind::RECIPE as usize, recipe.entry, h)) {
+            return None;
+        }
+        let matches = flags & (q::INPUT | q::OUTPUT) == 0
+            || flags & q::OUTPUT != 0
+                && recipe
+                    .outputs
+                    .iter()
+                    .any(|o| o.what == Ingredient::Item(item))
+            || flags & q::INPUT != 0
+                && recipe
+                    .inputs
+                    .iter()
+                    .chain(recipe.shaped.iter().flat_map(|s| s.2.iter()))
+                    .any(|i| !matches!(i, Ingredient::Empty) && i.matches(item, c));
+        matches.then_some(index)
+    })
+}
+
 /// How the recipe viewer shows a kind of recipe (`abi::comp::recipe_kind`).
 pub struct RecipeKindDef {
     pub owner: ModId,
@@ -479,8 +510,12 @@ pub struct Game {
     pub platform_kind: u32,
     pub ship_kind: u32,
     pub energy: u32,
+    pub resource_networks: Vec<crate::server::energy::Channel>,
+    pub resource_conduits: FxHashMap<u32, Vec<usize>>,
     /// `Host::reg_client_frame`, in mod order.
     pub client_frames: Vec<(ModId, Callback)>,
+    pub after_init: Vec<(ModId, Callback)>,
+    pub tooltips: Vec<(ModId, Callback)>,
     /// Camera modifiers after the active mode, in mod order.
     pub camera_frames: Vec<(ModId, Callback)>,
     /// (model, bone, how it moves), from `entry_kind::BONE_MOTION`.
@@ -496,6 +531,7 @@ pub struct Game {
     pub attributes: Vec<AttrDef>,
     /// The engine component holding entities' attribute modifiers.
     pub modifiers_comp: u32,
+    pub brain_edits_comp: u32,
     /// `TIMERS` as an entity component.
     pub timers_comp: u32,
     /// `abi::event::BLOCK_TICK`.
@@ -518,6 +554,7 @@ pub struct Game {
     pub synced_comps: Vec<bool>,
     /// Config id of `core:mob_spawning`.
     pub mob_spawning: u32,
+    pub mob_spawn_limit: u32,
     /// Per attribute, the world rule players' base of it is (`comp::attribute::RULE`).
     pub attr_rules: Vec<Option<u32>>,
     /// Per damage cause, the world rule that turns it off (`core:damage.<cause>`); none for what
@@ -603,6 +640,14 @@ pub struct MusicDef {
     pub dimension: Option<u32>,
     /// A condition (`Content::conds`) that holds while it may play.
     pub when: Option<u32>,
+    pub ambient: f32,
+    pub category: Option<u32>,
+    pub biomes: Vec<u32>,
+    pub biome_fade: f32,
+    pub rain: [f32; 2],
+    pub spots: Vec<u32>,
+    pub spot_every: [f32; 2],
+    pub spot_distance: [f32; 2],
 }
 
 /// A condition and who answers it.
@@ -806,8 +851,13 @@ fn engine_components() -> Vec<RawEntry> {
         (TIMERS, "bytes", cf::SAVE, Vec::new()),
         (crate::server::assembly::BOUNDS, "bytes", cf::SAVE, Vec::new()),
         (abi::comp::NAME, "bytes", cf::SAVE | cf::CARRIED, Vec::new()),
+        (abi::comp::SIGN_TEXT, "bytes", cf::SAVE | cf::SYNC_MENU | cf::SYNC_WATCHERS, Vec::new()),
         (abi::comp::PERSISTENT, "bytes", cf::SAVE, Vec::new()),
         (HEALTH, health_schema.as_str(), own, crate::net::HealthField::default().to_bytes()),
+        (abi::brain::HURT, <abi::BrainMemory as abi::Schema>::SCHEMA, 0, vec![0; size_of::<abi::BrainMemory>()]),
+        (abi::brain::ANGER, <abi::BrainMemory as abi::Schema>::SCHEMA, cf::SAVE, vec![0; size_of::<abi::BrainMemory>()]),
+        (abi::brain::FEAR, <abi::BrainMemory as abi::Schema>::SCHEMA, cf::SAVE, vec![0; size_of::<abi::BrainMemory>()]),
+        (crate::server::brain::EDITS, "bytes", cf::SAVE, Vec::new()),
         (BURNING, "u8", own, vec![0]),
         (abi::comp::LIGHT, "[u8;3]", own, vec![0; 3]),
         (SHOWN, "bytes", shown, Vec::new()),
@@ -906,6 +956,8 @@ pub struct RawGame {
     pub client_commands: Vec<(ModId, String, String, Callback)>,
     pub command_extensions: Vec<(ModId, CommandExtension)>,
     pub client_frames: Vec<(ModId, Callback)>,
+    pub after_init: Vec<(ModId, Callback)>,
+    pub tooltips: Vec<(ModId, Callback)>,
     pub camera_frames: Vec<(ModId, Callback)>,
     /// (owner, name, side, callback).
     /// (owner, channel, schema, side, callback).
@@ -917,6 +969,63 @@ pub struct RawGame {
     pub event_handlers: Vec<(ModId, String, String, Callback)>,
     /// (owner, component, schema, system).
     pub systems: Vec<(ModId, String, String, Callback)>,
+}
+
+impl RawGame {
+    /// Only shared mods may change registries whose ids or definitions both peers use.
+    pub fn allowed_on(&self, side: abi::ModSide) -> bool {
+        use abi::ModSide::*;
+        let Self {
+            entries,
+            world_ticks,
+            chat_format,
+            commands,
+            client_commands,
+            command_extensions,
+            client_frames,
+            after_init: _,
+            package: _,
+            skin_painters,
+            tooltips,
+            camera_frames,
+            packets,
+            command_permissions,
+            event_handlers,
+            systems,
+        } = self;
+        let branches_are_client = |want_client| {
+            command_extensions.iter().all(|(_, branch)| {
+                let CommandExtension::Branch { client, .. } = branch;
+                *client == want_client
+            })
+        };
+        match side {
+            Both => true,
+            Client => {
+                packets.is_empty()
+                    && entries
+                        .iter()
+                        .all(|e| matches!(e.kind, ek::SCREEN_PART | ek::HUD_ELEMENT))
+                    && world_ticks.is_empty()
+                    && chat_format.is_none()
+                    && commands.is_empty()
+                    && command_permissions.is_empty()
+                    && event_handlers.is_empty()
+                    && systems.is_empty()
+                    && branches_are_client(true)
+            }
+            Server => {
+                packets.is_empty()
+                    && entries.is_empty()
+                    && client_commands.is_empty()
+                    && client_frames.is_empty()
+                    && skin_painters.is_empty()
+                    && tooltips.is_empty()
+                    && camera_frames.is_empty()
+                    && branches_are_client(false)
+            }
+        }
+    }
 }
 
 /// A spawning rule with its names resolved (see `abi::comp::spawn`).
@@ -1667,6 +1776,7 @@ pub const ENGINE_EVENTS: &[(&str, &str, u32)] = {
         (abi::action::PICKUP_ITEM, abi::Pickup::SCHEMA, size_of::<abi::Pickup>() as u32),
         (abi::action::CHAT, abi::ChatMessage::SCHEMA, size_of::<abi::ChatMessage>() as u32),
         (abi::action::HURT, abi::Hurt::SCHEMA, size_of::<abi::Hurt>() as u32),
+        (abi::brain::HELD_CHANGED, abi::HeldChange::SCHEMA, size_of::<abi::HeldChange>() as u32),
         (abi::action::USE_ITEM, abi::ItemUsed::SCHEMA, size_of::<abi::ItemUsed>() as u32),
         (abi::event::ENTITY_HEALED, abi::Hurt::SCHEMA, size_of::<abi::Hurt>() as u32),
         (abi::event::WEATHER_TICK, abi::WeatherTick::SCHEMA, size_of::<abi::WeatherTick>() as u32),
@@ -1829,7 +1939,8 @@ fn bake_entity(e: &Entry) -> EntityKind {
         height: size.height,
         eye: e.or(k::EYE, size.height * EYE),
         speed: e.or(k::SPEED, 3.0),
-        flags: (ef::FALL_DAMAGE | ef::PUSHABLE | e.flags(crate::tag_bits::entity::TAGS)) & !e.flags(crate::tag_bits::entity::OFF),
+        flags: (ef::FALL_DAMAGE | ef::PUSHABLE | ef::BREATH_BUBBLES | e.flags(crate::tag_bits::entity::TAGS))
+            & !e.flags(crate::tag_bits::entity::OFF),
         category: 0,
         category_name: text(k::CATEGORY),
         texture: e
@@ -1843,6 +1954,15 @@ fn bake_entity(e: &Entry) -> EntityKind {
             .map(|b| (b.model, b.bone))
             .collect(),
         on_tick: e.callback(k::ON_TICK).into_iter().collect(),
+        brain: e
+            .values
+            .iter()
+            .filter_map(|v| {
+                let name = v.name.strip_prefix(abi::brain::RULE)?;
+                let settings = e.get(&format!("{}{name}", abi::brain::SETTINGS))?;
+                Some(crate::server::brain::Rule { name: name.to_owned(), call: e.callback(&v.name)?, settings })
+            })
+            .collect(),
         on_interact: e.callback(k::ON_INTERACT).into_iter().collect(),
         frames: e.callbacks(k::FRAMES),
         components: Vec::new(),
@@ -2262,6 +2382,8 @@ pub fn freeze(
         .collect();
     for r in raws {
         g.client_frames.extend(r.client_frames);
+        g.after_init.extend(r.after_init);
+        g.tooltips.extend(r.tooltips);
         g.camera_frames.extend(r.camera_frames);
         packets.extend(r.packets);
         event_handlers.extend(r.event_handlers);
@@ -2279,6 +2401,8 @@ pub fn freeze(
     g.platform_kind = tables.1.ids(ek::ENTITY)[PLATFORM];
     g.ship_kind = tables.1.ids(ek::ENTITY)[SHIP];
     g.client_frames.sort_by_key(|h| order(h.0));
+    g.after_init.sort_by_key(|h| order(h.0));
+    g.tooltips.sort_by_key(|h| order(h.0));
     g.camera_frames.sort_by_key(|h| order(h.0));
     let configs = take_kind(&mut entries, ek::CONFIG);
     let mut kind = |kind: u32| {
@@ -2463,6 +2587,7 @@ pub fn freeze(
     g.lives = tables.1.ids(ek::CONFIG)["core:lives"];
     g.rules_locked = tables.1.ids(ek::CONFIG)["core:rules_locked"];
     g.mob_spawning = tables.1.ids(ek::CONFIG)["core:mob_spawning"];
+    g.mob_spawn_limit = tables.1.ids(ek::CONFIG)["core:mob_spawn_limit"];
     g.keep_inventory = tables.1.ids(ek::CONFIG)["core:keep_inventory"];
     g.max_cramming = tables.1.ids(ek::CONFIG)["core:max_entity_cramming"];
     g.simulation_distance = tables.1.ids(ek::CONFIG)["core:simulation_distance"];
@@ -2600,7 +2725,74 @@ pub fn freeze(
                 id
             });
         let when = conds.all(&e.or::<Vec<String>>(m::WHEN, Vec::new()));
-        MusicDef { name: e.name.clone(), tracks: e.or(m::TRACKS, Vec::new()), dimension, when }
+        let biomes: Vec<u32> = e
+            .or::<Vec<String>>(m::BIOME, Vec::new())
+            .iter()
+            .filter_map(|b| {
+                let id = biome_names.get(b).copied();
+                if id.is_none() {
+                    errors.push(format!("music {} plays in unknown biome {b}", e.name));
+                }
+                id
+            })
+            .collect();
+        let spots: Vec<u32> = e
+            .or::<Vec<String>>(m::SPOT, Vec::new())
+            .iter()
+            .filter_map(|s| {
+                let id = sound_names.get(s).copied();
+                if id.is_none() {
+                    errors.push(format!("music {} spots unknown sound {s}", e.name));
+                }
+                id
+            })
+            .collect();
+        let category = e.text(m::CATEGORY).and_then(|c| {
+            let id = g
+                .sound_categories
+                .iter()
+                .position(|k| k.name == c)
+                .map(|i| i as u32);
+            if id.is_none() {
+                errors.push(format!("music {} follows unknown sound category {c}", e.name));
+            }
+            id
+        });
+        let range = |key, default: [f32; 2]| {
+            let [a, b] = e.or(key, default);
+            [a.min(b).max(0.0), a.max(b).max(0.0)]
+        };
+        let tracks: Vec<String> = e.or(m::TRACKS, Vec::new());
+        let ambient = e.or(m::AMBIENT, 0.0f32);
+        if !(0.0..=1.0).contains(&ambient) {
+            errors.push(format!("music {}: ambient volume {ambient} is outside 0..1", e.name));
+        }
+        let ambient = ambient.clamp(0.0, 1.0);
+        let rain = range(m::RAIN, [0.0, 1.0]).map(|r| r.min(1.0));
+        if ambient == 0.0 {
+            if !spots.is_empty() {
+                errors.push(format!("music {} has spots but no ambient volume, so they never play", e.name));
+            }
+            if !biomes.is_empty() || rain != [0.0, 1.0] || category.is_some() {
+                errors.push(format!("music {}: biome, rain and category only apply to ambient beds; set ambient or drop them", e.name));
+            }
+        } else if tracks.is_empty() && spots.is_empty() {
+            errors.push(format!("music {} is ambient but has no tracks or spots", e.name));
+        }
+        MusicDef {
+            name: e.name.clone(),
+            tracks,
+            dimension,
+            when,
+            ambient,
+            category,
+            biomes,
+            biome_fade: e.or(m::BIOME_FADE, 32.0f32).max(0.0),
+            rain,
+            spots,
+            spot_every: range(m::SPOT_EVERY, [20.0, 60.0]),
+            spot_distance: range(m::SPOT_DISTANCE, [4.0, 16.0]),
+        }
     });
     (g.weathers, _) = tables.bake(kind(ek::WEATHER), ek::WEATHER, mod_name, errors, |e, errors| {
         let mut d = bake_weather(e);
@@ -2741,6 +2933,7 @@ fn freeze_entity_storage(
     g.thrust_comp = c.id(abi::comp::block::THRUST).unwrap();
     g.guide_rail_comp = c.id(abi::comp::block::GUIDE_RAIL).unwrap();
     g.modifiers_comp = c.id(MODIFIERS).unwrap();
+    g.brain_edits_comp = c.id(crate::server::brain::EDITS).unwrap();
     g.timers_comp = c.id(TIMERS).unwrap();
     g.name_comp = c.id(abi::comp::NAME).unwrap();
     g.persistent_comp = c.id(abi::comp::PERSISTENT).unwrap();
@@ -3087,7 +3280,7 @@ impl Game {
         h: u32,
         tags: &Components,
         mapping: Option<&mut Vec<Option<usize>>>,
-    ) -> Option<&Recipe> {
+    ) -> Option<(usize, &Recipe)> {
         let list = self.recipes.get(kind)?;
         let filled: Vec<usize> = (0..grid.len()).filter(|&i| grid[i] != 0).collect();
         let (mut x0, mut y0, mut x1, mut y1) = (w, h, 0, 0);
@@ -3106,7 +3299,7 @@ impl Game {
         let mapped = mapping.is_some();
         let mut scratch = Vec::new();
         let cells = mapping.unwrap_or(&mut scratch);
-        list.iter().find_map(|r| {
+        list.iter().enumerate().find_map(|(index, r)| {
             match &r.shaped {
                 Some((rw, rh, pattern)) => {
                     if *rw != bw || *rh != bh {
@@ -3147,7 +3340,7 @@ impl Game {
                     }
                 }
             }
-            Some(r)
+            Some((index, r))
         })
     }
 

@@ -13,10 +13,11 @@
 //! (`animals_core::carcass::skin_secs`) the hide (poor, good or perfect: `quality`) and what meat is left come off and
 //! the carcass is left skinned and stripped. Walking off (more than `SKIN_REACH`) stops it.
 
+use goals::GoalsExt as _;
 use std::sync::Mutex;
 
 use animals_core::carcass::{self as core, Look};
-use weft_sdk::ai::Goals;
+use goals::Goals;
 use weft_sdk::*;
 
 use crate::ModelFile;

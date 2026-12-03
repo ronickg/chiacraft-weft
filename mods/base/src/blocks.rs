@@ -97,6 +97,11 @@ fn axis_placement(p: &Place, props: &mut Props) {
     );
 }
 
+// Upstream's grass spreading (5b491e4cc): only under air-like or part blocks, never under a liquid.
+pub(crate) static AIR_LIKE: Tag = Tag::named("air_like");
+static NON_FULL_BLOCK: Tag = Tag::named("non_full_block");
+static GRASS_COVER: Condition = Condition::named("grass_cover");
+
 /// A log that grows into a tree of `leaves` (a cone, like a spruce, when `cone`).
 /// `shape`: the tree's tag (`cone_tree`, `flat_tree`; none: round), `worldgen::tree_blocks`.
 /// Each has a stripped twin, `stripped_<wood>_log` (`wood` `<wood>_stripped`, no `leaves`), its
@@ -487,12 +492,37 @@ pub fn register(r: &mut Registry) {
             "base:mangrove_planks",
         ],
     );
-    r.stairs("#has_shapes").tab(&crate::tabs::BUILDING);
-    r.slabs("#has_shapes").tab(&crate::tabs::BUILDING);
-    r.vertical_slabs("#has_shapes").tab(&crate::tabs::BUILDING);
+    r.stairs("#has_shapes")
+        .tag(NON_FULL_BLOCK.name())
+        .tab(&crate::tabs::BUILDING);
+    r.slabs("#has_shapes")
+        .tag(NON_FULL_BLOCK.name())
+        .tab(&crate::tabs::BUILDING);
+    r.vertical_slabs("#has_shapes")
+        .tag(NON_FULL_BLOCK.name())
+        .tab(&crate::tabs::BUILDING);
     // Upstream's quarter and eighth blocks, cut at its woodcutter (`woodcutter.rs`).
-    r.beams("#has_shapes").tab(&crate::tabs::BUILDING);
-    r.eighths("#has_shapes").tab(&crate::tabs::BUILDING);
+    r.beams("#has_shapes")
+        .tag(NON_FULL_BLOCK.name())
+        .tab(&crate::tabs::BUILDING);
+    r.eighths("#has_shapes")
+        .tag(NON_FULL_BLOCK.name())
+        .tab(&crate::tabs::BUILDING);
+    r.condition(&GRASS_COVER, |ctx| {
+        let Some(w) = ctx.world() else { return false };
+        let frame = w.frame().unwrap_or(0);
+        let Some(local) = w
+            .in_space(0)
+            .and_then(|root| root.point_in(frame, ctx.pos()))
+        else {
+            return false;
+        };
+        let above = block_pos_of(local).offset(0, 1, 0);
+        w.block_loaded(above).is_some()
+            && w.parts(above)
+                .into_iter()
+                .all(|block| liquid_of(block).is_none() && (NON_FULL_BLOCK.on_block(block) || AIR_LIKE.on_block(block)))
+    });
     r.block(&STONE)
         .sound_group("stone")
         .hardness(1.5)
@@ -533,6 +563,8 @@ pub fn register(r: &mut Registry) {
         .tag("dirt")
         // Vanilla's pace: a minute or so under a block, many minutes to cover bare dirt.
         .spreads("#grass_spreads_to", 765.0, 9)
+        .spread_kind("grass_grow")
+        .spread_when(Cond::new("light(9.., up)") & Cond::from(&GRASS_COVER))
         .smothered_into("dirt", 68.0)
         .tab(&crate::tabs::NATURAL);
     r.block(&SNOWY_GRASS)
@@ -797,6 +829,7 @@ pub fn register(r: &mut Registry) {
         .renewable(2)
         .fog(0x050533, -8.0, 96.0)
         // Upstream's: under water sounds muffled.
+        .persistent_overlay("", 0.1)
         .environment(
             Environment::new("water_acoustics")
                 .priority(-700)
@@ -815,7 +848,7 @@ pub fn register(r: &mut Registry) {
         .slope_find(2)
         .heat(1300)
         .fog(0x991A00, 0.25, 1.0)
-        .no_overlay()
+        .persistent_overlay("", 0.1)
         .bucket(Item::generated("lava_bucket".into()), &crate::items::BUCKET, &crate::tabs::TOOLS);
     r.liquid_reaction("#cools_into_stone", "#water")
         .source_turns_into("obsidian")

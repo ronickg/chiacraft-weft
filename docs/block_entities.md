@@ -274,6 +274,8 @@ r.shapeless(&ALLOYING, "tin_ingot", 2, &["base:iron_ingot", "base:coal"], 100)
 A machine with several inputs finds its recipe from its slots:
 
 - `recipe_find(&KIND, &stacks)`: the first recipe whose inputs, with their counts, are all among the stacks.
+- `recipe_grid(&KIND, &stacks, width, height)` returns the first recipe matching a row-major crafting grid. Use `recipe_grid_output` for its main output.
+- `item_has_recipe(item)` checks whether any recipe uses or makes the item. `recipes_related(item, flags)` lists the recipes selected by `recipe_query::INPUT` and `recipe_query::OUTPUT`. Add `recipe_query::INCLUDE_HIDDEN` to include recipes hidden in the viewer.
 - `recipe.time()`: the time in ticks.
 - `recipe.outputs()`: its results as `(stack, chance)` pairs. A liquid's stack is its item, counted in millibuckets.
 - `recipe.value(&C)`: a value set with `.set`.
@@ -346,6 +348,10 @@ w.set_component(id, &ENERGY, e);
 `w.component` and `w.energy_move` take any holder, not only a block's id: a block (`w.component(pos, &ENERGY)`) or a stack in someone's inventory, `Holder::held(player, slot)`.
 
 An item whose stacks carry `energy` is a battery: `.set(&ENERGY, Energy { .. })` on the item gives each stack a charge of its own. A machine that charges the tool in its slot does `w.energy_move(Holder::held(id, slot), amount, false)`.
+
+Use `resource::register(r, &NETWORK, &CABLE, &PORT, "mymod.unit.heat")` for another resource. `NETWORK` is a `Record`, `CABLE` a `Tag`, and `PORT` a `Component<resource::Storage>`. Tag the conductors and attach `PORT` to each producer or consumer with its capacity and per-tick rates. Machines read and change the stored quantity through `World::component` and `World::set_component`. Use `resource::unit_key(&NETWORK)` to display the unit in a menu.
+
+The base water and lava networks use `base_api::resources::WATER_TANK` and `LAVA_TANK`. A pipe tagged `resource::LIQUID_CONDUIT.name()` carries both on independent channels. One stored unit corresponds to one litre, with the label supplied by the `unit.litre` translation.
 
 Networks are rebuilt when a conductor, or a block next to one, is placed or broken (and when its cube loads or unloads), not every tick.
 

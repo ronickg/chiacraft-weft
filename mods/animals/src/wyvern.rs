@@ -9,8 +9,9 @@
 //! (`World::set_look`), as the Utahraptor's. The model, its animations and texture are built from
 //! `source/wyvern` (see `docs/creatures.md`).
 
+use goals::GoalsExt as _;
 use crate::choose::{Band, Need, Stops, WithBand};
-use weft_sdk::ai::Goals;
+use goals::Goals;
 use weft_sdk::*;
 
 use crate::ModelFile;
@@ -74,7 +75,7 @@ pub fn init(r: &mut Registry) {
                         .with(Need::Comfort, crate::comfort::seek)
                         .with(Need::Drink, crate::drink::drink)
                         .with(Need::Eat, crate::forage::eat)
-                        .with(Need::Wander, ai::wander(0.4, 20.0)),
+                        .with(Need::Wander, goals::wander(0.4, 20.0)),
                 ),
         )
         .on_hurt(|w, h| {
@@ -98,7 +99,7 @@ fn guard(w: &World, id: u64, st: &EntityState) -> bool {
     let nest = !w
         .entities_near(st.pos, NEST_TERRITORY, Some(&crate::eggs::NEST))
         .is_empty();
-    if let Some((p, _)) = ai::nearest_player(w, st, if nest { NEST_TERRITORY } else { TERRITORY }) {
+    if let Some((p, _)) = goals::nearest_player(w, st, if nest { NEST_TERRITORY } else { TERRITORY }) {
         weft_sdk::info!("wyvern {id} goes for player {p}");
         crate::rest::wake(w, id);
         crate::knockout::anger(w, id, p);

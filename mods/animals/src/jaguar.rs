@@ -5,8 +5,9 @@
 //! hand, it is tamed as the raptors are: knocked out and fed while it sleeps (`knockout.rs`); tamed,
 //! it follows, sits and fights on command (`commands.rs`). A pose is a look (`World::set_look`).
 
+use goals::GoalsExt as _;
 use crate::choose::{Band, Need, Stops, WithBand};
-use weft_sdk::ai::Goals;
+use goals::Goals;
 use weft_sdk::*;
 
 use crate::ModelFile;
@@ -59,7 +60,7 @@ pub fn init(r: &mut Registry) {
                         .with(Need::Comfort, crate::comfort::seek)
                         .with(Need::Drink, crate::drink::drink)
                         .with(Need::Eat, crate::forage::eat)
-                        .with(Need::Wander, ai::wander(0.4, 10.0)),
+                        .with(Need::Wander, goals::wander(0.4, 10.0)),
                 ),
         )
         .on_hurt(|w, h| {

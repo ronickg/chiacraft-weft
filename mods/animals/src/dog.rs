@@ -18,8 +18,9 @@
 //! layout, so the same picture fits. A pose is the look's animation file, whose
 //! `idle` holds it (sitting, lying down), so every player sees it whenever they come by.
 
+use goals::GoalsExt as _;
 use crate::choose::{Band, Need, WithBand};
-use weft_sdk::ai::Goals;
+use goals::Goals;
 use weft_sdk::*;
 
 use crate::ModelFile;
@@ -172,7 +173,7 @@ fn goals() -> Goals {
                 .with(Need::Comfort, crate::comfort::seek)
                 .with(Need::Drink, crate::drink::drink)
                 .with(Need::Eat, crate::forage::eat)
-                .with(Need::Wander, ai::wander(0.45, 6.0)),
+                .with(Need::Wander, goals::wander(0.45, 6.0)),
         )
 }
 

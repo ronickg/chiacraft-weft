@@ -376,10 +376,6 @@ impl T {
 
     /// Runs a command and returns the localized reply for this request.
     pub async fn cmd(&self, line: &str) -> Result<String, String> {
-        // chiacraft (ci-fix-1130): the answer to this command by its id, as upstream Weft's
-        // testkit (`run_command`, `command_reply`). Reading the newest chat line answered a
-        // command with another one's reply when scenarios run side by side (`scene`'s
-        // `set`/`fill` got `/help give`'s text): CI failed them every run since 11-22.
         let id = self.c().run_command(line);
         let mut answer = None;
         self.until(&format!("reply to {line}"), Duration::from_secs(10), |t| {

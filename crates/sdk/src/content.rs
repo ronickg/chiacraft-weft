@@ -1858,9 +1858,21 @@ macro_rules! state_setters {
         pub fn immovable(self) -> Self {
             self.tag(abi::comp::block::IMMOVABLE)
         }
-        /// A piston moving it takes what touches it along, like slime.
+        /// Carries all movable solid blocks touching any face, like slime.
         pub fn sticky(self) -> Self {
-            self.tag(abi::comp::block::STICKY)
+            self.adhesion(&[(crate::Facings::ALL, "!core:air")])
+        }
+        /// Sets which sides carry touching blocks and which blocks they can carry. Faces are in
+        /// model orientation. Each matcher accepts block names, states, tags and exclusions.
+        /// Any matching rule is enough. An empty list disables all adhesion.
+        pub fn adhesion(self, rules: &[(crate::Facings, &str)]) -> Self {
+            self.set(
+                &bc::ADHESION,
+                rules
+                    .iter()
+                    .map(|(faces, targets)| abi::Adhesion { faces: faces.0, targets: crate::qualify_matcher(crate::mod_id(), targets) })
+                    .collect(),
+            )
         }
         /// Its shape, in 1/16 units like the model's (a slab: `[0.0; 3]` to `[16.0, 8.0, 16.0]`), one
         /// box a call: what stops a walker, what the crosshair outlines and cracks. On a block that
@@ -1880,6 +1892,10 @@ macro_rules! state_setters {
         pub fn outline(self, min: [f32; 3], max: [f32; 3]) -> Self {
             self.push(&bc::OUTLINE, [min[0], min[1], min[2], max[0], max[1], max[2]])
         }
+        /// Use the explicit `outline` for crosshair hits as well as drawing it.
+        pub fn target_outline(self) -> Self {
+            self.tag(abi::comp::block::TARGET_OUTLINE)
+        }
         /// A piece a player breaks off alone (in 1/16, like the boxes): a hit inside it leaves
         /// this state with the properties `left` sets and drops what the state with those `alone`
         /// sets would. A double slab's lower half: `.piece([0.0; 3], [16.0, 8.0, 16.0],
@@ -1892,6 +1908,12 @@ macro_rules! state_setters {
         /// ends don't). `&[]` lets it out everywhere.
         pub fn liquid_walls(self, sides: &[crate::Dir]) -> Self {
             self.set(&bc::LIQUID_WALLS, sides.iter().fold(0u8, |m, d| m | 1 << d.face()))
+        }
+
+        /// A writable block's text area, in model pixels and before its orientation is applied.
+        pub fn sign_surface(self, center: [f32; 3], size: [f32; 2], front: crate::Dir) -> Self {
+            const SIGN_SURFACE: Component<[f32; 6]> = Component::named(abi::comp::SIGN_SURFACE);
+            self.set(&SIGN_SURFACE, [center[0], center[1], center[2], size[0], size[1], front.face() as f32])
         }
         /// Air-like: invisible, no collision, not targetable.
         pub fn air(self) -> Self {
@@ -1927,6 +1949,9 @@ impl BlockBuilder<'_> {
         &mut self.picked
     }
     fn own_faces(&self) -> [String; 6] {
+        if self.e.ops.iter().any(|op| op.name == bc::SHAPES_OF.name()) {
+            return abi::FACE_NAMES.map(|face| format!("{{source.{face}}}"));
+        }
         let own = crate::asset("block", &self.e.name);
         std::array::from_fn(|_| own.clone())
     }
@@ -2218,6 +2243,16 @@ impl<'a> BlockBuilder<'a> {
         self.set(&c::SPREAD_WHEN, vec![when.into().0])
     }
 
+    /// Name of the conversion this block spreads. The target may supply its own result.
+    pub fn spread_kind(self, kind: &str) -> Self {
+        self.set_text(&c::SPREAD_KIND, kind)
+    }
+
+    /// The state this block turns into when a nearby block spreads `kind` onto it.
+    pub fn spread_result(self, kind: &str, result: &str) -> Self {
+        self.push(&c::SPREAD_RESULTS, abi::SpreadResult { kind: kind.into(), result: crate::full_name(result) })
+    }
+
     /// Where `spreads` reaches, from this block to the target: min and max offsets, at most 4
     /// each way (grass: `[-1, -3, -1]` to `[1, 1, 1]`, the default).
     pub fn spread_reach(self, min: impl Into<BlockPos>, max: impl Into<BlockPos>) -> Self {
@@ -2370,6 +2405,11 @@ impl<'a> BlockBuilder<'a> {
         self.attach_value(storage.name(), Vec::new())
     }
 
+    /// Persistent rich text edited in a menu opened on this block and drawn in its `sign_surface`.
+    pub fn writable_sign(self) -> Self {
+        self.attach_value(abi::comp::SIGN_TEXT, Vec::new())
+    }
+
     fn attach_value(self, name: &str, start: Vec<u8>) -> Self {
         const ATTACH: crate::Component<Vec<abi::Attach>> = crate::Component::named(abi::comp::block::INSTANCE_ATTACH);
         self.push(&ATTACH, abi::Attach { name: name.to_string(), start })
@@ -2412,7 +2452,14 @@ impl<'a> BlockBuilder<'a> {
 
     /// Always places this block on the local grid, including in the player's by-face mode.
     pub fn grid_placement(self) -> Self {
-        self.tag(abi::comp::block::GRID_PLACEMENT)
+        self.placement_mode(abi::PlacementMode::Grid)
+    }
+
+    /// Where this block attaches on placement. `Hit` centers its placed bounds on the clicked
+    /// point along the face and rests the nearest edge against it.
+    pub fn placement_mode(self, mode: abi::PlacementMode) -> Self {
+        static MODE: Component<u8> = Component::named(abi::comp::block::PLACEMENT_MODE);
+        self.set(&MODE, mode as u8)
     }
 
     /// A `facing` property with the directions in `allowed` (`p.facing()` in `.states`), set by
@@ -2524,7 +2571,7 @@ impl<'a> BlockBuilder<'a> {
     }
     /// Goes along its `facing` (after `facing`), any of the six ways. With power from any other
     /// side it carries itself and the structure connected to its front, half a block a second
-    /// per level of power. Circuits on it go on.
+    /// per level of power. Use `.adhesion(..)` to configure which blocks it carries. Circuits on it go on.
     /// On stopping, the default `mode` of `disassemble` lands the platform on whole blocks.
     /// `hold` keeps it assembled.
     /// `power`: 0 idle, 1 going, 2 stuck. `breaks`: it breaks what is in its way instead.
@@ -2633,8 +2680,8 @@ impl<'a> BlockBuilder<'a> {
     }
 
     /// Not a block but a template: see `Registry::shapes_of`.
-    pub(crate) fn shapes_of(self, sources: &str, suffix: &str) -> Self {
-        self.set(&bc::SHAPES_OF, abi::ShapesOf { sources: sources.to_string(), suffix: suffix.to_string() })
+    pub(crate) fn shapes_of(self, spec: abi::ShapesOf) -> Self {
+        self.set(&bc::SHAPES_OF, spec)
     }
 
     /// Chooses property values when a player places it (after `facing`):
@@ -2660,6 +2707,12 @@ impl BlockBuilder<'_> {
         // A part per combination of its own properties' values, from `.states(..)` and its signal.
         let looks = self.looks.take();
         let (signal, turns) = (self.signal, self.turns);
+        let floater_default = signal.is_some_and(|b| b.kind == abi::signal_kind::FLOATER)
+            && !self
+                .e
+                .ops
+                .iter()
+                .any(|op| op.name == abi::comp::block::ADHESION);
         let generates_states = looks.is_some() || signal.is_some() || turns.is_some();
         let block_faces = if generates_states || !self.keyed.is_empty() { self.faces_now() } else { Default::default() };
         if generates_states {
@@ -2676,7 +2729,7 @@ impl BlockBuilder<'_> {
                     s = f(&p, s);
                 }
                 if let Some(b) = &signal {
-                    b.apply(&p, s);
+                    b.apply(&p, s, floater_default);
                 }
                 if !ops.is_empty() {
                     self.e.parts.push((p.key(), ops));
@@ -3158,6 +3211,9 @@ impl BiomeBuilder<'_> {
     pub fn tint(self, kind: &'static TintKind, color: u32) -> Self {
         self.push(&crate::comps::biome::TINTS, abi::BiomeTint { kind: kind.name().to_string(), color })
     }
+    pub fn erosion(self, range_height: f64, scale: f64, strength: f64, gully_weight: f64) -> Self {
+        self.set(&crate::comps::biome::EROSION, [range_height, scale, strength, gully_weight])
+    }
 }
 
 pub struct DimensionBuilder<'a> {
@@ -3482,7 +3538,7 @@ struct SignalBuild {
 }
 
 impl SignalBuild {
-    fn apply<'s>(&self, p: &Props, mut s: State<'s>) -> State<'s> {
+    fn apply<'s>(&self, p: &Props, mut s: State<'s>, floater_default: bool) -> State<'s> {
         use abi::signal_kind as k;
         let dir = |name: &str| crate::Dir::from_name(p.get(name));
         // Faces as the model is written: what `facing` and `attach` name, turned back.
@@ -3522,6 +3578,14 @@ impl SignalBuild {
             k::PISTON | k::FLOATER | k::BODY_MOUNT | k::PISTON_HEAD => {
                 let f = turn.own(facing.unwrap_or(crate::Dir::Up)).face();
                 sig.front = f;
+                if floater_default
+                    && !s
+                        .pending()
+                        .iter()
+                        .any(|op| op.name == abi::comp::block::ADHESION)
+                {
+                    s = s.adhesion(&[(crate::Facings(1 << f), "!core:air")]);
+                }
                 sig.inputs = if self.kind == k::PISTON_HEAD || sig.flags & abi::signal_flags::HELM != 0 { 0 } else { 0x3F & !(1 << f) };
                 if sig.flags & abi::signal_flags::HELM != 0 {
                     (sig.gives, sig.strong) = (0x3F, 0x3F);
@@ -3941,7 +4005,14 @@ impl LiquidBuilder<'_> {
     /// of it shows. By default its own texture at 0.1; for an inside that looks unlike the surface, set
     /// this and `fog` apart from its texture.
     pub fn overlay(self, texture: &str, opacity: f32) -> Self {
-        let texture = crate::asset("block", texture);
+        self.overlay_layer(texture, opacity, false)
+    }
+    /// An inside-liquid overlay that remains visible with the HUD hidden.
+    pub fn persistent_overlay(self, texture: &str, opacity: f32) -> Self {
+        self.overlay_layer(texture, opacity, true)
+    }
+    fn overlay_layer(self, texture: &str, opacity: f32, show_without_hud: bool) -> Self {
+        let texture = if texture.is_empty() { String::new() } else { crate::asset("block", texture) };
         let mut layer = crate::Environment::new("core:liquid_overlay")
             .priority(-698)
             .replace_overlays();
@@ -3952,6 +4023,7 @@ impl LiquidBuilder<'_> {
             tiles: 1.0,
             block_face,
             lit: true,
+            show_without_hud,
             ..Default::default()
         });
         self.environment(layer)

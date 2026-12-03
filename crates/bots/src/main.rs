@@ -198,7 +198,7 @@ fn main() {
     let cache = o.run_dir.join("cache");
     let off = o.run_dir.join("disabled_mods.txt");
     // Kept loaded for the whole run.
-    let _mods = match weft_engine::modloader::load(&o.mod_dirs, &o.package_dirs, &cache, &off, &[], &weft_engine::app::engine_assets(false))
+    let _mods = match weft_engine::modloader::load(&o.mod_dirs, &o.package_dirs, &cache, &off, &[], &weft_engine::app::engine_assets(false), false)
     {
         Ok(m) => m,
         Err(e) => {

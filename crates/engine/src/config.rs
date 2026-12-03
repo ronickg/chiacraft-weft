@@ -920,6 +920,7 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
         // chiacraft: the owner's game commits each day's achievements to the chain (one spend from
         // the owner's wallet a day); off unless the owner turns it on.
         number("core:anchor_achievements", ck::BOOL, 0.0, 0.0, 1.0, 0.0).set(c::SCOPE, scope::WORLD),
+        rule("core:mob_spawn_limit", ck::INT, 0.0, 0.0, 1_000_000.0),
         number("core:simulation_distance", ck::INT, 8.0, 2.0, 64.0, 1.0).set(c::SCOPE, scope::WORLD),
         // Entities are sent to players within this many blocks (at most the simulation
         // distance); their moves every tick within a third of it, every 2nd within two
@@ -1329,7 +1330,9 @@ fn number(name: &str, kind: u32, default: f64, min: f64, max: f64, step: f64) ->
 }
 
 fn string(name: &str, default: &str) -> RawEntry {
-    number(name, ck::TEXT, 0.0, 0.0, 0.0, 0.0).set(weft_abi::comp::config::TEXT, default.to_string())
+    number(name, ck::TEXT, 0.0, 0.0, 0.0, 0.0)
+        .set(weft_abi::comp::config::TEXT, default.to_string())
+        .tag(weft_abi::comp::config::HIDDEN)
 }
 
 /// A setting from its entry. The engine's defaults stand as written; a mod's are made to fit.
