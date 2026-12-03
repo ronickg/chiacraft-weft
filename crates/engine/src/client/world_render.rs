@@ -2172,6 +2172,16 @@ impl WorldRenderer {
         gpu.write_buffer(self.biomes, ((self.biome_table.len() + slot * tints.len()) * 4) as u64, bytemuck::cast_slice(tints));
     }
 
+    /// (chiacraft) Every light-giving block in the drawn cubes, as the meshes list them
+    /// (`Mesh::lights`): where clients show far particles (`abi::comp::AMBIENT_FAR`).
+    pub fn lit_blocks(&self) -> impl Iterator<Item = glam::IVec3> + '_ {
+        self.cube_lights.iter().flat_map(|(cube, lights)| {
+            lights
+                .iter()
+                .map(move |&w| *cube * 16 + glam::IVec3::new((w & 15) as i32, ((w >> 4) & 15) as i32, ((w >> 8) & 15) as i32))
+        })
+    }
+
     /// chiacraft (lod-ab, 12-01, `core:pit_log`'s audit): a world cube's mesh, if it has one: its solid
     /// records (faces and quads of every layer but the see-through one), its see-through (water,
     /// glass: layer 2), its places in the cube table and whether it is listed for `draw` (`regions`:

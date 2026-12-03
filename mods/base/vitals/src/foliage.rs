@@ -41,6 +41,45 @@ pub const fn muted(c: u32) -> u32 {
     channel(l, r) << 16 | channel(l, g) << 8 | channel(l, b)
 }
 
+/// A biome's evergreen leaves (spruce, fir, pine, juniper: `wild::Turn::Evergreen`) from its
+/// foliage colour `c` (0xRRGGBB, before `muted`): darker and bluer, red, green and blue taken down
+/// by `EVERGREEN_SHIFT`'s first three and a share of the green added to the blue by its fourth, as
+/// a spruce stand reads beside oaks (blue scaled with the rest, so the already blue-green taiga and
+/// snowy plains don't go teal). Variety plan A1 (Ronald, 12-03): in 10 of 12 biomes oak, birch
+/// and spruce were one green from spawn to the horizon. The old-growth forest's hand-picked
+/// 0x346e1e to 0x2c5a22 goes the same way; Minecraft's spruce (0x619961) beside its foliage
+/// (0x77ab2f) bluer still.
+pub const fn evergreen_of(c: u32) -> u32 {
+    let (r, g, b) = ((c >> 16 & 255) as f32, (c >> 8 & 255) as f32, (c & 255) as f32);
+    let (kr, kg, kb, blue) = EVERGREEN_SHIFT;
+    clamp(r * kr) << 16 | clamp(g * kg) << 8 | clamp(b * kb + g * blue)
+}
+
+/// A biome's birch-like leaves (birch, aspen, larch: `wild::Turn::Yellow`) from its foliage colour
+/// `c` (0xRRGGBB, before `muted`): lighter and yellower, each channel by `YELLOW_SHIFT` (red the
+/// most), as a birch wood reads beside oaks (A1; the old-growth forest's 0x346e1e to 0x4a8a28,
+/// Minecraft's birch 0x80a755).
+pub const fn yellow_of(c: u32) -> u32 {
+    let (r, g, b) = ((c >> 16 & 255) as f32, (c >> 8 & 255) as f32, (c & 255) as f32);
+    let (kr, kg, kb, lift) = YELLOW_SHIFT;
+    clamp(r * kr + lift) << 16 | clamp(g * kg) << 8 | clamp(b * kb)
+}
+
+/// `evergreen_of`: red, green and blue kept by the first three, and the share of the green added to blue.
+pub const EVERGREEN_SHIFT: (f32, f32, f32, f32) = (0.8, 0.84, 0.84, 0.12);
+/// `yellow_of`: red, green and blue scaled by the first three, red lifted by the fourth.
+pub const YELLOW_SHIFT: (f32, f32, f32, f32) = (1.25, 1.12, 1.1, 12.0);
+
+const fn clamp(v: f32) -> u32 {
+    if v < 0.0 {
+        0
+    } else if v > 255.0 {
+        255
+    } else {
+        (v + 0.5) as u32
+    }
+}
+
 /// One channel `v` of a colour of luminance `l`, muted (`muted`).
 const fn channel(l: f32, v: f32) -> u32 {
     let v = l + (v - l) * TINT_SATURATION + 0.5;
@@ -162,6 +201,20 @@ mod tests {
 
     const OAK: u32 = 0x59ae30;
     const OAK_LEAVES: Part = Part::Leaves { autumn: 0xb8622a };
+
+    /// Spruce darker and bluer than the oak, birch lighter and yellower (`evergreen_of`, `yellow_of`),
+    /// near enough to stay one wood: for every foliage colour a biome of base's uses.
+    #[test]
+    fn evergreens_darker_birches_lighter() {
+        let lum = |c: [f32; 3]| 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
+        for f in [ENGINE_FOLIAGE, 0x59ae30, 0x6ba941, 0x68a464, 0x60a17b, 0xaea42a, 0x6da36b, 0x4d8a3c] {
+            let (oak, spruce, birch) = (rgb(f), rgb(evergreen_of(f)), rgb(yellow_of(f)));
+            assert!(lum(spruce) < lum(oak) * 0.92 && lum(spruce) > lum(oak) * 0.7, "{f:06x}: spruce {spruce:?}");
+            assert!(spruce[2] / spruce[1] > oak[2] / oak[1], "{f:06x}: spruce not bluer");
+            assert!(lum(birch) > lum(oak) * 1.08 && lum(birch) < lum(oak) * 1.35, "{f:06x}: birch {birch:?}");
+            assert!(birch[0] / birch[1] > oak[0] / oak[1], "{f:06x}: birch not yellower");
+        }
+    }
 
     #[test]
     fn summer_keeps_the_biomes_own_color() {

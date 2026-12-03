@@ -683,7 +683,12 @@ fn lod_vertex(vi: u32, ii: u32) -> LodOut {
     let dir = lod_dir(w0);
     let covered = ((w3 >> LOD_FACE_COVER_SHIFT) & 1u) != 0u;
     let partial = ((w0 >> LOD_FACE_PARTIAL_SHIFT) & 1u) != 0u;
-    let kind = lod_tint(w0);
+    let kind_raw = lod_tint(w0);
+    // chiacraft (lod-ab step 2b): a far leaf box tinted from the table is leaves as any other. Only
+    // on a covered face: elsewhere the field is the tint kind, and kind 3 is water (fc3: far water
+    // tinted as grass, a pale yellow bay).
+    let table_leaves = covered && kind_raw == LOD_FACE_TABLE_LEAVES;
+    let kind = select(kind_raw, LOD_FACE_FILLED_LEAVES, table_leaves);
     let plant = partial && covered && kind == LOD_FACE_PLANT;
     // chiacraft: a merged far cell of leaves (whole, not a box part) is leaves, not a grass wall:
     // as one, its light bits were read as a pattern and its gaps filled with the bare tint, pale
@@ -739,6 +744,15 @@ fn lod_vertex(vi: u32, ii: u32) -> LodOut {
     if covered {
         let rgb = w1 >> FACE_BIOME_SHIFT;
         tint = f32(LOD_FACE_COVER_GAIN) * vec3(f32(rgb >> 11u) / 31.0, f32((rgb >> 5u) & 63u) / 63.0, f32(rgb & 31u) / 31.0);
+        // chiacraft (lod-ab step 2b, `core:lod_leaf_table`): a far leaf box carries its biome and
+        // tint kind instead (`lod_leaf_table`), tinted from the live table as the cubes are.
+        if table_leaves {
+            let k = rgb >> 10u;
+            tint = vec3(1.0);
+            if k != 0u {
+                tint = unpack_rgb(biomes[(rgb & 1023u) * g.extra.z + k - 1u]);
+            }
+        }
         if grass_wall {
             // The texture represents the grass emerging from the lower step.
             shade = mix(SHADE[dir], 1.0, 0.65);

@@ -8,3 +8,4 @@ license.workspace = true
 [dependencies]
 weft_sdk.workspace = true
 vitals.workspace = true
+rustc-hash.workspace = true
