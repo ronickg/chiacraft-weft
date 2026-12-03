@@ -4,7 +4,8 @@
 //! works out each 4-block node once for a decoration's region. The same integers as the engine;
 //! `mouth` must say what `Dimension::surface_carved` says (checked in the game).
 
-use std::collections::HashMap;
+// FxHash: std's SipHash took some 11% of a column's customs in these maps (Near loading speed, 12-03).
+use rustc_hash::FxHashMap as HashMap;
 
 use weft_sdk::noise::fixed::{ONE, perlin2, perlin3, ramp, salt, seed32};
 
@@ -24,7 +25,7 @@ const PIT: i32 = 492;
 
 impl Caves {
     pub fn new(seed: u64) -> Caves {
-        Caves { seed, lo: (0, 0, 0), size: (0, 0, 0), dense: Vec::new(), nodes: HashMap::new() }
+        Caves { seed, lo: (0, 0, 0), size: (0, 0, 0), dense: Vec::new(), nodes: HashMap::default() }
     }
 
     /// For the columns `x0..x1`, `z0..z1` (blocks) with ground `y0..=y1` high.
@@ -32,7 +33,7 @@ impl Caves {
         let lo = (x0.div_euclid(4) * 4, y0.div_euclid(4) * 4, z0.div_euclid(4) * 4);
         let n = |a: i32, b: i32| (b.div_euclid(4) * 4 - a) / 4 + 2;
         let size = (n(lo.0, x1), n(lo.1, y1), n(lo.2, z1));
-        Caves { seed, lo, size, dense: vec![None; (size.0 * size.1 * size.2) as usize], nodes: HashMap::new() }
+        Caves { seed, lo, size, dense: vec![None; (size.0 * size.1 * size.2) as usize], nodes: HashMap::default() }
     }
 
     /// Tunnels, caverns (Q12) at a node (blocks, multiples of 4).
