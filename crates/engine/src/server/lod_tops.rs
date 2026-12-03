@@ -1887,6 +1887,9 @@ pub fn index_key(c: &Content, dim: u32, seed: u64) -> u64 {
     use std::hash::{Hash, Hasher};
     let mut h = rustc_hash::FxHasher::default();
     (INDEX_VERSION, seed, dim).hash(&mut h);
+    // chiacraft (lod-index-key, 12-03): an index made with the other `core:lod_import_ground` is
+    // made again (fb2: an imported master's index from before it kept trunks as ground pillars).
+    import_ground().hash(&mut h);
     for m in &c.mods {
         (&m.id, &m.version, &m.package).hash(&mut h);
     }
