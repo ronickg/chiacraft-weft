@@ -1130,6 +1130,18 @@ pub mod comp {
         pub const THIN: &str = "feature.thin";
         pub const THIN_KEEP: &str = "feature.thin_keep";
         pub const THIN_BIOMES: &str = "feature.thin_biomes";
+        /// chiacraft (terrain-wins, 12-02): starts thinned by their height too: the share taken
+        /// away is this mask (`[ExprStep]`, Q12, only the standard fields) plus `THIN_GRADE_PER_BLOCK`
+        /// (`f32`, share a block) times the ground's height above `THIN_GRADE_FROM` (`i32`),
+        /// drawn from each start's random bits: a treeline's forest thins up the slope. Distant
+        /// terrain applies it alike.
+        pub const THIN_GRADE: &str = "feature.thin_grade";
+        pub const THIN_GRADE_PER_BLOCK: &str = "feature.thin_grade_per_block";
+        pub const THIN_GRADE_FROM: &str = "feature.thin_grade_from";
+        /// chiacraft (terrain-wins, 12-02): a callback (`ThinShareArgs`, pure) adding its share to
+        /// `THIN_GRADE`'s: what a mask can't say (near a river of the mod's own). Distant terrain
+        /// asks it for its far trees alike.
+        pub const THIN_SHARE: &str = "feature.thin_share";
         /// chiacraft (finish pool S5b): a feature after the trees (`stage::DECORATION` and
         /// later) that may write into a cube: a callback (`TouchesArgs`) answering whether it may
         /// in the cube given. Distant terrain then reads a tree's blocks one by one where no such
@@ -6592,6 +6604,20 @@ crate::data! {
     }
 }
 
+/// chiacraft (terrain-wins, `comp::feature::THIN_SHARE`): a grid start at (`x`, `z`) (blocks) on
+/// ground `ground` high (blocks); the mod sets `share` (Q12, may be negative: fewer taken away) to
+/// add to the start's height thinning (`THIN_GRADE`).
+#[repr(C)]
+pub struct ThinShareArgs {
+    pub seed: u64,
+    /// The dimension's continent scale (Q4), for the fields.
+    pub continent_scale: i32,
+    pub x: i32,
+    pub z: i32,
+    pub ground: i32,
+    pub share: i32,
+}
+
 /// Positions and the height in 1/16 block: terrain is integers only (`weft_noise::fixed`).
 #[repr(C)]
 pub struct FeatureArgs {
@@ -6658,8 +6684,10 @@ crate::data! {
 }
 
 crate::data! {
-    /// A rule's condition: field `name` is in `min <= value < max`.
-    pub struct RuleRange { pub name: alloc::string::String, pub min: f64, pub max: f64 }
+    /// A rule's condition: field `name` is in `min <= value < max`. chiacraft (terrain-wins):
+    /// with `per_block` (field units per block, 0: none) the value tested is the field less
+    /// `per_block` times the column's height above `from` (blocks): a climate cooled by height.
+    pub struct RuleRange { pub name: alloc::string::String, pub min: f64, pub max: f64, pub per_block: f64, pub from: i32 }
 }
 
 crate::data! {

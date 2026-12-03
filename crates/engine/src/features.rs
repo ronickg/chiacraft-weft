@@ -51,6 +51,10 @@ pub struct FeatureDef {
     /// chiacraft: starts on a grid thinned by where they stand (`comp::feature::THIN`), before
     /// the shape is worked out; distant terrain thins its far trees alike.
     pub thin: Option<Thin>,
+    /// chiacraft (terrain-wins): starts thinned by their height as well (`comp::feature::THIN_GRADE`),
+    /// and by a share the mod works out (`THIN_SHARE`).
+    pub grade: Option<Grade>,
+    pub thin_share: Option<(ModId, abi::Callback)>,
 }
 
 /// chiacraft (finish pool S5b): what a feature says of the trees' blocks in a cube.
@@ -101,6 +105,44 @@ impl Thin {
         self.biomes
             .is_none_or(|b| c.components.has(crate::components::BIOME, biome, b))
     }
+}
+
+/// chiacraft (terrain-wins): the share of starts taken away at a column is `mask` plus `per_block`
+/// (Q20 share a block) times the ground's height above `from`, 0 to 1 (Q12), drawn from the start's
+/// random bits (24 up, apart from `Thin`'s `keep` and the plans' picks from 40 up).
+#[derive(Clone)]
+pub struct Grade {
+    pub mask: crate::server::terrain::Mask,
+    pub per_block: i32,
+    pub from: i32,
+}
+
+impl Grade {
+    /// The share (Q12, 0 to 4096) taken away at (`x`, `z`) (blocks) on ground `height` high.
+    pub fn share(&self, f: &weft_noise::fixed::Fields, x: i32, z: i32, height: i32) -> i32 {
+        let up = (height - self.from).clamp(-32767, 32767);
+        self.mask
+            .value(f, x * 16, z * 16)
+            .saturating_add(self.per_block.wrapping_mul(up) >> 8)
+            .clamp(0, 4096)
+    }
+
+}
+
+/// chiacraft (terrain-wins): whether a grid start at (`x`, `z`) (blocks) on ground `height` high
+/// with random bits `random` is taken away by its height thinning (`Grade`) and the mod's share
+/// (`THIN_SHARE`), their shares added, 0 to 1, drawn from bits 24 up.
+pub fn thinned_by_share(grade: Option<&Grade>, share: Option<(ModId, abi::Callback)>, f: &weft_noise::fixed::Fields, x: i32, z: i32, height: i32, random: u64) -> bool {
+    if grade.is_none() && share.is_none() {
+        return false;
+    }
+    let mut s = grade.map_or(0, |g| g.share(f, x, z, height));
+    if let Some((owner, cb)) = share {
+        let mut a = abi::ThinShareArgs { seed: f.seed, continent_scale: f.continent_scale, x, z, ground: height, share: 0 };
+        crate::host::invoke(owner, cb, &mut a);
+        s = s.saturating_add(a.share);
+    }
+    (((random >> 24) & 4095) as i32) < s.clamp(0, 4096)
 }
 
 /// Where a feature on a grid may stand.
@@ -426,7 +468,8 @@ pub fn grid_site(
     let thinned = f
         .thin
         .as_ref()
-        .is_some_and(|t| t.removes(c, &def.fields(seed), x, z, col.biome, random));
+        .is_some_and(|t| t.removes(c, &def.fields(seed), x, z, col.biome, random))
+        || thinned_by_share(f.grade.as_ref(), f.thin_share, &def.fields(seed), x, z, col.height, random);
     timed(0, t);
     if thinned {
         return None;

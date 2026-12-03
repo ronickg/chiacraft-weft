@@ -25,6 +25,10 @@ mod ours {
     pub static THIN: Component<Vec<abi::ExprStep>, Feature> = Component::named(f::THIN);
     pub static THIN_KEEP: Component<u32, Feature> = Component::named(f::THIN_KEEP);
     pub static THIN_BIOMES: Component<Text, Feature> = Component::named(f::THIN_BIOMES);
+    pub static THIN_GRADE: Component<Vec<abi::ExprStep>, Feature> = Component::named(f::THIN_GRADE);
+    pub static THIN_GRADE_PER_BLOCK: Component<f32, Feature> = Component::named(f::THIN_GRADE_PER_BLOCK);
+    pub static THIN_GRADE_FROM: Component<i32, Feature> = Component::named(f::THIN_GRADE_FROM);
+    pub static THIN_SHARE: Component<abi::Callback, Feature> = Component::named(f::THIN_SHARE);
     pub static TOUCHES: Component<abi::Callback, Feature> = Component::named(f::TOUCHES);
 }
 
@@ -251,6 +255,28 @@ impl FeatureBuilder<'_> {
     pub fn thin_in<T: crate::Data, K>(self, component: &crate::Component<T, K>, mask: crate::terrain::Expr, keep: u32) -> Self {
         self.thin(mask, keep)
             .set_text(&ours::THIN_BIOMES, component.name())
+    }
+    /// chiacraft (terrain-wins): starts on the grid thinned by their height as well: the share
+    /// taken away is `mask` (0 to 1; the standard fields, position and noise, as `thin`'s) plus
+    /// `per_block` times the ground's height above `from`, each start's random bits deciding. A
+    /// forest thins up toward its treeline; distant terrain thins its far trees alike. In every
+    /// biome, beside `thin`.
+    pub fn thin_by_height(self, mask: crate::terrain::Expr, per_block: f32, from: i32) -> Self {
+        self.set(&ours::THIN_GRADE, mask.into_steps())
+            .set(&ours::THIN_GRADE_PER_BLOCK, per_block)
+            .set(&ours::THIN_GRADE_FROM, from)
+    }
+    /// chiacraft (terrain-wins): beside `thin_by_height`, a share of starts taken away (or, below
+    /// 0, kept) that the mod works out: `share(fields, x, z, ground)` (blocks; Q12), added to the
+    /// height thinning's before its draw. For what a mask can't say, such as nearness to the mod's
+    /// own rivers. Asked once per start, near and far; it must give the same for the same place.
+    pub fn thin_share(self, share: impl Fn(&crate::noise::fixed::Fields, i32, i32, i32) -> i32 + Send + Sync + 'static) -> Self {
+        self.set(
+            &ours::THIN_SHARE,
+            crate::callback(move |a: &mut abi::ThinShareArgs| {
+                a.share = share(&crate::noise::fixed::Fields::with_continent_scale(a.seed, a.continent_scale), a.x, a.z, a.ground)
+            }),
+        )
     }
     /// Show the shape of this grid feature as an impostor in distant terrain.
     pub fn impostor(self) -> Self {
