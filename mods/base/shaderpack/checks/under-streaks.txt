@@ -1,24 +1,26 @@
 # A player's report (12-02, RTX 3070): under water the view was full of fan-shaped streaks
-# converging on a point, and washed out. A water tank built in the air (48 x 20 x 48, stone floor,
-# glass walls), open sky over it, the eye at three depths looking along, up and down. Creative,
-# absolute /tp, mobs off.
+# converging on a point, and washed out. A water tank built high in the air, clear of any terrain
+# (48 x 20 x 48 of water, sand floor, glass walls, a stone pillar), open sky over it; compare mode
+# (time, weather, exposure fixed, no clouds or mist), the eye at two depths looking along, up and
+# down. Then the same with the auto exposure as played. Creative, absolute /tp, mobs off.
 loaded
 idle
+compare on
 chat /rule core:mob_spawning 0
 chat /tk mode creative
-chat /weather clear 99999
-chat /time set 6500
-chat /tp 200 150 200
+chat /tp 200 185 200
 loaded
 idle
-wait 5
-chat /tk fill 175 119 175 225 140 225 glass
-chat /tk fill 176 120 176 224 139 224 water
-chat /tk fill 176 119 176 224 119 224 sand
-chat /tk fill 190 120 190 192 124 192 stone
+wait 8
+chat /tk fill 175 144 175 225 165 225 glass
+wait 2
+chat /tk fill 176 145 176 224 164 224 water
+chat /tk fill 176 145 176 224 145 224 sand
+chat /tk fill 196 146 196 198 151 198 stone
+wait 6
+chat /tp 200 161 212
 wait 4
-chat /tp 200 136 210
-wait 4
+hour 12
 look 0 0
 wait 4
 shot under_1_along_shallow.png
@@ -28,10 +30,10 @@ shot under_2_up_shallow.png
 look 30 -25
 wait 3
 shot under_3_down_shallow.png
-chat /tp 200 124 210
-wait 3
+chat /tp 200 150 212
+wait 4
 look 0 0
-wait 3
+wait 4
 shot under_4_along_deep.png
 look 0 40
 wait 3
@@ -39,4 +41,14 @@ shot under_5_up_deep.png
 look 160 5
 wait 3
 shot under_6_back_deep.png
+# As played: the eye's own exposure.
+set_config base:look_auto_exposure 1
+chat /tp 200 161 212
+wait 3
+look 0 0
+wait 8
+shot under_7_along_shallow_auto.png
+look 30 -25
+wait 4
+shot under_8_down_shallow_auto.png
 quit
