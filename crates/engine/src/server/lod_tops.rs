@@ -1295,7 +1295,7 @@ impl DimTops {
     fn read_index_regions(&self, regions: &[IVec2]) -> Vec<(IVec2, Option<IndexPart>)> {
         use rayon::prelude::*;
         let table = &self.runtime;
-        let id = |s: u32| if s == 0 || s == u32::MAX { s } else { table.get(s as usize).copied().unwrap_or(0) };
+        let id = |s: u32| if s == u32::MAX { s } else { table.get(s as usize).copied().unwrap_or(0) };
         regions
             .par_iter()
             .map(|&reg| {
@@ -1474,7 +1474,11 @@ impl DimTops {
             }
             ok
         });
-        let mut id = |s: u32| if s == 0 || s == u32::MAX { s } else { world_id(s) };
+        // chiacraft (importwait, 12-03): only `u32::MAX` (gone) is a marker; runtime 0 (air) is
+        // translated like any block. World id 0 is whatever was saved first, in an import a solid
+        // block (lod_hv7imp: `mc:bedrock`): kept as 0 it read back as air, and the far land of a
+        // reused index drew as flat slabs (hv22) where a rebuild drew it right.
+        let mut id = |s: u32| if s == u32::MAX { s } else { world_id(s) };
         // chiacraft (lod-ab, 11-29): a few regions at a time (`WRITE_BATCH`), each region's body
         // built, written and dropped before the next few. Upstream built every region's body before
         // writing any: after a rebuild (`all`) that is the whole world's columns twice over (the
@@ -1878,7 +1882,8 @@ fn file_meta(path: &Path) -> Option<(u64, u64)> {
 /// how a column is made): raise it when either changes, and every world's index is worked out
 /// once again. A game update that changes neither keeps it (Manager, 11-27: keyed by the build,
 /// each update would have paid a big world's whole rebuild).
-const INDEX_VERSION: u32 = 1;
+// 2: world id 0 is translated like any block (it read back as air: hv22's slab world).
+const INDEX_VERSION: u32 = 2;
 
 /// chiacraft: what a saved index (`DimTops::write_index`) was worked out from besides the
 /// runs: its version, the seed, the dimension, and the mods, blocks and features (their ids
