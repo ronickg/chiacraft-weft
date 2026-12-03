@@ -4,7 +4,8 @@
 //! cell and kept, since every column near one asks for its three by three cells.
 
 use std::cell::RefCell;
-use std::collections::HashMap;
+// FxHash: std's SipHash took some 11% of a column's customs in these maps (Near loading speed, 12-03).
+use rustc_hash::FxHashMap as HashMap;
 
 use weft_sdk::noise::fixed::{self, ONE, div_floor, q4, q12, ramp};
 
@@ -27,7 +28,7 @@ pub(super) struct Tower {
 pub(super) const KARST_DEEPEST: i32 = 8;
 
 thread_local! {
-    static SITES: RefCell<HashMap<(u64, i32, i32), Option<Tower>>> = RefCell::new(HashMap::new());
+    static SITES: RefCell<HashMap<(u64, i32, i32), Option<Tower>>> = RefCell::new(HashMap::default());
 }
 
 /// Cell (`cx`, `cz`)'s tower, if it has one.
@@ -108,7 +109,7 @@ pub(super) struct Sink {
 }
 
 thread_local! {
-    static SINKS: RefCell<HashMap<(u64, i32, i32), Option<Sink>>> = RefCell::new(HashMap::new());
+    static SINKS: RefCell<HashMap<(u64, i32, i32), Option<Sink>>> = RefCell::new(HashMap::default());
 }
 
 /// Cell (`cx`, `cz`)'s sinkhole, if it has one: kept with `SINK_CHANCE` times the karst area's
