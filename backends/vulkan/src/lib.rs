@@ -698,9 +698,10 @@ impl VulkanBackend {
             // The driver's data only grows: every pipeline ever compiled stays, each shader edit
             // and setting adding a set (the 3060 laptop's reached 545 MB, a Mac's 172 MB hung in
             // vkCreatePipelineCache). Past `CACHE_GROWTH` times what a start from nothing kept
-            // (`clean_size`), or with no such size known, it starts from nothing again.
+            // (`clean_size`), or with no such size known, it starts from nothing again; never under
+            // `CACHE_FLOOR`.
             let clean = cache_file.as_ref().and_then(|f| clean_size(f));
-            if !cached.is_empty() && clean.is_none_or(|c| cached.len() as u64 > CACHE_GROWTH * c.max(1 << 20)) {
+            if cached.len() as u64 > CACHE_FLOOR && clean.is_none_or(|c| cached.len() as u64 > CACHE_GROWTH * c.max(1 << 20)) {
                 log::info!(
                     "pipeline cache {} MB (from nothing: {}), started again",
                     cached.len() >> 20,
@@ -2510,6 +2511,12 @@ impl PreparedPipeline {
 /// How many times the size it had from nothing the pipeline cache may grow before a start begins
 /// it again.
 const CACHE_GROWTH: u64 = 3;
+
+/// A pipeline cache this size or smaller is always kept (`CACHE_GROWTH`). A start from nothing that
+/// left a shader pack out keeps only the engine's sets, so the pack's growth past it looked like
+/// waste: a Pixel 10 (12-03) dropped its 17 MB cache (5 MB from nothing) and compiled the pack's
+/// 15 minutes again at every start. The cases the growth rule is for were 172 and 545 MB.
+const CACHE_FLOOR: u64 = 64 << 20;
 
 /// The pipeline cache's size when it was last written by a start that began it from nothing
 /// (`vulkan_pipelines.clean` beside `file`).
