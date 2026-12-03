@@ -263,6 +263,10 @@ pub const LEAVES: [(&str, Turn); 41] = [
     ("animals:tempskya_leaves", Turn::Evergreen),
 ];
 
+/// The moor's heather (Calluna vulgaris, variety C5) flowers purple from late July into September:
+/// summer.
+pub const HEATHER_BLOOMS: u8 = SU;
+
 /// Trees and shrubs whose leaves flower (the bloom look), and the seasons they bloom in, bits spring
 /// first: their leaves show `leaves_<x>_bloom` then (the tinted ones under a tinted `_bloom_overlay`,
 /// so the leaves keep their biome's and season's green), a growth step every few minutes looking at
@@ -270,13 +274,15 @@ pub const LEAVES: [(&str, Turn); 41] = [
 /// white bracts (April-May); the umbrella thorn's cream puffballs, as its rains begin; honey
 /// mesquite's yellow catkins (April-June); the creosote bush's small yellow flowers (February-April);
 /// the willow's catkins (March-April, with the first leaves).
-pub const BLOOMS: [(&str, u8); 9] = [
+pub const BLOOMS: [(&str, u8); 10] = [
     ("base:dogwood_leaves", SP),
     ("base:acacia_leaves", SP),
     ("base:mesquite_leaves", SP),
     // The palo verde all yellow in March-April (variety B9).
     ("base:palo_verde_leaves", SP),
     ("base:creosote_leaves", SP),
+    // The moor's gorse, its yellow flowers thickest from February to June (variety C5).
+    ("base:gorse_leaves", SP),
     ("base:willow_leaves", SP),
     // The golden ipê (Handroanthus serratifolius) flowers leafless at the dry season's end
     // (August-September at Manaus: the game's spring, its months six on), its whole crown yellow.

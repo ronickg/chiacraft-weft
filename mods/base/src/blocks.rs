@@ -507,8 +507,27 @@ fn plant(r: &mut Registry, handle: &'static Block, tex: &str) {
 fn redwoods(r: &mut Registry) {
     plant(r, &REDWOOD_SORREL, "redwood_sorrel");
     plant(r, &TRILLIUM, "trillium");
-    // The moor's heather (variety C5): lavender stands in until its own comes.
-    plant(r, &HEATHER, "lavender");
+    // The moor's heather (variety C5), purple in its bloom in late summer
+    // (`vitals::wild::HEATHER_BLOOMS`), green the rest of the year, looking at the season as the
+    // wild flowers do.
+    r.block(&HEATHER)
+        .sound_group("grass")
+        .texture("heather")
+        .plant()
+        .replaceable()
+        .hitbox([5.0, 0.0, 5.0], [11.0, 10.0, 11.0])
+        .needs_below("#plant_soil")
+        .prop("bloom", 0..=1)
+        .states(|p, s| s.texture(if p.get("bloom") == "1" { "heather_bloom" } else { "heather" }))
+        .grows(BLOOM_SECS, 0)
+        .on_grow(|e| {
+            let season = base_api::ground_at(&e.world(), e.pos().to_array()).season;
+            let want = if vitals::wild::in_bloom(vitals::wild::HEATHER_BLOOMS, season) { "1" } else { "0" };
+            if state_prop(e.state(), "bloom") != Some(want) {
+                e.world().prop_set(e.pos(), "bloom", want);
+            }
+        })
+        .tab(&crate::tabs::NATURAL);
     // Smooth sumac (variety B4): the plains' thickets, tinted and scarlet in autumn (`Turn::Red`).
     leaves(r, &SUMAC_LEAVES, "leaves_sumac", "stick", None);
     // The understory's shrubs (variety B2, B3, B5), tinted and turning by `vitals::wild::LEAVES`.
@@ -1217,12 +1236,12 @@ pub fn register(r: &mut Registry) {
         }
     }
     // The shrubs' leaves (`vitals::layers`), drawn in their own colours: not tinted.
-    // The moor's gorse (variety C5): the juniper's leaves stand in until its own come.
+    // The moor's gorse (variety C5), yellow in its spring bloom (`vitals::wild::BLOOMS`).
     for (b, tex) in [
         (&WILLOW_LEAVES, "leaves_willow"),
         (&JUNIPER_LEAVES, "leaves_juniper"),
         (&CREOSOTE_LEAVES, "leaves_creosote"),
-        (&GORSE_LEAVES, "leaves_juniper"),
+        (&GORSE_LEAVES, "leaves_gorse"),
     ] {
         let builder = r.block(b).sound_group("grass").texture(tex);
         bloom(builder, b.name(), leak(format!("{tex}_bloom")), tex, None)
