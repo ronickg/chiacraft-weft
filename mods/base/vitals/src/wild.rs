@@ -195,7 +195,7 @@ impl Turn {
 /// Every tree's leaves and how they turn: the conifers, palms and the tree fern stay green;
 /// birches and ginkgos go gold; oaks, acacias, mesquite and the swamp cypress (a deciduous conifer)
 /// go russet.
-pub const LEAVES: [(&str, Turn); 29] = [
+pub const LEAVES: [(&str, Turn); 31] = [
     ("base:oak_leaves", Turn::Orange),
     ("base:birch_leaves", Turn::Yellow),
     ("base:spruce_leaves", Turn::Evergreen),
@@ -205,6 +205,9 @@ pub const LEAVES: [(&str, Turn); 29] = [
     ("base:moriche_palm_leaves", Turn::Evergreen),
     ("base:sequoia_leaves", Turn::Evergreen),
     ("base:redwood_leaves", Turn::Evergreen),
+    // The larch, a conifer that turns gold and drops its needles; the aspen all gold (variety C3, C4).
+    ("base:larch_leaves", Turn::Yellow),
+    ("base:aspen_leaves", Turn::Yellow),
     // The tropical forest's, evergreen as the forest is.
     ("base:brazil_nut_leaves", Turn::Evergreen),
     ("base:cacao_leaves", Turn::Evergreen),
@@ -340,10 +343,18 @@ pub const TUNDRA: &[&str] = &["base:snowy_plains", "base:taiga"];
 pub const NORTH: &[&str] = &["base:snowy_plains", "base:taiga", "base:mountains"];
 pub const BOREAL: &[&str] = &["base:taiga", "base:birch_forest", "base:mountains"];
 pub const SEDGE_LANDS: &[&str] = &["base:snowy_plains", "base:taiga", "base:swamp"];
-pub const MEADOWS: &[&str] = &["base:plains", "base:forest", "base:birch_forest", "base:mountains"];
+pub const MEADOWS: &[&str] = &["base:plains", "base:forest", "base:birch_forest", "base:mountains", "base:wooded_parkland"];
 pub const WOODS: &[&str] = &["base:forest", "base:birch_forest", "base:plains"];
-pub const BRAMBLES: &[&str] =
-    &["base:forest", "base:old_growth_forest", "base:birch_forest", "base:plains", "base:taiga", "base:mountains", "base:western_redwoods"];
+pub const BRAMBLES: &[&str] = &[
+    "base:forest",
+    "base:old_growth_forest",
+    "base:birch_forest",
+    "base:plains",
+    "base:taiga",
+    "base:mountains",
+    "base:western_redwoods",
+    "base:wooded_parkland",
+];
 pub const FOREST_FLOOR: &[&str] =
     &["base:forest", "base:old_growth_forest", "base:birch_forest", "base:taiga", "base:mountains", "base:western_redwoods"];
 pub const AGARICS: &[&str] = &["base:forest", "base:old_growth_forest", "base:birch_forest", "base:taiga"];

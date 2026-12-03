@@ -77,6 +77,54 @@ pub const RECIPES: &[Recipe] = &[
         leaf_along: true,
         ..Recipe::BASE
     },
+    // A European larch (Larix decidua, variety C4): the spruce's straight trunk under a lighter,
+    // more open cone, its branches fewer and turned up at their ends, the needles in tufts: green
+    // in summer, gold in autumn (`vitals::wild::Turn::Yellow`).
+    Recipe {
+        log: "base:larch_log",
+        height: 14.0,
+        size_var: 0.3,
+        width: 1.2,
+        width_loss: 0.07,
+        leaf_width: 1.6,
+        drift: 1.2,
+        droop: 0.15,
+        branch_start: 0.2,
+        branch_every: 1.2,
+        branch_count: 4,
+        branch_angle: 70.0,
+        branch_width: 0.32,
+        orders: 1,
+        branch_len: 0.3,
+        taper: 0.9,
+        branch_var: 0.4,
+        leaf_r: 1.1,
+        leaf_ry: 0.9,
+        ragged: 0.5,
+        leaf_along: true,
+        ..Recipe::BASE
+    },
+    // A quaking aspen (Populus tremuloides, variety C3): the birch's slim white trunk, bare higher
+    // up, under a short round crown; its young here (the grown one colonizes, `colonize::ASPEN`).
+    Recipe {
+        log: "base:aspen_log",
+        height: 12.0,
+        width_loss: 0.07,
+        drift: 3.0,
+        droop: 0.2,
+        branch_start: 0.6,
+        branch_every: 0.9,
+        branch_angle: 45.0,
+        branch_width: 0.4,
+        orders: 1,
+        branch_len: 0.35,
+        taper: 0.6,
+        leaf_r: 1.3,
+        leaf_ry: 1.1,
+        ragged: 0.5,
+        leaf_along: true,
+        ..Recipe::BASE
+    },
     // An acacia: a trunk leaning a little, forking low into leaders, under one wide flat parasol.
     Recipe {
         log: "base:acacia_log",
@@ -660,6 +708,7 @@ pub const COLONIZED: &[crate::colonize::Colonize] = &[
     // The birch with its trunk forced to its top (Ronald, 11-05: "Try birch with its trunk forced
     // to the top"), its fine twigs branch blocks.
     crate::colonize::BIRCH,
+    crate::colonize::ASPEN,
     crate::colonize::ACACIA,
     crate::colonize::IPE,
     crate::colonize::ANDIROBA,
