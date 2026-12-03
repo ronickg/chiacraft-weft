@@ -69,6 +69,24 @@ pub static MOSS_BLOCK: Block = Block::named("moss_block");
 /// The shrubs' own leaves, in their own colours: willow, juniper, creosote bush.
 pub static WILLOW_LEAVES: Block = Block::named("willow_leaves");
 pub static JUNIPER_LEAVES: Block = Block::named("juniper_leaves");
+/// The redwood forest's understory (variety D): redwood sorrel and trillium on its floor, salal
+/// and the Pacific rhododendron (pink in late spring) its shrubs.
+pub static REDWOOD_SORREL: Block = Block::named("redwood_sorrel");
+pub static TRILLIUM: Block = Block::named("trillium");
+pub static SALAL_LEAVES: Block = Block::named("salal_leaves");
+pub static RHODODENDRON_LEAVES: Block = Block::named("rhododendron_leaves");
+/// The plains' thickets' smooth sumac (variety B4).
+pub static SUMAC_LEAVES: Block = Block::named("sumac_leaves");
+/// The understory's own shrubs (variety B2, B3, B5): rowan under the birches and in the old growth,
+/// hazel and hornbeam under the oaks, dwarf birch and dwarf willow mats on the snowy plains.
+pub static ROWAN_LEAVES: Block = Block::named("rowan_leaves");
+pub static HAZEL_LEAVES: Block = Block::named("hazel_leaves");
+pub static HORNBEAM_LEAVES: Block = Block::named("hornbeam_leaves");
+pub static DWARF_BIRCH_LEAVES: Block = Block::named("dwarf_birch_leaves");
+pub static DWARF_WILLOW_LEAVES: Block = Block::named("dwarf_willow_leaves");
+/// The moor's heather and gorse (variety C5).
+pub static HEATHER: Block = Block::named("heather");
+pub static GORSE_LEAVES: Block = Block::named("gorse_leaves");
 pub static CREOSOTE_LEAVES: Block = Block::named("creosote_leaves");
 /// Grass two blocks tall (the prairie's big bluestem, the llanos' grasses): `half` lower, upper.
 pub static TALL_GRASS_DOUBLE: Block = Block::named("tall_grass_double");
@@ -164,12 +182,22 @@ pub(crate) fn log(r: &mut Registry, handle: &'static Block, wood: &str, leaves: 
 /// The wild cherry (Prunus avium) of the old-growth and temperate forests, in groves, pink with
 /// blossom in spring (the blossom in its own colours over its young leaves, tinted), green in
 /// summer and russet in autumn as the forest's tint and season make it, its cherries a summer
-/// fruit.
-const WOODS: [(&str, Option<&str>, &str); 10] = [
+/// fruit. The coast redwood of the fog belt's forests (variety D), taller and slimmer than the
+/// sequoia (`tree_recipes::REDWOOD`), its cones planting it (the sequoia's art stands in until its
+/// own comes). The golden larch of the mountains (variety C4) and the quaking aspen of the parkland
+/// (C3), both gold in autumn; the aspen drops no fruit (""). The red maple of the autumn hardwoods
+/// (C2), scarlet in autumn, its winged seeds planting it. The black alder by the water (B6), no
+/// fruit of ours. The spruce's, the birch's and the oak's art stand in until their own comes.
+const WOODS: [(&str, Option<&str>, &str); 15] = [
     ("mesquite", Some("flat_tree"), "mesquite_pod"),
     ("acuri_palm", Some("palm_tree"), "acuri_nut"),
     ("moriche_palm", Some("palm_tree"), "moriche_fruit"),
     ("sequoia", Some("cone_tree"), "sequoia_cone"),
+    ("redwood", Some("cone_tree"), "redwood_cone"),
+    ("larch", Some("cone_tree"), "larch_cone"),
+    ("aspen", Some("slim_tree"), ""),
+    ("maple", None, "maple_seed"),
+    ("alder", None, ""),
     ("brazil_nut", None, "brazil_nut"),
     ("cacao", None, "cacao_pod"),
     ("andiroba", None, "andiroba_seed"),
@@ -183,7 +211,7 @@ const WOODS: [(&str, Option<&str>, &str); 10] = [
 pub fn sapling_planted_by(item: &str) -> Option<&'static Block> {
     WOODS
         .iter()
-        .find(|(_, _, fruit)| *fruit == item)
+        .find(|(_, _, fruit)| !fruit.is_empty() && *fruit == item)
         .map(|(wood, _, _)| Block::generated(format!("{wood}_sapling")))
 }
 
@@ -195,7 +223,8 @@ fn woods(r: &mut Registry) {
         log(r, log_block, wood, &format!("{wood}_leaves"), shape);
         planks(r, Block::generated(format!("{wood}_planks")), wood);
         let sapling = format!("{wood}_sapling");
-        leaves(r, Block::generated(format!("{wood}_leaves")), &format!("leaves_{wood}"), &sapling, Some(fruit));
+        let fruit = (!fruit.is_empty()).then_some(fruit);
+        leaves(r, Block::generated(format!("{wood}_leaves")), &format!("leaves_{wood}"), &sapling, fruit);
         let plant: &'static str = Box::leak(format!("base:{sapling}").into_boxed_str());
         let sapling_block = Block::generated(sapling);
         r.block(sapling_block)
@@ -207,7 +236,9 @@ fn woods(r: &mut Registry) {
             .on_grow(move |e| crate::growth::grow(e, plant, false, |e| worldgen::grow_tree(e.world(), e.pos().to_array(), log_block.id())))
             .tab(&crate::tabs::NATURAL);
         // A fruit that's a food is registered with the foods (`items.rs`), which plants it too.
-        if vitals::food::find(&format!("base:{fruit}")).is_none() {
+        if let Some(fruit) = fruit
+            && vitals::food::find(&format!("base:{fruit}")).is_none()
+        {
             r.item(Item::generated(fruit.into()))
                 .places(sapling_block)
                 .tab(&crate::tabs::NATURAL);
@@ -249,6 +280,7 @@ fn grove(r: &mut Registry) {
         .tab(&crate::tabs::NATURAL);
     r.loot(&DOGWOOD_LEAVES)
         .pool(Pool::new().when(Cond::chance(0.05)).item("stick"));
+    redwoods(r);
     // A fallen giant's bark under moss, its end mossy too.
     r.block(&MOSSY_SEQUOIA_LOG)
         .sound_group("wood")
@@ -457,6 +489,47 @@ fn plant(r: &mut Registry, handle: &'static Block, tex: &str) {
         .tab(&crate::tabs::NATURAL);
 }
 
+/// The redwood forest's understory (variety D). Stand-in art until Art's comes: clover for the
+/// sorrel, wood anemone for the trillium, the dogwood's green leaves for salal, Minecraft's azalea
+/// (a rhododendron) for the rhododendron, in flower as its bloom.
+fn redwoods(r: &mut Registry) {
+    plant(r, &REDWOOD_SORREL, "clover");
+    plant(r, &TRILLIUM, "wood_anemone");
+    // The moor's heather (variety C5): lavender stands in until its own comes.
+    plant(r, &HEATHER, "lavender");
+    // Smooth sumac (variety B4): the plains' thickets, tinted and scarlet in autumn (`Turn::Red`),
+    // its leaves the oak's until its own come.
+    leaves(r, &SUMAC_LEAVES, "leaves_oak", "stick", None);
+    // The understory's shrubs (variety B2, B3, B5), tinted and turning by `vitals::wild::LEAVES`,
+    // the birch's and the oak's leaves until their own come.
+    for (b, tex) in [
+        (&ROWAN_LEAVES, "leaves_birch"),
+        (&HAZEL_LEAVES, "leaves_oak"),
+        (&HORNBEAM_LEAVES, "leaves_oak"),
+        (&DWARF_BIRCH_LEAVES, "leaves_birch"),
+        (&DWARF_WILLOW_LEAVES, "leaves_birch"),
+    ] {
+        leaves(r, b, tex, "stick", None);
+    }
+    for (b, shut, open) in [
+        (&SALAL_LEAVES, "leaves_dogwood_green", "leaves_dogwood_green"),
+        (&RHODODENDRON_LEAVES, "leaves_azalea", "leaves_flowering_azalea"),
+    ] {
+        let builder = r.block(b).sound_group("grass").texture(shut);
+        bloom(builder, b.name(), open, shut, None)
+            .hardness(0.2)
+            .cutout()
+            .cull_same()
+            .light_opacity(1)
+            .tag("leaves")
+            .signal_blocker()
+            .mined_by("shears", tool_tier::HAND)
+            .tab(&crate::tabs::NATURAL);
+        r.loot(b)
+            .pool(Pool::new().when(Cond::chance(0.05)).item("stick"));
+    }
+}
+
 /// Sand and gravel: with nothing under them they fall as an entity and land as a block.
 pub fn register(r: &mut Registry) {
     // First: soil is any dirt. The engine sets a tag by tag in the order the calls come, reading
@@ -468,6 +541,7 @@ pub fn register(r: &mut Registry) {
     // The leaves' tint kinds besides foliage (`base_api::trees`), as green as foliage by default.
     r.tint_kind(&base_api::trees::EVERGREEN, vitals::foliage::muted(vitals::foliage::LEAVES));
     r.tint_kind(&base_api::trees::YELLOW_LEAVES, vitals::foliage::muted(vitals::foliage::LEAVES));
+    r.tint_kind(&base_api::trees::RED_LEAVES, vitals::foliage::muted(vitals::foliage::LEAVES));
     // Any block of any mod tagged so comes in these too.
     r.tag(
         "has_shapes",
@@ -1116,7 +1190,13 @@ pub fn register(r: &mut Registry) {
             .tab(&crate::tabs::NATURAL);
     }
     // The shrubs' leaves (`vitals::layers`), drawn in their own colours: not tinted.
-    for (b, tex) in [(&WILLOW_LEAVES, "leaves_willow"), (&JUNIPER_LEAVES, "leaves_juniper"), (&CREOSOTE_LEAVES, "leaves_creosote")] {
+    // The moor's gorse (variety C5): the juniper's leaves stand in until its own come.
+    for (b, tex) in [
+        (&WILLOW_LEAVES, "leaves_willow"),
+        (&JUNIPER_LEAVES, "leaves_juniper"),
+        (&CREOSOTE_LEAVES, "leaves_creosote"),
+        (&GORSE_LEAVES, "leaves_juniper"),
+    ] {
         let builder = r.block(b).sound_group("grass").texture(tex);
         bloom(builder, b.name(), leak(format!("{tex}_bloom")), tex, None)
             .hardness(0.2)

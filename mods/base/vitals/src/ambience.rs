@@ -42,13 +42,17 @@ const fn s(biome: &'static str, birds: f32, night: f32, dry: f32, swamp: f32, su
 
 /// Every biome with a climate (`climate::BIOMES`; the test ties them).
 #[rustfmt::skip]
-pub const SCAPES: [Scape; 22] = [
+pub const SCAPES: [Scape; 26] = [
     //  biome                      birds night dry  swamp surf owls ravens
     s("base:plains",               0.55, 0.80, 0.0, 0.0,  0.0, 0.10, 0.20),
     s("base:forest",               1.00, 0.70, 0.0, 0.0,  0.0, 0.80, 0.30),
     s("base:birch_forest",         0.95, 0.70, 0.0, 0.0,  0.0, 0.60, 0.20),
     s("base:old_growth_forest",    0.90, 0.60, 0.0, 0.10, 0.0, 1.00, 0.40),
     s("base:sequoia_grove",        0.70, 0.50, 0.0, 0.0,  0.0, 0.90, 0.50),
+    s("base:western_redwoods",     0.60, 0.50, 0.0, 0.0,  0.10, 0.90, 0.60),
+    s("base:wooded_parkland",      0.70, 0.80, 0.0, 0.0,  0.0, 0.40, 0.40),
+    s("base:woodland_hardwoods",   1.00, 0.70, 0.0, 0.0,  0.0, 0.80, 0.30),
+    s("base:yorkshire_moor",       0.20, 0.90, 0.0, 0.0,  0.0, 0.20, 0.60),
     s("base:taiga",                0.45, 0.30, 0.0, 0.0,  0.0, 0.70, 0.90),
     s("base:snowy_plains",         0.10, 0.0,  0.0, 0.0,  0.0, 0.10, 0.60),
     s("base:mountains",            0.25, 0.20, 0.0, 0.0,  0.0, 0.20, 0.80),
