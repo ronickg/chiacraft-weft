@@ -458,10 +458,9 @@ pub async fn multiplayer(t: T) -> R {
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
     let mut child = std::process::Command::new(exe)
         .args(["--run-dir", &dir, "--script", &script, "--size", "640x360"])
-        // chiacraft (ci-waterframe-1202): a short view, so its spawn streams in well inside the
-        // host's 60 s world entry limit (`player_file::finish_joins`). Two games on CI's software
-        // Vulkan took 59 s to enter with 8376 cubes queued (12-02, passed) and over 60 s the next
-        // run ("world entry timed out", then no chat in 90 s).
+        // chiacraft (ci-waterframe-1202): a short view, less for the second game to load. Its
+        // entry still took 57+ s on CI's software Vulkan (shaders and terrain set-up, not view):
+        // the host now lets it go on while it loads (ci-entry-1202, `player_file::finish_joins`).
         .args(["--view", "4"])
         .args(crate::package_args())
         // The host runs the test-only mods (testmod), which a `--script` game leaves out: the

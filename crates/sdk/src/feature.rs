@@ -25,6 +25,11 @@ mod ours {
     pub static THIN: Component<Vec<abi::ExprStep>, Feature> = Component::named(f::THIN);
     pub static THIN_KEEP: Component<u32, Feature> = Component::named(f::THIN_KEEP);
     pub static THIN_BIOMES: Component<Text, Feature> = Component::named(f::THIN_BIOMES);
+    pub static THIN_GRADE: Component<Vec<abi::ExprStep>, Feature> = Component::named(f::THIN_GRADE);
+    pub static THIN_GRADE_PER_BLOCK: Component<f32, Feature> = Component::named(f::THIN_GRADE_PER_BLOCK);
+    pub static THIN_GRADE_FROM: Component<i32, Feature> = Component::named(f::THIN_GRADE_FROM);
+    pub static THIN_SHARE: Component<abi::Callback, Feature> = Component::named(f::THIN_SHARE);
+    pub static TOUCHES: Component<abi::Callback, Feature> = Component::named(f::TOUCHES);
 }
 
 /// One of the 8 ways a template is placed: quarter turns clockwise seen from above, after a
@@ -251,6 +256,28 @@ impl FeatureBuilder<'_> {
         self.thin(mask, keep)
             .set_text(&ours::THIN_BIOMES, component.name())
     }
+    /// chiacraft (terrain-wins): starts on the grid thinned by their height as well: the share
+    /// taken away is `mask` (0 to 1; the standard fields, position and noise, as `thin`'s) plus
+    /// `per_block` times the ground's height above `from`, each start's random bits deciding. A
+    /// forest thins up toward its treeline; distant terrain thins its far trees alike. In every
+    /// biome, beside `thin`.
+    pub fn thin_by_height(self, mask: crate::terrain::Expr, per_block: f32, from: i32) -> Self {
+        self.set(&ours::THIN_GRADE, mask.into_steps())
+            .set(&ours::THIN_GRADE_PER_BLOCK, per_block)
+            .set(&ours::THIN_GRADE_FROM, from)
+    }
+    /// chiacraft (terrain-wins): beside `thin_by_height`, a share of starts taken away (or, below
+    /// 0, kept) that the mod works out: `share(fields, x, z, ground)` (blocks; Q12), added to the
+    /// height thinning's before its draw. For what a mask can't say, such as nearness to the mod's
+    /// own rivers. Asked once per start, near and far; it must give the same for the same place.
+    pub fn thin_share(self, share: impl Fn(&crate::noise::fixed::Fields, i32, i32, i32) -> i32 + Send + Sync + 'static) -> Self {
+        self.set(
+            &ours::THIN_SHARE,
+            crate::callback(move |a: &mut abi::ThinShareArgs| {
+                a.share = share(&crate::noise::fixed::Fields::with_continent_scale(a.seed, a.continent_scale), a.x, a.z, a.ground)
+            }),
+        )
+    }
     /// Show the shape of this grid feature as an impostor in distant terrain.
     pub fn impostor(self) -> Self {
         self.tag(abi::comp::feature::IMPOSTOR)
@@ -312,6 +339,30 @@ impl FeatureBuilder<'_> {
                 }
             }),
         )
+    }
+
+    /// chiacraft (finish pool S5b): for a feature after the trees (a decoration): whether it may
+    /// write into the cube at `origin` (its lowest corner) of dimension `dim`, given the cube
+    /// column's terrain columns (`Gen::columns`; none in a dimension without). Answer `true` when
+    /// unsure: where every such feature answers `false`, distant terrain reads a tree's blocks
+    /// one by one instead of generating the whole cube, so a `false` where it writes draws a tree
+    /// block that isn't there. Cheap: it runs once a cube, before any of it is made. A feature
+    /// that says neither this nor `spares_trees` counts as touching every cube.
+    pub fn touches(self, f: impl Fn(u64, u32, [i32; 3], Option<&[Column; 256]>) -> bool + Send + Sync + 'static) -> Self {
+        self.set(
+            &ours::TOUCHES,
+            callback(move |a: &mut abi::TouchesArgs| {
+                let columns = (!a.columns.is_null()).then(|| unsafe { &*a.columns.cast::<[Column; 256]>() });
+                a.touches = f(a.seed, a.dim, [a.origin.x, a.origin.y, a.origin.z], columns) as u32;
+            }),
+        )
+    }
+    /// chiacraft (finish pool S5b): for a feature after the trees: over its column's ground
+    /// (`Column::height`) it writes only into air or a liquid (plants on the ground, moss beside a
+    /// trunk), so never into a tree standing there; at or under the ground it may write anything.
+    /// Check what you write over the ground is air before writing it.
+    pub fn spares_trees(self) -> Self {
+        self.tag(abi::comp::feature::SPARES_TREES)
     }
 
     // Shape.

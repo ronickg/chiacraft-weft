@@ -66,7 +66,7 @@ pub fn register(r: &mut Registry) {
             c.client().menu_open(&SCREEN);
         });
     });
-    r.menu(&SCREEN).screen(screen);
+    r.menu(&SCREEN).game_window().screen(screen);
 }
 
 fn screen(ui: &mut Ui) {

@@ -1,0 +1,94 @@
+# A player's report (12-02, RTX 3070): in a cave a sparkle of bright dots at the screen's edges,
+# more walking backwards, and a spider and a skeleton drawn pure black among lit walls.
+# A stone cave built in the air (so nothing else is near): 17 x 10 x 40 inside, its +z end open,
+# so the sky light falls from 15 at the mouth to 0 past about 15 blocks in, where only light bounced
+# in from the mouth reaches (path traced). Mobs deep inside, the world frozen. Then a walk backwards
+# for the dots. Creative, absolute /tp, mobs off. Yaw 0 faces -z (into the cave). Waits for the
+# shaders (the path tracer compiles for about a minute cold) before any shot.
+loaded
+idle
+chat /rule core:mob_spawning 0
+chat /tk mode creative
+chat /weather clear 99999
+chat /time set 6500
+chat /tp 100 160 120
+loaded
+idle
+wait 5
+chat /tk fill 90 145 70 110 158 112 stone
+chat /tk fill 92 147 72 108 156 112 air
+wait 3
+chat /tp 100 147 98
+loaded
+wait 3
+chat /summon base:spider 99 147 84
+chat /summon base:skeleton 102 147 83
+chat /summon base:spider 96 147 78
+chat /summon base:skeleton 104 147 76
+chat /summon base:zombie 100 147 74
+wait 2
+chat /tick freeze
+look 0 -8
+until warmed within 400
+wait 15
+shot cave_1_in.png
+look 0 -30
+wait 3
+shot cave_2_floor.png
+look 30 -15
+wait 3
+shot cave_3_side.png
+# The light where the mobs stand (sky, block), into the log.
+chat /tk light 99 147 84
+chat /tk light 102 147 83
+chat /tk light 100 147 74
+where
+# Without the screen-space shade (`base:look_ssao`), the same views.
+set_config base:look_ssao 0
+look 0 -8
+wait 3
+shot cave_4_in_nossao.png
+set_config base:look_ssao 1
+wait 2
+# From deep inside, looking toward the back, then walking backwards toward the mouth (the dots "come in").
+chat /tp 100 147 90
+wait 3
+look 0 -10
+wait 6
+shot cave_7_still.png
+hold core:back 2.0 nowait
+wait 0.6
+shot cave_8_walkback_a.png
+wait 0.5
+shot cave_9_walkback_b.png
+wait 1.2
+shot cave_10_after_walk.png
+# Looking out at the mouth from the back.
+chat /tp 100 147 76
+wait 3
+look 180 -5
+wait 6
+shot cave_11_outward.png
+# Brightness at its maximum (`core:brightness` 1; 0.5 the default): Bliss's minimum light rises
+# tenfold, the whole cave lit evenly (the player's shot may have had it). The same views again.
+set_config core:brightness 1
+chat /tp 100 147 98
+wait 3
+look 0 -8
+wait 6
+shot cave_12_bright_in.png
+look 30 -15
+wait 3
+shot cave_13_bright_side.png
+chat /tp 100 147 90
+wait 3
+look 0 -10
+wait 6
+shot cave_14_bright_still.png
+hold core:back 2.0 nowait
+wait 0.6
+shot cave_15_bright_walkback_a.png
+wait 0.5
+shot cave_16_bright_walkback_b.png
+wait 1.2
+quit

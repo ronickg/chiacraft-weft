@@ -560,6 +560,11 @@ pub fn run_android(app: winit::platform::android::activity::AndroidApp, renderer
     )
 }
 
+/// chiacraft: Android destroyed the activity (seen in winit's log, `log.rs`): the game saves and
+/// ends, which Android's main thread waits for.
+#[cfg(target_os = "android")]
+pub(crate) static ANDROID_DESTROYED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 fn run_on(event_loop: EventLoop<()>, renderers: Renderers, opts: Options) -> Result<(), String> {
     event_loop.set_control_flow(ControlFlow::Poll);
     let mut app = App { renderers, opts, run: None, error: None };
@@ -1091,6 +1096,17 @@ impl Running {
     fn open(&mut self, mut s: Box<dyn Screen>) {
         if s.needs_languages() && self.languages.is_empty() {
             self.languages = Lang::available(&self.assets);
+        }
+        // chiacraft: a game window replaces the one already up and what stands on it (switching
+        // inventory and skill tree ten times took ten Escapes); a menu it drops closes too.
+        if s.game_window()
+            && let Some(at) = self.screens.iter().position(|(o, _)| o.game_window())
+        {
+            let menu = self.screens[at..].iter().any(|(o, _)| o.shows_menu());
+            self.screens.truncate(at);
+            if menu && let Some(g) = &mut self.game {
+                g.client.close_menu();
+            }
         }
         let mut ui = Ui::new();
         let depth = self.screens.len() + 1;
@@ -3722,6 +3738,16 @@ impl ApplicationHandler for App {
     }
 
     fn about_to_wait(&mut self, el: &ActiveEventLoop) {
+        #[cfg(target_os = "android")]
+        if ANDROID_DESTROYED.load(std::sync::atomic::Ordering::Relaxed) {
+            log::info!("android: the activity was destroyed, saving and ending");
+            if let Some(r) = &mut self.run {
+                r.leave_world_silent();
+                r.close_home();
+            }
+            el.exit();
+            return;
+        }
         if let Some(r) = &self.run {
             if let Some(interval) = r.applied.frame_interval {
                 let next = r.last + interval;
@@ -3737,6 +3763,8 @@ impl ApplicationHandler for App {
 
     fn exiting(&mut self, _el: &ActiveEventLoop) {
         finish_screenshots();
+        // chiacraft (terrain-check-ci): the distant trees' differences, counted for mods' authors.
+        crate::generation::tree_points_exit_report();
         if let Some(mut r) = self.run.take() {
             // A clean quit is no crash (`rt_marker`, `pack_marker`), unless a pack was left out
             // for one: its marker stays for the next start.

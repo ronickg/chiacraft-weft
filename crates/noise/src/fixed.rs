@@ -68,10 +68,18 @@ fn lattice(p: i32, scale: i32) -> (i32, i32) {
     (cell, ((r as u32 * 4096) / s as u32) as i32)
 }
 
+/// Perlin's 6t^5 - 15t^4 + 10t^3 (Q12) in Horner's form, the bracket kept in Q16 and the partial
+/// products with 5 and 6 more bits, so no step drops the small t's bits: t^3 first, truncated to
+/// Q12, was 0 for every t under 256 and then jumped (the old fade's error up to 10 of 4096 and its
+/// steps up to 9, which a mountain range's narrow ramp made a straight 2-3 block cliff along every
+/// lattice's 1/16 line, terrain-wins 12-02). Now within 1.1 of the curve, never falling, steps of 2
+/// at most; the largest product is 2^30, so `terrain.wgsl` repeats it in 32 bits.
 #[inline]
 fn fade(t: i32) -> i32 {
-    let t3 = (((t * t) >> 12) * t) >> 12;
-    (t3 * (((t * (t * 6 - 15 * ONE)) >> 12) + 10 * ONE)) >> 12
+    let b = ((t * (t * 6 - 15 * ONE)) >> 8) + ((10 * ONE) << 4);
+    let c = (t * b) >> 11;
+    let d = (t * c) >> 11;
+    (t * d) >> 18
 }
 
 #[inline]
@@ -312,4 +320,26 @@ pub fn site(seed: u32, x: i32, z: i32, spacing: i32, chance: i32, radius: i32) -
         }
     }
     nearest
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The fade runs 0 to 1, never falls back, keeps within 1.5 of Perlin's curve and steps by 2 at
+    /// most (the old t^3-first form was 0 under 256, then jumped 9).
+    #[test]
+    fn fade_is_smooth() {
+        assert_eq!(fade(0), 0);
+        assert_eq!(fade(ONE), ONE);
+        let curve = |t: i32| {
+            let u = t as f64 / ONE as f64;
+            (6.0 * u.powi(5) - 15.0 * u.powi(4) + 10.0 * u.powi(3)) * ONE as f64
+        };
+        for t in 0..ONE {
+            let step = fade(t + 1) - fade(t);
+            assert!((0..=2).contains(&step), "fade steps {step} at {t}");
+            assert!((fade(t) as f64 - curve(t)).abs() < 1.5, "fade({t}) = {}", fade(t));
+        }
+    }
 }

@@ -2402,6 +2402,76 @@ fn screen_shade_at(rel: vec3<f32>, filtered: bool) -> f32 {
     return clamp(sum / weight, 0.0, 1.0);
 }
 
+// The light the path tracer found round a model standing at `rel` (camera relative), for the
+// models it does not trace (`core:path_traced` lights terrain alone; a model keeps the lightmap's,
+// and in a cave lit only by the light bounced in from its mouth, sky and block light 0, mobs stood
+// pure black among the lit walls: a player's 3070, cave_green_dots_black_mobs, 12-02). Last frame's
+// traced diffuse light (`scene.dlss.y`: each traced pixel's light / albedo) on the ground and walls
+// within 2.5 blocks of it, found through last frame's solid world (`scene.behind`) and camera
+// (`taa_prev`): 24 taps on a fixed spiral over a disc of 2 blocks about it on the screen, the
+// traced ones within reach averaged, then those over twice that mean left out (a sunlit patch
+// beside a shaded mob). rgb the light, a how many taps counted (0: none, keep the lightmap's).
+fn traced_round(rel: vec3<f32>) -> vec4<f32> {
+    if scene.dlss.y < 0.5 || scene.behind.z < 0.5 || scene.taa.z < 0.5 {
+        return vec4(0.0);
+    }
+    let a = scene.taa_prev * vec4(rel, 1.0);
+    if a.w <= 0.06 {
+        return vec4(0.0);
+    }
+    let light_tex = textures[u32(scene.dlss.y) - 1u];
+    let depth_tex = textures[u32(scene.behind.y)];
+    let dims = vec2<f32>(textureDimensions(light_tex));
+    let ddims = vec2<f32>(textureDimensions(depth_tex));
+    let uv = vec2(a.x / a.w * 0.5 + 0.5, 0.5 - a.y / a.w * 0.5);
+    // Two blocks at its distance, in the screen's heights (the projection's vertical scale).
+    let p11 = length(vec3(scene.taa_prev[0][1], scene.taa_prev[1][1], scene.taa_prev[2][1]));
+    let reach = 2.0 * p11 * 0.5 / a.w;
+    var taps: array<vec3<f32>, 24>;
+    var sum = vec3(0.0);
+    var count = 0.0;
+    for (var k = 0; k < rolled(24); k++) {
+        let r = sqrt((f32(k) + 0.5) / 24.0) * reach;
+        let t = f32(k) * 2.3999632;
+        let q = uv + vec2(cos(t) * ddims.y / ddims.x, sin(t)) * r;
+        taps[k] = vec3(-1.0);
+        if any(q <= vec2(0.0)) || any(q >= vec2(1.0)) {
+            continue;
+        }
+        let stored = textureLoad(depth_tex, vec2<i32>(q * ddims), 0).r;
+        if stored <= 0.0 {
+            continue;
+        }
+        let h = scene.taa_prev_inv * vec4(q.x * 2.0 - 1.0, 1.0 - q.y * 2.0, stored, 1.0);
+        let p = h.xyz / h.w - rel;
+        if dot(p, p) > 2.5 * 2.5 {
+            continue;
+        }
+        let c = textureLoad(light_tex, vec2<i32>(q * dims), 0).rgb;
+        // Untraced pixels (models, water, glass) hold 0.
+        if !all(c == c) || max(c.r, max(c.g, c.b)) <= 0.0 {
+            continue;
+        }
+        taps[k] = c;
+        sum += c;
+        count += 1.0;
+    }
+    if count < 0.5 {
+        return vec4(0.0);
+    }
+    let cap = 2.0 * luma(sum / count);
+    var kept = vec3(0.0);
+    var n = 0.0;
+    for (var k = 0; k < rolled(24); k++) {
+        let c = taps[k];
+        if c.x >= 0.0 && luma(c) <= cap {
+            kept += c;
+            n += 1.0;
+        }
+    }
+    return vec4(kept / max(n, 1.0), n);
+}
+
 // The colour the sun takes on its way to `rel` (camera relative) facing `n` through the nearest
 // see-through block (the engine's tint maps, `scene.shadow_tint`; Bliss's coloured translucent
 // shadows, gap table #20, 11-26): that block's light let through where it stands nearer the sun
@@ -4594,10 +4664,10 @@ fn mist_bounce(d: f32, lit: f32, sun: vec3<f32>) -> vec3<f32> {
     return sun * tint * light_strength() * mix(lit, 1.0, 0.45) * thick * 0.16 * look_opt(OPT_FOG, 1.0);
 }
 
-// How much snow lies on a surface with normal `n` at `pos` (world) with `sky` light: on what
-// faces up under the open sky, in patches that join up as it deepens.
-fn snow_on(n: vec3<f32>, pos: vec3<f32>, sky: f32) -> f32 {
-    let deep = scene.ground.x;
+// How much snow lies on a surface with normal `n` at `pos` (world) with `sky` light, where the
+// cover is `deep` (0..1, its biome's at its height: `snow_cover` in `world.wgsl`): on what faces up
+// under the open sky, in patches that join up as it deepens.
+fn snow_on(n: vec3<f32>, pos: vec3<f32>, sky: f32, deep: f32) -> f32 {
     if DRY || deep <= 0.0 {
         return 0.0;
     }
@@ -4697,7 +4767,12 @@ fn under_water_bliss(c: vec3<f32>, rel: vec3<f32>) -> vec3<f32> {
     let ambient = p.ambient * pow(dir.y * 0.3 + 0.7, 1.5) * low;
     let sun = p.sun * light_strength() * phase * low * abs(l.y);
     let surface = water_surface();
-    let dither = fract(52.9829189 * fract(dot(rel.xz * 3.1 + rel.y, vec2(0.06711056, 0.00583715))));
+    // The steps' offset by the pixel and the frame (as the air's march, `one_fog`), which TAA averages.
+    // It was the noise's formula on the seen point's own place (rel.xz x 3.1 + rel.y): a linear
+    // function of the place, so its fract laid straight stripes about 11 a block across every floor
+    // and the surface overhead, and the eight steps' light followed them: fans of streaks
+    // converging on their vanishing point (a player's 3070, underwater_streaks, 12-02).
+    let dither = fract(52.9829189 * fract(dot(jitter_px(scene.view_proj * vec4(rel, 1.0)), vec2(0.06711056, 0.00583715))));
     var vl = vec3(0.0);
     var through = vec3(1.0);
     for (var i = 0; i < rolled(8); i++) {
