@@ -31,7 +31,8 @@ impl Entry {
         let address = hash.finish();
         let slot = address % SLOTS;
         let other = (slot + ((address >> 32) | 1)) % SLOTS;
-        (VERSION, MESHER, terrain, columns).hash(&mut hash);
+        // chiacraft (lod-ab fb1): an imported world's tiles have no far forest of ours (`imported`).
+        (VERSION, MESHER, terrain, columns, super::imported(dim)).hash(&mut hash);
         Self { path: dir.join(format!("{slot:03x}")), alternate: dir.join(format!("{other:03x}")), signature: hash.finish() }
     }
 
