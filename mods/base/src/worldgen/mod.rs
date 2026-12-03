@@ -119,7 +119,9 @@ pub fn register(r: &mut Registry) {
         .set(&RIVERSIDE_TREES, 0.2)
         .set(&GRASS_COVER, vitals::forage::grass_cover("base:taiga").unwrap_or(vitals::forage::GRASS_COVER_ELSE))
         .set(&STAND_TREES, 0.12)
-        .set_text(&TREE_KINDS, "base:spruce_log");
+        // Spruce with larch among it (variety C4): the boreal forest's tamarack, and the slopes of a
+        // range under its treeline (taiga cooled by the height) gold in autumn as the Engadin's.
+        .set_text(&TREE_KINDS, "base:spruce_log:4 base:larch_log:1");
     r.biome(&SNOWY)
         .set(&CLIMATE, base_api::climate("base:snowy_plains"))
         .set(&BOULDERS, 0.2)
