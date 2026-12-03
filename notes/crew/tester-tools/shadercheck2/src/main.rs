@@ -154,5 +154,9 @@ fn main() {
     // `packs::engine_shader` composes it: its prelude, then the file (lod-ab 11-29).
     let occlusion = format!("{}{}", g::occlusion_prelude(), rd("crates/engine/assets/shaders/occlusion.wgsl"));
     check("engine occlusion.wgsl", occlusion, &[]);
+    // The path tracer's denoiser (`denoise::Denoiser`), as `packs::shader` composes it: its prelude,
+    // then the file (look-bugs 12-02).
+    let denoise = format!("{}{}", g::prelude("denoise.wgsl", &common), rd("crates/engine/assets/shaders/denoise.wgsl"));
+    check("engine denoise.wgsl", denoise, &[]);
     std::process::exit(if bad > 0 { 1 } else { 0 });
 }
