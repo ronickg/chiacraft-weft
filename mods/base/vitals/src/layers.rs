@@ -125,12 +125,13 @@ pub const LAYERS: [Layers; 16] = [
         ..l("base:forest", "base:leaf_litter:3 base:moss_block:1", 0.25, 0.05, 0.2, "base:hazel_leaves:2 base:hornbeam_leaves:1 base:oak_leaves:1", 0.15)
     },
     // The North York Moors (variety C5): heather in great patches with bilberry and moor grass
-    // between, bare peat and stony ground, bracken on the slopes, gorse thickets, a few birch and
+    // between, bare peat (podzol, a third of the floor: at 0.15 the moor read as pale grass) and
+    // stony ground, bracken on the slopes, gorse thickets, a few birch and
     // pine seedlings.
     Layers {
         grasses: "base:heather:5 base:short_grass:2 base:tall_grass:1",
         young_kinds: "base:birch_log:2 base:spruce_log:1",
-        ..l("base:yorkshire_moor", "base:podzol:2 base:coarse_dirt:1", 0.15, 0.12, 0.08, "base:gorse_leaves", 0.03)
+        ..l("base:yorkshire_moor", "base:podzol:2 base:coarse_dirt:1", 0.3, 0.12, 0.08, "base:gorse_leaves", 0.03)
     },
     // Hubbard Brook's northern hardwoods (variety C2): a deep leaf litter, hobblebush and striped
     // maple under the canopy (dogwood and the maple's own young stand in), ferns and fungi, young
