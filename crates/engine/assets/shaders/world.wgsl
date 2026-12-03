@@ -873,7 +873,8 @@ fn vs_forest(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -
     out.rel = rel + offset;
     out.clip = scene.view_proj * vec4(out.rel, 1.0);
     out.uv = corner * vec2(0.5, -0.5) + 0.5;
-    out.layer = records[f + 3u];
+    // chiacraft (terrain-wins): the high 16 bits are the tree's biome + 1 (`instance_atlas`).
+    out.layer = records[f + 3u] & 0xffffu;
     out.pos = vec3<f32>((origins[ii].xyz + g.cam_cube.xyz) * 16) + center + offset;
     out.dist = length(out.rel);
     out.backed = bitcast<u32>(f32(data & LOD_DRAW_FADE_MASK) / f32(LOD_DRAW_FADE_MASK) * 3.0 - 1.0);
