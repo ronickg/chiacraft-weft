@@ -401,6 +401,28 @@ pub fn register(r: &mut Registry) {
         .set(&GRASS_COVER, vitals::forage::grass_cover("base:woodland_hardwoods").unwrap_or(vitals::forage::GRASS_COVER_ELSE))
         .set_text(&TREE_KINDS, "base:maple_log:4 base:birch_log:2 base:oak_log:1 base:spruce_log:1")
         .set_text(&RIVERSIDE_KINDS, "base:alder_log:1 base:maple_log:1");
+    // Heather moor (variety C5): the North York Moors' uplands, heather to the horizon (purple in
+    // late summer), gorse thickets, bracken on the slopes, peat and bare stony ground, a few lone
+    // Scots pines (spruce stands in) and birches. Dark olive-brown moor grass, the wind's open
+    // country: a tawny 0x8c9a58 read as a pale dry steppe in the summer sun (mo1, 12-03).
+    r.biome(&YORKSHIRE_MOOR)
+        .tint(water, WATER_TINT)
+        .set(&CLIMATE, base_api::climate("base:yorkshire_moor"))
+        .set(&BOULDERS, 0.4)
+        .surface("grass", "dirt", 2)
+        .tint(grass, muted(0x707a44))
+        .tint(foliage, muted(0x6a8a40))
+        .tint(&base_api::trees::EVERGREEN, muted(evergreen_of(0x6a8a40)))
+        .tint(&base_api::trees::YELLOW_LEAVES, muted(yellow_of(0x6a8a40)))
+        .tint(&base_api::trees::RED_LEAVES, muted(0x6a8a40))
+        .tag("animals")
+        .set(&TREES, 0.015)
+        .set(&STAND_TREES, 0.1)
+        .set(&RIVERSIDE_TREES, 0.15)
+        .set(&GRASS_COVER, vitals::forage::grass_cover("base:yorkshire_moor").unwrap_or(vitals::forage::GRASS_COVER_ELSE))
+        .set_text(&TREE_KINDS, "base:spruce_log:2 base:birch_log:1")
+        .set_text(&RIVERSIDE_KINDS, "base:alder_log:2 base:birch_log:1")
+        .set_text(&FLOWERS, "base:heather");
     r.biome(&OCEAN)
         .tint(grass, muted(ENGINE_GRASS))
         .tint(foliage, muted(ENGINE_FOLIAGE))
