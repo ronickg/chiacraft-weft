@@ -166,7 +166,9 @@ pub fn register(r: &mut Registry) {
         // Mesquite along the washes.
         .set(&TREES, 0.008)
         .set(&RIVERSIDE_TREES, 0.25)
-        .set_text(&TREE_KINDS, "base:mesquite_log");
+        .set_text(&TREE_KINDS, "base:mesquite_log")
+        // Palo verdes along the washes (variety B9), mesquite between.
+        .set_text(&RIVERSIDE_KINDS, "base:palo_verde_log:2 base:mesquite_log:1");
     // Hot grassland with few trees, between the desert and the forests (wet and dry seasons).
     r.biome(&SAVANNA)
         .tint(water, WATER_TINT)

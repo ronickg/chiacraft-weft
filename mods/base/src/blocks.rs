@@ -192,9 +192,12 @@ pub(crate) fn log(r: &mut Registry, handle: &'static Block, wood: &str, leaves: 
 /// own comes). The golden larch of the mountains (variety C4) and the quaking aspen of the parkland
 /// (C3), both gold in autumn; the aspen drops no fruit (""). The red maple of the autumn hardwoods
 /// (C2), scarlet in autumn, its winged seeds planting it. The black alder by the water (B6), no
-/// fruit of ours. The spruce's, the birch's and the oak's art stand in until their own comes.
-const WOODS: [(&str, Option<&str>, &str); 15] = [
+/// fruit of ours. The palo verde of the desert washes (B9), green-barked, yellow in spring, its
+/// pods left to come. The spruce's, the birch's, the oak's and the mesquite's art stand in until
+/// their own comes.
+const WOODS: [(&str, Option<&str>, &str); 16] = [
     ("mesquite", Some("flat_tree"), "mesquite_pod"),
+    ("palo_verde", Some("flat_tree"), ""),
     ("acuri_palm", Some("palm_tree"), "acuri_nut"),
     ("moriche_palm", Some("palm_tree"), "moriche_fruit"),
     ("sequoia", Some("cone_tree"), "sequoia_cone"),

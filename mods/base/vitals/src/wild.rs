@@ -204,12 +204,14 @@ impl Turn {
 /// Every tree's leaves and how they turn: the conifers, palms and the tree fern stay green;
 /// birches and ginkgos go gold; oaks, acacias, mesquite and the swamp cypress (a deciduous conifer)
 /// go russet.
-pub const LEAVES: [(&str, Turn); 40] = [
+pub const LEAVES: [(&str, Turn); 41] = [
     ("base:oak_leaves", Turn::Orange),
     ("base:birch_leaves", Turn::Yellow),
     ("base:spruce_leaves", Turn::Evergreen),
     ("base:acacia_leaves", Turn::Orange),
     ("base:mesquite_leaves", Turn::Orange),
+    // The palo verde drops its tiny leaves in drought, not in autumn; its green bark stays.
+    ("base:palo_verde_leaves", Turn::Evergreen),
     ("base:acuri_palm_leaves", Turn::Evergreen),
     ("base:moriche_palm_leaves", Turn::Evergreen),
     ("base:sequoia_leaves", Turn::Evergreen),
@@ -268,10 +270,12 @@ pub const LEAVES: [(&str, Turn); 40] = [
 /// white bracts (April-May); the umbrella thorn's cream puffballs, as its rains begin; honey
 /// mesquite's yellow catkins (April-June); the creosote bush's small yellow flowers (February-April);
 /// the willow's catkins (March-April, with the first leaves).
-pub const BLOOMS: [(&str, u8); 8] = [
+pub const BLOOMS: [(&str, u8); 9] = [
     ("base:dogwood_leaves", SP),
     ("base:acacia_leaves", SP),
     ("base:mesquite_leaves", SP),
+    // The palo verde all yellow in March-April (variety B9).
+    ("base:palo_verde_leaves", SP),
     ("base:creosote_leaves", SP),
     ("base:willow_leaves", SP),
     // The golden ipê (Handroanthus serratifolius) flowers leafless at the dry season's end
