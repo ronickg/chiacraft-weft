@@ -2330,6 +2330,14 @@ pub struct Lod {
     /// What the server said of columns of `columns_dim`.
     columns: Arc<SavedColumns>,
     columns_dim: u32,
+    /// chiacraft (import-wait, 12-03): `columns_dim` has any saved columns yet.
+    columns_seen: bool,
+    /// chiacraft (import-wait, 12-03): an imported dimension whose saved columns have not come yet
+    /// (its index being worked out again on the server, ~440 s for lod_hv7imp), and since when:
+    /// no far tile is wanted there till they come, nor is the far land settled. Before, its
+    /// land was drawn from the formula meanwhile, worldgen in place of the import (mc1202 hv21:
+    /// settled shots of generated land where the castle stands).
+    import_wait: Option<(u32, Instant)>,
     /// chiacraft: `columns` merged per level (`merge`, `core:lod_merge`), and how many times
     /// they changed, so a tile made from older ones keeps nothing stale.
     merged: Arc<merge::Merged>,
@@ -2422,6 +2430,8 @@ impl Lod {
             asked: FxHashSet::default(),
             columns: Arc::default(),
             columns_dim: u32::MAX,
+            columns_seen: false,
+            import_wait: None,
             merged: Arc::default(),
             mesh_form: None,
             near: (IVec2::ZERO, 0),
@@ -2453,6 +2463,10 @@ impl Lod {
             return;
         }
         IMPORTED_DIMS.store(new, std::sync::atomic::Ordering::Relaxed);
+        self.import_wait = (on && !(self.columns_dim == dim && self.columns_seen)).then(|| (dim, Instant::now()));
+        if self.import_wait.is_some() {
+            log::info!("lod: dimension {dim} is imported and its saved columns have not come: far land held till they do");
+        }
         log::info!(
             "lod: dimension {dim} {} an imported world: far forests {}",
             if on { "is" } else { "is not" },
@@ -2470,6 +2484,7 @@ impl Lod {
             // chiacraft (lod-ab, step 2): paged to a swap file past `core:lod_memory` MB.
             self.columns = Arc::new(saved_memory().map_or_else(SavedColumns::default, SavedColumns::paged));
             self.columns_dim = dim;
+            self.columns_seen = false;
             self.merged.clear();
             self.columns_version += 1;
             // One still being made has the columns from before this, so it is made again too.
@@ -2477,6 +2492,13 @@ impl Lod {
             self.stale.extend(self.pending.iter().copied());
         }
         let all = all || part && dim == self.columns_dim;
+        if !cols.is_empty() {
+            self.columns_seen = true;
+            if let Some((_, since)) = self.import_wait.take_if(|(d, _)| *d == dim) {
+                log::info!("lod: dimension {dim}'s saved columns came after {:.1} s: far land shown", since.elapsed().as_secs_f64());
+                self.dirty = true;
+            }
+        }
         let changed = Arc::make_mut(&mut self.columns).set(
             cols.iter()
                 .map(|col| (IVec2::new(col.x, col.z), (col.top != u32::MAX).then_some(col))),
@@ -3101,6 +3123,8 @@ impl Lod {
                 // its tiles are coarser than the view wants (fc3c's first C1 shot, 64-block slabs
                 // under floor 6, counted settled).
                 && self.memory_min_level == 0
+                // chiacraft (import-wait): nor while an imported dimension's saved columns are awaited.
+                && self.import_wait.is_none_or(|(d, _)| d != self.dim)
                 && self.pending.is_empty()
                 // Stale tiles the view no longer wants wait for the trim, never for a remake.
                 && !self.wanted.iter().any(|k| self.stale.contains(k))
@@ -3967,6 +3991,10 @@ impl Lod {
             .ilog2()
             .saturating_sub(CELLS.ilog2())
             .clamp(1, MAX_LEVEL);
+        if self.import_wait.is_some_and(|(d, _)| d == self.dim) {
+            self.wanted.clear();
+            return FxHashSet::default();
+        }
         let (mut needed, wide) = match normal {
             Some(wide) if !view.similar(wide) => (self.select(view, heights), Some(self.select(wide, heights))),
             _ => (self.select(normal.unwrap_or(view), heights), None),
