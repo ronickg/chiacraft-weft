@@ -306,7 +306,7 @@ fn client(r: &mut Registry) {
 
     // Every group a chain of tiles, gold framed once made, with the details in their tooltips.
     // Built when the screen opens, from what the player has made by then.
-    r.menu(&SCREEN).screen(|ui| {
+    r.menu(&SCREEN).game_window().screen(|ui| {
         let done = ui.view().component(&ADVANCEMENTS).map_or(0, |a| a.done);
         let tabs: [crate::window::Tab; 1] = [("window.base.tab.stats", |c| {
             c.client().menu_open(&crate::levels::SCREEN);

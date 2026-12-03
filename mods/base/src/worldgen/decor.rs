@@ -293,8 +293,10 @@ pub(super) fn decorate(g: &mut Gen) {
             if let Some(s) = pick.or_else(|| ground.and_then(|gr| wild_at(seed, wx, wz, b, gr))) {
                 g.set(x, y, z, s);
                 // A mound's crown on it, in one place in two (`wild::upper_of`).
+                // Into air only (`spares_trees`, finish pool S5b): a low crown or branch over it stays.
                 if let Some(u) = crate::wild::upper_of(s, unit(hash(seed ^ 0x7E3, wx as i64, 1, wz as i64)) as f32)
                     && y + 1 < 16
+                    && g.get(x, y + 1, z) == 0
                 {
                     g.set(x, y + 1, z, u);
                 }
@@ -361,8 +363,12 @@ pub(super) fn decorate(g: &mut Gen) {
                 // The desert's and the beach's flowers, on their sand.
                 g.set(x, y, z, flower);
             } else if CACTUS_SOIL.on_block(below) && DRY.on_biome(b) && roll < 0.006 && y + 2 < 16 {
+                // Up to what stands over it (`spares_trees`, finish pool S5b: never into a tree).
                 let n = 1 + (h >> 40) % 3;
                 for k in 0..n as usize {
+                    if k > 0 && g.get(x, y + k, z) != 0 {
+                        break;
+                    }
                     g.set(x, y + k, z, CACTUS.id());
                 }
             } else if CACTUS_SOIL.on_block(below) && DRY.on_biome(b) && roll < 0.02 {
@@ -378,6 +384,9 @@ pub(super) fn decorate(g: &mut Gen) {
             {
                 let n = 1 + (h >> 40) % 3;
                 for k in 0..n as usize {
+                    if k > 0 && g.get(x, y + k, z) != 0 {
+                        break;
+                    }
                     g.set(x, y + k, z, SUGAR_CANE.id());
                 }
             }
