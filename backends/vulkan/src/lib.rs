@@ -2603,7 +2603,13 @@ fn warm_batch(
                     // Behind, a pack's or a traced set's pipelines are logged as they start too.
                     let name = p.name();
                     // chiacraft: only as many at once as the memory holds (`compile_gate`).
-                    let Some(_ticket) = compile_gate::enter(p.guess, &name, stop) else { break };
+                    // The engine's own plain set is urgent: a world's opening waits on it, never on
+                    // a pack's or a traced set compiling behind.
+                    let urgent = p
+                        .tag
+                        .as_ref()
+                        .is_none_or(|t| t.set == weft_render::crumb::SET_PLAIN && t.shaders == "engine");
+                    let Some(_ticket) = compile_gate::enter(p.guess, &name, stop, urgent) else { break };
                     // Flushed: a driver that aborts (LLVM out of memory, a fail-fast no handler sees,
                     // 3060 Laptop 11-29) still leaves the line in logs/latest.log.
                     if stop.is_some()
@@ -3090,7 +3096,7 @@ impl Backend for VulkanBackend {
         // layout made alike finds again.
         self.compile_threads
             .push(std::thread::spawn(move || unsafe {
-                let _ticket = compile_gate::enter(guess, &label, None);
+                let _ticket = compile_gate::enter(guess, &label, None, true);
                 let started = std::time::Instant::now();
                 let stage = vk::PipelineShaderStageCreateInfo::default()
                     .stage(vk::ShaderStageFlags::COMPUTE)

@@ -13,11 +13,12 @@
 //!
 //! A compile is also let through while all those in flight, at their whole guesses, and its own
 //! fit in half of the memory free now (the ceiling does not follow the process's other growth).
-//! A small compile is let through beside the big ones while the small ones in flight with it fit
-//! in a quarter of the memory free now (`SMALL_SHARE`): the ceiling is set when a busy spell
-//! starts, so on a Pixel 10 (12-03) the world opening grew the process past it while the pack's
-//! one 10-minute compile ran, and the engine's own world set (found in the pipeline cache, ms
-//! each) waited 412 s behind it with the join.
+//! An urgent compile (the engine's own shaders, which a world's opening waits for) is let through
+//! beside the others while the urgent ones in flight with it fit in a quarter of the memory free
+//! now (`URGENT_SHARE`): on a Pixel 10 (12-03) the engine's world set, found in the pipeline cache
+//! (ms each), waited 412 s with the join behind the shader pack's one 10-minute compile. A pack's
+//! compiles behind are never urgent: by size alone, four of them went in first and held the
+//! join again.
 
 use std::sync::{Condvar, Mutex};
 use std::time::Duration;
@@ -30,7 +31,7 @@ pub(crate) const BYTES_PER_EXPRESSION: u64 = 4 * 1024;
 const BASE_BYTES: u64 = 32 << 20;
 
 struct State {
-    /// The guesses of the compiles in flight, and whether each went in as a small one.
+    /// The guesses of the compiles in flight, and whether each went in as an urgent one.
     running: Vec<(u64, bool)>,
     /// Set when the first compile of a busy spell starts: the commit then (nothing compiling)
     /// and the ceiling from it.
@@ -41,9 +42,9 @@ struct State {
     peak: u64,
 }
 
-/// A compile whose guess fits in this share of the memory free now, with the small ones in flight,
-/// goes in at once (see the module).
-const SMALL_SHARE: u64 = 4;
+/// An urgent compile whose guess fits in this share of the memory free now, with the urgent ones
+/// in flight, goes in at once (see the module).
+const URGENT_SHARE: u64 = 4;
 
 static STATE: Mutex<State> = Mutex::new(State { running: Vec::new(), idle_commit: 0, ceiling: 0, held: 0, peak: 0 });
 static DONE: Condvar = Condvar::new();
@@ -62,8 +63,9 @@ impl Drop for Ticket {
 }
 
 /// Waits until a compile guessed to take `guess` bytes fits (see the module), then lets it
-/// through. None if `stop` was set while it waited (a cancelled warm).
-pub(crate) fn enter(guess: u64, label: &str, stop: Option<&std::sync::atomic::AtomicBool>) -> Option<Ticket> {
+/// through. None if `stop` was set while it waited (a cancelled warm). `urgent`: something waits
+/// on it (see the module).
+pub(crate) fn enter(guess: u64, label: &str, stop: Option<&std::sync::atomic::AtomicBool>, urgent: bool) -> Option<Ticket> {
     let guess = guess + BASE_BYTES;
     let mut s = STATE.lock().unwrap();
     let mut said = false;
@@ -88,10 +90,10 @@ pub(crate) fn enter(guess: u64, label: &str, stop: Option<&std::sync::atomic::At
         if expected + guess <= s.ceiling {
             break;
         }
-        // Small: with the small ones in flight, within a share of what is free now.
-        let small_running: u64 = s.running.iter().filter(|r| r.1).map(|r| r.0).sum();
-        let share = budget().map_or(free, |b| b.min(free)) / SMALL_SHARE;
-        if small_running + guess <= share {
+        // Urgent: with the urgent ones in flight, within a share of what is free now.
+        let urgent_running: u64 = s.running.iter().filter(|r| r.1).map(|r| r.0).sum();
+        let share = budget().map_or(free, |b| b.min(free)) / URGENT_SHARE;
+        if urgent && urgent_running + guess <= share {
             s.running.push((guess, true));
             return Some(Ticket(guess, true));
         }
