@@ -2461,7 +2461,10 @@ impl WorldRenderer {
             let records: Vec<_> = forest
                 .iter()
                 .map(|&[xz, y, radius, id]| {
-                    let tex = self.forest_textures.get((id & 0xffff) as usize).map_or(0, |t| t.1);
+                    let tex = self
+                        .forest_textures
+                        .get((id & 0xffff) as usize)
+                        .map_or(0, |t| t.1);
                     [xz, y, radius, tex & 0xffff | id & 0xffff_0000]
                 })
                 .collect();

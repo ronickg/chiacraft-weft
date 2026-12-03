@@ -168,6 +168,8 @@ static SHADOW_FAR_TREES: Config<bool> = Config::named("core:shadow_far_trees");
 static POST_LOW: Config<bool> = Config::named("core:post_low");
 /// Distant terrain's detail (`core:lod_detail`, Far view): 4 as made, 12 Distant Horizons' cells.
 static LOD_DETAIL: Config<i32> = Config::named("core:lod_detail");
+/// Blocks past the cubes where distant terrain stays at 1-block cells (`core:lod_block_ring`; 0 off).
+static LOD_BLOCK_RING: Config<i32> = Config::named("core:lod_block_ring");
 /// DLSS where the renderer has it (windows-dlss5's `dlss.rs`, its own tab): the modes it offers
 /// (bit 1 DLAA; 0 none, also before that branch is in), whether Ray Reconstruction runs, the mode
 /// (0 off, 1 DLAA), DLAA's model and Ray Reconstruction on.
@@ -671,13 +673,19 @@ const WORLD_LIFE: [&str; 5] = ["fireflies", "motes", "wind_life", "sky_events", 
 
 /// The fantasy master's cost cell: "Needs shaders" while chiacraft's pack is off.
 fn pack_note_cell(ui: &mut Ui, t: f32) {
-    ui.text_bind_styled(S::default().w(crate::settings_ui::cost_w(t)).scale(t).no_wrap(), |_, out| {
-        if crate::shaderpack::off() {
-            out.set("video.base.pack_off_short", &[]);
-        } else {
-            out.set("video.base.cost.none", &[]);
-        }
-    });
+    ui.text_bind_styled(
+        S::default()
+            .w(crate::settings_ui::cost_w(t))
+            .scale(t)
+            .no_wrap(),
+        |_, out| {
+            if crate::shaderpack::off() {
+                out.set("video.base.pack_off_short", &[]);
+            } else {
+                out.set("video.base.cost.none", &[]);
+            }
+        },
+    );
 }
 
 /// The line over a page's rows while chiacraft's pack is off (`key`: the Graphics page's says what
@@ -1023,7 +1031,13 @@ fn step_preset(dir: i32) {
 fn step_fantasy_master(dir: i32) {
     let last = FANTASY_NAMES.len() as i32 - 1;
     let f = FANTASY.get();
-    let next = if (0..=last).contains(&f) { (f + dir).clamp(0, last) } else if dir > 0 { 0 } else { last };
+    let next = if (0..=last).contains(&f) {
+        (f + dir).clamp(0, last)
+    } else if dir > 0 {
+        0
+    } else {
+        last
+    };
     apply_fantasy(next as usize);
 }
 
@@ -1243,6 +1257,15 @@ const PARTS: [Row; 41] = [
         shown: |v| word(["off", "plants", "all"][(v as usize).min(2)]),
     },
     Row { key: "far_detail", values: &[4.0, 8.0, 12.0], get: || LOD_DETAIL.get() as f64, set: |v| LOD_DETAIL.set(v as i32), shown: number },
+    // The ring past the cubes drawn at 1-block cells (lod-block-ring, 12-03): crowns just past the
+    // cubes as fine as the cubes', not 2-4-block boxes.
+    Row {
+        key: "far_block_ring",
+        values: &[0.0, 32.0, 64.0, 96.0],
+        get: || LOD_BLOCK_RING.get() as f64,
+        set: |v| LOD_BLOCK_RING.set(v as i32),
+        shown: |v| if v == 0.0 { word("off") } else { ("blocks".into(), v as i64) },
+    },
     Row {
         key: "shadow_far",
         values: &[0.0, 400.0, 1000.0, 2000.0, 2400.0],
@@ -1351,10 +1374,14 @@ pub(crate) fn traced_measurable(key: &str) -> Option<bool> {
     )
 }
 
-/// A part a step on, on the Developer screen: the quality becomes Custom.
+/// A part a step on, on the Developer screen: the quality becomes Custom. Not a traced part: no
+/// preset sets one (opt-in, `feature_parts`), so switching it on keeps the preset (Manager 12-03:
+/// Ultra then traced shadows on read Custom).
 fn step_part(i: usize, dir: i32) {
     step_row(&PARTS[i], dir);
-    QUALITY.set(4);
+    if !PARTS[i].key.starts_with("rt_") {
+        QUALITY.set(4);
+    }
 }
 
 /// The Developer screen (`developer.rs`): the parts' rows, then the look's tuning knobs.
@@ -1466,6 +1493,7 @@ pub(crate) fn measured_rows(tab: crate::video_costs::Tab) -> Vec<crate::video_co
                 ("mist_volume", 0.6),
                 ("shafts", 0.4),
                 ("far_ao", 0.4),
+                ("far_block_ring", 0.6),
                 ("bloom_levels", 0.4),
                 ("dof", 0.4),
                 ("effect_detail", 0.4),
@@ -1693,8 +1721,10 @@ pub fn register(r: &mut Registry) {
                     row_ui(ui, t, &ROWS, i, step);
                 }
                 // The distant terrain's detail: the engine's, so here with the pack on or off.
-                if let Some(i) = PARTS.iter().position(|r| r.key == "far_detail") {
-                    row_ui(ui, t, &PARTS, i, step_part);
+                for key in ["far_detail", "far_block_ring"] {
+                    if let Some(i) = PARTS.iter().position(|r| r.key == key) {
+                        row_ui(ui, t, &PARTS, i, step_part);
+                    }
                 }
                 // Ray tracing's own rows where the GPU traces rays (Planner from Ronald, 11-25: each
                 // with its row and cost): traced shadows, reflections, path-traced lighting.

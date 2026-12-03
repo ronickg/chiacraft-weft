@@ -18,7 +18,8 @@
 //! Where a river ends inland, in a pit nothing spills from, it fills a lake (`RIVER_SINK_FLOW`,
 //! `RIVER_SINK_RADIUS`), cut like the basins' lakes (`lake_cut`).
 
-use std::collections::HashMap;
+// FxHash: std's SipHash took some 11% of a column's customs in these maps (Near loading speed, 12-03).
+use rustc_hash::FxHashMap as HashMap;
 use std::sync::{Arc, LazyLock, Mutex, OnceLock};
 
 use weft_sdk::noise::fixed::{self, Fields, ONE, div_floor, q4, q12, ramp, shape};
@@ -324,23 +325,24 @@ impl Region {
     }
 }
 
-type Key = (u64, i32, i32);
+pub(super) type Key = (u64, i32, i32);
 /// Something being worked out or done: the first thread to ask builds it, the rest wait for it.
-type Slot<V> = Arc<OnceLock<Arc<V>>>;
+pub(super) type Slot<V> = Arc<OnceLock<Arc<V>>>;
 
 /// Things every thread shares, each with when it was last asked for. Past `keep` the least
-/// recently asked quarter goes, never the one being asked for.
-struct Shared<V> {
+/// recently asked quarter goes, never the one being asked for. (terrain-wins 12-03: also the
+/// reefs' shore grids, which every thread worked out again for itself.)
+pub(super) struct Shared<V> {
     map: HashMap<Key, (Slot<V>, u64)>,
     clock: u64,
 }
 
 impl<V> Shared<V> {
-    fn new() -> Self {
-        Shared { map: HashMap::new(), clock: 0 }
+    pub(super) fn new() -> Self {
+        Shared { map: HashMap::default(), clock: 0 }
     }
 
-    fn slot(&mut self, key: Key, keep: usize) -> Slot<V> {
+    pub(super) fn slot(&mut self, key: Key, keep: usize) -> Slot<V> {
         self.clock += 1;
         let now = self.clock;
         if self.map.len() > keep {

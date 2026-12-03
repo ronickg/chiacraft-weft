@@ -138,25 +138,28 @@ pub fn register(r: &mut Registry) {
             c.client().menu_open(&SCREEN);
         });
     });
-    r.menu(&SCREEN).game_window().screen(screen).on_key(|c, key| {
-        let step = PAN_STEP / ZOOMS[view().zoom];
-        let pan = match key {
-            "KeyW" | "ArrowUp" => Some((0.0, -step)),
-            "KeyS" | "ArrowDown" => Some((0.0, step)),
-            "KeyA" | "ArrowLeft" => Some((-step, 0.0)),
-            "KeyD" | "ArrowRight" => Some((step, 0.0)),
-            _ => None,
-        };
-        if let Some((dx, dy)) = pan {
-            change(c, |v| v.centre = (v.centre.0 + dx, v.centre.1 + dy));
-        }
-        match key {
-            "KeyZ" | "Minus" => change(c, |v| v.zoom = v.zoom.saturating_sub(1)),
-            "KeyX" | "Equal" => change(c, |v| v.zoom = (v.zoom + 1).min(ZOOMS.len() - 1)),
-            "KeyC" | "Home" => change(c, |v| v.centre = (0.0, 0.0)),
-            _ => {}
-        }
-    });
+    r.menu(&SCREEN)
+        .game_window()
+        .screen(screen)
+        .on_key(|c, key| {
+            let step = PAN_STEP / ZOOMS[view().zoom];
+            let pan = match key {
+                "KeyW" | "ArrowUp" => Some((0.0, -step)),
+                "KeyS" | "ArrowDown" => Some((0.0, step)),
+                "KeyA" | "ArrowLeft" => Some((-step, 0.0)),
+                "KeyD" | "ArrowRight" => Some((step, 0.0)),
+                _ => None,
+            };
+            if let Some((dx, dy)) = pan {
+                change(c, |v| v.centre = (v.centre.0 + dx, v.centre.1 + dy));
+            }
+            match key {
+                "KeyZ" | "Minus" => change(c, |v| v.zoom = v.zoom.saturating_sub(1)),
+                "KeyX" | "Equal" => change(c, |v| v.zoom = (v.zoom + 1).min(ZOOMS.len() - 1)),
+                "KeyC" | "Home" => change(c, |v| v.centre = (0.0, 0.0)),
+                _ => {}
+            }
+        });
 }
 
 fn screen(ui: &mut Ui) {

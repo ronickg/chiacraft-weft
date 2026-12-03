@@ -232,6 +232,37 @@ fn drawn(c: &Content, s: u32) -> bool {
             && st.boxes.iter().any(|b| (0..3).all(|i| b.max[i] > b.min[i])))
 }
 
+/// chiacraft (lod-leaves): `core:lod_import_ground`, on unless set off.
+fn import_ground() -> bool {
+    crate::config::try_by_name("core:lod_import_ground").is_none_or(|id| crate::config::get(id) != 0.0)
+}
+
+/// chiacraft (lod-leaves): a tree's trunk, not the ground under it: tagged `logs`, or named as
+/// Minecraft's trunks are (the `mc` test package's `mc:oak_log` has no tag).
+pub(crate) fn trunk(c: &Content, s: u32) -> bool {
+    let tagged = c
+        .components
+        .id("logs")
+        .is_some_and(|tag| c.components.has(crate::components::BLOCK, s, tag));
+    let name = c.block_of(s).name.as_str();
+    tagged
+        || ["_log", "_wood", "_stem", "_hyphae"]
+            .iter()
+            .any(|end| name.ends_with(end))
+}
+
+/// chiacraft (lod-leaves): an imported column's own ground (column `i` of `list`'s cubes): the top
+/// of its highest run that shows from afar and isn't a trunk; none if no saved cube has one.
+fn imported_ground(c: &Content, list: &BTreeMap<i32, Arc<CubeTops>>, i: usize) -> Option<i32> {
+    list.iter().rev().find_map(|(&cy, tops)| {
+        tops.column(i)
+            .iter()
+            .rev()
+            .find(|r| shows(c, r.block) && !trunk(c, r.block))
+            .map(|r| cy * 16 + r.top)
+    })
+}
+
 pub(crate) fn impostor_block(c: &Content, s: u32) -> bool {
     drawn(c, s) && c.states[s as usize].liquid.is_none() && c.states[s as usize].sides == 0
 }
@@ -823,11 +854,25 @@ impl DimTops {
             }
             let Some(t) = def.column(seed, x, z) else { continue };
             // As distant terrain shows it untouched: the ground, or the sea over it.
-            let (fy, ftop) = match sea {
+            let (mut fy, mut ftop) = match sea {
                 Some(s) if t.height < s => (s, u32::MAX),
                 _ => (t.height, def.surface_block(seed, x, z)),
             };
-            let ground = t.height.div_euclid(16);
+            let mut ground = t.height.div_euclid(16);
+            // chiacraft (lod-leaves, `core:lod_import_ground`): an imported world's land isn't our
+            // formula's. Where the formula's ground stands over the import's own (its highest block
+            // that shows from afar and isn't a trunk), everything under it was cut: a coast lower
+            // than our land lost its crowns (leaves don't show) and stood its trunks as pillars of
+            // ground (lc10, 12-03). There the column stands on its own ground, what is on it spans.
+            // Elsewhere nothing changes (a castle's roof never becomes its ground).
+            if self.imported
+                && import_ground()
+                && let Some(y) = imported_ground(c, list, i)
+                && y < fy
+            {
+                // `ftop` 0: never the formula's own ground, so the column is always kept.
+                (fy, ftop, ground) = (y, 0, y.div_euclid(16));
+            }
             let lowest = list.keys().next().copied().unwrap_or(ground);
             let highest = list
                 .keys()
@@ -1313,6 +1358,41 @@ impl DimTops {
     /// chiacraft: the saved far columns for a player joining near chunk column `near`, by index
     /// region nearest first: those in memory as they are, the others read from their files and
     /// not kept. Upstream sent every column of the dimension from memory in one message.
+    /// chiacraft (join-speed, 12-03): every column in memory, one region at a time, nearest
+    /// `near` (a block column) first, each region's block by block, handed to `f` without copying
+    /// the whole list at once. Sent in the map's own order, every part of a whole list touched
+    /// nearly every block of the client's store, which rebuilt them all again for each part: a
+    /// fresh import's 92 million columns stalled the client for minutes and wrote 30 GB of swap
+    /// (lc11g0).
+    pub fn for_each_region(&self, near: IVec2, mut f: impl FnMut(Vec<LodColumn>)) {
+        let regions: FxHashSet<IVec2> = self
+            .columns
+            .keys()
+            .map(|p| p.div_euclid(IVec2::splat(REGION_BLOCKS)))
+            .collect();
+        let at = near.div_euclid(IVec2::splat(REGION_BLOCKS));
+        let mut regions: Vec<IVec2> = regions.into_iter().collect();
+        regions.sort_unstable_by_key(|r| ((*r - at).length_squared(), r.x, r.y));
+        for r in regions {
+            let origin = r * REGION_BLOCKS;
+            let side = super::lod_store::BLOCK_SIDE;
+            let mut part = Vec::new();
+            // Block by block of the client's store (`lod_store::block_of`), rows inside each.
+            for bz in (0..REGION_BLOCKS).step_by(side as usize) {
+                for bx in (0..REGION_BLOCKS).step_by(side as usize) {
+                    for z in bz..bz + side {
+                        for x in bx..bx + side {
+                            if let Some(col) = self.columns.get(&(origin + IVec2::new(x, z))) {
+                                part.push(col.clone());
+                            }
+                        }
+                    }
+                }
+            }
+            f(part);
+        }
+    }
+
     pub fn columns_by_region(&self, near: IVec2) -> Vec<Vec<LodColumn>> {
         let mut by: FxHashMap<IVec2, Vec<LodColumn>> = FxHashMap::default();
         for col in self.columns.values() {
@@ -1807,6 +1887,21 @@ pub fn index_key(c: &Content, dim: u32, seed: u64) -> u64 {
     use std::hash::{Hash, Hasher};
     let mut h = rustc_hash::FxHasher::default();
     (INDEX_VERSION, seed, dim).hash(&mut h);
+    // chiacraft (lod-index-key, 12-03): everything else a column is worked out by, so no change
+    // slips past a hand-raised version (fb2: lod_hv7imp's index from before
+    // `core:lod_import_ground` was reused, its trunks still ground pillars). The source that works
+    // columns out (`WEFT_LOD_INDEX`, hashed at build time), the settings it reads, and the
+    // terrain's formula at sample columns: a column is kept only where the saved cubes differ from
+    // the formula's, and an imported one stands on the lower of the two grounds.
+    (env!("WEFT_LOD_INDEX"), import_ground()).hash(&mut h);
+    if let Some(def) = c.dims.get(dim as usize) {
+        for k in 0..64i32 {
+            // Spread over the near world and far out, on no grid of the formula's.
+            let (x, z) = ((k * 7919 % 4093 - 2046) * (1 + k % 5 * 13), (k * 6271 % 4091 - 2045) * (1 + k % 7 * 11));
+            let t = def.column(seed, x, z).unwrap_or_default();
+            (t.height, t.biome, def.surface_block(seed, x, z)).hash(&mut h);
+        }
+    }
     for m in &c.mods {
         (&m.id, &m.version, &m.package).hash(&mut h);
     }

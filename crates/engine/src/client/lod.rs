@@ -85,6 +85,15 @@ fn flap_log() -> bool {
 }
 
 /// `core:lod_split_keep`: how far over the split budget a tile split now may stay split (`select`).
+/// chiacraft (lod-block-ring, 12-03): `core:lod_block_ring`, blocks past where the cubes end
+/// (`view * 16 - 8`, as `lod_fade`) within which tiles are level 0; 0 off. The reach in blocks.
+fn block_ring(view: i32) -> i32 {
+    let r = config::try_by_name("core:lod_block_ring")
+        .map_or(96.0, config::get)
+        .max(0.0) as i32;
+    if r == 0 || view <= 0 { 0 } else { view * 16 - 8 + r }
+}
+
 fn split_keep() -> f64 {
     config::try_by_name("core:lod_split_keep").map_or(0.125, |id| config::get(id).max(0.0))
 }
@@ -676,8 +685,9 @@ struct TileTerrain {
     signature: u64,
     stone: u32,
     detail_margin: i32,
-    /// chiacraft: what share of its block each state fills (`merge::fills`).
-    fill: Vec<f32>,
+    /// chiacraft: what share of its block each state fills and which are leaves or trunks
+    /// (`merge::Parts`).
+    fill: merge::Parts,
 }
 
 impl TileTerrain {
@@ -745,7 +755,7 @@ impl TileTerrain {
             .map(|f| f.reach[0] + 1)
             .max()
             .unwrap_or(1);
-        let fill = merge::fills(c);
+        let fill = merge::Parts::new(c);
         Some((Self { forest, cover, description, custom, land, faces, ctm, signature: hash.finish(), stone, detail_margin, fill }, atlases))
     }
 
@@ -877,7 +887,9 @@ pub fn made(job: LodJob, mut words: Vec<u32>) {
             }
         }
         let snapshot = crate::generation::Snapshot::new(content(), job.dim, job.seed, u32::MAX);
+        let meshing = Instant::now();
         let (quads, counts, y) = mesh(snapshot, job.key, &words, &job.columns, &job.terrain, job.cells);
+        mesh_time::add(meshing.elapsed());
         let mesh = Arc::new(LodMesh { key: job.key, quads, counts, y });
         trace::step(job.key, "meshed", 0, false);
         timing::stamp(job.key, timing::Stage::Meshed);
@@ -1180,13 +1192,56 @@ fn mesh(
             .as_ref()
             .and_then(|cells| cells[(i + 1) as usize][(j + 1) as usize])
     };
+    // chiacraft (cave-sky, 12-03): how far a cave under a roof lies from an open cut, in blocks
+    // through the cave's columns, up to the sky's reach. A sinkhole's shaft is wider below than
+    // its mouth: the walls and faces under its rim take the shaft's light from the side, as the
+    // cubes' sky light spreads (upstream shaded them by depth under the roof only: nc87 cs7,
+    // seed 5's sinkhole walls black under a 5-block rim beside the open shaft).
+    let open_reach = {
+        let bfs = Instant::now();
+        let span = -BORDER..SIDE - BORDER;
+        let index = |i: i32, j: i32| ((j + BORDER) * SIDE + i + BORDER) as usize;
+        let mut queue = std::collections::VecDeque::new();
+        for j in span.clone() {
+            for i in span.clone() {
+                if cave_cut(words, i, j) {
+                    queue.push_back((i, j));
+                }
+            }
+        }
+        // A tile with no cut has nothing to spread: no grid at all.
+        let mut reach = if queue.is_empty() { Vec::new() } else { vec![i32::MAX; (SIDE * SIDE) as usize] };
+        for &(i, j) in &queue {
+            reach[index(i, j)] = 0;
+        }
+        let spread = !queue.is_empty();
+        while let Some((i, j)) = queue.pop_front() {
+            let next = reach[index(i, j)] + s;
+            if next >= CAVE_LIGHT_REACH {
+                continue;
+            }
+            for (ni, nj) in [(i - 1, j), (i + 1, j), (i, j - 1), (i, j + 1)] {
+                if span.contains(&ni) && span.contains(&nj) && reach[index(ni, nj)] > next && cave_gap(words, ni, nj).is_some() {
+                    reach[index(ni, nj)] = next;
+                    queue.push_back((ni, nj));
+                }
+            }
+        }
+        mesh_time::add_open_reach(bfs.elapsed(), spread);
+        move |i: i32, j: i32| {
+            if !reach.is_empty() && span.contains(&i) && span.contains(&j) { reach[index(i, j)] } else { i32::MAX }
+        }
+    };
     for j in 0..CELLS {
         for i in 0..CELLS {
             let y = column(&h, i, j);
             let (top, biome, _, light) = at(i, j);
             let lit = ground_light(i, j, y, light);
             let lit = cave_mouth(i, j).map_or(lit, |mouth| {
-                let loss = if key.level == 0 && cave_has_floor(words, i, j) { 0 } else { mouth - y };
+                // chiacraft (cave-sky, 12-02): a cut's floor in reach lies open to the sky at every
+                // level (upstream: level 0 only; nc76 cp0: a level-2 tile drew seed 5's sinkhole floor
+                // at sky-15, black, where its cubes are lit stone).
+                let loss = if cave_has_floor(words, i, j) { 0 } else { mouth - y };
                 shade_sky(lit, loss)
             });
             let (tex, tint) = face_of(top, 3);
@@ -1219,7 +1274,7 @@ fn mesh(
                         tint,
                         biome,
                         ao: 0xFF,
-                        light: shade_sky(light, CAVE_LIGHT_REACH),
+                        light: shade_sky(light, CAVE_LIGHT_REACH.min(open_reach(i, j))),
                         part: ALWAYS,
                         cover: None,
                     });
@@ -1272,10 +1327,17 @@ fn mesh(
                     } else {
                         ny + 1
                     };
-                    let open_sky = key.level == 0 && cave_cut(words, ni, nj) && cave_has_floor(words, ni, nj);
-                    let sky = (bottom, y + 1, if open_sky { None } else { mouth });
-                    let below_roof = other_gap.map(|(a, b)| (a, b, Some(b + CAVE_LIGHT_REACH / 2)));
-                    let mut emit = |from: i32, to: i32, state: u32, mouth: Option<i32>| {
+                    // chiacraft (cave-sky, 12-02): a cut with its floor in reach is a sinkhole open
+                    // to the sky at every level, from whichever column the mouth is (upstream: level
+                    // 0 only and the neighbor's: a coarser tile drew a lit sinkhole floor between
+                    // walls black from 15 under its lip, nc73 cl2).
+                    let open_cut = |a: i32, b: i32| cave_cut(words, a, b) && cave_has_floor(words, a, b);
+                    let open_sky = if cave_mouth(ni, nj).is_some() { open_cut(ni, nj) } else { open_cut(i, j) };
+                    let sky = (bottom, y + 1, if open_sky { None } else { mouth }, i32::MAX);
+                    // Under the cave's roof the wall is lit from the side as far as the cave beside
+                    // it lies from an open cut (`open_reach`).
+                    let below_roof = other_gap.map(|(a, b)| (a, b, Some(b + CAVE_LIGHT_REACH / 2), open_reach(ni, nj)));
+                    let mut emit = |from: i32, to: i32, state: u32, mouth: Option<i32>, side: i32| {
                         if from >= to {
                             return;
                         }
@@ -1291,8 +1353,11 @@ fn mesh(
                                     to
                                 }
                             });
-                            let lit = mouth.map_or(light, |h| shade_sky(light, h - (start + (end - start) / 2)));
-                            let ao = ao_span(&h, i, j, dir, end - 1, start);
+                            let lit = mouth.map_or(light, |h| shade_sky(light, (h - (start + (end - start) / 2)).min(side)));
+                            // A cave's gap is air to the wall's corners, not rock.
+                            let ao = ao_span_with(&h, i, j, dir, end - 1, start, |x, y, z| {
+                                cave_gap(words, x, z).is_some_and(|(floor, roof)| (floor..roof).contains(&y))
+                            });
                             faces.push(Face {
                                 dir: dir as u32,
                                 at: [i * s, start, j * s],
@@ -1310,12 +1375,12 @@ fn mesh(
                         }
                     };
                     let under_floor = if cave_has_floor(words, i, j) { i16::MIN as i32 } else { floor };
-                    for (a, b, shadow) in std::iter::once(sky).chain(below_roof) {
+                    for (a, b, shadow, side) in std::iter::once(sky).chain(below_roof) {
                         for (solid_lo, solid_hi) in [(under_floor, floor), (roof, y + 1)] {
                             let (lo, hi) = (a.max(solid_lo), b.min(solid_hi));
-                            emit(lo, hi.min(y - soil), terrain.stone, shadow);
-                            emit(lo.max(y - soil), hi.min(y), under, shadow);
-                            emit(lo.max(y), hi, top, shadow);
+                            emit(lo, hi.min(y - soil), terrain.stone, shadow, side);
+                            emit(lo.max(y - soil), hi.min(y), under, shadow, side);
+                            emit(lo.max(y), hi, top, shadow, side);
                         }
                     }
                     continue;
@@ -1462,6 +1527,38 @@ fn mesh(
     (parts.concat(), counts, (lo, hi))
 }
 
+/// chiacraft (cave-sky, 12-03): the far mesher's time per tile and the part of it `open_reach`
+/// takes, on the `load` channel at debug every 512 tiles (Manager: show the BFS costs next to nothing).
+mod mesh_time {
+    use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+    use std::time::Duration;
+    static TILES: AtomicU64 = AtomicU64::new(0);
+    static MESH_NS: AtomicU64 = AtomicU64::new(0);
+    static REACH_NS: AtomicU64 = AtomicU64::new(0);
+    static SPREAD: AtomicU64 = AtomicU64::new(0);
+
+    pub fn add_open_reach(took: Duration, spread: bool) {
+        REACH_NS.fetch_add(took.as_nanos() as u64, Relaxed);
+        SPREAD.fetch_add(spread as u64, Relaxed);
+    }
+
+    pub fn add(took: Duration) {
+        let mesh = MESH_NS.fetch_add(took.as_nanos() as u64, Relaxed) + took.as_nanos() as u64;
+        let tiles = TILES.fetch_add(1, Relaxed) + 1;
+        if tiles.is_multiple_of(512) {
+            let reach = REACH_NS.load(Relaxed);
+            log::debug!(
+                target: "load",
+                "far mesh time: {tiles} tiles, {:.1} us a tile, of it open_reach {:.2} us ({:.2}%), {} tiles with a cut",
+                mesh as f64 / tiles as f64 / 1e3,
+                reach as f64 / tiles as f64 / 1e3,
+                reach as f64 * 100.0 / mesh.max(1) as f64,
+                SPREAD.load(Relaxed),
+            );
+        }
+    }
+}
+
 fn shade_sky(light: u32, loss: i32) -> u32 {
     let lost = (loss.clamp(0, 15) as u32).max(light >> 24);
     light & 0xFF_FFFF | (lost << 24)
@@ -1567,6 +1664,14 @@ fn column(h: &[[i32; GRID]; GRID], i: i32, j: i32) -> i32 {
 }
 
 fn ao_bits(h: &[[i32; GRID]; GRID], i: i32, j: i32, dir: usize, by: i32) -> u32 {
+    ao_bits_with(h, i, j, dir, by, |_, _, _| false)
+}
+
+/// `ao_bits` with `air(i, y, j)` saying which blocks under a column's top are open: a cave's gap
+/// (chiacraft, cave-sky 12-03; the height grid alone took everything under a column's top for
+/// rock, so a wall in a cave beside a sinkhole's shaft had every corner shut, ao 0: cv1, the far
+/// wall a flat dark band where the cubes' wall goes from lit to dark).
+fn ao_bits_with(h: &[[i32; GRID]; GRID], i: i32, j: i32, dir: usize, by: i32, air: impl Fn(i32, i32, i32) -> bool) -> u32 {
     let nrm = FACE_DIRS[dir];
     let axis = dir / 2;
     let (ta, tb) = match axis {
@@ -1586,7 +1691,7 @@ fn ao_bits(h: &[[i32; GRID]; GRID], i: i32, j: i32, dir: usize, by: i32) -> u32 
         p2[tb] += sb;
         p3[ta] += sa;
         p3[tb] += sb;
-        let solid = |p: [i32; 3]| column(h, p[0], p[2]) >= p[1];
+        let solid = |p: [i32; 3]| column(h, p[0], p[2]) >= p[1] && !air(p[0], p[1], p[2]);
         let (s1, s2, s3) = (solid(p1), solid(p2), solid(p3));
         let ao = if s1 && s2 { 0 } else { 3 - u32::from(s1) - u32::from(s2) - u32::from(s3) };
         bits |= ao << (2 * k);
@@ -1595,8 +1700,13 @@ fn ao_bits(h: &[[i32; GRID]; GRID], i: i32, j: i32, dir: usize, by: i32) -> u32 
 }
 
 fn ao_span(h: &[[i32; GRID]; GRID], i: i32, j: i32, dir: usize, top: i32, bot: i32) -> u32 {
-    let hi = ao_bits(h, i, j, dir, top);
-    let lo = ao_bits(h, i, j, dir, bot);
+    ao_span_with(h, i, j, dir, top, bot, |_, _, _| false)
+}
+
+/// `ao_span` with `air` as in `ao_bits_with`.
+fn ao_span_with(h: &[[i32; GRID]; GRID], i: i32, j: i32, dir: usize, top: i32, bot: i32, air: impl Fn(i32, i32, i32) -> bool) -> u32 {
+    let hi = ao_bits_with(h, i, j, dir, top, &air);
+    let lo = ao_bits_with(h, i, j, dir, bot, &air);
     let mut bits = 0u32;
     for (k, c) in CORNERS[dir].iter().enumerate() {
         let src = if c[1] == 1 { hi } else { lo };
@@ -1782,11 +1892,17 @@ fn add_structures(
                             if c.states[block as usize].layer == weft_abi::RenderLayer::Cutout {
                                 let foliage =
                                     key.level > 0 && leaves.is_some_and(|tag| c.components.has(crate::components::BLOCK, block, tag));
-                                let rgb = c.kind_color(tint as u8, Some(biome as u16));
-                                let gain = crate::gpu_layout::lod_color_gain([16, 8, 0].map(|s| ((rgb >> s) & 255) as f32 / 255.0));
+                                let table = foliage && leaf_table();
+                                let gain = if table {
+                                    crate::gpu_layout::lod_leaf_table(biome as u16, tint as u8)
+                                } else {
+                                    let rgb = c.kind_color(tint as u8, Some(biome as u16));
+                                    crate::gpu_layout::lod_color_gain([16, 8, 0].map(|s| ((rgb >> s) & 255) as f32 / 255.0))
+                                };
                                 crate::gpu_layout::lod_set_gain(&mut r, gain);
                                 if foliage {
-                                    r[0] |= lod_face::FILLED_LEAVES << lod_face::TINT_SHIFT;
+                                    let mode = if table { lod_face::TABLE_LEAVES } else { lod_face::FILLED_LEAVES };
+                                    r[0] |= mode << lod_face::TINT_SHIFT;
                                 }
                             }
                             out.push(r);
@@ -1858,6 +1974,7 @@ fn add_cells(
     let scale = key.scale();
     let origin = key.origin();
     let leaves = c.components.id("leaves");
+    let table = leaf_table();
     // A cell's face is hidden by an opaque one or by the same block (a canopy is one mass).
     let hides = |block: u32, by: &Span| by.block == block || super::mesher::face_hidden(c, ctm, block, by.block);
     // A box model's own face texture, as the one-column draw takes it (leaves' tinted one).
@@ -1874,11 +1991,17 @@ fn add_cells(
     };
     let finish = |block: u32, tint: u32, biome: u32, mut r: [u32; 4]| {
         if c.states[block as usize].layer == weft_abi::RenderLayer::Cutout {
-            let rgb = c.kind_color(tint as u8, Some(biome as u16));
-            let gain = crate::gpu_layout::lod_color_gain([16, 8, 0].map(|s| ((rgb >> s) & 255) as f32 / 255.0));
+            let foliage = leaves.is_some_and(|tag| c.components.has(crate::components::BLOCK, block, tag));
+            let gain = if foliage && table {
+                crate::gpu_layout::lod_leaf_table(biome as u16, tint as u8)
+            } else {
+                let rgb = c.kind_color(tint as u8, Some(biome as u16));
+                crate::gpu_layout::lod_color_gain([16, 8, 0].map(|s| ((rgb >> s) & 255) as f32 / 255.0))
+            };
             crate::gpu_layout::lod_set_gain(&mut r, gain);
-            if leaves.is_some_and(|tag| c.components.has(crate::components::BLOCK, block, tag)) {
-                r[0] |= lod_face::FILLED_LEAVES << lod_face::TINT_SHIFT;
+            if foliage {
+                let mode = if table { lod_face::TABLE_LEAVES } else { lod_face::FILLED_LEAVES };
+                r[0] |= mode << lod_face::TINT_SHIFT;
             }
         }
         r
@@ -1995,6 +2118,12 @@ fn keep_crossing() -> bool {
     config::try_by_name("core:lod_keep_crossing").is_none_or(|id| config::get(id) != 0.0)
 }
 
+/// chiacraft (lod-ab step 2b): `core:lod_leaf_table`, on unless set off: far leaf boxes tinted from
+/// the live biome table (`gpu_layout::lod_leaf_table`); off, the content's own colour baked in.
+pub(crate) fn leaf_table() -> bool {
+    config::try_by_name("core:lod_leaf_table").is_none_or(|id| config::get(id) != 0.0)
+}
+
 /// chiacraft: `core:lod_merge`, on unless set off (the old one-column-per-cell draw kept for A/B).
 fn merge_on() -> bool {
     config::try_by_name("core:lod_merge").is_none_or(|id| config::get(id) != 0.0)
@@ -2026,11 +2155,15 @@ struct LodView {
     tiles_per_screen: f64,
     hide: i32,
     reach: i32,
+    /// chiacraft (lod-block-ring, 12-03): tiles nearer than this (blocks across) split to level 0
+    /// whatever the budget (`core:lod_block_ring`); 0 none.
+    ring: i32,
 }
 
 impl LodView {
     fn similar(self, other: Self) -> bool {
         self.hide == other.hide
+            && self.ring == other.ring
             && self.reach == other.reach
             && self.pos.distance_squared(other.pos) < 2.0 * 2.0
             && (self.tiles_per_screen - other.tiles_per_screen).abs() <= self.tiles_per_screen * 0.02
@@ -2075,6 +2208,19 @@ impl LodView {
 }
 
 /// The client's distant terrain: which tiles to show, asking for missing ones, taking made ones.
+/// chiacraft (lod-ab fb1, 12-03): the dimensions (bit per id, under 64) whose world is an imported
+/// one: the server sent a far grid for them (`ToClient::LodFar`, sent only where the save has a
+/// `far.bin`). Their land is the import's, not our formula's, so the far forest (`forest.rs`
+/// `instances`) places none of our scatter trees there (on lod_hv7imp groves of our savanna trees
+/// stood on the import's land 740-1040 blocks out). The server already leaves our scatter out of an
+/// import's saved columns (`lod_tops`, `imported`).
+static IMPORTED_DIMS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Whether dimension `dim`'s world is an imported one (`IMPORTED_DIMS`).
+pub(crate) fn imported(dim: u32) -> bool {
+    dim < 64 && IMPORTED_DIMS.load(std::sync::atomic::Ordering::Relaxed) >> dim & 1 != 0
+}
+
 pub struct Lod {
     /// The land's height at the camera's column, kept while it stays in it.
     ground: Option<((u32, IVec2), i32)>,
@@ -2160,6 +2306,8 @@ pub struct Lod {
     /// chiacraft: `columns` merged per level (`merge`, `core:lod_merge`), and how many times
     /// they changed, so a tile made from older ones keeps nothing stale.
     merged: Arc<merge::Merged>,
+    /// chiacraft (lod-ab step 2): `core:lod_merge` and `core:lod_crowns` as tiles were last made.
+    mesh_form: Option<(bool, bool, bool)>,
     columns_version: u64,
     /// chiacraft: the cubes' reach (camera column, half width in blocks): merged cells are drawn
     /// only in tiles wholly past it (`wants_cells`), and the tiles made with or without them.
@@ -2247,6 +2395,7 @@ impl Lod {
             columns: Arc::default(),
             columns_dim: u32::MAX,
             merged: Arc::default(),
+            mesh_form: None,
             near: (IVec2::ZERO, 0),
             made_cells: FxHashMap::default(),
             columns_version: 0,
@@ -2263,6 +2412,31 @@ impl Lod {
 
     /// `ToClient::LodColumns`: tiles with those columns are made again. `part`: a later part of
     /// a whole list (chiacraft, lod-ab 11-28), every tile already made again by its first.
+    /// chiacraft (lod-ab fb1): dimension `dim` is (or isn't) an imported world (`IMPORTED_DIMS`); on
+    /// a change every tile is made again, as its far forest differs.
+    pub fn set_imported(&mut self, dim: u32, on: bool) {
+        if dim >= 64 {
+            return;
+        }
+        let bit = 1u64 << dim;
+        let old = IMPORTED_DIMS.load(std::sync::atomic::Ordering::Relaxed);
+        let new = if on { old | bit } else { old & !bit };
+        if new == old {
+            return;
+        }
+        IMPORTED_DIMS.store(new, std::sync::atomic::Ordering::Relaxed);
+        log::info!(
+            "lod: dimension {dim} {} an imported world: far forests {}",
+            if on { "is" } else { "is not" },
+            if on { "left out" } else { "drawn" }
+        );
+        self.stale.extend(self.ready.keys().copied());
+        self.stale.extend(self.pending.iter().copied());
+        if !self.stale.is_empty() {
+            self.dirty = true;
+        }
+    }
+
     pub fn set_columns(&mut self, dim: u32, all: bool, part: bool, cols: &[LodColumn]) {
         if all || dim != self.columns_dim {
             // chiacraft (lod-ab, step 2): paged to a swap file past `core:lod_memory` MB.
@@ -2301,6 +2475,39 @@ impl Lod {
                     }
                 }
             }
+        }
+        if !self.stale.is_empty() {
+            self.dirty = true;
+        }
+    }
+
+    /// chiacraft (join-speed, 12-03): a later slice of a whole list of saved columns
+    /// (`Client::take_lod_columns`) was added after other frames: the merged cells are made again
+    /// and the tiles over its area (`lo..=hi`, block columns) that were made or asked since are
+    /// made again. In one frame, as all parts came before, no tile was made in between.
+    pub fn columns_area_changed(&mut self, lo: IVec2, hi: IVec2) {
+        self.merged.clear();
+        self.columns_version += 1;
+        if self.ready.is_empty() && self.pending.is_empty() {
+            return;
+        }
+        let detail_margin = self.terrain.as_deref().map_or(1, |t| t.detail_margin);
+        let hit = |key: &TileKey| {
+            let side = (CELLS as i64) << key.level;
+            let border = i64::from(sample_margin(key.level, detail_margin));
+            let (x0, z0) = (key.x as i64 * side - border, key.z as i64 * side - border);
+            let (x1, z1) = (x0 + side + 2 * border, z0 + side + 2 * border);
+            (lo.x as i64) < x1 && (hi.x as i64) >= x0 && (lo.y as i64) < z1 && (hi.y as i64) >= z0
+        };
+        let keys: Vec<TileKey> = self
+            .ready
+            .keys()
+            .chain(self.pending.iter())
+            .filter(|k| hit(k))
+            .copied()
+            .collect();
+        for key in keys {
+            self.churn[3] += u32::from(self.stale.insert(key));
         }
         if !self.stale.is_empty() {
             self.dirty = true;
@@ -2559,6 +2766,20 @@ impl Lod {
 
         self.update_mask(gpu, render, world, seed, cam, view);
         self.flight_tick(cam, view);
+        // chiacraft (lod-ab step 2): a setting that changes far tiles' meshes (`core:lod_merge`,
+        // `core:lod_crowns`, `core:lod_leaf_table`) makes every tile again on its own; before, `lod_merge` took effect only
+        // as tiles crossed the cubes' reach, so a still camera kept the old ones (fb1).
+        let form = (merge_on(), merge::crowns_on(), leaf_table());
+        if self.mesh_form.is_some_and(|f| f != form) {
+            log::info!("lod: far tiles' settings changed (merge, crowns, leaf table) {form:?}: every tile made again");
+            self.merged.clear();
+            self.stale.extend(self.ready.keys().copied());
+            self.stale.extend(self.pending.iter().copied());
+            if !self.stale.is_empty() {
+                self.dirty = true;
+            }
+        }
+        self.mesh_form = Some(form);
         // chiacraft: a tile is remade when it crosses the cubes' reach (whole cells past it only).
         let near = (IVec2::new((cam.x / 16.0).floor() as i32, (cam.z / 16.0).floor() as i32) * 16 + 8, (view + MASK_MARGIN + 1) * 16);
         if near != self.near {
@@ -2742,6 +2963,7 @@ impl Lod {
             tiles_per_screen: viewport.0.max(1) as f64 * viewport.1.max(1) as f64 / (CELLS as f64 * 24.0 / quality).powi(2),
             hide,
             reach,
+            ring: block_ring(view),
         };
         if self.memory_retry.is_some_and(|t| t <= Instant::now()) {
             self.memory_retry = None;
@@ -3626,7 +3848,11 @@ impl Lod {
             let children = key.children().map(|child| in_range(child).then_some(child));
             let count = children.iter().flatten().count();
             let limit = if split_now.contains(&key) { roomy } else { budget };
-            if leaves + count - 1 > limit {
+            // chiacraft (lod-block-ring): in the ring past the cubes a tile on screen splits down to
+            // level 0 (1-block cells) over the budget, so the first tiles past the cubes are as fine
+            // as they are (lc13: level 1-2 there at fov 70, their crowns 2-4-block boxes).
+            let in_ring = key.level > 0 && (key.distance(p).0 as i32) < view.ring;
+            if !in_ring && leaves + count - 1 > limit {
                 refused += 1;
                 continue;
             }
@@ -3819,6 +4045,7 @@ impl Lod {
             let (done, terrain, columns) = (self.done.0.clone(), terrain.clone(), columns.cloned());
             let cells = wants_cells(key, self.near);
             self.made_cells.insert(key, cells);
+            let crowns = cells && merge::crowns_on();
             let merged = cells.then(|| (self.merged.clone(), self.columns_version));
             let edits = edits.cloned();
             let dir = self.cache_dir.clone();
@@ -3839,7 +4066,7 @@ impl Lod {
                     terrain.detail_margin,
                     merged
                         .as_ref()
-                        .map(|(m, v)| (m.as_ref(), *v, terrain.fill.as_slice())),
+                        .map(|(m, v)| (m.as_ref(), *v, &terrain.fill, crowns)),
                 );
                 tile_columns_timed(cells, t0.elapsed());
                 trace::step(key, "columns", 0, false);
@@ -3869,7 +4096,7 @@ impl Lod {
                     edit.spec(content()).hash(&mut hash);
                 }
                 let edits_hash = if edits.is_empty() { column_hash } else { hash.finish() };
-                let mut cache = cache::Entry::new(&dir, dim, seed, key, terrain.signature, edits_hash);
+                let mut cache = cache::Entry::new(&dir, dim, seed, key, terrain.signature, edits_hash, cells, (crowns, leaf_table()));
                 let loaded = cache.load(key);
                 timing::stamp(key, timing::Stage::Cached);
                 if let Some(mesh) = loaded {
@@ -3957,19 +4184,19 @@ fn tile_columns(
     key: TileKey,
     saved: Option<&SavedColumns>,
     detail_margin: i32,
-    merged: Option<(&merge::Merged, u64, &[f32])>,
+    merged: Option<(&merge::Merged, u64, &merge::Parts, bool)>,
 ) -> (Columns, u64) {
     let mut columns = Columns::default();
     let mut hash = DefaultHasher::new();
     if let Some(saved) = saved.filter(|s| !s.is_empty()) {
         let o = key.origin();
         // chiacraft: each cell the merge of every saved column in it (`merge`), not its middle's.
-        if let Some((merged, version, fill)) = merged.filter(|_| key.level >= 2) {
+        if let Some((merged, version, parts, crowns)) = merged.filter(|_| key.level >= 2) {
             true.hash(&mut hash);
             let (cx, cz) = (o.x >> key.level, o.y >> key.level);
             for k in 0..SIDE * SIDE {
                 let (i, j) = (k % SIDE - BORDER, k / SIDE - BORDER);
-                if let Some(col) = merged.get(saved, fill, version, key.level, cx + i, cz + j) {
+                if let Some(col) = merged.get(saved, parts, version, key.level, cx + i, cz + j, crowns) {
                     col.hash(&mut hash);
                     columns.insert(IVec2::new(col.x, col.z), col);
                 }
@@ -4018,6 +4245,7 @@ mod tests {
             tiles_per_screen: height as f64 * height as f64 * (16.0 / 9.0) / (CELLS as f64 * 6.0).powi(2),
             hide: 64,
             reach,
+            ring: 0,
         }
     }
 

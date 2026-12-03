@@ -14,7 +14,7 @@ mod util;
 
 use base_api::CLIMATE;
 use base_api::land;
-use vitals::foliage::{ENGINE_FOLIAGE, ENGINE_GRASS, LEAVES as LEAF_TINT, muted};
+use vitals::foliage::{ENGINE_FOLIAGE, ENGINE_GRASS, evergreen_of, muted, yellow_of};
 use vitals::wild;
 use weft_sdk::*;
 
@@ -41,15 +41,20 @@ pub fn register(r: &mut Registry) {
     r.config(&base_api::trees::TREE_STYLE)
         .choice(0, &["simple", "branched", "minecraft"])
         .world();
-    // The erosion filter (terrain-wins step 4), off until its GPU twin passes an exactness run.
-    r.config(&base_api::land::erosion::EROSION).bool(false).world();
+    // The erosion filter (terrain-wins step 4), on: its GPU twin matched under core:terrain_check
+    // and the near-loading measure showed no cost (12-03).
+    r.config(&base_api::land::erosion::EROSION)
+        .bool(true)
+        .world();
+    // Threads outside the land's callbacks (commands, events, ruins, waystones) read it live.
+    base_api::land::erosion::in_game();
     // Tags say what a biome is (spawning, decoration and mods ask these, not names).
     let (grass, foliage, water) = (&tints::GRASS, &tints::FOLIAGE, &tints::WATER);
     r.biome(&PLAINS)
         .tint(grass, muted(ENGINE_GRASS))
         .tint(foliage, muted(ENGINE_FOLIAGE))
-        .tint(&base_api::trees::EVERGREEN, muted(LEAF_TINT))
-        .tint(&base_api::trees::YELLOW_LEAVES, muted(LEAF_TINT))
+        .tint(&base_api::trees::EVERGREEN, muted(evergreen_of(ENGINE_FOLIAGE)))
+        .tint(&base_api::trees::YELLOW_LEAVES, muted(yellow_of(ENGINE_FOLIAGE)))
         .tint(water, WATER_TINT)
         .set(&CLIMATE, base_api::climate("base:plains"))
         .set(&BOULDERS, 0.05)
@@ -67,8 +72,8 @@ pub fn register(r: &mut Registry) {
         .surface("grass", "dirt", 3)
         .tint(grass, muted(0x79c05a))
         .tint(foliage, muted(0x59ae30))
-        .tint(&base_api::trees::EVERGREEN, muted(0x59ae30))
-        .tint(&base_api::trees::YELLOW_LEAVES, muted(0x59ae30))
+        .tint(&base_api::trees::EVERGREEN, muted(evergreen_of(0x59ae30)))
+        .tint(&base_api::trees::YELLOW_LEAVES, muted(yellow_of(0x59ae30)))
         .tag("forest")
         .tag("animals")
         // A site in a 5 x 5 cell at 0.55 (220 a hectare, Research round 7's 170-244) and more in
@@ -88,8 +93,8 @@ pub fn register(r: &mut Registry) {
         .surface("grass", "dirt", 3)
         .tint(grass, muted(0x88bb67))
         .tint(foliage, muted(0x6ba941))
-        .tint(&base_api::trees::EVERGREEN, muted(0x6ba941))
-        .tint(&base_api::trees::YELLOW_LEAVES, muted(0x6ba941))
+        .tint(&base_api::trees::EVERGREEN, muted(evergreen_of(0x6ba941)))
+        .tint(&base_api::trees::YELLOW_LEAVES, muted(yellow_of(0x6ba941)))
         .tag("forest")
         .tag("animals")
         .set(&TREES, 0.55)
@@ -104,8 +109,8 @@ pub fn register(r: &mut Registry) {
         .surface("podzol", "dirt", 3)
         .tint(grass, muted(0x86b783))
         .tint(foliage, muted(0x68a464))
-        .tint(&base_api::trees::EVERGREEN, muted(0x68a464))
-        .tint(&base_api::trees::YELLOW_LEAVES, muted(0x68a464))
+        .tint(&base_api::trees::EVERGREEN, muted(evergreen_of(0x68a464)))
+        .tint(&base_api::trees::YELLOW_LEAVES, muted(yellow_of(0x68a464)))
         .tint(water, 0x5c6c96)
         .tag("forest")
         .tag("cold")
@@ -125,8 +130,8 @@ pub fn register(r: &mut Registry) {
         .frozen("ice")
         .tint(grass, muted(0x80b497))
         .tint(foliage, muted(0x60a17b))
-        .tint(&base_api::trees::EVERGREEN, muted(0x60a17b))
-        .tint(&base_api::trees::YELLOW_LEAVES, muted(0x60a17b))
+        .tint(&base_api::trees::EVERGREEN, muted(evergreen_of(0x60a17b)))
+        .tint(&base_api::trees::YELLOW_LEAVES, muted(yellow_of(0x60a17b)))
         .tint(water, 0x585c8c)
         .tag("cold")
         .tag("animals")
@@ -143,8 +148,8 @@ pub fn register(r: &mut Registry) {
         .under("sandstone", 1)
         .tint(grass, muted(0xbfb755))
         .tint(foliage, muted(0xaea42a))
-        .tint(&base_api::trees::EVERGREEN, muted(0xaea42a))
-        .tint(&base_api::trees::YELLOW_LEAVES, muted(0xaea42a))
+        .tint(&base_api::trees::EVERGREEN, muted(evergreen_of(0xaea42a)))
+        .tint(&base_api::trees::YELLOW_LEAVES, muted(yellow_of(0xaea42a)))
         .tag("dry")
         .tag("hot")
         // Mesquite along the washes.
@@ -164,7 +169,7 @@ pub fn register(r: &mut Registry) {
         .tint(grass, muted(0xa9a565))
         .tint(foliage, muted(0xaea42a))
         .tint(&base_api::trees::EVERGREEN, muted(0xaea42a))
-        .tint(&base_api::trees::YELLOW_LEAVES, muted(0xaea42a))
+        .tint(&base_api::trees::YELLOW_LEAVES, muted(yellow_of(0xaea42a)))
         .tag("hot")
         .tag("animals")
         .set(&TREES, 0.04)
@@ -181,7 +186,7 @@ pub fn register(r: &mut Registry) {
         .tint(grass, muted(0x6a7039))
         .tint(foliage, muted(0x6a7039))
         .tint(&base_api::trees::EVERGREEN, muted(0x6a7039))
-        .tint(&base_api::trees::YELLOW_LEAVES, muted(0x6a7039))
+        .tint(&base_api::trees::YELLOW_LEAVES, muted(yellow_of(0x6a7039)))
         .tint(water, 0x617b64)
         .tag("wet")
         .tag("animals")
@@ -203,7 +208,7 @@ pub fn register(r: &mut Registry) {
             .tint(grass, muted(0x6a7039))
             .tint(foliage, muted(0x6a7039))
             .tint(&base_api::trees::EVERGREEN, muted(0x6a7039))
-            .tint(&base_api::trees::YELLOW_LEAVES, muted(0x6a7039))
+            .tint(&base_api::trees::YELLOW_LEAVES, muted(yellow_of(0x6a7039)))
             .tint(water, 0x617b64)
             .tag("wet");
     }
@@ -212,8 +217,8 @@ pub fn register(r: &mut Registry) {
         .surface("grass", "dirt", 3)
         .tint(grass, muted(0x79c05a))
         .tint(foliage, muted(0x59ae30))
-        .tint(&base_api::trees::EVERGREEN, muted(0x59ae30))
-        .tint(&base_api::trees::YELLOW_LEAVES, muted(0x59ae30))
+        .tint(&base_api::trees::EVERGREEN, muted(evergreen_of(0x59ae30)))
+        .tint(&base_api::trees::YELLOW_LEAVES, muted(yellow_of(0x59ae30)))
         .tint(water, WATER_TINT)
         .tag("forest");
     // Rainforest (Ronald, 11-04: "all four"; its look "A + C's giants + some B"), Manaus's terra
@@ -231,7 +236,7 @@ pub fn register(r: &mut Registry) {
         .tint(grass, muted(0x4f9e35))
         .tint(foliage, muted(0x3d8f28))
         .tint(&base_api::trees::EVERGREEN, muted(0x3d8f28))
-        .tint(&base_api::trees::YELLOW_LEAVES, muted(0x3d8f28))
+        .tint(&base_api::trees::YELLOW_LEAVES, muted(yellow_of(0x3d8f28)))
         .tag("forest")
         .tag("wet")
         .tag("animals")
@@ -252,8 +257,8 @@ pub fn register(r: &mut Registry) {
         .surface("grass", "dirt", 3)
         .tint(grass, muted(0x8ab689))
         .tint(foliage, muted(0x6da36b))
-        .tint(&base_api::trees::EVERGREEN, muted(0x6da36b))
-        .tint(&base_api::trees::YELLOW_LEAVES, muted(0x6da36b))
+        .tint(&base_api::trees::EVERGREEN, muted(evergreen_of(0x6da36b)))
+        .tint(&base_api::trees::YELLOW_LEAVES, muted(yellow_of(0x6da36b)))
         .tag("mountain")
         .tag("animals")
         .set(&TREES, 0.06)
@@ -273,7 +278,7 @@ pub fn register(r: &mut Registry) {
         .surface("grass", "dirt", 5)
         .tint(grass, muted(0x7fa95a))
         .tint(foliage, muted(0x4d8a3c))
-        .tint(&base_api::trees::EVERGREEN, muted(0x4d8a3c))
+        .tint(&base_api::trees::EVERGREEN, muted(evergreen_of(0x4d8a3c)))
         .tint(&base_api::trees::YELLOW_LEAVES, muted(0x6d9a3c))
         .tag("forest")
         .tag("animals")
@@ -316,8 +321,8 @@ pub fn register(r: &mut Registry) {
     r.biome(&OCEAN)
         .tint(grass, muted(ENGINE_GRASS))
         .tint(foliage, muted(ENGINE_FOLIAGE))
-        .tint(&base_api::trees::EVERGREEN, muted(LEAF_TINT))
-        .tint(&base_api::trees::YELLOW_LEAVES, muted(LEAF_TINT))
+        .tint(&base_api::trees::EVERGREEN, muted(evergreen_of(ENGINE_FOLIAGE)))
+        .tint(&base_api::trees::YELLOW_LEAVES, muted(yellow_of(ENGINE_FOLIAGE)))
         .tint(water, OCEAN_WATER_TINT)
         .set(&CLIMATE, base_api::climate("base:ocean"))
         .surface("sand", "sand", 3)
@@ -329,8 +334,8 @@ pub fn register(r: &mut Registry) {
         r.biome(biome)
             .tint(grass, muted(ENGINE_GRASS))
             .tint(foliage, muted(ENGINE_FOLIAGE))
-            .tint(&base_api::trees::EVERGREEN, muted(LEAF_TINT))
-            .tint(&base_api::trees::YELLOW_LEAVES, muted(LEAF_TINT))
+            .tint(&base_api::trees::EVERGREEN, muted(evergreen_of(ENGINE_FOLIAGE)))
+            .tint(&base_api::trees::YELLOW_LEAVES, muted(yellow_of(ENGINE_FOLIAGE)))
             .tint(water, LAGOON_WATER_TINT)
             .set(&CLIMATE, base_api::climate(name))
             .surface("sand", "sand", 3)
@@ -340,8 +345,8 @@ pub fn register(r: &mut Registry) {
     r.biome(&BEACH)
         .tint(grass, muted(ENGINE_GRASS))
         .tint(foliage, muted(ENGINE_FOLIAGE))
-        .tint(&base_api::trees::EVERGREEN, muted(LEAF_TINT))
-        .tint(&base_api::trees::YELLOW_LEAVES, muted(LEAF_TINT))
+        .tint(&base_api::trees::EVERGREEN, muted(evergreen_of(ENGINE_FOLIAGE)))
+        .tint(&base_api::trees::YELLOW_LEAVES, muted(yellow_of(ENGINE_FOLIAGE)))
         .tint(water, WATER_TINT)
         .set(&CLIMATE, base_api::climate("base:beach"))
         .surface("sand", "sand", 3)
@@ -350,8 +355,8 @@ pub fn register(r: &mut Registry) {
     r.biome(&DEEP_CAVES)
         .tint(grass, muted(ENGINE_GRASS))
         .tint(foliage, muted(ENGINE_FOLIAGE))
-        .tint(&base_api::trees::EVERGREEN, muted(LEAF_TINT))
-        .tint(&base_api::trees::YELLOW_LEAVES, muted(LEAF_TINT))
+        .tint(&base_api::trees::EVERGREEN, muted(evergreen_of(ENGINE_FOLIAGE)))
+        .tint(&base_api::trees::YELLOW_LEAVES, muted(yellow_of(ENGINE_FOLIAGE)))
         .tint(water, WATER_TINT)
         .set(&CLIMATE, base_api::climate("base:deep_caves"))
         .tag("cave")
@@ -402,6 +407,16 @@ pub fn register(r: &mut Registry) {
         }
         if l.tall_grass > 0.0 {
             r.edit(b()).set(&TALL_GRASS_SHARE, l.tall_grass);
+        }
+        if !l.grasses.is_empty() {
+            r.edit(b()).set_text(&GRASS_KINDS, l.grasses);
+        }
+        if !l.tall_grasses.is_empty() {
+            r.edit(b()).set_text(&TALL_GRASS_KINDS, l.tall_grasses);
+        }
+        if l.herb_share > 0.0 {
+            r.edit(b()).set_text(&HERB_KINDS, l.herbs);
+            r.edit(b()).set(&HERB_SHARE, l.herb_share);
         }
         if l.shrubs > 0.0 {
             r.edit(b()).set(&SHRUBS, l.shrubs);

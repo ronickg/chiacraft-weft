@@ -11,6 +11,14 @@
 //! its smallest gaps. Cells are made when a tile first asks and kept, and those over a changed
 //! column are made again. The cell keeps its middle column's ground: only what stands on it is
 //! merged.
+//!
+//! chiacraft (lod-ab step 2, `core:lod_crowns`): trees. Each merged span also keeps what share of
+//! its cell's area it covers (`Cover`), and the vote knows leaves and trunks: a slice with leaves
+//! in it is leaves, a trunk under a crown goes, a lone trunk covering little of its cell goes,
+//! and a crown covering little of its cell goes. From `FILL_LEVEL` (cells 8+ blocks wide) a crown
+//! reaches down to the ground. Before, a one-block trunk counted whole at every level, so at
+//! level 4 it stood 16 blocks wide (the imported world's bare brown pillars, fi1), and its crown
+//! a flat slab beside it.
 
 use std::sync::{Arc, Mutex};
 
@@ -28,6 +36,71 @@ const MAX_SPANS: usize = 8;
 /// (a full block 1), to be kept: a wall one column in four stays, a torch, lantern or vine alone
 /// does not stand for a whole cell (lu19: lanterns on a castle's walls as dark whole cells).
 const MIN_FILL: f32 = 0.25;
+
+/// chiacraft (lod-ab step 2): what share of its cell's area each span covers, 255 the whole
+/// cell, per span of a merged column (level-0 columns: all of it).
+pub(super) type Cover = [u8; MAX_SPANS];
+
+/// A crown slice covering less of its cell than this goes (`core:lod_crowns`): the gaps between
+/// crowns stay open. 1/16, so a lone 5-wide crown still stands in a 16-wide cell (25/256).
+const CROWN_COVER: u16 = 255 / 16;
+
+/// A trunk with no crown over it covering less of its cell than this goes (`core:lod_crowns`).
+const LONE_TRUNK: u16 = 255 / 8;
+
+/// From this level (cells 8 blocks wide) a crown reaches down to the ground, a mound from afar;
+/// below it the crown sits at its own height, its trunk gone, and the ground shows between
+/// crowns (the Manager, 12-03: level 2 at 500-700 blocks turned into hedges filled down).
+const FILL_LEVEL: u32 = 3;
+
+/// What a block is to the crowns rule.
+const OTHER: u8 = 0;
+const LEAVES: u8 = 1;
+const TRUNK: u8 = 2;
+
+/// chiacraft: per state, what share of its block it fills (`fills`) and whether it is leaves or
+/// a trunk (`kinds`).
+#[derive(Default)]
+pub(super) struct Parts {
+    pub fill: Vec<f32>,
+    pub kind: Vec<u8>,
+}
+
+impl Parts {
+    pub(super) fn new(c: &crate::content::Content) -> Self {
+        Parts { fill: fills(c), kind: kinds(c) }
+    }
+
+    fn share(&self, b: u32) -> f32 {
+        self.fill.get(b as usize).copied().unwrap_or(1.0)
+    }
+
+    fn kind(&self, b: u32) -> u8 {
+        self.kind.get(b as usize).copied().unwrap_or(OTHER)
+    }
+}
+
+/// Each state's kind: leaves (tagged `leaves` or named `_leaves`), a trunk (as the server's far
+/// ground has it, `lod_tops::trunk`) or other.
+fn kinds(c: &crate::content::Content) -> Vec<u8> {
+    let leaves = c.components.id("leaves");
+    (0..c.states.len() as u32)
+        .map(|s| {
+            if leaves.is_some_and(|tag| c.components.has(crate::components::BLOCK, s, tag)) || c.block_of(s).name.ends_with("_leaves") {
+                LEAVES
+            } else if crate::server::lod_tops::trunk(c, s) {
+                TRUNK
+            } else {
+                OTHER
+            }
+        })
+        .collect()
+}
+
+/// chiacraft (lod-ab step 2): `core:lod_crowns`, on unless set off (0: trees merged as any block).
+pub(super) fn crowns_on() -> bool {
+    crate::config::try_by_name("core:lod_crowns").is_none_or(|id| crate::config::get(id) != 0.0)
+}
 
 /// What share of its block each state fills, from its model's boxes (flat ones none): its volume,
 /// or what it covers seen from the side if more. A far cell is seen from the side, and a fence
@@ -67,8 +140,8 @@ fn any_saved(saved: &SavedColumns, level: u32, cx: i32, cz: i32) -> bool {
 }
 
 enum Entry {
-    /// Made from the columns as they were then.
-    Made(Option<Arc<LodColumn>>),
+    /// Made from the columns as they were then, with what each span covers.
+    Made(Option<Arc<LodColumn>>, Cover),
     /// A column under it changed at this version: made again by a job that saw it.
     Stale(u64),
 }
@@ -104,7 +177,7 @@ impl Merged {
             let shard = shard.lock().unwrap();
             cells += shard.capacity();
             for entry in shard.values() {
-                if let Entry::Made(Some(col)) = entry {
+                if let Entry::Made(Some(col), _) = entry {
                     columns += 1;
                     spans += col.spans.capacity();
                     scatter += col.removed_scatter.capacity();
@@ -126,55 +199,117 @@ impl Merged {
     /// The column at `x`, `z` changed at `version`: every cell over it is made again.
     pub(super) fn forget(&self, x: i32, z: i32, version: u64, max_level: u32) {
         for level in KEPT..=max_level {
-            let key = (level, x >> level, z >> level);
-            shard(&self.cells, key).insert(key, Entry::Stale(version));
+            for crowns in [false, true] {
+                let key = (level | u32::from(crowns) << CROWNS_BIT, x >> level, z >> level);
+                shard(&self.cells, key).insert(key, Entry::Stale(version));
+            }
         }
     }
 
-    /// The cell `cx`, `cz` of `level` (cells of 2^level blocks) from `saved` at `version`.
-    pub(super) fn get(&self, saved: &SavedColumns, fill: &[f32], version: u64, level: u32, cx: i32, cz: i32) -> Option<Arc<LodColumn>> {
+    /// The cell `cx`, `cz` of `level` (cells of 2^level blocks) from `saved` at `version`, with
+    /// trees merged as `crowns` says (`core:lod_crowns`).
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn get(
+        &self,
+        saved: &SavedColumns,
+        parts: &Parts,
+        version: u64,
+        level: u32,
+        cx: i32,
+        cz: i32,
+        crowns: bool,
+    ) -> Option<Arc<LodColumn>> {
+        self.cell(saved, parts, version, level, cx, cz, crowns)
+            .map(|(col, _)| col)
+    }
+
+    /// `get` with what each span covers (none: a saved column, all of it).
+    #[allow(clippy::too_many_arguments)]
+    fn cell(
+        &self,
+        saved: &SavedColumns,
+        parts: &Parts,
+        version: u64,
+        level: u32,
+        cx: i32,
+        cz: i32,
+        crowns: bool,
+    ) -> Option<(Arc<LodColumn>, Option<Cover>)> {
         if level == 0 {
-            return saved.get(cx, cz).map(Arc::new);
+            return saved.get(cx, cz).map(|c| (Arc::new(c), None));
         }
-        let key = (level, cx, cz);
+        // Cells made with and without the crowns rule are kept apart: a job still running with
+        // the setting's old value never leaves its cells for the new one.
+        let key = (level | u32::from(crowns) << CROWNS_BIT, cx, cz);
         if level >= KEPT
-            && let Some(Entry::Made(col)) = shard(&self.cells, key).get(&key)
+            && let Some(Entry::Made(col, cover)) = shard(&self.cells, key).get(&key)
         {
-            return col.clone();
+            return col.clone().map(|c| (c, Some(*cover)));
         }
         if level < EMPTY_KEPT && !any_saved(saved, level, cx, cz) {
             return None;
         }
         let mut middle = None;
         let mut children: Vec<Arc<LodColumn>> = Vec::with_capacity(4);
+        let mut covers: Vec<Option<Cover>> = Vec::with_capacity(4);
         for k in 0..4 {
-            if let Some(child) = self.get(saved, fill, version, level - 1, cx * 2 + (k & 1), cz * 2 + (k >> 1)) {
+            if let Some((child, cover)) = self.cell(saved, parts, version, level - 1, cx * 2 + (k & 1), cz * 2 + (k >> 1), crowns) {
                 if k == 3 {
                     middle = Some(children.len());
                 }
                 children.push(child);
+                covers.push(cover);
             }
         }
         let s = 1 << level;
-        let col = (!children.is_empty()).then(|| Arc::new(merge(&children, middle, fill, cx * s + s / 2, cz * s + s / 2)));
-        if level < KEPT || col.is_none() && level < EMPTY_KEPT {
-            return col;
+        let made = (!children.is_empty()).then(|| {
+            let (col, cover) = merge_cells(&children, &covers, middle, parts, level, crowns, cx * s + s / 2, cz * s + s / 2);
+            (Arc::new(col), cover)
+        });
+        if level < KEPT || made.is_none() && level < EMPTY_KEPT {
+            return made.map(|(c, cover)| (c, Some(cover)));
         }
         let mut cells = shard(&self.cells, key);
         match cells.get(&key) {
             // Changed after this job's columns were taken: left for a job that has the change.
             Some(Entry::Stale(v)) if *v > version => {}
             _ => {
-                cells.insert(key, Entry::Made(col.clone()));
+                let (col, cover) = made
+                    .clone()
+                    .map_or((None, [0; MAX_SPANS]), |(c, cover)| (Some(c), cover));
+                cells.insert(key, Entry::Made(col, cover));
             }
         }
-        col
+        made.map(|(c, cover)| (c, Some(cover)))
     }
 }
 
+/// The bit of a kept cell's level that says it was made with `core:lod_crowns`.
+const CROWNS_BIT: u32 = 8;
+
 /// One column for the cell at `x`, `z` from those of its parts that are saved; `middle` is the
-/// part at the cell's middle, whose ground the cell keeps.
+/// part at the cell's middle, whose ground the cell keeps. Trees merged as any block (the merge
+/// before `core:lod_crowns`), for the tests.
+#[cfg(test)]
 pub(super) fn merge(children: &[Arc<LodColumn>], middle: Option<usize>, fill: &[f32], x: i32, z: i32) -> LodColumn {
+    let parts = Parts { fill: fill.to_vec(), kind: Vec::new() };
+    merge_cells(children, &vec![None; children.len()], middle, &parts, 1, false, x, z).0
+}
+
+/// One column for the cell of `level` at `x`, `z` from those of its parts that are saved, each
+/// with what its spans cover (`covers`, none: all); `middle` is the part at the cell's middle,
+/// whose ground the cell keeps. With `crowns`, trees as `core:lod_crowns` has them.
+#[allow(clippy::too_many_arguments)]
+fn merge_cells(
+    children: &[Arc<LodColumn>],
+    covers: &[Option<Cover>],
+    middle: Option<usize>,
+    parts: &Parts,
+    level: u32,
+    crowns: bool,
+    x: i32,
+    z: i32,
+) -> (LodColumn, Cover) {
     // The ground: the middle column's, as the one-column draw has it, so the land's height and
     // its top block stay as they were (the highest part's raised whole cells into steps and
     // stood them over the blocks near the player: lu17). Only the builds on it are merged.
@@ -191,7 +326,7 @@ pub(super) fn merge(children: &[Arc<LodColumn>], middle: Option<usize>, fill: &[
         .iter()
         .all(|c| c.spans.is_empty() && c.removed_scatter.is_empty())
     {
-        return LodColumn { x, z, y, top, under, light, spans: Vec::new(), removed_scatter: Vec::new() };
+        return (LodColumn { x, z, y, top, under, light, spans: Vec::new(), removed_scatter: Vec::new() }, [0; MAX_SPANS]);
     }
     // Every height where a part's span starts or ends cuts the column; with a ground, only what
     // stands over it is kept.
@@ -210,26 +345,52 @@ pub(super) fn merge(children: &[Arc<LodColumn>], middle: Option<usize>, fill: &[
     cuts.sort_unstable();
     cuts.dedup();
     let mut spans: Vec<Span> = Vec::new();
+    // What share of the cell each span covers, 255 all of it.
+    let mut cover: Vec<u16> = Vec::new();
     for w in cuts.windows(2) {
         let (lo, hi) = (w[0], w[1] - 1);
         let mut here = [Span { bottom: 0, top: 0, block: 0, light: 0 }; 4];
+        let mut covered = [0u16; 4];
         let mut n = 0;
-        for c in children {
-            if let Some(s) = c
+        for (k, c) in children.iter().enumerate() {
+            if let Some(i) = c
                 .spans
                 .iter()
-                .find(|s| s.bottom <= lo && s.top >= lo && s.block != 0)
+                .position(|s| s.bottom <= lo && s.top >= lo && s.block != 0)
             {
-                here[n] = *s;
+                here[n] = c.spans[i];
+                covered[n] = covers[k].map_or(255, |cv| u16::from(cv[i.min(MAX_SPANS - 1)]));
                 n += 1;
             }
         }
-        let here = &here[..n];
-        let share = |b: u32| fill.get(b as usize).copied().unwrap_or(1.0);
+        let (here, covered) = (&here[..n], &covered[..n]);
+        let share = |b: u32| parts.share(b);
         if here.iter().map(|s| share(s.block)).sum::<f32>() < MIN_FILL {
             continue;
         }
-        let Some(block) = vote(here.iter().map(|s| s.block), share) else { continue };
+        let Some(mut block) = vote(here.iter().map(|s| s.block), share) else { continue };
+        if crowns {
+            // A crown hides the trunk in it: a slice with leaves in it is leaves.
+            if parts.kind(block) == TRUNK
+                && let Some(leaf) = here.iter().find(|s| parts.kind(s.block) == LEAVES)
+            {
+                block = leaf.block;
+            }
+        }
+        // What it covers: the parts of its kind (any leaves for leaves, any trunk for a trunk),
+        // a quarter of the cell each.
+        let kind = parts.kind(block);
+        let same = |b: u32| if crowns && kind != OTHER { parts.kind(b) == kind } else { b == block };
+        let covers_here: u16 = here
+            .iter()
+            .zip(covered)
+            .filter(|(s, _)| same(s.block))
+            .map(|(_, &c)| c)
+            .sum::<u16>()
+            / 4;
+        if crowns && kind == LEAVES && covers_here < CROWN_COVER {
+            continue;
+        }
         // The brightest of the parts that have it: a cell shows its outside, and an inside part's
         // dark light on a whole cell's face drew a castle's walls in dark patches (lu17).
         let light = here
@@ -237,9 +398,19 @@ pub(super) fn merge(children: &[Arc<LodColumn>], middle: Option<usize>, fill: &[
             .filter(|s| s.block == block)
             .fold(0, |l, s| brighter(l, s.light));
         match spans.last_mut() {
-            Some(last) if last.top + 1 == lo && last.block == block && last.light == light => last.top = hi,
-            _ => spans.push(Span { bottom: lo, top: hi, block, light }),
+            Some(last) if last.top + 1 == lo && last.block == block && last.light == light => {
+                last.top = hi;
+                let c = cover.last_mut().unwrap();
+                *c = (*c).max(covers_here);
+            }
+            _ => {
+                spans.push(Span { bottom: lo, top: hi, block, light });
+                cover.push(covers_here);
+            }
         }
+    }
+    if crowns {
+        crown(&mut spans, &mut cover, parts, level, (top != 0).then_some(y));
     }
     // Too many: the smallest gap between two closes, the upper one's block standing for both.
     while spans.len() > MAX_SPANS {
@@ -248,6 +419,8 @@ pub(super) fn merge(children: &[Arc<LodColumn>], middle: Option<usize>, fill: &[
             .unwrap_or(0);
         let upper = spans.remove(i + 1);
         spans[i] = Span { bottom: spans[i].bottom, ..upper };
+        let c = cover.remove(i + 1);
+        cover[i] = cover[i].max(c);
     }
     let mut removed_scatter: Vec<u32> = children
         .iter()
@@ -255,7 +428,34 @@ pub(super) fn merge(children: &[Arc<LodColumn>], middle: Option<usize>, fill: &[
         .collect();
     removed_scatter.sort_unstable();
     removed_scatter.dedup();
-    LodColumn { x, z, y, top, under, light, spans, removed_scatter }
+    let mut kept = [0u8; MAX_SPANS];
+    for (k, c) in cover.iter().enumerate() {
+        kept[k] = (*c).min(255) as u8;
+    }
+    (LodColumn { x, z, y, top, under, light, spans, removed_scatter }, kept)
+}
+
+/// chiacraft (lod-ab step 2, `core:lod_crowns`): a merged column's trees. A trunk with a crown
+/// over it goes; one with none goes if it covers under `LONE_TRUNK` of the cell. From
+/// `FILL_LEVEL`, the lowest crown reaches down to what stands under it, or to the `ground`.
+fn crown(spans: &mut Vec<Span>, cover: &mut Vec<u16>, parts: &Parts, level: u32, ground: Option<i32>) {
+    let mut k = 0;
+    while k < spans.len() {
+        let trunk = parts.kind(spans[k].block) == TRUNK;
+        let under_crown = spans[k + 1..].iter().any(|s| parts.kind(s.block) == LEAVES);
+        if trunk && (under_crown || cover[k] < LONE_TRUNK) {
+            spans.remove(k);
+            cover.remove(k);
+        } else {
+            k += 1;
+        }
+    }
+    if level < FILL_LEVEL {
+        return;
+    }
+    let Some(f) = spans.iter().position(|s| parts.kind(s.block) == LEAVES) else { return };
+    let floor = if f > 0 { spans[f - 1].top } else { ground.unwrap_or(spans[f].bottom - 1) };
+    spans[f].bottom = spans[f].bottom.min(floor + 1);
 }
 
 /// The block that fills most of them (each part counted by how much of its block it fills, so a
@@ -313,7 +513,9 @@ mod tests {
             }
         }
         let merged = Merged::default();
-        let cell = merged.get(&saved, &[], 0, 2, 0, 0).unwrap();
+        let cell = merged
+            .get(&saved, &Parts::default(), 0, 2, 0, 0, false)
+            .unwrap();
         assert_eq!(cell.spans, vec![Span { bottom: 65, top: 80, block: 7, light: 0 }]);
         assert_eq!((cell.x, cell.z, cell.y), (2, 2, 64));
     }
@@ -343,10 +545,14 @@ mod tests {
         let merged = Merged::default();
         merged.forget(0, 0, 5, 4);
         // A job with columns from version 4 makes the cell but does not keep it.
-        assert!(merged.get(&saved, &[], 4, 2, 0, 0).is_some());
+        assert!(
+            merged
+                .get(&saved, &Parts::default(), 4, 2, 0, 0, false)
+                .is_some()
+        );
         assert!(matches!(shard(&merged.cells, (2, 0, 0)).get(&(2, 0, 0)), Some(Entry::Stale(5))));
-        merged.get(&saved, &[], 5, 2, 0, 0);
-        assert!(matches!(shard(&merged.cells, (2, 0, 0)).get(&(2, 0, 0)), Some(Entry::Made(Some(_)))));
+        merged.get(&saved, &Parts::default(), 5, 2, 0, 0, false);
+        assert!(matches!(shard(&merged.cells, (2, 0, 0)).get(&(2, 0, 0)), Some(Entry::Made(Some(_), _))));
     }
 
     #[test]
@@ -361,5 +567,79 @@ mod tests {
         let c = col(0, 1, 64, &[(70, 72, 6)]);
         let canopy = merge(&[a, b, c, col(1, 1, 64, &[])], Some(3), &fill, 1, 1);
         assert_eq!(canopy.spans, vec![Span { bottom: 70, top: 72, block: 6, light: 0 }]);
+    }
+
+    /// Block 3 a log, 6 leaves, 7 stone.
+    fn trees() -> Parts {
+        Parts { fill: vec![], kind: vec![OTHER, OTHER, OTHER, TRUNK, OTHER, OTHER, LEAVES, OTHER] }
+    }
+
+    /// A 16x16 patch: one oak (trunk 65-70 at 5,5, a 5x5 crown 69-72 round it) and, apart, one
+    /// lone log column (dead tree, 65-68 at 13,13).
+    fn grove() -> SavedColumns {
+        let mut saved = SavedColumns::default();
+        for x in 0..16 {
+            for z in 0..16 {
+                let mut spans: Vec<(i32, i32, u32)> = Vec::new();
+                if (x, z) == (5, 5) {
+                    spans.push((65, 70, 3));
+                    spans.push((71, 72, 6));
+                } else if (3..=7).contains(&x) && (3..=7).contains(&z) {
+                    spans.push((69, 72, 6));
+                }
+                if (x, z) == (13, 13) {
+                    spans.push((65, 68, 3));
+                }
+                put(&mut saved, col(x, z, 64, &spans));
+            }
+        }
+        saved
+    }
+
+    #[test]
+    fn crowns_hide_their_trunks_and_lone_trunks_go() {
+        let saved = grove();
+        let merged = Merged::default();
+        // Level 2 (4 wide): the cell holding the trunk shows only the crown at its own height.
+        let cell = merged.get(&saved, &trees(), 0, 2, 1, 1, true).unwrap();
+        assert!(cell.spans.iter().all(|s| s.block == 6 && s.bottom >= 69), "{:?}", cell.spans);
+        // The lone log, 1/16 of its level-2 cell, goes.
+        assert!(
+            merged
+                .get(&saved, &trees(), 0, 2, 3, 3, true)
+                .is_none_or(|c| c.spans.is_empty())
+        );
+        // Without the rule the trunk stands as before.
+        let before = merged.get(&saved, &trees(), 0, 2, 1, 1, false).unwrap();
+        assert!(before.spans.iter().any(|s| s.block == 3));
+    }
+
+    #[test]
+    fn coarse_crowns_reach_the_ground() {
+        let saved = grove();
+        let merged = Merged::default();
+        // Level 3 (8 wide): the crown, 25 of 64 columns, comes down to the ground.
+        let cell = merged.get(&saved, &trees(), 0, 3, 0, 0, true).unwrap();
+        assert_eq!(cell.spans.len(), 1, "{:?}", cell.spans);
+        assert_eq!((cell.spans[0].bottom, cell.spans[0].top, cell.spans[0].block), (65, 72, 6));
+        // Level 4 (16 wide): 25 of 256 columns, still over `CROWN_COVER`, stays a crown.
+        let cell = merged.get(&saved, &trees(), 0, 4, 0, 0, true).unwrap();
+        assert!(cell.spans.iter().any(|s| s.block == 6) && cell.spans.iter().all(|s| s.block != 3), "{:?}", cell.spans);
+    }
+
+    #[test]
+    fn a_stone_wall_is_not_a_tree() {
+        // The crowns rule leaves other blocks as the merge had them: one column in sixteen.
+        let mut saved = SavedColumns::default();
+        for x in 0..4 {
+            for z in 0..4 {
+                let wall: &[(i32, i32, u32)] = if x == 1 && z == 2 { &[(65, 80, 7)] } else { &[] };
+                put(&mut saved, col(x, z, 64, wall));
+            }
+        }
+        let cell = Merged::default()
+            .get(&saved, &trees(), 0, 2, 0, 0, true)
+            .unwrap();
+        assert_eq!(cell.spans, vec![Span { bottom: 65, top: 80, block: 7, light: 0 }]);
     }
 }

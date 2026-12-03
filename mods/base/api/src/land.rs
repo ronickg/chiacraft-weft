@@ -119,7 +119,9 @@ pub struct Here<'a> {
     pub f: &'a Fields,
     pub x: i32,
     pub z: i32,
-    fields: [Cell<Option<i32>>; 3],
+    /// The climate fields (`continent`, `temperature`, `humidity`), then the masks `base_under`
+    /// and the erosion both read (`rise`, `hills_area`, `hills_inland`), each worked out once.
+    fields: [Cell<Option<i32>>; 6],
 }
 
 impl<'a> Here<'a> {
@@ -145,6 +147,22 @@ impl<'a> Here<'a> {
 
     pub fn humidity(&self) -> i32 {
         self.field(2, || self.f.humidity(self.x, self.z))
+    }
+
+    /// `MOUNTAINS_RISE` here (terrain-wins 12-03: `base_under` and the erosion each asked it, a
+    /// fifth of the erosion's time).
+    pub fn rise(&self) -> i32 {
+        self.field(3, || MOUNTAINS_RISE.at(self))
+    }
+
+    /// `HILLS_AREA` here.
+    pub fn hills_area(&self) -> i32 {
+        self.field(4, || HILLS_AREA.at(self))
+    }
+
+    /// `HILLS_INLAND` here.
+    pub fn hills_inland(&self) -> i32 {
+        self.field(5, || HILLS_INLAND.at(self))
     }
 }
 
@@ -856,7 +874,7 @@ pub fn features() -> Vec<Landform> {
                 GpuAsk::Groups(groups) => gpu::tables_groups(f, groups, out),
             }
         })
-            .named("land"),
+        .named("land"),
     ]
 }
 
@@ -947,7 +965,7 @@ fn mul(a: i32, b: i32) -> i32 {
 /// the north (ground rising to the south: the slope faces north) and toward the east.
 fn ridge_slopes(h: &Here) -> (i32, i32) {
     let d = q4(SNOW_SLOPE_REACH);
-    let rise = MOUNTAINS_RISE.at(h);
+    let rise = h.rise();
     let r = |dx: i32, dz: i32| ridges(h.f, h.x + dx, h.z + dz);
     (mul(r(0, d) - r(0, -d), rise), mul(r(d, 0) - r(-d, 0), rise))
 }
@@ -1005,7 +1023,9 @@ pub const TREELINE_THIN_PER_BLOCK: f32 = (1.0 / TREELINE_BAND) as f32;
 pub fn treeline_share(f: &Fields, x: i32, z: i32, height: i32) -> i32 {
     let band = TREELINE_BAND * SNOW_COOLING;
     let mask = mul(q12(TREE_COLD + band) - snow_cold(&Here::new(f, x * 16, z * 16)), q12(1.0 / band));
-    let k = (TREELINE_THIN_PER_BLOCK as f64 * (1 << 20) as f64).round().clamp(-65536.0, 65536.0) as i32;
+    let k = (TREELINE_THIN_PER_BLOCK as f64 * (1 << 20) as f64)
+        .round()
+        .clamp(-65536.0, 65536.0) as i32;
     mask.saturating_add(k.wrapping_mul((height - SEA).clamp(-32767, 32767)) >> 8)
         .clamp(0, ONE)
 }
@@ -1028,13 +1048,19 @@ pub fn snow_steep(h: &Here) -> i32 {
 /// `h` (blocks) above the sea: what a rule `cooled` by the height tests (the engine's
 /// `server::terrain::Cond::value`, the same integers).
 pub fn cooled(v: i32, per_block: f64, h: i32) -> i32 {
-    let k = (per_block * (1 << 20) as f64).round().clamp(-65536.0, 65536.0) as i32;
+    let k = (per_block * (1 << 20) as f64)
+        .round()
+        .clamp(-65536.0, 65536.0) as i32;
     v.wrapping_sub(k.wrapping_mul((h - SEA).clamp(-32767, 32767)) >> 8)
 }
 
 /// A preset's height times its area's strength, as the engine adds it.
 fn masked(h: &Here, area: &Area, height: impl FnOnce() -> i32) -> i32 {
-    let w = area.at(h);
+    weighted(area.at(h), height)
+}
+
+/// `height` at strength `w` (Q12), as `masked` (for a mask `Here` keeps).
+fn weighted(w: i32, height: impl FnOnce() -> i32) -> i32 {
     if w > 0 { (w * height()) >> 12 } else { 0 }
 }
 
@@ -1118,14 +1144,14 @@ fn base_under(h: &Here) -> i32 {
     let (f, x, z) = (h.f, h.x, h.z);
     q4(SEA as f64)
         + shape::continents(f, x, z, q4(CONTINENTS))
-        + masked(h, &HILLS_AREA, || shape::hills(f, x, z, q4(HILLS.0 * COAST_CALM), q4(HILLS.1)))
-        + masked(h, &HILLS_INLAND, || shape::hills(f, x, z, q4(HILLS.0 * (1.0 - COAST_CALM)), q4(HILLS.1)))
+        + weighted(h.hills_area(), || shape::hills(f, x, z, q4(HILLS.0 * COAST_CALM), q4(HILLS.1)))
+        + weighted(h.hills_inland(), || shape::hills(f, x, z, q4(HILLS.0 * (1.0 - COAST_CALM)), q4(HILLS.1)))
         + masked(h, &COAST_CLIFF_AREA, || q4(COAST_CLIFF))
         + masked(h, &OCEAN_DEEP_AREA, || -q4(OCEAN_DEEP))
         + masked(h, &ISLANDS_AREA, || q4(ISLAND_HEIGHT))
         + masked(h, &HIGHLANDS_AREA, || q4(HIGHLANDS))
         + masked(h, &DUNES_AREA, || shape::dunes(f, x, z, q4(DUNES.0), q4(DUNES.1)))
-        + masked(h, &MOUNTAINS_RISE, || shape::mountains(f, x, z, q4(MOUNTAINS.0), q4(MOUNTAINS.1)))
+        + weighted(h.rise(), || shape::mountains(f, x, z, q4(MOUNTAINS.0), q4(MOUNTAINS.1)))
         + mesa_at(h)
 }
 
@@ -1227,8 +1253,8 @@ pub struct Lake {
 thread_local! {
     /// Lake sites already worked out, by seed and cell: the climate and the ground at a site's
     /// middle cost as much as a column, and every column near it asks.
-    static LAKE_SITES: std::cell::RefCell<std::collections::HashMap<(u64, i32, i32), Option<Lake>>> =
-        std::cell::RefCell::new(std::collections::HashMap::new());
+    static LAKE_SITES: std::cell::RefCell<rustc_hash::FxHashMap<(u64, i32, i32), Option<Lake>>> =
+        std::cell::RefCell::new(rustc_hash::FxHashMap::default());
 }
 
 /// Cell (`cx`, `cz`)'s two hashes and the middle (blocks) its lake would have: cheap, so a column
@@ -1935,7 +1961,9 @@ pub fn tree_share(f: &Fields, x: i32, z: i32, ground: i32) -> i32 {
 /// The share (Q12) of the riverside scatter's sites taken away at (`x`, `z`) (blocks): all but on
 /// a river's or lake's bank (`bank`), fewer the wetter it is.
 pub fn riverside_share(f: &Fields, x: i32, z: i32, _ground: i32) -> i32 {
-    bank(f, x * 16, z * 16).filter(|b| !b.in_water).map_or(ONE, |b| ONE - b.wet)
+    bank(f, x * 16, z * 16)
+        .filter(|b| !b.in_water)
+        .map_or(ONE, |b| ONE - b.wet)
 }
 
 /// Biome borders that fray (Ronald, 11-04: "All 3: 1, 2, 3"): where two biomes with different
@@ -2956,7 +2984,9 @@ mod tests {
     /// exactly where a rule cooled by the height turns.
     #[test]
     fn snow_line_is_smooth_and_falls_with_the_cold() {
-        let lines: Vec<i32> = (-140..=140).map(|t| snow_line(q12(t as f64 / 100.0))).collect();
+        let lines: Vec<i32> = (-140..=140)
+            .map(|t| snow_line(q12(t as f64 / 100.0)))
+            .collect();
         assert!(lines.windows(2).all(|w| w[0] <= w[1] && w[1] - w[0] <= 1), "{lines:?}");
         assert!((snow_line(q12(-0.15)) - 146).abs() <= 2, "{}", snow_line(q12(-0.15)));
         assert!((snow_line(q12(0.12)) - 162).abs() <= 2, "{}", snow_line(q12(0.12)));
@@ -3031,8 +3061,12 @@ mod tests {
             assert_eq!(treeline_share(&f, x, z, trees - TREELINE_BAND as i32 - 2), 0);
             // Rock over the alpine ground (the same band, `ROCK_BELOW` higher), snow over the trees
             // (where the band reaches it, the snow's rule comes first).
-            let rock = (line..400).find(|&h| alpine_ground_cold(&here, h) < q12(ROCK_COLD)).unwrap();
-            let snow = (line..400).find(|&h| alpine_cold(&here, h) < q12(SNOW_COLD)).unwrap();
+            let rock = (line..400)
+                .find(|&h| alpine_ground_cold(&here, h) < q12(ROCK_COLD))
+                .unwrap();
+            let snow = (line..400)
+                .find(|&h| alpine_cold(&here, h) < q12(SNOW_COLD))
+                .unwrap();
             assert!(line < rock && trees < snow, "{line} {rock} {trees} {snow}");
             if snow - trees == (TREELINE_BELOW as i32).abs() {
                 bands += 1;
@@ -3092,6 +3126,86 @@ mod tests {
         assert!(frayed > 0, "no height-made taiga border frayed");
     }
 
+    /// The reefs' shore grids, shared by every thread (terrain-wins 12-03): a warm coast's reefs
+    /// the same when 4 threads ask at once (waiting on each other's grids) as one after another.
+    #[test]
+    fn shared_shore_grids_change_nothing() {
+        // A warm coast on seed 1 (coral reef at -704 -448, variety_find).
+        let points: Vec<(i32, i32)> = (-900..-500)
+            .step_by(5)
+            .flat_map(|z| (-900..-500).step_by(7).map(move |x| (x, z)))
+            .collect();
+        let points = std::sync::Arc::new(points);
+        let ask = |points: std::sync::Arc<Vec<(i32, i32)>>, k: usize| {
+            std::thread::spawn(move || {
+                let f = fields(1);
+                points
+                    .iter()
+                    .skip(k)
+                    .step_by(4)
+                    .map(|&(x, z)| (x, z, reefs(&f, x * 16, z * 16)))
+                    .collect::<Vec<_>>()
+            })
+        };
+        let alone: std::collections::HashMap<(i32, i32), i32> = ask(points.clone(), 0)
+            .join()
+            .unwrap()
+            .into_iter()
+            .chain(ask(points.clone(), 1).join().unwrap())
+            .chain(ask(points.clone(), 2).join().unwrap())
+            .chain(ask(points.clone(), 3).join().unwrap())
+            .map(|(x, z, r)| ((x, z), r))
+            .collect();
+        assert!(alone.values().any(|&r| r != 0), "the sample has reefs");
+        let together: Vec<_> = (0..4).map(|k| ask(points.clone(), k)).collect();
+        for t in together {
+            for (x, z, r) in t.join().unwrap() {
+                assert_eq!(r, alone[&(x, z)], "{x} {z}");
+            }
+        }
+    }
+
+    /// What `Here` keeps (the masks) and the erosion's cell hashes (`erosion::cell_hashes`) change
+    /// nothing: the masks as the areas give them, and the erosion the same in a scattered order on
+    /// a fresh thread as along the rows (terrain-wins 12-03).
+    #[test]
+    fn kept_masks_and_cells_change_nothing() {
+        let f = fields(1);
+        let points: Vec<(i32, i32)> = (-3000..3000)
+            .step_by(23)
+            .flat_map(|z| (-3000..3000).step_by(29).map(move |x| (x, z)))
+            .collect();
+        for &(x, z) in points.iter().step_by(7) {
+            let h = Here::new(&f, x * 16, z * 16);
+            let fresh = || Here::new(&f, x * 16, z * 16);
+            assert_eq!(h.rise(), MOUNTAINS_RISE.at(&fresh()), "{x} {z}");
+            assert_eq!(h.hills_area(), HILLS_AREA.at(&fresh()), "{x} {z}");
+            assert_eq!(h.hills_inland(), HILLS_INLAND.at(&fresh()), "{x} {z}");
+            assert_eq!(h.rise(), MOUNTAINS_RISE.at(&fresh()), "kept {x} {z}");
+        }
+        erosion::set_on(true);
+        let along: Vec<i32> = points
+            .iter()
+            .map(|&(x, z)| erosion(&f, x * 16, z * 16))
+            .collect();
+        assert!(along.iter().any(|&e| e != 0), "the sample has gullies");
+        let mut order: Vec<usize> = (0..points.len()).collect();
+        order.sort_by_key(|&i| (i as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 7);
+        let scattered = std::thread::spawn(move || {
+            erosion::set_on(true);
+            let f = fields(1);
+            order
+                .into_iter()
+                .map(|i| (i, erosion(&f, points[i].0 * 16, points[i].1 * 16)))
+                .collect::<Vec<_>>()
+        })
+        .join()
+        .unwrap();
+        for (i, e) in scattered {
+            assert_eq!(e, along[i], "point {i}");
+        }
+    }
+
     /// The erosion filter (terrain-wins step 4): nothing where neither the hills nor the ranges
     /// stand, nor on the walkable flanks and plain hills (under `EROSION_RANGES`), gullies on the
     /// ranges' high slopes that cut as deep as they raise (so the snow line and
@@ -3101,10 +3215,15 @@ mod tests {
     fn erosion_cuts_gullies() {
         use erosion::{EROSION_OCTAVES, EROSION_RANGES, EROSION_SLOPE, EROSION_WAVE, erode};
         let f = fields(1);
+        // Off the game a thread that never pinned it has none (the setting needs the host), and a
+        // pin holds (`erosion::on`).
+        assert!(!std::thread::spawn(erosion::on).join().unwrap(), "unpinned off the game");
         erosion::set_on(false);
-        assert_eq!(erode(&Here::new(&f, -1900 * 16, 400 * 16), || q4(SEA as f64 + 40.0)), 0, "off by default");
+        assert_eq!(erode(&Here::new(&f, -1900 * 16, 400 * 16), || q4(SEA as f64 + 40.0)), 0, "pinned off");
         erosion::set_on(true);
-        let most: f64 = (0..EROSION_OCTAVES).map(|o| EROSION_SLOPE * EROSION_WAVE / (1u32 << o) as f64 / std::f64::consts::TAU).sum();
+        let most: f64 = (0..EROSION_OCTAVES)
+            .map(|o| EROSION_SLOPE * EROSION_WAVE / (1u32 << o) as f64 / std::f64::consts::TAU)
+            .sum();
         let (mut on, mut sum, mut abs, mut flat, mut steps) = (0i64, 0i64, 0i64, 0, 0i64);
         for z in (-4000..4000).step_by(37) {
             for x in (-4000..4000).step_by(41) {

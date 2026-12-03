@@ -366,7 +366,9 @@ pub(super) fn tree_of(s: &mut Plan, log: u32) {
         return;
     }
     // Near the treeline the last trees are stunted (terrain-wins step 2): young ones' size.
-    if base_api::land::treeline_share(&base_api::land::fields(s.seed()), x, z, y - 1) >= weft_sdk::noise::fixed::q12(base_api::land::STUNTED_FROM) {
+    if base_api::land::treeline_share(&base_api::land::fields(s.seed()), x, z, y - 1)
+        >= weft_sdk::noise::fixed::q12(base_api::land::STUNTED_FROM)
+    {
         base_api::trees::young_tree_blocks(log, x, y, z, h >> 8, |x, y, z, state, force| {
             let state = made_leaves(state);
             if force {

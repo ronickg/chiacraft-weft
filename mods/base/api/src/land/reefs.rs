@@ -4,8 +4,9 @@
 //! `REEF_STEP` blocks, worked out once per `REEF_REGION` square and kept.
 
 use std::cell::RefCell;
-use std::collections::HashMap;
-use std::sync::Arc;
+// FxHash: std's SipHash took some 11% of a column's customs in these maps (Near loading speed, 12-03).
+use rustc_hash::FxHashMap as HashMap;
+use std::sync::{Arc, LazyLock, Mutex};
 
 use weft_sdk::noise::fixed::{div_floor, q4, q12, ramp};
 
@@ -22,12 +23,20 @@ struct Shore {
     dist: Vec<u8>,
 }
 
-/// The regions' grids by (seed, region), kept.
+/// The regions' grids by (seed, region) each thread has at hand.
 type Shores = RefCell<HashMap<(u64, i32, i32), Option<Arc<Shore>>>>;
 
 thread_local! {
-    static SHORES: Shores = RefCell::new(HashMap::new());
+    static SHORES: Shores = RefCell::new(HashMap::default());
 }
+
+/// The grids every thread shares (terrain-wins 12-03): a region's grid is some 3,400 grounds, and
+/// each of the game's worker threads worked it out again for itself (8 threads: 6.4 times the
+/// CPU of one on the GPU landform's tables). The first to ask builds it, the rest wait for it.
+static SHARED: LazyLock<Mutex<super::net::Shared<Option<Arc<Shore>>>>> = LazyLock::new(|| Mutex::new(super::net::Shared::new()));
+
+/// Grids kept for every thread: some 14 MB.
+const KEEP: usize = 4096;
 
 /// Whether the sea at (`x`, `z`) (Q4) is warm enough for a reef: 0 to `ONE`.
 pub(super) fn warm(h: &Here) -> i32 {
@@ -39,12 +48,29 @@ fn shore(h: &Here, rx: i32, rz: i32) -> Option<Arc<Shore>> {
     if let Some(hit) = SHORES.with(|c| c.borrow().get(&key).cloned()) {
         return hit;
     }
+    let slot = SHARED
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .slot(key, KEEP);
+    let site = Option::clone(slot.get_or_init(|| Arc::new(build(h, rx, rz))));
+    SHORES.with(|c| {
+        let mut c = c.borrow_mut();
+        if c.len() > 1024 {
+            c.clear();
+        }
+        c.insert(key, site.clone());
+    });
+    site
+}
+
+/// Region (`rx`, `rz`)'s grid, or none where its middle's sea is not warm.
+fn build(h: &Here, rx: i32, rz: i32) -> Option<Arc<Shore>> {
     let margin = REEF_SLOPE / REEF_STEP + 1;
     let nodes = REEF_REGION / REEF_STEP + 2 * margin;
     let (x0, z0) = (rx * REEF_REGION - margin * REEF_STEP, rz * REEF_REGION - margin * REEF_STEP);
     // Only regions with warm sea at their middle work the grid out.
     let mid = Here::new(h.f, (rx * REEF_REGION + REEF_REGION / 2) * 16, (rz * REEF_REGION + REEF_REGION / 2) * 16);
-    let site = (warm(&mid) > 0).then(|| {
+    (warm(&mid) > 0).then(|| {
         let cap = (REEF_SLOPE / REEF_STEP + 2) as u8;
         let mut dist = vec![cap; (nodes * nodes) as usize];
         let mut queue = std::collections::VecDeque::new();
@@ -68,15 +94,7 @@ fn shore(h: &Here, rx: i32, rz: i32) -> Option<Arc<Shore>> {
             }
         }
         Arc::new(Shore { nodes, dist })
-    });
-    SHORES.with(|c| {
-        let mut c = c.borrow_mut();
-        if c.len() > 1024 {
-            c.clear();
-        }
-        c.insert(key, site.clone());
-    });
-    site
+    })
 }
 
 /// The distance from column (`bx`, `bz`) (blocks) to the shore (blocks), if its sea is warm
