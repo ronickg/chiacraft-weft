@@ -3763,6 +3763,8 @@ impl ApplicationHandler for App {
 
     fn exiting(&mut self, _el: &ActiveEventLoop) {
         finish_screenshots();
+        // chiacraft (terrain-check-ci): the distant trees' differences, counted for mods' authors.
+        crate::generation::tree_points_exit_report();
         if let Some(mut r) = self.run.take() {
             // A clean quit is no crash (`rt_marker`, `pack_marker`), unless a pack was left out
             // for one: its marker stays for the next start.

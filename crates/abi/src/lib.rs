@@ -6286,6 +6286,12 @@ pub struct ClientState {
     /// shaders for a pack turned off, the calm variants, a switched setting's world shader, the
     /// traced shader's prewarm, a reload asked for, the startup computes. 0: nothing compiling (`until warmed` in testkit scripts).
     pub shaders_compiling: u32,
+    /// chiacraft (terrain-check-ci, `core:tree_point`): distant one-block far tiles' tree blocks
+    /// read as a point (as they stand before decoration), and of them those `core:terrain_check`
+    /// found differing from the cube: a feature after the trees writing where its `touches`
+    /// answers no.
+    pub tree_points: u64,
+    pub tree_point_diffs: u64,
 }
 defaults!(ClientState {
     lod_columns: 0,
@@ -6342,6 +6348,8 @@ defaults!(ClientState {
     voices: 0,
     handles: 0,
     shaders_compiling: 0,
+    tree_points: 0,
+    tree_point_diffs: 0,
 });
 
 /// `Host::client_input` operations. Keys and buttons are held for `x` seconds (0 = one tap).
