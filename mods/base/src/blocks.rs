@@ -1282,7 +1282,9 @@ pub fn register(r: &mut Registry) {
             .tag("dirt")
             .tab(&crate::tabs::NATURAL);
         if top.starts_with("leaf_litter") {
-            block.tint_kind(&crate::seasons::LITTER);
+            // `tint_kind` colours the picked faces: pick the top again, or it tints the bottom
+            // (`.bottom` was picked last; lt1 showed no change at all).
+            block.top(top).tint_kind(&crate::seasons::LITTER);
         }
     }
     // The shrubs' leaves (`vitals::layers`), drawn in their own colours: not tinted.
