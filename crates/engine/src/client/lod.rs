@@ -1892,11 +1892,17 @@ fn add_structures(
                             if c.states[block as usize].layer == weft_abi::RenderLayer::Cutout {
                                 let foliage =
                                     key.level > 0 && leaves.is_some_and(|tag| c.components.has(crate::components::BLOCK, block, tag));
-                                let rgb = c.kind_color(tint as u8, Some(biome as u16));
-                                let gain = crate::gpu_layout::lod_color_gain([16, 8, 0].map(|s| ((rgb >> s) & 255) as f32 / 255.0));
+                                let table = foliage && leaf_table();
+                                let gain = if table {
+                                    crate::gpu_layout::lod_leaf_table(biome as u16, tint as u8)
+                                } else {
+                                    let rgb = c.kind_color(tint as u8, Some(biome as u16));
+                                    crate::gpu_layout::lod_color_gain([16, 8, 0].map(|s| ((rgb >> s) & 255) as f32 / 255.0))
+                                };
                                 crate::gpu_layout::lod_set_gain(&mut r, gain);
                                 if foliage {
-                                    r[0] |= lod_face::FILLED_LEAVES << lod_face::TINT_SHIFT;
+                                    let mode = if table { lod_face::TABLE_LEAVES } else { lod_face::FILLED_LEAVES };
+                                    r[0] |= mode << lod_face::TINT_SHIFT;
                                 }
                             }
                             out.push(r);
@@ -1968,6 +1974,7 @@ fn add_cells(
     let scale = key.scale();
     let origin = key.origin();
     let leaves = c.components.id("leaves");
+    let table = leaf_table();
     // A cell's face is hidden by an opaque one or by the same block (a canopy is one mass).
     let hides = |block: u32, by: &Span| by.block == block || super::mesher::face_hidden(c, ctm, block, by.block);
     // A box model's own face texture, as the one-column draw takes it (leaves' tinted one).
@@ -1984,11 +1991,17 @@ fn add_cells(
     };
     let finish = |block: u32, tint: u32, biome: u32, mut r: [u32; 4]| {
         if c.states[block as usize].layer == weft_abi::RenderLayer::Cutout {
-            let rgb = c.kind_color(tint as u8, Some(biome as u16));
-            let gain = crate::gpu_layout::lod_color_gain([16, 8, 0].map(|s| ((rgb >> s) & 255) as f32 / 255.0));
+            let foliage = leaves.is_some_and(|tag| c.components.has(crate::components::BLOCK, block, tag));
+            let gain = if foliage && table {
+                crate::gpu_layout::lod_leaf_table(biome as u16, tint as u8)
+            } else {
+                let rgb = c.kind_color(tint as u8, Some(biome as u16));
+                crate::gpu_layout::lod_color_gain([16, 8, 0].map(|s| ((rgb >> s) & 255) as f32 / 255.0))
+            };
             crate::gpu_layout::lod_set_gain(&mut r, gain);
-            if leaves.is_some_and(|tag| c.components.has(crate::components::BLOCK, block, tag)) {
-                r[0] |= lod_face::FILLED_LEAVES << lod_face::TINT_SHIFT;
+            if foliage {
+                let mode = if table { lod_face::TABLE_LEAVES } else { lod_face::FILLED_LEAVES };
+                r[0] |= mode << lod_face::TINT_SHIFT;
             }
         }
         r
@@ -2103,6 +2116,12 @@ fn wants_cells(key: TileKey, near: (IVec2, i32)) -> bool {
 /// stays until its remake lands unless the cubes show all its ground (off: it goes at once, as before).
 fn keep_crossing() -> bool {
     config::try_by_name("core:lod_keep_crossing").is_none_or(|id| config::get(id) != 0.0)
+}
+
+/// chiacraft (lod-ab step 2b): `core:lod_leaf_table`, on unless set off: far leaf boxes tinted from
+/// the live biome table (`gpu_layout::lod_leaf_table`); off, the content's own colour baked in.
+pub(crate) fn leaf_table() -> bool {
+    config::try_by_name("core:lod_leaf_table").is_none_or(|id| config::get(id) != 0.0)
 }
 
 /// chiacraft: `core:lod_merge`, on unless set off (the old one-column-per-cell draw kept for A/B).
@@ -2288,7 +2307,7 @@ pub struct Lod {
     /// they changed, so a tile made from older ones keeps nothing stale.
     merged: Arc<merge::Merged>,
     /// chiacraft (lod-ab step 2): `core:lod_merge` and `core:lod_crowns` as tiles were last made.
-    mesh_form: Option<(bool, bool)>,
+    mesh_form: Option<(bool, bool, bool)>,
     columns_version: u64,
     /// chiacraft: the cubes' reach (camera column, half width in blocks): merged cells are drawn
     /// only in tiles wholly past it (`wants_cells`), and the tiles made with or without them.
@@ -2747,12 +2766,12 @@ impl Lod {
 
         self.update_mask(gpu, render, world, seed, cam, view);
         self.flight_tick(cam, view);
-        // chiacraft (lod-ab step 2): a setting that changes merged cells (`core:lod_merge`,
-        // `core:lod_crowns`) makes every tile again on its own; before, `lod_merge` took effect only
+        // chiacraft (lod-ab step 2): a setting that changes far tiles' meshes (`core:lod_merge`,
+        // `core:lod_crowns`, `core:lod_leaf_table`) makes every tile again on its own; before, `lod_merge` took effect only
         // as tiles crossed the cubes' reach, so a still camera kept the old ones (fb1).
-        let form = (merge_on(), merge::crowns_on());
+        let form = (merge_on(), merge::crowns_on(), leaf_table());
         if self.mesh_form.is_some_and(|f| f != form) {
-            log::info!("lod: merged cells' settings changed (merge, crowns) {form:?}: every tile made again");
+            log::info!("lod: far tiles' settings changed (merge, crowns, leaf table) {form:?}: every tile made again");
             self.merged.clear();
             self.stale.extend(self.ready.keys().copied());
             self.stale.extend(self.pending.iter().copied());
@@ -4077,7 +4096,7 @@ impl Lod {
                     edit.spec(content()).hash(&mut hash);
                 }
                 let edits_hash = if edits.is_empty() { column_hash } else { hash.finish() };
-                let mut cache = cache::Entry::new(&dir, dim, seed, key, terrain.signature, edits_hash, cells, crowns);
+                let mut cache = cache::Entry::new(&dir, dim, seed, key, terrain.signature, edits_hash, cells, (crowns, leaf_table()));
                 let loaded = cache.load(key);
                 timing::stamp(key, timing::Stage::Cached);
                 if let Some(mesh) = loaded {
