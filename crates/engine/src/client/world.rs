@@ -1423,7 +1423,10 @@ impl ClientWorld {
 
     /// chiacraft (v64-speed): `first_meshes_pending() > 0`, stopping at the first.
     pub fn any_first_meshes_pending(&self) -> bool {
-        self.ready.iter().chain(self.in_flight.iter()).any(|&p| !self.shown(p))
+        self.ready
+            .iter()
+            .chain(self.in_flight.iter())
+            .any(|&p| !self.shown(p))
     }
 
     /// Whether a mesh of the cube at `p` has been drawn (or it is air).

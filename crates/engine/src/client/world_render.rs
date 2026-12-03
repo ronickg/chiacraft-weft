@@ -266,6 +266,17 @@ fn camera_sides(lo: Vec3) -> [bool; 6] {
 /// with 0 (a structure's, and the sun-shadow passes) all layers, or terrain would cast no
 /// shadows (chiacraft).
 #[allow(clippy::too_many_arguments)]
+/// chiacraft (v64-speed): whether a region (or a far tile, by its origin and level) is in share
+/// `part.0` of `part.1` of a shadow map drawn over several frames (`Client::render_far_shadows`):
+/// spread by a hash, so each share is a scatter over the whole map and costs about as much.
+fn in_part(x: i32, y: i32, z: i32, part: (u32, u32)) -> bool {
+    if part.1 <= 1 {
+        return true;
+    }
+    let h = (x as u32).wrapping_mul(0x9E37_79B1) ^ (y as u32).wrapping_mul(0x85EB_CA77) ^ (z as u32).wrapping_mul(0xC2B2_AE3D);
+    (h.wrapping_mul(0x27D4_EB2F) >> 16) % part.1 == part.0
+}
+
 fn mesh_draws(
     m: &GpuMesh,
     key: MeshKey,
@@ -1683,6 +1694,7 @@ impl WorldRenderer {
         cascade: usize,
         leaning: &[(u64, DVec3, Lean)],
         tint: bool,
+        part: (u32, u32),
     ) {
         let Some(pipes) = self.shadow_pipes else { return };
         let tint_pipes = self.shadow_tint_pipes;
@@ -1711,7 +1723,7 @@ impl WorldRenderer {
         let side = (16 << REGION) as f32;
         let mut draws: Vec<DrawRecord> = Vec::new();
         for (&(f, r), meshes) in &self.regions {
-            if f != 0 {
+            if f != 0 || !in_part(r.x, r.y, r.z, part) {
                 continue;
             }
             let center = ((r << REGION) - cam_cube).as_vec3() * 16.0 - cam_frac + Vec3::splat(side / 2.0);
@@ -1736,6 +1748,9 @@ impl WorldRenderer {
         // not in `regions`: they cast too (chiacraft's sun shadows), or most terrain would cast none.
         // By region, culled as a whole first (chiacraft, v64-speed).
         for (&r, cubes) in &self.table_only_regions {
+            if !in_part(r.x, r.y, r.z, part) {
+                continue;
+            }
             let center = ((r << REGION) - cam_cube).as_vec3() * 16.0 - cam_frac + Vec3::splat(side / 2.0);
             if !planes
                 .iter()
@@ -1754,7 +1769,7 @@ impl WorldRenderer {
             }
         }
         // Leaning structures (a falling tree), every face (the light's side turns with them).
-        for (i, &(id, origin, _)) in leaning.iter().enumerate() {
+        for (i, &(id, origin, _)) in leaning.iter().enumerate().filter(|_| part.0 == 0) {
             let at = (origin - (cam_cube * 16).as_dvec3()).as_vec3();
             for (&(f, _), meshes) in &self.regions {
                 if f != id {
@@ -1780,6 +1795,9 @@ impl WorldRenderer {
             for &(key, _) in &self.lod_draw {
                 let Some(&(a, counts, (y0, y1), spill)) = self.lod.get(&key) else { continue };
                 let o = key.origin();
+                if !in_part(o.x, key.level as i32, o.y, part) {
+                    continue;
+                }
                 let half = Vec3::new(key.size() as f32, (y1 - y0) as f32, key.size() as f32) / 2.0;
                 let center = Vec3::new(o.x as f32, y0 as f32, o.y as f32) + half - (cam_cube * 16).as_vec3() - cam_frac;
                 if !planes

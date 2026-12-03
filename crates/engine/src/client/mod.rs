@@ -809,6 +809,18 @@ pub struct Client {
     /// chiacraft (v64-speed): when the far map was last drawn for terrain and what drawing it cost
     /// the frame thread: loading terrain waits at least FAR_TERRAIN_SHARE times that.
     shadow_far_cost: (Option<std::time::Instant>, f32),
+    /// chiacraft (v64-speed): a far map drawn over several frames into the second map
+    /// (`shadow_far_back`), a share a frame, while the world samples the first with the light it
+    /// was drawn with (`shadow_far_front`); swapped when the last share is drawn. A big view's map
+    /// drawn whole (100 ms of records at view 64) made a hitch each time a flying player crossed
+    /// a `FAR_ANCHOR` cell.
+    shadow_far_pending: Option<FarPending>,
+    /// The second far map and its bindless index, made the first time a redraw is split.
+    shadow_far_back: Option<(weft_render::TextureId, u32)>,
+    /// What the far map sampled holds: its light about its anchor, and the anchor.
+    shadow_far_front: Option<(glam::Mat4, glam::DVec3)>,
+    /// This frame's share of the far map (`prepare_shadows` plans it, `render_far_shadows` draws).
+    shadow_far_job: Option<FarJob>,
     /// The maps' size in texels (`core:shadow_size`), as they were made.
     shadow_size: u32,
     /// The far shadow map's reach to each side (blocks, `core:shadow_far`; 400 as made).
@@ -1332,6 +1344,10 @@ impl Client {
             shadow_far_index: 0,
             shadow_far_drawn: None,
             shadow_far_anchored: glam::Mat4::IDENTITY,
+            shadow_far_pending: None,
+            shadow_far_back: None,
+            shadow_far_front: None,
+            shadow_far_job: None,
             shadow_far_age: 0,
             shadow_far_cost: (None, 0.0),
             shadow_size: 2048,
@@ -3854,6 +3870,10 @@ impl Client {
         if let Some(t) = self.shadow_far_map.take() {
             gpu.destroy_texture(t);
         }
+        if let Some((t, _)) = self.shadow_far_back.take() {
+            gpu.destroy_texture(t);
+        }
+        self.forget_far_map();
         if let Some((ts, _)) = self.shadow_tint.take() {
             for t in ts {
                 gpu.destroy_texture(t);
@@ -4485,6 +4505,7 @@ impl Client {
     pub fn prepare_shadows(&mut self, gpu: &mut dyn Backend) {
         self.shadow.1 = false;
         self.shadow_far.1 = false;
+        self.shadow_far_job = None;
         // `--no-shadows`: a benchmark leaving the shadow map out.
         let level = shadow_setting("core:shadows", 2.0) as u32;
         if level == 0
@@ -4501,13 +4522,14 @@ impl Client {
             _ => 4096,
         };
         if size != self.shadow_size {
-            for t in [self.shadow_map.take(), self.shadow_far_map.take()]
+            for t in [self.shadow_map.take(), self.shadow_far_map.take(), self.shadow_far_back.take().map(|b| b.0)]
                 .into_iter()
                 .flatten()
                 .chain(self.shadow_tint.take().into_iter().flat_map(|(ts, _)| ts))
             {
                 gpu.destroy_texture(t);
             }
+            self.forget_far_map();
             self.shadow_size = size;
         }
         // By day the sun's shadows, by night the moon's where it stands (none when it is down), or
@@ -4555,7 +4577,7 @@ impl Client {
             let t = map(gpu, "far shadow map");
             self.shadow_far_index = gpu.texture_index(t);
             self.shadow_far_map = Some(t);
-            self.shadow_far_drawn = None;
+            self.forget_far_map();
         }
         // The far map's reach (`core:shadow_far`: auto 2000 with the HDR world, 400 without; to 2400):
         // drawn again when it changes.
@@ -4564,13 +4586,13 @@ impl Client {
         let reach = if set <= 0.0 { auto } else { set.clamp(200.0, 2400.0) };
         if reach != self.shadow_far_reach {
             self.shadow_far_reach = reach;
-            self.shadow_far_drawn = None;
+            self.forget_far_map();
         }
         // chiacraft: drawn again when the distant trees go into it or out (`core:shadow_far_trees`).
         let trees = self.render.forest_shadows();
         if trees != self.shadow_far_trees {
             self.shadow_far_trees = trees;
-            self.shadow_far_drawn = None;
+            self.forget_far_map();
         }
         let cam = self.render_camera();
         self.shadow = (light_box(dir, cam.pos, near_shadow_reach().0, SHADOW_DEPTH, size), true);
@@ -4582,14 +4604,105 @@ impl Client {
         let anchor = ((cam.pos / FAR_ANCHOR).floor() + 0.5) * FAR_ANCHOR;
         let anchored = light_box(dir, anchor, reach, reach * FAR_DEPTH / FAR_REACH, size);
         self.shadow_far_anchored = anchored;
-        let from_cam = glam::Mat4::from_translation((cam.pos - anchor).as_vec3());
-        self.shadow_far = (anchored * from_cam, level >= 2);
+        // chiacraft (v64-speed): the world samples the map it has, with the light it was drawn
+        // with, while a new one is drawn a share a frame (`plan_far_shadows`).
+        let (held, at) = if level >= 2 { self.plan_far_shadows(gpu, anchored, anchor) } else { (anchored, anchor) };
+        let from_cam = glam::Mat4::from_translation((cam.pos - at).as_vec3());
+        self.shadow_far = (held * from_cam, level >= 2);
+    }
+
+    /// chiacraft (v64-speed): the far map holds nothing to trust any more (made again, a new reach
+    /// or trees in or out): drawn again whole, and a redraw under way is dropped.
+    fn forget_far_map(&mut self) {
+        self.shadow_far_drawn = None;
+        self.shadow_far_pending = None;
+        self.shadow_far_front = None;
+        self.shadow_far_job = None;
+    }
+
+    /// chiacraft (v64-speed): whether the far map is drawn again, and this frame's share of it.
+    /// Kept from an earlier frame while neither the light about its anchor (in whole texels and
+    /// `settled` steps) nor the terrain has moved: walking within a cell, the far map costs
+    /// nothing. Terrain that loads (every mesh bumps `terrain_epoch`) waits FAR_TERRAIN_WAIT
+    /// frames and a time of the draw's cost's share. A redraw costing more than FAR_PART_SECS is
+    /// drawn into the second map over several frames, a share each (`WorldRenderer::draw_shadow`'s
+    /// `part`), and the maps swap the frame its last share is drawn (the far pass comes before the
+    /// world's). Returns the light about its anchor, and the anchor, of the map the world samples
+    /// this frame.
+    fn plan_far_shadows(&mut self, gpu: &mut dyn Backend, anchored: glam::Mat4, anchor: glam::DVec3) -> (glam::Mat4, glam::DVec3) {
+        let Some(front) = self.shadow_far_map else { return (anchored, anchor) };
+        let front_index = self.shadow_far_index;
+        if self.shadow_far_pending.is_none() {
+            self.shadow_far_age = self.shadow_far_age.saturating_add(1);
+            let drawn = (anchored.to_cols_array(), self.render.terrain_epoch);
+            let light_moved = self.shadow_far_drawn.is_none_or(|d| d.0 != drawn.0);
+            let terrain_moved = self.shadow_far_drawn.is_some_and(|d| d.1 != drawn.1);
+            // And a time of its cost's share, so a big view's map (3 million records at view 64)
+            // stays a small part of the frames while terrain streams in at any frame rate: 10
+            // frames at 100 fps redrew it ten times a second.
+            let (last, cost) = self.shadow_far_cost;
+            let waited = last.is_none_or(|t| t.elapsed().as_secs_f32() >= cost * FAR_TERRAIN_SHARE);
+            if !light_moved && (!terrain_moved || self.shadow_far_age < FAR_TERRAIN_WAIT || !waited) {
+                return self.shadow_far_front.unwrap_or((anchored, anchor));
+            }
+            self.shadow_far_drawn = Some(drawn);
+            self.shadow_far_age = 0;
+            self.shadow_far_redraws.0[if light_moved { 0 } else { 1 }] += 1;
+            let now = std::time::Instant::now();
+            let since = *self.shadow_far_redraws.1.get_or_insert(now);
+            if now.duration_since(since).as_secs_f32() >= 10.0 {
+                let [light, terrain] = self.shadow_far_redraws.0;
+                log::info!(
+                    "far shadow map: drawn {} times in {:.0} s ({light} light moved, {terrain} terrain changed), {} distant tree quads in it, last cost {:.1} ms",
+                    light + terrain,
+                    now.duration_since(since).as_secs_f32(),
+                    self.render.far_forest_quads,
+                    cost * 1000.0,
+                );
+                self.shadow_far_redraws = ([0; 2], Some(now));
+            }
+            // Whole the first time (the world has no map to sample meanwhile).
+            let parts = if self.shadow_far_front.is_none() { 1 } else { ((cost / FAR_PART_SECS).ceil() as u32).clamp(1, FAR_PARTS_MAX) };
+            self.shadow_far_pending = Some(FarPending { anchored, anchor, part: 0, parts, cost: 0.0 });
+        }
+        let p = *self.shadow_far_pending.as_ref().expect("planned above");
+        let last = p.part + 1 == p.parts;
+        let target = if p.parts == 1 {
+            front
+        } else {
+            let (back, _) = *self.shadow_far_back.get_or_insert_with(|| {
+                let t = gpu.create_texture(
+                    &weft_render::TextureDesc {
+                        width: self.shadow_size,
+                        height: self.shadow_size,
+                        mips: 1,
+                        format: weft_render::Format::Depth32,
+                        render_target: true,
+                    },
+                    "far shadow map (drawn over frames)",
+                );
+                (t, gpu.texture_index(t))
+            });
+            if last {
+                // Its last share: the maps swap now, so this frame's world samples the new one.
+                let (b, bi) = self.shadow_far_back.take().expect("made above");
+                self.shadow_far_back = Some((front, front_index));
+                self.shadow_far_map = Some(b);
+                self.shadow_far_index = bi;
+            }
+            back
+        };
+        self.shadow_far_job = Some(FarJob { target, anchored: p.anchored, anchor: p.anchor, part: p.part, parts: p.parts });
+        if last {
+            self.shadow_far_front = Some((p.anchored, p.anchor));
+        }
+        self.shadow_far_front.unwrap_or((anchored, anchor))
     }
 
     /// The sun's shadow map, after `render` posed this frame's models (the pass is put before the
     /// world's in the frame's list): the terrain and the models, the player's own body too.
     pub fn render_shadows(&mut self, gpu: &mut dyn Backend, list: &mut CommandList, frame: &FrameInfo) {
-        let (Some(map), Some(far_map)) = (self.shadow_map, self.shadow_far_map) else { return };
+        let (Some(map), Some(_)) = (self.shadow_map, self.shadow_far_map) else { return };
         let cam = self.render_camera();
         while self.shadow_bufs.len() < gpu.frames_in_flight() {
             self.shadow_bufs.push(gpu.create_buffer(
@@ -4605,7 +4718,7 @@ impl Client {
         if let (light, true) = self.shadow {
             self.render_near_shadows(gpu, list, frame, &cam, light, map, scene);
         }
-        self.render_far_shadows(gpu, list, frame, &cam, far_map, scene);
+        self.render_far_shadows(gpu, list, frame, &cam, scene);
     }
 
     /// The near cascade: the terrain and the models, the player's own body too.
@@ -4643,7 +4756,7 @@ impl Client {
         // holds the models alone (mobs, the player), which the world's rays don't see.
         if !self.render.rt_traced() {
             self.render
-                .draw_shadow(gpu, list, frame, cam, light, buf, 0, &leaning, false);
+                .draw_shadow(gpu, list, frame, cam, light, buf, 0, &leaning, false, (0, 1));
         }
         self.entity_render.draw_shadow(gpu, list, frame, buf);
         list.push(weft_render::Cmd::EndPass);
@@ -4656,54 +4769,16 @@ impl Client {
                 depth: Some((depth, Some(0.0))),
             });
             self.render
-                .draw_shadow(gpu, list, frame, cam, light, buf, 2, &leaning, true);
+                .draw_shadow(gpu, list, frame, cam, light, buf, 2, &leaning, true, (0, 1));
             list.push(weft_render::Cmd::EndPass);
         }
     }
 
     /// The far cascade: the terrain alone, coarser, to where hills stand far off.
-    fn render_far_shadows(
-        &mut self,
-        gpu: &mut dyn Backend,
-        list: &mut CommandList,
-        frame: &FrameInfo,
-        cam: &Camera,
-        far_map: weft_render::TextureId,
-        mut scene: Scene,
-    ) {
-        let (far, true) = self.shadow_far else { return };
-        // Kept from an earlier frame while neither the light about its anchor (in whole texels and
-        // `settled` steps) nor the terrain has moved: walking within a cell, the far map costs
-        // nothing. Terrain that loads (every mesh bumps `terrain_epoch`) waits FAR_TERRAIN_WAIT
-        // frames, so streaming chunks don't redraw it every frame.
-        self.shadow_far_age = self.shadow_far_age.saturating_add(1);
-        let drawn = (self.shadow_far_anchored.to_cols_array(), self.render.terrain_epoch);
-        let light_moved = self.shadow_far_drawn.is_none_or(|d| d.0 != drawn.0);
-        let terrain_moved = self.shadow_far_drawn.is_some_and(|d| d.1 != drawn.1);
-        // chiacraft (v64-speed): and a time of its cost's share, so a big view's map (3 million
-        // records at view 64, 20-50 ms to draw) stays a small part of the frames while terrain
-        // streams in at any frame rate: 10 frames at 100 fps redrew it ten times a second.
-        let (last, cost) = self.shadow_far_cost;
-        let waited = last.is_none_or(|t| t.elapsed().as_secs_f32() >= cost * FAR_TERRAIN_SHARE);
-        if !light_moved && (!terrain_moved || self.shadow_far_age < FAR_TERRAIN_WAIT || !waited) {
-            return;
-        }
+    fn render_far_shadows(&mut self, gpu: &mut dyn Backend, list: &mut CommandList, frame: &FrameInfo, cam: &Camera, mut scene: Scene) {
+        // Planned by `plan_far_shadows`: this frame's share of a far map, if one is being drawn.
+        let (Some(job), true) = (self.shadow_far_job.take(), self.shadow_far.1) else { return };
         let began = std::time::Instant::now();
-        self.shadow_far_drawn = Some(drawn);
-        self.shadow_far_age = 0;
-        self.shadow_far_redraws.0[if light_moved { 0 } else { 1 }] += 1;
-        let now = std::time::Instant::now();
-        let since = *self.shadow_far_redraws.1.get_or_insert(now);
-        if now.duration_since(since).as_secs_f32() >= 10.0 {
-            let [light, terrain] = self.shadow_far_redraws.0;
-            log::info!(
-                "far shadow map: drawn {} times in {:.0} s ({light} light moved, {terrain} terrain changed), {} distant tree quads in it",
-                light + terrain,
-                now.duration_since(since).as_secs_f32(),
-                self.render.far_forest_quads,
-            );
-            self.shadow_far_redraws = ([0; 2], Some(now));
-        }
         while self.shadow_far_bufs.len() < gpu.frames_in_flight() {
             self.shadow_far_bufs.push(gpu.create_buffer(
                 size_of::<Scene>() as u64,
@@ -4711,15 +4786,26 @@ impl Client {
                 "far shadow scene",
             ));
         }
+        // Its light from where the camera is now: each share lands where the others do in the map.
+        let far = job.anchored * glam::Mat4::from_translation((cam.pos - job.anchor).as_vec3());
         scene.view_proj = far.to_cols_array_2d();
         scene.shadow_far = [0.0; 4];
         let far_buf = self.shadow_far_bufs[frame.slot];
         gpu.mapped(far_buf)[..size_of::<Scene>()].copy_from_slice(bytemuck::bytes_of(&scene));
-        list.push(weft_render::Cmd::BeginPass { motion: None, color: None, depth: Some((far_map, Some(0.0))) });
+        // Cleared by the first share, kept by the others.
+        let clear = if job.part == 0 { Some(0.0) } else { None };
+        list.push(weft_render::Cmd::BeginPass { motion: None, color: None, depth: Some((job.target, clear)) });
         self.render
-            .draw_shadow(gpu, list, frame, cam, far, far_buf, 1, &[], false);
+            .draw_shadow(gpu, list, frame, cam, far, far_buf, 1, &[], false, (job.part, job.parts));
         list.push(weft_render::Cmd::EndPass);
-        self.shadow_far_cost = (Some(began), began.elapsed().as_secs_f32());
+        let Some(p) = self.shadow_far_pending.as_mut() else { return };
+        p.cost += began.elapsed().as_secs_f32();
+        p.part += 1;
+        if p.part >= p.parts {
+            // What the whole map cost, for the next redraw's shares and the terrain's wait.
+            self.shadow_far_cost = (Some(std::time::Instant::now()), p.cost);
+            self.shadow_far_pending = None;
+        }
     }
 
     /// `list` goes in the world's pass, `early` before it.
@@ -5036,6 +5122,31 @@ const FAR_REACH: f32 = 400.0;
 /// The far shadow map's anchor snaps to this many blocks (`prepare_shadows`): its 400 blocks to
 /// each side cover the camera wherever it stands in the cell.
 const FAR_ANCHOR: f64 = 32.0;
+/// chiacraft (v64-speed): a far map redraw costing more than this of the frame thread is drawn
+/// over several frames, about this much a frame, in at most FAR_PARTS_MAX shares.
+const FAR_PART_SECS: f32 = 0.004;
+const FAR_PARTS_MAX: u32 = 16;
+
+/// chiacraft (v64-speed): a far map being drawn a share a frame (`Client::plan_far_shadows`).
+#[derive(Clone, Copy)]
+struct FarPending {
+    anchored: glam::Mat4,
+    anchor: glam::DVec3,
+    part: u32,
+    parts: u32,
+    /// The frame thread's time on its shares so far.
+    cost: f32,
+}
+
+/// chiacraft (v64-speed): this frame's share of a far map.
+#[derive(Clone, Copy)]
+struct FarJob {
+    target: weft_render::TextureId,
+    anchored: glam::Mat4,
+    anchor: glam::DVec3,
+    part: u32,
+    parts: u32,
+}
 /// Seconds the weather's sky takes to gather (or clear) where the player is, and the rain to come
 /// in once it has (`Client::weather_effects`); and how far apart the places are that it asks for
 /// rain round the player (blocks: three across span about three chunks).
