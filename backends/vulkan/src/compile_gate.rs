@@ -10,6 +10,14 @@
 //! machine has free (the smaller of free physical memory and the system's commit left). One
 //! compile is always let through, so a warm never stops; a held one waits for another to finish.
 //! Where the process's memory can't be read (macOS) nothing is held.
+//!
+//! A compile is also let through while all those in flight, at their whole guesses, and its own
+//! fit in half of the memory free now (the ceiling does not follow the process's other growth).
+//! A small compile is let through beside the big ones while the small ones in flight with it fit
+//! in a quarter of the memory free now (`SMALL_SHARE`): the ceiling is set when a busy spell
+//! starts, so on a Pixel 10 (12-03) the world opening grew the process past it while the pack's
+//! one 10-minute compile ran, and the engine's own world set (found in the pipeline cache, ms
+//! each) waited 412 s behind it with the join.
 
 use std::sync::{Condvar, Mutex};
 use std::time::Duration;
@@ -22,8 +30,8 @@ pub(crate) const BYTES_PER_EXPRESSION: u64 = 4 * 1024;
 const BASE_BYTES: u64 = 32 << 20;
 
 struct State {
-    /// The guesses of the compiles in flight.
-    running: Vec<u64>,
+    /// The guesses of the compiles in flight, and whether each went in as a small one.
+    running: Vec<(u64, bool)>,
     /// Set when the first compile of a busy spell starts: the commit then (nothing compiling)
     /// and the ceiling from it.
     idle_commit: u64,
@@ -33,16 +41,20 @@ struct State {
     peak: u64,
 }
 
+/// A compile whose guess fits in this share of the memory free now, with the small ones in flight,
+/// goes in at once (see the module).
+const SMALL_SHARE: u64 = 4;
+
 static STATE: Mutex<State> = Mutex::new(State { running: Vec::new(), idle_commit: 0, ceiling: 0, held: 0, peak: 0 });
 static DONE: Condvar = Condvar::new();
 
 /// A compile let through; dropping it says the compile is over.
-pub(crate) struct Ticket(u64);
+pub(crate) struct Ticket(u64, bool);
 
 impl Drop for Ticket {
     fn drop(&mut self) {
         let mut s = STATE.lock().unwrap();
-        if let Some(i) = s.running.iter().position(|&e| e == self.0) {
+        if let Some(i) = s.running.iter().position(|&e| e == (self.0, self.1)) {
             s.running.swap_remove(i);
         }
         DONE.notify_all();
@@ -72,8 +84,22 @@ pub(crate) fn enter(guess: u64, label: &str, stop: Option<&std::sync::atomic::At
         s.peak = s.peak.max(commit);
         // The larger of what is committed now and what the compiles in flight were guessed to
         // reach: a compile commits as it goes, so early on the commit alone says too little.
-        let expected = commit.max(s.idle_commit + s.running.iter().sum::<u64>());
+        let expected = commit.max(s.idle_commit + s.running.iter().map(|r| r.0).sum::<u64>());
         if expected + guess <= s.ceiling {
+            break;
+        }
+        // Small: with the small ones in flight, within a share of what is free now.
+        let small_running: u64 = s.running.iter().filter(|r| r.1).map(|r| r.0).sum();
+        let share = budget().map_or(free, |b| b.min(free)) / SMALL_SHARE;
+        if small_running + guess <= share {
+            s.running.push((guess, true));
+            return Some(Ticket(guess, true));
+        }
+        // Or by what is free now: every compile in flight counted at its whole guess (some of it
+        // committed already, so counted twice: the safe side), within half of the memory free. The
+        // ceiling above is fixed when the spell starts, and the world opening meanwhile (a phone's
+        // 2.9 GB ceiling under a 3.2 GB process, 12-03) held every later compile for good.
+        if budget().is_none() && s.running.iter().map(|r| r.0).sum::<u64>() + guess <= free / 2 {
             break;
         }
         if !said {
@@ -94,8 +120,8 @@ pub(crate) fn enter(guess: u64, label: &str, stop: Option<&std::sync::atomic::At
         }
         s = DONE.wait_timeout(s, Duration::from_millis(250)).unwrap().0;
     }
-    s.running.push(guess);
-    Some(Ticket(guess))
+    s.running.push((guess, false));
+    Some(Ticket(guess, false))
 }
 
 /// `WEFT_COMPILE_MEMORY_GB`: the compiles' budget over the idle commit in GB, in place of half
