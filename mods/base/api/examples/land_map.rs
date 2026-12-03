@@ -146,6 +146,8 @@ fn colour(f: &Fields, x: i32, z: i32, h: i32, rock: bool, after: bool) -> ([u8; 
         "sequoia_grove" => [175, 70, 45],
         "western_redwoods" => [140, 60, 45],
         "wooded_parkland" => [165, 175, 95],
+        "woodland_hardwoods" => [110, 126, 64],
+        "yorkshire_moor" => [138, 106, 130],
         "desert" => [220, 200, 130],
         "savanna" => [170, 165, 80],
         "swamp" => [90, 105, 60],

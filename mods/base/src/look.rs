@@ -372,6 +372,17 @@ pub static LOOK_RT_ALPHA_EXACT: Config<f32> = Config::named("look_rt_alpha_exact
 /// 20 up; d151: the denoiser holds it, no new grain). 0: 12, the softer disc the shadows had before
 /// (2.6x the real sun's).
 pub static LOOK_SUN_CONE: Config<f32> = Config::named("look_sun_cone");
+/// Option 154: under path tracing, how much brighter than at its 5-block match a lamp's light may get
+/// nearer (0 as made: 3, `PT_NEE_HOT`). At 3 a lamp's light is flat with distance within 2.9 blocks,
+/// a torch's pool about 13x dimmer at its foot than the inverse square (rt-accuracy s2); 1000 lifts
+/// the plateau. For Ronald's before/after: the default stays until he picks.
+pub static LOOK_PT_LAMP_HOT: Config<f32> = Config::named("look_pt_lamp_hot");
+/// Option 156: under path tracing, a flame (torch, candle) as a sphere light of this radius in blocks,
+/// sampled by solid angle: the exact inverse square outside it, its own radiance inside, no plateau,
+/// no per-draw cap and no near cap on a flame's light (glowing blocks keep theirs). 0.09 as made, a
+/// torch's flame (Ronald 12-03, "make D default"); 0 the old flame, so arms A to C stay choosable with
+/// `look_pt_lamp_hot` and `core:pt_nee_near_cap`. Rt-accuracy s6 arm D.
+pub static LOOK_PT_LAMP_SPHERE: Config<f32> = Config::named("look_pt_lamp_sphere");
 /// In the path tracer, the share of a metal's diffuse light it keeps (LabPBR metals: gold, iron,
 /// copper blocks). 0.5 as made, the world's pass's own (`lit * (1 - 0.5 * metal)`: with none the
 /// storeroom's iron and gold traced near black, pt1_rtxd_m2). 0 is physical and Remix's: a metal
@@ -777,6 +788,8 @@ pub fn register(r: &mut Registry) {
             .step(1.0),
     );
     crate::developer::page(r.config(&LOOK_SUN_CONE).float(4.65, 0.0, 30.0));
+    crate::developer::page(r.config(&LOOK_PT_LAMP_HOT).float(0.0, 0.0, 1000.0));
+    crate::developer::page(r.config(&LOOK_PT_LAMP_SPHERE).float(0.09, 0.0, 0.5));
     crate::developer::page(r.config(&LOOK_PT_METAL_DIFFUSE).float(0.5, 0.0, 1.0));
     crate::developer::page(r.config(&LOOK_PT_LAMP_AIR).float(0.002, 0.0, 1.0));
     crate::developer::page(r.config(&LOOK_PCSS).float(1.0, 0.0, 1.0));
