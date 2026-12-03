@@ -629,6 +629,16 @@ pub async fn run(t: T, src: String) -> R {
         .map_err(|e| if e.starts_with(VOID) { e } else { format!("{}: {e}", STEP.lock().map(|s| s.clone()).unwrap_or_default()) })
 }
 
+/// Until the player is in the world (at once once joined). An imported world at view 64 can take
+/// minutes to enter on a cold disk, so the wait is long.
+async fn joined(t: &T) -> R {
+    if t.flag(cf::JOINED) {
+        return Ok(());
+    }
+    t.until("the world joined", Duration::from_secs(900), |t| t.flag(cf::JOINED))
+        .await
+}
+
 async fn run_lines(t: T, src: String) -> R {
     let started = Instant::now();
     let mut via: Vec<[f64; 5]> = Vec::new();
@@ -769,8 +779,15 @@ async fn run_lines(t: T, src: String) -> R {
                 }
             }
             "look" => t.c().set_look(num(0, 0.0), num(1, 0.0)),
-            "chat" => t.c().say(rest),
+            // A command said before the player is in the world was lost (join-speed 12-03: a script's
+            // first `chat /tk mode spectator` ran during the join, the player stayed in survival and
+            // fell): chat and op wait for the join first.
+            "chat" => {
+                joined(&t).await?;
+                t.c().say(rest)
+            }
             "chatf" => {
+                joined(&t).await?;
                 let (file, text) = rest.split_once(' ').unwrap_or((rest, ""));
                 let mut content = String::new();
                 t.until("chat file", Duration::from_secs(120), |_| {
@@ -784,6 +801,7 @@ async fn run_lines(t: T, src: String) -> R {
                 t.c().say(&text.replace("{}", &content));
             }
             "op" => {
+                joined(&t).await?;
                 let answer = t.op(rest).await?;
                 weft_sdk::info!("op {rest}:\n{answer}");
             }
