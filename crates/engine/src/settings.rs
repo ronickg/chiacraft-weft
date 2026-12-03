@@ -20,6 +20,12 @@ pub fn upscaler() -> u32 {
     number("core:upscaler") as u32
 }
 
+/// How much the world's image is sharpened after anti-aliasing and the upscale (`core:sharpen`, 0
+/// off .. 1 FSR 1's RCAS at its strongest). For the shaders as `scene.upscale.y`.
+pub fn sharpen() -> f32 {
+    number("core:sharpen") as f32
+}
+
 /// The largest GUI scale a window shows whole (vanilla's 320x240 per step); auto uses it.
 /// The GUI pixels every screen needs to fit whole (chiacraft: the widest and tallest window, the
 /// animal screen at about 385 x 300 with its tab, and a margin round it). The automatic scale,

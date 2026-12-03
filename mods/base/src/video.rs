@@ -39,6 +39,8 @@ pub static FX_BLOOM: Config<i32> = Config::named("fx_bloom");
 static RENDER_SCALE: Config<f32> = Config::named("core:render_scale");
 /// How the world drawn at a render scale under 1 is scaled up: 0 bilinear, 1 FSR 1, 2 Snapdragon GSR 1.
 static UPSCALER: Config<i32> = Config::named("core:upscaler");
+/// How much the world is sharpened after anti-aliasing and the upscale (FSR 1's RCAS): 0 off .. 1.
+static SHARPEN: Config<f32> = Config::named("core:sharpen");
 static SHADOWS: Config<i32> = Config::named("core:shadows");
 static SHADOW_SIZE: Config<i32> = Config::named("core:shadow_size");
 /// The near sun shadows bent toward the player, Bliss's (`core:shadow_warp`): 1 on, 0 the flat map.
@@ -396,13 +398,14 @@ const ROW_VSYNC: usize = 3;
 const ROW_FPS_CAP: usize = 4;
 const ROW_AA: usize = 5;
 const ROW_UPSCALER: usize = 6;
+const ROW_SHARPEN: usize = 7;
 
 /// A group's heading on the Graphics tab (`video.base.group.<name>`).
 fn group_heading(ui: &mut Ui, t: f32, name: &str) {
     crate::settings_ui::heading(ui, t, &format!("video.base.group.{name}"));
 }
 
-const ROWS: [Row; 7] = [
+const ROWS: [Row; 8] = [
     Row {
         key: "render_scale",
         // 0 is Auto: 0.65 on a big high-density screen, 1 elsewhere (`auto_render_scale`), written
@@ -453,6 +456,14 @@ const ROWS: [Row; 7] = [
         get: || UPSCALER.get() as f64,
         set: |v| UPSCALER.set(v as i32),
         shown: |v| word(["smooth", "fsr1", "gsr1"][(v as usize).min(2)]),
+    },
+    // chiacraft (12-03, phones' blur): FSR 1's RCAS after anti-aliasing and the upscale.
+    Row {
+        key: "sharpen",
+        values: &[0.0, 0.25, 0.5, 0.75, 1.0],
+        get: || SHARPEN.get() as f64,
+        set: |v| SHARPEN.set(v as f32),
+        shown: |v| if v == 0.0 { word("off") } else { ("percent".into(), (v * 100.0).round() as i64) },
     },
 ];
 
@@ -1746,7 +1757,7 @@ pub fn register(r: &mut Registry) {
                     });
                 }
                 group_heading(ui, t, "frame");
-                for i in [ROW_RENDER_SCALE, ROW_UPSCALER, ROW_AA, ROW_VSYNC, ROW_FPS_CAP] {
+                for i in [ROW_RENDER_SCALE, ROW_UPSCALER, ROW_SHARPEN, ROW_AA, ROW_VSYNC, ROW_FPS_CAP] {
                     row_ui(ui, t, &ROWS, i, step);
                 }
                 // The game's own life and clouds (fireflies, motes, wind life, sky events, the soft

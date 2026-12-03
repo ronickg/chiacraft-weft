@@ -4937,7 +4937,9 @@ fn record_passes(r: &mut Running, info: &weft_render::FrameInfo, world_info: &we
         .as_ref()
         .filter(|g| g.client.camera_has(crate::tag_bits::camera::EFFECTS))
         .map_or(Vec::new(), |g| g.client.environment.post.clone());
-    let post = (r.post.on() || scaled || crate::post::hdr() || r.post.taa_on() || upscaling) && r.game.is_some();
+    // Sharpening (`core:sharpen`, chiacraft) runs in the pass that puts the world on the screen.
+    let sharpen = crate::settings::sharpen() > 0.0;
+    let post = (r.post.on() || scaled || crate::post::hdr() || r.post.taa_on() || upscaling || sharpen) && r.game.is_some();
     // Gathered over frames (temporal anti-aliasing), the world is drawn a fraction of a pixel
     // aside each frame, and its pass draws the motion image too (whenever the pipelines have it).
     crate::post::next_jitter(post && (r.post.taa_on() || upscaling), world_info.width, world_info.height);

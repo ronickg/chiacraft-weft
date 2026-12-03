@@ -703,6 +703,9 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
         // How a world drawn smaller than the window (`core:render_scale`) is scaled up: 0 bilinear,
         // 1 FSR 1's edge-adaptive upscale (`easu` in common.wgsl), 2 Snapdragon GSR 1 (`gsr`). Live.
         number("core:upscaler", ck::INT, 0.0, 0.0, 2.0, 1.0),
+        // chiacraft (12-03, phones' blur): the world's image sharpened after temporal anti-aliasing
+        // and the upscale, FSR 1's RCAS (`rcas` in common.wgsl): 0 off, 1 its strongest. Live.
+        number("core:sharpen", ck::FLOAT, 0.0, 0.0, 1.0, 0.05),
         // The GPU, as the renderer found it (`Backend::device_*`), for mods to read: put at start,
         // never saved by a player (the base game's first quality preset, Research round 19, 7).
         string("core:gpu_name", ""),

@@ -82,11 +82,14 @@ def main():
     exe = ".exe" if windows else ""
     bat = ".bat" if windows else ""
 
-    # The game's mods: those `weft dist` ships.
+    # The game's mods: those `weft dist` ships. chiacraft: ANDROID_TESTKIT=1 adds the test kit, for
+    # scripted runs on a phone (`--script` in options.txt); never in a player's APK.
+    extra = {"testkit"} if os.environ.get("ANDROID_TESTKIT") == "1" else set()
     mods = []
     for d in sorted((ROOT / "mods").iterdir()):
         manifest = d / "Cargo.toml"
-        if manifest.is_file() and not any(l.replace(" ", "") == "dist=false" for l in manifest.read_text().splitlines()):
+        dev_only = manifest.is_file() and any(l.replace(" ", "") == "dist=false" for l in manifest.read_text().splitlines())
+        if manifest.is_file() and (not dev_only or d.name in extra):
             mods.append(d)
 
     env = dict(os.environ)

@@ -27,6 +27,12 @@ on:
           asked for; a tag builds all four.
         required: false
         default: windows-x64 linux-x64 macos-arm64 android-arm64
+      android_testkit:
+        description: >-
+          Put the test kit in the APK, for scripted runs on a phone (--script in options.txt).
+          Test builds only; the APK's name says testkit.
+        required: false
+        default: "false"
   push:
     tags: ["chiacraft-v*"]
 
@@ -244,6 +250,7 @@ jobs:
         env:
           KEYSTORE: ${{ secrets.ANDROID_KEYSTORE }}
           WEFT_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_TESTKIT: ${{ inputs.android_testkit == 'true' && '1' || '0' }}
         run: |
           if [ -n "$KEYSTORE" ] && [ -n "$WEFT_KEYSTORE_PASSWORD" ]; then
             printf %s "$KEYSTORE" | base64 --decode > "$RUNNER_TEMP/release.keystore"
@@ -264,6 +271,7 @@ jobs:
           # the runner's own /usr/include: point it at the NDK's sysroot, with the API level the NDK wants.
           export BINDGEN_EXTRA_CLANG_ARGS_aarch64_linux_android="--target=aarch64-linux-android26 --sysroot=$ANDROID_NDK_LATEST_HOME/toolchains/llvm/prebuilt/linux-x86_64/sysroot"
           apk="dist/chiacraft-$LABEL-android-arm64.apk"
+          [ "$ANDROID_TESTKIT" != 1 ] || apk="dist/chiacraft-$LABEL-android-arm64-testkit.apk"
           python3 .github/android/build.py "$apk"
           rm -f "$RUNNER_TEMP/release.keystore"
           # The signer's certificate, printed whole (its line names vary with the signing scheme:

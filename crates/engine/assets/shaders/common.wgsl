@@ -1107,6 +1107,56 @@ fn world_upscaled(t: u32, uv: vec2<f32>, frag: vec2<f32>, upscaler: f32) -> vec4
     return vec4(easu(t, uv), bilinear.a);
 }
 
+// `world_upscaled`, then sharpened (chiacraft 12-03): `upscale` is `scene.upscale`, x the upscaler,
+// y `core:sharpen` (0 none, 1 FSR 1's RCAS at its strongest). A pack's post.wgsl calling
+// `world_upscaled` itself keeps working, unsharpened.
+fn world_finished(t: u32, uv: vec2<f32>, frag: vec2<f32>, upscale: vec4<f32>) -> vec4<f32> {
+    let color = world_upscaled(t, uv, frag, upscale.x);
+    if upscale.y <= 0.0 {
+        return color;
+    }
+    return vec4(rcas(t, uv, color.rgb, upscale.y), color.a);
+}
+
+// AMD FidelityFX Super Resolution 1's robust contrast-adaptive sharpening (RCAS, `FsrRcasF` with
+// its noise damping, from `ffx_fsr1.h`, MIT licence as EASU above; chiacraft 12-03, phones' blur).
+// `c` is the colour at `uv` (upscaled or not), sharpened against the '+' of the world image's
+// texels round it: under a render scale that is the image's own pixel spacing, so it restores
+// what the drawing and temporal anti-aliasing softened before the upscale stretched it. Filtered
+// as x / (1 + x), as EASU, the HDR world going past 1. `amount` scales the lobe: 1 is RCAS's
+// sharpness 0 (its most), 0.5 about one stop less.
+fn rcas(t: u32, uv: vec2<f32>, c: vec3<f32>, amount: f32) -> vec3<f32> {
+    let size = vec2<i32>(textureDimensions(textures[t]));
+    let p = clamp(vec2<i32>(floor(uv * vec2<f32>(size))), vec2(0), size - 1);
+    //    b
+    //  d e f
+    //    h
+    let b = easu_in(t, p + vec2(0, -1), size);
+    let d = easu_in(t, p + vec2(-1, 0), size);
+    let f = easu_in(t, p + vec2(1, 0), size);
+    let h = easu_in(t, p + vec2(0, 1), size);
+    let ce = max(c, vec3(0.0));
+    let e = ce / (1.0 + ce);
+    let mn4 = min(min(b, d), min(f, h));
+    let mx4 = max(max(b, d), max(f, h));
+    // The lobe that keeps every channel in 0..1 (FSR_RCAS_LIMIT 0.25 - 1/16 at most).
+    let hit_min = min(mn4, e) / max(4.0 * mx4, vec3(1e-5));
+    let hit_max = (1.0 - max(mx4, e)) / min(4.0 * min(mn4, e) - 4.0, vec3(-1e-5));
+    let lobe3 = max(-hit_min, hit_max);
+    var lobe = max(-0.1875, min(max(lobe3.r, max(lobe3.g, lobe3.b)), 0.0)) * clamp(amount, 0.0, 1.0);
+    // Less on noise: a pixel standing out from all four round it (grain, dithering) is not an edge.
+    let bl = easu_luma(b);
+    let dl = easu_luma(d);
+    let el = easu_luma(e);
+    let fl = easu_luma(f);
+    let hl = easu_luma(h);
+    let range = max(max(max(bl, dl), max(el, fl)), hl) - min(min(min(bl, dl), min(el, fl)), hl);
+    let nz = clamp(abs(0.25 * (bl + dl + fl + hl) - el) / max(range, 1e-5), 0.0, 1.0);
+    lobe *= 1.0 - 0.5 * nz;
+    let s = clamp((lobe * (b + d + f + h) + e) / (4.0 * lobe + 1.0), vec3(0.0), vec3(0.9999));
+    return s / (1.0 - s);
+}
+
 // ---- temporal anti-aliasing's motion (`post::Post`, `weft_render::MOTION_FORMAT`) ----
 
 // How far a point drawn at `clip` (this frame's `view_proj`, jittered) moved on the screen since
