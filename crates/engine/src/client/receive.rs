@@ -61,6 +61,7 @@ impl Client {
             }
             ToClient::PrepareJoin { dim, pos, seed, look } => {
                 self.preparing_since = Some(Instant::now());
+                crate::chiacraft::join_timeline::mark("prepare-join received");
                 (self.player.yaw, self.player.pitch) = (look[0], look[1]);
                 self.player.pos = pos;
                 self.player.prev = pos;
@@ -74,6 +75,11 @@ impl Client {
                 self.selected = selected as usize;
                 self.tick_accum = 0.0;
                 self.joined = true;
+                let (n, m, secs) = std::mem::take(&mut self.join_lod_columns);
+                crate::chiacraft::join_timeline::mark(format_args!(
+                    "client took {n} saved far columns in {m} messages before the welcome: {secs:.3} s"
+                ));
+                crate::chiacraft::join_timeline::mark("welcome received: joined");
             }
             ToClient::Cube { dim, frame, pos, cube, edit } if dim == self.world.dim => {
                 if frame == 0 {
@@ -320,7 +326,16 @@ impl Client {
             }
             ToClient::Cracks(list) => self.others_mining = list,
             ToClient::StopSprint => self.sprint_stopped = true,
-            ToClient::LodColumns { dim, all, part, cols } => self.lod.set_columns(dim, all, part, &cols),
+            ToClient::LodColumns { dim, all, part, cols } => {
+                // chiacraft (join-speed): what the saved far columns cost the client while it joins.
+                let t = Instant::now();
+                self.lod.set_columns(dim, all, part, &cols);
+                if !self.joined && crate::chiacraft::join_timeline::active() {
+                    self.join_lod_columns.0 += cols.len();
+                    self.join_lod_columns.1 += 1;
+                    self.join_lod_columns.2 += t.elapsed().as_secs_f64();
+                }
+            }
             // chiacraft, test only: an imported world's far grid; upstream's distant terrain
             // doesn't read it (yet, `notes/ENGINE_CHANGES.md`).
             ToClient::LodFar { .. } => {}

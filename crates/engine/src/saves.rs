@@ -707,6 +707,7 @@ impl Storage {
             saved.iter().map(|s| s.len()).sum::<usize>(),
             t_headers.elapsed().as_secs_f32()
         );
+        crate::chiacraft::join_timeline::mark(format_args!("storage: {} region headers read", files.len()));
         let lod = dim_dirs
             .iter()
             .enumerate()
@@ -721,6 +722,7 @@ impl Storage {
                 tops
             })
             .collect();
+        crate::chiacraft::join_timeline::mark("storage: saved far columns' index read (lod_tops)");
         let far = dim_dirs
             .iter()
             .map(|dir| {
@@ -729,6 +731,7 @@ impl Storage {
                     .map(std::sync::Arc::new)
             })
             .collect();
+        crate::chiacraft::join_timeline::mark("storage: far.bin read (imported worlds)");
         Storage {
             meta,
             ids,
