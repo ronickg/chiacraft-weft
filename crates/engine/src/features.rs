@@ -126,13 +126,20 @@ impl Grade {
             .saturating_add(self.per_block.wrapping_mul(up) >> 8)
             .clamp(0, 4096)
     }
-
 }
 
 /// chiacraft (terrain-wins): whether a grid start at (`x`, `z`) (blocks) on ground `height` high
 /// with random bits `random` is taken away by its height thinning (`Grade`) and the mod's share
 /// (`THIN_SHARE`), their shares added, 0 to 1, drawn from bits 24 up.
-pub fn thinned_by_share(grade: Option<&Grade>, share: Option<(ModId, abi::Callback)>, f: &weft_noise::fixed::Fields, x: i32, z: i32, height: i32, random: u64) -> bool {
+pub fn thinned_by_share(
+    grade: Option<&Grade>,
+    share: Option<(ModId, abi::Callback)>,
+    f: &weft_noise::fixed::Fields,
+    x: i32,
+    z: i32,
+    height: i32,
+    random: u64,
+) -> bool {
     if grade.is_none() && share.is_none() {
         return false;
     }

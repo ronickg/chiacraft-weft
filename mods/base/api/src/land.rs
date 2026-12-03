@@ -856,7 +856,7 @@ pub fn features() -> Vec<Landform> {
                 GpuAsk::Groups(groups) => gpu::tables_groups(f, groups, out),
             }
         })
-            .named("land"),
+        .named("land"),
     ]
 }
 
@@ -1005,7 +1005,9 @@ pub const TREELINE_THIN_PER_BLOCK: f32 = (1.0 / TREELINE_BAND) as f32;
 pub fn treeline_share(f: &Fields, x: i32, z: i32, height: i32) -> i32 {
     let band = TREELINE_BAND * SNOW_COOLING;
     let mask = mul(q12(TREE_COLD + band) - snow_cold(&Here::new(f, x * 16, z * 16)), q12(1.0 / band));
-    let k = (TREELINE_THIN_PER_BLOCK as f64 * (1 << 20) as f64).round().clamp(-65536.0, 65536.0) as i32;
+    let k = (TREELINE_THIN_PER_BLOCK as f64 * (1 << 20) as f64)
+        .round()
+        .clamp(-65536.0, 65536.0) as i32;
     mask.saturating_add(k.wrapping_mul((height - SEA).clamp(-32767, 32767)) >> 8)
         .clamp(0, ONE)
 }
@@ -1028,7 +1030,9 @@ pub fn snow_steep(h: &Here) -> i32 {
 /// `h` (blocks) above the sea: what a rule `cooled` by the height tests (the engine's
 /// `server::terrain::Cond::value`, the same integers).
 pub fn cooled(v: i32, per_block: f64, h: i32) -> i32 {
-    let k = (per_block * (1 << 20) as f64).round().clamp(-65536.0, 65536.0) as i32;
+    let k = (per_block * (1 << 20) as f64)
+        .round()
+        .clamp(-65536.0, 65536.0) as i32;
     v.wrapping_sub(k.wrapping_mul((h - SEA).clamp(-32767, 32767)) >> 8)
 }
 
@@ -1935,7 +1939,9 @@ pub fn tree_share(f: &Fields, x: i32, z: i32, ground: i32) -> i32 {
 /// The share (Q12) of the riverside scatter's sites taken away at (`x`, `z`) (blocks): all but on
 /// a river's or lake's bank (`bank`), fewer the wetter it is.
 pub fn riverside_share(f: &Fields, x: i32, z: i32, _ground: i32) -> i32 {
-    bank(f, x * 16, z * 16).filter(|b| !b.in_water).map_or(ONE, |b| ONE - b.wet)
+    bank(f, x * 16, z * 16)
+        .filter(|b| !b.in_water)
+        .map_or(ONE, |b| ONE - b.wet)
 }
 
 /// Biome borders that fray (Ronald, 11-04: "All 3: 1, 2, 3"): where two biomes with different
@@ -2956,7 +2962,9 @@ mod tests {
     /// exactly where a rule cooled by the height turns.
     #[test]
     fn snow_line_is_smooth_and_falls_with_the_cold() {
-        let lines: Vec<i32> = (-140..=140).map(|t| snow_line(q12(t as f64 / 100.0))).collect();
+        let lines: Vec<i32> = (-140..=140)
+            .map(|t| snow_line(q12(t as f64 / 100.0)))
+            .collect();
         assert!(lines.windows(2).all(|w| w[0] <= w[1] && w[1] - w[0] <= 1), "{lines:?}");
         assert!((snow_line(q12(-0.15)) - 146).abs() <= 2, "{}", snow_line(q12(-0.15)));
         assert!((snow_line(q12(0.12)) - 162).abs() <= 2, "{}", snow_line(q12(0.12)));
@@ -3031,8 +3039,12 @@ mod tests {
             assert_eq!(treeline_share(&f, x, z, trees - TREELINE_BAND as i32 - 2), 0);
             // Rock over the alpine ground (the same band, `ROCK_BELOW` higher), snow over the trees
             // (where the band reaches it, the snow's rule comes first).
-            let rock = (line..400).find(|&h| alpine_ground_cold(&here, h) < q12(ROCK_COLD)).unwrap();
-            let snow = (line..400).find(|&h| alpine_cold(&here, h) < q12(SNOW_COLD)).unwrap();
+            let rock = (line..400)
+                .find(|&h| alpine_ground_cold(&here, h) < q12(ROCK_COLD))
+                .unwrap();
+            let snow = (line..400)
+                .find(|&h| alpine_cold(&here, h) < q12(SNOW_COLD))
+                .unwrap();
             assert!(line < rock && trees < snow, "{line} {rock} {trees} {snow}");
             if snow - trees == (TREELINE_BELOW as i32).abs() {
                 bands += 1;
@@ -3104,7 +3116,9 @@ mod tests {
         erosion::set_on(false);
         assert_eq!(erode(&Here::new(&f, -1900 * 16, 400 * 16), || q4(SEA as f64 + 40.0)), 0, "off by default");
         erosion::set_on(true);
-        let most: f64 = (0..EROSION_OCTAVES).map(|o| EROSION_SLOPE * EROSION_WAVE / (1u32 << o) as f64 / std::f64::consts::TAU).sum();
+        let most: f64 = (0..EROSION_OCTAVES)
+            .map(|o| EROSION_SLOPE * EROSION_WAVE / (1u32 << o) as f64 / std::f64::consts::TAU)
+            .sum();
         let (mut on, mut sum, mut abs, mut flat, mut steps) = (0i64, 0i64, 0i64, 0, 0i64);
         for z in (-4000..4000).step_by(37) {
             for x in (-4000..4000).step_by(41) {

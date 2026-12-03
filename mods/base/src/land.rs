@@ -232,10 +232,7 @@ fn heights(mut t: TerrainBuilder<'_>) -> TerrainBuilder<'_> {
     };
     t = t
         .rule(snow("snow", l::SNOW_COLD))
-        .rule(
-            snow("snow_drift", l::SNOW_COLD + l::SNOW_DRIFT as f64 * l::SNOW_COOLING)
-                .field(l::SNOW_DRIFT_FIELD, l::SNOW_DRIFT_FROM..),
-        );
+        .rule(snow("snow_drift", l::SNOW_COLD + l::SNOW_DRIFT as f64 * l::SNOW_COOLING).field(l::SNOW_DRIFT_FIELD, l::SNOW_DRIFT_FROM..));
     // The mountains' bands on the same cooled field as the snow (terrain-wins step 2): bare rock
     // `ROCK_BELOW` under the snow line, alpine ground from the treeline `TREELINE_BELOW` under it
     // (its trees taken away by the scatters' `thin_by_height`); under the treeline, the climate's

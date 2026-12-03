@@ -91,9 +91,14 @@ pub fn settings_window(ui: &mut Ui, here: &str, tabs: &[crate::window::Tab], bod
 /// A button with its label at `t`, in the menus' button type.
 pub fn button(ui: &mut Ui, t: f32, key: &str, s: S, f: impl Fn(&ClientView) + Send + Sync + 'static) {
     let key = key.to_string();
-    ui.button_content(s, 0, move |c, _| f(c), |ui| {
-        ui.text_styled(S::column().class("menu_button").scale(t).no_wrap(), &key, &[]);
-    });
+    ui.button_content(
+        s,
+        0,
+        move |c, _| f(c),
+        |ui| {
+            ui.text_styled(S::column().class("menu_button").scale(t).no_wrap(), &key, &[]);
+        },
+    );
 }
 
 /// A heading over a group of rows, as the engine's (`settings.group.*`): left, at `t`.
@@ -132,7 +137,15 @@ pub fn row(
     let (name, tip) = (name.to_string(), tip.to_string());
     ui.row(S::row().gap(GAP * t), move |ui| {
         let class = row_class();
-        ui.text_styled(S::default().class(class).w(NAME_W * t).scale(t).tooltip(&tip), &name, &[]);
+        ui.text_styled(
+            S::default()
+                .class(class)
+                .w(NAME_W * t)
+                .scale(t)
+                .tooltip(&tip),
+            &name,
+            &[],
+        );
         arrow(ui, t, "video.base.less", less);
         ui.row(S::row().w(VALUE_W * t).center(), move |ui| {
             ui.text_bind_styled(S::default().class(class).scale(t), value);
@@ -147,7 +160,13 @@ pub fn note_row(ui: &mut Ui, t: f32, name: &str, value: impl Fn(&ClientView, &mu
     let name = name.to_string();
     ui.row(S::row().gap(GAP * t), move |ui| {
         ui.text_styled(S::default().w(NAME_W * t).scale(t), &name, &[]);
-        ui.text_bind_styled(S::default().class("dim").scale(t).max_w((VALUE_W + COST_W + 2.0 * ARROW + 2.0 * GAP) * t), value);
+        ui.text_bind_styled(
+            S::default()
+                .class("dim")
+                .scale(t)
+                .max_w((VALUE_W + COST_W + 2.0 * ARROW + 2.0 * GAP) * t),
+            value,
+        );
     });
 }
 
@@ -168,9 +187,14 @@ pub fn note(ui: &mut Ui, t: f32, key: &str) {
 
 fn arrow(ui: &mut Ui, t: f32, key: &str, f: impl Fn(&ClientView) + Send + Sync + 'static) {
     let key = key.to_string();
-    ui.button_content(S::default().size(ARROW * t + 2.0, ARROW * t + 2.0).pad(0.5), 0, move |c, _| f(c), |ui| {
-        ui.text_styled(S::column().class("button").scale(t).no_wrap(), &key, &[]);
-    });
+    ui.button_content(
+        S::default().size(ARROW * t + 2.0, ARROW * t + 2.0).pad(0.5),
+        0,
+        move |c, _| f(c),
+        |ui| {
+            ui.text_styled(S::column().class("button").scale(t).no_wrap(), &key, &[]);
+        },
+    );
 }
 
 /// A whole row's width at `t` (a note across the rows).

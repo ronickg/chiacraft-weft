@@ -42,7 +42,9 @@ pub fn register(r: &mut Registry) {
         .choice(0, &["simple", "branched", "minecraft"])
         .world();
     // The erosion filter (terrain-wins step 4), off until its GPU twin passes an exactness run.
-    r.config(&base_api::land::erosion::EROSION).bool(false).world();
+    r.config(&base_api::land::erosion::EROSION)
+        .bool(false)
+        .world();
     // Tags say what a biome is (spawning, decoration and mods ask these, not names).
     let (grass, foliage, water) = (&tints::GRASS, &tints::FOLIAGE, &tints::WATER);
     r.biome(&PLAINS)

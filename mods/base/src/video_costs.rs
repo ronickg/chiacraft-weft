@@ -463,46 +463,52 @@ fn finish(s: &mut Sweep) {
 /// A row's cost, after its value, at text size `t`; what `note` gives in its place (a value
 /// waiting for the next start, a row the Minecraft look turns off).
 pub fn cost_cell(ui: &mut Ui, t: f32, key: &'static str, get: fn() -> f64, note: fn(&str) -> Option<&'static str>) {
-    ui.text_bind_styled(S::default().w(crate::settings_ui::cost_w(t)).scale(t).no_wrap(), move |_, out| {
-        if let Some(k) = note(key) {
-            out.set(k, &[]);
-            return;
-        }
-        let window = window();
-        let frame = LIVE.lock().unwrap()[0].max(0.1) as f64;
-        let (ms, measured) = match cost(window, key, get()) {
-            Cost::Measured(ms) => (ms, true),
-            Cost::Estimate(ms) => (ms, false),
-            Cost::None => {
+    ui.text_bind_styled(
+        S::default()
+            .w(crate::settings_ui::cost_w(t))
+            .scale(t)
+            .no_wrap(),
+        move |_, out| {
+            if let Some(k) = note(key) {
+                out.set(k, &[]);
+                return;
+            }
+            let window = window();
+            let frame = LIVE.lock().unwrap()[0].max(0.1) as f64;
+            let (ms, measured) = match cost(window, key, get()) {
+                Cost::Measured(ms) => (ms, true),
+                Cost::Estimate(ms) => (ms, false),
+                Cost::None => {
+                    out.set("video.base.cost.none", &[]);
+                    return;
+                }
+            };
+            // A traced row measuring leaves out here (RTX off): "—" in place of the table's guess.
+            if !measured && crate::video::traced_measurable(key) == Some(false) {
+                out.set("video.base.cost.needs_rtx", &[]);
+                return;
+            }
+            if ms < 0.005 {
                 out.set("video.base.cost.none", &[]);
                 return;
             }
-        };
-        // A traced row measuring leaves out here (RTX off): "—" in place of the table's guess.
-        if !measured && crate::video::traced_measurable(key) == Some(false) {
-            out.set("video.base.cost.needs_rtx", &[]);
-            return;
-        }
-        if ms < 0.005 {
-            out.set("video.base.cost.none", &[]);
-            return;
-        }
-        let high = ms >= 1.0 || ms > frame * 0.1;
-        let shown = if ms >= 10.0 {
-            format!("{ms:.0}")
-        } else if ms >= 1.0 {
-            format!("{ms:.1}")
-        } else {
-            format!("{ms:.2}")
-        };
-        let key = match (measured, high) {
-            (true, false) => "video.base.cost.measured",
-            (true, true) => "video.base.cost.high",
-            (false, false) => "video.base.cost.estimate",
-            (false, true) => "video.base.cost.high_estimate",
-        };
-        out.set(key, &[Arg::Text(&shown)]);
-    });
+            let high = ms >= 1.0 || ms > frame * 0.1;
+            let shown = if ms >= 10.0 {
+                format!("{ms:.0}")
+            } else if ms >= 1.0 {
+                format!("{ms:.1}")
+            } else {
+                format!("{ms:.2}")
+            };
+            let key = match (measured, high) {
+                (true, false) => "video.base.cost.measured",
+                (true, true) => "video.base.cost.high",
+                (false, false) => "video.base.cost.estimate",
+                (false, true) => "video.base.cost.high_estimate",
+            };
+            out.set(key, &[Arg::Text(&shown)]);
+        },
+    );
 }
 
 /// The tab's measuring line, one row at text size `t`: the GPU's time now (and after a restart,

@@ -478,7 +478,8 @@ pub async fn game_windows_replace(t: T) -> R {
     for _ in 0..5 {
         t.click_until_screen("text:Stats", "base:stats").await?;
         t.frames(2).await?;
-        t.click_until_screen("text:Advancements", "base:advancements").await?;
+        t.click_until_screen("text:Advancements", "base:advancements")
+            .await?;
         t.frames(2).await?;
     }
     t.c().input_key("Escape", 0.0);

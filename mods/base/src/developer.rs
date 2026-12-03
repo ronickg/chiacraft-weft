@@ -107,9 +107,15 @@ pub fn knob_rows(ui: &mut Ui, t: f32) {
                 move |_| ((knob.get() - min) / (max - min)).clamp(0.0, 1.0),
                 move |_, v| knob.set(min + v.clamp(0.0, 1.0) * (max - min)),
             );
-            ui.text_bind_styled(S::default().w(crate::settings_ui::cost_w(t)).scale(t).no_wrap(), move |_, out| {
-                out.set("video.base.developer.value", &[Arg::Text(&format!("{:.2}", knob.get()))]);
-            });
+            ui.text_bind_styled(
+                S::default()
+                    .w(crate::settings_ui::cost_w(t))
+                    .scale(t)
+                    .no_wrap(),
+                move |_, out| {
+                    out.set("video.base.developer.value", &[Arg::Text(&format!("{:.2}", knob.get()))]);
+                },
+            );
         });
     }
 }

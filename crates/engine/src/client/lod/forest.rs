@@ -722,8 +722,16 @@ mod tests {
         let engine = include_str!("../../../assets/shaders/world.wgsl");
         assert!(engine.contains("out.layer = records[f + 3u] & 0xffffu;"));
         let pack = include_str!("../../../../../mods/base/shaderpack/world.wgsl");
-        assert_eq!(pack.matches("out.layer = records[f + 3u] & 0xffffu;").count(), 2);
-        assert_eq!(pack.matches("out.slot = (records[f + 3u] >> 16u) << 16u;").count(), 2);
+        assert_eq!(
+            pack.matches("out.layer = records[f + 3u] & 0xffffu;")
+                .count(),
+            2
+        );
+        assert_eq!(
+            pack.matches("out.slot = (records[f + 3u] >> 16u) << 16u;")
+                .count(),
+            2
+        );
     }
 
     #[test]
