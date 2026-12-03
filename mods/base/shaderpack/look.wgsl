@@ -482,6 +482,14 @@ const OPT_REMIX_AIR: u32 = 151u;
 fn remix_air_off() -> bool {
     return remix_grade() && fantasy_opt(OPT_REMIX_AIR) < 0.5;
 }
+// `base:look_rt_alpha_exact` (option 152, 1 as made): the rays read a see-through texture's alpha
+// texel by texel (`RT_ALPHA_EXACT`, the engine's prelude): a solid leaf, vine or glass-frame texel
+// stops the sun whole, a hole lets it by whole, the penumbra from the sun's disc. 0: the coverage of
+// the texels round the hit, as before (a vine's solid texels passed about half the sun; d149b).
+const OPT_RT_ALPHA_EXACT: u32 = 152u;
+fn rt_alpha_exact() -> bool {
+    return fantasy_opt(OPT_RT_ALPHA_EXACT) > 0.5;
+}
 // The sky's march (`atm_sky`), Bliss's (ROBOBO_sky.glsl, method only; rebuilt from its source
 // 11-25, Ronald's "nearly one-to-one"): Rayleigh, Mie and Bliss's ozone (its cross-section x number
 // density, peaking at 35 km: about a tenth of real air's, which tinted our twilight purple).

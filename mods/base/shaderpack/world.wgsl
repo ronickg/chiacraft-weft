@@ -530,6 +530,7 @@ fn pt_takes(in: VOut) -> bool {
         if d > 1e-3 && d <= PT_REACH_WORLD {
             // From the near plane, as `cs_trace`'s own test (a face through the eye is clipped).
             RT_GLASS_CLEAR = glass_remix();
+            RT_ALPHA_EXACT = rt_alpha_exact();
             if !rt_seen_through(in.rel / d * 0.05, in.rel / d, d * 1.02 + 0.15, 3u) {
                 PT_TAKES = 1;
             }
@@ -674,6 +675,7 @@ fn sun_shadow_near(in: VOut, n: vec3<f32>, cs: f32) -> f32 {
             return cover;
         }
         RT_GLASS_CLEAR = glass_remix();
+        RT_ALPHA_EXACT = rt_alpha_exact();
         let t = rt_sun_soft(in.rel, n, light_dir(), in.kind.z != 0u, SUN_CONE, in.clip.xy, scene.rt.z > 0.5);
         traced = min(dot(t, vec3(1.0 / 3.0)), cover) * models_shadow(in.rel, n) * cs;
         fade = smoothstep(RT_REACH * 0.8, RT_REACH, in.dist);
@@ -1555,6 +1557,7 @@ fn traced_view(rel: vec3<f32>, r_in: vec3<f32>, blur: f32, cone: f32, px: vec2<f
         r = r_in;
     }
     RT_GLASS_CLEAR = glass_remix();
+    RT_ALPHA_EXACT = rt_alpha_exact();
     let h = rt_hit(rel, r, 384.0, blur);
     if !h.hit {
         return sky_color(r);
@@ -2140,6 +2143,7 @@ fn water(in: VOut, albedo: vec4<f32>, see_through: bool) -> WaterLit {
     if scene.rt.x > 0.5 && in.dist < RT_REACH {
         let up = vec3(0.0, 1.0, 0.0);
         RT_GLASS_CLEAR = glass_remix();
+        RT_ALPHA_EXACT = rt_alpha_exact();
         let traced = vec2(dot(rt_sun_soft(in.rel, up, light_dir(), false, SUN_CONE, in.clip.xy, scene.rt.z > 0.5), vec3(1.0 / 3.0)) * models_shadow(in.rel, up), 1.0);
         near_map = mix(traced, near_map, smoothstep(RT_REACH * 0.8, RT_REACH, in.dist));
     }

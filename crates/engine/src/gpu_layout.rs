@@ -1862,6 +1862,7 @@ struct RtHit {
 // whole, as RTX Remix's thick translucent glass (its shadow rays pass thick media at 1,
 // `visibility.slangh`). False as made: the pane's frame is hit and it colours the light.
 var<private> RT_GLASS_CLEAR: bool = false;
+var<private> RT_ALPHA_EXACT: bool = false;
 fn rt_miss() -> RtHit {
     return RtHit(false, 0.0, vec3(0.0), vec3(0.0), vec3(0.0, 1.0, 0.0), vec4(0.0), vec4(0.0), 0u, 0u, false, false, false, 0xFFFFFFFFu, vec2(0.0), vec3(1.0, 0.0, 0.0), vec3(0.0, 1.0, 0.0));
 }
@@ -1899,6 +1900,16 @@ const RT_ALPHA_MIP: f32 = 2.0;
 // whole, as RTX Remix's thick translucent glass (its shadow rays pass thick media at 1,
 // `visibility.slangh`). False as made: the pane's frame is hit and it colours the light.
 var<private> RT_GLASS_CLEAR: bool = false;
+// chiacraft (rtx-parity 12-03): set by a pack (base's `look_rt_alpha_exact`) before it traces: a
+// see-through texture's alpha is read texel by texel (the hit texel's own, as the raster's alpha
+// test) and cut at 0.5, in place of the coverage of the few texels round it (`RT_ALPHA_MIP`). A
+// solid leaf or vine texel then stops the ray whole and a hole lets it by whole; the penumbra comes
+// from the light's disc (`rt_sun_soft`), not from a blurred alpha. With the coverage a vine's solid
+// texels passed about half the sun (vine.png is 0 or 255, half and half) and the walls behind the
+// nave's vines came out sunlit where they lie in shade (d149b). And under `RT_GLASS_CLEAR` a pane's
+// frame (glass.png 255, stained glass 128-249; the panes under 128) is hit; only the pane passes.
+// False as made: the coverage, as before.
+var<private> RT_ALPHA_EXACT: bool = false;
 @group(1) @binding(30) var rt_scene: acceleration_structure;
 @group(1) @binding(31) var<storage, read> rt_inst: array<vec4<u32>>;
 @group(1) @binding(32) var<storage, read> rt_records: array<u32>;
@@ -2038,7 +2049,9 @@ fn rt_texel_at(base: u32, kind: u32, rec: u32, tri: u32, b: vec2<f32>, lod: f32)
     let at = uv[0] * (1.0 - b.x - b.y) + uv[k1] * b.x + uv[k2] * b.y;
     let t = textures[rt_tex_layer(tex)];
     let c = textureSampleLevel(t, nearest_mipped, at, lod);
-    return RtTexel(vec4(c.rgb, textureSampleLevel(t, linear_mipped, at, RT_ALPHA_MIP).a), tinted);
+    // (`RT_ALPHA_EXACT`: the texel's own alpha, as sampled for its colour.)
+    let a = select(textureSampleLevel(t, linear_mipped, at, RT_ALPHA_MIP).a, c.a, RT_ALPHA_EXACT);
+    return RtTexel(vec4(c.rgb, a), tinted);
 }
 
 // Where on its texture a ray met record `rec` (as `rt_texel_at` reads it) and the face's frame
@@ -2158,7 +2171,7 @@ fn rt_seen_through(rel: vec3<f32>, dir: vec3<f32>, t_max: f32, mask: u32) -> boo
         }
         let rec = row.w + h.primitive_index / 2u;
         let texel = rt_texel(row.x, row.z, rec, h.primitive_index % 2u, h.barycentrics);
-        if !(RT_GLASS_CLEAR && rec >= row.y && !texel.tinted) && (texel.c.a >= 0.5 || (rec >= row.y && texel.tinted)) {
+        if !(RT_GLASS_CLEAR && rec >= row.y && !texel.tinted && !(RT_ALPHA_EXACT && texel.c.a >= 0.5)) && (texel.c.a >= 0.5 || (rec >= row.y && texel.tinted)) {
             rayQueryConfirmIntersection(&rq);
         }
     }
@@ -2184,7 +2197,7 @@ fn rt_hit_mask(rel: vec3<f32>, dir: vec3<f32>, t_max: f32, blur: f32, mask: u32)
         let rec = row.w + h.primitive_index / 2u;
         let texel = rt_texel(row.x, row.z, rec, h.primitive_index % 2u, h.barycentrics);
         // A clear pane is seen through (a skylight shows the sky), its frame and water are hit.
-        if !(RT_GLASS_CLEAR && rec >= row.y && !texel.tinted) && (texel.c.a >= 0.5 || (rec >= row.y && texel.tinted)) {
+        if !(RT_GLASS_CLEAR && rec >= row.y && !texel.tinted && !(RT_ALPHA_EXACT && texel.c.a >= 0.5)) && (texel.c.a >= 0.5 || (rec >= row.y && texel.tinted)) {
             rayQueryConfirmIntersection(&rq);
         }
     }
@@ -2294,18 +2307,28 @@ fn rt_sun(rel: vec3<f32>, n: vec3<f32>, l: vec3<f32>, plant: bool) -> vec3<f32> 
         let rec = row.w + h.primitive_index / 2u;
         let texel = rt_texel(row.x, row.z, rec, h.primitive_index % 2u, h.barycentrics);
         if rec >= row.y {
-            // Translucent: water and tinted panes let it through; stained glass colours it.
-            if !texel.tinted && !RT_GLASS_CLEAR {
+            // Translucent: water and tinted panes let it through; stained glass colours it. Under
+            // `RT_GLASS_CLEAR` with `RT_ALPHA_EXACT` the pane passes it whole and the frame stops it.
+            if !texel.tinted && RT_GLASS_CLEAR && RT_ALPHA_EXACT && texel.c.a >= 0.5 {
+                rayQueryConfirmIntersection(&rq);
+            } else if !texel.tinted && !RT_GLASS_CLEAR {
                 through *= mix(vec3(1.0), texel.c.rgb, texel.c.a);
                 if max(through.r, max(through.g, through.b)) < 0.02 {
                     rayQueryConfirmIntersection(&rq);
                 }
             }
         } else {
-            // Cutout: as much gets by as the texture's coverage there leaves open.
-            through *= clamp(1.0 - texel.c.a, 0.0, 1.0);
-            if max(through.r, max(through.g, through.b)) < 0.02 {
-                rayQueryConfirmIntersection(&rq);
+            // Cutout: as much gets by as the texture's coverage there leaves open; texel by texel
+            // (`RT_ALPHA_EXACT`), a solid texel stops it and a hole lets it by.
+            if RT_ALPHA_EXACT {
+                if texel.c.a >= 0.5 {
+                    rayQueryConfirmIntersection(&rq);
+                }
+            } else {
+                through *= clamp(1.0 - texel.c.a, 0.0, 1.0);
+                if max(through.r, max(through.g, through.b)) < 0.02 {
+                    rayQueryConfirmIntersection(&rq);
+                }
             }
         }
     }
