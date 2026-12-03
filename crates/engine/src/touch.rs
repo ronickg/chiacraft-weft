@@ -76,7 +76,14 @@ pub fn set_px_per_dp(v: f32) {
 /// a phone. The HUD keeps its edges this far in (Pixel 10, 12-03: the hotbar sat under the
 /// gesture bar's pill).
 pub fn safe_area(scale: f32) -> [f32; 4] {
-    let dp = f32::from_bits(PX_PER_DP.load(std::sync::atomic::Ordering::Relaxed));
+    let mut dp = f32::from_bits(PX_PER_DP.load(std::sync::atomic::Ordering::Relaxed));
+    // A computer passes for a phone in tests: `--phone-dp 2.625` (the Pixel 10's 420 dpi).
+    if dp <= 0.0 {
+        dp = crate::app::api::launch_options()
+            .get("phone-dp")
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(0.0);
+    }
     if dp <= 0.0 || scale <= 0.0 {
         return [0.0; 4];
     }
