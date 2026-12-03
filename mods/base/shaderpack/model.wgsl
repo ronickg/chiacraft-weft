@@ -137,7 +137,18 @@ fn vertex(vi: u32, ii: u32) -> VOut {
         // The pack's light; no traced shadow here, the sky light stands in for it.
         let l = unpack_light(inst.light);
         let shadow = sun_on_body(world, normal, l.x);
-        out.color = pow(inst.color, vec3(2.2)) * light_on(normal, l, shadow, 1.0, world, world);
+        var light = light_on(normal, l, shadow, 1.0, world, world);
+        // With the path tracer (`traced_round`): under cover, where the lightmap gives little and
+        // the traced light round it is what lights the place, at least that light, more on tops
+        // than on sides and bottoms. Out under the open sky the lightmap's light is the traced one's.
+        let covered = 1.0 - smoothstep(0.6, 0.95, l.x);
+        if scene.dlss.y > 0.5 && covered > 0.0 {
+            let t = traced_round(place(inst.bones, vec3(0.0)));
+            if t.a > 0.5 {
+                light = max(light, t.rgb * mix(0.55, 1.0, normal.y * 0.5 + 0.5) * covered);
+            }
+        }
+        out.color = pow(inst.color, vec3(2.2)) * light;
         out.normal = normal;
         out.sunlit = shadow;
     } else {
