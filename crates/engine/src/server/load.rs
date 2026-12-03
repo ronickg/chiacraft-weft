@@ -319,7 +319,7 @@ impl Server {
                 }
                 let t = Instant::now();
                 let mut st = t;
-                let loaded = storage.and_then(|s| s.lock().load(dim, pos));
+                let loaded = storage.and_then(|s| load_unlocked(&s, dim, pos));
                 dim::gen_stage(4, &mut st);
                 let (mut cube, entities) = loaded
                     .map(|(mut cube, entities)| {
@@ -444,7 +444,7 @@ impl Server {
         let mut made: Vec<(IVec3, Cube, Vec<u8>, u16)> = load
             .par_iter()
             .map(|&pos| {
-                let loaded = storage.as_ref().and_then(|s| s.lock().load(dim, pos));
+                let loaded = storage.as_ref().and_then(|s| load_unlocked(s, dim, pos));
                 let (mut cube, entities) = loaded
                     .map(|(mut cube, entities)| {
                         restore_cave_biomes(c, dim, seed, pos, &mut cube);
@@ -481,6 +481,20 @@ impl Server {
             }
         }
     }
+}
+
+/// chiacraft (join-speed, 12-03): `Storage::load` with only the read under the storage lock;
+/// decompressing and reading the cube happen outside it, so workers loading saved cubes no
+/// longer wait on each other (the imported world's spawn: 742 us a cube, all in turn, lc9).
+fn load_unlocked(storage: &Arc<Mutex<Storage>>, dim: u32, pos: IVec3) -> Option<(Cube, Vec<u8>)> {
+    let raw = storage.lock().load_raw(dim, pos)?;
+    // Only a world with blocks of missing content keeps anything of the cube afterwards.
+    let missing = raw.missing_content();
+    let (cube, entities, unknown) = raw.decode();
+    if missing {
+        storage.lock().loaded_unknown(dim, pos, unknown);
+    }
+    Some((cube?, entities))
 }
 
 /// The cubes in a player's view that differ from generation: told about first (the client

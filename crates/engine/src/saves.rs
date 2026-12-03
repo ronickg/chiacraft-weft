@@ -468,15 +468,6 @@ impl BiomeIds {
         std::sync::Arc::new(self.to_world.clone())
     }
 
-    fn to_runtime(&self, biomes: &mut [u16; 256]) {
-        for b in biomes.iter_mut() {
-            *b = match self.to_runtime.get(*b as usize) {
-                Some(&r) if r != NO_BIOME => r,
-                _ => 0,
-            };
-        }
-    }
-
     fn to_world(&self, biomes: &mut [u16; 256]) {
         for b in biomes.iter_mut() {
             *b = self.to_world.get(*b as usize).copied().unwrap_or(*b);
@@ -611,9 +602,74 @@ pub struct Storage {
     last_written: FxHashMap<(u32, IVec3), u64>,
     /// Per dimension, what distant terrain needs of the saved cubes (`lod_tops`).
     pub lod: Vec<crate::server::lod_tops::DimTops>,
+    /// chiacraft (join-speed): the id tables `RawCube::decode` reads with (`decode_tables`).
+    tables: Option<std::sync::Arc<DecodeTables>>,
     /// chiacraft, test only: per dimension, an imported world's far terrain (`far.bin`,
     /// `chiacraft_mcimport::far`), sent to clients as it is (`ToClient::LodFar`).
     pub far: Vec<Option<std::sync::Arc<Vec<u8>>>>,
+}
+
+/// chiacraft (join-speed): what reading a stored cube needs of the world's id tables, shared.
+pub struct DecodeTables {
+    key: (usize, usize),
+    blocks: Vec<u32>,
+    missing: FxHashSet<u32>,
+    biomes: Vec<u16>,
+}
+
+/// A stored cube's bytes as read from its region (`Storage::load_raw`), decoded without the
+/// storage (`decode`).
+pub struct RawCube {
+    pub dim: u32,
+    pub pos: IVec3,
+    raw: Vec<u8>,
+    tables: std::sync::Arc<DecodeTables>,
+}
+
+impl RawCube {
+    /// The world has blocks of missing content: `Storage::loaded_unknown` is needed after
+    /// `decode` (without, nothing of a loaded cube is kept in the storage).
+    pub fn missing_content(&self) -> bool {
+        !self.tables.missing.is_empty()
+    }
+
+    /// The cube (none if corrupt: generated again), its entities' bytes, and the cells of
+    /// blocks of missing content (for `Storage::loaded_unknown`).
+    pub fn decode(self) -> (Option<Cube>, Vec<u8>, Option<Vec<(usize, u32)>>) {
+        let Self { dim, pos, raw, tables } = self;
+        let corrupt = || {
+            log::error!("corrupt cube {pos} in dimension {dim}, regenerating it");
+            (None, Vec::new(), None)
+        };
+        let Ok(data) = lz4_flex::decompress_size_prepended(&raw) else { return corrupt() };
+        let Some(len) = data.get(..4).map(|b| u32::from_le_bytes(b.try_into().unwrap()) as usize) else { return corrupt() };
+        let Some(body) = data.get(4..4 + len) else { return corrupt() };
+        let mut cube = Cube::read(&mut &body[..], |w| tables.blocks.get(w as usize).copied().unwrap_or(AIR));
+        if let Some(b) = cube.as_mut().and_then(|c| c.biomes.as_mut()) {
+            for b in b.iter_mut() {
+                *b = match tables.biomes.get(*b as usize) {
+                    Some(&r) if r != NO_BIOME => r,
+                    _ => 0,
+                };
+            }
+        }
+        if cube.is_none() {
+            log::error!("corrupt cube {pos} in dimension {dim}, regenerating it");
+        }
+        // Read again as world ids to remember which blocks were of missing content.
+        let mut unknown = None;
+        if !tables.missing.is_empty()
+            && let Some(raw) = Cube::read(&mut &body[..], |w| w)
+            && raw.palette().iter().any(|w| tables.missing.contains(w))
+        {
+            unknown = Some(
+                (0..crate::world::cube::VOLUME)
+                    .filter_map(|i| Some((i, raw.get(i))).filter(|(_, w)| tables.missing.contains(w)))
+                    .collect(),
+            );
+        }
+        (cube, data[4 + len..].to_vec(), unknown)
+    }
 }
 
 /// The cube at index `i` of region `r` (`region_of` the other way).
@@ -744,6 +800,7 @@ impl Storage {
             last_written: FxHashMap::default(),
             lod,
             far,
+            tables: None,
         }
     }
 
@@ -864,6 +921,16 @@ impl Storage {
 
     /// The cube and the serialized entities that were in it.
     pub fn load(&mut self, dim: u32, pos: IVec3) -> Option<(Cube, Vec<u8>)> {
+        let (cube, entities, unknown) = self.load_raw(dim, pos)?.decode();
+        self.loaded_unknown(dim, pos, unknown);
+        Some((cube?, entities))
+    }
+
+    /// chiacraft (join-speed, 12-03): `load`'s part that needs the storage: the cube's bytes as
+    /// stored. `RawCube::decode` (no lock) and `loaded_unknown` (only with missing content) do
+    /// the rest. Whole under the server's storage lock, the spawn's 3,307 saved cubes waited on
+    /// each other's decompressing and reading (742 us each, all in turn; lc9).
+    pub fn load_raw(&mut self, dim: u32, pos: IVec3) -> Option<RawCube> {
         let (r, i) = region_of(pos);
         if !self.region_exists(dim, r) {
             return None;
@@ -873,29 +940,37 @@ impl Storage {
             return None;
         }
         let raw = self.region(dim, r)?.read(i)?;
-        let data = lz4_flex::decompress_size_prepended(&raw).ok()?;
-        let len = u32::from_le_bytes(data.get(..4)?.try_into().ok()?) as usize;
-        let ids = &self.ids;
-        let mut cube = Cube::read(&mut data.get(4..4 + len)?, |w| ids.runtime_id(w));
-        if let Some(b) = cube.as_mut().and_then(|c| c.biomes.as_mut()) {
-            self.biomes.to_runtime(b);
-        }
-        if cube.is_none() {
-            log::error!("corrupt cube {pos} in dimension {dim}, regenerating it");
-        }
-        // Read again as world ids to remember which blocks were of missing content.
-        self.unknown.remove(&(dim, pos));
-        if !ids.missing.is_empty() {
-            if let Some(raw) = Cube::read(&mut data.get(4..4 + len)?, |w| w) {
-                if raw.palette().iter().any(|w| ids.missing.contains(w)) {
-                    let cells: Vec<(usize, u32)> = (0..crate::world::cube::VOLUME)
-                        .filter_map(|i| Some((i, raw.get(i))).filter(|(_, w)| ids.missing.contains(w)))
-                        .collect();
-                    self.unknown.insert((dim, pos), cells);
-                }
+        Some(RawCube { dim, pos, raw, tables: self.decode_tables() })
+    }
+
+    /// The tables a stored cube is read with, made again only when the world's ids grew.
+    fn decode_tables(&mut self) -> std::sync::Arc<DecodeTables> {
+        let key = (self.ids.names.len(), self.biomes.names.len());
+        match &self.tables {
+            Some(t) if t.key == key => t.clone(),
+            _ => {
+                let t = std::sync::Arc::new(DecodeTables {
+                    key,
+                    blocks: self.ids.to_runtime.clone(),
+                    missing: self.ids.missing.clone(),
+                    biomes: self.biomes.to_runtime.clone(),
+                });
+                self.tables = Some(t.clone());
+                t
             }
         }
-        Some((cube?, data[4 + len..].to_vec()))
+    }
+
+    /// After a cube of `dim` at `pos` was read (`RawCube::decode`): the blocks of missing content
+    /// it holds, kept so saving it writes their names back (`unknown`).
+    pub fn loaded_unknown(&mut self, dim: u32, pos: IVec3, cells: Option<Vec<(usize, u32)>>) {
+        if self.ids.missing.is_empty() && self.unknown.is_empty() {
+            return;
+        }
+        self.unknown.remove(&(dim, pos));
+        if let Some(cells) = cells {
+            self.unknown.insert((dim, pos), cells);
+        }
     }
 
     pub fn save(&mut self, c: &Content, dim: u32, pos: IVec3, cube: &Cube, around: &crate::server::lod_tops::Around, entities: &[u8]) {
