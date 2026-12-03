@@ -898,14 +898,15 @@ fn land_ambient(mean: vec3<f32>) -> vec3<f32> {
     return amb * 0.122;
 }
 // The HDR world's sunlight (Bliss's 4300 K through the air along the sun's path, `c`) kept at
-// `base:look_sun_white` of its colour toward grey, its brightness kept (0.4 as made; pin 0.0001 for
-// Bliss's whole colour, 1 for white). On our own world's foliage the whole colour turned close crowns
+// `base:look_sun_white` of its colour toward grey, its brightness kept (as made Bliss's whole colour,
+// Ronald 12-02 "Yes, Bliss's sun"; 0.4 the hdr-veil grey, 1 for white). On our own world's foliage the whole colour turned close crowns
 // and grass a flat lime with the sun 30-45 degrees up (the Mac look test's view A, 128 132 82; 0.4:
 // 120 133 96, green crowns with dark sides). Taking out only the air's reddening was not enough (0.6:
 // 124 132 88). Against Bliss on its own scene (hv1202 round 2): the canopy closer, the cherry and
-// snow poses a little bluer.
+// snow poses a little bluer. But 0.4 cast the demo world's crowns blue-grey against Bliss's (F2 near
+// leaves 51 78 28, Bliss's sun 56 77 19, Bliss 68 92 19; hv1202 round 6), so Bliss's sun it is.
 fn sun_white(c: vec3<f32>) -> vec3<f32> {
-    return mix(c, vec3(luma(c)), clamp(look_opt(OPT_SUN_WHITE, 0.4), 0.0, 1.0));
+    return mix(c, vec3(luma(c)), clamp(look_opt(OPT_SUN_WHITE, 0.0), 0.0, 1.0));
 }
 fn moon_kelvin_linear() -> vec3<f32> {
     return vec3(0.448, 0.599, 1.0);
@@ -4047,6 +4048,8 @@ const OPT_EXPOSURE_LIFT: u32 = 133u;
 const OPT_HUE_KEEP: u32 = 134u;
 // The HDR sun's colour toward grey (`sun_white`, 0.4 as made).
 const OPT_SUN_WHITE: u32 = 135u;
+// `base:look_crown_test`: far crowns' terms left out, a sweep knob (`lod_color`; 0 as made).
+const OPT_CROWN_TEST: u32 = 136u;
 fn bliss_noise_on() -> bool {
     return scene.cloud_shadow.w > 0.5 && look_opt(OPT_BLISS_NOISE, 0.0) > 0.5;
 }
