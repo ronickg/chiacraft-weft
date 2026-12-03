@@ -41,10 +41,13 @@ pub fn register(r: &mut Registry) {
     r.config(&base_api::trees::TREE_STYLE)
         .choice(0, &["simple", "branched", "minecraft"])
         .world();
-    // The erosion filter (terrain-wins step 4), off until its GPU twin passes an exactness run.
+    // The erosion filter (terrain-wins step 4), on: its GPU twin matched under core:terrain_check
+    // and the near-loading measure showed no cost (12-03).
     r.config(&base_api::land::erosion::EROSION)
-        .bool(false)
+        .bool(true)
         .world();
+    // Threads outside the land's callbacks (commands, events, ruins, waystones) read it live.
+    base_api::land::erosion::in_game();
     // Tags say what a biome is (spawning, decoration and mods ask these, not names).
     let (grass, foliage, water) = (&tints::GRASS, &tints::FOLIAGE, &tints::WATER);
     r.biome(&PLAINS)

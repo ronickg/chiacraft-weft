@@ -55,24 +55,38 @@ const CREST: i64 = 1229;
 pub const EROSION_RELIEF_OCTAVES: u32 = 2;
 pub const SALT: u64 = 0xE205;
 
-/// The world's erosion setting (`base:erosion`, a world setting, off by default until its GPU twin
-/// passes an exactness run under `core:terrain_check`: gpu-land, 12-02). Read through `refresh`
+/// The world's erosion setting (`base:erosion`, a world setting, on by default since 12-03: its GPU
+/// twin gives 0 differences under `core:terrain_check`, and two near-loading pairs on the 5090 found
+/// no cost past noise). Read through `refresh`
 /// by the land's callbacks, since only a mod's own threads can read a setting.
 pub static EROSION: weft_sdk::Config<bool> = weft_sdk::Config::named("erosion");
 
 std::thread_local! {
-    static ON: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// This thread's pinned answer (`set_on`, `refresh`), or `None`: follow the world's setting.
+    static ON: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
 }
 
-/// Whether this thread's land has the erosion (`refresh`, or `set_on` off the game: the checks,
-/// sheets and maps).
+/// Set once the mod registers the setting (`in_game`): settings can be read from then on.
+static IN_GAME: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// The mod registered `EROSION` (in the game, not a check): a thread that never pinned the
+/// erosion (a command, an event, ruins and waystones placing themselves on `land::height`) reads
+/// the world's setting, so it finds the same ground the chunks have.
+pub fn in_game() {
+    IN_GAME.store(true, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Whether this thread's land has the erosion: its pinned answer (`refresh` in the land's
+/// callbacks, or `set_on` off the game: the checks, sheets and maps), else the world's setting in
+/// the game, else none.
 pub fn on() -> bool {
     ON.with(|o| o.get())
+        .unwrap_or_else(|| IN_GAME.load(std::sync::atomic::Ordering::Relaxed) && EROSION.get())
 }
 
-/// Turns the erosion on or off for this thread's land.
+/// Pins the erosion on or off for this thread's land.
 pub fn set_on(on: bool) {
-    ON.with(|o| o.set(on));
+    ON.with(|o| o.set(Some(on)));
 }
 
 /// This thread's erosion from the world's setting: the land's callbacks call it first.
