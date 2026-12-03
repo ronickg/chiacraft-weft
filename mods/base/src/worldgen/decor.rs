@@ -174,7 +174,8 @@ pub(super) fn decorate(g: &mut Gen) {
                 .unwrap_or(vitals::forage::GRASS_COVER_ELSE) as f64
                 * (0.35 + 1.3 * meadow))
                 .min(0.9);
-            let flower_chance = if meadow > FLOWER_MEADOW { 0.06 } else { 0.004 };
+            let rich = FLOWER_RICH.on_biome(b).unwrap_or(0.0) as f64;
+            let flower_chance = if meadow > FLOWER_MEADOW - 0.1 * rich { 0.06 * (1.0 + rich) } else { 0.004 * (1.0 + rich) };
             // Loose rocks, flint and fallen branches (`first.rs`), on their own roll.
             let ground_u = unit(hash(seed ^ 0x6A0D, wx as i64, 0, wz as i64)) as f32;
             // What is under the lowest layer takes a look at the terrain: only if anything would grow.
