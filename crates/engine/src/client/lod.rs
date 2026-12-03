@@ -89,7 +89,7 @@ fn flap_log() -> bool {
 /// (`view * 16 - 8`, as `lod_fade`) within which tiles are level 0; 0 off. The reach in blocks.
 fn block_ring(view: i32) -> i32 {
     let r = config::try_by_name("core:lod_block_ring")
-        .map_or(64.0, config::get)
+        .map_or(96.0, config::get)
         .max(0.0) as i32;
     if r == 0 || view <= 0 { 0 } else { view * 16 - 8 + r }
 }

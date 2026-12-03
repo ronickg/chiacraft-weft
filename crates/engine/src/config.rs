@@ -1035,7 +1035,7 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
         number("core:lod_split_keep", ck::FLOAT, 0.125, 0.0, 0.5, 0.025),
         // chiacraft (lod-block-ring): blocks past the cubes' end within which distant terrain is
         // level 0, 1-block cells (`client::lod` `block_ring`); 0 off.
-        number("core:lod_block_ring", ck::INT, 64.0, 0.0, 256.0, 16.0),
+        number("core:lod_block_ring", ck::INT, 96.0, 0.0, 256.0, 16.0),
         // chiacraft (lod-ab, 12-01): a far tile shown within this long is not dropped as a spare (`trim`); 0: as before.
         number("core:lod_trim_recent_ms", ck::INT, 3000.0, 0.0, 10000.0, 500.0),
         // Those fades' dither moving each frame (`Scene::taa_frame` w), so the temporal blend
