@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- The icon's night sky (tools/release/icon/portal_64.png's background). -->
+    <color name="ic_launcher_background">#301033</color>
+</resources>

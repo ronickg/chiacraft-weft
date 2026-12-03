@@ -119,7 +119,9 @@ pub fn register(r: &mut Registry) {
         .set(&RIVERSIDE_TREES, 0.2)
         .set(&GRASS_COVER, vitals::forage::grass_cover("base:taiga").unwrap_or(vitals::forage::GRASS_COVER_ELSE))
         .set(&STAND_TREES, 0.12)
-        .set_text(&TREE_KINDS, "base:spruce_log");
+        // Spruce with larch among it (variety C4): the boreal forest's tamarack, and the slopes of a
+        // range under its treeline (taiga cooled by the height) gold in autumn as the Engadin's.
+        .set_text(&TREE_KINDS, "base:spruce_log:4 base:larch_log:1");
     r.biome(&SNOWY)
         .set(&CLIMATE, base_api::climate("base:snowy_plains"))
         .set(&BOULDERS, 0.2)
@@ -264,7 +266,9 @@ pub fn register(r: &mut Registry) {
         .set(&TREES, 0.06)
         .set(&STAND_TREES, 0.08)
         .set(&GRASS_COVER, vitals::forage::grass_cover("base:mountains").unwrap_or(vitals::forage::GRASS_COVER_ELSE))
-        .set_text(&TREE_KINDS, "base:spruce_log");
+        // Spruce and golden larch, as the Engadin's slopes (variety C4: green in summer, gold in
+        // autumn among the dark spruces).
+        .set_text(&TREE_KINDS, "base:spruce_log:3 base:larch_log:2");
     // Giant sequoia groves on the mountains' front slopes (`base_api::land::SEQUOIA_AREA`, Giant
     // Forest's climate): the giants scattered among mixed conifers and black oaks over deep soil,
     // with clearings. Spruce and oak stand in for the mixed conifers and the sequoia until their
@@ -318,6 +322,51 @@ pub fn register(r: &mut Registry) {
         .set(&STAND_TREES, 0.15)
         .set(&GRASS_COVER, vitals::forage::grass_cover("base:old_growth_forest").unwrap_or(vitals::forage::GRASS_COVER_ELSE))
         .set_text(&TREE_KINDS, "base:oak_log:6 base:spruce_log:2 base:birch_log:1");
+    // Coast redwood forest (variety plan D, Ronald 12-03: "a massive redwood biome"): Prairie
+    // Creek's old growth, red columns some 95 blocks tall standing close, at 0.9 per 24 x 24 cell
+    // about twice the sequoia grove's, Douglas fir (spruce stands in) and a few tanoaks (oak) between
+    // them, over a floor of duff, sword fern and redwood sorrel, salal and rhododendron in the gaps
+    // and fallen giants under moss. Dark, cool greens; its sea fog is the climate's.
+    r.biome(&WESTERN_REDWOODS)
+        .tint(water, WATER_TINT)
+        .set(&CLIMATE, base_api::climate("base:western_redwoods"))
+        .set(&BOULDERS, 0.04)
+        .surface("grass", "dirt", 5)
+        .tint(grass, muted(0x5f9a48))
+        .tint(foliage, muted(0x3f7a34))
+        .tint(&base_api::trees::EVERGREEN, muted(evergreen_of(0x3f7a34)))
+        .tint(&base_api::trees::YELLOW_LEAVES, muted(yellow_of(0x3f7a34)))
+        .tag("forest")
+        .tag("animals")
+        .set(&TREES, 0.25)
+        .set(&STAND_TREES, 0.08)
+        .set(&GRASS_COVER, vitals::forage::grass_cover("base:western_redwoods").unwrap_or(vitals::forage::GRASS_COVER_ELSE))
+        .set_text(&TREE_KINDS, "base:spruce_log:4 base:oak_log:1")
+        .set(&GIANT_TREES, 0.9)
+        .set_text(&GIANT_KINDS, "base:redwood_log")
+        // Trillium in the gaps (the sorrel carpets the floor with the sword fern, `vitals::layers`).
+        .set_text(&FLOWERS, "base:trillium");
+    // Aspen parkland (variety C3): Edmonton's parkland belt between the prairie and the boreal forest,
+    // groves of quaking aspen (clones, so a grove stands together and turns gold at once) in open
+    // grass, a few white spruces, snowberry and willow at the groves' edges. The cool dry fringe the
+    // plains' cold end was (`land::PARKLAND`).
+    r.biome(&WOODED_PARKLAND)
+        .tint(water, WATER_TINT)
+        .set(&CLIMATE, base_api::climate("base:wooded_parkland"))
+        .set(&BOULDERS, 0.06)
+        .cooled("temperature", land::TAIGA_BELOW..land::PARKLAND.0, land::BIOME_COOLING, SEA)
+        .humidity(..land::PARKLAND.1)
+        .surface("grass", "dirt", 3)
+        .tint(grass, muted(0x8cba5c))
+        .tint(foliage, muted(0x6fa648))
+        .tint(&base_api::trees::EVERGREEN, muted(evergreen_of(0x6fa648)))
+        .tint(&base_api::trees::YELLOW_LEAVES, muted(yellow_of(0x6fa648)))
+        .tag("animals")
+        .set(&TREES, 0.06)
+        .set(&STAND_TREES, 0.3)
+        .set(&RIVERSIDE_TREES, 0.3)
+        .set(&GRASS_COVER, vitals::forage::grass_cover("base:wooded_parkland").unwrap_or(vitals::forage::GRASS_COVER_ELSE))
+        .set_text(&TREE_KINDS, "base:aspen_log:6 base:spruce_log:1");
     r.biome(&OCEAN)
         .tint(grass, muted(ENGINE_GRASS))
         .tint(foliage, muted(ENGINE_FOLIAGE))
@@ -469,8 +518,9 @@ pub fn register(r: &mut Registry) {
     r.scatter(&GIANT_SITES)
         .spacing(24)
         .reach(12)
-        // Giants rise higher than the default reach (Weft's 32 up).
-        .reach_y(96, 16)
+        // Giants rise higher than the default reach (Weft's 32 up): the coast redwood to some 107
+        // (`tree_recipes::REDWOOD`).
+        .reach_y(120, 16)
         .ground("#plant_soil")
         .density(&GIANT_TREES)
         .thin_by_height(land::treeline_thin(), land::TREELINE_THIN_PER_BLOCK, SEA)
