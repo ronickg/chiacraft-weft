@@ -676,8 +676,9 @@ struct TileTerrain {
     signature: u64,
     stone: u32,
     detail_margin: i32,
-    /// chiacraft: what share of its block each state fills (`merge::fills`).
-    fill: Vec<f32>,
+    /// chiacraft: what share of its block each state fills and which are leaves or trunks
+    /// (`merge::Parts`).
+    fill: merge::Parts,
 }
 
 impl TileTerrain {
@@ -745,7 +746,7 @@ impl TileTerrain {
             .map(|f| f.reach[0] + 1)
             .max()
             .unwrap_or(1);
-        let fill = merge::fills(c);
+        let fill = merge::Parts::new(c);
         Some((Self { forest, cover, description, custom, land, faces, ctm, signature: hash.finish(), stone, detail_margin, fill }, atlases))
     }
 
@@ -2273,6 +2274,8 @@ pub struct Lod {
     /// chiacraft: `columns` merged per level (`merge`, `core:lod_merge`), and how many times
     /// they changed, so a tile made from older ones keeps nothing stale.
     merged: Arc<merge::Merged>,
+    /// chiacraft (lod-ab step 2): `core:lod_merge` and `core:lod_crowns` as tiles were last made.
+    mesh_form: Option<(bool, bool)>,
     columns_version: u64,
     /// chiacraft: the cubes' reach (camera column, half width in blocks): merged cells are drawn
     /// only in tiles wholly past it (`wants_cells`), and the tiles made with or without them.
@@ -2360,6 +2363,7 @@ impl Lod {
             columns: Arc::default(),
             columns_dim: u32::MAX,
             merged: Arc::default(),
+            mesh_form: None,
             near: (IVec2::ZERO, 0),
             made_cells: FxHashMap::default(),
             columns_version: 0,
@@ -2730,6 +2734,20 @@ impl Lod {
 
         self.update_mask(gpu, render, world, seed, cam, view);
         self.flight_tick(cam, view);
+        // chiacraft (lod-ab step 2): a setting that changes merged cells (`core:lod_merge`,
+        // `core:lod_crowns`) makes every tile again on its own; before, `lod_merge` took effect only
+        // as tiles crossed the cubes' reach, so a still camera kept the old ones (fb1).
+        let form = (merge_on(), merge::crowns_on());
+        if self.mesh_form.is_some_and(|f| f != form) {
+            log::info!("lod: merged cells' settings changed (merge, crowns) {form:?}: every tile made again");
+            self.merged.clear();
+            self.stale.extend(self.ready.keys().copied());
+            self.stale.extend(self.pending.iter().copied());
+            if !self.stale.is_empty() {
+                self.dirty = true;
+            }
+        }
+        self.mesh_form = Some(form);
         // chiacraft: a tile is remade when it crosses the cubes' reach (whole cells past it only).
         let near = (IVec2::new((cam.x / 16.0).floor() as i32, (cam.z / 16.0).floor() as i32) * 16 + 8, (view + MASK_MARGIN + 1) * 16);
         if near != self.near {
@@ -3990,6 +4008,7 @@ impl Lod {
             let (done, terrain, columns) = (self.done.0.clone(), terrain.clone(), columns.cloned());
             let cells = wants_cells(key, self.near);
             self.made_cells.insert(key, cells);
+            let crowns = cells && merge::crowns_on();
             let merged = cells.then(|| (self.merged.clone(), self.columns_version));
             let edits = edits.cloned();
             let dir = self.cache_dir.clone();
@@ -4010,7 +4029,7 @@ impl Lod {
                     terrain.detail_margin,
                     merged
                         .as_ref()
-                        .map(|(m, v)| (m.as_ref(), *v, terrain.fill.as_slice())),
+                        .map(|(m, v)| (m.as_ref(), *v, &terrain.fill, crowns)),
                 );
                 tile_columns_timed(cells, t0.elapsed());
                 trace::step(key, "columns", 0, false);
@@ -4040,7 +4059,7 @@ impl Lod {
                     edit.spec(content()).hash(&mut hash);
                 }
                 let edits_hash = if edits.is_empty() { column_hash } else { hash.finish() };
-                let mut cache = cache::Entry::new(&dir, dim, seed, key, terrain.signature, edits_hash, cells);
+                let mut cache = cache::Entry::new(&dir, dim, seed, key, terrain.signature, edits_hash, cells, crowns);
                 let loaded = cache.load(key);
                 timing::stamp(key, timing::Stage::Cached);
                 if let Some(mesh) = loaded {
@@ -4128,19 +4147,19 @@ fn tile_columns(
     key: TileKey,
     saved: Option<&SavedColumns>,
     detail_margin: i32,
-    merged: Option<(&merge::Merged, u64, &[f32])>,
+    merged: Option<(&merge::Merged, u64, &merge::Parts, bool)>,
 ) -> (Columns, u64) {
     let mut columns = Columns::default();
     let mut hash = DefaultHasher::new();
     if let Some(saved) = saved.filter(|s| !s.is_empty()) {
         let o = key.origin();
         // chiacraft: each cell the merge of every saved column in it (`merge`), not its middle's.
-        if let Some((merged, version, fill)) = merged.filter(|_| key.level >= 2) {
+        if let Some((merged, version, parts, crowns)) = merged.filter(|_| key.level >= 2) {
             true.hash(&mut hash);
             let (cx, cz) = (o.x >> key.level, o.y >> key.level);
             for k in 0..SIDE * SIDE {
                 let (i, j) = (k % SIDE - BORDER, k / SIDE - BORDER);
-                if let Some(col) = merged.get(saved, fill, version, key.level, cx + i, cz + j) {
+                if let Some(col) = merged.get(saved, parts, version, key.level, cx + i, cz + j, crowns) {
                     col.hash(&mut hash);
                     columns.insert(IVec2::new(col.x, col.z), col);
                 }
