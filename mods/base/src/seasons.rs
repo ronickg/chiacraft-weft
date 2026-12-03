@@ -135,6 +135,9 @@ const MC_OTHER_MODS: [(&str, u32, u32); 1] = [("animals:red_dunes", 0x9e814d, 0x
 /// desert is no longer dusted with the snow where the player stands and winter lowers the snow on
 /// far hills (terrain-wins, 12-02). Its default: no snow at any height.
 pub static SNOW_LINE: TintKind = TintKind::named("base:snow_line");
+/// The leaf litter's look by the season (`vitals::foliage::litter_tint`, variety B10): fresh in
+/// autumn, weathered the rest of the year. Its default: the litter's own colours.
+pub static LITTER: TintKind = TintKind::named("base:litter");
 const NO_SNOW: u32 = 0x00_FF_FF;
 
 /// The snow's tints are told again once they change, at most this often (ticks): a new tint list
@@ -222,6 +225,7 @@ fn tick(w: &World) {
         if strength <= 0.0 {
             continue;
         }
+        tints.push((id, &LITTER, foliage::litter_tint(day, strength)));
         // Grass, and the leaves that turn (evergreens keep the biome's color).
         let turning = [Turn::Yellow, Turn::Orange, Turn::Red].into_iter().filter_map(|t| {
             t.autumn()

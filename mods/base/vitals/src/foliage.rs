@@ -133,6 +133,20 @@ pub fn tint(base: u32, part: Part, day: f32, strength: f32) -> u32 {
     pack(c)
 }
 
+/// The leaf litter's tint on `day` of the year where the year turns with `strength` (variety B10,
+/// 12-03): the litter's own colours (a fresh orange-brown, white: no change) as the leaves come
+/// down from mid autumn until the snow, an old weathered brown (`OLD_LITTER`) the rest of the year;
+/// where the year hardly turns (the tropics), fresh all year, as leaves fall all year there.
+pub fn litter_tint(day: f32, strength: f32) -> u32 {
+    let q = YEAR_DAYS as f32 / 4.0;
+    let d = day.rem_euclid(YEAR_DAYS as f32);
+    let fresh = smoothstep(2.0 * q, 2.7 * q, d) * (1.0 - smoothstep(3.3 * q, 3.8 * q, d));
+    pack(mix(rgb(0xffffff), rgb(OLD_LITTER), (1.0 - fresh) * strength))
+}
+
+/// Last year's litter, weathered: darker and greyer than the fresh fall.
+pub const OLD_LITTER: u32 = 0xb0a493;
+
 /// How strongly a place's grass follows its rain, 0 to 1: where the year hardly swings in warmth
 /// (the tropics) but its seasons' rain does (the llanos: 0.11 to 0.7), the grass greens in the
 /// rains and goes to straw in the dry season. Places whose warmth turns them (`strength`) keep that.
@@ -197,6 +211,15 @@ fn pack(c: [f32; 3]) -> u32 {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn litter_is_fresh_in_autumn_only_where_the_year_turns() {
+        let q = YEAR_DAYS as f32 / 4.0;
+        assert_eq!(litter_tint(2.85 * q, 1.0), 0xffffff, "late autumn's litter is fresh");
+        assert_eq!(litter_tint(1.5 * q, 1.0), OLD_LITTER, "summer's litter is last year's");
+        assert_eq!(litter_tint(1.5 * q, 0.0), 0xffffff, "the tropics' litter is fresh all year");
+    }
+
     use super::*;
 
     const OAK: u32 = 0x59ae30;

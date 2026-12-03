@@ -542,6 +542,7 @@ pub fn register(r: &mut Registry) {
     r.tint_kind(&base_api::trees::EVERGREEN, vitals::foliage::muted(vitals::foliage::LEAVES));
     r.tint_kind(&base_api::trees::YELLOW_LEAVES, vitals::foliage::muted(vitals::foliage::LEAVES));
     r.tint_kind(&base_api::trees::RED_LEAVES, vitals::foliage::muted(vitals::foliage::LEAVES));
+    r.tint_kind(&crate::seasons::LITTER, 0xffffff);
     // Any block of any mod tagged so comes in these too.
     r.tag(
         "has_shapes",
@@ -1172,14 +1173,16 @@ pub fn register(r: &mut Registry) {
         .mined_by("shovel", tool_tier::HAND)
         .tag("dirt")
         .tab(&crate::tabs::NATURAL);
-    // The forest floor (`vitals::layers`): soil like dirt, so plants grow on it.
+    // The forest floor (`vitals::layers`): soil like dirt, so plants grow on it. The leaf litter
+    // fresh in autumn, weathered the rest of the year (`seasons::LITTER`, variety B10).
     for (b, top, side, bottom, sound) in [
         (&LEAF_LITTER, "leaf_litter_top", "leaf_litter_side", "dirt", "grass"),
         (&DEEP_LEAF_LITTER, "leaf_litter_deep", "leaf_litter_side", "dirt", "grass"),
         (&MOSS_BLOCK, "moss_block_top", "moss_block_side", "dirt", "grass"),
         (&COARSE_DIRT, "coarse_dirt", "coarse_dirt", "coarse_dirt", "gravel"),
     ] {
-        r.block(b)
+        let block = r
+            .block(b)
             .sound_group(sound)
             .texture(side)
             .top(top)
@@ -1188,6 +1191,9 @@ pub fn register(r: &mut Registry) {
             .mined_by("shovel", tool_tier::HAND)
             .tag("dirt")
             .tab(&crate::tabs::NATURAL);
+        if top.starts_with("leaf_litter") {
+            block.tint_kind(&crate::seasons::LITTER);
+        }
     }
     // The shrubs' leaves (`vitals::layers`), drawn in their own colours: not tinted.
     // The moor's gorse (variety C5): the juniper's leaves stand in until its own come.
