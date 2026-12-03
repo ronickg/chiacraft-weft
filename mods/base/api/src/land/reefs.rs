@@ -4,7 +4,8 @@
 //! `REEF_STEP` blocks, worked out once per `REEF_REGION` square and kept.
 
 use std::cell::RefCell;
-use std::collections::HashMap;
+// FxHash: std's SipHash took some 11% of a column's customs in these maps (Near loading speed, 12-03).
+use rustc_hash::FxHashMap as HashMap;
 use std::sync::{Arc, LazyLock, Mutex};
 
 use weft_sdk::noise::fixed::{div_floor, q4, q12, ramp};
@@ -26,7 +27,7 @@ struct Shore {
 type Shores = RefCell<HashMap<(u64, i32, i32), Option<Arc<Shore>>>>;
 
 thread_local! {
-    static SHORES: Shores = RefCell::new(HashMap::new());
+    static SHORES: Shores = RefCell::new(HashMap::default());
 }
 
 /// The grids every thread shares (terrain-wins 12-03): a region's grid is some 3,400 grounds, and
