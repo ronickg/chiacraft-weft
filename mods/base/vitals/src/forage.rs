@@ -96,11 +96,15 @@ const ARAUCARIAS: &[&str] = &["animals:scrubland", "animals:floodplain", "animal
 const SCALE_CONIFERS: &[&str] = &["animals:red_dunes", "animals:scrubland", "animals:crags"];
 const BIRCHES: &[&str] = &["base:forest", "base:old_growth_forest", "base:birch_forest"];
 
-pub const SOURCES: [Source; 90] = [
+pub const SOURCES: [Source; 92] = [
     // A tuft of tall grass feeds 2 (it fed 10): a grazer crops five tufts for what it used to eat
     // of one, so herds crop their ground as real ones do, 25-50% of a biome's regrowth in its
     // best season (`GRAZED`, Ronald 11-05: "Real levels, 25-50%"; with Animals' stocking).
     s("base:tall_grass", None, Category::Grass, 2, Eaten::Becomes("base:grazed_grass"), Some("base:grazed_grass")),
+    // Short grass and bluegrass (variety B1, 12-03) stand in some biomes' tall grass, patch by patch:
+    // they feed the same and are cropped the same, so the herds' ground is what it was.
+    s("base:short_grass", None, Category::Grass, 2, Eaten::Becomes("base:grazed_grass"), Some("base:grazed_grass")),
+    s("base:bluegrass", None, Category::Grass, 2, Eaten::Becomes("base:grazed_grass"), Some("base:grazed_grass")),
     wild("base:berry_bush", 3, Category::Fruit, 8, Eaten::Age(1), wild::FORESTS),
     browse("base:oak_leaves", Category::Leaves, 4, OAKS, GREEN),
     browse("base:birch_leaves", Category::Leaves, 4, BIRCHES, GREEN),

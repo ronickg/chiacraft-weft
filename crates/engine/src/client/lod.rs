@@ -85,6 +85,15 @@ fn flap_log() -> bool {
 }
 
 /// `core:lod_split_keep`: how far over the split budget a tile split now may stay split (`select`).
+/// chiacraft (lod-block-ring, 12-03): `core:lod_block_ring`, blocks past where the cubes end
+/// (`view * 16 - 8`, as `lod_fade`) within which tiles are level 0; 0 off. The reach in blocks.
+fn block_ring(view: i32) -> i32 {
+    let r = config::try_by_name("core:lod_block_ring")
+        .map_or(96.0, config::get)
+        .max(0.0) as i32;
+    if r == 0 || view <= 0 { 0 } else { view * 16 - 8 + r }
+}
+
 fn split_keep() -> f64 {
     config::try_by_name("core:lod_split_keep").map_or(0.125, |id| config::get(id).max(0.0))
 }
@@ -2127,11 +2136,15 @@ struct LodView {
     tiles_per_screen: f64,
     hide: i32,
     reach: i32,
+    /// chiacraft (lod-block-ring, 12-03): tiles nearer than this (blocks across) split to level 0
+    /// whatever the budget (`core:lod_block_ring`); 0 none.
+    ring: i32,
 }
 
 impl LodView {
     fn similar(self, other: Self) -> bool {
         self.hide == other.hide
+            && self.ring == other.ring
             && self.reach == other.reach
             && self.pos.distance_squared(other.pos) < 2.0 * 2.0
             && (self.tiles_per_screen - other.tiles_per_screen).abs() <= self.tiles_per_screen * 0.02
@@ -2931,6 +2944,7 @@ impl Lod {
             tiles_per_screen: viewport.0.max(1) as f64 * viewport.1.max(1) as f64 / (CELLS as f64 * 24.0 / quality).powi(2),
             hide,
             reach,
+            ring: block_ring(view),
         };
         if self.memory_retry.is_some_and(|t| t <= Instant::now()) {
             self.memory_retry = None;
@@ -3815,7 +3829,11 @@ impl Lod {
             let children = key.children().map(|child| in_range(child).then_some(child));
             let count = children.iter().flatten().count();
             let limit = if split_now.contains(&key) { roomy } else { budget };
-            if leaves + count - 1 > limit {
+            // chiacraft (lod-block-ring): in the ring past the cubes a tile on screen splits down to
+            // level 0 (1-block cells) over the budget, so the first tiles past the cubes are as fine
+            // as they are (lc13: level 1-2 there at fov 70, their crowns 2-4-block boxes).
+            let in_ring = key.level > 0 && (key.distance(p).0 as i32) < view.ring;
+            if !in_ring && leaves + count - 1 > limit {
                 refused += 1;
                 continue;
             }
@@ -4208,6 +4226,7 @@ mod tests {
             tiles_per_screen: height as f64 * height as f64 * (16.0 / 9.0) / (CELLS as f64 * 6.0).powi(2),
             hide: 64,
             reach,
+            ring: 0,
         }
     }
 

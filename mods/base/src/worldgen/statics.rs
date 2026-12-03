@@ -59,6 +59,12 @@ pub static LIANAS: Component<f32> = Component::named("lianas");
 pub static TREEFALL: Component<f32> = Component::named("treefall");
 /// The share of a biome's tall grass that grows two blocks tall (`TALL_GRASS_DOUBLE`).
 pub static TALL_GRASS_SHARE: Component<f32> = Component::named("tall_grass_share");
+/// The grass a tuft is and the two-tall grass, by weight (`vitals::layers`; the tall grass and
+/// `TALL_GRASS_DOUBLE` where unset), and the herbs two cells tall among them with their share.
+pub static GRASS_KINDS: Component<BlockList> = Component::named("grass_kinds");
+pub static TALL_GRASS_KINDS: Component<BlockList> = Component::named("tall_grass_kinds");
+pub static HERB_KINDS: Component<BlockList> = Component::named("herb_kinds");
+pub static HERB_SHARE: Component<f32> = Component::named("herb_share");
 /// Big-leaved plants two blocks tall (`vitals::layers`): the share of the bare soil, and which.
 pub static BIG_LEAVES: Component<f32> = Component::named("big_leaves");
 pub static BIG_LEAF_KINDS: Component<BlockList> = Component::named("big_leaf_kinds");
