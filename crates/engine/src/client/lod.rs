@@ -3008,11 +3008,24 @@ impl Lod {
             && at <= Instant::now()
         {
             let used = render.lod_budget_used();
-            if used < 0.5 {
+            // chiacraft (ringbudget, 12-03): also down a step while the tiles the view wants fit under
+            // `select`'s cap, which then holds the finer set too (a failure again only doubles the
+            // wait): with the wanted set held near 0.8 of the budget, `used` (spares too) stayed over
+            // 0.5 and one failed upload kept the floor up all run (fdt: core:lod_detail 6, floor 2
+            // for 20 minutes, wanted 0.77-0.80).
+            let wanted: usize = self.wanted.iter().filter_map(|k| self.made_quads.get(k)).map(|&q| q as usize).sum();
+            let wanted_share = wanted as f64 / super::world_render::lod_budget_quads() as f64;
+            if used < 0.5 || wanted_share <= SELECT_SHARE + 0.02 {
                 self.memory_min_level -= 1;
                 self.dirty = true;
             }
-            log::info!("lod memory floor {} (budget {:.0}% used, next try in {:?})", self.memory_min_level, used * 100.0, wait);
+            log::info!(
+                "lod memory floor {} (budget {:.0}% used, wanted {:.0}%, next try in {:?})",
+                self.memory_min_level,
+                used * 100.0,
+                wanted_share * 100.0,
+                wait
+            );
             self.memory_recover = (self.memory_min_level > 0).then(|| (Instant::now() + wait, wait));
         }
         let changed = self.dirty
