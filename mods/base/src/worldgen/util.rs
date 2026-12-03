@@ -24,6 +24,14 @@ pub(super) fn flower_kind(seed: u64, wx: i32, wz: i32, h: u64) -> u64 {
     if h >> 60 == 0 { h >> 32 } else { hash(seed ^ 0xF70, (wx >> 4) as i64, 0, (wz >> 4) as i64) }
 }
 
+/// The roll that picks a grass or herb kind (`GRASS_KINDS`): one per cell some 5 blocks across, the
+/// cells' edges wobbled a block or two, so each kind grows in patches.
+pub(super) fn grass_patch(seed: u64, wx: i32, wz: i32) -> u64 {
+    let j = hash(seed ^ 0x6E57, wx as i64, 0, wz as i64);
+    let (dx, dz) = ((j & 3) as i32 - 1, ((j >> 2) & 3) as i32 - 1);
+    hash(seed ^ 0x6E55, (wx + dx).div_euclid(5) as i64, 0, (wz + dz).div_euclid(5) as i64) >> 16
+}
+
 /// A column's roll for the wild plants, 0 to 1.
 pub(super) fn wild_roll(seed: u64, wx: i32, wz: i32) -> f32 {
     unit(hash(seed ^ 0x3D1, wx as i64, 0, wz as i64)) as f32
