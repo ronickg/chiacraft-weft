@@ -18,12 +18,13 @@
 const FLAME_GRID: vec2<f32> = vec2(10.0, 15.0);
 
 fn shade(p: BlockPixel) -> vec4<f32> {
-    // The torch's own textures (its stick and head, solid texels) as any block's.
+    // The torch's own textures (its stick and head, solid texels) as any block's, its glowing head
+    // flickering with the flame (`flame_glow`).
     if p.albedo.a > 0.5 {
         if p.light.x < -0.5 {
             return p.albedo;
         }
-        return vec4(p.albedo.rgb * p.light, p.albedo.a);
+        return flame_glow(p.albedo, p.light, p.uv, p.pos);
     }
     if p.light.x < -1.5 {
         return vec4(0.0);

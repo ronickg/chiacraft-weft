@@ -3905,6 +3905,34 @@ fn hand_flicker() -> f32 {
     return flame_flicker(0.618, fire_time()).x;
 }
 
+// How much a texel of a fire's own art is fire: bright and saturated (flame, embers, a lantern's
+// glow) or near-white with a tint (a flame's core); 0 for logs, stone, metal, wax.
+fn fire_texel(c: vec3<f32>) -> f32 {
+    let mx = max(c.r, max(c.g, c.b));
+    let sat = (mx - min(c.r, min(c.g, c.b))) / max(mx, 1e-4);
+    let hot = select(0.0, 1.0, mx > 0.92 && sat > 0.15);
+    return max(smoothstep(0.55, 0.8, mx) * smoothstep(0.35, 0.6, sat), hot);
+}
+
+// A fire block's own drawn flame (campfire, fire, lantern: `flame_glow.wgsl`): its fire texels at
+// least full bright and flickering with its light (the same seed as `scene.flames` gets, by its
+// cell; a campfire's planes reach 0.3 above it), shimmering with a noise scrolled upward on its
+// texel grid, so neighbouring fires never pulse or loop together. Other texels as any block's.
+fn flame_glow(albedo: vec4<f32>, light: vec3<f32>, uv: vec2<f32>, pos: vec3<f32>) -> vec4<f32> {
+    let g = fire_texel(albedo.rgb);
+    let k = fire_strength();
+    if g <= 0.0 || k <= 0.0 {
+        return vec4(albedo.rgb * light, albedo.a);
+    }
+    let seed = flame_seed(vec3<i32>(floor(pos - vec3(0.0, 0.32, 0.0))));
+    let t = fire_time();
+    let fl = flame_flicker(seed, t);
+    let q = floor(uv * 32.0);
+    let n = fire_noise2(vec2(q.x * 0.35, q.y * 0.3 + t * 3.0) + vec2(seed * 97.0), u32(seed * 1048576.0) + 29u);
+    let glow = max(light, vec3(1.0)) * fl.x * (1.0 + 0.18 * min(k, 1.0) * n);
+    return vec4(albedo.rgb * mix(light, glow, g), albedo.a);
+}
+
 // Block light levels `b` (0..1 per channel) at `rel` (camera relative) with the flames' flicker: the
 // flames near the camera (`scene.flames`) whose own level here, had nothing stood between (a level
 // a block, as the lightmap spreads it), matches the pixel's are where its light came from; its

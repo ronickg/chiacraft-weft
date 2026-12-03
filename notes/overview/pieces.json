@@ -285,7 +285,8 @@
         {"name": "Item icons", "status": "partial", "note": "Sheets made in the house style; the game still shows the old ones."},
         {"name": "Held item models", "status": "partial", "note": "The stone sword only.", "code": ["mods/base/source/items"]},
         {"name": "Creature models", "status": "built"},
-        {"name": "Palette per material", "status": "missing", "note": "So every wooden tool shares its wood's colours."}
+        {"name": "Palette per material", "status": "missing", "note": "So every wooden tool shares its wood's colours."},
+        {"name": "Living fire: flames that move, light that flickers", "status": "partial", "note": "Ronald, 12-03: \"Torches and flames should look like real fire and actually flicker.\" Research and design: notes/research/living-fire-2026-12-03.md (Remix, Minecraft, Complementary and Bliss flicker nothing per flame; real flames at about 1.5/sqrt(D) Hz with gusts). Built (branch claude/living-fire-088d78): a procedural pixel flame on torches (the flame block shader on two clear crossed planes, cut in every cutout pass); each flame's light flickers on its own noise in the raster pack (the engine sends the 32 nearest flames, Scene::flames; the pack matches a pixel's lamp level to them), brightness plus a small sway, no remesh; the held torch flickers too. base:fx_fire 0..2 (Video, Fantasy; 1 by default; 0 is dev's look). Not yet: campfire, fire, lantern and candle flame looks, embers, the path tracer's sphere light moving (after RT accuracy's torch D), its cost measured, seen in the game.", "code": ["crates/engine/src/client/flames.rs", "mods/base/assets/shaders/block/flame.wgsl", "mods/base/shaderpack/look.wgsl", "mods/base/src/blocks.rs"], "docs": ["notes/research/living-fire-2026-12-03.md"]}
       ]
     },
     {
