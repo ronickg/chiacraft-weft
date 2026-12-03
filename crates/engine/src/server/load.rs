@@ -508,13 +508,12 @@ pub(super) fn send_far(
             .filter(|&q| in_view(q) && !p.announced.contains(&q))
             .collect();
         if let Some(s) = storage {
-            new.extend(
-                s.lock()
-                    .saved(p.dim)
-                    .iter()
-                    .copied()
-                    .filter(|&q| in_view(q) && !p.announced.contains(&q)),
-            );
+            // chiacraft (join-speed): only the regions the view touches are looked at (`saved_in`).
+            let (lo_y, hi_y) = view.loaded_y(def);
+            let lo = IVec3::new(center.x - view.radius, lo_y, center.z - view.radius);
+            let hi = IVec3::new(center.x + view.radius, hi_y, center.z + view.radius);
+            let announced = &p.announced;
+            new.extend(s.lock().saved_in(p.dim, lo, hi, |q| in_view(q) && !announced.contains(&q)));
         }
         new.sort_unstable_by_key(|q| (q.x, q.y, q.z));
         new.dedup();
