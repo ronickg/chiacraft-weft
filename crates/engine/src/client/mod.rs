@@ -732,6 +732,9 @@ pub struct Client {
     pub(crate) join_marks: [bool; 3],
     /// chiacraft (join-speed): saved far columns taken while joining: columns, messages, seconds.
     pub(crate) join_lod_columns: (usize, usize, f64),
+    /// chiacraft (join-speed): saved far columns received and not yet taken (`take_lod_columns`):
+    /// dimension, all, part, the columns, how many of them taken.
+    pub(crate) lod_inbox: std::collections::VecDeque<(u32, bool, bool, Vec<crate::server::lod_tops::LodColumn>, usize)>,
     ready_sent: bool,
     /// chiacraft (ci-entry-1202): the entry progress last told the server, and when.
     entry_told: (u32, Option<Instant>),
@@ -1274,6 +1277,7 @@ impl Client {
             preparing_since: None,
             join_marks: [false; 3],
             join_lod_columns: (0, 0, 0.0),
+            lod_inbox: Default::default(),
             ready_sent: false,
             entry_told: (0, None),
             player_id: 0,
