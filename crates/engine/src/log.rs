@@ -20,8 +20,6 @@ use parking_lot::{Mutex, RwLock};
 /// Diagnostic channels: name, what turning it on reports (debug level; trace adds detail).
 pub const CHANNELS: &[(&str, &str)] = &[
     ("load", "load pipeline counters every second; trace: why cubes wait"),
-    // chiacraft (join-speed): info by default, like the rest of ours.
-    ("join", "every step of a world's opening, click to first frame, timed"),
     ("physics", "trace: local player position, velocity and contacts every tick"),
     ("net", "messages and bytes per type every second"),
     ("light", "lighting work every second"),
@@ -184,6 +182,7 @@ fn is_ours(target: &str) -> bool {
         || target.starts_with("chiacraft")
         || target.starts_with("mod:")
         || target == "vulkan"
+        || target == "join" // chiacraft (join-speed): the join timeline, info like the rest of ours
         || CHANNELS.iter().any(|c| c.0 == target)
 }
 
