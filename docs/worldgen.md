@@ -272,6 +272,7 @@ The name is used as written, so give yours your mod's prefix. A field can only u
 A rule puts a biome into a terrain. It starts from the biome's climate and surface, so `BiomeRule::new("desert")` is a whole rule. Rules are tried in order and the **first one that fits wins**, so specific ones go first and a plain catch-all goes last. What a rule adds is where else it must hold:
 - `height(..)`: the surface height, like `..=SEA + 1`
 - `field(name, range)`: where a field is in a range like `0.45..` (from inclusive, to exclusive); `temperature(..)`, `humidity(..)` and `continent(..)` are the same for those three
+- `cooled(name, range, per_block, from)` (chiacraft): `field`, with the field cooled by the height: it tests the field less `per_block` times the surface's height above `from`, so a climate band climbs or falls with the ground (base's snow line and its biomes up a mountain). Also on a biome, `BiomeBuilder::cooled`
 
 Any of the biome's own settings (`temperature`, `surface`, `frozen`...) can also be given on a rule, and then that rule uses its own.
 
@@ -297,6 +298,7 @@ r.scatter(&TREE_SITES).spacing(5).reach(3).density(&TREES).plan(|p| {
 - `ground("#plant_soil")`: only on these
 - `plan(f)`: the blocks, in world coordinates. `p.biome()` and `p.random()` (the same bits every time) pick the kind
 - `dimension(&D)`: only there
+- `thin(mask, keep)` and `thin_in(&COMPONENT, mask, keep)` (chiacraft): where a mask of the standard fields is over 0, only one spot in `keep` stays. `thin_by_height(mask, per_block, from)` takes away the share `mask` plus `per_block` times the ground's height above `from` (a forest thinning to its treeline), and `thin_share(f)` adds a share your code works out per spot (a river's bank). Distant terrain thins its far trees alike
 
 `r.edit(&TREE_SITES)` changes another mod's scatter by its handle.
 

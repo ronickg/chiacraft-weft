@@ -73,8 +73,8 @@ impl Climate {
 // Humidity is fitted to each place's day range (`temperature::air` swings 2.5 + 6.5 · (1 − humidity)
 // a side). Rain days counted from 0.25 mm (NOAA) count a fifth fewer from 1 mm, and from 0.1 mm
 // (Mexico, and Kassel's and Moscow's sources) three tenths fewer, the usual gap between the
-// thresholds. The mountains' and crags' means are at sea level: the air takes 6.5 °C a km off
-// with the height (`ALTITUDE` in `base_api`), so a mountain's slopes are Davos's.
+// thresholds. The mountains' and crags' means are at sea level: the air takes `air::LAPSE` a block
+// off with the height (6.5 °C per 150 blocks, game-scaled), so a mountain's slopes are Davos's.
 // Wind and fog (`air`): each place's seasonal mean wind at 10 m and its days with fog, from airport
 // records, the weather services and the Cretaceous places' modern stand-ins
 // (`reports/ecology/Wind and fog.md`, with which are estimates).
