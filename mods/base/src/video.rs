@@ -539,17 +539,8 @@ fn rtx() -> bool {
     GPU_RAY_QUERY.get() && !on_phone() && crate::dlss::available()
 }
 
-/// The step whose value traced part `key` takes at feature step `step`: on an RTX 20 or 30
-/// (`older_rtx`) the step under it below Ultra, so ray tracing starts at Max there and goes soft at
-/// Ultra. A 3060 Laptop at 1080p with DLSS Auto ran Max with traced shadows (soft) and reflections
-/// at 48 fps and High with them at 63 (w15, 11-25); Planner's rule: a preset under about 60 fps on
-/// the 3060 moves the feature one preset up there, never off at the top.
-fn rt_step(key: &str, step: usize) -> usize {
-    if key.starts_with("rt_") && step < 4 && older_rtx() { step.saturating_sub(1) } else { step }
-}
-
-/// Whether feature step `step` runs traced part `key` here: Ultra wherever the GPU traces rays,
-/// High and Max on an RTX card.
+/// Whether feature step `step` runs part `key` here (traced parts never come from a step: they
+/// are opt-in, `feature_parts`).
 fn runs_at(key: &str, step: usize) -> bool {
     runs(key) && (!key.starts_with("rt_") || step >= 4 || rtx())
 }
@@ -570,7 +561,12 @@ pub(crate) fn feature_parts(key: &str, step: usize) -> Option<Vec<(&'static str,
         f.parts
             .iter()
             .enumerate()
-            .map(|(i, &k)| (k, if runs_at(k, step) { f.steps[rt_step(k, step)][i] } else { 0.0 }))
+            // Ray tracing is experimental and opt-in (Ronald, 12-02: "keep the raytracing stuff
+            // disabled even when selecting the Ultra preset, has to manually be enabled"): no
+            // feature step or preset sets a traced part, and a traced part never makes a step
+            // Custom. Its rows on the Video screen switch it on.
+            .filter(|&(_, &k)| !k.starts_with("rt_"))
+            .map(|(i, &k)| (k, if runs_at(k, step) { f.steps[step][i] } else { 0.0 }))
             .collect(),
     )
 }
@@ -737,6 +733,8 @@ fn apply(p: usize) {
     // default"): no preset turns it on, and choosing one turns it off; the player switches it on
     // on the Video screen (best at Ultra on an RTX card, with Ray Reconstruction: `ultra_extras`).
     PATH_TRACED.set(false);
+    RT_SHADOWS.set(0);
+    RT_REFLECTIONS.set(false);
     // The traced lamps' own light at its strength in every preset (Max and Ultra included: it
     // shows only under path tracing).
     PT_EMISSIVE.set(1.0);
