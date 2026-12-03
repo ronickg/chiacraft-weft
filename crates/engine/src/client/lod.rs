@@ -85,6 +85,15 @@ fn flap_log() -> bool {
 }
 
 /// `core:lod_split_keep`: how far over the split budget a tile split now may stay split (`select`).
+/// chiacraft (lod-block-ring, 12-03): `core:lod_block_ring`, blocks past where the cubes end
+/// (`view * 16 - 8`, as `lod_fade`) within which tiles are level 0; 0 off. The reach in blocks.
+fn block_ring(view: i32) -> i32 {
+    let r = config::try_by_name("core:lod_block_ring")
+        .map_or(96.0, config::get)
+        .max(0.0) as i32;
+    if r == 0 || view <= 0 { 0 } else { view * 16 - 8 + r }
+}
+
 fn split_keep() -> f64 {
     config::try_by_name("core:lod_split_keep").map_or(0.125, |id| config::get(id).max(0.0))
 }
@@ -676,8 +685,9 @@ struct TileTerrain {
     signature: u64,
     stone: u32,
     detail_margin: i32,
-    /// chiacraft: what share of its block each state fills (`merge::fills`).
-    fill: Vec<f32>,
+    /// chiacraft: what share of its block each state fills and which are leaves or trunks
+    /// (`merge::Parts`).
+    fill: merge::Parts,
 }
 
 impl TileTerrain {
@@ -745,7 +755,7 @@ impl TileTerrain {
             .map(|f| f.reach[0] + 1)
             .max()
             .unwrap_or(1);
-        let fill = merge::fills(c);
+        let fill = merge::Parts::new(c);
         Some((Self { forest, cover, description, custom, land, faces, ctm, signature: hash.finish(), stone, detail_margin, fill }, atlases))
     }
 
@@ -1882,11 +1892,17 @@ fn add_structures(
                             if c.states[block as usize].layer == weft_abi::RenderLayer::Cutout {
                                 let foliage =
                                     key.level > 0 && leaves.is_some_and(|tag| c.components.has(crate::components::BLOCK, block, tag));
-                                let rgb = c.kind_color(tint as u8, Some(biome as u16));
-                                let gain = crate::gpu_layout::lod_color_gain([16, 8, 0].map(|s| ((rgb >> s) & 255) as f32 / 255.0));
+                                let table = foliage && leaf_table();
+                                let gain = if table {
+                                    crate::gpu_layout::lod_leaf_table(biome as u16, tint as u8)
+                                } else {
+                                    let rgb = c.kind_color(tint as u8, Some(biome as u16));
+                                    crate::gpu_layout::lod_color_gain([16, 8, 0].map(|s| ((rgb >> s) & 255) as f32 / 255.0))
+                                };
                                 crate::gpu_layout::lod_set_gain(&mut r, gain);
                                 if foliage {
-                                    r[0] |= lod_face::FILLED_LEAVES << lod_face::TINT_SHIFT;
+                                    let mode = if table { lod_face::TABLE_LEAVES } else { lod_face::FILLED_LEAVES };
+                                    r[0] |= mode << lod_face::TINT_SHIFT;
                                 }
                             }
                             out.push(r);
@@ -1958,6 +1974,7 @@ fn add_cells(
     let scale = key.scale();
     let origin = key.origin();
     let leaves = c.components.id("leaves");
+    let table = leaf_table();
     // A cell's face is hidden by an opaque one or by the same block (a canopy is one mass).
     let hides = |block: u32, by: &Span| by.block == block || super::mesher::face_hidden(c, ctm, block, by.block);
     // A box model's own face texture, as the one-column draw takes it (leaves' tinted one).
@@ -1974,11 +1991,17 @@ fn add_cells(
     };
     let finish = |block: u32, tint: u32, biome: u32, mut r: [u32; 4]| {
         if c.states[block as usize].layer == weft_abi::RenderLayer::Cutout {
-            let rgb = c.kind_color(tint as u8, Some(biome as u16));
-            let gain = crate::gpu_layout::lod_color_gain([16, 8, 0].map(|s| ((rgb >> s) & 255) as f32 / 255.0));
+            let foliage = leaves.is_some_and(|tag| c.components.has(crate::components::BLOCK, block, tag));
+            let gain = if foliage && table {
+                crate::gpu_layout::lod_leaf_table(biome as u16, tint as u8)
+            } else {
+                let rgb = c.kind_color(tint as u8, Some(biome as u16));
+                crate::gpu_layout::lod_color_gain([16, 8, 0].map(|s| ((rgb >> s) & 255) as f32 / 255.0))
+            };
             crate::gpu_layout::lod_set_gain(&mut r, gain);
-            if leaves.is_some_and(|tag| c.components.has(crate::components::BLOCK, block, tag)) {
-                r[0] |= lod_face::FILLED_LEAVES << lod_face::TINT_SHIFT;
+            if foliage {
+                let mode = if table { lod_face::TABLE_LEAVES } else { lod_face::FILLED_LEAVES };
+                r[0] |= mode << lod_face::TINT_SHIFT;
             }
         }
         r
@@ -2095,6 +2118,12 @@ fn keep_crossing() -> bool {
     config::try_by_name("core:lod_keep_crossing").is_none_or(|id| config::get(id) != 0.0)
 }
 
+/// chiacraft (lod-ab step 2b): `core:lod_leaf_table`, on unless set off: far leaf boxes tinted from
+/// the live biome table (`gpu_layout::lod_leaf_table`); off, the content's own colour baked in.
+pub(crate) fn leaf_table() -> bool {
+    config::try_by_name("core:lod_leaf_table").is_none_or(|id| config::get(id) != 0.0)
+}
+
 /// chiacraft: `core:lod_merge`, on unless set off (the old one-column-per-cell draw kept for A/B).
 fn merge_on() -> bool {
     config::try_by_name("core:lod_merge").is_none_or(|id| config::get(id) != 0.0)
@@ -2126,11 +2155,15 @@ struct LodView {
     tiles_per_screen: f64,
     hide: i32,
     reach: i32,
+    /// chiacraft (lod-block-ring, 12-03): tiles nearer than this (blocks across) split to level 0
+    /// whatever the budget (`core:lod_block_ring`); 0 none.
+    ring: i32,
 }
 
 impl LodView {
     fn similar(self, other: Self) -> bool {
         self.hide == other.hide
+            && self.ring == other.ring
             && self.reach == other.reach
             && self.pos.distance_squared(other.pos) < 2.0 * 2.0
             && (self.tiles_per_screen - other.tiles_per_screen).abs() <= self.tiles_per_screen * 0.02
@@ -2175,6 +2208,19 @@ impl LodView {
 }
 
 /// The client's distant terrain: which tiles to show, asking for missing ones, taking made ones.
+/// chiacraft (lod-ab fb1, 12-03): the dimensions (bit per id, under 64) whose world is an imported
+/// one: the server sent a far grid for them (`ToClient::LodFar`, sent only where the save has a
+/// `far.bin`). Their land is the import's, not our formula's, so the far forest (`forest.rs`
+/// `instances`) places none of our scatter trees there (on lod_hv7imp groves of our savanna trees
+/// stood on the import's land 740-1040 blocks out). The server already leaves our scatter out of an
+/// import's saved columns (`lod_tops`, `imported`).
+static IMPORTED_DIMS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Whether dimension `dim`'s world is an imported one (`IMPORTED_DIMS`).
+pub(crate) fn imported(dim: u32) -> bool {
+    dim < 64 && IMPORTED_DIMS.load(std::sync::atomic::Ordering::Relaxed) >> dim & 1 != 0
+}
+
 pub struct Lod {
     /// The land's height at the camera's column, kept while it stays in it.
     ground: Option<((u32, IVec2), i32)>,
@@ -2260,6 +2306,8 @@ pub struct Lod {
     /// chiacraft: `columns` merged per level (`merge`, `core:lod_merge`), and how many times
     /// they changed, so a tile made from older ones keeps nothing stale.
     merged: Arc<merge::Merged>,
+    /// chiacraft (lod-ab step 2): `core:lod_merge` and `core:lod_crowns` as tiles were last made.
+    mesh_form: Option<(bool, bool, bool)>,
     columns_version: u64,
     /// chiacraft: the cubes' reach (camera column, half width in blocks): merged cells are drawn
     /// only in tiles wholly past it (`wants_cells`), and the tiles made with or without them.
@@ -2347,6 +2395,7 @@ impl Lod {
             columns: Arc::default(),
             columns_dim: u32::MAX,
             merged: Arc::default(),
+            mesh_form: None,
             near: (IVec2::ZERO, 0),
             made_cells: FxHashMap::default(),
             columns_version: 0,
@@ -2363,6 +2412,31 @@ impl Lod {
 
     /// `ToClient::LodColumns`: tiles with those columns are made again. `part`: a later part of
     /// a whole list (chiacraft, lod-ab 11-28), every tile already made again by its first.
+    /// chiacraft (lod-ab fb1): dimension `dim` is (or isn't) an imported world (`IMPORTED_DIMS`); on
+    /// a change every tile is made again, as its far forest differs.
+    pub fn set_imported(&mut self, dim: u32, on: bool) {
+        if dim >= 64 {
+            return;
+        }
+        let bit = 1u64 << dim;
+        let old = IMPORTED_DIMS.load(std::sync::atomic::Ordering::Relaxed);
+        let new = if on { old | bit } else { old & !bit };
+        if new == old {
+            return;
+        }
+        IMPORTED_DIMS.store(new, std::sync::atomic::Ordering::Relaxed);
+        log::info!(
+            "lod: dimension {dim} {} an imported world: far forests {}",
+            if on { "is" } else { "is not" },
+            if on { "left out" } else { "drawn" }
+        );
+        self.stale.extend(self.ready.keys().copied());
+        self.stale.extend(self.pending.iter().copied());
+        if !self.stale.is_empty() {
+            self.dirty = true;
+        }
+    }
+
     pub fn set_columns(&mut self, dim: u32, all: bool, part: bool, cols: &[LodColumn]) {
         if all || dim != self.columns_dim {
             // chiacraft (lod-ab, step 2): paged to a swap file past `core:lod_memory` MB.
@@ -2692,6 +2766,20 @@ impl Lod {
 
         self.update_mask(gpu, render, world, seed, cam, view);
         self.flight_tick(cam, view);
+        // chiacraft (lod-ab step 2): a setting that changes far tiles' meshes (`core:lod_merge`,
+        // `core:lod_crowns`, `core:lod_leaf_table`) makes every tile again on its own; before, `lod_merge` took effect only
+        // as tiles crossed the cubes' reach, so a still camera kept the old ones (fb1).
+        let form = (merge_on(), merge::crowns_on(), leaf_table());
+        if self.mesh_form.is_some_and(|f| f != form) {
+            log::info!("lod: far tiles' settings changed (merge, crowns, leaf table) {form:?}: every tile made again");
+            self.merged.clear();
+            self.stale.extend(self.ready.keys().copied());
+            self.stale.extend(self.pending.iter().copied());
+            if !self.stale.is_empty() {
+                self.dirty = true;
+            }
+        }
+        self.mesh_form = Some(form);
         // chiacraft: a tile is remade when it crosses the cubes' reach (whole cells past it only).
         let near = (IVec2::new((cam.x / 16.0).floor() as i32, (cam.z / 16.0).floor() as i32) * 16 + 8, (view + MASK_MARGIN + 1) * 16);
         if near != self.near {
@@ -2875,6 +2963,7 @@ impl Lod {
             tiles_per_screen: viewport.0.max(1) as f64 * viewport.1.max(1) as f64 / (CELLS as f64 * 24.0 / quality).powi(2),
             hide,
             reach,
+            ring: block_ring(view),
         };
         if self.memory_retry.is_some_and(|t| t <= Instant::now()) {
             self.memory_retry = None;
@@ -3759,7 +3848,11 @@ impl Lod {
             let children = key.children().map(|child| in_range(child).then_some(child));
             let count = children.iter().flatten().count();
             let limit = if split_now.contains(&key) { roomy } else { budget };
-            if leaves + count - 1 > limit {
+            // chiacraft (lod-block-ring): in the ring past the cubes a tile on screen splits down to
+            // level 0 (1-block cells) over the budget, so the first tiles past the cubes are as fine
+            // as they are (lc13: level 1-2 there at fov 70, their crowns 2-4-block boxes).
+            let in_ring = key.level > 0 && (key.distance(p).0 as i32) < view.ring;
+            if !in_ring && leaves + count - 1 > limit {
                 refused += 1;
                 continue;
             }
@@ -3952,6 +4045,7 @@ impl Lod {
             let (done, terrain, columns) = (self.done.0.clone(), terrain.clone(), columns.cloned());
             let cells = wants_cells(key, self.near);
             self.made_cells.insert(key, cells);
+            let crowns = cells && merge::crowns_on();
             let merged = cells.then(|| (self.merged.clone(), self.columns_version));
             let edits = edits.cloned();
             let dir = self.cache_dir.clone();
@@ -3972,7 +4066,7 @@ impl Lod {
                     terrain.detail_margin,
                     merged
                         .as_ref()
-                        .map(|(m, v)| (m.as_ref(), *v, terrain.fill.as_slice())),
+                        .map(|(m, v)| (m.as_ref(), *v, &terrain.fill, crowns)),
                 );
                 tile_columns_timed(cells, t0.elapsed());
                 trace::step(key, "columns", 0, false);
@@ -4002,7 +4096,7 @@ impl Lod {
                     edit.spec(content()).hash(&mut hash);
                 }
                 let edits_hash = if edits.is_empty() { column_hash } else { hash.finish() };
-                let mut cache = cache::Entry::new(&dir, dim, seed, key, terrain.signature, edits_hash);
+                let mut cache = cache::Entry::new(&dir, dim, seed, key, terrain.signature, edits_hash, cells, (crowns, leaf_table()));
                 let loaded = cache.load(key);
                 timing::stamp(key, timing::Stage::Cached);
                 if let Some(mesh) = loaded {
@@ -4090,19 +4184,19 @@ fn tile_columns(
     key: TileKey,
     saved: Option<&SavedColumns>,
     detail_margin: i32,
-    merged: Option<(&merge::Merged, u64, &[f32])>,
+    merged: Option<(&merge::Merged, u64, &merge::Parts, bool)>,
 ) -> (Columns, u64) {
     let mut columns = Columns::default();
     let mut hash = DefaultHasher::new();
     if let Some(saved) = saved.filter(|s| !s.is_empty()) {
         let o = key.origin();
         // chiacraft: each cell the merge of every saved column in it (`merge`), not its middle's.
-        if let Some((merged, version, fill)) = merged.filter(|_| key.level >= 2) {
+        if let Some((merged, version, parts, crowns)) = merged.filter(|_| key.level >= 2) {
             true.hash(&mut hash);
             let (cx, cz) = (o.x >> key.level, o.y >> key.level);
             for k in 0..SIDE * SIDE {
                 let (i, j) = (k % SIDE - BORDER, k / SIDE - BORDER);
-                if let Some(col) = merged.get(saved, fill, version, key.level, cx + i, cz + j) {
+                if let Some(col) = merged.get(saved, parts, version, key.level, cx + i, cz + j, crowns) {
                     col.hash(&mut hash);
                     columns.insert(IVec2::new(col.x, col.z), col);
                 }
@@ -4151,6 +4245,7 @@ mod tests {
             tiles_per_screen: height as f64 * height as f64 * (16.0 / 9.0) / (CELLS as f64 * 6.0).powi(2),
             hide: 64,
             reach,
+            ring: 0,
         }
     }
 

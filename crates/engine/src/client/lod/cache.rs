@@ -25,13 +25,20 @@ pub(super) struct Entry {
 }
 
 impl Entry {
-    pub(super) fn new(dir: &Path, dim: u32, seed: u64, key: TileKey, terrain: u64, columns: u64) -> Self {
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn new(dir: &Path, dim: u32, seed: u64, key: TileKey, terrain: u64, columns: u64, cells: bool, form: (bool, bool)) -> Self {
         let mut hash = DefaultHasher::new();
         (dim, seed, key).hash(&mut hash);
         let address = hash.finish();
         let slot = address % SLOTS;
         let other = (slot + ((address >> 32) | 1)) % SLOTS;
-        (VERSION, MESHER, terrain, columns).hash(&mut hash);
+        // chiacraft (lod-ab, 12-03): the merged-cell form (`cells`: `core:lod_merge` and the cubes'
+        // reach, `wants_cells`) is in the key: a tile made in whole cells and the same tile made a
+        // column wide shared one entry wherever their column hashes matched. And (lod-ab fb1) an
+        // imported world's tiles have no far forest of ours (`imported`). And (lod-ab step 2)
+        // `form`: `core:lod_crowns`, which changes merged cells' trees, and `core:lod_leaf_table`,
+        // how far leaves carry their tint.
+        (VERSION, MESHER, terrain, columns, cells, super::imported(dim), form).hash(&mut hash);
         Self { path: dir.join(format!("{slot:03x}")), alternate: dir.join(format!("{other:03x}")), signature: hash.finish() }
     }
 
@@ -201,7 +208,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("weft-lod-cache-{}-{:?}", std::process::id(), std::thread::current().id()));
         fs::create_dir_all(&dir).unwrap();
         let key = TileKey { level: 4, x: -3, z: 8 };
-        let mut entry = Entry::new(&dir, 3, 42, key, 17, 21);
+        let mut entry = Entry::new(&dir, 3, 42, key, 17, 21, false, (false, false));
         let mut counts = Counts::default();
         counts[0][3] = 1;
         counts[2][1] = 1;
@@ -212,7 +219,7 @@ mod tests {
         let bytes = fs::read(&entry.path).unwrap();
         for (terrain, edits) in [(18, 21), (17, 22)] {
             assert!(
-                Entry::new(&dir, 3, 42, key, terrain, edits)
+                Entry::new(&dir, 3, 42, key, terrain, edits, false, (false, false))
                     .decode(key, &bytes)
                     .is_none()
             );

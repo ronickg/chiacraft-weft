@@ -484,6 +484,8 @@ What foraging animals eat of the world's blocks (`vitals::forage`), how much a m
 | block | kind | food | eaten | grows back as |
 |---|---|---|---|---|
 | base:tall_grass | grass | 2 | becomes base:grazed_grass | base:grazed_grass |
+| base:short_grass | grass | 2 | becomes base:grazed_grass | base:grazed_grass |
+| base:bluegrass | grass | 2 | becomes base:grazed_grass | base:grazed_grass |
 | base:berry_bush (age 3) | fruit | 8 | back to age 1 | base:berry_bush |
 | base:oak_leaves | leaves | 4 | stays | always there in base:forest, base:old_growth_forest, base:plains, base:swamp (spring, summer, autumn), worth 40% of fresh growth |
 | base:birch_leaves | leaves | 4 | stays | always there in base:forest, base:old_growth_forest, base:birch_forest (spring, summer, autumn), worth 40% of fresh growth |

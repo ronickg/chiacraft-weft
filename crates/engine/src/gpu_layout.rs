@@ -115,6 +115,9 @@ shared! {
         /// Cutout box modes, stored in the unused tint kind when COVER is set.
         FILLED_LEAVES = 1,
         PLANT = 2,
+        /// chiacraft (lod-ab step 2b): `FILLED_LEAVES` whose word-1 slot is its biome and tint
+        /// kind (`lod_leaf_table`), tinted from the live biome table, not a baked colour.
+        TABLE_LEAVES = 3,
         /// On a covered wall, the pattern texture uses the AO byte and block light bits.
         PATTERN_LOW_SHIFT = 24,
         PATTERN_MID_MASK = 63,
@@ -526,7 +529,7 @@ pub fn lod_set_cover_pattern(r: &mut [u32; 4], tex: u16) {
 pub fn lod_cover_pattern(r: &[u32; 4]) -> Option<u32> {
     use lod_face as l;
     // chiacraft: not a merged cell of leaves (world.wgsl `cell_leaves`).
-    let leaves = (r[0] >> l::TINT_SHIFT) & tint::MASK == l::FILLED_LEAVES;
+    let leaves = matches!((r[0] >> l::TINT_SHIFT) & tint::MASK, l::FILLED_LEAVES | l::TABLE_LEAVES);
     (r[3] & (1 << l::COVER_SHIFT) != 0 && r[0] & (1 << l::PARTIAL_SHIFT) == 0 && face_dir_lod(r[0]) != 3 && !leaves).then(|| {
         (r[3] >> l::PATTERN_LOW_SHIFT)
             | (((r[2] >> l::LIGHT_RG_SHIFT) & l::PATTERN_MID_MASK) << 8)
@@ -537,6 +540,15 @@ pub fn lod_cover_pattern(r: &[u32; 4]) -> Option<u32> {
 pub fn lod_color_gain(gain: [f32; 3]) -> u16 {
     let pack = |x: f32, max: f32| ((x / lod_face::COVER_GAIN as f32).clamp(0.0, 1.0) * max).round() as u16;
     pack(gain[0], 31.0) << 11 | pack(gain[1], 63.0) << 5 | pack(gain[2], 31.0)
+}
+
+/// chiacraft (lod-ab step 2b, `core:lod_leaf_table`): a far leaf box's (`lod_face::FILLED_LEAVES`)
+/// word-1 slot as its biome and tint kind, not a colour: the shader tints it from the live biome
+/// table as the cubes are (`mc_leaf_colours`, the seasons), where a baked colour was the content's
+/// own muted one. Kind 0: untinted. Ten bits of biome (1023), six of kind (63; the game has 6).
+pub fn lod_leaf_table(biome: u16, kind: u8) -> u16 {
+    debug_assert!(biome < 1024 && kind < 64, "far leaf table: biome {biome} or tint kind {kind} too large");
+    biome.min(1023) | u16::from(kind.min(63)) << 10
 }
 
 pub fn lod_set_gain(r: &mut [u32; 4], gain: u16) {

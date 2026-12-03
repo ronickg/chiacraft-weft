@@ -308,7 +308,8 @@ impl Forest {
         columns: &Columns,
     ) -> TileForest {
         let mut result = TileForest { instances: Vec::new(), shadow: [[0; super::GRID]; super::GRID], y: (i32::MAX, i32::MIN) };
-        if key.level == 0 {
+        // chiacraft (lod-ab fb1): an imported world's land carries its own trees, none of ours.
+        if key.level == 0 || super::imported(self.dim) {
             return result;
         }
         let origin = key.origin();
