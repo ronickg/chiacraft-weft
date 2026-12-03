@@ -85,6 +85,7 @@ pub fn all() -> Vec<TestDef> {
         world::crater_saved,
         world::edit_while_loading,
         world::gpu_terrain,
+        world::tree_points,
         gameplay::sprint_and_sneak_modes,
         gameplay::mining_and_wear,
         gameplay::creative_and_invulnerable,
