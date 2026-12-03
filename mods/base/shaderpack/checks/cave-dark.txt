@@ -1,9 +1,10 @@
-# A player's report (12-02, RTX 3070): in a dark cave a sparkle of bright dots at the screen's
-# edges, more walking backwards, and a spider and a skeleton drawn pure black among lit walls.
-# A stone cave built in the air (so nothing else is near): 17 x 10 x 29 inside, lit only through a
-# 3 x 3 mouth at its +z end, so the sky light falls from 15 at the mouth to 0 at the back. Mobs at
-# three depths, the world frozen. Then a walk backwards for the dots. Creative, absolute /tp, mobs
-# off. Yaw 0 faces -z (into the cave).
+# A player's report (12-02, RTX 3070): in a cave a sparkle of bright dots at the screen's edges,
+# more walking backwards, and a spider and a skeleton drawn pure black among lit walls.
+# A stone cave built in the air (so nothing else is near): 17 x 10 x 40 inside, its +z end open,
+# so the sky light falls from 15 at the mouth to 0 past about 15 blocks in, where only light bounced
+# in from the mouth reaches (path traced). Mobs deep inside, the world frozen. Then a walk backwards
+# for the dots. Creative, absolute /tp, mobs off. Yaw 0 faces -z (into the cave). Waits for the
+# shaders (the path tracer compiles for about a minute cold) before any shot.
 loaded
 idle
 chat /rule core:mob_spawning 0
@@ -14,22 +15,22 @@ chat /tp 100 160 120
 loaded
 idle
 wait 5
-chat /tk fill 90 145 80 110 158 113 stone
-chat /tk fill 92 147 82 108 156 111 air
-chat /tk fill 99 147 112 101 149 113 air
+chat /tk fill 90 145 70 110 158 112 stone
+chat /tk fill 92 147 72 108 156 112 air
 wait 3
-chat /tp 100 147 109
+chat /tp 100 147 98
 loaded
 wait 3
-chat /summon base:spider 99 147 102
-chat /summon base:skeleton 102 147 101
-chat /summon base:spider 97 147 94
-chat /summon base:skeleton 103 147 92
-chat /summon base:zombie 100 147 86
+chat /summon base:spider 99 147 84
+chat /summon base:skeleton 102 147 83
+chat /summon base:spider 96 147 78
+chat /summon base:skeleton 104 147 76
+chat /summon base:zombie 100 147 74
 wait 2
 chat /tick freeze
 look 0 -8
-wait 4
+until warmed within 400
+wait 15
 shot cave_1_in.png
 look 0 -30
 wait 3
@@ -38,33 +39,22 @@ look 30 -15
 wait 3
 shot cave_3_side.png
 # The light where the mobs stand (sky, block), into the log.
-chat /tk light 99 147 102
-chat /tk light 102 147 101
-chat /tk light 97 147 94
-chat /tk light 103 147 92
-chat /tk light 100 147 86
+chat /tk light 99 147 84
+chat /tk light 102 147 83
+chat /tk light 100 147 74
 where
 # Without the screen-space shade (`base:look_ssao`), the same views.
 set_config base:look_ssao 0
 look 0 -8
 wait 3
 shot cave_4_in_nossao.png
-look 0 -30
-wait 3
-shot cave_5_floor_nossao.png
 set_config base:look_ssao 1
-look 0 -8
 wait 2
-# From deep inside: back to the wall, then walking backwards toward the back (the dots "come in").
-chat /tp 100 147 96
-wait 2
-look 180 -8
+# From deep inside, looking toward the back, then walking backwards toward the mouth (the dots "come in").
+chat /tp 100 147 90
 wait 3
-shot cave_6_back_still.png
-chat /tp 100 147 104
-wait 2
 look 0 -10
-wait 3
+wait 6
 shot cave_7_still.png
 hold core:back 2.0 nowait
 wait 0.6
@@ -73,4 +63,10 @@ wait 0.5
 shot cave_9_walkback_b.png
 wait 1.2
 shot cave_10_after_walk.png
+# Looking out at the mouth from the back.
+chat /tp 100 147 76
+wait 3
+look 180 -5
+wait 6
+shot cave_11_outward.png
 quit
