@@ -119,9 +119,16 @@ pub(super) fn giant(s: &mut Plan) {
     {
         return;
     }
-    // One sequoia in twelve lies fallen, mossy, along the ground (the overworld's: its height is
-    // known).
-    if (h >> 4).is_multiple_of(12) && s.dimension() == crate::OVERWORLD.id() && Block::lookup("base:sequoia_log") == Some(log) {
+    // One sequoia in twelve and one redwood in ten lie fallen, mossy, along the ground (the
+    // overworld's: its height is known). The redwood's under the sequoia's moss until its own comes.
+    let falls = if Block::lookup("base:sequoia_log") == Some(log) {
+        12
+    } else if Block::lookup("base:redwood_log") == Some(log) {
+        10
+    } else {
+        0
+    };
+    if falls > 0 && (h >> 4).is_multiple_of(falls) && s.dimension() == crate::OVERWORLD.id() {
         fallen_giant(s, h);
         return;
     }

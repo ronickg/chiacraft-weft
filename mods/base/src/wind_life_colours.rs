@@ -2,7 +2,7 @@
 //! Each leaf block's mean colour (before its biome's tint), each blossom's and flower's petals.
 
 /// `<mod>:<wood>_leaves` and the mean colour of its leaves.
-pub const LEAVES: [(&str, u32); 23] = [
+pub const LEAVES: [(&str, u32); 24] = [
     ("animals:araucaria_leaves", 0xAEAEAE),
     ("animals:ginkgo_leaves", 0xAEAEAE),
     ("animals:scale_conifer_leaves", 0xAEAEAE),
@@ -23,6 +23,7 @@ pub const LEAVES: [(&str, u32); 23] = [
     ("base:mesquite_leaves", 0xAEAEAE),
     ("base:moriche_palm_leaves", 0xAEAEAE),
     ("base:oak_leaves", 0xAEAEAE),
+    ("base:redwood_leaves", 0xACACAC),
     ("base:sequoia_leaves", 0xACACAC),
     ("base:spruce_leaves", 0xAEAEAE),
     ("base:willow_leaves", 0x606D60),

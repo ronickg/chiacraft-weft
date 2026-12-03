@@ -317,6 +317,11 @@ pub const RECIPES: &[Recipe] = &[
     // into buttresses at the foot; bare for its lower half, then short branches all round,
     // shorter up the tree, in rounded clumps: a narrow, rounded spire.
     SEQUOIA,
+    // A coast redwood (Sequoia sempervirens, the variety plan's D): the tallest trees there are,
+    // 90-115 m on trunks 3-6 m across; here about 95 blocks, straighter and slimmer than the giant
+    // sequoia, little flare, bare for its lower half, then short level branches in a narrow dark
+    // spire.
+    REDWOOD,
     // The tropical forest's emergent, the Brazil nut (Bertholletia excelsa, Manaus's terra
     // firme): 30-50 m on a dead-straight trunk bare for two thirds, buttressed at the foot, its
     // umbrella crown above the canopy.
@@ -517,6 +522,67 @@ pub const SEQUOIA: Recipe = Recipe {
     ..Recipe::BASE
 };
 
+/// A grown coast redwood (`RECIPES`' own row): taller than the giant sequoia (`SEQUOIA`) on a
+/// slimmer trunk that keeps its width further up, a narrow crown of short level branches from
+/// half its height.
+pub const REDWOOD: Recipe = Recipe {
+    log: "base:redwood_log",
+    height: 95.0,
+    size_var: 0.12,
+    width: 4.2,
+    width_loss: 0.045,
+    leaf_width: 0.9,
+    drift: 0.6,
+    rise: 1.0,
+    droop: 0.3,
+    branch_start: 0.5,
+    branch_every: 0.55,
+    branch_count: 1,
+    branch_angle: 80.0,
+    branch_width: 0.45,
+    orders: 2,
+    branch_len: 0.08,
+    taper: 0.7,
+    leaf_r: 2.2,
+    leaf_ry: 1.4,
+    ragged: 0.25,
+    reach: 10,
+    max_height: 124,
+    flare: 0.2,
+    flare_up: 3.0,
+    lobes: 0.12,
+    ..Recipe::BASE
+};
+
+/// A young coast redwood: a slim cone branched nearly to the ground (a planted redwood's, and the
+/// redwood forest's young).
+pub const YOUNG_REDWOOD: Recipe = Recipe {
+    log: "base:redwood_log",
+    height: 28.0,
+    size_var: 0.2,
+    width: 2.0,
+    width_loss: 0.07,
+    leaf_width: 0.9,
+    drift: 1.0,
+    droop: 0.3,
+    branch_start: 0.15,
+    branch_every: 0.5,
+    branch_angle: 78.0,
+    branch_width: 0.5,
+    orders: 2,
+    branch_len: 0.16,
+    taper: 0.9,
+    leaf_r: 1.9,
+    leaf_ry: 1.2,
+    ragged: 0.22,
+    reach: 8,
+    max_height: 40,
+    flare: 0.15,
+    flare_up: 2.0,
+    lobes: 0.05,
+    ..Recipe::BASE
+};
+
 /// A young giant sequoia, a few centuries old: conical, branched nearly to the ground, its trunk
 /// 2 to 3 wide (for the sheet and a grove's young; `SEQUOIA` is the grown one).
 pub const YOUNG_SEQUOIA: Recipe = Recipe {
@@ -548,7 +614,7 @@ pub const YOUNG_SEQUOIA: Recipe = Recipe {
 
 /// The young of the trees that grow too big to come from a sapling at once: a planted sequoia
 /// grows into a young one (`YOUNG_SEQUOIA`), not a giant.
-pub const YOUNG: &[Recipe] = &[YOUNG_SEQUOIA, YOUNG_BRAZIL_NUT];
+pub const YOUNG: &[Recipe] = &[YOUNG_SEQUOIA, YOUNG_REDWOOD, YOUNG_BRAZIL_NUT];
 
 /// How far a young tree of the understory reaches sideways (its scatter's reach in `worldgen.rs`).
 pub const UNDERSTORY_REACH: i32 = 3;
