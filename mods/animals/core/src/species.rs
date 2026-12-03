@@ -507,7 +507,8 @@ pub const STOCKING: &[(&str, f32)] = &[
     ("base:taiga", 0.35),
     ("base:mountains", 0.26),
     ("base:sequoia_grove", 0.09),
-    ("base:western_redwoods", 0.09),
+    // The redwoods' wet coast grows back nearly twice the grove's (its 0.09 left 18 % eaten, 0.17 25 %).
+    ("base:western_redwoods", 0.25),
 ];
 
 /// How heavily `biome` is stocked with plant eaters (`STOCKING`, 1 unlisted).

@@ -128,7 +128,7 @@ Each biome's web, from the species' habitats and diets and the world's plant foo
 | base:tropical_forest | 21%, 71%, 77%, 45% | - | **none** | **none** | **none** |
 | base:mountains | 60%, 95%, 76%, 40% | summer: eaten 36% of the regrowth; dung pats 0.21% of the ground | mountain_hare, field_vole, red_deer, reindeer, snow_bunting | red_fox, raven, coyote, great_horned_owl, snowy_owl, golden_eagle, grey_wolf | brown_trout, red_fox, raven, coyote, golden_eagle, turkey_vulture, grey_wolf |
 | base:sequoia_grove | 40%, 40%, 40%, 40% | summer: eaten 48% of the regrowth; dung pats 0.08% of the ground | mountain_hare, field_vole, red_deer | red_fox, raven, coyote, great_horned_owl, golden_eagle, grey_wolf | red_fox, raven, coyote, golden_eagle, turkey_vulture, grey_wolf |
-| base:western_redwoods | 43%, 40%, 49%, 40% | autumn: eaten 18% of the regrowth; dung pats 0.03% of the ground | mountain_hare, field_vole, red_deer | red_fox, raven, coyote, great_horned_owl, golden_eagle, grey_wolf | red_fox, raven, coyote, golden_eagle, turkey_vulture, grey_wolf |
+| base:western_redwoods | 43%, 40%, 49%, 40% | autumn: eaten 40% of the regrowth; dung pats 0.08% of the ground | mountain_hare, field_vole, red_deer | red_fox, raven, coyote, great_horned_owl, golden_eagle, grey_wolf | red_fox, raven, coyote, golden_eagle, turkey_vulture, grey_wolf |
 | base:beach | 62%, 68%, 82%, 48% | - | hare, wood_mouse, house_sparrow | red_fox, raven, herring_gull | red_fox, raven, herring_gull |
 | animals:red_dunes | 40%, 40%, 40%, 40% | - | protoceratops, pinacosaurus, citipati, gobipteryx | raptor, osmolskae, wyvern | raptor, osmolskae, wyvern |
 | animals:scrubland | 40%, 43%, 40%, 40% | - | protoceratops, psittacosaurus, gastonia, pinacosaurus, citipati, gobipteryx | raptor, utahraptor, wyvern | raptor, utahraptor, wyvern |
@@ -143,7 +143,6 @@ What the webs still lack, and what the plan fills it with (`web::WAITING`):
 - herring_gull: no prey in base:ocean: the open sea's web: its fish (later; the gull hunts on the beach meanwhile)
 - base:tropical_forest: no hunters: the tropical forest's animals (jaguar, ocelot, harpy eagle)
 - base:tropical_forest: no a carrion eater: the tropical forest's animals (king vulture)
-- base:western_redwoods: hardly grazed: **not planned**
 
 ## dog (chihuahua)
 
@@ -1149,7 +1148,7 @@ Spawns by day on grass, snow or sand, in groups of 2-3 (pack), at 2% of spawn at
 | eats | meat 50%, fruit 20%, insects 15%, carrion 15% |
 | hunts | 0.4%-80% of its mass alone (0.02-4 kg); at home: hare, mountain_hare, wood_mouse, field_vole, brown_trout, raven, house_sparrow, snow_bunting, great_horned_owl, snowy_owl, turkey_vulture, herring_gull, base:chicken |
 | a meal that fills it | 0.55 kg; its biggest prey at home fills it in one kill |
-| room by its prey | forest 14, old_growth_forest 8, birch_forest 10, taiga 10, mountains 9, plains 23, desert 17, beach 11, sequoia_grove 5, western_redwoods 5 (as many as 30% of their young a year feed, at most its crowd) |
+| room by its prey | forest 14, old_growth_forest 8, birch_forest 10, taiga 10, mountains 9, plains 23, desert 17, beach 11, sequoia_grove 5, western_redwoods 6 (as many as 30% of their young a year feed, at most its crowd) |
 | drinks | 50% of its 0.459 L a day; a drink lasts 36 min, thirsty after 18 |
 | feedings to tame at level 0 | 0 (3x at level 200) |
 | scared by a walking player within | 10 blocks (twice that running) |
@@ -1281,7 +1280,7 @@ Spawns by day on grass, snow or sand, in groups of 1 (solitary), at 0.8% of spaw
 | eats | carrion 40%, meat 20%, insects 15%, seeds 15%, fruit 10% |
 | hunts | 1.0%-10% of its mass alone (0.01-0 kg); at home: wood_mouse, field_vole, house_sparrow, snow_bunting |
 | a meal that fills it | 0.12 kg; its biggest prey at home in 3.4 kills |
-| room by its prey | taiga 5, mountains 3, forest 16, old_growth_forest 4, birch_forest 14, snowy_plains 17, desert 13, plains 17, beach 12, sequoia_grove 2, western_redwoods 2 (as many as 30% of their young a year feed, at most its crowd) |
+| room by its prey | taiga 5, mountains 3, forest 16, old_growth_forest 4, birch_forest 14, snowy_plains 17, desert 13, plains 17, beach 12, sequoia_grove 2, western_redwoods 6 (as many as 30% of their young a year feed, at most its crowd) |
 | drinks | 70% of its 0.117 L a day; a drink lasts 22 min, thirsty after 11 |
 | feedings to tame at level 0 | 0 (3x at level 200) |
 | scared by a walking player within | 14 blocks (twice that running) |
@@ -1919,7 +1918,7 @@ Spawns by day on grass, snow or sand, in groups of 1 (solitary), at 0.8% of spaw
 | eats | meat 85%, carrion 15% |
 | hunts | 1.0%-150% of its mass alone (0.04-7 kg); at home: dog, cat, hare, mountain_hare, brown_trout, red_fox, arctic_fox, raven, great_horned_owl, snowy_owl, turkey_vulture, herring_gull, base:chicken |
 | a meal that fills it | 0.45 kg; its biggest prey at home fills it in one kill |
-| room by its prey | mountains 11, plains 13, desert 9, taiga 8, snowy_plains 13, forest 11, old_growth_forest 8, birch_forest 10, sequoia_grove 7, western_redwoods 7 (as many as 30% of their young a year feed, at most its crowd) |
+| room by its prey | mountains 11, plains 13, desert 9, taiga 8, snowy_plains 13, forest 11, old_growth_forest 8, birch_forest 10, sequoia_grove 7, western_redwoods 8 (as many as 30% of their young a year feed, at most its crowd) |
 | drinks | 100% of its 0.383 L a day; a drink lasts 18 min, thirsty after 9 |
 | feedings to tame at level 0 | 0 (3x at level 200) |
 | scared by a walking player within | 24 blocks (twice that running) |
@@ -2304,7 +2303,7 @@ Spawns by day on grass, snow or sand, in groups of 2-3 (pack), at 0.8% of spawn 
 | eats | meat 85%, carrion 15% |
 | hunts | 2.0%-300% of its mass alone (0.84-126 kg); at home: cat, hare, mountain_hare, white_tailed_deer, red_deer, raven, reindeer, great_horned_owl, snowy_owl, golden_eagle, turkey_vulture, herring_gull, base:chicken, base:pig, base:sheep |
 | a meal that fills it | 4.2 kg; its biggest prey at home fills it in one kill |
-| room by its prey | taiga 1, forest 1, old_growth_forest 1, birch_forest 8, mountains 1, snowy_plains 2, plains 4, sequoia_grove 3, western_redwoods 3 (as many as 30% of their young a year feed, at most its crowd) |
+| room by its prey | taiga 1, forest 1, old_growth_forest 1, birch_forest 8, mountains 1, snowy_plains 2, plains 4, sequoia_grove 3, western_redwoods 4 (as many as 30% of their young a year feed, at most its crowd) |
 | drinks | 100% of its 2.861 L a day; a drink lasts 22 min, thirsty after 11 |
 | feedings to tame at level 0 | 10 (3x at level 200) |
 | scared by a walking player within | 20 blocks (twice that running) |
