@@ -203,8 +203,25 @@ fn mesher_hash() {
     println!("cargo:rustc-env=WEFT_LOD_MESHER={:016x}", std::hash::Hasher::finish(&hash));
 }
 
+/// chiacraft (lod-index-key, 12-03): `WEFT_LOD_INDEX`, a hash of the source that works a saved
+/// LOD index's columns out (`server/lod_tops.rs`): `lod_tops::index_key` holds it, so a build
+/// that makes columns another way works every index out again (fb2: lod_hv7imp's index from
+/// before `core:lod_import_ground` was reused, its trunks still pillars; no hand bump to forget).
+fn index_hash() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let path = root.join("src/server/lod_tops.rs");
+    println!("cargo:rerun-if-changed={}", path.display());
+    let text = std::fs::read_to_string(&path)
+        .unwrap_or_default()
+        .replace("\r\n", "\n");
+    let mut hash = std::hash::DefaultHasher::new();
+    std::hash::Hash::hash(&text, &mut hash);
+    println!("cargo:rustc-env=WEFT_LOD_INDEX={:016x}", std::hash::Hasher::finish(&hash));
+}
+
 fn main() {
     mesher_hash();
+    index_hash();
     let sdk = Path::new(env!("CARGO_MANIFEST_DIR")).join("../sdk/src");
     println!("cargo:rerun-if-changed={}", sdk.display());
     let mut methods = Vec::new();

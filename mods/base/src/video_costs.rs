@@ -81,6 +81,12 @@ const TABLE: &[(&str, f64, f64, f64)] = &[
     ("hdr", 1.0, 0.15, f64::NAN),
     // Far detail 12 over 4: Far view's bench at the far spot (fdb4/fdb12, 11-06), frame 0.62 → 0.95 ms.
     ("far_detail", 12.0, 0.33, f64::NAN),
+    // Fine ring past blocks (lod-block-ring br3, 12-03: 5090 alone, 1600x900, view 32, popDUg's six
+    // legs, 96 over 0: frame medians +0.23 to +1.14 ms, +0.70 on average; br2's fly +0.54). 32 and
+    // 64 not measured: the ring's area, so its tiles, grows about with its width.
+    ("far_block_ring", 32.0, 0.23, f64::NAN),
+    ("far_block_ring", 64.0, 0.47, f64::NAN),
+    ("far_block_ring", 96.0, 0.70, f64::NAN),
     // The light through leaves (Trees, 11-06): an estimate, not yet measured. A few ALU ops and an
     // exp per leaf pixel, no texture or shadow lookup (it reuses the face's sun reach).
     ("leaf_light", 1.0, 0.02, f64::NAN),
