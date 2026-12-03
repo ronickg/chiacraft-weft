@@ -73,3 +73,30 @@ surface (`pt_nee_near_cap`, `core:pt_nee_near_cap` 1). A cap on a single draw, b
 carries, takes light out of the mean. Near the blue lamp the red one is drawn rarely, so its draws
 are large, and the luminance they are held to barely rises with the blue light (blue's luminance
 weight 0.07, red's 0.21). Red's draws are cut, blue's are not: exactly the measured pattern.
+
+The fix (83c3c1227): the near cap now holds each lamp's own light before its draw is weighed by its
+chance (`pt_near` in `pt_block_direct`), for the pixel and the bounce alike.
+
+### Runs s3 and s4: the cause and the fix measured (12-03, 5090, shared slot)
+
+Same scene as s2: red lamp at x 57, blue at x 63, 4 up; traced lamp light (view 19, 256 frames)
+along the floor, both lamps against red alone + blue alone. C1 = `core:pt_nee_near_cap` 1 (as
+shipped), C0 = 0. Run dirs `.../2026-12-03/s3` (exe 38790da51, before) and `.../s4` (exe
+b47644be2, after); `analyze_c.py <run> <index> C1 C0`.
+
+| x | 55.5 | 57.5 | 59.5 | 60.5 | 61.5 | 63.5 | 65.5 |
+|---|---|---|---|---|---|---|---|
+| s3 C1, red both/sum (before) | 0.98 | 0.99 | 0.83 | 0.75 | 0.61 | 0.61 | 0.59 |
+| s3 C0, red (cap off) | 1.02 | 1.01 | 1.02 | 0.98 | 0.97 | 0.88 | 1.00 |
+| s4 C1, red (after the fix) | 1.01 | 1.01 | 0.98 | 1.00 | 0.95 | 0.96 | 1.23* |
+| s4 C1, blue | 1.04* | 1.03 | 1.05 | 1.06 | 1.08 | 1.01 | 1.05 |
+
+\* where that lamp's light is under 0.0001 (noise). Cap off restores additivity in s3, so the cap
+was the cause; with the per-lamp cap, red and blue add within the 256-frame noise (about 5 %). The
+whole diffuse (view 0, 256 frames, with bounce) adds within 10-15 % in both arms: its noise, not a
+bias (the ratios scatter both sides of 1). **Pass.**
+
+Sealed white room, eye inside, furnace sky 1 outside (view 32, 256 frames, s3 `F_closed`; s2's
+eye was in the ceiling): answer 0, measured mean 0.00014 (the look's minimum light), max 0.042 over
+921 600 pixels. The same room from outside (`F_outside`): mean 0.980. **Pass: no light through
+walls in the furnace either.**
