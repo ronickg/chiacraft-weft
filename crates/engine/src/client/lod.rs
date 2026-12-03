@@ -2254,6 +2254,10 @@ pub struct Lod {
     refill: std::collections::VecDeque<(usize, Vec<Vec<u8>>)>,
     /// Drawn height bounds guide priorities, never conservative visibility bounds.
     ready: FxHashMap<TileKey, ReadyTile>,
+    /// chiacraft (ringbudget, 12-03): each tile's quads as last meshed, uploaded or not, so the
+    /// lod memory line can say what the wanted set would take (a ring past the cubes overflowed the
+    /// budget on the import: fc3b/fc3c).
+    made_quads: FxHashMap<TileKey, u32>,
     cached_heights: cache::Heights,
     cache_misses: FxHashSet<TileKey>,
     memory_min_level: u32,
@@ -2373,6 +2377,7 @@ impl Lod {
             generation: 0,
             pending: FxHashSet::default(),
             wanted: Vec::new(),
+            made_quads: FxHashMap::default(),
             wanted_at: None,
             remembered: FxHashMap::default(),
             room_freed: 0,
@@ -2895,7 +2900,10 @@ impl Lod {
             }
             // chiacraft (lod-ab fast flight, 11-29): room first, from tiles nothing needs now.
             match &result {
-                Ok(BuiltTile::Meshed(m)) => self.make_room(key, m.quads.len(), false, render),
+                Ok(BuiltTile::Meshed(m)) => {
+                    self.made_quads.insert(key, m.quads.len() as u32);
+                    self.make_room(key, m.quads.len(), false, render)
+                }
                 Ok(BuiltTile::Far(..)) => self.make_room(key, 0, true, render),
                 Ok(BuiltTile::Dropped(_)) | Err(_) => {}
             }
@@ -4161,6 +4169,41 @@ impl Lod {
                 saved_bytes >> 20,
                 on_disk >> 20,
                 self.ready.values().map(|t| t.quads).sum::<usize>()
+            );
+            // What the wanted set takes by level (quads as last meshed; GPU-made far tiles and tiles
+            // not meshed yet unknown), against the far-tile budget.
+            if self.made_quads.len() > 1 << 17 {
+                let keep: FxHashSet<TileKey> = self.wanted.iter().chain(self.ready.keys()).copied().collect();
+                self.made_quads.retain(|k, _| keep.contains(k));
+            }
+            let mut by_level = [0usize; MAX_LEVEL as usize + 1];
+            let mut tiles = [0usize; MAX_LEVEL as usize + 1];
+            let mut unknown = 0;
+            for k in &self.wanted {
+                match self.made_quads.get(k) {
+                    Some(&q) => {
+                        by_level[k.level as usize] += q as usize;
+                        tiles[k.level as usize] += 1;
+                    }
+                    None => unknown += 1,
+                }
+            }
+            let total: usize = by_level.iter().sum();
+            let levels: Vec<String> = by_level
+                .iter()
+                .zip(&tiles)
+                .enumerate()
+                .filter(|(_, (_, n))| **n > 0)
+                .map(|(l, (q, n))| format!("L{l} {n} tiles {:.2}M", *q as f64 / 1e6))
+                .collect();
+            log::info!(
+                "lod wanted quads: {:.2}M of the budget's {:.2}M in {} tiles ({} not meshed or GPU-made); {}; floor {}",
+                total as f64 / 1e6,
+                super::world_render::lod_budget_quads() as f64 / 1e6,
+                self.wanted.len(),
+                unknown,
+                levels.join(", "),
+                self.memory_min_level
             );
         }
     }
