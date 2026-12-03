@@ -404,13 +404,17 @@ pub fn register(r: &mut Registry) {
     // Heather moor (variety C5): the North York Moors' uplands, heather to the horizon (purple in
     // late summer), gorse thickets, bracken on the slopes, peat and bare stony ground, a few lone
     // Scots pines (spruce stands in) and birches. Dark olive-brown moor grass, the wind's open
-    // country: a tawny 0x8c9a58 read as a pale dry steppe in the summer sun (mo1, 12-03).
+    // country: a tawny 0x8c9a58 read as a pale dry steppe in the summer sun (mo1, 12-03), and
+    // 0x707a44 still as yellow-olive (rw2), and 0x5c5836 only 11 % darker on sunlit grass at noon
+    // (md1: the look's tonemap squeezes the bright end); 0x48442a is purple moor grass under
+    // heather, red and green near even so it reads brown, not green (Ronald via Manager: "Yes,
+    // darker", 12-03).
     r.biome(&YORKSHIRE_MOOR)
         .tint(water, WATER_TINT)
         .set(&CLIMATE, base_api::climate("base:yorkshire_moor"))
         .set(&BOULDERS, 0.4)
         .surface("grass", "dirt", 2)
-        .tint(grass, muted(0x707a44))
+        .tint(grass, muted(0x48442a))
         .tint(foliage, muted(0x6a8a40))
         .tint(&base_api::trees::EVERGREEN, muted(evergreen_of(0x6a8a40)))
         .tint(&base_api::trees::YELLOW_LEAVES, muted(yellow_of(0x6a8a40)))
