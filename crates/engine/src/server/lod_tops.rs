@@ -232,6 +232,37 @@ fn drawn(c: &Content, s: u32) -> bool {
             && st.boxes.iter().any(|b| (0..3).all(|i| b.max[i] > b.min[i])))
 }
 
+/// chiacraft (lod-leaves): `core:lod_import_ground`, on unless set off.
+fn import_ground() -> bool {
+    crate::config::try_by_name("core:lod_import_ground").is_none_or(|id| crate::config::get(id) != 0.0)
+}
+
+/// chiacraft (lod-leaves): a tree's trunk, not the ground under it: tagged `logs`, or named as
+/// Minecraft's trunks are (the `mc` test package's `mc:oak_log` has no tag).
+fn trunk(c: &Content, s: u32) -> bool {
+    let tagged = c
+        .components
+        .id("logs")
+        .is_some_and(|tag| c.components.has(crate::components::BLOCK, s, tag));
+    let name = c.block_of(s).name.as_str();
+    tagged
+        || ["_log", "_wood", "_stem", "_hyphae"]
+            .iter()
+            .any(|end| name.ends_with(end))
+}
+
+/// chiacraft (lod-leaves): an imported column's own ground (column `i` of `list`'s cubes): the top
+/// of its highest run that shows from afar and isn't a trunk; none if no saved cube has one.
+fn imported_ground(c: &Content, list: &BTreeMap<i32, Arc<CubeTops>>, i: usize) -> Option<i32> {
+    list.iter().rev().find_map(|(&cy, tops)| {
+        tops.column(i)
+            .iter()
+            .rev()
+            .find(|r| shows(c, r.block) && !trunk(c, r.block))
+            .map(|r| cy * 16 + r.top)
+    })
+}
+
 pub(crate) fn impostor_block(c: &Content, s: u32) -> bool {
     drawn(c, s) && c.states[s as usize].liquid.is_none() && c.states[s as usize].sides == 0
 }
@@ -823,11 +854,25 @@ impl DimTops {
             }
             let Some(t) = def.column(seed, x, z) else { continue };
             // As distant terrain shows it untouched: the ground, or the sea over it.
-            let (fy, ftop) = match sea {
+            let (mut fy, mut ftop) = match sea {
                 Some(s) if t.height < s => (s, u32::MAX),
                 _ => (t.height, def.surface_block(seed, x, z)),
             };
-            let ground = t.height.div_euclid(16);
+            let mut ground = t.height.div_euclid(16);
+            // chiacraft (lod-leaves, `core:lod_import_ground`): an imported world's land isn't our
+            // formula's. Where the formula's ground stands over the import's own (its highest block
+            // that shows from afar and isn't a trunk), everything under it was cut: a coast lower
+            // than our land lost its crowns (leaves don't show) and stood its trunks as pillars of
+            // ground (lc10, 12-03). There the column stands on its own ground, what is on it spans.
+            // Elsewhere nothing changes (a castle's roof never becomes its ground).
+            if self.imported
+                && import_ground()
+                && let Some(y) = imported_ground(c, list, i)
+                && y < fy
+            {
+                // `ftop` 0: never the formula's own ground, so the column is always kept.
+                (fy, ftop, ground) = (y, 0, y.div_euclid(16));
+            }
             let lowest = list.keys().next().copied().unwrap_or(ground);
             let highest = list
                 .keys()

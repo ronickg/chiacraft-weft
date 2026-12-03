@@ -160,8 +160,8 @@ fn describe_both(c: &Content, dim: u32, seed: u64, land: bool, keep_cpu: bool) -
     let opt = |v: Option<u32>| v.map_or(-1, |v| v as i32);
     for (i, r) in t.rules.iter().enumerate() {
         let conditions = w.len() as i32;
-        for &(field, from, to) in &r.ranges {
-            w.extend_from_slice(&[field as i32, from, to]);
+        for c in &r.ranges {
+            w.extend_from_slice(&[c.field as i32, c.lo, c.hi, c.per_block, c.from]);
         }
         let under = r.under.map_or((-1, 0), |(b, n)| (b as i32, n));
         let deep = r.deep_top.map_or((-1, 0), |(b, y)| (b as i32, y));

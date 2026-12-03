@@ -342,7 +342,7 @@ impl Mask {
 pub struct Rule {
     pub biome: u32,
     /// Index into `Terrain::fields`, then the range the field must be in (Q12).
-    pub ranges: Vec<(usize, i32, i32)>,
+    pub ranges: Vec<Cond>,
     pub height: (i32, i32),
     pub top: Option<u32>,
     pub filler: Option<u32>,
@@ -351,6 +351,39 @@ pub struct Rule {
     pub deep_top: Option<(u32, i32)>,
     pub bare_above: Option<i32>,
     pub ice: Option<u32>,
+}
+
+/// A rule's condition: field `field` in `lo <= value < hi` (Q12). chiacraft (terrain-wins): the
+/// value is the field less `per_block` (Q20 field units a block) times the column's height above
+/// `from`, so a climate field can be cooled by height (`abi::RuleRange::per_block`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Cond {
+    pub field: usize,
+    pub lo: i32,
+    pub hi: i32,
+    pub per_block: i32,
+    pub from: i32,
+}
+
+impl Cond {
+    /// The value this condition tests for a column `height` high whose field values are `v`: the
+    /// same integers as `terrain.wgsl`'s rule loop.
+    pub fn value(&self, v: &[i32], height: i32) -> i32 {
+        let up = (height - self.from).clamp(-32767, 32767);
+        v[self.field].wrapping_sub(self.per_block.wrapping_mul(up) >> 8)
+    }
+
+    pub fn holds(&self, v: &[i32], height: i32) -> bool {
+        let x = self.value(v, height);
+        x >= self.lo && x < self.hi
+    }
+}
+
+/// `per_block` (field units a block) as `Cond::per_block` (Q20).
+pub fn per_block_q20(per_block: f64) -> i32 {
+    (per_block * (1 << 20) as f64)
+        .round()
+        .clamp(-65536.0, 65536.0) as i32
 }
 
 #[derive(Clone)]
@@ -688,7 +721,7 @@ pub fn build(dimension: &str, e: &Entry, names: &Names, errors: &mut Vec<String>
                 if i.is_none() {
                     errors.push(format!("terrain of {dimension}: biome rule {} asks for field {}, which it doesn't have", r.name, x.name));
                 }
-                Some((i?, q12(x.min), q12(x.max)))
+                Some(Cond { field: i?, lo: q12(x.min), hi: q12(x.max), per_block: per_block_q20(x.per_block), from: x.from })
             })
             .collect();
         let what = format!("biome rule {}", r.name);
@@ -724,7 +757,7 @@ pub fn build(dimension: &str, e: &Entry, names: &Names, errors: &mut Vec<String>
             features
                 .iter()
                 .any(|f| f.height.uses(i) || f.mask.as_ref().is_some_and(|m| m.uses(i)))
-                || rules.iter().any(|r| r.ranges.iter().any(|x| x.0 == i))
+                || rules.iter().any(|r| r.ranges.iter().any(|x| x.field == i))
         })
         .collect();
     for i in (0..fields.len()).rev() {
@@ -882,7 +915,7 @@ impl Terrain {
     fn rule_for(&self, v: &[i32; limit::FIELDS as usize], height: i32) -> usize {
         self.rules
             .iter()
-            .position(|b| height >= b.height.0 && height <= b.height.1 && b.ranges.iter().all(|&(f, lo, hi)| v[f] >= lo && v[f] < hi))
+            .position(|b| height >= b.height.0 && height <= b.height.1 && b.ranges.iter().all(|c| c.holds(v, height)))
             .unwrap_or(self.rules.len().saturating_sub(1))
     }
 
@@ -1757,7 +1790,7 @@ mod tests {
     /// A rule starts from its biome's climate and surface and overrides only what it sets.
     #[test]
     fn rules_inherit_the_biome() {
-        let range = |name: &str, min, max| abi::RuleRange { name: name.into(), min, max };
+        let range = |name: &str, min, max| abi::RuleRange { name: name.into(), min, max, ..Default::default() };
         let mut desert = biome_rule("", "a:desert");
         desert.fields = rf::RANGES | rf::SURFACE;
         desert.ranges = vec![range("temperature", 0.35, f64::INFINITY)];
@@ -1776,11 +1809,26 @@ mod tests {
             .push(t::RULES, biome_rule("", "a:desert"))
             .build(&names);
         assert!(errors.is_empty(), "{errors:?}");
-        assert_eq!((&t.rules[0].ranges[..], t.rules[0].height, t.rules[0].top), (&[(0, 0, ONE)][..], (0, 64), Some(2)));
+        assert_eq!(
+            (&t.rules[0].ranges[..], t.rules[0].height, t.rules[0].top),
+            (&[Cond { field: 0, lo: 0, hi: ONE, per_block: 0, from: 0 }][..], (0, 64), Some(2))
+        );
         assert_eq!(
             (&t.rules[1].ranges[..], t.rules[1].height, t.rules[1].top),
-            (&[(0, q12(0.35), 1 << 18)][..], (i32::MIN, i32::MAX), Some(2))
+            (&[Cond { field: 0, lo: q12(0.35), hi: 1 << 18, per_block: 0, from: 0 }][..], (i32::MIN, i32::MAX), Some(2))
         );
+    }
+
+    /// chiacraft (terrain-wins): a condition cooled by height tests the field less its cooling,
+    /// the integers `terrain.wgsl` takes (`Cond::value`).
+    #[test]
+    fn cooled_conditions_read_the_height() {
+        let c = Cond { field: 0, lo: i32::MIN, hi: q12(-0.5), per_block: per_block_q20(1.0 / 60.0), from: 63 };
+        let v = [0];
+        assert_eq!(c.value(&v, 63), 0);
+        assert!(!c.holds(&v, 63 + 29), "half a unit needs 30 blocks up");
+        assert!(c.holds(&v, 63 + 31));
+        assert!(c.value(&v, 0) > 0, "below `from` it warms");
     }
 
     #[test]
@@ -1840,7 +1888,7 @@ mod tests {
         let wet_range = |name: &str| {
             let mut r = biome_rule("", "a:desert");
             r.fields |= rf::RANGES;
-            r.ranges = vec![abi::RuleRange { name: name.into(), min: 0.5, max: f64::INFINITY }];
+            r.ranges = vec![abi::RuleRange { name: name.into(), min: 0.5, max: f64::INFINITY, ..Default::default() }];
             r
         };
         let names = Names { block: &|_| Some(1), biome: &|_| Some(0), biome_rule: &|_| None };
@@ -1903,7 +1951,7 @@ mod tests {
             let mut r = biome_rule("", "a:land");
             r.name = format!("a:{name}");
             r.fields |= rf::RANGES;
-            r.ranges = vec![abi::RuleRange { name: name.into(), min: -10.0, max: 10.0 }];
+            r.ranges = vec![abi::RuleRange { name: name.into(), min: -10.0, max: 10.0, ..Default::default() }];
             r
         };
         for scale in [None, Some(1800.0)] {

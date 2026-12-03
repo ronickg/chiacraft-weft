@@ -70,7 +70,9 @@ fn framed(ui: &mut Ui, s: S, title: Option<&str>, tabs: &[Tab], family: bool, bo
             // stray square beside the tabs, Planner 11-24).
             if title.is_some() {
                 // Its own X: the engine adds none in the screen's corner as well (`S::closes`).
-                ui.icon_button("base:gui/icon_close", 8.0, 8.0, S::default().tooltip("window.base.close_tip").closes(), |c| c.client().menu_close());
+                ui.icon_button("base:gui/icon_close", 8.0, 8.0, S::default().tooltip("window.base.close_tip").closes(), |c| {
+                    c.client().menu_close()
+                });
                 ui.row(S::row().w(4.0), |_| {});
             }
         });

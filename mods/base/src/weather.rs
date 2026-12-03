@@ -226,15 +226,40 @@ fn send(w: &World) {
         _ => now_heading(w),
     };
     let list: Vec<BiomeAir> = biomes().iter().map(|&(id, c)| air_of(w, id, &c)).collect();
-    *SNOW.lock().unwrap() = list.iter().map(|a| (a.biome, a.snow)).collect();
+    let set = matches!(*SET.lock().unwrap(), Some((.., until)) if w.game_time() < until);
+    let (day, hour, season) = now(w);
+    *SNOW.lock().unwrap() = list
+        .iter()
+        .zip(biomes())
+        .map(|(a, &(id, c))| {
+            // `/air`'s snow lies alike at every height; a world without seasons keeps its cover.
+            let profile = if set || season.is_none() {
+                air::SnowProfile::flat(a.snow)
+            } else {
+                let place = air::Place { celsius: c.celsius, humidity: c.humidity, seasons: c.seasons, rain: c.rain, calendar: true };
+                place.snow_profile(base_api::rain_key(w, id), day, hour)
+            };
+            (a.biome, profile)
+        })
+        .collect();
     w.set_air(&list, heading);
 }
 
-/// The snow lying in each biome as last told to the engine (`send`), 0 bare to 1 deep.
-static SNOW: Mutex<Vec<(u32, f32)>> = Mutex::new(Vec::new());
+/// The snow lying in each biome by height as last told to the engine (`send`).
+static SNOW: Mutex<Vec<(u32, air::SnowProfile)>> = Mutex::new(Vec::new());
 
-/// The snow lying in biome `id` now (`vitals::air::Place::snow_lying`, or `/air`'s), 0 to 1;
-/// `None` before the weather's first look or for a biome without a climate.
-pub fn snow_in(id: u32) -> Option<f32> {
+/// The snow lying in biome `id` now by height (`vitals::air::SnowProfile`: at the sea's level
+/// `vitals::air::Place::snow_lying`, or `/air`'s flat); `None` before the weather's first look or
+/// for a biome without a climate.
+pub fn snow_profile(id: u32) -> Option<air::SnowProfile> {
     SNOW.lock().unwrap().iter().find(|a| a.0 == id).map(|a| a.1)
+}
+
+/// Every biome's snow profile now, packed for the shader pack (`SnowProfile::pack`), by biome id.
+pub fn snow_profiles() -> Vec<(u32, u32)> {
+    SNOW.lock()
+        .unwrap()
+        .iter()
+        .map(|a| (a.0, a.1.pack()))
+        .collect()
 }

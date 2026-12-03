@@ -438,8 +438,8 @@ impl Client {
                 *old = abi::environment::mix_value(*old, object.weight, active.layer.blend, active.weight);
             }
         }
-        values.fog_color = to_linear(sky::warmed_by_glows(self.world.dim as usize, d, self.smooth_time(), fog, cam.forward(), &sky_weights))
-            .to_array();
+        values.fog_color =
+            to_linear(sky::warmed_by_glows(self.world.dim as usize, d, self.smooth_time(), fog, cam.forward(), &sky_weights)).to_array();
         for (_, active) in &ordered {
             values.mix(&active.layer.values, active.layer.blend, active.weight);
         }

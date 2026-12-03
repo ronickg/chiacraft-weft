@@ -376,7 +376,7 @@ impl Forest {
                     continue;
                 }
                 let seed = rule.seed ^ f.salt;
-                let (model, base) = if groups == 1 && rule.template {
+                let (model, base, tree_biome) = if groups == 1 && rule.template {
                     let Some(start) = crate::features::start_at(c, def, self.dim, seed, rule.feature, (x, z)) else { continue };
                     if !start
                         .lod_blocks(Snapshot::new(c, self.dim, seed, f.stage))
@@ -388,7 +388,7 @@ impl Forest {
                     let mid = start.pos + foot / 2;
                     let Some(col) = def.column(seed, mid.x, mid.z) else { continue };
                     let Some(b) = rule.biomes.get(col.biome as usize).and_then(Option::as_ref) else { continue };
-                    (b.trees[variant(random, rule.template, b.trees.len())], start.pos.y)
+                    (b.trees[variant(random, rule.template, b.trees.len())], start.pos.y, col.biome as u32)
                 } else {
                     let biome = words[k + 1] & 0xffff;
                     let Some(b) = rule.biomes.get(biome as usize).and_then(Option::as_ref) else { continue };
@@ -409,6 +409,7 @@ impl Forest {
                     if f.thin
                         .as_ref()
                         .is_some_and(|t| t.removes(c, &fields, site.x, site.y, biome, random))
+                        || crate::features::thinned_by_share(f.grade.as_ref(), f.thin_share, &fields, site.x, site.y, base - 1, random)
                     {
                         continue;
                     }
@@ -420,7 +421,7 @@ impl Forest {
                     } else {
                         b.groves[variant(random, false, VARIANTS)]
                     };
-                    (model, base - f.fit.buried)
+                    (model, base - f.fit.buried, biome)
                 };
                 let Some(model) = model else { continue };
                 let magnification = if groups == 1 { 1.0 } else { groups as f32 / GROVE as f32 };
@@ -438,7 +439,7 @@ impl Forest {
                     p.x as u32 | (p.y as u32) << 16,
                     base as u16 as u32 | (model.height as u32) << 16,
                     radius.to_bits(),
-                    model.atlas,
+                    instance_atlas(model.atlas, tree_biome),
                 ]);
                 result.y.0 = result.y.0.min(base);
                 result.y.1 = result.y.1.max(base + model.height);
@@ -476,6 +477,14 @@ impl TileForest {
             }
         }
     }
+}
+
+/// chiacraft (terrain-wins, 12-02): a tree record's last word: its atlas in the low 16 bits (a model
+/// here, a texture index once uploaded: both under `MAX_TEXTURES`), its biome + 1 in the high 16 for
+/// the pack's snow on it (`vs_forest`; 0 unknown: the camera's snow).
+pub(crate) fn instance_atlas(atlas: u32, biome: u32) -> u32 {
+    debug_assert!(atlas < weft_render::MAX_TEXTURES);
+    atlas & 0xffff | biome.saturating_add(1).min(0xffff) << 16
 }
 
 /// chiacraft: every model's atlas, its faces tinted by `tints` at its biome (one palette per biome).
@@ -702,6 +711,28 @@ fn keep_coverage(mips: &mut [Vec<u8>], atlas: u32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// chiacraft (terrain-wins): a tree record keeps its atlas and its biome apart, and the shaders
+    /// read them so (`vs_forest`).
+    #[test]
+    fn instance_atlas_keeps_atlas_and_biome() {
+        let w = instance_atlas(0xfffe, 30);
+        assert_eq!((w & 0xffff, w >> 16), (0xfffe, 31));
+        assert_eq!(instance_atlas(7, u32::MAX) >> 16, 0xffff);
+        let engine = include_str!("../../../assets/shaders/world.wgsl");
+        assert!(engine.contains("out.layer = records[f + 3u] & 0xffffu;"));
+        let pack = include_str!("../../../../../mods/base/shaderpack/world.wgsl");
+        assert_eq!(
+            pack.matches("out.layer = records[f + 3u] & 0xffffu;")
+                .count(),
+            2
+        );
+        assert_eq!(
+            pack.matches("out.slot = (records[f + 3u] >> 16u) << 16u;")
+                .count(),
+            2
+        );
+    }
 
     #[test]
     fn atlas_keeps_directional_silhouettes_and_transparent_faces() {

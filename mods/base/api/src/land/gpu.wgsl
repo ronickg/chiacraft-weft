@@ -696,10 +696,15 @@ fn bl_streams(t: u32, x: i32, z: i32, ground: i32) -> i32 {
 // ---- the whole ----
 
 // `customs` at (`x`, `z`) (Q4): the engine's sum of the landforms before this one is `below`, so
-// the ground under the mesas (`base_ground`) is `below` plus the mesas.
+// the ground under the mesas (`base_ground`) is `below` plus the mesas and the erosion.
 fn bl_land(x: i32, z: i32, below: i32, t: u32) -> i32 {
     let mesa = bl_mesa(t, x, z);
-    let base = below + mesa;
+    // terrain-wins: the erosion (`erosion.wgsl`), when the world has it (`BLS_EROSION_ON`).
+    var erosion = 0;
+    if (bl_seed(t, BLS_EROSION_ON) != 0u) {
+        erosion = bl_erode(t, x, z, below + mesa);
+    }
+    let base = below + mesa + erosion;
     let canyons = bl_canyon_cut(t, x, z, base);
     var karst = bl_karst_sink(t, x, z, base);
     if (bl_area_karst(t, x, z) != 0) {
@@ -717,5 +722,5 @@ fn bl_land(x: i32, z: i32, below: i32, t: u32) -> i32 {
     let before = land + rivers + craters;
     let tarns = bl_tarns(t, x, z, before);
     let streams = bl_streams(t, x, z, before + tarns);
-    return mesa + canyons + karst + reefs + lakes + rivers + craters + tarns + streams;
+    return mesa + erosion + canyons + karst + reefs + lakes + rivers + craters + tarns + streams;
 }
