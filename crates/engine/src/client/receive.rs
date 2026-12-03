@@ -60,6 +60,17 @@ impl Client {
             } else {
                 self.lod.set_columns(dim, false, true, slice);
             }
+            // A part of a whole list after the frame its first part came: what was made since
+            // without these columns is made again.
+            if !first || part && !all {
+                let (lo, hi) = slice.iter().fold((glam::IVec2::MAX, glam::IVec2::MIN), |(lo, hi), c| {
+                    let p = glam::IVec2::new(c.x, c.z);
+                    (lo.min(p), hi.max(p))
+                });
+                if !slice.is_empty() {
+                    self.lod.columns_area_changed(lo, hi);
+                }
+            }
             *done = end;
             if end >= cols.len() {
                 self.lod_inbox.pop_front();
