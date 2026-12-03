@@ -102,9 +102,17 @@ fn ring_share() -> f64 {
     config::try_by_name("core:lod_ring_share").map_or(0.75, |id| config::get(id).clamp(0.0, 1.0))
 }
 
-/// A tile's quads before any of its level is made (fcr on the import: 7.8k at level 0, 17k at 1,
-/// about 10k above); only until the level's mean is known.
-const RING_GUESS_QUADS: usize = 8000;
+/// A tile's quads before any of its level is made, by level, a little over the means measured on
+/// the import (fcr, fcp2: 7.4-7.8k at level 0, 17.1k at 1, 10-11k above); only until the level's
+/// mean is known. A flat 8k (fcp2) let the first selection, picked before any tile was made, ask
+/// for 12.58M real quads under a 10M cap: uploads failed at once and the floor rose to 7.
+fn guess_quads(level: u32) -> usize {
+    match level {
+        0 => 8_500,
+        1 => 18_500,
+        _ => 12_000,
+    }
+}
 /// chiacraft (ringbudget, 12-03): the share of the far-tile memory the wanted set may fill, in quads;
 /// the rest is room for fades (old and new tiles both held) and start-up overlap, so no upload fails.
 const SELECT_SHARE: f64 = 0.8;
@@ -3865,7 +3873,7 @@ impl Lod {
             sum.map(|(q, n)| q.checked_div(n).unwrap_or(0))
         };
         let quads_of = |k: &TileKey| -> usize {
-            self.made_quads.get(k).map_or_else(|| if mean[k.level as usize] > 0 { mean[k.level as usize] } else { RING_GUESS_QUADS }, |&q| q as usize)
+            self.made_quads.get(k).map_or_else(|| if mean[k.level as usize] > 0 { mean[k.level as usize] } else { guess_quads(k.level) }, |&q| q as usize)
         };
         let cap = (super::world_render::lod_budget_quads() as f64 * ring_share()) as usize;
         let mut quads: usize = tree.iter().map(quads_of).sum();
