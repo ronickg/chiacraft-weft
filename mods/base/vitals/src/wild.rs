@@ -86,7 +86,7 @@ const fn f(block: &'static str, found: &'static [&'static str], ground: Ground, 
     Flower { block, found, ground, blooms }
 }
 const PLAINS: &[&str] = &["base:plains"];
-const FOREST: &[&str] = &["base:forest", "base:old_growth_forest"];
+const FOREST: &[&str] = &["base:forest", "base:woodland_hardwoods", "base:old_growth_forest"];
 const BIRCH: &[&str] = &["base:birch_forest"];
 const TAIGA: &[&str] = &["base:taiga"];
 const SNOWY: &[&str] = &["base:snowy_plains"];
@@ -164,12 +164,14 @@ pub fn flowers(biome: &str, ground: Ground) -> impl Iterator<Item = &'static Flo
 }
 
 /// How a tree's leaves turn in autumn (world-looks #7, with the lighting session's seasonal tints):
-/// evergreens never, birch-like trees yellow, the rest orange to brown.
+/// evergreens never, birch-like trees yellow, the rest orange to brown; the red maple and sumac
+/// scarlet (variety C2, B4).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Turn {
     Evergreen,
     Yellow,
     Orange,
+    Red,
 }
 
 impl Turn {
@@ -179,15 +181,17 @@ impl Turn {
             Turn::Evergreen => "base:evergreen",
             Turn::Yellow => "base:yellow_leaves",
             Turn::Orange => "core:foliage",
+            Turn::Red => "base:red_leaves",
         }
     }
     /// The colour at autumn's height, for the leaves' tint (`None`: it doesn't turn): a birch's or
-    /// a ginkgo's gold, an oak's russet.
+    /// a ginkgo's gold, an oak's russet, a red maple's scarlet.
     pub fn autumn(self) -> Option<u32> {
         match self {
             Turn::Evergreen => None,
             Turn::Yellow => Some(0xd9b23a),
             Turn::Orange => Some(0xb8622a),
+            Turn::Red => Some(0xb8281e),
         }
     }
 }
@@ -195,7 +199,7 @@ impl Turn {
 /// Every tree's leaves and how they turn: the conifers, palms and the tree fern stay green;
 /// birches and ginkgos go gold; oaks, acacias, mesquite and the swamp cypress (a deciduous conifer)
 /// go russet.
-pub const LEAVES: [(&str, Turn); 26] = [
+pub const LEAVES: [(&str, Turn); 40] = [
     ("base:oak_leaves", Turn::Orange),
     ("base:birch_leaves", Turn::Yellow),
     ("base:spruce_leaves", Turn::Evergreen),
@@ -204,6 +208,24 @@ pub const LEAVES: [(&str, Turn); 26] = [
     ("base:acuri_palm_leaves", Turn::Evergreen),
     ("base:moriche_palm_leaves", Turn::Evergreen),
     ("base:sequoia_leaves", Turn::Evergreen),
+    ("base:redwood_leaves", Turn::Evergreen),
+    // The larch, a conifer that turns gold and drops its needles; the aspen all gold (variety C3, C4).
+    ("base:larch_leaves", Turn::Yellow),
+    ("base:aspen_leaves", Turn::Yellow),
+    // The red maple of New England's hardwoods and the plains' smooth sumac, scarlet in autumn
+    // (variety C2, B4).
+    ("base:maple_leaves", Turn::Red),
+    ("base:sumac_leaves", Turn::Red),
+    // The understory's shrubs (variety B2, B3, B5): the rowan and the dwarf birch red, hazel,
+    // hornbeam and the dwarf willow gold; the alder holds its dark green until it drops (B6).
+    ("base:rowan_leaves", Turn::Red),
+    ("base:dwarf_birch_leaves", Turn::Red),
+    ("base:hazel_leaves", Turn::Yellow),
+    ("base:hornbeam_leaves", Turn::Yellow),
+    ("base:dwarf_willow_leaves", Turn::Yellow),
+    ("base:alder_leaves", Turn::Evergreen),
+    // The moor's gorse, evergreen and spiny (variety C5).
+    ("base:gorse_leaves", Turn::Evergreen),
     // The tropical forest's, evergreen as the forest is.
     ("base:brazil_nut_leaves", Turn::Evergreen),
     ("base:cacao_leaves", Turn::Evergreen),
@@ -224,6 +246,9 @@ pub const LEAVES: [(&str, Turn); 26] = [
     ("base:willow_leaves", Turn::Yellow),
     ("base:juniper_leaves", Turn::Evergreen),
     ("base:creosote_leaves", Turn::Evergreen),
+    // The redwood forest's evergreen shrubs (variety D): salal and the Pacific rhododendron.
+    ("base:salal_leaves", Turn::Evergreen),
+    ("base:rhododendron_leaves", Turn::Evergreen),
     ("animals:araucaria_leaves", Turn::Evergreen),
     ("animals:ginkgo_leaves", Turn::Yellow),
     ("animals:swamp_cypress_leaves", Turn::Orange),
@@ -238,7 +263,7 @@ pub const LEAVES: [(&str, Turn); 26] = [
 /// white bracts (April-May); the umbrella thorn's cream puffballs, as its rains begin; honey
 /// mesquite's yellow catkins (April-June); the creosote bush's small yellow flowers (February-April);
 /// the willow's catkins (March-April, with the first leaves).
-pub const BLOOMS: [(&str, u8); 7] = [
+pub const BLOOMS: [(&str, u8); 8] = [
     ("base:dogwood_leaves", SP),
     ("base:acacia_leaves", SP),
     ("base:mesquite_leaves", SP),
@@ -250,6 +275,8 @@ pub const BLOOMS: [(&str, u8); 7] = [
     // The wild cherry blossoms in April-May, before and with its first leaves: its crown pink
     // (Ronald, 11-05, for Bliss's pink groves; the wild tree's are white flushed pink).
     ("base:cherry_leaves", SP),
+    // The Pacific rhododendron's pink trusses, April-June under the redwoods (variety D).
+    ("base:rhododendron_leaves", SP),
 ];
 
 /// Leaves drawn in their own colours, not tinted by the biome: the tropical canopy's, each crown a
@@ -333,30 +360,59 @@ pub const CROWD: usize = 5;
 pub const TUNDRA: &[&str] = &["base:snowy_plains", "base:taiga"];
 pub const NORTH: &[&str] = &["base:snowy_plains", "base:taiga", "base:mountains"];
 pub const BOREAL: &[&str] = &["base:taiga", "base:birch_forest", "base:mountains"];
-pub const SEDGE_LANDS: &[&str] = &["base:snowy_plains", "base:taiga", "base:swamp"];
-pub const MEADOWS: &[&str] = &["base:plains", "base:forest", "base:birch_forest", "base:mountains"];
+pub const SEDGE_LANDS: &[&str] = &["base:snowy_plains", "base:taiga", "base:swamp", "base:yorkshire_moor"];
+pub const MEADOWS: &[&str] = &[
+    "base:plains",
+    "base:forest",
+    "base:woodland_hardwoods",
+    "base:birch_forest",
+    "base:mountains",
+    "base:wooded_parkland",
+    "base:yorkshire_moor",
+];
 pub const WOODS: &[&str] = &["base:forest", "base:birch_forest", "base:plains"];
-pub const BRAMBLES: &[&str] =
-    &["base:forest", "base:old_growth_forest", "base:birch_forest", "base:plains", "base:taiga", "base:mountains"];
-pub const FOREST_FLOOR: &[&str] = &["base:forest", "base:old_growth_forest", "base:birch_forest", "base:taiga", "base:mountains"];
-pub const AGARICS: &[&str] = &["base:forest", "base:old_growth_forest", "base:birch_forest", "base:taiga"];
-/// Where the berry bush (blueberries) grows: the forests' floor.
-pub const FORESTS: &[&str] = &["base:forest", "base:old_growth_forest", "base:birch_forest", "base:taiga"];
+pub const BRAMBLES: &[&str] = &[
+    "base:forest",
+    "base:woodland_hardwoods",
+    "base:old_growth_forest",
+    "base:birch_forest",
+    "base:plains",
+    "base:taiga",
+    "base:mountains",
+    "base:western_redwoods",
+    "base:wooded_parkland",
+];
+pub const FOREST_FLOOR: &[&str] = &[
+    "base:forest",
+    "base:woodland_hardwoods",
+    "base:old_growth_forest",
+    "base:birch_forest",
+    "base:taiga",
+    "base:mountains",
+    "base:western_redwoods",
+];
+pub const AGARICS: &[&str] = &["base:forest", "base:woodland_hardwoods", "base:old_growth_forest", "base:birch_forest", "base:taiga"];
+/// Where the berry bush (blueberries) grows: the forests' floor (the redwoods' evergreen
+/// huckleberry).
+pub const FORESTS: &[&str] =
+    &["base:forest", "base:woodland_hardwoods", "base:old_growth_forest", "base:birch_forest", "base:taiga", "base:western_redwoods"];
 pub const WETLANDS: &[&str] = &["base:swamp", "base:savanna"];
 /// Foxfire: the damp forests, where wood rots on the floor, and the sequoia grove's fallen
 /// wood (Ronald, 11-24: "Keep foxfire").
 pub const FOXFIRE_WOODS: &[&str] = &[
     "base:forest",
+    "base:woodland_hardwoods",
     "base:old_growth_forest",
     "base:birch_forest",
     "base:taiga",
     "base:swamp",
     "base:tropical_forest",
     "base:sequoia_grove",
+    "base:western_redwoods",
 ];
 /// Glow mycena: the warm wet forests.
 pub const MYCENA_WOODS: &[&str] = &["base:tropical_forest", "base:swamp"];
-pub const MARSHES: &[&str] = &["base:swamp", "base:plains", "base:forest", "base:taiga", "base:savanna"];
+pub const MARSHES: &[&str] = &["base:swamp", "base:plains", "base:forest", "base:woodland_hardwoods", "base:taiga", "base:savanna"];
 pub const DESERT: &[&str] = &["base:desert"];
 pub const PRAIRIE: &[&str] = &["base:plains"];
 /// The Cretaceous (the animals mod's): its cycads and bennettitaleans all over, its early

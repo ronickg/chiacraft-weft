@@ -4,7 +4,8 @@
 //! stays far enough inside its cell that a column only asks its own cell.
 
 use std::cell::RefCell;
-use std::collections::HashMap;
+// FxHash: std's SipHash took some 11% of a column's customs in these maps (Near loading speed, 12-03).
+use rustc_hash::FxHashMap as HashMap;
 
 use weft_sdk::noise::fixed::{self, ONE, div_floor, q4, q12};
 
@@ -35,7 +36,7 @@ const CRATER_LEVEL: i32 = 10;
 const CRATER_LAND: i32 = 4;
 
 thread_local! {
-    static SITES: RefCell<HashMap<(u64, i32, i32), Option<Crater>>> = RefCell::new(HashMap::new());
+    static SITES: RefCell<HashMap<(u64, i32, i32), Option<Crater>>> = RefCell::new(HashMap::default());
 }
 
 /// How far a crater reaches past its middle (blocks): its rim's outer foot.

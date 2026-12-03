@@ -60,6 +60,7 @@ mod player;
 mod player_sounds;
 mod recipes;
 mod redstone;
+pub mod remix_clouds;
 mod ruins;
 mod seasons;
 mod settings_ui;

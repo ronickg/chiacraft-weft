@@ -18,7 +18,8 @@
 //! Where a river ends inland, in a pit nothing spills from, it fills a lake (`RIVER_SINK_FLOW`,
 //! `RIVER_SINK_RADIUS`), cut like the basins' lakes (`lake_cut`).
 
-use std::collections::HashMap;
+// FxHash: std's SipHash took some 11% of a column's customs in these maps (Near loading speed, 12-03).
+use rustc_hash::FxHashMap as HashMap;
 use std::sync::{Arc, LazyLock, Mutex, OnceLock};
 
 use weft_sdk::noise::fixed::{self, Fields, ONE, div_floor, q4, q12, ramp, shape};
@@ -338,7 +339,7 @@ pub(super) struct Shared<V> {
 
 impl<V> Shared<V> {
     pub(super) fn new() -> Self {
-        Shared { map: HashMap::new(), clock: 0 }
+        Shared { map: HashMap::default(), clock: 0 }
     }
 
     pub(super) fn slot(&mut self, key: Key, keep: usize) -> Slot<V> {

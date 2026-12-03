@@ -3,7 +3,7 @@
 # in the world until the block-textures pipeline paints ours (Ronald approves that art). Only missing keys
 # and missing textures are added. Minecraft's own textures stay in the local test pack, never here.
 # Run from the repo root: python3 -I tools/mcimport/mc_set_assets.py
-import math, os, re, struct, zlib
+import shutil, math, os, re, struct, zlib
 
 SRC = "mods/base/src/mc_set.rs"
 TEX = "mods/base/assets/textures/block"
@@ -37,7 +37,9 @@ WORD_RGB = [("dead_", (130, 123, 119)), ("mossy_stone_bricks", (112, 121, 96)), 
             ("raw_copper", (154, 105, 79)), ("raw_gold", (221, 169, 46)), ("netherite", (66, 61, 63)),
             ("oxidized", (82, 162, 132)), ("weathered", (108, 153, 110)), ("exposed", (161, 125, 103)), ("copper", (192, 107, 79)),
             ("shroomlight", (240, 146, 70)), ("ochre", (250, 245, 206)), ("verdant", (229, 244, 228)),
-            ("pearlescent", (245, 240, 239)), ("bamboo", (127, 144, 57)), ("soul_sand", (81, 62, 50)), ("brewing_stand", (120, 110, 100)), ("dragon_egg", (22, 12, 28)), ("andesite", (136, 136, 137)), ("polished_diorite", (192, 193, 194)), ("diorite", (188, 188, 189)),
+            ("pearlescent", (245, 240, 239)), ("bamboo", (127, 144, 57)), ("soul_sand", (81, 62, 50)), ("brewing_stand", (120, 110, 100)), ("dragon_egg", (22, 12, 28)), ("terracotta", (152, 94, 67)), ("polished_andesite", (132, 135, 134)), ("polished_granite", (154, 106, 89)),
+            ("netherrack", (98, 38, 38)), ("magma_block", (142, 63, 31)), ("crying_obsidian", (33, 10, 60)),
+            ("raw_iron_block", (166, 136, 107)), ("packed_mud", (142, 107, 80)), ("deepslate_", (80, 80, 84)), ("andesite", (136, 136, 137)), ("polished_diorite", (192, 193, 194)), ("diorite", (188, 188, 189)),
             ("calcite", (223, 224, 220)), ("smooth_basalt", (72, 72, 78)), ("dripstone_block", (134, 107, 92)), ("rooted_dirt", (144, 103, 76)),
             ("mud", (60, 57, 60)), ("packed_ice", (141, 180, 250)), ("blue_ice", (116, 167, 253)), ("soul_torch", (90, 200, 210)),
             ("wet_sponge", (171, 181, 70)), ("sponge", (195, 192, 74)), ("bone", (229, 225, 207)), ("basalt", (88, 88, 91)),
@@ -142,6 +144,12 @@ RU_SINGLE = {
     "andesite": "Андезит", "diorite": "Диорит", "polished_diorite": "Полированный диорит", "calcite": "Кальцит",
     "smooth_basalt": "Гладкий базальт", "dripstone_block": "Натёчный камень", "rooted_dirt": "Земля с корнями",
     "mud": "Грязь", "packed_ice": "Плотный лёд", "blue_ice": "Синий лёд",
+    "terracotta": "Терракота", "polished_andesite": "Полированный андезит",
+    "polished_granite": "Полированный гранит", "netherrack": "Незеррак", "magma_block": "Магмовый блок",
+    "crying_obsidian": "Плачущий обсидиан", "raw_iron_block": "Блок необработанного железа", "packed_mud": "Утрамбованная грязь",
+    "deepslate_coal_ore": "Глубинносланцевая угольная руда", "deepslate_iron_ore": "Глубинносланцевая железная руда",
+    "deepslate_copper_ore": "Глубинносланцевая медная руда", "deepslate_gold_ore": "Глубинносланцевая золотая руда",
+    "deepslate_diamond_ore": "Глубинносланцевая алмазная руда", "deepslate_redstone_ore": "Глубинносланцевая редстоуновая руда",
     "moss_carpet": "Моховой ковёр", "pointed_dripstone": "Острый капельник", "lantern": "Фонарь",
     "soul_lantern": "Фонарь душ", "chain": "Цепь", "end_rod": "Стержень Края", "candle": "Свеча",
     "amethyst_cluster": "Аметистовая друза", "large_amethyst_bud": "Большой росток аметиста",
@@ -234,6 +242,18 @@ RU_TD = {"oak": "Дубовый люк", "spruce": "Еловый люк", "birch
 for w, ru_name in RU_TD.items():
     RU_SINGLE[f"{w}_trapdoor"] = ru_name
     names.append(f"{w}_trapdoor")
+    # (11-29) Each in a picture of its own name, a copy of its planks (Minecraft's in the comparison's pack).
+    pth = os.path.join(TEX, f"{w}_trapdoor.png")
+    if not os.path.exists(pth):
+        shutil.copyfile(os.path.join(TEX, f"planks_{w}.png"), pth)
+        made += 1
+for n, rgb, ru_name in [("bamboo_trapdoor", (190, 170, 80), "Бамбуковый люк"), ("iron_trapdoor", (200, 200, 200), "Железный люк")]:
+    pth = os.path.join(TEX, n + ".png")
+    if not os.path.exists(pth):
+        png(pth, rgb + (255,), tuple(max(0, v - 40) for v in rgb) + (255,), True)
+        made += 1
+    RU_SINGLE[n] = ru_name
+    names.append(n)
 for age, rgb, ru_name in [("", (180, 108, 80), "Медный люк"), ("exposed_", (160, 120, 98), "Потемневший медный люк"),
                           ("weathered_", (108, 150, 110), "Выветренный медный люк"), ("oxidized_", (82, 160, 140), "Окисленный медный люк")]:
     n = f"{age}copper_trapdoor"
@@ -400,6 +420,46 @@ for k in door_kinds:
         made += 1
     RU_SINGLE[f"{k}_door"] = ru_name
     names.append(f"{k}_door")
+# The comparison set's fourth batch beyond its cubes (mc_set.rs COMPARISON_FOURTH, COMPARISON_FOURTH_PICTURES).
+FOURTH_RGB = {"cut_sandstone": (216, 203, 155), "large_fern_bottom": (150, 150, 150), "large_fern_top": (150, 150, 150),
+              "tall_seagrass_bottom": (60, 130, 40), "tall_seagrass_top": (60, 130, 40), "kelp_plant": (70, 110, 40)}
+for t in re.findall(r'"(\w+)"', src.split("pub const COMPARISON_FOURTH_PICTURES")[1].split("];")[0]):
+    pth = os.path.join(TEX, t + ".png")
+    if not os.path.exists(pth):
+        rgb = FOURTH_RGB[t]
+        png(pth, rgb + (255,), tuple(max(0, v - 40) for v in rgb) + (255,), t != "cut_sandstone")
+        made += 1
+RU_SINGLE.update({"cut_sandstone": "Обработанный песчаник", "large_fern": "Большой папоротник",
+                  "tall_seagrass": "Высокие водоросли", "kelp_plant": "Стебель ламинарии"})
+names += re.findall(r'"(\w+)"', src.split("pub const COMPARISON_FOURTH:")[1].split("];")[0])
+# ... and its fifth (COMPARISON_FIFTH; the pictures are the blocks' names).
+FIFTH_RGB = {"bell": (220, 180, 60), "tripwire": (200, 200, 200), "tripwire_hook": (150, 130, 110),
+             "torchflower": (230, 140, 60), "mangrove_propagule": (110, 140, 60), "bamboo_fence": (190, 170, 80),
+             "lightning_rod": (192, 107, 79), "turtle_egg": (230, 230, 200)}
+fifth = re.findall(r'"(\w+)"', src.split("pub const COMPARISON_FIFTH:")[1].split("];")[0])
+for t in fifth:
+    pth = os.path.join(TEX, t + ".png")
+    if not os.path.exists(pth):
+        rgb = FIFTH_RGB[t]
+        png(pth, rgb + (255,), tuple(max(0, v - 40) for v in rgb) + (255,), t in ("tripwire", "torchflower", "mangrove_propagule"))
+        made += 1
+RU_SINGLE.update({"bell": "Колокол", "tripwire": "Натянутая нить", "tripwire_hook": "Крюк", "torchflower": "Факельник",
+                  "mangrove_propagule": "Мангровый росток", "bamboo_fence": "Бамбуковый забор", "lightning_rod": "Громоотвод",
+                  "turtle_egg": "Черепашье яйцо"})
+names += fifth
+# ... and its beds (COMPARISON_BEDS): each colour's eight pictures base's bed's own as placeholders (all red
+# without the comparison's pack, which draws Minecraft's pictures of each colour).
+RU_KIND["bed"] = ("Bed", "кровать", "f")
+bed_pics = re.findall(r'"(\w+)"', src.split("pub const COMPARISON_BED_PICTURES")[1].split("];")[0])
+beds = re.findall(r'"(\w+)"', src.split("pub const COMPARISON_BEDS")[1].split("];")[0])
+for b in beds:
+    colour = b[: -len("_bed")]
+    for t in bed_pics:
+        pth = os.path.join(TEX, f"{colour}_{t}.png")
+        if not os.path.exists(pth):
+            shutil.copyfile(os.path.join(TEX, t + ".png"), pth)
+            made += 1
+names += beds
 for lang, path in LANG.items():
     text = open(path).read()
     add = [f"block.base.{n} = {en(n) if lang == 'en' else ru(n)}" for n in names if f"block.base.{n} =" not in text]

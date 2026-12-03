@@ -26,6 +26,9 @@ pub static GRASS_COVER: Component<f32> = Component::named("grass");
 /// The logs of the trees a biome grows, with weights: `"base:birch_log:1 base:oak_log:4"`
 /// (oaks where unset).
 pub static TREE_KINDS: Component<BlockList> = Component::named("tree_kinds");
+/// The trees on a biome's banks (`RIVERSIDE_TREES`), with weights (its `TREE_KINDS` where unset):
+/// the alders by the water (variety B6).
+pub static RIVERSIDE_KINDS: Component<BlockList> = Component::named("riverside_kinds");
 /// Flowers a biome grows, picked evenly (`"base:dandelion base:rose"` where unset).
 pub static FLOWERS: Component<BlockList> = Component::named("flowers");
 /// Giant trees (a sequoia grove's): the chance of one per 24 x 24 cell, and which (logs with a
@@ -59,6 +62,12 @@ pub static LIANAS: Component<f32> = Component::named("lianas");
 pub static TREEFALL: Component<f32> = Component::named("treefall");
 /// The share of a biome's tall grass that grows two blocks tall (`TALL_GRASS_DOUBLE`).
 pub static TALL_GRASS_SHARE: Component<f32> = Component::named("tall_grass_share");
+/// The grass a tuft is and the two-tall grass, by weight (`vitals::layers`; the tall grass and
+/// `TALL_GRASS_DOUBLE` where unset), and the herbs two cells tall among them with their share.
+pub static GRASS_KINDS: Component<BlockList> = Component::named("grass_kinds");
+pub static TALL_GRASS_KINDS: Component<BlockList> = Component::named("tall_grass_kinds");
+pub static HERB_KINDS: Component<BlockList> = Component::named("herb_kinds");
+pub static HERB_SHARE: Component<f32> = Component::named("herb_share");
 /// Big-leaved plants two blocks tall (`vitals::layers`): the share of the bare soil, and which.
 pub static BIG_LEAVES: Component<f32> = Component::named("big_leaves");
 pub static BIG_LEAF_KINDS: Component<BlockList> = Component::named("big_leaf_kinds");
@@ -82,6 +91,16 @@ pub static SEQUOIA_GROVE: Biome = Biome::named("sequoia_grove");
 /// Old-growth forest (`base_api::land::OLD_GROWTH_AREA`): the closed canopy of old oaks in
 /// Bliss's comparison shots, rivers and lakes through it.
 pub static OLD_GROWTH_FOREST: Biome = Biome::named("old_growth_forest");
+/// Coast redwood forest (`base_api::land::REDWOODS_AREA`, variety D). Named to sort after every
+/// other base biome (ids go by name: one in the middle would shift the others' and re-roll their
+/// weather in every saved test spot).
+pub static WESTERN_REDWOODS: Biome = Biome::named("western_redwoods");
+/// Aspen parkland (`base_api::land::PARKLAND`, variety C3), named to sort after the redwoods.
+pub static WOODED_PARKLAND: Biome = Biome::named("wooded_parkland");
+/// Autumn hardwood forest (`base_api::land::HARDWOODS`, variety C2), named to sort after the parkland.
+pub static WOODLAND_HARDWOODS: Biome = Biome::named("woodland_hardwoods");
+/// Heather moor (`base_api::land::MOOR_AREA`, variety C5), named to sort after the hardwoods.
+pub static YORKSHIRE_MOOR: Biome = Biome::named("yorkshire_moor");
 /// Import only (`mcimport::map::biome`, lod-ab 11-28): Minecraft biomes ours has no match for, so
 /// a Minecraft world keeps their colours (`seasons::mc_foliage`). No rule places them in our
 /// worldgen. The `_dark` swamps are the columns where Minecraft's swamp grass noise gives its

@@ -119,9 +119,16 @@ pub(super) fn giant(s: &mut Plan) {
     {
         return;
     }
-    // One sequoia in twelve lies fallen, mossy, along the ground (the overworld's: its height is
-    // known).
-    if (h >> 4).is_multiple_of(12) && s.dimension() == crate::OVERWORLD.id() && Block::lookup("base:sequoia_log") == Some(log) {
+    // One sequoia in twelve and one redwood in ten lie fallen, mossy, along the ground (the
+    // overworld's: its height is known). The redwood's under the sequoia's moss until its own comes.
+    let falls = if Block::lookup("base:sequoia_log") == Some(log) {
+        12
+    } else if Block::lookup("base:redwood_log") == Some(log) {
+        10
+    } else {
+        0
+    };
+    if falls > 0 && (h >> 4).is_multiple_of(falls) && s.dimension() == crate::OVERWORLD.id() {
         fallen_giant(s, h);
         return;
     }
@@ -321,6 +328,20 @@ pub(super) fn fallen_giant(s: &mut Plan, h: u64) {
 pub(super) fn tree(s: &mut Plan) {
     let log = TREE_KINDS
         .on_biome(s.biome())
+        .and_then(|l| l.pick(s.random() >> 40))
+        .unwrap_or(OAK_LOG.id());
+    let log = mc_forest_kind(s, log);
+    tree_of(s, log);
+}
+
+/// A tree on a bank (`RIVERSIDE_SITES`): of the biome's `RIVERSIDE_KINDS`, else its `TREE_KINDS`
+/// (always in the Minecraft forest test world, which has no alders).
+pub(super) fn riverside_tree(s: &mut Plan) {
+    let mc = s.dimension() == crate::MC_FOREST.id();
+    let log = (!mc)
+        .then(|| RIVERSIDE_KINDS.on_biome(s.biome()))
+        .flatten()
+        .or_else(|| TREE_KINDS.on_biome(s.biome()))
         .and_then(|l| l.pick(s.random() >> 40))
         .unwrap_or(OAK_LOG.id());
     let log = mc_forest_kind(s, log);

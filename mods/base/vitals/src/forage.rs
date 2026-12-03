@@ -84,32 +84,54 @@ const TURF: &[&str] = &[
     "base:swamp",
     "base:mountains",
     "base:sequoia_grove",
+    "base:western_redwoods",
+    "base:wooded_parkland",
+    "base:woodland_hardwoods",
+    "base:yorkshire_moor",
     "animals:scrubland",
     "animals:floodplain",
     "animals:fern_forest",
     "animals:crags",
 ];
 /// Where oaks grow (the plains' and swamp's few trees are oaks, the forest's mostly).
-const OAKS: &[&str] = &["base:forest", "base:old_growth_forest", "base:plains", "base:swamp"];
+const OAKS: &[&str] = &["base:forest", "base:old_growth_forest", "base:plains", "base:swamp", "base:woodland_hardwoods"];
 const MESQUITE: &[&str] = &["base:desert", "base:savanna"];
 const ARAUCARIAS: &[&str] = &["animals:scrubland", "animals:floodplain", "animals:fern_forest", "animals:crags"];
 const SCALE_CONIFERS: &[&str] = &["animals:red_dunes", "animals:scrubland", "animals:crags"];
-const BIRCHES: &[&str] = &["base:forest", "base:old_growth_forest", "base:birch_forest"];
+const BIRCHES: &[&str] = &["base:forest", "base:old_growth_forest", "base:birch_forest", "base:woodland_hardwoods"];
 
-pub const SOURCES: [Source; 90] = [
+pub const SOURCES: [Source; 100] = [
     // A tuft of tall grass feeds 2 (it fed 10): a grazer crops five tufts for what it used to eat
     // of one, so herds crop their ground as real ones do, 25-50% of a biome's regrowth in its
     // best season (`GRAZED`, Ronald 11-05: "Real levels, 25-50%"; with Animals' stocking).
     s("base:tall_grass", None, Category::Grass, 2, Eaten::Becomes("base:grazed_grass"), Some("base:grazed_grass")),
+    // Short grass and bluegrass (variety B1, 12-03) stand in some biomes' tall grass, patch by patch:
+    // they feed the same and are cropped the same, so the herds' ground is what it was.
+    s("base:short_grass", None, Category::Grass, 2, Eaten::Becomes("base:grazed_grass"), Some("base:grazed_grass")),
+    s("base:bluegrass", None, Category::Grass, 2, Eaten::Becomes("base:grazed_grass"), Some("base:grazed_grass")),
     wild("base:berry_bush", 3, Category::Fruit, 8, Eaten::Age(1), wild::FORESTS),
     browse("base:oak_leaves", Category::Leaves, 4, OAKS, GREEN),
     browse("base:birch_leaves", Category::Leaves, 4, BIRCHES, GREEN),
+    // Aspen, the parkland's browse (elk and deer live on its leaves and suckers).
+    browse("base:aspen_leaves", Category::Leaves, 4, &["base:wooded_parkland"], GREEN),
+    // Red maple, the hardwoods' commonest browse (deer and moose).
+    browse("base:maple_leaves", Category::Leaves, 4, &["base:woodland_hardwoods"], GREEN),
+    // The understory's shrubs (variety B2, B3, B5, B6): rowan, the moose's and deer's favourite,
+    // hazel, alder, and the tundra's dwarf birch and willow, the reindeer's and hares' summer browse.
+    browse("base:rowan_leaves", Category::Leaves, 4, &["base:birch_forest", "base:old_growth_forest"], GREEN),
+    browse("base:hazel_leaves", Category::Leaves, 3, &["base:forest", "base:old_growth_forest", "base:birch_forest"], GREEN),
+    browse("base:alder_leaves", Category::Leaves, 2, &["base:taiga"], GREEN),
+    browse("base:dwarf_willow_leaves", Category::Leaves, 3, &["base:snowy_plains"], GREEN),
+    // Heather, the moor's food the year round (red deer, hares and sheep in winter), and the gorse's
+    // young shoots (variety C5).
+    browse("base:heather", Category::Leaves, 3, &["base:yorkshire_moor"], ALL_YEAR),
+    browse("base:gorse_leaves", Category::Leaves, 2, &["base:yorkshire_moor"], ALL_YEAR),
     // Evergreen: a winter's browse (and the tundra's few trees).
     browse(
         "base:spruce_leaves",
         Category::Leaves,
         4,
-        &["base:taiga", "base:snowy_plains", "base:mountains", "base:sequoia_grove", "base:old_growth_forest"],
+        &["base:taiga", "base:snowy_plains", "base:mountains", "base:sequoia_grove", "base:old_growth_forest", "base:western_redwoods"],
         ALL_YEAR,
     ),
     browse("base:acacia_leaves", Category::Leaves, 4, &["base:savanna"], ALL_YEAR),
@@ -131,6 +153,9 @@ pub const SOURCES: [Source; 90] = [
             "base:swamp",
             "base:mountains",
             "base:sequoia_grove",
+            "base:western_redwoods",
+            "base:wooded_parkland",
+            "base:woodland_hardwoods",
             "base:beach",
         ],
         SUMMER_AUTUMN,
@@ -347,7 +372,7 @@ pub fn of(block: &str, age: Option<u8>, eats: impl Fn(Category) -> bool, season:
 /// `cretaceous.rs` read it): the grass that grazers eat and that grows back. A biome not listed
 /// gets the world's default (`GRASS_COVER_ELSE`) wherever its ground takes plants; frozen ground
 /// and sand take none (`grass_grows`).
-pub const GRASS_COVER: [(&str, f32); 14] = [
+pub const GRASS_COVER: [(&str, f32); 18] = [
     ("base:plains", 0.25),
     ("base:forest", 0.12),
     // Under the closed canopy, grass only in the clearings and along the water.
@@ -359,6 +384,14 @@ pub const GRASS_COVER: [(&str, f32); 14] = [
     ("base:mountains", 0.05),
     // The groves' floor is duff and ferns; the grass is in the clearings and the meadows.
     ("base:sequoia_grove", 0.06),
+    // The redwoods' floor is duff, fern and sorrel; grass only in the gaps (variety D).
+    ("base:western_redwoods", 0.06),
+    // The parkland's open grass between its aspen groves (variety C3).
+    ("base:wooded_parkland", 0.22),
+    ("base:woodland_hardwoods", 0.1),
+    // The moor: heather more than grass (the heather is its tufts, `vitals::layers`), on poor
+    // peat and stony ground.
+    ("base:yorkshire_moor", 0.3),
     // The rainforest's canopy shades out grass: a little in its gaps.
     ("base:tropical_forest", 0.03),
     ("animals:red_dunes", 0.0),

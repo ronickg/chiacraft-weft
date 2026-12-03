@@ -15,6 +15,7 @@ pub mod join_timeline;
 pub mod manifest;
 pub mod mc_import;
 pub mod package_trust;
+pub mod shadow_mid;
 pub mod worlds;
 
 /// Which plural form a count takes in a language (`en_us`, `ru_ru`, `fr_fr`): `one`, `few` or
