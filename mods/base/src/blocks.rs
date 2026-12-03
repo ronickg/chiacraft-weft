@@ -1316,8 +1316,7 @@ pub fn register(r: &mut Registry) {
     }
     // A shelf on the north side of a trunk: the box against the cell's south face, where the bark
     // is; its top and bottom show the half disc, its front and ends the ridged bands.
-    // The oyster mushroom's, turkey-tail's and sulphur shelf's (variety B8) the same. The oyster's
-    // top and side are still the bracket fungus's art, standing in until Art's shelf cut comes.
+    // The oyster mushroom's, turkey-tail's and sulphur shelf's (variety B8) the same.
     let full = [0.0, 0.0, 16.0, 16.0];
     for (b, top, side) in [
         (&BRACKET_FUNGUS, "bracket_fungus_top", "bracket_fungus_side"),
