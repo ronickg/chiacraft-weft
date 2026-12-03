@@ -1945,8 +1945,11 @@ fn cs_trace(@builtin(global_invocation_id) id: vec3<u32>) {
     }
     if sss > 0.0 && pt.debug != 32u {
         if dot(ng, l) < 0.0 && light_strength() > 0.0 {
-            // The sun's rgb through what lies behind (a stained pane colours it, as the front sun's).
-            let back = rt_sun(h.rel - lift, -ng, l, false) * cloud_shadow(h.rel);
+            // The sun's rgb through what lies behind (a stained pane colours it, as the front sun's),
+            // over the sun's disc as the front sun's (`rt_sun_soft`, its own jitter): one ray to the
+            // disc's middle, with the exact alpha cut, lit the same few texels every frame and none
+            // round them, a standing speckle on the leaves that TAA keeps (RTX parity d152).
+            let back = rt_sun_soft(h.rel - lift, -ng, l, false, sun_cone(), px + vec2(17.0, 29.0), false) * cloud_shadow(h.rel);
             if max(back.r, max(back.g, back.b)) > 0.0 {
                 if sss_remix {
                     let ss_albedo = select(albedo, sss_map.rgb, sss_map.a > 0.0);
