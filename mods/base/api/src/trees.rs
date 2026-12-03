@@ -580,12 +580,21 @@ fn ring(cx: i32, y: i32, cz: i32, r: f32, ragged: f32, seed: u64, leaves: u32, p
     }
 }
 
+/// Giants grown from their own recipe in every tree style (`giant_tree_blocks`): logs and leaves
+/// only, no branch blocks, so a simple world takes them as they are. The giant sequoia too: as a
+/// simple cone it stood some 25 blocks of its recipe's 72 (Manager, 12-03: a bug, not a look).
+const RECIPE_GIANTS: [&str; 2] = ["base:redwood_log", "base:sequoia_log"];
+
 /// A grown giant of `log` (its recipe's full size, `tree_recipes::of`; a sequoia's 60 blocks), for
 /// a scatter of its own: nothing for a log without a recipe. Calls `put(x, y, z, state, force)`.
 pub fn giant_tree_blocks(log: u32, x: i32, y: i32, z: i32, h: u64, mut put: impl FnMut(i32, i32, i32, u32, bool)) {
     let Some(leaves) = TREE_LEAVES.on_block(log).map(|l| l.0) else { return };
-    // Simple trees (`TREE_STYLE`): a big emergent of its crown shape, half again as tall.
-    if simple_trees() {
+    let name = block_name(log).split('[').next().unwrap_or("");
+    // Simple trees (`TREE_STYLE`): a big emergent of its crown shape, half again as tall; but for
+    // the giants that are the whole point of their biome (`RECIPE_GIANTS`), grown from their
+    // recipe in every style: as a simple cone the coast redwood stood some 28 blocks, a forest of
+    // poles with bare tips where the plan wants red columns 80-110 tall (rw1, 12-03).
+    if simple_trees() && !RECIPE_GIANTS.contains(&name) {
         if let Some(mut t) = shaped(log, x, y, z, h, false) {
             if t.mc {
                 tree_blocks(&t, put);
@@ -598,7 +607,6 @@ pub fn giant_tree_blocks(log: u32, x: i32, y: i32, z: i32, h: u64, mut put: impl
         }
         return;
     }
-    let name = block_name(log).split('[').next().unwrap_or("");
     // A colonized giant (the Brazil nut): its trunk from its recipe, its crown by colonization.
     if let Some(c) = crate::tree_recipes::colonized(name) {
         let bark = state_with(log, "axis", "bark");

@@ -69,6 +69,12 @@ pub static MOSS_BLOCK: Block = Block::named("moss_block");
 /// The shrubs' own leaves, in their own colours: willow, juniper, creosote bush.
 pub static WILLOW_LEAVES: Block = Block::named("willow_leaves");
 pub static JUNIPER_LEAVES: Block = Block::named("juniper_leaves");
+/// The redwood forest's understory (variety D): redwood sorrel and trillium on its floor, salal
+/// and the Pacific rhododendron (pink in late spring) its shrubs.
+pub static REDWOOD_SORREL: Block = Block::named("redwood_sorrel");
+pub static TRILLIUM: Block = Block::named("trillium");
+pub static SALAL_LEAVES: Block = Block::named("salal_leaves");
+pub static RHODODENDRON_LEAVES: Block = Block::named("rhododendron_leaves");
 pub static CREOSOTE_LEAVES: Block = Block::named("creosote_leaves");
 /// Grass two blocks tall (the prairie's big bluestem, the llanos' grasses): `half` lower, upper.
 pub static TALL_GRASS_DOUBLE: Block = Block::named("tall_grass_double");
@@ -164,12 +170,15 @@ pub(crate) fn log(r: &mut Registry, handle: &'static Block, wood: &str, leaves: 
 /// The wild cherry (Prunus avium) of the old-growth and temperate forests, in groves, pink with
 /// blossom in spring (the blossom in its own colours over its young leaves, tinted), green in
 /// summer and russet in autumn as the forest's tint and season make it, its cherries a summer
-/// fruit.
-const WOODS: [(&str, Option<&str>, &str); 10] = [
+/// fruit. The coast redwood of the fog belt's forests (variety D), taller and slimmer than the
+/// sequoia (`tree_recipes::REDWOOD`), its cones planting it (the sequoia's art stands in until its
+/// own comes).
+const WOODS: [(&str, Option<&str>, &str); 11] = [
     ("mesquite", Some("flat_tree"), "mesquite_pod"),
     ("acuri_palm", Some("palm_tree"), "acuri_nut"),
     ("moriche_palm", Some("palm_tree"), "moriche_fruit"),
     ("sequoia", Some("cone_tree"), "sequoia_cone"),
+    ("redwood", Some("cone_tree"), "redwood_cone"),
     ("brazil_nut", None, "brazil_nut"),
     ("cacao", None, "cacao_pod"),
     ("andiroba", None, "andiroba_seed"),
@@ -249,6 +258,7 @@ fn grove(r: &mut Registry) {
         .tab(&crate::tabs::NATURAL);
     r.loot(&DOGWOOD_LEAVES)
         .pool(Pool::new().when(Cond::chance(0.05)).item("stick"));
+    redwoods(r);
     // A fallen giant's bark under moss, its end mossy too.
     r.block(&MOSSY_SEQUOIA_LOG)
         .sound_group("wood")
@@ -455,6 +465,31 @@ fn plant(r: &mut Registry, handle: &'static Block, tex: &str) {
         .hitbox([5.0, 0.0, 5.0], [11.0, 10.0, 11.0])
         .needs_below("#plant_soil")
         .tab(&crate::tabs::NATURAL);
+}
+
+/// The redwood forest's understory (variety D). Stand-in art until Art's comes: clover for the
+/// sorrel, wood anemone for the trillium, the dogwood's green leaves for salal, Minecraft's azalea
+/// (a rhododendron) for the rhododendron, in flower as its bloom.
+fn redwoods(r: &mut Registry) {
+    plant(r, &REDWOOD_SORREL, "clover");
+    plant(r, &TRILLIUM, "wood_anemone");
+    for (b, shut, open) in [
+        (&SALAL_LEAVES, "leaves_dogwood_green", "leaves_dogwood_green"),
+        (&RHODODENDRON_LEAVES, "leaves_azalea", "leaves_flowering_azalea"),
+    ] {
+        let builder = r.block(b).sound_group("grass").texture(shut);
+        bloom(builder, b.name(), open, shut, None)
+            .hardness(0.2)
+            .cutout()
+            .cull_same()
+            .light_opacity(1)
+            .tag("leaves")
+            .signal_blocker()
+            .mined_by("shears", tool_tier::HAND)
+            .tab(&crate::tabs::NATURAL);
+        r.loot(b)
+            .pool(Pool::new().when(Cond::chance(0.05)).item("stick"));
+    }
 }
 
 /// Sand and gravel: with nothing under them they fall as an entity and land as a block.

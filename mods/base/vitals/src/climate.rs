@@ -78,7 +78,7 @@ impl Climate {
 // Wind and fog (`air`): each place's seasonal mean wind at 10 m and its days with fog, from airport
 // records, the weather services and the Cretaceous places' modern stand-ins
 // (`reports/ecology/Wind and fog.md`, with which are estimates).
-pub const BIOMES: [Climate; 22] = [
+pub const BIOMES: [Climate; 23] = [
     // The overworld (`mods/base/src/worldgen.rs`).
     c("base:plains", "Manhattan, Kansas (Konza Prairie)", 12.8, 0.42, 14.2, [0.27, 0.27, 0.2, 0.14]).air(
         [3.8, 3.0, 3.0, 3.1],
@@ -148,6 +148,17 @@ pub const BIOMES: [Climate; 22] = [
         [2.0, 1.8, 1.6, 1.8],
         [3.0, 1.0, 2.0, 4.0],
         Fog::Dawn,
+    ),
+    // Coast redwood forest (variety plan D, Ronald 12-03): Prairie Creek, Orick, California, in the
+    // coastal fog belt (Orick and Crescent City normals): mild all year, about 11.5 °C, January
+    // near 7.5 and August near 15; wet winters and dry summers, some 17 rain days a month from
+    // December to February and two in July; a small day range by the sea (humidity fitted to it).
+    // Wind and fog are estimates for the sheltered forest: light wind, and the summer's sea fog
+    // in on most mornings (the redwoods' water in the dry months).
+    c("base:western_redwoods", "Prairie Creek Redwoods, Orick, California", 11.5, 0.88, 3.8, [0.4, 0.08, 0.31, 0.54]).air(
+        [2.4, 2.2, 1.9, 2.5],
+        [18.0, 45.0, 28.0, 12.0],
+        Fog::Sea,
     ),
     c("base:ocean", "Ponta Delgada, the Azores", 18.2, 0.97, 4.1, [0.33, 0.19, 0.38, 0.43]).air(
         [3.1, 2.5, 2.7, 3.4],

@@ -29,6 +29,13 @@ pub fn terrain(r: &mut Registry) {
         }
         // Old growth in its patches of the temperate wet land, up to its height
         // (`base_api::land::OLD_GROWTH_AREA`).
+        // Coast redwoods in their patches of the wet coast, up to their height
+        // (`base_api::land::REDWOODS_AREA`).
+        if biome == "western_redwoods" {
+            rule = rule
+                .height(..=SEA + l::REDWOODS_TOP)
+                .field(l::REDWOODS_FIELD, l::REDWOODS_FROM..);
+        }
         if biome == "old_growth_forest" {
             rule = rule
                 .height(..=SEA + l::OLD_GROWTH_TOP)
