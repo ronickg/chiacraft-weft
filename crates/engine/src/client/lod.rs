@@ -105,6 +105,9 @@ fn ring_share() -> f64 {
 /// A tile's quads before any of its level is made (fcr on the import: 7.8k at level 0, 17k at 1,
 /// about 10k above); only until the level's mean is known.
 const RING_GUESS_QUADS: usize = 8000;
+/// chiacraft (ringbudget, 12-03): the share of the far-tile memory the wanted set may fill, in quads;
+/// the rest is room for fades (old and new tiles both held) and start-up overlap, so no upload fails.
+const SELECT_SHARE: f64 = 0.8;
 
 fn split_keep() -> f64 {
     config::try_by_name("core:lod_split_keep").map_or(0.125, |id| config::get(id).max(0.0))
@@ -3859,7 +3862,7 @@ impl Lod {
                 let e = &mut sum[k.level as usize];
                 *e = (e.0 + q as usize, e.1 + 1);
             }
-            sum.map(|(q, n)| if n > 0 { q / n } else { 0 })
+            sum.map(|(q, n)| q.checked_div(n).unwrap_or(0))
         };
         let quads_of = |k: &TileKey| -> usize {
             self.made_quads.get(k).map_or_else(|| if mean[k.level as usize] > 0 { mean[k.level as usize] } else { RING_GUESS_QUADS }, |&q| q as usize)
@@ -3867,6 +3870,8 @@ impl Lod {
         let cap = (super::world_render::lod_budget_quads() as f64 * ring_share()) as usize;
         let mut quads: usize = tree.iter().map(quads_of).sum();
         let mut ring_held = 0;
+        let total_cap = (super::world_render::lod_budget_quads() as f64 * SELECT_SHARE) as usize;
+        let mut total_held = 0;
         // chiacraft (lod-ab, 12-01): `core:lod_split_keep` (0.125): a tile split now (shown finer)
         // stays split while the tree is within the budget and this share over it; a new split needs the
         // budget itself. Without the gap, two tiles near the budget's edge traded places as the camera
@@ -3897,6 +3902,15 @@ impl Lod {
             // as they are (lc13: level 1-2 there at fov 70, their crowns 2-4-block boxes).
             let in_ring = key.level > 0 && (key.distance(p).0 as i32) < view.ring;
             let added = children.iter().flatten().map(quads_of).sum::<usize>().saturating_sub(quads_of(&key));
+            // chiacraft (ringbudget, 12-03): no split at all past `SELECT_SHARE` of the budget. fcp: the
+            // ring cap alone held only splits over the tile count; under it the ring's level-0 tiles
+            // still split, the wanted set reached 12.62M of 12.58M, uploads failed and the floor rose
+            // to 6 (lod_settled never held, 300 s per pose).
+            if quads + added > total_cap {
+                refused += 1;
+                total_held += 1;
+                continue;
+            }
             let ring_room = in_ring && quads + added <= cap;
             if in_ring && !ring_room {
                 ring_held += 1;
@@ -3916,10 +3930,11 @@ impl Lod {
         }
         if flap_log() {
             log::info!(
-                "lod budget: {leaves} leaves of {budget}, {refused} splits refused, tree {}, ~{:.2}M quads (ring cap {:.2}M, {ring_held} ring splits held)",
+                "lod budget: {leaves} leaves of {budget}, {refused} splits refused, tree {}, ~{:.2}M quads (ring cap {:.2}M, {ring_held} ring splits held; total cap {:.2}M, {total_held} splits held)",
                 tree.len(),
                 quads as f64 / 1e6,
-                cap as f64 / 1e6
+                cap as f64 / 1e6,
+                total_cap as f64 / 1e6
             );
         }
         tree
