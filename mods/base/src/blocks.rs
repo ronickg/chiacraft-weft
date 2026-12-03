@@ -172,13 +172,17 @@ pub(crate) fn log(r: &mut Registry, handle: &'static Block, wood: &str, leaves: 
 /// summer and russet in autumn as the forest's tint and season make it, its cherries a summer
 /// fruit. The coast redwood of the fog belt's forests (variety D), taller and slimmer than the
 /// sequoia (`tree_recipes::REDWOOD`), its cones planting it (the sequoia's art stands in until its
-/// own comes).
-const WOODS: [(&str, Option<&str>, &str); 11] = [
+/// own comes). The golden larch of the mountains (variety C4) and the quaking aspen of the parkland
+/// (C3), both gold in autumn; the aspen drops no fruit (""). The spruce's and the birch's art stand
+/// in until their own comes.
+const WOODS: [(&str, Option<&str>, &str); 13] = [
     ("mesquite", Some("flat_tree"), "mesquite_pod"),
     ("acuri_palm", Some("palm_tree"), "acuri_nut"),
     ("moriche_palm", Some("palm_tree"), "moriche_fruit"),
     ("sequoia", Some("cone_tree"), "sequoia_cone"),
     ("redwood", Some("cone_tree"), "redwood_cone"),
+    ("larch", Some("cone_tree"), "larch_cone"),
+    ("aspen", Some("slim_tree"), ""),
     ("brazil_nut", None, "brazil_nut"),
     ("cacao", None, "cacao_pod"),
     ("andiroba", None, "andiroba_seed"),
@@ -192,7 +196,7 @@ const WOODS: [(&str, Option<&str>, &str); 11] = [
 pub fn sapling_planted_by(item: &str) -> Option<&'static Block> {
     WOODS
         .iter()
-        .find(|(_, _, fruit)| *fruit == item)
+        .find(|(_, _, fruit)| !fruit.is_empty() && *fruit == item)
         .map(|(wood, _, _)| Block::generated(format!("{wood}_sapling")))
 }
 
@@ -204,7 +208,8 @@ fn woods(r: &mut Registry) {
         log(r, log_block, wood, &format!("{wood}_leaves"), shape);
         planks(r, Block::generated(format!("{wood}_planks")), wood);
         let sapling = format!("{wood}_sapling");
-        leaves(r, Block::generated(format!("{wood}_leaves")), &format!("leaves_{wood}"), &sapling, Some(fruit));
+        let fruit = (!fruit.is_empty()).then_some(fruit);
+        leaves(r, Block::generated(format!("{wood}_leaves")), &format!("leaves_{wood}"), &sapling, fruit);
         let plant: &'static str = Box::leak(format!("base:{sapling}").into_boxed_str());
         let sapling_block = Block::generated(sapling);
         r.block(sapling_block)
@@ -216,7 +221,9 @@ fn woods(r: &mut Registry) {
             .on_grow(move |e| crate::growth::grow(e, plant, false, |e| worldgen::grow_tree(e.world(), e.pos().to_array(), log_block.id())))
             .tab(&crate::tabs::NATURAL);
         // A fruit that's a food is registered with the foods (`items.rs`), which plants it too.
-        if vitals::food::find(&format!("base:{fruit}")).is_none() {
+        if let Some(fruit) = fruit
+            && vitals::food::find(&format!("base:{fruit}")).is_none()
+        {
             r.item(Item::generated(fruit.into()))
                 .places(sapling_block)
                 .tab(&crate::tabs::NATURAL);

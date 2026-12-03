@@ -1,6 +1,7 @@
 //! The coast redwoods' probe (variety plan D, 12-03): the redwood forest's share of the land and
 //! how near spawn it first turns up on a few seeds, and the grown and young redwoods' sizes
-//! (height, blocks, reach) over 24 seeds, against the giant sequoia's.
+//! (height, blocks, reach) over 24 seeds, against the giant sequoia's; and the aspen parkland's
+//! share (variety C3) beside the plains, taiga and birch woods it borders.
 //!
 //!     cargo run --release -p base_api --example redwood_probe
 
@@ -29,7 +30,7 @@ fn main() {
     sizes(&SEQUOIA);
     for seed in [1, 2, 3, 7, 42, 1234] {
         let shares = l::biome_shares(seed, 8000, 32);
-        for b in ["western_redwoods", "old_growth_forest", "sequoia_grove", "forest"] {
+        for b in ["western_redwoods", "old_growth_forest", "sequoia_grove", "forest", "wooded_parkland", "plains", "taiga", "birch_forest"] {
             let (share, near) = shares.iter().find(|e| e.0 == b).map_or((0.0, i32::MAX), |e| (e.1, e.2));
             println!("seed {seed} {b}: {:.2} % of the land, first {near} from spawn", share * 100.0);
         }
