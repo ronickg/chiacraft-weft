@@ -191,14 +191,7 @@ pub const BIRCH: Colonize = Colonize {
 
 /// A quaking aspen (Populus tremuloides, variety C3): the birch's way of growing on a taller bare
 /// white trunk, its crown shorter and rounder.
-pub const ASPEN: Colonize = Colonize {
-    log: "base:aspen_log",
-    trunk: 5.0,
-    crown_h: 7.0,
-    crown_r: 2.8,
-    shape: Shape::Oval,
-    ..BIRCH
-};
+pub const ASPEN: Colonize = Colonize { log: "base:aspen_log", trunk: 5.0, crown_h: 7.0, crown_r: 2.8, shape: Shape::Oval, ..BIRCH };
 
 /// An umbrella thorn (Vachellia tortilis): a short trunk dividing low into stems that fan out to a
 /// wide flat crown, far wider than it is tall (`reports/Tree looks.md`, section 12).

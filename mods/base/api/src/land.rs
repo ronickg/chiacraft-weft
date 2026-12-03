@@ -2974,7 +2974,10 @@ mod tests {
     fn parkland_lies_between_plains_and_taiga() {
         for seed in [1, 2, 3, 7, 42, 1234] {
             let shares = biome_shares(seed, 8000, 32);
-            let share = shares.iter().find(|e| e.0 == "wooded_parkland").map_or(0.0, |e| e.1);
+            let share = shares
+                .iter()
+                .find(|e| e.0 == "wooded_parkland")
+                .map_or(0.0, |e| e.1);
             assert!(share > 0.01 && share < 0.2, "seed {seed}: parkland is {:.2}% of the land", share * 100.0);
         }
         let f = fields(1);
