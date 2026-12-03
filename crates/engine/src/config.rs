@@ -683,6 +683,14 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
         // chiacraft: far tiles' cells from every saved column in them (`client::lod::merge`), not
         // only the one at their middle; off for A/B against the upstream draw.
         number("core:lod_merge", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
+        // chiacraft (lod-ab step 2): merged far cells know trees (`client::lod::merge::crown`): a
+        // crown hides its trunk, lone trunks and thin crowns go, coarse crowns reach the ground.
+        // Off: trees merged as any block, as before. Far tiles made again on a change.
+        number("core:lod_crowns", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
+        // chiacraft (lod-ab step 2b): far leaf boxes tinted from the live biome table, as the cubes
+        // (`client::lod::leaf_table`; seasons, `base:mc_leaf_colours`); off, the content's own muted
+        // colour baked into the tile, as before. Far tiles made again on a change.
+        number("core:lod_leaf_table", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
         // chiacraft: MB of saved far columns held in memory, the rest paged to a swap file
         // (`server::lod_store`); 0 holds them all. Taken when a world's columns arrive.
         number("core:lod_memory", ck::INT, if phone { 128.0 } else { 512.0 }, 0.0, 16384.0, 64.0),

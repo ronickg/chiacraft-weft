@@ -239,7 +239,7 @@ fn import_ground() -> bool {
 
 /// chiacraft (lod-leaves): a tree's trunk, not the ground under it: tagged `logs`, or named as
 /// Minecraft's trunks are (the `mc` test package's `mc:oak_log` has no tag).
-fn trunk(c: &Content, s: u32) -> bool {
+pub(crate) fn trunk(c: &Content, s: u32) -> bool {
     let tagged = c
         .components
         .id("logs")

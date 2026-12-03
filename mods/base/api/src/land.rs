@@ -1253,8 +1253,8 @@ pub struct Lake {
 thread_local! {
     /// Lake sites already worked out, by seed and cell: the climate and the ground at a site's
     /// middle cost as much as a column, and every column near it asks.
-    static LAKE_SITES: std::cell::RefCell<std::collections::HashMap<(u64, i32, i32), Option<Lake>>> =
-        std::cell::RefCell::new(std::collections::HashMap::new());
+    static LAKE_SITES: std::cell::RefCell<rustc_hash::FxHashMap<(u64, i32, i32), Option<Lake>>> =
+        std::cell::RefCell::new(rustc_hash::FxHashMap::default());
 }
 
 /// Cell (`cx`, `cz`)'s two hashes and the middle (blocks) its lake would have: cheap, so a column
