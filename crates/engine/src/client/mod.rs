@@ -1633,6 +1633,13 @@ impl Client {
                 .count()
     }
 
+    /// chiacraft (v64-speed): whether any of `first_meshes_pending` is left, stopping at the first
+    /// one: counting them all went through every mesh waiting to be taken in (2.26 million, most
+    /// made again since, at view 64) on every check, several a frame (`Running::load_state`).
+    pub fn any_first_meshes_pending(&self) -> bool {
+        self.world.any_first_meshes_pending() || self.meshes.iter().any(|m| !self.world.shown(m.pos))
+    }
+
     /// chiacraft: meshes made and not yet taken in, for the slow-load log.
     pub fn meshes_waiting(&self) -> usize {
         self.meshes.len()
