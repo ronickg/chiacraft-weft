@@ -1142,6 +1142,16 @@ pub mod comp {
         /// `THIN_GRADE`'s: what a mask can't say (near a river of the mod's own). Distant terrain
         /// asks it for its far trees alike.
         pub const THIN_SHARE: &str = "feature.thin_share";
+        /// chiacraft (finish pool S5b): a feature after the trees (`stage::DECORATION` and
+        /// later) that may write into a cube: a callback (`TouchesArgs`) answering whether it may
+        /// in the cube given. Distant terrain then reads a tree's blocks one by one where no such
+        /// feature may, not the whole cube. A feature saying neither counts as touching every cube.
+        pub const TOUCHES: &str = "feature.touches";
+        /// chiacraft (finish pool S5b): a tag: over its column's ground (`TerrainColumn::height`)
+        /// this feature writes only into air or a liquid (plants on the ground, moss beside a
+        /// trunk); at or under the ground it may write anything. So it never changes a tree's
+        /// block standing over the ground.
+        pub const SPARES_TREES: &str = "feature.spares_trees";
     }
 
     /// A liquid's flow (`entry_kind::LIQUID`; its block has 16 states: 0 the source, 1..7 flowing
@@ -1490,6 +1500,10 @@ pub mod comp {
         /// Like the chat screen: the HUD leaves the messages to it, and Enter sends the text of its
         /// INPUT of class `chat`.
         pub const SHOWS_CHAT: &str = "menu.shows_chat";
+        /// One of the game's own windows (the inventory, skill tree, stats, advancements): opened
+        /// while another is up, it replaces that one and whatever stands on it, so one Escape
+        /// leaves (chiacraft). Other screens stack as before.
+        pub const GAME_WINDOW: &str = "menu.game_window";
     }
 
     /// An entity kind's (`entry_kind::ENTITY`, the engine's `core:player`, `core:item`,
@@ -6488,6 +6502,19 @@ pub struct TerrainColumn {
     /// The top solid block of the terrain itself (water, caves and decorations aside).
     pub height: i32,
     pub biome: u32,
+}
+
+/// chiacraft (finish pool S5b): asks a feature whether it may write into the cube at `origin`
+/// (its lowest corner, in blocks) of dimension `dim` (`comp::feature::TOUCHES`). `columns`: the
+/// cube column's 256 terrain columns (x fastest), as `GenArgs::columns`; null when the dimension
+/// has none. The feature sets `touches` to 1 if it may.
+#[repr(C)]
+pub struct TouchesArgs {
+    pub seed: u64,
+    pub dim: u32,
+    pub origin: BlockPos,
+    pub columns: *const TerrainColumn,
+    pub touches: u32,
 }
 
 /// A visual sample of the low vegetation on one terrain column before structures.

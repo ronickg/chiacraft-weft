@@ -524,7 +524,8 @@ pub fn register(r: &mut Registry) {
         .plan(young_tree);
     // chiacraft (finish pool F5): where decorate's time goes, timed in one cube in 16 (`decor_lap`).
     crate::developer::page(r.config(&decor::DECOR_LAP).bool(false));
-    r.decoration(decorate);
+    // Over the ground only into air (finish pool S5b: distant trees read as points).
+    r.decoration(decorate).spares_trees();
 }
 
 /// The test dimension: flat, bounded in height, nothing else.

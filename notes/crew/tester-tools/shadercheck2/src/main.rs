@@ -160,5 +160,9 @@ fn main() {
     let stub = "fn gpu_landform(x: i32, z: i32, below: i32, t: u32) -> i32 {\n    return 0;\n}\n";
     let terrain = format!("{}{stub}{}", g::terrain::prelude(), rd("crates/engine/assets/shaders/terrain.wgsl"));
     check("engine terrain.wgsl", terrain, &[]);
+    // The path tracer's denoiser (`denoise::Denoiser`), as `packs::shader` composes it: its prelude,
+    // then the file (look-bugs 12-02).
+    let denoise = format!("{}{}", g::prelude("denoise.wgsl", &common), rd("crates/engine/assets/shaders/denoise.wgsl"));
+    check("engine denoise.wgsl", denoise, &[]);
     std::process::exit(if bad > 0 { 1 } else { 0 });
 }

@@ -345,6 +345,7 @@ pub fn finish_split(
     buried: usize,
 ) -> (Cube, Option<Unfinished>) {
     let columns = cols.as_ref().map_or(std::ptr::null(), |c| c.as_ptr());
+    crate::generation::detail_finished(dim, pos);
     let mut t = std::time::Instant::now();
     if !builtin {
         crate::generation::run_generator(c, dim, seed, pos, &mut blocks, &mut biomes, cols.as_deref());
