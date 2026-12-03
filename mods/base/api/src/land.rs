@@ -3126,6 +3126,45 @@ mod tests {
         assert!(frayed > 0, "no height-made taiga border frayed");
     }
 
+    /// The reefs' shore grids, shared by every thread (terrain-wins 12-03): a warm coast's reefs
+    /// the same when 4 threads ask at once (waiting on each other's grids) as one after another.
+    #[test]
+    fn shared_shore_grids_change_nothing() {
+        // A warm coast on seed 1 (coral reef at -704 -448, variety_find).
+        let points: Vec<(i32, i32)> = (-900..-500)
+            .step_by(5)
+            .flat_map(|z| (-900..-500).step_by(7).map(move |x| (x, z)))
+            .collect();
+        let points = std::sync::Arc::new(points);
+        let ask = |points: std::sync::Arc<Vec<(i32, i32)>>, k: usize| {
+            std::thread::spawn(move || {
+                let f = fields(1);
+                points
+                    .iter()
+                    .skip(k)
+                    .step_by(4)
+                    .map(|&(x, z)| (x, z, reefs(&f, x * 16, z * 16)))
+                    .collect::<Vec<_>>()
+            })
+        };
+        let alone: std::collections::HashMap<(i32, i32), i32> = ask(points.clone(), 0)
+            .join()
+            .unwrap()
+            .into_iter()
+            .chain(ask(points.clone(), 1).join().unwrap())
+            .chain(ask(points.clone(), 2).join().unwrap())
+            .chain(ask(points.clone(), 3).join().unwrap())
+            .map(|(x, z, r)| ((x, z), r))
+            .collect();
+        assert!(alone.values().any(|&r| r != 0), "the sample has reefs");
+        let together: Vec<_> = (0..4).map(|k| ask(points.clone(), k)).collect();
+        for t in together {
+            for (x, z, r) in t.join().unwrap() {
+                assert_eq!(r, alone[&(x, z)], "{x} {z}");
+            }
+        }
+    }
+
     /// What `Here` keeps (the masks) and the erosion's cell hashes (`erosion::cell_hashes`) change
     /// nothing: the masks as the areas give them, and the erosion the same in a scattered order on
     /// a fresh thread as along the rows (terrain-wins 12-03).
