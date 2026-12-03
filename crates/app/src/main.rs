@@ -258,8 +258,9 @@ fn main() {
     if !cfg!(debug_assertions) && root.join("mods").is_dir() {
         for dir in subdirs(&root.join("mods")) {
             let into = if marked(&dir, "play=false") { &test_mods } else { &player_mods };
+            let t = std::time::Instant::now();
             match weft_engine::modloader::pack_if_stale(&dir, into) {
-                Ok((path, true)) => log::info!("packed {}", path.display()),
+                Ok((path, true)) => log::info!("packed {} in {:.2} s", path.display(), t.elapsed().as_secs_f32()),
                 Ok(_) => {}
                 Err(e) => log::warn!("cannot pack {}: {e}", dir.display()),
             }
