@@ -77,9 +77,11 @@ static DIRT: Block = Block::named("base:dirt");
 static TALL_GRASS: Block = Block::named("base:tall_grass");
 /// A shelf fungus on dead wood, on a trunk's north side (base's `bracket_fungus`).
 static BRACKET_FUNGUS: Block = Block::named("base:bracket_fungus");
-/// The other shelves on dead wood (variety B8): oyster mushrooms and turkey-tail, a quarter each.
+/// The other shelves on dead wood (variety B8): oyster mushrooms, turkey-tail and sulphur shelf
+/// (chicken-of-the-woods), a quarter each.
 static OYSTER_MUSHROOM: Block = Block::named("base:oyster_mushroom");
 static TURKEY_TAIL: Block = Block::named("base:turkey_tail");
+static SULPHUR_SHELF: Block = Block::named("base:sulphur_shelf");
 
 /// The shelf fungus on a dead tree `t`: a bracket fungus, else (a quarter each, by its seed) an
 /// oyster mushroom or turkey-tail.
@@ -87,6 +89,7 @@ fn shelf(t: &TreeAt) -> u32 {
     match t.seed >> 32 & 3 {
         0 => OYSTER_MUSHROOM.id(),
         1 => TURKEY_TAIL.id(),
+        2 => SULPHUR_SHELF.id(),
         _ => BRACKET_FUNGUS.id(),
     }
 }

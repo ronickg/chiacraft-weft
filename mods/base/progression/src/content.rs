@@ -848,6 +848,7 @@ pub const RULES: &[Rule] = &[
             "base:saguaro",
             "base:oyster_mushroom",
             "base:turkey_tail",
+            "base:sulphur_shelf",
             "base:porcini",
             "base:bracket_fungus",
             "base:foxfire",
