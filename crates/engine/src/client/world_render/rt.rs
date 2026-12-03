@@ -301,7 +301,8 @@ pub(super) fn pre_pipelines(gpu: &mut dyn Backend, shader: &Shader) -> Option<[P
 /// 20; x `i32::MIN` empty); then the lights, each its place from the cube's corner plus 16 (6 bits
 /// an axis, the light may be in a cube next to it), its light per channel (4 bits each) and bit 30
 /// when it is a small light (an entity's: a torch's flame), not a whole glowing block; then
-/// (chiacraft) each listed light's strength in quarters (`Mesh::lights`, bits 0-3) and its texture
+/// (chiacraft) each listed light's strength in quarters (`Mesh::lights`, bits 0-3), bit 4 when it is
+/// a flame's (living fire: it flickers), and its texture
 /// plus 1 (bits 8-31, 0 none: the pack tints the traced light by it), a word each in the same
 /// order, at [1] words past the lights' start.
 ///
@@ -456,7 +457,9 @@ fn light_words(lights: &FxHashMap<IVec3, Vec<u64>>, reach: f32) -> Vec<u32> {
                 if level > 0 {
                     let o = (p - lo + IVec3::splat(16)).as_uvec3();
                     let word = o.x | o.y << 6 | o.z << 12 | (w >> 12 & 0xFFF) << 18 | (w >> 24 & 1) << 30 | u32::from(field(p)) << 31;
-                    near.push((level, word, (w >> 25 & 15) | tex.min(0xFF_FFFF) << 8));
+                    // (chiacraft, living fire) Bit 4 of the second word: a flame's light, which
+                    // flickers (`Mesh::lights` bit 29).
+                    near.push((level, word, (w >> 25 & 15) | (w >> 29 & 1) << 4 | tex.min(0xFF_FFFF) << 8));
                 }
             }
         }

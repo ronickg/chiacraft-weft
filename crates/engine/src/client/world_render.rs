@@ -2639,6 +2639,12 @@ impl WorldRenderer {
     /// Takes lights that are not the meshes' blocks into the path tracer's light table when they
     /// changed (`epoch`): the cells bodies light (`World::body_glow`) and the entities' (`Glow`'s
     /// sources: torches, which are block entities, and lights in hand).
+    /// chiacraft (living fire): the flames nearest the camera at `cam` for the pack
+    /// (`Scene::flames`, `client::flames::near`).
+    pub fn flames_near(&self, cam: glam::DVec3) -> (usize, [[f32; 4]; super::flames::FLAMES]) {
+        super::flames::near([&self.cube_lights, &self.body_lights], cam)
+    }
+
     pub fn set_body_lights<'a>(&mut self, cells: impl Iterator<Item = (&'a IVec3, &'a [u8; 3])>, epoch: u64) {
         if epoch == self.body_epoch {
             return;
@@ -2656,7 +2662,10 @@ impl WorldRenderer {
                 | u32::from(g.min(15)) << 16
                 | u32::from(b.min(15)) << 20
                 | 1 << 24
-                | 4 << 25;
+                | 4 << 25
+                // (chiacraft, living fire) A warm light (a torch in hand, a burning body) is a
+                // flame's: it flickers (`client::flames`); a cold glow (a glowing mob) stays still.
+                | u32::from(r > b) << 29;
             // No texture (the high 32 bits 0): the light keeps the lightmap's colour.
             self.body_lights
                 .entry(p >> 4)

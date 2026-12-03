@@ -1683,6 +1683,9 @@ pub mod comp {
     /// chiacraft: on a block that gives light, how strongly the path tracer's traced light shines from
     /// it (`f32`, 1 a torch's; default by kind: fire 2.5, lava 2, glowstone 1.5, the rest 1).
     pub const LIGHT_STRENGTH: &str = "light_strength";
+    /// chiacraft, a tag: the block's light is a flame's (a torch, a campfire, a candle, a lantern,
+    /// fire): it flickers, each flame on its own (`client::flames`, the pack's `flame_flicker`).
+    pub const FLAME: &str = "flame";
     /// Items: right click tries the hand whose item has the higher one first (default 0).
     pub const USE_PRIORITY: &str = "use_priority";
     /// Items, a tag: needs both hands.

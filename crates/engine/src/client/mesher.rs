@@ -42,7 +42,8 @@ pub struct Mesh {
     /// shines in quarters (`Content::light_strength`, << 25, 1-15), for the path tracer's traced
     /// block light (`world_render::rt`'s `RtLights`); (chiacraft) in the high 32 bits its texture
     /// plus 1 (`light_texture`), so the tracer can tint its light as its picture (Remix gap
-    /// row 8: Remix's lights take their emissive texture's colour).
+    /// row 8: Remix's lights take their emissive texture's colour); (chiacraft) bit 29 when it is
+    /// a flame (`BlockState::flame`: it flickers, `client::flames`).
     pub lights: Vec<u64>,
     /// chiacraft: per layer, the box its faces and quads take in the cube, in whole blocks from
     /// the cube's corner (lo x y z, hi x y z; past 0-16 where a model reaches out): what the
@@ -85,14 +86,14 @@ fn layer_bounds(faces: &[[u32; 4]], quads: &[[u32; 8]]) -> Bounds {
 }
 
 /// A cell's light (`[r, g, b]`) at `x y z` in its cube as `Mesh::lights` holds it, or None.
-fn emitter(light: [u8; 3], strength: impl FnOnce() -> f32, tex: impl FnOnce() -> u32, x: i32, y: i32, z: i32) -> Option<u64> {
+fn emitter(light: [u8; 3], strength: impl FnOnce() -> f32, tex: impl FnOnce() -> u32, flame: bool, x: i32, y: i32, z: i32) -> Option<u64> {
     let [r, g, b] = light;
     if r == 0 && g == 0 && b == 0 {
         return None;
     }
     let l = |v: u8| u32::from(v.min(15));
     let q = (strength() * 4.0).round().clamp(1.0, 15.0) as u32;
-    let w = x as u32 | (y as u32) << 4 | (z as u32) << 8 | l(r) << 12 | l(g) << 16 | l(b) << 20 | q << 25;
+    let w = x as u32 | (y as u32) << 4 | (z as u32) << 8 | l(r) << 12 | l(g) << 16 | l(b) << 20 | q << 25 | u32::from(flame) << 29;
     Some(u64::from(w) | u64::from(tex().saturating_add(1)) << 32)
 }
 
@@ -249,6 +250,7 @@ pub fn build(c: &Content, n: &Neighborhood, ctm: &super::ctm::Ctm) -> Mesh {
                         layout.light(c, states[i]).light,
                         || c.light_strength(states[i]),
                         || light_texture(c, &looks, states[i]),
+                        layout.residents(states[i]).any(|p| c.states[p.state as usize].flame),
                         x,
                         y,
                         z,
@@ -267,6 +269,7 @@ pub fn build(c: &Content, n: &Neighborhood, ctm: &super::ctm::Ctm) -> Mesh {
                         c.tight[states[i] as usize].light,
                         || c.light_strength(states[i]),
                         || light_texture(c, &looks, states[i]),
+                        c.states[states[i] as usize].flame,
                         x,
                         y,
                         z,

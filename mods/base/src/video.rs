@@ -668,7 +668,7 @@ const SHADER_PARTS: [(&str, &[&str], Option<&str>); 6] = [
 
 /// The fantasy rows the pack draws (the rest, World life on Graphics, are the game's own:
 /// fireflies, motes, wind life, sky events, the clouds).
-const FANTASY_PACK: [&str; 7] = ["storybook", "night_sky", "shooting_stars", "moon_size", "glow", "biome_air", "sparkle"];
+const FANTASY_PACK: [&str; 8] = ["storybook", "night_sky", "shooting_stars", "moon_size", "glow", "biome_air", "sparkle", "fire"];
 const WORLD_LIFE: [&str; 5] = ["fireflies", "motes", "wind_life", "sky_events", "clouds"];
 
 /// The fantasy master's cost cell: "Needs shaders" while chiacraft's pack is off.
@@ -843,6 +843,11 @@ pub static FX_BIOME_AIR: Config<f32> = Config::named("fx_biome_air");
 /// 0 off, 1 looks only (no gameplay), 2 on.
 pub static FX_SKY_EVENTS: Config<i32> = Config::named("fx_sky_events");
 pub static FX_SPARKLE: Config<i32> = Config::named("fx_sparkle");
+/// Living fire (Ronald, 12-03: "Torches and flames should look like real fire and actually
+/// flicker"): how strongly flames move and their light flickers, 0..2, 1 as made. The pack's
+/// `flame_flicker` (`look.wgsl`), the torches' flame (`shaders/block/flame.wgsl`) and the lamps'
+/// light in every path read it; the look is on by default, so the row sets strength only.
+pub static FX_FIRE: Config<f32> = Config::named("fx_fire");
 /// The sky's clouds: blocky (off) or soft volumetric ones (Lighting's; Ronald: "Both, a setting",
 /// blocky by default). The engine's, at once, no restart.
 static SOFT_CLOUDS: Config<bool> = Config::named("core:soft_clouds");
@@ -855,7 +860,7 @@ fn percent(v: f64) -> (String, i64) {
     ("percent".into(), (v * 100.0).round() as i64)
 }
 
-const FANTASY_ROWS: [Row; 12] = [
+const FANTASY_ROWS: [Row; 13] = [
     Row {
         key: "fireflies",
         values: &[0.0, 1.0, 2.0],
@@ -930,6 +935,8 @@ const FANTASY_ROWS: [Row; 12] = [
         set: |v| SOFT_CLOUDS.set(v > 0.0),
         shown: |v| word(if v > 0.0 { "clouds_soft" } else { "blocky" }),
     },
+    // Past `FANTASY_PRESETS`' columns: the master leaves it as it is (real fire, not a fantasy).
+    Row { key: "fire", values: &[0.0, 0.5, 1.0, 1.5, 2.0], get: || FX_FIRE.get() as f64, set: |v| FX_FIRE.set(v as f32), shown: percent },
 ];
 
 /// What the master sets, Off, Subtle and Storybook, per row (in `FANTASY_ROWS` order); NaN leaves
@@ -1544,6 +1551,7 @@ pub(crate) fn measured_rows(tab: crate::video_costs::Tab) -> Vec<crate::video_co
                 ("biome_air", 0.4),
                 ("sparkle", 0.4),
                 ("clouds", 1.0),
+                ("fire", 0.4),
             ],
         ),
         Tab::Dlss => crate::dlss::measured_rows(),
@@ -1625,6 +1633,7 @@ pub fn register(r: &mut Registry) {
     crate::developer::video(r.config(&FX_BIOME_AIR).float(0.6, 0.0, 1.0));
     crate::developer::video(r.config(&FX_SKY_EVENTS).int(2, 0, 2));
     crate::developer::video(r.config(&FX_SPARKLE).int(1, 0, 1));
+    crate::developer::video(r.config(&FX_FIRE).float(1.0, 0.0, 2.0));
     crate::developer::video(r.config(&DETECTED).int(-1, -1, 5));
     crate::developer::video(r.config(&DETECTED_HALF).bool(false));
     crate::developer::video(r.config(&RENDER_SCALE_NEXT).float(-1.0, -1.0, 1.0));

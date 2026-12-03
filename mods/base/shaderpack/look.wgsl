@@ -3795,7 +3795,8 @@ fn deck_open(n: f32, wide: f32) -> f32 {
 // ---- light on things ----
 
 // Block light (red, green and blue levels 0..1) as color: warm firelight, whiter right at the
-// source, with a slow flicker that runs across the world.
+// source. (Its flicker is each flame's own, `fire_lit`, before this: the two sines over 2-block
+// cells it had flickered in bands across the world, not per torch.)
 fn block_light(b: vec3<f32>, pos: vec3<f32>) -> vec3<f32> {
     let m = max(max(b.x, b.y), b.z);
     if m <= 0.0 {
@@ -3807,11 +3808,150 @@ fn block_light(b: vec3<f32>, pos: vec3<f32>) -> vec3<f32> {
     // White light (torches, lanterns) is warmed; colored light keeps its color.
     let grey = 1.0 - (m - min(min(b.x, b.y), b.z)) / m;
     let warm = mix(vec3(1.0), mix(vec3(1.0, 0.56, 0.26), vec3(1.0, 0.82, 0.62), m * m), grey);
-    let t = scene.params.w;
-    let q = floor(pos * 0.5);
-    let flicker = 1.0 + 0.045 * sin(t * 7.3 + q.x * 1.7 + q.z * 2.3) + 0.03 * sin(t * 13.1 + q.y * 3.1);
     // A little less than the levels alone gave: wider at 1.55, the middle of the pool went yellow.
-    return curve * warm * 1.4 * flicker;
+    return curve * warm * 1.4;
+}
+
+// ---- living fire (12-03) ----
+//
+// Ronald: "Torches and flames should look like real fire and actually flicker." Each flame flickers
+// on its own (`flame_flicker`), from smooth noise in three bands and a draught now and then, never a
+// loop: real fire puffs at about 1.5 / sqrt(width in metres) Hz (a torch's head ~7.5 Hz, a
+// campfire ~2 Hz), with a slow drift of some 5 % over seconds, its spectrum falling steeply above
+// (notes/research/living-fire-2026-12-03.md). Minecraft's one world-wide 2 % walk and Remix's still
+// lights are what it goes past.
+
+// `base:fx_fire`: how much flames move and their light flickers, 0..2 (1 as made).
+const OPT_FIRE: u32 = 160u;
+// How many flames the engine sends (`client::flames::FLAMES`, `scene.flames`).
+const FLAMES: u32 = 32u;
+
+fn fire_strength() -> f32 {
+    return clamp(fantasy_opt(OPT_FIRE), 0.0, 2.0);
+}
+
+// The flames' clock: the shaders' seconds folded every 1024 s (the noise's lattice keeps its
+// precision; a step once in 17 minutes). Scripted runs pin it unless `--record 1`.
+fn fire_time() -> f32 {
+    let t = scene.params.w;
+    return t - floor(t / 1024.0) * 1024.0;
+}
+
+fn fire_hash(i: i32, s: u32) -> f32 {
+    var h = u32(i) * 747796405u + s * 2891336453u + 1013904223u;
+    h = ((h >> ((h >> 28u) + 4u)) ^ h) * 277803737u;
+    h = (h >> 22u) ^ h;
+    return f32(h) * (1.0 / 4294967295.0);
+}
+
+// Smooth value noise along `x`, -1..1, stream `s`.
+fn fire_noise(x: f32, s: u32) -> f32 {
+    let i = floor(x);
+    let f = x - i;
+    let u = f * f * f * (f * (f * 6.0 - 15.0) + 10.0);
+    return mix(fire_hash(i32(i), s), fire_hash(i32(i) + 1, s), u) * 2.0 - 1.0;
+}
+
+// A flame's flicker at time `t` (`fire_time`), `seed` its own number (0..1): x its brightness as a
+// factor (1 on average), yzw how far its light's middle has moved (blocks), so shadows and a pool's
+// edge waver. Three bands at rates no two of which share a beat (0.53, 2.3 and 7.4 Hz, amplitudes
+// falling about as 1/f), and a draught: a slow envelope that now and then rises and sets the flame
+// swinging at ~5 Hz for a few seconds, brighter while it lasts (a candle in a gust, cpldcpu's
+// photodiode). At strength 1 the brightness spans about +-10 %, the light's middle a few
+// hundredths of a block, more upward than sideways. Strength 0: still.
+fn flame_flicker(seed: f32, t: f32) -> vec4<f32> {
+    let k = fire_strength();
+    if k <= 0.0 {
+        return vec4(1.0, 0.0, 0.0, 0.0);
+    }
+    let s = u32(seed * 1048576.0);
+    let o = seed * 97.0;
+    let slow = fire_noise(t * 0.53 + o, s);
+    let mid = fire_noise(t * 2.3 + o * 1.7, s + 1u);
+    let fast = fire_noise(t * 7.4 + o * 2.9, s + 2u);
+    let gust = pow(max(fire_noise(t * 0.17 + o * 0.3, s + 3u), 0.0), 2.0);
+    let swing = sin(t * 31.4 + o * 6.28) * gust;
+    let n = slow * 0.45 + mid * 0.33 + fast * 0.17 + swing * 0.5 + gust * 0.25;
+    let bright = max(1.0 + 0.09 * k * n, 0.3);
+    let side = vec2(fire_noise(t * 1.7 + o * 1.3, s + 4u), fire_noise(t * 1.9 + o * 2.1, s + 5u)) * 0.03 + vec2(swing * 0.04, 0.0);
+    let up = (mid * 0.5 + fast * 0.5) * 0.035;
+    return vec4(bright, vec3(side.x, up, side.y) * k);
+}
+
+// A flame's own number from its cell `p`, 0..0.96: `client::flames::seed`'s, so a torch's flame
+// (`shaders/block/flame.wgsl`) and its light (`scene.flames`) flicker together.
+fn flame_seed(p: vec3<i32>) -> f32 {
+    var h = (bitcast<u32>(p.x) * 0x9E3779B1u) ^ (bitcast<u32>(p.y) * 0x85EBCA77u) ^ (bitcast<u32>(p.z) * 0xC2B2AE3Du);
+    h = (h ^ (h >> 15u)) * 0x2C1B3C6Du;
+    h = h ^ (h >> 12u);
+    return f32(h >> 8u) / 16777216.0 * 0.96;
+}
+
+// Smooth value noise over the plane `p`, -1..1, stream `s` (the flame's tongues).
+fn fire_noise2(p: vec2<f32>, s: u32) -> f32 {
+    let i = floor(p);
+    let f = p - i;
+    let u = f * f * (3.0 - 2.0 * f);
+    let r = i32(i.y) * 7919 + i32(i.x);
+    let a = fire_hash(r, s);
+    let b = fire_hash(r + 1, s);
+    let c = fire_hash(r + 7919, s);
+    let d = fire_hash(r + 7920, s);
+    return mix(mix(a, b, u.x), mix(c, d, u.x), u.y) * 2.0 - 1.0;
+}
+
+// The hand's light's flicker (a torch held: its own seed, the same flame wherever the player goes).
+fn hand_flicker() -> f32 {
+    return flame_flicker(0.618, fire_time()).x;
+}
+
+// Block light levels `b` (0..1 per channel) at `rel` (camera relative) with the flames' flicker: the
+// flames near the camera (`scene.flames`) whose own level here, had nothing stood between (a level
+// a block, as the lightmap spreads it), matches the pixel's are where its light came from; its
+// levels scaled by their brightness, and moved by how much nearer or farther each flame's light now
+// is (a level a block), weighted by how well each matches and how bright it is. One whose light
+// would be far brighter here is behind a wall; none matching (a pool lit from farther than the
+// list reaches), as it was. No lightmap is made again: the light is the mesh's, scaled.
+// The brightness goes on the light, not the level (`FIRE_GAIN`, times the lamp light at the call):
+// through Bliss's steep curve a 9 % level by the torch was 80 % more light. The level takes only
+// the move, as the lightmap would have had the flame there.
+var<private> FIRE_GAIN: f32 = 1.0;
+fn fire_lit(b: vec3<f32>, rel: vec3<f32>) -> vec3<f32> {
+    FIRE_GAIN = 1.0;
+    let m = max(max(b.x, b.y), b.z);
+    let n = min(u32(scene.flame_info.x), FLAMES);
+    if m <= 0.0 || n == 0u || fire_strength() <= 0.0 {
+        return b;
+    }
+    let level = m * 15.0;
+    let t = fire_time();
+    var weight = 0.0;
+    var scale = 0.0;
+    var bright = 0.0;
+    for (var i = 0u; i < n; i++) {
+        let f = scene.flames[i];
+        let e = floor(f.w);
+        let d = rel - f.xyz;
+        // The lightmap's level here from this flame alone (taxicab, from its cell's middle; the
+        // face's corners smooth it, so half a block of slack).
+        let here = e - max(abs(d.x) + abs(d.y) + abs(d.z) - 0.5, 0.0);
+        let miss = abs(here - level);
+        if here <= 0.0 || miss > 2.5 {
+            continue;
+        }
+        let w = (1.0 - miss / 2.5) * here * here;
+        let fl = flame_flicker(f.w - e, t);
+        // Its middle moved: nearer gains a level a block, farther loses one.
+        let gain = length(d) - length(d - fl.yzw);
+        scale += w * max(level + gain, 0.0) / level;
+        bright += w * fl.x;
+        weight += w;
+    }
+    if weight <= 0.0 {
+        return b;
+    }
+    FIRE_GAIN = bright / weight;
+    return clamp(b * (scale / weight), vec3(0.0), vec3(1.0));
 }
 
 // How much a surface with normal `n` faces the sun. With the sun low its light wraps a little
@@ -3936,9 +4076,9 @@ fn light_on(n: vec3<f32>, light: vec4<f32>, shadow: f32, ao_in: f32, pos: vec3<f
     var held = vec3(0.0);
     if !CALM {
         c += lightning_glow_at(rel) * sky * hemi * ao;
-        held = held_light(rel, n);
+        held = held_light(rel, n) * hand_flicker();
     }
-    let blocks = block_light(max(light.yzw, held), pos) * mix(0.5, 1.0, ao) * block_by_day(light.x);
+    let blocks = block_light(max(fire_lit(light.yzw, rel), held), pos) * FIRE_GAIN * mix(0.5, 1.0, ao) * block_by_day(light.x);
     NIGHT_SKY_SHARE = night_sky_share(c, blocks);
     c += blocks;
     // A floor so caves are never quite black: the dimension's own and the Brightness setting.
@@ -3990,11 +4130,11 @@ fn light_on_bliss(n: vec3<f32>, light: vec4<f32>, shadow: f32, ao: f32, pos: vec
     var held = vec3(0.0);
     if !CALM {
         indirect += lightning_glow_at(rel) * curve;
-        held = bliss_held_light(rel);
+        held = bliss_held_light(rel) * hand_flicker();
     }
     let look = normalize(rel + vec3(0.0, 1e-6, 0.0));
     let floor_light = vec3(max(bliss_min_light(), dimension_floor())) * (1.0 + 0.7 * dot(n, look));
-    let blocks = bliss_block_light(max(light.yzw, held));
+    let blocks = bliss_block_light(max(fire_lit(light.yzw, rel), held)) * FIRE_GAIN;
     // A plant's blade takes the sun by its own face (`BLADE_N`, toward the eye), the sky still as
     // the ground's (Bliss: the sun's NdotL on the blade's own normal, only the sky facing forced for
     // grass, composite1.fsh:1005, 1115; gap table #14). Lit at sun.y as if facing up, every blade
@@ -4080,9 +4220,9 @@ fn light_round(light: vec4<f32>, pos: vec3<f32>, rel: vec3<f32>) -> vec3<f32> {
     c += p.sun * light_strength() * 0.5 * smoothstep(0.5, 0.95, light.x);
     var held = vec3(0.0);
     if !CALM {
-        held = held_light(rel, vec3(0.0));
+        held = held_light(rel, vec3(0.0)) * hand_flicker();
     }
-    let blocks = block_light(max(light.yzw, held), pos) * block_by_day(light.x);
+    let blocks = block_light(max(fire_lit(light.yzw, rel), held), pos) * FIRE_GAIN * block_by_day(light.x);
     NIGHT_SKY_SHARE = night_sky_share(c, blocks);
     c += blocks;
     if land_from_sky() {
@@ -4111,7 +4251,7 @@ fn light_weather(light: vec4<f32>, rel: vec3<f32>) -> vec3<f32> {
     let phase = (0.25 - 0.25 * g * g) * pow(1.0 + g * g - 2.0 * g * mu, -1.5) / 3.14;
     let shadow = min(sun_reaches(rel), clamp((l - 0.8) * 25.0, 0.0, 1.0)) * cloud_shadow(rel);
     c += p.sun * light_strength() * shadow * (phase * 2.0 + 0.5);
-    let blocks = bliss_block_light(light.yzw);
+    let blocks = bliss_block_light(fire_lit(light.yzw, rel)) * FIRE_GAIN;
     NIGHT_SKY_SHARE = night_sky_share(c, blocks);
     return c + blocks;
 }

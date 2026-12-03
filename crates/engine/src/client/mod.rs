@@ -34,6 +34,7 @@ pub mod weather;
 pub mod wires;
 pub mod world;
 pub mod world_render;
+pub mod flames;
 
 use std::time::Instant;
 
@@ -4150,6 +4151,7 @@ impl Client {
         // counts on for a second at most, so they stop with the game.
         let ticks = (self.smooth_time() % (1 << 20) as f64) as f32;
         let hand = self.hand_light(cam);
+        let flames = self.render.flames_near(cam.pos);
         let cloud_detail = content()
             .game
             .catalog
@@ -4186,6 +4188,8 @@ impl Client {
             pack_data: self.data_textures.scene,
             shadow_mid_view_proj: self.shadow_mid.scene_light(),
             shadow_mid: self.shadow_mid.scene_info(),
+            flame_info: [flames.0 as f32, 0.0, 0.0, 0.0],
+            flames: flames.1,
             lightning_start,
             lightning_end,
             weather: [self.wind.x, self.wind.y, self.fog.max(evening_mist_floor(self.sun())), self.thunder()],

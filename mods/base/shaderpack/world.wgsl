@@ -791,12 +791,29 @@ fn pass_tint(c: vec4<f32>, t: vec3<f32>, keep_alpha: bool) -> vec4<f32> {
     return vec4(t * (0.35 + 0.65 * clamp(l * 2.0, 0.0, 1.0)), select(1.0, c.a, keep_alpha));
 }
 
+// A block shader's own cut (living fire, 12-03): where a block shader shades the texture
+// (`slot_shader`), its returned alpha decides the cutout's holes in every pass that cuts (depth,
+// shading, the path tracer's G-buffer, the shadow map), as an entity shader's does (docs/shaders.md):
+// so a torch's flame (`base:flame`) draws its own moving shape on a texture that is clear. The
+// shader is asked with the light at -1 (the shape only, no colour needed) or -2 (the sun's shadow
+// map: a flame casts none). Without a block shader, the texture's alpha as before.
+fn shader_cut(in: VOut, albedo: vec4<f32>) -> vec4<f32> {
+    if slot_shader(in) == 0u {
+        return albedo;
+    }
+    let a = block_shade(slot_shader(in), BlockPixel(in.uv, albedo, vec3(-1.0), in.pos, scene.params.w)).a;
+    return vec4(albedo.rgb, a);
+}
+
 @fragment
 fn fs_shadow(in: VOut) {
     // A plant's flat quad nearly edge-on to the light casts nothing: as a sliver it would draw a
     // dotted line of shadow across the ground. Its true facing, from how its surface runs.
     let facing = normalize(cross(dpdx(in.rel), dpdy(in.rel)) + vec3(0.0, 1e-9, 0.0));
-    let a = textureSampleLevel(textures[in.layer], nearest_clamp, in.uv, 0.0).a;
+    var a = textureSampleLevel(textures[in.layer], nearest_clamp, in.uv, 0.0).a;
+    if slot_shader(in) != 0u {
+        a = block_shade(slot_shader(in), BlockPixel(in.uv, vec4(1.0, 1.0, 1.0, a), vec3(-2.0), in.pos, scene.params.w)).a;
+    }
     if a < 0.5 || (in.kind.z != 0u && abs(dot(facing, light_dir())) < 0.3) {
         discard;
     }
@@ -2421,7 +2438,7 @@ fn fs_cutout(in_leaf: VOut) -> WorldOut {
     let dv = dpdy(in.uv) * mip_scale();
     let nuv = nearest_uv(in.size, in.uv, du, dv);
     mat_place(in, nuv, du, dv);
-    var albedo = with_overlay(in, sample_cutout(in, nuv, du, dv), nuv, du, dv);
+    var albedo = shader_cut(in, with_overlay(in, sample_cutout(in, nuv, du, dv), nuv, du, dv));
     if albedo.a <= cutout_edge(in, nuv, du, dv) {
         if in.kind.w != 2u {
             discard;
@@ -2495,7 +2512,7 @@ fn fs_gb_cutout(in: VOut) -> GbOut {
     let dv = dpdy(in.uv) * mip_scale();
     let nuv = nearest_uv(in.size, in.uv, du, dv);
     mat_place(in, nuv, du, dv);
-    var albedo = with_overlay(in, sample_cutout(in, nuv, du, dv), nuv, du, dv);
+    var albedo = shader_cut(in, with_overlay(in, sample_cutout(in, nuv, du, dv), nuv, du, dv));
     if albedo.a <= cutout_edge(in, nuv, du, dv) {
         if in.kind.w != 2u {
             discard;
@@ -2530,7 +2547,7 @@ fn cutout_albedo(in: VOut) -> vec4<f32> {
     let dv = dpdy(in.uv) * mip_scale();
     let nuv = nearest_uv(in.size, in.uv, du, dv);
     mat_place(in, nuv, du, dv);
-    return with_overlay(in, sample_cutout(in, nuv, du, dv), nuv, du, dv);
+    return shader_cut(in, with_overlay(in, sample_cutout(in, nuv, du, dv), nuv, du, dv));
 }
 
 // Cut as `fs_cutout` cuts (`cutout_edge`), so the shading finds its depth wherever it drew.
@@ -2539,7 +2556,7 @@ fn fs_cutout_depth(in: VOut) {
     let du = dpdx(in.uv) * mip_scale();
     let dv = dpdy(in.uv) * mip_scale();
     let nuv = nearest_uv(in.size, in.uv, du, dv);
-    let a = with_overlay(in, sample_cutout(in, nuv, du, dv), nuv, du, dv).a;
+    let a = shader_cut(in, with_overlay(in, sample_cutout(in, nuv, du, dv), nuv, du, dv)).a;
     let edge = cutout_edge(in, nuv, du, dv);
     if cutout_thinned(in) || (a <= edge && in.kind.w != 2u) {
         discard;
@@ -2624,7 +2641,7 @@ fn fs_cutout_fade(in_leaf: VOut) -> WorldOut {
     let dv = dpdy(in.uv) * mip_scale();
     let nuv = nearest_uv(in.size, in.uv, du, dv);
     mat_place(in, nuv, du, dv);
-    var albedo = with_overlay(in, sample_cutout(in, nuv, du, dv), nuv, du, dv);
+    var albedo = shader_cut(in, with_overlay(in, sample_cutout(in, nuv, du, dv), nuv, du, dv));
     if albedo.a <= cutout_edge(in, nuv, du, dv) {
         if in.kind.w != 2u {
             discard;
