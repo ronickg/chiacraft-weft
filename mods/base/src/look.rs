@@ -367,9 +367,10 @@ pub static LOOK_REMIX_AIR: Config<f32> = Config::named("look_remix_air");
 /// texels round the hit (mip 2), which let a vine's solid texels pass about half the sun. d149b.
 pub static LOOK_RT_ALPHA_EXACT: Config<f32> = Config::named("look_rt_alpha_exact");
 /// Option 153: the sun's (and moon's) disc the traced shadow rays aim into, its radius in thousandths
-/// of a radian (0 as made: 12, the softer disc the shadows had, 2.6x the real sun's). 4.65 is the real
-/// sun's (0.27 degrees): penumbrae and leaf dapples the width the real sun casts. d151 checks the
-/// denoiser holds it before it becomes the default.
+/// of a radian. 4.65 as made, the real sun's (0.27 degrees): penumbrae and leaf dapples the width the
+/// real sun casts (rt-accuracy s2: the traced edge 0.180 blocks against the disc's 0.190 under a roof
+/// 20 up; d151: the denoiser holds it, no new grain). 0: 12, the softer disc the shadows had before
+/// (2.6x the real sun's).
 pub static LOOK_SUN_CONE: Config<f32> = Config::named("look_sun_cone");
 /// In the path tracer, the share of a metal's diffuse light it keeps (LabPBR metals: gold, iron,
 /// copper blocks). 0.5 as made, the world's pass's own (`lit * (1 - 0.5 * metal)`: with none the
@@ -771,7 +772,7 @@ pub fn register(r: &mut Registry) {
     crate::developer::page(r.config(&LOOK_PT_EMIT_REMIX).float(0.0, 0.0, 1.0).step(1.0));
     crate::developer::page(r.config(&LOOK_REMIX_AIR).float(0.0, 0.0, 1.0).step(1.0));
     crate::developer::page(r.config(&LOOK_RT_ALPHA_EXACT).float(1.0, 0.0, 1.0).step(1.0));
-    crate::developer::page(r.config(&LOOK_SUN_CONE).float(0.0, 0.0, 30.0));
+    crate::developer::page(r.config(&LOOK_SUN_CONE).float(4.65, 0.0, 30.0));
     crate::developer::page(r.config(&LOOK_PT_METAL_DIFFUSE).float(0.5, 0.0, 1.0));
     crate::developer::page(r.config(&LOOK_PT_LAMP_AIR).float(0.002, 0.0, 1.0));
     crate::developer::page(r.config(&LOOK_PCSS).float(1.0, 0.0, 1.0));

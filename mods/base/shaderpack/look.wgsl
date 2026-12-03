@@ -491,8 +491,8 @@ fn rt_alpha_exact() -> bool {
     return fantasy_opt(OPT_RT_ALPHA_EXACT) > 0.5;
 }
 // `base:look_sun_cone` (option 153): the radius of the sun's (and moon's) disc the traced shadow rays
-// aim into (`rt_sun_soft`), in thousandths of a radian; 0 as made: 0.012, the softer disc (2.6x the
-// real sun's). 4.65: the real sun's 0.00465 (0.27 degrees), penumbrae the width it casts.
+// aim into (`rt_sun_soft`), in thousandths of a radian; 4.65 as made: the real sun's 0.00465 (0.27
+// degrees), penumbrae the width it casts. 0: 0.012, the softer disc (2.6x the real sun's).
 const OPT_SUN_CONE: u32 = 153u;
 fn sun_cone() -> f32 {
     let k = fantasy_opt(OPT_SUN_CONE);
