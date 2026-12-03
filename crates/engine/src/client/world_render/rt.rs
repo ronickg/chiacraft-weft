@@ -367,7 +367,9 @@ fn pt_flags() -> u32 {
 /// `pt_probe_<n>.bin`; 0 off. The setting goes back to 0 when the file is written. For the
 /// physical-correctness scenes (`notes/RT_ACCURACY.md`): a scene's numbers, not a picture's.
 fn pt_probe_frames() -> u32 {
-    crate::config::by_name("core:pt_probe").map_or(0.0, crate::config::get).max(0.0) as u32
+    crate::config::by_name("core:pt_probe")
+        .map_or(0.0, crate::config::get)
+        .max(0.0) as u32
 }
 /// Whether `pt_out` is made readable by the CPU (once a probe asked, for the rest of the run).
 static PT_OUT_READBACK: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -380,8 +382,7 @@ struct PtProbe {
     sum: Vec<f64>,
     files: u32,
 }
-static PT_PROBE: std::sync::Mutex<PtProbe> =
-    std::sync::Mutex::new(PtProbe { size: (0, 0), skip: 0, frames: 0, sum: Vec::new(), files: 0 });
+static PT_PROBE: std::sync::Mutex<PtProbe> = std::sync::Mutex::new(PtProbe { size: (0, 0), skip: 0, frames: 0, sum: Vec::new(), files: 0 });
 fn pt_probe_restart() {
     let mut p = PT_PROBE.lock().unwrap_or_else(|e| e.into_inner());
     p.frames = 0;
@@ -852,7 +853,8 @@ impl WorldRenderer {
             // Made again readable: the old ones are dropped below as too small.
             self.pt_out.iter_mut().for_each(|o| o.1 = 0);
         }
-        let out_usage = if PT_OUT_READBACK.load(std::sync::atomic::Ordering::Relaxed) { usage::STORAGE | usage::READBACK } else { usage::STORAGE };
+        let out_usage =
+            if PT_OUT_READBACK.load(std::sync::atomic::Ordering::Relaxed) { usage::STORAGE | usage::READBACK } else { usage::STORAGE };
         while self.pt_out.len() < gpu.frames_in_flight() {
             self.pt_out
                 .push((gpu.create_buffer(STRIDE, out_usage, "path traced"), 1));
