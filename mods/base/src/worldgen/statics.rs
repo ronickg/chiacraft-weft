@@ -26,6 +26,9 @@ pub static GRASS_COVER: Component<f32> = Component::named("grass");
 /// The logs of the trees a biome grows, with weights: `"base:birch_log:1 base:oak_log:4"`
 /// (oaks where unset).
 pub static TREE_KINDS: Component<BlockList> = Component::named("tree_kinds");
+/// The trees on a biome's banks (`RIVERSIDE_TREES`), with weights (its `TREE_KINDS` where unset):
+/// the alders by the water (variety B6).
+pub static RIVERSIDE_KINDS: Component<BlockList> = Component::named("riverside_kinds");
 /// Flowers a biome grows, picked evenly (`"base:dandelion base:rose"` where unset).
 pub static FLOWERS: Component<BlockList> = Component::named("flowers");
 /// Giant trees (a sequoia grove's): the chance of one per 24 x 24 cell, and which (logs with a

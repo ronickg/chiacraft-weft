@@ -199,7 +199,7 @@ impl Turn {
 /// Every tree's leaves and how they turn: the conifers, palms and the tree fern stay green;
 /// birches and ginkgos go gold; oaks, acacias, mesquite and the swamp cypress (a deciduous conifer)
 /// go russet.
-pub const LEAVES: [(&str, Turn); 33] = [
+pub const LEAVES: [(&str, Turn); 39] = [
     ("base:oak_leaves", Turn::Orange),
     ("base:birch_leaves", Turn::Yellow),
     ("base:spruce_leaves", Turn::Evergreen),
@@ -216,6 +216,14 @@ pub const LEAVES: [(&str, Turn); 33] = [
     // (variety C2, B4).
     ("base:maple_leaves", Turn::Red),
     ("base:sumac_leaves", Turn::Red),
+    // The understory's shrubs (variety B2, B3, B5): the rowan and the dwarf birch red, hazel,
+    // hornbeam and the dwarf willow gold; the alder holds its dark green until it drops (B6).
+    ("base:rowan_leaves", Turn::Red),
+    ("base:dwarf_birch_leaves", Turn::Red),
+    ("base:hazel_leaves", Turn::Yellow),
+    ("base:hornbeam_leaves", Turn::Yellow),
+    ("base:dwarf_willow_leaves", Turn::Yellow),
+    ("base:alder_leaves", Turn::Evergreen),
     // The tropical forest's, evergreen as the forest is.
     ("base:brazil_nut_leaves", Turn::Evergreen),
     ("base:cacao_leaves", Turn::Evergreen),
