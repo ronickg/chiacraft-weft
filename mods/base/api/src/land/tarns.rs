@@ -8,7 +8,8 @@
 //! that a column only asks its own cell.
 
 use std::cell::RefCell;
-use std::collections::HashMap;
+// FxHash: std's SipHash took some 11% of a column's customs in these maps (Near loading speed, 12-03).
+use rustc_hash::FxHashMap as HashMap;
 
 use weft_sdk::noise::fixed::{self, div_floor, q4, q12};
 
@@ -45,7 +46,7 @@ impl Tarn {
 }
 
 thread_local! {
-    static SITES: RefCell<HashMap<(u64, i32, i32), Option<Tarn>>> = RefCell::new(HashMap::new());
+    static SITES: RefCell<HashMap<(u64, i32, i32), Option<Tarn>>> = RefCell::new(HashMap::default());
 }
 
 /// How far a tarn reaches past its middle (blocks): its ring.
@@ -166,7 +167,7 @@ pub(super) struct Stream {
 }
 
 thread_local! {
-    static STREAMS: RefCell<HashMap<(u64, i32, i32), std::rc::Rc<Stream>>> = RefCell::new(HashMap::new());
+    static STREAMS: RefCell<HashMap<(u64, i32, i32), std::rc::Rc<Stream>>> = RefCell::new(HashMap::default());
 }
 
 /// Cell (`cx`, `cz`)'s tarn's stream (empty: none). `ground(x, z)`: the ground (blocks) with the

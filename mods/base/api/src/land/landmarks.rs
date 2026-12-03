@@ -4,7 +4,8 @@
 //! show them.
 
 use std::cell::RefCell;
-use std::collections::HashMap;
+// FxHash: std's SipHash took some 11% of a column's customs in these maps (Near loading speed, 12-03).
+use rustc_hash::FxHashMap as HashMap;
 
 use weft_sdk::noise::fixed::{self, Fields, div_floor, q12};
 
@@ -63,7 +64,7 @@ pub struct Waterfall {
 type Sites<T> = RefCell<HashMap<(u64, i32, i32), Option<T>>>;
 
 thread_local! {
-    static ARCHES: Sites<Arch> = RefCell::new(HashMap::new());
+    static ARCHES: Sites<Arch> = RefCell::new(HashMap::default());
 }
 
 /// The waterfalls by (seed, cell), kept for every worker: a cell's search asks up to some
@@ -83,7 +84,7 @@ fn keep_fall(key: (u64, i32, i32), make: impl FnOnce() -> Option<Waterfall>) -> 
     }
     let v = make();
     let mut m = shard.lock().unwrap();
-    let m = m.get_or_insert_with(HashMap::new);
+    let m = m.get_or_insert_with(HashMap::default);
     if m.len() > 4096 {
         m.clear();
     }

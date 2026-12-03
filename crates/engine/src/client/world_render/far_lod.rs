@@ -273,7 +273,10 @@ mod tests {
         let pack = include_str!("../../../../../mods/base/shaderpack/world.wgsl");
         for src in [engine, pack] {
             // The engine's vs_lod_far only calls far_vertex (upstream's far tiles), which reads the face.
-            let start = src.find("fn far_vertex").or_else(|| src.find("fn vs_lod_far")).unwrap();
+            let start = src
+                .find("fn far_vertex")
+                .or_else(|| src.find("fn vs_lod_far"))
+                .unwrap();
             let far = &src[start..];
             let far = &far[..far.find("\n}\n").unwrap()];
             assert!(far.contains("let dir = (face >> 10u) & 7u;"));

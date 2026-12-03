@@ -239,7 +239,7 @@ fn import_ground() -> bool {
 
 /// chiacraft (lod-leaves): a tree's trunk, not the ground under it: tagged `logs`, or named as
 /// Minecraft's trunks are (the `mc` test package's `mc:oak_log` has no tag).
-fn trunk(c: &Content, s: u32) -> bool {
+pub(crate) fn trunk(c: &Content, s: u32) -> bool {
     let tagged = c
         .components
         .id("logs")
@@ -1887,9 +1887,21 @@ pub fn index_key(c: &Content, dim: u32, seed: u64) -> u64 {
     use std::hash::{Hash, Hasher};
     let mut h = rustc_hash::FxHasher::default();
     (INDEX_VERSION, seed, dim).hash(&mut h);
-    // chiacraft (lod-index-key, 12-03): an index made with the other `core:lod_import_ground` is
-    // made again (fb2: an imported master's index from before it kept trunks as ground pillars).
-    import_ground().hash(&mut h);
+    // chiacraft (lod-index-key, 12-03): everything else a column is worked out by, so no change
+    // slips past a hand-raised version (fb2: lod_hv7imp's index from before
+    // `core:lod_import_ground` was reused, its trunks still ground pillars). The source that works
+    // columns out (`WEFT_LOD_INDEX`, hashed at build time), the settings it reads, and the
+    // terrain's formula at sample columns: a column is kept only where the saved cubes differ from
+    // the formula's, and an imported one stands on the lower of the two grounds.
+    (env!("WEFT_LOD_INDEX"), import_ground()).hash(&mut h);
+    if let Some(def) = c.dims.get(dim as usize) {
+        for k in 0..64i32 {
+            // Spread over the near world and far out, on no grid of the formula's.
+            let (x, z) = ((k * 7919 % 4093 - 2046) * (1 + k % 5 * 13), (k * 6271 % 4091 - 2045) * (1 + k % 7 * 11));
+            let t = def.column(seed, x, z).unwrap_or_default();
+            (t.height, t.biome, def.surface_block(seed, x, z)).hash(&mut h);
+        }
+    }
     for m in &c.mods {
         (&m.id, &m.version, &m.package).hash(&mut h);
     }
