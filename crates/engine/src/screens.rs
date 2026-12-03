@@ -866,7 +866,9 @@ impl Screen for Title {
         ui.root_style(Style::default().stretch());
         // chiacraft (android-hud-fit): tighter on a phone, where the bottom row ran off the screen.
         let tight = short(cx);
-        let (outer, rail, gap) = if tight { (6.0, 12.0, 4.0) } else { (16.0, 20.0, 7.0) };
+        // The logo narrower too: with "Write Down Your Words" six buttons and the footer stand
+        // in the 270 GUI pixels a phone has.
+        let (outer, rail, gap, logo_w) = if tight { (4.0, 10.0, 4.0, 112.0) } else { (16.0, 20.0, 7.0, 156.0) };
         ui.panel("background", Style::row().grow().stretch(), |ui| {
             ui.container(
                 Style::default()
@@ -890,8 +892,11 @@ impl Screen for Title {
                                 .read(&logo, "textures", "png")
                                 .and_then(|b| crate::assets::decode_png(&b))
                                 .map_or([1.0, 1.0], |i| [i.width as f32, i.height as f32]);
-                            let k = if size[0] <= 156.0 { (156.0 / size[0]).floor() } else { 156.0 / size[0] };
-                            ui.add(Kind::Image { texture: logo, color: 0xFFFFFFFF }, Style::default().w(size[0] * k).h(size[1] * k));
+                            let k = if size[0] <= logo_w { (logo_w / size[0]).floor() } else { logo_w / size[0] };
+                            ui.add(
+                                Kind::Image { texture: logo, color: 0xFFFFFFFF },
+                                Style::default().w(size[0] * k).h(size[1] * k).self_align(crate::ui::Align::Center),
+                            );
                         }
                         // The buttons in a narrower column than the logo, its width fixed: the
                         // version line under them wraps instead of widening every button past the

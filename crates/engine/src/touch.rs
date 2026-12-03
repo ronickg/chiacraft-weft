@@ -58,10 +58,12 @@ pub fn default_size(action: &str) -> f32 {
     }
 }
 
-/// The edges of the screen nothing should sit under (a phone's gesture bar along the bottom, its
-/// rounded corners and the camera's cut-out at the sides), as density-independent pixels:
-/// left, top, right, bottom. Only on a phone (`set_px_per_dp`).
-const SAFE_DP: [f32; 4] = [14.0, 0.0, 14.0, 20.0];
+/// The edges of the screen the controls keep clear of, as density-independent pixels: left, top,
+/// right, bottom. Only the gesture bar along the bottom (its home pill sat on the hotbar's
+/// slots); the world and the rest of the HUD use the whole screen, the camera's cut-out included
+/// (Ronald, 12-03: "I would not respect the camera insets because I want to use the full
+/// width"). Only on a phone (`set_px_per_dp`).
+const SAFE_DP: [f32; 4] = [0.0, 0.0, 0.0, 20.0];
 
 /// Physical pixels per density-independent pixel (Android's `density / 160`), 0 off a phone.
 static PX_PER_DP: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);

@@ -548,7 +548,9 @@ impl Hud {
             ("core:held_name".into(), a::ABOVE_HOTBAR.into(), 0, Part::HeldName),
             ("core:crosshair".into(), CENTER.into(), 0, Part::Crosshair),
             ("core:placement_mode".into(), a::UNDER_CROSSHAIR.into(), 0, Part::PlacementMode),
-            ("core:look_compiling".into(), a::BOTTOM_RIGHT.into(), 0, Part::LookCompiling),
+            // On a phone above the hotbar: the bottom right is the thumb's buttons, and in the top
+            // right column the long "Shaders off" note covered the position and the minimap.
+            ("core:look_compiling".into(), if touch { a::ABOVE_HOTBAR } else { a::BOTTOM_RIGHT }.into(), 0, Part::LookCompiling),
             ("core:player_list".into(), CENTER.into(), 2, Part::PlayerList),
             ("core:chat".into(), CHAT.into(), 0, Part::Chat),
             ("core:debug.help".into(), a::DEBUG_LEFT.into(), i32::MAX, Part::DebugHelp),
