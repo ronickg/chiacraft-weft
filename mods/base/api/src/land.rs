@@ -119,7 +119,9 @@ pub struct Here<'a> {
     pub f: &'a Fields,
     pub x: i32,
     pub z: i32,
-    fields: [Cell<Option<i32>>; 3],
+    /// The climate fields (`continent`, `temperature`, `humidity`), then the masks `base_under`
+    /// and the erosion both read (`rise`, `hills_area`, `hills_inland`), each worked out once.
+    fields: [Cell<Option<i32>>; 6],
 }
 
 impl<'a> Here<'a> {
@@ -145,6 +147,22 @@ impl<'a> Here<'a> {
 
     pub fn humidity(&self) -> i32 {
         self.field(2, || self.f.humidity(self.x, self.z))
+    }
+
+    /// `MOUNTAINS_RISE` here (terrain-wins 12-03: `base_under` and the erosion each asked it, a
+    /// fifth of the erosion's time).
+    pub fn rise(&self) -> i32 {
+        self.field(3, || MOUNTAINS_RISE.at(self))
+    }
+
+    /// `HILLS_AREA` here.
+    pub fn hills_area(&self) -> i32 {
+        self.field(4, || HILLS_AREA.at(self))
+    }
+
+    /// `HILLS_INLAND` here.
+    pub fn hills_inland(&self) -> i32 {
+        self.field(5, || HILLS_INLAND.at(self))
     }
 }
 
@@ -947,7 +965,7 @@ fn mul(a: i32, b: i32) -> i32 {
 /// the north (ground rising to the south: the slope faces north) and toward the east.
 fn ridge_slopes(h: &Here) -> (i32, i32) {
     let d = q4(SNOW_SLOPE_REACH);
-    let rise = MOUNTAINS_RISE.at(h);
+    let rise = h.rise();
     let r = |dx: i32, dz: i32| ridges(h.f, h.x + dx, h.z + dz);
     (mul(r(0, d) - r(0, -d), rise), mul(r(d, 0) - r(-d, 0), rise))
 }
@@ -1038,7 +1056,11 @@ pub fn cooled(v: i32, per_block: f64, h: i32) -> i32 {
 
 /// A preset's height times its area's strength, as the engine adds it.
 fn masked(h: &Here, area: &Area, height: impl FnOnce() -> i32) -> i32 {
-    let w = area.at(h);
+    weighted(area.at(h), height)
+}
+
+/// `height` at strength `w` (Q12), as `masked` (for a mask `Here` keeps).
+fn weighted(w: i32, height: impl FnOnce() -> i32) -> i32 {
     if w > 0 { (w * height()) >> 12 } else { 0 }
 }
 
@@ -1122,14 +1144,14 @@ fn base_under(h: &Here) -> i32 {
     let (f, x, z) = (h.f, h.x, h.z);
     q4(SEA as f64)
         + shape::continents(f, x, z, q4(CONTINENTS))
-        + masked(h, &HILLS_AREA, || shape::hills(f, x, z, q4(HILLS.0 * COAST_CALM), q4(HILLS.1)))
-        + masked(h, &HILLS_INLAND, || shape::hills(f, x, z, q4(HILLS.0 * (1.0 - COAST_CALM)), q4(HILLS.1)))
+        + weighted(h.hills_area(), || shape::hills(f, x, z, q4(HILLS.0 * COAST_CALM), q4(HILLS.1)))
+        + weighted(h.hills_inland(), || shape::hills(f, x, z, q4(HILLS.0 * (1.0 - COAST_CALM)), q4(HILLS.1)))
         + masked(h, &COAST_CLIFF_AREA, || q4(COAST_CLIFF))
         + masked(h, &OCEAN_DEEP_AREA, || -q4(OCEAN_DEEP))
         + masked(h, &ISLANDS_AREA, || q4(ISLAND_HEIGHT))
         + masked(h, &HIGHLANDS_AREA, || q4(HIGHLANDS))
         + masked(h, &DUNES_AREA, || shape::dunes(f, x, z, q4(DUNES.0), q4(DUNES.1)))
-        + masked(h, &MOUNTAINS_RISE, || shape::mountains(f, x, z, q4(MOUNTAINS.0), q4(MOUNTAINS.1)))
+        + weighted(h.rise(), || shape::mountains(f, x, z, q4(MOUNTAINS.0), q4(MOUNTAINS.1)))
         + mesa_at(h)
 }
 
@@ -3102,6 +3124,86 @@ mod tests {
         }
         assert!(cooled_taiga > 20, "taiga up the slopes: {cooled_taiga}");
         assert!(frayed > 0, "no height-made taiga border frayed");
+    }
+
+    /// The reefs' shore grids, shared by every thread (terrain-wins 12-03): a warm coast's reefs
+    /// the same when 4 threads ask at once (waiting on each other's grids) as one after another.
+    #[test]
+    fn shared_shore_grids_change_nothing() {
+        // A warm coast on seed 1 (coral reef at -704 -448, variety_find).
+        let points: Vec<(i32, i32)> = (-900..-500)
+            .step_by(5)
+            .flat_map(|z| (-900..-500).step_by(7).map(move |x| (x, z)))
+            .collect();
+        let points = std::sync::Arc::new(points);
+        let ask = |points: std::sync::Arc<Vec<(i32, i32)>>, k: usize| {
+            std::thread::spawn(move || {
+                let f = fields(1);
+                points
+                    .iter()
+                    .skip(k)
+                    .step_by(4)
+                    .map(|&(x, z)| (x, z, reefs(&f, x * 16, z * 16)))
+                    .collect::<Vec<_>>()
+            })
+        };
+        let alone: std::collections::HashMap<(i32, i32), i32> = ask(points.clone(), 0)
+            .join()
+            .unwrap()
+            .into_iter()
+            .chain(ask(points.clone(), 1).join().unwrap())
+            .chain(ask(points.clone(), 2).join().unwrap())
+            .chain(ask(points.clone(), 3).join().unwrap())
+            .map(|(x, z, r)| ((x, z), r))
+            .collect();
+        assert!(alone.values().any(|&r| r != 0), "the sample has reefs");
+        let together: Vec<_> = (0..4).map(|k| ask(points.clone(), k)).collect();
+        for t in together {
+            for (x, z, r) in t.join().unwrap() {
+                assert_eq!(r, alone[&(x, z)], "{x} {z}");
+            }
+        }
+    }
+
+    /// What `Here` keeps (the masks) and the erosion's cell hashes (`erosion::cell_hashes`) change
+    /// nothing: the masks as the areas give them, and the erosion the same in a scattered order on
+    /// a fresh thread as along the rows (terrain-wins 12-03).
+    #[test]
+    fn kept_masks_and_cells_change_nothing() {
+        let f = fields(1);
+        let points: Vec<(i32, i32)> = (-3000..3000)
+            .step_by(23)
+            .flat_map(|z| (-3000..3000).step_by(29).map(move |x| (x, z)))
+            .collect();
+        for &(x, z) in points.iter().step_by(7) {
+            let h = Here::new(&f, x * 16, z * 16);
+            let fresh = || Here::new(&f, x * 16, z * 16);
+            assert_eq!(h.rise(), MOUNTAINS_RISE.at(&fresh()), "{x} {z}");
+            assert_eq!(h.hills_area(), HILLS_AREA.at(&fresh()), "{x} {z}");
+            assert_eq!(h.hills_inland(), HILLS_INLAND.at(&fresh()), "{x} {z}");
+            assert_eq!(h.rise(), MOUNTAINS_RISE.at(&fresh()), "kept {x} {z}");
+        }
+        erosion::set_on(true);
+        let along: Vec<i32> = points
+            .iter()
+            .map(|&(x, z)| erosion(&f, x * 16, z * 16))
+            .collect();
+        assert!(along.iter().any(|&e| e != 0), "the sample has gullies");
+        let mut order: Vec<usize> = (0..points.len()).collect();
+        order.sort_by_key(|&i| (i as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 7);
+        let scattered = std::thread::spawn(move || {
+            erosion::set_on(true);
+            let f = fields(1);
+            order
+                .into_iter()
+                .map(|i| (i, erosion(&f, points[i].0 * 16, points[i].1 * 16)))
+                .collect::<Vec<_>>()
+        })
+        .join()
+        .unwrap();
+        for (i, e) in scattered {
+            assert_eq!(e, along[i], "point {i}");
+        }
     }
 
     /// The erosion filter (terrain-wins step 4): nothing where neither the hills nor the ranges
