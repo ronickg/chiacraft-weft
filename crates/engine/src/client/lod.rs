@@ -3035,7 +3035,12 @@ impl Lod {
             // wait): with the wanted set held near 0.8 of the budget, `used` (spares too) stayed over
             // 0.5 and one failed upload kept the floor up all run (fdt: core:lod_detail 6, floor 2
             // for 20 minutes, wanted 0.77-0.80).
-            let wanted: usize = self.wanted.iter().filter_map(|k| self.made_quads.get(k)).map(|&q| q as usize).sum();
+            let wanted: usize = self
+                .wanted
+                .iter()
+                .filter_map(|k| self.made_quads.get(k))
+                .map(|&q| q as usize)
+                .sum();
             let wanted_share = wanted as f64 / super::world_render::lod_budget_quads() as f64;
             if used < 0.5 || wanted_share <= SELECT_SHARE + 0.02 {
                 self.memory_min_level -= 1;
@@ -3910,7 +3915,9 @@ impl Lod {
             sum.map(|(q, n)| q.checked_div(n).unwrap_or(0))
         };
         let quads_of = |k: &TileKey| -> usize {
-            self.made_quads.get(k).map_or_else(|| if mean[k.level as usize] > 0 { mean[k.level as usize] } else { guess_quads(k.level) }, |&q| q as usize)
+            self.made_quads
+                .get(k)
+                .map_or_else(|| if mean[k.level as usize] > 0 { mean[k.level as usize] } else { guess_quads(k.level) }, |&q| q as usize)
         };
         let cap = (super::world_render::lod_budget_quads() as f64 * ring_share()) as usize;
         let mut quads: usize = tree.iter().map(quads_of).sum();
@@ -3946,7 +3953,12 @@ impl Lod {
             // level 0 (1-block cells) over the budget, so the first tiles past the cubes are as fine
             // as they are (lc13: level 1-2 there at fov 70, their crowns 2-4-block boxes).
             let in_ring = key.level > 0 && (key.distance(p).0 as i32) < view.ring;
-            let added = children.iter().flatten().map(quads_of).sum::<usize>().saturating_sub(quads_of(&key));
+            let added = children
+                .iter()
+                .flatten()
+                .map(quads_of)
+                .sum::<usize>()
+                .saturating_sub(quads_of(&key));
             // chiacraft (ringbudget, 12-03): no split at all past `SELECT_SHARE` of the budget. fcp: the
             // ring cap alone held only splits over the tile count; under it the ring's level-0 tiles
             // still split, the wanted set reached 12.62M of 12.58M, uploads failed and the floor rose
@@ -4284,7 +4296,12 @@ impl Lod {
             // What the wanted set takes by level (quads as last meshed; GPU-made far tiles and tiles
             // not meshed yet unknown), against the far-tile budget.
             if self.made_quads.len() > 1 << 17 {
-                let keep: FxHashSet<TileKey> = self.wanted.iter().chain(self.ready.keys()).copied().collect();
+                let keep: FxHashSet<TileKey> = self
+                    .wanted
+                    .iter()
+                    .chain(self.ready.keys())
+                    .copied()
+                    .collect();
                 self.made_quads.retain(|k, _| keep.contains(k));
             }
             let mut by_level = [0usize; MAX_LEVEL as usize + 1];

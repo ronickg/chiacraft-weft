@@ -78,7 +78,7 @@ impl Climate {
 // Wind and fog (`air`): each place's seasonal mean wind at 10 m and its days with fog, from airport
 // records, the weather services and the Cretaceous places' modern stand-ins
 // (`reports/ecology/Wind and fog.md`, with which are estimates).
-pub const BIOMES: [Climate; 24] = [
+pub const BIOMES: [Climate; 26] = [
     // The overworld (`mods/base/src/worldgen.rs`).
     c("base:plains", "Manhattan, Kansas (Konza Prairie)", 12.8, 0.42, 14.2, [0.27, 0.27, 0.2, 0.14]).air(
         [3.8, 3.0, 3.0, 3.1],
@@ -168,6 +168,24 @@ pub const BIOMES: [Climate; 24] = [
     c("base:wooded_parkland", "Edmonton, Alberta", 4.2, 0.6, 14.0, [0.2, 0.35, 0.18, 0.16]).air(
         [4.0, 3.4, 3.4, 3.3],
         [3.0, 2.0, 4.0, 6.0],
+        Fog::Dawn,
+    ),
+    // Autumn hardwood forest (variety C2, 12-03): Hubbard Brook's valley by Hanover, New Hampshire
+    // (1991-2020 normals): about 7 °C, January near -7 and July near 21; rain or snow on some 10
+    // days a month the year round. Humidity fitted to its 12 °C day range; wind and fog estimates
+    // for the sheltered valley woods (dawn fog in late summer and autumn).
+    c("base:woodland_hardwoods", "Hubbard Brook, New Hampshire", 7.2, 0.75, 13.6, [0.33, 0.33, 0.32, 0.3]).air(
+        [3.2, 2.6, 2.8, 3.4],
+        [3.0, 4.0, 8.0, 3.0],
+        Fog::Dawn,
+    ),
+    // Heather moor (variety C5, 12-03): Fylingdales Moor on the North York Moors (Met Office
+    // 1991-2020, the nearest stations at about 260 m): about 7.5 °C, January near 2.5 and July near
+    // 14.5; rain on some 17 days a month in winter, 13 in summer; windy and open, hill fog with the
+    // autumn and winter's low cloud (estimates for the open moor).
+    c("base:yorkshire_moor", "Fylingdales Moor, North Yorkshire", 7.5, 0.85, 6.0, [0.47, 0.43, 0.43, 0.53]).air(
+        [6.2, 5.2, 4.6, 5.6],
+        [6.0, 4.0, 3.0, 7.0],
         Fog::Dawn,
     ),
     c("base:ocean", "Ponta Delgada, the Azores", 18.2, 0.97, 4.1, [0.33, 0.19, 0.38, 0.43]).air(

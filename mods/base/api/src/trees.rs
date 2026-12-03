@@ -60,6 +60,8 @@ pub static SLIM_TREE: Tag = Tag::named("slim_tree");
 /// the lighting session's seasonal tints change them through the year.
 pub static EVERGREEN: TintKind = TintKind::named("base:evergreen");
 pub static YELLOW_LEAVES: TintKind = TintKind::named("base:yellow_leaves");
+/// Leaves that go scarlet (`vitals::wild::Turn::Red`: the red maple, sumac; variety C2).
+pub static RED_LEAVES: TintKind = TintKind::named("base:red_leaves");
 
 /// The tint kind for leaves that turn so (`vitals::wild::turn`).
 pub fn leaf_tint(turn: vitals::wild::Turn) -> &'static TintKind {
@@ -67,6 +69,7 @@ pub fn leaf_tint(turn: vitals::wild::Turn) -> &'static TintKind {
         vitals::wild::Turn::Evergreen => &EVERGREEN,
         vitals::wild::Turn::Yellow => &YELLOW_LEAVES,
         vitals::wild::Turn::Orange => &tints::FOLIAGE,
+        vitals::wild::Turn::Red => &RED_LEAVES,
     }
 }
 

@@ -62,7 +62,7 @@ const SPRING: u8 = 1;
 const SUMMER: u8 = 2;
 const SUMMER_AUTUMN: u8 = 2 | 4;
 
-pub const PLANTS: [Plant; 61] = [
+pub const PLANTS: [Plant; 63] = [
     // Frost (`reports/ecology/Plants and crops.md`, A1): spring wheat is sensitive (a hard frost,
     // about -2 °C, kills it; winter wheat, hardy, comes later); a blueberry's dormant bush is
     // hardy but its flowers and fruit die at -2; sugar cane takes none (the stalk dies, the base
@@ -195,6 +195,11 @@ pub const PLANTS: [Plant; 61] = [
     // as well, best a little warmer (Silvics of North America; Larix decidua's EUFORGEN sheet).
     p("base:larch_sapling", "European larch (Larix decidua)", (4.0, 12.0, 20.0, 30.0), Water::Moderate, 0.0, ANY, HARDY),
     p("base:aspen_sapling", "quaking aspen (Populus tremuloides)", (5.0, 15.0, 22.0, 32.0), Water::Moderate, 0.0, ANY, HARDY),
+    // The red maple: eastern North America from Florida to Newfoundland, growing from about 5
+    // degrees, best in a warm summer, hardy to about -40 (Silvics of North America).
+    // The black alder: Europe to Siberia's edge on wet ground, hardy to about -40 (EUFORGEN).
+    p("base:alder_sapling", "black alder (Alnus glutinosa)", (4.0, 14.0, 22.0, 32.0), Water::Wet, 0.0, ANY, HARDY),
+    p("base:maple_sapling", "red maple (Acer rubrum)", (5.0, 16.0, 26.0, 35.0), Water::Moderate, 0.0, ANY, HARDY),
     p("base:moriche_palm_sapling", "moriche palm (Mauritia flexuosa)", (15.0, 24.0, 32.0, 40.0), Water::Wet, 0.0, ANY, 0.0),
     // The Cretaceous's saplings (the animals mod's), at the game's time: its greenhouse warmth
     // suits them all; living kin give the frost they take (Araucaria about -5, ginkgo hardy, the

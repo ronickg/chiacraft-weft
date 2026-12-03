@@ -511,6 +511,11 @@ pub const STOCKING: &[(&str, f32)] = &[
     ("base:western_redwoods", 0.25),
     // The parkland's open grass, cooler than the plains' (variety C3).
     ("base:wooded_parkland", 1.8),
+    // The hardwoods' floor, as the forest's (variety C2).
+    ("base:woodland_hardwoods", 1.0),
+    // The moor's heather and grass (variety C5): its sheep walks and deer forests, stocked as the
+    // grazing keeps the heather (on its 0.3 grass cover; 2.5 on 0.5 carpeted it in dung).
+    ("base:yorkshire_moor", 1.4),
 ];
 
 /// How heavily `biome` is stocked with plant eaters (`STOCKING`, 1 unlisted).
@@ -627,6 +632,7 @@ pub static SPECIES: [Species; 46] = [
             ("base:savanna", 0.6),
             ("base:desert", 0.4),
             ("base:forest", 0.3),
+            ("base:woodland_hardwoods", 0.3),
             ("base:old_growth_forest", 0.3),
             ("base:birch_forest", 0.3),
         ],
@@ -692,6 +698,7 @@ pub static SPECIES: [Species; 46] = [
             ("base:plains", 1.0),
             ("base:wooded_parkland", 1.0),
             ("base:forest", 0.6),
+            ("base:woodland_hardwoods", 0.6),
             ("base:old_growth_forest", 0.6),
             ("base:birch_forest", 0.6),
             ("base:savanna", 0.5),
@@ -1030,6 +1037,7 @@ pub static SPECIES: [Species; 46] = [
             ("base:wooded_parkland", 1.0),
             ("base:desert", 1.0),
             ("base:forest", 0.6),
+            ("base:woodland_hardwoods", 0.6),
             ("base:old_growth_forest", 0.6),
             ("base:savanna", 0.4),
             ("base:beach", 0.4),
@@ -1088,6 +1096,7 @@ pub static SPECIES: [Species; 46] = [
             ("base:birch_forest", 1.0),
             ("base:snowy_plains", 0.75),
             ("base:mountains", 0.75),
+            ("base:yorkshire_moor", 0.75),
             ("base:sequoia_grove", 0.3),
             ("base:western_redwoods", 0.3),
         ],
@@ -1150,6 +1159,7 @@ pub static SPECIES: [Species; 46] = [
             ("base:plains", 1.0),
             ("base:wooded_parkland", 1.0),
             ("base:forest", 1.0),
+            ("base:woodland_hardwoods", 1.0),
             ("base:old_growth_forest", 0.8),
             ("base:desert", 0.6),
             ("base:savanna", 0.6),
@@ -1216,6 +1226,7 @@ pub static SPECIES: [Species; 46] = [
             ("base:birch_forest", 1.0),
             ("base:snowy_plains", 0.8),
             ("base:mountains", 0.8),
+            ("base:yorkshire_moor", 0.8),
             ("base:swamp", 0.6),
             ("base:sequoia_grove", 1.0),
             ("base:western_redwoods", 1.0),
@@ -1283,6 +1294,7 @@ pub static SPECIES: [Species; 46] = [
             ("base:savanna", 0.8),
             ("base:desert", 0.5),
             ("base:forest", 0.5),
+            ("base:woodland_hardwoods", 0.5),
             ("base:old_growth_forest", 0.5),
             ("base:swamp", 0.4),
         ],
@@ -1335,9 +1347,11 @@ pub static SPECIES: [Species; 46] = [
         // woods, summering high.
         habitats: &[
             ("base:forest", 1.0),
+            ("base:woodland_hardwoods", 1.0),
             ("base:old_growth_forest", 0.8),
             ("base:birch_forest", 0.8),
             ("base:mountains", 0.8),
+            ("base:yorkshire_moor", 0.8),
             ("base:sequoia_grove", 0.8),
             ("base:western_redwoods", 0.8),
         ],
@@ -1399,9 +1413,11 @@ pub static SPECIES: [Species; 46] = [
         // Cool, clear rivers, streams and lakes of the temperate and northern country.
         habitats: &[
             ("base:forest", 1.0),
+            ("base:woodland_hardwoods", 1.0),
             ("base:old_growth_forest", 0.8),
             ("base:birch_forest", 1.0),
             ("base:mountains", 1.0),
+            ("base:yorkshire_moor", 1.0),
             ("base:taiga", 0.8),
             ("base:plains", 0.6),
             ("base:wooded_parkland", 0.6),
@@ -1514,10 +1530,12 @@ pub static SPECIES: [Species; 46] = [
         // dune foxes share its row.
         habitats: &[
             ("base:forest", 1.0),
+            ("base:woodland_hardwoods", 1.0),
             ("base:old_growth_forest", 0.8),
             ("base:birch_forest", 1.0),
             ("base:taiga", 0.8),
             ("base:mountains", 0.8),
+            ("base:yorkshire_moor", 0.8),
             ("base:plains", 0.6),
             ("base:wooded_parkland", 0.6),
             ("base:desert", 0.4),
@@ -1639,7 +1657,9 @@ pub static SPECIES: [Species; 46] = [
         habitats: &[
             ("base:taiga", 1.0),
             ("base:mountains", 0.8),
+            ("base:yorkshire_moor", 0.8),
             ("base:forest", 0.6),
+            ("base:woodland_hardwoods", 0.6),
             ("base:old_growth_forest", 0.6),
             ("base:birch_forest", 0.6),
             ("base:snowy_plains", 0.6),
@@ -1945,6 +1965,7 @@ pub static SPECIES: [Species; 46] = [
             ("base:wooded_parkland", 1.0),
             ("base:desert", 1.0),
             ("base:forest", 0.4),
+            ("base:woodland_hardwoods", 0.4),
             ("base:old_growth_forest", 0.4),
             ("base:mountains", 0.4),
             ("base:sequoia_grove", 0.6),
@@ -2009,6 +2030,7 @@ pub static SPECIES: [Species; 46] = [
             ("base:desert", 0.5),
             ("base:beach", 0.5),
             ("base:forest", 0.4),
+            ("base:woodland_hardwoods", 0.4),
             ("base:old_growth_forest", 0.4),
             ("base:swamp", 0.3),
         ],
@@ -2127,12 +2149,14 @@ pub static SPECIES: [Species; 46] = [
         // desert's canyons, the swamps.
         habitats: &[
             ("base:forest", 1.0),
+            ("base:woodland_hardwoods", 1.0),
             ("base:old_growth_forest", 0.8),
             ("base:birch_forest", 0.8),
             ("base:taiga", 0.8),
             ("base:plains", 0.8),
             ("base:wooded_parkland", 0.8),
             ("base:mountains", 0.6),
+            ("base:yorkshire_moor", 0.6),
             ("base:desert", 0.6),
             ("base:swamp", 0.6),
             ("base:savanna", 0.4),
@@ -2246,12 +2270,14 @@ pub static SPECIES: [Species; 46] = [
         // Mountains first, the prairie and the desert's canyons, the taiga and the tundra's edge.
         habitats: &[
             ("base:mountains", 1.0),
+            ("base:yorkshire_moor", 1.0),
             ("base:plains", 0.6),
             ("base:wooded_parkland", 0.6),
             ("base:desert", 0.6),
             ("base:taiga", 0.5),
             ("base:snowy_plains", 0.3),
             ("base:forest", 0.3),
+            ("base:woodland_hardwoods", 0.3),
             ("base:old_growth_forest", 0.3),
             ("base:birch_forest", 0.3),
             ("base:sequoia_grove", 0.3),
@@ -2369,6 +2395,7 @@ pub static SPECIES: [Species; 46] = [
             ("base:plains", 0.6),
             ("base:wooded_parkland", 0.6),
             ("base:forest", 0.3),
+            ("base:woodland_hardwoods", 0.3),
             ("base:old_growth_forest", 0.3),
             ("base:mountains", 0.3),
             ("base:sequoia_grove", 0.4),
@@ -2652,9 +2679,11 @@ pub static SPECIES: [Species; 46] = [
         habitats: &[
             ("base:taiga", 1.0),
             ("base:forest", 0.6),
+            ("base:woodland_hardwoods", 0.6),
             ("base:old_growth_forest", 0.6),
             ("base:birch_forest", 0.6),
             ("base:mountains", 0.5),
+            ("base:yorkshire_moor", 0.5),
             ("base:snowy_plains", 0.4),
             ("base:plains", 0.1),
             ("base:wooded_parkland", 0.1),

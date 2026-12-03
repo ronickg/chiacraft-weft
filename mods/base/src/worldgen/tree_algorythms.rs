@@ -334,6 +334,20 @@ pub(super) fn tree(s: &mut Plan) {
     tree_of(s, log);
 }
 
+/// A tree on a bank (`RIVERSIDE_SITES`): of the biome's `RIVERSIDE_KINDS`, else its `TREE_KINDS`
+/// (always in the Minecraft forest test world, which has no alders).
+pub(super) fn riverside_tree(s: &mut Plan) {
+    let mc = s.dimension() == crate::MC_FOREST.id();
+    let log = (!mc)
+        .then(|| RIVERSIDE_KINDS.on_biome(s.biome()))
+        .flatten()
+        .or_else(|| TREE_KINDS.on_biome(s.biome()))
+        .and_then(|l| l.pick(s.random() >> 40))
+        .unwrap_or(OAK_LOG.id());
+    let log = mc_forest_kind(s, log);
+    tree_of(s, log);
+}
+
 /// In the Minecraft forest test world (`MC_FOREST`) the old growth stands as Minecraft's forest:
 /// oaks and birches, no spruces (Planner, 11-06, for like-for-like looks against Bliss's forest).
 /// A spruce becomes an oak, or two in five a birch, so the old growth's oak 6 : spruce 2 : birch 1

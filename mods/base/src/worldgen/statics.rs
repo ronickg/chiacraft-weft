@@ -26,6 +26,9 @@ pub static GRASS_COVER: Component<f32> = Component::named("grass");
 /// The logs of the trees a biome grows, with weights: `"base:birch_log:1 base:oak_log:4"`
 /// (oaks where unset).
 pub static TREE_KINDS: Component<BlockList> = Component::named("tree_kinds");
+/// The trees on a biome's banks (`RIVERSIDE_TREES`), with weights (its `TREE_KINDS` where unset):
+/// the alders by the water (variety B6).
+pub static RIVERSIDE_KINDS: Component<BlockList> = Component::named("riverside_kinds");
 /// Flowers a biome grows, picked evenly (`"base:dandelion base:rose"` where unset).
 pub static FLOWERS: Component<BlockList> = Component::named("flowers");
 /// Giant trees (a sequoia grove's): the chance of one per 24 x 24 cell, and which (logs with a
@@ -94,6 +97,10 @@ pub static OLD_GROWTH_FOREST: Biome = Biome::named("old_growth_forest");
 pub static WESTERN_REDWOODS: Biome = Biome::named("western_redwoods");
 /// Aspen parkland (`base_api::land::PARKLAND`, variety C3), named to sort after the redwoods.
 pub static WOODED_PARKLAND: Biome = Biome::named("wooded_parkland");
+/// Autumn hardwood forest (`base_api::land::HARDWOODS`, variety C2), named to sort after the parkland.
+pub static WOODLAND_HARDWOODS: Biome = Biome::named("woodland_hardwoods");
+/// Heather moor (`base_api::land::MOOR_AREA`, variety C5), named to sort after the hardwoods.
+pub static YORKSHIRE_MOOR: Biome = Biome::named("yorkshire_moor");
 /// Import only (`mcimport::map::biome`, lod-ab 11-28): Minecraft biomes ours has no match for, so
 /// a Minecraft world keeps their colours (`seasons::mc_foliage`). No rule places them in our
 /// worldgen. The `_dark` swamps are the columns where Minecraft's swamp grass noise gives its
