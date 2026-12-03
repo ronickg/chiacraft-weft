@@ -134,9 +134,30 @@ def main():
             "--min-sdk-version", MIN_SDK, "--target-sdk-version", android_jar.parent.name.split("-")[1],
             "--version-code", code, "--version-name", name, "-A", tmp / "assets", tmp / "res.zip",
             *(["--debug-mode"] if validation else []))
+        # chiacraft (12-03): a library our .so files need that isn't one of Android's own goes in the APK.
+        # libmain.so needs libc++_shared.so (a cc-built C++ dependency links it), and without it the game
+        # crashed at launch on the Pixel 10 ("library libc++_shared.so not found"). Anything else
+        # missing stops the build here rather than on a phone.
+        system = {"libc.so", "libm.so", "libdl.so", "liblog.so", "libandroid.so", "libaaudio.so", "libvulkan.so",
+                  "libEGL.so", "libGLESv2.so", "libGLESv3.so", "libjnigraphics.so", "libmediandk.so", "libOpenSLES.so",
+                  "libnativewindow.so", "libz.so", "libcamera2ndk.so", "libbinder_ndk.so", "libsync.so"}
+        ours = {f"lib{lib}.so" for lib in ["main"] + [d.name for d in mods]}
+        readelf = bin / f"llvm-readelf{exe}"
+        needed = set()
+        for lib in ours:
+            dyn = subprocess.run([str(readelf), "-d", str(built / lib)], capture_output=True, text=True, check=True).stdout
+            needed |= set(re.findall(r"\(NEEDED\)\s+Shared library: \[([^\]]+)\]", dyn))
+        extra = {}
+        if "libc++_shared.so" in needed:
+            extra["libc++_shared.so"] = ndk / "toolchains/llvm/prebuilt" / host / "sysroot/usr/lib/aarch64-linux-android/libc++_shared.so"
+        missing = needed - system - ours - set(extra)
+        if missing:
+            sys.exit(f"the APK's libraries need {sorted(missing)}, which neither Android nor the APK has")
         with zipfile.ZipFile(unsigned, "a", zipfile.ZIP_DEFLATED) as z:
             for lib in ["main"] + [d.name for d in mods]:
                 z.write(built / f"lib{lib}.so", f"lib/{ABI}/lib{lib}.so")
+            for name, path in extra.items():
+                z.write(path, f"lib/{ABI}/{name}")
             if validation:
                 z.writestr(f"lib/{ABI}/{LAYER}", validation_layer(target_dir))
         aligned = tmp / "aligned.apk"

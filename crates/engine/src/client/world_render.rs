@@ -433,9 +433,9 @@ pub struct WorldRenderer {
     /// The shadow pass's own per-frame draws (`draw_shadow`), apart from the camera's.
     /// Per shadow cascade (near, far): each pass writes its own draws.
     /// Per shadow pass (near, far, near tint): each pass writes its own draws.
-    shadow_origins: [Vec<(BufferId, u32)>; 3],
-    shadow_indirect: [Vec<(BufferId, u32)>; 3],
-    shadow_offsets: [Vec<(BufferId, u32)>; 3],
+    shadow_origins: [Vec<(BufferId, u32)>; 4],
+    shadow_indirect: [Vec<(BufferId, u32)>; 4],
+    shadow_offsets: [Vec<(BufferId, u32)>; 4],
     /// By mesh layer: opaque, cutout, translucent, upper layers of faces.
     face_pipes: [PipelineId; 4],
     quad_pipes: [PipelineId; 4],
@@ -2174,6 +2174,16 @@ impl WorldRenderer {
         let t = self.tint_tiles as i32;
         let slot = (col.x.rem_euclid(t) + col.y.rem_euclid(t) * t) as usize;
         gpu.write_buffer(self.biomes, ((self.biome_table.len() + slot * tints.len()) * 4) as u64, bytemuck::cast_slice(tints));
+    }
+
+    /// (chiacraft) Every light-giving block in the drawn cubes, as the meshes list them
+    /// (`Mesh::lights`): where clients show far particles (`abi::comp::AMBIENT_FAR`).
+    pub fn lit_blocks(&self) -> impl Iterator<Item = glam::IVec3> + '_ {
+        self.cube_lights.iter().flat_map(|(cube, lights)| {
+            lights
+                .iter()
+                .map(move |&w| *cube * 16 + glam::IVec3::new((w & 15) as i32, ((w >> 4) & 15) as i32, ((w >> 8) & 15) as i32))
+        })
     }
 
     /// chiacraft (lod-ab, 12-01, `core:pit_log`'s audit): a world cube's mesh, if it has one: its solid

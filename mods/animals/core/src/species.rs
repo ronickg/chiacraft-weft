@@ -507,6 +507,8 @@ pub const STOCKING: &[(&str, f32)] = &[
     ("base:taiga", 0.35),
     ("base:mountains", 0.26),
     ("base:sequoia_grove", 0.09),
+    // The redwoods' wet coast grows back nearly twice the grove's (its 0.09 left 18 % eaten, 0.17 25 %).
+    ("base:western_redwoods", 0.25),
 ];
 
 /// How heavily `biome` is stocked with plant eaters (`STOCKING`, 1 unlisted).
@@ -1082,6 +1084,7 @@ pub static SPECIES: [Species; 46] = [
             ("base:snowy_plains", 0.75),
             ("base:mountains", 0.75),
             ("base:sequoia_grove", 0.3),
+            ("base:western_redwoods", 0.3),
         ],
         bio: Biology {
             mass: 3.0,
@@ -1209,6 +1212,7 @@ pub static SPECIES: [Species; 46] = [
             ("base:mountains", 0.8),
             ("base:swamp", 0.6),
             ("base:sequoia_grove", 1.0),
+            ("base:western_redwoods", 1.0),
         ],
         bio: Biology {
             mass: 0.035,
@@ -1328,6 +1332,7 @@ pub static SPECIES: [Species; 46] = [
             ("base:birch_forest", 0.8),
             ("base:mountains", 0.8),
             ("base:sequoia_grove", 0.8),
+            ("base:western_redwoods", 0.8),
         ],
         bio: Biology {
             mass: 160.0,
@@ -1509,6 +1514,7 @@ pub static SPECIES: [Species; 46] = [
             ("base:desert", 0.4),
             ("base:beach", 0.4),
             ("base:sequoia_grove", 0.6),
+            ("base:western_redwoods", 0.6),
         ],
         bio: Biology {
             mass: 5.5,
@@ -1632,6 +1638,7 @@ pub static SPECIES: [Species; 46] = [
             ("base:plains", 0.3),
             ("base:beach", 0.3),
             ("base:sequoia_grove", 0.8),
+            ("base:western_redwoods", 0.8),
         ],
         bio: Biology {
             mass: 1.2,
@@ -1930,6 +1937,7 @@ pub static SPECIES: [Species; 46] = [
             ("base:old_growth_forest", 0.4),
             ("base:mountains", 0.4),
             ("base:sequoia_grove", 0.6),
+            ("base:western_redwoods", 0.6),
         ],
         bio: Biology {
             // Southern ones about 11.5 kg, northern ones 18.
@@ -2117,6 +2125,7 @@ pub static SPECIES: [Species; 46] = [
             ("base:swamp", 0.6),
             ("base:savanna", 0.4),
             ("base:sequoia_grove", 0.8),
+            ("base:western_redwoods", 0.8),
         ],
         bio: Biology {
             mass: 1.4,
@@ -2233,6 +2242,7 @@ pub static SPECIES: [Species; 46] = [
             ("base:old_growth_forest", 0.3),
             ("base:birch_forest", 0.3),
             ("base:sequoia_grove", 0.3),
+            ("base:western_redwoods", 0.3),
         ],
         bio: Biology {
             mass: 4.5,
@@ -2348,6 +2358,7 @@ pub static SPECIES: [Species; 46] = [
             ("base:old_growth_forest", 0.3),
             ("base:mountains", 0.3),
             ("base:sequoia_grove", 0.4),
+            ("base:western_redwoods", 0.4),
         ],
         bio: Biology {
             mass: 1.4,
@@ -2633,6 +2644,7 @@ pub static SPECIES: [Species; 46] = [
             ("base:snowy_plains", 0.4),
             ("base:plains", 0.1),
             ("base:sequoia_grove", 0.3),
+            ("base:western_redwoods", 0.3),
         ],
         bio: Biology {
             mass: 42.0,

@@ -195,7 +195,7 @@ impl Turn {
 /// Every tree's leaves and how they turn: the conifers, palms and the tree fern stay green;
 /// birches and ginkgos go gold; oaks, acacias, mesquite and the swamp cypress (a deciduous conifer)
 /// go russet.
-pub const LEAVES: [(&str, Turn); 26] = [
+pub const LEAVES: [(&str, Turn); 29] = [
     ("base:oak_leaves", Turn::Orange),
     ("base:birch_leaves", Turn::Yellow),
     ("base:spruce_leaves", Turn::Evergreen),
@@ -204,6 +204,7 @@ pub const LEAVES: [(&str, Turn); 26] = [
     ("base:acuri_palm_leaves", Turn::Evergreen),
     ("base:moriche_palm_leaves", Turn::Evergreen),
     ("base:sequoia_leaves", Turn::Evergreen),
+    ("base:redwood_leaves", Turn::Evergreen),
     // The tropical forest's, evergreen as the forest is.
     ("base:brazil_nut_leaves", Turn::Evergreen),
     ("base:cacao_leaves", Turn::Evergreen),
@@ -224,6 +225,9 @@ pub const LEAVES: [(&str, Turn); 26] = [
     ("base:willow_leaves", Turn::Yellow),
     ("base:juniper_leaves", Turn::Evergreen),
     ("base:creosote_leaves", Turn::Evergreen),
+    // The redwood forest's evergreen shrubs (variety D): salal and the Pacific rhododendron.
+    ("base:salal_leaves", Turn::Evergreen),
+    ("base:rhododendron_leaves", Turn::Evergreen),
     ("animals:araucaria_leaves", Turn::Evergreen),
     ("animals:ginkgo_leaves", Turn::Yellow),
     ("animals:swamp_cypress_leaves", Turn::Orange),
@@ -238,7 +242,7 @@ pub const LEAVES: [(&str, Turn); 26] = [
 /// white bracts (April-May); the umbrella thorn's cream puffballs, as its rains begin; honey
 /// mesquite's yellow catkins (April-June); the creosote bush's small yellow flowers (February-April);
 /// the willow's catkins (March-April, with the first leaves).
-pub const BLOOMS: [(&str, u8); 7] = [
+pub const BLOOMS: [(&str, u8); 8] = [
     ("base:dogwood_leaves", SP),
     ("base:acacia_leaves", SP),
     ("base:mesquite_leaves", SP),
@@ -250,6 +254,8 @@ pub const BLOOMS: [(&str, u8); 7] = [
     // The wild cherry blossoms in April-May, before and with its first leaves: its crown pink
     // (Ronald, 11-05, for Bliss's pink groves; the wild tree's are white flushed pink).
     ("base:cherry_leaves", SP),
+    // The Pacific rhododendron's pink trusses, April-June under the redwoods (variety D).
+    ("base:rhododendron_leaves", SP),
 ];
 
 /// Leaves drawn in their own colours, not tinted by the biome: the tropical canopy's, each crown a
@@ -337,11 +343,13 @@ pub const SEDGE_LANDS: &[&str] = &["base:snowy_plains", "base:taiga", "base:swam
 pub const MEADOWS: &[&str] = &["base:plains", "base:forest", "base:birch_forest", "base:mountains"];
 pub const WOODS: &[&str] = &["base:forest", "base:birch_forest", "base:plains"];
 pub const BRAMBLES: &[&str] =
-    &["base:forest", "base:old_growth_forest", "base:birch_forest", "base:plains", "base:taiga", "base:mountains"];
-pub const FOREST_FLOOR: &[&str] = &["base:forest", "base:old_growth_forest", "base:birch_forest", "base:taiga", "base:mountains"];
+    &["base:forest", "base:old_growth_forest", "base:birch_forest", "base:plains", "base:taiga", "base:mountains", "base:western_redwoods"];
+pub const FOREST_FLOOR: &[&str] =
+    &["base:forest", "base:old_growth_forest", "base:birch_forest", "base:taiga", "base:mountains", "base:western_redwoods"];
 pub const AGARICS: &[&str] = &["base:forest", "base:old_growth_forest", "base:birch_forest", "base:taiga"];
-/// Where the berry bush (blueberries) grows: the forests' floor.
-pub const FORESTS: &[&str] = &["base:forest", "base:old_growth_forest", "base:birch_forest", "base:taiga"];
+/// Where the berry bush (blueberries) grows: the forests' floor (the redwoods' evergreen
+/// huckleberry).
+pub const FORESTS: &[&str] = &["base:forest", "base:old_growth_forest", "base:birch_forest", "base:taiga", "base:western_redwoods"];
 pub const WETLANDS: &[&str] = &["base:swamp", "base:savanna"];
 /// Foxfire: the damp forests, where wood rots on the floor, and the sequoia grove's fallen
 /// wood (Ronald, 11-24: "Keep foxfire").
@@ -353,6 +361,7 @@ pub const FOXFIRE_WOODS: &[&str] = &[
     "base:swamp",
     "base:tropical_forest",
     "base:sequoia_grove",
+    "base:western_redwoods",
 ];
 /// Glow mycena: the warm wet forests.
 pub const MYCENA_WOODS: &[&str] = &["base:tropical_forest", "base:swamp"];

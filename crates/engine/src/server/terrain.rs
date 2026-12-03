@@ -442,6 +442,16 @@ pub struct Terrain {
     /// the starts of a cube column look into the columns round its sites (a site's slope, a wall
     /// near it) and the sites of the cube columns next to it ask many of the same.
     memo: ColumnCache<[std::sync::atomic::AtomicU64; 256]>,
+    /// chiacraft (column-cheap, `core:lazy_fields`): which fields (bits, `fields` order) the
+    /// features read, and each rule (`rules` order) — each with the fields those read in turn.
+    feature_fields: u32,
+    rule_fields: Vec<u32>,
+}
+
+/// chiacraft (column-cheap): `core:lazy_fields`, on by default since nc94/nc97. Read once.
+fn lazy_fields() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| crate::config::try_by_name("core:lazy_fields").is_some_and(|id| crate::config::get(id) != 0.0))
 }
 
 /// chiacraft (U2): `core:column_memo`, off by default.
@@ -830,7 +840,34 @@ impl Terrain {
         caves: Option<Caves>,
         cave_biomes: Vec<CaveBiome>,
     ) -> Terrain {
+        // Each field with those it reads, those reading others in turn (a field reads only those
+        // before it).
+        let mut with: Vec<u32> = Vec::with_capacity(fields.len());
+        for (i, f) in fields.iter().enumerate() {
+            let read = (0..i)
+                .filter(|&j| f.expr.uses(j))
+                .fold(1u32 << i, |m, j| m | with[j]);
+            with.push(read);
+        }
+        let reads = |e: &Expr| {
+            (0..fields.len())
+                .filter(|&j| e.uses(j))
+                .fold(0u32, |m, j| m | with[j])
+        };
+        let feature_fields = features
+            .iter()
+            .fold(0, |m, f| m | reads(&f.height) | f.mask.as_ref().map_or(0, reads));
+        let rule_fields = rules
+            .iter()
+            .map(|r| {
+                r.ranges
+                    .iter()
+                    .fold(0, |m, c| m | with.get(c.field).copied().unwrap_or(0))
+            })
+            .collect();
         Terrain {
+            feature_fields,
+            rule_fields,
             stone,
             base,
             sea,
@@ -864,6 +901,44 @@ impl Terrain {
         v
     }
 
+    /// chiacraft (column-cheap): the fields in `want` (bits, with those they read) not yet in
+    /// `done` into `v`, in order: the same values `field_values` gives them.
+    fn fields_in(&self, want: u32, v: &mut [i32; limit::FIELDS as usize], done: &mut u32, seed: u64, x: i32, z: i32) {
+        let mut todo = want & !*done;
+        while todo != 0 {
+            let i = todo.trailing_zeros() as usize;
+            todo &= todo - 1;
+            if let Some(f) = self.fields.get(i) {
+                v[i] = f.expr.eval(v, seed, x, z);
+            }
+        }
+        *done |= want;
+    }
+
+    /// `rule_for`, the fields of a rule worked out only once the height is in its range
+    /// (`core:lazy_fields`): the same rule.
+    fn rule_lazy(&self, v: &mut [i32; limit::FIELDS as usize], done: &mut u32, seed: u64, x: i32, z: i32, height: i32) -> usize {
+        for (k, b) in self.rules.iter().enumerate() {
+            if height >= b.height.0 && height <= b.height.1 {
+                self.fields_in(self.rule_fields[k], v, done, seed, x, z);
+                if b.ranges.iter().all(|c| c.holds(v, height)) {
+                    return k;
+                }
+            }
+        }
+        self.rules.len().saturating_sub(1)
+    }
+
+    /// The rule of column (`x`, `z`) (Q4) `height` high, from its fields alone.
+    fn rule_at(&self, seed: u64, x: i32, z: i32, height: i32) -> usize {
+        if lazy_fields() {
+            let (mut v, mut done) = ([0i32; limit::FIELDS as usize], 0);
+            self.rule_lazy(&mut v, &mut done, seed, x, z, height)
+        } else {
+            self.rule_for(&self.field_values(seed, x, z), height)
+        }
+    }
+
     pub fn sea_level(&self) -> Option<i32> {
         self.sea.map(|s| s.0)
     }
@@ -877,8 +952,20 @@ impl Terrain {
     /// from a cube column's job words (`terrain_gpu::custom_heights`: per such feature in order,
     /// `CUSTOM` words, the column's at `ci`) instead of running their code again.
     fn compute_with(&self, seed: u64, x: i32, z: i32, customs: Option<(&[i32], usize)>) -> (TerrainColumn, u32) {
+        self.compute_as(seed, x, z, customs, lazy_fields())
+    }
+
+    /// `compute_with`, chiacraft (column-cheap): with `lazy`, only the features' fields first, a
+    /// rule's when the height is known and in its range (`core:lazy_fields`); the same column.
+    fn compute_as(&self, seed: u64, x: i32, z: i32, customs: Option<(&[i32], usize)>, lazy: bool) -> (TerrainColumn, u32) {
         let (fx, fz) = (x * 16, z * 16);
-        let v = self.field_values(seed, fx, fz);
+        let (mut v, mut done) = if lazy {
+            let (mut v, mut done) = ([0i32; limit::FIELDS as usize], 0);
+            self.fields_in(self.feature_fields, &mut v, &mut done, seed, fx, fz);
+            (v, done)
+        } else {
+            (self.field_values(seed, fx, fz), u32::MAX)
+        };
         let f = self.fields(seed);
         let mut h = self.base;
         // chiacraft (12-01, debug): inside a counted `warm`, the CPU-made features' time apart.
@@ -907,7 +994,7 @@ impl Terrain {
             }
         }
         let height = h >> 4;
-        let rule = self.rule_for(&v, height);
+        let rule = if lazy { self.rule_lazy(&mut v, &mut done, seed, fx, fz, height) } else { self.rule_for(&v, height) };
         (TerrainColumn { height, biome: self.rules.get(rule).map_or(0, |r| r.biome) }, rule as u32)
     }
 
@@ -928,7 +1015,7 @@ impl Terrain {
         let i = (z.rem_euclid(16) * 16 + x.rem_euclid(16)) as usize;
         let (rule, from) = match self.cache.peek(seed, x.div_euclid(16), z.div_euclid(16)) {
             Some(c) => (c.rules[i], 0),
-            None => (self.rule_for(&self.field_values(seed, x * 16, z * 16), h) as u32, 1),
+            None => (self.rule_at(seed, x * 16, z * 16, h) as u32, 1),
         };
         (self.state(seed, h, h, rule, self.carved_with(seed, x, h, z, h)), from)
     }
@@ -1194,7 +1281,7 @@ impl Terrain {
         let i = (z.rem_euclid(16) * 16 + x.rem_euclid(16)) as usize;
         let rule = match self.cache.peek(seed, x.div_euclid(16), z.div_euclid(16)) {
             Some(c) => c.rules[i],
-            None => self.rule_for(&self.field_values(seed, x * 16, z * 16), h) as u32,
+            None => self.rule_at(seed, x * 16, z * 16, h) as u32,
         };
         self.state(seed, y, h, rule, self.carved_with(seed, x, y, z, h))
     }
@@ -1676,6 +1763,42 @@ mod tests {
         }
         assert!(lava > 0, "no lakes at all");
         assert_eq!(hanging, 0, "{hanging} of {lava} lava blocks over air");
+    }
+
+    /// chiacraft (column-cheap): `core:lazy_fields` works out a rule's fields only when the height
+    /// is in its range; every column comes out the same as with all the fields worked out first:
+    /// fields reading fields, a mask reading one, rules by height and by fields only rules read.
+    #[test]
+    fn lazy_fields_change_nothing() {
+        let st = |kind: u32, salt: u64, a: i32, b: i32| Step { kind, salt, a, b, c: 0 };
+        let noise = |salt: u64, size: i32| vec![st(ek::X, 0, 0, 0), st(ek::Z, 0, 0, 0), st(ek::NOISE, salt, size, 3)];
+        let field = |name: &str, steps: Vec<Step>| Field { name: name.into(), expr: Expr(steps) };
+        let mut reads_first = noise(2, 900);
+        reads_first.extend([st(ek::FIELD, 0, 0, 0), st(ek::ADD, 0, 0, 0)]);
+        let fields =
+            vec![field("a", noise(1, 1200)), field("b", reads_first), field("rule_only", noise(3, 700)), field("high_only", noise(4, 500))];
+        let mut hills = noise(5, 600);
+        hills.extend([st(ek::CONST, 0, 40 * 16, 0), st(ek::MUL, 0, 0, 0)]);
+        let feature = Feature {
+            name: "hills".into(),
+            height: Expr(hills),
+            mask: Some(Expr(vec![st(ek::FIELD, 0, 0, 0)])),
+            custom: None,
+            custom_batch: None,
+            gpu: None,
+        };
+        let cond = |field: usize, lo: i32| Cond { field, lo, hi: i32::MAX, per_block: 0, from: 0 };
+        let rules = vec![
+            Rule { height: (80, i32::MAX), ranges: vec![cond(3, 0), cond(1, -500)], ..rule(1) },
+            Rule { ranges: vec![cond(2, 300)], ..rule(2) },
+            Rule { height: (i32::MIN, 64), ranges: vec![cond(1, 0)], ..rule(3) },
+            rule(4),
+        ];
+        let t = Terrain::new(1, q4(64.0), None, fields, vec![feature], rules, None, Vec::new());
+        for i in 0..4096 {
+            let (x, z) = (i % 64 * 37 - 1200, i / 64 * 41 - 900);
+            assert_eq!(t.compute_as(7, x, z, None, false), t.compute_as(7, x, z, None, true), "column ({x}, {z})");
+        }
     }
 
     #[test]

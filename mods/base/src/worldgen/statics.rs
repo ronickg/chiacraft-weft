@@ -88,6 +88,10 @@ pub static SEQUOIA_GROVE: Biome = Biome::named("sequoia_grove");
 /// Old-growth forest (`base_api::land::OLD_GROWTH_AREA`): the closed canopy of old oaks in
 /// Bliss's comparison shots, rivers and lakes through it.
 pub static OLD_GROWTH_FOREST: Biome = Biome::named("old_growth_forest");
+/// Coast redwood forest (`base_api::land::REDWOODS_AREA`, variety D). Named to sort after every
+/// other base biome (ids go by name: one in the middle would shift the others' and re-roll their
+/// weather in every saved test spot).
+pub static WESTERN_REDWOODS: Biome = Biome::named("western_redwoods");
 /// Import only (`mcimport::map::biome`, lod-ab 11-28): Minecraft biomes ours has no match for, so
 /// a Minecraft world keeps their colours (`seasons::mc_foliage`). No rule places them in our
 /// worldgen. The `_dark` swamps are the columns where Minecraft's swamp grass noise gives its
