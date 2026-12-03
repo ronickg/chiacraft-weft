@@ -86,14 +86,27 @@ fn layer_bounds(faces: &[[u32; 4]], quads: &[[u32; 8]]) -> Bounds {
 }
 
 /// A cell's light (`[r, g, b]`) at `x y z` in its cube as `Mesh::lights` holds it, or None.
-fn emitter(light: [u8; 3], strength: impl FnOnce() -> f32, tex: impl FnOnce() -> u32, flame: bool, x: i32, y: i32, z: i32) -> Option<u64> {
+/// (chiacraft) Bit 24 when it is a small flame (`Content::light_small`: a torch's, a candle's), as
+/// `set_body_lights` marks an entity's light, so the path tracer lights it as a flame. Bit 29 when
+/// it flickers (living fire: a `FLAME`-tagged block's light).
+#[allow(clippy::too_many_arguments)]
+fn emitter(
+    light: [u8; 3],
+    strength: impl FnOnce() -> f32,
+    small: impl FnOnce() -> bool,
+    tex: impl FnOnce() -> u32,
+    flame: bool,
+    x: i32,
+    y: i32,
+    z: i32,
+) -> Option<u64> {
     let [r, g, b] = light;
     if r == 0 && g == 0 && b == 0 {
         return None;
     }
     let l = |v: u8| u32::from(v.min(15));
     let q = (strength() * 4.0).round().clamp(1.0, 15.0) as u32;
-    let w = x as u32 | (y as u32) << 4 | (z as u32) << 8 | l(r) << 12 | l(g) << 16 | l(b) << 20 | q << 25 | u32::from(flame) << 29;
+    let w = x as u32 | (y as u32) << 4 | (z as u32) << 8 | l(r) << 12 | l(g) << 16 | l(b) << 20 | u32::from(small()) << 24 | q << 25 | u32::from(flame) << 29;
     Some(u64::from(w) | u64::from(tex().saturating_add(1)) << 32)
 }
 
@@ -249,6 +262,7 @@ pub fn build(c: &Content, n: &Neighborhood, ctm: &super::ctm::Ctm) -> Mesh {
                     mesh.lights.extend(emitter(
                         layout.light(c, states[i]).light,
                         || c.light_strength(states[i]),
+                        || c.light_small(states[i]),
                         || light_texture(c, &looks, states[i]),
                         layout.residents(states[i]).any(|p| c.states[p.state as usize].flame),
                         x,
@@ -268,6 +282,7 @@ pub fn build(c: &Content, n: &Neighborhood, ctm: &super::ctm::Ctm) -> Mesh {
                     mesh.lights.extend(emitter(
                         c.tight[states[i] as usize].light,
                         || c.light_strength(states[i]),
+                        || c.light_small(states[i]),
                         || light_texture(c, &looks, states[i]),
                         c.states[states[i] as usize].flame,
                         x,

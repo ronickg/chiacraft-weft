@@ -1568,6 +1568,17 @@ impl Content {
             .unwrap_or(0)
     }
 
+    /// chiacraft: whether `state`'s light is a small flame (a torch, wall torch, soul or redstone
+    /// torch, a candle, a lantern) rather than a whole glowing block, as the block's name says: the
+    /// path tracer lights it from a flame-sized point (`base:look_pt_lamp_sphere`), not from the
+    /// block's faces. Fire and campfires fill their block and stay whole lights (rt-accuracy 12-03:
+    /// a wall torch was listed as a whole block, so it kept the plateau and the near cap).
+    pub fn light_small(&self, state: u32) -> bool {
+        let name = &self.block_of(state).name;
+        let kind = name.rsplit(':').next().unwrap_or(name);
+        kind.contains("torch") || kind.contains("candle") || kind.contains("lantern")
+    }
+
     /// chiacraft: how strongly the path tracer's traced light shines from `state` (1 a torch's): its
     /// `light_strength`, else by its kind as the block's name says (fire and campfires 2.5, lava 2,
     /// glowstone 1.5; stage 2 of the Remix match, `notes/ENGINE_CHANGES.md`).

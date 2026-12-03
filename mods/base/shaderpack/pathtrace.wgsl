@@ -1512,7 +1512,21 @@ fn pt_block_direct(world: vec3<f32>, rel: vec3<f32>, n: vec3<f32>, ng: vec3<f32>
     if cs <= 0.0 {
         return vec4(0.0, 0.0, 0.0, 1.0);
     }
-    let hit = rt_hit(rel + lift, dir, max(dist - short, 0.0), 0.0);
+    var reach = max(dist - short, 0.0);
+    if rs > 0.0 {
+        // A sphere flame's shadow ray stops where it enters the lamp's own block: its own model (a
+        // lantern's frame and glass round the flame, a torch's stick) casts no shadow of its light,
+        // as the old flame's ray stopping 0.9 short (rt-accuracy s8: ended at the sphere, a lantern's
+        // own body left the floor round it dark, 0.04 of the inverse square half a block out).
+        let lo = vec3<f32>(lp) - world;
+        let inv = 1.0 / select(dir, vec3(1e-6), abs(dir) < vec3(1e-6));
+        let ta = lo * inv;
+        let tb = (lo + 1.0) * inv;
+        let t0 = min(ta, tb);
+        let enter = max(t0.x, max(t0.y, t0.z));
+        reach = clamp(enter - 0.01, 0.0, reach);
+    }
+    let hit = rt_hit(rel + lift, dir, reach, 0.0);
     if hit.hit && !hit.clear {
         if keep && (pt.flags & 16u) != 0u && !det {
             pt_res[at] = vec4(kept.xy, bitcast<u32>(0.0), kept.w);

@@ -168,3 +168,22 @@ flame (bit 30 of its light word, set only from bit 24 of a listed light, `world_
 `core:pt_nee_near_cap` 0 for every lamp, not from the sphere. Why the floor torch is listed as a
 flame and the wall torch is not is open (follow-up). Noise: TZ ring rel. spread 0.053 (D 0.052), WZ
 0.655 (A 0.653), speckles as before.
+
+### Runs s8 and s9: every flame a flame (12-03, 5090, defaults only)
+
+a4aac13aa lists a torch, candle or lantern as a flame (`Content::light_small`, bit 24 of the
+mesher's light word); 14e716a8b stops a sphere flame's shadow ray where it enters the lamp's own
+block (s8: ended at the sphere, a lantern's own frame and glass darkened the floor round it to 0.04
+half a block out). s9, exe 14e716a8b, r^3/h relative to 3 blocks out at 0.5, 1, 1.5, 2, 3, 4, 6, 8:
+
+| lamp | s9 | note |
+|---|---|---|
+| floor torch (T) | 1.03 1.07 1.06 1.04 1 0.95 0.79 0.59 | as D |
+| wall torch (W, floor 0.6 ... 6.6 off the wall) | 0.89 1.08 1.07 1.04 1 0.94 0.85 0.77 | D 0.92 1.11 1.09 1.05 1 0.93 0.85 0.76 (s7, before a4aac13aa: as A) |
+| lantern on the floor (L) | 0.82 1.01 1.06 1.04 1 0.95 0.79 0.59 | s8 0.04 0.28 0.69 ...; the 0.82 half a block out is the lantern's own footprint |
+| soul torch (S) | 1.07 1.15 1.13 1.09 1 0.88 0.55 0.22 | level 10: the reach window closes nearer |
+
+Fire and campfires stay whole lights. The wall torch's sphere sits at its block's (0.5, 0.6, 0.5): the
+lamp word has no facing, so it is about 0.3 block off the tilted flame, and the wall behind gets a
+bright spot round it (per-pixel spread 0.076 over single frames, the shots clean). Seen in passing:
+the soul torch's model draws with the missing-texture checker (not lighting).
