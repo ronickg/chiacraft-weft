@@ -13,14 +13,16 @@ be physically right, and where a reference differs from the right answer, the ri
   pixel, averaged over N frames, written to `pt_probe_<n>.bin` beside the shots. It is linear and
   taken before the denoiser, the air and the tone curve. The diffuse light it holds is the light a
   white surface there would send back: E/π in the world's light units, whatever the surface's own colour.
-- Debug views 27/28 (`pathtrace.wgsl`) give each pixel's world position and normal, so a probe's
-  pixel maps to an exact point of the scene. Other views read the parts of the light: 19 the lamps'
-  traced light, 14 the lightmap's block light, 18 the sun (plus block and floor light) at a quarter,
-  1 the albedo, 0 the whole diffuse light.
+- Debug views 30/31 (`pathtrace.wgsl`) give each pixel's world position and normal, so a probe's
+  pixel maps to an exact point of the scene. View 32 is the white furnace (white surfaces, a sky of
+  1, no other light), view 33 the cosine-weighted integral of the sky a surface faces
+  (`pt_sky_quadrature`, 24 x 24 midpoints of `pt_sky_miss`). Other views read the parts of the
+  light: 19 the lamps' traced light, 14 the lightmap's block light, 18 the sun (plus block and floor
+  light) at a quarter, 17 the indirect light at a quarter, 1 the albedo, 0 the whole diffuse light.
 - Scenes are built with `/tk fill` in the flatlands, with ticks frozen, in RTX mode
   (`core:path_traced=1`, `rt_shadows=2`, `rt_reflections=1`, `hdr_world=1`, Max). Scripts and
-  analysis: `~/Coding/chiacraft-archive/tester-tools/rt-accuracy/` (`s1.txt`, `probe.py`,
-  `analyze_s1.py`); runs: `~/Coding/chiacraft-archive/images/rt-accuracy/<date>/<run>`.
+  analysis: `~/Coding/chiacraft-archive/tester-tools/rt-accuracy/` (`gen_s2.py` writes `s2.txt`; `probe.py`,
+  `analyze_s2.py`, `analyze_s2b.py`); runs: `~/Coding/chiacraft-archive/images/rt-accuracy/<date>/<run>`.
 
 ## What the code computes, scene by scene (read before the runs, 12-03)
 
@@ -41,6 +43,33 @@ whether the tracing itself is right, and where the light model departs from phys
 | Glass reflectance | Fresnel for n = 1.5: 4 % at normal, 9 % at 60°, 39 % at 80° (one surface) | world pass (`glass_lit`), not traced: Schlick from F0 0.04, reflecting only the sky (`water_sky`), never the room | the formula is right; a pane indoors mirrors the sky, not the room |
 | Glass offset (refraction) | a 1-block slab at 45°, n = 1.5: 0.33 blocks of offset | no refraction for glass (only water bends) | none |
 
-## Measured
+## Measured (run s2, 12-03, 5090, exe 38790da51, 1280 x 720)
 
-(filled in from the runs below)
+Run dir `~/Coding/chiacraft-archive/images/rt-accuracy/2026-12-03/s2` (`analysis.txt`, shots). Every
+number is a probe mean, linear, over the frames given; "answer" is the physics, or the code's
+own reference where the test is of the tracing (sky plate, furnace).
+
+| scene | answer | measured | verdict |
+|---|---|---|---|
+| Sky plate, `look_pt_sky_seen` 0: a white plate 40 up, sky only; traced indirect (4 x view 17, 512 frames) against the sky's cosine integral (view 33) | ratio 1 | (0.2367 0.2972 0.3662) vs (0.2367 0.2969 0.3668): 1.000 / 1.001 / 0.998 | pass (within 0.2 %) |
+| Sky plate, `look_pt_sky_seen` 1 | ratio 1 | (0.1020 0.1491 0.1943) vs (0.1012 0.1484 0.1946): 1.008 / 1.004 / 0.999 | pass (within 1 %) |
+| White furnace, open field with a box, wall, trench (view 32, 512 frames) | 1 everywhere | mean 0.9991, median 1.0000, 1st percentile 0.9956; 0.41 % of pixels off by > 5 % (edge pixels) | pass |
+| Penumbra, roof edge 20 up, sun 35.0 deg from the zenith, `look_sun_cone` 0 (0.012 rad) | 10-90 % width of a 0.012 rad disc: 0.491 blocks | 0.490 | pass (1.00) |
+| Penumbra, `look_sun_cone` 4.65 (the real sun, 0.00465 rad) | 0.190 | 0.180 | pass (0.95; half a pixel on the floor) |
+| Glowstone 4.5 up in a sealed stone room: traced lamp light x r^3 / h (inverse square and cosine: constant) | constant | 1.00, 1.08, 1.00, 0.98, 0.97, 0.92, 0.83 at 0-6 blocks out, then 0.25, 0.14, 0.09, 0 at 7-10 | inverse square holds to 7.5 blocks of distance (x 6), then the reach window and the lightmap cap cut it (by design: Minecraft's 15-step reach) |
+| Torch on the floor (flame 0.6 up) | constant | 1, 2.3, 4.5, 7.5, 13.8 at 0.5-3 blocks, 13.1 ... 5.3 at 4-10 | fails near the flame: within 2.9 blocks the light is flat with distance (`pt_nee_falloff`'s `PT_NEE_HOT` 3 plateau: (5² + r²)/(d² + r²) capped at 3), so a torch's pool is 13 x too dim at its foot against 3 blocks out; past 3 blocks inverse square, then the window |
+| Sealed room beside the glowstone | 0 | traced 0.00000 (max), lightmap 0.00000; whole diffuse 0.00014 (the look's minimum light) | pass: no leak |
+| Red + blue lamps 6 apart: traced light (view 19) of both against red alone + blue alone, per channel | 1 | blue 0.94-1.09; red 0.98-1.01 near the red lamp, 0.84, 0.73, 0.66, 0.56 towards the blue one | fails: red is lost where the blue lamp is near (see below) |
+| the same, lightmap (view 14) | 1 | 1.00 (it takes each channel's own light) | pass |
+| Clear glass 3 x 3, 4 up: sun through (view 18 over the open floor), `look_rt_alpha_exact` 0 / 1 | frame texels (alpha 1) 14.4 % of a face; two faces 0.73-0.86 at this sun | 0.732 / 0.789 | exact cut matches the cutout pass's own picture (texels under 0.5 are holes) |
+| Red / blue stained glass, the same | per face mix(1, c, a): two faces about (0.54 0.28 0.28) | red (0.569 0.289 0.289) / (0.564 0.305 0.305); blue (0.29 0.33 0.57) / (0.31 0.34 0.56) | pass: the patch keeps the glass's colour (was grey before 8da290f5b) |
+| One oak leaf block 4 up; a 5 x 5 one-layer crown 12 up | per face 0.19 (81 % opaque); a slanted ray crosses about 3 faces: 0.01-0.04 | block 0.027 / 0.019; crown 0.023 / 0.020, no lit spots | consistent with the leaf cube (a full leaf on each face); no dapple from one layer at noon |
+
+### Coloured lamps: why red is lost
+
+`pt_block_direct` draws one lamp a pixel a frame (RIS) and returns its light over the chance it was
+drawn. `cs_trace` then caps that one draw at 1.25 x the lightmap's block light *luminance* at the
+surface (`pt_nee_near_cap`, `core:pt_nee_near_cap` 1). A cap on a single draw, below what the draw
+carries, takes light out of the mean. Near the blue lamp the red one is drawn rarely, so its draws
+are large, and the luminance they are held to barely rises with the blue light (blue's luminance
+weight 0.07, red's 0.21). Red's draws are cut, blue's are not: exactly the measured pattern.
