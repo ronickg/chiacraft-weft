@@ -87,7 +87,15 @@ fn layer_bounds(faces: &[[u32; 4]], quads: &[[u32; 8]]) -> Bounds {
 /// A cell's light (`[r, g, b]`) at `x y z` in its cube as `Mesh::lights` holds it, or None.
 /// (chiacraft) Bit 24 when it is a small flame (`Content::light_small`: a torch's, a candle's), as
 /// `set_body_lights` marks an entity's light, so the path tracer lights it as a flame.
-fn emitter(light: [u8; 3], strength: impl FnOnce() -> f32, small: impl FnOnce() -> bool, tex: impl FnOnce() -> u32, x: i32, y: i32, z: i32) -> Option<u64> {
+fn emitter(
+    light: [u8; 3],
+    strength: impl FnOnce() -> f32,
+    small: impl FnOnce() -> bool,
+    tex: impl FnOnce() -> u32,
+    x: i32,
+    y: i32,
+    z: i32,
+) -> Option<u64> {
     let [r, g, b] = light;
     if r == 0 && g == 0 && b == 0 {
         return None;
