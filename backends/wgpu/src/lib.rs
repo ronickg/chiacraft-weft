@@ -155,6 +155,11 @@ pub struct WgpuBackend {
     /// `wgpu` and the API under it.
     name: String,
     present_modes: Vec<wgpu::PresentMode>,
+    /// chiacraft: the driver's compiled pipelines kept between runs (`Features::PIPELINE_CACHE`,
+    /// Vulkan only in wgpu): its file per adapter (`wgpu::util::pipeline_cache_key`; the driver
+    /// checks its version itself and starts empty on a mismatch), and whether pipelines were made
+    /// since it was last written. None where the adapter has none.
+    pipeline_cache: Option<(wgpu::PipelineCache, std::path::PathBuf, bool)>,
 }
 
 fn err<E: std::fmt::Display>(what: &str) -> impl FnOnce(E) -> Error + '_ {
@@ -242,6 +247,14 @@ impl WgpuBackend {
         }
         let timing = F::TIMESTAMP_QUERY | F::TIMESTAMP_QUERY_INSIDE_ENCODERS | F::TIMESTAMP_QUERY_INSIDE_PASSES;
         let wanted = F::PARTIALLY_BOUND_BINDING_ARRAY | F::MULTI_DRAW_INDIRECT_COUNT | F::VERTEX_WRITABLE_STORAGE | timing;
+        // chiacraft: a pipeline cache kept on disk, where the API has one (Vulkan): drivers
+        // without their own cache compile every pipeline again at each start otherwise.
+        let cache_file = desc
+            .cache
+            .zip(wgpu::util::pipeline_cache_key(&info))
+            .filter(|_| has.contains(F::PIPELINE_CACHE))
+            .map(|(dir, key)| dir.join(format!("{key}.bin")));
+        let wanted = wanted | if cache_file.is_some() { F::PIPELINE_CACHE } else { F::empty() };
         let features = needed | (has & wanted);
         let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
             label: Some("weft"),
@@ -255,6 +268,24 @@ impl WgpuBackend {
             e => log::error!(target: "wgpu", "{e}"),
         }));
         log::info!("GPU: {device_name} ({name})");
+        let pipeline_cache = cache_file.map(|file| {
+            let data = std::fs::read(&file).ok();
+            // SAFETY: the data is what `PipelineCache::get_data` gave for this adapter (its file is
+            // keyed by it); the driver checks it and, with `fallback`, starts empty if it is not.
+            let cache = unsafe {
+                device.create_pipeline_cache(&wgpu::PipelineCacheDescriptor {
+                    label: Some("weft pipelines"),
+                    data: data.as_deref(),
+                    fallback: true,
+                })
+            };
+            log::info!(
+                "pipeline cache {}: {}",
+                file.display(),
+                data.map_or("none yet".into(), |d| format!("{} KB read", d.len() >> 10))
+            );
+            (cache, file, false)
+        });
 
         let caps = surface.get_capabilities(&adapter);
         let format = [wgpu::TextureFormat::Bgra8UnormSrgb, wgpu::TextureFormat::Rgba8UnormSrgb]
@@ -410,6 +441,7 @@ impl WgpuBackend {
             device_name,
             name,
             present_modes: caps.present_modes.clone(),
+            pipeline_cache,
         };
         backend.set_vsync(desc.vsync);
         backend.configure();
@@ -961,9 +993,12 @@ impl Backend for WgpuBackend {
                         targets: if desc.color.is_some() { &targets } else { &[] },
                     }),
                     multiview_mask: None,
-                    cache: None,
+                    cache: self.pipeline_cache.as_ref().map(|c| &c.0),
                 })
         })?;
+        if let Some(c) = &mut self.pipeline_cache {
+            c.2 = true;
+        }
         Ok(self.add_pipeline(Kind::Render(raw), desc.shader, group, desc.label))
     }
 
@@ -978,9 +1013,12 @@ impl Backend for WgpuBackend {
                     module: &module,
                     entry_point: Some(desc.entry),
                     compilation_options: Default::default(),
-                    cache: None,
+                    cache: self.pipeline_cache.as_ref().map(|c| &c.0),
                 })
         })?;
+        if let Some(c) = &mut self.pipeline_cache {
+            c.2 = true;
+        }
         Ok(self.add_pipeline(Kind::Compute(raw), desc.shader, group, desc.label))
     }
 
@@ -1019,6 +1057,7 @@ impl Backend for WgpuBackend {
     }
 
     fn end_frame(&mut self, list: &CommandList) -> bool {
+        self.save_pipeline_cache();
         let Some(surface) = self.current.take() else { return false };
         self.frame_no += 1;
         let slot = self.slot;
@@ -1344,6 +1383,39 @@ impl Backend for WgpuBackend {
 
     fn wait_idle(&mut self) {
         let _ = self.device.poll(wgpu::PollType::wait_indefinitely());
+        self.save_pipeline_cache();
+    }
+
+    fn reset_pipeline_cache(&mut self) {
+        let Some((cache, file, dirty)) = &mut self.pipeline_cache else { return };
+        // SAFETY: no data: an empty cache.
+        *cache = unsafe {
+            self.device.create_pipeline_cache(&wgpu::PipelineCacheDescriptor { label: Some("weft pipelines"), data: None, fallback: true })
+        };
+        *dirty = false;
+        let _ = std::fs::remove_file(&*file);
+        log::info!("pipeline cache dropped: shaders compile again");
+    }
+}
+
+impl WgpuBackend {
+    /// chiacraft: writes the pipeline cache out if pipelines were made since: once a frame at
+    /// most, as a phone's app may be ended without notice (as `backends/vulkan` does).
+    fn save_pipeline_cache(&mut self) {
+        let Some((cache, file, dirty)) = &mut self.pipeline_cache else { return };
+        if !std::mem::take(dirty) {
+            return;
+        }
+        let Some(data) = cache.get_data() else { return };
+        let part = file.with_extension("part");
+        let written = file
+            .parent()
+            .map_or(Ok(()), std::fs::create_dir_all)
+            .and_then(|_| std::fs::write(&part, &data))
+            .and_then(|_| std::fs::rename(&part, &*file));
+        if let Err(e) = written {
+            log::warn!("{}: {e}", file.display());
+        }
     }
 }
 
