@@ -1331,10 +1331,14 @@ pub(crate) fn traced_measurable(key: &str) -> Option<bool> {
     )
 }
 
-/// A part a step on, on the Developer screen: the quality becomes Custom.
+/// A part a step on, on the Developer screen: the quality becomes Custom. Not a traced part: no
+/// preset sets one (opt-in, `feature_parts`), so switching it on keeps the preset (Manager 12-03:
+/// Ultra then traced shadows on read Custom).
 fn step_part(i: usize, dir: i32) {
     step_row(&PARTS[i], dir);
-    QUALITY.set(4);
+    if !PARTS[i].key.starts_with("rt_") {
+        QUALITY.set(4);
+    }
 }
 
 /// The Developer screen (`developer.rs`): the parts' rows, then the look's tuning knobs.
