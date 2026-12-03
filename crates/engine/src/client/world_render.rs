@@ -744,6 +744,11 @@ impl WorldRenderer {
 
         let (tex_info, anim, overlays) = Self::texture_info(gpu, textures);
 
+        // chiacraft (terrain-wins): far faces keep a biome in 5 bits (`far_lod::WORDS`); past 30 the
+        // pack's far snow falls back to the camera's for those biomes.
+        if c.biomes.len() > 31 {
+            log::warn!("{} biomes: far tiles carry only the first 31 for snow", c.biomes.len());
+        }
         // Tint kind colors per biome, then the blended columns (`set_tint_tiles`).
         let biome_data: Vec<u32> = if c.biomes.is_empty() {
             c.tint_kinds.iter().map(|k| k.1).collect()
@@ -2442,9 +2447,16 @@ impl WorldRenderer {
         }
         if !forest.is_empty() {
             // Disk tiles store stable prototype numbers. Bindless handles belong to this device.
+            // chiacraft (terrain-wins): the high 16 bits are the tree's biome + 1, kept (`instance_atlas`).
             let records: Vec<_> = forest
                 .iter()
-                .map(|&[xz, y, radius, id]| [xz, y, radius, self.forest_textures.get(id as usize).map_or(0, |t| t.1)])
+                .map(|&[xz, y, radius, id]| {
+                    let tex = self
+                        .forest_textures
+                        .get((id & 0xffff) as usize)
+                        .map_or(0, |t| t.1);
+                    [xz, y, radius, tex & 0xffff | id & 0xffff_0000]
+                })
                 .collect();
             gpu.write_buffer(buf, (a.offset as u64 + n as u64) * 16, bytemuck::cast_slice(&records));
         }

@@ -671,13 +671,19 @@ const WORLD_LIFE: [&str; 5] = ["fireflies", "motes", "wind_life", "sky_events", 
 
 /// The fantasy master's cost cell: "Needs shaders" while chiacraft's pack is off.
 fn pack_note_cell(ui: &mut Ui, t: f32) {
-    ui.text_bind_styled(S::default().w(crate::settings_ui::cost_w(t)).scale(t).no_wrap(), |_, out| {
-        if crate::shaderpack::off() {
-            out.set("video.base.pack_off_short", &[]);
-        } else {
-            out.set("video.base.cost.none", &[]);
-        }
-    });
+    ui.text_bind_styled(
+        S::default()
+            .w(crate::settings_ui::cost_w(t))
+            .scale(t)
+            .no_wrap(),
+        |_, out| {
+            if crate::shaderpack::off() {
+                out.set("video.base.pack_off_short", &[]);
+            } else {
+                out.set("video.base.cost.none", &[]);
+            }
+        },
+    );
 }
 
 /// The line over a page's rows while chiacraft's pack is off (`key`: the Graphics page's says what
@@ -1023,7 +1029,13 @@ fn step_preset(dir: i32) {
 fn step_fantasy_master(dir: i32) {
     let last = FANTASY_NAMES.len() as i32 - 1;
     let f = FANTASY.get();
-    let next = if (0..=last).contains(&f) { (f + dir).clamp(0, last) } else if dir > 0 { 0 } else { last };
+    let next = if (0..=last).contains(&f) {
+        (f + dir).clamp(0, last)
+    } else if dir > 0 {
+        0
+    } else {
+        last
+    };
     apply_fantasy(next as usize);
 }
 

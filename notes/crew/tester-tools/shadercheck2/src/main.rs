@@ -1,5 +1,5 @@
 //! Validates the chiacraft shader pack (mods/base/shaderpack) offline, composed as the engine does:
-//! the shader's prelude and common.wgsl, then MIST_TOP, look.wgsl and the file, then hook dispatch.
+//! the shader's prelude and common.wgsl, then MIST_TOP, TINT_SNOW (any kind: base's shared_numbers), look.wgsl and the file, then hook dispatch.
 //! Each shader that validates then goes the game's Mac path: naga -> SPIR-V (the Vulkan backend's
 //! options) -> SPIRV-Cross MSL (as MoltenVK runs it) -> Apple's `metal` compiler.
 //! Usage: shadercheck2 <repo> [--no-msl]. Never runs the game.
@@ -64,7 +64,7 @@ fn main() {
     let rd = |p: &str| std::fs::read_to_string(repo.join(p)).unwrap_or_else(|e| panic!("{p}: {e}"));
     let common = rd("crates/engine/assets/shaders/common.wgsl");
     let look = rd("mods/base/shaderpack/look.wgsl");
-    let pack = |f: &str| format!("// From vitals::air\nconst MIST_TOP: f32 = 18.0;\n{look}\n{}", rd(&format!("mods/base/shaderpack/{f}")));
+    let pack = |f: &str| format!("// From vitals::air\nconst MIST_TOP: f32 = 18.0;\nconst TINT_SNOW: u32 = 4u;\n{look}\n{}", rd(&format!("mods/base/shaderpack/{f}")));
     let read_effects = |kind: &str| -> Vec<(String, String)> {
         let dir = repo.join(format!("mods/base/assets/shaders/{kind}"));
         let mut v: Vec<(String, String)> = std::fs::read_dir(&dir)
@@ -154,6 +154,12 @@ fn main() {
     // `packs::engine_shader` composes it: its prelude, then the file (lod-ab 11-29).
     let occlusion = format!("{}{}", g::occlusion_prelude(), rd("crates/engine/assets/shaders/occlusion.wgsl"));
     check("engine occlusion.wgsl", occlusion, &[]);
+    // The terrain compute shader (blocks, LOD and far tiles on the GPU), as `terrain_gpu::shader`
+    // composes it without the GPU landform: its prelude and `land_wgsl_stub`, then the file
+    // (terrain-wins 12-02).
+    let stub = "fn gpu_landform(x: i32, z: i32, below: i32, t: u32) -> i32 {\n    return 0;\n}\n";
+    let terrain = format!("{}{stub}{}", g::terrain::prelude(), rd("crates/engine/assets/shaders/terrain.wgsl"));
+    check("engine terrain.wgsl", terrain, &[]);
     // The path tracer's denoiser (`denoise::Denoiser`), as `packs::shader` composes it: its prelude,
     // then the file (look-bugs 12-02).
     let denoise = format!("{}{}", g::prelude("denoise.wgsl", &common), rd("crates/engine/assets/shaders/denoise.wgsl"));

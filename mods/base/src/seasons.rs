@@ -38,9 +38,15 @@ const MC_MANGROVE: u32 = 0x92c648;
 /// grey-green beside vanilla's bright jungle green (mc1202 r1, `3-forest_oak` and `9-dawn_cathedral`).
 fn mc_evergreen(id: u32, foliage: u32) -> u32 {
     use crate::worldgen::*;
-    if [&TAIGA, &SNOWY, &SEQUOIA_GROVE, &MOUNTAINS].iter().any(|b| b.id() == id) {
+    if [&TAIGA, &SNOWY, &SEQUOIA_GROVE, &MOUNTAINS]
+        .iter()
+        .any(|b| b.id() == id)
+    {
         MC_SPRUCE
-    } else if [&MC_MANGROVE_SWAMP, &MC_MANGROVE_SWAMP_DARK].iter().any(|b| b.id() == id) {
+    } else if [&MC_MANGROVE_SWAMP, &MC_MANGROVE_SWAMP_DARK]
+        .iter()
+        .any(|b| b.id() == id)
+    {
         MC_MANGROVE
     } else {
         foliage
@@ -120,8 +126,20 @@ fn mc_foliage() -> Vec<(u32, u32, u32)> {
 /// when the mod isn't there.
 const MC_OTHER_MODS: [(&str, u32, u32); 1] = [("animals:red_dunes", 0x9e814d, 0x90814d)];
 
+/// The snow lying by height in each biome (`vitals::air::SnowProfile::pack`) as a tint kind no
+/// block takes: the shader pack reads it per surface (`snow_profile` in `look.wgsl`), so a far
+/// desert is no longer dusted with the snow where the player stands and winter lowers the snow on
+/// far hills (terrain-wins, 12-02). Its default: no snow at any height.
+pub static SNOW_LINE: TintKind = TintKind::named("base:snow_line");
+const NO_SNOW: u32 = 0x00_FF_FF;
+
+/// The snow's tints are told again once they change, at most this often (ticks): a new tint list
+/// makes the client blend its columns again.
+const SNOW_RETELL: u64 = 600;
+
 pub fn register(r: &mut Registry) {
     r.config(&MC_LEAF_COLOURS).choice(0, &["off", "on"]).world();
+    r.tint_kind(&SNOW_LINE, NO_SNOW);
     r.world_tick(tick);
 }
 
@@ -146,13 +164,18 @@ fn tick(w: &World) {
     }
     let time = w.day_time();
     let quarter = (time / EVERY) * 2 + mc as u64;
-    static TOLD: Mutex<Vec<(u32, u64)>> = Mutex::new(Vec::new());
+    // The snow lying by height (`weather::snow_profiles`): told with the colours, and again on its
+    // own once it changes, at most every `SNOW_RETELL` ticks.
+    let snow = if mc { Vec::new() } else { crate::weather::snow_profiles() };
+    type Told = (u32, u64, Vec<(u32, u32)>, u64);
+    static TOLD: Mutex<Vec<Told>> = Mutex::new(Vec::new());
     {
         let mut told = TOLD.lock().unwrap();
+        let now = w.game_time();
         match told.iter_mut().find(|t| t.0 == w.dimension()) {
-            Some(t) if t.1 == quarter => return,
-            Some(t) => t.1 = quarter,
-            None => told.push((w.dimension(), quarter)),
+            Some(t) if t.1 == quarter && (t.2 == snow || now < t.3 + SNOW_RETELL) => return,
+            Some(t) => *t = (t.0, quarter, snow.clone(), now),
+            None => told.push((w.dimension(), quarter, snow.clone(), now)),
         }
     }
     let leaf_kinds = [&tints::FOLIAGE, &base_api::trees::EVERGREEN, &base_api::trees::YELLOW_LEAVES];
@@ -187,6 +210,9 @@ fn tick(w: &World) {
             if now != base {
                 tints.push((id, &tints::GRASS, now));
             }
+        }
+        if let Some(&(_, packed)) = snow.iter().find(|s| s.0 == id) {
+            tints.push((id, &SNOW_LINE, packed));
         }
         let strength = foliage::strength(c.seasons);
         if strength <= 0.0 {

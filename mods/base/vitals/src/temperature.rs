@@ -12,7 +12,9 @@ pub struct Place {
     pub biome_c: f32,
     /// The biome's humidity, 0 dry to 1 wet: dry air swings more between day and night.
     pub humidity: f32,
-    /// Metres above sea level.
+    /// Blocks above sea level: the air cools `air::LAPSE` a block (terrain-wins, 12-02: one lapse
+    /// for the weather's snow line, body warmth and the snow lying; it was 6.5 °C a km of 6 m
+    /// blocks here, 6.5 °C per 150 blocks in the weather).
     pub altitude: f32,
     /// The hour, 0 to 24.
     pub hour: f32,
@@ -41,7 +43,7 @@ pub fn air(p: &Place) -> f32 {
     // `reports/ecology/Biome climates.md`).
     let swing = 2.5 + 6.5 * (1.0 - p.humidity.clamp(0.0, 1.0));
     let day = (std::f32::consts::TAU * (p.hour - 15.0) / 24.0).cos();
-    let mut t = p.biome_c + p.season + swing * day - 0.0065 * p.altitude.max(0.0);
+    let mut t = p.biome_c + p.season + swing * day - crate::air::LAPSE * p.altitude.max(0.0);
     if p.open_sky && (7.0..19.0).contains(&p.hour) && !p.raining && !p.snowing {
         t += 3.0 * day.max(0.0); // in the sun
     }
@@ -63,7 +65,7 @@ pub fn air(p: &Place) -> f32 {
 /// The day's mean air where one stands: the biome's mean, the season, the height (what a room's
 /// heavy walls hold to, `shelter::Room::air`).
 pub fn day_mean(p: &Place) -> f32 {
-    if p.underground { p.biome_c } else { p.biome_c + p.season - 0.0065 * p.altitude.max(0.0) }
+    if p.underground { p.biome_c } else { p.biome_c + p.season - crate::air::LAPSE * p.altitude.max(0.0) }
 }
 
 /// Degrees the season adds to a biome's mean: `swing` its half range between summer and winter

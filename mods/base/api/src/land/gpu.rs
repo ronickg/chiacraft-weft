@@ -13,14 +13,14 @@ use weft_sdk::noise::fixed::{self, Fields, div_floor, q4, q12};
 
 use super::{
     Area, CANYON_AREA, CANYON_DEPTH, CANYON_DRY, CANYON_FULL, CANYON_SCALE, CANYON_TIER, CANYON_WARP, CANYON_WIDTH, CRATER_CELL,
-    CRATER_RIM_OUT, Here, KARST_AREA, KARST_CELL, LAKE_AXES, LAKE_BEACH, LAKE_CELL, LAKE_ISLAND_HEIGHT, LAKE_ISLAND_SHORE,
-    LAKE_ISLAND_SIZE, LAKE_ISLANDS, LAKE_RADIUS, LAKE_SHELF, LAKE_SHELF_DEPTH, LAKE_SHORE, LAKE_SHORE_PER_BLOCK, LAKE_SHORE_RISE,
-    LAKE_WOBBLE, LAKE_WOBBLE_SIZE, Lake, MESA_AREA, MESA_CLIFF, MESA_FROM, MESA_HEIGHT, MESA_SIZE, MESA_TIERS, MESA_TO, MOUNTAINS_AREA,
-    REEF_LAGOON, REEF_OUT, REEF_PATCH_SIZE, REEF_PATCHES, REEF_SHORE, REEF_STEP, REEF_WARM, RIVER_BANKS, RIVER_DEPTH, RIVER_FLOODPLAIN,
-    RIVER_FLOW, RIVER_HALF_WIDTH, RIVER_LINE_DEPTH, RIVER_LINE_FLOODPLAIN, RIVER_LINE_HALF_WIDTH, RIVER_LINE_SCALE, RIVER_LINE_SLOPE,
-    RIVER_LINE_WAYSTONE, RIVER_LINE_WIDTH_SIZE, RIVER_MOUNTAINS, RIVER_NODE, RIVER_TERRACE, RIVER_TERRACE_FLOW, RIVER_TERRACE_RISER,
-    RIVER_VALLEY_PER_BLOCK, RIVER_VALLEY_RISE, RIVER_WARP, RIVER_WARP_SCALE, Ramp, SINK_CELL, SINK_FLOOR, TARN_CELL, before_tarns, craters,
-    karst, lake_middle, lake_shore_most, lake_site, net, reefs, salt, tarns, with_tarns,
+    CRATER_RIM_OUT, HILLS_AREA, HILLS_INLAND, Here, KARST_AREA, KARST_CELL, LAKE_AXES, LAKE_BEACH, LAKE_CELL, LAKE_ISLAND_HEIGHT,
+    LAKE_ISLAND_SHORE, LAKE_ISLAND_SIZE, LAKE_ISLANDS, LAKE_RADIUS, LAKE_SHELF, LAKE_SHELF_DEPTH, LAKE_SHORE, LAKE_SHORE_PER_BLOCK,
+    LAKE_SHORE_RISE, LAKE_WOBBLE, LAKE_WOBBLE_SIZE, Lake, MESA_AREA, MESA_CLIFF, MESA_FROM, MESA_HEIGHT, MESA_SIZE, MESA_TIERS, MESA_TO,
+    MOUNTAINS_AREA, MOUNTAINS_RISE, REEF_LAGOON, REEF_OUT, REEF_PATCH_SIZE, REEF_PATCHES, REEF_SHORE, REEF_STEP, REEF_WARM, RIVER_BANKS,
+    RIVER_DEPTH, RIVER_FLOODPLAIN, RIVER_FLOW, RIVER_HALF_WIDTH, RIVER_LINE_DEPTH, RIVER_LINE_FLOODPLAIN, RIVER_LINE_HALF_WIDTH,
+    RIVER_LINE_SCALE, RIVER_LINE_SLOPE, RIVER_LINE_WAYSTONE, RIVER_LINE_WIDTH_SIZE, RIVER_MOUNTAINS, RIVER_NODE, RIVER_TERRACE,
+    RIVER_TERRACE_FLOW, RIVER_TERRACE_RISER, RIVER_VALLEY_PER_BLOCK, RIVER_VALLEY_RISE, RIVER_WARP, RIVER_WARP_SCALE, Ramp, SINK_CELL,
+    SINK_FLOOR, TARN_CELL, before_tarns, craters, karst, lake_middle, lake_shore_most, lake_site, net, reefs, salt, tarns, with_tarns,
 };
 use crate::SEA;
 
@@ -29,7 +29,7 @@ pub const ENTRY: &str = "bl_land";
 
 /// The noises the WGSL asks for, each one's seed in the table's header (`BLS_<name>`): the
 /// climate fields, the custom features' own, and the areas' (`area_salts`).
-const SALTS: [(&str, u64); 15] = [
+const SALTS: [(&str, u64); 20] = [
     ("CONTINENT", fixed::salt::CONTINENT),
     ("TEMPERATURE", fixed::salt::TEMPERATURE),
     ("HUMIDITY", fixed::salt::HUMIDITY),
@@ -45,10 +45,25 @@ const SALTS: [(&str, u64); 15] = [
     ("RIVER_WARP_Z", salt::RIVER_WARP_Z),
     ("RIVER_LINES", salt::RIVER_LINES),
     ("RIVER_LINES_1", salt::RIVER_LINES ^ 1),
+    // terrain-wins: the erosion's (`erosion.wgsl` reads `BLS_EROSION_0 + octave`).
+    ("HILLS", fixed::salt::HILLS),
+    ("MOUNTAINS", fixed::salt::MOUNTAINS),
+    ("EROSION_0", super::erosion::SALT),
+    ("EROSION_1", super::erosion::SALT ^ 1),
+    ("EROSION_2", super::erosion::SALT ^ 2),
 ];
 
 /// The areas the WGSL asks for (`bl_area_<name>`).
-const AREAS: [(&str, Area); 4] = [("mesa", MESA_AREA), ("canyon", CANYON_AREA), ("karst", KARST_AREA), ("mountains", MOUNTAINS_AREA)];
+const AREAS: [(&str, Area); 7] = [
+    ("mesa", MESA_AREA),
+    ("canyon", CANYON_AREA),
+    ("karst", KARST_AREA),
+    ("mountains", MOUNTAINS_AREA),
+    // terrain-wins: the erosion's.
+    ("rise", MOUNTAINS_RISE),
+    ("hills", HILLS_AREA),
+    ("hills_inland", HILLS_INLAND),
+];
 
 /// The table's sections, each a word in the header (after its first, which holds where its seeds
 /// start, from the table's first word: a tile's tables share one seed block) holding its start
@@ -85,6 +100,8 @@ pub fn source() -> String {
     for (i, (name, _)) in SALTS.iter().enumerate() {
         let _ = writeln!(s, "const BLS_{name}: u32 = {i}u;");
     }
+    // terrain-wins: the world's erosion setting, the word after the seeds (`seeds`).
+    let _ = writeln!(s, "const BLS_EROSION_ON: u32 = {}u;", all.len());
     for (i, name) in SECTIONS.iter().enumerate() {
         let _ = writeln!(s, "const BLT_{name}: u32 = {}u;", 1 + i);
     }
@@ -209,6 +226,8 @@ pub fn source() -> String {
         let _ = writeln!(s, "        {case}: {{ return vec2<i32>({ux}, {uz}); }}");
     }
     s.push_str("    }\n}\n");
+    // terrain-wins: the erosion's twin, its constants from the Rust ones (`erosion::wgsl`).
+    s.push_str(&super::erosion::wgsl());
     s.push_str(include_str!("gpu.wgsl"));
     s
 }
@@ -256,11 +275,12 @@ pub fn tables_groups(f: &Fields, groups: &[&[(i32, i32)]], out: &mut Vec<i32>) {
     }
 }
 
-/// The header's seeds (`salts`).
+/// The header's seeds (`salts`), then whether the erosion is on (`BLS_EROSION_ON`).
 fn seeds(f: &Fields, out: &mut Vec<i32>) {
     for s in salts() {
         out.push(fixed::seed32(f.seed, s) as i32);
     }
+    out.push(super::erosion::on() as i32);
 }
 
 /// The sections of the table at `start` (its header written, each section's start word 0) for

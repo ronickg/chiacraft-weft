@@ -106,7 +106,7 @@ fn framed(ui: &mut Ui, body: impl FnOnce(&mut Ui)) {
                     .size(7.0, 7.0)
                     .pad(0.5)
                     .tooltip("window.base.close_tip")
-            .closes(),
+                    .closes(),
                 |c| c.client().menu_close(),
             );
             ui.row(S::row().w(4.0), |_| {});
