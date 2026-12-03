@@ -1068,7 +1068,7 @@ fn row_ui(ui: &mut Ui, t: f32, rows: &'static [Row], i: usize, step: fn(usize, i
 /// Players see the features' rows instead (Ronald, 11-24: the tuning "is more for developer
 /// things"). Traced shadows, reflections and the path tracer's denoiser only where the GPU traces
 /// rays (`traced`).
-const PARTS: [Row; 41] = [
+const PARTS: [Row; 42] = [
     Row {
         key: "shadows",
         values: &[0.0, 1.0, 2.0],
