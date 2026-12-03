@@ -696,8 +696,13 @@ impl Hud {
                 } else {
                     lang.get(key).to_string()
                 };
+                // On touch it sits above the hotbar: wrap it to about the hotbar's width so a long
+                // note never pushes the hotbar sideways into the buttons.
                 ui.container(Style::default().pad_xy(6.0, 2.0), |ui| {
-                    ui.text(text::plain(&line), "label");
+                    let id = ui.text(text::plain(&line), "label");
+                    if touch {
+                        ui.nodes[id].style.max_w = 300.0;
+                    }
                 });
             }
             Part::LookCompiling => {}

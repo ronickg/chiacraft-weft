@@ -1464,7 +1464,8 @@ impl Screen for CreateWorld {
             // The seed's label is the longer: its half the wider.
             let pair = |s: Style, share: f32| {
                 if tight {
-                    let mut s = s.w(0.0);
+                    // Its label and field across it, as in the column.
+                    let mut s = s.w(0.0).stretch();
                     s.grow = share;
                     s
                 } else {
