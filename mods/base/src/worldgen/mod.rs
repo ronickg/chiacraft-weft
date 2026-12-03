@@ -264,7 +264,9 @@ pub fn register(r: &mut Registry) {
         .set(&TREES, 0.06)
         .set(&STAND_TREES, 0.08)
         .set(&GRASS_COVER, vitals::forage::grass_cover("base:mountains").unwrap_or(vitals::forage::GRASS_COVER_ELSE))
-        .set_text(&TREE_KINDS, "base:spruce_log");
+        // Spruce and golden larch, as the Engadin's slopes (variety C4: green in summer, gold in
+        // autumn among the dark spruces).
+        .set_text(&TREE_KINDS, "base:spruce_log:3 base:larch_log:2");
     // Giant sequoia groves on the mountains' front slopes (`base_api::land::SEQUOIA_AREA`, Giant
     // Forest's climate): the giants scattered among mixed conifers and black oaks over deep soil,
     // with clearings. Spruce and oak stand in for the mixed conifers and the sequoia until their
@@ -342,6 +344,27 @@ pub fn register(r: &mut Registry) {
         .set_text(&GIANT_KINDS, "base:redwood_log")
         // Trillium in the gaps (the sorrel carpets the floor with the sword fern, `vitals::layers`).
         .set_text(&FLOWERS, "base:trillium");
+    // Aspen parkland (variety C3): Edmonton's parkland belt between the prairie and the boreal forest,
+    // groves of quaking aspen (clones, so a grove stands together and turns gold at once) in open
+    // grass, a few white spruces, snowberry and willow at the groves' edges. The cool dry fringe the
+    // plains' cold end was (`land::PARKLAND`).
+    r.biome(&WOODED_PARKLAND)
+        .tint(water, WATER_TINT)
+        .set(&CLIMATE, base_api::climate("base:wooded_parkland"))
+        .set(&BOULDERS, 0.06)
+        .cooled("temperature", land::TAIGA_BELOW..land::PARKLAND.0, land::BIOME_COOLING, SEA)
+        .humidity(..land::PARKLAND.1)
+        .surface("grass", "dirt", 3)
+        .tint(grass, muted(0x8cba5c))
+        .tint(foliage, muted(0x6fa648))
+        .tint(&base_api::trees::EVERGREEN, muted(evergreen_of(0x6fa648)))
+        .tint(&base_api::trees::YELLOW_LEAVES, muted(yellow_of(0x6fa648)))
+        .tag("animals")
+        .set(&TREES, 0.06)
+        .set(&STAND_TREES, 0.3)
+        .set(&RIVERSIDE_TREES, 0.3)
+        .set(&GRASS_COVER, vitals::forage::grass_cover("base:wooded_parkland").unwrap_or(vitals::forage::GRASS_COVER_ELSE))
+        .set_text(&TREE_KINDS, "base:aspen_log:6 base:spruce_log:1");
     r.biome(&OCEAN)
         .tint(grass, muted(ENGINE_GRASS))
         .tint(foliage, muted(ENGINE_FOLIAGE))

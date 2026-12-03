@@ -78,7 +78,7 @@ impl Climate {
 // Wind and fog (`air`): each place's seasonal mean wind at 10 m and its days with fog, from airport
 // records, the weather services and the Cretaceous places' modern stand-ins
 // (`reports/ecology/Wind and fog.md`, with which are estimates).
-pub const BIOMES: [Climate; 23] = [
+pub const BIOMES: [Climate; 24] = [
     // The overworld (`mods/base/src/worldgen.rs`).
     c("base:plains", "Manhattan, Kansas (Konza Prairie)", 12.8, 0.42, 14.2, [0.27, 0.27, 0.2, 0.14]).air(
         [3.8, 3.0, 3.0, 3.1],
@@ -159,6 +159,16 @@ pub const BIOMES: [Climate; 23] = [
         [2.4, 2.2, 1.9, 2.5],
         [18.0, 45.0, 28.0, 12.0],
         Fog::Sea,
+    ),
+    // Aspen parkland (variety C3, 12-03): Edmonton, Alberta (1991-2020 normals), the parkland belt:
+    // about 4 °C, January near -10 and July near 18; most rain in June and July, a snowy but dry
+    // winter (days with 1 mm or more, three months to a season). Humidity fitted to its continental
+    // 12 °C day range; wind from the airport record, fog days an estimate (dawn fog in autumn and
+    // winter, river valleys).
+    c("base:wooded_parkland", "Edmonton, Alberta", 4.2, 0.6, 14.0, [0.2, 0.35, 0.18, 0.16]).air(
+        [4.0, 3.4, 3.4, 3.3],
+        [3.0, 2.0, 4.0, 6.0],
+        Fog::Dawn,
     ),
     c("base:ocean", "Ponta Delgada, the Azores", 18.2, 0.97, 4.1, [0.33, 0.19, 0.38, 0.43]).air(
         [3.1, 2.5, 2.7, 3.4],

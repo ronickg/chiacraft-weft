@@ -738,6 +738,7 @@ pub const RULES: &[Rule] = &[
             "base:acorn",
             "base:sequoia_cone",
             "base:redwood_cone",
+            "base:larch_cone",
             "base:mesquite_pod",
             "base:brazil_nut",
             "base:cacao_pod",
