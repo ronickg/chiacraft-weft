@@ -923,6 +923,11 @@ pub struct Client {
     /// What is drawn over the path tracer's composite (`over_pt`): the blended particles, the
     /// weather, the hand and the overlays, none of which write the depth its test reads.
     over_pt: CommandList,
+    /// chiacraft (look-bugs, 12-02): the bindless index + 1 of the path tracer's diffuse light image
+    /// (`WorldRenderer::pt_images`, each traced pixel's light / albedo) when the last frame traced,
+    /// else 0: `Scene::dlss` y, for the models, which the tracer leaves out, to take the light it
+    /// found round them.
+    pt_diffuse: f32,
     /// The world's copy for what is seen through (`gpu_layout::Scene::behind`), set by the app each
     /// frame. What is drawn after the opaque world goes into `render`'s `after` list, which the app
     /// puts after the occlusion's depth (and after the copy, with it on).
@@ -1344,6 +1349,7 @@ impl Client {
             late: CommandList::default(),
             hand_late: CommandList::default(),
             over_pt: CommandList::default(),
+            pt_diffuse: 0.0,
             behind: [0.0; 4],
             taa_last: None,
             taa_out: 0,
@@ -4142,9 +4148,10 @@ impl Client {
                 },
             ],
             // w, chiacraft (lod-ab, 12-01): `core:pass_colour`, each pass in its own colour (`pass_tint`).
+            // y, chiacraft (look-bugs, 12-02): the path tracer's diffuse light last frame (`pt_diffuse`).
             dlss: [
                 crate::post::mip_bias(),
-                0.0,
+                self.pt_diffuse,
                 0.0,
                 crate::config::by_name("core:pass_colour").map_or(0.0, |id| (crate::config::get(id) != 0.0) as u32 as f32),
             ],
@@ -4403,6 +4410,7 @@ impl Client {
         size: (u32, u32),
         denoised: bool,
     ) -> (bool, bool) {
+        self.pt_diffuse = 0.0;
         if shadow_setting("core:path_traced", 0.0) <= 0.5 {
             return (false, false);
         }
@@ -4415,6 +4423,9 @@ impl Client {
         let traced = self
             .render
             .path_trace(gpu, list, slot, depth, target, size, debug, denoised);
+        if traced && let Some((diffuse, _, _)) = self.render.pt_images {
+            self.pt_diffuse = gpu.texture_index(diffuse) as f32 + 1.0;
+        }
         (traced, traced && denoised)
     }
 
