@@ -38,7 +38,7 @@ const MC_MANGROVE: u32 = 0x92c648;
 /// grey-green beside vanilla's bright jungle green (mc1202 r1, `3-forest_oak` and `9-dawn_cathedral`).
 fn mc_evergreen(id: u32, foliage: u32) -> u32 {
     use crate::worldgen::*;
-    if [&TAIGA, &SNOWY, &SEQUOIA_GROVE, &MOUNTAINS]
+    if [&TAIGA, &SNOWY, &SEQUOIA_GROVE, &WESTERN_REDWOODS, &MOUNTAINS]
         .iter()
         .any(|b| b.id() == id)
     {
@@ -103,6 +103,7 @@ fn mc_foliage() -> Vec<(u32, u32, u32)> {
         (&TROPICAL_FOREST, 0x30bb0b, 0x59c93c),   // jungle
         (&MOUNTAINS, 0x6da36b, 0x8ab689),         // windswept hills
         (&SEQUOIA_GROVE, 0x68a464, 0x86b87f),     // old growth spruce taiga
+        (&WESTERN_REDWOODS, 0x68a464, 0x86b87f),  // old growth spruce taiga
         (&OLD_GROWTH_FOREST, 0x59ae30, 0x507a32), // dark forest
         (&OCEAN, 0x71a74d, 0x8eb971),             // ocean
         (&LAGOON, 0x71a74d, 0x8eb971),            // lukewarm ocean (Minecraft's oceans share one)

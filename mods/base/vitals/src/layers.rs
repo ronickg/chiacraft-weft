@@ -98,7 +98,7 @@ const fn l(
 /// willow at the edges and juniper; Konza's dogwood and sumac thickets (oak leaves stand in); the
 /// llanos' and the Pantanal's scattered shrubs; Davos' juniper mats; the tundra's dwarf willow;
 /// Sonora's creosote bush.
-pub const LAYERS: [Layers; 12] = [
+pub const LAYERS: [Layers; 13] = [
     // Konza's tallgrass: big bluestem two metres high among the shorter grasses, Kentucky
     // bluegrass in patches, mullein on the disturbed ground (naturalised across the prairie).
     Layers {
@@ -180,6 +180,26 @@ pub const LAYERS: [Layers; 12] = [
         mushroom_cover: 0.06,
         young_kinds: "base:dogwood_log:3 base:spruce_log:1 base:sequoia_log:1",
         ..l("base:sequoia_grove", "base:podzol:2 base:leaf_litter:1", 0.2, 0.1, 0.06, "base:dogwood_leaves", 0.2)
+    },
+    // Prairie Creek's old-growth redwoods (variety D): a deep duff of needles and bark, moss on the
+    // dead wood, sword fern and redwood sorrel carpeting the floor (B7), salal and Pacific
+    // rhododendron thickets in the gaps, young redwoods, Douglas firs (spruce) and tanoaks (oak)
+    // where light comes in, treefall gaps where a giant came down.
+    Layers {
+        fern: "base:sword_fern:2 base:redwood_sorrel:3",
+        mushrooms: "base:honey_fungus:1 base:mushroom_brown:1",
+        mushroom_cover: 0.06,
+        young_kinds: "base:redwood_log:2 base:spruce_log:2 base:oak_log:1",
+        gaps: 0.1,
+        ..l(
+            "base:western_redwoods",
+            "base:podzol:2 base:leaf_litter:2 base:moss_block:1",
+            0.3,
+            0.16,
+            0.12,
+            "base:salal_leaves:3 base:rhododendron_leaves:2",
+            0.15,
+        )
     },
     // The central Amazon's terra firme (Manaus): a deep litter of leaves on a dark floor, ferns in
     // the shade, cacao and young trees in the understorey (the canopy shades out grass: little of

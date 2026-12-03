@@ -318,6 +318,30 @@ pub fn register(r: &mut Registry) {
         .set(&STAND_TREES, 0.15)
         .set(&GRASS_COVER, vitals::forage::grass_cover("base:old_growth_forest").unwrap_or(vitals::forage::GRASS_COVER_ELSE))
         .set_text(&TREE_KINDS, "base:oak_log:6 base:spruce_log:2 base:birch_log:1");
+    // Coast redwood forest (variety plan D, Ronald 12-03: "a massive redwood biome"): Prairie
+    // Creek's old growth, red columns some 95 blocks tall standing close, at 0.9 per 24 x 24 cell
+    // about twice the sequoia grove's, Douglas fir (spruce stands in) and a few tanoaks (oak) between
+    // them, over a floor of duff, sword fern and redwood sorrel, salal and rhododendron in the gaps
+    // and fallen giants under moss. Dark, cool greens; its sea fog is the climate's.
+    r.biome(&WESTERN_REDWOODS)
+        .tint(water, WATER_TINT)
+        .set(&CLIMATE, base_api::climate("base:western_redwoods"))
+        .set(&BOULDERS, 0.04)
+        .surface("grass", "dirt", 5)
+        .tint(grass, muted(0x5f9a48))
+        .tint(foliage, muted(0x3f7a34))
+        .tint(&base_api::trees::EVERGREEN, muted(evergreen_of(0x3f7a34)))
+        .tint(&base_api::trees::YELLOW_LEAVES, muted(yellow_of(0x3f7a34)))
+        .tag("forest")
+        .tag("animals")
+        .set(&TREES, 0.25)
+        .set(&STAND_TREES, 0.08)
+        .set(&GRASS_COVER, vitals::forage::grass_cover("base:western_redwoods").unwrap_or(vitals::forage::GRASS_COVER_ELSE))
+        .set_text(&TREE_KINDS, "base:spruce_log:4 base:oak_log:1")
+        .set(&GIANT_TREES, 0.9)
+        .set_text(&GIANT_KINDS, "base:redwood_log")
+        // Trillium in the gaps (the sorrel carpets the floor with the sword fern, `vitals::layers`).
+        .set_text(&FLOWERS, "base:trillium");
     r.biome(&OCEAN)
         .tint(grass, muted(ENGINE_GRASS))
         .tint(foliage, muted(ENGINE_FOLIAGE))
@@ -469,8 +493,9 @@ pub fn register(r: &mut Registry) {
     r.scatter(&GIANT_SITES)
         .spacing(24)
         .reach(12)
-        // Giants rise higher than the default reach (Weft's 32 up).
-        .reach_y(96, 16)
+        // Giants rise higher than the default reach (Weft's 32 up): the coast redwood to some 107
+        // (`tree_recipes::REDWOOD`).
+        .reach_y(120, 16)
         .ground("#plant_soil")
         .density(&GIANT_TREES)
         .thin_by_height(land::treeline_thin(), land::TREELINE_THIN_PER_BLOCK, SEA)
