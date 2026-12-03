@@ -1746,7 +1746,10 @@ pub fn spawn_where(seed: u64, open: &dyn Fn(i32, i32) -> bool) -> [i32; 3] {
             && MOUNTAINS_AREA.value(&f, x * 16, z * 16) < q12(0.2)
             && near(x, z, SPAWN_WATER, 4, &|px, pz| h(px, pz) < SEA && biome(px, pz) != "ocean")
             && near(x, z, SPAWN_WOODS, 8, &|px, pz| {
-                matches!(biome(px, pz), "forest" | "birch_forest" | "taiga" | "sequoia_grove" | "tropical_forest" | "old_growth_forest" | "western_redwoods")
+                matches!(
+                    biome(px, pz),
+                    "forest" | "birch_forest" | "taiga" | "sequoia_grove" | "tropical_forest" | "old_growth_forest" | "western_redwoods"
+                )
             })
     };
     let plains = |x: i32, z: i32| biome(x, z) == "plains" && h(x, z) > SEA + 1 && level(x, z, h(x, z));
@@ -1933,7 +1936,18 @@ fn biome_edge_of(here: &Here, height: i32) -> (&'static str, Option<Edge>) {
 }
 
 #[allow(clippy::too_many_arguments)]
-fn edge_from(own: &'static str, t: i32, hu: i32, c: i32, height: i32, m: i32, line: i32, grove: bool, old: bool, red: bool) -> Option<Edge> {
+fn edge_from(
+    own: &'static str,
+    t: i32,
+    hu: i32,
+    c: i32,
+    height: i32,
+    m: i32,
+    line: i32,
+    grove: bool,
+    old: bool,
+    red: bool,
+) -> Option<Edge> {
     let band = q12(EDGE_BAND);
     let mut best: Option<Edge> = None;
     for k in 1..=3 {

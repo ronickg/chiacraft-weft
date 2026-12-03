@@ -342,15 +342,8 @@ pub const BOREAL: &[&str] = &["base:taiga", "base:birch_forest", "base:mountains
 pub const SEDGE_LANDS: &[&str] = &["base:snowy_plains", "base:taiga", "base:swamp"];
 pub const MEADOWS: &[&str] = &["base:plains", "base:forest", "base:birch_forest", "base:mountains"];
 pub const WOODS: &[&str] = &["base:forest", "base:birch_forest", "base:plains"];
-pub const BRAMBLES: &[&str] = &[
-    "base:forest",
-    "base:old_growth_forest",
-    "base:birch_forest",
-    "base:plains",
-    "base:taiga",
-    "base:mountains",
-    "base:western_redwoods",
-];
+pub const BRAMBLES: &[&str] =
+    &["base:forest", "base:old_growth_forest", "base:birch_forest", "base:plains", "base:taiga", "base:mountains", "base:western_redwoods"];
 pub const FOREST_FLOOR: &[&str] =
     &["base:forest", "base:old_growth_forest", "base:birch_forest", "base:taiga", "base:mountains", "base:western_redwoods"];
 pub const AGARICS: &[&str] = &["base:forest", "base:old_growth_forest", "base:birch_forest", "base:taiga"];
