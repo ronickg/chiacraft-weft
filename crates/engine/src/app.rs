@@ -441,6 +441,8 @@ pub(crate) struct Running {
     entering: Option<Entering>,
     /// The save being opened, then its server streaming the spawn while the preview grows.
     opening_world: Option<OpeningWorld>,
+    /// chiacraft (join-speed): the opening world waited for shaders (`join_timeline`).
+    join_waited_shaders: bool,
     /// chiacraft: the world shader compiling behind while no world is open
     /// (`WorldRenderer::warm_ahead`), and the shader pack it is for (None: the engine's own); a
     /// world opening waits for it only when it is the engine's (`shaders_compiling`).
@@ -896,6 +898,7 @@ impl App {
             preview_shot: None,
             entering: None,
             opening_world: None,
+            join_waited_shaders: false,
             world_warm: None,
             pack_warm: None,
             pack_held: false,
@@ -2219,6 +2222,7 @@ impl Running {
             return;
         }
         log::info!("opening world '{}' (seed {})", meta.name, meta.seed);
+        crate::chiacraft::join_timeline::start(&format!("opening world '{}'", meta.name));
         if meta.format != saves::SAVE_FORMAT {
             log::error!("world '{}' was saved in format {}, this build reads {}", meta.name, meta.format, saves::SAVE_FORMAT);
             self.entering = None;
@@ -2259,6 +2263,7 @@ impl Running {
         }
         let run_dir = self.settings.run_dir.clone();
         let (send, opened) = crossbeam_channel::bounded(1);
+        crate::chiacraft::join_timeline::mark("packages in use, the world's key read; its storage opens on a thread");
         crate::background().spawn(move || {
             let storage = saves::Storage::open(meta, content());
             let world = OpenedWorld {
@@ -2335,7 +2340,11 @@ impl Running {
         }
         if let Some(OpeningWorld::Reading(opened)) = &self.opening_world {
             match opened.try_recv() {
-                Ok(world) => self.stream_world(world),
+                Ok(world) => {
+                    crate::chiacraft::join_timeline::mark("storage open (main thread saw it)");
+                    self.stream_world(world);
+                    crate::chiacraft::join_timeline::mark("server started, join sent");
+                }
                 Err(crossbeam_channel::TryRecvError::Empty) => return,
                 Err(crossbeam_channel::TryRecvError::Disconnected) => {
                     self.opening_world = None;
@@ -2353,6 +2362,10 @@ impl Running {
         // start, base's `shaderpack`) compiles behind now: said on screen, not a frozen menu.
         self.hold_pack_if_warming();
         if self.shaders_compiling() {
+            if !self.join_waited_shaders {
+                self.join_waited_shaders = true;
+                crate::chiacraft::join_timeline::mark("waiting for shaders to compile");
+            }
             if self.entering.is_none()
                 && self
                     .screens
@@ -2370,7 +2383,12 @@ impl Running {
             return;
         };
         conn.send(net::ToServer::View(view as u32));
-        match Client::new(&mut *self.gpu, &self.assets, &self.textures, &self.cache_dir, conn, view, skin) {
+        if std::mem::take(&mut self.join_waited_shaders) {
+            crate::chiacraft::join_timeline::mark("shaders compiled");
+        }
+        let made = Client::new(&mut *self.gpu, &self.assets, &self.textures, &self.cache_dir, conn, view, skin);
+        crate::chiacraft::join_timeline::mark("client made (Client::new)");
+        match made {
             Ok(mut client) => {
                 client.sent = chat_history;
                 self.world_dir = Some(dir);
@@ -2392,6 +2410,7 @@ impl Running {
 
     fn world_open_failed(&mut self, reason: String) {
         log::error!("{reason}");
+        crate::chiacraft::join_timeline::end(format_args!("opening failed: {reason}"));
         self.entering = None;
         self.screens.clear();
         self.open(Box::new(screens::Message { title: "world.open_failed".into(), args: vec![Arg::Text(reason)] }));
@@ -5300,6 +5319,7 @@ fn enter_world(r: &mut Running) {
     if g.client.joined {
         r.hud_since.get_or_insert(now);
         if g.client.preparing_since.take().is_some() {
+            crate::chiacraft::join_timeline::end("in the world: the entry screens closed");
             r.entering = None;
             r.screens.clear();
             r.quads_dirty = true;
@@ -5311,6 +5331,19 @@ fn enter_world(r: &mut Running) {
     let near = g.client.near_shown(NEAR);
     let lod = g.client.lod_ready_for_entry();
     let scene_ready = near && lod || now - preparing >= ENTER_LOAD_LIMIT;
+    // chiacraft (join-speed): when each half of the entry was first ready (`join_timeline`).
+    if near && !g.client.join_marks[0] {
+        g.client.join_marks[0] = true;
+        crate::chiacraft::join_timeline::mark("near columns shown");
+    }
+    if lod && !g.client.join_marks[1] {
+        g.client.join_marks[1] = true;
+        crate::chiacraft::join_timeline::mark("distant terrain ready for the entry");
+    }
+    if scene_ready && !near && !lod && !g.client.join_marks[2] {
+        g.client.join_marks[2] = true;
+        crate::chiacraft::join_timeline::mark("entry time limit reached");
+    }
     match &mut r.entering {
         Some(e) => {
             if let Some(shown) = e.shown {

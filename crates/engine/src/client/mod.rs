@@ -728,6 +728,10 @@ pub struct Client {
     /// The world is available before the player can act. Kept through the welcome
     /// so the app can hand off the loading screen on that frame.
     pub(crate) preparing_since: Option<Instant>,
+    /// chiacraft (join-speed): near shown, distant terrain ready, time limit, each marked once.
+    pub(crate) join_marks: [bool; 3],
+    /// chiacraft (join-speed): saved far columns taken while joining: columns, messages, seconds.
+    pub(crate) join_lod_columns: (usize, usize, f64),
     ready_sent: bool,
     /// chiacraft (ci-entry-1202): the entry progress last told the server, and when.
     entry_told: (u32, Option<Instant>),
@@ -1268,6 +1272,8 @@ impl Client {
             joined: false,
             blocks_preloaded: false,
             preparing_since: None,
+            join_marks: [false; 3],
+            join_lod_columns: (0, 0, 0.0),
             ready_sent: false,
             entry_told: (0, None),
             player_id: 0,
@@ -1492,6 +1498,7 @@ impl Client {
             self.conn.send(ToServer::Ready);
             self.ready_sent = true;
             log::debug!(target: "load", "client ready to enter the prepared world");
+            crate::chiacraft::join_timeline::mark("client ready sent");
         }
     }
 

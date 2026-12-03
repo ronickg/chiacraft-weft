@@ -1196,12 +1196,21 @@ impl Server {
                 .arrival
                 .as_ref()
                 .map_or_else(|| d.entity(p.entity).map_or(DVec3::ZERO, |e| e.pos), |a| a.data.entity.pos);
+            let t = std::time::Instant::now();
             let regions = s.lock().lod_columns(dim, near_chunk(pos));
+            let (n_regions, n_cols) = (regions.len(), regions.iter().map(Vec::len).sum::<usize>());
+            let read = t.elapsed();
             for m in lod_region_messages(dim, regions) {
                 self.players[pi].conn.send(m);
             }
             let far = s.lock().far[dim as usize].clone();
             self.players[pi].conn.send(lod_far(dim, far));
+            // chiacraft (join-speed): what a join's saved far columns cost the server.
+            crate::chiacraft::join_timeline::mark(format_args!(
+                "server: saved far columns sent: {n_cols} in {n_regions} regions (read {:.3} s, sent {:.3} s)",
+                read.as_secs_f64(),
+                (t.elapsed() - read).as_secs_f64()
+            ));
         }
     }
 
