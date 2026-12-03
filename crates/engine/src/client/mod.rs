@@ -732,6 +732,13 @@ pub struct Client {
     pub(crate) join_marks: [bool; 3],
     /// chiacraft (join-speed): saved far columns taken while joining: columns, messages, seconds.
     pub(crate) join_lod_columns: (usize, usize, f64),
+    /// chiacraft (join-speed): the last frame's interval less its CPU work, in ms (app.rs), and
+    /// what the saved far columns took of it, so the next frame's share is what was left over.
+    pub(crate) lod_frame_spare_ms: f32,
+    lod_spent_ms: f32,
+    /// When the world was entered, until the far view is first complete (logged then).
+    far_fill: Option<Instant>,
+    far_fill_logged: bool,
     /// chiacraft (join-speed): saved far columns received and not yet taken (`take_lod_columns`):
     /// dimension, all, part, the columns, how many of them taken.
     pub(crate) lod_inbox: std::collections::VecDeque<(u32, bool, bool, Vec<crate::server::lod_tops::LodColumn>, usize)>,
@@ -1277,6 +1284,10 @@ impl Client {
             preparing_since: None,
             join_marks: [false; 3],
             join_lod_columns: (0, 0, 0.0),
+            lod_frame_spare_ms: 0.0,
+            lod_spent_ms: 0.0,
+            far_fill: None,
+            far_fill_logged: false,
             lod_inbox: Default::default(),
             ready_sent: false,
             entry_told: (0, None),

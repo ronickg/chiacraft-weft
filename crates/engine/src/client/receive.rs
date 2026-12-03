@@ -47,8 +47,19 @@ impl Client {
     /// cut in slices keeps its meaning: its first slice replaces or adds as it says, the rest add.
     fn take_lod_columns(&mut self) {
         const SLICE: usize = 1 << 14;
-        let budget = std::time::Duration::from_millis(if self.joined { 3 } else { 25 });
+        // Behind the loading screen 25 ms a frame. In play what the last frame left over under its
+        // interval (2 ms kept back), 3 ms at least and 8 at most: the far view fills fast while
+        // frames have room and never makes a frame late.
+        let ms = if self.joined {
+            (self.lod_frame_spare_ms + self.lod_spent_ms - 2.0).clamp(3.0, 8.0)
+        } else {
+            25.0
+        };
+        let budget = std::time::Duration::from_secs_f32(ms / 1000.0);
         let t = Instant::now();
+        if self.joined && self.far_fill.is_none() && !self.far_fill_logged {
+            self.far_fill = Some(t);
+        }
         while t.elapsed() < budget {
             let Some((dim, all, part, cols, done)) = self.lod_inbox.front_mut() else { break };
             let block = |c: &crate::server::lod_tops::LodColumn| crate::server::lod_store::block_of(c.x, c.z);
@@ -92,8 +103,19 @@ impl Client {
                 self.join_lod_columns.1 += first as usize;
             }
         }
+        self.lod_spent_ms = if self.lod_inbox.is_empty() { 0.0 } else { t.elapsed().as_secs_f32() * 1000.0 };
         if !self.joined && crate::chiacraft::join_timeline::active() {
             self.join_lod_columns.2 += t.elapsed().as_secs_f64();
+        }
+        // The far view complete once after the entry: every saved far column taken and every
+        // far tile the view wants made (`lod::settled`).
+        if let Some(entered) = self.far_fill
+            && self.lod_inbox.is_empty()
+            && crate::client::lod::settled()
+        {
+            log::info!(target: "join", "far view complete {:.2} s after the entry", entered.elapsed().as_secs_f64());
+            self.far_fill = None;
+            self.far_fill_logged = true;
         }
     }
 
