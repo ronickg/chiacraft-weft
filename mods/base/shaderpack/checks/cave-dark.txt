@@ -69,4 +69,26 @@ wait 3
 look 180 -5
 wait 6
 shot cave_11_outward.png
+# Brightness at its maximum (`core:brightness` 1; 0.5 the default): Bliss's minimum light rises
+# tenfold, the whole cave lit evenly (the player's shot may have had it). The same views again.
+set_config core:brightness 1
+chat /tp 100 147 98
+wait 3
+look 0 -8
+wait 6
+shot cave_12_bright_in.png
+look 30 -15
+wait 3
+shot cave_13_bright_side.png
+chat /tp 100 147 90
+wait 3
+look 0 -10
+wait 6
+shot cave_14_bright_still.png
+hold core:back 2.0 nowait
+wait 0.6
+shot cave_15_bright_walkback_a.png
+wait 0.5
+shot cave_16_bright_walkback_b.png
+wait 1.2
 quit
