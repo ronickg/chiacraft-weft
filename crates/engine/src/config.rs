@@ -1170,6 +1170,11 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
         // On by default since tree-point-on (12-02, Manager: x5/x6 0 differ, popQ q1 vs q0 536 vs 681,
         // t1 vs t0 499 vs 577 with base:tarn_touch; the default pair and the tropical/coral gate nc81).
         number("core:tree_point", ck::INT, 1.0, 0.0, 1.0, 1.0),
+        // chiacraft (terrain-check-ci, 12-02, no page): to prove `core:terrain_check` catches a mod's
+        // `touches` declared too narrowly: every feature's `touches` taken as no, whatever it answers
+        // (`generation::Snapshot::spares_trees`), so the distant trees read as points where a later
+        // feature wrote over them. Never for play: the far tiles then draw such trees. Read each time.
+        number("core:touches_narrow", ck::BOOL, 0.0, 0.0, 1.0, 0.0),
         // chiacraft (terrain thread T1, 12-01, no page): the client terrain thread lights cubes
         // with the light pool instead of waiting on it (`client::terrain::helped`), on (nc40:
         // 20x p95 ~190 ms better in both runs); off: as before. The same results in the same
