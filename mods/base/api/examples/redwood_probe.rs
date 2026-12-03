@@ -30,7 +30,7 @@ fn main() {
     sizes(&SEQUOIA);
     for seed in [1, 2, 3, 7, 42, 1234] {
         let shares = l::biome_shares(seed, 8000, 32);
-        for b in ["western_redwoods", "old_growth_forest", "sequoia_grove", "forest", "wooded_parkland", "woodland_hardwoods", "plains", "taiga", "birch_forest"] {
+        for b in ["western_redwoods", "old_growth_forest", "sequoia_grove", "forest", "wooded_parkland", "woodland_hardwoods", "yorkshire_moor", "plains", "taiga", "birch_forest"] {
             let (share, near) = shares.iter().find(|e| e.0 == b).map_or((0.0, i32::MAX), |e| (e.1, e.2));
             println!("seed {seed} {b}: {:.2} % of the land, first {near} from spawn", share * 100.0);
         }

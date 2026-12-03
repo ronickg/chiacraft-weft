@@ -199,7 +199,7 @@ impl Turn {
 /// Every tree's leaves and how they turn: the conifers, palms and the tree fern stay green;
 /// birches and ginkgos go gold; oaks, acacias, mesquite and the swamp cypress (a deciduous conifer)
 /// go russet.
-pub const LEAVES: [(&str, Turn); 39] = [
+pub const LEAVES: [(&str, Turn); 40] = [
     ("base:oak_leaves", Turn::Orange),
     ("base:birch_leaves", Turn::Yellow),
     ("base:spruce_leaves", Turn::Evergreen),
@@ -224,6 +224,8 @@ pub const LEAVES: [(&str, Turn); 39] = [
     ("base:hornbeam_leaves", Turn::Yellow),
     ("base:dwarf_willow_leaves", Turn::Yellow),
     ("base:alder_leaves", Turn::Evergreen),
+    // The moor's gorse, evergreen and spiny (variety C5).
+    ("base:gorse_leaves", Turn::Evergreen),
     // The tropical forest's, evergreen as the forest is.
     ("base:brazil_nut_leaves", Turn::Evergreen),
     ("base:cacao_leaves", Turn::Evergreen),
@@ -358,8 +360,8 @@ pub const CROWD: usize = 5;
 pub const TUNDRA: &[&str] = &["base:snowy_plains", "base:taiga"];
 pub const NORTH: &[&str] = &["base:snowy_plains", "base:taiga", "base:mountains"];
 pub const BOREAL: &[&str] = &["base:taiga", "base:birch_forest", "base:mountains"];
-pub const SEDGE_LANDS: &[&str] = &["base:snowy_plains", "base:taiga", "base:swamp"];
-pub const MEADOWS: &[&str] = &["base:plains", "base:forest", "base:woodland_hardwoods", "base:birch_forest", "base:mountains", "base:wooded_parkland"];
+pub const SEDGE_LANDS: &[&str] = &["base:snowy_plains", "base:taiga", "base:swamp", "base:yorkshire_moor"];
+pub const MEADOWS: &[&str] = &["base:plains", "base:forest", "base:woodland_hardwoods", "base:birch_forest", "base:mountains", "base:wooded_parkland", "base:yorkshire_moor"];
 pub const WOODS: &[&str] = &["base:forest", "base:birch_forest", "base:plains"];
 pub const BRAMBLES: &[&str] = &[
     "base:forest", "base:woodland_hardwoods",
