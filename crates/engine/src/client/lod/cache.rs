@@ -33,8 +33,9 @@ impl Entry {
         let other = (slot + ((address >> 32) | 1)) % SLOTS;
         // chiacraft (lod-ab, 12-03): the merged-cell form (`cells`: `core:lod_merge` and the cubes'
         // reach, `wants_cells`) is in the key: a tile made in whole cells and the same tile made a
-        // column wide shared one entry wherever their column hashes matched.
-        (VERSION, MESHER, terrain, columns, cells).hash(&mut hash);
+        // column wide shared one entry wherever their column hashes matched. And (lod-ab fb1) an
+        // imported world's tiles have no far forest of ours (`imported`).
+        (VERSION, MESHER, terrain, columns, cells, super::imported(dim)).hash(&mut hash);
         Self { path: dir.join(format!("{slot:03x}")), alternate: dir.join(format!("{other:03x}")), signature: hash.finish() }
     }
 
