@@ -82,6 +82,13 @@ pub fn tree_point_on() -> bool {
     *ON.get_or_init(|| crate::config::by_name("core:tree_point").is_some_and(|id| crate::config::get(id) != 0.0))
 }
 
+/// chiacraft (terrain-check-ci): `core:touches_narrow`, read each time (a test may set it).
+fn touches_narrow() -> bool {
+    static ID: std::sync::OnceLock<Option<u32>> = std::sync::OnceLock::new();
+    ID.get_or_init(|| crate::config::try_by_name("core:touches_narrow"))
+        .is_some_and(|id| crate::config::get(id) != 0.0)
+}
+
 #[derive(Clone, Copy)]
 pub struct Snapshot<'a> {
     pub c: &'a Content,
@@ -262,10 +269,12 @@ impl<'a> Snapshot<'a> {
                         touches: 1,
                     };
                     crate::host::invoke(owner, cb, &mut args);
-                    if args.touches != 0 {
+                    // `core:touches_narrow`: a too-narrow answer on purpose, for the check's own test.
+                    let touches = args.touches != 0 && !touches_narrow();
+                    if touches {
                         TREE_POINTS[3].fetch_add(1, Relaxed);
                     }
-                    args.touches != 0
+                    touches
                 }
             };
             if touches {
@@ -324,6 +333,7 @@ impl<'a> Snapshot<'a> {
         TREE_POINTS[5].fetch_add(1, Relaxed);
         TREE_POINTS[7].fetch_add(asked.elapsed().as_nanos() as u64, Relaxed);
         if crate::server::terrain::check_on() {
+            TREE_POINTS_CHECKED.fetch_add(1, Relaxed);
             let cube = p.div_euclid(IVec3::splat(16));
             let old = self.cube(cube)[local_index(p.rem_euclid(IVec3::splat(16)))];
             if old != s {
@@ -581,6 +591,37 @@ pub fn tree_points_line(c: &Content) -> String {
         d[6],
         d[9]
     )
+}
+
+/// chiacraft (terrain-check-ci): tree blocks read as a point so far, and of them those
+/// `core:terrain_check` found differing from the cube (`ClientState::tree_points`).
+pub fn tree_points_read() -> (u64, u64) {
+    use std::sync::atomic::Ordering::Relaxed;
+    (TREE_POINTS[5].load(Relaxed), TREE_POINTS[9].load(Relaxed))
+}
+
+/// chiacraft (terrain-check-ci): tree blocks read as a point while `core:terrain_check` was on,
+/// each compared with the cube (a test turns the check on for a while: `tree_points_exit_report`).
+static TREE_POINTS_CHECKED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// chiacraft (terrain-check-ci): at exit, if `core:terrain_check` compared any distant tree block
+/// read as a point with the cube in this run, how many differed: for a mod's author, whose
+/// feature's `touches` answers no where it writes (the "terrain check: tree point" lines name
+/// it), without reading the whole log.
+pub fn tree_points_exit_report() {
+    use std::sync::atomic::Ordering::Relaxed;
+    let checked = TREE_POINTS_CHECKED.load(Relaxed);
+    if checked == 0 {
+        return;
+    }
+    let differed = TREE_POINTS[9].load(Relaxed);
+    if differed > 0 {
+        log::warn!(
+            "terrain check: {differed} of {checked} distant tree blocks read as a point differed from the cube: a feature after the trees writes where its touches() answers no, or says spares_trees wrongly (the \"terrain check: tree point\" lines name it)"
+        );
+    } else {
+        log::info!("terrain check: {checked} distant tree blocks read as a point, none differed from the cube");
+    }
 }
 
 /// chiacraft (finish pool D0, counters only): the one-block far tiles' snapshot cubes of every
