@@ -110,6 +110,7 @@ pub fn all() -> Vec<TestDef> {
         gameplay::slot_limit,
         gameplay::bucket,
         gameplay::advancements,
+        gameplay::game_windows_replace,
         gameplay::beds,
         gameplay::second_hand,
         gameplay::model_bones,
