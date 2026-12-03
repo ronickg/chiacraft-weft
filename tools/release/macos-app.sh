@@ -43,9 +43,13 @@ for item in "$src"/* ; do
 done
 chmod +x "$app/Contents/MacOS/weft"
 
-# The icon, from the engine's own (assets/core/icon.png).
+# The icon: the pixel-sharp one made beside this script (tools/release/icon), else from the
+# engine's own (assets/core/icon.png; sips blurs its enlargements).
 icon="$src/assets/core/icon.png"
-if [ -f "$icon" ]; then
+icns="$(dirname "$0")/macos/Chiacraft.icns"
+if [ -f "$icns" ]; then
+	cp "$icns" "$app/Contents/Resources/Chiacraft.icns"
+elif [ -f "$icon" ]; then
 	set_dir="$work/Chiacraft.iconset"
 	mkdir "$set_dir"
 	for s in 16 32 128 256 512; do

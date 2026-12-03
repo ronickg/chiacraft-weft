@@ -2,7 +2,7 @@
 //! Each leaf block's mean colour (before its biome's tint), each blossom's and flower's petals.
 
 /// `<mod>:<wood>_leaves` and the mean colour of its leaves.
-pub const LEAVES: [(&str, u32); 23] = [
+pub const LEAVES: [(&str, u32); 35] = [
     ("animals:araucaria_leaves", 0xAEAEAE),
     ("animals:ginkgo_leaves", 0xAEAEAE),
     ("animals:scale_conifer_leaves", 0xAEAEAE),
@@ -11,6 +11,14 @@ pub const LEAVES: [(&str, u32); 23] = [
     ("base:acacia_leaves", 0xAEAEAE),
     ("base:acuri_palm_leaves", 0xAEAEAE),
     ("base:andiroba_leaves", 0x2C4E20),
+    ("base:alder_leaves", 0xAEAEAE),
+    ("base:aspen_leaves", 0xAEAEAE),
+    ("base:dwarf_birch_leaves", 0xAEAEAE),
+    ("base:dwarf_willow_leaves", 0xAEAEAE),
+    ("base:gorse_leaves", 0x506960),
+    ("base:hazel_leaves", 0xAEAEAE),
+    ("base:hornbeam_leaves", 0xAEAEAE),
+    ("base:rowan_leaves", 0xAEAEAE),
     ("base:birch_leaves", 0xAEAEAE),
     ("base:brazil_nut_leaves", 0xAEAEAE),
     ("base:cacao_leaves", 0xAEAEAE),
@@ -19,12 +27,16 @@ pub const LEAVES: [(&str, u32); 23] = [
     ("base:dogwood_leaves", 0x51692E),
     ("base:ipe_leaves", 0x668C2E),
     ("base:juniper_leaves", 0x506960),
+    ("base:larch_leaves", 0xAEAEAE),
+    ("base:maple_leaves", 0xAEAEAE),
     ("base:matamata_leaves", 0x5B5C2E),
     ("base:mesquite_leaves", 0xAEAEAE),
     ("base:moriche_palm_leaves", 0xAEAEAE),
     ("base:oak_leaves", 0xAEAEAE),
+    ("base:redwood_leaves", 0xACACAC),
     ("base:sequoia_leaves", 0xACACAC),
     ("base:spruce_leaves", 0xAEAEAE),
+    ("base:sumac_leaves", 0xAEAEAE),
     ("base:willow_leaves", 0x606D60),
 ];
 

@@ -189,6 +189,17 @@ pub const BIRCH: Colonize = Colonize {
     trunk_from: None,
 };
 
+/// A red maple (Acer rubrum, variety C2): the oak's way of growing, taller and rounder.
+pub const MAPLE: Colonize = Colonize { log: "base:maple_log", trunk: 3.5, crown_h: 9.0, ..OAK };
+
+/// A black alder (Alnus glutinosa, variety B6) by the water: the birch's straight trunk under a
+/// narrow oval crown, darker and fuller.
+pub const ALDER: Colonize = Colonize { log: "base:alder_log", trunk: 3.0, crown_h: 8.0, crown_r: 2.6, shape: Shape::Oval, ..BIRCH };
+
+/// A quaking aspen (Populus tremuloides, variety C3): the birch's way of growing on a taller bare
+/// white trunk, its crown shorter and rounder.
+pub const ASPEN: Colonize = Colonize { log: "base:aspen_log", trunk: 5.0, crown_h: 7.0, crown_r: 2.8, shape: Shape::Oval, ..BIRCH };
+
 /// An umbrella thorn (Vachellia tortilis): a short trunk dividing low into stems that fan out to a
 /// wide flat crown, far wider than it is tall (`reports/Tree looks.md`, section 12).
 pub const ACACIA: Colonize = Colonize {
@@ -367,7 +378,7 @@ pub const BRAZIL_NUT: Colonize = Colonize {
     trunk_from: Some(&crate::tree_recipes::BRAZIL_NUT),
 };
 
-pub const ALL: &[Colonize] = &[OAK, SPRUCE, BIRCH, ACACIA, DOGWOOD, IPE, ANDIROBA, MATAMATA, BRAZIL_NUT];
+pub const ALL: &[Colonize] = &[OAK, SPRUCE, BIRCH, ASPEN, MAPLE, ALDER, ACACIA, DOGWOOD, IPE, ANDIROBA, MATAMATA, BRAZIL_NUT];
 
 struct Rng(u64);
 impl Rng {

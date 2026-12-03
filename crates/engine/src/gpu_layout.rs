@@ -987,6 +987,14 @@ gpu_struct! {
         /// open sky (leaves left out) + 2048 as 16 bits, high byte first; b 1 over a liquid; a 1
         /// where known.
         pub ground_map: [f32; 4],
+        /// Mods' data textures (`client::data_textures`, `Host::reg_data_texture`): per slot its
+        /// bindless index + 1, 0 until built (single-channel, R8).
+        pub pack_data: [f32; 4],
+        /// chiacraft (`core:shadow_mid`, `chiacraft::shadow_mid`): the mid shadow cascade between
+        /// the near map and the far one, as `shadow_far_view_proj` and `shadow_far`: 400 blocks to
+        /// each side, kept between frames; `shadow_mid` all zeros while off.
+        pub shadow_mid_view_proj: [[f32; 4]; 4],
+        pub shadow_mid: [f32; 4],
     }
 }
 
@@ -1473,9 +1481,10 @@ bindings! {
         // Which blocks around the camera cast shadows, for shader packs that call `solid_at`
         // (`client::world_render::Solid`); a single word otherwise.
         SOLID "solid": "array<u32>",
-        // Material maps per bindless color index (chiacraft): two words each, its LabPBR
-        // specular map's index and its normal map's (bit 31 set: its height has depth, for
-        // parallax), all ones: none. `mat_at` and `mat_relief` read them.
+        // Material maps per bindless color index (chiacraft): three words each, its LabPBR
+        // specular map's index, its normal map's (bit 31 set: its height has depth, for
+        // parallax) and RTX Remix's `_sss` colour map's, all ones: none. `mat_at`, `mat_relief`
+        // and `mat_sss_at` read them.
         MAT_MAP "mat_map": "array<u32>",
         BODY_ROTATIONS "body_rotations": "array<vec4<f32>>",
         DRY_VOLUMES "dry_volumes": "array<DryVolume>",
@@ -1653,11 +1662,11 @@ fn mat_at(layer: u32, uv: vec2<f32>, albedo: vec3<f32>) -> Mat {
 // normal map filtered (`uv` a pixel-art caller's sharpened coordinate).
 fn mat_at_lod(layer: u32, uv: vec2<f32>, lod: f32, albedo: vec3<f32>) -> Mat {
     var m = mat_none();
-    if layer * 2u + 1u >= arrayLength(&mat_map) {
+    if layer * 3u + 2u >= arrayLength(&mat_map) {
         return m;
     }
-    let si = mat_map[layer * 2u];
-    let ni = mat_map[layer * 2u + 1u] & 0x3fffffffu;
+    let si = mat_map[layer * 3u];
+    let ni = mat_map[layer * 3u + 1u] & 0x3fffffffu;
     if si == 0xffffffffu {
         return m;
     }
@@ -1693,21 +1702,34 @@ fn mat_lod(size: f32, du: vec2<f32>, dv: vec2<f32>) -> f32 {
 // The normal map of `layer` when its height has depth (LabPBR `_n` alpha under 250 somewhere),
 // for parallax occlusion; all ones otherwise.
 fn mat_relief(layer: u32) -> u32 {
-    if layer * 2u + 1u >= arrayLength(&mat_map) {
+    if layer * 3u + 2u >= arrayLength(&mat_map) {
         return 0xffffffffu;
     }
-    let ni = mat_map[layer * 2u + 1u];
+    let ni = mat_map[layer * 3u + 1u];
     return select(0xffffffffu, ni & 0x3fffffffu, ni != 0xffffffffu && (ni & 0x80000000u) != 0u);
 }
 
 // Whether `layer`'s height is drawn in steps (pixel-art pits and cracks, not smooth bevels): bit 30
 // of its normal word (`MatMips::stepped`).
 fn mat_stepped(layer: u32) -> bool {
-    if layer * 2u + 1u >= arrayLength(&mat_map) {
+    if layer * 3u + 2u >= arrayLength(&mat_map) {
         return false;
     }
-    let ni = mat_map[layer * 2u + 1u];
+    let ni = mat_map[layer * 3u + 1u];
     return ni != 0xffffffffu && (ni & 0x40000000u) != 0u;
+}
+
+// RTX Remix's subsurface colour of `layer` at `uv`, `lod` (its `<name>_sss.png`, the material map's
+// third word): rgb linear 0-1, a 1; all 0 where the texture has none.
+fn mat_sss_at(layer: u32, uv: vec2<f32>, lod: f32) -> vec4<f32> {
+    if layer * 3u + 2u >= arrayLength(&mat_map) {
+        return vec4(0.0);
+    }
+    let i = mat_map[layer * 3u + 2u];
+    if i == 0xffffffffu {
+        return vec4(0.0);
+    }
+    return vec4(textureSampleLevel(textures[i], linear_mipped, uv, lod).rgb, 1.0);
 }
 
 // The height (1 the surface, 0 a quarter block under it: LabPBR) of normal map `ni` at `uv`, `lod`.
@@ -1870,6 +1892,12 @@ struct RtHit {
     tv: vec3<f32>,
 }
 
+// chiacraft: set by a pack (base's `look_pt_glass_remix`) before it traces: a translucent record that
+// isn't tinted (stained glass, ice; not water) stops no ray and lets the sun and the moon through
+// whole, as RTX Remix's thick translucent glass (its shadow rays pass thick media at 1,
+// `visibility.slangh`). False as made: the pane's frame is hit and it colours the light.
+var<private> RT_GLASS_CLEAR: bool = false;
+var<private> RT_ALPHA_EXACT: bool = false;
 fn rt_miss() -> RtHit {
     return RtHit(false, 0.0, vec3(0.0), vec3(0.0), vec3(0.0, 1.0, 0.0), vec4(0.0), vec4(0.0), 0u, 0u, false, false, false, 0xFFFFFFFFu, vec2(0.0), vec3(1.0, 0.0, 0.0), vec3(0.0, 1.0, 0.0));
 }
@@ -1902,6 +1930,21 @@ fn rt_sun_soft(rel: vec3<f32>, n: vec3<f32>, l: vec3<f32>, plant: bool, radius: 
 const RT_SUN: &str = "
 enable wgpu_ray_query;
 const RT_ALPHA_MIP: f32 = 2.0;
+// chiacraft: set by a pack (base's `look_pt_glass_remix`) before it traces: a translucent record that
+// isn't tinted (stained glass, ice; not water) stops no ray and lets the sun and the moon through
+// whole, as RTX Remix's thick translucent glass (its shadow rays pass thick media at 1,
+// `visibility.slangh`). False as made: the pane's frame is hit and it colours the light.
+var<private> RT_GLASS_CLEAR: bool = false;
+// chiacraft (rtx-parity 12-03): set by a pack (base's `look_rt_alpha_exact`) before it traces: a
+// see-through texture's alpha is read texel by texel (the hit texel's own, as the raster's alpha
+// test) and cut at 0.5, in place of the coverage of the few texels round it (`RT_ALPHA_MIP`). A
+// solid leaf or vine texel then stops the ray whole and a hole lets it by whole; the penumbra comes
+// from the light's disc (`rt_sun_soft`), not from a blurred alpha. With the coverage a vine's solid
+// texels passed about half the sun (vine.png is 0 or 255, half and half) and the walls behind the
+// nave's vines came out sunlit where they lie in shade (d149b). And under `RT_GLASS_CLEAR` a pane's
+// frame (glass.png 255, stained glass 128-249; the panes under 128) is hit; only the pane passes.
+// False as made: the coverage, as before.
+var<private> RT_ALPHA_EXACT: bool = false;
 @group(1) @binding(30) var rt_scene: acceleration_structure;
 @group(1) @binding(31) var<storage, read> rt_inst: array<vec4<u32>>;
 @group(1) @binding(32) var<storage, read> rt_records: array<u32>;
@@ -1980,6 +2023,31 @@ struct RtTexel {
     tinted: bool,
 }
 
+// chiacraft (rtx-parity 12-03): the image texture `tex` shows now. An animated texture's first
+// word is where its frames start in `frames`, not an image (`texture_frame` in the world shaders);
+// read as one, a ray's hit on fire, a campfire's flame, lava or a lantern sampled another
+// texture's colour and alpha (the RTX demo's flames drew as round orange domes, d137). Its frame
+// by the same clock as the raster's, without the blend.
+fn rt_tex_layer(tex: u32) -> u32 {
+    let base = tex_info[tex * 4u];
+    let info = tex_info[tex * 4u + 1u];
+    if info == 0u {
+        return base;
+    }
+    let count = info & 65535u;
+    let total = max(f32((info >> 16u) & 32767u), 1.0);
+    let t = scene.light.z - floor(scene.light.z / total) * total;
+    var acc = 0.0;
+    for (var i = 0u; i < count; i++) {
+        let e = frames[base + i];
+        acc += f32(e >> 16u);
+        if t < acc || i + 1u == count {
+            return e & 65535u;
+        }
+    }
+    return frames[base] & 65535u;
+}
+
 // The texel a see-through record shows where a ray met it: record `rec` of the copy at word
 // `base`, kind 0 a face, 1 a free quad, its triangle `tri` (0: corners 0 1 2, 1: 0 2 3) at
 // barycentrics `b`. Its alpha from a smaller mip (a few texels wide): a leaf's single-texel holes,
@@ -2014,9 +2082,11 @@ fn rt_texel_at(base: u32, kind: u32, rec: u32, tri: u32, b: vec2<f32>, lod: f32)
     let k1 = select(1u, 2u, tri == 1u);
     let k2 = select(2u, 3u, tri == 1u);
     let at = uv[0] * (1.0 - b.x - b.y) + uv[k1] * b.x + uv[k2] * b.y;
-    let t = textures[tex_info[tex * 4u]];
+    let t = textures[rt_tex_layer(tex)];
     let c = textureSampleLevel(t, nearest_mipped, at, lod);
-    return RtTexel(vec4(c.rgb, textureSampleLevel(t, linear_mipped, at, RT_ALPHA_MIP).a), tinted);
+    // (`RT_ALPHA_EXACT`: the texel's own alpha, as sampled for its colour.)
+    let a = select(textureSampleLevel(t, linear_mipped, at, RT_ALPHA_MIP).a, c.a, RT_ALPHA_EXACT);
+    return RtTexel(vec4(c.rgb, a), tinted);
 }
 
 // Where on its texture a ray met record `rec` (as `rt_texel_at` reads it) and the face's frame
@@ -2053,7 +2123,7 @@ fn rt_surf(base: u32, kind: u32, rec: u32, tri: u32, b: vec2<f32>) -> RtSurf {
     let k1 = select(1u, 2u, tri == 1u);
     let k2 = select(2u, 3u, tri == 1u);
     var out: RtSurf;
-    out.layer = tex_info[tex * 4u];
+    out.layer = rt_tex_layer(tex);
     out.uv = uv[0] * (1.0 - b.x - b.y) + uv[k1] * b.x + uv[k2] * b.y;
     let e1 = p[k1] - p[0];
     let e2 = p[k2] - p[0];
@@ -2136,7 +2206,7 @@ fn rt_seen_through(rel: vec3<f32>, dir: vec3<f32>, t_max: f32, mask: u32) -> boo
         }
         let rec = row.w + h.primitive_index / 2u;
         let texel = rt_texel(row.x, row.z, rec, h.primitive_index % 2u, h.barycentrics);
-        if texel.c.a >= 0.5 || (rec >= row.y && texel.tinted) {
+        if !(RT_GLASS_CLEAR && rec >= row.y && !texel.tinted && !(RT_ALPHA_EXACT && texel.c.a >= 0.5)) && (texel.c.a >= 0.5 || (rec >= row.y && texel.tinted)) {
             rayQueryConfirmIntersection(&rq);
         }
     }
@@ -2162,7 +2232,7 @@ fn rt_hit_mask(rel: vec3<f32>, dir: vec3<f32>, t_max: f32, blur: f32, mask: u32)
         let rec = row.w + h.primitive_index / 2u;
         let texel = rt_texel(row.x, row.z, rec, h.primitive_index % 2u, h.barycentrics);
         // A clear pane is seen through (a skylight shows the sky), its frame and water are hit.
-        if texel.c.a >= 0.5 || (rec >= row.y && texel.tinted) {
+        if !(RT_GLASS_CLEAR && rec >= row.y && !texel.tinted && !(RT_ALPHA_EXACT && texel.c.a >= 0.5)) && (texel.c.a >= 0.5 || (rec >= row.y && texel.tinted)) {
             rayQueryConfirmIntersection(&rq);
         }
     }
@@ -2244,7 +2314,7 @@ fn rt_hit_mask(rel: vec3<f32>, dir: vec3<f32>, t_max: f32, blur: f32, mask: u32)
         let a = abs(out.n);
         let uv = fract(select(select(p.xy, p.xz, a.y > 0.5), p.zy, a.x > 0.5));
         let tex = w1 & FACE_TEX_MASK;
-        out.albedo = textureSampleLevel(textures[tex_info[tex * 4u]], nearest_mipped, vec2(uv.x, 1.0 - uv.y), max(lod, 2.0));
+        out.albedo = textureSampleLevel(textures[rt_tex_layer(tex)], nearest_mipped, vec2(uv.x, 1.0 - uv.y), max(lod, 2.0));
     }
     return out;
 }
@@ -2272,18 +2342,28 @@ fn rt_sun(rel: vec3<f32>, n: vec3<f32>, l: vec3<f32>, plant: bool) -> vec3<f32> 
         let rec = row.w + h.primitive_index / 2u;
         let texel = rt_texel(row.x, row.z, rec, h.primitive_index % 2u, h.barycentrics);
         if rec >= row.y {
-            // Translucent: water and tinted panes let it through; stained glass colours it.
-            if !texel.tinted {
+            // Translucent: water and tinted panes let it through; stained glass colours it. Under
+            // `RT_GLASS_CLEAR` with `RT_ALPHA_EXACT` the pane passes it whole and the frame stops it.
+            if !texel.tinted && RT_GLASS_CLEAR && RT_ALPHA_EXACT && texel.c.a >= 0.5 {
+                rayQueryConfirmIntersection(&rq);
+            } else if !texel.tinted && !RT_GLASS_CLEAR {
                 through *= mix(vec3(1.0), texel.c.rgb, texel.c.a);
                 if max(through.r, max(through.g, through.b)) < 0.02 {
                     rayQueryConfirmIntersection(&rq);
                 }
             }
         } else {
-            // Cutout: as much gets by as the texture's coverage there leaves open.
-            through *= clamp(1.0 - texel.c.a, 0.0, 1.0);
-            if max(through.r, max(through.g, through.b)) < 0.02 {
-                rayQueryConfirmIntersection(&rq);
+            // Cutout: as much gets by as the texture's coverage there leaves open; texel by texel
+            // (`RT_ALPHA_EXACT`), a solid texel stops it and a hole lets it by.
+            if RT_ALPHA_EXACT {
+                if texel.c.a >= 0.5 {
+                    rayQueryConfirmIntersection(&rq);
+                }
+            } else {
+                through *= clamp(1.0 - texel.c.a, 0.0, 1.0);
+                if max(through.r, max(through.g, through.b)) < 0.02 {
+                    rayQueryConfirmIntersection(&rq);
+                }
             }
         }
     }

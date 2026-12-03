@@ -61,6 +61,12 @@ impl Expr {
         self.0
     }
 
+    /// chiacraft (column-cheap): its steps as the engine gets them, for a mod's own measures
+    /// (`base_api`'s `column_time` runs them as the engine does).
+    pub fn steps(&self) -> &[Step] {
+        &self.0
+    }
+
     fn leaf(step: Step) -> Expr {
         Expr(vec![step])
     }
@@ -270,6 +276,12 @@ pub struct Landform {
 }
 
 impl Landform {
+    /// chiacraft (column-cheap): its height, its mask and whether its height comes from a CPU
+    /// callback (then `height` is unused), for a mod's own measures.
+    pub fn parts(&self) -> (&Expr, Option<&Expr>, bool) {
+        (&self.height, self.mask.as_ref(), self.custom.is_some())
+    }
+
     /// A landform adding `height` (a length) at every column.
     pub fn new(height: Expr) -> Landform {
         Landform { name: String::new(), height, mask: None, custom: None, batch: None, gpu: None }

@@ -258,7 +258,8 @@ pub fn block(mc: &str) -> (Vec<String>, bool) {
                 one("base:grass")
             }
         }
-        "dirt" | "packed_mud" => one("base:dirt"),
+        "dirt" => one("base:dirt"),
+        "packed_mud" => own_or(&["base:dirt"]),
         // Base's own (the comparison set, 11-27), else dirt.
         "rooted_dirt" | "mud" => own_or(&["base:dirt"]),
         "coarse_dirt" => near(&["base:coarse_dirt", "base:dirt"]),
@@ -280,7 +281,8 @@ pub fn block(mc: &str) -> (Vec<String>, bool) {
         "deepslate" | "tuff" | "andesite" | "diorite" | "calcite" | "smooth_basalt" | "dripstone_block" | "polished_andesite"
         | "polished_diorite" => own_or(&["base:stone"]),
         "bedrock" => one("base:stone"),
-        "granite" | "polished_granite" => near(&["base:granite", "base:stone"]),
+        "granite" => near(&["base:granite", "base:stone"]),
+        "polished_granite" => own_or(&["base:granite", "base:stone"]),
         "cobblestone" => near(&["base:cobblestone", "base:stone"]),
         "cobbled_deepslate" => own_or(&["base:cobblestone", "base:stone"]),
         "mossy_cobblestone" => near(&["base:mossy_cobblestone", "base:cobblestone"]),
@@ -290,7 +292,8 @@ pub fn block(mc: &str) -> (Vec<String>, bool) {
         "sand" | "suspicious_sand" => one("base:sand"),
         "red_sand" => near(&["animals:red_sand", "base:sand"]),
         "smooth_sandstone" => own_or(&["base:sandstone", "base:sand"]),
-        "sandstone" | "cut_sandstone" => near(&["base:sandstone", "base:sand"]),
+        "sandstone" => near(&["base:sandstone", "base:sand"]),
+        "cut_sandstone" => own_or(&["base:sandstone", "base:sand"]),
         "chiseled_sandstone" => own_or(&["base:sandstone", "base:sand"]),
         "red_sandstone" | "smooth_red_sandstone" | "cut_red_sandstone" => {
             near(&["base:red_sandstone", "animals:red_sandstone", "base:sandstone"])
@@ -316,19 +319,28 @@ pub fn block(mc: &str) -> (Vec<String>, bool) {
         "ice" | "frosted_ice" => one("base:ice"),
         // Base's own (the comparison set, 11-27), else our glacier ice.
         "packed_ice" | "blue_ice" => own_or(&["base:glacier_ice", "base:ice"]),
-        "obsidian" | "crying_obsidian" => one("base:obsidian"),
+        "obsidian" => one("base:obsidian"),
+        "crying_obsidian" => own_or(&["base:obsidian"]),
         // Ruined portals' red: netherrack and magma as red sandstone.
-        "netherrack" | "magma_block" => near(&["base:red_sandstone", "animals:red_sandstone", "base:stone"]),
-        "coal_ore" | "deepslate_coal_ore" => one("base:coal_ore"),
-        "iron_ore" | "deepslate_iron_ore" => one("base:iron_ore"),
-        "copper_ore" | "deepslate_copper_ore" => near(&["base:copper_ore", "base:iron_ore"]),
-        "gold_ore" | "deepslate_gold_ore" => one("base:gold_ore"),
-        "diamond_ore" | "deepslate_diamond_ore" => one("base:diamond_ore"),
-        "redstone_ore" | "deepslate_redstone_ore" => near(&["base:redstone_ore", "base:stone"]),
+        "netherrack" | "magma_block" => own_or(&["base:red_sandstone", "animals:red_sandstone", "base:stone"]),
+        "coal_ore" => one("base:coal_ore"),
+        "iron_ore" => one("base:iron_ore"),
+        "copper_ore" => near(&["base:copper_ore", "base:iron_ore"]),
+        "gold_ore" => one("base:gold_ore"),
+        "diamond_ore" => one("base:diamond_ore"),
+        "redstone_ore" => near(&["base:redstone_ore", "base:stone"]),
+        // Base's own deepslate ores (the comparison set, 11-28), else the plain ore.
+        "deepslate_coal_ore" => own_or(&["base:coal_ore"]),
+        "deepslate_iron_ore" => own_or(&["base:iron_ore"]),
+        "deepslate_copper_ore" => own_or(&["base:copper_ore", "base:iron_ore"]),
+        "deepslate_gold_ore" => own_or(&["base:gold_ore"]),
+        "deepslate_diamond_ore" => own_or(&["base:diamond_ore"]),
+        "deepslate_redstone_ore" => own_or(&["base:redstone_ore", "base:stone"]),
         "lapis_ore" | "deepslate_lapis_ore" | "emerald_ore" | "deepslate_emerald_ore" => {
             (vec![format!("base:{n}"), "base:stone".into()], true)
         }
-        "raw_iron_block" | "iron_block" => near(&["base:iron_block", "base:stone"]),
+        "iron_block" => near(&["base:iron_block", "base:stone"]),
+        "raw_iron_block" => own_or(&["base:iron_block", "base:stone"]),
         "glass" => one("base:glass"),
         "hay_block" => near(&["base:hay_bale", "base:dirt"]),
         "pumpkin" | "carved_pumpkin" => one("base:pumpkin"),
@@ -345,10 +357,13 @@ pub fn block(mc: &str) -> (Vec<String>, bool) {
         "short_grass" | "grass" => one("base:tall_grass"),
         "tall_grass" | "large_fern" => {
             let half = s.prop("half").unwrap_or("lower");
-            (
-                vec![format!("base:tall_grass_double[half={half}]"), if half == "lower" { "base:tall_grass".into() } else { AIR.into() }],
-                true,
-            )
+            let mut v =
+                vec![format!("base:tall_grass_double[half={half}]"), if half == "lower" { "base:tall_grass".into() } else { AIR.into() }];
+            // Base's own large fern (the comparison set, 11-28) first.
+            if n == "large_fern" {
+                v.insert(0, format!("base:large_fern[half={half}]"));
+            }
+            (v, true)
         }
         "fern" => near(&["base:fern", "base:sword_fern", "base:tall_grass"]),
         "dead_bush" | "short_dry_grass" | "tall_dry_grass" => near(&["base:dead_bush", AIR]),
@@ -383,8 +398,14 @@ pub fn block(mc: &str) -> (Vec<String>, bool) {
         // Base's own (the comparison set, 11-28), else a hazel bush.
         "sweet_berry_bush" => own_or(&["base:hazel_bush", "base:tall_grass"]),
         "lily_pad" => one("base:lily_pad"),
-        "seagrass" | "tall_seagrass" => near(&["base:seagrass", "base:water"]),
-        "kelp" | "kelp_plant" => near(&["base:kelp", "base:water"]),
+        "seagrass" => near(&["base:seagrass", "base:water"]),
+        // Base's own tall seagrass and kelp stem (the comparison set, 11-28) first.
+        "tall_seagrass" => {
+            let half = s.prop("half").unwrap_or("lower");
+            (vec![format!("base:tall_seagrass[half={half}]"), "base:seagrass".into(), "base:water".into()], true)
+        }
+        "kelp" => near(&["base:kelp", "base:water"]),
+        "kelp_plant" => own_or(&["base:kelp", "base:water"]),
         "brown_mushroom" => near(&["base:mushroom_brown", AIR]),
         "red_mushroom" => near(&["base:mushroom_red", AIR]),
         // Torches on the face they are on (Minecraft's wall torch `facing` away from its wall, as
@@ -427,13 +448,15 @@ pub fn block(mc: &str) -> (Vec<String>, bool) {
         // `mc` package has no `copper_beacon` (it was stone; Bliss parity 11-26).
         "rtx-remix-renderer:copper_beacon" => near(&["base:lantern", "base:glowstone", AIR]),
         // Light blocks keep their light: the sea lantern was air (its name holds `lantern`, a small
-        // thing) and the redstone lamp stone (NVIDIA's showcase, w12). Fire has no block of ours.
+        // thing) and the redstone lamp stone (NVIDIA's showcase, w12).
         "sea_lantern" => own_or(&["base:glowstone", "base:stone"]),
         "redstone_lamp" => {
             let lit = if s.prop("lit") == Some("true") { "on" } else { "off" };
             (vec![format!("base:redstone_lamp[power={lit}]"), "base:redstone_lamp".into()], true)
         }
-        "fire" => one(AIR),
+        // Fire as Minecraft draws it (the comparison set's `mc_fire`: the RTX demo's fire pit in the
+        // nave's path, 11-28), else air.
+        "fire" => near(&["base:mc_fire", AIR]),
         "soul_fire" => own_or(&[AIR]),
         // Vines and cave vines: our liana (a hanging climber, crossed planes) in the vine's own cell
         // rather than flat on the wall; air left the showcase's ruins bare (about 280,000 vines,
@@ -446,7 +469,8 @@ pub fn block(mc: &str) -> (Vec<String>, bool) {
                 .collect();
             (vec![format!("base:vine[{}]", faces.join(",")), "base:liana".into(), AIR.into()], true)
         }
-        // Base's bed is one block over both cells, on the foot, its head the way it faces from.
+        // Base's bed is one block over both cells, on the foot, its head the way it faces from: the
+        // Minecraft-set bed of its colour (the comparison set, 11-29), else base's own.
         n if n.ends_with("_bed") => match s.prop("part") {
             Some("head") => (vec![AIR.into()], true),
             _ => {
@@ -456,7 +480,7 @@ pub fn block(mc: &str) -> (Vec<String>, bool) {
                     "east" => "west",
                     _ => "east",
                 };
-                (vec![format!("base:bed[facing={back}]"), "base:bed".into(), AIR.into()], true)
+                (vec![format!("base:{n}[facing={back}]"), format!("base:bed[facing={back}]"), "base:bed".into(), AIR.into()], true)
             }
         },
         // A potted plant as the pot alone (base's flower pot, `mc_set.rs`); muddy mangrove roots
@@ -467,8 +491,9 @@ pub fn block(mc: &str) -> (Vec<String>, bool) {
         // on the floor: its props are the sides it lies on, none of which Minecraft's state names,
         // and a wire on no side is drawn as a whole red cube.
         "redstone_wire" => near(&["base:redstone[down=true]", AIR]),
-        // No string of ours yet: tripwire and its hooks are left out (they came in as stone).
-        "tripwire" | "tripwire_hook" => (vec![AIR.into()], false),
+        // Tripwire and its hook as base's Minecraft-set blocks of their names (the comparison set's
+        // fifth batch, 11-29: 39 and 40 in the RTX demo world, air before), else left out.
+        "tripwire" | "tripwire_hook" => own_or(&[AIR]),
         // Minecraft's door is two blocks, base's one block two tall: the upper half is left
         // empty, the lower is base's oak door, which faces the other way (toward the side its
         // leaf sits on), open and hinged as Minecraft's.
@@ -842,6 +867,8 @@ mod tests {
             "base:oak_door[facing=west,hinge=right,open=true]"
         );
         assert_eq!(block("minecraft:oak_door[facing=east,half=upper,hinge=right,open=true,powered=false]").0, vec![AIR.to_string()]);
+        assert_eq!(block("minecraft:red_bed[facing=west,occupied=false,part=foot]").0[0], "base:red_bed[facing=east]");
+        assert_eq!(block("minecraft:red_bed[facing=west,occupied=false,part=head]").0, vec![AIR.to_string()]);
         assert_eq!(
             block("minecraft:oak_button[face=wall,facing=north,powered=false]").0[0],
             "base:oak_button[attach=south,front=up,power=off]"
@@ -859,6 +886,7 @@ mod tests {
         assert_eq!(block("minecraft:powder_snow").0, ["base:powder_snow", "base:snow"]);
         assert_eq!(block("minecraft:campfire[facing=north,lit=true,signal_fire=false,waterlogged=false]").0[0], "base:mc_campfire");
         assert!(block("minecraft:campfire[facing=north,lit=false,signal_fire=false,waterlogged=false]").0[0].starts_with("base:campfire"));
+        assert_eq!(block("minecraft:fire[age=15,east=false,north=false,south=false,up=false,west=false]").0[0], "base:mc_fire");
         assert!(after_1_21_1("minecraft:leaf_litter[facing=east,segment_amount=2]"));
         assert!(after_1_21_1("minecraft:pale_oak_log[axis=y]") && after_1_21_1("minecraft:waxed_oxidized_copper_chest"));
         assert!(

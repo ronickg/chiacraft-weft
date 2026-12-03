@@ -96,6 +96,14 @@ fn main() {
                 return;
             }
         };
+        // `SC_SIZES=1`: each entry's SPIR-V size, to see what makes a shader heavy to compile.
+        if std::env::var("SC_SIZES").is_ok() {
+            for ep in shader.module.entry_points.iter() {
+                if let Ok(w) = spirv(&shader, ep.stage, &ep.name) {
+                    println!("     {label} {} {} words", ep.name, w.len());
+                }
+            }
+        }
         if !msl {
             println!("ok   {label}");
             return;
@@ -150,6 +158,16 @@ fn main() {
     check("engine world.wgsl", builtin, &[&client::world_render::HOOK]);
     let pt = format!("{}{}{}", g::prelude("world.wgsl", &common), g::PT_DECLS, pack("pathtrace.wgsl"));
     check("pathtrace.wgsl", pt, &[]);
+    // The traced variants, as the game composes them under `core:rt_shadows` / `core:path_traced`
+    // (`world_render.rs`: `set_rt_prelude(true)` before the world shader and the path tracer), with
+    // the scene's ray-query bindings (11-29, rtx-parity: d126's DEVICE_LOST hunt).
+    g::set_rt_prelude(true);
+    let traced = with("world.wgsl", "world.wgsl");
+    check("world.wgsl (traced)", traced.clone(), &[&client::world_render::HOOK]);
+    check("world.wgsl (traced, no ground map)", traced.replacen(g::GROUND_MAP_ON, g::GROUND_MAP_OFF, 1), &[&client::world_render::HOOK]);
+    let pt = format!("{}{}{}", g::prelude("world.wgsl", &common), g::PT_DECLS, pack("pathtrace.wgsl"));
+    check("pathtrace.wgsl (traced)", pt, &[]);
+    g::set_rt_prelude(false);
     // The occlusion compute shader (the cubes' GPU cull, the pyramid, chiacraft's read-back copies), as
     // `packs::engine_shader` composes it: its prelude, then the file (lod-ab 11-29).
     let occlusion = format!("{}{}", g::occlusion_prelude(), rd("crates/engine/assets/shaders/occlusion.wgsl"));

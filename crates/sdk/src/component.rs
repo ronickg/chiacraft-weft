@@ -937,6 +937,7 @@ pub static SPREAD_KIND: Component<Text> = Component::named(abi::comp::SPREAD_KIN
 pub static SPREAD_RESULTS: Component<Vec<abi::SpreadResult>> = Component::named(abi::comp::SPREAD_RESULTS);
 pub static SPREAD_REACH: Component<[i32; 6]> = Component::named(abi::comp::SPREAD_REACH);
 pub static AMBIENT_PARTICLE: Component<Text> = Component::named(abi::comp::AMBIENT_PARTICLE);
+pub static AMBIENT_FAR: Component<Text> = Component::named(abi::comp::AMBIENT_FAR);
 pub static DRIP: Component<Text> = Component::named(abi::comp::DRIP);
 pub static SPLASH: Component<Text> = Component::named(abi::comp::SPLASH);
 pub static BUBBLE: Component<Text> = Component::named(abi::comp::BUBBLE);

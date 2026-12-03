@@ -86,6 +86,8 @@ pub mod salt {
     pub const CANYON_AREA: u64 = 0xCA2;
     pub const CANYON_WARP: u64 = 0xCA3;
     pub const OLD_GROWTH: u64 = 0x01D6;
+    pub const REDWOODS: u64 = 0x5E0B;
+    pub const MOOR: u64 = 0x400B;
     pub const MC_MIX: u64 = 0x3C3F;
     pub const RIVER_LINES: u64 = 0x3C40;
 }
@@ -237,6 +239,14 @@ pub const TROPICAL: (f64, f64) = (0.1, 0.07);
 /// Forest from this humidity; birch forest under this temperature and from this humidity.
 pub const FOREST_HUMIDITY: f64 = 0.07;
 pub const BIRCH: (f64, f64) = (0.05, 0.0);
+/// Aspen parkland (variety C3, 12-03): the cool, drier fringe between the plains and the taiga, under
+/// this temperature (cooled by the height, from the taiga's `TAIGA_BELOW` up) and this humidity,
+/// where the plains' cold end was: aspen groves in grass, Edmonton's parkland belt.
+pub const PARKLAND: (f64, f64) = (-0.07, 0.0);
+/// Autumn hardwood forest (variety C2, 12-03): the forest's cool end, from the taiga's `TAIGA_BELOW`
+/// to this temperature (cooled by the height) where it is wet enough for forest
+/// (`FOREST_HUMIDITY`): New England's maples, birches and beeches, Hubbard Brook's.
+pub const HARDWOODS: f64 = -0.06;
 
 /// Giant sequoia groves (Ronald, 11-04: "the massive Giant sequoia"): the Sierra Nevada's west
 /// slope, groves of 1-1,000 ha among the mixed conifers at 1,400-2,100 m, where the winters are
@@ -280,6 +290,50 @@ pub const OLD_GROWTH_AREA: Area = Area {
         Ramp::Temperature(0.13, 0.08),
         Ramp::Humidity(-0.06, -0.02),
         Ramp::Continent(0.06, 0.14),
+    ],
+    not: false,
+};
+
+/// Coast redwood forest (variety plan D, Ronald 12-03: "I really like redwood trees… a massive
+/// redwood biome"): Prairie Creek and Redwood National Park, the fog belt of northern California's
+/// coast, mild, very wet, summer fog off the sea every morning (`vitals::climate`). In big patches
+/// of its own noise (some `REDWOODS_SIZE` blocks across, a forest to fill the view from a hill)
+/// over the temperate wet land near the coast: the continent past the beaches but not far inland,
+/// where `REDWOODS_AREA` is over `REDWOODS_FROM` and the ground no more than `REDWOODS_TOP` over
+/// the sea. It takes the old growth, forest, swamp and plains it covers. Each ramp's halfway point
+/// is the edge: the patch noise over 0.05, the temperature within ±0.1, the humidity over 0.06 and
+/// the continent between 0.05 and 0.3.
+pub const REDWOODS_SIZE: f64 = 2000.0;
+pub const REDWOODS_FROM: f64 = 0.5;
+pub const REDWOODS_TOP: i32 = 60;
+pub const REDWOODS_AREA: Area = Area {
+    all: &[
+        Ramp::Noise { salt: salt::REDWOODS, scale: REDWOODS_SIZE, from: 0.0, to: 0.1 },
+        Ramp::Temperature(-0.125, -0.075),
+        Ramp::Temperature(0.125, 0.075),
+        Ramp::Humidity(0.04, 0.08),
+        Ramp::Continent(0.03, 0.07),
+        Ramp::Continent(0.35, 0.25),
+    ],
+    not: false,
+};
+
+/// Heather moor (variety C5, 12-03): the North York Moors, Dartmoor, the Lüneburg Heath: cool damp
+/// uplands under heather, purple in late summer, gorse yellow in spring, bracken on the slopes, a
+/// few Scots pines and birches. In patches of its own noise (some `MOOR_SIZE` blocks across) on
+/// ground at least `MOOR_RISE` over the sea, where `MOOR_AREA` is over `MOOR_FROM`: cool (the
+/// temperature from -0.1 to 0.1) and not dry (the humidity over -0.04). It takes the forest,
+/// hardwoods, birch woods, parkland and plains it covers; the old growth, redwoods and swamps keep
+/// theirs.
+pub const MOOR_SIZE: f64 = 1500.0;
+pub const MOOR_FROM: f64 = 0.5;
+pub const MOOR_RISE: i32 = 10;
+pub const MOOR_AREA: Area = Area {
+    all: &[
+        Ramp::Noise { salt: salt::MOOR, scale: MOOR_SIZE, from: 0.0, to: 0.1 },
+        Ramp::Temperature(-0.125, -0.075),
+        Ramp::Temperature(0.125, 0.075),
+        Ramp::Humidity(-0.06, -0.02),
     ],
     not: false,
 };
@@ -712,16 +766,24 @@ pub const SEA_SAND_DEEP: i32 = 3;
 /// The land's biome rules in the order they're tried, after the coasts and the mountains, with
 /// the bed under their water: gravel in the north and the birch woods, sand in the warm lands,
 /// mud (dirt) in the swamp.
-pub const RIVER_BEDS: [(&str, &str); 10] = [
+pub const RIVER_BEDS: [(&str, &str); 14] = [
     ("snowy_plains", "gravel"),
     ("taiga", "gravel"),
     ("desert", "sand"),
     ("savanna", "sand"),
     ("tropical_forest", "dirt"),
+    // Before the old growth and the swamp: the redwoods take the wet coast's woods and low land.
+    ("western_redwoods", "gravel"),
     // Before the swamp: the old growth takes its low wet land too (rivers and lakes in the woods).
     ("old_growth_forest", "sand"),
     ("swamp", "dirt"),
+    // The moor's uplands, before the woods and grass they cover.
+    ("yorkshire_moor", "gravel"),
+    // The forest's cool end, before the forest.
+    ("woodland_hardwoods", "gravel"),
     ("forest", "sand"),
+    // The cool dry fringe before the birch woods and plains (disjoint from both by humidity).
+    ("wooded_parkland", "gravel"),
     ("birch_forest", "gravel"),
     ("plains", "sand"),
 ];
@@ -885,6 +947,8 @@ pub const MOUNTAINS_FIELD: &str = "base:mountains";
 pub const SEQUOIA_FIELD: &str = "base:sequoia_groves";
 pub const SNOW_DRIFT_FIELD: &str = "base:snow_drift";
 pub const OLD_GROWTH_FIELD: &str = "base:old_growth";
+pub const REDWOODS_FIELD: &str = "base:redwoods";
+pub const MOOR_FIELD: &str = "base:moor";
 /// The ridges' height (`ridges`, Q4) `SNOW_SLOPE_REACH` blocks to the south (+z), north, east and
 /// west, each worked out once: the slope the snow reads.
 pub const RIDGE_FIELDS: [&str; 4] = ["base:ridges_s", "base:ridges_n", "base:ridges_e", "base:ridges_w"];
@@ -926,6 +990,8 @@ pub fn rule_fields() -> Vec<(&'static str, Expr)> {
         (SEQUOIA_FIELD, SEQUOIA_AREA.mask()),
         (SNOW_DRIFT_FIELD, Expr::fbm(salt::SNOW_DRIFT, SNOW_DRIFT_SIZE, 3).ramp(-0.2, 0.2)),
         (OLD_GROWTH_FIELD, OLD_GROWTH_AREA.mask()),
+        (REDWOODS_FIELD, REDWOODS_AREA.mask()),
+        (MOOR_FIELD, MOOR_AREA.mask()),
         (RIDGE_FIELDS[0], rs),
         (RIDGE_FIELDS[1], rn),
         (RIDGE_FIELDS[2], re),
@@ -1727,7 +1793,17 @@ pub fn spawn_where(seed: u64, open: &dyn Fn(i32, i32) -> bool) -> [i32; 3] {
             && MOUNTAINS_AREA.value(&f, x * 16, z * 16) < q12(0.2)
             && near(x, z, SPAWN_WATER, 4, &|px, pz| h(px, pz) < SEA && biome(px, pz) != "ocean")
             && near(x, z, SPAWN_WOODS, 8, &|px, pz| {
-                matches!(biome(px, pz), "forest" | "birch_forest" | "taiga" | "sequoia_grove" | "tropical_forest" | "old_growth_forest")
+                matches!(
+                    biome(px, pz),
+                    "forest"
+                        | "birch_forest"
+                        | "taiga"
+                        | "sequoia_grove"
+                        | "tropical_forest"
+                        | "old_growth_forest"
+                        | "western_redwoods"
+                        | "woodland_hardwoods"
+                )
             })
     };
     let plains = |x: i32, z: i32| biome(x, z) == "plains" && h(x, z) > SEA + 1 && level(x, z, h(x, z));
@@ -1856,7 +1932,8 @@ pub const EDGE_BAND: f64 = 0.03;
 /// The biome the climate rules pick for these fields (`overworld_biome` without the coasts).
 /// The field's `t`, cooled by the height for the biomes (`biome_temperature`); `mountain`: above
 /// the treeline.
-fn climate_biome(t: i32, hu: i32, c: i32, h: i32, mountain: bool, grove: bool, old: bool) -> &'static str {
+#[allow(clippy::too_many_arguments)]
+fn climate_biome(t: i32, hu: i32, c: i32, h: i32, mountain: bool, grove: bool, old: bool, red: bool, moor: bool) -> &'static str {
     let at = q12;
     let sea_t = t;
     let t = biome_temperature(t, h);
@@ -1876,12 +1953,20 @@ fn climate_biome(t: i32, hu: i32, c: i32, h: i32, mountain: bool, grove: bool, o
         // Before the swamp: the tropical forest takes its low wet land too (Ronald: "Yes, take
         // the low land"), so the flooded forest has room along its rivers.
         "tropical_forest"
+    } else if red && h <= SEA + REDWOODS_TOP {
+        "western_redwoods"
     } else if old && h <= SEA + OLD_GROWTH_TOP {
         "old_growth_forest"
     } else if t >= at(SWAMP.0) && hu >= at(SWAMP.1) && h <= SEA + 12 && c >= at(0.1) {
         "swamp"
+    } else if moor && h >= SEA + MOOR_RISE {
+        "yorkshire_moor"
+    } else if t < at(HARDWOODS) && hu >= at(FOREST_HUMIDITY) {
+        "woodland_hardwoods"
     } else if hu >= at(FOREST_HUMIDITY) {
         "forest"
+    } else if t < at(PARKLAND.0) && hu < at(PARKLAND.1) {
+        "wooded_parkland"
     } else if t < at(BIRCH.0) && hu >= at(BIRCH.1) {
         "birch_forest"
     } else {
@@ -1905,18 +1990,32 @@ fn biome_edge_of(here: &Here, height: i32) -> (&'static str, Option<Edge>) {
     let line = 1 - q12(TREE_COLD);
     let grove = SEQUOIA_AREA.at(here) >= q12(SEQUOIA_GROVE);
     let old = OLD_GROWTH_AREA.at(here) >= q12(OLD_GROWTH_FROM);
-    let own = climate_biome(t, hu, c, height, m >= line, grove, old);
-    (own, edge_from(own, t, hu, c, height, m, line, grove, old))
+    let red = REDWOODS_AREA.at(here) >= q12(REDWOODS_FROM);
+    let moor = MOOR_AREA.at(here) >= q12(MOOR_FROM);
+    let own = climate_biome(t, hu, c, height, m >= line, grove, old, red, moor);
+    (own, edge_from(own, t, hu, c, height, m, line, grove, old, red, moor))
 }
 
 #[allow(clippy::too_many_arguments)]
-fn edge_from(own: &'static str, t: i32, hu: i32, c: i32, height: i32, m: i32, line: i32, grove: bool, old: bool) -> Option<Edge> {
+fn edge_from(
+    own: &'static str,
+    t: i32,
+    hu: i32,
+    c: i32,
+    height: i32,
+    m: i32,
+    line: i32,
+    grove: bool,
+    old: bool,
+    red: bool,
+    moor: bool,
+) -> Option<Edge> {
     let band = q12(EDGE_BAND);
     let mut best: Option<Edge> = None;
     for k in 1..=3 {
         let step = band * k / 3;
         for (dt, dh, dm) in [(step, 0, 0), (-step, 0, 0), (0, step, 0), (0, -step, 0), (0, 0, step), (0, 0, -step)] {
-            let to = climate_biome(t + dt, hu + dh, c, height, m + dm >= line, grove, old);
+            let to = climate_biome(t + dt, hu + dh, c, height, m + dm >= line, grove, old, red, moor);
             if to != own {
                 let near = ONE - (k - 1) * ONE / 3;
                 if best.is_none_or(|b| near > b.near) {
@@ -1943,7 +2042,17 @@ pub const SLOPE_THIN: f64 = 0.5;
 pub const SLOPE_STEEP: (f64, f64) = (0.55, 1.0);
 pub const MEADOW_THIN: f64 = 0.85;
 pub const MEADOW_DIP: (f64, f64) = (-0.3, -0.5);
-pub const DENSE_WOODS: [&str; 7] = ["forest", "birch_forest", "taiga", "tropical_forest", "old_growth_forest", "sequoia_grove", "swamp"];
+pub const DENSE_WOODS: [&str; 9] = [
+    "forest",
+    "birch_forest",
+    "taiga",
+    "tropical_forest",
+    "old_growth_forest",
+    "sequoia_grove",
+    "swamp",
+    "western_redwoods",
+    "woodland_hardwoods",
+];
 
 /// How steep the ranges' ridges are at column `h`, 0 at rise over run `from`, 1 at `to`.
 fn ridge_steepness(h: &Here, from: f64, to: f64) -> i32 {
@@ -2381,12 +2490,20 @@ fn biome_at(f: &Fields, x: i32, z: i32, h: i32) -> &'static str {
         // Before the swamp: the tropical forest takes its low wet land too (Ronald: "Yes, take
         // the low land"), so the flooded forest has room along its rivers.
         "tropical_forest"
+    } else if REDWOODS_AREA.at(&here) >= at(REDWOODS_FROM) && h <= SEA + REDWOODS_TOP {
+        "western_redwoods"
     } else if OLD_GROWTH_AREA.at(&here) >= at(OLD_GROWTH_FROM) && h <= SEA + OLD_GROWTH_TOP {
         "old_growth_forest"
     } else if t >= at(SWAMP.0) && hu >= at(SWAMP.1) && h <= SEA + 12 && c >= at(0.1) {
         "swamp"
+    } else if MOOR_AREA.at(&here) >= at(MOOR_FROM) && h >= SEA + MOOR_RISE {
+        "yorkshire_moor"
+    } else if t < at(HARDWOODS) && hu >= at(FOREST_HUMIDITY) {
+        "woodland_hardwoods"
     } else if hu >= at(FOREST_HUMIDITY) {
         "forest"
+    } else if t < at(PARKLAND.0) && hu < at(PARKLAND.1) {
+        "wooded_parkland"
     } else if t < at(BIRCH.0) && hu >= at(BIRCH.1) {
         "birch_forest"
     } else {
@@ -2894,6 +3011,99 @@ mod tests {
         assert!(lakes_seen > 0 && wet > 0, "no lake in 2.4 km by 2.4 km ({lakes_seen} cut, {wet} wet)");
     }
 
+    /// The coast redwoods (variety D) stand in big patches by the coast: a share of the land like the
+    /// old growth's, found within a few kilometres of spawn on every seed (the redwood probe, 12-03:
+    /// 1.8-2.1 % on seeds 1-3, first 128-224 blocks out).
+    #[test]
+    fn redwoods_are_found_near_the_coast() {
+        for seed in [1, 2, 3, 7, 42, 1234] {
+            let shares = biome_shares(seed, 8000, 32);
+            let (share, near) = shares
+                .iter()
+                .find(|e| e.0 == "western_redwoods")
+                .map_or((0.0, i32::MAX), |e| (e.1, e.2));
+            assert!(share > 0.005 && share < 0.06, "seed {seed}: redwoods are {:.2}% of the land", share * 100.0);
+            assert!(near < 4000, "seed {seed}: the first redwoods are {near} blocks out");
+        }
+        let f = fields(1);
+        for i in 0..20_000 {
+            let (x, z) = ((i % 200 - 100) * 40 * 16, (i / 200 - 50) * 40 * 16);
+            if overworld_biome(&f, x, z) == "western_redwoods" {
+                let c = Here::new(&f, x, z).continent();
+                assert!(c >= q12(0.03) && c < q12(0.35), "redwoods at {} {} away from the coast", x >> 4, z >> 4);
+            }
+        }
+    }
+
+    /// The aspen parkland (variety C3) takes the plains' cool, dry end: some of the land on every
+    /// seed, always colder than the plains' warm side and drier than the birch woods.
+    #[test]
+    fn parkland_lies_between_plains_and_taiga() {
+        for seed in [1, 2, 3, 7, 42, 1234] {
+            let shares = biome_shares(seed, 8000, 32);
+            let share = shares
+                .iter()
+                .find(|e| e.0 == "wooded_parkland")
+                .map_or(0.0, |e| e.1);
+            assert!(share > 0.01 && share < 0.2, "seed {seed}: parkland is {:.2}% of the land", share * 100.0);
+        }
+        let f = fields(1);
+        for i in 0..20_000 {
+            let (x, z) = ((i % 200 - 100) * 40 * 16, (i / 200 - 50) * 40 * 16);
+            let h = height(&f, x, z) >> 4;
+            if biome_at(&f, x, z, h) == "wooded_parkland" {
+                let here = Here::new(&f, x, z);
+                let t = biome_temperature(here.temperature(), h);
+                assert!(t >= q12(TAIGA_BELOW) && t < q12(PARKLAND.0), "parkland at {} {} out of its temperature", x >> 4, z >> 4);
+                assert!(here.humidity() < q12(PARKLAND.1), "parkland at {} {} too wet", x >> 4, z >> 4);
+            }
+        }
+    }
+
+    #[test]
+    fn moors_are_on_cool_uplands() {
+        for seed in [1, 2, 3, 7, 42, 1234] {
+            let shares = biome_shares(seed, 8000, 32);
+            let share = shares
+                .iter()
+                .find(|e| e.0 == "yorkshire_moor")
+                .map_or(0.0, |e| e.1);
+            assert!(share > 0.005 && share < 0.1, "seed {seed}: moors are {:.2}% of the land", share * 100.0);
+        }
+        let f = fields(1);
+        for i in 0..20_000 {
+            let (x, z) = ((i % 200 - 100) * 40 * 16, (i / 200 - 50) * 40 * 16);
+            let h = height(&f, x, z) >> 4;
+            if biome_at(&f, x, z, h) == "yorkshire_moor" {
+                assert!(h >= SEA + MOOR_RISE, "moor at {} {} on low ground ({h})", x >> 4, z >> 4);
+                assert!(MOOR_AREA.at(&Here::new(&f, x, z)) >= q12(MOOR_FROM), "moor at {} {} out of its patch", x >> 4, z >> 4);
+            }
+        }
+    }
+
+    #[test]
+    fn hardwoods_are_the_forests_cool_end() {
+        for seed in [1, 2, 3, 7, 42, 1234] {
+            let shares = biome_shares(seed, 8000, 32);
+            let share = shares
+                .iter()
+                .find(|e| e.0 == "woodland_hardwoods")
+                .map_or(0.0, |e| e.1);
+            assert!(share > 0.01 && share < 0.25, "seed {seed}: hardwoods are {:.2}% of the land", share * 100.0);
+        }
+        let f = fields(1);
+        for i in 0..20_000 {
+            let (x, z) = ((i % 200 - 100) * 40 * 16, (i / 200 - 50) * 40 * 16);
+            let h = height(&f, x, z) >> 4;
+            if biome_at(&f, x, z, h) == "woodland_hardwoods" {
+                let here = Here::new(&f, x, z);
+                let t = biome_temperature(here.temperature(), h);
+                assert!(t >= q12(TAIGA_BELOW) && t < q12(HARDWOODS), "hardwoods at {} {} out of their temperature", x >> 4, z >> 4);
+                assert!(here.humidity() >= q12(FOREST_HUMIDITY), "hardwoods at {} {} too dry", x >> 4, z >> 4);
+            }
+        }
+    }
+
     #[test]
     fn sequoia_groves_are_rare_and_found() {
         for seed in [1, 2, 3, 7, 42, 1234] {
@@ -3047,7 +3257,7 @@ mod tests {
     fn mountains_have_bands() {
         let f = fields(1);
         // A temperate climate: plains at the sea, taiga up the flank, alpine over the treeline.
-        let warm = |t: f64, h: i32| climate_biome(q12(t), q12(-0.2), q12(0.3), h, false, false, false);
+        let warm = |t: f64, h: i32| climate_biome(q12(t), q12(-0.2), q12(0.3), h, false, false, false, false, false);
         assert_eq!(warm(0.0, SEA + 5), "plains");
         assert_eq!(warm(0.0, SEA + 45), "taiga");
         assert_eq!(warm(0.2, SEA + 2), "desert");
