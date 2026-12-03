@@ -63,6 +63,10 @@ pub static MUSHROOMS: Component<BlockList> = Component::named("mushrooms");
 pub static MUSHROOM_COVER: Component<f32> = Component::named("mushroom_cover");
 /// The share of a biome's trees with lianas hanging from their crowns (`vitals::layers`).
 pub static LIANAS: Component<f32> = Component::named("lianas");
+/// The share of a biome's trees with Spanish moss hanging from their crowns, and of its swamp
+/// cypresses with knees round their feet (`vitals::layers`, variety C7).
+pub static HANGING_MOSS: Component<f32> = Component::named("hanging_moss");
+pub static CYPRESS_KNEES: Component<f32> = Component::named("cypress_knees");
 /// Treefall gaps (`vitals::layers`): the chance a 48-block cell holds one.
 pub static TREEFALL: Component<f32> = Component::named("treefall");
 /// The share of a biome's tall grass that grows two blocks tall (`TALL_GRASS_DOUBLE`).
@@ -106,6 +110,9 @@ pub static WOODED_PARKLAND: Biome = Biome::named("wooded_parkland");
 pub static WOODLAND_HARDWOODS: Biome = Biome::named("woodland_hardwoods");
 /// Heather moor (`base_api::land::MOOR_AREA`, variety C5), named to sort after the hardwoods.
 pub static YORKSHIRE_MOOR: Biome = Biome::named("yorkshire_moor");
+/// Cypress swamp (`base_api::land::CYPRESS_AREA`, variety C7), named (`zz_`) to sort after every
+/// other base biome.
+pub static ZZ_CYPRESS_SWAMP: Biome = Biome::named("zz_cypress_swamp");
 /// Import only (`mcimport::map::biome`, lod-ab 11-28): Minecraft biomes ours has no match for, so
 /// a Minecraft world keeps their colours (`seasons::mc_foliage`). No rule places them in our
 /// worldgen. The `_dark` swamps are the columns where Minecraft's swamp grass noise gives its

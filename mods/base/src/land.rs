@@ -25,7 +25,15 @@ pub fn terrain(r: &mut Registry) {
         let mut rule = BiomeRule::new(biome).deep_top(bed, SEA);
         // Swamps only on low land, where water stands.
         if biome == "swamp" {
-            rule = rule.height(..=SEA + 12).continent(0.1..);
+            rule = rule.height(..=SEA + l::SWAMP_TOP).continent(0.1..);
+        }
+        // Cypress swamps on the same low land, in their patches of the cooler wet climate
+        // (`base_api::land::CYPRESS_AREA`; the climate is the biome's `cooled` and `humidity`).
+        if biome == "zz_cypress_swamp" {
+            rule = rule
+                .height(..=SEA + l::SWAMP_TOP)
+                .continent(0.1..)
+                .field(l::CYPRESS_FIELD, l::CYPRESS_FROM..);
         }
         // Old growth in its patches of the temperate wet land, up to its height
         // (`base_api::land::OLD_GROWTH_AREA`).

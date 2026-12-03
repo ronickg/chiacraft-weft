@@ -84,7 +84,7 @@ pub const PARCHMENT: [u8; 3] = [0xd9, 0xc8, 0x9e];
 pub const PARCHMENT_DARK: [u8; 3] = [0xc6, 0xb2, 0x84];
 /// The map's colour of each overworld biome: the land's own colour (`land_map`), laid on the
 /// parchment so it reads as an old painted chart.
-pub const BIOME_COLOURS: [(&str, [u8; 3]); 20] = [
+pub const BIOME_COLOURS: [(&str, [u8; 3]); 21] = [
     ("ocean", [0x4a, 0x76, 0x96]),
     ("coral_reef", [0x5a, 0x9a, 0xa4]),
     ("lagoon", [0x6a, 0xa6, 0xaa]),
@@ -100,6 +100,7 @@ pub const BIOME_COLOURS: [(&str, [u8; 3]); 20] = [
     ("desert", [0xe0, 0xc4, 0x84]),
     ("savanna", [0xb8, 0xa8, 0x5c]),
     ("swamp", [0x6e, 0x78, 0x4e]),
+    ("zz_cypress_swamp", [0x5a, 0x62, 0x40]),
     ("forest", [0x5c, 0x86, 0x48]),
     ("old_growth_forest", [0x3e, 0x6a, 0x36]),
     ("tropical_forest", [0x3e, 0x7a, 0x4a]),
@@ -117,7 +118,7 @@ pub fn biome_colour(biome: &str) -> [u8; 3] {
     let c = BIOME_COLOURS
         .iter()
         .find(|e| e.0 == b)
-        .map_or(BIOME_COLOURS[19].1, |e| e.1);
+        .map_or(BIOME_COLOURS[20].1, |e| e.1);
     let mix = |a: u8, p: u8| (a as f32 * (1.0 - PARCHMENT_UNDER) + p as f32 * PARCHMENT_UNDER).round() as u8;
     [mix(c[0], PARCHMENT[0]), mix(c[1], PARCHMENT[1]), mix(c[2], PARCHMENT[2])]
 }
@@ -142,7 +143,7 @@ pub const GROUND_COLOURS: [(&str, [u8; 3]); 11] = [
 ];
 /// Grass takes a tint by its biome (the woods darker, the savanna dry, the heights alpine), this
 /// share of it over `GROUND_COLOURS`' grass; a biome not listed keeps the plain grass.
-pub const GRASS_TINTS: [(&str, [u8; 3]); 14] = [
+pub const GRASS_TINTS: [(&str, [u8; 3]); 15] = [
     ("plains", [0x8c, 0xb4, 0x58]),
     ("forest", [0x4e, 0x84, 0x3c]),
     ("old_growth_forest", [0x36, 0x68, 0x30]),
@@ -150,6 +151,7 @@ pub const GRASS_TINTS: [(&str, [u8; 3]); 14] = [
     ("birch_forest", [0x80, 0xa8, 0x5c]),
     ("taiga", [0x58, 0x7a, 0x50]),
     ("swamp", [0x64, 0x74, 0x44]),
+    ("zz_cypress_swamp", [0x58, 0x6a, 0x3c]),
     ("savanna", [0xb0, 0xa8, 0x58]),
     ("mountains", [0x7a, 0x98, 0x5e]),
     ("sequoia_grove", [0x4a, 0x78, 0x40]),

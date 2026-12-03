@@ -132,6 +132,7 @@ Each biome's web, from the species' habitats and diets and the world's plant foo
 | base:wooded_parkland | 40%, 73%, 40%, 40% | summer: eaten 32% of the regrowth; dung pats 0.87% of the ground | hare, wood_mouse, white_tailed_deer | dog (chihuahua), cat, red_fox, raven, coyote, great_horned_owl, golden_eagle, grey_wolf | dog (chihuahua), cat, brown_trout, red_fox, raven, coyote, golden_eagle, turkey_vulture, grey_wolf |
 | base:woodland_hardwoods | 40%, 69%, 40%, 40% | summer: eaten 48% of the regrowth; dung pats 0.55% of the ground | hare, wood_mouse, white_tailed_deer, red_deer, house_sparrow | dog (chihuahua), cat, red_fox, raven, coyote, great_horned_owl, golden_eagle, grey_wolf | dog (chihuahua), cat, brown_trout, red_fox, raven, coyote, golden_eagle, turkey_vulture, grey_wolf |
 | base:yorkshire_moor | 76%, 84%, 82%, 40% | summer: eaten 28% of the regrowth; dung pats 0.92% of the ground | mountain_hare, field_vole, red_deer | red_fox, raven, great_horned_owl, golden_eagle, grey_wolf | brown_trout, red_fox, raven, golden_eagle, grey_wolf |
+| base:zz_cypress_swamp | 40%, 60%, 66%, 57% | autumn: eaten 33% of the regrowth; dung pats 0.29% of the ground | hare, wood_mouse, field_vole, white_tailed_deer | red_fox, coyote, great_horned_owl, yacare_caiman | red_fox, coyote, turkey_vulture |
 | base:beach | 62%, 68%, 82%, 48% | - | hare, wood_mouse, house_sparrow | red_fox, raven, herring_gull | red_fox, raven, herring_gull |
 | animals:red_dunes | 40%, 40%, 40%, 40% | - | protoceratops, pinacosaurus, citipati, gobipteryx | raptor, osmolskae, wyvern | raptor, osmolskae, wyvern |
 | animals:scrubland | 40%, 43%, 40%, 40% | - | protoceratops, psittacosaurus, gastonia, pinacosaurus, citipati, gobipteryx | raptor, utahraptor, wyvern | raptor, utahraptor, wyvern |
@@ -606,6 +607,7 @@ Spawns by day on grass, snow or sand, in groups of 1 (solitary), at 0.06% of spa
 | `base:old_growth_forest` | 60% |
 | `base:savanna` | 40% |
 | `base:beach` | 40% |
+| `base:zz_cypress_swamp` | 60% |
 
 Spawns by day on grass, snow or sand, in groups of 1 (solitary), at 2% of spawn attempts that pick it where commonest (common).
 
@@ -644,7 +646,7 @@ Spawns by day on grass, snow or sand, in groups of 1 (solitary), at 2% of spawn 
 | eats | grass 55%, leaves 25%, roots 10%, seeds 5%, fruit 5% |
 | a meal that fills it | 0.38 kg |
 | drinks | 30% of its 0.329 L a day; a drink lasts 58 min, thirsty after 29 |
-| its food grows at home (spring/summer/autumn/winter) | plains 40/86/46/40%, wooded_parkland 40/73/40/40%, desert 55/78/55/40%, forest 40/73/41/40%, woodland_hardwoods 40/69/40/40%, old_growth_forest 40/63/40/40%, savanna 43/100/100/40%, beach 62/68/82/48% |
+| its food grows at home (spring/summer/autumn/winter) | plains 40/86/46/40%, wooded_parkland 40/73/40/40%, desert 55/78/55/40%, forest 40/73/41/40%, woodland_hardwoods 40/69/40/40%, old_growth_forest 40/63/40/40%, savanna 43/100/100/40%, beach 62/68/82/48%, zz_cypress_swamp 40/60/66/57% |
 | feedings to tame at level 0 | 0 (3x at level 200) |
 | scared by a walking player within | 12 blocks (twice that running) |
 | eats (food points) | `base:wheat` 8; `base:wheat_seeds` 2; `base:apple` 10, favorite; `base:berries` 6, favorite |
@@ -737,6 +739,7 @@ Spawns by day on grass, snow or sand, in groups of 1 (solitary), at 2% of spawn 
 | `base:desert` | 60% |
 | `base:savanna` | 60% |
 | `base:beach` | 50% |
+| `base:zz_cypress_swamp` | 80% |
 
 Spawns by day on grass, snow or sand, in groups of 1 (solitary), at 2% of spawn attempts that pick it where commonest (common).
 
@@ -775,7 +778,7 @@ Spawns by day on grass, snow or sand, in groups of 1 (solitary), at 2% of spawn 
 | eats | seeds 45%, insects 20%, fruit 15%, grass 10%, fungi 5%, roots 5% |
 | a meal that fills it | 0.002 kg |
 | drinks | 20% of its 0.003 L a day; a drink lasts 52 min, thirsty after 26 |
-| its food grows at home (spring/summer/autumn/winter) | plains 40/86/46/40%, wooded_parkland 40/73/40/40%, forest 40/73/41/40%, woodland_hardwoods 40/69/40/40%, old_growth_forest 40/63/40/40%, desert 55/78/55/40%, savanna 43/100/100/40%, beach 62/68/82/48% |
+| its food grows at home (spring/summer/autumn/winter) | plains 40/86/46/40%, wooded_parkland 40/73/40/40%, forest 40/73/41/40%, woodland_hardwoods 40/69/40/40%, old_growth_forest 40/63/40/40%, desert 55/78/55/40%, savanna 43/100/100/40%, beach 62/68/82/48%, zz_cypress_swamp 40/60/66/57% |
 | feedings to tame at level 0 | 0 (3x at level 200) |
 | scared by a walking player within | 6 blocks (twice that running) |
 | eats (food points) | `base:wheat_seeds` 4; `base:wheat` 6; `base:berries` 4, favorite |
@@ -803,6 +806,7 @@ Spawns by day on grass, snow or sand, in groups of 1 (solitary), at 2% of spawn 
 | `base:swamp` | 60% |
 | `base:sequoia_grove` | commonest |
 | `base:western_redwoods` | commonest |
+| `base:zz_cypress_swamp` | 60% |
 
 Spawns by day on grass, snow or sand, in groups of 1 (solitary), at 2% of spawn attempts that pick it where commonest (common).
 
@@ -841,7 +845,7 @@ Spawns by day on grass, snow or sand, in groups of 1 (solitary), at 2% of spawn 
 | eats | grass 60%, leaves 15%, roots 15%, seeds 5%, insects 5% |
 | a meal that fills it | 0.004 kg |
 | drinks | 10% of its 0.005 L a day; a drink lasts 108 min, thirsty after 54 |
-| its food grows at home (spring/summer/autumn/winter) | taiga 40/65/40/40%, birch_forest 40/62/40/40%, snowy_plains 40/50/40/40%, mountains 40/70/40/40%, yorkshire_moor 76/84/82/40%, swamp 40/100/96/40%, sequoia_grove 40/40/40/40%, western_redwoods 43/40/49/40% |
+| its food grows at home (spring/summer/autumn/winter) | taiga 40/65/40/40%, birch_forest 40/62/40/40%, snowy_plains 40/50/40/40%, mountains 40/70/40/40%, yorkshire_moor 76/84/82/40%, swamp 40/100/96/40%, sequoia_grove 40/40/40/40%, western_redwoods 43/40/49/40%, zz_cypress_swamp 40/60/66/57% |
 | feedings to tame at level 0 | 0 (3x at level 200) |
 | scared by a walking player within | 5 blocks (twice that running) |
 | eats (food points) | `base:wheat` 6; `base:wheat_seeds` 3; `base:sunflower_seeds` 6, favorite |
@@ -869,6 +873,7 @@ Spawns by day on grass, snow or sand, in groups of 1 (solitary), at 2% of spawn 
 | `base:woodland_hardwoods` | 50% |
 | `base:old_growth_forest` | 50% |
 | `base:swamp` | 40% |
+| `base:zz_cypress_swamp` | commonest |
 
 Spawns by day on grass, snow or sand, in groups of 3-5 (herd), at 2% of spawn attempts that pick it where commonest (common).
 
@@ -907,7 +912,7 @@ Spawns by day on grass, snow or sand, in groups of 3-5 (herd), at 2% of spawn at
 | eats | leaves 50%, grass 20%, fruit 15%, seeds 10%, fungi 5% |
 | a meal that fills it | 7 kg |
 | drinks | 70% of its 4.531 L a day; a drink lasts 33 min, thirsty after 17 |
-| its food grows at home (spring/summer/autumn/winter) | plains 40/86/46/40%, wooded_parkland 40/73/40/40%, savanna 43/100/100/40%, desert 55/78/55/40%, forest 40/73/41/40%, woodland_hardwoods 40/69/40/40%, old_growth_forest 40/63/40/40%, swamp 40/100/96/40% |
+| its food grows at home (spring/summer/autumn/winter) | plains 40/86/46/40%, wooded_parkland 40/73/40/40%, savanna 43/100/100/40%, desert 55/78/55/40%, forest 40/73/41/40%, woodland_hardwoods 40/69/40/40%, old_growth_forest 40/63/40/40%, swamp 40/100/96/40%, zz_cypress_swamp 40/60/66/57% |
 | feedings to tame at level 0 | 0 (3x at level 200) |
 | scared by a walking player within | 16 blocks (twice that running) |
 | eats (food points) | `base:wheat` 8; `base:apple` 12, favorite; `base:berries` 6, favorite |
@@ -1062,6 +1067,7 @@ Spawns by day on grass, snow or sand, in groups of 1 (solitary), at 0.8% of spaw
 |---|---|
 | `base:swamp` | commonest |
 | `base:savanna` | 80% |
+| `base:zz_cypress_swamp` | 80% |
 
 Spawns by day on grass, snow or sand, in groups of 3-5 (herd), at 0.8% of spawn attempts that pick it where commonest (uncommon).
 
@@ -1133,6 +1139,7 @@ Spawns by day on grass, snow or sand, in groups of 3-5 (herd), at 0.8% of spawn 
 | `base:beach` | 40% |
 | `base:sequoia_grove` | 60% |
 | `base:western_redwoods` | 60% |
+| `base:zz_cypress_swamp` | 40% |
 
 Spawns by day on grass, snow or sand, in groups of 2-3 (pack), at 2% of spawn attempts that pick it where commonest (common).
 
@@ -1169,9 +1176,9 @@ Spawns by day on grass, snow or sand, in groups of 2-3 (pack), at 2% of spawn at
 | how | wild |
 | diet | carnivore |
 | eats | meat 50%, fruit 20%, insects 15%, carrion 15% |
-| hunts | 0.4%-80% of its mass alone (0.02-4 kg); at home: hare, mountain_hare, wood_mouse, field_vole, brown_trout, raven, house_sparrow, snow_bunting, great_horned_owl, snowy_owl, turkey_vulture, herring_gull, base:chicken |
+| hunts | 0.4%-80% of its mass alone (0.02-4 kg); at home: hare, mountain_hare, wood_mouse, field_vole, brown_trout, pacu, raven, house_sparrow, snow_bunting, great_horned_owl, snowy_owl, turkey_vulture, herring_gull, base:chicken |
 | a meal that fills it | 0.55 kg; its biggest prey at home fills it in one kill |
-| room by its prey | forest 14, woodland_hardwoods 14, old_growth_forest 8, birch_forest 10, taiga 10, mountains 9, yorkshire_moor 15, plains 23, wooded_parkland 24, desert 17, beach 11, sequoia_grove 5, western_redwoods 6 (as many as 30% of their young a year feed, at most its crowd) |
+| room by its prey | forest 14, woodland_hardwoods 14, old_growth_forest 8, birch_forest 10, taiga 10, mountains 9, yorkshire_moor 15, plains 23, wooded_parkland 24, desert 17, beach 11, sequoia_grove 5, western_redwoods 6, zz_cypress_swamp 19 (as many as 30% of their young a year feed, at most its crowd) |
 | drinks | 50% of its 0.459 L a day; a drink lasts 36 min, thirsty after 18 |
 | feedings to tame at level 0 | 0 (3x at level 200) |
 | scared by a walking player within | 10 blocks (twice that running) |
@@ -1577,6 +1584,7 @@ Spawns by day on grass, snow or sand, in groups of 3-5 (herd), at 2% of spawn at
 | `base:mountains` | 40% |
 | `base:sequoia_grove` | 60% |
 | `base:western_redwoods` | 60% |
+| `base:zz_cypress_swamp` | 40% |
 
 Spawns by day on grass, snow or sand, in groups of 2-3 (pack), at 2% of spawn attempts that pick it where commonest (common).
 
@@ -1613,9 +1621,9 @@ Spawns by day on grass, snow or sand, in groups of 2-3 (pack), at 2% of spawn at
 | how | wild |
 | diet | carnivore |
 | eats | meat 60%, fruit 15%, carrion 15%, insects 10% |
-| hunts | 0.1%-40% of its mass alone (0.01-5 kg); at home: cat, hare, mountain_hare, wood_mouse, field_vole, brown_trout, raven, house_sparrow, snow_bunting, great_horned_owl, snowy_owl, golden_eagle, turkey_vulture, herring_gull, base:chicken |
+| hunts | 0.1%-40% of its mass alone (0.01-5 kg); at home: cat, hare, mountain_hare, wood_mouse, field_vole, brown_trout, pacu, raven, house_sparrow, snow_bunting, great_horned_owl, snowy_owl, golden_eagle, turkey_vulture, herring_gull, base:chicken |
 | a meal that fills it | 1.3 kg; its biggest prey at home fills it in one kill |
-| room by its prey | plains 13, wooded_parkland 14, desert 9, forest 7, woodland_hardwoods 7, old_growth_forest 5, mountains 5, sequoia_grove 2, western_redwoods 2 (as many as 30% of their young a year feed, at most its crowd) |
+| room by its prey | plains 13, wooded_parkland 14, desert 9, forest 7, woodland_hardwoods 7, old_growth_forest 5, mountains 5, sequoia_grove 2, western_redwoods 2, zz_cypress_swamp 22 (as many as 30% of their young a year feed, at most its crowd) |
 | drinks | 100% of its 0.996 L a day; a drink lasts 20 min, thirsty after 10 |
 | feedings to tame at level 0 | 0 (3x at level 200) |
 | scared by a walking player within | 14 blocks (twice that running) |
@@ -1778,6 +1786,7 @@ Spawns by day on grass, snow or sand, in groups of 3-5 (herd), at 2% of spawn at
 | `base:savanna` | 40% |
 | `base:sequoia_grove` | 80% |
 | `base:western_redwoods` | 80% |
+| `base:zz_cypress_swamp` | 80% |
 
 Spawns by day on grass, snow or sand, in groups of 1 (solitary), at 0.8% of spawn attempts that pick it where commonest (uncommon).
 
@@ -1817,7 +1826,7 @@ Spawns by day on grass, snow or sand, in groups of 1 (solitary), at 0.8% of spaw
 | eats | meat 90%, insects 5%, fish 5% |
 | hunts | 0.5%-180% of its mass alone (0.01-3 kg); at home: dog, wood_mouse, field_vole, brown_trout, raven, house_sparrow, snow_bunting, savanna_hawk, turkey_vulture, herring_gull, base:chicken |
 | a meal that fills it | 0.14 kg; its biggest prey at home fills it in one kill |
-| room by its prey | forest 2, woodland_hardwoods 2, old_growth_forest 1, birch_forest 1, taiga 3, plains 3, wooded_parkland 3, mountains 2, yorkshire_moor 3, desert 2, swamp 3, savanna 3, sequoia_grove 1, western_redwoods 1 (as many as 30% of their young a year feed, at most its crowd) |
+| room by its prey | forest 2, woodland_hardwoods 2, old_growth_forest 1, birch_forest 1, taiga 3, plains 3, wooded_parkland 3, mountains 2, yorkshire_moor 3, desert 2, swamp 3, savanna 3, sequoia_grove 1, western_redwoods 1, zz_cypress_swamp 2 (as many as 30% of their young a year feed, at most its crowd) |
 | drinks | 100% of its 0.134 L a day; a drink lasts 16 min, thirsty after 8 |
 | feedings to tame at level 0 | 0 (3x at level 200) |
 | scared by a walking player within | 14 blocks (twice that running) |
@@ -2047,6 +2056,7 @@ Spawns by day on grass, snow or sand, in groups of 1 (solitary), at 2% of spawn 
 | `base:mountains` | 30% |
 | `base:sequoia_grove` | 40% |
 | `base:western_redwoods` | 40% |
+| `base:zz_cypress_swamp` | commonest |
 
 Spawns by day on grass, snow or sand, in groups of 3-5 (herd), at 2% of spawn attempts that pick it where commonest (common).
 
@@ -2171,6 +2181,7 @@ Spawns by day on grass, snow or sand, in groups of 3-5 (herd), at 2% of spawn at
 |---|---|
 | `base:swamp` | commonest |
 | `base:savanna` | 30% |
+| `base:zz_cypress_swamp` | 80% |
 
 Spawns by day on grass, snow or sand, in groups of 3-5 (herd), at 2% of spawn attempts that pick it where commonest (common).
 
@@ -2208,9 +2219,9 @@ Spawns by day on grass, snow or sand, in groups of 3-5 (herd), at 2% of spawn at
 | how | wild |
 | diet | carnivore |
 | eats | fish 60%, meat 30%, insects 10% |
-| hunts | 0.5%-100% of its mass alone (0.17-35 kg); at home: dog, cat, hare, pacu, great_horned_owl, savanna_hawk, turkey_vulture, herring_gull, base:chicken |
+| hunts | 0.5%-100% of its mass alone (0.17-35 kg); at home: dog, cat, hare, pacu, red_fox, coyote, great_horned_owl, savanna_hawk, turkey_vulture, herring_gull, base:chicken |
 | a meal that fills it | 3.5 kg; its biggest prey at home fills it in one kill |
-| room by its prey | swamp 17, savanna 26 (as many as 30% of their young a year feed, at most its crowd) |
+| room by its prey | swamp 17, savanna 26, zz_cypress_swamp 21 (as many as 30% of their young a year feed, at most its crowd) |
 | drinks | 100% of its 0.486 L a day; a drink lasts 108 min, thirsty after 54 |
 | feedings to tame at level 0 | 0 (3x at level 200) |
 | scared by a walking player within | 8 blocks (twice that running) |

@@ -48,6 +48,12 @@ pub struct Layers {
     /// The share of the biome's trees with lianas hanging from their crowns (the tropical
     /// forest's climbers: a quarter to a half of its canopy trees carry them).
     pub lianas: f32,
+    /// The share of the biome's trees with Spanish moss hanging from their crowns, a few strands
+    /// one to three blocks long (the cypress swamp's; variety C7).
+    pub hanging_moss: f32,
+    /// The share of its swamp cypresses with knees standing round their feet, two to five each
+    /// (variety C7).
+    pub knees: f32,
     /// Big-leaved plants two blocks tall (wild bananas, philodendrons), the share of the bare soil
     /// they take after the ferns, and which, by weight.
     pub big_leaves: f32,
@@ -86,6 +92,8 @@ const fn l(
         mushrooms: "",
         mushroom_cover: 0.0,
         lianas: 0.0,
+        hanging_moss: 0.0,
+        knees: 0.0,
         big_leaves: 0.0,
         big_leaf_kinds: "",
         gaps: 0.0,
@@ -99,7 +107,7 @@ const fn l(
 /// llanos' and the Pantanal's scattered shrubs; Davos' juniper mats; the tundra's dwarf willow and
 /// dwarf birch; Sonora's creosote bush (variety B2-B6: the rowan's, hazel's, hornbeam's and dwarf
 /// shrubs' art stands in from the birch's and oak's until their own comes).
-pub const LAYERS: [Layers; 16] = [
+pub const LAYERS: [Layers; 17] = [
     // Konza's tallgrass: big bluestem two metres high among the shorter grasses, Kentucky
     // bluegrass in patches, mullein on the disturbed ground (naturalised across the prairie).
     Layers {
@@ -197,6 +205,17 @@ pub const LAYERS: [Layers; 16] = [
         ..l("base:savanna", "base:coarse_dirt", 0.04, 0.0, 0.05, "base:acacia_leaves", 0.0)
     },
     l("base:swamp", "base:moss_block", 0.08, 0.02, 0.12, "base:oak_leaves", 0.0),
+    // The Okefenokee (variety C7): peat and moss under the cypresses, ferns on the hummocks (royal
+    // and cinnamon fern; bracken stands in), fetterbush and titi thickets (the oak's leaves stand
+    // in), young cypresses where light comes in; Spanish moss on most of the crowns, knees round
+    // the trunks in the shallows.
+    Layers {
+        grasses: "base:tall_grass:2 base:short_grass:1",
+        young_kinds: "animals:swamp_cypress_log",
+        hanging_moss: 0.7,
+        knees: 0.8,
+        ..l("base:zz_cypress_swamp", "base:moss_block:2 base:podzol:1", 0.25, 0.08, 0.1, "base:oak_leaves", 0.12)
+    },
     // Davos' alpine turf: short, dense grass (alpine meadow-grass) more than tall.
     Layers {
         grasses: "base:short_grass:3 base:bluegrass:1 base:tall_grass:1",
@@ -293,6 +312,8 @@ mod tests {
             assert!(l.mushroom_cover == 0.0 || !l.mushrooms.is_empty(), "{}: mushrooms with no kinds", l.biome);
             assert!(crate::climate::of(l.biome).is_some(), "{}: no climate", l.biome);
             assert!((0.0..=1.0).contains(&l.lianas), "{}: lianas {}", l.biome, l.lianas);
+            assert!((0.0..=1.0).contains(&l.hanging_moss), "{}: hanging moss {}", l.biome, l.hanging_moss);
+            assert!((0.0..=1.0).contains(&l.knees), "{}: knees {}", l.biome, l.knees);
             assert!((0.0..=1.0).contains(&l.gaps), "{}: gaps {}", l.biome, l.gaps);
         }
         // A biome waiting to be registered has its row here, or it isn't waiting for anything.

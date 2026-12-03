@@ -57,6 +57,10 @@ pub static DOGWOOD_LOG: Block = Block::named("dogwood_log");
 pub static DOGWOOD_LEAVES: Block = Block::named("dogwood_leaves");
 /// The tropical forest's lianas, hanging from the crowns (`worldgen.rs`, `lianas`).
 pub static LIANA: Block = Block::named("liana");
+/// The cypress swamp's Spanish moss, hanging from the cypresses' crowns (`worldgen`, `hanging_moss`),
+/// and the cypresses' knees standing round their feet (`cypress_knees`; variety C7).
+pub static SPANISH_MOSS: Block = Block::named("spanish_moss");
+pub static CYPRESS_KNEE: Block = Block::named("cypress_knee");
 /// A Brazil nut's buttress fin, and the bromeliads on its limbs (`worldgen.rs`, `giant_foot`).
 pub static BRAZIL_NUT_BUTTRESS: Block = Block::named("brazil_nut_buttress");
 pub static BROMELIAD: Block = Block::named("bromeliad");
@@ -863,6 +867,52 @@ pub fn register(r: &mut Registry) {
         .tab(&crate::tabs::NATURAL);
     r.loot(&LIANA)
         .pool(Pool::new().when(Cond::chance(0.5)).item("plant_fibre"));
+    // Spanish moss (variety C7): grey-green strands hanging from the cypress swamp's crowns, drawn
+    // in their own colours (untinted); not a rope. Picked, it is stuffing and now and then fibre.
+    r.block(&SPANISH_MOSS)
+        .sound_group("grass")
+        .texture("spanish_moss")
+        .plant()
+        .mined_by("shears", tool_tier::HAND)
+        .tab(&crate::tabs::NATURAL);
+    r.loot(&SPANISH_MOSS)
+        .pool(Pool::new().when(Cond::chance(0.3)).item("plant_fibre"));
+    // A cypress knee (variety C7): a knobbly woody stump rising from a bald cypress's roots, on the
+    // ground or in the shallows round its foot. Two boxes: a stout foot and a narrower knob off its
+    // middle; each face shows its part of the side or top texture.
+    let (side, top) = ("cypress_knee_side", "cypress_knee_top");
+    r.block(&CYPRESS_KNEE)
+        .sound_group("wood")
+        .texture(side)
+        .top(top)
+        .bottom(top)
+        .hardness(1.0)
+        .mined_by("axe", tool_tier::HAND)
+        .model_box_faces(
+            [5.0, 0.0, 5.0],
+            [11.0, 7.0, 11.0],
+            [
+                (side, [5.0, 9.0, 11.0, 16.0]),
+                (side, [5.0, 9.0, 11.0, 16.0]),
+                (top, [5.0, 5.0, 11.0, 11.0]),
+                (top, [5.0, 5.0, 11.0, 11.0]),
+                (side, [5.0, 9.0, 11.0, 16.0]),
+                (side, [5.0, 9.0, 11.0, 16.0]),
+            ],
+        )
+        .model_box_faces(
+            [6.0, 7.0, 7.0],
+            [10.0, 12.0, 10.0],
+            [
+                (side, [7.0, 4.0, 10.0, 9.0]),
+                (side, [6.0, 4.0, 9.0, 9.0]),
+                (top, [6.0, 7.0, 10.0, 10.0]),
+                (top, [6.0, 7.0, 10.0, 10.0]),
+                (side, [6.0, 4.0, 10.0, 9.0]),
+                (side, [6.0, 4.0, 10.0, 9.0]),
+            ],
+        )
+        .tab(&crate::tabs::NATURAL);
     // A giant's buttress: a plank of wood flaring from the trunk's foot, its own block so its
     // grain sweeps up; broken, it gives the log.
     r.block(&BRAZIL_NUT_BUTTRESS)

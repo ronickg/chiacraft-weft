@@ -91,7 +91,7 @@ const BIRCH: &[&str] = &["base:birch_forest"];
 const TAIGA: &[&str] = &["base:taiga"];
 const SNOWY: &[&str] = &["base:snowy_plains"];
 const SAVANNA: &[&str] = &["base:savanna"];
-const SWAMP: &[&str] = &["base:swamp"];
+const SWAMP: &[&str] = &["base:swamp", "base:zz_cypress_swamp"];
 const MOUNTAINS: &[&str] = &["base:mountains"];
 const BEACH: &[&str] = &["base:beach"];
 
@@ -340,7 +340,7 @@ pub fn turn(leaves: &str) -> Turn {
 /// Where still ponds lie, and in what share of the ground's 8 x 8 cells: the Pantanal's and the
 /// Cedar Mountain floodplain's standing water, a block deep, for their floating plants and the
 /// wild rice and cattails on their shores (the world's other water is the sea's, with beaches).
-pub const POND_LANDS: [(&str, f32); 2] = [("base:swamp", 0.35), ("animals:floodplain", 0.2)];
+pub const POND_LANDS: [(&str, f32); 3] = [("base:swamp", 0.35), ("base:zz_cypress_swamp", 0.45), ("animals:floodplain", 0.2)];
 
 /// Cordage plants: the chance cutting one gives plant fibre (`clothing`; tall grass gives it a time
 /// in eight). Sedges, cottongrass and cattail leaves were twisted into cord wherever they grow, so
@@ -377,7 +377,7 @@ pub const CROWD: usize = 5;
 pub const TUNDRA: &[&str] = &["base:snowy_plains", "base:taiga"];
 pub const NORTH: &[&str] = &["base:snowy_plains", "base:taiga", "base:mountains"];
 pub const BOREAL: &[&str] = &["base:taiga", "base:birch_forest", "base:mountains"];
-pub const SEDGE_LANDS: &[&str] = &["base:snowy_plains", "base:taiga", "base:swamp", "base:yorkshire_moor"];
+pub const SEDGE_LANDS: &[&str] = &["base:snowy_plains", "base:taiga", "base:swamp", "base:yorkshire_moor", "base:zz_cypress_swamp"];
 pub const MEADOWS: &[&str] = &["base:plains", "base:forest", "base:woodland_hardwoods", "base:birch_forest", "base:mountains", "base:wooded_parkland", "base:yorkshire_moor"];
 pub const WOODS: &[&str] = &["base:forest", "base:birch_forest", "base:plains"];
 pub const BRAMBLES: &[&str] = &[
@@ -405,13 +405,14 @@ pub const FOXFIRE_WOODS: &[&str] = &[
     "base:birch_forest",
     "base:taiga",
     "base:swamp",
+    "base:zz_cypress_swamp",
     "base:tropical_forest",
     "base:sequoia_grove",
     "base:western_redwoods",
 ];
 /// Glow mycena: the warm wet forests.
 pub const MYCENA_WOODS: &[&str] = &["base:tropical_forest", "base:swamp"];
-pub const MARSHES: &[&str] = &["base:swamp", "base:plains", "base:forest", "base:woodland_hardwoods", "base:taiga", "base:savanna"];
+pub const MARSHES: &[&str] = &["base:swamp", "base:zz_cypress_swamp", "base:plains", "base:forest", "base:woodland_hardwoods", "base:taiga", "base:savanna"];
 pub const DESERT: &[&str] = &["base:desert"];
 pub const PRAIRIE: &[&str] = &["base:plains"];
 /// The Cretaceous (the animals mod's): its cycads and bennettitaleans all over, its early
@@ -423,7 +424,7 @@ pub const PONDS: &[&str] = &["animals:floodplain", "animals:red_dunes"];
 /// N. tetragona into the taiga).
 /// Water lilies on still water; the llanos' and the Pantanal's lagoons have theirs too.
 pub const LAKES: &[&str] =
-    &["base:plains", "base:forest", "base:old_growth_forest", "base:birch_forest", "base:swamp", "base:taiga", "base:savanna"];
+    &["base:plains", "base:forest", "base:old_growth_forest", "base:birch_forest", "base:swamp", "base:zz_cypress_swamp", "base:taiga", "base:savanna"];
 /// Common reed (Phragmites australis) rings the temperate and boreal lakes; the swamp's and the
 /// llanos' shores are mostly the cattails' and the wild rice's, with a few reeds (`COVER_IN`).
 pub const REEDBEDS: &[&str] = &["base:plains", "base:forest", "base:old_growth_forest", "base:birch_forest", "base:taiga", "base:swamp"];
