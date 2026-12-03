@@ -142,52 +142,67 @@ impl Forest {
             let variants = if template { f.transforms.len() } else { VARIANTS };
             let snapshot = Snapshot::new(c, dim, seed, f.stage);
             let mut biomes = Vec::new();
-            for b in 0..c.biomes.len() as u32 {
-                let chance = chance.in_biome(c, b);
-                if chance <= 0.0
+            let skip = |b: u32| {
+                chance.in_biome(c, b) <= 0.0
                     || f.biome
                         .as_ref()
                         .is_some_and(|mask| !crate::refs::has(mask, b))
-                {
+            };
+            // chiacraft (join-speed, 12-03): every biome's sample shapes made at once, on every
+            // core; the rest below goes in order as before, so the atlases and the signature are
+            // the same. One biome after another it was 1.5-2.1 s on the frame thread at every
+            // join on the 5090 (ero0, lc9: "forest 2071 ms").
+            let mut per_biome: Vec<Option<Vec<Voxels>>> = (0..c.biomes.len() as u32)
+                .into_par_iter()
+                .map(|b| {
+                    if skip(b) {
+                        return None;
+                    }
+                    let fits = |p: IVec3, ground| {
+                        (f.y[0]..=f.y[1]).contains(&p.y)
+                            && (f.fit.over_water || def.sea_level().is_none_or(|sea| p.y > sea))
+                            && f.fit.ground.is_none_or(|m| c.matchers.has(m, ground))
+                    };
+                    let mut roots: Vec<_> = sites
+                        .iter()
+                        .filter(|&&(biome, p, g)| biome == b && fits(p, g))
+                        .map(|s| s.1)
+                        .collect();
+                    roots.extend(
+                        sites
+                            .iter()
+                            .filter(|s| s.0 != b && fits(s.1, s.2))
+                            .map(|s| s.1),
+                    );
+                    let samples: Vec<Voxels> = (0..variants)
+                        .map(|variant| {
+                            let transform = f.transforms[variant % f.transforms.len()];
+                            roots
+                                .iter()
+                                .cycle()
+                                .skip(variant)
+                                .take(48.min(roots.len()))
+                                .enumerate()
+                                .find_map(|(attempt, &root)| {
+                                    let random = mix((variant * 48 + attempt) as u64);
+                                    let mut blocks =
+                                        crate::features::sample(snapshot, feature, root - IVec3::Y * f.fit.buried, b, random, transform);
+                                    // A coating such as moss should not expand the silhouette by a full block.
+                                    blocks.retain(|&(_, state)| impostor_block(c, state));
+                                    (!blocks.is_empty()).then_some(blocks)
+                                })
+                                .unwrap_or_default()
+                        })
+                        .collect();
+                    Some(samples)
+                })
+                .collect();
+            for b in 0..c.biomes.len() as u32 {
+                let chance = chance.in_biome(c, b);
+                let Some(mut samples) = per_biome[b as usize].take() else {
                     biomes.push(None);
                     continue;
-                }
-                let fits = |p: IVec3, ground| {
-                    (f.y[0]..=f.y[1]).contains(&p.y)
-                        && (f.fit.over_water || def.sea_level().is_none_or(|sea| p.y > sea))
-                        && f.fit.ground.is_none_or(|m| c.matchers.has(m, ground))
                 };
-                let mut roots: Vec<_> = sites
-                    .iter()
-                    .filter(|&&(biome, p, g)| biome == b && fits(p, g))
-                    .map(|s| s.1)
-                    .collect();
-                roots.extend(
-                    sites
-                        .iter()
-                        .filter(|s| s.0 != b && fits(s.1, s.2))
-                        .map(|s| s.1),
-                );
-                let mut samples: Vec<_> = (0..variants)
-                    .map(|variant| {
-                        let transform = f.transforms[variant % f.transforms.len()];
-                        roots
-                            .iter()
-                            .cycle()
-                            .skip(variant)
-                            .take(48.min(roots.len()))
-                            .enumerate()
-                            .find_map(|(attempt, &root)| {
-                                let random = mix((variant * 48 + attempt) as u64);
-                                let mut blocks =
-                                    crate::features::sample(snapshot, feature, root - IVec3::Y * f.fit.buried, b, random, transform);
-                                // A coating such as moss should not expand the silhouette by a full block.
-                                blocks.retain(|&(_, state)| impostor_block(c, state));
-                                (!blocks.is_empty()).then_some(blocks)
-                            })
-                            .unwrap_or_default()
-                    })
-                    .collect();
                 let Some(example) = samples.iter().find(|shape| !shape.is_empty()).cloned() else {
                     biomes.push(None);
                     continue;

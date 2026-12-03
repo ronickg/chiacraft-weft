@@ -178,6 +178,7 @@ impl Server {
         p.arrival =
             Some(Arrival { data, clock: self.dims[dim as usize].time, started: now, progressed: now, progress: 0, ready: false, portal });
         log::debug!(target: "load", "streaming spawn for {} before joining", p.identity.name);
+        crate::chiacraft::join_timeline::mark("server: streaming the spawn");
         p.conn
             .send(ToClient::PrepareJoin { dim, pos, seed: self.cfg.seed, look });
         self.send_lod_columns(pi, dim);

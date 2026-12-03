@@ -148,20 +148,50 @@ fn bell(d2: i64) -> i64 {
 /// A cell's reach (cell widths squared, Q12).
 const REACH: i64 = 9216;
 
+/// Per octave: its seed, its cell (`ix`, `iz`) and the 4 x 4 cells' hashes from there.
+type Cells = [(u32, i64, i64, [u32; 16]); EROSION_OCTAVES as usize];
+
+std::thread_local! {
+    /// The last 4 x 4 cells' hashes per octave (`cell_hashes`): neighbouring columns share
+    /// their cells (the first octave's are 34 blocks across), so a batch hashes each once.
+    static CELLS: std::cell::RefCell<Cells> =
+        const { std::cell::RefCell::new([(0, i64::MIN, 0, [0; 16]); EROSION_OCTAVES as usize]) };
+}
+
+/// The hashes of the 4 x 4 cells from (`ix - 1`, `iz - 1`) for `seed`, as `phacelle` reads them
+/// (row by row), kept for octave `o` while its seed and cell stay the same.
+fn cell_hashes(o: u32, seed: u32, ix: i64, iz: i64) -> [u32; 16] {
+    CELLS.with(|c| {
+        let mut c = c.borrow_mut();
+        let e = &mut c[o as usize];
+        if e.0 != seed || e.1 != ix || e.2 != iz {
+            let mut h = [0u32; 16];
+            for j in -1..=2i64 {
+                for i in -1..=2i64 {
+                    h[((j + 1) * 4 + i + 1) as usize] = fixed::hash(seed, (ix + i) as i32, 0, (iz + j) as i32);
+                }
+            }
+            *e = (seed, ix, iz, h);
+        }
+        e.3
+    })
+}
+
 /// Phacelle noise of octave `o` at (`x`, `z`) (Q4): stripes along `dir` (unit, Q12) `wave` (Q4)
 /// apart, from 4 x 4 cells (`cell`, Q4) each with its pivot somewhere in it, their (cos, sin)
 /// blended by nearness and partly normalized. (cos, sin), Q12.
-fn phacelle(seed: u32, x: i32, z: i32, cell: i64, dir: (i64, i64)) -> (i64, i64) {
+fn phacelle(o: u32, seed: u32, x: i32, z: i32, cell: i64, dir: (i64, i64)) -> (i64, i64) {
     // The cell and the place in it (Q12), in steps a 32-bit twin can take.
     let (ix, iz) = ((x as i64).div_euclid(cell), (z as i64).div_euclid(cell));
     let (fx, fz) = ((x as i64 - ix * cell) * ONE as i64 / cell, (z as i64 - iz * cell) * ONE as i64 / cell);
     let perp = (-dir.1, dir.0);
     // Stripes `1 / EROSION_CELL` cells apart: turns per cell.
     let turns = (EROSION_CELL * ONE as f64).round() as i64;
+    let hashes = cell_hashes(o, seed, ix, iz);
     let (mut c, mut s, mut w_sum) = (0i64, 0i64, 0i64);
     for j in -1..=2i64 {
         for i in -1..=2i64 {
-            let h = fixed::hash(seed, (ix + i) as i32, 0, (iz + j) as i32);
+            let h = hashes[((j + 1) * 4 + i + 1) as usize];
             let (rx, rz) = ((h & 0xFFF) as i64 - 2048, ((h >> 12) & 0xFFF) as i64 - 2048);
             let (vx, vz) = (fx - i * ONE as i64 - rx, fz - j * ONE as i64 - rz);
             let w = bell((vx * vx + vz * vz) >> 12);
@@ -217,13 +247,13 @@ pub fn erode(h: &Here, under: impl FnOnce() -> i32) -> i32 {
     if !on() {
         return 0;
     }
-    let rise = MOUNTAINS_RISE.at(h);
+    let rise = h.rise();
     let ranges = ranges_fade(rise);
     if ranges == 0 {
         return 0;
     }
-    let hills = ((HILLS_AREA.at(h) as i64 * q4(HILLS.0 * COAST_CALM) as i64
-        + HILLS_INLAND.at(h) as i64 * q4(HILLS.0 * (1.0 - COAST_CALM)) as i64)
+    let hills = ((h.hills_area() as i64 * q4(HILLS.0 * COAST_CALM) as i64
+        + h.hills_inland() as i64 * q4(HILLS.0 * (1.0 - COAST_CALM)) as i64)
         >> 12) as i32;
     if rise == 0 && hills == 0 {
         return 0;
@@ -250,7 +280,7 @@ pub fn erode(h: &Here, under: impl FnOnce() -> i32) -> i32 {
     for o in 0..EROSION_OCTAVES {
         let cell = (q4(EROSION_WAVE * EROSION_CELL) >> o) as i64;
         let dir = unit(sx, sz);
-        let (c, s) = phacelle(fixed::seed32(f.seed, SALT ^ o as u64), x, z, cell, dir);
+        let (c, s) = phacelle(o, fixed::seed32(f.seed, SALT ^ o as u64), x, z, cell, dir);
         // The gully's slope is -sin times the stripes' across-vector; its sign alone, so branches
         // leave a gully straight (Runevision's straight gullies), carried to the next octave.
         let sign = s.signum();

@@ -27,6 +27,9 @@ impl Client {
         if !fwd.is_empty() {
             let _ = self.terrain.tx.send(terrain::In::Many(fwd));
         }
+        let p = crate::diag::part("saved far columns");
+        self.take_lod_columns();
+        drop(p);
         let p = crate::diag::part("take terrain");
         self.take_terrain();
         drop(p);
@@ -36,6 +39,84 @@ impl Client {
         let _p = crate::diag::part("removed cubes");
         for pos in std::mem::take(&mut self.world.removed) {
             self.render.remove((0, pos));
+        }
+    }
+
+    /// The saved far columns received (`ToClient::LodColumns`), taken in order for a few ms a
+    /// frame: more while the world is still being entered behind the loading screen. A message
+    /// cut in slices keeps its meaning: its first slice replaces or adds as it says, the rest add.
+    fn take_lod_columns(&mut self) {
+        const SLICE: usize = 1 << 14;
+        // Behind the loading screen 25 ms a frame. In play what the last frame left over under its
+        // interval (2 ms kept back), 3 ms at least and 8 at most: the far view fills fast while
+        // frames have room and never makes a frame late.
+        let ms = if self.joined { (self.lod_frame_spare_ms + self.lod_spent_ms - 2.0).clamp(3.0, 8.0) } else { 25.0 };
+        let budget = std::time::Duration::from_secs_f32(ms / 1000.0);
+        let t = Instant::now();
+        if self.joined && self.far_fill.is_none() && !self.far_fill_logged {
+            self.far_fill = Some(t);
+        }
+        while t.elapsed() < budget {
+            let Some((dim, all, part, cols, done)) = self.lod_inbox.front_mut() else { break };
+            let block = |c: &crate::server::lod_tops::LodColumn| crate::server::lod_store::block_of(c.x, c.z);
+            // Ordered by the store's blocks first (the server sends whole lists so already), so
+            // each slice fills whole blocks: one rebuild each.
+            if *done == 0 && !cols.is_sorted_by_key(|c| (block(c).y, block(c).x)) {
+                let mut keyed: Vec<_> = std::mem::take(cols)
+                    .into_iter()
+                    .map(|c| ((block(&c).y, block(&c).x), c))
+                    .collect();
+                keyed.sort_unstable_by_key(|k| k.0);
+                *cols = keyed.into_iter().map(|k| k.1).collect();
+            }
+            // At least a slice, then on to the end of the block it ends in.
+            let mut end = (*done + SLICE).min(cols.len());
+            while end < cols.len() && block(&cols[end]) == block(&cols[end - 1]) {
+                end += 1;
+            }
+            let (first, dim, all, part) = (*done == 0, *dim, *all, *part);
+            let slice = &cols[*done..end];
+            let n = slice.len();
+            if first {
+                self.lod.set_columns(dim, all, part, slice);
+            } else {
+                self.lod.set_columns(dim, false, true, slice);
+            }
+            // A part of a whole list after the frame its first part came: what was made since
+            // without these columns is made again.
+            if !first || part && !all {
+                let (lo, hi) = slice
+                    .iter()
+                    .fold((glam::IVec2::MAX, glam::IVec2::MIN), |(lo, hi), c| {
+                        let p = glam::IVec2::new(c.x, c.z);
+                        (lo.min(p), hi.max(p))
+                    });
+                if !slice.is_empty() {
+                    self.lod.columns_area_changed(lo, hi);
+                }
+            }
+            *done = end;
+            if end >= cols.len() {
+                self.lod_inbox.pop_front();
+            }
+            if !self.joined && crate::chiacraft::join_timeline::active() {
+                self.join_lod_columns.0 += n;
+                self.join_lod_columns.1 += first as usize;
+            }
+        }
+        self.lod_spent_ms = if self.lod_inbox.is_empty() { 0.0 } else { t.elapsed().as_secs_f32() * 1000.0 };
+        if !self.joined && crate::chiacraft::join_timeline::active() {
+            self.join_lod_columns.2 += t.elapsed().as_secs_f64();
+        }
+        // The far view complete once after the entry: every saved far column taken and every
+        // far tile the view wants made (`lod::settled`).
+        if let Some(entered) = self.far_fill
+            && self.lod_inbox.is_empty()
+            && crate::client::lod::settled()
+        {
+            log::info!(target: "join", "far view complete {:.2} s after the entry", entered.elapsed().as_secs_f64());
+            self.far_fill = None;
+            self.far_fill_logged = true;
         }
     }
 
@@ -61,6 +142,7 @@ impl Client {
             }
             ToClient::PrepareJoin { dim, pos, seed, look } => {
                 self.preparing_since = Some(Instant::now());
+                crate::chiacraft::join_timeline::mark("prepare-join received");
                 (self.player.yaw, self.player.pitch) = (look[0], look[1]);
                 self.player.pos = pos;
                 self.player.prev = pos;
@@ -74,6 +156,12 @@ impl Client {
                 self.selected = selected as usize;
                 self.tick_accum = 0.0;
                 self.joined = true;
+                let (n, m, secs) = std::mem::take(&mut self.join_lod_columns);
+                crate::chiacraft::join_timeline::mark(format_args!(
+                    "client took {n} saved far columns of {m} messages before the welcome, {secs:.3} s of frames ({} messages wait)",
+                    self.lod_inbox.len()
+                ));
+                crate::chiacraft::join_timeline::mark("welcome received: joined");
             }
             ToClient::Cube { dim, frame, pos, cube, edit } if dim == self.world.dim => {
                 if frame == 0 {
@@ -320,7 +408,10 @@ impl Client {
             }
             ToClient::Cracks(list) => self.others_mining = list,
             ToClient::StopSprint => self.sprint_stopped = true,
-            ToClient::LodColumns { dim, all, part, cols } => self.lod.set_columns(dim, all, part, &cols),
+            // chiacraft (join-speed, 12-03): kept in order and taken in a few at a time
+            // (`take_lod_columns`): a big world's join sent every saved far column at once (92
+            // million on the imported world), all taken in one frame, 8.6 s before the entry (lc9).
+            ToClient::LodColumns { dim, all, part, cols } => self.lod_inbox.push_back((dim, all, part, cols, 0)),
             // chiacraft, test only: an imported world's far grid; upstream's distant terrain
             // doesn't read it (yet, `notes/ENGINE_CHANGES.md`).
             ToClient::LodFar { .. } => {}
