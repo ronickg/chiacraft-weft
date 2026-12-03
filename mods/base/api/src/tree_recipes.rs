@@ -146,6 +146,27 @@ pub const RECIPES: &[Recipe] = &[
         leaf_along: true,
         ..Recipe::BASE
     },
+    // A black alder (Alnus glutinosa, variety B6): the aspen's young, a fuller crown lower down;
+    // the grown one colonizes (`colonize::ALDER`).
+    Recipe {
+        log: "base:alder_log",
+        height: 10.0,
+        width_loss: 0.07,
+        drift: 3.0,
+        droop: 0.2,
+        branch_start: 0.4,
+        branch_every: 0.9,
+        branch_angle: 45.0,
+        branch_width: 0.4,
+        orders: 1,
+        branch_len: 0.35,
+        taper: 0.6,
+        leaf_r: 1.5,
+        leaf_ry: 1.1,
+        ragged: 0.5,
+        leaf_along: true,
+        ..Recipe::BASE
+    },
     // An acacia: a trunk leaning a little, forking low into leaders, under one wide flat parasol.
     Recipe {
         log: "base:acacia_log",
@@ -731,6 +752,7 @@ pub const COLONIZED: &[crate::colonize::Colonize] = &[
     crate::colonize::BIRCH,
     crate::colonize::ASPEN,
     crate::colonize::MAPLE,
+    crate::colonize::ALDER,
     crate::colonize::ACACIA,
     crate::colonize::IPE,
     crate::colonize::ANDIROBA,

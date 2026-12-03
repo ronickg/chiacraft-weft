@@ -76,6 +76,7 @@ pub fn register(r: &mut Registry) {
         .tint(foliage, muted(0x59ae30))
         .tint(&base_api::trees::EVERGREEN, muted(evergreen_of(0x59ae30)))
         .tint(&base_api::trees::YELLOW_LEAVES, muted(yellow_of(0x59ae30)))
+        .tint(&base_api::trees::RED_LEAVES, muted(0x59ae30))
         .tag("forest")
         .tag("animals")
         // A site in a 5 x 5 cell at 0.55 (220 a hectare, Research round 7's 170-244) and more in
@@ -85,7 +86,8 @@ pub fn register(r: &mut Registry) {
         .set(&RIVERSIDE_TREES, 0.2)
         .set(&STAND_TREES, 0.12)
         .set(&GRASS_COVER, vitals::forage::grass_cover("base:forest").unwrap_or(vitals::forage::GRASS_COVER_ELSE))
-        .set_text(&TREE_KINDS, "base:birch_log:1 base:oak_log:4");
+        .set_text(&TREE_KINDS, "base:birch_log:1 base:oak_log:4")
+        .set_text(&RIVERSIDE_KINDS, "base:alder_log:2 base:oak_log:1");
     r.biome(&BIRCH_FOREST)
         .tint(water, WATER_TINT)
         .set(&CLIMATE, base_api::climate("base:birch_forest"))
@@ -97,13 +99,15 @@ pub fn register(r: &mut Registry) {
         .tint(foliage, muted(0x6ba941))
         .tint(&base_api::trees::EVERGREEN, muted(evergreen_of(0x6ba941)))
         .tint(&base_api::trees::YELLOW_LEAVES, muted(yellow_of(0x6ba941)))
+        .tint(&base_api::trees::RED_LEAVES, muted(0x6ba941))
         .tag("forest")
         .tag("animals")
         .set(&TREES, 0.55)
         .set(&RIVERSIDE_TREES, 0.2)
         .set(&GRASS_COVER, vitals::forage::grass_cover("base:birch_forest").unwrap_or(vitals::forage::GRASS_COVER_ELSE))
         .set(&STAND_TREES, 0.15)
-        .set_text(&TREE_KINDS, "base:birch_log");
+        .set_text(&TREE_KINDS, "base:birch_log")
+        .set_text(&RIVERSIDE_KINDS, "base:alder_log:2 base:birch_log:1");
     r.biome(&TAIGA)
         .set(&CLIMATE, base_api::climate("base:taiga"))
         .set(&BOULDERS, 0.25)
@@ -113,6 +117,7 @@ pub fn register(r: &mut Registry) {
         .tint(foliage, muted(0x68a464))
         .tint(&base_api::trees::EVERGREEN, muted(evergreen_of(0x68a464)))
         .tint(&base_api::trees::YELLOW_LEAVES, muted(yellow_of(0x68a464)))
+        .tint(&base_api::trees::RED_LEAVES, muted(0x68a464))
         .tint(water, 0x5c6c96)
         .tag("forest")
         .tag("cold")
@@ -123,7 +128,8 @@ pub fn register(r: &mut Registry) {
         .set(&STAND_TREES, 0.12)
         // Spruce with larch among it (variety C4): the boreal forest's tamarack, and the slopes of a
         // range under its treeline (taiga cooled by the height) gold in autumn as the Engadin's.
-        .set_text(&TREE_KINDS, "base:spruce_log:4 base:larch_log:1");
+        .set_text(&TREE_KINDS, "base:spruce_log:4 base:larch_log:1")
+        .set_text(&RIVERSIDE_KINDS, "base:alder_log:1 base:spruce_log:1");
     r.biome(&SNOWY)
         .set(&CLIMATE, base_api::climate("base:snowy_plains"))
         .set(&BOULDERS, 0.2)
@@ -136,6 +142,7 @@ pub fn register(r: &mut Registry) {
         .tint(foliage, muted(0x60a17b))
         .tint(&base_api::trees::EVERGREEN, muted(evergreen_of(0x60a17b)))
         .tint(&base_api::trees::YELLOW_LEAVES, muted(yellow_of(0x60a17b)))
+        .tint(&base_api::trees::RED_LEAVES, muted(0x60a17b))
         .tint(water, 0x585c8c)
         .tag("cold")
         .tag("animals")
@@ -318,12 +325,14 @@ pub fn register(r: &mut Registry) {
         .tint(foliage, muted(0x346e1e))
         .tint(&base_api::trees::EVERGREEN, muted(0x2c5a22))
         .tint(&base_api::trees::YELLOW_LEAVES, muted(0x4a8a28))
+        .tint(&base_api::trees::RED_LEAVES, muted(0x346e1e))
         .tag("forest")
         .tag("animals")
         .set(&TREES, 0.8)
         .set(&STAND_TREES, 0.15)
         .set(&GRASS_COVER, vitals::forage::grass_cover("base:old_growth_forest").unwrap_or(vitals::forage::GRASS_COVER_ELSE))
-        .set_text(&TREE_KINDS, "base:oak_log:6 base:spruce_log:2 base:birch_log:1");
+        .set_text(&TREE_KINDS, "base:oak_log:6 base:spruce_log:2 base:birch_log:1")
+        .set_text(&RIVERSIDE_KINDS, "base:alder_log:2 base:oak_log:1");
     // Coast redwood forest (variety plan D, Ronald 12-03: "a massive redwood biome"): Prairie
     // Creek's old growth, red columns some 95 blocks tall standing close, at 0.9 per 24 x 24 cell
     // about twice the sequoia grove's, Douglas fir (spruce stands in) and a few tanoaks (oak) between
@@ -390,7 +399,8 @@ pub fn register(r: &mut Registry) {
         .set(&RIVERSIDE_TREES, 0.2)
         .set(&STAND_TREES, 0.12)
         .set(&GRASS_COVER, vitals::forage::grass_cover("base:woodland_hardwoods").unwrap_or(vitals::forage::GRASS_COVER_ELSE))
-        .set_text(&TREE_KINDS, "base:maple_log:4 base:birch_log:2 base:oak_log:1 base:spruce_log:1");
+        .set_text(&TREE_KINDS, "base:maple_log:4 base:birch_log:2 base:oak_log:1 base:spruce_log:1")
+        .set_text(&RIVERSIDE_KINDS, "base:alder_log:1 base:maple_log:1");
     r.biome(&OCEAN)
         .tint(grass, muted(ENGINE_GRASS))
         .tint(foliage, muted(ENGINE_FOLIAGE))
@@ -572,7 +582,7 @@ pub fn register(r: &mut Registry) {
         .thin_share(land::riverside_share)
         .thin_by_height(land::treeline_thin(), land::TREELINE_THIN_PER_BLOCK, SEA)
         .impostor()
-        .plan(tree);
+        .plan(riverside_tree);
     // Wild cherries in groves (`CHERRY_TREES`): a site per 4 x 4 cell only in the grove patches (a
     // noise some 320 blocks across, about 1.8% of the ground), among the forest's trees; a little taller than the oaks, so
     // their spring blossom shows over the canopy.

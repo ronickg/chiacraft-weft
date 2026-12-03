@@ -94,10 +94,11 @@ const fn l(
 
 /// Each biome's layers. Floors: Białowieża's leaf litter and moss, Fairbanks' moss carpet,
 /// Konza's, the llanos' and Sonora's bare stony ground. Shrubs: Białowieża's hazel and hornbeam
-/// under the oaks; Moscow's rowan and raspberry under birches (birch leaves stand in); Fairbanks'
-/// willow at the edges and juniper; Konza's dogwood and sumac thickets (oak leaves stand in); the
-/// llanos' and the Pantanal's scattered shrubs; Davos' juniper mats; the tundra's dwarf willow;
-/// Sonora's creosote bush.
+/// under the oaks; Moscow's rowan and hazel under birches; Fairbanks' willow, alder at the edges
+/// and juniper; Konza's sumac and dogwood thickets (oak leaves stand in for the dogwood); the
+/// llanos' and the Pantanal's scattered shrubs; Davos' juniper mats; the tundra's dwarf willow and
+/// dwarf birch; Sonora's creosote bush (variety B2-B6: the rowan's, hazel's, hornbeam's and dwarf
+/// shrubs' art stands in from the birch's and oak's until their own comes).
 pub const LAYERS: [Layers; 15] = [
     // Konza's tallgrass: big bluestem two metres high among the shorter grasses, Kentucky
     // bluegrass in patches, mullein on the disturbed ground (naturalised across the prairie).
@@ -121,7 +122,15 @@ pub const LAYERS: [Layers; 15] = [
         grasses: "base:tall_grass:2 base:short_grass:2",
         herbs: "base:inula:1 base:verbascum:1",
         herb_share: 0.03,
-        ..l("base:forest", "base:leaf_litter:3 base:moss_block:1", 0.25, 0.05, 0.2, "base:oak_leaves:3 base:birch_leaves:1", 0.15)
+        ..l(
+            "base:forest",
+            "base:leaf_litter:3 base:moss_block:1",
+            0.25,
+            0.05,
+            0.2,
+            "base:hazel_leaves:2 base:hornbeam_leaves:1 base:oak_leaves:1",
+            0.15,
+        )
     },
     // Hubbard Brook's northern hardwoods (variety C2): a deep leaf litter, hobblebush and striped
     // maple under the canopy (dogwood and the maple's own young stand in), ferns and fungi, young
@@ -158,7 +167,7 @@ pub const LAYERS: [Layers; 15] = [
             0.4,
             0.1,
             0.16,
-            "base:oak_leaves:3 base:birch_leaves:1",
+            "base:hornbeam_leaves:2 base:hazel_leaves:2 base:rowan_leaves:1",
             0.3,
         )
     },
@@ -169,15 +178,24 @@ pub const LAYERS: [Layers; 15] = [
         grasses: "base:tall_grass:2 base:bluegrass:1 base:short_grass:1",
         herbs: "base:inula",
         herb_share: 0.02,
-        ..l("base:birch_forest", "base:leaf_litter", 0.15, 0.06, 0.18, "base:birch_leaves:2 base:oak_leaves:1", 0.25)
+        ..l("base:birch_forest", "base:leaf_litter", 0.15, 0.06, 0.18, "base:rowan_leaves:2 base:hazel_leaves:1 base:birch_leaves:1", 0.25)
     },
     Layers {
         mushrooms: "base:chanterelle:2 base:porcini:2 base:mushroom_red:1",
         mushroom_cover: 0.1,
         grasses: "base:tall_grass:2 base:bluegrass:1",
-        ..l("base:taiga", "base:moss_block:3 base:podzol:1", 0.2, 0.03, 0.16, "base:willow_leaves:2 base:juniper_leaves:1", 0.25)
+        ..l(
+            "base:taiga",
+            "base:moss_block:3 base:podzol:1",
+            0.2,
+            0.03,
+            0.16,
+            "base:willow_leaves:2 base:juniper_leaves:1 base:alder_leaves:1",
+            0.25,
+        )
     },
-    l("base:snowy_plains", "", 0.0, 0.0, 0.1, "base:willow_leaves", 0.0),
+    // The tundra's dwarf birch and dwarf willow mats, knee-high (variety B5).
+    l("base:snowy_plains", "", 0.0, 0.0, 0.1, "base:dwarf_willow_leaves:2 base:dwarf_birch_leaves:1", 0.0),
     // Edmonton's parkland: rough fescue and bluegrass between the groves, snowberry and willow
     // thickets at their edges, aspen suckers spreading the groves (variety C3).
     Layers {

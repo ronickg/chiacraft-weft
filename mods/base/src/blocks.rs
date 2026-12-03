@@ -77,6 +77,13 @@ pub static SALAL_LEAVES: Block = Block::named("salal_leaves");
 pub static RHODODENDRON_LEAVES: Block = Block::named("rhododendron_leaves");
 /// The plains' thickets' smooth sumac (variety B4).
 pub static SUMAC_LEAVES: Block = Block::named("sumac_leaves");
+/// The understory's own shrubs (variety B2, B3, B5): rowan under the birches and in the old growth,
+/// hazel and hornbeam under the oaks, dwarf birch and dwarf willow mats on the snowy plains.
+pub static ROWAN_LEAVES: Block = Block::named("rowan_leaves");
+pub static HAZEL_LEAVES: Block = Block::named("hazel_leaves");
+pub static HORNBEAM_LEAVES: Block = Block::named("hornbeam_leaves");
+pub static DWARF_BIRCH_LEAVES: Block = Block::named("dwarf_birch_leaves");
+pub static DWARF_WILLOW_LEAVES: Block = Block::named("dwarf_willow_leaves");
 pub static CREOSOTE_LEAVES: Block = Block::named("creosote_leaves");
 /// Grass two blocks tall (the prairie's big bluestem, the llanos' grasses): `half` lower, upper.
 pub static TALL_GRASS_DOUBLE: Block = Block::named("tall_grass_double");
@@ -176,9 +183,9 @@ pub(crate) fn log(r: &mut Registry, handle: &'static Block, wood: &str, leaves: 
 /// sequoia (`tree_recipes::REDWOOD`), its cones planting it (the sequoia's art stands in until its
 /// own comes). The golden larch of the mountains (variety C4) and the quaking aspen of the parkland
 /// (C3), both gold in autumn; the aspen drops no fruit (""). The red maple of the autumn hardwoods
-/// (C2), scarlet in autumn, its winged seeds planting it. The spruce's, the birch's and the oak's
-/// art stand in until their own comes.
-const WOODS: [(&str, Option<&str>, &str); 14] = [
+/// (C2), scarlet in autumn, its winged seeds planting it. The black alder by the water (B6), no
+/// fruit of ours. The spruce's, the birch's and the oak's art stand in until their own comes.
+const WOODS: [(&str, Option<&str>, &str); 15] = [
     ("mesquite", Some("flat_tree"), "mesquite_pod"),
     ("acuri_palm", Some("palm_tree"), "acuri_nut"),
     ("moriche_palm", Some("palm_tree"), "moriche_fruit"),
@@ -187,6 +194,7 @@ const WOODS: [(&str, Option<&str>, &str); 14] = [
     ("larch", Some("cone_tree"), "larch_cone"),
     ("aspen", Some("slim_tree"), ""),
     ("maple", None, "maple_seed"),
+    ("alder", None, ""),
     ("brazil_nut", None, "brazil_nut"),
     ("cacao", None, "cacao_pod"),
     ("andiroba", None, "andiroba_seed"),
@@ -487,6 +495,17 @@ fn redwoods(r: &mut Registry) {
     // Smooth sumac (variety B4): the plains' thickets, tinted and scarlet in autumn (`Turn::Red`),
     // its leaves the oak's until its own come.
     leaves(r, &SUMAC_LEAVES, "leaves_oak", "stick", None);
+    // The understory's shrubs (variety B2, B3, B5), tinted and turning by `vitals::wild::LEAVES`,
+    // the birch's and the oak's leaves until their own come.
+    for (b, tex) in [
+        (&ROWAN_LEAVES, "leaves_birch"),
+        (&HAZEL_LEAVES, "leaves_oak"),
+        (&HORNBEAM_LEAVES, "leaves_oak"),
+        (&DWARF_BIRCH_LEAVES, "leaves_birch"),
+        (&DWARF_WILLOW_LEAVES, "leaves_birch"),
+    ] {
+        leaves(r, b, tex, "stick", None);
+    }
     for (b, shut, open) in [
         (&SALAL_LEAVES, "leaves_dogwood_green", "leaves_dogwood_green"),
         (&RHODODENDRON_LEAVES, "leaves_azalea", "leaves_flowering_azalea"),
