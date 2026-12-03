@@ -457,6 +457,45 @@ pub async fn advancements(t: T) -> R {
     Ok(())
 }
 
+/// chiacraft (player test 12-02): the game's windows (inventory, skills, stats, advancements)
+/// replace each other instead of stacking. Ten switches between the inventory and the skill tree,
+/// then ten between Stats and Advancements, and one Escape is back in the game (it took one per
+/// switch). The inventory's server menu closes when the skill tree replaces it.
+pub async fn game_windows_replace(t: T) -> R {
+    t.flat().await?;
+    for i in 0..10 {
+        t.open_screen("core:menu", |t| {
+            t.c().menu_open(&Menu::named("core:inventory"));
+        })
+        .await?;
+        t.frames(2).await?;
+        // The inventory's own tab, as a player clicks it.
+        t.click_until_screen("text:Skills", "base:web").await?;
+        t.until("the inventory's menu closed", Duration::from_secs(3), |t| t.c().menu().is_none())
+            .await
+            .map_err(|e| format!("switch {i}: {e}"))?;
+    }
+    for _ in 0..5 {
+        t.click_until_screen("text:Stats", "base:stats").await?;
+        t.frames(2).await?;
+        t.click_until_screen("text:Advancements", "base:advancements").await?;
+        t.frames(2).await?;
+    }
+    t.c().input_key("Escape", 0.0);
+    t.no_screen().await?;
+    t.frames(10).await?;
+    t.check(t.c().screen().is_empty(), "a screen came back after one Escape");
+    // A real sub-screen still stacks: Advancements from the pause menu returns to it.
+    t.c().menu_open(&screens::PAUSE);
+    t.screen("core:pause").await?;
+    t.c().menu_open(&Menu::named("base:advancements"));
+    t.screen("base:advancements").await?;
+    t.c().input_key("Escape", 0.0);
+    t.screen("core:pause").await?;
+    t.c().input_key("Escape", 0.0);
+    t.no_screen().await
+}
+
 fn bed_spawn(t: &T) -> Option<[i32; 3]> {
     t.c()
         .view()
@@ -2467,6 +2506,17 @@ pub async fn replaced_plants_drop(t: T) -> R {
     Ok(())
 }
 
+/// Waits `secs` of the client's game time, what the player moves by: a frame's time, but at most
+/// 0.25 s of one (`step_physics`); the game time it waited.
+async fn game_secs(t: &T, secs: f64) -> Result<f64, String> {
+    let mut game = 0.0;
+    while game < secs {
+        t.frames(1).await?;
+        game += (t.state().dt as f64).min(0.25);
+    }
+    Ok(game)
+}
+
 /// Sprinting under water swims in a low box at about 3.9 blocks a second, where wading does 2;
 /// lava is not swum in, unless something worn says so (`swims_in`, testkit's on a chestplate).
 pub async fn swimming(t: T) -> R {
@@ -2483,14 +2533,27 @@ pub async fn swimming(t: T) -> R {
         t.c().teleport([s.x, f[1] as f64 + 8.0, f[2] as f64 + 0.5]);
         t.secs(0.3).await?;
         t.c().set_look(0.0, pitch);
-        t.hold("core:sprint", 2.0);
-        t.hold("core:forward", 2.0);
-        t.secs(1.0).await?;
+        // Held by the wall's clock (`hold`): long enough for a slow GPU's 1.8 s of game time,
+        // let go after the window.
+        t.hold("core:sprint", 8.0);
+        t.hold("core:forward", 8.0);
+        game_secs(&t, 1.0).await?;
+        let t0 = t.op("ticks").await?.trim().parse::<f64>().unwrap_or(0.0);
+        // Speed by the game's own time, not the wall's: the client moves the player a step each
+        // 1/20 s of frame time but takes at most 0.25 s from one frame (`step_physics`), so on a slow
+        // GPU (CI's lavapipe, 12-02: 2.99 blocks/s, the 5090 3.94 at 20.0 server ticks/s) the wall
+        // ran ahead of the swim. The window is 0.8 s of game time.
         let from = t.state().pos;
-        t.secs(0.8).await?;
+        let w0 = std::time::Instant::now();
+        let game = game_secs(&t, 0.8).await?;
         let to = t.state().pos;
+        t.hold("core:sprint", 0.05);
+        t.hold("core:forward", 0.05);
+        let t1 = t.op("ticks").await?.trim().parse::<f64>().unwrap_or(0.0);
+        let wall = w0.elapsed().as_secs_f64();
+        t.note(format!("window: {game:.2} s of game time in {wall:.2} s, the server {:.0} ticks", t1 - t0));
         t.secs(1.0).await?;
-        Ok::<(f64, f64), String>((((to.x - from.x).powi(2) + (to.z - from.z).powi(2)).sqrt() / 0.8, to.y - from.y))
+        Ok::<(f64, f64), String>((((to.x - from.x).powi(2) + (to.z - from.z).powi(2)).sqrt() / game.max(0.05), to.y - from.y))
     };
     pool("water").await?;
     t.secs(0.5).await?;

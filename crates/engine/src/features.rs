@@ -28,6 +28,9 @@ pub struct FeatureDef {
     pub owner: ModId,
     pub impostor: bool,
     pub surface_cover: Option<(ModId, abi::Callback)>,
+    /// chiacraft (finish pool S5b): whether it may write into a cube's trees
+    /// (`comp::feature::TOUCHES`, `SPARES_TREES`).
+    pub touches: Touches,
     pub stage: u32,
     /// From the name, so adding one moves none of the others.
     pub salt: u64,
@@ -48,6 +51,28 @@ pub struct FeatureDef {
     /// chiacraft: starts on a grid thinned by where they stand (`comp::feature::THIN`), before
     /// the shape is worked out; distant terrain thins its far trees alike.
     pub thin: Option<Thin>,
+}
+
+/// chiacraft (finish pool S5b): what a feature says of the trees' blocks in a cube.
+#[derive(Clone, Copy)]
+pub enum Touches {
+    /// Nothing said: it may write anywhere.
+    Unknown,
+    /// `spares_trees`: over the ground, only into air or a liquid.
+    Never,
+    /// Asked a cube at a time.
+    Asked(ModId, abi::Callback),
+}
+
+impl Touches {
+    /// For the log.
+    pub fn said(&self) -> &'static str {
+        match self {
+            Touches::Unknown => "says nothing",
+            Touches::Never => "says it spares trees",
+            Touches::Asked(..) => "said it does not touch the cube",
+        }
+    }
 }
 
 /// chiacraft: where `mask` is over 0, one start in `keep` stays (0: none), in biomes with

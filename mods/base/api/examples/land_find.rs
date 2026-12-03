@@ -170,7 +170,8 @@ fn main() {
                 let mut ground = |x: i32, z: i32| h(x, z);
                 l::glacier(&f, x, z, h(x, z), &mut ground)
             }
-            "flooded" => l::tropical_water(&f, x, z, h(x, z)).is_some(),
+            // Its still water stands only in the tropical forest (`tropical_water` asks the ground alone).
+            "flooded" => l::overworld_biome(&f, x * 16, z * 16) == "tropical_forest" && l::tropical_water(&f, x, z, h(x, z)).is_some(),
             "canyon" => l::canyons(&f, x * 16, z * 16) < -16 * 24,
             b => l::overworld_biome(&f, x * 16, z * 16) == b,
         }

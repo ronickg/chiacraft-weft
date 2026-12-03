@@ -327,7 +327,7 @@ fn client(r: &mut Registry) {
     });
     // The stats (the UI redo's stats screen): the level on a badge with the XP bar and the points
     // to place, then each stat as a bar with its value inside, its points and a +.
-    r.menu(&SCREEN).screen(|ui| {
+    r.menu(&SCREEN).game_window().screen(|ui| {
         let tabs: [crate::window::Tab; 1] = [("window.base.tab.advancements", |c| {
             c.client().menu_open(&crate::advancements::SCREEN);
         })];
