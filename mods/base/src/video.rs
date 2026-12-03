@@ -166,7 +166,7 @@ static SHADOW_FAR: Config<i32> = Config::named("core:shadow_far");
 /// lod-ab 11-28): the floor between far trees in their shade, as the near trees' is.
 static SHADOW_FAR_TREES: Config<bool> = Config::named("core:shadow_far_trees");
 static POST_LOW: Config<bool> = Config::named("core:post_low");
-/// Distant terrain's detail (`core:lod_detail`, Far view): 4 as made, 12 Distant Horizons' cells.
+/// Distant terrain's detail (`core:lod_detail`, Far view): 4 as made (the engine's most, 1-4), 2 on phones.
 static LOD_DETAIL: Config<i32> = Config::named("core:lod_detail");
 /// Blocks past the cubes where distant terrain stays at 1-block cells (`core:lod_block_ring`; 0 off).
 static LOD_BLOCK_RING: Config<i32> = Config::named("core:lod_block_ring");
@@ -1256,7 +1256,10 @@ const PARTS: [Row; 42] = [
         set: |v| ALPHA_COVERAGE.set(v as i32),
         shown: |v| word(["off", "plants", "all"][(v as usize).min(2)]),
     },
-    Row { key: "far_detail", values: &[4.0, 8.0, 12.0], get: || LOD_DETAIL.get() as f64, set: |v| LOD_DETAIL.set(v as i32), shown: number },
+    // 2/3/4, what the engine takes (`core:lod_detail` 1-4 since 35cea102a): 8 and 12 were clamped
+    // to 4 and did nothing. Finer was tried (fardetail, fdt2 12-03, lod_hv7imp at view 16): 6 and 8
+    // don't fit the far tiles' memory, the floor stays at 1 and 2 and the land ends coarser than at 4.
+    Row { key: "far_detail", values: &[2.0, 3.0, 4.0], get: || LOD_DETAIL.get() as f64, set: |v| LOD_DETAIL.set(v as i32), shown: number },
     // The ring past the cubes drawn at 1-block cells (lod-block-ring, 12-03): crowns just past the
     // cubes as fine as the cubes', not 2-4-block boxes.
     Row {

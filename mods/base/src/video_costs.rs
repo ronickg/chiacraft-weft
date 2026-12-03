@@ -79,8 +79,8 @@ const TABLE: &[(&str, f64, f64, f64)] = &[
     ("aa", 2.0, 0.07, 2.4),
     // Look's HDR numbers (+0.1-0.24 ms at 3456 wide), an estimate at 1080p.
     ("hdr", 1.0, 0.15, f64::NAN),
-    // Far detail 12 over 4: Far view's bench at the far spot (fdb4/fdb12, 11-06), frame 0.62 → 0.95 ms.
-    ("far_detail", 12.0, 0.33, f64::NAN),
+    // Far detail: 4 is the most the engine draws (12 was clamped to 4, so fdb12's +0.33 ms over 4,
+    // 11-06, was noise or another change). 2 and 3 under 4 not measured yet: no cost shown.
     // Fine ring past blocks (lod-block-ring br3, 12-03: 5090 alone, 1600x900, view 32, popDUg's six
     // legs, 96 over 0: frame medians +0.23 to +1.14 ms, +0.70 on average; br2's fly +0.54). 32 and
     // 64 not measured: the ring's area, so its tiles, grows about with its width.
