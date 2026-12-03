@@ -8,7 +8,8 @@
 //! far map is: anchored to a place snapped to `MID_ANCHOR` blocks and moved across the light in
 //! whole texels (`light_box`), so walking never moves its texels in the world and it is drawn
 //! again only when the anchor or the sun's step moves, or terrain changed (after a few frames).
-//! `core:shadow_mid` 0 (as made): no map, nothing drawn, the pack reads the far map as before.
+//! On by default (Ronald, 12-03: "On at 2048"; off on a phone). `core:shadow_mid` 0: no map, nothing drawn,
+//! the pack reads the far map as before.
 
 use glam::{DVec3, Mat4, Vec3};
 use weft_render::{Backend, BufferId, TextureId};
@@ -46,7 +47,7 @@ fn setting(name: &str, default: f64) -> f64 {
 
 impl ShadowMid {
     pub fn on() -> bool {
-        setting("core:shadow_mid", 0.0) > 0.5
+        setting("core:shadow_mid", 1.0) > 0.5
     }
 
     fn wanted_size() -> u32 {

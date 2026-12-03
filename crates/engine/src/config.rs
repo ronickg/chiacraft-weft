@@ -743,8 +743,9 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
         // blocks to each side, cubes only, kept between frames as the far map is
         // (`chiacraft::shadow_mid`): the forest floor past the near map's reach shaded in texels of
         // 0.39 blocks (`core:shadow_mid_size` 2048; 4096: 0.2) instead of the far map's block.
-        // 0 off (as made) while it is looked at.
-        number("core:shadow_mid", ck::BOOL, 0.0, 0.0, 1.0, 0.0),
+        // On by default at 2048 (Ronald via Manager, 12-03: "On at 2048"; +0.13 ms GPU on the 5090,
+        // 16 MB); off on a phone, whose shadow budget is the near map's.
+        number("core:shadow_mid", ck::BOOL, if phone { 0.0 } else { 1.0 }, 0.0, 1.0, 0.0),
         number("core:shadow_mid_size", ck::INT, 2048.0, 1024.0, 4096.0, 1024.0),
         // Sun and moon shadows traced through the scene instead of the shadow maps, on a GPU with
         // ray queries (Vulkan's; not the Mac or phones): ultra, off unless chosen.
