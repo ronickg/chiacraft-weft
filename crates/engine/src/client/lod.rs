@@ -94,6 +94,18 @@ fn block_ring(view: i32) -> i32 {
     if r == 0 || view <= 0 { 0 } else { view * 16 - 8 + r }
 }
 
+/// chiacraft (ringbudget, 12-03): `core:lod_ring_share` (0.75): the share of the far-tile
+/// budget the selection may fill, in quads, before the block ring's splits stop (`select`). The
+/// rest is room for fades, start-up overlap and spares (`ROOM_SHARE` 0.85 is where `make_room` lets
+/// spares go).
+fn ring_share() -> f64 {
+    config::try_by_name("core:lod_ring_share").map_or(0.75, |id| config::get(id).clamp(0.0, 1.0))
+}
+
+/// A tile's quads before any of its level is made (fcr on the import: 7.8k at level 0, 17k at 1,
+/// about 10k above); only until the level's mean is known.
+const RING_GUESS_QUADS: usize = 8000;
+
 fn split_keep() -> f64 {
     config::try_by_name("core:lod_split_keep").map_or(0.125, |id| config::get(id).max(0.0))
 }
@@ -3835,6 +3847,26 @@ impl Lod {
         }
         let mut leaves = tree.len();
         let mut refused = 0;
+        // chiacraft (ringbudget, 12-03): the ring's splits are held to the far-tile memory, in
+        // quads: each tile's as last meshed, else its level's mean among the tiles made. At view 32
+        // on the import the ring at 96 wanted 11.5-11.8M of the 12.58M quads (fcr; 6.4-7.7M without
+        // it), and any fade or start-up overlap then failed an upload and raised the floor (fc3c:
+        // 64-block slabs). Ring splits stop at `ring_share()` of the budget; the nearest, largest
+        // tiles split first, so the ground just past the cubes keeps its blocks.
+        let mean = {
+            let mut sum = [(0usize, 0usize); MAX_LEVEL as usize + 1];
+            for (k, &q) in &self.made_quads {
+                let e = &mut sum[k.level as usize];
+                *e = (e.0 + q as usize, e.1 + 1);
+            }
+            sum.map(|(q, n)| if n > 0 { q / n } else { 0 })
+        };
+        let quads_of = |k: &TileKey| -> usize {
+            self.made_quads.get(k).map_or_else(|| if mean[k.level as usize] > 0 { mean[k.level as usize] } else { RING_GUESS_QUADS }, |&q| q as usize)
+        };
+        let cap = (super::world_render::lod_budget_quads() as f64 * ring_share()) as usize;
+        let mut quads: usize = tree.iter().map(quads_of).sum();
+        let mut ring_held = 0;
         // chiacraft (lod-ab, 12-01): `core:lod_split_keep` (0.125): a tile split now (shown finer)
         // stays split while the tree is within the budget and this share over it; a new split needs the
         // budget itself. Without the gap, two tiles near the budget's edge traded places as the camera
@@ -3864,11 +3896,17 @@ impl Lod {
             // level 0 (1-block cells) over the budget, so the first tiles past the cubes are as fine
             // as they are (lc13: level 1-2 there at fov 70, their crowns 2-4-block boxes).
             let in_ring = key.level > 0 && (key.distance(p).0 as i32) < view.ring;
-            if !in_ring && leaves + count - 1 > limit {
+            let added = children.iter().flatten().map(quads_of).sum::<usize>().saturating_sub(quads_of(&key));
+            let ring_room = in_ring && quads + added <= cap;
+            if in_ring && !ring_room {
+                ring_held += 1;
+            }
+            if !ring_room && leaves + count - 1 > limit {
                 refused += 1;
                 continue;
             }
             leaves = leaves + count - 1;
+            quads += added;
             for child in children.into_iter().flatten() {
                 tree.insert(child);
                 if let Some(candidate) = priority(child) {
@@ -3877,7 +3915,12 @@ impl Lod {
             }
         }
         if flap_log() {
-            log::info!("lod budget: {leaves} leaves of {budget}, {refused} splits refused, tree {}", tree.len());
+            log::info!(
+                "lod budget: {leaves} leaves of {budget}, {refused} splits refused, tree {}, ~{:.2}M quads (ring cap {:.2}M, {ring_held} ring splits held)",
+                tree.len(),
+                quads as f64 / 1e6,
+                cap as f64 / 1e6
+            );
         }
         tree
     }
