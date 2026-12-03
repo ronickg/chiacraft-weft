@@ -43,8 +43,9 @@ pub fn terrain(r: &mut Registry) {
     // chiacraft (finish pool F2): rock faces' falls and landmarks' "anything here" per cube column.
     crate::developer::page(r.config(&COLUMN_SKIPS).bool(false));
     // chiacraft (tarn-touch): tarn water says it touches a cube only where a column's water reaches
-    // over that column's ground in it, off as before (every cube under the highest tarn near).
-    crate::developer::page(r.config(&TARN_TOUCH).bool(false));
+    // over that column's ground in it; on by default since tree-point-on (off: every cube under the
+    // highest tarn near).
+    crate::developer::page(r.config(&TARN_TOUCH).bool(true));
     // finish pool S5b: what each says of the trees (distant trees read as points where nothing
     // after them may write). Rock faces, cave mouths, glaciers, the fray and sea sand write only
     // at or under their column's ground (`spares_trees`); tarns, coral, landmarks and tropical
@@ -598,7 +599,7 @@ pub static COLUMN_SKIPS: Config<bool> = Config::named("column_skips");
 
 /// chiacraft (tarn-touch, 12-02): whether `tarn_touches` asks each column's water level
 /// (`tarn_level_kept`) instead of saying yes under the highest tarn near; `base:tarn_touch`, on the
-/// Developer page, off as before. The same blocks either way (it only says which cubes
+/// Developer page, on by default (12-02, tree-point-on). The same blocks either way (it only says which cubes
 /// `core:tree_point` may read trees in as points).
 pub static TARN_TOUCH: Config<bool> = Config::named("tarn_touch");
 

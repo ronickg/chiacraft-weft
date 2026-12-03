@@ -1167,7 +1167,9 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
         // no), instead of the cube of every feature made (nc72 d0: 11.3k cubes, 23.8 s on the LOD
         // workers a popQ run). Off: as before. Exact by construction where the features say true;
         // `core:terrain_check` compares and names the feature that wrote a differing block. Read once.
-        number("core:tree_point", ck::INT, 0.0, 0.0, 1.0, 1.0),
+        // On by default since tree-point-on (12-02, Manager: x5/x6 0 differ, popQ q1 vs q0 536 vs 681,
+        // t1 vs t0 499 vs 577 with base:tarn_touch; the default pair and the tropical/coral gate nc81).
+        number("core:tree_point", ck::INT, 1.0, 0.0, 1.0, 1.0),
         // chiacraft (terrain thread T1, 12-01, no page): the client terrain thread lights cubes
         // with the light pool instead of waiting on it (`client::terrain::helped`), on (nc40:
         // 20x p95 ~190 ms better in both runs); off: as before. The same results in the same
