@@ -2407,6 +2407,39 @@ impl Lod {
         }
     }
 
+    /// chiacraft (join-speed, 12-03): a later slice of a whole list of saved columns
+    /// (`Client::take_lod_columns`) was added after other frames: the merged cells are made again
+    /// and the tiles over its area (`lo..=hi`, block columns) that were made or asked since are
+    /// made again. In one frame, as all parts came before, no tile was made in between.
+    pub fn columns_area_changed(&mut self, lo: IVec2, hi: IVec2) {
+        self.merged.clear();
+        self.columns_version += 1;
+        if self.ready.is_empty() && self.pending.is_empty() {
+            return;
+        }
+        let detail_margin = self.terrain.as_deref().map_or(1, |t| t.detail_margin);
+        let hit = |key: &TileKey| {
+            let side = (CELLS as i64) << key.level;
+            let border = i64::from(sample_margin(key.level, detail_margin));
+            let (x0, z0) = (key.x as i64 * side - border, key.z as i64 * side - border);
+            let (x1, z1) = (x0 + side + 2 * border, z0 + side + 2 * border);
+            (lo.x as i64) < x1 && (hi.x as i64) >= x0 && (lo.y as i64) < z1 && (hi.y as i64) >= z0
+        };
+        let keys: Vec<TileKey> = self
+            .ready
+            .keys()
+            .chain(self.pending.iter())
+            .filter(|k| hit(k))
+            .copied()
+            .collect();
+        for key in keys {
+            self.churn[3] += u32::from(self.stale.insert(key));
+        }
+        if !self.stale.is_empty() {
+            self.dirty = true;
+        }
+    }
+
     pub(super) fn set_edits(&mut self, dim: u32, all: bool, edits: &[crate::server::area::AreaFill]) {
         let reset = all || dim != self.edits_dim;
         let detail_margin = self.terrain.as_deref().map_or(1, |t| t.detail_margin);
