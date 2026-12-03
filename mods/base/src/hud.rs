@@ -171,6 +171,11 @@ fn food_tile(ui: &mut Ui, k: usize) {
     });
 }
 
+/// Fingers play: the HUD leaves out key hints and the longest lines (`TOUCH_CONTROLS`).
+fn touch() -> bool {
+    weft_sdk::settings::TOUCH_CONTROLS.get()
+}
+
 const SHORTCUTS: [&str; 4] = ["inventory", "recipes", "stats", "advancements"];
 
 /// The max health the HUD shows, in the vitals' units: the engine's whole max (base's fed max with
@@ -398,8 +403,13 @@ pub fn register(r: &mut Registry) {
             t.set("hud.base.position", &[Arg::Int(me.pos.x.floor() as i64), Arg::Int(me.pos.z.floor() as i64)]);
         });
     });
-    // A framed picture per screen, its key beside it.
+    // A framed picture per screen, its key beside it. Not on a phone, which has no keys: its
+    // inventory button opens the inventory, whose tabs lead to Stats and Advancements, and the
+    // pause menu has Advancements too (Pixel 10, 12-03: "E Inventory", "R Recipes" hints).
     r.hud_element(&HUD_SHORTCUTS, hud_anchor::TOP_LEFT, 10, |ui| {
+        if touch() {
+            return;
+        }
         ui.column(S::column().gap(2.0), |ui| {
             for name in SHORTCUTS {
                 ui.row(S::row().gap(3.0).center(), |ui| {

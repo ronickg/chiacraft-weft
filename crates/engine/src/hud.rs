@@ -286,6 +286,10 @@ pub struct Hud {
     names: Vec<String>,
     /// Where the joystick's knob is from its middle (`touch::Touches::knob`).
     pub knob: glam::Vec2,
+    /// chiacraft: the screen's edges kept clear, GUI pixels (`touch::safe_area`), and those the
+    /// current tree was built with.
+    pub safe: [f32; 4],
+    safe_built: [f32; 4],
 }
 
 impl Hud {
@@ -499,6 +503,7 @@ impl Hud {
         let look_note = LOOK_NOTE.load(std::sync::atomic::Ordering::Relaxed);
         let look_progress = if look_note == 1 { LOOK_PROGRESS.load(std::sync::atomic::Ordering::Relaxed) } else { 0 };
         if self.key == Some(key)
+            && self.safe_built == self.safe
             && self.helm_held == helm_held
             && self.by_face_placement == by_face
             && self.look_note == look_note
@@ -509,6 +514,8 @@ impl Hud {
         self.look_note = look_note;
         self.look_progress = look_progress;
         self.key = Some(key);
+        self.safe_built = self.safe;
+        let safe = self.safe;
         self.helm_held = helm_held;
         self.by_face_placement = by_face;
         let c = content();
@@ -584,6 +591,7 @@ impl Hud {
                 .filter(|h| h.anchor != a::DEBUG_LEFT && h.anchor != a::DEBUG_RIGHT)
                 .map(|h| (h.name.clone(), h.anchor.clone(), h.order, Part::Mod(h.owner, h.cb))),
         );
+        let touch_size = |a: &str| touch_buttons.iter().find(|b| b.action == a).map(|b| b.size);
         let mut placed: Vec<Placed> = all
             .into_iter()
             .filter(|e| shown(e.3))
@@ -591,6 +599,10 @@ impl Hud {
                 let p = self.layout.get(&name).cloned().unwrap_or_default();
                 let at = match part {
                     Part::Place(i) if p.flow.is_none() => p.at.or(places()[i].at),
+                    // chiacraft (android-hud-fit): the touch controls' own spots, clear of the
+                    // minimap and inside the safe area, until the player moves them.
+                    Part::Touch(i) if p.flow.is_none() => p.at.or_else(|| crate::touch::default_at(&touch_buttons[i].action, safe, &touch_size)),
+                    Part::Stick if p.flow.is_none() => p.at.or_else(|| crate::touch::default_at(crate::touch::STICK_ACTION, safe, &touch_size)),
                     _ => p.at,
                 };
                 let (anchor, order) = p.flow.unwrap_or((anchor, order));
@@ -750,19 +762,18 @@ impl Hud {
                 let b = &touch_buttons[i];
                 ui.panel("touch_button", Style::default().size(b.size, b.size).center(), |ui| {
                     let placement = b.action == crate::input::PLACEMENT_MODE;
+                    // chiacraft: the grid's own picture, a free block's when gridless.
                     let label = if placement {
-                        crate::touch::Label::Text(
-                            lang.get(if by_face { "hud.placement.gridless" } else { "hud.placement.grid" })
-                                .into(),
-                        )
+                        crate::touch::Label::Icon(if by_face { "touch_gridless" } else { "touch_grid" })
                     } else {
                         crate::touch::label(input, &b.action)
                     };
                     match label {
                         crate::touch::Label::Icon(icon) => {
-                            let side = (b.size * 0.6).round();
+                            // chiacraft: whole GUI pixels of the 16-texel glyph (half of the side).
+                            let side = (b.size * 0.5).round().max(8.0);
                             ui.add(
-                                Kind::Image { texture: format!("core:gui/{icon}"), color: 0xFFFFFFC0 },
+                                Kind::Image { texture: format!("core:gui/{icon}"), color: 0xFFFFFFE0 },
                                 Style::default().size(side, side),
                             );
                         }
@@ -851,14 +862,18 @@ impl Hud {
         };
         // Both halves start at zero height and split the rest evenly, so the crosshair sits at the
         // exact screen center whatever they contain.
-        ui.container(Style::row().h(0.0).grow().pad(4.0).align(Align::Start), |ui| {
+        // chiacraft: the safe area's insets on a phone (`touch::safe_area`) added to the margins.
+        let [sl, st, sr, sb] = safe;
+        let mut top_row = Style::row().h(0.0).grow().align(Align::Start);
+        top_row.pad = [4.0 + sl, 4.0 + st, 4.0 + sr, 4.0];
+        ui.container(top_row, |ui| {
             // Half the screen each, so wide text on one side never pushes the other off screen
             // (the two may overlap on narrow screens, like vanilla's).
             let left = stack(ui, &[a::DEBUG_LEFT, a::TOP_LEFT], false, Style::default().w(0.0).grow(), Align::Start);
             ui.set_id(left, LEFT_COLUMN);
             stack(ui, &[a::DEBUG_RIGHT, a::TOP_RIGHT], false, Style::default().w(0.0).grow(), Align::End);
         });
-        stack(ui, &[a::TOP_CENTER], false, Style::default().at(window.x / 2.0, 4.0, [0.5, 0.0]), Align::Center);
+        stack(ui, &[a::TOP_CENTER], false, Style::default().at(window.x / 2.0, 4.0 + st, [0.5, 0.0]), Align::Center);
         for e in at(CENTER, false) {
             emit(ui, e, Style::default().self_align(Align::Center), Align::Start);
         }
@@ -874,14 +889,15 @@ impl Hud {
                 stack(ui, &[a::UNDER_CROSSHAIR], false, Style::default(), Align::Center);
             },
         );
+        let mut bottom = Style::default()
+            .h(0.0)
+            .grow()
+            .justify(Justify::End)
+            .align(Align::Stretch)
+            .gap(1.0);
+        bottom.pad = [2.0 + sl, 2.0, 2.0 + sr, 2.0 + sb];
         ui.container(
-            Style::default()
-                .h(0.0)
-                .grow()
-                .justify(Justify::End)
-                .align(Align::Stretch)
-                .pad(2.0)
-                .gap(1.0),
+            bottom,
             |ui| {
                 for e in at(CHAT, false) {
                     emit(ui, e, Style::default().self_align(Align::Start), Align::Start);

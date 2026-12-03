@@ -47,6 +47,84 @@ const PREFIX: &str = "core:touch.";
 const DEFAULTS: [(&str, bool); 6] =
     [(ESCAPE, false), ("core:chat", false), ("core:inventory", false), ("core:sneak", true), ("core:jump", false), (PLACEMENT_MODE, false)];
 
+/// chiacraft (android-hud-fit, 12-03): a new button's side by what it does, GUI pixels. Jump is
+/// the thumb's main button and biggest; the menu buttons along the top are smaller, as on Bedrock.
+pub fn default_size(action: &str) -> f32 {
+    match action {
+        "core:jump" => 36.0,
+        "core:sneak" | "core:inventory" => 30.0,
+        ESCAPE | "core:chat" | PLACEMENT_MODE => 24.0,
+        _ => BUTTON_SIZE,
+    }
+}
+
+/// The edges of the screen nothing should sit under (a phone's gesture bar along the bottom, its
+/// rounded corners and the camera's cut-out at the sides), as density-independent pixels:
+/// left, top, right, bottom. Only on a phone (`set_px_per_dp`).
+const SAFE_DP: [f32; 4] = [14.0, 0.0, 14.0, 20.0];
+
+/// Physical pixels per density-independent pixel (Android's `density / 160`), 0 off a phone.
+static PX_PER_DP: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+/// The screen's density, from Android's configuration at the start.
+pub fn set_px_per_dp(v: f32) {
+    let v = if v.is_finite() { v.clamp(0.0, 8.0) } else { 0.0 };
+    PX_PER_DP.store(v.to_bits(), std::sync::atomic::Ordering::Relaxed);
+}
+
+/// The safe area's insets in GUI pixels at GUI scale `scale` (`SAFE_DP`), rounded up; zero off
+/// a phone. The HUD keeps its edges this far in (Pixel 10, 12-03: the hotbar sat under the
+/// gesture bar's pill).
+pub fn safe_area(scale: f32) -> [f32; 4] {
+    let dp = f32::from_bits(PX_PER_DP.load(std::sync::atomic::Ordering::Relaxed));
+    if dp <= 0.0 || scale <= 0.0 {
+        return [0.0; 4];
+    }
+    SAFE_DP.map(|d| (d * dp / scale).ceil())
+}
+
+/// GUI pixels between the touch controls and from the safe area's edge.
+const MARGIN: f32 = 6.0;
+/// GUI pixels the top row keeps clear at the top right: the clock, the position and the minimap
+/// stand there (base's `top_right` elements).
+const TOP_RIGHT_CLEAR: f32 = 76.0;
+
+/// Where a touch control goes until the player moves it (chiacraft, android-hud-fit 12-03), as a
+/// HUD element's free spot `[ax, ay, x, y]`, inside the safe area `safe` (`safe_area`): the
+/// joystick in the bottom left corner; jump in the bottom right corner with sneak and the
+/// inventory in a row to its left, under the minimap; pause, chat and the grid in a row along the
+/// top, left of the clock and the minimap. On the Pixel 10 the stacked column of key squares
+/// covered the minimap. Another action the player added: `None`, in a flow (`place`). `size` is
+/// each button's side, `None` for one the player removed (the row closes up).
+pub fn default_at(action: &str, safe: [f32; 4], size: &dyn Fn(&str) -> Option<f32>) -> Option<[f32; 4]> {
+    let [l, t, r, b] = safe;
+    let bottom = -(MARGIN + b);
+    // Right edges, from the window's right, of the bottom row and the top row.
+    let mut x = -(MARGIN + r);
+    let bottom_row = ["core:jump", "core:sneak", "core:inventory"];
+    let top_row = [ESCAPE, "core:chat", PLACEMENT_MODE];
+    if let Some(i) = bottom_row.iter().position(|a| *a == action) {
+        for a in &bottom_row[..i] {
+            x -= size(a).map_or(0.0, |s| s + MARGIN);
+        }
+        return Some([1.0, 1.0, x, bottom]);
+    }
+    if let Some(i) = top_row.iter().position(|a| *a == action) {
+        x -= TOP_RIGHT_CLEAR;
+        for a in &top_row[..i] {
+            x -= size(a).map_or(0.0, |s| s + MARGIN);
+        }
+        return Some([1.0, 0.0, x, MARGIN + t]);
+    }
+    if action == STICK_ACTION {
+        return Some([0.0, 1.0, MARGIN + l + 4.0, bottom]);
+    }
+    None
+}
+
+/// `default_at`'s name for the joystick (it has no action).
+pub const STICK_ACTION: &str = "";
+
 /// The buttons, the joystick's side, where they are kept, and a count of changes for the HUD.
 struct Layout {
     buttons: Vec<Button>,
@@ -71,7 +149,7 @@ pub fn load(run_dir: &std::path::Path) {
             ("stick", [size]) => stick = size.parse().unwrap_or(STICK_SIZE),
             ("button", [action, size, rest @ ..]) => buttons.push(Button {
                 action: action.to_string(),
-                size: size.parse().unwrap_or(BUTTON_SIZE),
+                size: size.parse().unwrap_or_else(|_| default_size(action)),
                 toggle: rest.first() == Some(&"toggle"),
             }),
             _ => {}
@@ -87,7 +165,7 @@ pub fn load(run_dir: &std::path::Path) {
 pub fn defaults() -> Vec<Button> {
     DEFAULTS
         .iter()
-        .map(|&(action, toggle)| Button { action: action.into(), size: BUTTON_SIZE, toggle })
+        .map(|&(action, toggle)| Button { action: action.into(), size: default_size(action), toggle })
         .collect()
 }
 
@@ -117,7 +195,7 @@ pub fn reset_sizes() {
     edit(|l| {
         l.stick = STICK_SIZE;
         for button in &mut l.buttons {
-            button.size = BUTTON_SIZE;
+            button.size = default_size(&button.action);
         }
     });
     save();
@@ -210,7 +288,23 @@ pub enum Label {
     Text(String),
 }
 
+/// chiacraft (android-hud-fit, 12-03): the picture of what a button does, for the actions a phone
+/// starts with (a phone has no keys, so "Esc", "T" or "E" told a player nothing).
+pub fn action_icon(action: &str) -> Option<&'static str> {
+    Some(match action {
+        ESCAPE => "touch_pause",
+        "core:chat" => "touch_chat",
+        "core:inventory" => "touch_inventory",
+        "core:jump" => "touch_jump",
+        "core:sneak" => "touch_sneak",
+        _ => return None,
+    })
+}
+
 pub fn label(input: &Input, action: &str) -> Label {
+    if let Some(icon) = action_icon(action) {
+        return Label::Icon(icon);
+    }
     let keys = keys_of(input, action, false);
     if let [k] = keys[..]
         && let Some(icon) = icon(k)
@@ -552,7 +646,8 @@ impl crate::screens::Screen for TouchButtons {
                                 ui.container(Style::default().grow(), |ui| row(ui, &action));
                                 button(ui, cx, "touch.add", &[], 80.0, move |c| {
                                     let action = a.clone();
-                                    Self::change(c, |all| all.push(Button { action, size: BUTTON_SIZE, toggle: false }));
+                                    let size = default_size(&action);
+                                    Self::change(c, |all| all.push(Button { action, size, toggle: false }));
                                     Self::choose(c, false);
                                 });
                             });

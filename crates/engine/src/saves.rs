@@ -1453,15 +1453,33 @@ impl Screen for CreateWorld {
             // Style 1 (the spacing in `UI Style Guide.md`): fields 22 tall for their 2x text, a
             // label 2 over its field, 8 between the pairs.
             let (field_h, pair_gap, gap) = if framed { (22.0, 2.0, 8.0) } else { (18.0, 4.0, 4.0) };
-            ui.with(fields, Style::default().pad(pad).gap(gap).stretch().w(260.0), |ui| {
-                ui.container(Style::default().gap(pair_gap).stretch(), |ui| {
+            // chiacraft (android-hud-fit): on a phone the name and the seed side by side, the game
+            // mode and cheats too: in a column the Create row ran off the screen (Pixel 10, 12-03).
+            let tight = crate::screens::short(cx);
+            let (fields_style, width) = if tight {
+                (Style::row().pad(pad).gap(gap).stretch().w(500.0).align(crate::ui::Align::End), 500.0)
+            } else {
+                (Style::default().pad(pad).gap(gap).stretch().w(260.0), 260.0)
+            };
+            // The seed's label is the longer: its half the wider.
+            let pair = |s: Style, share: f32| {
+                if tight {
+                    let mut s = s.w(0.0);
+                    s.grow = share;
+                    s
+                } else {
+                    s.stretch()
+                }
+            };
+            ui.with(fields, fields_style, |ui| {
+                ui.container(pair(Style::default().gap(pair_gap), 1.0), |ui| {
                     let t = label(ui, cx, "world.name", &[], "default");
                     crate::screens::field_label(ui, cx, t);
                     // The default name in the player's language (chiacraft; it was "New World" in every one).
                     let name = ui.add(Kind::input(cx.lang.get("world.default_name"), 32), Style::default().h(field_h).stretch());
                     ui.set_id(name, "name");
                 });
-                ui.container(Style::default().gap(pair_gap).stretch(), |ui| {
+                ui.container(pair(Style::default().gap(pair_gap), 1.5), |ui| {
                     let t = label(ui, cx, "world.seed", &[], "default");
                     crate::screens::field_label(ui, cx, t);
                     let seed = ui.add(Kind::input("", 32), Style::default().h(field_h).stretch());
@@ -1471,10 +1489,12 @@ impl Screen for CreateWorld {
             // Every game mode, then hardcore: survival with one life and no cheats.
             let modes = crate::world::GameMode::all().count();
             let (mode, shown, cheats) = (self.mode.clone(), self.mode.clone(), self.cheats.clone());
+            let toggles = tight.then(|| ui.open(Kind::Container { class: None }, Style::row().gap(6.0).w(width)));
+            let half = if tight { (width - 6.0) / 2.0 } else { width };
             bound_button(
                 ui,
                 cx,
-                260.0,
+                half,
                 move || ("world.game_mode".into(), vec![Arg::Key(mode_key(shown.get(), modes))]),
                 move |_| {
                     let next = (mode.get() + 1) % (modes + 1);
@@ -1485,8 +1505,14 @@ impl Screen for CreateWorld {
                 },
             );
             let (cheats, shown) = (self.cheats.clone(), self.cheats.clone());
-            bound_button(ui, cx, 260.0, move || ("world.cheats".into(), vec![on_off(shown.get())]), move |_| cheats.set(!cheats.get()));
-            button(ui, cx, "world.rules", &[], 260.0, |c| c.requests.push(Request::Screen("core:world_rules".into())));
+            bound_button(ui, cx, half, move || ("world.cheats".into(), vec![on_off(shown.get())]), move |_| cheats.set(!cheats.get()));
+            if let Some(row) = toggles {
+                ui.close();
+                for b in ui.nodes[row].children.clone() {
+                    ui.nodes[b].style.grow = 1.0;
+                }
+            }
+            button(ui, cx, "world.rules", &[], width, |c| c.requests.push(Request::Screen("core:world_rules".into())));
             ui.container(Style::row().gap(6.0), |ui| {
                 let (mode, cheats) = (self.mode.clone(), self.cheats.clone());
                 // Create wider than Cancel, so its label has room at 2x (chiacraft, style 1).

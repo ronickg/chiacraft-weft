@@ -93,6 +93,9 @@ pub mod settings {
     pub static LANGUAGE: TextConfig = TextConfig::named("core:language");
     /// 0 = automatic.
     pub static GUI_SCALE: Config<u32> = Config::named("core:gui_scale");
+    /// chiacraft: fingers play (a phone): the touch controls show, and keys a phone has none of
+    /// are not hinted.
+    pub static TOUCH_CONTROLS: Config<bool> = Config::named("core:touch_controls");
     /// Which chat lines show: 0 all, 1 no players' messages, 2 none but replies to one's commands.
     pub static CHAT_VISIBILITY: Config<u32> = Config::named("core:chat_visibility");
     pub static VIEW_DISTANCE: Config<i32> = Config::named("core:view_distance");
