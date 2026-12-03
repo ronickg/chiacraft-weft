@@ -49,6 +49,10 @@ fn pt_tint(tint: u32, biome: u32, x: i32, z: i32) -> vec3<f32> {
 }
 
 fn pt_albedo(h: RtHit) -> vec3<f32> {
+    // The white furnace (debug 29, rt-accuracy): every surface white.
+    if pt.debug == 29u {
+        return vec3(1.0);
+    }
     return h.albedo.rgb * pt_tint(h.tint, h.biome, i32(floor(h.world.x)), i32(floor(h.world.z)));
 }
 
@@ -163,7 +167,13 @@ fn pt_cache_add(i: u32, light: vec3<f32>) {
     if !all(light == light) || !all(abs(light) < vec3(1e30)) {
         return;
     }
-    let q = vec3<u32>(clamp(light, vec3(0.0), vec3(64.0)) * 256.0);
+    // Rounded at random (up with the chance of the fraction), not truncated: truncated, every sample
+    // lost half a step (1/512) on average and any under 1/256 nothing at all, so the dim bounce
+    // light of a lamp-lit room went missing from its cells (rt-accuracy, 12-03). The random number
+    // from the sample's own bits, the slot and the frame.
+    let hs = pt_hash(bitcast<u32>(light.r) ^ pt_hash(i ^ pt_hash(bitcast<u32>(light.g) ^ u32(scene.rt.y))));
+    let u = vec3<f32>(vec3(hs & 1023u, (hs >> 10u) & 1023u, (hs >> 20u) & 1023u)) / 1024.0 + 0.5 / 1024.0;
+    let q = vec3<u32>(clamp(light, vec3(0.0), vec3(64.0)) * 256.0 + u);
     let a = PT_CACHE + i * 4u;
     atomicAdd(&pt_cache[a], q.r);
     atomicAdd(&pt_cache[a + 1u], q.g);
@@ -201,6 +211,12 @@ fn pt_cached(world: vec3<f32>, n: vec3<f32>, dist: f32, u: vec2<f32>) -> vec4<f3
 // `sun` is the traced sun's rgb (`rt_sun`: a stained pane colours it; rt-accuracy, 12-03: as a grey
 // mean, `dot(.., 1/3)`, the patch a red pane throws came out grey).
 fn pt_light_on(n: vec3<f32>, light: vec4<f32>, sun: vec3<f32>, pos: vec3<f32>, rel: vec3<f32>) -> vec3<f32> {
+    // The white furnace (debug 29): no sun, lamps or floor light; the sky's light 1 all round, so the
+    // lightmap's fallback for a surface is its sky level.
+    if pt.debug == 29u {
+        LIGHT_SUN = vec3(0.0);
+        return vec3(light.x);
+    }
     let c = light_on(n, light, 0.0, 1.0, pos, rel);
     let sun_part = palette().sun * light_strength() * sun_facing(n) * sun;
     LIGHT_SUN = sun_part;
@@ -474,6 +490,9 @@ const PT_GLOW_MASK: vec2<f32> = vec2(0.3, 0.75);
 // ray's way (`sky_color`) times it, as Remix's missed rays read the game's sky (remix-gap row 27).
 const OPT_PT_SKY_SEEN: u32 = 116u;
 fn pt_sky_miss(dir: vec3<f32>, world: vec3<f32>, rel: vec3<f32>) -> vec3<f32> {
+    if pt.debug == 29u {
+        return vec3(1.0);
+    }
     let k = fantasy_opt(OPT_PT_SKY_SEEN);
     if k > 0.0 {
         return sky_color(dir) * k;
@@ -1652,6 +1671,11 @@ fn cs_trace(@builtin(global_invocation_id) id: vec3<u32>) {
     }
     let indirect = select(sky_way, bounce, b.hit);
     var diffuse = lit - sky_part + indirect;
+    // The white furnace (debug 29, rt-accuracy): a uniform sky of 1 and white surfaces, nothing else.
+    // Every traced pixel's light must come out 1, whatever the shapes round it (energy kept, not made).
+    if pt.debug == 29u {
+        diffuse = indirect;
+    }
     // The block light, shadowed: its share of the world's light, as much of it as reaches the
     // surface (one light drawn among those near, one shadow ray; frames average it). The
     // lightmap's block light keeps its colour and reach; the held light is not a block's.
@@ -1715,7 +1739,9 @@ fn cs_trace(@builtin(global_invocation_id) id: vec3<u32>) {
         if b2.hit {
             in2 = pt_lit(b2, l, pt_noise(px + vec2(41.0, 13.0)), d2, 0.3, 0u, 0.0);
         } else {
-            in2 = max(light_on(d2, vec4(1.0, 0.0, 0.0, 0.0), 0.0, 1.0, b.world, b.rel) - light_on(d2, vec4(0.0), 0.0, 1.0, b.world, b.rel), vec3(0.0));
+            // As every other ray that gets out (`pt_sky_miss`: the same at `look_pt_sky_seen` 0; under
+            // it, this fill had still read the lightmap's sky).
+            in2 = pt_sky_miss(d2, b.world, b.rel);
         }
         let j = pt_cache_find(pt_cell(b.world, bn, length(b.rel), pt_noise(px + vec2(23.0, 31.0))), true);
         if j >= 0 {
@@ -1731,7 +1757,7 @@ fn cs_trace(@builtin(global_invocation_id) id: vec3<u32>) {
     // already found, and turned the ice cave's thick blue ice milky white (luma 145 against Remix's
     // 58 and 55 without it, d62); thick ice stops the back ray, as it should.
     let sss = select(0.0, gb_s.a, fantasy_opt(OPT_MAT_SSS) > 0.5);
-    if sss > 0.0 {
+    if sss > 0.0 && pt.debug != 29u {
         if dot(ng, l) < 0.0 && light_strength() > 0.0 {
             let back = dot(rt_sun(h.rel - lift, -ng, l, false), vec3(1.0 / 3.0)) * cloud_shadow(h.rel);
             if back > 0.0 {
@@ -1842,6 +1868,8 @@ fn cs_trace(@builtin(global_invocation_id) id: vec3<u32>) {
             // its face's normal, raw, so a probe's pixel maps to a point of the scene.
             case 27u: { out = h.world; }
             case 28u: { out = ng; }
+            // 29: the white furnace (above): the diffuse light alone, 1 where energy is kept.
+            case 29u: { out = diffuse; }
             // 22: the G-buffer's material: red F0 (times 10), green 1 - roughness, blue 1 where the
             // reflection ray is traced (roughness squared under 0.5).
             // 23: the cache's reach: red where the bounce ray met a surface whose cell the cache
