@@ -168,6 +168,8 @@ static SHADOW_FAR_TREES: Config<bool> = Config::named("core:shadow_far_trees");
 static POST_LOW: Config<bool> = Config::named("core:post_low");
 /// Distant terrain's detail (`core:lod_detail`, Far view): 4 as made, 12 Distant Horizons' cells.
 static LOD_DETAIL: Config<i32> = Config::named("core:lod_detail");
+/// Blocks past the cubes where distant terrain stays at 1-block cells (`core:lod_block_ring`; 0 off).
+static LOD_BLOCK_RING: Config<i32> = Config::named("core:lod_block_ring");
 /// DLSS where the renderer has it (windows-dlss5's `dlss.rs`, its own tab): the modes it offers
 /// (bit 1 DLAA; 0 none, also before that branch is in), whether Ray Reconstruction runs, the mode
 /// (0 off, 1 DLAA), DLAA's model and Ray Reconstruction on.
@@ -1066,7 +1068,7 @@ fn row_ui(ui: &mut Ui, t: f32, rows: &'static [Row], i: usize, step: fn(usize, i
 /// Players see the features' rows instead (Ronald, 11-24: the tuning "is more for developer
 /// things"). Traced shadows, reflections and the path tracer's denoiser only where the GPU traces
 /// rays (`traced`).
-const PARTS: [Row; 40] = [
+const PARTS: [Row; 41] = [
     Row {
         key: "shadows",
         values: &[0.0, 1.0, 2.0],
@@ -1255,6 +1257,15 @@ const PARTS: [Row; 40] = [
         shown: |v| word(["off", "plants", "all"][(v as usize).min(2)]),
     },
     Row { key: "far_detail", values: &[4.0, 8.0, 12.0], get: || LOD_DETAIL.get() as f64, set: |v| LOD_DETAIL.set(v as i32), shown: number },
+    // The ring past the cubes drawn at 1-block cells (lod-block-ring, 12-03): crowns just past the
+    // cubes as fine as the cubes', not 2-4-block boxes.
+    Row {
+        key: "far_block_ring",
+        values: &[0.0, 32.0, 64.0, 96.0],
+        get: || LOD_BLOCK_RING.get() as f64,
+        set: |v| LOD_BLOCK_RING.set(v as i32),
+        shown: |v| if v == 0.0 { word("off") } else { ("blocks".into(), v as i64) },
+    },
     Row {
         key: "shadow_far",
         values: &[0.0, 400.0, 1000.0, 2000.0, 2400.0],
@@ -1343,10 +1354,14 @@ pub(crate) fn traced_measurable(key: &str) -> Option<bool> {
     )
 }
 
-/// A part a step on, on the Developer screen: the quality becomes Custom.
+/// A part a step on, on the Developer screen: the quality becomes Custom. Not a traced part: no
+/// preset sets one (opt-in, `feature_parts`), so switching it on keeps the preset (Manager 12-03:
+/// Ultra then traced shadows on read Custom).
 fn step_part(i: usize, dir: i32) {
     step_row(&PARTS[i], dir);
-    QUALITY.set(4);
+    if !PARTS[i].key.starts_with("rt_") {
+        QUALITY.set(4);
+    }
 }
 
 /// The Developer screen (`developer.rs`): the parts' rows, then the look's tuning knobs.
@@ -1458,6 +1473,7 @@ pub(crate) fn measured_rows(tab: crate::video_costs::Tab) -> Vec<crate::video_co
                 ("mist_volume", 0.6),
                 ("shafts", 0.4),
                 ("far_ao", 0.4),
+                ("far_block_ring", 0.6),
                 ("bloom_levels", 0.4),
                 ("dof", 0.4),
                 ("effect_detail", 0.4),
@@ -1684,8 +1700,10 @@ pub fn register(r: &mut Registry) {
                     row_ui(ui, t, &ROWS, i, step);
                 }
                 // The distant terrain's detail: the engine's, so here with the pack on or off.
-                if let Some(i) = PARTS.iter().position(|r| r.key == "far_detail") {
-                    row_ui(ui, t, &PARTS, i, step_part);
+                for key in ["far_detail", "far_block_ring"] {
+                    if let Some(i) = PARTS.iter().position(|r| r.key == key) {
+                        row_ui(ui, t, &PARTS, i, step_part);
+                    }
                 }
                 // Ray tracing's own rows where the GPU traces rays (Planner from Ronald, 11-25: each
                 // with its row and cost): traced shadows, reflections, path-traced lighting.

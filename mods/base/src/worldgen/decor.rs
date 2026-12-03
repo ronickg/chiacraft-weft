@@ -320,13 +320,36 @@ pub(super) fn decorate(g: &mut Gen) {
                         g.set(x, y, z, flower);
                     }
                 } else if roll < flower_chance + grass_chance {
-                    // Part of it two blocks tall where the biome grows it (`TALL_GRASS_SHARE`).
+                    // Part of it two blocks tall where the biome grows it (`TALL_GRASS_SHARE`), a few
+                    // herbs among it (`HERB_SHARE`); each kind in patches of one some 5 blocks across
+                    // (`GRASS_KINDS`, `TALL_GRASS_KINDS`, `HERB_KINDS`: variety B1).
                     let double = TALL_GRASS_SHARE.on_biome(b).unwrap_or(0.0) as f64;
-                    if y + 1 < 16 && g.get(x, y + 1, z) == 0 && unit(hash(seed ^ 0x2A55, wx as i64, 0, wz as i64)) < double {
-                        g.set(x, y, z, state_with(TALL_GRASS_DOUBLE.id(), "half", "lower").unwrap_or(TALL_GRASS_DOUBLE.id()));
-                        g.set(x, y + 1, z, state_with(TALL_GRASS_DOUBLE.id(), "half", "upper").unwrap_or(TALL_GRASS_DOUBLE.id()));
+                    let room = y + 1 < 16 && g.get(x, y + 1, z) == 0;
+                    let patch = grass_patch(seed, wx, wz);
+                    let herb = HERB_SHARE.on_biome(b).unwrap_or(0.0) as f64;
+                    let tuft = unit(hash(seed ^ 0x2A55, wx as i64, 0, wz as i64));
+                    let herb = (room && tuft >= 1.0 - herb)
+                        .then(|| HERB_KINDS.on_biome(b).and_then(|l| l.pick(patch)))
+                        .flatten();
+                    if let Some(herb) = herb {
+                        // Upstream's herbs are one block drawn two cells tall.
+                        g.set(x, y, z, herb);
+                    } else if room && tuft < double {
+                        let tall = TALL_GRASS_KINDS
+                            .on_biome(b)
+                            .and_then(|l| l.pick(patch))
+                            .unwrap_or(TALL_GRASS_DOUBLE.id());
+                        // Two blocks (the tall grass's halves), or one drawn two cells tall.
+                        match (state_with(tall, "half", "lower"), state_with(tall, "half", "upper")) {
+                            (Some(lower), Some(upper)) => {
+                                g.set(x, y, z, lower);
+                                g.set(x, y + 1, z, upper);
+                            }
+                            _ => g.set(x, y, z, tall),
+                        }
                     } else {
-                        g.set(x, y, z, TALL_GRASS.id());
+                        let grass = GRASS_KINDS.on_biome(b).and_then(|l| l.pick(patch));
+                        g.set(x, y, z, grass.unwrap_or(TALL_GRASS.id()));
                     }
                 } else {
                     // The bare soil: mushrooms at the foot of a trunk (`MUSHROOMS`), then ferns
