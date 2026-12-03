@@ -667,20 +667,20 @@ fn machine_screen(ui: &mut Ui, slots: impl FnOnce(&mut Ui)) {
     // Drawn by the mod's GUI shader (`shader` in `gui/testmod_panel.gui`).
     ui.panel("testmod_panel", S::column().pad(7.0).gap(4.0), |ui| {
         ui.title();
-        ui.row(S::row().gap(8.0), |ui| {
-            ui.column(S::column().gap(2.0), |ui| {
-                ui.text_bind(|c, out| {
-                    let e = c.menu_component(&ENERGY).unwrap_or_default();
-                    out.set("testmod.energy", &[Arg::Int(e.stored), Arg::Int(e.capacity)]);
-                });
-                ui.progress_bind("energy", S::default().size(80.0, 8.0), |c| {
-                    c.menu_component(&ENERGY)
-                        .map_or(0.0, |e| ratio(e.stored as u32, e.capacity as u32))
-                });
+        ui.column(S::column().gap(2.0), |ui| {
+            ui.text_bind(|c, out| {
+                let e = c.menu_component(&ENERGY).unwrap_or_default();
+                out.set("testmod.energy", &[Arg::Int(e.stored), Arg::Int(e.capacity)]);
             });
-            ui.spacer();
-            ui.row(S::row().gap(6.0), slots);
+            ui.progress_bind("energy", S::default().size(80.0, 8.0), |c| {
+                c.menu_component(&ENERGY)
+                    .map_or(0.0, |e| ratio(e.stored as u32, e.capacity as u32))
+            });
         });
+        // chiacraft (ci-water-1202): the slots on a row of their own, under the energy: beside it
+        // they sat in the panel's top right, under base's sort and put-away buttons and the X
+        // (`storage.rs`, the menus' corner), and testkit's `liquid_slot` clicked the buttons.
+        ui.row(S::row().gap(6.0), slots);
         ui.player_inventory(true);
     });
 }

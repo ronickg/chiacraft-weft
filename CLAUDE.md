@@ -55,11 +55,16 @@ in our crates and mods.
 
 `./target/release/weft --world <name> --script <file>` runs a testkit script (`loaded`, `idle`,
 `chat`, `wait`, `key`, `hold <action> <secs>`, `cursor`, `click`, `tap <screen> <query>`, `shot`,
-`where`, `leave`, `quit`; `/tk give|fill|spawn|mode|hurt_me|attr`). Worlds are saved under
+`where`, `leave`, `quit`, `fly`, `travel <secs> linear`, `allow_death`, `until warmed|pack_ready|compiling < n`;
+`/tk give|fill|spawn|mode|hurt_me|attr`; the full list is in `mods/testkit/src/script.rs`). Worlds are saved under
 `run/saves/<name>`, and a reused name keeps its inventory: use a fresh name per check.
 Two traps that broke several scripts: `hold` waits until it releases unless given `nowait` (with `nowait`, follow it with a `wait` of its length),
 and in `look <yaw> <pitch>` a positive pitch looks up (look down to aim at the ground).
 A third, for noise and dither in shots: under `/tick freeze` the shader clock (`params.w`) stops, so an effect jittered by it shows a standing pattern in a frozen shot that TAA cannot average; `scene.frame.w` (the frame count) keeps moving. Check which clock your jitter uses, and judge noise or grain also in a shot with ticks running.
+Built-in guards: a death stops a script (`VOID: player died ...`, exit code 3) unless it says
+`allow_death`; a script line changing a setting the launch holds (`--config`, `--view`) fails before
+the run starts; every run writes `run.json` (exe sha256, git commit, args, settings, pack hash, GPU)
+in its run dir, the proof of what ran.
 Never launch the game yourself: the testers ("Tester", "Tester 2") run every script
 (`.claude/skills/session-crew/SKILL.md`).
 

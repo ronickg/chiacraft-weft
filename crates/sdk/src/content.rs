@@ -3111,8 +3111,13 @@ pub struct BiomeBuilder<'a> {
 impl BiomeBuilder<'_> {
     /// Where field `name` of the terrain fits it; given again, the new range replaces the old.
     fn range(self, name: &str, range: impl std::ops::RangeBounds<f64>) -> Self {
+        self.cooled(name, range, 0.0, 0)
+    }
+    /// chiacraft (terrain-wins): where field `name`, cooled by `per_block` (field units a block)
+    /// times the column's height above `from` (blocks), is in `range` (`BiomeRule::cooled`).
+    pub fn cooled(self, name: &str, range: impl std::ops::RangeBounds<f64>, per_block: f64, from: i32) -> Self {
         let (min, max) = crate::terrain::range_f64(range);
-        self.push(&crate::comps::biome::RANGES, abi::RuleRange { name: name.to_string(), min, max })
+        self.push(&crate::comps::biome::RANGES, abi::RuleRange { name: name.to_string(), min, max, per_block, from })
     }
     /// Where the climate fits it, like `0.35..` or `..-0.45` (from inclusive, to exclusive);
     /// the terrain's fields are about -1.4..1.4. Without one it fits everywhere.

@@ -18,16 +18,34 @@ const EVERY: u64 = calendar::DAY_TICKS / 4;
 /// sure our tree colors match the bliss/dh ... As i want the trees also to match ideally for
 /// testing"): leaves tinted as Minecraft's (`/rule base:mc_leaf_colours 1`): each base biome's
 /// broadleaf leaves its Minecraft biome's foliage colour and its grass that biome's grass colour (the
-/// colormaps at its temperature and downfall, read off Ronald's own client jar; not muted), spruce-like leaves Minecraft's fixed
-/// spruce colour, birch-like its birch colour, and no seasonal turn (Bliss's seasons are off).
+/// colormaps at its temperature and downfall, read off Ronald's own client jar; not muted), evergreen
+/// leaves as `mc_evergreen`, birch-like its fixed birch colour, and no seasonal turn (Bliss's seasons are off).
 /// Water too, Minecraft's own colour (`mc_water`): base's is muted toward the sky it mirrors, for
 /// the shader pack, so with no pack it stood grey-blue and flat beside vanilla's saturated blue
 /// (Planner's plain-look sheet in Bliss's world, 11-06).
 pub static MC_LEAF_COLOURS: Config<u32> = Config::named("mc_leaf_colours");
 
-/// Minecraft's fixed leaf colours (`FoliageColor`): spruce's and birch's.
+/// Minecraft's fixed leaf colours (`FoliageColor`): spruce's, birch's and the mangrove's.
 const MC_SPRUCE: u32 = 0x619961;
 const MC_BIRCH: u32 = 0x80a755;
+const MC_MANGROVE: u32 = 0x92c648;
+
+/// Minecraft's colour for base's evergreen leaves (`base_api::trees::EVERGREEN`) in a biome whose
+/// foliage colour is `foliage`. Minecraft fixes it per block (spruce's, the mangrove's) and tints the
+/// rest (jungle leaves) by the biome; base's evergreens share one tint kind per biome, so each biome
+/// takes the colour of the evergreen it has: spruce's in the conifer biomes, the mangrove's in the
+/// mangrove swamps, else the biome's foliage. All spruce-coloured, an imported jungle's leaves stood
+/// grey-green beside vanilla's bright jungle green (mc1202 r1, `3-forest_oak` and `9-dawn_cathedral`).
+fn mc_evergreen(id: u32, foliage: u32) -> u32 {
+    use crate::worldgen::*;
+    if [&TAIGA, &SNOWY, &SEQUOIA_GROVE, &MOUNTAINS].iter().any(|b| b.id() == id) {
+        MC_SPRUCE
+    } else if [&MC_MANGROVE_SWAMP, &MC_MANGROVE_SWAMP_DARK].iter().any(|b| b.id() == id) {
+        MC_MANGROVE
+    } else {
+        foliage
+    }
+}
 
 /// Minecraft's water colours (its biomes' `water_color`): most biomes', the swamp's, a warm and a
 /// lukewarm ocean's.
@@ -102,8 +120,20 @@ fn mc_foliage() -> Vec<(u32, u32, u32)> {
 /// when the mod isn't there.
 const MC_OTHER_MODS: [(&str, u32, u32); 1] = [("animals:red_dunes", 0x9e814d, 0x90814d)];
 
+/// The snow lying by height in each biome (`vitals::air::SnowProfile::pack`) as a tint kind no
+/// block takes: the shader pack reads it per surface (`snow_profile` in `look.wgsl`), so a far
+/// desert is no longer dusted with the snow where the player stands and winter lowers the snow on
+/// far hills (terrain-wins, 12-02). Its default: no snow at any height.
+pub static SNOW_LINE: TintKind = TintKind::named("base:snow_line");
+const NO_SNOW: u32 = 0x00_FF_FF;
+
+/// The snow's tints are told again once they change, at most this often (ticks): a new tint list
+/// makes the client blend its columns again.
+const SNOW_RETELL: u64 = 600;
+
 pub fn register(r: &mut Registry) {
     r.config(&MC_LEAF_COLOURS).choice(0, &["off", "on"]).world();
+    r.tint_kind(&SNOW_LINE, NO_SNOW);
     r.world_tick(tick);
 }
 
@@ -120,19 +150,26 @@ fn biomes() -> &'static [(u32, Climate)] {
 fn tick(w: &World) {
     // A second at a time, and only on a new quarter day (or a time set by hand), or when the
     // Minecraft leaf colours were turned on or off.
-    let mc = MC_LEAF_COLOURS.get() == 1;
+    // The Minecraft look (`mc_look.rs`, a client setting: in a game this process hosts, the host's
+    // look; a dedicated server's is off) takes Minecraft's colours too.
+    let mc = MC_LEAF_COLOURS.get() == 1 || crate::mc_look::on();
     if w.game_time() % 20 != 0 || (!mc && SEASONS.on_dimension(w.dimension()).unwrap_or(0) != calendars::FOUR) {
         return;
     }
     let time = w.day_time();
     let quarter = (time / EVERY) * 2 + mc as u64;
-    static TOLD: Mutex<Vec<(u32, u64)>> = Mutex::new(Vec::new());
+    // The snow lying by height (`weather::snow_profiles`): told with the colours, and again on its
+    // own once it changes, at most every `SNOW_RETELL` ticks.
+    let snow = if mc { Vec::new() } else { crate::weather::snow_profiles() };
+    type Told = (u32, u64, Vec<(u32, u32)>, u64);
+    static TOLD: Mutex<Vec<Told>> = Mutex::new(Vec::new());
     {
         let mut told = TOLD.lock().unwrap();
+        let now = w.game_time();
         match told.iter_mut().find(|t| t.0 == w.dimension()) {
-            Some(t) if t.1 == quarter => return,
-            Some(t) => t.1 = quarter,
-            None => told.push((w.dimension(), quarter)),
+            Some(t) if t.1 == quarter && (t.2 == snow || now < t.3 + SNOW_RETELL) => return,
+            Some(t) => *t = (t.0, quarter, snow.clone(), now),
+            None => told.push((w.dimension(), quarter, snow.clone(), now)),
         }
     }
     let leaf_kinds = [&tints::FOLIAGE, &base_api::trees::EVERGREEN, &base_api::trees::YELLOW_LEAVES];
@@ -141,7 +178,7 @@ fn tick(w: &World) {
         for (id, colour, grass) in mc_foliage() {
             tints.push((id, &tints::FOLIAGE, colour));
             tints.push((id, &tints::GRASS, grass));
-            tints.push((id, &base_api::trees::EVERGREEN, MC_SPRUCE));
+            tints.push((id, &base_api::trees::EVERGREEN, mc_evergreen(id, colour)));
             tints.push((id, &base_api::trees::YELLOW_LEAVES, MC_BIRCH));
         }
         for &(id, _) in biomes() {
@@ -167,6 +204,9 @@ fn tick(w: &World) {
             if now != base {
                 tints.push((id, &tints::GRASS, now));
             }
+        }
+        if let Some(&(_, packed)) = snow.iter().find(|s| s.0 == id) {
+            tints.push((id, &SNOW_LINE, packed));
         }
         let strength = foliage::strength(c.seasons);
         if strength <= 0.0 {

@@ -30,11 +30,25 @@ fn launch_pack() -> Option<String> {
 /// with one change, picked with `--shader-pack chiacraft_<name>`): both get the screen effects, so
 /// a shader change can be tried on a PC run without a build of its own (Trees, 11-06). Only
 /// `chiacraft` itself is written and kept up to date by the game.
-fn is_ours(pack: &str) -> bool {
+pub(crate) fn is_ours(pack: &str) -> bool {
     pack == ID
         || pack
             .strip_prefix(ID)
             .is_some_and(|rest| rest.starts_with('_'))
+}
+
+/// chiacraft's pack is off (turned off in Shader Packs, or another pack chosen) and not by the
+/// Minecraft look: the presets and the effect rows then change nothing, and the Graphics tabs say
+/// so (Mac look test, 12-02: Ronald turned the pack off, picked High and Max, and saw nothing
+/// change). The shader switch stays apart from the presets: none of them turns it back on.
+pub(crate) fn off() -> bool {
+    !is_ours(&SHADER_PACK.get()) && !crate::mc_look::on()
+}
+
+/// Turns chiacraft's pack back on (the Graphics tabs' "Turn on"): the engine loads it at the next
+/// frame, as when it is picked in Shader Packs.
+pub(crate) fn turn_on() {
+    SHADER_PACK.set(ID);
 }
 
 const LOOK: &str = include_str!("../shaderpack/look.wgsl");
@@ -42,7 +56,13 @@ const LOOK: &str = include_str!("../shaderpack/look.wgsl");
 /// Numbers the pack shares with the game's own code, written in front of every file so there is
 /// one value of each (`vitals`).
 fn shared_numbers() -> String {
-    format!("// From vitals::air (mods/base/src/shaderpack.rs).\nconst MIST_TOP: f32 = {:.1};\n", vitals::air::MIST_TOP)
+    format!(
+        "// From vitals::air (mods/base/src/shaderpack.rs).\nconst MIST_TOP: f32 = {:.1};\n\
+         // The snow lying by height per biome (`seasons::SNOW_LINE`, `vitals::air::SnowProfile::pack`): its tint kind.\n\
+         const TINT_SNOW: u32 = {}u;\n",
+        vitals::air::MIST_TOP,
+        crate::seasons::SNOW_LINE.id() + 1
+    )
 }
 
 const FILES: [(&str, &str); 8] = [
@@ -76,6 +96,10 @@ pub fn register_for_scripts(r: &mut Registry) {
     static TIMES: AtomicU32 = AtomicU32::new(0);
     r.client_frame(|c| {
         let Some(pack) = launch_pack() else { return };
+        // The Minecraft look keeps every pack off while it is on (`mc_look.rs`).
+        if crate::mc_look::on() {
+            return;
+        }
         let after: f32 = weft_sdk::client::launch_option("shader-pack-after")
             .and_then(|s| s.parse().ok())
             .unwrap_or(0.0);
@@ -210,14 +234,18 @@ fn install(c: &Client) {
         }
     }
     let mut changed = files_changed && SHADER_PACK.get() == ID;
-    // `--shader-pack <id>` picks one for this run (a script checking the look).
-    if let Some(pack) = launch_pack() {
+    // `--shader-pack <id>` picks one for this run (a script checking the look), unless the
+    // Minecraft look is on (`mc_look.rs`: it keeps packs off).
+    if let Some(pack) = launch_pack().filter(|_| !crate::mc_look::on()) {
         if SHADER_PACK.get() != pack {
             SHADER_PACK.set(&pack);
             changed = true;
         }
     } else if !automated {
-        if SHADER_PACK.get().is_empty() {
+        if SHADER_PACK.get().is_empty() && crate::mc_look::on() {
+            // The Minecraft look (`mc_look.rs`) keeps it off.
+            weft_sdk::info!("shader pack: off for the Minecraft look");
+        } else if SHADER_PACK.get().is_empty() {
             SHADER_PACK.set(ID);
             changed = true;
             weft_sdk::info!("shader pack: none chosen, {ID} on");

@@ -811,6 +811,12 @@ pub struct DimensionDef {
     pub features: Vec<crate::features::FeatureDef>,
     /// Per feature on a grid, its starts by grid cell, worked out once.
     pub starts: Vec<weft_noise::cache::ColumnCache<Option<std::sync::Arc<crate::features::Start>>>>,
+    /// chiacraft (near cubes, warm A): the cells each of `starts` holds, once `core:start_cells`
+    /// was read (`features::start_at`).
+    pub starts_sized: std::sync::OnceLock<usize>,
+    /// chiacraft (near cubes B): per (stage, ground) of its grid features, whether a site reads its
+    /// surface block from the terrain (`features::site_reads_terrain`), worked out once.
+    pub site_terrain: std::sync::OnceLock<Vec<(u32, Option<u32>, bool)>>,
     /// Columns from `column`, for a dimension without a terrain.
     pub column_cache: weft_noise::cache::ColumnCache<[abi::TerrainColumn; 256]>,
     /// Per cube column, the starts on a grid that reach into it (`features::column_starts`):
@@ -819,6 +825,9 @@ pub struct DimensionDef {
     /// Per cube column, the heights of mods' own landforms the GPU's terrain takes
     /// (`terrain_gpu::custom_heights`, chiacraft): their code runs once per column.
     pub custom_cache: weft_noise::cache::ColumnCache<Vec<i32>>,
+    /// chiacraft (G1): how many of the first features only touch buried cells
+    /// (`features::buried_prefix`), worked out once.
+    pub buried: std::sync::OnceLock<crate::features::Buried>,
 }
 
 impl DimensionDef {
@@ -1830,9 +1839,12 @@ fn bake_dimension(e: &Entry) -> DimensionDef {
         daylight,
         features: Vec::new(),
         starts: Vec::new(),
+        starts_sized: Default::default(),
+        site_terrain: Default::default(),
         column_cache: weft_noise::cache::ColumnCache::new(4096),
         sites: weft_noise::cache::ColumnCache::new(32768),
         custom_cache: weft_noise::cache::ColumnCache::new(32768),
+        buried: Default::default(),
     }
 }
 
@@ -1873,9 +1885,12 @@ fn void_dimension() -> DimensionDef {
         daylight: Vec::new(),
         features: Vec::new(),
         starts: Vec::new(),
+        starts_sized: Default::default(),
+        site_terrain: Default::default(),
         column_cache: weft_noise::cache::ColumnCache::new(1),
         sites: weft_noise::cache::ColumnCache::new(1),
         custom_cache: weft_noise::cache::ColumnCache::new(1),
+        buried: Default::default(),
     }
 }
 
@@ -3374,6 +3389,19 @@ fn freeze_features(
                     id.unwrap_or(u32::MAX)
                 }),
         });
+        // chiacraft (terrain-wins): thinning by height (`comp::feature::THIN_GRADE`).
+        let grade_steps: Vec<abi::ExprStep> = e.or(f::THIN_GRADE, Vec::new());
+        let grade = crate::server::terrain::Mask::from_steps(&grade_steps).map(|mask| crate::features::Grade {
+            mask,
+            per_block: crate::server::terrain::per_block_q20(e.or(f::THIN_GRADE_PER_BLOCK, 0.0f32) as f64),
+            from: e.or(f::THIN_GRADE_FROM, 0i32),
+        });
+        if !grade_steps.is_empty() && grade.is_none() {
+            errors.push(format!("{what}: malformed height thinning mask (it may use only temperature, humidity and continent)"));
+        }
+        if grade.is_some() && !matches!(spread, Spread::Grid { .. }) {
+            errors.push(format!("{what}: only starts on a grid (`spacing`) are thinned"));
+        }
         if !thin_steps.is_empty() && thin.is_none() {
             errors.push(format!("{what}: malformed thinning mask (it may use only temperature, humidity and continent)"));
         }
@@ -3382,11 +3410,19 @@ fn freeze_features(
         }
         let mut def = FeatureDef {
             thin,
+            grade,
+            thin_share: e.callback(f::THIN_SHARE),
             impostor: e.has(f::IMPOSTOR),
             surface_cover: e
                 .has(f::SURFACE_PROJECTION)
                 .then(|| e.callback(f::SURFACE_COVER))
                 .flatten(),
+            touches: if e.has(f::SPARES_TREES) {
+                crate::features::Touches::Never
+            } else {
+                e.callback(f::TOUCHES)
+                    .map_or(crate::features::Touches::Unknown, |(owner, cb)| crate::features::Touches::Asked(owner, cb))
+            },
             name: e.name.clone(),
             id,
             owner: e.owner,

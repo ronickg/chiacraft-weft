@@ -379,8 +379,62 @@ fn sample(in: VOut, nuv: vec2<f32>, du: vec2<f32>, dv: vec2<f32>) -> vec4<f32> {
     return mix(a, b, in.blend);
 }
 
+// chiacraft (lod-ab, 12-01, `core:pass_colour`, checks only): each pass draws its own flat colour,
+// shaded by the picture's own brightness, so a frame shows which pass won each pixel: near solid
+// cubes red, near water and glass blue (at their own cover), far ground green, far water cyan, far
+// forests yellow; the sky as it is (`Scene::dlss.w`).
+fn pass_tint(c: vec4<f32>, t: vec3<f32>, keep_alpha: bool) -> vec4<f32> {
+    if scene.dlss.w < 0.5 {
+        return c;
+    }
+    let l = dot(c.rgb, vec3(0.299, 0.587, 0.114));
+    return vec4(t * (0.35 + 0.65 * clamp(l * 2.0, 0.0, 1.0)), select(1.0, c.a, keep_alpha));
+}
+
 @fragment
 fn fs_opaque(in: VOut) -> @location(0) vec4<f32> {
+    return pass_tint(opaque_color(in), vec3(1.0, 0.15, 0.15), false);
+}
+
+// chiacraft (lod-ab, 11-29): the cubes in the band before where they end (`g.extra.y`: that end in its
+// low 16 bits, blocks across from the camera, the band from bit 16), drawn by these (`world_render`'s
+// fade pipelines; `occlusion.wgsl` sends them there), dither into distant terrain, which draws exactly
+// the pixels they leave (`cubes_have`): the tile-to-cube switch is a dither over the band, not a snap.
+fn cube_faded(rel: vec3<f32>, pixel: vec2<f32>) -> bool {
+    let end = f32(g.extra.y & 65535u);
+    if end <= 0.0 {
+        return false;
+    }
+    let band = max(f32(g.extra.y >> 16u), 1.0);
+    let f = clamp((length(rel.xz) - (end - band)) / band, 0.0, 1.0);
+    return lod_threshold(pixel) < f;
+}
+
+@fragment
+fn fs_opaque_fade(in: VOut) -> @location(0) vec4<f32> {
+    if cube_faded(in.rel, in.clip.xy) {
+        discard;
+    }
+    return pass_tint(opaque_color(in), vec3(1.0, 0.15, 0.15), false);
+}
+
+@fragment
+fn fs_cutout_fade(in: VOut) -> @location(0) vec4<f32> {
+    if cube_faded(in.rel, in.clip.xy) {
+        discard;
+    }
+    return pass_tint(cutout_color(in), vec3(1.0, 0.15, 0.15), false);
+}
+
+@fragment
+fn fs_translucent_fade(in: VOut) -> @location(0) vec4<f32> {
+    if cube_faded(in.rel, in.clip.xy) {
+        discard;
+    }
+    return pass_tint(translucent_color(in), vec3(0.15, 0.35, 1.0), true);
+}
+
+fn opaque_color(in: VOut) -> vec4<f32> {
     let du = dpdx(in.uv);
     let dv = dpdy(in.uv);
     let nuv = nearest_uv(in.size, in.uv, du, dv);
@@ -414,6 +468,10 @@ fn backed_hole(in: VOut, nuv: vec2<f32>) -> vec4<f32> {
 
 @fragment
 fn fs_cutout(in: VOut) -> @location(0) vec4<f32> {
+    return pass_tint(cutout_color(in), vec3(1.0, 0.15, 0.15), false);
+}
+
+fn cutout_color(in: VOut) -> vec4<f32> {
     let du = dpdx(in.uv);
     let dv = dpdy(in.uv);
     let nuv = nearest_uv(in.size, in.uv, du, dv);
@@ -494,6 +552,10 @@ fn to_gamma(c: vec3<f32>) -> vec3<f32> {
 
 @fragment
 fn fs_translucent(in: VOut) -> @location(0) vec4<f32> {
+    return pass_tint(translucent_color(in), vec3(0.15, 0.35, 1.0), true);
+}
+
+fn translucent_color(in: VOut) -> vec4<f32> {
     let albedo = translucent_albedo(in);
     let lit = shade(in, albedo);
     clip_dry_liquid(in);
@@ -522,7 +584,7 @@ fn fs_translucent(in: VOut) -> @location(0) vec4<f32> {
 fn fs_layers(in: VOut) -> @location(0) vec4<f32> {
     let color = translucent(in);
     clip_dry_liquid(in);
-    return color;
+    return pass_tint(color, vec3(1.0, 0.15, 0.15), false);
 }
 
 // Water at `albedo`'s alpha over a dark sea floor, mixed in gamma, then fogged (`fs_lod`'s far water).
@@ -732,22 +794,54 @@ fn shown_beside(pos: vec3<f32>) -> bool {
     return shown_by_cubes(pos, 0u) || shown_by_cubes(pos, 1u);
 }
 
-fn lod_fade_visible(fade: f32, pixel: vec2<f32>) -> bool {
-    // Normal LOD tiles are always visible.
-    if fade > 1.0 {
-        return true;
-    }
-
+// chiacraft (lod-ab N3, 11-29): a pixel's place in the fades' 4x4 ordered dither, moved on each frame
+// (`scene.taa_frame.w`, 0 with `core:lod_fade_moving` off) by 7 of its 16 steps, so every pixel
+// goes through all of them in 16 frames and a temporal blend averages a fade into a cross-fade.
+// Both sides of a fade read the same threshold, so they still complement each other every frame.
+fn lod_threshold(pixel: vec2<f32>) -> f32 {
     let bayer = array<u32, 16>(
          0u,  8u,  2u, 10u,
         12u,  4u, 14u,  6u,
          3u, 11u,  1u,  9u,
         15u,  7u, 13u,  5u
     );
-
     let x = u32(pixel.x) & 3u;
     let y = u32(pixel.y) & 3u;
-    let threshold = (f32(bayer[y * 4u + x]) + 0.5) / 16.0;
+    let step = (bayer[y * 4u + x] + 7u * u32(scene.taa_frame.w)) % 16u;
+    return (f32(step) + 0.5) / 16.0;
+}
+
+// chiacraft (lod-ab N3): whether the cubes have the column at `pos` at this pixel: `shown_by_cubes`,
+// and for a column they took less than `core:lod_fade_ms` ago only the share of pixels its fade has
+// reached (a byte a column after the layers, `Lod::update_mask`; 255 done), the tile drawn in the rest.
+fn cubes_have(pos: vec3<f32>, part: u32, pixel: vec2<f32>) -> bool {
+    if !shown_by_cubes(pos, part) {
+        return false;
+    }
+    // chiacraft (lod-ab, 11-29): a pixel the cubes leave in their fade band (`cube_faded`) is ours.
+    if cube_faded(pos - (vec3<f32>(g.cam_cube.xyz * 16) + g.cam_frac.xyz), pixel) {
+        return false;
+    }
+    let half = i32(g.extra.w & 0x7FFFFFu);
+    let w = 2 * half + 1;
+    let col = vec2<i32>(floor(pos.xz / 16.0));
+    let i = u32(((col.y % w) + w) % w * w + ((col.x % w) + w) % w);
+    let words = (u32(w * w) + 31u) / 32u;
+    let mask_header = 2u * words;
+    let fades = mask_header + 2u + u32(w * w) * lod_mask[mask_header + 1u];
+    let byte = (lod_mask[fades + i / 4u] >> ((i % 4u) * 8u)) & 255u;
+    if byte == 255u {
+        return true;
+    }
+    return lod_threshold(pixel) < f32(byte) / 254.0;
+}
+
+fn lod_fade_visible(fade: f32, pixel: vec2<f32>) -> bool {
+    // Normal LOD tiles are always visible.
+    if fade > 1.0 {
+        return true;
+    }
+    let threshold = lod_threshold(pixel);
 
     if fade < 0.0 {
         return threshold >= fade + 1.0;
@@ -779,7 +873,8 @@ fn vs_forest(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -
     out.rel = rel + offset;
     out.clip = scene.view_proj * vec4(out.rel, 1.0);
     out.uv = corner * vec2(0.5, -0.5) + 0.5;
-    out.layer = records[f + 3u];
+    // chiacraft (terrain-wins): the high 16 bits are the tree's biome + 1 (`instance_atlas`).
+    out.layer = records[f + 3u] & 0xffffu;
     out.pos = vec3<f32>((origins[ii].xyz + g.cam_cube.xyz) * 16) + center + offset;
     out.dist = length(out.rel);
     out.backed = bitcast<u32>(f32(data & LOD_DRAW_FADE_MASK) / f32(LOD_DRAW_FADE_MASK) * 3.0 - 1.0);
@@ -818,7 +913,7 @@ fn fs_forest(in: VOut) -> @location(0) vec4<f32> {
     let footprint = max(length(du), length(dv)) * f32(FOREST_FRAME);
     let level = clamp(log2(max(1.0, footprint)), 0.0, log2(f32(FOREST_FRAME)));
     let uv = nearest_uv(f32(FOREST_FRAME), in.uv, du, dv);
-    if !lod_fade_visible(bitcast<f32>(in.backed), in.clip.xy) || shown_by_cubes(in.pos, 0u) {
+    if !lod_fade_visible(bitcast<f32>(in.backed), in.clip.xy) || cubes_have(in.pos, 0u, in.clip.xy) {
         discard;
     }
     let angles = vec2(in.blend, in.size);
@@ -834,7 +929,7 @@ fn fs_forest(in: VOut) -> @location(0) vec4<f32> {
     if p.a < 0.32 {
         discard;
     }
-    return vec4(shade(in, vec4(p.rgb / p.a, 1.0)).rgb, 1.0);
+    return pass_tint(vec4(shade(in, vec4(p.rgb / p.a, 1.0)).rgb, 1.0), vec3(1.0, 1.0, 0.1), false);
 }
 
 @fragment
@@ -845,7 +940,7 @@ fn fs_lod(v: LodOut) -> @location(0) vec4<f32> {
     if !lod_fade_visible(bitcast<f32>(in.backed), in.clip.xy) {
         discard;
     }
-    if shown_by_cubes(in.pos, 0u) {
+    if cubes_have(in.pos, 0u, in.clip.xy) {
         let dir = (v.flags >> LOD_DIR_SHIFT) & FACE_DIR_MASK;
         // A near column may omit a side against its neighbor. Keep the wall
         // across the boundary until that neighboring column also draws cubes.
@@ -862,7 +957,7 @@ fn fs_lod(v: LodOut) -> @location(0) vec4<f32> {
         } else if albedo.a <= 0.1 {
             discard;
         }
-        return vec4(shade(in, albedo).rgb, 1.0);
+        return pass_tint(vec4(shade(in, albedo).rgb, 1.0), vec3(0.15, 1.0, 0.15), false);
     }
     let cover = smoothstep(0.1, 0.6, albedo.a);
     let tinted = (v.flags & LOD_TINTED) != 0u;
@@ -873,7 +968,7 @@ fn fs_lod(v: LodOut) -> @location(0) vec4<f32> {
         let leaf = dot(plant.rgb, vec3(0.2126, 0.7152, 0.0722));
         albedo = vec4(albedo.rgb * mix(0.75, 1.25 + 0.35 * leaf, plant.a), 1.0);
     }
-    return vec4(shade(in, albedo).rgb, 1.0);
+    return pass_tint(vec4(shade(in, albedo).rgb, 1.0), vec3(0.15, 1.0, 0.15), false);
 }
 
 // A see-through surface far off (a sea), as a near liquid's top is drawn: its picture's own
@@ -886,11 +981,11 @@ fn fs_lod_surface(v: LodOut) -> @location(0) vec4<f32> {
     if !lod_fade_visible(bitcast<f32>(in.backed), in.clip.xy) {
         discard;
     }
-    if shown_by_cubes(in.pos, 1u) {
+    if cubes_have(in.pos, 1u, in.clip.xy) {
         discard;
     }
     let nuv = nearest_uv(in.size, fract(in.uv), du, dv);
-    return through_world_atmosphere(shade(in, sample(in, nuv, du, dv)), in.rel, in.clip.xy);
+    return pass_tint(through_world_atmosphere(shade(in, sample(in, nuv, du, dv)), in.rel, in.clip.xy), vec3(0.1, 1.0, 1.0), false);
 }
 
 struct FarDraw {
@@ -918,7 +1013,7 @@ fn far_vertex(vi: u32) -> FarOut {
     let face = records[at];
     let y = records[at + 1u];
     let rgba = records[at + 2u];
-    let dir = face >> 10u;
+    let dir = (face >> 10u) & 7u;
     let tri = array<u32, 6>(0u, 1u, 2u, 0u, 2u, 3u);
     let corner = CORNERS[dir * 4u + tri[vi % 6u]];
     let lo = f32(bitcast<i32>(y << 16u) >> 16u);
@@ -951,17 +1046,17 @@ fn fs_lod_far(in: FarOut) -> @location(0) vec4<f32> {
     if !lod_fade_visible(far_draw.fade, in.clip.xy) {
         discard;
     }
-    if shown_by_cubes(p, 0u) && (in.dir == 3u || shown_beside(p + FACE_DIRS[in.dir] * 0.5)) {
+    if cubes_have(p, 0u, in.clip.xy) && (in.dir == 3u || shown_beside(p + FACE_DIRS[in.dir] * 0.5)) {
         discard;
     }
-    return vec4(far_lit(in).rgb, 1.0);
+    return pass_tint(vec4(far_lit(in).rgb, 1.0), vec3(0.15, 1.0, 0.15), false);
 }
 
 @fragment
 fn fs_lod_far_water(in: FarOut) -> @location(0) vec4<f32> {
     let p = in.rel + vec3<f32>(g.cam_cube.xyz * 16) + g.cam_frac.xyz - vec3(0.0, 0.25, 0.0);
-    if !lod_fade_visible(far_draw.fade, in.clip.xy) || shown_by_cubes(p, 1u) {
+    if !lod_fade_visible(far_draw.fade, in.clip.xy) || cubes_have(p, 1u, in.clip.xy) {
         discard;
     }
-    return through_world_atmosphere(far_lit(in), in.rel, in.clip.xy);
+    return pass_tint(through_world_atmosphere(far_lit(in), in.rel, in.clip.xy), vec3(0.1, 1.0, 1.0), false);
 }

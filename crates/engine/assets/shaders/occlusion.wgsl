@@ -73,6 +73,15 @@ fn level_of(level: u32) -> vec3<u32> {
     return vec3<u32>(at, s);
 }
 
+// chiacraft: a corner of the box a cube's records take, as `gpu_layout::pack_corner` keeps it.
+fn corner(w: u32) -> vec3<f32> {
+    return vec3<f32>(vec3<i32>((vec3<u32>(w) >> vec3<u32>(0u, 8u, 16u)) & vec3<u32>(255u)) - vec3<i32>(128));
+}
+
+fn tight() -> bool {
+    return (view.pad.x & OCCLUSION_TIGHT) != 0u;
+}
+
 // All of the box from `lo` to `hi`, relative to this frame's camera, behind the last frame's depth.
 fn hidden(cube_lo: vec3<f32>, cube_hi: vec3<f32>) -> bool {
     if view.hiz == 0u {
@@ -108,7 +117,10 @@ fn hidden(cube_lo: vec3<f32>, cube_hi: vec3<f32>) -> bool {
     let a = vec2<f32>(small.x + 1.0, 1.0 - large.y) * 0.5 * screen;
     let b = vec2<f32>(large.x + 1.0, 1.0 - small.y) * 0.5 * screen;
     // Level 0, the depth itself, isn't kept: a box under 2 texels goes by level 1, a little farther.
-    let level = clamp(u32(ceil(log2(max(max(b.x - a.x, b.y - a.y), 1.0)))), 1u, max(view.levels - 1u, 1u));
+    // chiacraft: one level finer with `OCCLUSION_FINER` (up to 4 texels a side, not 2): a box's
+    // far corner texel no longer speaks for all of it.
+    let finer = select(0, 1, (view.pad.x & OCCLUSION_FINER) != 0u);
+    let level = u32(clamp(i32(ceil(log2(max(max(b.x - a.x, b.y - a.y), 1.0)))) - finer, 1, i32(max(view.levels - 1u, 1u))));
     let info = level_of(level);
     let top = vec2<u32>(screen) - vec2<u32>(1u);
     let from_ = min(vec2<u32>(a), top) >> vec2<u32>(level);
@@ -143,6 +155,14 @@ fn test(@builtin(global_invocation_id) id: vec3<u32>) {
         return;
     }
     let lo = vec3<f32>(o.xyz) * 16.0 - view.cam_frac.xyz;
+    // chiacraft: a translucent draw (after the tiles) by its box, which follows the tiles' boxes.
+    if tight() && i >= view.skip.y {
+        let b = origins[args.count + 2u * (view.skip.y - view.skip.x) + (i - view.skip.y)];
+        if hidden(lo + corner(u32(b.x)), lo + corner(u32(b.y))) {
+            draws[i * 5u + 1u] = 0u;
+        }
+        return;
+    }
     if hidden(lo, lo + vec3<f32>(16.0)) {
         draws[i * 5u + 1u] = 0u;
     }
@@ -160,27 +180,58 @@ fn put_draw(bucket: u32, rel: vec3<i32>, start: u32, quads: u32) {
 }
 
 const EMPTY: u32 = 4294967295u;
+// chiacraft (lod-ab, 11-29): a place put lately (`CubeTable::fresh`): not tested against the last
+// frame's depth, which where cubes just took over from distant terrain is the far tile's, often over
+// the blocks (the sky showed through for a frame: the "blue flash").
+const FRESH: u32 = 1073741824u;
+// chiacraft (lod-ab, 11-29): a bucket's fading twin (`world_render::FADING`): cubes in the band before
+// where they end (`view.pad.y`: that end, blocks across from the camera, its low 16 bits, and the band
+// from bit 16) draw there, with
+// the pipelines that dither them into distant terrain; past the end they are distant terrain's.
+const FADING: u32 = 8u;
 
 @compute @workgroup_size(256)
 fn cull(@builtin(global_invocation_id) id: vec3<u32>) {
     if id.x >= args.count {
         return;
     }
-    let e = table[id.x];
+    var e = table[id.x];
     if e.bucket == EMPTY {
         return;
     }
+    let fresh = (e.bucket & FRESH) != 0u;
+    e.bucket = e.bucket & ~FRESH;
     let rel = e.cube - view.cam_cube.xyz;
-    let lo = vec3<f32>(rel) * 16.0 - view.cam_frac.xyz;
-    let center = vec4<f32>(lo + vec3<f32>(8.0), 1.0);
-    // A cube's half diagonal.
+    let corner0 = vec3<f32>(rel) * 16.0 - view.cam_frac.xyz;
+    // chiacraft: the box its records take (`OCCLUSION_TIGHT`), else the whole cube.
+    var lo = corner0;
+    var hi = corner0 + vec3<f32>(16.0);
+    if tight() {
+        lo = corner0 + corner(e.lo);
+        hi = corner0 + corner(e.hi);
+    }
+    let center = vec4<f32>((lo + hi) * 0.5, 1.0);
+    // The box's half diagonal (a whole cube's 13.86).
+    let reach = length(hi - lo) * 0.5;
     for (var p = 0u; p < 4u; p++) {
-        if dot(view.planes[p], center) <= -13.86 {
+        if dot(view.planes[p], center) <= -reach {
             return;
         }
     }
-    if hidden(lo, lo + vec3<f32>(16.0)) {
+    if !fresh && hidden(lo, hi) {
         return;
+    }
+    if view.pad.y != 0u {
+        let end = f32(view.pad.y & 65535u);
+        // The whole cube's columns (`corner0`), not the tight box: the band goes by columns.
+        let near = length(clamp(vec2<f32>(0.0), corner0.xz, corner0.xz + vec2<f32>(16.0)));
+        let far = length(max(abs(corner0.xz), abs(corner0.xz + vec2<f32>(16.0))));
+        if near > end {
+            return;
+        }
+        if far > end - f32(view.pad.y >> 16u) {
+            e.bucket = e.bucket | FADING;
+        }
     }
     if (e.bucket & 4u) != 0u {
         put_draw(e.bucket, rel, e.start, e.counts[0]);
@@ -188,7 +239,7 @@ fn cull(@builtin(global_invocation_id) id: vec3<u32>) {
         return;
     }
     // Only the sides that face the camera, each run of neighbours one draw.
-    var seen = array<bool, 6>((lo.x < 0.0), (lo.y < 0.0), (lo.z < 0.0), (lo.x > -16.0), (lo.y > -16.0), (lo.z > -16.0));
+    var seen = array<bool, 6>((lo.x < 0.0), (lo.y < 0.0), (lo.z < 0.0), (hi.x > 0.0), (hi.y > 0.0), (hi.z > 0.0));
     var at = e.start;
     var run = 0u;
     var total = 0u;
@@ -213,4 +264,25 @@ fn cull(@builtin(global_invocation_id) id: vec3<u32>) {
         put_draw(e.bucket, rel, at, run);
     }
     atomicAdd(&faces_drawn.count, total);
+}
+
+// chiacraft (lod-ab N4, 11-29): what the screen shows, for distant terrain's requests: a level of the
+// pyramid (`args.size` its size, `args.src` where it starts in `depths`) copied into `draws`, a buffer
+// the CPU reads back (`Occlusion::feedback`).
+@compute @workgroup_size(256)
+fn feedback(@builtin(global_invocation_id) id: vec3<u32>) {
+    if id.x >= args.size.x * args.size.y {
+        return;
+    }
+    draws[id.x] = bitcast<u32>(depths[args.src + id.x]);
+}
+
+// chiacraft (lod-ab, testkit, 11-29): the same copy for the in-flight measure (`Occlusion::read_flight`,
+// `core:flight_measure`), apart from `feedback` so a build without it measures alike.
+@compute @workgroup_size(256)
+fn flight_copy(@builtin(global_invocation_id) id: vec3<u32>) {
+    if id.x >= args.size.x * args.size.y {
+        return;
+    }
+    draws[id.x] = bitcast<u32>(depths[args.src + id.x]);
 }

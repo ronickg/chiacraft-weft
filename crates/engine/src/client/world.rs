@@ -322,7 +322,9 @@ impl ClientWorld {
                 }
             }
             Out::Unload(pos) => self.remove(pos),
+            Out::Swap(pos, cells) => self.swap(pos, &cells),
             Out::Range { lo, hi } => self.set_range(lo, hi),
+            Out::Check(all) => self.near_check(&all),
         }
         if self.bounded {
             self.scan_bounds();
@@ -352,6 +354,7 @@ impl ClientWorld {
     pub fn mark_shown(&mut self, pos: IVec3) {
         if let Some(s) = self.cubes.get_mut(&pos).filter(|s| !s.shown) {
             s.shown = true;
+            super::cube_times::shown(pos);
             self.changed_columns.insert(IVec2::new(pos.x, pos.z));
         }
     }
@@ -377,11 +380,113 @@ impl ClientWorld {
             Some(state) => see(state),
             None => through && s.cube.palette().iter().all(|&p| see(p)),
         };
+        // chiacraft (pit, 12-01): a cube that is ground but also holds water (a lake's surface cube
+        // with some floor or plants in it) only shows the ground where it has some: through its
+        // water the cube under it shows, and must be drawn too (`shows_ground`'s `wet`).
+        let floor = through && pit_floor();
+        let wet = |s: &Slot| floor && s.cube.uniform_state().is_none() && s.cube.palette().iter().any(|&p| p != AIR && see(p));
+        // chiacraft (lod-ab, 12-02): a ground cube with air in it (a tree's crown, a bank's top) is
+        // seen through too: the cube under it must be here and drawn (`shows_ground`'s `open`).
+        let gap = through && pit_open();
+        let open = |s: &Slot| gap && s.cube.uniform_state().is_none() && s.cube.palette().contains(&AIR);
         shows_ground(self.range, self.eye, land_below, |y| {
-            self.cubes
-                .get(&IVec3::new(col.x, y, col.y))
-                .map(|s| (s.shown, clear(s), s.sky & ABOVE != 0))
+            self.cubes.get(&IVec3::new(col.x, y, col.y)).map(|s| Seen {
+                shown: s.shown,
+                air: clear(s),
+                sky: s.sky & ABOVE != 0,
+                wet: wet(s),
+                open: open(s),
+            })
         })
+    }
+
+    /// chiacraft (near cubes, 11-30, debug): `core:pit_log` on. For a column whose far tile was
+    /// just cut (`lod::update_mask`), its cubes from the top of the view down to the first drawn
+    /// ground, when one under the camera is missing or not drawn yet (a gap `column_shown` forgave,
+    /// or one of the per-height bits over it): each `y:` `-` missing, else `S` drawn / `s` not, then
+    /// `a` air / `w` with liquid / `g` other, `^` sky over it (`Around::sky` above), `h` hidden above.
+    pub fn pit_report(&self, col: IVec2) -> Option<String> {
+        let (lo, hi) = self.range;
+        let states = &content().states;
+        let mut out = String::new();
+        let mut odd = false;
+        for y in (lo..=hi).rev() {
+            let Some(s) = self.cubes.get(&IVec3::new(col.x, y, col.y)) else {
+                odd |= y <= self.eye;
+                out.push_str(&format!(" {y}:-"));
+                continue;
+            };
+            let liquid = s
+                .cube
+                .palette()
+                .iter()
+                .any(|&p| states.get(p as usize).is_some_and(|d| d.liquid.is_some()));
+            let air = s.cube.uniform_state() == Some(AIR);
+            odd |= y <= self.eye && !s.shown;
+            out.push_str(&format!(
+                " {y}:{}{}{}{}",
+                if s.shown { 'S' } else { 's' },
+                if air {
+                    'a'
+                } else if liquid {
+                    'w'
+                } else {
+                    'g'
+                },
+                if s.sky & ABOVE != 0 { "^" } else { "" },
+                if s.hidden & ABOVE != 0 { "h" } else { "" },
+            ));
+            if s.shown && !air && !liquid {
+                break;
+            }
+        }
+        odd.then(|| format!("eye {}:{out}", self.eye))
+    }
+
+    /// chiacraft (lod-ab, 12-01, `core:pit_log`): per column within `r` of `center`'s, its top drawn
+    /// cube open to the sky (the first not all air from the eye down), whether it holds liquid, and
+    /// how many cubes under it, down to the first drawn one with neither air nor liquid, are not in
+    /// the map at all (a gap the far tile's cut doesn't see, which the old audit skipped). Since 12-02
+    /// any top, not only one whose cube above is missing: a lake's surface has stored air over it.
+    pub fn exposed_tops(&self, center: IVec3, r: i32) -> Vec<(IVec3, bool, u32)> {
+        let (lo, hi) = self.range;
+        let states = &content().states;
+        let liquid = |s: &Slot| {
+            s.cube
+                .palette()
+                .iter()
+                .any(|&p| states.get(p as usize).is_some_and(|d| d.liquid.is_some()))
+        };
+        let mut out = Vec::new();
+        for z in -r..=r {
+            for x in -r..=r {
+                let (cx, cz) = (center.x + x, center.z + z);
+                for y in (lo..=hi.min(self.eye)).rev() {
+                    let Some(s) = self.cubes.get(&IVec3::new(cx, y, cz)) else { continue };
+                    if s.cube.uniform_state() == Some(AIR) {
+                        continue;
+                    }
+                    if s.shown {
+                        let mut absent = 0;
+                        for y2 in (lo..y).rev() {
+                            match self.cubes.get(&IVec3::new(cx, y2, cz)) {
+                                None => absent += 1,
+                                Some(t) if t.shown && t.cube.uniform_state() != Some(AIR) && !liquid(t) => break,
+                                _ => {}
+                            }
+                        }
+                        out.push((IVec3::new(cx, y, cz), liquid(s), absent));
+                    }
+                    break;
+                }
+            }
+        }
+        out
+    }
+
+    /// `core:pit_log`.
+    pub fn pit_log() -> bool {
+        crate::config::try_by_name("core:pit_log").is_some_and(|id| crate::config::get(id) != 0.0)
     }
 
     pub(super) fn lod_range(&self) -> (i32, i32) {
@@ -490,6 +595,15 @@ impl ClientWorld {
                     .send(MeshResult { pos: p, version, mesh: Mesh::default() });
                 return;
             }
+            // chiacraft (mesh wait M0, `core:load_times`): what it waited on, once it is meshable.
+            if super::cube_times::on() && !self.ready.contains(&p) {
+                let skip = self.cubes.get(&p).map_or(0, |s| s.hidden | s.sky);
+                let around: Vec<IVec3> = (0..27)
+                    .filter(|&i| i != 13 && skip & (1 << i) == 0)
+                    .map(|i| p + crate::world::cube::around(i))
+                    .collect();
+                super::cube_times::ready(p, &around);
+            }
             self.ready.insert(p);
         } else {
             self.ready.remove(&p);
@@ -577,7 +691,7 @@ impl ClientWorld {
                 self.mark_shown(p);
                 continue;
             };
-            self.bump(p);
+            cause(4, || self.bump(p));
             self.set_ready(p, known);
             if b.update && b.whole {
                 b.members.insert(p);
@@ -593,6 +707,12 @@ impl ClientWorld {
     /// Marks it dirty, for a job of a new version.
     fn bump(&mut self, pos: IVec3) {
         if let Some(s) = self.cubes.get_mut(&pos) {
+            let k = BUMP_CAUSE.with(|c| c.get());
+            BUMPS.with(|b| {
+                let mut b = b.borrow_mut();
+                b.0[k] += 1;
+                b.1[k] = Some(pos);
+            });
             self.next_version += 1;
             (s.version, s.dirty) = (self.next_version, true);
         }
@@ -615,6 +735,8 @@ impl ClientWorld {
 
     /// `around`: the cubes around it not to wait for.
     pub fn insert(&mut self, pos: IVec3, cube: Arc<Cube>, around: super::terrain::Around) {
+        // chiacraft (L2): the first time it came; sent again (its light) it waited no longer.
+        super::cube_times::stamp_first(pos, super::cube_times::Stage::Taken);
         self.glow.changed(pos);
         self.index_exhaust(pos, &cube);
         let wired = self.has_wire(&cube);
@@ -649,7 +771,7 @@ impl ClientWorld {
                     b.fresh.push(pos);
                 }
                 self.columns.get_mut(&col).unwrap().cubes += 1;
-                self.touch(pos, ALL_AROUND);
+                cause(1, || self.touch(pos, ALL_AROUND));
             }
             std::collections::hash_map::Entry::Occupied(mut e) => {
                 let s = e.get_mut();
@@ -662,12 +784,12 @@ impl ClientWorld {
                     s.rev = self.next_rev;
                 }
                 if fresh_hidden {
-                    self.touch(pos, ALL_AROUND);
+                    cause(2, || self.touch(pos, ALL_AROUND));
                 } else if let Some(b) = &mut self.open {
                     b.update = true;
                     b.resent.push((pos, old));
                 } else if let Some(mask) = self.cubes[&pos].cube.changed_around(&old) {
-                    self.touch(pos, mask);
+                    cause(3, || self.touch(pos, mask));
                 }
             }
         }
@@ -788,8 +910,62 @@ impl ClientWorld {
             b.update = true;
         }
         let l = p & 15;
-        self.touch(cp, around_mask(l.x, l.y, l.z));
+        cause(5, || self.touch(cp, around_mask(l.x, l.y, l.z)));
         self.relight_at(p, Some(was));
+    }
+
+    /// chiacraft (G1): phase B's cells for the cube at `pos` (`phase_b`), where it still holds what it
+    /// held. The light is the same (`phase_b` sends anything else whole). Meshed again only when a
+    /// changed cell or one of the 26 round it isn't opaque, or is in a cube not here (a face toward
+    /// it may be drawn for now): an ore inside the rock changes nothing seen.
+    pub fn swap(&mut self, pos: IVec3, cells: &[super::phase_b::SwapCell]) {
+        let c = content();
+        let Some(slot) = self.cubes.get_mut(&pos) else { return };
+        let mut set = Vec::new();
+        for &(i, was, now) in cells {
+            if slot.cube.get(i as usize) == was {
+                set.push((i, was, now));
+            }
+        }
+        if set.is_empty() {
+            return;
+        }
+        let cube = Arc::make_mut(&mut slot.cube);
+        for &(i, _, now) in &set {
+            cube.set(i as usize, now);
+        }
+        let opaque = |s: u32| s != u32::MAX && c.tight[s as usize].flags & weft_abi::block_flags::OPAQUE != 0;
+        // A neighbor not here yet draws this cube again when it comes (`insert` touches all round
+        // it), with the swap in: it needs no mesh now.
+        let hides = |s: u32| s == u32::MAX || opaque(s);
+        let shows: Vec<IVec3> = set
+            .iter()
+            .map(|&(i, ..)| pos * 16 + crate::world::cube::offset(i as usize))
+            .zip(&set)
+            .filter(|&(p, &(_, was, now))| {
+                !opaque(was)
+                    || !opaque(now)
+                    || (0..27)
+                        .filter(|&k| k != 13)
+                        .any(|k| !hides(self.block(p + crate::world::cube::around(k))))
+            })
+            .map(|(p, _)| p)
+            .collect();
+        if shows.is_empty() {
+            return;
+        }
+        super::cube_times::PHASE_B_REMESHED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        self.next_rev += 1;
+        if let Some(slot) = self.cubes.get_mut(&pos) {
+            (slot.rev, slot.stamp) = (self.next_rev, self.next_rev);
+        }
+        if let Some(b) = &mut self.open {
+            b.update = true;
+        }
+        for p in shows {
+            let l = p & 15;
+            cause(6, || self.touch(pos, around_mask(l.x, l.y, l.z)));
+        }
     }
 
     /// Cubes whose light the client changed, to draw again.
@@ -799,7 +975,7 @@ impl ClientWorld {
             if let Some(slot) = self.cubes.get_mut(&n) {
                 (slot.rev, slot.stamp) = (self.next_rev, self.next_rev);
             }
-            self.touch(n, ALL_AROUND);
+            cause(7, || self.touch(n, ALL_AROUND));
         }
     }
 
@@ -844,7 +1020,7 @@ impl ClientWorld {
         self.next_rev += 1;
         (slot.rev, slot.stamp) = (self.next_rev, self.next_rev);
         let l = p & 15;
-        self.touch(cp, around_mask(l.x, l.y, l.z));
+        cause(8, || self.touch(cp, around_mask(l.x, l.y, l.z)));
         if relight {
             self.relight_at(p, None);
         }
@@ -875,7 +1051,7 @@ impl ClientWorld {
     pub fn remesh_all(&mut self) {
         let all: Vec<IVec3> = self.cubes.keys().copied().collect();
         for p in all {
-            self.touch(p, 1 << 13);
+            cause(9, || self.touch(p, 1 << 13));
         }
     }
 
@@ -1096,6 +1272,8 @@ impl ClientWorld {
         }
         let moved = (center - self.order_center).abs().max_element() > 1;
         if moved || self.order.is_empty() || self.ready.len() > self.order_size + self.order_size / 4 + 64 {
+            // chiacraft (M0, `core:load_times`): how often the order is sorted again, over how many.
+            let _sorting = super::cube_times::on().then(|| SortTimer(std::time::Instant::now(), self.ready.len()));
             self.order.clear();
             self.order.extend(self.ready.iter().copied());
             self.order
@@ -1144,20 +1322,25 @@ impl ClientWorld {
             let filler = self.filler;
             let ctm = super::ctm::current();
             let pool = if urgent { crate::meshing_urgent() } else { crate::meshing() };
+            let busy = if urgent { super::cube_times::MESH_URGENT } else { super::cube_times::MESH };
             pool.spawn(move || {
-                let t = std::time::Instant::now();
-                // Faces belong to the blocks they are on: air has none, whatever is around it.
-                let empty = around[13]
-                    .as_ref()
-                    .is_some_and(|c| c.uniform_state() == Some(crate::content::AIR));
-                let mesh = if empty {
-                    mesher::Mesh::default()
-                } else {
-                    mesher::build(content(), &neighborhood(&around, hidden, filler, pos, &glow), &ctm)
-                };
-                crate::diag::MESHED.add(1);
-                crate::diag::MESH_NS.add(t.elapsed().as_nanos() as u64);
-                let _ = tx.send(MeshResult { pos, version, mesh });
+                super::cube_times::busy(busy, || {
+                    super::cube_times::stamp(pos, super::cube_times::Stage::MeshStart);
+                    let t = std::time::Instant::now();
+                    // Faces belong to the blocks they are on: air has none, whatever is around it.
+                    let empty = around[13]
+                        .as_ref()
+                        .is_some_and(|c| c.uniform_state() == Some(crate::content::AIR));
+                    let mesh = if empty {
+                        mesher::Mesh::default()
+                    } else {
+                        mesher::build(content(), &neighborhood(&around, hidden, filler, pos, &glow), &ctm)
+                    };
+                    crate::diag::MESHED.add(1);
+                    crate::diag::MESH_NS.add(t.elapsed().as_nanos() as u64);
+                    super::cube_times::stamp(pos, super::cube_times::Stage::Meshed);
+                    let _ = tx.send(MeshResult { pos, version, mesh });
+                })
             });
         }
     }
@@ -1230,6 +1413,77 @@ impl ClientWorld {
     pub fn pending_meshes(&self) -> usize {
         self.ready.len() + self.in_flight.len()
     }
+
+    /// chiacraft (ci-snow-load): `pending_meshes` of cubes not drawn yet (`Slot::shown`): what a
+    /// world's first load waits on (`Running::load_state`). A cube already drawn and meshed again
+    /// (snow building up near the player, a block placed) still shows its last mesh.
+    pub fn first_meshes_pending(&self) -> usize {
+        first_meshes(self.ready.iter().chain(self.in_flight.iter()).copied(), |p| self.shown(p))
+    }
+
+    /// Whether a mesh of the cube at `p` has been drawn (or it is air).
+    pub fn shown(&self, p: IVec3) -> bool {
+        self.cubes.get(&p).is_some_and(|s| s.shown)
+    }
+
+    /// chiacraft: `pending_meshes` in its parts (cubes waiting to mesh, meshing), with up to
+    /// three of the waiting ones, for the slow-load log (`Running::log_slow_load`).
+    pub fn mesh_backlog(&self) -> (usize, usize, Vec<IVec3>) {
+        (self.ready.len(), self.in_flight.len(), self.ready.iter().take(3).copied().collect())
+    }
+}
+
+/// How many of the cubes meshing or waiting to (`pending`, each once) were never drawn.
+fn first_meshes(pending: impl Iterator<Item = IVec3>, shown: impl Fn(IVec3) -> bool) -> usize {
+    let mut seen = FxHashSet::default();
+    pending.filter(|&p| seen.insert(p) && !shown(p)).count()
+}
+
+/// chiacraft (ci-load): why cubes were marked for a new mesh, counted per cause on the thread that
+/// owns the world, for the slow-load log (`Running::log_slow_load`): CI's testkit waited on
+/// `world loaded` while the same few cubes near the player meshed again and again (12-01).
+/// The last three are what the server sent (`note_received`), not marks.
+pub const BUMP_CAUSES: [&str; 13] = [
+    "other",
+    "new cube",
+    "resent hidden/sky",
+    "resent blocks",
+    "batch",
+    "set_block",
+    "swap",
+    "relit",
+    "layout",
+    "remesh_all",
+    "server sent a cube",
+    "server sent a block",
+    "server unloaded a cube",
+];
+
+thread_local! {
+    static BUMP_CAUSE: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static BUMPS: std::cell::RefCell<([u64; 13], [Option<IVec3>; 13])> = const { std::cell::RefCell::new(([0; 13], [None; 13])) };
+}
+
+/// Runs `f` with its cube marks counted as `cause` (an index into `BUMP_CAUSES`).
+fn cause<R>(cause: usize, f: impl FnOnce() -> R) -> R {
+    let was = BUMP_CAUSE.with(|c| c.replace(cause));
+    let r = f();
+    BUMP_CAUSE.with(|c| c.set(was));
+    r
+}
+
+/// Counts something the server sent (`k`: 10 a cube, 11 a block, 12 an unload) at `pos`.
+pub fn note_received(k: usize, pos: IVec3) {
+    BUMPS.with(|b| {
+        let mut b = b.borrow_mut();
+        b.0[k] += 1;
+        b.1[k] = Some(pos);
+    });
+}
+
+/// The cube marks by cause since the last call, with the last cube of each, then cleared.
+pub fn take_bumps() -> ([u64; 13], [Option<IVec3>; 13]) {
+    BUMPS.with(|b| std::mem::take(&mut *b.borrow_mut()))
 }
 
 /// The cubes of `mask` around `pos` (`cube::around_mask`), loaded or not.
@@ -1350,22 +1604,80 @@ const ABOVE: u32 = 1 << 22;
 /// `column_shown` over a column's cubes by height: (drawn, all air, nothing but sky above it for
 /// now), `None` when not here. Cubes missing under the camera may still hold ground, unless the
 /// next one down says they are the sky over a column whose ground came first.
-fn shows_ground(range: (i32, i32), eye: i32, land_below: impl FnOnce() -> bool, cube: impl Fn(i32) -> Option<(bool, bool, bool)>) -> bool {
+/// What `shows_ground` needs of one cube of a column.
+#[derive(Clone, Copy)]
+struct Seen {
+    /// Here and drawn.
+    shown: bool,
+    /// Nothing in it hides what is under it.
+    air: bool,
+    /// What is missing over it is sky.
+    sky: bool,
+    /// Ground, but with water (or other see-through blocks) beside it: what is under it shows too.
+    wet: bool,
+    /// Ground, but with air in it: the cube under it shows through it, so it must be here and drawn.
+    open: bool,
+}
+
+/// chiacraft (lod-ab, 12-02): `core:pit_open` (off by default until the rectangle is gone: x37b, on cut
+/// the sky through lakes ~20% but left the rectangles). Off, a ground cube with air in it (treetops, the
+/// top of a bank) ended the scan, so the far tile was cut while the cubes under it were not here:
+/// sky-blue rectangles in lakes near the camera at 20x, walls of far ground round them (x36 pass
+/// colour; the audit: a shown top with ~20 cubes absent under it, 3 cubes from the camera).
+fn pit_open() -> bool {
+    crate::config::try_by_name("core:pit_open").is_some_and(|id| crate::config::get(id) != 0.0)
+}
+
+/// chiacraft (pit, 12-01): `core:pit_floor` (on). Off, the scan stopped at a lake's surface cube as
+/// soon as it held any floor or plant, so the far tile was cut while the floor under its water was
+/// not drawn yet: sky-blue pits in lakes near the camera at 20x (nc21 pit_log: water cube drawn,
+/// cube under it not, 101 columns at 7-8.6 s; dev too).
+fn pit_floor() -> bool {
+    crate::config::try_by_name("core:pit_floor").is_none_or(|id| crate::config::get(id) != 0.0)
+}
+
+fn shows_ground(range: (i32, i32), eye: i32, land_below: impl FnOnce() -> bool, cube: impl Fn(i32) -> Option<Seen>) -> bool {
     let (lo, hi) = range;
     let mut gap = false;
+    // A wet ground cube was met: the cubes under it are needed drawn, down to one that is dry
+    // ground (or the bottom of the view).
+    let mut wet = false;
+    // An open ground cube was met: the next one down must be here and drawn (once: under that, a
+    // ground cube ends the scan as before).
+    let (mut open, mut opened) = (false, false);
     for y in (lo..=hi).rev() {
-        match cube(y) {
-            Some((true, air, sky)) => {
+        let seen = cube(y);
+        if open {
+            match seen {
+                Some(Seen { shown: true, air, .. }) => {
+                    open = false;
+                    if !air {
+                        return !gap;
+                    }
+                }
+                _ => return false,
+            }
+        }
+        match seen {
+            Some(Seen { shown: true, air, sky, wet: w, open: o }) => {
                 gap &= !sky;
-                if !air {
+                if !air && !w {
+                    if o && !opened {
+                        (open, opened) = (true, true);
+                        continue;
+                    }
                     return !gap;
                 }
+                wet |= !air && w;
             }
-            None if y > eye => {}
-            None => gap = true,
-            Some((false, true, _)) if y > eye => {}
+            None if y > eye && !wet => {}
+            None if !wet => gap = true,
+            Some(Seen { shown: false, air: true, .. }) if y > eye && !wet => {}
             _ => return false,
         }
+    }
+    if wet || open {
+        return hi >= lo && !gap;
     }
     hi >= lo && !gap && !land_below()
 }
@@ -1374,22 +1686,92 @@ fn shows_ground(range: (i32, i32), eye: i32, land_below: impl FnOnce() -> bool, 
 mod tests {
     use super::*;
 
+    fn seen(shown: bool, air: bool, sky: bool) -> Seen {
+        Seen { shown, air, sky, wet: false, open: false }
+    }
+
+    /// A lake's surface cube holds some floor: the cube under its water shows too, so the column is
+    /// shown only once that one is drawn (the far tile stays until then: no sky pit).
+    #[test]
+    fn wet_ground_needs_the_cube_under_it() {
+        // The camera's own cube (4) here and drawn, air: missing, it is a gap and nothing shows
+        // (ci-rest2-1202: the test left it out and failed once it ran, behind "content not frozen").
+        let wet = Seen { shown: true, air: false, sky: false, wet: true, open: false };
+        let cube = |y: i32| match y {
+            4 => Some(seen(true, true, false)),
+            3 => Some(wet),
+            2 => Some(seen(false, false, false)),
+            _ => None,
+        };
+        assert!(!shows_ground((0, 4), 4, || true, cube), "the floor under the water not drawn");
+        let cube = |y: i32| match y {
+            4 => Some(seen(true, true, false)),
+            3 => Some(wet),
+            2 => Some(seen(true, false, false)),
+            _ => None,
+        };
+        assert!(shows_ground((0, 4), 4, || true, cube), "the floor under the water drawn");
+        let cube = |y: i32| match y {
+            4 => Some(seen(true, true, false)),
+            3 => Some(wet),
+            _ => None,
+        };
+        assert!(!shows_ground((0, 4), 4, || true, cube), "nothing under the water yet");
+        let cube = |y: i32| match y {
+            4 => Some(seen(true, true, false)),
+            3 => Some(wet),
+            0..=2 => Some(seen(true, true, false)),
+            _ => None,
+        };
+        assert!(shows_ground((0, 4), 4, || true, cube), "water down to the bottom of the view, all drawn");
+    }
+
+    /// A ground cube with air in it (a treetop) shows the cube under it: the column is shown only
+    /// once that one is here and drawn (the far tile stays until then: no sky hole under the crown).
+    #[test]
+    fn open_ground_needs_the_cube_under_it() {
+        let open = Seen { shown: true, air: false, sky: true, wet: false, open: true };
+        let cube = |y: i32| match y {
+            3 => Some(open),
+            _ => None,
+        };
+        assert!(!shows_ground((0, 4), 4, || false, cube), "nothing under the crown yet");
+        let cube = |y: i32| match y {
+            3 => Some(open),
+            2 => Some(seen(false, false, false)),
+            _ => None,
+        };
+        assert!(!shows_ground((0, 4), 4, || false, cube), "the cube under it not drawn");
+        let cube = |y: i32| match y {
+            3 => Some(open),
+            2 => Some(seen(true, false, false)),
+            _ => None,
+        };
+        assert!(shows_ground((0, 4), 4, || false, cube), "the ground under it drawn");
+        let cube = |y: i32| match y {
+            3 => Some(open),
+            2 => Some(Seen { open: true, ..seen(true, false, false) }),
+            _ => None,
+        };
+        assert!(shows_ground((0, 4), 4, || false, cube), "one cube under it is enough");
+    }
+
     /// Rising, the view's new top cubes arrive after the ground is drawn: those above the camera
     /// do not hand the column back to distant terrain, a gap below it does.
     #[test]
     fn column_shown_while_rising() {
         // Ground at 0, air at 1, the rest not here yet.
         let cube = |y: i32| match y {
-            0 => Some((true, false, false)),
-            1 => Some((true, true, false)),
+            0 => Some(seen(true, false, false)),
+            1 => Some(seen(true, true, false)),
             _ => None,
         };
         assert!(shows_ground((0, 4), 1, || false, cube), "missing cubes above the camera");
         assert!(!shows_ground((0, 4), 4, || false, cube), "missing cubes below the camera");
         // The ground came first: what is missing over it is sky.
         let cube = |y: i32| match y {
-            0 => Some((true, false, false)),
-            1 => Some((true, true, true)),
+            0 => Some(seen(true, false, false)),
+            1 => Some(seen(true, true, true)),
             _ => None,
         };
         assert!(shows_ground((0, 4), 4, || false, cube), "only sky missing below the camera");
@@ -1398,9 +1780,23 @@ mod tests {
     /// High up, all the air the view reaches isn't what the column looks like: the land is below.
     #[test]
     fn column_of_air_over_land_is_not_shown() {
-        let air = |_: i32| Some((true, true, true));
+        let air = |_: i32| Some(seen(true, true, true));
         assert!(!shows_ground((60, 70), 65, || true, air), "land under what the view reaches");
         assert!(shows_ground((60, 70), 65, || false, air), "dug out, or nothing there");
+    }
+
+    /// A world's first load waits on the cubes never drawn, not on drawn ones meshed again: on
+    /// CI snow building up beside the player kept a few drawn cubes meshing for minutes and every
+    /// later test timed out on `world loaded` (12-01).
+    #[test]
+    fn first_load_waits_only_on_cubes_never_drawn() {
+        let drawn = [IVec3::new(11, 4, -10), IVec3::new(11, 5, -12)];
+        let shown = |p: IVec3| drawn.contains(&p);
+        // Snow on drawn cubes: meshing, but the load is done.
+        assert_eq!(first_meshes(drawn.iter().copied(), shown), 0);
+        // A cube still to draw counts once, waiting and meshing alike.
+        let new = IVec3::new(0, 3, 0);
+        assert_eq!(first_meshes([drawn[0], new, new].into_iter(), shown), 1);
     }
 
     /// The whole-cube copy gives what reading every block does.
@@ -1458,5 +1854,66 @@ mod tests {
                 }
             }
         }
+    }
+}
+
+/// chiacraft (mesh wait M0): counts a sort of the meshing order and its time when dropped.
+struct SortTimer(std::time::Instant, usize);
+
+impl Drop for SortTimer {
+    fn drop(&mut self) {
+        use std::sync::atomic::Ordering::Relaxed;
+        super::cube_times::SORTS.fetch_add(1, Relaxed);
+        super::cube_times::SORT_READY.fetch_add(self.1 as u64, Relaxed);
+        super::cube_times::SORT_NS.fetch_add(self.0.elapsed().as_nanos() as u64, Relaxed);
+    }
+}
+
+impl ClientWorld {
+    /// chiacraft (mesh wait L2, `core:near_check`): every cube the terrain thread says this world
+    /// should have (`terrain::Out::Check`), compared with what it has: the same blocks and light,
+    /// and its mesh up to date. Logged, for a script after each leg (`core:hand_over_lit` must
+    /// leave the same world as without it).
+    fn near_check(&self, all: &[(IVec3, Arc<Cube>)]) {
+        let same = |a: &Cube, b: &Cube| -> (bool, bool) {
+            if a.changed_around(b).is_none() {
+                return (true, true);
+            }
+            let blocks = a.same_blocks(b) || (0..crate::world::cube::VOLUME).all(|i| a.get(i) == b.get(i));
+            let light = (0..crate::world::cube::VOLUME).all(|i| a.light(i) == b.light(i));
+            (blocks, light)
+        };
+        let (mut equal, mut blocks, mut light, mut missing, mut stale) = (0u64, 0u64, 0u64, 0u64, 0u64);
+        let mut listed = FxHashSet::default();
+        let mut shown = Vec::new();
+        for (p, theirs) in all {
+            listed.insert(*p);
+            let Some(slot) = self.cubes.get(p) else {
+                missing += 1;
+                continue;
+            };
+            let (b, l) = if Arc::ptr_eq(&slot.cube, theirs) { (true, true) } else { same(&slot.cube, theirs) };
+            match (b, l) {
+                (true, true) => equal += 1,
+                (false, _) => blocks += 1,
+                (true, false) => light += 1,
+            }
+            if !(b && l) && shown.len() < 5 {
+                shown.push(format!("{p}{}", if b { " light" } else { " blocks" }));
+            }
+            if slot.dirty {
+                stale += 1;
+            }
+        }
+        let extra = self.cubes.keys().filter(|p| !listed.contains(*p)).count();
+        let dirty = self.cubes.values().filter(|s| s.dirty).count();
+        log::info!(
+            target: "load",
+            "near check: {} cubes the terrain thread has for the client: {equal} the same here, {blocks} other blocks, {light} other light, {missing} not here{}; {extra} here it does not have; meshes out of date {stale} of them ({dirty} in all, {} ready to mesh, {} meshing)",
+            all.len(),
+            if shown.is_empty() { String::new() } else { format!(" ({})", shown.join(", ")) },
+            self.ready.len(),
+            self.in_flight.len()
+        );
     }
 }

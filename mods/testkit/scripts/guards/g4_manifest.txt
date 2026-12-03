@@ -1,0 +1,7 @@
+# Guard 4: the game writes <run dir>/run.json by itself. Expect the log line
+#   run manifest: <run dir>/run.json (exe sha256 <64 hex>, git <hash>[ dirty], pack <id> tree <hash> (N files))
+# and run.json beside it: compare exe_sha256 with `sha256sum` / `certutil -hashfile weft.exe SHA256`
+# of the exe that ran, git_head with the tree's `git rev-parse HEAD`, args with the launch line.
+loaded
+wait 5
+quit

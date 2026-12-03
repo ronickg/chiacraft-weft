@@ -1,0 +1,3 @@
+# Quit proof 1: quit while the world is still opening (no `loaded`). Expect exit 0.
+# Before branch quit-crash this sometimes ended 0xC0000005 in <pid>-base.dll_unloaded.
+quit

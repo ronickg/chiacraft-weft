@@ -361,8 +361,25 @@ fn gradient(dir: vec3<f32>, s: Sky) -> vec4<f32> {
     // Mixed as vanilla mixes them, in sRGB (chiacraft: mixed in linear light the fog's bright colour
     // took over too early, the low sky about 10-15 brighter than vanilla's; Shader, 11-06).
     let g = clamp(0.0625 / dir.y, 0.0, 1.0);
+    // The Minecraft look (`Scene.behind.w` bit 8): the exact sRGB curve, as its colours are made
+    // (`environment::to_linear`) and as the screen writes.
+    if (u32(scene.behind.w) & 8u) != 0u {
+        let exact = mix(body_srgb_encode(s.color.rgb), body_srgb_encode(scene.fog_color.rgb), g);
+        return vec4(body_srgb_decode(exact) * s.color.a, s.color.a);
+    }
     let srgb = mix(pow(s.color.rgb, vec3(1.0 / 2.2)), pow(scene.fog_color.rgb, vec3(1.0 / 2.2)), g);
     return vec4(pow(srgb, vec3(2.2)) * s.color.a, s.color.a);
+}
+
+// The sRGB curve (`world.wgsl`'s `srgb_encode`/`srgb_decode`, which this shader doesn't include).
+fn body_srgb_encode(l: vec3<f32>) -> vec3<f32> {
+    let c = max(l, vec3(0.0));
+    return select(1.055 * pow(c, vec3(1.0 / 2.4)) - 0.055, c * 12.92, c <= vec3(0.0031308));
+}
+
+fn body_srgb_decode(s: vec3<f32>) -> vec3<f32> {
+    let c = max(s, vec3(0.0));
+    return select(pow((c + 0.055) / 1.055, vec3(2.4)), c / 12.92, c <= vec3(0.04045));
 }
 
 // Vanilla's sunset fan: an oval lying on the horizon on the side of the body.
@@ -462,6 +479,24 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
     }
     let c = sky_shade(s.ids.z, SkyPixel(dir, local, uv, albedo, vec4(s.color.rgb, 1.0), scene.params.z, scene.params.w));
     var a = c.a * s.color.a * (1.0 - mist);
+    // chiacraft: the Minecraft look (`Scene.behind.w` bit 8) adds a body as vanilla's blend does,
+    // to the sky's sRGB values: its sun's dim square glow (texels up to 40 of 255) shows pale round
+    // it and its yellow rim goes white on the sky, where added in linear light the glow was gone
+    // and the rim stayed yellow (mc1202 r3, sunset). The sky behind is made again here: the
+    // gradient (`sky[0]`) and the sunsets over it (`extra.yz`: the first's index + 1, how many).
+    if s.ids.y == SKY_BODY && s.ids.w != 0u && (u32(scene.behind.w) & 8u) != 0u {
+        var back = gradient(dir, sky[0]).rgb;
+        for (var i = 0u; i < u32(s.extra.z); i++) {
+            let g = glow(dir, sky[u32(s.extra.y) - 1u + i]);
+            back = g.rgb * g.a + back * (1.0 - g.a);
+        }
+        back = max(back, vec3(0.0));
+        // The exact sRGB curve both ways, as the texture was read and as the screen writes: with
+        // pow 2.2 a texel of 1 of 255 (the picture's dark border) came back as 6, a pale hard-edged
+        // square round the sun (mc1202 r4).
+        let added = body_srgb_decode(min(body_srgb_encode(back) + body_srgb_encode(c.rgb) * a, vec3(1.0)));
+        return vec4(max(added - back, vec3(0.0)), 0.0);
+    }
     // chiacraft (lod-ab, 11-28): a body's picture faded out before its quad's edge, round, from
     // three quarters of the way out: vanilla's sun has a pale square glow to the very edge of its
     // picture, and on base's leaned path (noon 55° up) that square's straight corner stood in

@@ -67,6 +67,36 @@ pub fn plain() -> bool {
     mc_121() || !crate::packs::in_use()
 }
 
+/// chiacraft: the Minecraft look (`core:mc_look`, base's Graphics row "Minecraft look"): the plain
+/// look as vanilla 1.21.1 draws it, the one the 1:1 sheets against it were proven on (Ronald,
+/// 12-02: one choice that looks like vanilla Minecraft). Base turns the shader pack off with it
+/// (so `plain` holds); here it adds what `--mc-121` adds to the look (1.21.1's lightmap, its quick
+/// rain), Minecraft's fancy leaves (`mc_leaves`) and its sky's path: the sun straight overhead
+/// (`client::sky::tilt_of`) and the moon opposite it (`client::sky::turn_of`). Only the look:
+/// days, seasons and the moon's phase stay the world's.
+pub fn mc_look() -> bool {
+    static ID: OnceLock<Option<u32>> = OnceLock::new();
+    ID.get_or_init(|| crate::config::try_by_name("core:mc_look"))
+        .is_some_and(|id| crate::config::get(id) != 0.0)
+}
+
+/// chiacraft: vanilla 1.21.1's look where it differs from the 26.x one the plain pipeline follows
+/// (its lightmap, its rain's quick start): under `--mc-121` or the Minecraft look (`mc_look`).
+pub fn mc_121_look() -> bool {
+    mc_121() || mc_look()
+}
+
+/// chiacraft: leaves as Minecraft's fancy leaves (`client::mesher`, `assets::dark_leaf_mips`): the
+/// test switch `core:mc_leaves` or the Minecraft look (`mc_look`). Read as terrain is meshed and
+/// as textures load: base reloads the assets when the look changes.
+pub fn mc_leaves() -> bool {
+    static ID: OnceLock<Option<u32>> = OnceLock::new();
+    mc_look()
+        || ID
+            .get_or_init(|| crate::config::try_by_name("core:mc_leaves"))
+            .is_some_and(|id| crate::config::get(id) != 0.0)
+}
+
 /// chiacraft, test only: `--bliss-sun`, Bliss's sun for like-for-like shots against it: Minecraft's
 /// clock (no day swing, as `mc_days`) but the path still leaned, as Bliss leans it
 /// (`sunPathRotation`, 35 degrees by default; base's sun leans 35 too). With `--sun-tilt <degrees>`
@@ -216,14 +246,61 @@ impl Running {
                 .terrain
                 .pending
                 .load(std::sync::atomic::Ordering::Relaxed);
-            g.client.joined && g.client.world.len() > 50 && g.client.pending_meshes() == 0 && terrain == 0
+            // chiacraft (ci-snow-load): the cubes never drawn, not every mesh: snow building up
+            // beside a fresh world's player meshes drawn cubes again for minutes, and on CI's
+            // software Vulkan they never all finished (testkit's `world loaded` timeouts, 12-01).
+            g.client.joined && g.client.world.len() > 50 && g.client.first_meshes_pending() == 0 && terrain == 0
         });
+        // Idle stays strict: every mesh made, after an edit too (tests shoot what they placed).
         let idle = loaded
             && self
                 .game
                 .as_ref()
-                .is_some_and(|g| g.server.as_ref().is_none_or(|s| s.idle()));
+                .is_some_and(|g| g.client.pending_meshes() == 0 && g.server.as_ref().is_none_or(|s| s.idle()));
         (loaded, idle)
+    }
+
+    /// chiacraft: a joined world that is still not loaded (`load_state`, what scripts' `loaded`
+    /// waits on) after 20 s says why every 10 s: CI's testkit timed out on `world loaded` with
+    /// the world in view (11-30).
+    pub(super) fn log_slow_load(&self) {
+        use std::sync::Mutex;
+        static SINCE: Mutex<Option<(Instant, Instant)>> = Mutex::new(None);
+        let Some(g) = self.game.as_ref().filter(|g| g.client.joined) else {
+            *SINCE.lock().unwrap() = None;
+            crate::client::world::take_bumps();
+            return;
+        };
+        if self.load_state().0 {
+            *SINCE.lock().unwrap() = None;
+            crate::client::world::take_bumps();
+            return;
+        }
+        let now = Instant::now();
+        let mut since = SINCE.lock().unwrap();
+        let (start, last) = since.get_or_insert((now, now));
+        if now - *start < Duration::from_secs(20) || now - *last < Duration::from_secs(10) {
+            return;
+        }
+        *last = now;
+        let (waiting, meshing, some) = g.client.world.mesh_backlog();
+        // chiacraft (ci-load): what marked cubes for a new mesh since the last line, with the last cube of each.
+        let (counts, lasts) = crate::client::world::take_bumps();
+        let marks: Vec<String> = (0..counts.len())
+            .filter(|&k| counts[k] > 0)
+            .map(|k| format!("{} {} (last {:?})", crate::client::world::BUMP_CAUSES[k], counts[k], lasts[k]))
+            .collect();
+        log::warn!(
+            "slow load: not loaded {:.0} s after joining: {} cubes (needs > 50), {waiting} waiting to mesh {some:?}, {meshing} meshing, {} meshes not taken in, terrain thread {} left; since the last line, cubes marked to mesh again and what the server sent (a block at its block position): {}",
+            (now - *start).as_secs_f32(),
+            g.client.world.len(),
+            g.client.meshes_waiting(),
+            g.client
+                .terrain
+                .pending
+                .load(std::sync::atomic::Ordering::Relaxed),
+            if marks.is_empty() { "nothing".to_string() } else { marks.join(", ") },
+        );
     }
 
     fn hold(&mut self, k: Key, secs: f32) {
@@ -268,6 +345,11 @@ pub unsafe extern "C" fn client_state(c: *mut abi::ClientCtx, out: *mut abi::Cli
             }
             if crate::client::lod::settled() {
                 flags |= cf::LOD_SETTLED;
+            }
+            let (compiling, pack_ready) = r.shader_status();
+            s.shaders_compiling = compiling;
+            if pack_ready {
+                flags |= cf::PACK_READY;
             }
             if let Some((_, ui)) = r.screens.last() {
                 if r.screen_frames >= 2 && !ui.dirty {
@@ -345,6 +427,7 @@ pub unsafe extern "C" fn client_state(c: *mut abi::ClientCtx, out: *mut abi::Cli
             s.pending_meshes = cl.pending_meshes() as u32;
             s.gpu_cubes = crate::client::terrain_gpu::GPU_CUBES.load(std::sync::atomic::Ordering::Relaxed);
             s.gpu_mismatches = crate::client::terrain_gpu::GPU_MISMATCHES.load(std::sync::atomic::Ordering::Relaxed);
+            (s.tree_points, s.tree_point_diffs) = crate::generation::tree_points_read();
             let (shown, _, _, pending) = cl.lod_stats();
             (s.lod_tiles, s.lod_pending) = (shown as u32, pending as u32);
             s.entities = cl.entities.len() as u32;
@@ -504,11 +587,29 @@ pub unsafe extern "C" fn client_command(c: *mut abi::ClientCtx, op: u32, text: S
                     r.handle(vec![Request::Close]);
                 }
             }
-            op_::RELOAD_ASSETS => r.reload_requested = true,
+            op_::RELOAD_ASSETS => {
+                r.reload_requested = true;
+                r.swap_reload = false;
+            }
             op_::REBUILD_SCREEN => r.handle(vec![Request::Rebuild]),
             op_::BENCH => r.bench = Some(crate::bench::Bench::new(&text, num.max(0.1) as f32)),
             op_::RESPAWN => r.handle(vec![Request::Respawn]),
             op_::RUN_COMMAND => return r.run_command(&text) as u64,
+            op_::CAPTURE => {
+                let mut w = text.split_whitespace();
+                match (w.next(), w.next()) {
+                    (Some("start"), Some(name)) => {
+                        let fps = w.next().and_then(|f| f.parse().ok());
+                        let run_dir = r.settings.run_dir.clone();
+                        return r.capture.start(&mut *r.gpu, &run_dir, name, fps) as u64;
+                    }
+                    (Some("stop"), _) => r.capture.stop(&mut *r.gpu),
+                    _ => {
+                        log::warn!("client_op::CAPTURE: '{text}' is not 'start <name> [fps]' or 'stop'");
+                        return 0;
+                    }
+                }
+            }
             op_::MENU_SORT => {
                 let Some(g) = r.game.as_mut().filter(|g| g.client.menu.is_some()) else { return 0 };
                 let slot = if num < 0.0 { u32::MAX } else { num as u32 };

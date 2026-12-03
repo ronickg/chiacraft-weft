@@ -57,6 +57,67 @@ pub(crate) fn script_clock() -> Duration {
 }
 
 /// Advances the script clock; called once at the start of every frame.
+/// chiacraft (lod-ab 11-29): from a script's `rec ... stop`, each frame notes when the far tiles
+/// first settled and when the client's cube count last changed, so `lod_settled` reports both from
+/// the stop itself (not from after the shots, and without its 2 s still window).
+pub struct StopWatch {
+    pub from: Instant,
+    pub far: Option<f32>,
+    pub cubes: u32,
+    pub last_change: f32,
+}
+
+thread_local! {
+    pub static STOP_WATCH: RefCell<Option<StopWatch>> = const { RefCell::new(None) };
+    /// chiacraft (lod-ab 11-29): a leg's frame times (`rec leg <name> start` to `... stop`), in ms.
+    pub static LEG_FRAMES: RefCell<Option<(String, Instant, Vec<f32>)>> = const { RefCell::new(None) };
+}
+
+/// Starts timing a leg's frames.
+pub fn leg_start(name: &str) {
+    LEG_FRAMES.with(|l| *l.borrow_mut() = Some((name.to_string(), Instant::now(), Vec::new())));
+}
+
+/// Ends the leg: its frames' median, p99 and worst, and how many took over 33 ms (Ronald via
+/// Manager 11-29: frame spikes in flight are glitches too).
+pub fn leg_stop() {
+    let Some((name, _, mut ms)) = LEG_FRAMES.with(|l| l.borrow_mut().take()) else { return };
+    if ms.is_empty() {
+        return;
+    }
+    let over = ms.iter().filter(|&&m| m > 33.3).count();
+    ms.sort_by(f32::total_cmp);
+    let at = |q: f32| ms[((ms.len() - 1) as f32 * q).round() as usize];
+    weft_sdk::info!(
+        "script: leg {name} frames: {} frames, median {:.2} ms, p99 {:.2} ms, worst {:.2} ms, {over} over 33 ms",
+        ms.len(),
+        at(0.5),
+        at(0.99),
+        ms[ms.len() - 1]
+    );
+}
+
+fn watch_frame(st: &ClientState) {
+    LEG_FRAMES.with(|l| {
+        if let Some((_, last, ms)) = l.borrow_mut().as_mut() {
+            let now = Instant::now();
+            ms.push(now.duration_since(*last).as_secs_f32() * 1000.0);
+            *last = now;
+        }
+    });
+    STOP_WATCH.with(|w| {
+        if let Some(w) = w.borrow_mut().as_mut() {
+            let now = w.from.elapsed().as_secs_f32();
+            if w.far.is_none() && st.flags & cf::LOD_SETTLED != 0 {
+                w.far = Some(now);
+            }
+            if st.cubes != w.cubes {
+                (w.cubes, w.last_change) = (st.cubes, now);
+            }
+        }
+    });
+}
+
 fn tick_script_clock() {
     let now = Instant::now();
     if let Some(last) = LAST_FRAME.with(|l| l.replace(Some(now))) {
@@ -301,6 +362,11 @@ impl T {
     pub async fn world(&self, seed: u64) -> R {
         let name = format!("test-{}", self.name());
         self.c().world_create(&name, seed);
+        // chiacraft (ci-old-1202): the state read before this frame still says the world being
+        // left is joined; asked at once, a second world in one test (`food`'s second `flat`) ran
+        // its `/rule` on the new game before it joined, the server dropped it, and its reply
+        // never came (since replies go by id, ci-fix-1130).
+        self.frames(2).await?;
         self.until("joined", Duration::from_secs(60), |t| t.flag(cf::JOINED))
             .await?;
         // Mobs only where a test puts them, so pictures repeat.
@@ -310,25 +376,18 @@ impl T {
 
     /// Runs a command and returns the localized reply for this request.
     pub async fn cmd(&self, line: &str) -> Result<String, String> {
-        let before = self.c().chat_line(0);
-        let marker = self.0.borrow().state.frame;
-        let sent = script_clock();
-        self.c().say(line);
-        let mut seen = String::new();
-        // A reply the same as the line before (time frozen) or none at all (`/rename`) shows as no
-        // change: then 600 frames or 5 s, whichever first, count as answered. Frames alone never
-        // came in time on a software renderer (a few frames a second).
+        // chiacraft (ci-fix-1130): the answer to this command by its id, as upstream Weft's
+        // testkit (`run_command`, `command_reply`). Reading the newest chat line answered a
+        // command with another one's reply when scenarios run side by side (`scene`'s
+        // `set`/`fill` got `/help give`'s text): CI failed them every run since 11-22.
+        let id = self.c().run_command(line);
+        let mut answer = None;
         self.until(&format!("reply to {line}"), Duration::from_secs(10), |t| {
-            let now = t.c().chat_line(0);
-            if now != before || t.state().frame > marker + 600 || script_clock() - sent > Duration::from_secs(5) {
-                seen = now;
-                true
-            } else {
-                false
-            }
+            answer = t.c().command_reply(id);
+            answer.is_some()
         })
         .await?;
-        Ok(seen)
+        Ok(answer.unwrap_or_default())
     }
 
     /// Runs an operation of the testkit's server half (`/tk <op>`, see `server.rs`) and waits
@@ -472,7 +531,11 @@ impl T {
         // A scripted click holds its button at least 0.05 s: one still down from the last click
         // (a stack just picked up) sweeps the cells the cursor moves over, and the first right
         // click into a grid went back to where the stack came from.
+        // chiacraft (ci-old-1202): and through the next frame (`Running::hold`): on CI's slow
+        // frames the last right click was still down after 0.08 s, the move dragged it over the
+        // next cell, and the click there put a second ruby in (`packages`: 1, 2, 2, 2, 2).
         self.secs(0.08).await?;
+        self.frames(3).await?;
         let Some(Rect { x, y, w, h }) = self.c().ui_rect(query) else {
             return Err(format!("no UI element {query} on {}", self.0.borrow().screen));
         };
@@ -854,6 +917,7 @@ pub fn frame(c: &Client) {
             i.client = Some(*c);
             i.screen = unsafe { st.screen.as_str().to_string() };
             i.state = st;
+            watch_frame(&st);
         }
         let mut cx = Context::from_waker(Waker::noop());
         let result = fut.as_mut().poll(&mut cx);
@@ -918,5 +982,12 @@ fn finish(c: &Client, run: &mut Runner) {
             }
         }
     }
-    c.quit(failed.min(100) as i32);
+    // A script whose player died (`script::DeathWatch`): 3, so a runner can mark it void apart
+    // from a failed check.
+    let void = run.done.iter().any(|o| {
+        o.lines
+            .iter()
+            .any(|l| l.starts_with(&format!("ERROR {}", crate::script::VOID)))
+    });
+    c.quit(if void { 3 } else { failed.min(100) as i32 });
 }

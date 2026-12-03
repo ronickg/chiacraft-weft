@@ -207,6 +207,35 @@ fn dn_fetch(tex: u32, r: Reprojected) -> vec4<f32> {
     return s;
 }
 
+// A new sample with little history (`len` frames, under 4) held to 4x the mean light of the 5x5
+// lit texels round it: one path's firefly on a texel just come into view (the strip each edge of the
+// picture reveals while walking backwards, a player's 3070 in a cave, 12-02) otherwise shows as a
+// sparkle until the history evens it, while a texel with history already dims it by 1/len. A real
+// edge keeps its light (half its neighbours as bright puts the cap at twice that).
+fn dn_fresh_clamp(d: DenoisePass, tex: u32, at: vec2<i32>, c: vec3<f32>, len: f32) -> vec3<f32> {
+    let size = vec2<i32>(d.size);
+    if len >= 4.0 {
+        return c;
+    }
+    var sum = 0.0;
+    var n = 0.0;
+    for (var y = -2; y <= 2; y++) {
+        for (var x = -2; x <= 2; x++) {
+            let q = at + vec2(x, y);
+            if (x == 0 && y == 0) || any(q < vec2(0)) || any(q >= size) {
+                continue;
+            }
+            if dn_lit(d, q) {
+                sum += dn_luma(dn_light(tex, q, size).rgb);
+                n += 1.0;
+            }
+        }
+    }
+    let l = dn_luma(c);
+    let cap = 4.0 * sum / max(n, 1.0) + 1e-4;
+    return select(c, c * (cap / l), n > 0.0 && l > cap);
+}
+
 struct Pair {
     @location(0) diffuse: vec4<f32>,
     @location(1) specular: vec4<f32>,
@@ -223,12 +252,12 @@ fn fs_temporal(in: VOut) -> Pair {
         out.specular = vec4(0.0);
         return out;
     }
-    let cd = dn_light(d.diffuse, at, isize).rgb;
-    let cs = dn_light(d.specular, at, isize).rgb;
+    let cd0 = dn_light(d.diffuse, at, isize).rgb;
+    let cs0 = dn_light(d.specular, at, isize).rgb;
     let r = dn_reproject(d, at);
     if !r.ok {
-        out.diffuse = vec4(cd, 1.0);
-        out.specular = vec4(cs, 1.0);
+        out.diffuse = vec4(dn_fresh_clamp(d, d.diffuse, at, cd0, 1.0), 1.0);
+        out.specular = vec4(dn_fresh_clamp(d, d.specular, at, cs0, 1.0), 1.0);
         return out;
     }
     // Last frame's light after its first à-trous step (SVGF's history: less noise carried on), the
@@ -239,6 +268,8 @@ fn fs_temporal(in: VOut) -> Pair {
     let rough = dn_normal(d.normal, at, isize).w;
     let len_d = min(dn_fetch(d.prev_len_diffuse, r).a + 1.0, d.max_len);
     let len_s = min(dn_fetch(d.prev_len_specular, r).a + 1.0, mix(4.0, d.max_len, clamp(rough * 2.0, 0.0, 1.0)));
+    let cd = dn_fresh_clamp(d, d.diffuse, at, cd0, len_d);
+    let cs = dn_fresh_clamp(d, d.specular, at, cs0, len_s);
     out.diffuse = vec4(mix(hd.rgb, cd, max(1.0 / len_d, d.alpha)), len_d);
     out.specular = vec4(mix(hs.rgb, cs, max(1.0 / len_s, d.alpha)), len_s);
     return out;

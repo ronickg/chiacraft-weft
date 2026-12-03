@@ -1,0 +1,11 @@
+# Guard 3: a setting the launch holds is refused before the run starts. Launch with
+#   --view 16 --config core:fov=80
+# Expect at once: "script: the launch holds core:view_distance = 16 (--view 16) for the run",
+# then the run fails with "the script has 2 bad line(s): line 7: 'view 32' changes
+# core:view_distance, which the launch holds at 16 (--view 16) ...; line 8: 'set_config core:fov
+# 90' changes core:fov ..." and no step runs (no loaded line). Line 9 (same value) is fine.
+view 32
+set_config core:fov 90
+set_config core:fov 80
+loaded
+quit

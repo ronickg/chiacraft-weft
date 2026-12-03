@@ -23,12 +23,17 @@ use crate::world::Cube;
 use crate::gpu_layout::terrain::{self as layout, binding, d, words};
 
 const OUT_WORDS: usize = words::OUT as usize;
+/// chiacraft: a cube column's columns, made once per batch for all its cubes (`terrain.wgsl` `columns`).
+const COLUMN_WORDS: usize = words::COLUMN as usize;
 /// chiacraft: per CPU-made feature and cube, its heights at the 256 columns and 25 corners.
 const CUSTOM_WORDS: usize = words::CUSTOM as usize;
 /// Cubes per frame at most.
 const BATCH: usize = 4096;
 /// Distant terrain tiles per frame at most (`lod`).
 const LOD_BATCH: usize = 64;
+/// chiacraft (gpu-land tiles): the same with base's land made on the GPU: each sample runs the
+/// whole landform there, so fewer a frame keep the frame's GPU time down.
+const LOD_LAND_BATCH: usize = 4;
 
 pub static GPU_CUBES: AtomicU64 = AtomicU64::new(0);
 pub static GPU_MISMATCHES: AtomicU64 = AtomicU64::new(0);
@@ -40,6 +45,9 @@ pub struct Job {
     pub seed: u64,
     pub pos: IVec3,
     pub custom: Arc<Vec<i32>>,
+    /// chiacraft (gpu-land): the tables the GPU landform reads for its cube column
+    /// (`GpuLand::tables`); empty when there is none.
+    pub land: Arc<Vec<i32>>,
     pub edits: Arc<Vec<AreaFill>>,
     pub done: Sender<super::terrain::Made>,
 }
@@ -48,6 +56,46 @@ pub struct Job {
 /// CPU (chiacraft, `Feature::custom`: mods' code; their heights go up with each job); `None` when
 /// the GPU cannot make it.
 pub fn describe(c: &Content, dim: u32, seed: u64) -> Option<(Vec<i32>, Vec<usize>)> {
+    describe_with(c, dim, seed, false).map(|(w, custom, _)| (w, custom))
+}
+
+/// chiacraft (gpu-land tiles): `describe` for distant tiles: with `core:gpu_land_tiles`, the GPU
+/// landform made on the GPU from each sample's tables in lod tiles; its CPU-made heights stay
+/// among the custom ones, for far tiles (made from them, `land_mode` 0: gl8, far tiles' samples
+/// 32+ blocks apart each took a table of its own, their custom stage 122/697 -> 595/3646 ms) and
+/// for `core:terrain_check` to compare (`tile_custom` leaves them 0 in lod tiles otherwise).
+pub fn describe_tiles(c: &Content, dim: u32, seed: u64) -> Option<(Vec<i32>, Vec<usize>, Option<usize>)> {
+    let d = describe_both(c, dim, seed, gpu_land_tiles_on(), true);
+    if gpu_land_tiles_on() {
+        log::info!(
+            "GPU land tiles, dimension {dim}: {}",
+            if d.as_ref().is_some_and(|d| d.2.is_some()) { "on" } else { "off, the shader has no GPU landform yet" }
+        );
+    }
+    d
+}
+
+/// chiacraft (gpu-land tiles): the `params.land` of a distant tile's dispatch: 0 no GPU landform,
+/// 2 each sample's tables, 3 the same compared with its CPU-made heights (`terrain.wgsl`
+/// `column_at`).
+pub fn land_mode(land: bool) -> u32 {
+    match (land, checking()) {
+        (false, _) => 0,
+        (true, false) => 2,
+        (true, true) => 3,
+    }
+}
+
+/// `describe`, chiacraft (gpu-land): with `land`, the first CPU landform that has a GPU twin
+/// (`Feature::gpu`) is made on the GPU (its feature record's last word 0, not among the CPU-made
+/// ones) when the shader took its WGSL (`land_ready`); its index is the third value.
+pub fn describe_with(c: &Content, dim: u32, seed: u64, land: bool) -> Option<(Vec<i32>, Vec<usize>, Option<usize>)> {
+    describe_both(c, dim, seed, land, false)
+}
+
+/// `describe_with`; with `keep_cpu`, the GPU landform's CPU-made heights stay among the custom
+/// ones too (its record's slot and last word both set).
+fn describe_both(c: &Content, dim: u32, seed: u64, land: bool, keep_cpu: bool) -> Option<(Vec<i32>, Vec<usize>, Option<usize>)> {
     let def = &c.dims[dim as usize];
     let t = def.terrain.as_ref().filter(|_| def.builtin.is_none())?;
     if c.states.len() > 65536 {
@@ -90,15 +138,20 @@ pub fn describe(c: &Content, dim: u32, seed: u64) -> Option<(Vec<i32>, Vec<usize
     let fw = words::FEATURE as usize;
     w.resize(at + t.features.len() * fw, 0);
     let mut custom = Vec::new();
+    let on_gpu = land
+        .then(|| t.features.iter().position(|f| f.gpu.is_some()))
+        .flatten()
+        .filter(|_| land_ready());
     for (i, f) in t.features.iter().enumerate() {
         let (height, mask) = (steps(&mut w, &f.height, seed), f.mask.as_ref().map_or((0, 0), |m| steps(&mut w, m, seed)));
-        let slot = if f.custom.is_some() {
+        let slot = if f.custom.is_some() && (on_gpu != Some(i) || keep_cpu) {
             custom.push(i);
             custom.len() as i32 - 1
         } else {
             -1
         };
-        w[at + i * fw..at + (i + 1) * fw].copy_from_slice(&[height.0, height.1, mask.0, mask.1, slot]);
+        let gpu = if on_gpu == Some(i) { 0 } else { -1 };
+        w[at + i * fw..at + (i + 1) * fw].copy_from_slice(&[height.0, height.1, mask.0, mask.1, slot, gpu]);
     }
     w[d::RULE_OFF as usize] = w.len() as i32;
     let at = w.len();
@@ -107,8 +160,8 @@ pub fn describe(c: &Content, dim: u32, seed: u64) -> Option<(Vec<i32>, Vec<usize
     let opt = |v: Option<u32>| v.map_or(-1, |v| v as i32);
     for (i, r) in t.rules.iter().enumerate() {
         let conditions = w.len() as i32;
-        for &(field, from, to) in &r.ranges {
-            w.extend_from_slice(&[field as i32, from, to]);
+        for c in &r.ranges {
+            w.extend_from_slice(&[c.field as i32, c.lo, c.hi, c.per_block, c.from]);
         }
         let under = r.under.map_or((-1, 0), |(b, n)| (b as i32, n));
         let deep = r.deep_top.map_or((-1, 0), |(b, y)| (b as i32, y));
@@ -138,7 +191,61 @@ pub fn describe(c: &Content, dim: u32, seed: u64) -> Option<(Vec<i32>, Vec<usize
             [b.biome as i32, b.depth, b.size, b.threshold, seed32(seed, weft_noise::fixed::salt::CAVE_BIOME ^ k as u64) as i32];
         w.extend_from_slice(&cave);
     }
-    Some((w, custom))
+    Some((w, custom, on_gpu))
+}
+
+/// chiacraft (gpu-land): `core:gpu_land`, read once.
+pub fn gpu_land_on() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| crate::config::by_name("core:gpu_land").is_some_and(|id| crate::config::get(id) != 0.0))
+}
+
+/// chiacraft (gpu-land tiles): `core:gpu_land_tiles`, read once.
+pub fn gpu_land_tiles_on() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| crate::config::by_name("core:gpu_land_tiles").is_some_and(|id| crate::config::get(id) != 0.0))
+}
+
+/// chiacraft (gpu-land): set once the terrain shader compiled with the GPU landforms' WGSL.
+static LAND_READY: AtomicBool = AtomicBool::new(false);
+
+fn land_ready() -> bool {
+    LAND_READY.load(Ordering::Relaxed)
+}
+
+/// chiacraft (gpu-land): the GPU landform's WGSL (the first dimension's that has one) and the
+/// entry the shader's `gpu_landform` calls; a stub returning 0 when there is none (or no content
+/// yet: the title screen's precompile).
+fn land_wgsl() -> (String, bool) {
+    let land = crate::content::try_content().and_then(|c| {
+        c.dims
+            .iter()
+            .filter_map(|d| d.terrain.as_ref())
+            .flat_map(|t| t.features.iter())
+            .find_map(|f| f.gpu.clone())
+    });
+    match land.filter(|_| gpu_land_on() || gpu_land_tiles_on()) {
+        Some(g) => (
+            format!(
+                "{}\nfn gpu_landform(x: i32, z: i32, below: i32, t: u32) -> i32 {{\n    return {}(x, z, below, t);\n}}\n",
+                g.source, g.entry
+            ),
+            true,
+        ),
+        None => (land_wgsl_stub(), false),
+    }
+}
+
+pub(crate) fn land_wgsl_stub() -> String {
+    "fn gpu_landform(x: i32, z: i32, below: i32, t: u32) -> i32 {\n    return 0;\n}\n".to_string()
+}
+
+/// chiacraft (gpu-land): the tables the GPU landform `fi` of dimension `dim` reads for cube column
+/// (`x`, `z`): its 256 columns and the cave corners (all inside it, and its +X/+Z edge).
+pub fn land_tables(c: &Content, dim: u32, seed: u64, x: i32, z: i32, fi: usize) -> Arc<Vec<i32>> {
+    let Some(t) = c.dims[dim as usize].terrain.as_ref() else { return Arc::new(Vec::new()) };
+    let Some(g) = t.features.get(fi).and_then(|f| f.gpu.as_ref()) else { return Arc::new(Vec::new()) };
+    Arc::new(g.tables(&t.fields(seed), [x * 16, z * 16, x * 16 + 16, z * 16 + 16]))
 }
 
 /// chiacraft: heights of the CPU-made features `custom` at the columns and corners of cube column
@@ -149,15 +256,45 @@ pub fn custom_heights(c: &Content, dim: u32, seed: u64, x: i32, z: i32, custom: 
         let Some(t) = def.terrain.as_ref() else { return Vec::new() };
         let f = t.fields(seed);
         let (ox, oz) = (x * 16, z * 16);
-        let mut out = Vec::with_capacity(custom.len() * CUSTOM_WORDS);
-        for &i in custom {
-            for ci in 0..CUSTOM_WORDS as i32 {
-                let (x, z) = if ci < 256 { (ox + ci % 16, oz + ci / 16) } else { (ox + (ci - 256) % 5 * 4, oz + (ci - 256) / 5 * 4) };
-                out.push(t.features[i].height_at(&f, x * 16, z * 16));
-            }
+        // chiacraft (far-g4a): each feature's points in one call (`Feature::heights_at`).
+        let (mut xs, mut zs) = (Vec::with_capacity(CUSTOM_WORDS), Vec::with_capacity(CUSTOM_WORDS));
+        for ci in 0..CUSTOM_WORDS as i32 {
+            let (x, z) = if ci < 256 { (ox + ci % 16, oz + ci / 16) } else { (ox + (ci - 256) % 5 * 4, oz + (ci - 256) / 5 * 4) };
+            xs.push(x * 16);
+            zs.push(z * 16);
+        }
+        let mut out = vec![0; custom.len() * CUSTOM_WORDS];
+        for (k, &i) in custom.iter().enumerate() {
+            let part = &mut out[k * CUSTOM_WORDS..(k + 1) * CUSTOM_WORDS];
+            t.features[i].heights_at(&f, &xs, &zs, part);
+            check_batch(&t.features[i], &f, &xs, &zs, part);
         }
         out
     })
+}
+
+/// chiacraft (far-g4a): with `core:terrain_check` on, a batch's heights against one call a
+/// point's; differences are logged.
+fn check_batch(feature: &crate::server::terrain::Feature, f: &weft_noise::fixed::Fields, xs: &[i32], zs: &[i32], got: &[i32]) {
+    if !checking() {
+        return;
+    }
+    use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+    static BATCHES: AtomicU64 = AtomicU64::new(0);
+    static POINTS: AtomicU64 = AtomicU64::new(0);
+    static DIFFER: AtomicU64 = AtomicU64::new(0);
+    let differ = (0..got.len())
+        .filter(|&i| feature.height_at(f, xs[i], zs[i]) != got[i])
+        .count();
+    let points = POINTS.fetch_add(got.len() as u64, Relaxed) + got.len() as u64;
+    let total = DIFFER.fetch_add(differ as u64, Relaxed) + differ as u64;
+    if differ > 0 {
+        log::warn!("terrain check: {differ} of {} custom heights of {} differ from one call a point", got.len(), feature.name);
+    }
+    // A running tally, so a clean run shows the check ran (not only its silence).
+    if BATCHES.fetch_add(1, Relaxed) % 500 == 0 {
+        log::info!("terrain check: {points} batched custom heights compared so far, {total} differ");
+    }
 }
 
 /// chiacraft: words per CPU-made feature in a distant tile's job (`terrain.wgsl` `lod_job`): its
@@ -167,40 +304,186 @@ pub const LOD_CUSTOM_WORDS: usize = (layout::lod::SAMPLES + layout::lod::CUSTOM_
 /// chiacraft: heights of the CPU-made features `custom` at distant tile `(origin, level)`'s samples
 /// and, below level 3 where its caves read them, its cave corners (`terrain.wgsl` `lod`); far
 /// tiles (`far`, `lod_far`) only at their `far_lod::SAMPLES`. Empty when there are none.
-pub fn tile_custom(c: &Content, dim: u32, seed: u64, origin: glam::IVec2, level: u32, far: bool, custom: &[usize]) -> Vec<i32> {
-    if custom.is_empty() {
+///
+/// chiacraft (gpu-land tiles): with `land` (the tile terrain's GPU landform, `describe_tiles`),
+/// after them a word per such point (as many as the heights of one feature) holding where its
+/// group's tables start (from the first word after those), then the tables (`tile_land_tables`).
+pub fn tile_custom(
+    c: &Content,
+    dim: u32,
+    seed: u64,
+    origin: glam::IVec2,
+    level: u32,
+    far: bool,
+    custom: &[usize],
+    land: Option<usize>,
+) -> Vec<i32> {
+    if custom.is_empty() && land.is_none() {
         return Vec::new();
     }
     let def = &c.dims[dim as usize];
     let Some(t) = def.terrain.as_ref() else { return Vec::new() };
     let f = t.fields(seed);
     let s = 1i32 << level;
-    let at = |i: usize, x: i32, z: i32| t.features[i].height_at(&f, x * 16, z * 16);
-    let mut out: Vec<i32> = Vec::new();
+    // Far tiles are made from the land's CPU heights (`describe_tiles`); lod tiles from the GPU's,
+    // so there those are only made under `core:terrain_check`, to compare.
+    let land = if far { None } else { land };
+    let skip = land.filter(|_| !checking());
+    // chiacraft (far-g4a): the points first, then each feature's heights at all of them in one
+    // call (`Feature::heights_at`); the same words in the same order as one call a point.
+    let mut points: Vec<(i32, i32)> = Vec::new();
+    // Where the cave corners are not asked (level 3 and up), their words stay 0.
+    let words;
     if far {
         let side = layout::far_lod::SIDE as i32;
-        out.reserve(custom.len() * layout::far_lod::SAMPLES as usize);
-        for &i in custom {
-            for k in 0..side * side {
-                out.push(at(i, origin.x + (k % side - 1) * s, origin.y + (k / side - 1) * s));
+        for k in 0..side * side {
+            points.push((origin.x + (k % side - 1) * s, origin.y + (k / side - 1) * s));
+        }
+        words = points.len();
+    } else {
+        let (side, border) = (layout::lod::SIDE as i32, layout::lod::BORDER as i32);
+        let corners = layout::lod::CUSTOM_CORNERS as i32;
+        let corner0 = (origin - glam::IVec2::splat(border * s) + glam::IVec2::splat(s / 2)) >> 2i32;
+        for k in 0..side * side {
+            points.push((origin.x + (k % side - border) * s + s / 2, origin.y + (k / side - border) * s + s / 2));
+        }
+        if t.caves.is_some() && s < 8 {
+            for k in 0..corners * corners {
+                points.push(((corner0.x + k % corners) * 4, (corner0.y + k / corners) * 4));
             }
         }
-        return out;
+        words = LOD_CUSTOM_WORDS;
     }
-    let (side, border) = (layout::lod::SIDE as i32, layout::lod::BORDER as i32);
-    let corners = layout::lod::CUSTOM_CORNERS as i32;
-    let caves = t.caves.is_some() && s < 8;
-    let corner0 = (origin - glam::IVec2::splat(border * s) + glam::IVec2::splat(s / 2)) >> 2i32;
-    out.reserve(custom.len() * LOD_CUSTOM_WORDS);
-    for &i in custom {
-        for k in 0..side * side {
-            out.push(at(i, origin.x + (k % side - border) * s + s / 2, origin.y + (k / side - border) * s + s / 2));
+    let asked = points.len();
+    let xs: Vec<i32> = points.iter().map(|p| p.0 * 16).collect();
+    let zs: Vec<i32> = points.iter().map(|p| p.1 * 16).collect();
+    let mut out = vec![0; custom.len() * words];
+    for (k, &i) in custom.iter().enumerate() {
+        if skip == Some(i) {
+            continue;
         }
-        for k in 0..corners * corners {
-            out.push(if caves { at(i, (corner0.x + k % corners) * 4, (corner0.y + k / corners) * 4) } else { 0 });
-        }
+        let part = &mut out[k * words..k * words + asked];
+        t.features[i].heights_at(&f, &xs, &zs, part);
+        check_batch(&t.features[i], &f, &xs, &zs, part);
+    }
+    if let Some(g) = land
+        .and_then(|i| t.features.get(i))
+        .and_then(|f| f.gpu.as_ref())
+    {
+        tile_land_tables(g, &f, &points, s, words, &mut out);
     }
     out
+}
+
+/// chiacraft (gpu-land tiles): a tile job's words after its first four (`len` of them, from
+/// `at`) from its `custom` (`tile_custom`): the CPU-made heights and its last `land` words (one
+/// per point, where its group's table starts) as they are; the tables after them appended to
+/// `jobs`, each land word made to point at its table there.
+pub(in crate::client) fn place_job(jobs: &mut Vec<i32>, at: usize, len: usize, land: usize, custom: &[i32]) {
+    if custom.len() < len {
+        // No heights made (a tile with no CPU-made features): zeros, and no land (-1).
+        if custom.len() == len - land {
+            jobs[at..at + custom.len()].copy_from_slice(custom);
+        }
+        jobs[at + len - land..at + len].fill(-1);
+        return;
+    }
+    jobs[at..at + len].copy_from_slice(&custom[..len]);
+    let base = jobs.len() as i32;
+    jobs.extend_from_slice(&custom[len..]);
+    for w in &mut jobs[at + len - land..at + len] {
+        if *w >= 0 {
+            *w += base;
+        }
+    }
+}
+
+/// chiacraft (gpu-land tiles, `core:terrain_check`): tiles of `kind` checked, `differ` of `n`
+/// with a sample whose GPU landform differed from its CPU-made height; a running tally logged.
+pub(in crate::client) fn count_tile_checks(kind: &str, differ: usize, n: usize) {
+    use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+    static TILES: AtomicU64 = AtomicU64::new(0);
+    static DIFFER: AtomicU64 = AtomicU64::new(0);
+    let before = TILES.fetch_add(n as u64, Relaxed);
+    let d = DIFFER.fetch_add(differ as u64, Relaxed) + differ as u64;
+    if differ > 0 {
+        log::warn!("terrain check: {differ} of {n} {kind} tiles with GPU land differ from the CPU's ({d} so far)");
+    }
+    if before / 500 != (before + n as u64) / 500 || before == 0 {
+        log::info!("terrain check: {} tiles with GPU land compared with the CPU's, {d} differ", before + n as u64);
+    }
+}
+
+/// chiacraft (gpu-land tiles, `core:terrain_check`): the sample a differing tile named
+/// (`terrain.wgsl` `land_diff`: its point word, the GPU's height, the CPU's; Q4) logged with
+/// where it lies, the first 40 of a run.
+pub(in crate::client) fn log_tile_diff(kind: &str, origin: glam::IVec2, level: u32, far: bool, [ci, gpu, cpu]: [i32; 3]) {
+    use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
+    static LOGGED: AtomicU32 = AtomicU32::new(0);
+    if LOGGED.fetch_add(1, Relaxed) >= 40 {
+        return;
+    }
+    let s = 1i32 << level;
+    let at = if far {
+        let side = layout::far_lod::SIDE as i32;
+        Some((origin.x + (ci % side - 1) * s, origin.y + (ci / side - 1) * s))
+    } else {
+        let (side, border) = (layout::lod::SIDE as i32, layout::lod::BORDER as i32);
+        (ci < side * side).then(|| (origin.x + (ci % side - border) * s + s / 2, origin.y + (ci / side - border) * s + s / 2))
+    };
+    log::warn!(
+        "terrain check: {kind} tile {origin} level {level}: point {ci} at {at:?} (blocks; None: a cave corner) GPU land {gpu} CPU {cpu} (Q4)"
+    );
+}
+
+/// chiacraft (gpu-land tiles): blocks a group of a tile's samples spans at most: one table each,
+/// so the sites the group shares are looked up once and the GPU scans few records. The GPU scans a
+/// group's records for each of its samples, so the work goes with the span squared: 128 made the
+/// first batch of 64 tiles take over 2 s on the 5090 (gl4chk, the driver reset the device); 32 is
+/// about a near cube column's (16) lists.
+const LAND_GROUP_SPAN: i32 = 32;
+
+/// chiacraft (gpu-land tiles): a tile's points (`points`, blocks, `step` apart) in groups by
+/// where they lie (`LAND_GROUP_SPAN`), their tables from the landform `g`, appended to `out`: a word
+/// per point slot (`words` of them; a slot past the points holds -1) with where its group's table
+/// starts (from the first word after them), then the tables (`GpuLand::tables_groups`).
+fn tile_land_tables(
+    g: &crate::server::terrain::GpuLand,
+    f: &weft_noise::fixed::Fields,
+    points: &[(i32, i32)],
+    step: i32,
+    words: usize,
+    out: &mut Vec<i32>,
+) {
+    let span = (LAND_GROUP_SPAN / step.max(1)).max(1) * step.max(1);
+    let mut by: rustc_hash::FxHashMap<(i32, i32), u32> = Default::default();
+    let mut group = Vec::with_capacity(points.len());
+    for &(x, z) in points {
+        let key = (x.div_euclid(span), z.div_euclid(span));
+        let n = by.len() as u32;
+        group.push(*by.entry(key).or_insert(n));
+    }
+    let mut members: Vec<Vec<usize>> = vec![Vec::new(); by.len()];
+    for (k, &gi) in group.iter().enumerate() {
+        members[gi as usize].push(k);
+    }
+    let mut flat = Vec::with_capacity(points.len() * 2);
+    let mut ends = Vec::with_capacity(members.len());
+    for m in &members {
+        for &k in m {
+            flat.extend_from_slice(&[points[k].0, points[k].1]);
+        }
+        ends.push((flat.len() / 2) as u32);
+    }
+    let tables = g.tables_groups(f, &flat, &ends);
+    let at = out.len();
+    out.extend((0..words).map(|k| {
+        group
+            .get(k)
+            .map_or(-1, |&gi| tables.get(gi as usize).copied().unwrap_or(-1))
+    }));
+    debug_assert_eq!(out.len() - at, words);
+    out.extend_from_slice(&tables);
 }
 
 /// Appends the steps of `e` (the noise seeds made from `seed`); returns where they start and how many.
@@ -231,19 +514,37 @@ struct Slot {
     lod_jobs: Option<(BufferId, usize)>,
     lod_out: Option<(BufferId, usize)>,
     lod_flight: Vec<super::lod::LodJob>,
+    /// chiacraft (gpu-land tiles): whether the tiles in flight carry check words.
+    lod_checked: bool,
 }
 
 /// A frame slot's output buffer as workers read it, straight from where the GPU wrote it.
-struct Readback(*const u32, usize);
+struct Readback {
+    at: *const u32,
+    len: usize,
+    /// chiacraft (U1): the copy `at` points into, when it is one.
+    _own: Option<Box<[u32]>>,
+}
 
-// The buffer is neither written nor freed while anyone holds this (`Slot::reading`).
+// The buffer is neither written nor freed while anyone holds this (`Slot::reading`); an owned copy
+// (chiacraft U1) is its own.
 unsafe impl Send for Readback {}
 unsafe impl Sync for Readback {}
 
 impl Readback {
+    fn mapped(words: &[u32]) -> Self {
+        Readback { at: words.as_ptr(), len: words.len(), _own: None }
+    }
+
+    /// chiacraft (U1, `core:readback_copy`): the words copied out, so the GPU's buffer can go back.
+    fn copied(&self) -> Self {
+        let own: Box<[u32]> = unsafe { std::slice::from_raw_parts(self.at, self.len) }.into();
+        Readback { at: own.as_ptr(), len: own.len(), _own: Some(own) }
+    }
+
     fn cube(&self, i: usize) -> &[u32] {
-        assert!((i + 1) * OUT_WORDS <= self.1);
-        unsafe { std::slice::from_raw_parts(self.0.add(i * OUT_WORDS), OUT_WORDS) }
+        assert!((i + 1) * OUT_WORDS <= self.len);
+        unsafe { std::slice::from_raw_parts(self.at.add(i * OUT_WORDS), OUT_WORDS) }
     }
 }
 
@@ -251,11 +552,17 @@ impl Readback {
 /// workers.
 pub struct GpuTerrain {
     pipeline: Option<PipelineId>,
+    /// chiacraft: the cube columns' pass before `pipeline` (`columns`), and Weft's one-pass way
+    /// (`generate_each`, `core:terrain_columns` off).
+    columns: Option<(PipelineId, PipelineId)>,
     lod_pipeline: Option<PipelineId>,
     lod_openings: Option<PipelineId>,
     pub far_lod_pipeline: Option<PipelineId>,
     rx: Receiver<Job>,
     queue: VecDeque<Job>,
+    /// chiacraft (lod-ab 11-29): the view the queue was last sorted for, and when the drops were logged.
+    sorted_for: (glam::IVec2, i32),
+    dropped_logged: std::time::Instant,
     /// Distant terrain tiles asked for (`lod::Lod`).
     pub lod_tx: Sender<super::lod::LodJob>,
     pub lod_shader: Option<u64>,
@@ -263,13 +570,14 @@ pub struct GpuTerrain {
     lod_queue: VecDeque<super::lod::LodJob>,
     slots: Vec<Slot>,
     /// (dim, seed) and its description, for cubes and for tiles.
-    desc: Option<((u32, u64), Vec<i32>, usize)>,
+    desc: Option<((u32, u64), Vec<i32>, usize, bool)>,
     /// Set once the pipeline works: the terrain thread sends jobs here instead of to the CPU.
     pub on: Arc<AtomicBool>,
 }
 
 /// The terrain's pipelines: label and entry point.
-const PIPELINES: [(&str, &str); 2] = [("terrain", "generate"), ("terrain lod", "lod")];
+const PIPELINES: [(&str, &str); 4] =
+    [("terrain", "generate"), ("terrain lod", "lod"), ("terrain columns", "columns"), ("terrain each", "generate_each")];
 const LOD_OPENINGS: (&str, &str) = ("terrain lod openings", "lod_openings");
 const FAR_LOD_PIPELINE: (&str, &str) = ("far terrain lod", "lod_far");
 
@@ -292,7 +600,7 @@ impl GpuTerrain {
         if !enabled() {
             return;
         }
-        match Self::shader(assets) {
+        match Self::shader(assets, true).0 {
             Ok(s) => {
                 for (label, entry) in PIPELINES
                     .into_iter()
@@ -307,12 +615,25 @@ impl GpuTerrain {
     }
 
     // Not a shader packs may replace: it has to make the CPU's blocks exactly.
-    fn shader(assets: &crate::assets::Assets) -> Result<weft_render::Shader, String> {
-        crate::packs::engine_shader(assets, "terrain.wgsl", &layout::prelude()).map_err(|e| e.0)
+    /// chiacraft (gpu-land): with `land`, the GPU landform's WGSL spliced in after the prelude
+    /// (`land_wgsl`); if that fails to compile, without it (the landform stays on the CPU). The
+    /// second value: whether the landform's WGSL is in.
+    fn shader(assets: &crate::assets::Assets, land: bool) -> (Result<weft_render::Shader, String>, bool) {
+        let (wgsl, has) = land_wgsl();
+        let make =
+            |extra: &str| crate::packs::engine_shader(assets, "terrain.wgsl", &format!("{}{extra}", layout::prelude())).map_err(|e| e.0);
+        if land && has {
+            match make(&wgsl) {
+                Ok(s) => return (Ok(s), true),
+                Err(e) => log::error!("GPU landform shader, its landform stays on the CPU: {e}"),
+            }
+        }
+        (make(&land_wgsl_stub()), false)
     }
 
     pub fn new(gpu: &mut dyn Backend, assets: &crate::assets::Assets, rx: Receiver<Job>, on: Arc<AtomicBool>) -> GpuTerrain {
-        let pipelines = Self::shader(assets).and_then(|s| {
+        let (shader, land) = Self::shader(assets, true);
+        let pipelines = shader.and_then(|s| {
             let mut create = |(label, entry)| {
                 gpu.create_compute(&ComputeDesc { label, shader: &s, entry })
                     .map_err(|e| e.0)
@@ -325,9 +646,28 @@ impl GpuTerrain {
                     return Err(e);
                 }
             };
+            let columns = match (create(PIPELINES[2]), create(PIPELINES[3])) {
+                (Ok(c), Ok(each)) => (c, each),
+                (c, each) => {
+                    let e = c
+                        .as_ref()
+                        .err()
+                        .or(each.as_ref().err())
+                        .cloned()
+                        .unwrap_or_default();
+                    for p in [c.ok(), each.ok()].into_iter().flatten() {
+                        gpu.destroy_pipeline(p);
+                    }
+                    gpu.destroy_pipeline(lod);
+                    gpu.destroy_pipeline(terrain);
+                    return Err(e);
+                }
+            };
             let openings = match split_lod(&s).then(|| create(LOD_OPENINGS)).transpose() {
                 Ok(p) => p,
                 Err(e) => {
+                    gpu.destroy_pipeline(columns.0);
+                    gpu.destroy_pipeline(columns.1);
                     gpu.destroy_pipeline(lod);
                     gpu.destroy_pipeline(terrain);
                     return Err(e);
@@ -340,24 +680,36 @@ impl GpuTerrain {
                         .ok()
                 })
                 .flatten();
-            Ok((terrain, lod, openings, far, s.hash))
+            Ok((terrain, lod, openings, far, s.hash, columns))
         });
-        let (pipeline, lod_pipeline, lod_openings, far_lod_pipeline, lod_shader) = match pipelines {
-            Ok((p, l, openings, far, hash)) => (Some(p), Some(l), openings, far, Some(hash)),
+        let (pipeline, lod_pipeline, lod_openings, far_lod_pipeline, lod_shader, columns) = match pipelines {
+            Ok((p, l, openings, far, hash, columns)) => (Some(p), Some(l), openings, far, Some(hash), Some(columns)),
             Err(e) => {
                 log::error!("terrain on the GPU unavailable, generating on the CPU: {e}");
-                (None, None, None, None, None)
+                (None, None, None, None, None, None)
             }
         };
         on.store(pipeline.is_some() && enabled(), Ordering::Relaxed);
+        LAND_READY.store(pipeline.is_some() && land, Ordering::Relaxed);
+        if gpu_land_on() || gpu_land_tiles_on() {
+            log::info!(
+                "GPU landform (near {}, tiles {}): {}",
+                gpu_land_on(),
+                gpu_land_tiles_on(),
+                if pipeline.is_some() && land { "on" } else { "off, its landform stays on the CPU" }
+            );
+        }
         let (lod_tx, lod_rx) = crossbeam_channel::unbounded();
         GpuTerrain {
             pipeline,
+            columns,
             lod_pipeline,
             lod_openings,
             far_lod_pipeline,
             rx,
             queue: VecDeque::new(),
+            sorted_for: (glam::IVec2::ZERO, 0),
+            dropped_logged: std::time::Instant::now(),
             lod_tx,
             lod_shader,
             lod_rx,
@@ -381,7 +733,8 @@ impl GpuTerrain {
                 gpu.destroy_buffer(b);
             }
         }
-        for p in [self.pipeline.take(), self.lod_pipeline.take(), self.lod_openings.take(), self.far_lod_pipeline.take()]
+        let (columns, each) = self.columns.take().unzip();
+        for p in [self.pipeline.take(), columns, each, self.lod_pipeline.take(), self.lod_openings.take(), self.far_lod_pipeline.take()]
             .into_iter()
             .flatten()
         {
@@ -391,13 +744,18 @@ impl GpuTerrain {
 
     /// Takes in what the GPU finished in this slot's last frame and records the next batches.
     pub fn frame(&mut self, gpu: &mut dyn Backend, list: &mut CommandList, slot: usize) {
-        let Some(pipeline) = self.pipeline else { return };
+        let (Some(pipeline), Some(columns)) = (self.pipeline, self.columns) else { return };
         self.on.store(enabled(), Ordering::Relaxed);
         while self.slots.len() < gpu.frames_in_flight() {
             self.slots.push(Slot::default());
         }
-        self.cubes(gpu, list, slot, pipeline);
+        // chiacraft: the cube dispatch timed on its own (`core:gpu_probes`; the bench's per-cube time).
+        crate::diag::probe(list, "gen_pre");
+        self.cubes(gpu, list, slot, columns, pipeline);
+        crate::diag::probe(list, "gen_cubes");
         self.tiles(gpu, list, slot);
+        // chiacraft (gpu-land tiles): the distant tiles' dispatch timed too (their GPU land).
+        crate::diag::probe(list, "gen_tiles");
     }
 
     /// Distant terrain tiles: what came back goes to the workers to mesh, the next ones go up.
@@ -408,16 +766,42 @@ impl GpuTerrain {
         let s = &mut self.slots[slot];
         if !s.lod_flight.is_empty() {
             let (out, _) = s.lod_out.unwrap();
-            let words: &[u32] = bytemuck::cast_slice(&gpu.mapped(out)[..s.lod_flight.len() * LOD_WORDS_PER_TILE * 4]);
+            let n = s.lod_flight.len();
+            // chiacraft (gpu-land tiles): the tiles' check words (`lod_check`), counted.
+            if s.lod_checked {
+                let at = n * (LOD_WORDS_PER_TILE + (layout::lod::SAMPLES * layout::lod::SCRATCH_WORDS) as usize);
+                let flags: &[i32] = bytemuck::cast_slice(&gpu.mapped(out)[at * 4..(at + n * 4) * 4]);
+                let mut differ = 0;
+                for (job, w) in s.lod_flight.iter().zip(flags.chunks_exact(4)) {
+                    if w[0] != 0 {
+                        differ += 1;
+                        log_tile_diff("lod", job.key.origin(), job.key.level, false, [w[1], w[2], w[3]]);
+                    }
+                }
+                count_tile_checks("lod", differ, n);
+            }
+            let words: &[u32] = bytemuck::cast_slice(&gpu.mapped(out)[..n * LOD_WORDS_PER_TILE * 4]);
             for (i, job) in s.lod_flight.drain(..).enumerate() {
                 super::lod::made(job, words[i * LOD_WORDS_PER_TILE..(i + 1) * LOD_WORDS_PER_TILE].to_vec());
             }
         }
+        let before = self.lod_queue.len();
         self.lod_queue.extend(self.lod_rx.try_iter());
+        // chiacraft (lod-ab fast flight, 11-29): a tile no longer wanted goes back unmade.
+        self.lod_queue.retain(|j| j.still_wanted());
+        // chiacraft (lod-ab 11-29, N1): far tiles to the GPU nearest the stretch to where the camera
+        // will be (`lod::ahead`), not in asking order; at most a few hundred, sorted when new ones came.
+        if self.lod_queue.len() > 1 && self.lod_queue.len() != before && super::lod::near_first_on() {
+            let stretch = super::lod::ahead::points();
+            self.lod_queue
+                .make_contiguous()
+                .sort_by_cached_key(|j| (j.description().0, super::lod::ahead_score(j.key, stretch)));
+        }
         let Some(first) = self.lod_queue.front() else { return };
         let key = first.description().0;
         let mut batch = Vec::new();
-        while batch.len() < LOD_BATCH
+        let most = if first.has_land() { LOD_LAND_BATCH } else { LOD_BATCH };
+        while batch.len() < most
             && self
                 .lod_queue
                 .front()
@@ -425,18 +809,32 @@ impl GpuTerrain {
         {
             batch.push(self.lod_queue.pop_front().unwrap());
         }
+        // chiacraft (far-g4a 11-30): far-tile stage timers (`lod::timing`).
+        if super::lod::timing::enabled() {
+            super::lod::timing::GPU_QUEUE.store(self.lod_queue.len() as u64, std::sync::atomic::Ordering::Relaxed);
+            for j in &batch {
+                super::lod::timing::stamp(j.key, super::lod::timing::Stage::Dispatched);
+            }
+        }
+        // chiacraft (lod-ab 11-29): the trace's dispatch step, with the queue left behind it.
+        if super::lod::trace::on() {
+            for j in &batch {
+                super::lod::trace::step(j.key, "gpu-dispatch", self.lod_queue.len(), false);
+            }
+        }
         // chiacraft: each tile's job carries its CPU-made features' heights (`tile_custom`).
         let custom = batch[0].custom_count();
-        let stride = 4 + custom * LOD_CUSTOM_WORDS;
+        // chiacraft (gpu-land tiles): then a word per sample and cave corner with where its
+        // group's land tables start; the tables after all the jobs (`tile_custom`).
+        let land = land_mode(batch[0].has_land());
+        let stride = 4 + custom * LOD_CUSTOM_WORDS + if land != 0 { LOD_CUSTOM_WORDS } else { 0 };
         let mut jobs = vec![0i32; batch.len() * stride];
         log::debug!(target: "load", "lod dispatch {} tiles", batch.len());
         for (i, j) in batch.iter().enumerate() {
             let o = j.key.origin();
             let r = i * stride;
             jobs[r..r + 3].copy_from_slice(&[o.x, o.y, j.key.level as i32]);
-            if j.custom.len() == custom * LOD_CUSTOM_WORDS {
-                jobs[r + 4..r + stride].copy_from_slice(&j.custom);
-            }
+            place_job(&mut jobs, r + 4, stride - 4, if land != 0 { LOD_CUSTOM_WORDS } else { 0 }, &j.custom);
         }
         let words = batch[0].description().1;
         let desc = sized(gpu, &mut s.lod_desc, words.len() * 4, usage::STORAGE | usage::HOST, "terrain lod desc");
@@ -444,14 +842,27 @@ impl GpuTerrain {
             gpu.mapped(desc)[..words.len() * 4].copy_from_slice(bytemuck::cast_slice(words));
             s.lod_desc_key = Some(key);
         }
-        let jobs_buf = sized(gpu, &mut s.lod_jobs, LOD_BATCH * stride * 4, usage::STORAGE | usage::HOST, "terrain lod jobs");
+        let jobs_buf =
+            sized(gpu, &mut s.lod_jobs, (LOD_BATCH * stride).max(jobs.len()) * 4, usage::STORAGE | usage::HOST, "terrain lod jobs");
         gpu.mapped(jobs_buf)[..jobs.len() * 4].copy_from_slice(bytemuck::cast_slice(&jobs));
         let openings = self
             .lod_openings
             .filter(|_| words[d::HAS_CAVES as usize] != 0 && batch.iter().any(|j| 1u32 << j.key.level <= lod::CAVE_REACH));
         let scratch = if openings.is_some() { (lod::SAMPLES * lod::SCRATCH_WORDS) as usize } else { 0 };
         let tile_words = LOD_WORDS_PER_TILE + scratch;
-        let out = sized(gpu, &mut s.lod_out, LOD_BATCH * tile_words * 4, usage::STORAGE | usage::READBACK, "terrain lod out");
+        // chiacraft (gpu-land tiles, `core:terrain_check`): a word per tile after everything,
+        // set when one of its samples' GPU landform differs from its CPU-made height
+        // (`terrain.wgsl` `lod_check`), zeroed first.
+        let checked = land == 3;
+        let check_at = LOD_BATCH * (LOD_WORDS_PER_TILE + (lod::SAMPLES * lod::SCRATCH_WORDS) as usize);
+        let out_words = if checked { check_at + LOD_BATCH * 4 } else { LOD_BATCH * tile_words };
+        let out = sized(gpu, &mut s.lod_out, out_words * 4, usage::STORAGE | usage::READBACK, "terrain lod out");
+        let flags = batch.len() * (LOD_WORDS_PER_TILE + (lod::SAMPLES * lod::SCRATCH_WORDS) as usize);
+        if checked {
+            list.push(Cmd::FillBuffer { buffer: out, offset: flags as u64 * 4, size: batch.len() as u64 * 16, value: 0 });
+            list.push(Cmd::Barrier);
+        }
+        s.lod_checked = checked;
         let groups = lod::SIDE.div_ceil(lod::GROUP_SIDE);
         let tiles = batch.len() as u32;
         // Resource packs with the original single-pass kernel dispatch one workgroup per tile.
@@ -461,7 +872,7 @@ impl GpuTerrain {
             list.bind(binding::DESC, desc);
             list.bind(binding::JOBS, jobs_buf);
             list.bind(binding::OUT, out);
-            list.push_constants(&[tiles, custom as u32]);
+            list.push_constants(&[tiles, custom as u32, land]);
             list.push(Cmd::Dispatch { x, y, z });
             list.push(Cmd::Barrier);
         }
@@ -469,12 +880,21 @@ impl GpuTerrain {
     }
 
     /// Cubes: what came back goes to the workers to finish, the next batch goes up.
-    fn cubes(&mut self, gpu: &mut dyn Backend, list: &mut CommandList, slot: usize, pipeline: PipelineId) {
+    fn cubes(
+        &mut self,
+        gpu: &mut dyn Backend,
+        list: &mut CommandList,
+        slot: usize,
+        (columns_pipeline, each): (PipelineId, PipelineId),
+        pipeline: PipelineId,
+    ) {
+        let by_column = by_column();
         let s = &mut self.slots[slot];
         if !s.flight.is_empty() {
             let (out, _) = s.out[s.flight_out].unwrap();
             let words: &[u32] = bytemuck::cast_slice(&gpu.mapped(out)[..s.flight.len() * OUT_WORDS * 4]);
-            let back = Arc::new(Readback(words.as_ptr(), words.len()));
+            let back = Arc::new(Readback::mapped(words));
+            super::cube_times::stamp_all(s.flight.iter().map(|j| j.pos), super::cube_times::Stage::ReadBack);
             // A column's cubes come together: what they share is worked out first, once.
             let mut columns: rustc_hash::FxHashMap<(i32, i32), Vec<(usize, Job)>> = Default::default();
             for (i, job) in s.flight.drain(..).enumerate() {
@@ -483,21 +903,91 @@ impl GpuTerrain {
                     .or_default()
                     .push((i, job));
             }
+            // chiacraft (gpu-land): with a GPU landform the jobs carry no CPU-made heights for
+            // `warm`'s neighbour columns (X4), so the batch's columns are all kept first
+            // (`Terrain::keep_given`), before any of its cube columns is warmed; one task does it,
+            // then hands the unpacks out. Not under `core:terrain_check`, whose columns are kept
+            // only once compared.
+            let land: Vec<(u32, u64, i32, i32, usize)> = if checking() {
+                Vec::new()
+            } else {
+                columns
+                    .iter()
+                    .filter(|(_, jobs)| !jobs[0].1.land.is_empty())
+                    .map(|(&(x, z), jobs)| (jobs[0].1.dim, jobs[0].1.seed, x, z, jobs[0].0))
+                    .collect()
+            };
             // Unpacked on threads of their own (the other pools are busy while loading): the
             // slot waits for it.
-            for ((x, z), jobs) in columns {
-                let back = back.clone();
-                unpacking().spawn(move || {
-                    let made: Vec<(Job, Vec<u32>)> = jobs
-                        .into_iter()
-                        .map(|(i, job)| (job, back.cube(i).to_vec()))
-                        .collect();
-                    drop(back);
-                    crate::features::warm(content(), made[0].0.dim, made[0].0.seed, x, z);
-                    for (job, words) in made {
-                        crate::client_terrain().spawn(move || finish(job, unpack(&words)));
+            // chiacraft (near cubes, `core:unpack_near_first`): the columns taken nearest the stretch
+            // the camera flies first, as finishing does (`UNPACKING`); off: in the batch's order.
+            let spawn_all = move |back: Arc<Readback>| {
+                let near_first = super::terrain::cube_queue_near() && unpack_near_first();
+                let stretch = super::lod::ahead::points();
+                for ((x, z), jobs) in columns {
+                    let back = back.clone();
+                    if near_first {
+                        let score = cube_score(IVec3::new(x, 0, z), stretch);
+                        UNPACKING.lock().unwrap().push(Unpacking {
+                            score,
+                            seq: FINISH_SEQ.fetch_add(1, Ordering::Relaxed),
+                            x,
+                            z,
+                            jobs,
+                            back,
+                        });
+                        unpacking().spawn(|| {
+                            super::cube_times::busy(super::cube_times::UNPACK, || {
+                                let Some(Unpacking { x, z, jobs, back, .. }) = pop_unpacking() else { return };
+                                unpack_column(x, z, jobs, back)
+                            })
+                        });
+                    } else {
+                        unpacking().spawn(move || super::cube_times::busy(super::cube_times::UNPACK, || unpack_column(x, z, jobs, back)));
                     }
+                }
+            };
+            let no_land = land.is_empty();
+            let keep_all = move |back: Arc<Readback>| {
+                if !land.is_empty() {
+                    let c = content();
+                    let (timed, t, n) = (super::cube_times::on(), std::time::Instant::now(), land.len() as u64);
+                    for (dim, seed, x, z, i) in land {
+                        if let Some(t) = c.dims[dim as usize].terrain.as_ref() {
+                            t.keep_given(seed, x, z, &unpack_columns(back.cube(i)));
+                        }
+                    }
+                    if timed {
+                        use super::cube_times as ct;
+                        ct::UNPACK_KEEP_BATCHES.fetch_add(1, Ordering::Relaxed);
+                        ct::UNPACK_KEEP_COLS.fetch_add(n, Ordering::Relaxed);
+                        ct::UNPACK_KEEP_NS.fetch_add(t.elapsed().as_nanos() as u64, Ordering::Relaxed);
+                    }
+                }
+                spawn_all(back);
+            };
+            // chiacraft (unpack order U1, `core:readback_copy`): the batch copied out at once on a
+            // thread of its own, the GPU's buffer given back, then its columns kept and handed to
+            // the unpacking pool; off: the keep task and every unpack queue on that pool, and the
+            // slot takes no new batch until the last of them has copied its cubes.
+            if readback_copy() {
+                let mapped = back.clone();
+                readback_copying().spawn(move || {
+                    let t = std::time::Instant::now();
+                    let owned = Arc::new(mapped.copied());
+                    drop(mapped);
+                    if super::cube_times::on() {
+                        use super::cube_times as ct;
+                        ct::COPY_BATCHES.fetch_add(1, Ordering::Relaxed);
+                        ct::COPY_NS.fetch_add(t.elapsed().as_nanos() as u64, Ordering::Relaxed);
+                    }
+                    keep_all(owned);
                 });
+            } else if no_land {
+                keep_all(back.clone());
+            } else {
+                let b = back.clone();
+                unpacking().spawn(move || keep_all(b));
             }
             s.reading[s.flight_out] = Some(back);
         }
@@ -506,32 +996,127 @@ impl GpuTerrain {
                 *r = None;
             }
         }
-        let Some(next) = (0..2).find(|&k| s.reading[k].is_none()) else { return };
+        // chiacraft (U0): how often a slot has no free read-back buffer, and when a job is taken
+        // into the sorted queue.
+        let timed = super::cube_times::on();
+        if timed {
+            super::cube_times::SLOT_TURNS.fetch_add(1, Ordering::Relaxed);
+        }
+        let Some(next) = (0..2).find(|&k| s.reading[k].is_none()) else {
+            if timed {
+                super::cube_times::SLOT_FULL.fetch_add(1, Ordering::Relaxed);
+            }
+            return;
+        };
+        let before = self.queue.len();
         self.queue.extend(self.rx.try_iter());
+        if timed && self.queue.len() > before {
+            super::cube_times::stamp_all(self.queue.iter().skip(before).map(|j| j.pos), super::cube_times::Stage::Queued);
+        }
+        // chiacraft (lod-ab 11-29, fast flight): when the view moved, what it left goes and the rest
+        // is made nearest the centre now first (each column still top down); upstream's FIFO kept
+        // seconds of jobs for places behind ahead of the new place's nearest cubes.
+        if super::terrain::cube_queue_near() {
+            let view = super::terrain::cube_view();
+            if view != self.sorted_for && view.1 > 0 {
+                self.sorted_for = view;
+                self.queue.retain(|j| {
+                    let gone = super::terrain::left_behind(j.pos);
+                    if gone {
+                        super::terrain::drop_job(&j.done, j.epoch, j.pos, 0);
+                    }
+                    !gone
+                });
+                // N1: nearest the stretch from the camera to where it will be (`lod::ahead`).
+                let stretch = super::lod::ahead::points();
+                self.queue
+                    .make_contiguous()
+                    .sort_by_cached_key(|j| (cube_score(j.pos, stretch), std::cmp::Reverse(j.pos.y)));
+            }
+            if self.dropped_logged.elapsed().as_secs() >= 10 {
+                self.dropped_logged = std::time::Instant::now();
+                let d = &super::terrain::CUBES_DROPPED;
+                let n = |i: usize| d[i].swap(0, Ordering::Relaxed);
+                let (a, b, c) = (n(0), n(1), n(2));
+                let early = super::terrain::CUBES_RELEASED.swap(0, Ordering::Relaxed);
+                if a + b + c + early > 0 || !self.queue.is_empty() {
+                    log::info!(
+                        "cube jobs dropped out of view: {a} queued, {b} unpacked, {c} before finishing; {} queued now; {early} cubes shown before a neighbour (core:cube_hold_ms)",
+                        self.queue.len()
+                    );
+                }
+            }
+        }
         let Some(first) = self.queue.front() else { return };
         let key = (first.dim, first.seed);
         if self.desc.as_ref().is_none_or(|d| d.0 != key) {
-            let Some((words, custom)) = describe(content(), key.0, key.1) else {
+            let Some((words, custom, land)) = describe_with(content(), key.0, key.1, gpu_land_on()) else {
                 // The terrain thread asked for a dimension the GPU cannot make: done by the CPU.
                 for job in self.queue.drain(..) {
                     crate::client_terrain().spawn(move || cpu(job));
                 }
                 return;
             };
-            self.desc = Some((key, words, custom.len()));
+            self.desc = Some((key, words, custom.len(), land.is_some()));
         }
-        let (_, words, custom) = self.desc.as_ref().unwrap();
+        let (_, words, custom, land) = self.desc.as_ref().unwrap();
+        let land = *land as usize;
         let mut batch = Vec::new();
         while batch.len() < BATCH && self.queue.front().is_some_and(|j| (j.dim, j.seed) == key) {
             batch.push(self.queue.pop_front().unwrap());
         }
-        let stride = 4 + custom * CUSTOM_WORDS;
+        // chiacraft (gpu-land): with a GPU landform, one more word: where its column's tables
+        // start in `jobs` (after the column list), -1 for none.
+        let stride = 4 + custom * CUSTOM_WORDS + land;
         let mut jobs = vec![0i32; batch.len() * stride];
+        // chiacraft: the batch's cube columns, each made once (`columns`): after the cubes' jobs,
+        // the job each one reads its position and CPU-made heights from; a cube's fourth word is
+        // its column's index. Cubes of one column with other CPU-made heights get one of their own.
+        let mut column_of: rustc_hash::FxHashMap<(i32, i32), Vec<u32>> = Default::default();
+        let mut column_jobs: Vec<i32> = Vec::new();
         for (i, j) in batch.iter().enumerate() {
             let r = i * stride;
             jobs[r..r + 3].copy_from_slice(&j.pos.to_array());
-            if j.custom.len() == custom * CUSTOM_WORDS {
-                jobs[r + 4..r + stride].copy_from_slice(&j.custom);
+            let given = j.custom.len() == custom * CUSTOM_WORDS;
+            if given {
+                jobs[r + 4..r + 4 + custom * CUSTOM_WORDS].copy_from_slice(&j.custom);
+            }
+            let same = |k: &u32| {
+                let o = &batch[column_jobs[*k as usize] as usize];
+                (o.custom.len() == custom * CUSTOM_WORDS) == given && (!given || Arc::ptr_eq(&o.custom, &j.custom) || o.custom == j.custom)
+            };
+            let ks = column_of.entry((j.pos.x, j.pos.z)).or_default();
+            let k = match ks.iter().copied().find(same) {
+                Some(k) => k,
+                None => {
+                    column_jobs.push(i as i32);
+                    ks.push(column_jobs.len() as u32 - 1);
+                    column_jobs.len() as u32 - 1
+                }
+            };
+            jobs[r + 3] = k as i32;
+        }
+        // Counted either way: how many columns a batch's cubes share, for the bench line.
+        crate::diag::TERRAIN_GPU_COLUMNS_ALL.fetch_add(column_jobs.len() as u64, Ordering::Relaxed);
+        if !by_column {
+            column_jobs.clear();
+        }
+        jobs.extend_from_slice(&column_jobs);
+        // chiacraft (gpu-land): each cube column's tables once, after the column list.
+        if land == 1 {
+            let mut at: rustc_hash::FxHashMap<*const Vec<i32>, i32> = Default::default();
+            for (i, j) in batch.iter().enumerate() {
+                let w = i * stride + 4 + custom * CUSTOM_WORDS;
+                let start = if j.land.is_empty() {
+                    -1
+                } else {
+                    *at.entry(Arc::as_ptr(&j.land)).or_insert_with(|| {
+                        let start = jobs.len() as i32;
+                        jobs.extend_from_slice(&j.land);
+                        start
+                    })
+                };
+                jobs[w] = start;
             }
         }
         let desc = sized(gpu, &mut s.desc, words.len() * 4, usage::STORAGE | usage::HOST, "terrain desc");
@@ -539,25 +1124,361 @@ impl GpuTerrain {
             gpu.mapped(desc)[..words.len() * 4].copy_from_slice(bytemuck::cast_slice(words));
             s.desc_key = Some(key);
         }
-        let jobs_buf = sized(gpu, &mut s.jobs, BATCH * stride * 4, usage::STORAGE | usage::HOST, "terrain jobs");
+        let jobs_buf = sized(gpu, &mut s.jobs, (BATCH * (stride + 1)).max(jobs.len()) * 4, usage::STORAGE | usage::HOST, "terrain jobs");
         gpu.mapped(jobs_buf)[..jobs.len() * 4].copy_from_slice(bytemuck::cast_slice(&jobs));
-        let out = sized(gpu, &mut s.out[next], BATCH * OUT_WORDS * 4, usage::STORAGE | usage::READBACK, "terrain out");
+        // The cubes' outputs, then the columns' (a batch has at most as many columns as cubes).
+        let out_words = batch.len() * OUT_WORDS + column_jobs.len() * COLUMN_WORDS;
+        let out = sized(gpu, &mut s.out[next], out_words.max(BATCH * OUT_WORDS) * 4, usage::STORAGE | usage::READBACK, "terrain out");
         s.flight_out = next;
-        list.push(Cmd::SetPipeline(pipeline));
+        if by_column {
+            list.push(Cmd::SetPipeline(columns_pipeline));
+            list.bind(binding::DESC, desc);
+            list.bind(binding::JOBS, jobs_buf);
+            list.bind(binding::OUT, out);
+            list.push_constants(&[batch.len() as u32, *custom as u32, land as u32]);
+            list.push(Cmd::Dispatch { x: column_jobs.len() as u32, y: 1, z: 1 });
+            list.push(Cmd::Barrier);
+        }
+        list.push(Cmd::SetPipeline(if by_column { pipeline } else { each }));
         list.bind(binding::DESC, desc);
         list.bind(binding::JOBS, jobs_buf);
         list.bind(binding::OUT, out);
-        list.push_constants(&[batch.len() as u32, *custom as u32]);
+        list.push_constants(&[batch.len() as u32, *custom as u32, land as u32]);
         list.push(Cmd::Dispatch { x: batch.len() as u32, y: 1, z: 1 });
+        super::cube_times::stamp_all(batch.iter().map(|j| j.pos), super::cube_times::Stage::Dispatched);
         crate::diag::TERRAIN_GPU.add(batch.len() as u64);
+        crate::diag::TERRAIN_GPU_ALL.fetch_add(batch.len() as u64, Ordering::Relaxed);
         list.push(Cmd::Barrier);
         s.flight = batch;
     }
 }
 
+/// Copies a cube column's cubes out of what the GPU made, works out its starts (`features::warm`)
+/// and hands its cubes on to be finished.
+fn unpack_column(x: i32, z: i32, jobs: Vec<(usize, Job)>, back: Arc<Readback>) {
+    use super::cube_times as ct;
+    let timed = ct::on();
+    let t = std::time::Instant::now();
+    // chiacraft (U1, `core:unpack_drop_first`): cubes left behind dropped before
+    // their copy and their column's starts are worked out (most of this pool's
+    // work while flying fast went to columns the camera had passed).
+    let first = super::terrain::cube_queue_near() && unpack_drop_first();
+    if timed {
+        ct::stamp_all(jobs.iter().map(|(_, j)| j.pos), ct::Stage::UnpackStart);
+    }
+    let (dim, seed) = (jobs[0].1.dim, jobs[0].1.seed);
+    let mut dropped = 0u64;
+    let made: Vec<(Job, Vec<u32>)> = jobs
+        .into_iter()
+        .filter_map(|(i, job)| {
+            if first && super::terrain::left_behind(job.pos) {
+                super::terrain::drop_job(&job.done, job.epoch, job.pos, 1);
+                dropped += 1;
+                return None;
+            }
+            Some((job, back.cube(i).to_vec()))
+        })
+        .collect();
+    drop(back);
+    if timed {
+        use std::sync::atomic::Ordering::Relaxed;
+        ct::UNPACK_COLUMNS.fetch_add(1, Relaxed);
+        ct::UNPACK_COPIED.fetch_add(made.len() as u64, Relaxed);
+        ct::UNPACK_DROPPED.fetch_add(dropped, Relaxed);
+        ct::UNPACK_COPY_NS.fetch_add(t.elapsed().as_nanos() as u64, Relaxed);
+    }
+    if made.is_empty() {
+        if timed {
+            ct::UNPACK_SKIPPED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        }
+        return;
+    }
+    // chiacraft (gpu-land): with `core:terrain_check`, the column's heights made with the GPU
+    // landform against the CPU's; on any difference its cubes are made on the CPU instead.
+    if checking() && made.first().is_some_and(|(j, _)| !j.land.is_empty()) {
+        let cols = unpack_columns(&made[0].1);
+        let differ = content().dims[dim as usize]
+            .terrain
+            .as_ref()
+            .map_or(0, |t| t.check_gpu_columns(seed, x, z, &cols));
+        if differ > 0 {
+            for (job, _) in made {
+                crate::client_terrain().spawn(move || cpu(job));
+            }
+            return;
+        }
+    }
+    // chiacraft (gpu-land): no CPU-made heights for `warm`'s columns (X4), so the GPU's columns
+    // of this cube column kept before it (`finish` keeps them too, after).
+    if made.first().is_some_and(|(j, _)| !j.land.is_empty()) {
+        if let Some(t) = content().dims[dim as usize].terrain.as_ref() {
+            t.keep_given(seed, x, z, &unpack_columns(&made[0].1));
+        }
+    }
+    // chiacraft (unpack order U2, `core:unpack_warm`): 1 the column's starts worked out here, before
+    // its cubes go on (as before); 2 on a pool of their own, nearest the flight first, its cubes
+    // handed on at once; 0 not ahead at all, the column's first cube to be finished works them out
+    // (the finish pool takes the nearest first). The starts are the same either way.
+    match unpack_warm() {
+        1 => warm_column(dim, seed, x, z),
+        2 => {
+            let score = cube_score(IVec3::new(x, 0, z), super::lod::ahead::points());
+            WARMING
+                .lock()
+                .unwrap()
+                .push(Warming { score, seq: FINISH_SEQ.fetch_add(1, Ordering::Relaxed), dim, seed, x, z });
+            warming().spawn(|| {
+                super::cube_times::busy(super::cube_times::WARM, || {
+                    if let Some(Warming { dim, seed, x, z, .. }) = pop_warming() {
+                        warm_column(dim, seed, x, z);
+                    }
+                })
+            });
+        }
+        _ => {}
+    }
+    let near = super::terrain::cube_queue_near();
+    for (job, words) in made {
+        // chiacraft (lod-ab 11-29): never finished for a place left behind.
+        if near && super::terrain::left_behind(job.pos) {
+            super::terrain::drop_job(&job.done, job.epoch, job.pos, 1);
+            continue;
+        }
+        super::cube_times::stamp(job.pos, super::cube_times::Stage::Unpacked);
+        if !near {
+            crate::client_terrain().spawn(move || {
+                super::cube_times::busy(super::cube_times::FINISH, || {
+                    super::cube_times::stamp(job.pos, super::cube_times::Stage::FinishStart);
+                    finish(job, unpack(&words))
+                })
+            });
+            continue;
+        }
+        // N1: each task the pool runs takes the best cube waiting, not its own: the
+        // pool has no priorities, so the order lives in `FINISHING`.
+        let score = cube_score(job.pos, super::lod::ahead::points());
+        FINISHING
+            .lock()
+            .unwrap()
+            .push(Finishing { score, seq: FINISH_SEQ.fetch_add(1, Ordering::Relaxed), job, words });
+        crate::client_terrain().spawn(run_pooled);
+    }
+}
+
+/// Works out the starts of cube column (`x`, `z`) (`features::warm`), timed with `core:load_times`.
+fn warm_column(dim: u32, seed: u64, x: i32, z: i32) {
+    use super::cube_times as ct;
+    let timed = ct::on();
+    let t = std::time::Instant::now();
+    crate::features::warm(content(), dim, seed, x, z, timed);
+    if timed {
+        use std::sync::atomic::Ordering::Relaxed;
+        ct::UNPACK_WARMED.fetch_add(1, Relaxed);
+        ct::UNPACK_WARM_NS.fetch_add(t.elapsed().as_nanos() as u64, Relaxed);
+    }
+}
+
+/// chiacraft (unpack order U2): a cube column waiting for its starts to be worked out on the warm
+/// pool (`core:unpack_warm` 2), best (lowest score, then oldest) first.
+struct Warming {
+    score: i64,
+    seq: u64,
+    dim: u32,
+    seed: u64,
+    x: i32,
+    z: i32,
+}
+
+impl PartialEq for Warming {
+    fn eq(&self, o: &Self) -> bool {
+        (self.score, self.seq) == (o.score, o.seq)
+    }
+}
+impl Eq for Warming {}
+impl PartialOrd for Warming {
+    fn partial_cmp(&self, o: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(o))
+    }
+}
+impl Ord for Warming {
+    // A max-heap: the lowest score, then the lowest number, is the greatest.
+    fn cmp(&self, o: &Self) -> std::cmp::Ordering {
+        (o.score, o.seq).cmp(&(self.score, self.seq))
+    }
+}
+
+static WARMING: std::sync::Mutex<std::collections::BinaryHeap<Warming>> = std::sync::Mutex::new(std::collections::BinaryHeap::new());
+static WARM_SCORED: std::sync::Mutex<Option<Stretch>> = std::sync::Mutex::new(None);
+
+fn pop_warming() -> Option<Warming> {
+    let mut heap = WARMING.lock().unwrap();
+    rescore(&mut heap, &WARM_SCORED, |w| IVec3::new(w.x, 0, w.z), |w| &mut w.score);
+    heap.pop()
+}
+
+/// chiacraft (U2): `core:unpack_warm` (2 since U4; 1 as before), read once.
+fn unpack_warm() -> u32 {
+    static N: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
+    *N.get_or_init(|| crate::config::by_name("core:unpack_warm").map_or(2, |id| crate::config::get(id) as u32))
+}
+
+/// The warm pool's threads (`core:unpack_warm` 2): as many as the unpacking pool's.
+pub fn warm_threads() -> usize {
+    unpack_threads()
+}
+
+fn warming() -> &'static rayon::ThreadPool {
+    static POOL: crate::Pool = crate::Pool::new();
+    crate::pool(&POOL, "terrain warm", warm_threads(), true)
+}
+
+/// The best cube waiting in `FINISHING`, finished.
+fn finish_best() {
+    super::cube_times::busy(super::cube_times::FINISH, || {
+        let Some(Finishing { job, words, .. }) = pop_finishing() else { return };
+        if super::terrain::left_behind(job.pos) {
+            super::terrain::drop_job(&job.done, job.epoch, job.pos, 2);
+            return;
+        }
+        super::cube_times::stamp(job.pos, super::cube_times::Stage::FinishStart);
+        finish(job, unpack(&words))
+    })
+}
+
+/// chiacraft (near cubes C): mods' heights for cube columns asked (`custom_heights`), waiting for
+/// the finish pool. With `core:custom_first` every task of the pool takes one of these before a
+/// cube to finish (`run_pooled`): the pool has no priorities, and they waited behind every cube
+/// queued before them (nc35 t4x1, Ultra view 32 at 20x: the "custom" stage 396-767 ms p50 at the
+/// peak, the pool 99-100 % busy).
+type Work = Box<dyn FnOnce() + Send>;
+
+/// chiacraft (custom stage C3): a cube column's mods' heights waiting, best (lowest score: the
+/// column's distance to the stretch the camera flies, then oldest) first, as the unpack and finish
+/// queues are; before, a first-come queue (custom stage 290 ms p50 for near cubes at Ultra 20x,
+/// the same in every band).
+struct Custom {
+    score: i64,
+    seq: u64,
+    x: i32,
+    z: i32,
+    work: Work,
+}
+
+impl PartialEq for Custom {
+    fn eq(&self, o: &Self) -> bool {
+        (self.score, self.seq) == (o.score, o.seq)
+    }
+}
+impl Eq for Custom {}
+impl PartialOrd for Custom {
+    fn partial_cmp(&self, o: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(o))
+    }
+}
+impl Ord for Custom {
+    // A max-heap: the lowest score, then the lowest number, is the greatest.
+    fn cmp(&self, o: &Self) -> std::cmp::Ordering {
+        (o.score, o.seq).cmp(&(self.score, self.seq))
+    }
+}
+
+static CUSTOMS: std::sync::Mutex<std::collections::BinaryHeap<Custom>> = std::sync::Mutex::new(std::collections::BinaryHeap::new());
+static CUSTOM_SCORED: std::sync::Mutex<Option<Stretch>> = std::sync::Mutex::new(None);
+
+fn pop_custom() -> Option<Work> {
+    let mut heap = CUSTOMS.lock().unwrap();
+    rescore(&mut heap, &CUSTOM_SCORED, |c| IVec3::new(c.x, 0, c.z), |c| &mut c.score);
+    heap.pop().map(|c| c.work)
+}
+
+/// Runs `work` (cube column (`x`, `z`)'s mods' heights) on the finish pool: with
+/// `core:custom_first` before any cube to finish, nearest the flight first (custom stage C3);
+/// otherwise in turn behind them, as before. The same heights either way. (C2, a pool of their
+/// own, was taken out: it hung loading after a /tp, nc59 c2a, cause unknown.)
+pub fn spawn_custom(x: i32, z: i32, work: Work) {
+    if !custom_first() {
+        crate::client_terrain().spawn(work);
+        return;
+    }
+    let score = cube_score(IVec3::new(x, 0, z), super::lod::ahead::points());
+    CUSTOMS
+        .lock()
+        .unwrap()
+        .push(Custom { score, seq: FINISH_SEQ.fetch_add(1, Ordering::Relaxed), x, z, work });
+    crate::client_terrain().spawn(run_pooled);
+}
+
+/// One piece of the finish pool's queued work: a cube column's mods' heights if one waits (only
+/// with `core:custom_first`), else the best cube to finish. As many tasks are spawned as pieces
+/// are queued, so each piece is run once.
+fn run_pooled() {
+    match pop_custom() {
+        Some(work) => work(),
+        None => finish_best(),
+    }
+}
+
+/// chiacraft (near cubes C): `core:custom_first`, read once.
+fn custom_first() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| crate::config::by_name("core:custom_first").is_some_and(|id| crate::config::get(id) != 0.0))
+}
+
+/// chiacraft (near cubes): a cube column back from the GPU waiting to be unpacked, best (lowest
+/// score, then oldest) first (`core:unpack_near_first`).
+struct Unpacking {
+    score: i64,
+    seq: u64,
+    x: i32,
+    z: i32,
+    jobs: Vec<(usize, Job)>,
+    back: Arc<Readback>,
+}
+
+impl PartialEq for Unpacking {
+    fn eq(&self, o: &Self) -> bool {
+        (self.score, self.seq) == (o.score, o.seq)
+    }
+}
+impl Eq for Unpacking {}
+impl PartialOrd for Unpacking {
+    fn partial_cmp(&self, o: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(o))
+    }
+}
+impl Ord for Unpacking {
+    // A max-heap: the lowest score, then the lowest number, is the greatest.
+    fn cmp(&self, o: &Self) -> std::cmp::Ordering {
+        (o.score, o.seq).cmp(&(self.score, self.seq))
+    }
+}
+
+static UNPACKING: std::sync::Mutex<std::collections::BinaryHeap<Unpacking>> = std::sync::Mutex::new(std::collections::BinaryHeap::new());
+
+/// chiacraft (near cubes): `core:unpack_near_first`, read once.
+fn unpack_near_first() -> bool {
+    static ID: std::sync::OnceLock<Option<u32>> = std::sync::OnceLock::new();
+    ID.get_or_init(|| crate::config::by_name("core:unpack_near_first"))
+        .is_none_or(|id| crate::config::get(id) != 0.0)
+}
+
+/// The unpacking pool's threads: chiacraft (near cubes, 12-01) `core:unpack_threads` (4, as the
+/// constant it was), read once when the pool starts.
+pub fn unpack_threads() -> usize {
+    static N: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    *N.get_or_init(|| crate::config::by_name("core:unpack_threads").map_or(4, |id| (crate::config::get(id) as usize).clamp(1, 32)))
+}
+
+/// chiacraft (U1): `core:unpack_drop_first`, read as each column is unpacked.
+fn unpack_drop_first() -> bool {
+    static ID: std::sync::OnceLock<Option<u32>> = std::sync::OnceLock::new();
+    ID.get_or_init(|| crate::config::by_name("core:unpack_drop_first"))
+        .is_none_or(|id| crate::config::get(id) != 0.0)
+}
+
 fn unpacking() -> &'static rayon::ThreadPool {
     static POOL: crate::Pool = crate::Pool::new();
-    crate::pool(&POOL, "terrain unpack", 4, true)
+    crate::pool(&POOL, "terrain unpack", unpack_threads(), true)
 }
 
 fn enabled() -> bool {
@@ -569,7 +1490,17 @@ fn enabled() -> bool {
         .is_none_or(|&id| crate::config::get(id) != 0.0)
 }
 
-fn checking() -> bool {
+/// chiacraft: `core:terrain_columns`: each cube column's columns once per batch (`columns`).
+fn by_column() -> bool {
+    content()
+        .game
+        .catalog
+        .ids(entries::CONFIG)
+        .get("core:terrain_columns")
+        .is_none_or(|&id| crate::config::get(id) != 0.0)
+}
+
+pub(in crate::client) fn checking() -> bool {
     let c = content();
     c.game
         .catalog
@@ -604,6 +1535,16 @@ fn cpu(job: Job) {
 /// A cube as the GPU made it: blocks, biomes, columns.
 type Unpacked = (Vec<u32>, [u16; 256], [TerrainColumn; 256]);
 
+/// A cube's columns as the GPU made them (`unpack`'s third part).
+fn unpack_columns(w: &[u32]) -> [TerrainColumn; 256] {
+    use crate::gpu_layout::terrain::out;
+    let half = |at: usize, i: usize| ((w[at + i / 2] >> ((i & 1) * 16)) & 0xFFFF) as u16;
+    std::array::from_fn(|i| TerrainColumn {
+        height: w[out::HEIGHTS as usize + i] as i32,
+        biome: half(out::COLUMN_BIOMES as usize, i) as u32,
+    })
+}
+
 fn unpack(w: &[u32]) -> Unpacked {
     let blocks: Vec<u32> = (0..4096)
         .map(|i| (w[i / 2] >> ((i & 1) * 16)) & 0xFFFF)
@@ -618,6 +1559,113 @@ fn unpack(w: &[u32]) -> Unpacked {
     (blocks, biomes, cols)
 }
 
+/// chiacraft (lod-ab 11-29, N1): a cube's place in the queues, its column's distance (blocks) to the
+/// stretch from the camera to where it will be (`lod::ahead`).
+pub(super) fn cube_score(pos: IVec3, stretch: (glam::DVec2, glam::DVec2)) -> i64 {
+    let p = glam::DVec2::new(pos.x as f64 * 16.0 + 8.0, pos.z as f64 * 16.0 + 8.0);
+    super::lod::ahead::to_stretch(p, stretch) as i64
+}
+
+/// Cubes back from the GPU waiting to be finished, best (lowest score, then oldest) first.
+struct Finishing {
+    score: i64,
+    seq: u64,
+    job: Job,
+    words: Vec<u32>,
+}
+
+impl PartialEq for Finishing {
+    fn eq(&self, o: &Self) -> bool {
+        (self.score, self.seq) == (o.score, o.seq)
+    }
+}
+impl Eq for Finishing {}
+impl PartialOrd for Finishing {
+    fn partial_cmp(&self, o: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(o))
+    }
+}
+impl Ord for Finishing {
+    // A max-heap: the lowest score, then the lowest number, is the greatest.
+    fn cmp(&self, o: &Self) -> std::cmp::Ordering {
+        (o.score, o.seq).cmp(&(self.score, self.seq))
+    }
+}
+
+static FINISHING: std::sync::Mutex<std::collections::BinaryHeap<Finishing>> = std::sync::Mutex::new(std::collections::BinaryHeap::new());
+static FINISH_SEQ: AtomicU64 = AtomicU64::new(0);
+
+/// chiacraft (unpack order U1, `core:queue_rescore`): how far (blocks) either end of the stretch
+/// moves before a waiting queue's scores are worked out again.
+const RESCORE_BLOCKS: f64 = 16.0;
+type Stretch = (glam::DVec2, glam::DVec2);
+static UNPACK_SCORED: std::sync::Mutex<Option<Stretch>> = std::sync::Mutex::new(None);
+static FINISH_SCORED: std::sync::Mutex<Option<Stretch>> = std::sync::Mutex::new(None);
+
+/// chiacraft (U1): `heap`'s scores worked out again for the stretch now, when either end moved
+/// `RESCORE_BLOCKS` or more since they were (`core:queue_rescore`); a score taken when the cube
+/// came back is a place the camera has left at 20x within ~0.1 s. Off: kept as pushed, as before.
+/// Only the order changes.
+fn rescore<T: Ord>(
+    heap: &mut std::collections::BinaryHeap<T>,
+    scored: &std::sync::Mutex<Option<Stretch>>,
+    pos: impl Fn(&T) -> IVec3,
+    score: impl Fn(&mut T) -> &mut i64,
+) {
+    if heap.len() < 2 || !queue_rescore() {
+        return;
+    }
+    let now = super::lod::ahead::points();
+    let mut last = scored.lock().unwrap();
+    if last.is_some_and(|(a, b)| a.distance(now.0) < RESCORE_BLOCKS && b.distance(now.1) < RESCORE_BLOCKS) {
+        return;
+    }
+    *last = Some(now);
+    let t = std::time::Instant::now();
+    let mut all = std::mem::take(heap).into_vec();
+    for w in &mut all {
+        let p = pos(w);
+        *score(w) = cube_score(p, now);
+    }
+    let n = all.len() as u64;
+    *heap = std::collections::BinaryHeap::from(all);
+    if super::cube_times::on() {
+        use super::cube_times as ct;
+        ct::RESCORES.fetch_add(1, Ordering::Relaxed);
+        ct::RESCORED.fetch_add(n, Ordering::Relaxed);
+        ct::RESCORE_NS.fetch_add(t.elapsed().as_nanos() as u64, Ordering::Relaxed);
+    }
+}
+
+fn pop_unpacking() -> Option<Unpacking> {
+    let mut heap = UNPACKING.lock().unwrap();
+    rescore(&mut heap, &UNPACK_SCORED, |u| IVec3::new(u.x, 0, u.z), |u| &mut u.score);
+    heap.pop()
+}
+
+fn pop_finishing() -> Option<Finishing> {
+    let mut heap = FINISHING.lock().unwrap();
+    rescore(&mut heap, &FINISH_SCORED, |f| f.job.pos, |f| &mut f.score);
+    heap.pop()
+}
+
+/// chiacraft (U1): `core:queue_rescore` and `core:readback_copy`, read once.
+fn queue_rescore() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| crate::config::by_name("core:queue_rescore").is_some_and(|id| crate::config::get(id) != 0.0))
+}
+
+fn readback_copy() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| crate::config::by_name("core:readback_copy").is_some_and(|id| crate::config::get(id) != 0.0))
+}
+
+/// chiacraft (U1): the one thread that copies batches out (`core:readback_copy`).
+fn readback_copying() -> &'static rayon::ThreadPool {
+    static POOL: crate::Pool = crate::Pool::new();
+    crate::pool(&POOL, "terrain copy", 1, true)
+}
+
 fn finish(job: Job, (blocks, biomes, cols): Unpacked) {
     let t = std::time::Instant::now();
     let c = content();
@@ -629,11 +1677,18 @@ fn finish(job: Job, (blocks, biomes, cols): Unpacked) {
     {
         t.keep_given(job.seed, job.pos.x, job.pos.z, &cols);
     }
-    let mut cube = crate::server::dim::finish_generated(c, job.dim, job.seed, job.pos, blocks, biomes, Some(Arc::new(cols)), false);
+    // chiacraft (G1): two-phase finishing, the buried-only features left for phase B (`phase_b`).
+    let cols = Arc::new(cols);
+    let buried = if super::phase_b::on() { crate::features::buried_prefix(c, job.dim) } else { 0 };
+    let (mut cube, before) =
+        crate::server::dim::finish_split(c, job.dim, job.seed, job.pos, blocks, biomes, Some(cols.clone()), false, buried);
+    super::cube_times::stamp(job.pos, super::cube_times::Stage::PhaseA);
     GPU_CUBES.fetch_add(1, Ordering::Relaxed);
-    if checking() {
+    let check = checking();
+    if check {
         let want = crate::server::dim::generate(c, job.dim, job.seed, job.pos);
-        let differs = (0..4096).find(|&i| cube.get(i) != want.get(i));
+        // Split, its blocks are checked after phase B (`phase_b::check`).
+        let differs = (0..4096).find(|&i| before.is_none() && cube.get(i) != want.get(i));
         let biome_differs = (0..256).find(|&i| cube.biome(i % 16, i / 16) != want.biome(i % 16, i / 16));
         // Light too, against the way it was done before (lit as it will be below).
         let mut lit = cube.clone();
@@ -656,14 +1711,30 @@ fn finish(job: Job, (blocks, biomes, cols): Unpacked) {
             }
         }
     }
+    let phase_b = before.map(|before| super::phase_b::Job {
+        epoch: job.epoch,
+        dim: job.dim,
+        seed: job.seed,
+        pos: job.pos,
+        before,
+        cols: Some(cols),
+        edits: job.edits.clone(),
+        done: job.done.clone(),
+        air: (0..4096).any(|i| cube.get(i) == crate::content::AIR),
+        check: check.then(|| (0..4096).map(|i| cube.get(i)).collect()),
+    });
     done(c, job, &mut cube);
+    if let Some(b) = phase_b {
+        super::phase_b::push(b);
+    }
     crate::diag::TERRAIN_FINISHED.add(1);
     crate::diag::TERRAIN_FINISH_NS.add(t.elapsed().as_nanos() as u64);
 }
 
 fn done(c: &Content, job: Job, cube: &mut Cube) {
     crate::server::dim::prepare(c, job.dim, &job.edits, job.pos, cube);
+    super::cube_times::stamp(job.pos, super::cube_times::Stage::Prelit);
     let _ = job
         .done
-        .send((job.epoch, job.pos, std::mem::replace(cube, Cube::uniform(0, 0))));
+        .send((job.epoch, job.pos, std::mem::replace(cube, Cube::uniform(0, 0)), None));
 }

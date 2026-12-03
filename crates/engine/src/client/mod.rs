@@ -3,6 +3,7 @@ pub mod camera;
 pub mod cloud_shadow;
 pub mod ctm;
 pub mod data_textures;
+pub mod cube_times;
 pub mod entity_render;
 pub mod environment;
 pub mod frame_look;
@@ -17,6 +18,7 @@ pub mod mesher;
 pub mod models;
 pub mod modui;
 pub mod particles;
+pub mod phase_b;
 mod receive;
 pub mod screen_shade;
 pub mod sky;
@@ -728,6 +730,8 @@ pub struct Client {
     /// so the app can hand off the loading screen on that frame.
     pub(crate) preparing_since: Option<Instant>,
     ready_sent: bool,
+    /// chiacraft (ci-entry-1202): the entry progress last told the server, and when.
+    entry_told: (u32, Option<Instant>),
     pub player_id: u64,
     /// The local player as an entity: what the server says of it (health, actions, look) and
     /// what its own animation works out, brought up to date each frame (`sync_me`).
@@ -811,6 +815,10 @@ pub struct Client {
     last_break: Option<(u64, IVec3, crate::world::placement::Part)>,
     melee_recovery: f32,
     use_delay: f32,
+    /// chiacraft (ci-old-1202): a use happened last frame (`use_repeats`).
+    used_last_frame: bool,
+    /// chiacraft (ci-flaky-1202): a block broke last frame (`break_waits`).
+    broke_last_frame: bool,
     /// Each action as the server last heard of it (`send_keys`).
     keys_down: Vec<bool>,
     helm_pilot: Option<crate::controller::Pilot>,
@@ -921,6 +929,11 @@ pub struct Client {
     /// What is drawn over the path tracer's composite (`over_pt`): the blended particles, the
     /// weather, the hand and the overlays, none of which write the depth its test reads.
     over_pt: CommandList,
+    /// chiacraft (look-bugs, 12-02): the bindless index + 1 of the path tracer's diffuse light image
+    /// (`WorldRenderer::pt_images`, each traced pixel's light / albedo) when the last frame traced,
+    /// else 0: `Scene::dlss` y, for the models, which the tracer leaves out, to take the light it
+    /// found round them.
+    pt_diffuse: f32,
     /// The world's copy for what is seen through (`gpu_layout::Scene::behind`), set by the app each
     /// frame. What is drawn after the opaque world goes into `render`'s `after` list, which the app
     /// puts after the occlusion's depth (and after the copy, with it on).
@@ -1262,6 +1275,7 @@ impl Client {
             blocks_preloaded: false,
             preparing_since: None,
             ready_sent: false,
+            entry_told: (0, None),
             player_id: 0,
             sprint_stopped: false,
             me: ClientEntity::new(content().game.player_kind, DVec3::ZERO, 0.0, 0.0),
@@ -1308,6 +1322,8 @@ impl Client {
             last_break: None,
             melee_recovery: 0.0,
             use_delay: 0.0,
+            used_last_frame: false,
+            broke_last_frame: false,
             keys_down: Vec::new(),
             helm_pilot: None,
             grabbed_body: None,
@@ -1341,6 +1357,7 @@ impl Client {
             late: CommandList::default(),
             hand_late: CommandList::default(),
             over_pt: CommandList::default(),
+            pt_diffuse: 0.0,
             behind: [0.0; 4],
             taa_last: None,
             taa_out: 0,
@@ -1448,6 +1465,36 @@ impl Client {
         self.joined || self.preparing_since.is_some()
     }
 
+    /// chiacraft (ci-entry-1202): how far the world entry has come: cubes received, columns near
+    /// the player shown, and the distant terrain ready. Grows while a slow machine loads.
+    fn entry_progress(&self) -> u32 {
+        let at = crate::world::cube_of(self.player.pos.floor().as_ivec3());
+        let shown = (-2..=2)
+            .flat_map(|x| (-2..=2).map(move |z| glam::IVec2::new(at.x + x, at.z + z)))
+            .filter(|&c| self.world.column_shown(c, self.seed, false))
+            .count();
+        self.world.len() as u32 + shown as u32 + self.lod_ready_for_entry() as u32
+    }
+
+    /// While preparing to enter, tells the server the entry still grows, at most every 2 s.
+    fn tell_entry_progress(&mut self) {
+        if self.joined || self.ready_sent || self.preparing_since.is_none() {
+            return;
+        }
+        if self
+            .entry_told
+            .1
+            .is_some_and(|t| t.elapsed() < std::time::Duration::from_secs(2))
+        {
+            return;
+        }
+        let progress = self.entry_progress();
+        if progress > self.entry_told.0 {
+            self.conn.send(ToServer::Loading(progress));
+            self.entry_told = (progress, Some(Instant::now()));
+        }
+    }
+
     pub(crate) fn ready_to_join(&mut self) {
         if !self.ready_sent {
             self.conn.send(ToServer::Ready);
@@ -1548,6 +1595,22 @@ impl Client {
         self.world.pending_meshes() + self.meshes.len()
     }
 
+    /// chiacraft (ci-snow-load): meshes still to come or to upload of cubes never drawn: a
+    /// world's first load (`Running::load_state`); drawn cubes meshed again don't hold it.
+    pub fn first_meshes_pending(&self) -> usize {
+        self.world.first_meshes_pending()
+            + self
+                .meshes
+                .iter()
+                .filter(|m| !self.world.shown(m.pos))
+                .count()
+    }
+
+    /// chiacraft: meshes made and not yet taken in, for the slow-load log.
+    pub fn meshes_waiting(&self) -> usize {
+        self.meshes.len()
+    }
+
     /// The key that swaps what is in the two hands.
     fn swap_hands(&mut self, input: &Input) {
         if input.captured && !self.mode.has(crate::tag_bits::game_mode::NO_INTERACT) && self.pressed_without_helm(input, "core:swap_hands")
@@ -1579,6 +1642,7 @@ impl Client {
         let p = crate::diag::part("messages and terrain");
         let was_joined = self.joined;
         self.take_messages(dt);
+        self.tell_entry_progress();
         drop(p);
         // The frame that receives the welcome may include time spent loading.
         let dt = if !was_joined && self.joined { 0.0 } else { dt };
@@ -2036,6 +2100,14 @@ impl Client {
         use crate::registry::attr::{BLOCK_REACH, ENTITY_REACH};
         let reach = self.attribute(BLOCK_REACH) as f64;
         self.target = if spectator { None } else { self.raycast(eye, look, reach) };
+        // chiacraft (G1): the block aimed at is read as it really is (breaking, picking, its hit
+        // sound): its cube's buried ores go in first, if they still wait (`phase_b`).
+        if let Some(h) = self.target.filter(|h| h.frame == 0) {
+            let cube = crate::world::cube_of(h.block);
+            if let Some(cells) = phase_b::force(cube) {
+                self.world.swap(cube, &cells);
+            }
+        }
         // Vanilla's: whichever comes first along the look is all that is aimed at.
         let block_dist = self.target.map_or(f64::INFINITY, |h| h.dist);
         self.target_entity =
@@ -2119,6 +2191,8 @@ impl Client {
     fn act(&mut self, input: &Input, dt: f64, look: DVec3) {
         self.placement_preview = None;
         self.break_delay -= dt as f32;
+        // Only for the frame right after a break (`break_waits`), wherever this one looks.
+        let broke_last_frame = std::mem::take(&mut self.broke_last_frame);
         self.melee_recovery -= dt as f32 * self.tick_rate as f32;
         self.use_delay -= dt as f32;
         // The server judges actions by where the player looks, which it only hears 20 times a
@@ -2157,11 +2231,11 @@ impl Client {
                     .then_some((hit.frame, p, part))
             });
         }
-        self.attack(input, dt, &mut send_look);
+        self.attack(input, dt, &mut send_look, broke_last_frame);
         self.use_held(input, dt, look, &mut send_look);
     }
 
-    fn attack(&mut self, input: &Input, dt: f64, send_look: &mut LookOnce) {
+    fn attack(&mut self, input: &Input, dt: f64, send_look: &mut LookOnce, broke_last_frame: bool) {
         let c = content();
         let target = self.target;
         self.refused_break = self
@@ -2210,8 +2284,13 @@ impl Client {
                 };
                 self.breaking_part = hit.part();
                 let progress = if rate >= 1.0 { 1.0 } else { done + dt as f32 * self.tick_rate as f32 * rate };
-                let waiting = self.break_delay > 0.0
-                    && (self.last_break == Some(target) || (creative && !self.pressed_without_helm(input, "core:attack")));
+                let waiting = break_waits(
+                    self.break_delay,
+                    self.last_break == Some(target),
+                    creative,
+                    self.pressed_without_helm(input, "core:attack"),
+                    broke_last_frame,
+                );
                 if progress >= 1.0 && !waiting {
                     send_look.send(&mut self.conn);
                     let at = self.hit_point(&hit, hit.origin);
@@ -2230,6 +2309,7 @@ impl Client {
                     self.breaking = None;
                     self.last_break = Some(target);
                     self.break_delay = 0.25;
+                    self.broke_last_frame = true;
                     self.swing_arm();
                 } else if rate < 1.0 {
                     self.breaking = Some((hit.frame, hit.origin, progress.min(1.0)));
@@ -2424,7 +2504,13 @@ impl Client {
             if !self.held_without_helm(input, "core:use") {
                 self.using = None;
             }
-        } else if self.pressed_without_helm(input, "core:use") || (self.held_without_helm(input, "core:use") && self.use_delay <= 0.0) {
+        } else if use_repeats(
+            self.pressed_without_helm(input, "core:use"),
+            self.held_without_helm(input, "core:use"),
+            self.use_delay,
+            std::mem::take(&mut self.used_last_frame),
+        ) {
+            self.used_last_frame = true;
             send_look.send(&mut self.conn);
             if let Some(id) = self.target_entity {
                 self.conn.send(ToServer::Interact(id));
@@ -2718,6 +2804,7 @@ impl Client {
 
     fn upload_meshes(&mut self, gpu: &mut dyn Backend, textures: &GameTextures) {
         self.preload_block_textures(gpu, textures);
+        cube_times::tick();
         let center: IVec3 = (self.player.pos.floor().as_ivec3()) >> 4;
         // Wide enough for every column the server keeps sent (view radius + 2).
         let reach = self.view_radius + 3;
@@ -2768,6 +2855,82 @@ impl Client {
         }
         self.meshes.extend(later);
         drop(p);
+        // chiacraft (lod-ab, 12-01, `core:pit_log`): the sky rectangles at view 32. Every 6th frame,
+        // the exposed top cubes within 24 columns (the 20x rectangles were 10-15 columns ahead): marked drawn but with no mesh, or none of it in
+        // the cube table, is a gap the CPU made; all there means the GPU's draws lose it.
+        static GAP_FRAME: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+        if GAP_FRAME.fetch_add(1, std::sync::atomic::Ordering::Relaxed) % 6 == 0 && world::ClientWorld::pit_log() {
+            let tops = self.world.exposed_tops(center, 24);
+            let d = |p: IVec3| (p.x - center.x).abs().max((p.z - center.z).abs());
+            let (mut none, mut empty, mut untabled, mut dry, mut unlisted, mut holes) = (Vec::new(), 0, 0, Vec::new(), 0, Vec::new());
+            let (mut wet, mut absent) = (0, 0);
+            for &(p, liquid, gap) in &tops {
+                wet += liquid as u32;
+                absent += gap;
+                if gap > 0 {
+                    holes.push((p, gap));
+                }
+                match self.render.cube_mesh(p) {
+                    None => none.push(p),
+                    Some((s, w, t, listed)) => {
+                        if s + w == 0 {
+                            empty += 1;
+                        } else if t == 0 {
+                            untabled += 1;
+                        }
+                        if liquid && w == 0 {
+                            dry.push(p);
+                        }
+                        if w > 0 && !listed {
+                            unlisted += 1;
+                        }
+                    }
+                }
+            }
+            if !none.is_empty() || untabled > 0 || empty > 0 || !dry.is_empty() || unlisted > 0 || !holes.is_empty() {
+                let at = |v: &[IVec3]| {
+                    v.iter()
+                        .take(6)
+                        .map(|p| format!("{} {} {} (d {})", p.x, p.y, p.z, d(*p)))
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                };
+                let gaps = holes
+                    .iter()
+                    .take(6)
+                    .map(|(p, n)| format!("{} {} {} (d {}) {n}", p.x, p.y, p.z, d(*p)))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                log::info!(
+                    "drawgap: cam {} {} {}: {} exposed tops ({} with liquid), {} no mesh, {} empty, {} not in table, {} liquid with no water faces, {} water not listed for draw, {} cubes absent under {} tops; no mesh at {}; dry at {}; absent under {}",
+                    center.x,
+                    center.y,
+                    center.z,
+                    tops.len(),
+                    wet,
+                    none.len(),
+                    empty,
+                    untabled,
+                    dry.len(),
+                    unlisted,
+                    absent,
+                    holes.len(),
+                    at(&none),
+                    at(&dry),
+                    gaps
+                );
+            } else if GAP_FRAME.load(std::sync::atomic::Ordering::Relaxed) % 600 == 1 {
+                // Proof the audit ran: a line every 100 audits with nothing wrong.
+                log::info!(
+                    "drawgap: cam {} {} {}: {} exposed tops ({} with liquid), all drawn",
+                    center.x,
+                    center.y,
+                    center.z,
+                    tops.len(),
+                    wet
+                );
+            }
+        }
         let _p = crate::diag::part("uploads (budget)");
         // Uploads too, oldest first; the rest wait for the next frame (dropped if their cube
         // changed or left meanwhile).
@@ -3765,8 +3928,9 @@ impl Client {
         // "it like change in 2 seconds from clear to rain").
         // Under `--test`, upstream's five seconds: its checks wait for the weather's look, and
         // ninety took minutes at CI's frame rates (the client counts a quarter second a frame).
-        // chiacraft: under `--mc-121` (the vanilla comparison) too, as vanilla's rain level (0.01 a tick).
-        let quick = crate::app::api::launch_options().contains_key("test") || crate::app::api::mc_121();
+        // chiacraft: under `--mc-121` (the vanilla comparison) and the Minecraft look too, as vanilla's
+        // rain level (0.01 a tick).
+        let quick = crate::app::api::launch_options().contains_key("test") || crate::app::api::mc_121_look();
         let gather = if quick { 5.0 } else { GLOOM_SECS };
         self.gloom += (share - self.gloom).clamp(-dt / gather, dt / gather);
         let none = weft_abi::WeatherLook::default();
@@ -3970,6 +4134,12 @@ impl Client {
         // Keep voxel detail when a higher resolution or a zoom makes it visible farther away.
         let relative_pixel_scale = (frame.height as f32 / 900.0).clamp(0.5, 2.0) * projection.y_axis.y.abs() * 35.0_f32.to_radians().tan();
         let cloud_lod = (cloud_detail * relative_pixel_scale).max(256.0);
+        // chiacraft: a count of the frames drawn, 0 to 63 and round again, for dithers that
+        // change each frame (Far view, 11-06: the cubes' fade into distant terrain).
+        // Held under an upscaler (`post::dither_moves`).
+        static FRAME: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+        let frame_no =
+            if crate::post::dither_moves() { (FRAME.fetch_add(1, std::sync::atomic::Ordering::Relaxed) % 64) as f32 } else { 0.0 };
         Scene {
             view_proj: (projection * view).to_cols_array_2d(),
             inv_view_proj: (projection * view).inverse().to_cols_array_2d(),
@@ -3994,12 +4164,16 @@ impl Client {
             eye: [cam.pos.x.rem_euclid(8192.0) as f32, cam.pos.y as f32, cam.pos.z.rem_euclid(8192.0) as f32, self.moon_light()],
             ground: [self.snow_cover, self.snowing, self.dust, self.aurora],
             // w: bit 1 vanilla 1.21.1's terrain fog (`vanilla_fog`, `world.wgsl`), bit 2 the plain look (`api::plain`: no rain veil),
-            // bit 4 Minecraft 1.21.1's lightmap (`--mc-121`, `common.wgsl` `lightmap_121`).
+            // bit 4 Minecraft 1.21.1's lightmap (`--mc-121` or the Minecraft look, `api::mc_121_look`; `common.wgsl` `lightmap_121`),
+            // bit 8 the Minecraft look (`api::mc_look`: with bit 1, vanilla's clouds, `common.wgsl` `trace_cloud`).
             behind: [
                 self.behind[0],
                 self.behind[1],
                 self.behind[2],
-                (self.vanilla_fog() as u32 + 2 * crate::app::api::plain() as u32 + 4 * crate::app::api::mc_121() as u32) as f32,
+                (self.vanilla_fog() as u32
+                    + 2 * crate::app::api::plain() as u32
+                    + 4 * crate::app::api::mc_121_look() as u32
+                    + 8 * crate::app::api::mc_look() as u32) as f32,
             ],
             clouds: self.sky.cloud_shade[0],
             cloud_cells: self.sky.cloud_shade[1],
@@ -4021,8 +4195,33 @@ impl Client {
             taa_prev_inv: [[0.0; 4]; 4],
             screen_shade: [0.0; 4],
             sky_map: [0.0; 4],
-            taa_frame: [self.taa_out as f32, crate::post::motion() as u32 as f32, self.motion_out as f32, 0.0],
-            dlss: [crate::post::mip_bias(), 0.0, 0.0, 0.0],
+            // w, chiacraft (lod-ab N3): the frame count for the far tiles' fades (`lod_threshold`),
+            // 0 with `core:lod_fade_moving` off.
+            taa_frame: [
+                self.taa_out as f32,
+                crate::post::motion() as u32 as f32,
+                self.motion_out as f32,
+                // chiacraft (lod-ab, 12-01): `core:lod_fade_still` (on): only where frames are
+                // gathered (temporal anti-aliasing on, no upscaler: `post::taa_active`,
+                // `dither_moves`); without, a moving dither is a fade flickering every frame (the
+                // distant mountains' shape flicker with shaders off, stability films).
+                if crate::config::by_name("core:lod_fade_moving").is_none_or(|id| crate::config::get(id) != 0.0)
+                    && (crate::config::by_name("core:lod_fade_still").is_some_and(|id| crate::config::get(id) == 0.0)
+                        || crate::post::taa_active() && crate::post::dither_moves())
+                {
+                    frame_no
+                } else {
+                    0.0
+                },
+            ],
+            // w, chiacraft (lod-ab, 12-01): `core:pass_colour`, each pass in its own colour (`pass_tint`).
+            // y, chiacraft (look-bugs, 12-02): the path tracer's diffuse light last frame (`pt_diffuse`).
+            dlss: [
+                crate::post::mip_bias(),
+                self.pt_diffuse,
+                0.0,
+                crate::config::by_name("core:pass_colour").map_or(0.0, |id| (crate::config::get(id) != 0.0) as u32 as f32),
+            ],
             cloud_shadow: [0.0; 4],
             prev_view_proj: [[0.0; 4]; 4],
             cloud_moved: [0.0; 4],
@@ -4041,13 +4240,7 @@ impl Client {
                     .to_array(),
                 None => [0.0, 0.0, 0.0, -1e6],
             },
-            frame: [crate::post::hdr() as u32 as f32, crate::post::bloom() as u32 as f32, self.sky.froxels.cell as f32, {
-                // chiacraft: a count of the frames drawn, 0 to 63 and round again, for dithers that
-                // change each frame (Far view, 11-06: the cubes' fade into distant terrain).
-                // Held under an upscaler (`post::dither_moves`).
-                static FRAME: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
-                if crate::post::dither_moves() { (FRAME.fetch_add(1, std::sync::atomic::Ordering::Relaxed) % 64) as f32 } else { 0.0 }
-            }],
+            frame: [crate::post::hdr() as u32 as f32, crate::post::bloom() as u32 as f32, self.sky.froxels.cell as f32, frame_no],
             shadow_view_proj: self.shadow.0.to_cols_array_2d(),
             shadow_far_view_proj: self.shadow_far.0.to_cols_array_2d(),
             shadow_far: match self.shadow_far_map {
@@ -4284,6 +4477,7 @@ impl Client {
         size: (u32, u32),
         denoised: bool,
     ) -> (bool, bool) {
+        self.pt_diffuse = 0.0;
         if shadow_setting("core:path_traced", 0.0) <= 0.5 {
             return (false, false);
         }
@@ -4296,6 +4490,9 @@ impl Client {
         let traced = self
             .render
             .path_trace(gpu, list, slot, depth, target, size, debug, denoised);
+        if traced && let Some((diffuse, _, _)) = self.render.pt_images {
+            self.pt_diffuse = gpu.texture_index(diffuse) as f32 + 1.0;
+        }
         (traced, traced && denoised)
     }
 
@@ -5177,4 +5374,59 @@ fn step_player(p: &mut LocalPlayer, input: &Input, block: &impl physics::Cells, 
     }
     p.on_ground = w.on_ground || (p.pos == before && p.on_ground);
     p.landed |= p.on_ground;
+}
+
+/// chiacraft (ci-old-1202): whether `core:use` acts this frame: a new press always; held, once
+/// `use_delay` ran out, but never in the frame right after a use. One frame longer than the delay
+/// (CI's software Vulkan; a game under 5 fps) made a single tap act twice: a tap stays down into
+/// the next frame (`Running::hold`), and both eggs went, two blocks were placed, a bow shot twice.
+fn use_repeats(pressed: bool, held: bool, use_delay: f32, used_last_frame: bool) -> bool {
+    pressed || held && use_delay <= 0.0 && !used_last_frame
+}
+
+/// chiacraft (ci-flaky-1202): whether a break waits this frame, as `use_repeats` for use: the
+/// block just broken waits out `break_delay`; in creative a held button waits it out for the next
+/// block too, and never breaks in the frame right after a break unless pressed anew. A frame
+/// longer than the delay (CI's software Vulkan; a game under 4 fps) made one tap of attack take
+/// both halves of a slab, or the block behind the one broken (cell_parts, break_overlay).
+fn break_waits(break_delay: f32, same_target: bool, creative: bool, pressed: bool, broke_last_frame: bool) -> bool {
+    break_delay > 0.0 && (same_target || creative && !pressed) || broke_last_frame && !pressed
+}
+
+#[cfg(test)]
+mod break_wait_tests {
+    use super::break_waits;
+
+    #[test]
+    fn a_tap_over_a_slow_frame_breaks_once() {
+        // Creative: the press frame breaks; the same tap still down after a 0.5 s frame (delay
+        // 0.25 - 0.5) waits, on the other half as on the same block.
+        assert!(!break_waits(0.0, false, true, true, false));
+        assert!(break_waits(-0.25, false, true, false, true));
+        assert!(break_waits(-0.25, true, false, false, true));
+        // Held on: the frame after that breaks the next, as holding the button always did.
+        assert!(!break_waits(-0.3, false, true, false, false));
+        // Not yet time under a held button; a new press goes at once.
+        assert!(break_waits(0.1, false, true, false, false));
+        assert!(!break_waits(0.1, false, true, true, true));
+        // The block just broken waits out the delay even when pressed again.
+        assert!(break_waits(0.1, true, false, true, false));
+    }
+}
+
+#[cfg(test)]
+mod use_repeat_tests {
+    use super::use_repeats;
+
+    #[test]
+    fn a_tap_over_a_slow_frame_uses_once() {
+        // The press frame, then the same tap still down after a 0.25 s frame: delay 0.2 - 0.25.
+        assert!(use_repeats(true, true, 0.0, false));
+        assert!(!use_repeats(false, true, -0.05, true));
+        // Held on: the frame after that repeats, as holding the button always did.
+        assert!(use_repeats(false, true, -0.3, false));
+        // Not yet time, or let go.
+        assert!(!use_repeats(false, true, 0.1, false));
+        assert!(!use_repeats(false, false, -1.0, false));
+    }
 }

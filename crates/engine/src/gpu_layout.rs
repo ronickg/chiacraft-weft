@@ -76,6 +76,9 @@ shared! {
         LIQUID = 32,
         /// A clipped model face has uniform light in word 6 and its six clipping planes in word 7.
         CLIP = 64,
+        /// chiacraft: with `FLAT`, a plant's box on more of the same plant (a double plant's
+        /// upper half): a pack sways it whole with the top of the one below, not from its foot.
+        STACKED = 128,
     }
     /// Distant terrain record (`client::lod`), four words in the faces' pages: x, z in the tile
     /// (10 bits each), direction, tint kind, sky light; texture and biome like a face's; y
@@ -219,10 +222,14 @@ pub mod terrain {
             /// then its place among the features made on the CPU (`Feature::custom`), whose heights
             /// come with each job (`CUSTOM`, or a tile's `lod::SAMPLES`) instead of its steps
             /// (-1: none).
-            FEATURE = 5,
+            /// chiacraft (gpu-land): last, 0 for the landform made on the GPU (`gpu_landform`, its
+            /// tables' start in the job's word after the CPU-made heights), else -1.
+            FEATURE = 6,
             RULE = 15,
-            /// A condition of a rule: the field, from, to.
-            COND = 3,
+            /// A condition of a rule: the field, from, to; chiacraft (terrain-wins): then its
+            /// cooling by height (`Cond::per_block`, Q20 field units a block) and the height it
+            /// counts from.
+            COND = 5,
             CAVE = 5,
             /// Per far-tree feature (a grid feature's plan, `terrain_gpu::describe_lod`): spacing,
             /// reach, hash seed (two words), biomes, its thinning mask's steps (where they start
@@ -237,6 +244,10 @@ pub mod terrain {
             /// the 25 corners caves measure from, after the job's own words.
             CUSTOM = 281,
             OUT = 2560,
+            /// chiacraft: a cube column's columns, worked out once for all its cubes in a batch
+            /// (`terrain.wgsl` `columns`): 256 heights, 256 biome | rule << 16, 256 cavern roofs,
+            /// 25 corner heights, the highest column.
+            COLUMN = 256 * 3 + 25 + 1,
         }
         /// Sizes of the shader's own arrays: the values of the fields at one column, and what an
         /// expression keeps on its stack.
@@ -270,8 +281,10 @@ pub mod terrain {
             CAVE_ROOF_SHIFT = 8,
             SOIL_DEPTH_SHIFT = 16,
             /// chiacraft: CPU-made heights at a tile's cave corners (`terrain.wgsl` `lod`): a grid
-            /// every 4 blocks, this many a side, from its first sample's (level 2 spans 38).
-            CUSTOM_CORNERS = 40,
+            /// every 4 blocks, this many a side, from its first sample's. Level 2's last workgroup
+            /// reads corners 0..=40 (its span's +2), so 41: with 40 its last row read past the
+            /// corners into the next words and its last column wrapped (gl7chk, 1926 lod tiles).
+            CUSTOM_CORNERS = 41,
         }
         /// GPU-only distant terrain: one shared corner grid, and two indirect draws
         /// followed by compact ground/wall and water records.
@@ -282,7 +295,11 @@ pub mod terrain {
             HEADER = 8,
             SOLID_MAX = 32 * 32 * 3 + 64,
             WATER_MAX = 32 * 32,
+            /// A face: x 0-4, z 5-9, dir 10-12 (readers mask it, `& 7u`), chiacraft (terrain-wins):
+            /// biome + 1 at 13-17 for the pack's snow, 0 unknown or 31 and up; then y, then rgba.
             WORDS = 3,
+            /// chiacraft (terrain-wins): a scratch sample's first word is y in its low 16 bits and
+            /// the biome in its high 16; read it through `terrain.wgsl`'s `far_sample`/`far_y`.
             SCRATCH = HEADER + (SOLID_MAX + WATER_MAX) * WORDS,
         }
         /// A sampled crown (`terrain_gpu::describe_lod`), first word: radius, top above the site,
@@ -384,6 +401,7 @@ pub mod terrain {
             "struct Params {
     cubes: u32,
     custom: u32,
+    land: u32,
 }
 ",
             "var<immediate> params: Params;
@@ -909,7 +927,10 @@ gpu_struct! {
         pub taa_frame: [f32; 4],
         /// Under the backend's upscaler (DLSS, `post::set_upscaling`): x the texture mip bias, in
         /// levels (NVIDIA's log2(render / output) - 1; 0 without), which a pack's world shader adds
-        /// to its block textures' level; yzw unused.
+        /// to its block textures' level; y chiacraft: the bindless index + 1 of the path tracer's
+        /// diffuse light image as last frame left it (each traced pixel's light / albedo; 0 when
+        /// it did not trace), for models, which it does not trace; z unused; w chiacraft's
+        /// `core:pass_colour` (`pass_tint`).
         pub dlss: [f32; 4],
         // Upstream Weft's, after chiacraft's (whose shader pack reads the fields above).
         /// x solar sky-light multiplier, yz cloud fog start/end in blocks, w local rain mist.
@@ -1156,7 +1177,22 @@ pub struct OcclusionView {
     pub levels: u32,
     /// Whether there is a last frame to go by.
     pub hiz: u32,
+    /// chiacraft: x `OCCLUSION_TIGHT` and `OCCLUSION_FINER` (`core:tight_cull`, `core:hiz_finer`); y (lod-ab,
+    /// 11-29) where the cubes end, blocks across from the camera, in its low 16 bits and the band before
+    /// it they fade over from bit 16 (`occlusion.wgsl` `cull`; 0: no fade).
     pub pad: [u32; 2],
+}
+
+/// chiacraft, `OcclusionView::pad[0]`: cubes are tested by the box their faces take
+/// (`CubeEntry::lo`/`hi`, the translucent draws' boxes after the tiles'), not the whole cube.
+pub const OCCLUSION_TIGHT: u32 = 1;
+/// chiacraft, `OcclusionView::pad[0]`: the depth pyramid read one level finer (a box spans up to
+/// 4 texels a side there, not 2): fewer boxes pass for the far texel of a near one.
+pub const OCCLUSION_FINER: u32 = 2;
+
+/// chiacraft: a `mesher::Bounds` corner as `CubeEntry::lo`/`hi` keep it, a byte an axis plus 128.
+pub fn pack_corner(b: &[i8]) -> u32 {
+    (b[0] as i32 + 128) as u32 | ((b[1] as i32 + 128) as u32) << 8 | ((b[2] as i32 + 128) as u32) << 16
 }
 
 /// A place in `occlusion.wgsl`'s table: a cube's draws of one layer of one kind on one page.
@@ -1164,12 +1200,16 @@ pub struct OcclusionView {
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
 pub struct CubeEntry {
     pub cube: [i32; 3],
-    /// `page * 8 + kind * 4 + layer` (`mesher::LAYERS`, not 2: translucent ones aren't here),
+    /// `page * 16 + kind * 4 + layer` (chiacraft: + 8 for its fading twin, `world_render::FADING`) (`mesher::LAYERS`, not 2: translucent ones aren't here),
     /// `u32::MAX` for a free place.
     pub bucket: u32,
     pub start: u32,
     /// Faces by direction rank, 16 bits each; quads: how many, in the first.
     pub counts: [u32; 3],
+    /// chiacraft: the box its records take in the cube (`mesher::Mesh::bounds`, `pack_corner`).
+    pub lo: u32,
+    pub hi: u32,
+    pub pad: [u32; 2],
 }
 
 /// `particle_sim.wgsl`'s push constants.
@@ -1774,6 +1814,11 @@ pub fn set_rt_prelude(on: bool) {
     RT_PRELUDE.store(on, std::sync::atomic::Ordering::Relaxed);
 }
 
+/// chiacraft: whether the world shader composed next is traced (`set_rt_prelude`).
+pub fn rt_prelude() -> bool {
+    RT_PRELUDE.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 /// The world shader's group 1 bindings of ray tracing's scene (`client::world_render::rt`): the
 /// TLAS, the frame's instance table, the see-through records' copies.
 /// Kept well past the world's own (`bindings!`, numbered in order), so new ones there never meet
@@ -2345,12 +2390,13 @@ pub const DRY_ON: &str = "const DRY: bool = true;\n";
 /// What goes in front of `occlusion.wgsl`.
 pub fn occlusion_prelude() -> String {
     let mut s = String::from(
-        "struct View {\n    prev: mat4x4<f32>,\n    planes: array<vec4<f32>, 4>,\n    moved: vec4<f32>,\n    cam_frac: vec4<f32>,\n    cam_cube: vec4<i32>,\n    size: vec2<u32>,\n    skip: vec2<u32>,\n    levels: u32,\n    hiz: u32,\n    pad: vec2<u32>,\n}\nstruct Entry {\n    cube: vec3<i32>,\n    bucket: u32,\n    start: u32,\n    counts: array<u32, 3>,\n}\nstruct Bucket {\n    count: atomic<u32>,\n    base: u32,\n}\nstruct Counter {\n    count: atomic<u32>,\n}\nstruct Args {\n    size: vec2<u32>,\n    src: u32,\n    dst: u32,\n    count: u32,\n    pad: u32,\n}\nvar<immediate> args: Args;\n",
+        "struct View {\n    prev: mat4x4<f32>,\n    planes: array<vec4<f32>, 4>,\n    moved: vec4<f32>,\n    cam_frac: vec4<f32>,\n    cam_cube: vec4<i32>,\n    size: vec2<u32>,\n    skip: vec2<u32>,\n    levels: u32,\n    hiz: u32,\n    pad: vec2<u32>,\n}\nstruct Entry {\n    cube: vec3<i32>,\n    bucket: u32,\n    start: u32,\n    counts: array<u32, 3>,\n    lo: u32,\n    hi: u32,\n    pad: vec2<u32>,\n}\nstruct Bucket {\n    count: atomic<u32>,\n    base: u32,\n}\nstruct Counter {\n    count: atomic<u32>,\n}\nstruct Args {\n    size: vec2<u32>,\n    src: u32,\n    dst: u32,\n    count: u32,\n    pad: u32,\n}\nvar<immediate> args: Args;\n",
     );
     for (i, (name, ty)) in bindings("occlusion.wgsl").iter().enumerate() {
         let access = if matches!(*name, "origins" | "view" | "table") { "read" } else { "read_write" };
         s.push_str(&format!("@group(1) @binding({i}) var<storage, {access}> {name}: {ty};\n"));
     }
+    s.push_str(&format!("const OCCLUSION_TIGHT: u32 = {OCCLUSION_TIGHT}u;\nconst OCCLUSION_FINER: u32 = {OCCLUSION_FINER}u;\n"));
     s
 }
 
@@ -2474,7 +2520,9 @@ mod tests {
         use terrain::*;
         assert_eq!(d::SEEDS as usize + SEEDS.len(), d::FIELD_OFF as usize);
         assert!(d::SCATTER_OFF < d::LEN);
-        let src = prelude() + include_str!("../assets/shaders/terrain.wgsl");
+        // chiacraft (gpu-land): the shader calls `gpu_landform`, spliced in after the prelude
+        // (the stub the shader falls back to when no landform's WGSL compiles).
+        let src = prelude() + &crate::client::terrain_gpu::land_wgsl_stub() + include_str!("../assets/shaders/terrain.wgsl");
         let module = naga::front::wgsl::parse_str(&src).expect("terrain shader parses");
         naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all())
             .validate(&module)

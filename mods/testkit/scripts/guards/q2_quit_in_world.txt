@@ -1,0 +1,8 @@
+# Quit proof 2: quit from a loaded world just after a fast flight, with terrain still generating
+# round the player. Expect exit 0.
+loaded
+fly
+origin
+via 0 40 -300 0 0
+travel 2 linear
+quit

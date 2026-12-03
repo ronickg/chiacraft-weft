@@ -247,6 +247,15 @@ impl Neg for Expr {
     }
 }
 
+/// chiacraft (gpu-land): what a GPU landform's tables are for (`Landform::gpu`).
+pub enum GpuAsk<'a> {
+    /// The points `[x0, z0, x1, z1]` (blocks, inclusive) of a near cube column: one table.
+    Area([i32; 4]),
+    /// Groups of points (blocks; a distant tile's samples): a word per group holding where its
+    /// table starts (from the first word), then the tables.
+    Groups(&'a [&'a [(i32, i32)]]),
+}
+
 /// Adds to the height of every column, scaled by its mask.
 pub struct Landform {
     name: String,
@@ -254,12 +263,16 @@ pub struct Landform {
     mask: Option<Expr>,
     /// chiacraft: `FeatureArgs`, a CPU height instead of `height`.
     custom: Option<abi::Callback>,
+    /// chiacraft (far-g4a): `FeatureBatchArgs`, the same heights for many points at once.
+    batch: Option<abi::Callback>,
+    /// chiacraft (gpu-land): its WGSL twin and the tables callback (`GpuTablesArgs`).
+    gpu: Option<(abi::GpuLandform, abi::Callback)>,
 }
 
 impl Landform {
     /// A landform adding `height` (a length) at every column.
     pub fn new(height: Expr) -> Landform {
-        Landform { name: String::new(), height, mask: None, custom: None }
+        Landform { name: String::new(), height, mask: None, custom: None, batch: None, gpu: None }
     }
 
     /// chiacraft: a landform of your own computed on the CPU: the height it adds at (x, z).
@@ -270,7 +283,72 @@ impl Landform {
     pub fn custom(height: impl Fn(&Fields, i32, i32) -> i32 + Send + Sync + 'static) -> Landform {
         let custom =
             callback(move |a: &mut abi::FeatureArgs| a.height = height(&Fields::with_continent_scale(a.seed, a.continent_scale), a.x, a.z));
-        Landform { name: String::new(), height: Expr::int(0), mask: None, custom: Some(custom) }
+        Landform { name: String::new(), height: Expr::int(0), mask: None, custom: Some(custom), batch: None, gpu: None }
+    }
+
+    /// chiacraft (far-g4a): `custom`, with `many` giving its heights for many points at once
+    /// (`out[i]` at (`xs[i]`, `zs[i]`)): the engine asks a near cube column's or a distant tile's
+    /// points in one call, so what they share (neighbour searches, sites) is worked out once.
+    /// `many` must give exactly what `one` gives at each point.
+    pub fn custom_batch(
+        one: impl Fn(&Fields, i32, i32) -> i32 + Send + Sync + 'static,
+        many: impl Fn(&Fields, &[i32], &[i32], &mut [i32]) + Send + Sync + 'static,
+    ) -> Landform {
+        let batch = callback(move |a: &mut abi::FeatureBatchArgs| {
+            let n = a.n as usize;
+            if n == 0 {
+                return;
+            }
+            // Safety: the engine passes `n` values behind each pointer (`abi::FeatureBatchArgs`).
+            let (xs, zs, out) = unsafe {
+                (std::slice::from_raw_parts(a.xs, n), std::slice::from_raw_parts(a.zs, n), std::slice::from_raw_parts_mut(a.heights, n))
+            };
+            many(&Fields::with_continent_scale(a.seed, a.continent_scale), xs, zs, out)
+        });
+        Landform { batch: Some(batch), ..Landform::custom(one) }
+    }
+
+    /// chiacraft (gpu-land): a `custom` landform's twin on the GPU, for native mods: `source` is
+    /// WGSL defining `fn <entry>(x: i32, z: i32, below: i32, t: u32) -> i32` (`abi::GpuLandform`),
+    /// which must give exactly what the CPU callback gives; `tables` writes the words it reads
+    /// for what the engine asks (`GpuAsk`). The engine runs it with `core:gpu_land` (near cube
+    /// columns) and `core:gpu_land_tiles` (distant tiles) on, and with `core:terrain_check`
+    /// compares it with the CPU's and keeps the CPU's on any difference.
+    pub fn gpu(mut self, source: &str, entry: &str, tables: impl Fn(&Fields, GpuAsk, &mut Vec<i32>) + Send + Sync + 'static) -> Landform {
+        let cb = callback(move |a: &mut abi::GpuTablesArgs| {
+            let mut words = Vec::new();
+            let f = Fields::with_continent_scale(a.seed, a.continent_scale);
+            if a.groups == 0 || a.points.is_null() || a.ends.is_null() {
+                tables(&f, GpuAsk::Area([a.x0, a.z0, a.x1, a.z1]), &mut words);
+            } else {
+                // Safety: the engine passes `groups` ends and as many pairs as the last end
+                // (`abi::GpuTablesArgs`).
+                let ends = unsafe { std::slice::from_raw_parts(a.ends, a.groups as usize) };
+                let n = ends.last().copied().unwrap_or(0) as usize;
+                let raw = unsafe { std::slice::from_raw_parts(a.points, n * 2) };
+                let points: Vec<(i32, i32)> = raw
+                    .as_chunks::<2>()
+                    .0
+                    .iter()
+                    .map(|p| (p[0], p[1]))
+                    .collect();
+                let mut groups = Vec::with_capacity(ends.len());
+                let mut from = 0usize;
+                for &e in ends {
+                    let e = (e as usize).clamp(from, n);
+                    groups.push(&points[from..e]);
+                    from = e;
+                }
+                tables(&f, GpuAsk::Groups(&groups), &mut words);
+            }
+            a.len = words.len() as u32;
+            if words.len() <= a.cap as usize && !a.out.is_null() {
+                // Safety: the engine passes room for `cap` words at `out` (`abi::GpuTablesArgs`).
+                unsafe { std::ptr::copy_nonoverlapping(words.as_ptr(), a.out, words.len()) };
+            }
+        });
+        self.gpu = Some((abi::GpuLandform { source: source.to_string(), entry: entry.to_string() }, cb));
+        self
     }
 
     /// Other mods find the landform by this name.
@@ -426,14 +504,18 @@ impl BiomeRule {
     /// Where the field (`temperature`, `humidity`, `continent` or one the terrain declares) is in
     /// `range`, like `0.35..` or `..-0.45` (from inclusive, to exclusive). Given again for the
     /// same field, the new range replaces the old.
-    pub fn field(mut self, name: &str, range: impl RangeBounds<f64>) -> Self {
+    pub fn field(self, name: &str, range: impl RangeBounds<f64>) -> Self {
+        self.cooled(name, range, 0.0, 0)
+    }
+    /// chiacraft (terrain-wins): `field`, the field cooled by height: the value tested is the
+    /// field less `per_block` (field units a block) times the column's height above `from`
+    /// (blocks). A climate that is colder up a mountain (`base_api::land::cooled`).
+    pub fn cooled(mut self, name: &str, range: impl RangeBounds<f64>, per_block: f64, from: i32) -> Self {
         let (min, max) = range_f64(range);
+        let r = abi::RuleRange { name: name.to_string(), min, max, per_block, from };
         match self.0.ranges.iter_mut().find(|r| r.name == name) {
-            Some(r) => (r.min, r.max) = (min, max),
-            None => self
-                .0
-                .ranges
-                .push(abi::RuleRange { name: name.to_string(), min, max }),
+            Some(x) => *x = r,
+            None => self.0.ranges.push(r),
         }
         self.0.fields |= rf::RANGES;
         self
@@ -598,6 +680,8 @@ impl TerrainBuilder<'_> {
         // chiacraft: a CPU landform's height goes as a callback under its name
         // (`comp::terrain::CPU_HEIGHT`), so it needs one: an unnamed one gets its own.
         let custom = f.custom.take();
+        let batch = f.batch.take();
+        let gpu = f.gpu.take().filter(|_| custom.is_some());
         if custom.is_some() && f.name.is_empty() {
             static UNNAMED: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
             f.name = format!("cpu_landform_{}", UNNAMED.fetch_add(1, std::sync::atomic::Ordering::Relaxed));
@@ -610,7 +694,27 @@ impl TerrainBuilder<'_> {
                 // Registered once per landform at load: the component's name lives on.
                 let key: &'static str = Box::leak(format!("{}{name}", abi::comp::terrain::CPU_HEIGHT).into_boxed_str());
                 let comp: &'static Component<abi::Callback, crate::kind::Terrain> = Box::leak(Box::new(Component::named(key)));
-                s.set(comp, cb)
+                let s = s.set(comp, cb);
+                let s = match batch {
+                    Some(cb) => {
+                        let key: &'static str = Box::leak(format!("{}{name}", abi::comp::terrain::CPU_HEIGHT_BATCH).into_boxed_str());
+                        let comp: &'static Component<abi::Callback, crate::kind::Terrain> = Box::leak(Box::new(Component::named(key)));
+                        s.set(comp, cb)
+                    }
+                    None => s,
+                };
+                // chiacraft (gpu-land): its GPU twin and tables, under its name likewise.
+                match gpu {
+                    Some((source, cb)) => {
+                        let key: &'static str = Box::leak(format!("{}{name}", abi::comp::terrain::GPU_HEIGHT).into_boxed_str());
+                        let comp: &'static Component<abi::GpuLandform, crate::kind::Terrain> = Box::leak(Box::new(Component::named(key)));
+                        let s = s.set(comp, source);
+                        let key: &'static str = Box::leak(format!("{}{name}", abi::comp::terrain::GPU_TABLES).into_boxed_str());
+                        let comp: &'static Component<abi::Callback, crate::kind::Terrain> = Box::leak(Box::new(Component::named(key)));
+                        s.set(comp, cb)
+                    }
+                    None => s,
+                }
             }
             None => s,
         }

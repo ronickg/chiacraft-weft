@@ -314,19 +314,70 @@ pub fn finish_generated(
     dim: u32,
     seed: u64,
     pos: IVec3,
+    blocks: Vec<u32>,
+    biomes: [u16; 256],
+    cols: Option<Arc<[abi::TerrainColumn; 256]>>,
+    builtin: bool,
+) -> Cube {
+    finish_split(c, dim, seed, pos, blocks, biomes, cols, builtin, 0).0
+}
+
+/// chiacraft (G1, two-phase finishing): the blocks and biomes of a cube before its features, and
+/// the cells the features placed (all but the first `buried`) read or wrote.
+pub struct Unfinished {
+    pub blocks: Box<[u16]>,
+    pub biomes: [u16; 256],
+    pub touched: crate::features::CellBits,
+}
+
+/// `finish_generated` leaving out the dimension's first `buried` features (phase A; 0: all are
+/// placed, `None` back). Also `None` (all placed) when a state doesn't fit in 16 bits.
+#[allow(clippy::too_many_arguments)]
+pub fn finish_split(
+    c: &Content,
+    dim: u32,
+    seed: u64,
+    pos: IVec3,
     mut blocks: Vec<u32>,
     mut biomes: [u16; 256],
     cols: Option<Arc<[abi::TerrainColumn; 256]>>,
     builtin: bool,
-) -> Cube {
+    buried: usize,
+) -> (Cube, Option<Unfinished>) {
     let columns = cols.as_ref().map_or(std::ptr::null(), |c| c.as_ptr());
+    crate::generation::detail_finished(dim, pos);
     let mut t = std::time::Instant::now();
     if !builtin {
         crate::generation::run_generator(c, dim, seed, pos, &mut blocks, &mut biomes, cols.as_deref());
     }
     crate::generation::validate(c, dim, &mut blocks, "generator");
     gen_stage(1, &mut t);
-    let (changed, mut generated) = crate::features::place(c, dim, seed, pos, &mut blocks, &mut biomes, columns);
+    // chiacraft (G1): split only a cube phase B can change (one with a cell its features replace).
+    let takes = &crate::features::buried(c, dim).takes;
+    let split = buried > 0
+        && blocks.iter().all(|&b| b <= u16::MAX as u32)
+        && blocks
+            .iter()
+            .any(|&b| takes.get(b as usize).copied().unwrap_or(false));
+    let mut before = split.then(|| Unfinished { blocks: blocks.iter().map(|&b| b as u16).collect(), biomes, touched: [0; 64] });
+    let (changed, mut generated) = match &mut before {
+        Some(u) => {
+            let puts = &crate::features::buried(c, dim).puts;
+            crate::features::place_range(
+                c,
+                dim,
+                seed,
+                pos,
+                &mut blocks,
+                &mut biomes,
+                columns,
+                u32::MAX,
+                buried..usize::MAX,
+                Some((&mut u.touched, puts)),
+            )
+        }
+        None => crate::features::place(c, dim, seed, pos, &mut blocks, &mut biomes, columns),
+    };
     gen_stage(2, &mut t);
     if changed {
         crate::generation::validate(c, dim, &mut blocks, "feature");
@@ -350,7 +401,7 @@ pub fn finish_generated(
         cube.generated = Some(Box::new(generated));
     }
     gen_stage(3, &mut t);
-    cube
+    (cube, before)
 }
 
 /// chiacraft: a generated block that may share its cell with a liquid (`shares_cell_with`: kelp,

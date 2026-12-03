@@ -24,7 +24,7 @@ pub async fn screens(t: T) -> R {
     t.c().menu_close();
     t.screen("core:title").await?;
     for (screen, texts) in [
-        (&screens::SETTINGS, &["text:View distance", "text:Language", "text:Controls", "text:Shader Packs", "text:Done"][..]),
+        (&screens::SETTINGS, &["text:Field of view", "text:Language", "text:Controls", "text:Shader Packs", "text:Done"][..]),
         (&screens::LANGUAGE, &["text:English", "text:Done"][..]),
         (&screens::CONTROLS, &["text:Reset All", "text:Done"][..]),
         (&screens::WORLDS, &["text:Create New World", "id:saves_folder"][..]),
@@ -462,7 +462,10 @@ pub async fn chat_overflow(t: T) -> R {
         // As narrow as set, and dark behind the text.
         let area = t.c().ui_rect("id:chat_lines").ok_or("no chat lines")?;
         let window = t.state().window[0] as f32 / t.state().gui_scale;
-        t.check((area.w - 320.0 / window).abs() < 0.01, format!("as wide as the setting: {area:?}"));
+        // The setting's 320 and, when the lines overflow, the scroll bar beside them (12-02 CI:
+        // 347 of the window's GUI pixels, the bar's 27 included).
+        let wide = area.w * window;
+        t.check((319.0..=352.0).contains(&wide), format!("as wide as the setting: {wide:.0} ({area:?})"));
         let beside = t.shot("dark").await?;
         // A spot right of the text, inside the chat and outside it.
         let (right, y) = (area.x + area.w, area.y + area.h / 2.0);
@@ -473,8 +476,12 @@ pub async fn chat_overflow(t: T) -> R {
         t.c()
             .input_cursor(area.x + area.w / 2.0, area.y + area.h / 2.0);
         t.frames(1).await?;
-        let first = "line39";
+        // The newest line said (the help's last): "line39" itself is out of the kept lines once
+        // the whole help has come (12-02 CI: absent before and after, so "unmoved").
+        let newest = t.c().chat_line(0);
+        let first: String = newest.chars().take(16).collect();
         let last = t.c().ui_rect(&format!("text:{first}"));
+        t.check(last.is_some(), format!("the newest line laid out: {newest}"));
         for _ in 0..200 {
             t.c().input_scroll(1.0);
             t.frames(1).await?;
@@ -501,7 +508,8 @@ pub async fn chat_overflow(t: T) -> R {
     t.check(t.click_ui("text:Chat", 0), "a button for the chat's settings");
     t.screen("core:chat_settings").await?;
     t.frames(2).await?;
-    t.laid_out(&["text:Chat width: 320", "text:Open chat height: 180", "text:Dark behind the chat: 50%", "text:Chat: Shown"]);
+    // Sliders since style 1: the name and the value are two labels.
+    t.laid_out(&["text:Chat width", "text:Open chat height", "text:Dark behind the chat", "text:Chat: Shown"]);
     t.shot("settings").await?;
     t.check(t.click_ui("text:Chat: Shown", 0), "a button for who shows in the chat");
     t.until("the next choice on the button", Duration::from_secs(2), |t| t.c().ui_rect("text:Chat: Commands only").is_some())
@@ -706,8 +714,12 @@ pub async fn chat(t: T) -> R {
         ("/feed 20", "stomach filled with 18 units", "желудок заполнен: 18 единиц"),
         ("/give @p base:nothing", "usage: /give", "использование: /give"),
     ];
-    for (line, _, _) in replies {
-        t.cmd(line).await?;
+    // Typed, as a player does: `t.cmd`'s answers come back by id and never reach the chat
+    // (ci-fix-1130), and the lines read were the join message (ci-old-1202).
+    for (line, want_en, _) in replies {
+        t.c().say(line);
+        t.until(&format!("{line} answered in the chat"), Duration::from_secs(5), |t| t.c().chat_line(0).contains(want_en))
+            .await?;
     }
     let lines = |t: &T| (0..3).rev().map(|i| t.c().chat_line(i)).collect::<Vec<_>>();
     let en = lines(&t);

@@ -90,6 +90,8 @@ static RANG_KINDS: AtomicU32 = AtomicU32::new(0);
 /// A key whose presses reach the server (`on_server`); `/tk pings` counts them (`extend::key_to_server`).
 static PING: Key = Key::named("ping");
 static PINGS: AtomicU32 = AtomicU32::new(0);
+/// World ticks run since the mod loaded (`ticks`): a test's own clock in ticks, not wall time.
+static TICKS: AtomicU32 = AtomicU32::new(0);
 /// Mobs walked by tests (`drive`): (entity, direction, ticks left).
 static DRIVEN: std::sync::Mutex<Vec<(u64, [f32; 2], u32)>> = std::sync::Mutex::new(Vec::new());
 /// A box watched tick by tick (`trace`): dimension, corners, ticks left, what each cell last was,
@@ -364,6 +366,7 @@ pub fn register(r: &mut Registry) {
     r.on_event(&SMELTED, |b| count(7, b.len()));
     // A mob walks where a test says for a while, after its own AI had its say.
     r.world_tick(|w| {
+        TICKS.fetch_add(1, Ordering::Relaxed);
         let mut driven = DRIVEN.lock().unwrap();
         for (id, dir, left) in driven.iter_mut() {
             if w.entity(*id).is_some() && *left > 0 {
@@ -879,6 +882,7 @@ const OPS: &[(&str, &str, Run)] = &[
         let p = pos(cmd, "pos")?;
         Ok(format!("{} {} {}", w.seed(), w.seed_at(p), w.seed_of_cube(p)))
     }),
+    ("ticks", "", |_, _, _, _| Ok(TICKS.load(Ordering::Relaxed).to_string())),
     ("skip", "<ticks:int>", |w, cmd, _, _| {
         w.skip_ticks(int(cmd, "ticks")?);
         Ok(String::new())
@@ -1287,6 +1291,22 @@ const OPS: &[(&str, &str, Run)] = &[
         }
         Ok(format!("{} {} {} {}", n[0], n[1], n[2], n[3]))
     }),
+    ("offset", "<id:int> <from:int>", |w, cmd, _, _| {
+        // Where one entity is from another, both read in the same tick (two `entity` reads are
+        // two round trips, and a deck flying 6 a second moves on between them), then whether it
+        // is on the ground and still walking somewhere (body_walking).
+        let id = int::<u64>(cmd, "id")?;
+        let e = w.entity(id).ok_or("no such entity")?;
+        let from = w.entity(int(cmd, "from")?).ok_or("no such entity")?;
+        Ok(format!(
+            "{:.2} {:.2} {:.2} {} {}",
+            e.pos.x - from.pos.x,
+            e.pos.y - from.pos.y,
+            e.pos.z - from.pos.z,
+            e.on_ground,
+            w.navigating(id) as u32
+        ))
+    }),
     ("onto", "<id:int> <h:float> [rider:int]", |w, cmd, player, _| {
         // The player (or the rider) on top of an entity `h` high, in the same tick (moving
         // platforms move on while a teleport by command makes its way).
@@ -1442,6 +1462,12 @@ const OPS: &[(&str, &str, Run)] = &[
             .lock()
             .unwrap()
             .push((int(cmd, "id")?, dir, int(cmd, "ticks")?));
+        Ok(String::new())
+    }),
+    // Puts an entity at a spot (a test's spawned mobs wander off before they're held).
+    ("place_entity", "<id:int> <x:float> <y:float> <z:float>", |w, cmd, _, _| {
+        let at = ["x", "y", "z"].map(|a| cmd.float(a).unwrap_or(0.0));
+        w.teleport(int(cmd, "id")?, None, at);
         Ok(String::new())
     }),
     ("health", "[id:int]", |w, cmd, player, _| {

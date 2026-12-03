@@ -165,7 +165,9 @@ pub fn register(r: &mut Registry) {
     // (`craft_result`: stale food, `first.rs`'s lashed axe, parts) and uses it up with XP, skills
     // and advancements (`consume_grid`). Move those onto the engine's crafting to get its
     // shift-click.
+    // One of the game windows: its tabs (skills, stats) replace it rather than stack on it.
     r.menu(&INVENTORY)
+        .game_window()
         .group("grid", Slots::grid(2, 2))
         .group("result", Slots::single().output().large())
         .equipment()

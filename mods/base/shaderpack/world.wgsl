@@ -84,6 +84,49 @@ fn glow_of(tex: u32) -> u32 {
     return glow_map[tex];
 }
 
+// `VOut::slot`: the block shader's slot in the low 16 bits, the surface's biome + 1 above them (0:
+// not known) for the snow lying by height (`snow_cover`; terrain-wins, 12-02).
+const SLOT_BIOME_MASK: u32 = 0xffff0000u;
+
+fn slot_biome(biome: u32) -> u32 {
+    return min(biome + 1u, 65535u) << 16u;
+}
+
+fn slot_shader(in: VOut) -> u32 {
+    return in.slot & 0xffffu;
+}
+
+// A biome's snow by height (`vitals::air::SnowProfile::pack`: r the cover at the sea, g where more
+// begins to lie and b where it is full, in 4-block steps) as the cover `up` blocks above the sea.
+fn profile_cover(c: u32, up: f32) -> f32 {
+    let sea = f32((c >> 16u) & 255u) / 255.0;
+    let lo = f32((c >> 8u) & 255u) * 4.0;
+    let hi = f32(c & 255u) * 4.0;
+    if up <= lo || hi <= lo {
+        return select(sea, 1.0, up >= hi);
+    }
+    return sea + (1.0 - sea) * clamp((up - lo) / (hi - lo), 0.0, 1.0);
+}
+
+// The snow lying on a surface at `pos` (world) of biome `biome1` - 1: its biome's profile at its
+// height (the weather's, `seasons.rs` tells it as the tint kind `TINT_SNOW`), so a far desert is not
+// dusted with the player's snow and winter's snow lies lower on far hills. Where the surface doesn't
+// say (a merged far cell, a far tile), the profile of the camera's column; the player's own cover
+// where there is none yet.
+fn snow_cover(biome1: u32, pos: vec3<f32>) -> f32 {
+    var c = 0u;
+    if biome1 != 0u {
+        c = biomes[(biome1 - 1u) * g.extra.z + TINT_SNOW - 1u];
+    } else {
+        let cam = g.cam_cube.xyz * 16 + vec3<i32>(floor(g.cam_frac.xyz));
+        c = column_tint(cam.x, cam.z, TINT_SNOW) & 0xffffffu;
+    }
+    if c == 0u {
+        return scene.ground.x;
+    }
+    return profile_cover(c, pos.y - SEA_LEVEL);
+}
+
 fn unpack_rgb(c: u32) -> vec3<f32> {
     return vec3<f32>(f32((c >> 16u) & 255u), f32((c >> 8u) & 255u), f32(c & 255u)) / 255.0;
 }
@@ -303,7 +346,7 @@ fn vs_face(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> 
     out.blend = fr.blend;
     out.glow = glow_of(fr.a);
     out.light = on_body(corner_light(w2, w3, c), origins[ii].w);
-    out.slot = shader_of(tex_id);
+    out.slot = shader_of(tex_id) | slot_biome(w1 >> FACE_BIOME_SHIFT);
     out.pos = world;
     // A structure's blocks: where they are in the world (its own coordinates, turned and moved).
     if origins[ii].w != 0 {
@@ -357,14 +400,20 @@ fn vs_quad(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> 
     if (tint_kind == TINT_GRASS || tint_kind == TINT_FOLIAGE || flat_) && tint_kind != TINT_WATER && origins[ii].w == 0 {
         let lo = min(min(p0.y, p1.y), min(p2.y, p3.y));
         let hi = max(max(p0.y, p1.y), max(p2.y, p3.y));
-        let up = clamp((local.y - lo) / max(hi - lo, 0.001), 0.0, 1.0) * step(0.2, hi - lo);
+        // The upper half of a double plant (`QUAD_STACKED`) moves whole, as the top of the half
+        // below it does: wind and parting taken at its foot, where that top is. Bent from its own
+        // foot, the halves came apart at the seam (tall grass, 12-02).
+        let stacked = flat_ && ((uvw >> QUAD_TINT_SHIFT) & QUAD_STACKED) != 0u;
+        let up = select(clamp((local.y - lo) / max(hi - lo, 0.001), 0.0, 1.0) * step(0.2, hi - lo), 1.0, stacked);
+        let down = vec3(0.0, select(0.0, local.y - lo, stacked), 0.0);
+        let at = world - down;
         let rest = pos.xyz;
-        let part = parted(rest, world) * up;
-        pos = vec4(rest + wind(floor(world) + vec3(0.5)) * 0.11 * up + part, 1.0);
+        let part = parted(rest - down, at) * up;
+        pos = vec4(rest + wind(floor(at) + vec3(0.5)) * 0.11 * up + part, 1.0);
         out.clip = scene.view_proj * pos;
         // (The parting follows the player, who moved too; taken as it is now.)
         if taa_moving() && up > 0.0 {
-            let was = rest + wind_at(floor(world) + vec3(0.5), scene.taa.w) * 0.11 * up + part;
+            let was = rest + wind_at(floor(at) + vec3(0.5), scene.taa.w) * 0.11 * up + part;
             out.motion = vec3(screen_motion(out.clip, scene.taa_prev * vec4(was, 1.0), scene.taa.xy), 1.0);
         }
     }
@@ -384,7 +433,7 @@ fn vs_quad(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> 
     out.blend = fr.blend;
     out.glow = glow_of(fr.a);
     out.light = on_body(corner_light(records[base + 6u], records[base + 7u], c), origins[ii].w);
-    out.slot = shader_of(tex_id);
+    out.slot = shader_of(tex_id) | slot_biome(w4 >> FACE_BIOME_SHIFT);
     out.pos = world;
     // A structure's blocks: where they are in the world (its own coordinates, turned and moved).
     if origins[ii].w != 0 {
@@ -434,13 +483,20 @@ const RT_REACH: f32 = 256.0;
 // faded in over the reach's last fifth, as Bliss's map fades into its lightmap mask. No map or ray
 // is asked out there.
 fn sky_sun_mask(in: VOut) -> f32 {
+    return sky_sun_mask_cs(in, cloud_shadow(in.rel));
+}
+// (chiacraft, mac-shader-compile) With the clouds' shadow at `in.rel` already worked out (`cs`): the
+// sun-shadow chain asks it once, not once per branch. Metal's compiler inlines every call, and each
+// call of `cloud_shadow` here had been a copy of the whole cloud noise in the world shader (57 of
+// them in fs_opaque), with LLVM's loop pass then minutes on it at a cold start.
+fn sky_sun_mask_cs(in: VOut, cs: f32) -> f32 {
     // Where the land is lit from the physical sky, Bliss's fallback past its map: clamp((L - 0.8) x
     // 25) on its offset lightmap (composite1.fsh, method only).
     if land_from_sky() {
         let l = min(max(in.light.x - 0.05, 0.0) * 1.06, 1.0);
-        return clamp((l - 0.8) * 25.0, 0.0, 1.0) * cloud_shadow(in.rel);
+        return clamp((l - 0.8) * 25.0, 0.0, 1.0) * cs;
     }
-    return smoothstep(0.86, 0.94, in.light.x) * cloud_shadow(in.rel);
+    return smoothstep(0.86, 0.94, in.light.x) * cs;
 }
 
 // The pixel's sun shadow, once: `surface_light` and `mat_shine` both ask it for the same normal,
@@ -531,6 +587,14 @@ fn wall_foot(pos: vec3<f32>, n: vec3<f32>) -> f32 {
     return 1.0 - smoothstep(0.05, 0.3, d);
 }
 
+// (chiacraft, mac-shader-compile) `sun_shadow` again for the same normal, after `surface_light` has
+// asked it in `shade_soft_lit` (`mat_shine`, `rain_sun`): the memo's value, as `sun_shadow` returns it
+// there. Metal's and NVIDIA's compilers inline every call, and each `sun_shadow` was a whole copy of
+// the shadow chain though only the memo's branch could run.
+fn sun_shadow_again() -> f32 {
+    return SHADOW_MEMO.w * POM_SUN;
+}
+
 fn sun_shadow_once(in: VOut, n: vec3<f32>) -> f32 {
     SHADOW_SLIVER = wall_foot(in.pos, n);
     let s = sun_shadow_mapped_or_mask(in, n);
@@ -554,56 +618,79 @@ fn far_trees_shadow(in: VOut, n: vec3<f32>) -> f32 {
     return mix(1.0, far.x, far.y);
 }
 
+// (Each of the near and the far shade is asked at one place, the clouds' shadow once: see
+// `sky_sun_mask_cs`. The same values as asking them in each branch.)
+// The clouds' shadow at this pixel's `in.rel` as the chain last asked it, for the debug views after
+// `surface_light` (7, 17) without a copy of their own.
+var<private> CLOUD_PX: f32 = 1.0;
 fn sun_shadow_mapped_or_mask(in: VOut, n: vec3<f32>) -> f32 {
+    let cs = cloud_shadow(in.rel);
+    CLOUD_PX = cs;
     let reach = fantasy_opt(OPT_SHADOW_REACH);
+    var past = 0.0;
     if reach > 0.0 {
-        let past = smoothstep(reach * 0.8, reach + 16.0, in.dist);
-        if past >= 1.0 {
-            return sky_sun_mask(in) * far_trees_shadow(in, n);
-        }
-        if past > 0.0 {
-            return mix(sun_shadow_near(in, n), sky_sun_mask(in) * far_trees_shadow(in, n), past);
-        }
+        past = smoothstep(reach * 0.8, reach + 16.0, in.dist);
     }
-    return sun_shadow_near(in, n);
+    var near = 0.0;
+    if past < 1.0 {
+        near = sun_shadow_near(in, n, cs);
+    }
+    var far = 0.0;
+    if past > 0.0 {
+        far = sky_sun_mask_cs(in, cs) * far_trees_shadow(in, n);
+    }
+    if past >= 1.0 {
+        return far;
+    }
+    if past > 0.0 {
+        return mix(near, far, past);
+    }
+    return near;
 }
 
-fn sun_shadow_near(in: VOut, n: vec3<f32>) -> f32 {
+fn sun_shadow_near(in: VOut, n: vec3<f32>, cs: f32) -> f32 {
     // Traced (`core:rt_shadows`, a GPU with ray queries): one ray toward the light through the
     // cubes and the distant terrain, by the leaves' holes, so no texels and no acne; still never
     // deep under cover. Its colour through stained glass is kept for later (`rt_sun`'s rgb); here
     // its brightness.
-    if scene.rt.x < 0.5 || in.dist >= RT_REACH {
-        return sun_shadow_mapped(in, n);
+    // (The map is asked at one place below, for both its own way and the trace's fade into it.)
+    let traces = !(scene.rt.x < 0.5 || in.dist >= RT_REACH);
+    var traced = 0.0;
+    var fade = 1.0;
+    if traces {
+        // A solid face turned from the light is in its own shade (leaves and plants let it through).
+        if dot(n, light_dir()) <= 0.0 && in.kind.z == 0u && in.kind.x != TINT_FOLIAGE {
+            return 0.0;
+        }
+        let c = min(canopy(), 1.0);
+        // (Where the land is lit from the physical sky, no sky-light gate: Bliss's sun is its shadow's
+        // alone, lighting cave mouths and overhangs the map or the ray reaches.)
+        let cover = select(smoothstep(mix(0.3, 0.15, c), mix(0.8, 0.5, c), in.light.x), 1.0, land_from_sky());
+        // Deep under cover (a cave, a room): no sun to trace.
+        if cover <= 0.0 {
+            return 0.0;
+        }
+        if pt_takes(in) {
+            return cover;
+        }
+        RT_GLASS_CLEAR = glass_remix();
+        let t = rt_sun_soft(in.rel, n, light_dir(), in.kind.z != 0u, SUN_CONE, in.clip.xy, scene.rt.z > 0.5);
+        traced = min(dot(t, vec3(1.0 / 3.0)), cover) * models_shadow(in.rel, n) * cs;
+        fade = smoothstep(RT_REACH * 0.8, RT_REACH, in.dist);
+        if fade <= 0.0 {
+            return traced;
+        }
     }
-    // A solid face turned from the light is in its own shade (leaves and plants let it through).
-    if dot(n, light_dir()) <= 0.0 && in.kind.z == 0u && in.kind.x != TINT_FOLIAGE {
-        return 0.0;
+    let mapped = sun_shadow_mapped(in, n, cs);
+    if !traces {
+        return mapped;
     }
-    let c = min(canopy(), 1.0);
-    // (Where the land is lit from the physical sky, no sky-light gate: Bliss's sun is its shadow's
-    // alone, lighting cave mouths and overhangs the map or the ray reaches.)
-    let cover = select(smoothstep(mix(0.3, 0.15, c), mix(0.8, 0.5, c), in.light.x), 1.0, land_from_sky());
-    // Deep under cover (a cave, a room): no sun to trace.
-    if cover <= 0.0 {
-        return 0.0;
-    }
-    if pt_takes(in) {
-        return cover;
-    }
-    RT_GLASS_CLEAR = glass_remix();
-    let t = rt_sun_soft(in.rel, n, light_dir(), in.kind.z != 0u, SUN_CONE, in.clip.xy, scene.rt.z > 0.5);
-    let traced = min(dot(t, vec3(1.0 / 3.0)), cover) * models_shadow(in.rel, n) * cloud_shadow(in.rel);
-    let fade = smoothstep(RT_REACH * 0.8, RT_REACH, in.dist);
-    if fade <= 0.0 {
-        return traced;
-    }
-    return mix(traced, sun_shadow_mapped(in, n), fade);
+    return mix(traced, mapped, fade);
 }
 
 // Debug view 7's: the sun map's coverage, the clouds' shadow, the map's own shadow (`sun_shadow_mapped`).
 var<private> SHADOW_DEBUG: vec3<f32> = vec3(0.0);
-fn sun_shadow_mapped(in: VOut, n: vec3<f32>) -> f32 {
+fn sun_shadow_mapped(in: VOut, n: vec3<f32>, cs: f32) -> f32 {
     let sky = smoothstep(0.75, 1.0, in.light.x);
     // A plant's blade asks the map from most of a block toward the sun: the blades round it, as
     // thin as a few of the map's texels, shaded each other in fine crossing stripes, pale and
@@ -629,14 +716,26 @@ fn sun_shadow_mapped(in: VOut, n: vec3<f32>) -> f32 {
     // where the map isn't, with no sky-light gate (its cave walls took 3 % of the sun under ours).
     if land_from_sky() {
         let l = min(max(in.light.x - 0.05, 0.0) * 1.06, 1.0);
-        SHADOW_DEBUG = vec3(mapped.y, cloud_shadow(in.rel), mapped.x);
-        return mix(clamp((l - 0.8) * 25.0, 0.0, 1.0), mapped.x, mapped.y) * cloud_shadow(in.rel);
+        SHADOW_DEBUG = vec3(mapped.y, cs, mapped.x);
+        return mix(clamp((l - 0.8) * 25.0, 0.0, 1.0), mapped.x, mapped.y) * cs;
     }
-    return mix(sky, min(mapped.x, smoothstep(mix(0.3, 0.15, c), mix(0.8, 0.5, c), in.light.x)), mapped.y) * cloud_shadow(in.rel);
+    return mix(sky, min(mapped.x, smoothstep(mix(0.3, 0.15, c), mix(0.8, 0.5, c), in.light.x)), mapped.y) * cs;
 }
 
 // The shadow pass (`sun_shadows`): only depth, without the see-through texels of leaves and
 // plants, so they cast dappled shade.
+// chiacraft (lod-ab, 12-01, `core:pass_colour`, checks only): each pass draws its own flat colour,
+// shaded by the picture's own brightness, so a frame shows which pass won each pixel: near solid
+// cubes red, near water and glass blue (at their own cover), far ground green, far water cyan, far
+// forests yellow; the sky as it is (`Scene::dlss.w`).
+fn pass_tint(c: vec4<f32>, t: vec3<f32>, keep_alpha: bool) -> vec4<f32> {
+    if scene.dlss.w < 0.5 {
+        return c;
+    }
+    let l = dot(c.rgb, vec3(0.299, 0.587, 0.114));
+    return vec4(t * (0.35 + 0.65 * clamp(l * 2.0, 0.0, 1.0)), select(1.0, c.a, keep_alpha));
+}
+
 @fragment
 fn fs_shadow(in: VOut) {
     // A plant's flat quad nearly edge-on to the light casts nothing: as a sliver it would draw a
@@ -771,6 +870,15 @@ fn surface_light(in: VOut, n: vec3<f32>, paint: vec3<f32>, ao: f32) -> vec3<f32>
         if LEAF_CUBE || (in.kind.y == 1u && in.kind.w != 0u) {
             LEAF_SHADOW = shadow;
         }
+        // `look_leaf_sun` on leaves (not plants), as below: their sun times the knob, never below none.
+        let k_sun = look_knob(OPT_LEAF_SUN);
+        let leafy = in.kind.x == TINT_FOLIAGE || (in.kind.y == 1u && in.kind.w == 1u);
+        if k_sun != 1.0 && leafy && in.kind.z == 0u {
+            let extra = LIGHT_SUN * (k_sun - 1.0);
+            light = max(light + paint * extra, vec3(0.0));
+            LIGHT_SUN = max(LIGHT_SUN + extra, vec3(0.0));
+            LIGHT_ALL = max(LIGHT_ALL + extra, vec3(0.0));
+        }
         return light;
     }
     // Leaves and plants let some sun through when it is behind them.
@@ -786,14 +894,15 @@ fn surface_light(in: VOut, n: vec3<f32>, paint: vec3<f32>, ao: f32) -> vec3<f32>
         // took it down, not up).
         // Leaves only, not plants (`in.kind.z`): on tall grass it bleached the sunlit blades pale
         // yellow-white beside black gaps (Tester 2's calm noon, -470 520, HDR on against off).
-        let k_sun = look_opt(OPT_LEAF_SUN, 1.0);
+        let k_sun = look_knob(OPT_LEAF_SUN);
         if k_sun != 1.0 && in.kind.z == 0u {
             let c_open = min(canopy(), 1.0);
             let open = smoothstep(mix(0.5, 0.25, c_open), mix(0.95, 0.55, c_open), in.light.x);
             let extra = palette().sun * light_strength() * sun_facing(n) * shadow * open * (k_sun - 1.0);
-            light += paint * extra;
-            LIGHT_SUN += extra;
-            LIGHT_ALL += extra;
+            // At 0 the lit faces lose their sun (`extra` takes it away): never below none.
+            light = max(light + paint * extra, vec3(0.0));
+            LIGHT_SUN = max(LIGHT_SUN + extra, vec3(0.0));
+            LIGHT_ALL = max(LIGHT_ALL + extra, vec3(0.0));
         }
         // A leaf cube's light through it is `leaf_sss`'s (`shade_soft_lit`), from its colour, and
         // only with the leaf light on; off, none, as Ronald's Bliss (no SSS). With `leaf_through`'s
@@ -888,7 +997,7 @@ fn shade_soft_lit(in: VOut, albedo_in: vec4<f32>, soft: f32) -> vec4<f32> {
     // land stayed green at any cover (Terrain's edge look, 11-04).
     var snow = 0.0;
     if in.kind.z == 0u {
-        snow = snow_on(n, in.pos, in.light.x);
+        snow = snow_on(n, in.pos, in.light.x, snow_cover(in.slot >> 16u, in.pos));
         albedo = vec4(mix(albedo.rgb, vec3(0.86, 0.9, 0.95), snow), albedo.a);
     }
     var light = surface_light(in, n, mix(in.color, vec3(1.0), snow), ao);
@@ -900,7 +1009,7 @@ fn shade_soft_lit(in: VOut, albedo_in: vec4<f32>, soft: f32) -> vec4<f32> {
         light = max(light, select(pow(in.tint, vec3(2.2)), vec3(1.0), in.overlay != 0u) * e * 1.7);
     }
     var lit: vec4<f32>;
-    if in.slot == 0u {
+    if slot_shader(in) == 0u {
         lit = vec4(albedo.rgb * light, albedo.a);
         if mat.has {
             let shine = mat_shine(in, mat, n, albedo.rgb, light);
@@ -963,7 +1072,7 @@ fn shade_soft_lit(in: VOut, albedo_in: vec4<f32>, soft: f32) -> vec4<f32> {
             }
         }
     } else {
-        lit = block_shade(in.slot, BlockPixel(in.uv, albedo, light, in.pos, scene.params.w));
+        lit = block_shade(slot_shader(in), BlockPixel(in.uv, albedo, light, in.pos, scene.params.w));
     }
     // The debug view: the sun's or the sky's light alone, on white (`look_debug` 1 and 2; 3 to 5 are
     // the mist banks', `bank_march`).
@@ -998,19 +1107,19 @@ fn shade_soft_lit(in: VOut, albedo_in: vec4<f32>, soft: f32) -> vec4<f32> {
         return vec4(clamp(scene.ground.x, 0.0, 1.0), clamp(scene.ground.y, 0.0, 1.0), clamp(scene.canopy.z, 0.0, 1.0), lit.a);
     }
     if debug == 7u {
-        return vec4(cloud_shadow(in.rel), select(0.0, 1.0, in.kind.y == 1u), SHADOW_DEBUG.x, lit.a);
+        return vec4(CLOUD_PX, select(0.0, 1.0, in.kind.y == 1u), SHADOW_DEBUG.x, lit.a);
     }
     // 17: the sun past the map's reach: r the sky light (`in.light.x`), g the mask it gives
     // (`sky_sun_mask`), b how far past the map this point is (0 inside, 1 the mask alone).
     if debug == 17u {
         let reach = fantasy_opt(OPT_SHADOW_REACH);
         let past = select(0.0, smoothstep(reach * 0.8, reach + 16.0, in.dist), reach > 0.0);
-        return vec4(in.light.x, sky_sun_mask(in), past, lit.a);
+        return vec4(in.light.x, sky_sun_mask_cs(in, CLOUD_PX), past, lit.a);
     }
     // Rain on the ground (`rain_on_ground`, look.wgsl: the path tracer's pixels take it too).
     let leafy = in.kind.z != 0u || in.kind.x == TINT_FOLIAGE;
     lit = vec4(rain_on_ground(lit.rgb, n, in.rel, in.pos, in.light.x, leafy), lit.a);
-    if fantasy_opt(OPT_RAIN_DARK) < 0.5 && !(land_from_sky() && in.slot == 0u && !mat.has) {
+    if fantasy_opt(OPT_RAIN_DARK) < 0.5 && !(land_from_sky() && slot_shader(in) == 0u && !mat.has) {
         lit = vec4(lit.rgb + rain_sun(in, n), lit.a);
     }
     // The air before it glows with the placed lights' light (the held one is in `haze_lit`).
@@ -1070,10 +1179,10 @@ fn plain_lit(in: VOut, albedo: vec4<f32>, ao: f32) -> vec4<f32> {
         let e = textureSampleLevel(textures[in.glow], nearest_clamp, in.uv, 0.0).r;
         light = max(light, in.tint * e);
     }
-    if in.slot == 0u {
+    if slot_shader(in) == 0u {
         return vec4(plain_srgb_decode(plain_srgb_encode(albedo.rgb) * light), albedo.a);
     }
-    return block_shade(in.slot, BlockPixel(in.uv, albedo, pow(light, vec3(2.2)), in.pos, scene.params.w));
+    return block_shade(slot_shader(in), BlockPixel(in.uv, albedo, pow(light, vec3(2.2)), in.pos, scene.params.w));
 }
 
 // The engine's `shade`: lit, then fogged.
@@ -1111,7 +1220,7 @@ fn plain_translucent(in: VOut) -> vec4<f32> {
 
 // The material at this pixel: none for distant terrain, plants, models and far off (from 96 blocks).
 fn shade_mat(in: VOut, albedo: vec3<f32>) -> Mat {
-    if in.dist > 96.0 || in.kind.y != 0u || in.kind.z != 0u || in.slot != 0u {
+    if in.dist > 96.0 || in.kind.y != 0u || in.kind.z != 0u || slot_shader(in) != 0u {
         return mat_none();
     }
     // Where the entry placed the texel (`mat_place`: parallax's shifted texel, the albedo's mip),
@@ -1231,7 +1340,7 @@ fn pom_uv(in: VOut, du: vec2<f32>, dv: vec2<f32>) -> vec2<f32> {
     let du2 = dpdy(in.uv);
     let level = pom_level();
     let far = pom_far(level);
-    if level == 0u || scene.rt.x > 2.5 || in.dist > far || in.kind.y != 0u || in.kind.z != 0u || in.slot != 0u || in.kind.x == TINT_WATER {
+    if level == 0u || scene.rt.x > 2.5 || in.dist > far || in.kind.y != 0u || in.kind.z != 0u || slot_shader(in) != 0u || in.kind.x == TINT_WATER {
         return in.uv;
     }
     let ni = mat_relief(in.layer);
@@ -1501,7 +1610,7 @@ fn mat_shine(in: VOut, m_in: Mat, n: vec3<f32>, albedo: vec3<f32>, light: vec3<f
     let f = mat_fresnel(m.f0, max(dot(v, h), 0.0));
     var out = vec3(0.0);
     if ndl > 0.0 && scene.sun.w > 0.0 {
-        let sun = palette().sun * light_strength() * sun_shadow(in, n);
+        let sun = palette().sun * light_strength() * sun_shadow_again();
         if look_opt(OPT_MAT_SUN_BLISS, 1.0) < 1.5 {
             // Bliss's sun on a mapped texel (`base:mat_sun_bliss` 1, default; specular.glsl's GGX and
             // LIGHTSOURCE_REFLECTION, composite1's call, method only): r = (1 - smoothness)^2 as ours, then
@@ -1526,27 +1635,37 @@ fn mat_shine(in: VOut, m_in: Mat, n: vec3<f32>, albedo: vec3<f32>, light: vec3<f
     // gated by the sky light (L - 0.8) x 7, and that mirror takes the place of the diffuse by
     // F0 + (1 - F0) Fresnel rather than adding to it. As made (2) every texel added at least 15 % x
     // Fresnel of the zenith's blue: sunlit slate's walls and bevels went cyan.
-    if look_opt(OPT_MAT_SKY_BLISS, 1.0) < 1.5 {
-        let gate = clamp((in.light.x - 0.8) * 7.0, 0.0, 1.0);
-        if gate > 0.0 && luma(m.f0) * (1.0 - m.rough * 1.3) > 0.01 {
-            var refl = sky_map_at(r);
-            if scene.rt.w > 0.5 && m.rough < 0.5 && !pt_takes(in) {
-                refl = mix(traced_view(in.rel + n * 0.01, r, m.rough * 6.0, 0.01 + m.rough * 0.5, in.clip.xy), refl, smoothstep(0.1, 0.5, m.rough));
-            }
+    // (chiacraft, mac-shader-compile) Both ways ask the traced view at one place, after each one's own
+    // sky and in the same order as before: Metal's compiler inlines every call, and the two calls
+    // had been two copies of the whole traced view in the water and glass shaders.
+    let bliss = look_opt(OPT_MAT_SKY_BLISS, 1.0) < 1.5;
+    var gate = 0.0;
+    var mirror = false;
+    var sky = vec3(0.0);
+    if bliss {
+        gate = clamp((in.light.x - 0.8) * 7.0, 0.0, 1.0);
+        mirror = gate > 0.0 && luma(m.f0) * (1.0 - m.rough * 1.3) > 0.01;
+        if mirror {
+            sky = sky_map_at(r);
+        }
+    } else {
+        let sky_seen = mix(sky_color(r), sky_color(vec3(0.0, 1.0, 0.0)), clamp(m.rough * 2.0, 0.0, 1.0));
+        let open = smoothstep(0.8, 1.0, in.light.x);
+        sky = mix(light * 0.5, sky_seen, open * open);
+    }
+    // Traced (`scene.rt.w`): what really lies that way, the room or the hills, off the screen too;
+    // the rougher, the more it gives way to the blurred guess above.
+    if (!bliss || mirror) && scene.rt.w > 0.5 && m.rough < 0.5 && !pt_takes(in) {
+        sky = mix(traced_view(in.rel + n * 0.01, r, m.rough * 6.0, 0.01 + m.rough * 0.5, in.clip.xy), sky, smoothstep(0.1, 0.5, m.rough));
+    }
+    if bliss {
+        if mirror {
             let horizon_b = smoothstep(-0.05, 0.3, dot(r, normalize(in.normal)));
             let k = gate * horizon_b * mat_fresnel(m.f0, ndv);
             MAT_SKY_KEEP = 1.0 - k;
-            out += refl * k;
+            out += sky * k;
         }
         return out;
-    }
-    let sky_seen = mix(sky_color(r), sky_color(vec3(0.0, 1.0, 0.0)), clamp(m.rough * 2.0, 0.0, 1.0));
-    let open = smoothstep(0.8, 1.0, in.light.x);
-    var sky = mix(light * 0.5, sky_seen, open * open);
-    // Traced (`scene.rt.w`): what really lies that way, the room or the hills, off the screen too;
-    // the rougher, the more it gives way to the blurred guess above.
-    if scene.rt.w > 0.5 && m.rough < 0.5 && !pt_takes(in) {
-        sky = mix(traced_view(in.rel + n * 0.01, r, m.rough * 6.0, 0.01 + m.rough * 0.5, in.clip.xy), sky, smoothstep(0.1, 0.5, m.rough));
     }
     // A rough surface mirrors little (its lobe is spread over the whole sky's dimmer average).
     let gloss = 1.0 - clamp(m.rough * 1.6, 0.0, 0.85);
@@ -1583,7 +1702,7 @@ fn rain_sun(in: VOut, n: vec3<f32>) -> vec3<f32> {
     let d = a2 / (3.14159265 * dd * dd);
     let vis = 0.5 / max(ndl * sqrt(ndv * ndv * (1.0 - a2) + a2) + ndv * sqrt(ndl * ndl * (1.0 - a2) + a2), 1e-4);
     let f = 0.02 + 0.98 * pow(1.0 - max(dot(v, h), 0.0), 5.0);
-    let sun = palette().sun * light_strength() * sun_shadow(in, n);
+    let sun = palette().sun * light_strength() * sun_shadow_again();
     return min(d * vis, 60.0) * f * ndl * sun * smoothstep(0.0, 0.2, w);
 }
 
@@ -2228,7 +2347,7 @@ fn sample_cutout(in: VOut, nuv: vec2<f32>, du: vec2<f32>, dv: vec2<f32>) -> vec4
 @fragment
 fn fs_opaque(in: VOut) -> WorldOut {
     PT_CAND = scene.rt.x > 1.5 && in.kind.z == 0u && in.kind.x != TINT_FOLIAGE;
-    return world_out(in, opaque(in));
+    return world_out(in, pass_tint(opaque(in), vec3(1.0, 0.15, 0.15), false));
 }
 
 @fragment
@@ -2252,7 +2371,7 @@ fn fs_cutout(in: VOut) -> WorldOut {
     if in.kind.z == 0u {
         albedo = far_flat(in, albedo);
     }
-    return world_out(in, vec4(shade(in, albedo).rgb, SOLID_ALPHA));
+    return world_out(in, pass_tint(vec4(shade(in, albedo).rgb, SOLID_ALPHA), vec3(1.0, 0.15, 0.15), false));
 }
 
 // ---- the path tracer's G-buffer (`core:path_traced`, the engine's `draw_gbuffer`) ----
@@ -2375,7 +2494,7 @@ fn fs_cutout_shade(in: VOut) -> WorldOut {
     if in.kind.z == 0u {
         albedo = far_flat(in, albedo);
     }
-    return world_out(in, vec4(shade(in, albedo).rgb, SOLID_ALPHA));
+    return world_out(in, pass_tint(vec4(shade(in, albedo).rgb, SOLID_ALPHA), vec3(1.0, 0.15, 0.15), false));
 }
 
 // Where a cutout's texel is cut: at alpha 0.1, but in the HDR world a leaf cube (a cutout cube:
@@ -2395,9 +2514,8 @@ fn cutout_edge(in: VOut, nuv: vec2<f32>, du: vec2<f32>, dv: vec2<f32>) -> f32 {
     return select(1.0, -1.0, a > 0.5);
 }
 
-// Where the cubes end, they fade into distant terrain over this many blocks (as the engine's
-// `FADE_BAND`), so the edge isn't a line (Distant Horizons' fade).
-const FADE_BAND: f32 = 24.0;
+// Where the cubes end, they fade into distant terrain over a band (the engine's `fade_band`,
+// `core:cube_fade_band`: `g.extra.y` from bit 16), so the edge isn't a line (Distant Horizons' fade).
 
 // Whether this pixel, near where the cubes end (`g.extra.y` blocks across from the camera), is
 // left to distant terrain: more of them the nearer the end, in a fine noise over the screen
@@ -2406,12 +2524,20 @@ const FADE_BAND: f32 = 24.0;
 // 5.588238 a frame): fixed on the screen, its dots stood still as a stipple over the mid canopy at
 // view 12 (the Look session, 11-06); moving, they blend in time (and in a temporal AA's history).
 fn faded(in: VOut) -> bool {
-    let end = f32(g.extra.y);
+    return band_faded(in.rel, in.clip.xy);
+}
+
+// `faded` for a place `rel` from the camera at `pixel` (lod-ab 11-29: `g.extra.y` is the end in its low
+// 16 bits, the band from bit 16; distant terrain asks it in `lod_taken`, so every far pixel the cubes
+// leave is drawn, the ground's, a wall's, a sea's or a forest's).
+fn band_faded(rel: vec3<f32>, pixel: vec2<f32>) -> bool {
+    let end = f32(g.extra.y & 65535u);
     if end <= 0.0 {
         return false;
     }
-    let f = clamp((length(in.rel.xz) - (end - FADE_BAND)) / FADE_BAND, 0.0, 1.0);
-    let p = floor(in.clip.xy) + 5.588238 * scene.frame.w;
+    let band = max(f32(g.extra.y >> 16u), 1.0);
+    let f = clamp((length(rel.xz) - (end - band)) / band, 0.0, 1.0);
+    let p = floor(pixel) + 5.588238 * scene.frame.w;
     return fract(52.9829189 * fract(0.06711056 * p.x + 0.00583715 * p.y)) < f;
 }
 
@@ -2422,7 +2548,7 @@ fn fs_opaque_fade(in: VOut) -> WorldOut {
     if faded(in) {
         discard;
     }
-    return world_out(in, opaque(in));
+    return world_out(in, pass_tint(opaque(in), vec3(1.0, 0.15, 0.15), false));
 }
 
 @fragment
@@ -2443,7 +2569,7 @@ fn fs_cutout_fade(in: VOut) -> WorldOut {
         }
         albedo = backed_hole(in, nuv);
     }
-    return world_out(in, vec4(shade(in, albedo).rgb, SOLID_ALPHA));
+    return world_out(in, pass_tint(vec4(shade(in, albedo).rgb, SOLID_ALPHA), vec3(1.0, 0.15, 0.15), false));
 }
 
 // A see-through face's picture, before it is lit.
@@ -2493,7 +2619,8 @@ fn glass_lit(in: VOut, albedo: vec4<f32>, glass: bool) -> vec4<f32> {
             let refl = water_sky(true, normalize(vec3(r.x, max(r.y, 0.03), r.z))) * water_sky_gate(in.light.x);
             sky_seen = 0.0;
             let sh = shadow_at(in.rel, n);
-            let glint = bliss_water_glint(n, v, mix(1.0, sh.x, sh.y) * cloud_shadow(in.rel));
+            // (The clouds' shadow at `in.rel` as `shade_soft_lit`'s sun just asked it: `CLOUD_PX`.)
+            let glint = bliss_water_glint(n, v, mix(1.0, sh.x, sh.y) * CLOUD_PX);
             let a2 = 1.0 - (1.0 - a) * (1.0 - f);
             return vec4((l.rgb * a * (1.0 - f) + refl * f + glint) / max(a2, 1e-3), a2);
         }
@@ -2555,6 +2682,9 @@ fn translucent(in: VOut) -> vec4<f32> {
     var pre: vec3<f32>;
     var below = vec3(0.0);
     var a: f32;
+    // Behind a pane with the solid world's copy (below): what shows through it, before the pane.
+    var behind = vec3(0.0);
+    var glass_over = false;
     // (One copy of the glass's lighting for glass and `water_plain`'s water: two made the shader
     // much slower to compile.)
     let is_water = in.kind.x == TINT_WATER;
@@ -2585,29 +2715,34 @@ fn translucent(in: VOut) -> vec4<f32> {
             let px = vec2<i32>(in.clip.xy);
             let size = vec2<f32>(textureDimensions(textures[u32(scene.behind.x)]));
             let b = behind_at(in.clip.xy / size, size);
+            // (The fog and the haze each asked at one place, in the same order: once inlined, every
+            // call is a whole copy, and the haze is the shader's biggest.)
             var back = vec3(0.0);
+            var to = normalize(in.rel) * MIST_MARCH_FAR;
             if b.w > 0.0 {
                 back = textureLoad(textures[u32(scene.behind.x)], px, 0).rgb;
-                if one_fog_on() {
-                    back = one_fog(back, b.xyz);
-                }
+                to = b.xyz;
             } else {
                 back = sky_map_at(normalize(in.rel));
-                if one_fog_on() {
-                    back = one_fog(back, normalize(in.rel) * MIST_MARCH_FAR);
-                }
+            }
+            if one_fog_on() {
+                back = one_fog(back, to);
             }
             let hue = normalize(albedo.rgb + vec3(1e-4)) * 0.9 + 0.1;
-            let front = display(haze_lit(pre, in.rel, in.light.x));
-            return vec4(back * hue * (1.0 - a) + front * a, 1.0);
+            behind = back * hue * (1.0 - a);
+            glass_over = true;
         }
     }
-    return vec4(below + display(haze_lit(pre, in.rel, in.light.x)), a);
+    let front = display(haze_lit(pre, in.rel, in.light.x));
+    if glass_over {
+        return vec4(behind + front * a, 1.0);
+    }
+    return vec4(below + front, a);
 }
 
 @fragment
 fn fs_translucent(in: VOut) -> @location(0) vec4<f32> {
-    return translucent(in);
+    return pass_tint(translucent(in), vec3(0.15, 0.35, 1.0), true);
 }
 
 // Near water (and glass) where the cubes end fades with them, distant terrain's water taking the
@@ -2617,7 +2752,7 @@ fn fs_translucent_fade(in: VOut) -> @location(0) vec4<f32> {
     if faded(in) {
         discard;
     }
-    return translucent(in);
+    return pass_tint(translucent(in), vec3(0.15, 0.35, 1.0), true);
 }
 
 // A face's upper layers (a grass side's overlay; `mesher::UPPER`): what `fs_translucent` draws
@@ -2627,10 +2762,10 @@ fn fs_translucent_fade(in: VOut) -> @location(0) vec4<f32> {
 @fragment
 fn fs_layers(in: VOut) -> @location(0) vec4<f32> {
     if scene.rt.x > 2.5 {
-        return plain_shade(in, translucent_albedo(in), in.ao);
+        return pass_tint(plain_shade(in, translucent_albedo(in), in.ao), vec3(1.0, 0.15, 0.15), false);
     }
     let g = glass_lit(in, translucent_albedo(in), true);
-    return vec4(display(haze_lit(g.rgb, in.rel, in.light.x)), g.a);
+    return pass_tint(vec4(display(haze_lit(g.rgb, in.rel, in.light.x)), g.a), vec3(1.0, 0.15, 0.15), false);
 }
 
 // Distances (blocks) over which distant terrain's textures give way to their average color.
@@ -2688,7 +2823,9 @@ fn vs_lod(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> V
     out.layer2 = fr.b;
     out.blend = fr.blend;
     out.glow = 0xffffffffu;
-    out.slot = 0u;
+    // No block shader; its biome for the snow lying (`snow_cover`), unless a merged far cell's
+    // colour holds its place (`covered`).
+    out.slot = select(slot_biome(w1 >> FACE_BIOME_SHIFT), 0u, covered);
     out.overlay = 0u;
     // A little of the near blocks' corner shading: their slopes' sides darker than their tops.
     out.light = vec4(1.0, 0.0, 0.0, 0.0);
@@ -2721,6 +2858,15 @@ fn vs_lod(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> V
     return out;
 }
 
+// A pixel's place in the far tiles' fades (the engine's `lod_threshold`): a 4x4 ordered dither moved
+// 7 of its 16 steps a frame (`scene.taa_frame.w`, 0 with `core:lod_fade_moving` off), so a temporal
+// blend averages a fade into a cross-fade; both sides of a fade read the same one (lod-ab N3, 11-29).
+fn lod_threshold(pixel: vec2<f32>) -> f32 {
+    let bayer = array<u32, 16>(0u, 8u, 2u, 10u, 12u, 4u, 14u, 6u, 3u, 11u, 1u, 9u, 15u, 7u, 13u, 5u);
+    let step = (bayer[(u32(pixel.y) & 3u) * 4u + (u32(pixel.x) & 3u)] + 7u * u32(scene.taa_frame.w)) % 16u;
+    return (f32(step) + 0.5) / 16.0;
+}
+
 // A distant tile fading in or out between detail levels (the engine's `lod_fade_visible`): the
 // pixels its fade (`vs_lod`'s `kind.z`, 0 for anything else) leaves out, an ordered dither.
 fn lod_faded(in: VOut) -> bool {
@@ -2731,8 +2877,7 @@ fn lod_faded(in: VOut) -> bool {
     if fade > 1.0 {
         return false;
     }
-    let bayer = array<u32, 16>(0u, 8u, 2u, 10u, 12u, 4u, 14u, 6u, 3u, 11u, 1u, 9u, 15u, 7u, 13u, 5u);
-    let t = (f32(bayer[(u32(in.clip.y) & 3u) * 4u + (u32(in.clip.x) & 3u)]) + 0.5) / 16.0;
+    let t = lod_threshold(in.clip.xy);
     if fade < 0.0 {
         return t < fade + 1.0;
     }
@@ -2891,11 +3036,31 @@ fn lod_shown(pos: vec3<f32>, part: u32) -> bool {
     return ((lod_mask[header + 2u + i * stride + bit / 32u] >> (bit % 32u)) & 1u) != 0u;
 }
 
+// Whether the cubes have the column at `pos` at this pixel (the engine's `cubes_have`): `lod_shown`,
+// and for a column they took less than `core:lod_fade_ms` ago only the share of pixels its fade has
+// reached (a byte a column after the layers; 255 done), the tile drawn in the rest (lod-ab N3).
+fn lod_taken(pos: vec3<f32>, part: u32, pixel: vec2<f32>) -> bool {
+    if !lod_shown(pos, part) {
+        return false;
+    }
+    if band_faded(pos - (vec3<f32>(g.cam_cube.xyz * 16) + g.cam_frac.xyz), pixel) {
+        return false;
+    }
+    let half = i32(g.extra.w & 0x7FFFFFu);
+    let w = 2 * half + 1;
+    let col = vec2<i32>(floor(pos.xz / 16.0));
+    let i = u32(((col.y % w) + w) % w * w + ((col.x % w) + w) % w);
+    let header = 2u * ((u32(w * w) + 31u) / 32u);
+    let fades = header + 2u + u32(w * w) * lod_mask[header + 1u];
+    let byte = (lod_mask[fades + i / 4u] >> ((i % 4u) * 8u)) & 255u;
+    return byte == 255u || lod_threshold(pixel) < f32(byte) / 254.0;
+}
+
 // Whether real cubes stand where this distant tile pixel is: then the tile is left out (the engine's
 // `fs_lod`). A wall between two columns stays until the column beside it draws cubes too, as a near
 // column may leave out its side against it.
 fn lod_hidden(in: VOut) -> bool {
-    if !lod_shown(in.pos, 0u) {
+    if !lod_taken(in.pos, 0u, in.clip.xy) {
         return false;
     }
     let n = in.normal;
@@ -2922,7 +3087,7 @@ fn fs_lod(in: VOut) -> @location(0) vec4<f32> {
     if (lod_hidden(in) && !faded(in)) || lod_faded(in) {
         discard;
     }
-    return lod_color(in);
+    return pass_tint(lod_color(in), vec3(0.15, 1.0, 0.15), false);
 }
 
 // The tiles wholly outside the cubes' mask (the engine's `lod_open_pipe`): `fs_lod` without its
@@ -2931,7 +3096,7 @@ fn fs_lod(in: VOut) -> @location(0) vec4<f32> {
 @fragment
 fn fs_lod_open(in: VOut) -> @location(0) vec4<f32> {
     // (No `lod_faded` here either: a tile fading between detail levels is drawn whole for its moment.)
-    return lod_color(in);
+    return pass_tint(lod_color(in), vec3(0.15, 1.0, 0.15), false);
 }
 
 // The tiles reaching toward where distant terrain ends (the engine's `lod_end_pipe`, past
@@ -2957,7 +3122,7 @@ fn fs_lod_end(in: VOut) -> @location(0) vec4<f32> {
     if t < f || lod_faded(in) {
         discard;
     }
-    return lod_color(in);
+    return pass_tint(lod_color(in), vec3(0.15, 1.0, 0.15), false);
 }
 
 // Upstream Weft's other distant passes in the pack's light (lod-ab, 11-28): the engine takes a pack's
@@ -2970,18 +3135,18 @@ fn fs_lod_end(in: VOut) -> @location(0) vec4<f32> {
 // merge (no floor shows through), anything else at its texture's cover.
 @fragment
 fn fs_lod_surface(in: VOut) -> @location(0) vec4<f32> {
-    if lod_faded(in) || lod_shown(in.pos, 1u) {
+    if lod_faded(in) || lod_taken(in.pos, 1u, in.clip.xy) {
         discard;
     }
     let c = lod_color(in);
     if in.kind.x == TINT_WATER {
-        return vec4(c.rgb, 1.0);
+        return pass_tint(vec4(c.rgb, 1.0), vec3(0.1, 1.0, 1.0), false);
     }
     var a = textureSampleLevel(textures[in.layer], linear_mipped, vec2(0.5), 16.0).a;
     if in.blend > 0.0 {
         a = mix(a, textureSampleLevel(textures[in.layer2], linear_mipped, vec2(0.5), 16.0).a, in.blend);
     }
-    return vec4(c.rgb, a);
+    return pass_tint(vec4(c.rgb, a), vec3(0.1, 1.0, 1.0), false);
 }
 
 // The coarsest far tiles (the engine's `vs_lod_far`): faces of a colour each, one tile per draw.
@@ -2999,7 +3164,7 @@ fn vs_lod_far(@builtin(vertex_index) vi: u32) -> VOut {
     let face = records[at];
     let y = records[at + 1u];
     let rgba = records[at + 2u];
-    let dir = face >> 10u;
+    let dir = (face >> 10u) & 7u;
     let tri = array<u32, 6>(0u, 1u, 2u, 0u, 2u, 3u);
     let corner = CORNERS[dir * 4u + tri[vi % 6u]];
     let lo = f32(bitcast<i32>(y << 16u) >> 16u);
@@ -3028,6 +3193,8 @@ fn vs_lod_far(@builtin(vertex_index) vi: u32) -> VOut {
     // z: the tile's fade + 1 as `vs_lod`'s (`lod_faded`), 0 when it is not fading.
     let fade = select(u32(clamp((far_draw.fade + 1.0) / 3.0, 0.0, 1.0) * f32(LOD_DRAW_FADE_MASK)) + 1u, 0u, far_draw.fade > 1.0);
     out.kind = vec4(0u, 1u, fade, 0u);
+    // Its biome + 1 (the engine's face bits 13-17, 0 unknown) for `snow_cover`, as `slot_biome` puts it.
+    out.slot = ((face >> 13u) & 31u) << 16u;
     return out;
 }
 
@@ -3057,19 +3224,19 @@ fn fs_lod_far(in: VOut) -> @location(0) vec4<f32> {
     if lod_faded(in) {
         discard;
     }
-    if lod_shown(in.pos, 0u) && (in.normal.y > 0.5 || lod_shown(in.pos + in.normal * 0.5, 0u) || lod_shown(in.pos + in.normal * 0.5, 1u)) {
+    if lod_taken(in.pos, 0u, in.clip.xy) && (in.normal.y > 0.5 || lod_shown(in.pos + in.normal * 0.5, 0u) || lod_shown(in.pos + in.normal * 0.5, 1u)) {
         discard;
     }
-    return far_tile_color(in, false);
+    return pass_tint(far_tile_color(in, false), vec3(0.15, 1.0, 0.15), false);
 }
 
 // A far tile's sea top: the pack's deep far water, opaque.
 @fragment
 fn fs_lod_far_water(in: VOut) -> @location(0) vec4<f32> {
-    if lod_faded(in) || lod_shown(in.pos, 1u) {
+    if lod_faded(in) || lod_taken(in.pos, 1u, in.clip.xy) {
         discard;
     }
-    return vec4(far_tile_color(in, true).rgb, 1.0);
+    return pass_tint(vec4(far_tile_color(in, true).rgb, 1.0), vec3(0.1, 1.0, 1.0), false);
 }
 
 // Distant forests (the engine's `vs_forest`): a tree drawn as a quad facing the camera, its picture
@@ -3095,7 +3262,9 @@ fn vs_forest(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -
     out.rel = rel + offset;
     out.clip = scene.view_proj * vec4(out.rel, 1.0);
     out.uv = corner * vec2(0.5, -0.5) + 0.5;
-    out.layer = records[f + 3u];
+    out.layer = records[f + 3u] & 0xffffu;
+    // The tree's biome + 1 (the engine's `instance_atlas`, 0 unknown) for `snow_cover`, as `slot_biome` puts it.
+    out.slot = (records[f + 3u] >> 16u) << 16u;
     out.pos = vec3<f32>((origins[ii].xyz + g.cam_cube.xyz) * 16) + center + offset;
     out.dist = length(out.rel);
     // Lit as a crown's top: the sun's side of it is what a far tree shows from above and around.
@@ -3137,7 +3306,9 @@ fn vs_forest_shadow(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii:
     out.rel = rel + offset;
     out.clip = scene.view_proj * vec4(out.rel, 1.0);
     out.uv = corner * vec2(0.5, -0.5) + 0.5;
-    out.layer = records[f + 3u];
+    out.layer = records[f + 3u] & 0xffffu;
+    // The tree's biome + 1 (the engine's `instance_atlas`, 0 unknown) for `snow_cover`, as `slot_biome` puts it.
+    out.slot = (records[f + 3u] >> 16u) << 16u;
     out.pos = vec3<f32>((origins[ii].xyz + g.cam_cube.xyz) * 16) + center + offset;
     out.dist = length(out.rel);
     out.normal = normal;
@@ -3157,7 +3328,7 @@ fn vs_forest_shadow(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii:
 // texel covers); where cubes stand, theirs cast instead.
 @fragment
 fn fs_forest_shadow(in: VOut) {
-    if lod_faded(in) || lod_shown(in.pos, 0u) {
+    if lod_faded(in) || lod_taken(in.pos, 0u, in.clip.xy) {
         discard;
     }
     let du = dpdx(in.uv);
@@ -3194,7 +3365,7 @@ fn fs_forest(in_forest: VOut) -> @location(0) vec4<f32> {
     let footprint = max(length(du), length(dv)) * f32(FOREST_FRAME);
     let level = clamp(log2(max(1.0, footprint)), 0.0, log2(f32(FOREST_FRAME)));
     let uv = nearest_uv(f32(FOREST_FRAME), in_forest.uv, du, dv);
-    if lod_faded(in_forest) || lod_shown(in_forest.pos, 0u) {
+    if lod_faded(in_forest) || lod_taken(in_forest.pos, 0u, in_forest.clip.xy) {
         discard;
     }
     let angles = vec2(in_forest.blend, in_forest.size);
@@ -3222,10 +3393,10 @@ fn fs_forest(in_forest: VOut) -> @location(0) vec4<f32> {
     in.blend = 0.0;
     let albedo = vec4(p.rgb / p.a, 1.0);
     if scene.rt.x > 2.5 {
-        return vec4(plain_shade(in, albedo, 1.0).rgb, SOLID_ALPHA);
+        return pass_tint(vec4(plain_shade(in, albedo, 1.0).rgb, SOLID_ALPHA), vec3(1.0, 1.0, 0.1), false);
     }
     let pre = shade_soft_lit(in, albedo, 0.0).rgb;
-    return vec4(display(haze_lit(pre, in.rel, in.light.x)), SOLID_ALPHA);
+    return pass_tint(vec4(display(haze_lit(pre, in.rel, in.light.x)), SOLID_ALPHA), vec3(1.0, 1.0, 0.1), false);
 }
 
 fn lod_color(in_lod: VOut) -> vec4<f32> {
@@ -3234,7 +3405,7 @@ fn lod_color(in_lod: VOut) -> vec4<f32> {
     // through the interpolants. The same colours from a smaller shader (Android port, 11-06).
     var in = in_lod;
     in.glow = 0xffffffffu;
-    in.slot = 0u;
+    in.slot = in_lod.slot & SLOT_BIOME_MASK;
     in.overlay = 0u;
     in.light = vec4(1.0, 0.0, 0.0, 0.0);
     in.kind = vec4(in_lod.kind.x, 1u, 0u, in_lod.kind.w);

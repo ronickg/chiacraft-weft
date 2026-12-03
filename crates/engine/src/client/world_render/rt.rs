@@ -108,6 +108,12 @@ pub fn rt_setting() -> bool {
     on("core:rt_shadows") || on("core:rt_reflections") || on("core:path_traced")
 }
 
+/// chiacraft: `core:path_traced` (the Ultra + RTX preset's), or off where the engine's configs are
+/// not loaded: the path tracer's shader is compiled and its pipelines made only while it is on.
+pub fn pt_setting() -> bool {
+    crate::config::by_name("core:path_traced").is_some_and(|id| crate::config::get(id) > 0.5)
+}
+
 /// The path tracer's shader (`pathtrace.wgsl` in the shader pack, with the world's traced
 /// prelude, which must be set), or None without one.
 pub(super) fn pt_shader(assets: &crate::assets::Assets) -> Option<Shader> {
@@ -689,7 +695,9 @@ impl WorldRenderer {
             self.pt_wait = Some(std::time::Instant::now());
         }
         self.rt_wanted = on;
-        if (on && self.rt_pack) != self.rt_compiled {
+        // chiacraft: or path tracing switched with the traced shader in use (its pipelines are
+        // made only while `core:path_traced` is on: `pt_compiled`).
+        if (on && self.rt_pack) != self.rt_compiled || (on && self.rt_compiled && pt_setting() != self.pt_compiled) {
             self.rt_reload = true;
         }
         if !on {

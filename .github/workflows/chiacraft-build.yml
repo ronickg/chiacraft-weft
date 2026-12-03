@@ -7,6 +7,9 @@
 #     (Plain v* tags belong to upstream Weft's release.yml, which checks Weft's own version.)
 # macOS builds come out unsigned. When the signing secrets are set, a second job signs (and
 # notarizes) them, and those replace the unsigned ones in the release.
+# android-arm64: one APK for phones (.github/android/build.py), signed with the release key from
+# the secrets ANDROID_KEYSTORE (the keystore, base64) and ANDROID_KEYSTORE_PASSWORD; without them
+# debug-signed, which can't update an APK installed from a release-signed build.
 name: chiacraft build
 
 on:
@@ -18,11 +21,12 @@ on:
         default: ""
       platforms:
         description: >-
-          Which to build, space-separated: windows-x64 linux-x64 macos-arm64 macos-x64.
+          Which to build, space-separated: windows-x64 linux-x64 macos-arm64 macos-x64
+          android-arm64.
           Mac minutes count ten times on a private repository, so Intel Macs are left out unless
           asked for; a tag builds all four.
         required: false
-        default: windows-x64 linux-x64 macos-arm64
+        default: windows-x64 linux-x64 macos-arm64 android-arm64
   push:
     tags: ["chiacraft-v*"]
 
@@ -48,24 +52,30 @@ jobs:
       build: ${{ steps.plan.outputs.build }}
       macs: ${{ steps.plan.outputs.macs }}
       sign: ${{ steps.plan.outputs.sign }}
+      android: ${{ steps.plan.outputs.android }}
     steps:
       - id: plan
         env:
-          PLATFORMS: ${{ inputs.platforms || 'windows-x64 linux-x64 macos-arm64 macos-x64' }}
+          PLATFORMS: ${{ inputs.platforms || 'windows-x64 linux-x64 macos-arm64 macos-x64 android-arm64' }}
           CERT: ${{ secrets.MACOS_CERT_P12 }}
           CERT_PASSWORD: ${{ secrets.MACOS_CERT_PASSWORD }}
         run: |
           # The runner for each platform. ubuntu-22.04: the oldest, since a Linux build only runs
           # on its glibc or newer.
           declare -A os=([windows-x64]=windows-latest [linux-x64]=ubuntu-22.04 [macos-arm64]=macos-latest [macos-x64]=macos-15-intel)
-          build=() macs=()
+          build=() macs=() android=false
           for p in $PLATFORMS; do
+            # The APK has a job of its own (android below).
+            if [ "$p" = android-arm64 ]; then android=true; continue; fi
             [ -n "${os[$p]:-}" ] || { echo "unknown platform $p (one of ${!os[*]})"; exit 1; }
             build+=("{\"platform\":\"$p\",\"os\":\"${os[$p]}\"}")
             [[ $p != macos-* ]] || macs+=("\"$p\"")
           done
-          [ ${#build[@]} -gt 0 ] || { echo "no platforms"; exit 1; }
+          [ ${#build[@]} -gt 0 ] || [ "$android" = true ] || { echo "no platforms"; exit 1; }
+          # An empty matrix fails the job; a dummy entry the build job skips stands in.
+          [ ${#build[@]} -gt 0 ] || build=('{"platform":"none","os":"ubuntu-latest"}')
           (IFS=,; echo "build={\"include\":[${build[*]}]}"; echo "macs=[${macs[*]}]") >> "$GITHUB_OUTPUT"
+          echo "android=$android" >> "$GITHUB_OUTPUT"
           if [ ${#macs[@]} -gt 0 ] && [ -n "$CERT" ] && [ -n "$CERT_PASSWORD" ]; then
             echo "sign=true" >> "$GITHUB_OUTPUT"
           else
@@ -76,6 +86,7 @@ jobs:
 
   build:
     needs: plan
+    if: ${{ !contains(needs.plan.outputs.build, '"none"') }}
     strategy:
       fail-fast: false
       matrix: ${{ fromJSON(needs.plan.outputs.build) }}
@@ -150,12 +161,138 @@ jobs:
         id: package
         run: tools/release/package.sh "${{ matrix.platform }}" "$LABEL"
 
+      # The player's archive as it is (archive: false), so a download from the run's page is the
+      # .zip / .tar.gz / .dmg itself and not a zip around it (Ronald, 12-02: "double archived").
+      # A Mac .dmg that the sign job will replace is left out, so the run lists only the signed one
+      # under that name (Ronald downloaded the unsigned one and Chrome blocked it, 12-02).
+      - uses: actions/upload-artifact@v7
+        if: ${{ !(startsWith(matrix.platform, 'macos-') && needs.plan.outputs.sign == 'true') }}
+        with:
+          path: ${{ steps.package.outputs.archive }}
+          archive: false
+          if-no-files-found: error
+
+      # The same under the platform's name, for the signing and release jobs below (they find it
+      # by name), with the macOS folder's .tar.gz beside its .dmg for signing; kept a day only.
       - uses: actions/upload-artifact@v7
         with:
           name: ${{ matrix.platform }}
-          path: ${{ steps.package.outputs.archive }}
+          path: |
+            ${{ steps.package.outputs.archive }}
+            ${{ steps.package.outputs.folder_archive }}
           if-no-files-found: error
           compression-level: 0
+          retention-days: 1
+
+      # The test kit built with this game (testkit.zip and its mod-abi.txt), for test machines:
+      # scripts run with it in run/mods. Not part of a player's archive or the release.
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ${{ matrix.platform }}-testkit
+          path: ${{ steps.package.outputs.testkit }}
+          if-no-files-found: error
+
+  # Phones: one APK for 64-bit ARM with upstream Weft's builder (.github/android/build.py:
+  # crates/android's libmain.so, every shipped mod's library, the game's files as game.zip; plain
+  # cargo with the NDK's clang, no Gradle). Since the 11-22 sync the Android crate is upstream's,
+  # so tools/release/android.sh (our first port's) no longer matches it. Only the app's identity
+  # is ours: the manifest copy in this run says Chiacraft and net.chiacraft.game. Release-signed
+  # when the ANDROID_KEYSTORE secrets are set.
+  android:
+    needs: plan
+    if: needs.plan.outputs.android == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 300
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.ref || github.ref }}
+          fetch-depth: 1
+
+      - name: Name
+        env:
+          INPUT_REF: ${{ inputs.ref }}
+          WANTED: ${{ inputs.ref || github.ref_name }}
+        run: |
+          sha=$(git rev-parse --short=8 HEAD)
+          if [ "$GITHUB_REF_TYPE" = tag ] && [ -z "$INPUT_REF" ]; then
+            label=${GITHUB_REF_NAME#chiacraft-v}
+          elif [[ "$sha" == "${WANTED:0:8}" ]]; then
+            label=$sha
+          else
+            label="$(printf %s "$WANTED" | tr -c 'A-Za-z0-9._-' '-')-$sha"
+          fi
+          echo "LABEL=$label" >> "$GITHUB_ENV"
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: android-arm64
+          cache-on-failure: true
+
+      # Chiacraft's name and package id on upstream's manifest (this checkout only). The id is for
+      # good: with the release key it is what lets a later APK update an installed one.
+      - name: Identity
+        run: |
+          m=.github/android/AndroidManifest.xml
+          sed -i -e 's/package="org.weft.game"/package="net.chiacraft.game"/' -e 's/android:label="Weft"/android:label="Chiacraft"/' "$m"
+          grep -q 'package="net.chiacraft.game"' "$m" && grep -q 'android:label="Chiacraft"' "$m"
+
+      - name: APK
+        env:
+          KEYSTORE: ${{ secrets.ANDROID_KEYSTORE }}
+          WEFT_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+        run: |
+          if [ -n "$KEYSTORE" ] && [ -n "$WEFT_KEYSTORE_PASSWORD" ]; then
+            printf %s "$KEYSTORE" | base64 --decode > "$RUNNER_TEMP/release.keystore"
+            export WEFT_KEYSTORE="$RUNNER_TEMP/release.keystore"
+          else
+            unset WEFT_KEYSTORE_PASSWORD
+            echo "No ANDROID_KEYSTORE / ANDROID_KEYSTORE_PASSWORD secrets: the APK is debug-signed." >> "$GITHUB_STEP_SUMMARY"
+          fi
+          # From our first port (tools/release/android.sh): aws-lc-sys (the wallet's TLS) with its own
+          # C builder, as CMake finds no make program there; C libraries built with CMake (zlib-ng)
+          # get the NDK's toolchain for 64-bit ARM (its file alone builds 32-bit ARM). build.py
+          # uses ANDROID_NDK_LATEST_HOME.
+          export AWS_LC_SYS_CMAKE_BUILDER=0
+          tc="$RUNNER_TEMP/android.toolchain.cmake"
+          printf 'set(ANDROID_ABI arm64-v8a)\nset(ANDROID_PLATFORM android-26)\ninclude(%s/build/cmake/android.toolchain.cmake)\n' "$ANDROID_NDK_LATEST_HOME" > "$tc"
+          export CMAKE_TOOLCHAIN_FILE_aarch64_linux_android="$tc"
+          # aws-lc-sys makes its Rust bindings with bindgen for Android, whose clang otherwise reads
+          # the runner's own /usr/include: point it at the NDK's sysroot, with the API level the NDK wants.
+          export BINDGEN_EXTRA_CLANG_ARGS_aarch64_linux_android="--target=aarch64-linux-android26 --sysroot=$ANDROID_NDK_LATEST_HOME/toolchains/llvm/prebuilt/linux-x86_64/sysroot"
+          apk="dist/chiacraft-$LABEL-android-arm64.apk"
+          python3 .github/android/build.py "$apk"
+          rm -f "$RUNNER_TEMP/release.keystore"
+          # The signer's certificate, printed whole (its line names vary with the signing scheme:
+          # "Signer #1 certificate DN" or "Signer (minSdkVersion=…) certificate DN"); a release key
+          # must be ours.
+          certs="$("$(find "$ANDROID_HOME/build-tools" -mindepth 1 -maxdepth 1 | sort -V | tail -1)/apksigner" verify --verbose --print-certs "$apk" 2> /dev/null)"
+          echo "$certs" | grep -iE "verified|certificate DN|SHA-256"
+          if [ -n "${WEFT_KEYSTORE:-}" ]; then echo "$certs" | grep -q "CN=Chiacraft"; fi
+          echo "APK=$apk" >> "$GITHUB_ENV"
+
+      - name: Clean up
+        if: always()
+        run: rm -f "$RUNNER_TEMP/release.keystore"
+
+      # The APK as it is, the one players download from the run's page.
+      - uses: actions/upload-artifact@v7
+        with:
+          path: ${{ env.APK }}
+          archive: false
+          if-no-files-found: error
+
+      # The same under the platform's name, for the release job; kept a day only.
+      - uses: actions/upload-artifact@v7
+        with:
+          name: android-arm64
+          path: ${{ env.APK }}
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 1
 
   sign-macos:
     needs: [plan, build]
@@ -219,7 +356,14 @@ jobs:
             export NOTARY_APPLE_ID="$APPLE_ID"
           fi
           archive=$(ls unsigned/*.tar.gz)
-          tools/release/macos-sign.sh "$archive" "signed/$(basename "$archive")"
+          # The folder's code signed (no notarizing yet), then made into Chiacraft.app and its
+          # .dmg, which is signed, notarized and stapled.
+          env -u NOTARY_KEY -u NOTARY_APPLE_ID -u NOTARY_PROFILE \
+            tools/release/macos-sign.sh "$archive" "$RUNNER_TEMP/signed.tar.gz"
+          mkdir -p "$RUNNER_TEMP/game" signed
+          tar -xzf "$RUNNER_TEMP/signed.tar.gz" -C "$RUNNER_TEMP/game"
+          dmg=$(basename "$(ls unsigned/*.dmg)")
+          tools/release/macos-app.sh "$RUNNER_TEMP/game/chiacraft" "signed/$dmg"
           rm -f "$RUNNER_TEMP/AuthKey.p8"
 
       - name: Clean up
@@ -228,20 +372,29 @@ jobs:
           [ -z "${KEYCHAIN:-}" ] || security delete-keychain "$KEYCHAIN" || true
           rm -f "$RUNNER_TEMP/cert.p12" "$RUNNER_TEMP/AuthKey.p8"
 
+      # The signed .dmg as it is, the one players download from the run's page.
+      - uses: actions/upload-artifact@v7
+        with:
+          path: signed/*.dmg
+          archive: false
+          if-no-files-found: error
+
+      # The same under the platform's name, for the release job; kept a day only.
       - uses: actions/upload-artifact@v7
         with:
           name: ${{ matrix.platform }}-signed
-          path: signed/*.tar.gz
+          path: signed/*.dmg
           if-no-files-found: error
           compression-level: 0
+          retention-days: 1
 
   # Only for a pushed chiacraft-v* tag: a pre-release with every archive, the signed macOS ones
   # in place of the unsigned when signing ran. Nothing is published unless every build passed.
   publish:
-    needs: [build, sign-macos]
+    needs: [build, sign-macos, android]
     if: >-
       always() && github.event_name == 'push' && startsWith(github.ref, 'refs/tags/chiacraft-v')
-      && needs.build.result == 'success'
+      && needs.build.result == 'success' && needs.android.result == 'success'
       && (needs.sign-macos.result == 'success' || needs.sign-macos.result == 'skipped')
     runs-on: ubuntu-latest
     permissions:
@@ -253,13 +406,17 @@ jobs:
       - uses: actions/download-artifact@v8
         with:
           path: artifacts
+          # only the platform-named ones (the plain archives above are the same files)
+          pattern: "{windows,linux,macos,android}-*"
 
       - name: Publish
         run: |
           mkdir release
           for dir in artifacts/*; do
-            case "$dir" in *-signed) continue ;; esac
-            if [ -d "$dir-signed" ]; then cp "$dir-signed"/* release/; else cp "$dir"/* release/; fi
+            case "$dir" in *-signed | *-testkit) continue ;; esac
+            if [ -d "$dir-signed" ]; then cp "$dir-signed"/* release/
+            elif ls "$dir"/*.dmg > /dev/null 2>&1; then cp "$dir"/*.dmg release/
+            else cp "$dir"/* release/; fi
           done
           ls -l release
           gh release create "$GITHUB_REF_NAME" release/* --verify-tag --prerelease \

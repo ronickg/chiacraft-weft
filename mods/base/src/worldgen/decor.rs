@@ -5,8 +5,93 @@ use super::*;
 // Ours, not `crate::blocks::MUSHROOMS` (upstream's mushroom list).
 use super::statics::MUSHROOMS;
 
+/// chiacraft (finish pool F5, 12-02): whether decorate times its parts in one cube in 16 and logs
+/// them (`decorate lap`) every 4096 timed cubes; `base:decor_lap`, on the Developer page, off. Only
+/// a measure: the same blocks either way.
+pub static DECOR_LAP: Config<bool> = Config::named("decor_lap");
+
+/// Decorate's time by part (`DECOR_LAP`): each `enter` closes the part before it, so a column that
+/// leaves its loop early leaves its time with the part it left from.
+mod lap {
+    use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+    use std::time::Instant;
+
+    pub const START: usize = 0;
+    pub const WATER: usize = 1;
+    pub const ROLL: usize = 2;
+    pub const NEAR: usize = 3;
+    pub const LOOSE: usize = 4;
+    pub const POND: usize = 5;
+    pub const WILD: usize = 6;
+    pub const PLANTS: usize = 7;
+    pub const CLAY: usize = 8;
+    pub const MOSS: usize = 9;
+    const N: usize = 10;
+    const NAMES: [&str; N] =
+        ["start", "water", "land roll", "below+near", "loose+steep", "pond+shore", "floor+wild", "flowers+grass", "clay", "moss"];
+    static NS: [AtomicU64; N] = [const { AtomicU64::new(0) }; N];
+    static HITS: [AtomicU64; N] = [const { AtomicU64::new(0) }; N];
+    static SEEN: AtomicU64 = AtomicU64::new(0);
+    static TIMED: AtomicU64 = AtomicU64::new(0);
+
+    pub struct Lap {
+        at: Option<Instant>,
+        cur: usize,
+        ns: [u64; N],
+        hits: [u64; N],
+    }
+
+    impl Lap {
+        pub fn new(on: bool) -> Self {
+            let at = (on && SEEN.fetch_add(1, Relaxed).is_multiple_of(16)).then(Instant::now);
+            Lap { at, cur: START, ns: [0; N], hits: [0; N] }
+        }
+        #[inline]
+        pub fn enter(&mut self, part: usize) {
+            if let Some(t) = self.at {
+                let now = Instant::now();
+                self.ns[self.cur] += (now - t).as_nanos() as u64;
+                self.hits[part] += 1;
+                self.cur = part;
+                self.at = Some(now);
+            }
+        }
+    }
+
+    impl Drop for Lap {
+        fn drop(&mut self) {
+            if self.at.is_none() {
+                return;
+            }
+            self.enter(START);
+            for i in 0..N {
+                NS[i].fetch_add(self.ns[i], Relaxed);
+                HITS[i].fetch_add(self.hits[i], Relaxed);
+            }
+            let n = TIMED.fetch_add(1, Relaxed) + 1;
+            if n.is_multiple_of(4096) {
+                let total: u64 = NS.iter().map(|a| a.load(Relaxed)).sum();
+                let parts: Vec<String> = (0..N)
+                    .map(|i| {
+                        let ns = NS[i].load(Relaxed);
+                        format!(
+                            "{} {:.1} us ({:.0} %, {:.1} a cube)",
+                            NAMES[i],
+                            ns as f64 / n as f64 / 1000.0,
+                            100.0 * ns as f64 / total.max(1) as f64,
+                            HITS[i].load(Relaxed) as f64 / n as f64
+                        )
+                    })
+                    .collect();
+                weft_sdk::info!("decorate lap: {n} timed cubes, {:.1} us a cube: {}", total as f64 / n as f64 / 1000.0, parts.join(", "));
+            }
+        }
+    }
+}
+
 /// Plants and Clay after the terrain and trees filled the cube.
 pub(super) fn decorate(g: &mut Gen) {
+    let mut lap = lap::Lap::new(DECOR_LAP.get());
     let Some(&cols) = g.columns() else { return };
     let mut cols = cols;
     let seed = g.seed();
@@ -33,12 +118,14 @@ pub(super) fn decorate(g: &mut Gen) {
     // Plant decorations
     for z in 0..16usize {
         for x in 0..16usize {
+            lap.enter(lap::ROLL);
             let col = &cols[z * 16 + x];
             let (wx, wz) = (ox + x as i32, oz + z as i32);
             // Floating plants on still, shallow water (`wild.rs`); frozen water is ice. Clay lies in
             // patches under shallow inland water, most in swamps, as real clay settles in still
             // water; the sea's floor is sand.
             if col.height < SEA {
+                lap.enter(lap::WATER);
                 let shore = shore_biome(g, wx, wz, col.biome);
                 let floor = col.height - oy;
                 if col.height >= SEA - CLAY_DEPTH && (0..16).contains(&floor) && clay(seed, wx, wz, shore) {
@@ -95,6 +182,7 @@ pub(super) fn decorate(g: &mut Gen) {
             {
                 continue;
             }
+            lap.enter(lap::NEAR);
             let below = if y == 0 { crate::land::surface_block(g, wx, wz) } else { g.get(x, y - 1, z) };
             // Ponds in swamps and floodplains (`vitals::wild::POND_LANDS`): still water a block deep
             // where the ground is level, its floating plants on it.
@@ -111,6 +199,7 @@ pub(super) fn decorate(g: &mut Gen) {
             // and round the spawn; fallen branches under the crowns; old bones instead of rocks
             // and flint in the bone lands, the frozen north among them; native copper in the copper
             // lands, shed antlers in the deer lands (`vitals::first`).
+            lap.enter(lap::LOOSE);
             let bony = ground_u < vitals::first::MOST && vitals::first::BONE_LANDS.contains(&name_of(abi::entry_kind::BIOME, b));
             if ground_u < vitals::first::MOST
                 && (bony || !FROZEN.on_biome(b))
@@ -150,6 +239,7 @@ pub(super) fn decorate(g: &mut Gen) {
                 g.set(x, y, z, if mossy && sh < wild::SCREE / 2.0 { MOSSY_COBBLESTONE.id() } else { COBBLESTONE.id() });
                 continue;
             }
+            lap.enter(lap::POND);
             if y >= 1
                 && pond(seed, wx, wz, col.height, b)
                 && PLANT_SOIL.on_block(below)
@@ -173,6 +263,7 @@ pub(super) fn decorate(g: &mut Gen) {
             // Floor patches (`FLOOR`): a forest's leaf litter and bare dirt, the dry lands' gravel,
             // in clumps (a noise some 6 blocks across holds them, with holes), twice as thick under
             // the crowns and half in the open.
+            lap.enter(lap::WILD);
             let below = match FLOOR.on_biome(b) {
                 Some(floor) if y >= 1 && !shore && (PLANT_SOIL.on_block(below) || SAND_TAG.on_block(below)) => {
                     let cover = FLOOR_COVER.on_biome(b).unwrap_or(0.0) as f64 * if under_crown(g, x, y, z) { 2.0 } else { 0.5 };
@@ -202,13 +293,16 @@ pub(super) fn decorate(g: &mut Gen) {
             if let Some(s) = pick.or_else(|| ground.and_then(|gr| wild_at(seed, wx, wz, b, gr))) {
                 g.set(x, y, z, s);
                 // A mound's crown on it, in one place in two (`wild::upper_of`).
+                // Into air only (`spares_trees`, finish pool S5b): a low crown or branch over it stays.
                 if let Some(u) = crate::wild::upper_of(s, unit(hash(seed ^ 0x7E3, wx as i64, 1, wz as i64)) as f32)
                     && y + 1 < 16
+                    && g.get(x, y + 1, z) == 0
                 {
                     g.set(x, y + 1, z, u);
                 }
                 continue;
             }
+            lap.enter(lap::PLANTS);
             if FROZEN.on_biome(b) {
                 continue;
             }
@@ -269,8 +363,12 @@ pub(super) fn decorate(g: &mut Gen) {
                 // The desert's and the beach's flowers, on their sand.
                 g.set(x, y, z, flower);
             } else if CACTUS_SOIL.on_block(below) && DRY.on_biome(b) && roll < 0.006 && y + 2 < 16 {
+                // Up to what stands over it (`spares_trees`, finish pool S5b: never into a tree).
                 let n = 1 + (h >> 40) % 3;
                 for k in 0..n as usize {
+                    if k > 0 && g.get(x, y + k, z) != 0 {
+                        break;
+                    }
                     g.set(x, y + k, z, CACTUS.id());
                 }
             } else if CACTUS_SOIL.on_block(below) && DRY.on_biome(b) && roll < 0.02 {
@@ -286,6 +384,9 @@ pub(super) fn decorate(g: &mut Gen) {
             {
                 let n = 1 + (h >> 40) % 3;
                 for k in 0..n as usize {
+                    if k > 0 && g.get(x, y + k, z) != 0 {
+                        break;
+                    }
                     g.set(x, y + k, z, SUGAR_CANE.id());
                 }
             }
@@ -293,6 +394,7 @@ pub(super) fn decorate(g: &mut Gen) {
     }
     // Clay patches in shallow water (rivers, lakes, ocean shores), replacing the top blocks in
     // bodies of water
+    lap.enter(lap::CLAY);
     for z in 0..16usize {
         for x in 0..16usize {
             let col = &cols[z * 16 + x];
@@ -317,6 +419,7 @@ pub(super) fn decorate(g: &mut Gen) {
             }
         }
     }
+    lap.enter(lap::MOSS);
     moss(g, seed, &cols, [ox, oy, oz]);
 }
 

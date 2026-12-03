@@ -129,6 +129,8 @@ struct GpuMesh {
     face_counts: [[u32; 6]; 4],
     quads: Option<Alloc>,
     quad_counts: [u32; 4],
+    /// chiacraft: per layer, the box its records take (`mesher::Mesh::bounds`).
+    bounds: [super::mesher::Bounds; 4],
 }
 
 #[derive(Clone, Copy)]
@@ -180,7 +182,9 @@ impl Camera {
 
 /// One indirect draw: kind (0 faces, 1 quads, 3 distant terrain), layer, page, arguments, cube origin (w: offset
 /// index), cube center relative to the camera.
-type DrawRecord = (u8, u8, u32, DrawIndexedArgs, [i32; 4], Vec3);
+/// chiacraft: and the box its records take in the cube (`mesher::Bounds`; translucent draws are
+/// tested by it, `core:tight_cull`).
+type DrawRecord = (u8, u8, u32, DrawIndexedArgs, [i32; 4], Vec3, super::mesher::Bounds);
 
 /// A mapped buffer written from every core, each record by one.
 #[derive(Clone, Copy)]
@@ -196,8 +200,14 @@ impl Mapped {
     }
 }
 
-/// Blocks over which the cubes fade into distant terrain, before `lod_fade`.
-const FADE_BAND: f32 = 24.0;
+/// Blocks over which the cubes fade into distant terrain, before `lod_fade`: `core:cube_fade_band`
+/// (chiacraft, lod-ab 11-29: was 24 fixed; Ronald wants the cube edge invisible in flight, Manager: a
+/// wider overlap band). 0 turns the fade off.
+fn fade_band() -> u32 {
+    crate::config::by_name("core:cube_fade_band")
+        .map_or(32, |id| crate::config::get(id).max(0.0) as u32)
+        .min(255)
+}
 /// The share of distant terrain's reach past which its tiles take `lod_end_pipe` (chiacraft): the
 /// pack fades the land out from there (`fs_lod_end`).
 pub const END_FADE: f32 = 0.85;
@@ -284,7 +294,7 @@ fn mesh_draws(
             if drawn(layer) {
                 runs(off, counts.iter().zip(seen), |s, len| {
                     faces += len as u64;
-                    out.push((0, layer as u8, a.page, args(s, len), origin, center));
+                    out.push((0, layer as u8, a.page, args(s, len), origin, center, m.bounds[layer]));
                 });
             }
             off += counts.iter().sum::<u32>();
@@ -295,7 +305,7 @@ fn mesh_draws(
         for layer in 0..4 {
             let n = m.quad_counts[layer];
             if n > 0 && drawn(layer) {
-                out.push((1, layer as u8, a.page, args(off, n), origin, center));
+                out.push((1, layer as u8, a.page, args(off, n), origin, center, m.bounds[layer]));
             }
             off += n;
         }
@@ -385,8 +395,9 @@ struct ColorPipes {
 struct PendingReload {
     shader: Shader,
     slots: crate::shaders::Slots,
-    calm: [Option<Shader>; 2],
     rt: bool,
+    /// chiacraft: with the path tracer (`core:path_traced`).
+    pt: bool,
     ground: bool,
     ticket: u64,
     started: std::time::Instant,
@@ -460,6 +471,12 @@ pub struct WorldRenderer {
     /// A world shader compiling behind for a switched setting (`reload_shaders_behind`), the
     /// pipelines in use drawing until `finish_reload` puts its in.
     reload_pending: Option<PendingReload>,
+    /// chiacraft: `reload_shaders_warmed` is making the pipelines (no warm first).
+    skip_warm: bool,
+    /// chiacraft: the calm variants of the world shader just put in, composed and warmed on a
+    /// later frame (`compose_calm`), not in the switch's (85 ms of an Ultra switch's 221 ms
+    /// frame on the 5090 composed them with the path tracer, sv 11-29).
+    calm_compose: bool,
     /// `core:rt_prewarm` (chiacraft): the traced world shader and the path tracer compiled behind
     /// at start into the kept pipeline cache, so a later switch to tracing finds them (`prewarm`):
     /// its batch's ticket and start while it runs, and whether it was started.
@@ -563,6 +580,9 @@ pub struct WorldRenderer {
     /// The path tracer's pipelines: the trace, the composite, the radiance cache's resolve, the
     /// finish after a denoiser (`pt_finish`).
     pt_pipes: Option<[PipelineId; 4]>,
+    /// chiacraft: the traced world shader in use was made with the path tracer (`core:path_traced`
+    /// on then): `set_rt` asks for a reload when the setting changes.
+    pt_compiled: bool,
     pt_out: Vec<(BufferId, u32)>,
     /// The radiance cache (`pathtrace.wgsl`'s `pt_cache`, `gpu_layout::PT_CACHE` cells), made zeroed
     /// with the first traced frame.
@@ -690,7 +710,9 @@ impl WorldRenderer {
             .map_err(|e| e.0)
             .and_then(|(s, slots)| {
                 calm = Self::calm_shaders(assets);
-                let pt = rt_compiled.then(|| rt::pt_shader(assets)).flatten();
+                let pt = (rt_compiled && rt::pt_setting())
+                    .then(|| rt::pt_shader(assets))
+                    .flatten();
                 Self::warm(gpu, &[&s], Some(&s), rt_compiled, pt.as_ref(), Vec::new(), false);
                 Ok((Self::pipelines(gpu, &s)?, s, slots))
             });
@@ -722,6 +744,11 @@ impl WorldRenderer {
 
         let (tex_info, anim, overlays) = Self::texture_info(gpu, textures);
 
+        // chiacraft (terrain-wins): far faces keep a biome in 5 bits (`far_lod::WORDS`); past 30 the
+        // pack's far snow falls back to the camera's for those biomes.
+        if c.biomes.len() > 31 {
+            log::warn!("{} biomes: far tiles carry only the first 31 for snow", c.biomes.len());
+        }
         // Tint kind colors per biome, then the blended columns (`set_tint_tiles`).
         let biome_data: Vec<u32> = if c.biomes.is_empty() {
             c.tint_kinds.iter().map(|k| k.1).collect()
@@ -820,12 +847,13 @@ impl WorldRenderer {
             rt_wanted: rt_expand.is_some() && rt::rt_setting(),
             rt_pack,
             rt_modes: (false, false),
-            pt_pipes: if rt_compiled {
+            pt_pipes: if rt_compiled && rt::pt_setting() {
                 wait_compiled(gpu);
                 rt::pt_pipelines(gpu, assets)
             } else {
                 None
             },
+            pt_compiled: rt_compiled && rt::pt_setting(),
             pt_out: Vec::new(),
             pt_cache: None,
             pt_cache_gen: 0,
@@ -854,6 +882,8 @@ impl WorldRenderer {
             calm_since: std::time::Instant::now(),
             calm_ticket: 0,
             reload_pending: None,
+            skip_warm: false,
+            calm_compose: false,
             prewarm: None,
             prewarm_started: false,
             calm_level: 0,
@@ -1010,22 +1040,38 @@ impl WorldRenderer {
         // the 99 s batch on the 5090 (mm7, 11-27), the game standing still even when behind;
         // warmed together the switch waits for the slowest one alone. The path tracer's computes
         // compile on threads of their own (`precompile`), which `finish_reload` waits for too.
+        // chiacraft: each pipeline's set for the crash breadcrumb (`weft_render::crumb`): the world
+        // sets as composed (traced while the prelude is), then the traced and path traced extras.
+        use weft_render::crumb::{SET_PATH, SET_PLAIN, SET_TRACED, WarmTag};
+        let shaders = crate::packs::shader_pack_in_use()
+            .and_then(|p| {
+                p.file_name()
+                    .map(|n| format!("pack {}", n.to_string_lossy()))
+            })
+            .unwrap_or_else(|| "engine".into());
+        let tag = |set: &'static str| WarmTag { set, shaders: shaders.clone() };
+        let world_set = if crate::gpu_layout::rt_prelude() { SET_TRACED } else { SET_PLAIN };
+        let mut tags = vec![tag(world_set); descs.len()];
         let mut extras: Vec<&[Format]> = vec![&[]; descs.len()];
         if let (true, Some(&world)) = (traced, sets.first()) {
             for (d, extra) in rt::gb_descs(world) {
                 descs.push(d);
                 extras.push(extra);
+                tags.push(tag(SET_TRACED));
             }
             for d in rt::pre_descs(world) {
                 descs.push(d);
                 extras.push(&[]);
+                tags.push(tag(SET_TRACED));
             }
             if let Some(pt) = pt {
                 for (d, extra) in rt::pt_descs(pt) {
                     descs.push(d);
                     extras.push(extra);
+                    tags.push(tag(SET_PATH));
                 }
                 for (label, entry) in rt::PT_COMPUTES {
+                    weft_render::crumb::tag_next(vec![tag(SET_PATH)]);
                     gpu.precompile(&ComputeDesc { label, shader: pt, entry });
                 }
             }
@@ -1034,7 +1080,15 @@ impl WorldRenderer {
         for d in others {
             descs.push(d);
             extras.push(&[]);
+            tags.push(tag(SET_PLAIN));
         }
+        // chiacraft: compiled in `warm_order`'s order (the backend's threads take them in turn),
+        // each with its breadcrumb tag.
+        let order = warm_order(descs.iter());
+        let mut slots: Vec<_> = descs.into_iter().zip(extras).zip(tags).map(Some).collect();
+        let ((descs, extras), tags): ((Vec<PipelineDesc>, Vec<&[Format]>), Vec<_>) =
+            order.into_iter().filter_map(|i| slots[i].take()).unzip();
+        weft_render::crumb::tag_next(tags);
         gpu.warm_pipelines_with(&descs, &extras, behind)
     }
 
@@ -1056,11 +1110,14 @@ impl WorldRenderer {
                 return None;
             }
         };
-        let pt = rt.then(|| rt::pt_shader(assets)).flatten();
+        let pt = (rt && rt::pt_setting())
+            .then(|| rt::pt_shader(assets))
+            .flatten();
         // chiacraft: with it, what the other renderers make from the same pack at the reload
         // (models, particles, weather, the sky and its passes): a held pack's swap made them one
         // at a time on the main thread, 27 s on an M3 Max and ~51 s on the 5090 cold (11-29).
         let models = super::entity_render::warm_shader(assets);
+        let entities = super::entity_render::warm_entity_shader(assets);
         let particles = super::particles::warm_shader(assets);
         let weather = super::weather::warm_shader(assets);
         let sky = super::sky::warm_shader(assets);
@@ -1084,6 +1141,12 @@ impl WorldRenderer {
                 .unwrap_or_default(),
         );
         others.extend(sky.as_ref().map(super::sky::warm_descs).unwrap_or_default());
+        others.extend(
+            entities
+                .as_ref()
+                .map(super::entity_render::warm_entity_descs)
+                .unwrap_or_default(),
+        );
         Some(Self::warm(gpu, &[&shader], Some(&shader), rt, pt.as_ref(), others, true))
     }
 
@@ -1126,6 +1189,7 @@ impl WorldRenderer {
             || !crate::packs::pack_uses("world.wgsl", "rt_sun")
             || self.reload_pending.is_some()
             || self.calm_pending.iter().any(Option::is_some)
+            || self.calm_compose
         {
             return;
         }
@@ -1147,11 +1211,25 @@ impl WorldRenderer {
         }
     }
 
+    /// chiacraft: the calm variants of a reloaded world shader composed and warmed behind, a frame
+    /// after it went in (`calm_compose`). Call each frame.
+    pub fn compose_calm(&mut self, gpu: &mut dyn Backend, assets: &crate::assets::Assets) {
+        if !self.calm_compose || self.reload_pending.is_some() {
+            return;
+        }
+        self.calm_compose = false;
+        let calm = Self::calm_shaders(assets);
+        self.warm_calm(gpu, calm);
+    }
+
     /// The calm shaders' pipelines compiled behind (`warm`), for `finish_calm`.
     fn warm_calm(&mut self, gpu: &mut dyn Backend, calm: [Option<Shader>; 2]) {
         let sets: Vec<&Shader> = calm.iter().flatten().collect();
         if !sets.is_empty() {
+            // chiacraft: quiet (`Backend::set_warm_quiet`): a world is being played meanwhile.
+            gpu.set_warm_quiet(Some(crate::lower_priority));
             self.calm_ticket = Self::warm(gpu, &sets, None, false, None, Vec::new(), true);
+            gpu.set_warm_quiet(None);
         }
         self.calm_pending = calm;
         self.calm_since = std::time::Instant::now();
@@ -1400,9 +1478,12 @@ impl WorldRenderer {
     /// `fade_pipes`: None when the pack lacks `fs_opaque_fade`, `fs_cutout_fade` or
     /// `fs_translucent_fade`, or one fails.
     fn fade_pipelines(gpu: &mut dyn Backend, shader: &Shader) -> Option<[PipelineId; 6]> {
-        if !["fs_opaque_fade", "fs_cutout_fade", "fs_translucent_fade"]
-            .iter()
-            .all(|e| crate::packs::pack_uses("world.wgsl", e))
+        // chiacraft (lod-ab, 11-29): the engine's own `world.wgsl` has them too (shaders off).
+        let pack = crate::packs::pack_source("world.wgsl").is_some();
+        if pack
+            && !["fs_opaque_fade", "fs_cutout_fade", "fs_translucent_fade"]
+                .iter()
+                .all(|e| crate::packs::pack_uses("world.wgsl", e))
         {
             return None;
         }
@@ -1707,13 +1788,13 @@ impl WorldRenderer {
                     first_instance: 0,
                 };
                 if count > 0 {
-                    draws.push((3, 0, a.page, args(a.offset, count), origin, center));
+                    draws.push((3, 0, a.page, args(a.offset, count), origin, center, super::mesher::WHOLE_CUBE));
                 }
                 // chiacraft (lod-ab, 11-28): its trees (`core:shadow_far_trees`), after its ground,
                 // walls, surfaces and plants, as `draw` finds them.
                 if trees && counts[FOREST][0] > 0 {
                     let at = a.offset + count + counts[SURFACE].iter().sum::<u32>() + counts[PLANTS][0];
-                    draws.push((8, 0, a.page, args(at, counts[FOREST][0]), origin, center));
+                    draws.push((8, 0, a.page, args(at, counts[FOREST][0]), origin, center, super::mesher::WHOLE_CUBE));
                     self.far_forest_quads += counts[FOREST][0] as u64;
                 }
             }
@@ -1828,6 +1909,29 @@ impl WorldRenderer {
         (self.reload_pending.as_ref().is_some_and(|p| p.rt), self.rt_compiled)
     }
 
+    /// chiacraft: how many of this renderer's compiles go on behind the frames: the calm
+    /// variants, a switched setting's world shader, the traced shader's prewarm.
+    pub fn behind_jobs(&self) -> u32 {
+        self.calm_pending.iter().any(Option::is_some) as u32 + self.reload_pending.is_some() as u32 + self.prewarm.is_some() as u32
+    }
+
+    /// chiacraft: whether a traced world shader compiles behind now (a switch, or the prewarm):
+    /// blamed for a device in trouble meanwhile (`Running::warm_trouble`).
+    pub fn traced_warming(&self) -> bool {
+        self.reload_pending.as_ref().is_some_and(|p| p.rt) || self.prewarm.is_some()
+    }
+
+    /// chiacraft: the traced compiles behind stopped (their set failed, `Running::warm_trouble`):
+    /// no more of their pipelines start, and the plain shader in use stays.
+    pub fn drop_traced_warms(&mut self, gpu: &mut dyn Backend) {
+        if let Some(p) = self.reload_pending.take_if(|p| p.rt) {
+            gpu.cancel_warm(p.ticket);
+        }
+        if let Some((ticket, _)) = self.prewarm.take() {
+            gpu.cancel_warm(ticket);
+        }
+    }
+
     pub fn ground_switch(&self) -> bool {
         crate::settings::ground_map() != self.ground_compiled
     }
@@ -1835,6 +1939,15 @@ impl WorldRenderer {
     /// Recompiles the world shader; keeps the old pipelines when the new source has errors.
     pub fn reload_shaders(&mut self, gpu: &mut dyn Backend, textures: &GameTextures, assets: &crate::assets::Assets) {
         self.reload_with(gpu, textures, assets, false, false);
+    }
+
+    /// chiacraft: `reload_shaders` for a shader pack whose world set was just warmed behind
+    /// (`Running::swap_held_pack`): its pipelines made from the kept cache without warming them
+    /// all again first (0.4 s on the main thread at an M3 Max's swap).
+    pub fn reload_shaders_warmed(&mut self, gpu: &mut dyn Backend, textures: &GameTextures, assets: &crate::assets::Assets) {
+        self.skip_warm = true;
+        self.reload_with(gpu, textures, assets, false, false);
+        self.skip_warm = false;
     }
 
     /// `reload_shaders` for a setting switched in a world (`core:rt_shadows`, `core:path_traced`,
@@ -1859,14 +1972,23 @@ impl WorldRenderer {
         // before). Leaving the switch out too looped: each frame asked again and got the plain
         // shader (RTX parity d135, 11-29: 227 reloads in 213 s, the memory churning).
         let rt = self.rt_wanted && self.rt.is_some() && self.rt_pack && (behind || switch || self.rt_compiled);
+        // chiacraft: the path tracer only with `core:path_traced` on (the Ultra + RTX preset turns it
+        // on): with RT shadows alone its `cs_trace` (~5 GB of driver memory) and radiance cache
+        // compiled for nothing (3060 laptop, 11-29).
+        let pt = rt && rt::pt_setting();
         let ground = crate::settings::ground_map();
         // Already compiling for the same: `rt_switch` asks each frame until it is in.
         if behind
             && self
                 .reload_pending
                 .as_ref()
-                .is_some_and(|p| (p.rt, p.ground) == (rt, ground))
+                .is_some_and(|p| (p.rt, p.pt, p.ground) == (rt, pt, ground))
         {
+            // chiacraft: asked and answered by the reload in flight. Left set (`set_rt` sets it each
+            // frame until the traced shader is in), it reloaded the same traced set again right
+            // after the swap: the 3060 laptop's second traced warm began 0.4 s after the first
+            // went in (rtx3, 11-29).
+            self.rt_reload = false;
             return;
         }
         self.occlusion.reload(gpu, assets);
@@ -1875,13 +1997,15 @@ impl WorldRenderer {
         self.ground_compiled = ground;
         crate::gpu_layout::set_ground_prelude(ground);
         let started = std::time::Instant::now();
-        let (shader, slots) = match world_shader(assets) {
+        let composed = match world_shader(assets) {
             Ok(s) => s,
             Err(e) => {
                 log::error!("world shader: {}", e.0);
                 return;
             }
         };
+        let (shader, slots) = composed;
+        let compose_ms = started.elapsed().as_secs_f32() * 1000.0;
         // The calm variants still warming are the shader being replaced's: stopped, so they don't
         // take the threads from this one (mm7: two such batches ran on through the traced switch).
         // Not made later either (`finish_calm` would compile what was left on the main thread):
@@ -1894,12 +2018,21 @@ impl WorldRenderer {
             gpu.cancel_warm(self.calm_ticket);
             self.calm_pending = [None, None];
         }
-        let calm = Self::calm_shaders(assets);
-        let pt = rt.then(|| rt::pt_shader(assets)).flatten();
-        let ticket = Self::warm(gpu, &[&shader], Some(&shader), rt, pt.as_ref(), Vec::new(), behind);
-        let p = PendingReload { shader, slots, calm, rt, ground, ticket, started };
+        let pt_shader = pt.then(|| rt::pt_shader(assets)).flatten();
+        log::info!(
+            "world shader composed in {compose_ms:.0} ms, the path tracer {:.0} ms",
+            started.elapsed().as_secs_f32() * 1000.0 - compose_ms
+        );
+        let ticket = if self.skip_warm && !behind && !rt {
+            0
+        } else {
+            Self::warm(gpu, &[&shader], Some(&shader), rt, pt_shader.as_ref(), Vec::new(), behind)
+        };
+        let p = PendingReload { shader, slots, rt, pt, ground, ticket, started };
         if behind {
-            log::info!("world shader compiling behind (traced {rt}, ground map {ground}), the one in use drawing meanwhile");
+            log::info!(
+                "world shader compiling behind (traced {rt}, path traced {pt}, ground map {ground}), the one in use drawing meanwhile"
+            );
             self.reload_pending = Some(p);
         } else {
             self.reload_pending = None;
@@ -1928,7 +2061,7 @@ impl WorldRenderer {
     }
 
     fn finish_reload_now(&mut self, gpu: &mut dyn Backend, textures: &GameTextures, assets: &crate::assets::Assets, p: PendingReload) {
-        let PendingReload { shader, slots, mut calm, rt, started, .. } = p;
+        let PendingReload { shader, slots, rt, pt, started, .. } = p;
         match Self::pipelines(gpu, &shader) {
             Ok((f, q, l)) => {
                 self.drop_calm(gpu);
@@ -1953,12 +2086,15 @@ impl WorldRenderer {
                 for p in self.pre_pipes.take().into_iter().flatten() {
                     gpu.destroy_pipeline(p);
                 }
+                self.pt_compiled = rt && pt;
                 if rt {
-                    self.pt_pipes = rt::pt_pipelines(gpu, assets);
-                    if let Ok((s, _)) = world_shader(assets) {
-                        self.gb_pipes = rt::gb_pipelines(gpu, &s);
-                        self.pre_pipes = rt::pre_pipelines(gpu, &s);
+                    if pt {
+                        self.pt_pipes = rt::pt_pipelines(gpu, assets);
                     }
+                    // chiacraft: the shader just made the pipelines from (composing it again
+                    // gives the same; each compose of a pack's world shader is a big naga parse).
+                    self.gb_pipes = rt::gb_pipelines(gpu, &shader);
+                    self.pre_pipes = rt::pre_pipelines(gpu, &shader);
                 }
                 for p in self
                     .shadow_pipes
@@ -1975,28 +2111,29 @@ impl WorldRenderer {
                 {
                     gpu.destroy_pipeline(p);
                 }
-                if let Ok((s, _)) = world_shader(assets) {
-                    self.fade_pipes = Self::fade_pipelines(gpu, &s);
-                    self.lod_open_pipe = Self::lod_open_pipeline(gpu, &s, "fs_lod_open");
-                    self.lod_end_pipe = Self::lod_open_pipeline(gpu, &s, "fs_lod_end");
-                    self.cutout_split = Self::cutout_split_pipelines(gpu, &s);
-                    self.shadow_pipes = Self::shadow_pipelines(gpu, &s);
-                    self.lod_shadow_pipe = Self::lod_shadow_pipeline(gpu, &s, self.shadow_pipes.is_some());
-                    self.forest_shadow_pipe = Self::forest_shadow_pipeline(gpu, &s, self.shadow_pipes.is_some());
+                {
+                    let s = &shader;
+                    self.fade_pipes = Self::fade_pipelines(gpu, s);
+                    self.lod_open_pipe = Self::lod_open_pipeline(gpu, s, "fs_lod_open");
+                    self.lod_end_pipe = Self::lod_open_pipeline(gpu, s, "fs_lod_end");
+                    self.cutout_split = Self::cutout_split_pipelines(gpu, s);
+                    self.shadow_pipes = Self::shadow_pipelines(gpu, s);
+                    self.lod_shadow_pipe = Self::lod_shadow_pipeline(gpu, s, self.shadow_pipes.is_some());
+                    self.forest_shadow_pipe = Self::forest_shadow_pipeline(gpu, s, self.shadow_pipes.is_some());
                     for p in self.lod_extra.take().into_iter().flatten() {
                         gpu.destroy_pipeline(p);
                     }
-                    let engine = Self::lod_engine_shader(&s, assets);
-                    self.lod_extra = Self::lod_extra_pipelines(gpu, engine.as_ref().unwrap_or(&s));
-                    self.far_lod.reload(gpu, engine.as_ref().unwrap_or(&s));
-                    self.shadow_tint_pipes = Self::shadow_tint_pipelines(gpu, &s, self.shadow_pipes.is_some());
+                    let engine = Self::lod_engine_shader(s, assets);
+                    self.lod_extra = Self::lod_extra_pipelines(gpu, engine.as_ref().unwrap_or(s));
+                    self.far_lod.reload(gpu, engine.as_ref().unwrap_or(s));
+                    self.shadow_tint_pipes = Self::shadow_tint_pipelines(gpu, s, self.shadow_pipes.is_some());
                     self.terrain_epoch += 1;
                 }
                 gpu.destroy_buffer(self.tex_shader);
                 self.tex_shader = shader_table(gpu, crate::content::content(), textures, &slots);
                 self.solid
                     .set_on(gpu, crate::packs::pack_uses("world.wgsl", "solid_at"));
-                self.warm_calm(gpu, std::mem::take(&mut calm));
+                self.calm_compose = true;
                 log::info!("world shader reloaded in {:.1} s", started.elapsed().as_secs_f32());
             }
             Err(e) => log::error!("world shader: {e}"),
@@ -2043,6 +2180,24 @@ impl WorldRenderer {
                 .iter()
                 .map(move |&w| *cube * 16 + glam::IVec3::new((w & 15) as i32, ((w >> 4) & 15) as i32, ((w >> 8) & 15) as i32))
         })
+    }
+
+    /// chiacraft (lod-ab, 12-01, `core:pit_log`'s audit): a world cube's mesh, if it has one: its solid
+    /// records (faces and quads of every layer but the see-through one), its see-through (water,
+    /// glass: layer 2), its places in the cube table and whether it is listed for `draw` (`regions`:
+    /// the see-through layer is drawn only from there; a mesh with none of it is `table_only`).
+    pub fn cube_mesh(&self, pos: IVec3) -> Option<(u32, u32, u32, bool)> {
+        let key = (0, pos);
+        let listed = self.meshes.contains_key(&key);
+        let m = self.table_only.get(&key).or_else(|| {
+            let i = *self.meshes.get(&key)?;
+            self.regions
+                .get(&region_of(key))
+                .and_then(|l| l.get(i))
+                .map(|(_, m)| m)
+        })?;
+        let layer = |l: usize| m.face_counts[l].iter().sum::<u32>() + m.quad_counts[l];
+        Some((layer(0) + layer(1) + layer(3), layer(2), m.slots.iter().filter(|s| **s != u32::MAX).count() as u32, listed))
     }
 
     pub fn remove(&mut self, key: MeshKey) {
@@ -2302,9 +2457,13 @@ impl WorldRenderer {
         }
         if !forest.is_empty() {
             // Disk tiles store stable prototype numbers. Bindless handles belong to this device.
+            // chiacraft (terrain-wins): the high 16 bits are the tree's biome + 1, kept (`instance_atlas`).
             let records: Vec<_> = forest
                 .iter()
-                .map(|&[xz, y, radius, id]| [xz, y, radius, self.forest_textures.get(id as usize).map_or(0, |t| t.1)])
+                .map(|&[xz, y, radius, id]| {
+                    let tex = self.forest_textures.get((id & 0xffff) as usize).map_or(0, |t| t.1);
+                    [xz, y, radius, tex & 0xffff | id & 0xffff_0000]
+                })
                 .collect();
             gpu.write_buffer(buf, (a.offset as u64 + n as u64) * 16, bytemuck::cast_slice(&records));
         }
@@ -2351,6 +2510,14 @@ impl WorldRenderer {
         gpu.write_buffer(self.lod_mask.0, 0, bytemuck::cast_slice(mask));
     }
 
+    /// chiacraft (lod-ab N3): rewrites the mask from word `from` on (its columns' fades), the
+    /// rest as last uploaded by `set_lod_mask`.
+    pub fn set_lod_mask_from(&mut self, gpu: &mut dyn Backend, from: usize, words: &[u32]) {
+        if from + words.len() <= self.lod_mask.1 {
+            gpu.write_buffer(self.lod_mask.0, (from * 4) as u64, bytemuck::cast_slice(words));
+        }
+    }
+
     /// Distant terrain tiles held and their quads.
     pub fn lod_counts(&self) -> (usize, usize) {
         (self.lod.len() + self.far_lod.len(), self.lod_quads)
@@ -2365,6 +2532,13 @@ impl WorldRenderer {
     /// floor again only while it is under half.
     pub(super) fn lod_budget_used(&self) -> f64 {
         (self.lod_quads * (FACE_WORDS as usize * 4) + self.far_lod.bytes()) as f64 / LOD_FACE_BYTES as f64
+    }
+
+    /// chiacraft (lod-ab fast flight, 11-29): the share of the far-tile budget a tile of
+    /// `quads` (a GPU-made far tile when `far`) would take, replacing what `key` holds now.
+    pub(super) fn lod_share_after(&self, key: super::lod::TileKey, quads: usize, far: bool) -> f64 {
+        let add = if far { far_lod::TILE_BYTES as usize } else { quads * (FACE_WORDS as usize * 4) };
+        (self.lod_bytes_except(key) + add) as f64 / LOD_FACE_BYTES as f64
     }
 
     pub(super) fn upload_far_lod(&mut self, gpu: &mut dyn Backend, key: super::lod::TileKey, custom: Vec<i32>) -> bool {
@@ -2575,11 +2749,11 @@ impl WorldRenderer {
         let _part = crate::diag::part("upload: table");
         let slots = if key.0 == 0 {
             self.table
-                .add(key.1, faces, &face_counts, quads, &quad_counts)
+                .add(key.1, faces, &face_counts, quads, &quad_counts, &mesh.bounds)
         } else {
             [u32::MAX; 6]
         };
-        let mesh = GpuMesh { slots, faces, face_counts, quads, quad_counts };
+        let mesh = GpuMesh { slots, faces, face_counts, quads, quad_counts, bounds: mesh.bounds };
         crate::diag::UPLOADS.add(1);
         crate::diag::UPLOAD_NS.add(began.elapsed().as_nanos() as u64);
         if key.0 == 0 && face_counts[2].iter().sum::<u32>() + quad_counts[2] == 0 {
@@ -2614,19 +2788,22 @@ impl WorldRenderer {
         let cam_block = cam.pos.floor();
         let cam_cube: IVec3 = cam_block.as_ivec3() >> 4i32;
         let cam_frac = (cam.pos - (cam_cube * 16).as_dvec3()).as_vec3();
-        let fade = if self.fade_pipes.is_some() { self.lod_fade } else { 0 };
+        let band = fade_band();
+        let fade = if self.fade_pipes.is_some() && band > 0 { self.lod_fade.min(65535) } else { 0 };
         let globals = Globals {
             cam_frac: [cam_frac.x, cam_frac.y, cam_frac.z, 0.0],
             ids: [0, 0, (self.biome_table.len() / crate::content::content().tint_kinds.len()) as u32, self.tint_tiles],
             cam_cube: cam_cube.extend(0).to_array(),
             extra: [
                 self.overlays,
-                fade,
+                // Where the cubes end (blocks across from the camera) and, from bit 16, the band they
+                // fade over before it (`faded` in `world.wgsl`; chiacraft).
+                fade | if fade > 0 { band << 16 } else { 0 },
                 crate::content::content().tint_kinds.len() as u32,
-                // chiacraft, test only: bit 23 while leaves' smaller mips darken as Minecraft's
-                // (`core:mc_leaves`), so far tiles can take their opaque texels' colour back.
+                // chiacraft: bit 23 while leaves' smaller mips darken as Minecraft's
+                // (`core:mc_leaves` or the Minecraft look), so far tiles can take their opaque texels' colour back.
                 self.lod_half
-                    | (crate::config::by_name("core:mc_leaves").is_some_and(|id| crate::config::get(id) != 0.0) as u32) << 23
+                    | (crate::app::api::mc_leaves() as u32) << 23
                     | (crate::config::by_name("core:far_look").map_or(1, |id| crate::config::get(id) as u32) & 255) << 24,
             ],
         };
@@ -2729,7 +2906,7 @@ impl WorldRenderer {
                         if near > fade as f32 {
                             continue;
                         }
-                        fading = far > fade as f32 - FADE_BAND;
+                        fading = far > fade as f32 - band as f32;
                     }
                     if planes.iter().all(|pl| pl.dot(center.extend(1.0)) > -13.86) {
                         let from = out.len();
@@ -2851,7 +3028,7 @@ impl WorldRenderer {
                 let args =
                     DrawIndexedArgs { indices: len * 6, instances: 1, first_index: 0, vertex_offset: (s * 4) as i32, first_instance: 0 };
                 let kind = if layer == 0 { ground_kind } else { 3 };
-                lod.push(((kind, layer, a.page, args, origin, center), bounds));
+                lod.push(((kind, layer, a.page, args, origin, center, super::mesher::WHOLE_CUBE), bounds));
             };
             let groups = counts[ALWAYS].iter().zip(seen).chain(
                 counts[BESIDE_CUBES]
@@ -2885,7 +3062,16 @@ impl WorldRenderer {
         let mut runs = std::mem::take(&mut self.runs);
         runs.clear();
         // After the draws' origins, two more for each distant tile: the corners of its box.
-        let obuf = crate::gpu_layout::frame_buffer(gpu, &mut self.origins, frame.slot, n + 2 * lods, 16, usage::STORAGE, "origins");
+        // chiacraft: then one for each translucent draw: the box its records take (`test`).
+        let obuf = crate::gpu_layout::frame_buffer(
+            gpu,
+            &mut self.origins,
+            frame.slot,
+            n + 2 * lods + trans.len() as u32,
+            16,
+            usage::STORAGE,
+            "origins",
+        );
         // Then, for temporal anti-aliasing's motion, two vec4 a structure after them all: where it
         // was last frame (camera relative as now) and how it was turned; their count in entry 0's
         // last slot, which the world's own cubes never read.
@@ -2994,6 +3180,11 @@ impl WorldRenderer {
         for (j, d) in trans.iter().enumerate() {
             put(opaque + lods + j as u32, d);
         }
+        let boxes = &mut gpu.mapped(obuf)[(n + 2 * lods) as usize * 16..(n + 2 * lods + trans.len() as u32) as usize * 16];
+        for (j, d) in trans.iter().enumerate() {
+            let b = [crate::gpu_layout::pack_corner(&d.6[..3]), crate::gpu_layout::pack_corner(&d.6[3..]), 0, 0];
+            boxes[j * 16..j * 16 + 16].copy_from_slice(bytemuck::cast_slice(&b));
+        }
         let mut start = 0;
         for (b, &t) in totals.iter().enumerate() {
             if t > 0 {
@@ -3041,7 +3232,9 @@ impl WorldRenderer {
             skip: [opaque, opaque + lods],
             levels,
             hiz: last_frame.is_some() as u32,
-            pad: [0; 2],
+            // chiacraft (lod-ab, 11-29): y the cubes' end and, from bit 16, their fade band, for `cull`
+            // as for the CPU's draws above (0: none).
+            pad: [occlusion_flags(), if fade > 0 { fade | band << 16 } else { 0 }],
         };
         let vbuf = crate::gpu_layout::frame_buffer(
             gpu,
@@ -3301,6 +3494,21 @@ impl WorldRenderer {
     }
 }
 
+/// chiacraft (lod-ab, 11-29): `CubeEntry::bucket`'s bit for a place put lately (`CubeTable::fresh`), not
+/// tested against the last frame's depth; `occlusion.wgsl`'s `FRESH`.
+const FRESH: u32 = 1 << 30;
+/// chiacraft (lod-ab, 11-29): a bucket's fading twin, `bucket | FADING`: `cull` sends the draws of
+/// cubes in the band before where they end (`lod_fade`, `fade_band`) there, drawn with the fade
+/// pipelines (`pipe_of` kinds 4 and 5) that dither them into distant terrain; the rest keep early
+/// depth. `occlusion.wgsl`'s `FADING`.
+const FADING: u32 = 8;
+/// How long a place stays fresh (`core:cube_fresh_ms`, 500): past distant terrain's fade
+/// (`core:lod_fade_ms`, 250) and a few frames more, so the far tile it replaces has left the depth.
+/// 0: never fresh (tested at once, as upstream).
+fn fresh_for() -> std::time::Duration {
+    std::time::Duration::from_millis(crate::config::by_name("core:cube_fresh_ms").map_or(500, |id| crate::config::get(id).max(0.0) as u64))
+}
+
 /// Every cube of the world with something opaque or cutout to draw, kept on the GPU and changed only
 /// when meshes do: a compute shader makes each frame's draws from it, so the CPU's cost doesn't grow
 /// with how many cubes are in view.
@@ -3309,6 +3517,14 @@ struct CubeTable {
     free: Vec<u32>,
     /// Places changed since the last upload.
     dirty: Vec<u32>,
+    /// chiacraft (lod-ab, 11-29): places put lately (`FRESH` set on the GPU's copy), oldest first, with
+    /// when. The cull tests cubes against the last frame's depth, and where a cube column has just
+    /// taken over from distant terrain that depth is the far tile's, often over the blocks (a coarse
+    /// tile's surface is its highest): the new cubes were culled for a frame and the sky showed
+    /// through (Ronald's "blue flash"). A fresh place skips that test until `fresh_for` has passed.
+    fresh: std::collections::VecDeque<(u32, std::time::Instant)>,
+    /// Per place when it was last put (for `fresh`).
+    put_at: Vec<std::time::Instant>,
     /// On the GPU, and how many places it has.
     buffer: BufferId,
     capacity: u32,
@@ -3344,6 +3560,22 @@ struct TableOut {
     capacity: u32,
 }
 
+/// A `CubeTable` place's size on the GPU (48 bytes since it carries its box, chiacraft).
+const ENTRY_BYTES: u64 = size_of::<crate::gpu_layout::CubeEntry>() as u64;
+
+/// chiacraft: `OcclusionView::pad[0]` from `core:tight_cull` and `core:hiz_finer` (both on by default).
+fn occlusion_flags() -> u32 {
+    let on = |name: &str| crate::config::by_name(name).is_none_or(|id| crate::config::get(id) != 0.0);
+    let mut f = 0;
+    if on("core:tight_cull") {
+        f |= crate::gpu_layout::OCCLUSION_TIGHT;
+    }
+    if on("core:hiz_finer") {
+        f |= crate::gpu_layout::OCCLUSION_FINER;
+    }
+    f
+}
+
 /// Direction runs of a cube: as many sides as face a camera outside it, in order.
 const DRAWS_PER_FACES: u32 = 3;
 
@@ -3373,8 +3605,14 @@ fn groups_of(per_bucket: &[u32]) -> Vec<(u8, u8, u32, u32, u32, u32)> {
     let mut out = Vec::new();
     for (id, &n) in per_bucket.iter().enumerate() {
         let id = id as u32;
-        let (page, kind, layer) = (id / 8, (id >> 2 & 1) as u8, (id & 3) as u8);
-        let max = n * if kind == 0 { DRAWS_PER_FACES } else { 1 };
+        // chiacraft (lod-ab, 11-29): `page * 16 + fading * 8 + kind * 4 + layer`; a fading bucket's
+        // runs are kinds 4 and 5 (`pipe_of`: the fade pipelines).
+        let (page, kind, layer) = (id / 16, ((id >> 2 & 1) + (id >> 3 & 1) * 4) as u8, (id & 3) as u8);
+        // Faces by the id's kind bit, as `records_of`, the bases in `cull` and the shader's
+        // `put_draw` go: a fading faces bucket (kind 4) holds up to `DRAWS_PER_FACES` per place too.
+        // Going by `kind == 0` cut its share short and shifted every later group onto another
+        // bucket's records (11-30: cubes from the wrong page floating in the sky on a sprint back).
+        let max = n * if id & 4 == 0 { DRAWS_PER_FACES } else { 1 };
         if n > 0 {
             out.push((kind, layer, page, id, base, max));
         }
@@ -3407,7 +3645,9 @@ impl CubeTable {
             entries: Vec::new(),
             free: Vec::new(),
             dirty: Vec::new(),
-            buffer: gpu.create_buffer(32 * 1024, usage::STORAGE, "cube table"),
+            fresh: Default::default(),
+            put_at: Vec::new(),
+            buffer: gpu.create_buffer(ENTRY_BYTES * 1024, usage::STORAGE, "cube table"),
             capacity: 1024,
             per_bucket: Vec::new(),
             buckets: Vec::new(),
@@ -3421,18 +3661,38 @@ impl CubeTable {
         }
     }
 
-    fn put(&mut self, cube: IVec3, bucket: u32, start: u32, counts: [u32; 3]) -> u32 {
-        let e = crate::gpu_layout::CubeEntry { cube: cube.to_array(), bucket, start, counts };
+    fn put(&mut self, cube: IVec3, bucket: u32, start: u32, counts: [u32; 3], b: &super::mesher::Bounds) -> u32 {
+        let (lo, hi) = (crate::gpu_layout::pack_corner(&b[..3]), crate::gpu_layout::pack_corner(&b[3..]));
+        let fresh = !fresh_for().is_zero();
+        let e = crate::gpu_layout::CubeEntry {
+            cube: cube.to_array(),
+            bucket: if fresh { bucket | FRESH } else { bucket },
+            start,
+            counts,
+            lo,
+            hi,
+            pad: [0; 2],
+        };
         let slot = self.free.pop().unwrap_or_else(|| {
             self.entries.push(e);
             self.entries.len() as u32 - 1
         });
         self.entries[slot as usize] = e;
         self.dirty.push(slot);
-        if self.per_bucket.len() <= bucket as usize {
-            self.per_bucket.resize(bucket as usize + 1, 0);
+        let now = std::time::Instant::now();
+        if self.put_at.len() <= slot as usize {
+            self.put_at.resize(slot as usize + 1, now);
+        }
+        self.put_at[slot as usize] = now;
+        if fresh {
+            self.fresh.push_back((slot, now));
+        }
+        // Its fading twin (`FADING`) gets room for it too: any cube may stand in the band.
+        if self.per_bucket.len() <= (bucket | FADING) as usize {
+            self.per_bucket.resize((bucket | FADING) as usize + 1, 0);
         }
         self.per_bucket[bucket as usize] += 1;
+        self.per_bucket[(bucket | FADING) as usize] += 1;
         slot
     }
 
@@ -3444,6 +3704,7 @@ impl CubeTable {
         face_counts: &[[u32; 6]; 4],
         quads: Option<Alloc>,
         quad_counts: &[u32; 4],
+        bounds: &[super::mesher::Bounds; 4],
     ) -> [u32; 6] {
         let mut slots = [u32::MAX; 6];
         let mut slot = 0;
@@ -3454,7 +3715,7 @@ impl CubeTable {
                 let total: u32 = c.iter().sum();
                 if total > 0 && layer != 2 {
                     let counts = [c[0] | c[1] << 16, c[2] | c[3] << 16, c[4] | c[5] << 16];
-                    slots[slot] = self.put(cube, a.page * 8 + layer as u32, start, counts);
+                    slots[slot] = self.put(cube, a.page * 16 + layer as u32, start, counts, &bounds[layer]);
                     slot += 1;
                 }
                 start += total;
@@ -3465,7 +3726,7 @@ impl CubeTable {
             for layer in 0..4 {
                 let n = quad_counts[layer];
                 if n > 0 && layer != 2 {
-                    slots[slot] = self.put(cube, a.page * 8 + 4 + layer as u32, start, [n, 0, 0]);
+                    slots[slot] = self.put(cube, a.page * 16 + 4 + layer as u32, start, [n, 0, 0], &bounds[layer]);
                     slot += 1;
                 }
                 start += n;
@@ -3477,7 +3738,8 @@ impl CubeTable {
     fn remove(&mut self, slots: [u32; 6]) {
         for slot in slots.into_iter().filter(|s| *s != u32::MAX) {
             let e = &mut self.entries[slot as usize];
-            self.per_bucket[e.bucket as usize] -= 1;
+            self.per_bucket[(e.bucket & !FRESH) as usize] -= 1;
+            self.per_bucket[(e.bucket & !FRESH | FADING) as usize] -= 1;
             e.bucket = u32::MAX;
             self.free.push(slot);
             self.dirty.push(slot);
@@ -3486,11 +3748,25 @@ impl CubeTable {
 
     /// Brings the GPU's copy up to date, in runs of neighbours.
     fn upload(&mut self, gpu: &mut dyn Backend) {
+        // Fresh places grown old: tested again. A place freed or put again since is left as it is
+        // (a newer put has its own record; a free place is EMPTY).
+        let (now, fresh_for) = (std::time::Instant::now(), fresh_for());
+        while let Some(&(slot, at)) = self.fresh.front() {
+            if now.duration_since(at) < fresh_for {
+                break;
+            }
+            self.fresh.pop_front();
+            let e = &mut self.entries[slot as usize];
+            if e.bucket != u32::MAX && e.bucket & FRESH != 0 && self.put_at[slot as usize] == at {
+                e.bucket &= !FRESH;
+                self.dirty.push(slot);
+            }
+        }
         let n = self.entries.len() as u32;
         if n > self.capacity {
             gpu.destroy_buffer(self.buffer);
             self.capacity = n.next_power_of_two();
-            self.buffer = gpu.create_buffer(self.capacity as u64 * 32, usage::STORAGE, "cube table");
+            self.buffer = gpu.create_buffer(self.capacity as u64 * ENTRY_BYTES, usage::STORAGE, "cube table");
             gpu.write_buffer(self.buffer, 0, bytemuck::cast_slice(&self.entries));
             self.dirty.clear();
             return;
@@ -3505,7 +3781,7 @@ impl CubeTable {
                 end += 1;
             }
             let run = &self.entries[first as usize..first as usize + (end - i)];
-            gpu.write_buffer(self.buffer, first as u64 * 32, bytemuck::cast_slice(run));
+            gpu.write_buffer(self.buffer, first as u64 * ENTRY_BYTES, bytemuck::cast_slice(run));
             i = end;
         }
         self.dirty.clear();
@@ -3661,6 +3937,17 @@ pub struct Occlusion {
     /// The setting.
     pub on: bool,
     pipes: Option<[PipelineId; 3]>,
+    /// chiacraft (lod-ab N4): `feedback`'s pipeline, apart: without it only the feedback is missing.
+    feedback_pipe: Option<PipelineId>,
+    /// chiacraft (lod-ab N4): per frame in flight a read-back copy of a small pyramid level, its size,
+    /// and the camera it was drawn from (`view_proj`, place); the next index to use.
+    feedback: Vec<Option<(BufferId, [u32; 2], Mat4, DVec3)>>,
+    feedback_next: usize,
+    /// chiacraft (lod-ab, testkit): the in-flight measure's copy pipeline and read-back ring, as
+    /// `feedback`'s (`read_flight`).
+    flight_pipe: Option<PipelineId>,
+    flight: Vec<Option<(BufferId, [u32; 2], Mat4, DVec3)>>,
+    flight_next: usize,
     /// Depth and its smaller copies; its size; how many levels.
     depths: Option<(BufferId, [u32; 2], u32)>,
     /// This frame's camera, and the last one's if `depths` has its depth.
@@ -3676,6 +3963,10 @@ pub struct Occlusion {
     retired: Vec<(BufferId, u8)>,
 }
 
+/// chiacraft (lod-ab N4): the widest pyramid level read back for distant terrain (Call of Duty's
+/// feedback buffer is 240 x 136).
+const FEEDBACK_WIDTH: u32 = 256;
+
 /// Frames a replaced occlusion buffer lives on (`Occlusion::retired`): past the frame whose list
 /// bound it.
 const RETIRE_FRAMES: u8 = 3;
@@ -3686,12 +3977,25 @@ impl Occlusion {
         Ok(Occlusion {
             on: true,
             pipes: Some(Self::pipes(gpu, assets)?),
+            feedback_pipe: Self::feedback_pipe(gpu, assets),
+            feedback: Vec::new(),
+            feedback_next: 0,
+            flight_pipe: Self::named_pipe(gpu, assets, "flight_copy"),
+            flight: Vec::new(),
+            flight_next: 0,
             depths: None,
             now: None,
             last: None,
             atmosphere_depth: None,
             retired: Vec::new(),
         })
+    }
+
+    fn feedback_pipe(gpu: &mut dyn Backend, assets: &crate::assets::Assets) -> Option<PipelineId> {
+        let s = crate::packs::engine_shader(assets, "occlusion.wgsl", &crate::gpu_layout::occlusion_prelude()).ok()?;
+        gpu.create_compute(&ComputeDesc { label: "lod feedback", shader: &s, entry: "feedback" })
+            .map_err(|e| log::error!("lod feedback shader: {}", e.0))
+            .ok()
     }
 
     fn pipes(gpu: &mut dyn Backend, assets: &crate::assets::Assets) -> Result<[PipelineId; 3], String> {
@@ -3706,7 +4010,18 @@ impl Occlusion {
         })
     }
 
+    /// chiacraft (lod-ab, testkit): one more entry of `occlusion.wgsl`, None (logged) if it fails.
+    fn named_pipe(gpu: &mut dyn Backend, assets: &crate::assets::Assets, entry: &'static str) -> Option<PipelineId> {
+        let s = crate::packs::engine_shader(assets, "occlusion.wgsl", &crate::gpu_layout::occlusion_prelude()).ok()?;
+        gpu.create_compute(&ComputeDesc { label: entry, shader: &s, entry })
+            .map_err(|e| log::error!("occlusion {entry}: {}", e.0))
+            .ok()
+    }
+
     fn reload(&mut self, gpu: &mut dyn Backend, assets: &crate::assets::Assets) {
+        for p in std::mem::replace(&mut self.flight_pipe, Self::named_pipe(gpu, assets, "flight_copy")) {
+            gpu.destroy_pipeline(p);
+        }
         match Self::pipes(gpu, assets) {
             Ok(new) => {
                 for p in self.pipes.replace(new).into_iter().flatten() {
@@ -3715,16 +4030,34 @@ impl Occlusion {
             }
             Err(e) => log::error!("occlusion shader: {e}"),
         }
+        for p in std::mem::replace(&mut self.feedback_pipe, Self::feedback_pipe(gpu, assets)) {
+            gpu.destroy_pipeline(p);
+        }
     }
 
     fn destroy(&mut self, gpu: &mut dyn Backend) {
-        for p in self.pipes.take().into_iter().flatten() {
+        for p in self
+            .pipes
+            .take()
+            .into_iter()
+            .flatten()
+            .chain(self.feedback_pipe.take())
+        {
             gpu.destroy_pipeline(p);
         }
         if let Some((b, ..)) = self.depths.take() {
             gpu.destroy_buffer(b);
         }
+        for p in self.flight_pipe.take() {
+            gpu.destroy_pipeline(p);
+        }
+        for (b, ..) in self.flight.drain(..).flatten() {
+            gpu.destroy_buffer(b);
+        }
         if let Some((b, _)) = self.atmosphere_depth.take() {
+            gpu.destroy_buffer(b);
+        }
+        for (b, ..) in self.feedback.drain(..).flatten() {
             gpu.destroy_buffer(b);
         }
         for (b, _) in self.retired.drain(..) {
@@ -3772,7 +4105,7 @@ impl Occlusion {
 
     /// Takes what the last frame shows to be hidden out of the draws the CPU made.
     fn test(&self, list: &mut CommandList, view: BufferId, origins: BufferId, draws: BufferId, count: u32) {
-        let (Some([_, pipe, _]), Some((depths, ..))) = (self.pipes, self.depths) else { return };
+        let (Some([_, pipe, ..]), Some((depths, ..))) = (self.pipes, self.depths) else { return };
         use crate::gpu_layout::bind::occlusion as b;
         list.push(Cmd::Barrier);
         list.pipeline(pipe);
@@ -3798,6 +4131,79 @@ impl Occlusion {
         let buffer = gpu.create_buffer((size[0] as u64 * size[1] as u64).max(1) * 4, usage::STORAGE, "atmosphere depth");
         self.atmosphere_depth = Some((buffer, size));
         buffer
+    }
+
+    /// chiacraft (lod-ab, testkit, 11-29): while `core:flight_measure` is set, reads back what the
+    /// frame that last used this slot showed (the pyramid's first level no wider than 256, each texel
+    /// the farthest depth under it) as places seen and sky below the horizon (`lod::flight`), and copies
+    /// this frame's for a later one. Below the horizon means 5 degrees under it: from 200 up the far
+    /// tiles' end (4096 at lod 256) lies 3 degrees under, and is no hole.
+    fn read_flight(&mut self, gpu: &mut dyn Backend, list: &mut CommandList, depths: BufferId, size: [u32; 2]) {
+        let Some(pipe) = self.flight_pipe else { return };
+        if crate::client::lod::flight::leg() == 0 {
+            for (b, ..) in self.flight.drain(..).flatten() {
+                self.retired.push((b, RETIRE_FRAMES));
+            }
+            return;
+        }
+        let frames = gpu.frames_in_flight().max(1);
+        if self.flight.len() != frames {
+            for (b, ..) in self.flight.drain(..).flatten() {
+                self.retired.push((b, RETIRE_FRAMES));
+            }
+            self.flight.resize(frames, None);
+            self.flight_next = 0;
+        }
+        let i = self.flight_next % frames;
+        self.flight_next = self.flight_next.wrapping_add(1);
+        if let Some((buffer, at, view_proj, pos)) = self.flight[i] {
+            let texels: &[f32] = bytemuck::cast_slice(&gpu.mapped(buffer)[..(at[0] * at[1]) as usize * 4]);
+            let inv = view_proj.inverse();
+            let mut seen =
+                crate::client::lod::flight::Seen { places: Vec::with_capacity(texels.len()), holes: 0, texels: texels.len() as u32 };
+            for y in 0..at[1] {
+                for x in 0..at[0] {
+                    let d = texels[(y * at[0] + x) as usize];
+                    let ndc =
+                        Vec3::new((x as f32 + 0.5) / at[0] as f32 * 2.0 - 1.0, 1.0 - (y as f32 + 0.5) / at[1] as f32 * 2.0, d.max(0.0));
+                    if d > 0.0 {
+                        let rel = inv.project_point3(ndc);
+                        seen.places
+                            .push((glam::DVec2::new(pos.x + rel.x as f64, pos.z + rel.z as f64), rel.length()));
+                    } else {
+                        let dir = (inv.project_point3(ndc.with_z(1e-4)) - inv.project_point3(ndc.with_z(1.0))).normalize_or_zero();
+                        seen.holes += (dir.y < -0.087) as u32;
+                    }
+                }
+            }
+            crate::client::lod::flight::set(seen);
+        }
+        let (mut s, mut at) = (size.map(|v| v.div_ceil(2)), 0u32);
+        while s[0] > 256 && (s[0] > 1 || s[1] > 1) {
+            at += s[0] * s[1];
+            s = s.map(|v| v.div_ceil(2));
+        }
+        let Some((view_proj, pos)) = self.now else {
+            self.flight[i] = None;
+            return;
+        };
+        let buffer = match self.flight[i] {
+            Some((b, old, ..)) if old == s => b,
+            other => {
+                if let Some((b, ..)) = other {
+                    self.retired.push((b, RETIRE_FRAMES));
+                }
+                gpu.create_buffer((s[0] * s[1]).max(1) as u64 * 4, usage::STORAGE | usage::READBACK, "flight measure")
+            }
+        };
+        use crate::gpu_layout::bind::occlusion as b;
+        list.pipeline(pipe);
+        list.bind(b::DEPTHS, depths);
+        list.bind(b::DRAWS, buffer);
+        list.push_constants(&crate::gpu_layout::OcclusionArgs { size: s, src: at, dst: 0, count: 1, pad: 0 });
+        list.push(Cmd::Dispatch { x: (s[0] * s[1]).div_ceil(256), y: 1, z: 1 });
+        list.push(Cmd::Barrier);
+        self.flight[i] = Some((buffer, s, view_proj, pos));
     }
 
     /// Takes this frame's depth for the next frame to go by. After the world's pass.
@@ -3851,7 +4257,90 @@ impl Occlusion {
             }
             (s, src, from_texture, made) = (ls, at, false, made + count);
         }
+        self.read_flight(gpu, list, buffer, size);
+        self.read_feedback(gpu, list, buffer, size);
         self.last = self.now.take();
+    }
+
+    /// chiacraft (lod-ab N4, 11-29): reads back what the frame that last used this slot showed (its
+    /// pyramid level about `FEEDBACK_WIDTH` wide) and hands the cells it stood on to distant
+    /// terrain (`lod::feedback`), then copies this frame's for a later one. A texel is the farthest
+    /// depth under it: a place seen there. Sky below the horizon goes on the sea (63), so a hole in
+    /// the terrain asks for what belongs there. `core:lod_feedback` off: nothing read or copied.
+    fn read_feedback(&mut self, gpu: &mut dyn Backend, list: &mut CommandList, depths: BufferId, size: [u32; 2]) {
+        let Some(pipe) = self.feedback_pipe else { return };
+        if !crate::client::lod::feedback::on() {
+            for (b, ..) in self.feedback.drain(..).flatten() {
+                self.retired.push((b, RETIRE_FRAMES));
+            }
+            return;
+        }
+        let frames = gpu.frames_in_flight().max(1);
+        if self.feedback.len() != frames {
+            for (b, ..) in self.feedback.drain(..).flatten() {
+                self.retired.push((b, RETIRE_FRAMES));
+            }
+            self.feedback.resize(frames, None);
+            self.feedback_next = 0;
+        }
+        let i = self.feedback_next % frames;
+        self.feedback_next = self.feedback_next.wrapping_add(1);
+        if let Some((buffer, at, view_proj, pos)) = self.feedback[i] {
+            let texels: &[f32] = bytemuck::cast_slice(&gpu.mapped(buffer)[..(at[0] * at[1]) as usize * 4]);
+            let inv = view_proj.inverse();
+            let mut cells = rustc_hash::FxHashSet::default();
+            for y in 0..at[1] {
+                for x in 0..at[0] {
+                    let d = texels[(y * at[0] + x) as usize];
+                    let ndc =
+                        Vec3::new((x as f32 + 0.5) / at[0] as f32 * 2.0 - 1.0, 1.0 - (y as f32 + 0.5) / at[1] as f32 * 2.0, d.max(0.0));
+                    let place = if d > 0.0 {
+                        pos + inv.project_point3(ndc).as_dvec3()
+                    } else {
+                        // Sky: the ray toward this texel, onto the sea if it goes down to it.
+                        let dir = (inv.project_point3(ndc.with_z(1e-4)) - inv.project_point3(ndc.with_z(1.0))).as_dvec3();
+                        if dir.y > -1e-3 || pos.y <= 63.0 {
+                            continue;
+                        }
+                        let t = (63.0 - pos.y) / dir.y;
+                        pos + dir * t
+                    };
+                    let cell = (glam::DVec2::new(place.x, place.z) / crate::client::lod::CELLS as f64).floor();
+                    if cell.x.abs() < 1e9 && cell.y.abs() < 1e9 {
+                        cells.insert(cell.as_ivec2());
+                    }
+                }
+            }
+            crate::client::lod::feedback::set(cells);
+        }
+        // This frame's: the first level no wider than `FEEDBACK_WIDTH` (levels from 1 on, half size first).
+        let (mut s, mut at) = (size.map(|v| v.div_ceil(2)), 0u32);
+        while s[0] > FEEDBACK_WIDTH && (s[0] > 1 || s[1] > 1) {
+            at += s[0] * s[1];
+            s = s.map(|v| v.div_ceil(2));
+        }
+        let Some((view_proj, pos)) = self.now else {
+            self.feedback[i] = None;
+            return;
+        };
+        let bytes = (s[0] * s[1]).max(1) as u64 * 4;
+        let buffer = match self.feedback[i] {
+            Some((b, old, ..)) if old == s => b,
+            other => {
+                if let Some((b, ..)) = other {
+                    self.retired.push((b, RETIRE_FRAMES));
+                }
+                gpu.create_buffer(bytes, usage::STORAGE | usage::READBACK, "lod feedback")
+            }
+        };
+        use crate::gpu_layout::bind::occlusion as b;
+        list.pipeline(pipe);
+        list.bind(b::DEPTHS, depths);
+        list.bind(b::DRAWS, buffer);
+        list.push_constants(&crate::gpu_layout::OcclusionArgs { size: s, src: at, dst: 0, count: 1, pad: 0 });
+        list.push(Cmd::Dispatch { x: (s[0] * s[1]).div_ceil(256), y: 1, z: 1 });
+        list.push(Cmd::Barrier);
+        self.feedback[i] = Some((buffer, s, view_proj, pos));
     }
 }
 
@@ -3967,5 +4456,71 @@ mod indirect_count_tests {
                 assert!(end <= all, "{per_bucket:?}: a group draws past the buffer ({end} > {all})");
             }
         }
+    }
+
+    /// chiacraft (lod-ab, 11-30): each group draws exactly the range `cull` gives its bucket (the
+    /// bases it writes for the shader's `put_draw`), fading twins (ids 8..15 of a page) included.
+    #[test]
+    fn groups_draw_the_ranges_the_cull_writes() {
+        let per_bucket: Vec<u32> = (0..40).map(|i| (i * 7 % 5) as u32).collect();
+        let mut base = 0;
+        let mut want = Vec::new();
+        for (id, &n) in per_bucket.iter().enumerate() {
+            let max = n * if id & 4 == 0 { DRAWS_PER_FACES } else { 1 };
+            if n > 0 {
+                want.push((id as u32, base, max));
+            }
+            base += max;
+        }
+        let mut got: Vec<_> = groups_of(&per_bucket)
+            .into_iter()
+            .map(|g| (g.3, g.4, g.5))
+            .collect();
+        got.sort();
+        assert_eq!(got, want);
+        assert_eq!(records_of(&per_bucket), base);
+    }
+}
+
+/// chiacraft: the order a warm's pipelines compile in, as indices into `descs`: each fragment's
+/// first pipeline before any other pipeline with the same fragment (same shader, same entry), the
+/// slowest kinds first (`warm_rank`), then those others. A driver compiles a fragment shader once
+/// and a second pipeline with it waits for that compile, holding one of the warm's threads (the
+/// 5090 and the Mac alike: each vs_face/vs_quad pair ended at the same instant, 11-29). In the
+/// order they were asked for, half the threads waited on the first wave and the slowest fragment
+/// started late: the pack's world set took 333 s on the 5090's 8 threads, ~220 s in this order
+/// (modelled from that run's times); its calm sets 586 s, ~342 s; the Mac's (7 threads) 28.9 s,
+/// 23.7 s, the slowest pipeline's own time. The same pipelines, only compiled in another order.
+fn warm_order<'a>(descs: impl Iterator<Item = &'a PipelineDesc<'a>>) -> Vec<usize> {
+    let mut seen = std::collections::HashSet::new();
+    let (mut first, mut again) = (Vec::new(), Vec::new());
+    for (i, d) in descs.enumerate() {
+        let entry = d.fragment.map_or((false, d.vertex), |f| (true, f));
+        if seen.insert((d.shader as *const Shader, entry)) {
+            first.push((warm_rank(d.fragment), i));
+        } else {
+            again.push(i);
+        }
+    }
+    first.sort_by_key(|&(rank, _)| rank);
+    first.into_iter().map(|(_, i)| i).chain(again).collect()
+}
+
+/// chiacraft: how early a world pipeline is compiled in a warm (`warm_order`), slowest kinds
+/// first, by its fragment entry. From the pack's cold compiles (11-29): on the 5090 the
+/// translucent ones ~190-200 s, the glass layers ~145 s, opaque and cutout ~120-130 s, the
+/// distant terrain ~75 s; on the Mac the translucent ones ~23 s and everything else 1.5-4.5 s.
+/// Shadows and depth-only ones are small. Other renderers' and traced pipelines go in between.
+fn warm_rank(fragment: Option<&str>) -> u8 {
+    match fragment {
+        Some("fs_translucent" | "fs_translucent_fade") => 0,
+        Some("fs_layers") => 1,
+        Some("fs_opaque" | "fs_opaque_fade") => 2,
+        Some("fs_cutout" | "fs_cutout_fade") => 3,
+        Some("fs_forest") => 4,
+        Some(f) if f.contains("shadow") => 7,
+        Some(f) if f.starts_with("fs_lod") => 5,
+        Some(_) => 6,
+        None => 8,
     }
 }

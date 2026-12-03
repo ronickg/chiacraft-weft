@@ -158,6 +158,40 @@ impl Assets {
         v
     }
 
+    /// `list` from the files found at the last scan (`rescan`), without walking the disk: for the
+    /// frame's thread (chiacraft, sounds-freeze: the `name*` sound patterns, `audio::off_thread`).
+    /// The same winner as `list`: a pack over a mod, the higher pack over the lower.
+    pub fn list_known(&self, kind: &str, ext: &str) -> Vec<(String, PathBuf)> {
+        // Each folder `list` walks, with its namespace and rank (mods 0, packs from the lowest up).
+        let mut dirs: Vec<(PathBuf, &str, usize)> = self
+            .mods
+            .iter()
+            .map(|(ns, root)| (root.join(kind), ns.as_str(), 0))
+            .collect();
+        for (i, pack) in self.packs.iter().enumerate() {
+            for ns in self.mods.keys() {
+                dirs.push((pack.join(ns).join(kind), ns.as_str(), self.packs.len() - i));
+            }
+        }
+        let mut out: FxHashMap<String, (usize, PathBuf)> = FxHashMap::default();
+        for p in &self.files {
+            if p.extension().and_then(|e| e.to_str()) != Some(ext) {
+                continue;
+            }
+            for (dir, ns, rank) in &dirs {
+                let Ok(rel) = p.strip_prefix(dir) else { continue };
+                let rel = rel.with_extension("").to_string_lossy().replace('\\', "/");
+                let key = format!("{ns}:{rel}");
+                if out.get(&key).is_none_or(|(r, _)| rank >= r) {
+                    out.insert(key, (*rank, p.clone()));
+                }
+            }
+        }
+        let mut v: Vec<_> = out.into_iter().map(|(k, (_, p))| (k, p)).collect();
+        v.sort_by(|a, b| a.0.cmp(&b.0));
+        v
+    }
+
     /// Like `list`, but every file instead of the one that wins: the engine's, then the mods' own
     /// files (by name), then each pack's from the lowest to the top one. For files read on top of each
     /// other, like translations, where a pack changes single keys.
@@ -944,13 +978,13 @@ fn coverage_mips(name: &str, mut levels: Vec<Vec<u8>>) -> Vec<Vec<u8>> {
     levels
 }
 
-/// chiacraft, test only (`core:mc_leaves`, the Minecraft comparison): leaves' smaller mips as
+/// chiacraft (`core:mc_leaves`, the Minecraft comparison, or the Minecraft look): leaves' smaller mips as
 /// Minecraft's darken them. Its leaves average a texel's colour with the holes beside it as
 /// black, so far and grazing leaves go darker and duller; ours keep their full colour (Trees'
 /// measure in Bliss's world, shaders off: the vista's mid and shaded leaves G +8 over vanilla's,
 /// lit tops the same, close up the same).
 fn dark_leaf_mips(name: &str) -> bool {
-    name.contains("leaves") && crate::config::by_name("core:mc_leaves").is_some_and(|id| crate::config::get(id) != 0.0)
+    name.contains("leaves") && crate::app::api::mc_leaves()
 }
 
 /// `mip_chain` as Minecraft makes leaves' (`dark_leaf_mips`, its dark cutout): each smaller texel's

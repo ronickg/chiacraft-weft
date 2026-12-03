@@ -66,7 +66,7 @@ pub fn register(r: &mut Registry) {
             c.client().menu_open(&SCREEN);
         });
     });
-    r.menu(&SCREEN).screen(screen);
+    r.menu(&SCREEN).game_window().screen(screen);
 }
 
 fn screen(ui: &mut Ui) {
@@ -105,7 +105,8 @@ fn framed(ui: &mut Ui, body: impl FnOnce(&mut Ui)) {
                     .class("close")
                     .size(7.0, 7.0)
                     .pad(0.5)
-                    .tooltip("window.base.close_tip"),
+                    .tooltip("window.base.close_tip")
+            .closes(),
                 |c| c.client().menu_close(),
             );
             ui.row(S::row().w(4.0), |_| {});

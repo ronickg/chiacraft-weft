@@ -16,6 +16,8 @@ struct FarSample {
     y: i32,
     land: u32,
     water: u32,
+    // chiacraft (terrain-wins): the column's biome, for the face word's bits 13-17 (`far_face`).
+    biome: u32,
 }
 
 var<workgroup> far_solid_count: atomic<u32>;
@@ -67,42 +69,51 @@ fn far_corner(x: i32, z: i32, palette: u32, job: u32, k: u32) -> FarSample {
     if desc[D_HAS_SEA] != 0 && y < desc[D_SEA] {
         surface = far_color(u32(water), u32(c.biome), palette);
         if surface >> 24u == 255u {
-            return FarSample(clamp(desc[D_SEA], -32766, 32766), surface, 0u);
+            return FarSample(clamp(desc[D_SEA], -32766, 32766), surface, 0u, u32(c.biome));
         }
     }
-    return FarSample(y, far_color(u32(top), u32(c.biome), palette), surface);
+    return FarSample(y, far_color(u32(top), u32(c.biome), palette), surface, u32(c.biome));
 }
 
+// chiacraft (terrain-wins): a scratch sample's first word is its y (clamped to +-32766) in the low
+// 16 bits and its biome in the high 16; read it only through `far_sample` and `far_y`.
 fn far_sample(i: u32) -> FarSample {
     let at = FAR_LOD_SCRATCH + i * 3u;
-    return FarSample(bitcast<i32>(outp[at]), outp[at + 1u], outp[at + 2u]);
+    return FarSample(far_y(i), outp[at + 1u], outp[at + 2u], outp[at] >> 16u);
 }
 
 fn far_y(i: u32) -> i32 {
-    return bitcast<i32>(outp[FAR_LOD_SCRATCH + i * 3u]);
+    return bitcast<i32>(outp[FAR_LOD_SCRATCH + i * 3u] << 16u) >> 16u;
 }
 
 fn far_top(sum: i32) -> i32 {
     return ((sum + 2) >> 2u) + 1;
 }
 
-fn far_face(at: u32, x: u32, z: u32, dir: u32, lo: i32, hi: i32, color: u32) {
-    outp[at] = x | (z << 5u) | (dir << 10u);
+// chiacraft (terrain-wins): bits 13-17 hold the biome + 1 for the pack's snow, 0 when it is 31 or
+// more (the pack then takes the camera's); readers mask the direction with `& 7u`.
+fn far_face(at: u32, x: u32, z: u32, dir: u32, lo: i32, hi: i32, color: u32, biome: u32) {
+    outp[at] = x | (z << 5u) | (dir << 10u) | (select(0u, biome + 1u, biome < 31u) << 13u);
     outp[at + 1u] = (u32(lo) & 65535u) | (u32(hi) << 16u);
     outp[at + 2u] = color;
 }
 
-fn far_wall(x: u32, z: u32, dir: u32, lo: i32, hi: i32, color: u32) {
+fn far_wall(x: u32, z: u32, dir: u32, lo: i32, hi: i32, color: u32, biome: u32) {
     if lo < hi {
         let at = atomicAdd(&far_solid_count, 1u);
-        far_face(FAR_LOD_HEADER + at * FAR_LOD_WORDS, x, z, dir, lo, hi, color);
+        far_face(FAR_LOD_HEADER + at * FAR_LOD_WORDS, x, z, dir, lo, hi, color, biome);
     }
 }
 
 @compute @workgroup_size(256)
 fn lod_far(@builtin(local_invocation_index) t: u32) {
     // chiacraft: a far tile's job holds its samples' CPU-made heights after its four words.
-    let job = params.cubes * (4u + params.custom * FAR_LOD_SAMPLES);
+    // chiacraft (gpu-land tiles): then a land word per sample (`params.land` 2, 3).
+    var land = 0u;
+    if (params.land >= 2u) {
+        land = FAR_LOD_SAMPLES;
+    }
+    let job = params.cubes * (4u + params.custom * FAR_LOD_SAMPLES + land);
     let step = 1 << u32(jobs[job + 2u]);
     let palette = u32(jobs[job + 3u]);
     for (var k = t; k < FAR_LOD_SAMPLES; k += 256u) {
@@ -110,9 +121,17 @@ fn lod_far(@builtin(local_invocation_index) t: u32) {
         let z = jobs[job + 1u] + (i32(k / FAR_LOD_SIDE) - 1) * step;
         let sample = far_corner(x, z, palette, job, k);
         let at = FAR_LOD_SCRATCH + k * 3u;
-        outp[at] = bitcast<u32>(sample.y);
+        outp[at] = (bitcast<u32>(sample.y) & 65535u) | (sample.biome << 16u);
         outp[at + 1u] = sample.land;
         outp[at + 2u] = sample.water;
+    }
+    // chiacraft (gpu-land tiles, `core:terrain_check`): the word after the tile's (`far_lod`).
+    if (land_differs) {
+        let c = FAR_LOD_SCRATCH + FAR_LOD_SAMPLES * 3u;
+        outp[c] = 1u;
+        outp[c + 1u] = bitcast<u32>(land_diff.x);
+        outp[c + 2u] = bitcast<u32>(land_diff.y);
+        outp[c + 3u] = bitcast<u32>(land_diff.z);
     }
     if t == 0u {
         atomicStore(&far_solid_count, FAR_LOD_CELLS * FAR_LOD_CELLS);
@@ -131,7 +150,7 @@ fn lod_far(@builtin(local_invocation_index) t: u32) {
         let d = far_sample(i + stride + 1u);
         let h = far_top(a.y + b.y + c.y + d.y);
         let color = far_pack((far_rgba(a.land) + far_rgba(b.land) + far_rgba(c.land) + far_rgba(d.land) + vec4(2u)) / 4u);
-        far_face(FAR_LOD_HEADER + k * FAR_LOD_WORDS, x, z, 3u, h, h, color);
+        far_face(FAR_LOD_HEADER + k * FAR_LOD_WORDS, x, z, 3u, h, h, color, a.biome);
         // Each shared edge is owned by its higher cell. The border skirts
         // cover the difference in sampling between neighboring LOD levels.
         let skirt = max(-32768, h - min(step, 256));
@@ -139,10 +158,10 @@ fn lod_far(@builtin(local_invocation_index) t: u32) {
         let right = far_top(b.y + d.y + far_y(i + 2u) + far_y(i + stride + 2u));
         let back = far_top(a.y + b.y + far_y(i - stride) + far_y(i - stride + 1u));
         let front = far_top(c.y + d.y + far_y(i + stride * 2u) + far_y(i + stride * 2u + 1u));
-        far_wall(x, z, 0u, select(left, min(left, skirt), x == 0u), h, color);
-        far_wall(x, z, 1u, select(right, min(right, skirt), x + 1u == FAR_LOD_CELLS), h, color);
-        far_wall(x, z, 4u, select(back, min(back, skirt), z == 0u), h, color);
-        far_wall(x, z, 5u, select(front, min(front, skirt), z + 1u == FAR_LOD_CELLS), h, color);
+        far_wall(x, z, 0u, select(left, min(left, skirt), x == 0u), h, color, a.biome);
+        far_wall(x, z, 1u, select(right, min(right, skirt), x + 1u == FAR_LOD_CELLS), h, color, a.biome);
+        far_wall(x, z, 4u, select(back, min(back, skirt), z == 0u), h, color, a.biome);
+        far_wall(x, z, 5u, select(front, min(front, skirt), z + 1u == FAR_LOD_CELLS), h, color, a.biome);
         let sea = clamp(desc[D_SEA], -32766, 32766) + 1;
         if desc[D_HAS_SEA] != 0 && h < sea {
             let count = countOneBits(select(0u, 1u, a.water != 0u) | select(0u, 2u, b.water != 0u)
@@ -150,7 +169,7 @@ fn lod_far(@builtin(local_invocation_index) t: u32) {
             if count > 0u {
                 let at = atomicAdd(&far_water_count, 1u) + FAR_LOD_SOLID_MAX;
                 let wet = far_pack((far_rgba(a.water) + far_rgba(b.water) + far_rgba(c.water) + far_rgba(d.water)) / count);
-                far_face(FAR_LOD_HEADER + at * FAR_LOD_WORDS, x, z, 3u, sea, sea, wet);
+                far_face(FAR_LOD_HEADER + at * FAR_LOD_WORDS, x, z, 3u, sea, sea, wet, a.biome);
             }
         }
     }
@@ -194,9 +213,12 @@ fn lattice(p: i32, scale: i32) -> vec2<i32> {
     return vec2<i32>(d.x, i32((u32(d.y) * 4096u) / u32(s)));
 }
 
+// fixed.rs `fade`: Horner's form with spare bits, so the small t's bits are kept (largest product 2^30).
 fn fade(t: i32) -> i32 {
-    let t3 = (((t * t) >> 12u) * t) >> 12u;
-    return (t3 * (((t * (t * 6 - 15 * ONE)) >> 12u) + 10 * ONE)) >> 12u;
+    let b = ((t * (t * 6 - 15 * ONE)) >> 8u) + ((10 * ONE) << 4u);
+    let c = (t * b) >> 11u;
+    let d = (t * c) >> 11u;
+    return (t * d) >> 18u;
 }
 
 fn lerp(a: i32, b: i32, t: i32) -> i32 {
@@ -380,6 +402,13 @@ fn column(bx: i32, bz: i32) -> Column {
     return column_at(bx, bz, NO_CUSTOM, 0u, 0u);
 }
 
+// chiacraft (gpu-land tiles, `core:terrain_check`): set by `column_at` when a GPU landform's
+// height differed from the CPU-made one the job carried (`params.land` 3).
+var<private> land_differs: bool = false;
+// chiacraft (gpu-land tiles, `core:terrain_check`): the last such column's point word (`ci`), the
+// GPU's height and the CPU's (written after the flag, so a log can name the sample).
+var<private> land_diff: vec3<i32> = vec3<i32>(0, 0, 0);
+
 // chiacraft: none of the job's words hold CPU-made heights (`column_at`).
 const NO_CUSTOM: u32 = 0xffffffffu;
 
@@ -407,7 +436,29 @@ fn column_at(bx: i32, bz: i32, base: u32, per: u32, ci: u32) -> Column {
         }
         if (w > 0) {
             var fh = 0;
-            if (desc[f + 4u] >= 0 && base != NO_CUSTOM) {
+            if (desc[f + 5u] == 0 && base != NO_CUSTOM && params.land != 0u) {
+                // chiacraft (gpu-land): the landform made here, from its column's tables (their
+                // start in the job's word after the CPU-made heights; -1: none, 0 added).
+                // chiacraft (gpu-land tiles): `params.land` 2 or 3, a word per point (`ci`).
+                var ti = base + params.custom * per;
+                if (params.land >= 2u) {
+                    ti += ci;
+                }
+                let t = jobs[ti];
+                if (t >= 0 && u32(t) < arrayLength(&jobs)) {
+                    fh = gpu_landform(x, z, h, u32(t));
+                }
+                // chiacraft (gpu-land tiles, `core:terrain_check`): 3, its CPU-made height is
+                // carried too: kept, and a difference noted (`land_differs`).
+                if (params.land == 3u && desc[f + 4u] >= 0) {
+                    let cpu = jobs[base + u32(desc[f + 4u]) * per + ci];
+                    if (cpu != fh) {
+                        land_differs = true;
+                        land_diff = vec3<i32>(i32(ci), fh, cpu);
+                    }
+                    fh = cpu;
+                }
+            } else if (desc[f + 4u] >= 0 && base != NO_CUSTOM) {
                 fh = jobs[base + u32(desc[f + 4u]) * per + ci];
             } else {
                 fh = eval(u32(desc[f]), u32(desc[f + 1u]), x, z, &fv);
@@ -427,7 +478,9 @@ fn column_at(bx: i32, bz: i32, base: u32, per: u32, ci: u32) -> Column {
         var ok = height >= desc[r + 1u] && height <= desc[r + 2u];
         for (var k = 0u; ok && k < u32(desc[r + 4u]); k++) {
             let c = u32(desc[r + 3u]) + k * WORDS_COND;
-            let v = fv[u32(desc[c])];
+            // chiacraft (terrain-wins): the field cooled by the height above `c + 4` (`Cond::value`).
+            let up = clamp(height - desc[c + 4u], -32767, 32767);
+            let v = fv[u32(desc[c])] - ((desc[c + 3u] * up) >> 8u);
             ok = v >= desc[c + 1u] && v < desc[c + 2u];
         }
         if (ok) {
@@ -486,6 +539,8 @@ fn cavern_roof(x: i32, z: i32) -> i32 {
 var<workgroup> col_h: array<i32, 256>;
 var<workgroup> col_biome: array<i32, 256>;
 var<workgroup> col_rule: array<i32, 256>;
+// chiacraft: each column's `cavern_roof`, once per column rather than per block.
+var<workgroup> col_closed: array<i32, 256>;
 var<workgroup> biomes: array<i32, 256>;
 var<workgroup> corners: array<i32, 25>;
 var<workgroup> nodes: array<vec2<i32>, 125>;
@@ -630,7 +685,7 @@ fn block(x: u32, y: u32, z: u32, ox: i32, oy: i32, oz: i32, cave: bool) -> u32 {
     if (cave && wy <= h && !(h <= sea && wy > h - 4)) {
         let tunnel = field(x, y, z, 0u) > 0;
         let cavern = field(x, y, z, 1u);
-        let closed = cavern_roof(ox + i32(x), oz + i32(z));
+        let closed = col_closed[i];
         if (carves(tunnel, cavern, closed, surface(x, z) - wy * 16)) {
             let l = lake(wy);
             let in_band = wy >= desc[D_LAVA_FROM] && wy < desc[D_LAVA_TO];
@@ -646,13 +701,129 @@ fn block(x: u32, y: u32, z: u32, ox: i32, oy: i32, oz: i32, cave: bool) -> u32 {
     return u32(s);
 }
 
+// chiacraft: where cube column `k` of the batch keeps its columns (`WORDS_COLUMN`), after the
+// cubes' outputs.
+fn column_words(k: u32) -> u32 {
+    return params.cubes * WORDS_OUT + k * WORDS_COLUMN;
+}
+
+// chiacraft: one workgroup per cube column of the batch (the column list follows the cubes' jobs):
+// its 256 columns, 25 corners and cavern roofs, worked out once for every cube of the column
+// stack instead of once per cube (they cost most of a cube: the description's continents, rivers
+// and feature heights). The same `column_at` and `cavern_roof`, so the same bits.
+@compute @workgroup_size(256)
+fn columns(@builtin(workgroup_id) wg: vec3<u32>, @builtin(local_invocation_index) t: u32) {
+    let k = wg.x;
+    let stride = 4u + params.custom * WORDS_CUSTOM + params.land;
+    let job = u32(jobs[params.cubes * stride + k]) * stride;
+    let ox = jobs[job] * 16;
+    let oz = jobs[job + 2u] * 16;
+    if (t == 0u) {
+        atomicStore(&max_h, -2147483647 - 1);
+    }
+    workgroupBarrier();
+    let x = ox + i32(t % 16u);
+    let z = oz + i32(t / 16u);
+    let c = column_at(x, z, job + 4u, WORDS_CUSTOM, t);
+    let o = column_words(k);
+    outp[o + t] = bitcast<u32>(c.height);
+    outp[o + 256u + t] = (u32(c.biome) & 65535u) | (u32(c.rule) << 16u);
+    var closed = 0;
+    if (desc[D_HAS_CAVES] != 0) {
+        closed = cavern_roof(x, z);
+    }
+    outp[o + 512u + t] = bitcast<u32>(closed);
+    atomicMax(&max_h, c.height);
+    if (t < 25u) {
+        outp[o + 768u + t] = bitcast<u32>(column_at(ox + i32(t % 5u) * 4, oz + i32(t / 5u) * 4, job + 4u, WORDS_CUSTOM, 256u + t).height);
+    }
+    workgroupBarrier();
+    if (t == 0u) {
+        outp[o + 793u] = bitcast<u32>(atomicLoad(&max_h));
+    }
+}
+
 @compute @workgroup_size(256)
 fn generate(@builtin(workgroup_id) wg: vec3<u32>, @builtin(local_invocation_index) t: u32) {
     let cube = wg.x;
     if (cube >= params.cubes) {
         return;
     }
-    let job = cube * (4u + params.custom * WORDS_CUSTOM);
+    let job = cube * (4u + params.custom * WORDS_CUSTOM + params.land);
+    let ox = jobs[job] * 16;
+    let oy = jobs[job + 1u] * 16;
+    let oz = jobs[job + 2u] * 16;
+    // chiacraft: the cube column's columns from the `columns` pass.
+    let co = column_words(u32(jobs[job + 3u]));
+    let height = bitcast<i32>(outp[co + t]);
+    let biome_rule = outp[co + 256u + t];
+    let c = Column(height, i32(biome_rule & 65535u), i32(biome_rule >> 16u));
+    col_h[t] = c.height;
+    col_biome[t] = c.biome;
+    col_rule[t] = c.rule;
+    col_closed[t] = bitcast<i32>(outp[co + 512u + t]);
+    if (t < 25u) {
+        corners[t] = bitcast<i32>(outp[co + 768u + t]);
+    }
+    let mh = bitcast<i32>(outp[co + 793u]);
+    var sea = -2147483647 - 1;
+    if (desc[D_HAS_SEA] != 0) {
+        sea = desc[D_SEA];
+    }
+    // chiacraft: a cube over every column and the sea is air: no cave grid, no blocks worked out
+    // (the CPU's `generate` stops 16 higher, with the same air).
+    let empty = oy > max(mh, sea);
+    let cave = desc[D_HAS_CAVES] != 0 && oy <= mh && !empty;
+    if (cave && t < 125u) {
+        nodes[t] = cave_node(ox + i32(t % 5u) * 4, oy + i32(t / 25u) * 4, oz + i32((t / 5u) % 5u) * 4);
+    }
+    workgroupBarrier();
+    let out = cube * WORDS_OUT;
+    // Biome per column: a cave biome deep enough under it, else the column's.
+    var biome = c.biome;
+    let ncb = u32(desc[D_CAVE_BIOMES]);
+    let cbo = u32(desc[D_CAVE_OFF]);
+    for (var k = 0u; k < ncb; k++) {
+        let b = cbo + k * WORDS_CAVE;
+        if (oy + 15 < c.height - desc[b + 1u] &&
+            (desc[b + 3u] <= -ONE ||
+            perlin3(bitcast<u32>(desc[b + 4u]), (ox + i32(t % 16u)) * 16, (oy + 8) * 16, (oz + i32(t / 16u)) * 16, desc[b + 2u], desc[b + 2u], desc[b + 2u]) > desc[b + 3u])) {
+            biome = desc[b];
+            break;
+        }
+    }
+    biomes[t] = biome;
+    outp[out + OUT_HEIGHTS + t] = bitcast<u32>(c.height);
+    workgroupBarrier();
+    if (t < 128u) {
+        outp[out + OUT_BIOMES + t] = u32(biomes[t * 2u]) | (u32(biomes[t * 2u + 1u]) << 16u);
+        outp[out + OUT_COLUMN_BIOMES + t] = u32(col_biome[t * 2u]) | (u32(col_biome[t * 2u + 1u]) << 16u);
+    }
+    // chiacraft: every thread on the blocks, a pair of columns and half their height each (only
+    // half the threads worked before).
+    let p = t % 128u;
+    let z = p / 8u;
+    let x = (p % 8u) * 2u;
+    let y0 = (t / 128u) * 8u;
+    for (var y = y0; y < y0 + 8u; y++) {
+        var a = 0u;
+        var b = 0u;
+        if (!empty) {
+            a = block(x, y, z, ox, oy, oz, cave);
+            b = block(x + 1u, y, z, ox, oy, oz, cave);
+        }
+        outp[out + ((y * 16u + z) * 16u + x) / 2u] = a | (b << 16u);
+    }
+}
+
+// chiacraft: Weft's way, every cube working out its own columns (`core:terrain_columns` off, to compare).
+@compute @workgroup_size(256)
+fn generate_each(@builtin(workgroup_id) wg: vec3<u32>, @builtin(local_invocation_index) t: u32) {
+    let cube = wg.x;
+    if (cube >= params.cubes) {
+        return;
+    }
+    let job = cube * (4u + params.custom * WORDS_CUSTOM + params.land);
     let ox = jobs[job] * 16;
     let oy = jobs[job + 1u] * 16;
     let oz = jobs[job + 2u] * 16;
@@ -664,6 +835,10 @@ fn generate(@builtin(workgroup_id) wg: vec3<u32>, @builtin(local_invocation_inde
     col_h[t] = c.height;
     col_biome[t] = c.biome;
     col_rule[t] = c.rule;
+    // chiacraft: `block` reads the cavern roof per column.
+    if (desc[D_HAS_CAVES] != 0) {
+        col_closed[t] = cavern_roof(ox + i32(t % 16u), oz + i32(t / 16u));
+    }
     atomicMax(&max_h, c.height);
     if (t < 25u) {
         corners[t] = column_at(ox + i32(t % 5u) * 4, oz + i32(t / 5u) * 4, job + 4u, WORDS_CUSTOM, 256u + t).height;
@@ -723,7 +898,27 @@ var<workgroup> lod_corners: array<i32, (LOD_GROUP_SIDE + 1u) * (LOD_GROUP_SIDE +
 const LOD_CUSTOM_WORDS: u32 = LOD_SAMPLES + LOD_CUSTOM_CORNERS * LOD_CUSTOM_CORNERS;
 
 fn lod_job(tile: u32) -> u32 {
-    return tile * (4u + params.custom * LOD_CUSTOM_WORDS);
+    // chiacraft (gpu-land tiles): then a land word per sample and cave corner (`params.land` 2, 3).
+    var land = 0u;
+    if (params.land >= 2u) {
+        land = LOD_CUSTOM_WORDS;
+    }
+    return tile * (4u + params.custom * LOD_CUSTOM_WORDS + land);
+}
+
+// chiacraft (gpu-land tiles, `core:terrain_check`): the tile's check word, after every tile's
+// samples and scratch (`terrain_gpu` reads it back).
+// Four words a tile: the flag, then `land_diff` (`lod_differs`).
+fn lod_check(tile: u32) -> u32 {
+    return params.cubes * LOD_SAMPLES * (LOD_WORDS + LOD_SCRATCH_WORDS) + tile * 4u;
+}
+
+fn lod_differs(tile: u32) {
+    let c = lod_check(tile);
+    outp[c] = 1u;
+    outp[c + 1u] = bitcast<u32>(land_diff.x);
+    outp[c + 2u] = bitcast<u32>(land_diff.y);
+    outp[c + 3u] = bitcast<u32>(land_diff.z);
 }
 
 fn lod_scratch(tile: u32, k: u32) -> u32 {
@@ -757,6 +952,9 @@ fn lod(@builtin(workgroup_id) wg: vec3<u32>, @builtin(local_invocation_index) la
             lod_corners[n] = column_at(at.x, at.y, job + 4u, LOD_CUSTOM_WORDS, LOD_SAMPLES + u32(g.y) * LOD_CUSTOM_CORNERS + u32(g.x)).height;
         }
     }
+    if (land_differs) {
+        lod_differs(tile);
+    }
     workgroupBarrier();
     if any(id.xy >= vec2(LOD_SIDE)) { return; }
     let k = id.y * LOD_SIDE + id.x;
@@ -771,6 +969,9 @@ fn lod(@builtin(workgroup_id) wg: vec3<u32>, @builtin(local_invocation_index) la
     var over = 0u;
     var open_floor = 0u;
     let c = column_at(bx, bz, job + 4u, LOD_CUSTOM_WORDS, k);
+    if (land_differs) {
+        lod_differs(tile);
+    }
     var y = c.height;
     let biome = c.biome;
     var ice = -1;

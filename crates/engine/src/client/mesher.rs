@@ -44,6 +44,44 @@ pub struct Mesh {
     /// plus 1 (`light_texture`), so the tracer can tint its light as its picture (Remix gap
     /// row 8: Remix's lights take their emissive texture's colour).
     pub lights: Vec<u64>,
+    /// chiacraft: per layer, the box its faces and quads take in the cube, in whole blocks from
+    /// the cube's corner (lo x y z, hi x y z; past 0-16 where a model reaches out): what the
+    /// occlusion culling tests instead of the whole cube (`world_render::CubeTable`). Zero for an
+    /// empty layer.
+    pub bounds: [Bounds; 4],
+}
+
+/// A box in whole blocks from a cube's corner: lo x y z, then hi x y z.
+pub type Bounds = [i8; 6];
+
+/// The whole cube.
+pub const WHOLE_CUBE: Bounds = [0, 0, 0, 16, 16, 16];
+
+/// The box around a layer's face records and quads (`Mesh::bounds`).
+fn layer_bounds(faces: &[[u32; 4]], quads: &[[u32; 8]]) -> Bounds {
+    if faces.is_empty() && quads.is_empty() {
+        return [0; 6];
+    }
+    let (mut lo, mut hi) = ([i32::MAX; 3], [i32::MIN; 3]);
+    for f in faces {
+        for a in 0..3 {
+            let p = ((f[0] >> (4 * a)) & face::POS_MASK) as i32;
+            lo[a] = lo[a].min(p);
+            hi[a] = hi[a].max(p + 1);
+        }
+    }
+    for q in quads {
+        for w in &q[..4] {
+            for a in 0..3 {
+                // In sixteenths of a block from the cube's corner.
+                let p = ((w >> (a as u32 * quad::POS_BITS)) & quad::POS_MASK) as i32 - quad::POS_OFFSET as i32;
+                lo[a] = lo[a].min(p.div_euclid(16));
+                hi[a] = hi[a].max((p + 15).div_euclid(16));
+            }
+        }
+    }
+    let c = |v: i32| v.clamp(i8::MIN as i32, i8::MAX as i32) as i8;
+    [c(lo[0]), c(lo[1]), c(lo[2]), c(hi[0]), c(hi[1]), c(hi[2])]
 }
 
 /// A cell's light (`[r, g, b]`) at `x y z` in its cube as `Mesh::lights` holds it, or None.
@@ -138,11 +176,10 @@ fn light16(l: u32) -> u32 {
     crate::gpu_layout::corner_light([l & 0xFF, (l >> 8) & 0xFF, (l >> 16) & 0xFF, l >> 24])
 }
 
-/// chiacraft, test only: `core:mc_leaves`, leaves as Minecraft's fancy leaves.
+/// chiacraft: leaves as Minecraft's fancy leaves (`core:mc_leaves` or the Minecraft look,
+/// `app::api::mc_leaves`).
 fn mc_leaves() -> bool {
-    static ID: std::sync::OnceLock<Option<u32>> = std::sync::OnceLock::new();
-    ID.get_or_init(|| crate::config::by_name("core:mc_leaves"))
-        .is_some_and(|id| crate::config::get(id) != 0.0)
+    crate::app::api::mc_leaves()
 }
 
 /// Whether a state is drawn with holes and hides its own kind's faces (leaves).
@@ -242,6 +279,7 @@ pub fn build(c: &Content, n: &Neighborhood, ctm: &super::ctm::Ctm) -> Mesh {
     for faces in &mut mesh.faces {
         faces.sort_by_key(|f| DIR_RANK[crate::gpu_layout::face_dir(f)]);
     }
+    mesh.bounds = std::array::from_fn(|l| layer_bounds(&mesh.faces[l], &mesh.quads[l]));
     mesh
 }
 
@@ -360,6 +398,9 @@ fn draw_block(
         } else {
             None
         };
+        // chiacraft: a plant standing on its own kind (a double plant's upper half, a cane's
+        // second block) sways whole with the top of the one below (`quad::STACKED`).
+        let on_own_kind = part.offset == glam::IVec3::ZERO && c.states[n.states[pidx(x, y - 1, z)] as usize].block == info.block;
         for bx in boxes {
             let center = std::array::from_fn(|a| (bx.min[a] + bx.max[a]) * 0.5);
             let center = if bx.tilt.degrees == 0.0 { center } else { tilted(center, &bx.tilt) };
@@ -389,7 +430,7 @@ fn draw_block(
                     .enumerate()
                 {
                     let tex = ctm.resolve(c, n, x, y, z, dir, l.tex, [sample[0] - x, sample[1] - y, sample[2] - z]);
-                    let tint = l.tint | if bx.flat { FLAT } else { 0 };
+                    let tint = l.tint | if bx.flat { FLAT | stacked(on_own_kind, bx) } else { 0 };
                     let to = if k == 0 || layer == RenderLayer::Translucent { layer as usize } else { UPPER };
                     if clip != 0 {
                         clipped_face(corners, uv, clip, &mut |corners, uv, tilted| {
@@ -620,6 +661,13 @@ fn corner_data(
 
 const FLAT: u8 = quad::FLAT as u8;
 
+/// chiacraft: `quad::STACKED` on a plant's box that stands on more of the same plant: one in a
+/// cell above its own kind (`on_own_kind`), or a tall plant's box in its upper cell. The shader
+/// pack moves those whole by the sway of the top below, so the halves meet at the seam.
+fn stacked(on_own_kind: bool, bx: &crate::content::ModelBox) -> u8 {
+    if on_own_kind || bx.min[1] >= 1.0 { quad::STACKED as u8 } else { 0 }
+}
+
 /// Per channel, the most light in the cells around a block, corners too: the ones beside it may
 /// all be as dark inside as it is.
 fn brightest_around(n: &Neighborhood, x: i32, y: i32, z: i32) -> u32 {
@@ -781,5 +829,50 @@ fn liquid(c: &Content, n: &Neighborhood, ctm: &super::ctm::Ctm, mesh: &mut Mesh,
     if !same(x, y - 1, z) && walls & 1 << 2 == 0 && !ctm.hides(c.states[n.states[below] as usize].flags, n.states[below]) {
         let corners = CORNERS[2].map(|p| [fx + p[0] as f32, fy, fz + p[2] as f32]);
         mesh.quads[layer].push(quad(corners, WHOLE, t, biome, tint, [light16(n.light[below]); 4]));
+    }
+}
+
+#[cfg(test)]
+mod stacked_plant_tests {
+    use super::*;
+
+    /// chiacraft: both halves of a two-block plant move as one. Its random placement is keyed by
+    /// x and z only, so the halves share it; and the upper half (its own block on the lower, or a
+    /// tall plant's box in its upper cell) is marked `STACKED`, which the shader pack moves whole
+    /// with the top of the half below instead of bending it from its own foot (tall grass's
+    /// halves came apart at the seam, 12-02).
+    #[test]
+    fn two_block_plant_halves_move_together() {
+        let jitter = crate::content::RandomTransform {
+            offset: 0.25,
+            height_scale: [0.85, 1.15],
+            yaw: [0.0, 90.0],
+            ..crate::content::RandomTransform::NONE
+        };
+        let (x, z) = (37, -12);
+        let one = random_transform_at(&jitter, x, z).expect("a jittered plant moves");
+        let again = random_transform_at(&jitter, x, z).expect("a jittered plant moves");
+        assert_eq!(one, again, "the same column, the same placement");
+        let other = random_transform_at(&jitter, x + 1, z).expect("a jittered plant moves");
+        assert_ne!(one, other, "the next column is placed on its own");
+
+        // Separate blocks: the lower half bends from its foot, the upper moves whole.
+        let boxes = crate::blocks::cross([1; 6], false);
+        for bx in &boxes {
+            assert_eq!(stacked(false, bx), 0, "a plant on soil bends from its foot");
+            assert_eq!(stacked(true, bx), quad::STACKED as u8, "a half on its own kind moves whole");
+        }
+        // One tall block: its upper cell's boxes move whole, its lower cell's bend.
+        let tall = crate::blocks::cross([1; 6], true);
+        assert_eq!(tall.len(), 4);
+        for bx in &tall {
+            let upper = bx.min[1] >= 1.0;
+            assert_eq!(stacked(false, bx) != 0, upper, "box from y {}", bx.min[1]);
+        }
+        // The flag sits in the tint byte beside FLAT and clear of the tint kind.
+        let flags = quad::FLAT | quad::LIQUID | quad::CLIP;
+        assert_eq!(quad::STACKED & flags, 0);
+        assert_eq!(quad::STACKED & crate::gpu_layout::tint::MASK, 0);
+        assert!(quad::STACKED <= u32::from(u8::MAX));
     }
 }

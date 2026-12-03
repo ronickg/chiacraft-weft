@@ -9,6 +9,6 @@ target/debug/shadercheck2 .            # takes a few minutes with the Metal pass
 ```
 
 - It prints `ok` or `FAIL` for each shader and exits 1 if any fail.
-- `MIST_TOP` is written in by hand (18.0, `vitals::air`). Change it here if that number changes.
+- `MIST_TOP` is written in by hand (18.0, `vitals::air`). Change it here if that number changes. `TINT_SNOW` too (any kind will do for validating; base works it out in `shared_numbers`).
 - When the engine adds a shader that takes a pack file, or a new hook, add it to `files` in `src/main.rs`.
 - Written 11-22 during the Weft sync. It lives in the repo because the chiacraft-archive copy of the old checker was wiped.

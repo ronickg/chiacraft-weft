@@ -10,20 +10,20 @@ wait 1.5
 cursor 0.5 0.5
 scroll -40
 wait 1
-tap_once core:settings text:Video and Quality
+tap_once core:settings text:Graphics
 wait 1.5
 tap base:video text:Fantasy
 wait 1.5
 shot vf_01_subtle.png
-tap_once base:video_fantasy text:Storybook
+tap_once base:video_shader text:Storybook
 wait 1
 shot vf_02_storybook.png
-tap_once base:video_fantasy text:Off
+tap_once base:video_shader text:Off
 wait 1
 shot vf_03_off.png
-tap_once base:video_fantasy text:Subtle
+tap_once base:video_shader text:Subtle
 wait 1
-tap base:video_fantasy text:Video and Quality
+tap base:video_shader text:Graphics
 wait 1.5
 tap_once base:video text:Low
 wait 1

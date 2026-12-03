@@ -35,16 +35,16 @@ pub static KNOBS: [(&Config<f32>, &str, f32, f32); 59] = {
         (&LOOK_EXPOSURE, "look_exposure", 0.5, 2.0),
         (&LOOK_SUN, "look_sun", 0.5, 2.0),
         (&LOOK_SUN_WARMTH, "look_sun_warmth", -1.0, 1.0),
-        (&LOOK_FILL, "look_fill", 0.5, 2.0),
+        (&LOOK_FILL, "look_fill", 0.0, 2.0),
         (&LOOK_FILL_COOL, "look_fill_cool", -1.0, 1.0),
         (&LOOK_CONTRAST, "look_contrast", 0.8, 1.3),
-        (&LOOK_SATURATION, "look_saturation", 0.7, 1.3),
-        (&LOOK_SHADE, "look_shade", 0.5, 2.0),
+        (&LOOK_SATURATION, "look_saturation", 0.0, 1.3),
+        (&LOOK_SHADE, "look_shade", 0.0, 2.0),
         (&LOOK_HAZE, "look_haze", 0.0, 3.0),
         (&LOOK_FOG, "look_fog", 0.0, 2.0),
         (&NIGHT_LIGHT, "night_light", 0.3, 2.0),
         (&NIGHT_MOON, "night_moon", 0.3, 2.0),
-        (&LOOK_CANOPY, "look_canopy", 0.2, 2.0),
+        (&LOOK_CANOPY, "look_canopy", 0.0, 2.0),
         (&LOOK_SHAFTS, "look_shafts", 0.2, 3.0),
         (&LOOK_CURVE, "look_curve", 0.0, 2.0),
         (&LOOK_BLOOM, "look_bloom", 0.0, 3.0),
@@ -54,7 +54,7 @@ pub static KNOBS: [(&Config<f32>, &str, f32, f32); 59] = {
         (&LOOK_WHITE, "look_white", -1.0, 2.5),
         (&LOOK_AO_TEST, "look_ao_test", 0.0, 1.0),
         (&LOOK_SHARPEN, "look_sharpen", 0.0, 1.0),
-        (&LOOK_LEAF_SUN, "look_leaf_sun", 0.5, 4.0),
+        (&LOOK_LEAF_SUN, "look_leaf_sun", 0.0, 4.0),
         (&LOOK_DEBUG, "look_debug", 0.0, 5.0),
         (&LOOK_SKY_HUE, "look_sky_hue", 0.0, 1.0),
         (&LOOK_EXPOSURE_ABS, "look_exposure_abs", 0.0, 1.0),
@@ -95,18 +95,20 @@ pub static KNOBS: [(&Config<f32>, &str, f32, f32); 59] = {
 };
 
 /// Each knob on a line: its setting's name, a slider over its range, its value.
-pub fn knob_rows(ui: &mut Ui) {
-    ui.text_styled(S::default().class("dim").max_w(320.0), "video.base.developer.knobs", &[]);
+pub fn knob_rows(ui: &mut Ui, t: f32) {
+    crate::settings_ui::note(ui, t, "video.base.developer.knobs");
+    let name_w = crate::settings_ui::NAME_W * t;
+    let slider_w = (crate::settings_ui::VALUE_W + 20.0) * t;
     for &(knob, name, min, max) in KNOBS.iter() {
-        ui.row(S::row().gap(3.0).center(), move |ui| {
-            ui.text_styled(S::default().w(110.0).no_wrap(), "video.base.developer.knob", &[Arg::Text(name)]);
+        ui.row(S::row().gap(2.0 * t), move |ui| {
+            ui.text_styled(S::default().w(name_w).scale(t), "video.base.developer.knob", &[Arg::Text(name)]);
             ui.slider(
-                S::default().w(140.0).h(10.0),
+                S::default().w(slider_w).h(6.0 * t),
                 move |_| ((knob.get() - min) / (max - min)).clamp(0.0, 1.0),
                 move |_, v| knob.set(min + v.clamp(0.0, 1.0) * (max - min)),
             );
-            ui.text_bind_styled(S::default().w(40.0).no_wrap(), move |_, t| {
-                t.set("video.base.developer.value", &[Arg::Text(&format!("{:.2}", knob.get()))]);
+            ui.text_bind_styled(S::default().w(crate::settings_ui::cost_w(t)).scale(t).no_wrap(), move |_, out| {
+                out.set("video.base.developer.value", &[Arg::Text(&format!("{:.2}", knob.get()))]);
             });
         });
     }

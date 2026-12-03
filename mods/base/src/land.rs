@@ -1,9 +1,9 @@
 //! The overworld's land (`reports/world-looks.md`, change 5): its shape, where each biome stands,
 //! snow on the heights, and bare rock on steep faces. The numbers and the shapes are in
 //! `base_api::land`; other mods edit the terrain by the names here (`base:desert`,
-//! `base:mountains`, `base:snow_1`, the features `mountains`, `mesas`, `rivers`).
+//! `base:mountains`, `base:snow`, the features `mountains`, `mesas`, `rivers`).
 
-use base_api::land::{self as l, SNOW_LINES};
+use base_api::land as l;
 use weft_sdk::terrain::*;
 use weft_sdk::*;
 
@@ -38,22 +38,122 @@ pub fn terrain(r: &mut Registry) {
     }
     finish(t);
 
-    r.decoration(rock_faces).dimension(&crate::OVERWORLD);
-    r.decoration(rock_faces).dimension(&crate::MC_FOREST);
-    r.decoration(cave_mouths).dimension(&crate::OVERWORLD);
-    r.decoration(cave_mouths).dimension(&crate::MC_FOREST);
-    r.decoration(glaciers).dimension(&crate::OVERWORLD);
-    r.decoration(glaciers).dimension(&crate::MC_FOREST);
-    r.decoration(tarn_water).dimension(&crate::OVERWORLD);
-    r.decoration(tarn_water).dimension(&crate::MC_FOREST);
+    // chiacraft (finish pool F1): cave mouths' grid kept per cube column (`mouth_column`), off as before.
+    crate::developer::page(r.config(&MOUTH_COLUMN).bool(false));
+    // chiacraft (finish pool F2): rock faces' falls and landmarks' "anything here" per cube column.
+    crate::developer::page(r.config(&COLUMN_SKIPS).bool(false));
+    // chiacraft (tarn-touch): tarn water says it touches a cube only where a column's water reaches
+    // over that column's ground in it; on by default since tree-point-on (off: every cube under the
+    // highest tarn near).
+    crate::developer::page(r.config(&TARN_TOUCH).bool(true));
+    // finish pool S5b: what each says of the trees (distant trees read as points where nothing
+    // after them may write). Rock faces, cave mouths, glaciers, the fray and sea sand write only
+    // at or under their column's ground (`spares_trees`); tarns, coral, landmarks and tropical
+    // water write water, rock or coral over it whatever is there, so they say where they may
+    // (`touches`: their own early returns, which leave a cube untouched).
+    r.decoration(rock_faces)
+        .dimension(&crate::OVERWORLD)
+        .spares_trees();
+    r.decoration(rock_faces)
+        .dimension(&crate::MC_FOREST)
+        .spares_trees();
+    r.decoration(cave_mouths)
+        .dimension(&crate::OVERWORLD)
+        .spares_trees();
+    r.decoration(cave_mouths)
+        .dimension(&crate::MC_FOREST)
+        .spares_trees();
+    r.decoration(glaciers)
+        .dimension(&crate::OVERWORLD)
+        .spares_trees();
+    r.decoration(glaciers)
+        .dimension(&crate::MC_FOREST)
+        .spares_trees();
+    r.decoration(tarn_water)
+        .dimension(&crate::OVERWORLD)
+        .touches(tarn_touches);
+    r.decoration(tarn_water)
+        .dimension(&crate::MC_FOREST)
+        .touches(tarn_touches);
     // Not in the test world: its biomes are the mix's, not the overworld's climate, and the fray
     // put the overworld's taiga and snowy plains ground (snowy grass, podzol) in its old growth.
-    r.decoration(fray_borders).dimension(&crate::OVERWORLD);
-    r.decoration(sea_sand).dimension(&crate::OVERWORLD);
-    r.decoration(sea_sand).dimension(&crate::MC_FOREST);
-    r.decoration(coral).dimension(&crate::OVERWORLD);
-    r.decoration(landmarks).dimension(&crate::OVERWORLD);
-    r.decoration(tropical_water).dimension(&crate::OVERWORLD);
+    r.decoration(fray_borders)
+        .dimension(&crate::OVERWORLD)
+        .spares_trees();
+    r.decoration(sea_sand)
+        .dimension(&crate::OVERWORLD)
+        .spares_trees();
+    r.decoration(sea_sand)
+        .dimension(&crate::MC_FOREST)
+        .spares_trees();
+    r.decoration(coral)
+        .dimension(&crate::OVERWORLD)
+        .touches(coral_touches);
+    r.decoration(landmarks)
+        .dimension(&crate::OVERWORLD)
+        .touches(landmarks_touch);
+    r.decoration(tropical_water)
+        .dimension(&crate::OVERWORLD)
+        .touches(tropical_touches);
+}
+
+/// finish pool S5b: whether `landmarks` may write into the cube at `[ox, oy, oz]`: its own early
+/// returns (a cube under every column's ground, no landmark near), `landmarks_near` whether or not
+/// `COLUMN_SKIPS` is on (it is the sites near, which `landmarks` then places).
+fn landmarks_touch(seed: u64, dimension: u32, [ox, oy, oz]: [i32; 3], cols: Option<&[Column; 256]>) -> bool {
+    if let Some(cols) = cols
+        && oy + 15 < cols.iter().map(|c| c.height).min().unwrap_or(i32::MIN) - l::CRATER_METEORITE_DEPTH.1.max(2)
+    {
+        return false;
+    }
+    landmarks_near(&l::fields(seed), seed, dimension, ox, oz)
+}
+
+/// finish pool S5b: whether `tarn_water` may write into the cube: its own early returns.
+///
+/// chiacraft (tarn-touch, 12-02): only its water over a column's ground can take a tree's block (the
+/// stone it lays goes at or under the ground, into air), so it touches only where a column's water
+/// level reaches over that column's ground inside the cube: the levels `tarn_water` reads, kept for
+/// it (upstream S5b: every cube under the highest tarn near, 3,210 of popQ's 3,664 cubes not spared).
+fn tarn_touches(seed: u64, dimension: u32, [ox, oy, oz]: [i32; 3], cols: Option<&[Column; 256]>) -> bool {
+    let Some(cols) = cols else { return false };
+    let lowest = cols.iter().map(|c| c.height).min().unwrap_or(0);
+    if oy + 15 < lowest - 1 || oy + 15 <= SEA {
+        return false;
+    }
+    let shared = COLUMN_SKIPS
+        .get()
+        .then(|| tarn_shared(seed, dimension, ox, oz));
+    let top = match &shared {
+        Some(t) => t.top,
+        None => tarn_column(seed, ox, oz, |c| c.top),
+    };
+    if top.is_none_or(|top| oy > top) {
+        return false;
+    }
+    if !TARN_TOUCH.get() {
+        return true;
+    }
+    let f = l::fields(seed);
+    cols.iter().enumerate().any(|(i, c)| {
+        let over = oy.max(c.height + 1);
+        over <= oy + 15 && tarn_level_kept(&shared, seed, ox, oz, i, &f).is_some_and(|level| level >= over)
+    })
+}
+
+/// finish pool S5b: whether `tropical_water` may write into the cube: its own early returns (its
+/// biome in the cube, the cube about the sea's level).
+fn tropical_touches(_: u64, _: u32, [_, oy, _]: [i32; 3], cols: Option<&[Column; 256]>) -> bool {
+    let Some(cols) = cols else { return false };
+    let tropical = crate::worldgen::TROPICAL_FOREST.id();
+    cols.iter().any(|c| c.biome == tropical) && oy <= SEA + l::IGAPO_RISE.max(l::IGARAPE_RISE) && oy + 15 >= SEA - 1
+}
+
+/// finish pool S5b: whether `coral` may write into the cube: its own early returns.
+fn coral_touches(_: u64, _: u32, [_, oy, _]: [i32; 3], cols: Option<&[Column; 256]>) -> bool {
+    let Some(cols) = cols else { return false };
+    let (reef, lagoon) = (crate::worldgen::CORAL_REEF.id(), crate::worldgen::LAGOON.id());
+    oy <= SEA && oy + 15 >= SEA - 8 && cols.iter().any(|c| c.biome == reef || c.biome == lagoon)
 }
 
 /// The overworld's land, for it and for the test world on the same seed (`MC_FOREST`): its stone,
@@ -114,32 +214,49 @@ fn coasts(t: TerrainBuilder<'_>) -> TerrainBuilder<'_> {
     )
 }
 
-/// The heights' rules: snow over its line, the mountains' own ground.
+/// The heights' rules: snow over its line, then bare rock, then alpine ground to the treeline (the
+/// mountains' biome over it; under it the climate's biomes, cooled by the height).
 fn heights(mut t: TerrainBuilder<'_>) -> TerrainBuilder<'_> {
-    // Snow on the heights, the line lower in the cold and in drifts (`base_api::land::snowy`); the
-    // ground is the mountains' (their climate), only its surface is snow.
-    let mut low = f64::NEG_INFINITY;
-    for (i, &(below, line)) in SNOW_LINES.iter().enumerate() {
-        let snow = |name: String| {
-            BiomeRule::new("mountains")
-                .named(&name)
-                .temperature(low..below)
-                .surface("snow", "snow", l::SNOW_DEPTH - 1)
-                .bare_above(i32::MAX)
-        };
-        t = t.rule(snow(format!("snow_{i}")).height(line..)).rule(
-            snow(format!("snow_{i}_drift"))
-                .height(line - l::SNOW_DRIFT..)
+    // Snow on the heights (`base_api::land::snowy`): where the climate cooled by the height and the
+    // slope's aspect is cold enough (one smooth line, terrain-wins 12-02), `SNOW_DRIFT` blocks lower
+    // in drifts, never on the steepest ridges. The ground is the mountains' (their climate), only
+    // its surface is snow.
+    let snow = |name: &str, cold: f64| {
+        BiomeRule::new("mountains")
+            .named(name)
+            .height(l::snow_line_lowest()..)
+            .cooled(l::SNOW_COLD_FIELD, ..cold, l::SNOW_COOLING, SEA)
+            .field(l::SNOW_STEEP_FIELD, ..0.5)
+            .surface("snow", "snow", l::SNOW_DEPTH - 1)
+            .bare_above(i32::MAX)
+    };
+    t = t
+        .rule(snow("snow", l::SNOW_COLD))
+        .rule(
+            snow("snow_drift", l::SNOW_COLD + l::SNOW_DRIFT as f64 * l::SNOW_COOLING)
                 .field(l::SNOW_DRIFT_FIELD, l::SNOW_DRIFT_FROM..),
         );
-        low = below;
-    }
-    // A creek in the mountains lies on gravel.
-    t.rule(
+    // The mountains' bands on the same cooled field as the snow (terrain-wins step 2): bare rock
+    // `ROCK_BELOW` under the snow line, alpine ground from the treeline `TREELINE_BELOW` under it
+    // (its trees taken away by the scatters' `thin_by_height`); under the treeline, the climate's
+    // own biomes (`BIOME_COOLING`: taiga up a temperate range's flank).
+    // Both on the ragged band (`ALPINE_COLD_FIELD`: the snow's field moved up and down by noise,
+    // `ALPINE_WANDER`, `ALPINE_PATCHES`), so neither begins on a contour.
+    let band = |name: &str, cold: f64, below: f64| {
         BiomeRule::new("mountains")
-            .field(l::MOUNTAINS_FIELD, l::MOUNTAIN_BIOME..)
-            .deep_top("gravel", SEA),
-    )
+            .named(name)
+            .height(l::snow_line_lowest() - below as i32 - l::ALPINE_REACH..)
+            .cooled(l::ALPINE_COLD_FIELD, ..cold, l::SNOW_COOLING, SEA)
+    };
+    t.rule(band("mountain_rock", l::ROCK_COLD, l::ROCK_BELOW).bare_above(i32::MIN))
+        .rule(band("alpine", l::TREE_COLD, l::TREELINE_BELOW).deep_top("gravel", SEA))
+        // A creek in the mountains lies on gravel.
+        .rule(
+            BiomeRule::new("mountains")
+                .height(..=SEA)
+                .field(l::MOUNTAINS_FIELD, l::MOUNTAIN_BIOME..)
+                .deep_top("gravel", SEA),
+        )
 }
 
 /// What every terrain on the overworld's land ends with: the deep caves, lava, the far crowns'
@@ -357,6 +474,7 @@ fn rock_faces(g: &mut Gen) {
     if oy > max_h || oy + 15 < min_h - l::ROCK_MAX_DEPTH {
         return;
     }
+    let falls = COLUMN_SKIPS.get().then(|| column_falls(g, &cols, ox, oz));
     for z in 0..16usize {
         for x in 0..16usize {
             let col = cols[z * 16 + x];
@@ -365,7 +483,10 @@ fn rock_faces(g: &mut Gen) {
             if h < SEA || h < oy || h - l::ROCK_MAX_DEPTH > oy + 15 {
                 continue;
             }
-            let fall = fall(g, wx, wz, h);
+            let fall = match &falls {
+                Some(f) => f[z * 16 + x],
+                None => fall(g, wx, wz, h),
+            };
             if fall < l::SNOW_FALL {
                 continue;
             }
@@ -445,6 +566,125 @@ fn cave_mouths(g: &mut Gen) {
         return;
     }
     let seed = g.seed();
+    let nears = if MOUTH_COLUMN.get() { mouth_column(g, seed, ox, oz, min_h, max_h) } else { mouth_nears(g, seed, ox, oz, min_h, max_h) };
+    let Some(nears) = nears else { return };
+    let soil = [GRASS.id(), SNOWY_GRASS.id(), PODZOL.id(), SAND.id(), DIRT.id(), GRAVEL.id(), STONE.id()];
+    for z in 0..16i32 {
+        for x in 0..16i32 {
+            let near = nears[(z * 16 + x) as usize];
+            if near == NO_MOUTH {
+                continue;
+            }
+            let near = near as i32;
+            let (wx, wz) = (ox + x, oz + z);
+            let h = g.column(wx, wz).height;
+            let col = cols[(z * 16 + x) as usize];
+            let set = rocks(g, wx, wz, h, g.surface_block(wx, wz));
+            let mossy = WET.on_biome(col.biome) || WOODS.on_biome(col.biome);
+            // The rock: in the mouth its walls four deep, beside it three, at the lip's edge the top.
+            let deep = match near {
+                0 => 4,
+                1 => 3,
+                _ => 1,
+            };
+            for wy in (h - deep + 1).max(oy)..=h.min(oy + 15) {
+                let y = (wy - oy) as usize;
+                if soil.contains(&g.get(x as usize, y, z as usize)) {
+                    g.set(x as usize, y, z as usize, rock(set.block(seed, [wx, wy, wz], mossy)));
+                }
+            }
+            // Right beside a mouth the slit widens a block, where nothing stands on the ground.
+            if near == 1 && h > oy && h < oy + 15 {
+                let y = (h - oy) as usize;
+                if g.get(x as usize, y + 1, z as usize) == 0 {
+                    g.set(x as usize, y, z as usize, 0);
+                }
+            }
+        }
+    }
+}
+
+/// Whether cave mouths keep their grid per cube column (`mouth_column`; `base:mouth_column`, on
+/// the Developer page, off as before): the same blocks either way.
+pub static MOUTH_COLUMN: Config<bool> = Config::named("mouth_column");
+
+/// chiacraft (finish pool F2, 12-02): whether rock faces take each column's fall from their cube
+/// column's, worked out once (`column_falls`), landmarks pass over a cube column with none near
+/// (`landmarks_near`) and tarn water keeps its cube column's tarns for every worker
+/// (`tarn_shared`); `base:column_skips`, on the Developer page, off as before. The same blocks.
+pub static COLUMN_SKIPS: Config<bool> = Config::named("column_skips");
+
+/// chiacraft (tarn-touch, 12-02): whether `tarn_touches` asks each column's water level
+/// (`tarn_level_kept`) instead of saying yes under the highest tarn near; `base:tarn_touch`, on the
+/// Developer page, on by default (12-02, tree-point-on). The same blocks either way (it only says which cubes
+/// `core:tree_point` may read trees in as points).
+pub static TARN_TOUCH: Config<bool> = Config::named("tarn_touch");
+
+/// Kept for every worker (a cube column's cubes are finished on any of them), keyed by (seed,
+/// dimension, x, z), in 16 shards of up to 1024 cube columns each.
+type ColumnKey = (u64, u32, i32, i32);
+type ColumnKept<T> = std::sync::LazyLock<[std::sync::Mutex<std::collections::HashMap<ColumnKey, T>>; 16]>;
+
+const fn column_kept<T>() -> ColumnKept<T> {
+    std::sync::LazyLock::new(|| std::array::from_fn(|_| Default::default()))
+}
+
+/// The value kept for `key`, made with `make` the first time (two workers asking at once may
+/// both make it: the same value).
+fn kept<T: Clone>(m: &ColumnKept<T>, key: ColumnKey, make: impl FnOnce() -> T) -> T {
+    // By the cube column's index, not its block coordinates: those are multiples of 16, which put
+    // every key in shard 0 (nc62: all 14 workers on one lock, wiped every 1024 cube columns).
+    let shard = &m[((key.2 >> 4).wrapping_mul(31).wrapping_add(key.3 >> 4) & 15) as usize];
+    if let Some(v) = shard.lock().unwrap().get(&key).cloned() {
+        return v;
+    }
+    let v = make();
+    let mut map = shard.lock().unwrap();
+    if map.len() >= 1024 {
+        map.clear();
+    }
+    map.insert(key, v.clone());
+    v
+}
+
+/// Each column's `fall` in cube column (`ox`, `oz`), from its height in `cols`: it depends on the
+/// cube column only, so the 2-4 cubes of a steep column's face share it.
+fn column_falls(g: &Gen, cols: &[Column; 256], ox: i32, oz: i32) -> std::sync::Arc<[i32; 256]> {
+    static FALLS: ColumnKept<std::sync::Arc<[i32; 256]>> = column_kept();
+    kept(&FALLS, (g.seed(), g.dimension(), ox, oz), || {
+        // Not under the sea: rock faces pass those columns over (`rock_faces`).
+        std::sync::Arc::new(std::array::from_fn(|i| {
+            if cols[i].height < SEA { 0 } else { fall(g, ox + (i % 16) as i32, oz + (i / 16) as i32, cols[i].height) }
+        }))
+    })
+}
+
+/// Whether any arch, buried meteorite or waterfall that `landmarks` looks up lies near cube
+/// column (`ox`, `oz`): with none, it writes nothing in any of its cubes.
+fn landmarks_near(f: &weft_sdk::noise::fixed::Fields, seed: u64, dimension: u32, ox: i32, oz: i32) -> bool {
+    static NEAR: ColumnKept<bool> = column_kept();
+    kept(&NEAR, (seed, dimension, ox, oz), || {
+        !l::landmarks::arches_near(f, ox + 8, oz + 8, 9).is_empty()
+            || !l::crater_meteorites(f, ox + 8, oz + 8, 8 + (l::CRATER_RADIUS.1 as f64 * l::CRATER_METEORITE_SPREAD) as i32 + 1).is_empty()
+            || !l::landmarks::waterfalls_near(f, ox + 8, oz + 8, 9).is_empty()
+    })
+}
+
+/// No mouth near the column (or a lip's column outside its patches), in `mouth_column`'s array.
+const NO_MOUTH: u8 = u8::MAX;
+
+/// chiacraft (finish pool F1, 12-02): for cube column (`ox`, `oz`), how near a cave mouth each of
+/// its columns is (Chebyshev blocks, 0 in one; `NO_MOUTH` none, or a lip's column left out of the
+/// lip's patches), `None` with no mouth in reach. It depends on the cube column only (its heights
+/// and the caves), so it is worked out once and kept for every worker (`kept`) for the 2-4 cubes
+/// of a hillside's surface; before, every one of them worked it out again (the
+/// costliest decoration but the plants at Ultra 20x, nc film uwU). The same blocks.
+fn mouth_column(g: &Gen, seed: u64, ox: i32, oz: i32, min_h: i32, max_h: i32) -> Option<[u8; 256]> {
+    static MOUTHS: ColumnKept<Option<std::sync::Arc<[u8; 256]>>> = column_kept();
+    kept(&MOUTHS, (seed, g.dimension(), ox, oz), || mouth_nears(g, seed, ox, oz, min_h, max_h).map(std::sync::Arc::new)).map(|n| *n)
+}
+
+fn mouth_nears(g: &Gen, seed: u64, ox: i32, oz: i32, min_h: i32, max_h: i32) -> Option<[u8; 256]> {
     // The columns round the cube (as far as a mouth's reach and its five by five) and their
     // cells' corners.
     const M: i32 = l::MOUTH_LIP + 2;
@@ -479,7 +719,7 @@ fn cave_mouths(g: &mut Gen) {
         }
     }
     if !open.iter().any(|&o| o) {
-        return;
+        return None;
     }
     let at = |i: i32, j: i32| (0..N).contains(&i) && (0..N).contains(&j) && open[(j * N + i) as usize];
     // A mouth: enough open columns in its five by five.
@@ -491,7 +731,7 @@ fn cave_mouths(g: &mut Gen) {
                 .count()
                 >= l::MOUTH_MIN
     };
-    let soil = [GRASS.id(), SNOWY_GRASS.id(), PODZOL.id(), SAND.id(), DIRT.id(), GRAVEL.id(), STONE.id()];
+    let mut nears = [NO_MOUTH; 256];
     for z in 0..16i32 {
         for x in 0..16i32 {
             let (i, j) = (x + M, z + M);
@@ -507,31 +747,10 @@ fn cave_mouths(g: &mut Gen) {
             {
                 continue;
             }
-            let h = height(g, wx, wz);
-            let col = cols[(z * 16 + x) as usize];
-            let set = rocks(g, wx, wz, h, g.surface_block(wx, wz));
-            let mossy = WET.on_biome(col.biome) || WOODS.on_biome(col.biome);
-            // The rock: in the mouth its walls four deep, beside it three, at the lip's edge the top.
-            let deep = match near {
-                0 => 4,
-                1 => 3,
-                _ => 1,
-            };
-            for wy in (h - deep + 1).max(oy)..=h.min(oy + 15) {
-                let y = (wy - oy) as usize;
-                if soil.contains(&g.get(x as usize, y, z as usize)) {
-                    g.set(x as usize, y, z as usize, rock(set.block(seed, [wx, wy, wz], mossy)));
-                }
-            }
-            // Right beside a mouth the slit widens a block, where nothing stands on the ground.
-            if near == 1 && h > oy && h < oy + 15 {
-                let y = (h - oy) as usize;
-                if g.get(x as usize, y + 1, z as usize) == 0 {
-                    g.set(x as usize, y, z as usize, 0);
-                }
-            }
+            nears[(z * 16 + x) as usize] = near as u8;
         }
     }
+    Some(nears)
 }
 
 /// Landmarks built from blocks (`base_api::land::landmarks`): natural arches of their land's rock
@@ -540,8 +759,20 @@ fn cave_mouths(g: &mut Gen) {
 /// under that a falling column down to the sea's surface, which doesn't spread over the sea.
 fn landmarks(g: &mut Gen) {
     let [ox, oy, oz] = g.origin().to_array();
+    // far-g4a (11-30): nothing of theirs in a cube wholly under its ground (most cubes, which all
+    // asked for the sites near): an arch only stands over its column's ground, a meteorite lies at
+    // most `CRATER_METEORITE_DEPTH` under the floor of a column of this cube, and a waterfall's
+    // spring two under its cliff's top (its front over the sea, cut below).
+    if let Some(cols) = g.columns()
+        && oy + 15 < cols.iter().map(|c| c.height).min().unwrap_or(i32::MIN) - l::CRATER_METEORITE_DEPTH.1.max(2)
+    {
+        return;
+    }
     let seed = g.seed();
     let f = l::fields(seed);
+    if COLUMN_SKIPS.get() && !landmarks_near(&f, seed, g.dimension(), ox, oz) {
+        return;
+    }
     let inside = |x: i32, y: i32, z: i32| (ox..ox + 16).contains(&x) && (oy..oy + 16).contains(&y) && (oz..oz + 16).contains(&z);
     for a in l::landmarks::arches_near(&f, ox + 8, oz + 8, 9) {
         let (x0, x1, z0, z1, top) = a.reach();
@@ -598,7 +829,7 @@ fn glaciers(g: &mut Gen) {
     let max_h = cols.iter().map(|c| c.height).max().unwrap_or(0);
     let min_h = cols.iter().map(|c| c.height).min().unwrap_or(0);
     // High ground only: the lowest snow line less the glaciers' reach under it.
-    let lowest = SNOW_LINES.iter().map(|&(_, line)| line).min().unwrap_or(0) - l::GLACIER_BELOW;
+    let lowest = l::snow_line_lowest() - l::GLACIER_BELOW;
     if max_h < lowest || oy > max_h || oy + 15 < min_h - l::GLACIER_THICK {
         return;
     }
@@ -694,7 +925,15 @@ fn tarn_water(g: &mut Gen) {
     // each of their 256 columns (95 s of 640 on workers in lod-ab's fly_load, 11-27).
     // chiacraft (lod-ab round 4): the highest tarn and each column's level kept per worker for the
     // cube column, which every cube over and under it asked again (15.5 s of fly_load's workers).
-    let top = tarn_column(seed, ox, oz, |c| c.top);
+    // chiacraft (finish pool F2): with `base:column_skips`, kept for every worker (`tarn_shared`):
+    // per worker, the cube column's other cubes (finished on any of 14 workers) mostly missed it.
+    let shared = COLUMN_SKIPS
+        .get()
+        .then(|| tarn_shared(seed, g.dimension(), ox, oz));
+    let top = match &shared {
+        Some(t) => t.top,
+        None => tarn_column(seed, ox, oz, |c| c.top),
+    };
     if top.is_none_or(|top| oy > top) {
         return;
     }
@@ -706,13 +945,7 @@ fn tarn_water(g: &mut Gen) {
             }
             // A tarn's stream: a block of still water on its bed.
             let i = (z * 16 + x) as usize;
-            let level = tarn_column(seed, ox, oz, |c| {
-                *c.levels[i].get_or_insert_with(|| match l::tarn_level(&f, ox + x, oz + z) {
-                    Some(level) => Some(level),
-                    None => l::stream_bed(&f, ox + x, oz + z).map(|bed| bed + 1),
-                })
-            });
-            let Some(level) = level else { continue };
+            let Some(level) = tarn_level_kept(&shared, seed, ox, oz, i, &f) else { continue };
             let (xu, zu) = (x as usize, z as usize);
             for wy in (h - 1)..=level {
                 if !(oy..oy + 16).contains(&wy) {
@@ -726,6 +959,34 @@ fn tarn_water(g: &mut Gen) {
                 }
             }
         }
+    }
+}
+
+/// Column `i` of cube column (`ox`, `oz`)'s water level (a tarn's, or a stream's bed plus one), kept
+/// in `shared` (`base:column_skips`) or per worker as `tarn_water` and `tarn_touches` ask it.
+fn tarn_level_kept(
+    shared: &Option<std::sync::Arc<TarnShared>>,
+    seed: u64,
+    ox: i32,
+    oz: i32,
+    i: usize,
+    f: &weft_sdk::noise::fixed::Fields,
+) -> Option<i32> {
+    let (x, z) = (i as i32 % 16, i as i32 / 16);
+    let level_here = || match l::tarn_level(f, ox + x, oz + z) {
+        Some(level) => Some(level),
+        None => l::stream_bed(f, ox + x, oz + z).map(|bed| bed + 1),
+    };
+    match shared {
+        Some(t) => {
+            let known = t.levels.lock().unwrap()[i];
+            known.unwrap_or_else(|| {
+                let level = level_here();
+                t.levels.lock().unwrap()[i] = Some(level);
+                level
+            })
+        }
+        None => tarn_column(seed, ox, oz, |c| *c.levels[i].get_or_insert_with(level_here)),
     }
 }
 
@@ -746,15 +1007,33 @@ fn tarn_column<R>(seed: u64, ox: i32, oz: i32, f: impl FnOnce(&mut TarnColumn) -
         if m.len() > 4096 && !m.contains_key(&(seed, ox, oz)) {
             m.clear();
         }
-        let c = m.entry((seed, ox, oz)).or_insert_with(|| {
-            let fl = l::fields(seed);
-            let top = l::tarns_near(&fl, ox + 8, oz + 8, 8 + 2 * l::TARN_CELL)
-                .iter()
-                .map(|t| t.3)
-                .max();
-            Box::new(TarnColumn { top, levels: [None; 256] })
-        });
+        let c = m
+            .entry((seed, ox, oz))
+            .or_insert_with(|| Box::new(TarnColumn { top: tarn_top(seed, ox, oz), levels: [None; 256] }));
         f(c)
+    })
+}
+
+/// The highest tarn's water near cube column (`ox`, `oz`), `None` with none.
+fn tarn_top(seed: u64, ox: i32, oz: i32) -> Option<i32> {
+    let fl = l::fields(seed);
+    l::tarns_near(&fl, ox + 8, oz + 8, 8 + 2 * l::TARN_CELL)
+        .iter()
+        .map(|t| t.3)
+        .max()
+}
+
+/// chiacraft (finish pool F2, 12-02): `TarnColumn` kept for every worker (`kept`), its levels
+/// filled in as asked (two workers asking at once may both work one out: the same level).
+struct TarnShared {
+    top: Option<i32>,
+    levels: std::sync::Mutex<[Option<Option<i32>>; 256]>,
+}
+
+fn tarn_shared(seed: u64, dimension: u32, ox: i32, oz: i32) -> std::sync::Arc<TarnShared> {
+    static TARNS: ColumnKept<std::sync::Arc<TarnShared>> = column_kept();
+    kept(&TARNS, (seed, dimension, ox, oz), || {
+        std::sync::Arc::new(TarnShared { top: tarn_top(seed, ox, oz), levels: std::sync::Mutex::new([None; 256]) })
     })
 }
 

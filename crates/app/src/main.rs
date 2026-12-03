@@ -215,6 +215,7 @@ fn main() {
     }
     let testing = extra.iter().any(|(k, _)| k == "test");
     weft_engine::set_launch_options(extra);
+    weft_engine::chiacraft::manifest::set_build(env!("WEFT_GIT_HEAD"), env!("WEFT_GIT_DIRTY"));
     let player_mods = opts.run_dir.join("mods");
     // Mods only the test kit's checks use (`play = false`) are kept apart and loaded for those.
     let test_mods = opts.run_dir.join("test-mods");

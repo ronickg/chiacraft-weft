@@ -213,20 +213,23 @@ pub async fn entity_modify(t: T) -> R {
     let near = t
         .op(&format!("spawn base:pig {} {} {}", f[0] + 1, f[1], f[2] - 3))
         .await?;
-    // Held still until the hit, and measured away from the one hit: spawned pigs wander off at
-    // once, the same way each run, and read along x alone the push came out at 0.12 of 1.14. The
-    // hit comes by game ticks, just after the hold ends (by the script clock it fell before or
-    // after), and the push is its farthest in the half second after, sampled each frame.
-    let tick = |t: T| async move { Ok::<u64, String>(t.op("gametime").await?.parse().unwrap_or(0)) };
-    let held = tick(t.clone()).await?;
-    t.op(&format!("drive {hit} 0 0 10")).await?;
+    // Held still through the hit, and measured away from the one hit: spawned pigs wander off at
+    // once, the same way each run, and read along x alone the push came out at 0.12 of 1.14. Held
+    // by game ticks long enough for CI (12-02: a frame there is several ticks, and a 10-tick hold
+    // had ended before the pigs were put side by side: 3.09 apart at the hit, no push).
+    t.op(&format!("drive {hit} 0 0 200")).await?;
     // The pig beside stays held through the measure: as a player standing still, so the push
     // carries it as it would one, and its herd's pull (it walked back to the other pig in 5 of 8
     // runs, peaking at 0.45 or 0.65) isn't measured.
-    t.op(&format!("drive {near} 0 0 60")).await?;
-    while tick(t.clone()).await? < held + 12 {
-        t.frames(1).await?;
-    }
+    t.op(&format!("drive {near} 0 0 200")).await?;
+    // Side by side again, once held: on CI they had wandered 2.3 to 2.55 apart before the holds
+    // took (12-02) and the smash didn't reach the second; 1.06 and 0.82 when 1.2 to 1.5 apart.
+    let (cx, cz) = (f[0] as f64 + 0.5, f[2] as f64 - 2.5);
+    t.op(&format!("place_entity {hit} {cx} {} {cz}", f[1]))
+        .await?;
+    t.op(&format!("place_entity {near} {} {} {cz}", cx + 1.2, f[1]))
+        .await?;
+    t.frames(2).await?;
     let xz = |s: String| {
         let v: Vec<f64> = s
             .split_whitespace()
@@ -242,7 +245,9 @@ pub async fn entity_modify(t: T) -> R {
     let d = (dx * dx + dz * dz).sqrt().max(0.1);
     t.op(&format!("hit_falling {hit} 5")).await?;
     let (mut away, mut seen) = (f64::NEG_INFINITY, Vec::new());
-    let end = crate::runner::script_clock() + Duration::from_secs_f32(0.5);
+    // 1.5 s of samples: on CI a frame takes most of half a second, and the one sample came at
+    // 0.63 to 1.06 of the push by when it fell (12-02).
+    let end = crate::runner::script_clock() + Duration::from_secs_f32(1.5);
     while crate::runner::script_clock() < end {
         let now = xz(t.op(&format!("entity {near}")).await?);
         let a = ((now.0 - before.0) * dx + (now.1 - before.1) * dz) / d;
@@ -1450,6 +1455,65 @@ pub async fn gpu_terrain(t: T) -> R {
     }
     .await;
     CHECK.set(before);
+    out
+}
+
+/// chiacraft (terrain-check-ci, `core:tree_point`): distant trees read as points are the world's.
+/// A one-block far tile reads a tree's block as it stands before decoration where no feature
+/// after the trees may write into its cube (each says `spares_trees`, or its `touches` answers
+/// no); `core:terrain_check` makes each such cube whole too and counts the blocks that differ: a
+/// mod's `touches` declared too narrowly, or a `spares_trees` said wrongly. Seed 1 at spawn (a
+/// ruin, a tarn and forest in the far tiles), over its flooded tropical forest (standing water
+/// among the trees) and over a second one. With `core:touches_narrow` on (every `touches` taken as
+/// no, on purpose) it fails: the check's own proof. Each stop waits for the far tiles at most
+/// 40 s of wall time (CI's software Vulkan is slow), so the test stays under 3 minutes.
+pub async fn tree_points(t: T) -> R {
+    use weft_sdk::client::client_flags as cf;
+    static CHECK: Config<i32> = Config::named("core:terrain_check");
+    static VIEW: Config<i32> = Config::named("core:view_distance");
+    static LOD: Config<i32> = Config::named("core:lod_distance");
+    let before = (CHECK.get(), VIEW.get(), LOD.get());
+    CHECK.set(1);
+    VIEW.set(6);
+    LOD.set(64);
+    let out = async {
+        let s = t.state();
+        let (read0, diff0) = (s.tree_points, s.tree_point_diffs);
+        t.world(1).await?;
+        t.idle().await?;
+        t.op("mode spectator").await?;
+        for (name, at) in [("spawn", None), ("the flooded forest", Some((400, 512))), ("a second flooded forest", Some((-416, -800)))] {
+            if let Some((x, z)) = at {
+                t.cmd(&format!("/tp {x} 200 {z}")).await?;
+                // The far tiles' pick sees the new place before `settled` is asked.
+                t.secs(1.0).await?;
+            }
+            let stop = std::time::Instant::now() + Duration::from_secs(40);
+            t.until(&format!("far tiles at {name}"), Duration::from_secs(600), |t| {
+                t.flag(cf::LOD_SETTLED) || std::time::Instant::now() >= stop
+            })
+            .await?;
+            let s = t.state();
+            t.note(format!(
+                "{name}: far tiles {}, {} tree blocks read as a point so far, {} differing",
+                if t.flag(cf::LOD_SETTLED) { "settled" } else { "not settled in 40 s" },
+                s.tree_points - read0,
+                s.tree_point_diffs - diff0
+            ));
+        }
+        let s = t.state();
+        t.check(s.tree_points > read0, "distant tree blocks were read as points (else nothing was checked)");
+        t.check_eq(
+            s.tree_point_diffs - diff0,
+            0,
+            "distant tree blocks read as a point that differ from the cube (a feature after the trees writes where its touches() answers no; the log's \"terrain check: tree point\" lines name it)",
+        );
+        Ok(())
+    }
+    .await;
+    CHECK.set(before.0);
+    VIEW.set(before.1);
+    LOD.set(before.2);
     out
 }
 
