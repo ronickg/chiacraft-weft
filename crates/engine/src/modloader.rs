@@ -166,7 +166,10 @@ fn unpack(archive: &Path, cache: &Path, name: &str) -> Result<PathBuf, String> {
 /// chiacraft (join-speed): files that are compressed already, stored as they are: deflating
 /// base's 2,351 PNGs and 417 OGGs again saved almost nothing and cost most of its packing.
 fn compressed_already(path: &str) -> bool {
-    let ext = path.rsplit_once('.').map_or("", |(_, e)| e).to_ascii_lowercase();
+    let ext = path
+        .rsplit_once('.')
+        .map_or("", |(_, e)| e)
+        .to_ascii_lowercase();
     matches!(ext.as_str(), "png" | "ogg" | "jpg" | "jpeg" | "webp" | "zip" | "gz" | "zst" | "mp3" | "ktx2")
 }
 
@@ -235,7 +238,8 @@ pub fn pack(dir: &Path, out: &Path) -> Result<PathBuf, String> {
                 let opts = zip::write::SimpleFileOptions::default()
                     .compression_method(method)
                     .large_file(false);
-                zip.start_file(rel.as_str(), opts).map_err(|e| e.to_string())?;
+                zip.start_file(rel.as_str(), opts)
+                    .map_err(|e| e.to_string())?;
                 zip.write_all(&std::fs::read(src).map_err(|e| format!("{}: {e}", src.display()))?)
                     .map_err(|e| e.to_string())?;
             }
