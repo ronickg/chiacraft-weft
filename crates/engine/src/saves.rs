@@ -1457,7 +1457,15 @@ impl Screen for CreateWorld {
             // mode and cheats too: in a column the Create row ran off the screen (Pixel 10, 12-03).
             let tight = crate::screens::short(cx);
             let (fields_style, width) = if tight {
-                (Style::row().pad(pad).gap(gap).stretch().w(500.0).align(crate::ui::Align::End), 500.0)
+                (
+                    Style::row()
+                        .pad(pad)
+                        .gap(gap)
+                        .stretch()
+                        .w(500.0)
+                        .align(crate::ui::Align::End),
+                    500.0,
+                )
             } else {
                 (Style::default().pad(pad).gap(gap).stretch().w(260.0), 260.0)
             };

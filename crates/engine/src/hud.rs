@@ -603,8 +603,12 @@ impl Hud {
                     Part::Place(i) if p.flow.is_none() => p.at.or(places()[i].at),
                     // chiacraft (android-hud-fit): the touch controls' own spots, clear of the
                     // minimap and inside the safe area, until the player moves them.
-                    Part::Touch(i) if p.flow.is_none() => p.at.or_else(|| crate::touch::default_at(&touch_buttons[i].action, safe, &touch_size)),
-                    Part::Stick if p.flow.is_none() => p.at.or_else(|| crate::touch::default_at(crate::touch::STICK_ACTION, safe, &touch_size)),
+                    Part::Touch(i) if p.flow.is_none() => {
+                        p.at.or_else(|| crate::touch::default_at(&touch_buttons[i].action, safe, &touch_size))
+                    }
+                    Part::Stick if p.flow.is_none() => {
+                        p.at.or_else(|| crate::touch::default_at(crate::touch::STICK_ACTION, safe, &touch_size))
+                    }
                     _ => p.at,
                 };
                 let (anchor, order) = p.flow.unwrap_or((anchor, order));
@@ -903,34 +907,31 @@ impl Hud {
             .align(Align::Stretch)
             .gap(1.0);
         bottom.pad = [2.0 + sl, 2.0, 2.0 + sr, 2.0 + sb];
-        ui.container(
-            bottom,
-            |ui| {
-                for e in at(CHAT, false) {
-                    emit(ui, e, Style::default().self_align(Align::Start), Align::Start);
-                }
-                let row = ui.container(Style::row().align(Align::End), |ui| {
-                    stack(ui, &[a::BOTTOM_LEFT], true, Style::default().w(0.0), Align::Start);
-                    ui.container(Style::default().grow(), |_| {});
-                    ui.container(Style::default().gap(1.0).align(Align::Center), |ui| {
-                        for e in at(a::ABOVE_HOTBAR, true) {
-                            emit(ui, e, Style::default(), Align::Center);
-                        }
-                        ui.container(Style::row().w(182.0).gap(2.0).align(Align::End), |ui| {
-                            stack(ui, &[a::HOTBAR_LEFT], true, Style::default(), Align::Start);
-                            ui.container(Style::default().grow(), |_| {});
-                            stack(ui, &[a::HOTBAR_RIGHT], true, Style::default(), Align::End);
-                        });
-                        for e in at(a::HOTBAR, true) {
-                            emit(ui, e, Style::default(), Align::Center);
-                        }
+        ui.container(bottom, |ui| {
+            for e in at(CHAT, false) {
+                emit(ui, e, Style::default().self_align(Align::Start), Align::Start);
+            }
+            let row = ui.container(Style::row().align(Align::End), |ui| {
+                stack(ui, &[a::BOTTOM_LEFT], true, Style::default().w(0.0), Align::Start);
+                ui.container(Style::default().grow(), |_| {});
+                ui.container(Style::default().gap(1.0).align(Align::Center), |ui| {
+                    for e in at(a::ABOVE_HOTBAR, true) {
+                        emit(ui, e, Style::default(), Align::Center);
+                    }
+                    ui.container(Style::row().w(182.0).gap(2.0).align(Align::End), |ui| {
+                        stack(ui, &[a::HOTBAR_LEFT], true, Style::default(), Align::Start);
+                        ui.container(Style::default().grow(), |_| {});
+                        stack(ui, &[a::HOTBAR_RIGHT], true, Style::default(), Align::End);
                     });
-                    ui.container(Style::default().grow(), |_| {});
-                    stack(ui, &[a::BOTTOM_RIGHT], true, Style::default().w(0.0), Align::End);
+                    for e in at(a::HOTBAR, true) {
+                        emit(ui, e, Style::default(), Align::Center);
+                    }
                 });
-                ui.set_id(row, BOTTOM_ROW);
-            },
-        );
+                ui.container(Style::default().grow(), |_| {});
+                stack(ui, &[a::BOTTOM_RIGHT], true, Style::default().w(0.0), Align::End);
+            });
+            ui.set_id(row, BOTTOM_ROW);
+        });
         for e in placed.iter().filter(|p| p.at.is_some()) {
             let [ax, ay, x, y] = e.at.unwrap_or_default();
             emit(ui, e, Style::default().at(ax * window.x + x, ay * window.y + y, [ax, ay]), Align::Start);

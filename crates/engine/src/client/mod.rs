@@ -4670,7 +4670,8 @@ impl Client {
             return;
         }
         while self.shadow_mid.bufs.len() < gpu.frames_in_flight() {
-            let b = gpu.create_buffer(size_of::<Scene>() as u64, weft_render::usage::STORAGE | weft_render::usage::HOST, "mid shadow scene");
+            let b =
+                gpu.create_buffer(size_of::<Scene>() as u64, weft_render::usage::STORAGE | weft_render::usage::HOST, "mid shadow scene");
             self.shadow_mid.bufs.push(b);
         }
         scene.view_proj = light.to_cols_array_2d();

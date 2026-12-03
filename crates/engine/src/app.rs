@@ -554,7 +554,11 @@ pub fn run_android(app: winit::platform::android::activity::AndroidApp, renderer
     crate::clipboard::init(app.clone());
     // chiacraft (android-hud-fit): the screen's density, for the HUD's safe area (`touch`).
     // Android's "any" and "none" densities are 0xfffe and 0xffff: taken as the medium one.
-    let density = app.config().density().filter(|d| (1..0xfffe).contains(d)).unwrap_or(160);
+    let density = app
+        .config()
+        .density()
+        .filter(|d| (1..0xfffe).contains(d))
+        .unwrap_or(160);
     crate::touch::set_px_per_dp(density as f32 / 160.0);
     run_on(
         EventLoop::builder()

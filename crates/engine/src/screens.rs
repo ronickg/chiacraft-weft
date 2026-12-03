@@ -895,7 +895,10 @@ impl Screen for Title {
                             let k = if size[0] <= logo_w { (logo_w / size[0]).floor() } else { logo_w / size[0] };
                             ui.add(
                                 Kind::Image { texture: logo, color: 0xFFFFFFFF },
-                                Style::default().w(size[0] * k).h(size[1] * k).self_align(crate::ui::Align::Center),
+                                Style::default()
+                                    .w(size[0] * k)
+                                    .h(size[1] * k)
+                                    .self_align(crate::ui::Align::Center),
                             );
                         }
                         // The buttons in a narrower column than the logo, its width fixed: the

@@ -76,13 +76,7 @@ impl ShadowMid {
 
     /// This frame's light (`dir`, the far map's settled steps), about the camera at `cam`; the map
     /// made when on, freed when off. `light_box` the engine's (whole texels across the light).
-    pub fn prepare(
-        &mut self,
-        gpu: &mut dyn Backend,
-        dir: Vec3,
-        cam: DVec3,
-        light_box: impl Fn(Vec3, DVec3, f32, f32, u32) -> Mat4,
-    ) {
+    pub fn prepare(&mut self, gpu: &mut dyn Backend, dir: Vec3, cam: DVec3, light_box: impl Fn(Vec3, DVec3, f32, f32, u32) -> Mat4) {
         self.light = None;
         if !Self::on() {
             self.drop_map(gpu);
