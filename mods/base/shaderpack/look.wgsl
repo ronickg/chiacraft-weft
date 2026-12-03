@@ -469,7 +469,16 @@ const OPT_SKY_PHYS: u32 = 71u;
 // twilight air; the surfaces keep only the border fog where the terrain ends.
 const OPT_FOG_ONE: u32 = 72u;
 fn one_fog_on() -> bool {
-    return scene.frame.x > 0.5 && fantasy_opt(OPT_FOG_ONE) > 0.5;
+    return scene.frame.x > 0.5 && fantasy_opt(OPT_FOG_ONE) > 0.5 && !remix_air_off();
+}
+// `base:look_remix_air` (option 151, 0 as made): under the Remix grade, no air over the land, as the
+// demo runs Remix's atmosphere off (demo_rtx.conf; remix_source_diff row 6): neither `one_fog`'s march
+// nor `haze_air`'s fog and haze; the sky is drawn as before. The nave (d143, air off at launch): the
+// one fog was ~50% opaque at the far end wall, Remix's darks there 46 under ours and rising with
+// distance; `look_fog_one` 0 alone brought back the old fog path's veil (far darks still +30, d144).
+const OPT_REMIX_AIR: u32 = 151u;
+fn remix_air_off() -> bool {
+    return remix_grade() && fantasy_opt(OPT_REMIX_AIR) > 0.5;
 }
 // The sky's march (`atm_sky`), Bliss's (ROBOBO_sky.glsl, method only; rebuilt from its source
 // 11-25, Ronald's "nearly one-to-one"): Rayleigh, Mie and Bliss's ozone (its cross-section x number
@@ -5374,6 +5383,9 @@ fn haze_lit(c_in: vec3<f32>, rel: vec3<f32>, sky: f32) -> vec3<f32> {
     return mix(sky_color(level), c, fade);
 }
 fn haze_air(c_in: vec3<f32>, rel: vec3<f32>, sky: f32) -> vec3<f32> {
+    if remix_air_off() && !in_liquid() {
+        return c_in;
+    }
     // Debug views 7 (the sun's cuts, `world.wgsl`), 11 and 12 (the clouds unfogged) unveiled.
     if look_debug() == 7u || look_debug() == 11u || look_debug() == 12u {
         return c_in;
