@@ -748,9 +748,13 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
         number("core:rt_reflections", ck::BOOL, 0.0, 0.0, 1.0, 0.0),
         // Path traced lighting over the traced scene (reports/Path tracing plan.md; M0: the sun and
         // one bounce on the terrain, with a shader pack that has `pathtrace.wgsl`); its debug views
-        // (0 the picture, 1 albedo, 2 normals, 3 direct light, 4 the bounce, 5 the specular light, 6 the radiance cache, 7 the picture with a line where tracing ends; 8-12 timing only: the trace stopped after its primary test, the sun, the bounce, with no specular ray, before any ray, without the air's haze; 14 the block light, 15 the traced block lights seen/hidden, 17-18 plain's sky share and sun, 19 the lamps' own light under `core:pt_emissive`, 20 the draws its reservoir stands for under `core:pt_restir`, 21 which of a drawn lamp's tests pass, 22 the G-buffer's material: F0, smoothness, traced reflection, 23 the radiance cache's reach: bounce hits held, missed, or out to the sky, 24 the picture with the cache unread, 25 where the lamp drawn came from: fresh, last frame's, a near pixel's, and whether it was seen, 26 the night's sky share the pack's night blue takes (grey, white all sky)).
+        // (0 the picture, 1 albedo, 2 normals, 3 direct light, 4 the bounce, 5 the specular light, 6 the radiance cache, 7 the picture with a line where tracing ends; 8-12 timing only: the trace stopped after its primary test, the sun, the bounce, with no specular ray, before any ray, without the air's haze; 14 the block light, 15 the traced block lights seen/hidden, 17-18 plain's sky share and sun, 19 the lamps' own light under `core:pt_emissive`, 20 the draws its reservoir stands for under `core:pt_restir`, 21 which of a drawn lamp's tests pass, 22 the G-buffer's material: F0, smoothness, traced reflection, 23 the radiance cache's reach: bounce hits held, missed, or out to the sky, 24 the picture with the cache unread, 25 where the lamp drawn came from: fresh, last frame's, a near pixel's, and whether it was seen, 26 the night's sky share the pack's night blue takes (grey, white all sky), 27 the surface's world position and 28 its face's normal, raw, for `core:pt_probe`).
         number("core:path_traced", ck::BOOL, 0.0, 0.0, 1.0, 0.0),
-        number("core:pt_debug", ck::INT, 0.0, 0.0, 26.0, 1.0),
+        number("core:pt_debug", ck::INT, 0.0, 0.0, 28.0, 1.0),
+        // chiacraft (rt-accuracy): frames to average the path tracer's linear output over into
+        // `pt_probe_<n>.bin` beside the shots (`world_render::rt::pt_probe_frames`); back to 0 when
+        // written. Scripts only: the physical-correctness scenes' numbers.
+        number("core:pt_probe", ck::INT, 0.0, 0.0, 4096.0, 1.0),
         // chiacraft: path tracing lit with vanilla's math (texture x tint x face shade x the
         // lightmap's curve, no grade, no haze), its sky level the traced sky's share and the sun's
         // shadow: what tracing adds over vanilla, for the stage-1 compare (checks, no menu row).

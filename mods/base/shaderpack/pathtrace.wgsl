@@ -1836,6 +1836,10 @@ fn cs_trace(@builtin(global_invocation_id) id: vec3<u32>) {
             // 26: the sky's share of the light that `display` turns the night's blue (`NIGHT_SKY_SHARE`,
             // from the lightmap's sky against its block light): white all sky, black all lamp.
             case 26u: { out = vec3(share); }
+            // 27 and 28 (rt-accuracy, for `core:pt_probe`'s numbers): the surface's world position and
+            // its face's normal, raw, so a probe's pixel maps to a point of the scene.
+            case 27u: { out = h.world; }
+            case 28u: { out = ng; }
             // 22: the G-buffer's material: red F0 (times 10), green 1 - roughness, blue 1 where the
             // reflection ray is traced (roughness squared under 0.5).
             // 23: the cache's reach: red where the bounce ray met a surface whose cell the cache
