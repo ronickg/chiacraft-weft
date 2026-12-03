@@ -635,7 +635,8 @@ async fn joined(t: &T) -> R {
     if t.flag(cf::JOINED) {
         return Ok(());
     }
-    t.until("the world joined", Duration::from_secs(900), |t| t.flag(cf::JOINED)).await
+    t.until("the world joined", Duration::from_secs(900), |t| t.flag(cf::JOINED))
+        .await
 }
 
 async fn run_lines(t: T, src: String) -> R {
