@@ -14,7 +14,7 @@ struct VOut {
 
 @vertex
 fn vs(@builtin(vertex_index) vi: u32) -> VOut {
-    return box_vertex(boxes[vi / 36u], vi % 36u, false);
+    return box_vertex(boxes[vi / 36u], vi % 36u);
 }
 
 fn item_box(vi: u32, ii: u32) -> Box {
@@ -33,13 +33,15 @@ fn item_box(vi: u32, ii: u32) -> Box {
 
 @vertex
 fn vs_item(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> VOut {
-    return box_vertex(item_box(vi, ii), vi % 36u, false);
+    return box_vertex(item_box(vi, ii), vi % 36u);
 }
 
 // `v`: the vertex within the box, 6 per face.
-fn box_vertex(b: Box, v: u32, shadow: bool) -> VOut {
+fn box_vertex(b: Box, v: u32) -> VOut {
     if b.ids.y == BOX_MODE_GIZMO_TRIANGLE {
-        let world = b.rows[min(v, 2u)].xyz;
+        // chiacraft: constant indices; `b.rows[min(v, 2u)]` (upstream) failed MoltenVK's Metal
+        // (`float4[3]` to `spvUnsafeArray`, shadercheck2, weft-sync 12-03).
+        let world = select(select(b.rows[0].xyz, b.rows[1].xyz, v == 1u), b.rows[2].xyz, v >= 2u);
         return VOut(scene.view_proj * vec4(world, 1.0), vec2(0.0),
             vec4(b.color.rgb, 1.0), b.ids.z, BOX_MODE_FILLED, 0.0, 0xffffffffu, b.color.rgb);
     }
@@ -54,7 +56,7 @@ fn box_vertex(b: Box, v: u32, shadow: bool) -> VOut {
     let local = vec4(p, 1.0);
     let world = vec3(dot(b.rows[0], local), dot(b.rows[1], local), dot(b.rows[2], local));
     var out: VOut;
-    out.clip = select(scene.view_proj * vec4(world, 1.0), scene.sun_view * vec4(world, 1.0), shadow);
+    out.clip = scene.view_proj * vec4(world, 1.0);
     out.dist = length(world);
     let uv = UVS[c];
     out.mode = b.ids.y;
@@ -121,31 +123,9 @@ fn box_vertex(b: Box, v: u32, shadow: bool) -> VOut {
 // player collides with comes closer than ~0.2 blocks, depth 0.3) but still sorted within itself.
 @vertex
 fn vs_hand_item(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> VOut {
-    var out = box_vertex(item_box(vi, ii), vi % 36u, false);
+    var out = box_vertex(item_box(vi, ii), vi % 36u);
     out.clip.z = (0.5 + 0.5 * out.clip.z / out.clip.w) * out.clip.w;
     return out;
-}
-
-struct SunItemOut {
-    @builtin(position) clip: vec4<f32>,
-    @location(0) uv: vec2<f32>,
-    @location(1) @interpolate(flat) layer: u32,
-}
-
-@vertex
-fn vs_sun_item(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> SunItemOut {
-    if boxes[ii].ids.w != 0u {
-        return SunItemOut(vec4(0.0, 0.0, 0.0, 1.0), vec2(0.0), 0u);
-    }
-    let b = box_vertex(item_box(vi, ii), vi % 36u, true);
-    return SunItemOut(b.clip, b.uv, b.layer);
-}
-
-@fragment
-fn fs_sun_item(in: SunItemOut) {
-    if textureSampleLevel(textures[in.layer], nearest_clamp, in.uv, 0.0).a < 0.5 {
-        discard;
-    }
 }
 
 fn fog(in: VOut, rgb: vec3<f32>) -> vec3<f32> {

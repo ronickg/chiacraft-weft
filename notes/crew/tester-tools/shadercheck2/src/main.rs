@@ -164,5 +164,16 @@ fn main() {
     // then the file (look-bugs 12-02).
     let denoise = format!("{}{}", g::prelude("denoise.wgsl", &common), rd("crates/engine/assets/shaders/denoise.wgsl"));
     check("engine denoise.wgsl", denoise, &[]);
+    // The engine's own entity, model and sky shaders, as `packs::shader` composes them (weft-sync
+    // 12-03: upstream's sun-shadow entry points left in entity.wgsl stopped every world opening).
+    let engine: [(&str, Vec<&Hook>); 3] = [
+        ("entity.wgsl", vec![]),
+        ("model.wgsl", vec![&client::entity_render::HOOK, &client::entity_render::EFFECT_HOOK]),
+        ("sky.wgsl", vec![&client::sky::HOOK]),
+    ];
+    for (f, hooks) in engine {
+        let src = format!("{}{}", g::prelude(f, &common), rd(&format!("crates/engine/assets/shaders/{f}")));
+        check(&format!("engine {f}"), src, &hooks);
+    }
     std::process::exit(if bad > 0 { 1 } else { 0 });
 }
