@@ -811,6 +811,8 @@ pub struct Client {
     /// chiacraft (lod-ab, 11-28): far map redraws since the last log line (light moved, terrain
     /// changed) and when that line was written: logged every 10 s while it is drawn.
     shadow_far_redraws: ([u32; 2], Option<std::time::Instant>),
+    /// chiacraft (`core:shadow_mid`): the mid cascade between the near map and the far one.
+    shadow_mid: crate::chiacraft::shadow_mid::ShadowMid,
     pub target: Option<Hit>,
     pub target_entity: Option<u64>,
     pub selected: usize,
@@ -1326,6 +1328,7 @@ impl Client {
             shadow_far_reach: FAR_REACH,
             shadow_far_trees: false,
             shadow_far_redraws: ([0; 2], None),
+            shadow_mid: Default::default(),
             target: None,
             target_entity: None,
             selected: 0,
@@ -3833,6 +3836,7 @@ impl Client {
             }
         }
         self.ground_map.destroy(gpu);
+        self.shadow_mid.destroy(gpu);
         self.shadow_far_drawn = None;
         for b in self.shadow_far_bufs.drain(..) {
             gpu.destroy_buffer(b);
@@ -4113,6 +4117,8 @@ impl Client {
             atmosphere_cache: [0; 4],
             rain_cover: [0.0; 4],
             ground_map: self.ground_map.scene,
+            shadow_mid_view_proj: self.shadow_mid.scene_light(),
+            shadow_mid: self.shadow_mid.scene_info(),
             lightning_start,
             lightning_end,
             weather: [self.wind.x, self.wind.y, self.fog.max(evening_mist_floor(self.sun())), self.thunder()],
@@ -4458,6 +4464,8 @@ impl Client {
     pub fn prepare_shadows(&mut self, gpu: &mut dyn Backend) {
         self.shadow.1 = false;
         self.shadow_far.1 = false;
+        // chiacraft (`core:shadow_mid`): none this frame unless set below.
+        self.shadow_mid.light = None;
         // `--no-shadows`: a benchmark leaving the shadow map out.
         let level = shadow_setting("core:shadows", 2.0) as u32;
         if level == 0
@@ -4557,6 +4565,10 @@ impl Client {
         self.shadow_far_anchored = anchored;
         let from_cam = glam::Mat4::from_translation((cam.pos - anchor).as_vec3());
         self.shadow_far = (anchored * from_cam, level >= 2);
+        // chiacraft (`core:shadow_mid`): the mid cascade, on the far map's light steps.
+        if level >= 2 {
+            self.shadow_mid.prepare(gpu, dir, cam.pos, light_box);
+        }
     }
 
     /// The sun's shadow map, after `render` posed this frame's models (the pass is put before the
@@ -4579,6 +4591,30 @@ impl Client {
             self.render_near_shadows(gpu, list, frame, &cam, light, map, scene);
         }
         self.render_far_shadows(gpu, list, frame, &cam, far_map, scene);
+        self.render_mid_shadows(gpu, list, frame, &cam, scene);
+    }
+
+    /// chiacraft (`core:shadow_mid`): the mid cascade, the cubes alone, kept between frames as the
+    /// far one is (`ShadowMid::needs_draw`).
+    fn render_mid_shadows(&mut self, gpu: &mut dyn Backend, list: &mut CommandList, frame: &FrameInfo, cam: &Camera, mut scene: Scene) {
+        use crate::chiacraft::shadow_mid::MID_CASCADE;
+        let (Some(map), Some(light)) = (self.shadow_mid.map, self.shadow_mid.light) else { return };
+        if !self.shadow_mid.needs_draw(self.render.terrain_epoch) {
+            return;
+        }
+        while self.shadow_mid.bufs.len() < gpu.frames_in_flight() {
+            let b = gpu.create_buffer(size_of::<Scene>() as u64, weft_render::usage::STORAGE | weft_render::usage::HOST, "mid shadow scene");
+            self.shadow_mid.bufs.push(b);
+        }
+        scene.view_proj = light.to_cols_array_2d();
+        scene.shadow_far = [0.0; 4];
+        scene.shadow_mid = [0.0; 4];
+        let buf = self.shadow_mid.bufs[frame.slot];
+        gpu.mapped(buf)[..size_of::<Scene>()].copy_from_slice(bytemuck::bytes_of(&scene));
+        list.push(weft_render::Cmd::BeginPass { motion: None, color: None, depth: Some((map, Some(0.0))) });
+        self.render
+            .draw_shadow(gpu, list, frame, cam, light, buf, MID_CASCADE, &[], false);
+        list.push(weft_render::Cmd::EndPass);
     }
 
     /// The near cascade: the terrain and the models, the player's own body too.

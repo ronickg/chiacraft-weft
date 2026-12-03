@@ -429,9 +429,9 @@ pub struct WorldRenderer {
     /// The shadow pass's own per-frame draws (`draw_shadow`), apart from the camera's.
     /// Per shadow cascade (near, far): each pass writes its own draws.
     /// Per shadow pass (near, far, near tint): each pass writes its own draws.
-    shadow_origins: [Vec<(BufferId, u32)>; 3],
-    shadow_indirect: [Vec<(BufferId, u32)>; 3],
-    shadow_offsets: [Vec<(BufferId, u32)>; 3],
+    shadow_origins: [Vec<(BufferId, u32)>; 4],
+    shadow_indirect: [Vec<(BufferId, u32)>; 4],
+    shadow_offsets: [Vec<(BufferId, u32)>; 4],
     /// By mesh layer: opaque, cutout, translucent, upper layers of faces.
     face_pipes: [PipelineId; 4],
     quad_pipes: [PipelineId; 4],

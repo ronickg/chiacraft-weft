@@ -608,13 +608,26 @@ fn sun_shadow_once(in: VOut, n: vec3<f32>) -> f32 {
 // chiacraft (lod-ab, 11-28): past the shadows' reach, the far map where it holds the distant trees
 // (`scene.shadow_far.z` 2, `core:shadow_far_trees`): the floor between far trees in their shade, as
 // the near trees' floor is in the near map's. 1 without it (Bliss's mask alone).
+// (shadow-mid, 12-03) Within the mid cascade's reach (`core:shadow_mid`, `scene.shadow_mid`: 400
+// blocks, texels of 0.39 blocks at 2048 to the far map's block) its shade instead, handing over to
+// the far map's at its edge: the far map's block-wide texels drew the floor's sun flecks as soft
+// streaks there (hv1202 r16). Its cheap filter, as the far map's: four texels.
 fn far_trees_shadow(in: VOut, n: vec3<f32>) -> f32 {
-    if scene.shadow_far.z < 1.5 {
-        return 1.0;
+    var mid = vec2(1.0, 0.0);
+    if scene.shadow_mid.z > 0.5 {
+        let mid_reach = max(scene.shadow_mid.w * scene.shadow_mid.y * 0.5, 1.0);
+        mid = shadow_in(scene.shadow_mid_view_proj, scene.shadow_mid, mid_reach, mid_reach * 3.0, in.rel, n, true);
+        if mid.y >= 0.999 {
+            return mid.x;
+        }
     }
-    let far_reach = max(scene.shadow_far.w * scene.shadow_far.y * 0.5, 1.0);
-    let far = shadow_in(scene.shadow_far_view_proj, scene.shadow_far, far_reach, far_reach * 3.0, in.rel, n, true);
-    return mix(1.0, far.x, far.y);
+    var far = 1.0;
+    if scene.shadow_far.z >= 1.5 {
+        let far_reach = max(scene.shadow_far.w * scene.shadow_far.y * 0.5, 1.0);
+        let f = shadow_in(scene.shadow_far_view_proj, scene.shadow_far, far_reach, far_reach * 3.0, in.rel, n, true);
+        far = mix(1.0, f.x, f.y);
+    }
+    return mix(far, mid.x, mid.y);
 }
 
 // (Each of the near and the far shade is asked at one place, the clouds' shadow once: see

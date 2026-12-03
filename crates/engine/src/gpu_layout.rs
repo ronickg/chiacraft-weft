@@ -958,6 +958,11 @@ gpu_struct! {
         /// open sky (leaves left out) + 2048 as 16 bits, high byte first; b 1 over a liquid; a 1
         /// where known.
         pub ground_map: [f32; 4],
+        /// chiacraft (`core:shadow_mid`, `chiacraft::shadow_mid`): the mid shadow cascade between
+        /// the near map and the far one, as `shadow_far_view_proj` and `shadow_far`: 400 blocks to
+        /// each side, kept between frames; `shadow_mid` all zeros while off.
+        pub shadow_mid_view_proj: [[f32; 4]; 4],
+        pub shadow_mid: [f32; 4],
     }
 }
 
