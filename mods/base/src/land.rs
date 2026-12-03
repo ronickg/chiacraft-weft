@@ -41,8 +41,8 @@ pub fn terrain(r: &mut Registry) {
     // chiacraft (finish pool F1): cave mouths' grid kept per cube column (`mouth_column`), off as before.
     crate::developer::page(r.config(&MOUTH_COLUMN).bool(false));
     crate::developer::page(r.config(&MOUTH_LAP).bool(false));
-    // chiacraft (cave-mouth-fast): cave mouths ask a column only when their search reaches it.
-    crate::developer::page(r.config(&MOUTH_LAZY).bool(false));
+    // chiacraft (cave-mouth-fast): cave mouths ask a column only when their search reaches it (on since nc93).
+    crate::developer::page(r.config(&MOUTH_LAZY).bool(true));
     // chiacraft (finish pool F2): rock faces' falls and landmarks' "anything here" per cube column.
     crate::developer::page(r.config(&COLUMN_SKIPS).bool(false));
     // chiacraft (tarn-touch): tarn water says it touches a cube only where a column's water reaches
@@ -874,8 +874,9 @@ fn mouth_nears(g: &Gen, seed: u64, ox: i32, oz: i32, min_h: i32, max_h: i32, lap
 }
 
 /// chiacraft (cave-mouth-fast, 12-03): whether cave mouths ask a column's height and caves only
-/// when their search reaches it (`mouth_lazy`; `base:mouth_lazy`, on the Developer page, off as
-/// before): the same blocks either way.
+/// when their search reaches it (`mouth_lazy`; `base:mouth_lazy`, on the Developer page, on since
+/// nc93: cave mouths 96.8 -> 84.8 us a call at Ultra 20x popQ, 0 of 2 near checks differing): the
+/// same blocks either way.
 pub static MOUTH_LAZY: Config<bool> = Config::named("mouth_lazy");
 
 /// `mouth_nears` asking each column only when the search reaches it (`MOUTH_LAZY`). nc92 (Ultra
