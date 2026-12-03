@@ -4281,6 +4281,9 @@ fn update_game(r: &mut Running, dt: f64, frame_start: Instant) {
         g.client.sky.froxels_wanted = crate::settings::froxels() && crate::post::hdr();
         g.client.sky.froxels.cell = crate::settings::froxel_cell();
         g.client.sky.cloud_shadow_wanted = crate::post::hdr() && crate::settings::cloud_shadows();
+        // chiacraft (join-speed): the last frame's time left over (its interval less its CPU work,
+        // the main part and the recording) for the saved far columns.
+        g.client.lod_frame_spare_ms = dt as f32 * 1000.0 - (r.prof_last[1] + r.prof_last[3]);
         let t = Instant::now();
         if world_input && g.client.joined {
             g.client.update(&mut *r.gpu, &r.textures, &mut r.input, dt);
