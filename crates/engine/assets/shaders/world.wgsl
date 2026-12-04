@@ -159,6 +159,20 @@ fn finish(local: vec3<f32>, origin: vec4<i32>) -> vec4<f32> {
     return vec4(pos, 1.0);
 }
 
+// chiacraft (`core:mc_leaves`, Ronald 12-04 "near only"): how far from the eye, in blocks, the
+// faces between leaves of the same block are drawn as Minecraft's fancy leaves; past it they are
+// left out and the faces behind fill their holes with the leaves' dark average (`BACKED`), as with
+// the switch off. A face goes whole by its block's centre.
+const MC_LEAVES_NEAR: f32 = 48.0;
+
+fn mc_leaves_on() -> bool {
+    return (g.extra.w & (1u << 23u)) != 0u;
+}
+
+fn mc_leaves_near(centre: vec3<f32>, origin: vec4<i32>) -> bool {
+    return length(finish(centre, origin).xyz) < MC_LEAVES_NEAR;
+}
+
 @vertex
 fn vs_face(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> VOut {
     let f = vi / 4u;
@@ -177,12 +191,19 @@ fn vs_face(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> 
     let local = face_pos(w0) + CORNERS[dir * 4u + c];
     let pos = finish(local, origins[ii]);
     var out: VOut;
+    // chiacraft (`core:mc_leaves`, near only): a face into the same leaf block past
+    // `MC_LEAVES_NEAR` is left out; the faces behind fill their holes there.
+    let near_leaf = mc_leaves_near(face_pos(w0) + vec3(0.5), origins[ii]);
+    if (w0 & FACE_SAME_LEAF) != 0u && !near_leaf {
+        out.clip = vec4(0.0, 0.0, -1.0, 1.0);
+        return out;
+    }
     out.clip = scene.view_proj * pos;
     out.dist = length(pos.xyz);
     out.rel = pos.xyz;
     out.flags = 0u;
     out.uv = UVS[(c + 4u - ((w0 >> FACE_TURN_SHIFT) & FACE_TURN_MASK)) % 4u];
-    out.backed = select(0u, 1u, (w0 & FACE_BACKED) != 0u);
+    out.backed = select(0u, 1u, (w0 & FACE_BACKED) != 0u && !(mc_leaves_on() && near_leaf));
     if ((w0 >> FACE_TINT_SHIFT) & TINT_MASK) == WATER_TINT {
         out.backed |= 2u;
     }

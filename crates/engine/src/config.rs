@@ -856,10 +856,11 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
         // CLOUDS_QUALITY; 4 a quarter, as before 11-25, 1 full): at a quarter, with their own
         // history, they came out about half as sharp as Bliss's (lkcb1).
         number("core:cloud_res", ck::INT, 2.0, 1.0, 4.0, 1.0),
-        // chiacraft, test only (the Minecraft comparison): leaves as Minecraft's fancy leaves, the
-        // faces between them drawn and shaded as its smooth light does (`client::mesher`), their
-        // smaller mips darkened as its are (`assets::dark_leaf_mips`).
-        number("core:mc_leaves", ck::BOOL, 0.0, 0.0, 1.0, 0.0),
+        // chiacraft: leaves as Minecraft's fancy leaves, the faces between them drawn and shaded
+        // as its smooth light does (`client::mesher`), their smaller mips darkened as its are
+        // (`assets::dark_leaf_mips`). On by default since 12-04: off, a leaf block near the eye
+        // showed its far side through its cut-outs as a pale empty box (Bliss draws them).
+        number("core:mc_leaves", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
         // chiacraft: how far from the player blocks show their far particles (`abi::comp::AMBIENT_FAR`,
         // a campfire's smoke), in blocks; 0 none. Vanilla's campfire smoke shows at any distance.
         number("core:far_particles", ck::INT, 256.0, 0.0, 1024.0, 16.0),
