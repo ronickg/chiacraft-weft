@@ -2968,11 +2968,11 @@ fn vs_lod(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> V
     let table_leaves = covered && kind_raw == LOD_FACE_TABLE_LEAVES;
     let kind = select(kind_raw, LOD_FACE_FILLED_LEAVES, table_leaves);
     let plant = partial && covered && kind == LOD_FACE_PLANT;
-    // A far plant past where the tufts stop (`grass_reach`) darkens the ground it stands on instead
-    // (`FAR_COVER_*`): one of its plane's faces laid flat as a square over most of its cell, in its
-    // colour in shade (`far_cover_corner`). Ronald 12-04: "where tufts must stop, darken the
-    // ground by its plant cover". Medium's view of 8 ended the tufts at 128 blocks and its far ground
-    // stood pale beside Bliss + DH (r34: median luma 126 against 90).
+    // A far plant past where the tufts stop (`grass_reach`) stands as a far tuft instead (`FAR_TUFT_*`):
+    // its one record drawn as an upright plane turned to the eye (below). Ronald 12-03: tufts far
+    // out like Bliss; 12-04: "where tufts must stop, darken the ground by its plant cover". Medium's
+    // view of 8 ended the tufts at 128 blocks and its far ground stood pale beside Bliss + DH (r34:
+    // median luma 126 against 90).
     let cover = plant && dir_raw == 0u && grass_reach() > 0.0;
     let dir = select(dir_raw, 3u, cover);
     // A tile the cubes cover whole, or a far plant (but the one face laid as cover): not drawn.
@@ -2998,13 +2998,25 @@ fn vs_lod(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> V
     }
     let scale = exp2(f32((data >> LOD_DRAW_SCALE_SHIFT) & LOD_DRAW_SCALE_MASK));
     let corner = CORNERS[dir * 4u + c];
-    var at = lod_corner(w0, w2, w3, corner);
+    let at = lod_corner(w0, w2, w3, corner);
+    var local = (lod_pos(w0, w2) + at) * vec3(scale, 1.0, scale) - vec3(0.0, 0.125, 0.0);
     if cover {
-        // The plant's cell, on the ground its block stands on, a little over it.
-        let xz = far_cover_corner(lod_pos(w0, w2), corner.xz);
-        at = vec3(xz.x, FAR_COVER_LIFT, xz.y);
+        // An upright tuft (Ronald 12-03: tufts far out like Bliss): a plane turned to the eye at a
+        // spot in the plant's cell, on the ground its block stands on, as tall as the plant's model
+        // (the record's box top, `detail::plant_record`) and narrower at its top. Flat squares on the
+        // ground could only darken their own cell: at a slant Bliss's tufts hide the lit ground
+        // behind them (hv66: a third more of the far hill in shade with 5 % of its cells planted).
+        let cell = lod_pos(w0, w2);
+        let spot = far_cover_corner(cell, vec2(0.5));
+        let foot = (cell + vec3(spot.x, 0.0, spot.y)) * vec3(scale, 1.0, scale) - vec3(0.0, 0.125, 0.0);
+        let eye = finish(foot, vec4<i32>(origin.xyz, 0)).xyz;
+        // Turned so the top face's corners (x across, z up) keep their winding toward the eye.
+        let side = normalize(vec2(eye.z, -eye.x) + vec2(1e-4, 0.0));
+        let up = corner.z;
+        let tall = lod_corner(w0, w2, w3, vec3(0.0, 1.0, 0.0)).y * FAR_TUFT_HEIGHT;
+        let half = 0.5 * FAR_TUFT_WIDTH * sqrt(scale) * mix(1.0, FAR_TUFT_TAPER, up) * (corner.x * 2.0 - 1.0);
+        local = foot + vec3(side.x * half, up * tall, side.y * half);
     }
-    let local = (lod_pos(w0, w2) + at) * vec3(scale, 1.0, scale) - vec3(0.0, 0.125, 0.0);
     let pos = finish(local, vec4<i32>(origin.xyz, 0));
     out.clip = scene.view_proj * pos;
     // Reverse-Z: a fallback wall sharing a plane with loaded geometry stays behind it.
@@ -3086,7 +3098,7 @@ fn vs_lod(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> V
         tint = f32(LOD_FACE_COVER_GAIN) * vec3(f32(rgb >> 11u) / 31.0, f32((rgb >> 5u) & 63u) / 63.0, f32(rgb & 31u) / 31.0);
         // A far plant's cover: its colour as the tuft's own shade and the shadow it casts show it.
         if cover {
-            tint *= FAR_COVER_SHADE;
+            tint *= FAR_TUFT_SHADE * mix(FAR_TUFT_BASE, 1.0, corner.z);
         }
         // chiacraft (lod-ab step 2b, `core:lod_leaf_table`): a far leaf box carries its biome and
         // tint kind instead (`lod_leaf_table`), tinted from the live table as the cubes are.
@@ -3340,9 +3352,15 @@ fn lod_hidden(in: VOut) -> bool {
 // don't line up in a grid. A square, not a pattern cut out of the cell: a discard would cost the far
 // land's open tiles (`fs_lod_open`) their hidden-surface removal on a phone's tiled GPU.
 const FAR_COVER_MARK: u32 = 5u;
-const FAR_COVER_LIFT: f32 = 0.03;
-const FAR_COVER_SHADE: f32 = 0.3;
 const FAR_COVER_SIDE: vec2<f32> = vec2(0.7, 0.9);
+// A far tuft (`vs_lod`'s `cover`): its model's height times this, this wide at its foot (times the
+// square root of its cell's side, so a coarser cell's one plant stands for a few), this share of
+// that at its top, its colour this dark, and its foot this much darker again than its top.
+const FAR_TUFT_HEIGHT: f32 = 1.0;
+const FAR_TUFT_WIDTH: f32 = 0.9;
+const FAR_TUFT_TAPER: f32 = 0.35;
+const FAR_TUFT_SHADE: f32 = 0.7;
+const FAR_TUFT_BASE: f32 = 0.6;
 
 // Where corner `corner` (0 or 1 across x and z) of the cover square of the cell at `cell` lies in it.
 fn far_cover_corner(cell: vec3<f32>, corner: vec2<f32>) -> vec2<f32> {

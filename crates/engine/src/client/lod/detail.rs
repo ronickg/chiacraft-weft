@@ -212,7 +212,10 @@ pub(super) fn plant_record(
     let pic = mesher::face_layers(c, info, bx.textures[dir] & face::TEX_MASK, dir)[0];
     let rgb = c.kind_color(pic.tint, Some(biome as u16));
     let mut q = quad(0, cell.x, y, cell.y, (1, 1, 1), pic.tex, 0, biome, 0xFF, light, 1);
-    q = lod_box(q, [0, 0, 0], [16, 16, 16], false);
+    // The model's height in sixteenths (the pack stands an upright tuft this tall: `vs_lod`).
+    let top = drawn.boxes.iter().map(|b| b.max[1]).fold(0.0f32, f32::max);
+    let top = if top <= 1.0 { top * 16.0 } else { top };
+    q = lod_box(q, [0, 0, 0], [16, (top.round() as u32).clamp(4, 16), 16], false);
     lod_set_gain(&mut q, lod_color_gain([16, 8, 0].map(|n| ((rgb >> n) & 255) as f32 / 255.0)));
     q[0] |= lod_face::PLANT << lod_face::TINT_SHIFT;
     out.push(q);
