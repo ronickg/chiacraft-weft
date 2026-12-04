@@ -783,9 +783,10 @@ impl VulkanBackend {
             // The driver's data only grows: every pipeline ever compiled stays, each shader edit
             // and setting adding a set (the 3060 laptop's reached 545 MB, a Mac's 172 MB hung in
             // vkCreatePipelineCache). Past `CACHE_GROWTH` times what a start from nothing kept
-            // (`clean_size`), or with no such size known, it starts from nothing again.
+            // (`clean_size`), or with no such size known, it starts from nothing again; never under
+            // `CACHE_FLOOR`.
             let clean = cache_file.as_ref().and_then(|f| clean_size(f));
-            if !cached.is_empty() && clean.is_none_or(|c| cached.len() as u64 > CACHE_GROWTH * c.max(1 << 20)) {
+            if cached.len() as u64 > CACHE_FLOOR && clean.is_none_or(|c| cached.len() as u64 > CACHE_GROWTH * c.max(1 << 20)) {
                 log::info!(
                     "pipeline cache {} MB (from nothing: {}), started again",
                     cached.len() >> 20,
@@ -2915,6 +2916,12 @@ impl PreparedPipeline {
 /// it again.
 const CACHE_GROWTH: u64 = 3;
 
+/// A pipeline cache this size or smaller is always kept (`CACHE_GROWTH`). A start from nothing that
+/// left a shader pack out keeps only the engine's sets, so the pack's growth past it looked like
+/// waste: a Pixel 10 (12-03) dropped its 17 MB cache (5 MB from nothing) and compiled the pack's
+/// 15 minutes again at every start. The cases the growth rule is for were 172 and 545 MB.
+const CACHE_FLOOR: u64 = 64 << 20;
+
 /// The pipeline cache's size when it was last written by a start that began it from nothing
 /// (`vulkan_pipelines.clean` beside `file`).
 fn clean_size(file: &std::path::Path) -> Option<u64> {
@@ -3133,7 +3140,8 @@ fn warm_batch(
                         .tag
                         .as_ref()
                         .is_none_or(|t| t.shaders == "engine" && t.set == weft_render::crumb::SET_PLAIN);
-                    let Some(_ticket) = compile_gate::enter(p.guess, p.key, first, &name, stop) else { break };
+                    let lane = if first { compile_gate::Lane::World } else { compile_gate::Lane::Rest };
+                    let Some(_ticket) = compile_gate::enter(p.guess, p.key, lane, &name, stop) else { break };
                     // Flushed: a driver that aborts (LLVM out of memory, a fail-fast no handler sees,
                     // 3060 Laptop 11-29) still leaves the line in logs/latest.log.
                     if stop.is_some()
@@ -3689,8 +3697,9 @@ impl Backend for VulkanBackend {
         // layout made alike finds again.
         self.compile_threads
             .push(std::thread::spawn(move || unsafe {
-                // chiacraft (first-compile-5): what a world opens on (`GpuTerrain`), before a pack's.
-                let _ticket = compile_gate::enter(guess, 0, true, &label, None);
+                // chiacraft (first-compile-5): the GPU terrain's (`GpuTerrain`), before a pack's; after
+                // the world set, which a world opens on without these (android-shaders, `Lane`).
+                let _ticket = compile_gate::enter(guess, 0, compile_gate::Lane::Compute, &label, None);
                 let started = std::time::Instant::now();
                 let stage = vk::PipelineShaderStageCreateInfo::default()
                     .stage(vk::ShaderStageFlags::COMPUTE)
@@ -3751,6 +3760,10 @@ impl Backend for VulkanBackend {
 
     fn ray_query(&self) -> bool {
         self.rt.is_some()
+    }
+
+    fn draw_count(&self) -> bool {
+        self.draw_count_fn.is_some()
     }
 
     fn create_blas(&mut self, geometries: &[BlasGeometry], label: &str) -> AccelId {

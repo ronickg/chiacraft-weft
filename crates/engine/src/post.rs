@@ -1244,6 +1244,24 @@ impl Post {
         let plain = [(String::new(), 1.0)];
         let active = if self.active.is_empty() { &plain[..] } else { &self.active[..] };
         let n = active.len().min(MAX_PASSES);
+        // chiacraft (12-04): the effects each frame runs, said when they change (`--log
+        // frame=debug`), to tell what a phone's screen-size "effects" time is spent on.
+        if crate::log::on(crate::log::Channel::Frame, log::Level::Debug) {
+            static SAID: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
+            let now = format!(
+                "{} at {}x{}, hdr {}, low {}",
+                active[..n].iter().map(|(name, s)| format!("{name}:{s:.2}")).collect::<Vec<_>>().join(" "),
+                fx.width,
+                fx.height,
+                hdr(),
+                self.use_low
+            );
+            let mut said = SAID.lock().unwrap();
+            if *said != now {
+                log::debug!(target: "frame", "post effects: {now}");
+                *said = now;
+            }
+        }
         let passes: Vec<Pass> = active[..n]
             .iter()
             .enumerate()
