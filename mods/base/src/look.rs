@@ -507,7 +507,9 @@ pub static LOOK_SUN_WHITE: Config<f32> = Config::named("look_sun_white");
 /// Far crowns' terms left out, bits (0 as made; a sweep knob, F2 forest 12-02): 1 the bottom shade, 2 the turned-face
 /// shade, 4 the clumps, 8 the colour from the leaves' opaque texels, 16 the sun and sky through them
 /// (`far_crown_sss`); and for a merged far cell of leaves (an imported world's trees), 32 the crown flag (every
-/// crown term on it), 64 only the colour from the opaque texels. World.wgsl `vs_lod`, `lod_color`.
+/// crown term on it), 64 only the colour from the opaque texels, 128 none of it (as before 12-03: since then a merged
+/// leaf cell is lit as a crown with the opaque texels' colour and no turned-face shade, 32 + 8 + 2 of the sweep).
+/// World.wgsl `vs_lod`, `lod_color`.
 pub static LOOK_CROWN_TEST: Config<f32> = Config::named("look_crown_test");
 /// The engine's map of the ground's height (`client::ground_map`), which the banks lie on: on with
 /// them (`register`'s frame hook keeps it so, however the banks were set).
@@ -825,7 +827,7 @@ pub fn register(r: &mut Registry) {
     crate::developer::page(r.config(&LOOK_EXPOSURE_LIFT).float(0.0, 0.0, 2.0));
     crate::developer::page(r.config(&LOOK_HUE_KEEP).float(0.0, 0.0, 1.0));
     crate::developer::page(r.config(&LOOK_SUN_WHITE).float(0.0, 0.0, 1.0));
-    crate::developer::page(r.config(&LOOK_CROWN_TEST).float(0.0, 0.0, 127.0));
+    crate::developer::page(r.config(&LOOK_CROWN_TEST).float(0.0, 0.0, 255.0));
     crate::developer::page(r.config(&LOOK_MIST_CLOCK).float(0.0, 0.0, 3.0));
     crate::developer::page(r.config(&LOOK_BLISS).bool(true));
     crate::developer::page(r.config(&MAT_NORMALS).float(1.0, 0.0, 1.0));
