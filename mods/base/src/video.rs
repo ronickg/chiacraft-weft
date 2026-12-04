@@ -760,17 +760,13 @@ fn apply(p: usize) {
     if p == ULTRA {
         crate::dlss::AUTO.set(false);
         ultra_extras();
-    } else if GPU_DLSS_MODES.get() != 0 && older_rtx() {
-        // An RTX 20 or 30 at native size (Ronald 12-04: a 3060 shouldn't need an upscaler): DLSS
-        // off, Auto too; the DLSS tab still offers every mode.
+    } else if GPU_DLSS_MODES.get() != 0 {
+        // Every RTX card at native size below Ultra: DLSS and its Auto off (Ronald 12-04: "we should
+        // not need to require upscalers, its more for super low end devices, so 3060 shouldn't
+        // require [it], only if u wanna max out maybe"; until then Auto, Quality at 1080p, Planner
+        // 11-25). Ultra keeps its DLSS (`ultra_extras`): the maxing out. The DLSS tab offers every mode.
         crate::dlss::AUTO.set(false);
         DLSS.set(0);
-        DLSS_RR.set(false);
-    } else if GPU_DLSS_MODES.get() != 0 {
-        // DLSS is live (an RTX card): on in Auto, its mode by the screen's height and its model by
-        // the GPU (`dlss::follow_auto`), as most RTX games start (Planner from Ronald, 11-25). Off
-        // is one step back on the DLSS tab's Mode row. Elsewhere the upscaler setting as before.
-        crate::dlss::AUTO.set(true);
         // Ray Reconstruction is Ultra's, for the path tracer's light: left on from it, Max with
         // nothing to denoise ran it at Quality, 11.75 of its 25.9 ms, under Ultra's 20 (3060
         // Laptop, w28; from a fresh start 0.65 and 91 fps, w39).
