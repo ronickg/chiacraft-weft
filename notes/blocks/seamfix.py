@@ -354,6 +354,8 @@ granite granite_gold_ore granite_iron_ore grass_top leaf_litter_deep limestone_s
 log_redwood log_sequoia mossy_cobblestone ochre_sandstone_side ochre_sandstone_top porites_coral_block
 red_sandstone_iron_ore red_sandstone_side red_sandstone_top redstone_ore sand slate_side slate_top
 staghorn_coral_block stone tin_ore weathered_limestone_side""".split()
+# log_redwood was fixed here too, but dev's variety-ready-12 made it a single tile (no variants) since.
+FAILING.remove("log_redwood")
 
 
 if __name__ == "__main__":

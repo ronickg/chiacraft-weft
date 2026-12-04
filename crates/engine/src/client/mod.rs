@@ -784,6 +784,10 @@ pub struct Client {
     /// (chiacraft) Each state's far particle kinds (`abi::comp::AMBIENT_FAR`), None until read;
     /// empty when no state has any.
     far_kinds: Option<Vec<Vec<u32>>>,
+    /// chiacraft (act-cost): the drawn blocks with far particles, by world cube, kept as cubes'
+    /// lights come and go (`WorldRenderer::take_light_changes`); None until made, or while there
+    /// are none to show. Reading every light in view each tick cost 2-7 ms at view 64.
+    far_emitters: Option<FxHashMap<IVec3, Vec<IVec3>>>,
     /// The frame's `Scene`, one buffer per frame in flight.
     scene_bufs: Vec<BufferId>,
     /// Sun shadows (`sun_shadows` packs): the shadow map, the shadow pass's scene per frame, and
@@ -1341,6 +1345,7 @@ impl Client {
             tick_rate: crate::world::TPS as f64,
             ambient_kinds: None,
             far_kinds: None,
+            far_emitters: None,
             scene_bufs: Vec::new(),
             shadow_map: None,
             shadow_bufs: Vec::new(),
@@ -3226,12 +3231,49 @@ impl Client {
                 .collect();
             if all.iter().all(Vec::is_empty) { Vec::new() } else { all }
         });
+        let changed = self.render.take_light_changes();
         let reach = crate::settings::far_particles();
         if kinds.is_empty() || reach <= 0.0 {
+            self.far_emitters = None;
             return;
         }
+        // chiacraft (act-cost): only the cubes whose lights changed are read again (a mesh's
+        // lights change whenever its blocks do); the state is still read each tick below.
+        let (render, world) = (&self.render, &self.world);
+        let emitters_of = |cube: IVec3| -> Vec<IVec3> {
+            render
+                .lit_blocks(cube)
+                .filter(|&p| {
+                    kinds
+                        .get(world.block(p) as usize)
+                        .is_some_and(|k| !k.is_empty())
+                })
+                .collect()
+        };
+        match &mut self.far_emitters {
+            Some(all) => {
+                for cube in changed {
+                    let found = emitters_of(cube);
+                    if found.is_empty() {
+                        all.remove(&cube);
+                    } else {
+                        all.insert(cube, found);
+                    }
+                }
+            }
+            none => {
+                *none = Some(
+                    render
+                        .lit_cubes()
+                        .map(|cube| (cube, emitters_of(cube)))
+                        .filter(|(_, found)| !found.is_empty())
+                        .collect(),
+                );
+            }
+        }
+        let Some(emitters) = &self.far_emitters else { return };
         let (eye, reach2) = (self.player.pos, reach * reach);
-        for p in self.render.lit_blocks() {
+        for &p in emitters.values().flatten() {
             if (p.as_dvec3() - eye).length_squared() > reach2 {
                 continue;
             }
@@ -4585,6 +4627,7 @@ impl Client {
         self.shadow_far_job = None;
         // chiacraft (`core:shadow_mid`): none this frame unless set below.
         self.shadow_mid.light = None;
+        self.shadow_mid.job = None;
         // `--no-shadows`: a benchmark leaving the shadow map out.
         let level = shadow_setting("core:shadows", 2.0) as u32;
         if level == 0
@@ -4690,7 +4733,8 @@ impl Client {
         self.shadow_far = (held * from_cam, level >= 2);
         // chiacraft (`core:shadow_mid`): the mid cascade, on the far map's light steps.
         if level >= 2 {
-            self.shadow_mid.prepare(gpu, dir, cam.pos, light_box);
+            self.shadow_mid
+                .prepare(gpu, dir, cam.pos, self.render.terrain_epoch, light_box);
         }
     }
 
@@ -4806,13 +4850,13 @@ impl Client {
     }
 
     /// chiacraft (`core:shadow_mid`): the mid cascade, the cubes alone, kept between frames as the
-    /// far one is (`ShadowMid::needs_draw`).
+    /// far one is, and a costly redraw drawn a share a frame (`ShadowMid::prepare`).
     fn render_mid_shadows(&mut self, gpu: &mut dyn Backend, list: &mut CommandList, frame: &FrameInfo, cam: &Camera, mut scene: Scene) {
         use crate::chiacraft::shadow_mid::MID_CASCADE;
-        let (Some(map), Some(light)) = (self.shadow_mid.map, self.shadow_mid.light) else { return };
-        if !self.shadow_mid.needs_draw(self.render.terrain_epoch) {
-            return;
-        }
+        let Some(job) = self.shadow_mid.job.take() else { return };
+        let began = std::time::Instant::now();
+        // Its light from where the camera is now: each share lands where the others do in the map.
+        let light = job.anchored * glam::Mat4::from_translation((cam.pos - job.anchor).as_vec3());
         while self.shadow_mid.bufs.len() < gpu.frames_in_flight() {
             let b =
                 gpu.create_buffer(size_of::<Scene>() as u64, weft_render::usage::STORAGE | weft_render::usage::HOST, "mid shadow scene");
@@ -4823,10 +4867,13 @@ impl Client {
         scene.shadow_mid = [0.0; 4];
         let buf = self.shadow_mid.bufs[frame.slot];
         gpu.mapped(buf)[..size_of::<Scene>()].copy_from_slice(bytemuck::bytes_of(&scene));
-        list.push(weft_render::Cmd::BeginPass { motion: None, color: None, depth: Some((map, Some(0.0))) });
+        // Cleared by the first share, kept by the others.
+        let clear = if job.part == 0 { Some(0.0) } else { None };
+        list.push(weft_render::Cmd::BeginPass { motion: None, color: None, depth: Some((job.target, clear)) });
         self.render
-            .draw_shadow(gpu, list, frame, cam, light, buf, MID_CASCADE, &[], false, (0, 1));
+            .draw_shadow(gpu, list, frame, cam, light, buf, MID_CASCADE, &[], false, (job.part, job.parts));
         list.push(weft_render::Cmd::EndPass);
+        self.shadow_mid.share_drawn(began.elapsed().as_secs_f32());
     }
 
     /// The near cascade: the terrain and the models, the player's own body too.

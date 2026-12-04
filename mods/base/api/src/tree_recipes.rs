@@ -203,6 +203,25 @@ pub const RECIPES: &[Recipe] = &[
         ragged: 0.5,
         ..Recipe::BASE
     },
+    // A blue palo verde (Parkinsonia florida, variety B9): the desert washes' tree, the mesquite's
+    // low fork, taller and more upright, a thin airy crown.
+    Recipe {
+        log: "base:palo_verde_log",
+        height: 7.0,
+        width_loss: 0.1,
+        drift: 10.0,
+        lean: 4.0,
+        branch_start: 0.4,
+        branch_every: 0.5,
+        branch_count: 3,
+        branch_angle: 45.0,
+        branch_width: 0.8,
+        fork: true,
+        leaf_r: 2.1,
+        leaf_ry: 1.0,
+        ragged: 0.6,
+        ..Recipe::BASE
+    },
     // The acuri palm (Attalea phalerata): a short stout trunk, a little bent, a big crown of long
     // fronds sweeping out and down.
     Recipe {

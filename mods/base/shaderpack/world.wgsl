@@ -934,8 +934,16 @@ fn bliss_sun_sheen(n: vec3<f32>, rel: vec3<f32>, wet: f32) -> vec3<f32> {
 }
 
 // `paint` the tint the light takes (a biome's grass and leaf colour, `in.color`; white under snow).
+// `base:mat_shadow_flat`: the mapped normal `SHADOW_FOR.xyz` (w 1 when set, by `shade_soft_lit`) asks the
+// sun's map with the face's own `SHADOW_N` instead; any other normal as it is.
+var<private> SHADOW_FOR: vec4<f32> = vec4(0.0);
+var<private> SHADOW_N: vec3<f32> = vec3(0.0);
+fn shadow_normal(n: vec3<f32>) -> vec3<f32> {
+    return select(n, SHADOW_N, SHADOW_FOR.w > 0.5 && all(SHADOW_FOR.xyz == n));
+}
+
 fn surface_light(in: VOut, n: vec3<f32>, paint: vec3<f32>, ao: f32) -> vec3<f32> {
-    let shadow = sun_shadow(in, n);
+    let shadow = sun_shadow(in, shadow_normal(n));
     var light = paint * light_on(n, in.light, shadow, ao, in.pos, in.rel);
     // Where the land is lit from the physical sky, leaves and plants as any block, as Ronald's Bliss
     // (SSS type 3 with no LabPBR pack: no light through them, no extra sun, no hold-back), apart
@@ -1049,6 +1057,13 @@ fn shade_soft(in: VOut, albedo_in: vec4<f32>, soft: f32) -> vec4<f32> {
 
 // `shade_soft` before the haze: the light on the surface and the placed lights' glow in the air
 // before it (distant terrain hazes it once for land and water alike, `lod_color`).
+// The uv `mat_normal` differentiates for the normal map's frame (`base:mat_seam_uv`): the face's own uv, as
+// every texture read here, or (0, as made) its `fract`, which wraps a whole tile in the helper lanes a 2x2
+// quad on the face's edge runs just past it, and gave those quads a wrong frame (dashes along block edges).
+fn mat_frame_uv(in: VOut) -> vec2<f32> {
+    return select(fract(in.uv), in.uv, fantasy_opt(OPT_MAT_SEAM_UV) > 0.5);
+}
+
 fn shade_soft_lit(in: VOut, albedo_in: vec4<f32>, soft: f32) -> vec4<f32> {
     let n0 = normalize(mix(normalize(in.normal), vec3(0.0, 1.0, 0.0), soft * 0.5));
     // A texture's material maps (LabPBR `_s`/`_n`, the showcase blocks': polished stone, glazed
@@ -1056,7 +1071,7 @@ fn shade_soft_lit(in: VOut, albedo_in: vec4<f32>, soft: f32) -> vec4<f32> {
     // metal loses its own diffuse light to the sun's highlight and the sky's reflection. Textures
     // without maps are as before.
     let mat = shade_mat(in, albedo_in.rgb);
-    let n = mat_normal(mat, n0, in.rel, fract(in.uv));
+    let n = mat_normal(mat, n0, in.rel, mat_frame_uv(in));
     let dnx = dpdx(n);
     let dny = dpdy(n);
     MAT_NVAR = min(0.5 * (dot(dnx, dnx) + dot(dny, dny)), 0.18);
@@ -1074,6 +1089,13 @@ fn shade_soft_lit(in: VOut, albedo_in: vec4<f32>, soft: f32) -> vec4<f32> {
     if in.kind.z == 0u {
         snow = snow_on(n, in.pos, in.light.x, snow_cover(in.slot >> 16u, in.pos));
         albedo = vec4(mix(albedo.rgb, vec3(0.86, 0.9, 0.95), snow), albedo.a);
+    }
+    // The sun's map asked off the face's own normal (`base:mat_shadow_flat`), as Bliss's shadow fix: off
+    // the mapped one, each texel's tilt moved the lookup and steep bevels (the slate's grout rows)
+    // crossed the map's texel stairs in dashes.
+    if fantasy_opt(OPT_MAT_SHADOW_FLAT) > 0.5 {
+        SHADOW_FOR = vec4(n, 1.0);
+        SHADOW_N = n0;
     }
     var light = surface_light(in, n, mix(in.color, vec3(1.0), snow), ao);
     // (Not where the land is lit from the physical sky: Ronald's Bliss has no emissive boost, EMISSIVE
@@ -1604,9 +1626,14 @@ fn pom_uv(in: VOut, du: vec2<f32>, dv: vec2<f32>) -> vec2<f32> {
     // that falls in the face's own shadow: black grout, lit tile tops, darker lower bevels, near the eye
     // only. Here the same depth test smoothly (no acne: Ronald's "match without" the blotch). Its sun's
     // highlight goes too (`sun_shadow` carries `POM_SUN`). The slate's tan grout, sl5 11-29.
-    if cos_l > 0.0 && fantasy_opt(OPT_MAT_POM_DEEP) > 0.5 {
-        let b = max(in.dist / 128.0, 0.05);
-        POM_SUN *= 1.0 - smoothstep(b * 0.6, b * 0.95, f_hit * depth);
+    // 1: dark where the depth passes the offset, as Bliss's compare (no bias; its filter softens it about
+    // it, the researcher's bliss_source_diff section 10), the offset capped at a block as Bliss's; 2: from
+    // 0.6 of it (darker grout, a little on the tile tops; the first try).
+    let deep = round(fantasy_opt(OPT_MAT_POM_DEEP));
+    if cos_l > 0.0 && deep > 0.5 {
+        let b = clamp(in.dist / 128.0, 0.05, 1.0);
+        let z = f_hit * depth;
+        POM_SUN *= 1.0 - select(smoothstep(b * 0.9, b * 1.1, z), smoothstep(b * 0.6, b * 0.95, z), deep > 1.5);
     }
     return uv;
 }
@@ -2483,7 +2510,7 @@ fn gbuffer(in: VOut, albedo: vec4<f32>) -> GbOut {
         return GbOut(vec4(paint, glow), vec4(normalize(in.normal), 1.0), vec4(0.0));
     }
     let m = shade_mat(in, albedo.rgb);
-    let n = mat_normal(m, normalize(in.normal), in.rel, fract(in.uv));
+    let n = mat_normal(m, normalize(in.normal), in.rel, mat_frame_uv(in));
     let metal = m.metal > 0.5;
     // No maps, no shine (as the world's pass, which adds `mat_shine` only with them): F0 0.
     let f0 = select(select(m.f0, paint, metal), vec3(0.0), !m.has);

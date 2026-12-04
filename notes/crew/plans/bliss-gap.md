@@ -1559,3 +1559,54 @@ fixed exposure 0.036, cloud day 0. Not the same: land past 16 chunks (Bliss DH, 
   Bliss's cauliflower edges, the same as at noon. **Ring loops fixed:** fbm 4 (3-octave fine erosion) removes them
   (rings_zoom). Now as made, 8bbc823b5 (`look_cloud_fbm` 0 keeps the one octave for A/Bs); shadercheck4 all ok. Cost:
   2 more noise3 per erosion read; read from the next look's frame times.
+- (11-29) **Slate grout fixed: sl5 cause, sl6 before/after** (sl6/sheets, posted). sl5's debug 17 (texel colour under white
+  light) read the slate right; 18 (colour x its own light, no shine) had dark grout, so the tan was the sun and its x10
+  highlight. Bliss's direct view: grout 46 with POM, 218 without. Its POM writes the shifted depth (all_solid.fsh
+  gl_FragDepth) and its shadow lookup moves out by clamp(dist/128, 0.05, 1) blocks (Shadows.glsl), so texels deeper than that
+  fall in the face's own shadow (the blotch is this test's edge). Ours: `base:mat_pom_deep` (pom_uv, read raw; off by default).
+  2 (cut from 0.6 of the offset) gives black grout (darkest 8%: 93 before, 48, Bliss 17); 1 (centred) barely moves it (89).
+  At depth 1 every sunlit face loses its sun (tile tops deeper than the offset), so it pairs with depth 0.2.
+  **Default decided (Manager):** mat_pom_depth 0.2 + mat_pom_deep 2, switched on in the commit that closes the seams (issue 3).
+  - **Row: slate tile brightness** (issue 5). Hue matches (tile Lab a/b: ours 2.1/18.5, Bliss 2.0/17.7); lightness doesn't
+    (L* 70.8 against 50.7; the floor 86.7 against 82.5). Over the wall, L p90 211 against 193 but p50 138 against 94: most of
+    the gap is Bliss's tiles losing part of their sun to the same POM shadow test (its direct view: tiles 210 with POM, 255
+    without), the rest our highlight (diffuse alone 154, about +40 with it). Next: both debug views at half exposure (the
+    tops clip at 0.036), then decide between a wider cut and a weaker highlight on slate.
+  - **Row: bloom halo along the grout** (Manager, sl6 zoom): with the grout black, our bloom spreads a warm glow over every
+    line; Bliss has none. Next: fix 2 at bloom 1 against 2, then our bloom's threshold and radius against Bliss's
+    (composite11).
+- (11-29 ~18:25) **PAUSED (Ronald, via Manager: the 5090 and the crew go to speed and LOD pop-in).** Branch head as committed
+  with this note; dev c06b19963 and 17f52e1ea merged in (join fix, wall_foot_fix out, the crash marker read once). Last tree on
+  the 5090: 78669c062. Every new option below is off by default, so the branch draws as dev's look does.
+  Chains: gx12 (sl8) and gx14's cmsun3 pair had already taken slots when the pause came, so those three games were left to
+  finish; gx14 was stopped before cme2 and sl7. A watcher removes E:\gpu.wait.bliss-parity when they end. No chain queued.
+  Where each item stands:
+  - **sl8, the slate's dashed line along a block edge** (Ronald's crop; pom-maps' slices: only on the y 201 edge, with POM
+    off too). sl5's toggles: gone only with normals off (contact, SSAO, sharpen, reflections and the highlight leave it).
+    Cause (pom-maps' reading, agreed): `mat_normal` differentiates `fract(in.uv)`; a 2x2 quad on a face's edge runs its
+    helper lanes just past the face, where fract wraps a tile, so that quad gets a wrong frame. Fix `base:mat_seam_uv`
+    (2cd0ab0a5, notes 78669c062): the frame from in.uv. Also `base:mat_shadow_flat` (e4c4b0572): the sun's lookups with the
+    face's normal, not the mapped one (Bliss's shadow fix). sl8 shoots flat 0/1 x seam 0/1, POM off and 0.2 + deep 2.
+    On resume: read sl8 (images/bliss-parity/2026-11-29/sl8/ours, if the run finished), check its first shot full size, then
+    switch the ones that clear the dashes on together with mat_pom_depth 0.2 + mat_pom_deep 2 (the seam commit). pom-maps'
+    pd1 (bricks, stone bricks: block edges against interior mortar) confirms the seam cause on other textures.
+  - **cmsun3, low-sun haze, fog off on both sides** (Manager: ours milkier and greyer, near trees dull, fewer shafts at
+    cmsun2). If it finished, read it against Bliss's half: if the milk stays with fog off, it is a row (haze or shaft
+    strength at a low sun); researcher's lead: our cloudy fog +10-18% denser below y 80, and our bloom add on auto exposure
+    under look_exposure_fixed (post.wgsl:783).
+  - **cme2, cloud edges: shipped / look_cloud_fbm 5 / Bliss's noise (bn2)** at d03, d09, d20. Not run. If fbm 5 looks like bn2,
+    it becomes the default (Manager). Captioned sheet with capsheet.py.
+  - **sl7, slate tile brightness and the bloom halo**: ours at half exposure 0.018 (plain, sun, sky, d18, no highlight, bloom 1
+    and 2) beside Bliss's plain / DIRECT / INDIRECT at 0.018 (sb_*_half.txt). Not run. Decides a wider cut or a weaker
+    highlight on slate; the halo row then goes to our bloom's threshold and radius against Bliss's composite11.
+  To resume: deploy the branch head (deploy.sh), then one chain: sl8 if not read, cme2, sl7 + the Bliss half-exposure set
+  (chain_gx14.sh's steps after cmsun3 are the template). Give each concurrent chain its own GL_WHO suffix
+  (bliss-parity-<chain>), with deploy.sh's match widened to ^bliss-parity (Manager 11-29), so waiters don't share a place.
+  The POM-on-every-texture plan (notes/research/pom-all-textures-2026-11-29.md) builds on mat_pom_deep, the seam fixes and
+  the tile brightness row.
+  - (18:36) **sl8 ran but shot nothing:** the tree's first game (78669c062) spent 192 s importing the world and 409 s warming
+    its pipelines (5113 s of compiling), and the 900 s game limit stopped it before the first shot. On resume, rerun sl8
+    on the same tree (now warm) or give a fresh tree's first run 1800 s.
+  - (18:40) **cmsun3 landed, not yet read** (images/bliss-parity/2026-11-29/cmsun3): ours exit 0, six shots (new, noclouds,
+    bn1mist at morning_east and afternoon_west); Bliss's noclouds at both poses. On resume: first shots full size, then the
+    captioned sheet and the milk question against Bliss's half. My wait mark is gone; no bliss-parity slot held.

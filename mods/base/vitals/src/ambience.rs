@@ -42,7 +42,7 @@ const fn s(biome: &'static str, birds: f32, night: f32, dry: f32, swamp: f32, su
 
 /// Every biome with a climate (`climate::BIOMES`; the test ties them).
 #[rustfmt::skip]
-pub const SCAPES: [Scape; 26] = [
+pub const SCAPES: [Scape; 27] = [
     //  biome                      birds night dry  swamp surf owls ravens
     s("base:plains",               0.55, 0.80, 0.0, 0.0,  0.0, 0.10, 0.20),
     s("base:forest",               1.00, 0.70, 0.0, 0.0,  0.0, 0.80, 0.30),
@@ -60,6 +60,7 @@ pub const SCAPES: [Scape; 26] = [
     s("base:savanna",              0.50, 0.90, 0.60, 0.0, 0.0, 0.10, 0.10),
     s("base:desert",               0.05, 0.40, 1.00, 0.0, 0.0, 0.0,  0.20),
     s("base:swamp",                0.50, 0.90, 0.0, 1.00, 0.0, 0.40, 0.20),
+    s("base:zz_cypress_swamp",     0.60, 1.00, 0.0, 1.00, 0.0, 0.70, 0.10),
     s("base:beach",                0.20, 0.50, 0.0, 0.0,  1.0, 0.0,  0.0),
     s("base:lagoon",               0.30, 0.60, 0.0, 0.20, 0.7, 0.0,  0.0),
     s("base:ocean",                0.0,  0.0,  0.0, 0.0,  1.0, 0.0,  0.0),
