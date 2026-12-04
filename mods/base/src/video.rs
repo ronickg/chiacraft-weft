@@ -97,7 +97,7 @@ pub(crate) fn scale_of(v: f64, window: [u32; 2]) -> f64 {
 }
 
 /// The frames a second the preset the Quality row shows would give here (`video_costs::preset_fps`):
-/// what its view, distant terrain and features cost over what they are now, and its render scale.
+/// what its render scale, view, distant terrain and features cost over what they are now.
 pub(crate) fn preset_fps_now(window: [u32; 2]) -> Option<i64> {
     let q = usize::try_from(QUALITY.get()).ok()?;
     let (values, step) = (preset(q)?, preset_step(q)?);
@@ -106,7 +106,7 @@ pub(crate) fn preset_fps_now(window: [u32; 2]) -> Option<i64> {
         crate::video_costs::Cost::None => 0.0,
     };
     let mut delta = 0.0;
-    for i in [ROW_VIEW, ROW_LOD] {
+    for i in [ROW_RENDER_SCALE, ROW_VIEW, ROW_LOD] {
         delta += ms(ROWS[i].key, values[i]) - ms(ROWS[i].key, (ROWS[i].get)());
     }
     for (f, row) in FEATURE_ROWS.iter().enumerate() {
@@ -115,7 +115,7 @@ pub(crate) fn preset_fps_now(window: [u32; 2]) -> Option<i64> {
             delta += ms(row.key, step as f64) - ms(row.key, now);
         }
     }
-    crate::video_costs::preset_fps(q, delta, scale_of(values[ROW_RENDER_SCALE], window), values[ROW_FPS_CAP])
+    crate::video_costs::preset_fps(q, delta, values[ROW_FPS_CAP])
 }
 
 /// The values waiting go to the engine, while no world is open (render targets made afresh then,
@@ -1843,7 +1843,7 @@ pub fn register(r: &mut Registry) {
                 group_heading(ui, t, "look");
                 row_ui(ui, t, &LOOK_ROWS, 0, step_look);
                 group_heading(ui, t, "distance");
-                for i in [ROW_VIEW, ROW_LOD] {
+                for i in [ROW_RENDER_SCALE, ROW_VIEW, ROW_LOD] {
                     row_ui(ui, t, &ROWS, i, step);
                 }
                 // The distant terrain's detail: the engine's, so here with the pack on or off.

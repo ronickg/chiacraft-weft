@@ -71,6 +71,10 @@ const TABLE: &[(&str, f64, f64, f64, f64, f64)] = &[
     ("shadows", 1.0, 0.38, f64::NAN, f64::NAN, f64::NAN),
     ("shadows", 2.0, 0.42, f64::NAN, f64::NAN, f64::NAN),
     ("shadow_warp", 1.0, 0.11, f64::NAN, f64::NAN, f64::NAN),
+    // The render scale at 100% over 50%: on the 5090 Low (50%) and Medium (100%, its view, land
+    // and features a step up too) differed by 0.10 ms in all, so the passes are not bound by the
+    // pixels there; the Infinix (android-shaders 12-04, plain look, Low): 50% 75.4 ms, 100% 159.9.
+    ("render_scale", 1.0, 0.10, f64::NAN, f64::NAN, 85.0),
     ("dof", 2.0, 0.03, f64::NAN, f64::NAN, f64::NAN),
     ("far_ao", 2.0, 0.03, f64::NAN, f64::NAN, f64::NAN),
     ("bloom_levels", 1.0, 0.10, f64::NAN, f64::NAN, f64::NAN),
@@ -339,16 +343,14 @@ pub fn cost(window: [u32; 2], key: &str, value: f64) -> Cost {
     if let Some(ms) = measured(window, key, value) {
         return Cost::Measured(ms);
     }
-    // The render scale changes how many pixels every pass draws: its cost over the smallest
-    // scale is the pixel-bound share of the GPU's frame now, grown by the pixels.
+    // The render scale: its cost at 100% over 50% from the table (measured on each machine), and
+    // in between by the pixels drawn. Read at start, so never in a sweep.
     if key == "render_scale" {
-        let pixel_ms = live_pixel_ms();
-        let now = (RENDER_SCALE.get() as f64).max(0.25);
         let at = crate::video::scale_of(value, window);
-        if pixel_ms <= 0.0 {
-            return Cost::None;
-        }
-        return Cost::Estimate((pixel_ms * (at * at - 0.25) / (now * now)).max(0.0));
+        return match estimate(window, key, 1.0) {
+            Some(full) => Cost::Estimate((full * (at * at - 0.25) / 0.75).max(0.0)),
+            None => Cost::None,
+        };
     }
     match estimate(window, key, value) {
         Some(ms) => Cost::Estimate(ms),
@@ -369,16 +371,6 @@ fn window() -> [u32; 2] {
 /// The GPU's ms a frame now, smoothed.
 pub fn live_gpu() -> f64 {
     LIVE.lock().unwrap()[0] as f64
-}
-
-/// The passes that grow with the pixels (world, translucent, effects), smoothed as `LIVE`.
-static LIVE_PIXEL: Mutex<f32> = Mutex::new(0.0);
-
-/// The GPU's ms a frame that grows with the pixels: the pixel-bound passes where the backend splits
-/// the frame, else `PIXEL_SHARE` of it.
-fn live_pixel_ms() -> f64 {
-    let p = *LIVE_PIXEL.lock().unwrap() as f64;
-    if p > 0.0 { p } else { live_gpu() * PIXEL_SHARE }
 }
 
 /// A sweep in progress: its rows, the (row, value) steps, the step it is at, how long it has
@@ -485,9 +477,6 @@ fn frame(c: &Client) {
         for i in 0..3 {
             l[i] = if l[i] == 0.0 { now[i] } else { l[i] + (now[i] - l[i]) * k };
         }
-        let pixel = st.gpu_parts[3] + st.gpu_parts[4] + st.gpu_parts[5];
-        let mut p = LIVE_PIXEL.lock().unwrap();
-        *p = if *p == 0.0 { pixel } else { *p + (pixel - *p) * k };
     }
     let mut guard = SWEEP.lock().unwrap();
     let Some(s) = guard.as_mut() else { return };
@@ -589,11 +578,6 @@ fn finish(s: &mut Sweep) {
     weft_sdk::info!("video costs: done ({sig})");
 }
 
-/// How much of a frame's GPU time grows with the pixels drawn (the rest: shadow maps, far terrain
-/// and particles made, uploads). The 5090's passes at 1080p, Max: world, translucent and effects
-/// against the frame: 3.6 of 5.7 ms (sc1, 12-04; the shadow pass, 2.1, does not grow).
-const PIXEL_SHARE: f64 = 0.6;
-
 /// The GPU's ms at each preset on the machines we bench (Low, Medium, High, Max, Phone, Ultra; NaN
 /// not benched), for a GPU whose name holds the first: before a world's frames say more.
 const PRESET_TABLE: &[(&str, [f64; 6])] = &[
@@ -603,14 +587,12 @@ const PRESET_TABLE: &[(&str, [f64; 6])] = &[
 ];
 
 /// The frames a second preset `q` gives here (Low 0 .. Max 3, Phone 5, Ultra 6), an estimate:
-/// the frame now with the costs of what moves (`delta`, ms, and the render scale's pixels `scale`
-/// against now's), or before a world the bench's table for this GPU. `cap`: the preset's frame cap.
-pub fn preset_fps(q: usize, delta: f64, scale: f64, cap: f64) -> Option<i64> {
+/// the frame now with the costs of what moves (`delta`, ms), or before a world the bench's table
+/// for this GPU. `cap`: the preset's frame cap.
+pub fn preset_fps(q: usize, delta: f64, cap: f64) -> Option<i64> {
     let base = frame_base();
     let ms = if base >= 0.2 {
-        let now = (RENDER_SCALE.get() as f64).max(0.25);
-        let pixels = scale * scale / (now * now);
-        (base + delta) * (1.0 - PIXEL_SHARE + PIXEL_SHARE * pixels)
+        base + delta
     } else {
         let name = GPU_NAME.get().to_lowercase();
         let col = match q {
