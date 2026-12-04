@@ -145,7 +145,7 @@ impl<'a> Detail<'a> {
                 outside.insert(p, (biome, spans.clone()));
             }
             let column = columns.entry(p).or_insert_with(|| {
-                Arc::new(LodColumn { x: p.x, z: p.y, y: 0, top: 0, under: 0, light: 0, spans: Vec::new(), removed_scatter: Vec::new() })
+                Arc::new(LodColumn { x: p.x, z: p.y, y: 0, top: 0, under: 0, light: 0, spans: Vec::new(), removed_scatter: Vec::new(), plant: 0 })
             });
             let column = Arc::make_mut(column);
             spans.append(&mut column.spans);

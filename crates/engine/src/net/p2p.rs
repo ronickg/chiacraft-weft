@@ -46,7 +46,7 @@ const BANS_ALPN: &[u8] = b"chiacraft/bans/1";
 /// 33 merged in at the 12-03 sync (writable signs, the player list, debug gizmos, predicted menu
 /// actions, mob AI), with ours on top. The hello stays ours (it carries a portal's travel ticket),
 /// without Weft's game version after it.
-pub const PROTOCOL: u32 = 28;
+pub const PROTOCOL: u32 = 29;
 pub const MAX_FRAME: usize = 64 << 20;
 
 /// A data package the host's world plays with: id, version, hash (hex), size in bytes, its

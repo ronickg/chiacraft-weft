@@ -1235,7 +1235,12 @@ fn mesh(
                 }
                 let (_, biome, _, light) = at(i, j);
                 let p = IVec3::new(at_pos.x, y, at_pos.y);
-                let state = match (&plant_states, &mut detail) {
+                // A saved plant (an imported world's grass or flower), or a saved none, first.
+                let saved = columns.get(&at_pos).map_or(0, |col| col.plant);
+                let state = match (saved, &plant_states, &mut detail) {
+                    (crate::server::lod_tops::NO_PLANT, ..) => 0,
+                    (s, ..) if s != 0 => s,
+                    (_, plant_states, detail) => match (plant_states, detail) {
                     (Some(states), detail) => {
                         let hook = states[(i + 1) as usize][(j + 1) as usize];
                         if let Some(detail) = detail
@@ -1247,6 +1252,7 @@ fn mesh(
                     }
                     (None, Some(detail)) => detail.plant_at(p),
                     (None, None) => 0,
+                    },
                 };
                 let top = detail::plant_record(c, IVec2::new(i, j), y, state, biome, ground_light(i, j, y, light), &mut plant_mesh);
                 if top > y {
@@ -4853,7 +4859,7 @@ mod tests {
         let (o, size, b) = (key.origin(), key.size(), sample_margin(1, 1));
         let (lo, hi) = (o - IVec2::splat(b), o + IVec2::splat(size + b - 1));
         let mut saved = SavedColumns::default();
-        let col = |x, z, light| LodColumn { x, z, y: 40, top: 1, under: 2, light, spans: Vec::new(), removed_scatter: Vec::new() };
+        let col = |x, z, light| LodColumn { x, z, y: 40, top: 1, under: 2, light, spans: Vec::new(), removed_scatter: Vec::new(), plant: 0 };
         let inside = [(lo.x, lo.y), (hi.x, hi.y), (lo.x + 5, hi.y)];
         let outside = [(lo.x - 1, lo.y), (hi.x + 1, hi.y), (lo.x, hi.y + 1)];
         for (x, z) in inside.into_iter().chain(outside) {
