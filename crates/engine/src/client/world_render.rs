@@ -1002,14 +1002,11 @@ impl WorldRenderer {
                     descs.push(desc(s, "vs_lod", Some(entry), true, depth_write, Blend::None, true));
                 }
             }
-            if ["fs_opaque_fade", "fs_cutout_fade", "fs_translucent_fade"]
-                .iter()
-                .all(|e| crate::packs::pack_uses("world.wgsl", e))
-            {
+            if crate::packs::pack_uses("world.wgsl", "fs_opaque_fade") {
                 for vs in ["vs_face", "vs_quad"] {
                     descs.push(desc(s, vs, Some("fs_opaque_fade"), true, depth_write, Blend::None, true));
-                    descs.push(desc(s, vs, Some("fs_cutout_fade"), true, depth_write, Blend::None, true));
-                    descs.push(desc(s, vs, Some("fs_translucent_fade"), true, depth_read, Blend::Alpha, true));
+                    descs.push(desc(s, vs, Some(fade_entry(s, "fs_cutout_fade", "fs_cutout")), true, depth_write, Blend::None, true));
+                    descs.push(desc(s, vs, Some(fade_entry(s, "fs_translucent_fade", "fs_translucent")), true, depth_read, Blend::Alpha, true));
                 }
             }
         }
@@ -1505,28 +1502,27 @@ impl WorldRenderer {
         (layer == 1 && kind < 2).then(|| (s[kind as usize * 2], s[kind as usize * 2 + 1]))
     }
 
-    /// `fade_pipes`: None when the pack lacks `fs_opaque_fade`, `fs_cutout_fade` or
-    /// `fs_translucent_fade`, or one fails.
+    /// `fade_pipes`: None when the pack lacks `fs_opaque_fade`, or one fails. Cutout and
+    /// translucent draw with `fs_cutout_fade` and `fs_translucent_fade` where the shader has them,
+    /// else with their plain fragments, which then fade by themselves (`fade_entry`).
     fn fade_pipelines(gpu: &mut dyn Backend, shader: &Shader) -> Option<[PipelineId; 6]> {
         // chiacraft (lod-ab, 11-29): the engine's own `world.wgsl` has them too (shaders off).
         let pack = crate::packs::pack_source("world.wgsl").is_some();
-        if pack
-            && !["fs_opaque_fade", "fs_cutout_fade", "fs_translucent_fade"]
-                .iter()
-                .all(|e| crate::packs::pack_uses("world.wgsl", e))
-        {
+        if pack && !crate::packs::pack_uses("world.wgsl", "fs_opaque_fade") {
             return None;
         }
+        let cutout = fade_entry(shader, "fs_cutout_fade", "fs_cutout");
+        let translucent = fade_entry(shader, "fs_translucent_fade", "fs_translucent");
         let solid = Some(DepthState { write: true, compare: Compare::GreaterEqual });
         let see_through = Some(DepthState { write: crate::packs::translucent_depth(), compare: Compare::GreaterEqual });
         let mut made = Vec::new();
         for (label, vs, fs, depth, blend) in [
             ("faces opaque fading", "vs_face", "fs_opaque_fade", solid, Blend::None),
-            ("faces cutout fading", "vs_face", "fs_cutout_fade", solid, Blend::None),
-            ("faces translucent fading", "vs_face", "fs_translucent_fade", see_through, Blend::Alpha),
+            ("faces cutout fading", "vs_face", cutout, solid, Blend::None),
+            ("faces translucent fading", "vs_face", translucent, see_through, Blend::Alpha),
             ("quads opaque fading", "vs_quad", "fs_opaque_fade", solid, Blend::None),
-            ("quads cutout fading", "vs_quad", "fs_cutout_fade", solid, Blend::None),
-            ("quads translucent fading", "vs_quad", "fs_translucent_fade", see_through, Blend::Alpha),
+            ("quads cutout fading", "vs_quad", cutout, solid, Blend::None),
+            ("quads translucent fading", "vs_quad", translucent, see_through, Blend::Alpha),
         ] {
             match gpu.create_pipeline(&PipelineDesc {
                 label,
@@ -4613,4 +4609,14 @@ fn warm_rank(fragment: Option<&str>) -> u8 {
         Some(_) => 6,
         None => 8,
     }
+}
+
+/// chiacraft (first-compile-2, 12-04): the fragment the fading pipelines draw cutout or
+/// translucent blocks with: `fade` where the shader has it, else `plain`, which then leaves the
+/// pixels where the cubes end to distant terrain by itself (the pack's `fs_cutout` and
+/// `fs_translucent` ask `faded`; outside the band it never discards). One compile instead of
+/// two of the pack's biggest (`fs_translucent` and its fading twin, ~100 s each on a 3060
+/// laptop's first start).
+fn fade_entry(shader: &Shader, fade: &'static str, plain: &'static str) -> &'static str {
+    if shader.module.entry_points.iter().any(|e| e.name == fade) { fade } else { plain }
 }
