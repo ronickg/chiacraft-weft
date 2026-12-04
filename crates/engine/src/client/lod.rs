@@ -1192,10 +1192,17 @@ fn mesh(
     let (mut lo, mut hi) = (i32::MAX, i32::MIN);
     let mut plant_mesh = Vec::new();
     let mut cover = cover;
-    if let (Some(detail), Some(cells)) = (&mut detail, &mut cover) {
+    // chiacraft (far-cover, 12-04): a level-0 tile's plants are read from its blocks whether or not
+    // a feature gives the land a cover (`surface_cover`): no mod does, so no far plant was ever made,
+    // and the pack had none to darken the ground with past where the tufts stop (`vs_lod`'s cover).
+    if let Some(detail) = &mut detail {
         for j in 0..CELLS {
             for i in 0..CELLS {
-                let cell = &mut cells[(i + 1) as usize][(j + 1) as usize];
+                let mut no_cell = None;
+                let cell = match &mut cover {
+                    Some(cells) => &mut cells[(i + 1) as usize][(j + 1) as usize],
+                    None => &mut no_cell,
+                };
                 let y = column(&h, i, j) + 1;
                 let at_pos = origin + IVec2::new(i, j);
                 if over(i, j) != (0, 0)
