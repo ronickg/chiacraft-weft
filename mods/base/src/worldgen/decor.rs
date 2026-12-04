@@ -89,6 +89,88 @@ mod lap {
     }
 }
 
+/// The share of a column that grows a flower and grass (`decorate`'s plant roll): a meadow noise
+/// (0 to 1, patches some 14 blocks across) thickens the grass where it's high and thins it where
+/// it's low, the biome's cover on average; flowers come in patches of one kind where it's highest.
+fn plant_chances(seed: u64, wx: i32, wz: i32, b: u32) -> (f64, f64) {
+    let meadow = ((fixed::perlin2(fixed::seed32(seed, 0x3EAD), wx * 16, wz * 16, 14 * 16) + 4096) as f64 / 8192.0).clamp(0.0, 1.0);
+    let grass_chance = (GRASS_COVER
+        .on_biome(b)
+        .unwrap_or(vitals::forage::GRASS_COVER_ELSE) as f64
+        * (0.35 + 1.3 * meadow))
+        .min(0.9);
+    let rich = FLOWER_RICH.on_biome(b).unwrap_or(0.0) as f64;
+    let flower_chance = if meadow > FLOWER_MEADOW - 0.1 * rich { 0.06 * (1.0 + rich) } else { 0.004 * (1.0 + rich) };
+    (flower_chance, grass_chance)
+}
+
+/// The flower on soil (0 for none): the biome's own (`vitals::wild::FLOWERS`), else its `FLOWERS`
+/// (another mod's biome), else dandelions and roses.
+fn soil_flower(seed: u64, wx: i32, wz: i32, b: u32, h: u64) -> u32 {
+    let kind = flower_kind(seed, wx, wz, h);
+    crate::wild::flower(name_of(abi::entry_kind::BIOME, b), wild::Ground::Soil, kind).unwrap_or_else(|| {
+        FLOWERS
+            .on_biome(b)
+            .map_or_else(|| [DANDELION.id(), ROSE.id()][kind as usize % 2], |l| l.pick(kind).unwrap_or(0))
+    })
+}
+
+/// The grass on soil, and its upper half: part of it two blocks tall where the biome grows it
+/// (`TALL_GRASS_SHARE`) and there is `room`, a few herbs among it (`HERB_SHARE`); each kind in
+/// patches of one some 5 blocks across (`GRASS_KINDS`, `TALL_GRASS_KINDS`, `HERB_KINDS`: variety B1).
+fn soil_grass(seed: u64, wx: i32, wz: i32, b: u32, room: bool) -> (u32, Option<u32>) {
+    let double = TALL_GRASS_SHARE.on_biome(b).unwrap_or(0.0) as f64;
+    let patch = grass_patch(seed, wx, wz);
+    let herb = HERB_SHARE.on_biome(b).unwrap_or(0.0) as f64;
+    let tuft = unit(hash(seed ^ 0x2A55, wx as i64, 0, wz as i64));
+    let herb = (room && tuft >= 1.0 - herb)
+        .then(|| HERB_KINDS.on_biome(b).and_then(|l| l.pick(patch)))
+        .flatten();
+    if let Some(herb) = herb {
+        // Upstream's herbs are one block drawn two cells tall.
+        (herb, None)
+    } else if room && tuft < double {
+        let tall = TALL_GRASS_KINDS
+            .on_biome(b)
+            .and_then(|l| l.pick(patch))
+            .unwrap_or(TALL_GRASS_DOUBLE.id());
+        // Two blocks (the tall grass's halves), or one drawn two cells tall.
+        match (state_with(tall, "half", "lower"), state_with(tall, "half", "upper")) {
+            (Some(lower), Some(upper)) => (lower, Some(upper)),
+            _ => (tall, None),
+        }
+    } else {
+        let grass = GRASS_KINDS.on_biome(b).and_then(|l| l.pick(patch));
+        (grass.unwrap_or(TALL_GRASS.id()), None)
+    }
+}
+
+/// chiacraft (far-cover, 12-04): the plant `decorate` grows on the column at `pos` (its ground's
+/// top block), as distant terrain's level 0 draws it (`surface_cover`): a wild plant, a flower,
+/// grass or a fern, from the same rolls, without generating the cube. Not the slopes' gravel and
+/// coarse dirt, ponds, loose things or floor patches, nor anything a trunk beside it decides.
+pub(super) fn far_plant(seed: u64, pos: BlockPos, b: u32, ground: u32) -> u32 {
+    let (wx, wz) = (pos.x, pos.z);
+    if pos.y < SEA || FROZEN.on_biome(b) || !PLANT_SOIL.on_block(ground) {
+        return 0;
+    }
+    if let Some(s) = wild_at(seed, wx, wz, b, wild::Ground::Soil) {
+        return s;
+    }
+    let h = hash(seed ^ 0xF10, wx as i64, 0, wz as i64);
+    let roll = unit(h);
+    let (flower_chance, grass_chance) = plant_chances(seed, wx, wz, b);
+    if roll < flower_chance {
+        soil_flower(seed, wx, wz, b, h)
+    } else if roll < flower_chance + grass_chance {
+        soil_grass(seed, wx, wz, b, true).0
+    } else {
+        let near = unit(hash(seed ^ 0xFE4, wx as i64, 0, wz as i64));
+        let ferns = FERNS.on_biome(b).unwrap_or(0.0) as f64;
+        if near < ferns { FERN_KINDS.on_biome(b).and_then(|l| l.pick(h >> 20)).unwrap_or(FERN.id()) } else { 0 }
+    }
+}
+
 /// Plants and Clay after the terrain and trees filled the cube.
 pub(super) fn decorate(g: &mut Gen) {
     let mut lap = lap::Lap::new(DECOR_LAP.get());
@@ -177,14 +259,7 @@ pub(super) fn decorate(g: &mut Gen) {
             // Grass and flowers in patches, not spread evenly: a meadow noise (0 to 1, patches some
             // 14 blocks across) thickens the grass where it's high and thins it where it's low, the
             // biome's cover on average; flowers come in patches of one kind where it's highest.
-            let meadow = ((fixed::perlin2(fixed::seed32(seed, 0x3EAD), wx * 16, wz * 16, 14 * 16) + 4096) as f64 / 8192.0).clamp(0.0, 1.0);
-            let grass_chance = (GRASS_COVER
-                .on_biome(b)
-                .unwrap_or(vitals::forage::GRASS_COVER_ELSE) as f64
-                * (0.35 + 1.3 * meadow))
-                .min(0.9);
-            let rich = FLOWER_RICH.on_biome(b).unwrap_or(0.0) as f64;
-            let flower_chance = if meadow > FLOWER_MEADOW - 0.1 * rich { 0.06 * (1.0 + rich) } else { 0.004 * (1.0 + rich) };
+            let (flower_chance, grass_chance) = plant_chances(seed, wx, wz, b);
             // Loose rocks, flint and fallen branches (`first.rs`), on their own roll.
             let ground_u = unit(hash(seed ^ 0x6A0D, wx as i64, 0, wz as i64)) as f32;
             // What is under the lowest layer takes a look at the terrain: only if anything would grow.
@@ -320,12 +395,7 @@ pub(super) fn decorate(g: &mut Gen) {
                 if roll < flower_chance {
                     // The biome's own flowers (`vitals::wild::FLOWERS`), else its `FLOWERS` (another
                     // mod's biome), else dandelions and roses.
-                    let kind = flower_kind(seed, wx, wz, h);
-                    let flower = crate::wild::flower(name_of(abi::entry_kind::BIOME, b), wild::Ground::Soil, kind).unwrap_or_else(|| {
-                        FLOWERS
-                            .on_biome(b)
-                            .map_or_else(|| [DANDELION.id(), ROSE.id()][kind as usize % 2], |l| l.pick(kind).unwrap_or(0))
-                    });
+                    let flower = soil_flower(seed, wx, wz, b, h);
                     if flower != 0 {
                         g.set(x, y, z, flower);
                     }
@@ -333,33 +403,11 @@ pub(super) fn decorate(g: &mut Gen) {
                     // Part of it two blocks tall where the biome grows it (`TALL_GRASS_SHARE`), a few
                     // herbs among it (`HERB_SHARE`); each kind in patches of one some 5 blocks across
                     // (`GRASS_KINDS`, `TALL_GRASS_KINDS`, `HERB_KINDS`: variety B1).
-                    let double = TALL_GRASS_SHARE.on_biome(b).unwrap_or(0.0) as f64;
                     let room = y + 1 < 16 && g.get(x, y + 1, z) == 0;
-                    let patch = grass_patch(seed, wx, wz);
-                    let herb = HERB_SHARE.on_biome(b).unwrap_or(0.0) as f64;
-                    let tuft = unit(hash(seed ^ 0x2A55, wx as i64, 0, wz as i64));
-                    let herb = (room && tuft >= 1.0 - herb)
-                        .then(|| HERB_KINDS.on_biome(b).and_then(|l| l.pick(patch)))
-                        .flatten();
-                    if let Some(herb) = herb {
-                        // Upstream's herbs are one block drawn two cells tall.
-                        g.set(x, y, z, herb);
-                    } else if room && tuft < double {
-                        let tall = TALL_GRASS_KINDS
-                            .on_biome(b)
-                            .and_then(|l| l.pick(patch))
-                            .unwrap_or(TALL_GRASS_DOUBLE.id());
-                        // Two blocks (the tall grass's halves), or one drawn two cells tall.
-                        match (state_with(tall, "half", "lower"), state_with(tall, "half", "upper")) {
-                            (Some(lower), Some(upper)) => {
-                                g.set(x, y, z, lower);
-                                g.set(x, y + 1, z, upper);
-                            }
-                            _ => g.set(x, y, z, tall),
-                        }
-                    } else {
-                        let grass = GRASS_KINDS.on_biome(b).and_then(|l| l.pick(patch));
-                        g.set(x, y, z, grass.unwrap_or(TALL_GRASS.id()));
+                    let (lower, upper) = soil_grass(seed, wx, wz, b, room);
+                    g.set(x, y, z, lower);
+                    if let Some(upper) = upper {
+                        g.set(x, y + 1, z, upper);
                     }
                 } else {
                     // The bare soil: mushrooms at the foot of a trunk (`MUSHROOMS`), then ferns

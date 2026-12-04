@@ -1178,10 +1178,19 @@ fn mesh(
     }
     // Far off a face is its first layer.
     let face_of = |state: u32, dir| terrain.faces[state as usize][dir];
-    let cover = terrain
-        .cover
-        .as_ref()
-        .map(|cover| cover.colors(c, snapshot.seed, key, words, columns));
+    // chiacraft (far-cover, 12-04): the cover hooks (`surface_cover`, base's decoration:
+    // `decor::far_plant`) give a level-0 tile its cells' plant states, for its far plants below,
+    // without generating its cubes. Not Weft's even tint from them, at any level (`vs_lod`'s
+    // cover darkens the ground from the plants instead): the land looks as before the hook.
+    let plant_states = (key.level == 0)
+        .then_some(terrain.cover.as_ref())
+        .flatten()
+        .map(|cover| {
+            let mut states = [[0u32; GRID]; GRID];
+            cover.colors(c, snapshot.seed, key, words, columns, Some(&mut states));
+            states
+        });
+    let cover: Option<cover::Colors> = None;
     let mut forest = terrain.forest.instances(c, key, words, &h, columns);
     let mut detail = (key.level == 0).then(|| detail::Detail::new(snapshot));
     let generated = detail
@@ -1220,7 +1229,8 @@ fn mesh(
                 }
                 let (_, biome, _, light) = at(i, j);
                 let p = IVec3::new(at_pos.x, y, at_pos.y);
-                let top = detail.plant(key, p, biome, ground_light(i, j, y, light), &mut plant_mesh);
+                let state = plant_states.as_ref().map(|states| states[(i + 1) as usize][(j + 1) as usize]);
+                let top = detail.plant(key, p, state, biome, ground_light(i, j, y, light), &mut plant_mesh);
                 if top > y {
                     hi = hi.max(top);
                     *cell = None;

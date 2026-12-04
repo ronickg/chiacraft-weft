@@ -164,8 +164,9 @@ impl<'a> Detail<'a> {
         Structures { columns, outside }
     }
 
-    pub(super) fn plant(&mut self, key: TileKey, p: IVec3, biome: u32, light: u32, out: &mut Vec<[u32; 4]>) -> i32 {
-        let state = self.block(p, true);
+    /// `state`: the plant there as the cover hooks say (`Cover::colors`), else read from its cube.
+    pub(super) fn plant(&mut self, key: TileKey, p: IVec3, state: Option<u32>, biome: u32, light: u32, out: &mut Vec<[u32; 4]>) -> i32 {
+        let state = state.unwrap_or_else(|| self.block(p, true));
         let c = self.snapshot.c;
         let info = &c.states[state as usize];
         // chiacraft (far-cover counting build, 12-04): why a cell gives no far plant (`FAR_PLANT`).
