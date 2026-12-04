@@ -414,6 +414,27 @@ fn vs_face(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> 
     return out;
 }
 
+// How much of a crossed plant whose foot (its block's centre) is at camera-relative `foot` stands:
+// 1 to four fifths of `grass_reach`, 0 at it (`base:look_grass_reach`, as far as the cubes reach or
+// nearer; Bliss draws Minecraft's grass to its 16 chunks, r25). 1 everywhere with the knob at 0, the
+// old look, which thins them in the fragments instead (`cutout_thinned`).
+fn plant_stand(foot: vec3<f32>) -> f32 {
+    let r = grass_reach();
+    if r <= 0.0 {
+        return 1.0;
+    }
+    return 1.0 - smoothstep(r * 0.8, r, length(foot.xz));
+}
+
+fn grass_reach() -> f32 {
+    let knob = fantasy_opt(OPT_GRASS_REACH);
+    if knob <= 0.0 {
+        return 0.0;
+    }
+    let view = fantasy_opt(OPT_VIEW) * 16.0;
+    return select(knob, min(knob, view), view > 0.0);
+}
+
 @vertex
 fn vs_quad(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> VOut {
     let q = vi / 4u;
@@ -436,6 +457,7 @@ fn vs_quad(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> 
     let o = origins[ii] + g.cam_cube;
     let world = vec3<f32>(o.xyz * 16) + local;
     var out: VOut;
+    var gone = false;
     // Grass and flowers bend at the top and stay rooted.
     if (tint_kind == TINT_GRASS || tint_kind == TINT_FOLIAGE || flat_) && tint_kind != TINT_WATER && origins[ii].w == 0 {
         let lo = min(min(p0.y, p1.y), min(p2.y, p3.y));
@@ -447,7 +469,17 @@ fn vs_quad(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> 
         let up = select(clamp((local.y - lo) / max(hi - lo, 0.001), 0.0, 1.0) * step(0.2, hi - lo), 1.0, stacked);
         let down = vec3(0.0, select(0.0, local.y - lo, stacked), 0.0);
         let at = world - down;
-        let rest = pos.xyz;
+        var rest = pos.xyz;
+        // Crossed plants stand as far as `grass_reach` and sink whole into the ground over its last
+        // fifth, the upper half of a double plant with the lower: no line where they stop, and no
+        // thinned smear (the old far look 1's dither, which the history blurred into pale ghosts).
+        // The shadow passes run this too, so the shadows go with them.
+        if flat_ {
+            let foot = rest.y - (local.y - lo) - select(0.0, 1.0, stacked);
+            let s = plant_stand(rest - (world - (floor(at) + vec3(0.5, 0.0, 0.5))));
+            rest.y = foot + (rest.y - foot) * s;
+            gone = s <= 0.0;
+        }
         let part = parted(rest - down, at) * up;
         pos = vec4(rest + wind(floor(at) + vec3(0.5)) * 0.11 * up + part, 1.0);
         out.clip = scene.view_proj * pos;
@@ -461,6 +493,10 @@ fn vs_quad(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> 
     out.clip = shadow_warp(scene.view_proj * pos, scene.shadow.z);
     if origins[ii].w != 0 && taa_moving() {
         out.motion = vec3(screen_motion(out.clip, scene.taa_prev * vec4(finish_prev(local, origins[ii]), 1.0), scene.taa.xy), 1.0);
+    }
+    // Sunk away: every corner at one point outside the view, nothing drawn.
+    if gone {
+        out.clip = vec4(2.0, 2.0, 2.0, 1.0);
     }
     out.dist = length(pos.xyz);
     out.rel = pos.xyz;
@@ -2409,12 +2445,24 @@ fn opaque(in: VOut) -> vec4<f32> {
 // Bliss show 0.5% (Bliss's own world, mc_world_forest noon).
 fn backed_hole(in: VOut, nuv: vec2<f32>) -> vec4<f32> {
     let avg = textureSampleLevel(textures[in.layer], linear_mipped, nuv, 16.0);
+    // `look_crown_test` 1024 (a test, r25 M250 / r26 F2 dark crowns): the leaves' own colour (their
+    // opaque texels), as a sunlit leaf deeper in seen from outside, not a third of their average.
+    if (u32(fantasy_opt(OPT_CROWN_TEST)) & 1024u) != 0u {
+        return vec4(avg.rgb / max(avg.a, 0.2), 1.0);
+    }
     return vec4(avg.rgb * 0.35, 1.0);
 }
 
 fn sample_cutout(in: VOut, nuv: vec2<f32>, du: vec2<f32>, dv: vec2<f32>) -> vec4<f32> {
     let size = in.size;
-    let lod = max(log2(max(min(length(du * size), length(dv * size)), 1e-6)), 0.0);
+    // The mip from the footprint's shorter side: crisp leaves seen edge-on. `look_crown_test` 512 (a
+    // test, r25 crown speckle): leaf cubes from its longer side, as the GPU's own mip choice (Bliss's,
+    // Minecraft's mipmaps), so far crowns average their texels instead of picking single bright ones.
+    var side = min(length(du * size), length(dv * size));
+    if (u32(fantasy_opt(OPT_CROWN_TEST)) & 512u) != 0u && in.kind.z == 0u {
+        side = max(length(du * size), length(dv * size));
+    }
+    let lod = max(log2(max(side, 1e-6)), 0.0);
     let a = textureSampleLevel(textures[in.layer], linear_mipped, nuv, lod);
     if in.blend <= 0.0 {
         return a;
@@ -2536,7 +2584,8 @@ fn fs_gb_cutout(in: VOut) -> GbOut {
 // plants hanging overhead (the nave's vines, mm14b) are seen against the sky, where the thinned
 // pixels showed as a dither of holes, the strands broken into dots.
 fn cutout_thinned(in: VOut) -> bool {
-    if (far_look() & 1u) != 0u && in.kind.z != 0u {
+    // Since 12-03 they stand to `grass_reach` instead (`plant_stand`): this with the knob at 0.
+    if (far_look() & 1u) != 0u && in.kind.z != 0u && grass_reach() <= 0.0 {
         let below = 1.0 - smoothstep(-0.02, 0.05, in.rel.y / max(in.dist, 1e-3));
         let f = smoothstep(40.0, 96.0, in.dist) * below;
         let p = floor(in.clip.xy);
