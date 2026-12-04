@@ -294,7 +294,10 @@ struct Row {
 /// `notes/STYLE.md` "The look is always on").
 const PRESETS: [[f64; 5]; 4] = [
     // scale view lod   vsync cap
-    [0.5, 6.0, 64.0, 1.0, 60.0],
+    // Low's distant terrain 128 (12-04, bliss-medium): at 64 the vista's far shore and jungle were
+    // gone, an empty hazy sea; 128 brings them back for +1.5-1.8 ms on the 3060 laptop at half scale
+    // (192: +3). The Phone keeps 64 (its own sweep).
+    [0.5, 6.0, 128.0, 1.0, 60.0],
     // Medium native (Auto: 1 at 1080p; Ronald 12-04: "3060 shouldn't require [upscalers]").
     [0.0, 8.0, 128.0, 1.0, 60.0],
     [0.0, 12.0, 192.0, 1.0, 0.0],
