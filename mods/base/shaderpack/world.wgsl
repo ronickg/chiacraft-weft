@@ -2497,7 +2497,9 @@ fn fs_cutout(in_leaf: VOut) -> WorldOut {
     let in = stand_leaf(in_leaf);
     LEAF_CUBE = in.kind.z == 0u;
     BLADE_N = blade_normal(in);
-    if cutout_thinned(in) {
+    // Also where the cubes end (`band_left`): the engine draws the fading band's cutout blocks
+    // with this too (no fading twin: one compile, first-compile-2).
+    if cutout_thinned(in) || band_left(in) {
         discard;
     }
     let du = dpdx(in.uv) * mip_scale();
@@ -2672,6 +2674,14 @@ fn faded(in: VOut) -> bool {
     return band_faded(in.rel, in.clip.xy);
 }
 
+// `faded` for the plain cutout and translucent fragments, which the engine also draws the band's
+// meshes with (first-compile-2): the world's own cubes only. A world mesh the engine draws
+// unfaded lies wholly nearer than the band (`far <= end - band` in its cull), where this is
+// false; a moving structure's blocks (`kind.y`) are drawn past the end as before.
+fn band_left(in: VOut) -> bool {
+    return in.kind.y == 0u && faded(in);
+}
+
 // `faded` for a place `rel` from the camera at `pixel` (lod-ab 11-29: `g.extra.y` is the end in its low
 // 16 bits, the band from bit 16; distant terrain asks it in `lod_taken`, so every far pixel the cubes
 // leave is drawn, the ground's, a wall's, a sea's or a forest's).
@@ -2694,28 +2704,6 @@ fn fs_opaque_fade(in: VOut) -> WorldOut {
         discard;
     }
     return world_out(in, pass_tint(opaque(in), vec3(1.0, 0.15, 0.15), false));
-}
-
-@fragment
-fn fs_cutout_fade(in_leaf: VOut) -> WorldOut {
-    let in = stand_leaf(in_leaf);
-    LEAF_CUBE = in.kind.z == 0u;
-    BLADE_N = blade_normal(in);
-    if faded(in) {
-        discard;
-    }
-    let du = dpdx(in.uv) * mip_scale();
-    let dv = dpdy(in.uv) * mip_scale();
-    let nuv = nearest_uv(in.size, in.uv, du, dv);
-    mat_place(in, nuv, du, dv);
-    var albedo = shader_cut(in, with_overlay(in, sample_cutout(in, nuv, du, dv), nuv, du, dv));
-    if albedo.a <= cutout_edge(in, nuv, du, dv) {
-        if in.kind.w != 2u {
-            discard;
-        }
-        albedo = backed_hole(in, nuv);
-    }
-    return world_out(in, pass_tint(vec4(shade(in, albedo).rgb, SOLID_ALPHA), vec3(1.0, 0.15, 0.15), false));
 }
 
 // A see-through face's picture, before it is lit.
@@ -2897,16 +2885,13 @@ fn translucent(in: VOut) -> vec4<f32> {
     return vec4(below + front, a);
 }
 
-@fragment
-fn fs_translucent(in: VOut) -> @location(0) vec4<f32> {
-    return pass_tint(translucent(in), vec3(0.15, 0.35, 1.0), true);
-}
-
 // Near water (and glass) where the cubes end fades with them, distant terrain's water taking the
 // pixels it leaves: otherwise the near water ran on over the band and stopped in the meshes' steps.
+// The engine draws that band with this too (no fading twin: the pack's biggest compile once, not
+// twice, first-compile-2; `band_left`).
 @fragment
-fn fs_translucent_fade(in: VOut) -> @location(0) vec4<f32> {
-    if faded(in) {
+fn fs_translucent(in: VOut) -> @location(0) vec4<f32> {
+    if band_left(in) {
         discard;
     }
     return pass_tint(translucent(in), vec3(0.15, 0.35, 1.0), true);

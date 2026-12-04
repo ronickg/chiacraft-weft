@@ -198,14 +198,15 @@ fn main() {
     let cache = o.run_dir.join("cache");
     let off = o.run_dir.join("disabled_mods.txt");
     // Kept loaded for the whole run.
-    let _mods = match weft_engine::modloader::load(&o.mod_dirs, &o.package_dirs, &cache, &off, &[], &weft_engine::app::engine_assets(false))
-    {
-        Ok(m) => m,
-        Err(e) => {
-            log::error!("loading the mods: {e}");
-            std::process::exit(1);
-        }
-    };
+    let _mods =
+        match weft_engine::modloader::load(&o.mod_dirs, &o.package_dirs, &cache, &off, &[], &weft_engine::app::engine_assets(false), false)
+        {
+            Ok(m) => m,
+            Err(e) => {
+                log::error!("loading the mods: {e}");
+                std::process::exit(1);
+            }
+        };
     let Some(parsed) = weft_engine::world_address::parse(&o.address) else {
         log::error!("not a world address: {}", o.address);
         std::process::exit(1);

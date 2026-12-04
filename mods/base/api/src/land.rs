@@ -942,7 +942,7 @@ pub fn features() -> Vec<Landform> {
             .mask(HIGHLANDS_AREA.mask())
             .named("highlands"),
         preset::dunes(DUNES.0, DUNES.1).mask(DUNES_AREA.mask()),
-        preset::mountains(MOUNTAINS.0, MOUNTAINS.1)
+        Landform::new(mountains_expr())
             .mask(MOUNTAINS_RISE.mask())
             .named("mountain_rise"),
         // Mesas, canyons, karst, reefs, lakes, rivers, craters, tarns and their streams: one
@@ -1040,6 +1040,16 @@ pub fn rule_fields() -> Vec<(&'static str, Expr)> {
                 .ramp_blocks(2.0 * d * SNOW_STEEP.0, 2.0 * d * SNOW_STEEP.1),
         ),
     ]
+}
+
+/// The mountain ranges as an expression: ridge lines `MOUNTAINS.1` apart with rough hills on top,
+/// the same integers as `fixed::shape::mountains` (`height`'s CPU land). Weft's `preset::mountains`
+/// was this until upstream `0fd6e44de`/`014116fe4` (Weft sync 12-03) made it eroded ranges
+/// (`ERODE`), which our CPU land and its GPU twin don't follow: the merged engine's peaks stood up
+/// to 25 blocks lower than `land::height` east of the forest spot (drop probe, 12-03).
+fn mountains_expr() -> Expr {
+    let r = || Expr::ridge(fixed::salt::MOUNTAINS, MOUNTAINS.1);
+    r() * r() * Expr::blocks(MOUNTAINS.0) + (Expr::fbm(fixed::salt::HILLS, 60.0, 4) * Expr::blocks(MOUNTAINS.0)).idiv(Expr::int(7))
 }
 
 /// The mountains' ridges alone (`shape::mountains` without its hills and without its rise), Q4:

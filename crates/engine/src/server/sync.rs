@@ -74,7 +74,8 @@ impl Server {
             let send = crate::config::get(c.game.entity_send_distance);
             send_entities(c, p, dim, &moved[d], *tick, (send, view.radius as f64 * 16.0), viewer, &open_blocks);
             send_own_state(c, p, dim);
-            let shapes = gizmos_for(p, dim, *tick, viewer.0);
+            let mut shapes = gizmos_for(p, dim, *tick, viewer.0);
+            super::mob_gizmos::collect(c, p, dim, *tick, viewer.0, &mut shapes);
             if !shapes.is_empty() {
                 p.conn.send(ToClient::Gizmos(shapes));
             }
@@ -532,6 +533,7 @@ fn send_block_views(
 ) {
     let mut changed = Vec::new();
     let mut shared = Vec::new();
+    let sign_text = c.components.id(weft_abi::comp::SIGN_TEXT);
     for reg in &dim.regions {
         let data = &reg.entities;
         for &id in &data.public_blocks {
@@ -552,11 +554,14 @@ fn send_block_views(
             {
                 continue;
             }
+            let sign = sign_text.is_some_and(|id| def.watched.contains(&id));
             let view = crate::net::BlockView {
                 id,
                 frame: block.frame,
                 local,
-                animation_state: animation.and_then(|_| reg.block_part(id, c).map(|(_, part)| part.state)),
+                animation_state: (animation.is_some() || sign)
+                    .then(|| reg.block_part(id, c).map(|(_, part)| part.state))
+                    .flatten(),
                 menu_open: animation.is_some_and(|a| a.menu) && open_blocks.contains(&id),
             };
             let old = p
@@ -651,11 +656,10 @@ fn send_own_state(c: &'static Content, p: &mut Player, dim: &mut DimSet) {
             p.conn.send(ToClient::SharedComponents(comps));
         }
         let (slots, cursor) = menu::changes(m, reg, c, p.entity);
-        if !slots.is_empty() {
-            p.conn.send(ToClient::MenuSlots(slots));
-        }
-        if let Some(message) = cursor {
-            p.conn.send(message);
+        if !slots.is_empty() || cursor.is_some() || m.sent_sequence != m.click_sequence {
+            m.sent_sequence = m.click_sequence;
+            p.conn
+                .send(ToClient::MenuUpdate { window: p.window, through: m.click_sequence, slots, cursor });
         }
     }
 }

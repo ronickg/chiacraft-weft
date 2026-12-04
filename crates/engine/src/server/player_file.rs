@@ -285,8 +285,14 @@ impl Server {
             Some(account) => log::info!("{} joined (account identity {account})", p.identity.name),
             None => log::info!("{} joined", p.identity.name),
         }
+        let commands = c
+            .commands
+            .iter()
+            .filter(|cmd| !cmd.client)
+            .map(|cmd| (cmd.name.clone(), cmd.usage.clone(), cmd.level))
+            .collect();
         p.conn
-            .send(ToClient::Welcome { player: id, vel, selected, flying });
+            .send(ToClient::Welcome { player: id, vel, selected, flying, commands });
         if let Some(probation) = self.probation_of(pi) {
             let left = self.players[pi].probation_left(&probation);
             self.players[pi]
