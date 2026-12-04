@@ -70,7 +70,14 @@ fn particle_light(light: vec4<f32>, rel: vec3<f32>) -> vec3<f32> {
     if !CALM {
         held = held_light(rel, vec3(0.0));
     }
-    c += block_light(max(light.yzw, held), vec3(0.0)) * block_by_day(light.x);
+    // A lamp's light as the room's surfaces take it (`fire_lit`, `FIRE_GAIN`: smoke flickers with its
+    // fire), but half: a sprite faces the camera, not the lamp, and smoke scatters its light all
+    // round, about half of what the room's surfaces, at their slants, send back. At full it was lit
+    // as a surface facing the fire head-on, from the fire's own cell (level 15, the light's
+    // yellow-white): a campfire's grey smoke went white once the exposure lifted a dark room, and
+    // bloomed (cf_on, living fire 12-04: smoke sRGB 238 212 156 over a floor of 194 101 1).
+    // The sky's and sun's light as before.
+    c += block_light(max(fire_lit(light.yzw, rel), held), vec3(0.0)) * FIRE_GAIN * 0.5 * block_by_day(light.x);
     c += vec3(max(brightness_curve(scene.light.x) * 0.25, mix(0.006, 0.03, scene.light.y)));
     return c;
 }
