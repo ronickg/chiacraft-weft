@@ -6,8 +6,8 @@
 //! surface was lost, and the driver's compiler aborted ("LLVM ERROR: out of memory"); a friend's
 //! RTX 3070 died the same way. Here every compile asks the gate first: it starts only while what
 //! the process has committed, with what the compiles in flight are expected to take and its own
-//! guess, fits under a ceiling: the commit when nothing was compiling plus half (three quarters
-//! since 12-04) of the memory the machine has free (the smaller of free physical memory and the system's commit left). One
+//! guess, fits under a ceiling: the commit when nothing was compiling plus half of the memory the
+//! machine has free (the smaller of free physical memory and the system's commit left). One
 //! compile is always let through, so a warm never stops; a held one waits for another to finish.
 //! Where the process's memory can't be read (macOS) nothing is held.
 //! chiacraft (first-compile, 12-04): compiles start in order (the engine's own world set first, then
@@ -114,12 +114,10 @@ pub(crate) fn enter(guess: u64, key: u64, first: bool, label: &str, stop: Option
         let head = !s.waiting.iter().any(|w| w.0 < me);
         if s.running.is_empty() {
             // One compile always goes: the first in line. The budget for the busy spell it
-            // starts: three quarters of what the machine has free now (half until 12-04: the
-            // guesses came out about twice what the 3060 laptop's driver commits, 2.5 GB for
-            // 5.7 GB guessed, so half kept it to 3 or 4 compiles of its 8 threads).
+            // starts: half of what the machine has free now.
             if head {
                 s.idle_commit = commit;
-                s.ceiling = commit + budget().unwrap_or(free / 4 * 3);
+                s.ceiling = commit + budget().unwrap_or(free / 2);
                 s.floor = (free / 8).max(FLOOR);
                 break;
             }
