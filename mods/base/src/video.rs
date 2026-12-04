@@ -206,13 +206,19 @@ fn on_phone() -> bool {
 /// effects low, shadows 1024: Research round 19); a discrete one High, Medium with under 3 GB of
 /// its own; Apple's M chips by their class (Pro, Max and Ultra High, the others Medium, the
 /// screen's density choosing the scale as before); a CPU or virtual GPU Low; one not known by
-/// the window, as before (a high-density one draws many more pixels).
+/// the window, as before (a high-density one draws many more pixels); a phone with under 4 GB Low.
 fn detect(window: [u32; 2]) -> (usize, bool) {
     let name = GPU_NAME.get().to_lowercase();
     let pixels = window[0] as u64 * window[1] as u64;
     if name.contains("apple") {
         let big = ["pro", "max", "ultra"].iter().any(|w| name.contains(w));
         return (if big { 2 } else { 1 }, false);
+    }
+    // A phone with under 4 GB (its GPU shares the memory, so the GPU's is the phone's): Low. An
+    // Infinix X6725 (Mali-G57 MP1, 2.8 GB, 12-04) got Medium at half scale as an integrated GPU,
+    // and drew 13 fps at Low's own settings.
+    if on_phone() && GPU_MEMORY.get() > 0 && GPU_MEMORY.get() < 4000 {
+        return (0, false);
     }
     match gpu_class() {
         1 => (1, true),
