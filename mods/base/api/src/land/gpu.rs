@@ -199,24 +199,36 @@ pub fn source() -> String {
     for (name, v) in consts {
         let _ = writeln!(s, "const BL_{name}: i32 = {v};");
     }
-    // The areas, folded as `Area::at` folds them.
+    // The areas, folded as `Area::at` folds them: one loop with one `bl_fbm` call, each term's
+    // noise picked by a switch (NVIDIA inlines every call site, so one site per area keeps the
+    // terrain shaders' compile short). A term is `ramp(((fbm * mul) >> 12) + add, from, to)`;
+    // the loop stops at a zero, as the fold skips the rest.
     for (name, area) in AREAS {
         let _ = writeln!(s, "fn bl_area_{name}(t: u32, x: i32, z: i32) -> i32 {{\n    var v = ONE;");
-        for r in area.all {
-            let e = match *r {
+        let _ = writeln!(s, "    for (var i = 0u; i < {}u; i++) {{", area.all.len());
+        s.push_str("        var k = 0u;\n        var scale = 0;\n        var octaves = 3u;\n        var mul = ONE;\n        var add = 0;\n        var lo = 0;\n        var hi = 0;\n        switch i {\n");
+        for (i, r) in area.all.iter().enumerate() {
+            let (k, scale, octaves, mul, add, a, b) = match *r {
                 Ramp::Noise { salt, scale, from, to } => {
                     let k = all
                         .iter()
                         .position(|&s| s == salt)
                         .expect("every area salt is in the header");
-                    format!("ramp(bl_fbm(t, {k}u, x, z, {}, 3u), {}, {})", q4(scale), q12(from), q12(to))
+                    (format!("{k}u"), q4(scale).to_string(), 3, 4096, 0, from, to)
                 }
-                Ramp::Continent(a, b) => format!("ramp(bl_continent(t, x, z), {}, {})", q12(a), q12(b)),
-                Ramp::Temperature(a, b) => format!("ramp(bl_temperature(t, x, z), {}, {})", q12(a), q12(b)),
-                Ramp::Humidity(a, b) => format!("ramp(bl_humidity(t, x, z), {}, {})", q12(a), q12(b)),
+                Ramp::Continent(a, b) => ("BLS_CONTINENT".into(), "desc[D_CONT_SCALE]".into(), 4, 6554, 614, a, b),
+                Ramp::Temperature(a, b) => ("BLS_TEMPERATURE".into(), (1100 * 16).to_string(), 3, 5734, 0, a, b),
+                Ramp::Humidity(a, b) => ("BLS_HUMIDITY".into(), (800 * 16).to_string(), 3, 5734, 0, a, b),
             };
-            let _ = writeln!(s, "    if (v != 0) {{\n        v = (v * {e}) >> 12u;\n    }}");
+            let case = if i + 1 == area.all.len() { "default".to_string() } else { format!("case {i}u") };
+            let _ = writeln!(
+                s,
+                "            {case}: {{ k = {k}; scale = {scale}; octaves = {octaves}u; mul = {mul}; add = {add}; lo = {}; hi = {}; }}",
+                q12(a),
+                q12(b)
+            );
         }
+        s.push_str("        }\n        v = (v * ramp(((bl_fbm(t, k, x, z, scale, octaves) * mul) >> 12u) + add, lo, hi)) >> 12u;\n        if (v == 0) {\n            break;\n        }\n    }\n");
         let _ = writeln!(s, "    return {};\n}}", if area.not { "ONE - v" } else { "v" });
     }
     // `LAKE_AXES[a]` (a switch: a constant array indexed at run time is not every backend's).
