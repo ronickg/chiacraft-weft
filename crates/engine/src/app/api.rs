@@ -391,6 +391,9 @@ pub unsafe extern "C" fn client_state(c: *mut abi::ClientCtx, out: *mut abi::Cli
             s.fps = r.fps;
             s.frame_ms = r.frame_ms;
             s.gpu_ms = r.gpu.gpu_times().iter().sum();
+            // chiacraft (setting-costs): the same split as bench lines (`bench::GPU_PARTS`).
+            let g = r.gpu.gpu_times();
+            s.gpu_parts = if g.len() == crate::bench::GPU_N { std::array::from_fn(|i| g[i]) } else { [0.0; 8] };
             s.window = r.gpu.surface_size().into();
             s.gui_scale = r.gui_scale();
             s.screen = r

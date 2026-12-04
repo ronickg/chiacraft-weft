@@ -664,7 +664,10 @@ fn eval(at: u32, len: u32, x: i32, z: i32, fv: ptr<function, array<i32, LIMIT_FI
             }
             case EXPR_ERODE: {
                 sp -= 3u;
-                v = erode(bitcast<u32>(desc[m + 1u]), st[sp], st[sp + 1u], st[sp + 2u], desc[m + 2u], desc[m + 3u], desc[m + 4u]);
+                // chiacraft (Weft perf): only compiled in where the content has an ERODE step.
+                if TERRAIN_ERODE {
+                    v = erode(bitcast<u32>(desc[m + 1u]), st[sp], st[sp + 1u], st[sp + 2u], desc[m + 2u], desc[m + 3u], desc[m + 4u]);
+                }
             }
             default: {
                 sp -= 2u;
@@ -1027,7 +1030,19 @@ fn columns(@builtin(workgroup_id) wg: vec3<u32>, @builtin(local_invocation_index
     workgroupBarrier();
     let x = ox + i32(t % 16u);
     let z = oz + i32(t / 16u);
-    let c = column_at(x, z, job + 4u, WORDS_CUSTOM, t);
+    // chiacraft (terrain-one-column, Weft perf): its column and, for the first 25 threads, a corner
+    // from one call of `column_at` in a loop: NVIDIA inlines each call, the landform with it.
+    var c: Column;
+    var corner = 0;
+    for (var i = 0u; i < select(1u, 2u, t < 25u); i++) {
+        let at = select(vec3(x, z, i32(t)), vec3(ox + i32(t % 5u) * 4, oz + i32(t / 5u) * 4, i32(256u + t)), i == 1u);
+        let r = column_at(at.x, at.y, job + 4u, WORDS_CUSTOM, u32(at.z));
+        if (i == 0u) {
+            c = r;
+        } else {
+            corner = r.height;
+        }
+    }
     let o = column_words(k);
     outp[o + t] = bitcast<u32>(c.height);
     outp[o + 256u + t] = (u32(c.biome) & 65535u) | (u32(c.rule) << 16u);
@@ -1038,7 +1053,7 @@ fn columns(@builtin(workgroup_id) wg: vec3<u32>, @builtin(local_invocation_index
     outp[o + 512u + t] = bitcast<u32>(closed);
     atomicMax(&max_h, c.height);
     if (t < 25u) {
-        outp[o + 768u + t] = bitcast<u32>(column_at(ox + i32(t % 5u) * 4, oz + i32(t / 5u) * 4, job + 4u, WORDS_CUSTOM, 256u + t).height);
+        outp[o + 768u + t] = bitcast<u32>(corner);
     }
     workgroupBarrier();
     if (t == 0u) {
@@ -1134,7 +1149,19 @@ fn generate_each(@builtin(workgroup_id) wg: vec3<u32>, @builtin(local_invocation
         atomicStore(&max_h, -2147483647 - 1);
     }
     workgroupBarrier();
-    let c = column_at(ox + i32(t % 16u), oz + i32(t / 16u), job + 4u, WORDS_CUSTOM, t);
+    // chiacraft (terrain-one-column, Weft perf): its column and, for the first 25 threads, a corner
+    // from one call of `column_at` in a loop: NVIDIA inlines each call, the landform with it.
+    var c: Column;
+    var corner = 0;
+    for (var i = 0u; i < select(1u, 2u, t < 25u); i++) {
+        let at = select(vec3(ox + i32(t % 16u), oz + i32(t / 16u), i32(t)), vec3(ox + i32(t % 5u) * 4, oz + i32(t / 5u) * 4, i32(256u + t)), i == 1u);
+        let r = column_at(at.x, at.y, job + 4u, WORDS_CUSTOM, u32(at.z));
+        if (i == 0u) {
+            c = r;
+        } else {
+            corner = r.height;
+        }
+    }
     col_h[t] = c.height;
     col_biome[t] = c.biome;
     col_rule[t] = c.rule;
@@ -1144,7 +1171,7 @@ fn generate_each(@builtin(workgroup_id) wg: vec3<u32>, @builtin(local_invocation
     }
     atomicMax(&max_h, c.height);
     if (t < 25u) {
-        corners[t] = column_at(ox + i32(t % 5u) * 4, oz + i32(t / 5u) * 4, job + 4u, WORDS_CUSTOM, 256u + t).height;
+        corners[t] = corner;
     }
     workgroupBarrier();
     let mh = atomicLoad(&max_h);
@@ -1248,22 +1275,42 @@ fn lod(@builtin(workgroup_id) wg: vec3<u32>, @builtin(local_invocation_index) la
     let span = ((offset + i32(LOD_GROUP_SIDE - 1u) * min(s, 4)) >> vec2(2u)) + 2;
     let caves = desc[D_HAS_CAVES] != 0;
     // At strides of eight or more each sample already lies on a cave-grid corner.
-    if caves && s < 8 {
-        for (var n = lane; n < u32(span.x * span.y); n += LOD_GROUP_SIDE * LOD_GROUP_SIDE) {
-            let at = (grid + vec2(i32(n) % span.x, i32(n) / span.x)) * 4;
-            let g = (grid + vec2(i32(n) % span.x, i32(n) / span.x)) - corner0;
-            lod_corners[n] = column_at(at.x, at.y, job + 4u, LOD_CUSTOM_WORDS, LOD_SAMPLES + u32(g.y) * LOD_CUSTOM_CORNERS + u32(g.x)).height;
+    let inside = all(id.xy < vec2(LOD_SIDE));
+    let k = id.y * LOD_SIDE + id.x;
+    let at = origin + (vec2<i32>(id.xy) - i32(LOD_BORDER)) * s + s / 2;
+    let bx = at.x;
+    let bz = at.y;
+    // chiacraft (terrain-one-column, Weft perf): its own sample (lanes inside the tile) and its share
+    // of the cave corners from one call of `column_at` in a loop: NVIDIA inlines each call, the
+    // landform with it. The sample first, kept for after the barrier.
+    var c: Column;
+    let corners_n = select(0u, u32(span.x * span.y), caves && s < 8);
+    var own = inside;
+    var n = lane;
+    loop {
+        var p = vec3(bx, bz, i32(k));
+        if (!own) {
+            if (n >= corners_n) {
+                break;
+            }
+            let cg = grid + vec2(i32(n) % span.x, i32(n) / span.x);
+            let g = cg - corner0;
+            p = vec3(cg * 4, i32(LOD_SAMPLES + u32(g.y) * LOD_CUSTOM_CORNERS + u32(g.x)));
+        }
+        let r = column_at(p.x, p.y, job + 4u, LOD_CUSTOM_WORDS, u32(p.z));
+        if (own) {
+            c = r;
+            own = false;
+        } else {
+            lod_corners[n] = r.height;
+            n += LOD_GROUP_SIDE * LOD_GROUP_SIDE;
         }
     }
     if (land_differs) {
         lod_differs(tile);
     }
     workgroupBarrier();
-    if any(id.xy >= vec2(LOD_SIDE)) { return; }
-    let k = id.y * LOD_SIDE + id.x;
-    let at = origin + (vec2<i32>(id.xy) - i32(LOD_BORDER)) * s + s / 2;
-    let bx = at.x;
-    let bz = at.y;
+    if (!inside) { return; }
     let nr = u32(desc[D_RULES]);
     let stone = desc[D_STONE];
     var top = stone;
@@ -1271,10 +1318,6 @@ fn lod(@builtin(workgroup_id) wg: vec3<u32>, @builtin(local_invocation_index) la
     var soil = 0u;
     var over = 0u;
     var open_floor = 0u;
-    let c = column_at(bx, bz, job + 4u, LOD_CUSTOM_WORDS, k);
-    if (land_differs) {
-        lod_differs(tile);
-    }
     var y = c.height;
     let biome = c.biome;
     var ice = -1;

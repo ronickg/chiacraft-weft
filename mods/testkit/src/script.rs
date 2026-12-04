@@ -830,7 +830,14 @@ async fn run_lines(t: T, src: String) -> R {
                 }
                 let (name, value) = rest.split_once(' ').unwrap_or((rest, "0"));
                 let name: &'static str = Box::leak(name.trim().to_string().into_boxed_str());
-                match value.trim().parse::<f64>() {
+                // On and off as numbers (setting-costs 12-04): `set_config core:vsync false` went to
+                // the text path, which a switch ignores, and logged "= false" while vsync stayed on.
+                let number = match value.trim().to_lowercase().as_str() {
+                    "true" | "on" => Ok(1.0),
+                    "false" | "off" => Ok(0.0),
+                    v => v.parse::<f64>(),
+                };
+                match number {
                     Ok(v) => {
                         let cfg = weft_sdk::Config::<f64>::named(name);
                         cfg.set(v);

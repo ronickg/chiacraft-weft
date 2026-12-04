@@ -68,6 +68,10 @@ shared! {
         /// between leaves), which shades every corner as Minecraft's smooth light does: its AO
         /// reads the cell in front too, 0.2 for a full block, so such a face is at most 0.8.
         INNER = 0x4000_0000,
+        /// Word 0, chiacraft (`core:mc_leaves`): an `INNER` face into the same leaf block, drawn only
+        /// for Minecraft's fancy leaves; the shaders leave it out past `MC_LEAVES_NEAR` blocks, where
+        /// the faces behind fill their holes (`BACKED`) instead (Ronald 12-04: near only).
+        SAME_LEAF = 0x8000_0000,
         TEX_MASK = 0xFFFF,
         BIOME_SHIFT = 16,
         /// Corner light: a channel per 4 bits, a corner per 16.
@@ -2727,11 +2731,17 @@ mod tests {
         assert!(d::SCATTER_OFF < d::LEN);
         // chiacraft (gpu-land): the shader calls `gpu_landform`, spliced in after the prelude
         // (the stub the shader falls back to when no landform's WGSL compiles).
-        let src = prelude() + &crate::client::terrain_gpu::land_wgsl_stub() + include_str!("../assets/shaders/terrain.wgsl");
-        let module = naga::front::wgsl::parse_str(&src).expect("terrain shader parses");
-        naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all())
-            .validate(&module)
-            .expect("terrain shader validates");
+        // chiacraft (Weft perf): with and without its ERODE case.
+        for erode in [true, false] {
+            let src = prelude()
+                + &crate::client::terrain_gpu::erode_wgsl(erode)
+                + &crate::client::terrain_gpu::land_wgsl_stub()
+                + include_str!("../assets/shaders/terrain.wgsl");
+            let module = naga::front::wgsl::parse_str(&src).expect("terrain shader parses");
+            naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all())
+                .validate(&module)
+                .expect("terrain shader validates");
+        }
     }
 
     /// naga's layout of every generated struct matches the Rust one, so a field the WGSL rules

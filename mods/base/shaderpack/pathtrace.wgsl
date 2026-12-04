@@ -620,13 +620,13 @@ fn pt_emit_remix_at(layer: u32, uv: vec2<f32>) -> f32 {
     return select(0.0, min(1.0, a / 254.0), a < 255.0);
 }
 
-// `base:look_pt_glow_dbg` (option 163, 0 as made; a probe of the night forest's glowing patches,
+// `base:look_pt_glow_dbg` (option 165, 0 as made; a probe of the night forest's glowing patches,
 // 12-04): the eye's surface coloured by why it is bright. 1: red where its own glow (`pt_glow`)
 // matched a light of its cell, green that light's level / 15, blue its strength / 4; cyan where only
 // the lamps' cast light (`direct`) lights it; black neither. 2: the glow itself, raw. 3: which rule
 // of `pt_own_cell` matched (red the cell behind the face, green the face's own cell, blue the
 // slanted face's cell below), times the albedo mask. 4: raw numbers for `core:pt_probe` (below).
-const OPT_PT_GLOW_DBG: u32 = 163u;
+const OPT_PT_GLOW_DBG: u32 = 165u;
 // x the matched light's level, y its strength (0-15 quarters), z unused, w the rule (1-3, 0 none).
 var<private> PT_GLOW_DBG: vec4<f32> = vec4(0.0);
 var<private> PT_GLOW_MASK_DBG: f32 = 0.0;
@@ -1781,6 +1781,7 @@ fn pt_plain(at: u32, px: vec2<f32>, h: RtHit, ng: vec3<f32>, lift: vec3<f32>, su
 
 @compute @workgroup_size(8, 8)
 fn cs_trace(@builtin(global_invocation_id) id: vec3<u32>) {
+    look_init();
     if id.x >= pt.size.x || id.y >= pt.size.y {
         return;
     }
@@ -2386,6 +2387,7 @@ fn fs_pt(in: PtOut) -> PtFrag {
 // wrote (`textures[pt.light]`), finished as the world's pass finishes (`display`).
 @fragment
 fn fs_pt_finish(in: PtOut) -> @location(0) vec4<f32> {
+    look_init();
     let px = vec2<u32>(in.clip.xy);
     let kind = pt_in[(px.y * pt.size.x + px.x) * 3u + 2u];
     if kind.a < 0.5 || kind.a > 1.5 {

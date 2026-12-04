@@ -449,6 +449,18 @@ fn dark_room_cover() -> f32 {
 }
 // `base:look_dark_nights`: the open land at night lifted as little as a room, by the moon, 0..1 (1 default; Ronald, 12-04: "Yes, default").
 const OPT_DARK_NIGHTS: u32 = 162u;
+// A duller rain sky (gap 6b; Ronald 12-04: "sure our rain can be little duller", then "Yes, that one"): in full
+// rain, eased in by it, the clouds' single-scattered sun light (their sharp forward peak: the patch round a sun
+// behind a thin deck that clipped white, 11.8 % of 17's sky, 5.8 % at x0.1; Bliss's none) x0.1 and the fog's and
+// air's sun light (the shafts under it) x0.5. `base:look_rain_cloud_sun` / `base:look_rain_air_sun` set the
+// multiples instead (0 as made, 1 the rain sky before 12-04).
+const OPT_RAIN_CLOUD_SUN: u32 = 163u;
+const OPT_RAIN_AIR_SUN: u32 = 164u;
+const RAIN_CLOUD_SUN: f32 = 0.1;
+const RAIN_AIR_SUN: f32 = 0.5;
+fn rain_sun_k(opt: u32, made: f32) -> f32 {
+    return mix(1.0, look_opt(opt, made), rain_amount());
+}
 // How dark the open night is kept, 0..1: with the sun down, by how little moon there is (`moon_light`,
 // 1 full, 0 new), times `base:look_dark_nights`. A new moon's land is lifted no more than a cave, so a
 // torch's pool fades to dark (Ronald, 12-04: "fairly dark in the night ... walk around with like a
@@ -1551,17 +1563,24 @@ fn blend(a: Palette, b: Palette, t: f32) -> Palette {
 // and the far land's pixel calls it some ten times (the haze's two sky colours, the light, the
 // water); on the Pixel 10 the world pass went 52.3 -> 45.0 ms at the vista, 42.0 -> 37.0 in the
 // forest, the same values (Android port, 11-06).
+// Worked out once at the top of every entry point that reads it (`look_init`), not where it is
+// first asked: a driver that inlines every call (PowerVR, NVIDIA) copied the whole of
+// `palette_now` into each of `palette`'s call sites, 86 in the translucent world shader: 200 k of
+// its 484 k expressions, and the Pixel 10's driver compiled it for 584 s, then gave up (12-03).
+// The same values, once per invocation as before.
 var<private> PAL: Palette;
-var<private> PAL_READ: bool = false;
+
+// The pack's per-invocation values, worked out once: the first line of every entry point that
+// reads them (shadercheck2 checks it).
+fn look_init() {
+    PAL = palette_now();
+    // dev (Remix rain): the sun dims under rain, where the lazy read did it before.
+    if remix_rain_on() {
+        PAL.sun *= mix(1.0, 0.0025, rain_amount());
+    }
+}
 
 fn palette() -> Palette {
-    if !PAL_READ {
-        PAL = palette_now();
-        if remix_rain_on() {
-            PAL.sun *= mix(1.0, 0.0025, rain_amount());
-        }
-        PAL_READ = true;
-    }
     return PAL;
 }
 
@@ -3423,7 +3442,11 @@ fn bc_clouds(dir: vec3<f32>, far_in: f32, dither: vec2<f32>, sun: vec3<f32>, sky
     let mie_multi = bc_phase(mu, 0.35) + bc_phase(-mu, 0.35) * 0.5;
     // Debug views 24 / 25 (measuring, the noon grid 11-28): lit by the sun alone / the sky alone.
     let dbg_light = look_debug();
-    var sun1 = sun * mie * 3.14 * select(1.0, 0.0, dbg_light == 25u);
+    // (In rain the single scattering alone is dulled, `RAIN_CLOUD_SUN`: halving all the sun light dulled
+    // the patch by the sun little, it stayed past white, and darkened the rain sky away from the sun,
+    // already below Bliss's: rain_6b sheets.)
+    let rain_k = rain_sun_k(OPT_RAIN_CLOUD_SUN, RAIN_CLOUD_SUN);
+    var sun1 = sun * mie * 3.14 * select(1.0, 0.0, dbg_light == 25u) * rain_k;
     var sun_multi = sun * mie_multi * 3.14 * 2.0 * select(1.0, 0.0, dbg_light == 25u);
     // Toward the horizon they take the sky's light alone (its ground blend), and the sun reaching the
     // far ones is reddened by the air between (its rough Rayleigh).
@@ -4145,8 +4168,11 @@ fn light_on(n: vec3<f32>, light: vec4<f32>, shadow: f32, ao_in: f32, pos: vec3<f
     // In the HDR world a cloud overhead takes some of the sky's light too, not the sun's alone: with
     // the sky's full fill a cloud's shadow kept the land at about 0.72 of its lit brightness, where
     // Bliss's shaded forest falls to 0.4-0.6 (PC shcs_off/shcs_on against Bliss's vista, 11-06).
+    // (The map's part alone: the physical sky's branch returned above. `soft_cloud_shadow` asked
+    // `land_from_sky` again, and every `light_on` carried a dead copy of the whole cloud noise, ~12 k
+    // expressions, into a driver that inlines it: PowerVR, Pixel 10, 12-03. The same value.)
     if scene.frame.x > 0.5 && scene.cloud_shadow.x > 0.5 {
-        c *= mix(0.6, 1.0, soft_cloud_shadow(rel));
+        c *= mix(0.6, 1.0, soft_cloud_shadow_map(rel));
     }
     // Under a forest's canopy most of the floor's light is the sun's, come down through the leaves:
     // green and soft (a rainforest's floor gets 1-2 % of the sun, more of it this way than from the
@@ -5226,7 +5252,7 @@ fn one_fog(c: vec3<f32>, rel: vec3<f32>) -> vec3<f32> {
     let px = jitter_px(clip);
     let jitter = fract(52.9829189 * fract(dot(px, vec2(0.06711056, 0.00583715))));
     let p = palette();
-    let sun = p.sun * light_strength();
+    let sun = p.sun * light_strength() * rain_sun_k(OPT_RAIN_AIR_SUN, RAIN_AIR_SUN);
     // The sky's light on the fog, brighter looking up (x6 straight up, x1.4 level), and on fog and
     // air alike dimmed by the sky light where the eye is, cubed (Bliss's: in a cave or under a
     // canopy the air's light goes with the eye's own).

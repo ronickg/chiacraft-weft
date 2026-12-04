@@ -856,10 +856,11 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
         // CLOUDS_QUALITY; 4 a quarter, as before 11-25, 1 full): at a quarter, with their own
         // history, they came out about half as sharp as Bliss's (lkcb1).
         number("core:cloud_res", ck::INT, 2.0, 1.0, 4.0, 1.0),
-        // chiacraft, test only (the Minecraft comparison): leaves as Minecraft's fancy leaves, the
-        // faces between them drawn and shaded as its smooth light does (`client::mesher`), their
-        // smaller mips darkened as its are (`assets::dark_leaf_mips`).
-        number("core:mc_leaves", ck::BOOL, 0.0, 0.0, 1.0, 0.0),
+        // chiacraft: leaves as Minecraft's fancy leaves, the faces between them drawn and shaded
+        // as its smooth light does (`client::mesher`), their smaller mips darkened as its are
+        // (`assets::dark_leaf_mips`). On by default since 12-04: off, a leaf block near the eye
+        // showed its far side through its cut-outs as a pale empty box (Bliss draws them).
+        number("core:mc_leaves", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
         // chiacraft: how far from the player blocks show their far particles (`abi::comp::AMBIENT_FAR`,
         // a campfire's smoke), in blocks; 0 none. Vanilla's campfire smoke shows at any distance.
         number("core:far_particles", ck::INT, 256.0, 0.0, 1024.0, 16.0),
@@ -912,6 +913,9 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
         number("core:invert_y", ck::BOOL, 0.0, 0.0, 1.0, 0.0),
         // Buttons and steering for fingers (`touch`), on where the screen is the only input.
         number("core:touch_controls", ck::BOOL, cfg!(target_os = "android") as u8 as f64, 0.0, 1.0, 0.0),
+        // chiacraft (phone-controls, 12-04): the touch controls' buzz and how see-through they are.
+        number("core:touch_haptics", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
+        number("core:touch_opacity", ck::INT, 80.0, 20.0, 100.0, 5.0),
         number("core:auto_jump", ck::BOOL, cfg!(target_os = "android") as u8 as f64, 0.0, 1.0, 0.0),
         string("core:debug_lines", ""),
         string("core:name", &user),
@@ -1061,8 +1065,11 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
         // (`client::lod` `select`); 0: no gap, as before.
         number("core:lod_split_keep", ck::FLOAT, 0.125, 0.0, 0.5, 0.025),
         // chiacraft (lod-block-ring): blocks past the cubes' end within which distant terrain is
-        // level 0, 1-block cells (`client::lod` `block_ring`); 0 off.
-        number("core:lod_block_ring", ck::INT, 96.0, 0.0, 256.0, 16.0),
+        // level 0, 1-block cells (`client::lod` `block_ring`); 0 off. Off on a phone (android-shaders,
+        // 12-04): at its view the band lies in the fog (ring 96/48/32/0 flown on the 5090 at a
+        // phone's settings matched to under 0.7% of pixels), and on an Infinix X6725 it was 137k of
+        // 289k distant quads, GPU world 56 ms to 43 ms.
+        number("core:lod_block_ring", ck::INT, if phone { 0.0 } else { 96.0 }, 0.0, 256.0, 16.0),
         // chiacraft (lod-ab, 12-01): a far tile shown within this long is not dropped as a spare (`trim`); 0: as before.
         number("core:lod_trim_recent_ms", ck::INT, 3000.0, 0.0, 10000.0, 500.0),
         // Those fades' dither moving each frame (`Scene::taa_frame` w), so the temporal blend
@@ -1322,7 +1329,7 @@ const PAGES: [(&str, &[&str]); 6] = [
             "terrain_gpu",
         ],
     ),
-    ("core:controls", &["sensitivity", "invert_y", "auto_jump"]),
+    ("core:controls", &["sensitivity", "invert_y", "auto_jump", "touch_haptics", "touch_opacity"]),
     ("core:accessibility", &["fov_effects", "camera_bob"]),
     ("core:profile", &["skin_model", "first_person_model", "show_avatars"]),
     ("core:chat_settings", &["chat_width", "chat_height", "chat_height_closed", "chat_opacity", "chat_visibility"]),
