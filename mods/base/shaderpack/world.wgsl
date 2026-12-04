@@ -338,6 +338,16 @@ fn parted(rel: vec3<f32>, world: vec3<f32>) -> vec3<f32> {
     return vec3(away.x * 0.42, -0.3, away.y * 0.42) * near;
 }
 
+// chiacraft (`core:mc_leaves`, Ronald 12-04 "near only"): how far from the eye, in blocks, the
+// faces between leaves of the same block are drawn as Minecraft's fancy leaves (`FACE_SAME_LEAF`);
+// past it they are left out and the faces behind fill their holes as with the switch off. A face
+// goes whole by its block's centre.
+const MC_LEAVES_NEAR: f32 = 48.0;
+
+fn mc_leaves_drawn() -> bool {
+    return (g.extra.w & (1u << 23u)) != 0u;
+}
+
 @vertex
 fn vs_face(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> VOut {
     let f = vi / 4u;
@@ -354,6 +364,14 @@ fn vs_face(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> 
     let dir = face_dir(w0);
     let local = face_pos(w0) + CORNERS[dir * 4u + c];
     var pos = finish(local, origins[ii]);
+    // chiacraft (`core:mc_leaves`, Ronald 12-04 "near only"): a face into the same leaf block past
+    // `MC_LEAVES_NEAR` is left out; the faces behind fill their holes there (`backed_hole`).
+    let near_leaf = length(finish(face_pos(w0) + vec3(0.5), origins[ii]).xyz) < MC_LEAVES_NEAR;
+    if (w0 & FACE_SAME_LEAF) != 0u && !near_leaf {
+        var gone: VOut;
+        gone.clip = vec4(0.0, 0.0, -1.0, 1.0);
+        return gone;
+    }
     let o = origins[ii] + g.cam_cube;
     let world = vec3<f32>(o.xyz * 16) + local;
     let tint_kind = (w0 >> FACE_TINT_SHIFT) & TINT_MASK;
@@ -396,7 +414,7 @@ fn vs_face(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> 
     out.ao = AO[a[c]];
     // w: 2 on a see-through face with the same block behind it (`FACE_BACKED`), its holes filled
     // (distant terrain's crown flag is 1).
-    out.kind = vec4(tint_kind, select(0u, 1u, origins[ii].w != 0), 0u, select(0u, 2u, (w0 & FACE_BACKED) != 0u));
+    out.kind = vec4(tint_kind, select(0u, 1u, origins[ii].w != 0), 0u, select(0u, 2u, (w0 & FACE_BACKED) != 0u && !(mc_leaves_drawn() && near_leaf)));
     var tint = vec3(1.0);
     if tint_kind != 0u {
         tint = tint_color(tint_kind, w1 >> FACE_BIOME_SHIFT, o.x * 16 + i32(local.x), o.z * 16 + i32(local.z));
