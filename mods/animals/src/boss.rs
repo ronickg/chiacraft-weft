@@ -18,12 +18,13 @@
 //!   which its offering tames and which then follows its owner.
 //! - `/boss state|hurt <n>|kill|luck` (and `/drenkaun`, its first name) for the checks.
 
+use goals::GoalsExt as _;
 use std::collections::HashMap;
 use std::sync::Mutex;
 
 use animals_core::bosses::{self, Attack, Boss, Form, STAGGER_SHARE};
+use goals::Goals;
 use vitals::curve::Age;
-use weft_sdk::ai::Goals;
 use weft_sdk::*;
 
 use crate::ModelFile;
@@ -282,7 +283,7 @@ pub fn register(
         .attach(&SCALED)
         .attach(&YOUNG_OWNER)
         .on_interact(move |e| young_interact(def, &e.world(), e.entity(), e.other()))
-        .goals(Goals::new().then(young_goal).then(ai::wander(0.3, 8.0)));
+        .goals(Goals::new().then(young_goal).then(goals::wander(0.3, 8.0)));
 }
 
 // ------------------------------------------------------------------ summoning

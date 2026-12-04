@@ -250,6 +250,12 @@ pub enum Blend {
     Alpha,
     Premultiplied,
     Additive,
+    /// As `Alpha` on the colour, the image's own alpha kept (as `Additive` keeps it): for what is
+    /// laid over the world and is not a surface, so it leaves the world image's alpha (the water
+    /// and mirror mask the effects read) as the surface under it wrote it. Blended particles: with
+    /// `Alpha` their alpha read as water where a floor lay behind them, and the reflections
+    /// mirrored the ceiling into the smoke (a dark band over a campfire, living fire 12-04).
+    AlphaOver,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -389,6 +395,7 @@ pub enum Cmd {
     CopyDepthToBuffer {
         depth: TextureId,
         buffer: BufferId,
+        offset: u64,
     },
     /// GPU timestamp, see [`Backend::gpu_times`].
     Mark,

@@ -126,7 +126,9 @@ fn fs_cutout(in: VOut) -> @location(0) vec4<f32> {
     if c.a < 0.5 {
         discard;
     }
-    return vec4(c.rgb, 1.0);
+    // Alpha 0, as every solid writes it: the world image's alpha is the effects' water mask (a mirror
+    // below 0), and at 1 a cut-out particle read as water to the reflections.
+    return vec4(c.rgb, 0.0);
 }
 
 @fragment

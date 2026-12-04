@@ -17,8 +17,15 @@ use crate::{config, modloader, net, saves, settings::Settings};
 pub fn run(opts: Options) -> Result<(), String> {
     let off = modloader::off_file(&opts.run_dir, false);
     // chiacraft: our data packages' folders (`package_dirs`, phase 2) after the mods' folders.
-    let _mods =
-        modloader::load(&opts.mod_dirs, &opts.package_dirs, &opts.cache_dir, &off, &opts.mods_off, &crate::app::engine_assets(opts.dev))?;
+    let _mods = modloader::load(
+        &opts.mod_dirs,
+        &opts.package_dirs,
+        &opts.cache_dir,
+        &off,
+        &opts.mods_off,
+        &crate::app::engine_assets(opts.dev),
+        true,
+    )?;
     config::load(&opts.run_dir);
     if let Some(port) = crate::app::api::launch_options().get("port") {
         config::override_for_run("core:server_port", port);
@@ -26,6 +33,7 @@ pub fn run(opts: Options) -> Result<(), String> {
     if let Some(v) = opts.view {
         config::override_for_run("core:view_distance", &v.to_string());
     }
+    modloader::after_init(&opts.run_dir, true);
     let settings = Settings::new(&opts.run_dir);
     // Joining players' DIDs are read from this chain (chiacraft), when the world asks for them.
     crate::chiacraft::chain::configure(&settings.run_dir, &crate::settings::chain(), crate::settings::chain_peers());
@@ -52,6 +60,7 @@ pub fn run(opts: Options) -> Result<(), String> {
     crate::chiacraft::mc_import::maybe_import(&mut meta, content());
     let storage = saves::Storage::open(meta.clone(), content());
     let whitelist = crate::paths::config(&opts.run_dir).join("whitelist.txt");
+    let player_list = crate::paths::config(&opts.run_dir).join("player_list.json");
     let mut server = server::spawn(
         ServerConfig {
             seed: meta.seed,
@@ -59,6 +68,7 @@ pub fn run(opts: Options) -> Result<(), String> {
             dedicated: true,
             whitelist: Some(whitelist),
             identity: Some(identity.clone()),
+            player_list,
         },
         Some(storage),
     );

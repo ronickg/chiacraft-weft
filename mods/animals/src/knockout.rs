@@ -5,6 +5,7 @@
 //! stack) is eaten a bite a minute, each bite filling the taming bar: kibble most, its favorite
 //! more than plain food, which also costs effectiveness, as does every hit while it's out.
 
+use goals::GoalsExt as _;
 use weft_sdk::abi::ItemStack;
 use weft_sdk::*;
 
@@ -96,7 +97,7 @@ pub fn init(r: &mut Registry) {
         .texture("dart")
         .attach(&SHOOTER)
         .always_active()
-        .goals(ai::Goals::new().then(dart_flies));
+        .goals(goals::Goals::new().then(dart_flies));
     r.particle(&SLEEP)
         .textures(&["sleep"])
         .life(1.5, 2.0)

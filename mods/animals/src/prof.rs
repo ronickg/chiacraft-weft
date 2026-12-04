@@ -8,7 +8,7 @@
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
 use std::time::Instant;
 
-use weft_sdk::ai::{Goal, Goals};
+use goals::{Goal, Goals};
 use weft_sdk::*;
 
 /// Whether the timer runs (`/animalprof on|off`).
