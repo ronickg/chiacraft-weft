@@ -666,7 +666,8 @@ fn descs(s: &Shader) -> [PipelineDesc<'_>; 2] {
     };
     [
         make("particles cutout", "fs_cutout", DepthState { write: true, compare: Compare::GreaterEqual }, Blend::None),
-        make("particles blended", "fs_blend", DepthState { write: false, compare: Compare::GreaterEqual }, Blend::Alpha),
+        // The world image's alpha (the effects' water and mirror mask) kept: `Blend::AlphaOver`.
+        make("particles blended", "fs_blend", DepthState { write: false, compare: Compare::GreaterEqual }, Blend::AlphaOver),
     ]
 }
 
