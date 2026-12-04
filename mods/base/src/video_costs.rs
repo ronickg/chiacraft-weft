@@ -588,8 +588,8 @@ const PRESET_TABLE: &[(&str, [f64; 6])] = &[
 
 /// The frames a second preset `q` gives here (Low 0 .. Max 3, Phone 5, Ultra 6), an estimate:
 /// the frame now with the costs of what moves (`delta`, ms), or before a world the bench's table
-/// for this GPU. `cap`: the preset's frame cap.
-pub fn preset_fps(q: usize, delta: f64, cap: f64) -> Option<i64> {
+/// for this GPU. `cap`: the preset's frame cap; `vsync`: the preset's vsync.
+pub fn preset_fps(q: usize, delta: f64, cap: f64, vsync: bool) -> Option<i64> {
     let base = frame_base();
     let ms = if base >= 0.2 {
         base + delta
@@ -607,8 +607,15 @@ pub fn preset_fps(q: usize, delta: f64, cap: f64) -> Option<i64> {
     if ms.is_nan() || ms <= 0.05 {
         return None;
     }
-    let fps = 1000.0 / ms;
-    Some(if cap > 0.0 { fps.min(cap) } else { fps }.round() as i64)
+    let mut fps = 1000.0 / ms;
+    if cap > 0.0 {
+        fps = fps.min(cap);
+    }
+    // Under vsync it stops at the screen's rate, as the player sees it.
+    if vsync && let Some(held) = screen_cap() {
+        fps = fps.min(held);
+    }
+    Some(fps.round() as i64)
 }
 
 /// The frame the costs are taken from, ms: the uncapped frame (the slower of the whole frame and
@@ -628,8 +635,27 @@ pub fn fps_lost(ms: f64) -> Option<i64> {
         return None;
     }
     let without = (base - ms).max(base * 0.1);
-    let lost = (1000.0 / without - 1000.0 / base).round();
+    // What the player sees: under vsync or a frame cap the rate stops there (Manager 12-04: "~172
+    // fps" beside a held 60 confused), so a cost under the cap's headroom takes no frames.
+    let shown = |ms: f64| match screen_cap() {
+        Some(cap) => (1000.0 / ms).min(cap),
+        None => 1000.0 / ms,
+    };
+    let lost = (shown(without) - shown(base)).round();
     (lost >= 1.0).then_some(lost as i64)
+}
+
+/// The frames a second the screen holds the game to now: the frame cap, or under vsync the rate
+/// the frames come at while they wait for the screen (the whole frame well over the GPU's part).
+fn screen_cap() -> Option<f64> {
+    let limit = FPS_LIMIT.get();
+    let l = *LIVE.lock().unwrap();
+    let held = (VSYNC.get() && l[1] > l[0] * 1.15 && l[1] > 0.5).then(|| (1000.0 / l[1] as f64).round());
+    match (limit > 0, held) {
+        (true, Some(h)) => Some(h.min(limit as f64)),
+        (true, None) => Some(limit as f64),
+        (false, h) => h,
+    }
 }
 
 /// A row's cost, after its value, at text size `t`; what `note` gives in its place (a value
