@@ -56,3 +56,5 @@ native_copper
 bellows_side
 bellows_top
 mould_side
+log_redwood
+log_redwood_top

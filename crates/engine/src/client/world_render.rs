@@ -622,6 +622,10 @@ pub struct WorldRenderer {
     body_lights: FxHashMap<IVec3, Vec<u64>>,
     body_epoch: u64,
     lights_dirty: bool,
+    /// chiacraft (act-cost): world cubes whose `cube_lights` came or went since the client last
+    /// took them (`take_light_changes`), so its far particles keep their own short list
+    /// (`Client::far_ambient`) instead of reading every light in view each tick.
+    light_changes: Vec<IVec3>,
     pt_lights: Option<rt::RtLights>,
     /// The path tracer's G-buffer (`rt.rs` `gbuffer_pass`): its pipelines (faces opaque, faces
     /// cutout, quads opaque, quads cutout), the last `draw`'s opaque and cutout table draws (kind,
@@ -684,6 +688,11 @@ fn shader_table(gpu: &mut dyn Backend, c: &Content, textures: &GameTextures, slo
         for (i, s) in c.states.iter().enumerate() {
             let Some(name) = c.components.text(crate::components::BLOCK, i as u32, comp) else { continue };
             let slot = slots.slot(name);
+            // (chiacraft) A waived snippet (`shaders::Slots::waived`: a shader pack's, the pack off)
+            // draws as the hook's fallback, as meant: no warning.
+            if slot == 0 && slots.waived.iter().any(|w| w == name) {
+                continue;
+            }
             if slot == 0 {
                 log::warn!("block {}: no block shader {name}", c.block_of(i as u32).name);
                 continue;
@@ -883,6 +892,7 @@ impl WorldRenderer {
             body_lights: FxHashMap::default(),
             body_epoch: u64::MAX,
             lights_dirty: false,
+            light_changes: Vec::new(),
             pt_lights: None,
             gb_pipes: if rt_compiled { rt::gb_pipelines(gpu, &shader) } else { None },
             pre_pipes: if rt_compiled { rt::pre_pipelines(gpu, &shader) } else { None },
@@ -2211,14 +2221,25 @@ impl WorldRenderer {
         gpu.write_buffer(self.biomes, ((self.biome_table.len() + slot * tints.len()) * 4) as u64, bytemuck::cast_slice(tints));
     }
 
-    /// (chiacraft) Every light-giving block in the drawn cubes, as the meshes list them
+    /// (chiacraft) The light-giving blocks of one drawn world cube, as its mesh lists them
     /// (`Mesh::lights`): where clients show far particles (`abi::comp::AMBIENT_FAR`).
-    pub fn lit_blocks(&self) -> impl Iterator<Item = glam::IVec3> + '_ {
-        self.cube_lights.iter().flat_map(|(cube, lights)| {
-            lights
-                .iter()
-                .map(move |&w| *cube * 16 + glam::IVec3::new((w & 15) as i32, ((w >> 4) & 15) as i32, ((w >> 8) & 15) as i32))
-        })
+    pub fn lit_blocks(&self, cube: IVec3) -> impl Iterator<Item = glam::IVec3> + '_ {
+        self.cube_lights
+            .get(&cube)
+            .into_iter()
+            .flatten()
+            .map(move |&w| cube * 16 + glam::IVec3::new((w & 15) as i32, ((w >> 4) & 15) as i32, ((w >> 8) & 15) as i32))
+    }
+
+    /// chiacraft (act-cost): every drawn world cube with light-giving blocks.
+    pub fn lit_cubes(&self) -> impl Iterator<Item = IVec3> + '_ {
+        self.cube_lights.keys().copied()
+    }
+
+    /// chiacraft (act-cost): the world cubes whose light-giving blocks changed since the last call
+    /// (`lit_blocks`), repeats included.
+    pub fn take_light_changes(&mut self) -> Vec<IVec3> {
+        std::mem::take(&mut self.light_changes)
     }
 
     /// chiacraft (lod-ab, 12-01, `core:pit_log`'s audit): a world cube's mesh, if it has one: its solid
@@ -2243,6 +2264,7 @@ impl WorldRenderer {
         self.terrain_epoch += 1;
         if key.0 == 0 && self.cube_lights.remove(&key.1).is_some() {
             self.lights_dirty = true;
+            self.light_changes.push(key.1);
         }
         if let Some(rt) = &mut self.rt {
             rt.mesh_changed(key);
@@ -2737,6 +2759,7 @@ impl WorldRenderer {
         if key.0 == 0 && !mesh.lights.is_empty() {
             self.cube_lights.insert(key.1, mesh.lights.clone());
             self.lights_dirty = true;
+            self.light_changes.push(key.1);
         }
         self.terrain_epoch += 1;
         let began = std::time::Instant::now();

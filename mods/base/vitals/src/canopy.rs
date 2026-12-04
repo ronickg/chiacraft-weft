@@ -119,6 +119,7 @@ pub const STANDS: &[Stand] = &[
     Stand { biome: "base:taiga", under: 0.3, emergent: 0.08 },
     Stand { biome: "base:tropical_forest", under: 0.25, emergent: 0.12 },
     Stand { biome: "base:swamp", under: 0.3, emergent: 0.05 },
+    Stand { biome: "base:zz_cypress_swamp", under: 0.25, emergent: 0.1 },
     Stand { biome: "base:sequoia_grove", under: 0.3, emergent: 0.05 },
     Stand { biome: "base:western_redwoods", under: 0.3, emergent: 0.05 },
 ];

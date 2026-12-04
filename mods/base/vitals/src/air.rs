@@ -749,7 +749,7 @@ pub const AURORA: [(&str, f32); 3] = [("base:taiga", 1.0), ("base:snowy_plains",
 /// a temperate broadleaf wood in leaf 3-10 %, a conifer or birch wood more, and an open grove or a
 /// swamp's scattered trees more again (Lighting's estimates from those shares). Biomes not listed
 /// have open sky.
-pub const CANOPY: [(&str, f32); 9] = [
+pub const CANOPY: [(&str, f32); 10] = [
     ("base:tropical_forest", 1.0),
     // Białowieża's old oaks and hornbeams in leaf: a closed temperate canopy, 2-5 % of the sun.
     ("base:old_growth_forest", 0.75),
@@ -762,4 +762,6 @@ pub const CANOPY: [(&str, f32); 9] = [
     ("base:taiga", 0.4),
     ("base:birch_forest", 0.35),
     ("base:swamp", 0.3),
+    // The Okefenokee's cypress stands: their feathery crowns under moss let a good deal through.
+    ("base:zz_cypress_swamp", 0.45),
 ];
