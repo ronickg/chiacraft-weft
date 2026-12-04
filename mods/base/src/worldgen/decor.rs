@@ -145,13 +145,39 @@ fn soil_grass(seed: u64, wx: i32, wz: i32, b: u32, room: bool) -> (u32, Option<u
     }
 }
 
+/// The loose thing lying on the column (`first.rs`), if any: on open soil, sand and gravel,
+/// thicker on `steep` ground and gravel, under a `crown` and round the `spawn` (`vitals::first`).
+fn loose_thing(seed: u64, wx: i32, wz: i32, b: u32, below: u32, steep: bool, crown: bool, spawn: [i32; 3]) -> Option<u32> {
+    let ground_u = unit(hash(seed ^ 0x6A0D, wx as i64, 0, wz as i64)) as f32;
+    let bony = ground_u < vitals::first::MOST && vitals::first::BONE_LANDS.contains(&name_of(abi::entry_kind::BIOME, b));
+    if !(ground_u < vitals::first::MOST
+        && (bony || !FROZEN.on_biome(b))
+        && (PLANT_SOIL.on_block(below) || SAND_TAG.on_block(below) || GRAVEL.is(below)))
+    {
+        return None;
+    }
+    let stony = steep || GRAVEL.is(below);
+    let from_spawn = (((wx - spawn[0]) as f32).powi(2) + ((wz - spawn[2]) as f32).powi(2)).sqrt();
+    let coppery = COPPER_LANDS.iter().any(|t| t.on_biome(b));
+    let antlered = vitals::first::ANTLER_LANDS.contains(&name_of(abi::entry_kind::BIOME, b));
+    vitals::first::ground_at(ground_u, stony, crown, bony, coppery, antlered, from_spawn).map(crate::first::ground_block)
+}
+
 /// chiacraft (far-cover, 12-04): the plant `decorate` grows on the column at `pos` (its ground's
 /// top block), as distant terrain's level 0 draws it (`surface_cover`): a wild plant, a flower,
-/// grass or a fern, from the same rolls, without generating the cube. Not the slopes' gravel and
-/// coarse dirt, ponds, loose things or floor patches, nor anything a trunk beside it decides.
+/// grass or a fern, a loose thing, from the same rolls, without generating the cube. Not the
+/// slopes' gravel, coarse dirt and scree, ponds or floor patches, nor anything a trunk or crown
+/// beside it decides (its neighbours' heights and the trees aren't known here; hv59: 8.6 % of
+/// level-0 cells differed before the loose things and the cube's top row came in).
 pub(super) fn far_plant(seed: u64, pos: BlockPos, b: u32, ground: u32) -> u32 {
     let (wx, wz) = (pos.x, pos.z);
-    if pos.y < SEA || FROZEN.on_biome(b) || !PLANT_SOIL.on_block(ground) {
+    if pos.y < SEA {
+        return 0;
+    }
+    if let Some(thing) = loose_thing(seed, wx, wz, b, ground, false, false, crate::fair_spawn(seed)) {
+        return thing;
+    }
+    if FROZEN.on_biome(b) || !PLANT_SOIL.on_block(ground) {
         return 0;
     }
     if let Some(s) = wild_at(seed, wx, wz, b, wild::Ground::Soil) {
@@ -163,7 +189,8 @@ pub(super) fn far_plant(seed: u64, pos: BlockPos, b: u32, ground: u32) -> u32 {
     if roll < flower_chance {
         soil_flower(seed, wx, wz, b, h)
     } else if roll < flower_chance + grass_chance {
-        soil_grass(seed, wx, wz, b, true).0
+        // As `decorate`: no two-tall plant from a cube's top row (its upper half has no room there).
+        soil_grass(seed, wx, wz, b, (pos.y + 1).rem_euclid(16) < 15).0
     } else {
         let near = unit(hash(seed ^ 0xFE4, wx as i64, 0, wz as i64));
         let ferns = FERNS.on_biome(b).unwrap_or(0.0) as f64;
@@ -285,23 +312,12 @@ pub(super) fn decorate(g: &mut Gen) {
             // and flint in the bone lands, the frozen north among them; native copper in the copper
             // lands, shed antlers in the deer lands (`vitals::first`).
             lap.enter(lap::LOOSE);
-            let bony = ground_u < vitals::first::MOST && vitals::first::BONE_LANDS.contains(&name_of(abi::entry_kind::BIOME, b));
-            if ground_u < vitals::first::MOST
-                && (bony || !FROZEN.on_biome(b))
-                && (PLANT_SOIL.on_block(below) || SAND_TAG.on_block(below) || GRAVEL.is(below))
-            {
-                let stony = fall >= 2 || GRAVEL.is(below);
-                let from_spawn = (((wx - spawn[0]) as f32).powi(2) + ((wz - spawn[2]) as f32).powi(2)).sqrt();
-                let coppery = COPPER_LANDS.iter().any(|t| t.on_biome(b));
-                let antlered = vitals::first::ANTLER_LANDS.contains(&name_of(abi::entry_kind::BIOME, b));
-                if let Some(thing) = vitals::first::ground_at(ground_u, stony, under_crown(g, x, y, z), bony, coppery, antlered, from_spawn)
-                {
-                    if y >= 1 && fall >= 3 && PLANT_SOIL.on_block(below) {
-                        g.set(x, y - 1, z, GRAVEL.id());
-                    }
-                    g.set(x, y, z, crate::first::ground_block(thing));
-                    continue;
+            if let Some(thing) = loose_thing(seed, wx, wz, b, below, fall >= 2, under_crown(g, x, y, z), spawn) {
+                if y >= 1 && fall >= 3 && PLANT_SOIL.on_block(below) {
+                    g.set(x, y - 1, z, GRAVEL.id());
                 }
+                g.set(x, y, z, thing);
+                continue;
             }
             if y >= 1 && fall >= 3 && PLANT_SOIL.on_block(below) && !FROZEN.on_biome(b) {
                 g.set(x, y - 1, z, GRAVEL.id());
