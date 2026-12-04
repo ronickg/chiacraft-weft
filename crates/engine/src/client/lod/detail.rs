@@ -192,6 +192,7 @@ pub(super) fn plant_record(
     state: u32,
     biome: u32,
     light: u32,
+    color: Option<glam::Vec3>,
     out: &mut Vec<[u32; 4]>,
 ) -> i32 {
     let info = &c.states[state as usize];
@@ -216,7 +217,10 @@ pub(super) fn plant_record(
     let top = drawn.boxes.iter().map(|b| b.max[1]).fold(0.0f32, f32::max);
     let top = if top <= 1.0 { top * 16.0 } else { top };
     q = lod_box(q, [0, 0, 0], [16, (top.round() as u32).clamp(4, 16), 16], false);
-    lod_set_gain(&mut q, lod_color_gain([16, 8, 0].map(|n| ((rgb >> n) & 255) as f32 / 255.0)));
+    // Its texture's mean in its tint (`Cover`'s plant colour) where known: the tint alone left a
+    // grass tuft whose texture holds its colour white (hv68: far tufts pink-beige, luma 191).
+    let tinted = [16, 8, 0].map(|n| ((rgb >> n) & 255) as f32 / 255.0);
+    lod_set_gain(&mut q, lod_color_gain(color.map_or(tinted, |v| v.to_array())));
     q[0] |= lod_face::PLANT << lod_face::TINT_SHIFT;
     out.push(q);
     y + 1

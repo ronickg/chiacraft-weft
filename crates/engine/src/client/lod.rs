@@ -1245,7 +1245,11 @@ fn mesh(
                         (None, None) => 0,
                     },
                 };
-                let top = detail::plant_record(c, IVec2::new(i, j), y, state, biome, ground_light(i, j, y, light), &mut plant_mesh);
+                let color = terrain
+                    .cover
+                    .as_ref()
+                    .and_then(|cv| cv.plant_color(c, state, biome as u16));
+                let top = detail::plant_record(c, IVec2::new(i, j), y, state, biome, ground_light(i, j, y, light), color, &mut plant_mesh);
                 if top > y {
                     hi = hi.max(top);
                     *cell = None;

@@ -50,6 +50,16 @@ pub(super) struct Cover {
 }
 
 impl Cover {
+    /// chiacraft (far-cover): plant `state`'s colour in `biome` as far tufts draw it, its
+    /// texture's mean in its tint.
+    pub(super) fn plant_color(&self, c: &Content, state: u32, biome: u16) -> Option<Vec3> {
+        self.plants
+            .get(state as usize)
+            .copied()
+            .flatten()
+            .map(|m| m.color(c, biome))
+    }
+
     pub(super) fn new(
         c: &Content,
         dim: u32,
