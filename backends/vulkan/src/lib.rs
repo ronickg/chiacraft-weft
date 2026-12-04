@@ -154,6 +154,8 @@ pub struct VulkanBackend {
     warm_wait_said: bool,
     /// chiacraft: `Backend::set_warm_quiet`.
     warm_quiet: Option<fn()>,
+    /// chiacraft (first-compile): `Backend::set_warm_low`.
+    warm_low: Option<fn()>,
     /// `precompile`'s threads, how many are still at it, and whether one finished since the
     /// cache was last written.
     compile_threads: Vec<std::thread::JoinHandle<()>>,
@@ -882,6 +884,7 @@ impl VulkanBackend {
                 retired_caches: Vec::new(),
                 warm_wait_said: false,
                 warm_quiet: None,
+                warm_low: None,
                 compile_threads: Vec::new(),
                 warm_behind: Vec::new(),
                 warm_counts: Vec::new(),
@@ -2994,6 +2997,10 @@ impl Backend for VulkanBackend {
         self.warm_quiet = quiet;
     }
 
+    fn set_warm_low(&mut self, low: Option<fn()>) {
+        self.warm_low = low;
+    }
+
     fn take_make_stats(&mut self) -> (u32, f32, f32) {
         std::mem::take(&mut self.make_stats)
     }
@@ -3021,11 +3028,14 @@ impl Backend for VulkanBackend {
             Some(_) => (warm_threads(usize::MAX) / 4).max(2).min(prepared.len()),
             None => warm_threads(prepared.len()).div_ceil(2),
         };
+        // chiacraft (first-compile): low (`set_warm_low`): as many threads, each below normal.
+        let low = self.warm_low.filter(|_| quiet.is_none());
         log::info!(
             "warming {} pipelines behind on {threads} threads{} (batch {ticket})",
             prepared.len(),
-            if quiet.is_some() { ", quiet" } else { "" }
+            if quiet.is_some() { ", quiet" } else if low.is_some() { ", below normal priority" } else { "" }
         );
+        let quiet = quiet.or(low);
         let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         let (device, flag) = (self.device.clone(), stop.clone());
         let seed = self.pipeline_cache_seed(prepared.len());
