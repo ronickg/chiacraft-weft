@@ -421,12 +421,14 @@ fn bliss_exposure(mean: f32) -> f32 {
         return fixed * 2.2 * log2(2.5 * 0.35 * BLISS_UNITS + 1.045) / (0.18 * 0.62);
     }
     var k = log2(2.5 * 0.35 * BLISS_UNITS + 1.045) / log2(2.5 * max(mean, 1e-6) * BLISS_UNITS + 1.045);
-    // Dark rooms (`dark_room_cover`): under cover the eye lifts a dark view less, keeping k^0.6 of it
-    // at full strength. Bliss's curve lifts a dark room 5-25x (a mean of 0.01-0.001), and a campfire's
-    // room came out lit wall to wall; held at an average sunlit view's (k 1) the room and a torch-lit
-    // tunnel went black (sRGB 5 2 0 against 102 45 3, dr2, 12-04). A bright view still comes down.
+    // Dark rooms (`dark_room_cover`): under cover the eye lifts a dark view less, keeping k^0.8 of it
+    // (a 25x lift 13x, about 1 EV darker): the campfire room at sRGB 69 26 1 against cf_dark's 77 27 0
+    // (the look Ronald chose, the eye held about 1 EV under the live one) and 100 44 2 without (dr3,
+    // 12-04). Bliss's curve lifts a dark room 5-25x (a mean of 0.01-0.001) and a campfire's room came
+    // out lit wall to wall; at k^0.6 it went to 42 14 1, held at an average sunlit view's (k 1) black
+    // (5 2 0, dr2). A bright view still comes down.
     if k > 1.0 {
-        k = pow(k, 1.0 - 0.4 * dark_room_cover());
+        k = pow(k, 1.0 - 0.2 * dark_room_cover());
     }
     // `base:look_exposure_lift`: the share of the view's own exposure kept (1 as made).
     return 2.2 * pow(k, look_opt(OPT_EXPOSURE_LIFT, 1.0));
