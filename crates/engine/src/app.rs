@@ -834,9 +834,20 @@ impl App {
         // chiacraft: read before this run writes its own (`pack_marker`), which would otherwise read
         // as the last run's crash at the next reload (RTX parity, d134: the pack left out on a
         // start whose pack compiled behind).
+        // A marker from a run sent to the background (`MARKER_AWAY`) speaks for no crash: the
+        // player left, or Android ended the app behind to free memory (chiacraft, 12-04: a Mali
+        // phone's first compile takes minutes; a swipe away then left the pack out for good).
         let pack_marker_prev = std::fs::read_to_string(settings.run_dir.join(PACK_MARKER))
             .ok()
-            .map(|t| t.trim().to_string());
+            .map(|t| t.trim().to_string())
+            .filter(|t| {
+                let away = t.ends_with(MARKER_AWAY);
+                if away {
+                    log::info!("shader pack: the last run ended in the background while its world shader compiled: no crash, the pack kept");
+                    let _ = std::fs::remove_file(settings.run_dir.join(PACK_MARKER));
+                }
+                !away
+            });
         let pack_failed_prev = std::fs::read_to_string(settings.run_dir.join(PACK_FAILED))
             .ok()
             .and_then(|t| t.lines().next().map(|l| l.trim().to_string()));
@@ -3743,6 +3754,7 @@ impl ApplicationHandler for App {
     fn resumed(&mut self, el: &ActiveEventLoop) {
         if let Some(r) = &mut self.run {
             r.gpu.set_surface(Some(&*r.window));
+            marker_away(&r.settings.run_dir.join(PACK_MARKER), false);
             if let Some(a) = &mut r.audio {
                 a.set_active(self.opts.automated || r.window.has_focus());
             }
@@ -3765,6 +3777,7 @@ impl ApplicationHandler for App {
             }
             r.input.release_all();
             r.touches = Default::default();
+            marker_away(&r.settings.run_dir.join(PACK_MARKER), true);
             // At once: `pause` waits for a frame to take the world's picture, and none comes now.
             if r.game.is_some() && r.screens.is_empty() {
                 r.open(screens::engine("core:pause"));
@@ -3935,6 +3948,23 @@ const RT_MARKER: &str = "rt-compiling.marker";
 /// chiacraft: in the run dir while the shader pack's world shader compiles and for its first
 /// minute in use (`Running::pack_marker`), holding that shader's hash (`pack_source_hash`).
 const PACK_MARKER: &str = "pack-compiling.marker";
+/// chiacraft: the end of a pack marker (`PACK_MARKER`) while the app is in the background
+/// (Android): ended there, it was no driver crash (`Running::start`).
+const MARKER_AWAY: &str = "\naway";
+
+/// chiacraft: tags the pack marker at `path`, if there is one, as written in the background
+/// (`away`) or takes the tag off.
+fn marker_away(path: &std::path::Path, away: bool) {
+    let Ok(text) = std::fs::read_to_string(path) else { return };
+    let base = text.strip_suffix(MARKER_AWAY).unwrap_or(&text);
+    let want = if away { format!("{base}{MARKER_AWAY}") } else { base.to_string() };
+    if want != text {
+        if let Err(e) = std::fs::write(path, want) {
+            log::warn!("{}: {e}", path.display());
+        }
+    }
+}
+
 /// chiacraft: in the run dir after the shader pack's world shader failed to compile without a
 /// crash (`Running::pack_failed`): its hash (`pack_source_hash`) on the first line, why on the next.
 const PACK_FAILED: &str = "pack-failed.marker";
