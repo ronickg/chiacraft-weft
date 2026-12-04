@@ -911,6 +911,11 @@ fn blade_normal(in: VOut) -> vec3<f32> {
     return select(f, -f, dot(f, in.rel) > 0.0);
 }
 var<private> LEAF_SHADOW: f32 = 1.0;
+// The crown terms' share on a far crown face (`far_land_pre`): 1 for a crown, a merged leaf cell's
+// `cell_crown_share` for the blend of its texel-lit and crown-lit light in one pass: the leaf sun's
+// extra (`surface_light`) and the sun and sky through the leaves (`shade_soft_lit`) added at that
+// share, as the two lightings mixed would add them.
+var<private> CROWN_SHARE: f32 = 1.0;
 
 // How strong the light through leaves is (HDR, `base:look_leaf_light`), 0 none.
 fn leaf_light() -> f32 {
@@ -1012,7 +1017,7 @@ fn surface_light(in: VOut, n: vec3<f32>, paint: vec3<f32>, ao: f32) -> vec3<f32>
         let leafy = in.kind.x == TINT_FOLIAGE || (in.kind.y == 1u && in.kind.w == 1u);
         if k_sun != 1.0 && leafy && in.kind.z == 0u {
             let extra = LIGHT_SUN * (k_sun - 1.0);
-            light = max(light + paint * extra, vec3(0.0));
+            light = max(light + paint * extra * select(1.0, CROWN_SHARE, in.kind.y == 1u), vec3(0.0));
             LIGHT_SUN = max(LIGHT_SUN + extra, vec3(0.0));
             LIGHT_ALL = max(LIGHT_ALL + extra, vec3(0.0));
         }
@@ -1205,7 +1210,7 @@ fn shade_soft_lit(in: VOut, albedo_in: vec4<f32>, soft: f32) -> vec4<f32> {
         // (`base:look_crown_test` 16 leaves this out, a sweep knob.)
         if land_from_sky() && in.kind.y == 1u && in.kind.w != 0u && scene.frame.x > 0.5 && (u32(fantasy_opt(OPT_CROWN_TEST)) & 16u) == 0u {
             let col = albedo.rgb * mix(in.color, vec3(1.0), snow);
-            lit = vec4(lit.rgb + col * max(far_crown_sss(in, col, LEAF_SHADOW) - LIGHT_SUN, vec3(0.0)), lit.a);
+            lit = vec4(lit.rgb + col * max(far_crown_sss(in, col, LEAF_SHADOW) - LIGHT_SUN, vec3(0.0)) * CROWN_SHARE, lit.a);
             // The sky's light through them (Bliss's Ambient_SSS, method only; gap table #4, 11-26),
             // with its SSAO on (`base:look_ssao`): the deeper the point lies in the crown (the
             // screen shade's second term), the more of the ambient x 2.5 comes through, the colours
@@ -1219,7 +1224,7 @@ fn shade_soft_lit(in: VOut, albedo_in: vec4<f32>, soft: f32) -> vec4<f32> {
                     let sky = in.light.x * in.light.x * in.light.x;
                     let through = palette().ambient * 2.5 * depth * absorb * sky * pow(ao, 6.0);
                     let indirect = max(LIGHT_ALL - LIGHT_SUN, vec3(0.0));
-                    lit = vec4(lit.rgb + col * max(through - indirect, vec3(0.0)), lit.a);
+                    lit = vec4(lit.rgb + col * max(through - indirect, vec3(0.0)) * CROWN_SHARE, lit.a);
                 }
             }
         }
@@ -3018,7 +3023,8 @@ fn vs_lod(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> V
     // green 11-21 % against 3-5 %, Bliss 17-24; Ronald 12-03 "Yes, make default").
     // Since 12-04 (bliss-medium, sheets mint_15_ab / mint_16_ab; Ronald "ah yes pls fix"): marked w 6,
     // lit both ways, the leaves' texel colour under the land's light (w 4) and the crown light above,
-    // and the two mixed half and half (`fs_lod_far`, `CELL_CROWN_SHARE`). Crown-lit alone, the far
+    // and the two mixed half and half (`fs_lod_far`, `cell_crown_share`), in one pass since 12-04: the
+    // crown terms at half weight (`CROWN_SHARE`; two passes cost +0.4 ms at 15 on the 5090). Crown-lit alone, the far
     // jungle at the vista (15) and the far islands (16) came out flat bright mint where Bliss + DH's
     // are natural dark green; texel-lit alone, 16's islands went dark grey-blue, duller than Bliss
     // (far greens, median: 15 Bliss 97 176 152, crown-lit 81 186 152, texels 110 176 152; 16 109 161
@@ -3627,8 +3633,12 @@ fn forest_row(layer: u32, uv: vec2<f32>, frame: vec2<u32>, weight: f32, level: f
 
 // A far land face's light before the haze (`fs_lod_far`): a crown's shade and clumps where `in.kind.w`
 // marks one, a merged leaf cell's texel colour (`leaf_cell`, `cell_crown`), then the land's light.
-fn far_land_pre(in: VOut, albedo_in: vec4<f32>, avg: vec4<f32>, leaf_cell: bool, cell_crown: bool) -> vec3<f32> {
+fn far_land_pre(in: VOut, albedo_in: vec4<f32>, avg: vec4<f32>, leaf_cell: bool, cell_crown: bool, share: f32) -> vec3<f32> {
     var albedo = albedo_in;
+    // `share`: the crown terms' weight, 1 on a crown; on a merged leaf cell's blend (`vs_lod` w 6)
+    // the crown light's share, the rest lit as the texel-coloured cell (the land's corner shade, no
+    // crown terms) in the same pass (`CROWN_SHARE`).
+    CROWN_SHARE = share;
     // A crown's face: its own shade toward its bottom (`vs_lod`) at any distance, and on its top the
     // clumped crowns (`crown_clumps`), faded in where the far boxes stand for more than a tree and out
     // where a crown is under a couple of pixels (its domes would only shimmer).
@@ -3648,9 +3658,9 @@ fn far_land_pre(in: VOut, albedo_in: vec4<f32>, avg: vec4<f32>, leaf_cell: bool,
             albedo = vec4(albedo.rgb / max(avg.a, 0.2), albedo.a);
         }
         let turned = (ct & 2u) == 0u && !cell_crown;
-        lit_in.ao = 0.95;
+        lit_in.ao = mix(in.ao, 0.95, share);
         if (ct & 1u) == 0u {
-            albedo = vec4(albedo.rgb * in.ao, albedo.a);
+            albedo = vec4(albedo.rgb * mix(1.0, in.ao, share), albedo.a);
         }
         // The side of a crown turned from the sun is dark, the sky's light cut hard: Distant Horizons
         // + Bliss's far crowns are yellow-green where the sun falls and near black on their shaded
@@ -3664,7 +3674,7 @@ fn far_land_pre(in: VOut, albedo_in: vec4<f32>, avg: vec4<f32>, leaf_cell: bool,
             // and spans blocks), and toward the domes' mean darkness, not to none: a canopy too far
             // for its crowns still lies darker than open ground, the shade between the trees in it.
             let fw = min(length(dpdx(in.pos.xz)), length(dpdy(in.pos.xz))) / CROWN_CELL;
-            let amount = smoothstep(150.0, 260.0, in.dist);
+            let amount = smoothstep(150.0, 260.0, in.dist) * share;
             let resolved = 1.0 - smoothstep(0.35, 1.0, fw);
             if amount > 0.0 {
                 let k = crown_clumps(in.pos.xz);
@@ -3827,11 +3837,9 @@ fn lod_color(in_lod: VOut) -> vec4<f32> {
         pre = far_water_lit(in);
     } else {
         if cell_blend {
-            var in_t = in;
-            in_t.kind.w = 0u;
-            pre = mix(far_land_pre(in_t, albedo, avg, true, false), far_land_pre(in, albedo, avg, false, true), cell_crown_share());
+            pre = far_land_pre(in, albedo, avg, false, true, cell_crown_share());
         } else {
-            pre = far_land_pre(in, albedo, avg, leaf_cell, cell_crown);
+            pre = far_land_pre(in, albedo, avg, leaf_cell, cell_crown, 1.0);
         }
     }
     return vec4(display(haze_lit(pre, in.rel, in.light.x)), SOLID_ALPHA);
