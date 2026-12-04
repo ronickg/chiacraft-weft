@@ -3215,6 +3215,8 @@ impl Backend for VulkanBackend {
     }
 
     fn create_compute(&mut self, desc: &ComputeDesc) -> Result<PipelineId, Error> {
+        // chiacraft (first-compile-5): what the `precompile` threads compiled, found from here.
+        self.merge_compute_cache();
         weft_render::compiling(&desc.label);
         let cs = self.spirv(desc.shader, naga::ShaderStage::Compute, desc.entry);
         let cs = cs.inspect_err(|_| weft_render::compiling(""))?;
@@ -3452,8 +3454,11 @@ impl Backend for VulkanBackend {
             }));
     }
 
+    // chiacraft (first-compile-5): the `precompile` threads still at it. Their `compute_cache`
+    // is merged at the next frame or `create_compute`, not counted here: `wait_compiled` spins on
+    // this without a frame (a world shader reloaded while they ran waited forever on the 5090).
     fn compiling(&self) -> bool {
-        self.compiling.load(std::sync::atomic::Ordering::SeqCst) > 0 || self.compute_cache.is_some()
+        self.compiling.load(std::sync::atomic::Ordering::SeqCst) > 0
     }
 
     fn destroy_pipeline(&mut self, pipeline: PipelineId) {
