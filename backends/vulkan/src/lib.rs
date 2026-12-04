@@ -3246,7 +3246,12 @@ impl Backend for VulkanBackend {
         // (lc3, a 3060 laptop: 8 threads on the calm variants after a swap took 38-46 fps).
         let quiet = self.warm_quiet;
         let threads = match quiet {
-            Some(_) => (warm_threads(usize::MAX) / 4).max(2).min(prepared.len()),
+            // `WEFT_QUIET_THREADS`: how many instead (first-compile-4: a trial of fewer).
+            Some(_) => std::env::var("WEFT_QUIET_THREADS")
+                .ok()
+                .and_then(|v| v.parse::<usize>().ok())
+                .unwrap_or((warm_threads(usize::MAX) / 4).max(2))
+                .min(prepared.len()),
             None => warm_threads(prepared.len()).div_ceil(2),
         };
         log::info!(
