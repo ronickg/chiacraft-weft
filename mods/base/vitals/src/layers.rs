@@ -48,6 +48,12 @@ pub struct Layers {
     /// The share of the biome's trees with lianas hanging from their crowns (the tropical
     /// forest's climbers: a quarter to a half of its canopy trees carry them).
     pub lianas: f32,
+    /// The share of the biome's trees with Spanish moss hanging from their crowns, a few strands
+    /// one to three blocks long (the cypress swamp's; variety C7).
+    pub hanging_moss: f32,
+    /// The share of its swamp cypresses with knees standing round their feet, two to five each
+    /// (variety C7).
+    pub knees: f32,
     /// Big-leaved plants two blocks tall (wild bananas, philodendrons), the share of the bare soil
     /// they take after the ferns, and which, by weight.
     pub big_leaves: f32,
@@ -86,6 +92,8 @@ const fn l(
         mushrooms: "",
         mushroom_cover: 0.0,
         lianas: 0.0,
+        hanging_moss: 0.0,
+        knees: 0.0,
         big_leaves: 0.0,
         big_leaf_kinds: "",
         gaps: 0.0,
@@ -99,7 +107,7 @@ const fn l(
 /// llanos' and the Pantanal's scattered shrubs; Davos' juniper mats; the tundra's dwarf willow and
 /// dwarf birch; Sonora's creosote bush (variety B2-B6: the rowan's, hazel's, hornbeam's and dwarf
 /// shrubs' art stands in from the birch's and oak's until their own comes).
-pub const LAYERS: [Layers; 16] = [
+pub const LAYERS: [Layers; 17] = [
     // Konza's tallgrass: big bluestem two metres high among the shorter grasses, Kentucky
     // bluegrass in patches, mullein on the disturbed ground (naturalised across the prairie).
     Layers {
@@ -115,7 +123,7 @@ pub const LAYERS: [Layers; 16] = [
     // Mushrooms round trunks: Białowieża's honey fungus on the oaks' roots and ceps; Moscow's
     // chanterelles under birches; the taiga's chanterelles and ceps under spruce.
     Layers {
-        mushrooms: "base:honey_fungus:3 base:porcini:2 base:mushroom_brown:1",
+        mushrooms: "base:honey_fungus:3 base:porcini:2 base:mushroom_brown:1 base:puffball:1",
         mushroom_cover: 0.12,
         // Hessian woods' clearings and edges: shorter grass, ploughman's spikenard (Inula conyzae)
         // and dark mullein.
@@ -168,7 +176,7 @@ pub const LAYERS: [Layers; 16] = [
     // blossoming dogwoods (white in spring, standing in for the reserve's wild cherry and rowan)
     // in the clearings, and treefall gaps where old trees came down.
     Layers {
-        mushrooms: "base:honey_fungus:3 base:porcini:2 base:mushroom_brown:1",
+        mushrooms: "base:honey_fungus:3 base:porcini:2 base:mushroom_brown:1 base:puffball:1",
         mushroom_cover: 0.16,
         grasses: "base:tall_grass:2 base:short_grass:2",
         young_kinds: "base:dogwood_log:3 base:oak_log:2 base:birch_log:1",
@@ -184,7 +192,8 @@ pub const LAYERS: [Layers; 16] = [
         )
     },
     Layers {
-        mushrooms: "base:chanterelle:3 base:honey_fungus:1 base:mushroom_red:1",
+        // Fly agaric in drifts under the birches, its partner tree (variety B8).
+        mushrooms: "base:mushroom_red:3 base:chanterelle:3 base:honey_fungus:1",
         mushroom_cover: 0.12,
         // Moscow's birch meadows: meadow grass and British yellowhead (Inula britannica).
         grasses: "base:tall_grass:2 base:bluegrass:1 base:short_grass:1",
@@ -193,7 +202,7 @@ pub const LAYERS: [Layers; 16] = [
         ..l("base:birch_forest", "base:leaf_litter", 0.15, 0.06, 0.18, "base:rowan_leaves:2 base:hazel_leaves:1 base:birch_leaves:1", 0.25)
     },
     Layers {
-        mushrooms: "base:chanterelle:2 base:porcini:2 base:mushroom_red:1",
+        mushrooms: "base:chanterelle:2 base:porcini:2 base:mushroom_red:2",
         mushroom_cover: 0.1,
         grasses: "base:tall_grass:2 base:bluegrass:1",
         ..l(
@@ -223,6 +232,17 @@ pub const LAYERS: [Layers; 16] = [
         ..l("base:savanna", "base:coarse_dirt", 0.04, 0.0, 0.05, "base:acacia_leaves", 0.0)
     },
     l("base:swamp", "base:moss_block", 0.08, 0.02, 0.12, "base:oak_leaves", 0.0),
+    // The Okefenokee (variety C7): peat and moss under the cypresses, ferns on the hummocks (royal
+    // and cinnamon fern; bracken stands in), fetterbush and titi thickets (the oak's leaves stand
+    // in), young cypresses where light comes in; Spanish moss on most of the crowns, knees round
+    // the trunks in the shallows.
+    Layers {
+        grasses: "base:tall_grass:2 base:short_grass:1",
+        young_kinds: "animals:swamp_cypress_log",
+        hanging_moss: 0.7,
+        knees: 0.8,
+        ..l("base:zz_cypress_swamp", "base:moss_block:2 base:podzol:1", 0.25, 0.08, 0.1, "base:oak_leaves", 0.12)
+    },
     // Davos' alpine turf: short, dense grass (alpine meadow-grass) more than tall.
     Layers {
         grasses: "base:short_grass:3 base:bluegrass:1 base:tall_grass:1",
@@ -319,6 +339,8 @@ mod tests {
             assert!(l.mushroom_cover == 0.0 || !l.mushrooms.is_empty(), "{}: mushrooms with no kinds", l.biome);
             assert!(crate::climate::of(l.biome).is_some(), "{}: no climate", l.biome);
             assert!((0.0..=1.0).contains(&l.lianas), "{}: lianas {}", l.biome, l.lianas);
+            assert!((0.0..=1.0).contains(&l.hanging_moss), "{}: hanging moss {}", l.biome, l.hanging_moss);
+            assert!((0.0..=1.0).contains(&l.knees), "{}: knees {}", l.biome, l.knees);
             assert!((0.0..=1.0).contains(&l.gaps), "{}: gaps {}", l.biome, l.gaps);
         }
         // A biome waiting to be registered has its row here, or it isn't waiting for anything.

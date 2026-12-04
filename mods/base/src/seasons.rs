@@ -107,6 +107,7 @@ fn mc_foliage() -> Vec<(u32, u32, u32)> {
         (&WOODED_PARKLAND, 0x6ba941, 0x88bb67),    // birch forest
         (&WOODLAND_HARDWOODS, 0x59ae30, 0x79c05a), // forest
         (&YORKSHIRE_MOOR, 0x6ba941, 0x88bb67),     // birch forest
+        (&ZZ_CYPRESS_SWAMP, 0x6a7039, 0x6a7039),   // swamp (fixed)
         (&OLD_GROWTH_FOREST, 0x59ae30, 0x507a32),  // dark forest
         (&OCEAN, 0x71a74d, 0x8eb971),              // ocean
         (&LAGOON, 0x71a74d, 0x8eb971),             // lukewarm ocean (Minecraft's oceans share one)

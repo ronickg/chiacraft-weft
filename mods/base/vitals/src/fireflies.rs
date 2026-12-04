@@ -6,9 +6,11 @@ use crate::{calendar, climate};
 
 /// Each biome's fireflies, from its real place (0 where there are none: taiga, mountains, the
 /// sequoia grove, desert, snow, beach, the seas).
-pub const WEIGHTS: [(&str, f32); 7] = [
+pub const WEIGHTS: [(&str, f32); 8] = [
     // The Pantanal: swarms over the wet grass.
     ("base:swamp", 1.0),
+    // The Okefenokee: Photuris and Photinus over the prairies and along the runs.
+    ("base:zz_cypress_swamp", 1.0),
     // Konza Prairie: Photinus pyralis.
     ("base:plains", 0.8),
     // Manaus: at gaps and along the water.
