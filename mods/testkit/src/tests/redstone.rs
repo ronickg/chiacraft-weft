@@ -939,14 +939,10 @@ pub async fn redstone_floater(t: T) -> R {
     t.check(t.block(at(7, 0)).await?.contains("floater"), "the floater with it");
     t.check(t.block(at(8, 1)).await?.contains("stone"), "and the block on the slime");
     t.check(!t.block(at(1, 0)).await?.contains("floater"), "nothing left behind");
-    // The rider goes along only if its client stood on the body before the body was gone: at
-    // 7.5 blocks a second the whole trip is a few of CI's frames, and it never did.
-    if !t.ci_skips("rider") {
-        let now = t.state().pos.x;
-        let slip = (now - start) - (now - start).round();
-        t.probe("how far what stood on it slipped", slip.abs() as f32, slip.abs() < 0.02);
-        t.probe("how far what stood on it went", (now - start) as f32, (now - start) > 4.0);
-    }
+    let now = super::bodies::pos_of(&t, "me").await?[0];
+    let slip = (now - start) - (now - start).round();
+    t.probe("how far what stood on it slipped", slip.abs() as f32, slip.abs() < 0.02);
+    t.probe("how far what stood on it went", (now - start) as f32, (now - start) > 4.0);
     let (name, count, _) = t
         .slot(&format!("{} {} {}", f[0] + 9, f[1] + y, f[2] + z + 1), 0)
         .await
@@ -1071,6 +1067,29 @@ pub async fn redstone_floater(t: T) -> R {
     t.set(at(1, 0), "air").await?;
     t.secs(0.8).await?;
     t.check(t.block(at(0, 0)).await?.contains("air"), "and goes when that has gone");
+
+    // Both movers follow the turned face and its target matcher. Adhesion is directional.
+    for (z, mover) in [(0, "piston"), (-5, "floater")] {
+        let at = |x, dy, dz| add(f, [x, y + 6 + dy, z + dz]);
+        let glue = "testmod:face_glue[facing=south]";
+        t.set(at(0, 0, 0), &format!("base:{mover}[facing=east]"))
+            .await?;
+        t.set(at(1, 0, 0), glue).await?;
+        t.set(at(1, 0, 1), "base:stone").await?;
+        t.set(at(1, 1, 0), "base:gold_block").await?;
+        t.set(at(1, 0, -1), "base:slime_block").await?;
+        settle(&t).await?;
+        t.set(at(-1, 0, 0), "base:redstone_block").await?;
+        t.until(&format!("the adhesive block docks after {mover} movement"), Duration::from_secs(4), |t| {
+            t.c()
+                .block(at(2, 0, 0))
+                .is_some_and(|s| block_name(s) == glue)
+        })
+        .await?;
+        for (pos, expected) in [(at(2, 0, 1), "base:stone"), (at(1, 1, 0), "base:gold_block"), (at(1, 0, -1), "base:slime_block")] {
+            t.check_eq(t.block(pos).await?, expected.to_owned(), &format!("{mover} at {pos:?}"));
+        }
+    }
     Ok(())
 }
 
@@ -1094,6 +1113,8 @@ pub async fn body_walking(t: T) -> R {
     let pig = t
         .op(&format!("spawn base:pig {} {} {}", f[0] - 6, f[1] + 5, f[2] - 6))
         .await?;
+    // No `brain_edit` (upstream's Brain): our pigs keep their Goals, and the walk is measured at
+    // its furthest before the pig strolls off.
     t.op(&format!("onto {id} 1.0 {pig}")).await?;
     t.secs(0.5).await?;
     // The pig from the deck, read in one tick: x, y, z, on the ground, walking.
@@ -2236,23 +2257,10 @@ pub async fn redstone_clock(t: T) -> R {
     let torch = add(f, [4, 0, -4]);
     t.op(&format!("rsclock {} {} {} 0", f[0] + 3, f[1], f[2] - 4))
         .await?;
-    let on = |t: &T, p: [i32; 3]| {
-        t.c()
-            .block(p)
-            .is_some_and(|s| state_prop(s, "power") == Some("on"))
-    };
-    let mut flips = 0;
-    let mut was = on(&t, torch);
-    // Four seconds by the script clock: 200 waits of 0.02 s took a frame each at least, over 6 s
-    // at 30 frames a second (14 flips).
-    let end = crate::runner::script_clock() + std::time::Duration::from_secs(4);
-    while crate::runner::script_clock() < end {
-        t.secs(0.02).await?;
-        let now = on(&t, torch);
-        flips += (now != was) as u32;
-        was = now;
-    }
-    t.probe("flips of a clock in four seconds", flips as f32, (4..=12).contains(&flips));
+    let trace = |[x, y, z]: [i32; 3], ticks| format!("trace {x} {y} {z} {x} {y} {z} {ticks}");
+    t.op(&trace(torch, 80)).await?;
+    let flips = traced(&t).await?.lines().count().saturating_sub(1);
+    t.probe("clock transitions over 80 server ticks", flips as f32, (4..=12).contains(&flips));
 
     // A torch on a block and a repeater of the shortest delay: burns out.
     let z = -10;
@@ -2266,7 +2274,13 @@ pub async fn redstone_clock(t: T) -> R {
     }
     // Burnt out it keeps still for 160 game ticks (`signal.rs` BURN_TIME), then flips again: still
     // for 40 ticks in a row, where a running clock flips every few. In game ticks: on CI a frame
-    // takes longer than the script clock counts, and 2.5 script seconds let it recover.
+    // takes longer than the script clock counts, and 2.5 script seconds let it recover (so not
+    // upstream's trace after a 2.5 s wait).
+    let on = |t: &T, p: [i32; 3]| {
+        t.c()
+            .block(p)
+            .is_some_and(|s| state_prop(s, "power") == Some("on"))
+    };
     let ticks = |s: String| {
         s.trim()
             .parse::<u64>()

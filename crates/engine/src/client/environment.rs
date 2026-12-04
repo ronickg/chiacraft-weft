@@ -14,6 +14,8 @@ use weft_abi::{
     environment::{EnvironmentLayer as Layer, EnvironmentOverlay as Overlay, EnvironmentValues as Values},
 };
 
+/// chiacraft: the rain's mist as an environment layer, which our shader pack's fog reads (upstream
+/// Weft moved its rain mist into the engine's own sky, which our pack does not draw).
 const RAIN_MIST: &str = "core:rain_mist";
 
 #[derive(Default)]
@@ -28,6 +30,7 @@ pub struct Environment {
     pub overlays: Vec<sky::Overlay>,
     pub post: Vec<(String, f32)>,
     pub sky: FxHashMap<String, f32>,
+    /// chiacraft: how much of the rain's mist is in force (0..1), `Scene::environment.w` for our pack.
     pub(super) rain_mist: f32,
 }
 
@@ -191,8 +194,9 @@ impl Client {
         for active in env.active.values_mut() {
             active.seen = false;
         }
-        let day = d.daylight(self.world.time);
-        let height = (d.day_turn(self.smooth_time()) * std::f64::consts::TAU).sin() as f32;
+        let time = self.smooth_time();
+        let day = d.daylight_at(time);
+        let height = (d.day_turn(time) * std::f64::consts::TAU).sin() as f32;
         // chiacraft, test only: with `--mc-days` the lightmap gets vanilla's daylight
         // (`getSkyDarken`: the sun's height doubled plus 0.2, then 0.8 of it over a floor of 0.2),
         // which the lightmap (`common.wgsl`, 26.1's) was made for; ours adds 0.5, so by 06:00 and
@@ -362,6 +366,7 @@ impl Client {
                 frame: textures.strip_frame(c.fire_texture, ticks),
                 block_face: -1,
                 lit: false,
+                show_without_hud: true,
             });
             env.contribute("burning".into(), fire, 1.0);
         }
@@ -472,7 +477,14 @@ impl Client {
                 }
                 let picture = overlay.texture.clone();
                 if !picture.is_empty() {
-                    overlays.push(sky::Overlay { picture, color, tiles: overlay.tiles, lower: overlay.lower, frame: overlay.frame });
+                    overlays.push(sky::Overlay {
+                        picture,
+                        color,
+                        tiles: overlay.tiles,
+                        lower: overlay.lower,
+                        frame: overlay.frame,
+                        show_without_hud: overlay.show_without_hud,
+                    });
                 }
             }
         }

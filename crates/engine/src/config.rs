@@ -856,10 +856,11 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
         // CLOUDS_QUALITY; 4 a quarter, as before 11-25, 1 full): at a quarter, with their own
         // history, they came out about half as sharp as Bliss's (lkcb1).
         number("core:cloud_res", ck::INT, 2.0, 1.0, 4.0, 1.0),
-        // chiacraft, test only (the Minecraft comparison): leaves as Minecraft's fancy leaves, the
-        // faces between them drawn and shaded as its smooth light does (`client::mesher`), their
-        // smaller mips darkened as its are (`assets::dark_leaf_mips`).
-        number("core:mc_leaves", ck::BOOL, 0.0, 0.0, 1.0, 0.0),
+        // chiacraft: leaves as Minecraft's fancy leaves, the faces between them drawn and shaded
+        // as its smooth light does (`client::mesher`), their smaller mips darkened as its are
+        // (`assets::dark_leaf_mips`). On by default since 12-04: off, a leaf block near the eye
+        // showed its far side through its cut-outs as a pale empty box (Bliss draws them).
+        number("core:mc_leaves", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
         // chiacraft: how far from the player blocks show their far particles (`abi::comp::AMBIENT_FAR`,
         // a campfire's smoke), in blocks; 0 none. Vanilla's campfire smoke shows at any distance.
         number("core:far_particles", ck::INT, 256.0, 0.0, 1024.0, 16.0),
@@ -946,6 +947,7 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
         // chiacraft: the owner's game commits each day's achievements to the chain (one spend from
         // the owner's wallet a day); off unless the owner turns it on.
         number("core:anchor_achievements", ck::BOOL, 0.0, 0.0, 1.0, 0.0).set(c::SCOPE, scope::WORLD),
+        rule("core:mob_spawn_limit", ck::INT, 0.0, 0.0, 1_000_000.0),
         number("core:simulation_distance", ck::INT, 8.0, 2.0, 64.0, 1.0).set(c::SCOPE, scope::WORLD),
         // Entities are sent to players within this many blocks (at most the simulation
         // distance); their moves every tick within a third of it, every 2nd within two
@@ -1361,7 +1363,9 @@ fn number(name: &str, kind: u32, default: f64, min: f64, max: f64, step: f64) ->
 }
 
 fn string(name: &str, default: &str) -> RawEntry {
-    number(name, ck::TEXT, 0.0, 0.0, 0.0, 0.0).set(weft_abi::comp::config::TEXT, default.to_string())
+    number(name, ck::TEXT, 0.0, 0.0, 0.0, 0.0)
+        .set(weft_abi::comp::config::TEXT, default.to_string())
+        .tag(weft_abi::comp::config::HIDDEN)
 }
 
 /// A setting from its entry. The engine's defaults stand as written; a mod's are made to fit.

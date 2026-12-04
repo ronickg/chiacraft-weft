@@ -406,6 +406,11 @@ const OPT_SKY_LOBE: u32 = 69u;
 // dims, glare, white balance, splits, leaf yellow, near-black cut, cool floor, rods and night blue.
 const OPT_CHAIN: u32 = 70u;
 fn bliss_chain() -> bool {
+    // The world shader has it as constants (`BAKED`, the pack's `bake` line, slot 70 = OPT_CHAIN):
+    // the code it leaves out is then not in the world's pipelines at all (first-compile-3).
+    if BAKED {
+        return BAKE_HDR && BAKE_OPT_70 > 0.5;
+    }
     return scene.frame.x > 0.5 && fantasy_opt(OPT_CHAIN) > 0.5;
 }
 // Our light against Bliss's units (its sun 250000 lux scaled as its shaders do): ours x 41.
@@ -437,9 +442,34 @@ fn bliss_exposure(mean: f32) -> f32 {
 const OPT_DARK_ROOMS: u32 = 161u;
 // How far the eye is under cover, 0..1: by how little sky light reaches it (`scene.frame_look.y`, the
 // engine's, eased 1.5 s; level 6 and under all, 12 and over none), times `base:look_dark_rooms`. Rooms
-// and caves, by day and by night; not the open land at night (its sky light is full).
+// and caves, by day and by night; the open land at night only by `dark_night_cover` (its sky light is full).
 fn dark_room_cover() -> f32 {
-    return (1.0 - smoothstep(0.4, 0.8, clamp(scene.frame_look.y, 0.0, 1.0))) * clamp(fantasy_opt(OPT_DARK_ROOMS), 0.0, 1.0);
+    let room = (1.0 - smoothstep(0.4, 0.8, clamp(scene.frame_look.y, 0.0, 1.0))) * clamp(fantasy_opt(OPT_DARK_ROOMS), 0.0, 1.0);
+    return max(room, dark_night_cover());
+}
+// `base:look_dark_nights`: the open land at night lifted as little as a room, by the moon, 0..1 (1 default; Ronald, 12-04: "Yes, default").
+const OPT_DARK_NIGHTS: u32 = 162u;
+// A duller rain sky (gap 6b; Ronald 12-04: "sure our rain can be little duller", then "Yes, that one"): in full
+// rain, eased in by it, the clouds' single-scattered sun light (their sharp forward peak: the patch round a sun
+// behind a thin deck that clipped white, 11.8 % of 17's sky, 5.8 % at x0.1; Bliss's none) x0.1 and the fog's and
+// air's sun light (the shafts under it) x0.5. `base:look_rain_cloud_sun` / `base:look_rain_air_sun` set the
+// multiples instead (0 as made, 1 the rain sky before 12-04).
+const OPT_RAIN_CLOUD_SUN: u32 = 163u;
+const OPT_RAIN_AIR_SUN: u32 = 164u;
+const RAIN_CLOUD_SUN: f32 = 0.1;
+const RAIN_AIR_SUN: f32 = 0.5;
+fn rain_sun_k(opt: u32, made: f32) -> f32 {
+    return mix(1.0, look_opt(opt, made), rain_amount());
+}
+// How dark the open night is kept, 0..1: with the sun down, by how little moon there is (`moon_light`,
+// 1 full, 0 new), times `base:look_dark_nights`. A new moon's land is lifted no more than a cave, so a
+// torch's pool fades to dark (Ronald, 12-04: "fairly dark in the night ... walk around with like a
+// torch"); a full moon's is lifted as before ("if it's a moon night, then it can be lighter"). The
+// open land at a new moon came out with a torch 7 blocks off lighting all 25 blocks of a platform,
+// a campfire lighting the land to the view's edge (nd_audit, dev aa69713ee).
+fn dark_night_cover() -> f32 {
+    let night = 1.0 - smoothstep(-0.12, 0.02, scene.sun.y);
+    return night * (1.0 - moon_light()) * clamp(fantasy_opt(OPT_DARK_NIGHTS), 0.0, 1.0);
 }
 // Bliss's Purkinje (composite11.fsh, method): with a dark view the dim pixels slide toward its
 // rods' blue-grey (0.4 0.7 1.0 x 5 of their luma), by its rod exposure from the rods' own mean
@@ -876,6 +906,16 @@ const OPT_MAT_POM_SHARP: u32 = 96u;
 // 4300 K of Ronald's profile through the air, `sun_kelvin_linear`, since 11-06.)
 const CHAIN_AMBIENT_GREY: f32 = 0.4;
 fn sky_phys_on() -> bool {
+    // Baked in the world shader as `bliss_chain` is (slot 71 = OPT_SKY_PHYS; `BAKE_FRAME_LOOK`: the
+    // sky has `fs_frame_look`, so the world's passes have `scene.frame_look.x`).
+    if BAKED {
+        return BAKE_HDR && BAKE_FRAME_LOOK && BAKE_OPT_71 > 0.5;
+    }
+    return sky_phys_live();
+}
+// `sky_phys_on` from the uniforms: the sun's shadow passes have no frame look (`render_shadows`
+// leaves `scene.frame_look` 0), so it is off there, as it was before it was baked.
+fn sky_phys_live() -> bool {
     return scene.frame.x > 0.5 && scene.frame_look.x > 0.5 && fantasy_opt(OPT_SKY_PHYS) > 0.5;
 }
 // Rayleigh, Mie and ozone's densities at `h` metres up, Bliss's: below the ground (h < 0) they keep
@@ -1227,7 +1267,8 @@ fn atm_dir_of(x: f32, y: f32) -> vec3<f32> {
     return vec3(cos(el) * cos(az), sin(el), cos(el) * sin(az));
 }
 fn sky_phys(dir: vec3<f32>) -> vec3<f32> {
-    let t = textures[u32(scene.frame_look.x) - 1u];
+    // Never index -1 should a pass without the frame look come here (`sky_phys_on` baked).
+    let t = textures[max(u32(scene.frame_look.x), 1u) - 1u];
     let el = asin(clamp(dir.y, -1.0, 1.0));
     let v = 0.5 + 0.5 * sign(el) * sqrt(abs(el) / 1.5708);
     let fx = (atan2(dir.z, dir.x) + 3.14159) / 6.28318 * 128.0 - 0.5;
@@ -1901,6 +1942,12 @@ fn light_dir() -> vec3<f32> {
     // At night from straight opposite the sun (`moon_light_dir`, where the engine's night shadows
     // come from with this pack). With the land lit from the sky, Bliss's handover at the horizon.
     let edge = select(-0.06, 0.0, land_from_sky());
+    return select(moon_light_dir(), scene.sun.xyz, scene.sun.y > edge);
+}
+// `light_dir` in the sun's shadow passes, which have no frame look (`sky_phys_live`): there the
+// handover stays at -0.06 as before the switches were baked (`BAKED`).
+fn shadow_light_dir() -> vec3<f32> {
+    let edge = select(-0.06, 0.0, sky_phys_live() && bliss_chain());
     return select(moon_light_dir(), scene.sun.xyz, scene.sun.y > edge);
 }
 
@@ -3388,7 +3435,11 @@ fn bc_clouds(dir: vec3<f32>, far_in: f32, dither: vec2<f32>, sun: vec3<f32>, sky
     let mie_multi = bc_phase(mu, 0.35) + bc_phase(-mu, 0.35) * 0.5;
     // Debug views 24 / 25 (measuring, the noon grid 11-28): lit by the sun alone / the sky alone.
     let dbg_light = look_debug();
-    var sun1 = sun * mie * 3.14 * select(1.0, 0.0, dbg_light == 25u);
+    // (In rain the single scattering alone is dulled, `RAIN_CLOUD_SUN`: halving all the sun light dulled
+    // the patch by the sun little, it stayed past white, and darkened the rain sky away from the sun,
+    // already below Bliss's: rain_6b sheets.)
+    let rain_k = rain_sun_k(OPT_RAIN_CLOUD_SUN, RAIN_CLOUD_SUN);
+    var sun1 = sun * mie * 3.14 * select(1.0, 0.0, dbg_light == 25u) * rain_k;
     var sun_multi = sun * mie_multi * 3.14 * 2.0 * select(1.0, 0.0, dbg_light == 25u);
     // Toward the horizon they take the sky's light alone (its ground blend), and the sun reaching the
     // far ones is reddened by the air between (its rough Rayleigh).
@@ -5191,7 +5242,7 @@ fn one_fog(c: vec3<f32>, rel: vec3<f32>) -> vec3<f32> {
     let px = jitter_px(clip);
     let jitter = fract(52.9829189 * fract(dot(px, vec2(0.06711056, 0.00583715))));
     let p = palette();
-    let sun = p.sun * light_strength();
+    let sun = p.sun * light_strength() * rain_sun_k(OPT_RAIN_AIR_SUN, RAIN_AIR_SUN);
     // The sky's light on the fog, brighter looking up (x6 straight up, x1.4 level), and on fog and
     // air alike dimmed by the sky light where the eye is, cubed (Bliss's: in a cave or under a
     // canopy the air's light goes with the eye's own).

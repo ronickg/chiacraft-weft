@@ -145,6 +145,14 @@ pub mod music {
     pub static TRACKS: Component<Vec<String>, Music> = Component::named(m::TRACKS);
     pub static DIMENSION: Component<Text, Music> = Component::named(m::DIMENSION);
     pub static WHEN: Component<Vec<String>, Music> = Component::named(m::WHEN);
+    pub static AMBIENT: Component<f32, Music> = Component::named(m::AMBIENT);
+    pub static CATEGORY: Component<Text, Music> = Component::named(m::CATEGORY);
+    pub static BIOME: Component<Vec<String>, Music> = Component::named(m::BIOME);
+    pub static BIOME_FADE: Component<f32, Music> = Component::named(m::BIOME_FADE);
+    pub static RAIN: Component<[f32; 2], Music> = Component::named(m::RAIN);
+    pub static SPOT: Component<Vec<String>, Music> = Component::named(m::SPOT);
+    pub static SPOT_EVERY: Component<[f32; 2], Music> = Component::named(m::SPOT_EVERY);
+    pub static SPOT_DISTANCE: Component<[f32; 2], Music> = Component::named(m::SPOT_DISTANCE);
 }
 
 /// What a camera mode is made of: a tag per flag (`abi::comp::camera::FLAGS`) and these.
@@ -521,6 +529,7 @@ pub mod biome {
     pub static DEEP_BELOW: Component<i32, Biome> = Component::named(b::DEEP_BELOW);
     pub static BARE_ABOVE: Component<i32, Biome> = Component::named(b::BARE_ABOVE);
     pub static ICE: Component<Text, Biome> = Component::named(b::ICE);
+    pub static EROSION: Component<[f64; 4], Biome> = Component::named(b::EROSION);
     pub static TINTS: Component<Vec<abi::BiomeTint>, Biome> = Component::named(b::TINTS);
 }
 
@@ -591,6 +600,7 @@ pub mod block {
     pub static OUTLINE: Component<Vec<[f32; 6]>, Block> = Component::named(b::OUTLINE);
     pub static SIGNAL: Component<abi::SignalDesc, Block> = Component::named(b::SIGNAL);
     pub static LIQUID_WALLS: Component<u8, Block> = Component::named(b::LIQUID_WALLS);
+    pub static ADHESION: Component<Vec<abi::Adhesion>, Block> = Component::named(b::ADHESION);
     pub static PIECES: Component<Vec<abi::Piece>, Block> = Component::named(b::PIECES);
     pub static RULES: Component<Vec<abi::BlockRule>, Block> = Component::named(b::RULES);
     pub static HAZARDS: Component<Vec<abi::Hazard>, Block> = Component::named(b::HAZARDS);

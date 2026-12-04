@@ -300,6 +300,7 @@ pub struct ModDecl {
     pub id: Str,
     /// The crate version.
     pub version: Str,
+    pub side: ModSide,
     /// Mod ids this one must load after. Registration itself is parallel, this orders what it
     /// registers (entries, edits, hooks) after theirs.
     pub deps: Slice<Str>,
@@ -312,6 +313,16 @@ pub struct ModDecl {
 }
 
 unsafe impl Sync for ModDecl {}
+
+/// Where a mod's registrations are needed. Both sides include a local world's server.
+#[repr(u8)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ModSide {
+    #[default]
+    Both,
+    Client,
+    Server,
+}
 
 // ---------------------------------------------------------------- components
 
@@ -565,6 +576,11 @@ pub struct BlockInfo {
     pub liquid: u32,
     /// The item that places it, `u32::MAX` for none.
     pub item: u32,
+    /// The menu it opens, `u32::MAX` for none.
+    pub menu: u32,
+    pub inventory_slots: u32,
+    pub falls: u8,
+    pub adhesive_faces: u8,
 }
 
 /// What an item is, everything its builder set that isn't a component. `Host::item_info`.
@@ -736,6 +752,14 @@ pub mod comp {
     /// `TRACKS` (`[str]`, sound files streamed), `DIMENSION` (`str`, the one it plays in, any
     /// unless set), `WHEN` (`[str]`, conditions that all have to hold).
     pub mod music {
+        pub const AMBIENT: &str = "music.ambient";
+        pub const CATEGORY: &str = "music.category";
+        pub const BIOME: &str = "music.biome";
+        pub const BIOME_FADE: &str = "music.biome_fade";
+        pub const RAIN: &str = "music.rain";
+        pub const SPOT: &str = "music.spot";
+        pub const SPOT_EVERY: &str = "music.spot_every";
+        pub const SPOT_DISTANCE: &str = "music.spot_distance";
         pub const TRACKS: &str = "music.tracks";
         pub const DIMENSION: &str = "music.dimension";
         pub const WHEN: &str = "music.when";
@@ -800,6 +824,7 @@ pub mod comp {
         pub const PERCENT: &str = "config.percent";
         /// A slider that takes its value when let go, not on its way there (the GUI scale).
         pub const ON_RELEASE: &str = "config.on_release";
+        pub const HIDDEN: &str = "config.hidden";
         pub const PAGE: &str = "config.page";
         pub const ORDER: &str = "config.order";
     }
@@ -1360,6 +1385,7 @@ pub mod comp {
         pub const PLACEMENT: &str = "block.placement";
         /// The block's origin always snaps to its space's grid when placed by a player.
         pub const GRID_PLACEMENT: &str = "block.grid_placement";
+        pub const PLACEMENT_MODE: &str = "block.placement_mode";
         pub const MERGE: &str = "block.merge";
         pub const ON_SIGNAL: &str = "block.on_signal";
         pub const SIGNAL_GATE: &str = "block.signal_gate";
@@ -1391,6 +1417,7 @@ pub mod comp {
         pub const HITBOX: &str = "block.hitbox";
         pub const CYLINDER: &str = "block.cylinder";
         pub const OUTLINE: &str = "block.outline";
+        pub const TARGET_OUTLINE: &str = "block.target_outline";
         pub const SIGNAL: &str = "block.signal";
         pub const LIQUID_WALLS: &str = "block.liquid_walls";
         pub const NOT_SOLID: &str = "block.not_solid";
@@ -1400,7 +1427,7 @@ pub mod comp {
         pub const CULL_SAME: &str = "block.cull_same";
         pub const IMMOVABLE: &str = "block.immovable";
         pub const SIGNAL_BLOCKER: &str = "block.signal_blocker";
-        pub const STICKY: &str = "block.sticky";
+        pub const ADHESION: &str = "block.adhesion";
         pub const NOT_STOOD_ON: &str = "block.not_stood_on";
         pub const PIECES: &str = "block.pieces";
         pub const RULES: &str = "block.rules";
@@ -1426,6 +1453,7 @@ pub mod comp {
         pub const DEEP_BELOW: &str = "biome.deep_below";
         pub const BARE_ABOVE: &str = "biome.bare_above";
         pub const ICE: &str = "biome.ice";
+        pub const EROSION: &str = "biome.erosion";
         pub const TINTS: &str = "biome.tints";
     }
 
@@ -1533,6 +1561,7 @@ pub mod comp {
     /// more), `INVENTORY_MENU` (`str`, the menu its inventory key opens). Tags: the ones below,
     /// `NO_FALL_DAMAGE` and `UNPUSHABLE` turning off what every kind does. Any other component goes in its component table.
     pub mod entity {
+        pub const NO_BREATH_BUBBLES: &str = "no_breath_bubbles";
         pub const SIZE: &str = "entity.size";
         pub const EYE: &str = "entity.eye";
         pub const SPEED: &str = "entity.speed";
@@ -1740,6 +1769,8 @@ pub mod comp {
     pub const WORN_LOOK: &str = "core:worn_look";
     /// Blocks connecting energy networks.
     pub const CONDUCTOR: &str = "conductor";
+    pub const SIGN_TEXT: &str = "core:sign_text";
+    pub const SIGN_SURFACE: &str = "core:sign_surface";
     /// Entity or stack component, layout `Energy`.
     pub const ENERGY: &str = "energy";
     /// Item: it is a liquid (`str`, the liquid's block name) by the millibucket, what liquid
@@ -1797,6 +1828,8 @@ pub mod comp {
     /// `[str]`: conditions about the target (`condition`), by default `light(9.., up)` and
     /// `!covered` (vanilla grass); moss up a wall takes `light(9.., any)`.
     pub const SPREAD_WHEN: &str = "spread_when";
+    pub const SPREAD_KIND: &str = "spread_kind";
+    pub const SPREAD_RESULTS: &str = "spread_results";
     /// Block: a particle kind (`str`) clients show around it now and then, near the player only
     /// (vanilla's torch smoke); nothing of it reaches the server.
     pub const AMBIENT_PARTICLE: &str = "ambient_particle";
@@ -1883,6 +1916,8 @@ pub mod block_flags {
     pub const CLIMBABLE: u32 = 16;
     /// Raycasts pass through (air, liquids for normal interaction).
     pub const NOT_TARGETABLE: u32 = 32;
+    /// Interaction rays use the explicitly defined outline.
+    pub const TARGET_OUTLINE: u32 = 64;
     /// Hide faces between two blocks of this kind (glass). Without it see-through blocks keep
     /// their inner faces, which is what makes leaves look dense.
     pub const CULL_SAME: u32 = 128;
@@ -1890,11 +1925,18 @@ pub mod block_flags {
     pub const IMMOVABLE: u32 = 256;
     /// Doesn't carry redstone power, the way glass doesn't. Wire can still lie on it.
     pub const SIGNAL_BLOCKER: u32 = 512;
-    /// A piston moving it takes what touches it along, like slime.
-    pub const STICKY: u32 = 1024;
     /// On a moving body it shoves, but can't be stood on and be taken along by: a piston's head
     /// sliding out from under whoever stands on the piston.
     pub const NOT_STOOD_ON: u32 = 2048;
+}
+
+#[repr(u8)]
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum PlacementMode {
+    Player,
+    Grid,
+    Face,
+    Hit,
 }
 
 #[repr(u32)]
@@ -2437,12 +2479,29 @@ crate::data! {
     /// (names and `#tags`, space separated, `!` leaving out), named as that one plus `suffix`.
     /// Texts in its values may say `{source}` and `{source.side}` (its texture there), `a | b` for
     /// the first texture that exists.
-    pub struct ShapesOf { pub sources: alloc::string::String, pub suffix: alloc::string::String }
+    pub struct ShapesOf { pub kind: alloc::string::String, pub sources: alloc::string::String, pub suffix: alloc::string::String }
+}
+
+impl ShapesOf {
+    pub fn single_source(&self) -> Option<&str> {
+        let mut terms = matcher_terms(&self.sources);
+        let source = terms.next()?;
+        (terms.next().is_none() && !source.starts_with(['#', '!']) && !source.contains(['*', '['])).then_some(source)
+    }
+}
+
+crate::data! {
+    pub struct SpreadResult { pub kind: alloc::string::String, pub result: alloc::string::String }
 }
 
 crate::data! {
     /// A texture renamed, full names (`comp::block::RETEXTURE`).
     pub struct Retexture { pub from: alloc::string::String, pub to: alloc::string::String }
+}
+
+crate::data! {
+    /// What a block can carry at its faces (`comp::block::ADHESION`), in model orientation.
+    pub struct Adhesion { pub faces: u8, pub targets: alloc::string::String }
 }
 
 #[repr(C)]
@@ -2891,6 +2950,28 @@ impl From<BlockPos> for Holder {
 }
 
 /// The movement keys `entity_walk` holds, as a player's are: the same physics and poses answer.
+pub mod navigation {
+    pub const WALK: u32 = 0;
+    pub const SWIM: u32 = 1;
+    pub const BLOCK: u32 = 0;
+    pub const TAG: u32 = 1;
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct RouteCost {
+    pub selector: u32,
+    pub id: u32,
+    pub multiplier: f32,
+}
+
+#[repr(C)]
+pub struct RouteOptions {
+    pub medium: u32,
+    pub costs: Slice<RouteCost>,
+    pub open_cost: f32,
+}
+
 pub mod walk {
     /// Jumps; swims and flies up.
     pub const JUMP: u32 = 1;
@@ -3257,6 +3338,108 @@ pub struct EntityTickArgs {
     pub count: usize,
 }
 
+pub mod brain {
+    pub const RULE: &str = "entity.brain/";
+    pub const SETTINGS: &str = "entity.brain_settings/";
+    pub const HURT: &str = "core:brain_hurt";
+    pub const ANGER: &str = "core:brain_anger";
+    pub const FEAR: &str = "core:brain_fear";
+    pub const HELD_CHANGED: &str = "core:held_changed";
+    pub const MOVE: u32 = 1;
+    pub const LOOK: u32 = 2;
+    pub const USE: u32 = 4;
+    pub const SENSE: u32 = 0;
+    pub const OFFER: u32 = 1;
+    pub const START: u32 = 2;
+    pub const UPDATE: u32 = 3;
+    pub const STOP: u32 = 4;
+    pub const STEP: u32 = 5;
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct BrainMemory {
+    pub source: u64,
+    pub time: u64,
+}
+
+impl Schema for BrainMemory {
+    const SCHEMA: &'static str = "{source:u64,time:u64}";
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub struct HeldChange {
+    pub entity: u64,
+    pub main: u32,
+    pub off: u32,
+}
+
+impl Schema for HeldChange {
+    const SCHEMA: &'static str = "{entity:u64,main:u32,off:u32}";
+}
+
+data! {
+    /// Geometric bounds of a directional brain sensor.
+    pub struct BrainVision {
+        pub range: f64,
+        pub blind_near: f64,
+        pub horizontal: f64,
+        pub vertical: f64,
+        pub yaw_offset: f32,
+        pub pitch_offset: f32,
+    }
+}
+
+data! {
+    pub struct BrainSettings {
+        pub controls: u32,
+        pub interval: u32,
+        pub step: u32,
+        pub watched: data::Vec<data::String>,
+        pub vision: BrainVision,
+        pub player_notice_range: f64,
+    }
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct BrainOffer {
+    pub target: u64,
+    pub point: Vec3,
+    pub speed: f32,
+    pub priority: f32,
+    pub keep: f32,
+    pub valid: u32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub struct BrainActor {
+    pub id: u64,
+    pub current: BrainOffer,
+    pub offer: BrainOffer,
+    /// Delay until its next evaluation. A zero delay waits for a signal.
+    pub next: u32,
+}
+
+/// A living body found by a local entity query.
+#[repr(C)]
+#[derive(Clone, Copy, Default, Debug, PartialEq)]
+pub struct Neighbor {
+    pub id: u64,
+    pub pos: Vec3,
+    pub kind: u32,
+}
+
+#[repr(C)]
+pub struct BrainArgs {
+    pub world: *mut WorldCtx,
+    pub actors: *mut BrainActor,
+    pub count: usize,
+    pub phase: u32,
+}
+
 #[repr(C)]
 pub struct EntityEventArgs {
     pub world: *mut WorldCtx,
@@ -3345,6 +3528,35 @@ pub struct RayHit {
     pub point: Vec3,
     pub local: Vec3,
     pub distance: f64,
+}
+
+pub mod gaze {
+    pub const ANY_PART: u32 = u32::MAX;
+    pub const TICKS: u32 = 0;
+    pub const REAL: u32 = 1;
+    pub const ENTER: u32 = 1;
+    pub const LEAVE: u32 = 2;
+    pub const REACHED: u32 = 4;
+    pub const HELD: u32 = 8;
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, PartialEq)]
+pub struct GazeOptions {
+    pub target: u64,
+    pub range: f64,
+    pub threshold: u64,
+    pub part: u32,
+    pub clock: u32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+pub struct GazeState {
+    pub hit: RayHit,
+    pub ticks: u64,
+    pub milliseconds: u64,
+    pub flags: u32,
 }
 
 /// What the client aims at: `entity` is nonzero for a mob, `state` for a block. Block positions
@@ -4006,6 +4218,12 @@ pub mod recipe_input_kind {
     pub const FLUID: u32 = 4;
 }
 
+pub mod recipe_query {
+    pub const INPUT: u32 = 1;
+    pub const OUTPUT: u32 = 2;
+    pub const INCLUDE_HIDDEN: u32 = 4;
+}
+
 pub mod slot_flags {
     /// Can only be taken from (crafting result).
     pub const OUTPUT: u32 = 1;
@@ -4600,13 +4818,16 @@ pub struct Host {
     pub menu_get: unsafe extern "C" fn(menu: *mut MenuCtx, slot: u32) -> ItemStack,
     pub menu_set: unsafe extern "C" fn(menu: *mut MenuCtx, slot: u32, stack: ItemStack),
 
-    /// Matches a grid against recipes of `kind`; returns the output stack (empty if none).
-    pub recipe_match: unsafe extern "C" fn(kind: Str, grid: *const ItemStack, width: u32, height: u32) -> ItemStack,
+    /// Matches a grid against recipes of `kind`; returns the recipe number + 1, or 0.
+    pub recipe_match: unsafe extern "C" fn(kind: Str, grid: Slice<ItemStack>, width: u32, height: u32) -> u32,
     /// Processing recipe for one input item: output stack, time written to `time_out`.
     pub recipe_process: unsafe extern "C" fn(kind: Str, input: u32, time_out: *mut u32) -> ItemStack,
     /// The first recipe of `kind` from number `from` on whose inputs (with counts) are all in
     /// `stacks`, any order: its number + 1, or 0.
     pub recipe_find: unsafe extern "C" fn(kind: Str, stacks: *const ItemStack, count: u32, from: u32) -> u32,
+    /// Visits the recipes involving `item`. With no visitor, returns whether any match.
+    pub recipe_related:
+        unsafe extern "C" fn(item: u32, flags: u32, visit: Option<unsafe extern "C" fn(*mut c_void, Str, u32)>, data: *mut c_void) -> u32,
     pub recipe_info: unsafe extern "C" fn(kind: Str, recipe: u32, out: *mut RecipeInfo) -> u32,
     /// Output `index` of a recipe, a liquid's as its item by the millibucket, and its chance: the
     /// main one, then each its pools can give, with the most of it.
@@ -4686,6 +4907,9 @@ pub struct Host {
     // ------------------------------------------------ client side and mod channels
     /// `ClientFrameArgs`, every frame on the client before input is handled; may drive the client.
     pub reg_client_frame: unsafe extern "C" fn(reg: *mut Registrar, cb: Callback),
+    pub reg_after_init: unsafe extern "C" fn(reg: *mut Registrar, cb: Callback),
+    pub reg_tooltip: unsafe extern "C" fn(reg: *mut Registrar, cb: Callback),
+    pub tooltip_edit: unsafe extern "C" fn(tooltip: *mut TooltipCtx, first: u32, count: u32, key: Str, args: Slice<UiArg>) -> u32,
     pub reg_camera_frame: unsafe extern "C" fn(reg: *mut Registrar, cb: Callback),
     /// Moves a bone of what `entity` is or has on, for the next frame: radians about x, y, z, pixels, scale.
     pub client_pose_bone:
@@ -4756,6 +4980,8 @@ pub struct Host {
     pub client_op: unsafe extern "C" fn(client: *mut ClientCtx, op: u32, text: Str, num: f64) -> u64,
     /// Texts the client knows, see `client_text`. Valid until the next call.
     pub client_text: unsafe extern "C" fn(client: *mut ClientCtx, which: u32, index: u32) -> Str,
+    /// Resolves a message in the running client's language. Valid until the next text result.
+    pub client_translate: unsafe extern "C" fn(client: *mut ClientCtx, key: Str, args: Slice<UiArg>) -> Str,
     pub client_sound_stream_open: unsafe extern "C" fn(client: *mut ClientCtx, category: u32, rate: u32, pos: *const Vec3) -> u64,
     pub client_sound_stream_push: unsafe extern "C" fn(client: *mut ClientCtx, id: u64, samples: Slice<f32>) -> u32,
     pub client_sound_stream_position: unsafe extern "C" fn(client: *mut ClientCtx, id: u64, pos: Vec3) -> u32,
@@ -4951,6 +5177,26 @@ pub struct Host {
     /// Server: entity `id` plays action `name` for everyone who sees it; `looping` keeps it going
     /// until another one starts, empty `name` ends it.
     pub action_play: unsafe extern "C" fn(world: *mut WorldCtx, id: u64, name: Str, looping: u32),
+    pub brain_wake: unsafe extern "C" fn(world: *mut WorldCtx, id: u64, rule: Str) -> u32,
+    pub brain_enable: unsafe extern "C" fn(world: *mut WorldCtx, id: u64, rule: Str, enable: u32) -> u32,
+    pub brain_install: unsafe extern "C" fn(world: *mut WorldCtx, id: u64, source: u32, rule: Str) -> u32,
+    pub brain_status: unsafe extern "C" fn(world: *mut WorldCtx, id: u64, rule: Str, out: *mut BrainOffer) -> u32,
+    pub nearby: unsafe extern "C" fn(
+        world: *mut WorldCtx,
+        pos: *const Vec3,
+        radius: f64,
+        kind: u32,
+        skip: u64,
+        out: *mut Neighbor,
+        cap: usize,
+    ) -> usize,
+    pub sense_block: unsafe extern "C" fn(world: *mut WorldCtx, pos: *const BlockPos) -> u32,
+    pub block_path_clear: unsafe extern "C" fn(world: *mut WorldCtx, id: u64, target: *const Vec3) -> u32,
+    pub hitbox_touches: unsafe extern "C" fn(world: *mut WorldCtx, entity: u64, part: u32, other: u64) -> u32,
+    pub brain_observe:
+        unsafe extern "C" fn(world: *mut WorldCtx, observer: u64, source: u64, component: u32, out: *mut u8, size: usize) -> u32,
+    pub brain_gaze: unsafe extern "C" fn(world: *mut WorldCtx, actor: u64, viewer: u64, options: *const GazeOptions, out: *mut GazeState),
+    pub entity_hands: unsafe extern "C" fn(world: *mut WorldCtx, id: u64, out: *mut [ItemStack; 2]),
     /// Entity `id` plays action `to` wherever it would play `from`; `to` empty ends that.
     pub action_override: unsafe extern "C" fn(world: *mut WorldCtx, id: u64, from: Str, to: Str),
     /// Server: sound event `sound` (`find` with `entry_kind::SOUND`) at `pos` for `who` (`Around`:
@@ -4967,6 +5213,8 @@ pub struct Host {
     pub navigate: unsafe extern "C" fn(world: *mut WorldCtx, id: u64, target: *const Vec3, speed: f32) -> u32,
     /// Whether `id` is still walking somewhere.
     pub navigating: unsafe extern "C" fn(world: *mut WorldCtx, id: u64) -> u32,
+    pub navigate_with:
+        unsafe extern "C" fn(world: *mut WorldCtx, id: u64, target: *const Vec3, speed: f32, opts: *const RouteOptions) -> u32,
     /// A `blocks` component value's list: (state, weight) pairs.
     pub block_list: unsafe extern "C" fn(index: u32) -> Slice<[u32; 2]>,
     /// Places template `name` with its lowest corner at `pos` once turned by `transform`, its slots
@@ -6124,6 +6372,21 @@ pub struct ClientFrameArgs {
     pub client: *mut ClientCtx,
 }
 
+#[repr(C)]
+pub struct AfterInitArgs {
+    pub run_dir: Str,
+    pub dedicated: u32,
+}
+
+pub enum TooltipCtx {}
+
+#[repr(C)]
+pub struct TooltipArgs {
+    pub tooltip: *mut TooltipCtx,
+    pub stack: ItemStack,
+    pub lines: u32,
+}
+
 /// `comp::item::CONDITION`: the model and the texture `stack` shows as, each left
 /// empty for its usual.
 #[repr(C)]
@@ -6328,6 +6591,10 @@ pub struct ClientState {
     /// answers no.
     pub tree_points: u64,
     pub tree_point_diffs: u64,
+    /// chiacraft (setting-costs): `gpu_ms` split by pass, as bench lines name them: uploads, compute,
+    /// shadows, world, translucent, effects, ui, the rest (ms). All 0 where the backend cannot
+    /// split the frame or named probes (`core:gpu_probes`) add stamps between them.
+    pub gpu_parts: [f32; 8],
 }
 defaults!(ClientState {
     lod_columns: 0,
@@ -6386,6 +6653,7 @@ defaults!(ClientState {
     shaders_compiling: 0,
     tree_points: 0,
     tree_point_diffs: 0,
+    gpu_parts: [0.0; 8],
 });
 
 /// `Host::client_input` operations. Keys and buttons are held for `x` seconds (0 = one tap).
@@ -6609,6 +6877,7 @@ pub mod expr {
     /// distance in units of that point's radius (`c`, Q4, times 0.5 to 1.5 per point), Q12:
     /// below 4096 is inside it, 8192 or more is out of reach of every one.
     pub const SITE: u32 = 14;
+    pub const ERODE: u32 = 15;
 }
 
 crate::data! {
