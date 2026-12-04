@@ -216,6 +216,22 @@ impl<'a> Detail<'a> {
                 top = top.max(p.y + high.ceil() as i32);
             }
         }
+        // chiacraft (far-cover, 12-04): a cross plant (its planes tilted, corners past the block) has
+        // no upright face above; one record carries its colour, all the pack's far cover needs
+        // (`vs_lod` lays its own square on the ground). Without it no grass of ours made a far plant.
+        if top == p.y
+            && let Some(bx) = drawn.boxes.iter().find(|b| b.flat)
+            && let Some(dir) = [0usize, 4, 1, 5, 2, 3].into_iter().find(|&d| mesher::box_face(bx, d).is_some())
+        {
+            let pic = mesher::face_layers(c, info, bx.textures[dir] & face::TEX_MASK, dir)[0];
+            let rgb = c.kind_color(pic.tint, Some(biome as u16));
+            let mut q = quad(0, at.x, p.y, at.y, (1, 1, 1), pic.tex, 0, biome, 0xFF, light, 1);
+            q = lod_box(q, [0, 0, 0], [16, 16, 16], false);
+            lod_set_gain(&mut q, lod_color_gain([16, 8, 0].map(|n| ((rgb >> n) & 255) as f32 / 255.0)));
+            q[0] |= lod_face::PLANT << lod_face::TINT_SHIFT;
+            out.push(q);
+            top = p.y + 1;
+        }
         top
     }
 }
