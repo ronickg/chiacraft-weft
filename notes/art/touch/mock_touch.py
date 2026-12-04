@@ -39,7 +39,8 @@ def button(frame, icon, x, y, side, down):
     s = side * SCALE
     face = tex("touch_button_pressed" if down else "touch_button", s, DOWN if down else REST)
     frame.alpha_composite(face, (x * SCALE, y * SCALE))
-    i = max(8, round(side * 0.5)) * SCALE
+    # As `touch::icon_side`: 16 texels at a whole number of screen pixels each.
+    i = 16 * max(1, round(s * 0.5 / 16))
     ic = tex(icon, i, 1.0 if down else min(1.0, REST * 1.4))
     frame.alpha_composite(ic, (x * SCALE + (s - i) // 2, y * SCALE + (s - i) // 2 + (SCALE if down else 0)))
 

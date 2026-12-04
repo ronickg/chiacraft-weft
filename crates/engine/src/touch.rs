@@ -80,10 +80,27 @@ fn px_per_dp() -> f32 {
         .unwrap_or(2.0)
 }
 
-/// The GUI scale the HUD is drawn at, for `gui`.
+/// The GUI scale the HUD is drawn at, for `gui` and `icon_side`.
+static GUI_SCALE: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
 pub fn set_gui_scale(scale: f32) {
     let g = if scale > 0.0 { px_per_dp() / scale } else { 1.0 };
     GUI_PER_DP.store(g.to_bits(), std::sync::atomic::Ordering::Relaxed);
+    GUI_SCALE.store(scale.to_bits(), std::sync::atomic::Ordering::Relaxed);
+}
+
+/// The side of a button's 16-pixel icon, GUI pixels: about half the button, at a whole number of
+/// screen pixels per icon pixel (Ronald, 12-04: "pixel art is fine but pixels gotta be clean and
+/// smooth"), so every icon pixel is the same size and sharp. The UI's rects sit on whole screen
+/// pixels (`Ui::text_unit`), and a picture enlarged that way is drawn crisp (`ui.wgsl` `sharp_uv`).
+pub fn icon_side(button: f32) -> f32 {
+    const ICON: f32 = 16.0;
+    let scale = f32::from_bits(GUI_SCALE.load(std::sync::atomic::Ordering::Relaxed));
+    if scale <= 0.0 {
+        return (button * 0.5).round().max(8.0);
+    }
+    let times = (button * scale * 0.5 / ICON).round().max(1.0);
+    times * ICON / scale
 }
 
 /// GUI pixels per dp now.

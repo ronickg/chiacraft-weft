@@ -888,9 +888,9 @@ impl Hud {
                     };
                     match label {
                         crate::touch::Label::Icon(icon) => {
-                            // Whole GUI pixels of the 16-texel glyph, about half the side; pressed
-                            // a pixel lower, as the menu buttons.
-                            let side = (b.size * 0.5).round().max(8.0);
+                            // The 16-texel glyph at a whole number of screen pixels a texel, about half
+                            // the side (`touch::icon_side`); pressed a pixel lower, as the menu buttons.
+                            let side = crate::touch::icon_side(b.size);
                             let at = Style::default()
                                 .size(side, side)
                                 .at_from([0.5, 0.5], 0.0, if down { 1.0 } else { 0.0 }, [0.5, 0.5]);

@@ -4,11 +4,11 @@ touch textures. The faces become see-through (the rims stay solid: the HUD fades
 game-art skill says: the pressed button's face in the UI guide's amber, the held knob brighter.
 
 Smoothing (Ronald, 12-04: "should look smoother not so choppy", then "maybe fix pixels here a
-little, as it seems a little choppy"): every part is traced as smooth shapes, vector-like. Each
+little, as it seems a little choppy"): the plates are traced as smooth shapes, vector-like. Each
 colour of the drawing is a region; the regions, blown up 16-32x, are blurred a fraction of a
 texel and each fine pixel takes the colour whose region is strongest there, so stairs become
 curves and straight edges stay straight. That is then averaged down to about the size it is drawn
-on a phone (plates 256, icons 128), which anti-aliases every edge; the engine filters a picture
+on a phone (256), which anti-aliases every edge; the engine filters a picture
 drawn smaller than its pixels (`ui.wgsl`, `sharp_uv`). The plates' outer edge is cut as an exact
 circle.
 
@@ -140,10 +140,17 @@ knob = load("touch_knob")
 save(round_edge(trace(knob, PLATE)), "touch_knob")
 save(round_edge(trace(brighter(knob), PLATE)), "touch_knob_pressed")
 
-# Icons: drawn 63-94 px on the phones (half a 42-47 GUI button at scale 3-4), so 128.
+# Icons stay pixel art (Ronald, 12-04: "pixel art is fine but pixels gotta be clean and smooth"):
+# the clean 16 px drawing as it is, which the HUD draws at a whole number of screen pixels a texel
+# (`touch::icon_side`), crisp. Cleaned by hand in the source, not smoothed here.
 for icon in ["touch_pause", "touch_chat", "touch_inventory", "touch_jump", "touch_sneak", "touch_grid", "touch_gridless"]:
     p = os.path.join(SRC, icon + "_px.png")
     if os.path.exists(p):
-        trace(Image.open(p), 128, sigma=0.42).save(os.path.join(DST, icon + ".png"))
+        im = Image.open(p).convert("RGBA")
+        assert im.size == (16, 16), (icon, im.size)
+        a = np.array(im)
+        a[..., 3] = np.where(a[..., 3] >= 128, 255, 0)  # no half pixels
+        a[a[..., 3] == 0] = 0
+        Image.fromarray(a, "RGBA").save(os.path.join(DST, icon + ".png"))
     else:
         print("missing", icon)
