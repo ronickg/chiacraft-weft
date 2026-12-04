@@ -750,6 +750,11 @@ pub fn measure_line(ui: &mut Ui, t: f32, rows: fn() -> Vec<Measured>, after: fn(
             let l = *LIVE.lock().unwrap();
             let gpu = format!("{:.1}", l[0]);
             let fps = format!("{:.0}", l[2]);
+            // No GPU time while frames run: this GPU gives no timestamps (the Mali-G52), say so.
+            if l[0] <= 0.0 && l[2] > 0.0 {
+                out.set("video.base.cost.no_gpu_time", &[Arg::Text(&fps)]);
+                return;
+            }
             match after(window()) {
                 Some(d) if d.abs() >= 0.05 => {
                     let then = format!("{:.1}", (l[0] as f64 + d).max(0.0));
