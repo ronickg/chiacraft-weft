@@ -5299,6 +5299,7 @@ fn record_passes(r: &mut Running, info: &weft_render::FrameInfo, world_info: &we
             });
             r.list.append(&mut over);
             r.list.push(Cmd::EndPass);
+            crate::diag::probe(&mut r.list, "over");
         }
         over.clear();
         r.over_list = over;
@@ -5356,12 +5357,37 @@ fn record_passes(r: &mut Running, info: &weft_render::FrameInfo, world_info: &we
 
 fn report_frame(r: &mut Running, dt: f64, now: Instant) {
     if let Some(g) = &r.game {
+        // chiacraft (12-04): what the world drew, once a second with the frame log: a Mali-G57's
+        // world pass followed the view, not its draw count.
+        if crate::log::on(crate::log::Channel::Frame, log::Level::Debug) {
+            static LAST: std::sync::Mutex<Option<Instant>> = std::sync::Mutex::new(None);
+            let mut last = LAST.lock().unwrap();
+            if last.is_none_or(|t| t.elapsed() >= Duration::from_secs(1)) {
+                *last = Some(Instant::now());
+                let w = &g.client.render;
+                log::debug!(target: "frame", "world drawn: {} cubes, {}k faces, {}k distant quads", w.drawn, w.faces_drawn / 1000, w.lod_drawn / 1000);
+            }
+        }
+        let stamps: Vec<Option<&'static str>> = if crate::settings::gpu_probes() {
+            r.list
+                .cmds
+                .iter()
+                .filter_map(|c| match *c {
+                    Cmd::Mark => Some(None),
+                    Cmd::Probe(n) => Some(Some(n)),
+                    _ => None,
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
         r.diag.frame(&crate::diag::FrameSample {
             frame_ms: dt as f32 * 1000.0,
             cpu: &r.prof,
             last_cpu: &r.prof_last,
             gap_ms: now.saturating_duration_since(r.frame_end).as_secs_f32() * 1000.0,
             gpu: r.gpu.gpu_times(),
+            stamps: &stamps,
             client_cubes: g.client.world.len(),
             client_entities: g.client.entities.len(),
             pending_meshes: if crate::log::on(crate::log::Channel::Mesh, log::Level::Debug) { g.client.pending_meshes() } else { 0 },
