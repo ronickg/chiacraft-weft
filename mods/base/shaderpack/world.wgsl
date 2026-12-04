@@ -2942,6 +2942,15 @@ fn vs_lod(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> V
             w = 5u;
         }
     }
+    // A far leaf face of the finer tiles (a leaf block's own textured face, tinted as leaves, not
+    // merged into a cell) lit the same way, w 6 (`lod_color`): unmarked, it drew as a solid face of the
+    // mip average with the leaves' gaps counted black, a dark strip of textured trees beside the
+    // merged cells' green (hv1202 r24, F2; Bliss gives every Distant Horizons leaf its SSS).
+    // `base:look_crown_test` 256 leaves them as before.
+    let fine_leaf = !covered && kind != 0u && kind != TINT_GRASS && kind != TINT_WATER;
+    if fine_leaf && (ct & 256u) == 0u {
+        w = 6u;
+    }
     out.kind = vec4(tint_kind, select(1u, 3u, partial), (data & LOD_DRAW_FADE_MASK) + 1u, w);
     var tint = vec3(1.0);
     if covered {
@@ -3531,8 +3540,10 @@ fn lod_color(in_lod: VOut) -> vec4<f32> {
     in.light = vec4(1.0, 0.0, 0.0, 0.0);
     // `look_crown_test` 64: a merged leaf cell marked by `vs_lod` (w 4), not a crown.
     let leaf_cell = in_lod.kind.w == 4u;
-    // A merged leaf cell lit as a crown (`vs_lod`'s w 5): a crown from here on (w 1).
-    let cell_crown = in_lod.kind.w == 5u;
+    // A merged leaf cell (`vs_lod`'s w 5) or a finer tile's leaf face (w 6) lit as a crown: a crown
+    // from here on (w 1).
+    let fine_leaf = in_lod.kind.w == 6u;
+    let cell_crown = in_lod.kind.w == 5u || fine_leaf;
     in.kind = vec4(in_lod.kind.x, 1u, 0u, select(select(in_lod.kind.w, 0u, leaf_cell), 1u, cell_crown));
     // A texture per block, laid from the world position on the face's plane (top
     // faces and gentle slopes by x and z, walls by their side and height, up the right way), its
@@ -3560,6 +3571,11 @@ fn lod_color(in_lod: VOut) -> vec4<f32> {
     var avg = textureSampleLevel(textures[in.layer], linear_mipped, vec2(0.5), 16.0);
     if in.blend > 0.0 {
         avg = mix(avg, textureSampleLevel(textures[in.layer2], linear_mipped, vec2(0.5), 16.0), in.blend);
+    }
+    // Leaves drawn solid: the colour of their opaque texels (the mip average over its alpha), not the
+    // average with the gaps counted black, here before the nearer tiles' texels are laid over it.
+    if leaf_cell || cell_crown {
+        avg = vec4(avg.rgb / max(avg.a, 0.2), avg.a);
     }
     // A mip and a half coarser than the pixels ask, and only the nearer tiles' texture: farther
     // out the terraces' rows of top and wall texels beat into dashes, so it gives way to the
@@ -3606,9 +3622,6 @@ fn lod_color(in_lod: VOut) -> vec4<f32> {
         // clumped crowns (`crown_clumps`), faded in where the far boxes stand for more than a tree and out
         // where a crown is under a couple of pixels (its domes would only shimmer).
         var lit_in = in;
-        if leaf_cell {
-            albedo = vec4(albedo.rgb / max(avg.a, 0.2), albedo.a);
-        }
         if in.kind.w != 0u {
             // `base:look_crown_test`, a sweep knob (F2 forest, 12-02; 0 as made): bits leave out the
             // crown's bottom shade (1), its turned-face shade (2), the clumps (4), the sun and sky through it (16, at
@@ -3616,8 +3629,8 @@ fn lod_color(in_lod: VOut) -> vec4<f32> {
             // colour from the leaves' opaque texels (the average over the alpha): `core:mc_leaves`'s
             // mips count the holes as black, which a solid crown box shows as a darker leaf.
             let ct = u32(fantasy_opt(OPT_CROWN_TEST));
-            // (A merged leaf cell always: `vs_lod`'s w 5.)
-            if (ct & 8u) != 0u || cell_crown {
+            // (A merged leaf cell and a fine leaf face have it already, at `avg`.)
+            if (ct & 8u) != 0u && !cell_crown {
                 albedo = vec4(albedo.rgb / max(avg.a, 0.2), albedo.a);
             }
             let turned = (ct & 2u) == 0u && !cell_crown;
@@ -3632,7 +3645,7 @@ fn lod_color(in_lod: VOut) -> vec4<f32> {
             if turned {
                 albedo = vec4(albedo.rgb * crown_shade(in.normal), albedo.a);
             }
-            if in.normal.y > 0.5 && (ct & 4u) == 0u {
+            if in.normal.y > 0.5 && (ct & 4u) == 0u && !fine_leaf {
                 // Faded by the pixel's smaller side on the ground (seen at a slant its long side runs away
                 // and spans blocks), and toward the domes' mean darkness, not to none: a canopy too far
                 // for its crowns still lies darker than open ground, the shade between the trees in it.
