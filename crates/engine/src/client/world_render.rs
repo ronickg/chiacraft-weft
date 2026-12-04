@@ -1350,17 +1350,9 @@ impl WorldRenderer {
             return;
         }
         self.calm_compose = false;
-        // `WEFT_COMPOSE_MAIN` (any value but `world`): composed on the main thread as before (an A/B;
-        // `calm`: only these, `world`: only the switched world shader).
-        if std::env::var("WEFT_COMPOSE_MAIN").is_ok_and(|v| v != "world") {
-            let calm = Self::calm_shaders(assets);
-            self.warm_calm(gpu, calm);
-            return;
-        }
         let srcs = [false, true].map(|dry| crate::packs::compose_calm_src(assets, "world.wgsl", dry));
         let snippets = crate::shaders::snippets(assets, &HOOK);
-        // `WEFT_CALM_NOPREP`: their SPIR-V left to the warm (bisecting fc4's 33 ms frames).
-        let prep = gpu.warm_prep().filter(|_| std::env::var_os("WEFT_CALM_NOPREP").is_none());
+        let prep = gpu.warm_prep();
         let job = std::thread::Builder::new()
             .name("calm world shaders".into())
             .spawn(move || {
@@ -1378,12 +1370,6 @@ impl WorldRenderer {
                 calm
             });
         match job {
-            // `WEFT_CALM_JOIN`: waited for here, warmed in this frame (bisecting fc4's 33 ms frames).
-            Ok(job) if std::env::var_os("WEFT_CALM_JOIN").is_some() => {
-                if let Ok(calm) = job.join() {
-                    self.warm_calm(gpu, calm);
-                }
-            }
             Ok(job) => self.calm_composing = Some(job),
             Err(e) => {
                 log::warn!("calm world shaders composed on the main thread: {e}");
@@ -2212,7 +2198,7 @@ impl WorldRenderer {
         self.calm_composing = None;
         // chiacraft (first-compile-4): behind and not traced, composed on a thread (`Composing`);
         // the sources made here, with the prelude just set.
-        if behind && !rt && !std::env::var("WEFT_COMPOSE_MAIN").is_ok_and(|v| v != "calm") {
+        if behind && !rt {
             let src = crate::packs::compose_src(assets, "world.wgsl");
             let snippets = crate::shaders::snippets(assets, &HOOK);
             let prep = gpu.warm_prep();

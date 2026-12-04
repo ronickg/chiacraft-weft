@@ -102,9 +102,8 @@ fn watch_frame(st: &ClientState) {
         if let Some((_, last, ms)) = l.borrow_mut().as_mut() {
             let now = Instant::now();
             let took = now.duration_since(*last).as_secs_f32() * 1000.0;
-            // chiacraft (first-compile-3): each hitch in the log, to place it beside what ran then (over
-            // 33 ms since first-compile-4: the frames a 30 fps eye sees).
-            if took > 33.0 {
+            // chiacraft (first-compile-3): each hitch in the log, to place it beside what ran then.
+            if took > 50.0 {
                 weft_sdk::info!("leg frame of {took:.0} ms");
             }
             ms.push(took);
