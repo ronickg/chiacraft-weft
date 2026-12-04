@@ -481,8 +481,10 @@ const FEATURES: [Feature; 7] = [
         // PC run w2, 11-26: coast dE 18.3 on against 18.7 off).
         parts: &["shadows", "shadow_size", "shadow_reach", "contact", "rt_shadows", "shadow_warp"],
         steps: [
-            &[1.0, 1024.0, 64.0, 1.0, 0.0, 0.0],
-            &[1.0, 1024.0, 96.0, 1.0, 0.0, 1.0],
+            // Low and Medium reach as far as their grass (view x 16: 96, 128), so no tuft stands
+            // unshadowed past the sharp map (12-04; 5090 alone: Medium 128 against 96 +0.09 ms).
+            &[1.0, 1024.0, 96.0, 1.0, 0.0, 0.0],
+            &[1.0, 1024.0, 128.0, 1.0, 0.0, 1.0],
             &[2.0, 2048.0, 192.0, 1.0, 1.0, 1.0],
             &[2.0, 4096.0, 192.0, 2.0, 2.0, 1.0],
             &[2.0, 4096.0, 192.0, 2.0, 2.0, 1.0],
