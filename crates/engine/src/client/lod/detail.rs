@@ -184,6 +184,8 @@ impl<'a> Detail<'a> {
         let drawn = model.drawn(state, info);
         let at = IVec2::new(p.x, p.z) - key.origin();
         let mut top = p.y;
+        // Whether a face of it went out as the record the pack's far cover is laid from (west, dir 0).
+        let mut has_cover = false;
         for bx in drawn
             .boxes
             .iter()
@@ -222,13 +224,16 @@ impl<'a> Detail<'a> {
                 lod_set_gain(&mut q, lod_color_gain([16, 8, 0].map(|n| ((rgb >> n) & 255) as f32 / 255.0)));
                 q[0] |= lod_face::PLANT << lod_face::TINT_SHIFT;
                 out.push(q);
+                has_cover |= dir == 0;
                 top = top.max(p.y + high.ceil() as i32);
             }
         }
-        // chiacraft (far-cover, 12-04): a cross plant (its planes tilted, corners past the block) has
-        // no upright face above; one record carries its colour, all the pack's far cover needs
-        // (`vs_lod` lays its own square on the ground). Without it no grass of ours made a far plant.
-        if top == p.y
+        // chiacraft (far-cover, 12-04): one west (dir 0) record carries its colour, all the pack's far
+        // cover needs (`vs_lod` lays its own square on the ground from it). A cross plant (its planes
+        // tilted, corners past the block) has no upright face above, and an upright plane's faces
+        // came out east or south only (their west and north mirrored): without it no grass of ours
+        // made far cover (hv53: the squares drew once any direction laid them).
+        if !has_cover
             && let Some(bx) = drawn.boxes.iter().find(|b| b.flat)
             && let Some(dir) = [0usize, 4, 1, 5, 2, 3].into_iter().find(|&d| mesher::box_face(bx, d).is_some())
         {
@@ -239,7 +244,7 @@ impl<'a> Detail<'a> {
             lod_set_gain(&mut q, lod_color_gain([16, 8, 0].map(|n| ((rgb >> n) & 255) as f32 / 255.0)));
             q[0] |= lod_face::PLANT << lod_face::TINT_SHIFT;
             out.push(q);
-            top = p.y + 1;
+            top = top.max(p.y + 1);
         }
         if top > p.y {
             far_plant_count(FP_RECORD);
