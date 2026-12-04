@@ -115,7 +115,7 @@ pub(crate) fn preset_fps_now(window: [u32; 2]) -> Option<i64> {
             delta += ms(row.key, step as f64) - ms(row.key, now);
         }
     }
-    crate::video_costs::preset_fps(q, delta, values[ROW_FPS_CAP])
+    crate::video_costs::preset_fps(q, delta, values[ROW_FPS_CAP], values[ROW_VSYNC] > 0.0)
 }
 
 /// The values waiting go to the engine, while no world is open (render targets made afresh then,
