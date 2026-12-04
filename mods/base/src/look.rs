@@ -807,7 +807,11 @@ pub fn register(r: &mut Registry) {
     crate::developer::page(r.config(&LOOK_PT_LAMP_HOT).float(0.0, 0.0, 1000.0));
     crate::developer::page(r.config(&LOOK_PT_SSS_WALK).float(0.0, 0.0, 4.0));
     crate::developer::page(r.config(&LOOK_PT_LAMP_SPHERE).float(0.09, 0.0, 0.5));
-    crate::developer::page(r.config(&LOOK_PT_CUTOUT_DRAWN).float(1.0, 0.0, 1.0).step(1.0));
+    crate::developer::page(
+        r.config(&LOOK_PT_CUTOUT_DRAWN)
+            .float(1.0, 0.0, 1.0)
+            .step(1.0),
+    );
     crate::developer::page(r.config(&LOOK_PT_METAL_DIFFUSE).float(0.5, 0.0, 1.0));
     crate::developer::page(r.config(&LOOK_PT_LAMP_AIR).float(0.002, 0.0, 1.0));
     crate::developer::page(r.config(&LOOK_PCSS).float(1.0, 0.0, 1.0));
