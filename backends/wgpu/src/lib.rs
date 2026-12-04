@@ -279,11 +279,7 @@ impl WgpuBackend {
                     fallback: true,
                 })
             };
-            log::info!(
-                "pipeline cache {}: {}",
-                file.display(),
-                data.map_or("none yet".into(), |d| format!("{} KB read", d.len() >> 10))
-            );
+            log::info!("pipeline cache {}: {}", file.display(), data.map_or("none yet".into(), |d| format!("{} KB read", d.len() >> 10)));
             (cache, file, false)
         });
 
@@ -1398,7 +1394,8 @@ impl Backend for WgpuBackend {
         let Some((cache, file, dirty)) = &mut self.pipeline_cache else { return };
         // SAFETY: no data: an empty cache.
         *cache = unsafe {
-            self.device.create_pipeline_cache(&wgpu::PipelineCacheDescriptor { label: Some("weft pipelines"), data: None, fallback: true })
+            self.device
+                .create_pipeline_cache(&wgpu::PipelineCacheDescriptor { label: Some("weft pipelines"), data: None, fallback: true })
         };
         *dirty = false;
         let _ = std::fs::remove_file(&*file);

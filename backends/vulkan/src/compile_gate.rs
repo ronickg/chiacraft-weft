@@ -367,7 +367,11 @@ fn small_memory() -> bool {
     *SMALL.get_or_init(|| {
         std::fs::read_to_string("/proc/meminfo")
             .ok()
-            .and_then(|t| t.lines().find_map(|l| l.strip_prefix("MemTotal:")).and_then(|v| v.split_whitespace().next()?.parse::<u64>().ok()))
+            .and_then(|t| {
+                t.lines()
+                    .find_map(|l| l.strip_prefix("MemTotal:"))
+                    .and_then(|v| v.split_whitespace().next()?.parse::<u64>().ok())
+            })
             .is_some_and(|kb| kb < 4 << 20)
     })
 }

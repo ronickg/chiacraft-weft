@@ -1250,7 +1250,11 @@ impl Post {
             static SAID: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
             let now = format!(
                 "{} at {}x{}, hdr {}, low {}",
-                active[..n].iter().map(|(name, s)| format!("{name}:{s:.2}")).collect::<Vec<_>>().join(" "),
+                active[..n]
+                    .iter()
+                    .map(|(name, s)| format!("{name}:{s:.2}"))
+                    .collect::<Vec<_>>()
+                    .join(" "),
                 fx.width,
                 fx.height,
                 hdr(),

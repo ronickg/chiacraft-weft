@@ -4849,8 +4849,7 @@ fn warm_order<'a>(descs: impl Iterator<Item = &'a PipelineDesc<'a>>) -> Vec<usiz
 /// asking the pack (`pack_uses`) left it out with no pack. `--lod-discard` leaves both out, every
 /// tile on `fs_lod` as before (a measuring aid).
 fn lod_open_entry(shader: &Shader, entry: &str) -> bool {
-    shader.module.entry_points.iter().any(|e| e.name == entry)
-        && !crate::app::api::launch_options().contains_key("lod-discard")
+    shader.module.entry_points.iter().any(|e| e.name == entry) && !crate::app::api::launch_options().contains_key("lod-discard")
 }
 
 /// chiacraft: how early a world pipeline is compiled in a warm (`warm_order`), slowest kinds

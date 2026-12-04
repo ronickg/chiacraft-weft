@@ -859,7 +859,9 @@ impl App {
             .filter(|t| {
                 let away = t.ends_with(MARKER_AWAY);
                 if away {
-                    log::info!("shader pack: the last run ended in the background while its world shader compiled: no crash, the pack kept");
+                    log::info!(
+                        "shader pack: the last run ended in the background while its world shader compiled: no crash, the pack kept"
+                    );
                     let _ = std::fs::remove_file(settings.run_dir.join(PACK_MARKER));
                 }
                 !away
@@ -1430,7 +1432,11 @@ impl Running {
         // chiacraft: a compile that failed cleanly last time (`pack_failed`) with this same world
         // shader on this same driver: it would fail again, after as long (584 s on a Pixel 10's
         // PowerVR, 12-03), so it stays out until either changes or the player picks it again.
-        if self.pack_failed_prev.as_deref().is_some_and(|h| h == pack_source_hash(dir, &*self.gpu)) {
+        if self
+            .pack_failed_prev
+            .as_deref()
+            .is_some_and(|h| h == pack_source_hash(dir, &*self.gpu))
+        {
             log::warn!(
                 "shader pack {}: its world shader failed to compile on this driver last time: left out, the plain look instead; a driver update, a build with another world shader or picking it again tries it again",
                 dir.display()
@@ -1813,10 +1819,7 @@ impl Running {
             self.pack_just_in = Some(pack);
             return;
         }
-        log::info!(
-            "shader pack {}: not all compiled: the engine's own shaders until it is, its compile behind",
-            pack.display()
-        );
+        log::info!("shader pack {}: not all compiled: the engine's own shaders until it is, its compile behind", pack.display());
         if matches!(self.pack_marker, RtMarker::Cleared) {
             self.pack_marker = RtMarker::None;
         }

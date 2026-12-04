@@ -521,7 +521,11 @@ impl Reporter {
             log::debug!(target: "frame", "{:.0} fps, frame avg {:.2} max {:.2} ms | cpu {} | gpu {}{server}", self.frames as f64 / secs, self.frame_sum / n, self.frame_max, cpu.join(", "), gpu.join(", "));
             log_parts(n);
             if !self.probes.is_empty() {
-                let probes: Vec<String> = self.probes.iter().map(|(k, v, c)| format!("{k} {:.2}", v / (*c).max(1) as f64)).collect();
+                let probes: Vec<String> = self
+                    .probes
+                    .iter()
+                    .map(|(k, v, c)| format!("{k} {:.2}", v / (*c).max(1) as f64))
+                    .collect();
                 log::debug!(target: "frame", "gpu probes ms (each the time since the mark or probe before it): {}", probes.join(", "));
             }
         }
