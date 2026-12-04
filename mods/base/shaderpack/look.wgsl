@@ -458,6 +458,7 @@ const OPT_RAIN_CLOUD_SUN: u32 = 163u;
 const OPT_RAIN_AIR_SUN: u32 = 164u;
 // The cloud shadow from its map (`bc_map_on`; `base:look_cloud_shadow_map`, 0.5 off for the A/B).
 const OPT_CLOUD_SHADOW_MAP: u32 = 165u;
+const OPT_FRAME_LOOK_PARTS: u32 = 166u;
 const RAIN_CLOUD_SUN: f32 = 0.1;
 const RAIN_AIR_SUN: f32 = 0.5;
 fn rain_sun_k(opt: u32, made: f32) -> f32 {

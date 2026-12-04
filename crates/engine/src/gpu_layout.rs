@@ -955,7 +955,9 @@ gpu_struct! {
         /// unfiltered one's index, zw their size. Laid out in last frame's view (`taa_prev`).
         pub screen_shade: [f32; 4],
         /// A pack's sky and clouds over every direction (`client::sky_map`, chiacraft's Bliss
-        /// path): x the panorama's bindless index + 1 (0: none), zw its size. Longitude across
+        /// path): x the panorama's bindless index + 1 (0: none), y the bindless index + 1 of the
+        /// frame look's parts (`client::frame_look`, a pack with `fs_frame_look_parts`; 0 none),
+        /// zw the panorama's size. Longitude across
         /// (atan2(z, x)), the zenith at the top row and the nadir at the bottom.
         pub sky_map: [f32; 4],
         /// What temporal anti-aliasing writes this frame, for the screen effects after it: x the

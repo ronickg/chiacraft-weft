@@ -12,11 +12,20 @@ use crate::gpu_layout::bind;
 /// sky-view picture (chiacraft's physical sky: 128 x 64).
 const TEXELS: u32 = 128;
 const ROWS: u32 = 65;
+/// The parts' target (`fs_frame_look_parts`, drawn first): a small grid the pack fills one texel a
+/// thread, so the frame's look sums values it would otherwise work out one after another in one
+/// texel (chiacraft: its nine looks' sky, clouds and fog, `fs_frame_look`'s texel 4).
+const PART_TEXELS: u32 = 16;
+const PART_ROWS: u32 = 8;
 
 #[derive(Default)]
 pub struct FrameLook {
     pipe: Option<PipelineId>,
     target: Option<(TextureId, u32)>,
+    parts_pipe: Option<PipelineId>,
+    parts_target: Option<(TextureId, u32)>,
+    /// The parts' bindless index + 1 this frame (0: none), for the scene (`Scene::sky_map.y`).
+    pub parts: f32,
     /// What the scene gets this frame (`Scene::frame_look`): x the row's bindless index + 1 (0:
     /// none, each shader works the values out itself), yzw unused.
     pub scene: [f32; 4],
@@ -28,6 +37,9 @@ impl FrameLook {
     /// The pipeline from the sky's `shader` anew (a reload), none if the pack has no `fs_frame_look`.
     pub fn set_shader(&mut self, gpu: &mut dyn Backend, shader: &Shader) {
         if let Some(p) = self.pipe.take() {
+            gpu.destroy_pipeline(p);
+        }
+        if let Some(p) = self.parts_pipe.take() {
             gpu.destroy_pipeline(p);
         }
         if !shader
@@ -42,6 +54,12 @@ impl FrameLook {
             Ok(p) => self.pipe = Some(p),
             Err(e) => log::error!("frame look shader: {}", e.0),
         }
+        if shader.module.entry_points.iter().any(|e| e.name == "fs_frame_look_parts") {
+            match gpu.create_pipeline(&super::sky::half_float_pass("frame look parts", shader, "fs_frame_look_parts")) {
+                Ok(p) => self.parts_pipe = Some(p),
+                Err(e) => log::error!("frame look parts shader: {}", e.0),
+            }
+        }
     }
 
     /// Everything, at shutdown.
@@ -49,8 +67,11 @@ impl FrameLook {
         if let Some(p) = self.pipe.take() {
             gpu.destroy_pipeline(p);
         }
-        if let Some((t, _)) = self.target.take() {
-            gpu.destroy_texture(t);
+        if let Some(p) = self.parts_pipe.take() {
+            gpu.destroy_pipeline(p);
+        }
+        for t in [self.target.take(), self.parts_target.take()].into_iter().flatten() {
+            gpu.destroy_texture(t.0);
         }
     }
 
@@ -60,8 +81,35 @@ impl FrameLook {
         self.passes.clear();
         let Some(pipe) = self.pipe else {
             self.scene = [0.0; 4];
+            self.parts = 0.0;
             return;
         };
+        // The parts first, when the pack has them: the look's pass reads them.
+        self.parts = 0.0;
+        if let Some(parts_pipe) = self.parts_pipe {
+            let (t, index) = *self.parts_target.get_or_insert_with(|| {
+                let t = gpu.create_texture(
+                    &TextureDesc {
+                        width: PART_TEXELS,
+                        height: PART_ROWS,
+                        mips: 1,
+                        format: Format::Rgba16Float,
+                        render_target: true,
+                    },
+                    "frame look parts",
+                );
+                (t, gpu.texture_index(t))
+            });
+            self.parts = index as f32 + 1.0;
+            self.passes
+                .push(Cmd::BeginPass { motion: None, color: Some((Target::Texture(t), Some([0.0; 4]))), depth: None });
+            self.passes.pipeline(parts_pipe);
+            self.passes.bind(bind::sky::OBJECTS, objects);
+            self.passes.bind(bind::sky::SCENE, scene);
+            self.passes
+                .push(Cmd::Draw { vertices: 3, instances: 1, first_vertex: 0, first_instance: clouds.unwrap_or(0) });
+            self.passes.push(Cmd::EndPass);
+        }
         let (t, index) = *self.target.get_or_insert_with(|| {
             let t = gpu.create_texture(
                 &TextureDesc { width: TEXELS, height: ROWS, mips: 1, format: Format::Rgba16Float, render_target: true },
