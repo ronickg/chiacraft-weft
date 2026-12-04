@@ -3733,7 +3733,7 @@ impl WorldRenderer {
             && match crate::settings::lod_prepass() {
                 0 => false,
                 1 => true,
-                _ => self.lod_pre_auto.next(cam.pos),
+                _ => self.lod_pre_auto.next(),
             };
         for (i, &(kind, layer, page, ..)) in groups.iter().enumerate() {
             let (pipe, buf) = self.pipe_of(kind, layer, page);
@@ -4804,13 +4804,16 @@ impl Occlusion {
 const INDIRECT_COUNT: bool = true;
 
 /// chiacraft (farcost, 12-04): `core:lod_prepass` 2, the far land's depth prepass on while it makes the
-/// world pass faster. The picture is the same either way, so it may switch at any frame: now and then
-/// it draws `TRY` frames the other way and keeps whichever way's world pass took less (by `MARGIN`),
-/// the first `SETTLE` of each run left out (the GPU's times come a few frames late). A try that loses
-/// doubles the wait for the next (`EVERY` up to `EVERY << MAX_BACKOFF` frames: in the open at Medium a
-/// try without the prepass costs the laptop's 3060 11 ms a frame, and 1% lows count); a switch, or
-/// the camera `MOVED` blocks from where the wait began, brings it back to `EVERY`. The laptop's 3060
-/// at Medium: on saved 5-12 ms in the open, off 3.6 ms in a cave.
+/// world pass faster. The picture is the same either way, so it may switch at any frame: it draws
+/// `TRY` frames the other way and keeps whichever way's world pass took less (by `MARGIN`), the
+/// first `SETTLE` of each run left out (the GPU's times come a few frames late). It tries `FIRST`
+/// frames in, and after that only when the scene has changed: the world pass's recent time
+/// (`recent`, about the last 10 frames) `CHANGE` off from the time it decided on, and at least
+/// `GAP << backoff` frames since the last try, a lost try doubling that (up to `MAX_BACKOFF`).
+/// A still scene never tries, so its 1% lows keep: the laptop's lfd_a tried every 4 s or so (a
+/// try without the prepass costs its 3060 up to 10 ms a frame in the open), and the coast's p99
+/// went from 49 to 81 ms. The laptop's 3060 at Medium: on saved 5-12 ms in the open; in a cave off
+/// saved 3.6 ms once (lfc_a), on 4.9 ms the next run (lfd_a).
 #[derive(Default)]
 pub struct LodPrepassAuto {
     /// The way in use (false: on, true: off; so the default starts with it on).
@@ -4818,48 +4821,47 @@ pub struct LodPrepassAuto {
     /// Frames since the last try ended, and the frames of the try so far (0: not trying).
     since: u32,
     trying: u32,
-    /// Tries lost in a row (the wait is `EVERY << backoff`), and where the camera was at the last
-    /// switch or reset.
+    /// Tries lost in a row (the gap is `GAP << backoff`).
     backoff: u32,
-    at: glam::DVec3,
-    /// The world pass's milliseconds summed over the frames counted: in use, and tried.
-    kept: (f32, u32),
+    /// The world pass's milliseconds the last try decided on (none before the first; NaN when a try
+    /// had no GPU times: it never tries again), and its recent time in the way in use.
+    decided: Option<f32>,
+    recent: Option<f32>,
+    /// The tried way's milliseconds summed over the frames counted.
     tried: (f32, u32),
 }
 
 impl LodPrepassAuto {
-    const EVERY: u32 = 120;
+    const FIRST: u32 = 60;
+    const GAP: u32 = 300;
     const MAX_BACKOFF: u32 = 4;
-    const TRY: u32 = 8;
+    const TRY: u32 = 6;
     const SETTLE: u32 = 3;
     const MARGIN: f32 = 0.95;
-    const MOVED: f64 = 48.0;
+    const CHANGE: f32 = 0.25;
 
-    fn wait(&self) -> u32 {
-        Self::EVERY << self.backoff
-    }
-
-    /// Whether this frame, the camera at `cam`, draws with the prepass. The frames lead: without GPU
-    /// times (`feed` never called) each try ends with nothing tried and the way in use stays.
-    fn next(&mut self, cam: glam::DVec3) -> bool {
-        if cam.distance(self.at) > Self::MOVED {
-            (self.at, self.backoff) = (cam, 0);
-            self.since = self.since.min(self.wait());
-        }
+    /// Whether this frame draws with the prepass. The frames lead: without GPU times (`feed` never
+    /// called) the first try ends with nothing tried and the way in use stays for good.
+    fn next(&mut self) -> bool {
         if self.trying > 0 {
             self.trying += 1;
             if self.trying > Self::TRY {
-                let mean = |(t, n): (f32, u32)| if n == 0 { f32::MAX } else { t / n as f32 };
-                if self.tried.1 > 0 && self.kept.1 > 0 && mean(self.tried) < mean(self.kept) * Self::MARGIN {
-                    (self.off, self.backoff, self.at) = (!self.off, 0, cam);
-                } else if self.tried.1 > 0 {
-                    self.backoff = (self.backoff + 1).min(Self::MAX_BACKOFF);
+                let tried = (self.tried.1 > 0).then(|| self.tried.0 / self.tried.1 as f32);
+                match (tried, self.recent) {
+                    (Some(t), Some(k)) if t < k * Self::MARGIN => (self.off, self.backoff, self.decided) = (!self.off, 0, Some(t)),
+                    (Some(_), Some(k)) => (self.backoff, self.decided) = ((self.backoff + 1).min(Self::MAX_BACKOFF), Some(k)),
+                    _ => self.decided = Some(f32::NAN),
                 }
-                (self.trying, self.since, self.kept, self.tried) = (0, 0, (0.0, 0), (0.0, 0));
+                (self.trying, self.since, self.recent, self.tried) = (0, 0, None, (0.0, 0));
             }
         } else {
             self.since += 1;
-            if self.since >= self.wait() {
+            let changed = match (self.decided, self.recent) {
+                (None, _) => self.since >= Self::FIRST,
+                (Some(d), Some(r)) => self.since >= Self::GAP << self.backoff && (r - d).abs() > d * Self::CHANGE,
+                _ => false,
+            };
+            if changed {
                 self.trying = 1;
             }
         }
@@ -4867,17 +4869,16 @@ impl LodPrepassAuto {
         !off
     }
 
-    /// The world pass's GPU milliseconds of the last finished frame: counted for the way in use over
-    /// the frames before a try, for the tried way past the try's first `SETTLE` (each a few frames
-    /// late, so the way in use is not counted for `SETTLE` frames after a try either).
+    /// The world pass's GPU milliseconds of the last finished frame: for the tried way past the
+    /// try's first `SETTLE`, else for the way in use past the `SETTLE` frames after a try.
     pub fn feed(&mut self, world_ms: f32) {
-        if !(world_ms > 0.0) {
+        if world_ms.is_nan() || world_ms <= 0.0 {
             return;
         }
         if self.trying > Self::SETTLE {
             self.tried = (self.tried.0 + world_ms, self.tried.1 + 1);
-        } else if self.trying == 0 && self.since > Self::SETTLE && self.since + 2 * Self::TRY >= self.wait() {
-            self.kept = (self.kept.0 + world_ms, self.kept.1 + 1);
+        } else if self.trying == 0 && self.since > Self::SETTLE {
+            self.recent = Some(self.recent.map_or(world_ms, |r| r * 0.9 + world_ms * 0.1));
         }
     }
 }
