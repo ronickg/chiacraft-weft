@@ -1732,7 +1732,8 @@ fn fs_screen_shade_blur(in: CloudOut) -> @location(0) vec4<f32> {
 // frame_look +0.6 ms for the clouds alone, cc1 12-04); here column i is look i, and the rows are its
 // clear sky (0, `atm_rain` of the air's march), its clouds (1, `bc_clouds`, rgb light, a through), its fog's
 // light and the share of what lies behind it (2, `fog_march_parts`' light, air_grey x through) and the
-// fog's light per unit of the land's sky light (3, air_k). Lit as texel 4 lit them, by the clear
+// fog's light per unit of the land's sky light (3, air_k), and the sky average's own march (4 light,
+// 5 multiple scattering; `frame_look_mean_now`). Lit as texel 4 lit them, by the clear
 // average, which here is last frame's (texel 10: one frame late, the same value once the hour
 // moves on less than a frame).
 @fragment
@@ -1741,16 +1742,19 @@ fn fs_frame_look_parts(in: CloudOut) -> @location(0) vec4<f32> {
     BC_MAP_OFF = true;
     let i = i32(in.clip.x);
     let row = u32(in.clip.y);
-    if i >= 9 || i == ATM_MEAN_SKIP || row > 3u || !land_from_sky() {
+    if i >= 9 || i == ATM_MEAN_SKIP || row > 5u || !land_from_sky() {
         return vec4(0.0);
     }
     let sun = normalize(scene.sun.xyz);
     let moon = moon_light_dir();
     let sky_k = moon_strength() * smoothstep(0.0, -0.1, scene.sun.y);
-    var mean = atm_mean(sun, moon, sky_k);
-    if rain_amount() > 0.0 {
-        mean = atm_rain_mean(sun, moon, sky_k);
+    // Rows 4 and 5: `atm_mean`'s own march along look i (its light, its multiple scattering).
+    if row >= 4u {
+        let a = atm_march(atm_mean_look(i, sun), sun, moon, sky_k, ATM_FLOOR, atm_mean_n(), atm_mean_nl());
+        return vec4(select(a.multi, a.light, row == 4u), 1.0);
     }
+    // The sky's average, last frame's (texel 11, `frame_look_mean`).
+    let mean = frame_look_mean(sun, moon, sky_k);
     if row == 0u {
         let dir = atm_mean_look(i, sun);
         let a = atm_march(dir, sun, moon, sky_k, atm_background(mean), atm_mean_n(), atm_mean_nl());
@@ -1786,6 +1790,44 @@ fn frame_look_clear_last() -> vec3<f32> {
 fn frame_look_parts_on() -> bool {
     return scene.sky_map.y > 0.5 && look_opt(OPT_FRAME_LOOK_PARTS, 1.0) > 0.5;
 }
+// The sky's average (`atm_mean`, in rain `atm_rain_mean`) as the frame look kept it last frame (texel 11,
+// worked out from the parts: `frame_look_mean_now`), else worked out here (the first frame, no parts).
+// Each texel of the sky's view and each part marched it again: 8 looks, and in rain 40 (the laptop's
+// frame_look 2.9 ms in rain with the clouds off, cc_lap3).
+fn frame_look_mean(sun: vec3<f32>, moon: vec3<f32>, sky_k: f32) -> vec3<f32> {
+    if frame_look_parts_on() && scene.frame_look.x > 0.5 {
+        let m = textureLoad(textures[u32(scene.frame_look.x) - 1u], vec2(11, 0), 0).rgb;
+        if any(m > vec3(0.0)) {
+            return m;
+        }
+    }
+    if rain_amount() > 0.0 {
+        return atm_rain_mean(sun, moon, sky_k);
+    }
+    return atm_mean(sun, moon, sky_k);
+}
+// This frame's average from the parts: `atm_mean` from rows 4 and 5 (its own sum, as it works it out),
+// and in rain the clear sky of row 0, which is the next round of `atm_rain_mean`'s from last frame's
+// (its rounds, 4 a frame from `atm_mean`, now one a frame from the last: the same settled value).
+fn frame_look_mean_now() -> vec3<f32> {
+    var clear = vec3(0.0);
+    var sum = vec3(0.0);
+    var multi = vec3(0.0);
+    for (var i = 0; i < 9; i++) {
+        if i == ATM_MEAN_SKIP { continue; }
+        clear += frame_look_part(i, 0).rgb;
+        sum += frame_look_part(i, 4).rgb;
+        multi += frame_look_part(i, 5).rgb;
+    }
+    if rain_amount() > 0.0 {
+        return clear / 9.0;
+    }
+    let s = multi / 9.0;
+    let once = sum / 9.0 - s * ATM_FLOOR;
+    let k = atm_multi_k();
+    let settled = once / max(vec3(1.0) - k * s, vec3(0.05));
+    return select(sum / 9.0, settled, k * settled > ATM_FLOOR);
+}
 // This frame's parts along look `i`, row `row` (`fs_frame_look_parts`).
 fn frame_look_part(i: i32, row: i32) -> vec4<f32> {
     return textureLoad(textures[u32(scene.sky_map.y) - 1u], vec2(i, row), 0);
@@ -1807,7 +1849,10 @@ fn fs_frame_look(in: CloudOut) -> @location(0) vec4<f32> {
             let s = normalize(scene.sun.xyz);
             return vec4(rms_sky(dir, s, -s, rms_mean(s, -s)) * rms_units(), 1.0);
         }
-        return vec4(atm_sky(dir, normalize(scene.sun.xyz), moon_light_dir(), moon_strength() * smoothstep(0.0, -0.1, scene.sun.y)), 1.0);
+        let sun = normalize(scene.sun.xyz);
+        let moon = moon_light_dir();
+        let sky_k = moon_strength() * smoothstep(0.0, -0.1, scene.sun.y);
+        return vec4(atm_sky_by(dir, sun, moon, sky_k, frame_look_mean(sun, moon, sky_k)), 1.0);
     }
     let p = palette_made();
     // The land's sun and the sky's light from the same air as the sky, Bliss's (`land_sun`,
@@ -1931,12 +1976,22 @@ fn fs_frame_look(in: CloudOut) -> @location(0) vec4<f32> {
             return vec4(p.ambient, 1.0);
         }
         // The clouds' and the fog's sky light: the sky straight down (Bliss's skyGroundCol / 30, `bc_ground_sky`; `bc_sky_read`).
-        case 5u, 10u: {
+        case 5u, 10u, 11u: {
             if from_sky {
                 let moon = moon_light_dir();
                 let sky_k = moon_strength() * smoothstep(0.0, -0.1, scene.sun.y);
+                // Texel 11: the sky's average for next frame (`frame_look_mean`).
+                if u32(in.clip.x) == 11u {
+                    if frame_look_parts_on() {
+                        return vec4(frame_look_mean_now(), 1.0);
+                    }
+                    return vec4(0.0);
+                }
                 // In rain the average Bliss settles on (`atm_rain_mean`) lights it.
                 if rain_amount() > 0.0 && u32(in.clip.x) == 5u {
+                    if frame_look_parts_on() {
+                        return vec4(bc_ground_sky(sun, moon, sky_k, frame_look_mean_now()), 1.0);
+                    }
                     return vec4(bc_ground_sky(sun, moon, sky_k, atm_rain_mean(sun, moon, sky_k)), 1.0);
                 }
                 // The clear average from the parts (`fs_frame_look_parts`); texel 10 keeps it for

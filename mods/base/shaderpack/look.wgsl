@@ -1195,6 +1195,10 @@ fn atm_sky(dir: vec3<f32>, sun: vec3<f32>, moon: vec3<f32>, moon_k: f32) -> vec3
     if rain_amount() > 0.0 {
         mean = atm_rain_mean(sun, moon, moon_k);
     }
+    return atm_sky_by(dir, sun, moon, moon_k, mean);
+}
+// `atm_sky` with the sky's average given (the frame look's, `frame_look_mean`).
+fn atm_sky_by(dir: vec3<f32>, sun: vec3<f32>, moon: vec3<f32>, moon_k: f32, mean: vec3<f32>) -> vec3<f32> {
     let a = atm_march(atm_map_vec(dir), sun, moon, moon_k, atm_background(mean), 10, 4);
     return atm_rain(a.light, dir, a.through, mean);
 }
