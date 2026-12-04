@@ -165,7 +165,8 @@ pub fn register(r: &mut Registry) {
         .tag("hot")
         // Mesquite along the washes.
         .set(&TREES, 0.008)
-        .set(&RIVERSIDE_TREES, 0.25)
+        // On the washes' sand (`WASH_SITES`): the gallery woods' scatter wants plant soil.
+        .set(&WASH_TREES, 0.25)
         .set_text(&TREE_KINDS, "base:mesquite_log")
         // Palo verdes along the washes (variety B9), mesquite between.
         .set_text(&RIVERSIDE_KINDS, "base:palo_verde_log:2 base:mesquite_log:1");
@@ -604,6 +605,18 @@ pub fn register(r: &mut Registry) {
         .reach_y(48, 16)
         .ground("#plant_soil")
         .density(&RIVERSIDE_TREES)
+        .thin_share(land::riverside_share)
+        .thin_by_height(land::treeline_thin(), land::TREELINE_THIN_PER_BLOCK, SEA)
+        .impostor()
+        .plan(riverside_tree);
+    // The same along the desert's washes, on their sand (`WASH_TREES`, variety B9: the palo verdes;
+    // on plant soil only, the gallery woods' scatter put none there, the 5090 find 12-04).
+    r.scatter(&WASH_SITES)
+        .spacing(5)
+        .reach(8)
+        .reach_y(48, 16)
+        .ground("#sand")
+        .density(&WASH_TREES)
         .thin_share(land::riverside_share)
         .thin_by_height(land::treeline_thin(), land::TREELINE_THIN_PER_BLOCK, SEA)
         .impostor()
