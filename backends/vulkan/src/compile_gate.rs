@@ -110,6 +110,7 @@ pub(crate) fn enter(guess: u64, key: u64, lane: Lane, label: &str, stop: Option<
     let me = s.next + lane as u64 * LATER;
     s.next += 1;
     let mut said = false;
+    let mut said_world = false;
     // While held, a line every 30 s (held, not stuck: the warm's own per-pipeline lines start only
     // once a compile is let through).
     let held_since = std::time::Instant::now();
@@ -124,6 +125,18 @@ pub(crate) fn enter(guess: u64, key: u64, lane: Lane, label: &str, stop: Option<
             leave(&mut s);
             DONE.notify_all();
             return None;
+        }
+        // chiacraft (android-shaders, 12-04): under 4 GB the GPU terrain's computes wait for a
+        // world to be open (the terrain is made on the CPU until they are in), out of the line so
+        // nothing waits behind them. On a Galaxy A22 (3.7 GB) they compiled beside the world set
+        // and the join's own pipelines, the join's particles taking 24.7 s for it (12-04).
+        if small_memory() && lane == Lane::Compute && !weft_render::crumb::world_open() {
+            if !said_world {
+                said_world = true;
+                log::info!("compile of {label} waits for the world to open (under 4 GB)");
+            }
+            s = DONE.wait_timeout(s, Duration::from_millis(250)).unwrap().0;
+            continue;
         }
         let Some((commit, free)) = memory() else { break };
         // The room the compiles ahead of this one wait for.
