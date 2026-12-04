@@ -2620,7 +2620,10 @@ fn warm_batch(
                     let name = p.name();
                     // chiacraft: only as many at once as the memory holds (`compile_gate`).
                     // The engine's own world set (a world opens on it) before a pack's.
-                    let first = p.tag.as_ref().is_none_or(|t| t.shaders == "engine" && t.set == weft_render::crumb::SET_PLAIN);
+                    let first = p
+                        .tag
+                        .as_ref()
+                        .is_none_or(|t| t.shaders == "engine" && t.set == weft_render::crumb::SET_PLAIN);
                     let Some(_ticket) = compile_gate::enter(p.guess, p.key, first, &name, stop) else { break };
                     // Flushed: a driver that aborts (LLVM out of memory, a fail-fast no handler sees,
                     // 3060 Laptop 11-29) still leaves the line in logs/latest.log.

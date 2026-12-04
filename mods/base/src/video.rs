@@ -953,7 +953,13 @@ const FANTASY_ROWS: [Row; 14] = [
     },
     // Past `FANTASY_PRESETS`' columns: the master leaves it as it is (real fire, not a fantasy).
     Row { key: "fire", values: &[0.0, 0.5, 1.0, 1.5, 2.0], get: || FX_FIRE.get() as f64, set: |v| FX_FIRE.set(v as f32), shown: percent },
-    Row { key: "dark_rooms", values: &[0.0, 1.0], get: || LOOK_DARK_ROOMS.get() as f64, set: |v| LOOK_DARK_ROOMS.set(v as f32), shown: off_on },
+    Row {
+        key: "dark_rooms",
+        values: &[0.0, 1.0],
+        get: || LOOK_DARK_ROOMS.get() as f64,
+        set: |v| LOOK_DARK_ROOMS.set(v as f32),
+        shown: off_on,
+    },
 ];
 
 /// What the master sets, Off, Subtle and Storybook, per row (in `FANTASY_ROWS` order); NaN leaves
