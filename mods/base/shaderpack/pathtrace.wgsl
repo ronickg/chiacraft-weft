@@ -2001,10 +2001,6 @@ fn cs_trace(@builtin(global_invocation_id) id: vec3<u32>) {
         pt_out[at + 2u] = vec4(0.0, 0.0, 0.0, 2.0);
         return;
     }
-    // The light on the face's front, before the sun through it: the specular's fallback below reads
-    // this (`base:look_pt_spec_front`, 157): light that came through the leaf from behind leaves its
-    // front diffusely, it is not light falling on the front for the mirror lobe to reflect.
-    let diffuse_front = diffuse;
     var sss = select(0.0, gb_s.a, fantasy_opt(OPT_MAT_SSS) > 0.5);
     if sss_remix {
         sss = select(0.0, 1.0, fantasy_opt(OPT_MAT_SSS) > 0.5 && (gb_s.a > 0.0 || sss_map.a > 0.0));
@@ -2076,9 +2072,7 @@ fn cs_trace(@builtin(global_invocation_id) id: vec3<u32>) {
         }
         let r = reflect(-v, n);
         let sky_seen = mix(sky_color(r), sky_color(vec3(0.0, 1.0, 0.0)), clamp(a * 2.0, 0.0, 1.0));
-        // (Under 157 0 the diffuse after the subsurface term: its one ray's spike went into the
-        // specular, 4 frames on smooth faces and F0's tint, white dots on the leaves, RT parity d156.)
-        var env = mix(select(diffuse, diffuse_front, spec_front()) * 0.5, sky_seen, open * open);
+        var env = mix(diffuse * 0.5, sky_seen, open * open);
         // The face's own horizon: a normal map tilts some texels (mortar joints, bevels) until they
         // mirror along the face or into it, where the groove and the block itself hide the sky. The
         // stone bricks' joints lit up as blue lines from the sky (pt1_rtxd_pt, the cathedral).
