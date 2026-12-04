@@ -4623,6 +4623,7 @@ impl Client {
         self.shadow_far_job = None;
         // chiacraft (`core:shadow_mid`): none this frame unless set below.
         self.shadow_mid.light = None;
+        self.shadow_mid.job = None;
         // `--no-shadows`: a benchmark leaving the shadow map out.
         let level = shadow_setting("core:shadows", 2.0) as u32;
         if level == 0
@@ -4728,7 +4729,8 @@ impl Client {
         self.shadow_far = (held * from_cam, level >= 2);
         // chiacraft (`core:shadow_mid`): the mid cascade, on the far map's light steps.
         if level >= 2 {
-            self.shadow_mid.prepare(gpu, dir, cam.pos, light_box);
+            self.shadow_mid
+                .prepare(gpu, dir, cam.pos, self.render.terrain_epoch, light_box);
         }
     }
 
@@ -4844,13 +4846,13 @@ impl Client {
     }
 
     /// chiacraft (`core:shadow_mid`): the mid cascade, the cubes alone, kept between frames as the
-    /// far one is (`ShadowMid::needs_draw`).
+    /// far one is, and a costly redraw drawn a share a frame (`ShadowMid::prepare`).
     fn render_mid_shadows(&mut self, gpu: &mut dyn Backend, list: &mut CommandList, frame: &FrameInfo, cam: &Camera, mut scene: Scene) {
         use crate::chiacraft::shadow_mid::MID_CASCADE;
-        let (Some(map), Some(light)) = (self.shadow_mid.map, self.shadow_mid.light) else { return };
-        if !self.shadow_mid.needs_draw(self.render.terrain_epoch) {
-            return;
-        }
+        let Some(job) = self.shadow_mid.job.take() else { return };
+        let began = std::time::Instant::now();
+        // Its light from where the camera is now: each share lands where the others do in the map.
+        let light = job.anchored * glam::Mat4::from_translation((cam.pos - job.anchor).as_vec3());
         while self.shadow_mid.bufs.len() < gpu.frames_in_flight() {
             let b =
                 gpu.create_buffer(size_of::<Scene>() as u64, weft_render::usage::STORAGE | weft_render::usage::HOST, "mid shadow scene");
@@ -4861,10 +4863,13 @@ impl Client {
         scene.shadow_mid = [0.0; 4];
         let buf = self.shadow_mid.bufs[frame.slot];
         gpu.mapped(buf)[..size_of::<Scene>()].copy_from_slice(bytemuck::bytes_of(&scene));
-        list.push(weft_render::Cmd::BeginPass { motion: None, color: None, depth: Some((map, Some(0.0))) });
+        // Cleared by the first share, kept by the others.
+        let clear = if job.part == 0 { Some(0.0) } else { None };
+        list.push(weft_render::Cmd::BeginPass { motion: None, color: None, depth: Some((job.target, clear)) });
         self.render
-            .draw_shadow(gpu, list, frame, cam, light, buf, MID_CASCADE, &[], false, (0, 1));
+            .draw_shadow(gpu, list, frame, cam, light, buf, MID_CASCADE, &[], false, (job.part, job.parts));
         list.push(weft_render::Cmd::EndPass);
+        self.shadow_mid.share_drawn(began.elapsed().as_secs_f32());
     }
 
     /// The near cascade: the terrain and the models, the player's own body too.

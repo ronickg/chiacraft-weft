@@ -10,6 +10,12 @@
 //! again only when the anchor or the sun's step moves, or terrain changed (after a few frames).
 //! On by default (Ronald, 12-03: "On at 2048"; off on a phone). `core:shadow_mid` 0: no map, nothing drawn,
 //! the pack reads the far map as before.
+//!
+//! A redraw costing more than `MID_PART_SECS` of the frame thread is drawn into a second map a
+//! share a frame (`WorldRenderer::draw_shadow`'s `part`), as the far map's is (act-cost, 12-03: at
+//! view 64 its whole redraws, every 32 blocks flown and every few frames while terrain streams in,
+//! owned 9 ms of p95); the world samples the map it has, with the light that one was drawn with,
+//! until the last share swaps them.
 
 use glam::{DVec3, Mat4, Vec3};
 use weft_render::{Backend, BufferId, TextureId};
@@ -25,19 +31,54 @@ pub const MID_ANCHOR: f64 = 32.0;
 pub const MID_TERRAIN_WAIT: u32 = 10;
 /// `draw_shadow`'s cascade slot for its buffers (0 near, 1 far, 2 the near tint).
 pub const MID_CASCADE: usize = 3;
+/// A redraw over this much of the frame thread goes over several frames, about this much each.
+pub const MID_PART_SECS: f32 = 0.004;
+pub const MID_PARTS_MAX: u32 = 8;
+
+/// A map being drawn a share a frame: its light about its anchor, the anchor, and the share.
+#[derive(Clone, Copy)]
+struct Pending {
+    anchored: Mat4,
+    anchor: DVec3,
+    part: u32,
+    parts: u32,
+    /// What its shares so far took the frame thread (seconds).
+    cost: f32,
+}
+
+/// This frame's share to draw (`Client::render_mid_shadows`): into `target`, with the light about
+/// its anchor `anchored` at `anchor`, share `part` of `parts` (cleared on the first).
+#[derive(Clone, Copy)]
+pub struct MidJob {
+    pub target: TextureId,
+    pub anchored: Mat4,
+    pub anchor: DVec3,
+    pub part: u32,
+    pub parts: u32,
+}
 
 #[derive(Default)]
 pub struct ShadowMid {
+    /// The map the world samples, and its bindless index.
     pub map: Option<TextureId>,
     pub index: u32,
     /// Its size in texels as made.
     pub size: u32,
-    /// The light seen from the camera, and whether it holds this frame's (`scene.shadow_mid.z`).
+    /// The light seen from the camera the world samples `map` with, and whether it holds this
+    /// frame's (`scene.shadow_mid.z`).
     pub light: Option<Mat4>,
-    /// The light about its anchor; what the map holds (that light and the terrain epoch).
-    anchored: Mat4,
+    /// What the latest redraw was planned for (the light about its anchor and the terrain epoch).
     drawn: Option<([f32; 16], u64)>,
     age: u32,
+    /// The light about its anchor and the anchor `map` was drawn with.
+    front: Option<(Mat4, DVec3)>,
+    /// The second map a redraw over several frames goes into, and its index.
+    back: Option<(TextureId, u32)>,
+    pending: Option<Pending>,
+    /// What the last whole redraw took the frame thread (seconds), for the next one's shares.
+    last_cost: f32,
+    /// This frame's share, taken by `Client::render_mid_shadows`.
+    pub job: Option<MidJob>,
     pub bufs: Vec<BufferId>,
 }
 
@@ -63,8 +104,14 @@ impl ShadowMid {
         if let Some(t) = self.map.take() {
             gpu.destroy_texture(t);
         }
+        if let Some((t, _)) = self.back.take() {
+            gpu.destroy_texture(t);
+        }
         self.drawn = None;
         self.light = None;
+        self.front = None;
+        self.pending = None;
+        self.job = None;
     }
 
     pub fn destroy(&mut self, gpu: &mut dyn Backend) {
@@ -75,9 +122,19 @@ impl ShadowMid {
     }
 
     /// This frame's light (`dir`, the far map's settled steps), about the camera at `cam`; the map
-    /// made when on, freed when off. `light_box` the engine's (whole texels across the light).
-    pub fn prepare(&mut self, gpu: &mut dyn Backend, dir: Vec3, cam: DVec3, light_box: impl Fn(Vec3, DVec3, f32, f32, u32) -> Mat4) {
+    /// made when on, freed when off; this frame's share of a redraw, if one is due or under way
+    /// (`terrain_epoch` the world renderer's). `light_box` the engine's (whole texels across the
+    /// light).
+    pub fn prepare(
+        &mut self,
+        gpu: &mut dyn Backend,
+        dir: Vec3,
+        cam: DVec3,
+        terrain_epoch: u64,
+        light_box: impl Fn(Vec3, DVec3, f32, f32, u32) -> Mat4,
+    ) {
         self.light = None;
+        self.job = None;
         if !Self::on() {
             self.drop_map(gpu);
             return;
@@ -97,23 +154,80 @@ impl ShadowMid {
             self.drawn = None;
         }
         let anchor = ((cam / MID_ANCHOR).floor() + 0.5) * MID_ANCHOR;
-        self.anchored = light_box(dir, anchor, MID_REACH, MID_DEPTH, size);
-        self.light = Some(self.anchored * Mat4::from_translation((cam - anchor).as_vec3()));
+        let anchored = light_box(dir, anchor, MID_REACH, MID_DEPTH, size);
+        self.plan(gpu, anchored, anchor, terrain_epoch);
+        let (held, at) = self.front.unwrap_or((anchored, anchor));
+        self.light = Some(held * Mat4::from_translation((cam - at).as_vec3()));
     }
 
-    /// Whether the map must be drawn this frame (light about its anchor moved, or terrain changed
-    /// some frames ago); marks it drawn when so.
-    pub fn needs_draw(&mut self, terrain_epoch: u64) -> bool {
-        self.age = self.age.saturating_add(1);
-        let drawn = (self.anchored.to_cols_array(), terrain_epoch);
-        let light_moved = self.drawn.is_none_or(|d| d.0 != drawn.0);
-        let terrain_moved = self.drawn.is_some_and(|d| d.1 != drawn.1);
-        if !light_moved && (!terrain_moved || self.age < MID_TERRAIN_WAIT) {
-            return false;
+    /// Whether the map is drawn again (the light about its anchor moved, or terrain changed some
+    /// frames ago), and this frame's share of it: whole the first time or when it is cheap, else
+    /// into the second map a share a frame, the maps swapping the frame its last share is drawn
+    /// (the shadow passes come before the world's).
+    fn plan(&mut self, gpu: &mut dyn Backend, anchored: Mat4, anchor: DVec3, terrain_epoch: u64) {
+        let Some(front) = self.map else { return };
+        if self.pending.is_none() {
+            self.age = self.age.saturating_add(1);
+            let drawn = (anchored.to_cols_array(), terrain_epoch);
+            let light_moved = self.drawn.is_none_or(|d| d.0 != drawn.0);
+            let terrain_moved = self.drawn.is_some_and(|d| d.1 != drawn.1);
+            if !light_moved && (!terrain_moved || self.age < MID_TERRAIN_WAIT) {
+                return;
+            }
+            self.drawn = Some(drawn);
+            self.age = 0;
+            let parts = match (self.front, self.last_cost) {
+                (Some(_), cost) => ((cost / MID_PART_SECS).ceil() as u32).clamp(1, MID_PARTS_MAX),
+                (None, _) => 1,
+            };
+            self.pending = Some(Pending { anchored, anchor, part: 0, parts, cost: 0.0 });
         }
-        self.drawn = Some(drawn);
-        self.age = 0;
-        true
+        let p = self.pending.expect("planned above");
+        let target = if p.parts == 1 {
+            // Whole, into the map the world samples: drawn before the world's pass, so this
+            // frame already samples it with this light.
+            self.front = Some((p.anchored, p.anchor));
+            front
+        } else {
+            let size = self.size;
+            self.back
+                .get_or_insert_with(|| {
+                    let t = gpu.create_texture(
+                        &weft_render::TextureDesc {
+                            width: size,
+                            height: size,
+                            mips: 1,
+                            format: weft_render::Format::Depth32,
+                            render_target: true,
+                        },
+                        "mid shadow map (drawn over frames)",
+                    );
+                    (t, gpu.texture_index(t))
+                })
+                .0
+        };
+        self.job = Some(MidJob { target, anchored: p.anchored, anchor: p.anchor, part: p.part, parts: p.parts });
+    }
+
+    /// This frame's share was drawn, taking `secs` of the frame thread. After the last share of a
+    /// redraw over frames the maps swap, with their lights, for the next frame's world (its scene
+    /// was written before the share).
+    pub fn share_drawn(&mut self, secs: f32) {
+        let Some(p) = self.pending.as_mut() else { return };
+        p.cost += secs;
+        p.part += 1;
+        if p.part < p.parts {
+            return;
+        }
+        let p = self.pending.take().expect("checked above");
+        self.last_cost = p.cost;
+        if p.parts > 1 {
+            if let (Some(front), Some((b, bi))) = (self.map, self.back.take()) {
+                self.back = Some((front, self.index));
+                (self.map, self.index) = (Some(b), bi);
+                self.front = Some((p.anchored, p.anchor));
+            }
+        }
     }
 
     /// `scene.shadow_mid`: x its bindless index, y its size, z 1 when it holds shadows, w the
