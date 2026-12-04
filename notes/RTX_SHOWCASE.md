@@ -165,3 +165,12 @@ the leaf, `cs_trace`). Tried and ruled out, each with a nave shot run:
   vary 154-187), no side effects and no effect; reverted. Its premise, that the denoised diffuse
   was clean (d156), came from the denoiser's debug views, which are x/(1+x) then graded and
   auto-exposed: spikes squeezed, so not proof.
+- The carrier, measured in linear values (`core:pt_probe`, d158): the traced light is the same with
+  `mat_sss` on and off; 6 % of the leaf pixels flickered out of the trace each frame (the ray's texel
+  against the raster's alpha test at texel edges, moving with the jitter) and kept the world's own
+  leaf light, undenoised. Fixed by `RT_CUTOUT_AT` under `base:look_pt_cutout_drawn` (157, on as
+  made, 4c47de7ae; ENGINE_CHANGES): the tracer's test of a drawn surface decides a cutout by where
+  the raster drew it. d159: untraced leaf pixels 6.3 % to the window pane behind them only (the
+  frame's untraced share is the sky and the panes); dots over 40 above their 5x5 median 47 to 4-5
+  (subsurface off 2), over 3x 147 to 40-54 (subsurface off 21). The cherry tree's and the
+  cathedral's leaves lose a pale salt speckle of the same kind; no new edge artefacts.
