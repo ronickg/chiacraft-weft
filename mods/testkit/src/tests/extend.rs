@@ -138,12 +138,12 @@ pub async fn vetoes_and_timers(t: T) -> R {
     Ok(())
 }
 
-/// Block properties are components: testkit's `r.set` gives base's mossy cobblestone blue light,
-/// and the engine's lighting uses it.
+/// Block properties are components: testkit's `r.set` gives its probe block blue light after the
+/// block's registration, and the engine's lighting uses it.
 pub async fn block_properties(t: T) -> R {
     t.flat().await?;
     let p = add(t.feet(), [3, 0, 0]);
-    t.set(p, "mossy_cobblestone").await?;
+    t.set(p, "testkit:probe_block").await?;
     t.frames(5).await?;
     let l: u32 = t
         .op(&format!("light {}", at(add(p, [0, 1, 0]))))
