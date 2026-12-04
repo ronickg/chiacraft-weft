@@ -1211,10 +1211,8 @@ fn mesh(
     // to `FAR_PLANT_LEVELS`, the plant from the cover hooks (one sample a cell, `Cover::colors`);
     // at level 0 without hooks, read from its cube (`Detail::plant_at`, a whole cube generated).
     if key.level <= FAR_PLANT_LEVELS && (plant_states.is_some() || detail.is_some()) {
-        let pass_start = std::time::Instant::now();
         for j in 0..CELLS {
             for i in 0..CELLS {
-                detail::far_plant_count(detail::FP_CELLS);
                 let mut no_cell = None;
                 let cell = match &mut cover {
                     Some(cells) => &mut cells[(i + 1) as usize][(j + 1) as usize],
@@ -1223,14 +1221,12 @@ fn mesh(
                 let y = column(&h, i, j) + 1;
                 let at_pos = origin + IVec2::new(i * s + s / 2, j * s + s / 2);
                 if over(i, j) != (0, 0) {
-                    detail::far_plant_count(detail::FP_OVER);
                     continue;
                 }
                 if columns
                     .get(&at_pos)
                     .is_some_and(|col| col.spans.iter().any(|s| s.bottom <= y && s.top >= y))
                 {
-                    detail::far_plant_count(detail::FP_COLUMN);
                     continue;
                 }
                 let (_, biome, _, light) = at(i, j);
@@ -1241,17 +1237,9 @@ fn mesh(
                     (crate::server::lod_tops::NO_PLANT, ..) => 0,
                     (s, ..) if s != 0 => s,
                     (_, plant_states, detail) => match (plant_states, detail) {
-                    (Some(states), detail) => {
-                        let hook = states[(i + 1) as usize][(j + 1) as usize];
-                        if let Some(detail) = detail
-                            && detail::far_plant_diff_on()
-                        {
-                            detail.diff_plant(p, hook);
-                        }
-                        hook
-                    }
-                    (None, Some(detail)) => detail.plant_at(p),
-                    (None, None) => 0,
+                        (Some(states), _) => states[(i + 1) as usize][(j + 1) as usize],
+                        (None, Some(detail)) => detail.plant_at(p),
+                        (None, None) => 0,
                     },
                 };
                 let top = detail::plant_record(c, IVec2::new(i, j), y, state, biome, ground_light(i, j, y, light), &mut plant_mesh);
@@ -1260,10 +1248,6 @@ fn mesh(
                     *cell = None;
                 }
             }
-        }
-        if key.level == 0 {
-            detail::far_plant_add(detail::FP_NANOS, pass_start.elapsed().as_nanos() as u64);
-            detail::far_plant_count(detail::FP_TILES);
         }
     }
     let plants = |i: i32, j: i32| {
@@ -4859,7 +4843,8 @@ mod tests {
         let (o, size, b) = (key.origin(), key.size(), sample_margin(1, 1));
         let (lo, hi) = (o - IVec2::splat(b), o + IVec2::splat(size + b - 1));
         let mut saved = SavedColumns::default();
-        let col = |x, z, light| LodColumn { x, z, y: 40, top: 1, under: 2, light, spans: Vec::new(), removed_scatter: Vec::new(), plant: 0 };
+        let col =
+            |x, z, light| LodColumn { x, z, y: 40, top: 1, under: 2, light, spans: Vec::new(), removed_scatter: Vec::new(), plant: 0 };
         let inside = [(lo.x, lo.y), (hi.x, hi.y), (lo.x + 5, hi.y)];
         let outside = [(lo.x - 1, lo.y), (hi.x + 1, hi.y), (lo.x, hi.y + 1)];
         for (x, z) in inside.into_iter().chain(outside) {

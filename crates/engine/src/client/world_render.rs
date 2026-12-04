@@ -3320,7 +3320,6 @@ impl WorldRenderer {
         // Layer 0 its ground (kind 3, 6 or 7 as above), 1 its forest, 2 its see-through surfaces.
         let mut lod: Vec<(DrawRecord, [i32; 6])> = Vec::new();
         self.lod_drawn = 0;
-        let (mut plant_quads, mut plant_tiles) = (0u64, 0u64);
         let masked = [-(self.lod_half as i32) * 16, (self.lod_half as i32 + 1) * 16];
         for &(key, fade) in &self.lod_draw {
             let Some(&(a, counts, (y0, y1), spill)) = self.lod.get(&key) else { continue };
@@ -3379,18 +3378,9 @@ impl WorldRenderer {
             let plants_at = surface_at + counts[SURFACE].iter().sum::<u32>();
             if counts[PLANTS][0] > 0 {
                 draw(0, plants_at, counts[PLANTS][0]);
-                // chiacraft (far-cover counting build, 12-04): far plants issued, logged below.
-                plant_quads += counts[PLANTS][0] as u64;
-                plant_tiles += 1;
             }
             if counts[FOREST][0] > 0 && self.lod_extra.is_some() {
                 draw(1, plants_at + counts[PLANTS][0], counts[FOREST][0]);
-            }
-        }
-        {
-            static FRAMES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-            if FRAMES.fetch_add(1, std::sync::atomic::Ordering::Relaxed) % 600 == 0 {
-                log::info!("far plants drawn: {plant_quads} quads in {plant_tiles} tiles of {}", self.lod_draw.len());
             }
         }
         // What is opaque first; see-through surfaces after all of it, in `draw_translucent`.

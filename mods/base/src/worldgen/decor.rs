@@ -194,7 +194,14 @@ pub(super) fn far_plant(seed: u64, pos: BlockPos, b: u32, ground: u32) -> u32 {
     } else {
         let near = unit(hash(seed ^ 0xFE4, wx as i64, 0, wz as i64));
         let ferns = FERNS.on_biome(b).unwrap_or(0.0) as f64;
-        if near < ferns { FERN_KINDS.on_biome(b).and_then(|l| l.pick(h >> 20)).unwrap_or(FERN.id()) } else { 0 }
+        if near < ferns {
+            FERN_KINDS
+                .on_biome(b)
+                .and_then(|l| l.pick(h >> 20))
+                .unwrap_or(FERN.id())
+        } else {
+            0
+        }
     }
 }
 

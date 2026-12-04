@@ -2962,14 +2962,10 @@ fn vs_lod(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> V
     // colour in shade (`far_cover_corner`). Ronald 12-04: "where tufts must stop, darken the
     // ground by its plant cover". Medium's view of 8 ended the tufts at 128 blocks and its far ground
     // stood pale beside Bliss + DH (r34: median luma 126 against 90).
-    // Debug (counting build): `look_crown_test` 8192 draws far plants as faces, no cover.
-    let plants_shown = (u32(fantasy_opt(OPT_CROWN_TEST)) & 8192u) != 0u;
-    // Debug: `look_crown_test` 16384 lays the cover from a plant record of any direction.
-    let cover_forced = (u32(fantasy_opt(OPT_CROWN_TEST)) & 16384u) != 0u;
-    let cover = plant && (dir_raw == 0u || cover_forced) && grass_reach() > 0.0 && !plants_shown;
+    let cover = plant && dir_raw == 0u && grass_reach() > 0.0;
     let dir = select(dir_raw, 3u, cover);
     // A tile the cubes cover whole, or a far plant (but the one face laid as cover): not drawn.
-    if ((data >> LOD_DRAW_COVERED_SHIFT) & 1u) != 0u || (plant && !cover && !plants_shown) {
+    if ((data >> LOD_DRAW_COVERED_SHIFT) & 1u) != 0u || (plant && !cover) {
         out.clip = vec4(0.0, 0.0, -1.0, 1.0);
         return out;
     }
@@ -2995,10 +2991,7 @@ fn vs_lod(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> V
     if cover {
         // The plant's cell, on the ground its block stands on, a little over it.
         let xz = far_cover_corner(lod_pos(w0, w2), corner.xz);
-        // Debug (counting build): `look_crown_test` 4096 lifts the cover 40 blocks (over any crown), to tell a
-        // square drawn under the ground from one never drawn.
-        let lift = select(FAR_COVER_LIFT, 40.0, (u32(fantasy_opt(OPT_CROWN_TEST)) & 4096u) != 0u);
-        at = vec3(xz.x, lift, xz.y);
+        at = vec3(xz.x, FAR_COVER_LIFT, xz.y);
     }
     let local = (lod_pos(w0, w2) + at) * vec3(scale, 1.0, scale) - vec3(0.0, 0.125, 0.0);
     let pos = finish(local, vec4<i32>(origin.xyz, 0));
@@ -3070,8 +3063,7 @@ fn vs_lod(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> V
         tint = f32(LOD_FACE_COVER_GAIN) * vec3(f32(rgb >> 11u) / 31.0, f32((rgb >> 5u) & 63u) / 63.0, f32(rgb & 31u) / 31.0);
         // A far plant's cover: its colour as the tuft's own shade and the shadow it casts show it.
         if cover {
-            // Debug sweep: `look_crown_test` 256 a darker shade.
-            tint *= select(FAR_COVER_SHADE, 0.3, (u32(fantasy_opt(OPT_CROWN_TEST)) & 256u) != 0u);
+            tint *= FAR_COVER_SHADE;
         }
         // chiacraft (lod-ab step 2b, `core:lod_leaf_table`): a far leaf box carries its biome and
         // tint kind instead (`lod_leaf_table`), tinted from the live table as the cubes are.
@@ -3332,8 +3324,7 @@ const FAR_COVER_SIDE: vec2<f32> = vec2(0.7, 0.9);
 // Where corner `corner` (0 or 1 across x and z) of the cover square of the cell at `cell` lies in it.
 fn far_cover_corner(cell: vec3<f32>, corner: vec2<f32>) -> vec2<f32> {
     let h = fract(sin(vec2(dot(cell.xz, vec2(12.9898, 78.233)), dot(cell.xz, vec2(39.3468, 11.135)))) * 43758.5453);
-    // Debug sweep: `look_crown_test` 512 the whole cell.
-    let side = select(mix(FAR_COVER_SIDE.x, FAR_COVER_SIDE.y, h.x), 1.0, (u32(fantasy_opt(OPT_CROWN_TEST)) & 512u) != 0u);
+    let side = mix(FAR_COVER_SIDE.x, FAR_COVER_SIDE.y, h.x);
     let off = (1.0 - side) * vec2(h.y, fract(h.x * 7.13));
     return off + corner * side;
 }
