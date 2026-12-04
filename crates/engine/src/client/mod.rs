@@ -784,6 +784,10 @@ pub struct Client {
     /// (chiacraft) Each state's far particle kinds (`abi::comp::AMBIENT_FAR`), None until read;
     /// empty when no state has any.
     far_kinds: Option<Vec<Vec<u32>>>,
+    /// chiacraft (act-cost): the drawn blocks with far particles, by world cube, kept as cubes'
+    /// lights come and go (`WorldRenderer::take_light_changes`); None until made, or while there
+    /// are none to show. Reading every light in view each tick cost 2-7 ms at view 64.
+    far_emitters: Option<FxHashMap<IVec3, Vec<IVec3>>>,
     /// The frame's `Scene`, one buffer per frame in flight.
     scene_bufs: Vec<BufferId>,
     /// Sun shadows (`sun_shadows` packs): the shadow map, the shadow pass's scene per frame, and
@@ -1341,6 +1345,7 @@ impl Client {
             tick_rate: crate::world::TPS as f64,
             ambient_kinds: None,
             far_kinds: None,
+            far_emitters: None,
             scene_bufs: Vec::new(),
             shadow_map: None,
             shadow_bufs: Vec::new(),
@@ -3226,12 +3231,45 @@ impl Client {
                 .collect();
             if all.iter().all(Vec::is_empty) { Vec::new() } else { all }
         });
+        let changed = self.render.take_light_changes();
         let reach = crate::settings::far_particles();
         if kinds.is_empty() || reach <= 0.0 {
+            self.far_emitters = None;
             return;
         }
+        // chiacraft (act-cost): only the cubes whose lights changed are read again (a mesh's
+        // lights change whenever its blocks do); the state is still read each tick below.
+        let (render, world) = (&self.render, &self.world);
+        let emitters_of = |cube: IVec3| -> Vec<IVec3> {
+            render
+                .lit_blocks(cube)
+                .filter(|&p| kinds.get(world.block(p) as usize).is_some_and(|k| !k.is_empty()))
+                .collect()
+        };
+        match &mut self.far_emitters {
+            Some(all) => {
+                for cube in changed {
+                    let found = emitters_of(cube);
+                    if found.is_empty() {
+                        all.remove(&cube);
+                    } else {
+                        all.insert(cube, found);
+                    }
+                }
+            }
+            none => {
+                *none = Some(
+                    render
+                        .lit_cubes()
+                        .map(|cube| (cube, emitters_of(cube)))
+                        .filter(|(_, found)| !found.is_empty())
+                        .collect(),
+                );
+            }
+        }
+        let Some(emitters) = &self.far_emitters else { return };
         let (eye, reach2) = (self.player.pos, reach * reach);
-        for p in self.render.lit_blocks() {
+        for &p in emitters.values().flatten() {
             if (p.as_dvec3() - eye).length_squared() > reach2 {
                 continue;
             }
