@@ -342,16 +342,18 @@ fn merge_cells(
         Some(g) => (g.y, g.top, g.under, g.light, g.plant),
         None => (0, 0, 0, children[0].light, 0),
     };
-    // chiacraft (far-cover): the ground's plant only where it stands on the merged cell's top (no
-    // other part rises over it), so it is never laid on a neighbour's crown.
-    let plant = match ground {
-        Some(g) if g.top_y() < children.iter().map(|c| c.top_y()).max().unwrap_or(i32::MIN) => {
-            if plant == 0 {
-                0
-            } else {
-                crate::server::lod_tops::NO_PLANT
-            }
-        }
+    // chiacraft (far-cover): the ground's plant is laid on the merged cell's top (`top_y`), so only
+    // where that top is the block it grew on (a slope's higher grass, not a neighbour's crown: hv65,
+    // dropping it wherever a part rose over it lost most of a terraced hill's).
+    let top_block = |c: &LodColumn| {
+        c.spans
+            .iter()
+            .filter(|s| s.top > c.y)
+            .max_by_key(|s| s.top)
+            .map_or(c.top, |s| s.block)
+    };
+    let plant = match (ground, children.iter().max_by_key(|c| c.top_y())) {
+        (Some(g), Some(high)) if plant != 0 && top_block(high) != top_block(g) => crate::server::lod_tops::NO_PLANT,
         _ => plant,
     };
     // Bare ground (most cells): nothing to merge, nothing to allocate.
