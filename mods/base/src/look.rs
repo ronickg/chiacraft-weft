@@ -226,10 +226,10 @@ pub static LOOK_PT_LAMP_HUE: Config<f32> = Config::named("look_pt_lamp_hue");
 /// at Remix's own grade the demo's amethyst burns white at its core and blooms, ours showed its
 /// texture and passed hardly any of Remix's bloom threshold (d27).
 pub static LOOK_PT_GLOW_REMIX: Config<f32> = Config::named("look_pt_glow_remix");
-/// Under path tracing, a light-giving block's own glow (`look_pt_glow`) also follows its light level,
-/// full from level 10 (`pt_glow_dim` in the pack's `pathtrace.wgsl`): 1 as made (dark nights, 12-04:
-/// the old growth's level-2 glowing plants burned yellow-white across a night forest the raster left
-/// faint), 0 the old glow by the light's strength alone. Option 163.
+/// Under path tracing, a light-giving block's own glow (`look_pt_glow`) also follows its light level:
+/// (level / 10) to this power, full from level 10 (`pt_glow_dim` in the pack's `pathtrace.wgsl`;
+/// dark nights, 12-04: the old growth's level-2 glowing plants burned yellow-white across a night
+/// forest the raster left faint), 0 the old glow by the light's strength alone. Option 163.
 pub static LOOK_PT_GLOW_DIM: Config<f32> = Config::named("look_pt_glow_dim");
 /// With `look_pt_glow_remix` on, how far its light's colour is pushed past its texture's, its
 /// brightness kept: the colour's distance from its grey times 1 + this. 0 as made (the texture's).
@@ -808,7 +808,7 @@ pub fn register(r: &mut Registry) {
     crate::developer::page(r.config(&LOOK_PT_LAMP_HUE).float(0.0, 0.0, 1.0));
     // (Our `look_pt_glow` 2 is about 226 of Remix's units for a level-5 light: 4-64 were dimmer, d28.)
     crate::developer::page(r.config(&LOOK_PT_GLOW_REMIX).float(0.0, 0.0, 8192.0));
-    crate::developer::page(r.config(&LOOK_PT_GLOW_DIM).float(1.0, 0.0, 1.0));
+    crate::developer::page(r.config(&LOOK_PT_GLOW_DIM).float(1.0, 0.0, 8.0));
     crate::developer::page(r.config(&LOOK_PT_GLOW_SAT).float(0.0, 0.0, 4.0));
     crate::developer::page(r.config(&LOOK_PT_GLOW_LEVEL).float(0.0, 0.0, 4.0));
     crate::developer::page(r.config(&LOOK_PT_CACHE_FRAMES).float(24.0, 4.0, 4096.0));
