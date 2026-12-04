@@ -202,7 +202,7 @@ fn on_phone() -> bool {
 }
 
 /// A phone with under 4 GB (its GPU shares the memory, so the GPU's is the phone's).
-fn small_phone() -> bool {
+pub(crate) fn small_phone() -> bool {
     on_phone() && GPU_MEMORY.get() > 0 && GPU_MEMORY.get() < 4000
 }
 
