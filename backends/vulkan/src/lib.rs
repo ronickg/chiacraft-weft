@@ -1267,6 +1267,16 @@ impl VulkanBackend {
         let Ok(data) = (unsafe { self.device.get_pipeline_cache_data(self.pipeline_cache) }) else { return };
         let got_ms = started.elapsed().as_secs_f32() * 1000.0;
         let fresh = self.cache_fresh;
+        // chiacraft (first-compile-4): each save, for placing hitches (`WEFT_CACHE_LOG`); written on
+        // this thread with `WEFT_CACHE_SYNC` (as before), for an A/B.
+        let sync = std::env::var_os("WEFT_CACHE_SYNC").is_some();
+        if std::env::var_os("WEFT_CACHE_LOG").is_some() {
+            log::info!(
+                "pipeline cache save: {:.0} MB, taken in {got_ms:.1} ms{}",
+                data.len() as f32 / 1e6,
+                if sync { ", written here" } else { "" }
+            );
+        }
         // chiacraft (first-compile-4): written on a thread of its own: 100-200 MB on the frame's
         // thread was most of a warm batch's 50-90 ms merge on the 3060 laptop (fc3ct, 12-04).
         let write = move || {
@@ -1284,6 +1294,10 @@ impl VulkanBackend {
                 log::warn!("{}: {e}", file.display());
             }
         };
+        if sync {
+            write();
+            return;
+        }
         match std::thread::Builder::new()
             .name("pipeline cache".into())
             .spawn(write)
