@@ -1378,6 +1378,12 @@ impl WorldRenderer {
                 calm
             });
         match job {
+            // `WEFT_CALM_JOIN`: waited for here, warmed in this frame (bisecting fc4's 33 ms frames).
+            Ok(job) if std::env::var_os("WEFT_CALM_JOIN").is_some() => {
+                if let Ok(calm) = job.join() {
+                    self.warm_calm(gpu, calm);
+                }
+            }
             Ok(job) => self.calm_composing = Some(job),
             Err(e) => {
                 log::warn!("calm world shaders composed on the main thread: {e}");
