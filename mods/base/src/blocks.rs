@@ -101,6 +101,11 @@ pub static CHANTERELLE: Block = Block::named("chanterelle");
 pub static PORCINI: Block = Block::named("porcini");
 /// A shelf fungus on bark, on the north side of a dead trunk (`base_api::trees`).
 pub static BRACKET_FUNGUS: Block = Block::named("bracket_fungus");
+/// More fungi (variety B8): oyster mushrooms and turkey-tail on dead wood beside the bracket
+/// fungus, puffballs at the foot of trunks.
+pub static OYSTER_MUSHROOM: Block = Block::named("oyster_mushroom");
+pub static TURKEY_TAIL: Block = Block::named("turkey_tail");
+pub static PUFFBALL: Block = Block::named("puffball");
 
 /// What a cactus does to who touches it.
 pub static PRICKED: DamageCause = DamageCause::named("cactus");
@@ -1278,22 +1283,30 @@ pub fn register(r: &mut Registry) {
         );
     // Mushrooms at the foot of trunks (`vitals::layers`); food rows for the ceps and chanterelles
     // are to come.
-    for (b, tex) in [(&HONEY_FUNGUS, "honey_fungus"), (&CHANTERELLE, "chanterelle"), (&PORCINI, "porcini")] {
+    for (b, tex) in [(&HONEY_FUNGUS, "honey_fungus"), (&CHANTERELLE, "chanterelle"), (&PORCINI, "porcini"), (&PUFFBALL, "puffball")] {
         plant(r, b, tex);
     }
     // A shelf on the north side of a trunk: the box against the cell's south face, where the bark
     // is; its top and bottom show the half disc, its front and ends the ridged bands.
-    let (top, side, full) = ("bracket_fungus_top", "bracket_fungus_side", [0.0, 0.0, 16.0, 16.0]);
-    r.block(&BRACKET_FUNGUS)
-        .sound_group("wood")
-        .hardness(0.3)
-        .texture(side)
-        .model_box_faces(
-            [2.0, 6.0, 8.0],
-            [14.0, 9.0, 16.0],
-            [(side, full), (side, full), (top, full), (top, full), (side, full), (side, full)],
-        )
-        .tab(&crate::tabs::NATURAL);
+    // The oyster mushroom's and turkey-tail's shelves (variety B8) the same, the bracket fungus's
+    // art standing in until their own comes.
+    let full = [0.0, 0.0, 16.0, 16.0];
+    for (b, top, side) in [
+        (&BRACKET_FUNGUS, "bracket_fungus_top", "bracket_fungus_side"),
+        (&OYSTER_MUSHROOM, "oyster_mushroom_top", "oyster_mushroom_side"),
+        (&TURKEY_TAIL, "turkey_tail_top", "turkey_tail_side"),
+    ] {
+        r.block(b)
+            .sound_group("wood")
+            .hardness(0.3)
+            .texture(side)
+            .model_box_faces(
+                [2.0, 6.0, 8.0],
+                [14.0, 9.0, 16.0],
+                [(side, full), (side, full), (top, full), (top, full), (side, full), (side, full)],
+            )
+            .tab(&crate::tabs::NATURAL);
+    }
     // Ferns on the forest floor (`vitals::layers`): bracken.
     r.block(&FERN)
         .sound_group("grass")
