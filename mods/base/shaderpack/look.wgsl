@@ -449,8 +449,8 @@ fn dark_room_cover() -> f32 {
 }
 // `base:look_dark_nights`: the open land at night lifted as little as a room, by the moon, 0..1 (1 default; Ronald, 12-04: "Yes, default").
 const OPT_DARK_NIGHTS: u32 = 162u;
-// `base:look_rain_cloud_sun` / `base:look_rain_air_sun` (measuring, gap 6b): the clouds' / the fog's and air's sun
-// light in full rain as a multiple, eased in by the rain; 0 = 1 as made (`rain_sun_k`).
+// `base:look_rain_cloud_sun` / `base:look_rain_air_sun` (measuring, gap 6b): the clouds' single-scattered sun
+// light (their bright forward peak) / the fog's and air's sun light in full rain as a multiple, eased in by the rain; 0 = 1 as made (`rain_sun_k`).
 const OPT_RAIN_CLOUD_SUN: u32 = 163u;
 const OPT_RAIN_AIR_SUN: u32 = 164u;
 fn rain_sun_k(opt: u32) -> f32 {
@@ -3430,9 +3430,12 @@ fn bc_clouds(dir: vec3<f32>, far_in: f32, dither: vec2<f32>, sun: vec3<f32>, sky
     let mie_multi = bc_phase(mu, 0.35) + bc_phase(-mu, 0.35) * 0.5;
     // Debug views 24 / 25 (measuring, the noon grid 11-28): lit by the sun alone / the sky alone.
     let dbg_light = look_debug();
+    // (`base:look_rain_cloud_sun`: the single scattering alone, its sharp forward peak the bright patch
+    // round a sun behind a thin rain deck; halving all the sun light dulled that patch little, it stays
+    // past white, and darkened the rain sky away from the sun, already below Bliss's: rain_6b sheets.)
     let rain_k = rain_sun_k(OPT_RAIN_CLOUD_SUN);
     var sun1 = sun * mie * 3.14 * select(1.0, 0.0, dbg_light == 25u) * rain_k;
-    var sun_multi = sun * mie_multi * 3.14 * 2.0 * select(1.0, 0.0, dbg_light == 25u) * rain_k;
+    var sun_multi = sun * mie_multi * 3.14 * 2.0 * select(1.0, 0.0, dbg_light == 25u);
     // Toward the horizon they take the sky's light alone (its ground blend), and the sun reaching the
     // far ones is reddened by the air between (its rough Rayleigh).
     let ay = abs(normalize(d).y);
