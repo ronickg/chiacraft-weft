@@ -3020,7 +3020,11 @@ fn vs_lod(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> V
     if far_leaves && (ct & 128u) == 0u {
         if (ct & 32u) != 0u {
             w = 1u;
-        } else if (ct & 64u) != 0u {
+        } else if (ct & 64u) != 0u || box_leaves {
+            // A leaf block's box: its leaves' texel colour only, no crown light. Lit as a crown, the
+            // spruce stands at Medium's view edge came out lime and lit alike on every side where
+            // Bliss's are dark green with dark undersides (hv1202 r44 M80: crown 94, texels 86,
+            // Bliss 74).
             w = 4u;
         } else {
             w = 5u;
