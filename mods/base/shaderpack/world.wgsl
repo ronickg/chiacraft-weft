@@ -3000,6 +3000,7 @@ fn vs_lod(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> V
     let corner = CORNERS[dir * 4u + c];
     let at = lod_corner(w0, w2, w3, corner);
     var local = (lod_pos(w0, w2) + at) * vec3(scale, 1.0, scale) - vec3(0.0, 0.125, 0.0);
+    var tuft_normal = vec3(0.0, 1.0, 0.0);
     if cover {
         // An upright tuft (Ronald 12-03: tufts far out like Bliss): a plane turned to the eye at a
         // spot in the plant's cell, on the ground its block stands on, as tall as the plant's model
@@ -3016,6 +3017,10 @@ fn vs_lod(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> V
         let tall = lod_corner(w0, w2, w3, vec3(0.0, 1.0, 0.0)).y * FAR_TUFT_HEIGHT;
         let half = 0.5 * FAR_TUFT_WIDTH * sqrt(scale) * mix(1.0, FAR_TUFT_TAPER, up) * (corner.x * 2.0 - 1.0);
         local = foot + vec3(side.x * half, up * tall, side.y * half);
+        // Lit as an upright blade facing the eye, tipped a little up (`FAR_TUFT_TIP`): a high sun
+        // barely reaches it, so at noon it stands dark against its lit ground as Bliss's do (hv69:
+        // lit as the ground's top, a tuft came out as bright as the grass around it).
+        tuft_normal = normalize(vec3(-eye.x, 0.0, -eye.z) * inverseSqrt(max(dot(eye.xz, eye.xz), 1e-6)) + vec3(0.0, FAR_TUFT_TIP, 0.0));
     }
     let pos = finish(local, vec4<i32>(origin.xyz, 0));
     out.clip = scene.view_proj * pos;
@@ -3040,7 +3045,7 @@ fn vs_lod(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> V
     // A wall a little behind its box, as the engine's `lod_vertex`: it lies on the line between two
     // columns and is of the one it stands in (`lod_hidden`).
     out.pos = vec3<f32>(o.xyz * 16) + local - FACE_DIRS[dir] * 0.25;
-    out.normal = FACE_DIRS[dir];
+    out.normal = select(FACE_DIRS[dir], tuft_normal, cover);
     out.ao = mix(0.85, 0.95, clamp(out.normal.y, 0.0, 1.0)) * mix(0.55, 1.0, f32(a[c]) / 3.0);
     // Not traced: it is past the blocks the client keeps. Its tint kind, so far water is drawn as
     // water (and far leaves as leaves); z the tile's fade between detail levels + 1 (`lod_faded`).
@@ -3361,6 +3366,7 @@ const FAR_TUFT_WIDTH: f32 = 0.9;
 const FAR_TUFT_TAPER: f32 = 0.35;
 const FAR_TUFT_SHADE: f32 = 0.7;
 const FAR_TUFT_BASE: f32 = 0.6;
+const FAR_TUFT_TIP: f32 = 0.3;
 
 // Where corner `corner` (0 or 1 across x and z) of the cover square of the cell at `cell` lies in it.
 fn far_cover_corner(cell: vec3<f32>, corner: vec2<f32>) -> vec2<f32> {
