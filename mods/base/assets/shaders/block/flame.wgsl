@@ -9,8 +9,9 @@
 // its light's (`flame_flicker` with the same seed as `scene.flames`, `flame_seed`), so the flame
 // and the pool it throws pulse together; every torch on its own, never a loop. Colour by heat in
 // four steps: a near-white core, yellow, orange, a dark red rim. `base:fx_fire` 0: none drawn.
-// The pack's own functions (look.wgsl): with the pack off this snippet is left out
-// and the clear texture draws nothing, the plain (Minecraft) torch.
+// The pack's own functions (look.wgsl): with the pack off this snippet is left out (its `needs`
+// line, quietly) and the clear texture draws nothing, the plain (Minecraft) torch.
+// needs: flame_glow flame_seed flame_flicker fire_strength fire_time fire_noise fire_noise2
 //
 // `p.light` -1: the passes that only cut (`shader_cut`), -2: the sun's shadow map (a flame casts
 // none).
