@@ -463,6 +463,16 @@ pub(crate) struct Running {
     pack_skipped: Option<PathBuf>,
     /// The pack crash marker as the last run left it, read at start before this run writes one.
     pack_marker_prev: Option<String>,
+    /// chiacraft: the pack's world shader hash from a compile that failed cleanly (`PACK_FAILED`,
+    /// `pack_failed`), read at start: the same hash leaves the pack out, with a note saying it
+    /// failed (not that it crashed).
+    pack_failed_prev: Option<String>,
+    /// chiacraft: `pack_skipped` is for a clean compile failure (`PACK_FAILED`), not a crash.
+    pack_skip_failed: bool,
+    /// chiacraft: the world shader hash (`pack_source_hash`) the pack was left out for: a reload
+    /// that finds the pack's files changed (a new build's, written by its mod after the start's
+    /// check) tries it again (`reload_assets`).
+    pack_skip_hash: Option<String>,
     /// chiacraft: the sets the last run crashed compiling (`diag::COMPILE_CRASH`: set, shaders),
     /// read once at start: only those are left out (`pack_crashed`, `rt_marker_at_start`).
     compile_crash: Vec<(String, String)>,
@@ -481,6 +491,10 @@ pub(crate) struct Running {
     /// shader is compiled, so the warm the opening's reload starts for it again is waited for,
     /// not held back once more (that looped every frame on the 5090, 11-29).
     pack_just_in: Option<PathBuf>,
+    /// chiacraft: the world shader hash (`pack_source_hash`) of the pack held at the title
+    /// (`hold_pack_at_title`): files changed since (a new build's, written by its mod) restart its
+    /// compile behind.
+    pack_hold_hash: Option<String>,
     /// When the note saying so went up (`hud::LOOK_NOTE` 2), taken down a minute into a world.
     skip_note: Option<Instant>,
     /// When the player entered the world and the HUD started fading in.
@@ -836,9 +850,23 @@ impl App {
         // chiacraft: read before this run writes its own (`pack_marker`), which would otherwise read
         // as the last run's crash at the next reload (RTX parity, d134: the pack left out on a
         // start whose pack compiled behind).
+        // A marker from a run sent to the background (`MARKER_AWAY`) speaks for no crash: the
+        // player left, or Android ended the app behind to free memory (chiacraft, 12-04: a Mali
+        // phone's first compile takes minutes; a swipe away then left the pack out for good).
         let pack_marker_prev = std::fs::read_to_string(settings.run_dir.join(PACK_MARKER))
             .ok()
-            .map(|t| t.trim().to_string());
+            .map(|t| t.trim().to_string())
+            .filter(|t| {
+                let away = t.ends_with(MARKER_AWAY);
+                if away {
+                    log::info!("shader pack: the last run ended in the background while its world shader compiled: no crash, the pack kept");
+                    let _ = std::fs::remove_file(settings.run_dir.join(PACK_MARKER));
+                }
+                !away
+            });
+        let pack_failed_prev = std::fs::read_to_string(settings.run_dir.join(PACK_FAILED))
+            .ok()
+            .and_then(|t| t.lines().next().map(|l| l.trim().to_string()));
         let compile_crash = read_compile_crash(&settings.run_dir);
         let mut r = Running {
             upscaler,
@@ -922,12 +950,16 @@ impl App {
             pack_marker: RtMarker::None,
             pack_skipped: None,
             pack_marker_prev,
+            pack_failed_prev,
+            pack_skip_failed: false,
+            pack_skip_hash: None,
             compile_crash,
             rt_skipped: 0,
             progress_logged: None,
             swap_reload: false,
             plain_warm: None,
             pack_just_in: None,
+            pack_hold_hash: None,
             skip_note: None,
             hud_since: None,
             hud_quads: 0..0,
@@ -1260,6 +1292,15 @@ impl Running {
         }
         self.assets
             .set_packs(crate::packs::enabled(&run_dir, &crate::settings::resource_packs()));
+        // chiacraft: a pack left out for a crash or a failed compile whose files changed since (a
+        // new build's pack, which its mod writes after the start's check: on a Pixel 10 the new
+        // build was left out for the old one's marker, 12-03) is tried again.
+        if let (Some(dir), Some(hash)) = (self.pack_skipped.clone(), self.pack_skip_hash.clone())
+            && pack_source_hash(&dir, &*self.gpu) != hash
+        {
+            log::info!("shader pack {}: its world shader changed since it was left out: tried again", dir.display());
+            self.forget_pack_crash();
+        }
         // chiacraft: a pack held back while its world shader compiles behind stays out of use
         // (`hold_pack_if_warming`); one chosen meanwhile is no longer held.
         let wanted = self.wanted_pack();
@@ -1268,6 +1309,9 @@ impl Running {
                 self.gpu.cancel_warm(t);
             }
             self.set_pack_held(false);
+        }
+        if let Some(pack) = wanted.clone() {
+            self.hold_pack_at_title(pack);
         }
         crate::packs::set_shader_pack(if self.pack_held { None } else { wanted });
         self.assets.rescan();
@@ -1383,7 +1427,24 @@ impl Running {
         if self.pack_skipped.as_deref() == Some(dir) {
             return true;
         }
-        let Some(text) = &self.pack_marker_prev else { return false };
+        // chiacraft: a compile that failed cleanly last time (`pack_failed`) with this same world
+        // shader on this same driver: it would fail again, after as long (584 s on a Pixel 10's
+        // PowerVR, 12-03), so it stays out until either changes or the player picks it again.
+        if self.pack_failed_prev.as_deref().is_some_and(|h| h == pack_source_hash(dir, &*self.gpu)) {
+            log::warn!(
+                "shader pack {}: its world shader failed to compile on this driver last time: left out, the plain look instead; a driver update, a build with another world shader or picking it again tries it again",
+                dir.display()
+            );
+            self.pack_skipped = Some(dir.to_path_buf());
+            self.pack_skip_hash = self.pack_failed_prev.clone();
+            self.pack_skip_failed = true;
+            crate::hud::LOOK_NOTE.store(5, std::sync::atomic::Ordering::Relaxed);
+            crate::packs::CHOSEN_OUT.store(true, std::sync::atomic::Ordering::Relaxed);
+            self.skip_note = None;
+            self.hud.invalidate();
+            return true;
+        }
+        let Some(text) = self.pack_marker_prev.clone() else { return false };
         if *text != pack_source_hash(dir, &*self.gpu) {
             return false;
         }
@@ -1416,6 +1477,8 @@ impl Running {
             dir.display()
         );
         self.pack_skipped = Some(dir.to_path_buf());
+        self.pack_skip_hash = Some(text.clone());
+        self.pack_skip_failed = false;
         self.pack_marker = RtMarker::Cleared;
         crate::hud::LOOK_NOTE.store(2, std::sync::atomic::Ordering::Relaxed);
         crate::packs::CHOSEN_OUT.store(true, std::sync::atomic::Ordering::Relaxed);
@@ -1431,7 +1494,7 @@ impl Running {
     /// chosen pack compiles behind as on a join (`warm_pack_behind`), not in the reload.
     fn packs_changed(&mut self, shader: bool, picked: bool, resources: bool) {
         // Only the player's own pick: a script or mod setting the pack is no retry.
-        if picked && (self.pack_skipped.is_some() || self.pack_marker_prev.is_some()) {
+        if picked && (self.pack_skipped.is_some() || self.pack_marker_prev.is_some() || self.pack_failed_prev.is_some()) {
             log::info!("shader pack chosen again after it was left out for a crash: tried again");
             self.forget_pack_crash();
         }
@@ -1480,10 +1543,14 @@ impl Running {
     /// and its next compile writes a new one.
     fn forget_pack_crash(&mut self) {
         self.pack_skipped = None;
+        self.pack_skip_hash = None;
+        self.pack_skip_failed = false;
         self.pack_marker_prev = None;
+        self.pack_failed_prev = None;
         self.pack_marker = RtMarker::None;
         self.skip_note = None;
         let _ = std::fs::remove_file(self.settings.run_dir.join(PACK_MARKER));
+        let _ = std::fs::remove_file(self.settings.run_dir.join(PACK_FAILED));
         crate::hud::LOOK_NOTE.store(self.look_note(), std::sync::atomic::Ordering::Relaxed);
         crate::packs::CHOSEN_OUT.store(self.pack_held, std::sync::atomic::Ordering::Relaxed);
         self.hud.invalidate();
@@ -1672,12 +1739,18 @@ impl Running {
         if self.pack_held {
             return;
         }
-        let Some((t, Some(pack))) = self.world_warm.take() else { return };
+        // chiacraft (android-shaders, 12-04): looked at, not taken: the engine's own warm (no pack)
+        // is what `shaders_compiling` holds the join for. Taken here each frame of the wait, it was
+        // dropped at once, uncancelled: the join went on, `WorldRenderer::new` compiled the world
+        // set again on the main thread (61 s cold on an A22) while the dropped warm went on behind
+        // beside it, and the other renderers it held (particles, models, sky) were made at the
+        // join one by one (52 s, particles 24.7 s).
+        let Some((t, Some(pack))) = self.world_warm.clone() else { return };
         if self.pack_just_in.as_ref() == Some(&pack) {
             // Compiled already: a short wait (`shaders_compiling`), not a hold.
-            self.world_warm = Some((t, Some(pack)));
             return;
         }
+        self.world_warm = None;
         if !self.gpu.warming(t) {
             log::info!("world shader warmed ahead");
             return;
@@ -1690,6 +1763,65 @@ impl Running {
         self.set_pack_held(true);
         // The engine's shaders for everything the pack would draw, and its world shader warmed.
         self.reload_assets();
+    }
+
+    /// chiacraft: at the title (no world open or opening), a chosen shader pack whose shaders are
+    /// not all compiled yet (its warm still busy after `TITLE_WAIT`) is held back as on a join
+    /// (`hold_pack_if_warming`): the title and a world opened meanwhile draw with the engine's own
+    /// shaders, and `swap_held_pack` puts the pack in once its warm is done. Before, the start's
+    /// reload made the pack's post pipelines on the main thread: 19 s on a Pixel 10 (12-03) before
+    /// the world could open. Pack files changed since the hold (a new build's, written by its mod
+    /// at the first frame) start its warm again.
+    fn hold_pack_at_title(&mut self, pack: PathBuf) {
+        const TITLE_WAIT: Duration = Duration::from_millis(1500);
+        let behind = !crate::config::automated() || std::env::var_os("WEFT_COMPILE_BEHIND").is_some();
+        if !behind || self.game.is_some() || self.opening_world.is_some() {
+            return;
+        }
+        let hash = pack_source_hash(&pack, &*self.gpu);
+        if self.pack_just_in.as_ref() == Some(&pack) {
+            if self.pack_hold_hash.as_ref() == Some(&hash) {
+                return;
+            }
+            self.pack_just_in = None;
+        }
+        if self.pack_held {
+            if self.pack_hold_hash.as_ref() == Some(&hash) {
+                return;
+            }
+            log::info!("shader pack {}: its files changed while held: compiled behind again", pack.display());
+            if let Some((t, ..)) = self.pack_warm.take() {
+                self.gpu.cancel_warm(t);
+            }
+            self.set_pack_held(false);
+        }
+        if let Some((t, _)) = self.world_warm.take() {
+            self.gpu.cancel_warm(t);
+        }
+        let using = crate::packs::shader_pack_in_use();
+        crate::packs::set_shader_pack(Some(pack.clone()));
+        let warm = crate::client::world_render::WorldRenderer::warm_ahead(&mut *self.gpu, &self.assets);
+        crate::packs::set_shader_pack(using);
+        let Some(t) = warm else { return };
+        let waited = Instant::now();
+        while self.gpu.warming(t) && waited.elapsed() < TITLE_WAIT {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        self.pack_hold_hash = Some(hash);
+        if !self.gpu.warming(t) {
+            // All in the pipeline cache: in use now, with no hold.
+            self.pack_just_in = Some(pack);
+            return;
+        }
+        log::info!(
+            "shader pack {}: not all compiled: the engine's own shaders until it is, its compile behind",
+            pack.display()
+        );
+        if matches!(self.pack_marker, RtMarker::Cleared) {
+            self.pack_marker = RtMarker::None;
+        }
+        self.pack_warm = Some((t, pack, Instant::now()));
+        self.set_pack_held(true);
     }
 
     fn set_pack_held(&mut self, held: bool) {
@@ -1712,7 +1844,7 @@ impl Running {
             .skip_note
             .is_none_or(|t| t.elapsed() <= Duration::from_secs(60));
         if self.pack_skipped.is_some() && fresh {
-            2
+            if self.pack_skip_failed { 5 } else { 2 }
         } else if self.rt_skipped != 0 && fresh {
             self.rt_skipped
         } else if self.pack_held || self.pack_warm.is_some() {
@@ -1949,11 +2081,15 @@ impl Running {
                 continue;
             }
             log::warn!("{tag} compile failed ({why}): left out for this run and the next start");
-            let line = format!("{}\t{}\n", tag.set, tag.shaders);
-            let path = self.settings.run_dir.join(crate::diag::COMPILE_CRASH);
-            let had = std::fs::read_to_string(&path).unwrap_or_default();
-            if !had.contains(&line) {
-                let _ = std::fs::write(&path, had + &line);
+            // A pack's plain set keeps its failure in its own marker (`pack_failed`, `PACK_FAILED`):
+            // `compile-crash.txt` would tell the next start it crashed.
+            if !(tag.set == SET_PLAIN && tag.shaders.starts_with("pack ")) {
+                let line = format!("{}\t{}\n", tag.set, tag.shaders);
+                let path = self.settings.run_dir.join(crate::diag::COMPILE_CRASH);
+                let had = std::fs::read_to_string(&path).unwrap_or_default();
+                if !had.contains(&line) {
+                    let _ = std::fs::write(&path, had + &line);
+                }
             }
             match tag.set {
                 SET_TRACED => {
@@ -1968,7 +2104,7 @@ impl Running {
                     }
                     self.tracing_off(&["core:path_traced"]);
                 }
-                _ if tag.shaders.starts_with("pack ") => self.pack_failed(&tag.shaders),
+                _ if tag.shaders.starts_with("pack ") => self.pack_failed(&tag.shaders, &why),
                 _ => {}
             }
         }
@@ -1977,7 +2113,7 @@ impl Running {
     /// chiacraft: the chosen pack's plain set failed to compile (`warm_trouble`): its warms stopped,
     /// the pack left out for this run with the note (2), and its marker kept for the next start
     /// (`pack_crashed` reads it, `compile-crash.txt` names the set).
-    fn pack_failed(&mut self, shaders: &str) {
+    fn pack_failed(&mut self, shaders: &str, why: &str) {
         let Some(dir) = crate::settings::shader_pack().map(|p| crate::packs::shader_dir(&self.settings.run_dir).join(p)) else { return };
         if format!(
             "pack {}",
@@ -1998,11 +2134,19 @@ impl Running {
         if let Some((t, _)) = self.world_warm.take_if(|w| w.1.is_some()) {
             self.gpu.cancel_warm(t);
         }
-        let path = self.settings.run_dir.join(PACK_MARKER);
-        if let Err(e) = std::fs::write(&path, pack_source_hash(&dir, &*self.gpu)) {
+        // A clean failure is no crash: the crash marker goes (it made every later start say the
+        // pack "crashed the graphics driver", Pixel 10, 12-03), and the failure is kept on its own
+        // with the hash and why (`pack_crashed` reads it at the next start).
+        let _ = std::fs::remove_file(self.settings.run_dir.join(PACK_MARKER));
+        self.pack_marker_prev = None;
+        let path = self.settings.run_dir.join(PACK_FAILED);
+        let hash = pack_source_hash(&dir, &*self.gpu);
+        self.pack_skip_hash = Some(hash.clone());
+        if let Err(e) = std::fs::write(&path, format!("{hash}\n{why}\n")) {
             log::warn!("{}: {e}", path.display());
         }
         self.pack_marker = RtMarker::Cleared;
+        self.pack_skip_failed = true;
         self.pack_skipped = Some(dir);
         self.skip_note = None;
         self.pack_just_in = None;
@@ -3668,6 +3812,7 @@ impl ApplicationHandler for App {
     fn resumed(&mut self, el: &ActiveEventLoop) {
         if let Some(r) = &mut self.run {
             r.gpu.set_surface(Some(&*r.window));
+            marker_away(&r.settings.run_dir.join(PACK_MARKER), false);
             if let Some(a) = &mut r.audio {
                 a.set_active(self.opts.automated || r.window.has_focus());
             }
@@ -3690,6 +3835,7 @@ impl ApplicationHandler for App {
             }
             r.input.release_all();
             r.touches = Default::default();
+            marker_away(&r.settings.run_dir.join(PACK_MARKER), true);
             // At once: `pause` waits for a frame to take the world's picture, and none comes now.
             if r.game.is_some() && r.screens.is_empty() {
                 r.open(screens::engine("core:pause"));
@@ -3860,6 +4006,26 @@ const RT_MARKER: &str = "rt-compiling.marker";
 /// chiacraft: in the run dir while the shader pack's world shader compiles and for its first
 /// minute in use (`Running::pack_marker`), holding that shader's hash (`pack_source_hash`).
 const PACK_MARKER: &str = "pack-compiling.marker";
+/// chiacraft: the end of a pack marker (`PACK_MARKER`) while the app is in the background
+/// (Android): ended there, it was no driver crash (`Running::start`).
+const MARKER_AWAY: &str = "\naway";
+
+/// chiacraft: tags the pack marker at `path`, if there is one, as written in the background
+/// (`away`) or takes the tag off.
+fn marker_away(path: &std::path::Path, away: bool) {
+    let Ok(text) = std::fs::read_to_string(path) else { return };
+    let base = text.strip_suffix(MARKER_AWAY).unwrap_or(&text);
+    let want = if away { format!("{base}{MARKER_AWAY}") } else { base.to_string() };
+    if want != text {
+        if let Err(e) = std::fs::write(path, want) {
+            log::warn!("{}: {e}", path.display());
+        }
+    }
+}
+
+/// chiacraft: in the run dir after the shader pack's world shader failed to compile without a
+/// crash (`Running::pack_failed`): its hash (`pack_source_hash`) on the first line, why on the next.
+const PACK_FAILED: &str = "pack-failed.marker";
 
 /// chiacraft: the sets the last run crashed compiling (`diag::COMPILE_CRASH`), the file removed:
 /// it speaks for that crash only.
@@ -5257,6 +5423,7 @@ fn record_passes(r: &mut Running, info: &weft_render::FrameInfo, world_info: &we
             });
             r.list.append(&mut over);
             r.list.push(Cmd::EndPass);
+            crate::diag::probe(&mut r.list, "over");
         }
         over.clear();
         r.over_list = over;
@@ -5288,7 +5455,17 @@ fn record_passes(r: &mut Running, info: &weft_render::FrameInfo, world_info: &we
         let _s = crate::diag::span("effects");
         r.post
             .apply(&mut *r.gpu, &mut r.list, world_info, scene, depth, scaled);
-        r.list.push(Cmd::Mark);
+        // chiacraft (12-04): `--ui-pass` draws the UI in a pass of its own, so a tiled GPU's
+        // marks (taken between passes) tell the effects from the UI: a Mali-G57's 17 ms
+        // "effects" held both. A measuring aid: one more store and load of the screen.
+        if crate::app::api::launch_options().contains_key("ui-pass") {
+            r.list.push(Cmd::EndPass);
+            r.list.push(Cmd::Mark);
+            r.list
+                .push(Cmd::BeginPass { motion: None, color: Some((Target::Surface, None)), depth: None });
+        } else {
+            r.list.push(Cmd::Mark);
+        }
     } else {
         r.list.push(Cmd::Mark);
         // The UI pipeline has no depth, so it cannot draw in a pass that has one.
@@ -5304,12 +5481,37 @@ fn record_passes(r: &mut Running, info: &weft_render::FrameInfo, world_info: &we
 
 fn report_frame(r: &mut Running, dt: f64, now: Instant) {
     if let Some(g) = &r.game {
+        // chiacraft (12-04): what the world drew, once a second with the frame log: a Mali-G57's
+        // world pass followed the view, not its draw count.
+        if crate::log::on(crate::log::Channel::Frame, log::Level::Debug) {
+            static LAST: std::sync::Mutex<Option<Instant>> = std::sync::Mutex::new(None);
+            let mut last = LAST.lock().unwrap();
+            if last.is_none_or(|t| t.elapsed() >= Duration::from_secs(1)) {
+                *last = Some(Instant::now());
+                let w = &g.client.render;
+                log::debug!(target: "frame", "world drawn: {} cubes, {}k faces, {}k distant quads", w.drawn, w.faces_drawn / 1000, w.lod_drawn / 1000);
+            }
+        }
+        let stamps: Vec<Option<&'static str>> = if crate::settings::gpu_probes() {
+            r.list
+                .cmds
+                .iter()
+                .filter_map(|c| match *c {
+                    Cmd::Mark => Some(None),
+                    Cmd::Probe(n) => Some(Some(n)),
+                    _ => None,
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
         r.diag.frame(&crate::diag::FrameSample {
             frame_ms: dt as f32 * 1000.0,
             cpu: &r.prof,
             last_cpu: &r.prof_last,
             gap_ms: now.saturating_duration_since(r.frame_end).as_secs_f32() * 1000.0,
             gpu: r.gpu.gpu_times(),
+            stamps: &stamps,
             client_cubes: g.client.world.len(),
             client_entities: g.client.entities.len(),
             pending_meshes: if crate::log::on(crate::log::Channel::Mesh, log::Level::Debug) { g.client.pending_meshes() } else { 0 },
@@ -5441,6 +5643,7 @@ fn enter_world(r: &mut Running) {
         r.hud_since.get_or_insert(now);
         if g.client.preparing_since.take().is_some() {
             crate::chiacraft::join_timeline::end("in the world: the entry screens closed");
+            weft_render::crumb::set_world_open();
             r.entering = None;
             r.screens.clear();
             r.quads_dirty = true;

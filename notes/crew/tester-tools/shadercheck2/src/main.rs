@@ -48,9 +48,138 @@ fn metal(words: &[u32], out: &std::path::Path) -> Result<(), String> {
     Err(format!("metal ({}):\n       {}", out.display(), lines.join("\n       ")))
 }
 
+/// The size of `entry` with every function it calls inlined, in naga expressions (as
+/// `backends/vulkan/src/compile_gate.rs` counts it).
+fn inlined_size(module: &naga::Module, entry: &str) -> u64 {
+    fn calls(block: &naga::Block, out: &mut Vec<naga::Handle<naga::Function>>) {
+        for s in block.iter() {
+            match s {
+                naga::Statement::Call { function, .. } => out.push(*function),
+                naga::Statement::Block(b) => calls(b, out),
+                naga::Statement::If { accept, reject, .. } => {
+                    calls(accept, out);
+                    calls(reject, out);
+                }
+                naga::Statement::Loop { body, continuing, .. } => {
+                    calls(body, out);
+                    calls(continuing, out);
+                }
+                naga::Statement::Switch { cases, .. } => cases.iter().for_each(|c| calls(&c.body, out)),
+                _ => {}
+            }
+        }
+    }
+    fn size(f: &naga::Function, m: &naga::Module, memo: &mut std::collections::HashMap<naga::Handle<naga::Function>, u64>) -> u64 {
+        let mut out = Vec::new();
+        calls(&f.body, &mut out);
+        let mut n = f.expressions.len() as u64;
+        for h in out {
+            let v = match memo.get(&h) {
+                Some(&v) => v,
+                None => {
+                    let v = size(&m.functions[h], m, memo);
+                    memo.insert(h, v);
+                    v
+                }
+            };
+            n += v;
+        }
+        n
+    }
+    module.entry_points.iter().find(|e| e.name == entry).map_or(0, |e| size(&e.function, module, &mut Default::default()))
+}
+
+/// The functions `entry` inlines, with how many copies of each and its own size: the biggest
+/// shares first (copies x own expressions).
+fn inlined_copies(module: &naga::Module, entry: &str) -> Vec<(String, u64, u64)> {
+    fn calls(block: &naga::Block, out: &mut Vec<naga::Handle<naga::Function>>) {
+        for s in block.iter() {
+            match s {
+                naga::Statement::Call { function, .. } => out.push(*function),
+                naga::Statement::Block(b) => calls(b, out),
+                naga::Statement::If { accept, reject, .. } => {
+                    calls(accept, out);
+                    calls(reject, out);
+                }
+                naga::Statement::Loop { body, continuing, .. } => {
+                    calls(body, out);
+                    calls(continuing, out);
+                }
+                naga::Statement::Switch { cases, .. } => cases.iter().for_each(|c| calls(&c.body, out)),
+                _ => {}
+            }
+        }
+    }
+    fn walk(f: &naga::Function, m: &naga::Module, times: u64, copies: &mut std::collections::HashMap<naga::Handle<naga::Function>, u64>) {
+        let mut out = Vec::new();
+        calls(&f.body, &mut out);
+        for h in out {
+            *copies.entry(h).or_default() += times;
+            walk(&m.functions[h], m, times, copies);
+        }
+    }
+    let Some(ep) = module.entry_points.iter().find(|e| e.name == entry) else { return Vec::new() };
+    let mut copies = std::collections::HashMap::new();
+    walk(&ep.function, module, 1, &mut copies);
+    // `SHADERCHECK_INCLUSIVE`: each function's size with its callees inlined, not its own.
+    let inclusive = std::env::var_os("SHADERCHECK_INCLUSIVE").is_some();
+    let mut v: Vec<(String, u64, u64)> = copies
+        .into_iter()
+        .map(|(h, c)| {
+            let f = &module.functions[h];
+            let n = if inclusive {
+                let name = f.name.clone().unwrap_or_default();
+                let mut m = module.clone();
+                m.entry_points[0].function = f.clone();
+                let ep = m.entry_points[0].name.clone();
+                let _ = name;
+                inlined_size(&m, &ep)
+            } else {
+                f.expressions.len() as u64
+            };
+            (f.name.clone().unwrap_or_default(), c, n)
+        })
+        .collect();
+    v.sort_by_key(|x| std::cmp::Reverse(x.1 * x.2));
+    v
+}
+
+/// The entry points that reach `palette` but do not call `look_init` first (None: all do).
+fn init_missing(module: &naga::Module) -> Option<String> {
+    let find = |name: &str| module.functions.iter().find(|(_, f)| f.name.as_deref() == Some(name)).map(|(h, _)| h);
+    let (palette, init) = (find("palette")?, find("look_init")?);
+    fn reaches(b: &naga::Block, m: &naga::Module, to: naga::Handle<naga::Function>, seen: &mut std::collections::HashSet<naga::Handle<naga::Function>>) -> bool {
+        b.iter().any(|s| match s {
+            naga::Statement::Call { function, .. } => {
+                *function == to || (seen.insert(*function) && reaches(&m.functions[*function].body, m, to, seen))
+            }
+            naga::Statement::Block(b) => reaches(b, m, to, seen),
+            naga::Statement::If { accept, reject, .. } => reaches(accept, m, to, seen) || reaches(reject, m, to, seen),
+            naga::Statement::Loop { body, continuing, .. } => reaches(body, m, to, seen) || reaches(continuing, m, to, seen),
+            naga::Statement::Switch { cases, .. } => cases.iter().any(|c| reaches(&c.body, m, to, seen)),
+            _ => false,
+        })
+    }
+    let missing: Vec<String> = module
+        .entry_points
+        .iter()
+        .filter(|e| reaches(&e.function.body, module, palette, &mut Default::default()))
+        .filter(|e| {
+            !e.function
+                .body
+                .iter()
+                .find(|s| !matches!(s, naga::Statement::Emit(_)))
+                .is_some_and(|s| matches!(s, naga::Statement::Call { function, .. } if *function == init))
+        })
+        .map(|e| e.name.clone())
+        .collect();
+    (!missing.is_empty()).then(|| missing.join(", "))
+}
+
 fn main() {
     let repo = std::path::PathBuf::from(std::env::args().nth(1).expect("repo"));
     let msl = !std::env::args().any(|a| a == "--no-msl");
+    let sizes = std::env::args().any(|a| a == "--sizes");
     // `--only <label>` checks the shaders whose label is exactly that; `--entry <name>` only that
     // entry point's Metal pass. Each Metal pass then prints its time (to find what is slow to compile).
     let arg = |flag: &str| {
@@ -140,6 +269,68 @@ fn main() {
                 return;
             }
         };
+        // `--sizes`: each entry point's size with every call inlined (naga expressions, what the
+        // backend's compile_gate guesses memory from, and what a driver that inlines everything
+        // compiles) and its SPIR-V words.
+        if sizes {
+            for ep in shader.module.entry_points.iter() {
+                if entry.as_ref().is_some_and(|e| *e != ep.name) {
+                    continue;
+                }
+                let spv = spirv(&shader, ep.stage, &ep.name).unwrap_or_default();
+                let words = spv.len();
+                // `SHADERCHECK_SPV=<dir>`: each entry's SPIR-V written there (for spirv-opt).
+                if let Some(dir) = std::env::var_os("SHADERCHECK_SPV") {
+                    let bytes: Vec<u8> = spv.iter().flat_map(|w| w.to_le_bytes()).collect();
+                    let _ = std::fs::write(std::path::Path::new(&dir).join(format!("{}.{}.spv", label.replace([' ', '(', ')', ','], "_"), ep.name)), bytes);
+                }
+                println!("     {label} {}: {} inlined expressions, {} SPIR-V words", ep.name, inlined_size(&shader.module, &ep.name), words);
+                // `SHADERCHECK_PATHS=<fn>`: every call path from the entry to that function.
+                if let Ok(to) = std::env::var("SHADERCHECK_PATHS") {
+                    fn walk(b: &naga::Block, m: &naga::Module, to: &str, path: &mut Vec<String>) {
+                        for s in b.iter() {
+                            match s {
+                                naga::Statement::Call { function, .. } => {
+                                    let f = &m.functions[*function];
+                                    let name = f.name.clone().unwrap_or_default();
+                                    if name == to {
+                                        println!("         {}", path.join(" > "));
+                                    } else {
+                                        path.push(name);
+                                        walk(&f.body, m, to, path);
+                                        path.pop();
+                                    }
+                                }
+                                naga::Statement::Block(b) => walk(b, m, to, path),
+                                naga::Statement::If { accept, reject, .. } => {
+                                    walk(accept, m, to, path);
+                                    walk(reject, m, to, path);
+                                }
+                                naga::Statement::Loop { body, continuing, .. } => {
+                                    walk(body, m, to, path);
+                                    walk(continuing, m, to, path);
+                                }
+                                naga::Statement::Switch { cases, .. } => cases.iter().for_each(|c| walk(&c.body, m, to, path)),
+                                _ => {}
+                            }
+                        }
+                    }
+                    walk(&ep.function.body, &shader.module, &to, &mut vec![ep.name.clone()]);
+                }
+                if timed {
+                    for (name, copies, own) in inlined_copies(&shader.module, &ep.name).into_iter().take(25) {
+                        println!("         {name}: {copies} copies x {own} = {}", copies * own);
+                    }
+                }
+            }
+        }
+        // The pack's per-invocation values (`look_init` in look.wgsl): an entry that reads them
+        // must start with that call, or reads zeros.
+        if let Some(missing) = init_missing(&shader.module) {
+            bad += 1;
+            println!("FAIL {label}: entry points that read the palette without `look_init();` first: {missing}");
+            return;
+        }
         // `SC_SIZES=1`: each entry's SPIR-V size, to see what makes a shader heavy to compile.
         if std::env::var("SC_SIZES").is_ok() {
             for ep in shader.module.entry_points.iter() {
