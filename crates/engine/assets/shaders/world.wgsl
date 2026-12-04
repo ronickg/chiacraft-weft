@@ -159,6 +159,20 @@ fn finish(local: vec3<f32>, origin: vec4<i32>) -> vec4<f32> {
     return vec4(pos, 1.0);
 }
 
+// chiacraft (`core:mc_leaves`, Ronald 12-04 "near only"): how far from the eye, in blocks, the
+// faces between leaves of the same block are drawn as Minecraft's fancy leaves; past it they are
+// left out and the faces behind fill their holes with the leaves' dark average (`BACKED`), as with
+// the switch off. A face goes whole by its block's centre.
+const MC_LEAVES_NEAR: f32 = 48.0;
+
+fn mc_leaves_on() -> bool {
+    return (g.extra.w & (1u << 23u)) != 0u;
+}
+
+fn mc_leaves_near(centre: vec3<f32>, origin: vec4<i32>) -> bool {
+    return length(finish(centre, origin).xyz) < MC_LEAVES_NEAR;
+}
+
 @vertex
 fn vs_face(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> VOut {
     let f = vi / 4u;
@@ -177,12 +191,19 @@ fn vs_face(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> 
     let local = face_pos(w0) + CORNERS[dir * 4u + c];
     let pos = finish(local, origins[ii]);
     var out: VOut;
+    // chiacraft (`core:mc_leaves`, near only): a face into the same leaf block past
+    // `MC_LEAVES_NEAR` is left out; the faces behind fill their holes there.
+    let near_leaf = mc_leaves_near(face_pos(w0) + vec3(0.5), origins[ii]);
+    if (w0 & FACE_SAME_LEAF) != 0u && !near_leaf {
+        out.clip = vec4(0.0, 0.0, -1.0, 1.0);
+        return out;
+    }
     out.clip = scene.view_proj * pos;
     out.dist = length(pos.xyz);
     out.rel = pos.xyz;
     out.flags = 0u;
     out.uv = UVS[(c + 4u - ((w0 >> FACE_TURN_SHIFT) & FACE_TURN_MASK)) % 4u];
-    out.backed = select(0u, 1u, (w0 & FACE_BACKED) != 0u);
+    out.backed = select(0u, 1u, (w0 & FACE_BACKED) != 0u && !(mc_leaves_on() && near_leaf));
     if ((w0 >> FACE_TINT_SHIFT) & TINT_MASK) == WATER_TINT {
         out.backed |= 2u;
     }
@@ -961,6 +982,32 @@ fn fs_lod(v: LodOut) -> @location(0) vec4<f32> {
             discard;
         }
     }
+    let c = lod_face_color(v, in, du, dv, false);
+    if c.a == 0.0 {
+        discard;
+    }
+    return pass_tint(c, vec3(0.15, 1.0, 0.15), false);
+}
+
+// chiacraft (low-end Android, 12-04): the tiles wholly outside the cubes' mask (the engine's
+// `lod_open_pipe`, kind 6): `fs_lod` without its discard, which never happens there but costs a
+// tiled GPU its hidden-surface removal for the whole draw. Until now only the pack had it, so with
+// shaders off every distant tile took `fs_lod`: on a Mali-G57 distant terrain cost ~23 ms of a
+// 52 ms world pass whatever its distance, detail or draw count. Far plants, the cutouts with
+// clear texels, stay on `fs_lod` (`plants` in `draw_world`); a tile fading between detail levels
+// is drawn whole for its moment, as the pack's is.
+@fragment
+fn fs_lod_open(v: LodOut) -> @location(0) vec4<f32> {
+    let in = lod_input(v);
+    let du = dpdx(in.uv);
+    let dv = dpdy(in.uv);
+    return pass_tint(lod_face_color(v, in, du, dv, true), vec3(0.15, 1.0, 0.15), false);
+}
+
+// A distant face's colour, `fs_lod`'s and `fs_lod_open`'s. A cutout's clear texel (not leaves)
+// comes back with alpha 0 for `fs_lod` to leave out, or with `filled` its texture's average
+// colour (`fs_lod_open`, which can't leave it out).
+fn lod_face_color(v: LodOut, in: VOut, du: vec2<f32>, dv: vec2<f32>, filled: bool) -> vec4<f32> {
     let uv = fract(in.uv);
     let nuv = nearest_uv(in.size, uv, du, dv);
     var albedo = sample(in, nuv, du, dv);
@@ -968,9 +1015,12 @@ fn fs_lod(v: LodOut) -> @location(0) vec4<f32> {
         if (v.flags & LOD_LEAVES) != 0u {
             albedo = vec4(albedo.rgb * albedo.a, 1.0);
         } else if albedo.a <= 0.1 {
-            discard;
+            if !filled {
+                return vec4(0.0);
+            }
+            albedo = vec4(textureSampleLevel(textures[in.layer], linear_mipped, vec2(0.5), 16.0).rgb, 1.0);
         }
-        return pass_tint(vec4(shade(in, albedo).rgb, 1.0), vec3(0.15, 1.0, 0.15), false);
+        return vec4(shade(in, albedo).rgb, 1.0);
     }
     let cover = smoothstep(0.1, 0.6, albedo.a);
     let tinted = (v.flags & LOD_TINTED) != 0u;
@@ -981,7 +1031,7 @@ fn fs_lod(v: LodOut) -> @location(0) vec4<f32> {
         let leaf = dot(plant.rgb, vec3(0.2126, 0.7152, 0.0722));
         albedo = vec4(albedo.rgb * mix(0.75, 1.25 + 0.35 * leaf, plant.a), 1.0);
     }
-    return pass_tint(vec4(shade(in, albedo).rgb, 1.0), vec3(0.15, 1.0, 0.15), false);
+    return vec4(shade(in, albedo).rgb, 1.0);
 }
 
 // A see-through surface far off (a sea), as a near liquid's top is drawn: its picture's own
