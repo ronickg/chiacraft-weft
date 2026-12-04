@@ -2266,7 +2266,7 @@ impl VulkanBackend {
 
             let mut array_view = vk::ImageView::null();
             let index = if let Some(pages) = self.pages.as_mut() {
-                match pages.take_slot(label, false) {
+                match pages.take_slot(label, pages::SlotKind::Own) {
                     Some(slot) => {
                         array_view = self
                             .device
@@ -2333,7 +2333,8 @@ impl VulkanBackend {
             Some(at) => at,
             None => {
                 let layers = pages.layers_for(key, texel);
-                let Some(slot) = pages.take_slot(label, true) else {
+                let kind = if desc.mips > 1 { pages::SlotKind::World } else { pages::SlotKind::Gui };
+                let Some(slot) = pages.take_slot(label, kind) else {
                     // No slot left: a texture of its own that draws as the blank.
                     let t = self.make_texture(desc, label, vk::ImageUsageFlags::TRANSFER_SRC);
                     return t;

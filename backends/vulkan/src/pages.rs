@@ -14,6 +14,14 @@ use gpu_allocator::vulkan::Allocation;
 
 use crate::nobindless::{LAYER_BITS, LAYERS, Paged};
 
+/// What a page holds, which decides its slot (`Pages::take_slot`).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum SlotKind {
+    World,
+    Gui,
+    Own,
+}
+
 /// A shared page: the image and its 2D array view, its layers' use.
 pub struct Page {
     pub image: vk::Image,
@@ -112,22 +120,38 @@ impl Pages {
         unsafe { device.update_descriptor_sets(&writes, &[]) };
     }
 
-    /// A free slot, or None (logged once) when all are taken: the lowest for a shared page, the
-    /// highest for a page of its own (render targets), so the shared pages, which shaders read by
-    /// varying indices, sit in the slots a shader switches over (`Paged::switched`).
-    pub fn take_slot(&mut self, label: &str, shared: bool) -> Option<u32> {
-        let at = if shared {
-            self.free_slots.iter().enumerate().min_by_key(|(_, s)| **s)
-        } else {
-            self.free_slots.iter().enumerate().max_by_key(|(_, s)| **s)
-        }
-        .map(|(i, _)| i);
+    /// A free slot, or None (logged once) when all are taken. Shaders switch over slots
+    /// `0..switched` (`Paged::switched`) for reads whose page varies, and read the others at a
+    /// varying index, which is slow on some GPUs (Mali): so a world page (mipmapped: blocks,
+    /// items, distant trees) takes the lowest free slot, a GUI page (no mips) the lowest past the
+    /// switch while there is one, and a page of its own (render targets, read by uniform
+    /// indices) the highest.
+    pub fn take_slot(&mut self, label: &str, kind: SlotKind) -> Option<u32> {
+        let switched = self.paged.switched;
+        let lowest = |from: u32| {
+            self.free_slots
+                .iter()
+                .enumerate()
+                .filter(|(_, s)| **s >= from)
+                .min_by_key(|(_, s)| **s)
+                .map(|(i, _)| i)
+        };
+        let at = match kind {
+            SlotKind::World => lowest(0),
+            SlotKind::Gui => lowest(switched).or_else(|| lowest(0)),
+            SlotKind::Own => self
+                .free_slots
+                .iter()
+                .enumerate()
+                .max_by_key(|(_, s)| **s)
+                .map(|(i, _)| i),
+        };
         let s = at.map(|i| self.free_slots.swap_remove(i));
         if let Some(s) = s
-            && shared
-            && s == self.paged.switched
+            && kind == SlotKind::World
+            && s == switched
         {
-            log::warn!("texture pages: shared pages past the first {} slots ({label}): read without the switch", self.paged.switched);
+            log::warn!("texture pages: world pages past the first {switched} slots ({label}): read without the switch");
         }
         // How many the game uses, now and then (to size the table on GPUs that pay per slot).
         let used = self.paged.pages as usize - self.free_slots.len();
