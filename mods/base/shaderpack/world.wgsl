@@ -2982,7 +2982,10 @@ fn vs_lod(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> V
     if cover {
         // The plant's cell, on the ground its block stands on, a little over it.
         let xz = far_cover_corner(lod_pos(w0, w2), corner.xz);
-        at = vec3(xz.x, FAR_COVER_LIFT, xz.y);
+        // Debug (counting build): `look_crown_test` 4096 lifts the cover 1.5 blocks, to tell a
+        // square drawn under the ground from one never drawn.
+        let lift = select(FAR_COVER_LIFT, 1.5, (u32(fantasy_opt(OPT_CROWN_TEST)) & 4096u) != 0u);
+        at = vec3(xz.x, lift, xz.y);
     }
     let local = (lod_pos(w0, w2) + at) * vec3(scale, 1.0, scale) - vec3(0.0, 0.125, 0.0);
     let pos = finish(local, vec4<i32>(origin.xyz, 0));
