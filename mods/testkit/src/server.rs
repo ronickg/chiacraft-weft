@@ -36,6 +36,9 @@ static STASH: Storage = Storage::named("testkit:stash");
 static LIT: EntityEffect = EntityEffect::named("lit");
 /// Shows what is in its one slot.
 static PEDESTAL: Block = Block::named("pedestal");
+/// A plain block only tests place, the one whose properties `register` sets from outside its own
+/// registration (`tests::extend::block_properties`).
+static PROBE_BLOCK: Block = Block::named("probe_block");
 pub static COUNT_MARKS: Config<bool> = Config::named("count_marks");
 /// Every player who joins becomes an operator (level 4), for scripted runs of several games in
 /// one world: the host passes `--config testkit:op_joiners=true`, its own player already is one.
@@ -270,8 +273,12 @@ pub fn register(r: &mut Registry) {
         }
     });
     r.stack_component(&SECRET, abi::stack_flags::SERVER_ONLY | abi::stack_flags::NO_SAVE);
-    // Block properties are components: another mod's block glows blue (testkit is never shipped).
-    r.set("base:mossy_cobblestone", &LIGHT, [0, 0, 9]);
+    // Block properties are components: a block given blue light after its registration, by a
+    // set of its own (testkit is never shipped). Testkit's own block, placed only by the test:
+    // on base's mossy cobblestone (until 12-04) every scripted run had blue lamps in the world's
+    // mossy rocks, the path tracer's night forest glowing with them (gd_probe4).
+    r.block(&PROBE_BLOCK).texture("varied_cube").no_item();
+    r.set("testkit:probe_block", &LIGHT, [0, 0, 9]);
     // Switches for the tests of the extension mechanisms, off unless a test turns them on.
     r.config(&PROTECT_GOLD).bool(false).world();
     r.config(&PEACE).bool(false).world();
@@ -1301,6 +1308,44 @@ const OPS: &[(&str, &str, Run)] = &[
             .iter()
             .zip(&counts)
             .map(|(n, k)| format!("{n}={k}"))
+            .collect::<Vec<_>>()
+            .join(" "))
+    }),
+    ("lights", "<r:int>", |w, cmd, _, me| {
+        // The light sources within `r` of the player (not far above or below), by block: every
+        // non-air block whose own block light is 8 or more and no less than its six neighbours',
+        // how many, the brightest level and one place (the PT forest's level-9 glow, 12-04).
+        let r: i32 = int(cmd, "r")?;
+        let up = r.min(40);
+        let bl = |p: [i32; 3]| weft_sdk::abi::light::block(w.light(p));
+        let mut found: std::collections::BTreeMap<String, (u32, u32, [i32; 3])> = Default::default();
+        for y in me[1] - up..=me[1] + up {
+            for z in me[2] - r..=me[2] + r {
+                for x in me[0] - r..=me[0] + r {
+                    let state = w.block([x, y, z]);
+                    if state == 0 {
+                        continue;
+                    }
+                    let l = bl([x, y, z]);
+                    if l < 8 {
+                        continue;
+                    }
+                    let peak = [[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]]
+                        .iter()
+                        .all(|d| bl([x + d[0], y + d[1], z + d[2]]) <= l);
+                    if peak {
+                        let e = found
+                            .entry(name_of(ek::BLOCK, block_of(state)).to_string())
+                            .or_insert((0, 0, [x, y, z]));
+                        e.0 += 1;
+                        e.1 = e.1.max(l);
+                    }
+                }
+            }
+        }
+        Ok(found
+            .iter()
+            .map(|(n, (k, l, p))| format!("{n}={k} (light {l}, at {} {} {})", p[0], p[1], p[2]))
             .collect::<Vec<_>>()
             .join(" "))
     }),
