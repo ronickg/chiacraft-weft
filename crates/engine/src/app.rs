@@ -1739,12 +1739,18 @@ impl Running {
         if self.pack_held {
             return;
         }
-        let Some((t, Some(pack))) = self.world_warm.take() else { return };
+        // chiacraft (android-shaders, 12-04): looked at, not taken: the engine's own warm (no pack)
+        // is what `shaders_compiling` holds the join for. Taken here each frame of the wait, it was
+        // dropped at once, uncancelled: the join went on, `WorldRenderer::new` compiled the world
+        // set again on the main thread (61 s cold on an A22) while the dropped warm went on behind
+        // beside it, and the other renderers it held (particles, models, sky) were made at the
+        // join one by one (52 s, particles 24.7 s).
+        let Some((t, Some(pack))) = self.world_warm.clone() else { return };
         if self.pack_just_in.as_ref() == Some(&pack) {
             // Compiled already: a short wait (`shaders_compiling`), not a hold.
-            self.world_warm = Some((t, Some(pack)));
             return;
         }
+        self.world_warm = None;
         if !self.gpu.warming(t) {
             log::info!("world shader warmed ahead");
             return;
@@ -5637,6 +5643,7 @@ fn enter_world(r: &mut Running) {
         r.hud_since.get_or_insert(now);
         if g.client.preparing_since.take().is_some() {
             crate::chiacraft::join_timeline::end("in the world: the entry screens closed");
+            weft_render::crumb::set_world_open();
             r.entering = None;
             r.screens.clear();
             r.quads_dirty = true;
