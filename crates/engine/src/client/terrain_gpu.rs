@@ -573,6 +573,9 @@ pub struct GpuTerrain {
     desc: Option<((u32, u64), Vec<i32>, usize, bool)>,
     /// Set once the pipeline works: the terrain thread sends jobs here instead of to the CPU.
     pub on: Arc<AtomicBool>,
+    /// chiacraft (first-compile-5): made with no pipelines while its computes compiled ahead
+    /// (`ready_now` makes them).
+    deferred: bool,
 }
 
 /// The terrain's pipelines: label and entry point.
@@ -632,6 +635,58 @@ impl GpuTerrain {
     }
 
     pub fn new(gpu: &mut dyn Backend, assets: &crate::assets::Assets, rx: Receiver<Job>, on: Arc<AtomicBool>) -> GpuTerrain {
+        // chiacraft (first-compile-5): its computes still compiling ahead (`precompile`, a cold
+        // first start: 70-150 s on a 3060 laptop): the world opens without waiting for them, its
+        // terrain made on the CPU (the same bits) and no distant tiles until `ready_now` makes the
+        // pipelines from what they compiled.
+        let deferred = enabled() && gpu.compiling();
+        let (lod_tx, lod_rx) = crossbeam_channel::unbounded();
+        let mut t = GpuTerrain {
+            pipeline: None,
+            columns: None,
+            lod_pipeline: None,
+            lod_openings: None,
+            far_lod_pipeline: None,
+            rx,
+            queue: VecDeque::new(),
+            sorted_for: (glam::IVec2::ZERO, 0),
+            dropped_logged: std::time::Instant::now(),
+            lod_tx,
+            lod_shader: None,
+            lod_rx,
+            lod_queue: VecDeque::new(),
+            slots: Vec::new(),
+            desc: None,
+            on,
+            deferred,
+        };
+        if deferred {
+            log::info!("GPU terrain: its computes still compiling ahead; terrain made on the CPU until they are, distant tiles after");
+        } else {
+            t.make(gpu, assets);
+        }
+        t
+    }
+
+    /// chiacraft (first-compile-5): a deferred `new`'s pipelines made once the computes compiled
+    /// ahead are in (`Backend::compiling` false: found compiled, no wait); the distant tiles'
+    /// shader then, for `Lod::set_shader`. Call each frame; Some once.
+    pub fn ready_now(&mut self, gpu: &mut dyn Backend, assets: &crate::assets::Assets) -> Option<Option<u64>> {
+        if !self.deferred || gpu.compiling() {
+            return None;
+        }
+        self.deferred = false;
+        let started = std::time::Instant::now();
+        self.make(gpu, assets);
+        log::info!(
+            "GPU terrain ready in {:.0} ms: {}",
+            started.elapsed().as_secs_f32() * 1000.0,
+            if self.pipeline.is_some() { "terrain on the GPU, distant tiles coming" } else { "unavailable, on the CPU" }
+        );
+        Some(self.lod_shader)
+    }
+
+    fn make(&mut self, gpu: &mut dyn Backend, assets: &crate::assets::Assets) {
         let (shader, land) = Self::shader(assets, true);
         let pipelines = shader.and_then(|s| {
             let mut create = |(label, entry)| {
@@ -689,7 +744,8 @@ impl GpuTerrain {
                 (None, None, None, None, None, None)
             }
         };
-        on.store(pipeline.is_some() && enabled(), Ordering::Relaxed);
+        self.on
+            .store(pipeline.is_some() && enabled(), Ordering::Relaxed);
         LAND_READY.store(pipeline.is_some() && land, Ordering::Relaxed);
         if gpu_land_on() || gpu_land_tiles_on() {
             log::info!(
@@ -699,25 +755,12 @@ impl GpuTerrain {
                 if pipeline.is_some() && land { "on" } else { "off, its landform stays on the CPU" }
             );
         }
-        let (lod_tx, lod_rx) = crossbeam_channel::unbounded();
-        GpuTerrain {
-            pipeline,
-            columns,
-            lod_pipeline,
-            lod_openings,
-            far_lod_pipeline,
-            rx,
-            queue: VecDeque::new(),
-            sorted_for: (glam::IVec2::ZERO, 0),
-            dropped_logged: std::time::Instant::now(),
-            lod_tx,
-            lod_shader,
-            lod_rx,
-            lod_queue: VecDeque::new(),
-            slots: Vec::new(),
-            desc: None,
-            on,
-        }
+        self.pipeline = pipeline;
+        self.columns = columns;
+        self.lod_pipeline = lod_pipeline;
+        self.lod_openings = lod_openings;
+        self.far_lod_pipeline = far_lod_pipeline;
+        self.lod_shader = lod_shader;
     }
 
     /// Frees its buffers, once the workers reading them are done.

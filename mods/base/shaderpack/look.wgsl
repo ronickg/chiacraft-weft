@@ -442,9 +442,22 @@ fn bliss_exposure(mean: f32) -> f32 {
 const OPT_DARK_ROOMS: u32 = 161u;
 // How far the eye is under cover, 0..1: by how little sky light reaches it (`scene.frame_look.y`, the
 // engine's, eased 1.5 s; level 6 and under all, 12 and over none), times `base:look_dark_rooms`. Rooms
-// and caves, by day and by night; not the open land at night (its sky light is full).
+// and caves, by day and by night; the open land at night only by `dark_night_cover` (its sky light is full).
 fn dark_room_cover() -> f32 {
-    return (1.0 - smoothstep(0.4, 0.8, clamp(scene.frame_look.y, 0.0, 1.0))) * clamp(fantasy_opt(OPT_DARK_ROOMS), 0.0, 1.0);
+    let room = (1.0 - smoothstep(0.4, 0.8, clamp(scene.frame_look.y, 0.0, 1.0))) * clamp(fantasy_opt(OPT_DARK_ROOMS), 0.0, 1.0);
+    return max(room, dark_night_cover());
+}
+// `base:look_dark_nights`: the open land at night lifted as little as a room, by the moon, 0..1 (1 default; Ronald, 12-04: "Yes, default").
+const OPT_DARK_NIGHTS: u32 = 162u;
+// How dark the open night is kept, 0..1: with the sun down, by how little moon there is (`moon_light`,
+// 1 full, 0 new), times `base:look_dark_nights`. A new moon's land is lifted no more than a cave, so a
+// torch's pool fades to dark (Ronald, 12-04: "fairly dark in the night ... walk around with like a
+// torch"); a full moon's is lifted as before ("if it's a moon night, then it can be lighter"). The
+// open land at a new moon came out with a torch 7 blocks off lighting all 25 blocks of a platform,
+// a campfire lighting the land to the view's edge (nd_audit, dev aa69713ee).
+fn dark_night_cover() -> f32 {
+    let night = 1.0 - smoothstep(-0.12, 0.02, scene.sun.y);
+    return night * (1.0 - moon_light()) * clamp(fantasy_opt(OPT_DARK_NIGHTS), 0.0, 1.0);
 }
 // Bliss's Purkinje (composite11.fsh, method): with a dark view the dim pixels slide toward its
 // rods' blue-grey (0.4 0.7 1.0 x 5 of their luma), by its rod exposure from the rods' own mean
