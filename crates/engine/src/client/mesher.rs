@@ -390,11 +390,12 @@ fn draw_block(
                         crate::gpu_layout::face_record([x, y, z], dir as u32, ao, l.tint as u32, cube.turn[dir] as u32, tex, biome, light);
                     // chiacraft: its back face hidden by the same block behind it (leaves in a
                     // crown): its holes would show past the crown, the sky from under a canopy.
-                    // Not with `core:mc_leaves`, which draws the faces between leaves as
-                    // Minecraft's fancy leaves do: the holes show those, lit, and the fill's dark
-                    // average covered them (the plain look's shaded leaves luma 16 against
-                    // vanilla's 23, Trees, 11-06).
-                    if k == 0 && culls_same(info) && !mc_leaves() {
+                    // With `core:mc_leaves` the faces between leaves are drawn as Minecraft's fancy
+                    // leaves only near the eye (`MC_LEAVES_NEAR` in the shaders, Ronald 12-04: "near
+                    // only", the cheaper one); past it this face fills its holes as before. Near, the
+                    // fill is left off: the holes show those faces, lit, and the fill's dark average
+                    // covered them (the plain look's shaded leaves luma 16 against vanilla's 23).
+                    if k == 0 && culls_same(info) {
                         let [bx, by, bz] = NORMALS[dir ^ 1];
                         if c.states[n.states[pidx(x + bx, y + by, z + bz)] as usize].block == info.block {
                             rec[0] |= crate::gpu_layout::face::BACKED;
@@ -403,6 +404,11 @@ fn draw_block(
                     // A face into leaves (`core:mc_leaves` only: `leafy` holds leaves only then).
                     if leafy(ni) {
                         rec[0] |= crate::gpu_layout::face::INNER;
+                        // chiacraft: into the same leaf block, a face only `core:mc_leaves` draws:
+                        // the shaders leave it out past `MC_LEAVES_NEAR`.
+                        if culls_same(info) && c.states[n.states[ni] as usize].block == info.block {
+                            rec[0] |= crate::gpu_layout::face::SAME_LEAF;
+                        }
                     }
                     mesh.faces[if k == 0 { info.layer as usize } else { UPPER }].push(rec);
                 }
