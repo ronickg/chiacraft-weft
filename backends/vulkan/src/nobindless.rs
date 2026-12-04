@@ -9,7 +9,9 @@
 //! between pixels (a block face's texture, a glyph), the sample runs in a loop that takes one page
 //! at a time: the first active invocation's page (`subgroupBroadcastFirst`), sampled by those that
 //! want it, which then leave; the rest go round again (the "waterfall" loop). Implicit gradients
-//! are taken before the loop, so filtering and anisotropy stay as they were. Stages without
+//! are taken before the loop, so filtering and anisotropy stay as they were. When the whole
+//! subgroup wants one page (`subgroupAll`, most reads) it is read once, as written, without the
+//! loop: explicit-gradient samples in a loop made the Mali-G52 ~15x slower than its bindless peers. Stages without
 //! subgroup operations (the vertex stage on Mali) index directly.
 
 use naga::{
@@ -133,7 +135,10 @@ pub fn rewrite(module: &Module, info: &ModuleInfo, stage: ShaderStage, paged: Pa
         m.entry_points[i].function = f;
         r.map_err(|e| format!("{}: {e}", m.entry_points[i].name))?;
     }
-    let new_info = Validator::new(ValidationFlags::all(), Capabilities::all())
+    // Without the uniformity check: the fast path's implicit-gradient sample sits under a
+    // subgroup vote, which naga counts as varying; a fragment subgroup holds whole quads, so its
+    // quads are uniform there (the original shader was checked with it).
+    let new_info = Validator::new(ValidationFlags::all() - ValidationFlags::CONTROL_FLOW_UNIFORMITY, Capabilities::all())
         .subgroup_stages(ShaderStages::all())
         .subgroup_operations(SubgroupOperationSet::all())
         .validate(&m)
@@ -252,6 +257,8 @@ fn rewrite_function(
         if site.varies && !waterfall {
             direct[usize::from(matches!(user, Expression::ImageQuery { .. }))] += 1;
         }
+        // The read as written, for the fast path (implicit gradients where it had them).
+        let fast_user = user.clone();
         // Implicit gradients, taken before the loop.
         if in_loop && let Expression::ImageSample { coordinate, level, gather: None, .. } = &mut user {
             let coordinate = *coordinate;
@@ -304,6 +311,39 @@ fn rewrite_function(
                 .append(naga::LocalVariable { name: None, ty, init: None }, Span::UNDEFINED);
             let pointer = new.append(Expression::LocalVariable(local), Span::UNDEFINED);
             let chosen = new.append(Expression::SubgroupOperationResult { ty: u32_ty }, Span::UNDEFINED);
+            // Fast path: the whole subgroup on one page (most of the time: a face, a glyph run),
+            // one read with that page, as the shader wrote it.
+            let first_page = new.append(Expression::SubgroupOperationResult { ty: u32_ty }, Span::UNDEFINED);
+            block.push(
+                Statement::SubgroupGather { mode: GatherMode::BroadcastFirst, argument: page, result: first_page },
+                Span::UNDEFINED,
+            );
+            let at = new.len();
+            let same = new.append(Expression::Binary { op: BinaryOperator::Equal, left: first_page, right: page }, Span::UNDEFINED);
+            emit(&mut block, &new, at);
+            let bool_ty = m.types.insert(
+                Type { name: None, inner: TypeInner::Scalar(Scalar::BOOL) },
+                Span::UNDEFINED,
+            );
+            let all = new.append(Expression::SubgroupOperationResult { ty: bool_ty }, Span::UNDEFINED);
+            block.push(
+                Statement::SubgroupCollectiveOperation {
+                    op: naga::SubgroupOperation::All,
+                    collective_op: naga::CollectiveOperation::Reduce,
+                    argument: same,
+                    result: all,
+                },
+                Span::UNDEFINED,
+            );
+            let mut fast = Block::new();
+            let at = new.len();
+            let image = new.append(Expression::Access { base: global, index: first_page }, Span::UNDEFINED);
+            let mut fast_user = fast_user;
+            set_image(&mut fast_user, image);
+            let value = new.append(fast_user, Span::UNDEFINED);
+            emit(&mut fast, &new, at);
+            fast.push(Statement::Store { pointer, value }, Span::UNDEFINED);
+            // Otherwise the waterfall, a page at a time, with the gradients taken above.
             let mut body = Block::new();
             body.push(Statement::SubgroupGather { mode: GatherMode::BroadcastFirst, argument: page, result: chosen }, Span::UNDEFINED);
             let at = new.len();
@@ -318,7 +358,9 @@ fn rewrite_function(
             accept.push(Statement::Store { pointer, value }, Span::UNDEFINED);
             accept.push(Statement::Break, Span::UNDEFINED);
             body.push(Statement::If { condition: mine, accept, reject: Block::new() }, Span::UNDEFINED);
-            block.push(Statement::Loop { body, continuing: Block::new(), break_if: None }, Span::UNDEFINED);
+            let mut slow = Block::new();
+            slow.push(Statement::Loop { body, continuing: Block::new(), break_if: None }, Span::UNDEFINED);
+            block.push(Statement::If { condition: all, accept: fast, reject: slow }, Span::UNDEFINED);
             Expression::Load { pointer }
         };
         let r = new.append(replaced, Span::UNDEFINED);
