@@ -182,7 +182,7 @@ hashes: `rtx-parity.md`, "PARKED".
   real sun disc (153, 4.65), both in dev (533a1810c). Vine faces lit through real gaps are marked
   "ours more correct".
 
-**Fixed, in the branch, READY, not merged:**
+**Fixed, merged into dev 12-03 (e118d29a1):**
 - **Subsurface (16) and leaf speckle (53's kin):** white dots on the nave's leaf mass. The carrier:
   leaf pixels flickering out of the trace and keeping the raster's undenoised leaf light. The fix,
   4c47de7ae, `RT_CUTOUT_AT`, is in the branch. Next after merging: one look of the merged dev.

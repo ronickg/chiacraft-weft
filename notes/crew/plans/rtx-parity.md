@@ -201,9 +201,9 @@ No RTX runs queued; nothing of ours is running or locked on the 5090. A fresh se
 
 - **Branch** `claude/rtx-parity-1203-1b69fa` (worktree `.claude/worktrees/rtx-parity-1203-1b69fa`), head
   e118d29a1. Dev 9554ad522 is merged in (59c6e2164); niced `cargo check --workspace --all-targets`
-  clean, naga 27 ok. **READY sent to Manager, not merged into dev yet.** Already in dev: exact alpha
+  clean, naga 27 ok. **Merged into dev by the Manager on 12-03 (e118d29a1; the over-3x count above S0 accepted: C1 looks like S0 full size).** Already in dev: exact alpha
   (152) and the real sun disc (153, 4.65 as made), merged as 533a1810c.
-- **Waiting in the branch for that merge:**
+- **In that merge:**
   - 4c47de7ae, the leaf speckle fix. The engine prelude's `RT_CUTOUT_AT` (ENGINE_CHANGES line) under
     `base:look_pt_cutout_drawn` (157, on as made): the tracer's test of a drawn surface decides
     cutouts by where the raster drew them. d159 results:
