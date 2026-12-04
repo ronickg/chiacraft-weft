@@ -523,11 +523,7 @@ pub static LOOK_SUN_WHITE: Config<f32> = Config::named("look_sun_white");
 /// (`far_crown_sss`); and for a merged far cell of leaves (an imported world's trees), 32 the crown flag (every
 /// crown term on it), 64 only the colour from the opaque texels, 128 none of it (as before 12-03: since then a merged
 /// leaf cell is lit as a crown with the opaque texels' colour and no turned-face shade, 32 + 8 + 2 of the sweep).
-/// 256 leaves a finer far tile's leaf faces (textured, not merged) as before 12-03 (since then they are lit
-/// the same way, without the clumps). 512 (a test): near leaf cubes take their mip from the texel footprint's longer
-/// side, as the GPU's own choice (Bliss's), not its shorter (`sample_cutout`). 1024 (a test): a leaf face's holes
-/// with leaves behind them show those leaves' own colour, not a third of it (`backed_hole`). 2048 (debug): far faces in
-/// their class's colour (`vs_lod`, `lod_color`; the coarsest tiles magenta).
+/// 2048 (debug): far faces in their class's colour (`vs_lod`, `lod_color`; the coarsest tiles magenta).
 /// World.wgsl `vs_lod`, `lod_color`.
 pub static LOOK_CROWN_TEST: Config<f32> = Config::named("look_crown_test");
 /// How far grass and flowers stand, in blocks (Ronald, 12-03, on the r25 crops: "the grass on Bliss is
