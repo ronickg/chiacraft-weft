@@ -5014,10 +5014,11 @@ fn record_passes(r: &mut Running, info: &weft_render::FrameInfo, world_info: &we
         drop(s);
         let s = crate::diag::span("wires and sun");
         g.client.update_wires(&mut *r.gpu, &r.textures);
-        // `core:rt_shadows` or `core:ground_map` changed: the world shader composed again, tracing
-        // or not, with the ground map or not, compiled behind while the one in use draws, and put
-        // in before this frame's draws once compiled (`finish_reload`).
-        if g.client.rt_switch(&mut *r.gpu) || g.client.render.ground_switch() {
+        // `core:rt_shadows`, `core:ground_map` or a look switch the pack bakes (`packs::bake_slots`)
+        // changed: the world shader composed again, tracing or not, with the ground map or not,
+        // compiled behind while the one in use draws, and put in before this frame's draws once
+        // compiled (`finish_reload`).
+        if g.client.rt_switch(&mut *r.gpu) || g.client.render.ground_switch() || g.client.render.bake_switch() {
             g.client
                 .render
                 .reload_shaders_behind(&mut *r.gpu, &r.textures, &r.assets);

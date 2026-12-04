@@ -149,8 +149,9 @@ pub fn merge_effects() -> bool {
     pack_flag("merge_effects")
 }
 
-/// The `pack.cfg` the options were read from, when it was written, and the names in it.
-type OptionsRead = Option<(PathBuf, Option<std::time::SystemTime>, Vec<String>)>;
+/// The `pack.cfg` the options were read from, when it was written, the names in it, and the slots
+/// of those it bakes (`bake`).
+type OptionsRead = Option<(PathBuf, Option<std::time::SystemTime>, Vec<String>, Vec<usize>)>;
 
 /// The most settings a pack's `options` line can name (`Scene::options`, four to a row).
 pub const MAX_OPTIONS: usize = 192;
@@ -161,28 +162,45 @@ pub const MAX_OPTIONS: usize = 192;
 /// pack's look can be tuned in the game's settings and swept with `--config` without editing
 /// shaders. Read again when the file changes.
 pub fn pack_options() -> Vec<String> {
+    options_read().0
+}
+
+/// chiacraft: the slots in `pack_options` of the settings the chosen pack bakes into its world
+/// shader (`bake = a, b, ...` in its `pack.cfg`, each also in `options`): the world shader is
+/// composed with their values as constants (`gpu_layout::Bake`, `BAKE_OPT_<slot>`), so the code a
+/// switch leaves out is not in its pipelines at all, and is compiled again behind when one changes
+/// (`WorldRenderer::bake_switch`). A uniform branch still weighs on NVIDIA's compiler: chiacraft's
+/// `base:look_chain` and `base:look_sky_phys` as uniforms left 1.05 M live words in the 3060
+/// laptop's translucent shader, as constants 0.43 M (first-compile-3, 12-04).
+pub fn bake_slots() -> Vec<usize> {
+    options_read().1
+}
+
+fn options_read() -> (Vec<String>, Vec<usize>) {
     static CACHE: RwLock<OptionsRead> = RwLock::new(None);
-    let Some(dir) = SHADER_PACK.read().unwrap().clone() else { return Vec::new() };
+    let Some(dir) = SHADER_PACK.read().unwrap().clone() else { return (Vec::new(), Vec::new()) };
     let path = dir.join("pack.cfg");
     let stamp = std::fs::metadata(&path).and_then(|m| m.modified()).ok();
-    if let Some((d, t, names)) = &*CACHE.read().unwrap()
+    if let Some((d, t, names, bake)) = &*CACHE.read().unwrap()
         && *d == dir
         && *t == stamp
     {
-        return names.clone();
+        return (names.clone(), bake.clone());
     }
-    let names: Vec<String> = std::fs::read_to_string(&path)
-        .unwrap_or_default()
-        .lines()
-        .filter_map(|l| l.split_once('='))
-        .filter(|(k, _)| k.trim() == "options")
-        .flat_map(|(_, v)| {
-            v.split(',')
-                .map(|n| n.trim().to_string())
-                .collect::<Vec<_>>()
-        })
-        .filter(|n| !n.is_empty())
-        .collect();
+    let text = std::fs::read_to_string(&path).unwrap_or_default();
+    let list = |key: &str| -> Vec<String> {
+        text.lines()
+            .filter_map(|l| l.split_once('='))
+            .filter(|(k, _)| k.trim() == key)
+            .flat_map(|(_, v)| {
+                v.split(',')
+                    .map(|n| n.trim().to_string())
+                    .collect::<Vec<_>>()
+            })
+            .filter(|n| !n.is_empty())
+            .collect()
+    };
+    let names = list("options");
     if names.len() > MAX_OPTIONS {
         // A silent drop left settings reading 0 in the shaders (96 used to be the cap): say which.
         log::error!(
@@ -192,8 +210,31 @@ pub fn pack_options() -> Vec<String> {
         );
     }
     let names: Vec<String> = names.into_iter().take(MAX_OPTIONS).collect();
-    *CACHE.write().unwrap() = Some((dir, stamp, names.clone()));
-    names
+    let mut bake = Vec::new();
+    for b in list("bake") {
+        match names.iter().position(|n| *n == b) {
+            Some(i) => bake.push(i),
+            None => log::error!("shader pack: bakes {b}, which is not in its options"),
+        }
+    }
+    *CACHE.write().unwrap() = Some((dir, stamp, names.clone(), bake.clone()));
+    (names, bake)
+}
+
+/// chiacraft: the values the chosen pack's baked options have now (`bake_slots`), by slot.
+pub fn bake_options() -> Vec<(usize, f32)> {
+    let (names, slots) = options_read();
+    slots
+        .into_iter()
+        .map(|i| (i, crate::config::by_name(&names[i]).map_or(0.0, |id| crate::config::get(id) as f32)))
+        .collect()
+}
+
+/// chiacraft: what the world shader composed now bakes (`gpu_layout::set_bake_prelude`): the HDR
+/// world (set once at start), whether the pack's sky works the look out once a frame
+/// (`fs_frame_look`, so `scene.frame_look.x` is set in the world's passes), and `bake_options`.
+pub fn bake_wanted() -> crate::gpu_layout::Bake {
+    crate::gpu_layout::Bake { hdr: crate::post::hdr(), frame_look: pack_uses("sky.wgsl", "fn fs_frame_look"), opts: bake_options() }
 }
 
 /// `name = true` in the chosen shader pack's `pack.cfg`.

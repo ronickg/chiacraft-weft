@@ -738,6 +738,12 @@ impl Sky {
             let buf = crate::gpu_layout::frame_buffer(gpu, &mut self.buffers, frame.slot, n, stride, usage::STORAGE, "sky");
             gpu.mapped(buf)[..self.list.len() * stride as usize].copy_from_slice(bytemuck::cast_slice(&self.list));
             self.overlay = (over > 0).then_some((buf, 1, over));
+            // chiacraft: a world opened with no sky to see still gets the pack's frame look once
+            // (later frames keep the last one, as after the sky was seen): the world shader has it
+            // as a constant (`gpu_layout::Bake::frame_look`), so `scene.frame_look.x` is never 0 there.
+            if self.frame_look.scene[0] == 0.0 {
+                self.frame_look.frame(gpu, buf, scene, None);
+            }
             list.pipeline(pipe);
             list.bind(bind::sky::OBJECTS, buf);
             list.bind(bind::sky::SCENE, scene);
