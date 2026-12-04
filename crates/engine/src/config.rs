@@ -912,6 +912,9 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
         number("core:invert_y", ck::BOOL, 0.0, 0.0, 1.0, 0.0),
         // Buttons and steering for fingers (`touch`), on where the screen is the only input.
         number("core:touch_controls", ck::BOOL, cfg!(target_os = "android") as u8 as f64, 0.0, 1.0, 0.0),
+        // chiacraft (phone-controls, 12-04): the touch controls' buzz and how see-through they are.
+        number("core:touch_haptics", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
+        number("core:touch_opacity", ck::INT, 80.0, 20.0, 100.0, 5.0),
         number("core:auto_jump", ck::BOOL, cfg!(target_os = "android") as u8 as f64, 0.0, 1.0, 0.0),
         string("core:debug_lines", ""),
         string("core:name", &user),
@@ -1322,7 +1325,7 @@ const PAGES: [(&str, &[&str]); 6] = [
             "terrain_gpu",
         ],
     ),
-    ("core:controls", &["sensitivity", "invert_y", "auto_jump"]),
+    ("core:controls", &["sensitivity", "invert_y", "auto_jump", "touch_haptics", "touch_opacity"]),
     ("core:accessibility", &["fov_effects", "camera_bob"]),
     ("core:profile", &["skin_model", "first_person_model", "show_avatars"]),
     ("core:chat_settings", &["chat_width", "chat_height", "chat_height_closed", "chat_opacity", "chat_visibility"]),

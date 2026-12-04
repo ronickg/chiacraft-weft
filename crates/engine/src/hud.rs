@@ -288,6 +288,11 @@ pub struct Hud {
     names: Vec<String>,
     /// Where the joystick's knob is from its middle (`touch::Touches::knob`).
     pub knob: glam::Vec2,
+    /// chiacraft (phone-controls): the touch buttons shown pressed and whether a finger steers
+    /// (`touch::Touches::pressed`).
+    pub pressed: (Vec<String>, bool),
+    /// chiacraft (phone-controls): how far the floating joystick sits from its own spot.
+    pub stick_shift: glam::Vec2,
     /// chiacraft: the screen's edges kept clear, GUI pixels (`touch::safe_area`), and those the
     /// current tree was built with.
     pub safe: [f32; 4],
@@ -504,7 +509,29 @@ impl Hud {
                 .wrapping_add((f.0 as u64) << 8 | f.1 as u64)
         });
         let (touch, knob) = (crate::settings::touch_controls(), self.knob);
-        let touch_buttons = if touch { crate::touch::buttons() } else { Vec::new() };
+        // chiacraft (phone-controls): sizes are dp, drawn in GUI pixels at this scale.
+        let touch_buttons: Vec<crate::touch::Button> = if touch {
+            crate::touch::buttons()
+                .into_iter()
+                .map(|b| crate::touch::Button { size: crate::touch::gui(b.size), ..b })
+                .collect()
+        } else {
+            Vec::new()
+        };
+        let touch_opacity = crate::settings::touch_opacity();
+        // How solid at rest and pressed (research, 12-04: about half at rest, 85-90% pressed; half was lost over leaves, so 68% by default).
+        let (rest_a, down_a) = (0.85 * touch_opacity, touch_opacity.max(0.9));
+        let touch_look = {
+            use std::hash::{Hash, Hasher};
+            let mut h = rustc_hash::FxHasher::default();
+            self.pressed.hash(&mut h);
+            self.stick_shift.round().as_ivec2().to_array().hash(&mut h);
+            crate::touch::gui_per_dp().to_bits().hash(&mut h);
+            touch_opacity.to_bits().hash(&mut h);
+            h.finish()
+        };
+        let pressed = self.pressed.clone();
+        let stick_shift = self.stick_shift.round();
         let key = (
             debug,
             chat_visible,
@@ -521,7 +548,7 @@ impl Hud {
             size,
             (held.item, held.data, fade, blocked),
             shown_steps,
-            (touch, knob.round().as_ivec2().to_array(), crate::touch::generation()),
+            (touch, knob.round().as_ivec2().to_array(), crate::touch::generation() ^ touch_look),
             menu_open,
         );
         let pilot = client.and_then(Client::active_helm_pilot);
@@ -840,7 +867,18 @@ impl Hud {
             Part::DebugHelp => debug_help(ui, groups, align, &mods_debug),
             Part::Touch(i) => {
                 let b = &touch_buttons[i];
-                ui.panel("touch_button", Style::default().size(b.size, b.size).center(), |ui| {
+                // chiacraft (phone-controls, 12-04): a round bronze button, see-through by the
+                // player's opacity (`core:touch_opacity`), lit amber while pressed or switched on.
+                let down = pressed.0.contains(&b.action);
+                let alpha = |a: f32| 0xFFFFFF00 | (a * 255.0).round().clamp(0.0, 255.0) as u32;
+                let fill = |side: f32| {
+                    Style::default()
+                        .size(side, side)
+                        .at_from([0.5, 0.5], 0.0, 0.0, [0.5, 0.5])
+                };
+                ui.container(Style::default().size(b.size, b.size), |ui| {
+                    let face = if down { "core:gui/touch_button_pressed" } else { "core:gui/touch_button" };
+                    ui.add(Kind::Image { texture: face.into(), color: alpha(if down { down_a } else { rest_a }) }, fill(b.size));
                     let placement = b.action == crate::input::PLACEMENT_MODE;
                     // chiacraft: the grid's own picture, a free block's when gridless.
                     let label = if placement {
@@ -850,33 +888,51 @@ impl Hud {
                     };
                     match label {
                         crate::touch::Label::Icon(icon) => {
-                            // chiacraft: whole GUI pixels of the 16-texel glyph (half of the side).
+                            // Whole GUI pixels of the 16-texel glyph, about half the side; pressed
+                            // a pixel lower, as the menu buttons.
                             let side = (b.size * 0.5).round().max(8.0);
+                            let at = Style::default()
+                                .size(side, side)
+                                .at_from([0.5, 0.5], 0.0, if down { 1.0 } else { 0.0 }, [0.5, 0.5]);
                             ui.add(
-                                Kind::Image { texture: format!("core:gui/{icon}"), color: 0xFFFFFFE0 },
-                                Style::default().size(side, side),
+                                Kind::Image {
+                                    texture: format!("core:gui/{icon}"),
+                                    color: alpha(if down { 1.0 } else { (rest_a * 1.4).min(1.0) }),
+                                },
+                                at,
                             );
                         }
                         crate::touch::Label::Text(name) => {
-                            let t = ui.text(text::plain(&name), "label");
-                            // As big as fits: the font's cells are 6 by 8 pixels.
-                            let fit = (b.size * 0.8 / (6.0 * name.chars().count().max(1) as f32)).min(b.size * 0.5 / 8.0);
-                            if let Some(t) = ui.text_mut(t) {
-                                t.wrap = false;
-                                t.scale = if placement { fit.min(fit.floor().max(1.0)) } else { fit.floor().max(1.0) };
-                            }
+                            ui.container(fill(b.size).center(), |ui| {
+                                let t = ui.text(text::plain(&name), "label");
+                                // As big as fits: the font's cells are 6 by 8 pixels.
+                                let fit = (b.size * 0.7 / (6.0 * name.chars().count().max(1) as f32)).min(b.size * 0.5 / 8.0);
+                                if let Some(t) = ui.text_mut(t) {
+                                    t.wrap = false;
+                                    t.scale = fit.floor().max(1.0);
+                                }
+                            });
                         }
                     }
                 });
             }
             Part::Stick => {
-                let side = crate::touch::stick_size();
-                ui.panel("touch_stick", Style::default().size(side, side), |ui| {
-                    let knob_side = side * (1.0 - 2.0 * crate::touch::KNOB_REACH);
+                let side = crate::touch::gui(crate::touch::stick_size());
+                let alpha = |a: f32| 0xFFFFFF00 | (a * 255.0).round().clamp(0.0, 255.0) as u32;
+                // Faint at rest where a thumb finds it; under the thumb wherever it landed.
+                let (sx, sy) = (stick_shift.x, stick_shift.y);
+                let (ring_a, knob_a) = if pressed.1 { (down_a * 0.8, down_a) } else { (rest_a * 0.7, rest_a) };
+                ui.container(Style::default().size(side, side), |ui| {
+                    let ring = Style::default()
+                        .size(side, side)
+                        .at_from([0.5, 0.5], sx, sy, [0.5, 0.5]);
+                    ui.add(Kind::Image { texture: "core:gui/touch_stick".into(), color: alpha(ring_a) }, ring);
+                    let knob_side = (side * (1.0 - 2.0 * crate::touch::KNOB_REACH)).round();
                     let at = Style::default()
                         .size(knob_side, knob_side)
-                        .at_from([0.5, 0.5], knob.x, knob.y, [0.5, 0.5]);
-                    ui.add(Kind::Container { class: Some("touch_knob".into()) }, at);
+                        .at_from([0.5, 0.5], knob.x + sx, knob.y + sy, [0.5, 0.5]);
+                    let texture = if pressed.1 { "core:gui/touch_knob_pressed" } else { "core:gui/touch_knob" };
+                    ui.add(Kind::Image { texture: texture.into(), color: alpha(knob_a) }, at);
                 });
             }
         };
