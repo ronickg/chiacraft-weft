@@ -708,7 +708,7 @@ wgsl_types! {
     f32 => "f32", 4, 4, u32 => "u32", 4, 4, i32 => "i32", 4, 4,
     [f32; 2] => "vec2<f32>", 8, 8, [f32; 3] => "vec3<f32>", 16, 12, [f32; 4] => "vec4<f32>", 16, 16,
     [u32; 4] => "vec4<u32>", 16, 16, [i32; 4] => "vec4<i32>", 16, 16,
-    [[f32; 4]; 3] => "array<vec4<f32>, 3>", 16, 48, [[f32; 4]; 4] => "mat4x4<f32>", 16, 64, [[f32; 4]; 6] => "array<vec4<f32>, 6>", 16, 96, [[f32; 4]; 8] => "array<vec4<f32>, 8>", 16, 128, [[f32; 4]; 12] => "array<vec4<f32>, 12>", 16, 192, [[f32; 4]; 16] => "array<vec4<f32>, 16>", 16, 256, [[f32; 4]; 20] => "array<vec4<f32>, 20>", 16, 320, [[f32; 4]; 24] => "array<vec4<f32>, 24>", 16, 384, [[f32; 4]; 48] => "array<vec4<f32>, 48>", 16, 768,
+    [[f32; 4]; 3] => "array<vec4<f32>, 3>", 16, 48, [[f32; 4]; 4] => "mat4x4<f32>", 16, 64, [[f32; 4]; 6] => "array<vec4<f32>, 6>", 16, 96, [[f32; 4]; 8] => "array<vec4<f32>, 8>", 16, 128, [[f32; 4]; 12] => "array<vec4<f32>, 12>", 16, 192, [[f32; 4]; 16] => "array<vec4<f32>, 16>", 16, 256, [[f32; 4]; 20] => "array<vec4<f32>, 20>", 16, 320, [[f32; 4]; 24] => "array<vec4<f32>, 24>", 16, 384, [[f32; 4]; 32] => "array<vec4<f32>, 32>", 16, 512, [[f32; 4]; 48] => "array<vec4<f32>, 48>", 16, 768,
     GpuSky => "Sky", 16, core::mem::size_of::<GpuSky>(),
 }
 
@@ -995,6 +995,14 @@ gpu_struct! {
         /// each side, kept between frames; `shadow_mid` all zeros while off.
         pub shadow_mid_view_proj: [[f32; 4]; 4],
         pub shadow_mid: [f32; 4],
+        /// chiacraft (living fire, `client::flames`): x how many of `flames` hold one (0 to
+        /// `FLAMES`), yzw unused.
+        pub flame_info: [f32; 4],
+        /// The flames nearest the camera (blocks whose light is a flame's, `abi::comp::FLAME`, and
+        /// warm lights in hand or on bodies), nearest first: xyz the middle of its cell, camera
+        /// relative; w its light level (its brightest channel, 1..15) plus, in the fraction, a
+        /// number of its own (0..0.96, by its cell), so each flickers on its own.
+        pub flames: [[f32; 4]; crate::client::flames::FLAMES],
     }
 }
 
@@ -1898,6 +1906,7 @@ struct RtHit {
 // `visibility.slangh`). False as made: the pane's frame is hit and it colours the light.
 var<private> RT_GLASS_CLEAR: bool = false;
 var<private> RT_ALPHA_EXACT: bool = false;
+var<private> RT_CUTOUT_AT: f32 = 0.0;
 fn rt_miss() -> RtHit {
     return RtHit(false, 0.0, vec3(0.0), vec3(0.0), vec3(0.0, 1.0, 0.0), vec4(0.0), vec4(0.0), 0u, 0u, false, false, false, 0xFFFFFFFFu, vec2(0.0), vec3(1.0, 0.0, 0.0), vec3(0.0, 1.0, 0.0));
 }
@@ -1945,6 +1954,16 @@ var<private> RT_GLASS_CLEAR: bool = false;
 // frame (glass.png 255, stained glass 128-249; the panes under 128) is hit; only the pane passes.
 // False as made: the coverage, as before.
 var<private> RT_ALPHA_EXACT: bool = false;
+// chiacraft (rtx-parity 12-03): set by a pack before a primary test of a surface the world drew, to
+// that surface's distance from the eye (0 off, as made): a cutout (leaves, plants, vines) is then
+// decided by where the raster drew, not by the ray's own texel. Nearer than the surface (within
+// 2 % + 0.15, the path tracer's own depth test) the raster saw a gap there, so `rt_hit_mask` passes
+// it; at the surface the raster drew it, so the ray stops there whatever its texel; past it, as
+// before. `rt_seen_through` passes cutouts outright (only panes and water count). The raster's
+// alpha test and the ray's texel disagree at the leaves' texel edges, and the disagreement moves
+// with the jitter: 6 % of the nave's leaf pixels flickered out of the trace each frame, drawn by
+// the world's undenoised leaf light, a white speckle (RT parity d158).
+var<private> RT_CUTOUT_AT: f32 = 0.0;
 @group(1) @binding(30) var rt_scene: acceleration_structure;
 @group(1) @binding(31) var<storage, read> rt_inst: array<vec4<u32>>;
 @group(1) @binding(32) var<storage, read> rt_records: array<u32>;
@@ -2205,6 +2224,9 @@ fn rt_seen_through(rel: vec3<f32>, dir: vec3<f32>, t_max: f32, mask: u32) -> boo
             continue;
         }
         let rec = row.w + h.primitive_index / 2u;
+        if RT_CUTOUT_AT > 0.0 && rec < row.y {
+            continue;
+        }
         let texel = rt_texel(row.x, row.z, rec, h.primitive_index % 2u, h.barycentrics);
         if !(RT_GLASS_CLEAR && rec >= row.y && !texel.tinted && !(RT_ALPHA_EXACT && texel.c.a >= 0.5)) && (texel.c.a >= 0.5 || (rec >= row.y && texel.tinted)) {
             rayQueryConfirmIntersection(&rq);
@@ -2230,6 +2252,17 @@ fn rt_hit_mask(rel: vec3<f32>, dir: vec3<f32>, t_max: f32, blur: f32, mask: u32)
             continue;
         }
         let rec = row.w + h.primitive_index / 2u;
+        if RT_CUTOUT_AT > 0.0 && rec < row.y {
+            let e = length(rel + dir * h.t);
+            let tol = 0.02 * RT_CUTOUT_AT + 0.15;
+            if e < RT_CUTOUT_AT - tol {
+                continue;
+            }
+            if e <= RT_CUTOUT_AT + tol {
+                rayQueryConfirmIntersection(&rq);
+                continue;
+            }
+        }
         let texel = rt_texel(row.x, row.z, rec, h.primitive_index % 2u, h.barycentrics);
         // A clear pane is seen through (a skylight shows the sky), its frame and water are hit.
         if !(RT_GLASS_CLEAR && rec >= row.y && !texel.tinted && !(RT_ALPHA_EXACT && texel.c.a >= 0.5)) && (texel.c.a >= 0.5 || (rec >= row.y && texel.tinted)) {
@@ -2561,7 +2594,7 @@ mod tests {
         assert_eq!(corner_light([200, 3, 15, 16]), 15 | 3 << 4 | 15 << 8 | 15 << 12);
         let q = quad_pos([-2.0, 0.5 / 16.0, 29.96875]);
         assert_eq!([q & quad::POS_MASK, (q >> quad::POS_BITS) & quad::POS_MASK, q >> (2 * quad::POS_BITS)], [0, 65, 1023]);
-        let l = lod_record(4, [1023, -300, 5], [1024, 7, 1], 9, 3, 2, 9, [15, 4, 13]);
+        let l = lod_record(4, [1023, -300, 5], [1024, 7, 1], 9, 5, 2, 9, [15, 4, 13]);
         assert_eq!(lod_cover_pattern(&l), None);
         let mut cover = l;
         cover[3] |= 1 << lod_face::COVER_SHIFT;
@@ -2571,7 +2604,7 @@ mod tests {
         assert_eq!(l[0] & lod_face::POS_MASK, 1023);
         assert_eq!((l[0] >> lod_face::Z_SHIFT) & lod_face::POS_MASK, 5);
         assert_eq!((l[0] >> lod_face::DIR_SHIFT) & face::DIR_MASK, 4);
-        assert_eq!((l[0] >> lod_face::TINT_SHIFT) & tint::MASK, 3);
+        assert_eq!((l[0] >> lod_face::TINT_SHIFT) & tint::MASK, 5);
         assert_eq!((l[0] >> lod_face::SKY_SHIFT) & 7, 4);
         assert_eq!(((l[2] << 16) as i32) >> 16, -300);
         let wide = (1 << lod_face::SIZE_BITS) - 1;

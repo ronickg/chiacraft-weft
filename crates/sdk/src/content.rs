@@ -1361,6 +1361,13 @@ impl Registry {
         self.edit_matching(block, Pending::text(abi::comp::SOUND, &prefix));
     }
 
+    /// chiacraft (living fire, 12-03): shades blocks of any mod (a name, or `#tag`) with `shader`, as
+    /// `.shader` does where a block is made: base's flame flicker on the Minecraft set's lanterns and
+    /// fires. An edit of those blocks (`entry_mode::EDIT`).
+    pub fn shader_on(&mut self, block: &str, shader: &crate::Shader) {
+        self.edit_matching(block, Pending::text(abi::comp::SHADER, shader.name()));
+    }
+
     /// chiacraft: gives entity kinds of any mod (a name or a pattern, `#tag`, `*`) the sound
     /// events `<prefix>.<event>`: `hurt`, `death`, `ambient`, `step`. Was `sounds_on(Target::Entity(..))`
     /// before the SDK rework; an edit of those kinds now.

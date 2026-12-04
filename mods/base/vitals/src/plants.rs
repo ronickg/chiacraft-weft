@@ -62,7 +62,7 @@ const SPRING: u8 = 1;
 const SUMMER: u8 = 2;
 const SUMMER_AUTUMN: u8 = 2 | 4;
 
-pub const PLANTS: [Plant; 63] = [
+pub const PLANTS: [Plant; 64] = [
     // Frost (`reports/ecology/Plants and crops.md`, A1): spring wheat is sensitive (a hard frost,
     // about -2 °C, kills it; winter wheat, hardy, comes later); a blueberry's dormant bush is
     // hardy but its flowers and fruit die at -2; sugar cane takes none (the stalk dies, the base
@@ -169,6 +169,8 @@ pub const PLANTS: [Plant; 63] = [
     // Our trees' saplings, at the game's time as the oak's: mesquite, a desert legume that a
     // frost below about -15 kills; the tropical palms, killed by any frost.
     p("base:mesquite_sapling", "mesquite", (12.0, 25.0, 38.0, 48.0), Water::Dry, 0.0, ANY, -15.0),
+    // The blue palo verde, a Sonoran legume of the washes, frost-tender below about -6.
+    p("base:palo_verde_sapling", "blue palo verde (Parkinsonia florida)", (12.0, 26.0, 38.0, 48.0), Water::Dry, 0.0, ANY, -6.0),
     // The tropical forest's trees: the Brazil nut, an emergent of the terra firme that no frost
     // ever reaches (it grows where the mean stays above 24 °C), and cacao in its shade, damaged at
     // about 10 °C and killed by any frost (estimates from their ranges).

@@ -165,8 +165,13 @@ pub fn register(r: &mut Registry) {
         .tag("hot")
         // Mesquite along the washes.
         .set(&TREES, 0.008)
-        .set(&RIVERSIDE_TREES, 0.25)
-        .set_text(&TREE_KINDS, "base:mesquite_log");
+        // On the washes' sand (`WASH_SITES`): the gallery woods' scatter wants plant soil.
+        .set(&WASH_TREES, 0.25)
+        .set_text(&TREE_KINDS, "base:mesquite_log")
+        // Palo verdes along the washes (variety B9), mesquite between.
+        .set_text(&RIVERSIDE_KINDS, "base:palo_verde_log:2 base:mesquite_log:1")
+        // Saguaros, the Sonoran desert's columns (variety B11).
+        .set(&SAGUAROS, 0.08);
     // Hot grassland with few trees, between the desert and the forests (wet and dry seasons).
     r.biome(&SAVANNA)
         .tint(water, WATER_TINT)
@@ -275,6 +280,8 @@ pub fn register(r: &mut Registry) {
         .set(&TREES, 0.06)
         .set(&STAND_TREES, 0.08)
         .set(&GRASS_COVER, vitals::forage::grass_cover("base:mountains").unwrap_or(vitals::forage::GRASS_COVER_ELSE))
+        // The alpine turf's flowers thick in its meadows (variety C6).
+        .set(&FLOWER_RICH, 1.0)
         // Spruce and golden larch, as the Engadin's slopes (variety C4: green in summer, gold in
         // autumn among the dark spruces).
         .set_text(&TREE_KINDS, "base:spruce_log:3 base:larch_log:2");
@@ -404,13 +411,17 @@ pub fn register(r: &mut Registry) {
     // Heather moor (variety C5): the North York Moors' uplands, heather to the horizon (purple in
     // late summer), gorse thickets, bracken on the slopes, peat and bare stony ground, a few lone
     // Scots pines (spruce stands in) and birches. Dark olive-brown moor grass, the wind's open
-    // country: a tawny 0x8c9a58 read as a pale dry steppe in the summer sun (mo1, 12-03).
+    // country: a tawny 0x8c9a58 read as a pale dry steppe in the summer sun (mo1, 12-03), and
+    // 0x707a44 still as yellow-olive (rw2), and 0x5c5836 only 11 % darker on sunlit grass at noon
+    // (md1: the look's tonemap squeezes the bright end); 0x48442a is purple moor grass under
+    // heather, red and green near even so it reads brown, not green (Ronald via Manager: "Yes,
+    // darker", 12-03).
     r.biome(&YORKSHIRE_MOOR)
         .tint(water, WATER_TINT)
         .set(&CLIMATE, base_api::climate("base:yorkshire_moor"))
         .set(&BOULDERS, 0.4)
         .surface("grass", "dirt", 2)
-        .tint(grass, muted(0x707a44))
+        .tint(grass, muted(0x48442a))
         .tint(foliage, muted(0x6a8a40))
         .tint(&base_api::trees::EVERGREEN, muted(evergreen_of(0x6a8a40)))
         .tint(&base_api::trees::YELLOW_LEAVES, muted(yellow_of(0x6a8a40)))
@@ -423,6 +434,31 @@ pub fn register(r: &mut Registry) {
         .set_text(&TREE_KINDS, "base:spruce_log:2 base:birch_log:1")
         .set_text(&RIVERSIDE_KINDS, "base:alder_log:2 base:birch_log:1")
         .set_text(&FLOWERS, "base:heather");
+    // Cypress swamp (variety C7): the Okefenokee, the swamps' cooler, warm-temperate end. Bald
+    // cypresses on buttressed feet in black water (dark, tea-stained), their knees round them,
+    // Spanish moss hanging from the crowns (`vitals::layers`), the needles russet in autumn
+    // (`vitals::wild::LEAVES`: the swamp cypress turns orange); a few oaks (the live oaks of the
+    // islands) on the higher ground. Its climate holds it on the swamps' low land with its own
+    // patches (`base_api::land::CYPRESS_AREA`, `land.rs`).
+    r.biome(&ZZ_CYPRESS_SWAMP)
+        .set(&CLIMATE, base_api::climate("base:zz_cypress_swamp"))
+        .cooled("temperature", land::CYPRESS_COLD..land::SWAMP.0, land::BIOME_COOLING, SEA)
+        .humidity(land::CYPRESS_WET..)
+        .surface("grass", "dirt", 3)
+        .tint(grass, muted(0x637a3a))
+        .tint(foliage, muted(0x5f8a3a))
+        .tint(&base_api::trees::EVERGREEN, muted(evergreen_of(0x5f8a3a)))
+        .tint(&base_api::trees::YELLOW_LEAVES, muted(yellow_of(0x5f8a3a)))
+        .tint(&base_api::trees::RED_LEAVES, muted(0x5f8a3a))
+        .tint(water, 0x3b3826)
+        .tag("wet")
+        .tag("animals")
+        .set(&TREES, 0.35)
+        .set(&STAND_TREES, 0.2)
+        .set(&RIVERSIDE_TREES, 0.4)
+        .set(&GRASS_COVER, vitals::forage::grass_cover("base:zz_cypress_swamp").unwrap_or(vitals::forage::GRASS_COVER_ELSE))
+        .set_text(&TREE_KINDS, "animals:swamp_cypress_log:6 base:oak_log:1")
+        .set_text(&RIVERSIDE_KINDS, "animals:swamp_cypress_log");
     r.biome(&OCEAN)
         .tint(grass, muted(ENGINE_GRASS))
         .tint(foliage, muted(ENGINE_FOLIAGE))
@@ -530,6 +566,12 @@ pub fn register(r: &mut Registry) {
         if l.lianas > 0.0 {
             r.edit(b()).set(&LIANAS, l.lianas);
         }
+        if l.hanging_moss > 0.0 {
+            r.edit(b()).set(&HANGING_MOSS, l.hanging_moss);
+        }
+        if l.knees > 0.0 {
+            r.edit(b()).set(&CYPRESS_KNEES, l.knees);
+        }
         if l.gaps > 0.0 {
             r.edit(b()).set(&TREEFALL, l.gaps);
         }
@@ -605,9 +647,30 @@ pub fn register(r: &mut Registry) {
         .thin_by_height(land::treeline_thin(), land::TREELINE_THIN_PER_BLOCK, SEA)
         .impostor()
         .plan(riverside_tree);
+    // The same along the desert's washes, on their sand (`WASH_TREES`, variety B9: the palo verdes;
+    // on plant soil only, the gallery woods' scatter put none there, the 5090 find 12-04).
+    r.scatter(&WASH_SITES)
+        .spacing(5)
+        .reach(8)
+        .reach_y(48, 16)
+        .ground("#sand")
+        .density(&WASH_TREES)
+        .thin_share(land::riverside_share)
+        .thin_by_height(land::treeline_thin(), land::TREELINE_THIN_PER_BLOCK, SEA)
+        .impostor()
+        .plan(riverside_tree);
     // Wild cherries in groves (`CHERRY_TREES`): a site per 4 x 4 cell only in the grove patches (a
     // noise some 320 blocks across, about 1.8% of the ground), among the forest's trees; a little taller than the oaks, so
     // their spring blossom shows over the canopy.
+    // Saguaros on the desert's sand (`SAGUAROS`, variety B11), standing alone, far apart.
+    r.scatter(&SAGUARO_SITES)
+        .spacing(6)
+        .reach(2)
+        .reach_y(16, 0)
+        .ground("#sand")
+        .density(&SAGUAROS)
+        .impostor()
+        .plan(saguaro);
     r.scatter(&CHERRY_SITES)
         .spacing(4)
         .reach(8)

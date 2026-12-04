@@ -171,3 +171,32 @@ the runtime's `rtx.conf` and per-situation profile confs. Values as shipped:
 | A cube saved at the loaded edge lacks side light | Possible (Weft bug) row, later. | rtx-parity, after stage A |
 | Moon phase | `--mc-moon` matches; stage A shots unaffected. | done |
 | Ready to merge | Merge dev, niced `cargo check --workspace --all-targets`, hash copied from git. | rtx-parity |
+
+## Parked 12-03 (RTX paused for the Bliss look)
+
+Where each row worked on 12-03 stands; the other rows' "What it takes" above still holds. Branch and
+hashes: `rtx-parity.md`, "PARKED".
+
+**Done:**
+- **Alpha (19)** and **sun and moon (9):** exact alpha in traced rays (152, 0.5 ms faster) and the
+  real sun disc (153, 4.65), both in dev (533a1810c). Vine faces lit through real gaps are marked
+  "ours more correct".
+
+**Fixed, merged into dev 12-03 (e118d29a1):**
+- **Subsurface (16) and leaf speckle (53's kin):** white dots on the nave's leaf mass. The carrier:
+  leaf pixels flickering out of the trace and keeping the raster's undenoised leaf light. The fix,
+  4c47de7ae, `RT_CUTOUT_AT`, is in the branch. Next after merging: one look of the merged dev.
+
+**Open:**
+- **Shade +4.3 at the nave (39, 45, 27):** the traced sky is unbiased (rt-accuracy s2). The excess
+  is our sky's radiance itself. Next: the sky's luminance against Remix's at the same sun (row 27's
+  A/B), then the exposure.
+- **Campfire flames (44):** d139, after the animated-frame fix, shows flames whiter and split against
+  Remix's orange sheet. Next: a ticks-running crop of mc_campfire's flame planes against Remix's.
+- **Particles (30):** the braziers' smoke isn't lit red by the fire, since particles miss the traced
+  lamp light. Waits on row 20.
+- **Vines (42):** darker green than Remix since d139. Next: the vine albedo and the leaf tint in
+  debug 1 against Remix.
+- **Lamps (7, 8, 37):** rt-accuracy's lamp sphere (156, 0.09) is in dev. Check the nave's lamp-lit
+  shade on the next look.
+- **Cleanup:** remove `look_pt_sss_walk` (155). It does nothing (d155).

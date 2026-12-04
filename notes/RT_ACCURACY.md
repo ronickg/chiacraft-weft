@@ -168,3 +168,68 @@ flame (bit 30 of its light word, set only from bit 24 of a listed light, `world_
 `core:pt_nee_near_cap` 0 for every lamp, not from the sphere. Why the floor torch is listed as a
 flame and the wall torch is not is open (follow-up). Noise: TZ ring rel. spread 0.053 (D 0.052), WZ
 0.655 (A 0.653), speckles as before.
+
+### Runs s8 and s9: every flame a flame (12-03, 5090, defaults only)
+
+a4aac13aa lists a torch, candle or lantern as a flame (`Content::light_small`, bit 24 of the
+mesher's light word); 14e716a8b stops a sphere flame's shadow ray where it enters the lamp's own
+block (s8: ended at the sphere, a lantern's own frame and glass darkened the floor round it to 0.04
+half a block out). s9, exe 14e716a8b, r^3/h relative to 3 blocks out at 0.5, 1, 1.5, 2, 3, 4, 6, 8:
+
+| lamp | s9 | note |
+|---|---|---|
+| floor torch (T) | 1.03 1.07 1.06 1.04 1 0.95 0.79 0.59 | as D |
+| wall torch (W, floor 0.6 ... 6.6 off the wall) | 0.89 1.08 1.07 1.04 1 0.94 0.85 0.77 | D 0.92 1.11 1.09 1.05 1 0.93 0.85 0.76 (s7, before a4aac13aa: as A) |
+| lantern on the floor (L) | 0.82 1.01 1.06 1.04 1 0.95 0.79 0.59 | s8 0.04 0.28 0.69 ...; the 0.82 half a block out is the lantern's own footprint |
+| soul torch (S) | 1.07 1.15 1.13 1.09 1 0.88 0.55 0.22 | level 10: the reach window closes nearer |
+
+Fire and campfires stay whole lights. The wall torch's sphere sits at its block's (0.5, 0.6, 0.5): the
+lamp word has no facing, so it is about 0.3 block off the tilted flame, and the wall behind gets a
+bright spot round it (per-pixel spread 0.076 over single frames, the shots clean). Seen in passing:
+the soul torch's model draws with the missing-texture checker (not lighting).
+
+## Handoff (12-03, to living-fire): what is left of the lamps' accuracy work
+
+Two pieces, both in the lamp list:
+
+1. **light_small from the FLAME tag.** Today `Content::light_small` (`crates/engine/src/content.rs`)
+   says a block is a small flame when its name has torch, candle or lantern in it. Living-fire's
+   `flame` tag (`abi::comp::FLAME`, `mods/base/src/blocks.rs` `FLAME_TAG`) covers torches, candles,
+   lanterns, campfires, fire and the furnace. Make light_small "has the FLAME tag and is not
+   block-sized": leave out fire, campfires and the furnace, which fill their block and should stay
+   whole lights (lit from their faces). Then drop the name test.
+2. **The wall torch's flame point.** A small lamp's sphere sits at its block's (0.5, 0.6, 0.5)
+   (`pathtrace.wgsl`: `pt_block_direct`'s `pt_sphere_draw` call, and `pt_nee_target`,
+   `pt_nee_tests`, `pt_res_sees`, now `pt_lamp_mid` on living-fire). The lamp word has no facing, so
+   a wall torch's sphere is about 0.3 block from its tilted flame (vanilla's leaning model in
+   `crates/sdk/src/shapes.rs` `torch_state`: the flame about (0.24, 0.8, 0.5) for a wall to the
+   west). Needs the facing (2-3 bits) in the light word, or a per-state flame offset from the model.
+
+Bit layout of a light, as it travels:
+- `Mesh::lights` (u64, `client/mesher.rs` `emitter`): bits 0-3 x, 4-7 y, 8-11 z in the cube; 12-15
+  r, 16-19 g, 20-23 b level; **24 small flame** (`light_small`, and `world_render.rs`
+  `set_body_lights` for entity and body lights); 25-28 strength in quarters; living-fire: **29
+  flame** (the FLAME tag, its flicker); high 32 bits the texture plus 1.
+- Listed lamp word (u32, `client/world_render/rt.rs` `light_words`): 0-5, 6-11, 12-17 place from
+  the cube's corner plus 16; 18-29 the levels (r, g, b); **30 small** (from bit 24); 31 in a field.
+  The second word: 0-3 strength in quarters, then (living-fire) bit 4 flame, the texture from bit 8.
+- Reservoir (`pt_res`, `pathtrace.wgsl`): x the place (6 bits an axis, plus 32) and the word's bits
+  18-31; y strength 0-3, draws 4-11, texture 12-30 (living-fire: 19 bits) and bit 31 flame.
+
+Where a small lamp's light goes (`pathtrace.wgsl`, `pt_block_direct`): with
+`base:look_pt_lamp_sphere` > 0 (0.09 as made) a sphere of that radius, drawn by solid angle
+(`pt_sphere_draw`), its radiance matched to the lightmap `at_d` blocks off; no plateau, no
+`pt_nee_cap`, no `pt_near`; the shadow ray stops at the lamp's own block. Its checks: the T, W, L, S
+rooms of `gen_s8.py` and `analyze_s8.py` (`~/Coding/chiacraft-archive/tester-tools/rt-accuracy`),
+each r^3/h about 1 from half a block out.
+
+### The soul torch's look (s10/s11, 12-03, exe 382152d75, not lighting)
+
+`mc_set.rs` gives the soul torch `item_texture("soul_torch")` with no `textures/item/soul_torch.png`:
+the log said "missing texture base:item/soul_torch" and a floor soul torch drew a magenta-black
+checker. 382152d75 adds that file (a copy of the block's two-teal placeholder): the warning and the
+checker are gone (s11, `.../2026-12-03/s11`), and a wall soul torch draws as a teal stick. But a
+floor soul torch now draws as a flat, block-sized teal square standing upright, beside base's torch
+drawn as a stick and flame. So the floor soul torch seems to draw its item picture, not
+`torch_state`'s stick. Open: why its floor state differs from base's torch (same `torch_state`), and
+real art for both pictures (the `game-art` skill) in place of the placeholders.

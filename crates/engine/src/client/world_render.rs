@@ -22,6 +22,10 @@ const QUAD_WORDS: u32 = 8;
 const PAGE_BYTES: u64 = 64 << 20;
 /// upstream Weft: bound LOD geometry independently of the full-detail terrain faces sharing its pool.
 const LOD_FACE_BYTES: usize = 192 << 20;
+/// chiacraft (ringbudget): the far-tile budget in quads, for lod.rs's log.
+pub(super) fn lod_budget_quads() -> usize {
+    LOD_FACE_BYTES / (FACE_WORDS as usize * 4)
+}
 /// How far from the camera, in blocks, translucent quads are kept sorted far to near. Past that
 /// overlaps are too small to tell.
 const SORT_REACH: f64 = 48.0;
@@ -266,6 +270,17 @@ fn camera_sides(lo: Vec3) -> [bool; 6] {
 /// with 0 (a structure's, and the sun-shadow passes) all layers, or terrain would cast no
 /// shadows (chiacraft).
 #[allow(clippy::too_many_arguments)]
+/// chiacraft (v64-speed): whether a region (or a far tile, by its origin and level) is in share
+/// `part.0` of `part.1` of a shadow map drawn over several frames (`Client::render_far_shadows`):
+/// spread by a hash, so each share is a scatter over the whole map and costs about as much.
+fn in_part(x: i32, y: i32, z: i32, part: (u32, u32)) -> bool {
+    if part.1 <= 1 {
+        return true;
+    }
+    let h = (x as u32).wrapping_mul(0x9E37_79B1) ^ (y as u32).wrapping_mul(0x85EB_CA77) ^ (z as u32).wrapping_mul(0xC2B2_AE3D);
+    (h.wrapping_mul(0x27D4_EB2F) >> 16) % part.1 == part.0
+}
+
 fn mesh_draws(
     m: &GpuMesh,
     key: MeshKey,
@@ -512,7 +527,11 @@ pub struct WorldRenderer {
     regions: FxHashMap<(u64, IVec3), Vec<(MeshKey, GpuMesh)>>,
     /// Meshes the CPU has nothing to do for each frame, there being no translucent draws: they are
     /// in `table` and not in `regions`.
-    table_only: FxHashMap<MeshKey, GpuMesh>,
+    table_only: FxHashMap<MeshKey, (GpuMesh, u32)>,
+    /// chiacraft (v64-speed): `table_only`'s cubes by region (with each one's index in its list
+    /// beside it there), so the sun-shadow passes cull regions first: they went through every
+    /// mesh in the world each frame, 20-50 ms at view 64.
+    table_only_regions: FxHashMap<IVec3, Vec<IVec3>>,
     table: CubeTable,
     globals: Vec<BufferId>,
     /// The sun-shadow passes' own (`draw_shadow`, no fade): they are recorded after the world's,
@@ -603,6 +622,10 @@ pub struct WorldRenderer {
     body_lights: FxHashMap<IVec3, Vec<u64>>,
     body_epoch: u64,
     lights_dirty: bool,
+    /// chiacraft (act-cost): world cubes whose `cube_lights` came or went since the client last
+    /// took them (`take_light_changes`), so its far particles keep their own short list
+    /// (`Client::far_ambient`) instead of reading every light in view each tick.
+    light_changes: Vec<IVec3>,
     pt_lights: Option<rt::RtLights>,
     /// The path tracer's G-buffer (`rt.rs` `gbuffer_pass`): its pipelines (faces opaque, faces
     /// cutout, quads opaque, quads cutout), the last `draw`'s opaque and cutout table draws (kind,
@@ -665,6 +688,11 @@ fn shader_table(gpu: &mut dyn Backend, c: &Content, textures: &GameTextures, slo
         for (i, s) in c.states.iter().enumerate() {
             let Some(name) = c.components.text(crate::components::BLOCK, i as u32, comp) else { continue };
             let slot = slots.slot(name);
+            // (chiacraft) A waived snippet (`shaders::Slots::waived`: a shader pack's, the pack off)
+            // draws as the hook's fallback, as meant: no warning.
+            if slot == 0 && slots.waived.iter().any(|w| w == name) {
+                continue;
+            }
             if slot == 0 {
                 log::warn!("block {}: no block shader {name}", c.block_of(i as u32).name);
                 continue;
@@ -807,6 +835,7 @@ impl WorldRenderer {
             meshes: FxHashMap::default(),
             regions: FxHashMap::default(),
             table_only: FxHashMap::default(),
+            table_only_regions: FxHashMap::default(),
             table: CubeTable::new(gpu),
             parts: Vec::new(),
             offsets: Vec::new(),
@@ -863,6 +892,7 @@ impl WorldRenderer {
             body_lights: FxHashMap::default(),
             body_epoch: u64::MAX,
             lights_dirty: false,
+            light_changes: Vec::new(),
             pt_lights: None,
             gb_pipes: if rt_compiled { rt::gb_pipelines(gpu, &shader) } else { None },
             pre_pipes: if rt_compiled { rt::pre_pipelines(gpu, &shader) } else { None },
@@ -1678,6 +1708,7 @@ impl WorldRenderer {
         cascade: usize,
         leaning: &[(u64, DVec3, Lean)],
         tint: bool,
+        part: (u32, u32),
     ) {
         let Some(pipes) = self.shadow_pipes else { return };
         let tint_pipes = self.shadow_tint_pipes;
@@ -1706,7 +1737,7 @@ impl WorldRenderer {
         let side = (16 << REGION) as f32;
         let mut draws: Vec<DrawRecord> = Vec::new();
         for (&(f, r), meshes) in &self.regions {
-            if f != 0 {
+            if f != 0 || !in_part(r.x, r.y, r.z, part) {
                 continue;
             }
             let center = ((r << REGION) - cam_cube).as_vec3() * 16.0 - cam_frac + Vec3::splat(side / 2.0);
@@ -1729,15 +1760,30 @@ impl WorldRenderer {
         }
         // The world's meshes with nothing translucent are kept only for `CubeTable` (`table_only`),
         // not in `regions`: they cast too (chiacraft's sun shadows), or most terrain would cast none.
-        for (&key, m) in &self.table_only {
-            let lo = (key.1 - cam_cube).as_vec3() * 16.0 - cam_frac;
-            let c = lo + Vec3::splat(8.0);
-            if planes.iter().all(|pl| pl.dot(c.extend(1.0)) > -13.86) {
-                mesh_draws(m, key, c, 0, cam_cube, sides, 0, &mut draws);
+        // By region, culled as a whole first (chiacraft, v64-speed).
+        for (&r, cubes) in &self.table_only_regions {
+            if !in_part(r.x, r.y, r.z, part) {
+                continue;
+            }
+            let center = ((r << REGION) - cam_cube).as_vec3() * 16.0 - cam_frac + Vec3::splat(side / 2.0);
+            if !planes
+                .iter()
+                .all(|pl| pl.dot(center.extend(1.0)) > -side * 0.8661)
+            {
+                continue;
+            }
+            for &pos in cubes {
+                let key = (0, pos);
+                let Some((m, _)) = self.table_only.get(&key) else { continue };
+                let lo = (pos - cam_cube).as_vec3() * 16.0 - cam_frac;
+                let c = lo + Vec3::splat(8.0);
+                if planes.iter().all(|pl| pl.dot(c.extend(1.0)) > -13.86) {
+                    mesh_draws(m, key, c, 0, cam_cube, sides, 0, &mut draws);
+                }
             }
         }
         // Leaning structures (a falling tree), every face (the light's side turns with them).
-        for (i, &(id, origin, _)) in leaning.iter().enumerate() {
+        for (i, &(id, origin, _)) in leaning.iter().enumerate().filter(|_| part.0 == 0) {
             let at = (origin - (cam_cube * 16).as_dvec3()).as_vec3();
             for (&(f, _), meshes) in &self.regions {
                 if f != id {
@@ -1763,6 +1809,9 @@ impl WorldRenderer {
             for &(key, _) in &self.lod_draw {
                 let Some(&(a, counts, (y0, y1), spill)) = self.lod.get(&key) else { continue };
                 let o = key.origin();
+                if !in_part(o.x, key.level as i32, o.y, part) {
+                    continue;
+                }
                 let half = Vec3::new(key.size() as f32, (y1 - y0) as f32, key.size() as f32) / 2.0;
                 let center = Vec3::new(o.x as f32, y0 as f32, o.y as f32) + half - (cam_cube * 16).as_vec3() - cam_frac;
                 if !planes
@@ -2172,14 +2221,25 @@ impl WorldRenderer {
         gpu.write_buffer(self.biomes, ((self.biome_table.len() + slot * tints.len()) * 4) as u64, bytemuck::cast_slice(tints));
     }
 
-    /// (chiacraft) Every light-giving block in the drawn cubes, as the meshes list them
+    /// (chiacraft) The light-giving blocks of one drawn world cube, as its mesh lists them
     /// (`Mesh::lights`): where clients show far particles (`abi::comp::AMBIENT_FAR`).
-    pub fn lit_blocks(&self) -> impl Iterator<Item = glam::IVec3> + '_ {
-        self.cube_lights.iter().flat_map(|(cube, lights)| {
-            lights
-                .iter()
-                .map(move |&w| *cube * 16 + glam::IVec3::new((w & 15) as i32, ((w >> 4) & 15) as i32, ((w >> 8) & 15) as i32))
-        })
+    pub fn lit_blocks(&self, cube: IVec3) -> impl Iterator<Item = glam::IVec3> + '_ {
+        self.cube_lights
+            .get(&cube)
+            .into_iter()
+            .flatten()
+            .map(move |&w| cube * 16 + glam::IVec3::new((w & 15) as i32, ((w >> 4) & 15) as i32, ((w >> 8) & 15) as i32))
+    }
+
+    /// chiacraft (act-cost): every drawn world cube with light-giving blocks.
+    pub fn lit_cubes(&self) -> impl Iterator<Item = IVec3> + '_ {
+        self.cube_lights.keys().copied()
+    }
+
+    /// chiacraft (act-cost): the world cubes whose light-giving blocks changed since the last call
+    /// (`lit_blocks`), repeats included.
+    pub fn take_light_changes(&mut self) -> Vec<IVec3> {
+        std::mem::take(&mut self.light_changes)
     }
 
     /// chiacraft (lod-ab, 12-01, `core:pit_log`'s audit): a world cube's mesh, if it has one: its solid
@@ -2189,7 +2249,7 @@ impl WorldRenderer {
     pub fn cube_mesh(&self, pos: IVec3) -> Option<(u32, u32, u32, bool)> {
         let key = (0, pos);
         let listed = self.meshes.contains_key(&key);
-        let m = self.table_only.get(&key).or_else(|| {
+        let m = self.table_only.get(&key).map(|(m, _)| m).or_else(|| {
             let i = *self.meshes.get(&key)?;
             self.regions
                 .get(&region_of(key))
@@ -2204,11 +2264,24 @@ impl WorldRenderer {
         self.terrain_epoch += 1;
         if key.0 == 0 && self.cube_lights.remove(&key.1).is_some() {
             self.lights_dirty = true;
+            self.light_changes.push(key.1);
         }
         if let Some(rt) = &mut self.rt {
             rt.mesh_changed(key);
         }
-        let m = if let Some(m) = self.table_only.remove(&key) {
+        let m = if let Some((m, i)) = self.table_only.remove(&key) {
+            let r = key.1 >> REGION;
+            if let Some(list) = self.table_only_regions.get_mut(&r) {
+                list.swap_remove(i as usize);
+                if let Some(&moved) = list.get(i as usize) {
+                    if let Some(e) = self.table_only.get_mut(&(0, moved)) {
+                        e.1 = i;
+                    }
+                }
+                if list.is_empty() {
+                    self.table_only_regions.remove(&r);
+                }
+            }
             m
         } else {
             let Some(i) = self.meshes.remove(&key) else { return };
@@ -2277,6 +2350,7 @@ impl WorldRenderer {
         self.meshes.clear();
         self.regions.clear();
         self.table_only.clear();
+        self.table_only_regions.clear();
         self.table.destroy(gpu);
         self.set_forest(gpu, Vec::new());
         self.lod.clear();
@@ -2639,6 +2713,12 @@ impl WorldRenderer {
     /// Takes lights that are not the meshes' blocks into the path tracer's light table when they
     /// changed (`epoch`): the cells bodies light (`World::body_glow`) and the entities' (`Glow`'s
     /// sources: torches, which are block entities, and lights in hand).
+    /// chiacraft (living fire): the flames nearest the camera at `cam` for the pack
+    /// (`Scene::flames`, `client::flames::near`).
+    pub fn flames_near(&self, cam: glam::DVec3) -> (usize, [[f32; 4]; super::flames::FLAMES]) {
+        super::flames::near([&self.cube_lights, &self.body_lights], cam)
+    }
+
     pub fn set_body_lights<'a>(&mut self, cells: impl Iterator<Item = (&'a IVec3, &'a [u8; 3])>, epoch: u64) {
         if epoch == self.body_epoch {
             return;
@@ -2656,7 +2736,10 @@ impl WorldRenderer {
                 | u32::from(g.min(15)) << 16
                 | u32::from(b.min(15)) << 20
                 | 1 << 24
-                | 4 << 25;
+                | 4 << 25
+                // (chiacraft, living fire) A warm light (a torch in hand, a burning body) is a
+                // flame's: it flickers (`client::flames`); a cold glow (a glowing mob) stays still.
+                | u32::from(r > b) << 29;
             // No texture (the high 32 bits 0): the light keeps the lightmap's colour.
             self.body_lights
                 .entry(p >> 4)
@@ -2676,6 +2759,7 @@ impl WorldRenderer {
         if key.0 == 0 && !mesh.lights.is_empty() {
             self.cube_lights.insert(key.1, mesh.lights.clone());
             self.lights_dirty = true;
+            self.light_changes.push(key.1);
         }
         self.terrain_epoch += 1;
         let began = std::time::Instant::now();
@@ -2760,7 +2844,10 @@ impl WorldRenderer {
         crate::diag::UPLOADS.add(1);
         crate::diag::UPLOAD_NS.add(began.elapsed().as_nanos() as u64);
         if key.0 == 0 && face_counts[2].iter().sum::<u32>() + quad_counts[2] == 0 {
-            self.table_only.insert(key, mesh);
+            // (`remove` above took any old one out of its region's list.)
+            let list = self.table_only_regions.entry(key.1 >> REGION).or_default();
+            self.table_only.insert(key, (mesh, list.len() as u32));
+            list.push(key.1);
             return;
         }
         let list = self.regions.entry(region_of(key)).or_default();

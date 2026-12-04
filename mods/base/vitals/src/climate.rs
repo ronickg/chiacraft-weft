@@ -78,7 +78,7 @@ impl Climate {
 // Wind and fog (`air`): each place's seasonal mean wind at 10 m and its days with fog, from airport
 // records, the weather services and the Cretaceous places' modern stand-ins
 // (`reports/ecology/Wind and fog.md`, with which are estimates).
-pub const BIOMES: [Climate; 26] = [
+pub const BIOMES: [Climate; 27] = [
     // The overworld (`mods/base/src/worldgen.rs`).
     c("base:plains", "Manhattan, Kansas (Konza Prairie)", 12.8, 0.42, 14.2, [0.27, 0.27, 0.2, 0.14]).air(
         [3.8, 3.0, 3.0, 3.1],
@@ -186,6 +186,16 @@ pub const BIOMES: [Climate; 26] = [
     c("base:yorkshire_moor", "Fylingdales Moor, North Yorkshire", 7.5, 0.85, 6.0, [0.47, 0.43, 0.43, 0.53]).air(
         [6.2, 5.2, 4.6, 5.6],
         [6.0, 4.0, 3.0, 7.0],
+        Fog::Dawn,
+    ),
+    // Cypress swamp (variety C7, 12-03): the Okefenokee, from Waycross, Georgia (NOAA 1991-2020, the
+    // nearest station, at the swamp's north-east edge): about 19.6 °C, January near 10.5 and July
+    // near 27.8; some 1,300 mm of rain, most in summer's thunderstorms (from 0.25 mm, taken a fifth
+    // fewer as from 1 mm). Humid air off the black water keeps the day's range near 11 °C; a light
+    // wind under the cypresses, dawn fog over the water in autumn and winter (estimates).
+    c("base:zz_cypress_swamp", "the Okefenokee Swamp, Georgia (Waycross)", 19.6, 0.6, 8.6, [0.24, 0.4, 0.22, 0.26]).air(
+        [3.2, 2.6, 2.7, 3.1],
+        [4.0, 3.0, 8.0, 10.0],
         Fog::Dawn,
     ),
     c("base:ocean", "Ponta Delgada, the Azores", 18.2, 0.97, 4.1, [0.33, 0.19, 0.38, 0.43]).air(

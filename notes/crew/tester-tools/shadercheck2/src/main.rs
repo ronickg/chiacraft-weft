@@ -77,6 +77,7 @@ fn main() {
         v
     };
     let (post_fx, post_low_fx) = (read_effects("post"), read_effects("post_low"));
+    let block_fx = read_effects("block");
     let effects = |kind: &str| -> &[(String, String)] { if kind == "post" { &post_fx } else { &post_low_fx } };
     let mut bad = 0;
     let mut check = |label: &str, src: String, hooks: &[&Hook]| {
@@ -84,12 +85,42 @@ fn main() {
             return;
         }
         // post.wgsl with base's effects (`mods/base/assets/shaders/post*/`) as the game composes it.
+        // The world shaders with base's block snippets (`mods/base/assets/shaders/block/`): every one
+        // composed, or waived by its `// needs:` line (the engine's own shader, the pack off), never
+        // left out with an error (living fire's flame snippets, 12-04).
         let parts: Vec<(&Hook, &[(String, String)])> = hooks
             .iter()
-            .map(|h| (*h, if label.starts_with("post.wgsl") { effects(h.kind) } else { &[][..] }))
+            .map(|h| {
+                (*h, if label.starts_with("post.wgsl") {
+                    effects(h.kind)
+                } else if h.kind == "block" {
+                    &block_fx[..]
+                } else {
+                    &[][..]
+                })
+            })
             .collect();
         let shader = match shaders::compose(label, &src, &parts) {
-            Ok((shader, _)) => shader,
+            Ok((shader, slots)) => {
+                let given: usize = parts.iter().map(|p| p.1.len()).sum();
+                let kept: usize = slots.iter().map(|s| s.names.len() + s.waived.len()).sum();
+                let waived: Vec<&String> = slots.iter().flat_map(|s| s.waived.iter()).collect();
+                if kept < given {
+                    bad += 1;
+                    println!("FAIL {label}: {} of {given} snippets left out (see the errors above)", given - kept);
+                    return;
+                }
+                // The pack's world shader has look.wgsl: nothing of base's may be waived there.
+                if !waived.is_empty() && !label.starts_with("engine ") {
+                    bad += 1;
+                    println!("FAIL {label}: waived {waived:?}, though the pack is on");
+                    return;
+                }
+                if !waived.is_empty() {
+                    println!("     {label}: waived (pack off, as meant) {waived:?}");
+                }
+                shader
+            }
             Err(e) => {
                 bad += 1;
                 println!("FAIL {label}: {}", e.0);

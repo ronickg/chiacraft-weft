@@ -73,6 +73,9 @@ pub struct Hook {
 #[derive(Default, Clone)]
 pub struct Slots {
     pub names: Vec<String>,
+    /// (chiacraft) Snippets left out on purpose: their `// needs:` functions are not in this base
+    /// (a shader pack's, with the engine's own shader serving), so they draw as the hook's fallback.
+    pub waived: Vec<String>,
 }
 
 impl Slots {
@@ -101,6 +104,15 @@ pub fn snippets(assets: &Assets, hook: &Hook) -> Vec<(String, String)> {
 
 type Snippet<'a> = (usize, &'a (String, String));
 
+/// (chiacraft) The functions a snippet takes from its base shader, named on its `// needs:` lines
+/// (a shader pack's own: base's flame snippets need look.wgsl's `flame_glow`). Where the base has
+/// one of them missing, the snippet is left out without an error (`Slots::waived`).
+fn needs(src: &str) -> impl Iterator<Item = &str> {
+    src.lines()
+        .filter_map(|l| l.trim_start().strip_prefix("// needs:"))
+        .flat_map(|l| l.split([' ', ',']).filter(|n| !n.is_empty()))
+}
+
 fn source(base: &str, hooks: &[&Hook], chosen: &[Snippet]) -> String {
     let mut out = String::from(base);
     for (h, hook) in hooks.iter().enumerate() {
@@ -124,9 +136,13 @@ fn source(base: &str, hooks: &[&Hook], chosen: &[Snippet]) -> String {
 pub fn compose(label: &str, base: &str, parts: &[(&Hook, &[(String, String)])]) -> Result<(Shader, Vec<Slots>), ShaderError> {
     let hooks: Vec<&Hook> = parts.iter().map(|p| p.0).collect();
     let mut all: Vec<Snippet> = Vec::new();
+    let mut waived: Vec<Vec<String>> = vec![Vec::new(); hooks.len()];
     for (h, (hook, list)) in parts.iter().enumerate() {
         for s in list.iter() {
-            if s.1.contains(&format!("fn {}(", hook.entry)) {
+            if let Some(missing) = needs(&s.1).find(|n| !base.contains(&format!("fn {n}("))) {
+                log::debug!("shader {} ({}) waived: {label} has no `{missing}`", s.0, hook.kind);
+                waived[h].push(s.0.clone());
+            } else if s.1.contains(&format!("fn {}(", hook.entry)) {
                 all.push((h, s));
             } else {
                 log::error!("shader {} ({}): has no `fn {}(...)`", s.0, hook.kind, hook.entry);
@@ -141,6 +157,7 @@ pub fn compose(label: &str, base: &str, parts: &[(&Hook, &[(String, String)])]) 
                     .filter(|s| s.0 == h)
                     .map(|s| s.1.0.clone())
                     .collect(),
+                waived: waived[h].clone(),
             })
             .collect()
     };

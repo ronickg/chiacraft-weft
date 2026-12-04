@@ -687,6 +687,9 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
         // crown hides its trunk, lone trunks and thin crowns go, coarse crowns reach the ground.
         // Off: trees merged as any block, as before. Far tiles made again on a change.
         number("core:lod_crowns", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
+        // chiacraft (ringbudget, 12-03): the share of the far-tile memory the selection fills, in quads,
+        // before the block ring (`core:lod_block_ring`) splits no further (`client::lod::ring_share`).
+        number("core:lod_ring_share", ck::FLOAT, 0.75, 0.3, 1.0, 0.05),
         // chiacraft (lod-ab step 2b): far leaf boxes tinted from the live biome table, as the cubes
         // (`client::lod::leaf_table`; seasons, `base:mc_leaf_colours`); off, the content's own muted
         // colour baked into the tile, as before. Far tiles made again on a change.

@@ -166,7 +166,7 @@ static SHADOW_FAR: Config<i32> = Config::named("core:shadow_far");
 /// lod-ab 11-28): the floor between far trees in their shade, as the near trees' is.
 static SHADOW_FAR_TREES: Config<bool> = Config::named("core:shadow_far_trees");
 static POST_LOW: Config<bool> = Config::named("core:post_low");
-/// Distant terrain's detail (`core:lod_detail`, Far view): 4 as made, 12 Distant Horizons' cells.
+/// Distant terrain's detail (`core:lod_detail`, Far view): 4 as made (the engine's most, 1-4), 2 on phones.
 static LOD_DETAIL: Config<i32> = Config::named("core:lod_detail");
 /// Blocks past the cubes where distant terrain stays at 1-block cells (`core:lod_block_ring`; 0 off).
 static LOD_BLOCK_RING: Config<i32> = Config::named("core:lod_block_ring");
@@ -213,6 +213,12 @@ fn detect(window: [u32; 2]) -> (usize, bool) {
     if name.contains("apple") {
         let big = ["pro", "max", "ultra"].iter().any(|w| name.contains(w));
         return (if big { 2 } else { 1 }, false);
+    }
+    // An RTX 20 or 30 (`older_rtx`; a 3060 Laptop has 6 GB, so High before): Medium at native size,
+    // the card Medium is aimed at (Ronald 12-04: Medium 60 fps at 1080p on a 3060 Laptop with no
+    // upscaler; upscalers are for very weak devices or for going past what the card does).
+    if older_rtx() {
+        return (1, false);
     }
     match gpu_class() {
         1 => (1, true),
@@ -262,7 +268,8 @@ struct Row {
 const PRESETS: [[f64; 5]; 4] = [
     // scale view lod   vsync cap
     [0.5, 6.0, 64.0, 1.0, 60.0],
-    [0.65, 8.0, 128.0, 1.0, 60.0],
+    // Medium native (Auto: 1 at 1080p; Ronald 12-04: "3060 shouldn't require [upscalers]").
+    [0.0, 8.0, 128.0, 1.0, 60.0],
     [0.0, 12.0, 192.0, 1.0, 0.0],
     [1.0, 16.0, 256.0, 1.0, 0.0],
 ];
@@ -668,7 +675,7 @@ const SHADER_PARTS: [(&str, &[&str], Option<&str>); 6] = [
 
 /// The fantasy rows the pack draws (the rest, World life on Graphics, are the game's own:
 /// fireflies, motes, wind life, sky events, the clouds).
-const FANTASY_PACK: [&str; 7] = ["storybook", "night_sky", "shooting_stars", "moon_size", "glow", "biome_air", "sparkle"];
+const FANTASY_PACK: [&str; 8] = ["storybook", "night_sky", "shooting_stars", "moon_size", "glow", "biome_air", "sparkle", "fire"];
 const WORLD_LIFE: [&str; 5] = ["fireflies", "motes", "wind_life", "sky_events", "clouds"];
 
 /// The fantasy master's cost cell: "Needs shaders" while chiacraft's pack is off.
@@ -754,10 +761,12 @@ fn apply(p: usize) {
         crate::dlss::AUTO.set(false);
         ultra_extras();
     } else if GPU_DLSS_MODES.get() != 0 {
-        // DLSS is live (an RTX card): on in Auto, its mode by the screen's height and its model by
-        // the GPU (`dlss::follow_auto`), as most RTX games start (Planner from Ronald, 11-25). Off
-        // is one step back on the DLSS tab's Mode row. Elsewhere the upscaler setting as before.
-        crate::dlss::AUTO.set(true);
+        // Every RTX card at native size below Ultra: DLSS and its Auto off (Ronald 12-04: "we should
+        // not need to require upscalers, its more for super low end devices, so 3060 shouldn't
+        // require [it], only if u wanna max out maybe"; until then Auto, Quality at 1080p, Planner
+        // 11-25). Ultra keeps its DLSS (`ultra_extras`): the maxing out. The DLSS tab offers every mode.
+        crate::dlss::AUTO.set(false);
+        DLSS.set(0);
         // Ray Reconstruction is Ultra's, for the path tracer's light: left on from it, Max with
         // nothing to denoise ran it at Quality, 11.75 of its 25.9 ms, under Ultra's 20 (3060
         // Laptop, w28; from a fresh start 0.65 and 91 fps, w39).
@@ -843,6 +852,11 @@ pub static FX_BIOME_AIR: Config<f32> = Config::named("fx_biome_air");
 /// 0 off, 1 looks only (no gameplay), 2 on.
 pub static FX_SKY_EVENTS: Config<i32> = Config::named("fx_sky_events");
 pub static FX_SPARKLE: Config<i32> = Config::named("fx_sparkle");
+/// Living fire (Ronald, 12-03: "Torches and flames should look like real fire and actually
+/// flicker"): how strongly flames move and their light flickers, 0..2, 1 as made. The pack's
+/// `flame_flicker` (`look.wgsl`), the torches' flame (`shaders/block/flame.wgsl`) and the lamps'
+/// light in every path read it; the look is on by default, so the row sets strength only.
+pub static FX_FIRE: Config<f32> = Config::named("fx_fire");
 /// The sky's clouds: blocky (off) or soft volumetric ones (Lighting's; Ronald: "Both, a setting",
 /// blocky by default). The engine's, at once, no restart.
 static SOFT_CLOUDS: Config<bool> = Config::named("core:soft_clouds");
@@ -855,7 +869,7 @@ fn percent(v: f64) -> (String, i64) {
     ("percent".into(), (v * 100.0).round() as i64)
 }
 
-const FANTASY_ROWS: [Row; 12] = [
+const FANTASY_ROWS: [Row; 13] = [
     Row {
         key: "fireflies",
         values: &[0.0, 1.0, 2.0],
@@ -930,6 +944,8 @@ const FANTASY_ROWS: [Row; 12] = [
         set: |v| SOFT_CLOUDS.set(v > 0.0),
         shown: |v| word(if v > 0.0 { "clouds_soft" } else { "blocky" }),
     },
+    // Past `FANTASY_PRESETS`' columns: the master leaves it as it is (real fire, not a fantasy).
+    Row { key: "fire", values: &[0.0, 0.5, 1.0, 1.5, 2.0], get: || FX_FIRE.get() as f64, set: |v| FX_FIRE.set(v as f32), shown: percent },
 ];
 
 /// What the master sets, Off, Subtle and Storybook, per row (in `FANTASY_ROWS` order); NaN leaves
@@ -1256,7 +1272,10 @@ const PARTS: [Row; 42] = [
         set: |v| ALPHA_COVERAGE.set(v as i32),
         shown: |v| word(["off", "plants", "all"][(v as usize).min(2)]),
     },
-    Row { key: "far_detail", values: &[4.0, 8.0, 12.0], get: || LOD_DETAIL.get() as f64, set: |v| LOD_DETAIL.set(v as i32), shown: number },
+    // 2/3/4, what the engine takes (`core:lod_detail` 1-4 since 35cea102a): 8 and 12 were clamped
+    // to 4 and did nothing. Finer was tried (fardetail, fdt2 12-03, lod_hv7imp at view 16): 6 and 8
+    // don't fit the far tiles' memory, the floor stays at 1 and 2 and the land ends coarser than at 4.
+    Row { key: "far_detail", values: &[2.0, 3.0, 4.0], get: || LOD_DETAIL.get() as f64, set: |v| LOD_DETAIL.set(v as i32), shown: number },
     // The ring past the cubes drawn at 1-block cells (lod-block-ring, 12-03): crowns just past the
     // cubes as fine as the cubes', not 2-4-block boxes.
     Row {
@@ -1544,6 +1563,7 @@ pub(crate) fn measured_rows(tab: crate::video_costs::Tab) -> Vec<crate::video_co
                 ("biome_air", 0.4),
                 ("sparkle", 0.4),
                 ("clouds", 1.0),
+                ("fire", 0.4),
             ],
         ),
         Tab::Dlss => crate::dlss::measured_rows(),
@@ -1625,6 +1645,7 @@ pub fn register(r: &mut Registry) {
     crate::developer::video(r.config(&FX_BIOME_AIR).float(0.6, 0.0, 1.0));
     crate::developer::video(r.config(&FX_SKY_EVENTS).int(2, 0, 2));
     crate::developer::video(r.config(&FX_SPARKLE).int(1, 0, 1));
+    crate::developer::video(r.config(&FX_FIRE).float(1.0, 0.0, 2.0));
     crate::developer::video(r.config(&DETECTED).int(-1, -1, 5));
     crate::developer::video(r.config(&DETECTED_HALF).bool(false));
     crate::developer::video(r.config(&RENDER_SCALE_NEXT).float(-1.0, -1.0, 1.0));

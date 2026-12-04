@@ -79,14 +79,17 @@ const TABLE: &[(&str, f64, f64, f64)] = &[
     ("aa", 2.0, 0.07, 2.4),
     // Look's HDR numbers (+0.1-0.24 ms at 3456 wide), an estimate at 1080p.
     ("hdr", 1.0, 0.15, f64::NAN),
-    // Far detail 12 over 4: Far view's bench at the far spot (fdb4/fdb12, 11-06), frame 0.62 → 0.95 ms.
-    ("far_detail", 12.0, 0.33, f64::NAN),
-    // Fine ring past blocks (lod-block-ring br3, 12-03: 5090 alone, 1600x900, view 32, popDUg's six
-    // legs, 96 over 0: frame medians +0.23 to +1.14 ms, +0.70 on average; br2's fly +0.54). 32 and
-    // 64 not measured: the ring's area, so its tiles, grows about with its width.
-    ("far_block_ring", 32.0, 0.23, f64::NAN),
-    ("far_block_ring", 64.0, 0.47, f64::NAN),
-    ("far_block_ring", 96.0, 0.70, f64::NAN),
+    // Far detail: 4 is the most the engine draws (12 was clamped to 4, so fdb12's +0.33 ms over 4,
+    // 11-06, was noise or another change). 2 and 3 under 4 not measured yet: no cost shown.
+    // Fine ring past blocks, measured (gland rc2, 12-03: 5090 alone, dev 1d62916f1 after the ring's
+    // quad budget, 1920x1080, Max raster, seed 1, view 32, popDUg, far cache cleared per arm). Over
+    // ring 0, the mean of the frame medians of the four steady legs (fly, flyback, sprint,
+    // sprintback): 32 +0.46 (+0.18 to +0.83), 64 +0.61 (+0.31 to +1.05), 96 +0.67 (+0.36 to +1.15).
+    // The 5x and 20x legs are load-bound and swing either way (20x: ring 0 the slowest, -1.06 to
+    // -1.32), so they are left out. Before: estimates 0.23 / 0.47 / 0.70 from br3's 96 alone.
+    ("far_block_ring", 32.0, 0.46, f64::NAN),
+    ("far_block_ring", 64.0, 0.61, f64::NAN),
+    ("far_block_ring", 96.0, 0.67, f64::NAN),
     // The light through leaves (Trees, 11-06): an estimate, not yet measured. A few ALU ops and an
     // exp per leaf pixel, no texture or shadow lookup (it reuses the face's sun reach).
     ("leaf_light", 1.0, 0.02, f64::NAN),
