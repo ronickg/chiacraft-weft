@@ -664,7 +664,10 @@ fn eval(at: u32, len: u32, x: i32, z: i32, fv: ptr<function, array<i32, LIMIT_FI
             }
             case EXPR_ERODE: {
                 sp -= 3u;
-                v = erode(bitcast<u32>(desc[m + 1u]), st[sp], st[sp + 1u], st[sp + 2u], desc[m + 2u], desc[m + 3u], desc[m + 4u]);
+                // chiacraft (Weft perf): only compiled in where the content has an ERODE step.
+                if TERRAIN_ERODE {
+                    v = erode(bitcast<u32>(desc[m + 1u]), st[sp], st[sp + 1u], st[sp + 2u], desc[m + 2u], desc[m + 3u], desc[m + 4u]);
+                }
             }
             default: {
                 sp -= 2u;
