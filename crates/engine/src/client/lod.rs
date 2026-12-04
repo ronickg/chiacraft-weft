@@ -62,6 +62,11 @@ pub const LOD_WORDS_PER_TILE: usize = SAMPLES * WORDS;
 const MAX_LEVEL: u32 = i32::BITS - 2 - CELLS.ilog2();
 /// At 32 blocks per cell, fine scenery is left to the more detailed levels.
 const FAR_LEVEL: u32 = 5;
+
+/// chiacraft (converge, 12-04): how long the view stays put before the tiles are picked as from
+/// nothing (`still_pick`): `core:lod_split_keep`'s hold on tiles split on the way in let go, so a
+/// stopped camera ends on one set whatever the path that led to it.
+const STILL_PICK: Duration = Duration::from_millis(250);
 const FAR_TILES_PER_FRAME: usize = 32;
 /// Blocks under the land from where distant terrain is left out.
 const UNDERGROUND: i32 = 32;
@@ -2293,6 +2298,10 @@ pub struct Lod {
     /// Tiles wanted, nearest first (the coarser first among tiles as near; chiacraft, lod-ab 11-29), and the view that selected them.
     wanted: Vec<TileKey>,
     wanted_at: Option<LodView>,
+    /// chiacraft (converge, 12-04): when the view last moved (not `similar` to `wanted_at`), and
+    /// whether the pick since is the still one (`STILL_PICK`, no split hysteresis).
+    moved_at: Instant,
+    still_pick: bool,
     // Ordinary-view tiles protected from eviction, and where they were last seen.
     remembered: FxHashMap<TileKey, DVec3>,
     /// chiacraft (lod-ab): spare tiles `make_room` let go, for the churn log.
@@ -2416,6 +2425,8 @@ impl Lod {
             wanted: Vec::new(),
             made_quads: FxHashMap::default(),
             wanted_at: None,
+            moved_at: Instant::now(),
+            still_pick: false,
             remembered: FxHashMap::default(),
             room_freed: 0,
             standin: FxHashSet::default(),
@@ -3078,6 +3089,20 @@ impl Lod {
             );
             self.memory_recover = (self.memory_min_level > 0).then(|| (Instant::now() + wait, wait));
         }
+        // chiacraft (converge, 12-04): fcv, three like runs of one pose (gland ft0, seed 1, view
+        // 32): two settled on 1173 tiles, one on 1142, its far band 32k pixels apart. Each split held
+        // by `core:lod_split_keep` (up to 12.5% over the tile budget) kept whatever the way in had
+        // split, so more than one set was stable. Once the view has stood `STILL_PICK`, picked again
+        // without the hold; its first move brings the hold back.
+        if self.wanted_at.is_some_and(|v| selection.similar(v)) {
+            if !self.still_pick && self.moved_at.elapsed() >= STILL_PICK {
+                self.still_pick = true;
+                self.dirty = true;
+            }
+        } else {
+            self.moved_at = Instant::now();
+            self.still_pick = false;
+        }
         let changed = self.dirty
             || released
             || self
@@ -3151,6 +3176,8 @@ impl Lod {
                 // its tiles are coarser than the view wants (fc3c's first C1 shot, 64-block slabs
                 // under floor 6, counted settled).
                 && self.memory_min_level == 0
+                // chiacraft (converge): nor before the still pick (one set for a pose).
+                && self.still_pick
                 // chiacraft (import-wait): nor while an imported dimension's saved columns are awaited.
                 && self.import_wait.is_none_or(|(d, _)| d != self.dim)
                 && self.pending.is_empty()
@@ -4014,7 +4041,7 @@ impl Lod {
         // stays split while the tree is within the budget and this share over it; a new split needs the
         // budget itself. Without the gap, two tiles near the budget's edge traded places as the camera
         // moved a little, and a distant mountain flipped between a smooth hill and its spires.
-        let keep = split_keep();
+        let keep = if self.still_pick { 0.0 } else { split_keep() };
         let split_now: FxHashSet<TileKey> = if keep > 0.0 {
             let mut set = FxHashSet::default();
             for &k in &self.frontier {
