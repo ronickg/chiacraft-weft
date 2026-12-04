@@ -1359,7 +1359,8 @@ impl WorldRenderer {
         }
         let srcs = [false, true].map(|dry| crate::packs::compose_calm_src(assets, "world.wgsl", dry));
         let snippets = crate::shaders::snippets(assets, &HOOK);
-        let prep = gpu.warm_prep();
+        // `WEFT_CALM_NOPREP`: their SPIR-V left to the warm (bisecting fc4's 33 ms frames).
+        let prep = gpu.warm_prep().filter(|_| std::env::var_os("WEFT_CALM_NOPREP").is_none());
         let job = std::thread::Builder::new()
             .name("calm world shaders".into())
             .spawn(move || {
