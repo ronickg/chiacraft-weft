@@ -146,7 +146,13 @@ pub struct VulkanBackend {
     /// chiacraft: SPIR-V written for (the shader's content hash, stage, entry point), kept so a
     /// reload or a warm doesn't write a big pack shader again per pipeline (73 pipelines' modules
     /// took 277 ms of an M3 Max's pack swap). Emptied past `SPIRV_KEEP` bytes.
-    spirv_kept: std::sync::Mutex<(SpirvKept, usize)>,
+    spirv_kept: std::sync::Arc<std::sync::Mutex<(SpirvKept, usize)>>,
+    /// chiacraft (first-compile-4): `compile_gate::inlined_size` by (shader hash, entry point),
+    /// for the warm guesses; made ahead with the SPIR-V by `WarmPrep::prep`.
+    sizes_kept: std::sync::Arc<std::sync::Mutex<HashMap<(u64, String), u64>>>,
+    /// chiacraft (first-compile-4): the thread writing the pipeline cache to disk
+    /// (`save_pipeline_cache`), off the main thread.
+    cache_saver: Option<std::thread::JoinHandle<()>>,
     cache_dirty: bool,
     /// chiacraft: caches `reset_pipeline_cache` replaced, still possibly read by a compile
     /// thread: destroyed with the device.
@@ -885,6 +891,8 @@ impl VulkanBackend {
                 seed_warms: !moltenvk,
                 make_stats: (0, 0.0, 0.0),
                 spirv_kept: Default::default(),
+                sizes_kept: Default::default(),
+                cache_saver: None,
                 cache_fresh,
                 cache_dirty: false,
                 retired_caches: Vec::new(),
@@ -1242,24 +1250,49 @@ impl VulkanBackend {
     /// Writes the compiled pipelines out, if any were added: once a frame at most, as a phone's
     /// app may be ended without notice.
     fn save_pipeline_cache(&mut self) {
+        // chiacraft (first-compile-4): the last write still going: what was added waits for the
+        // next call (its flags left as they are; setting them here saved again every frame).
+        if self.cache_saver.as_ref().is_some_and(|t| !t.is_finished()) {
+            return;
+        }
+        if let Some(t) = self.cache_saver.take() {
+            let _ = t.join();
+        }
         let added = std::mem::take(&mut self.cache_dirty)
             | self
                 .compiled
                 .swap(false, std::sync::atomic::Ordering::Relaxed);
-        let Some(file) = self.cache_file.as_ref().filter(|_| added) else { return };
+        let Some(file) = self.cache_file.clone().filter(|_| added) else { return };
+        let started = std::time::Instant::now();
         let Ok(data) = (unsafe { self.device.get_pipeline_cache_data(self.pipeline_cache) }) else { return };
-        let part = file.with_extension("part");
-        let written = file
-            .parent()
-            .map_or(Ok(()), std::fs::create_dir_all)
-            .and_then(|_| std::fs::write(&part, &data))
-            .and_then(|_| std::fs::rename(&part, file))
-            .and_then(|_| match self.cache_fresh {
-                true => std::fs::write(file.with_extension("clean"), data.len().to_string()),
-                false => Ok(()),
-            });
-        if let Err(e) = written {
-            log::warn!("{}: {e}", file.display());
+        let got_ms = started.elapsed().as_secs_f32() * 1000.0;
+        let fresh = self.cache_fresh;
+        // chiacraft (first-compile-4): written on a thread of its own: 100-200 MB on the frame's
+        // thread was most of a warm batch's 50-90 ms merge on the 3060 laptop (fc3ct, 12-04).
+        let write = move || {
+            let part = file.with_extension("part");
+            let written = file
+                .parent()
+                .map_or(Ok(()), std::fs::create_dir_all)
+                .and_then(|_| std::fs::write(&part, &data))
+                .and_then(|_| std::fs::rename(&part, &file))
+                .and_then(|_| match fresh {
+                    true => std::fs::write(file.with_extension("clean"), data.len().to_string()),
+                    false => Ok(()),
+                });
+            if let Err(e) = written {
+                log::warn!("{}: {e}", file.display());
+            }
+        };
+        match std::thread::Builder::new()
+            .name("pipeline cache".into())
+            .spawn(write)
+        {
+            Ok(t) => self.cache_saver = Some(t),
+            Err(e) => log::warn!("pipeline cache not written: {e}"),
+        }
+        if got_ms > 5.0 {
+            log::info!("pipeline cache data taken in {got_ms:.0} ms, written behind");
         }
     }
 
@@ -2157,10 +2190,12 @@ impl VulkanBackend {
     /// one for all), for the crash breadcrumb.
     fn prepare_warm(&mut self, descs: &[PipelineDesc], extras: &[&[Format]]) -> Vec<PreparedPipeline> {
         let tags = weft_render::crumb::take_tags();
+        let t0 = std::time::Instant::now();
         self.spirv_ahead(descs);
+        let spirv_ms = t0.elapsed().as_secs_f32() * 1000.0;
         // chiacraft (first-compile): each fragment's guess, once (`compile_gate::enter` keys it).
         let mut guesses = std::collections::HashMap::new();
-        descs
+        let prepared = descs
             .iter()
             .enumerate()
             .filter_map(|(i, d)| {
@@ -2181,24 +2216,38 @@ impl VulkanBackend {
                     h.finish().max(1)
                 };
                 p.guess = *guesses.entry(p.key).or_insert_with(|| {
-                    let entries: Vec<&str> = std::iter::once(d.vertex).chain(d.fragment).collect();
-                    compile_gate::guess(&d.shader.module, &entries)
+                    std::iter::once(d.vertex)
+                        .chain(d.fragment)
+                        .map(|e| entry_size(&self.sizes_kept, d.shader, e))
+                        .sum::<u64>()
+                        * compile_gate::BYTES_PER_EXPRESSION
                 });
                 Some(p)
             })
-            .collect()
+            .collect::<Vec<_>>();
+        // chiacraft (first-compile-4): what preparing costs the thread that asks (the frame).
+        let ms = t0.elapsed().as_secs_f32() * 1000.0;
+        if ms > 5.0 {
+            log::info!("warm of {} pipelines prepared in {ms:.0} ms (SPIR-V {spirv_ms:.0} ms)", descs.len());
+        }
+        prepared
     }
 
     /// After `warm_batch`: its caches merged into the kept one, what it took logged, its parts
     /// destroyed.
     fn finish_warm(&mut self, done: WarmDone) {
         let WarmDone { own, made, mut took, prepared, threads, started } = done;
+        let merge = std::time::Instant::now();
         if !own.is_empty() {
             if let Err(e) = unsafe { self.device.merge_pipeline_caches(self.pipeline_cache, &own) } {
                 log::warn!("merging the warmed pipelines: {e:?}");
             }
             for c in &own {
                 unsafe { self.device.destroy_pipeline_cache(*c, None) };
+            }
+            let ms = merge.elapsed().as_secs_f32() * 1000.0;
+            if ms > 5.0 {
+                log::info!("{} thread caches merged in {ms:.0} ms", own.len());
             }
         }
         if !prepared.is_empty() {
@@ -2432,51 +2481,13 @@ impl VulkanBackend {
     /// only finds it: an RT or preset switch spent 335-490 ms there on the 5090 (s1, 11-29).
     fn spirv_ahead(&self, descs: &[PipelineDesc]) {
         let mut todo: Vec<(&Shader, naga::ShaderStage, &str)> = Vec::new();
-        {
-            let kept = self.spirv_kept.lock().unwrap();
-            for d in descs {
-                let stages =
-                    std::iter::once((naga::ShaderStage::Vertex, d.vertex)).chain(d.fragment.map(|f| (naga::ShaderStage::Fragment, f)));
-                for (stage, entry) in stages {
-                    let key = (d.shader.hash, stage, entry.to_string());
-                    if !kept.0.contains_key(&key)
-                        && !todo
-                            .iter()
-                            .any(|t| t.0.hash == d.shader.hash && t.1 == stage && t.2 == entry)
-                    {
-                        todo.push((d.shader, stage, entry));
-                    }
-                }
+        for d in descs {
+            todo.push((d.shader, naga::ShaderStage::Vertex, d.vertex));
+            if let Some(f) = d.fragment {
+                todo.push((d.shader, naga::ShaderStage::Fragment, f));
             }
         }
-        if todo.len() < 2 {
-            return;
-        }
-        let threads = warm_threads(todo.len());
-        let next = std::sync::atomic::AtomicUsize::new(0);
-        let written = std::sync::Mutex::new(Vec::new());
-        std::thread::scope(|scope| {
-            for _ in 0..threads {
-                scope.spawn(|| {
-                    while let Some(&(shader, stage, entry)) = todo.get(next.fetch_add(1, std::sync::atomic::Ordering::Relaxed)) {
-                        if let Ok(w) = Self::spirv_words(shader, stage, entry) {
-                            written
-                                .lock()
-                                .unwrap()
-                                .push(((shader.hash, stage, entry.to_string()), std::sync::Arc::new(w)));
-                        }
-                    }
-                });
-            }
-        });
-        let mut k = self.spirv_kept.lock().unwrap();
-        for (key, w) in written.into_inner().unwrap() {
-            if k.1 > SPIRV_KEEP {
-                *k = Default::default();
-            }
-            k.1 += w.len() * 4;
-            k.0.insert(key, w);
-        }
+        spirv_ahead_into(&self.spirv_kept, todo);
     }
 
     fn spirv_words(shader: &Shader, stage: naga::ShaderStage, entry: &str) -> Result<Vec<u32>, Error> {
@@ -2645,6 +2656,100 @@ struct WarmDone {
 
 /// chiacraft: SPIR-V kept by (shader hash, stage, entry point): `VulkanBackend::spirv_kept`.
 type SpirvKept = HashMap<(u64, naga::ShaderStage, String), std::sync::Arc<Vec<u32>>>;
+
+/// chiacraft: the SPIR-V of `todo` (shader, stage, entry point) that `kept` lacks, written on
+/// several threads at once (each a whole pack shader's walk) and kept, so preparing a warm on the
+/// main thread only finds it: an RT or preset switch spent 335-490 ms there on the 5090 (s1,
+/// 11-29). `VulkanBackend::spirv_ahead`, and `WarmPrep::prep` on a thread of the caller's
+/// (first-compile-4).
+fn spirv_ahead_into(kept: &std::sync::Mutex<(SpirvKept, usize)>, todo: Vec<(&Shader, naga::ShaderStage, &str)>) {
+    let todo: Vec<_> = {
+        let kept = kept.lock().unwrap();
+        let mut left: Vec<(&Shader, naga::ShaderStage, &str)> = Vec::new();
+        for (shader, stage, entry) in todo {
+            let key = (shader.hash, stage, entry.to_string());
+            if !kept.0.contains_key(&key)
+                && !left
+                    .iter()
+                    .any(|t| t.0.hash == shader.hash && t.1 == stage && t.2 == entry)
+            {
+                left.push((shader, stage, entry));
+            }
+        }
+        left
+    };
+    if todo.is_empty() {
+        return;
+    }
+    let threads = warm_threads(todo.len());
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let written = std::sync::Mutex::new(Vec::new());
+    std::thread::scope(|scope| {
+        for _ in 0..threads {
+            scope.spawn(|| {
+                while let Some(&(shader, stage, entry)) = todo.get(next.fetch_add(1, std::sync::atomic::Ordering::Relaxed)) {
+                    if let Ok(w) = VulkanBackend::spirv_words(shader, stage, entry) {
+                        written
+                            .lock()
+                            .unwrap()
+                            .push(((shader.hash, stage, entry.to_string()), std::sync::Arc::new(w)));
+                    }
+                }
+            });
+        }
+    });
+    let mut k = kept.lock().unwrap();
+    for (key, w) in written.into_inner().unwrap() {
+        if k.1 > SPIRV_KEEP {
+            *k = Default::default();
+        }
+        k.1 += w.len() * 4;
+        k.0.insert(key, w);
+    }
+}
+
+/// chiacraft (first-compile-4): `compile_gate::inlined_size` of `shader`'s `entry`, kept in `kept`
+/// (a walk of a pack's whole fragment entry each time a warm guessed it).
+fn entry_size(kept: &std::sync::Mutex<HashMap<(u64, String), u64>>, shader: &Shader, entry: &str) -> u64 {
+    let key = (shader.hash, entry.to_string());
+    if let Some(&n) = kept.lock().unwrap().get(&key) {
+        return n;
+    }
+    let n = compile_gate::inlined_size(&shader.module, entry);
+    let mut k = kept.lock().unwrap();
+    if k.len() > 4096 {
+        k.clear();
+    }
+    k.insert(key, n);
+    n
+}
+
+/// chiacraft (first-compile-4): `Backend::warm_prep` here: the SPIR-V and the guesses' sizes of
+/// a shader's entries, made on the caller's thread into the backend's kept ones.
+struct VkWarmPrep {
+    spirv: std::sync::Arc<std::sync::Mutex<(SpirvKept, usize)>>,
+    sizes: std::sync::Arc<std::sync::Mutex<HashMap<(u64, String), u64>>>,
+}
+
+impl weft_render::WarmPrep for VkWarmPrep {
+    fn prep(&self, shader: &Shader, entries: &[&str]) {
+        let todo: Vec<(&Shader, naga::ShaderStage, &str)> = entries
+            .iter()
+            .filter_map(|&e| {
+                shader
+                    .module
+                    .entry_points
+                    .iter()
+                    .find(|p| p.name == e)
+                    .map(|p| (shader, p.stage, e))
+            })
+            .collect();
+        for &(_, _, e) in &todo {
+            entry_size(&self.sizes, shader, e);
+        }
+        spirv_ahead_into(&self.spirv, todo);
+    }
+}
 
 /// chiacraft: how many bytes of SPIR-V `VulkanBackend::spirv_kept` keeps before starting again.
 const SPIRV_KEEP: usize = 96 << 20;
@@ -3095,6 +3200,10 @@ impl Backend for VulkanBackend {
         self.warm_pipelines_with(descs, &[], true)
     }
 
+    fn warm_prep(&self) -> Option<std::sync::Arc<dyn weft_render::WarmPrep>> {
+        Some(std::sync::Arc::new(VkWarmPrep { spirv: self.spirv_kept.clone(), sizes: self.sizes_kept.clone() }))
+    }
+
     fn set_warm_quiet(&mut self, quiet: Option<fn()>) {
         self.warm_quiet = quiet;
     }
@@ -3133,7 +3242,12 @@ impl Backend for VulkanBackend {
         );
         let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         let (device, flag) = (self.device.clone(), stop.clone());
+        let seeded = std::time::Instant::now();
         let seed = self.pipeline_cache_seed(prepared.len());
+        let seed_ms = seeded.elapsed().as_secs_f32() * 1000.0;
+        if seed_ms > 5.0 {
+            log::info!("warm batch seed of {:.0} MB taken in {seed_ms:.0} ms", seed.len() as f32 / 1e6);
+        }
         let count = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
         self.warm_counts
             .push((ticket, count.clone(), prepared.len()));
@@ -3963,7 +4077,14 @@ impl Drop for VulkanBackend {
             for (_, p) in self.passes.drain() {
                 self.device.destroy_render_pass(p, None);
             }
+            // chiacraft (first-compile-4): the last write done, this one made and waited for.
+            if let Some(t) = self.cache_saver.take() {
+                let _ = t.join();
+            }
             self.save_pipeline_cache();
+            if let Some(t) = self.cache_saver.take() {
+                let _ = t.join();
+            }
             self.device
                 .destroy_pipeline_cache(self.pipeline_cache, None);
             for c in self.retired_caches.drain(..) {

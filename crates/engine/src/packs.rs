@@ -322,6 +322,65 @@ pub fn compose(
     compose_engine(assets, name, parts)
 }
 
+/// chiacraft (first-compile-4): `compose`'s sources, made with the prelude as set now; the parse
+/// (`ComposeSrc::compose`, the slow part: 30-60 ms for a pack's world shader) can run on any
+/// thread after.
+pub struct ComposeSrc {
+    name: String,
+    pack: Option<String>,
+    engine: Option<String>,
+}
+
+/// `compose`'s sources (`ComposeSrc`). The engine's is made too where the pack has the file,
+/// in case the pack's fails.
+pub fn compose_src(assets: &Assets, name: &str) -> ComposeSrc {
+    ComposeSrc {
+        name: name.to_string(),
+        pack: pack_source(name).map(|src| with_common(assets, name, &src)),
+        engine: Some(with_common(assets, name, &engine_source(assets, name))),
+    }
+}
+
+/// `compose_calm`'s source (`ComposeSrc`): None where the pack's `name` doesn't use them.
+pub fn compose_calm_src(assets: &Assets, name: &str, dry: bool) -> Option<ComposeSrc> {
+    let src = pack_source(name).filter(|s| s.contains("CALM") && (!dry || s.contains("DRY")))?;
+    let mut calm = with_common(assets, name, &src).replacen(crate::gpu_layout::CALM_OFF, crate::gpu_layout::CALM_ON, 1);
+    if dry {
+        calm = calm.replacen(crate::gpu_layout::DRY_OFF, crate::gpu_layout::DRY_ON, 1);
+    }
+    Some(ComposeSrc { name: name.to_string(), pack: Some(calm), engine: None })
+}
+
+impl ComposeSrc {
+    /// The shader parsed: the pack's, or where it fails (or there is none) the engine's; a calm
+    /// source (no engine one) gives the pack's error.
+    pub fn compose(
+        &self,
+        parts: &[(&crate::shaders::Hook, &[(String, String)])],
+    ) -> Result<(Shader, Vec<crate::shaders::Slots>), ShaderError> {
+        let name = &self.name;
+        if let Some(src) = &self.pack {
+            match crate::shaders::compose(name, src, parts) {
+                Ok(made) => return Ok(made),
+                Err(e) if self.engine.is_none() => return Err(e),
+                Err(e) => log::error!("shader pack {name}: {}", e.0),
+            }
+        }
+        crate::shaders::compose(name, self.engine.as_deref().unwrap_or_default(), parts)
+    }
+
+    /// `compose` for a calm source: the shader or None, its error logged.
+    pub fn compose_calm(&self, parts: &[(&crate::shaders::Hook, &[(String, String)])]) -> Option<Shader> {
+        match self.compose(parts) {
+            Ok((s, _)) => Some(s),
+            Err(e) => {
+                log::error!("shader pack {} (calm): {}", self.name, e.0);
+                None
+            }
+        }
+    }
+}
+
 /// Use the engine's entry points for a pass an older shader pack predates.
 pub(crate) fn compose_engine(
     assets: &Assets,
@@ -334,18 +393,7 @@ pub(crate) fn compose_engine(
 /// `compose` with `CALM` true (`gpu_layout::CALM_ON`), and with `dry` `DRY` too, when the pack's
 /// `name` uses them; None otherwise or when it fails (the plainer pipelines then serve).
 pub fn compose_calm(assets: &Assets, name: &str, parts: &[(&crate::shaders::Hook, &[(String, String)])], dry: bool) -> Option<Shader> {
-    let src = pack_source(name).filter(|s| s.contains("CALM") && (!dry || s.contains("DRY")))?;
-    let mut calm = with_common(assets, name, &src).replacen(crate::gpu_layout::CALM_OFF, crate::gpu_layout::CALM_ON, 1);
-    if dry {
-        calm = calm.replacen(crate::gpu_layout::DRY_OFF, crate::gpu_layout::DRY_ON, 1);
-    }
-    match crate::shaders::compose(name, &calm, parts) {
-        Ok((s, _)) => Some(s),
-        Err(e) => {
-            log::error!("shader pack {name} (calm): {}", e.0);
-            None
-        }
-    }
+    compose_calm_src(assets, name, dry)?.compose_calm(parts)
 }
 
 pub(crate) fn open_folder(dir: &Path) {
