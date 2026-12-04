@@ -114,10 +114,13 @@ pub(crate) fn enter(guess: u64, key: u64, first: bool, label: &str, stop: Option
         let head = !s.waiting.iter().any(|w| w.0 < me);
         if s.running.is_empty() {
             // One compile always goes: the first in line. The budget for the busy spell it
-            // starts: half of what the machine has free now.
+            // starts: three quarters of what the machine has free now (the guesses run about twice
+            // a 3060 laptop driver's real commit; with half, its first start kept 3-4 of 8 threads
+            // busy; first-compile-2: with the engine's set past the budget, more no longer holds
+            // the world's opening back).
             if head {
                 s.idle_commit = commit;
-                s.ceiling = commit + budget().unwrap_or(free / 2);
+                s.ceiling = commit + budget().unwrap_or(free / 4 * 3);
                 s.floor = (free / 8).max(FLOOR);
                 break;
             }
@@ -133,6 +136,13 @@ pub(crate) fn enter(guess: u64, key: u64, first: bool, label: &str, stop: Option
             // left is the hard guard: nothing more starts while its free memory is under the floor.
             let in_flight: u64 = s.running.iter().map(|r| r.1).sum();
             if s.idle_commit + in_flight + ahead + guess <= s.ceiling && free >= s.floor {
+                break;
+            }
+            // chiacraft (first-compile-2, 12-04): the engine's own set past the budget, under the
+            // floor alone: what the world opens on, small (its biggest ~0.2 GB guessed), and it
+            // had waited behind a pack's compiles holding the budget for 100 s each (a 3060
+            // laptop's first start: its 29 compiles, 25 s of work, took 79 s; the join with them).
+            if first && free >= s.floor {
                 break;
             }
             if !said {
