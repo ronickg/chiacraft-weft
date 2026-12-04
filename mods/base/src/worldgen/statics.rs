@@ -29,6 +29,9 @@ pub static TREE_KINDS: Component<BlockList> = Component::named("tree_kinds");
 /// The trees on a biome's banks (`RIVERSIDE_TREES`), with weights (its `TREE_KINDS` where unset):
 /// the alders by the water (variety B6).
 pub static RIVERSIDE_KINDS: Component<BlockList> = Component::named("riverside_kinds");
+/// Trees along the dry washes (variety B9, the palo verdes): like `RIVERSIDE_TREES`, on a bank's
+/// sand, where `RIVERSIDE_SITES` (on plant soil) never grow; a biome's `RIVERSIDE_KINDS`.
+pub static WASH_TREES: Component<f32> = Component::named("wash_trees");
 /// Flowers a biome grows, picked evenly (`"base:dandelion base:rose"` where unset).
 pub static FLOWERS: Component<BlockList> = Component::named("flowers");
 /// How flowery a biome's meadows are, 0 to 1 (0 where unset): at 1 its flower patches are half
@@ -132,6 +135,7 @@ pub(super) static BOULDER_SITES: Feature = Feature::named("boulders");
 pub(super) static SHRUB_SITES: Feature = Feature::named("shrubs");
 pub(super) static YOUNG_SITES: Feature = Feature::named("young_trees");
 pub(super) static RIVERSIDE_SITES: Feature = Feature::named("riverside_trees");
+pub(super) static WASH_SITES: Feature = Feature::named("wash_trees");
 pub(super) static LOGS: Tag = Tag::named("logs");
 pub(super) static LEAVES: Tag = Tag::named("leaves");
 pub(super) static WET: Tag = Tag::named("wet");
