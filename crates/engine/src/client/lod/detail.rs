@@ -9,7 +9,7 @@ use super::{CELLS, Columns, GRID, TileKey, forest, quad};
 use crate::client::{looks, mesher};
 use crate::features::{grid_layout, start_at};
 use crate::generation::Snapshot;
-use crate::gpu_layout::{CORNERS, face, lod_box, lod_color_gain, lod_face, lod_set_gain};
+use crate::gpu_layout::{face, lod_box, lod_color_gain, lod_face, lod_set_gain};
 use crate::server::lod_tops::{LodColumn, Span, impostor_block};
 
 pub(super) struct Structures {
@@ -183,96 +183,50 @@ impl<'a> Detail<'a> {
         }
     }
 
-    /// `state`: the plant there as the cover hooks say (`Cover::colors`), else read from its cube.
-    pub(super) fn plant(&mut self, key: TileKey, p: IVec3, state: Option<u32>, biome: u32, light: u32, out: &mut Vec<[u32; 4]>) -> i32 {
-        let state = state.unwrap_or_else(|| self.block(p, true));
-        let c = self.snapshot.c;
-        let info = &c.states[state as usize];
-        // chiacraft (far-cover counting build, 12-04): why a cell gives no far plant (`FAR_PLANT`).
-        if state == 0 {
-            far_plant_count(FP_AIR);
-        } else if info.solid() {
-            far_plant_count(FP_SOLID);
-        } else if info.layer != RenderLayer::Cutout {
-            far_plant_count(FP_NOT_CUTOUT);
-        }
-        if info.layer != RenderLayer::Cutout || info.solid() {
-            return p.y;
-        }
-        far_plant_count(FP_PLANT_BLOCK);
-        let model = looks::current();
-        let drawn = model.drawn(state, info);
-        let at = IVec2::new(p.x, p.z) - key.origin();
-        let mut top = p.y;
-        // Whether a face of it went out as the record the pack's far cover is laid from (west, dir 0).
-        let mut has_cover = false;
-        for bx in drawn
-            .boxes
-            .iter()
-            .filter(|b| b.flat && (b.min[0] == b.max[0] || b.min[2] == b.max[2]))
-        {
-            for dir in [0usize, 1, 4, 5] {
-                let Some((corners, uv)) = mesher::box_face(bx, dir) else { continue };
-                if uv != [0.0, 0.0, 16.0, 16.0] || bx.turn[dir] != 0 {
-                    continue;
-                }
-                let axis = if dir < 2 { 2 } else { 0 };
-                let at_edge = |edge| {
-                    let i = CORNERS[dir]
-                        .iter()
-                        .position(|corner| corner[axis] == edge && corner[1] == 0)
-                        .unwrap();
-                    corners[i]
-                };
-                let (a, b) = (at_edge(0), at_edge(1));
-                let low = a[1];
-                let high = corners.iter().map(|p| p[1]).fold(low, f32::max);
-                if a[1] != b[1]
-                    || high <= low
-                    || !corners
-                        .iter()
-                        .all(|p| (p[1] == low || p[1] == high) && (0.0..=1.0).contains(&p[0]) && (0.0..=1.0).contains(&p[2]))
-                {
-                    continue;
-                }
-                let y = low.floor();
-                let snap = |v: f32| (v * 16.0).round().clamp(0.0, 31.0) as u32;
-                let pic = mesher::face_layers(c, info, bx.textures[dir] & face::TEX_MASK, dir)[0];
-                let rgb = c.kind_color(pic.tint, Some(biome as u16));
-                let mut q = quad(dir as u32, at.x, p.y + y as i32, at.y, (1, 1, 1), pic.tex, 0, biome, 0xFF, light, 1);
-                q = lod_box(q, [snap(a[0]), snap(low - y), snap(a[2])], [snap(b[0]), snap(high - y), snap(b[2])], false);
-                lod_set_gain(&mut q, lod_color_gain([16, 8, 0].map(|n| ((rgb >> n) & 255) as f32 / 255.0)));
-                q[0] |= lod_face::PLANT << lod_face::TINT_SHIFT;
-                out.push(q);
-                has_cover |= dir == 0;
-                top = top.max(p.y + high.ceil() as i32);
-            }
-        }
-        // chiacraft (far-cover, 12-04): one west (dir 0) record carries its colour, all the pack's far
-        // cover needs (`vs_lod` lays its own square on the ground from it). A cross plant (its planes
-        // tilted, corners past the block) has no upright face above, and an upright plane's faces
-        // came out east or south only (their west and north mirrored): without it no grass of ours
-        // made far cover (hv53: the squares drew once any direction laid them).
-        if !has_cover
-            && let Some(bx) = drawn.boxes.iter().find(|b| b.flat)
-            && let Some(dir) = [0usize, 4, 1, 5, 2, 3].into_iter().find(|&d| mesher::box_face(bx, d).is_some())
-        {
-            let pic = mesher::face_layers(c, info, bx.textures[dir] & face::TEX_MASK, dir)[0];
-            let rgb = c.kind_color(pic.tint, Some(biome as u16));
-            let mut q = quad(0, at.x, p.y, at.y, (1, 1, 1), pic.tex, 0, biome, 0xFF, light, 1);
-            q = lod_box(q, [0, 0, 0], [16, 16, 16], false);
-            lod_set_gain(&mut q, lod_color_gain([16, 8, 0].map(|n| ((rgb >> n) & 255) as f32 / 255.0)));
-            q[0] |= lod_face::PLANT << lod_face::TINT_SHIFT;
-            out.push(q);
-            top = top.max(p.y + 1);
-        }
-        if top > p.y {
-            far_plant_count(FP_RECORD);
-        } else {
-            far_plant_count(FP_NO_FACE);
-        }
-        top
+    /// The block over the ground at `p`, from its generated cube (a far plant where no cover hook says).
+    pub(super) fn plant_at(&mut self, p: IVec3) -> u32 {
+        self.block(p, true)
     }
+}
+
+/// chiacraft (far-cover, 12-04): a far cell's plant `state` (if it is one: cutout, not solid) as
+/// one record of its colour, west (dir 0) over the whole cell at `cell` (tile-local), `y` the
+/// block over the ground: all the pack's far cover needs (`vs_lod` lays its own square on the
+/// ground from it; the plant's own planes never showed past the tufts). Returns the plant's top
+/// (`y` for none).
+pub(super) fn plant_record(c: &crate::content::Content, cell: IVec2, y: i32, state: u32, biome: u32, light: u32, out: &mut Vec<[u32; 4]>) -> i32 {
+    let info = &c.states[state as usize];
+    // chiacraft (far-cover counting build, 12-04): why a cell gives no far plant (`FAR_PLANT`).
+    if state == 0 {
+        far_plant_count(FP_AIR);
+    } else if info.solid() {
+        far_plant_count(FP_SOLID);
+    } else if info.layer != RenderLayer::Cutout {
+        far_plant_count(FP_NOT_CUTOUT);
+    }
+    if state == 0 || info.layer != RenderLayer::Cutout || info.solid() {
+        return y;
+    }
+    far_plant_count(FP_PLANT_BLOCK);
+    let model = looks::current();
+    let drawn = model.drawn(state, info);
+    let Some(bx) = drawn.boxes.iter().find(|b| b.flat).or(drawn.boxes.first()) else {
+        far_plant_count(FP_NO_FACE);
+        return y;
+    };
+    let Some(dir) = [0usize, 4, 1, 5, 2, 3].into_iter().find(|&d| mesher::box_face(bx, d).is_some()) else {
+        far_plant_count(FP_NO_FACE);
+        return y;
+    };
+    let pic = mesher::face_layers(c, info, bx.textures[dir] & face::TEX_MASK, dir)[0];
+    let rgb = c.kind_color(pic.tint, Some(biome as u16));
+    let mut q = quad(0, cell.x, y, cell.y, (1, 1, 1), pic.tex, 0, biome, 0xFF, light, 1);
+    q = lod_box(q, [0, 0, 0], [16, 16, 16], false);
+    lod_set_gain(&mut q, lod_color_gain([16, 8, 0].map(|n| ((rgb >> n) & 255) as f32 / 255.0)));
+    q[0] |= lod_face::PLANT << lod_face::TINT_SHIFT;
+    out.push(q);
+    far_plant_count(FP_RECORD);
+    y + 1
 }
 
 // chiacraft (far-cover counting build, 12-04): where far plants are lost, logged every 64 level-0 tiles.

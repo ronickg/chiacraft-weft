@@ -55,6 +55,10 @@ pub const CELLS: i32 = 32;
 pub const SAMPLES: usize = lod_gpu::SAMPLES as usize;
 const SIDE: i32 = lod_gpu::SIDE as i32;
 const BORDER: i32 = lod_gpu::BORDER as i32;
+/// chiacraft (far-cover, 12-04): the far levels that get plant records (levels 1 and 2 a sampled
+/// plant a cell, 2 and 4 blocks across): past level 0 the far hill stood as pale as bare ground
+/// beside Bliss + DH (hv1202 r62: lit-grass px 62681 against 44138).
+const FAR_PLANT_LEVELS: u32 = 2;
 const GRID: usize = (CELLS + 2) as usize;
 /// Words per sample and per tile coming back from the GPU.
 const WORDS: usize = lod_gpu::WORDS as usize;
@@ -1182,7 +1186,7 @@ fn mesh(
     // `decor::far_plant`) give a level-0 tile its cells' plant states, for its far plants below,
     // without generating its cubes. Not Weft's even tint from them, at any level (`vs_lod`'s
     // cover darkens the ground from the plants instead): the land looks as before the hook.
-    let plant_states = (key.level == 0)
+    let plant_states = (key.level <= FAR_PLANT_LEVELS)
         .then_some(terrain.cover.as_ref())
         .flatten()
         .map(|cover| {
@@ -1201,10 +1205,12 @@ fn mesh(
     let (mut lo, mut hi) = (i32::MAX, i32::MIN);
     let mut plant_mesh = Vec::new();
     let mut cover = cover;
-    // chiacraft (far-cover, 12-04): a level-0 tile's plants are read from its blocks whether or not
-    // a feature gives the land a cover (`surface_cover`): no mod does, so no far plant was ever made,
-    // and the pack had none to darken the ground with past where the tufts stop (`vs_lod`'s cover).
-    if let Some(detail) = &mut detail {
+    // chiacraft (far-cover, 12-04): a far tile's plants, whether or not a feature gives the land
+    // an even cover tint (Weft's `surface_cover` cells): one record a cell with a plant, which the
+    // pack lays as a darker square on its ground past where the tufts stop (`vs_lod`'s cover). Up
+    // to `FAR_PLANT_LEVELS`, the plant from the cover hooks (one sample a cell, `Cover::colors`);
+    // at level 0 without hooks, read from its cube (`Detail::plant_at`, a whole cube generated).
+    if key.level <= FAR_PLANT_LEVELS && (plant_states.is_some() || detail.is_some()) {
         let pass_start = std::time::Instant::now();
         for j in 0..CELLS {
             for i in 0..CELLS {
@@ -1215,7 +1221,7 @@ fn mesh(
                     None => &mut no_cell,
                 };
                 let y = column(&h, i, j) + 1;
-                let at_pos = origin + IVec2::new(i, j);
+                let at_pos = origin + IVec2::new(i * s + s / 2, j * s + s / 2);
                 if over(i, j) != (0, 0) {
                     detail::far_plant_count(detail::FP_OVER);
                     continue;
@@ -1229,21 +1235,30 @@ fn mesh(
                 }
                 let (_, biome, _, light) = at(i, j);
                 let p = IVec3::new(at_pos.x, y, at_pos.y);
-                let state = plant_states.as_ref().map(|states| states[(i + 1) as usize][(j + 1) as usize]);
-                if let Some(hook) = state
-                    && detail::far_plant_diff_on()
-                {
-                    detail.diff_plant(p, hook);
-                }
-                let top = detail.plant(key, p, state, biome, ground_light(i, j, y, light), &mut plant_mesh);
+                let state = match (&plant_states, &mut detail) {
+                    (Some(states), detail) => {
+                        let hook = states[(i + 1) as usize][(j + 1) as usize];
+                        if let Some(detail) = detail
+                            && detail::far_plant_diff_on()
+                        {
+                            detail.diff_plant(p, hook);
+                        }
+                        hook
+                    }
+                    (None, Some(detail)) => detail.plant_at(p),
+                    (None, None) => 0,
+                };
+                let top = detail::plant_record(c, IVec2::new(i, j), y, state, biome, ground_light(i, j, y, light), &mut plant_mesh);
                 if top > y {
                     hi = hi.max(top);
                     *cell = None;
                 }
             }
         }
-        detail::far_plant_add(detail::FP_NANOS, pass_start.elapsed().as_nanos() as u64);
-        detail::far_plant_count(detail::FP_TILES);
+        if key.level == 0 {
+            detail::far_plant_add(detail::FP_NANOS, pass_start.elapsed().as_nanos() as u64);
+            detail::far_plant_count(detail::FP_TILES);
+        }
     }
     let plants = |i: i32, j: i32| {
         cover
