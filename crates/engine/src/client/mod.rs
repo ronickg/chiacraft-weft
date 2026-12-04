@@ -3243,7 +3243,11 @@ impl Client {
         let emitters_of = |cube: IVec3| -> Vec<IVec3> {
             render
                 .lit_blocks(cube)
-                .filter(|&p| kinds.get(world.block(p) as usize).is_some_and(|k| !k.is_empty()))
+                .filter(|&p| {
+                    kinds
+                        .get(world.block(p) as usize)
+                        .is_some_and(|k| !k.is_empty())
+                })
                 .collect()
         };
         match &mut self.far_emitters {
