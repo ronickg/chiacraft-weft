@@ -1230,6 +1230,11 @@ fn mesh(
                 let (_, biome, _, light) = at(i, j);
                 let p = IVec3::new(at_pos.x, y, at_pos.y);
                 let state = plant_states.as_ref().map(|states| states[(i + 1) as usize][(j + 1) as usize]);
+                if let Some(hook) = state
+                    && detail::far_plant_diff_on()
+                {
+                    detail.diff_plant(p, hook);
+                }
                 let top = detail.plant(key, p, state, biome, ground_light(i, j, y, light), &mut plant_mesh);
                 if top > y {
                     hi = hi.max(top);

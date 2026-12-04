@@ -164,6 +164,25 @@ impl<'a> Detail<'a> {
         Structures { columns, outside }
     }
 
+    /// The far-plant check (`far_plant_diff_on`): the hook's plant `hook` against the cube's at `p`.
+    pub(super) fn diff_plant(&mut self, p: IVec3, hook: u32) {
+        let cube = self.block(p, true);
+        let c = self.snapshot.c;
+        let plant = |s: u32| s != 0 && c.states[s as usize].layer == RenderLayer::Cutout && !c.states[s as usize].solid();
+        let (h, k) = (plant(hook), plant(cube));
+        let i = match (h, k) {
+            (false, false) => FP_DIFF_SAME,
+            (true, true) if hook == cube => FP_DIFF_SAME,
+            (true, true) => FP_DIFF_KIND,
+            (true, false) => FP_DIFF_HOOK_ONLY,
+            (false, true) => FP_DIFF_CUBE_ONLY,
+        };
+        far_plant_count(i);
+        if i != FP_DIFF_SAME && FAR_PLANT_DIFF_LOGGED.fetch_add(1, std::sync::atomic::Ordering::Relaxed) < 40 {
+            log::info!("far plant diff at {p}: hook {} cube {}", c.state_name(hook), c.state_name(cube));
+        }
+    }
+
     /// `state`: the plant there as the cover hooks say (`Cover::colors`), else read from its cube.
     pub(super) fn plant(&mut self, key: TileKey, p: IVec3, state: Option<u32>, biome: u32, light: u32, out: &mut Vec<[u32; 4]>) -> i32 {
         let state = state.unwrap_or_else(|| self.block(p, true));
@@ -268,7 +287,19 @@ const FP_PLANT_BLOCK: usize = 7;
 const FP_RECORD: usize = 8;
 const FP_NO_FACE: usize = 9;
 pub(super) const FP_NANOS: usize = 10;
-static FAR_PLANT: [std::sync::atomic::AtomicU64; 11] = [const { std::sync::atomic::AtomicU64::new(0) }; 11];
+const FP_DIFF_SAME: usize = 11;
+const FP_DIFF_HOOK_ONLY: usize = 12;
+const FP_DIFF_CUBE_ONLY: usize = 13;
+const FP_DIFF_KIND: usize = 14;
+static FAR_PLANT: [std::sync::atomic::AtomicU64; 15] = [const { std::sync::atomic::AtomicU64::new(0) }; 15];
+static FAR_PLANT_DIFF_LOGGED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// chiacraft (far-cover check, 12-04): `WEFT_FAR_PLANT_DIFF=1` reads each level-0 cell's plant
+/// from its generated cube as well as from the cover hooks and counts where they differ.
+pub(super) fn far_plant_diff_on() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("WEFT_FAR_PLANT_DIFF").is_ok_and(|v| v == "1"))
+}
 
 pub(super) fn far_plant_count(i: usize) {
     far_plant_add(i, 1);
@@ -280,8 +311,8 @@ pub(super) fn far_plant_add(i: usize, n: u64) {
     if i == FP_TILES && (was + 1) % 64 == 0 {
         let v: Vec<u64> = FAR_PLANT.iter().map(|a| a.load(Relaxed)).collect();
         log::info!(
-            "far plants: tiles {} cells {} over {} column {} air {} solid {} not_cutout {} plant_block {} records {} no_face {} pass_ms {:.1}",
-            v[0], v[1], v[2], v[3], v[4], v[5], v[6], v[7], v[8], v[9], v[10] as f64 / 1e6
+            "far plants: tiles {} cells {} over {} column {} air {} solid {} not_cutout {} plant_block {} records {} no_face {} pass_ms {:.1} diff same {} hook_only {} cube_only {} kind {}",
+            v[0], v[1], v[2], v[3], v[4], v[5], v[6], v[7], v[8], v[9], v[10] as f64 / 1e6, v[11], v[12], v[13], v[14]
         );
     }
 }
