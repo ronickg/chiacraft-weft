@@ -688,6 +688,11 @@ fn shader_table(gpu: &mut dyn Backend, c: &Content, textures: &GameTextures, slo
         for (i, s) in c.states.iter().enumerate() {
             let Some(name) = c.components.text(crate::components::BLOCK, i as u32, comp) else { continue };
             let slot = slots.slot(name);
+            // (chiacraft) A waived snippet (`shaders::Slots::waived`: a shader pack's, the pack off)
+            // draws as the hook's fallback, as meant: no warning.
+            if slot == 0 && slots.waived.iter().any(|w| w == name) {
+                continue;
+            }
             if slot == 0 {
                 log::warn!("block {}: no block shader {name}", c.block_of(i as u32).name);
                 continue;

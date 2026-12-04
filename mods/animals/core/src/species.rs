@@ -516,6 +516,9 @@ pub const STOCKING: &[(&str, f32)] = &[
     // The moor's heather and grass (variety C5): its sheep walks and deer forests, stocked as the
     // grazing keeps the heather (on its 0.3 grass cover; 2.5 on 0.5 carpeted it in dung).
     ("base:yorkshire_moor", 1.4),
+    // The cypress swamp's hummocks and wet prairies between the black water (variety C7): grass
+    // in patches only, stocked lightly.
+    ("base:zz_cypress_swamp", 0.9),
 ];
 
 /// How heavily `biome` is stocked with plant eaters (`STOCKING`, 1 unlisted).
@@ -1041,6 +1044,7 @@ pub static SPECIES: [Species; 46] = [
             ("base:old_growth_forest", 0.6),
             ("base:savanna", 0.4),
             ("base:beach", 0.4),
+            ("base:zz_cypress_swamp", 0.6),
         ],
         bio: Biology {
             mass: 3.8,
@@ -1164,6 +1168,7 @@ pub static SPECIES: [Species; 46] = [
             ("base:desert", 0.6),
             ("base:savanna", 0.6),
             ("base:beach", 0.5),
+            ("base:zz_cypress_swamp", 0.8),
         ],
         bio: Biology {
             mass: 0.023,
@@ -1230,6 +1235,7 @@ pub static SPECIES: [Species; 46] = [
             ("base:swamp", 0.6),
             ("base:sequoia_grove", 1.0),
             ("base:western_redwoods", 1.0),
+            ("base:zz_cypress_swamp", 0.6),
         ],
         bio: Biology {
             mass: 0.035,
@@ -1297,6 +1303,7 @@ pub static SPECIES: [Species; 46] = [
             ("base:woodland_hardwoods", 0.5),
             ("base:old_growth_forest", 0.5),
             ("base:swamp", 0.4),
+            ("base:zz_cypress_swamp", 1.0),
         ],
         bio: Biology {
             mass: 70.0,
@@ -1473,7 +1480,7 @@ pub static SPECIES: [Species; 46] = [
         // The model's (the trout's); its size genes draw it about 1.35 times as long: half a metre.
         height: (0.37, "fork"),
         // The Pantanal's rivers and flooded fields, and the llanos'.
-        habitats: &[("base:swamp", 1.0), ("base:savanna", 0.8)],
+        habitats: &[("base:swamp", 1.0), ("base:savanna", 0.8), ("base:zz_cypress_swamp", 0.8)],
         bio: Biology {
             mass: 4.0,
             gestation: 0.0,
@@ -1542,6 +1549,7 @@ pub static SPECIES: [Species; 46] = [
             ("base:beach", 0.4),
             ("base:sequoia_grove", 0.6),
             ("base:western_redwoods", 0.6),
+            ("base:zz_cypress_swamp", 0.4),
         ],
         bio: Biology {
             mass: 5.5,
@@ -1970,6 +1978,7 @@ pub static SPECIES: [Species; 46] = [
             ("base:mountains", 0.4),
             ("base:sequoia_grove", 0.6),
             ("base:western_redwoods", 0.6),
+            ("base:zz_cypress_swamp", 0.4),
         ],
         bio: Biology {
             // Southern ones about 11.5 kg, northern ones 18.
@@ -2162,6 +2171,7 @@ pub static SPECIES: [Species; 46] = [
             ("base:savanna", 0.4),
             ("base:sequoia_grove", 0.8),
             ("base:western_redwoods", 0.8),
+            ("base:zz_cypress_swamp", 0.8),
         ],
         bio: Biology {
             mass: 1.4,
@@ -2400,6 +2410,7 @@ pub static SPECIES: [Species; 46] = [
             ("base:mountains", 0.3),
             ("base:sequoia_grove", 0.4),
             ("base:western_redwoods", 0.4),
+            ("base:zz_cypress_swamp", 1.0),
         ],
         bio: Biology {
             mass: 1.4,
@@ -2522,7 +2533,7 @@ pub static SPECIES: [Species; 46] = [
         // Its length, from the snout to the tail's tip.
         height: (2.2, "length"),
         // The Pantanal's lagoons and flooded grassland, by the thousand at the dry season's pools.
-        habitats: &[("base:swamp", 1.0), ("base:savanna", 0.3)],
+        habitats: &[("base:swamp", 1.0), ("base:savanna", 0.3), ("base:zz_cypress_swamp", 0.8)],
         bio: Biology {
             mass: 35.0,
             gestation: 0.0,
