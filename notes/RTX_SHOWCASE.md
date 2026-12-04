@@ -150,3 +150,27 @@ v2, the same day (`nvidia_vs_ours_v2.jpg`; HUD hidden, NVIDIA-like times):
   NVIDIA's shot may be from another build of the world.
 - Next: the nave at dusk with Shader's `--mc-days` (Minecraft's sun clock); then this sheet again at
   each path tracing milestone (the RT session's M0 first).
+
+## The nave's leaf speckle (RT parity, 12-03)
+
+White single-pixel dots on the leaf mass by the nave's window bay (crop 1600-1690 x 250-500 at
+1920x1080), none in Remix. Only `base:mat_sss` 0 removes them (the traced subsurface sun through
+the leaf, `cs_trace`). Tried and ruled out, each with a nave shot run:
+- The back-ray over the sun's disc (rt-accuracy's b47644be2): 77 to 53 dots, kept (it is correct).
+  The dots stopped being stable (6 of 53 pixels shared between two shots): fireflies, not holes.
+- The back-ray's start walked inside the leaf block (`look_pt_sss_walk`, option 155, 0 as made,
+  d155): 50 against 50. Kept off.
+- Remix's Lambert lobe instead of Bliss's forward lobe (`look_pt_sss_remix`, d154): 75. Not the lobe.
+- The specular fallback read before the subsurface term (option 157, d157): 187 against 169 (shots
+  vary 154-187), no side effects and no effect; reverted. Its premise, that the denoised diffuse
+  was clean (d156), came from the denoiser's debug views, which are x/(1+x) then graded and
+  auto-exposed: spikes squeezed, so not proof.
+- The carrier, measured in linear values (`core:pt_probe`, d158): the traced light is the same with
+  `mat_sss` on and off; 6 % of the leaf pixels flickered out of the trace each frame (the ray's texel
+  against the raster's alpha test at texel edges, moving with the jitter) and kept the world's own
+  leaf light, undenoised. Fixed by `RT_CUTOUT_AT` under `base:look_pt_cutout_drawn` (157, on as
+  made, 4c47de7ae; ENGINE_CHANGES): the tracer's test of a drawn surface decides a cutout by where
+  the raster drew it. d159: untraced leaf pixels 6.3 % to the window pane behind them only (the
+  frame's untraced share is the sky and the panes); dots over 40 above their 5x5 median 47 to 4-5
+  (subsurface off 2), over 3x 147 to 40-54 (subsurface off 21). The cherry tree's and the
+  cathedral's leaves lose a pale salt speckle of the same kind; no new edge artefacts.

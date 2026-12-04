@@ -1801,6 +1801,11 @@ fn cs_trace(@builtin(global_invocation_id) id: vec3<u32>) {
     // the screen kept the world's pixel (debug 16 blue, the parity5 nave's seam, 11-25).
     // And past a face met from behind (the world culls back faces, the rays don't): the eye on a
     // block's corner starts the ray inside that block, and it met the block's inner faces first.
+    // A cutout (leaves, plants) as the world drew it (`base:look_pt_cutout_drawn`, 157, on as made:
+    // the prelude's `RT_CUTOUT_AT`): passed where nearer than the depth, hit at it. The ray's own
+    // texel and the raster's alpha test disagreed at the leaves' texel edges, flickering with the
+    // jitter: 6 % of the nave's leaf pixels kept the world's undenoised leaf light (d158).
+    RT_CUTOUT_AT = select(0.0, dist, cutout_drawn());
     var h = rt_hit_mask(-v * PT_NEAR, -v, dist * 1.02 + 0.2 - PT_NEAR, 0.0, 3u);
     for (var k = 0; k < 2; k++) {
         let met = length(h.rel);
@@ -1809,6 +1814,7 @@ fn cs_trace(@builtin(global_invocation_id) id: vec3<u32>) {
         }
         h = rt_hit_mask(h.rel - v * 0.01, -v, dist * 1.02 + 0.2 - met - 0.01, 0.0, 3u);
     }
+    RT_CUTOUT_AT = 0.0;
     // Terrain at the depth drawn there: anything else (water, glass, a model, a particle) keeps the
     // world's own pixel.
     if !h.hit || h.clear || abs(length(h.rel) - dist) > 0.02 * dist + 0.15 {
@@ -2080,7 +2086,21 @@ fn cs_trace(@builtin(global_invocation_id) id: vec3<u32>) {
             // over the sun's disc as the front sun's (`rt_sun_soft`, its own jitter): one ray to the
             // disc's middle, with the exact alpha cut, lit the same few texels every frame and none
             // round them, a standing speckle on the leaves that TAA keeps (RTX parity d152).
-            let back = rt_sun_soft(h.rel - lift, -ng, l, false, sun_cone(), px + vec2(17.0, 29.0), false) * cloud_shadow(h.rel);
+            // `base:look_pt_sss_walk` (155, 0 as made): the ray starts from a point walked inside the
+            // block, new each frame, a quarter block (x the setting) either way in the face's plane
+            // and up to a quarter in: a leaves block is a volume of leaves, light through it spreads
+            // (RTX Remix walks its leaves' 0.75 slab), and the frames average it over that patch. From
+            // just behind the face a straight line of holes through the cube leaves behind lit the
+            // same texel every frame, too narrow for the sun's disc to move (d153-d154).
+            var back_o = h.rel - lift;
+            let walk = sss_walk();
+            if walk > 0.0 {
+                let u = pt_noise(px + vec2(71.0, 13.0));
+                let t1 = normalize(cross(ng, select(vec3(0.0, 1.0, 0.0), vec3(1.0, 0.0, 0.0), abs(ng.y) > 0.9)));
+                let t2 = cross(ng, t1);
+                back_o += ((t1 * (u.x - 0.5) + t2 * (u.y - 0.5)) * 0.5 - ng * pt_noise(px + vec2(5.0, 83.0)).x * 0.25) * walk;
+            }
+            let back = rt_sun_soft(back_o, -ng, l, false, sun_cone(), px + vec2(17.0, 29.0), false) * cloud_shadow(h.rel);
             if max(back.r, max(back.g, back.b)) > 0.0 {
                 if sss_remix {
                     let ss_albedo = select(albedo, sss_map.rgb, sss_map.a > 0.0);

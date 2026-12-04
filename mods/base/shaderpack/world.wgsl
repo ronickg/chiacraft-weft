@@ -571,9 +571,12 @@ fn pt_takes(in: VOut) -> bool {
             // From the near plane, as `cs_trace`'s own test (a face through the eye is clipped).
             RT_GLASS_CLEAR = glass_remix();
             RT_ALPHA_EXACT = rt_alpha_exact();
+            // (As `cs_trace` under `base:look_pt_cutout_drawn`: cutouts pass, the world drew them.)
+            RT_CUTOUT_AT = select(0.0, d, cutout_drawn());
             if !rt_seen_through(in.rel / d * 0.05, in.rel / d, d * 1.02 + 0.15, 3u) {
                 PT_TAKES = 1;
             }
+            RT_CUTOUT_AT = 0.0;
         }
     }
     return PT_TAKES == 1;
