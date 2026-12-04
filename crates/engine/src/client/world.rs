@@ -1421,6 +1421,14 @@ impl ClientWorld {
         first_meshes(self.ready.iter().chain(self.in_flight.iter()).copied(), |p| self.shown(p))
     }
 
+    /// chiacraft (v64-speed): `first_meshes_pending() > 0`, stopping at the first.
+    pub fn any_first_meshes_pending(&self) -> bool {
+        self.ready
+            .iter()
+            .chain(self.in_flight.iter())
+            .any(|&p| !self.shown(p))
+    }
+
     /// Whether a mesh of the cube at `p` has been drawn (or it is air).
     pub fn shown(&self, p: IVec3) -> bool {
         self.cubes.get(&p).is_some_and(|s| s.shown)

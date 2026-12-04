@@ -46,7 +46,10 @@ impl Client {
     /// frame: more while the world is still being entered behind the loading screen. A message
     /// cut in slices keeps its meaning: its first slice replaces or adds as it says, the rest add.
     fn take_lod_columns(&mut self) {
-        const SLICE: usize = 1 << 14;
+        // chiacraft (v64-speed): a step is about one store block (4096 columns at most, the
+        // rest of the block a slice ends in): 16384 columns a step, four blocks rebuilt and written
+        // to the swap, ran far past the budget at view 64 (217 ms a frame over one second).
+        const SLICE: usize = 1 << 10;
         // Behind the loading screen 25 ms a frame. In play what the last frame left over under its
         // interval (2 ms kept back), 3 ms at least and 8 at most: the far view fills fast while
         // frames have room and never makes a frame late.
@@ -77,6 +80,7 @@ impl Client {
             let (first, dim, all, part) = (*done == 0, *dim, *all, *part);
             let slice = &cols[*done..end];
             let n = slice.len();
+            let step = Instant::now();
             if first {
                 self.lod.set_columns(dim, all, part, slice);
             } else {
@@ -98,6 +102,12 @@ impl Client {
             *done = end;
             if end >= cols.len() {
                 self.lod_inbox.pop_front();
+            }
+            // chiacraft (v64-speed): a step far over its budget, to find what holds it (the swap's
+            // writes, the merged cells, the tiles' marks).
+            let ms = step.elapsed().as_secs_f32() * 1000.0;
+            if ms > 20.0 {
+                log::debug!(target: "frame", "slow saved far columns step {ms:.1} ms: {n} columns, first {first}, budget {:.1} ms", budget.as_secs_f32() * 1000.0);
             }
             if !self.joined && crate::chiacraft::join_timeline::active() {
                 self.join_lod_columns.0 += n;
