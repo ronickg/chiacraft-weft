@@ -4605,6 +4605,7 @@ fn refresh_hud(r: &mut Running) {
             .stick_middle()
             .zip(r.hud.element_rect(crate::touch::STICK))
             .map_or(glam::Vec2::ZERO, |(m, e)| m - glam::Vec2::new(e.x + e.w / 2.0, e.y + e.h / 2.0));
+        crate::touch::refresh_nav_bar();
         r.hud.safe = crate::touch::safe_area(r.gui_scale());
         crate::touch::set_gui_scale(r.gui_scale());
         if r.hud.update(

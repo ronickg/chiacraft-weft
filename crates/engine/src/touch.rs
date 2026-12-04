@@ -118,8 +118,38 @@ pub fn gui(dp: f32) -> f32 {
 /// right, bottom. Only the gesture bar along the bottom (its home pill sat on the hotbar's
 /// slots); the world and the rest of the HUD use the whole screen, the camera's cut-out included
 /// (Ronald, 12-03: "I would not respect the camera insets because I want to use the full
-/// width"). Only on a phone (`set_px_per_dp`).
+/// width"). Only on a phone (`set_px_per_dp`). The navigation bar's own insets add to it
+/// (`set_nav_bar`).
 const SAFE_DP: [f32; 4] = [0.0, 0.0, 0.0, 20.0];
+
+/// chiacraft (phone-controls, 12-04): the navigation bar's insets, physical pixels (left, top,
+/// right, bottom), from Android (`haptics::nav_bar_insets`). On the Galaxy A22 in landscape the
+/// three buttons stand on the right, 90 px wide and see-through over the game: they covered a
+/// third of jump, and a tap there opened Recents.
+static NAV_BAR: [std::sync::atomic::AtomicU32; 4] = [const { std::sync::atomic::AtomicU32::new(0) }; 4];
+
+pub fn set_nav_bar(px: [i32; 4]) {
+    for (a, v) in NAV_BAR.iter().zip(px) {
+        a.store(v.clamp(0, 4096) as u32, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
+/// Asks Android for the navigation bar's insets again, at most once a second (turning the phone
+/// moves the bar), into `set_nav_bar`.
+pub fn refresh_nav_bar() {
+    #[cfg(target_os = "android")]
+    {
+        static LAST: parking_lot::Mutex<Option<std::time::Instant>> = parking_lot::Mutex::new(None);
+        let mut last = LAST.lock();
+        if last.is_some_and(|t| t.elapsed() < Duration::from_secs(1)) {
+            return;
+        }
+        *last = Some(Instant::now());
+        if let Some(px) = crate::haptics::nav_bar_insets() {
+            set_nav_bar(px);
+        }
+    }
+}
 
 /// Physical pixels per density-independent pixel (Android's `density / 160`), 0 off a phone.
 static PX_PER_DP: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
@@ -130,8 +160,8 @@ pub fn set_px_per_dp(v: f32) {
     PX_PER_DP.store(v.to_bits(), std::sync::atomic::Ordering::Relaxed);
 }
 
-/// The safe area's insets in GUI pixels at GUI scale `scale` (`SAFE_DP`), rounded up; zero off
-/// a phone. The HUD keeps its edges this far in (Pixel 10, 12-03: the hotbar sat under the
+/// The safe area's insets in GUI pixels at GUI scale `scale` (`SAFE_DP`, or the navigation bar
+/// where it is wider), rounded up; zero off a phone. The HUD keeps its edges this far in (Pixel 10, 12-03: the hotbar sat under the
 /// gesture bar's pill).
 pub fn safe_area(scale: f32) -> [f32; 4] {
     let mut dp = f32::from_bits(PX_PER_DP.load(std::sync::atomic::Ordering::Relaxed));
@@ -145,11 +175,19 @@ pub fn safe_area(scale: f32) -> [f32; 4] {
     if dp <= 0.0 || scale <= 0.0 {
         return [0.0; 4];
     }
-    SAFE_DP.map(|d| (d * dp / scale).ceil())
+    let mut out = [0.0; 4];
+    for (i, o) in out.iter_mut().enumerate() {
+        let bar = NAV_BAR[i].load(std::sync::atomic::Ordering::Relaxed) as f32;
+        *o = ((SAFE_DP[i] * dp).max(bar) / scale).ceil();
+    }
+    out
 }
 
-/// GUI pixels between the touch controls and from the safe area's edge.
+/// GUI pixels from the safe area's edge.
 const MARGIN: f32 = 6.0;
+/// Density-independent pixels between two buttons in a row: chiacraft (phone-controls, 12-04), 6
+/// GUI pixels let the top row's rims read as one on the Galaxy A22.
+const GAP_DP: f32 = 12.0;
 /// GUI pixels the top row keeps clear at the top right: the clock, the position and the minimap
 /// stand there (base's `top_right` elements).
 const TOP_RIGHT_CLEAR: f32 = 76.0;
@@ -170,14 +208,14 @@ pub fn default_at(action: &str, safe: [f32; 4], size: &dyn Fn(&str) -> Option<f3
     let top_row = [ESCAPE, "core:chat", PLACEMENT_MODE];
     if let Some(i) = bottom_row.iter().position(|a| *a == action) {
         for a in &bottom_row[..i] {
-            x -= size(a).map_or(0.0, |s| s + MARGIN);
+            x -= size(a).map_or(0.0, |s| s + gui(GAP_DP));
         }
         return Some([1.0, 1.0, x, bottom]);
     }
     if let Some(i) = top_row.iter().position(|a| *a == action) {
         x -= TOP_RIGHT_CLEAR;
         for a in &top_row[..i] {
-            x -= size(a).map_or(0.0, |s| s + MARGIN);
+            x -= size(a).map_or(0.0, |s| s + gui(GAP_DP));
         }
         return Some([1.0, 0.0, x, MARGIN + t]);
     }
@@ -473,6 +511,8 @@ struct Finger {
 #[derive(Default)]
 pub struct Touches {
     fingers: Vec<Finger>,
+    /// chiacraft (phone-controls, 12-04): a tap's keys, let go at the next frame (`tick`).
+    let_go: Vec<Key>,
 }
 
 /// The movement keys a finger `off` the joystick's middle holds, pressing and letting go of
@@ -521,10 +561,12 @@ fn haptic(h: Haptic) {
     crate::haptics::perform(_constant);
 }
 
-fn tap(input: &mut Input, keys: &[Key]) {
-    // Down and up in one frame: pressed for it, held for none.
+/// A tap's keys go down now and up at the next frame (`Touches::tick`): pressed for this frame
+/// and held through it, so what reads held keys sees the tap too. chiacraft (phone-controls,
+/// 12-04): down and up in one frame, no block was placed on the Galaxy A22.
+fn tap(input: &mut Input, keys: &[Key], let_go: &mut Vec<Key>) {
     keys.iter().for_each(|&k| input.key_down(k));
-    keys.iter().rev().for_each(|&k| input.key_up(k));
+    let_go.extend(keys.iter().rev());
 }
 
 impl Touches {
@@ -676,7 +718,10 @@ impl Touches {
                     Role::Button { .. } => {}
                     Role::Stick { held, .. } => held.into_iter().for_each(|k| input.key_up(k)),
                     Role::Look { held: Some(keys), .. } => keys.iter().rev().for_each(|&k| input.key_up(k)),
-                    Role::Look { moved: false, .. } if f.since.elapsed() < HOLD => {
+                    // Never turned into a hold (`tick`), it was a tap, however long it stayed: a
+                    // frame slower than `HOLD` (the Galaxy A22, 12-04) brought the finger's lift
+                    // after it, and the tap did nothing at all.
+                    Role::Look { moved: false, .. } => {
                         // An item used by holding isn't started by a tap (a bow would twitch): with
                         // one a tap opens what opens, swings in the air, and on another block does
                         // nothing (an attack would break it in creative).
@@ -690,7 +735,7 @@ impl Touches {
                             None
                         };
                         if let Some(action) = action {
-                            tap(input, &keys_of(input, action, true));
+                            tap(input, &keys_of(input, action, true), &mut self.let_go);
                         }
                     }
                     Role::Look { .. } => {}
@@ -702,6 +747,9 @@ impl Touches {
     /// Each frame: a finger held still on the view long enough starts breaking the block under
     /// the crosshair, or using the item in hand.
     pub fn tick(&mut self, input: &mut Input, aim: Aim) {
+        for k in self.let_go.drain(..) {
+            input.key_up(k);
+        }
         for f in &mut self.fingers {
             if let Role::Look { moved: false, held: held @ None } = &mut f.role
                 && f.since.elapsed() >= HOLD
