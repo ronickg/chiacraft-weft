@@ -25,7 +25,7 @@ IN_WORLD = [
     "base:video", "base:video_shader", "base:video_dlss", "base:video_developer", "base:map",
     "base:stats", "base:web", "base:knapping", "base:campfire", "base:charcoal_clamp",
     "base:cooking_pot", "base:crucible", "base:drying_rack", "base:forge", "base:tanning_frame",
-    "base:tanning_pit", "base:tombstone",
+    "base:tanning_pit", "base:tombstone", "base:mould",
     "animals:journal", "animals:scout", "animals:animal", "animals:animal_family",
     "animals:animal_genes", "animals:look", "packages:personal", "portals:portal",
     "base:inventory", "base:advancements", "base:chest", "base:crafting_table", "base:dispenser",
