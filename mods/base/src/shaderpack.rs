@@ -246,6 +246,14 @@ fn install(c: &Client) {
         if SHADER_PACK.get().is_empty() && crate::mc_look::on() {
             // The Minecraft look (`mc_look.rs`) keeps it off.
             weft_sdk::info!("shader pack: off for the Minecraft look");
+        } else if SHADER_PACK.get().is_empty() && crate::video::small_phone() {
+            // A phone under 4 GB starts in the Minecraft look with this pack offered
+            // (`video::apply_detected`), set here before any pack is loaded: turned on and then off
+            // at the first frame it cost the Infinix X6725 (Mali-G57, 2.8 GB, 12-04) two reloads,
+            // the pack's post (23.7 s) and the plain one again (12 s) on the main thread, and held
+            // the world set back as long.
+            crate::mc_look::start_offering(ID);
+            weft_sdk::info!("shader pack: {ID} offered, the Minecraft look on (a phone under 4 GB)");
         } else if SHADER_PACK.get().is_empty() {
             SHADER_PACK.set(ID);
             changed = true;

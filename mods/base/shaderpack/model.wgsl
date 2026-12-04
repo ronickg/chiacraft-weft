@@ -163,6 +163,7 @@ fn vertex(vi: u32, ii: u32) -> VOut {
 
 @vertex
 fn vs(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> VOut {
+    look_init();
     return vertex(vi, ii);
 }
 
@@ -170,6 +171,7 @@ fn vs(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> VOut 
 // in front of the world but sorted within themselves.
 @vertex
 fn vs_hand(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> VOut {
+    look_init();
     var out = vertex(vi, ii);
     out.clip.z = (0.5 + 0.5 * out.clip.z / out.clip.w) * out.clip.w;
     // It moves with the camera: it stays on the screen.
@@ -179,6 +181,7 @@ fn vs_hand(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> 
 
 @fragment
 fn fs(in: VOut) -> ModelOut {
+    look_init();
     let albedo = textureSample(textures[in.tex], nearest_clamp, in.uv);
     var light = in.color;
     if in.glow != 0xffffffffu {
