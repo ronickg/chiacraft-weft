@@ -456,6 +456,8 @@ const OPT_DARK_NIGHTS: u32 = 162u;
 // multiples instead (0 as made, 1 the rain sky before 12-04).
 const OPT_RAIN_CLOUD_SUN: u32 = 163u;
 const OPT_RAIN_AIR_SUN: u32 = 164u;
+// The cloud shadow from its map (`bc_map_on`; `base:look_cloud_shadow_map`, 0.5 off for the A/B).
+const OPT_CLOUD_SHADOW_MAP: u32 = 165u;
 const RAIN_CLOUD_SUN: f32 = 0.1;
 const RAIN_AIR_SUN: f32 = 0.5;
 fn rain_sun_k(opt: u32, made: f32) -> f32 {
@@ -3264,6 +3266,37 @@ fn bc_alto(w: vec3<f32>) -> f32 {
 fn bc_on() -> bool {
     return scene.soft_clouds.x > 0.5;
 }
+// The cloud shadow's planes, filled once a frame (`bc_shadow_fill`, the engine's `client::cloud_shadow`
+// map, `CLOUD_SHADOW_SPAN` about the camera): each layer's density where the sun's ray meets its plane
+// is a function of that plane's x and z alone, so the map holds it per plane (r layer 0 at +30, g layer 1
+// at +50, b layer 1 at +30 for the fog, a the altostratus) and a pixel or a fog step reads three taps
+// where it worked out the three layers' noise (~130 hashes; the 5090 at Medium: the fog +0.74 ms, the
+// world +0.43, cc1 12-04). Past the map, or above the low plane, the noise as before: the same values,
+// so no edge. Off in the passes drawn before the map (`BC_MAP_OFF`: the frame look, the sky map) and in
+// its own fill.
+var<private> BC_MAP_OFF: bool = false;
+fn bc_map_on() -> bool {
+    return !BC_MAP_OFF && scene.cloud_shadow.x > 0.5 && look_opt(OPT_CLOUD_SHADOW_MAP, 1.0) > 0.5;
+}
+// The map's uv for camera-relative plane point `q` (x, z), or -1 off it (half a texel in from its edge).
+fn bc_map_uv(q: vec2<f32>) -> vec2<f32> {
+    let uv = q / CLOUD_SHADOW_SPAN + 0.5;
+    let m = 0.5 / max(scene.cloud_shadow.y, 1.0);
+    if any(uv < vec2(m)) || any(uv > vec2(1.0 - m)) {
+        return vec2(-1.0);
+    }
+    return uv;
+}
+// One texel of the map: the planes' densities over camera-relative `q`.
+fn bc_shadow_fill(q: vec2<f32>) -> vec4<f32> {
+    let e = vec3(scene.eye.x, 0.0, scene.eye.z);
+    let at = vec3(q.x, 0.0, q.y) + e;
+    return vec4(
+        bc_cumulus(0u, at + vec3(0.0, BC_L0 + 30.0, 0.0), 0u) * bc_density(0u),
+        bc_cumulus(1u, at + vec3(0.0, BC_L1 + 50.0, 0.0), 0u) * bc_density(1u),
+        bc_cumulus(1u, at + vec3(0.0, BC_L1 + 30.0, 0.0), 0u) * bc_density(1u),
+        bc_alto(at + vec3(0.0, BC_ALTO, 0.0)));
+}
 fn bc_shadow_of(rel: vec3<f32>, fog: bool) -> f32 {
     if !bc_on() {
         return 1.0;
@@ -3271,9 +3304,24 @@ fn bc_shadow_of(rel: vec3<f32>, fog: bool) -> f32 {
     let l = light_dir();
     let w = rel + vec3(scene.eye.x, scene.eye.y, scene.eye.z);
     let along = l / max(abs(l.y), 1e-3);
-    var s = bc_cumulus(0u, w + along * max(BC_L0 + 30.0 - w.y, 0.0), 0u) * bc_density(0u);
-    s += bc_cumulus(1u, w + along * max(BC_L1 + select(50.0, 30.0, fog) - w.y, 0.0), 0u) * bc_density(1u);
-    s += bc_alto(w + along * max(BC_ALTO - w.y, 0.0)) * 0.1 * (1.0 - abs(l.y));
+    let h1 = BC_L1 + select(50.0, 30.0, fog);
+    var s = -1.0;
+    if bc_map_on() && w.y <= BC_L0 + 30.0 {
+        let u0 = bc_map_uv(rel.xz + along.xz * (BC_L0 + 30.0 - w.y));
+        let u1 = bc_map_uv(rel.xz + along.xz * (h1 - w.y));
+        let u2 = bc_map_uv(rel.xz + along.xz * (BC_ALTO - w.y));
+        if u0.x >= 0.0 && u1.x >= 0.0 && u2.x >= 0.0 {
+            let t = textures[u32(scene.cloud_shadow.x) - 1u];
+            let p1 = textureSampleLevel(t, linear_clamp, u1, 0.0);
+            s = textureSampleLevel(t, linear_clamp, u0, 0.0).r + select(p1.g, p1.b, fog)
+                + textureSampleLevel(t, linear_clamp, u2, 0.0).a * 0.1 * (1.0 - abs(l.y));
+        }
+    }
+    if s < 0.0 {
+        s = bc_cumulus(0u, w + along * max(BC_L0 + 30.0 - w.y, 0.0), 0u) * bc_density(0u);
+        s += bc_cumulus(1u, w + along * max(h1 - w.y, 0.0), 0u) * bc_density(1u);
+        s += bc_alto(w + along * max(BC_ALTO - w.y, 0.0)) * 0.1 * (1.0 - abs(l.y));
+    }
     s = clamp(s, 0.0, 1.0);
     return select(exp2(s * s * -100.0), exp(s * s * -100.0), fog);
 }

@@ -1641,6 +1641,7 @@ fn shade_point(px: vec2<i32>) -> vec4<f32> {
 // physical sky, or under cover or in a liquid, the sky alone.
 @fragment
 fn fs_sky_map(in: CloudOut) -> @location(0) vec4<f32> {
+    BC_MAP_OFF = true;
     let size = max(scene.sky_map.zw, vec2(1.0));
     let uv = in.clip.xy / size;
     let lon = (uv.x - 0.5) * 6.2831853;
@@ -1729,6 +1730,8 @@ fn fs_screen_shade_blur(in: CloudOut) -> @location(0) vec4<f32> {
 // a member a texel (`look.wgsl`'s `palette`).
 @fragment
 fn fs_frame_look(in: CloudOut) -> @location(0) vec4<f32> {
+    // Drawn before the cloud shadow's map (`bc_map_on`).
+    BC_MAP_OFF = true;
     // Rows 1-64: the physical sky's view (`atm_sky`), in the HDR world with it on.
     if in.clip.y > 1.0 {
         if scene.frame.x < 0.5 || fantasy_opt(OPT_SKY_PHYS) < 0.5 || in.clip.x > 128.0 || in.clip.y > 65.0 {
@@ -1925,7 +1928,15 @@ fn fs_cloud_shadow(in: CloudOut) -> @location(0) vec4<f32> {
     // Where the land is lit from the physical sky nothing reads this map (`cloud_shadow` works
     // Bliss's out per pixel, `bc_shadow`): open, without marching the old clouds (gap table
     // extras, 11-26).
-    if !open_sky() || l.y < 0.03 || land_from_sky() {
+    // Where the land is lit from the physical sky: the cloud shadow's planes (`bc_shadow_of`).
+    if land_from_sky() {
+        BC_MAP_OFF = true;
+        if !bc_on() {
+            return vec4(0.0);
+        }
+        return bc_shadow_fill((in.clip.xy / scene.cloud_shadow.y - 0.5) * CLOUD_SHADOW_SPAN);
+    }
+    if !open_sky() || l.y < 0.03 {
         return vec4(1.0, mid, 0.0, 1.0);
     }
     let q = (in.clip.xy / scene.cloud_shadow.y - 0.5) * CLOUD_SHADOW_SPAN;
