@@ -31,6 +31,9 @@ pub static TREE_KINDS: Component<BlockList> = Component::named("tree_kinds");
 pub static RIVERSIDE_KINDS: Component<BlockList> = Component::named("riverside_kinds");
 /// Flowers a biome grows, picked evenly (`"base:dandelion base:rose"` where unset).
 pub static FLOWERS: Component<BlockList> = Component::named("flowers");
+/// How flowery a biome's meadows are, 0 to 1 (0 where unset): at 1 its flower patches are half
+/// again as wide and twice as thick (the alpine turf, variety C6).
+pub static FLOWER_RICH: Component<f32> = Component::named("flower_rich");
 /// Giant trees (a sequoia grove's): the chance of one per 24 x 24 cell, and which (logs with a
 /// recipe, `tree_recipes`), in a scatter of their own so distant terrain draws them at their own
 /// height, not averaged with the small trees.

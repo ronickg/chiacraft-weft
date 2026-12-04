@@ -275,6 +275,8 @@ pub fn register(r: &mut Registry) {
         .set(&TREES, 0.06)
         .set(&STAND_TREES, 0.08)
         .set(&GRASS_COVER, vitals::forage::grass_cover("base:mountains").unwrap_or(vitals::forage::GRASS_COVER_ELSE))
+        // The alpine turf's flowers thick in its meadows (variety C6).
+        .set(&FLOWER_RICH, 1.0)
         // Spruce and golden larch, as the Engadin's slopes (variety C4: green in summer, gold in
         // autumn among the dark spruces).
         .set_text(&TREE_KINDS, "base:spruce_log:3 base:larch_log:2");

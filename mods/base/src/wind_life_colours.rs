@@ -52,10 +52,13 @@ pub const BLOSSOMS: [(&str, u32); 7] = [
 ];
 
 /// Flowers (blocks with a bloom look) and their petals' colour.
-pub const FLOWERS: [(&str, u32); 47] = [
+pub const FLOWERS: [(&str, u32); 50] = [
     ("base:alligator_flag", 0xAB6DC0),
     ("base:alpenrose", 0xB33949),
     ("base:alpine_aster", 0xB372BA),
+    ("base:arnica", 0xF2A51E),
+    ("base:forget_me_not", 0x6F9FE0),
+    ("base:martagon_lily", 0xC0507A),
     ("base:arctic_coltsfoot", 0xF0CEBD),
     ("base:arctic_poppy", 0xE6DFA3),
     ("base:bellflower", 0xA684CE),
