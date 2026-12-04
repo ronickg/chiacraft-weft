@@ -5300,7 +5300,17 @@ fn record_passes(r: &mut Running, info: &weft_render::FrameInfo, world_info: &we
         let _s = crate::diag::span("effects");
         r.post
             .apply(&mut *r.gpu, &mut r.list, world_info, scene, depth, scaled);
-        r.list.push(Cmd::Mark);
+        // chiacraft (12-04): `--ui-pass` draws the UI in a pass of its own, so a tiled GPU's
+        // marks (taken between passes) tell the effects from the UI: a Mali-G57's 17 ms
+        // "effects" held both. A measuring aid: one more store and load of the screen.
+        if crate::app::api::launch_options().contains_key("ui-pass") {
+            r.list.push(Cmd::EndPass);
+            r.list.push(Cmd::Mark);
+            r.list
+                .push(Cmd::BeginPass { motion: None, color: Some((Target::Surface, None)), depth: None });
+        } else {
+            r.list.push(Cmd::Mark);
+        }
     } else {
         r.list.push(Cmd::Mark);
         // The UI pipeline has no depth, so it cannot draw in a pass that has one.
