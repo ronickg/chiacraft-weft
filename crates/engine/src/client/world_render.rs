@@ -1082,7 +1082,19 @@ impl WorldRenderer {
                     descs.push(desc(s, "vs_lod", Some(entry), true, depth_write, Blend::None, true));
                 }
             }
-            if crate::packs::pack_uses("world.wgsl", "fs_opaque_fade") {
+            // As `fade_pipelines` makes them: the engine's own `world.wgsl` has them too
+            // (chiacraft, first-compile-5: left out here, its 6 were made cold in `new`, 3.9 s of a
+            // 3060 laptop's join).
+            let pack = crate::packs::pack_source("world.wgsl").is_some();
+            let fades = if pack {
+                crate::packs::pack_uses("world.wgsl", "fs_opaque_fade")
+            } else {
+                s.module
+                    .entry_points
+                    .iter()
+                    .any(|e| e.name == "fs_opaque_fade")
+            };
+            if fades {
                 for vs in ["vs_face", "vs_quad"] {
                     descs.push(desc(s, vs, Some("fs_opaque_fade"), true, depth_write, Blend::None, true));
                     descs.push(desc(s, vs, Some(fade_entry(s, "fs_cutout_fade", "fs_cutout")), true, depth_write, Blend::None, true));
@@ -1257,6 +1269,13 @@ impl WorldRenderer {
                 .unwrap_or_default(),
         );
         others.extend(sky.as_ref().map(super::sky::warm_descs).unwrap_or_default());
+        // chiacraft (first-compile-5): and the screen effects' (`Post::reload`).
+        let post = crate::post::warm_shader(assets);
+        others.extend(
+            post.as_ref()
+                .map(crate::post::warm_descs)
+                .unwrap_or_default(),
+        );
         others.extend(
             entities
                 .as_ref()
