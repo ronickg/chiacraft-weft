@@ -61,6 +61,21 @@ fn unpack_color(c: u32) -> vec4<f32> {
 // falling leaves glowed lime in a forest's shade, in front of near-black leaves (Trees, Bliss's own
 // world at 08:00, 11-06). In the open the same light as before.
 fn particle_light(light: vec4<f32>, rel: vec3<f32>) -> vec3<f32> {
+    // With the land lit from the physical sky, in the land's own units: Bliss's particle light
+    // (`light_weather`: its sky curve, minimum light, shadowed sun) and the lamps as the surfaces
+    // take them (`bliss_block_light`, / BLISS_UNITS), and the held light the same way. Below, the
+    // engine's lamp light (x 1.4, unscaled) and floor (`scene.light`'s, 0.04 at least) are some 30
+    // times the land's: in a dark room a campfire's smoke went cream-white over walls lit a deep
+    // orange, and bloomed (cf_on, dr_room, living fire 12-04), at any exposure.
+    if land_from_sky() {
+        var c = light_weather(light, rel);
+        if !CALM {
+            let lamp = fire_lit(light.yzw, rel);
+            let held = bliss_held_light(rel) * hand_flicker();
+            c += (bliss_block_light(max(lamp, held)) - bliss_block_light(lamp)) * FIRE_GAIN;
+        }
+        return c;
+    }
     let p = palette();
     let steep = (pow(light.x, 15.0) * 2.0 + pow(light.x, 2.5)) / 3.0;
     let sky = mix(steep, brightness_curve(light.x), smoothstep(0.9, 1.0, light.x));
@@ -70,7 +85,14 @@ fn particle_light(light: vec4<f32>, rel: vec3<f32>) -> vec3<f32> {
     if !CALM {
         held = held_light(rel, vec3(0.0));
     }
-    c += block_light(max(light.yzw, held), vec3(0.0)) * block_by_day(light.x);
+    // A lamp's light as the room's surfaces take it (`fire_lit`, `FIRE_GAIN`: smoke flickers with its
+    // fire), but half: a sprite faces the camera, not the lamp, and smoke scatters its light all
+    // round, about half of what the room's surfaces, at their slants, send back. At full it was lit
+    // as a surface facing the fire head-on, from the fire's own cell (level 15, the light's
+    // yellow-white): a campfire's grey smoke went white once the exposure lifted a dark room, and
+    // bloomed (cf_on, living fire 12-04: smoke sRGB 238 212 156 over a floor of 194 101 1).
+    // The sky's and sun's light as before.
+    c += block_light(max(fire_lit(light.yzw, rel), held), vec3(0.0)) * FIRE_GAIN * 0.5 * block_by_day(light.x);
     c += vec3(max(brightness_curve(scene.light.x) * 0.25, mix(0.006, 0.03, scene.light.y)));
     return c;
 }

@@ -88,6 +88,7 @@ pub mod salt {
     pub const OLD_GROWTH: u64 = 0x01D6;
     pub const REDWOODS: u64 = 0x5E0B;
     pub const MOOR: u64 = 0x400B;
+    pub const CYPRESS: u64 = 0xC795;
     pub const MC_MIX: u64 = 0x3C3F;
     pub const RIVER_LINES: u64 = 0x3C40;
 }
@@ -337,6 +338,24 @@ pub const MOOR_AREA: Area = Area {
     ],
     not: false,
 };
+
+/// Cypress swamp (variety C7, 12-03): the Okefenokee, Georgia: bald cypresses on buttressed feet
+/// standing in black water, Spanish moss hanging from their crowns, the needles russet in autumn.
+/// The cooler swamps: the swamps' low land (ground no more than `SWAMP_TOP` over the sea, the
+/// continent over 0.1) just cooler than the Pantanal swamp's, from `CYPRESS_COLD` to its `SWAMP.0`
+/// (cooled by the height), and wet, from `CYPRESS_WET` (a little drier than the swamp's `SWAMP.1`:
+/// a peat basin fed by rain): warm-temperate, where the forest, hardwoods and plains were on low
+/// wet ground. In patches of its own noise (some `CYPRESS_SIZE` blocks across)
+/// where `CYPRESS_AREA` is over `CYPRESS_FROM` (the patch noise over -0.15: most of that land, a
+/// few gaps of wet woods). The tropical forest, redwoods and old growth keep theirs, and the swamp
+/// all of its own.
+pub const CYPRESS_SIZE: f64 = 1200.0;
+pub const CYPRESS_FROM: f64 = 0.5;
+pub const CYPRESS_COLD: f64 = -0.115;
+pub const CYPRESS_WET: f64 = 0.025;
+pub const CYPRESS_AREA: Area = Area { all: &[Ramp::Noise { salt: salt::CYPRESS, scale: CYPRESS_SIZE, from: -0.2, to: -0.1 }], not: false };
+/// The swamps' ground: no more than this over the sea (the Pantanal swamp's and the cypress swamp's).
+pub const SWAMP_TOP: i32 = 12;
 
 /// Oceans and land masses, this many blocks above or below the sea.
 pub const CONTINENTS: f64 = 18.0;
@@ -764,29 +783,42 @@ pub const BEACH_CONTINENT: f64 = 0.02;
 pub const SEA_SAND: i32 = 8;
 pub const SEA_SAND_DEEP: i32 = 3;
 /// The land's biome rules in the order they're tried, after the coasts and the mountains, with
-/// the bed under their water: gravel in the north and the birch woods, sand in the warm lands,
-/// mud (dirt) in the swamp.
-pub const RIVER_BEDS: [(&str, &str); 14] = [
-    ("snowy_plains", "gravel"),
-    ("taiga", "gravel"),
-    ("desert", "sand"),
-    ("savanna", "sand"),
-    ("tropical_forest", "dirt"),
+/// the bed under their water: one sand bed everywhere (river bed slice, 12-04: a river along two
+/// biomes took each one's bed up to their line, a straight stripe down it through the water),
+/// mud (dirt) in the swamps (`MUD_BEDS`), where trees stand in the water; its edge is broken into
+/// patches (`BED_EDGE`). The mountains' creeks and tarns keep their gravel (`land.rs` heights).
+pub const RIVER_BEDS: [(&str, &str); 15] = [
+    ("snowy_plains", RIVER_BED),
+    ("taiga", RIVER_BED),
+    ("desert", RIVER_BED),
+    ("savanna", RIVER_BED),
+    ("tropical_forest", RIVER_BED),
     // Before the old growth and the swamp: the redwoods take the wet coast's woods and low land.
-    ("western_redwoods", "gravel"),
+    ("western_redwoods", RIVER_BED),
     // Before the swamp: the old growth takes its low wet land too (rivers and lakes in the woods).
-    ("old_growth_forest", "sand"),
-    ("swamp", "dirt"),
+    ("old_growth_forest", RIVER_BED),
+    // The cooler swamps' patches, before the swamp and the woods and grass they cover.
+    ("zz_cypress_swamp", MUD_BED),
+    ("swamp", MUD_BED),
     // The moor's uplands, before the woods and grass they cover.
-    ("yorkshire_moor", "gravel"),
+    ("yorkshire_moor", RIVER_BED),
     // The forest's cool end, before the forest.
-    ("woodland_hardwoods", "gravel"),
-    ("forest", "sand"),
+    ("woodland_hardwoods", RIVER_BED),
+    ("forest", RIVER_BED),
     // The cool dry fringe before the birch woods and plains (disjoint from both by humidity).
-    ("wooded_parkland", "gravel"),
-    ("birch_forest", "gravel"),
-    ("plains", "sand"),
+    ("wooded_parkland", RIVER_BED),
+    ("birch_forest", RIVER_BED),
+    ("plains", RIVER_BED),
 ];
+/// The bed under inland water outside the swamps.
+pub const RIVER_BED: &str = "sand";
+/// The swamps' bed: mud, soil their trees stand on in the water.
+pub const MUD_BED: &str = "dirt";
+/// The biomes whose water lies on `MUD_BED`.
+pub const MUD_BEDS: [&str; 2] = ["base:swamp", "base:zz_cypress_swamp"];
+/// Where mud meets sand under water, each 4 x 4 patch takes the bed of the biome up to this many
+/// blocks off (a hashed step per patch), so the line breaks into patches.
+pub const BED_EDGE: i32 = 6;
 
 /// The permanent snow (terrain-wins, 12-02: one smooth line, no longer three steps of y 146, 162
 /// and 180 by the temperature, which jumped 16-18 blocks along a range): it lies where the
@@ -949,6 +981,7 @@ pub const SNOW_DRIFT_FIELD: &str = "base:snow_drift";
 pub const OLD_GROWTH_FIELD: &str = "base:old_growth";
 pub const REDWOODS_FIELD: &str = "base:redwoods";
 pub const MOOR_FIELD: &str = "base:moor";
+pub const CYPRESS_FIELD: &str = "base:cypress_swamp";
 /// The ridges' height (`ridges`, Q4) `SNOW_SLOPE_REACH` blocks to the south (+z), north, east and
 /// west, each worked out once: the slope the snow reads.
 pub const RIDGE_FIELDS: [&str; 4] = ["base:ridges_s", "base:ridges_n", "base:ridges_e", "base:ridges_w"];
@@ -992,6 +1025,7 @@ pub fn rule_fields() -> Vec<(&'static str, Expr)> {
         (OLD_GROWTH_FIELD, OLD_GROWTH_AREA.mask()),
         (REDWOODS_FIELD, REDWOODS_AREA.mask()),
         (MOOR_FIELD, MOOR_AREA.mask()),
+        (CYPRESS_FIELD, CYPRESS_AREA.mask()),
         (RIDGE_FIELDS[0], rs),
         (RIDGE_FIELDS[1], rn),
         (RIDGE_FIELDS[2], re),
@@ -1923,7 +1957,18 @@ pub const EDGE_BAND: f64 = 0.03;
 /// The field's `t`, cooled by the height for the biomes (`biome_temperature`); `mountain`: above
 /// the treeline.
 #[allow(clippy::too_many_arguments)]
-fn climate_biome(t: i32, hu: i32, c: i32, h: i32, mountain: bool, grove: bool, old: bool, red: bool, moor: bool) -> &'static str {
+fn climate_biome(
+    t: i32,
+    hu: i32,
+    c: i32,
+    h: i32,
+    mountain: bool,
+    grove: bool,
+    old: bool,
+    red: bool,
+    moor: bool,
+    cypress: bool,
+) -> &'static str {
     let at = q12;
     let sea_t = t;
     let t = biome_temperature(t, h);
@@ -1947,7 +1992,9 @@ fn climate_biome(t: i32, hu: i32, c: i32, h: i32, mountain: bool, grove: bool, o
         "western_redwoods"
     } else if old && h <= SEA + OLD_GROWTH_TOP {
         "old_growth_forest"
-    } else if t >= at(SWAMP.0) && hu >= at(SWAMP.1) && h <= SEA + 12 && c >= at(0.1) {
+    } else if cypress && t >= at(CYPRESS_COLD) && t < at(SWAMP.0) && hu >= at(CYPRESS_WET) && h <= SEA + SWAMP_TOP && c >= at(0.1) {
+        "zz_cypress_swamp"
+    } else if t >= at(SWAMP.0) && hu >= at(SWAMP.1) && h <= SEA + SWAMP_TOP && c >= at(0.1) {
         "swamp"
     } else if moor && h >= SEA + MOOR_RISE {
         "yorkshire_moor"
@@ -1982,8 +2029,9 @@ fn biome_edge_of(here: &Here, height: i32) -> (&'static str, Option<Edge>) {
     let old = OLD_GROWTH_AREA.at(here) >= q12(OLD_GROWTH_FROM);
     let red = REDWOODS_AREA.at(here) >= q12(REDWOODS_FROM);
     let moor = MOOR_AREA.at(here) >= q12(MOOR_FROM);
-    let own = climate_biome(t, hu, c, height, m >= line, grove, old, red, moor);
-    (own, edge_from(own, t, hu, c, height, m, line, grove, old, red, moor))
+    let cypress = CYPRESS_AREA.at(here) >= q12(CYPRESS_FROM);
+    let own = climate_biome(t, hu, c, height, m >= line, grove, old, red, moor, cypress);
+    (own, edge_from(own, t, hu, c, height, m, line, grove, old, red, moor, cypress))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1999,13 +2047,14 @@ fn edge_from(
     old: bool,
     red: bool,
     moor: bool,
+    cypress: bool,
 ) -> Option<Edge> {
     let band = q12(EDGE_BAND);
     let mut best: Option<Edge> = None;
     for k in 1..=3 {
         let step = band * k / 3;
         for (dt, dh, dm) in [(step, 0, 0), (-step, 0, 0), (0, step, 0), (0, -step, 0), (0, 0, step), (0, 0, -step)] {
-            let to = climate_biome(t + dt, hu + dh, c, height, m + dm >= line, grove, old, red, moor);
+            let to = climate_biome(t + dt, hu + dh, c, height, m + dm >= line, grove, old, red, moor, cypress);
             if to != own {
                 let near = ONE - (k - 1) * ONE / 3;
                 if best.is_none_or(|b| near > b.near) {
@@ -2032,7 +2081,7 @@ pub const SLOPE_THIN: f64 = 0.5;
 pub const SLOPE_STEEP: (f64, f64) = (0.55, 1.0);
 pub const MEADOW_THIN: f64 = 0.85;
 pub const MEADOW_DIP: (f64, f64) = (-0.3, -0.5);
-pub const DENSE_WOODS: [&str; 9] = [
+pub const DENSE_WOODS: [&str; 10] = [
     "forest",
     "birch_forest",
     "taiga",
@@ -2042,6 +2091,7 @@ pub const DENSE_WOODS: [&str; 9] = [
     "swamp",
     "western_redwoods",
     "woodland_hardwoods",
+    "zz_cypress_swamp",
 ];
 
 /// How steep the ranges' ridges are at column `h`, 0 at rise over run `from`, 1 at `to`.
@@ -2484,7 +2534,15 @@ fn biome_at(f: &Fields, x: i32, z: i32, h: i32) -> &'static str {
         "western_redwoods"
     } else if OLD_GROWTH_AREA.at(&here) >= at(OLD_GROWTH_FROM) && h <= SEA + OLD_GROWTH_TOP {
         "old_growth_forest"
-    } else if t >= at(SWAMP.0) && hu >= at(SWAMP.1) && h <= SEA + 12 && c >= at(0.1) {
+    } else if CYPRESS_AREA.at(&here) >= at(CYPRESS_FROM)
+        && t >= at(CYPRESS_COLD)
+        && t < at(SWAMP.0)
+        && hu >= at(CYPRESS_WET)
+        && h <= SEA + SWAMP_TOP
+        && c >= at(0.1)
+    {
+        "zz_cypress_swamp"
+    } else if t >= at(SWAMP.0) && hu >= at(SWAMP.1) && h <= SEA + SWAMP_TOP && c >= at(0.1) {
         "swamp"
     } else if MOOR_AREA.at(&here) >= at(MOOR_FROM) && h >= SEA + MOOR_RISE {
         "yorkshire_moor"
@@ -2607,6 +2665,20 @@ pub fn mc_forest_biome(f: &Fields, x: i32, z: i32) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// River bed slice (12-04): one bed under inland water, mud only in the swamps, so a river
+    /// along two biomes no longer shows their line down its bed.
+    #[test]
+    fn inland_water_lies_on_one_bed_but_the_swamps() {
+        for (biome, bed) in RIVER_BEDS {
+            let swamp = MUD_BEDS.contains(&format!("base:{biome}").as_str());
+            assert_eq!(bed, if swamp { MUD_BED } else { RIVER_BED }, "{biome}'s bed");
+        }
+        for swamp in MUD_BEDS {
+            assert!(RIVER_BEDS.iter().any(|(b, _)| format!("base:{b}") == swamp), "{swamp} has no rule");
+        }
+        assert!(BED_EDGE > 0 && BED_EDGE < 16, "the edge's patches reach a little way, not across a river");
+    }
 
     #[test]
     fn the_mc_forest_mix_takes_its_shares() {
@@ -3072,6 +3144,28 @@ mod tests {
     }
 
     #[test]
+    fn cypress_swamps_are_the_cooler_swamps() {
+        for seed in [1, 2, 3, 7, 42, 1234] {
+            let shares = biome_shares(seed, 8000, 32);
+            let share = |b: &str| shares.iter().find(|e| e.0 == b).map_or(0.0, |e| e.1);
+            let (cypress, swamp) = (share("zz_cypress_swamp"), share("swamp"));
+            assert!(cypress > 0.005 && cypress < 0.05, "seed {seed}: cypress swamps are {:.2}% of the land", cypress * 100.0);
+            assert!(swamp > 0.008, "seed {seed}: the swamp kept only {:.2}% of the land", swamp * 100.0);
+        }
+        let f = fields(1);
+        for i in 0..20_000 {
+            let (x, z) = ((i % 200 - 100) * 40 * 16, (i / 200 - 50) * 40 * 16);
+            let h = height(&f, x, z) >> 4;
+            if biome_at(&f, x, z, h) == "zz_cypress_swamp" {
+                let here = Here::new(&f, x, z);
+                assert!(h <= SEA + SWAMP_TOP, "cypress swamp at {} {} on high ground ({h})", x >> 4, z >> 4);
+                assert!(here.humidity() >= q12(CYPRESS_WET), "cypress swamp at {} {} too dry", x >> 4, z >> 4);
+                assert!(CYPRESS_AREA.at(&here) >= q12(CYPRESS_FROM), "cypress swamp at {} {} out of its patch", x >> 4, z >> 4);
+            }
+        }
+    }
+
+    #[test]
     fn hardwoods_are_the_forests_cool_end() {
         for seed in [1, 2, 3, 7, 42, 1234] {
             let shares = biome_shares(seed, 8000, 32);
@@ -3247,7 +3341,7 @@ mod tests {
     fn mountains_have_bands() {
         let f = fields(1);
         // A temperate climate: plains at the sea, taiga up the flank, alpine over the treeline.
-        let warm = |t: f64, h: i32| climate_biome(q12(t), q12(-0.2), q12(0.3), h, false, false, false, false, false);
+        let warm = |t: f64, h: i32| climate_biome(q12(t), q12(-0.2), q12(0.3), h, false, false, false, false, false, false);
         assert_eq!(warm(0.0, SEA + 5), "plains");
         assert_eq!(warm(0.0, SEA + 45), "taiga");
         assert_eq!(warm(0.2, SEA + 2), "desert");
