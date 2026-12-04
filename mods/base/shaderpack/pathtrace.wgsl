@@ -1732,6 +1732,11 @@ fn cs_trace(@builtin(global_invocation_id) id: vec3<u32>) {
     // the screen kept the world's pixel (debug 16 blue, the parity5 nave's seam, 11-25).
     // And past a face met from behind (the world culls back faces, the rays don't): the eye on a
     // block's corner starts the ray inside that block, and it met the block's inner faces first.
+    // A cutout (leaves, plants) as the world drew it (`base:look_pt_cutout_drawn`, 157, on as made:
+    // the prelude's `RT_CUTOUT_AT`): passed where nearer than the depth, hit at it. The ray's own
+    // texel and the raster's alpha test disagreed at the leaves' texel edges, flickering with the
+    // jitter: 6 % of the nave's leaf pixels kept the world's undenoised leaf light (d158).
+    RT_CUTOUT_AT = select(0.0, dist, cutout_drawn());
     var h = rt_hit_mask(-v * PT_NEAR, -v, dist * 1.02 + 0.2 - PT_NEAR, 0.0, 3u);
     for (var k = 0; k < 2; k++) {
         let met = length(h.rel);
@@ -1740,6 +1745,7 @@ fn cs_trace(@builtin(global_invocation_id) id: vec3<u32>) {
         }
         h = rt_hit_mask(h.rel - v * 0.01, -v, dist * 1.02 + 0.2 - met - 0.01, 0.0, 3u);
     }
+    RT_CUTOUT_AT = 0.0;
     // Terrain at the depth drawn there: anything else (water, glass, a model, a particle) keeps the
     // world's own pixel.
     if !h.hit || h.clear || abs(length(h.rel) - dist) > 0.02 * dist + 0.15 {

@@ -1880,6 +1880,7 @@ struct RtHit {
 // `visibility.slangh`). False as made: the pane's frame is hit and it colours the light.
 var<private> RT_GLASS_CLEAR: bool = false;
 var<private> RT_ALPHA_EXACT: bool = false;
+var<private> RT_CUTOUT_AT: f32 = 0.0;
 fn rt_miss() -> RtHit {
     return RtHit(false, 0.0, vec3(0.0), vec3(0.0), vec3(0.0, 1.0, 0.0), vec4(0.0), vec4(0.0), 0u, 0u, false, false, false, 0xFFFFFFFFu, vec2(0.0), vec3(1.0, 0.0, 0.0), vec3(0.0, 1.0, 0.0));
 }
@@ -1927,6 +1928,16 @@ var<private> RT_GLASS_CLEAR: bool = false;
 // frame (glass.png 255, stained glass 128-249; the panes under 128) is hit; only the pane passes.
 // False as made: the coverage, as before.
 var<private> RT_ALPHA_EXACT: bool = false;
+// chiacraft (rtx-parity 12-03): set by a pack before a primary test of a surface the world drew, to
+// that surface's distance from the eye (0 off, as made): a cutout (leaves, plants, vines) is then
+// decided by where the raster drew, not by the ray's own texel. Nearer than the surface (within
+// 2 % + 0.15, the path tracer's own depth test) the raster saw a gap there, so `rt_hit_mask` passes
+// it; at the surface the raster drew it, so the ray stops there whatever its texel; past it, as
+// before. `rt_seen_through` passes cutouts outright (only panes and water count). The raster's
+// alpha test and the ray's texel disagree at the leaves' texel edges, and the disagreement moves
+// with the jitter: 6 % of the nave's leaf pixels flickered out of the trace each frame, drawn by
+// the world's undenoised leaf light, a white speckle (RT parity d158).
+var<private> RT_CUTOUT_AT: f32 = 0.0;
 @group(1) @binding(30) var rt_scene: acceleration_structure;
 @group(1) @binding(31) var<storage, read> rt_inst: array<vec4<u32>>;
 @group(1) @binding(32) var<storage, read> rt_records: array<u32>;
@@ -2187,6 +2198,9 @@ fn rt_seen_through(rel: vec3<f32>, dir: vec3<f32>, t_max: f32, mask: u32) -> boo
             continue;
         }
         let rec = row.w + h.primitive_index / 2u;
+        if RT_CUTOUT_AT > 0.0 && rec < row.y {
+            continue;
+        }
         let texel = rt_texel(row.x, row.z, rec, h.primitive_index % 2u, h.barycentrics);
         if !(RT_GLASS_CLEAR && rec >= row.y && !texel.tinted && !(RT_ALPHA_EXACT && texel.c.a >= 0.5)) && (texel.c.a >= 0.5 || (rec >= row.y && texel.tinted)) {
             rayQueryConfirmIntersection(&rq);
@@ -2212,6 +2226,17 @@ fn rt_hit_mask(rel: vec3<f32>, dir: vec3<f32>, t_max: f32, blur: f32, mask: u32)
             continue;
         }
         let rec = row.w + h.primitive_index / 2u;
+        if RT_CUTOUT_AT > 0.0 && rec < row.y {
+            let e = length(rel + dir * h.t);
+            let tol = 0.02 * RT_CUTOUT_AT + 0.15;
+            if e < RT_CUTOUT_AT - tol {
+                continue;
+            }
+            if e <= RT_CUTOUT_AT + tol {
+                rayQueryConfirmIntersection(&rq);
+                continue;
+            }
+        }
         let texel = rt_texel(row.x, row.z, rec, h.primitive_index % 2u, h.barycentrics);
         // A clear pane is seen through (a skylight shows the sky), its frame and water are hit.
         if !(RT_GLASS_CLEAR && rec >= row.y && !texel.tinted && !(RT_ALPHA_EXACT && texel.c.a >= 0.5)) && (texel.c.a >= 0.5 || (rec >= row.y && texel.tinted)) {
