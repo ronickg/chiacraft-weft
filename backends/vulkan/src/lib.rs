@@ -3093,7 +3093,10 @@ impl Backend for VulkanBackend {
                 let (done_ticket, t, _) = self.warm_behind.swap_remove(i);
                 self.warm_counts.retain(|c| c.0 != done_ticket);
                 if let Ok(done) = t.join() {
+                    // chiacraft (first-compile-3): what the merge costs the frame.
+                    let merge = std::time::Instant::now();
                     self.finish_warm(done);
+                    log::info!("warm batch {done_ticket} merged into the kept cache in {:.0} ms", merge.elapsed().as_secs_f32() * 1000.0);
                 }
             } else {
                 i += 1;

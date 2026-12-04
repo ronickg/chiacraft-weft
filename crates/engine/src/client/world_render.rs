@@ -1203,11 +1203,15 @@ impl WorldRenderer {
         }
         let calm = std::mem::take(&mut self.calm_pending);
         let started = std::time::Instant::now();
+        let _ = gpu.take_make_stats();
         self.calm_sets = [Self::calm_pipes(gpu, calm[0].as_ref()), Self::calm_pipes(gpu, calm[1].as_ref())];
+        let (n, modules, driver) = gpu.take_make_stats();
         log::info!(
-            "calm world pipelines ready, {:.1} s after the world shader ({:.1} s to make)",
+            "calm world pipelines ready, {:.1} s after the world shader ({:.1} s to make: {n} pipelines, shader modules {:.0} ms, driver {:.0} ms)",
             self.calm_since.elapsed().as_secs_f32(),
-            started.elapsed().as_secs_f32()
+            started.elapsed().as_secs_f32(),
+            modules * 1000.0,
+            driver * 1000.0
         );
     }
 
@@ -2135,7 +2139,16 @@ impl WorldRenderer {
         crate::gpu_layout::set_rt_prelude(p.rt);
         crate::gpu_layout::set_ground_prelude(p.ground);
         crate::gpu_layout::set_bake_prelude(p.bake.clone());
+        let swap = std::time::Instant::now();
+        let _ = gpu.take_make_stats();
         self.finish_reload_now(gpu, textures, assets, p);
+        let (n, modules, driver) = gpu.take_make_stats();
+        log::info!(
+            "world shader swapped in {:.0} ms on the main thread: {n} pipelines made (shader modules {:.0} ms, driver {:.0} ms)",
+            swap.elapsed().as_secs_f32() * 1000.0,
+            modules * 1000.0,
+            driver * 1000.0
+        );
     }
 
     fn finish_reload_now(&mut self, gpu: &mut dyn Backend, textures: &GameTextures, assets: &crate::assets::Assets, p: PendingReload) {
