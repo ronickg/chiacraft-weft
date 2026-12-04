@@ -115,7 +115,7 @@ pub const LAYERS: [Layers; 16] = [
     // Mushrooms round trunks: Białowieża's honey fungus on the oaks' roots and ceps; Moscow's
     // chanterelles under birches; the taiga's chanterelles and ceps under spruce.
     Layers {
-        mushrooms: "base:honey_fungus:3 base:porcini:2 base:mushroom_brown:1",
+        mushrooms: "base:honey_fungus:3 base:porcini:2 base:mushroom_brown:1 base:puffball:1",
         mushroom_cover: 0.12,
         // Hessian woods' clearings and edges: shorter grass, ploughman's spikenard (Inula conyzae)
         // and dark mullein.
@@ -168,7 +168,7 @@ pub const LAYERS: [Layers; 16] = [
     // blossoming dogwoods (white in spring, standing in for the reserve's wild cherry and rowan)
     // in the clearings, and treefall gaps where old trees came down.
     Layers {
-        mushrooms: "base:honey_fungus:3 base:porcini:2 base:mushroom_brown:1",
+        mushrooms: "base:honey_fungus:3 base:porcini:2 base:mushroom_brown:1 base:puffball:1",
         mushroom_cover: 0.16,
         grasses: "base:tall_grass:2 base:short_grass:2",
         young_kinds: "base:dogwood_log:3 base:oak_log:2 base:birch_log:1",
@@ -184,7 +184,8 @@ pub const LAYERS: [Layers; 16] = [
         )
     },
     Layers {
-        mushrooms: "base:chanterelle:3 base:honey_fungus:1 base:mushroom_red:1",
+        // Fly agaric in drifts under the birches, its partner tree (variety B8).
+        mushrooms: "base:mushroom_red:3 base:chanterelle:3 base:honey_fungus:1",
         mushroom_cover: 0.12,
         // Moscow's birch meadows: meadow grass and British yellowhead (Inula britannica).
         grasses: "base:tall_grass:2 base:bluegrass:1 base:short_grass:1",
@@ -193,7 +194,7 @@ pub const LAYERS: [Layers; 16] = [
         ..l("base:birch_forest", "base:leaf_litter", 0.15, 0.06, 0.18, "base:rowan_leaves:2 base:hazel_leaves:1 base:birch_leaves:1", 0.25)
     },
     Layers {
-        mushrooms: "base:chanterelle:2 base:porcini:2 base:mushroom_red:1",
+        mushrooms: "base:chanterelle:2 base:porcini:2 base:mushroom_red:2",
         mushroom_cover: 0.1,
         grasses: "base:tall_grass:2 base:bluegrass:1",
         ..l(
