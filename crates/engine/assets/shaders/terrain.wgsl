@@ -151,19 +151,33 @@ fn lod_far(@builtin(local_invocation_index) t: u32) {
         let h = far_top(a.y + b.y + c.y + d.y);
         let color = far_pack((far_rgba(a.land) + far_rgba(b.land) + far_rgba(c.land) + far_rgba(d.land) + vec4(2u)) / 4u);
         far_face(FAR_LOD_HEADER + k * FAR_LOD_WORDS, x, z, 3u, h, h, color, a.biome);
-        // Each shared edge is owned by its higher cell. The border skirts
-        // cover the difference in sampling between neighboring LOD levels.
-        let skirt = max(-32768, h - min(step, 256));
-        let left = far_top(a.y + c.y + far_y(i - 1u) + far_y(i + stride - 1u));
-        let right = far_top(b.y + d.y + far_y(i + 2u) + far_y(i + stride + 2u));
-        let back = far_top(a.y + b.y + far_y(i - stride) + far_y(i - stride + 1u));
-        let front = far_top(c.y + d.y + far_y(i + stride * 2u) + far_y(i + stride * 2u + 1u));
-        far_wall(x, z, 0u, select(left, min(left, skirt), x == 0u), h, color, a.biome);
-        far_wall(x, z, 1u, select(right, min(right, skirt), x + 1u == FAR_LOD_CELLS), h, color, a.biome);
-        far_wall(x, z, 4u, select(back, min(back, skirt), z == 0u), h, color, a.biome);
-        far_wall(x, z, 5u, select(front, min(front, skirt), z + 1u == FAR_LOD_CELLS), h, color, a.biome);
+        // chiacraft (fartops, 12-04): the top is drawn sloped through its four corners' tops
+        // (`vs_lod_far` reads them from the samples), so neighbouring tops meet along their shared
+        // corners and a tile's inner walls are gone. Flat at the corners' mean, cells 32-64 blocks
+        // wide stood in steps that at 2-5 km made a checkerboard of strips on gentle slopes (gland
+        // ft2 still_shore; lod-ab fsp-fsw: not the light, the water or the haze, the steps).
+        // Only the border skirts stay, under the lower of the edge's two corners: they cover the
+        // difference in sampling between neighbouring LOD levels.
+        let ya = a.y + 1;
+        let yb = b.y + 1;
+        let yc = c.y + 1;
+        let yd = d.y + 1;
+        let drop = min(step, 256);
+        if x == 0u {
+            far_wall(x, z, 0u, max(-32768, min(ya, yc) - drop), min(ya, yc), color, a.biome);
+        }
+        if x + 1u == FAR_LOD_CELLS {
+            far_wall(x, z, 1u, max(-32768, min(yb, yd) - drop), min(yb, yd), color, a.biome);
+        }
+        if z == 0u {
+            far_wall(x, z, 4u, max(-32768, min(ya, yb) - drop), min(ya, yb), color, a.biome);
+        }
+        if z + 1u == FAR_LOD_CELLS {
+            far_wall(x, z, 5u, max(-32768, min(yc, yd) - drop), min(yc, yd), color, a.biome);
+        }
         let sea = clamp(desc[D_SEA], -32766, 32766) + 1;
-        if desc[D_HAS_SEA] != 0 && h < sea {
+        // Water where any corner's top lies under the sea's (the sloped top dips below it there).
+        if desc[D_HAS_SEA] != 0 && min(min(ya, yb), min(yc, yd)) < sea {
             let count = countOneBits(select(0u, 1u, a.water != 0u) | select(0u, 2u, b.water != 0u)
                 | select(0u, 4u, c.water != 0u) | select(0u, 8u, d.water != 0u));
             if count > 0u {
