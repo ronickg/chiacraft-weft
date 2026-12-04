@@ -2947,6 +2947,12 @@ fn vs_lod(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> V
     // A merged far cell of leaves (whole, not a box part) is leaves, not a grass wall.
     let cell_leaves = covered && !partial && kind == LOD_FACE_FILLED_LEAVES;
     let grass_wall = covered && !partial && dir != 3u && !cell_leaves;
+    // chiacraft (12-04): a far leaf block's box (`lod_box`, always partial: a tree's leaves drawn
+    // block by block, as the finest far tiles and box-model leaves are) is leaves too: lit as a
+    // crown and given its stand's colour, as a merged cell. Without it Medium's spruce stands just
+    // past the view of 8 stayed flat blue-grey boxes ("other covered", hv1202 r39 M80).
+    let box_leaves = covered && partial && kind == LOD_FACE_FILLED_LEAVES;
+    let far_leaves = cell_leaves || box_leaves;
     // Vanilla's corner shade on the ground's box faces (`lod_ao`; after upstream Weft f69243fd),
     // the quad split along its lighter diagonal, as the cubes'.
     let a = select(lod_ao(w3), vec4(3u), grass_wall);
@@ -2996,10 +3002,14 @@ fn vs_lod(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> V
     // 32 gives it the full crown treatment (w 1), 64 only the opaque-texel colour (w 4).
     let ct = u32(fantasy_opt(OPT_CROWN_TEST));
     var w = 0u;
-    if cell_leaves && (ct & 128u) == 0u {
+    if far_leaves && (ct & 128u) == 0u {
         if (ct & 32u) != 0u {
             w = 1u;
-        } else if (ct & 64u) != 0u {
+        } else if (ct & 64u) != 0u || box_leaves {
+            // A leaf block's box: its leaves' texel colour only, no crown light. Lit as a crown, the
+            // spruce stands at Medium's view edge came out lime and lit alike on every side where
+            // Bliss's are dark green with dark undersides (hv1202 r44 M80: crown 94, texels 86,
+            // Bliss 74).
             w = 4u;
         } else {
             w = 5u;
@@ -3012,7 +3022,7 @@ fn vs_lod(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> V
     // (`lod_color`): w 10 merged leaf cell, 11 a finer tile's leaf face, 12 far plant, 13 grass wall,
     // 14 other covered, 15 other.
     if (ct & 2048u) != 0u {
-        w = select(select(select(select(select(15u, 14u, covered), 13u, grass_wall), 12u, plant), 11u, fine_leaf), 10u, cell_leaves);
+        w = select(select(select(select(select(15u, 14u, covered), 13u, grass_wall), 12u, plant), 11u, fine_leaf || box_leaves), 10u, cell_leaves);
     }
     out.kind = vec4(tint_kind, select(1u, 3u, partial), (data & LOD_DRAW_FADE_MASK) + 1u, w);
     var tint = vec3(1.0);
@@ -3033,7 +3043,7 @@ fn vs_lod(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> V
             out.ao = mix(out.ao, 1.0, 0.65);
         }
         // A merged far cell of leaves: its stand's colour too.
-        if cell_leaves {
+        if far_leaves {
             tint *= stand_hue(out.pos.xz);
         }
     } else if kind != 0u && frames[g.extra.x + (w1 & FACE_TEX_MASK)] == 0u {
