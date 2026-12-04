@@ -88,6 +88,7 @@ const TURF: &[&str] = &[
     "base:wooded_parkland",
     "base:woodland_hardwoods",
     "base:yorkshire_moor",
+    "base:zz_cypress_swamp",
     "animals:scrubland",
     "animals:floodplain",
     "animals:fern_forest",
@@ -151,6 +152,7 @@ pub const SOURCES: [Source; 101] = [
             "base:taiga",
             "base:savanna",
             "base:swamp",
+            "base:zz_cypress_swamp",
             "base:mountains",
             "base:sequoia_grove",
             "base:western_redwoods",
@@ -298,12 +300,13 @@ pub const SOURCES: [Source; 101] = [
     browse("base:moriche_palm_leaves", Category::Fruit, 5, &["base:savanna", "base:swamp"], SPRING_SUMMER),
     // The Cretaceous's: araucaria, rich foliage and big cones late in the wet season; ginkgo
     // leaves and their fleshy seeds in autumn; swamp cypress, deciduous; the scale-leaved
-    // conifers and Tempskya's fronds, poor all year.
+    // conifers and Tempskya's fronds, poor all year. The bald cypress's needles are the cypress
+    // swamp's browse too, while in leaf (variety C7).
     browse("animals:araucaria_leaves", Category::Leaves, 5, ARAUCARIAS, ALL_YEAR),
     browse("animals:araucaria_leaves", Category::Seeds, 4, ARAUCARIAS, AUTUMN),
     browse("animals:ginkgo_leaves", Category::Leaves, 4, &["animals:fern_forest"], GREEN),
     browse("animals:ginkgo_leaves", Category::Fruit, 4, &["animals:fern_forest"], AUTUMN),
-    browse("animals:swamp_cypress_leaves", Category::Leaves, 3, &["animals:floodplain"], GREEN),
+    browse("animals:swamp_cypress_leaves", Category::Leaves, 3, &["animals:floodplain", "base:zz_cypress_swamp"], GREEN),
     browse("animals:scale_conifer_leaves", Category::Leaves, 2, SCALE_CONIFERS, ALL_YEAR),
     browse("animals:tempskya_leaves", Category::Leaves, 2, wild::DEADWOOD, ALL_YEAR),
 ];
@@ -373,7 +376,7 @@ pub fn of(block: &str, age: Option<u8>, eats: impl Fn(Category) -> bool, season:
 /// `cretaceous.rs` read it): the grass that grazers eat and that grows back. A biome not listed
 /// gets the world's default (`GRASS_COVER_ELSE`) wherever its ground takes plants; frozen ground
 /// and sand take none (`grass_grows`).
-pub const GRASS_COVER: [(&str, f32); 18] = [
+pub const GRASS_COVER: [(&str, f32); 19] = [
     ("base:plains", 0.25),
     ("base:forest", 0.12),
     // Under the closed canopy, grass only in the clearings and along the water.
@@ -393,6 +396,9 @@ pub const GRASS_COVER: [(&str, f32); 18] = [
     // The moor: heather more than grass (the heather is its tufts, `vitals::layers`), on poor
     // peat and stony ground.
     ("base:yorkshire_moor", 0.3),
+    // The cypress swamp: black water, moss and sedge under the cypresses; grass on the hummocks and
+    // the open prairies between (variety C7).
+    ("base:zz_cypress_swamp", 0.15),
     // The rainforest's canopy shades out grass: a little in its gaps.
     ("base:tropical_forest", 0.03),
     ("animals:red_dunes", 0.0),

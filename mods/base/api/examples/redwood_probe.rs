@@ -43,6 +43,8 @@ fn main() {
             "wooded_parkland",
             "woodland_hardwoods",
             "yorkshire_moor",
+            "zz_cypress_swamp",
+            "swamp",
             "plains",
             "taiga",
             "birch_forest",

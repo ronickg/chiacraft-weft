@@ -57,6 +57,10 @@ pub static DOGWOOD_LOG: Block = Block::named("dogwood_log");
 pub static DOGWOOD_LEAVES: Block = Block::named("dogwood_leaves");
 /// The tropical forest's lianas, hanging from the crowns (`worldgen.rs`, `lianas`).
 pub static LIANA: Block = Block::named("liana");
+/// The cypress swamp's Spanish moss, hanging from the cypresses' crowns (`worldgen`, `hanging_moss`),
+/// and the cypresses' knees standing round their feet (`cypress_knees`; variety C7).
+pub static SPANISH_MOSS: Block = Block::named("spanish_moss");
+pub static CYPRESS_KNEE: Block = Block::named("cypress_knee");
 /// A Brazil nut's buttress fin, and the bromeliads on its limbs (`worldgen.rs`, `giant_foot`).
 pub static BRAZIL_NUT_BUTTRESS: Block = Block::named("brazil_nut_buttress");
 pub static BROMELIAD: Block = Block::named("bromeliad");
@@ -105,6 +109,8 @@ pub static BRACKET_FUNGUS: Block = Block::named("bracket_fungus");
 /// fungus, puffballs at the foot of trunks.
 pub static OYSTER_MUSHROOM: Block = Block::named("oyster_mushroom");
 pub static TURKEY_TAIL: Block = Block::named("turkey_tail");
+/// The sulphur shelf (chicken-of-the-woods), bright orange-yellow on dead oaks.
+pub static SULPHUR_SHELF: Block = Block::named("sulphur_shelf");
 pub static PUFFBALL: Block = Block::named("puffball");
 /// The saguaro's ribbed column and arms (variety B11), placed by the world only.
 pub static SAGUARO: Block = Block::named("saguaro");
@@ -192,8 +198,7 @@ pub(crate) fn log(r: &mut Registry, handle: &'static Block, wood: &str, leaves: 
 /// blossom in spring (the blossom in its own colours over its young leaves, tinted), green in
 /// summer and russet in autumn as the forest's tint and season make it, its cherries a summer
 /// fruit. The coast redwood of the fog belt's forests (variety D), taller and slimmer than the
-/// sequoia (`tree_recipes::REDWOOD`), its cones planting it (the sequoia's art stands in until its
-/// own comes). The golden larch of the mountains (variety C4) and the quaking aspen of the parkland
+/// sequoia (`tree_recipes::REDWOOD`), its cones planting it. The golden larch of the mountains (variety C4) and the quaking aspen of the parkland
 /// (C3), both gold in autumn; the aspen drops no fruit (""). The red maple of the autumn hardwoods
 /// (C2), scarlet in autumn, its winged seeds planting it. The black alder by the water (B6), no
 /// fruit of ours. The palo verde of the desert washes (B9), green-barked, yellow in spring, its
@@ -236,7 +241,9 @@ fn woods(r: &mut Registry) {
         planks(r, Block::generated(format!("{wood}_planks")), wood);
         let sapling = format!("{wood}_sapling");
         let fruit = (!fruit.is_empty()).then_some(fruit);
-        leaves(r, Block::generated(format!("{wood}_leaves")), &format!("leaves_{wood}"), &sapling, fruit);
+        // The red maple's leaves are drawn as "leaves_red_maple" (Art's name).
+        let leaf_tex = if wood == "maple" { "leaves_red_maple".to_string() } else { format!("leaves_{wood}") };
+        leaves(r, Block::generated(format!("{wood}_leaves")), &leaf_tex, &sapling, fruit);
         let plant: &'static str = Box::leak(format!("base:{sapling}").into_boxed_str());
         let sapling_block = Block::generated(sapling);
         r.block(sapling_block)
@@ -501,32 +508,47 @@ fn plant(r: &mut Registry, handle: &'static Block, tex: &str) {
         .tab(&crate::tabs::NATURAL);
 }
 
-/// The redwood forest's understory (variety D). Stand-in art until Art's comes: clover for the
-/// sorrel, wood anemone for the trillium, the dogwood's green leaves for salal, Minecraft's azalea
-/// (a rhododendron) for the rhododendron, in flower as its bloom.
+/// The redwood forest's understory (variety D): sorrel and trillium on the floor; salal and the
+/// rhododendron (pink in its bloom) drawn in their own colours, untinted.
 fn redwoods(r: &mut Registry) {
-    plant(r, &REDWOOD_SORREL, "clover");
-    plant(r, &TRILLIUM, "wood_anemone");
-    // The moor's heather (variety C5): lavender stands in until its own comes.
-    plant(r, &HEATHER, "lavender");
-    // Smooth sumac (variety B4): the plains' thickets, tinted and scarlet in autumn (`Turn::Red`),
-    // its leaves the oak's until its own come.
-    leaves(r, &SUMAC_LEAVES, "leaves_oak", "stick", None);
-    // The understory's shrubs (variety B2, B3, B5), tinted and turning by `vitals::wild::LEAVES`,
-    // the birch's and the oak's leaves until their own come.
+    plant(r, &REDWOOD_SORREL, "redwood_sorrel");
+    plant(r, &TRILLIUM, "trillium");
+    // The moor's heather (variety C5), purple in its bloom in late summer
+    // (`vitals::wild::HEATHER_BLOOMS`), green the rest of the year, looking at the season as the
+    // wild flowers do.
+    r.block(&HEATHER)
+        .sound_group("grass")
+        .texture("heather")
+        .plant()
+        .replaceable()
+        .hitbox([5.0, 0.0, 5.0], [11.0, 10.0, 11.0])
+        .needs_below("#plant_soil")
+        .prop("bloom", 0..=1)
+        .states(|p, s| s.texture(if p.get("bloom") == "1" { "heather_bloom" } else { "heather" }))
+        .grows(BLOOM_SECS, 0)
+        .on_grow(|e| {
+            let season = base_api::ground_at(&e.world(), e.pos().to_array()).season;
+            let want = if vitals::wild::in_bloom(vitals::wild::HEATHER_BLOOMS, season) { "1" } else { "0" };
+            if state_prop(e.state(), "bloom") != Some(want) {
+                e.world().prop_set(e.pos(), "bloom", want);
+            }
+        })
+        .tab(&crate::tabs::NATURAL);
+    // Smooth sumac (variety B4): the plains' thickets, tinted and scarlet in autumn (`Turn::Red`).
+    leaves(r, &SUMAC_LEAVES, "leaves_sumac", "stick", None);
+    // The understory's shrubs (variety B2, B3, B5), tinted and turning by `vitals::wild::LEAVES`.
     for (b, tex) in [
-        (&ROWAN_LEAVES, "leaves_birch"),
-        (&HAZEL_LEAVES, "leaves_oak"),
-        (&HORNBEAM_LEAVES, "leaves_oak"),
-        (&DWARF_BIRCH_LEAVES, "leaves_birch"),
-        (&DWARF_WILLOW_LEAVES, "leaves_birch"),
+        (&ROWAN_LEAVES, "leaves_rowan"),
+        (&HAZEL_LEAVES, "leaves_hazel"),
+        (&HORNBEAM_LEAVES, "leaves_hornbeam"),
+        (&DWARF_BIRCH_LEAVES, "leaves_dwarf_birch"),
+        (&DWARF_WILLOW_LEAVES, "leaves_dwarf_willow"),
     ] {
         leaves(r, b, tex, "stick", None);
     }
-    for (b, shut, open) in [
-        (&SALAL_LEAVES, "leaves_dogwood_green", "leaves_dogwood_green"),
-        (&RHODODENDRON_LEAVES, "leaves_azalea", "leaves_flowering_azalea"),
-    ] {
+    for (b, shut, open) in
+        [(&SALAL_LEAVES, "leaves_salal", "leaves_salal"), (&RHODODENDRON_LEAVES, "leaves_rhododendron", "leaves_rhododendron_bloom")]
+    {
         let builder = r.block(b).sound_group("grass").texture(shut);
         bloom(builder, b.name(), open, shut, None)
             .hardness(0.2)
@@ -846,6 +868,52 @@ pub fn register(r: &mut Registry) {
         .tab(&crate::tabs::NATURAL);
     r.loot(&LIANA)
         .pool(Pool::new().when(Cond::chance(0.5)).item("plant_fibre"));
+    // Spanish moss (variety C7): grey-green strands hanging from the cypress swamp's crowns, drawn
+    // in their own colours (untinted); not a rope. Picked, it is stuffing and now and then fibre.
+    r.block(&SPANISH_MOSS)
+        .sound_group("grass")
+        .texture("spanish_moss")
+        .plant()
+        .mined_by("shears", tool_tier::HAND)
+        .tab(&crate::tabs::NATURAL);
+    r.loot(&SPANISH_MOSS)
+        .pool(Pool::new().when(Cond::chance(0.3)).item("plant_fibre"));
+    // A cypress knee (variety C7): a knobbly woody stump rising from a bald cypress's roots, on the
+    // ground or in the shallows round its foot. Two boxes: a stout foot and a narrower knob off its
+    // middle; each face shows its part of the side or top texture.
+    let (side, top) = ("cypress_knee_side", "cypress_knee_top");
+    r.block(&CYPRESS_KNEE)
+        .sound_group("wood")
+        .texture(side)
+        .top(top)
+        .bottom(top)
+        .hardness(1.0)
+        .mined_by("axe", tool_tier::HAND)
+        .model_box_faces(
+            [5.0, 0.0, 5.0],
+            [11.0, 7.0, 11.0],
+            [
+                (side, [5.0, 9.0, 11.0, 16.0]),
+                (side, [5.0, 9.0, 11.0, 16.0]),
+                (top, [5.0, 5.0, 11.0, 11.0]),
+                (top, [5.0, 5.0, 11.0, 11.0]),
+                (side, [5.0, 9.0, 11.0, 16.0]),
+                (side, [5.0, 9.0, 11.0, 16.0]),
+            ],
+        )
+        .model_box_faces(
+            [6.0, 7.0, 7.0],
+            [10.0, 12.0, 10.0],
+            [
+                (side, [7.0, 4.0, 10.0, 9.0]),
+                (side, [6.0, 4.0, 9.0, 9.0]),
+                (top, [6.0, 7.0, 10.0, 10.0]),
+                (top, [6.0, 7.0, 10.0, 10.0]),
+                (side, [6.0, 4.0, 10.0, 9.0]),
+                (side, [6.0, 4.0, 10.0, 9.0]),
+            ],
+        )
+        .tab(&crate::tabs::NATURAL);
     // A giant's buttress: a plank of wood flaring from the trunk's foot, its own block so its
     // grain sweeps up; broken, it gives the log.
     r.block(&BRAZIL_NUT_BUTTRESS)
@@ -1224,12 +1292,12 @@ pub fn register(r: &mut Registry) {
         }
     }
     // The shrubs' leaves (`vitals::layers`), drawn in their own colours: not tinted.
-    // The moor's gorse (variety C5): the juniper's leaves stand in until its own come.
+    // The moor's gorse (variety C5), yellow in its spring bloom (`vitals::wild::BLOOMS`).
     for (b, tex) in [
         (&WILLOW_LEAVES, "leaves_willow"),
         (&JUNIPER_LEAVES, "leaves_juniper"),
         (&CREOSOTE_LEAVES, "leaves_creosote"),
-        (&GORSE_LEAVES, "leaves_juniper"),
+        (&GORSE_LEAVES, "leaves_gorse"),
     ] {
         let builder = r.block(b).sound_group("grass").texture(tex);
         bloom(builder, b.name(), leak(format!("{tex}_bloom")), tex, None)
@@ -1304,13 +1372,13 @@ pub fn register(r: &mut Registry) {
     }
     // A shelf on the north side of a trunk: the box against the cell's south face, where the bark
     // is; its top and bottom show the half disc, its front and ends the ridged bands.
-    // The oyster mushroom's and turkey-tail's shelves (variety B8) the same, the bracket fungus's
-    // art standing in until their own comes.
+    // The oyster mushroom's, turkey-tail's and sulphur shelf's (variety B8) the same.
     let full = [0.0, 0.0, 16.0, 16.0];
     for (b, top, side) in [
         (&BRACKET_FUNGUS, "bracket_fungus_top", "bracket_fungus_side"),
         (&OYSTER_MUSHROOM, "oyster_mushroom_top", "oyster_mushroom_side"),
         (&TURKEY_TAIL, "turkey_tail_top", "turkey_tail_side"),
+        (&SULPHUR_SHELF, "sulphur_shelf_top", "sulphur_shelf_side"),
     ] {
         r.block(b)
             .sound_group("wood")

@@ -548,7 +548,7 @@ pub(super) fn beside_log(g: &mut Gen, x: usize, y: usize, z: usize) -> bool {
 /// swamp's floor, a fifth of other inland water's, none under the sea (sand there).
 pub(super) fn clay(seed: u64, wx: i32, wz: i32, biome: u32) -> bool {
     let share = match name_of(abi::entry_kind::BIOME, biome) {
-        "base:swamp" => 0.5,
+        "base:swamp" | "base:zz_cypress_swamp" => 0.5,
         "base:ocean" | "base:beach" => 0.0,
         _ => 0.2,
     };
