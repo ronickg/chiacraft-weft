@@ -93,6 +93,7 @@ pub(crate) fn enter(guess: u64, key: u64, first: bool, label: &str, stop: Option
     let me = s.next + if first { 0 } else { LATER };
     s.next += 1;
     let mut said = false;
+    let mut said_first = false;
     // While held, a line every 30 s (held, not stuck: the warm's own per-pipeline lines start only
     // once a compile is let through).
     let held_since = std::time::Instant::now();
@@ -107,6 +108,18 @@ pub(crate) fn enter(guess: u64, key: u64, first: bool, label: &str, stop: Option
             leave(&mut s);
             DONE.notify_all();
             return None;
+        }
+        // chiacraft (first-compile-5): while what a world opens on compiles (`first`: the engine's
+        // own world set, the GPU terrain's computes), only a few of the rest beside it: a pack's 53
+        // compiling alongside on a 3060 laptop's first start doubled the computes (75 s to 150 s),
+        // and the join waits for them. The rest's turn comes once those are through.
+        if !first && let Some(cap) = later_cap(&s) {
+            if !said_first {
+                said_first = true;
+                log::info!("compile of {label} waits for the engine's own: {cap} of the rest at once beside it");
+            }
+            s = DONE.wait_timeout(s, Duration::from_millis(250)).unwrap().0;
+            continue;
         }
         let Some((commit, free)) = memory() else { break };
         // The room the compiles ahead of this one wait for.
@@ -168,6 +181,21 @@ pub(crate) fn enter(guess: u64, key: u64, first: bool, label: &str, stop: Option
     // The next in line may fit beside this one.
     DONE.notify_all();
     Some(Ticket(me))
+}
+
+/// chiacraft (first-compile-5): with compiles of the engine's own (`enter`'s `first`) running or
+/// waiting, how many of the rest may run beside them, when that many are running already; None
+/// when one more may start. Half the machine's threads less those the engine's own take, one at
+/// least (a 3060 laptop's 16: 2 beside the 6 computes).
+fn later_cap(s: &State) -> Option<usize> {
+    let firsts = s.running.iter().filter(|r| r.0 < LATER).count();
+    if firsts == 0 && !s.waiting.iter().any(|w| w.0 < LATER) {
+        return None;
+    }
+    let threads = std::thread::available_parallelism().map_or(4, |n| n.get());
+    let cap = (threads / 2).saturating_sub(firsts).max(1);
+    let later = s.running.iter().filter(|r| r.0 >= LATER).count();
+    (later >= cap).then_some(cap)
 }
 
 /// Places in line after every compile of the engine's own world set (`enter`'s `first`).

@@ -1278,6 +1278,7 @@ impl Running {
         // main thread (a 3060 laptop's first start: its post took 10 s, the world set waiting).
         if self.game.is_none() {
             self.warm_world_ahead();
+            self.hold_cold_pack();
         }
         self.hud.load_layout(&run_dir);
         part("hud");
@@ -1509,6 +1510,7 @@ impl Running {
             self.gpu.cancel_warm(t);
         }
         self.gpu.reset_pipeline_cache();
+        forget_packs_warmed(&self.cache_dir);
         if self.game.is_none() {
             if self.pack_held {
                 self.set_pack_held(false);
@@ -1577,6 +1579,35 @@ impl Running {
         true
     }
 
+    /// chiacraft (first-compile-5): a reload with no world client while the pack's world set
+    /// starts compiling behind cold (never compiled here: `pack_warmed`): the pack held back now,
+    /// as `hold_pack_if_warming` holds it at a join, so this reload makes the engine's own
+    /// renderers (compiled at the start) instead of the pack's on the main thread (its post: 14 s
+    /// of a 3060 laptop's first start, the join waiting). Its post and other renderers compile in
+    /// that warm, and `swap_held_pack` puts it in. A pack compiled here before is not held: its warm
+    /// finds it all (a second start's warm is done in a second).
+    fn hold_cold_pack(&mut self) {
+        let Some((t, Some(pack))) = self.world_warm.clone() else { return };
+        if self.pack_held || self.pack_just_in.as_ref() == Some(&pack) || pack_warmed(&self.cache_dir, &pack, &*self.gpu) {
+            return;
+        }
+        if !self.gpu.warming(t) {
+            return;
+        }
+        log::info!(
+            "shader pack {}: first compile here; held back while its shaders compile behind, the engine's own meanwhile",
+            pack.display()
+        );
+        self.world_warm = None;
+        self.pack_warm = Some((t, pack, Instant::now()));
+        self.set_pack_held(true);
+        crate::packs::set_shader_pack(None);
+        self.assets.rescan();
+        crate::assets::set_current(&self.assets);
+        // The engine's own world set warmed for the world to open on.
+        self.warm_world_ahead();
+    }
+
     /// chiacraft: `WorldRenderer::warm_ahead` for the shaders in use (the engine's own while the
     /// pack is held), unless it is warming already; the last one for others stopped.
     fn warm_world_ahead(&mut self) {
@@ -1599,7 +1630,9 @@ impl Running {
         if let Some((t, _)) = self.world_warm
             && !self.gpu.warming(t)
         {
-            self.world_warm = None;
+            if let Some((_, Some(pack))) = self.world_warm.take() {
+                mark_pack_warmed(&self.cache_dir, &pack, &*self.gpu);
+            }
             log::info!("world shader warmed ahead");
         }
         self.gpu.compiling()
@@ -1802,6 +1835,7 @@ impl Running {
         }
         log::info!("shader pack's world shader compiled behind in {:.1} s: put in use", since.elapsed().as_secs_f32());
         let (_, pack, _) = self.pack_warm.take().unwrap();
+        mark_pack_warmed(&self.cache_dir, &pack, &*self.gpu);
         self.pack_just_in = Some(pack);
         self.set_pack_held(false);
         if self.game.is_none() && self.opening_world.is_none() {
@@ -3854,6 +3888,36 @@ fn compile_crash_text(sets: &[(String, String)]) -> String {
 /// The pack's world shader source with the GPU and its driver, as a hash (FNV-1a of `world.wgsl`,
 /// the GPU's name and the driver's version number; hex): a build that changes the shader, or a
 /// driver update, tries the pack again after a crash (`Running::pack_crashed`).
+/// chiacraft (first-compile-5): the file saying shader pack `dir` was compiled into this cache
+/// (`hold_cold_pack`): by its world shader's hash with the GPU and driver (`pack_source_hash`).
+fn pack_warmed_file(cache_dir: &std::path::Path, dir: &std::path::Path, gpu: &dyn weft_render::Backend) -> PathBuf {
+    cache_dir.join(format!("pack-warmed-{}", pack_source_hash(dir, gpu)))
+}
+
+fn pack_warmed(cache_dir: &std::path::Path, dir: &std::path::Path, gpu: &dyn weft_render::Backend) -> bool {
+    pack_warmed_file(cache_dir, dir, gpu).exists()
+}
+
+fn mark_pack_warmed(cache_dir: &std::path::Path, dir: &std::path::Path, gpu: &dyn weft_render::Backend) {
+    let file = pack_warmed_file(cache_dir, dir, gpu);
+    if !file.exists() {
+        let _ = std::fs::create_dir_all(cache_dir);
+        if let Err(e) = std::fs::write(&file, b"") {
+            log::warn!("{}: {e}", file.display());
+        }
+    }
+}
+
+/// The `pack_warmed_file`s gone with the cache they spoke of (`reset_pipeline_cache`).
+fn forget_packs_warmed(cache_dir: &std::path::Path) {
+    let Ok(dir) = std::fs::read_dir(cache_dir) else { return };
+    for e in dir.flatten() {
+        if e.file_name().to_string_lossy().starts_with("pack-warmed-") {
+            let _ = std::fs::remove_file(e.path());
+        }
+    }
+}
+
 fn pack_source_hash(dir: &std::path::Path, gpu: &dyn weft_render::Backend) -> String {
     let mut bytes = std::fs::read(dir.join("world.wgsl")).unwrap_or_default();
     bytes.extend_from_slice(gpu.device_name().as_bytes());

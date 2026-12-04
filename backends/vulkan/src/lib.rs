@@ -178,6 +178,12 @@ pub struct VulkanBackend {
     warm_next: u64,
     compiling: std::sync::Arc<std::sync::atomic::AtomicUsize>,
     compiled: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    /// chiacraft (first-compile-5): the cache `precompile`'s threads compile into, seeded from the
+    /// kept one, and whether any of them compiled something new: merged into the kept cache on the
+    /// main thread once they are all done (`merge_compute_cache`), so a warm batch finished meanwhile
+    /// merges at once instead of waiting for them (the kept cache's merge is not internally
+    /// synchronized). None on MoltenVK (no seeds there: they compile into the kept one, as before).
+    compute_cache: Option<(vk::PipelineCache, std::sync::Arc<std::sync::atomic::AtomicBool>)>,
     allocator: ManuallyDrop<Allocator>,
     /// The memory types outside the GPU's own heaps (system memory), where a GPU-only allocation goes
     /// when the GPU's memory is full (`allocate`). None on a GPU that shares the system's memory.
@@ -905,6 +911,7 @@ impl VulkanBackend {
                 warm_next: 0,
                 compiling: Default::default(),
                 compiled: Default::default(),
+                compute_cache: None,
                 allocator: ManuallyDrop::new(allocator),
                 spill,
                 swapchain: None,
@@ -2340,6 +2347,50 @@ impl VulkanBackend {
 
     /// The kept pipeline cache's data, for a warm's thread caches to start from (none for an empty
     /// batch, or on MoltenVK: `seed_warms`).
+    /// chiacraft (first-compile-5): the cache a `precompile` thread compiles into (`compute_cache`,
+    /// made seeded from the kept one when none is), with the flag it sets when it compiled
+    /// something new; the kept cache itself on MoltenVK (no seeds) or if none could be made.
+    fn compute_cache_for_precompile(&mut self) -> (vk::PipelineCache, Option<std::sync::Arc<std::sync::atomic::AtomicBool>>) {
+        if let Some((c, new)) = &self.compute_cache {
+            return (*c, Some(new.clone()));
+        }
+        // With one running in the kept cache, the rest go there too (merged by nobody).
+        if !self.seed_warms || self.compiling.load(std::sync::atomic::Ordering::SeqCst) > 0 {
+            return (self.pipeline_cache, None);
+        }
+        let seeded = std::time::Instant::now();
+        let seed = self.pipeline_cache_seed(1);
+        let info = vk::PipelineCacheCreateInfo::default().initial_data(&seed);
+        let Ok(c) = (unsafe { self.device.create_pipeline_cache(&info, None) }) else {
+            return (self.pipeline_cache, None);
+        };
+        let ms = seeded.elapsed().as_secs_f32() * 1000.0;
+        if ms > 5.0 {
+            log::info!("compute cache seeded with {:.0} MB in {ms:.0} ms", seed.len() as f32 / 1e6);
+        }
+        let new = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        self.compute_cache = Some((c, new.clone()));
+        (c, Some(new))
+    }
+
+    /// chiacraft (first-compile-5): `compute_cache` into the kept cache once no `precompile` thread
+    /// is at it, if they compiled anything new (all found in the seed: nothing to add). Main thread.
+    fn merge_compute_cache(&mut self) {
+        if self.compute_cache.is_none() || self.compiling.load(std::sync::atomic::Ordering::SeqCst) > 0 {
+            return;
+        }
+        let (c, new) = self.compute_cache.take().unwrap();
+        if new.load(std::sync::atomic::Ordering::Relaxed) {
+            let merge = std::time::Instant::now();
+            if let Err(e) = unsafe { self.device.merge_pipeline_caches(self.pipeline_cache, &[c]) } {
+                log::warn!("merging the computes compiled ahead: {e:?}");
+            }
+            self.cache_dirty = true;
+            log::info!("computes compiled ahead merged into the kept cache in {:.0} ms", merge.elapsed().as_secs_f32() * 1000.0);
+        }
+        unsafe { self.device.destroy_pipeline_cache(c, None) };
+    }
+
     fn pipeline_cache_seed(&self, pipelines: usize) -> Vec<u8> {
         if pipelines == 0 || !self.seed_warms {
             return Vec::new();
@@ -3275,15 +3326,18 @@ impl Backend for VulkanBackend {
                 self.defer(Deferred::Pipeline(m.raw, m.layout, m.set_layout));
             }
         }
+        self.merge_compute_cache();
+        // Merged only with no `precompile` thread in the kept cache: its merge is not internally
+        // synchronized. chiacraft (first-compile-5): they have a cache of their own
+        // (`compute_cache`) but on MoltenVK.
+        let in_kept = self.compute_cache.is_none() && self.compiling();
         let mut i = 0;
         while i < self.warm_behind.len() {
-            // Merged only with no `precompile` thread in the kept cache: its merge is not
-            // internally synchronized.
-            if self.warm_behind[i].1.is_finished() && self.compiling() && !self.warm_wait_said {
+            if self.warm_behind[i].1.is_finished() && in_kept && !self.warm_wait_said {
                 self.warm_wait_said = true;
                 log::info!("a warm batch is done; merged once the compiles ahead finish");
             }
-            if self.warm_behind[i].1.is_finished() && !self.compiling() {
+            if self.warm_behind[i].1.is_finished() && !in_kept {
                 let (done_ticket, t, _) = self.warm_behind.swap_remove(i);
                 self.warm_counts.retain(|c| c.0 != done_ticket);
                 if let Ok(done) = t.join() {
@@ -3320,6 +3374,10 @@ impl Backend for VulkanBackend {
         // A compile or warm thread may still hold the old one.
         self.retired_caches
             .push(std::mem::replace(&mut self.pipeline_cache, fresh));
+        // And `precompile`'s, seeded from the old one: what they compile is let go with it.
+        if let Some((c, _)) = self.compute_cache.take() {
+            self.retired_caches.push(c);
+        }
         if let Some(file) = &self.cache_file {
             let _ = std::fs::remove_file(file);
             let _ = std::fs::remove_file(file.with_extension("clean"));
@@ -3336,8 +3394,8 @@ impl Backend for VulkanBackend {
             unsafe { self.device.destroy_shader_module(cs, None) };
             return;
         };
-        let (device, cache, entry, label) =
-            (self.device.clone(), self.pipeline_cache, CString::new(desc.entry).unwrap(), desc.label.to_string());
+        let (cache, new) = self.compute_cache_for_precompile();
+        let (device, entry, label) = (self.device.clone(), CString::new(desc.entry).unwrap(), desc.label.to_string());
         // chiacraft: the path tracer's `cs_trace` is the biggest compile of all (`compile_gate`).
         let guess = compile_gate::guess(&desc.shader.module, &[desc.entry]);
         let tag = weft_render::crumb::take_tags().into_iter().next();
@@ -3347,7 +3405,8 @@ impl Backend for VulkanBackend {
         // layout made alike finds again.
         self.compile_threads
             .push(std::thread::spawn(move || unsafe {
-                let _ticket = compile_gate::enter(guess, 0, false, &label, None);
+                // chiacraft (first-compile-5): what a world opens on (`GpuTerrain`), before a pack's.
+                let _ticket = compile_gate::enter(guess, 0, true, &label, None);
                 let started = std::time::Instant::now();
                 let stage = vk::PipelineShaderStageCreateInfo::default()
                     .stage(vk::ShaderStageFlags::COMPUTE)
@@ -3381,14 +3440,20 @@ impl Backend for VulkanBackend {
                 device.destroy_shader_module(cs, None);
                 device.destroy_pipeline_layout(layout, None);
                 device.destroy_descriptor_set_layout(set_layout, None);
-                log::info!("compiled {label} in {:.1} s", started.elapsed().as_secs_f32());
-                done.store(true, Ordering::Relaxed);
+                let took = started.elapsed().as_secs_f32();
+                log::info!("compiled {label} in {took:.1} s");
+                match &new {
+                    // Found in the seed: nothing to merge for it.
+                    Some(new) if took > 0.05 => new.store(true, Ordering::Relaxed),
+                    Some(_) => {}
+                    None => done.store(true, Ordering::Relaxed),
+                }
                 left.fetch_sub(1, Ordering::SeqCst);
             }));
     }
 
     fn compiling(&self) -> bool {
-        self.compiling.load(std::sync::atomic::Ordering::SeqCst) > 0
+        self.compiling.load(std::sync::atomic::Ordering::SeqCst) > 0 || self.compute_cache.is_some()
     }
 
     fn destroy_pipeline(&mut self, pipeline: PipelineId) {
@@ -3432,6 +3497,7 @@ impl Backend for VulkanBackend {
     }
 
     fn begin_frame(&mut self) -> Option<FrameInfo> {
+        self.merge_compute_cache();
         let t0 = std::time::Instant::now();
         self.ensure_slot_ready();
         let t1 = std::time::Instant::now();
@@ -3991,6 +4057,7 @@ impl Drop for VulkanBackend {
         for t in self.compile_threads.drain(..) {
             let _ = t.join();
         }
+        self.merge_compute_cache();
         // A batch still warming finishes the pipelines it is at and starts none more; what it
         // compiled is kept for the next start.
         for w in &self.warm_behind {
