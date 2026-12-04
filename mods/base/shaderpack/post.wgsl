@@ -542,6 +542,8 @@ fn fs_exposure(in: VOut) -> @location(0) vec4<f32> {
 // and clamped: never more than a fifth brighter at night outdoors (nights stay dark), so a torch
 // still matters.
 const EXPOSURE_REF: f32 = 0.35;
+// `base:look_dark_rooms`: no lift under cover, 0..1 (1 as made).
+const OPT_DARK_ROOMS: u32 = 161u;
 fn exposure_abs() -> f32 {
     return clamp(fantasy_opt(OPT_EXPOSURE_ABS), 0.0, 1.0);
 }
@@ -568,7 +570,17 @@ fn auto_exposure(mean: f32) -> f32 {
     // brought up less, 0.7 at most, so 04:00 stays dark as Bliss's (land luma 40 against 16 with
     // blue hour v4, 11-06); after sunset it keeps 1.2 (Bliss's 20:00 is brighter than ours).
     let ceiling = mix(1.2, 0.7, smoothstep(-0.2, 0.2, scene.sun.x));
-    return clamp(k, 0.6, mix(mix(mix(2.0, 4.0, day_e), ceiling, night), 1.0 - 0.1 * scene.weather.w, wet));
+    var lift = mix(mix(mix(2.0, 4.0, day_e), ceiling, night), 1.0 - 0.1 * scene.weather.w, wet);
+    // Dark rooms (`base:look_dark_rooms`, 1 as made; Ronald, 12-04, after the campfire films: "Yes,
+    // dark rooms"): under cover, by how little sky light reaches the eye (`scene.frame_look.y`, the
+    // engine's, eased; level 6 and under all, 12 and over none), the eye never brightens the view: a
+    // fire lights its pool and the walls past it stay dark. `open_sky` is the dimension's sky, not
+    // the eye's: a shut room at noon took the day's lift (up to 4x), at night 2x, and a campfire's
+    // room came out lit wall to wall (cf_on against cf_dark, 12-03). Under the open sky, by day and by
+    // night, as before; a bright view is still brought down.
+    let covered = (1.0 - smoothstep(0.4, 0.8, clamp(scene.frame_look.y, 0.0, 1.0))) * clamp(fantasy_opt(OPT_DARK_ROOMS), 0.0, 1.0);
+    lift = min(lift, mix(lift, 1.0, covered));
+    return clamp(k, 0.6, max(lift, 0.6));
 }
 
 // How strong the bloom is: a share of the glow mixed in (it keeps the light's sum), more in rain
