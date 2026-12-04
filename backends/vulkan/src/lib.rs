@@ -2884,7 +2884,8 @@ fn warm_batch(
                         .tag
                         .as_ref()
                         .is_none_or(|t| t.shaders == "engine" && t.set == weft_render::crumb::SET_PLAIN);
-                    let Some(_ticket) = compile_gate::enter(p.guess, p.key, first, &name, stop) else { break };
+                    let lane = if first { compile_gate::Lane::World } else { compile_gate::Lane::Rest };
+                    let Some(_ticket) = compile_gate::enter(p.guess, p.key, lane, &name, stop) else { break };
                     // Flushed: a driver that aborts (LLVM out of memory, a fail-fast no handler sees,
                     // 3060 Laptop 11-29) still leaves the line in logs/latest.log.
                     if stop.is_some()
@@ -3414,8 +3415,9 @@ impl Backend for VulkanBackend {
         // layout made alike finds again.
         self.compile_threads
             .push(std::thread::spawn(move || unsafe {
-                // chiacraft (first-compile-5): what a world opens on (`GpuTerrain`), before a pack's.
-                let _ticket = compile_gate::enter(guess, 0, true, &label, None);
+                // chiacraft (first-compile-5): the GPU terrain's (`GpuTerrain`), before a pack's; after
+                // the world set, which a world opens on without these (android-shaders, `Lane`).
+                let _ticket = compile_gate::enter(guess, 0, compile_gate::Lane::Compute, &label, None);
                 let started = std::time::Instant::now();
                 let stage = vk::PipelineShaderStageCreateInfo::default()
                     .stage(vk::ShaderStageFlags::COMPUTE)
