@@ -414,6 +414,27 @@ fn vs_face(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> 
     return out;
 }
 
+// How much of a crossed plant whose foot (its block's centre) is at camera-relative `foot` stands:
+// 1 to four fifths of `grass_reach`, 0 at it (`base:look_grass_reach`, as far as the cubes reach or
+// nearer; Bliss draws Minecraft's grass to its 16 chunks, r25). 1 everywhere with the knob at 0, the
+// old look, which thins them in the fragments instead (`cutout_thinned`).
+fn plant_stand(foot: vec3<f32>) -> f32 {
+    let r = grass_reach();
+    if r <= 0.0 {
+        return 1.0;
+    }
+    return 1.0 - smoothstep(r * 0.8, r, length(foot.xz));
+}
+
+fn grass_reach() -> f32 {
+    let knob = fantasy_opt(OPT_GRASS_REACH);
+    if knob <= 0.0 {
+        return 0.0;
+    }
+    let view = fantasy_opt(OPT_VIEW) * 16.0;
+    return select(knob, min(knob, view), view > 0.0);
+}
+
 @vertex
 fn vs_quad(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> VOut {
     let q = vi / 4u;
@@ -436,6 +457,7 @@ fn vs_quad(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> 
     let o = origins[ii] + g.cam_cube;
     let world = vec3<f32>(o.xyz * 16) + local;
     var out: VOut;
+    var gone = false;
     // Grass and flowers bend at the top and stay rooted.
     if (tint_kind == TINT_GRASS || tint_kind == TINT_FOLIAGE || flat_) && tint_kind != TINT_WATER && origins[ii].w == 0 {
         let lo = min(min(p0.y, p1.y), min(p2.y, p3.y));
@@ -447,7 +469,17 @@ fn vs_quad(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> 
         let up = select(clamp((local.y - lo) / max(hi - lo, 0.001), 0.0, 1.0) * step(0.2, hi - lo), 1.0, stacked);
         let down = vec3(0.0, select(0.0, local.y - lo, stacked), 0.0);
         let at = world - down;
-        let rest = pos.xyz;
+        var rest = pos.xyz;
+        // Crossed plants stand as far as `grass_reach` and sink whole into the ground over its last
+        // fifth, the upper half of a double plant with the lower: no line where they stop, and no
+        // thinned smear (the old far look 1's dither, which the history blurred into pale ghosts).
+        // The shadow passes run this too, so the shadows go with them.
+        if flat_ {
+            let foot = rest.y - (local.y - lo) - select(0.0, 1.0, stacked);
+            let s = plant_stand(rest - (world - (floor(at) + vec3(0.5, 0.0, 0.5))));
+            rest.y = foot + (rest.y - foot) * s;
+            gone = s <= 0.0;
+        }
         let part = parted(rest - down, at) * up;
         pos = vec4(rest + wind(floor(at) + vec3(0.5)) * 0.11 * up + part, 1.0);
         out.clip = scene.view_proj * pos;
@@ -461,6 +493,10 @@ fn vs_quad(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> 
     out.clip = shadow_warp(scene.view_proj * pos, scene.shadow.z);
     if origins[ii].w != 0 && taa_moving() {
         out.motion = vec3(screen_motion(out.clip, scene.taa_prev * vec4(finish_prev(local, origins[ii]), 1.0), scene.taa.xy), 1.0);
+    }
+    // Sunk away: every corner at one point outside the view, nothing drawn.
+    if gone {
+        out.clip = vec4(2.0, 2.0, 2.0, 1.0);
     }
     out.dist = length(pos.xyz);
     out.rel = pos.xyz;
@@ -2563,7 +2599,8 @@ fn fs_gb_cutout(in: VOut) -> GbOut {
 // plants hanging overhead (the nave's vines, mm14b) are seen against the sky, where the thinned
 // pixels showed as a dither of holes, the strands broken into dots.
 fn cutout_thinned(in: VOut) -> bool {
-    if (far_look() & 1u) != 0u && in.kind.z != 0u {
+    // Since 12-03 they stand to `grass_reach` instead (`plant_stand`): this with the knob at 0.
+    if (far_look() & 1u) != 0u && in.kind.z != 0u && grass_reach() <= 0.0 {
         let below = 1.0 - smoothstep(-0.02, 0.05, in.rel.y / max(in.dist, 1e-3));
         let f = smoothstep(40.0, 96.0, in.dist) * below;
         let p = floor(in.clip.xy);
@@ -2972,6 +3009,15 @@ fn vs_lod(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> V
             w = 5u;
         }
     }
+    // A far leaf face of the finer tiles (a leaf block's own textured face, tinted as leaves, not
+    // merged into a cell), for the class debug below.
+    let fine_leaf = !covered && kind != 0u && kind != TINT_GRASS && kind != TINT_WATER;
+    // `look_crown_test` 2048 (debug, r26 F2 dark patch): each face drawn in its class's colour
+    // (`lod_color`): w 10 merged leaf cell, 11 a finer tile's leaf face, 12 far plant, 13 grass wall,
+    // 14 other covered, 15 other.
+    if (ct & 2048u) != 0u {
+        w = select(select(select(select(select(15u, 14u, covered), 13u, grass_wall), 12u, plant), 11u, fine_leaf), 10u, cell_leaves);
+    }
     out.kind = vec4(tint_kind, select(1u, 3u, partial), (data & LOD_DRAW_FADE_MASK) + 1u, w);
     var tint = vec3(1.0);
     if covered {
@@ -3360,6 +3406,9 @@ fn far_tile_color(in_far: VOut, water: bool) -> vec4<f32> {
         }
         return vec4(plain_shade(in, albedo, ao).rgb, SOLID_ALPHA);
     }
+    if (u32(fantasy_opt(OPT_CROWN_TEST)) & 2048u) != 0u {
+        return vec4(1.0, 0.1, 0.9, SOLID_ALPHA);
+    }
     var pre: vec3<f32>;
     if water {
         pre = far_water_lit(in);
@@ -3551,6 +3600,12 @@ fn fs_forest(in_forest: VOut) -> @location(0) vec4<f32> {
 }
 
 fn lod_color(in_lod: VOut) -> vec4<f32> {
+    // `look_crown_test` 2048: `vs_lod`'s face classes (debug): cell green, fine leaf cyan, plant
+    // yellow, grass wall orange, other covered blue, other grey; the coarsest tiles magenta.
+    if in_lod.kind.w >= 10u {
+        let cls = array<vec3<f32>, 6>(vec3(0.1, 0.9, 0.1), vec3(0.1, 0.9, 0.9), vec3(0.95, 0.9, 0.1), vec3(1.0, 0.5, 0.05), vec3(0.15, 0.25, 1.0), vec3(0.5));
+        return vec4(cls[min(in_lod.kind.w - 10u, 5u)], 1.0);
+    }
     // What `vs_lod` always sets, set here again as constants: the compiler then drops the lighting
     // paths they rule out (block shaders, glow textures, placed lights, plants), which it cannot see
     // through the interpolants. The same colours from a smaller shader (Android port, 11-06).
