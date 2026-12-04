@@ -115,7 +115,7 @@ pub const LAYERS: [Layers; 16] = [
     // Mushrooms round trunks: Białowieża's honey fungus on the oaks' roots and ceps; Moscow's
     // chanterelles under birches; the taiga's chanterelles and ceps under spruce.
     Layers {
-        mushrooms: "base:honey_fungus:3 base:porcini:2 base:mushroom_brown:1",
+        mushrooms: "base:honey_fungus:3 base:porcini:2 base:mushroom_brown:1 base:puffball:1",
         mushroom_cover: 0.12,
         // Hessian woods' clearings and edges: shorter grass, ploughman's spikenard (Inula conyzae)
         // and dark mullein.
@@ -133,13 +133,16 @@ pub const LAYERS: [Layers; 16] = [
         )
     },
     // The North York Moors (variety C5): heather in great patches with bilberry and moor grass
-    // between, bare peat (podzol, a third of the floor: at 0.15 the moor read as pale grass) and
-    // stony ground, bracken on the slopes, gorse thickets, a few birch and
-    // pine seedlings.
+    // between, bare peat (podzol) and stony ground, bracken on the slopes, gorse thickets, a few
+    // birch and pine seedlings. The floor is mostly heather turf (variety C5b, Ronald 12-03 "Merge
+    // + try heather"): at a 0.3 cover of peat and stones the moor still read as pale tan grass at
+    // noon, so the patches now cover all they can (the patch noise holds the rest: 31 % of the open
+    // ground heather turf in the 5090 census), heather turf six in eight. Its darkening doesn't
+    // show at noon: the tinted grass is as dark, and the look's exposure lifts both alike.
     Layers {
         grasses: "base:heather:5 base:short_grass:2 base:tall_grass:1",
         young_kinds: "base:birch_log:2 base:spruce_log:1",
-        ..l("base:yorkshire_moor", "base:podzol:2 base:coarse_dirt:1", 0.3, 0.12, 0.08, "base:gorse_leaves", 0.03)
+        ..l("base:yorkshire_moor", "base:heather_turf:6 base:podzol:1 base:coarse_dirt:1", 1.0, 0.12, 0.08, "base:gorse_leaves", 0.03)
     },
     // Hubbard Brook's northern hardwoods (variety C2): a deep leaf litter, hobblebush and striped
     // maple under the canopy (dogwood and the maple's own young stand in), ferns and fungi, young
@@ -165,7 +168,7 @@ pub const LAYERS: [Layers; 16] = [
     // blossoming dogwoods (white in spring, standing in for the reserve's wild cherry and rowan)
     // in the clearings, and treefall gaps where old trees came down.
     Layers {
-        mushrooms: "base:honey_fungus:3 base:porcini:2 base:mushroom_brown:1",
+        mushrooms: "base:honey_fungus:3 base:porcini:2 base:mushroom_brown:1 base:puffball:1",
         mushroom_cover: 0.16,
         grasses: "base:tall_grass:2 base:short_grass:2",
         young_kinds: "base:dogwood_log:3 base:oak_log:2 base:birch_log:1",
@@ -181,7 +184,8 @@ pub const LAYERS: [Layers; 16] = [
         )
     },
     Layers {
-        mushrooms: "base:chanterelle:3 base:honey_fungus:1 base:mushroom_red:1",
+        // Fly agaric in drifts under the birches, its partner tree (variety B8).
+        mushrooms: "base:mushroom_red:3 base:chanterelle:3 base:honey_fungus:1",
         mushroom_cover: 0.12,
         // Moscow's birch meadows: meadow grass and British yellowhead (Inula britannica).
         grasses: "base:tall_grass:2 base:bluegrass:1 base:short_grass:1",
@@ -190,7 +194,7 @@ pub const LAYERS: [Layers; 16] = [
         ..l("base:birch_forest", "base:leaf_litter", 0.15, 0.06, 0.18, "base:rowan_leaves:2 base:hazel_leaves:1 base:birch_leaves:1", 0.25)
     },
     Layers {
-        mushrooms: "base:chanterelle:2 base:porcini:2 base:mushroom_red:1",
+        mushrooms: "base:chanterelle:2 base:porcini:2 base:mushroom_red:2",
         mushroom_cover: 0.1,
         grasses: "base:tall_grass:2 base:bluegrass:1",
         ..l(

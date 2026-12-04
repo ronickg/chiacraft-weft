@@ -66,6 +66,8 @@ pub static LEAF_LITTER: Block = Block::named("leaf_litter");
 /// The tropical forest's deep litter (`vitals::layers`).
 pub static DEEP_LEAF_LITTER: Block = Block::named("deep_leaf_litter");
 pub static MOSS_BLOCK: Block = Block::named("moss_block");
+/// The moor's floor (variety C5b): ling heather in its own dark colours, not tinted.
+pub static HEATHER_TURF: Block = Block::named("heather_turf");
 /// The shrubs' own leaves, in their own colours: willow, juniper, creosote bush.
 pub static WILLOW_LEAVES: Block = Block::named("willow_leaves");
 pub static JUNIPER_LEAVES: Block = Block::named("juniper_leaves");
@@ -99,6 +101,11 @@ pub static CHANTERELLE: Block = Block::named("chanterelle");
 pub static PORCINI: Block = Block::named("porcini");
 /// A shelf fungus on bark, on the north side of a dead trunk (`base_api::trees`).
 pub static BRACKET_FUNGUS: Block = Block::named("bracket_fungus");
+/// More fungi (variety B8): oyster mushrooms and turkey-tail on dead wood beside the bracket
+/// fungus, puffballs at the foot of trunks.
+pub static OYSTER_MUSHROOM: Block = Block::named("oyster_mushroom");
+pub static TURKEY_TAIL: Block = Block::named("turkey_tail");
+pub static PUFFBALL: Block = Block::named("puffball");
 
 /// What a cactus does to who touches it.
 pub static PRICKED: DamageCause = DamageCause::named("cactus");
@@ -542,6 +549,7 @@ pub fn register(r: &mut Registry) {
     r.tint_kind(&base_api::trees::EVERGREEN, vitals::foliage::muted(vitals::foliage::LEAVES));
     r.tint_kind(&base_api::trees::YELLOW_LEAVES, vitals::foliage::muted(vitals::foliage::LEAVES));
     r.tint_kind(&base_api::trees::RED_LEAVES, vitals::foliage::muted(vitals::foliage::LEAVES));
+    r.tint_kind(&crate::seasons::LITTER, 0xffffff);
     // Any block of any mod tagged so comes in these too.
     r.tag(
         "has_shapes",
@@ -1174,14 +1182,17 @@ pub fn register(r: &mut Registry) {
         .mined_by("shovel", tool_tier::HAND)
         .tag("dirt")
         .tab(&crate::tabs::NATURAL);
-    // The forest floor (`vitals::layers`): soil like dirt, so plants grow on it.
+    // The forest floor (`vitals::layers`): soil like dirt, so plants grow on it. The leaf litter
+    // fresh in autumn, weathered the rest of the year (`seasons::LITTER`, variety B10).
     for (b, top, side, bottom, sound) in [
         (&LEAF_LITTER, "leaf_litter_top", "leaf_litter_side", "dirt", "grass"),
         (&DEEP_LEAF_LITTER, "leaf_litter_deep", "leaf_litter_side", "dirt", "grass"),
         (&MOSS_BLOCK, "moss_block_top", "moss_block_side", "dirt", "grass"),
+        (&HEATHER_TURF, "heather_turf_top", "heather_turf_side", "dirt", "grass"),
         (&COARSE_DIRT, "coarse_dirt", "coarse_dirt", "coarse_dirt", "gravel"),
     ] {
-        r.block(b)
+        let block = r
+            .block(b)
             .sound_group(sound)
             .texture(side)
             .top(top)
@@ -1190,6 +1201,11 @@ pub fn register(r: &mut Registry) {
             .mined_by("shovel", tool_tier::HAND)
             .tag("dirt")
             .tab(&crate::tabs::NATURAL);
+        if top.starts_with("leaf_litter") {
+            // `tint_kind` colours the picked faces: pick the top again, or it tints the bottom
+            // (`.bottom` was picked last; lt1 showed no change at all).
+            block.top(top).tint_kind(&crate::seasons::LITTER);
+        }
     }
     // The shrubs' leaves (`vitals::layers`), drawn in their own colours: not tinted.
     // The moor's gorse (variety C5): the juniper's leaves stand in until its own come.
@@ -1267,22 +1283,30 @@ pub fn register(r: &mut Registry) {
         );
     // Mushrooms at the foot of trunks (`vitals::layers`); food rows for the ceps and chanterelles
     // are to come.
-    for (b, tex) in [(&HONEY_FUNGUS, "honey_fungus"), (&CHANTERELLE, "chanterelle"), (&PORCINI, "porcini")] {
+    for (b, tex) in [(&HONEY_FUNGUS, "honey_fungus"), (&CHANTERELLE, "chanterelle"), (&PORCINI, "porcini"), (&PUFFBALL, "puffball")] {
         plant(r, b, tex);
     }
     // A shelf on the north side of a trunk: the box against the cell's south face, where the bark
     // is; its top and bottom show the half disc, its front and ends the ridged bands.
-    let (top, side, full) = ("bracket_fungus_top", "bracket_fungus_side", [0.0, 0.0, 16.0, 16.0]);
-    r.block(&BRACKET_FUNGUS)
-        .sound_group("wood")
-        .hardness(0.3)
-        .texture(side)
-        .model_box_faces(
-            [2.0, 6.0, 8.0],
-            [14.0, 9.0, 16.0],
-            [(side, full), (side, full), (top, full), (top, full), (side, full), (side, full)],
-        )
-        .tab(&crate::tabs::NATURAL);
+    // The oyster mushroom's and turkey-tail's shelves (variety B8) the same, the bracket fungus's
+    // art standing in until their own comes.
+    let full = [0.0, 0.0, 16.0, 16.0];
+    for (b, top, side) in [
+        (&BRACKET_FUNGUS, "bracket_fungus_top", "bracket_fungus_side"),
+        (&OYSTER_MUSHROOM, "oyster_mushroom_top", "oyster_mushroom_side"),
+        (&TURKEY_TAIL, "turkey_tail_top", "turkey_tail_side"),
+    ] {
+        r.block(b)
+            .sound_group("wood")
+            .hardness(0.3)
+            .texture(side)
+            .model_box_faces(
+                [2.0, 6.0, 8.0],
+                [14.0, 9.0, 16.0],
+                [(side, full), (side, full), (top, full), (top, full), (side, full), (side, full)],
+            )
+            .tab(&crate::tabs::NATURAL);
+    }
     // Ferns on the forest floor (`vitals::layers`): bracken.
     r.block(&FERN)
         .sound_group("grass")
