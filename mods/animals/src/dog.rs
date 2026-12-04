@@ -18,9 +18,9 @@
 //! layout, so the same picture fits. A pose is the look's animation file, whose
 //! `idle` holds it (sitting, lying down), so every player sees it whenever they come by.
 
-use goals::GoalsExt as _;
 use crate::choose::{Band, Need, WithBand};
 use goals::Goals;
+use goals::GoalsExt as _;
 use weft_sdk::*;
 
 use crate::ModelFile;

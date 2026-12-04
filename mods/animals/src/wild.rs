@@ -5,8 +5,8 @@
 //! hunters (`hunt::hunt`: a fox), breed in their season, and now and then settle into a resting pose (a hare in its form, a mouse sitting up to
 //! nibble), a look of its own (`World::set_look`), as the capybara's poses.
 
-use goals::GoalsExt as _;
 use goals::Goals;
+use goals::GoalsExt as _;
 use weft_sdk::*;
 
 use crate::ModelFile;

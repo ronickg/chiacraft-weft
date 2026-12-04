@@ -7,9 +7,9 @@
 //! ones near each other fight better. Too small to ride (the Utahraptor is the mount). A pose is a look (`World::set_look`), as the chihuahua's. The model, its animations and texture are built from `source/raptor` (see
 //! `docs/creatures.md`).
 
-use goals::GoalsExt as _;
 use crate::choose::{Band, Need, Stops, WithBand};
 use goals::Goals;
+use goals::GoalsExt as _;
 use weft_sdk::*;
 
 use crate::ModelFile;

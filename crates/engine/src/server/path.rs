@@ -340,7 +340,12 @@ pub fn find(
     // tried from one cell overlap (crowd bench: string-pulling without it cost 4-7 % server time).
     let cells = if profile.is_none() {
         let seen = std::cell::RefCell::new(FxHashMap::<IVec3, bool>::default());
-        let open = |q: IVec3| *seen.borrow_mut().entry(q).or_insert_with(|| standable(q) && !wet(q));
+        let open = |q: IVec3| {
+            *seen
+                .borrow_mut()
+                .entry(q)
+                .or_insert_with(|| standable(q) && !wet(q))
+        };
         let clear = |a: IVec3, b: IVec3| {
             let y = a.y;
             let (a, b) = (a.as_dvec3() + offset, b.as_dvec3() + offset);

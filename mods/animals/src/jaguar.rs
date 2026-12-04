@@ -5,9 +5,9 @@
 //! hand, it is tamed as the raptors are: knocked out and fed while it sleeps (`knockout.rs`); tamed,
 //! it follows, sits and fights on command (`commands.rs`). A pose is a look (`World::set_look`).
 
-use goals::GoalsExt as _;
 use crate::choose::{Band, Need, Stops, WithBand};
 use goals::Goals;
+use goals::GoalsExt as _;
 use weft_sdk::*;
 
 use crate::ModelFile;

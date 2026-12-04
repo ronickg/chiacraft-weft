@@ -6,8 +6,8 @@
 //! then after a while lies down, the head on its paws. A pose is a look (`World::set_look`), as the
 //! cat's.
 
-use goals::GoalsExt as _;
 use goals::Goals;
+use goals::GoalsExt as _;
 use weft_sdk::*;
 
 use crate::ModelFile;

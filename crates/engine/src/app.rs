@@ -633,8 +633,15 @@ impl App {
         let off = modloader::off_file(&self.opts.run_dir, self.opts.automated);
         let core_assets = engine_assets(self.opts.dev);
         // chiacraft: our data packages' folders (`package_dirs`, phase 2) after the mods' folders.
-        let mods =
-            modloader::load(&self.opts.mod_dirs, &self.opts.package_dirs, &self.opts.cache_dir, &off, &self.opts.mods_off, &core_assets, false)?;
+        let mods = modloader::load(
+            &self.opts.mod_dirs,
+            &self.opts.package_dirs,
+            &self.opts.cache_dir,
+            &off,
+            &self.opts.mods_off,
+            &core_assets,
+            false,
+        )?;
         modloader::tidy_store(&self.opts.run_dir.join("saves"));
         // chiacraft: a scripted or test run (`--script`, `--test`) is the test kit's to run: with
         // it off (an older testkit.zip built against another ABI, 11-30) the game only idled
@@ -2748,9 +2755,7 @@ impl Running {
                                 self.open(Box::new(net::screens::Joining));
                             }
                         }
-                        Err(e) => {
-                            self.open(Box::new(screens::Message::join_error(e)))
-                        }
+                        Err(e) => self.open(Box::new(screens::Message::join_error(e))),
                     }
                 }
                 Request::JoinConsent(trust_creators) => {
@@ -4769,9 +4774,13 @@ fn draw_overlays(r: &mut Running, info: &weft_render::FrameInfo, scale: f32, tex
     }
     let (sw, sh) = r.gpu.surface_size();
     if !hud_hidden() && !(r.hud_off && r.screens.is_empty()) {
-        labels.extend(r.mod_screen_text.iter().map(|(x, y, text, color, size, wrap)| {
-            (x * sw as f32 / scale, y * sh as f32 / scale, text.spans(&r.lang, Some(&r.input)), *color, *size, *wrap, 0.0)
-        }));
+        labels.extend(
+            r.mod_screen_text
+                .iter()
+                .map(|(x, y, text, color, size, wrap)| {
+                    (x * sw as f32 / scale, y * sh as f32 / scale, text.spans(&r.lang, Some(&r.input)), *color, *size, *wrap, 0.0)
+                }),
+        );
     }
     if !labels.is_empty() {
         let mut o = crate::ui::Ui::new();
@@ -5047,9 +5056,9 @@ fn record_passes(r: &mut Running, info: &weft_render::FrameInfo, world_info: &we
         g.client.motion_out = r.post.motion_index();
         let s = crate::diag::span("client render");
         let signs = crate::sign_text::boxes(&g.client, &mut r.ui, &mut *r.gpu, &r.assets, &r.lang, &r.textures);
-        atmosphere = g
-            .client
-            .render(&mut *r.gpu, &mut world, &mut after, &mut r.list, world_info, &r.textures, &signs, r.entering.is_none());
+        atmosphere =
+            g.client
+                .render(&mut *r.gpu, &mut world, &mut after, &mut r.list, world_info, &r.textures, &signs, r.entering.is_none());
         drop(s);
         // (Named GPU times inside "shadows" with `core:gpu_probes`: each step's own.)
         crate::diag::probe(&mut r.list, "client_pre");

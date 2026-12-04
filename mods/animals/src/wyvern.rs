@@ -9,9 +9,9 @@
 //! (`World::set_look`), as the Utahraptor's. The model, its animations and texture are built from
 //! `source/wyvern` (see `docs/creatures.md`).
 
-use goals::GoalsExt as _;
 use crate::choose::{Band, Need, Stops, WithBand};
 use goals::Goals;
+use goals::GoalsExt as _;
 use weft_sdk::*;
 
 use crate::ModelFile;

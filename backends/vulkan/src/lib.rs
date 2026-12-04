@@ -1783,7 +1783,8 @@ fn raw_buffer(
     location: MemoryLocation,
     name: &str,
 ) -> (vk::Buffer, Allocation) {
-    try_raw_buffer(device, allocator, spill, size, usage, location, name).unwrap_or_else(|e| panic!("allocating {size} bytes for {name}: {e}"))
+    try_raw_buffer(device, allocator, spill, size, usage, location, name)
+        .unwrap_or_else(|e| panic!("allocating {size} bytes for {name}: {e}"))
 }
 
 fn try_raw_buffer(

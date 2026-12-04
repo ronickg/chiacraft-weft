@@ -7,8 +7,8 @@
 //! and down again somewhere else. They lay in nests at their kind of site (`eggs::lay_in_nest`,
 //! `animals_core::nests`), and their young hatch there.
 
-use goals::GoalsExt as _;
 use goals::Goals;
+use goals::GoalsExt as _;
 use weft_sdk::*;
 
 use crate::ModelFile;

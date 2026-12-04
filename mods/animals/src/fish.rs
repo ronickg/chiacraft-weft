@@ -14,8 +14,8 @@
 //! (`eggs::lay_roe`), and hatches into fry after its time in the water. The spawner tops up what
 //! breeding doesn't.
 
-use goals::GoalsExt as _;
 use goals::Goals;
+use goals::GoalsExt as _;
 use weft_sdk::*;
 
 use crate::ModelFile;

@@ -23,8 +23,8 @@ use std::collections::HashMap;
 use std::sync::Mutex;
 
 use animals_core::bosses::{self, Attack, Boss, Form, STAGGER_SHARE};
-use vitals::curve::Age;
 use goals::Goals;
+use vitals::curve::Age;
 use weft_sdk::*;
 
 use crate::ModelFile;
