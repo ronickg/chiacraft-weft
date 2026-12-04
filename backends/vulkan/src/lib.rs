@@ -30,6 +30,8 @@ const SAMPLER_SET: u32 = 2;
 /// Timestamp queries per frame: start, after uploads, marks, end.
 const MAX_MARKS: u32 = 32;
 const DEPTH_FORMAT: vk::Format = vk::Format::D32_SFLOAT;
+/// chiacraft (no-bindless-phones): the low slots a varying page read switches over on Arm.
+const ARM_SWITCHED: u32 = 32;
 
 struct Buffer {
     raw: vk::Buffer,
@@ -113,11 +115,24 @@ enum Early {
 }
 
 enum Upload {
-    Buffer { src: (u32, u64), dst: u32, offset: u64, size: u64 },
-    Texture { src: (u32, u64), dst: u32, mip: u32 },
+    Buffer {
+        src: (u32, u64),
+        dst: u32,
+        offset: u64,
+        size: u64,
+    },
+    Texture {
+        src: (u32, u64),
+        dst: u32,
+        mip: u32,
+    },
     InitTexture(u32),
     /// chiacraft (no-bindless-phones): a new page's layers (and mips) made readable.
-    InitPage { image: vk::Image, layers: u32, mips: u32 },
+    InitPage {
+        image: vk::Image,
+        layers: u32,
+        mips: u32,
+    },
 }
 
 struct Swapchain {
@@ -649,7 +664,9 @@ impl VulkanBackend {
                 let mut sub = vk::PhysicalDeviceSubgroupProperties::default();
                 let mut p2 = vk::PhysicalDeviceProperties2::default().push_next(&mut sub);
                 instance.get_physical_device_properties2(pdev, &mut p2);
-                let ballot = sub.supported_operations.contains(vk::SubgroupFeatureFlags::BALLOT);
+                let ballot = sub
+                    .supported_operations
+                    .contains(vk::SubgroupFeatureFlags::BALLOT);
                 // The pages, and a few slots spare for what else a stage samples (none today).
                 let pages = limits
                     .max_per_stage_descriptor_sampled_images
@@ -657,16 +674,20 @@ impl VulkanBackend {
                     .min(limits.max_per_stage_resources.saturating_sub(48))
                     .saturating_sub(8)
                     .clamp(16, 1 << (16 - nobindless::LAYER_BITS));
-                // Arm's Mali takes a texture's index per thread in hardware: varying indices read
-                // directly there, as in its vertex stage. The subgroup loop made the A22's frames
-                // ~1 s (and a subgroup vote on top ~3 s): 12-04, Mali-G52 MC2.
+                // Arm's Mali (Bifrost) reads a texture array at an index it can't prove constant
+                // very slowly, a broadcast index from a subgroup loop included: the A22's world
+                // frames took ~1 s either way, ~140 ms with every read at one constant slot (12-04,
+                // Mali-G52 MC2). There a varying read switches over the shared pages' slots, each
+                // case at a constant one.
                 let loops = props.vendor_id != 0x13B5;
-                // On Arm (Bifrost) a dynamically indexed texture array may cost per slot in the
-                // table: fewer slots there (12-04 test: 248 slots gave the A22 ~1 s frames).
-                let pages = if loops { pages } else { pages.min(64) };
                 let paged = nobindless::Paged {
                     pages,
-                    fragment_subgroups: loops && ballot && sub.supported_stages.contains(vk::ShaderStageFlags::FRAGMENT),
+                    switched: if loops { 0 } else { ARM_SWITCHED.min(pages) },
+                    fragment_subgroups: loops
+                        && ballot
+                        && sub
+                            .supported_stages
+                            .contains(vk::ShaderStageFlags::FRAGMENT),
                     compute_subgroups: loops && ballot && sub.supported_stages.contains(vk::ShaderStageFlags::COMPUTE),
                 };
                 log::info!(
@@ -2245,7 +2266,7 @@ impl VulkanBackend {
 
             let mut array_view = vk::ImageView::null();
             let index = if let Some(pages) = self.pages.as_mut() {
-                match pages.take_slot(label) {
+                match pages.take_slot(label, false) {
                     Some(slot) => {
                         array_view = self
                             .device
@@ -2312,7 +2333,7 @@ impl VulkanBackend {
             Some(at) => at,
             None => {
                 let layers = pages.layers_for(key, texel);
-                let Some(slot) = pages.take_slot(label) else {
+                let Some(slot) = pages.take_slot(label, true) else {
                     // No slot left: a texture of its own that draws as the blank.
                     let t = self.make_texture(desc, label, vk::ImageUsageFlags::TRANSFER_SRC);
                     return t;
@@ -3502,14 +3523,16 @@ impl Backend for VulkanBackend {
     fn create_compute(&mut self, desc: &ComputeDesc) -> Result<PipelineId, Error> {
         // chiacraft (no-bindless-phones): a workgroup over the device's limit is refused here, so
         // the caller can fall back, not made into a pipeline whose dispatches are undefined.
-        let entry = desc.shader.module.entry_points.iter().find(|e| e.name == desc.entry);
+        let entry = desc
+            .shader
+            .module
+            .entry_points
+            .iter()
+            .find(|e| e.name == desc.entry);
         if let Some(e) = entry.filter(|e| e.stage == naga::ShaderStage::Compute) {
             let n: u32 = e.workgroup_size.iter().product();
             if n > self.max_invocations {
-                return Err(Error(format!(
-                    "compute pipeline {}: workgroup of {n} over this GPU's {}",
-                    desc.label, self.max_invocations
-                )));
+                return Err(Error(format!("compute pipeline {}: workgroup of {n} over this GPU's {}", desc.label, self.max_invocations)));
             }
         }
         // chiacraft (first-compile-5): what the `precompile` threads compiled, found from here.

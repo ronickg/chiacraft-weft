@@ -31,7 +31,7 @@ fn spirv(shader: &Shader, stage: naga::ShaderStage, entry: &str) -> Result<Vec<u
 fn paged(shader: &Shader, stage: naga::ShaderStage, entry: &str, out: &std::path::Path) -> Result<(), String> {
     use weft_vulkan::nobindless as nb;
     for subgroups in [true, false] {
-        let p = nb::Paged { pages: 248, fragment_subgroups: subgroups, compute_subgroups: subgroups };
+        let p = nb::Paged { pages: 248, switched: if subgroups { 0 } else { 32 }, fragment_subgroups: subgroups, compute_subgroups: subgroups };
         let started = std::time::Instant::now();
         let (module, info, direct) = nb::rewrite(&shader.module, &shader.info, stage, p)?;
         let rewrite_ms = started.elapsed().as_secs_f64() * 1000.0;
@@ -51,7 +51,7 @@ fn paged(shader: &Shader, stage: naga::ShaderStage, entry: &str, out: &std::path
         let mut words = naga::back::spv::write_vec(&module, &info, &options, Some(&pipeline)).map_err(|e| format!("SPIR-V (paged): {e}"))?;
         nb::strip_non_uniform(&mut words);
         // `SHADERCHECK_SIZES=1`: what the rewrite costs, CPU time and code, against the plain SPIR-V.
-        if subgroups && std::env::var_os("SHADERCHECK_SIZES").is_some() {
+        if std::env::var_os("SHADERCHECK_SIZES").is_some() {
             let plain = spirv(shader, stage, entry).map(|w| w.len()).unwrap_or(0);
             let loops = |w: &[u32]| {
                 let (mut i, mut n) = (5, 0);
@@ -66,7 +66,8 @@ fn paged(shader: &Shader, stage: naga::ShaderStage, entry: &str, out: &std::path
             };
             let plain_loops = spirv(shader, stage, entry).map(|w| loops(&w)).unwrap_or(0);
             println!(
-                "size {entry} ({stage:?}): plain {} words {} loops, paged {} words {} loops, rewrite {rewrite_ms:.1} ms",
+                "size {entry} ({stage:?}, {}): plain {} words {} loops, paged {} words {} loops, rewrite {rewrite_ms:.1} ms",
+                if subgroups { "loop" } else { "switch" },
                 plain, plain_loops, words.len(), loops(&words)
             );
         }

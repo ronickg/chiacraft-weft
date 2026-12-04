@@ -28,6 +28,9 @@ pub const LAYER_MASK: u32 = LAYERS - 1;
 #[derive(Clone, Copy, Debug)]
 pub struct Paged {
     pub pages: u32,
+    /// Where no subgroup loop runs: a read whose page varies is a switch over slots
+    /// `0..switched`, each case at a constant slot (others read directly). 0: read directly.
+    pub switched: u32,
     pub fragment_subgroups: bool,
     pub compute_subgroups: bool,
 }
@@ -120,7 +123,7 @@ pub fn rewrite(module: &Module, info: &ModuleInfo, stage: ShaderStage, paged: Pa
         let mut f = std::mem::take(&mut m.functions[h]);
         let mut none = [0u32; 2];
         let count = if reach.contains(&h) { &mut direct } else { &mut none };
-        let r = rewrite_function(&mut f, fi, &mut m, textures, u32_ty, waterfall, count);
+        let r = rewrite_function(&mut f, fi, &mut m, textures, u32_ty, waterfall, paged.switched, count);
         m.functions[h] = f;
         r.map_err(|e| format!("{}: {e}", module.functions[h].name.as_deref().unwrap_or("?")))?;
     }
@@ -129,7 +132,7 @@ pub fn rewrite(module: &Module, info: &ModuleInfo, stage: ShaderStage, paged: Pa
         let mut f = std::mem::take(&mut m.entry_points[i].function);
         let mut none = [0u32; 2];
         let count = if m.entry_points[i].stage == stage { &mut direct } else { &mut none };
-        let r = rewrite_function(&mut f, fi, &mut m, textures, u32_ty, waterfall, count);
+        let r = rewrite_function(&mut f, fi, &mut m, textures, u32_ty, waterfall, paged.switched, count);
         m.entry_points[i].function = f;
         r.map_err(|e| format!("{}: {e}", m.entry_points[i].name))?;
     }
@@ -163,6 +166,7 @@ fn rewrite_function(
     textures: Handle<naga::GlobalVariable>,
     u32_ty: Handle<Type>,
     waterfall: bool,
+    switched: u32,
     direct: &mut [u32; 2],
 ) -> Result<(), String> {
     let is_table = |e: &Expression| matches!(e, Expression::GlobalVariable(g) if *g == textures);
@@ -249,11 +253,14 @@ fn rewrite_function(
         let page = add(Expression::Binary { op: BinaryOperator::ShiftRight, left: idx, right: bits });
         let layer = add(Expression::Binary { op: BinaryOperator::And, left: idx, right: mask });
         let in_loop = waterfall && site.varies;
-        if site.varies && !waterfall {
+        let in_switch = !waterfall && site.varies && switched > 0;
+        if site.varies && !waterfall && !in_switch {
             direct[usize::from(matches!(user, Expression::ImageQuery { .. }))] += 1;
         }
-        // Implicit gradients, taken before the loop.
-        if in_loop && let Expression::ImageSample { coordinate, level, gather: None, .. } = &mut user {
+        // Implicit gradients, taken before the loop or switch.
+        if (in_loop || in_switch)
+            && let Expression::ImageSample { coordinate, level, gather: None, .. } = &mut user
+        {
             let coordinate = *coordinate;
             let grad = |add: &mut dyn FnMut(Expression) -> Handle<Expression>, axis| {
                 add(Expression::Derivative { axis, ctrl: DerivativeControl::None, expr: coordinate })
@@ -286,7 +293,37 @@ fn rewrite_function(
             }
             _ => unreachable!(),
         };
-        let replaced = if !in_loop {
+        let replaced = if in_switch {
+            emit(&mut block, &new, first);
+            let ty = match &fi[h].ty {
+                TypeResolution::Handle(t) => *t,
+                TypeResolution::Value(inner) => m
+                    .types
+                    .insert(Type { name: None, inner: inner.clone() }, Span::UNDEFINED),
+            };
+            let local = f
+                .local_variables
+                .append(naga::LocalVariable { name: None, ty, init: None }, Span::UNDEFINED);
+            let pointer = new.append(Expression::LocalVariable(local), Span::UNDEFINED);
+            let mut cases = Vec::with_capacity(switched as usize + 1);
+            for p in 0..=switched {
+                let at = new.len();
+                let (image, value) = if p < switched {
+                    (new.append(Expression::AccessIndex { base: global, index: p }, Span::UNDEFINED), naga::SwitchValue::U32(p))
+                } else {
+                    (new.append(Expression::Access { base: global, index: page }, Span::UNDEFINED), naga::SwitchValue::Default)
+                };
+                let mut read = user.clone();
+                set_image(&mut read, image);
+                let read = new.append(read, Span::UNDEFINED);
+                let mut body = Block::new();
+                emit(&mut body, &new, at);
+                body.push(Statement::Store { pointer, value: read }, Span::UNDEFINED);
+                cases.push(naga::SwitchCase { value, body, fall_through: false });
+            }
+            block.push(Statement::Switch { selector: page, cases }, Span::UNDEFINED);
+            Expression::Load { pointer }
+        } else if !in_loop {
             let image = add(Expression::Access { base: global, index: page });
             set_image(&mut user, image);
             emit(&mut block, &new, first);

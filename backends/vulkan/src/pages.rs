@@ -77,8 +77,7 @@ impl Pages {
                 pending: vec![Vec::new(); frames],
                 shared: HashMap::new(),
                 by_key: HashMap::new(),
-                // Slot 0 is the blank's, taken first.
-                free_slots: (0..paged.pages).rev().collect(),
+                free_slots: (0..paged.pages).collect(),
                 blank: vk::ImageView::null(),
                 blank_slot: 0,
                 full_logged: false,
@@ -113,9 +112,23 @@ impl Pages {
         unsafe { device.update_descriptor_sets(&writes, &[]) };
     }
 
-    /// A free slot, or None (logged once) when all are taken.
-    pub fn take_slot(&mut self, label: &str) -> Option<u32> {
-        let s = self.free_slots.pop();
+    /// A free slot, or None (logged once) when all are taken: the lowest for a shared page, the
+    /// highest for a page of its own (render targets), so the shared pages, which shaders read by
+    /// varying indices, sit in the slots a shader switches over (`Paged::switched`).
+    pub fn take_slot(&mut self, label: &str, shared: bool) -> Option<u32> {
+        let at = if shared {
+            self.free_slots.iter().enumerate().min_by_key(|(_, s)| **s)
+        } else {
+            self.free_slots.iter().enumerate().max_by_key(|(_, s)| **s)
+        }
+        .map(|(i, _)| i);
+        let s = at.map(|i| self.free_slots.swap_remove(i));
+        if let Some(s) = s
+            && shared
+            && s == self.paged.switched
+        {
+            log::warn!("texture pages: shared pages past the first {} slots ({label}): read without the switch", self.paged.switched);
+        }
         // How many the game uses, now and then (to size the table on GPUs that pay per slot).
         let used = self.paged.pages as usize - self.free_slots.len();
         if s.is_some() && used.is_multiple_of(8) {
