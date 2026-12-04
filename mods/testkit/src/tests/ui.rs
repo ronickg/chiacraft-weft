@@ -195,6 +195,7 @@ pub async fn debug_lines(t: T) -> R {
     t.shot("always").await?;
     t.check(t.c().ui_rect("text:fps").is_some(), "the frame counter without F3 when set to always");
     t.check(t.c().ui_rect("text:XYZ").is_none(), "and nothing else with it");
+    t.check(t.c().ui_rect("text:CPU").is_none(), "the counter alone, without its panel's title");
     t.c().menu_open(&screens::DEBUG_OPTIONS);
     t.screen("core:debug_options").await?;
     t.frames(3).await?;
