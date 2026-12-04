@@ -31,13 +31,17 @@ pub struct Button {
     pub toggle: bool,
 }
 
-/// GUI pixels: a new button's side, the joystick frame's, and how far from its middle the knob
-/// goes, as a part of the frame.
-pub const BUTTON_SIZE: f32 = 32.0;
-pub const STICK_SIZE: f32 = 64.0;
-pub const KNOB_REACH: f32 = 0.28;
-/// Sizes the HUD editor lets a touch element take.
-pub const SIZES: (f32, f32) = (12.0, 240.0);
+/// chiacraft (phone-controls, 12-04): sizes are density-independent pixels (Android's dp), so a
+/// button is as big under the thumb on the Pixel 10 (420 dpi) as on the Infinix (280 dpi); the
+/// HUD turns them into GUI pixels (`gui`). A new button's side, the joystick ring's, and how far
+/// from its middle the knob goes, as a part of the ring.
+/// Research: `notes/research/phone-controls-2026-12-04.md` (48 dp the least a finger hits, Bedrock's
+/// and Genshin's thumb buttons 64-80 dp, their sticks about a third of the screen's height).
+pub const BUTTON_SIZE: f32 = 56.0;
+pub const STICK_SIZE: f32 = 120.0;
+pub const KNOB_REACH: f32 = 0.3;
+/// Sizes the HUD editor lets a touch element take, dp.
+pub const SIZES: (f32, f32) = (32.0, 320.0);
 
 /// The joystick's HUD element.
 pub const STICK: &str = "core:touch.move";
@@ -47,23 +51,105 @@ const PREFIX: &str = "core:touch.";
 const DEFAULTS: [(&str, bool); 6] =
     [(ESCAPE, false), ("core:chat", false), ("core:inventory", false), ("core:sneak", true), ("core:jump", false), (PLACEMENT_MODE, false)];
 
-/// chiacraft (android-hud-fit, 12-03): a new button's side by what it does, GUI pixels. Jump is
-/// the thumb's main button and biggest; the menu buttons along the top are smaller, as on Bedrock.
+/// chiacraft (android-hud-fit 12-03, dp since phone-controls 12-04): a new button's side by what it
+/// does. Jump is the thumb's main button and biggest; the menu buttons along the top are smaller,
+/// as on Bedrock, and still 48 dp, Android's least touch target.
 pub fn default_size(action: &str) -> f32 {
     match action {
-        "core:jump" => 36.0,
-        "core:sneak" | "core:inventory" => 30.0,
-        ESCAPE | "core:chat" | PLACEMENT_MODE => 24.0,
+        "core:jump" => 72.0,
+        "core:sneak" | "core:inventory" => 56.0,
+        ESCAPE | "core:chat" | PLACEMENT_MODE => 48.0,
         _ => BUTTON_SIZE,
     }
+}
+
+/// GUI pixels per dp at the GUI scale in use, set with each HUD update (`set_gui_scale`).
+static GUI_PER_DP: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+/// Physical pixels per dp: the phone's (`set_px_per_dp`), `--phone-dp` on a computer, else 2 (a
+/// computer's touch screen: at GUI scale 2, a GUI pixel a dp).
+fn px_per_dp() -> f32 {
+    let dp = f32::from_bits(PX_PER_DP.load(std::sync::atomic::Ordering::Relaxed));
+    if dp > 0.0 {
+        return dp;
+    }
+    crate::app::api::launch_options()
+        .get("phone-dp")
+        .and_then(|v| v.parse().ok())
+        .filter(|v: &f32| *v > 0.0)
+        .unwrap_or(2.0)
+}
+
+/// The GUI scale the HUD is drawn at, for `gui` and `icon_side`.
+static GUI_SCALE: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+pub fn set_gui_scale(scale: f32) {
+    let g = if scale > 0.0 { px_per_dp() / scale } else { 1.0 };
+    GUI_PER_DP.store(g.to_bits(), std::sync::atomic::Ordering::Relaxed);
+    GUI_SCALE.store(scale.to_bits(), std::sync::atomic::Ordering::Relaxed);
+}
+
+/// The side of a button's 16-pixel icon, GUI pixels: about half the button, at a whole number of
+/// screen pixels per icon pixel (Ronald, 12-04: "pixel art is fine but pixels gotta be clean and
+/// smooth"), so every icon pixel is the same size and sharp. The UI's rects sit on whole screen
+/// pixels (`Ui::text_unit`), and a picture enlarged that way is drawn crisp (`ui.wgsl` `sharp_uv`).
+pub fn icon_side(button: f32) -> f32 {
+    const ICON: f32 = 16.0;
+    let scale = f32::from_bits(GUI_SCALE.load(std::sync::atomic::Ordering::Relaxed));
+    if scale <= 0.0 {
+        return (button * 0.5).round().max(8.0);
+    }
+    let times = (button * scale * 0.5 / ICON).round().max(1.0);
+    times * ICON / scale
+}
+
+/// GUI pixels per dp now.
+pub fn gui_per_dp() -> f32 {
+    let g = f32::from_bits(GUI_PER_DP.load(std::sync::atomic::Ordering::Relaxed));
+    if g > 0.0 { g } else { 1.0 }
+}
+
+/// `dp` in GUI pixels, whole ones (the textures' pixels stay even).
+pub fn gui(dp: f32) -> f32 {
+    (dp * gui_per_dp()).round().max(1.0)
 }
 
 /// The edges of the screen the controls keep clear of, as density-independent pixels: left, top,
 /// right, bottom. Only the gesture bar along the bottom (its home pill sat on the hotbar's
 /// slots); the world and the rest of the HUD use the whole screen, the camera's cut-out included
 /// (Ronald, 12-03: "I would not respect the camera insets because I want to use the full
-/// width"). Only on a phone (`set_px_per_dp`).
+/// width"). Only on a phone (`set_px_per_dp`). The navigation bar's own insets add to it
+/// (`set_nav_bar`).
 const SAFE_DP: [f32; 4] = [0.0, 0.0, 0.0, 20.0];
+
+/// chiacraft (phone-controls, 12-04): the navigation bar's insets, physical pixels (left, top,
+/// right, bottom), from Android (`haptics::nav_bar_insets`). On the Galaxy A22 in landscape the
+/// three buttons stand on the right, 90 px wide and see-through over the game: they covered a
+/// third of jump, and a tap there opened Recents.
+static NAV_BAR: [std::sync::atomic::AtomicU32; 4] = [const { std::sync::atomic::AtomicU32::new(0) }; 4];
+
+pub fn set_nav_bar(px: [i32; 4]) {
+    for (a, v) in NAV_BAR.iter().zip(px) {
+        a.store(v.clamp(0, 4096) as u32, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
+/// Asks Android for the navigation bar's insets again, at most once a second (turning the phone
+/// moves the bar), into `set_nav_bar`.
+pub fn refresh_nav_bar() {
+    #[cfg(target_os = "android")]
+    {
+        static LAST: parking_lot::Mutex<Option<std::time::Instant>> = parking_lot::Mutex::new(None);
+        let mut last = LAST.lock();
+        if last.is_some_and(|t| t.elapsed() < Duration::from_secs(1)) {
+            return;
+        }
+        *last = Some(Instant::now());
+        if let Some(px) = crate::haptics::nav_bar_insets() {
+            set_nav_bar(px);
+        }
+    }
+}
 
 /// Physical pixels per density-independent pixel (Android's `density / 160`), 0 off a phone.
 static PX_PER_DP: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
@@ -74,8 +160,8 @@ pub fn set_px_per_dp(v: f32) {
     PX_PER_DP.store(v.to_bits(), std::sync::atomic::Ordering::Relaxed);
 }
 
-/// The safe area's insets in GUI pixels at GUI scale `scale` (`SAFE_DP`), rounded up; zero off
-/// a phone. The HUD keeps its edges this far in (Pixel 10, 12-03: the hotbar sat under the
+/// The safe area's insets in GUI pixels at GUI scale `scale` (`SAFE_DP`, or the navigation bar
+/// where it is wider), rounded up; zero off a phone. The HUD keeps its edges this far in (Pixel 10, 12-03: the hotbar sat under the
 /// gesture bar's pill).
 pub fn safe_area(scale: f32) -> [f32; 4] {
     let mut dp = f32::from_bits(PX_PER_DP.load(std::sync::atomic::Ordering::Relaxed));
@@ -89,11 +175,19 @@ pub fn safe_area(scale: f32) -> [f32; 4] {
     if dp <= 0.0 || scale <= 0.0 {
         return [0.0; 4];
     }
-    SAFE_DP.map(|d| (d * dp / scale).ceil())
+    let mut out = [0.0; 4];
+    for (i, o) in out.iter_mut().enumerate() {
+        let bar = NAV_BAR[i].load(std::sync::atomic::Ordering::Relaxed) as f32;
+        *o = ((SAFE_DP[i] * dp).max(bar) / scale).ceil();
+    }
+    out
 }
 
-/// GUI pixels between the touch controls and from the safe area's edge.
+/// GUI pixels from the safe area's edge.
 const MARGIN: f32 = 6.0;
+/// Density-independent pixels between two buttons in a row: chiacraft (phone-controls, 12-04), 6
+/// GUI pixels let the top row's rims read as one on the Galaxy A22.
+const GAP_DP: f32 = 12.0;
 /// GUI pixels the top row keeps clear at the top right: the clock, the position and the minimap
 /// stand there (base's `top_right` elements).
 const TOP_RIGHT_CLEAR: f32 = 76.0;
@@ -114,14 +208,14 @@ pub fn default_at(action: &str, safe: [f32; 4], size: &dyn Fn(&str) -> Option<f3
     let top_row = [ESCAPE, "core:chat", PLACEMENT_MODE];
     if let Some(i) = bottom_row.iter().position(|a| *a == action) {
         for a in &bottom_row[..i] {
-            x -= size(a).map_or(0.0, |s| s + MARGIN);
+            x -= size(a).map_or(0.0, |s| s + gui(GAP_DP));
         }
         return Some([1.0, 1.0, x, bottom]);
     }
     if let Some(i) = top_row.iter().position(|a| *a == action) {
         x -= TOP_RIGHT_CLEAR;
         for a in &top_row[..i] {
-            x -= size(a).map_or(0.0, |s| s + MARGIN);
+            x -= size(a).map_or(0.0, |s| s + gui(GAP_DP));
         }
         return Some([1.0, 0.0, x, MARGIN + t]);
     }
@@ -144,7 +238,8 @@ struct Layout {
 
 static LAYOUT: parking_lot::RwLock<Option<Layout>> = parking_lot::RwLock::new(None);
 
-/// Reads `config/touch.txt` (`stick = 64`, then `button = <action> <size> [toggle]` in order).
+/// Reads `config/touch.txt` (`units = dp`, `stick = 120`, then `button = <action> <size> [toggle]`
+/// in order). A file from before sizes were dp (no `units`) keeps its buttons at the new sizes.
 /// An automated run keeps its own, so what a test sees never depends on it.
 pub fn load(run_dir: &std::path::Path) {
     let dir = if crate::config::automated() { run_dir.join("test-config") } else { crate::paths::config(run_dir) };
@@ -152,6 +247,7 @@ pub fn load(run_dir: &std::path::Path) {
     let src = std::fs::read_to_string(&file).unwrap_or_default();
     let mut stick = STICK_SIZE;
     let mut buttons = Vec::new();
+    let dp = crate::kv::pairs(&src).any(|(_, name, value)| name == "units" && value.trim() == "dp");
     for (_, name, value) in crate::kv::pairs(&src) {
         let words: Vec<&str> = value.split_whitespace().collect();
         match (name, words.as_slice()) {
@@ -166,6 +262,12 @@ pub fn load(run_dir: &std::path::Path) {
     }
     if src.trim().is_empty() {
         buttons = defaults();
+    }
+    if !dp {
+        stick = STICK_SIZE;
+        buttons
+            .iter_mut()
+            .for_each(|b| b.size = default_size(&b.action));
     }
     let generation = LAYOUT.read().as_ref().map_or(0, |l| l.generation + 1);
     *LAYOUT.write() = Some(Layout { buttons, stick, file, generation });
@@ -185,6 +287,7 @@ pub fn buttons() -> Vec<Button> {
         .map_or_else(defaults, |l| l.buttons.clone())
 }
 
+/// The joystick ring's side, dp.
 pub fn stick_size() -> f32 {
     LAYOUT.read().as_ref().map_or(STICK_SIZE, |l| l.stick)
 }
@@ -210,16 +313,21 @@ pub fn reset_sizes() {
     save();
 }
 
-/// Each touch element with its side: the joystick and the buttons.
+/// Each touch element with its side in GUI pixels: the joystick and the buttons.
 pub fn sizes() -> Vec<(String, f32)> {
-    std::iter::once((STICK.to_string(), stick_size()))
-        .chain(buttons().into_iter().map(|b| (element(&b.action), b.size)))
+    std::iter::once((STICK.to_string(), gui(stick_size())))
+        .chain(
+            buttons()
+                .into_iter()
+                .map(|b| (element(&b.action), gui(b.size))),
+        )
         .collect()
 }
 
-/// A touch element's new side (the HUD editor dragging its corner); `save` once let go.
+/// A touch element's new side in GUI pixels (the HUD editor dragging its corner); `save` once
+/// let go.
 pub fn set_size(element: &str, size: f32) {
-    let size = size.clamp(SIZES.0, SIZES.1).round();
+    let size = (size / gui_per_dp()).clamp(SIZES.0, SIZES.1).round();
     edit(|l| {
         if element == STICK {
             l.stick = size;
@@ -239,7 +347,7 @@ fn edit(f: impl FnOnce(&mut Layout)) {
 pub fn save() {
     let guard = LAYOUT.read();
     let Some(l) = guard.as_ref() else { return };
-    let mut text = format!("stick = {}\n", l.stick);
+    let mut text = format!("units = dp\nstick = {}\n", l.stick);
     for b in &l.buttons {
         text += &format!("button = {} {}{}\n", b.action, b.size, if b.toggle { " toggle" } else { "" });
     }
@@ -369,8 +477,10 @@ const HOLD: Duration = Duration::from_millis(300);
 const STILL: f32 = 6.0;
 /// From the middle, as parts of the joystick's side: where steering starts, and where it
 /// sprints (past the frame).
-const DEAD: f32 = 0.1;
+const DEAD: f32 = 0.05;
 const SPRINT: f32 = 0.5;
+/// Past this far from the middle (parts of the side) the ring moves after the thumb.
+const FOLLOW: f32 = 0.6;
 /// The view turns this much per physical pixel a finger moves, against the mouse's one.
 const LOOK: f32 = 0.6;
 
@@ -378,20 +488,15 @@ enum Role {
     /// The mouse, over a screen.
     Mouse,
     Button {
+        /// The touch button's action; `None` for a hotbar slot.
+        action: Option<String>,
         keys: Vec<Key>,
         toggle: bool,
     },
     /// From the joystick's middle and its side, with the keys it holds.
-    Stick {
-        middle: Vec2,
-        side: f32,
-        held: Vec<Key>,
-    },
+    Stick { middle: Vec2, side: f32, held: Vec<Key> },
     /// Turning the view; once held still, the keys it holds.
-    Look {
-        moved: bool,
-        held: Option<Vec<Key>>,
-    },
+    Look { moved: bool, held: Option<Vec<Key>> },
 }
 
 struct Finger {
@@ -406,6 +511,8 @@ struct Finger {
 #[derive(Default)]
 pub struct Touches {
     fingers: Vec<Finger>,
+    /// chiacraft (phone-controls, 12-04): a tap's keys, let go at the next frame (`tick`).
+    let_go: Vec<Key>,
 }
 
 /// The movement keys a finger `off` the joystick's middle holds, pressing and letting go of
@@ -433,13 +540,73 @@ fn steer(input: &mut Input, off: Vec2, side: f32, held: &[Key]) -> Vec<Key> {
     want
 }
 
-fn tap(input: &mut Input, keys: &[Key]) {
-    // Down and up in one frame: pressed for it, held for none.
+/// chiacraft (phone-controls, 12-04): a short buzz under the thumb, as Bedrock and Genshin give:
+/// a touch button pressed, and a finger held still on the view starting to break or use.
+#[derive(Clone, Copy)]
+enum Haptic {
+    Press,
+    Hold,
+}
+
+fn haptic(h: Haptic) {
+    if !crate::settings::touch_haptics() {
+        return;
+    }
+    // Android's HapticFeedbackConstants: VIRTUAL_KEY a key's tick, LONG_PRESS a firmer one.
+    let _constant = match h {
+        Haptic::Press => 1,
+        Haptic::Hold => 0,
+    };
+    #[cfg(target_os = "android")]
+    crate::haptics::perform(_constant);
+}
+
+/// A tap's keys go down now and up at the next frame (`Touches::tick`): pressed for this frame
+/// and held through it, so what reads held keys sees the tap too. chiacraft (phone-controls,
+/// 12-04): down and up in one frame, no block was placed on the Galaxy A22.
+fn tap(input: &mut Input, keys: &[Key], let_go: &mut Vec<Key>) {
     keys.iter().for_each(|&k| input.key_down(k));
-    keys.iter().rev().for_each(|&k| input.key_up(k));
+    let_go.extend(keys.iter().rev());
 }
 
 impl Touches {
+    /// chiacraft (phone-controls): the buttons that show pressed: a finger on them, or switched
+    /// on (a toggle whose keys are held), and whether a finger steers.
+    pub fn pressed(&self, input: &Input) -> (Vec<String>, bool) {
+        let mut on: Vec<String> = self
+            .fingers
+            .iter()
+            .filter_map(|f| match &f.role {
+                Role::Button { action: Some(a), .. } => Some(a.clone()),
+                _ => None,
+            })
+            .collect();
+        let toggles: Vec<Button> = buttons()
+            .into_iter()
+            .filter(|b| b.toggle && !on.contains(&b.action))
+            .collect();
+        for b in toggles {
+            let keys = keys_of(input, &b.action, true);
+            if !keys.is_empty() && keys.iter().all(|&k| input.held_key(k)) {
+                on.push(b.action);
+            }
+        }
+        on.sort();
+        let steering = self
+            .fingers
+            .iter()
+            .any(|f| matches!(f.role, Role::Stick { .. }));
+        (on, steering)
+    }
+
+    /// Where the ring sits while a finger steers (it floats), its middle in GUI pixels.
+    pub fn stick_middle(&self) -> Option<Vec2> {
+        self.fingers.iter().find_map(|f| match &f.role {
+            Role::Stick { middle, .. } => Some(*middle),
+            _ => None,
+        })
+    }
+
     /// Where the knob is from the joystick's middle, GUI pixels.
     pub fn knob(&self) -> Vec2 {
         self.fingers
@@ -488,7 +655,8 @@ impl Touches {
                     } else {
                         keys.iter().for_each(|&k| input.key_down(k));
                     }
-                    Role::Button { keys, toggle: b.toggle }
+                    haptic(Haptic::Press);
+                    Role::Button { action: Some(b.action), keys, toggle: b.toggle }
                 } else if let Some((_, r)) = hit.filter(|(e, _)| e == "core:hotbar") {
                     let slots = crate::content::content().game.player_layout.hotbar as usize;
                     let slot = (((gui.x - r.x) / r.w * slots as f32) as usize).min(slots.saturating_sub(1));
@@ -496,14 +664,24 @@ impl Touches {
                         .get(slot)
                         .map_or(Vec::new(), |a| keys_of(input, a, true));
                     keys.iter().for_each(|&k| input.key_down(k));
-                    Role::Button { keys, toggle: false }
+                    Role::Button { action: None, keys, toggle: false }
                 } else if let Some(r) = stick.filter(|r| {
-                    // Half its size around it too: a thumb finds it without looking.
-                    let (mx, my) = (r.w / 2.0, r.h / 2.0);
-                    gui.x >= r.x - mx && gui.x <= r.x + r.w + mx && gui.y >= r.y - my && gui.y <= r.y + r.h + my
+                    // chiacraft (phone-controls, 12-04): it floats, as Roblox's and Bedrock's: a
+                    // thumb anywhere in the bottom left (about the left third, the lower two
+                    // thirds of the screen) puts the ring under it and steers from there. One
+                    // finger steers at a time; a second there turns the view.
+                    let steering = self
+                        .fingers
+                        .iter()
+                        .any(|f| matches!(f.role, Role::Stick { .. }));
+                    !steering && gui.x <= r.x + r.w * 2.2 && gui.y >= r.y - r.h * 0.9
                 }) {
-                    let middle = Vec2::new(r.x + r.w / 2.0, r.y + r.h / 2.0);
-                    Role::Stick { middle, side: r.w.max(1.0), held: steer(input, gui - middle, r.w.max(1.0), &[]) }
+                    let side = r.w.max(1.0);
+                    // Not past its own spot toward the edges, so the ring stays on the screen.
+                    let home = Vec2::new(r.x + r.w / 2.0, r.y + r.h / 2.0);
+                    let middle = Vec2::new(gui.x.max(home.x), gui.y.min(home.y));
+                    haptic(Haptic::Press);
+                    Role::Stick { middle, side, held: steer(input, gui - middle, side, &[]) }
                 } else {
                     Role::Look { moved: false, held: None }
                 };
@@ -515,7 +693,15 @@ impl Touches {
                 match &mut f.role {
                     Role::Mouse => input.cursor = at,
                     Role::Button { .. } => {}
-                    Role::Stick { middle, side, held } => *held = steer(input, gui - *middle, *side, held),
+                    Role::Stick { middle, side, held } => {
+                        // Dragged well past the ring, the ring follows the thumb.
+                        let off = gui - *middle;
+                        let reach = *side * FOLLOW;
+                        if off.length() > reach {
+                            *middle += off - off.clamp_length_max(reach);
+                        }
+                        *held = steer(input, gui - *middle, *side, held)
+                    }
                     Role::Look { moved, .. } => {
                         input.mouse_delta += (gui - f.last) * scale * LOOK;
                         *moved |= gui.distance(f.start) > STILL;
@@ -528,11 +714,14 @@ impl Touches {
                 let f = self.fingers.remove(i);
                 match f.role {
                     Role::Mouse => input.key_up(Key::Mouse(0)),
-                    Role::Button { keys, toggle: false } => keys.iter().rev().for_each(|&k| input.key_up(k)),
+                    Role::Button { keys, toggle: false, .. } => keys.iter().rev().for_each(|&k| input.key_up(k)),
                     Role::Button { .. } => {}
                     Role::Stick { held, .. } => held.into_iter().for_each(|k| input.key_up(k)),
                     Role::Look { held: Some(keys), .. } => keys.iter().rev().for_each(|&k| input.key_up(k)),
-                    Role::Look { moved: false, .. } if f.since.elapsed() < HOLD => {
+                    // Never turned into a hold (`tick`), it was a tap, however long it stayed: a
+                    // frame slower than `HOLD` (the Galaxy A22, 12-04) brought the finger's lift
+                    // after it, and the tap did nothing at all.
+                    Role::Look { moved: false, .. } => {
                         // An item used by holding isn't started by a tap (a bow would twitch): with
                         // one a tap opens what opens, swings in the air, and on another block does
                         // nothing (an attack would break it in creative).
@@ -546,7 +735,7 @@ impl Touches {
                             None
                         };
                         if let Some(action) = action {
-                            tap(input, &keys_of(input, action, true));
+                            tap(input, &keys_of(input, action, true), &mut self.let_go);
                         }
                     }
                     Role::Look { .. } => {}
@@ -558,6 +747,9 @@ impl Touches {
     /// Each frame: a finger held still on the view long enough starts breaking the block under
     /// the crosshair, or using the item in hand.
     pub fn tick(&mut self, input: &mut Input, aim: Aim) {
+        for k in self.let_go.drain(..) {
+            input.key_up(k);
+        }
         for f in &mut self.fingers {
             if let Role::Look { moved: false, held: held @ None } = &mut f.role
                 && f.since.elapsed() >= HOLD
@@ -566,6 +758,7 @@ impl Touches {
                 let keys = keys_of(input, action, true);
                 keys.iter().for_each(|&k| input.key_down(k));
                 *held = Some(keys);
+                haptic(Haptic::Hold);
             }
         }
     }
