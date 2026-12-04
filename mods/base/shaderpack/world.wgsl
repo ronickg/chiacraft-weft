@@ -2961,7 +2961,9 @@ fn vs_lod(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> V
     // stood pale beside Bliss + DH (r34: median luma 126 against 90).
     // Debug (counting build): `look_crown_test` 8192 draws far plants as faces, no cover.
     let plants_shown = (u32(fantasy_opt(OPT_CROWN_TEST)) & 8192u) != 0u;
-    let cover = plant && dir_raw == 0u && grass_reach() > 0.0 && !plants_shown;
+    // Debug: `look_crown_test` 16384 lays the cover whatever `grass_reach` reads.
+    let cover_forced = (u32(fantasy_opt(OPT_CROWN_TEST)) & 16384u) != 0u;
+    let cover = plant && dir_raw == 0u && (grass_reach() > 0.0 || cover_forced) && !plants_shown;
     let dir = select(dir_raw, 3u, cover);
     // A tile the cubes cover whole, or a far plant (but the one face laid as cover): not drawn.
     if ((data >> LOD_DRAW_COVERED_SHIFT) & 1u) != 0u || (plant && !cover && !plants_shown) {
