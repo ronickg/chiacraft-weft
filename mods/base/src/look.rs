@@ -527,10 +527,10 @@ pub static LOOK_SUN_WHITE: Config<f32> = Config::named("look_sun_white");
 /// 2048 (debug): far faces in their class's colour (`vs_lod`, `lod_color`; the coarsest tiles magenta).
 /// World.wgsl `vs_lod`, `lod_color`.
 pub static LOOK_CROWN_TEST: Config<f32> = Config::named("look_crown_test");
-/// Measuring pins for a duller rain sky (gap 6b reopened, Ronald 12-04: "sure our rain can be little duller"), as a
-/// multiple in full rain (eased in by the rain), 0 = 1 as made: the clouds' sun light (the low and high cumulus and
-/// the sheet: the bright patch where the sun stands behind a thin part of the deck), and the fog's and air's (the
-/// shafts under it). Look.wgsl `bc_clouds`, `one_fog`.
+/// The duller rain sky (gap 6b, Ronald 12-04: "sure our rain can be little duller", then "Yes, that one"), as a
+/// multiple in full rain (eased in by the rain), 0 as made (x0.1 and x0.5), 1 the rain sky before 12-04: the clouds'
+/// single-scattered sun light (its forward peak, the patch where the sun stands behind a thin part of the deck), and
+/// the fog's and air's (the shafts under it). Look.wgsl `RAIN_CLOUD_SUN`, `RAIN_AIR_SUN`.
 pub static LOOK_RAIN_CLOUD_SUN: Config<f32> = Config::named("look_rain_cloud_sun");
 pub static LOOK_RAIN_AIR_SUN: Config<f32> = Config::named("look_rain_air_sun");
 /// The sun's map asked off the face's own normal, not the normal map's (the slate's dashed grout rows, 11-29):

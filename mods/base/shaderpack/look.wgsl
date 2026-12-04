@@ -449,12 +449,17 @@ fn dark_room_cover() -> f32 {
 }
 // `base:look_dark_nights`: the open land at night lifted as little as a room, by the moon, 0..1 (1 default; Ronald, 12-04: "Yes, default").
 const OPT_DARK_NIGHTS: u32 = 162u;
-// `base:look_rain_cloud_sun` / `base:look_rain_air_sun` (measuring, gap 6b): the clouds' single-scattered sun
-// light (their bright forward peak) / the fog's and air's sun light in full rain as a multiple, eased in by the rain; 0 = 1 as made (`rain_sun_k`).
+// A duller rain sky (gap 6b; Ronald 12-04: "sure our rain can be little duller", then "Yes, that one"): in full
+// rain, eased in by it, the clouds' single-scattered sun light (their sharp forward peak: the patch round a sun
+// behind a thin deck that clipped white, 11.8 % of 17's sky, 5.8 % at x0.1; Bliss's none) x0.1 and the fog's and
+// air's sun light (the shafts under it) x0.5. `base:look_rain_cloud_sun` / `base:look_rain_air_sun` set the
+// multiples instead (0 as made, 1 the rain sky before 12-04).
 const OPT_RAIN_CLOUD_SUN: u32 = 163u;
 const OPT_RAIN_AIR_SUN: u32 = 164u;
-fn rain_sun_k(opt: u32) -> f32 {
-    return mix(1.0, look_opt(opt, 1.0), rain_amount());
+const RAIN_CLOUD_SUN: f32 = 0.1;
+const RAIN_AIR_SUN: f32 = 0.5;
+fn rain_sun_k(opt: u32, made: f32) -> f32 {
+    return mix(1.0, look_opt(opt, made), rain_amount());
 }
 // How dark the open night is kept, 0..1: with the sun down, by how little moon there is (`moon_light`,
 // 1 full, 0 new), times `base:look_dark_nights`. A new moon's land is lifted no more than a cave, so a
@@ -3430,10 +3435,10 @@ fn bc_clouds(dir: vec3<f32>, far_in: f32, dither: vec2<f32>, sun: vec3<f32>, sky
     let mie_multi = bc_phase(mu, 0.35) + bc_phase(-mu, 0.35) * 0.5;
     // Debug views 24 / 25 (measuring, the noon grid 11-28): lit by the sun alone / the sky alone.
     let dbg_light = look_debug();
-    // (`base:look_rain_cloud_sun`: the single scattering alone, its sharp forward peak the bright patch
-    // round a sun behind a thin rain deck; halving all the sun light dulled that patch little, it stays
-    // past white, and darkened the rain sky away from the sun, already below Bliss's: rain_6b sheets.)
-    let rain_k = rain_sun_k(OPT_RAIN_CLOUD_SUN);
+    // (In rain the single scattering alone is dulled, `RAIN_CLOUD_SUN`: halving all the sun light dulled
+    // the patch by the sun little, it stayed past white, and darkened the rain sky away from the sun,
+    // already below Bliss's: rain_6b sheets.)
+    let rain_k = rain_sun_k(OPT_RAIN_CLOUD_SUN, RAIN_CLOUD_SUN);
     var sun1 = sun * mie * 3.14 * select(1.0, 0.0, dbg_light == 25u) * rain_k;
     var sun_multi = sun * mie_multi * 3.14 * 2.0 * select(1.0, 0.0, dbg_light == 25u);
     // Toward the horizon they take the sky's light alone (its ground blend), and the sun reaching the
@@ -5237,7 +5242,7 @@ fn one_fog(c: vec3<f32>, rel: vec3<f32>) -> vec3<f32> {
     let px = jitter_px(clip);
     let jitter = fract(52.9829189 * fract(dot(px, vec2(0.06711056, 0.00583715))));
     let p = palette();
-    let sun = p.sun * light_strength() * rain_sun_k(OPT_RAIN_AIR_SUN);
+    let sun = p.sun * light_strength() * rain_sun_k(OPT_RAIN_AIR_SUN, RAIN_AIR_SUN);
     // The sky's light on the fog, brighter looking up (x6 straight up, x1.4 level), and on fog and
     // air alike dimmed by the sky light where the eye is, cubed (Bliss's: in a cave or under a
     // canopy the air's light goes with the eye's own).
