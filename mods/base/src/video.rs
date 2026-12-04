@@ -1451,7 +1451,10 @@ static DEBUG_LINES: TextConfig = TextConfig::named("core:debug_lines");
 /// Whether the frame counter shows without F3: the engine's fps line set to "always", here or on
 /// its debug options screen (F3+F6), which this row follows.
 fn fps_shown() -> bool {
-    DEBUG_LINES.get().split(',').any(|e| e.trim() == "fps=always")
+    DEBUG_LINES
+        .get()
+        .split(',')
+        .any(|e| e.trim() == "fps=always")
 }
 
 /// Shows the frame counter always (on) or with F3 (off), keeping every other line's choice.
