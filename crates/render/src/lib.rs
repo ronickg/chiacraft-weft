@@ -843,6 +843,11 @@ pub trait Backend: Send {
     /// the cores (2 at least), each thread starting with the hook (below-normal priority), for
     /// warms while a world is played. `None`: as before. Where the backend can't, nothing.
     fn set_warm_quiet(&mut self, _quiet: Option<fn()>) {}
+    /// chiacraft (first-compile, 12-04): the next `warm_pipelines_behind` batches start each thread
+    /// with the hook (below-normal priority) on as many threads as before: a shader pack's world set
+    /// compiling while a world opens, which the engine's own set and the opening go before. `None`:
+    /// as before. Where the backend can't, nothing.
+    fn set_warm_low(&mut self, _low: Option<fn()>) {}
     /// chiacraft: pipelines made where asked for since the last call: how many, and seconds spent
     /// preparing them (shader modules) and having the driver build them. Zeros where not counted.
     fn take_make_stats(&mut self) -> (u32, f32, f32) {
