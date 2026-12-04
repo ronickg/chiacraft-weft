@@ -434,6 +434,31 @@ pub fn register(r: &mut Registry) {
         .set_text(&TREE_KINDS, "base:spruce_log:2 base:birch_log:1")
         .set_text(&RIVERSIDE_KINDS, "base:alder_log:2 base:birch_log:1")
         .set_text(&FLOWERS, "base:heather");
+    // Cypress swamp (variety C7): the Okefenokee, the swamps' cooler, warm-temperate end. Bald
+    // cypresses on buttressed feet in black water (dark, tea-stained), their knees round them,
+    // Spanish moss hanging from the crowns (`vitals::layers`), the needles russet in autumn
+    // (`vitals::wild::LEAVES`: the swamp cypress turns orange); a few oaks (the live oaks of the
+    // islands) on the higher ground. Its climate holds it on the swamps' low land with its own
+    // patches (`base_api::land::CYPRESS_AREA`, `land.rs`).
+    r.biome(&ZZ_CYPRESS_SWAMP)
+        .set(&CLIMATE, base_api::climate("base:zz_cypress_swamp"))
+        .cooled("temperature", land::CYPRESS_COLD..land::SWAMP.0, land::BIOME_COOLING, SEA)
+        .humidity(land::CYPRESS_WET..)
+        .surface("grass", "dirt", 3)
+        .tint(grass, muted(0x637a3a))
+        .tint(foliage, muted(0x5f8a3a))
+        .tint(&base_api::trees::EVERGREEN, muted(evergreen_of(0x5f8a3a)))
+        .tint(&base_api::trees::YELLOW_LEAVES, muted(yellow_of(0x5f8a3a)))
+        .tint(&base_api::trees::RED_LEAVES, muted(0x5f8a3a))
+        .tint(water, 0x3b3826)
+        .tag("wet")
+        .tag("animals")
+        .set(&TREES, 0.35)
+        .set(&STAND_TREES, 0.2)
+        .set(&RIVERSIDE_TREES, 0.4)
+        .set(&GRASS_COVER, vitals::forage::grass_cover("base:zz_cypress_swamp").unwrap_or(vitals::forage::GRASS_COVER_ELSE))
+        .set_text(&TREE_KINDS, "animals:swamp_cypress_log:6 base:oak_log:1")
+        .set_text(&RIVERSIDE_KINDS, "animals:swamp_cypress_log");
     r.biome(&OCEAN)
         .tint(grass, muted(ENGINE_GRASS))
         .tint(foliage, muted(ENGINE_FOLIAGE))
@@ -540,6 +565,12 @@ pub fn register(r: &mut Registry) {
         }
         if l.lianas > 0.0 {
             r.edit(b()).set(&LIANAS, l.lianas);
+        }
+        if l.hanging_moss > 0.0 {
+            r.edit(b()).set(&HANGING_MOSS, l.hanging_moss);
+        }
+        if l.knees > 0.0 {
+            r.edit(b()).set(&CYPRESS_KNEES, l.knees);
         }
         if l.gaps > 0.0 {
             r.edit(b()).set(&TREEFALL, l.gaps);

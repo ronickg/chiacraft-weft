@@ -2,7 +2,7 @@
 //! Each leaf block's mean colour (before its biome's tint), each blossom's and flower's petals.
 
 /// `<mod>:<wood>_leaves` and the mean colour of its leaves.
-pub const LEAVES: [(&str, u32); 36] = [
+pub const LEAVES: [(&str, u32); 38] = [
     ("animals:araucaria_leaves", 0xAEAEAE),
     ("animals:ginkgo_leaves", 0xAEAEAE),
     ("animals:scale_conifer_leaves", 0xAEAEAE),
@@ -12,10 +12,10 @@ pub const LEAVES: [(&str, u32); 36] = [
     ("base:acuri_palm_leaves", 0xAEAEAE),
     ("base:andiroba_leaves", 0x2C4E20),
     ("base:alder_leaves", 0xAEAEAE),
-    ("base:aspen_leaves", 0xAEAEAE),
+    ("base:aspen_leaves", 0xADADAD),
     ("base:dwarf_birch_leaves", 0xAEAEAE),
     ("base:dwarf_willow_leaves", 0xAEAEAE),
-    ("base:gorse_leaves", 0x506960),
+    ("base:gorse_leaves", 0x3F4D2B),
     ("base:hazel_leaves", 0xAEAEAE),
     ("base:hornbeam_leaves", 0xAEAEAE),
     ("base:rowan_leaves", 0xAEAEAE),
@@ -27,14 +27,16 @@ pub const LEAVES: [(&str, u32); 36] = [
     ("base:dogwood_leaves", 0x51692E),
     ("base:ipe_leaves", 0x668C2E),
     ("base:juniper_leaves", 0x506960),
-    ("base:larch_leaves", 0xAEAEAE),
-    ("base:maple_leaves", 0xAEAEAE),
+    ("base:larch_leaves", 0xADADAD),
+    ("base:maple_leaves", 0xADADAD),
     ("base:matamata_leaves", 0x5B5C2E),
     ("base:mesquite_leaves", 0xAEAEAE),
-    ("base:palo_verde_leaves", 0xAEAEAE),
+    ("base:palo_verde_leaves", 0x767B3B),
     ("base:moriche_palm_leaves", 0xAEAEAE),
     ("base:oak_leaves", 0xAEAEAE),
-    ("base:redwood_leaves", 0xACACAC),
+    ("base:redwood_leaves", 0xAEAEAE),
+    ("base:rhododendron_leaves", 0x41592C),
+    ("base:salal_leaves", 0x47562B),
     ("base:sequoia_leaves", 0xACACAC),
     ("base:spruce_leaves", 0xAEAEAE),
     ("base:sumac_leaves", 0xAEAEAE),
@@ -42,14 +44,16 @@ pub const LEAVES: [(&str, u32); 36] = [
 ];
 
 /// `<mod>:<wood>_leaves` in bloom and its petals' colour.
-pub const BLOSSOMS: [(&str, u32); 8] = [
+pub const BLOSSOMS: [(&str, u32); 10] = [
     ("base:acacia_leaves", 0xE8DEC2),
     ("base:cherry_leaves", 0xF095B9),
     ("base:creosote_leaves", 0x978B42),
     ("base:dogwood_leaves", 0xCEBF9E),
+    ("base:gorse_leaves", 0xBB9B22),
     ("base:ipe_leaves", 0xDDA524),
     ("base:mesquite_leaves", 0xDCC74D),
-    ("base:palo_verde_leaves", 0xE8D23A),
+    ("base:palo_verde_leaves", 0xA0923A),
+    ("base:rhododendron_leaves", 0xBD5983),
     ("base:willow_leaves", 0x959C7F),
 ];
 
