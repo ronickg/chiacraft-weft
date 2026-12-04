@@ -620,6 +620,19 @@ fn pt_emit_remix_at(layer: u32, uv: vec2<f32>) -> f32 {
     return select(0.0, min(1.0, a / 254.0), a < 255.0);
 }
 
+// `base:look_pt_glow_dim` (option 163, 1 as made; dark nights, 12-04): a lamp's own surface glows by
+// its light level too, full from `PT_GLOW_FULL_LEVEL` (torches 14, lanterns, campfires and glowstone
+// 15, the soul torch 10 unchanged), dimmer under it. Without it a level-2 glowing plant's face glowed
+// as a torch's (times its strength), and the old growth's few foxfire, mycena and goblin's gold
+// patches burned yellow-white across a night forest where the raster shows a faint glow (gl_probe:
+// all of it gone with `look_pt_glow` 0). 0 the old glow, by the strength alone.
+const OPT_PT_GLOW_DIM: u32 = 163u;
+const PT_GLOW_FULL_LEVEL: f32 = 10.0;
+fn pt_glow_dim(l: u32) -> f32 {
+    let level = f32(max((l >> 18u) & 15u, max((l >> 22u) & 15u, (l >> 26u) & 15u)));
+    return mix(1.0, min(level / PT_GLOW_FULL_LEVEL, 1.0), clamp(fantasy_opt(OPT_PT_GLOW_DIM), 0.0, 1.0));
+}
+
 fn pt_glow(world: vec3<f32>, ng: vec3<f32>, albedo: vec3<f32>, layer: u32, uv: vec2<f32>) -> vec3<f32> {
     let g = fantasy_opt(OPT_PT_GLOW);
     let remix = fantasy_opt(OPT_PT_GLOW_REMIX);
@@ -645,7 +658,7 @@ fn pt_glow(world: vec3<f32>, ng: vec3<f32>, albedo: vec3<f32>, layer: u32, uv: v
             if remix > 0.0 {
                 return vec3(remix / exp2(clamp(fantasy_opt(OPT_REMIX_UNITS), -16.0, 16.0)) * m * pt.emissive);
             }
-            return vec3(g * s * m * pt.emissive);
+            return vec3(g * s * m * pt_glow_dim(l) * pt.emissive);
         }
     }
     return vec3(0.0);
