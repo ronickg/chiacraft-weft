@@ -914,6 +914,7 @@ impl Backend for WgpuBackend {
             Blend::Alpha => Some(blend((B::SrcAlpha, B::OneMinusSrcAlpha), (B::One, B::OneMinusSrcAlpha))),
             Blend::Premultiplied => Some(blend((B::One, B::OneMinusSrcAlpha), (B::One, B::OneMinusSrcAlpha))),
             Blend::Additive => Some(blend((B::SrcAlpha, B::One), (B::Zero, B::One))),
+            Blend::AlphaOver => Some(blend((B::SrcAlpha, B::OneMinusSrcAlpha), (B::Zero, B::One))),
         };
         let targets = [desc
             .color
