@@ -657,10 +657,14 @@ impl VulkanBackend {
                     .min(limits.max_per_stage_resources.saturating_sub(48))
                     .saturating_sub(8)
                     .clamp(16, 1 << (16 - nobindless::LAYER_BITS));
+                // Arm's Mali takes a texture's index per thread in hardware: varying indices read
+                // directly there, as in its vertex stage. The subgroup loop made the A22's frames
+                // ~1 s (and a subgroup vote on top ~3 s): 12-04, Mali-G52 MC2.
+                let loops = props.vendor_id != 0x13B5;
                 let paged = nobindless::Paged {
                     pages,
-                    fragment_subgroups: ballot && sub.supported_stages.contains(vk::ShaderStageFlags::FRAGMENT),
-                    compute_subgroups: ballot && sub.supported_stages.contains(vk::ShaderStageFlags::COMPUTE),
+                    fragment_subgroups: loops && ballot && sub.supported_stages.contains(vk::ShaderStageFlags::FRAGMENT),
+                    compute_subgroups: loops && ballot && sub.supported_stages.contains(vk::ShaderStageFlags::COMPUTE),
                 };
                 log::info!(
                     "{device_name}: no descriptor indexing, textures in pages ({paged:?}, {} layers at most, subgroup size {})",
