@@ -745,6 +745,8 @@ pub struct WorldRenderer {
     pub lod_drawn: u64,
     /// chiacraft (farcost): `lod_drawn` by the tiles' level (the BENCH line's far quads by level).
     pub lod_drawn_level: [u64; 8],
+    /// chiacraft (farcost): of them, the ground's by kind: in the cubes' mask (3), open (6), toward the end (7).
+    pub lod_drawn_kind: [u64; 3],
 }
 
 /// Block shaders: `fn shade(p: BlockPixel) -> vec4<f32>` in `shaders/block/<name>.wgsl`, for
@@ -1022,6 +1024,7 @@ impl WorldRenderer {
             calm_level: 0,
             lod_drawn: 0,
             lod_drawn_level: [0; 8],
+            lod_drawn_kind: [0; 3],
         };
         // The calm sets only speed a calm scene up (the plain ones draw it the same meanwhile):
         // compiled behind, the world opens without them (the 3060 laptop: 34 of the 56
@@ -3418,6 +3421,7 @@ impl WorldRenderer {
         let mut lod: Vec<(DrawRecord, [i32; 6])> = Vec::new();
         self.lod_drawn = 0;
         self.lod_drawn_level = [0; 8];
+        self.lod_drawn_kind = [0; 3];
         let masked = [-(self.lod_half as i32) * 16, (self.lod_half as i32 + 1) * 16];
         for &(key, fade) in &self.lod_draw {
             let Some(&(a, counts, (y0, y1), spill)) = self.lod.get(&key) else { continue };
@@ -3461,6 +3465,9 @@ impl WorldRenderer {
                 let args =
                     DrawIndexedArgs { indices: len * 6, instances: 1, first_index: 0, vertex_offset: (s * 4) as i32, first_instance: 0 };
                 let kind = if layer == 0 { ground_kind } else { 3 };
+                if let Some(k) = lod_depth_slot(kind).filter(|_| layer == 0) {
+                    self.lod_drawn_kind[k] += len as u64;
+                }
                 lod.push(((kind, layer, a.page, args, origin, center, super::mesher::WHOLE_CUBE), bounds));
             };
             let groups = counts[ALWAYS].iter().zip(seen).chain(

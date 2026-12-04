@@ -5323,7 +5323,7 @@ fn report_frame(r: &mut Running, dt: f64, now: Instant) {
         if b.done() {
             let extra = match &r.game {
                 Some(g) => format!(
-                    "pos {:.1} {:.1} {:.1}, cubes {}, draws {}, faces {}k, lod {} tiles {}k quads {}k drawn ({}), entities {}, regions {}",
+                    "pos {:.1} {:.1} {:.1}, cubes {}, draws {}, faces {}k, lod {} tiles {}k quads {}k drawn ({}; ground in mask {}k open {}k end {}k), entities {}, regions {}",
                     g.client.player.pos.x,
                     g.client.player.pos.y,
                     g.client.player.pos.z,
@@ -5343,6 +5343,9 @@ fn report_frame(r: &mut Running, dt: f64, now: Instant) {
                         .map(|(l, n)| format!("L{l} {}k", n / 1000))
                         .collect::<Vec<_>>()
                         .join(" "),
+                    g.client.render.lod_drawn_kind[0] / 1000,
+                    g.client.render.lod_drawn_kind[1] / 1000,
+                    g.client.render.lod_drawn_kind[2] / 1000,
                     g.client.entities.len(),
                     g.server.as_ref().map_or(0, |s| s.regions())
                 ),
