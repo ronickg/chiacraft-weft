@@ -38,6 +38,7 @@ block.base.dead_bush = Мёртвый куст
 block.base.fern = Папоротник
 block.base.leaf_litter = Опавшая листва
 block.base.moss_block = Мох
+block.base.heather_turf = Вересковый дёрн
 block.base.coarse_dirt = Каменистая земля
 block.base.willow_leaves = Листва ивы
 block.base.juniper_leaves = Можжевельник
