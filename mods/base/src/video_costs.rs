@@ -68,26 +68,32 @@ const TABLE: &[(&str, f64, f64, f64, f64, f64)] = &[
     // newer pack costs where it shows at noon in the open. Its own split by pass: shadows near
     // +0.21 shadow pass +0.14 world; a bench pair (check_shadows_0/2) read +0.41 (shadow pass +0.24,
     // world +0.14), the sweep +0.42.
-    ("shadows", 1.0, 0.38, f64::NAN, f64::NAN, f64::NAN),
-    ("shadows", 2.0, 0.42, f64::NAN, f64::NAN, f64::NAN),
-    ("shadow_warp", 1.0, 0.11, f64::NAN, f64::NAN, f64::NAN),
+    // The 3060 laptop (bliss-medium lap_vc1, 12-04: build 274a30d22, 1920x1080, scale 1.0, view 8,
+    // `/videocosts all` uncapped; the GPU at 86 C throttled to ~1250 MHz, as it always runs). Its
+    // frame drifted 24 -> 40 ms over the sweep, so rows that read +1.5 ms at one step and nothing at
+    // the next (fire, biome_air, fireflies by day, sparkle, wind_life) are left NaN; only rising,
+    // paired steps went in. dlss's +16.8 at DLAA left out (the upscaler's own row).
+    ("shadows", 1.0, 0.38, 2.60, f64::NAN, f64::NAN),
+    ("shadows", 2.0, 0.42, 3.86, f64::NAN, f64::NAN),
+    ("shadow_warp", 1.0, 0.11, 1.14, f64::NAN, f64::NAN),
     // The render scale at 100% over 50%: on the 5090 Low (50%) and Medium (100%, its view, land
     // and features a step up too) differed by 0.10 ms in all, so the passes are not bound by the
     // pixels there; the Infinix (android-shaders 12-04, plain look, Low): 50% 75.4 ms, 100% 159.9.
     ("render_scale", 1.0, 0.10, f64::NAN, f64::NAN, 85.0),
     ("dof", 2.0, 0.03, f64::NAN, f64::NAN, f64::NAN),
-    ("far_ao", 2.0, 0.03, f64::NAN, f64::NAN, f64::NAN),
-    ("bloom_levels", 1.0, 0.10, f64::NAN, f64::NAN, f64::NAN),
-    ("bloom_levels", 2.0, 0.12, f64::NAN, f64::NAN, f64::NAN),
+    ("far_ao", 1.0, f64::NAN, 2.73, f64::NAN, f64::NAN),
+    ("far_ao", 2.0, 0.03, 2.86, f64::NAN, f64::NAN),
+    ("bloom_levels", 1.0, 0.10, 1.08, f64::NAN, f64::NAN),
+    ("bloom_levels", 2.0, 0.12, 1.17, f64::NAN, f64::NAN),
     ("bloom", 2.0, 0.02, f64::NAN, f64::NAN, f64::NAN),
     // Full-size clouds over half-size (cloud_res 2 is the half, the row's cheapest).
-    ("cloud_res", 1.0, 0.29, f64::NAN, f64::NAN, f64::NAN),
+    ("cloud_res", 1.0, 0.29, 1.79, f64::NAN, f64::NAN),
     ("cloud_shadows", 1.0, 0.16, f64::NAN, f64::NAN, f64::NAN),
-    ("leaf_holes", 1.0, 0.03, f64::NAN, f64::NAN, f64::NAN),
+    ("leaf_holes", 1.0, 0.03, 0.29, f64::NAN, f64::NAN),
     ("far_detail", 3.0, 0.02, f64::NAN, f64::NAN, f64::NAN),
     ("far_detail", 4.0, 0.05, f64::NAN, f64::NAN, f64::NAN),
     // The soft clouds (Fantasy's Clouds): the most of any row, in every pass.
-    ("clouds", 1.0, 2.44, f64::NAN, f64::NAN, f64::NAN),
+    ("clouds", 1.0, 2.44, 14.11, f64::NAN, f64::NAN),
     ("fire", 0.5, 0.01, f64::NAN, f64::NAN, f64::NAN),
     ("fire", 1.0, 0.02, f64::NAN, f64::NAN, f64::NAN),
     ("fire", 1.5, 0.02, f64::NAN, f64::NAN, f64::NAN),
@@ -108,8 +114,9 @@ const TABLE: &[(&str, f64, f64, f64, f64, f64)] = &[
     ("lod", 192.0, 0.30, f64::NAN, f64::NAN, 23.0),
     ("lod", 256.0, 0.31, f64::NAN, f64::NAN, 23.0),
     ("lod", 512.0, 0.32, f64::NAN, f64::NAN, 23.0),
-    ("reflect", 2.0, 0.12, f64::NAN, f64::NAN, f64::NAN),
-    ("volume", 2.0, 0.13, f64::NAN, f64::NAN, f64::NAN),
+    ("reflect", 1.0, f64::NAN, 1.53, f64::NAN, f64::NAN),
+    ("reflect", 2.0, 0.12, 1.44, f64::NAN, f64::NAN),
+    ("volume", 2.0, 0.13, 0.22, f64::NAN, f64::NAN),
     // sc1 (12-04) for the mist: low +0.10, high +0.51 (all in the shadow pass, where its volume
     // is lit); 11-06 had high at 0.08.
     ("mist_volume", 1.0, 0.10, f64::NAN, f64::NAN, f64::NAN),
@@ -120,8 +127,8 @@ const TABLE: &[(&str, f64, f64, f64, f64, f64)] = &[
     // Contact shadows (material-maps mm17t, 11-28: 5090 alone, 1080p, a wall's foot and the open
     // floor beside it, reflections on and off): off 3.41-3.59 ms, low 3.31, on 3.40-3.51, under the
     // run's ±0.06 ms noise; shown as that much.
-    ("contact", 1.0, 0.05, f64::NAN, f64::NAN, f64::NAN),
-    ("contact", 2.0, 0.05, f64::NAN, f64::NAN, f64::NAN),
+    ("contact", 1.0, 0.05, 0.24, f64::NAN, f64::NAN),
+    ("contact", 2.0, 0.05, 0.25, f64::NAN, f64::NAN),
     // From paired benches (11-06): TAA +0.07-0.10 ms on the PC; on the Pixel the motion image cost
     // its world pass 9 ms and the resolve 2.4 (Android).
     ("aa", 1.0, 0.09, f64::NAN, 11.4, f64::NAN),
@@ -141,7 +148,7 @@ const TABLE: &[(&str, f64, f64, f64, f64, f64)] = &[
     ("far_block_ring", 96.0, 0.67, f64::NAN, f64::NAN, f64::NAN),
     // The light through leaves (Trees, 11-06): an estimate, not yet measured. A few ALU ops and an
     // exp per leaf pixel, no texture or shadow lookup (it reuses the face's sun reach).
-    ("leaf_light", 1.0, 0.02, f64::NAN, f64::NAN, f64::NAN),
+    ("leaf_light", 1.0, 0.02, 0.51, f64::NAN, f64::NAN),
     // Our path tracing denoiser over its raw light (pt-denoisers, PC ptd_rrt3, 11-06: +0.4-0.6 ms
     // at 1280x720, scaled by the pixels). Only while path tracing runs; nothing without it, which a
     // player's own measuring shows.
@@ -182,8 +189,8 @@ const TABLE: &[(&str, f64, f64, f64, f64, f64)] = &[
     ("mat_normals", 1.0, 0.03, f64::NAN, f64::NAN, f64::NAN),
     ("mat_specular", 1.0, 0.05, f64::NAN, f64::NAN, f64::NAN),
     ("mat_pom", 1.0, 0.15, f64::NAN, f64::NAN, f64::NAN),
-    ("mat_pom", 2.0, 0.35, f64::NAN, f64::NAN, f64::NAN),
-    ("mat_pom", 3.0, 0.8, f64::NAN, f64::NAN, f64::NAN),
+    ("mat_pom", 2.0, 0.35, 2.89, f64::NAN, f64::NAN),
+    ("mat_pom", 3.0, 0.8, 4.06, f64::NAN, f64::NAN),
     // Path traced (mm14b, the 5090 alone at 1920x1080, the demo's ice cave, nave and storeroom, the
     // worst of the three): the subsurface's back ray 0.27 (ice cave; 0.06-0.15 elsewhere); the maps at
     // the bounce and reflection hits 0.30 (nave; storeroom 0.22, where they cost 4.6 before the
@@ -584,6 +591,10 @@ const PRESET_TABLE: &[(&str, [f64; 6])] = &[
     // sc1 (12-04): 1920x1080, seed 1 at noon, each preset benched 10 s after its land settled
     // (held at 60 by vsync; the GPU's ms is the frame's own). No traced light (opt-in).
     ("5090", [4.64, 4.74, 5.31, 5.73, f64::NAN, 5.79]),
+    // The 3060 laptop (bliss-medium, 12-04, 1920x1080, its shot 05, thermal-throttled as always):
+    // Low (50%, view 6, land 128) 14.9 ms, Medium native 57.1 (laptop_ll_lod128, laptop_lc1_cost
+    // 05_base). High and Max not benched there.
+    ("3060", [14.9, 57.1, f64::NAN, f64::NAN, f64::NAN, f64::NAN]),
 ];
 
 /// The frames a second preset `q` gives here (Low 0 .. Max 3, Phone 5, Ultra 6), an estimate:
