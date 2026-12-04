@@ -1032,9 +1032,14 @@ fn far_vertex(vi: u32) -> FarOut {
     let corner = CORNERS[dir * 4u + tri[vi % 6u]];
     let lo = f32(bitcast<i32>(y << 16u) >> 16u);
     let hi = f32(bitcast<i32>(y) >> 16u);
+    // chiacraft (fartops): a ground top sloped through its corners (`far_sloped`, the prelude's).
+    var y_here = mix(lo, hi, corner.y);
+    if far_sloped(vi / 6u, dir) {
+        y_here = far_corner_top(face, corner);
+    }
     let local = vec3(
         (f32(face & 31u) + corner.x) * f32(far_draw.step),
-        mix(lo, hi, corner.y) - 0.125,
+        y_here - 0.125,
         (f32((face >> 5u) & 31u) + corner.z) * f32(far_draw.step)
     );
     let rel = vec3<f32>(far_draw.cube) * 16.0 + local - g.cam_frac.xyz;

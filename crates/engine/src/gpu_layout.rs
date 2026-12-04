@@ -17,6 +17,14 @@ macro_rules! shared {
 }
 
 shared! {
+    /// chiacraft (fartops): a GPU-made far tile's buffer as `vs_lod_far` reads it (`terrain::far_lod`):
+    /// its sloped tops take their corners' heights from the samples after the faces.
+    far_tile {
+        CELLS = super::terrain::far_lod::CELLS,
+        SIDE = super::terrain::far_lod::SIDE,
+        WORDS = super::terrain::far_lod::WORDS,
+        SCRATCH = super::terrain::far_lod::SCRATCH,
+    }
     atmosphere_flags {
         RAIN_MEDIA = 1,
         DENSE_CLOUD_CELLS = 2,
@@ -1789,6 +1797,7 @@ pub fn prelude(shader: &str, common: &str) -> String {
         s.push_str(&format!("@group(1) @binding({i}) var<storage, {access}> {name}: {ty};\n"));
     }
     if shader == "world.wgsl" {
+        s.push_str(FAR_SLOPE);
         s.push_str(SOLID_AT);
         s.push_str(MAT_AT);
         s.push_str(if RT_PRELUDE.load(std::sync::atomic::Ordering::Relaxed) { RT_SUN } else { RT_SUN_OFF });
@@ -1818,6 +1827,38 @@ pub fn prelude(shader: &str, common: &str) -> String {
     }
     s
 }
+
+/// chiacraft (fartops): a GPU-made far tile's ground tops (`dir` 3, its first `FAR_TILE_CELLS`^2
+/// records, one a cell in order) are drawn sloped through their four corners' tops, which
+/// `vs_lod_far` reads from the tile's samples after its faces (`terrain.wgsl` `lod_far`). Flat at
+/// the corners' mean, 32-64 block cells stood in steps that made a checkerboard of strips on gentle
+/// far slopes (gland ft2 still_shore, lod-ab fsp-fsw).
+const FAR_SLOPE: &str = "
+fn far_sloped(index: u32, dir: u32) -> bool {
+    return dir == 3u && index < FAR_TILE_CELLS * FAR_TILE_CELLS;
+}
+
+// The top of the sample at a far top's corner (`corner` 0 or 1 each way, as `CORNERS`).
+fn far_corner_top(face: u32, corner: vec3<f32>) -> f32 {
+    let x = (face & 31u) + u32(corner.x);
+    let z = ((face >> 5u) & 31u) + u32(corner.z);
+    let i = (z + 1u) * FAR_TILE_SIDE + x + 1u;
+    return f32(bitcast<i32>(records[FAR_TILE_SCRATCH + i * 3u] << 16u) >> 16u) + 1.0;
+}
+
+// The up-facing normal of the sloped top's triangle that vertex `vi` belongs to (cells `step` wide).
+fn far_slope_normal(face: u32, vi: u32, step: f32) -> vec3<f32> {
+    let second = vi % 6u >= 3u;
+    let c0 = CORNERS[12u];
+    let c1 = CORNERS[select(13u, 14u, second)];
+    let c2 = CORNERS[select(14u, 15u, second)];
+    let p0 = vec3(c0.x * step, far_corner_top(face, c0), c0.z * step);
+    let p1 = vec3(c1.x * step, far_corner_top(face, c1), c1.z * step);
+    let p2 = vec3(c2.x * step, far_corner_top(face, c2), c2.z * step);
+    let n = normalize(cross(p1 - p0, p2 - p0));
+    return select(n, -n, n.y < 0.0);
+}
+";
 
 static RT_PRELUDE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 static GROUND_PRELUDE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
