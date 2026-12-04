@@ -881,6 +881,9 @@ impl Hud {
                 ui.container(Style::default().size(b.size, b.size), |ui| {
                     let face = if down { "core:gui/touch_button_pressed" } else { "core:gui/touch_button" };
                     ui.add(Kind::Image { texture: face.into(), color: alpha(if down { down_a } else { rest_a }) }, fill(b.size));
+                    // The rim solid over it, the same amber on the sky as on a tree (faded with the
+                    // face, it took the colour behind it: pink on the sky, A22 12-04).
+                    ui.add(Kind::Image { texture: "core:gui/touch_button_rim".into(), color: alpha(1.0) }, fill(b.size));
                     let placement = b.action == crate::input::PLACEMENT_MODE;
                     // chiacraft: the grid's own picture, a free block's when gridless.
                     let label = if placement {
@@ -929,6 +932,8 @@ impl Hud {
                         .size(side, side)
                         .at_from([0.5, 0.5], sx, sy, [0.5, 0.5]);
                     ui.add(Kind::Image { texture: "core:gui/touch_stick".into(), color: alpha(ring_a) }, ring);
+                    // Its rim solid, as the buttons'.
+                    ui.add(Kind::Image { texture: "core:gui/touch_stick_rim".into(), color: alpha(1.0) }, ring);
                     let knob_side = (side * (1.0 - 2.0 * crate::touch::KNOB_REACH)).round();
                     let at = Style::default()
                         .size(knob_side, knob_side)
