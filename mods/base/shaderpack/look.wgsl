@@ -449,6 +449,13 @@ fn dark_room_cover() -> f32 {
 }
 // `base:look_dark_nights`: the open land at night lifted as little as a room, by the moon, 0..1 (1 default; Ronald, 12-04: "Yes, default").
 const OPT_DARK_NIGHTS: u32 = 162u;
+// `base:look_rain_cloud_sun` / `base:look_rain_air_sun` (measuring, gap 6b): the clouds' / the fog's and air's sun
+// light in full rain as a multiple, eased in by the rain; 0 = 1 as made (`rain_sun_k`).
+const OPT_RAIN_CLOUD_SUN: u32 = 163u;
+const OPT_RAIN_AIR_SUN: u32 = 164u;
+fn rain_sun_k(opt: u32) -> f32 {
+    return mix(1.0, look_opt(opt, 1.0), rain_amount());
+}
 // How dark the open night is kept, 0..1: with the sun down, by how little moon there is (`moon_light`,
 // 1 full, 0 new), times `base:look_dark_nights`. A new moon's land is lifted no more than a cave, so a
 // torch's pool fades to dark (Ronald, 12-04: "fairly dark in the night ... walk around with like a
@@ -3423,8 +3430,9 @@ fn bc_clouds(dir: vec3<f32>, far_in: f32, dither: vec2<f32>, sun: vec3<f32>, sky
     let mie_multi = bc_phase(mu, 0.35) + bc_phase(-mu, 0.35) * 0.5;
     // Debug views 24 / 25 (measuring, the noon grid 11-28): lit by the sun alone / the sky alone.
     let dbg_light = look_debug();
-    var sun1 = sun * mie * 3.14 * select(1.0, 0.0, dbg_light == 25u);
-    var sun_multi = sun * mie_multi * 3.14 * 2.0 * select(1.0, 0.0, dbg_light == 25u);
+    let rain_k = rain_sun_k(OPT_RAIN_CLOUD_SUN);
+    var sun1 = sun * mie * 3.14 * select(1.0, 0.0, dbg_light == 25u) * rain_k;
+    var sun_multi = sun * mie_multi * 3.14 * 2.0 * select(1.0, 0.0, dbg_light == 25u) * rain_k;
     // Toward the horizon they take the sky's light alone (its ground blend), and the sun reaching the
     // far ones is reddened by the air between (its rough Rayleigh).
     let ay = abs(normalize(d).y);
@@ -5226,7 +5234,7 @@ fn one_fog(c: vec3<f32>, rel: vec3<f32>) -> vec3<f32> {
     let px = jitter_px(clip);
     let jitter = fract(52.9829189 * fract(dot(px, vec2(0.06711056, 0.00583715))));
     let p = palette();
-    let sun = p.sun * light_strength();
+    let sun = p.sun * light_strength() * rain_sun_k(OPT_RAIN_AIR_SUN);
     // The sky's light on the fog, brighter looking up (x6 straight up, x1.4 level), and on fog and
     // air alike dimmed by the sky light where the eye is, cubed (Bliss's: in a cave or under a
     // canopy the air's light goes with the eye's own).
