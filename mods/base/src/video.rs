@@ -867,7 +867,7 @@ pub static LOOK_DARK_ROOMS: Config<f32> = Config::named("look_dark_rooms");
 /// Dark nights (Ronald, 12-04: "fairly dark in the night ... you got to walk around with like a torch
 /// ... but if it's a moon night, then it can be lighter"): under the open sky at night the eye lifts
 /// the view as little as in a room by how little moon there is (a new moon all, a full moon none), so
-/// a torch or a campfire lights its pool and the land past it stays dark. 0 off, 1 on. The pack's
+/// a torch or a campfire lights its pool and the land past it stays dark. 0 off, 1 on (default since Ronald saw the A/B: "Yes, default"). The pack's
 /// `dark_room_cover` (`look.wgsl`).
 pub static LOOK_DARK_NIGHTS: Config<f32> = Config::named("look_dark_nights");
 /// The sky's clouds: blocky (off) or soft volumetric ones (Lighting's; Ronald: "Both, a setting",
@@ -1718,7 +1718,7 @@ pub fn register(r: &mut Registry) {
     crate::developer::video(r.config(&FX_SPARKLE).int(1, 0, 1));
     crate::developer::video(r.config(&FX_FIRE).float(1.0, 0.0, 2.0));
     crate::developer::video(r.config(&LOOK_DARK_ROOMS).float(1.0, 0.0, 1.0));
-    crate::developer::video(r.config(&LOOK_DARK_NIGHTS).float(0.0, 0.0, 1.0));
+    crate::developer::video(r.config(&LOOK_DARK_NIGHTS).float(1.0, 0.0, 1.0));
     crate::developer::video(r.config(&DETECTED).int(-1, -1, 5));
     crate::developer::video(r.config(&DETECTED_HALF).bool(false));
     crate::developer::video(r.config(&RENDER_SCALE_NEXT).float(-1.0, -1.0, 1.0));

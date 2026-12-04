@@ -447,7 +447,7 @@ fn dark_room_cover() -> f32 {
     let room = (1.0 - smoothstep(0.4, 0.8, clamp(scene.frame_look.y, 0.0, 1.0))) * clamp(fantasy_opt(OPT_DARK_ROOMS), 0.0, 1.0);
     return max(room, dark_night_cover());
 }
-// `base:look_dark_nights`: the open land at night lifted as little as a room, by the moon (0 off).
+// `base:look_dark_nights`: the open land at night lifted as little as a room, by the moon, 0..1 (1 default; Ronald, 12-04: "Yes, default").
 const OPT_DARK_NIGHTS: u32 = 162u;
 // How dark the open night is kept, 0..1: with the sun down, by how little moon there is (`moon_light`,
 // 1 full, 0 new), times `base:look_dark_nights`. A new moon's land is lifted no more than a cave, so a
