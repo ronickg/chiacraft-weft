@@ -1745,7 +1745,8 @@ fn fs_frame_look_parts(in: CloudOut) -> @location(0) vec4<f32> {
     BC_MAP_OFF = true;
     let i = i32(in.clip.x);
     let row = u32(in.clip.y);
-    if i >= 9 || i == ATM_MEAN_SKIP || row == 0u || row > 6u || !land_from_sky() {
+    // Off for the A/B (`frame_look_parts_on`): nothing worked out here, as before the parts.
+    if i >= 9 || i == ATM_MEAN_SKIP || row == 0u || row > 6u || !land_from_sky() || !frame_look_parts_on() {
         return vec4(0.0);
     }
     let sun = normalize(scene.sun.xyz);
