@@ -568,7 +568,17 @@ fn auto_exposure(mean: f32) -> f32 {
     // brought up less, 0.7 at most, so 04:00 stays dark as Bliss's (land luma 40 against 16 with
     // blue hour v4, 11-06); after sunset it keeps 1.2 (Bliss's 20:00 is brighter than ours).
     let ceiling = mix(1.2, 0.7, smoothstep(-0.2, 0.2, scene.sun.x));
-    return clamp(k, 0.6, mix(mix(mix(2.0, 4.0, day_e), ceiling, night), 1.0 - 0.1 * scene.weather.w, wet));
+    var lift = mix(mix(mix(2.0, 4.0, day_e), ceiling, night), 1.0 - 0.1 * scene.weather.w, wet);
+    // Dark rooms (`base:look_dark_rooms`, 1 as made; Ronald, 12-04, after the campfire films: "Yes,
+    // dark rooms"): under cover, by how little sky light reaches the eye (`scene.frame_look.y`, the
+    // engine's, eased; level 6 and under all, 12 and over none), the eye never brightens the view: a
+    // fire lights its pool and the walls past it stay dark. `open_sky` is the dimension's sky, not
+    // the eye's: a shut room at noon took the day's lift (up to 4x), at night 2x, and a campfire's
+    // room came out lit wall to wall (cf_on against cf_dark, 12-03). Under the open sky, by day and by
+    // night, as before; a bright view is still brought down.
+    // (Bliss's chain, the default, takes its exposure from `bliss_exposure`: capped there alike.)
+    lift = min(lift, mix(lift, 1.0, dark_room_cover()));
+    return clamp(k, 0.6, max(lift, 0.6));
 }
 
 // How strong the bloom is: a share of the glow mixed in (it keeps the light's sum), more in rain

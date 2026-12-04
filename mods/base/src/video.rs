@@ -488,11 +488,13 @@ const FEATURES: [Feature; 7] = [
         // PC run w2, 11-26: coast dE 18.3 on against 18.7 off).
         parts: &["shadows", "shadow_size", "shadow_reach", "contact", "rt_shadows", "shadow_warp"],
         steps: [
-            &[1.0, 1024.0, 64.0, 1.0, 0.0, 0.0],
-            &[1.0, 1024.0, 96.0, 1.0, 0.0, 1.0],
-            &[2.0, 2048.0, 128.0, 1.0, 1.0, 1.0],
-            &[2.0, 4096.0, 128.0, 2.0, 2.0, 1.0],
-            &[2.0, 4096.0, 128.0, 2.0, 2.0, 1.0],
+            // Low and Medium reach as far as their grass (view x 16: 96, 128), so no tuft stands
+            // unshadowed past the sharp map (12-04; 5090 alone: Medium 128 against 96 +0.09 ms).
+            &[1.0, 1024.0, 96.0, 1.0, 0.0, 0.0],
+            &[1.0, 1024.0, 128.0, 1.0, 0.0, 1.0],
+            &[2.0, 2048.0, 192.0, 1.0, 1.0, 1.0],
+            &[2.0, 4096.0, 192.0, 2.0, 2.0, 1.0],
+            &[2.0, 4096.0, 192.0, 2.0, 2.0, 1.0],
         ],
     },
     // Reflections on water and glass: the screen's, low or full; traced from High on an RTX card,
@@ -857,6 +859,11 @@ pub static FX_SPARKLE: Config<i32> = Config::named("fx_sparkle");
 /// `flame_flicker` (`look.wgsl`), the torches' flame (`shaders/block/flame.wgsl`) and the lamps'
 /// light in every path read it; the look is on by default, so the row sets strength only.
 pub static FX_FIRE: Config<f32> = Config::named("fx_fire");
+/// Dark rooms (Ronald, 12-04, after the campfire films: "Yes, dark rooms"): under cover (a room, a
+/// cave: little sky light at the eye) the eye's exposure never brightens the view, so a fire or a
+/// torch lights its pool and the rest stays dark; under the open sky, by day and by night, as
+/// before. 0 off (the old lift, up to 2x), 1 on (as made). The pack's `auto_exposure` (`post.wgsl`).
+pub static LOOK_DARK_ROOMS: Config<f32> = Config::named("look_dark_rooms");
 /// The sky's clouds: blocky (off) or soft volumetric ones (Lighting's; Ronald: "Both, a setting",
 /// blocky by default). The engine's, at once, no restart.
 static SOFT_CLOUDS: Config<bool> = Config::named("core:soft_clouds");
@@ -869,7 +876,7 @@ fn percent(v: f64) -> (String, i64) {
     ("percent".into(), (v * 100.0).round() as i64)
 }
 
-const FANTASY_ROWS: [Row; 13] = [
+const FANTASY_ROWS: [Row; 14] = [
     Row {
         key: "fireflies",
         values: &[0.0, 1.0, 2.0],
@@ -946,6 +953,7 @@ const FANTASY_ROWS: [Row; 13] = [
     },
     // Past `FANTASY_PRESETS`' columns: the master leaves it as it is (real fire, not a fantasy).
     Row { key: "fire", values: &[0.0, 0.5, 1.0, 1.5, 2.0], get: || FX_FIRE.get() as f64, set: |v| FX_FIRE.set(v as f32), shown: percent },
+    Row { key: "dark_rooms", values: &[0.0, 1.0], get: || LOOK_DARK_ROOMS.get() as f64, set: |v| LOOK_DARK_ROOMS.set(v as f32), shown: off_on },
 ];
 
 /// What the master sets, Off, Subtle and Storybook, per row (in `FANTASY_ROWS` order); NaN leaves
@@ -1646,6 +1654,7 @@ pub fn register(r: &mut Registry) {
     crate::developer::video(r.config(&FX_SKY_EVENTS).int(2, 0, 2));
     crate::developer::video(r.config(&FX_SPARKLE).int(1, 0, 1));
     crate::developer::video(r.config(&FX_FIRE).float(1.0, 0.0, 2.0));
+    crate::developer::video(r.config(&LOOK_DARK_ROOMS).float(1.0, 0.0, 1.0));
     crate::developer::video(r.config(&DETECTED).int(-1, -1, 5));
     crate::developer::video(r.config(&DETECTED_HALF).bool(false));
     crate::developer::video(r.config(&RENDER_SCALE_NEXT).float(-1.0, -1.0, 1.0));

@@ -420,9 +420,26 @@ fn bliss_exposure(mean: f32) -> f32 {
         // + 1.045) x 0.62, which ours takes as 2.2.
         return fixed * 2.2 * log2(2.5 * 0.35 * BLISS_UNITS + 1.045) / (0.18 * 0.62);
     }
-    let k = log2(2.5 * 0.35 * BLISS_UNITS + 1.045) / log2(2.5 * max(mean, 1e-6) * BLISS_UNITS + 1.045);
+    var k = log2(2.5 * 0.35 * BLISS_UNITS + 1.045) / log2(2.5 * max(mean, 1e-6) * BLISS_UNITS + 1.045);
+    // Dark rooms (`dark_room_cover`): under cover the eye lifts a dark view less, keeping k^0.8 of it
+    // (a 25x lift 13x, about 1 EV darker): the campfire room at sRGB 69 26 1 against cf_dark's 77 27 0
+    // (the look Ronald chose, the eye held about 1 EV under the live one) and 100 44 2 without (dr3,
+    // 12-04). Bliss's curve lifts a dark room 5-25x (a mean of 0.01-0.001) and a campfire's room came
+    // out lit wall to wall; at k^0.6 it went to 42 14 1, held at an average sunlit view's (k 1) black
+    // (5 2 0, dr2). A bright view still comes down.
+    if k > 1.0 {
+        k = pow(k, 1.0 - 0.2 * dark_room_cover());
+    }
     // `base:look_exposure_lift`: the share of the view's own exposure kept (1 as made).
     return 2.2 * pow(k, look_opt(OPT_EXPOSURE_LIFT, 1.0));
+}
+// `base:look_dark_rooms`: no lift under cover, 0..1 (1 as made; Ronald, 12-04: "Yes, dark rooms").
+const OPT_DARK_ROOMS: u32 = 161u;
+// How far the eye is under cover, 0..1: by how little sky light reaches it (`scene.frame_look.y`, the
+// engine's, eased 1.5 s; level 6 and under all, 12 and over none), times `base:look_dark_rooms`. Rooms
+// and caves, by day and by night; not the open land at night (its sky light is full).
+fn dark_room_cover() -> f32 {
+    return (1.0 - smoothstep(0.4, 0.8, clamp(scene.frame_look.y, 0.0, 1.0))) * clamp(fantasy_opt(OPT_DARK_ROOMS), 0.0, 1.0);
 }
 // Bliss's Purkinje (composite11.fsh, method): with a dark view the dim pixels slide toward its
 // rods' blue-grey (0.4 0.7 1.0 x 5 of their luma), by its rod exposure from the rods' own mean
@@ -4787,6 +4804,11 @@ const OPT_MAT_SHADOW_FLAT: u32 = 137u;
 // The normal map's frame from the running uv, not `fract` (`base:mat_seam_uv`, read raw: 1 on, 0 off, the
 // default until a run shows it; `mat_frame_uv`).
 const OPT_MAT_SEAM_UV: u32 = 138u;
+// `base:look_grass_reach`: how far grass and flowers stand (blocks; past the cubes' end they can't),
+// sinking into the ground over the last fifth (`vs_quad`); 0 the old far look 1 (thinned 40-96).
+const OPT_GRASS_REACH: u32 = 139u;
+// `core:view_distance` (chunks), where the cubes end.
+const OPT_VIEW: u32 = 14u;
 fn bliss_noise_on() -> bool {
     return scene.cloud_shadow.w > 0.5 && look_opt(OPT_BLISS_NOISE, 0.0) > 0.5;
 }
