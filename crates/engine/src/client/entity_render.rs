@@ -581,6 +581,20 @@ impl EntityRenderer {
         }
     }
 
+    pub fn player_skin(&self, entity: u64) -> Option<(u32, [u32; 2])> {
+        self.player_skins
+            .get(&entity)
+            .map(|s| (s.index, s.size))
+            .or_else(|| {
+                let c = content();
+                let (_, index, size) = self
+                    .skins
+                    .get(&c.game.entities[c.game.player_kind as usize].texture)?
+                    .as_ref()?;
+                Some((*index, *size))
+            })
+    }
+
     /// Uploads the player's skin with the model chosen in their profile.
     pub fn set_skin(&mut self, gpu: &mut dyn Backend, entity: u64, skin: &crate::net::Skin) {
         let Some(img) = crate::assets::decode_png(&skin.png) else { return };
@@ -1019,8 +1033,7 @@ impl EntityRenderer {
             if !visible {
                 continue;
             }
-            let layer =
-                if visible { Instance { light: lit(center + place.vector_to_world(DVec3::Y * 0.5)), ..model.layer } } else { model.layer };
+            let layer = if visible { Instance { light: lit(center), ..model.layer } } else { model.layer };
             let axis = |v| Vec3::from_array(state.turn.vector_f(v));
             let turn = Mat4::from_cols(
                 axis([1.0, 0.0, 0.0]).extend(0.0),
@@ -1735,6 +1748,7 @@ impl EntityRenderer {
         breaking: &[Crack],
         gizmo_lines: &[super::gizmo::Line],
         gizmo_fills: &[super::gizmo::Fill],
+        signs: &[GpuBox],
         late: &mut CommandList,
     ) {
         let c = content();
@@ -1871,12 +1885,18 @@ impl EntityRenderer {
                 Some(a) => model::tilted_body(a),
                 None => Mat4::IDENTITY,
             };
+            // A morphed entity's size against its model's (upstream Weft's), times our own scale.
+            let model_size = c.game.entities[look as usize].size();
+            let scale = e.size.map_or(Vec3::ONE, |size| {
+                let width = size.width / model_size.width.max(1e-3);
+                Vec3::new(width, size.height / model_size.height.max(1e-3), width)
+            });
             // Its build (its painter's bone scales) for this model's parts, and how far that lifts it.
             let (build, lift) = self.build_of(id, kind);
             let mut root = Mat4::from_translation(base)
                 * Mat4::from_rotation_y(body_yaw)
                 * swim
-                * Mat4::from_scale(Vec3::splat(e.scale / 16.0))
+                * Mat4::from_scale(scale * (e.scale / 16.0))
                 * Mat4::from_translation(Vec3::Y * lift);
             // Its head up to look ahead when lying down.
             let (pitch, head_yaw) = model::head_look(sleeping || flies, lying.is_some(), e.pitch, e.yaw - e.body_yaw);
@@ -2003,17 +2023,40 @@ impl EntityRenderer {
             .draw(gpu, list, frame, super::models::Batch::World, self.model_pipe, vb);
 
         gizmo_line_boxes(&mut boxes, gizmo_lines, cam.pos);
+        boxes.extend_from_slice(signs);
         let overlay_start = boxes.len();
         if let Some((hit, place)) = target {
             let px_at_1 = 2.0 * (cam.fov.to_radians() * 0.5).tan() / frame.height.max(1) as f32;
             let origin = hit.origin.as_dvec3() + hit.part().shift();
             let root = Mat4::from_rotation_translation(place.rotation().as_quat(), rel(place.to_world(origin)));
-            let selection = (c.states[hit.state as usize].outlined(), Vec3::ZERO);
-            let preview = placement.map(|(pos, part)| {
-                let offset = pos.as_dvec3() + part.shift() - origin;
-                (c.states[part.state as usize].outlined(), offset.as_vec3())
-            });
-            outline_boxes(&mut boxes, std::iter::once(selection).chain(preview), root, px_at_1);
+            let looks = super::looks::current();
+            let outline = |state: u32| {
+                let info = &c.states[state as usize];
+                if info.outline.is_empty()
+                    && let Some(model) = looks.state(state).and_then(|look| look.boxes.as_ref())
+                    && model.iter().all(|b| b.tilt.degrees == 0.0)
+                {
+                    return std::borrow::Cow::Owned(
+                        model
+                            .iter()
+                            .map(|b| [b.min[0], b.min[1], b.min[2], b.max[0], b.max[1], b.max[2]])
+                            .collect::<Vec<_>>(),
+                    );
+                }
+                std::borrow::Cow::Borrowed(info.outlined())
+            };
+            let selection = outline(hit.state);
+            let preview = placement.map(|(pos, part)| (outline(part.state), (pos.as_dvec3() + part.shift() - origin).as_vec3()));
+            outline_boxes(
+                &mut boxes,
+                std::iter::once((selection.as_ref(), Vec3::ZERO)).chain(
+                    preview
+                        .as_ref()
+                        .map(|(outline, offset)| (outline.as_ref(), *offset)),
+                ),
+                root,
+                px_at_1,
+            );
         }
         gizmo_fill_boxes(&mut boxes, gizmo_fills, cam.pos);
         crack_boxes(&mut boxes, breaking, textures, cam.pos, light);
@@ -2322,7 +2365,7 @@ impl EntityRenderer {
                 let how = if super::endless_use(e.use_ticks) {
                     Play { drive: Drive::Clock, clock: p, mirror: off, ..progress }
                 } else {
-                    Play { progress: p, mirror: off, ..progress }
+                    Play { progress: use_clip_progress(p, e.use_ticks), mirror: off, ..progress }
                 };
                 m.play(&mut clips, m.action_seen(item, swapped(item, "use"), in_view), &how);
             }
@@ -2595,6 +2638,28 @@ impl EntityRenderer {
     }
 }
 
+fn use_clip_progress(progress: f32, use_ticks: f32) -> f32 {
+    const FULL_USE_TICKS: f32 = 32.0;
+    let kept = (use_ticks / FULL_USE_TICKS).min(1.0);
+    // Keep the normal pace at both ends and jump over the missing time halfway through.
+    let skipped = if progress < 0.5 { 0.0 } else { 1.0 - kept };
+    progress * kept + skipped
+}
+
+#[test]
+fn short_uses_keep_the_first_and_last_ticks_at_normal_speed() {
+    for ticks in [2, 6, 16, 32] {
+        let half = ticks / 2;
+        let played: Vec<_> = (0..ticks)
+            .map(|t| use_clip_progress(t as f32 / ticks as f32, ticks as f32) * 32.0)
+            .collect();
+        let expected = (0..half).chain(32 - half..32).map(|t| t as f32);
+        for (frame, expected) in played.into_iter().zip(expected) {
+            assert!((frame - expected).abs() < 1e-5, "{ticks} ticks: {frame} != {expected}");
+        }
+    }
+}
+
 fn embedded_root(projectile: &weft_abi::EmbeddedProjectile, attached: Mat4) -> Option<Mat4> {
     let direction = Vec3::from_array(projectile.direction).try_normalize()?;
     Some(attached * Mat4::from_rotation_translation(Quat::from_rotation_arc(-Vec3::Z, direction), Vec3::from_array(projectile.position)))
@@ -2688,7 +2753,22 @@ fn gizmo_line_boxes(out: &mut Vec<GpuBox>, lines: &[super::gizmo::Line], cam: DV
 /// Filled gizmo boxes: see-through by their own alpha (mode 5), slightly grown so they do not
 /// fight with the faces of the blocks they cover.
 fn gizmo_fill_boxes(out: &mut Vec<GpuBox>, fills: &[super::gizmo::Fill], cam: DVec3) {
-    for &(a, b, color) in fills {
+    for fill in fills {
+        use super::gizmo::Fill;
+        let ch = |color: u32, s: u32| ((color >> s) & 255) as f32 / 255.0;
+        let (a, b, color) = match *fill {
+            Fill::Box(a, b, color) => (a, b, color),
+            Fill::Triangle(points, color) => {
+                let rows = points.map(|p| (p - cam).as_vec3().extend(1.0).to_array());
+                out.push(GpuBox {
+                    rows,
+                    color: [ch(color, 24), ch(color, 16), ch(color, 8), 0.0],
+                    ids: [0, box_mode::GIZMO_TRIANGLE, ch(color, 0).to_bits(), 0],
+                    ..Default::default()
+                });
+                continue;
+            }
+        };
         let (a, b) = ((a - cam).as_vec3() - Vec3::splat(0.002), (b - cam).as_vec3() + Vec3::splat(0.002));
         if a.length_squared().min(b.length_squared()) > 160.0 * 160.0 {
             continue;
@@ -2717,22 +2797,24 @@ fn crack_boxes(out: &mut Vec<GpuBox>, breaking: &[Crack], textures: &GameTexture
         let lit = light(place.cell_at(p));
         let root =
             Mat4::from_rotation_translation(place.rotation().as_quat(), (place.to_world(p.as_dvec3() + part.shift()) - cam).as_vec3());
-        let shape = c
-            .states
-            .get(part.state as usize)
-            .map_or(&[][..], |s| s.outlined());
-        for b in shape {
-            let (mn, mx) = (Vec3::new(b[0], b[1], b[2]), Vec3::new(b[3], b[4], b[5]));
-            let (a, b) = (mn - Vec3::splat(0.004), mx + Vec3::splat(0.004));
-            let m = root * Mat4::from_translation(a) * Mat4::from_scale(b - a);
-            out.push(GpuBox {
-                rows: rows(m),
-                dims: mn.extend(1.0).to_array(),
-                uvo: mx.extend(0.0).to_array(),
-                color: [1.0, 1.0, 1.0, 0.0],
-                ids: [0, box_mode::FACES, l | l << 16, l | l << 16],
-                ids2: [l | l << 16, lit, 0, 0],
-            });
+        let looks = super::looks::current();
+        let info = &c.states[part.state as usize];
+        for b in looks.drawn(part.state, info).boxes {
+            for face in 0..6 {
+                let Some((corners, _)) = super::mesher::box_face(b, face) else { continue };
+                let (normal, shade) = super::mesher::face_look(&corners);
+                let [a, b1, _, d] = corners.map(Vec3::from_array);
+                let place = Mat4::from_cols((b1 - a).extend(0.0), (d - a).extend(0.0), Vec4::ZERO, (a + normal * 0.004).extend(1.0));
+                let uv = weft_abi::box_face_uv(face, b.min.map(|v| v * 16.0), b.max.map(|v| v * 16.0));
+                out.push(GpuBox {
+                    rows: rows(root * place),
+                    dims: [shade, 0.0, 0.0, 0.0],
+                    uvo: uv.map(|v| v / 16.0),
+                    color: [1.0, 1.0, 1.0, 0.0],
+                    ids: [0, box_mode::QUAD, l, 0],
+                    ids2: [0, lit, 0, 0],
+                });
+            }
         }
     }
 }

@@ -9,6 +9,8 @@ crate-type = ["cdylib"]
 
 [dependencies]
 weft_sdk.workspace = true
+# Our Goals mob AI (kept when Weft moved mob AI into the engine, weft-sync 12-03).
+chiacraft-goals = { path = "../../crates/goals" }
 base_api.workspace = true
 vitals.workspace = true
 crafting.workspace = true

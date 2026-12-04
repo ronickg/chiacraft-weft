@@ -2679,7 +2679,7 @@ impl WorldRenderer {
                     return None;
                 }
                 s.seen_from = Some(block);
-                Some((*key, s, (here * 32.0).as_ivec3()))
+                Some((*key, s, (here * f64::from(crate::gpu_layout::quad::POS_SCALE) * 2.0).as_ivec3()))
             })
             .collect();
         let sort = |(_, s, eye): &mut (MeshKey, &mut SortedQuads, IVec3)| {
@@ -4303,7 +4303,7 @@ impl Occlusion {
         // the pyramid (whose levels start under the depth, see below).
         if atmosphere {
             let buffer = self.capture_buffer(gpu, size);
-            list.push(Cmd::CopyDepthToBuffer { depth, buffer });
+            list.push(Cmd::CopyDepthToBuffer { depth, buffer, offset: 0 });
             list.push(Cmd::Barrier);
         }
         let Some([down, ..]) = self.pipes.filter(|_| self.on) else {

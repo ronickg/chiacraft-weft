@@ -222,6 +222,7 @@ pub fn all() -> Vec<TestDef> {
         looks::rich_text,
         looks::models,
         bodies::lift,
+        bodies::assembly_contact,
         bodies::ride_frames,
         bodies::skiff_smooth,
         gameplay::respawn,
@@ -233,6 +234,11 @@ pub fn all() -> Vec<TestDef> {
         redstone::body_walking,
         bodies::zombie_chases,
         bodies::neutral_mobs,
+        // bodies::torch_shy_brain (upstream's) is out: it installs base:skeleton's Brain rule,
+        // and our skeleton keeps its Goals (weft-sync 12-03).
+        bodies::mob_senses,
+        bodies::fish_navigation,
+        bodies::brain_showcase,
     ]
 }
 

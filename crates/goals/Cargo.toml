@@ -1,0 +1,13 @@
+[package]
+name = "chiacraft-goals"
+version.workspace = true
+edition.workspace = true
+license = "MIT"
+rust-version.workspace = true
+description = "Goal-driven mob behavior (our mods' `Goals`), kept on top of Weft's SDK after upstream replaced it with its engine-side Brain (weft-sync 12-03)"
+
+[lib]
+name = "goals"
+
+[dependencies]
+weft_sdk.workspace = true

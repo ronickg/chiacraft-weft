@@ -3,8 +3,9 @@
 //! (`World::set_look`), as the chihuahua's, so every player sees it. The model, its animations
 //! and texture are built from `source/cat` (see `docs/creatures.md`).
 
+use goals::GoalsExt as _;
 use crate::choose::{Band, Need, Stops, WithBand};
-use weft_sdk::ai::Goals;
+use goals::Goals;
 use weft_sdk::*;
 
 use crate::ModelFile;
@@ -58,7 +59,7 @@ pub fn init(r: &mut Registry) {
                         .with(Need::Comfort, crate::comfort::seek)
                         .with(Need::Drink, crate::drink::drink)
                         .with(Need::Eat, crate::forage::eat)
-                        .with(Need::Wander, ai::wander(0.5, 7.0)),
+                        .with(Need::Wander, goals::wander(0.5, 7.0)),
                 ),
         )
         .on_hurt(|w, h| {
