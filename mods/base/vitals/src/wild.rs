@@ -95,7 +95,7 @@ const SWAMP: &[&str] = &["base:swamp"];
 const MOUNTAINS: &[&str] = &["base:mountains"];
 const BEACH: &[&str] = &["base:beach"];
 
-pub const FLOWERS: [Flower; 46] = [
+pub const FLOWERS: [Flower; 49] = [
     // The Konza Prairie's tallgrass.
     f("base:purple_coneflower", PLAINS, Ground::Soil, SU),
     f("base:black_eyed_susan", PLAINS, Ground::Soil, SU),
@@ -148,6 +148,11 @@ pub const FLOWERS: [Flower; 46] = [
     f("base:edelweiss", MOUNTAINS, Ground::Soil, SU),
     f("base:globeflower", MOUNTAINS, Ground::Soil, SU),
     f("base:alpine_aster", MOUNTAINS, Ground::Soil, SU),
+    // The Alps' flowering turf over the treeline (variety C6, Davos's Schatzalp): arnica, the
+    // Turk's-cap (martagon) lily and the alpine forget-me-not, in bloom from late spring.
+    f("base:arnica", MOUNTAINS, Ground::Soil, SU),
+    f("base:martagon_lily", MOUNTAINS, Ground::Soil, SU),
+    f("base:forget_me_not", MOUNTAINS, Ground::Soil, SP | SU),
     // The Ria Formosa's dunes at Faro.
     f("base:sea_daffodil", BEACH, Ground::Sand, SU),
     f("base:sea_holly", BEACH, Ground::Sand, SU),
