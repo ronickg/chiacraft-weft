@@ -1918,8 +1918,12 @@ fn add_structures(
                             let (mn, mx) = scaled_edges(lx, lz, scale, mn, mx);
                             let mut r = lod_box(r, mn, mx, extrude);
                             if c.states[block as usize].layer == weft_abi::RenderLayer::Cutout {
-                                let foliage =
-                                    key.level > 0 && leaves.is_some_and(|tag| c.components.has(crate::components::BLOCK, block, tag));
+                                // chiacraft (12-04): leaves at every level, the finest too. Left
+                                // unmarked there (upstream: `key.level > 0`), a level-0 tile's leaves
+                                // came out a flat-coloured box with no tint and no crown light:
+                                // dark blobs past Medium's view of 8 where the next level showed
+                                // green crowns (hv1202 r37, face classes "other covered").
+                                let foliage = leaves.is_some_and(|tag| c.components.has(crate::components::BLOCK, block, tag));
                                 let table = foliage && leaf_table();
                                 let gain = if table {
                                     crate::gpu_layout::lod_leaf_table(biome as u16, tint as u8)
