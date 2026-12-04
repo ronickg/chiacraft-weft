@@ -1539,6 +1539,23 @@ fn mesh(
         add_structures(&mut parts[ALWAYS], &mut lo, &mut hi, c, key, words, columns, generated.as_ref(), &h, &face_of, &terrain.ctm);
     }
     src[quad_src::CELLS] = (parts[ALWAYS].len() - before_cells) as u32;
+    {
+        // chiacraft (farcost): what of the added records a merge could take (measurement only).
+        use crate::gpu_layout::lod_face as l;
+        let added = &parts[ALWAYS][before_cells..];
+        let boxed = |r: &[u32; 4]| r[0] >> l::PARTIAL_SHIFT & 1 != 0;
+        let leafy = |r: &[u32; 4]| matches!((r[0] >> l::TINT_SHIFT) & crate::gpu_layout::tint::MASK, l::FILLED_LEAVES | l::TABLE_LEAVES);
+        src[quad_src::BOXES] = added.iter().filter(|r| boxed(r)).count() as u32;
+        src[quad_src::LEAVES] = added.iter().filter(|r| leafy(r)).count() as u32;
+        let plain: rustc_hash::FxHashSet<[u32; 4]> = added.iter().filter(|r| !boxed(r)).copied().collect();
+        src[quad_src::ROW] = plain
+            .iter()
+            .filter(|r| {
+                let x = r[0] & l::POS_MASK;
+                x > 0 && plain.contains(&[r[0] & !l::POS_MASK | (x - 1), r[1], r[2], r[3]])
+            })
+            .count() as u32;
+    }
     let room = MAX_QUADS.saturating_sub(parts.iter().map(Vec::len).sum());
     plant_mesh.truncate(room);
     let rank = |q: &[u32; 4]| super::mesher::DIR_RANK[((q[0] >> lod_face::DIR_SHIFT) & face::DIR_MASK) as usize] as usize;
@@ -1592,8 +1609,13 @@ mod quad_src {
     pub const CELLS: usize = 5;
     pub const PLANTS: usize = 6;
     pub const FOREST: usize = 7;
-    pub const N: usize = 8;
-    pub const NAMES: [&str; N] = ["raw", "tops", "walls", "beside", "surface", "cells", "plants", "forest"];
+    /// Of `CELLS`: box records (a block's part, `lod_box`: one block, never merged), leaf ones, and
+    /// plain ones a row merge along x would take into the one before (same record but for x, at x - 1).
+    pub const BOXES: usize = 8;
+    pub const LEAVES: usize = 9;
+    pub const ROW: usize = 10;
+    pub const N: usize = 11;
+    pub const NAMES: [&str; N] = ["raw", "tops", "walls", "beside", "surface", "cells", "plants", "forest", "boxes", "leaves", "row-mergeable"];
 
     static MAP: Mutex<Option<FxHashMap<TileKey, [u32; N]>>> = Mutex::new(None);
 
