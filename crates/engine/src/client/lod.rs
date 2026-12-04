@@ -1555,35 +1555,16 @@ fn mesh(
                 x > 0 && plain.contains(&[r[0] & !l::POS_MASK | (x - 1), r[1], r[2], r[3]])
             })
             .count() as u32;
-        // Box records a run along a row would take into the one before: not a plant, the same
-        // record but one cell further along x (walls facing x: z), its edge there at 0 and the
-        // one before's at 16, shaded so it stretches.
-        let boxes: rustc_hash::FxHashSet<[u32; 4]> = added
-            .iter()
-            .filter(|r| boxed(r) && !(r[3] >> l::COVER_SHIFT & 1 != 0 && (r[0] >> l::TINT_SHIFT) & crate::gpu_layout::tint::MASK == l::PLANT))
-            .copied()
-            .collect();
-        src[quad_src::BOX_ROW] = boxes
-            .iter()
-            .filter(|r| {
-                let dir = (r[0] >> l::DIR_SHIFT) & crate::gpu_layout::face::DIR_MASK;
-                let (pos, edge) = if dir <= 1 { (l::Z_SHIFT, 10) } else { (0, 0) };
-                let at = (r[0] >> pos) & l::POS_MASK;
-                let (lo, hi) = ((r[3] >> edge) & 31, (r[3] >> (edge + 5)) & 31);
-                if at == 0 || lo != 0 || !stretches(dir, r[3] >> 24, if dir <= 1 { 2 } else { 0 }) {
-                    return false;
-                }
-                let mut b = **r;
-                b[0] = b[0] & !(l::POS_MASK << pos) | (at - 1) << pos;
-                b[3] = b[3] & !(1023 << edge) | (16 << (edge + 5));
-                hi > 0
-                    && (0..16u32).any(|m| {
-                        let mut c = b;
-                        c[3] |= m << edge;
-                        boxes.contains(&c)
-                    })
-            })
-            .count() as u32;
+    }
+    {
+        // chiacraft (farcost C1): block parts' faces alike along a row drawn as one; how many
+        // records that takes is counted with it off too (`box-row`).
+        let runs = box_runs(&parts[ALWAYS][before_cells..]);
+        src[quad_src::BOX_ROW] = (parts[ALWAYS].len() - before_cells - runs.len()) as u32;
+        if box_runs_on() {
+            parts[ALWAYS].truncate(before_cells);
+            parts[ALWAYS].extend(runs);
+        }
     }
     let room = MAX_QUADS.saturating_sub(parts.iter().map(Vec::len).sum());
     plant_mesh.truncate(room);
@@ -1643,7 +1624,7 @@ mod quad_src {
     pub const BOXES: usize = 8;
     pub const LEAVES: usize = 9;
     pub const ROW: usize = 10;
-    /// Of `BOXES`: ones a run along the row would take into the one before (C1, measurement).
+    /// Of `BOXES`: ones a run along the row takes into the one before (`box_runs`, farcost C1).
     pub const BOX_ROW: usize = 11;
     pub const N: usize = 12;
     pub const NAMES: [&str; N] =
@@ -1760,6 +1741,85 @@ fn merged_along(mut faces: Vec<Face>, along: impl Fn(&Face) -> Option<usize>) ->
         out.push(f);
     }
     out
+}
+
+/// chiacraft (farcost C1, 12-04): `records` (a tile's added cells or structures) with a block
+/// part's faces alike along a row drawn as one (`lod_box_run`): the same record but one cell
+/// further on, the first ending at its cell's edge and the next starting at its own, shaded so it
+/// stretches. A far plant is left as it is. Each run stays where its first record was, the rest in
+/// their order.
+fn box_runs(records: &[[u32; 4]]) -> Vec<[u32; 4]> {
+    use crate::gpu_layout::{lod_box_run, lod_face as l};
+    let boxed = |r: &[u32; 4]| {
+        r[0] >> l::PARTIAL_SHIFT & 1 != 0
+            && !(r[3] >> l::COVER_SHIFT & 1 != 0 && (r[0] >> l::TINT_SHIFT) & crate::gpu_layout::tint::MASK == l::PLANT)
+    };
+    // Where along the row (position bits), and its edges along it (low edge, high edge less one).
+    let along = |r: &[u32; 4]| {
+        let (_, axis) = lod_box_run(r);
+        let (pos, edge) = if axis == 2 { (l::Z_SHIFT, 8) } else { (0, 0) };
+        (pos, edge)
+    };
+    // Alike but for where along the row and the edges there.
+    let key = |r: &[u32; 4]| {
+        let (pos, edge) = along(r);
+        let mut k = *r;
+        k[0] &= !(l::POS_MASK << pos);
+        k[3] &= !(0xFF << edge) & !(l::BOX_RUN_MASK << l::BOX_RUN_SHIFT);
+        k
+    };
+    let mut order: Vec<u32> = (0..records.len() as u32).filter(|&i| boxed(&records[i as usize])).collect();
+    if order.len() < 2 {
+        return records.to_vec();
+    }
+    order.sort_unstable_by_key(|&i| {
+        let r = &records[i as usize];
+        let (pos, _) = along(r);
+        (key(r), (r[0] >> pos) & l::POS_MASK)
+    });
+    // Each run's first record, its new form; the others taken in.
+    let mut first: rustc_hash::FxHashMap<u32, [u32; 4]> = rustc_hash::FxHashMap::default();
+    let mut taken = vec![false; records.len()];
+    let mut run: Option<(u32, [u32; 4], u32)> = None; // first index, record, last position
+    for &i in &order {
+        let r = records[i as usize];
+        let (pos, edge) = along(&r);
+        let at = (r[0] >> pos) & l::POS_MASK;
+        if let Some((f, ref mut head, last)) = run {
+            let (n, _) = lod_box_run(head);
+            let dir = (r[0] >> l::DIR_SHIFT) & crate::gpu_layout::face::DIR_MASK;
+            let ends = (head[3] >> (edge + 4)) & 15 == 15 && (r[3] >> edge) & 15 == 0;
+            if key(head) == key(&r) && at == last + 1 && ends && n < l::BOX_RUN_MASK && stretches(dir, r[3] >> 24, if edge == 8 { 2 } else { 0 }) {
+                // The run reaches this cell, ending where it ends.
+                head[3] = head[3] & !(15 << (edge + 4)) & !(l::BOX_RUN_MASK << l::BOX_RUN_SHIFT)
+                    | r[3] & (15 << (edge + 4))
+                    | (n + 1) << l::BOX_RUN_SHIFT;
+                taken[i as usize] = true;
+                run = Some((f, *head, at));
+                continue;
+            }
+            if n > 0 {
+                first.insert(f, *head);
+            }
+        }
+        run = Some((i, r, at));
+    }
+    if let Some((f, head, _)) = run
+        && lod_box_run(&head).0 > 0
+    {
+        first.insert(f, head);
+    }
+    records
+        .iter()
+        .enumerate()
+        .filter(|&(i, _)| !taken[i])
+        .map(|(i, r)| first.get(&(i as u32)).copied().unwrap_or(*r))
+        .collect()
+}
+
+/// chiacraft (farcost C1): `core:lod_box_runs`, on unless set off.
+fn box_runs_on() -> bool {
+    config::try_by_name("core:lod_box_runs").is_none_or(|id| config::get(id) != 0.0)
 }
 
 /// Whether a face's shading holds when it is stretched along axis `along`: each corner shaded
@@ -2472,7 +2532,7 @@ pub struct Lod {
     /// they changed, so a tile made from older ones keeps nothing stale.
     merged: Arc<merge::Merged>,
     /// chiacraft (lod-ab step 2): `core:lod_merge` and `core:lod_crowns` as tiles were last made.
-    mesh_form: Option<(bool, bool, bool)>,
+    mesh_form: Option<(bool, bool, bool, bool)>,
     columns_version: u64,
     /// chiacraft: the cubes' reach (camera column, half width in blocks): merged cells are drawn
     /// only in tiles wholly past it (`wants_cells`), and the tiles made with or without them.
@@ -2966,9 +3026,9 @@ impl Lod {
         // chiacraft (lod-ab step 2): a setting that changes far tiles' meshes (`core:lod_merge`,
         // `core:lod_crowns`, `core:lod_leaf_table`) makes every tile again on its own; before, `lod_merge` took effect only
         // as tiles crossed the cubes' reach, so a still camera kept the old ones (fb1).
-        let form = (merge_on(), merge::crowns_on(), leaf_table());
+        let form = (merge_on(), merge::crowns_on(), leaf_table(), box_runs_on());
         if self.mesh_form.is_some_and(|f| f != form) {
-            log::info!("lod: far tiles' settings changed (merge, crowns, leaf table) {form:?}: every tile made again");
+            log::info!("lod: far tiles' settings changed (merge, crowns, leaf table, box runs) {form:?}: every tile made again");
             self.merged.clear();
             self.stale.extend(self.ready.keys().copied());
             self.stale.extend(self.pending.iter().copied());

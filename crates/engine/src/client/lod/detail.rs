@@ -9,7 +9,7 @@ use super::{CELLS, Columns, GRID, TileKey, forest, quad};
 use crate::client::{looks, mesher};
 use crate::features::{grid_layout, start_at};
 use crate::generation::Snapshot;
-use crate::gpu_layout::{CORNERS, face, lod_box, lod_color_gain, lod_face, lod_set_gain};
+use crate::gpu_layout::{CORNERS, face, lod_color_gain, lod_face, lod_plant_box, lod_set_gain};
 use crate::server::lod_tops::{LodColumn, Span, impostor_block};
 
 pub(super) struct Structures {
@@ -209,7 +209,7 @@ impl<'a> Detail<'a> {
                 let pic = mesher::face_layers(c, info, bx.textures[dir] & face::TEX_MASK, dir)[0];
                 let rgb = c.kind_color(pic.tint, Some(biome as u16));
                 let mut q = quad(dir as u32, at.x, p.y + y as i32, at.y, (1, 1, 1), pic.tex, 0, biome, 0xFF, light, 1);
-                q = lod_box(q, [snap(a[0]), snap(low - y), snap(a[2])], [snap(b[0]), snap(high - y), snap(b[2])], false);
+                q = lod_plant_box(q, [snap(a[0]), snap(low - y), snap(a[2])], [snap(b[0]), snap(high - y), snap(b[2])]);
                 lod_set_gain(&mut q, lod_color_gain([16, 8, 0].map(|n| ((rgb >> n) & 255) as f32 / 255.0)));
                 q[0] |= lod_face::PLANT << lod_face::TINT_SHIFT;
                 out.push(q);

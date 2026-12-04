@@ -694,6 +694,10 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
         // (`client::lod::leaf_table`; seasons, `base:mc_leaf_colours`); off, the content's own muted
         // colour baked into the tile, as before. Far tiles made again on a change.
         number("core:lod_leaf_table", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
+        // chiacraft (farcost C1, 12-04): a far block part's faces alike along a row drawn as one
+        // (`client::lod::box_runs`: a run of up to 16 cells in the box record); off, one a cell, as
+        // before. The same picture with fewer quads. Far tiles made again on a change.
+        number("core:lod_box_runs", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
         // chiacraft: MB of saved far columns held in memory, the rest paged to a swap file
         // (`server::lod_store`); 0 holds them all. Taken when a world's columns arrive.
         number("core:lod_memory", ck::INT, if phone { 128.0 } else { 512.0 }, 0.0, 16384.0, 64.0),
