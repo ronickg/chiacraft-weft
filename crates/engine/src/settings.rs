@@ -251,6 +251,16 @@ pub fn touch_controls() -> bool {
     number("core:touch_controls") != 0.0
 }
 
+/// chiacraft (phone-controls): a buzz when a touch button is pressed (`touch`).
+pub fn touch_haptics() -> bool {
+    number("core:touch_haptics") != 0.0
+}
+
+/// chiacraft (phone-controls): how solid the touch controls are drawn, 0-1.
+pub fn touch_opacity() -> f32 {
+    (number("core:touch_opacity") / 100.0).clamp(0.0, 1.0) as f32
+}
+
 pub fn auto_jump() -> bool {
     number("core:auto_jump") != 0.0
 }

@@ -158,6 +158,12 @@ impl Denoiser {
             }
         }
         self.held = false;
+        // chiacraft (android-shaders, 12-04): a GPU that cannot trace never runs it (unless its test
+        // asks): its seven pipelines were made at every start on the main thread all the same,
+        // ~5 s of a Galaxy A22's cold start (Mali-G52, no ray queries).
+        if !gpu.ray_query() && !test_on() {
+            return;
+        }
         let made = crate::packs::shader(assets, "denoise.wgsl")
             .map_err(|e| e.0)
             .and_then(|s| {

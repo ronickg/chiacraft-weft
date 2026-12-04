@@ -294,36 +294,36 @@ Each biome's real place (`reports/ecology/Biome climates.md`), year mean, humidi
 
 ## Wind and fog
 
-Each place's mean wind in m/s and its share of days with fog, in spring, summer, autumn and winter (`reports/ecology/Wind and fog.md`), and when its fog lies (`vitals::air`). A day blows from 45% to 155% of the mean, a quarter more mid afternoon than before dawn, 1.8 times under a thunderstorm; still fog clears from 3.5 to 7 m/s, sea fog from 9 to 14. Under 1 °C what falls is snow; a day of it lays 0.4 of a deep cover and each degree of a day's mean above freezing melts 0.05; near players it lies as snow layers (an eighth of a block each) from 0.2 of a cover, 4 of them when deep, burying plants from 2, a column looked at every 27 s and a layer melting in 20 s in air of 8 °C or warmer (fewer the colder, none in a frost); open still water near players freezes to ice under 0 °C (every visit from -6 °C), and its lake ice thaws as the snow melts, a step every 30 s; falling snow in 6 to 12 m/s of wind is a blizzard; a place's air is its own and its neighbours' over a band 32 blocks wide, and deep in a closed forest (12 blocks in from the edge) the wind is 25% of the open's, with its chill and blizzard; dry ground (humidity under 0.35) lifts dust from 7 to 11 m/s. Out in the open the wind chills the cold (the wind chill index, 10 °C and under), and in thick fog animals see 35% as far.
+Each place's mean wind in m/s and its share of days with fog, in spring, summer, autumn and winter (`reports/ecology/Wind and fog.md`), and when its fog lies (`vitals::air`). A day blows from 45% to 155% of the mean, a quarter more mid afternoon than before dawn, 1.8 times under a thunderstorm; still fog clears from 3.5 to 7 m/s, sea fog from 9 to 14. Under 1 °C what falls is snow; a day of it lays 0.4 of a deep cover and each degree of a day's mean above freezing melts 0.05; in summer a day's snowfall lies only where that day's mean air at its height is 0 °C or colder, the summer snow line (`SUMMER_SNOW_C`; the column below, at midsummer, by the lapse of 4.3 °C per 100 blocks), so a summer night's shower leaves no snow on the slopes under it; near players it lies as snow layers (an eighth of a block each) from 0.2 of a cover, 4 of them when deep, burying plants from 2, a column looked at every 27 s and a layer melting in 20 s in air of 8 °C or warmer (fewer the colder, none in a frost); open still water near players freezes to ice under 0 °C (every visit from -6 °C), and its lake ice thaws as the snow melts, a step every 30 s; falling snow in 6 to 12 m/s of wind is a blizzard; a place's air is its own and its neighbours' over a band 32 blocks wide, and deep in a closed forest (12 blocks in from the edge) the wind is 25% of the open's, with its chill and blizzard; dry ground (humidity under 0.35) lifts dust from 7 to 11 m/s. Out in the open the wind chills the cold (the wind chill index, 10 °C and under), and in thick fog animals see 35% as far.
 
-| biome | wind: spring | summer | autumn | winter | fog: spring | summer | autumn | winter | fog lies |
-|---|---|---|---|---|---|---|---|---|---|
-| base:plains | 3.8 | 3.0 | 3.0 | 3.1 | 6% | 6% | 7% | 9% | before dawn to mid morning |
-| base:forest | 2.5 | 2.0 | 2.4 | 3.0 | 6% | 5% | 18% | 12% | before dawn to mid morning |
-| base:old_growth_forest | 2.8 | 2.2 | 2.4 | 2.9 | 7% | 5% | 18% | 15% | before dawn to mid morning |
-| base:birch_forest | 1.5 | 1.1 | 1.4 | 1.6 | 2% | 3% | 3% | 2% | before dawn to mid morning |
-| base:taiga | 2.3 | 2.0 | 1.5 | 1.1 | 2% | 3% | 8% | 9% | ice fog, cold nights and the dark |
-| base:snowy_plains | 5.3 | 5.3 | 6.1 | 6.0 | 29% | 51% | 32% | 20% | off the sea, any hour |
-| base:desert | 2.3 | 2.6 | 1.6 | 1.4 | 0% | 0% | 0% | 0% | before dawn to mid morning |
-| base:savanna | 1.5 | 1.2 | 1.2 | 1.6 | 1% | 3% | 2% | 0% | before dawn to mid morning |
-| base:swamp | 3.5 | 2.9 | 2.9 | 3.6 | 3% | 4% | 6% | 5% | before dawn to mid morning |
-| base:tropical_forest | 1.8 | 1.5 | 1.4 | 1.7 | 3% | 2% | 2% | 4% | before dawn to mid morning |
-| base:mountains | 2.4 | 2.7 | 2.2 | 1.7 | 2% | 1% | 3% | 3% | before dawn to mid morning |
-| base:sequoia_grove | 2.0 | 1.8 | 1.6 | 1.8 | 3% | 1% | 2% | 4% | before dawn to mid morning |
-| base:western_redwoods | 2.4 | 2.2 | 1.9 | 2.5 | 20% | 49% | 31% | 13% | off the sea, any hour |
-| base:wooded_parkland | 4.0 | 3.4 | 3.4 | 3.3 | 3% | 2% | 4% | 7% | before dawn to mid morning |
-| base:woodland_hardwoods | 3.2 | 2.6 | 2.8 | 3.4 | 3% | 4% | 9% | 3% | before dawn to mid morning |
-| base:yorkshire_moor | 6.2 | 5.2 | 4.6 | 5.6 | 7% | 4% | 3% | 8% | before dawn to mid morning |
-| base:zz_cypress_swamp | 3.2 | 2.6 | 2.7 | 3.1 | 4% | 3% | 9% | 11% | before dawn to mid morning |
-| base:ocean | 3.1 | 2.5 | 2.7 | 3.4 | 2% | 1% | 0% | 0% | off the sea, any hour |
-| base:coral_reef | 4.8 | 4.0 | 4.3 | 4.8 | 1% | 0% | 0% | 1% | off the sea, any hour |
-| base:lagoon | 4.5 | 3.8 | 4.0 | 4.5 | 1% | 0% | 0% | 1% | off the sea, any hour |
-| base:beach | 4.1 | 3.7 | 3.4 | 3.8 | 1% | 2% | 2% | 3% | before dawn to mid morning |
-| animals:red_dunes | 4.5 | 3.5 | 3.3 | 2.8 | 0% | 0% | 0% | 0% | before dawn to mid morning |
-| animals:scrubland | 3.8 | 3.2 | 2.9 | 2.5 | 1% | 1% | 1% | 0% | before dawn to mid morning |
-| animals:floodplain | 2.5 | 2.5 | 2.0 | 1.8 | 2% | 1% | 2% | 5% | before dawn to mid morning |
-| animals:fern_forest | 2.8 | 2.0 | 1.8 | 1.8 | 2% | 4% | 7% | 2% | before dawn to mid morning |
-| animals:crags | 4.5 | 3.7 | 3.7 | 3.7 | 5% | 1% | 3% | 7% | before dawn to mid morning |
+| biome | wind: spring | summer | autumn | winter | fog: spring | summer | autumn | winter | fog lies | summer snow line |
+|---|---|---|---|---|---|---|---|---|---|---|
+| base:plains | 3.8 | 3.0 | 3.0 | 3.1 | 6% | 6% | 7% | 9% | before dawn to mid morning | 660 blocks up |
+| base:forest | 2.5 | 2.0 | 2.4 | 3.0 | 6% | 5% | 18% | 12% | before dawn to mid morning | 451 blocks up |
+| base:old_growth_forest | 2.8 | 2.2 | 2.4 | 2.9 | 7% | 5% | 18% | 15% | before dawn to mid morning | 461 blocks up |
+| base:birch_forest | 1.5 | 1.1 | 1.4 | 1.6 | 2% | 3% | 3% | 2% | before dawn to mid morning | 479 blocks up |
+| base:taiga | 2.3 | 2.0 | 1.5 | 1.1 | 2% | 3% | 8% | 9% | ice fog, cold nights and the dark | 445 blocks up |
+| base:snowy_plains | 5.3 | 5.3 | 6.1 | 6.0 | 29% | 51% | 32% | 20% | off the sea, any hour | 144 blocks up |
+| base:desert | 2.3 | 2.6 | 1.6 | 1.4 | 0% | 0% | 0% | 0% | before dawn to mid morning | 817 blocks up |
+| base:savanna | 1.5 | 1.2 | 1.2 | 1.6 | 1% | 3% | 2% | 0% | before dawn to mid morning | 696 blocks up |
+| base:swamp | 3.5 | 2.9 | 2.9 | 3.6 | 3% | 4% | 6% | 5% | before dawn to mid morning | 695 blocks up |
+| base:tropical_forest | 1.8 | 1.5 | 1.4 | 1.7 | 3% | 2% | 2% | 4% | before dawn to mid morning | 692 blocks up |
+| base:mountains | 2.4 | 2.7 | 2.2 | 1.7 | 2% | 1% | 3% | 3% | before dawn to mid morning | 378 blocks up |
+| base:sequoia_grove | 2.0 | 1.8 | 1.6 | 1.8 | 3% | 1% | 2% | 4% | before dawn to mid morning | 470 blocks up |
+| base:western_redwoods | 2.4 | 2.2 | 1.9 | 2.5 | 20% | 49% | 31% | 13% | off the sea, any hour | 389 blocks up |
+| base:wooded_parkland | 4.0 | 3.4 | 3.4 | 3.3 | 3% | 2% | 4% | 7% | before dawn to mid morning | 456 blocks up |
+| base:woodland_hardwoods | 3.2 | 2.6 | 2.8 | 3.4 | 3% | 4% | 9% | 3% | before dawn to mid morning | 516 blocks up |
+| base:yorkshire_moor | 6.2 | 5.2 | 4.6 | 5.6 | 7% | 4% | 3% | 8% | before dawn to mid morning | 347 blocks up |
+| base:zz_cypress_swamp | 3.2 | 2.6 | 2.7 | 3.1 | 4% | 3% | 9% | 11% | before dawn to mid morning | 687 blocks up |
+| base:ocean | 3.1 | 2.5 | 2.7 | 3.4 | 2% | 1% | 0% | 0% | off the sea, any hour | 550 blocks up |
+| base:coral_reef | 4.8 | 4.0 | 4.3 | 4.8 | 1% | 0% | 0% | 1% | off the sea, any hour | 735 blocks up |
+| base:lagoon | 4.5 | 3.8 | 4.0 | 4.5 | 1% | 0% | 0% | 1% | off the sea, any hour | 735 blocks up |
+| base:beach | 4.1 | 3.7 | 3.4 | 3.8 | 1% | 2% | 2% | 3% | before dawn to mid morning | 599 blocks up |
+| animals:red_dunes | 4.5 | 3.5 | 3.3 | 2.8 | 0% | 0% | 0% | 0% | before dawn to mid morning | 707 blocks up |
+| animals:scrubland | 3.8 | 3.2 | 2.9 | 2.5 | 1% | 1% | 1% | 0% | before dawn to mid morning | 683 blocks up |
+| animals:floodplain | 2.5 | 2.5 | 2.0 | 1.8 | 2% | 1% | 2% | 5% | before dawn to mid morning | 706 blocks up |
+| animals:fern_forest | 2.8 | 2.0 | 1.8 | 1.8 | 2% | 4% | 7% | 2% | before dawn to mid morning | 497 blocks up |
+| animals:crags | 4.5 | 3.7 | 3.7 | 3.7 | 5% | 1% | 3% | 7% | before dawn to mid morning | 567 blocks up |
 
 ## Plants
 
