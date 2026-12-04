@@ -420,9 +420,22 @@ fn bliss_exposure(mean: f32) -> f32 {
         // + 1.045) x 0.62, which ours takes as 2.2.
         return fixed * 2.2 * log2(2.5 * 0.35 * BLISS_UNITS + 1.045) / (0.18 * 0.62);
     }
-    let k = log2(2.5 * 0.35 * BLISS_UNITS + 1.045) / log2(2.5 * max(mean, 1e-6) * BLISS_UNITS + 1.045);
+    var k = log2(2.5 * 0.35 * BLISS_UNITS + 1.045) / log2(2.5 * max(mean, 1e-6) * BLISS_UNITS + 1.045);
+    // Dark rooms (`dark_room_cover`): under cover never brighter than an average sunlit view. Bliss's
+    // curve lifts a dark room 5-25x (a mean of 0.01-0.001), and a campfire's room came out lit wall
+    // to wall; with the view held (`base:look_auto_exposure` 0, cf_dark, 12-03) its fire lit its
+    // pool and the walls stayed dark, the look Ronald chose. A bright view is still brought down.
+    k = min(k, mix(k, 1.0, dark_room_cover()));
     // `base:look_exposure_lift`: the share of the view's own exposure kept (1 as made).
     return 2.2 * pow(k, look_opt(OPT_EXPOSURE_LIFT, 1.0));
+}
+// `base:look_dark_rooms`: no lift under cover, 0..1 (1 as made; Ronald, 12-04: "Yes, dark rooms").
+const OPT_DARK_ROOMS: u32 = 161u;
+// How far the eye is under cover, 0..1: by how little sky light reaches it (`scene.frame_look.y`, the
+// engine's, eased 1.5 s; level 6 and under all, 12 and over none), times `base:look_dark_rooms`. Rooms
+// and caves, by day and by night; not the open land at night (its sky light is full).
+fn dark_room_cover() -> f32 {
+    return (1.0 - smoothstep(0.4, 0.8, clamp(scene.frame_look.y, 0.0, 1.0))) * clamp(fantasy_opt(OPT_DARK_ROOMS), 0.0, 1.0);
 }
 // Bliss's Purkinje (composite11.fsh, method): with a dark view the dim pixels slide toward its
 // rods' blue-grey (0.4 0.7 1.0 x 5 of their luma), by its rod exposure from the rods' own mean

@@ -542,8 +542,6 @@ fn fs_exposure(in: VOut) -> @location(0) vec4<f32> {
 // and clamped: never more than a fifth brighter at night outdoors (nights stay dark), so a torch
 // still matters.
 const EXPOSURE_REF: f32 = 0.35;
-// `base:look_dark_rooms`: no lift under cover, 0..1 (1 as made).
-const OPT_DARK_ROOMS: u32 = 161u;
 fn exposure_abs() -> f32 {
     return clamp(fantasy_opt(OPT_EXPOSURE_ABS), 0.0, 1.0);
 }
@@ -578,8 +576,8 @@ fn auto_exposure(mean: f32) -> f32 {
     // the eye's: a shut room at noon took the day's lift (up to 4x), at night 2x, and a campfire's
     // room came out lit wall to wall (cf_on against cf_dark, 12-03). Under the open sky, by day and by
     // night, as before; a bright view is still brought down.
-    let covered = (1.0 - smoothstep(0.4, 0.8, clamp(scene.frame_look.y, 0.0, 1.0))) * clamp(fantasy_opt(OPT_DARK_ROOMS), 0.0, 1.0);
-    lift = min(lift, mix(lift, 1.0, covered));
+    // (Bliss's chain, the default, takes its exposure from `bliss_exposure`: capped there alike.)
+    lift = min(lift, mix(lift, 1.0, dark_room_cover()));
     return clamp(k, 0.6, max(lift, 0.6));
 }
 
