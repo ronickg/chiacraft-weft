@@ -2744,7 +2744,17 @@ fn glass_lit(in: VOut, albedo: vec4<f32>, glass: bool) -> vec4<f32> {
 // `glass_remix` (option 140): no lit layer, and at 1 no tint. What lies behind shows at the block's
 // transmission T (the blend's 1 - alpha), and the pane adds only its Fresnel reflection of the sky
 // (dimmed under cover as the water's) and the sun's glint: alpha 1 - T, colour that reflection / alpha.
-fn glass_remix_lit(in: VOut) -> vec4<f32> {
+// Its colour before the haze (`pre`) and its alpha; at 2 (`glass_over`) also what lies behind, tinted,
+// which the hazed front goes over at its full strength. `translucent` hazes it with the water and the
+// glass (first-compile, 12-04: its own two `haze_lit`s were a fifth of `fs_translucent` once inlined,
+// the shader every first start waits for).
+struct RemixLit {
+    pre: vec3<f32>,
+    a: f32,
+    behind: vec3<f32>,
+    glass_over: bool,
+}
+fn glass_remix_lit(in: VOut, albedo: vec4<f32>) -> RemixLit {
     var n = normalize(in.normal);
     let v = -normalize(in.rel);
     if dot(n, v) < 0.0 {
@@ -2765,7 +2775,6 @@ fn glass_remix_lit(in: VOut) -> vec4<f32> {
     // its alpha), gamma-decoded (the mod's translucent interaction, remix_source_diff.md section 1),
     // read from the solid world's copy as Bliss's glass tint does, and the sky where it holds none.
     if glass_remix_tinted() && scene.behind.z > 0.5 {
-        let albedo = translucent_albedo(in);
         let tint = pow(mix(vec3(0.97), pow(max(albedo.rgb, vec3(0.0)), vec3(1.0 / 2.2)), albedo.a), vec3(2.2));
         let px = vec2<i32>(in.clip.xy);
         let size = vec2<f32>(textureDimensions(textures[u32(scene.behind.x)]));
@@ -2776,10 +2785,9 @@ fn glass_remix_lit(in: VOut) -> vec4<f32> {
         } else {
             back = sky_map_at(normalize(in.rel));
         }
-        let front = display(haze_lit(refl * f + glint, in.rel, in.light.x));
-        return vec4(back * tint * t + front, 1.0);
+        return RemixLit(refl * f + glint, 1.0, back * tint * t, true);
     }
-    return vec4(display(haze_lit((refl * f + glint) / a, in.rel, in.light.x)), a);
+    return RemixLit((refl * f + glint) / a, a, vec3(0.0), false);
 }
 fn translucent(in: VOut) -> vec4<f32> {
     if scene.rt.x > 2.5 {
@@ -2798,9 +2806,12 @@ fn translucent(in: VOut) -> vec4<f32> {
     // much slower to compile.)
     let is_water = in.kind.x == TINT_WATER;
     if !is_water && glass_remix() {
-        return glass_remix_lit(in);
-    }
-    if is_water && !water_plain(in) {
+        let g = glass_remix_lit(in, albedo);
+        pre = g.pre;
+        a = g.a;
+        behind = g.behind;
+        glass_over = g.glass_over;
+    } else if is_water && !water_plain(in) {
         let wl = water(in, albedo, true);
         pre = wl.pre;
         below = wl.below;

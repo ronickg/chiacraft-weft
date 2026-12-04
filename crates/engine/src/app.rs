@@ -1265,6 +1265,12 @@ impl Running {
         self.assets.rescan();
         crate::assets::set_current(&self.assets);
         part("rescan");
+        // chiacraft (first-compile, 12-04): no world client yet: the pack's world shader starts
+        // compiling behind now, not after this reload has made the pack's screen pipelines on the
+        // main thread (a 3060 laptop's first start: its post took 10 s, the world set waiting).
+        if self.game.is_none() {
+            self.warm_world_ahead();
+        }
         self.hud.load_layout(&run_dir);
         part("hud");
         self.ui.reload(&mut *self.gpu, &self.assets);

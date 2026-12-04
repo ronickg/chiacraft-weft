@@ -22,18 +22,41 @@ pub(crate) const BYTES_PER_EXPRESSION: u64 = 4 * 1024;
 const BASE_BYTES: u64 = 32 << 20;
 
 struct State {
-    /// The guesses of the compiles in flight.
-    running: Vec<u64>,
+    /// The compiles in flight: their start number and guess.
+    running: Vec<(u64, u64)>,
+    /// chiacraft (first-compile, 12-04): the compiles held, by start number (the order they asked
+    /// in, which is the warm's: slowest first) and guess. A later one starts only beside the room
+    /// the ones ahead of it wait for, so the biggest compile, the one the whole set waits on, is
+    /// never starved by smaller ones slipping past it (the 3060 laptop held fs_translucent from
+    /// 27 s to 152 s of a first start while 40 smaller ones went by).
+    waiting: Vec<(u64, u64)>,
+    next: u64,
+    /// The fragments (`enter`'s `key`) whose compile has started: the driver compiles a fragment
+    /// once and a second pipeline with it waits for that or finds it cached, so it commits
+    /// next to nothing; the first to start, whichever it is, carries the guess.
+    started: Vec<u64>,
     /// Set when the first compile of a busy spell starts: the commit then (nothing compiling)
     /// and the ceiling from it.
     idle_commit: u64,
     ceiling: u64,
-    /// Starts held at least once, and the highest commit seen, since the last `take_stats`.
+    /// Starts held at least once, the highest commit seen and the guesses in flight then, since
+    /// the last `take_stats`.
     held: u32,
     peak: u64,
+    peak_guessed: u64,
 }
 
-static STATE: Mutex<State> = Mutex::new(State { running: Vec::new(), idle_commit: 0, ceiling: 0, held: 0, peak: 0 });
+static STATE: Mutex<State> = Mutex::new(State {
+    running: Vec::new(),
+    waiting: Vec::new(),
+    next: 0,
+    started: Vec::new(),
+    idle_commit: 0,
+    ceiling: 0,
+    held: 0,
+    peak: 0,
+    peak_guessed: 0,
+});
 static DONE: Condvar = Condvar::new();
 
 /// A compile let through; dropping it says the compile is over.
@@ -42,7 +65,7 @@ pub(crate) struct Ticket(u64);
 impl Drop for Ticket {
     fn drop(&mut self) {
         let mut s = STATE.lock().unwrap();
-        if let Some(i) = s.running.iter().position(|&e| e == self.0) {
+        if let Some(i) = s.running.iter().position(|e| e.0 == self.0) {
             s.running.swap_remove(i);
         }
         DONE.notify_all();
@@ -50,42 +73,68 @@ impl Drop for Ticket {
 }
 
 /// Waits until a compile guessed to take `guess` bytes fits (see the module), then lets it
-/// through. None if `stop` was set while it waited (a cancelled warm).
-pub(crate) fn enter(guess: u64, label: &str, stop: Option<&std::sync::atomic::AtomicBool>) -> Option<Ticket> {
-    let guess = guess + BASE_BYTES;
+/// through. `key` names its fragment (0: none to share): a fragment already started commits next
+/// to nothing. Compiles start in the order they asked: a later one only beside the room the ones
+/// ahead of it wait for (`State::waiting`). None if `stop` was set while it waited (a cancelled
+/// warm).
+pub(crate) fn enter(guess: u64, key: u64, label: &str, stop: Option<&std::sync::atomic::AtomicBool>) -> Option<Ticket> {
     let mut s = STATE.lock().unwrap();
+    let guess = BASE_BYTES + if key != 0 && s.started.contains(&key) { 0 } else { guess };
+    let me = s.next;
+    s.next += 1;
     let mut said = false;
     // While held, a line every 30 s (held, not stuck: the warm's own per-pipeline lines start only
     // once a compile is let through).
     let held_since = std::time::Instant::now();
     let mut next_note = 30;
+    let leave = |s: &mut State| {
+        if let Some(i) = s.waiting.iter().position(|w| w.0 == me) {
+            s.waiting.remove(i);
+        }
+    };
     loop {
         if stop.is_some_and(|f| f.load(std::sync::atomic::Ordering::Relaxed)) {
+            leave(&mut s);
+            DONE.notify_all();
             return None;
         }
         let Some((commit, free)) = memory() else { break };
+        // The room the compiles ahead of this one wait for.
+        let ahead: u64 = s.waiting.iter().filter(|w| w.0 < me).map(|w| w.1).sum();
+        let first = !s.waiting.iter().any(|w| w.0 < me);
         if s.running.is_empty() {
-            s.idle_commit = commit;
-            s.ceiling = commit + budget().unwrap_or(free / 2);
-            break;
+            // One compile always goes: the first in line.
+            if first {
+                s.idle_commit = commit;
+                s.ceiling = commit + budget().unwrap_or(free / 2);
+                break;
+            }
+        } else {
+            if commit > s.peak {
+                s.peak = commit;
+                s.peak_guessed = s.running.iter().map(|r| r.1).sum();
+            }
+            // The larger of what is committed now and what the compiles in flight were guessed to
+            // reach: a compile commits as it goes, so early on the commit alone says too little.
+            let expected = commit.max(s.idle_commit + s.running.iter().map(|r| r.1).sum::<u64>());
+            if expected + ahead + guess <= s.ceiling {
+                break;
+            }
+            if !said {
+                said = true;
+                s.held += 1;
+                log::info!(
+                    "compile of {label} waits for memory: {:.1} GB committed or expected, {:.1} GB for the ones ahead, and its ~{:.1} GB over the {:.1} GB ceiling ({} compiling)",
+                    gb(expected),
+                    gb(ahead),
+                    gb(guess),
+                    gb(s.ceiling),
+                    s.running.len()
+                );
+            }
         }
-        s.peak = s.peak.max(commit);
-        // The larger of what is committed now and what the compiles in flight were guessed to
-        // reach: a compile commits as it goes, so early on the commit alone says too little.
-        let expected = commit.max(s.idle_commit + s.running.iter().sum::<u64>());
-        if expected + guess <= s.ceiling {
-            break;
-        }
-        if !said {
-            said = true;
-            s.held += 1;
-            log::info!(
-                "compile of {label} waits for memory: {:.1} GB committed or expected and its ~{:.1} GB over the {:.1} GB ceiling ({} compiling)",
-                gb(expected),
-                gb(guess),
-                gb(s.ceiling),
-                s.running.len()
-            );
+        if !s.waiting.iter().any(|w| w.0 == me) {
+            s.waiting.push((me, guess));
         }
         let waited = held_since.elapsed().as_secs();
         if waited >= next_note {
@@ -94,8 +143,14 @@ pub(crate) fn enter(guess: u64, label: &str, stop: Option<&std::sync::atomic::At
         }
         s = DONE.wait_timeout(s, Duration::from_millis(250)).unwrap().0;
     }
-    s.running.push(guess);
-    Some(Ticket(guess))
+    leave(&mut s);
+    if key != 0 && !s.started.contains(&key) {
+        s.started.push(key);
+    }
+    s.running.push((me, guess));
+    // The next in line may fit beside this one.
+    DONE.notify_all();
+    Some(Ticket(me))
 }
 
 /// `WEFT_COMPILE_MEMORY_GB`: the compiles' budget over the idle commit in GB, in place of half
@@ -111,14 +166,23 @@ fn budget() -> Option<u64> {
     })
 }
 
-/// The starts held and the highest commit seen since the last call (for the warm's log line),
-/// and the ceiling.
-pub(crate) fn take_stats() -> (u32, u64, u64) {
+/// The starts held, the highest commit seen and the guesses in flight then, since the last call
+/// (for the warm's log line), and the ceiling and the commit its spell started from.
+pub(crate) fn take_stats() -> Stats {
     let mut s = STATE.lock().unwrap();
-    let out = (s.held, s.peak, s.ceiling);
+    let out = Stats { held: s.held, peak: s.peak, peak_guessed: s.peak_guessed, ceiling: s.ceiling, idle: s.idle_commit };
     s.held = 0;
     s.peak = 0;
+    s.peak_guessed = 0;
     out
+}
+
+pub(crate) struct Stats {
+    pub held: u32,
+    pub peak: u64,
+    pub peak_guessed: u64,
+    pub ceiling: u64,
+    pub idle: u64,
 }
 
 pub(crate) fn gb(bytes: u64) -> f64 {

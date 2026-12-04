@@ -2113,7 +2113,8 @@ impl VulkanBackend {
     fn prepare_warm(&mut self, descs: &[PipelineDesc], extras: &[&[Format]]) -> Vec<PreparedPipeline> {
         let tags = weft_render::crumb::take_tags();
         self.spirv_ahead(descs);
-        let mut seen = std::collections::HashSet::new();
+        // chiacraft (first-compile): each fragment's guess, once (`compile_gate::enter` keys it).
+        let mut guesses = std::collections::HashMap::new();
         descs
             .iter()
             .enumerate()
@@ -2123,12 +2124,20 @@ impl VulkanBackend {
                     .map_err(|e| log::warn!("warming {}: {}", d.label, e.0))
                     .ok()?;
                 p.tag = if tags.len() == descs.len() { tags.get(i) } else { tags.first() }.cloned();
-                // chiacraft: its memory guess for `compile_gate`.
-                let first = seen.insert((d.shader as *const Shader, d.fragment.unwrap_or(d.vertex)));
-                if first {
+                // chiacraft: its memory guess for `compile_gate`, and its fragment's key there: the
+                // first pipeline of a fragment to start carries the guess, whichever it is (a second
+                // one waits for the driver's compile or finds it cached).
+                let main = d.fragment.unwrap_or(d.vertex);
+                p.key = {
+                    use std::hash::{Hash, Hasher};
+                    let mut h = std::collections::hash_map::DefaultHasher::new();
+                    (d.shader.hash, main).hash(&mut h);
+                    h.finish().max(1)
+                };
+                p.guess = *guesses.entry(p.key).or_insert_with(|| {
                     let entries: Vec<&str> = std::iter::once(d.vertex).chain(d.fragment).collect();
-                    p.guess = compile_gate::guess(&d.shader.module, &entries);
-                }
+                    compile_gate::guess(&d.shader.module, &entries)
+                });
                 Some(p)
             })
             .collect()
@@ -2184,7 +2193,7 @@ impl VulkanBackend {
                 log::info!("warmed pipelines over 1 s: {}", all.join(", "));
             }
             // chiacraft: what `compile_gate` saw: the biggest guesses, the commit, the starts it held.
-            let (held, peak, ceiling) = compile_gate::take_stats();
+            let compile_gate::Stats { held, peak, peak_guessed, ceiling, idle } = compile_gate::take_stats();
             let mut guesses: Vec<(u64, usize)> = prepared
                 .iter()
                 .enumerate()
@@ -2196,10 +2205,15 @@ impl VulkanBackend {
                 .take(3)
                 .map(|&(g, i)| format!("{} ~{:.1} GB", name(i), compile_gate::gb(g)))
                 .collect();
+            // chiacraft (first-compile): what the compiles really took against their guesses at
+            // the peak (the guess's calibration on this machine's driver).
             log::info!(
-                "warm memory: peak commit {:.1} GB under a {:.1} GB ceiling, {held} starts held; biggest guesses {}",
+                "warm memory: peak commit {:.1} GB under a {:.1} GB ceiling ({:.1} GB over the idle {:.1} GB, ~{:.1} GB guessed in flight then), {held} starts held; biggest guesses {}",
                 compile_gate::gb(peak),
                 compile_gate::gb(ceiling),
+                compile_gate::gb(peak.saturating_sub(idle)),
+                compile_gate::gb(idle),
+                compile_gate::gb(peak_guessed),
                 biggest.join(", ")
             );
         }
@@ -2317,6 +2331,7 @@ impl VulkanBackend {
             buffers,
             pass,
             guess: 0,
+            key: 0,
             tag: None,
         })
     }
@@ -2477,10 +2492,11 @@ struct PreparedPipeline {
     set_layout: vk::DescriptorSetLayout,
     buffers: Vec<(u32, vk::DescriptorType)>,
     pass: vk::RenderPass,
-    /// chiacraft: what compiling it is guessed to commit (`compile_gate`); 0 outside a warm, and
-    /// for a pipeline whose fragment an earlier one of its batch already compiles (the driver
-    /// compiles a fragment once and the second waits for it).
+    /// chiacraft: what compiling it is guessed to commit (`compile_gate`); 0 outside a warm.
     guess: u64,
+    /// chiacraft (first-compile): its fragment's key for `compile_gate` (the driver compiles a
+    /// fragment once and a second pipeline with it waits for it); 0 outside a warm.
+    key: u64,
     /// chiacraft: the set it was warmed for (`weft_render::crumb::tag_next`), for the crash
     /// breadcrumb.
     tag: Option<weft_render::crumb::WarmTag>,
@@ -2603,7 +2619,7 @@ fn warm_batch(
                     // Behind, a pack's or a traced set's pipelines are logged as they start too.
                     let name = p.name();
                     // chiacraft: only as many at once as the memory holds (`compile_gate`).
-                    let Some(_ticket) = compile_gate::enter(p.guess, &name, stop) else { break };
+                    let Some(_ticket) = compile_gate::enter(p.guess, p.key, &name, stop) else { break };
                     // Flushed: a driver that aborts (LLVM out of memory, a fail-fast no handler sees,
                     // 3060 Laptop 11-29) still leaves the line in logs/latest.log.
                     if stop.is_some()
@@ -3090,7 +3106,7 @@ impl Backend for VulkanBackend {
         // layout made alike finds again.
         self.compile_threads
             .push(std::thread::spawn(move || unsafe {
-                let _ticket = compile_gate::enter(guess, &label, None);
+                let _ticket = compile_gate::enter(guess, 0, &label, None);
                 let started = std::time::Instant::now();
                 let stage = vk::PipelineShaderStageCreateInfo::default()
                     .stage(vk::ShaderStageFlags::COMPUTE)
