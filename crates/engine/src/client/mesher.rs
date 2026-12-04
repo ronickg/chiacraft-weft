@@ -106,7 +106,15 @@ fn emitter(
     }
     let l = |v: u8| u32::from(v.min(15));
     let q = (strength() * 4.0).round().clamp(1.0, 15.0) as u32;
-    let w = x as u32 | (y as u32) << 4 | (z as u32) << 8 | l(r) << 12 | l(g) << 16 | l(b) << 20 | u32::from(small()) << 24 | q << 25 | u32::from(flame) << 29;
+    let w = x as u32
+        | (y as u32) << 4
+        | (z as u32) << 8
+        | l(r) << 12
+        | l(g) << 16
+        | l(b) << 20
+        | u32::from(small()) << 24
+        | q << 25
+        | u32::from(flame) << 29;
     Some(u64::from(w) | u64::from(tex().saturating_add(1)) << 32)
 }
 
@@ -264,7 +272,9 @@ pub fn build(c: &Content, n: &Neighborhood, ctm: &super::ctm::Ctm) -> Mesh {
                         || c.light_strength(states[i]),
                         || c.light_small(states[i]),
                         || light_texture(c, &looks, states[i]),
-                        layout.residents(states[i]).any(|p| c.states[p.state as usize].flame),
+                        layout
+                            .residents(states[i])
+                            .any(|p| c.states[p.state as usize].flame),
                         x,
                         y,
                         z,

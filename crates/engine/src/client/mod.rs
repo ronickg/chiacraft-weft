@@ -6,6 +6,7 @@ pub mod cube_times;
 pub mod data_textures;
 pub mod entity_render;
 pub mod environment;
+pub mod flames;
 pub mod frame_look;
 pub mod froxels;
 pub mod gizmo;
@@ -34,7 +35,6 @@ pub mod weather;
 pub mod wires;
 pub mod world;
 pub mod world_render;
-pub mod flames;
 
 use std::time::Instant;
 
