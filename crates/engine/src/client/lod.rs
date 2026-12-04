@@ -1518,13 +1518,27 @@ fn mesh(
         }
         q
     };
+    let raw = faces.len() as u32;
     let faces = merged(faces);
+    let mut src = [0u32; quad_src::N];
+    src[quad_src::RAW] = raw;
+    for f in &faces {
+        let k = match (f.part, f.dir) {
+            (ALWAYS, 2 | 3) => quad_src::TOPS,
+            (ALWAYS, _) => quad_src::WALLS,
+            (BESIDE_CUBES, _) => quad_src::BESIDE,
+            _ => quad_src::SURFACE,
+        };
+        src[k] += 1;
+    }
     let mut parts: [Vec<[u32; 4]>; PARTS] = std::array::from_fn(|p| faces.iter().filter(|f| f.part == p).map(record).collect());
+    let before_cells = parts[ALWAYS].len();
     if cells {
         add_cells(&mut parts[ALWAYS], &mut lo, &mut hi, c, key, words, columns, &h, &face_of, &terrain.ctm);
     } else {
         add_structures(&mut parts[ALWAYS], &mut lo, &mut hi, c, key, words, columns, generated.as_ref(), &h, &face_of, &terrain.ctm);
     }
+    src[quad_src::CELLS] = (parts[ALWAYS].len() - before_cells) as u32;
     let room = MAX_QUADS.saturating_sub(parts.iter().map(Vec::len).sum());
     plant_mesh.truncate(room);
     let rank = |q: &[u32; 4]| super::mesher::DIR_RANK[((q[0] >> lod_face::DIR_SHIFT) & face::DIR_MASK) as usize] as usize;
@@ -1552,7 +1566,50 @@ fn mesh(
         parts[FOREST] = forest.instances;
     }
     counts[FOREST][0] = parts[FOREST].len() as u32;
+    src[quad_src::PLANTS] = counts[PLANTS][0];
+    src[quad_src::FOREST] = counts[FOREST][0];
+    quad_src::put(key, src);
     (parts.concat(), counts, (lo, hi))
+}
+
+/// chiacraft (farcost, 12-04): where a meshed far tile's quads come from, for the 60 s "lod quad
+/// sources" line (the Manager's far land cost: which levels and which parts make the quads).
+/// Kept beside the meshes, not in them, so the mesh cache is unchanged; a tile from the cache has
+/// none (counted as unknown).
+mod quad_src {
+    use super::TileKey;
+    use rustc_hash::FxHashMap;
+    use std::sync::Mutex;
+
+    /// The terrain's faces before merging (all parts).
+    pub const RAW: usize = 0;
+    /// After merging: the ground's tops and bottoms, its walls, skirts beside the cubes, surfaces.
+    pub const TOPS: usize = 1;
+    pub const WALLS: usize = 2;
+    pub const BESIDE: usize = 3;
+    pub const SURFACE: usize = 4;
+    /// Added unmerged: cells or structures (`add_cells`, `add_structures`), plants, forest instances.
+    pub const CELLS: usize = 5;
+    pub const PLANTS: usize = 6;
+    pub const FOREST: usize = 7;
+    pub const N: usize = 8;
+    pub const NAMES: [&str; N] = ["raw", "tops", "walls", "beside", "surface", "cells", "plants", "forest"];
+
+    static MAP: Mutex<Option<FxHashMap<TileKey, [u32; N]>>> = Mutex::new(None);
+
+    pub fn put(key: TileKey, src: [u32; N]) {
+        MAP.lock().unwrap().get_or_insert_with(FxHashMap::default).insert(key, src);
+    }
+
+    pub fn get(key: &TileKey) -> Option<[u32; N]> {
+        MAP.lock().unwrap().as_ref().and_then(|m| m.get(key).copied())
+    }
+
+    pub fn retain(keep: impl Fn(&TileKey) -> bool) {
+        if let Some(m) = MAP.lock().unwrap().as_mut() {
+            m.retain(|k, _| keep(k));
+        }
+    }
 }
 
 /// chiacraft (cave-sky, 12-03): the far mesher's time per tile and the part of it `open_reach`
@@ -2900,7 +2957,9 @@ impl Lod {
             }
         }
         let land = self.land_height(c, cam);
-        let hidden = land.is_some_and(|h| cam.y < (h - UNDERGROUND) as f64);
+        // chiacraft (farcost): `core:lod_show` 0 hides them too (kept, not drawn), to measure their cost.
+        let shown = config::try_by_name("core:lod_show").is_none_or(|id| config::get(id) != 0.0);
+        let hidden = !shown || land.is_some_and(|h| cam.y < (h - UNDERGROUND) as f64);
         // Above the loaded cubes the tiles also fill the middle of the view.
         let spill = self
             .terrain
@@ -4455,6 +4514,30 @@ impl Lod {
                 .filter(|(_, (_, n))| **n > 0)
                 .map(|(l, (q, n))| format!("L{l} {n} tiles {:.2}M", *q as f64 / 1e6))
                 .collect();
+            // chiacraft (farcost): the same set by where its quads come from, per level.
+            let mut by_src = [[0u64; quad_src::N]; MAX_LEVEL as usize + 1];
+            for k in &self.wanted {
+                if let Some(src) = quad_src::get(k) {
+                    for (t, v) in by_src[k.level as usize].iter_mut().zip(src) {
+                        *t += v as u64;
+                    }
+                }
+            }
+            if self.made_quads.len() > 1 << 16 {
+                let wanted = &self.wanted;
+                quad_src::retain(|k| wanted.contains(k));
+            }
+            let src_line: Vec<String> = by_src
+                .iter()
+                .enumerate()
+                .filter(|(_, v)| v.iter().any(|&n| n > 0))
+                .map(|(l, v)| {
+                    let parts: Vec<String> =
+                        quad_src::NAMES.iter().zip(v).map(|(n, q)| format!("{n} {}k", q / 1000)).collect();
+                    format!("L{l}: {}", parts.join(" "))
+                })
+                .collect();
+            log::info!("lod quad sources (wanted, k quads): {}", src_line.join(" | "));
             log::info!(
                 "lod wanted quads: {:.2}M of the budget's {:.2}M in {} tiles ({} not meshed or GPU-made); {}; floor {}",
                 total as f64 / 1e6,

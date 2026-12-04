@@ -727,6 +727,8 @@ pub struct WorldRenderer {
     bake_compiled: crate::gpu_layout::Bake,
     /// Distant terrain quads drawn, before the occlusion test.
     pub lod_drawn: u64,
+    /// chiacraft (farcost): `lod_drawn` by the tiles' level (the BENCH line's far quads by level).
+    pub lod_drawn_level: [u64; 8],
 }
 
 /// Block shaders: `fn shade(p: BlockPixel) -> vec4<f32>` in `shaders/block/<name>.wgsl`, for
@@ -998,6 +1000,7 @@ impl WorldRenderer {
             prewarm_started: false,
             calm_level: 0,
             lod_drawn: 0,
+            lod_drawn_level: [0; 8],
         };
         // The calm sets only speed a calm scene up (the plain ones draw it the same meanwhile):
         // compiled behind, the world opens without them (the 3060 laptop: 34 of the 56
@@ -3320,6 +3323,7 @@ impl WorldRenderer {
         // Layer 0 its ground (kind 3, 6 or 7 as above), 1 its forest, 2 its see-through surfaces.
         let mut lod: Vec<(DrawRecord, [i32; 6])> = Vec::new();
         self.lod_drawn = 0;
+        self.lod_drawn_level = [0; 8];
         let masked = [-(self.lod_half as i32) * 16, (self.lod_half as i32 + 1) * 16];
         for &(key, fade) in &self.lod_draw {
             let Some(&(a, counts, (y0, y1), spill)) = self.lod.get(&key) else { continue };
@@ -3356,8 +3360,10 @@ impl WorldRenderer {
             let origin =
                 [o.x / 16 - cam_cube.x - pad, -cam_cube.y, o.y / 16 - cam_cube.z - pad, crate::gpu_layout::lod_draw_data(key.level, fade)];
             use super::lod::{ALWAYS, BESIDE_CUBES, FOREST, PLANTS, SURFACE};
+            let level = (key.level as usize).min(7);
             let mut draw = |layer: u8, s: u32, len: u32| {
                 self.lod_drawn += len as u64;
+                self.lod_drawn_level[level] += len as u64;
                 let args =
                     DrawIndexedArgs { indices: len * 6, instances: 1, first_index: 0, vertex_offset: (s * 4) as i32, first_instance: 0 };
                 let kind = if layer == 0 { ground_kind } else { 3 };

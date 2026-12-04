@@ -5323,7 +5323,7 @@ fn report_frame(r: &mut Running, dt: f64, now: Instant) {
         if b.done() {
             let extra = match &r.game {
                 Some(g) => format!(
-                    "pos {:.1} {:.1} {:.1}, cubes {}, draws {}, faces {}k, lod {} tiles {}k quads {}k drawn, entities {}, regions {}",
+                    "pos {:.1} {:.1} {:.1}, cubes {}, draws {}, faces {}k, lod {} tiles {}k quads {}k drawn ({}), entities {}, regions {}",
                     g.client.player.pos.x,
                     g.client.player.pos.y,
                     g.client.player.pos.z,
@@ -5333,6 +5333,16 @@ fn report_frame(r: &mut Running, dt: f64, now: Instant) {
                     g.client.lod_stats().0,
                     g.client.lod_stats().2 / 1000,
                     g.client.render.lod_drawn / 1000,
+                    // chiacraft (farcost): drawn far quads by level, k.
+                    g.client
+                        .render
+                        .lod_drawn_level
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, n)| **n > 0)
+                        .map(|(l, n)| format!("L{l} {}k", n / 1000))
+                        .collect::<Vec<_>>()
+                        .join(" "),
                     g.client.entities.len(),
                     g.server.as_ref().map_or(0, |s| s.regions())
                 ),
