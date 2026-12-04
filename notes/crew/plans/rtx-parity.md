@@ -193,3 +193,40 @@ GPU-compute lock: while Ronald's Pixel Art Renderer holds it ("pixel-rf", CUDA) 
 GPU, but no benches or frame times; it is never taken or deleted by us. Builds may overlap at low priority.
 
 Not done here: no account, firewall or security changes; the Remix consent box is Ronald's alone.
+
+## PARKED (12-03, 22:5x; Ronald: "focus more on the Bliss look first ... pause the RTX stuff for now")
+
+No RTX runs queued; nothing of ours is running or locked on the 5090. A fresh session starts here, then
+`remix-gap.md`'s "Parked 12-03" section for the open rows.
+
+- **Branch** `claude/rtx-parity-1203-1b69fa` (worktree `.claude/worktrees/rtx-parity-1203-1b69fa`), head
+  e118d29a1. Dev 9554ad522 is merged in (59c6e2164); niced `cargo check --workspace --all-targets`
+  clean, naga 27 ok. **READY sent to Manager, not merged into dev yet.** Already in dev: exact alpha
+  (152) and the real sun disc (153, 4.65 as made), merged as 533a1810c.
+- **Waiting in the branch for that merge:**
+  - 4c47de7ae, the leaf speckle fix. The engine prelude's `RT_CUTOUT_AT` (ENGINE_CHANGES line) under
+    `base:look_pt_cutout_drawn` (157, on as made): the tracer's test of a drawn surface decides
+    cutouts by where the raster drew them. d159 results:
+    - untraced leaf pixels 6.3 % to the panes behind them only;
+    - dots over 40 above the 5x5 median 47 to 4-5 (subsurface off 2);
+    - over 3x 147 to 40-54 (subsurface off 21: just above the Manager's 0-21 bar on that count; flagged in READY);
+    - cherry and cathedral leaves lose a pale speckle; no new edge artefacts.
+  - 62d9e357a: `look_pt_sss_walk` (155, 0 as made). It did nothing (d155). **Open: remove it** (slot
+    and code path), as 157's first try was reverted (f765baf04).
+  - The speckle write-up: `notes/RTX_SHOWCASE.md`, "The nave's leaf speckle".
+- **Next step when RTX resumes:** merge current dev, then a nave/cherry/cathedral look of the merged
+  dev, then remix-gap's open rows by its order. The shade's +4.3 at the nave is the sky's own
+  brightness, not the tracing (rt-accuracy s2: the traced sky = the quadrature within 1 %): rows 27
+  and 39.
+- **Tools** (`~/Coding/chiacraft-archive/tester-tools/rtx-parity`):
+  - `chain_dNNN.sh` + `dNNN_ours.txt`: deploy3.sh of the branch head into `E:\chiacraft`, then
+    weft_run11.sh. d155-d159 are the latest models. Copy chain_d157b/d158 for a no-deploy shot run
+    on the deployed exe; chain_d159 deploys and books a shot.
+  - `ptprobe_read.py`: reads `core:pt_probe` files (raw linear pt_out: diffuse, specular, the air and
+    its kind; kind < 0.5 = untraced).
+  - `leafdots.py`: the leaf-mass dot count (crop 1600-1690 x 250-500).
+  - `shadercheck5/`: naga with the traced variants, pointed at this worktree (pass the repo path).
+- **Sheets:** `~/Coding/chiacraft-archive/images/rtx-parity/2026-12-03/d139..d159/`. Remix references:
+  `~/Coding/chiacraft-archive/references/remix_showcase2/`.
+- **Pack option slots** (RTX 117-119, 140-159): 155 walk (to remove), 156 lamp sphere (rt-accuracy),
+  157 cutout drawn. 158-159 free.
