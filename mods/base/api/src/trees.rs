@@ -83,15 +83,21 @@ static OYSTER_MUSHROOM: Block = Block::named("base:oyster_mushroom");
 static TURKEY_TAIL: Block = Block::named("base:turkey_tail");
 static SULPHUR_SHELF: Block = Block::named("base:sulphur_shelf");
 
-/// The shelf fungus on a dead tree `t`: a bracket fungus, else (a quarter each, by its seed) an
-/// oyster mushroom or turkey-tail.
+/// The shelf fungus on a dead tree `t`: a quarter each, by its seed, an oyster mushroom,
+/// turkey-tail, sulphur shelf or bracket fungus. The seed is mixed first: a wild tree's is only 32
+/// bits (`h >> 32`), so its bit 32 on was always 0 and every shelf an oyster mushroom (12-04).
 fn shelf(t: &TreeAt) -> u32 {
-    match t.seed >> 32 & 3 {
+    match shelf_pick(t.seed) {
         0 => OYSTER_MUSHROOM.id(),
         1 => TURKEY_TAIL.id(),
         2 => SULPHUR_SHELF.id(),
         _ => BRACKET_FUNGUS.id(),
     }
+}
+
+/// Which of the four shelves (0 to 3) a dead tree of seed `seed` grows.
+fn shelf_pick(seed: u64) -> u64 {
+    seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 62
 }
 
 /// A tree's crown, by its log's tag.
@@ -811,6 +817,22 @@ fn put_with_branches(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// All four shelf fungi grow on wild dead wood, whose seeds are 32 bits (`h >> 32`): the pick
+    /// read bits 32-33 and gave only oyster mushrooms (12-04, the 5090 find: no turkey-tail or
+    /// bracket fungus in five woods).
+    #[test]
+    fn every_shelf_fungus_grows() {
+        let mut n = [0u32; 4];
+        for seed in 0..4000u64 {
+            let h = hash(seed, 3, 5, 7) >> 32;
+            if h >> 30 & 1 == 0 {
+                n[shelf_pick(h) as usize] += 1;
+            }
+        }
+        let all: u32 = n.iter().sum();
+        assert!(n.iter().all(|&k| k * 6 > all), "each about a quarter: {n:?}");
+    }
 
     /// Every simple crown in every layer of its stand stays inside the tree scatters' reach (8
     /// sideways, `worldgen.rs`) and under their 32 up, or a cube's edge would cut it off.
