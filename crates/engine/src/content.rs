@@ -180,6 +180,8 @@ pub struct StateInfo {
     pub sound_absorption: f32,
     /// Has the `conductor` tag (part of energy networks).
     pub conductor: bool,
+    /// chiacraft: has the `flame` tag (`abi::comp::FLAME`): its light flickers.
+    pub flame: bool,
     /// Liquid id (`Content::liquids`) for liquid blocks.
     pub liquid: Option<u16>,
 
@@ -3087,6 +3089,7 @@ fn flatten_components(states: &mut [StateInfo], components: &Components, ids: &I
         s.conductor = ids
             .conductor
             .is_some_and(|c| components.has(comps::BLOCK, st, c));
+        s.flame = id(abi::comp::FLAME).is_some_and(|c| components.has(comps::BLOCK, st, c));
         s.hardness = f32_of(st, abi::comp::HARDNESS).unwrap_or(s.hardness);
         s.friction = f32_of(st, abi::comp::FRICTION).unwrap_or(s.friction);
         s.drag = f32_of(st, abi::comp::DRAG).unwrap_or(s.drag);

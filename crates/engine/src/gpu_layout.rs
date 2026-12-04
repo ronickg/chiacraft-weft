@@ -691,7 +691,7 @@ wgsl_types! {
     f32 => "f32", 4, 4, u32 => "u32", 4, 4, i32 => "i32", 4, 4,
     [f32; 2] => "vec2<f32>", 8, 8, [f32; 3] => "vec3<f32>", 16, 12, [f32; 4] => "vec4<f32>", 16, 16,
     [u32; 4] => "vec4<u32>", 16, 16, [i32; 4] => "vec4<i32>", 16, 16,
-    [[f32; 4]; 3] => "array<vec4<f32>, 3>", 16, 48, [[f32; 4]; 4] => "mat4x4<f32>", 16, 64, [[f32; 4]; 6] => "array<vec4<f32>, 6>", 16, 96, [[f32; 4]; 8] => "array<vec4<f32>, 8>", 16, 128, [[f32; 4]; 12] => "array<vec4<f32>, 12>", 16, 192, [[f32; 4]; 16] => "array<vec4<f32>, 16>", 16, 256, [[f32; 4]; 20] => "array<vec4<f32>, 20>", 16, 320, [[f32; 4]; 24] => "array<vec4<f32>, 24>", 16, 384, [[f32; 4]; 48] => "array<vec4<f32>, 48>", 16, 768,
+    [[f32; 4]; 3] => "array<vec4<f32>, 3>", 16, 48, [[f32; 4]; 4] => "mat4x4<f32>", 16, 64, [[f32; 4]; 6] => "array<vec4<f32>, 6>", 16, 96, [[f32; 4]; 8] => "array<vec4<f32>, 8>", 16, 128, [[f32; 4]; 12] => "array<vec4<f32>, 12>", 16, 192, [[f32; 4]; 16] => "array<vec4<f32>, 16>", 16, 256, [[f32; 4]; 20] => "array<vec4<f32>, 20>", 16, 320, [[f32; 4]; 24] => "array<vec4<f32>, 24>", 16, 384, [[f32; 4]; 32] => "array<vec4<f32>, 32>", 16, 512, [[f32; 4]; 48] => "array<vec4<f32>, 48>", 16, 768,
     GpuSky => "Sky", 16, core::mem::size_of::<GpuSky>(),
 }
 
@@ -978,6 +978,14 @@ gpu_struct! {
         /// each side, kept between frames; `shadow_mid` all zeros while off.
         pub shadow_mid_view_proj: [[f32; 4]; 4],
         pub shadow_mid: [f32; 4],
+        /// chiacraft (living fire, `client::flames`): x how many of `flames` hold one (0 to
+        /// `FLAMES`), yzw unused.
+        pub flame_info: [f32; 4],
+        /// The flames nearest the camera (blocks whose light is a flame's, `abi::comp::FLAME`, and
+        /// warm lights in hand or on bodies), nearest first: xyz the middle of its cell, camera
+        /// relative; w its light level (its brightest channel, 1..15) plus, in the fraction, a
+        /// number of its own (0..0.96, by its cell), so each flickers on its own.
+        pub flames: [[f32; 4]; crate::client::flames::FLAMES],
     }
 }
 
@@ -2543,7 +2551,7 @@ mod tests {
         assert_eq!(corner_light([200, 3, 15, 16]), 15 | 3 << 4 | 15 << 8 | 15 << 12);
         let q = quad_pos([-2.0, 0.5, 61.9375]);
         assert_eq!([q & quad::POS_MASK, (q >> quad::POS_BITS) & quad::POS_MASK, q >> (2 * quad::POS_BITS)], [0, 40, 1023]);
-        let l = lod_record(4, [1023, -300, 5], [1024, 7, 1], 9, 3, 2, 9, [15, 4, 13]);
+        let l = lod_record(4, [1023, -300, 5], [1024, 7, 1], 9, 5, 2, 9, [15, 4, 13]);
         assert_eq!(lod_cover_pattern(&l), None);
         let mut cover = l;
         cover[3] |= 1 << lod_face::COVER_SHIFT;
@@ -2553,7 +2561,7 @@ mod tests {
         assert_eq!(l[0] & lod_face::POS_MASK, 1023);
         assert_eq!((l[0] >> lod_face::Z_SHIFT) & lod_face::POS_MASK, 5);
         assert_eq!((l[0] >> lod_face::DIR_SHIFT) & face::DIR_MASK, 4);
-        assert_eq!((l[0] >> lod_face::TINT_SHIFT) & tint::MASK, 3);
+        assert_eq!((l[0] >> lod_face::TINT_SHIFT) & tint::MASK, 5);
         assert_eq!((l[0] >> lod_face::SKY_SHIFT) & 7, 4);
         assert_eq!(((l[2] << 16) as i32) >> 16, -300);
         let wide = (1 << lod_face::SIZE_BITS) - 1;
