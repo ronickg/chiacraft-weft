@@ -603,8 +603,10 @@ pub static BLISS_MATCH: [(&Config<f32>, f32, f32); 22] = [
     // as before from lv14). They show where the air has mist: a dry dawn has none.
     (&LOOK_MIST_DOMES, 1.0, 1.0),
     (&LOOK_MIST_DAWN_TINT, 1.0, 1.0),
-    // The sun's shadows to 128 blocks, then the sky light's mask (the condition matrix, 11-24).
-    (&LOOK_SHADOW_REACH, 128.0, 128.0),
+    // The sun's shadows to 192 blocks, then the sky light's mask (the condition matrix, 11-24; 192
+    // since 12-04, Ronald: "yes" to sharp sun shadows to 192 like Bliss's, r27: at 128 the mid map's
+    // soft edges began on the hillsides Bliss draws sharp).
+    (&LOOK_SHADOW_REACH, 192.0, 192.0),
     // The sun's glow one smooth lobe, as Bliss's sky (11-25).
     (&LOOK_SKY_LOBE, 1.0, 1.0),
 ];
@@ -746,7 +748,7 @@ pub fn register(r: &mut Registry) {
     crate::developer::page(r.config(&LOOK_BANK_DENSE).float(0.0, 0.0, 5.0));
     crate::developer::page(r.config(&LOOK_BANK_SUN).float(0.0, 0.0, 5.0));
     crate::developer::page(r.config(&LOOK_BANK_SHADE).float(0.0, 0.0, 10.0));
-    crate::developer::page(r.config(&LOOK_SHADOW_REACH).float(128.0, 0.0, 1024.0));
+    crate::developer::page(r.config(&LOOK_SHADOW_REACH).float(192.0, 0.0, 1024.0));
     crate::developer::page(r.config(&LOOK_BANK_FALL).float(0.0, 0.0, 4.0));
     crate::developer::page(r.config(&LOOK_BANK_EDGE).float(0.0, 0.0, 1.0));
     crate::developer::page(r.config(&LOOK_BANK_TOP).float(0.0, 0.0, 2.0));
