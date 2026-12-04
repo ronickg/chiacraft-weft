@@ -3003,6 +3003,12 @@ fn vs_lod(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> V
     if fine_leaf && (ct & 256u) == 0u {
         w = 6u;
     }
+    // `look_crown_test` 2048 (debug, r26 F2 dark patch): each face drawn in its class's colour
+    // (`lod_color`): w 10 merged leaf cell, 11 a finer tile's leaf face, 12 far plant, 13 grass wall,
+    // 14 other covered, 15 other.
+    if (ct & 2048u) != 0u {
+        w = select(select(select(select(select(15u, 14u, covered), 13u, grass_wall), 12u, plant), 11u, fine_leaf), 10u, cell_leaves);
+    }
     out.kind = vec4(tint_kind, select(1u, 3u, partial), (data & LOD_DRAW_FADE_MASK) + 1u, w);
     var tint = vec3(1.0);
     if covered {
@@ -3391,6 +3397,9 @@ fn far_tile_color(in_far: VOut, water: bool) -> vec4<f32> {
         }
         return vec4(plain_shade(in, albedo, ao).rgb, SOLID_ALPHA);
     }
+    if (u32(fantasy_opt(OPT_CROWN_TEST)) & 2048u) != 0u {
+        return vec4(1.0, 0.1, 0.9, SOLID_ALPHA);
+    }
     var pre: vec3<f32>;
     if water {
         pre = far_water_lit(in);
@@ -3582,6 +3591,12 @@ fn fs_forest(in_forest: VOut) -> @location(0) vec4<f32> {
 }
 
 fn lod_color(in_lod: VOut) -> vec4<f32> {
+    // `look_crown_test` 2048: `vs_lod`'s face classes (debug): cell green, fine leaf cyan, plant
+    // yellow, grass wall orange, other covered blue, other grey; the coarsest tiles magenta.
+    if in_lod.kind.w >= 10u {
+        let cls = array<vec3<f32>, 6>(vec3(0.1, 0.9, 0.1), vec3(0.1, 0.9, 0.9), vec3(0.95, 0.9, 0.1), vec3(1.0, 0.5, 0.05), vec3(0.15, 0.25, 1.0), vec3(0.5));
+        return vec4(cls[min(in_lod.kind.w - 10u, 5u)], 1.0);
+    }
     // What `vs_lod` always sets, set here again as constants: the compiler then drops the lighting
     // paths they rule out (block shaders, glow textures, placed lights, plants), which it cannot see
     // through the interpolants. The same colours from a smaller shader (Android port, 11-06).

@@ -526,7 +526,8 @@ pub static LOOK_SUN_WHITE: Config<f32> = Config::named("look_sun_white");
 /// 256 leaves a finer far tile's leaf faces (textured, not merged) as before 12-03 (since then they are lit
 /// the same way, without the clumps). 512 (a test): near leaf cubes take their mip from the texel footprint's longer
 /// side, as the GPU's own choice (Bliss's), not its shorter (`sample_cutout`). 1024 (a test): a leaf face's holes
-/// with leaves behind them show those leaves' own colour, not a third of it (`backed_hole`).
+/// with leaves behind them show those leaves' own colour, not a third of it (`backed_hole`). 2048 (debug): far faces in
+/// their class's colour (`vs_lod`, `lod_color`; the coarsest tiles magenta).
 /// World.wgsl `vs_lod`, `lod_color`.
 pub static LOOK_CROWN_TEST: Config<f32> = Config::named("look_crown_test");
 /// How far grass and flowers stand, in blocks (Ronald, 12-03, on the r25 crops: "the grass on Bliss is
@@ -856,7 +857,7 @@ pub fn register(r: &mut Registry) {
     crate::developer::page(r.config(&LOOK_EXPOSURE_LIFT).float(0.0, 0.0, 2.0));
     crate::developer::page(r.config(&LOOK_HUE_KEEP).float(0.0, 0.0, 1.0));
     crate::developer::page(r.config(&LOOK_SUN_WHITE).float(0.0, 0.0, 1.0));
-    crate::developer::page(r.config(&LOOK_CROWN_TEST).float(0.0, 0.0, 2047.0));
+    crate::developer::page(r.config(&LOOK_CROWN_TEST).float(0.0, 0.0, 4095.0));
     crate::developer::page(r.config(&LOOK_GRASS_REACH).float(1024.0, 0.0, 1024.0));
     crate::developer::page(r.config(&LOOK_MIST_CLOCK).float(0.0, 0.0, 3.0));
     crate::developer::page(r.config(&LOOK_BLISS).bool(true));
