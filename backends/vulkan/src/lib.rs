@@ -649,7 +649,7 @@ impl VulkanBackend {
                 let mut sub = vk::PhysicalDeviceSubgroupProperties::default();
                 let mut p2 = vk::PhysicalDeviceProperties2::default().push_next(&mut sub);
                 instance.get_physical_device_properties2(pdev, &mut p2);
-                let ballot = sub.supported_operations.contains(vk::SubgroupFeatureFlags::BALLOT | vk::SubgroupFeatureFlags::VOTE);
+                let ballot = sub.supported_operations.contains(vk::SubgroupFeatureFlags::BALLOT);
                 // The pages, and a few slots spare for what else a stage samples (none today).
                 let pages = limits
                     .max_per_stage_descriptor_sampled_images
