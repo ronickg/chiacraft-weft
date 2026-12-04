@@ -26,7 +26,9 @@ def gui(dp):
 
 
 def tex(name, side, alpha):
-    im = Image.open(f"{TEX}/{name}.png").convert("RGBA").resize((side, side), Image.NEAREST)
+    im = Image.open(f"{TEX}/{name}.png").convert("RGBA")
+    # As the engine draws a picture (`ui.wgsl` `sharp_uv`): crisp texels when enlarged, filtered when smaller.
+    im = im.resize((side, side), Image.NEAREST if side >= im.size[0] else Image.BILINEAR)
     a = im.getchannel("A").point(lambda v: round(v * alpha))
     im.putalpha(a)
     return im

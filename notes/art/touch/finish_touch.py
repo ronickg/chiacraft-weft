@@ -3,14 +3,25 @@ touch textures. The faces become see-through (the rims stay solid: the HUD fades
 `core:touch_opacity`), and the states are made in code from the approved drawing, as the
 game-art skill says: the pressed button's face in the UI guide's amber, the held knob brighter.
 
-    python3 notes/art/touch/finish_touch.py <dir with art.py's *_px.png> crates/engine/assets/textures/gui
+Smoothing (Ronald, 12-04: "should look smoother not so choppy", then "maybe fix pixels here a
+little, as it seems a little choppy"): every part is traced as smooth shapes, vector-like. Each
+colour of the drawing is a region; the regions, blown up 16-32x, are blurred a fraction of a
+texel and each fine pixel takes the colour whose region is strongest there, so stairs become
+curves and straight edges stay straight. That is then averaged down to about the size it is drawn
+on a phone (plates 256, icons 128), which anti-aliases every edge; the engine filters a picture
+drawn smaller than its pixels (`ui.wgsl`, `sharp_uv`). The plates' outer edge is cut as an exact
+circle.
+
+    ~/.venvs/blocky/bin/python notes/art/touch/finish_touch.py <dir with art.py's *_px.png> crates/engine/assets/textures/gui
 """
 import colorsys
 import math
 import os
 import sys
 
+import numpy as np
 from PIL import Image
+from scipy.ndimage import gaussian_filter
 
 SRC, DST = sys.argv[1], sys.argv[2]
 # The UI guide's orange (#e47c02), its light (#f6b24e) and dark (#d0730a) edges, a deeper band.
@@ -19,56 +30,6 @@ AMBER = [(0x8a, 0x3e, 0x05), (0xb8, 0x5a, 0x04), (0xd0, 0x73, 0x0a), (0xe4, 0x7c
 
 def load(name):
     return Image.open(os.path.join(SRC, name + "_px.png")).convert("RGBA")
-
-
-def scale2x(im):
-    """EPX/Scale2x: twice the size, stairs on diagonals and curves filled in (no new colours)."""
-    w, h = im.size
-    src = im.load()
-    out = Image.new("RGBA", (w * 2, h * 2))
-    dst = out.load()
-    for y in range(h):
-        for x in range(w):
-            p = src[x, y]
-            a = src[x, y - 1] if y > 0 else p
-            b = src[x + 1, y] if x < w - 1 else p
-            c = src[x - 1, y] if x > 0 else p
-            d = src[x, y + 1] if y < h - 1 else p
-            e0 = a if c == a and c != d and a != b else p
-            e1 = b if a == b and a != c and b != d else p
-            e2 = c if d == c and d != b and c != a else p
-            e3 = d if b == d and b != a and d != c else p
-            dst[2 * x, 2 * y], dst[2 * x + 1, 2 * y] = e0, e1
-            dst[2 * x, 2 * y + 1], dst[2 * x + 1, 2 * y + 1] = e2, e3
-    return out
-
-
-def smooth(im, times=2):
-    """Ronald, 12-04: "should look smoother not so choppy". The drawing 4x finer with its curves
-    filled in, so a 64-texel disc stretched over 200 screen pixels steps by one pixel, not four."""
-    for _ in range(times):
-        im = scale2x(im)
-    return im
-
-
-def round_edge(im, inset=0.0, ss=4):
-    """An anti-aliased circle for the outer edge: alpha by how much of each texel the ideal disc
-    covers (`ss` x `ss` samples), so the rim is round, not stepped."""
-    w, h = im.size
-    cx, cy = w / 2, h / 2
-    r = min(w, h) / 2 - inset
-    px = im.load()
-    for y in range(h):
-        for x in range(w):
-            if not px[x, y][3]:
-                continue
-            inside = sum(
-                math.hypot(x + (i + 0.5) / ss - cx, y + (j + 0.5) / ss - cy) <= r for i in range(ss) for j in range(ss)
-            )
-            if inside < ss * ss:
-                rr, g, b, a = px[x, y]
-                px[x, y] = (rr, g, b, round(a * inside / (ss * ss)))
-    return im
 
 
 def face_mask(im, dark=80, inner=0.86):
@@ -117,30 +78,72 @@ def brighter(im, f=1.32, sat=1.15):
     return out
 
 
+def trace(im, size, fine=4, sigma=0.5):
+    """The drawing as smooth shapes at `size` px: each colour a region, blown up to `size * fine`,
+    blurred `sigma` of a source texel, the strongest region winning each fine pixel, then averaged
+    `fine` x `fine` (premultiplied, so no dark fringe on see-through edges)."""
+    a = np.array(im.convert("RGBA"))
+    a[a[..., 3] == 0] = 0  # one "nothing" region
+    flat = a.reshape(-1, 4)
+    colours, labels = np.unique(flat, axis=0, return_inverse=True)
+    labels = labels.reshape(a.shape[:2])
+    k = size * fine // a.shape[0]
+    up = np.repeat(np.repeat(labels, k, 0), k, 1)
+    best = np.full(up.shape, -1.0, np.float32)
+    win = np.zeros(up.shape, np.int32)
+    for i in range(len(colours)):
+        m = gaussian_filter((up == i).astype(np.float32), sigma * k, mode="nearest")
+        take = m > best
+        best[take] = m[take]
+        win[take] = i
+    rgba = colours[win].astype(np.float32) / 255
+    rgba[..., :3] *= rgba[..., 3:4]
+    n = size
+    rgba = rgba.reshape(n, fine, n, fine, 4).mean(axis=(1, 3))
+    alpha = rgba[..., 3:4]
+    rgba[..., :3] = np.where(alpha > 0, rgba[..., :3] / np.maximum(alpha, 1e-6), 0)
+    return Image.fromarray(np.clip(rgba * 255 + 0.5, 0, 255).astype(np.uint8), "RGBA")
+
+
+def round_edge(im, ss=4):
+    """An exact circle for the outer edge: alpha by how much of each pixel the disc covers."""
+    w, h = im.size
+    cx, cy, r = w / 2, h / 2, min(w, h) / 2
+    a = np.array(im).astype(np.float32)
+    ys, xs = np.mgrid[0:h, 0:w].astype(np.float32)
+    cover = np.zeros((h, w), np.float32)
+    for i in range(ss):
+        for j in range(ss):
+            cover += np.hypot(xs + (i + 0.5) / ss - cx, ys + (j + 0.5) / ss - cy) <= r
+    a[..., 3] *= cover / (ss * ss)
+    return Image.fromarray(np.clip(a + 0.5, 0, 255).astype(np.uint8), "RGBA")
+
+
 def save(im, name):
     im.save(os.path.join(DST, name + ".png"))
     with open(os.path.join(DST, name + ".gui"), "w") as f:
         f.write("scaling = stretch\n")
 
 
-button = smooth(load("touch_button"))
+PLATE = 256
+button = load("touch_button")
 m = face_mask(button)
-save(round_edge(see_through(button, m, 0.8)), "touch_button")
+save(round_edge(trace(see_through(button, m, 0.8), PLATE)), "touch_button")
 # Pressed: amber, and solid (the rest of the button is the HUD's fade).
-save(round_edge(see_through(amber(button, m), m, 0.9)), "touch_button_pressed")
+save(round_edge(trace(see_through(amber(button, m), m, 0.9), PLATE)), "touch_button_pressed")
 
-stick = smooth(load("touch_stick"))
+stick = load("touch_stick")
 m = face_mask(stick, dark=70, inner=0.9)
-save(round_edge(see_through(stick, m, 0.45)), "touch_stick")
+save(round_edge(trace(see_through(stick, m, 0.45), PLATE)), "touch_stick")
 
-knob = smooth(load("touch_knob"), 3)
-save(round_edge(knob.copy()), "touch_knob")
-save(round_edge(brighter(knob)), "touch_knob_pressed")
+knob = load("touch_knob")
+save(round_edge(trace(knob, PLATE)), "touch_knob")
+save(round_edge(trace(brighter(knob), PLATE)), "touch_knob_pressed")
 
+# Icons: drawn 63-94 px on the phones (half a 42-47 GUI button at scale 3-4), so 128.
 for icon in ["touch_pause", "touch_chat", "touch_inventory", "touch_jump", "touch_sneak", "touch_grid", "touch_gridless"]:
     p = os.path.join(SRC, icon + "_px.png")
     if os.path.exists(p):
-        # Icons stay crisp pixels, as the font beside them: smoothed, the grid's squares went to dots.
-        Image.open(p).convert("RGBA").save(os.path.join(DST, icon + ".png"))
+        trace(Image.open(p), 128, sigma=0.42).save(os.path.join(DST, icon + ".png"))
     else:
         print("missing", icon)
