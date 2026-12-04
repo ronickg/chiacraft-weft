@@ -164,6 +164,11 @@ pub struct VulkanBackend {
     /// chiacraft: each batch warming behind's pipelines compiled so far, of how many
     /// (`warm_progress`).
     warm_counts: Vec<(u64, std::sync::Arc<std::sync::atomic::AtomicUsize>, usize)>,
+    /// chiacraft (first-compile-3): the pipelines batches warming behind built, kept for
+    /// `create_pipeline` to take instead of building them again from the cache on the main thread
+    /// (a world shader's 29 took 315 ms there on the 5090, a 504 ms frame at a settings change).
+    /// One not taken within `MADE_BEHIND_KEEP` is let go.
+    made_behind: Vec<MadeBehind>,
     warm_next: u64,
     compiling: std::sync::Arc<std::sync::atomic::AtomicUsize>,
     compiled: std::sync::Arc<std::sync::atomic::AtomicBool>,
@@ -888,6 +893,7 @@ impl VulkanBackend {
                 compile_threads: Vec::new(),
                 warm_behind: Vec::new(),
                 warm_counts: Vec::new(),
+                made_behind: Vec::new(),
                 warm_next: 0,
                 compiling: Default::default(),
                 compiled: Default::default(),
@@ -2106,6 +2112,21 @@ impl VulkanBackend {
 
     /// `create_pipeline`, with `extra` color images after the motion image (`create_pipeline_mrt`).
     fn create_pipeline_with(&mut self, desc: &PipelineDesc, extra: &[Format]) -> Result<PipelineId, Error> {
+        // chiacraft (first-compile-3): built behind already: taken as it is.
+        if !self.made_behind.is_empty() {
+            let ident = pipeline_ident(desc, extra);
+            if let Some(i) = self.made_behind.iter().position(|m| m.ident == ident) {
+                let m = self.made_behind.swap_remove(i);
+                self.make_stats.0 += 1;
+                return Ok(PipelineId(self.pipelines.insert(Pipeline {
+                    raw: m.raw,
+                    layout: m.layout,
+                    set_layout: m.set_layout,
+                    bind_point: vk::PipelineBindPoint::GRAPHICS,
+                    buffers: m.buffers,
+                })));
+            }
+        }
         weft_render::compiling(&desc.label);
         let prep = std::time::Instant::now();
         let p = self.prepare_pipeline(desc, extra);
@@ -2148,6 +2169,7 @@ impl VulkanBackend {
                     .map_err(|e| log::warn!("warming {}: {}", d.label, e.0))
                     .ok()?;
                 p.tag = if tags.len() == descs.len() { tags.get(i) } else { tags.first() }.cloned();
+                p.ident = pipeline_ident(d, extras.get(i).copied().unwrap_or(&[]));
                 // chiacraft: its memory guess for `compile_gate`, and its fragment's key there: the
                 // first pipeline of a fragment to start carries the guess, whichever it is (a second
                 // one waits for the driver's compile or finds it cached).
@@ -2170,7 +2192,7 @@ impl VulkanBackend {
     /// After `warm_batch`: its caches merged into the kept one, what it took logged, its parts
     /// destroyed.
     fn finish_warm(&mut self, done: WarmDone) {
-        let WarmDone { own, mut took, prepared, threads, started } = done;
+        let WarmDone { own, made, mut took, prepared, threads, started } = done;
         if !own.is_empty() {
             if let Err(e) = unsafe { self.device.merge_pipeline_caches(self.pipeline_cache, &own) } {
                 log::warn!("merging the warmed pipelines: {e:?}");
@@ -2241,9 +2263,22 @@ impl VulkanBackend {
                 biggest.join(", ")
             );
         }
-        for p in prepared {
+        let now = std::time::Instant::now();
+        for (i, p) in prepared.into_iter().enumerate() {
+            unsafe { p.destroy_modules(&self.device) };
+            // chiacraft (first-compile-3): one it built is kept with its layouts (`made_behind`).
+            if let Some(&(_, raw)) = made.iter().find(|m| m.0 == i) {
+                self.made_behind.push(MadeBehind {
+                    ident: p.ident,
+                    raw,
+                    layout: p.layout,
+                    set_layout: p.set_layout,
+                    buffers: p.buffers,
+                    at: now,
+                });
+                continue;
+            }
             unsafe {
-                p.destroy_modules(&self.device);
                 self.device.destroy_pipeline_layout(p.layout, None);
                 self.device
                     .destroy_descriptor_set_layout(p.set_layout, None);
@@ -2364,6 +2399,7 @@ impl VulkanBackend {
             pass,
             guess: 0,
             key: 0,
+            ident: 0,
             tag: None,
         })
     }
@@ -2529,6 +2565,8 @@ struct PreparedPipeline {
     /// chiacraft (first-compile): its fragment's key for `compile_gate` (the driver compiles a
     /// fragment once and a second pipeline with it waits for it); 0 outside a warm.
     key: u64,
+    /// chiacraft (first-compile-3): `pipeline_ident` of its desc; 0 outside a warm.
+    ident: u64,
     /// chiacraft: the set it was warmed for (`weft_render::crumb::tag_next`), for the crash
     /// breadcrumb.
     tag: Option<weft_render::crumb::WarmTag>,
@@ -2572,8 +2610,33 @@ fn clean_size(file: &std::path::Path) -> Option<u64> {
 /// A batch `warm_batch` compiled: the caches it compiled into (to merge into the kept one),
 /// each pipeline's seconds by its place in `prepared`, and `prepared` (destroyed by
 /// `VulkanBackend::finish_warm`).
+/// chiacraft (first-compile-3): a pipeline a batch warming behind built (`VulkanBackend::made_behind`).
+struct MadeBehind {
+    ident: u64,
+    raw: vk::Pipeline,
+    layout: vk::PipelineLayout,
+    set_layout: vk::DescriptorSetLayout,
+    buffers: Vec<(u32, vk::DescriptorType)>,
+    at: std::time::Instant,
+}
+
+/// How long a pipeline built behind waits to be taken (`VulkanBackend::made_behind`).
+const MADE_BEHIND_KEEP: std::time::Duration = std::time::Duration::from_secs(180);
+
+/// chiacraft (first-compile-3): everything a graphics pipeline is made from, so one built behind
+/// is handed out only for the very same.
+fn pipeline_ident(desc: &PipelineDesc, extra: &[Format]) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    (desc.shader.hash, desc.vertex, desc.fragment, desc.cull_back, desc.motion).hash(&mut h);
+    format!("{:?} {:?} {:?} {:?} {:?}", desc.color, desc.depth, desc.blend, desc.topology, extra).hash(&mut h);
+    h.finish()
+}
+
 struct WarmDone {
     own: Vec<vk::PipelineCache>,
+    /// chiacraft (first-compile-3): what a batch warming behind built, by its index in `prepared`.
+    made: Vec<(usize, vk::Pipeline)>,
     took: Vec<(f32, usize)>,
     prepared: Vec<PreparedPipeline>,
     threads: usize,
@@ -2618,9 +2681,11 @@ fn warm_batch(
     stop: Option<&std::sync::atomic::AtomicBool>,
     count: Option<&std::sync::atomic::AtomicUsize>,
     quiet: Option<fn()>,
+    keep: bool,
 ) -> WarmDone {
     let next = std::sync::atomic::AtomicUsize::new(0);
     let took = std::sync::Mutex::new(Vec::new());
+    let made = std::sync::Mutex::new(Vec::new());
     // chiacraft: each thread's cache starts from the kept one's data (`seed`), else a warm never
     // finds what is already compiled and recompiles all of it (11-29: a pack swap on the 5090
     // compiled its 22 pipelines again for 276 s, on the main thread, after warming them behind).
@@ -2635,7 +2700,7 @@ fn warm_batch(
     let caches = if own.is_empty() && !prepared.is_empty() { vec![shared] } else { own.clone() };
     std::thread::scope(|scope| {
         for &cache in &caches {
-            let (next, took, prepared) = (&next, &took, &prepared);
+            let (next, took, prepared, made) = (&next, &took, &prepared, &made);
             scope.spawn(move || {
                 if let Some(start) = quiet {
                     start();
@@ -2678,6 +2743,7 @@ fn warm_batch(
                         c.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                     }
                     match built {
+                        Ok(raw) if keep => made.lock().unwrap().push((i, raw)),
                         Ok(raw) => unsafe { device.destroy_pipeline(raw, None) },
                         Err(e) => {
                             log::warn!("warming a pipeline: {e:?} ({name})");
@@ -2695,7 +2761,7 @@ fn warm_batch(
             });
         }
     });
-    WarmDone { own, took: took.into_inner().unwrap(), prepared, threads: caches.len(), started }
+    WarmDone { own, made: made.into_inner().unwrap(), took: took.into_inner().unwrap(), prepared, threads: caches.len(), started }
 }
 
 /// `vkCreateGraphicsPipelines` for `p`: where the driver compiles (MoltenVK: SPIRV-Cross to MSL,
@@ -3043,7 +3109,7 @@ impl Backend for VulkanBackend {
         if !behind {
             let threads = warm_threads(prepared.len());
             let seed = self.pipeline_cache_seed(prepared.len());
-            let done = warm_batch(&self.device, self.pipeline_cache, &seed, prepared, threads, started, None, None, None);
+            let done = warm_batch(&self.device, self.pipeline_cache, &seed, prepared, threads, started, None, None, None, false);
             self.finish_warm(done);
             return 0;
         }
@@ -3074,13 +3140,27 @@ impl Backend for VulkanBackend {
         // Never the kept cache: the threads have caches of their own (else they share none, and
         // a pipeline made meanwhile compiles alone as before), merged into it by `warming`.
         let t = std::thread::spawn(move || {
-            warm_batch(&device, vk::PipelineCache::null(), &seed, prepared, threads, started, Some(&flag), Some(&count), quiet)
+            warm_batch(&device, vk::PipelineCache::null(), &seed, prepared, threads, started, Some(&flag), Some(&count), quiet, true)
         });
         self.warm_behind.push((ticket, t, stop));
         ticket
     }
 
     fn warming(&mut self, ticket: u64) -> bool {
+        // chiacraft (first-compile-3): built behind and never asked for: let go.
+        if self
+            .made_behind
+            .iter()
+            .any(|m| m.at.elapsed() > MADE_BEHIND_KEEP)
+        {
+            let (old, kept): (Vec<_>, Vec<_>) = std::mem::take(&mut self.made_behind)
+                .into_iter()
+                .partition(|m| m.at.elapsed() > MADE_BEHIND_KEEP);
+            self.made_behind = kept;
+            for m in old {
+                self.defer(Deferred::Pipeline(m.raw, m.layout, m.set_layout));
+            }
+        }
         let mut i = 0;
         while i < self.warm_behind.len() {
             // Merged only with no `precompile` thread in the kept cache: its merge is not
@@ -3821,6 +3901,12 @@ impl Drop for VulkanBackend {
         }
         unsafe {
             self.device.device_wait_idle().ok();
+            for m in std::mem::take(&mut self.made_behind) {
+                self.device.destroy_pipeline(m.raw, None);
+                self.device.destroy_pipeline_layout(m.layout, None);
+                self.device
+                    .destroy_descriptor_set_layout(m.set_layout, None);
+            }
             // Streamline frees its own before the device goes.
             self.upscaler = None;
             for i in 0..self.frames.len() {
