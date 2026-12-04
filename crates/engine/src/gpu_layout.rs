@@ -1821,6 +1821,7 @@ pub fn prelude(shader: &str, common: &str) -> String {
     s.push_str(if ground { GROUND_MAP_ON } else { GROUND_MAP_OFF });
     s.push_str(CALM_OFF);
     s.push_str(DRY_OFF);
+    s.push_str(&bake_consts(shader));
     s.push_str(common);
     s.push('\n');
     let has_cloud_cache = matches!(shader, "sky.wgsl" | "world.wgsl");
@@ -1833,6 +1834,52 @@ pub fn prelude(shader: &str, common: &str) -> String {
              fn cloud_cache_value(view: Scene, cell: vec2<i32>, band: i32) -> u32 { return 0xffffffffu; }
              fn rain_exposed(view: Scene, rel: vec3<f32>) -> bool { return true; }\n",
         );
+    }
+    s
+}
+
+/// chiacraft: the look switches the world shader is composed with as constants (`packs::bake_wanted`,
+/// a pack's `bake` line): `BAKED`, `BAKE_HDR`, `BAKE_FRAME_LOOK` and `BAKE_OPT_<slot>` for each baked
+/// option, so a pack's code a switch leaves out is not in the world's pipelines at all. Every other
+/// shader has the same names, `BAKED` false and the rest 0 (its source the same whatever the
+/// values), and reads the uniforms as before; those are held at the values the world's pipelines in
+/// use were baked with (`bake_in_use`) until the new ones are in, so every pass switches together.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Bake {
+    pub hdr: bool,
+    pub frame_look: bool,
+    /// (slot in `Scene::options`, value).
+    pub opts: Vec<(usize, f32)>,
+}
+
+static BAKE_PRELUDE: std::sync::RwLock<Option<Bake>> = std::sync::RwLock::new(None);
+static BAKE_IN_USE: std::sync::RwLock<Option<Bake>> = std::sync::RwLock::new(None);
+
+/// What the world shader composed next bakes (`Bake`).
+pub fn set_bake_prelude(bake: Bake) {
+    *BAKE_PRELUDE.write().unwrap() = Some(bake);
+}
+
+/// What the world's pipelines in use were baked with: `Scene::options` holds these slots at these
+/// values (`Client::scene`) until pipelines baked otherwise are in.
+pub fn set_bake_in_use(bake: Bake) {
+    *BAKE_IN_USE.write().unwrap() = Some(bake);
+}
+
+pub fn bake_in_use() -> Option<Bake> {
+    BAKE_IN_USE.read().unwrap().clone()
+}
+
+fn bake_consts(shader: &str) -> String {
+    let baked = shader == "world.wgsl";
+    let bake = if baked { BAKE_PRELUDE.read().unwrap().clone().unwrap_or_default() } else { Bake::default() };
+    let mut s =
+        format!("const BAKED: bool = {baked};\nconst BAKE_HDR: bool = {};\nconst BAKE_FRAME_LOOK: bool = {};\n", bake.hdr, bake.frame_look);
+    // The names from the pack's list itself, so a shader composed before any world (the sky at
+    // the title) has them too.
+    for slot in crate::packs::bake_slots() {
+        let v = bake.opts.iter().find(|o| o.0 == slot).map_or(0.0, |o| o.1);
+        s.push_str(&format!("const BAKE_OPT_{slot}: f32 = {v:?};\n"));
     }
     s
 }

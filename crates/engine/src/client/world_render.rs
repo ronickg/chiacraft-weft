@@ -414,6 +414,8 @@ struct PendingReload {
     /// chiacraft: with the path tracer (`core:path_traced`).
     pt: bool,
     ground: bool,
+    /// chiacraft: the look switches it was composed with (`gpu_layout::Bake`).
+    bake: crate::gpu_layout::Bake,
     ticket: u64,
     started: std::time::Instant,
 }
@@ -651,6 +653,8 @@ pub struct WorldRenderer {
     pub rt_reload: bool,
     /// Whether the world shader was composed with the ground map (`gpu_layout::set_ground_prelude`).
     ground_compiled: bool,
+    /// chiacraft: what the world shader was last composed with (`gpu_layout::Bake`).
+    bake_compiled: crate::gpu_layout::Bake,
     /// Distant terrain quads drawn, before the occlusion test.
     pub lod_drawn: u64,
 }
@@ -732,6 +736,8 @@ impl WorldRenderer {
         crate::gpu_layout::set_rt_prelude(rt_compiled);
         let ground_compiled = crate::settings::ground_map();
         crate::gpu_layout::set_ground_prelude(ground_compiled);
+        let bake_compiled = crate::packs::bake_wanted();
+        crate::gpu_layout::set_bake_prelude(bake_compiled.clone());
         let started = std::time::Instant::now();
         let mut calm = [None, None];
         let made = world_shader(assets)
@@ -756,6 +762,7 @@ impl WorldRenderer {
             m => m,
         };
         let ((face_pipes, quad_pipes, lod_pipe), shader, slots) = made?;
+        crate::gpu_layout::set_bake_in_use(bake_compiled.clone());
         let fade_pipes = Self::fade_pipelines(gpu, &shader);
         let lod_open_pipe = Self::lod_open_pipeline(gpu, &shader, "fs_lod_open");
         let lod_end_pipe = Self::lod_open_pipeline(gpu, &shader, "fs_lod_end");
@@ -904,6 +911,7 @@ impl WorldRenderer {
             pt_light_image: None,
             rt_reload: false,
             ground_compiled,
+            bake_compiled,
             calm_sets: {
                 log::info!("world shader ready in {:.1} s", started.elapsed().as_secs_f32());
                 [None, None]
@@ -1138,6 +1146,7 @@ impl WorldRenderer {
         let rt = false;
         crate::gpu_layout::set_rt_prelude(rt);
         crate::gpu_layout::set_ground_prelude(crate::settings::ground_map());
+        crate::gpu_layout::set_bake_prelude(crate::packs::bake_wanted());
         let shader = match world_shader(assets) {
             Ok((s, _)) => s,
             Err(e) => {
@@ -1989,6 +1998,13 @@ impl WorldRenderer {
         crate::settings::ground_map() != self.ground_compiled
     }
 
+    /// chiacraft: a look switch the world shader bakes (`packs::bake_slots`) changed since it was
+    /// composed: `reload_shaders_behind` composes it anew, the pipelines in use drawing on (and
+    /// `Scene::options` held at their values) until the new ones are compiled.
+    pub fn bake_switch(&self) -> bool {
+        crate::packs::bake_options() != self.bake_compiled.opts
+    }
+
     /// Recompiles the world shader; keeps the old pipelines when the new source has errors.
     pub fn reload_shaders(&mut self, gpu: &mut dyn Backend, textures: &GameTextures, assets: &crate::assets::Assets) {
         self.reload_with(gpu, textures, assets, false, false);
@@ -2030,12 +2046,13 @@ impl WorldRenderer {
         // compiled for nothing (3060 laptop, 11-29).
         let pt = rt && rt::pt_setting();
         let ground = crate::settings::ground_map();
+        let bake = crate::packs::bake_wanted();
         // Already compiling for the same: `rt_switch` asks each frame until it is in.
         if behind
             && self
                 .reload_pending
                 .as_ref()
-                .is_some_and(|p| (p.rt, p.pt, p.ground) == (rt, pt, ground))
+                .is_some_and(|p| (p.rt, p.pt, p.ground, &p.bake) == (rt, pt, ground, &bake))
         {
             // chiacraft: asked and answered by the reload in flight. Left set (`set_rt` sets it each
             // frame until the traced shader is in), it reloaded the same traced set again right
@@ -2049,6 +2066,8 @@ impl WorldRenderer {
         self.rt_reload = false;
         self.ground_compiled = ground;
         crate::gpu_layout::set_ground_prelude(ground);
+        self.bake_compiled = bake.clone();
+        crate::gpu_layout::set_bake_prelude(bake.clone());
         let started = std::time::Instant::now();
         let composed = match world_shader(assets) {
             Ok(s) => s,
@@ -2081,7 +2100,12 @@ impl WorldRenderer {
         } else {
             Self::warm(gpu, &[&shader], Some(&shader), rt, pt_shader.as_ref(), Vec::new(), behind)
         };
-        let p = PendingReload { shader, slots, rt, pt, ground, ticket, started };
+        let p = PendingReload { shader, slots, rt, pt, ground, bake, ticket, started };
+        // chiacraft: one compiling behind for what was asked before (a switch flipped back and
+        // forth) is let go, its threads to this one.
+        if let Some(old) = self.reload_pending.take() {
+            gpu.cancel_warm(old.ticket);
+        }
         if behind {
             log::info!(
                 "world shader compiling behind (traced {rt}, path traced {pt}, ground map {ground}), the one in use drawing meanwhile"
@@ -2103,18 +2127,19 @@ impl WorldRenderer {
         }
         let p = self.reload_pending.take().unwrap();
         let rt = self.rt_wanted && self.rt.is_some() && self.rt_pack;
-        if (rt, crate::settings::ground_map()) != (p.rt, p.ground) {
+        if (rt, crate::settings::ground_map()) != (p.rt, p.ground) || crate::packs::bake_options() != p.bake.opts {
             log::info!("world shader compiled behind dropped: switched back meanwhile");
             return;
         }
         // As composed: making the pipelines composes the world shader again (`world_shader`).
         crate::gpu_layout::set_rt_prelude(p.rt);
         crate::gpu_layout::set_ground_prelude(p.ground);
+        crate::gpu_layout::set_bake_prelude(p.bake.clone());
         self.finish_reload_now(gpu, textures, assets, p);
     }
 
     fn finish_reload_now(&mut self, gpu: &mut dyn Backend, textures: &GameTextures, assets: &crate::assets::Assets, p: PendingReload) {
-        let PendingReload { shader, slots, rt, pt, started, .. } = p;
+        let PendingReload { shader, slots, rt, pt, bake, started, .. } = p;
         match Self::pipelines(gpu, &shader) {
             Ok((f, q, l)) => {
                 self.drop_calm(gpu);
@@ -2187,6 +2212,7 @@ impl WorldRenderer {
                 self.solid
                     .set_on(gpu, crate::packs::pack_uses("world.wgsl", "solid_at"));
                 self.calm_compose = true;
+                crate::gpu_layout::set_bake_in_use(bake);
                 log::info!("world shader reloaded in {:.1} s", started.elapsed().as_secs_f32());
             }
             Err(e) => log::error!("world shader: {e}"),

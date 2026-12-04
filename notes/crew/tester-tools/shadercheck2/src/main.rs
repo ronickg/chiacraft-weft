@@ -64,7 +64,20 @@ fn main() {
     let rd = |p: &str| std::fs::read_to_string(repo.join(p)).unwrap_or_else(|e| panic!("{p}: {e}"));
     let common = rd("crates/engine/assets/shaders/common.wgsl");
     let look = rd("mods/base/shaderpack/look.wgsl");
-    let pack = |f: &str| format!("// From vitals::air\nconst MIST_TOP: f32 = 18.0;\nconst TINT_SNOW: u32 = 4u;\n{look}\n{}", rd(&format!("mods/base/shaderpack/{f}")));
+    // The look switches the world shader bakes (`packs::bake_slots`, base's `look::BAKE`): with no
+    // pack.cfg here, a `BAKE_OPT_<slot>` constant for each slot look.wgsl names (first-compile-3).
+    let mut bake_slots: Vec<usize> = look
+        .split("BAKE_OPT_")
+        .skip(1)
+        .filter_map(|r| r[..r.find(|c: char| !c.is_ascii_digit()).unwrap_or(r.len())].parse().ok())
+        .collect();
+    bake_slots.sort();
+    bake_slots.dedup();
+    let bake_at = |v: f32| -> String { bake_slots.iter().map(|i| format!("const BAKE_OPT_{i}: f32 = {v:?};\n")).collect() };
+    // As made (every switch on): the world shader's; the others read the uniforms (`BAKED` false).
+    g::set_bake_prelude(g::Bake { hdr: true, frame_look: true, opts: Vec::new() });
+    let bake_on = bake_at(1.0);
+    let pack = |f: &str| format!("// From vitals::air\nconst MIST_TOP: f32 = 18.0;\nconst TINT_SNOW: u32 = 4u;\n{bake_on}{look}\n{}", rd(&format!("mods/base/shaderpack/{f}")));
     let read_effects = |kind: &str| -> Vec<(String, String)> {
         let dir = repo.join(format!("mods/base/assets/shaders/{kind}"));
         let mut v: Vec<(String, String)> = std::fs::read_dir(&dir)
@@ -175,6 +188,12 @@ fn main() {
         check(f, src.clone(), hooks);
         if *f == "world.wgsl" {
             check("world.wgsl (no ground map)", src.replacen(g::GROUND_MAP_ON, g::GROUND_MAP_OFF, 1), hooks);
+            // Baked with every switch off (`BAKE_HDR` false, the options 0).
+            let off = src
+                .replacen("const BAKE_HDR: bool = true;", "const BAKE_HDR: bool = false;", 1)
+                .replacen("const BAKE_FRAME_LOOK: bool = true;", "const BAKE_FRAME_LOOK: bool = false;", 1)
+                .replacen(&bake_on, &bake_at(0.0), 1);
+            check("world.wgsl (baked off)", off, hooks);
         }
         if src.contains("CALM") {
             let calm = src.replacen(g::CALM_OFF, g::CALM_ON, 1);

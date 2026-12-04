@@ -853,7 +853,7 @@ fn fs_shadow(in: VOut) {
     if slot_shader(in) != 0u {
         a = block_shade(slot_shader(in), BlockPixel(in.uv, vec4(1.0, 1.0, 1.0, a), vec3(-2.0), in.pos, scene.params.w)).a;
     }
-    if a < 0.5 || (in.kind.z != 0u && abs(dot(facing, light_dir())) < 0.3) {
+    if a < 0.5 || (in.kind.z != 0u && abs(dot(facing, shadow_light_dir())) < 0.3) {
         discard;
     }
 }
@@ -3491,7 +3491,7 @@ fn vs_forest_shadow(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii:
     let half = vec3(radius, f32(y >> 16u) * 0.5, radius);
     let center = vec3(f32(xz & 65535u) * scale, f32(i32(y << 16u) >> 16u) + half.y - 0.125, f32(xz >> 16u) * scale);
     let rel = finish(center, vec4<i32>(origins[ii].xyz, 0)).xyz;
-    let normal = light_dir();
+    let normal = shadow_light_dir();
     let yaw = atan2(normal.x, select(1.0, normal.z, dot(normal.xz, normal.xz) > 1e-12));
     let right = vec3(cos(yaw), 0.0, -sin(yaw));
     let up = cross(normal, right);
