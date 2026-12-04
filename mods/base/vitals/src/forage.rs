@@ -100,7 +100,7 @@ const ARAUCARIAS: &[&str] = &["animals:scrubland", "animals:floodplain", "animal
 const SCALE_CONIFERS: &[&str] = &["animals:red_dunes", "animals:scrubland", "animals:crags"];
 const BIRCHES: &[&str] = &["base:forest", "base:old_growth_forest", "base:birch_forest", "base:woodland_hardwoods"];
 
-pub const SOURCES: [Source; 100] = [
+pub const SOURCES: [Source; 101] = [
     // A tuft of tall grass feeds 2 (it fed 10): a grazer crops five tufts for what it used to eat
     // of one, so herds crop their ground as real ones do, 25-50% of a biome's regrowth in its
     // best season (`GRAZED`, Ronald 11-05: "Real levels, 25-50%"; with Animals' stocking).
@@ -293,6 +293,7 @@ pub const SOURCES: [Source; 100] = [
     // into the rains.
     browse("base:mesquite_leaves", Category::Leaves, 4, MESQUITE, GREEN),
     browse("base:mesquite_leaves", Category::Seeds, 4, MESQUITE, SUMMER_AUTUMN),
+    browse("base:palo_verde_leaves", Category::Leaves, 3, &["base:desert"], GREEN),
     browse("base:acuri_palm_leaves", Category::Seeds, 5, &["base:swamp"], AUTUMN_WINTER),
     browse("base:moriche_palm_leaves", Category::Fruit, 5, &["base:savanna", "base:swamp"], SPRING_SUMMER),
     // The Cretaceous's: araucaria, rich foliage and big cones late in the wet season; ginkgo
