@@ -1350,6 +1350,12 @@ impl WorldRenderer {
             return;
         }
         self.calm_compose = false;
+        // `WEFT_COMPOSE_MAIN`: composed on the main thread as before (an A/B).
+        if std::env::var_os("WEFT_COMPOSE_MAIN").is_some() {
+            let calm = Self::calm_shaders(assets);
+            self.warm_calm(gpu, calm);
+            return;
+        }
         let srcs = [false, true].map(|dry| crate::packs::compose_calm_src(assets, "world.wgsl", dry));
         let snippets = crate::shaders::snippets(assets, &HOOK);
         let prep = gpu.warm_prep();
@@ -2198,7 +2204,7 @@ impl WorldRenderer {
         self.calm_composing = None;
         // chiacraft (first-compile-4): behind and not traced, composed on a thread (`Composing`);
         // the sources made here, with the prelude just set.
-        if behind && !rt {
+        if behind && !rt && std::env::var_os("WEFT_COMPOSE_MAIN").is_none() {
             let src = crate::packs::compose_src(assets, "world.wgsl");
             let snippets = crate::shaders::snippets(assets, &HOOK);
             let prep = gpu.warm_prep();
