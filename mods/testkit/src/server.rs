@@ -36,6 +36,9 @@ static STASH: Storage = Storage::named("testkit:stash");
 static LIT: EntityEffect = EntityEffect::named("lit");
 /// Shows what is in its one slot.
 static PEDESTAL: Block = Block::named("pedestal");
+/// A plain block only tests place, the one whose properties `register` sets from outside its own
+/// registration (`tests::extend::block_properties`).
+static PROBE_BLOCK: Block = Block::named("probe_block");
 pub static COUNT_MARKS: Config<bool> = Config::named("count_marks");
 /// Every player who joins becomes an operator (level 4), for scripted runs of several games in
 /// one world: the host passes `--config testkit:op_joiners=true`, its own player already is one.
@@ -270,8 +273,12 @@ pub fn register(r: &mut Registry) {
         }
     });
     r.stack_component(&SECRET, abi::stack_flags::SERVER_ONLY | abi::stack_flags::NO_SAVE);
-    // Block properties are components: another mod's block glows blue (testkit is never shipped).
-    r.set("base:mossy_cobblestone", &LIGHT, [0, 0, 9]);
+    // Block properties are components: a block given blue light after its registration, by a
+    // set of its own (testkit is never shipped). Testkit's own block, placed only by the test:
+    // on base's mossy cobblestone (until 12-04) every scripted run had blue lamps in the world's
+    // mossy rocks, the path tracer's night forest glowing with them (gd_probe4).
+    r.block(&PROBE_BLOCK).texture("varied_cube").no_item();
+    r.set("testkit:probe_block", &LIGHT, [0, 0, 9]);
     // Switches for the tests of the extension mechanisms, off unless a test turns them on.
     r.config(&PROTECT_GOLD).bool(false).world();
     r.config(&PEACE).bool(false).world();
