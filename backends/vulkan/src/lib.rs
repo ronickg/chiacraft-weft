@@ -1250,9 +1250,9 @@ impl VulkanBackend {
     /// Writes the compiled pipelines out, if any were added: once a frame at most, as a phone's
     /// app may be ended without notice.
     fn save_pipeline_cache(&mut self) {
-        // chiacraft (first-compile-4): the last write still going: this one waits for the next.
+        // chiacraft (first-compile-4): the last write still going: what was added waits for the
+        // next call (its flags left as they are; setting them here saved again every frame).
         if self.cache_saver.as_ref().is_some_and(|t| !t.is_finished()) {
-            self.cache_dirty = true;
             return;
         }
         if let Some(t) = self.cache_saver.take() {
