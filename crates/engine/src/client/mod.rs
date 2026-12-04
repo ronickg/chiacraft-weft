@@ -656,6 +656,32 @@ pub struct ClientMenu {
     pub slots: Vec<ItemStack>,
     pub cursor: ItemStack,
     pub drag_targets: Vec<crate::net::DragSlot>,
+    confirmed_slots: Vec<ItemStack>,
+    confirmed_cursor: ItemStack,
+    confirmed_targets: Vec<crate::net::DragSlot>,
+    prediction_limits: Vec<u32>,
+    pending: std::collections::VecDeque<PendingMenuAction>,
+    click_sequence: u32,
+}
+
+struct PendingMenuAction {
+    sequence: u32,
+    action: MenuAction,
+}
+
+enum MenuAction {
+    Click { slot: u32, button: u8, shift: bool },
+    Drag { slots: Vec<u32>, button: u8 },
+}
+
+impl PendingMenuAction {
+    fn message(&self, window: u32) -> ToServer {
+        let sequence = self.sequence;
+        match &self.action {
+            MenuAction::Click { slot, button, shift } => ToServer::Click { window, sequence, slot: *slot, button: *button, shift: *shift },
+            MenuAction::Drag { slots, button } => ToServer::Drag { window, sequence, slots: slots.clone(), button: *button },
+        }
+    }
 }
 
 pub struct DragPreview {
@@ -664,6 +690,160 @@ pub struct DragPreview {
 }
 
 impl ClientMenu {
+    fn new(kind: u32, window: u32, owner: u64, block: u32, name: String, slots: Vec<ItemStack>, prediction_limits: Vec<u32>) -> Self {
+        Self {
+            kind,
+            window,
+            owner,
+            block,
+            name,
+            confirmed_slots: slots.clone(),
+            slots,
+            cursor: ItemStack::EMPTY,
+            drag_targets: Vec::new(),
+            confirmed_cursor: ItemStack::EMPTY,
+            confirmed_targets: Vec::new(),
+            prediction_limits,
+            pending: Default::default(),
+            click_sequence: 0,
+        }
+    }
+
+    fn replay_clicks(&mut self) {
+        let c = content();
+        self.slots.clone_from(&self.confirmed_slots);
+        self.cursor = self.confirmed_cursor;
+        self.drag_targets.clone_from(&self.confirmed_targets);
+        let def = &c.game.menus[self.kind as usize];
+        let grid = if def.on_change.is_none() && def.on_take.is_none() && def.on_tick.is_none() {
+            crate::server::menu::grid_of(c, self.kind)
+        } else {
+            None
+        };
+        let stack = |slots: &[ItemStack], i: u32| slots.get(i as usize).copied().unwrap_or_default();
+        for pending in &self.pending {
+            if c.item_fluid.contains_key(&self.cursor.item) {
+                break;
+            }
+            let (slot, button) = match &pending.action {
+                MenuAction::Click { slot, button, shift: false } if *button <= 1 || *button == crate::server::menu::PICK_SAME => {
+                    (*slot, *button)
+                }
+                MenuAction::Drag { slots, button } => {
+                    if slots
+                        .iter()
+                        .any(|&s| self.prediction_limits.get(s as usize).copied().unwrap_or(0) == 0)
+                    {
+                        break;
+                    }
+                    self.drag_targets = self.predicted_drag_targets(c);
+                    let preview = self.drag_preview(*button, slots);
+                    self.cursor = preview.cursor;
+                    for (slot, stack) in preview.slots {
+                        self.slots[slot as usize] = stack;
+                    }
+                    if let Some(grid) = &grid {
+                        self.slots[grid.out as usize] = crate::server::menu::craft_runs(c, grid, |i| stack(&self.slots, i))
+                            .map_or(ItemStack::EMPTY, |(r, ..)| r.result());
+                    }
+                    continue;
+                }
+                _ => break,
+            };
+            let at = slot as usize;
+            let limit = self.prediction_limits.get(at).copied().unwrap_or(0);
+            if button <= 1 && slot == u32::MAX {
+                if button == 0 || self.cursor.count <= 1 {
+                    self.cursor = ItemStack::EMPTY;
+                } else {
+                    self.cursor.count -= 1;
+                }
+                continue;
+            }
+            if let Some(grid) = grid.as_ref().filter(|g| g.out == slot && button <= 1) {
+                use crate::server::menu::{craft_runs, per_run};
+                let Some((recipe, cells, _)) = craft_runs(c, grid, |i| stack(&self.slots, i)) else { continue };
+                if !recipe.extras.pools.is_empty() {
+                    break;
+                }
+                let result = recipe.result();
+                let Some(cursor) = crate::stack::take_result(self.cursor, result, result.count, c.max_stack(&result)) else { continue };
+                let ingredients: Option<Vec<_>> = cells
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(i, k)| {
+                        k.map(|k| {
+                            let i = grid.first as usize + i;
+                            let (left, back) = crate::registry::use_ingredient(c, self.slots[i], recipe.uses[k], per_run(recipe, k), 1);
+                            if back.is_empty() {
+                                Some((i, left))
+                            } else if left.is_empty() && c.max_stack(&back) >= back.count {
+                                Some((i, back))
+                            } else {
+                                None
+                            }
+                        })
+                    })
+                    .collect();
+                let Some(ingredients) = ingredients else { break };
+                for (i, left) in ingredients {
+                    self.slots[i] = left;
+                }
+                self.cursor = cursor;
+                self.slots[at] = craft_runs(c, grid, |i| stack(&self.slots, i)).map_or(ItemStack::EMPTY, |(r, ..)| r.result());
+                continue;
+            }
+            if limit == 0 {
+                break;
+            }
+            let current = self.slots[at];
+            let change = if button == crate::server::menu::PICK_SAME {
+                let n = crate::stack::pick_same_count(self.cursor, current, c.max_stack(&current));
+                (n > 0).then(|| {
+                    (
+                        ItemStack { count: self.cursor.count + n, ..self.cursor },
+                        if n == current.count { ItemStack::EMPTY } else { ItemStack { count: current.count - n, ..current } },
+                    )
+                })
+            } else {
+                crate::stack::cursor_click(self.cursor, current, button, c.max_stack(&self.cursor).min(limit))
+            };
+            if let Some((cursor, stack)) = change {
+                self.cursor = cursor;
+                self.slots[at] = stack;
+                if let Some(grid) = grid
+                    .as_ref()
+                    .filter(|g| (g.first..g.first + g.len).contains(&slot))
+                {
+                    self.slots[grid.out as usize] =
+                        crate::server::menu::craft_runs(c, grid, |i| self.slots.get(i as usize).copied().unwrap_or_default())
+                            .map_or(ItemStack::EMPTY, |(r, ..)| r.result());
+                }
+            }
+        }
+        if self.cursor != self.confirmed_cursor || self.slots != self.confirmed_slots {
+            self.drag_targets = self.predicted_drag_targets(c);
+        } else {
+            self.drag_targets.clone_from(&self.confirmed_targets);
+        }
+    }
+
+    fn predicted_drag_targets(&self, c: &crate::content::Content) -> Vec<crate::net::DragSlot> {
+        self.slots
+            .iter()
+            .zip(&self.prediction_limits)
+            .enumerate()
+            .map(|(slot, (stack, &limit))| {
+                let room = if self.cursor.is_empty() || c.item_fluid.contains_key(&self.cursor.item) {
+                    0
+                } else {
+                    crate::stack::room_in(*stack, self.cursor, limit.min(c.max_stack(&self.cursor)))
+                };
+                crate::net::DragSlot { slot: slot as u32, room }
+            })
+            .collect()
+    }
+
     pub fn drag_preview(&self, button: u8, slots: &[u32]) -> DragPreview {
         let room = |slot: u32| {
             let i = slot as usize;
@@ -946,6 +1126,9 @@ pub struct Client {
     pub held_name: (ItemStack, Instant),
     /// Names of the players online, for completion.
     pub players: Vec<String>,
+    pub player_list: Vec<crate::net::PlayerListEntry>,
+    pub server_commands: Vec<crate::commands::CommandDef>,
+    pub player_list_revision: u64,
     /// Lines this player sent, oldest first (chat history).
     pub sent: Vec<String>,
     /// Mouse button and slots of a drag in progress in a menu.
@@ -1076,6 +1259,8 @@ pub struct Client {
     dead_for: Option<f32>,
     pub components: FxHashMap<u32, Vec<u8>>,
     pub menu: Option<ClientMenu>,
+    pending_menu: u32,
+    next_menu_request: u32,
     pub events: Vec<ClientEvent>,
     /// Mod channel messages waiting for their client handler.
     pub packets: Vec<(u32, Vec<u8>)>,
@@ -1094,6 +1279,7 @@ pub struct Client {
     /// This frame's gizmo shapes, from `collect_gizmos`.
     pub gizmo_lines: Vec<gizmo::Line>,
     pub gizmo_fills: Vec<gizmo::Fill>,
+    pub gizmo_tint: Option<u32>,
     pub gizmo_labels: Vec<gizmo::Label>,
     /// The block being broken (frame, block as in `Hit`) and how far.
     pub breaking: Option<(u64, IVec3, f32)>,
@@ -1162,7 +1348,7 @@ impl Client {
     /// Builds the gizmo lines and labels for this frame; labels behind opaque blocks are left out.
     pub fn collect_gizmos(&mut self) {
         let mut g = std::mem::take(&mut self.gizmos);
-        let (lines, fills, mut labels) = g.collect(self);
+        let (lines, fills, mut labels, tint) = g.collect(self);
         self.gizmos = g;
         let c = content();
         let eye = self.render_camera().pos;
@@ -1177,6 +1363,7 @@ impl Client {
             len < 24.0 && (len < 0.2 || physics::raycast(c, &opaque, eye, d / len, len - 0.1, weft_abi::ray::BLOCKS).is_none())
         });
         (self.gizmo_lines, self.gizmo_fills, self.gizmo_labels) = (lines, fills, labels);
+        self.gizmo_tint = tint;
     }
 
     /// Shows a line in the chat as if the server had sent it.
@@ -1432,6 +1619,9 @@ impl Client {
             picking: Vec::new(),
             last_click: None,
             players: Vec::new(),
+            player_list: Vec::new(),
+            server_commands: Vec::new(),
+            player_list_revision: 0,
             sent: Vec::new(),
             held_name: (ItemStack::EMPTY, Instant::now()),
             mode: GameMode::SURVIVAL,
@@ -1494,6 +1684,8 @@ impl Client {
             dead_for: None,
             components: FxHashMap::default(),
             menu: None,
+            pending_menu: 0,
+            next_menu_request: 0,
             events: Vec::new(),
             packets: Vec::new(),
             entity_components: FxHashMap::default(),
@@ -1505,6 +1697,7 @@ impl Client {
             gizmos: Default::default(),
             gizmo_lines: Vec::new(),
             gizmo_fills: Vec::new(),
+            gizmo_tint: None,
             gizmo_labels: Vec::new(),
             breaking: None,
             breaking_part: Default::default(),
@@ -1514,6 +1707,25 @@ impl Client {
 
     pub fn send(&mut self, m: ToServer) {
         self.conn.send(m);
+    }
+
+    pub fn click_menu(&mut self, slot: u32, button: u8, shift: bool) {
+        self.menu_action(MenuAction::Click { slot, button, shift });
+    }
+
+    pub fn drag_menu(&mut self, slots: Vec<u32>, button: u8) {
+        self.menu_action(MenuAction::Drag { slots, button });
+    }
+
+    fn menu_action(&mut self, action: MenuAction) {
+        let Some(menu) = &mut self.menu else { return };
+        menu.click_sequence += 1;
+        let pending = PendingMenuAction { sequence: menu.click_sequence, action };
+        if menu.window != 0 {
+            self.conn.send(pending.message(menu.window));
+        }
+        menu.pending.push_back(pending);
+        menu.replay_clicks();
     }
 
     pub fn leave(&mut self) {
@@ -1690,8 +1902,8 @@ impl Client {
         self.drag = None;
         self.sweep.clear();
         self.picking.clear();
-        if self.menu.take().is_some() {
-            self.conn.send(ToServer::CloseMenu);
+        if let Some(menu) = self.menu.take().filter(|m| m.window != 0) {
+            self.conn.send(ToServer::CloseMenu(menu.window));
         }
     }
 
@@ -2126,10 +2338,10 @@ impl Client {
                     }
                 }
                 if flying {
-                    let seen = physics::ObservedCells { cells: air_if_missing, dry: &dry };
+                    let seen = physics::ObservedCells { cells: air_if_missing, dry: &dry, bodies: &bodies };
                     step_player(&mut self.player, input, &seen, gravity, &bodies);
                 } else {
-                    let seen = physics::ObservedCells { cells: block, dry: &dry };
+                    let seen = physics::ObservedCells { cells: block, dry: &dry, bodies: &bodies };
                     step_player(&mut self.player, input, &seen, gravity, &bodies);
                 }
                 let entities = &self.entities;
@@ -2571,6 +2783,20 @@ impl Client {
         Some(p)
     }
 
+    fn preview_crafting_menu(&mut self, block: u32) -> u32 {
+        if self.menu.is_some() || self.pending_menu != 0 {
+            return 0;
+        }
+        let c = content();
+        let Some(kind) = c.block_of(block).opens else { return 0 };
+        let Some((slots, limits)) = crate::server::menu::preview(c, kind, self.player_id, &self.inventory) else { return 0 };
+        self.next_menu_request = self.next_menu_request.wrapping_add(1).max(1);
+        self.pending_menu = self.next_menu_request;
+        self.menu = Some(ClientMenu::new(kind, 0, 0, block, String::new(), slots, limits));
+        self.events.push(ClientEvent::OpenMenu);
+        self.pending_menu
+    }
+
     fn use_held(&mut self, input: &Input, dt: f64, look: DVec3, send_look: &mut LookOnce) {
         if let Some((held, _)) = &mut self.using {
             *held += dt as f32 * self.tick_rate as f32;
@@ -2593,6 +2819,7 @@ impl Client {
                 let at = self.hit_point(&hit, hit.block);
                 let look = look.as_vec3().to_array();
                 let placed = self.predict_place(&hit, at, look, sneak);
+                let menu_request = if !sneak && placed.is_none() { self.preview_crafting_menu(hit.state) } else { 0 };
                 self.conn.send(ToServer::Use {
                     pos: hit.block,
                     part: hit.part().in_cell(hit.block - hit.origin),
@@ -2603,6 +2830,7 @@ impl Client {
                     by_face: self.by_face_placement,
                     frame: hit.frame,
                     placed,
+                    menu_request,
                 });
             } else {
                 self.conn.send(ToServer::UseItem);
@@ -3137,7 +3365,15 @@ impl Client {
     }
 
     fn overlays(&self, _textures: &GameTextures) -> Vec<sky::Overlay> {
-        if !self.camera_has(crate::tag_bits::camera::EFFECTS) || self.hide_gui { Vec::new() } else { self.environment.overlays.clone() }
+        if !self.camera_has(crate::tag_bits::camera::EFFECTS) {
+            return Vec::new();
+        }
+        self.environment
+            .overlays
+            .iter()
+            .filter(|o| !self.hide_gui || o.show_without_hud)
+            .cloned()
+            .collect()
     }
 
     /// Like vanilla's block display ticks: random blocks around the player that name a particle
@@ -3169,13 +3405,20 @@ impl Client {
             let state = self.world.block(p);
             let Some((own, drip)) = kinds.get(state as usize) else { continue };
             for &kind in own {
-                // Vanilla's: over a torch, and out from the wall where it leans.
-                let wall = c
-                    .held_by(state)
-                    .map(|f| f as usize)
-                    .filter(|f| f / 2 != 1)
-                    .map(|f| crate::world::DIRS[f].as_dvec3());
-                let pos = (p.as_dvec3() + wall.map_or(DVec3::new(0.5, 0.7, 0.5), |d| DVec3::new(0.5, 0.92, 0.5) - d * 0.27)).to_array();
+                let info = &c.states[state as usize];
+                let tip = info
+                    .boxes
+                    .iter()
+                    .find(|b| b.tilt.degrees != 0.0 && b.tilt.axis[1].abs() < 0.5)
+                    .and_then(|b| mesher::box_face(b, 3))
+                    .map(|(corners, _)| {
+                        corners
+                            .into_iter()
+                            .map(|p| DVec3::from_array(p.map(f64::from)))
+                            .sum::<DVec3>()
+                            * 0.25
+                    });
+                let pos = (p.as_dvec3() + tip.map_or(DVec3::new(0.5, 0.7, 0.5), |tip| tip + DVec3::Y * 0.03)).to_array();
                 bursts.push(weft_abi::ParticleBurst {
                     kind,
                     pos: pos.into(),
@@ -3387,13 +3630,17 @@ impl Client {
         self.effect_swirls(a.entity, pos, dims, a.dt);
         // Bubbles from the eyes under a liquid that has them.
         let eye = pos + DVec3::Y * dims.eye;
-        let bubble = self.visible_liquid(eye).and_then(|l| {
-            let state = c.liquids[l as usize].first_state;
-            let id = c.components.id(weft_abi::comp::BUBBLE)?;
-            c.game
-                .catalog
-                .find(ek::PARTICLE, c.components.text(crate::components::BLOCK, state, id)?)
-        });
+        let bubble = k
+            .is(crate::tag_bits::entity::BREATH_BUBBLES)
+            .then(|| self.visible_liquid(eye))
+            .flatten()
+            .and_then(|l| {
+                let state = c.liquids[l as usize].first_state;
+                let id = c.components.id(weft_abi::comp::BUBBLE)?;
+                c.game
+                    .catalog
+                    .find(ek::PARTICLE, c.components.text(crate::components::BLOCK, state, id)?)
+            });
         if let Some(kind) = bubble.filter(|_| self.chance() < a.dt * 1.5) {
             self.particles.spawn(
                 &weft_abi::ParticleBurst {
@@ -3438,7 +3685,54 @@ impl Client {
                     crate::conditions::on_client(Some(self), id, &crate::conditions::Ask { pos: self.player.pos, ..Default::default() })
                 })
                 .collect(),
+            rain: self.look.falls,
+            biome_dist: self.biome_distances(cam.pos),
         }
+    }
+
+    fn biome_distances(&self, pos: DVec3) -> Vec<(u32, f32)> {
+        type Cache = Option<(IVec3, std::time::Instant, Vec<(u32, f32)>)>;
+        thread_local!(static CACHE: std::cell::RefCell<Cache> = const { std::cell::RefCell::new(None) });
+        let at = pos.floor().as_ivec3();
+        CACHE.with_borrow_mut(|cache| {
+            if let Some((block, when, found)) = cache
+                && *block == at
+                && when.elapsed() < std::time::Duration::from_secs(2)
+            {
+                return found.clone();
+            }
+            let found = self.sample_biomes(at);
+            *cache = Some((at, std::time::Instant::now(), found.clone()));
+            found
+        })
+    }
+
+    fn sample_biomes(&self, at: IVec3) -> Vec<(u32, f32)> {
+        const BIOME_SAMPLE_GAP: f32 = 4.0;
+        let reach = (content().game.music.iter())
+            .filter(|m| m.ambient > 0.0 && !m.biomes.is_empty())
+            .map(|m| m.biome_fade)
+            .fold(0.0, f32::max);
+        let mut found: Vec<(u32, f32)> = Vec::new();
+        let mut note = |biome: Option<u16>, distance: f32| {
+            let Some(biome) = biome.map(u32::from) else { return };
+            match found.iter_mut().find(|f| f.0 == biome) {
+                Some(f) => f.1 = f.1.min(distance),
+                None => found.push((biome, distance)),
+            }
+        };
+        note(self.world.biome_at(at), 0.0);
+        let mut ring = BIOME_SAMPLE_GAP;
+        while ring <= reach {
+            let n = ((std::f32::consts::TAU * ring / BIOME_SAMPLE_GAP).ceil() as usize).max(8);
+            for k in 0..n {
+                let angle = k as f32 / n as f32 * std::f32::consts::TAU;
+                let offset = IVec3::new((angle.cos() * ring).round() as i32, 0, (angle.sin() * ring).round() as i32);
+                note(self.world.biome_at(at + offset), ring);
+            }
+            ring += BIOME_SAMPLE_GAP;
+        }
+        found
     }
 
     pub(crate) fn play_audio(
@@ -3808,6 +4102,10 @@ impl Client {
 
     /// The block looked at: the world's or a structure's, whichever the ray enters first.
     fn raycast(&self, eye: DVec3, look: DVec3, reach: f64) -> Option<Hit> {
+        self.raycast_blocks(eye, look, reach, weft_abi::ray::BLOCKS)
+    }
+
+    fn raycast_blocks(&self, eye: DVec3, look: DVec3, reach: f64, flags: u32) -> Option<Hit> {
         let world = &self.world;
         let now = self.body_tick(self.body_clock - STEP + self.accum);
         let structures: Vec<(u64, physics::Transform, &dyn physics::Blocks)> = self
@@ -3820,7 +4118,34 @@ impl Client {
                     .map(|s| (id, e.place_at(now), s as &dyn physics::Blocks))
             })
             .collect();
-        physics::pick(content(), &world::SeenCells { world, air_if_missing: false }, &structures, eye, look, reach, weft_abi::ray::BLOCKS)
+        physics::pick(content(), &world::SeenCells { world, air_if_missing: false }, &structures, eye, look, reach, flags)
+    }
+
+    pub fn player_tag_anchor(&self, id: u64) -> Option<DVec3> {
+        let e = self.entities.get(&id)?;
+        let c = content();
+        if e.hidden_mode
+            || e.dying.is_some()
+            || e.effects.iter().any(|f| {
+                f.until > self.ticks()
+                    && c.game
+                        .entity_effects
+                        .get(f.id as usize)
+                        .is_some_and(|d| d.hides)
+            })
+        {
+            return None;
+        }
+        Some(e.pos + DVec3::Y * (e.dims().height + 0.28))
+    }
+
+    pub fn player_tag_visible(&self, eye: DVec3, pos: DVec3) -> bool {
+        let delta = pos - eye;
+        let distance = delta.length();
+        distance > 0.1
+            && self
+                .raycast_blocks(eye, delta / distance, distance, weft_abi::ray::BLOCKS | weft_abi::ray::SOLID)
+                .is_none()
     }
 
     /// Server tick (fractional) bodies are shown at when the client clock reads `clock`.
@@ -4975,6 +5300,7 @@ impl Client {
         early: &mut CommandList,
         frame: &FrameInfo,
         textures: &GameTextures,
+        signs: &[crate::gpu_layout::GpuBox],
         animate_lod: bool,
     ) -> bool {
         self.entity_render.local = self.player_id;
@@ -5213,6 +5539,7 @@ impl Client {
             &cracks,
             &self.gizmo_lines,
             &self.gizmo_fills,
+            signs,
             &mut hand_late,
         );
         drop(s);
@@ -5586,6 +5913,7 @@ fn step_player(p: &mut LocalPlayer, input: &Input, block: &impl physics::Cells, 
         sprint: swimming,
         swim_look: swimming.then(|| (p.pitch as f64).sin()),
         climb: p.climb,
+        swim_velocity: None,
     };
     let frame = physics::Frame { half_width: hw, height, gravity: g, moves: p.moves };
     let w = physics::walk(c, block, bodies, 0, &mut p.pos, &mut p.vel, p.on_ground, &ctl, &frame);

@@ -3,7 +3,8 @@
 //! (`blood_spot`, unsaved entities that shrink as they dry and go). A hungry hunter with no prey in sight follows the
 //! freshest spots it finds (`trail`, from `hunt.rs`): to the bleeding animal, or to its carcass if it bled out.
 
-use weft_sdk::ai::Goals;
+use goals::Goals;
+use goals::GoalsExt as _;
 use weft_sdk::*;
 
 use crate::ModelFile;

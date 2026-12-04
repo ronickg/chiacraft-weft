@@ -31,6 +31,8 @@ pub struct Entity {
     /// Flight requested this tick (`Host::entity_fly`, chiacraft): direction (any,
     /// unnormalized), speed factor. No gravity while it lasts.
     pub fly: Option<([f32; 3], f32)>,
+    pub(super) brain: Option<Box<super::brain::State>>,
+    pub(super) seen_hands: [u32; 2],
     /// Jump strength attribute when its walk was set (1 = vanilla's).
     pub jump_mul: f32,
     /// What its attributes say of how it moves this tick, which physics goes by.
@@ -161,6 +163,7 @@ pub struct Mining {
 pub struct Walk {
     /// Horizontal, length up to 1.
     pub dir: [f32; 2],
+    pub swim_velocity: Option<DVec3>,
     /// Times its kind's speed.
     pub speed: f32,
     /// `abi::walk`: the keys a player would hold.
@@ -319,6 +322,8 @@ impl Entity {
             blocking_disabled_until: 0,
             walk: None,
             fly: None,
+            brain: None,
+            seen_hands: [0; 2],
             jump_mul: 1.0,
             moves: physics::Moves::default(),
             safe_fall: 3.0,
@@ -652,6 +657,10 @@ impl Entities {
     }
 
     pub fn insert(&mut self, c: &Content, mut e: Entity) {
+        let rules = &c.game.entities[e.kind as usize].brain;
+        if e.brain.is_none() && !rules.is_empty() {
+            e.brain = Some(Box::new(super::brain::State::new(e.kind, rules.len())));
+        }
         let id = e.id;
         // Saved mid-fall, it still lands.
         if e.kind == c.game.falling_kind && e.completion == Completion::Stay {
@@ -833,6 +842,8 @@ impl Entities {
     /// `insert` with the inventory and components it had (loaded, or moved from another region).
     pub fn insert_with(&mut self, c: &Content, e: Entity, inv: Option<Vec<ItemStack>>, comps: Vec<(u32, Box<[u8]>)>) {
         let (id, slots) = (e.id, c.game.entities[e.kind as usize].slots as usize);
+        let kind = e.kind;
+        let restore_brain = e.brain.is_none();
         self.insert(c, e);
         if let Some(mut inv) = inv {
             // Saved before its kind had as many slots as now.
@@ -853,6 +864,13 @@ impl Entities {
                 }
             }
             self.comps.insert((id, k), v);
+        }
+        if restore_brain
+            && let Some(bytes) = self.comps.get(&(id, c.game.brain_edits_comp))
+            && let Some(brain) = super::brain::State::restore(c, kind, bytes)
+            && let Some(e) = self.get_mut(id)
+        {
+            e.brain = Some(brain);
         }
     }
 
@@ -1021,8 +1039,11 @@ impl Entities {
 
     pub fn take(&mut self, id: u64) -> Option<(Entity, Option<Vec<ItemStack>>, Vec<(u32, Box<[u8]>)>)> {
         let i = *self.index.get(&id)?;
-        let e = self.list.remove(i);
+        let mut e = self.list.remove(i);
         self.cells.built = false;
+        if let Some(brain) = &mut e.brain {
+            brain.wake_after_move();
+        }
         self.index = self
             .list
             .iter()
@@ -1341,6 +1362,7 @@ pub fn step(c: &Content, e: &mut Entity, gravity: f64, block: &impl physics::Cel
         };
         let target = k.speed as f64 * w.speed as f64 * DT * e.pose.def().speed as f64 * slow;
         ctl.wish = dir;
+        ctl.swim_velocity = w.swim_velocity;
         // Vanilla's ground friction keeps 0.546 of the speed a tick; this much a tick holds it.
         ctl.ground = target * (1.0 - 0.6 * 0.91);
         ctl.air = if e.sprinting { 0.026 } else { 0.02 };
@@ -1365,16 +1387,20 @@ pub fn step(c: &Content, e: &mut Entity, gravity: f64, block: &impl physics::Cel
         moves: physics::Moves { step: if e.item.is_empty() { e.moves.step } else { 0.0 }, ..e.moves },
     };
     let mut v = e.vel * DT;
+    if e.kind == c.game.item_kind {
+        v += physics::liquid_current(c, block, physics::Aabb::around(e.pos, hw, h)) * 0.0225;
+    }
     let r = physics::walk(c, block, bodies, e.id, &mut e.pos, &mut v, e.on_ground, &ctl, &frame);
     e.vel = v / DT;
     e.jumped = r.jumped;
-    e.blocked = r.hit[0] || r.hit[2];
+    e.blocked = r.hit[0] || r.hit[2] || (ctl.swim_velocity.is_some() && r.hit[1]);
     e.on_ground = r.on_ground;
     if r.on_ground {
         e.frame = physics::standing_on(c, e.pos, hw, bodies, e.id);
     }
     let dy = e.pos.y - start.y;
-    e.moved = ((e.pos.x - start.x).powi(2) + (e.pos.z - start.z).powi(2)).sqrt() as f32;
+    let displacement = e.pos - start;
+    e.moved = if ctl.swim_velocity.is_some() { displacement.length() } else { displacement.with_y(0.0).length() } as f32;
     let here = if !block.masks_liquid() && start == e.pos { r.started_in } else { physics::around(c, block, e.pos, h, hw) };
     e.in_liquid = here.in_liquid;
     if let Some(land) = track_fall(&mut e.fall, dy, e.on_ground, here.in_liquid || here.climbing || fly.is_some()) {

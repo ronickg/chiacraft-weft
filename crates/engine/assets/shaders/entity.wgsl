@@ -38,11 +38,19 @@ fn vs_item(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> 
 
 // `v`: the vertex within the box, 6 per face.
 fn box_vertex(b: Box, v: u32) -> VOut {
+    if b.ids.y == BOX_MODE_GIZMO_TRIANGLE {
+        // chiacraft: constant indices; `b.rows[min(v, 2u)]` (upstream) failed MoltenVK's Metal
+        // (`float4[3]` to `spvUnsafeArray`, shadercheck2, weft-sync 12-03).
+        let world = select(select(b.rows[0].xyz, b.rows[1].xyz, v == 1u), b.rows[2].xyz, v >= 2u);
+        return VOut(scene.view_proj * vec4(world, 1.0), vec2(0.0),
+            vec4(b.color.rgb, 1.0), b.ids.z, BOX_MODE_FILLED, 0.0, 0xffffffffu, b.color.rgb);
+    }
     let face = v / 6u;
     let c = TRI[v % 6u];
     var p = CORNERS[face * 4u + c];
+    let sign_text = b.ids.y == BOX_MODE_SIGN_GLYPH || b.ids.y == BOX_MODE_SIGN_IMAGE;
     // One face of a block's box, as the world mesher makes it: the rows place a unit square.
-    if b.ids.y == BOX_MODE_QUAD {
+    if b.ids.y == BOX_MODE_QUAD || sign_text {
         p = vec3(UVS[c].x, 1.0 - UVS[c].y, 0.0);
     }
     let local = vec4(p, 1.0);
@@ -79,15 +87,17 @@ fn box_vertex(b: Box, v: u32) -> VOut {
             out.glow = glow_map[out.layer];
         }
         out.uv = uv;
-    } else if b.ids.y == BOX_MODE_QUAD {
+    } else if b.ids.y == BOX_MODE_QUAD || sign_text {
         // A box is 6 faces to draw; this is one.
         if face != 0u {
             out.clip = vec4(0.0, 0.0, 0.0, 1.0);
         }
-        out.mode = BOX_MODE_FACES;
         out.layer = b.ids.z;
-        if out.layer < arrayLength(&glow_map) {
-            out.glow = glow_map[out.layer];
+        if !sign_text {
+            out.mode = BOX_MODE_FACES;
+            if out.layer < arrayLength(&glow_map) {
+                out.glow = glow_map[out.layer];
+            }
         }
         out.uv = mix(b.uvo.xy, b.uvo.zw, UVS[c]);
     }
@@ -104,7 +114,7 @@ fn box_vertex(b: Box, v: u32) -> VOut {
         lit = min(vec3(1.0), lit + lightning_ground(scene, world, light.x));
     }
     // Gamma-space shading applied in linear space, as in the world shader.
-    let shade = select(SHADE[face], b.dims.x, b.ids.y == BOX_MODE_QUAD);
+    let shade = select(SHADE[face], b.dims.x, b.ids.y == BOX_MODE_QUAD || sign_text);
     out.color = vec4(pow(tint * lit * shade * mix(vec3(1.0), vec3(1.0, 0.4, 0.4), hurt), vec3(2.2)), 1.0);
     return out;
 }
@@ -130,6 +140,11 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
         albedo = textureSample(textures[in.layer], nearest_mipped, in.uv);
     } else if in.mode == BOX_MODE_TEXEL {
         albedo = textureSampleLevel(textures[in.layer], nearest_mipped, in.uv, 0.0);
+    } else if in.mode == BOX_MODE_SIGN_GLYPH {
+        let ink = textureSampleLevel(textures[in.layer], nearest_clamp, in.uv, 0.0).r;
+        albedo = vec4(1.0, 1.0, 1.0, ink);
+    } else if in.mode == BOX_MODE_SIGN_IMAGE {
+        albedo = textureSampleLevel(textures[in.layer], nearest_clamp, in.uv, 0.0);
     }
     if in.mode == BOX_MODE_FLAMES {
         // Flames give their own light.

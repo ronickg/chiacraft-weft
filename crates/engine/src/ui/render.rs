@@ -1439,7 +1439,7 @@ impl UiRenderer {
     }
 
     /// An icon placed by rich text: an item, or a block state (`{block:..}`).
-    fn text_icon(&mut self, c: &Content, t: &GameTextures, x: f32, y: f32, s: f32, icon: u32) {
+    pub(crate) fn text_icon(&mut self, c: &Content, t: &GameTextures, x: f32, y: f32, s: f32, icon: u32) {
         if icon & super::text::STATE_ICON != 0 {
             self.state_icon(c, t, x, y, s, icon & !super::text::STATE_ICON);
         } else {
@@ -1461,6 +1461,9 @@ impl UiRenderer {
         surface: Option<&str>,
     ) {
         let n = &ui.nodes[id];
+        if n.hidden {
+            return;
+        }
         let r = Rect { x: n.rect.x * scale, y: n.rect.y * scale, w: n.rect.w * scale, h: n.rect.h * scale };
         let (quad_start, icon_start) = (self.quads.len(), icons.len());
         let stack_start = self.stacks.len();
@@ -1489,7 +1492,7 @@ impl UiRenderer {
                 }
             }
             Kind::Text(t) => {
-                let px = scale * ui.text_unit * t.scale;
+                let px = if t.fit_box { t.layout.fit(r.w, r.h) } else { scale * ui.text_unit * t.scale };
                 let parent = ui.nodes.iter().position(|p| p.children.contains(&id));
                 let parent_hover = parent.is_some_and(|p| ui.hovered == Some(p));
                 let parent_disabled = parent.is_some_and(|p| matches!(ui.nodes[p].kind, Kind::Button { enabled: false, .. }));
@@ -1524,7 +1527,12 @@ impl UiRenderer {
                     .map(|s| (s & !0xFF) | (s & 0xFF) * (default & 0xFF) / 255);
                 let x = if t.center { r.x + (r.w - t.layout.width * px) / 2.0 } else { r.x };
                 self.load_images(gpu, assets, &t.layout);
-                self.glyph_run_outlined(&t.layout.items, x, r.y, px, default, shadow, outline, icons);
+                let y = if t.fit_box { r.y + (r.h - t.layout.height * px) * 0.5 } else { r.y };
+                if t.fit_box {
+                    self.glyph_run(&t.layout.items, x, y, px, default, None, icons);
+                } else {
+                    self.glyph_run_outlined(&t.layout.items, x, y, px, default, shadow, outline, icons);
+                }
             }
             Kind::Image { texture, color } => {
                 if let Some((idx, _, _)) = self.texture(gpu, assets, texture) {
@@ -1536,6 +1544,11 @@ impl UiRenderer {
                 if let Some((idx, _, _)) = self.texture(gpu, assets, texture) {
                     let alpha = (value.min(1.0) * 255.0).round() as u32;
                     self.image(r, idx, [0.0, 0.0, 1.0, 1.0], 0xFFFF_FF00 | alpha);
+                }
+            }
+            Kind::ImageRegion { texture, uv } => {
+                if let Some((idx, _, _)) = self.texture(gpu, assets, texture) {
+                    self.image(r, idx, *uv, 0xFFFFFFFF);
                 }
             }
             Kind::Item { last, .. } => {

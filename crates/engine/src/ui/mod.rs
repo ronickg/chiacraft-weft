@@ -257,6 +257,8 @@ pub struct TextNode {
     pub last: Option<(String, Vec<Arg>)>,
     pub layout: TextLayout,
     pub wrap: bool,
+    /// Fit the whole layout inside the assigned rectangle (upstream's `fit`; ours is the scale below).
+    pub fit_box: bool,
     /// Fixed-width glyphs, so changing numbers do not move the text after them.
     pub mono: bool,
     pub scale: f32,
@@ -305,6 +307,10 @@ pub enum Kind {
         texture: String,
         bind: FloatBind,
         value: f32,
+    },
+    ImageRegion {
+        texture: String,
+        uv: [f32; 4],
     },
     Item {
         bind: ItemBind,
@@ -362,6 +368,7 @@ pub struct Node {
     pub scrollbar: Option<Scrollbar>,
     /// Opens the recipes of the open menu when clicked (`ui.recipe_arrow`).
     pub recipes: bool,
+    pub hidden: bool,
 }
 
 /// A recipe arrow's size in GUI pixels, wherever one is drawn.
@@ -597,6 +604,7 @@ impl Ui {
             clip: None,
             scrollbar: None,
             recipes: false,
+            hidden: false,
         };
         Ui {
             nodes: vec![root],
@@ -724,6 +732,7 @@ impl Ui {
             clip: None,
             scrollbar: None,
             recipes: false,
+            hidden: false,
         });
         let parent = *self.stack.last().unwrap();
         self.nodes[parent].children.push(id);
@@ -783,6 +792,7 @@ impl Ui {
                 last: None,
                 layout: TextLayout::default(),
                 wrap: true,
+                fit_box: false,
                 mono: false,
                 scale: 1.0,
                 fit: 0.0,
@@ -804,6 +814,7 @@ impl Ui {
                 last: None,
                 layout: TextLayout::default(),
                 wrap: true,
+                fit_box: false,
                 mono: false,
                 scale: 1.0,
                 fit: 0.0,
@@ -1076,7 +1087,7 @@ impl Ui {
             // not the UI's one size): one-line text the box can't hold wraps too, said once per
             // text so a check run lists every box too narrow for its words (`ui::audit` finds the
             // lines then running past their box).
-            if t.layout.width * t.scale * unit > inner.w + 0.5 {
+            if !t.fit_box && t.layout.width * t.scale * unit > inner.w + 0.5 {
                 if !t.wrap && t.layout.width > 0.0 {
                     squeezed(&text::plain_text(&t.spans), inner.w / (t.layout.width * t.scale * unit), inner.w);
                 }
@@ -1262,7 +1273,7 @@ impl Ui {
     pub fn hit(&self, p: Vec2) -> Option<NodeId> {
         fn walk(ui: &Ui, id: NodeId, p: Vec2, in_button: bool, best: &mut Option<NodeId>) {
             let n = &ui.nodes[id];
-            if (!n.rect.contains(p) || n.clip.is_some_and(|c| !c.contains(p))) && id != 0 {
+            if n.hidden || (!n.rect.contains(p) || n.clip.is_some_and(|c| !c.contains(p))) && id != 0 {
                 return;
             }
             let button = matches!(n.kind, Kind::Button { .. });

@@ -17,11 +17,14 @@
 //! - shows off particles, shaders, text effects and glow masks (`looks`).
 
 mod bodies;
+mod brain_showcase;
 mod camera;
 mod looks;
 mod mace;
 mod riding;
 mod scoped_blaster;
+mod senses;
+mod torch_shy;
 
 use weft_sdk::terrain::*;
 use weft_sdk::*;
@@ -126,6 +129,7 @@ fn init(r: &mut Registry) {
     // Joins whatever pipe is next to it, any mod's, by the shared tag.
     r.block(&PIPE)
         .tag("pipes")
+        .tag(weft_sdk::resource::LIQUID_CONDUIT.name())
         .joins(Facings::ALL, "#pipes")
         .states(|p, s| {
             let mut s = s
@@ -167,12 +171,16 @@ fn init(r: &mut Registry) {
         .texture("base:zombie")
         .model(humanoid(true))
         .attack_damage(1.0)
-        .goals(
-            ai::Goals::new()
+        .reach(1.3)
+        .brain(
+            ai::Brain::new()
                 .aggressive(5.0)
-                .then(ai::melee_within(1.3))
-                .then(ai::chase_target(20.0, 1.0)),
+                .rule(ai::melee())
+                .rule(ai::chase(20.0, 1.0)),
         );
+    torch_shy::register(r);
+    senses::register(r);
+    brain_showcase::register(r);
     // One block in 2x2x2 cells, its model and boxes spanning them from its own.
     static BIG: Block = Block::named("big");
     r.block(&BIG)

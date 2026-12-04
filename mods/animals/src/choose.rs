@@ -14,7 +14,7 @@
 //! Every animal with a goal list runs its needs through a band: the simple creatures (`wild.rs`),
 //! the birds, the wolf, cat, dog, both raptors, the jaguar, the capybara and the wyvern.
 
-use weft_sdk::ai::{Goal, Goals};
+use goals::{Goal, Goals};
 use weft_sdk::*;
 
 use animals_core::needs::{self, KEEP_AT, LOVE, REST, SUFFERING, UNEASY, WANDER};

@@ -5,7 +5,8 @@
 //! hunters (`hunt::hunt`: a fox), breed in their season, and now and then settle into a resting pose (a hare in its form, a mouse sitting up to
 //! nibble), a look of its own (`World::set_look`), as the capybara's poses.
 
-use weft_sdk::ai::Goals;
+use goals::Goals;
+use goals::GoalsExt as _;
 use weft_sdk::*;
 
 use crate::ModelFile;
@@ -99,7 +100,7 @@ pub fn register(r: &mut Registry, kinds: &[&'static EntityKind], body: &'static 
                             .with(Need::Drink, crate::drink::drink)
                             .with(Need::Eat, crate::forage::eat)
                             .with(Need::Migrate, crate::migrate::goal(body.wander))
-                            .with(Need::Wander, crate::group::or_follow(body.wander, ai::wander(body.wander, 8.0))),
+                            .with(Need::Wander, crate::group::or_follow(body.wander, goals::wander(body.wander, 8.0))),
                     ),
             )
             .on_hurt(|w, h| {

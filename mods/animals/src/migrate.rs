@@ -66,7 +66,7 @@ pub fn migrating(w: &World, id: u64) -> bool {
 
 /// The needs band's goal (`choose::Need::Migrate`): a leader on a migration walks it on, a member
 /// whose leader is on one keeps to its place round it (and so goes along).
-pub fn goal(speed: f32) -> impl weft_sdk::ai::Goal {
+pub fn goal(speed: f32) -> impl goals::Goal {
     move |w: &World, id: u64, st: &EntityState| {
         if migrating(w, id) {
             return lead(w, id, st, speed).is_some();
