@@ -53,6 +53,8 @@ pub static SHRUB_KINDS: Component<BlockList> = Component::named("shrub_kinds");
 /// Wild cherries in their groves (`vitals::wild::CHERRY_GROVES`): the chance per 4 x 4 cell in a
 /// grove patch.
 pub static CHERRY_TREES: Component<f32> = Component::named("cherry_trees");
+/// Saguaros (variety B11), the chance of one per 6 x 6 cell on a biome's sand (none where unset).
+pub static SAGUAROS: Component<f32> = Component::named("saguaros");
 /// Young trees of the biome's `YOUNG_KINDS` (else its `TREE_KINDS`), the chance per 5 x 5 cell,
 /// out of the thick stands.
 pub static YOUNG_TREES: Component<f32> = Component::named("young_trees");
@@ -129,6 +131,7 @@ pub static BEACH: Biome = Biome::named("beach");
 pub static DEEP_CAVES: Biome = Biome::named("deep_caves");
 pub(super) static TREE_SITES: Feature = Feature::named("trees");
 pub(super) static CHERRY_SITES: Feature = Feature::named("cherry_trees");
+pub(super) static SAGUARO_SITES: Feature = Feature::named("saguaros");
 pub(super) static STAND_SITES: Feature = Feature::named("stand_trees");
 pub(super) static GIANT_SITES: Feature = Feature::named("giant_trees");
 pub(super) static BOULDER_SITES: Feature = Feature::named("boulders");

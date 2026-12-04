@@ -106,6 +106,8 @@ pub static BRACKET_FUNGUS: Block = Block::named("bracket_fungus");
 pub static OYSTER_MUSHROOM: Block = Block::named("oyster_mushroom");
 pub static TURKEY_TAIL: Block = Block::named("turkey_tail");
 pub static PUFFBALL: Block = Block::named("puffball");
+/// The saguaro's ribbed column and arms (variety B11), placed by the world only.
+pub static SAGUARO: Block = Block::named("saguaro");
 
 /// What a cactus does to who touches it.
 pub static PRICKED: DamageCause = DamageCause::named("cactus");
@@ -1015,6 +1017,17 @@ pub fn register(r: &mut Registry) {
         .hazard(Hazard::touch(1.0, &PRICKED))
         .grows(crate::growth::step_secs("base:cactus", 1, 270.0), 0)
         .on_grow(|e| crate::growth::grow(e, "base:cactus", false, |e| grow_column(e, &CACTUS)))
+        .tab(&crate::tabs::NATURAL);
+    // The saguaro (variety B11): a thicker ribbed column than the cactus, its arms joined sideways,
+    // so it needs nothing under it; it pricks too. The cactus's art stands in until its own comes.
+    r.block(&SAGUARO)
+        .sound_group("cloth")
+        .texture("saguaro_side")
+        .ends("saguaro_top")
+        .model_box([0.5, 0.0, 0.5], [15.5, 16.0, 15.5])
+        .hitbox([0.5, 0.0, 0.5], [15.5, 16.0, 15.5])
+        .hardness(0.6)
+        .hazard(Hazard::touch(1.0, &PRICKED))
         .tab(&crate::tabs::NATURAL);
     r.block(&WHEAT)
         .sound_group("grass")
