@@ -1715,6 +1715,9 @@ impl Screen for Controls {
         // scrollbar's room at its right), the actions' names at 2x like their keys, 4 between
         // rows; Reset and Done a group below.
         let framed = cx.look.texture("menu_panel", "").is_some();
+        // The list's inside, less the key cells and the row's gaps: the names' room.
+        let inside = if framed { 440.0 } else { 420.0 - 16.0 };
+        let name_w = inside - crate::input::SLOTS as f32 * (bind_cell_width(cx) + 6.0);
         window(ui, cx, "controls.title", 6.0, |ui| {
             let style = Style::default()
                 .stretch()
@@ -1742,17 +1745,25 @@ impl Screen for Controls {
                         })
                         .collect();
                     ui.container(Style::row().gap(6.0).self_align(crate::ui::Align::Stretch), |ui| {
-                        let n = ui.text(name.spans(cx.lang, Some(cx.input)), "default");
-                        field_label(ui, cx, n);
-                        ui.nodes[n].style.grow = 1.0;
-                        ui.nodes[n].style.w = crate::ui::Len::Px(0.0);
-                        if !clash.is_empty() {
-                            let names: Vec<String> = clash
-                                .iter()
-                                .map(|c| text::Name::Key(c.clone()).text(cx.lang))
-                                .collect();
-                            ui.text(cx.t("controls.conflict", &[Arg::Text(names.join(", "))]), "default");
-                        }
+                        // The name (and a clash) in the room the key cells leave, wrapping there:
+                        // a one-line name was the row's least width, and a long one (en_xa at GUI
+                        // scale 4) pushed the window past a 606-wide screen (phone-controls 12-04).
+                        let named = Style::default().w(name_w).grow().gap(2.0);
+                        ui.container(named, |ui| {
+                            let n = ui.text(name.spans(cx.lang, Some(cx.input)), "default");
+                            field_label(ui, cx, n);
+                            if let Some(t) = ui.text_mut(n) {
+                                t.wrap = true;
+                            }
+                            if !clash.is_empty() {
+                                let names: Vec<String> = clash
+                                    .iter()
+                                    .map(|c| text::Name::Key(c.clone()).text(cx.lang))
+                                    .collect();
+                                let c = ui.text(cx.t("controls.conflict", &[Arg::Text(names.join(", "))]), "default");
+                                ui.nodes[c].style = ui.nodes[c].style.self_align(crate::ui::Align::Stretch);
+                            }
+                        });
                         for slot in 0..crate::input::SLOTS {
                             bind_cell(ui, cx, &b.action, slot, b.keys[slot], waiting.as_ref());
                         }
@@ -1770,6 +1781,11 @@ impl Screen for Controls {
     }
 }
 
+/// A key cell's width. Style 1: wide enough for "Middle Button" at 2x.
+fn bind_cell_width(cx: &BuildCx) -> f32 {
+    if framed_menu(cx) { 110.0 } else { 90.0 }
+}
+
 /// One binding of an action: what it is (a toggle in its own frame), clicked to bind anew.
 fn bind_cell(ui: &mut Ui, cx: &BuildCx, action: &str, slot: usize, binding: Option<Binding>, waiting: Option<&(String, usize)>) {
     let toggled = binding.is_some_and(|b| b.trigger == Trigger::Toggle);
@@ -1777,9 +1793,8 @@ fn bind_cell(ui: &mut Ui, cx: &BuildCx, action: &str, slot: usize, binding: Opti
     let a = action.to_string();
     let cell = ui.button(
         if toggled { "bind_toggle" } else { "button" },
-        // Style 1: wide enough for "Middle Button" at 2x.
         Style::default()
-            .w(if framed_menu(cx) { 110.0 } else { 90.0 })
+            .w(bind_cell_width(cx))
             .h(20.0)
             .pad_xy(4.0, 0.0),
         Rc::new(move |c: &mut Ctx| {
