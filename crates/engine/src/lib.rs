@@ -24,6 +24,8 @@ pub mod entries;
 pub mod features;
 pub mod game_screens;
 mod generation;
+// chiacraft (phone-controls): a buzz under the finger on a phone.
+pub mod haptics;
 pub mod hitbox;
 pub mod host;
 pub mod hud;

@@ -9,7 +9,7 @@ use super::{CELLS, Columns, GRID, TileKey, forest, quad};
 use crate::client::{looks, mesher};
 use crate::features::{grid_layout, start_at};
 use crate::generation::Snapshot;
-use crate::gpu_layout::{face, lod_box, lod_color_gain, lod_face, lod_set_gain};
+use crate::gpu_layout::{face, lod_color_gain, lod_face, lod_plant_box, lod_set_gain};
 use crate::server::lod_tops::{LodColumn, Span, impostor_block};
 
 pub(super) struct Structures {
@@ -216,7 +216,7 @@ pub(super) fn plant_record(
     // The model's height in sixteenths (the pack stands an upright tuft this tall: `vs_lod`).
     let top = drawn.boxes.iter().map(|b| b.max[1]).fold(0.0f32, f32::max);
     let top = if top <= 1.0 { top * 16.0 } else { top };
-    q = lod_box(q, [0, 0, 0], [16, (top.round() as u32).clamp(4, 16), 16], false);
+    q = lod_plant_box(q, [0, 0, 0], [16, (top.round() as u32).clamp(4, 16), 16]);
     // Its texture's mean in its tint (`Cover`'s plant colour) where known: the tint alone left a
     // grass tuft whose texture holds its colour white (hv68: far tufts pink-beige, luma 191).
     let tinted = [16, 8, 0].map(|n| ((rgb >> n) & 255) as f32 / 255.0);
