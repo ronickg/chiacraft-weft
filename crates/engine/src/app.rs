@@ -1623,9 +1623,11 @@ impl Running {
         self.world_warm = crate::client::world_render::WorldRenderer::warm_ahead(&mut *self.gpu, &self.assets).map(|t| (t, using));
     }
 
-    /// Shaders a world being opened waits for, frames drawn meanwhile: the startup computes
-    /// (`Backend::compiling`) and the engine's own world shader warmed ahead. A shader pack's is
-    /// not waited for: the world opens without it (`hold_pack_if_warming`).
+    /// Shaders a world being opened waits for, frames drawn meanwhile: the engine's own world
+    /// shader warmed ahead. A shader pack's is not waited for: the world opens without it
+    /// (`hold_pack_if_warming`). chiacraft (first-compile-5): nor the GPU terrain's computes
+    /// (`Backend::compiling`; 70-150 s of a 3060 laptop's first start): the terrain is made on the
+    /// CPU until they are in, the distant tiles after (`GpuTerrain::ready_now`).
     fn shaders_compiling(&mut self) -> bool {
         if let Some((t, _)) = self.world_warm
             && !self.gpu.warming(t)
@@ -1635,11 +1637,9 @@ impl Running {
             }
             log::info!("world shader warmed ahead");
         }
-        self.gpu.compiling()
-            || self
-                .world_warm
-                .as_ref()
-                .is_some_and(|w| w.1.is_none() || w.1 == self.pack_just_in)
+        self.world_warm
+            .as_ref()
+            .is_some_and(|w| w.1.is_none() || w.1 == self.pack_just_in)
     }
 
     /// chiacraft: for scripts (`ClientState::shaders_compiling`, `client_flags::PACK_READY`):
@@ -5065,6 +5065,10 @@ fn record_passes(r: &mut Running, info: &weft_render::FrameInfo, world_info: &we
     };
     if let Some(g) = &mut r.game {
         let s = crate::diag::span("terrain gpu");
+        // chiacraft (first-compile-5): its computes compiled after the join: up now.
+        if let Some(shader) = g.client.gpu_terrain.ready_now(&mut *r.gpu, &r.assets) {
+            g.client.lod.set_shader(shader);
+        }
         g.client
             .gpu_terrain
             .frame(&mut *r.gpu, &mut r.list, info.slot);

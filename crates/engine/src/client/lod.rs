@@ -2398,6 +2398,16 @@ struct Fade {
 const MASK_MARGIN: i32 = 3;
 
 impl Lod {
+    /// chiacraft (first-compile-5): the distant tiles' shader once the GPU terrain is up after
+    /// the join (`GpuTerrain::ready_now`): taken up at the next `update` as a world change is, the
+    /// tiles then filling in as after a teleport.
+    pub fn set_shader(&mut self, shader: Option<u64>) {
+        if shader != self.shader {
+            self.shader = shader;
+            self.dim = u32::MAX;
+        }
+    }
+
     pub fn new(jobs: Sender<LodJob>, cache_dir: PathBuf, shader: Option<u64>) -> Lod {
         Lod {
             ground: None,
