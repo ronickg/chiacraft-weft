@@ -1097,11 +1097,33 @@ impl WorldRenderer {
     /// shaded and then hidden cost its rays (11-25: the 3060's world pass). The same draws as the
     /// world's (`gb_draws`, the CPU's runs before `translucent`); the fading and distant ones are
     /// left to the world's pass. Returns whether it ran (the world's pass then keeps this depth).
+    ///
+    /// chiacraft (farcost, 12-04): distant terrain's ground too, with or without the cubes
+    /// (`lod_pre_now`, `core:lod_prepass`): its pixels are then shaded once each (`lod_equal_pipe`).
     pub fn depth_prepass(&self, list: &mut CommandList, depth: TextureId) -> bool {
-        let (Some(p), true, Some((_, obuf, ibuf, ..))) = (self.pre_pipes, self.prepass_now, self.buffers) else {
+        let Some((_, obuf, ibuf, ..)) = self.buffers else { return false };
+        let cubes = self.pre_pipes.filter(|_| self.prepass_now);
+        let lod = self.lod_depth_pipes.filter(|_| self.lod_pre_now);
+        if cubes.is_none() && lod.is_none() {
             return false;
-        };
+        }
         list.push(Cmd::BeginPass { color: None, depth: Some((depth, Some(0.0))), motion: None });
+        if let Some(p) = cubes {
+            self.cube_depth(list, p, obuf, ibuf);
+        }
+        if let Some(p) = lod {
+            for &(kind, layer, page, start, count) in &self.runs[..self.translucent.min(self.runs.len())] {
+                let Some(k) = super::lod_depth_slot(kind).filter(|_| layer == 0) else { continue };
+                self.bind_run(list, p[k], self.pipe_of(kind, layer, page).1, obuf);
+                list.push(Cmd::DrawIndexedIndirect { buffer: ibuf, offset: start as u64 * 20, count });
+            }
+        }
+        list.push(Cmd::EndPass);
+        true
+    }
+
+    /// The opaque and cutout cubes' depth of `depth_prepass`.
+    fn cube_depth(&self, list: &mut CommandList, p: [PipelineId; 8], obuf: BufferId, ibuf: BufferId) {
         let pipe = |kind: u8, layer: u8| p[kind as usize * 2 + layer as usize];
         if let Some(o) = self.table.out.as_ref() {
             let (draws, origins, slot) = (o.draws, o.origins, self.gb_draws_slot);
@@ -1128,8 +1150,6 @@ impl WorldRenderer {
             self.bind_run(list, pipe(kind, layer), buf, obuf);
             list.push(Cmd::DrawIndexedIndirect { buffer: ibuf, offset: start as u64 * 20, count });
         }
-        list.push(Cmd::EndPass);
-        true
     }
 
     /// Frames the ray-traced scene has been kept (`Scene::rt.y`, for noise that moves every frame).
