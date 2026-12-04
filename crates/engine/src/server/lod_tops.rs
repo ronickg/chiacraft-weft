@@ -55,6 +55,15 @@ pub struct LodColumn {
 /// `LodColumn::plant` for a column known to have no plant on its ground.
 pub const NO_PLANT: u32 = u32::MAX;
 
+impl LodColumn {
+    /// chiacraft (far-cover): the column's top as drawn, its highest span's or its ground's: where
+    /// its plant stands (`plant`). An imported hill over the terrain formula's ground is spans
+    /// over a ground cut at the formula's (hv64: its grass was lost).
+    pub fn top_y(&self) -> i32 {
+        self.spans.iter().map(|s| s.top).fold(self.y, i32::max)
+    }
+}
+
 /// chiacraft (far-cover): a plant as far cover takes it: cutout, not solid, not a liquid.
 pub(crate) fn far_plant_block(c: &Content, s: u32) -> bool {
     c.states
@@ -988,9 +997,12 @@ impl DimTops {
                 span.light &= (1 << BIOME_SHIFT) - 1;
             }
             let removed_scatter = self.edited_scatter.get(&p).cloned().unwrap_or_default();
-            // An imported column's plant is known, none included; elsewhere the hooks say.
+            // An imported column's plant is known, none included; elsewhere the hooks say. It stands
+            // on the column's top as drawn (`LodColumn::top_y`): the ground is cut at the terrain
+            // formula's and an imported hill over it is spans (hv64).
             let ground_y = here.map_or(fy, |h| h.0);
-            let plant = match plants.iter().find(|&&(y, _)| y == ground_y + 1) {
+            let top_y = spans.iter().map(|s| s.top).fold(ground_y, i32::max);
+            let plant = match plants.iter().find(|&&(y, _)| y == top_y + 1) {
                 Some(&(_, s)) => s,
                 None if self.imported => NO_PLANT,
                 None => 0,

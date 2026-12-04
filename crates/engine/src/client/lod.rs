@@ -1218,21 +1218,24 @@ fn mesh(
                     Some(cells) => &mut cells[(i + 1) as usize][(j + 1) as usize],
                     None => &mut no_cell,
                 };
-                let y = column(&h, i, j) + 1;
                 let at_pos = origin + IVec2::new(i * s + s / 2, j * s + s / 2);
                 if over(i, j) != (0, 0) {
                     continue;
                 }
-                if columns
-                    .get(&at_pos)
-                    .is_some_and(|col| col.spans.iter().any(|s| s.bottom <= y && s.top >= y))
-                {
+                // A saved plant (an imported world's grass or flower), or a saved none, first. A
+                // saved plant stands on its column's top as drawn (`LodColumn::top_y`), which may be
+                // spans over the cell's ground (an imported hill over the terrain formula's).
+                let col = columns.get(&at_pos);
+                let saved = col.map_or(0, |col| col.plant);
+                let y = match col {
+                    Some(col) if saved != 0 && saved != crate::server::lod_tops::NO_PLANT => col.top_y() + 1,
+                    _ => column(&h, i, j) + 1,
+                };
+                if saved == 0 && col.is_some_and(|col| col.spans.iter().any(|s| s.bottom <= y && s.top >= y)) {
                     continue;
                 }
                 let (_, biome, _, light) = at(i, j);
                 let p = IVec3::new(at_pos.x, y, at_pos.y);
-                // A saved plant (an imported world's grass or flower), or a saved none, first.
-                let saved = columns.get(&at_pos).map_or(0, |col| col.plant);
                 let state = match (saved, &plant_states, &mut detail) {
                     (crate::server::lod_tops::NO_PLANT, ..) => 0,
                     (s, ..) if s != 0 => s,
