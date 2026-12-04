@@ -63,11 +63,53 @@ const TABLE: &[(&str, f64, f64, f64, f64, f64)] = &[
     // costs_sweep5.txt, 11-06: ±0.02-0.04 ms a value; before it traced shadows cost 4.1 and 11.0 ms).
     // Rows it found nothing for there (fireflies by night, contact shadows under trees, the mist in
     // fog) cost where they show, which a player's own measuring finds.
-    ("shadows", 1.0, 0.28, f64::NAN, f64::NAN, f64::NAN),
-    ("shadows", 2.0, 0.49, f64::NAN, f64::NAN, f64::NAN),
+    // setting-costs sc1 (12-04, the 5090 alone, dev 77dd394c3 + abf1aca60, seed 1 spawn at noon,
+    // Max, `/videocosts all`; the game held at 60 by vsync, ±0.002-0.006 ms a value): what this
+    // newer pack costs where it shows at noon in the open. Its own split by pass: shadows near
+    // +0.21 shadow pass +0.14 world; a bench pair (check_shadows_0/2) read +0.41 (shadow pass +0.24,
+    // world +0.14), the sweep +0.42.
+    ("shadows", 1.0, 0.38, f64::NAN, f64::NAN, f64::NAN),
+    ("shadows", 2.0, 0.42, f64::NAN, f64::NAN, f64::NAN),
+    ("shadow_warp", 1.0, 0.11, f64::NAN, f64::NAN, f64::NAN),
+    ("dof", 2.0, 0.03, f64::NAN, f64::NAN, f64::NAN),
+    ("far_ao", 2.0, 0.03, f64::NAN, f64::NAN, f64::NAN),
+    ("bloom_levels", 1.0, 0.10, f64::NAN, f64::NAN, f64::NAN),
+    ("bloom_levels", 2.0, 0.12, f64::NAN, f64::NAN, f64::NAN),
+    ("bloom", 2.0, 0.02, f64::NAN, f64::NAN, f64::NAN),
+    // Full-size clouds over half-size (cloud_res 2 is the half, the row's cheapest).
+    ("cloud_res", 1.0, 0.29, f64::NAN, f64::NAN, f64::NAN),
+    ("cloud_shadows", 1.0, 0.16, f64::NAN, f64::NAN, f64::NAN),
+    ("leaf_holes", 1.0, 0.03, f64::NAN, f64::NAN, f64::NAN),
+    ("far_detail", 3.0, 0.02, f64::NAN, f64::NAN, f64::NAN),
+    ("far_detail", 4.0, 0.05, f64::NAN, f64::NAN, f64::NAN),
+    // The soft clouds (Fantasy's Clouds): the most of any row, in every pass.
+    ("clouds", 1.0, 2.44, f64::NAN, f64::NAN, f64::NAN),
+    ("fire", 0.5, 0.01, f64::NAN, f64::NAN, f64::NAN),
+    ("fire", 1.0, 0.02, f64::NAN, f64::NAN, f64::NAN),
+    ("fire", 1.5, 0.02, f64::NAN, f64::NAN, f64::NAN),
+    ("fire", 2.0, 0.02, f64::NAN, f64::NAN, f64::NAN),
+    // View and distant terrain, benched pairs in the same run (the sweep leaves them out: their
+    // land loads long after). The view over 8 (4 and 6 not benched: no cost shown; 20 and the
+    // land's 192 between their neighbours, not benched), the land
+    // over none. The Infinix (Mali-G57, 720x1600, Low with the plain look, android-shaders
+    // 12-04, after the draw cap): distant terrain costs about 23 ms at any reach, from a shader
+    // discard fixed in 4d1c053a2; its rows go in when that build is measured.
+    ("view", 12.0, 0.14, f64::NAN, f64::NAN, f64::NAN),
+    ("view", 16.0, 0.23, f64::NAN, f64::NAN, f64::NAN),
+    ("view", 20.0, 0.22, f64::NAN, f64::NAN, f64::NAN),
+    ("view", 24.0, 0.22, f64::NAN, f64::NAN, f64::NAN),
+    ("view", 32.0, 0.25, f64::NAN, f64::NAN, f64::NAN),
+    ("lod", 64.0, 0.26, f64::NAN, f64::NAN, 23.0),
+    ("lod", 128.0, 0.29, f64::NAN, f64::NAN, 23.0),
+    ("lod", 192.0, 0.30, f64::NAN, f64::NAN, 23.0),
+    ("lod", 256.0, 0.31, f64::NAN, f64::NAN, 23.0),
+    ("lod", 512.0, 0.32, f64::NAN, f64::NAN, 23.0),
     ("reflect", 2.0, 0.12, f64::NAN, f64::NAN, f64::NAN),
     ("volume", 2.0, 0.13, f64::NAN, f64::NAN, f64::NAN),
-    ("mist_volume", 2.0, 0.08, f64::NAN, f64::NAN, f64::NAN),
+    // sc1 (12-04) for the mist: low +0.10, high +0.51 (all in the shadow pass, where its volume
+    // is lit); 11-06 had high at 0.08.
+    ("mist_volume", 1.0, 0.10, f64::NAN, f64::NAN, f64::NAN),
+    ("mist_volume", 2.0, 0.51, f64::NAN, f64::NAN, f64::NAN),
     ("rt_shadows", 1.0, 0.70, f64::NAN, f64::NAN, f64::NAN),
     ("rt_shadows", 2.0, 2.02, f64::NAN, f64::NAN, f64::NAN),
     ("rt_reflections", 1.0, 0.11, f64::NAN, f64::NAN, f64::NAN),
@@ -258,7 +300,7 @@ fn estimate(window: [u32; 2], key: &str, value: f64) -> Option<f64> {
 }
 
 /// The Infinix's GPU, as its name reads (`core:gpu_name`, lower case).
-const INFINIX_GPU: &str = "mali";
+const INFINIX_GPU: &str = "mali-g57";
 
 /// What `key` at `value` costs over its cheapest here: measured, else estimated.
 pub fn cost(window: [u32; 2], key: &str, value: f64) -> Cost {
@@ -300,13 +342,13 @@ pub fn cost(window: [u32; 2], key: &str, value: f64) -> Cost {
     // The render scale changes how many pixels every pass draws: its cost over the smallest
     // scale is the pixel-bound share of the GPU's frame now, grown by the pixels.
     if key == "render_scale" {
-        let gpu = live_gpu();
+        let pixel_ms = live_pixel_ms();
         let now = (RENDER_SCALE.get() as f64).max(0.25);
         let at = crate::video::scale_of(value, window);
-        if gpu <= 0.0 {
+        if pixel_ms <= 0.0 {
             return Cost::None;
         }
-        return Cost::Estimate((gpu * PIXEL_SHARE * (at * at - 0.25) / (now * now)).max(0.0));
+        return Cost::Estimate((pixel_ms * (at * at - 0.25) / (now * now)).max(0.0));
     }
     match estimate(window, key, value) {
         Some(ms) => Cost::Estimate(ms),
@@ -327,6 +369,16 @@ fn window() -> [u32; 2] {
 /// The GPU's ms a frame now, smoothed.
 pub fn live_gpu() -> f64 {
     LIVE.lock().unwrap()[0] as f64
+}
+
+/// The passes that grow with the pixels (world, translucent, effects), smoothed as `LIVE`.
+static LIVE_PIXEL: Mutex<f32> = Mutex::new(0.0);
+
+/// The GPU's ms a frame that grows with the pixels: the pixel-bound passes where the backend splits
+/// the frame, else `PIXEL_SHARE` of it.
+fn live_pixel_ms() -> f64 {
+    let p = *LIVE_PIXEL.lock().unwrap() as f64;
+    if p > 0.0 { p } else { live_gpu() * PIXEL_SHARE }
 }
 
 /// A sweep in progress: its rows, the (row, value) steps, the step it is at, how long it has
@@ -433,6 +485,9 @@ fn frame(c: &Client) {
         for i in 0..3 {
             l[i] = if l[i] == 0.0 { now[i] } else { l[i] + (now[i] - l[i]) * k };
         }
+        let pixel = st.gpu_parts[3] + st.gpu_parts[4] + st.gpu_parts[5];
+        let mut p = LIVE_PIXEL.lock().unwrap();
+        *p = if *p == 0.0 { pixel } else { *p + (pixel - *p) * k };
     }
     let mut guard = SWEEP.lock().unwrap();
     let Some(s) = guard.as_mut() else { return };
@@ -536,12 +591,16 @@ fn finish(s: &mut Sweep) {
 
 /// How much of a frame's GPU time grows with the pixels drawn (the rest: shadow maps, far terrain
 /// and particles made, uploads). The 5090's passes at 1080p, Max: world, translucent and effects
-/// against the frame.
-const PIXEL_SHARE: f64 = 0.8;
+/// against the frame: 3.6 of 5.7 ms (sc1, 12-04; the shadow pass, 2.1, does not grow).
+const PIXEL_SHARE: f64 = 0.6;
 
 /// The GPU's ms at each preset on the machines we bench (Low, Medium, High, Max, Phone, Ultra; NaN
 /// not benched), for a GPU whose name holds the first: before a world's frames say more.
-const PRESET_TABLE: &[(&str, [f64; 6])] = &[];
+const PRESET_TABLE: &[(&str, [f64; 6])] = &[
+    // sc1 (12-04): 1920x1080, seed 1 at noon, each preset benched 10 s after its land settled
+    // (held at 60 by vsync; the GPU's ms is the frame's own). No traced light (opt-in).
+    ("5090", [4.64, 4.74, 5.31, 5.73, f64::NAN, 5.79]),
+];
 
 /// The frames a second preset `q` gives here (Low 0 .. Max 3, Phone 5, Ultra 6), an estimate:
 /// the frame now with the costs of what moves (`delta`, ms, and the render scale's pixels `scale`
