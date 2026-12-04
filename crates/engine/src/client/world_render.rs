@@ -405,6 +405,71 @@ struct ColorPipes {
     fade: Option<[PipelineId; 6]>,
 }
 
+/// chiacraft (first-compile-4): a world shader for a switched setting composed on a thread of its
+/// own (`reload_with`), its SPIR-V written there too (`Backend::warm_prep`): the 30-60 ms parse
+/// and the SPIR-V were most of the switch's 110-250 ms frame (fc3ct, 12-04). `finish_reload`
+/// warms it behind once composed.
+struct Composing {
+    job: std::thread::JoinHandle<Composed>,
+    rt: bool,
+    pt: bool,
+    ground: bool,
+    bake: crate::gpu_layout::Bake,
+    started: std::time::Instant,
+}
+
+/// `Composing`'s result: the shader and its slots, the ms its parse took and with its SPIR-V.
+type Composed = (Result<(Shader, crate::shaders::Slots), ShaderError>, f32, f32);
+
+/// chiacraft (first-compile-4): the world shader's entry points `warm` may make pipelines of
+/// (`Composing`'s SPIR-V written ahead); one left out is written when warmed, as before.
+const WORLD_ENTRIES: &[&str] = &[
+    "vs_face",
+    "vs_quad",
+    "vs_lod",
+    "vs_forest",
+    "vs_lod_far",
+    "vs_forest_shadow",
+    "fs_opaque",
+    "fs_cutout",
+    "fs_translucent",
+    "fs_layers",
+    "fs_lod",
+    "fs_lod_open",
+    "fs_lod_end",
+    "fs_opaque_fade",
+    "fs_cutout_fade",
+    "fs_translucent_fade",
+    "fs_forest",
+    "fs_lod_surface",
+    "fs_lod_far",
+    "fs_lod_far_water",
+    "fs_forest_shadow",
+    "fs_shadow_tint",
+    "fs_shadow",
+    "fs_lod_shadow",
+];
+
+/// The calm sets' entries (`compose_calm`): colour only, shadows coming from the plain shader.
+const CALM_ENTRIES: &[&str] = &[
+    "vs_face",
+    "vs_quad",
+    "vs_lod",
+    "fs_opaque",
+    "fs_cutout",
+    "fs_translucent",
+    "fs_layers",
+    "fs_lod",
+    "fs_lod_open",
+    "fs_lod_end",
+    "fs_opaque_fade",
+    "fs_cutout_fade",
+    "fs_translucent_fade",
+];
+
+/// What `warm` makes besides of the first calm set (the distant terrain's).
+const CALM_FIRST_ENTRIES: &[&str] = &["vs_forest", "vs_lod_far", "fs_forest", "fs_lod_surface", "fs_lod_far", "fs_lod_far_water"];
+
 /// A world shader composed and compiling behind (`WorldRenderer::reload_shaders_behind`): what
 /// `finish_reload_now` makes its pipelines from.
 struct PendingReload {
@@ -488,6 +553,11 @@ pub struct WorldRenderer {
     /// A world shader compiling behind for a switched setting (`reload_shaders_behind`), the
     /// pipelines in use drawing until `finish_reload` puts its in.
     reload_pending: Option<PendingReload>,
+    /// chiacraft (first-compile-4): a switched setting's world shader composing on a thread, before
+    /// `reload_pending` (`Composing`).
+    composing: Option<Composing>,
+    /// chiacraft (first-compile-4): the calm variants composing on a thread (`compose_calm`).
+    calm_composing: Option<std::thread::JoinHandle<[Option<Shader>; 2]>>,
     /// chiacraft: `reload_shaders_warmed` is making the pipelines (no warm first).
     skip_warm: bool,
     /// chiacraft: the calm variants of the world shader just put in, composed and warmed on a
@@ -922,6 +992,8 @@ impl WorldRenderer {
             reload_pending: None,
             skip_warm: false,
             calm_compose: false,
+            composing: None,
+            calm_composing: None,
             prewarm: None,
             prewarm_started: false,
             calm_level: 0,
@@ -1236,7 +1308,9 @@ impl WorldRenderer {
             || self.rt_expand.is_none()
             || !crate::packs::pack_uses("world.wgsl", "rt_sun")
             || self.reload_pending.is_some()
+            || self.composing.is_some()
             || self.calm_pending.iter().any(Option::is_some)
+            || self.calm_composing.is_some()
             || self.calm_compose
         {
             return;
@@ -1261,13 +1335,48 @@ impl WorldRenderer {
 
     /// chiacraft: the calm variants of a reloaded world shader composed and warmed behind, a frame
     /// after it went in (`calm_compose`). Call each frame.
+    /// chiacraft (first-compile-4): composed on a thread (`calm_composing`), with their SPIR-V
+    /// (`Backend::warm_prep`), and warmed on the frame after it is done: two composes on the frame
+    /// after a switch's swap were most of its 145-250 ms (fc3ct, 12-04).
     pub fn compose_calm(&mut self, gpu: &mut dyn Backend, assets: &crate::assets::Assets) {
-        if !self.calm_compose || self.reload_pending.is_some() {
+        if let Some(job) = self.calm_composing.take_if(|j| j.is_finished()) {
+            match job.join() {
+                Ok(calm) => self.warm_calm(gpu, calm),
+                Err(_) => log::error!("calm world shaders: their compose thread failed"),
+            }
+            return;
+        }
+        if !self.calm_compose || self.reload_pending.is_some() || self.composing.is_some() || self.calm_composing.is_some() {
             return;
         }
         self.calm_compose = false;
-        let calm = Self::calm_shaders(assets);
-        self.warm_calm(gpu, calm);
+        let srcs = [false, true].map(|dry| crate::packs::compose_calm_src(assets, "world.wgsl", dry));
+        let snippets = crate::shaders::snippets(assets, &HOOK);
+        let prep = gpu.warm_prep();
+        let job = std::thread::Builder::new()
+            .name("calm world shaders".into())
+            .spawn(move || {
+                let calm = srcs.map(|s| s.and_then(|s| s.compose_calm(&[(&HOOK, &snippets)])));
+                if let Some(prep) = prep {
+                    for (i, s) in calm.iter().enumerate() {
+                        if let Some(s) = s {
+                            prep.prep(s, CALM_ENTRIES);
+                            if i == 0 {
+                                prep.prep(s, CALM_FIRST_ENTRIES);
+                            }
+                        }
+                    }
+                }
+                calm
+            });
+        match job {
+            Ok(job) => self.calm_composing = Some(job),
+            Err(e) => {
+                log::warn!("calm world shaders composed on the main thread: {e}");
+                let calm = Self::calm_shaders(assets);
+                self.warm_calm(gpu, calm);
+            }
+        }
     }
 
     /// The calm shaders' pipelines compiled behind (`warm`), for `finish_calm`.
@@ -1978,7 +2087,9 @@ impl WorldRenderer {
     /// chiacraft: how many of this renderer's compiles go on behind the frames: the calm
     /// variants, a switched setting's world shader, the traced shader's prewarm.
     pub fn behind_jobs(&self) -> u32 {
-        self.calm_pending.iter().any(Option::is_some) as u32 + self.reload_pending.is_some() as u32 + self.prewarm.is_some() as u32
+        (self.calm_pending.iter().any(Option::is_some) || self.calm_composing.is_some()) as u32
+            + (self.reload_pending.is_some() || self.composing.is_some()) as u32
+            + self.prewarm.is_some() as u32
     }
 
     /// chiacraft: whether a traced world shader compiles behind now (a switch, or the prewarm):
@@ -2053,10 +2164,14 @@ impl WorldRenderer {
         let bake = crate::packs::bake_wanted();
         // Already compiling for the same: `rt_switch` asks each frame until it is in.
         if behind
-            && self
+            && (self
                 .reload_pending
                 .as_ref()
                 .is_some_and(|p| (p.rt, p.pt, p.ground, &p.bake) == (rt, pt, ground, &bake))
+                || self
+                    .composing
+                    .as_ref()
+                    .is_some_and(|c| (c.rt, c.pt, c.ground, &c.bake) == (rt, pt, ground, &bake)))
         {
             // chiacraft: asked and answered by the reload in flight. Left set (`set_rt` sets it each
             // frame until the traced shader is in), it reloaded the same traced set again right
@@ -2065,7 +2180,13 @@ impl WorldRenderer {
             self.rt_reload = false;
             return;
         }
+        let occ = std::time::Instant::now();
         self.occlusion.reload(gpu, assets);
+        // chiacraft (first-compile-4): what it costs the switch's frame.
+        let occ_ms = occ.elapsed().as_secs_f32() * 1000.0;
+        if occ_ms > 5.0 {
+            log::info!("occlusion shaders reloaded in {occ_ms:.0} ms");
+        }
         crate::gpu_layout::set_rt_prelude(rt);
         self.rt_reload = false;
         self.ground_compiled = ground;
@@ -2073,6 +2194,48 @@ impl WorldRenderer {
         self.bake_compiled = bake.clone();
         crate::gpu_layout::set_bake_prelude(bake.clone());
         let started = std::time::Instant::now();
+        // chiacraft (first-compile-4): calm variants composing for the shader being replaced are let go.
+        self.calm_composing = None;
+        // chiacraft (first-compile-4): behind and not traced, composed on a thread (`Composing`);
+        // the sources made here, with the prelude just set.
+        if behind && !rt {
+            let src = crate::packs::compose_src(assets, "world.wgsl");
+            let snippets = crate::shaders::snippets(assets, &HOOK);
+            let prep = gpu.warm_prep();
+            let job = std::thread::Builder::new()
+                .name("world shader".into())
+                .spawn(move || {
+                    let t = std::time::Instant::now();
+                    let made = src
+                        .compose(&[(&HOOK, &snippets)])
+                        .map(|(s, mut slots)| (s, slots.pop().unwrap_or_default()));
+                    let compose_ms = t.elapsed().as_secs_f32() * 1000.0;
+                    if let (Ok((s, _)), Some(prep)) = (&made, prep) {
+                        prep.prep(s, WORLD_ENTRIES);
+                    }
+                    (made, compose_ms, t.elapsed().as_secs_f32() * 1000.0)
+                });
+            if let Ok(job) = job {
+                if let Some((ticket, _)) = self.prewarm {
+                    gpu.cancel_warm(ticket);
+                }
+                if self.calm_pending.iter().any(Option::is_some) {
+                    gpu.cancel_warm(self.calm_ticket);
+                    self.calm_pending = [None, None];
+                }
+                if let Some(old) = self.reload_pending.take() {
+                    gpu.cancel_warm(old.ticket);
+                }
+                log::info!(
+                    "world shader composing on a thread (ground map {ground}), the one in use drawing meanwhile ({:.0} ms here)",
+                    started.elapsed().as_secs_f32() * 1000.0
+                );
+                self.composing = Some(Composing { job, rt, pt, ground, bake, started });
+                return;
+            }
+        }
+        // A composing one (a switch before) is let go.
+        self.composing = None;
         let composed = match world_shader(assets) {
             Ok(s) => s,
             Err(e) => {
@@ -2125,6 +2288,24 @@ impl WorldRenderer {
     /// The world shader `reload_shaders_behind` compiled put in use once its pipelines are
     /// compiled; dropped when what it was for was switched back meanwhile. Call each frame.
     pub fn finish_reload(&mut self, gpu: &mut dyn Backend, textures: &GameTextures, assets: &crate::assets::Assets) {
+        // chiacraft (first-compile-4): composed on its thread: warmed behind from here.
+        if let Some(c) = self.composing.take_if(|c| c.job.is_finished()) {
+            let Composing { job, rt, pt, ground, bake, started } = c;
+            match job.join() {
+                Ok((Ok((shader, slots)), compose_ms, total_ms)) => {
+                    let t = std::time::Instant::now();
+                    let ticket = Self::warm(gpu, &[&shader], Some(&shader), false, None, Vec::new(), true);
+                    log::info!(
+                        "world shader composed on a thread in {compose_ms:.0} ms ({total_ms:.0} ms with its SPIR-V); compiling behind (ground map {ground}), {:.0} ms here to start",
+                        t.elapsed().as_secs_f32() * 1000.0
+                    );
+                    self.reload_pending = Some(PendingReload { shader, slots, rt, pt, ground, bake, ticket, started });
+                }
+                Ok((Err(e), ..)) => log::error!("world shader: {}", e.0),
+                Err(_) => log::error!("world shader: its compose thread failed"),
+            }
+            return;
+        }
         let Some(p) = &self.reload_pending else { return };
         if gpu.warming(p.ticket) || (p.rt && gpu.compiling()) {
             return;
