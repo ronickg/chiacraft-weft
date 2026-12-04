@@ -221,12 +221,12 @@ impl ShadowMid {
         }
         let p = self.pending.take().expect("checked above");
         self.last_cost = p.cost;
-        if p.parts > 1 {
-            if let (Some(front), Some((b, bi))) = (self.map, self.back.take()) {
-                self.back = Some((front, self.index));
-                (self.map, self.index) = (Some(b), bi);
-                self.front = Some((p.anchored, p.anchor));
-            }
+        if p.parts > 1
+            && let (Some(front), Some((b, bi))) = (self.map, self.back.take())
+        {
+            self.back = Some((front, self.index));
+            (self.map, self.index) = (Some(b), bi);
+            self.front = Some((p.anchored, p.anchor));
         }
     }
 
