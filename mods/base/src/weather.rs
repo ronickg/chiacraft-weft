@@ -219,6 +219,14 @@ fn sky_flags(id: u32) -> u32 {
     share_of(&AURORA, &air::AURORA, id) << air_flags::AURORA_SHIFT | share_of(&CANOPY, &air::CANOPY, id) << air_flags::CANOPY_SHIFT
 }
 
+/// The air and the snow lying told again now, not at the next look (`EVERY`): `seasons` calls it
+/// when the day's time jumps (`/season`, `/time set`, a night slept), so the snow it passes on is
+/// the new hour's. Without it the old season's snow stayed up to `SNOW_RETELL` (30 s): the summer
+/// slopes white at noon in a shot taken seconds after `/season summer` (dnp_proof, 12-04).
+pub(crate) fn refresh(w: &World) {
+    send(w);
+}
+
 /// Tells the engine the air in every biome.
 fn send(w: &World) {
     let heading = match *SET.lock().unwrap() {
