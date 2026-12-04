@@ -61,6 +61,21 @@ fn unpack_color(c: u32) -> vec4<f32> {
 // falling leaves glowed lime in a forest's shade, in front of near-black leaves (Trees, Bliss's own
 // world at 08:00, 11-06). In the open the same light as before.
 fn particle_light(light: vec4<f32>, rel: vec3<f32>) -> vec3<f32> {
+    // With the land lit from the physical sky, in the land's own units: Bliss's particle light
+    // (`light_weather`: its sky curve, minimum light, shadowed sun) and the lamps as the surfaces
+    // take them (`bliss_block_light`, / BLISS_UNITS), and the held light the same way. Below, the
+    // engine's lamp light (x 1.4, unscaled) and floor (`scene.light`'s, 0.04 at least) are some 30
+    // times the land's: in a dark room a campfire's smoke went cream-white over walls lit a deep
+    // orange, and bloomed (cf_on, dr_room, living fire 12-04), at any exposure.
+    if land_from_sky() {
+        var c = light_weather(light, rel);
+        if !CALM {
+            let lamp = fire_lit(light.yzw, rel);
+            let held = bliss_held_light(rel) * hand_flicker();
+            c += (bliss_block_light(max(lamp, held)) - bliss_block_light(lamp)) * FIRE_GAIN;
+        }
+        return c;
+    }
     let p = palette();
     let steep = (pow(light.x, 15.0) * 2.0 + pow(light.x, 2.5)) / 3.0;
     let sky = mix(steep, brightness_curve(light.x), smoothstep(0.9, 1.0, light.x));
