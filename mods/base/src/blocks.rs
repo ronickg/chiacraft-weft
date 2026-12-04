@@ -66,6 +66,8 @@ pub static LEAF_LITTER: Block = Block::named("leaf_litter");
 /// The tropical forest's deep litter (`vitals::layers`).
 pub static DEEP_LEAF_LITTER: Block = Block::named("deep_leaf_litter");
 pub static MOSS_BLOCK: Block = Block::named("moss_block");
+/// The moor's floor (variety C5b): ling heather in its own dark colours, not tinted.
+pub static HEATHER_TURF: Block = Block::named("heather_turf");
 /// The shrubs' own leaves, in their own colours: willow, juniper, creosote bush.
 pub static WILLOW_LEAVES: Block = Block::named("willow_leaves");
 pub static JUNIPER_LEAVES: Block = Block::named("juniper_leaves");
@@ -1181,6 +1183,7 @@ pub fn register(r: &mut Registry) {
         (&LEAF_LITTER, "leaf_litter_top", "leaf_litter_side", "dirt", "grass"),
         (&DEEP_LEAF_LITTER, "leaf_litter_deep", "leaf_litter_side", "dirt", "grass"),
         (&MOSS_BLOCK, "moss_block_top", "moss_block_side", "dirt", "grass"),
+        (&HEATHER_TURF, "heather_turf_top", "heather_turf_side", "dirt", "grass"),
         (&COARSE_DIRT, "coarse_dirt", "coarse_dirt", "coarse_dirt", "gravel"),
     ] {
         let block = r
