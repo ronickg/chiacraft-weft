@@ -1174,16 +1174,7 @@ impl WorldRenderer {
                 .map(super::entity_render::warm_entity_descs)
                 .unwrap_or_default(),
         );
-        // chiacraft (first-compile, 12-04): a shader pack's set below normal priority: the engine's
-        // own (what a world opens on) and the opening itself go first on a busy CPU (a 3060
-        // laptop's first start: the join came 15 s later with the pack's compiles beside it).
-        let pack = crate::packs::shader_pack_in_use().is_some();
-        if pack {
-            gpu.set_warm_low(Some(crate::lower_priority));
-        }
-        let t = Self::warm(gpu, &[&shader], Some(&shader), rt, pt.as_ref(), others, true);
-        gpu.set_warm_low(None);
-        Some(t)
+        Some(Self::warm(gpu, &[&shader], Some(&shader), rt, pt.as_ref(), others, true))
     }
 
     /// The calm shaders' pipelines warmed behind (`calm_pending`, `warm`) made into their sets
