@@ -117,13 +117,15 @@ pub fn rewrite(module: &Module, info: &ModuleInfo, stage: ShaderStage, paged: Pa
             }
         }
     }
+    let uniform_args = uniform_args(module, info);
     let handles: Vec<_> = m.functions.iter().map(|(h, _)| h).collect();
     for h in handles {
         let fi = &info[h];
+        let args = &uniform_args[&h];
         let mut f = std::mem::take(&mut m.functions[h]);
         let mut none = [0u32; 2];
         let count = if reach.contains(&h) { &mut direct } else { &mut none };
-        let r = rewrite_function(&mut f, fi, &mut m, textures, u32_ty, waterfall, paged.switched, count);
+        let r = rewrite_function(&mut f, fi, args, &mut m, textures, u32_ty, waterfall, paged.switched, count);
         m.functions[h] = f;
         r.map_err(|e| format!("{}: {e}", module.functions[h].name.as_deref().unwrap_or("?")))?;
     }
@@ -132,7 +134,7 @@ pub fn rewrite(module: &Module, info: &ModuleInfo, stage: ShaderStage, paged: Pa
         let mut f = std::mem::take(&mut m.entry_points[i].function);
         let mut none = [0u32; 2];
         let count = if m.entry_points[i].stage == stage { &mut direct } else { &mut none };
-        let r = rewrite_function(&mut f, fi, &mut m, textures, u32_ty, waterfall, paged.switched, count);
+        let r = rewrite_function(&mut f, fi, &[], &mut m, textures, u32_ty, waterfall, paged.switched, count);
         m.entry_points[i].function = f;
         r.map_err(|e| format!("{}: {e}", m.entry_points[i].name))?;
     }
@@ -142,6 +144,87 @@ pub fn rewrite(module: &Module, info: &ModuleInfo, stage: ShaderStage, paged: Pa
         .validate(&m)
         .map_err(|e| format!("rewritten shader invalid: {e:?}"))?;
     Ok((m, new_info, direct))
+}
+
+/// Whether `e` is the same for all invocations: naga's analysis, except that an index made only
+/// of function arguments every caller passes uniformly (a helper given `p.scene`) counts as
+/// uniform; naga takes every argument as varying.
+fn uniform(f: &naga::Function, fi: &FunctionInfo, e: Handle<Expression>, args: &[bool]) -> bool {
+    if fi[e].uniformity.non_uniform_result.is_none() {
+        return true;
+    }
+    let u = |e| uniform(f, fi, e, args);
+    match f.expressions[e] {
+        Expression::FunctionArgument(i) => args.get(i as usize).copied().unwrap_or(false),
+        Expression::AccessIndex { base, .. } => u(base),
+        Expression::Access { base, index } => u(base) && u(index),
+        Expression::Binary { left, right, .. } => u(left) && u(right),
+        Expression::Unary { expr, .. } | Expression::As { expr, .. } => u(expr),
+        Expression::Splat { value, .. } => u(value),
+        Expression::Swizzle { vector, .. } => u(vector),
+        Expression::Literal(_) | Expression::Constant(_) | Expression::ZeroValue(_) => true,
+        _ => false,
+    }
+}
+
+/// A function or entry point, its info and the calls it makes (callee, arguments).
+type Caller<'a> =
+    (Option<Handle<naga::Function>>, &'a naga::Function, &'a FunctionInfo, Vec<(Handle<naga::Function>, Vec<Handle<Expression>>)>);
+
+/// For each function, which of its arguments every call passes uniformly (WGSL has no recursion,
+/// so starting from "all uniform" and clearing until nothing changes settles).
+fn uniform_args(module: &Module, info: &ModuleInfo) -> std::collections::HashMap<Handle<naga::Function>, Vec<bool>> {
+    let mut out: std::collections::HashMap<_, _> = module
+        .functions
+        .iter()
+        .map(|(h, f)| (h, vec![true; f.arguments.len()]))
+        .collect();
+    fn calls(b: &Block, to: &mut Vec<(Handle<naga::Function>, Vec<Handle<Expression>>)>) {
+        for s in b.iter() {
+            match s {
+                Statement::Call { function, arguments, .. } => to.push((*function, arguments.clone())),
+                Statement::Block(b) => calls(b, to),
+                Statement::If { accept, reject, .. } => {
+                    calls(accept, to);
+                    calls(reject, to);
+                }
+                Statement::Switch { cases, .. } => cases.iter().for_each(|c| calls(&c.body, to)),
+                Statement::Loop { body, continuing, .. } => {
+                    calls(body, to);
+                    calls(continuing, to);
+                }
+                _ => {}
+            }
+        }
+    }
+    let mut callers: Vec<Caller> = Vec::new();
+    for (h, f) in module.functions.iter() {
+        let mut c = Vec::new();
+        calls(&f.body, &mut c);
+        callers.push((Some(h), f, &info[h], c));
+    }
+    for (i, e) in module.entry_points.iter().enumerate() {
+        let mut c = Vec::new();
+        calls(&e.function.body, &mut c);
+        callers.push((None, &e.function, info.get_entry_point(i), c));
+    }
+    loop {
+        let mut changed = false;
+        for (h, f, fi, c) in &callers {
+            let mine = h.map(|h| out[&h].clone()).unwrap_or_default();
+            for (g, args) in c {
+                for (i, &a) in args.iter().enumerate() {
+                    if out[g][i] && !uniform(f, fi, a, &mine) {
+                        out.get_mut(g).unwrap()[i] = false;
+                        changed = true;
+                    }
+                }
+            }
+        }
+        if !changed {
+            return out;
+        }
+    }
 }
 
 /// Where a `textures[i]` takes its index: an expression, or a constant (`textures[3]`).
@@ -159,9 +242,11 @@ struct Site {
 
 /// Rewrites `f`: its expressions rebuilt in a new arena, each read's new expressions put just
 /// before it (naga wants every operand before its user), every handle mapped to the new arena.
+#[allow(clippy::too_many_arguments)]
 fn rewrite_function(
     f: &mut naga::Function,
     fi: &FunctionInfo,
+    uniform_args: &[bool],
     m: &mut Module,
     textures: Handle<naga::GlobalVariable>,
     u32_ty: Handle<Type>,
@@ -197,7 +282,7 @@ fn rewrite_function(
         };
         if let Some(&index) = access.get(&img) {
             let varies = match index {
-                Index::Expr(i) => fi[i].uniformity.non_uniform_result.is_some(),
+                Index::Expr(i) => !uniform(f, fi, i, uniform_args),
                 Index::Const(_) => false,
             };
             sites.insert(h, Site { index, varies });
