@@ -972,9 +972,13 @@ impl WorldRenderer {
                     descs.push(desc(s, "vs_lod", Some(entry), true, depth_write, Blend::None, true));
                 }
             }
+            // As `fade_pipelines` makes them: from the pack's shader or the engine's own (shaders
+            // off), whichever has the entries. Asking the pack alone left them out with no pack,
+            // and the translucent two were made on the main thread at the join, ~14 s each on a
+            // Mali-G57 (12-04).
             if ["fs_opaque_fade", "fs_cutout_fade", "fs_translucent_fade"]
                 .iter()
-                .all(|e| crate::packs::pack_uses("world.wgsl", e))
+                .all(|e| s.module.entry_points.iter().any(|p| p.name == *e))
             {
                 for vs in ["vs_face", "vs_quad"] {
                     descs.push(desc(s, vs, Some("fs_opaque_fade"), true, depth_write, Blend::None, true));
@@ -3258,7 +3262,10 @@ impl WorldRenderer {
         let now = (cam.forward(), cam.pos);
         let turned = self.table.looks[1].is_some_and(|(f, p)| f.dot(now.0) < 0.985 || p.distance(now.1) > 4.0);
         self.table.looks = [Some(now), self.table.looks[0]];
-        let capped = !INDIRECT_COUNT && cap_draws() && !turned;
+        // chiacraft (12-04): a backend that issues every record itself (`Backend::draw_count`)
+        // draws about as many as the culling wrote: a Mali-G57 issued 6956 a frame for 323 written.
+        let gpu_count = INDIRECT_COUNT && gpu.draw_count();
+        let capped = !gpu_count && cap_draws() && !turned;
         let mut issued = (0u64, 0u64);
         // Everything opaque that never discards first, then all that may (cutout, the fade band,
         // distant terrain): a discarding fragment can't hide what is drawn after it, so Apple's
@@ -3338,7 +3345,7 @@ impl WorldRenderer {
                 max: draws,
             });
         }
-        self.table.log_draws(INDIRECT_COUNT, capped, issued);
+        self.table.log_draws(gpu_count, capped, issued);
         if !cpu_opaque_drawn {
             self.emit(list, 0..firsts);
         }
@@ -3631,11 +3638,13 @@ fn cap_draws() -> bool {
 
 /// How many of a group's `max` records to draw when the GPU can't read the count: what the
 /// culling wrote the last time this frame slot ran, `seen`, with room for half again as many and
-/// 256 more (turning, or coming nearer to more), all while it isn't known. A record past the count
-/// is zeroed and draws nothing, so drawing more is only slower; drawing fewer would leave cubes
-/// out for a frame, so the room is generous.
+/// up to 256 more (turning, or coming nearer to more), all while it isn't known. A record past the
+/// count is zeroed and draws nothing, so drawing more is only slower; drawing fewer would leave
+/// cubes out for a frame, so the room is generous. A small group's room is a sixteenth of it and 32
+/// (chiacraft, 12-04: a phone's many small groups each kept 256 empty draws).
 fn capped_draws(seen: Option<u32>, max: u32) -> u32 {
-    seen.map_or(max, |n| n.saturating_add(n / 2).saturating_add(256).min(max))
+    let room = (32 + max / 16).min(256);
+    seen.map_or(max, |n| n.saturating_add(n / 2).saturating_add(room).min(max))
 }
 
 impl CubeTable {
@@ -4438,6 +4447,7 @@ mod indirect_count_tests {
         assert_eq!(capped_draws(Some(1000), 5000), 1756);
         assert_eq!(capped_draws(Some(4000), 5000), 5000, "never past the group");
         assert_eq!(capped_draws(Some(u32::MAX), 7), 7);
+        assert_eq!(capped_draws(Some(10), 300), 65, "a small group: a small room");
     }
 
     /// Without `drawIndirectCount` every group draws all its records, so each must lie in the

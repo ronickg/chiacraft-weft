@@ -3157,6 +3157,10 @@ impl Backend for VulkanBackend {
         self.rt.is_some()
     }
 
+    fn draw_count(&self) -> bool {
+        self.draw_count_fn.is_some()
+    }
+
     fn create_blas(&mut self, geometries: &[BlasGeometry], label: &str) -> AccelId {
         self.rt_create_blas(geometries, label)
     }

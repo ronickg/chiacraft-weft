@@ -960,6 +960,13 @@ pub trait Backend: Send {
         self.create_texture(&TextureDesc { width, height, mips: 1, format: Format::Rgba16Float, render_target: true }, label)
     }
 
+    /// chiacraft: whether a count draw ([`Cmd::DrawIndexedIndirectCount`]) reads its count on the
+    /// GPU in one call. False where the backend issues each of its `max` records itself (Vulkan
+    /// without `drawIndirectCount` and multi-draw, as on a Mali-G57): every record is a draw, the
+    /// empty ones too, so the caller had better pass a `max` near the count.
+    fn draw_count(&self) -> bool {
+        true
+    }
     /// Whether shaders can trace rays (`enable wgpu_ray_query;`) through acceleration structures:
     /// a desktop GPU with Vulkan's ray queries. Without it the calls below must not be made.
     fn ray_query(&self) -> bool {
