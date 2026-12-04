@@ -2959,10 +2959,12 @@ fn vs_lod(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> V
     // colour in shade (`far_cover_corner`). Ronald 12-04: "where tufts must stop, darken the
     // ground by its plant cover". Medium's view of 8 ended the tufts at 128 blocks and its far ground
     // stood pale beside Bliss + DH (r34: median luma 126 against 90).
-    let cover = plant && dir_raw == 0u && grass_reach() > 0.0;
+    // Debug (counting build): `look_crown_test` 8192 draws far plants as faces, no cover.
+    let plants_shown = (u32(fantasy_opt(OPT_CROWN_TEST)) & 8192u) != 0u;
+    let cover = plant && dir_raw == 0u && grass_reach() > 0.0 && !plants_shown;
     let dir = select(dir_raw, 3u, cover);
     // A tile the cubes cover whole, or a far plant (but the one face laid as cover): not drawn.
-    if ((data >> LOD_DRAW_COVERED_SHIFT) & 1u) != 0u || (plant && !cover) {
+    if ((data >> LOD_DRAW_COVERED_SHIFT) & 1u) != 0u || (plant && !cover && !plants_shown) {
         out.clip = vec4(0.0, 0.0, -1.0, 1.0);
         return out;
     }
