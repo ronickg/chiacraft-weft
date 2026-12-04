@@ -661,6 +661,9 @@ impl VulkanBackend {
                 // directly there, as in its vertex stage. The subgroup loop made the A22's frames
                 // ~1 s (and a subgroup vote on top ~3 s): 12-04, Mali-G52 MC2.
                 let loops = props.vendor_id != 0x13B5;
+                // On Arm (Bifrost) a dynamically indexed texture array may cost per slot in the
+                // table: fewer slots there (12-04 test: 248 slots gave the A22 ~1 s frames).
+                let pages = if loops { pages } else { pages.min(64) };
                 let paged = nobindless::Paged {
                     pages,
                     fragment_subgroups: loops && ballot && sub.supported_stages.contains(vk::ShaderStageFlags::FRAGMENT),

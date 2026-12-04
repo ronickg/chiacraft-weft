@@ -116,6 +116,11 @@ impl Pages {
     /// A free slot, or None (logged once) when all are taken.
     pub fn take_slot(&mut self, label: &str) -> Option<u32> {
         let s = self.free_slots.pop();
+        // How many the game uses, now and then (to size the table on GPUs that pay per slot).
+        let used = self.paged.pages as usize - self.free_slots.len();
+        if s.is_some() && used.is_multiple_of(8) {
+            log::info!("texture pages: {used} of {} slots in use ({label})", self.paged.pages);
+        }
         if s.is_none() && !self.full_logged {
             self.full_logged = true;
             log::error!("texture pages: all {} slots taken, {label} and later ones are drawn blank", self.paged.pages);
