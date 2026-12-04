@@ -46,7 +46,7 @@ pub fn text_scale(ui: &Ui) -> f32 {
 /// between its arrows, what it costs.
 pub const NAME_W: f32 = 64.0;
 pub const VALUE_W: f32 = 58.0;
-pub const COST_W: f32 = 50.0;
+pub const COST_W: f32 = 96.0;
 const ARROW: f32 = 10.0;
 const GAP: f32 = 2.0;
 

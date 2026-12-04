@@ -14,6 +14,11 @@
 //! the warm's slowest-first order), each fragment's guess carried by whichever pipeline starts it,
 //! planned by the guesses against the spell's budget, with the machine's free memory as the hard
 //! guard (`enter`).
+//! chiacraft (android-shaders, 12-04): what is swapped out counts in the commit (Linux, Android), and
+//! on a machine with under 4 GB (`small_memory`), where the floor holds the compiles to one at a
+//! time, one of the engine's own world set may still start beside a running one of a pack's: a
+//! pack's fragment takes minutes alone on a 2.8 GB phone (Infinix X6725, 97 s for the translucent
+//! one), and a world's opening waits on the engine's set (`Lane::World`).
 
 use std::sync::{Condvar, Mutex};
 use std::time::Duration;
@@ -80,17 +85,29 @@ impl Drop for Ticket {
     }
 }
 
+/// chiacraft (android-shaders, 12-04): the places in line, `LATER` apart: what a world opens on,
+/// then the GPU terrain's computes (a world opens without them: first-compile-5), then the rest (a
+/// pack's, the traced sets). With the computes in the world set's place, a 2.8 GB phone (one compile
+/// at a time under the floor) compiled them first, ~980 s, and its world set waited behind them
+/// (59.5 s of its own compiling, the world at 1102 s; Infinix X6725).
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) enum Lane {
+    World = 0,
+    Compute = 1,
+    Rest = 2,
+}
+
 /// Waits until a compile guessed to take `guess` bytes fits (see the module), then lets it
 /// through. `key` names its fragment (0: none to share): a fragment already started commits next
-/// to nothing. `first` (the engine's own world set, what a world opens on) goes before the rest.
+/// to nothing. Its `lane` (`Lane`) puts it before the lanes after it.
 /// Compiles start in that order, then the order they asked in (the warm's: slowest first): a later
 /// one only beside the room the ones ahead of it wait for (`State::waiting`). None if `stop` was
 /// set while it waited (a cancelled warm).
-pub(crate) fn enter(guess: u64, key: u64, first: bool, label: &str, stop: Option<&std::sync::atomic::AtomicBool>) -> Option<Ticket> {
+pub(crate) fn enter(guess: u64, key: u64, lane: Lane, label: &str, stop: Option<&std::sync::atomic::AtomicBool>) -> Option<Ticket> {
     let mut s = STATE.lock().unwrap();
     let guess = BASE_BYTES + if key != 0 && s.started.contains(&key) { 0 } else { guess };
-    // The place in line: the engine's own set first (`LATER` apart), then by asking.
-    let me = s.next + if first { 0 } else { LATER };
+    // The place in line: by lane (`LATER` apart), then by asking.
+    let me = s.next + lane as u64 * LATER;
     s.next += 1;
     let mut said = false;
     // While held, a line every 30 s (held, not stuck: the warm's own per-pipeline lines start only
@@ -135,6 +152,11 @@ pub(crate) fn enter(guess: u64, key: u64, first: bool, label: &str, stop: Option
             if s.idle_commit + in_flight + ahead + guess <= s.ceiling && free >= s.floor {
                 break;
             }
+            // chiacraft (android-shaders, 12-04): under 4 GB, the head of the engine's own set
+            // beside a pack's compile, never beside another of its own (see the module).
+            if small_memory() && lane == Lane::World && head && !s.running.iter().any(|r| r.0 < LATER) {
+                break;
+            }
             if !said {
                 said = true;
                 s.held += 1;
@@ -170,7 +192,7 @@ pub(crate) fn enter(guess: u64, key: u64, first: bool, label: &str, stop: Option
     Some(Ticket(me))
 }
 
-/// Places in line after every compile of the engine's own world set (`enter`'s `first`).
+/// The gap between two lanes' places in line (`Lane`).
 const LATER: u64 = 1 << 40;
 /// The least free memory more compiles start with: the machine's own, apart from ours.
 const FLOOR: u64 = 3 << 29;
@@ -319,7 +341,27 @@ fn memory() -> Option<(u64, u64)> {
             .ok()
             .map(|v| v * 1024)
     };
-    Some((kb("/proc/self/status", "VmRSS:")?, kb("/proc/meminfo", "MemAvailable:")?))
+    // chiacraft (12-04): what is swapped out counts too: on a 2.8 GB phone the game held 1.2 GB
+    // resident and ~0.45 GB swapped when Android's low-memory killer ended it mid-compile.
+    let swapped = kb("/proc/self/status", "VmSwap:").unwrap_or(0);
+    Some((kb("/proc/self/status", "VmRSS:")? + swapped, kb("/proc/meminfo", "MemAvailable:")?))
+}
+
+/// chiacraft: a machine with under 4 GB of memory (Linux and Android: `MemTotal`).
+#[cfg(any(target_os = "linux", target_os = "android"))]
+fn small_memory() -> bool {
+    static SMALL: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *SMALL.get_or_init(|| {
+        std::fs::read_to_string("/proc/meminfo")
+            .ok()
+            .and_then(|t| t.lines().find_map(|l| l.strip_prefix("MemTotal:")).and_then(|v| v.split_whitespace().next()?.parse::<u64>().ok()))
+            .is_some_and(|kb| kb < 4 << 20)
+    })
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "android")))]
+fn small_memory() -> bool {
+    false
 }
 
 #[cfg(not(any(windows, target_os = "linux", target_os = "android")))]

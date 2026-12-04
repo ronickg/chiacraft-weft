@@ -26,6 +26,42 @@ fn spirv(shader: &Shader, stage: naga::ShaderStage, entry: &str) -> Result<Vec<u
     naga::back::spv::write_vec(&shader.module, &shader.info, &options, Some(&pipeline)).map_err(|e| format!("SPIR-V: {e}"))
 }
 
+/// `--paged`: the entry rewritten for texture pages (GPUs without descriptor indexing,
+/// `weft_vulkan::nobindless`), with and without subgroups, through `spirv-val` for Vulkan 1.1.
+fn paged(shader: &Shader, stage: naga::ShaderStage, entry: &str, out: &std::path::Path) -> Result<(), String> {
+    use weft_vulkan::nobindless as nb;
+    for subgroups in [true, false] {
+        let p = nb::Paged { pages: 248, fragment_subgroups: subgroups, compute_subgroups: subgroups };
+        let (module, info, direct) = nb::rewrite(&shader.module, &shader.info, stage, p)?;
+        if direct != [0; 2] && subgroups {
+            println!("     {entry} ({stage:?}): {direct:?} varying reads (samples, queries) indexed directly (stage without subgroups)");
+        }
+        let mut options = naga::back::spv::Options::default();
+        options.lang_version = (1, 3);
+        for binding in 1..5 {
+            options.binding_map.insert(
+                naga::ResourceBinding { group: 0, binding },
+                naga::back::spv::BindingInfo { descriptor_set: 2, binding: binding - 1, binding_array_size: None },
+            );
+        }
+        options.force_loop_bounding = false;
+        let pipeline = naga::back::spv::PipelineOptions { shader_stage: stage, entry_point: entry.to_string() };
+        let mut words = naga::back::spv::write_vec(&module, &info, &options, Some(&pipeline)).map_err(|e| format!("SPIR-V (paged): {e}"))?;
+        nb::strip_non_uniform(&mut words);
+        let bytes: Vec<u8> = words.iter().flat_map(|w| w.to_le_bytes()).collect();
+        std::fs::write(out, &bytes).map_err(|e| e.to_string())?;
+        let run = std::process::Command::new("spirv-val")
+            .args(["--target-env", "vulkan1.1"])
+            .arg(out)
+            .output()
+            .map_err(|e| format!("spirv-val: {e}"))?;
+        if !run.status.success() {
+            return Err(format!("spirv-val (subgroups {subgroups}, {}): {}", out.display(), String::from_utf8_lossy(&run.stderr).lines().take(3).collect::<Vec<_>>().join(" | ")));
+        }
+    }
+    Ok(())
+}
+
 /// SPIR-V to MSL with SPIRV-Cross, then compiled by `xcrun metal`. Returns the first error lines.
 fn metal(words: &[u32], out: &std::path::Path) -> Result<(), String> {
     let compiler = Compiler::<Msl>::new(Module::from_words(words)).map_err(|e| format!("SPIRV-Cross: {e}"))?;
@@ -51,6 +87,7 @@ fn metal(words: &[u32], out: &std::path::Path) -> Result<(), String> {
 fn main() {
     let repo = std::path::PathBuf::from(std::env::args().nth(1).expect("repo"));
     let msl = !std::env::args().any(|a| a == "--no-msl");
+    let paged_pass = std::env::args().any(|a| a == "--paged");
     // `--only <label>` checks the shaders whose label is exactly that; `--entry <name>` only that
     // entry point's Metal pass. Each Metal pass then prints its time (to find what is slow to compile).
     let arg = |flag: &str| {
@@ -148,6 +185,21 @@ fn main() {
                 }
             }
         }
+        if paged_pass {
+            let mut errors = Vec::new();
+            for ep in shader.module.entry_points.iter() {
+                let file = out_dir.join(format!("{}.{}.paged.spv", label.replace([' ', '(', ')', ','], "_"), ep.name));
+                if let Err(e) = paged(&shader, ep.stage, &ep.name, &file) {
+                    errors.push(format!("{}: {e}", ep.name));
+                }
+            }
+            if errors.is_empty() {
+                println!("ok   {label} (paged)");
+            } else {
+                bad += 1;
+                println!("FAIL {label} (paged): {}", errors.join("\n     "));
+            }
+        }
         if !msl {
             println!("ok   {label}");
             return;
@@ -234,11 +286,23 @@ fn main() {
     check("engine denoise.wgsl", denoise, &[]);
     // The engine's own entity, model and sky shaders, as `packs::shader` composes them (weft-sync
     // 12-03: upstream's sun-shadow entry points left in entity.wgsl stopped every world opening).
-    let engine: [(&str, Vec<&Hook>); 3] = [
+    let mut engine: Vec<(&str, Vec<&Hook>)> = vec![
         ("entity.wgsl", vec![]),
         ("model.wgsl", vec![&client::entity_render::HOOK, &client::entity_render::EFFECT_HOOK]),
         ("sky.wgsl", vec![&client::sky::HOOK]),
     ];
+    // `--paged`: the other engine shaders a phone runs too (no-bindless-phones 12-04).
+    if paged_pass {
+        engine.extend([
+            ("particle.wgsl", vec![&client::particles::HOOK]),
+            ("weather.wgsl", vec![]),
+            ("ui.wgsl", vec![&weft_engine::ui::render::FX, &weft_engine::ui::render::GUI]),
+            ("wire.wgsl", vec![]),
+            ("taa.wgsl", vec![]),
+            ("upscale_guides.wgsl", vec![]),
+            ("post.wgsl", vec![&post::HOOK, &post::HOOK_LOW]),
+        ]);
+    }
     for (f, hooks) in engine {
         let src = format!("{}{}", g::prelude(f, &common), rd(&format!("crates/engine/assets/shaders/{f}")));
         check(&format!("engine {f}"), src, &hooks);

@@ -2506,12 +2506,14 @@ fn sample_cutout(in: VOut, nuv: vec2<f32>, du: vec2<f32>, dv: vec2<f32>) -> vec4
 
 @fragment
 fn fs_opaque(in: VOut) -> WorldOut {
+    look_init();
     PT_CAND = scene.rt.x > 1.5 && in.kind.z == 0u && in.kind.x != TINT_FOLIAGE;
     return world_out(in, pass_tint(opaque(in), vec3(1.0, 0.15, 0.15), false));
 }
 
 @fragment
 fn fs_cutout(in_leaf: VOut) -> WorldOut {
+    look_init();
     let in = stand_leaf(in_leaf);
     LEAF_CUBE = in.kind.z == 0u;
     BLADE_N = blade_normal(in);
@@ -2652,6 +2654,7 @@ fn fs_cutout_depth(in: VOut) {
 
 @fragment
 fn fs_cutout_shade(in_leaf: VOut) -> WorldOut {
+    look_init();
     let in = stand_leaf(in_leaf);
     LEAF_CUBE = in.kind.z == 0u;
     BLADE_N = blade_normal(in);
@@ -2718,6 +2721,7 @@ fn band_faded(rel: vec3<f32>, pixel: vec2<f32>) -> bool {
 // early depth).
 @fragment
 fn fs_opaque_fade(in: VOut) -> WorldOut {
+    look_init();
     if faded(in) {
         discard;
     }
@@ -2909,6 +2913,7 @@ fn translucent(in: VOut) -> vec4<f32> {
 // twice, first-compile-2; `band_left`).
 @fragment
 fn fs_translucent(in: VOut) -> @location(0) vec4<f32> {
+    look_init();
     if band_left(in) {
         discard;
     }
@@ -2921,6 +2926,7 @@ fn fs_translucent(in: VOut) -> @location(0) vec4<f32> {
 // with the water's code each took as long to compile (NVIDIA about 42 s each, 6 per pack load).
 @fragment
 fn fs_layers(in: VOut) -> @location(0) vec4<f32> {
+    look_init();
     if scene.rt.x > 2.5 {
         return pass_tint(plain_shade(in, translucent_albedo(in), in.ao), vec3(1.0, 0.15, 0.15), false);
     }
@@ -3016,8 +3022,17 @@ fn vs_lod(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> V
     // Marked w 5 (`lod_color`): lit as a crown (the sun and sky through it), its colour from the
     // leaves' opaque texels and no turned-face shade (look_crown_test 32 + 8 + 2, the sweep's best:
     // green 11-21 % against 3-5 %, Bliss 17-24; Ronald 12-03 "Yes, make default").
+    // Since 12-04 (bliss-medium, sheets mint_15_ab / mint_16_ab; Ronald "ah yes pls fix"): marked w 6,
+    // lit both ways, the leaves' texel colour under the land's light (w 4) and the crown light above,
+    // and the two mixed half and half (`fs_lod_far`, `CELL_CROWN_SHARE`). Crown-lit alone, the far
+    // jungle at the vista (15) and the far islands (16) came out flat bright mint where Bliss + DH's
+    // are natural dark green; texel-lit alone, 16's islands went dark grey-blue, duller than Bliss
+    // (far greens, median: 15 Bliss 97 176 152, crown-lit 81 186 152, texels 110 176 152; 16 109 161
+    // 122 / 109 183 139 / 103 128 101).
     // `base:look_crown_test` (sweep, 0 as made): 128 leaves the cell unmarked (as before 12-03),
-    // 32 gives it the full crown treatment (w 1), 64 only the opaque-texel colour (w 4).
+    // 32 gives it the full crown treatment (w 1), 64 only the opaque-texel colour (w 4, every far
+    // leaf), 256 the merged cells' crown light of 12-03 alone (w 5); 512 / 1024 the blend at 0.3 /
+    // 0.7 crown, for A/Bs.
     let ct = u32(fantasy_opt(OPT_CROWN_TEST));
     var w = 0u;
     if far_leaves && (ct & 128u) == 0u {
@@ -3029,8 +3044,10 @@ fn vs_lod(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> V
             // Bliss's are dark green with dark undersides (hv1202 r44 M80: crown 94, texels 86,
             // Bliss 74).
             w = 4u;
-        } else {
+        } else if (ct & 256u) != 0u {
             w = 5u;
+        } else {
+            w = 6u;
         }
     }
     // A far leaf face of the finer tiles (a leaf block's own textured face, tinted as leaves, not
@@ -3303,6 +3320,7 @@ fn fs_lod_shadow(in: VOut) {
 
 @fragment
 fn fs_lod(in: VOut) -> @location(0) vec4<f32> {
+    look_init();
     // Where cubes show the ground they stand there, except for the pixels they leave as they fade.
     if (lod_hidden(in) && !faded(in)) || lod_faded(in) {
         discard;
@@ -3315,6 +3333,7 @@ fn fs_lod(in: VOut) -> @location(0) vec4<f32> {
 // land: on the Pixel 10 (PowerVR) the discard alone cost a third of the world pass at the vista.
 @fragment
 fn fs_lod_open(in: VOut) -> @location(0) vec4<f32> {
+    look_init();
     // (No `lod_faded` here either: a tile fading between detail levels is drawn whole for its moment.)
     return pass_tint(lod_color(in), vec3(0.15, 1.0, 0.15), false);
 }
@@ -3331,6 +3350,7 @@ const END_FADE_FROM: f32 = 0.85;
 
 @fragment
 fn fs_lod_end(in: VOut) -> @location(0) vec4<f32> {
+    look_init();
     let end = scene.params.y;
     let f = smoothstep(END_FADE_FROM * end, end, length(in.rel.xz));
     // Each pixel's threshold steps by the golden ratio a frame from its own place in the pattern,
@@ -3355,6 +3375,7 @@ fn fs_lod_end(in: VOut) -> @location(0) vec4<f32> {
 // merge (no floor shows through), anything else at its texture's cover.
 @fragment
 fn fs_lod_surface(in: VOut) -> @location(0) vec4<f32> {
+    look_init();
     if lod_faded(in) || lod_taken(in.pos, 1u, in.clip.xy) {
         discard;
     }
@@ -3454,6 +3475,7 @@ fn far_tile_color(in_far: VOut, water: bool) -> vec4<f32> {
 
 @fragment
 fn fs_lod_far(in: VOut) -> @location(0) vec4<f32> {
+    look_init();
     if lod_faded(in) {
         discard;
     }
@@ -3466,6 +3488,7 @@ fn fs_lod_far(in: VOut) -> @location(0) vec4<f32> {
 // A far tile's sea top: the pack's deep far water, opaque.
 @fragment
 fn fs_lod_far_water(in: VOut) -> @location(0) vec4<f32> {
+    look_init();
     if lod_faded(in) || lod_taken(in.pos, 1u, in.clip.xy) {
         discard;
     }
@@ -3591,8 +3614,77 @@ fn forest_row(layer: u32, uv: vec2<f32>, frame: vec2<u32>, weight: f32, level: f
     return mix(first, forest_view(layer, uv, next, level), weight);
 }
 
+// A far land face's light before the haze (`fs_lod_far`): a crown's shade and clumps where `in.kind.w`
+// marks one, a merged leaf cell's texel colour (`leaf_cell`, `cell_crown`), then the land's light.
+fn far_land_pre(in: VOut, albedo_in: vec4<f32>, avg: vec4<f32>, leaf_cell: bool, cell_crown: bool) -> vec3<f32> {
+    var albedo = albedo_in;
+    // A crown's face: its own shade toward its bottom (`vs_lod`) at any distance, and on its top the
+    // clumped crowns (`crown_clumps`), faded in where the far boxes stand for more than a tree and out
+    // where a crown is under a couple of pixels (its domes would only shimmer).
+    var lit_in = in;
+    if leaf_cell {
+        albedo = vec4(albedo.rgb / max(avg.a, 0.2), albedo.a);
+    }
+    if in.kind.w != 0u {
+        // `base:look_crown_test`, a sweep knob (F2 forest, 12-02; 0 as made): bits leave out the
+        // crown's bottom shade (1), its turned-face shade (2), the clumps (4), the sun and sky through it (16, at
+        // `far_crown_sss`), and (8) take its
+        // colour from the leaves' opaque texels (the average over the alpha): `core:mc_leaves`'s
+        // mips count the holes as black, which a solid crown box shows as a darker leaf.
+        let ct = u32(fantasy_opt(OPT_CROWN_TEST));
+        // (A merged leaf cell always: `vs_lod`'s w 5.)
+        if (ct & 8u) != 0u || cell_crown {
+            albedo = vec4(albedo.rgb / max(avg.a, 0.2), albedo.a);
+        }
+        let turned = (ct & 2u) == 0u && !cell_crown;
+        lit_in.ao = 0.95;
+        if (ct & 1u) == 0u {
+            albedo = vec4(albedo.rgb * in.ao, albedo.a);
+        }
+        // The side of a crown turned from the sun is dark, the sky's light cut hard: Distant Horizons
+        // + Bliss's far crowns are yellow-green where the sun falls and near black on their shaded
+        // side and in the gaps, ours sat mid-green with the shade lifted by the sky (spot C sheet,
+        // 11-05). Down to 0.4 of the albedo as a face turns away (`crown_shade`).
+        if turned {
+            albedo = vec4(albedo.rgb * crown_shade(in.normal), albedo.a);
+        }
+        if in.normal.y > 0.5 && (ct & 4u) == 0u {
+            // Faded by the pixel's smaller side on the ground (seen at a slant its long side runs away
+            // and spans blocks), and toward the domes' mean darkness, not to none: a canopy too far
+            // for its crowns still lies darker than open ground, the shade between the trees in it.
+            let fw = min(length(dpdx(in.pos.xz)), length(dpdy(in.pos.xz))) / CROWN_CELL;
+            let amount = smoothstep(150.0, 260.0, in.dist);
+            let resolved = 1.0 - smoothstep(0.35, 1.0, fw);
+            if amount > 0.0 {
+                let k = crown_clumps(in.pos.xz);
+                let shade = mix(CROWN_MEAN, mix(0.12, 1.15, k.x), resolved);
+                albedo = vec4(albedo.rgb * mix(1.0, shade, amount), albedo.a);
+                lit_in.normal = normalize(vec3(k.y * 1.5 * amount * resolved, 1.0, k.z * 1.5 * amount * resolved));
+                // The dome's own slope turned from the sun is shaded too (its top's `crown_shade` was flat).
+                if turned {
+                    albedo = vec4(albedo.rgb * crown_shade(lit_in.normal) / crown_shade(in.normal), albedo.a);
+                }
+            }
+        }
+    }
+    // From about 500 blocks out, where cells are 8 blocks and more (`lod::SLOPE_LEVEL`), a box's
+    // walls lean halfway up as the slopes they stand for (`far_soft`, far look 2). Lit as upright
+    // walls they got no sun at midday and a far snow range read stone-grey under thin white lines
+    // (Far view, 11-05; the smooth tiles' facets had leaned toward the sun). Nearer, the 2-4 block
+    // steps are steps and keep their shade: leaned there too, the land within 500 lost its relief.
+    return shade_soft_lit(lit_in, albedo, far_soft(in) * smoothstep(450.0, 800.0, in.dist)).rgb;
+}
+
+// The crown light's share in a merged leaf cell's mix (`vs_lod`'s w 6): half, or 0.3 / 0.7 with
+// `base:look_crown_test` 512 / 1024 (A/Bs).
+fn cell_crown_share() -> f32 {
+    let ct = u32(fantasy_opt(OPT_CROWN_TEST));
+    return select(select(0.5, 0.7, (ct & 1024u) != 0u), 0.3, (ct & 512u) != 0u);
+}
+
 @fragment
 fn fs_forest(in_forest: VOut) -> @location(0) vec4<f32> {
+    look_init();
     let du = dpdx(in_forest.uv);
     let dv = dpdy(in_forest.uv);
     let footprint = max(length(du), length(dv)) * f32(FOREST_FRAME);
@@ -3652,7 +3744,10 @@ fn lod_color(in_lod: VOut) -> vec4<f32> {
     let leaf_cell = in_lod.kind.w == 4u;
     // A merged leaf cell lit as a crown (`vs_lod`'s w 5): a crown from here on (w 1).
     let cell_crown = in_lod.kind.w == 5u;
-    in.kind = vec4(in_lod.kind.x, 1u, 0u, select(select(in_lod.kind.w, 0u, leaf_cell), 1u, cell_crown));
+    // A merged leaf cell lit half each way (`vs_lod`'s w 6, the default): a crown from here on, and
+    // lit again as a texel-coloured cell below.
+    let cell_blend = in_lod.kind.w == 6u;
+    in.kind = vec4(in_lod.kind.x, 1u, 0u, select(select(in_lod.kind.w, 0u, leaf_cell), 1u, cell_crown || cell_blend));
     // A texture per block, laid from the world position on the face's plane (top
     // faces and gentle slopes by x and z, walls by their side and height, up the right way), its
     // gradients from that unbroken position so block borders don't jump to a coarse mip. Far off
@@ -3721,61 +3816,13 @@ fn lod_color(in_lod: VOut) -> vec4<f32> {
     if in.kind.x == TINT_WATER {
         pre = far_water_lit(in);
     } else {
-        // A crown's face: its own shade toward its bottom (`vs_lod`) at any distance, and on its top the
-        // clumped crowns (`crown_clumps`), faded in where the far boxes stand for more than a tree and out
-        // where a crown is under a couple of pixels (its domes would only shimmer).
-        var lit_in = in;
-        if leaf_cell {
-            albedo = vec4(albedo.rgb / max(avg.a, 0.2), albedo.a);
+        if cell_blend {
+            var in_t = in;
+            in_t.kind.w = 0u;
+            pre = mix(far_land_pre(in_t, albedo, avg, true, false), far_land_pre(in, albedo, avg, false, true), cell_crown_share());
+        } else {
+            pre = far_land_pre(in, albedo, avg, leaf_cell, cell_crown);
         }
-        if in.kind.w != 0u {
-            // `base:look_crown_test`, a sweep knob (F2 forest, 12-02; 0 as made): bits leave out the
-            // crown's bottom shade (1), its turned-face shade (2), the clumps (4), the sun and sky through it (16, at
-            // `far_crown_sss`), and (8) take its
-            // colour from the leaves' opaque texels (the average over the alpha): `core:mc_leaves`'s
-            // mips count the holes as black, which a solid crown box shows as a darker leaf.
-            let ct = u32(fantasy_opt(OPT_CROWN_TEST));
-            // (A merged leaf cell always: `vs_lod`'s w 5.)
-            if (ct & 8u) != 0u || cell_crown {
-                albedo = vec4(albedo.rgb / max(avg.a, 0.2), albedo.a);
-            }
-            let turned = (ct & 2u) == 0u && !cell_crown;
-            lit_in.ao = 0.95;
-            if (ct & 1u) == 0u {
-                albedo = vec4(albedo.rgb * in.ao, albedo.a);
-            }
-            // The side of a crown turned from the sun is dark, the sky's light cut hard: Distant Horizons
-            // + Bliss's far crowns are yellow-green where the sun falls and near black on their shaded
-            // side and in the gaps, ours sat mid-green with the shade lifted by the sky (spot C sheet,
-            // 11-05). Down to 0.4 of the albedo as a face turns away (`crown_shade`).
-            if turned {
-                albedo = vec4(albedo.rgb * crown_shade(in.normal), albedo.a);
-            }
-            if in.normal.y > 0.5 && (ct & 4u) == 0u {
-                // Faded by the pixel's smaller side on the ground (seen at a slant its long side runs away
-                // and spans blocks), and toward the domes' mean darkness, not to none: a canopy too far
-                // for its crowns still lies darker than open ground, the shade between the trees in it.
-                let fw = min(length(dpdx(in.pos.xz)), length(dpdy(in.pos.xz))) / CROWN_CELL;
-                let amount = smoothstep(150.0, 260.0, in.dist);
-                let resolved = 1.0 - smoothstep(0.35, 1.0, fw);
-                if amount > 0.0 {
-                    let k = crown_clumps(in.pos.xz);
-                    let shade = mix(CROWN_MEAN, mix(0.12, 1.15, k.x), resolved);
-                    albedo = vec4(albedo.rgb * mix(1.0, shade, amount), albedo.a);
-                    lit_in.normal = normalize(vec3(k.y * 1.5 * amount * resolved, 1.0, k.z * 1.5 * amount * resolved));
-                    // The dome's own slope turned from the sun is shaded too (its top's `crown_shade` was flat).
-                    if turned {
-                        albedo = vec4(albedo.rgb * crown_shade(lit_in.normal) / crown_shade(in.normal), albedo.a);
-                    }
-                }
-            }
-        }
-        // From about 500 blocks out, where cells are 8 blocks and more (`lod::SLOPE_LEVEL`), a box's
-        // walls lean halfway up as the slopes they stand for (`far_soft`, far look 2). Lit as upright
-        // walls they got no sun at midday and a far snow range read stone-grey under thin white lines
-        // (Far view, 11-05; the smooth tiles' facets had leaned toward the sun). Nearer, the 2-4 block
-        // steps are steps and keep their shade: leaned there too, the land within 500 lost its relief.
-        pre = shade_soft_lit(lit_in, albedo, far_soft(in) * smoothstep(450.0, 800.0, in.dist)).rgb;
     }
     return vec4(display(haze_lit(pre, in.rel, in.light.x)), SOLID_ALPHA);
 }

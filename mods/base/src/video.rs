@@ -91,6 +91,33 @@ fn auto_render_scale(window: [u32; 2]) -> f32 {
     if window[0] as u64 * window[1] as u64 >= 5_000_000 { 0.65 } else { 1.0 }
 }
 
+/// The render scale row's value `v` as the scale it draws at (Auto as `auto_render_scale`).
+pub(crate) fn scale_of(v: f64, window: [u32; 2]) -> f64 {
+    if v <= 0.0 { auto_render_scale(window) as f64 } else { v }
+}
+
+/// The frames a second the preset the Quality row shows would give here (`video_costs::preset_fps`):
+/// what its render scale, view, distant terrain and features cost over what they are now.
+pub(crate) fn preset_fps_now(window: [u32; 2]) -> Option<i64> {
+    let q = usize::try_from(QUALITY.get()).ok()?;
+    let (values, step) = (preset(q)?, preset_step(q)?);
+    let ms = |key: &str, v: f64| match crate::video_costs::cost(window, key, v) {
+        crate::video_costs::Cost::Measured(m) | crate::video_costs::Cost::Estimate(m) => m,
+        crate::video_costs::Cost::None => 0.0,
+    };
+    let mut delta = 0.0;
+    for i in [ROW_RENDER_SCALE, ROW_VIEW, ROW_LOD] {
+        delta += ms(ROWS[i].key, values[i]) - ms(ROWS[i].key, (ROWS[i].get)());
+    }
+    for (f, row) in FEATURE_ROWS.iter().enumerate() {
+        let now = feature_now(f);
+        if now >= 0.0 {
+            delta += ms(row.key, step as f64) - ms(row.key, now);
+        }
+    }
+    crate::video_costs::preset_fps(q, delta, values[ROW_FPS_CAP], values[ROW_VSYNC] > 0.0)
+}
+
 /// The values waiting go to the engine, while no world is open (render targets made afresh then,
 /// with no frame of a world in flight). Auto goes as the scale it stands for, and a 0 an earlier
 /// game wrote is put right the same way.
@@ -201,18 +228,29 @@ fn on_phone() -> bool {
     cfg!(target_os = "android") || weft_sdk::client::launch_option("fake-gpu").as_deref() == Some("phone")
 }
 
+/// A phone with under 4 GB (its GPU shares the memory, so the GPU's is the phone's).
+pub(crate) fn small_phone() -> bool {
+    on_phone() && GPU_MEMORY.get() > 0 && GPU_MEMORY.get() < 4000
+}
+
 /// The preset for this machine, and whether the world is drawn at half its pixels: an
 /// integrated GPU (Intel, an AMD APU, the Steam Deck: fill-bound) Medium at half scale (its
 /// effects low, shadows 1024: Research round 19); a discrete one High, Medium with under 3 GB of
 /// its own; Apple's M chips by their class (Pro, Max and Ultra High, the others Medium, the
 /// screen's density choosing the scale as before); a CPU or virtual GPU Low; one not known by
-/// the window, as before (a high-density one draws many more pixels).
+/// the window, as before (a high-density one draws many more pixels); a phone with under 4 GB Low.
 fn detect(window: [u32; 2]) -> (usize, bool) {
     let name = GPU_NAME.get().to_lowercase();
     let pixels = window[0] as u64 * window[1] as u64;
     if name.contains("apple") {
         let big = ["pro", "max", "ultra"].iter().any(|w| name.contains(w));
         return (if big { 2 } else { 1 }, false);
+    }
+    // A phone with under 4 GB (its GPU shares the memory, so the GPU's is the phone's): Low. An
+    // Infinix X6725 (Mali-G57 MP1, 2.8 GB, 12-04) got Medium at half scale as an integrated GPU,
+    // and drew 13 fps at Low's own settings.
+    if small_phone() {
+        return (0, false);
     }
     // An RTX 20 or 30 (`older_rtx`; a 3060 Laptop has 6 GB, so High before): Medium at native size,
     // the card Medium is aimed at (Ronald 12-04: Medium 60 fps at 1080p on a 3060 Laptop with no
@@ -245,6 +283,14 @@ fn apply_detected(window: [u32; 2]) {
         RENDER_SCALE_NEXT.set(0.5);
         QUALITY.set(4);
     }
+    // A phone with under 4 GB starts in the Minecraft look, the pack kept to put back when the
+    // player turns it off (`mc_look`: offered, not dropped). On the Infinix X6725 (Mali-G57 MP1,
+    // 2.8 GB, 12-04) the pack took 16 min to compile behind and then drew 1 fps at Low (world
+    // 400 ms, effects 410 ms, shadows 80 ms a frame); the plain look draws 13.
+    if small_phone() {
+        weft_sdk::info!("video: under 4 GB on a phone: the Minecraft look, the shader pack offered");
+        crate::mc_look::set(true);
+    }
     DETECTED.set(p as i32);
     DETECTED_HALF.set(half);
 }
@@ -267,7 +313,10 @@ struct Row {
 /// `notes/STYLE.md` "The look is always on").
 const PRESETS: [[f64; 5]; 4] = [
     // scale view lod   vsync cap
-    [0.5, 6.0, 64.0, 1.0, 60.0],
+    // Low's distant terrain 128 (12-04, bliss-medium): at 64 the vista's far shore and jungle were
+    // gone, an empty hazy sea; 128 brings them back for +1.5-1.8 ms on the 3060 laptop at half scale
+    // (192: +3). The Phone keeps 64 (its own sweep).
+    [0.5, 6.0, 128.0, 1.0, 60.0],
     // Medium native (Auto: 1 at 1080p; Ronald 12-04: "3060 shouldn't require [upscalers]").
     [0.0, 8.0, 128.0, 1.0, 60.0],
     [0.0, 12.0, 192.0, 1.0, 0.0],
@@ -1690,6 +1739,22 @@ fn after_restart(window: [u32; 2]) -> Option<f64> {
 
 pub fn register(r: &mut Registry) {
     crate::developer::register(r);
+    // A preset by name, as the Quality row sets it, for a script or a curious player
+    // (`/videopreset max`): the costs' sweeps and the presets' frame times start from one.
+    r.client_command("videopreset", "<preset:word(phone,low,medium,high,max,ultra)>", |cmd| {
+        let q = match cmd.text("preset").unwrap_or("") {
+            "phone" => PHONE,
+            "low" => 0,
+            "medium" => 1,
+            "high" => 2,
+            "max" => 3,
+            "ultra" => ULTRA,
+            _ => return,
+        };
+        apply(q);
+        cmd.reply("video.base.preset.set", &[Arg::Key(&format!("video.base.preset.{}", preset_name(q as i32).unwrap_or("custom")))]);
+    })
+    .permission(permission::EVERYONE);
     crate::developer::video(r.config(&QUALITY).int(-1, -1, 6));
     crate::developer::page(r.config(&PRESET_LAST).int(-1, -1, 6));
     crate::developer::video(r.config(&FX_REFLECT).int(2, 0, 2));
@@ -1784,6 +1849,9 @@ pub fn register(r: &mut Registry) {
                 |c| quality_changing(c, || step_preset(-1)),
                 |c| quality_changing(c, || step_preset(1)),
                 |ui| {
+                    // What the preset gives here, an estimate (Ronald, 12-04: each setting's
+                    // performance impact, and the presets' frames a second on this GPU).
+                    crate::video_costs::preset_cell(ui, t, preset_fps_now);
                     let name = GPU_NAME.get();
                     let shown = if name.is_empty() { "?".to_string() } else { name };
                     let class = ["unknown", "integrated", "discrete", "other"][gpu_class().clamp(0, 3) as usize];
@@ -1811,7 +1879,7 @@ pub fn register(r: &mut Registry) {
                 group_heading(ui, t, "look");
                 row_ui(ui, t, &LOOK_ROWS, 0, step_look);
                 group_heading(ui, t, "distance");
-                for i in [ROW_VIEW, ROW_LOD] {
+                for i in [ROW_RENDER_SCALE, ROW_VIEW, ROW_LOD] {
                     row_ui(ui, t, &ROWS, i, step);
                 }
                 // The distant terrain's detail: the engine's, so here with the pack on or off.
