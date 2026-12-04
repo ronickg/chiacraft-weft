@@ -3371,9 +3371,16 @@ fn vs_lod_far(@builtin(vertex_index) vi: u32) -> VOut {
     let corner = CORNERS[dir * 4u + tri[vi % 6u]];
     let lo = f32(bitcast<i32>(y << 16u) >> 16u);
     let hi = f32(bitcast<i32>(y) >> 16u);
+    // chiacraft (fartops): a ground top sloped through its corners (`far_sloped`, the engine's
+    // prelude), lit by its corners' smooth normals.
+    let sloped = far_sloped(vi / 6u, dir);
+    var y_here = mix(lo, hi, corner.y);
+    if sloped {
+        y_here = far_corner_top(face, corner);
+    }
     let local = vec3(
         (f32(face & 31u) + corner.x) * f32(far_draw.step),
-        mix(lo, hi, corner.y) - 0.125,
+        y_here - 0.125,
         (f32((face >> 5u) & 31u) + corner.z) * f32(far_draw.step)
     );
     let rel = vec3<f32>(far_draw.cube) * 16.0 + local - g.cam_frac.xyz;
@@ -3385,6 +3392,9 @@ fn vs_lod_far(@builtin(vertex_index) vi: u32) -> VOut {
     out.pos = rel + vec3<f32>(g.cam_cube.xyz * 16) + g.cam_frac.xyz - FACE_DIRS[dir] * 0.25;
     out.uv = out.pos.xz;
     out.normal = FACE_DIRS[dir];
+    if sloped {
+        out.normal = far_corner_normal(face, corner, f32(far_draw.step));
+    }
     out.ao = mix(0.85, 0.95, clamp(out.normal.y, 0.0, 1.0));
     out.light = vec4(1.0, 0.0, 0.0, 0.0);
     out.glow = 0xffffffffu;
