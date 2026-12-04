@@ -3,8 +3,10 @@ pub mod camera;
 pub mod cloud_shadow;
 pub mod ctm;
 pub mod cube_times;
+pub mod data_textures;
 pub mod entity_render;
 pub mod environment;
+pub mod flames;
 pub mod frame_look;
 pub mod froxels;
 pub mod gizmo;
@@ -654,6 +656,32 @@ pub struct ClientMenu {
     pub slots: Vec<ItemStack>,
     pub cursor: ItemStack,
     pub drag_targets: Vec<crate::net::DragSlot>,
+    confirmed_slots: Vec<ItemStack>,
+    confirmed_cursor: ItemStack,
+    confirmed_targets: Vec<crate::net::DragSlot>,
+    prediction_limits: Vec<u32>,
+    pending: std::collections::VecDeque<PendingMenuAction>,
+    click_sequence: u32,
+}
+
+struct PendingMenuAction {
+    sequence: u32,
+    action: MenuAction,
+}
+
+enum MenuAction {
+    Click { slot: u32, button: u8, shift: bool },
+    Drag { slots: Vec<u32>, button: u8 },
+}
+
+impl PendingMenuAction {
+    fn message(&self, window: u32) -> ToServer {
+        let sequence = self.sequence;
+        match &self.action {
+            MenuAction::Click { slot, button, shift } => ToServer::Click { window, sequence, slot: *slot, button: *button, shift: *shift },
+            MenuAction::Drag { slots, button } => ToServer::Drag { window, sequence, slots: slots.clone(), button: *button },
+        }
+    }
 }
 
 pub struct DragPreview {
@@ -662,6 +690,160 @@ pub struct DragPreview {
 }
 
 impl ClientMenu {
+    fn new(kind: u32, window: u32, owner: u64, block: u32, name: String, slots: Vec<ItemStack>, prediction_limits: Vec<u32>) -> Self {
+        Self {
+            kind,
+            window,
+            owner,
+            block,
+            name,
+            confirmed_slots: slots.clone(),
+            slots,
+            cursor: ItemStack::EMPTY,
+            drag_targets: Vec::new(),
+            confirmed_cursor: ItemStack::EMPTY,
+            confirmed_targets: Vec::new(),
+            prediction_limits,
+            pending: Default::default(),
+            click_sequence: 0,
+        }
+    }
+
+    fn replay_clicks(&mut self) {
+        let c = content();
+        self.slots.clone_from(&self.confirmed_slots);
+        self.cursor = self.confirmed_cursor;
+        self.drag_targets.clone_from(&self.confirmed_targets);
+        let def = &c.game.menus[self.kind as usize];
+        let grid = if def.on_change.is_none() && def.on_take.is_none() && def.on_tick.is_none() {
+            crate::server::menu::grid_of(c, self.kind)
+        } else {
+            None
+        };
+        let stack = |slots: &[ItemStack], i: u32| slots.get(i as usize).copied().unwrap_or_default();
+        for pending in &self.pending {
+            if c.item_fluid.contains_key(&self.cursor.item) {
+                break;
+            }
+            let (slot, button) = match &pending.action {
+                MenuAction::Click { slot, button, shift: false } if *button <= 1 || *button == crate::server::menu::PICK_SAME => {
+                    (*slot, *button)
+                }
+                MenuAction::Drag { slots, button } => {
+                    if slots
+                        .iter()
+                        .any(|&s| self.prediction_limits.get(s as usize).copied().unwrap_or(0) == 0)
+                    {
+                        break;
+                    }
+                    self.drag_targets = self.predicted_drag_targets(c);
+                    let preview = self.drag_preview(*button, slots);
+                    self.cursor = preview.cursor;
+                    for (slot, stack) in preview.slots {
+                        self.slots[slot as usize] = stack;
+                    }
+                    if let Some(grid) = &grid {
+                        self.slots[grid.out as usize] = crate::server::menu::craft_runs(c, grid, |i| stack(&self.slots, i))
+                            .map_or(ItemStack::EMPTY, |(r, ..)| r.result());
+                    }
+                    continue;
+                }
+                _ => break,
+            };
+            let at = slot as usize;
+            let limit = self.prediction_limits.get(at).copied().unwrap_or(0);
+            if button <= 1 && slot == u32::MAX {
+                if button == 0 || self.cursor.count <= 1 {
+                    self.cursor = ItemStack::EMPTY;
+                } else {
+                    self.cursor.count -= 1;
+                }
+                continue;
+            }
+            if let Some(grid) = grid.as_ref().filter(|g| g.out == slot && button <= 1) {
+                use crate::server::menu::{craft_runs, per_run};
+                let Some((recipe, cells, _)) = craft_runs(c, grid, |i| stack(&self.slots, i)) else { continue };
+                if !recipe.extras.pools.is_empty() {
+                    break;
+                }
+                let result = recipe.result();
+                let Some(cursor) = crate::stack::take_result(self.cursor, result, result.count, c.max_stack(&result)) else { continue };
+                let ingredients: Option<Vec<_>> = cells
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(i, k)| {
+                        k.map(|k| {
+                            let i = grid.first as usize + i;
+                            let (left, back) = crate::registry::use_ingredient(c, self.slots[i], recipe.uses[k], per_run(recipe, k), 1);
+                            if back.is_empty() {
+                                Some((i, left))
+                            } else if left.is_empty() && c.max_stack(&back) >= back.count {
+                                Some((i, back))
+                            } else {
+                                None
+                            }
+                        })
+                    })
+                    .collect();
+                let Some(ingredients) = ingredients else { break };
+                for (i, left) in ingredients {
+                    self.slots[i] = left;
+                }
+                self.cursor = cursor;
+                self.slots[at] = craft_runs(c, grid, |i| stack(&self.slots, i)).map_or(ItemStack::EMPTY, |(r, ..)| r.result());
+                continue;
+            }
+            if limit == 0 {
+                break;
+            }
+            let current = self.slots[at];
+            let change = if button == crate::server::menu::PICK_SAME {
+                let n = crate::stack::pick_same_count(self.cursor, current, c.max_stack(&current));
+                (n > 0).then(|| {
+                    (
+                        ItemStack { count: self.cursor.count + n, ..self.cursor },
+                        if n == current.count { ItemStack::EMPTY } else { ItemStack { count: current.count - n, ..current } },
+                    )
+                })
+            } else {
+                crate::stack::cursor_click(self.cursor, current, button, c.max_stack(&self.cursor).min(limit))
+            };
+            if let Some((cursor, stack)) = change {
+                self.cursor = cursor;
+                self.slots[at] = stack;
+                if let Some(grid) = grid
+                    .as_ref()
+                    .filter(|g| (g.first..g.first + g.len).contains(&slot))
+                {
+                    self.slots[grid.out as usize] =
+                        crate::server::menu::craft_runs(c, grid, |i| self.slots.get(i as usize).copied().unwrap_or_default())
+                            .map_or(ItemStack::EMPTY, |(r, ..)| r.result());
+                }
+            }
+        }
+        if self.cursor != self.confirmed_cursor || self.slots != self.confirmed_slots {
+            self.drag_targets = self.predicted_drag_targets(c);
+        } else {
+            self.drag_targets.clone_from(&self.confirmed_targets);
+        }
+    }
+
+    fn predicted_drag_targets(&self, c: &crate::content::Content) -> Vec<crate::net::DragSlot> {
+        self.slots
+            .iter()
+            .zip(&self.prediction_limits)
+            .enumerate()
+            .map(|(slot, (stack, &limit))| {
+                let room = if self.cursor.is_empty() || c.item_fluid.contains_key(&self.cursor.item) {
+                    0
+                } else {
+                    crate::stack::room_in(*stack, self.cursor, limit.min(c.max_stack(&self.cursor)))
+                };
+                crate::net::DragSlot { slot: slot as u32, room }
+            })
+            .collect()
+    }
+
     pub fn drag_preview(&self, button: u8, slots: &[u32]) -> DragPreview {
         let room = |slot: u32| {
             let i = slot as usize;
@@ -706,6 +888,11 @@ const INTERP_TICKS: f64 = 1.5;
 const FRAME_TARGET: f64 = 0.016;
 const MIN_BUDGET: f64 = 0.002;
 const MAX_BUDGET: f64 = 0.005;
+/// chiacraft (v64-speed): with more meshes than this waiting, uploads take this share of the rest
+/// of a frame, up to `UPLOAD_MAX`: only a frame far over the target gets more than `MAX_BUDGET`.
+const UPLOAD_BACKLOG: usize = 512;
+const UPLOAD_SHARE: f64 = 0.2;
+const UPLOAD_MAX: f64 = 0.012;
 
 pub(crate) struct ClientBlock {
     pub view: crate::net::BlockView,
@@ -774,6 +961,13 @@ pub struct Client {
     tick_rate: f64,
     /// Particle kind per block state shown around the player (`ambient`), `u32::MAX` none.
     ambient_kinds: Option<Vec<(Vec<u32>, Option<u32>)>>,
+    /// (chiacraft) Each state's far particle kinds (`abi::comp::AMBIENT_FAR`), None until read;
+    /// empty when no state has any.
+    far_kinds: Option<Vec<Vec<u32>>>,
+    /// chiacraft (act-cost): the drawn blocks with far particles, by world cube, kept as cubes'
+    /// lights come and go (`WorldRenderer::take_light_changes`); None until made, or while there
+    /// are none to show. Reading every light in view each tick cost 2-7 ms at view 64.
+    far_emitters: Option<FxHashMap<IVec3, Vec<IVec3>>>,
     /// The frame's `Scene`, one buffer per frame in flight.
     scene_bufs: Vec<BufferId>,
     /// Sun shadows (`sun_shadows` packs): the shadow map, the shadow pass's scene per frame, and
@@ -790,6 +984,8 @@ pub struct Client {
     shadow_far_map: Option<weft_render::TextureId>,
     /// The ground's height about the camera for packs (`core:ground_map`, chiacraft's mist).
     ground_map: ground_map::GroundMap,
+    /// Mods' data textures for the pack (`Scene::pack_data`).
+    data_textures: data_textures::DataTextures,
     shadow_far: (glam::Mat4, bool),
     shadow_far_bufs: Vec<BufferId>,
     shadow_far_index: u32,
@@ -801,6 +997,21 @@ pub struct Client {
     shadow_far_anchored: glam::Mat4,
     /// Frames since the far map was last drawn (terrain that changed waits a little).
     shadow_far_age: u32,
+    /// chiacraft (v64-speed): when the far map was last drawn for terrain and what drawing it cost
+    /// the frame thread: loading terrain waits at least FAR_TERRAIN_SHARE times that.
+    shadow_far_cost: (Option<std::time::Instant>, f32),
+    /// chiacraft (v64-speed): a far map drawn over several frames into the second map
+    /// (`shadow_far_back`), a share a frame, while the world samples the first with the light it
+    /// was drawn with (`shadow_far_front`); swapped when the last share is drawn. A big view's map
+    /// drawn whole (100 ms of records at view 64) made a hitch each time a flying player crossed
+    /// a `FAR_ANCHOR` cell.
+    shadow_far_pending: Option<FarPending>,
+    /// The second far map and its bindless index, made the first time a redraw is split.
+    shadow_far_back: Option<(weft_render::TextureId, u32)>,
+    /// What the far map sampled holds: its light about its anchor, and the anchor.
+    shadow_far_front: Option<(glam::Mat4, glam::DVec3)>,
+    /// This frame's share of the far map (`prepare_shadows` plans it, `render_far_shadows` draws).
+    shadow_far_job: Option<FarJob>,
     /// The maps' size in texels (`core:shadow_size`), as they were made.
     shadow_size: u32,
     /// The far shadow map's reach to each side (blocks, `core:shadow_far`; 400 as made).
@@ -811,6 +1022,8 @@ pub struct Client {
     /// chiacraft (lod-ab, 11-28): far map redraws since the last log line (light moved, terrain
     /// changed) and when that line was written: logged every 10 s while it is drawn.
     shadow_far_redraws: ([u32; 2], Option<std::time::Instant>),
+    /// chiacraft (`core:shadow_mid`): the mid cascade between the near map and the far one.
+    shadow_mid: crate::chiacraft::shadow_mid::ShadowMid,
     pub target: Option<Hit>,
     pub target_entity: Option<u64>,
     pub selected: usize,
@@ -848,6 +1061,9 @@ pub struct Client {
     /// Time each of taking terrain and uploading meshes may take this frame (`FRAME_TARGET`),
     /// and how long they took in the last one.
     budget: std::time::Duration,
+    /// chiacraft (v64-speed): the uploads' own, `budget` or more while many meshes wait on slow
+    /// frames (`UPLOAD_SHARE`).
+    upload_budget: std::time::Duration,
     spent: f64,
     /// The rest of a frame (seconds), smoothed.
     rest: f64,
@@ -910,6 +1126,9 @@ pub struct Client {
     pub held_name: (ItemStack, Instant),
     /// Names of the players online, for completion.
     pub players: Vec<String>,
+    pub player_list: Vec<crate::net::PlayerListEntry>,
+    pub server_commands: Vec<crate::commands::CommandDef>,
+    pub player_list_revision: u64,
     /// Lines this player sent, oldest first (chat history).
     pub sent: Vec<String>,
     /// Mouse button and slots of a drag in progress in a menu.
@@ -1040,6 +1259,8 @@ pub struct Client {
     dead_for: Option<f32>,
     pub components: FxHashMap<u32, Vec<u8>>,
     pub menu: Option<ClientMenu>,
+    pending_menu: u32,
+    next_menu_request: u32,
     pub events: Vec<ClientEvent>,
     /// Mod channel messages waiting for their client handler.
     pub packets: Vec<(u32, Vec<u8>)>,
@@ -1058,6 +1279,7 @@ pub struct Client {
     /// This frame's gizmo shapes, from `collect_gizmos`.
     pub gizmo_lines: Vec<gizmo::Line>,
     pub gizmo_fills: Vec<gizmo::Fill>,
+    pub gizmo_tint: Option<u32>,
     pub gizmo_labels: Vec<gizmo::Label>,
     /// The block being broken (frame, block as in `Hit`) and how far.
     pub breaking: Option<(u64, IVec3, f32)>,
@@ -1126,7 +1348,7 @@ impl Client {
     /// Builds the gizmo lines and labels for this frame; labels behind opaque blocks are left out.
     pub fn collect_gizmos(&mut self) {
         let mut g = std::mem::take(&mut self.gizmos);
-        let (lines, fills, mut labels) = g.collect(self);
+        let (lines, fills, mut labels, tint) = g.collect(self);
         self.gizmos = g;
         let c = content();
         let eye = self.render_camera().pos;
@@ -1141,6 +1363,7 @@ impl Client {
             len < 24.0 && (len < 0.2 || physics::raycast(c, &opaque, eye, d / len, len - 0.1, weft_abi::ray::BLOCKS).is_none())
         });
         (self.gizmo_lines, self.gizmo_fills, self.gizmo_labels) = (lines, fills, labels);
+        self.gizmo_tint = tint;
     }
 
     /// Shows a line in the chat as if the server had sent it.
@@ -1308,6 +1531,8 @@ impl Client {
             since_time: 0.0,
             tick_rate: crate::world::TPS as f64,
             ambient_kinds: None,
+            far_kinds: None,
+            far_emitters: None,
             scene_bufs: Vec::new(),
             shadow_map: None,
             shadow_bufs: Vec::new(),
@@ -1316,16 +1541,23 @@ impl Client {
             shadow_tint: None,
             shadow_far_map: None,
             ground_map: Default::default(),
+            data_textures: Default::default(),
             shadow_far: (glam::Mat4::IDENTITY, false),
             shadow_far_bufs: Vec::new(),
             shadow_far_index: 0,
             shadow_far_drawn: None,
             shadow_far_anchored: glam::Mat4::IDENTITY,
+            shadow_far_pending: None,
+            shadow_far_back: None,
+            shadow_far_front: None,
+            shadow_far_job: None,
             shadow_far_age: 0,
+            shadow_far_cost: (None, 0.0),
             shadow_size: 2048,
             shadow_far_reach: FAR_REACH,
             shadow_far_trees: false,
             shadow_far_redraws: ([0; 2], None),
+            shadow_mid: Default::default(),
             target: None,
             target_entity: None,
             selected: 0,
@@ -1352,6 +1584,7 @@ impl Client {
             meshes: std::collections::VecDeque::new(),
             terrain_left: None,
             budget: std::time::Duration::from_secs_f64(MIN_BUDGET),
+            upload_budget: std::time::Duration::from_secs_f64(MIN_BUDGET),
             spent: 0.0,
             rest: 0.0,
             fov: 70.0,
@@ -1386,6 +1619,9 @@ impl Client {
             picking: Vec::new(),
             last_click: None,
             players: Vec::new(),
+            player_list: Vec::new(),
+            server_commands: Vec::new(),
+            player_list_revision: 0,
             sent: Vec::new(),
             held_name: (ItemStack::EMPTY, Instant::now()),
             mode: GameMode::SURVIVAL,
@@ -1448,6 +1684,8 @@ impl Client {
             dead_for: None,
             components: FxHashMap::default(),
             menu: None,
+            pending_menu: 0,
+            next_menu_request: 0,
             events: Vec::new(),
             packets: Vec::new(),
             entity_components: FxHashMap::default(),
@@ -1459,6 +1697,7 @@ impl Client {
             gizmos: Default::default(),
             gizmo_lines: Vec::new(),
             gizmo_fills: Vec::new(),
+            gizmo_tint: None,
             gizmo_labels: Vec::new(),
             breaking: None,
             breaking_part: Default::default(),
@@ -1468,6 +1707,25 @@ impl Client {
 
     pub fn send(&mut self, m: ToServer) {
         self.conn.send(m);
+    }
+
+    pub fn click_menu(&mut self, slot: u32, button: u8, shift: bool) {
+        self.menu_action(MenuAction::Click { slot, button, shift });
+    }
+
+    pub fn drag_menu(&mut self, slots: Vec<u32>, button: u8) {
+        self.menu_action(MenuAction::Drag { slots, button });
+    }
+
+    fn menu_action(&mut self, action: MenuAction) {
+        let Some(menu) = &mut self.menu else { return };
+        menu.click_sequence += 1;
+        let pending = PendingMenuAction { sequence: menu.click_sequence, action };
+        if menu.window != 0 {
+            self.conn.send(pending.message(menu.window));
+        }
+        menu.pending.push_back(pending);
+        menu.replay_clicks();
     }
 
     pub fn leave(&mut self) {
@@ -1620,6 +1878,13 @@ impl Client {
                 .count()
     }
 
+    /// chiacraft (v64-speed): whether any of `first_meshes_pending` is left, stopping at the first
+    /// one: counting them all went through every mesh waiting to be taken in (2.26 million, most
+    /// made again since, at view 64) on every check, several a frame (`Running::load_state`).
+    pub fn any_first_meshes_pending(&self) -> bool {
+        self.world.any_first_meshes_pending() || self.meshes.iter().any(|m| !self.world.shown(m.pos))
+    }
+
     /// chiacraft: meshes made and not yet taken in, for the slow-load log.
     pub fn meshes_waiting(&self) -> usize {
         self.meshes.len()
@@ -1637,8 +1902,8 @@ impl Client {
         self.drag = None;
         self.sweep.clear();
         self.picking.clear();
-        if self.menu.take().is_some() {
-            self.conn.send(ToServer::CloseMenu);
+        if let Some(menu) = self.menu.take().filter(|m| m.window != 0) {
+            self.conn.send(ToServer::CloseMenu(menu.window));
         }
     }
 
@@ -1721,7 +1986,14 @@ impl Client {
         // Smoothed: from one frame alone, a quick frame gave the next a long budget, which made
         // it slow, and so on.
         self.rest += (dt - self.spent - self.rest) * 0.1;
-        self.budget = std::time::Duration::from_secs_f64(((FRAME_TARGET - self.rest) / 2.0).clamp(MIN_BUDGET, MAX_BUDGET));
+        let budget = ((FRAME_TARGET - self.rest) / 2.0).clamp(MIN_BUDGET, MAX_BUDGET);
+        self.budget = std::time::Duration::from_secs_f64(budget);
+        // chiacraft (v64-speed): frames far over the target (a view of 64 loading draws at 3-11 fps)
+        // left the uploads their 2 ms floor, 2 % of a frame, while tens of thousands of finished
+        // meshes waited: with many waiting they take a share of the frame's rest instead, so the
+        // view fills in a fraction of the time and a frame grows by that share at most.
+        let upload = if self.meshes.len() > UPLOAD_BACKLOG { budget.max(self.rest * UPLOAD_SHARE).min(UPLOAD_MAX) } else { budget };
+        self.upload_budget = std::time::Duration::from_secs_f64(upload);
         let t = Instant::now();
         self.receive();
         self.spent = t.elapsed().as_secs_f64();
@@ -2066,10 +2338,10 @@ impl Client {
                     }
                 }
                 if flying {
-                    let seen = physics::ObservedCells { cells: air_if_missing, dry: &dry };
+                    let seen = physics::ObservedCells { cells: air_if_missing, dry: &dry, bodies: &bodies };
                     step_player(&mut self.player, input, &seen, gravity, &bodies);
                 } else {
-                    let seen = physics::ObservedCells { cells: block, dry: &dry };
+                    let seen = physics::ObservedCells { cells: block, dry: &dry, bodies: &bodies };
                     step_player(&mut self.player, input, &seen, gravity, &bodies);
                 }
                 let entities = &self.entities;
@@ -2511,6 +2783,20 @@ impl Client {
         Some(p)
     }
 
+    fn preview_crafting_menu(&mut self, block: u32) -> u32 {
+        if self.menu.is_some() || self.pending_menu != 0 {
+            return 0;
+        }
+        let c = content();
+        let Some(kind) = c.block_of(block).opens else { return 0 };
+        let Some((slots, limits)) = crate::server::menu::preview(c, kind, self.player_id, &self.inventory) else { return 0 };
+        self.next_menu_request = self.next_menu_request.wrapping_add(1).max(1);
+        self.pending_menu = self.next_menu_request;
+        self.menu = Some(ClientMenu::new(kind, 0, 0, block, String::new(), slots, limits));
+        self.events.push(ClientEvent::OpenMenu);
+        self.pending_menu
+    }
+
     fn use_held(&mut self, input: &Input, dt: f64, look: DVec3, send_look: &mut LookOnce) {
         if let Some((held, _)) = &mut self.using {
             *held += dt as f32 * self.tick_rate as f32;
@@ -2533,6 +2819,7 @@ impl Client {
                 let at = self.hit_point(&hit, hit.block);
                 let look = look.as_vec3().to_array();
                 let placed = self.predict_place(&hit, at, look, sneak);
+                let menu_request = if !sneak && placed.is_none() { self.preview_crafting_menu(hit.state) } else { 0 };
                 self.conn.send(ToServer::Use {
                     pos: hit.block,
                     part: hit.part().in_cell(hit.block - hit.origin),
@@ -2543,6 +2830,7 @@ impl Client {
                     by_face: self.by_face_placement,
                     frame: hit.frame,
                     placed,
+                    menu_request,
                 });
             } else {
                 self.conn.send(ToServer::UseItem);
@@ -2961,7 +3249,7 @@ impl Client {
             }
         }
         let start = Instant::now();
-        while start.elapsed() < self.budget {
+        while start.elapsed() < self.upload_budget {
             let Some(r) = self.meshes.pop_front() else { break };
             if self.world.current(&r) {
                 self.render.upload(gpu, textures, (0, r.pos), &r.mesh);
@@ -3077,7 +3365,15 @@ impl Client {
     }
 
     fn overlays(&self, _textures: &GameTextures) -> Vec<sky::Overlay> {
-        if !self.camera_has(crate::tag_bits::camera::EFFECTS) || self.hide_gui { Vec::new() } else { self.environment.overlays.clone() }
+        if !self.camera_has(crate::tag_bits::camera::EFFECTS) {
+            return Vec::new();
+        }
+        self.environment
+            .overlays
+            .iter()
+            .filter(|o| !self.hide_gui || o.show_without_hud)
+            .cloned()
+            .collect()
     }
 
     /// Like vanilla's block display ticks: random blocks around the player that name a particle
@@ -3109,13 +3405,20 @@ impl Client {
             let state = self.world.block(p);
             let Some((own, drip)) = kinds.get(state as usize) else { continue };
             for &kind in own {
-                // Vanilla's: over a torch, and out from the wall where it leans.
-                let wall = c
-                    .held_by(state)
-                    .map(|f| f as usize)
-                    .filter(|f| f / 2 != 1)
-                    .map(|f| crate::world::DIRS[f].as_dvec3());
-                let pos = (p.as_dvec3() + wall.map_or(DVec3::new(0.5, 0.7, 0.5), |d| DVec3::new(0.5, 0.92, 0.5) - d * 0.27)).to_array();
+                let info = &c.states[state as usize];
+                let tip = info
+                    .boxes
+                    .iter()
+                    .find(|b| b.tilt.degrees != 0.0 && b.tilt.axis[1].abs() < 0.5)
+                    .and_then(|b| mesher::box_face(b, 3))
+                    .map(|(corners, _)| {
+                        corners
+                            .into_iter()
+                            .map(|p| DVec3::from_array(p.map(f64::from)))
+                            .sum::<DVec3>()
+                            * 0.25
+                    });
+                let pos = (p.as_dvec3() + tip.map_or(DVec3::new(0.5, 0.7, 0.5), |tip| tip + DVec3::Y * 0.03)).to_array();
                 bursts.push(weft_abi::ParticleBurst {
                     kind,
                     pos: pos.into(),
@@ -3142,8 +3445,102 @@ impl Client {
                 }
             }
         }
+        self.far_ambient(&mut bursts);
         for b in bursts {
             self.particles.spawn(&b, &self.world);
+        }
+    }
+
+    /// (chiacraft) Far particles (`abi::comp::AMBIENT_FAR`): over every light-giving block drawn
+    /// whose state names some, as vanilla's campfire does each tick (a chance of 0.11 of two or
+    /// three puffs, from the block's middle out to a third of a block, up to two blocks high,
+    /// rising 0.07 a tick), at any distance it is drawn (`addAlwaysVisibleParticle`), up to
+    /// `core:far_particles` blocks.
+    fn far_ambient(&mut self, bursts: &mut Vec<weft_abi::ParticleBurst>) {
+        let c = content();
+        let kinds = self.far_kinds.get_or_insert_with(|| {
+            let Some(id) = c.components.id(weft_abi::comp::AMBIENT_FAR) else { return Vec::new() };
+            let all: Vec<Vec<u32>> = (0..c.states.len() as u32)
+                .map(|s| {
+                    c.components
+                        .text(crate::components::BLOCK, s, id)
+                        .map_or(Vec::new(), |names| {
+                            names
+                                .split(',')
+                                .filter_map(|n| c.game.catalog.find(ek::PARTICLE, n))
+                                .collect()
+                        })
+                })
+                .collect();
+            if all.iter().all(Vec::is_empty) { Vec::new() } else { all }
+        });
+        let changed = self.render.take_light_changes();
+        let reach = crate::settings::far_particles();
+        if kinds.is_empty() || reach <= 0.0 {
+            self.far_emitters = None;
+            return;
+        }
+        // chiacraft (act-cost): only the cubes whose lights changed are read again (a mesh's
+        // lights change whenever its blocks do); the state is still read each tick below.
+        let (render, world) = (&self.render, &self.world);
+        let emitters_of = |cube: IVec3| -> Vec<IVec3> {
+            render
+                .lit_blocks(cube)
+                .filter(|&p| {
+                    kinds
+                        .get(world.block(p) as usize)
+                        .is_some_and(|k| !k.is_empty())
+                })
+                .collect()
+        };
+        match &mut self.far_emitters {
+            Some(all) => {
+                for cube in changed {
+                    let found = emitters_of(cube);
+                    if found.is_empty() {
+                        all.remove(&cube);
+                    } else {
+                        all.insert(cube, found);
+                    }
+                }
+            }
+            none => {
+                *none = Some(
+                    render
+                        .lit_cubes()
+                        .map(|cube| (cube, emitters_of(cube)))
+                        .filter(|(_, found)| !found.is_empty())
+                        .collect(),
+                );
+            }
+        }
+        let Some(emitters) = &self.far_emitters else { return };
+        let (eye, reach2) = (self.player.pos, reach * reach);
+        for &p in emitters.values().flatten() {
+            if (p.as_dvec3() - eye).length_squared() > reach2 {
+                continue;
+            }
+            let Some(own) = kinds
+                .get(self.world.block(p) as usize)
+                .filter(|k| !k.is_empty())
+            else {
+                continue;
+            };
+            let r = self.rng.next();
+            if (r % 1000) >= 110 {
+                continue;
+            }
+            for &kind in own {
+                bursts.push(weft_abi::ParticleBurst {
+                    kind,
+                    pos: [p.x as f64 + 0.5, p.y as f64 + 1.0, p.z as f64 + 0.5].into(),
+                    spread: [0.33, 1.0, 0.33].into(),
+                    velocity: [0.0, 1.4, 0.0].into(),
+                    speed: 0.02,
+                    count: 2 + ((r >> 16) & 1) as u32,
+                    ..weft_abi::ParticleBurst::DEFAULT
+                });
+            }
         }
     }
 
@@ -3233,13 +3630,17 @@ impl Client {
         self.effect_swirls(a.entity, pos, dims, a.dt);
         // Bubbles from the eyes under a liquid that has them.
         let eye = pos + DVec3::Y * dims.eye;
-        let bubble = self.visible_liquid(eye).and_then(|l| {
-            let state = c.liquids[l as usize].first_state;
-            let id = c.components.id(weft_abi::comp::BUBBLE)?;
-            c.game
-                .catalog
-                .find(ek::PARTICLE, c.components.text(crate::components::BLOCK, state, id)?)
-        });
+        let bubble = k
+            .is(crate::tag_bits::entity::BREATH_BUBBLES)
+            .then(|| self.visible_liquid(eye))
+            .flatten()
+            .and_then(|l| {
+                let state = c.liquids[l as usize].first_state;
+                let id = c.components.id(weft_abi::comp::BUBBLE)?;
+                c.game
+                    .catalog
+                    .find(ek::PARTICLE, c.components.text(crate::components::BLOCK, state, id)?)
+            });
         if let Some(kind) = bubble.filter(|_| self.chance() < a.dt * 1.5) {
             self.particles.spawn(
                 &weft_abi::ParticleBurst {
@@ -3284,7 +3685,54 @@ impl Client {
                     crate::conditions::on_client(Some(self), id, &crate::conditions::Ask { pos: self.player.pos, ..Default::default() })
                 })
                 .collect(),
+            rain: self.look.falls,
+            biome_dist: self.biome_distances(cam.pos),
         }
+    }
+
+    fn biome_distances(&self, pos: DVec3) -> Vec<(u32, f32)> {
+        type Cache = Option<(IVec3, std::time::Instant, Vec<(u32, f32)>)>;
+        thread_local!(static CACHE: std::cell::RefCell<Cache> = const { std::cell::RefCell::new(None) });
+        let at = pos.floor().as_ivec3();
+        CACHE.with_borrow_mut(|cache| {
+            if let Some((block, when, found)) = cache
+                && *block == at
+                && when.elapsed() < std::time::Duration::from_secs(2)
+            {
+                return found.clone();
+            }
+            let found = self.sample_biomes(at);
+            *cache = Some((at, std::time::Instant::now(), found.clone()));
+            found
+        })
+    }
+
+    fn sample_biomes(&self, at: IVec3) -> Vec<(u32, f32)> {
+        const BIOME_SAMPLE_GAP: f32 = 4.0;
+        let reach = (content().game.music.iter())
+            .filter(|m| m.ambient > 0.0 && !m.biomes.is_empty())
+            .map(|m| m.biome_fade)
+            .fold(0.0, f32::max);
+        let mut found: Vec<(u32, f32)> = Vec::new();
+        let mut note = |biome: Option<u16>, distance: f32| {
+            let Some(biome) = biome.map(u32::from) else { return };
+            match found.iter_mut().find(|f| f.0 == biome) {
+                Some(f) => f.1 = f.1.min(distance),
+                None => found.push((biome, distance)),
+            }
+        };
+        note(self.world.biome_at(at), 0.0);
+        let mut ring = BIOME_SAMPLE_GAP;
+        while ring <= reach {
+            let n = ((std::f32::consts::TAU * ring / BIOME_SAMPLE_GAP).ceil() as usize).max(8);
+            for k in 0..n {
+                let angle = k as f32 / n as f32 * std::f32::consts::TAU;
+                let offset = IVec3::new((angle.cos() * ring).round() as i32, 0, (angle.sin() * ring).round() as i32);
+                note(self.world.biome_at(at + offset), ring);
+            }
+            ring += BIOME_SAMPLE_GAP;
+        }
+        found
     }
 
     pub(crate) fn play_audio(
@@ -3654,6 +4102,10 @@ impl Client {
 
     /// The block looked at: the world's or a structure's, whichever the ray enters first.
     fn raycast(&self, eye: DVec3, look: DVec3, reach: f64) -> Option<Hit> {
+        self.raycast_blocks(eye, look, reach, weft_abi::ray::BLOCKS)
+    }
+
+    fn raycast_blocks(&self, eye: DVec3, look: DVec3, reach: f64, flags: u32) -> Option<Hit> {
         let world = &self.world;
         let now = self.body_tick(self.body_clock - STEP + self.accum);
         let structures: Vec<(u64, physics::Transform, &dyn physics::Blocks)> = self
@@ -3666,7 +4118,34 @@ impl Client {
                     .map(|s| (id, e.place_at(now), s as &dyn physics::Blocks))
             })
             .collect();
-        physics::pick(content(), &world::SeenCells { world, air_if_missing: false }, &structures, eye, look, reach, weft_abi::ray::BLOCKS)
+        physics::pick(content(), &world::SeenCells { world, air_if_missing: false }, &structures, eye, look, reach, flags)
+    }
+
+    pub fn player_tag_anchor(&self, id: u64) -> Option<DVec3> {
+        let e = self.entities.get(&id)?;
+        let c = content();
+        if e.hidden_mode
+            || e.dying.is_some()
+            || e.effects.iter().any(|f| {
+                f.until > self.ticks()
+                    && c.game
+                        .entity_effects
+                        .get(f.id as usize)
+                        .is_some_and(|d| d.hides)
+            })
+        {
+            return None;
+        }
+        Some(e.pos + DVec3::Y * (e.dims().height + 0.28))
+    }
+
+    pub fn player_tag_visible(&self, eye: DVec3, pos: DVec3) -> bool {
+        let delta = pos - eye;
+        let distance = delta.length();
+        distance > 0.1
+            && self
+                .raycast_blocks(eye, delta / distance, distance, weft_abi::ray::BLOCKS | weft_abi::ray::SOLID)
+                .is_none()
     }
 
     /// Server tick (fractional) bodies are shown at when the client clock reads `clock`.
@@ -3827,12 +4306,18 @@ impl Client {
         if let Some(t) = self.shadow_far_map.take() {
             gpu.destroy_texture(t);
         }
+        if let Some((t, _)) = self.shadow_far_back.take() {
+            gpu.destroy_texture(t);
+        }
+        self.forget_far_map();
         if let Some((ts, _)) = self.shadow_tint.take() {
             for t in ts {
                 gpu.destroy_texture(t);
             }
         }
         self.ground_map.destroy(gpu);
+        self.shadow_mid.destroy(gpu);
+        self.data_textures.destroy(gpu);
         self.shadow_far_drawn = None;
         for b in self.shadow_far_bufs.drain(..) {
             gpu.destroy_buffer(b);
@@ -4080,6 +4565,7 @@ impl Client {
         // counts on for a second at most, so they stop with the game.
         let ticks = (self.smooth_time() % (1 << 20) as f64) as f32;
         let hand = self.hand_light(cam);
+        let flames = self.render.flames_near(cam.pos);
         let cloud_detail = content()
             .game
             .catalog
@@ -4113,6 +4599,11 @@ impl Client {
             atmosphere_cache: [0; 4],
             rain_cover: [0.0; 4],
             ground_map: self.ground_map.scene,
+            pack_data: self.data_textures.scene,
+            shadow_mid_view_proj: self.shadow_mid.scene_light(),
+            shadow_mid: self.shadow_mid.scene_info(),
+            flame_info: [flames.0 as f32, 0.0, 0.0, 0.0],
+            flames: flames.1,
             lightning_start,
             lightning_end,
             weather: [self.wind.x, self.wind.y, self.fog.max(evening_mist_floor(self.sun())), self.thunder()],
@@ -4458,6 +4949,10 @@ impl Client {
     pub fn prepare_shadows(&mut self, gpu: &mut dyn Backend) {
         self.shadow.1 = false;
         self.shadow_far.1 = false;
+        self.shadow_far_job = None;
+        // chiacraft (`core:shadow_mid`): none this frame unless set below.
+        self.shadow_mid.light = None;
+        self.shadow_mid.job = None;
         // `--no-shadows`: a benchmark leaving the shadow map out.
         let level = shadow_setting("core:shadows", 2.0) as u32;
         if level == 0
@@ -4474,13 +4969,14 @@ impl Client {
             _ => 4096,
         };
         if size != self.shadow_size {
-            for t in [self.shadow_map.take(), self.shadow_far_map.take()]
+            for t in [self.shadow_map.take(), self.shadow_far_map.take(), self.shadow_far_back.take().map(|b| b.0)]
                 .into_iter()
                 .flatten()
                 .chain(self.shadow_tint.take().into_iter().flat_map(|(ts, _)| ts))
             {
                 gpu.destroy_texture(t);
             }
+            self.forget_far_map();
             self.shadow_size = size;
         }
         // By day the sun's shadows, by night the moon's where it stands (none when it is down), or
@@ -4528,7 +5024,7 @@ impl Client {
             let t = map(gpu, "far shadow map");
             self.shadow_far_index = gpu.texture_index(t);
             self.shadow_far_map = Some(t);
-            self.shadow_far_drawn = None;
+            self.forget_far_map();
         }
         // The far map's reach (`core:shadow_far`: auto 2000 with the HDR world, 400 without; to 2400):
         // drawn again when it changes.
@@ -4537,13 +5033,13 @@ impl Client {
         let reach = if set <= 0.0 { auto } else { set.clamp(200.0, 2400.0) };
         if reach != self.shadow_far_reach {
             self.shadow_far_reach = reach;
-            self.shadow_far_drawn = None;
+            self.forget_far_map();
         }
         // chiacraft: drawn again when the distant trees go into it or out (`core:shadow_far_trees`).
         let trees = self.render.forest_shadows();
         if trees != self.shadow_far_trees {
             self.shadow_far_trees = trees;
-            self.shadow_far_drawn = None;
+            self.forget_far_map();
         }
         let cam = self.render_camera();
         self.shadow = (light_box(dir, cam.pos, near_shadow_reach().0, SHADOW_DEPTH, size), true);
@@ -4555,14 +5051,110 @@ impl Client {
         let anchor = ((cam.pos / FAR_ANCHOR).floor() + 0.5) * FAR_ANCHOR;
         let anchored = light_box(dir, anchor, reach, reach * FAR_DEPTH / FAR_REACH, size);
         self.shadow_far_anchored = anchored;
-        let from_cam = glam::Mat4::from_translation((cam.pos - anchor).as_vec3());
-        self.shadow_far = (anchored * from_cam, level >= 2);
+        // chiacraft (v64-speed): the world samples the map it has, with the light it was drawn
+        // with, while a new one is drawn a share a frame (`plan_far_shadows`).
+        let (held, at) = if level >= 2 { self.plan_far_shadows(gpu, anchored, anchor) } else { (anchored, anchor) };
+        let from_cam = glam::Mat4::from_translation((cam.pos - at).as_vec3());
+        self.shadow_far = (held * from_cam, level >= 2);
+        // chiacraft (`core:shadow_mid`): the mid cascade, on the far map's light steps.
+        if level >= 2 {
+            self.shadow_mid
+                .prepare(gpu, dir, cam.pos, self.render.terrain_epoch, light_box);
+        }
+    }
+
+    /// chiacraft (v64-speed): the far map holds nothing to trust any more (made again, a new reach
+    /// or trees in or out): drawn again whole, and a redraw under way is dropped.
+    fn forget_far_map(&mut self) {
+        self.shadow_far_drawn = None;
+        self.shadow_far_pending = None;
+        self.shadow_far_front = None;
+        self.shadow_far_job = None;
+    }
+
+    /// chiacraft (v64-speed): whether the far map is drawn again, and this frame's share of it.
+    /// Kept from an earlier frame while neither the light about its anchor (in whole texels and
+    /// `settled` steps) nor the terrain has moved: walking within a cell, the far map costs
+    /// nothing. Terrain that loads (every mesh bumps `terrain_epoch`) waits FAR_TERRAIN_WAIT
+    /// frames and a time of the draw's cost's share. A redraw costing more than FAR_PART_SECS is
+    /// drawn into the second map over several frames, a share each (`WorldRenderer::draw_shadow`'s
+    /// `part`), and the maps swap the frame its last share is drawn (the far pass comes before the
+    /// world's). Returns the light about its anchor, and the anchor, of the map the world samples
+    /// this frame.
+    fn plan_far_shadows(&mut self, gpu: &mut dyn Backend, anchored: glam::Mat4, anchor: glam::DVec3) -> (glam::Mat4, glam::DVec3) {
+        let Some(front) = self.shadow_far_map else { return (anchored, anchor) };
+        let front_index = self.shadow_far_index;
+        if self.shadow_far_pending.is_none() {
+            self.shadow_far_age = self.shadow_far_age.saturating_add(1);
+            let drawn = (anchored.to_cols_array(), self.render.terrain_epoch);
+            let light_moved = self.shadow_far_drawn.is_none_or(|d| d.0 != drawn.0);
+            let terrain_moved = self.shadow_far_drawn.is_some_and(|d| d.1 != drawn.1);
+            // And a time of its cost's share, so a big view's map (3 million records at view 64)
+            // stays a small part of the frames while terrain streams in at any frame rate: 10
+            // frames at 100 fps redrew it ten times a second.
+            let (last, cost) = self.shadow_far_cost;
+            let waited = last.is_none_or(|t| t.elapsed().as_secs_f32() >= cost * FAR_TERRAIN_SHARE);
+            if !light_moved && (!terrain_moved || self.shadow_far_age < FAR_TERRAIN_WAIT || !waited) {
+                return self.shadow_far_front.unwrap_or((anchored, anchor));
+            }
+            self.shadow_far_drawn = Some(drawn);
+            self.shadow_far_age = 0;
+            self.shadow_far_redraws.0[if light_moved { 0 } else { 1 }] += 1;
+            let now = std::time::Instant::now();
+            let since = *self.shadow_far_redraws.1.get_or_insert(now);
+            if now.duration_since(since).as_secs_f32() >= 10.0 {
+                let [light, terrain] = self.shadow_far_redraws.0;
+                log::info!(
+                    "far shadow map: drawn {} times in {:.0} s ({light} light moved, {terrain} terrain changed), {} distant tree quads in it, last cost {:.1} ms",
+                    light + terrain,
+                    now.duration_since(since).as_secs_f32(),
+                    self.render.far_forest_quads,
+                    cost * 1000.0,
+                );
+                self.shadow_far_redraws = ([0; 2], Some(now));
+            }
+            // Whole the first time (the world has no map to sample meanwhile).
+            let parts = if self.shadow_far_front.is_none() { 1 } else { ((cost / FAR_PART_SECS).ceil() as u32).clamp(1, FAR_PARTS_MAX) };
+            self.shadow_far_pending = Some(FarPending { anchored, anchor, part: 0, parts, cost: 0.0 });
+        }
+        let p = *self.shadow_far_pending.as_ref().expect("planned above");
+        let last = p.part + 1 == p.parts;
+        let target = if p.parts == 1 {
+            front
+        } else {
+            let (back, _) = *self.shadow_far_back.get_or_insert_with(|| {
+                let t = gpu.create_texture(
+                    &weft_render::TextureDesc {
+                        width: self.shadow_size,
+                        height: self.shadow_size,
+                        mips: 1,
+                        format: weft_render::Format::Depth32,
+                        render_target: true,
+                    },
+                    "far shadow map (drawn over frames)",
+                );
+                (t, gpu.texture_index(t))
+            });
+            if last {
+                // Its last share: the maps swap now, so this frame's world samples the new one.
+                let (b, bi) = self.shadow_far_back.take().expect("made above");
+                self.shadow_far_back = Some((front, front_index));
+                self.shadow_far_map = Some(b);
+                self.shadow_far_index = bi;
+            }
+            back
+        };
+        self.shadow_far_job = Some(FarJob { target, anchored: p.anchored, anchor: p.anchor, part: p.part, parts: p.parts });
+        if last {
+            self.shadow_far_front = Some((p.anchored, p.anchor));
+        }
+        self.shadow_far_front.unwrap_or((anchored, anchor))
     }
 
     /// The sun's shadow map, after `render` posed this frame's models (the pass is put before the
     /// world's in the frame's list): the terrain and the models, the player's own body too.
     pub fn render_shadows(&mut self, gpu: &mut dyn Backend, list: &mut CommandList, frame: &FrameInfo) {
-        let (Some(map), Some(far_map)) = (self.shadow_map, self.shadow_far_map) else { return };
+        let (Some(map), Some(_)) = (self.shadow_map, self.shadow_far_map) else { return };
         let cam = self.render_camera();
         while self.shadow_bufs.len() < gpu.frames_in_flight() {
             self.shadow_bufs.push(gpu.create_buffer(
@@ -4578,7 +5170,35 @@ impl Client {
         if let (light, true) = self.shadow {
             self.render_near_shadows(gpu, list, frame, &cam, light, map, scene);
         }
-        self.render_far_shadows(gpu, list, frame, &cam, far_map, scene);
+        self.render_far_shadows(gpu, list, frame, &cam, scene);
+        self.render_mid_shadows(gpu, list, frame, &cam, scene);
+    }
+
+    /// chiacraft (`core:shadow_mid`): the mid cascade, the cubes alone, kept between frames as the
+    /// far one is, and a costly redraw drawn a share a frame (`ShadowMid::prepare`).
+    fn render_mid_shadows(&mut self, gpu: &mut dyn Backend, list: &mut CommandList, frame: &FrameInfo, cam: &Camera, mut scene: Scene) {
+        use crate::chiacraft::shadow_mid::MID_CASCADE;
+        let Some(job) = self.shadow_mid.job.take() else { return };
+        let began = std::time::Instant::now();
+        // Its light from where the camera is now: each share lands where the others do in the map.
+        let light = job.anchored * glam::Mat4::from_translation((cam.pos - job.anchor).as_vec3());
+        while self.shadow_mid.bufs.len() < gpu.frames_in_flight() {
+            let b =
+                gpu.create_buffer(size_of::<Scene>() as u64, weft_render::usage::STORAGE | weft_render::usage::HOST, "mid shadow scene");
+            self.shadow_mid.bufs.push(b);
+        }
+        scene.view_proj = light.to_cols_array_2d();
+        scene.shadow_far = [0.0; 4];
+        scene.shadow_mid = [0.0; 4];
+        let buf = self.shadow_mid.bufs[frame.slot];
+        gpu.mapped(buf)[..size_of::<Scene>()].copy_from_slice(bytemuck::bytes_of(&scene));
+        // Cleared by the first share, kept by the others.
+        let clear = if job.part == 0 { Some(0.0) } else { None };
+        list.push(weft_render::Cmd::BeginPass { motion: None, color: None, depth: Some((job.target, clear)) });
+        self.render
+            .draw_shadow(gpu, list, frame, cam, light, buf, MID_CASCADE, &[], false, (job.part, job.parts));
+        list.push(weft_render::Cmd::EndPass);
+        self.shadow_mid.share_drawn(began.elapsed().as_secs_f32());
     }
 
     /// The near cascade: the terrain and the models, the player's own body too.
@@ -4616,7 +5236,7 @@ impl Client {
         // holds the models alone (mobs, the player), which the world's rays don't see.
         if !self.render.rt_traced() {
             self.render
-                .draw_shadow(gpu, list, frame, cam, light, buf, 0, &leaning, false);
+                .draw_shadow(gpu, list, frame, cam, light, buf, 0, &leaning, false, (0, 1));
         }
         self.entity_render.draw_shadow(gpu, list, frame, buf);
         list.push(weft_render::Cmd::EndPass);
@@ -4629,48 +5249,16 @@ impl Client {
                 depth: Some((depth, Some(0.0))),
             });
             self.render
-                .draw_shadow(gpu, list, frame, cam, light, buf, 2, &leaning, true);
+                .draw_shadow(gpu, list, frame, cam, light, buf, 2, &leaning, true, (0, 1));
             list.push(weft_render::Cmd::EndPass);
         }
     }
 
     /// The far cascade: the terrain alone, coarser, to where hills stand far off.
-    fn render_far_shadows(
-        &mut self,
-        gpu: &mut dyn Backend,
-        list: &mut CommandList,
-        frame: &FrameInfo,
-        cam: &Camera,
-        far_map: weft_render::TextureId,
-        mut scene: Scene,
-    ) {
-        let (far, true) = self.shadow_far else { return };
-        // Kept from an earlier frame while neither the light about its anchor (in whole texels and
-        // `settled` steps) nor the terrain has moved: walking within a cell, the far map costs
-        // nothing. Terrain that loads (every mesh bumps `terrain_epoch`) waits FAR_TERRAIN_WAIT
-        // frames, so streaming chunks don't redraw it every frame.
-        self.shadow_far_age = self.shadow_far_age.saturating_add(1);
-        let drawn = (self.shadow_far_anchored.to_cols_array(), self.render.terrain_epoch);
-        let light_moved = self.shadow_far_drawn.is_none_or(|d| d.0 != drawn.0);
-        let terrain_moved = self.shadow_far_drawn.is_some_and(|d| d.1 != drawn.1);
-        if !light_moved && (!terrain_moved || self.shadow_far_age < FAR_TERRAIN_WAIT) {
-            return;
-        }
-        self.shadow_far_drawn = Some(drawn);
-        self.shadow_far_age = 0;
-        self.shadow_far_redraws.0[if light_moved { 0 } else { 1 }] += 1;
-        let now = std::time::Instant::now();
-        let since = *self.shadow_far_redraws.1.get_or_insert(now);
-        if now.duration_since(since).as_secs_f32() >= 10.0 {
-            let [light, terrain] = self.shadow_far_redraws.0;
-            log::info!(
-                "far shadow map: drawn {} times in {:.0} s ({light} light moved, {terrain} terrain changed), {} distant tree quads in it",
-                light + terrain,
-                now.duration_since(since).as_secs_f32(),
-                self.render.far_forest_quads,
-            );
-            self.shadow_far_redraws = ([0; 2], Some(now));
-        }
+    fn render_far_shadows(&mut self, gpu: &mut dyn Backend, list: &mut CommandList, frame: &FrameInfo, cam: &Camera, mut scene: Scene) {
+        // Planned by `plan_far_shadows`: this frame's share of a far map, if one is being drawn.
+        let (Some(job), true) = (self.shadow_far_job.take(), self.shadow_far.1) else { return };
+        let began = std::time::Instant::now();
         while self.shadow_far_bufs.len() < gpu.frames_in_flight() {
             self.shadow_far_bufs.push(gpu.create_buffer(
                 size_of::<Scene>() as u64,
@@ -4678,14 +5266,26 @@ impl Client {
                 "far shadow scene",
             ));
         }
+        // Its light from where the camera is now: each share lands where the others do in the map.
+        let far = job.anchored * glam::Mat4::from_translation((cam.pos - job.anchor).as_vec3());
         scene.view_proj = far.to_cols_array_2d();
         scene.shadow_far = [0.0; 4];
         let far_buf = self.shadow_far_bufs[frame.slot];
         gpu.mapped(far_buf)[..size_of::<Scene>()].copy_from_slice(bytemuck::bytes_of(&scene));
-        list.push(weft_render::Cmd::BeginPass { motion: None, color: None, depth: Some((far_map, Some(0.0))) });
+        // Cleared by the first share, kept by the others.
+        let clear = if job.part == 0 { Some(0.0) } else { None };
+        list.push(weft_render::Cmd::BeginPass { motion: None, color: None, depth: Some((job.target, clear)) });
         self.render
-            .draw_shadow(gpu, list, frame, cam, far, far_buf, 1, &[], false);
+            .draw_shadow(gpu, list, frame, cam, far, far_buf, 1, &[], false, (job.part, job.parts));
         list.push(weft_render::Cmd::EndPass);
+        let Some(p) = self.shadow_far_pending.as_mut() else { return };
+        p.cost += began.elapsed().as_secs_f32();
+        p.part += 1;
+        if p.part >= p.parts {
+            // What the whole map cost, for the next redraw's shares and the terrain's wait.
+            self.shadow_far_cost = (Some(std::time::Instant::now()), p.cost);
+            self.shadow_far_pending = None;
+        }
     }
 
     /// `list` goes in the world's pass, `early` before it.
@@ -4700,6 +5300,7 @@ impl Client {
         early: &mut CommandList,
         frame: &FrameInfo,
         textures: &GameTextures,
+        signs: &[crate::gpu_layout::GpuBox],
         animate_lod: bool,
     ) -> bool {
         self.entity_render.local = self.player_id;
@@ -4733,6 +5334,7 @@ impl Client {
         // The ground's height for the pack (chiacraft's mist banks), before the scene reads it.
         self.ground_map
             .frame(gpu, crate::settings::ground_map(), cam.pos, &self.world);
+        self.data_textures.frame(gpu);
         let mut scene = self.scene(&cam, frame);
         (scene.taa, scene.taa_prev, scene.taa_prev_inv) = self.taa_frame(&cam, frame);
         let aspect = frame.width as f32 / frame.height.max(1) as f32;
@@ -4937,6 +5539,7 @@ impl Client {
             &cracks,
             &self.gizmo_lines,
             &self.gizmo_fills,
+            signs,
             &mut hand_late,
         );
         drop(s);
@@ -5002,6 +5605,31 @@ const FAR_REACH: f32 = 400.0;
 /// The far shadow map's anchor snaps to this many blocks (`prepare_shadows`): its 400 blocks to
 /// each side cover the camera wherever it stands in the cell.
 const FAR_ANCHOR: f64 = 32.0;
+/// chiacraft (v64-speed): a far map redraw costing more than this of the frame thread is drawn
+/// over several frames, about this much a frame, in at most FAR_PARTS_MAX shares.
+const FAR_PART_SECS: f32 = 0.004;
+const FAR_PARTS_MAX: u32 = 16;
+
+/// chiacraft (v64-speed): a far map being drawn a share a frame (`Client::plan_far_shadows`).
+#[derive(Clone, Copy)]
+struct FarPending {
+    anchored: glam::Mat4,
+    anchor: glam::DVec3,
+    part: u32,
+    parts: u32,
+    /// The frame thread's time on its shares so far.
+    cost: f32,
+}
+
+/// chiacraft (v64-speed): this frame's share of a far map.
+#[derive(Clone, Copy)]
+struct FarJob {
+    target: weft_render::TextureId,
+    anchored: glam::Mat4,
+    anchor: glam::DVec3,
+    part: u32,
+    parts: u32,
+}
 /// Seconds the weather's sky takes to gather (or clear) where the player is, and the rain to come
 /// in once it has (`Client::weather_effects`); and how far apart the places are that it asks for
 /// rain round the player (blocks: three across span about three chunks).
@@ -5016,6 +5644,9 @@ fn smoothstep(a: f32, b: f32, x: f32) -> f32 {
 
 /// Frames the far map waits before drawing in terrain that changed (about a sixth of a second).
 const FAR_TERRAIN_WAIT: u32 = 10;
+/// And at least this many times what its last drawing took the frame thread (chiacraft,
+/// v64-speed): about 5 % of the time while terrain streams in, whatever the frame rate.
+const FAR_TERRAIN_SHARE: f32 = 20.0;
 const FAR_DEPTH: f32 = 1200.0;
 
 /// The mist the pack's evening layer brings with it (chiacraft, `base:look_evening_mist`, 0 as made
@@ -5052,6 +5683,16 @@ fn pack_options() -> crate::gpu_layout::PackOptions {
     {
         if let Some(id) = crate::config::by_name(name) {
             out.0[i / 4][i % 4] = crate::config::get(id) as f32;
+        }
+    }
+    // chiacraft: the options the world's pipelines in use were baked with (`gpu_layout::Bake`) as
+    // they were baked until the ones baked anew are in, so the other passes switch with the world.
+    for (i, v) in crate::gpu_layout::bake_in_use()
+        .map(|b| b.opts)
+        .unwrap_or_default()
+    {
+        if i < crate::packs::MAX_OPTIONS {
+            out.0[i / 4][i % 4] = v;
         }
     }
     out
@@ -5282,6 +5923,7 @@ fn step_player(p: &mut LocalPlayer, input: &Input, block: &impl physics::Cells, 
         sprint: swimming,
         swim_look: swimming.then(|| (p.pitch as f64).sin()),
         climb: p.climb,
+        swim_velocity: None,
     };
     let frame = physics::Frame { half_width: hw, height, gravity: g, moves: p.moves };
     let w = physics::walk(c, block, bodies, 0, &mut p.pos, &mut p.vel, p.on_ground, &ctl, &frame);

@@ -166,7 +166,7 @@ static SHADOW_FAR: Config<i32> = Config::named("core:shadow_far");
 /// lod-ab 11-28): the floor between far trees in their shade, as the near trees' is.
 static SHADOW_FAR_TREES: Config<bool> = Config::named("core:shadow_far_trees");
 static POST_LOW: Config<bool> = Config::named("core:post_low");
-/// Distant terrain's detail (`core:lod_detail`, Far view): 4 as made, 12 Distant Horizons' cells.
+/// Distant terrain's detail (`core:lod_detail`, Far view): 4 as made (the engine's most, 1-4), 2 on phones.
 static LOD_DETAIL: Config<i32> = Config::named("core:lod_detail");
 /// Blocks past the cubes where distant terrain stays at 1-block cells (`core:lod_block_ring`; 0 off).
 static LOD_BLOCK_RING: Config<i32> = Config::named("core:lod_block_ring");
@@ -225,6 +225,12 @@ fn detect(window: [u32; 2]) -> (usize, bool) {
     if small_phone() {
         return (0, false);
     }
+    // An RTX 20 or 30 (`older_rtx`; a 3060 Laptop has 6 GB, so High before): Medium at native size,
+    // the card Medium is aimed at (Ronald 12-04: Medium 60 fps at 1080p on a 3060 Laptop with no
+    // upscaler; upscalers are for very weak devices or for going past what the card does).
+    if older_rtx() {
+        return (1, false);
+    }
     match gpu_class() {
         1 => (1, true),
         2 if GPU_MEMORY.get() > 0 && GPU_MEMORY.get() < 3000 => (1, false),
@@ -281,7 +287,8 @@ struct Row {
 const PRESETS: [[f64; 5]; 4] = [
     // scale view lod   vsync cap
     [0.5, 6.0, 64.0, 1.0, 60.0],
-    [0.65, 8.0, 128.0, 1.0, 60.0],
+    // Medium native (Auto: 1 at 1080p; Ronald 12-04: "3060 shouldn't require [upscalers]").
+    [0.0, 8.0, 128.0, 1.0, 60.0],
     [0.0, 12.0, 192.0, 1.0, 0.0],
     [1.0, 16.0, 256.0, 1.0, 0.0],
 ];
@@ -500,11 +507,13 @@ const FEATURES: [Feature; 7] = [
         // PC run w2, 11-26: coast dE 18.3 on against 18.7 off).
         parts: &["shadows", "shadow_size", "shadow_reach", "contact", "rt_shadows", "shadow_warp"],
         steps: [
-            &[1.0, 1024.0, 64.0, 1.0, 0.0, 0.0],
-            &[1.0, 1024.0, 96.0, 1.0, 0.0, 1.0],
-            &[2.0, 2048.0, 128.0, 1.0, 1.0, 1.0],
-            &[2.0, 4096.0, 128.0, 2.0, 2.0, 1.0],
-            &[2.0, 4096.0, 128.0, 2.0, 2.0, 1.0],
+            // Low and Medium reach as far as their grass (view x 16: 96, 128), so no tuft stands
+            // unshadowed past the sharp map (12-04; 5090 alone: Medium 128 against 96 +0.09 ms).
+            &[1.0, 1024.0, 96.0, 1.0, 0.0, 0.0],
+            &[1.0, 1024.0, 128.0, 1.0, 0.0, 1.0],
+            &[2.0, 2048.0, 192.0, 1.0, 1.0, 1.0],
+            &[2.0, 4096.0, 192.0, 2.0, 2.0, 1.0],
+            &[2.0, 4096.0, 192.0, 2.0, 2.0, 1.0],
         ],
     },
     // Reflections on water and glass: the screen's, low or full; traced from High on an RTX card,
@@ -687,7 +696,7 @@ const SHADER_PARTS: [(&str, &[&str], Option<&str>); 6] = [
 
 /// The fantasy rows the pack draws (the rest, World life on Graphics, are the game's own:
 /// fireflies, motes, wind life, sky events, the clouds).
-const FANTASY_PACK: [&str; 7] = ["storybook", "night_sky", "shooting_stars", "moon_size", "glow", "biome_air", "sparkle"];
+const FANTASY_PACK: [&str; 8] = ["storybook", "night_sky", "shooting_stars", "moon_size", "glow", "biome_air", "sparkle", "fire"];
 const WORLD_LIFE: [&str; 5] = ["fireflies", "motes", "wind_life", "sky_events", "clouds"];
 
 /// The fantasy master's cost cell: "Needs shaders" while chiacraft's pack is off.
@@ -773,10 +782,12 @@ fn apply(p: usize) {
         crate::dlss::AUTO.set(false);
         ultra_extras();
     } else if GPU_DLSS_MODES.get() != 0 {
-        // DLSS is live (an RTX card): on in Auto, its mode by the screen's height and its model by
-        // the GPU (`dlss::follow_auto`), as most RTX games start (Planner from Ronald, 11-25). Off
-        // is one step back on the DLSS tab's Mode row. Elsewhere the upscaler setting as before.
-        crate::dlss::AUTO.set(true);
+        // Every RTX card at native size below Ultra: DLSS and its Auto off (Ronald 12-04: "we should
+        // not need to require upscalers, its more for super low end devices, so 3060 shouldn't
+        // require [it], only if u wanna max out maybe"; until then Auto, Quality at 1080p, Planner
+        // 11-25). Ultra keeps its DLSS (`ultra_extras`): the maxing out. The DLSS tab offers every mode.
+        crate::dlss::AUTO.set(false);
+        DLSS.set(0);
         // Ray Reconstruction is Ultra's, for the path tracer's light: left on from it, Max with
         // nothing to denoise ran it at Quality, 11.75 of its 25.9 ms, under Ultra's 20 (3060
         // Laptop, w28; from a fresh start 0.65 and 91 fps, w39).
@@ -862,6 +873,22 @@ pub static FX_BIOME_AIR: Config<f32> = Config::named("fx_biome_air");
 /// 0 off, 1 looks only (no gameplay), 2 on.
 pub static FX_SKY_EVENTS: Config<i32> = Config::named("fx_sky_events");
 pub static FX_SPARKLE: Config<i32> = Config::named("fx_sparkle");
+/// Living fire (Ronald, 12-03: "Torches and flames should look like real fire and actually
+/// flicker"): how strongly flames move and their light flickers, 0..2, 1 as made. The pack's
+/// `flame_flicker` (`look.wgsl`), the torches' flame (`shaders/block/flame.wgsl`) and the lamps'
+/// light in every path read it; the look is on by default, so the row sets strength only.
+pub static FX_FIRE: Config<f32> = Config::named("fx_fire");
+/// Dark rooms (Ronald, 12-04, after the campfire films: "Yes, dark rooms"): under cover (a room, a
+/// cave: little sky light at the eye) the eye's exposure never brightens the view, so a fire or a
+/// torch lights its pool and the rest stays dark; under the open sky, by day and by night, as
+/// before. 0 off (the old lift, up to 2x), 1 on (as made). The pack's `auto_exposure` (`post.wgsl`).
+pub static LOOK_DARK_ROOMS: Config<f32> = Config::named("look_dark_rooms");
+/// Dark nights (Ronald, 12-04: "fairly dark in the night ... you got to walk around with like a torch
+/// ... but if it's a moon night, then it can be lighter"): under the open sky at night the eye lifts
+/// the view as little as in a room by how little moon there is (a new moon all, a full moon none), so
+/// a torch or a campfire lights its pool and the land past it stays dark. 0 off, 1 on (default since Ronald saw the A/B: "Yes, default"). The pack's
+/// `dark_room_cover` (`look.wgsl`).
+pub static LOOK_DARK_NIGHTS: Config<f32> = Config::named("look_dark_nights");
 /// The sky's clouds: blocky (off) or soft volumetric ones (Lighting's; Ronald: "Both, a setting",
 /// blocky by default). The engine's, at once, no restart.
 static SOFT_CLOUDS: Config<bool> = Config::named("core:soft_clouds");
@@ -874,7 +901,7 @@ fn percent(v: f64) -> (String, i64) {
     ("percent".into(), (v * 100.0).round() as i64)
 }
 
-const FANTASY_ROWS: [Row; 12] = [
+const FANTASY_ROWS: [Row; 15] = [
     Row {
         key: "fireflies",
         values: &[0.0, 1.0, 2.0],
@@ -948,6 +975,22 @@ const FANTASY_ROWS: [Row; 12] = [
         get: || SOFT_CLOUDS.get() as u8 as f64,
         set: |v| SOFT_CLOUDS.set(v > 0.0),
         shown: |v| word(if v > 0.0 { "clouds_soft" } else { "blocky" }),
+    },
+    // Past `FANTASY_PRESETS`' columns: the master leaves it as it is (real fire, not a fantasy).
+    Row { key: "fire", values: &[0.0, 0.5, 1.0, 1.5, 2.0], get: || FX_FIRE.get() as f64, set: |v| FX_FIRE.set(v as f32), shown: percent },
+    Row {
+        key: "dark_rooms",
+        values: &[0.0, 1.0],
+        get: || LOOK_DARK_ROOMS.get() as f64,
+        set: |v| LOOK_DARK_ROOMS.set(v as f32),
+        shown: off_on,
+    },
+    Row {
+        key: "dark_nights",
+        values: &[0.0, 1.0],
+        get: || LOOK_DARK_NIGHTS.get() as f64,
+        set: |v| LOOK_DARK_NIGHTS.set(v as f32),
+        shown: off_on,
     },
 ];
 
@@ -1087,7 +1130,7 @@ fn row_ui(ui: &mut Ui, t: f32, rows: &'static [Row], i: usize, step: fn(usize, i
 /// Players see the features' rows instead (Ronald, 11-24: the tuning "is more for developer
 /// things"). Traced shadows, reflections and the path tracer's denoiser only where the GPU traces
 /// rays (`traced`).
-const PARTS: [Row; 41] = [
+const PARTS: [Row; 42] = [
     Row {
         key: "shadows",
         values: &[0.0, 1.0, 2.0],
@@ -1275,7 +1318,10 @@ const PARTS: [Row; 41] = [
         set: |v| ALPHA_COVERAGE.set(v as i32),
         shown: |v| word(["off", "plants", "all"][(v as usize).min(2)]),
     },
-    Row { key: "far_detail", values: &[4.0, 8.0, 12.0], get: || LOD_DETAIL.get() as f64, set: |v| LOD_DETAIL.set(v as i32), shown: number },
+    // 2/3/4, what the engine takes (`core:lod_detail` 1-4 since 35cea102a): 8 and 12 were clamped
+    // to 4 and did nothing. Finer was tried (fardetail, fdt2 12-03, lod_hv7imp at view 16): 6 and 8
+    // don't fit the far tiles' memory, the floor stays at 1 and 2 and the land ends coarser than at 4.
+    Row { key: "far_detail", values: &[2.0, 3.0, 4.0], get: || LOD_DETAIL.get() as f64, set: |v| LOD_DETAIL.set(v as i32), shown: number },
     // The ring past the cubes drawn at 1-block cells (lod-block-ring, 12-03): crowns just past the
     // cubes as fine as the cubes', not 2-4-block boxes.
     Row {
@@ -1337,6 +1383,26 @@ const PARTS: [Row; 41] = [
         get: || PT_CACHE_FILL.get() as f64,
         set: |v| PT_CACHE_FILL.set(v as i32),
         shown: |v| word(["off", "few", "many"][(v as usize).min(2)]),
+    },
+    // A cap on one bounce's light (`base:look_pt_firefly`, option 117): low (16 times the pixel's
+    // own light), medium (8) or high (4); off as made. Rare bright bounces the denoiser keeps as
+    // white specks go (remix-gap's grain).
+    Row {
+        key: "pt_firefly",
+        values: &[0.0, 16.0, 8.0, 4.0],
+        get: || crate::look::LOOK_PT_FIREFLY.get() as f64,
+        set: |v| crate::look::LOOK_PT_FIREFLY.set(v as f32),
+        shown: |v| {
+            word(if v <= 0.0 {
+                "off"
+            } else if v >= 16.0 {
+                "low"
+            } else if v >= 8.0 {
+                "medium"
+            } else {
+                "high"
+            })
+        },
     },
     // The material maps at the path tracer's bounce and reflection hits (`base:mat_pt_maps`): a
     // bumpy wall in a mirror or lighting the floor keeps its bumps.
@@ -1408,6 +1474,50 @@ pub(crate) fn tabs() -> Vec<crate::window::Tab> {
         }));
     }
     tabs
+}
+
+/// The engine's F3 lines and when each shows (`fps=always,cube=never`; a line not named shows
+/// with F3).
+static DEBUG_LINES: TextConfig = TextConfig::named("core:debug_lines");
+
+/// Whether the frame counter shows without F3: the engine's fps line set to "always", here or on
+/// its debug options screen (F3+F6), which this row follows.
+fn fps_shown() -> bool {
+    DEBUG_LINES
+        .get()
+        .split(',')
+        .any(|e| e.trim() == "fps=always")
+}
+
+/// Shows the frame counter always (on) or with F3 (off), keeping every other line's choice.
+fn set_fps_shown(on: bool) {
+    let text = DEBUG_LINES.get();
+    let mut parts: Vec<&str> = text
+        .split(',')
+        .map(str::trim)
+        .filter(|e| !e.is_empty() && e.split_once('=').is_none_or(|(id, _)| id != "fps"))
+        .collect();
+    if on {
+        parts.push("fps=always");
+    }
+    // In the engine's order (`hud::set_debug_line`), so the two writers agree.
+    parts.sort_unstable();
+    DEBUG_LINES.set(&parts.join(","));
+}
+
+/// Show FPS (Ronald, 12-03: "a fps ui setting to toggle on and off so it can show in game"): the
+/// frame rate in the top right corner without F3. Off by default; costs nothing to speak of.
+fn show_fps_row(ui: &mut Ui, t: f32) {
+    crate::settings_ui::row(
+        ui,
+        t,
+        "video.base.show_fps",
+        "video.base.show_fps.what",
+        |_, out| out.set(if fps_shown() { "video.base.value.on" } else { "video.base.value.off" }, &[]),
+        |_| set_fps_shown(!fps_shown()),
+        |_| set_fps_shown(!fps_shown()),
+        |_| {},
+    );
 }
 
 fn step_fantasy(i: usize, dir: i32) {
@@ -1528,6 +1638,7 @@ pub(crate) fn measured_rows(tab: crate::video_costs::Tab) -> Vec<crate::video_co
                 keys.push(("pt_bounce_lights", 0.6));
                 keys.push(("pt_restir", 0.6));
                 keys.push(("pt_cache_fill", 0.6));
+                keys.push(("pt_firefly", 0.6));
             }
             measurable(pick(&PARTS, &keys))
         }
@@ -1542,6 +1653,7 @@ pub(crate) fn measured_rows(tab: crate::video_costs::Tab) -> Vec<crate::video_co
                 ("biome_air", 0.4),
                 ("sparkle", 0.4),
                 ("clouds", 1.0),
+                ("fire", 0.4),
             ],
         ),
         Tab::Dlss => crate::dlss::measured_rows(),
@@ -1623,6 +1735,9 @@ pub fn register(r: &mut Registry) {
     crate::developer::video(r.config(&FX_BIOME_AIR).float(0.6, 0.0, 1.0));
     crate::developer::video(r.config(&FX_SKY_EVENTS).int(2, 0, 2));
     crate::developer::video(r.config(&FX_SPARKLE).int(1, 0, 1));
+    crate::developer::video(r.config(&FX_FIRE).float(1.0, 0.0, 2.0));
+    crate::developer::video(r.config(&LOOK_DARK_ROOMS).float(1.0, 0.0, 1.0));
+    crate::developer::video(r.config(&LOOK_DARK_NIGHTS).float(1.0, 0.0, 1.0));
     crate::developer::video(r.config(&DETECTED).int(-1, -1, 5));
     crate::developer::video(r.config(&DETECTED_HALF).bool(false));
     crate::developer::video(r.config(&RENDER_SCALE_NEXT).float(-1.0, -1.0, 1.0));
@@ -1747,6 +1862,7 @@ pub fn register(r: &mut Registry) {
                 for i in [ROW_RENDER_SCALE, ROW_UPSCALER, ROW_AA, ROW_VSYNC, ROW_FPS_CAP] {
                     row_ui(ui, t, &ROWS, i, step);
                 }
+                show_fps_row(ui, t);
                 // The game's own life and clouds (fireflies, motes, wind life, sky events, the soft
                 // clouds): no pack needed.
                 group_heading(ui, t, "world_life");

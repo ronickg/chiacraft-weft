@@ -33,8 +33,9 @@ struct Entry {
     /// Bindless index per frame and of its glow mask (`u32::MAX` none); empty until loaded.
     frames: Vec<u32>,
     glow: Vec<u32>,
-    /// Per frame the bindless indexes of its material maps (specular, normal), `u32::MAX` none.
-    mat: Vec<[u32; 2]>,
+    /// Per frame the bindless indexes of its material maps (specular, normal, Remix's subsurface
+    /// colour), `u32::MAX` none.
+    mat: Vec<[u32; 3]>,
     anim: Option<Anim>,
     images: Vec<TextureId>,
     stamp: u64,
@@ -55,8 +56,8 @@ struct Inner {
     glow_buffer: BufferId,
     glow_capacity: usize,
     glow_dirty: bool,
-    /// Material maps per bindless color index (chiacraft): two words each, the specular map's
-    /// index and the normal map's (`u32::MAX` none), on the GPU too.
+    /// Material maps per bindless color index (chiacraft): three words each, the specular map's
+    /// index, the normal map's and the `_sss` map's (`u32::MAX` none), on the GPU too.
     mat_map: Vec<u32>,
     mat_buffer: BufferId,
     mat_capacity: usize,
@@ -319,8 +320,8 @@ impl GameTextures {
         self.inner.borrow().glow_buffer
     }
 
-    /// The material map on the GPU (chiacraft): per bindless color index two words, its
-    /// specular and normal maps' indexes, `u32::MAX` none.
+    /// The material map on the GPU (chiacraft): per bindless color index three words, its
+    /// specular, normal and `_sss` maps' indexes, `u32::MAX` none.
     pub fn mat_buffer(&self) -> BufferId {
         self.inner.borrow().mat_buffer
     }
@@ -339,8 +340,9 @@ impl GameTextures {
     }
 
     /// Material maps for a texture made outside the table (chiacraft: an entity skin's), by its
-    /// bindless color index: its specular and normal maps' indexes, written with the next flush.
-    pub fn set_extra_mat(&self, gpu: &mut dyn Backend, color: u32, mat: [u32; 2]) {
+    /// bindless color index: its specular, normal and `_sss` maps' indexes, written with the next
+    /// flush.
+    pub fn set_extra_mat(&self, gpu: &mut dyn Backend, color: u32, mat: [u32; 3]) {
         let mut i = self.inner.borrow_mut();
         set_mat(&mut i.mat_map, color, mat);
         i.glow_dirty = true;
@@ -453,7 +455,7 @@ impl GameTextures {
         let mut words = i.glow_map.clone();
         words.resize(i.glow_capacity, u32::MAX);
         gpu.write_buffer(i.glow_buffer, 0, bytemuck::cast_slice(&words));
-        let need = i.mat_map.len().max(2);
+        let need = i.mat_map.len().max(3);
         if need > i.mat_capacity {
             let old = i.mat_buffer;
             i.mat_retired.push((old, MAT_RETIRE_FRAMES));
@@ -555,7 +557,7 @@ impl GameTextures {
                         .copied()
                         .zip(ne.glow.iter().copied())
                         .collect();
-                    let mats: Vec<(u32, [u32; 2])> = ne
+                    let mats: Vec<(u32, [u32; 3])> = ne
                         .frames
                         .iter()
                         .copied()
@@ -622,12 +624,12 @@ const MAT_RELIEF: u32 = 1 << 31;
 /// Set with it where the height is drawn in steps (`MatMips::stepped`), read by `mat_stepped`.
 const MAT_STEPPED: u32 = 1 << 30;
 
-fn set_mat(map: &mut Vec<u32>, color: u32, mat: [u32; 2]) {
-    let at = color as usize * 2;
-    if at + 2 > map.len() {
-        map.resize(at + 2, u32::MAX);
+fn set_mat(map: &mut Vec<u32>, color: u32, mat: [u32; 3]) {
+    let at = color as usize * 3;
+    if at + 3 > map.len() {
+        map.resize(at + 3, u32::MAX);
     }
-    map[at..at + 2].copy_from_slice(&mat);
+    map[at..at + 3].copy_from_slice(&mat);
 }
 
 fn set_glow(map: &mut Vec<u32>, color: u32, glow: u32) {
@@ -714,15 +716,17 @@ fn upload(gpu: &mut dyn Backend, i: &mut Inner, l: Loaded) {
         set_glow(&mut i.glow_map, index, g);
         // Material maps: linear, with their own mips (`assets::mat_mips`: normals renormalised,
         // their spread folded into the roughness, ids by majority). The normal map's word carries
-        // `MAT_RELIEF` when its height has depth, so parallax skips flat textures for free.
+        // `MAT_RELIEF` when its height has depth, so parallax skips flat textures for free. The third
+        // word is RTX Remix's `_sss` colour (linear, mean mips), none without the file: a texture
+        // with only `_sss` keeps its first two none, as it had before.
         let m = l
             .tex
             .mat
             .get(k)
             .and_then(Option::as_ref)
-            .map_or([u32::MAX; 2], |m| {
+            .map_or([u32::MAX; 3], |m| {
                 let mips = assets::mat_mips(m, size);
-                let [s, n] = [&mips.spec, &mips.normal].map(|chain| {
+                let mut upload = |chain: &Vec<Vec<u8>>| {
                     let t = gpu.create_texture(
                         &TextureDesc {
                             width: size,
@@ -738,8 +742,13 @@ fn upload(gpu: &mut dyn Backend, i: &mut Inner, l: Loaded) {
                     }
                     images.push(t);
                     gpu.texture_index(t)
-                });
-                [s, if mips.relief { n | MAT_RELIEF | if mips.stepped { MAT_STEPPED } else { 0 } } else { n }]
+                };
+                let sss = mips.sss.as_ref().map_or(u32::MAX, &mut upload);
+                if !m.lab {
+                    return [u32::MAX, u32::MAX, sss];
+                }
+                let (s, n) = (upload(&mips.spec), upload(&mips.normal));
+                [s, if mips.relief { n | MAT_RELIEF | if mips.stepped { MAT_STEPPED } else { 0 } } else { n }, sss]
             });
         set_mat(&mut i.mat_map, index, m);
         frames.push(index);

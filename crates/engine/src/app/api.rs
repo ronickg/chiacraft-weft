@@ -249,7 +249,7 @@ impl Running {
             // chiacraft (ci-snow-load): the cubes never drawn, not every mesh: snow building up
             // beside a fresh world's player meshes drawn cubes again for minutes, and on CI's
             // software Vulkan they never all finished (testkit's `world loaded` timeouts, 12-01).
-            g.client.joined && g.client.world.len() > 50 && g.client.first_meshes_pending() == 0 && terrain == 0
+            g.client.joined && g.client.world.len() > 50 && terrain == 0 && !g.client.any_first_meshes_pending()
         });
         // Idle stays strict: every mesh made, after an edit too (tests shoot what they placed).
         let idle = loaded
@@ -271,6 +271,16 @@ impl Running {
             crate::client::world::take_bumps();
             return;
         };
+        // chiacraft (v64-speed): looked at twice a second, not every frame (`load_state` goes
+        // through the meshes waiting to be taken in).
+        static CHECKED: Mutex<Option<Instant>> = Mutex::new(None);
+        {
+            let mut c = CHECKED.lock().unwrap();
+            if c.is_some_and(|t| t.elapsed() < Duration::from_millis(500)) {
+                return;
+            }
+            *c = Some(Instant::now());
+        }
         if self.load_state().0 {
             *SINCE.lock().unwrap() = None;
             crate::client::world::take_bumps();
@@ -613,13 +623,18 @@ pub unsafe extern "C" fn client_command(c: *mut abi::ClientCtx, op: u32, text: S
             op_::MENU_SORT => {
                 let Some(g) = r.game.as_mut().filter(|g| g.client.menu.is_some()) else { return 0 };
                 let slot = if num < 0.0 { u32::MAX } else { num as u32 };
-                g.client
-                    .send(crate::net::ToServer::Click { slot, button: crate::server::menu::SORT, shift: false });
+                g.client.click_menu(slot, crate::server::menu::SORT, false);
             }
             _ => return 0,
         }
         1
     }
+}
+
+pub unsafe extern "C" fn client_translate(c: *mut abi::ClientCtx, key: Str, args: Slice<abi::UiArg>) -> Str {
+    let Some(r) = (unsafe { run(c) }) else { return Str::EMPTY };
+    let msg = crate::ui::text::Msg::new(unsafe { key.as_str() }, crate::client::modui::args(args));
+    text_out(&msg.text(&r.lang))
 }
 
 pub unsafe extern "C" fn client_text(c: *mut abi::ClientCtx, which: u32, index: u32) -> Str {

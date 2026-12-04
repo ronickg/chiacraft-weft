@@ -25,10 +25,31 @@ pub fn terrain(r: &mut Registry) {
         let mut rule = BiomeRule::new(biome).deep_top(bed, SEA);
         // Swamps only on low land, where water stands.
         if biome == "swamp" {
-            rule = rule.height(..=SEA + 12).continent(0.1..);
+            rule = rule.height(..=SEA + l::SWAMP_TOP).continent(0.1..);
+        }
+        // Cypress swamps on the same low land, in their patches of the cooler wet climate
+        // (`base_api::land::CYPRESS_AREA`; the climate is the biome's `cooled` and `humidity`).
+        if biome == "zz_cypress_swamp" {
+            rule = rule
+                .height(..=SEA + l::SWAMP_TOP)
+                .continent(0.1..)
+                .field(l::CYPRESS_FIELD, l::CYPRESS_FROM..);
         }
         // Old growth in its patches of the temperate wet land, up to its height
         // (`base_api::land::OLD_GROWTH_AREA`).
+        // Coast redwoods in their patches of the wet coast, up to their height
+        // (`base_api::land::REDWOODS_AREA`).
+        if biome == "western_redwoods" {
+            rule = rule
+                .height(..=SEA + l::REDWOODS_TOP)
+                .field(l::REDWOODS_FIELD, l::REDWOODS_FROM..);
+        }
+        // Heather moor in its patches of the cool damp uplands (`base_api::land::MOOR_AREA`).
+        if biome == "yorkshire_moor" {
+            rule = rule
+                .height(SEA + l::MOOR_RISE..)
+                .field(l::MOOR_FIELD, l::MOOR_FROM..);
+        }
         if biome == "old_growth_forest" {
             rule = rule
                 .height(..=SEA + l::OLD_GROWTH_TOP)

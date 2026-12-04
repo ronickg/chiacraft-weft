@@ -46,7 +46,10 @@ impl Client {
     /// frame: more while the world is still being entered behind the loading screen. A message
     /// cut in slices keeps its meaning: its first slice replaces or adds as it says, the rest add.
     fn take_lod_columns(&mut self) {
-        const SLICE: usize = 1 << 14;
+        // chiacraft (v64-speed): a step is about one store block (4096 columns at most, the
+        // rest of the block a slice ends in): 16384 columns a step, four blocks rebuilt and written
+        // to the swap, ran far past the budget at view 64 (217 ms a frame over one second).
+        const SLICE: usize = 1 << 10;
         // Behind the loading screen 25 ms a frame. In play what the last frame left over under its
         // interval (2 ms kept back), 3 ms at least and 8 at most: the far view fills fast while
         // frames have room and never makes a frame late.
@@ -77,6 +80,7 @@ impl Client {
             let (first, dim, all, part) = (*done == 0, *dim, *all, *part);
             let slice = &cols[*done..end];
             let n = slice.len();
+            let step = Instant::now();
             if first {
                 self.lod.set_columns(dim, all, part, slice);
             } else {
@@ -98,6 +102,12 @@ impl Client {
             *done = end;
             if end >= cols.len() {
                 self.lod_inbox.pop_front();
+            }
+            // chiacraft (v64-speed): a step far over its budget, to find what holds it (the swap's
+            // writes, the merged cells, the tiles' marks).
+            let ms = step.elapsed().as_secs_f32() * 1000.0;
+            if ms > 20.0 {
+                log::debug!(target: "frame", "slow saved far columns step {ms:.1} ms: {n} columns, first {first}, budget {:.1} ms", budget.as_secs_f32() * 1000.0);
             }
             if !self.joined && crate::chiacraft::join_timeline::active() {
                 self.join_lod_columns.0 += n;
@@ -149,11 +159,20 @@ impl Client {
                 self.seed = seed;
                 self.reset_terrain(dim, fwd);
             }
-            ToClient::Welcome { player, vel, selected, flying } => {
+            ToClient::Welcome { player, vel, selected, flying, commands } => {
                 self.player_id = player;
                 self.player.vel = vel;
                 self.player.flying = flying;
                 self.selected = selected as usize;
+                self.server_commands = commands
+                    .into_iter()
+                    .filter_map(|(name, usage, level)| {
+                        let alts = crate::commands::parse_usage(&usage).ok()?;
+                        let mut cmd = crate::commands::CommandDef::new(&name, &usage, alts, None, false);
+                        cmd.level = level;
+                        Some(cmd)
+                    })
+                    .collect();
                 self.tick_accum = 0.0;
                 self.joined = true;
                 let (n, m, secs) = std::mem::take(&mut self.join_lod_columns);
@@ -322,7 +341,11 @@ impl Client {
                     }
                 }
             }
-            ToClient::Players(names) => self.players = names,
+            ToClient::Players(entries) => {
+                self.players = entries.iter().map(|p| p.name.clone()).collect();
+                self.player_list = entries;
+                self.player_list_revision = self.player_list_revision.wrapping_add(1);
+            }
             ToClient::Inventory(slots) => {
                 for (i, s) in slots {
                     if let Some(dst) = self.inventory.get_mut(i as usize) {
@@ -336,36 +359,70 @@ impl Client {
                     self.components.insert(k, v);
                 }
             }
-            ToClient::OpenMenu { kind, window, slots, owner, block, name } => {
+            ToClient::OpenMenu { kind, window, slots, owner, block, name, prediction_limits, request } => {
+                if request != 0 && request == self.pending_menu {
+                    self.pending_menu = 0;
+                    if self.menu.is_none() {
+                        self.conn.send(ToServer::CloseMenu(window));
+                        return;
+                    }
+                    if let Some(menu) = &mut self.menu
+                        && menu.window == 0
+                        && menu.kind == kind
+                        && menu.block == block
+                        && menu.slots.len() == slots as usize
+                    {
+                        menu.window = window;
+                        menu.owner = owner;
+                        menu.name = name;
+                        menu.prediction_limits = prediction_limits;
+                        for action in &menu.pending {
+                            self.conn.send(action.message(window));
+                        }
+                        return;
+                    }
+                }
                 self.drag = None;
-                self.menu = Some(ClientMenu {
-                    kind,
-                    window,
-                    owner,
-                    block,
-                    name,
-                    slots: vec![ItemStack::EMPTY; slots as usize],
-                    cursor: ItemStack::EMPTY,
-                    drag_targets: Vec::new(),
-                });
+                self.menu =
+                    Some(ClientMenu::new(kind, window, owner, block, name, vec![ItemStack::EMPTY; slots as usize], prediction_limits));
                 self.events.push(ClientEvent::OpenMenu);
             }
-            ToClient::MenuSlots(list) => {
-                if let Some(m) = &mut self.menu {
-                    for (i, s) in list {
-                        if let Some(dst) = m.slots.get_mut(i as usize) {
-                            *dst = s;
-                        }
+            ToClient::MenuRefused(request) => {
+                if request == self.pending_menu {
+                    self.pending_menu = 0;
+                    if self.menu.as_ref().is_some_and(|menu| menu.window == 0) {
+                        self.menu = None;
+                        self.events.push(ClientEvent::CloseMenu);
                     }
                 }
             }
-            ToClient::Cursor { stack, targets } => {
-                if let Some(m) = &mut self.menu {
-                    m.cursor = stack;
-                    m.drag_targets = targets;
+            ToClient::MenuUpdate { window, through, slots, cursor } => {
+                if let Some(m) = &mut self.menu
+                    && m.window == window
+                {
+                    for (i, s) in slots {
+                        if let Some(dst) = m.confirmed_slots.get_mut(i as usize) {
+                            *dst = s;
+                        }
+                    }
+                    if let Some((stack, targets)) = cursor {
+                        m.confirmed_cursor = stack;
+                        m.confirmed_targets = targets;
+                    }
+                    while m
+                        .pending
+                        .front()
+                        .is_some_and(|click| click.sequence <= through)
+                    {
+                        m.pending.pop_front();
+                    }
+                    m.replay_clicks();
                 }
             }
-            ToClient::CloseMenu => {
+            ToClient::CloseMenu(window) => {
+                if self.menu.as_ref().is_none_or(|menu| menu.window != window) {
+                    return;
+                }
                 self.menu = None;
                 self.drag = None;
                 self.sweep.clear();
@@ -446,7 +503,9 @@ impl Client {
             ToClient::CommandReply { id, lines } => {
                 self.command_replies.insert(id, lines);
             }
-            ToClient::Disconnect(reason) => self.disconnected = Some(reason),
+            ToClient::Disconnect(reason) => {
+                self.disconnected.get_or_insert(reason);
+            }
             ToClient::Achievement(json) => crate::chiacraft::achievements::received(&json),
             ToClient::AchievementAnchor { hash, anchor } => crate::chiacraft::achievements::anchored(&hash, &anchor),
             ToClient::Revocations(json) => crate::chiacraft::achievements::revocations_received(&json),
@@ -469,7 +528,10 @@ impl Client {
                     crate::config::put_from_server(id, v);
                 }
             }
-            ToClient::Skin { entity, skin } => self.entity_render.skin_pending.push((entity, skin)),
+            ToClient::Skin { entity, skin } => {
+                self.entity_render.skin_pending.push((entity, skin));
+                self.player_list_revision = self.player_list_revision.wrapping_add(1);
+            }
             ToClient::Avatar { entity, avatar } => self
                 .entity_render
                 .avatar_pending

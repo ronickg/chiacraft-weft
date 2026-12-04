@@ -10,18 +10,15 @@
 //! machine has free (the smaller of free physical memory and the system's commit left). One
 //! compile is always let through, so a warm never stops; a held one waits for another to finish.
 //! Where the process's memory can't be read (macOS) nothing is held.
-//!
-//! A compile is also let through while all those in flight, at their whole guesses, and its own
-//! fit in half of the memory free now (the ceiling does not follow the process's other growth).
-//! An urgent compile (the engine's own shaders, which a world's opening waits for) is let through
-//! beside the others while the urgent ones in flight with it fit in a quarter of the memory free
-//! now (`URGENT_SHARE`): on a Pixel 10 (12-03) the engine's world set, found in the pipeline cache
-//! (ms each), waited 412 s with the join behind the shader pack's one 10-minute compile. A pack's
-//! compiles behind are never urgent: by size alone, four of them went in first and held the
-//! join again.
-//!
-//! On a machine with under 4 GB (`small_memory`) none of that: one compile at a time, and one urgent
-//! one beside it. The process's commit there counts what it has swapped out too.
+//! chiacraft (first-compile, 12-04): compiles start in order (the engine's own world set first, then
+//! the warm's slowest-first order), each fragment's guess carried by whichever pipeline starts it,
+//! planned by the guesses against the spell's budget, with the machine's free memory as the hard
+//! guard (`enter`).
+//! chiacraft (android-shaders, 12-04): what is swapped out counts in the commit (Linux, Android), and
+//! on a machine with under 4 GB (`small_memory`), where the floor holds the compiles to one at a
+//! time, one of the engine's own world set may still start beside a running one of a pack's: a
+//! pack's fragment takes minutes alone on a 2.8 GB phone (Infinix X6725, 97 s for the translucent
+//! one), and a world's opening waits on the engine's set (`first`).
 
 use std::sync::{Condvar, Mutex};
 use std::time::Duration;
@@ -34,31 +31,54 @@ pub(crate) const BYTES_PER_EXPRESSION: u64 = 4 * 1024;
 const BASE_BYTES: u64 = 32 << 20;
 
 struct State {
-    /// The guesses of the compiles in flight, and whether each went in as an urgent one.
-    running: Vec<(u64, bool)>,
+    /// The compiles in flight: their start number and guess.
+    running: Vec<(u64, u64)>,
+    /// chiacraft (first-compile, 12-04): the compiles held, by start number (the order they asked
+    /// in, which is the warm's: slowest first) and guess. A later one starts only beside the room
+    /// the ones ahead of it wait for, so the biggest compile, the one the whole set waits on, is
+    /// never starved by smaller ones slipping past it (the 3060 laptop held fs_translucent from
+    /// 27 s to 152 s of a first start while 40 smaller ones went by).
+    waiting: Vec<(u64, u64)>,
+    next: u64,
+    /// The fragments (`enter`'s `key`) whose compile has started: the driver compiles a fragment
+    /// once and a second pipeline with it waits for that or finds it cached, so it commits
+    /// next to nothing; the first to start, whichever it is, carries the guess.
+    started: Vec<u64>,
     /// Set when the first compile of a busy spell starts: the commit then (nothing compiling)
     /// and the ceiling from it.
     idle_commit: u64,
     ceiling: u64,
-    /// Starts held at least once, and the highest commit seen, since the last `take_stats`.
+    /// The free memory under which nothing more starts (an eighth of what was free when the spell
+    /// started, 1.5 GB at least).
+    floor: u64,
+    /// Starts held at least once, the highest commit seen and the guesses in flight then, since
+    /// the last `take_stats`.
     held: u32,
     peak: u64,
+    peak_guessed: u64,
 }
 
-/// An urgent compile whose guess fits in this share of the memory free now, with the urgent ones
-/// in flight, goes in at once (see the module).
-const URGENT_SHARE: u64 = 4;
-
-static STATE: Mutex<State> = Mutex::new(State { running: Vec::new(), idle_commit: 0, ceiling: 0, held: 0, peak: 0 });
+static STATE: Mutex<State> = Mutex::new(State {
+    running: Vec::new(),
+    waiting: Vec::new(),
+    next: 0,
+    started: Vec::new(),
+    idle_commit: 0,
+    ceiling: 0,
+    floor: 0,
+    held: 0,
+    peak: 0,
+    peak_guessed: 0,
+});
 static DONE: Condvar = Condvar::new();
 
 /// A compile let through; dropping it says the compile is over.
-pub(crate) struct Ticket(u64, bool);
+pub(crate) struct Ticket(u64);
 
 impl Drop for Ticket {
     fn drop(&mut self) {
         let mut s = STATE.lock().unwrap();
-        if let Some(i) = s.running.iter().position(|&e| e == (self.0, self.1)) {
+        if let Some(i) = s.running.iter().position(|e| e.0 == self.0) {
             s.running.swap_remove(i);
         }
         DONE.notify_all();
@@ -66,68 +86,82 @@ impl Drop for Ticket {
 }
 
 /// Waits until a compile guessed to take `guess` bytes fits (see the module), then lets it
-/// through. None if `stop` was set while it waited (a cancelled warm). `urgent`: something waits
-/// on it (see the module).
-pub(crate) fn enter(guess: u64, label: &str, stop: Option<&std::sync::atomic::AtomicBool>, urgent: bool) -> Option<Ticket> {
-    let guess = guess + BASE_BYTES;
+/// through. `key` names its fragment (0: none to share): a fragment already started commits next
+/// to nothing. `first` (the engine's own world set, what a world opens on) goes before the rest.
+/// Compiles start in that order, then the order they asked in (the warm's: slowest first): a later
+/// one only beside the room the ones ahead of it wait for (`State::waiting`). None if `stop` was
+/// set while it waited (a cancelled warm).
+pub(crate) fn enter(guess: u64, key: u64, first: bool, label: &str, stop: Option<&std::sync::atomic::AtomicBool>) -> Option<Ticket> {
     let mut s = STATE.lock().unwrap();
+    let guess = BASE_BYTES + if key != 0 && s.started.contains(&key) { 0 } else { guess };
+    // The place in line: the engine's own set first (`LATER` apart), then by asking.
+    let me = s.next + if first { 0 } else { LATER };
+    s.next += 1;
     let mut said = false;
     // While held, a line every 30 s (held, not stuck: the warm's own per-pipeline lines start only
     // once a compile is let through).
     let held_since = std::time::Instant::now();
     let mut next_note = 30;
+    let leave = |s: &mut State| {
+        if let Some(i) = s.waiting.iter().position(|w| w.0 == me) {
+            s.waiting.remove(i);
+        }
+    };
     loop {
         if stop.is_some_and(|f| f.load(std::sync::atomic::Ordering::Relaxed)) {
+            leave(&mut s);
+            DONE.notify_all();
             return None;
         }
         let Some((commit, free)) = memory() else { break };
+        // The room the compiles ahead of this one wait for.
+        let ahead: u64 = s.waiting.iter().filter(|w| w.0 < me).map(|w| w.1).sum();
+        let head = !s.waiting.iter().any(|w| w.0 < me);
         if s.running.is_empty() {
-            s.idle_commit = commit;
-            s.ceiling = commit + budget().unwrap_or(free / 2);
-            break;
-        }
-        s.peak = s.peak.max(commit);
-        // The larger of what is committed now and what the compiles in flight were guessed to
-        // reach: a compile commits as it goes, so early on the commit alone says too little.
-        let expected = commit.max(s.idle_commit + s.running.iter().map(|r| r.0).sum::<u64>());
-        if small_memory() {
-            // A machine with under 4 GB: one compile at a time, and one urgent one beside it
-            // (chiacraft, 12-04: on a 2.8 GB Infinix six of the pack's compiles went in within two
-            // seconds by the free-memory rule below, and Android's low-memory killer ended the game).
-            if urgent && !s.running.iter().any(|r| r.1) {
-                s.running.push((guess, true));
-                return Some(Ticket(guess, true));
+            // One compile always goes: the first in line. The budget for the busy spell it
+            // starts: half of what the machine has free now.
+            if head {
+                s.idle_commit = commit;
+                s.ceiling = commit + budget().unwrap_or(free / 2);
+                s.floor = (free / 8).max(FLOOR);
+                break;
             }
         } else {
-            if expected + guess <= s.ceiling {
+            if commit > s.peak {
+                s.peak = commit;
+                s.peak_guessed = s.running.iter().map(|r| r.1).sum();
+            }
+            // chiacraft (first-compile, 12-04): planned by the guesses alone (they were set from a
+            // compile's own commit), against the budget the spell started with: the commit counted
+            // the game's own loading too (a first start's 0.6 GB growing to 3.8 GB while its
+            // compiles ran), which held the laptop to 3 or 4 at once. What the machine really has
+            // left is the hard guard: nothing more starts while its free memory is under the floor.
+            let in_flight: u64 = s.running.iter().map(|r| r.1).sum();
+            if s.idle_commit + in_flight + ahead + guess <= s.ceiling && free >= s.floor {
                 break;
             }
-            // Urgent: with the urgent ones in flight, within a share of what is free now.
-            let urgent_running: u64 = s.running.iter().filter(|r| r.1).map(|r| r.0).sum();
-            let share = budget().map_or(free, |b| b.min(free)) / URGENT_SHARE;
-            if urgent && urgent_running + guess <= share {
-                s.running.push((guess, true));
-                return Some(Ticket(guess, true));
-            }
-            // Or by what is free now: every compile in flight counted at its whole guess (some of
-            // it committed already, so counted twice: the safe side), within half of the memory
-            // free. The ceiling above is fixed when the spell starts, and the world opening
-            // meanwhile (a phone's 2.9 GB ceiling under a 3.2 GB process, 12-03) held every later
-            // compile for good.
-            if budget().is_none() && s.running.iter().map(|r| r.0).sum::<u64>() + guess <= free / 2 {
+            // chiacraft (android-shaders, 12-04): under 4 GB, the head of the engine's own set
+            // beside a pack's compile, never beside another of its own (see the module).
+            if small_memory() && first && head && !s.running.iter().any(|r| r.0 < LATER) {
                 break;
+            }
+            if !said {
+                said = true;
+                s.held += 1;
+                log::info!(
+                    "compile of {label} waits for memory: {:.1} GB guessed in flight, {:.1} GB for the ones ahead, its ~{:.1} GB, a {:.1} GB budget; {:.1} GB free ({:.1} GB floor, {} compiling)",
+                    gb(in_flight),
+                    gb(ahead),
+                    gb(guess),
+                    gb(s.ceiling - s.idle_commit),
+                    gb(free),
+                    gb(s.floor),
+                    s.running.len()
+                );
             }
         }
-        if !said {
-            said = true;
-            s.held += 1;
-            log::info!(
-                "compile of {label} waits for memory: {:.1} GB committed or expected and its ~{:.1} GB over the {:.1} GB ceiling ({} compiling)",
-                gb(expected),
-                gb(guess),
-                gb(s.ceiling),
-                s.running.len()
-            );
+        if !s.waiting.iter().any(|w| w.0 == me) {
+            s.waiting.push((me, guess));
         }
         let waited = held_since.elapsed().as_secs();
         if waited >= next_note {
@@ -136,9 +170,20 @@ pub(crate) fn enter(guess: u64, label: &str, stop: Option<&std::sync::atomic::At
         }
         s = DONE.wait_timeout(s, Duration::from_millis(250)).unwrap().0;
     }
-    s.running.push((guess, false));
-    Some(Ticket(guess, false))
+    leave(&mut s);
+    if key != 0 && !s.started.contains(&key) {
+        s.started.push(key);
+    }
+    s.running.push((me, guess));
+    // The next in line may fit beside this one.
+    DONE.notify_all();
+    Some(Ticket(me))
 }
+
+/// Places in line after every compile of the engine's own world set (`enter`'s `first`).
+const LATER: u64 = 1 << 40;
+/// The least free memory more compiles start with: the machine's own, apart from ours.
+const FLOOR: u64 = 3 << 29;
 
 /// `WEFT_COMPILE_MEMORY_GB`: the compiles' budget over the idle commit in GB, in place of half
 /// the free memory (to try a small machine's limit on a big one).
@@ -153,14 +198,23 @@ fn budget() -> Option<u64> {
     })
 }
 
-/// The starts held and the highest commit seen since the last call (for the warm's log line),
-/// and the ceiling.
-pub(crate) fn take_stats() -> (u32, u64, u64) {
+/// The starts held, the highest commit seen and the guesses in flight then, since the last call
+/// (for the warm's log line), and the ceiling and the commit its spell started from.
+pub(crate) fn take_stats() -> Stats {
     let mut s = STATE.lock().unwrap();
-    let out = (s.held, s.peak, s.ceiling);
+    let out = Stats { held: s.held, peak: s.peak, peak_guessed: s.peak_guessed, ceiling: s.ceiling, idle: s.idle_commit };
     s.held = 0;
     s.peak = 0;
+    s.peak_guessed = 0;
     out
+}
+
+pub(crate) struct Stats {
+    pub held: u32,
+    pub peak: u64,
+    pub peak_guessed: u64,
+    pub ceiling: u64,
+    pub idle: u64,
 }
 
 pub(crate) fn gb(bytes: u64) -> f64 {

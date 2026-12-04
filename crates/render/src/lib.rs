@@ -250,6 +250,12 @@ pub enum Blend {
     Alpha,
     Premultiplied,
     Additive,
+    /// As `Alpha` on the colour, the image's own alpha kept (as `Additive` keeps it): for what is
+    /// laid over the world and is not a surface, so it leaves the world image's alpha (the water
+    /// and mirror mask the effects read) as the surface under it wrote it. Blended particles: with
+    /// `Alpha` their alpha read as water where a floor lay behind them, and the reflections
+    /// mirrored the ceiling into the smoke (a dark band over a campfire, living fire 12-04).
+    AlphaOver,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -389,6 +395,7 @@ pub enum Cmd {
     CopyDepthToBuffer {
         depth: TextureId,
         buffer: BufferId,
+        offset: u64,
     },
     /// GPU timestamp, see [`Backend::gpu_times`].
     Mark,
@@ -778,6 +785,14 @@ pub struct BackendDesc<'a> {
     pub upscale_standin: bool,
 }
 
+/// chiacraft (first-compile-4): `Backend::warm_prep`'s handle.
+pub trait WarmPrep: Send + Sync {
+    /// What warming pipelines of `shader`'s `entries` needs that can be made on any thread (the
+    /// Vulkan backend: their SPIR-V and the compile memory guesses), made and kept for the warm.
+    /// An entry the shader lacks is passed over.
+    fn prep(&self, shader: &Shader, entries: &[&str]);
+}
+
 pub trait Backend: Send {
     fn name(&self) -> &str;
     /// The GPU in use, for diagnostics.
@@ -847,6 +862,12 @@ pub trait Backend: Send {
     /// preparing them (shader modules) and having the driver build them. Zeros where not counted.
     fn take_make_stats(&mut self) -> (u32, f32, f32) {
         (0, 0.0, 0.0)
+    }
+    /// chiacraft (first-compile-4): a handle that does a warm's preparing ahead on any thread
+    /// (`WarmPrep`), so the `warm_pipelines_behind` after it finds that done; None where the
+    /// backend has nothing to do ahead.
+    fn warm_prep(&self) -> Option<std::sync::Arc<dyn WarmPrep>> {
+        None
     }
     /// `warm_pipelines` on other threads: returns at once with a ticket for `warming` (a
     /// `create_pipeline` of one meanwhile compiles it alone, as without warming). Where the

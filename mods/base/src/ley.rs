@@ -214,10 +214,12 @@ impl Style {
         }
         match biome.trim_start_matches("base:") {
             "desert" | "savanna" => Style::Obelisk,
-            "mountains" | "snowy_plains" | "taiga" => Style::Cairn,
-            "swamp" | "tropical_forest" => Style::Sunken,
+            "mountains" | "snowy_plains" | "taiga" | "yorkshire_moor" => Style::Cairn,
+            "swamp" | "zz_cypress_swamp" | "tropical_forest" => Style::Sunken,
             "ocean" | "coral_reef" | "lagoon" => Style::Seabed,
-            "forest" | "birch_forest" | "sequoia_grove" | "old_growth_forest" => Style::Menhir { mossy: true },
+            "forest" | "birch_forest" | "sequoia_grove" | "old_growth_forest" | "western_redwoods" | "woodland_hardwoods" => {
+                Style::Menhir { mossy: true }
+            }
             _ => Style::Menhir { mossy: false },
         }
     }

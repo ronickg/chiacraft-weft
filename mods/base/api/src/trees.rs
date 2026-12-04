@@ -60,6 +60,8 @@ pub static SLIM_TREE: Tag = Tag::named("slim_tree");
 /// the lighting session's seasonal tints change them through the year.
 pub static EVERGREEN: TintKind = TintKind::named("base:evergreen");
 pub static YELLOW_LEAVES: TintKind = TintKind::named("base:yellow_leaves");
+/// Leaves that go scarlet (`vitals::wild::Turn::Red`: the red maple, sumac; variety C2).
+pub static RED_LEAVES: TintKind = TintKind::named("base:red_leaves");
 
 /// The tint kind for leaves that turn so (`vitals::wild::turn`).
 pub fn leaf_tint(turn: vitals::wild::Turn) -> &'static TintKind {
@@ -67,6 +69,7 @@ pub fn leaf_tint(turn: vitals::wild::Turn) -> &'static TintKind {
         vitals::wild::Turn::Evergreen => &EVERGREEN,
         vitals::wild::Turn::Yellow => &YELLOW_LEAVES,
         vitals::wild::Turn::Orange => &tints::FOLIAGE,
+        vitals::wild::Turn::Red => &RED_LEAVES,
     }
 }
 
@@ -74,6 +77,28 @@ static DIRT: Block = Block::named("base:dirt");
 static TALL_GRASS: Block = Block::named("base:tall_grass");
 /// A shelf fungus on dead wood, on a trunk's north side (base's `bracket_fungus`).
 static BRACKET_FUNGUS: Block = Block::named("base:bracket_fungus");
+/// The other shelves on dead wood (variety B8): oyster mushrooms, turkey-tail and sulphur shelf
+/// (chicken-of-the-woods), a quarter each.
+static OYSTER_MUSHROOM: Block = Block::named("base:oyster_mushroom");
+static TURKEY_TAIL: Block = Block::named("base:turkey_tail");
+static SULPHUR_SHELF: Block = Block::named("base:sulphur_shelf");
+
+/// The shelf fungus on a dead tree `t`: a quarter each, by its seed, an oyster mushroom,
+/// turkey-tail, sulphur shelf or bracket fungus. The seed is mixed first: a wild tree's is only 32
+/// bits (`h >> 32`), so its bit 32 on was always 0 and every shelf an oyster mushroom (12-04).
+fn shelf(t: &TreeAt) -> u32 {
+    match shelf_pick(t.seed) {
+        0 => OYSTER_MUSHROOM.id(),
+        1 => TURKEY_TAIL.id(),
+        2 => SULPHUR_SHELF.id(),
+        _ => BRACKET_FUNGUS.id(),
+    }
+}
+
+/// Which of the four shelves (0 to 3) a dead tree of seed `seed` grows.
+fn shelf_pick(seed: u64) -> u64 {
+    seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 62
+}
 
 /// A tree's crown, by its log's tag.
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -258,7 +283,7 @@ pub fn tree_blocks(t: &TreeAt, mut put: impl FnMut(i32, i32, i32, u32, bool)) {
             }
             // Shelf fungus on its north side, on half of them.
             if t.seed >> 30 & 1 == 0 {
-                put(t.x + t.lean.0, t.y, t.z + t.lean.1 - 1, BRACKET_FUNGUS.id(), false);
+                put(t.x + t.lean.0, t.y, t.z + t.lean.1 - 1, shelf(t), false);
             }
             return;
         }
@@ -272,7 +297,7 @@ pub fn tree_blocks(t: &TreeAt, mut put: impl FnMut(i32, i32, i32, u32, bool)) {
             put(t.x + t.lean.0, top - 2, t.z + t.lean.1, state_with(log, "axis", axis).unwrap_or(log), false);
             // Shelf fungus rotting it, on its north side, on half of them.
             if t.seed >> 30 & 1 == 0 {
-                put(t.x, t.y + 1 + (t.seed >> 31 & 1) as i32, t.z - 1, BRACKET_FUNGUS.id(), false);
+                put(t.x, t.y + 1 + (t.seed >> 31 & 1) as i32, t.z - 1, shelf(t), false);
             }
             put(t.x, t.y - 1, t.z, DIRT.id(), true);
             return;
@@ -282,7 +307,7 @@ pub fn tree_blocks(t: &TreeAt, mut put: impl FnMut(i32, i32, i32, u32, bool)) {
                 put(t.x, y, t.z, log, true);
             }
             if t.seed >> 30 & 1 == 0 {
-                put(t.x, t.y, t.z - 1, BRACKET_FUNGUS.id(), false);
+                put(t.x, t.y, t.z - 1, shelf(t), false);
             }
             put(t.x, t.y - 1, t.z, DIRT.id(), true);
             return;
@@ -580,12 +605,21 @@ fn ring(cx: i32, y: i32, cz: i32, r: f32, ragged: f32, seed: u64, leaves: u32, p
     }
 }
 
+/// Giants grown from their own recipe in every tree style (`giant_tree_blocks`): logs and leaves
+/// only, no branch blocks, so a simple world takes them as they are. The giant sequoia too: as a
+/// simple cone it stood some 25 blocks of its recipe's 72 (Manager, 12-03: a bug, not a look).
+const RECIPE_GIANTS: [&str; 2] = ["base:redwood_log", "base:sequoia_log"];
+
 /// A grown giant of `log` (its recipe's full size, `tree_recipes::of`; a sequoia's 60 blocks), for
 /// a scatter of its own: nothing for a log without a recipe. Calls `put(x, y, z, state, force)`.
 pub fn giant_tree_blocks(log: u32, x: i32, y: i32, z: i32, h: u64, mut put: impl FnMut(i32, i32, i32, u32, bool)) {
     let Some(leaves) = TREE_LEAVES.on_block(log).map(|l| l.0) else { return };
-    // Simple trees (`TREE_STYLE`): a big emergent of its crown shape, half again as tall.
-    if simple_trees() {
+    let name = block_name(log).split('[').next().unwrap_or("");
+    // Simple trees (`TREE_STYLE`): a big emergent of its crown shape, half again as tall; but for
+    // the giants that are the whole point of their biome (`RECIPE_GIANTS`), grown from their
+    // recipe in every style: as a simple cone the coast redwood stood some 28 blocks, a forest of
+    // poles with bare tips where the plan wants red columns 80-110 tall (rw1, 12-03).
+    if simple_trees() && !RECIPE_GIANTS.contains(&name) {
         if let Some(mut t) = shaped(log, x, y, z, h, false) {
             if t.mc {
                 tree_blocks(&t, put);
@@ -598,7 +632,6 @@ pub fn giant_tree_blocks(log: u32, x: i32, y: i32, z: i32, h: u64, mut put: impl
         }
         return;
     }
-    let name = block_name(log).split('[').next().unwrap_or("");
     // A colonized giant (the Brazil nut): its trunk from its recipe, its crown by colonization.
     if let Some(c) = crate::tree_recipes::colonized(name) {
         let bark = state_with(log, "axis", "bark");
@@ -784,6 +817,22 @@ fn put_with_branches(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// All four shelf fungi grow on wild dead wood, whose seeds are 32 bits (`h >> 32`): the pick
+    /// read bits 32-33 and gave only oyster mushrooms (12-04, the 5090 find: no turkey-tail or
+    /// bracket fungus in five woods).
+    #[test]
+    fn every_shelf_fungus_grows() {
+        let mut n = [0u32; 4];
+        for seed in 0..4000u64 {
+            let h = hash(seed, 3, 5, 7) >> 32;
+            if h >> 30 & 1 == 0 {
+                n[shelf_pick(h) as usize] += 1;
+            }
+        }
+        let all: u32 = n.iter().sum();
+        assert!(n.iter().all(|&k| k * 6 > all), "each about a quarter: {n:?}");
+    }
 
     /// Every simple crown in every layer of its stand stays inside the tree scatters' reach (8
     /// sideways, `worldgen.rs`) and under their 32 up, or a cube's edge would cut it off.

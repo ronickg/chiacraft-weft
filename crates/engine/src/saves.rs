@@ -571,10 +571,10 @@ impl Region {
             return Err(std::io::Error::other("region file over 4 GB until it is reopened and compacted"));
         }
         self.file.write_all(data)?;
-        self.header[i] = (end as u32, data.len() as u32);
         self.file.seek(SeekFrom::Start((i * 8) as u64))?;
         self.file.write_all(&(end as u32).to_le_bytes())?;
         self.file.write_all(&(data.len() as u32).to_le_bytes())?;
+        self.header[i] = (end as u32, data.len() as u32);
         Ok(())
     }
 }
@@ -1069,16 +1069,18 @@ impl Storage {
             buf.hash(&mut h);
             h.finish()
         };
-        if self.last_written.insert((dim, pos), hash) == Some(hash) {
+        if self.last_written.get(&(dim, pos)) == Some(&hash) {
             return;
         }
         let packed = lz4_flex::compress_prepend_size(&buf);
         let (r, i) = region_of(pos);
-        if let Some(reg) = self.region(dim, r) {
-            if let Err(e) = reg.write(i, &packed) {
-                log::error!("saving cube {pos}: {e}");
-            }
+        let Some(reg) = self.region(dim, r) else { return };
+        if let Err(e) = reg.write(i, &packed) {
+            log::error!("saving cube {pos}: {e}");
+            self.regions.remove(&(dim, r));
+            return;
         }
+        self.last_written.insert((dim, pos), hash);
         self.saved_mask(dim, r)[i / 64] |= 1 << (i % 64);
         if let Some(around) = around {
             let seed = self.meta.seed;
@@ -1141,11 +1143,85 @@ impl Screen for ConfirmDelete {
                         // The screen promised it can be got back, so failing means keeping it.
                         if let Err(e) = std::fs::rename(&dir, &target) {
                             log::error!("could not move {} to the trash, it stays where it is: {e}", dir.display());
+                        } else {
+                            c.requests.push(Request::Close);
                         }
                     }
                     c.requests.push(Request::Close);
                 });
                 back_button(ui, cx, "menu.cancel", &[], 145.0, |c| c.requests.push(Request::Close));
+            });
+        });
+    }
+}
+
+struct WorldEdit {
+    world: WorldMeta,
+    cheats: Rc<std::cell::Cell<bool>>,
+}
+
+impl WorldEdit {
+    fn new(world: WorldMeta) -> Self {
+        crate::config::load_world(&world.configs);
+        Self { cheats: Rc::new(std::cell::Cell::new(world.cheats)), world }
+    }
+}
+
+impl Screen for WorldEdit {
+    fn name(&self) -> &str {
+        "core:world_edit"
+    }
+
+    fn build(&mut self, ui: &mut Ui, cx: &BuildCx) {
+        frame(ui, cx, "world.edit", |ui| {
+            label(ui, cx, "world.name", &[], "default");
+            let name = ui.add(Kind::input(&self.world.name, 32), Style::default().h(18.0).w(240.0));
+            ui.set_id(name, "name");
+            let hardcore = is_hardcore(&self.world);
+            let (cheats, shown) = (self.cheats.clone(), self.cheats.clone());
+            let toggle = bound_button(
+                ui,
+                cx,
+                240.0,
+                move || ("world.cheats".into(), vec![on_off(shown.get() && !hardcore)]),
+                move |_| {
+                    if !hardcore {
+                        cheats.set(!cheats.get());
+                    }
+                },
+            );
+            if let Kind::Button { enabled, .. } = &mut ui.nodes[toggle].kind {
+                *enabled = !hardcore;
+            }
+            let rules = button(ui, cx, "world.rules", &[], 240.0, |c| c.requests.push(Request::Screen("core:world_rules".into())));
+            if let Kind::Button { enabled, .. } = &mut ui.nodes[rules].kind {
+                *enabled = !hardcore;
+            }
+            let world = self.world.clone();
+            button(ui, cx, "world.delete", &[], 240.0, move |c| {
+                c.requests
+                    .push(Request::Open(Box::new(ConfirmDelete { world: world.clone() })));
+            });
+            ui.container(Style::row().gap(6.0), |ui| {
+                let (world, cheats) = (self.world.clone(), self.cheats.clone());
+                button(ui, cx, "menu.done", &[], 117.0, move |c| {
+                    if let Some(mut latest) = WorldMeta::load(&world.dir) {
+                        if let Some(name) = c.input_text("name").filter(|s| !s.trim().is_empty()) {
+                            latest.name = name.trim().replace(['\r', '\n'], " ");
+                        }
+                        if !hardcore {
+                            latest.cheats = cheats.get();
+                            let edited = crate::config::world_values();
+                            latest
+                                .configs
+                                .retain(|(name, _)| crate::config::by_name(name).is_none());
+                            latest.configs.extend(edited);
+                        }
+                        latest.save();
+                    }
+                    c.requests.push(Request::Close);
+                });
+                back_button(ui, cx, "menu.cancel", &[], 117.0, |c| c.requests.push(Request::Close));
             });
         });
     }
@@ -1217,15 +1293,28 @@ impl Screen for WorldSelect {
                 }
                 ui.spacer();
                 let sel = selected.and_then(|i| worlds.get(i)).cloned();
-                let play = button(ui, cx, "world.play", &[], 156.0, move |c| {
-                    if let Some(w) = &sel {
-                        enter(c, w);
+                ui.container(Style::row().gap(4.0), |ui| {
+                    let world = sel.clone();
+                    let play = button(ui, cx, "world.play", &[], 131.0, move |c| {
+                        if let Some(w) = &world {
+                            enter(c, w);
+                        }
+                    });
+                    let edit = crate::mods_screen::icon_button(ui, cx, "button", "menu_editor", "world.edit", &[], move |c| {
+                        if let Some(w) = &sel {
+                            c.requests
+                                .push(Request::Open(Box::new(WorldEdit::new(w.clone()))));
+                        }
+                    });
+                    ui.set_id(play, "play");
+                    ui.set_id(edit, "edit");
+                    ui.nodes[edit].style = Style::default().size(21.0, 20.0).center();
+                    for id in [play, edit] {
+                        if let Kind::Button { enabled, .. } = &mut ui.nodes[id].kind {
+                            *enabled = selected.is_some();
+                        }
                     }
                 });
-                if let Kind::Button { enabled, .. } = &mut ui.nodes[play].kind {
-                    *enabled = selected.is_some();
-                }
-                ui.set_id(play, "play");
                 button(ui, cx, "world.create", &[], 156.0, |c| c.requests.push(Request::Screen("core:create_world".into())));
                 let sel = selected.and_then(|i| worlds.get(i)).cloned();
                 let del = button(ui, cx, "world.delete", &[], 156.0, move |c| {
@@ -1453,15 +1542,42 @@ impl Screen for CreateWorld {
             // Style 1 (the spacing in `UI Style Guide.md`): fields 22 tall for their 2x text, a
             // label 2 over its field, 8 between the pairs.
             let (field_h, pair_gap, gap) = if framed { (22.0, 2.0, 8.0) } else { (18.0, 4.0, 4.0) };
-            ui.with(fields, Style::default().pad(pad).gap(gap).stretch().w(260.0), |ui| {
-                ui.container(Style::default().gap(pair_gap).stretch(), |ui| {
+            // chiacraft (android-hud-fit): on a phone the name and the seed side by side, the game
+            // mode and cheats too: in a column the Create row ran off the screen (Pixel 10, 12-03).
+            let tight = crate::screens::short(cx);
+            let (fields_style, width) = if tight {
+                (
+                    Style::row()
+                        .pad(pad)
+                        .gap(gap)
+                        .stretch()
+                        .w(500.0)
+                        .align(crate::ui::Align::End),
+                    500.0,
+                )
+            } else {
+                (Style::default().pad(pad).gap(gap).stretch().w(260.0), 260.0)
+            };
+            // The seed's label is the longer: its half the wider.
+            let pair = |s: Style, share: f32| {
+                if tight {
+                    // Its label and field across it, as in the column.
+                    let mut s = s.w(0.0).stretch();
+                    s.grow = share;
+                    s
+                } else {
+                    s.stretch()
+                }
+            };
+            ui.with(fields, fields_style, |ui| {
+                ui.container(pair(Style::default().gap(pair_gap), 1.0), |ui| {
                     let t = label(ui, cx, "world.name", &[], "default");
                     crate::screens::field_label(ui, cx, t);
                     // The default name in the player's language (chiacraft; it was "New World" in every one).
                     let name = ui.add(Kind::input(cx.lang.get("world.default_name"), 32), Style::default().h(field_h).stretch());
                     ui.set_id(name, "name");
                 });
-                ui.container(Style::default().gap(pair_gap).stretch(), |ui| {
+                ui.container(pair(Style::default().gap(pair_gap), 1.5), |ui| {
                     let t = label(ui, cx, "world.seed", &[], "default");
                     crate::screens::field_label(ui, cx, t);
                     let seed = ui.add(Kind::input("", 32), Style::default().h(field_h).stretch());
@@ -1471,10 +1587,12 @@ impl Screen for CreateWorld {
             // Every game mode, then hardcore: survival with one life and no cheats.
             let modes = crate::world::GameMode::all().count();
             let (mode, shown, cheats) = (self.mode.clone(), self.mode.clone(), self.cheats.clone());
+            let toggles = tight.then(|| ui.open(Kind::Container { class: None }, Style::row().gap(6.0).w(width)));
+            let half = if tight { (width - 6.0) / 2.0 } else { width };
             bound_button(
                 ui,
                 cx,
-                260.0,
+                half,
                 move || ("world.game_mode".into(), vec![Arg::Key(mode_key(shown.get(), modes))]),
                 move |_| {
                     let next = (mode.get() + 1) % (modes + 1);
@@ -1485,8 +1603,14 @@ impl Screen for CreateWorld {
                 },
             );
             let (cheats, shown) = (self.cheats.clone(), self.cheats.clone());
-            bound_button(ui, cx, 260.0, move || ("world.cheats".into(), vec![on_off(shown.get())]), move |_| cheats.set(!cheats.get()));
-            button(ui, cx, "world.rules", &[], 260.0, |c| c.requests.push(Request::Screen("core:world_rules".into())));
+            bound_button(ui, cx, half, move || ("world.cheats".into(), vec![on_off(shown.get())]), move |_| cheats.set(!cheats.get()));
+            if let Some(row) = toggles {
+                ui.close();
+                for b in ui.nodes[row].children.clone() {
+                    ui.nodes[b].style.grow = 1.0;
+                }
+            }
+            button(ui, cx, "world.rules", &[], width, |c| c.requests.push(Request::Screen("core:world_rules".into())));
             ui.container(Style::row().gap(6.0), |ui| {
                 let (mode, cheats) = (self.mode.clone(), self.cheats.clone());
                 // Create wider than Cancel, so its label has room at 2x (chiacraft, style 1).

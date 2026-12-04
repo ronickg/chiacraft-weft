@@ -193,7 +193,20 @@ fn main() {
     let rd = |p: &str| std::fs::read_to_string(repo.join(p)).unwrap_or_else(|e| panic!("{p}: {e}"));
     let common = rd("crates/engine/assets/shaders/common.wgsl");
     let look = rd("mods/base/shaderpack/look.wgsl");
-    let pack = |f: &str| format!("// From vitals::air\nconst MIST_TOP: f32 = 18.0;\nconst TINT_SNOW: u32 = 4u;\n{look}\n{}", rd(&format!("mods/base/shaderpack/{f}")));
+    // The look switches the world shader bakes (`packs::bake_slots`, base's `look::BAKE`): with no
+    // pack.cfg here, a `BAKE_OPT_<slot>` constant for each slot look.wgsl names (first-compile-3).
+    let mut bake_slots: Vec<usize> = look
+        .split("BAKE_OPT_")
+        .skip(1)
+        .filter_map(|r| r[..r.find(|c: char| !c.is_ascii_digit()).unwrap_or(r.len())].parse().ok())
+        .collect();
+    bake_slots.sort();
+    bake_slots.dedup();
+    let bake_at = |v: f32| -> String { bake_slots.iter().map(|i| format!("const BAKE_OPT_{i}: f32 = {v:?};\n")).collect() };
+    // As made (every switch on): the world shader's; the others read the uniforms (`BAKED` false).
+    g::set_bake_prelude(g::Bake { hdr: true, frame_look: true, opts: Vec::new() });
+    let bake_on = bake_at(1.0);
+    let pack = |f: &str| format!("// From vitals::air\nconst MIST_TOP: f32 = 18.0;\nconst TINT_SNOW: u32 = 4u;\n{bake_on}{look}\n{}", rd(&format!("mods/base/shaderpack/{f}")));
     let read_effects = |kind: &str| -> Vec<(String, String)> {
         let dir = repo.join(format!("mods/base/assets/shaders/{kind}"));
         let mut v: Vec<(String, String)> = std::fs::read_dir(&dir)
@@ -206,6 +219,7 @@ fn main() {
         v
     };
     let (post_fx, post_low_fx) = (read_effects("post"), read_effects("post_low"));
+    let block_fx = read_effects("block");
     let effects = |kind: &str| -> &[(String, String)] { if kind == "post" { &post_fx } else { &post_low_fx } };
     let mut bad = 0;
     let mut check = |label: &str, src: String, hooks: &[&Hook]| {
@@ -213,12 +227,42 @@ fn main() {
             return;
         }
         // post.wgsl with base's effects (`mods/base/assets/shaders/post*/`) as the game composes it.
+        // The world shaders with base's block snippets (`mods/base/assets/shaders/block/`): every one
+        // composed, or waived by its `// needs:` line (the engine's own shader, the pack off), never
+        // left out with an error (living fire's flame snippets, 12-04).
         let parts: Vec<(&Hook, &[(String, String)])> = hooks
             .iter()
-            .map(|h| (*h, if label.starts_with("post.wgsl") { effects(h.kind) } else { &[][..] }))
+            .map(|h| {
+                (*h, if label.starts_with("post.wgsl") {
+                    effects(h.kind)
+                } else if h.kind == "block" {
+                    &block_fx[..]
+                } else {
+                    &[][..]
+                })
+            })
             .collect();
         let shader = match shaders::compose(label, &src, &parts) {
-            Ok((shader, _)) => shader,
+            Ok((shader, slots)) => {
+                let given: usize = parts.iter().map(|p| p.1.len()).sum();
+                let kept: usize = slots.iter().map(|s| s.names.len() + s.waived.len()).sum();
+                let waived: Vec<&String> = slots.iter().flat_map(|s| s.waived.iter()).collect();
+                if kept < given {
+                    bad += 1;
+                    println!("FAIL {label}: {} of {given} snippets left out (see the errors above)", given - kept);
+                    return;
+                }
+                // The pack's world shader has look.wgsl: nothing of base's may be waived there.
+                if !waived.is_empty() && !label.starts_with("engine ") {
+                    bad += 1;
+                    println!("FAIL {label}: waived {waived:?}, though the pack is on");
+                    return;
+                }
+                if !waived.is_empty() {
+                    println!("     {label}: waived (pack off, as meant) {waived:?}");
+                }
+                shader
+            }
             Err(e) => {
                 bad += 1;
                 println!("FAIL {label}: {}", e.0);
@@ -287,6 +331,14 @@ fn main() {
             println!("FAIL {label}: entry points that read the palette without `look_init();` first: {missing}");
             return;
         }
+        // `SC_SIZES=1`: each entry's SPIR-V size, to see what makes a shader heavy to compile.
+        if std::env::var("SC_SIZES").is_ok() {
+            for ep in shader.module.entry_points.iter() {
+                if let Ok(w) = spirv(&shader, ep.stage, &ep.name) {
+                    println!("     {label} {} {} words", ep.name, w.len());
+                }
+            }
+        }
         if !msl {
             println!("ok   {label}");
             return;
@@ -327,6 +379,12 @@ fn main() {
         check(f, src.clone(), hooks);
         if *f == "world.wgsl" {
             check("world.wgsl (no ground map)", src.replacen(g::GROUND_MAP_ON, g::GROUND_MAP_OFF, 1), hooks);
+            // Baked with every switch off (`BAKE_HDR` false, the options 0).
+            let off = src
+                .replacen("const BAKE_HDR: bool = true;", "const BAKE_HDR: bool = false;", 1)
+                .replacen("const BAKE_FRAME_LOOK: bool = true;", "const BAKE_FRAME_LOOK: bool = false;", 1)
+                .replacen(&bake_on, &bake_at(0.0), 1);
+            check("world.wgsl (baked off)", off, hooks);
         }
         if src.contains("CALM") {
             let calm = src.replacen(g::CALM_OFF, g::CALM_ON, 1);
@@ -341,6 +399,16 @@ fn main() {
     check("engine world.wgsl", builtin, &[&client::world_render::HOOK]);
     let pt = format!("{}{}{}", g::prelude("world.wgsl", &common), g::PT_DECLS, pack("pathtrace.wgsl"));
     check("pathtrace.wgsl", pt, &[]);
+    // The traced variants, as the game composes them under `core:rt_shadows` / `core:path_traced`
+    // (`world_render.rs`: `set_rt_prelude(true)` before the world shader and the path tracer), with
+    // the scene's ray-query bindings (11-29, rtx-parity: d126's DEVICE_LOST hunt).
+    g::set_rt_prelude(true);
+    let traced = with("world.wgsl", "world.wgsl");
+    check("world.wgsl (traced)", traced.clone(), &[&client::world_render::HOOK]);
+    check("world.wgsl (traced, no ground map)", traced.replacen(g::GROUND_MAP_ON, g::GROUND_MAP_OFF, 1), &[&client::world_render::HOOK]);
+    let pt = format!("{}{}{}", g::prelude("world.wgsl", &common), g::PT_DECLS, pack("pathtrace.wgsl"));
+    check("pathtrace.wgsl (traced)", pt, &[]);
+    g::set_rt_prelude(false);
     // The occlusion compute shader (the cubes' GPU cull, the pyramid, chiacraft's read-back copies), as
     // `packs::engine_shader` composes it: its prelude, then the file (lod-ab 11-29).
     let occlusion = format!("{}{}", g::occlusion_prelude(), rd("crates/engine/assets/shaders/occlusion.wgsl"));
@@ -355,5 +423,16 @@ fn main() {
     // then the file (look-bugs 12-02).
     let denoise = format!("{}{}", g::prelude("denoise.wgsl", &common), rd("crates/engine/assets/shaders/denoise.wgsl"));
     check("engine denoise.wgsl", denoise, &[]);
+    // The engine's own entity, model and sky shaders, as `packs::shader` composes them (weft-sync
+    // 12-03: upstream's sun-shadow entry points left in entity.wgsl stopped every world opening).
+    let engine: [(&str, Vec<&Hook>); 3] = [
+        ("entity.wgsl", vec![]),
+        ("model.wgsl", vec![&client::entity_render::HOOK, &client::entity_render::EFFECT_HOOK]),
+        ("sky.wgsl", vec![&client::sky::HOOK]),
+    ];
+    for (f, hooks) in engine {
+        let src = format!("{}{}", g::prelude(f, &common), rd(&format!("crates/engine/assets/shaders/{f}")));
+        check(&format!("engine {f}"), src, &hooks);
+    }
     std::process::exit(if bad > 0 { 1 } else { 0 });
 }

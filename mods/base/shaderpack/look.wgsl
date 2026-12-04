@@ -21,6 +21,15 @@ fn in_liquid() -> bool {
 }
 
 // How hard it rains, 0..1 (the engine puts it beside the fog's color).
+// `base:look_remix_rain` (option 148, 0 as made): rain as the RTX Remix mod's (remix_source_diff
+// "Rain"; Apache-2.0, see NOTICE): `LightManager.java:95-100, 1099-1122` dims the sun to 0.25 % of
+// clear in rain (0.075 of 30), and the mod has no wet, puddle or material change at all, so here no
+// Bliss wetness (`rain_on_ground`, `rain_smooth`) and the sun's light (`palette().sun`) times
+// mix(1, 0.0025, rain). Remix's overcast dome (mean (0.239, 0.269, 0.311) x 3) is not here yet.
+const OPT_REMIX_RAIN: u32 = 148u;
+fn remix_rain_on() -> bool {
+    return fantasy_opt(OPT_REMIX_RAIN) > 0.5;
+}
 fn rain_amount() -> f32 {
     // None in the calm-and-dry pipelines (`DRY`: the engine draws with them only when it is 0).
     if DRY {
@@ -44,6 +53,9 @@ fn ground_wet() -> f32 {
 // traced, the ground stayed dry and bright in the rain, w27).
 fn rain_on_ground(c_in: vec3<f32>, n: vec3<f32>, rel: vec3<f32>, pos: vec3<f32>, sky: f32, leafy: bool) -> vec3<f32> {
     var c = c_in;
+    if remix_rain_on() {
+        return c;
+    }
     // Bliss's rain (as made, `base:look_rain_dark` 0): the ground is not darkened, only smoothed:
     // all_solid's smoothness goes to at least the rain's (rainStrength x noPuddleAreas x its sky
     // light past 0.9), so the face mirrors the sky by Schlick's Fresnel at F0 0.02, sharper the
@@ -143,6 +155,9 @@ fn bliss_map_sky(dir: vec3<f32>) -> vec3<f32> {
     return mix(vec3(dot(c, vec3(0.333)) * 0.5), c, k);
 }
 fn rain_smooth(sky: f32, pos: vec3<f32>) -> f32 {
+    if remix_rain_on() {
+        return 0.0;
+    }
     return rain_amount() * rain_fog_at(pos.y) * clamp((sky - 0.9) * 10.0, 0.0, 1.0);
 }
 
@@ -391,6 +406,11 @@ const OPT_SKY_LOBE: u32 = 69u;
 // dims, glare, white balance, splits, leaf yellow, near-black cut, cool floor, rods and night blue.
 const OPT_CHAIN: u32 = 70u;
 fn bliss_chain() -> bool {
+    // The world shader has it as constants (`BAKED`, the pack's `bake` line, slot 70 = OPT_CHAIN):
+    // the code it leaves out is then not in the world's pipelines at all (first-compile-3).
+    if BAKED {
+        return BAKE_HDR && BAKE_OPT_70 > 0.5;
+    }
     return scene.frame.x > 0.5 && fantasy_opt(OPT_CHAIN) > 0.5;
 }
 // Our light against Bliss's units (its sun 250000 lux scaled as its shaders do): ours x 41.
@@ -405,9 +425,39 @@ fn bliss_exposure(mean: f32) -> f32 {
         // + 1.045) x 0.62, which ours takes as 2.2.
         return fixed * 2.2 * log2(2.5 * 0.35 * BLISS_UNITS + 1.045) / (0.18 * 0.62);
     }
-    let k = log2(2.5 * 0.35 * BLISS_UNITS + 1.045) / log2(2.5 * max(mean, 1e-6) * BLISS_UNITS + 1.045);
+    var k = log2(2.5 * 0.35 * BLISS_UNITS + 1.045) / log2(2.5 * max(mean, 1e-6) * BLISS_UNITS + 1.045);
+    // Dark rooms (`dark_room_cover`): under cover the eye lifts a dark view less, keeping k^0.8 of it
+    // (a 25x lift 13x, about 1 EV darker): the campfire room at sRGB 69 26 1 against cf_dark's 77 27 0
+    // (the look Ronald chose, the eye held about 1 EV under the live one) and 100 44 2 without (dr3,
+    // 12-04). Bliss's curve lifts a dark room 5-25x (a mean of 0.01-0.001) and a campfire's room came
+    // out lit wall to wall; at k^0.6 it went to 42 14 1, held at an average sunlit view's (k 1) black
+    // (5 2 0, dr2). A bright view still comes down.
+    if k > 1.0 {
+        k = pow(k, 1.0 - 0.2 * dark_room_cover());
+    }
     // `base:look_exposure_lift`: the share of the view's own exposure kept (1 as made).
     return 2.2 * pow(k, look_opt(OPT_EXPOSURE_LIFT, 1.0));
+}
+// `base:look_dark_rooms`: no lift under cover, 0..1 (1 as made; Ronald, 12-04: "Yes, dark rooms").
+const OPT_DARK_ROOMS: u32 = 161u;
+// How far the eye is under cover, 0..1: by how little sky light reaches it (`scene.frame_look.y`, the
+// engine's, eased 1.5 s; level 6 and under all, 12 and over none), times `base:look_dark_rooms`. Rooms
+// and caves, by day and by night; the open land at night only by `dark_night_cover` (its sky light is full).
+fn dark_room_cover() -> f32 {
+    let room = (1.0 - smoothstep(0.4, 0.8, clamp(scene.frame_look.y, 0.0, 1.0))) * clamp(fantasy_opt(OPT_DARK_ROOMS), 0.0, 1.0);
+    return max(room, dark_night_cover());
+}
+// `base:look_dark_nights`: the open land at night lifted as little as a room, by the moon, 0..1 (1 default; Ronald, 12-04: "Yes, default").
+const OPT_DARK_NIGHTS: u32 = 162u;
+// How dark the open night is kept, 0..1: with the sun down, by how little moon there is (`moon_light`,
+// 1 full, 0 new), times `base:look_dark_nights`. A new moon's land is lifted no more than a cave, so a
+// torch's pool fades to dark (Ronald, 12-04: "fairly dark in the night ... walk around with like a
+// torch"); a full moon's is lifted as before ("if it's a moon night, then it can be lighter"). The
+// open land at a new moon came out with a torch 7 blocks off lighting all 25 blocks of a platform,
+// a campfire lighting the land to the view's edge (nd_audit, dev aa69713ee).
+fn dark_night_cover() -> f32 {
+    let night = 1.0 - smoothstep(-0.12, 0.02, scene.sun.y);
+    return night * (1.0 - moon_light()) * clamp(fantasy_opt(OPT_DARK_NIGHTS), 0.0, 1.0);
 }
 // Bliss's Purkinje (composite11.fsh, method): with a dark view the dim pixels slide toward its
 // rods' blue-grey (0.4 0.7 1.0 x 5 of their luma), by its rod exposure from the rods' own mean
@@ -454,8 +504,43 @@ const OPT_SKY_PHYS: u32 = 71u;
 // twilight air; the surfaces keep only the border fog where the terrain ends.
 const OPT_FOG_ONE: u32 = 72u;
 fn one_fog_on() -> bool {
-    return scene.frame.x > 0.5 && fantasy_opt(OPT_FOG_ONE) > 0.5;
+    return scene.frame.x > 0.5 && fantasy_opt(OPT_FOG_ONE) > 0.5 && !remix_air_off();
 }
+// `base:look_remix_air` (option 151): under the Remix grade, no air over the land as made (0), as the
+// demo runs Remix's atmosphere off (demo_rtx.conf; remix_source_diff row 6): neither `one_fog`'s march
+// nor `haze_air`'s fog and haze; the sky is drawn as before. 1 keeps our air under the grade. d146 by
+// it (shade luma / b/r against Remix's): nave 57.4 / 1.53 -> 50.5 / 1.08 (32 / 1.09), cherry noon
+// 78.1 / 1.63 -> 47.4 / 0.97 (37.6 / 0.86), cathedral 52.2 / 1.81 -> 32.5 / 1.06 (32.2), sunlit kept
+// or nearer. With the air the nave's darks rose with distance to +46 at the far end wall (d143: the
+// one fog ~50% opaque there); `look_fog_one` 0 alone brought back the old fog path's veil (d144).
+const OPT_REMIX_AIR: u32 = 151u;
+fn remix_air_off() -> bool {
+    return remix_grade() && fantasy_opt(OPT_REMIX_AIR) < 0.5;
+}
+// `base:look_rt_alpha_exact` (option 152, 1 as made): the rays read a see-through texture's alpha
+// texel by texel (`RT_ALPHA_EXACT`, the engine's prelude): a solid leaf, vine or glass-frame texel
+// stops the sun whole, a hole lets it by whole, the penumbra from the sun's disc. 0: the coverage of
+// the texels round the hit, as before (a vine's solid texels passed about half the sun; d149b).
+const OPT_RT_ALPHA_EXACT: u32 = 152u;
+fn rt_alpha_exact() -> bool {
+    return fantasy_opt(OPT_RT_ALPHA_EXACT) > 0.5;
+}
+// `base:look_sun_cone` (option 153): the radius of the sun's (and moon's) disc the traced shadow rays
+// aim into (`rt_sun_soft`), in thousandths of a radian; 4.65 as made: the real sun's 0.00465 (0.27
+// degrees), penumbrae the width it casts. 0: 0.012, the softer disc (2.6x the real sun's).
+const OPT_SUN_CONE: u32 = 153u;
+fn sun_cone() -> f32 {
+    let k = fantasy_opt(OPT_SUN_CONE);
+    return select(0.012, k * 0.001, k > 0.0);
+}
+// `base:look_pt_sss_walk` (option 155): how far the path tracer's subsurface back-ray starts inside
+// the block, in quarter blocks (0 as made: just behind the face).
+const OPT_PT_SSS_WALK: u32 = 155u;
+fn sss_walk() -> f32 { return fantasy_opt(OPT_PT_SSS_WALK); }
+// `base:look_pt_cutout_drawn` (option 157, 1 as made): the path tracer's test of a drawn surface takes a
+// cutout (leaves, plants) where the world drew it (the prelude's `RT_CUTOUT_AT`); 0 the ray's own texel.
+const OPT_PT_CUTOUT_DRAWN: u32 = 157u;
+fn cutout_drawn() -> bool { return fantasy_opt(OPT_PT_CUTOUT_DRAWN) > 0.5; }
 // The sky's march (`atm_sky`), Bliss's (ROBOBO_sky.glsl, method only; rebuilt from its source
 // 11-25, Ronald's "nearly one-to-one"): Rayleigh, Mie and Bliss's ozone (its cross-section x number
 // density, peaking at 35 km: about a tenth of real air's, which tinted our twilight purple).
@@ -508,6 +593,79 @@ const OPT_REMIX_UNITS: u32 = 82u;
 fn remix_grade() -> bool {
     return bliss_chain() && fantasy_opt(OPT_REMIX_GRADE) > 0.5;
 }
+// RTX Remix's stained glass (`base:look_pt_glass_remix`, option 140, 0 as made): thick near-clear
+// glass, the values from the Minecraft mod's source (NVIDIAGameWorks/rtx-remix-minecraft, Apache-2.0;
+// read, none of its code copied): every block on vanilla's translucent layer gets the atlas
+// translucent material (BlockTextureManager.java:634-653), refractive index 1.52, transmittance 0.97
+// over 0.35 of a block (thick, not thin-walled: 0.97^(1/0.35) = 0.917 a block, neutral), no diffuse
+// layer; the texture's colour and alpha never reach it. Its shadow rays pass thick media at 1 (Remix's
+// `visibility.slangh`). So a pane shows what lies behind at (1-F)^2 x 0.917 per block crossed and its
+// ~4% Fresnel reflection: `glass_remix_t`; the rays pass it whole (`RT_GLASS_CLEAR`, the engine's
+// prelude). Plain glass keeps its diffuse frame in Remix too, and is a cutout here: untouched.
+// RTX Remix's sky light in the land's light (`base:look_pt_sky_dome`, option 141, 0 as made; its value
+// the strength): the sky's share of `light_on_bliss` (Bliss's ambient x facing x lightmap curve x 0.7,
+// 2.6x Remix's dome light on an up face at level 6) becomes the mod's own dome light for the face, as
+// Remix lights it (the dome by NEE and escaping paths, no ambient: remix_source_diff "Shade 2x"): the
+// sky's radiance (`sky_color`, what a missed ray reads) averaged cosine-weighted over the face's
+// half-sphere, the part under the horizon left dark (the ground there), x the lightmap's curve over its
+// open value 1.5 for cover. Under path tracing it lights the bounce hits without a cache cell
+// (`pt_lit_with`), and the cache fill's escaping ray reads `pt_sky_miss` (pathtrace.wgsl).
+const OPT_PT_SKY_DOME: u32 = 141u;
+fn sky_dome_k() -> f32 {
+    return max(fantasy_opt(OPT_PT_SKY_DOME), 0.0);
+}
+// The dome's light on a face facing `n` (E / pi, the radiance a white face sends back): two rings of
+// four, at sin^2 0.25 and 0.75 (the midpoints of a cosine-weighted half-sphere's two equal halves).
+fn sky_dome_light(n: vec3<f32>) -> vec3<f32> {
+    let up = select(vec3(0.0, 1.0, 0.0), vec3(1.0, 0.0, 0.0), abs(n.y) > 0.9);
+    let t = normalize(cross(up, n));
+    let b = cross(n, t);
+    var sum = vec3(0.0);
+    for (var i = 0u; i < 8u; i++) {
+        let ring = f32(i / 4u);
+        let s2 = 0.25 + 0.5 * ring;
+        let phi = (f32(i % 4u) + 0.5 * ring) * 1.5707963;
+        let d = (t * cos(phi) + b * sin(phi)) * sqrt(s2) + n * sqrt(1.0 - s2);
+        if d.y > 0.0 {
+            sum += sky_color(d);
+        }
+    }
+    return sum * 0.125;
+}
+// The traced sky in a reflection gated by the pixel's own bounce ray (`base:look_pt_open_traced`,
+// option 143, 0 as made): `pathtrace.wgsl`'s specular `open`.
+const OPT_PT_OPEN_TRACED: u32 = 143u;
+fn pt_open_traced() -> bool {
+    return fantasy_opt(OPT_PT_OPEN_TRACED) > 0.5;
+}
+// RTX Remix's roughness rule in the path tracer (`base:look_pt_rough_remix`, option 144, 0 as made).
+const OPT_PT_ROUGH_REMIX: u32 = 144u;
+fn pt_rough_remix() -> bool {
+    return fantasy_opt(OPT_PT_ROUGH_REMIX) > 0.5;
+}
+const OPT_PT_GLASS_REMIX: u32 = 140u;
+const GLASS_REMIX_IOR: f32 = 1.52;
+const GLASS_REMIX_PER_BLOCK: f32 = 0.917;
+fn glass_remix() -> bool {
+    return fantasy_opt(OPT_PT_GLASS_REMIX) > 0.0;
+}
+// At 2, stained glass also tints what lies behind it by its texture (`world.wgsl` `glass_remix_lit`).
+fn glass_remix_tinted() -> bool {
+    return fantasy_opt(OPT_PT_GLASS_REMIX) > 1.5;
+}
+// Schlick's Fresnel from the glass's index (f0 0.043) at the cosine `ndv`.
+fn glass_remix_f(ndv: f32) -> f32 {
+    let f0 = pow((GLASS_REMIX_IOR - 1.0) / (GLASS_REMIX_IOR + 1.0), 2.0);
+    return f0 + (1.0 - f0) * pow(1.0 - clamp(ndv, 0.0, 1.0), 5.0);
+}
+// What one block of it lets through, seen at the cosine `ndv`: in and out of its two faces (the
+// faces between glass blocks and the far one aren't drawn) and the medium over the refracted path.
+fn glass_remix_t(ndv: f32) -> f32 {
+    let f = glass_remix_f(ndv);
+    let s = sqrt(max(1.0 - ndv * ndv, 0.0)) / GLASS_REMIX_IOR;
+    let cos_in = sqrt(max(1.0 - s * s, 1e-4));
+    return (1.0 - f) * (1.0 - f) * pow(GLASS_REMIX_PER_BLOCK, 1.0 / cos_in);
+}
 // The sun's colour under the Remix grade (`base:look_remix_sun`, remix-gap row 45; 0 as made): the
 // demo runs Remix's atmosphere off (demo_rtx.conf), its sun the game's white light, and its stone
 // reads grey in sun (linear r/g 1.00, b/g 1.02 on the nave's stone bricks) and blue in shade (b/g
@@ -521,10 +679,161 @@ fn remix_grade() -> bool {
 // (`fog_march_parts`'s Rayleigh, in and out; grey in d66 made the shade a little warm): d64-d65, the shade went bluer with distance in every traced
 // view, b/g 1.20 near to 2.37 past 70 blocks against Remix's 0.99 to 1.17, the air's blue veil
 // over the dark stone; Remix's atmosphere is off. 0 or without the Remix grade: as before.
+// 5 (11-28, remix_source_diff.md rows 1-2): the demo's sun is not white. The Remix mod lights the
+// world with a warm sun (`remix_mod_sun_hue`) and a strong blue sky dome, which together make its
+// sunlit stone grey and its shade lavender. So: as 4 for the air, the sun in the mod's hue at our
+// sun's brightness, and the sky's light on the land in its full colour (with `look_pt_sky_seen`
+// setting the sky's strength on traced rays).
 const REMIX_SKY_CHROMA: f32 = 0.4;
 const OPT_REMIX_SUN: u32 = 89u;
 fn remix_sun() -> f32 {
     return select(0.0, fantasy_opt(OPT_REMIX_SUN), remix_grade());
+}
+// The sun's colour in the Remix mod for Minecraft (NVIDIAGameWorks/rtx-remix-minecraft, Apache-2.0,
+// Copyright NVIDIA CORPORATION & AFFILIATES; `LightManager.directAtmosphereTransmittance`, adapted):
+// its white sun through Rayleigh (0.145, 0.34, 0.58) and Mie 0.08 per air mass, the air mass by
+// Kasten and Young's formula, at sun height `h`; here divided by its luma (the hue alone).
+fn remix_mod_air(h: f32) -> vec3<f32> {
+    if h <= 0.0 {
+        return vec3(0.0);
+    }
+    let y = min(h, 1.0);
+    let z = degrees(acos(y));
+    let m = 1.0 / (y + 0.15 * pow(93.885 - z, -1.253));
+    return exp(-(vec3(0.145, 0.34, 0.58) + 0.08) * m);
+}
+fn remix_mod_sun_hue(h: f32) -> vec3<f32> {
+    let t = remix_mod_air(max(h, 1e-3));
+    return t / max(luma(t), 1e-6);
+}
+// `base:look_remix_sun` 6: as 5, and the sky as the Remix mod's (its `sky_atmosphere.comp`, same
+// licence and NOTICE, adapted): the drawn sky (the sky view's texels, so `look_pt_sky_seen` 1 has
+// traced rays that get out read it), the land's sun (the mod's white 30 through its air, `remix_mod_air`)
+// and the land's sky light (its sky's mean), all in the mod's own proportions. In ours by one factor:
+// our sun's brightness above the air (`LAND_SUN` x its 4300 K) for the mod's 30. The demo lights its
+// world with this sky as a dome light (remix_source_diff.md row 1: an up face gets 1.25x the sun's
+// light from it at 60 degrees, blue, where ours had about 0.35x near grey).
+fn remix_sky_on() -> bool {
+    return remix_sun() > 5.5;
+}
+fn rms_units() -> f32 {
+    return LAND_SUN * luma(sun_kelvin_linear()) / 30.0;
+}
+const RMS_EARTH: f32 = 6371000.0;
+const RMS_TOP: f32 = 6471000.0;
+const RMS_BETA_R: vec3<f32> = vec3(5.5e-6, 13.0e-6, 22.4e-6);
+const RMS_BETA_M: f32 = 21.0e-6;
+const RMS_G: f32 = 0.9;
+const RMS_MOON: vec3<f32> = vec3(0.85, 0.9, 1.0) * 0.06;
+// How far from `o` along `d` to the sphere of radius `r` (the mod's raySphere; -1 missed).
+fn rms_sphere(o: vec3<f32>, d: vec3<f32>, r: f32) -> f32 {
+    let b = 2.0 * dot(o, d);
+    let c = dot(o, o) - r * r;
+    let disc = b * b - 4.0 * c;
+    if disc < 0.0 {
+        return -1.0;
+    }
+    let root = sqrt(disc);
+    let near = (-b - root) * 0.5;
+    let far = (-b + root) * 0.5;
+    if far < 0.0 {
+        return -1.0;
+    }
+    return select(near, far, near < 0.0);
+}
+// The air's transmittance from `p` toward `l` (the mod reads it from a table marched in 16 steps;
+// here marched in `n`), w 0 where the planet hides `l`.
+fn rms_toward(p: vec3<f32>, l: vec3<f32>, n: i32) -> vec4<f32> {
+    let r = length(p);
+    let c = dot(p, l) / r;
+    if c < 0.0 && r * r * (1.0 - c * c) < RMS_EARTH * RMS_EARTH {
+        return vec4(0.0);
+    }
+    let st = max(rms_sphere(p, l, RMS_TOP), 0.0) / f32(n);
+    var od = vec3(0.0);
+    for (var i = 0; i < rolled(n); i++) {
+        let h = max(0.0, length(p + l * ((f32(i) + 0.5) * st)) - RMS_EARTH);
+        od += (RMS_BETA_R * exp(-h / 8000.0) + vec3(RMS_BETA_M * exp(-h / 1200.0))) * st;
+    }
+    return vec4(exp(-od), 1.0);
+}
+// Day x 16, night x 70 (the mod's atmosphereScatteringScale).
+fn rms_scale(sun_y: f32) -> f32 {
+    let night = 1.0 - smoothstep(-0.15, 0.05, sun_y);
+    return 16.0 * (1.0 - night) + 70.0 * night;
+}
+struct Rms {
+    single: vec3<f32>,
+    through: vec3<f32>,
+}
+// Once-scattered light along look `v` (up from the ground), from the sun and the moon (`n` steps
+// along the look, `nl` toward each light), with the look's own transmittance. The sun's and moon's
+// discs are left out: ours are drawn and lit on their own.
+fn rms_single(v: vec3<f32>, sun: vec3<f32>, moon: vec3<f32>, n: i32, nl: i32) -> Rms {
+    let o = vec3(0.0, RMS_EARTH, 0.0);
+    let st = max(rms_sphere(o, v, RMS_TOP), 0.0) / f32(n);
+    var od = vec3(0.0);
+    var sr = vec3(0.0);
+    var sm = vec3(0.0);
+    var mr = vec3(0.0);
+    var mm = vec3(0.0);
+    for (var i = 0; i < rolled(n); i++) {
+        let p = o + v * ((f32(i) + 0.5) * st);
+        let h = max(0.0, length(p) - RMS_EARTH);
+        let dr = exp(-h / 8000.0) * st;
+        let dm = exp(-h / 1200.0) * st;
+        od += RMS_BETA_R * dr + vec3(RMS_BETA_M * dm);
+        let vt = exp(-od);
+        let ts = rms_toward(p, sun, nl);
+        sr += dr * RMS_BETA_R * vt * ts.rgb;
+        sm += dm * RMS_BETA_M * vt * ts.rgb;
+        let tm = rms_toward(p, moon, nl);
+        mr += dr * RMS_BETA_R * vt * tm.rgb;
+        mm += dm * RMS_BETA_M * vt * tm.rgb;
+    }
+    let g2 = RMS_G * RMS_G;
+    let cs = dot(v, sun);
+    let cm = dot(v, moon);
+    let pr_s = 3.0 / (16.0 * 3.14159265) * (1.0 + cs * cs);
+    let pr_m = 3.0 / (16.0 * 3.14159265) * (1.0 + cm * cm);
+    let pm_s = 3.0 / (8.0 * 3.14159265) * ((1.0 - g2) * (1.0 + cs * cs)) / ((2.0 + g2) * pow(1.0 + g2 - 2.0 * RMS_G * cs, 1.5));
+    let pm_m = 3.0 / (8.0 * 3.14159265) * ((1.0 - g2) * (1.0 + cm * cm)) / ((2.0 + g2) * pow(1.0 + g2 - 2.0 * RMS_G * cm, 1.5));
+    let k = rms_scale(sun.y);
+    let single = ((sr * pr_s + sm * pm_s * 10.35) * 30.0 + (mr * pr_m + mm * pm_m) * RMS_MOON) * k;
+    return Rms(single, exp(-od));
+}
+// The mean of 32 looks over the upper half (the mod's 8 x 4 samples of its 64 x 32 sky, its x mirrored
+// as its texture's), which lights its multiple scattering. Fewer steps than the drawn sky's (8 and 4
+// for 16 and 16): it is worked out again for every texel of the sky view.
+fn rms_mean(sun: vec3<f32>, moon: vec3<f32>) -> vec3<f32> {
+    var sum = vec3(0.0);
+    for (var i = 0; i < rolled(32); i++) {
+        let u = (f32((i % 8) * 8) + 0.5) / 64.0;
+        let v = (f32((i / 8) * 4) + 0.5) / 32.0;
+        let th = v * 3.14159265;
+        let ph = u * 6.2831853 - 1.5707963;
+        let d = vec3(-sin(th) * cos(ph), cos(th), sin(th) * sin(ph));
+        sum += rms_single(d, sun, moon, 8, 4).single;
+    }
+    return sum / 32.0;
+}
+// The mod's sky along `dir` in its units: once-scattered plus 0.65 x the mean over what the look's
+// air dims; below the horizon (its rows past the middle of 32) the horizon's light x 0.9 down to 0.3
+// at the nadir, at the look's own heading.
+fn rms_sky(dir: vec3<f32>, sun: vec3<f32>, moon: vec3<f32>, mean: vec3<f32>) -> vec3<f32> {
+    let row = acos(clamp(dir.y, -1.0, 1.0)) / 3.14159265 * 32.0 - 0.5;
+    if row <= 15.0 {
+        let a = rms_single(dir, sun, moon, 16, 8);
+        return max(a.single + mean * (vec3(1.0) - a.through) * 0.65, vec3(0.0));
+    }
+    let flat = vec2(dir.x, dir.z);
+    let hd = select(vec2(1.0, 0.0), normalize(flat), dot(flat, flat) > 1e-12);
+    let th = 15.5 / 32.0 * 3.14159265;
+    let hdir = vec3(hd.x * sin(th), cos(th), hd.y * sin(th));
+    let a = rms_single(hdir, sun, moon, 16, 8);
+    let horizon = max(a.single + mean * (vec3(1.0) - a.through) * 0.65, vec3(0.0));
+    let ground = horizon * mix(0.9, 0.3, clamp((row - 16.0) / 15.0, 0.0, 1.0));
+    return mix(horizon, ground, clamp(row - 15.0, 0.0, 1.0));
 }
 fn remix_grade_old() -> bool {
     let g = fantasy_opt(OPT_REMIX_GRADE);
@@ -585,6 +894,16 @@ const OPT_MAT_POM_SHARP: u32 = 96u;
 // 4300 K of Ronald's profile through the air, `sun_kelvin_linear`, since 11-06.)
 const CHAIN_AMBIENT_GREY: f32 = 0.4;
 fn sky_phys_on() -> bool {
+    // Baked in the world shader as `bliss_chain` is (slot 71 = OPT_SKY_PHYS; `BAKE_FRAME_LOOK`: the
+    // sky has `fs_frame_look`, so the world's passes have `scene.frame_look.x`).
+    if BAKED {
+        return BAKE_HDR && BAKE_FRAME_LOOK && BAKE_OPT_71 > 0.5;
+    }
+    return sky_phys_live();
+}
+// `sky_phys_on` from the uniforms: the sun's shadow passes have no frame look (`render_shadows`
+// leaves `scene.frame_look` 0), so it is off there, as it was before it was baked.
+fn sky_phys_live() -> bool {
     return scene.frame.x > 0.5 && scene.frame_look.x > 0.5 && fantasy_opt(OPT_SKY_PHYS) > 0.5;
 }
 // Rayleigh, Mie and ozone's densities at `h` metres up, Bliss's: below the ground (h < 0) they keep
@@ -872,6 +1191,10 @@ fn atm_sky(dir: vec3<f32>, sun: vec3<f32>, moon: vec3<f32>, moon_k: f32) -> vec3
 // fixes on them (`palette_now`) where the HDR chain draws the physical sky.
 fn land_sun(sun: vec3<f32>, moon_k: f32) -> vec3<f32> {
     let e = sun.y;
+    // `base:look_remix_sun` 6: the Remix mod's sun and moon through its air (`remix_sky_on`).
+    if remix_sky_on() {
+        return (remix_mod_air(e) * 30.0 + RMS_MOON * remix_mod_air(-e) * moon_k) * rms_units();
+    }
     let sun_vis = pow(clamp(e, 0.0, 0.05) / 0.05, 2.0);
     if sun_vis > 1e-5 {
         let o = atm_eye();
@@ -879,19 +1202,28 @@ fn land_sun(sun: vec3<f32>, moon_k: f32) -> vec3<f32> {
         // Bliss's sunColor: its march along the sun (25 steps, noise 0), each step's air at its start.
         let at = select(0.0, 0.5, look_opt(OPT_LAND_SUN_AT, 1.0) > 1.5);
         let t = select(exp(-atm_toward_at(o, sun, 25, at)), vec3(0.0), hit);
-        let c = sun_white(sun_kelvin_linear() * t);
+        let c0 = sun_kelvin_linear() * t;
+        if remix_sun() > 4.5 {
+            return remix_mod_sun_hue(e) * luma(c0) * LAND_SUN * sun_vis;
+        }
+        let c = sun_white(c0);
         return select(c, vec3(luma(c)), remix_sun() > 0.5) * LAND_SUN * sun_vis;
     }
     let moon_vis = pow(clamp(-e, 0.0, 0.05) / 0.05, 2.0);
     return moon_kelvin_linear() * LAND_MOON * moon_k * moon_vis;
 }
 fn land_ambient(mean: vec3<f32>) -> vec3<f32> {
+    // `base:look_remix_sun` 6: the Remix mod's sky's mean (`remix_sky_on`).
+    if remix_sky_on() {
+        let s = normalize(scene.sun.xyz);
+        return rms_mean(s, -s) * rms_units();
+    }
     // Bliss's average in its own units (1.5 x the stored sky / 150: 12.3 x ours).
     let avg = mean * 12.3;
     let lum = max(bliss_luma(avg), 1e-9);
     var amb = max(avg / max(length(avg), 1e-9) * min(3.0 * lum, 2.5) * (1.0 - 0.7 * rain_amount()), vec3(0.5, 0.75, 1.0) * 0.0005);
-    // `base:look_remix_sun` 3: the sky's light at `REMIX_SKY_CHROMA` of its colour.
-    if remix_sun() > 2.5 {
+    // `base:look_remix_sun` 3 and 4: the sky's light at `REMIX_SKY_CHROMA` of its colour (5: in full).
+    if remix_sun() > 2.5 && remix_sun() < 4.5 {
         amb = vec3(luma(amb)) + (amb - vec3(luma(amb))) * REMIX_SKY_CHROMA;
     }
     // To the land's light: its / 30 of the stored (x 150), / 41.
@@ -923,7 +1255,8 @@ fn atm_dir_of(x: f32, y: f32) -> vec3<f32> {
     return vec3(cos(el) * cos(az), sin(el), cos(el) * sin(az));
 }
 fn sky_phys(dir: vec3<f32>) -> vec3<f32> {
-    let t = textures[u32(scene.frame_look.x) - 1u];
+    // Never index -1 should a pass without the frame look come here (`sky_phys_on` baked).
+    let t = textures[max(u32(scene.frame_look.x), 1u) - 1u];
     let el = asin(clamp(dir.y, -1.0, 1.0));
     let v = 0.5 + 0.5 * sign(el) * sqrt(abs(el) / 1.5708);
     let fx = (atan2(dir.z, dir.x) + 3.14159) / 6.28318 * 128.0 - 0.5;
@@ -1229,6 +1562,10 @@ var<private> PAL: Palette;
 // reads them (shadercheck2 checks it).
 fn look_init() {
     PAL = palette_now();
+    // dev (Remix rain): the sun dims under rain, where the lazy read did it before.
+    if remix_rain_on() {
+        PAL.sun *= mix(1.0, 0.0025, rain_amount());
+    }
 }
 
 fn palette() -> Palette {
@@ -1600,6 +1937,12 @@ fn light_dir() -> vec3<f32> {
     // At night from straight opposite the sun (`moon_light_dir`, where the engine's night shadows
     // come from with this pack). With the land lit from the sky, Bliss's handover at the horizon.
     let edge = select(-0.06, 0.0, land_from_sky());
+    return select(moon_light_dir(), scene.sun.xyz, scene.sun.y > edge);
+}
+// `light_dir` in the sun's shadow passes, which have no frame look (`sky_phys_live`): there the
+// handover stays at -0.06 as before the switches were baked (`BAKED`).
+fn shadow_light_dir() -> vec3<f32> {
+    let edge = select(-0.06, 0.0, sky_phys_live() && bliss_chain());
     return select(moon_light_dir(), scene.sun.xyz, scene.sun.y > edge);
 }
 
@@ -2214,7 +2557,13 @@ fn shadow_pcss(index: u32, size: i32, texel: f32, depth: f32, rel: vec3<f32>, p:
 // for the point at camera-relative `rel` drawn at pixel `frag`: 16 steps of 3 pixels across the
 // screen along the light's direction there (a jittered start), each reading the solid world's depth;
 // a step whose depth stands in front of the ray, within the ray's own depth over that step and
-// within 3.5 % of its distance, puts it in shade (0, else 1). Bliss marches this frame's depth before
+// within 3.5 % of its distance, puts it in shade (0, else 1). The ray's depth over a step is Bliss's:
+// from the jittered start, its nearer side widened by Bliss's 0.0001 / linZ of the depth read (its
+// `far` x 4 our view's end, `scene.params.y`), so deep at a distance (~245 blocks at 200 across)
+// that only the 3.5 % decides there: a plant's tuft or a stone a few blocks before the ray shades it
+// (near-slope, 12-03: ours widened it by 0.1 % and started it behind the jitter, so a ray climbing
+// toward the eye over far ground, as the sun's from a hill below, met nearly nothing: the near slope's
+// plants cast no speckle against Bliss+DH's). Bliss marches this frame's depth before
 // it lights; our world is lit as it is drawn, so ours reads last frame's solid world (`scene.behind`,
 // copied after the world's pass) through last frame's camera (`taa_prev`, this frame's positions).
 // It reaches past the shadow map and over the far land, as Bliss's does over Distant Horizons.
@@ -2254,9 +2603,13 @@ fn screen_contact(rel: vec3<f32>, frag: vec2<f32>) -> f32 {
     d = d / px * 3.0;
     let noise = fract(52.9829189 * fract(dot(frag + 5.588238 * scene.frame.w, vec2(0.06711056, 0.00583715))));
     var p = pa + d * noise;
-    // In reverse depth: larger is nearer. The ray's depth over the step just taken, a hair widened.
-    var near_z = pa.z;
-    var far_z = pa.z;
+    // In reverse depth (0.05 / distance): larger is nearer. The ray's depth over the step just taken,
+    // Bliss's minZ and maxZ: `far_z` the ray's own (from the jittered start), `near_z` the one before
+    // it widened toward the eye. Bliss's 0.0001 / linZ(read) in its depth (linZ = 2z / (z + F), its
+    // near 0.05, F its far x 4) is 0.001 z (z + F) blocks deep, in ours 0.00005 + 0.001 F x read.
+    let wide = 0.001 * 4.0 * max(scene.params.y, 16.0);
+    var near_z = p.z;
+    var far_z = p.z;
     for (var i = 0; i < rolled(16); i++) {
         if p.x < 0.0 || p.y < 0.0 || p.x >= dims.x || p.y >= dims.y || p.z <= 0.0 {
             break;
@@ -2269,7 +2622,7 @@ fn screen_contact(rel: vec3<f32>, frag: vec2<f32>) -> f32 {
                 return 0.0;
             }
         }
-        near_z = far_z + far_z * 0.001;
+        near_z = far_z + 0.00005 + wide * stored;
         far_z += d.z;
         p += d;
     }
@@ -3146,6 +3499,260 @@ fn bc_sky_read() -> vec3<f32> {
     return palette().ambient;
 }
 
+// ---- RTX Remix's clouds and view-distance fade ----
+// Remix's procedural clouds (`base:look_remix_clouds`, option 145, 0 as made; 1 the first light,
+// 2 lit by Remix's cloud subsurface rule, see `remix_clouds`; 3 that light on the mod's own shapes,
+// `rc_shape`): the RTX Remix
+// Minecraft mod's own opaque cloud meshes (NVIDIAGameWorks/rtx-remix-minecraft, Apache-2.0;
+// `CloudPlacement.java`, `CloudMeshGenerator.java`, `CloudRenderer.java`, remix_source_diff
+// "Clouds"). One cloud in 7 of every 8 cells of 168 blocks, out to 1152 blocks; each a puff of
+// 102 x 55 x 90 blocks scaled 1.625-2.275, anchored anywhere in its cell 40-100 above vanilla's
+// cloud height (192.33) with its box 5 x scale above the anchor, empty below 12 % of its height and round on top, dropped with distance for the earth's
+// curve (radius 8000); opaque, albedo 0.99, roughness 1, lit by the sun and the sky, undersides
+// softened by subsurface diffusion. Ours: a density field of that placement and size (an ellipsoid
+// shaped by value noise in place of the mod's Perlin-Worley meshed by marching cubes), marched to
+// its surface and lit as a rough diffuse body with a wrapped sun for the subsurface. Remix's view
+// distance fade (`base:look_remix_fade`) fades them as any primary hit. No wind (shots hold ticks).
+const OPT_REMIX_CLOUDS: u32 = 145u;
+// Remix's view-distance fade (`base:look_remix_fade`, option 146, 0 off, else the render distance
+// in chunks): rtx.conf `viewDistance.distanceMode` 3 fades primary hits into the sky behind them
+// over 70-80 % of the render distance, by horizontal distance (remix_source_diff "Horizon").
+const OPT_REMIX_FADE: u32 = 146u;
+const RC_CELL: f32 = 168.0;
+const RC_REACH: f32 = 1152.0;
+const RC_BASE_Y: f32 = 192.33;
+const RC_CURVE_R: f32 = 8000.0;
+// The mean albedo of the land and sea under Remix's clouds, for their undersides' bounce (an estimate).
+const RC_GROUND: f32 = 0.2;
+fn remix_clouds_on() -> bool {
+    return fantasy_opt(OPT_REMIX_CLOUDS) > 0.5;
+}
+// How much of a primary hit at horizontal distance `dh` shows (1 near, 0 faded into the sky).
+fn remix_fade(dh: f32) -> f32 {
+    let chunks = fantasy_opt(OPT_REMIX_FADE);
+    if chunks <= 0.0 {
+        return 1.0;
+    }
+    let far = chunks * 16.0;
+    return 1.0 - smoothstep(0.7 * far, 0.8 * far, dh);
+}
+// Remix's curve drop at horizontal distance² `d2` (`CloudRenderer.updateTransform`: R - sqrt(R² - d²),
+// d clamped to R).
+fn rc_drop(d2: f32) -> f32 {
+    let r2 = RC_CURVE_R * RC_CURVE_R;
+    return RC_CURVE_R - sqrt(r2 - min(d2, r2));
+}
+// The cloud of world cell `cell` as seen from `eye` (world, its curve drop): its box's centre (w its
+// palette shape 0-31, -1 where the cell has none), half size, a seed for its noise. As `CloudPlacement.forEachVisible`: the
+// anchor anywhere in its cell (offset unit x 168 in x and z, not near the cell's middle), 40-100
+// above the cloud height, scale 1.625-2.275; the mesh's box (`CloudMeshGenerator` ORIGIN and STEP:
+// x -51..51, y -22.5..32.5, z -45..45 before scale) sits 5 x scale above that anchor.
+fn rc_cloud(cell: vec2<i32>, eye: vec3<f32>) -> array<vec4<f32>, 2> {
+    let h0 = hash3(vec3(cell.x, 17, cell.y));
+    let h1 = hash3(vec3(cell.x, 29, cell.y));
+    let ux = hash3(vec3(cell.x, 43, cell.y));
+    let uz = hash3(vec3(cell.x, 57, cell.y));
+    let here = hash3(vec3(cell.x, 71, cell.y)) < 0.875;
+    let palette = min(floor(hash3(vec3(cell.x, 83, cell.y)) * 32.0), 31.0);
+    let k = mix(1.625, 2.275, h1);
+    let xz = (vec2<f32>(cell) + vec2(ux, uz)) * RC_CELL;
+    let d = xz - eye.xz;
+    let y = RC_BASE_Y + mix(40.0, 100.0, h0) - rc_drop(dot(d, d)) + 5.0 * k;
+    return array<vec4<f32>, 2>(vec4(xz.x, y, xz.y, select(-1.0, palette, here)), vec4(vec3(51.0, 27.5, 45.0) * k, h0 * 97.0 + h1 * 31.0));
+}
+// The clouds' density at world `p` (positive inside): the clouds of the 3 x 3 cells around p's own.
+// An anchor may sit anywhere in its cell and a cloud reaches up to its box's half size (116 blocks at
+// the largest scale; the shape is clamped inside it, as the mod's mesh fades out at its grid's edge),
+// so the cells beside p's own are all that can reach it.
+fn rc_density(p: vec3<f32>, eye: vec3<f32>) -> f32 {
+    let base = vec2<i32>(floor(p.xz / RC_CELL)) - vec2(1);
+    // At 3, the mod's own shapes once the client has built their atlas (`scene.pack_data.x`).
+    let shapes = fantasy_opt(OPT_REMIX_CLOUDS) > 2.5 && scene.pack_data.x > 0.5;
+    var best = -1.0;
+    for (var i = 0; i < rolled(9); i++) {
+        let c = rc_cloud(base + vec2(i % 3, i / 3), eye);
+        if c[0].w < 0.0 {
+            continue;
+        }
+        let q = (p - c[0].xyz) / c[1].xyz;
+        if shapes {
+            if any(abs(q) >= vec3(1.0)) {
+                continue;
+            }
+            // Mesh units about the anchor (the box's centre less 5 x scale).
+            let k = c[1].x / 51.0;
+            best = max(best, rc_shape((p - c[0].xyz) / k + vec3(0.0, 5.0, 0.0), c[0].w));
+            continue;
+        }
+        let r = length(q);
+        if r >= 1.0 {
+            continue;
+        }
+        // Flat-based: nothing below 12 % of the box's height, a round top. The surface sits at
+        // 0.55 of the box (not its edge) so neighbouring cells' puffs keep sky between them, as
+        // Remix's marching-cubes clouds do (1.0 merged them into one sheet overhead).
+        let h = q.y * 0.5 + 0.5;
+        var d = 0.55 - r - (1.0 - smoothstep(0.12, 0.3, h)) * 0.6;
+        if d > -0.3 {
+            let sp = (p + vec3(c[1].w)) / 26.0;
+            d += (noise3(sp) - 0.5) * 0.7 + (noise3(sp * 2.9) - 0.5) * 0.3;
+        }
+        best = max(best, min(d, 1.0 - r));
+    }
+    return best;
+}
+// The density of palette shape `pal` at `m` (mesh units about its anchor): the mod's field
+// (`CloudMeshGenerator`, iso already taken off, base's `remix_clouds`), its 69 x 45 x 61 grid
+// (origin -51, -22.5, -45; steps 1.5, 1.25, 1.5) read from the atlas, each y slice 69 x 61 texels
+// side by side, the 32 shapes one under another, a texel (d x 2 + 0.5); trilinear, as the mod's
+// marching cubes and normals read it. -1 outside the grid.
+fn rc_shape(m: vec3<f32>, pal: f32) -> f32 {
+    let g = (m - vec3(-51.0, -22.5, -45.0)) / vec3(1.5, 1.25, 1.5);
+    if any(g < vec3(0.0)) || any(g > vec3(68.0, 44.0, 60.0)) {
+        return -1.0;
+    }
+    let t = textures[u32(scene.pack_data.x) - 1u];
+    let y0 = min(floor(g.y), 43.0);
+    let size = vec2(69.0 * 45.0, 61.0 * 32.0);
+    let row = pal * 61.0 + g.z + 0.5;
+    let a = textureSampleLevel(t, linear_clamp, vec2(y0 * 69.0 + g.x + 0.5, row) / size, 0.0).r;
+    let b = textureSampleLevel(t, linear_clamp, vec2((y0 + 1.0) * 69.0 + g.x + 0.5, row) / size, 0.0).r;
+    return (mix(a, b, g.y - y0) - 0.5) * 0.5;
+}
+// Remix's clouds along the unit look `dir` from the eye, out to `far` blocks: rgb their light, a
+// what shows through (0 on a cloud: they are opaque).
+fn remix_clouds(dir: vec3<f32>, far: f32, dither: f32) -> vec4<f32> {
+    let eye = scene.eye.xyz;
+    // The boxes' span: the lowest anchor less 22.5 x the largest scale and the far drop, the highest
+    // plus 32.5 x it.
+    let lo = RC_BASE_Y + 40.0 - 52.0 - rc_drop(RC_REACH * RC_REACH);
+    let hi = RC_BASE_Y + 100.0 + 74.0;
+    var t0 = 0.0;
+    var t1 = min(far, RC_REACH / max(length(dir.xz), 1e-3));
+    if abs(dir.y) > 1e-5 {
+        let a = (lo - eye.y) / dir.y;
+        let b = (hi - eye.y) / dir.y;
+        t0 = max(t0, min(a, b));
+        t1 = min(t1, max(a, b));
+    } else if eye.y < lo || eye.y > hi {
+        return vec4(0.0, 0.0, 0.0, 1.0);
+    }
+    if t1 <= t0 {
+        return vec4(0.0, 0.0, 0.0, 1.0);
+    }
+    var t = t0 + dither * 4.0;
+    var prev = t;
+    var hit = false;
+    for (var i = 0; i < rolled(72); i++) {
+        if t > t1 {
+            break;
+        }
+        let d = rc_density(eye + dir * t, eye);
+        if d > 0.0 {
+            hit = true;
+            break;
+        }
+        prev = t;
+        t += max(3.0, -d * 30.0);
+    }
+    if !hit {
+        return vec4(0.0, 0.0, 0.0, 1.0);
+    }
+    // The surface between the last step outside and the first inside.
+    var a = prev;
+    var b = t;
+    for (var i = 0; i < rolled(5); i++) {
+        let m = 0.5 * (a + b);
+        if rc_density(eye + dir * m, eye) > 0.0 {
+            b = m;
+        } else {
+            a = m;
+        }
+    }
+    let p = eye + dir * b;
+    // At 4 the normal spans one atlas cell each way at the mean scale (1.95: 1.5, 1.25, 1.5 x it), as
+    // Remix's mesh carries the trilinear gradient at its vertices and blends it over each triangle;
+    // the 2-block difference read the gradient inside one cell, which jumps at every cell's face (the
+    // flat, plaster-like patches of 3, Manager 11-28).
+    let smooth_n = fantasy_opt(OPT_REMIX_CLOUDS) > 3.5;
+    let e = select(vec3(2.0), vec3(2.93, 2.44, 2.93), smooth_n);
+    let g = vec3(
+        rc_density(p + vec3(e.x, 0.0, 0.0), eye) - rc_density(p - vec3(e.x, 0.0, 0.0), eye),
+        rc_density(p + vec3(0.0, e.y, 0.0), eye) - rc_density(p - vec3(0.0, e.y, 0.0), eye),
+        rc_density(p + vec3(0.0, 0.0, e.z), eye) - rc_density(p - vec3(0.0, 0.0, e.z), eye),
+    );
+    let n = normalize(-g + vec3(0.0, 1e-4, 0.0));
+    let l = light_dir();
+    // Lit as Remix's cloud material lights its primary hit (remix_source_diff "Cloud shading",
+    // follow-up 6, from the RTXCR method: described, no code taken). Diffusion radius 0.98 x 5000 x
+    // 0.01 = 49 blocks, diffuse albedo 0.879; the subsurface replaces the diffuse lobe:
+    // - a face toward the sun: 0.879 x E cos (the diffusion smears it along the face's plane, so
+    //   another lobe's shadow on it is soft here: exp(-run / 16), ours);
+    // - a face turned from it: single scattering through the puff, 0.879 x 2/3 x exp(-t / 49) x
+    //   the sunlit top's cos, t the puff's thickness toward the sun (in-volume scattering, about
+    //   +0.14 at t 20, left out);
+    // - the sky and the lit ground below through the plain diffuse bounce at albedo 0.99.
+    var run = 0.0;
+    if smooth_n {
+        // At 4: in 4-block steps from 2 out, each counted by how far inside it lies (a soft edge over
+        // the atlas's +-0.03 around its surface), so the length doesn't jump 8 blocks at a time.
+        for (var i = 0; i < rolled(24); i++) {
+            run += 4.0 * smoothstep(-0.03, 0.03, rc_density(p + l * (2.0 + f32(i) * 4.0), eye));
+        }
+    } else {
+        for (var i = 1; i <= rolled(12); i++) {
+            if rc_density(p + l * (f32(i) * 8.0), eye) > 0.0 {
+                run += 8.0;
+            }
+        }
+    }
+    let ndl = dot(n, l);
+    let top_cos = max(l.y, 0.0);
+    let turned = smoothstep(0.15, -0.15, ndl);
+    let through = turned * (0.879 * 2.0 / 3.0) * exp(-max(run, 4.0) / 49.0) * top_cos;
+    let lit = 0.879 * max(ndl, 0.0) * exp(-run / 16.0);
+    let sun = palette().sun * light_strength();
+    let sky = bc_sky_read();
+    // The ground's light up to an underside: its albedo (RC_GROUND, an estimate of land and sea,
+    // not Remix's traced ground) x the sun and sky on it.
+    let ground = RC_GROUND * (sun * top_cos + sky) * (0.5 - 0.5 * n.y);
+    let light = sun * (lit + through) + 0.99 * (sky * (0.55 + 0.45 * n.y) + ground);
+    // At 1, the first light (d119): a wrapped sun over the puff's own shade, floored at 0.35, and
+    // the sky; kept for the A/B.
+    var light1 = vec3(0.0);
+    if fantasy_opt(OPT_REMIX_CLOUDS) < 1.5 {
+        var inside = 0.0;
+        for (var i = 1; i <= rolled(4); i++) {
+            inside += max(rc_density(p + l * (f32(i) * 10.0), eye), 0.0);
+        }
+        let own = mix(0.35, 1.0, exp(-inside * 3.0));
+        let wrap = max(ndl, 0.0) * 0.7 + max(ndl * 0.5 + 0.5, 0.0) * 0.3;
+        light1 = 0.99 * (sun * wrap * own + sky * (0.55 + 0.45 * n.y));
+    }
+    // Faded into the sky as Remix's view distance fades any primary hit.
+    let show = remix_fade(length(dir.xz) * b);
+    return vec4(select(light, light1, fantasy_opt(OPT_REMIX_CLOUDS) < 1.5) * show, 1.0 - show);
+}
+// How much of the sun reaches camera-relative `rel` past Remix's clouds (their shadows on the land).
+fn remix_cloud_shadow(rel: vec3<f32>) -> f32 {
+    let l = light_dir();
+    if l.y < 0.03 {
+        return 1.0;
+    }
+    let eye = scene.eye.xyz;
+    let p0 = eye + rel;
+    let lo = RC_BASE_Y + 40.0 - 52.0 - rc_drop(RC_REACH * RC_REACH);
+    let hi = RC_BASE_Y + 100.0 + 74.0;
+    let ta = max((lo - p0.y) / l.y, 0.0);
+    let tb = (hi - p0.y) / l.y;
+    var sum = 0.0;
+    for (var i = 0; i < rolled(8); i++) {
+        let t = mix(ta, tb, (f32(i) + 0.5) / 8.0);
+        sum += select(0.0, 1.0, rc_density(p0 + l * t, eye) > 0.0);
+    }
+    return exp(-sum * 1.5);
+}
+
 // Where the clouds' shadow map is read for camera-relative `rel` (debug view 9; as `soft_cloud_shadow`).
 fn cloud_shadow_uv(rel: vec3<f32>) -> vec2<f32> {
     let l = light_dir();
@@ -3194,6 +3801,10 @@ fn soft_cloud_shadow_map(rel: vec3<f32>) -> f32 {
 }
 
 fn cloud_shadow(rel: vec3<f32>) -> f32 {
+    // Remix's opaque clouds cast their own (`base:look_remix_clouds`).
+    if remix_clouds_on() {
+        return remix_cloud_shadow(rel);
+    }
     // Where the land is lit from the physical sky, Bliss's, worked out here per pixel (`bc_shadow`):
     // no map, so no edge to it (the rain vista's straight one lay in our map's image, lkcmA1).
     if land_from_sky() {
@@ -3261,7 +3872,8 @@ fn deck_open(n: f32, wide: f32) -> f32 {
 // ---- light on things ----
 
 // Block light (red, green and blue levels 0..1) as color: warm firelight, whiter right at the
-// source, with a slow flicker that runs across the world.
+// source. (Its flicker is each flame's own, `fire_lit`, before this: the two sines over 2-block
+// cells it had flickered in bands across the world, not per torch.)
 fn block_light(b: vec3<f32>, pos: vec3<f32>) -> vec3<f32> {
     let m = max(max(b.x, b.y), b.z);
     if m <= 0.0 {
@@ -3273,11 +3885,179 @@ fn block_light(b: vec3<f32>, pos: vec3<f32>) -> vec3<f32> {
     // White light (torches, lanterns) is warmed; colored light keeps its color.
     let grey = 1.0 - (m - min(min(b.x, b.y), b.z)) / m;
     let warm = mix(vec3(1.0), mix(vec3(1.0, 0.56, 0.26), vec3(1.0, 0.82, 0.62), m * m), grey);
-    let t = scene.params.w;
-    let q = floor(pos * 0.5);
-    let flicker = 1.0 + 0.045 * sin(t * 7.3 + q.x * 1.7 + q.z * 2.3) + 0.03 * sin(t * 13.1 + q.y * 3.1);
     // A little less than the levels alone gave: wider at 1.55, the middle of the pool went yellow.
-    return curve * warm * 1.4 * flicker;
+    return curve * warm * 1.4;
+}
+
+// ---- living fire (12-03) ----
+//
+// Ronald: "Torches and flames should look like real fire and actually flicker." Each flame flickers
+// on its own (`flame_flicker`), from smooth noise in three bands and a draught now and then, never a
+// loop: real fire puffs at about 1.5 / sqrt(width in metres) Hz (a torch's head ~7.5 Hz, a
+// campfire ~2 Hz), with a slow drift of some 5 % over seconds, its spectrum falling steeply above
+// (notes/research/living-fire-2026-12-03.md). Minecraft's one world-wide 2 % walk and Remix's still
+// lights are what it goes past.
+
+// `base:fx_fire`: how much flames move and their light flickers, 0..2 (1 as made).
+const OPT_FIRE: u32 = 160u;
+// How many flames the engine sends (`client::flames::FLAMES`, `scene.flames`).
+const FLAMES: u32 = 32u;
+
+fn fire_strength() -> f32 {
+    return clamp(fantasy_opt(OPT_FIRE), 0.0, 2.0);
+}
+
+// The flames' clock: the shaders' seconds folded every 1024 s (the noise's lattice keeps its
+// precision; a step once in 17 minutes). Scripted runs pin it unless `--record 1`.
+fn fire_time() -> f32 {
+    let t = scene.params.w;
+    return t - floor(t / 1024.0) * 1024.0;
+}
+
+fn fire_hash(i: i32, s: u32) -> f32 {
+    var h = u32(i) * 747796405u + s * 2891336453u + 1013904223u;
+    h = ((h >> ((h >> 28u) + 4u)) ^ h) * 277803737u;
+    h = (h >> 22u) ^ h;
+    return f32(h) * (1.0 / 4294967295.0);
+}
+
+// Smooth value noise along `x`, -1..1, stream `s`.
+fn fire_noise(x: f32, s: u32) -> f32 {
+    let i = floor(x);
+    let f = x - i;
+    let u = f * f * f * (f * (f * 6.0 - 15.0) + 10.0);
+    return mix(fire_hash(i32(i), s), fire_hash(i32(i) + 1, s), u) * 2.0 - 1.0;
+}
+
+// A flame's flicker at time `t` (`fire_time`), `seed` its own number (0..1): x its brightness as a
+// factor (1 on average), yzw how far its light's middle has moved (blocks), so shadows and a pool's
+// edge waver. Three bands at rates no two of which share a beat (0.53, 2.3 and 7.4 Hz, amplitudes
+// falling about as 1/f), and a draught: a slow envelope that now and then rises and sets the flame
+// swinging at ~5 Hz for a few seconds, brighter while it lasts (a candle in a gust, cpldcpu's
+// photodiode). At strength 1 the brightness spans about +-25 %, the light's middle a few
+// hundredths of a block, more upward than sideways. Strength 0: still. (+-10 % at first: f1 at
+// night, a torch's pool on the floor moved 3 % on screen, the room under 1 %: no flicker to see.)
+fn flame_flicker(seed: f32, t: f32) -> vec4<f32> {
+    let k = fire_strength();
+    if k <= 0.0 {
+        return vec4(1.0, 0.0, 0.0, 0.0);
+    }
+    let s = u32(seed * 1048576.0);
+    let o = seed * 97.0;
+    let slow = fire_noise(t * 0.53 + o, s);
+    let mid = fire_noise(t * 2.3 + o * 1.7, s + 1u);
+    let fast = fire_noise(t * 7.4 + o * 2.9, s + 2u);
+    let gust = pow(max(fire_noise(t * 0.17 + o * 0.3, s + 3u), 0.0), 2.0);
+    let swing = sin(t * 31.4 + o * 6.28) * gust;
+    let n = slow * 0.45 + mid * 0.33 + fast * 0.17 + swing * 0.5 + gust * 0.25;
+    let bright = max(1.0 + 0.22 * k * n, 0.3);
+    let side = vec2(fire_noise(t * 1.7 + o * 1.3, s + 4u), fire_noise(t * 1.9 + o * 2.1, s + 5u)) * 0.03 + vec2(swing * 0.04, 0.0);
+    let up = (mid * 0.5 + fast * 0.5) * 0.035;
+    return vec4(bright, vec3(side.x, up, side.y) * k);
+}
+
+// A flame's own number from its cell `p`, 0..0.96: `client::flames::seed`'s, so a torch's flame
+// (`shaders/block/flame.wgsl`) and its light (`scene.flames`) flicker together.
+fn flame_seed(p: vec3<i32>) -> f32 {
+    var h = (bitcast<u32>(p.x) * 0x9E3779B1u) ^ (bitcast<u32>(p.y) * 0x85EBCA77u) ^ (bitcast<u32>(p.z) * 0xC2B2AE3Du);
+    h = (h ^ (h >> 15u)) * 0x2C1B3C6Du;
+    h = h ^ (h >> 12u);
+    return f32(h >> 8u) / 16777216.0 * 0.96;
+}
+
+// Smooth value noise over the plane `p`, -1..1, stream `s` (the flame's tongues).
+fn fire_noise2(p: vec2<f32>, s: u32) -> f32 {
+    let i = floor(p);
+    let f = p - i;
+    let u = f * f * (3.0 - 2.0 * f);
+    let r = i32(i.y) * 7919 + i32(i.x);
+    let a = fire_hash(r, s);
+    let b = fire_hash(r + 1, s);
+    let c = fire_hash(r + 7919, s);
+    let d = fire_hash(r + 7920, s);
+    return mix(mix(a, b, u.x), mix(c, d, u.x), u.y) * 2.0 - 1.0;
+}
+
+// The hand's light's flicker (a torch held: its own seed, the same flame wherever the player goes).
+fn hand_flicker() -> f32 {
+    return flame_flicker(0.618, fire_time()).x;
+}
+
+// How much a texel of a fire's own art is fire: bright and saturated (flame, embers, a lantern's
+// glow) or near-white with a tint (a flame's core); 0 for logs, stone, metal, wax.
+fn fire_texel(c: vec3<f32>) -> f32 {
+    let mx = max(c.r, max(c.g, c.b));
+    let sat = (mx - min(c.r, min(c.g, c.b))) / max(mx, 1e-4);
+    let hot = select(0.0, 1.0, mx > 0.92 && sat > 0.15);
+    return max(smoothstep(0.55, 0.8, mx) * smoothstep(0.35, 0.6, sat), hot);
+}
+
+// A fire block's own drawn flame (campfire, fire, lantern: `flame_glow.wgsl`): its fire texels at
+// least full bright and flickering with its light (the same seed as `scene.flames` gets, by its
+// cell; a campfire's planes reach 0.3 above it), shimmering with a noise scrolled upward on its
+// texel grid, so neighbouring fires never pulse or loop together. Other texels as any block's.
+fn flame_glow(albedo: vec4<f32>, light: vec3<f32>, uv: vec2<f32>, pos: vec3<f32>) -> vec4<f32> {
+    let g = fire_texel(albedo.rgb);
+    let k = fire_strength();
+    if g <= 0.0 || k <= 0.0 {
+        return vec4(albedo.rgb * light, albedo.a);
+    }
+    let seed = flame_seed(vec3<i32>(floor(pos - vec3(0.0, 0.32, 0.0))));
+    let t = fire_time();
+    let fl = flame_flicker(seed, t);
+    let q = floor(uv * 32.0);
+    let n = fire_noise2(vec2(q.x * 0.35, q.y * 0.3 + t * 3.0) + vec2(seed * 97.0), u32(seed * 1048576.0) + 29u);
+    let glow = max(light, vec3(1.0)) * fl.x * (1.0 + 0.18 * min(k, 1.0) * n);
+    return vec4(albedo.rgb * mix(light, glow, g), albedo.a);
+}
+
+// Block light levels `b` (0..1 per channel) at `rel` (camera relative) with the flames' flicker: the
+// flames near the camera (`scene.flames`) whose own level here, had nothing stood between (a level
+// a block, as the lightmap spreads it), matches the pixel's are where its light came from; its
+// levels scaled by their brightness, and moved by how much nearer or farther each flame's light now
+// is (a level a block), weighted by how well each matches and how bright it is. One whose light
+// would be far brighter here is behind a wall; none matching (a pool lit from farther than the
+// list reaches), as it was. No lightmap is made again: the light is the mesh's, scaled.
+// The brightness goes on the light, not the level (`FIRE_GAIN`, times the lamp light at the call):
+// through Bliss's steep curve a 9 % level by the torch was 80 % more light. The level takes only
+// the move, as the lightmap would have had the flame there.
+var<private> FIRE_GAIN: f32 = 1.0;
+fn fire_lit(b: vec3<f32>, rel: vec3<f32>) -> vec3<f32> {
+    FIRE_GAIN = 1.0;
+    let m = max(max(b.x, b.y), b.z);
+    let n = min(u32(scene.flame_info.x), FLAMES);
+    if m <= 0.0 || n == 0u || fire_strength() <= 0.0 {
+        return b;
+    }
+    let level = m * 15.0;
+    let t = fire_time();
+    var weight = 0.0;
+    var scale = 0.0;
+    var bright = 0.0;
+    for (var i = 0u; i < n; i++) {
+        let f = scene.flames[i];
+        let e = floor(f.w);
+        let d = rel - f.xyz;
+        // The lightmap's level here from this flame alone (taxicab, from its cell's middle; the
+        // face's corners smooth it, so half a block of slack).
+        let here = e - max(abs(d.x) + abs(d.y) + abs(d.z) - 0.5, 0.0);
+        let miss = abs(here - level);
+        if here <= 0.0 || miss > 2.5 {
+            continue;
+        }
+        let w = (1.0 - miss / 2.5) * here * here;
+        let fl = flame_flicker(f.w - e, t);
+        // Its middle moved: nearer gains a level a block, farther loses one.
+        let gain = length(d) - length(d - fl.yzw);
+        scale += w * max(level + gain, 0.0) / level;
+        bright += w * fl.x;
+        weight += w;
+    }
+    if weight <= 0.0 {
+        return b;
+    }
+    FIRE_GAIN = bright / weight;
+    return clamp(b * (scale / weight), vec3(0.0), vec3(1.0));
 }
 
 // How much a surface with normal `n` faces the sun. With the sun low its light wraps a little
@@ -3405,9 +4185,9 @@ fn light_on(n: vec3<f32>, light: vec4<f32>, shadow: f32, ao_in: f32, pos: vec3<f
     var held = vec3(0.0);
     if !CALM {
         c += lightning_glow_at(rel) * sky * hemi * ao;
-        held = held_light(rel, n);
+        held = held_light(rel, n) * hand_flicker();
     }
-    let blocks = block_light(max(light.yzw, held), pos) * mix(0.5, 1.0, ao) * block_by_day(light.x);
+    let blocks = block_light(max(fire_lit(light.yzw, rel), held), pos) * FIRE_GAIN * mix(0.5, 1.0, ao) * block_by_day(light.x);
     NIGHT_SKY_SHARE = night_sky_share(c, blocks);
     c += blocks;
     // A floor so caves are never quite black: the dimension's own and the Brightness setting.
@@ -3452,14 +4232,18 @@ fn light_on_bliss(n: vec3<f32>, light: vec4<f32>, shadow: f32, ao: f32, pos: vec
     }
     // `look_fill`: the sky's light in the shade (0: none, sun and block light only).
     var indirect = p.ambient * facing * curve * 0.7 * look_knob(OPT_FILL);
+    let dome = sky_dome_k();
+    if dome > 0.0 {
+        indirect = sky_dome_light(n) * (curve / 1.5) * dome;
+    }
     var held = vec3(0.0);
     if !CALM {
         indirect += lightning_glow_at(rel) * curve;
-        held = bliss_held_light(rel);
+        held = bliss_held_light(rel) * hand_flicker();
     }
     let look = normalize(rel + vec3(0.0, 1e-6, 0.0));
     let floor_light = vec3(max(bliss_min_light(), dimension_floor())) * (1.0 + 0.7 * dot(n, look));
-    let blocks = bliss_block_light(max(light.yzw, held));
+    let blocks = bliss_block_light(max(fire_lit(light.yzw, rel), held)) * FIRE_GAIN;
     // A plant's blade takes the sun by its own face (`BLADE_N`, toward the eye), the sky still as
     // the ground's (Bliss: the sun's NdotL on the blade's own normal, only the sky facing forced for
     // grass, composite1.fsh:1005, 1115; gap table #14). Lit at sun.y as if facing up, every blade
@@ -3545,9 +4329,9 @@ fn light_round(light: vec4<f32>, pos: vec3<f32>, rel: vec3<f32>) -> vec3<f32> {
     c += p.sun * light_strength() * 0.5 * smoothstep(0.5, 0.95, light.x);
     var held = vec3(0.0);
     if !CALM {
-        held = held_light(rel, vec3(0.0));
+        held = held_light(rel, vec3(0.0)) * hand_flicker();
     }
-    let blocks = block_light(max(light.yzw, held), pos) * block_by_day(light.x);
+    let blocks = block_light(max(fire_lit(light.yzw, rel), held), pos) * FIRE_GAIN * block_by_day(light.x);
     NIGHT_SKY_SHARE = night_sky_share(c, blocks);
     c += blocks;
     if land_from_sky() {
@@ -3576,7 +4360,7 @@ fn light_weather(light: vec4<f32>, rel: vec3<f32>) -> vec3<f32> {
     let phase = (0.25 - 0.25 * g * g) * pow(1.0 + g * g - 2.0 * g * mu, -1.5) / 3.14;
     let shadow = min(sun_reaches(rel), clamp((l - 0.8) * 25.0, 0.0, 1.0)) * cloud_shadow(rel);
     c += p.sun * light_strength() * shadow * (phase * 2.0 + 0.5);
-    let blocks = bliss_block_light(light.yzw);
+    let blocks = bliss_block_light(fire_lit(light.yzw, rel)) * FIRE_GAIN;
     NIGHT_SKY_SHARE = night_sky_share(c, blocks);
     return c + blocks;
 }
@@ -4059,6 +4843,17 @@ const OPT_HUE_KEEP: u32 = 134u;
 const OPT_SUN_WHITE: u32 = 135u;
 // `base:look_crown_test`: far crowns' terms left out, a sweep knob (`lod_color`; 0 as made).
 const OPT_CROWN_TEST: u32 = 136u;
+// The sun's map asked off the face's own normal (`base:mat_shadow_flat`, read raw: 1 on, 0 the mapped normal,
+// the default until a run shows it; `surface_light`).
+const OPT_MAT_SHADOW_FLAT: u32 = 137u;
+// The normal map's frame from the running uv, not `fract` (`base:mat_seam_uv`, read raw: 1 on, 0 off, the
+// default until a run shows it; `mat_frame_uv`).
+const OPT_MAT_SEAM_UV: u32 = 138u;
+// `base:look_grass_reach`: how far grass and flowers stand (blocks; past the cubes' end they can't),
+// sinking into the ground over the last fifth (`vs_quad`); 0 the old far look 1 (thinned 40-96).
+const OPT_GRASS_REACH: u32 = 139u;
+// `core:view_distance` (chunks), where the cubes end.
+const OPT_VIEW: u32 = 14u;
 fn bliss_noise_on() -> bool {
     return scene.cloud_shadow.w > 0.5 && look_opt(OPT_BLISS_NOISE, 0.0) > 0.5;
 }
@@ -4856,7 +5651,22 @@ fn wet_depth(dist: f32) -> f32 {
 const BAND_HDR: f32 = 0.006;
 const BAND_DEPTH: f32 = 12.0;
 
+// The air between the eye and a surface at camera-relative `rel`, over its colour; under
+// `base:look_remix_fade` (Remix's view-distance fade) faded on into the sky's colour level with it
+// past 70 % of the render distance, horizontally (affine in the colour still, as the tracer needs).
 fn haze_lit(c_in: vec3<f32>, rel: vec3<f32>, sky: f32) -> vec3<f32> {
+    let fade = remix_fade(length(rel.xz));
+    let c = haze_air(c_in, rel, sky);
+    if fade >= 1.0 {
+        return c;
+    }
+    let level = normalize(vec3(rel.x, max(rel.y, 0.0), rel.z) + vec3(0.0, 1e-4, 0.0));
+    return mix(sky_color(level), c, fade);
+}
+fn haze_air(c_in: vec3<f32>, rel: vec3<f32>, sky: f32) -> vec3<f32> {
+    if remix_air_off() && !in_liquid() {
+        return c_in;
+    }
     // Debug views 7 (the sun's cuts, `world.wgsl`), 11 and 12 (the clouds unfogged) unveiled.
     if look_debug() == 7u || look_debug() == 11u || look_debug() == 12u {
         return c_in;

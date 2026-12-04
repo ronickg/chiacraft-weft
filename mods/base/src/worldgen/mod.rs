@@ -55,6 +55,8 @@ pub fn register(r: &mut Registry) {
         .tint(foliage, muted(ENGINE_FOLIAGE))
         .tint(&base_api::trees::EVERGREEN, muted(evergreen_of(ENGINE_FOLIAGE)))
         .tint(&base_api::trees::YELLOW_LEAVES, muted(yellow_of(ENGINE_FOLIAGE)))
+        // The thickets' sumac, scarlet in autumn from the plains' green.
+        .tint(&base_api::trees::RED_LEAVES, muted(ENGINE_FOLIAGE))
         .tint(water, WATER_TINT)
         .set(&CLIMATE, base_api::climate("base:plains"))
         .set(&BOULDERS, 0.05)
@@ -74,6 +76,7 @@ pub fn register(r: &mut Registry) {
         .tint(foliage, muted(0x59ae30))
         .tint(&base_api::trees::EVERGREEN, muted(evergreen_of(0x59ae30)))
         .tint(&base_api::trees::YELLOW_LEAVES, muted(yellow_of(0x59ae30)))
+        .tint(&base_api::trees::RED_LEAVES, muted(0x59ae30))
         .tag("forest")
         .tag("animals")
         // A site in a 5 x 5 cell at 0.55 (220 a hectare, Research round 7's 170-244) and more in
@@ -83,7 +86,8 @@ pub fn register(r: &mut Registry) {
         .set(&RIVERSIDE_TREES, 0.2)
         .set(&STAND_TREES, 0.12)
         .set(&GRASS_COVER, vitals::forage::grass_cover("base:forest").unwrap_or(vitals::forage::GRASS_COVER_ELSE))
-        .set_text(&TREE_KINDS, "base:birch_log:1 base:oak_log:4");
+        .set_text(&TREE_KINDS, "base:birch_log:1 base:oak_log:4")
+        .set_text(&RIVERSIDE_KINDS, "base:alder_log:2 base:oak_log:1");
     r.biome(&BIRCH_FOREST)
         .tint(water, WATER_TINT)
         .set(&CLIMATE, base_api::climate("base:birch_forest"))
@@ -95,13 +99,15 @@ pub fn register(r: &mut Registry) {
         .tint(foliage, muted(0x6ba941))
         .tint(&base_api::trees::EVERGREEN, muted(evergreen_of(0x6ba941)))
         .tint(&base_api::trees::YELLOW_LEAVES, muted(yellow_of(0x6ba941)))
+        .tint(&base_api::trees::RED_LEAVES, muted(0x6ba941))
         .tag("forest")
         .tag("animals")
         .set(&TREES, 0.55)
         .set(&RIVERSIDE_TREES, 0.2)
         .set(&GRASS_COVER, vitals::forage::grass_cover("base:birch_forest").unwrap_or(vitals::forage::GRASS_COVER_ELSE))
         .set(&STAND_TREES, 0.15)
-        .set_text(&TREE_KINDS, "base:birch_log");
+        .set_text(&TREE_KINDS, "base:birch_log")
+        .set_text(&RIVERSIDE_KINDS, "base:alder_log:2 base:birch_log:1");
     r.biome(&TAIGA)
         .set(&CLIMATE, base_api::climate("base:taiga"))
         .set(&BOULDERS, 0.25)
@@ -111,6 +117,7 @@ pub fn register(r: &mut Registry) {
         .tint(foliage, muted(0x68a464))
         .tint(&base_api::trees::EVERGREEN, muted(evergreen_of(0x68a464)))
         .tint(&base_api::trees::YELLOW_LEAVES, muted(yellow_of(0x68a464)))
+        .tint(&base_api::trees::RED_LEAVES, muted(0x68a464))
         .tint(water, 0x5c6c96)
         .tag("forest")
         .tag("cold")
@@ -119,7 +126,10 @@ pub fn register(r: &mut Registry) {
         .set(&RIVERSIDE_TREES, 0.2)
         .set(&GRASS_COVER, vitals::forage::grass_cover("base:taiga").unwrap_or(vitals::forage::GRASS_COVER_ELSE))
         .set(&STAND_TREES, 0.12)
-        .set_text(&TREE_KINDS, "base:spruce_log");
+        // Spruce with larch among it (variety C4): the boreal forest's tamarack, and the slopes of a
+        // range under its treeline (taiga cooled by the height) gold in autumn as the Engadin's.
+        .set_text(&TREE_KINDS, "base:spruce_log:4 base:larch_log:1")
+        .set_text(&RIVERSIDE_KINDS, "base:alder_log:1 base:spruce_log:1");
     r.biome(&SNOWY)
         .set(&CLIMATE, base_api::climate("base:snowy_plains"))
         .set(&BOULDERS, 0.2)
@@ -132,6 +142,7 @@ pub fn register(r: &mut Registry) {
         .tint(foliage, muted(0x60a17b))
         .tint(&base_api::trees::EVERGREEN, muted(evergreen_of(0x60a17b)))
         .tint(&base_api::trees::YELLOW_LEAVES, muted(yellow_of(0x60a17b)))
+        .tint(&base_api::trees::RED_LEAVES, muted(0x60a17b))
         .tint(water, 0x585c8c)
         .tag("cold")
         .tag("animals")
@@ -154,8 +165,13 @@ pub fn register(r: &mut Registry) {
         .tag("hot")
         // Mesquite along the washes.
         .set(&TREES, 0.008)
-        .set(&RIVERSIDE_TREES, 0.25)
-        .set_text(&TREE_KINDS, "base:mesquite_log");
+        // On the washes' sand (`WASH_SITES`): the gallery woods' scatter wants plant soil.
+        .set(&WASH_TREES, 0.25)
+        .set_text(&TREE_KINDS, "base:mesquite_log")
+        // Palo verdes along the washes (variety B9), mesquite between.
+        .set_text(&RIVERSIDE_KINDS, "base:palo_verde_log:2 base:mesquite_log:1")
+        // Saguaros, the Sonoran desert's columns (variety B11).
+        .set(&SAGUAROS, 0.08);
     // Hot grassland with few trees, between the desert and the forests (wet and dry seasons).
     r.biome(&SAVANNA)
         .tint(water, WATER_TINT)
@@ -264,7 +280,11 @@ pub fn register(r: &mut Registry) {
         .set(&TREES, 0.06)
         .set(&STAND_TREES, 0.08)
         .set(&GRASS_COVER, vitals::forage::grass_cover("base:mountains").unwrap_or(vitals::forage::GRASS_COVER_ELSE))
-        .set_text(&TREE_KINDS, "base:spruce_log");
+        // The alpine turf's flowers thick in its meadows (variety C6).
+        .set(&FLOWER_RICH, 1.0)
+        // Spruce and golden larch, as the Engadin's slopes (variety C4: green in summer, gold in
+        // autumn among the dark spruces).
+        .set_text(&TREE_KINDS, "base:spruce_log:3 base:larch_log:2");
     // Giant sequoia groves on the mountains' front slopes (`base_api::land::SEQUOIA_AREA`, Giant
     // Forest's climate): the giants scattered among mixed conifers and black oaks over deep soil,
     // with clearings. Spruce and oak stand in for the mixed conifers and the sequoia until their
@@ -312,12 +332,133 @@ pub fn register(r: &mut Registry) {
         .tint(foliage, muted(0x346e1e))
         .tint(&base_api::trees::EVERGREEN, muted(0x2c5a22))
         .tint(&base_api::trees::YELLOW_LEAVES, muted(0x4a8a28))
+        .tint(&base_api::trees::RED_LEAVES, muted(0x346e1e))
         .tag("forest")
         .tag("animals")
         .set(&TREES, 0.8)
         .set(&STAND_TREES, 0.15)
         .set(&GRASS_COVER, vitals::forage::grass_cover("base:old_growth_forest").unwrap_or(vitals::forage::GRASS_COVER_ELSE))
-        .set_text(&TREE_KINDS, "base:oak_log:6 base:spruce_log:2 base:birch_log:1");
+        .set_text(&TREE_KINDS, "base:oak_log:6 base:spruce_log:2 base:birch_log:1")
+        .set_text(&RIVERSIDE_KINDS, "base:alder_log:2 base:oak_log:1");
+    // Coast redwood forest (variety plan D, Ronald 12-03: "a massive redwood biome"): Prairie
+    // Creek's old growth, red columns some 95 blocks tall standing close, at 0.9 per 24 x 24 cell
+    // about twice the sequoia grove's, Douglas fir (spruce stands in) and a few tanoaks (oak) between
+    // them, over a floor of duff, sword fern and redwood sorrel, salal and rhododendron in the gaps
+    // and fallen giants under moss. Dark, cool greens; its sea fog is the climate's.
+    r.biome(&WESTERN_REDWOODS)
+        .tint(water, WATER_TINT)
+        .set(&CLIMATE, base_api::climate("base:western_redwoods"))
+        .set(&BOULDERS, 0.04)
+        .surface("grass", "dirt", 5)
+        .tint(grass, muted(0x5f9a48))
+        .tint(foliage, muted(0x3f7a34))
+        .tint(&base_api::trees::EVERGREEN, muted(evergreen_of(0x3f7a34)))
+        .tint(&base_api::trees::YELLOW_LEAVES, muted(yellow_of(0x3f7a34)))
+        .tag("forest")
+        .tag("animals")
+        .set(&TREES, 0.25)
+        .set(&STAND_TREES, 0.08)
+        .set(&GRASS_COVER, vitals::forage::grass_cover("base:western_redwoods").unwrap_or(vitals::forage::GRASS_COVER_ELSE))
+        .set_text(&TREE_KINDS, "base:spruce_log:4 base:oak_log:1")
+        .set(&GIANT_TREES, 0.9)
+        .set_text(&GIANT_KINDS, "base:redwood_log")
+        // Trillium in the gaps (the sorrel carpets the floor with the sword fern, `vitals::layers`).
+        .set_text(&FLOWERS, "base:trillium");
+    // Aspen parkland (variety C3): Edmonton's parkland belt between the prairie and the boreal forest,
+    // groves of quaking aspen (clones, so a grove stands together and turns gold at once) in open
+    // grass, a few white spruces, snowberry and willow at the groves' edges. The cool dry fringe the
+    // plains' cold end was (`land::PARKLAND`).
+    r.biome(&WOODED_PARKLAND)
+        .tint(water, WATER_TINT)
+        .set(&CLIMATE, base_api::climate("base:wooded_parkland"))
+        .set(&BOULDERS, 0.06)
+        .cooled("temperature", land::TAIGA_BELOW..land::PARKLAND.0, land::BIOME_COOLING, SEA)
+        .humidity(..land::PARKLAND.1)
+        .surface("grass", "dirt", 3)
+        .tint(grass, muted(0x8cba5c))
+        .tint(foliage, muted(0x6fa648))
+        .tint(&base_api::trees::EVERGREEN, muted(evergreen_of(0x6fa648)))
+        .tint(&base_api::trees::YELLOW_LEAVES, muted(yellow_of(0x6fa648)))
+        .tag("animals")
+        .set(&TREES, 0.06)
+        .set(&STAND_TREES, 0.3)
+        .set(&RIVERSIDE_TREES, 0.3)
+        .set(&GRASS_COVER, vitals::forage::grass_cover("base:wooded_parkland").unwrap_or(vitals::forage::GRASS_COVER_ELSE))
+        .set_text(&TREE_KINDS, "base:aspen_log:6 base:spruce_log:1");
+    // Autumn hardwood forest (variety C2): New England's northern hardwoods, Hubbard Brook's, the
+    // forest's cool end: red maples among yellow birches, a few oaks and spruces. Green as the
+    // forest in summer; in autumn scarlet maples, gold birches and russet oaks side by side.
+    r.biome(&WOODLAND_HARDWOODS)
+        .tint(water, WATER_TINT)
+        .set(&CLIMATE, base_api::climate("base:woodland_hardwoods"))
+        .set(&BOULDERS, 0.15)
+        .cooled("temperature", land::TAIGA_BELOW..land::HARDWOODS, land::BIOME_COOLING, SEA)
+        .humidity(land::FOREST_HUMIDITY..)
+        .surface("grass", "dirt", 3)
+        .tint(grass, muted(0x72b058))
+        .tint(foliage, muted(0x53a334))
+        .tint(&base_api::trees::EVERGREEN, muted(evergreen_of(0x53a334)))
+        .tint(&base_api::trees::YELLOW_LEAVES, muted(yellow_of(0x53a334)))
+        .tint(&base_api::trees::RED_LEAVES, muted(0x53a334))
+        .tag("forest")
+        .tag("animals")
+        .set(&TREES, 0.55)
+        .set(&RIVERSIDE_TREES, 0.2)
+        .set(&STAND_TREES, 0.12)
+        .set(&GRASS_COVER, vitals::forage::grass_cover("base:woodland_hardwoods").unwrap_or(vitals::forage::GRASS_COVER_ELSE))
+        .set_text(&TREE_KINDS, "base:maple_log:4 base:birch_log:2 base:oak_log:1 base:spruce_log:1")
+        .set_text(&RIVERSIDE_KINDS, "base:alder_log:1 base:maple_log:1");
+    // Heather moor (variety C5): the North York Moors' uplands, heather to the horizon (purple in
+    // late summer), gorse thickets, bracken on the slopes, peat and bare stony ground, a few lone
+    // Scots pines (spruce stands in) and birches. Dark olive-brown moor grass, the wind's open
+    // country: a tawny 0x8c9a58 read as a pale dry steppe in the summer sun (mo1, 12-03), and
+    // 0x707a44 still as yellow-olive (rw2), and 0x5c5836 only 11 % darker on sunlit grass at noon
+    // (md1: the look's tonemap squeezes the bright end); 0x48442a is purple moor grass under
+    // heather, red and green near even so it reads brown, not green (Ronald via Manager: "Yes,
+    // darker", 12-03).
+    r.biome(&YORKSHIRE_MOOR)
+        .tint(water, WATER_TINT)
+        .set(&CLIMATE, base_api::climate("base:yorkshire_moor"))
+        .set(&BOULDERS, 0.4)
+        .surface("grass", "dirt", 2)
+        .tint(grass, muted(0x48442a))
+        .tint(foliage, muted(0x6a8a40))
+        .tint(&base_api::trees::EVERGREEN, muted(evergreen_of(0x6a8a40)))
+        .tint(&base_api::trees::YELLOW_LEAVES, muted(yellow_of(0x6a8a40)))
+        .tint(&base_api::trees::RED_LEAVES, muted(0x6a8a40))
+        .tag("animals")
+        .set(&TREES, 0.015)
+        .set(&STAND_TREES, 0.1)
+        .set(&RIVERSIDE_TREES, 0.15)
+        .set(&GRASS_COVER, vitals::forage::grass_cover("base:yorkshire_moor").unwrap_or(vitals::forage::GRASS_COVER_ELSE))
+        .set_text(&TREE_KINDS, "base:spruce_log:2 base:birch_log:1")
+        .set_text(&RIVERSIDE_KINDS, "base:alder_log:2 base:birch_log:1")
+        .set_text(&FLOWERS, "base:heather");
+    // Cypress swamp (variety C7): the Okefenokee, the swamps' cooler, warm-temperate end. Bald
+    // cypresses on buttressed feet in black water (dark, tea-stained), their knees round them,
+    // Spanish moss hanging from the crowns (`vitals::layers`), the needles russet in autumn
+    // (`vitals::wild::LEAVES`: the swamp cypress turns orange); a few oaks (the live oaks of the
+    // islands) on the higher ground. Its climate holds it on the swamps' low land with its own
+    // patches (`base_api::land::CYPRESS_AREA`, `land.rs`).
+    r.biome(&ZZ_CYPRESS_SWAMP)
+        .set(&CLIMATE, base_api::climate("base:zz_cypress_swamp"))
+        .cooled("temperature", land::CYPRESS_COLD..land::SWAMP.0, land::BIOME_COOLING, SEA)
+        .humidity(land::CYPRESS_WET..)
+        .surface("grass", "dirt", 3)
+        .tint(grass, muted(0x637a3a))
+        .tint(foliage, muted(0x5f8a3a))
+        .tint(&base_api::trees::EVERGREEN, muted(evergreen_of(0x5f8a3a)))
+        .tint(&base_api::trees::YELLOW_LEAVES, muted(yellow_of(0x5f8a3a)))
+        .tint(&base_api::trees::RED_LEAVES, muted(0x5f8a3a))
+        .tint(water, 0x3b3826)
+        .tag("wet")
+        .tag("animals")
+        .set(&TREES, 0.35)
+        .set(&STAND_TREES, 0.2)
+        .set(&RIVERSIDE_TREES, 0.4)
+        .set(&GRASS_COVER, vitals::forage::grass_cover("base:zz_cypress_swamp").unwrap_or(vitals::forage::GRASS_COVER_ELSE))
+        .set_text(&TREE_KINDS, "animals:swamp_cypress_log:6 base:oak_log:1")
+        .set_text(&RIVERSIDE_KINDS, "animals:swamp_cypress_log");
     r.biome(&OCEAN)
         .tint(grass, muted(ENGINE_GRASS))
         .tint(foliage, muted(ENGINE_FOLIAGE))
@@ -425,6 +566,12 @@ pub fn register(r: &mut Registry) {
         if l.lianas > 0.0 {
             r.edit(b()).set(&LIANAS, l.lianas);
         }
+        if l.hanging_moss > 0.0 {
+            r.edit(b()).set(&HANGING_MOSS, l.hanging_moss);
+        }
+        if l.knees > 0.0 {
+            r.edit(b()).set(&CYPRESS_KNEES, l.knees);
+        }
         if l.gaps > 0.0 {
             r.edit(b()).set(&TREEFALL, l.gaps);
         }
@@ -469,8 +616,9 @@ pub fn register(r: &mut Registry) {
     r.scatter(&GIANT_SITES)
         .spacing(24)
         .reach(12)
-        // Giants rise higher than the default reach (Weft's 32 up).
-        .reach_y(96, 16)
+        // Giants rise higher than the default reach (Weft's 32 up): the coast redwood to some 107
+        // (`tree_recipes::REDWOOD`).
+        .reach_y(120, 16)
         .ground("#plant_soil")
         .density(&GIANT_TREES)
         .thin_by_height(land::treeline_thin(), land::TREELINE_THIN_PER_BLOCK, SEA)
@@ -498,10 +646,31 @@ pub fn register(r: &mut Registry) {
         .thin_share(land::riverside_share)
         .thin_by_height(land::treeline_thin(), land::TREELINE_THIN_PER_BLOCK, SEA)
         .impostor()
-        .plan(tree);
+        .plan(riverside_tree);
+    // The same along the desert's washes, on their sand (`WASH_TREES`, variety B9: the palo verdes;
+    // on plant soil only, the gallery woods' scatter put none there, the 5090 find 12-04).
+    r.scatter(&WASH_SITES)
+        .spacing(5)
+        .reach(8)
+        .reach_y(48, 16)
+        .ground("#sand")
+        .density(&WASH_TREES)
+        .thin_share(land::riverside_share)
+        .thin_by_height(land::treeline_thin(), land::TREELINE_THIN_PER_BLOCK, SEA)
+        .impostor()
+        .plan(riverside_tree);
     // Wild cherries in groves (`CHERRY_TREES`): a site per 4 x 4 cell only in the grove patches (a
     // noise some 320 blocks across, about 1.8% of the ground), among the forest's trees; a little taller than the oaks, so
     // their spring blossom shows over the canopy.
+    // Saguaros on the desert's sand (`SAGUAROS`, variety B11), standing alone, far apart.
+    r.scatter(&SAGUARO_SITES)
+        .spacing(6)
+        .reach(2)
+        .reach_y(16, 0)
+        .ground("#sand")
+        .density(&SAGUAROS)
+        .impostor()
+        .plan(saguaro);
     r.scatter(&CHERRY_SITES)
         .spacing(4)
         .reach(8)

@@ -26,8 +26,17 @@ pub static GRASS_COVER: Component<f32> = Component::named("grass");
 /// The logs of the trees a biome grows, with weights: `"base:birch_log:1 base:oak_log:4"`
 /// (oaks where unset).
 pub static TREE_KINDS: Component<BlockList> = Component::named("tree_kinds");
+/// The trees on a biome's banks (`RIVERSIDE_TREES`), with weights (its `TREE_KINDS` where unset):
+/// the alders by the water (variety B6).
+pub static RIVERSIDE_KINDS: Component<BlockList> = Component::named("riverside_kinds");
+/// Trees along the dry washes (variety B9, the palo verdes): like `RIVERSIDE_TREES`, on a bank's
+/// sand, where `RIVERSIDE_SITES` (on plant soil) never grow; a biome's `RIVERSIDE_KINDS`.
+pub static WASH_TREES: Component<f32> = Component::named("wash_trees");
 /// Flowers a biome grows, picked evenly (`"base:dandelion base:rose"` where unset).
 pub static FLOWERS: Component<BlockList> = Component::named("flowers");
+/// How flowery a biome's meadows are, 0 to 1 (0 where unset): at 1 its flower patches are half
+/// again as wide and twice as thick (the alpine turf, variety C6).
+pub static FLOWER_RICH: Component<f32> = Component::named("flower_rich");
 /// Giant trees (a sequoia grove's): the chance of one per 24 x 24 cell, and which (logs with a
 /// recipe, `tree_recipes`), in a scatter of their own so distant terrain draws them at their own
 /// height, not averaged with the small trees.
@@ -44,6 +53,8 @@ pub static SHRUB_KINDS: Component<BlockList> = Component::named("shrub_kinds");
 /// Wild cherries in their groves (`vitals::wild::CHERRY_GROVES`): the chance per 4 x 4 cell in a
 /// grove patch.
 pub static CHERRY_TREES: Component<f32> = Component::named("cherry_trees");
+/// Saguaros (variety B11), the chance of one per 6 x 6 cell on a biome's sand (none where unset).
+pub static SAGUAROS: Component<f32> = Component::named("saguaros");
 /// Young trees of the biome's `YOUNG_KINDS` (else its `TREE_KINDS`), the chance per 5 x 5 cell,
 /// out of the thick stands.
 pub static YOUNG_TREES: Component<f32> = Component::named("young_trees");
@@ -55,6 +66,10 @@ pub static MUSHROOMS: Component<BlockList> = Component::named("mushrooms");
 pub static MUSHROOM_COVER: Component<f32> = Component::named("mushroom_cover");
 /// The share of a biome's trees with lianas hanging from their crowns (`vitals::layers`).
 pub static LIANAS: Component<f32> = Component::named("lianas");
+/// The share of a biome's trees with Spanish moss hanging from their crowns, and of its swamp
+/// cypresses with knees round their feet (`vitals::layers`, variety C7).
+pub static HANGING_MOSS: Component<f32> = Component::named("hanging_moss");
+pub static CYPRESS_KNEES: Component<f32> = Component::named("cypress_knees");
 /// Treefall gaps (`vitals::layers`): the chance a 48-block cell holds one.
 pub static TREEFALL: Component<f32> = Component::named("treefall");
 /// The share of a biome's tall grass that grows two blocks tall (`TALL_GRASS_DOUBLE`).
@@ -88,6 +103,19 @@ pub static SEQUOIA_GROVE: Biome = Biome::named("sequoia_grove");
 /// Old-growth forest (`base_api::land::OLD_GROWTH_AREA`): the closed canopy of old oaks in
 /// Bliss's comparison shots, rivers and lakes through it.
 pub static OLD_GROWTH_FOREST: Biome = Biome::named("old_growth_forest");
+/// Coast redwood forest (`base_api::land::REDWOODS_AREA`, variety D). Named to sort after every
+/// other base biome (ids go by name: one in the middle would shift the others' and re-roll their
+/// weather in every saved test spot).
+pub static WESTERN_REDWOODS: Biome = Biome::named("western_redwoods");
+/// Aspen parkland (`base_api::land::PARKLAND`, variety C3), named to sort after the redwoods.
+pub static WOODED_PARKLAND: Biome = Biome::named("wooded_parkland");
+/// Autumn hardwood forest (`base_api::land::HARDWOODS`, variety C2), named to sort after the parkland.
+pub static WOODLAND_HARDWOODS: Biome = Biome::named("woodland_hardwoods");
+/// Heather moor (`base_api::land::MOOR_AREA`, variety C5), named to sort after the hardwoods.
+pub static YORKSHIRE_MOOR: Biome = Biome::named("yorkshire_moor");
+/// Cypress swamp (`base_api::land::CYPRESS_AREA`, variety C7), named (`zz_`) to sort after every
+/// other base biome.
+pub static ZZ_CYPRESS_SWAMP: Biome = Biome::named("zz_cypress_swamp");
 /// Import only (`mcimport::map::biome`, lod-ab 11-28): Minecraft biomes ours has no match for, so
 /// a Minecraft world keeps their colours (`seasons::mc_foliage`). No rule places them in our
 /// worldgen. The `_dark` swamps are the columns where Minecraft's swamp grass noise gives its
@@ -110,12 +138,14 @@ pub static BEACH: Biome = Biome::named("beach");
 pub static DEEP_CAVES: Biome = Biome::named("deep_caves");
 pub(super) static TREE_SITES: Feature = Feature::named("trees");
 pub(super) static CHERRY_SITES: Feature = Feature::named("cherry_trees");
+pub(super) static SAGUARO_SITES: Feature = Feature::named("saguaros");
 pub(super) static STAND_SITES: Feature = Feature::named("stand_trees");
 pub(super) static GIANT_SITES: Feature = Feature::named("giant_trees");
 pub(super) static BOULDER_SITES: Feature = Feature::named("boulders");
 pub(super) static SHRUB_SITES: Feature = Feature::named("shrubs");
 pub(super) static YOUNG_SITES: Feature = Feature::named("young_trees");
 pub(super) static RIVERSIDE_SITES: Feature = Feature::named("riverside_trees");
+pub(super) static WASH_SITES: Feature = Feature::named("wash_trees");
 pub(super) static LOGS: Tag = Tag::named("logs");
 pub(super) static LEAVES: Tag = Tag::named("leaves");
 pub(super) static WET: Tag = Tag::named("wet");

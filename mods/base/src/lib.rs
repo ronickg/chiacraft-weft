@@ -60,6 +60,7 @@ mod player;
 mod player_sounds;
 mod recipes;
 mod redstone;
+pub mod remix_clouds;
 mod ruins;
 mod seasons;
 mod settings_ui;
@@ -136,6 +137,12 @@ fn init(r: &mut Registry) {
         r.creative_tab(tab, icon);
     }
     blocks::register(r);
+    {
+        use base_api::resources::*;
+        use weft_sdk::resource::{LIQUID_CONDUIT, LITRE, register};
+        register(r, &WATER, &LIQUID_CONDUIT, &WATER_TANK, LITRE);
+        register(r, &LAVA, &LIQUID_CONDUIT, &LAVA_TANK, LITRE);
+    }
     commands::register(r);
     wild::register(r);
     crops::register(r);

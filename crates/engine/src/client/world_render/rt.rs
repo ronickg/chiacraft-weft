@@ -301,7 +301,8 @@ pub(super) fn pre_pipelines(gpu: &mut dyn Backend, shader: &Shader) -> Option<[P
 /// 20; x `i32::MIN` empty); then the lights, each its place from the cube's corner plus 16 (6 bits
 /// an axis, the light may be in a cube next to it), its light per channel (4 bits each) and bit 30
 /// when it is a small light (an entity's: a torch's flame), not a whole glowing block; then
-/// (chiacraft) each listed light's strength in quarters (`Mesh::lights`, bits 0-3) and its texture
+/// (chiacraft) each listed light's strength in quarters (`Mesh::lights`, bits 0-3), bit 4 when it is
+/// a flame's (living fire: it flickers), and its texture
 /// plus 1 (bits 8-31, 0 none: the pack tints the traced light by it), a word each in the same
 /// order, at [1] words past the lights' start.
 ///
@@ -361,6 +362,88 @@ fn pt_flags() -> u32 {
         | on("core:pt_nee_near_cap") << 12
         | u32::from(pt_lamp_reach() > 1.0) << 13
 }
+/// chiacraft (rt-accuracy): `core:pt_probe`, frames to average the path tracer's own output over
+/// (`pt_out`: per pixel the diffuse light, the specular light and the air's light, linear, before
+/// the denoiser, the air's transmittance and the tone curve) into a file beside the shots,
+/// `pt_probe_<n>.bin`; 0 off. The setting goes back to 0 when the file is written. For the
+/// physical-correctness scenes (`notes/RT_ACCURACY.md`): a scene's numbers, not a picture's.
+fn pt_probe_frames() -> u32 {
+    crate::config::by_name("core:pt_probe")
+        .map_or(0.0, crate::config::get)
+        .max(0.0) as u32
+}
+/// Whether `pt_out` is made readable by the CPU (once a probe asked, for the rest of the run).
+static PT_OUT_READBACK: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// A probe's sums: the size, the frames to skip (buffers made or resized since: not yet written),
+/// the frames summed, the sums (12 a pixel), and how many files were written this run.
+struct PtProbe {
+    size: (u32, u32),
+    skip: u32,
+    frames: u32,
+    sum: Vec<f64>,
+    files: u32,
+}
+static PT_PROBE: std::sync::Mutex<PtProbe> = std::sync::Mutex::new(PtProbe { size: (0, 0), skip: 0, frames: 0, sum: Vec::new(), files: 0 });
+fn pt_probe_restart() {
+    let mut p = PT_PROBE.lock().unwrap_or_else(|e| e.into_inner());
+    p.frames = 0;
+    p.sum.clear();
+    p.skip = 4;
+}
+/// One frame's `pt_out` (`bytes`, 48 a pixel) into the probe; the file once `core:pt_probe` frames
+/// are in. `in_flight`: frames before a new buffer holds a finished trace.
+fn pt_probe_take(bytes: &[u8], size: (u32, u32), in_flight: u32, debug: u32) {
+    let want = pt_probe_frames();
+    let mut p = PT_PROBE.lock().unwrap_or_else(|e| e.into_inner());
+    let floats = size.0 as usize * size.1 as usize * 12;
+    if p.size != size || p.sum.len() != floats {
+        p.size = size;
+        p.sum = vec![0.0; floats];
+        p.frames = 0;
+        p.skip = p.skip.max(in_flight + 1);
+    }
+    if p.skip > 0 {
+        p.skip -= 1;
+        return;
+    }
+    if bytes.len() < floats * 4 {
+        return;
+    }
+    for (s, c) in p.sum.iter_mut().zip(bytes.chunks_exact(4)) {
+        let v = f32::from_le_bytes([c[0], c[1], c[2], c[3]]);
+        if v.is_finite() {
+            *s += v as f64;
+        }
+    }
+    p.frames += 1;
+    if p.frames < want {
+        return;
+    }
+    let dir = crate::app::api::launch_options()
+        .get("shot-dir")
+        .map_or_else(|| std::path::PathBuf::from("."), std::path::PathBuf::from);
+    let path = dir.join(format!("pt_probe_{}.bin", p.files));
+    let k = 1.0 / p.frames as f64;
+    let mut out = Vec::with_capacity(24 + floats * 4);
+    out.extend_from_slice(b"PTPROBE1");
+    for w in [size.0, size.1, p.frames, debug] {
+        out.extend_from_slice(&w.to_le_bytes());
+    }
+    for s in &p.sum {
+        out.extend_from_slice(&((s * k) as f32).to_le_bytes());
+    }
+    match std::fs::write(&path, &out) {
+        Ok(()) => log::info!("pt probe written: {} ({}x{}, {} frames, debug {debug})", path.display(), size.0, size.1, p.frames),
+        Err(e) => log::error!("pt probe {}: {e}", path.display()),
+    }
+    p.files += 1;
+    p.frames = 0;
+    p.sum.iter_mut().for_each(|s| *s = 0.0);
+    if let Some(id) = crate::config::by_name("core:pt_probe") {
+        crate::config::set(id, 0.0);
+    }
+}
+
 /// chiacraft: what the radiance cache's light depends on among the settings: the tracer's flags,
 /// the lamps' reach and emission, and the pack's options (its look), hashed.
 fn pt_cache_key() -> u64 {
@@ -456,7 +539,9 @@ fn light_words(lights: &FxHashMap<IVec3, Vec<u64>>, reach: f32) -> Vec<u32> {
                 if level > 0 {
                     let o = (p - lo + IVec3::splat(16)).as_uvec3();
                     let word = o.x | o.y << 6 | o.z << 12 | (w >> 12 & 0xFFF) << 18 | (w >> 24 & 1) << 30 | u32::from(field(p)) << 31;
-                    near.push((level, word, (w >> 25 & 15) | tex.min(0xFF_FFFF) << 8));
+                    // (chiacraft, living fire) Bit 4 of the second word: a flame's light, which
+                    // flickers (`Mesh::lights` bit 29).
+                    near.push((level, word, (w >> 25 & 15) | (w >> 29 & 1) << 4 | tex.min(0xFF_FFFF) << 8));
                 }
             }
         }
@@ -764,14 +849,30 @@ impl WorldRenderer {
         }
         let n = size.0 * size.1;
         // On the GPU only, one a frame slot, grown to the world's size: three texels a pixel.
+        // (chiacraft, rt-accuracy: read back by the CPU too once `core:pt_probe` asks, `pt_probe`.)
         const STRIDE: u64 = 48;
+        let probing = pt_probe_frames() > 0;
+        if probing && !PT_OUT_READBACK.swap(true, std::sync::atomic::Ordering::Relaxed) {
+            // Made again readable: the old ones are dropped below as too small.
+            self.pt_out.iter_mut().for_each(|o| o.1 = 0);
+        }
+        let out_usage =
+            if PT_OUT_READBACK.load(std::sync::atomic::Ordering::Relaxed) { usage::STORAGE | usage::READBACK } else { usage::STORAGE };
         while self.pt_out.len() < gpu.frames_in_flight() {
             self.pt_out
-                .push((gpu.create_buffer(STRIDE, usage::STORAGE, "path traced"), 1));
+                .push((gpu.create_buffer(STRIDE, out_usage, "path traced"), 1));
         }
         if self.pt_out[slot].1 < n {
             gpu.destroy_buffer(self.pt_out[slot].0);
-            self.pt_out[slot] = (gpu.create_buffer(n as u64 * STRIDE, usage::STORAGE, "path traced"), n);
+            self.pt_out[slot] = (gpu.create_buffer(n as u64 * STRIDE, out_usage, "path traced"), n);
+            pt_probe_restart();
+        }
+        if probing {
+            // This slot's buffer holds the trace of its last frame, finished now that the slot is
+            // round again, and is written anew only by the dispatch recorded below.
+            let in_flight = gpu.frames_in_flight() as u32;
+            let words = gpu.mapped(self.pt_out[slot].0);
+            pt_probe_take(&words[..(n as usize * STRIDE as usize).min(words.len())], size, in_flight, debug);
         }
         if self.pt_images.is_none_or(|p| p.2 != size) {
             if let Some((a, b, _)) = self.pt_images.take() {
@@ -1106,7 +1207,7 @@ impl WorldRenderer {
     }
 
     fn mesh_of(&self, key: MeshKey) -> Option<&GpuMesh> {
-        if let Some(m) = self.table_only.get(&key) {
+        if let Some((m, _)) = self.table_only.get(&key) {
             return Some(m);
         }
         let i = *self.meshes.get(&key)?;

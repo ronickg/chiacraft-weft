@@ -62,6 +62,11 @@ pub const LOD_WORDS_PER_TILE: usize = SAMPLES * WORDS;
 const MAX_LEVEL: u32 = i32::BITS - 2 - CELLS.ilog2();
 /// At 32 blocks per cell, fine scenery is left to the more detailed levels.
 const FAR_LEVEL: u32 = 5;
+
+/// chiacraft (converge, 12-04): how long the view stays put before the tiles are picked as from
+/// nothing (`still_pick`): `core:lod_split_keep`'s hold on tiles split on the way in let go, so a
+/// stopped camera ends on one set whatever the path that led to it.
+const STILL_PICK: Duration = Duration::from_millis(250);
 const FAR_TILES_PER_FRAME: usize = 32;
 /// Blocks under the land from where distant terrain is left out.
 const UNDERGROUND: i32 = 32;
@@ -93,6 +98,29 @@ fn block_ring(view: i32) -> i32 {
         .max(0.0) as i32;
     if r == 0 || view <= 0 { 0 } else { view * 16 - 8 + r }
 }
+
+/// chiacraft (ringbudget, 12-03): `core:lod_ring_share` (0.75): the share of the far-tile
+/// budget the selection may fill, in quads, before the block ring's splits stop (`select`). The
+/// rest is room for fades, start-up overlap and spares (`ROOM_SHARE` 0.85 is where `make_room` lets
+/// spares go).
+fn ring_share() -> f64 {
+    config::try_by_name("core:lod_ring_share").map_or(0.75, |id| config::get(id).clamp(0.0, 1.0))
+}
+
+/// A tile's quads before any of its level is made, by level, a little over the means measured on
+/// the import (fcr, fcp2: 7.4-7.8k at level 0, 17.1k at 1, 10-11k above); only until the level's
+/// mean is known. A flat 8k (fcp2) let the first selection, picked before any tile was made, ask
+/// for 12.58M real quads under a 10M cap: uploads failed at once and the floor rose to 7.
+fn guess_quads(level: u32) -> usize {
+    match level {
+        0 => 8_500,
+        1 => 18_500,
+        _ => 12_000,
+    }
+}
+/// chiacraft (ringbudget, 12-03): the share of the far-tile memory the wanted set may fill, in quads;
+/// the rest is room for fades (old and new tiles both held) and start-up overlap, so no upload fails.
+const SELECT_SHARE: f64 = 0.8;
 
 fn split_keep() -> f64 {
     config::try_by_name("core:lod_split_keep").map_or(0.125, |id| config::get(id).max(0.0))
@@ -1890,8 +1918,12 @@ fn add_structures(
                             let (mn, mx) = scaled_edges(lx, lz, scale, mn, mx);
                             let mut r = lod_box(r, mn, mx, extrude);
                             if c.states[block as usize].layer == weft_abi::RenderLayer::Cutout {
-                                let foliage =
-                                    key.level > 0 && leaves.is_some_and(|tag| c.components.has(crate::components::BLOCK, block, tag));
+                                // chiacraft (12-04): leaves at every level, the finest too. Left
+                                // unmarked there (upstream: `key.level > 0`), a level-0 tile's leaves
+                                // came out a flat-coloured box with no tint and no crown light:
+                                // dark blobs past Medium's view of 8 where the next level showed
+                                // green crowns (hv1202 r37, face classes "other covered").
+                                let foliage = leaves.is_some_and(|tag| c.components.has(crate::components::BLOCK, block, tag));
                                 let table = foliage && leaf_table();
                                 let gain = if table {
                                     crate::gpu_layout::lod_leaf_table(biome as u16, tint as u8)
@@ -2254,6 +2286,10 @@ pub struct Lod {
     refill: std::collections::VecDeque<(usize, Vec<Vec<u8>>)>,
     /// Drawn height bounds guide priorities, never conservative visibility bounds.
     ready: FxHashMap<TileKey, ReadyTile>,
+    /// chiacraft (ringbudget, 12-03): each tile's quads as last meshed, uploaded or not, so the
+    /// lod memory line can say what the wanted set would take (a ring past the cubes overflowed the
+    /// budget on the import: fc3b/fc3c).
+    made_quads: FxHashMap<TileKey, u32>,
     cached_heights: cache::Heights,
     cache_misses: FxHashSet<TileKey>,
     memory_min_level: u32,
@@ -2266,10 +2302,20 @@ pub struct Lod {
     /// Tiles wanted, nearest first (the coarser first among tiles as near; chiacraft, lod-ab 11-29), and the view that selected them.
     wanted: Vec<TileKey>,
     wanted_at: Option<LodView>,
+    /// chiacraft (converge, 12-04): when the view last moved (not `similar` to `wanted_at`), and
+    /// whether the pick since is the still one (`STILL_PICK`, no split hysteresis).
+    moved_at: Instant,
+    still_pick: bool,
     // Ordinary-view tiles protected from eviction, and where they were last seen.
     remembered: FxHashMap<TileKey, DVec3>,
     /// chiacraft (lod-ab): spare tiles `make_room` let go, for the churn log.
     room_freed: u64,
+    /// chiacraft (standin-evict, 12-04): tiles `pick` keeps only to stand in for the view's
+    /// unmade roots (the last shown set), not chosen by the view itself: let go when the budget
+    /// is full (`free_standins`).
+    standin: FxHashSet<TileKey>,
+    /// chiacraft (standin-evict): how many `free_standins` let go, for the churn log.
+    standin_freed: u64,
     /// Ready or pending tiles requested exclusively for a magnified view.
     zoom_only: FxHashSet<TileKey>,
     zooming: bool,
@@ -2303,6 +2349,14 @@ pub struct Lod {
     /// What the server said of columns of `columns_dim`.
     columns: Arc<SavedColumns>,
     columns_dim: u32,
+    /// chiacraft (import-wait, 12-03): `columns_dim` has any saved columns yet.
+    columns_seen: bool,
+    /// chiacraft (import-wait, 12-03): an imported dimension whose saved columns have not come yet
+    /// (its index being worked out again on the server, ~440 s for lod_hv7imp), and since when:
+    /// no far tile is wanted there till they come, nor is the far land settled. Before, its
+    /// land was drawn from the formula meanwhile, worldgen in place of the import (mc1202 hv21:
+    /// settled shots of generated land where the castle stands).
+    import_wait: Option<(u32, Instant)>,
     /// chiacraft: `columns` merged per level (`merge`, `core:lod_merge`), and how many times
     /// they changed, so a tile made from older ones keeps nothing stale.
     merged: Arc<merge::Merged>,
@@ -2344,6 +2398,16 @@ struct Fade {
 const MASK_MARGIN: i32 = 3;
 
 impl Lod {
+    /// chiacraft (first-compile-5): the distant tiles' shader once the GPU terrain is up after
+    /// the join (`GpuTerrain::ready_now`): taken up at the next `update` as a world change is, the
+    /// tiles then filling in as after a teleport.
+    pub fn set_shader(&mut self, shader: Option<u64>) {
+        if shader != self.shader {
+            self.shader = shader;
+            self.dim = u32::MAX;
+        }
+    }
+
     pub fn new(jobs: Sender<LodJob>, cache_dir: PathBuf, shader: Option<u64>) -> Lod {
         Lod {
             ground: None,
@@ -2373,9 +2437,14 @@ impl Lod {
             generation: 0,
             pending: FxHashSet::default(),
             wanted: Vec::new(),
+            made_quads: FxHashMap::default(),
             wanted_at: None,
+            moved_at: Instant::now(),
+            still_pick: false,
             remembered: FxHashMap::default(),
             room_freed: 0,
+            standin: FxHashSet::default(),
+            standin_freed: 0,
             zoom_only: FxHashSet::default(),
             zooming: false,
             dirty: false,
@@ -2394,6 +2463,8 @@ impl Lod {
             asked: FxHashSet::default(),
             columns: Arc::default(),
             columns_dim: u32::MAX,
+            columns_seen: false,
+            import_wait: None,
             merged: Arc::default(),
             mesh_form: None,
             near: (IVec2::ZERO, 0),
@@ -2425,6 +2496,10 @@ impl Lod {
             return;
         }
         IMPORTED_DIMS.store(new, std::sync::atomic::Ordering::Relaxed);
+        self.import_wait = (on && !(self.columns_dim == dim && self.columns_seen)).then(|| (dim, Instant::now()));
+        if self.import_wait.is_some() {
+            log::info!("lod: dimension {dim} is imported and its saved columns have not come: far land held till they do");
+        }
         log::info!(
             "lod: dimension {dim} {} an imported world: far forests {}",
             if on { "is" } else { "is not" },
@@ -2442,6 +2517,7 @@ impl Lod {
             // chiacraft (lod-ab, step 2): paged to a swap file past `core:lod_memory` MB.
             self.columns = Arc::new(saved_memory().map_or_else(SavedColumns::default, SavedColumns::paged));
             self.columns_dim = dim;
+            self.columns_seen = false;
             self.merged.clear();
             self.columns_version += 1;
             // One still being made has the columns from before this, so it is made again too.
@@ -2449,6 +2525,13 @@ impl Lod {
             self.stale.extend(self.pending.iter().copied());
         }
         let all = all || part && dim == self.columns_dim;
+        if !cols.is_empty() {
+            self.columns_seen = true;
+            if let Some((_, since)) = self.import_wait.take_if(|(d, _)| *d == dim) {
+                log::info!("lod: dimension {dim}'s saved columns came after {:.1} s: far land shown", since.elapsed().as_secs_f64());
+                self.dirty = true;
+            }
+        }
         let changed = Arc::make_mut(&mut self.columns).set(
             cols.iter()
                 .map(|col| (IVec2::new(col.x, col.z), (col.top != u32::MAX).then_some(col))),
@@ -2485,9 +2568,12 @@ impl Lod {
     /// (`Client::take_lod_columns`) was added after other frames: the merged cells are made again
     /// and the tiles over its area (`lo..=hi`, block columns) that were made or asked since are
     /// made again. In one frame, as all parts came before, no tile was made in between.
+    /// chiacraft (v64-speed): only the merged cells over the area are made again; all of them
+    /// cleared at each slice freed ~1 GB at view 64 (an 842 ms frame in flight).
     pub fn columns_area_changed(&mut self, lo: IVec2, hi: IVec2) {
-        self.merged.clear();
         self.columns_version += 1;
+        self.merged
+            .forget_area(lo, hi, self.columns_version, MAX_LEVEL);
         if self.ready.is_empty() && self.pending.is_empty() {
             return;
         }
@@ -2895,7 +2981,10 @@ impl Lod {
             }
             // chiacraft (lod-ab fast flight, 11-29): room first, from tiles nothing needs now.
             match &result {
-                Ok(BuiltTile::Meshed(m)) => self.make_room(key, m.quads.len(), false, render),
+                Ok(BuiltTile::Meshed(m)) => {
+                    self.made_quads.insert(key, m.quads.len() as u32);
+                    self.make_room(key, m.quads.len(), false, render)
+                }
                 Ok(BuiltTile::Far(..)) => self.make_room(key, 0, true, render),
                 Ok(BuiltTile::Dropped(_)) | Err(_) => {}
             }
@@ -2912,7 +3001,10 @@ impl Lod {
                             self.ready.values().map(|t| t.quads).sum::<usize>(),
                             self.memory_min_level
                         );
-                        self.memory_pressure(key, |k| render.remove_lod(k));
+                        // chiacraft (standin-evict): stand-ins go before the detail does.
+                        if self.free_standins(Some(key), render, |r| r.lod_budget_used() <= ROOM_SHARE) == 0 {
+                            self.memory_pressure(key, |k| render.remove_lod(k));
+                        }
                         break;
                     }
                     ReadyTile { y: m.y, quads: m.quads.len(), last_used: self.generation, far: false }
@@ -2920,7 +3012,9 @@ impl Lod {
                 Ok(BuiltTile::Far(key, custom)) => {
                     far_built += 1;
                     if !render.upload_far_lod(gpu, key, custom) {
-                        self.memory_pressure(key, |k| render.remove_lod(k));
+                        if self.free_standins(Some(key), render, |r| r.lod_budget_used() <= ROOM_SHARE) == 0 {
+                            self.memory_pressure(key, |k| render.remove_lod(k));
+                        }
                         break;
                     }
                     // The height envelope is only a priority hint. Geometry stays on the GPU.
@@ -2977,12 +3071,51 @@ impl Lod {
             && at <= Instant::now()
         {
             let used = render.lod_budget_used();
-            if used < 0.5 {
+            // chiacraft (ringbudget, 12-03): also down a step while the tiles the view wants fit under
+            // `select`'s cap, which then holds the finer set too (a failure again only doubles the
+            // wait): with the wanted set held near 0.8 of the budget, `used` (spares too) stayed over
+            // 0.5 and one failed upload kept the floor up all run (fdt: core:lod_detail 6, floor 2
+            // for 20 minutes, wanted 0.77-0.80).
+            let wanted: usize = self
+                .wanted
+                .iter()
+                .filter_map(|k| self.made_quads.get(k))
+                .map(|&q| q as usize)
+                .sum();
+            let wanted_share = wanted as f64 / super::world_render::lod_budget_quads() as f64;
+            // chiacraft (standin-evict, 12-04): straight to 0 while the wanted set fits under
+            // `select`'s cap, which holds the finer set under the budget by itself. One step a try
+            // took 60-80 s from floor 3 or 2 after bm1_max's teleports (20-40 s waits), with the
+            // view wanting 13-55% of the budget all along.
+            if wanted_share <= SELECT_SHARE + 0.02 {
+                self.memory_min_level = 0;
+                self.dirty = true;
+            } else if used < 0.5 {
                 self.memory_min_level -= 1;
                 self.dirty = true;
             }
-            log::info!("lod memory floor {} (budget {:.0}% used, next try in {:?})", self.memory_min_level, used * 100.0, wait);
+            log::info!(
+                "lod memory floor {} (budget {:.0}% used, wanted {:.0}%, next try in {:?})",
+                self.memory_min_level,
+                used * 100.0,
+                wanted_share * 100.0,
+                wait
+            );
             self.memory_recover = (self.memory_min_level > 0).then(|| (Instant::now() + wait, wait));
+        }
+        // chiacraft (converge, 12-04): fcv, three like runs of one pose (gland ft0, seed 1, view
+        // 32): two settled on 1173 tiles, one on 1142, its far band 32k pixels apart. Each split held
+        // by `core:lod_split_keep` (up to 12.5% over the tile budget) kept whatever the way in had
+        // split, so more than one set was stable. Once the view has stood `STILL_PICK`, picked again
+        // without the hold; its first move brings the hold back.
+        if self.wanted_at.is_some_and(|v| selection.similar(v)) {
+            if !self.still_pick && self.moved_at.elapsed() >= STILL_PICK {
+                self.still_pick = true;
+                self.dirty = true;
+            }
+        } else {
+            self.moved_at = Instant::now();
+            self.still_pick = false;
         }
         let changed = self.dirty
             || released
@@ -3053,6 +3186,14 @@ impl Lod {
         let floor = self.memory_min_level.min(self.max_level);
         LOD_SETTLED.store(
             self.terrain.is_some()
+                // chiacraft (ringbudget, 12-03): not while a failed upload holds the memory floor up:
+                // its tiles are coarser than the view wants (fc3c's first C1 shot, 64-block slabs
+                // under floor 6, counted settled).
+                && self.memory_min_level == 0
+                // chiacraft (converge): nor before the still pick (one set for a pose).
+                && self.still_pick
+                // chiacraft (import-wait): nor while an imported dimension's saved columns are awaited.
+                && self.import_wait.is_none_or(|(d, _)| d != self.dim)
                 && self.pending.is_empty()
                 // Stale tiles the view no longer wants wait for the trim, never for a remake.
                 && !self.wanted.iter().any(|k| self.stale.contains(k))
@@ -3310,6 +3451,69 @@ impl Lod {
             freed += 1;
         }
         self.room_freed += freed;
+        if render.lod_share_after(key, quads, far) > ROOM_SHARE {
+            self.free_standins(Some(key), render, |r| r.lod_share_after(key, quads, far) <= ROOM_SHARE);
+        }
+    }
+
+    /// chiacraft (standin-evict, 12-04): lets go of stand-ins (`standin`: the last shown set, kept
+    /// while the view's own roots are unmade) until `enough`, off-screen first, then the finest and
+    /// farthest. bm1_max: after a wide view had filled the whole budget (12.58M quads), a teleport
+    /// kept that view's tiles as stand-ins, which `make_room` and `memory_pressure` never let go:
+    /// every new upload failed, the floor rose to 2-3 and stepped down every 20-40 s, and the far
+    /// tiles took 73 and 112 s to finish (cubes 2 s). A stand-in on screen let go leaves its
+    /// ground to the coarser tiles until the view's own tiles come, as at a first load.
+    fn free_standins(
+        &mut self,
+        except: Option<TileKey>,
+        render: &mut super::world_render::WorldRenderer,
+        enough: impl Fn(&super::world_render::WorldRenderer) -> bool,
+    ) -> usize {
+        let Some(view) = self.wanted_at else { return 0 };
+        let mut fading: FxHashSet<TileKey> = FxHashSet::default();
+        for (&parent, fade) in &self.transitions {
+            fading.insert(parent);
+            fading.extend(&fade.fine);
+        }
+        let planes = super::world_render::projection_planes(view.projection);
+        let p = glam::DVec2::new(view.pos.x, view.pos.z);
+        let mut old: Vec<(bool, u32, std::cmp::Reverse<u64>, TileKey)> = self
+            .standin
+            .iter()
+            .filter(|k| Some(**k) != except && !fading.contains(k))
+            .filter_map(|&k| {
+                let tile = self.ready.get(&k)?;
+                let origin = k.origin();
+                let min = (DVec3::new(origin.x as f64, tile.y.0 as f64, origin.y as f64) - view.pos).as_vec3();
+                let max = (DVec3::new(origin.x as f64 + k.size() as f64, tile.y.1 as f64, origin.y as f64 + k.size() as f64) - view.pos)
+                    .as_vec3();
+                let on_screen = view.area(min, max, &planes) > 0.0;
+                Some((on_screen, k.level, std::cmp::Reverse(k.distance(p).0.to_bits()), k))
+            })
+            .collect();
+        old.sort_unstable();
+        let mut freed = FxHashSet::default();
+        for (_, _, _, k) in old {
+            if enough(render) {
+                break;
+            }
+            self.ready.remove(&k);
+            self.remembered.remove(&k);
+            self.standin.remove(&k);
+            if !self.pending.contains(&k) {
+                self.zoom_only.remove(&k);
+            }
+            render.remove_lod(k);
+            self.churn[6] += 1;
+            freed.insert(k);
+        }
+        if !freed.is_empty() {
+            // Not asked again for this view: `pick` chose them only to stand in.
+            self.wanted.retain(|k| !freed.contains(k));
+            self.standin_freed += freed.len() as u64;
+            self.dirty = true;
+        }
+        freed.len()
     }
 
     fn trim(&mut self, needed: &FxHashSet<TileKey>, render: &mut super::world_render::WorldRenderer) {
@@ -3823,11 +4027,35 @@ impl Lod {
         }
         let mut leaves = tree.len();
         let mut refused = 0;
+        // chiacraft (ringbudget, 12-03): the ring's splits are held to the far-tile memory, in
+        // quads: each tile's as last meshed, else its level's mean among the tiles made. At view 32
+        // on the import the ring at 96 wanted 11.5-11.8M of the 12.58M quads (fcr; 6.4-7.7M without
+        // it), and any fade or start-up overlap then failed an upload and raised the floor (fc3c:
+        // 64-block slabs). Ring splits stop at `ring_share()` of the budget; the nearest, largest
+        // tiles split first, so the ground just past the cubes keeps its blocks.
+        let mean = {
+            let mut sum = [(0usize, 0usize); MAX_LEVEL as usize + 1];
+            for (k, &q) in &self.made_quads {
+                let e = &mut sum[k.level as usize];
+                *e = (e.0 + q as usize, e.1 + 1);
+            }
+            sum.map(|(q, n)| q.checked_div(n).unwrap_or(0))
+        };
+        let quads_of = |k: &TileKey| -> usize {
+            self.made_quads
+                .get(k)
+                .map_or_else(|| if mean[k.level as usize] > 0 { mean[k.level as usize] } else { guess_quads(k.level) }, |&q| q as usize)
+        };
+        let cap = (super::world_render::lod_budget_quads() as f64 * ring_share()) as usize;
+        let mut quads: usize = tree.iter().map(quads_of).sum();
+        let mut ring_held = 0;
+        let total_cap = (super::world_render::lod_budget_quads() as f64 * SELECT_SHARE) as usize;
+        let mut total_held = 0;
         // chiacraft (lod-ab, 12-01): `core:lod_split_keep` (0.125): a tile split now (shown finer)
         // stays split while the tree is within the budget and this share over it; a new split needs the
         // budget itself. Without the gap, two tiles near the budget's edge traded places as the camera
         // moved a little, and a distant mountain flipped between a smooth hill and its spires.
-        let keep = split_keep();
+        let keep = if self.still_pick { 0.0 } else { split_keep() };
         let split_now: FxHashSet<TileKey> = if keep > 0.0 {
             let mut set = FxHashSet::default();
             for &k in &self.frontier {
@@ -3852,11 +4080,31 @@ impl Lod {
             // level 0 (1-block cells) over the budget, so the first tiles past the cubes are as fine
             // as they are (lc13: level 1-2 there at fov 70, their crowns 2-4-block boxes).
             let in_ring = key.level > 0 && (key.distance(p).0 as i32) < view.ring;
-            if !in_ring && leaves + count - 1 > limit {
+            let added = children
+                .iter()
+                .flatten()
+                .map(quads_of)
+                .sum::<usize>()
+                .saturating_sub(quads_of(&key));
+            // chiacraft (ringbudget, 12-03): no split at all past `SELECT_SHARE` of the budget. fcp: the
+            // ring cap alone held only splits over the tile count; under it the ring's level-0 tiles
+            // still split, the wanted set reached 12.62M of 12.58M, uploads failed and the floor rose
+            // to 6 (lod_settled never held, 300 s per pose).
+            if quads + added > total_cap {
+                refused += 1;
+                total_held += 1;
+                continue;
+            }
+            let ring_room = in_ring && quads + added <= cap;
+            if in_ring && !ring_room {
+                ring_held += 1;
+            }
+            if !ring_room && leaves + count - 1 > limit {
                 refused += 1;
                 continue;
             }
             leaves = leaves + count - 1;
+            quads += added;
             for child in children.into_iter().flatten() {
                 tree.insert(child);
                 if let Some(candidate) = priority(child) {
@@ -3865,7 +4113,13 @@ impl Lod {
             }
         }
         if flap_log() {
-            log::info!("lod budget: {leaves} leaves of {budget}, {refused} splits refused, tree {}", tree.len());
+            log::info!(
+                "lod budget: {leaves} leaves of {budget}, {refused} splits refused, tree {}, ~{:.2}M quads (ring cap {:.2}M, {ring_held} ring splits held; total cap {:.2}M, {total_held} splits held)",
+                tree.len(),
+                quads as f64 / 1e6,
+                cap as f64 / 1e6,
+                total_cap as f64 / 1e6
+            );
         }
         tree
     }
@@ -3876,6 +4130,10 @@ impl Lod {
             .ilog2()
             .saturating_sub(CELLS.ilog2())
             .clamp(1, MAX_LEVEL);
+        if self.import_wait.is_some_and(|(d, _)| d == self.dim) {
+            self.wanted.clear();
+            return FxHashSet::default();
+        }
         let (mut needed, wide) = match normal {
             Some(wide) if !view.similar(wide) => (self.select(view, heights), Some(self.select(wide, heights))),
             _ => (self.select(normal.unwrap_or(view), heights), None),
@@ -3894,6 +4152,7 @@ impl Lod {
         );
         self.zoom_only
             .retain(|key| !self.remembered.contains_key(key));
+        self.standin.clear();
         if needed
             .iter()
             .any(|k| k.level == self.max_level && !self.ready.contains_key(k))
@@ -3905,7 +4164,9 @@ impl Lod {
                 }
                 let mut ancestor = key;
                 loop {
-                    needed.insert(ancestor);
+                    if needed.insert(ancestor) && wide.as_ref().is_none_or(|w| !w.contains(&ancestor)) {
+                        self.standin.insert(ancestor);
+                    }
                     if ancestor.level == self.max_level {
                         break;
                     }
@@ -4123,7 +4384,7 @@ impl Lod {
             self.churn_logged = Some(Instant::now());
             let c = std::mem::take(&mut self.churn);
             log::info!(
-                "lod churn: asked {} new, {} stale, {} again after a drop; stale by columns {}, near {}, edits {}; dropped near {}, trimmed {}, memory {}, cache misses {}; wanted {}, ready {}, pending {}, stale {}, floor {}; made room by letting {} spares go, {} jobs no longer wanted passed over; {} picks, {} tiles new to the alive set, {} alive",
+                "lod churn: asked {} new, {} stale, {} again after a drop; stale by columns {}, near {}, edits {}; dropped near {}, trimmed {}, memory {}, cache misses {}; wanted {}, ready {}, pending {}, stale {}, floor {}; made room by letting {} spares and {} stand-ins go, {} jobs no longer wanted passed over; {} picks, {} tiles new to the alive set, {} alive",
                 c[0],
                 c[1],
                 c[2],
@@ -4140,6 +4401,7 @@ impl Lod {
                 self.stale.len(),
                 self.memory_min_level,
                 self.room_freed,
+                self.standin_freed,
                 self.dropped,
                 std::mem::take(&mut self.picks),
                 std::mem::take(&mut self.alive_new),
@@ -4161,6 +4423,46 @@ impl Lod {
                 saved_bytes >> 20,
                 on_disk >> 20,
                 self.ready.values().map(|t| t.quads).sum::<usize>()
+            );
+            // What the wanted set takes by level (quads as last meshed; GPU-made far tiles and tiles
+            // not meshed yet unknown), against the far-tile budget.
+            if self.made_quads.len() > 1 << 17 {
+                let keep: FxHashSet<TileKey> = self
+                    .wanted
+                    .iter()
+                    .chain(self.ready.keys())
+                    .copied()
+                    .collect();
+                self.made_quads.retain(|k, _| keep.contains(k));
+            }
+            let mut by_level = [0usize; MAX_LEVEL as usize + 1];
+            let mut tiles = [0usize; MAX_LEVEL as usize + 1];
+            let mut unknown = 0;
+            for k in &self.wanted {
+                match self.made_quads.get(k) {
+                    Some(&q) => {
+                        by_level[k.level as usize] += q as usize;
+                        tiles[k.level as usize] += 1;
+                    }
+                    None => unknown += 1,
+                }
+            }
+            let total: usize = by_level.iter().sum();
+            let levels: Vec<String> = by_level
+                .iter()
+                .zip(&tiles)
+                .enumerate()
+                .filter(|(_, (_, n))| **n > 0)
+                .map(|(l, (q, n))| format!("L{l} {n} tiles {:.2}M", *q as f64 / 1e6))
+                .collect();
+            log::info!(
+                "lod wanted quads: {:.2}M of the budget's {:.2}M in {} tiles ({} not meshed or GPU-made); {}; floor {}",
+                total as f64 / 1e6,
+                super::world_render::lod_budget_quads() as f64 / 1e6,
+                self.wanted.len(),
+                unknown,
+                levels.join(", "),
+                self.memory_min_level
             );
         }
     }

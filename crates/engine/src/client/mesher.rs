@@ -42,7 +42,8 @@ pub struct Mesh {
     /// shines in quarters (`Content::light_strength`, << 25, 1-15), for the path tracer's traced
     /// block light (`world_render::rt`'s `RtLights`); (chiacraft) in the high 32 bits its texture
     /// plus 1 (`light_texture`), so the tracer can tint its light as its picture (Remix gap
-    /// row 8: Remix's lights take their emissive texture's colour).
+    /// row 8: Remix's lights take their emissive texture's colour); (chiacraft) bit 29 when it is
+    /// a flame (`BlockState::flame`: it flickers, `client::flames`).
     pub lights: Vec<u64>,
     /// chiacraft: per layer, the box its faces and quads take in the cube, in whole blocks from
     /// the cube's corner (lo x y z, hi x y z; past 0-16 where a model reaches out): what the
@@ -73,10 +74,11 @@ fn layer_bounds(faces: &[[u32; 4]], quads: &[[u32; 8]]) -> Bounds {
     for q in quads {
         for w in &q[..4] {
             for a in 0..3 {
-                // In sixteenths of a block from the cube's corner.
+                // In `quad::POS_SCALE`ths of a block from the cube's corner.
                 let p = ((w >> (a as u32 * quad::POS_BITS)) & quad::POS_MASK) as i32 - quad::POS_OFFSET as i32;
-                lo[a] = lo[a].min(p.div_euclid(16));
-                hi[a] = hi[a].max((p + 15).div_euclid(16));
+                let unit = quad::POS_SCALE as i32;
+                lo[a] = lo[a].min(p.div_euclid(unit));
+                hi[a] = hi[a].max((p + unit - 1).div_euclid(unit));
             }
         }
     }
@@ -85,14 +87,35 @@ fn layer_bounds(faces: &[[u32; 4]], quads: &[[u32; 8]]) -> Bounds {
 }
 
 /// A cell's light (`[r, g, b]`) at `x y z` in its cube as `Mesh::lights` holds it, or None.
-fn emitter(light: [u8; 3], strength: impl FnOnce() -> f32, tex: impl FnOnce() -> u32, x: i32, y: i32, z: i32) -> Option<u64> {
+/// (chiacraft) Bit 24 when it is a small flame (`Content::light_small`: a torch's, a candle's), as
+/// `set_body_lights` marks an entity's light, so the path tracer lights it as a flame. Bit 29 when
+/// it flickers (living fire: a `FLAME`-tagged block's light).
+#[allow(clippy::too_many_arguments)]
+fn emitter(
+    light: [u8; 3],
+    strength: impl FnOnce() -> f32,
+    small: impl FnOnce() -> bool,
+    tex: impl FnOnce() -> u32,
+    flame: bool,
+    x: i32,
+    y: i32,
+    z: i32,
+) -> Option<u64> {
     let [r, g, b] = light;
     if r == 0 && g == 0 && b == 0 {
         return None;
     }
     let l = |v: u8| u32::from(v.min(15));
     let q = (strength() * 4.0).round().clamp(1.0, 15.0) as u32;
-    let w = x as u32 | (y as u32) << 4 | (z as u32) << 8 | l(r) << 12 | l(g) << 16 | l(b) << 20 | q << 25;
+    let w = x as u32
+        | (y as u32) << 4
+        | (z as u32) << 8
+        | l(r) << 12
+        | l(g) << 16
+        | l(b) << 20
+        | u32::from(small()) << 24
+        | q << 25
+        | u32::from(flame) << 29;
     Some(u64::from(w) | u64::from(tex().saturating_add(1)) << 32)
 }
 
@@ -165,11 +188,6 @@ impl Mesh {
 use crate::gpu_layout::CORNERS;
 
 pub const NORMALS: [[i32; 3]; 6] = [[-1, 0, 0], [1, 0, 0], [0, -1, 0], [0, 1, 0], [0, 0, -1], [0, 0, 1]];
-
-#[cfg(test)]
-pub fn corners(dir: usize) -> [[i32; 3]; 4] {
-    CORNERS[dir]
-}
 
 #[inline]
 fn light16(l: u32) -> u32 {
@@ -248,7 +266,11 @@ pub fn build(c: &Content, n: &Neighborhood, ctm: &super::ctm::Ctm) -> Mesh {
                     mesh.lights.extend(emitter(
                         layout.light(c, states[i]).light,
                         || c.light_strength(states[i]),
+                        || c.light_small(states[i]),
                         || light_texture(c, &looks, states[i]),
+                        layout
+                            .residents(states[i])
+                            .any(|p| c.states[p.state as usize].flame),
                         x,
                         y,
                         z,
@@ -266,7 +288,9 @@ pub fn build(c: &Content, n: &Neighborhood, ctm: &super::ctm::Ctm) -> Mesh {
                     mesh.lights.extend(emitter(
                         c.tight[states[i] as usize].light,
                         || c.light_strength(states[i]),
+                        || c.light_small(states[i]),
                         || light_texture(c, &looks, states[i]),
+                        c.states[states[i] as usize].flame,
                         x,
                         y,
                         z,
@@ -352,7 +376,7 @@ fn draw_block(
                 .enumerate()
             {
                 // Each layer connects by its own picture's rules.
-                let tex = ctm.resolve(c, n, x, y, z, dir, l.tex, [0; 3]);
+                let tex = ctm.resolve(c, n, x, y, z, dir, cube.turn[dir], l.tex, [0; 3]);
                 // All that is translucent is kept far to near as one list of quads.
                 if info.layer == RenderLayer::Translucent {
                     let corners = CORNERS[dir].map(|k| [(x + k[0]) as f32, (y + k[1]) as f32, (z + k[2]) as f32]);
@@ -366,11 +390,12 @@ fn draw_block(
                         crate::gpu_layout::face_record([x, y, z], dir as u32, ao, l.tint as u32, cube.turn[dir] as u32, tex, biome, light);
                     // chiacraft: its back face hidden by the same block behind it (leaves in a
                     // crown): its holes would show past the crown, the sky from under a canopy.
-                    // Not with `core:mc_leaves`, which draws the faces between leaves as
-                    // Minecraft's fancy leaves do: the holes show those, lit, and the fill's dark
-                    // average covered them (the plain look's shaded leaves luma 16 against
-                    // vanilla's 23, Trees, 11-06).
-                    if k == 0 && culls_same(info) && !mc_leaves() {
+                    // With `core:mc_leaves` the faces between leaves are drawn as Minecraft's fancy
+                    // leaves only near the eye (`MC_LEAVES_NEAR` in the shaders, Ronald 12-04: "near
+                    // only", the cheaper one); past it this face fills its holes as before. Near, the
+                    // fill is left off: the holes show those faces, lit, and the fill's dark average
+                    // covered them (the plain look's shaded leaves luma 16 against vanilla's 23).
+                    if k == 0 && culls_same(info) {
                         let [bx, by, bz] = NORMALS[dir ^ 1];
                         if c.states[n.states[pidx(x + bx, y + by, z + bz)] as usize].block == info.block {
                             rec[0] |= crate::gpu_layout::face::BACKED;
@@ -379,6 +404,11 @@ fn draw_block(
                     // A face into leaves (`core:mc_leaves` only: `leafy` holds leaves only then).
                     if leafy(ni) {
                         rec[0] |= crate::gpu_layout::face::INNER;
+                        // chiacraft: into the same leaf block, a face only `core:mc_leaves` draws:
+                        // the shaders leave it out past `MC_LEAVES_NEAR`.
+                        if culls_same(info) && c.states[n.states[ni] as usize].block == info.block {
+                            rec[0] |= crate::gpu_layout::face::SAME_LEAF;
+                        }
                     }
                     mesh.faces[if k == 0 { info.layer as usize } else { UPPER }].push(rec);
                 }
@@ -417,11 +447,25 @@ fn draw_block(
                     && bx.tilt.degrees == 0.0
                     && within
                     && if dir % 2 == 0 { bx.min[axis] == 0.0 } else { bx.max[axis] == 1.0 };
-                let (ns, nl) = (n.states[pidx(x + dx, y + dy, z + dz)], n.light[pidx(x + dx, y + dy, z + dz)]);
-                if at_edge && !n.extras.contains_key(&pidx(x + dx, y + dy, z + dz)) && ctm.hides(c.states[ns as usize].flags, ns) {
-                    continue;
+                let ni = pidx(x + dx, y + dy, z + dz);
+                let ns = n.states[ni];
+                if ns != 0 && at_edge && random_transform.is_none() && !n.extras.contains_key(&ni) {
+                    let neighbor = &c.states[ns as usize];
+                    let same = info.flags & bf::CULL_SAME != 0 && neighbor.block == info.block;
+                    if ctm.hides(neighbor.flags, ns)
+                        || ((same || neighbor.layer != RenderLayer::Translucent)
+                            && !ctm.is_open(ns)
+                            && neighbor.random_transform == crate::content::RandomTransform::NONE
+                            && ctm.model_source(ns).is_none()
+                            && face_covered(bx, dir, looks.drawn(ns, neighbor).boxes, |tex| {
+                                let tex = tex & face::TEX_MASK;
+                                same || (!ctm.uses_texture(tex) && looks.opaque_box_texture(tex))
+                            }))
+                    {
+                        continue;
+                    }
                 }
-                let fl = if at_edge && !dark_inside { light16(nl) } else { l };
+                let fl = if at_edge && !dark_inside { light16(n.light[ni]) } else { l };
                 let Some((corners, uv)) = box_face(bx, dir) else { continue };
                 let corners = corners.map(|p| random_transform.map_or(p, |m| m.transform_point3(p.into()).to_array()));
                 let corners = corners.map(|p| [p[0] + at[0], p[1] + at[1], p[2] + at[2]]);
@@ -429,7 +473,7 @@ fn draw_block(
                     .iter()
                     .enumerate()
                 {
-                    let tex = ctm.resolve(c, n, x, y, z, dir, l.tex, [sample[0] - x, sample[1] - y, sample[2] - z]);
+                    let tex = ctm.resolve(c, n, x, y, z, dir, bx.turn[dir], l.tex, [sample[0] - x, sample[1] - y, sample[2] - z]);
                     let tint = l.tint | if bx.flat { FLAT | stacked(on_own_kind, bx) } else { 0 };
                     let to = if k == 0 || layer == RenderLayer::Translucent { layer as usize } else { UPPER };
                     if clip != 0 {
@@ -475,8 +519,8 @@ fn clipped_face(corners: [[f32; 3]; 4], uv: [f32; 4], clip: u8, draw: &mut impl 
     let bounds = corners.map(Vec3::from_array);
     let lo = bounds.into_iter().fold(Vec3::MAX, Vec3::min);
     let hi = bounds.into_iter().fold(Vec3::MIN, Vec3::max);
-    let packed_min = -(quad::POS_OFFSET as f32) / 16.0;
-    let packed_max = (quad::POS_MASK - quad::POS_OFFSET) as f32 / 16.0;
+    let packed_min = -(quad::POS_OFFSET as f32) / quad::POS_SCALE as f32;
+    let packed_max = (quad::POS_MASK - quad::POS_OFFSET) as f32 / quad::POS_SCALE as f32;
     let mut min = lo.max(Vec3::splat(packed_min));
     let mut max = hi.min(Vec3::splat(packed_max));
     for axis in 0..3 {
@@ -559,6 +603,40 @@ pub fn face_hidden(c: &Content, ctm: &super::ctm::Ctm, state: u32, neighbor: u32
             && info.flags & bf::CULL_SAME != 0
             // chiacraft, `core:mc_leaves`: the faces between leaves drawn, as Minecraft's fancy leaves.
             && !(mc_leaves() && culls_same(info))
+}
+
+fn face_covered(bx: &crate::content::ModelBox, dir: usize, other: &[crate::content::ModelBox], opaque: impl Fn(u32) -> bool) -> bool {
+    let axis = dir / 2;
+    let (u, v) = ((axis + 1) % 3, (axis + 2) % 3);
+    let face = dir ^ 1;
+    let touching = || {
+        other.iter().filter(|b| {
+            b.tilt.degrees == 0.0
+                && b.uv[face][0] > weft_abi::UV_NO_FACE[0]
+                && opaque(b.textures[face])
+                && if face % 2 == 0 { b.min[axis] == 0.0 } else { b.max[axis] == 1.0 }
+        })
+    };
+    let mut x = bx.min[u];
+    while x < bx.max[u] {
+        let next = touching()
+            .flat_map(|b| [b.min[u], b.max[u]])
+            .filter(|&edge| edge > x)
+            .fold(bx.max[u], f32::min);
+        let mut y = bx.min[v];
+        while y < bx.max[v] {
+            let top = touching()
+                .filter(|b| b.min[u] <= x && b.max[u] >= next && b.min[v] <= y)
+                .map(|b| b.max[v])
+                .fold(y, f32::max);
+            if top <= y {
+                return false;
+            }
+            y = top;
+        }
+        x = next;
+    }
+    true
 }
 
 pub fn box_face(bx: &crate::content::ModelBox, dir: usize) -> Option<([[f32; 3]; 4], [f32; 4])> {

@@ -131,7 +131,7 @@ pub fn named(name: &str) -> Option<Box<dyn Screen>> {
         "core:mod_settings" => Box::new(ModSettings),
         "core:worlds" => Box::new(crate::saves::WorldSelect::default()),
         "core:create_world" => Box::new(crate::saves::CreateWorld::new()),
-        "core:chat" => Box::new(crate::game_screens::Chat::new("")),
+        "core:chat" => Box::new(crate::game_screens::Chat::new("", None)),
         "core:death" => Box::new(crate::game_screens::Death),
         "core:multiplayer" => Box::new(crate::net::screens::Multiplayer::default()),
         "core:resource_packs" => Box::new(crate::packs::ResourcePacks::default()),
@@ -545,12 +545,16 @@ pub fn back_button(ui: &mut Ui, cx: &BuildCx, key: &str, args: &[Arg], width: f3
 
 /// The X that closes a screen as Escape does, its picture `side` GUI pixels.
 pub fn close_button(ui: &mut Ui, side: f32) {
+    close_button_with(ui, side, |c| c.requests.push(Request::Close));
+}
+
+pub(crate) fn close_button_with(ui: &mut Ui, side: f32, action: impl Fn(&mut Ctx) + 'static) {
     ui.has_close = true;
     let style = Style::default()
         .size(side + 2.0, side + 2.0)
         .pad(1.0)
         .center();
-    let b = ui.button("button", style, Rc::new(|c: &mut Ctx| c.requests.push(Request::Close)), |ui| {
+    let b = ui.button("button", style, Rc::new(action), |ui| {
         ui.add(Kind::Image { texture: "core:gui/close".into(), color: 0xFFFFFFFF }, Style::default().size(side, side));
     });
     ui.set_id(b, "screen_close");
@@ -864,10 +868,15 @@ impl Screen for Title {
     /// the rest of the window for whatever packs and mods show there (`menu.news`, the `side` place).
     fn build(&mut self, ui: &mut Ui, cx: &BuildCx) {
         ui.root_style(Style::default().stretch());
+        // chiacraft (android-hud-fit): tighter on a phone, where the bottom row ran off the screen.
+        let tight = short(cx);
+        // The logo narrower too: with "Write Down Your Words" six buttons and the footer stand
+        // in the 270 GUI pixels a phone has.
+        let (outer, rail, gap, logo_w) = if tight { (4.0, 10.0, 4.0, 112.0) } else { (16.0, 20.0, 7.0, 156.0) };
         ui.panel("background", Style::row().grow().stretch(), |ui| {
             ui.container(
                 Style::default()
-                    .pad(16.0)
+                    .pad(outer)
                     .justify(Justify::Center)
                     .stretch(),
                 |ui| {
@@ -877,8 +886,8 @@ impl Screen for Title {
                     // tall, the logo near the top frame, the buttons 77% of the width.
                     // The rail is 10 thick: 10 more above the logo and below the last row (it
                     // touched the top frame, Planner 11-24); 12 at the sides with the column's 6.
-                    let mut style = Style::default().w(188.0).gap(7.0);
-                    style.pad = [16.0, 20.0, 16.0, 20.0];
+                    let mut style = Style::default().w(188.0).gap(gap);
+                    style.pad = [16.0, rail, 16.0, rail];
                     ui.panel(frame, style, |ui| {
                         // The `logo` texture across the bar: whole multiples of its pixels while it fits.
                         if let Some(logo) = cx.look.texture("logo", "") {
@@ -887,13 +896,19 @@ impl Screen for Title {
                                 .read(&logo, "textures", "png")
                                 .and_then(|b| crate::assets::decode_png(&b))
                                 .map_or([1.0, 1.0], |i| [i.width as f32, i.height as f32]);
-                            let k = if size[0] <= 156.0 { (156.0 / size[0]).floor() } else { 156.0 / size[0] };
-                            ui.add(Kind::Image { texture: logo, color: 0xFFFFFFFF }, Style::default().w(size[0] * k).h(size[1] * k));
+                            let k = if size[0] <= logo_w { (logo_w / size[0]).floor() } else { logo_w / size[0] };
+                            ui.add(
+                                Kind::Image { texture: logo, color: 0xFFFFFFFF },
+                                Style::default()
+                                    .w(size[0] * k)
+                                    .h(size[1] * k)
+                                    .self_align(crate::ui::Align::Center),
+                            );
                         }
                         // The buttons in a narrower column than the logo, its width fixed: the
                         // version line under them wraps instead of widening every button past the
                         // rail (Planner 11-24, after the version text grew).
-                        let mut column = Style::default().gap(7.0).stretch().w(156.0);
+                        let mut column = Style::default().gap(gap).stretch().w(156.0);
                         column.pad = [6.0, 0.0, 6.0, 0.0];
                         ui.container(column, |ui| {
                             // Style 1's own button classes, cut at the buttons' height so their bands never
@@ -1010,20 +1025,58 @@ impl Screen for Pause {
     }
 }
 
+/// GUI pixels of height under which menus pack tighter (chiacraft, android-hud-fit 12-03): a
+/// phone held sideways has 270 (GUI scale 4 at 1080, `settings::GUI_MIN_TOUCH`), where the pause
+/// menu's six buttons in a column ran past the window's bottom ("Save and Quit to Title" on the
+/// frame's corners; a window is as tall as the screen at most and does not scroll, and a finger
+/// does not drag a list). A computer's window has 320 or more (`settings::GUI_MIN`).
+const SHORT_UNDER: f32 = 300.0;
+
+/// Whether the screen is a short one (`SHORT_UNDER`), whose menus pack tighter.
+pub fn short(cx: &BuildCx) -> bool {
+    cx.size.y < SHORT_UNDER
+}
+
 fn pause_buttons(ui: &mut Ui, cx: &BuildCx) {
-    back_button(ui, cx, "menu.resume", &[], 200.0, |c| c.requests.push(Request::Close));
+    let pairs = short(cx);
+    // Two to a row on a short screen, each half of it; one per row otherwise, as before.
+    let row = |ui: &mut Ui, f: &dyn Fn(&mut Ui)| {
+        if !pairs {
+            f(ui);
+            return;
+        }
+        let r = ui.container(Style::row().gap(8.0).self_align(crate::ui::Align::Stretch), |ui| f(ui));
+        // Each as wide as its words at least (no label squeezed), the row's room shared out.
+        for b in ui.nodes[r].children.clone() {
+            ui.nodes[b].style.grow = 1.0;
+        }
+    };
+    let wide = |ui: &mut Ui, id: NodeId| {
+        if pairs {
+            ui.nodes[id].style = ui.nodes[id].style.self_align(crate::ui::Align::Stretch);
+        }
+    };
+    let width = if pairs { 150.0 } else { 200.0 };
+    let id = back_button(ui, cx, "menu.resume", &[], 200.0, |c| c.requests.push(Request::Close));
+    wide(ui, id);
     // Back to your own world from a visit elsewhere (chiacraft).
     if let Some(home) = cx.home {
-        button(ui, cx, "menu.return_home", &[Arg::Text(home.to_string())], 200.0, |c| c.requests.push(Request::ReturnHome));
+        let id = button(ui, cx, "menu.return_home", &[Arg::Text(home.to_string())], 200.0, |c| c.requests.push(Request::ReturnHome));
+        wide(ui, id);
     }
-    button(ui, cx, "menu.multiplayer", &[], 200.0, |c| open(c, "core:multiplayer"));
-    // Who may come into your world (chiacraft): only in a world this game runs.
-    if cx.in_game && !cx.remote {
-        button(ui, cx, "menu.admission", &[], 200.0, |c| open(c, "core:admission"));
-    }
-    button(ui, cx, "menu.settings", &[], 200.0, |c| open(c, "core:settings"));
-    menu_parts(ui, cx, "core:pause", "buttons");
-    button(ui, cx, "menu.save_quit", &[], 200.0, |c| c.requests.push(Request::LeaveWorld));
+    row(ui, &|ui| {
+        button(ui, cx, "menu.multiplayer", &[], width, |c| open(c, "core:multiplayer"));
+        // Who may come into your world (chiacraft): only in a world this game runs.
+        if cx.in_game && !cx.remote {
+            button(ui, cx, "menu.admission", &[], width, |c| open(c, "core:admission"));
+        }
+    });
+    row(ui, &|ui| {
+        button(ui, cx, "menu.settings", &[], width, |c| open(c, "core:settings"));
+        menu_parts(ui, cx, "core:pause", "buttons");
+    });
+    let id = button(ui, cx, "menu.save_quit", &[], 200.0, |c| c.requests.push(Request::LeaveWorld));
+    wide(ui, id);
 }
 
 // ---------------------------------------------------------------- settings
@@ -1089,15 +1142,17 @@ pub enum Shown {
     World,
 }
 
-/// Whether a setting shows on that screen. Text settings have their own screens (keys, packs,
-/// profile), and a mod's rules are with the world's.
+/// Whether a setting shows on that screen. A mod's rules are with the world's.
 pub(crate) fn on_config_screen(d: &crate::config::ConfigDef, shown: &Shown) -> bool {
-    use weft_abi::{config_kind as ck, config_scope as scope};
+    use weft_abi::config_scope as scope;
+    if d.flags & crate::tag_bits::config::HIDDEN != 0 {
+        return false;
+    }
     let Some((owner, _)) = d.name.split_once(':') else { return false };
     match shown {
         Shown::Page(p) => d.page == *p,
-        Shown::Mod(ns) => owner == ns && d.page.is_empty() && d.kind != ck::TEXT && d.scope != scope::WORLD,
-        Shown::World => d.scope == scope::WORLD && d.kind != ck::TEXT,
+        Shown::Mod(ns) => owner == ns && d.page.is_empty() && d.scope != scope::WORLD,
+        Shown::World => d.scope == scope::WORLD,
     }
 }
 
@@ -1111,13 +1166,13 @@ fn settings_links(cx: &BuildCx) -> Vec<(&'static str, &'static str)> {
         ("settings.video", "core:video"),
         ("settings.controls", "core:controls"),
         ("settings.sound", "core:sound"),
-        ("settings.chat", "core:chat_settings"),
+        ("settings.hud", "core:hud_editor"),
         ("settings.accessibility", "core:accessibility"),
         ("settings.language", "core:language"),
         ("settings.resource_packs", "core:resource_packs"),
         ("settings.shader_packs", "core:shader_packs"),
         ("settings.mods", "core:mod_settings"),
-        ("settings.hud", "core:hud_editor"),
+        ("settings.chat", "core:chat_settings"),
     ];
     if cx
         .client
@@ -1188,6 +1243,19 @@ fn config_row(ui: &mut Ui, cx: &BuildCx, id: u32, d: &crate::config::ConfigDef, 
         }
     };
     let row = match d.kind {
+        ck::TEXT => ui.container(Style::default().gap(2.0).stretch(), |ui| {
+            label(ui, cx, &key, &[], "default");
+            let value = crate::config::text(id);
+            if locked {
+                ui.text(text::plain(&value), "dim");
+            } else {
+                let mut field = Kind::input(&value, usize::MAX);
+                if let Kind::Input { on_change, .. } = &mut field {
+                    *on_change = Some(Rc::new(move |_: &mut Ctx, v: &str| crate::config::set_text(id, v)));
+                }
+                ui.add(field, Style::default().h(20.0).stretch());
+            }
+        }),
         ck::BOOL | ck::CHOICE => {
             let (key2, d2, show) = (key.clone(), d.clone(), show.clone());
             let (kind, count) = (d.kind, d.choices.len().max(1) as f64);
@@ -1768,6 +1836,37 @@ pub struct Message {
     pub args: Vec<Arg>,
 }
 
+impl Message {
+    pub fn join_error(reason: String) -> Self {
+        if let Some(versions) = reason.strip_prefix("version mismatch: ")
+            && let [server, client, server_protocol, client_protocol] = versions.split('|').collect::<Vec<_>>().as_slice()
+        {
+            return Self {
+                title: "multiplayer.version_mismatch".into(),
+                args: [server, client, server_protocol, client_protocol]
+                    .map(|s| Arg::Text((*s).into()))
+                    .into(),
+            };
+        }
+        if let Some(protocols) = reason.strip_prefix("protocol mismatch: server ")
+            && let Some((server, client)) = protocols.split_once(", client ")
+        {
+            return Self { title: "multiplayer.protocol_mismatch".into(), args: vec![Arg::Text(server.into()), Arg::Text(client.into())] };
+        }
+        Self { title: "multiplayer.disconnected".into(), args: vec![Arg::Text(reason)] }
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn disconnect_distinguishes_incompatible_versions() {
+    let msg = Message::join_error("version mismatch: 26.11.8|26.11.7|29|28".into());
+    assert_eq!(msg.title, "multiplayer.version_mismatch");
+    assert_eq!(msg.args, ["26.11.8", "26.11.7", "29", "28"].map(|s| Arg::Text(s.into())));
+    assert_eq!(Message::join_error("protocol mismatch: server 29, client 28".into()).title, "multiplayer.protocol_mismatch");
+    assert_eq!(Message::join_error("connection lost".into()).title, "multiplayer.disconnected");
+}
+
 /// Loading without a saved preview, including a cold shader compilation.
 pub enum LoadingWorld {
     Compiling,
@@ -1810,13 +1909,7 @@ impl Screen for Message {
         ui.root_style(Style::default().stretch());
         ui.panel(if cx.in_game { "overlay" } else { "background" }, Style::default().grow().center().pad(12.0).gap(10.0), |ui| {
             label(ui, cx, &title, &args, "title");
-            let in_game = cx.in_game;
-            back_button(ui, cx, "menu.back", &[], 200.0, move |c| {
-                c.requests.push(Request::Close);
-                if !in_game {
-                    open(c, "core:title");
-                }
-            });
+            back_button(ui, cx, "menu.back", &[], 200.0, |c| c.requests.push(Request::Close));
         });
     }
 }

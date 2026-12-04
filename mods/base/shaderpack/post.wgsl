@@ -379,10 +379,11 @@ fn fs_bloom_down(in: VOut) -> @location(0) vec4<f32> {
     // night, d43: our median a third of Remix's). Remix's histogram takes each pixel's log.
     var lg = 0.0;
     if karis {
-        lg = (log_tap(d) + log_tap(e) + log_tap(i) + log_tap(j)) * 0.125
-            + (log_tap(a) + log_tap(c) + log_tap(k) + log_tap(m)) * 0.03125
-            + (log_tap(b) + log_tap(f) + log_tap(h) + log_tap(l)) * 0.0625
-            + log_tap(g) * 0.125;
+        let mw = remix_meter_weight(uv, vec2<f32>(textureDimensions(textures[src])));
+        lg = (log_tap_w(d, mw) + log_tap_w(e, mw) + log_tap_w(i, mw) + log_tap_w(j, mw)) * 0.125
+            + (log_tap_w(a, mw) + log_tap_w(c, mw) + log_tap_w(k, mw) + log_tap_w(m, mw)) * 0.03125
+            + (log_tap_w(b, mw) + log_tap_w(f, mw) + log_tap_w(h, mw) + log_tap_w(l, mw)) * 0.0625
+            + log_tap_w(g, mw) * 0.125;
     } else {
         var o = array(vec2(-2.0, -2.0), vec2(0.0, -2.0), vec2(2.0, -2.0), vec2(-1.0, -1.0), vec2(1.0, -1.0), vec2(-2.0, 0.0), vec2(0.0, 0.0), vec2(2.0, 0.0), vec2(-1.0, 1.0), vec2(1.0, 1.0), vec2(-2.0, 2.0), vec2(0.0, 2.0), vec2(2.0, 2.0));
         var w = array(0.03125, 0.0625, 0.03125, 0.125, 0.125, 0.0625, 0.125, 0.0625, 0.125, 0.125, 0.03125, 0.0625, 0.03125);
@@ -397,6 +398,32 @@ fn fs_bloom_down(in: VOut) -> @location(0) vec4<f32> {
 // A tap's log luma for the exposure's mean (`fs_bloom_down`'s alpha), in the exposure's own luma.
 fn log_tap(c: vec3<f32>) -> f32 {
     return log(max(select(luma(c), bliss_luma(c), bliss_chain()), 1e-5));
+}
+// RTX Remix's meter (`base:look_remix_meter`, option 142, 0 as made), with the Remix grade: each
+// pixel's own EV100, log2(its Rec. 709 luma in Remix's units x 8), after its centre weight (the demo's
+// exposureCenterMeteringEnabled, centerMeteringSize 0.75: 1 - r / 0.75, r from the middle with the
+// width as 1) and clamped to [-2.5, 1.5] there (evMin, evMax; under 1e-5 the lowest), then the mean
+// of those (exposureAverageMode 0) over the whole frame. Remix: auto_exposure_histogram.comp.slang,
+// auto_exposure.comp.slang (dxvk-remix, MIT; read, not copied), the mod's rtx.conf; remix_source_diff
+// "Sun and sky strength". Ours clamped only the mean, so dark parts never pulled it under the clamp.
+// Carried as the log of the light that EV is in our units, so `fs_exposure` and `remix_light` read it
+// as before.
+const OPT_REMIX_METER: u32 = 142u;
+fn remix_meter() -> bool {
+    return remix_grade() && fantasy_opt(OPT_REMIX_METER) > 0.0;
+}
+fn remix_meter_weight(uv: vec2<f32>, size: vec2<f32>) -> f32 {
+    let r = length((uv - 0.5) / vec2(1.0, size.x / max(size.y, 1.0)));
+    return clamp(1.0 - r / 0.75, 0.0, 1.0);
+}
+fn log_tap_w(c: vec3<f32>, w: f32) -> f32 {
+    if !remix_meter() {
+        return log_tap(c);
+    }
+    let u = exp2(clamp(fantasy_opt(OPT_REMIX_UNITS), -16.0, 16.0));
+    let l = luma(c) * u * w;
+    let ev = select(clamp(log2(max(l, 1e-5) * 8.0), -2.5, 1.5), -2.5, l < 1e-5);
+    return (ev - 3.0) * 0.6931472 - log(u);
 }
 
 // How much of the wider levels each level keeps on the way up: 1 weighs each level about as Bliss
@@ -457,6 +484,11 @@ fn fs_exposure(in: VOut) -> @location(0) vec4<f32> {
             if bliss_chain() {
                 w = 1.0;
                 at = 0.5 + (uv - 0.5) * 0.7;
+            }
+            // Remix's meter: the whole frame, its weight already in each pixel's EV.
+            if remix_meter() {
+                w = 1.0;
+                at = uv;
             }
             let px = bloom_tap(pass_.scene, at);
             var lg = log(max(select(luma(px), bliss_luma(px), bliss_chain()), 1e-5));
@@ -538,7 +570,17 @@ fn auto_exposure(mean: f32) -> f32 {
     // brought up less, 0.7 at most, so 04:00 stays dark as Bliss's (land luma 40 against 16 with
     // blue hour v4, 11-06); after sunset it keeps 1.2 (Bliss's 20:00 is brighter than ours).
     let ceiling = mix(1.2, 0.7, smoothstep(-0.2, 0.2, scene.sun.x));
-    return clamp(k, 0.6, mix(mix(mix(2.0, 4.0, day_e), ceiling, night), 1.0 - 0.1 * scene.weather.w, wet));
+    var lift = mix(mix(mix(2.0, 4.0, day_e), ceiling, night), 1.0 - 0.1 * scene.weather.w, wet);
+    // Dark rooms (`base:look_dark_rooms`, 1 as made; Ronald, 12-04, after the campfire films: "Yes,
+    // dark rooms"): under cover, by how little sky light reaches the eye (`scene.frame_look.y`, the
+    // engine's, eased; level 6 and under all, 12 and over none), the eye never brightens the view: a
+    // fire lights its pool and the walls past it stay dark. `open_sky` is the dimension's sky, not
+    // the eye's: a shut room at noon took the day's lift (up to 4x), at night 2x, and a campfire's
+    // room came out lit wall to wall (cf_on against cf_dark, 12-03). Under the open sky, by day and by
+    // night, as before; a bright view is still brought down.
+    // (Bliss's chain, the default, takes its exposure from `bliss_exposure`: capped there alike.)
+    lift = min(lift, mix(lift, 1.0, dark_room_cover()));
+    return clamp(k, 0.6, max(lift, 0.6));
 }
 
 // How strong the bloom is: a share of the glow mixed in (it keeps the light's sum), more in rain
@@ -796,7 +838,7 @@ fn chain_light(c: vec3<f32>, uv: vec2<f32>, pass_: Pass) -> vec3<f32> {
 // the demo's rtx.conf sets). No bloom: the demo's threshold (250 in its light) leaves a day without.
 // Its exposure maps the view's mean (here the exposure pass's centre-weighted log mean, Remix's mean
 // mode over its centre-metered histogram) to mid-grey, the mean clamped to -2.5..+1.5 EV100 in
-// Remix's units (`OPT_REMIX_UNITS` from ours), times its local tonemap's 0.214. Its local tonemap
+// Remix's units (`OPT_REMIX_UNITS` from ours), times its local tonemap's exposure (`remix_exposure`). Its local tonemap
 // fuses three exposures' lumas (x 2^-2.5, x 1, x 2^1.4, each through ACES in gamma 2.2), weighted
 // by how near each lands to grey (exp(-sigma^2 (l - 0.4)^2 / 2), normalised); Remix blends them in a
 // Laplacian pyramid from mip 3 with the weights' own mips and fits the result back at full size
@@ -811,11 +853,18 @@ fn remix_bloom() -> vec2<f32> {
 }
 
 const OPT_REMIX_LOCAL_PX: u32 = 114u;
+// `base:look_remix_exposure` (option 118): Remix's local tonemap exposure, 0.214 as made (the demo's
+// showcase ran with 0.15, its rtxremix.json; look.rs).
+const OPT_REMIX_EXPOSURE: u32 = 118u;
+fn remix_exposure() -> f32 {
+    let x = fantasy_opt(OPT_REMIX_EXPOSURE);
+    return select(0.21405728, x, x > 0.0);
+}
 
 fn remix_light(col: vec3<f32>, mean: f32, uv: vec2<f32>, pass_: Pass) -> vec3<f32> {
     let u = exp2(clamp(fantasy_opt(OPT_REMIX_UNITS), -16.0, 16.0));
     let l = clamp(mean * u, exp2(-2.5) * 0.125, exp2(1.5) * 0.125);
-    let e = 0.21405728 * 0.18 / (l * (1.0 - 0.18)) * u;
+    let e = remix_exposure() * 0.18 / (l * (1.0 - 0.18)) * u;
     // Its bloom (bloom_downsample, _upsample, _composite, method): the first downsample keeps what
     // passes smoothstep(0, threshold, luma) in its units, the 8 levels are summed on the way back up
     // and added at 0.01 x its burn, before the exposure. The demo's day (threshold 250, burn 0.1)

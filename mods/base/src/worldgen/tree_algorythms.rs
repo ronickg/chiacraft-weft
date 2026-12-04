@@ -119,9 +119,16 @@ pub(super) fn giant(s: &mut Plan) {
     {
         return;
     }
-    // One sequoia in twelve lies fallen, mossy, along the ground (the overworld's: its height is
-    // known).
-    if (h >> 4).is_multiple_of(12) && s.dimension() == crate::OVERWORLD.id() && Block::lookup("base:sequoia_log") == Some(log) {
+    // One sequoia in twelve and one redwood in ten lie fallen, mossy, along the ground (the
+    // overworld's: its height is known). The redwood's under the sequoia's moss until its own comes.
+    let falls = if Block::lookup("base:sequoia_log") == Some(log) {
+        12
+    } else if Block::lookup("base:redwood_log") == Some(log) {
+        10
+    } else {
+        0
+    };
+    if falls > 0 && (h >> 4).is_multiple_of(falls) && s.dimension() == crate::OVERWORLD.id() {
         fallen_giant(s, h);
         return;
     }
@@ -327,6 +334,20 @@ pub(super) fn tree(s: &mut Plan) {
     tree_of(s, log);
 }
 
+/// A tree on a bank (`RIVERSIDE_SITES`): of the biome's `RIVERSIDE_KINDS`, else its `TREE_KINDS`
+/// (always in the Minecraft forest test world, which has no alders).
+pub(super) fn riverside_tree(s: &mut Plan) {
+    let mc = s.dimension() == crate::MC_FOREST.id();
+    let log = (!mc)
+        .then(|| RIVERSIDE_KINDS.on_biome(s.biome()))
+        .flatten()
+        .or_else(|| TREE_KINDS.on_biome(s.biome()))
+        .and_then(|l| l.pick(s.random() >> 40))
+        .unwrap_or(OAK_LOG.id());
+    let log = mc_forest_kind(s, log);
+    tree_of(s, log);
+}
+
 /// In the Minecraft forest test world (`MC_FOREST`) the old growth stands as Minecraft's forest:
 /// oaks and birches, no spruces (Planner, 11-06, for like-for-like looks against Bliss's forest).
 /// A spruce becomes an oak, or two in five a birch, so the old growth's oak 6 : spruce 2 : birch 1
@@ -339,6 +360,33 @@ pub(super) fn mc_forest_kind(s: &mut Plan, log: u32) -> u32 {
         return log;
     }
     if s.random() % 5 < 2 { crate::blocks::BIRCH_LOG.id() } else { OAK_LOG.id() }
+}
+
+/// A saguaro at a feature's start (`SAGUARO_SITES`, variety B11): a ribbed column 4 to 9 tall, the
+/// taller ones with one to three arms from a third of the way up, each out one block and up two to
+/// four (Sonoran saguaros grow arms past some 5 metres, after 50 to 70 years). None on bare rock.
+pub(super) fn saguaro(s: &mut Plan) {
+    if !site_open(s) {
+        return;
+    }
+    let [x, y, z] = s.pos().to_array();
+    let h = s.random();
+    let id = crate::blocks::SAGUARO.id();
+    let tall = 4 + (h % 6) as i32;
+    for dy in 1..=tall {
+        s.put([x, y + dy, z], id);
+    }
+    let arms = if tall >= 6 { 1 + (h >> 8) % 3 } else { 0 };
+    let dirs = [(1, 0), (-1, 0), (0, 1), (0, -1)];
+    let first = (h >> 12) as usize % 4;
+    for k in 0..arms as usize {
+        let (dx, dz) = dirs[(first + k) % 4];
+        let at = y + tall / 3 + 1 + (h >> (16 + k * 3)) as i32 % 2;
+        let up = 2 + (h >> (24 + k * 3)) as i32 % 3;
+        for dy in 0..=up {
+            s.put([x + dx, at + dy, z + dz], id);
+        }
+    }
 }
 
 /// A wild cherry at a grove's site (`CHERRY_SITES`).
@@ -384,10 +432,15 @@ pub(super) fn tree_of(s: &mut Plan, log: u32) {
     let tier = vitals::canopy::tier(name_of(abi::entry_kind::BIOME, s.biome()), roll);
     let Some(t) = wild_tree_at(log, x, y, z, h >> 32).map(|t| t.with_tier(tier)) else { return };
     let mut crown = Vec::new();
-    let climbers = LIANAS.on_biome(s.biome()).is_some();
+    let climbers = LIANAS.on_biome(s.biome()).is_some() || HANGING_MOSS.on_biome(s.biome()).is_some();
+    // The trunk's foot (its logs at the start's height), for a cypress's knees.
+    let (mut trunk, t_y) = (Vec::new(), y);
     tree_blocks(&t, |x, y, z, state, force| {
         if climbers && LEAVES.on_block(state) {
             crown.push([x, y, z]);
+        }
+        if y == t_y && LOGS.on_block(state) {
+            trunk.push([x, y, z]);
         }
         let state = made_leaves(state);
         if force {
@@ -397,4 +450,74 @@ pub(super) fn tree_of(s: &mut Plan, log: u32) {
         }
     });
     lianas(s, &crown, y, h);
+    hanging_moss(s, &crown, y, h);
+    if Block::lookup("animals:swamp_cypress_log") == Some(log) {
+        cypress_knees(s, &trunk, [x, y, z], h);
+    }
+}
+
+/// Spanish moss hanging from a tree's crown (`HANGING_MOSS`, the share of trees that carry it;
+/// variety C7): three to eight strands from the undersides of its leaves, one to three blocks
+/// long, none reaching the ground (it hangs two clear of it).
+pub(super) fn hanging_moss(s: &mut Plan, crown: &[[i32; 3]], ground: i32, h: u64) {
+    let Some(share) = HANGING_MOSS.on_biome(s.biome()) else { return };
+    if crown.is_empty() || (hash(h, 0x5A0, 0, 0) & 1023) as f32 / 1024.0 >= share {
+        return;
+    }
+    // Each column's lowest leaf (as `lianas`): the strands hang from under the crown.
+    let mut by_column: std::collections::HashMap<(i32, i32), i32> = std::collections::HashMap::new();
+    for &[x, y, z] in crown {
+        by_column
+            .entry((x, z))
+            .and_modify(|low| *low = (*low).min(y))
+            .or_insert(y);
+    }
+    let mut lowest: Vec<[i32; 3]> = by_column.into_iter().map(|((x, z), y)| [x, y, z]).collect();
+    lowest.sort_unstable();
+    let count = 3 + hash(h, 0x5A1, 0, 0) % 6;
+    for k in 0..count {
+        let r = hash(h, 0x5A2, k as i64, 0);
+        let [x, top, z] = lowest[(r % lowest.len() as u64) as usize];
+        let len = 1 + ((r >> 16) % 3) as i32;
+        let bottom = (top - len).max(ground + 2);
+        for y in (bottom..top).rev() {
+            s.put([x, y, z], SPANISH_MOSS.id());
+        }
+    }
+}
+
+/// A swamp cypress's knees (`CYPRESS_KNEES`, the share of its cypresses that have them; variety
+/// C7): two to five knobbly stumps standing two to four blocks out from its trunk's foot, on the
+/// ground, or in the shallows where the ground lies a block under the sea (a knee there stands in
+/// the water's top cell). Overworld only: it reads the ground's height (`OVERWORLD.column`).
+pub(super) fn cypress_knees(s: &mut Plan, trunk: &[[i32; 3]], [x, _, z]: [i32; 3], h: u64) {
+    let Some(share) = CYPRESS_KNEES.on_biome(s.biome()) else { return };
+    if s.dimension() != crate::OVERWORLD.id() || (hash(h, 0x4EE, 0, 0) & 1023) as f32 / 1024.0 >= share {
+        return;
+    }
+    // The trunk's foot, round which the knees stand.
+    let foot: Vec<[i32; 2]> = trunk.iter().map(|b| [b[0], b[2]]).collect();
+    let (cx, cz) = if foot.is_empty() {
+        (x as f32, z as f32)
+    } else {
+        let n = foot.len() as f32;
+        (foot.iter().map(|f| f[0] as f32).sum::<f32>() / n, foot.iter().map(|f| f[1] as f32).sum::<f32>() / n)
+    };
+    let seed = s.seed();
+    let count = 2 + hash(h, 0x4EF, 0, 0) % 4;
+    for k in 0..count {
+        let r = hash(h, 0x4F0, k as i64, 0);
+        let angle = (r % 360) as f32 * std::f32::consts::PI / 180.0;
+        let out = 2.0 + ((r >> 12) % 3) as f32 + 0.5;
+        let (kx, kz) = ((cx + angle.cos() * out).round() as i32, (cz + angle.sin() * out).round() as i32);
+        if foot.contains(&[kx, kz]) {
+            continue;
+        }
+        let ground = crate::OVERWORLD.column(seed, kx, kz).height;
+        if ground >= SEA {
+            s.put([kx, ground + 1, kz], CYPRESS_KNEE.id());
+        } else if ground == SEA - 1 {
+            s.set([kx, SEA, kz], CYPRESS_KNEE.id());
+        }
+    }
 }

@@ -15,9 +15,10 @@
 //! (`lay_in_nest`): on a treetop's leaves, a high bare ledge, or the ground, and brood it: in a
 //! bird's nest the eggs are held at a parent's warmth whatever the air, as a sitting bird does.
 
+use goals::GoalsExt as _;
 use std::sync::OnceLock;
 
-use weft_sdk::ai::Goals;
+use goals::Goals;
 use weft_sdk::*;
 
 use crate::ModelFile;

@@ -687,6 +687,9 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
         // crown hides its trunk, lone trunks and thin crowns go, coarse crowns reach the ground.
         // Off: trees merged as any block, as before. Far tiles made again on a change.
         number("core:lod_crowns", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
+        // chiacraft (ringbudget, 12-03): the share of the far-tile memory the selection fills, in quads,
+        // before the block ring (`core:lod_block_ring`) splits no further (`client::lod::ring_share`).
+        number("core:lod_ring_share", ck::FLOAT, 0.75, 0.3, 1.0, 0.05),
         // chiacraft (lod-ab step 2b): far leaf boxes tinted from the live biome table, as the cubes
         // (`client::lod::leaf_table`; seasons, `base:mc_leaf_colours`); off, the content's own muted
         // colour baked into the tile, as before. Far tiles made again on a change.
@@ -747,6 +750,14 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
         // trees' is. On (11-29, pk15: 0.25 ms at the 5090's pk2n poses, the GPU alone); 0 casts
         // only the far land, as made.
         number("core:shadow_far_trees", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
+        // chiacraft (shadow-mid, 12-03): a mid cascade between the near map and the far one, 400
+        // blocks to each side, cubes only, kept between frames as the far map is
+        // (`chiacraft::shadow_mid`): the forest floor past the near map's reach shaded in texels of
+        // 0.39 blocks (`core:shadow_mid_size` 2048; 4096: 0.2) instead of the far map's block.
+        // On by default at 2048 (Ronald via Manager, 12-03: "On at 2048"; +0.13 ms GPU on the 5090,
+        // 16 MB); off on a phone, whose shadow budget is the near map's.
+        number("core:shadow_mid", ck::BOOL, if phone { 0.0 } else { 1.0 }, 0.0, 1.0, 0.0),
+        number("core:shadow_mid_size", ck::INT, 2048.0, 1024.0, 4096.0, 1024.0),
         // Sun and moon shadows traced through the scene instead of the shadow maps, on a GPU with
         // ray queries (Vulkan's; not the Mac or phones): ultra, off unless chosen.
         // 2: their soft edges from more rays a pixel (with TAA; about three times the cost).
@@ -756,9 +767,13 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
         number("core:rt_reflections", ck::BOOL, 0.0, 0.0, 1.0, 0.0),
         // Path traced lighting over the traced scene (reports/Path tracing plan.md; M0: the sun and
         // one bounce on the terrain, with a shader pack that has `pathtrace.wgsl`); its debug views
-        // (0 the picture, 1 albedo, 2 normals, 3 direct light, 4 the bounce, 5 the specular light, 6 the radiance cache, 7 the picture with a line where tracing ends; 8-12 timing only: the trace stopped after its primary test, the sun, the bounce, with no specular ray, before any ray, without the air's haze; 14 the block light, 15 the traced block lights seen/hidden, 17-18 plain's sky share and sun, 19 the lamps' own light under `core:pt_emissive`, 20 the draws its reservoir stands for under `core:pt_restir`, 21 which of a drawn lamp's tests pass, 22 the G-buffer's material: F0, smoothness, traced reflection, 23 the radiance cache's reach: bounce hits held, missed, or out to the sky, 24 the picture with the cache unread, 25 where the lamp drawn came from: fresh, last frame's, a near pixel's, and whether it was seen, 26 the night's sky share the pack's night blue takes (grey, white all sky)).
+        // (0 the picture, 1 albedo, 2 normals, 3 direct light, 4 the bounce, 5 the specular light, 6 the radiance cache, 7 the picture with a line where tracing ends; 8-12 timing only: the trace stopped after its primary test, the sun, the bounce, with no specular ray, before any ray, without the air's haze; 14 the block light, 15 the traced block lights seen/hidden, 17-18 plain's sky share and sun, 19 the lamps' own light under `core:pt_emissive`, 20 the draws its reservoir stands for under `core:pt_restir`, 21 which of a drawn lamp's tests pass, 22 the G-buffer's material: F0, smoothness, traced reflection, 23 the radiance cache's reach: bounce hits held, missed, or out to the sky, 24 the picture with the cache unread, 25 where the lamp drawn came from: fresh, last frame's, a near pixel's, and whether it was seen, 26 the night's sky share the pack's night blue takes (grey, white all sky), 27 how open a face's sky is: the lightmap's sky light, whether the bounce ray got out, the reflection's `open`, 28 the face's subsurface: its RTX Remix `_sss` colour, magenta where only LabPBR `_s` blue makes it subsurface, black none), 30 the surface's world position and 31 its face's normal, raw, for `core:pt_probe`, 32 the white furnace: every surface white under a sky of 1 and no other light, so every pixel's light must read 1, 33 the cosine-weighted integral of the sky a missed ray reads (`pt_sky_miss`) over the face's half-sphere, by a fixed quadrature: what view 17's traced sky must average to on an open face).
         number("core:path_traced", ck::BOOL, 0.0, 0.0, 1.0, 0.0),
-        number("core:pt_debug", ck::INT, 0.0, 0.0, 26.0, 1.0),
+        number("core:pt_debug", ck::INT, 0.0, 0.0, 33.0, 1.0),
+        // chiacraft (rt-accuracy): frames to average the path tracer's linear output over into
+        // `pt_probe_<n>.bin` beside the shots (`world_render::rt::pt_probe_frames`); back to 0 when
+        // written. Scripts only: the physical-correctness scenes' numbers.
+        number("core:pt_probe", ck::INT, 0.0, 0.0, 4096.0, 1.0),
         // chiacraft: path tracing lit with vanilla's math (texture x tint x face shade x the
         // lightmap's curve, no grade, no haze), its sky level the traced sky's share and the sun's
         // shadow: what tracing adds over vanilla, for the stage-1 compare (checks, no menu row).
@@ -841,10 +856,14 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
         // CLOUDS_QUALITY; 4 a quarter, as before 11-25, 1 full): at a quarter, with their own
         // history, they came out about half as sharp as Bliss's (lkcb1).
         number("core:cloud_res", ck::INT, 2.0, 1.0, 4.0, 1.0),
-        // chiacraft, test only (the Minecraft comparison): leaves as Minecraft's fancy leaves, the
-        // faces between them drawn and shaded as its smooth light does (`client::mesher`), their
-        // smaller mips darkened as its are (`assets::dark_leaf_mips`).
-        number("core:mc_leaves", ck::BOOL, 0.0, 0.0, 1.0, 0.0),
+        // chiacraft: leaves as Minecraft's fancy leaves, the faces between them drawn and shaded
+        // as its smooth light does (`client::mesher`), their smaller mips darkened as its are
+        // (`assets::dark_leaf_mips`). On by default since 12-04: off, a leaf block near the eye
+        // showed its far side through its cut-outs as a pale empty box (Bliss draws them).
+        number("core:mc_leaves", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
+        // chiacraft: how far from the player blocks show their far particles (`abi::comp::AMBIENT_FAR`,
+        // a campfire's smoke), in blocks; 0 none. Vanilla's campfire smoke shows at any distance.
+        number("core:far_particles", ck::INT, 256.0, 0.0, 1024.0, 16.0),
         // chiacraft: the Minecraft look (base's Graphics row): the plain look as vanilla 1.21.1 draws
         // it (`app::api::mc_look`). Base turns the shader pack off with it.
         number("core:mc_look", ck::BOOL, 0.0, 0.0, 1.0, 0.0),
@@ -928,6 +947,7 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
         // chiacraft: the owner's game commits each day's achievements to the chain (one spend from
         // the owner's wallet a day); off unless the owner turns it on.
         number("core:anchor_achievements", ck::BOOL, 0.0, 0.0, 1.0, 0.0).set(c::SCOPE, scope::WORLD),
+        rule("core:mob_spawn_limit", ck::INT, 0.0, 0.0, 1_000_000.0),
         number("core:simulation_distance", ck::INT, 8.0, 2.0, 64.0, 1.0).set(c::SCOPE, scope::WORLD),
         // Entities are sent to players within this many blocks (at most the simulation
         // distance); their moves every tick within a third of it, every 2nd within two
@@ -1343,7 +1363,9 @@ fn number(name: &str, kind: u32, default: f64, min: f64, max: f64, step: f64) ->
 }
 
 fn string(name: &str, default: &str) -> RawEntry {
-    number(name, ck::TEXT, 0.0, 0.0, 0.0, 0.0).set(weft_abi::comp::config::TEXT, default.to_string())
+    number(name, ck::TEXT, 0.0, 0.0, 0.0, 0.0)
+        .set(weft_abi::comp::config::TEXT, default.to_string())
+        .tag(weft_abi::comp::config::HIDDEN)
 }
 
 /// A setting from its entry. The engine's defaults stand as written; a mod's are made to fit.

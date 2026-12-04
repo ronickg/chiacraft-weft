@@ -338,6 +338,16 @@ fn parted(rel: vec3<f32>, world: vec3<f32>) -> vec3<f32> {
     return vec3(away.x * 0.42, -0.3, away.y * 0.42) * near;
 }
 
+// chiacraft (`core:mc_leaves`, Ronald 12-04 "near only"): how far from the eye, in blocks, the
+// faces between leaves of the same block are drawn as Minecraft's fancy leaves (`FACE_SAME_LEAF`);
+// past it they are left out and the faces behind fill their holes as with the switch off. A face
+// goes whole by its block's centre.
+const MC_LEAVES_NEAR: f32 = 48.0;
+
+fn mc_leaves_drawn() -> bool {
+    return (g.extra.w & (1u << 23u)) != 0u;
+}
+
 @vertex
 fn vs_face(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> VOut {
     let f = vi / 4u;
@@ -354,6 +364,14 @@ fn vs_face(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> 
     let dir = face_dir(w0);
     let local = face_pos(w0) + CORNERS[dir * 4u + c];
     var pos = finish(local, origins[ii]);
+    // chiacraft (`core:mc_leaves`, Ronald 12-04 "near only"): a face into the same leaf block past
+    // `MC_LEAVES_NEAR` is left out; the faces behind fill their holes there (`backed_hole`).
+    let near_leaf = length(finish(face_pos(w0) + vec3(0.5), origins[ii]).xyz) < MC_LEAVES_NEAR;
+    if (w0 & FACE_SAME_LEAF) != 0u && !near_leaf {
+        var gone: VOut;
+        gone.clip = vec4(0.0, 0.0, -1.0, 1.0);
+        return gone;
+    }
     let o = origins[ii] + g.cam_cube;
     let world = vec3<f32>(o.xyz * 16) + local;
     let tint_kind = (w0 >> FACE_TINT_SHIFT) & TINT_MASK;
@@ -396,7 +414,7 @@ fn vs_face(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> 
     out.ao = AO[a[c]];
     // w: 2 on a see-through face with the same block behind it (`FACE_BACKED`), its holes filled
     // (distant terrain's crown flag is 1).
-    out.kind = vec4(tint_kind, select(0u, 1u, origins[ii].w != 0), 0u, select(0u, 2u, (w0 & FACE_BACKED) != 0u));
+    out.kind = vec4(tint_kind, select(0u, 1u, origins[ii].w != 0), 0u, select(0u, 2u, (w0 & FACE_BACKED) != 0u && !(mc_leaves_drawn() && near_leaf)));
     var tint = vec3(1.0);
     if tint_kind != 0u {
         tint = tint_color(tint_kind, w1 >> FACE_BIOME_SHIFT, o.x * 16 + i32(local.x), o.z * 16 + i32(local.z));
@@ -412,6 +430,27 @@ fn vs_face(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> 
         out.color = pow(tint, vec3(2.2)) * select(vec3(1.0), foliage_test(), tint_kind == TINT_GRASS || tint_kind == TINT_FOLIAGE);
     }
     return out;
+}
+
+// How much of a crossed plant whose foot (its block's centre) is at camera-relative `foot` stands:
+// 1 to four fifths of `grass_reach`, 0 at it (`base:look_grass_reach`, as far as the cubes reach or
+// nearer; Bliss draws Minecraft's grass to its 16 chunks, r25). 1 everywhere with the knob at 0, the
+// old look, which thins them in the fragments instead (`cutout_thinned`).
+fn plant_stand(foot: vec3<f32>) -> f32 {
+    let r = grass_reach();
+    if r <= 0.0 {
+        return 1.0;
+    }
+    return 1.0 - smoothstep(r * 0.8, r, length(foot.xz));
+}
+
+fn grass_reach() -> f32 {
+    let knob = fantasy_opt(OPT_GRASS_REACH);
+    if knob <= 0.0 {
+        return 0.0;
+    }
+    let view = fantasy_opt(OPT_VIEW) * 16.0;
+    return select(knob, min(knob, view), view > 0.0);
 }
 
 @vertex
@@ -436,6 +475,7 @@ fn vs_quad(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> 
     let o = origins[ii] + g.cam_cube;
     let world = vec3<f32>(o.xyz * 16) + local;
     var out: VOut;
+    var gone = false;
     // Grass and flowers bend at the top and stay rooted.
     if (tint_kind == TINT_GRASS || tint_kind == TINT_FOLIAGE || flat_) && tint_kind != TINT_WATER && origins[ii].w == 0 {
         let lo = min(min(p0.y, p1.y), min(p2.y, p3.y));
@@ -447,7 +487,17 @@ fn vs_quad(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> 
         let up = select(clamp((local.y - lo) / max(hi - lo, 0.001), 0.0, 1.0) * step(0.2, hi - lo), 1.0, stacked);
         let down = vec3(0.0, select(0.0, local.y - lo, stacked), 0.0);
         let at = world - down;
-        let rest = pos.xyz;
+        var rest = pos.xyz;
+        // Crossed plants stand as far as `grass_reach` and sink whole into the ground over its last
+        // fifth, the upper half of a double plant with the lower: no line where they stop, and no
+        // thinned smear (the old far look 1's dither, which the history blurred into pale ghosts).
+        // The shadow passes run this too, so the shadows go with them.
+        if flat_ {
+            let foot = rest.y - (local.y - lo) - select(0.0, 1.0, stacked);
+            let s = plant_stand(rest - (world - (floor(at) + vec3(0.5, 0.0, 0.5))));
+            rest.y = foot + (rest.y - foot) * s;
+            gone = s <= 0.0;
+        }
         let part = parted(rest - down, at) * up;
         pos = vec4(rest + wind(floor(at) + vec3(0.5)) * 0.11 * up + part, 1.0);
         out.clip = scene.view_proj * pos;
@@ -461,6 +511,10 @@ fn vs_quad(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> 
     out.clip = shadow_warp(scene.view_proj * pos, scene.shadow.z);
     if origins[ii].w != 0 && taa_moving() {
         out.motion = vec3(screen_motion(out.clip, scene.taa_prev * vec4(finish_prev(local, origins[ii]), 1.0), scene.taa.xy), 1.0);
+    }
+    // Sunk away: every corner at one point outside the view, nothing drawn.
+    if gone {
+        out.clip = vec4(2.0, 2.0, 2.0, 1.0);
     }
     out.dist = length(pos.xyz);
     out.rel = pos.xyz;
@@ -509,8 +563,8 @@ fn vs_quad(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> 
 const PLANT_SHADOW_LIFT: f32 = 0.7;
 // Traced shadows: the radius of the sun's (and moon's) disc the rays aim into (radians), with
 // temporal anti-aliasing on (`rt_sun_soft`): soft edges that widen with the distance to what casts
-// them. The real sun's is 0.0047; a little more, as shader packs' suns, reads as softer light.
-const SUN_CONE: f32 = 0.012;
+// them. The real sun's is 0.0047; 0.012 as made, as shader packs' suns, reads as softer light
+// (`base:look_sun_cone`, `sun_cone`).
 
 // Traced shadows reach this far from the eye (blocks); the far shadow map (the terrain alone while
 // tracing) takes over past it, over the last fifth. At view 32 the far land is most of the frame,
@@ -569,9 +623,14 @@ fn pt_takes(in: VOut) -> bool {
         PT_TAKES = 0;
         if d > 1e-3 && d <= PT_REACH_WORLD {
             // From the near plane, as `cs_trace`'s own test (a face through the eye is clipped).
+            RT_GLASS_CLEAR = glass_remix();
+            RT_ALPHA_EXACT = rt_alpha_exact();
+            // (As `cs_trace` under `base:look_pt_cutout_drawn`: cutouts pass, the world drew them.)
+            RT_CUTOUT_AT = select(0.0, d, cutout_drawn());
             if !rt_seen_through(in.rel / d * 0.05, in.rel / d, d * 1.02 + 0.15, 3u) {
                 PT_TAKES = 1;
             }
+            RT_CUTOUT_AT = 0.0;
         }
     }
     return PT_TAKES == 1;
@@ -648,13 +707,26 @@ fn sun_shadow_once(in: VOut, n: vec3<f32>) -> f32 {
 // chiacraft (lod-ab, 11-28): past the shadows' reach, the far map where it holds the distant trees
 // (`scene.shadow_far.z` 2, `core:shadow_far_trees`): the floor between far trees in their shade, as
 // the near trees' floor is in the near map's. 1 without it (Bliss's mask alone).
+// (shadow-mid, 12-03) Within the mid cascade's reach (`core:shadow_mid`, `scene.shadow_mid`: 400
+// blocks, texels of 0.39 blocks at 2048 to the far map's block) its shade instead, handing over to
+// the far map's at its edge: the far map's block-wide texels drew the floor's sun flecks as soft
+// streaks there (hv1202 r16). Its cheap filter, as the far map's: four texels.
 fn far_trees_shadow(in: VOut, n: vec3<f32>) -> f32 {
-    if scene.shadow_far.z < 1.5 {
-        return 1.0;
+    var mid = vec2(1.0, 0.0);
+    if scene.shadow_mid.z > 0.5 {
+        let mid_reach = max(scene.shadow_mid.w * scene.shadow_mid.y * 0.5, 1.0);
+        mid = shadow_in(scene.shadow_mid_view_proj, scene.shadow_mid, mid_reach, mid_reach * 3.0, in.rel, n, true);
+        if mid.y >= 0.999 {
+            return mid.x;
+        }
     }
-    let far_reach = max(scene.shadow_far.w * scene.shadow_far.y * 0.5, 1.0);
-    let far = shadow_in(scene.shadow_far_view_proj, scene.shadow_far, far_reach, far_reach * 3.0, in.rel, n, true);
-    return mix(1.0, far.x, far.y);
+    var far = 1.0;
+    if scene.shadow_far.z >= 1.5 {
+        let far_reach = max(scene.shadow_far.w * scene.shadow_far.y * 0.5, 1.0);
+        let f = shadow_in(scene.shadow_far_view_proj, scene.shadow_far, far_reach, far_reach * 3.0, in.rel, n, true);
+        far = mix(1.0, f.x, f.y);
+    }
+    return mix(far, mid.x, mid.y);
 }
 
 // (Each of the near and the far shade is asked at one place, the clouds' shadow once: see
@@ -712,7 +784,9 @@ fn sun_shadow_near(in: VOut, n: vec3<f32>, cs: f32) -> f32 {
         if pt_takes(in) {
             return cover;
         }
-        let t = rt_sun_soft(in.rel, n, light_dir(), in.kind.z != 0u, SUN_CONE, in.clip.xy, scene.rt.z > 0.5);
+        RT_GLASS_CLEAR = glass_remix();
+        RT_ALPHA_EXACT = rt_alpha_exact();
+        let t = rt_sun_soft(in.rel, n, light_dir(), in.kind.z != 0u, sun_cone(), in.clip.xy, scene.rt.z > 0.5);
         traced = min(dot(t, vec3(1.0 / 3.0)), cover) * models_shadow(in.rel, n) * cs;
         fade = smoothstep(RT_REACH * 0.8, RT_REACH, in.dist);
         if fade <= 0.0 {
@@ -774,13 +848,30 @@ fn pass_tint(c: vec4<f32>, t: vec3<f32>, keep_alpha: bool) -> vec4<f32> {
     return vec4(t * (0.35 + 0.65 * clamp(l * 2.0, 0.0, 1.0)), select(1.0, c.a, keep_alpha));
 }
 
+// A block shader's own cut (living fire, 12-03): where a block shader shades the texture
+// (`slot_shader`), its returned alpha decides the cutout's holes in every pass that cuts (depth,
+// shading, the path tracer's G-buffer, the shadow map), as an entity shader's does (docs/shaders.md):
+// so a torch's flame (`base:flame`) draws its own moving shape on a texture that is clear. The
+// shader is asked with the light at -1 (the shape only, no colour needed) or -2 (the sun's shadow
+// map: a flame casts none). Without a block shader, the texture's alpha as before.
+fn shader_cut(in: VOut, albedo: vec4<f32>) -> vec4<f32> {
+    if slot_shader(in) == 0u {
+        return albedo;
+    }
+    let a = block_shade(slot_shader(in), BlockPixel(in.uv, albedo, vec3(-1.0), in.pos, scene.params.w)).a;
+    return vec4(albedo.rgb, a);
+}
+
 @fragment
 fn fs_shadow(in: VOut) {
     // A plant's flat quad nearly edge-on to the light casts nothing: as a sliver it would draw a
     // dotted line of shadow across the ground. Its true facing, from how its surface runs.
     let facing = normalize(cross(dpdx(in.rel), dpdy(in.rel)) + vec3(0.0, 1e-9, 0.0));
-    let a = textureSampleLevel(textures[in.layer], nearest_clamp, in.uv, 0.0).a;
-    if a < 0.5 || (in.kind.z != 0u && abs(dot(facing, light_dir())) < 0.3) {
+    var a = textureSampleLevel(textures[in.layer], nearest_clamp, in.uv, 0.0).a;
+    if slot_shader(in) != 0u {
+        a = block_shade(slot_shader(in), BlockPixel(in.uv, vec4(1.0, 1.0, 1.0, a), vec3(-2.0), in.pos, scene.params.w)).a;
+    }
+    if a < 0.5 || (in.kind.z != 0u && abs(dot(facing, shadow_light_dir())) < 0.3) {
         discard;
     }
 }
@@ -897,8 +988,16 @@ fn bliss_sun_sheen(n: vec3<f32>, rel: vec3<f32>, wet: f32) -> vec3<f32> {
 }
 
 // `paint` the tint the light takes (a biome's grass and leaf colour, `in.color`; white under snow).
+// `base:mat_shadow_flat`: the mapped normal `SHADOW_FOR.xyz` (w 1 when set, by `shade_soft_lit`) asks the
+// sun's map with the face's own `SHADOW_N` instead; any other normal as it is.
+var<private> SHADOW_FOR: vec4<f32> = vec4(0.0);
+var<private> SHADOW_N: vec3<f32> = vec3(0.0);
+fn shadow_normal(n: vec3<f32>) -> vec3<f32> {
+    return select(n, SHADOW_N, SHADOW_FOR.w > 0.5 && all(SHADOW_FOR.xyz == n));
+}
+
 fn surface_light(in: VOut, n: vec3<f32>, paint: vec3<f32>, ao: f32) -> vec3<f32> {
-    let shadow = sun_shadow(in, n);
+    let shadow = sun_shadow(in, shadow_normal(n));
     var light = paint * light_on(n, in.light, shadow, ao, in.pos, in.rel);
     // Where the land is lit from the physical sky, leaves and plants as any block, as Ronald's Bliss
     // (SSS type 3 with no LabPBR pack: no light through them, no extra sun, no hold-back), apart
@@ -1012,6 +1111,13 @@ fn shade_soft(in: VOut, albedo_in: vec4<f32>, soft: f32) -> vec4<f32> {
 
 // `shade_soft` before the haze: the light on the surface and the placed lights' glow in the air
 // before it (distant terrain hazes it once for land and water alike, `lod_color`).
+// The uv `mat_normal` differentiates for the normal map's frame (`base:mat_seam_uv`): the face's own uv, as
+// every texture read here, or (0, as made) its `fract`, which wraps a whole tile in the helper lanes a 2x2
+// quad on the face's edge runs just past it, and gave those quads a wrong frame (dashes along block edges).
+fn mat_frame_uv(in: VOut) -> vec2<f32> {
+    return select(fract(in.uv), in.uv, fantasy_opt(OPT_MAT_SEAM_UV) > 0.5);
+}
+
 fn shade_soft_lit(in: VOut, albedo_in: vec4<f32>, soft: f32) -> vec4<f32> {
     let n0 = normalize(mix(normalize(in.normal), vec3(0.0, 1.0, 0.0), soft * 0.5));
     // A texture's material maps (LabPBR `_s`/`_n`, the showcase blocks': polished stone, glazed
@@ -1019,7 +1125,7 @@ fn shade_soft_lit(in: VOut, albedo_in: vec4<f32>, soft: f32) -> vec4<f32> {
     // metal loses its own diffuse light to the sun's highlight and the sky's reflection. Textures
     // without maps are as before.
     let mat = shade_mat(in, albedo_in.rgb);
-    let n = mat_normal(mat, n0, in.rel, fract(in.uv));
+    let n = mat_normal(mat, n0, in.rel, mat_frame_uv(in));
     let dnx = dpdx(n);
     let dny = dpdy(n);
     MAT_NVAR = min(0.5 * (dot(dnx, dnx) + dot(dny, dny)), 0.18);
@@ -1037,6 +1143,13 @@ fn shade_soft_lit(in: VOut, albedo_in: vec4<f32>, soft: f32) -> vec4<f32> {
     if in.kind.z == 0u {
         snow = snow_on(n, in.pos, in.light.x, snow_cover(in.slot >> 16u, in.pos));
         albedo = vec4(mix(albedo.rgb, vec3(0.86, 0.9, 0.95), snow), albedo.a);
+    }
+    // The sun's map asked off the face's own normal (`base:mat_shadow_flat`), as Bliss's shadow fix: off
+    // the mapped one, each texel's tilt moved the lookup and steep bevels (the slate's grout rows)
+    // crossed the map's texel stairs in dashes.
+    if fantasy_opt(OPT_MAT_SHADOW_FLAT) > 0.5 {
+        SHADOW_FOR = vec4(n, 1.0);
+        SHADOW_N = n0;
     }
     var light = surface_light(in, n, mix(in.color, vec3(1.0), snow), ao);
     // (Not where the land is lit from the physical sky: Ronald's Bliss has no emissive boost, EMISSIVE
@@ -1567,9 +1680,14 @@ fn pom_uv(in: VOut, du: vec2<f32>, dv: vec2<f32>) -> vec2<f32> {
     // that falls in the face's own shadow: black grout, lit tile tops, darker lower bevels, near the eye
     // only. Here the same depth test smoothly (no acne: Ronald's "match without" the blotch). Its sun's
     // highlight goes too (`sun_shadow` carries `POM_SUN`). The slate's tan grout, sl5 11-29.
-    if cos_l > 0.0 && fantasy_opt(OPT_MAT_POM_DEEP) > 0.5 {
-        let b = max(in.dist / 128.0, 0.05);
-        POM_SUN *= 1.0 - smoothstep(b * 0.6, b * 0.95, f_hit * depth);
+    // 1: dark where the depth passes the offset, as Bliss's compare (no bias; its filter softens it about
+    // it, the researcher's bliss_source_diff section 10), the offset capped at a block as Bliss's; 2: from
+    // 0.6 of it (darker grout, a little on the tile tops; the first try).
+    let deep = round(fantasy_opt(OPT_MAT_POM_DEEP));
+    if cos_l > 0.0 && deep > 0.5 {
+        let b = clamp(in.dist / 128.0, 0.05, 1.0);
+        let z = f_hit * depth;
+        POM_SUN *= 1.0 - select(smoothstep(b * 0.9, b * 1.1, z), smoothstep(b * 0.6, b * 0.95, z), deep > 1.5);
     }
     return uv;
 }
@@ -1594,6 +1712,8 @@ fn traced_view(rel: vec3<f32>, r_in: vec3<f32>, blur: f32, cone: f32, px: vec2<f
     if r.y < 0.0 && r_in.y >= 0.0 {
         r = r_in;
     }
+    RT_GLASS_CLEAR = glass_remix();
+    RT_ALPHA_EXACT = rt_alpha_exact();
     let h = rt_hit(rel, r, 384.0, blur);
     if !h.hit {
         return sky_color(r);
@@ -2178,7 +2298,9 @@ fn water(in: VOut, albedo: vec4<f32>, see_through: bool) -> WaterLit {
     // Traced (`core:rt_shadows`): the water's surface everywhere, as the land.
     if scene.rt.x > 0.5 && in.dist < RT_REACH {
         let up = vec3(0.0, 1.0, 0.0);
-        let traced = vec2(dot(rt_sun_soft(in.rel, up, light_dir(), false, SUN_CONE, in.clip.xy, scene.rt.z > 0.5), vec3(1.0 / 3.0)) * models_shadow(in.rel, up), 1.0);
+        RT_GLASS_CLEAR = glass_remix();
+        RT_ALPHA_EXACT = rt_alpha_exact();
+        let traced = vec2(dot(rt_sun_soft(in.rel, up, light_dir(), false, sun_cone(), in.clip.xy, scene.rt.z > 0.5), vec3(1.0 / 3.0)) * models_shadow(in.rel, up), 1.0);
         near_map = mix(traced, near_map, smoothstep(RT_REACH * 0.8, RT_REACH, in.dist));
     }
     let shadow = mix(1.0, min(near_map.x, smoothstep(0.3, 0.8, in.light.x)), near_map.y) * smoothstep(0.75, 1.0, max(in.light.x, near_map.y)) * cloud_shadow(in.rel);
@@ -2395,14 +2517,16 @@ fn fs_cutout(in_leaf: VOut) -> WorldOut {
     let in = stand_leaf(in_leaf);
     LEAF_CUBE = in.kind.z == 0u;
     BLADE_N = blade_normal(in);
-    if cutout_thinned(in) {
+    // Also where the cubes end (`band_left`): the engine draws the fading band's cutout blocks
+    // with this too (no fading twin: one compile, first-compile-2).
+    if cutout_thinned(in) || band_left(in) {
         discard;
     }
     let du = dpdx(in.uv) * mip_scale();
     let dv = dpdy(in.uv) * mip_scale();
     let nuv = nearest_uv(in.size, in.uv, du, dv);
     mat_place(in, nuv, du, dv);
-    var albedo = with_overlay(in, sample_cutout(in, nuv, du, dv), nuv, du, dv);
+    var albedo = shader_cut(in, with_overlay(in, sample_cutout(in, nuv, du, dv), nuv, du, dv));
     if albedo.a <= cutout_edge(in, nuv, du, dv) {
         if in.kind.w != 2u {
             discard;
@@ -2444,7 +2568,7 @@ fn gbuffer(in: VOut, albedo: vec4<f32>) -> GbOut {
         return GbOut(vec4(paint, glow), vec4(normalize(in.normal), 1.0), vec4(0.0));
     }
     let m = shade_mat(in, albedo.rgb);
-    let n = mat_normal(m, normalize(in.normal), in.rel, fract(in.uv));
+    let n = mat_normal(m, normalize(in.normal), in.rel, mat_frame_uv(in));
     let metal = m.metal > 0.5;
     // No maps, no shine (as the world's pass, which adds `mat_shine` only with them): F0 0.
     let f0 = select(select(m.f0, paint, metal), vec3(0.0), !m.has);
@@ -2476,7 +2600,7 @@ fn fs_gb_cutout(in: VOut) -> GbOut {
     let dv = dpdy(in.uv) * mip_scale();
     let nuv = nearest_uv(in.size, in.uv, du, dv);
     mat_place(in, nuv, du, dv);
-    var albedo = with_overlay(in, sample_cutout(in, nuv, du, dv), nuv, du, dv);
+    var albedo = shader_cut(in, with_overlay(in, sample_cutout(in, nuv, du, dv), nuv, du, dv));
     if albedo.a <= cutout_edge(in, nuv, du, dv) {
         if in.kind.w != 2u {
             discard;
@@ -2497,7 +2621,8 @@ fn fs_gb_cutout(in: VOut) -> GbOut {
 // plants hanging overhead (the nave's vines, mm14b) are seen against the sky, where the thinned
 // pixels showed as a dither of holes, the strands broken into dots.
 fn cutout_thinned(in: VOut) -> bool {
-    if (far_look() & 1u) != 0u && in.kind.z != 0u {
+    // Since 12-03 they stand to `grass_reach` instead (`plant_stand`): this with the knob at 0.
+    if (far_look() & 1u) != 0u && in.kind.z != 0u && grass_reach() <= 0.0 {
         let below = 1.0 - smoothstep(-0.02, 0.05, in.rel.y / max(in.dist, 1e-3));
         let f = smoothstep(40.0, 96.0, in.dist) * below;
         let p = floor(in.clip.xy);
@@ -2511,7 +2636,7 @@ fn cutout_albedo(in: VOut) -> vec4<f32> {
     let dv = dpdy(in.uv) * mip_scale();
     let nuv = nearest_uv(in.size, in.uv, du, dv);
     mat_place(in, nuv, du, dv);
-    return with_overlay(in, sample_cutout(in, nuv, du, dv), nuv, du, dv);
+    return shader_cut(in, with_overlay(in, sample_cutout(in, nuv, du, dv), nuv, du, dv));
 }
 
 // Cut as `fs_cutout` cuts (`cutout_edge`), so the shading finds its depth wherever it drew.
@@ -2520,7 +2645,7 @@ fn fs_cutout_depth(in: VOut) {
     let du = dpdx(in.uv) * mip_scale();
     let dv = dpdy(in.uv) * mip_scale();
     let nuv = nearest_uv(in.size, in.uv, du, dv);
-    let a = with_overlay(in, sample_cutout(in, nuv, du, dv), nuv, du, dv).a;
+    let a = shader_cut(in, with_overlay(in, sample_cutout(in, nuv, du, dv), nuv, du, dv)).a;
     let edge = cutout_edge(in, nuv, du, dv);
     if cutout_thinned(in) || (a <= edge && in.kind.w != 2u) {
         discard;
@@ -2570,6 +2695,14 @@ fn faded(in: VOut) -> bool {
     return band_faded(in.rel, in.clip.xy);
 }
 
+// `faded` for the plain cutout and translucent fragments, which the engine also draws the band's
+// meshes with (first-compile-2): the world's own cubes only. A world mesh the engine draws
+// unfaded lies wholly nearer than the band (`far <= end - band` in its cull), where this is
+// false; a moving structure's blocks (`kind.y`) are drawn past the end as before.
+fn band_left(in: VOut) -> bool {
+    return in.kind.y == 0u && faded(in);
+}
+
 // `faded` for a place `rel` from the camera at `pixel` (lod-ab 11-29: `g.extra.y` is the end in its low
 // 16 bits, the band from bit 16; distant terrain asks it in `lod_taken`, so every far pixel the cubes
 // leave is drawn, the ground's, a wall's, a sea's or a forest's).
@@ -2593,29 +2726,6 @@ fn fs_opaque_fade(in: VOut) -> WorldOut {
         discard;
     }
     return world_out(in, pass_tint(opaque(in), vec3(1.0, 0.15, 0.15), false));
-}
-
-@fragment
-fn fs_cutout_fade(in_leaf: VOut) -> WorldOut {
-    look_init();
-    let in = stand_leaf(in_leaf);
-    LEAF_CUBE = in.kind.z == 0u;
-    BLADE_N = blade_normal(in);
-    if faded(in) {
-        discard;
-    }
-    let du = dpdx(in.uv) * mip_scale();
-    let dv = dpdy(in.uv) * mip_scale();
-    let nuv = nearest_uv(in.size, in.uv, du, dv);
-    mat_place(in, nuv, du, dv);
-    var albedo = with_overlay(in, sample_cutout(in, nuv, du, dv), nuv, du, dv);
-    if albedo.a <= cutout_edge(in, nuv, du, dv) {
-        if in.kind.w != 2u {
-            discard;
-        }
-        albedo = backed_hole(in, nuv);
-    }
-    return world_out(in, pass_tint(vec4(shade(in, albedo).rgb, SOLID_ALPHA), vec3(1.0, 0.15, 0.15), false));
 }
 
 // A see-through face's picture, before it is lit.
@@ -2678,6 +2788,54 @@ fn glass_lit(in: VOut, albedo: vec4<f32>, glass: bool) -> vec4<f32> {
     }
     return vec4(l.rgb, a);
 }
+// `glass_remix` (option 140): no lit layer, and at 1 no tint. What lies behind shows at the block's
+// transmission T (the blend's 1 - alpha), and the pane adds only its Fresnel reflection of the sky
+// (dimmed under cover as the water's) and the sun's glint: alpha 1 - T, colour that reflection / alpha.
+// Its colour before the haze (`pre`) and its alpha; at 2 (`glass_over`) also what lies behind, tinted,
+// which the hazed front goes over at its full strength. `translucent` hazes it with the water and the
+// glass (first-compile, 12-04: its own two `haze_lit`s were a fifth of `fs_translucent` once inlined,
+// the shader every first start waits for).
+struct RemixLit {
+    pre: vec3<f32>,
+    a: f32,
+    behind: vec3<f32>,
+    glass_over: bool,
+}
+fn glass_remix_lit(in: VOut, albedo: vec4<f32>) -> RemixLit {
+    var n = normalize(in.normal);
+    let v = -normalize(in.rel);
+    if dot(n, v) < 0.0 {
+        n = -n;
+    }
+    let ndv = clamp(dot(n, v), 0.0, 1.0);
+    let f = glass_remix_f(ndv);
+    let r = reflect(-v, n);
+    sky_seen = 1.0;
+    let refl = water_sky(true, normalize(vec3(r.x, max(r.y, 0.03), r.z))) * water_sky_gate(in.light.x);
+    sky_seen = 0.0;
+    let sh = shadow_at(in.rel, n);
+    let glint = bliss_water_glint(n, v, mix(1.0, sh.x, sh.y) * cloud_shadow(in.rel));
+    let t = glass_remix_t(ndv);
+    let a = max(1.0 - t, 1e-3);
+    // At 2, the pane's colour too, as Remix's 8-nave_day shows it (pink, yellow and orange panes, the
+    // frame texels deeper; d137): what lies behind passes at T x lerp(0.97, the texel's sRGB colour,
+    // its alpha), gamma-decoded (the mod's translucent interaction, remix_source_diff.md section 1),
+    // read from the solid world's copy as Bliss's glass tint does, and the sky where it holds none.
+    if glass_remix_tinted() && scene.behind.z > 0.5 {
+        let tint = pow(mix(vec3(0.97), pow(max(albedo.rgb, vec3(0.0)), vec3(1.0 / 2.2)), albedo.a), vec3(2.2));
+        let px = vec2<i32>(in.clip.xy);
+        let size = vec2<f32>(textureDimensions(textures[u32(scene.behind.x)]));
+        let b = behind_at(in.clip.xy / size, size);
+        var back = vec3(0.0);
+        if b.w > 0.0 {
+            back = textureLoad(textures[u32(scene.behind.x)], px, 0).rgb;
+        } else {
+            back = sky_map_at(normalize(in.rel));
+        }
+        return RemixLit(refl * f + glint, 1.0, back * tint * t, true);
+    }
+    return RemixLit((refl * f + glint) / a, a, vec3(0.0), false);
+}
 fn translucent(in: VOut) -> vec4<f32> {
     if scene.rt.x > 2.5 {
         return plain_translucent(in);
@@ -2694,7 +2852,13 @@ fn translucent(in: VOut) -> vec4<f32> {
     // (One copy of the glass's lighting for glass and `water_plain`'s water: two made the shader
     // much slower to compile.)
     let is_water = in.kind.x == TINT_WATER;
-    if is_water && !water_plain(in) {
+    if !is_water && glass_remix() {
+        let g = glass_remix_lit(in, albedo);
+        pre = g.pre;
+        a = g.a;
+        behind = g.behind;
+        glass_over = g.glass_over;
+    } else if is_water && !water_plain(in) {
         let wl = water(in, albedo, true);
         pre = wl.pre;
         below = wl.below;
@@ -2743,18 +2907,14 @@ fn translucent(in: VOut) -> vec4<f32> {
     return vec4(below + front, a);
 }
 
+// Near water (and glass) where the cubes end fades with them, distant terrain's water taking the
+// pixels it leaves: otherwise the near water ran on over the band and stopped in the meshes' steps.
+// The engine draws that band with this too (no fading twin: the pack's biggest compile once, not
+// twice, first-compile-2; `band_left`).
 @fragment
 fn fs_translucent(in: VOut) -> @location(0) vec4<f32> {
     look_init();
-    return pass_tint(translucent(in), vec3(0.15, 0.35, 1.0), true);
-}
-
-// Near water (and glass) where the cubes end fades with them, distant terrain's water taking the
-// pixels it leaves: otherwise the near water ran on over the band and stopped in the meshes' steps.
-@fragment
-fn fs_translucent_fade(in: VOut) -> @location(0) vec4<f32> {
-    look_init();
-    if faded(in) {
+    if band_left(in) {
         discard;
     }
     return pass_tint(translucent(in), vec3(0.15, 0.35, 1.0), true);
@@ -2811,6 +2971,12 @@ fn vs_lod(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> V
     // A merged far cell of leaves (whole, not a box part) is leaves, not a grass wall.
     let cell_leaves = covered && !partial && kind == LOD_FACE_FILLED_LEAVES;
     let grass_wall = covered && !partial && dir != 3u && !cell_leaves;
+    // chiacraft (12-04): a far leaf block's box (`lod_box`, always partial: a tree's leaves drawn
+    // block by block, as the finest far tiles and box-model leaves are) is leaves too: lit as a
+    // crown and given its stand's colour, as a merged cell. Without it Medium's spruce stands just
+    // past the view of 8 stayed flat blue-grey boxes ("other covered", hv1202 r39 M80).
+    let box_leaves = covered && partial && kind == LOD_FACE_FILLED_LEAVES;
+    let far_leaves = cell_leaves || box_leaves;
     // Vanilla's corner shade on the ground's box faces (`lod_ao`; after upstream Weft f69243fd),
     // the quad split along its lighter diagonal, as the cubes'.
     let a = select(lod_ao(w3), vec4(3u), grass_wall);
@@ -2850,16 +3016,37 @@ fn vs_lod(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> V
     // water (and far leaves as leaves); z the tile's fade between detail levels + 1 (`lod_faded`).
     let tint_kind = select(kind, 0u, covered);
     // y: 1 (not traced), and 2 for a box part's face (`lod_hidden`).
-    // `base:look_crown_test` 32 / 64 (sweep, 0 as made): a merged far cell of leaves (an imported
-    // world's trees: blocks, not the forest's crowns) is covered, so it reaches the fragment with no
-    // leaf tint and no crown flag, and none of the crowns' or leaves' light. 32 gives it the crown
-    // flag (w 1); 64 only marks it (w 4) for `lod_color` to take its colour from the opaque texels.
+    // A merged far cell of leaves (an imported world's trees: blocks, not the forest's crowns) is
+    // covered, so without a mark it reached the fragment with no crown flag and none of the crowns'
+    // or leaves' light: flat blue-grey boxes against Bliss + Distant Horizons' green (hv1202 r22c).
+    // Marked w 5 (`lod_color`): lit as a crown (the sun and sky through it), its colour from the
+    // leaves' opaque texels and no turned-face shade (look_crown_test 32 + 8 + 2, the sweep's best:
+    // green 11-21 % against 3-5 %, Bliss 17-24; Ronald 12-03 "Yes, make default").
+    // `base:look_crown_test` (sweep, 0 as made): 128 leaves the cell unmarked (as before 12-03),
+    // 32 gives it the full crown treatment (w 1), 64 only the opaque-texel colour (w 4).
     let ct = u32(fantasy_opt(OPT_CROWN_TEST));
     var w = 0u;
-    if cell_leaves && (ct & 32u) != 0u {
-        w = 1u;
-    } else if cell_leaves && (ct & 64u) != 0u {
-        w = 4u;
+    if far_leaves && (ct & 128u) == 0u {
+        if (ct & 32u) != 0u {
+            w = 1u;
+        } else if (ct & 64u) != 0u || box_leaves {
+            // A leaf block's box: its leaves' texel colour only, no crown light. Lit as a crown, the
+            // spruce stands at Medium's view edge came out lime and lit alike on every side where
+            // Bliss's are dark green with dark undersides (hv1202 r44 M80: crown 94, texels 86,
+            // Bliss 74).
+            w = 4u;
+        } else {
+            w = 5u;
+        }
+    }
+    // A far leaf face of the finer tiles (a leaf block's own textured face, tinted as leaves, not
+    // merged into a cell), for the class debug below.
+    let fine_leaf = !covered && kind != 0u && kind != TINT_GRASS && kind != TINT_WATER;
+    // `look_crown_test` 2048 (debug, r26 F2 dark patch): each face drawn in its class's colour
+    // (`lod_color`): w 10 merged leaf cell, 11 a finer tile's leaf face, 12 far plant, 13 grass wall,
+    // 14 other covered, 15 other.
+    if (ct & 2048u) != 0u {
+        w = select(select(select(select(select(15u, 14u, covered), 13u, grass_wall), 12u, plant), 11u, fine_leaf || box_leaves), 10u, cell_leaves);
     }
     out.kind = vec4(tint_kind, select(1u, 3u, partial), (data & LOD_DRAW_FADE_MASK) + 1u, w);
     var tint = vec3(1.0);
@@ -2880,7 +3067,7 @@ fn vs_lod(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> V
             out.ao = mix(out.ao, 1.0, 0.65);
         }
         // A merged far cell of leaves: its stand's colour too.
-        if cell_leaves {
+        if far_leaves {
             tint *= stand_hue(out.pos.xz);
         }
     } else if kind != 0u && frames[g.extra.x + (w1 & FACE_TEX_MASK)] == 0u {
@@ -3212,9 +3399,16 @@ fn vs_lod_far(@builtin(vertex_index) vi: u32) -> VOut {
     let corner = CORNERS[dir * 4u + tri[vi % 6u]];
     let lo = f32(bitcast<i32>(y << 16u) >> 16u);
     let hi = f32(bitcast<i32>(y) >> 16u);
+    // chiacraft (fartops): a ground top sloped through its corners (`far_sloped`, the engine's
+    // prelude), lit by its corners' smooth normals.
+    let sloped = far_sloped(vi / 6u, dir);
+    var y_here = mix(lo, hi, corner.y);
+    if sloped {
+        y_here = far_corner_top(face, corner);
+    }
     let local = vec3(
         (f32(face & 31u) + corner.x) * f32(far_draw.step),
-        mix(lo, hi, corner.y) - 0.125,
+        y_here - 0.125,
         (f32((face >> 5u) & 31u) + corner.z) * f32(far_draw.step)
     );
     let rel = vec3<f32>(far_draw.cube) * 16.0 + local - g.cam_frac.xyz;
@@ -3226,6 +3420,9 @@ fn vs_lod_far(@builtin(vertex_index) vi: u32) -> VOut {
     out.pos = rel + vec3<f32>(g.cam_cube.xyz * 16) + g.cam_frac.xyz - FACE_DIRS[dir] * 0.25;
     out.uv = out.pos.xz;
     out.normal = FACE_DIRS[dir];
+    if sloped {
+        out.normal = far_corner_normal(face, corner, f32(far_draw.step));
+    }
     out.ao = mix(0.85, 0.95, clamp(out.normal.y, 0.0, 1.0));
     out.light = vec4(1.0, 0.0, 0.0, 0.0);
     out.glow = 0xffffffffu;
@@ -3252,6 +3449,9 @@ fn far_tile_color(in_far: VOut, water: bool) -> vec4<f32> {
             return vec4(plain_far_water(in, albedo, ao), SOLID_ALPHA);
         }
         return vec4(plain_shade(in, albedo, ao).rgb, SOLID_ALPHA);
+    }
+    if (u32(fantasy_opt(OPT_CROWN_TEST)) & 2048u) != 0u {
+        return vec4(1.0, 0.1, 0.9, SOLID_ALPHA);
     }
     var pre: vec3<f32>;
     if water {
@@ -3341,7 +3541,7 @@ fn vs_forest_shadow(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii:
     let half = vec3(radius, f32(y >> 16u) * 0.5, radius);
     let center = vec3(f32(xz & 65535u) * scale, f32(i32(y << 16u) >> 16u) + half.y - 0.125, f32(xz >> 16u) * scale);
     let rel = finish(center, vec4<i32>(origins[ii].xyz, 0)).xyz;
-    let normal = light_dir();
+    let normal = shadow_light_dir();
     let yaw = atan2(normal.x, select(1.0, normal.z, dot(normal.xz, normal.xz) > 1e-12));
     let right = vec3(cos(yaw), 0.0, -sin(yaw));
     let up = cross(normal, right);
@@ -3447,6 +3647,12 @@ fn fs_forest(in_forest: VOut) -> @location(0) vec4<f32> {
 }
 
 fn lod_color(in_lod: VOut) -> vec4<f32> {
+    // `look_crown_test` 2048: `vs_lod`'s face classes (debug): cell green, fine leaf cyan, plant
+    // yellow, grass wall orange, other covered blue, other grey; the coarsest tiles magenta.
+    if in_lod.kind.w >= 10u {
+        let cls = array<vec3<f32>, 6>(vec3(0.1, 0.9, 0.1), vec3(0.1, 0.9, 0.9), vec3(0.95, 0.9, 0.1), vec3(1.0, 0.5, 0.05), vec3(0.15, 0.25, 1.0), vec3(0.5));
+        return vec4(cls[min(in_lod.kind.w - 10u, 5u)], 1.0);
+    }
     // What `vs_lod` always sets, set here again as constants: the compiler then drops the lighting
     // paths they rule out (block shaders, glow textures, placed lights, plants), which it cannot see
     // through the interpolants. The same colours from a smaller shader (Android port, 11-06).
@@ -3457,7 +3663,9 @@ fn lod_color(in_lod: VOut) -> vec4<f32> {
     in.light = vec4(1.0, 0.0, 0.0, 0.0);
     // `look_crown_test` 64: a merged leaf cell marked by `vs_lod` (w 4), not a crown.
     let leaf_cell = in_lod.kind.w == 4u;
-    in.kind = vec4(in_lod.kind.x, 1u, 0u, select(in_lod.kind.w, 0u, leaf_cell));
+    // A merged leaf cell lit as a crown (`vs_lod`'s w 5): a crown from here on (w 1).
+    let cell_crown = in_lod.kind.w == 5u;
+    in.kind = vec4(in_lod.kind.x, 1u, 0u, select(select(in_lod.kind.w, 0u, leaf_cell), 1u, cell_crown));
     // A texture per block, laid from the world position on the face's plane (top
     // faces and gentle slopes by x and z, walls by their side and height, up the right way), its
     // gradients from that unbroken position so block borders don't jump to a coarse mip. Far off
@@ -3540,9 +3748,11 @@ fn lod_color(in_lod: VOut) -> vec4<f32> {
             // colour from the leaves' opaque texels (the average over the alpha): `core:mc_leaves`'s
             // mips count the holes as black, which a solid crown box shows as a darker leaf.
             let ct = u32(fantasy_opt(OPT_CROWN_TEST));
-            if (ct & 8u) != 0u {
+            // (A merged leaf cell always: `vs_lod`'s w 5.)
+            if (ct & 8u) != 0u || cell_crown {
                 albedo = vec4(albedo.rgb / max(avg.a, 0.2), albedo.a);
             }
+            let turned = (ct & 2u) == 0u && !cell_crown;
             lit_in.ao = 0.95;
             if (ct & 1u) == 0u {
                 albedo = vec4(albedo.rgb * in.ao, albedo.a);
@@ -3551,7 +3761,7 @@ fn lod_color(in_lod: VOut) -> vec4<f32> {
             // + Bliss's far crowns are yellow-green where the sun falls and near black on their shaded
             // side and in the gaps, ours sat mid-green with the shade lifted by the sky (spot C sheet,
             // 11-05). Down to 0.4 of the albedo as a face turns away (`crown_shade`).
-            if (ct & 2u) == 0u {
+            if turned {
                 albedo = vec4(albedo.rgb * crown_shade(in.normal), albedo.a);
             }
             if in.normal.y > 0.5 && (ct & 4u) == 0u {
@@ -3567,7 +3777,7 @@ fn lod_color(in_lod: VOut) -> vec4<f32> {
                     albedo = vec4(albedo.rgb * mix(1.0, shade, amount), albedo.a);
                     lit_in.normal = normalize(vec3(k.y * 1.5 * amount * resolved, 1.0, k.z * 1.5 * amount * resolved));
                     // The dome's own slope turned from the sun is shaded too (its top's `crown_shade` was flat).
-                    if (ct & 2u) == 0u {
+                    if turned {
                         albedo = vec4(albedo.rgb * crown_shade(lit_in.normal) / crown_shade(in.normal), albedo.a);
                     }
                 }

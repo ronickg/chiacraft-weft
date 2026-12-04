@@ -17,6 +17,14 @@ macro_rules! shared {
 }
 
 shared! {
+    /// chiacraft (fartops): a GPU-made far tile's buffer as `vs_lod_far` reads it (`terrain::far_lod`):
+    /// its sloped tops take their corners' heights from the samples after the faces.
+    far_tile {
+        CELLS = super::terrain::far_lod::CELLS,
+        SIDE = super::terrain::far_lod::SIDE,
+        WORDS = super::terrain::far_lod::WORDS,
+        SCRATCH = super::terrain::far_lod::SCRATCH,
+    }
     atmosphere_flags {
         RAIN_MEDIA = 1,
         DENSE_CLOUD_CELLS = 2,
@@ -24,6 +32,17 @@ shared! {
     rain_cover {
         CELL = 4,
         CUBES = 16,
+    }
+    model_shadow {
+        SKIP = 1 << 31,
+    }
+    sun_shadow {
+        NEAR_SIZE = 1024,
+        FAR_SIZE = 512,
+        NEAR_HALF = 32,
+        FAR_HALF = 256,
+        NEAR_DEPTH = 136,
+        FAR_DEPTH = 900,
     }
     /// Block face record, four words. Word 0: x, y, z in the cube (4 bits each), direction,
     /// corner AO (2 bits per corner), tint kind. Word 1: texture, biome. Words 2 and 3: corner
@@ -49,13 +68,17 @@ shared! {
         /// between leaves), which shades every corner as Minecraft's smooth light does: its AO
         /// reads the cell in front too, 0.2 for a full block, so such a face is at most 0.8.
         INNER = 0x4000_0000,
+        /// Word 0, chiacraft (`core:mc_leaves`): an `INNER` face into the same leaf block, drawn only
+        /// for Minecraft's fancy leaves; the shaders leave it out past `MC_LEAVES_NEAR` blocks, where
+        /// the faces behind fill their holes (`BACKED`) instead (Ronald 12-04: near only).
+        SAME_LEAF = 0x8000_0000,
         TEX_MASK = 0xFFFF,
         BIOME_SHIFT = 16,
         /// Corner light: a channel per 4 bits, a corner per 16.
         LIGHT_MASK = 15,
         CORNER_SHIFT = 16,
     }
-    /// Free-form quad record, eight words: four corners (10 bits per axis, 1/16 block from -2),
+    /// Free-form quad record, eight words: four corners (10 bits per axis, 1/32 block from -2),
     /// texture and biome (like a face's word 1), uv (5 bits each, 1/16) and tint kind with
     /// `FLAT`, corner light (like a face's). Twelve free bits hold 1/8ths of those uv units, for
     /// an unwrap on a big texture: 8 of each word's top, the rest beside the tint. A shader
@@ -63,8 +86,10 @@ shared! {
     quad {
         POS_MASK = 1023,
         POS_BITS = 10,
-        /// Added to a corner in 1/16 block: corners reach 2 blocks outside the cube.
-        POS_OFFSET = 32,
+        /// Number of position units in one block.
+        POS_SCALE = 32,
+        /// Bias to allow coordinates down to two blocks outside the cube.
+        POS_OFFSET = 64,
         UV_MASK = 31,
         UV_BITS = 5,
         UV_FINE_BITS = 3,
@@ -154,6 +179,9 @@ shared! {
         TEXEL = 4,
         FILLED = 5,
         QUAD = 6,
+        GIZMO_TRIANGLE = 7,
+        SIGN_GLYPH = 8,
+        SIGN_IMAGE = 9,
     }
     /// `Quad::layer` of a texture animated as a strip: the frame, the next and how many there are.
     ui_strip {
@@ -355,6 +383,7 @@ pub mod terrain {
             RAMP = weft_abi::expr::RAMP,
             NOISE = weft_abi::expr::NOISE,
             SITE = weft_abi::expr::SITE,
+            ERODE = weft_abi::expr::ERODE,
         }
     }
 
@@ -458,11 +487,11 @@ pub fn corner_light(channels: [u32; 4]) -> u32 {
 /// A quad corner (`quad`), in blocks from the cube's corner.
 #[inline]
 pub fn quad_pos(p: [f32; 3]) -> u32 {
-    let e = |v: f32| ((v * 16.0).round() as i32 + quad::POS_OFFSET as i32).clamp(0, quad::POS_MASK as i32) as u32;
+    let e = |v: f32| ((v * quad::POS_SCALE as f32).round() as i32 + quad::POS_OFFSET as i32).clamp(0, quad::POS_MASK as i32) as u32;
     e(p[0]) | e(p[1]) << quad::POS_BITS | e(p[2]) << (2 * quad::POS_BITS)
 }
 
-/// Where the middle of a quad is, in 1/32 block from the cube's corner, whatever else is on its
+/// Where the middle of a quad is, in half position units from the cube's corner, whatever else is on its
 /// corners' words.
 pub fn quad_middle(q: &[u32; 8]) -> [i32; 3] {
     let at = |w: u32, axis: u32| ((w >> (axis * quad::POS_BITS)) & quad::POS_MASK) as i32 - quad::POS_OFFSET as i32;
@@ -605,7 +634,7 @@ fn records() -> String {
         "}\n",
         "fn quad_pos(w: u32) -> vec3<f32> {\n",
         "    let p = vec3<u32>(w, w >> QUAD_POS_BITS, w >> (2u * QUAD_POS_BITS)) & vec3(QUAD_POS_MASK);\n",
-        "    return (vec3<f32>(p) - f32(QUAD_POS_OFFSET)) / 16.0;\n",
+        "    return (vec3<f32>(p) - f32(QUAD_POS_OFFSET)) / f32(QUAD_POS_SCALE);\n",
         "}\n",
         "// u0, v0, u1, v1, in whole 1/16ths of a texture.\n",
         "fn quad_uv(w: u32) -> vec4<f32> {\n",
@@ -691,7 +720,7 @@ wgsl_types! {
     f32 => "f32", 4, 4, u32 => "u32", 4, 4, i32 => "i32", 4, 4,
     [f32; 2] => "vec2<f32>", 8, 8, [f32; 3] => "vec3<f32>", 16, 12, [f32; 4] => "vec4<f32>", 16, 16,
     [u32; 4] => "vec4<u32>", 16, 16, [i32; 4] => "vec4<i32>", 16, 16,
-    [[f32; 4]; 3] => "array<vec4<f32>, 3>", 16, 48, [[f32; 4]; 4] => "mat4x4<f32>", 16, 64, [[f32; 4]; 6] => "array<vec4<f32>, 6>", 16, 96, [[f32; 4]; 8] => "array<vec4<f32>, 8>", 16, 128, [[f32; 4]; 12] => "array<vec4<f32>, 12>", 16, 192, [[f32; 4]; 16] => "array<vec4<f32>, 16>", 16, 256, [[f32; 4]; 20] => "array<vec4<f32>, 20>", 16, 320, [[f32; 4]; 24] => "array<vec4<f32>, 24>", 16, 384, [[f32; 4]; 48] => "array<vec4<f32>, 48>", 16, 768,
+    [[f32; 4]; 3] => "array<vec4<f32>, 3>", 16, 48, [[f32; 4]; 4] => "mat4x4<f32>", 16, 64, [[f32; 4]; 6] => "array<vec4<f32>, 6>", 16, 96, [[f32; 4]; 8] => "array<vec4<f32>, 8>", 16, 128, [[f32; 4]; 12] => "array<vec4<f32>, 12>", 16, 192, [[f32; 4]; 16] => "array<vec4<f32>, 16>", 16, 256, [[f32; 4]; 20] => "array<vec4<f32>, 20>", 16, 320, [[f32; 4]; 24] => "array<vec4<f32>, 24>", 16, 384, [[f32; 4]; 32] => "array<vec4<f32>, 32>", 16, 512, [[f32; 4]; 48] => "array<vec4<f32>, 48>", 16, 768,
     GpuSky => "Sky", 16, core::mem::size_of::<GpuSky>(),
 }
 
@@ -970,6 +999,22 @@ gpu_struct! {
         /// open sky (leaves left out) + 2048 as 16 bits, high byte first; b 1 over a liquid; a 1
         /// where known.
         pub ground_map: [f32; 4],
+        /// Mods' data textures (`client::data_textures`, `Host::reg_data_texture`): per slot its
+        /// bindless index + 1, 0 until built (single-channel, R8).
+        pub pack_data: [f32; 4],
+        /// chiacraft (`core:shadow_mid`, `chiacraft::shadow_mid`): the mid shadow cascade between
+        /// the near map and the far one, as `shadow_far_view_proj` and `shadow_far`: 400 blocks to
+        /// each side, kept between frames; `shadow_mid` all zeros while off.
+        pub shadow_mid_view_proj: [[f32; 4]; 4],
+        pub shadow_mid: [f32; 4],
+        /// chiacraft (living fire, `client::flames`): x how many of `flames` hold one (0 to
+        /// `FLAMES`), yzw unused.
+        pub flame_info: [f32; 4],
+        /// The flames nearest the camera (blocks whose light is a flame's, `abi::comp::FLAME`, and
+        /// warm lights in hand or on bodies), nearest first: xyz the middle of its cell, camera
+        /// relative; w its light level (its brightest channel, 1..15) plus, in the fraction, a
+        /// number of its own (0..0.96, by its cell), so each flickers on its own.
+        pub flames: [[f32; 4]; crate::client::flames::FLAMES],
     }
 }
 
@@ -1061,8 +1106,8 @@ gpu_struct! {
         /// 1: something worn, drawn on the kind's worn geometry instead of its skin's (read when
         /// queued).
         pub worn: u32,
-        // Whole 16 bytes: WGSL rounds the array stride up to them.
-        pub pad1: u32,
+        /// Additional roles hidden from the first-person camera, or MODEL_SHADOW_SKIP.
+        pub shadow_roles: u32,
     }
 }
 
@@ -1456,15 +1501,17 @@ bindings! {
         // Which blocks around the camera cast shadows, for shader packs that call `solid_at`
         // (`client::world_render::Solid`); a single word otherwise.
         SOLID "solid": "array<u32>",
-        // Material maps per bindless color index (chiacraft): two words each, its LabPBR
-        // specular map's index and its normal map's (bit 31 set: its height has depth, for
-        // parallax), all ones: none. `mat_at` and `mat_relief` read them.
+        // Material maps per bindless color index (chiacraft): three words each, its LabPBR
+        // specular map's index, its normal map's (bit 31 set: its height has depth, for
+        // parallax) and RTX Remix's `_sss` colour map's, all ones: none. `mat_at`, `mat_relief`
+        // and `mat_sss_at` read them.
         MAT_MAP "mat_map": "array<u32>",
         BODY_ROTATIONS "body_rotations": "array<vec4<f32>>",
         DRY_VOLUMES "dry_volumes": "array<DryVolume>",
         CLOUD_CELLS "cloud_cells": "array<u32>",
         RAIN_DEPTH "rain_depth": "array<vec2<u32>>",
         RAIN_COVER "rain_cover": "array<i32>",
+        SUN_DEPTH "sun_depth": "array<f32>",
     }
     // `item_boxes`: item models in their own space, kept between frames
     // (`EntityRenderer::item_model`); an item instance is a box in `boxes` whose rows place
@@ -1635,11 +1682,11 @@ fn mat_at(layer: u32, uv: vec2<f32>, albedo: vec3<f32>) -> Mat {
 // normal map filtered (`uv` a pixel-art caller's sharpened coordinate).
 fn mat_at_lod(layer: u32, uv: vec2<f32>, lod: f32, albedo: vec3<f32>) -> Mat {
     var m = mat_none();
-    if layer * 2u + 1u >= arrayLength(&mat_map) {
+    if layer * 3u + 2u >= arrayLength(&mat_map) {
         return m;
     }
-    let si = mat_map[layer * 2u];
-    let ni = mat_map[layer * 2u + 1u] & 0x3fffffffu;
+    let si = mat_map[layer * 3u];
+    let ni = mat_map[layer * 3u + 1u] & 0x3fffffffu;
     if si == 0xffffffffu {
         return m;
     }
@@ -1675,21 +1722,34 @@ fn mat_lod(size: f32, du: vec2<f32>, dv: vec2<f32>) -> f32 {
 // The normal map of `layer` when its height has depth (LabPBR `_n` alpha under 250 somewhere),
 // for parallax occlusion; all ones otherwise.
 fn mat_relief(layer: u32) -> u32 {
-    if layer * 2u + 1u >= arrayLength(&mat_map) {
+    if layer * 3u + 2u >= arrayLength(&mat_map) {
         return 0xffffffffu;
     }
-    let ni = mat_map[layer * 2u + 1u];
+    let ni = mat_map[layer * 3u + 1u];
     return select(0xffffffffu, ni & 0x3fffffffu, ni != 0xffffffffu && (ni & 0x80000000u) != 0u);
 }
 
 // Whether `layer`'s height is drawn in steps (pixel-art pits and cracks, not smooth bevels): bit 30
 // of its normal word (`MatMips::stepped`).
 fn mat_stepped(layer: u32) -> bool {
-    if layer * 2u + 1u >= arrayLength(&mat_map) {
+    if layer * 3u + 2u >= arrayLength(&mat_map) {
         return false;
     }
-    let ni = mat_map[layer * 2u + 1u];
+    let ni = mat_map[layer * 3u + 1u];
     return ni != 0xffffffffu && (ni & 0x40000000u) != 0u;
+}
+
+// RTX Remix's subsurface colour of `layer` at `uv`, `lod` (its `<name>_sss.png`, the material map's
+// third word): rgb linear 0-1, a 1; all 0 where the texture has none.
+fn mat_sss_at(layer: u32, uv: vec2<f32>, lod: f32) -> vec4<f32> {
+    if layer * 3u + 2u >= arrayLength(&mat_map) {
+        return vec4(0.0);
+    }
+    let i = mat_map[layer * 3u + 2u];
+    if i == 0xffffffffu {
+        return vec4(0.0);
+    }
+    return vec4(textureSampleLevel(textures[i], linear_mipped, uv, lod).rgb, 1.0);
 }
 
 // The height (1 the surface, 0 a quarter block under it: LabPBR) of normal map `ni` at `uv`, `lod`.
@@ -1759,6 +1819,7 @@ pub fn prelude(shader: &str, common: &str) -> String {
         s.push_str(&format!("@group(1) @binding({i}) var<storage, {access}> {name}: {ty};\n"));
     }
     if shader == "world.wgsl" {
+        s.push_str(FAR_SLOPE);
         s.push_str(SOLID_AT);
         s.push_str(MAT_AT);
         s.push_str(if RT_PRELUDE.load(std::sync::atomic::Ordering::Relaxed) { RT_SUN } else { RT_SUN_OFF });
@@ -1773,6 +1834,7 @@ pub fn prelude(shader: &str, common: &str) -> String {
     s.push_str(if ground { GROUND_MAP_ON } else { GROUND_MAP_OFF });
     s.push_str(CALM_OFF);
     s.push_str(DRY_OFF);
+    s.push_str(&bake_consts(shader));
     s.push_str(common);
     s.push('\n');
     let has_cloud_cache = matches!(shader, "sky.wgsl" | "world.wgsl");
@@ -1788,6 +1850,85 @@ pub fn prelude(shader: &str, common: &str) -> String {
     }
     s
 }
+
+/// chiacraft: the look switches the world shader is composed with as constants (`packs::bake_wanted`,
+/// a pack's `bake` line): `BAKED`, `BAKE_HDR`, `BAKE_FRAME_LOOK` and `BAKE_OPT_<slot>` for each baked
+/// option, so a pack's code a switch leaves out is not in the world's pipelines at all. Every other
+/// shader has the same names, `BAKED` false and the rest 0 (its source the same whatever the
+/// values), and reads the uniforms as before; those are held at the values the world's pipelines in
+/// use were baked with (`bake_in_use`) until the new ones are in, so every pass switches together.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Bake {
+    pub hdr: bool,
+    pub frame_look: bool,
+    /// (slot in `Scene::options`, value).
+    pub opts: Vec<(usize, f32)>,
+}
+
+static BAKE_PRELUDE: std::sync::RwLock<Option<Bake>> = std::sync::RwLock::new(None);
+static BAKE_IN_USE: std::sync::RwLock<Option<Bake>> = std::sync::RwLock::new(None);
+
+/// What the world shader composed next bakes (`Bake`).
+pub fn set_bake_prelude(bake: Bake) {
+    *BAKE_PRELUDE.write().unwrap() = Some(bake);
+}
+
+/// What the world's pipelines in use were baked with: `Scene::options` holds these slots at these
+/// values (`Client::scene`) until pipelines baked otherwise are in.
+pub fn set_bake_in_use(bake: Bake) {
+    *BAKE_IN_USE.write().unwrap() = Some(bake);
+}
+
+pub fn bake_in_use() -> Option<Bake> {
+    BAKE_IN_USE.read().unwrap().clone()
+}
+
+fn bake_consts(shader: &str) -> String {
+    let baked = shader == "world.wgsl";
+    let bake = if baked { BAKE_PRELUDE.read().unwrap().clone().unwrap_or_default() } else { Bake::default() };
+    let mut s =
+        format!("const BAKED: bool = {baked};\nconst BAKE_HDR: bool = {};\nconst BAKE_FRAME_LOOK: bool = {};\n", bake.hdr, bake.frame_look);
+    // The names from the pack's list itself, so a shader composed before any world (the sky at
+    // the title) has them too.
+    for slot in crate::packs::bake_slots() {
+        let v = bake.opts.iter().find(|o| o.0 == slot).map_or(0.0, |o| o.1);
+        s.push_str(&format!("const BAKE_OPT_{slot}: f32 = {v:?};\n"));
+    }
+    s
+}
+
+/// chiacraft (fartops): a GPU-made far tile's ground tops (`dir` 3, its first `FAR_TILE_CELLS`^2
+/// records, one a cell in order) are drawn sloped through their four corners' tops, which
+/// `vs_lod_far` reads from the tile's samples after its faces (`terrain.wgsl` `lod_far`). Flat at
+/// the corners' mean, 32-64 block cells stood in steps that made a checkerboard of strips on gentle
+/// far slopes (gland ft2 still_shore, lod-ab fsp-fsw).
+const FAR_SLOPE: &str = "
+fn far_sloped(index: u32, dir: u32) -> bool {
+    return dir == 3u && index < FAR_TILE_CELLS * FAR_TILE_CELLS;
+}
+
+// The top of the sample at a far top's corner (`corner` 0 or 1 each way, as `CORNERS`).
+fn far_corner_top(face: u32, corner: vec3<f32>) -> f32 {
+    let x = (face & 31u) + u32(corner.x);
+    let z = ((face >> 5u) & 31u) + u32(corner.z);
+    let i = (z + 1u) * FAR_TILE_SIDE + x + 1u;
+    return f32(bitcast<i32>(records[FAR_TILE_SCRATCH + i * 3u] << 16u) >> 16u) + 1.0;
+}
+
+// The ground's normal at a far top's corner (cells `step` wide), from the samples either side of it
+// each way (a tile keeps a sample past its edge all round), so the light runs smoothly over the
+// slopes: lit by each triangle's own normal, the far hills showed their facets (lod-ab fsb_slope).
+fn far_corner_normal(face: u32, corner: vec3<f32>, step: f32) -> vec3<f32> {
+    let x = (face & 31u) + u32(corner.x);
+    let z = ((face >> 5u) & 31u) + u32(corner.z);
+    let i = (z + 1u) * FAR_TILE_SIDE + x + 1u;
+    let east = f32(bitcast<i32>(records[FAR_TILE_SCRATCH + (i + 1u) * 3u] << 16u) >> 16u);
+    let west = f32(bitcast<i32>(records[FAR_TILE_SCRATCH + (i - 1u) * 3u] << 16u) >> 16u);
+    let south = f32(bitcast<i32>(records[FAR_TILE_SCRATCH + (i + FAR_TILE_SIDE) * 3u] << 16u) >> 16u);
+    let north = f32(bitcast<i32>(records[FAR_TILE_SCRATCH + (i - FAR_TILE_SIDE) * 3u] << 16u) >> 16u);
+    return normalize(vec3(west - east, 2.0 * step, north - south));
+}
+";
 
 static RT_PRELUDE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 static GROUND_PRELUDE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
@@ -1852,6 +1993,13 @@ struct RtHit {
     tv: vec3<f32>,
 }
 
+// chiacraft: set by a pack (base's `look_pt_glass_remix`) before it traces: a translucent record that
+// isn't tinted (stained glass, ice; not water) stops no ray and lets the sun and the moon through
+// whole, as RTX Remix's thick translucent glass (its shadow rays pass thick media at 1,
+// `visibility.slangh`). False as made: the pane's frame is hit and it colours the light.
+var<private> RT_GLASS_CLEAR: bool = false;
+var<private> RT_ALPHA_EXACT: bool = false;
+var<private> RT_CUTOUT_AT: f32 = 0.0;
 fn rt_miss() -> RtHit {
     return RtHit(false, 0.0, vec3(0.0), vec3(0.0), vec3(0.0, 1.0, 0.0), vec4(0.0), vec4(0.0), 0u, 0u, false, false, false, 0xFFFFFFFFu, vec2(0.0), vec3(1.0, 0.0, 0.0), vec3(0.0, 1.0, 0.0));
 }
@@ -1884,6 +2032,31 @@ fn rt_sun_soft(rel: vec3<f32>, n: vec3<f32>, l: vec3<f32>, plant: bool, radius: 
 const RT_SUN: &str = "
 enable wgpu_ray_query;
 const RT_ALPHA_MIP: f32 = 2.0;
+// chiacraft: set by a pack (base's `look_pt_glass_remix`) before it traces: a translucent record that
+// isn't tinted (stained glass, ice; not water) stops no ray and lets the sun and the moon through
+// whole, as RTX Remix's thick translucent glass (its shadow rays pass thick media at 1,
+// `visibility.slangh`). False as made: the pane's frame is hit and it colours the light.
+var<private> RT_GLASS_CLEAR: bool = false;
+// chiacraft (rtx-parity 12-03): set by a pack (base's `look_rt_alpha_exact`) before it traces: a
+// see-through texture's alpha is read texel by texel (the hit texel's own, as the raster's alpha
+// test) and cut at 0.5, in place of the coverage of the few texels round it (`RT_ALPHA_MIP`). A
+// solid leaf or vine texel then stops the ray whole and a hole lets it by whole; the penumbra comes
+// from the light's disc (`rt_sun_soft`), not from a blurred alpha. With the coverage a vine's solid
+// texels passed about half the sun (vine.png is 0 or 255, half and half) and the walls behind the
+// nave's vines came out sunlit where they lie in shade (d149b). And under `RT_GLASS_CLEAR` a pane's
+// frame (glass.png 255, stained glass 128-249; the panes under 128) is hit; only the pane passes.
+// False as made: the coverage, as before.
+var<private> RT_ALPHA_EXACT: bool = false;
+// chiacraft (rtx-parity 12-03): set by a pack before a primary test of a surface the world drew, to
+// that surface's distance from the eye (0 off, as made): a cutout (leaves, plants, vines) is then
+// decided by where the raster drew, not by the ray's own texel. Nearer than the surface (within
+// 2 % + 0.15, the path tracer's own depth test) the raster saw a gap there, so `rt_hit_mask` passes
+// it; at the surface the raster drew it, so the ray stops there whatever its texel; past it, as
+// before. `rt_seen_through` passes cutouts outright (only panes and water count). The raster's
+// alpha test and the ray's texel disagree at the leaves' texel edges, and the disagreement moves
+// with the jitter: 6 % of the nave's leaf pixels flickered out of the trace each frame, drawn by
+// the world's undenoised leaf light, a white speckle (RT parity d158).
+var<private> RT_CUTOUT_AT: f32 = 0.0;
 @group(1) @binding(30) var rt_scene: acceleration_structure;
 @group(1) @binding(31) var<storage, read> rt_inst: array<vec4<u32>>;
 @group(1) @binding(32) var<storage, read> rt_records: array<u32>;
@@ -1962,6 +2135,31 @@ struct RtTexel {
     tinted: bool,
 }
 
+// chiacraft (rtx-parity 12-03): the image texture `tex` shows now. An animated texture's first
+// word is where its frames start in `frames`, not an image (`texture_frame` in the world shaders);
+// read as one, a ray's hit on fire, a campfire's flame, lava or a lantern sampled another
+// texture's colour and alpha (the RTX demo's flames drew as round orange domes, d137). Its frame
+// by the same clock as the raster's, without the blend.
+fn rt_tex_layer(tex: u32) -> u32 {
+    let base = tex_info[tex * 4u];
+    let info = tex_info[tex * 4u + 1u];
+    if info == 0u {
+        return base;
+    }
+    let count = info & 65535u;
+    let total = max(f32((info >> 16u) & 32767u), 1.0);
+    let t = scene.light.z - floor(scene.light.z / total) * total;
+    var acc = 0.0;
+    for (var i = 0u; i < count; i++) {
+        let e = frames[base + i];
+        acc += f32(e >> 16u);
+        if t < acc || i + 1u == count {
+            return e & 65535u;
+        }
+    }
+    return frames[base] & 65535u;
+}
+
 // The texel a see-through record shows where a ray met it: record `rec` of the copy at word
 // `base`, kind 0 a face, 1 a free quad, its triangle `tri` (0: corners 0 1 2, 1: 0 2 3) at
 // barycentrics `b`. Its alpha from a smaller mip (a few texels wide): a leaf's single-texel holes,
@@ -1996,9 +2194,11 @@ fn rt_texel_at(base: u32, kind: u32, rec: u32, tri: u32, b: vec2<f32>, lod: f32)
     let k1 = select(1u, 2u, tri == 1u);
     let k2 = select(2u, 3u, tri == 1u);
     let at = uv[0] * (1.0 - b.x - b.y) + uv[k1] * b.x + uv[k2] * b.y;
-    let t = textures[tex_info[tex * 4u]];
+    let t = textures[rt_tex_layer(tex)];
     let c = textureSampleLevel(t, nearest_mipped, at, lod);
-    return RtTexel(vec4(c.rgb, textureSampleLevel(t, linear_mipped, at, RT_ALPHA_MIP).a), tinted);
+    // (`RT_ALPHA_EXACT`: the texel's own alpha, as sampled for its colour.)
+    let a = select(textureSampleLevel(t, linear_mipped, at, RT_ALPHA_MIP).a, c.a, RT_ALPHA_EXACT);
+    return RtTexel(vec4(c.rgb, a), tinted);
 }
 
 // Where on its texture a ray met record `rec` (as `rt_texel_at` reads it) and the face's frame
@@ -2035,7 +2235,7 @@ fn rt_surf(base: u32, kind: u32, rec: u32, tri: u32, b: vec2<f32>) -> RtSurf {
     let k1 = select(1u, 2u, tri == 1u);
     let k2 = select(2u, 3u, tri == 1u);
     var out: RtSurf;
-    out.layer = tex_info[tex * 4u];
+    out.layer = rt_tex_layer(tex);
     out.uv = uv[0] * (1.0 - b.x - b.y) + uv[k1] * b.x + uv[k2] * b.y;
     let e1 = p[k1] - p[0];
     let e2 = p[k2] - p[0];
@@ -2117,8 +2317,11 @@ fn rt_seen_through(rel: vec3<f32>, dir: vec3<f32>, t_max: f32, mask: u32) -> boo
             continue;
         }
         let rec = row.w + h.primitive_index / 2u;
+        if RT_CUTOUT_AT > 0.0 && rec < row.y {
+            continue;
+        }
         let texel = rt_texel(row.x, row.z, rec, h.primitive_index % 2u, h.barycentrics);
-        if texel.c.a >= 0.5 || (rec >= row.y && texel.tinted) {
+        if !(RT_GLASS_CLEAR && rec >= row.y && !texel.tinted && !(RT_ALPHA_EXACT && texel.c.a >= 0.5)) && (texel.c.a >= 0.5 || (rec >= row.y && texel.tinted)) {
             rayQueryConfirmIntersection(&rq);
         }
     }
@@ -2142,9 +2345,20 @@ fn rt_hit_mask(rel: vec3<f32>, dir: vec3<f32>, t_max: f32, blur: f32, mask: u32)
             continue;
         }
         let rec = row.w + h.primitive_index / 2u;
+        if RT_CUTOUT_AT > 0.0 && rec < row.y {
+            let e = length(rel + dir * h.t);
+            let tol = 0.02 * RT_CUTOUT_AT + 0.15;
+            if e < RT_CUTOUT_AT - tol {
+                continue;
+            }
+            if e <= RT_CUTOUT_AT + tol {
+                rayQueryConfirmIntersection(&rq);
+                continue;
+            }
+        }
         let texel = rt_texel(row.x, row.z, rec, h.primitive_index % 2u, h.barycentrics);
         // A clear pane is seen through (a skylight shows the sky), its frame and water are hit.
-        if texel.c.a >= 0.5 || (rec >= row.y && texel.tinted) {
+        if !(RT_GLASS_CLEAR && rec >= row.y && !texel.tinted && !(RT_ALPHA_EXACT && texel.c.a >= 0.5)) && (texel.c.a >= 0.5 || (rec >= row.y && texel.tinted)) {
             rayQueryConfirmIntersection(&rq);
         }
     }
@@ -2226,7 +2440,7 @@ fn rt_hit_mask(rel: vec3<f32>, dir: vec3<f32>, t_max: f32, blur: f32, mask: u32)
         let a = abs(out.n);
         let uv = fract(select(select(p.xy, p.xz, a.y > 0.5), p.zy, a.x > 0.5));
         let tex = w1 & FACE_TEX_MASK;
-        out.albedo = textureSampleLevel(textures[tex_info[tex * 4u]], nearest_mipped, vec2(uv.x, 1.0 - uv.y), max(lod, 2.0));
+        out.albedo = textureSampleLevel(textures[rt_tex_layer(tex)], nearest_mipped, vec2(uv.x, 1.0 - uv.y), max(lod, 2.0));
     }
     return out;
 }
@@ -2254,18 +2468,28 @@ fn rt_sun(rel: vec3<f32>, n: vec3<f32>, l: vec3<f32>, plant: bool) -> vec3<f32> 
         let rec = row.w + h.primitive_index / 2u;
         let texel = rt_texel(row.x, row.z, rec, h.primitive_index % 2u, h.barycentrics);
         if rec >= row.y {
-            // Translucent: water and tinted panes let it through; stained glass colours it.
-            if !texel.tinted {
+            // Translucent: water and tinted panes let it through; stained glass colours it. Under
+            // `RT_GLASS_CLEAR` with `RT_ALPHA_EXACT` the pane passes it whole and the frame stops it.
+            if !texel.tinted && RT_GLASS_CLEAR && RT_ALPHA_EXACT && texel.c.a >= 0.5 {
+                rayQueryConfirmIntersection(&rq);
+            } else if !texel.tinted && !RT_GLASS_CLEAR {
                 through *= mix(vec3(1.0), texel.c.rgb, texel.c.a);
                 if max(through.r, max(through.g, through.b)) < 0.02 {
                     rayQueryConfirmIntersection(&rq);
                 }
             }
         } else {
-            // Cutout: as much gets by as the texture's coverage there leaves open.
-            through *= clamp(1.0 - texel.c.a, 0.0, 1.0);
-            if max(through.r, max(through.g, through.b)) < 0.02 {
-                rayQueryConfirmIntersection(&rq);
+            // Cutout: as much gets by as the texture's coverage there leaves open; texel by texel
+            // (`RT_ALPHA_EXACT`), a solid texel stops it and a hole lets it by.
+            if RT_ALPHA_EXACT {
+                if texel.c.a >= 0.5 {
+                    rayQueryConfirmIntersection(&rq);
+                }
+            } else {
+                through *= clamp(1.0 - texel.c.a, 0.0, 1.0);
+                if max(through.r, max(through.g, through.b)) < 0.02 {
+                    rayQueryConfirmIntersection(&rq);
+                }
             }
         }
     }
@@ -2441,7 +2665,7 @@ mod quad_uv_tests {
     fn quad_middle_ignores_the_uv_on_the_corners() {
         let word = |p: [f32; 3]| quad_pos(p) | 3 << quad::UV_FINE_LOW_SHIFT;
         let (a, c) = (word([1.0, 2.0, -1.0]), word([2.0, 2.0, 0.0]));
-        assert_eq!(quad_middle(&[a, 0, c, 0, 0, 0, 0, 0]), [48, 64, -16]);
+        assert_eq!(quad_middle(&[a, 0, c, 0, 0, 0, 0, 0]), [96, 128, -32]);
     }
 }
 
@@ -2461,9 +2685,9 @@ mod tests {
         assert_eq!((f[0] >> face::TINT_SHIFT) & tint::MASK, 7);
         assert_eq!(f[1] & face::TEX_MASK, 1234);
         assert_eq!(corner_light([200, 3, 15, 16]), 15 | 3 << 4 | 15 << 8 | 15 << 12);
-        let q = quad_pos([-2.0, 0.5, 61.9375]);
-        assert_eq!([q & quad::POS_MASK, (q >> quad::POS_BITS) & quad::POS_MASK, q >> (2 * quad::POS_BITS)], [0, 40, 1023]);
-        let l = lod_record(4, [1023, -300, 5], [1024, 7, 1], 9, 3, 2, 9, [15, 4, 13]);
+        let q = quad_pos([-2.0, 0.5 / 16.0, 29.96875]);
+        assert_eq!([q & quad::POS_MASK, (q >> quad::POS_BITS) & quad::POS_MASK, q >> (2 * quad::POS_BITS)], [0, 65, 1023]);
+        let l = lod_record(4, [1023, -300, 5], [1024, 7, 1], 9, 5, 2, 9, [15, 4, 13]);
         assert_eq!(lod_cover_pattern(&l), None);
         let mut cover = l;
         cover[3] |= 1 << lod_face::COVER_SHIFT;
@@ -2473,7 +2697,7 @@ mod tests {
         assert_eq!(l[0] & lod_face::POS_MASK, 1023);
         assert_eq!((l[0] >> lod_face::Z_SHIFT) & lod_face::POS_MASK, 5);
         assert_eq!((l[0] >> lod_face::DIR_SHIFT) & face::DIR_MASK, 4);
-        assert_eq!((l[0] >> lod_face::TINT_SHIFT) & tint::MASK, 3);
+        assert_eq!((l[0] >> lod_face::TINT_SHIFT) & tint::MASK, 5);
         assert_eq!((l[0] >> lod_face::SKY_SHIFT) & 7, 4);
         assert_eq!(((l[2] << 16) as i32) >> 16, -300);
         let wide = (1 << lod_face::SIZE_BITS) - 1;

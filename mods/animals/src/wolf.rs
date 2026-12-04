@@ -6,7 +6,8 @@
 //! then after a while lies down, the head on its paws. A pose is a look (`World::set_look`), as the
 //! cat's.
 
-use weft_sdk::ai::Goals;
+use goals::Goals;
+use goals::GoalsExt as _;
 use weft_sdk::*;
 
 use crate::ModelFile;
@@ -63,7 +64,7 @@ pub fn init(r: &mut Registry) {
                         .with(Need::Comfort, crate::comfort::seek)
                         .with(Need::Drink, crate::drink::drink)
                         .with(Need::Eat, crate::forage::eat)
-                        .with(Need::Wander, crate::group::or_follow(0.4, ai::wander(0.4, 10.0))),
+                        .with(Need::Wander, crate::group::or_follow(0.4, goals::wander(0.4, 10.0))),
                 ),
         )
         .on_hurt(|w, h| {

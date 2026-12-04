@@ -18,6 +18,7 @@ pub const FALLBACK: &str = "en_us";
 /// `core:language`.
 pub const PSEUDO: &str = "en_xa";
 
+#[derive(Clone)]
 pub struct Lang {
     pub code: String,
     entries: FxHashMap<String, String>,

@@ -62,7 +62,7 @@ const SPRING: u8 = 1;
 const SUMMER: u8 = 2;
 const SUMMER_AUTUMN: u8 = 2 | 4;
 
-pub const PLANTS: [Plant; 58] = [
+pub const PLANTS: [Plant; 64] = [
     // Frost (`reports/ecology/Plants and crops.md`, A1): spring wheat is sensitive (a hard frost,
     // about -2 °C, kills it; winter wheat, hardy, comes later); a blueberry's dormant bush is
     // hardy but its flowers and fruit die at -2; sugar cane takes none (the stalk dies, the base
@@ -169,6 +169,8 @@ pub const PLANTS: [Plant; 58] = [
     // Our trees' saplings, at the game's time as the oak's: mesquite, a desert legume that a
     // frost below about -15 kills; the tropical palms, killed by any frost.
     p("base:mesquite_sapling", "mesquite", (12.0, 25.0, 38.0, 48.0), Water::Dry, 0.0, ANY, -15.0),
+    // The blue palo verde, a Sonoran legume of the washes, frost-tender below about -6.
+    p("base:palo_verde_sapling", "blue palo verde (Parkinsonia florida)", (12.0, 26.0, 38.0, 48.0), Water::Dry, 0.0, ANY, -6.0),
     // The tropical forest's trees: the Brazil nut, an emergent of the terra firme that no frost
     // ever reaches (it grows where the mean stays above 24 °C), and cacao in its shade, damaged at
     // about 10 °C and killed by any frost (estimates from their ranges).
@@ -186,6 +188,20 @@ pub const PLANTS: [Plant; 58] = [
     // 5 degrees, best in a mild summer, hardy to about -24 under snow; its seedlings need the
     // soil kept moist (Weatherspoon 1990, Silvics of North America).
     p("base:sequoia_sapling", "giant sequoia (Sequoiadendron giganteum)", (5.0, 15.0, 24.0, 35.0), Water::Moderate, 0.0, ANY, -24.0),
+    // The coast redwood: the fog belt of California's coast, growing from about 5 degrees, best
+    // in a cool, foggy summer, hardy to about -12 (its young shoots); its seedlings want the soil
+    // kept moist (Olson, Roy and Walters 1990, Silvics of North America).
+    p("base:redwood_sapling", "coast redwood (Sequoia sempervirens)", (5.0, 12.0, 22.0, 32.0), Water::Moderate, 0.0, ANY, -12.0),
+    // The European larch: the Alps' treeline, growing from about 4 degrees, best in a cool summer,
+    // hardy far past any winter here; the quaking aspen of the parkland and the boreal edge, hardy
+    // as well, best a little warmer (Silvics of North America; Larix decidua's EUFORGEN sheet).
+    p("base:larch_sapling", "European larch (Larix decidua)", (4.0, 12.0, 20.0, 30.0), Water::Moderate, 0.0, ANY, HARDY),
+    p("base:aspen_sapling", "quaking aspen (Populus tremuloides)", (5.0, 15.0, 22.0, 32.0), Water::Moderate, 0.0, ANY, HARDY),
+    // The red maple: eastern North America from Florida to Newfoundland, growing from about 5
+    // degrees, best in a warm summer, hardy to about -40 (Silvics of North America).
+    // The black alder: Europe to Siberia's edge on wet ground, hardy to about -40 (EUFORGEN).
+    p("base:alder_sapling", "black alder (Alnus glutinosa)", (4.0, 14.0, 22.0, 32.0), Water::Wet, 0.0, ANY, HARDY),
+    p("base:maple_sapling", "red maple (Acer rubrum)", (5.0, 16.0, 26.0, 35.0), Water::Moderate, 0.0, ANY, HARDY),
     p("base:moriche_palm_sapling", "moriche palm (Mauritia flexuosa)", (15.0, 24.0, 32.0, 40.0), Water::Wet, 0.0, ANY, 0.0),
     // The Cretaceous's saplings (the animals mod's), at the game's time: its greenhouse warmth
     // suits them all; living kin give the frost they take (Araucaria about -5, ginkgo hardy, the

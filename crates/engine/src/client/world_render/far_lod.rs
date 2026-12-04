@@ -283,4 +283,26 @@ mod tests {
         }
         assert!(pack.contains("out.slot = ((face >> 13u) & 31u) << 16u;"));
     }
+
+    /// chiacraft (fartops): the vertex shaders slope a ground top through its corners' samples,
+    /// read as `lod_far` wrote them (y in the low 16 bits of a sample's first word, the top one
+    /// above it), and the tops are the first `CELLS`^2 records, one a cell in order.
+    #[test]
+    fn far_slope_reads_the_samples() {
+        use crate::gpu_layout::{far_tile, terrain::far_lod};
+        assert_eq!((far_tile::CELLS, far_tile::SIDE, far_tile::SCRATCH), (far_lod::CELLS, far_lod::SIDE, far_lod::SCRATCH));
+        let terrain = include_str!("../../../assets/shaders/terrain.wgsl");
+        assert!(terrain.contains("far_face(FAR_LOD_HEADER + k * FAR_LOD_WORDS, x, z, 3u, h, h, color, a.biome);"));
+        assert!(terrain.contains("let i = (z + 1u) * stride + x + 1u;"));
+        assert!(terrain.contains("let ya = a.y + 1;"));
+        let prelude = crate::gpu_layout::prelude("world.wgsl", "");
+        assert!(prelude.contains("let i = (z + 1u) * FAR_TILE_SIDE + x + 1u;"));
+        assert!(prelude.contains("bitcast<i32>(records[FAR_TILE_SCRATCH + i * 3u] << 16u) >> 16u) + 1.0"));
+        let engine = include_str!("../../../assets/shaders/world.wgsl");
+        let pack = include_str!("../../../../../mods/base/shaderpack/world.wgsl");
+        for src in [engine, pack] {
+            assert!(src.contains("if far_sloped(vi / 6u, dir) {") || src.contains("let sloped = far_sloped(vi / 6u, dir);"));
+            assert!(src.contains("let at = 8u + (vi / 6u) * 3u;"));
+        }
+    }
 }

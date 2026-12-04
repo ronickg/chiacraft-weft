@@ -149,8 +149,9 @@ pub fn merge_effects() -> bool {
     pack_flag("merge_effects")
 }
 
-/// The `pack.cfg` the options were read from, when it was written, and the names in it.
-type OptionsRead = Option<(PathBuf, Option<std::time::SystemTime>, Vec<String>)>;
+/// The `pack.cfg` the options were read from, when it was written, the names in it, and the slots
+/// of those it bakes (`bake`).
+type OptionsRead = Option<(PathBuf, Option<std::time::SystemTime>, Vec<String>, Vec<usize>)>;
 
 /// The most settings a pack's `options` line can name (`Scene::options`, four to a row).
 pub const MAX_OPTIONS: usize = 192;
@@ -161,28 +162,45 @@ pub const MAX_OPTIONS: usize = 192;
 /// pack's look can be tuned in the game's settings and swept with `--config` without editing
 /// shaders. Read again when the file changes.
 pub fn pack_options() -> Vec<String> {
+    options_read().0
+}
+
+/// chiacraft: the slots in `pack_options` of the settings the chosen pack bakes into its world
+/// shader (`bake = a, b, ...` in its `pack.cfg`, each also in `options`): the world shader is
+/// composed with their values as constants (`gpu_layout::Bake`, `BAKE_OPT_<slot>`), so the code a
+/// switch leaves out is not in its pipelines at all, and is compiled again behind when one changes
+/// (`WorldRenderer::bake_switch`). A uniform branch still weighs on NVIDIA's compiler: chiacraft's
+/// `base:look_chain` and `base:look_sky_phys` as uniforms left 1.05 M live words in the 3060
+/// laptop's translucent shader, as constants 0.43 M (first-compile-3, 12-04).
+pub fn bake_slots() -> Vec<usize> {
+    options_read().1
+}
+
+fn options_read() -> (Vec<String>, Vec<usize>) {
     static CACHE: RwLock<OptionsRead> = RwLock::new(None);
-    let Some(dir) = SHADER_PACK.read().unwrap().clone() else { return Vec::new() };
+    let Some(dir) = SHADER_PACK.read().unwrap().clone() else { return (Vec::new(), Vec::new()) };
     let path = dir.join("pack.cfg");
     let stamp = std::fs::metadata(&path).and_then(|m| m.modified()).ok();
-    if let Some((d, t, names)) = &*CACHE.read().unwrap()
+    if let Some((d, t, names, bake)) = &*CACHE.read().unwrap()
         && *d == dir
         && *t == stamp
     {
-        return names.clone();
+        return (names.clone(), bake.clone());
     }
-    let names: Vec<String> = std::fs::read_to_string(&path)
-        .unwrap_or_default()
-        .lines()
-        .filter_map(|l| l.split_once('='))
-        .filter(|(k, _)| k.trim() == "options")
-        .flat_map(|(_, v)| {
-            v.split(',')
-                .map(|n| n.trim().to_string())
-                .collect::<Vec<_>>()
-        })
-        .filter(|n| !n.is_empty())
-        .collect();
+    let text = std::fs::read_to_string(&path).unwrap_or_default();
+    let list = |key: &str| -> Vec<String> {
+        text.lines()
+            .filter_map(|l| l.split_once('='))
+            .filter(|(k, _)| k.trim() == key)
+            .flat_map(|(_, v)| {
+                v.split(',')
+                    .map(|n| n.trim().to_string())
+                    .collect::<Vec<_>>()
+            })
+            .filter(|n| !n.is_empty())
+            .collect()
+    };
+    let names = list("options");
     if names.len() > MAX_OPTIONS {
         // A silent drop left settings reading 0 in the shaders (96 used to be the cap): say which.
         log::error!(
@@ -192,8 +210,31 @@ pub fn pack_options() -> Vec<String> {
         );
     }
     let names: Vec<String> = names.into_iter().take(MAX_OPTIONS).collect();
-    *CACHE.write().unwrap() = Some((dir, stamp, names.clone()));
-    names
+    let mut bake = Vec::new();
+    for b in list("bake") {
+        match names.iter().position(|n| *n == b) {
+            Some(i) => bake.push(i),
+            None => log::error!("shader pack: bakes {b}, which is not in its options"),
+        }
+    }
+    *CACHE.write().unwrap() = Some((dir, stamp, names.clone(), bake.clone()));
+    (names, bake)
+}
+
+/// chiacraft: the values the chosen pack's baked options have now (`bake_slots`), by slot.
+pub fn bake_options() -> Vec<(usize, f32)> {
+    let (names, slots) = options_read();
+    slots
+        .into_iter()
+        .map(|i| (i, crate::config::by_name(&names[i]).map_or(0.0, |id| crate::config::get(id) as f32)))
+        .collect()
+}
+
+/// chiacraft: what the world shader composed now bakes (`gpu_layout::set_bake_prelude`): the HDR
+/// world (set once at start), whether the pack's sky works the look out once a frame
+/// (`fs_frame_look`, so `scene.frame_look.x` is set in the world's passes), and `bake_options`.
+pub fn bake_wanted() -> crate::gpu_layout::Bake {
+    crate::gpu_layout::Bake { hdr: crate::post::hdr(), frame_look: pack_uses("sky.wgsl", "fn fs_frame_look"), opts: bake_options() }
 }
 
 /// `name = true` in the chosen shader pack's `pack.cfg`.
@@ -281,6 +322,65 @@ pub fn compose(
     compose_engine(assets, name, parts)
 }
 
+/// chiacraft (first-compile-4): `compose`'s sources, made with the prelude as set now; the parse
+/// (`ComposeSrc::compose`, the slow part: 30-60 ms for a pack's world shader) can run on any
+/// thread after.
+pub struct ComposeSrc {
+    name: String,
+    pack: Option<String>,
+    engine: Option<String>,
+}
+
+/// `compose`'s sources (`ComposeSrc`). The engine's is made too where the pack has the file,
+/// in case the pack's fails.
+pub fn compose_src(assets: &Assets, name: &str) -> ComposeSrc {
+    ComposeSrc {
+        name: name.to_string(),
+        pack: pack_source(name).map(|src| with_common(assets, name, &src)),
+        engine: Some(with_common(assets, name, &engine_source(assets, name))),
+    }
+}
+
+/// `compose_calm`'s source (`ComposeSrc`): None where the pack's `name` doesn't use them.
+pub fn compose_calm_src(assets: &Assets, name: &str, dry: bool) -> Option<ComposeSrc> {
+    let src = pack_source(name).filter(|s| s.contains("CALM") && (!dry || s.contains("DRY")))?;
+    let mut calm = with_common(assets, name, &src).replacen(crate::gpu_layout::CALM_OFF, crate::gpu_layout::CALM_ON, 1);
+    if dry {
+        calm = calm.replacen(crate::gpu_layout::DRY_OFF, crate::gpu_layout::DRY_ON, 1);
+    }
+    Some(ComposeSrc { name: name.to_string(), pack: Some(calm), engine: None })
+}
+
+impl ComposeSrc {
+    /// The shader parsed: the pack's, or where it fails (or there is none) the engine's; a calm
+    /// source (no engine one) gives the pack's error.
+    pub fn compose(
+        &self,
+        parts: &[(&crate::shaders::Hook, &[(String, String)])],
+    ) -> Result<(Shader, Vec<crate::shaders::Slots>), ShaderError> {
+        let name = &self.name;
+        if let Some(src) = &self.pack {
+            match crate::shaders::compose(name, src, parts) {
+                Ok(made) => return Ok(made),
+                Err(e) if self.engine.is_none() => return Err(e),
+                Err(e) => log::error!("shader pack {name}: {}", e.0),
+            }
+        }
+        crate::shaders::compose(name, self.engine.as_deref().unwrap_or_default(), parts)
+    }
+
+    /// `compose` for a calm source: the shader or None, its error logged.
+    pub fn compose_calm(&self, parts: &[(&crate::shaders::Hook, &[(String, String)])]) -> Option<Shader> {
+        match self.compose(parts) {
+            Ok((s, _)) => Some(s),
+            Err(e) => {
+                log::error!("shader pack {} (calm): {}", self.name, e.0);
+                None
+            }
+        }
+    }
+}
+
 /// Use the engine's entry points for a pass an older shader pack predates.
 pub(crate) fn compose_engine(
     assets: &Assets,
@@ -293,18 +393,7 @@ pub(crate) fn compose_engine(
 /// `compose` with `CALM` true (`gpu_layout::CALM_ON`), and with `dry` `DRY` too, when the pack's
 /// `name` uses them; None otherwise or when it fails (the plainer pipelines then serve).
 pub fn compose_calm(assets: &Assets, name: &str, parts: &[(&crate::shaders::Hook, &[(String, String)])], dry: bool) -> Option<Shader> {
-    let src = pack_source(name).filter(|s| s.contains("CALM") && (!dry || s.contains("DRY")))?;
-    let mut calm = with_common(assets, name, &src).replacen(crate::gpu_layout::CALM_OFF, crate::gpu_layout::CALM_ON, 1);
-    if dry {
-        calm = calm.replacen(crate::gpu_layout::DRY_OFF, crate::gpu_layout::DRY_ON, 1);
-    }
-    match crate::shaders::compose(name, &calm, parts) {
-        Ok((s, _)) => Some(s),
-        Err(e) => {
-            log::error!("shader pack {name} (calm): {}", e.0);
-            None
-        }
-    }
+    compose_calm_src(assets, name, dry)?.compose_calm(parts)
 }
 
 pub(crate) fn open_folder(dir: &Path) {

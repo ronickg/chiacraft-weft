@@ -86,16 +86,16 @@ const fn f(block: &'static str, found: &'static [&'static str], ground: Ground, 
     Flower { block, found, ground, blooms }
 }
 const PLAINS: &[&str] = &["base:plains"];
-const FOREST: &[&str] = &["base:forest", "base:old_growth_forest"];
+const FOREST: &[&str] = &["base:forest", "base:woodland_hardwoods", "base:old_growth_forest"];
 const BIRCH: &[&str] = &["base:birch_forest"];
 const TAIGA: &[&str] = &["base:taiga"];
 const SNOWY: &[&str] = &["base:snowy_plains"];
 const SAVANNA: &[&str] = &["base:savanna"];
-const SWAMP: &[&str] = &["base:swamp"];
+const SWAMP: &[&str] = &["base:swamp", "base:zz_cypress_swamp"];
 const MOUNTAINS: &[&str] = &["base:mountains"];
 const BEACH: &[&str] = &["base:beach"];
 
-pub const FLOWERS: [Flower; 46] = [
+pub const FLOWERS: [Flower; 49] = [
     // The Konza Prairie's tallgrass.
     f("base:purple_coneflower", PLAINS, Ground::Soil, SU),
     f("base:black_eyed_susan", PLAINS, Ground::Soil, SU),
@@ -148,6 +148,11 @@ pub const FLOWERS: [Flower; 46] = [
     f("base:edelweiss", MOUNTAINS, Ground::Soil, SU),
     f("base:globeflower", MOUNTAINS, Ground::Soil, SU),
     f("base:alpine_aster", MOUNTAINS, Ground::Soil, SU),
+    // The Alps' flowering turf over the treeline (variety C6, Davos's Schatzalp): arnica, the
+    // Turk's-cap (martagon) lily and the alpine forget-me-not, in bloom from late spring.
+    f("base:arnica", MOUNTAINS, Ground::Soil, SU),
+    f("base:martagon_lily", MOUNTAINS, Ground::Soil, SU),
+    f("base:forget_me_not", MOUNTAINS, Ground::Soil, SP | SU),
     // The Ria Formosa's dunes at Faro.
     f("base:sea_daffodil", BEACH, Ground::Sand, SU),
     f("base:sea_holly", BEACH, Ground::Sand, SU),
@@ -164,12 +169,14 @@ pub fn flowers(biome: &str, ground: Ground) -> impl Iterator<Item = &'static Flo
 }
 
 /// How a tree's leaves turn in autumn (world-looks #7, with the lighting session's seasonal tints):
-/// evergreens never, birch-like trees yellow, the rest orange to brown.
+/// evergreens never, birch-like trees yellow, the rest orange to brown; the red maple and sumac
+/// scarlet (variety C2, B4).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Turn {
     Evergreen,
     Yellow,
     Orange,
+    Red,
 }
 
 impl Turn {
@@ -179,15 +186,17 @@ impl Turn {
             Turn::Evergreen => "base:evergreen",
             Turn::Yellow => "base:yellow_leaves",
             Turn::Orange => "core:foliage",
+            Turn::Red => "base:red_leaves",
         }
     }
     /// The colour at autumn's height, for the leaves' tint (`None`: it doesn't turn): a birch's or
-    /// a ginkgo's gold, an oak's russet.
+    /// a ginkgo's gold, an oak's russet, a red maple's scarlet.
     pub fn autumn(self) -> Option<u32> {
         match self {
             Turn::Evergreen => None,
             Turn::Yellow => Some(0xd9b23a),
             Turn::Orange => Some(0xb8622a),
+            Turn::Red => Some(0xb8281e),
         }
     }
 }
@@ -195,15 +204,35 @@ impl Turn {
 /// Every tree's leaves and how they turn: the conifers, palms and the tree fern stay green;
 /// birches and ginkgos go gold; oaks, acacias, mesquite and the swamp cypress (a deciduous conifer)
 /// go russet.
-pub const LEAVES: [(&str, Turn); 26] = [
+pub const LEAVES: [(&str, Turn); 41] = [
     ("base:oak_leaves", Turn::Orange),
     ("base:birch_leaves", Turn::Yellow),
     ("base:spruce_leaves", Turn::Evergreen),
     ("base:acacia_leaves", Turn::Orange),
     ("base:mesquite_leaves", Turn::Orange),
+    // The palo verde drops its tiny leaves in drought, not in autumn; its green bark stays.
+    ("base:palo_verde_leaves", Turn::Evergreen),
     ("base:acuri_palm_leaves", Turn::Evergreen),
     ("base:moriche_palm_leaves", Turn::Evergreen),
     ("base:sequoia_leaves", Turn::Evergreen),
+    ("base:redwood_leaves", Turn::Evergreen),
+    // The larch, a conifer that turns gold and drops its needles; the aspen all gold (variety C3, C4).
+    ("base:larch_leaves", Turn::Yellow),
+    ("base:aspen_leaves", Turn::Yellow),
+    // The red maple of New England's hardwoods and the plains' smooth sumac, scarlet in autumn
+    // (variety C2, B4).
+    ("base:maple_leaves", Turn::Red),
+    ("base:sumac_leaves", Turn::Red),
+    // The understory's shrubs (variety B2, B3, B5): the rowan and the dwarf birch red, hazel,
+    // hornbeam and the dwarf willow gold; the alder holds its dark green until it drops (B6).
+    ("base:rowan_leaves", Turn::Red),
+    ("base:dwarf_birch_leaves", Turn::Red),
+    ("base:hazel_leaves", Turn::Yellow),
+    ("base:hornbeam_leaves", Turn::Yellow),
+    ("base:dwarf_willow_leaves", Turn::Yellow),
+    ("base:alder_leaves", Turn::Evergreen),
+    // The moor's gorse, evergreen and spiny (variety C5).
+    ("base:gorse_leaves", Turn::Evergreen),
     // The tropical forest's, evergreen as the forest is.
     ("base:brazil_nut_leaves", Turn::Evergreen),
     ("base:cacao_leaves", Turn::Evergreen),
@@ -224,12 +253,19 @@ pub const LEAVES: [(&str, Turn); 26] = [
     ("base:willow_leaves", Turn::Yellow),
     ("base:juniper_leaves", Turn::Evergreen),
     ("base:creosote_leaves", Turn::Evergreen),
+    // The redwood forest's evergreen shrubs (variety D): salal and the Pacific rhododendron.
+    ("base:salal_leaves", Turn::Evergreen),
+    ("base:rhododendron_leaves", Turn::Evergreen),
     ("animals:araucaria_leaves", Turn::Evergreen),
     ("animals:ginkgo_leaves", Turn::Yellow),
     ("animals:swamp_cypress_leaves", Turn::Orange),
     ("animals:scale_conifer_leaves", Turn::Evergreen),
     ("animals:tempskya_leaves", Turn::Evergreen),
 ];
+
+/// The moor's heather (Calluna vulgaris, variety C5) flowers purple from late July into September:
+/// summer.
+pub const HEATHER_BLOOMS: u8 = SU;
 
 /// Trees and shrubs whose leaves flower (the bloom look), and the seasons they bloom in, bits spring
 /// first: their leaves show `leaves_<x>_bloom` then (the tinted ones under a tinted `_bloom_overlay`,
@@ -238,11 +274,15 @@ pub const LEAVES: [(&str, Turn); 26] = [
 /// white bracts (April-May); the umbrella thorn's cream puffballs, as its rains begin; honey
 /// mesquite's yellow catkins (April-June); the creosote bush's small yellow flowers (February-April);
 /// the willow's catkins (March-April, with the first leaves).
-pub const BLOOMS: [(&str, u8); 7] = [
+pub const BLOOMS: [(&str, u8); 10] = [
     ("base:dogwood_leaves", SP),
     ("base:acacia_leaves", SP),
     ("base:mesquite_leaves", SP),
+    // The palo verde all yellow in March-April (variety B9).
+    ("base:palo_verde_leaves", SP),
     ("base:creosote_leaves", SP),
+    // The moor's gorse, its yellow flowers thickest from February to June (variety C5).
+    ("base:gorse_leaves", SP),
     ("base:willow_leaves", SP),
     // The golden ipê (Handroanthus serratifolius) flowers leafless at the dry season's end
     // (August-September at Manaus: the game's spring, its months six on), its whole crown yellow.
@@ -250,19 +290,23 @@ pub const BLOOMS: [(&str, u8); 7] = [
     // The wild cherry blossoms in April-May, before and with its first leaves: its crown pink
     // (Ronald, 11-05, for Bliss's pink groves; the wild tree's are white flushed pink).
     ("base:cherry_leaves", SP),
+    // The Pacific rhododendron's pink trusses, April-June under the redwoods (variety D).
+    ("base:rhododendron_leaves", SP),
 ];
 
 /// Leaves drawn in their own colours, not tinted by the biome: the tropical canopy's, each crown a
 /// different green (Manaus's canopy from above is a patchwork, research's reference 05).
 /// Minecraft's azalea leaves (`base`'s `mc_set.rs`) too: untinted there, plain and in flower; and
-/// its cherry leaves (the comparison set's `base:mc_cherry_leaves`), pink all year.
-pub const OWN_COLOURS: [&str; 6] = [
+/// its cherry leaves (the comparison set's `base:mc_cherry_leaves`), pink all year. The palo
+/// verde's (variety B9): its olive leaves and yellow bloom drawn in their own colours.
+pub const OWN_COLOURS: [&str; 7] = [
     "base:andiroba_leaves",
     "base:matamata_leaves",
     "base:ipe_leaves",
     "base:azalea_leaves",
     "base:flowering_azalea_leaves",
     "base:mc_cherry_leaves",
+    "base:palo_verde_leaves",
 ];
 
 /// Wild cherry groves (Ronald, 11-05: "Yes, add wild cherry", for Bliss's pink groves): where the
@@ -296,7 +340,7 @@ pub fn turn(leaves: &str) -> Turn {
 /// Where still ponds lie, and in what share of the ground's 8 x 8 cells: the Pantanal's and the
 /// Cedar Mountain floodplain's standing water, a block deep, for their floating plants and the
 /// wild rice and cattails on their shores (the world's other water is the sea's, with beaches).
-pub const POND_LANDS: [(&str, f32); 2] = [("base:swamp", 0.35), ("animals:floodplain", 0.2)];
+pub const POND_LANDS: [(&str, f32); 3] = [("base:swamp", 0.35), ("base:zz_cypress_swamp", 0.45), ("animals:floodplain", 0.2)];
 
 /// Cordage plants: the chance cutting one gives plant fibre (`clothing`; tall grass gives it a time
 /// in eight). Sedges, cottongrass and cattail leaves were twisted into cord wherever they grow, so
@@ -333,30 +377,61 @@ pub const CROWD: usize = 5;
 pub const TUNDRA: &[&str] = &["base:snowy_plains", "base:taiga"];
 pub const NORTH: &[&str] = &["base:snowy_plains", "base:taiga", "base:mountains"];
 pub const BOREAL: &[&str] = &["base:taiga", "base:birch_forest", "base:mountains"];
-pub const SEDGE_LANDS: &[&str] = &["base:snowy_plains", "base:taiga", "base:swamp"];
-pub const MEADOWS: &[&str] = &["base:plains", "base:forest", "base:birch_forest", "base:mountains"];
+pub const SEDGE_LANDS: &[&str] = &["base:snowy_plains", "base:taiga", "base:swamp", "base:yorkshire_moor", "base:zz_cypress_swamp"];
+pub const MEADOWS: &[&str] = &[
+    "base:plains",
+    "base:forest",
+    "base:woodland_hardwoods",
+    "base:birch_forest",
+    "base:mountains",
+    "base:wooded_parkland",
+    "base:yorkshire_moor",
+];
 pub const WOODS: &[&str] = &["base:forest", "base:birch_forest", "base:plains"];
-pub const BRAMBLES: &[&str] =
-    &["base:forest", "base:old_growth_forest", "base:birch_forest", "base:plains", "base:taiga", "base:mountains"];
-pub const FOREST_FLOOR: &[&str] = &["base:forest", "base:old_growth_forest", "base:birch_forest", "base:taiga", "base:mountains"];
-pub const AGARICS: &[&str] = &["base:forest", "base:old_growth_forest", "base:birch_forest", "base:taiga"];
-/// Where the berry bush (blueberries) grows: the forests' floor.
-pub const FORESTS: &[&str] = &["base:forest", "base:old_growth_forest", "base:birch_forest", "base:taiga"];
+pub const BRAMBLES: &[&str] = &[
+    "base:forest",
+    "base:woodland_hardwoods",
+    "base:old_growth_forest",
+    "base:birch_forest",
+    "base:plains",
+    "base:taiga",
+    "base:mountains",
+    "base:western_redwoods",
+    "base:wooded_parkland",
+];
+pub const FOREST_FLOOR: &[&str] = &[
+    "base:forest",
+    "base:woodland_hardwoods",
+    "base:old_growth_forest",
+    "base:birch_forest",
+    "base:taiga",
+    "base:mountains",
+    "base:western_redwoods",
+];
+pub const AGARICS: &[&str] = &["base:forest", "base:woodland_hardwoods", "base:old_growth_forest", "base:birch_forest", "base:taiga"];
+/// Where the berry bush (blueberries) grows: the forests' floor (the redwoods' evergreen
+/// huckleberry).
+pub const FORESTS: &[&str] =
+    &["base:forest", "base:woodland_hardwoods", "base:old_growth_forest", "base:birch_forest", "base:taiga", "base:western_redwoods"];
 pub const WETLANDS: &[&str] = &["base:swamp", "base:savanna"];
 /// Foxfire: the damp forests, where wood rots on the floor, and the sequoia grove's fallen
 /// wood (Ronald, 11-24: "Keep foxfire").
 pub const FOXFIRE_WOODS: &[&str] = &[
     "base:forest",
+    "base:woodland_hardwoods",
     "base:old_growth_forest",
     "base:birch_forest",
     "base:taiga",
     "base:swamp",
+    "base:zz_cypress_swamp",
     "base:tropical_forest",
     "base:sequoia_grove",
+    "base:western_redwoods",
 ];
 /// Glow mycena: the warm wet forests.
 pub const MYCENA_WOODS: &[&str] = &["base:tropical_forest", "base:swamp"];
-pub const MARSHES: &[&str] = &["base:swamp", "base:plains", "base:forest", "base:taiga", "base:savanna"];
+pub const MARSHES: &[&str] =
+    &["base:swamp", "base:zz_cypress_swamp", "base:plains", "base:forest", "base:woodland_hardwoods", "base:taiga", "base:savanna"];
 pub const DESERT: &[&str] = &["base:desert"];
 pub const PRAIRIE: &[&str] = &["base:plains"];
 /// The Cretaceous (the animals mod's): its cycads and bennettitaleans all over, its early
@@ -367,8 +442,16 @@ pub const PONDS: &[&str] = &["animals:floodplain", "animals:red_dunes"];
 /// Still fresh water in the temperate and boreal lands: white water lilies' (Nymphaea alba, and
 /// N. tetragona into the taiga).
 /// Water lilies on still water; the llanos' and the Pantanal's lagoons have theirs too.
-pub const LAKES: &[&str] =
-    &["base:plains", "base:forest", "base:old_growth_forest", "base:birch_forest", "base:swamp", "base:taiga", "base:savanna"];
+pub const LAKES: &[&str] = &[
+    "base:plains",
+    "base:forest",
+    "base:old_growth_forest",
+    "base:birch_forest",
+    "base:swamp",
+    "base:zz_cypress_swamp",
+    "base:taiga",
+    "base:savanna",
+];
 /// Common reed (Phragmites australis) rings the temperate and boreal lakes; the swamp's and the
 /// llanos' shores are mostly the cattails' and the wild rice's, with a few reeds (`COVER_IN`).
 pub const REEDBEDS: &[&str] = &["base:plains", "base:forest", "base:old_growth_forest", "base:birch_forest", "base:taiga", "base:swamp"];

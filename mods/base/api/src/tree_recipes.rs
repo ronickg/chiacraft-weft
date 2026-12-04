@@ -28,6 +28,27 @@ pub const RECIPES: &[Recipe] = &[
         ragged: 0.45,
         ..Recipe::BASE
     },
+    // A red maple (Acer rubrum, variety C2): the oak's way, taller and less spreading, a rounder
+    // crown; its young here (the grown one colonizes, `colonize::MAPLE`).
+    Recipe {
+        log: "base:maple_log",
+        height: 9.0,
+        size_var: 0.25,
+        width: 1.35,
+        width_loss: 0.09,
+        drift: 5.0,
+        droop: 0.0,
+        branch_start: 0.3,
+        branch_every: 0.8,
+        branch_angle: 48.0,
+        branch_width: 0.7,
+        branch_len: 0.7,
+        taper: 0.45,
+        leaf_r: 2.6,
+        leaf_ry: 2.3,
+        ragged: 0.45,
+        ..Recipe::BASE
+    },
     // A birch (Betula pendula): tall and slim, its white trunk straight up through the crown,
     // short thin branches steep up and drooping at their ends, leaves along them: a narrow oval
     // crown of fine twigs, no thick wood showing in it.
@@ -77,6 +98,75 @@ pub const RECIPES: &[Recipe] = &[
         leaf_along: true,
         ..Recipe::BASE
     },
+    // A European larch (Larix decidua, variety C4): the spruce's straight trunk under a lighter,
+    // more open cone, its branches fewer and turned up at their ends, the needles in tufts: green
+    // in summer, gold in autumn (`vitals::wild::Turn::Yellow`).
+    Recipe {
+        log: "base:larch_log",
+        height: 14.0,
+        size_var: 0.3,
+        width: 1.2,
+        width_loss: 0.07,
+        leaf_width: 1.6,
+        drift: 1.2,
+        droop: 0.15,
+        branch_start: 0.2,
+        branch_every: 1.2,
+        branch_count: 4,
+        branch_angle: 70.0,
+        branch_width: 0.32,
+        orders: 1,
+        branch_len: 0.3,
+        taper: 0.9,
+        branch_var: 0.4,
+        leaf_r: 1.1,
+        leaf_ry: 0.9,
+        ragged: 0.5,
+        leaf_along: true,
+        ..Recipe::BASE
+    },
+    // A quaking aspen (Populus tremuloides, variety C3): the birch's slim white trunk, bare higher
+    // up, under a short round crown; its young here (the grown one colonizes, `colonize::ASPEN`).
+    Recipe {
+        log: "base:aspen_log",
+        height: 12.0,
+        width_loss: 0.07,
+        drift: 3.0,
+        droop: 0.2,
+        branch_start: 0.6,
+        branch_every: 0.9,
+        branch_angle: 45.0,
+        branch_width: 0.4,
+        orders: 1,
+        branch_len: 0.35,
+        taper: 0.6,
+        leaf_r: 1.3,
+        leaf_ry: 1.1,
+        ragged: 0.5,
+        leaf_along: true,
+        ..Recipe::BASE
+    },
+    // A black alder (Alnus glutinosa, variety B6): the aspen's young, a fuller crown lower down;
+    // the grown one colonizes (`colonize::ALDER`).
+    Recipe {
+        log: "base:alder_log",
+        height: 10.0,
+        width_loss: 0.07,
+        drift: 3.0,
+        droop: 0.2,
+        branch_start: 0.4,
+        branch_every: 0.9,
+        branch_angle: 45.0,
+        branch_width: 0.4,
+        orders: 1,
+        branch_len: 0.35,
+        taper: 0.6,
+        leaf_r: 1.5,
+        leaf_ry: 1.1,
+        ragged: 0.5,
+        leaf_along: true,
+        ..Recipe::BASE
+    },
     // An acacia: a trunk leaning a little, forking low into leaders, under one wide flat parasol.
     Recipe {
         log: "base:acacia_log",
@@ -111,6 +201,25 @@ pub const RECIPES: &[Recipe] = &[
         leaf_r: 1.9,
         leaf_ry: 0.8,
         ragged: 0.5,
+        ..Recipe::BASE
+    },
+    // A blue palo verde (Parkinsonia florida, variety B9): the desert washes' tree, the mesquite's
+    // low fork, taller and more upright, a thin airy crown.
+    Recipe {
+        log: "base:palo_verde_log",
+        height: 7.0,
+        width_loss: 0.1,
+        drift: 10.0,
+        lean: 4.0,
+        branch_start: 0.4,
+        branch_every: 0.5,
+        branch_count: 3,
+        branch_angle: 45.0,
+        branch_width: 0.8,
+        fork: true,
+        leaf_r: 2.1,
+        leaf_ry: 1.0,
+        ragged: 0.6,
         ..Recipe::BASE
     },
     // The acuri palm (Attalea phalerata): a short stout trunk, a little bent, a big crown of long
@@ -317,6 +426,11 @@ pub const RECIPES: &[Recipe] = &[
     // into buttresses at the foot; bare for its lower half, then short branches all round,
     // shorter up the tree, in rounded clumps: a narrow, rounded spire.
     SEQUOIA,
+    // A coast redwood (Sequoia sempervirens, the variety plan's D): the tallest trees there are,
+    // 90-115 m on trunks 3-6 m across; here about 95 blocks, straighter and slimmer than the giant
+    // sequoia, little flare, bare for its lower half, then short level branches in a narrow dark
+    // spire.
+    REDWOOD,
     // The tropical forest's emergent, the Brazil nut (Bertholletia excelsa, Manaus's terra
     // firme): 30-50 m on a dead-straight trunk bare for two thirds, buttressed at the foot, its
     // umbrella crown above the canopy.
@@ -517,6 +631,67 @@ pub const SEQUOIA: Recipe = Recipe {
     ..Recipe::BASE
 };
 
+/// A grown coast redwood (`RECIPES`' own row): taller than the giant sequoia (`SEQUOIA`) on a
+/// slimmer trunk that keeps its width further up, a narrow crown of short level branches from
+/// half its height.
+pub const REDWOOD: Recipe = Recipe {
+    log: "base:redwood_log",
+    height: 95.0,
+    size_var: 0.12,
+    width: 4.2,
+    width_loss: 0.045,
+    leaf_width: 0.9,
+    drift: 0.6,
+    rise: 1.0,
+    droop: 0.3,
+    branch_start: 0.5,
+    branch_every: 0.55,
+    branch_count: 1,
+    branch_angle: 80.0,
+    branch_width: 0.45,
+    orders: 2,
+    branch_len: 0.08,
+    taper: 0.7,
+    leaf_r: 2.2,
+    leaf_ry: 1.4,
+    ragged: 0.25,
+    reach: 10,
+    max_height: 124,
+    flare: 0.2,
+    flare_up: 3.0,
+    lobes: 0.12,
+    ..Recipe::BASE
+};
+
+/// A young coast redwood: a slim cone branched nearly to the ground (a planted redwood's, and the
+/// redwood forest's young).
+pub const YOUNG_REDWOOD: Recipe = Recipe {
+    log: "base:redwood_log",
+    height: 28.0,
+    size_var: 0.2,
+    width: 2.0,
+    width_loss: 0.07,
+    leaf_width: 0.9,
+    drift: 1.0,
+    droop: 0.3,
+    branch_start: 0.15,
+    branch_every: 0.5,
+    branch_angle: 78.0,
+    branch_width: 0.5,
+    orders: 2,
+    branch_len: 0.16,
+    taper: 0.9,
+    leaf_r: 1.9,
+    leaf_ry: 1.2,
+    ragged: 0.22,
+    reach: 8,
+    max_height: 40,
+    flare: 0.15,
+    flare_up: 2.0,
+    lobes: 0.05,
+    ..Recipe::BASE
+};
+
 /// A young giant sequoia, a few centuries old: conical, branched nearly to the ground, its trunk
 /// 2 to 3 wide (for the sheet and a grove's young; `SEQUOIA` is the grown one).
 pub const YOUNG_SEQUOIA: Recipe = Recipe {
@@ -548,7 +723,7 @@ pub const YOUNG_SEQUOIA: Recipe = Recipe {
 
 /// The young of the trees that grow too big to come from a sapling at once: a planted sequoia
 /// grows into a young one (`YOUNG_SEQUOIA`), not a giant.
-pub const YOUNG: &[Recipe] = &[YOUNG_SEQUOIA, YOUNG_BRAZIL_NUT];
+pub const YOUNG: &[Recipe] = &[YOUNG_SEQUOIA, YOUNG_REDWOOD, YOUNG_BRAZIL_NUT];
 
 /// How far a young tree of the understory reaches sideways (its scatter's reach in `worldgen.rs`).
 pub const UNDERSTORY_REACH: i32 = 3;
@@ -594,6 +769,9 @@ pub const COLONIZED: &[crate::colonize::Colonize] = &[
     // The birch with its trunk forced to its top (Ronald, 11-05: "Try birch with its trunk forced
     // to the top"), its fine twigs branch blocks.
     crate::colonize::BIRCH,
+    crate::colonize::ASPEN,
+    crate::colonize::MAPLE,
+    crate::colonize::ALDER,
     crate::colonize::ACACIA,
     crate::colonize::IPE,
     crate::colonize::ANDIROBA,
