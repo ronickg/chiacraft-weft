@@ -620,33 +620,14 @@ fn pt_emit_remix_at(layer: u32, uv: vec2<f32>) -> f32 {
     return select(0.0, min(1.0, a / 254.0), a < 255.0);
 }
 
-// `base:look_pt_glow_dim` (option 163; dark nights, 12-04): a lamp's own surface glows by its light
-// level too, as (level / `PT_GLOW_FULL_LEVEL`) to this power, full from that level (torches 14,
-// lanterns, campfires and glowstone 15, the soul torch 10 unchanged), dimmer under it. Without it a
-// level-2 glowing plant's face glowed as a torch's (times its strength), and the old growth's few
-// foxfire, mycena and goblin's gold patches burned yellow-white across a night forest where the
-// raster shows a faint glow (gl_probe: all of it gone with `look_pt_glow` 0). A straight fall (1)
-// left them as white (gd1, 12-04): against a new moon's sky light even a fifth of a torch's glow is
-// far past white. 0 the old glow, by the strength alone.
-const OPT_PT_GLOW_DIM: u32 = 163u;
-const PT_GLOW_FULL_LEVEL: f32 = 10.0;
-fn pt_glow_dim(l: u32) -> f32 {
-    let level = f32(max((l >> 18u) & 15u, max((l >> 22u) & 15u, (l >> 26u) & 15u)));
-    let k = fantasy_opt(OPT_PT_GLOW_DIM);
-    if k <= 0.0 {
-        return 1.0;
-    }
-    return pow(clamp(level / PT_GLOW_FULL_LEVEL, 1e-3, 1.0), k);
-}
-
-// `base:look_pt_glow_dbg` (option 164, 0 as made; a probe of the night forest's glowing patches,
+// `base:look_pt_glow_dbg` (option 163, 0 as made; a probe of the night forest's glowing patches,
 // 12-04): the eye's surface coloured by why it is bright. 1: red where its own glow (`pt_glow`)
-// matched a light of its cell, green that light's level / 15, blue `pt_glow_dim`; cyan where only
+// matched a light of its cell, green that light's level / 15, blue its strength / 4; cyan where only
 // the lamps' cast light (`direct`) lights it; black neither. 2: the glow itself, raw. 3: which rule
 // of `pt_own_cell` matched (red the cell behind the face, green the face's own cell, blue the
 // slanted face's cell below), times the albedo mask. 4: raw numbers for `core:pt_probe` (below).
-const OPT_PT_GLOW_DBG: u32 = 164u;
-// x the matched light's level, y its strength (0-15 quarters), z `pt_glow_dim`, w the rule (1-3, 0 none).
+const OPT_PT_GLOW_DBG: u32 = 163u;
+// x the matched light's level, y its strength (0-15 quarters), z unused, w the rule (1-3, 0 none).
 var<private> PT_GLOW_DBG: vec4<f32> = vec4(0.0);
 var<private> PT_GLOW_MASK_DBG: f32 = 0.0;
 
@@ -687,12 +668,12 @@ fn pt_glow(world: vec3<f32>, ng: vec3<f32>, albedo: vec3<f32>, layer: u32, uv: v
             let s = f32(pt_lights[strengths + r.x + t] & 15u) * 0.25;
             let m = smoothstep(PT_GLOW_MASK.x, PT_GLOW_MASK.y, sqrt(dot(albedo, vec3(0.2126, 0.7152, 0.0722))));
             let lv = f32(max((l >> 18u) & 15u, max((l >> 22u) & 15u, (l >> 26u) & 15u)));
-            PT_GLOW_DBG = vec4(lv, f32(pt_lights[strengths + r.x + t] & 15u), pt_glow_dim(l), pt_own_rule(lp, world, ng));
+            PT_GLOW_DBG = vec4(lv, f32(pt_lights[strengths + r.x + t] & 15u), 0.0, pt_own_rule(lp, world, ng));
             PT_GLOW_MASK_DBG = m;
             if remix > 0.0 {
                 return vec3(remix / exp2(clamp(fantasy_opt(OPT_REMIX_UNITS), -16.0, 16.0)) * m * pt.emissive);
             }
-            return vec3(g * s * m * pt_glow_dim(l) * pt.emissive);
+            return vec3(g * s * m * pt.emissive);
         }
     }
     return vec3(0.0);
@@ -2050,14 +2031,14 @@ fn cs_trace(@builtin(global_invocation_id) id: vec3<u32>) {
         var o = vec3(0.0);
         if glow_dbg < 1.5 {
             if PT_GLOW_DBG.w > 0.0 {
-                o = vec3(1.0, PT_GLOW_DBG.x / 15.0, PT_GLOW_DBG.z);
+                o = vec3(1.0, PT_GLOW_DBG.x / 15.0, PT_GLOW_DBG.y / 4.0);
             } else if max(direct.r, max(direct.g, direct.b)) > 0.0 {
                 o = vec3(0.0, 1.0, 1.0);
             }
         } else if glow_dbg < 2.5 {
             o = glow;
         } else if glow_dbg > 3.5 {
-            // 4, raw for `core:pt_probe`: matched, its level, strength (quarters) and dim; else -1,
+            // 4, raw for `core:pt_probe`: matched, its level, strength (quarters) and 0; else -1,
             // the cast light's luma and 0.
             o = select(vec3(-1.0, luma(direct), 0.0), PT_GLOW_DBG.xyz, PT_GLOW_DBG.w > 0.0);
         } else {
