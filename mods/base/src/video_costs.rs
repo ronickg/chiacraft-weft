@@ -64,36 +64,37 @@ const TABLE: &[(&str, f64, f64, f64, f64, f64)] = &[
     // Rows it found nothing for there (fireflies by night, contact shadows under trees, the mist in
     // fog) cost where they show, which a player's own measuring finds.
     // setting-costs sc1 (12-04, the 5090 alone, dev 77dd394c3 + abf1aca60, seed 1 spawn at noon,
-    // Max, `/videocosts all`; the game held at 60 by vsync, ±0.002-0.006 ms a value): what this
-    // newer pack costs where it shows at noon in the open. Its own split by pass: shadows near
-    // +0.21 shadow pass +0.14 world; a bench pair (check_shadows_0/2) read +0.41 (shadow pass +0.24,
-    // world +0.14), the sweep +0.42.
+    // Max, `/videocosts all`, ±0.002-0.006 ms a value): what this newer pack costs where it shows
+    // at noon in the open. Rerun uncapped as sc1c (12-04, 43ee2ce3c, 175-205 fps): within 0.06 ms
+    // of the run held at 60 by vsync, so the 5090 keeps its clocks there; sc1c's numbers stand.
+    // Its own split by pass: shadows +0.20 shadow pass +0.21 world; a bench pair
+    // (check_shadows_0/2) read +0.44 (shadow pass +0.20, world +0.21).
     // The 3060 laptop (bliss-medium lap_vc1, 12-04: build 274a30d22, 1920x1080, scale 1.0, view 8,
     // `/videocosts all` uncapped; the GPU at 86 C throttled to ~1250 MHz, as it always runs). Its
     // frame drifted 24 -> 40 ms over the sweep, so rows that read +1.5 ms at one step and nothing at
     // the next (fire, biome_air, fireflies by day, sparkle, wind_life) are left NaN; only rising,
     // paired steps went in. dlss's +16.8 at DLAA left out (the upscaler's own row).
-    ("shadows", 1.0, 0.38, 2.60, f64::NAN, f64::NAN),
-    ("shadows", 2.0, 0.42, 3.86, f64::NAN, f64::NAN),
+    ("shadows", 1.0, 0.39, 2.60, f64::NAN, f64::NAN),
+    ("shadows", 2.0, 0.44, 3.86, f64::NAN, f64::NAN),
     ("shadow_warp", 1.0, 0.11, 1.14, f64::NAN, f64::NAN),
     // The render scale at 100% over 50%: on the 5090 Low (50%) and Medium (100%, its view, land
     // and features a step up too) differed by 0.10 ms in all, so the passes are not bound by the
     // pixels there; the Infinix (android-shaders 12-04, plain look, Low): 50% 75.4 ms, 100% 159.9.
     ("render_scale", 1.0, 0.10, f64::NAN, f64::NAN, 85.0),
-    ("dof", 2.0, 0.03, f64::NAN, f64::NAN, f64::NAN),
+    ("dof", 2.0, 0.06, f64::NAN, f64::NAN, f64::NAN),
     ("far_ao", 1.0, f64::NAN, 2.73, f64::NAN, f64::NAN),
     ("far_ao", 2.0, 0.03, 2.86, f64::NAN, f64::NAN),
     ("bloom_levels", 1.0, 0.10, 1.08, f64::NAN, f64::NAN),
-    ("bloom_levels", 2.0, 0.12, 1.17, f64::NAN, f64::NAN),
+    ("bloom_levels", 2.0, 0.14, 1.17, f64::NAN, f64::NAN),
     ("bloom", 2.0, 0.02, f64::NAN, f64::NAN, f64::NAN),
     // Full-size clouds over half-size (cloud_res 2 is the half, the row's cheapest).
-    ("cloud_res", 1.0, 0.29, 1.79, f64::NAN, f64::NAN),
+    ("cloud_res", 1.0, 0.35, 1.79, f64::NAN, f64::NAN),
     ("cloud_shadows", 1.0, 0.16, f64::NAN, f64::NAN, f64::NAN),
-    ("leaf_holes", 1.0, 0.03, 0.29, f64::NAN, f64::NAN),
-    ("far_detail", 3.0, 0.02, f64::NAN, f64::NAN, f64::NAN),
-    ("far_detail", 4.0, 0.05, f64::NAN, f64::NAN, f64::NAN),
+    ("leaf_holes", 1.0, 0.05, 0.29, f64::NAN, f64::NAN),
+    ("far_detail", 3.0, 0.03, f64::NAN, f64::NAN, f64::NAN),
+    ("far_detail", 4.0, 0.07, f64::NAN, f64::NAN, f64::NAN),
     // The soft clouds (Fantasy's Clouds): the most of any row, in every pass.
-    ("clouds", 1.0, 2.44, 14.11, f64::NAN, f64::NAN),
+    ("clouds", 1.0, 2.40, 14.11, f64::NAN, f64::NAN),
     ("fire", 0.5, 0.01, f64::NAN, f64::NAN, f64::NAN),
     ("fire", 1.0, 0.02, f64::NAN, f64::NAN, f64::NAN),
     ("fire", 1.5, 0.02, f64::NAN, f64::NAN, f64::NAN),
@@ -105,20 +106,20 @@ const TABLE: &[(&str, f64, f64, f64, f64, f64)] = &[
     // 12-04, after the draw cap): distant terrain costs about 23 ms at any reach, from a shader
     // discard fixed in 4d1c053a2; its rows go in when that build is measured.
     ("view", 12.0, 0.14, f64::NAN, f64::NAN, f64::NAN),
-    ("view", 16.0, 0.23, f64::NAN, f64::NAN, f64::NAN),
-    ("view", 20.0, 0.22, f64::NAN, f64::NAN, f64::NAN),
-    ("view", 24.0, 0.22, f64::NAN, f64::NAN, f64::NAN),
-    ("view", 32.0, 0.25, f64::NAN, f64::NAN, f64::NAN),
-    ("lod", 64.0, 0.26, f64::NAN, f64::NAN, 23.0),
-    ("lod", 128.0, 0.29, f64::NAN, f64::NAN, 23.0),
-    ("lod", 192.0, 0.30, f64::NAN, f64::NAN, 23.0),
-    ("lod", 256.0, 0.31, f64::NAN, f64::NAN, 23.0),
-    ("lod", 512.0, 0.32, f64::NAN, f64::NAN, 23.0),
+    ("view", 16.0, 0.18, f64::NAN, f64::NAN, f64::NAN),
+    ("view", 20.0, 0.21, f64::NAN, f64::NAN, f64::NAN),
+    ("view", 24.0, 0.23, f64::NAN, f64::NAN, f64::NAN),
+    ("view", 32.0, 0.26, f64::NAN, f64::NAN, f64::NAN),
+    ("lod", 64.0, 0.30, f64::NAN, f64::NAN, 23.0),
+    ("lod", 128.0, 0.32, f64::NAN, f64::NAN, 23.0),
+    ("lod", 192.0, 0.34, f64::NAN, f64::NAN, 23.0),
+    ("lod", 256.0, 0.36, f64::NAN, f64::NAN, 23.0),
+    ("lod", 512.0, 0.37, f64::NAN, f64::NAN, 23.0),
     ("reflect", 1.0, f64::NAN, 1.53, f64::NAN, f64::NAN),
     ("reflect", 2.0, 0.12, 1.44, f64::NAN, f64::NAN),
     ("volume", 2.0, 0.13, 0.22, f64::NAN, f64::NAN),
     // sc1 (12-04) for the mist: low +0.10, high +0.51 (all in the shadow pass, where its volume
-    // is lit); 11-06 had high at 0.08.
+    // is lit); 11-06 had high at 0.08, and sc1c none (the mist comes and goes by the hour): kept.
     ("mist_volume", 1.0, 0.10, f64::NAN, f64::NAN, f64::NAN),
     ("mist_volume", 2.0, 0.51, f64::NAN, f64::NAN, f64::NAN),
     ("rt_shadows", 1.0, 0.70, f64::NAN, f64::NAN, f64::NAN),
@@ -589,8 +590,8 @@ fn finish(s: &mut Sweep) {
 /// not benched), for a GPU whose name holds the first: before a world's frames say more.
 const PRESET_TABLE: &[(&str, [f64; 6])] = &[
     // sc1 (12-04): 1920x1080, seed 1 at noon, each preset benched 10 s after its land settled
-    // (held at 60 by vsync; the GPU's ms is the frame's own). No traced light (opt-in).
-    ("5090", [4.64, 4.74, 5.31, 5.73, f64::NAN, 5.79]),
+    // (sc1c, uncapped: 205, 200, 192, 176 and 175 fps). No traced light (opt-in).
+    ("5090", [4.86, 4.99, 5.20, 5.66, f64::NAN, 5.71]),
     // The 3060 laptop (bliss-medium, 12-04, 1920x1080, its shot 05, thermal-throttled as always):
     // Low (50%, view 6, land 128) 14.9 ms, Medium native 57.1 (laptop_ll_lod128, laptop_lc1_cost
     // 05_base). High and Max not benched there.
