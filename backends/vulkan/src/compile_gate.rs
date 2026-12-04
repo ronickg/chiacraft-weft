@@ -10,6 +10,10 @@
 //! machine has free (the smaller of free physical memory and the system's commit left). One
 //! compile is always let through, so a warm never stops; a held one waits for another to finish.
 //! Where the process's memory can't be read (macOS) nothing is held.
+//! chiacraft (first-compile, 12-04): compiles start in order (the engine's own world set first, then
+//! the warm's slowest-first order), each fragment's guess carried by whichever pipeline starts it,
+//! planned by the guesses against the spell's budget, with the machine's free memory as the hard
+//! guard (`enter`).
 
 use std::sync::{Condvar, Mutex};
 use std::time::Duration;
@@ -39,6 +43,9 @@ struct State {
     /// and the ceiling from it.
     idle_commit: u64,
     ceiling: u64,
+    /// The free memory under which nothing more starts (an eighth of what was free when the spell
+    /// started, 1.5 GB at least).
+    floor: u64,
     /// Starts held at least once, the highest commit seen and the guesses in flight then, since
     /// the last `take_stats`.
     held: u32,
@@ -53,6 +60,7 @@ static STATE: Mutex<State> = Mutex::new(State {
     started: Vec::new(),
     idle_commit: 0,
     ceiling: 0,
+    floor: 0,
     held: 0,
     peak: 0,
     peak_guessed: 0,
@@ -74,13 +82,15 @@ impl Drop for Ticket {
 
 /// Waits until a compile guessed to take `guess` bytes fits (see the module), then lets it
 /// through. `key` names its fragment (0: none to share): a fragment already started commits next
-/// to nothing. Compiles start in the order they asked: a later one only beside the room the ones
-/// ahead of it wait for (`State::waiting`). None if `stop` was set while it waited (a cancelled
-/// warm).
-pub(crate) fn enter(guess: u64, key: u64, label: &str, stop: Option<&std::sync::atomic::AtomicBool>) -> Option<Ticket> {
+/// to nothing. `first` (the engine's own world set, what a world opens on) goes before the rest.
+/// Compiles start in that order, then the order they asked in (the warm's: slowest first): a later
+/// one only beside the room the ones ahead of it wait for (`State::waiting`). None if `stop` was
+/// set while it waited (a cancelled warm).
+pub(crate) fn enter(guess: u64, key: u64, first: bool, label: &str, stop: Option<&std::sync::atomic::AtomicBool>) -> Option<Ticket> {
     let mut s = STATE.lock().unwrap();
     let guess = BASE_BYTES + if key != 0 && s.started.contains(&key) { 0 } else { guess };
-    let me = s.next;
+    // The place in line: the engine's own set first (`LATER` apart), then by asking.
+    let me = s.next + if first { 0 } else { LATER };
     s.next += 1;
     let mut said = false;
     // While held, a line every 30 s (held, not stuck: the warm's own per-pipeline lines start only
@@ -101,12 +111,14 @@ pub(crate) fn enter(guess: u64, key: u64, label: &str, stop: Option<&std::sync::
         let Some((commit, free)) = memory() else { break };
         // The room the compiles ahead of this one wait for.
         let ahead: u64 = s.waiting.iter().filter(|w| w.0 < me).map(|w| w.1).sum();
-        let first = !s.waiting.iter().any(|w| w.0 < me);
+        let head = !s.waiting.iter().any(|w| w.0 < me);
         if s.running.is_empty() {
-            // One compile always goes: the first in line.
-            if first {
+            // One compile always goes: the first in line. The budget for the busy spell it
+            // starts: half of what the machine has free now.
+            if head {
                 s.idle_commit = commit;
                 s.ceiling = commit + budget().unwrap_or(free / 2);
+                s.floor = (free / 8).max(FLOOR);
                 break;
             }
         } else {
@@ -114,21 +126,26 @@ pub(crate) fn enter(guess: u64, key: u64, label: &str, stop: Option<&std::sync::
                 s.peak = commit;
                 s.peak_guessed = s.running.iter().map(|r| r.1).sum();
             }
-            // The larger of what is committed now and what the compiles in flight were guessed to
-            // reach: a compile commits as it goes, so early on the commit alone says too little.
-            let expected = commit.max(s.idle_commit + s.running.iter().map(|r| r.1).sum::<u64>());
-            if expected + ahead + guess <= s.ceiling {
+            // chiacraft (first-compile, 12-04): planned by the guesses alone (they were set from a
+            // compile's own commit), against the budget the spell started with: the commit counted
+            // the game's own loading too (a first start's 0.6 GB growing to 3.8 GB while its
+            // compiles ran), which held the laptop to 3 or 4 at once. What the machine really has
+            // left is the hard guard: nothing more starts while its free memory is under the floor.
+            let in_flight: u64 = s.running.iter().map(|r| r.1).sum();
+            if s.idle_commit + in_flight + ahead + guess <= s.ceiling && free >= s.floor {
                 break;
             }
             if !said {
                 said = true;
                 s.held += 1;
                 log::info!(
-                    "compile of {label} waits for memory: {:.1} GB committed or expected, {:.1} GB for the ones ahead, and its ~{:.1} GB over the {:.1} GB ceiling ({} compiling)",
-                    gb(expected),
+                    "compile of {label} waits for memory: {:.1} GB guessed in flight, {:.1} GB for the ones ahead, its ~{:.1} GB, a {:.1} GB budget; {:.1} GB free ({:.1} GB floor, {} compiling)",
+                    gb(in_flight),
                     gb(ahead),
                     gb(guess),
-                    gb(s.ceiling),
+                    gb(s.ceiling - s.idle_commit),
+                    gb(free),
+                    gb(s.floor),
                     s.running.len()
                 );
             }
@@ -152,6 +169,11 @@ pub(crate) fn enter(guess: u64, key: u64, label: &str, stop: Option<&std::sync::
     DONE.notify_all();
     Some(Ticket(me))
 }
+
+/// Places in line after every compile of the engine's own world set (`enter`'s `first`).
+const LATER: u64 = 1 << 40;
+/// The least free memory more compiles start with: the machine's own, apart from ours.
+const FLOOR: u64 = 3 << 29;
 
 /// `WEFT_COMPILE_MEMORY_GB`: the compiles' budget over the idle commit in GB, in place of half
 /// the free memory (to try a small machine's limit on a big one).
