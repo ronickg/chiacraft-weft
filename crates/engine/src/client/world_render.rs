@@ -405,6 +405,71 @@ struct ColorPipes {
     fade: Option<[PipelineId; 6]>,
 }
 
+/// chiacraft (first-compile-4): a world shader for a switched setting composed on a thread of its
+/// own (`reload_with`), its SPIR-V written there too (`Backend::warm_prep`): the 30-60 ms parse
+/// and the SPIR-V were most of the switch's 110-250 ms frame (fc3ct, 12-04). `finish_reload`
+/// warms it behind once composed.
+struct Composing {
+    job: std::thread::JoinHandle<Composed>,
+    rt: bool,
+    pt: bool,
+    ground: bool,
+    bake: crate::gpu_layout::Bake,
+    started: std::time::Instant,
+}
+
+/// `Composing`'s result: the shader and its slots, the ms its parse took and with its SPIR-V.
+type Composed = (Result<(Shader, crate::shaders::Slots), ShaderError>, f32, f32);
+
+/// chiacraft (first-compile-4): the world shader's entry points `warm` may make pipelines of
+/// (`Composing`'s SPIR-V written ahead); one left out is written when warmed, as before.
+const WORLD_ENTRIES: &[&str] = &[
+    "vs_face",
+    "vs_quad",
+    "vs_lod",
+    "vs_forest",
+    "vs_lod_far",
+    "vs_forest_shadow",
+    "fs_opaque",
+    "fs_cutout",
+    "fs_translucent",
+    "fs_layers",
+    "fs_lod",
+    "fs_lod_open",
+    "fs_lod_end",
+    "fs_opaque_fade",
+    "fs_cutout_fade",
+    "fs_translucent_fade",
+    "fs_forest",
+    "fs_lod_surface",
+    "fs_lod_far",
+    "fs_lod_far_water",
+    "fs_forest_shadow",
+    "fs_shadow_tint",
+    "fs_shadow",
+    "fs_lod_shadow",
+];
+
+/// The calm sets' entries (`compose_calm`): colour only, shadows coming from the plain shader.
+const CALM_ENTRIES: &[&str] = &[
+    "vs_face",
+    "vs_quad",
+    "vs_lod",
+    "fs_opaque",
+    "fs_cutout",
+    "fs_translucent",
+    "fs_layers",
+    "fs_lod",
+    "fs_lod_open",
+    "fs_lod_end",
+    "fs_opaque_fade",
+    "fs_cutout_fade",
+    "fs_translucent_fade",
+];
+
+/// What `warm` makes besides of the first calm set (the distant terrain's).
+const CALM_FIRST_ENTRIES: &[&str] = &["vs_forest", "vs_lod_far", "fs_forest", "fs_lod_surface", "fs_lod_far", "fs_lod_far_water"];
+
 /// A world shader composed and compiling behind (`WorldRenderer::reload_shaders_behind`): what
 /// `finish_reload_now` makes its pipelines from.
 struct PendingReload {
@@ -414,6 +479,8 @@ struct PendingReload {
     /// chiacraft: with the path tracer (`core:path_traced`).
     pt: bool,
     ground: bool,
+    /// chiacraft: the look switches it was composed with (`gpu_layout::Bake`).
+    bake: crate::gpu_layout::Bake,
     ticket: u64,
     started: std::time::Instant,
 }
@@ -486,6 +553,11 @@ pub struct WorldRenderer {
     /// A world shader compiling behind for a switched setting (`reload_shaders_behind`), the
     /// pipelines in use drawing until `finish_reload` puts its in.
     reload_pending: Option<PendingReload>,
+    /// chiacraft (first-compile-4): a switched setting's world shader composing on a thread, before
+    /// `reload_pending` (`Composing`).
+    composing: Option<Composing>,
+    /// chiacraft (first-compile-4): the calm variants composing on a thread (`compose_calm`).
+    calm_composing: Option<std::thread::JoinHandle<[Option<Shader>; 2]>>,
     /// chiacraft: `reload_shaders_warmed` is making the pipelines (no warm first).
     skip_warm: bool,
     /// chiacraft: the calm variants of the world shader just put in, composed and warmed on a
@@ -651,6 +723,8 @@ pub struct WorldRenderer {
     pub rt_reload: bool,
     /// Whether the world shader was composed with the ground map (`gpu_layout::set_ground_prelude`).
     ground_compiled: bool,
+    /// chiacraft: what the world shader was last composed with (`gpu_layout::Bake`).
+    bake_compiled: crate::gpu_layout::Bake,
     /// Distant terrain quads drawn, before the occlusion test.
     pub lod_drawn: u64,
 }
@@ -732,6 +806,8 @@ impl WorldRenderer {
         crate::gpu_layout::set_rt_prelude(rt_compiled);
         let ground_compiled = crate::settings::ground_map();
         crate::gpu_layout::set_ground_prelude(ground_compiled);
+        let bake_compiled = crate::packs::bake_wanted();
+        crate::gpu_layout::set_bake_prelude(bake_compiled.clone());
         let started = std::time::Instant::now();
         let mut calm = [None, None];
         let made = world_shader(assets)
@@ -756,6 +832,7 @@ impl WorldRenderer {
             m => m,
         };
         let ((face_pipes, quad_pipes, lod_pipe), shader, slots) = made?;
+        crate::gpu_layout::set_bake_in_use(bake_compiled.clone());
         let fade_pipes = Self::fade_pipelines(gpu, &shader);
         let lod_open_pipe = Self::lod_open_pipeline(gpu, &shader, "fs_lod_open");
         let lod_end_pipe = Self::lod_open_pipeline(gpu, &shader, "fs_lod_end");
@@ -904,6 +981,7 @@ impl WorldRenderer {
             pt_light_image: None,
             rt_reload: false,
             ground_compiled,
+            bake_compiled,
             calm_sets: {
                 log::info!("world shader ready in {:.1} s", started.elapsed().as_secs_f32());
                 [None, None]
@@ -914,6 +992,8 @@ impl WorldRenderer {
             reload_pending: None,
             skip_warm: false,
             calm_compose: false,
+            composing: None,
+            calm_composing: None,
             prewarm: None,
             prewarm_started: false,
             calm_level: 0,
@@ -1002,14 +1082,19 @@ impl WorldRenderer {
                     descs.push(desc(s, "vs_lod", Some(entry), true, depth_write, Blend::None, true));
                 }
             }
-            if ["fs_opaque_fade", "fs_cutout_fade", "fs_translucent_fade"]
-                .iter()
-                .all(|e| crate::packs::pack_uses("world.wgsl", e))
-            {
+            if crate::packs::pack_uses("world.wgsl", "fs_opaque_fade") {
                 for vs in ["vs_face", "vs_quad"] {
                     descs.push(desc(s, vs, Some("fs_opaque_fade"), true, depth_write, Blend::None, true));
-                    descs.push(desc(s, vs, Some("fs_cutout_fade"), true, depth_write, Blend::None, true));
-                    descs.push(desc(s, vs, Some("fs_translucent_fade"), true, depth_read, Blend::Alpha, true));
+                    descs.push(desc(s, vs, Some(fade_entry(s, "fs_cutout_fade", "fs_cutout")), true, depth_write, Blend::None, true));
+                    descs.push(desc(
+                        s,
+                        vs,
+                        Some(fade_entry(s, "fs_translucent_fade", "fs_translucent")),
+                        true,
+                        depth_read,
+                        Blend::Alpha,
+                        true,
+                    ));
                 }
             }
         }
@@ -1133,6 +1218,7 @@ impl WorldRenderer {
         let rt = false;
         crate::gpu_layout::set_rt_prelude(rt);
         crate::gpu_layout::set_ground_prelude(crate::settings::ground_map());
+        crate::gpu_layout::set_bake_prelude(crate::packs::bake_wanted());
         let shader = match world_shader(assets) {
             Ok((s, _)) => s,
             Err(e) => {
@@ -1189,11 +1275,15 @@ impl WorldRenderer {
         }
         let calm = std::mem::take(&mut self.calm_pending);
         let started = std::time::Instant::now();
+        let _ = gpu.take_make_stats();
         self.calm_sets = [Self::calm_pipes(gpu, calm[0].as_ref()), Self::calm_pipes(gpu, calm[1].as_ref())];
+        let (n, modules, driver) = gpu.take_make_stats();
         log::info!(
-            "calm world pipelines ready, {:.1} s after the world shader ({:.1} s to make)",
+            "calm world pipelines ready, {:.1} s after the world shader ({:.1} s to make: {n} pipelines, shader modules {:.0} ms, driver {:.0} ms)",
             self.calm_since.elapsed().as_secs_f32(),
-            started.elapsed().as_secs_f32()
+            started.elapsed().as_secs_f32(),
+            modules * 1000.0,
+            driver * 1000.0
         );
     }
 
@@ -1218,7 +1308,9 @@ impl WorldRenderer {
             || self.rt_expand.is_none()
             || !crate::packs::pack_uses("world.wgsl", "rt_sun")
             || self.reload_pending.is_some()
+            || self.composing.is_some()
             || self.calm_pending.iter().any(Option::is_some)
+            || self.calm_composing.is_some()
             || self.calm_compose
         {
             return;
@@ -1243,13 +1335,48 @@ impl WorldRenderer {
 
     /// chiacraft: the calm variants of a reloaded world shader composed and warmed behind, a frame
     /// after it went in (`calm_compose`). Call each frame.
+    /// chiacraft (first-compile-4): composed on a thread (`calm_composing`), with their SPIR-V
+    /// (`Backend::warm_prep`), and warmed on the frame after it is done: two composes on the frame
+    /// after a switch's swap were most of its 145-250 ms (fc3ct, 12-04).
     pub fn compose_calm(&mut self, gpu: &mut dyn Backend, assets: &crate::assets::Assets) {
-        if !self.calm_compose || self.reload_pending.is_some() {
+        if let Some(job) = self.calm_composing.take_if(|j| j.is_finished()) {
+            match job.join() {
+                Ok(calm) => self.warm_calm(gpu, calm),
+                Err(_) => log::error!("calm world shaders: their compose thread failed"),
+            }
+            return;
+        }
+        if !self.calm_compose || self.reload_pending.is_some() || self.composing.is_some() || self.calm_composing.is_some() {
             return;
         }
         self.calm_compose = false;
-        let calm = Self::calm_shaders(assets);
-        self.warm_calm(gpu, calm);
+        let srcs = [false, true].map(|dry| crate::packs::compose_calm_src(assets, "world.wgsl", dry));
+        let snippets = crate::shaders::snippets(assets, &HOOK);
+        let prep = gpu.warm_prep();
+        let job = std::thread::Builder::new()
+            .name("calm world shaders".into())
+            .spawn(move || {
+                let calm = srcs.map(|s| s.and_then(|s| s.compose_calm(&[(&HOOK, &snippets)])));
+                if let Some(prep) = prep {
+                    for (i, s) in calm.iter().enumerate() {
+                        if let Some(s) = s {
+                            prep.prep(s, CALM_ENTRIES);
+                            if i == 0 {
+                                prep.prep(s, CALM_FIRST_ENTRIES);
+                            }
+                        }
+                    }
+                }
+                calm
+            });
+        match job {
+            Ok(job) => self.calm_composing = Some(job),
+            Err(e) => {
+                log::warn!("calm world shaders composed on the main thread: {e}");
+                let calm = Self::calm_shaders(assets);
+                self.warm_calm(gpu, calm);
+            }
+        }
     }
 
     /// The calm shaders' pipelines compiled behind (`warm`), for `finish_calm`.
@@ -1505,28 +1632,27 @@ impl WorldRenderer {
         (layer == 1 && kind < 2).then(|| (s[kind as usize * 2], s[kind as usize * 2 + 1]))
     }
 
-    /// `fade_pipes`: None when the pack lacks `fs_opaque_fade`, `fs_cutout_fade` or
-    /// `fs_translucent_fade`, or one fails.
+    /// `fade_pipes`: None when the pack lacks `fs_opaque_fade`, or one fails. Cutout and
+    /// translucent draw with `fs_cutout_fade` and `fs_translucent_fade` where the shader has them,
+    /// else with their plain fragments, which then fade by themselves (`fade_entry`).
     fn fade_pipelines(gpu: &mut dyn Backend, shader: &Shader) -> Option<[PipelineId; 6]> {
         // chiacraft (lod-ab, 11-29): the engine's own `world.wgsl` has them too (shaders off).
         let pack = crate::packs::pack_source("world.wgsl").is_some();
-        if pack
-            && !["fs_opaque_fade", "fs_cutout_fade", "fs_translucent_fade"]
-                .iter()
-                .all(|e| crate::packs::pack_uses("world.wgsl", e))
-        {
+        if pack && !crate::packs::pack_uses("world.wgsl", "fs_opaque_fade") {
             return None;
         }
+        let cutout = fade_entry(shader, "fs_cutout_fade", "fs_cutout");
+        let translucent = fade_entry(shader, "fs_translucent_fade", "fs_translucent");
         let solid = Some(DepthState { write: true, compare: Compare::GreaterEqual });
         let see_through = Some(DepthState { write: crate::packs::translucent_depth(), compare: Compare::GreaterEqual });
         let mut made = Vec::new();
         for (label, vs, fs, depth, blend) in [
             ("faces opaque fading", "vs_face", "fs_opaque_fade", solid, Blend::None),
-            ("faces cutout fading", "vs_face", "fs_cutout_fade", solid, Blend::None),
-            ("faces translucent fading", "vs_face", "fs_translucent_fade", see_through, Blend::Alpha),
+            ("faces cutout fading", "vs_face", cutout, solid, Blend::None),
+            ("faces translucent fading", "vs_face", translucent, see_through, Blend::Alpha),
             ("quads opaque fading", "vs_quad", "fs_opaque_fade", solid, Blend::None),
-            ("quads cutout fading", "vs_quad", "fs_cutout_fade", solid, Blend::None),
-            ("quads translucent fading", "vs_quad", "fs_translucent_fade", see_through, Blend::Alpha),
+            ("quads cutout fading", "vs_quad", cutout, solid, Blend::None),
+            ("quads translucent fading", "vs_quad", translucent, see_through, Blend::Alpha),
         ] {
             match gpu.create_pipeline(&PipelineDesc {
                 label,
@@ -1961,7 +2087,9 @@ impl WorldRenderer {
     /// chiacraft: how many of this renderer's compiles go on behind the frames: the calm
     /// variants, a switched setting's world shader, the traced shader's prewarm.
     pub fn behind_jobs(&self) -> u32 {
-        self.calm_pending.iter().any(Option::is_some) as u32 + self.reload_pending.is_some() as u32 + self.prewarm.is_some() as u32
+        (self.calm_pending.iter().any(Option::is_some) || self.calm_composing.is_some()) as u32
+            + (self.reload_pending.is_some() || self.composing.is_some()) as u32
+            + self.prewarm.is_some() as u32
     }
 
     /// chiacraft: whether a traced world shader compiles behind now (a switch, or the prewarm):
@@ -1983,6 +2111,13 @@ impl WorldRenderer {
 
     pub fn ground_switch(&self) -> bool {
         crate::settings::ground_map() != self.ground_compiled
+    }
+
+    /// chiacraft: a look switch the world shader bakes (`packs::bake_slots`) changed since it was
+    /// composed: `reload_shaders_behind` composes it anew, the pipelines in use drawing on (and
+    /// `Scene::options` held at their values) until the new ones are compiled.
+    pub fn bake_switch(&self) -> bool {
+        crate::packs::bake_options() != self.bake_compiled.opts
     }
 
     /// Recompiles the world shader; keeps the old pipelines when the new source has errors.
@@ -2026,12 +2161,17 @@ impl WorldRenderer {
         // compiled for nothing (3060 laptop, 11-29).
         let pt = rt && rt::pt_setting();
         let ground = crate::settings::ground_map();
+        let bake = crate::packs::bake_wanted();
         // Already compiling for the same: `rt_switch` asks each frame until it is in.
         if behind
-            && self
+            && (self
                 .reload_pending
                 .as_ref()
-                .is_some_and(|p| (p.rt, p.pt, p.ground) == (rt, pt, ground))
+                .is_some_and(|p| (p.rt, p.pt, p.ground, &p.bake) == (rt, pt, ground, &bake))
+                || self
+                    .composing
+                    .as_ref()
+                    .is_some_and(|c| (c.rt, c.pt, c.ground, &c.bake) == (rt, pt, ground, &bake)))
         {
             // chiacraft: asked and answered by the reload in flight. Left set (`set_rt` sets it each
             // frame until the traced shader is in), it reloaded the same traced set again right
@@ -2040,12 +2180,62 @@ impl WorldRenderer {
             self.rt_reload = false;
             return;
         }
+        let occ = std::time::Instant::now();
         self.occlusion.reload(gpu, assets);
+        // chiacraft (first-compile-4): what it costs the switch's frame.
+        let occ_ms = occ.elapsed().as_secs_f32() * 1000.0;
+        if occ_ms > 5.0 {
+            log::info!("occlusion shaders reloaded in {occ_ms:.0} ms");
+        }
         crate::gpu_layout::set_rt_prelude(rt);
         self.rt_reload = false;
         self.ground_compiled = ground;
         crate::gpu_layout::set_ground_prelude(ground);
+        self.bake_compiled = bake.clone();
+        crate::gpu_layout::set_bake_prelude(bake.clone());
         let started = std::time::Instant::now();
+        // chiacraft (first-compile-4): calm variants composing for the shader being replaced are let go.
+        self.calm_composing = None;
+        // chiacraft (first-compile-4): behind and not traced, composed on a thread (`Composing`);
+        // the sources made here, with the prelude just set.
+        if behind && !rt {
+            let src = crate::packs::compose_src(assets, "world.wgsl");
+            let snippets = crate::shaders::snippets(assets, &HOOK);
+            let prep = gpu.warm_prep();
+            let job = std::thread::Builder::new()
+                .name("world shader".into())
+                .spawn(move || {
+                    let t = std::time::Instant::now();
+                    let made = src
+                        .compose(&[(&HOOK, &snippets)])
+                        .map(|(s, mut slots)| (s, slots.pop().unwrap_or_default()));
+                    let compose_ms = t.elapsed().as_secs_f32() * 1000.0;
+                    if let (Ok((s, _)), Some(prep)) = (&made, prep) {
+                        prep.prep(s, WORLD_ENTRIES);
+                    }
+                    (made, compose_ms, t.elapsed().as_secs_f32() * 1000.0)
+                });
+            if let Ok(job) = job {
+                if let Some((ticket, _)) = self.prewarm {
+                    gpu.cancel_warm(ticket);
+                }
+                if self.calm_pending.iter().any(Option::is_some) {
+                    gpu.cancel_warm(self.calm_ticket);
+                    self.calm_pending = [None, None];
+                }
+                if let Some(old) = self.reload_pending.take() {
+                    gpu.cancel_warm(old.ticket);
+                }
+                log::info!(
+                    "world shader composing on a thread (ground map {ground}), the one in use drawing meanwhile ({:.0} ms here)",
+                    started.elapsed().as_secs_f32() * 1000.0
+                );
+                self.composing = Some(Composing { job, rt, pt, ground, bake, started });
+                return;
+            }
+        }
+        // A composing one (a switch before) is let go.
+        self.composing = None;
         let composed = match world_shader(assets) {
             Ok(s) => s,
             Err(e) => {
@@ -2077,7 +2267,12 @@ impl WorldRenderer {
         } else {
             Self::warm(gpu, &[&shader], Some(&shader), rt, pt_shader.as_ref(), Vec::new(), behind)
         };
-        let p = PendingReload { shader, slots, rt, pt, ground, ticket, started };
+        let p = PendingReload { shader, slots, rt, pt, ground, bake, ticket, started };
+        // chiacraft: one compiling behind for what was asked before (a switch flipped back and
+        // forth) is let go, its threads to this one.
+        if let Some(old) = self.reload_pending.take() {
+            gpu.cancel_warm(old.ticket);
+        }
         if behind {
             log::info!(
                 "world shader compiling behind (traced {rt}, path traced {pt}, ground map {ground}), the one in use drawing meanwhile"
@@ -2093,24 +2288,52 @@ impl WorldRenderer {
     /// The world shader `reload_shaders_behind` compiled put in use once its pipelines are
     /// compiled; dropped when what it was for was switched back meanwhile. Call each frame.
     pub fn finish_reload(&mut self, gpu: &mut dyn Backend, textures: &GameTextures, assets: &crate::assets::Assets) {
+        // chiacraft (first-compile-4): composed on its thread: warmed behind from here.
+        if let Some(c) = self.composing.take_if(|c| c.job.is_finished()) {
+            let Composing { job, rt, pt, ground, bake, started } = c;
+            match job.join() {
+                Ok((Ok((shader, slots)), compose_ms, total_ms)) => {
+                    let t = std::time::Instant::now();
+                    let ticket = Self::warm(gpu, &[&shader], Some(&shader), false, None, Vec::new(), true);
+                    log::info!(
+                        "world shader composed on a thread in {compose_ms:.0} ms ({total_ms:.0} ms with its SPIR-V); compiling behind (ground map {ground}), {:.0} ms here to start",
+                        t.elapsed().as_secs_f32() * 1000.0
+                    );
+                    self.reload_pending = Some(PendingReload { shader, slots, rt, pt, ground, bake, ticket, started });
+                }
+                Ok((Err(e), ..)) => log::error!("world shader: {}", e.0),
+                Err(_) => log::error!("world shader: its compose thread failed"),
+            }
+            return;
+        }
         let Some(p) = &self.reload_pending else { return };
         if gpu.warming(p.ticket) || (p.rt && gpu.compiling()) {
             return;
         }
         let p = self.reload_pending.take().unwrap();
         let rt = self.rt_wanted && self.rt.is_some() && self.rt_pack;
-        if (rt, crate::settings::ground_map()) != (p.rt, p.ground) {
+        if (rt, crate::settings::ground_map()) != (p.rt, p.ground) || crate::packs::bake_options() != p.bake.opts {
             log::info!("world shader compiled behind dropped: switched back meanwhile");
             return;
         }
         // As composed: making the pipelines composes the world shader again (`world_shader`).
         crate::gpu_layout::set_rt_prelude(p.rt);
         crate::gpu_layout::set_ground_prelude(p.ground);
+        crate::gpu_layout::set_bake_prelude(p.bake.clone());
+        let swap = std::time::Instant::now();
+        let _ = gpu.take_make_stats();
         self.finish_reload_now(gpu, textures, assets, p);
+        let (n, modules, driver) = gpu.take_make_stats();
+        log::info!(
+            "world shader swapped in {:.0} ms on the main thread: {n} pipelines made (shader modules {:.0} ms, driver {:.0} ms)",
+            swap.elapsed().as_secs_f32() * 1000.0,
+            modules * 1000.0,
+            driver * 1000.0
+        );
     }
 
     fn finish_reload_now(&mut self, gpu: &mut dyn Backend, textures: &GameTextures, assets: &crate::assets::Assets, p: PendingReload) {
-        let PendingReload { shader, slots, rt, pt, started, .. } = p;
+        let PendingReload { shader, slots, rt, pt, bake, started, .. } = p;
         match Self::pipelines(gpu, &shader) {
             Ok((f, q, l)) => {
                 self.drop_calm(gpu);
@@ -2183,6 +2406,7 @@ impl WorldRenderer {
                 self.solid
                     .set_on(gpu, crate::packs::pack_uses("world.wgsl", "solid_at"));
                 self.calm_compose = true;
+                crate::gpu_layout::set_bake_in_use(bake);
                 log::info!("world shader reloaded in {:.1} s", started.elapsed().as_secs_f32());
             }
             Err(e) => log::error!("world shader: {e}"),
@@ -2679,7 +2903,7 @@ impl WorldRenderer {
                     return None;
                 }
                 s.seen_from = Some(block);
-                Some((*key, s, (here * 32.0).as_ivec3()))
+                Some((*key, s, (here * f64::from(crate::gpu_layout::quad::POS_SCALE) * 2.0).as_ivec3()))
             })
             .collect();
         let sort = |(_, s, eye): &mut (MeshKey, &mut SortedQuads, IVec3)| {
@@ -4303,7 +4527,7 @@ impl Occlusion {
         // the pyramid (whose levels start under the depth, see below).
         if atmosphere {
             let buffer = self.capture_buffer(gpu, size);
-            list.push(Cmd::CopyDepthToBuffer { depth, buffer });
+            list.push(Cmd::CopyDepthToBuffer { depth, buffer, offset: 0 });
             list.push(Cmd::Barrier);
         }
         let Some([down, ..]) = self.pipes.filter(|_| self.on) else {
@@ -4613,4 +4837,14 @@ fn warm_rank(fragment: Option<&str>) -> u8 {
         Some(_) => 6,
         None => 8,
     }
+}
+
+/// chiacraft (first-compile-2, 12-04): the fragment the fading pipelines draw cutout or
+/// translucent blocks with: `fade` where the shader has it, else `plain`, which then leaves the
+/// pixels where the cubes end to distant terrain by itself (the pack's `fs_cutout` and
+/// `fs_translucent` ask `faded`; outside the band it never discards). One compile instead of
+/// two of the pack's biggest (`fs_translucent` and its fading twin, ~100 s each on a 3060
+/// laptop's first start).
+fn fade_entry(shader: &Shader, fade: &'static str, plain: &'static str) -> &'static str {
+    if shader.module.entry_points.iter().any(|e| e.name == fade) { fade } else { plain }
 }

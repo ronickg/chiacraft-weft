@@ -406,6 +406,11 @@ const OPT_SKY_LOBE: u32 = 69u;
 // dims, glare, white balance, splits, leaf yellow, near-black cut, cool floor, rods and night blue.
 const OPT_CHAIN: u32 = 70u;
 fn bliss_chain() -> bool {
+    // The world shader has it as constants (`BAKED`, the pack's `bake` line, slot 70 = OPT_CHAIN):
+    // the code it leaves out is then not in the world's pipelines at all (first-compile-3).
+    if BAKED {
+        return BAKE_HDR && BAKE_OPT_70 > 0.5;
+    }
     return scene.frame.x > 0.5 && fantasy_opt(OPT_CHAIN) > 0.5;
 }
 // Our light against Bliss's units (its sun 250000 lux scaled as its shaders do): ours x 41.
@@ -876,6 +881,16 @@ const OPT_MAT_POM_SHARP: u32 = 96u;
 // 4300 K of Ronald's profile through the air, `sun_kelvin_linear`, since 11-06.)
 const CHAIN_AMBIENT_GREY: f32 = 0.4;
 fn sky_phys_on() -> bool {
+    // Baked in the world shader as `bliss_chain` is (slot 71 = OPT_SKY_PHYS; `BAKE_FRAME_LOOK`: the
+    // sky has `fs_frame_look`, so the world's passes have `scene.frame_look.x`).
+    if BAKED {
+        return BAKE_HDR && BAKE_FRAME_LOOK && BAKE_OPT_71 > 0.5;
+    }
+    return sky_phys_live();
+}
+// `sky_phys_on` from the uniforms: the sun's shadow passes have no frame look (`render_shadows`
+// leaves `scene.frame_look` 0), so it is off there, as it was before it was baked.
+fn sky_phys_live() -> bool {
     return scene.frame.x > 0.5 && scene.frame_look.x > 0.5 && fantasy_opt(OPT_SKY_PHYS) > 0.5;
 }
 // Rayleigh, Mie and ozone's densities at `h` metres up, Bliss's: below the ground (h < 0) they keep
@@ -1227,7 +1242,8 @@ fn atm_dir_of(x: f32, y: f32) -> vec3<f32> {
     return vec3(cos(el) * cos(az), sin(el), cos(el) * sin(az));
 }
 fn sky_phys(dir: vec3<f32>) -> vec3<f32> {
-    let t = textures[u32(scene.frame_look.x) - 1u];
+    // Never index -1 should a pass without the frame look come here (`sky_phys_on` baked).
+    let t = textures[max(u32(scene.frame_look.x), 1u) - 1u];
     let el = asin(clamp(dir.y, -1.0, 1.0));
     let v = 0.5 + 0.5 * sign(el) * sqrt(abs(el) / 1.5708);
     let fx = (atan2(dir.z, dir.x) + 3.14159) / 6.28318 * 128.0 - 0.5;
@@ -1901,6 +1917,12 @@ fn light_dir() -> vec3<f32> {
     // At night from straight opposite the sun (`moon_light_dir`, where the engine's night shadows
     // come from with this pack). With the land lit from the sky, Bliss's handover at the horizon.
     let edge = select(-0.06, 0.0, land_from_sky());
+    return select(moon_light_dir(), scene.sun.xyz, scene.sun.y > edge);
+}
+// `light_dir` in the sun's shadow passes, which have no frame look (`sky_phys_live`): there the
+// handover stays at -0.06 as before the switches were baked (`BAKED`).
+fn shadow_light_dir() -> vec3<f32> {
+    let edge = select(-0.06, 0.0, sky_phys_live() && bliss_chain());
     return select(moon_light_dir(), scene.sun.xyz, scene.sun.y > edge);
 }
 

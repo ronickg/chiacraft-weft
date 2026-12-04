@@ -10,6 +10,11 @@ use weft_sdk::*;
 pub const GROUPS: [&str; 13] =
     ["stone", "wood", "gravel", "grass", "sand", "glass", "cloth", "dirt", "snow", "leaves", "ice", "mud", "metal"];
 static SHEEP: Music = Music::named("sheep");
+// Upstream's ambient tracks that no bed of ours covers (`ambience.rs` has birds, dawn, insects,
+// dry wind, swamp, surf and cave drips): the wind on the mountains and a drone deep in caves.
+static MOUNTAIN_WIND: Music = Music::named("mountain_wind");
+static CAVE_DRONE: Sound = Sound::named("cave_drone");
+static CAVE_AMBIENCE: Music = Music::named("cave_ambience");
 
 fn strs(v: &[String]) -> Vec<&str> {
     v.iter().map(String::as_str).collect()
@@ -55,4 +60,22 @@ pub fn register(r: &mut Registry) {
     r.music(&SHEEP)
         .tracks(&["music/418DreamingSheep"])
         .when(&conditions::SURFACE);
+    r.music(&MOUNTAIN_WIND)
+        .tracks(&["ambient/mountain_wind"])
+        .ambient(0.1)
+        .category(&sound_categories::AMBIENT)
+        .when(&conditions::SURFACE)
+        .biome(&crate::worldgen::MOUNTAINS)
+        .rain(0.0, 0.05);
+    r.sound(&CAVE_DRONE)
+        .files(&["ambient/cave_drone"])
+        .category(&sound_categories::AMBIENT)
+        .range(40.0);
+    r.music(&CAVE_AMBIENCE)
+        .ambient(1.0)
+        .when(&conditions::UNDERGROUND)
+        .biome(&crate::worldgen::DEEP_CAVES)
+        .spot(&CAVE_DRONE)
+        .spot_every(60.0, 120.0)
+        .spot_distance(0.0, 0.0);
 }

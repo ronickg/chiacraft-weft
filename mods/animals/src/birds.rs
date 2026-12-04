@@ -7,7 +7,8 @@
 //! and down again somewhere else. They lay in nests at their kind of site (`eggs::lay_in_nest`,
 //! `animals_core::nests`), and their young hatch there.
 
-use weft_sdk::ai::Goals;
+use goals::Goals;
+use goals::GoalsExt as _;
 use weft_sdk::*;
 
 use crate::ModelFile;
@@ -114,7 +115,7 @@ pub fn register(r: &mut Registry, kinds: &[&'static EntityKind], wings: &'static
                             .with(Need::Comfort, crate::comfort::seek)
                             .with(Need::Drink, crate::drink::drink)
                             .with(Need::Eat, crate::forage::eat)
-                            .with(Need::Wander, ai::wander(wings.wander, 8.0)),
+                            .with(Need::Wander, goals::wander(wings.wander, 8.0)),
                     ),
             )
             .on_hurt(|w, h| crate::taming::hurt(w, h.entity, h.source, h.cause));

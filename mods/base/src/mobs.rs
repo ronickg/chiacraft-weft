@@ -1,6 +1,6 @@
 //! Mobs: zombies and spiders at night or in the dark, pigs and cows on grass by day.
 
-use weft_sdk::ai;
+use goals::GoalsExt as _;
 use weft_sdk::*;
 
 use base_api::entities::*;
@@ -63,7 +63,7 @@ pub fn register(r: &mut Registry) {
         // Its band's seconds between hits (`vitals::combat::Band::interval`).
         .attack_speed(1.0 / curve("zombie").interval)
         .reach(1.3)
-        .goals(hostile(ai::Goals::new().aggressive(35.0)));
+        .goals(hostile(goals::Goals::new().aggressive(35.0)));
     r.entity(&SPIDER)
         .hitboxes(spider_parts())
         .tag("hostile")
@@ -81,8 +81,8 @@ pub fn register(r: &mut Registry) {
         .reach(2.4)
         // In daylight it only fights back.
         .goals(hostile(
-            ai::Goals::new()
-                .react(ai::Trigger::sight(35.0).only_if(|w, st| !in_daylight(w, st)), ai::react::anger(2.0, 1))
+            goals::Goals::new()
+                .react(goals::Trigger::sight(35.0).only_if(|w, st| !in_daylight(w, st)), goals::react::anger(2.0, 1))
                 .neutral(),
         ));
     r.entity_component(&FUSE, 0u32, 0);
@@ -366,12 +366,12 @@ pub fn register(r: &mut Registry) {
 
 /// Vanilla's creeper: comes for the player, and within 3 blocks starts its 30 tick fuse, which
 /// runs back down once the player is 7 away. A radius 3 blast at the end.
-fn creeper() -> ai::Goals {
-    ai::Goals::new()
+fn creeper() -> goals::Goals {
+    goals::Goals::new()
         .aggressive(16.0)
         .then(keep_from_fire())
         .then(|w: &World, id: u64, st: &EntityState| {
-            let near = ai::target(w, id, st, 7.0);
+            let near = goals::target(w, id, st, 7.0);
             let d2 = near
                 .as_ref()
                 .map_or(f64::MAX, |(_, p)| (p.pos - st.pos).length_squared());
@@ -392,9 +392,9 @@ fn creeper() -> ai::Goals {
             }
             lit > 0
         })
-        .then(ai::watch_player(8.0))
-        .then(ai::chase_target(16.0, 1.0))
-        .then(ai::wander(0.6, 10.0))
+        .then(goals::watch_player(8.0))
+        .then(goals::chase_target(16.0, 1.0))
+        .then(goals::wander(0.6, 10.0))
 }
 
 /// Vanilla's explosion in short: a hole, and damage falling off to nothing at twice the radius.
@@ -421,13 +421,13 @@ fn blast(w: &World, id: u64, at: Vec3, radius: f64) {
 }
 
 /// Vanilla's skeleton: keeps to about 10 blocks and shoots once in two seconds.
-fn skeleton() -> ai::Goals {
-    ai::Goals::new()
+fn skeleton() -> goals::Goals {
+    goals::Goals::new()
         .aggressive(16.0)
-        .then(ai::watch_player(16.0))
+        .then(goals::watch_player(16.0))
         .then(keep_from_fire())
         .then(|w: &World, id: u64, st: &EntityState| {
-            let Some((_, p)) = ai::target(w, id, st, 15.0) else { return false };
+            let Some((_, p)) = goals::target(w, id, st, 15.0) else { return false };
             let Some(reload) = w.component_mut(id, &FUSE) else { return false };
             *reload = (*reload + 1) % 40;
             if *reload == 0 {
@@ -439,8 +439,8 @@ fn skeleton() -> ai::Goals {
             }
             true
         })
-        .then(ai::chase_target(16.0, 1.0))
-        .then(ai::wander(0.6, 10.0))
+        .then(goals::chase_target(16.0, 1.0))
+        .then(goals::wander(0.6, 10.0))
 }
 
 /// Vanilla's bow: full strength after a second's draw, the curve easing in; an arrow from the
@@ -512,8 +512,8 @@ fn shoot(w: &World, id: u64, from: &EntityState, at: &EntityState) {
 }
 
 /// A chicken: flutters down instead of falling, and lays an egg now and then.
-fn passive_chicken() -> ai::Goals {
-    let goals = ai::Goals::new().then(|w: &World, id: u64, st: &EntityState| {
+fn passive_chicken() -> goals::Goals {
+    let goals = goals::Goals::new().then(|w: &World, id: u64, st: &EntityState| {
         if st.on_ground == 0 && st.vel.y < 0.0 {
             w.entity_modify(id)
                 .velocity(Vec3 { y: st.vel.y * 0.6, ..st.vel });
@@ -582,7 +582,7 @@ fn fire_for(w: &World, id: u64, pos: Vec3) -> Option<BlockPos> {
 
 /// Monsters keep out of a campfire's light: one inside the ring walks out of it, and a player
 /// inside it isn't chased, shot or blown up; the monster waits at the edge, watching.
-fn keep_from_fire() -> impl ai::Goal {
+fn keep_from_fire() -> impl goals::Goal {
     move |w: &World, id: u64, st: &EntityState| {
         if let Some(f) = fire_for(w, id, st.pos) {
             let (dx, dz) = (st.pos.x - (f.x as f64 + 0.5), st.pos.z - (f.z as f64 + 0.5));
@@ -593,7 +593,7 @@ fn keep_from_fire() -> impl ai::Goal {
         }
         // The player's own campfire, looked for once a second (players' ids share the map), or a
         // player back from the dead on their way to their tombstone (`death.rs`).
-        match ai::target(w, id, st, 35.0) {
+        match goals::target(w, id, st, 35.0) {
             Some((p, ps)) if crate::death::in_grace(w, p) || fire_for(w, p, ps.pos).is_some() => {
                 if w.navigating(id) {
                     w.navigate(id, st.pos, 1.0);
@@ -606,21 +606,21 @@ fn keep_from_fire() -> impl ai::Goal {
 }
 
 /// Monsters chase the player they are after (what `goals` sets them off by) and hit it when in
-/// reach (`ai::melee`, once a second). Otherwise they wander.
-fn hostile(goals: ai::Goals) -> ai::Goals {
+/// reach (`goals::melee`, once a second). Otherwise they wander.
+fn hostile(goals: goals::Goals) -> goals::Goals {
     goals
-        .then(ai::watch_player(8.0))
+        .then(goals::watch_player(8.0))
         .then(keep_from_fire())
-        .then(ai::melee())
+        .then(goals::melee())
         .then(blood_chase())
-        .then(ai::chase_target(35.0, 1.0))
-        .then(ai::wander(0.6, 10.0))
+        .then(goals::chase_target(35.0, 1.0))
+        .then(goals::wander(0.6, 10.0))
 }
 
 /// A blood moon's monster sees players further (`vitals::events::BLOOD_MOON_REACH`).
-fn blood_chase() -> impl ai::Goal {
-    let chase = ai::chase_target(35.0 * vitals::events::BLOOD_MOON_REACH as f64, 1.0);
-    move |w: &World, id: u64, st: &EntityState| crate::events::is_blood(id) && ai::Goal::run(&chase, w, id, st)
+fn blood_chase() -> impl goals::Goal {
+    let chase = goals::chase_target(35.0 * vitals::events::BLOOD_MOON_REACH as f64, 1.0);
+    move |w: &World, id: u64, st: &EntityState| crate::events::is_blood(id) && goals::Goal::run(&chase, w, id, st)
 }
 
 /// A spider's peace: out in daylight.
@@ -630,16 +630,16 @@ fn in_daylight(w: &World, st: &EntityState) -> bool {
 }
 
 /// Animals run about for three seconds after being hurt, otherwise wander.
-fn passive() -> ai::Goals {
-    with_passive(ai::Goals::new())
+fn passive() -> goals::Goals {
+    with_passive(goals::Goals::new())
 }
 
-fn with_passive(goals: ai::Goals) -> ai::Goals {
+fn with_passive(goals: goals::Goals) -> goals::Goals {
     goals
         .timid(3.0)
-        .then(ai::watch_player(6.0))
-        .then(ai::panic(1.6))
-        .then(ai::wander(0.5, 10.0))
+        .then(goals::watch_player(6.0))
+        .then(goals::panic(1.6))
+        .then(goals::wander(0.5, 10.0))
 }
 
 // Where each of base's mobs is hit, part by part, in the pixels of its model: what its body
