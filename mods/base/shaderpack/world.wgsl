@@ -2906,16 +2906,24 @@ fn vs_lod(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> V
     // water (and far leaves as leaves); z the tile's fade between detail levels + 1 (`lod_faded`).
     let tint_kind = select(kind, 0u, covered);
     // y: 1 (not traced), and 2 for a box part's face (`lod_hidden`).
-    // `base:look_crown_test` 32 / 64 (sweep, 0 as made): a merged far cell of leaves (an imported
-    // world's trees: blocks, not the forest's crowns) is covered, so it reaches the fragment with no
-    // leaf tint and no crown flag, and none of the crowns' or leaves' light. 32 gives it the crown
-    // flag (w 1); 64 only marks it (w 4) for `lod_color` to take its colour from the opaque texels.
+    // A merged far cell of leaves (an imported world's trees: blocks, not the forest's crowns) is
+    // covered, so without a mark it reached the fragment with no crown flag and none of the crowns'
+    // or leaves' light: flat blue-grey boxes against Bliss + Distant Horizons' green (hv1202 r22c).
+    // Marked w 5 (`lod_color`): lit as a crown (the sun and sky through it), its colour from the
+    // leaves' opaque texels and no turned-face shade (look_crown_test 32 + 8 + 2, the sweep's best:
+    // green 11-21 % against 3-5 %, Bliss 17-24; Ronald 12-03 "Yes, make default").
+    // `base:look_crown_test` (sweep, 0 as made): 128 leaves the cell unmarked (as before 12-03),
+    // 32 gives it the full crown treatment (w 1), 64 only the opaque-texel colour (w 4).
     let ct = u32(fantasy_opt(OPT_CROWN_TEST));
     var w = 0u;
-    if cell_leaves && (ct & 32u) != 0u {
-        w = 1u;
-    } else if cell_leaves && (ct & 64u) != 0u {
-        w = 4u;
+    if cell_leaves && (ct & 128u) == 0u {
+        if (ct & 32u) != 0u {
+            w = 1u;
+        } else if (ct & 64u) != 0u {
+            w = 4u;
+        } else {
+            w = 5u;
+        }
     }
     out.kind = vec4(tint_kind, select(1u, 3u, partial), (data & LOD_DRAW_FADE_MASK) + 1u, w);
     var tint = vec3(1.0);
@@ -3506,7 +3514,9 @@ fn lod_color(in_lod: VOut) -> vec4<f32> {
     in.light = vec4(1.0, 0.0, 0.0, 0.0);
     // `look_crown_test` 64: a merged leaf cell marked by `vs_lod` (w 4), not a crown.
     let leaf_cell = in_lod.kind.w == 4u;
-    in.kind = vec4(in_lod.kind.x, 1u, 0u, select(in_lod.kind.w, 0u, leaf_cell));
+    // A merged leaf cell lit as a crown (`vs_lod`'s w 5): a crown from here on (w 1).
+    let cell_crown = in_lod.kind.w == 5u;
+    in.kind = vec4(in_lod.kind.x, 1u, 0u, select(select(in_lod.kind.w, 0u, leaf_cell), 1u, cell_crown));
     // A texture per block, laid from the world position on the face's plane (top
     // faces and gentle slopes by x and z, walls by their side and height, up the right way), its
     // gradients from that unbroken position so block borders don't jump to a coarse mip. Far off
@@ -3589,9 +3599,11 @@ fn lod_color(in_lod: VOut) -> vec4<f32> {
             // colour from the leaves' opaque texels (the average over the alpha): `core:mc_leaves`'s
             // mips count the holes as black, which a solid crown box shows as a darker leaf.
             let ct = u32(fantasy_opt(OPT_CROWN_TEST));
-            if (ct & 8u) != 0u {
+            // (A merged leaf cell always: `vs_lod`'s w 5.)
+            if (ct & 8u) != 0u || cell_crown {
                 albedo = vec4(albedo.rgb / max(avg.a, 0.2), albedo.a);
             }
+            let turned = (ct & 2u) == 0u && !cell_crown;
             lit_in.ao = 0.95;
             if (ct & 1u) == 0u {
                 albedo = vec4(albedo.rgb * in.ao, albedo.a);
@@ -3600,7 +3612,7 @@ fn lod_color(in_lod: VOut) -> vec4<f32> {
             // + Bliss's far crowns are yellow-green where the sun falls and near black on their shaded
             // side and in the gaps, ours sat mid-green with the shade lifted by the sky (spot C sheet,
             // 11-05). Down to 0.4 of the albedo as a face turns away (`crown_shade`).
-            if (ct & 2u) == 0u {
+            if turned {
                 albedo = vec4(albedo.rgb * crown_shade(in.normal), albedo.a);
             }
             if in.normal.y > 0.5 && (ct & 4u) == 0u {
@@ -3616,7 +3628,7 @@ fn lod_color(in_lod: VOut) -> vec4<f32> {
                     albedo = vec4(albedo.rgb * mix(1.0, shade, amount), albedo.a);
                     lit_in.normal = normalize(vec3(k.y * 1.5 * amount * resolved, 1.0, k.z * 1.5 * amount * resolved));
                     // The dome's own slope turned from the sun is shaded too (its top's `crown_shade` was flat).
-                    if (ct & 2u) == 0u {
+                    if turned {
                         albedo = vec4(albedo.rgb * crown_shade(lit_in.normal) / crown_shade(in.normal), albedo.a);
                     }
                 }
