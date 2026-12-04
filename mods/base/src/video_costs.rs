@@ -51,34 +51,37 @@ static VSYNC: Config<bool> = Config::named("core:vsync");
 static FPS_LIMIT: Config<i32> = Config::named("core:fps_limit");
 
 /// The cost of a row's value over its cheapest at 1920x1080 on the PC's RTX 5090 (ms; Max preset
-/// around it, the base game's PC sweep `/videocosts measure` and the benches of 11-06), and on the
-/// Pixel 10 at the Phone preset (ms, Android's numbers; NaN: not measured there, scaled from the PC).
+/// around it, the base game's PC sweep `/videocosts measure` and the benches of 11-06), on the
+/// 3060 laptop (the Medium benchmark, 1920x1080), and on the phones at their screens: the Pixel 10
+/// at the Phone preset and the Infinix (Android's numbers). NaN: not measured there, scaled from
+/// the 5090 (`scale`).
 /// Rows read at start come from paired runs.
-const TABLE: &[(&str, f64, f64, f64)] = &[
-    // key, value, PC ms, Pixel ms. The PC's from the sweep at mc_forest noon, view 32, the rest of
+const TABLE: &[(&str, f64, f64, f64, f64, f64)] = &[
+    // key, value, then ms on: the PC's 5090 at 1920x1080, the 3060 laptop at 1920x1080, the Pixel 10
+    // and the Infinix at their screens (NaN: not measured there, scaled from the 5090). The PC's from the sweep at mc_forest noon, view 32, the rest of
     // Max around it, after the traced light's view-32 work (dev 16878e62; tester-tools/temporal-aa/
     // costs_sweep5.txt, 11-06: ±0.02-0.04 ms a value; before it traced shadows cost 4.1 and 11.0 ms).
     // Rows it found nothing for there (fireflies by night, contact shadows under trees, the mist in
     // fog) cost where they show, which a player's own measuring finds.
-    ("shadows", 1.0, 0.28, f64::NAN),
-    ("shadows", 2.0, 0.49, f64::NAN),
-    ("reflect", 2.0, 0.12, f64::NAN),
-    ("volume", 2.0, 0.13, f64::NAN),
-    ("mist_volume", 2.0, 0.08, f64::NAN),
-    ("rt_shadows", 1.0, 0.70, f64::NAN),
-    ("rt_shadows", 2.0, 2.02, f64::NAN),
-    ("rt_reflections", 1.0, 0.11, f64::NAN),
+    ("shadows", 1.0, 0.28, f64::NAN, f64::NAN, f64::NAN),
+    ("shadows", 2.0, 0.49, f64::NAN, f64::NAN, f64::NAN),
+    ("reflect", 2.0, 0.12, f64::NAN, f64::NAN, f64::NAN),
+    ("volume", 2.0, 0.13, f64::NAN, f64::NAN, f64::NAN),
+    ("mist_volume", 2.0, 0.08, f64::NAN, f64::NAN, f64::NAN),
+    ("rt_shadows", 1.0, 0.70, f64::NAN, f64::NAN, f64::NAN),
+    ("rt_shadows", 2.0, 2.02, f64::NAN, f64::NAN, f64::NAN),
+    ("rt_reflections", 1.0, 0.11, f64::NAN, f64::NAN, f64::NAN),
     // Contact shadows (material-maps mm17t, 11-28: 5090 alone, 1080p, a wall's foot and the open
     // floor beside it, reflections on and off): off 3.41-3.59 ms, low 3.31, on 3.40-3.51, under the
     // run's ±0.06 ms noise; shown as that much.
-    ("contact", 1.0, 0.05, f64::NAN),
-    ("contact", 2.0, 0.05, f64::NAN),
+    ("contact", 1.0, 0.05, f64::NAN, f64::NAN, f64::NAN),
+    ("contact", 2.0, 0.05, f64::NAN, f64::NAN, f64::NAN),
     // From paired benches (11-06): TAA +0.07-0.10 ms on the PC; on the Pixel the motion image cost
     // its world pass 9 ms and the resolve 2.4 (Android).
-    ("aa", 1.0, 0.09, 11.4),
-    ("aa", 2.0, 0.07, 2.4),
+    ("aa", 1.0, 0.09, f64::NAN, 11.4, f64::NAN),
+    ("aa", 2.0, 0.07, f64::NAN, 2.4, f64::NAN),
     // Look's HDR numbers (+0.1-0.24 ms at 3456 wide), an estimate at 1080p.
-    ("hdr", 1.0, 0.15, f64::NAN),
+    ("hdr", 1.0, 0.15, f64::NAN, f64::NAN, f64::NAN),
     // Far detail: 4 is the most the engine draws (12 was clamped to 4, so fdb12's +0.33 ms over 4,
     // 11-06, was noise or another change). 2 and 3 under 4 not measured yet: no cost shown.
     // Fine ring past blocks, measured (gland rc2, 12-03: 5090 alone, dev 1d62916f1 after the ring's
@@ -87,18 +90,18 @@ const TABLE: &[(&str, f64, f64, f64)] = &[
     // sprintback): 32 +0.46 (+0.18 to +0.83), 64 +0.61 (+0.31 to +1.05), 96 +0.67 (+0.36 to +1.15).
     // The 5x and 20x legs are load-bound and swing either way (20x: ring 0 the slowest, -1.06 to
     // -1.32), so they are left out. Before: estimates 0.23 / 0.47 / 0.70 from br3's 96 alone.
-    ("far_block_ring", 32.0, 0.46, f64::NAN),
-    ("far_block_ring", 64.0, 0.61, f64::NAN),
-    ("far_block_ring", 96.0, 0.67, f64::NAN),
+    ("far_block_ring", 32.0, 0.46, f64::NAN, f64::NAN, f64::NAN),
+    ("far_block_ring", 64.0, 0.61, f64::NAN, f64::NAN, f64::NAN),
+    ("far_block_ring", 96.0, 0.67, f64::NAN, f64::NAN, f64::NAN),
     // The light through leaves (Trees, 11-06): an estimate, not yet measured. A few ALU ops and an
     // exp per leaf pixel, no texture or shadow lookup (it reuses the face's sun reach).
-    ("leaf_light", 1.0, 0.02, f64::NAN),
+    ("leaf_light", 1.0, 0.02, f64::NAN, f64::NAN, f64::NAN),
     // Our path tracing denoiser over its raw light (pt-denoisers, PC ptd_rrt3, 11-06: +0.4-0.6 ms
     // at 1280x720, scaled by the pixels). Only while path tracing runs; nothing without it, which a
     // player's own measuring shows.
-    ("pt_denoiser", 1.0, 1.1, f64::NAN),
+    ("pt_denoiser", 1.0, 1.1, f64::NAN, f64::NAN, f64::NAN),
     // CPU at start (compiling behind), no frame time.
-    ("rt_prewarm", 1.0, 0.0, f64::NAN),
+    ("rt_prewarm", 1.0, 0.0, f64::NAN, f64::NAN, f64::NAN),
     // The path tracer's lamps (stage 2, 11-26): their own light, at the bounce's surface too, and
     // their draws reused. All three together measured on the 3060 laptop at 1080p (cold
     // blocklight_ab, s2o, dev d559e063f against 5ef3e4f0b): pt_trace +1.46 ms in the cave
@@ -107,54 +110,59 @@ const TABLE: &[(&str, f64, f64, f64)] = &[
     // plan's (the light itself a few ALU ops a draw, the bounce a second draw and shadow ray, the
     // reuse three reservoir reads and a write), in the table's PC units; a player's own
     // measuring finds each. The strengths cost the same.
-    ("pt_emissive", 1.0, 0.1, f64::NAN),
-    ("pt_emissive", 2.0, 0.1, f64::NAN),
-    ("pt_emissive", 4.0, 0.1, f64::NAN),
-    ("pt_bounce_lights", 1.0, 0.35, f64::NAN),
-    ("pt_restir", 1.0, 0.2, f64::NAN),
+    ("pt_emissive", 1.0, 0.1, f64::NAN, f64::NAN, f64::NAN),
+    ("pt_emissive", 2.0, 0.1, f64::NAN, f64::NAN, f64::NAN),
+    ("pt_emissive", 4.0, 0.1, f64::NAN, f64::NAN, f64::NAN),
+    ("pt_bounce_lights", 1.0, 0.35, f64::NAN, f64::NAN, f64::NAN),
+    ("pt_restir", 1.0, 0.2, f64::NAN, f64::NAN, f64::NAN),
     // The radiance cache filled from the bounce's surface (11-26, stage 3): one more ray and the
     // sun's shadow ray at its end, by whole 8 x 8 tiles. Measured on the 3060 laptop at 1080p (s3n,
     // a2ccdca27, one run): pt_trace +0.27 ms (cave) and +0.48 (hall) at few, one tile in 16; +1.19
     // and +1.87 at many, one in 4. In the table's PC units at stage 2's ratio (its 1.5-2 laptop
     // ms stood as 0.65 here).
-    ("pt_cache_fill", 1.0, 0.18, f64::NAN),
-    ("pt_cache_fill", 2.0, 0.7, f64::NAN),
+    ("pt_cache_fill", 1.0, 0.18, f64::NAN, f64::NAN, f64::NAN),
+    ("pt_cache_fill", 2.0, 0.7, f64::NAN, f64::NAN, f64::NAN),
     // The mist's banks walked per pixel (11-24): an estimate until the PC's bench at Max, 16 steps
     // a pixel each with a noise, a ground-map read and the shadow maps' taps, where there is mist.
-    ("mist_banks", 1.0, 0.4, f64::NAN),
+    ("mist_banks", 1.0, 0.4, f64::NAN, f64::NAN, f64::NAN),
     // Not yet measured: a guess from the reflections' own row (0.12 ms with water on most of the
     // screen), in rain with wet ground filling the picture; nothing when dry.
-    ("wet_mirror", 1.0, 0.12, f64::NAN),
+    ("wet_mirror", 1.0, 0.12, f64::NAN, f64::NAN, f64::NAN),
     // Material maps (11-27): estimates until the PC's sweep, with a close-up of mapped blocks filling
     // the screen; nothing where no texture has maps (a player's own measuring shows it). Normals:
     // one filtered read a pixel; the shine: one read and the GGX sun (its shadow is shared);
     // parallax: 16 (low), 32 with a 4-step shadow (high), 64 with 8 (ultra) height reads a pixel
     // out to 16, 24 and 32 blocks.
-    ("mat_normals", 1.0, 0.03, f64::NAN),
-    ("mat_specular", 1.0, 0.05, f64::NAN),
-    ("mat_pom", 1.0, 0.15, f64::NAN),
-    ("mat_pom", 2.0, 0.35, f64::NAN),
-    ("mat_pom", 3.0, 0.8, f64::NAN),
+    ("mat_normals", 1.0, 0.03, f64::NAN, f64::NAN, f64::NAN),
+    ("mat_specular", 1.0, 0.05, f64::NAN, f64::NAN, f64::NAN),
+    ("mat_pom", 1.0, 0.15, f64::NAN, f64::NAN, f64::NAN),
+    ("mat_pom", 2.0, 0.35, f64::NAN, f64::NAN, f64::NAN),
+    ("mat_pom", 3.0, 0.8, f64::NAN, f64::NAN, f64::NAN),
     // Path traced (mm14b, the 5090 alone at 1920x1080, the demo's ice cave, nave and storeroom, the
     // worst of the three): the subsurface's back ray 0.27 (ice cave; 0.06-0.15 elsewhere); the maps at
     // the bounce and reflection hits 0.30 (nave; storeroom 0.22, where they cost 4.6 before the
     // bounce read them two mips coarser and the cache's bounce none, d62).
-    ("mat_sss", 1.0, 0.27, f64::NAN),
+    ("mat_sss", 1.0, 0.27, f64::NAN, f64::NAN, f64::NAN),
     // Texel by texel walks fewer cells than the even steps: about the same.
-    ("mat_pom_sharp", 1.0, 0.0, f64::NAN),
-    ("mat_pom_sharp", 2.0, 0.0, f64::NAN),
-    ("pt_mat_maps", 1.0, 0.3, f64::NAN),
+    ("mat_pom_sharp", 1.0, 0.0, f64::NAN, f64::NAN, f64::NAN),
+    ("mat_pom_sharp", 2.0, 0.0, f64::NAN, f64::NAN, f64::NAN),
+    ("pt_mat_maps", 1.0, 0.3, f64::NAN, f64::NAN, f64::NAN),
     // Built once as the textures load: nothing a frame.
-    ("alpha_coverage", 1.0, 0.0, f64::NAN),
-    ("alpha_coverage", 2.0, 0.0, f64::NAN),
+    ("alpha_coverage", 1.0, 0.0, f64::NAN, f64::NAN, f64::NAN),
+    ("alpha_coverage", 2.0, 0.0, f64::NAN, f64::NAN, f64::NAN),
 ];
+
+/// The world's pixels here against 1920x1080.
+fn pixels(window: [u32; 2]) -> f64 {
+    let s = RENDER_SCALE.get();
+    let s = if s > 0.0 { s as f64 } else { 1.0 };
+    window[0] as f64 * window[1] as f64 * s * s / (1920.0 * 1080.0)
+}
 
 /// The 5090 at 1920x1080 against this machine: the pixels the world is drawn at, and how much
 /// slower the GPU is likely to be (a rough guess by its kind: the estimates say `~`).
 fn scale(window: [u32; 2]) -> f64 {
-    let s = RENDER_SCALE.get();
-    let s = if s > 0.0 { s as f64 } else { 1.0 };
-    let pixels = window[0] as f64 * window[1] as f64 * s * s / (1920.0 * 1080.0);
+    let pixels = pixels(window);
     let name = GPU_NAME.get().to_lowercase();
     let slower = if name.contains("5090") || name.contains("4090") {
         1.0
@@ -227,14 +235,30 @@ fn measured(window: [u32; 2], key: &str, value: f64) -> Option<f64> {
 
 /// The table's estimate for this machine.
 fn estimate(window: [u32; 2], key: &str, value: f64) -> Option<f64> {
-    let (_, _, pc, phone) = TABLE
+    let &(_, _, pc, laptop, pixel, infinix) = TABLE
         .iter()
         .find(|t| t.0 == key && (t.1 - value).abs() < 1e-6)?;
-    if on_phone() && !phone.is_nan() {
-        return Some(*phone);
+    // A machine we bench reads its own column, the laptop's grown or shrunk by the pixels drawn.
+    let name = GPU_NAME.get().to_lowercase();
+    if on_phone() {
+        let own = if name.contains(INFINIX_GPU) { infinix } else { pixel };
+        if !own.is_nan() {
+            return Some(own);
+        }
+        if !pixel.is_nan() {
+            return Some(pixel);
+        }
+    } else if name.contains("3060") && !laptop.is_nan() {
+        return Some(laptop * pixels(window));
+    }
+    if pc.is_nan() {
+        return None;
     }
     Some(pc * scale(window))
 }
+
+/// The Infinix's GPU, as its name reads (`core:gpu_name`, lower case).
+const INFINIX_GPU: &str = "mali";
 
 /// What `key` at `value` costs over its cheapest here: measured, else estimated.
 pub fn cost(window: [u32; 2], key: &str, value: f64) -> Cost {
@@ -273,6 +297,17 @@ pub fn cost(window: [u32; 2], key: &str, value: f64) -> Cost {
     if let Some(ms) = measured(window, key, value) {
         return Cost::Measured(ms);
     }
+    // The render scale changes how many pixels every pass draws: its cost over the smallest
+    // scale is the pixel-bound share of the GPU's frame now, grown by the pixels.
+    if key == "render_scale" {
+        let gpu = live_gpu();
+        let now = (RENDER_SCALE.get() as f64).max(0.25);
+        let at = crate::video::scale_of(value, window);
+        if gpu <= 0.0 {
+            return Cost::None;
+        }
+        return Cost::Estimate((gpu * PIXEL_SHARE * (at * at - 0.25) / (now * now)).max(0.0));
+    }
     match estimate(window, key, value) {
         Some(ms) => Cost::Estimate(ms),
         None => Cost::None,
@@ -308,6 +343,10 @@ struct Sweep {
     sum2: f64,
     /// Each step's mean GPU ms and its standard error.
     results: Vec<(f64, f64)>,
+    /// The GPU ms by pass (`ClientState::gpu_parts`) summed over the step's frames, and each
+    /// step's means: what a cost's own pass is, checked against a bench line's split.
+    parts: [f64; 8],
+    part_results: Vec<[f64; 8]>,
     before: Vec<f64>,
     window: [u32; 2],
     /// Vsync and the frame cap before the sweep, which measures with both off (`start`).
@@ -315,6 +354,9 @@ struct Sweep {
 }
 
 static SWEEP: Mutex<Option<Sweep>> = Mutex::new(None);
+
+/// The passes of `ClientState::gpu_parts`, as the engine's bench lines name them (`bench::GPU_PARTS`).
+const PASSES: [&str; 8] = ["upload", "compute", "shadows", "world", "translucent", "effects", "ui", "rest"];
 
 /// What a sweep of `rows` takes, seconds.
 pub fn sweep_secs(rows: &[Measured]) -> f32 {
@@ -361,6 +403,8 @@ pub fn start(rows: Vec<Measured>, window: [u32; 2]) {
         sum: 0.0,
         sum2: 0.0,
         results: Vec::new(),
+        parts: [0.0; 8],
+        part_results: Vec::new(),
         before,
         window,
         pace,
@@ -411,16 +455,21 @@ fn frame(c: &Client) {
     if !s.measuring {
         if s.secs >= s.rows[row].settle && s.frames >= 10 {
             (s.measuring, s.secs, s.frames, s.sum, s.sum2) = (true, 0.0, 0, 0.0, 0.0);
+            s.parts = [0.0; 8];
         }
         return;
     }
     s.sum += st.gpu_ms as f64;
+    for (p, v) in s.parts.iter_mut().zip(st.gpu_parts) {
+        *p += v as f64;
+    }
     s.sum2 += (st.gpu_ms as f64).powi(2);
     if s.secs >= MEASURE_SECS && s.frames >= 30 {
         let n = s.frames as f64;
         let mean = s.sum / n;
         let var = (s.sum2 / n - mean * mean).max(0.0);
         s.results.push((mean, (var / n).sqrt()));
+        s.part_results.push(s.parts.map(|p| p / n));
         (s.measuring, s.secs, s.frames, s.sum, s.sum2) = (false, 0.0, 0, 0.0, 0.0);
         s.at += 1;
     }
@@ -447,26 +496,99 @@ fn finish(s: &mut Sweep) {
         );
     }
     for (i, r) in s.rows.iter().enumerate() {
-        let got: Vec<(f64, (f64, f64))> = s
+        let got: Vec<(f64, (f64, f64), [f64; 8])> = s
             .steps
             .iter()
-            .zip(&s.results)
+            .zip(s.results.iter().zip(&s.part_results))
             .filter(|(st, _)| st.0 == i)
-            .map(|(st, m)| (st.1, *m))
+            .map(|(st, (m, p))| (st.1, *m, *p))
             .collect();
         // Against the row's first value, its Off or least (Ronald: "Against Off").
-        let Some(&(_, (base, base_se))) = got.first() else { continue };
-        for (v, (ms, se)) in got {
+        let Some(&(_, (base, base_se), base_parts)) = got.first() else { continue };
+        for (v, (ms, se), parts) in got {
             // Within twice the two means' error it is the frame's own spread, not a cost.
             let d = ms - base;
             let noise = 2.0 * (se * se + base_se * base_se).sqrt();
             let cost = if d > noise { d } else { 0.0 };
-            weft_sdk::info!("video cost: {} {} {:.3} ms (frame {:.3} ms ±{:.3})", r.key, v, cost, ms, se);
+            // Where it went, by the bench lines' passes: those that moved 0.02 ms or more.
+            let passes: Vec<String> = PASSES
+                .iter()
+                .zip(parts.iter().zip(base_parts))
+                .map(|(name, (p, b))| (name, p - b))
+                .filter(|(_, d)| d.abs() >= 0.02)
+                .map(|(name, d)| format!("{name} {d:+.2}"))
+                .collect();
+            weft_sdk::info!(
+                "video cost: {} {} {:.3} ms (frame {:.3} ms ±{:.3}; passes {})",
+                r.key,
+                v,
+                cost,
+                ms,
+                se,
+                if passes.is_empty() { "-".to_string() } else { passes.join(", ") }
+            );
             kept.push(format!("{}={}:{:.3}", r.key, v, cost));
         }
     }
     COSTS.set(&format!("{sig}{SEP}{}", kept.join(";")));
     weft_sdk::info!("video costs: done ({sig})");
+}
+
+/// How much of a frame's GPU time grows with the pixels drawn (the rest: shadow maps, far terrain
+/// and particles made, uploads). The 5090's passes at 1080p, Max: world, translucent and effects
+/// against the frame.
+const PIXEL_SHARE: f64 = 0.8;
+
+/// The GPU's ms at each preset on the machines we bench (Low, Medium, High, Max, Phone, Ultra; NaN
+/// not benched), for a GPU whose name holds the first: before a world's frames say more.
+const PRESET_TABLE: &[(&str, [f64; 6])] = &[];
+
+/// The frames a second preset `q` gives here (Low 0 .. Max 3, Phone 5, Ultra 6), an estimate:
+/// the frame now with the costs of what moves (`delta`, ms, and the render scale's pixels `scale`
+/// against now's), or before a world the bench's table for this GPU. `cap`: the preset's frame cap.
+pub fn preset_fps(q: usize, delta: f64, scale: f64, cap: f64) -> Option<i64> {
+    let base = frame_base();
+    let ms = if base >= 0.2 {
+        let now = (RENDER_SCALE.get() as f64).max(0.25);
+        let pixels = scale * scale / (now * now);
+        (base + delta) * (1.0 - PIXEL_SHARE + PIXEL_SHARE * pixels)
+    } else {
+        let name = GPU_NAME.get().to_lowercase();
+        let col = match q {
+            0..=3 => q,
+            5 => 4,
+            6 => 5,
+            _ => return None,
+        };
+        let (_, ms) = PRESET_TABLE.iter().find(|(gpu, _)| name.contains(gpu))?;
+        ms[col]
+    };
+    if ms.is_nan() || ms <= 0.05 {
+        return None;
+    }
+    let fps = 1000.0 / ms;
+    Some(if cap > 0.0 { fps.min(cap) } else { fps }.round() as i64)
+}
+
+/// The frame the costs are taken from, ms: the uncapped frame (the slower of the whole frame and
+/// the GPU's part of it), or the GPU's alone under vsync or a frame cap, where the frame waits
+/// for the screen and says nothing of what the GPU has to spare.
+fn frame_base() -> f64 {
+    let l = *LIVE.lock().unwrap();
+    let (gpu, frame) = (l[0] as f64, l[1] as f64);
+    if VSYNC.get() || FPS_LIMIT.get() > 0 { gpu } else { gpu.max(frame) }
+}
+
+/// The frames a second a cost of `ms` takes here: the rate without it less the rate with it, when
+/// that is one or more (None while the frame is not known yet).
+pub fn fps_lost(ms: f64) -> Option<i64> {
+    let base = frame_base();
+    if base < 0.2 || ms <= 0.0 {
+        return None;
+    }
+    let without = (base - ms).max(base * 0.1);
+    let lost = (1000.0 / without - 1000.0 / base).round();
+    (lost >= 1.0).then_some(lost as i64)
 }
 
 /// A row's cost, after its value, at text size `t`; what `note` gives in its place (a value
@@ -515,9 +637,23 @@ pub fn cost_cell(ui: &mut Ui, t: f32, key: &'static str, get: fn() -> f64, note:
                 (false, false) => "video.base.cost.estimate",
                 (false, true) => "video.base.cost.high_estimate",
             };
-            out.set(key, &[Arg::Text(&shown)]);
+            // The frames a second it costs too (Ronald, 12-04: "show performance impact on each
+            // setting"), where it is a whole frame or more.
+            match fps_lost(ms) {
+                Some(lost) => out.set(&format!("{key}_fps"), &[Arg::Text(&shown), Arg::Int(lost)]),
+                None => out.set(key, &[Arg::Text(&shown)]),
+            }
         },
     );
+}
+
+/// The Quality row's estimate, before its Auto button: "~140 fps", the frames a second `fps` gives
+/// for the preset it shows (nothing for Custom or before anything is known).
+pub fn preset_cell(ui: &mut Ui, t: f32, fps: fn([u32; 2]) -> Option<i64>) {
+    ui.text_bind_styled(S::default().scale(t).no_wrap(), move |_, out| match fps(window()) {
+        Some(n) => out.set("video.base.cost.preset_fps", &[Arg::Int(n)]),
+        None => out.set("video.base.cost.none", &[]),
+    });
 }
 
 /// The tab's measuring line, one row at text size `t`: the GPU's time now (and after a restart,

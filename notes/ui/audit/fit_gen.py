@@ -22,7 +22,7 @@ IN_WORLD = [
     "core:debug_options", "core:tags", "core:mods", "core:disabled_mods", "core:profile",
     "core:account", "core:finder", "core:achievements", "core:admission", "core:multiplayer",
     "core:chat", "core:controller", "core:editor",
-    "base:video", "base:video_fantasy", "base:video_dlss", "base:video_developer", "base:map",
+    "base:video", "base:video_shader", "base:video_dlss", "base:video_developer", "base:map",
     "base:stats", "base:web", "base:knapping", "base:campfire", "base:charcoal_clamp",
     "base:cooking_pot", "base:crucible", "base:drying_rack", "base:forge", "base:tanning_frame",
     "base:tanning_pit", "base:tombstone",

@@ -91,6 +91,33 @@ fn auto_render_scale(window: [u32; 2]) -> f32 {
     if window[0] as u64 * window[1] as u64 >= 5_000_000 { 0.65 } else { 1.0 }
 }
 
+/// The render scale row's value `v` as the scale it draws at (Auto as `auto_render_scale`).
+pub(crate) fn scale_of(v: f64, window: [u32; 2]) -> f64 {
+    if v <= 0.0 { auto_render_scale(window) as f64 } else { v }
+}
+
+/// The frames a second the preset the Quality row shows would give here (`video_costs::preset_fps`):
+/// what its view, distant terrain and features cost over what they are now, and its render scale.
+pub(crate) fn preset_fps_now(window: [u32; 2]) -> Option<i64> {
+    let q = usize::try_from(QUALITY.get()).ok()?;
+    let (values, step) = (preset(q)?, preset_step(q)?);
+    let ms = |key: &str, v: f64| match crate::video_costs::cost(window, key, v) {
+        crate::video_costs::Cost::Measured(m) | crate::video_costs::Cost::Estimate(m) => m,
+        crate::video_costs::Cost::None => 0.0,
+    };
+    let mut delta = 0.0;
+    for i in [ROW_VIEW, ROW_LOD] {
+        delta += ms(ROWS[i].key, values[i]) - ms(ROWS[i].key, (ROWS[i].get)());
+    }
+    for (f, row) in FEATURE_ROWS.iter().enumerate() {
+        let now = feature_now(f);
+        if now >= 0.0 {
+            delta += ms(row.key, step as f64) - ms(row.key, now);
+        }
+    }
+    crate::video_costs::preset_fps(q, delta, scale_of(values[ROW_RENDER_SCALE], window), values[ROW_FPS_CAP])
+}
+
 /// The values waiting go to the engine, while no world is open (render targets made afresh then,
 /// with no frame of a world in flight). Auto goes as the scale it stands for, and a 0 an earlier
 /// game wrote is put right the same way.
@@ -1677,6 +1704,22 @@ fn after_restart(window: [u32; 2]) -> Option<f64> {
 
 pub fn register(r: &mut Registry) {
     crate::developer::register(r);
+    // A preset by name, as the Quality row sets it, for a script or a curious player
+    // (`/videopreset max`): the costs' sweeps and the presets' frame times start from one.
+    r.client_command("videopreset", "<preset:word(phone,low,medium,high,max,ultra)>", |cmd| {
+        let q = match cmd.text("preset").unwrap_or("") {
+            "phone" => PHONE,
+            "low" => 0,
+            "medium" => 1,
+            "high" => 2,
+            "max" => 3,
+            "ultra" => ULTRA,
+            _ => return,
+        };
+        apply(q);
+        cmd.reply("video.base.preset.set", &[Arg::Key(&format!("video.base.preset.{}", preset_name(q as i32).unwrap_or("custom")))]);
+    })
+    .permission(permission::EVERYONE);
     crate::developer::video(r.config(&QUALITY).int(-1, -1, 6));
     crate::developer::page(r.config(&PRESET_LAST).int(-1, -1, 6));
     crate::developer::video(r.config(&FX_REFLECT).int(2, 0, 2));
@@ -1770,6 +1813,9 @@ pub fn register(r: &mut Registry) {
                 |c| quality_changing(c, || step_preset(-1)),
                 |c| quality_changing(c, || step_preset(1)),
                 |ui| {
+                    // What the preset gives here, an estimate (Ronald, 12-04: each setting's
+                    // performance impact, and the presets' frames a second on this GPU).
+                    crate::video_costs::preset_cell(ui, t, preset_fps_now);
                     let name = GPU_NAME.get();
                     let shown = if name.is_empty() { "?".to_string() } else { name };
                     let class = ["unknown", "integrated", "discrete", "other"][gpu_class().clamp(0, 3) as usize];
