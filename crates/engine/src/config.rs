@@ -1024,10 +1024,11 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
         // its pixels are shaded once each: far hills drew over each other with the pack's whole far
         // light (hv7imp at Medium, 1080p: flat far pixels took 80-90% off distant terrain's share of
         // the world pass). The same picture. Live; where the pack has `fs_lod_depth` (not on a phone,
-        // whose tiled GPU removes hidden pixels itself): 0 off, 1 on, 2 (default) on while it is the
-        // faster (`LodPrepassAuto`: in a cave, the far land hidden, the extra depth pass cost the
-        // laptop's 3060 3.6 ms and saved nothing).
-        number("core:lod_prepass", ck::INT, 2.0, 0.0, 2.0, 1.0),
+        // whose tiled GPU removes hidden pixels itself): 0 off, 1 (default) on, 2 on while it is the
+        // faster (`LodPrepassAuto`, experimental: its timing tries dipped the laptop's 1% lows, and in
+        // a cave, the far land hidden, the extra depth pass can cost the laptop's 3060 up to 3.5 ms;
+        // the Manager 12-04: ship on, auto opt-in, a cheaper signal later).
+        number("core:lod_prepass", ck::INT, 1.0, 0.0, 2.0, 1.0),
         // DLSS frame generation, where the GPU has it (`core:gpu_frame_gen`, an RTX 40 or 50 on
         // Windows): on by default. Not read yet: its present path isn't built (`core:gpu_frame_gen_why`).
         number("core:frame_gen", ck::BOOL, 1.0, 0.0, 1.0, 1.0),
@@ -1339,6 +1340,7 @@ const PAGES: [(&str, &[&str]); 6] = [
             "#advanced",
             "lod_detail",
             "lod_merge",
+            "lod_prepass",
             "lod_memory",
             "renderer",
             "terrain_gpu",
