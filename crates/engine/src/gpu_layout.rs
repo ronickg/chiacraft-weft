@@ -1846,17 +1846,18 @@ fn far_corner_top(face: u32, corner: vec3<f32>) -> f32 {
     return f32(bitcast<i32>(records[FAR_TILE_SCRATCH + i * 3u] << 16u) >> 16u) + 1.0;
 }
 
-// The up-facing normal of the sloped top's triangle that vertex `vi` belongs to (cells `step` wide).
-fn far_slope_normal(face: u32, vi: u32, step: f32) -> vec3<f32> {
-    let second = vi % 6u >= 3u;
-    let c0 = CORNERS[12u];
-    let c1 = CORNERS[select(13u, 14u, second)];
-    let c2 = CORNERS[select(14u, 15u, second)];
-    let p0 = vec3(c0.x * step, far_corner_top(face, c0), c0.z * step);
-    let p1 = vec3(c1.x * step, far_corner_top(face, c1), c1.z * step);
-    let p2 = vec3(c2.x * step, far_corner_top(face, c2), c2.z * step);
-    let n = normalize(cross(p1 - p0, p2 - p0));
-    return select(n, -n, n.y < 0.0);
+// The ground's normal at a far top's corner (cells `step` wide), from the samples either side of it
+// each way (a tile keeps a sample past its edge all round), so the light runs smoothly over the
+// slopes: lit by each triangle's own normal, the far hills showed their facets (lod-ab fsb_slope).
+fn far_corner_normal(face: u32, corner: vec3<f32>, step: f32) -> vec3<f32> {
+    let x = (face & 31u) + u32(corner.x);
+    let z = ((face >> 5u) & 31u) + u32(corner.z);
+    let i = (z + 1u) * FAR_TILE_SIDE + x + 1u;
+    let east = f32(bitcast<i32>(records[FAR_TILE_SCRATCH + (i + 1u) * 3u] << 16u) >> 16u);
+    let west = f32(bitcast<i32>(records[FAR_TILE_SCRATCH + (i - 1u) * 3u] << 16u) >> 16u);
+    let south = f32(bitcast<i32>(records[FAR_TILE_SCRATCH + (i + FAR_TILE_SIDE) * 3u] << 16u) >> 16u);
+    let north = f32(bitcast<i32>(records[FAR_TILE_SCRATCH + (i - FAR_TILE_SIDE) * 3u] << 16u) >> 16u);
+    return normalize(vec3(west - east, 2.0 * step, north - south));
 }
 ";
 
