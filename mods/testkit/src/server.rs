@@ -1304,6 +1304,44 @@ const OPS: &[(&str, &str, Run)] = &[
             .collect::<Vec<_>>()
             .join(" "))
     }),
+    ("lights", "<r:int>", |w, cmd, _, me| {
+        // The light sources within `r` of the player (not far above or below), by block: every
+        // non-air block whose own block light is 8 or more and no less than its six neighbours',
+        // how many, the brightest level and one place (the PT forest's level-9 glow, 12-04).
+        let r: i32 = int(cmd, "r")?;
+        let up = r.min(40);
+        let bl = |p: [i32; 3]| weft_sdk::abi::light::block(w.light(p));
+        let mut found: std::collections::BTreeMap<String, (u32, u32, [i32; 3])> = Default::default();
+        for y in me[1] - up..=me[1] + up {
+            for z in me[2] - r..=me[2] + r {
+                for x in me[0] - r..=me[0] + r {
+                    let state = w.block([x, y, z]);
+                    if state == 0 {
+                        continue;
+                    }
+                    let l = bl([x, y, z]);
+                    if l < 8 {
+                        continue;
+                    }
+                    let peak = [[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]]
+                        .iter()
+                        .all(|d| bl([x + d[0], y + d[1], z + d[2]]) <= l);
+                    if peak {
+                        let e = found
+                            .entry(name_of(ek::BLOCK, block_of(state)).to_string())
+                            .or_insert((0, 0, [x, y, z]));
+                        e.0 += 1;
+                        e.1 = e.1.max(l);
+                    }
+                }
+            }
+        }
+        Ok(found
+            .iter()
+            .map(|(n, (k, l, p))| format!("{n}={k} (light {l}, at {} {} {})", p[0], p[1], p[2]))
+            .collect::<Vec<_>>()
+            .join(" "))
+    }),
     ("cube_top_plants", "<r:int>", |w, cmd, _, me| {
         // Land columns within `r` of the player, split by whether the ground is the top layer
         // of its cube, and how many of each carry a plant: `tops plants others plants`.
