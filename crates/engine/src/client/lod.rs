@@ -1555,6 +1555,35 @@ fn mesh(
                 x > 0 && plain.contains(&[r[0] & !l::POS_MASK | (x - 1), r[1], r[2], r[3]])
             })
             .count() as u32;
+        // Box records a run along a row would take into the one before: not a plant, the same
+        // record but one cell further along x (walls facing x: z), its edge there at 0 and the
+        // one before's at 16, shaded so it stretches.
+        let boxes: rustc_hash::FxHashSet<[u32; 4]> = added
+            .iter()
+            .filter(|r| boxed(r) && !(r[3] >> l::COVER_SHIFT & 1 != 0 && (r[0] >> l::TINT_SHIFT) & crate::gpu_layout::tint::MASK == l::PLANT))
+            .copied()
+            .collect();
+        src[quad_src::BOX_ROW] = boxes
+            .iter()
+            .filter(|r| {
+                let dir = (r[0] >> l::DIR_SHIFT) & crate::gpu_layout::face::DIR_MASK;
+                let (pos, edge) = if dir <= 1 { (l::Z_SHIFT, 10) } else { (0, 0) };
+                let at = (r[0] >> pos) & l::POS_MASK;
+                let (lo, hi) = ((r[3] >> edge) & 31, (r[3] >> (edge + 5)) & 31);
+                if at == 0 || lo != 0 || !stretches(dir, r[3] >> 24, if dir <= 1 { 2 } else { 0 }) {
+                    return false;
+                }
+                let mut b = **r;
+                b[0] = b[0] & !(l::POS_MASK << pos) | (at - 1) << pos;
+                b[3] = b[3] & !(1023 << edge) | (16 << (edge + 5));
+                hi > 0
+                    && (0..16u32).any(|m| {
+                        let mut c = b;
+                        c[3] |= m << edge;
+                        boxes.contains(&c)
+                    })
+            })
+            .count() as u32;
     }
     let room = MAX_QUADS.saturating_sub(parts.iter().map(Vec::len).sum());
     plant_mesh.truncate(room);
@@ -1614,8 +1643,11 @@ mod quad_src {
     pub const BOXES: usize = 8;
     pub const LEAVES: usize = 9;
     pub const ROW: usize = 10;
-    pub const N: usize = 11;
-    pub const NAMES: [&str; N] = ["raw", "tops", "walls", "beside", "surface", "cells", "plants", "forest", "boxes", "leaves", "row-mergeable"];
+    /// Of `BOXES`: ones a run along the row would take into the one before (C1, measurement).
+    pub const BOX_ROW: usize = 11;
+    pub const N: usize = 12;
+    pub const NAMES: [&str; N] =
+        ["raw", "tops", "walls", "beside", "surface", "cells", "plants", "forest", "boxes", "leaves", "row-mergeable", "box-row"];
 
     static MAP: Mutex<Option<FxHashMap<TileKey, [u32; N]>>> = Mutex::new(None);
 
