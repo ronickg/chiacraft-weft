@@ -3313,7 +3313,7 @@ fn lod_hidden(in: VOut) -> bool {
 // land's open tiles (`fs_lod_open`) their hidden-surface removal on a phone's tiled GPU.
 const FAR_COVER_MARK: u32 = 5u;
 const FAR_COVER_LIFT: f32 = 0.03;
-const FAR_COVER_SHADE: f32 = 0.55;
+const FAR_COVER_SHADE: f32 = 0.3;
 const FAR_COVER_SIDE: vec2<f32> = vec2(0.7, 0.9);
 
 // Where corner `corner` (0 or 1 across x and z) of the cover square of the cell at `cell` lies in it.
