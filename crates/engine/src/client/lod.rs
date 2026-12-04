@@ -1633,11 +1633,17 @@ mod quad_src {
     static MAP: Mutex<Option<FxHashMap<TileKey, [u32; N]>>> = Mutex::new(None);
 
     pub fn put(key: TileKey, src: [u32; N]) {
-        MAP.lock().unwrap().get_or_insert_with(FxHashMap::default).insert(key, src);
+        MAP.lock()
+            .unwrap()
+            .get_or_insert_with(FxHashMap::default)
+            .insert(key, src);
     }
 
     pub fn get(key: &TileKey) -> Option<[u32; N]> {
-        MAP.lock().unwrap().as_ref().and_then(|m| m.get(key).copied())
+        MAP.lock()
+            .unwrap()
+            .as_ref()
+            .and_then(|m| m.get(key).copied())
     }
 
     pub fn retain(keep: impl Fn(&TileKey) -> bool) {
@@ -1768,7 +1774,9 @@ fn box_runs(records: &[[u32; 4]]) -> Vec<[u32; 4]> {
         k[3] &= !(0xFF << edge) & !(l::BOX_RUN_MASK << l::BOX_RUN_SHIFT);
         k
     };
-    let mut order: Vec<u32> = (0..records.len() as u32).filter(|&i| boxed(&records[i as usize])).collect();
+    let mut order: Vec<u32> = (0..records.len() as u32)
+        .filter(|&i| boxed(&records[i as usize]))
+        .collect();
     if order.len() < 2 {
         return records.to_vec();
     }
@@ -1789,7 +1797,12 @@ fn box_runs(records: &[[u32; 4]]) -> Vec<[u32; 4]> {
             let (n, _) = lod_box_run(head);
             let dir = (r[0] >> l::DIR_SHIFT) & crate::gpu_layout::face::DIR_MASK;
             let ends = (head[3] >> (edge + 4)) & 15 == 15 && (r[3] >> edge) & 15 == 0;
-            if key(head) == key(&r) && at == last + 1 && ends && n < l::BOX_RUN_MASK && stretches(dir, r[3] >> 24, if edge == 8 { 2 } else { 0 }) {
+            if key(head) == key(&r)
+                && at == last + 1
+                && ends
+                && n < l::BOX_RUN_MASK
+                && stretches(dir, r[3] >> 24, if edge == 8 { 2 } else { 0 })
+            {
                 // The run reaches this cell, ending where it ends.
                 head[3] = head[3] & !(15 << (edge + 4)) & !(l::BOX_RUN_MASK << l::BOX_RUN_SHIFT)
                     | r[3] & (15 << (edge + 4))
@@ -4646,8 +4659,11 @@ impl Lod {
                 .enumerate()
                 .filter(|(_, v)| v.iter().any(|&n| n > 0))
                 .map(|(l, v)| {
-                    let parts: Vec<String> =
-                        quad_src::NAMES.iter().zip(v).map(|(n, q)| format!("{n} {}k", q / 1000)).collect();
+                    let parts: Vec<String> = quad_src::NAMES
+                        .iter()
+                        .zip(v)
+                        .map(|(n, q)| format!("{n} {}k", q / 1000))
+                        .collect();
                     format!("L{l}: {}", parts.join(" "))
                 })
                 .collect();

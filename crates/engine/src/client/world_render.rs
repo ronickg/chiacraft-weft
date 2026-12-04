@@ -1685,7 +1685,11 @@ impl WorldRenderer {
                 "distant terrain on its depth",
             )
         } else {
-            ([Some("fs_lod_depth"), None, Some("fs_lod_end_depth")], DepthState { write: true, compare: Compare::GreaterEqual }, "distant terrain depth")
+            (
+                [Some("fs_lod_depth"), None, Some("fs_lod_end_depth")],
+                DepthState { write: true, compare: Compare::GreaterEqual },
+                "distant terrain depth",
+            )
         };
         let mut made = Vec::with_capacity(3);
         for fragment in fragments {
@@ -1718,7 +1722,9 @@ impl WorldRenderer {
     /// chiacraft (farcost): with this frame's distant terrain depth (`lod_pre_now`), the pipeline of a
     /// distant terrain ground run of `kind` (3, 6, 7): its colour entry where the depth is its own.
     fn lod_equal_pipe(&self, kind: u8, layer: u8) -> Option<PipelineId> {
-        let p = self.lod_on_depth.filter(|_| self.lod_pre_now && layer == 0)?;
+        let p = self
+            .lod_on_depth
+            .filter(|_| self.lod_pre_now && layer == 0)?;
         lod_depth_slot(kind).map(|k| p[k])
     }
 
@@ -4890,7 +4896,10 @@ impl LodPrepassAuto {
 /// pack has the entries, and not on a phone.
 fn lod_split() -> bool {
     let entries = ["fs_lod_depth", "fs_lod_end_depth", "fs_lod_open", "fs_lod_end"];
-    !cfg!(target_os = "android") && entries.iter().all(|e| crate::packs::pack_uses("world.wgsl", e))
+    !cfg!(target_os = "android")
+        && entries
+            .iter()
+            .all(|e| crate::packs::pack_uses("world.wgsl", e))
 }
 
 /// chiacraft (farcost): a distant terrain ground kind's place in `lod_depth_pipes` and `lod_on_depth`.
