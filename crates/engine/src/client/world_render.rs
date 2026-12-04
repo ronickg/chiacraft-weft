@@ -1006,7 +1006,15 @@ impl WorldRenderer {
                 for vs in ["vs_face", "vs_quad"] {
                     descs.push(desc(s, vs, Some("fs_opaque_fade"), true, depth_write, Blend::None, true));
                     descs.push(desc(s, vs, Some(fade_entry(s, "fs_cutout_fade", "fs_cutout")), true, depth_write, Blend::None, true));
-                    descs.push(desc(s, vs, Some(fade_entry(s, "fs_translucent_fade", "fs_translucent")), true, depth_read, Blend::Alpha, true));
+                    descs.push(desc(
+                        s,
+                        vs,
+                        Some(fade_entry(s, "fs_translucent_fade", "fs_translucent")),
+                        true,
+                        depth_read,
+                        Blend::Alpha,
+                        true,
+                    ));
                 }
             }
         }
