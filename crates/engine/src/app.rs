@@ -5303,6 +5303,12 @@ fn record_passes(r: &mut Running, info: &weft_render::FrameInfo, world_info: &we
 }
 
 fn report_frame(r: &mut Running, dt: f64, now: Instant) {
+    // chiacraft (farcost): the world pass's time for `core:lod_prepass` 2 (`bench::GPU_PARTS`' "world").
+    if let Some(g) = r.game.as_mut()
+        && let Some(&world) = r.gpu.gpu_times().get(3)
+    {
+        g.client.render.lod_pre_auto.feed(world);
+    }
     if let Some(g) = &r.game {
         r.diag.frame(&crate::diag::FrameSample {
             frame_ms: dt as f32 * 1000.0,

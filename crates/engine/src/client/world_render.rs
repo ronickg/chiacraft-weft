@@ -545,6 +545,8 @@ pub struct WorldRenderer {
     lod_on_depth: Option<[PipelineId; 3]>,
     /// This frame's `draw` drew distant terrain on its laid depth (`lod_on_depth`).
     lod_pre_now: bool,
+    /// `core:lod_prepass` 2: which way is the faster, by the world pass's GPU time.
+    pub lod_pre_auto: LodPrepassAuto,
     /// Cutout blocks (leaves) in two passes, when the pack has `fs_cutout_depth` and
     /// `fs_cutout_shade` and `cutout_prepass()`: their depth with the alpha test alone (no color),
     /// then their color where the depth is theirs, with no `discard`. Faces depth, faces shade,
@@ -919,6 +921,7 @@ impl WorldRenderer {
             lod_depth_pipes,
             lod_on_depth,
             lod_pre_now: false,
+            lod_pre_auto: LodPrepassAuto::default(),
             cutout_split,
             fade_pipes,
             lod_fade: 0,
@@ -3725,7 +3728,13 @@ impl WorldRenderer {
         // depth is already laid: each pixel once.
         self.prepass_now = self.pre_pipes.is_some() && self.rt_traced() && crate::settings::depth_prepass();
         // chiacraft (farcost): distant terrain on its own depth, laid before the pass.
-        self.lod_pre_now = self.lod_depth_pipes.is_some() && self.lod_on_depth.is_some() && crate::settings::lod_prepass();
+        self.lod_pre_now = self.lod_depth_pipes.is_some()
+            && self.lod_on_depth.is_some()
+            && match crate::settings::lod_prepass() {
+                0 => false,
+                1 => true,
+                _ => self.lod_pre_auto.next(cam.pos),
+            };
         for (i, &(kind, layer, page, ..)) in groups.iter().enumerate() {
             let (pipe, buf) = self.pipe_of(kind, layer, page);
             let pipe = self.equal_pipe(kind, layer).unwrap_or(pipe);
@@ -4793,6 +4802,85 @@ impl Occlusion {
 /// they compact the records themselves), so `Backend::indirect_count` is gone; our capped draws
 /// and the zeroing for draws without a count stay for a backend that lacks it.
 const INDIRECT_COUNT: bool = true;
+
+/// chiacraft (farcost, 12-04): `core:lod_prepass` 2, the far land's depth prepass on while it makes the
+/// world pass faster. The picture is the same either way, so it may switch at any frame: now and then
+/// it draws `TRY` frames the other way and keeps whichever way's world pass took less (by `MARGIN`),
+/// the first `SETTLE` of each run left out (the GPU's times come a few frames late). A try that loses
+/// doubles the wait for the next (`EVERY` up to `EVERY << MAX_BACKOFF` frames: in the open at Medium a
+/// try without the prepass costs the laptop's 3060 11 ms a frame, and 1% lows count); a switch, or
+/// the camera `MOVED` blocks from where the wait began, brings it back to `EVERY`. The laptop's 3060
+/// at Medium: on saved 5-12 ms in the open, off 3.6 ms in a cave.
+#[derive(Default)]
+pub struct LodPrepassAuto {
+    /// The way in use (false: on, true: off; so the default starts with it on).
+    off: bool,
+    /// Frames since the last try ended, and the frames of the try so far (0: not trying).
+    since: u32,
+    trying: u32,
+    /// Tries lost in a row (the wait is `EVERY << backoff`), and where the camera was at the last
+    /// switch or reset.
+    backoff: u32,
+    at: glam::DVec3,
+    /// The world pass's milliseconds summed over the frames counted: in use, and tried.
+    kept: (f32, u32),
+    tried: (f32, u32),
+}
+
+impl LodPrepassAuto {
+    const EVERY: u32 = 120;
+    const MAX_BACKOFF: u32 = 4;
+    const TRY: u32 = 8;
+    const SETTLE: u32 = 3;
+    const MARGIN: f32 = 0.95;
+    const MOVED: f64 = 48.0;
+
+    fn wait(&self) -> u32 {
+        Self::EVERY << self.backoff
+    }
+
+    /// Whether this frame, the camera at `cam`, draws with the prepass. The frames lead: without GPU
+    /// times (`feed` never called) each try ends with nothing tried and the way in use stays.
+    fn next(&mut self, cam: glam::DVec3) -> bool {
+        if cam.distance(self.at) > Self::MOVED {
+            (self.at, self.backoff) = (cam, 0);
+            self.since = self.since.min(self.wait());
+        }
+        if self.trying > 0 {
+            self.trying += 1;
+            if self.trying > Self::TRY {
+                let mean = |(t, n): (f32, u32)| if n == 0 { f32::MAX } else { t / n as f32 };
+                if self.tried.1 > 0 && self.kept.1 > 0 && mean(self.tried) < mean(self.kept) * Self::MARGIN {
+                    (self.off, self.backoff, self.at) = (!self.off, 0, cam);
+                } else if self.tried.1 > 0 {
+                    self.backoff = (self.backoff + 1).min(Self::MAX_BACKOFF);
+                }
+                (self.trying, self.since, self.kept, self.tried) = (0, 0, (0.0, 0), (0.0, 0));
+            }
+        } else {
+            self.since += 1;
+            if self.since >= self.wait() {
+                self.trying = 1;
+            }
+        }
+        let off = if self.trying > 0 { !self.off } else { self.off };
+        !off
+    }
+
+    /// The world pass's GPU milliseconds of the last finished frame: counted for the way in use over
+    /// the frames before a try, for the tried way past the try's first `SETTLE` (each a few frames
+    /// late, so the way in use is not counted for `SETTLE` frames after a try either).
+    pub fn feed(&mut self, world_ms: f32) {
+        if !(world_ms > 0.0) {
+            return;
+        }
+        if self.trying > Self::SETTLE {
+            self.tried = (self.tried.0 + world_ms, self.tried.1 + 1);
+        } else if self.trying == 0 && self.since > Self::SETTLE && self.since + 2 * Self::TRY >= self.wait() {
+            self.kept = (self.kept.0 + world_ms, self.kept.1 + 1);
+        }
+    }
+}
 
 /// chiacraft (farcost): whether distant terrain can lay its depth first (`lod_depth_pipelines`): the
 /// pack has the entries, and not on a phone.

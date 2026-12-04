@@ -373,9 +373,10 @@ pub fn depth_prepass() -> bool {
     number("core:depth_prepass") > 0.5
 }
 
-/// chiacraft (farcost): distant terrain's depth laid before the world's pass (`core:lod_prepass`), live.
-pub fn lod_prepass() -> bool {
-    number("core:lod_prepass") > 0.5
+/// chiacraft (farcost): distant terrain's depth laid before the world's pass (`core:lod_prepass`), live:
+/// 0 off, 1 on, 2 on while it is the faster.
+pub fn lod_prepass() -> u8 {
+    number("core:lod_prepass").round().clamp(0.0, 2.0) as u8
 }
 
 /// Named GPU timestamps for a finer bench split (`core:gpu_probes`), live.
