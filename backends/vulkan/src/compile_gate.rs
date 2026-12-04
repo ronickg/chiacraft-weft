@@ -19,6 +19,9 @@
 //! (ms each), waited 412 s with the join behind the shader pack's one 10-minute compile. A pack's
 //! compiles behind are never urgent: by size alone, four of them went in first and held the
 //! join again.
+//!
+//! On a machine with under 4 GB (`small_memory`) none of that: one compile at a time, and one urgent
+//! one beside it. The process's commit there counts what it has swapped out too.
 
 use std::sync::{Condvar, Mutex};
 use std::time::Duration;
@@ -87,22 +90,33 @@ pub(crate) fn enter(guess: u64, label: &str, stop: Option<&std::sync::atomic::At
         // The larger of what is committed now and what the compiles in flight were guessed to
         // reach: a compile commits as it goes, so early on the commit alone says too little.
         let expected = commit.max(s.idle_commit + s.running.iter().map(|r| r.0).sum::<u64>());
-        if expected + guess <= s.ceiling {
-            break;
-        }
-        // Urgent: with the urgent ones in flight, within a share of what is free now.
-        let urgent_running: u64 = s.running.iter().filter(|r| r.1).map(|r| r.0).sum();
-        let share = budget().map_or(free, |b| b.min(free)) / URGENT_SHARE;
-        if urgent && urgent_running + guess <= share {
-            s.running.push((guess, true));
-            return Some(Ticket(guess, true));
-        }
-        // Or by what is free now: every compile in flight counted at its whole guess (some of it
-        // committed already, so counted twice: the safe side), within half of the memory free. The
-        // ceiling above is fixed when the spell starts, and the world opening meanwhile (a phone's
-        // 2.9 GB ceiling under a 3.2 GB process, 12-03) held every later compile for good.
-        if budget().is_none() && s.running.iter().map(|r| r.0).sum::<u64>() + guess <= free / 2 {
-            break;
+        if small_memory() {
+            // A machine with under 4 GB: one compile at a time, and one urgent one beside it
+            // (chiacraft, 12-04: on a 2.8 GB Infinix six of the pack's compiles went in within two
+            // seconds by the free-memory rule below, and Android's low-memory killer ended the game).
+            if urgent && !s.running.iter().any(|r| r.1) {
+                s.running.push((guess, true));
+                return Some(Ticket(guess, true));
+            }
+        } else {
+            if expected + guess <= s.ceiling {
+                break;
+            }
+            // Urgent: with the urgent ones in flight, within a share of what is free now.
+            let urgent_running: u64 = s.running.iter().filter(|r| r.1).map(|r| r.0).sum();
+            let share = budget().map_or(free, |b| b.min(free)) / URGENT_SHARE;
+            if urgent && urgent_running + guess <= share {
+                s.running.push((guess, true));
+                return Some(Ticket(guess, true));
+            }
+            // Or by what is free now: every compile in flight counted at its whole guess (some of
+            // it committed already, so counted twice: the safe side), within half of the memory
+            // free. The ceiling above is fixed when the spell starts, and the world opening
+            // meanwhile (a phone's 2.9 GB ceiling under a 3.2 GB process, 12-03) held every later
+            // compile for good.
+            if budget().is_none() && s.running.iter().map(|r| r.0).sum::<u64>() + guess <= free / 2 {
+                break;
+            }
         }
         if !said {
             said = true;
@@ -261,7 +275,27 @@ fn memory() -> Option<(u64, u64)> {
             .ok()
             .map(|v| v * 1024)
     };
-    Some((kb("/proc/self/status", "VmRSS:")?, kb("/proc/meminfo", "MemAvailable:")?))
+    // chiacraft (12-04): what is swapped out counts too: on a 2.8 GB phone the game held 1.2 GB
+    // resident and ~0.45 GB swapped when Android's low-memory killer ended it mid-compile.
+    let swapped = kb("/proc/self/status", "VmSwap:").unwrap_or(0);
+    Some((kb("/proc/self/status", "VmRSS:")? + swapped, kb("/proc/meminfo", "MemAvailable:")?))
+}
+
+/// chiacraft: a machine with under 4 GB of memory (Linux and Android: `MemTotal`).
+#[cfg(any(target_os = "linux", target_os = "android"))]
+fn small_memory() -> bool {
+    static SMALL: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *SMALL.get_or_init(|| {
+        std::fs::read_to_string("/proc/meminfo")
+            .ok()
+            .and_then(|t| t.lines().find_map(|l| l.strip_prefix("MemTotal:")).and_then(|v| v.split_whitespace().next()?.parse::<u64>().ok()))
+            .is_some_and(|kb| kb < 4 << 20)
+    })
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "android")))]
+fn small_memory() -> bool {
+    false
 }
 
 #[cfg(not(any(windows, target_os = "linux", target_os = "android")))]
