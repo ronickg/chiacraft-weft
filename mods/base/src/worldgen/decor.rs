@@ -128,6 +128,15 @@ pub(super) fn decorate(g: &mut Gen) {
                 lap.enter(lap::WATER);
                 let shore = shore_biome(g, wx, wz, col.biome);
                 let floor = col.height - oy;
+                // One bed under inland water, mud in the swamps, their line broken into patches.
+                if (0..16).contains(&floor) {
+                    let here = g.get(x, floor as usize, z);
+                    if SAND.is(here) || DIRT.is(here) {
+                        if let Some(mud) = mud_bed(g, seed, wx, wz, col.biome) {
+                            g.set(x, floor as usize, z, if mud { DIRT.id() } else { SAND.id() });
+                        }
+                    }
+                }
                 if col.height >= SEA - CLAY_DEPTH && (0..16).contains(&floor) && clay(seed, wx, wz, shore) {
                     g.set(x, floor as usize, z, CLAY.id());
                 }
@@ -542,6 +551,27 @@ pub(super) fn beside_log(g: &mut Gen, x: usize, y: usize, z: usize) -> bool {
             (0..16).contains(&nx) && (0..16).contains(&nz) && LOGS.on_block(g.get(nx as usize, y, nz as usize))
         })
     })
+}
+
+/// Whether the bed under inland water at this column (of `own`) is the swamps' mud
+/// (`base_api::land::MUD_BEDS`) or the others' sand, the column's 4 x 4 patch taking the biome
+/// up to `BED_EDGE` blocks off (river bed slice, 12-04: the line between them ran straight down a
+/// river); `None` for the sea's and the coasts' beds, and away from the swamps' edges.
+fn mud_bed(g: &Gen, seed: u64, wx: i32, wz: i32, own: u32) -> Option<bool> {
+    let name = |b: u32| name_of(abi::entry_kind::BIOME, b);
+    let coast = |n: &str| matches!(n, "base:ocean" | "base:beach" | "base:lagoon" | "base:coral_reef");
+    if coast(name(own)) {
+        return None;
+    }
+    let step = |salt: u64| {
+        let u = unit(hash(seed ^ salt, (wx >> 2) as i64, 0, (wz >> 2) as i64));
+        (u * (2 * land::BED_EDGE + 1) as f64) as i32 - land::BED_EDGE
+    };
+    let there = name(g.column(wx + step(0xBED1), wz + step(0xBED2)).biome);
+    if coast(there) {
+        return None;
+    }
+    Some(land::MUD_BEDS.contains(&there))
 }
 
 /// Whether clay lies under still water at this column of `biome`'s: in 4 x 4 patches, half the
