@@ -236,6 +236,27 @@ fn land_wgsl() -> (String, bool) {
     }
 }
 
+/// chiacraft (Weft perf): whether any dimension's terrain has an `ERODE` step, the shader's
+/// `TERRAIN_ERODE`. Its `erode` is the biggest case of `eval`, inlined at every call, so a shader
+/// built for content without one leaves it out of the compile (the GPU's terrain is the same).
+/// With no content yet, kept in.
+fn erode_used() -> bool {
+    crate::content::try_content().is_none_or(|c| {
+        let has = |e: &Expr| e.0.iter().any(|s| s.kind == ek::ERODE);
+        c.dims.iter().filter_map(|d| d.terrain.as_ref()).any(|t| {
+            t.fields.iter().any(|f| has(&f.expr))
+                || t.features
+                    .iter()
+                    .any(|f| has(&f.height) || f.mask.as_ref().is_some_and(has))
+        })
+    })
+}
+
+/// chiacraft (Weft perf): the `TERRAIN_ERODE` line put after the prelude.
+pub(crate) fn erode_wgsl(used: bool) -> String {
+    format!("const TERRAIN_ERODE: bool = {used};\n")
+}
+
 pub(crate) fn land_wgsl_stub() -> String {
     "fn gpu_landform(x: i32, z: i32, below: i32, t: u32) -> i32 {\n    return 0;\n}\n".to_string()
 }
@@ -623,8 +644,10 @@ impl GpuTerrain {
     /// second value: whether the landform's WGSL is in.
     fn shader(assets: &crate::assets::Assets, land: bool) -> (Result<weft_render::Shader, String>, bool) {
         let (wgsl, has) = land_wgsl();
-        let make =
-            |extra: &str| crate::packs::engine_shader(assets, "terrain.wgsl", &format!("{}{extra}", layout::prelude())).map_err(|e| e.0);
+        let erode = erode_wgsl(erode_used());
+        let make = |extra: &str| {
+            crate::packs::engine_shader(assets, "terrain.wgsl", &format!("{}{erode}{extra}", layout::prelude())).map_err(|e| e.0)
+        };
         if land && has {
             match make(&wgsl) {
                 Ok(s) => return (Ok(s), true),

@@ -522,8 +522,10 @@ pub static LOOK_SUN_WHITE: Config<f32> = Config::named("look_sun_white");
 /// Far crowns' terms left out, bits (0 as made; a sweep knob, F2 forest 12-02): 1 the bottom shade, 2 the turned-face
 /// shade, 4 the clumps, 8 the colour from the leaves' opaque texels, 16 the sun and sky through them
 /// (`far_crown_sss`); and for a merged far cell of leaves (an imported world's trees), 32 the crown flag (every
-/// crown term on it), 64 only the colour from the opaque texels, 128 none of it (as before 12-03: since then a merged
-/// leaf cell is lit as a crown with the opaque texels' colour and no turned-face shade, 32 + 8 + 2 of the sweep).
+/// crown term on it), 64 only the colour from the opaque texels (every far leaf), 128 none of it, 256 the crown light
+/// of 12-03 alone (lit as a crown with the opaque texels' colour and no turned-face shade, 32 + 8 + 2 of the sweep).
+/// Since 12-04 a merged leaf cell is lit both ways, texel-coloured under the land's light and crown-lit, mixed half
+/// and half (Ronald, mint far crowns: "ah yes pls fix"); 512 / 1024 mix 0.3 / 0.7 crown instead.
 /// 2048 (debug): far faces in their class's colour (`vs_lod`, `lod_color`; the coarsest tiles magenta).
 /// World.wgsl `vs_lod`, `lod_color`.
 pub static LOOK_CROWN_TEST: Config<f32> = Config::named("look_crown_test");
