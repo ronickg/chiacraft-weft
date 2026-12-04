@@ -222,3 +222,14 @@ Where a small lamp's light goes (`pathtrace.wgsl`, `pt_block_direct`): with
 `pt_nee_cap`, no `pt_near`; the shadow ray stops at the lamp's own block. Its checks: the T, W, L, S
 rooms of `gen_s8.py` and `analyze_s8.py` (`~/Coding/chiacraft-archive/tester-tools/rt-accuracy`),
 each r^3/h about 1 from half a block out.
+
+### The soul torch's look (s10/s11, 12-03, exe 382152d75, not lighting)
+
+`mc_set.rs` gives the soul torch `item_texture("soul_torch")` with no `textures/item/soul_torch.png`:
+the log said "missing texture base:item/soul_torch" and a floor soul torch drew a magenta-black
+checker. 382152d75 adds that file (a copy of the block's two-teal placeholder): the warning and the
+checker are gone (s11, `.../2026-12-03/s11`), and a wall soul torch draws as a teal stick. But a
+floor soul torch now draws as a flat, block-sized teal square standing upright, beside base's torch
+drawn as a stick and flame. So the floor soul torch seems to draw its item picture, not
+`torch_state`'s stick. Open: why its floor state differs from base's torch (same `torch_state`), and
+real art for both pictures (the `game-art` skill) in place of the placeholders.
