@@ -968,7 +968,7 @@ impl WorldRenderer {
             }
             descs.push(desc(s, "vs_lod", Some("fs_lod"), true, depth_write, Blend::None, true));
             for entry in ["fs_lod_open", "fs_lod_end"] {
-                if crate::packs::pack_uses("world.wgsl", entry) && !(entry == "fs_lod_end" && cfg!(target_os = "android")) {
+                if lod_open_entry(s, entry) && !(entry == "fs_lod_end" && cfg!(target_os = "android")) {
                     descs.push(desc(s, "vs_lod", Some(entry), true, depth_write, Blend::None, true));
                 }
             }
@@ -1439,7 +1439,7 @@ impl WorldRenderer {
     /// `lod_open_pipe` (`entry` "fs_lod_open") or `lod_end_pipe` ("fs_lod_end"): None when the
     /// pack lacks the entry, or it fails.
     fn lod_open_pipeline(gpu: &mut dyn Backend, shader: &Shader, entry: &str) -> Option<PipelineId> {
-        if !crate::packs::pack_uses("world.wgsl", entry) {
+        if !lod_open_entry(shader, entry) {
             return None;
         }
         // Not on a phone until measured there: its `discard` costs a tiled GPU's hidden-surface
@@ -3026,11 +3026,13 @@ impl WorldRenderer {
             let origin =
                 [o.x / 16 - cam_cube.x - pad, -cam_cube.y, o.y / 16 - cam_cube.z - pad, crate::gpu_layout::lod_draw_data(key.level, fade)];
             use super::lod::{ALWAYS, BESIDE_CUBES, FOREST, PLANTS, SURFACE};
-            let mut draw = |layer: u8, s: u32, len: u32| {
+            // `plants`: far plants, the cutouts with clear texels to leave out, stay on `fs_lod` (kind 3)
+            // wherever the tile is: `fs_lod_open` has no discard (12-04).
+            let mut draw = |layer: u8, s: u32, len: u32, plants: bool| {
                 self.lod_drawn += len as u64;
                 let args =
                     DrawIndexedArgs { indices: len * 6, instances: 1, first_index: 0, vertex_offset: (s * 4) as i32, first_instance: 0 };
-                let kind = if layer == 0 { ground_kind } else { 3 };
+                let kind = if layer == 0 && !plants { ground_kind } else { 3 };
                 lod.push(((kind, layer, a.page, args, origin, center, super::mesher::WHOLE_CUBE), bounds));
             };
             let groups = counts[ALWAYS].iter().zip(seen).chain(
@@ -3038,19 +3040,19 @@ impl WorldRenderer {
                     .iter()
                     .zip(seen.map(|s| s && near_cubes)),
             );
-            runs(a.offset, groups, |s, len| draw(0, s, len));
+            runs(a.offset, groups, |s, len| draw(0, s, len, false));
             let surface_at = a.offset
                 + counts[ALWAYS]
                     .iter()
                     .chain(&counts[BESIDE_CUBES])
                     .sum::<u32>();
-            runs(surface_at, counts[SURFACE].iter().zip(seen), |s, len| draw(2, s, len));
+            runs(surface_at, counts[SURFACE].iter().zip(seen), |s, len| draw(2, s, len, false));
             let plants_at = surface_at + counts[SURFACE].iter().sum::<u32>();
             if counts[PLANTS][0] > 0 {
-                draw(0, plants_at, counts[PLANTS][0]);
+                draw(0, plants_at, counts[PLANTS][0], true);
             }
             if counts[FOREST][0] > 0 && self.lod_extra.is_some() {
-                draw(1, plants_at + counts[PLANTS][0], counts[FOREST][0]);
+                draw(1, plants_at + counts[PLANTS][0], counts[FOREST][0], false);
             }
         }
         // What is opaque first; see-through surfaces after all of it, in `draw_translucent`.
@@ -4513,6 +4515,16 @@ fn warm_order<'a>(descs: impl Iterator<Item = &'a PipelineDesc<'a>>) -> Vec<usiz
     }
     first.sort_by_key(|&(rank, _)| rank);
     first.into_iter().map(|(_, i)| i).chain(again).collect()
+}
+
+/// chiacraft: whether `shader` has distant terrain's `entry` without a discard (`fs_lod_open`) or
+/// faded at its end (`fs_lod_end`). Asked of the shader itself: the engine's own has `fs_lod_open`
+/// too since 12-04 (shaders off took `fs_lod`'s discard everywhere: ~23 ms on a Mali-G57), where
+/// asking the pack (`pack_uses`) left it out with no pack. `--lod-discard` leaves both out, every
+/// tile on `fs_lod` as before (a measuring aid).
+fn lod_open_entry(shader: &Shader, entry: &str) -> bool {
+    shader.module.entry_points.iter().any(|e| e.name == entry)
+        && !crate::app::api::launch_options().contains_key("lod-discard")
 }
 
 /// chiacraft: how early a world pipeline is compiled in a warm (`warm_order`), slowest kinds
