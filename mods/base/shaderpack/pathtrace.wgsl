@@ -639,6 +639,31 @@ fn pt_glow_dim(l: u32) -> f32 {
     return pow(clamp(level / PT_GLOW_FULL_LEVEL, 1e-3, 1.0), k);
 }
 
+// `base:look_pt_glow_dbg` (option 164, 0 as made; a probe of the night forest's glowing patches,
+// 12-04): the eye's surface coloured by why it is bright. 1: red where its own glow (`pt_glow`)
+// matched a light of its cell, green that light's level / 15, blue `pt_glow_dim`; cyan where only
+// the lamps' cast light (`direct`) lights it; black neither. 2: the glow itself, raw. 3: which rule
+// of `pt_own_cell` matched (red the cell behind the face, green the face's own cell, blue the
+// slanted face's cell below), times the albedo mask.
+const OPT_PT_GLOW_DBG: u32 = 164u;
+// x the matched light's level, y its strength (0-15 quarters), z `pt_glow_dim`, w the rule (1-3, 0 none).
+var<private> PT_GLOW_DBG: vec4<f32> = vec4(0.0);
+var<private> PT_GLOW_MASK_DBG: f32 = 0.0;
+
+fn pt_own_rule(lp: vec3<i32>, world: vec3<f32>, ng: vec3<f32>) -> f32 {
+    if all(lp == vec3<i32>(floor(world - ng * 0.5))) {
+        return 1.0;
+    }
+    if fantasy_opt(OPT_PT_GLOW_CELL) <= 0.0 {
+        return 0.0;
+    }
+    let c = vec3<i32>(floor(world - ng * 0.01));
+    if all(lp == c) {
+        return 2.0;
+    }
+    return 3.0;
+}
+
 fn pt_glow(world: vec3<f32>, ng: vec3<f32>, albedo: vec3<f32>, layer: u32, uv: vec2<f32>) -> vec3<f32> {
     let g = fantasy_opt(OPT_PT_GLOW);
     let remix = fantasy_opt(OPT_PT_GLOW_REMIX);
@@ -661,6 +686,9 @@ fn pt_glow(world: vec3<f32>, ng: vec3<f32>, albedo: vec3<f32>, layer: u32, uv: v
         if pt_own_cell(lp, world, ng) {
             let s = f32(pt_lights[strengths + r.x + t] & 15u) * 0.25;
             let m = smoothstep(PT_GLOW_MASK.x, PT_GLOW_MASK.y, sqrt(dot(albedo, vec3(0.2126, 0.7152, 0.0722))));
+            let lv = f32(max((l >> 18u) & 15u, max((l >> 22u) & 15u, (l >> 26u) & 15u)));
+            PT_GLOW_DBG = vec4(lv, f32(pt_lights[strengths + r.x + t] & 15u), pt_glow_dim(l), pt_own_rule(lp, world, ng));
+            PT_GLOW_MASK_DBG = m;
             if remix > 0.0 {
                 return vec3(remix / exp2(clamp(fantasy_opt(OPT_REMIX_UNITS), -16.0, 16.0)) * m * pt.emissive);
             }
@@ -2015,7 +2043,28 @@ fn cs_trace(@builtin(global_invocation_id) id: vec3<u32>) {
     // light has the albedo divided out and is blurred over the face, and a glow on a crystal's bright
     // texels came out spread over the whole block and gone (the storeroom's amethysts dark without
     // Ray Reconstruction, material-maps' mm13b, 11-28). It joins `under`, after the air, below.
+    PT_GLOW_DBG = vec4(0.0);
     let glow = pt_glow(h.world, ng, albedo, h.layer, h.uv);
+    let glow_dbg = fantasy_opt(OPT_PT_GLOW_DBG);
+    if glow_dbg > 0.5 {
+        var o = vec3(0.0);
+        if glow_dbg < 1.5 {
+            if PT_GLOW_DBG.w > 0.0 {
+                o = vec3(1.0, PT_GLOW_DBG.x / 15.0, PT_GLOW_DBG.z);
+            } else if max(direct.r, max(direct.g, direct.b)) > 0.0 {
+                o = vec3(0.0, 1.0, 1.0);
+            }
+        } else if glow_dbg < 2.5 {
+            o = glow;
+        } else {
+            let w = PT_GLOW_DBG.w;
+            o = vec3(select(0.0, 1.0, w == 1.0), select(0.0, 1.0, w == 2.0), select(0.0, 1.0, w == 3.0)) * max(PT_GLOW_MASK_DBG, 0.2);
+        }
+        // (As the other views: w 0 and the third word's w 2, or the frame took it as light, d123.)
+        pt_out[at] = vec4(o, 0.0);
+        pt_out[at + 2u] = vec4(0.0, 0.0, 0.0, 2.0);
+        return;
+    }
     if pt.mode != 1u {
         diffuse += glow;
     }
