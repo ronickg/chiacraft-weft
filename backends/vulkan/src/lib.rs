@@ -253,6 +253,9 @@ pub struct VulkanBackend {
     device_memory_mb: u64,
     queries: vk::QueryPool,
     ts_period: f32,
+    /// chiacraft (no-bindless-phones): the device's limit on a compute workgroup's invocations
+    /// (384 on the Mali-G52), checked when a compute pipeline is made.
+    max_invocations: u32,
     gpu_times: Vec<f32>,
     /// Where `begin_frame`'s and `end_frame`'s time goes (waiting for the GPU, `vkAcquireNextImageKHR`,
     /// recording, `vkQueueSubmit`, `vkQueuePresentKHR`), logged each second (`log_submit`):
@@ -1020,6 +1023,7 @@ impl VulkanBackend {
                 device_memory_mb,
                 queries,
                 ts_period: props.limits.timestamp_period,
+                max_invocations: props.limits.max_compute_work_group_invocations,
                 gpu_times: Vec::new(),
                 submit_split: SubmitSplit::default(),
                 upscaler,
@@ -3481,6 +3485,18 @@ impl Backend for VulkanBackend {
     }
 
     fn create_compute(&mut self, desc: &ComputeDesc) -> Result<PipelineId, Error> {
+        // chiacraft (no-bindless-phones): a workgroup over the device's limit is refused here, so
+        // the caller can fall back, not made into a pipeline whose dispatches are undefined.
+        let entry = desc.shader.module.entry_points.iter().find(|e| e.name == desc.entry);
+        if let Some(e) = entry.filter(|e| e.stage == naga::ShaderStage::Compute) {
+            let n: u32 = e.workgroup_size.iter().product();
+            if n > self.max_invocations {
+                return Err(Error(format!(
+                    "compute pipeline {}: workgroup of {n} over this GPU's {}",
+                    desc.label, self.max_invocations
+                )));
+            }
+        }
         // chiacraft (first-compile-5): what the `precompile` threads compiled, found from here.
         self.merge_compute_cache();
         weft_render::compiling(&desc.label);

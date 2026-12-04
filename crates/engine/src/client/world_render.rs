@@ -4270,6 +4270,9 @@ pub struct Occlusion {
     /// The setting.
     pub on: bool,
     pipes: Option<[PipelineId; 3]>,
+    /// chiacraft (no-bindless-phones): the side of `pipes[0]`'s tile: 32 (`down`), or 16
+    /// (`down16`) on GPUs whose workgroups stop under 1024 invocations.
+    side: u32,
     /// chiacraft (lod-ab N4): `feedback`'s pipeline, apart: without it only the feedback is missing.
     feedback_pipe: Option<PipelineId>,
     /// chiacraft (lod-ab N4): per frame in flight a read-back copy of a small pyramid level, its size,
@@ -4307,9 +4310,11 @@ const RETIRE_FRAMES: u8 = 3;
 impl Occlusion {
     /// Without its shader nothing opaque would get drawn, so it is a reason not to start.
     fn new(gpu: &mut dyn Backend, assets: &crate::assets::Assets) -> Result<Occlusion, String> {
+        let (pipes, side) = Self::pipes(gpu, assets)?;
         Ok(Occlusion {
             on: true,
-            pipes: Some(Self::pipes(gpu, assets)?),
+            pipes: Some(pipes),
+            side,
             feedback_pipe: Self::feedback_pipe(gpu, assets),
             feedback: Vec::new(),
             feedback_next: 0,
@@ -4331,7 +4336,7 @@ impl Occlusion {
             .ok()
     }
 
-    fn pipes(gpu: &mut dyn Backend, assets: &crate::assets::Assets) -> Result<[PipelineId; 3], String> {
+    fn pipes(gpu: &mut dyn Backend, assets: &crate::assets::Assets) -> Result<([PipelineId; 3], u32), String> {
         // Not a shader packs may replace: it decides what is drawn, not how it looks.
         let s = crate::packs::engine_shader(assets, "occlusion.wgsl", &crate::gpu_layout::occlusion_prelude());
         s.map_err(|e| e.0).and_then(|s| {
@@ -4339,7 +4344,16 @@ impl Occlusion {
                 gpu.create_compute(&ComputeDesc { label: "occlusion", shader: &s, entry })
                     .map_err(|e| e.0)
             };
-            Ok([pipe("down")?, pipe("test")?, pipe("cull")?])
+            // chiacraft (no-bindless-phones): `down`'s 1024 invocations are over some phones'
+            // limit (the backend refuses it there): the 16 x 16 tile then.
+            let (down, side) = match pipe("down") {
+                Ok(p) => (p, 32),
+                Err(e) => {
+                    log::info!("occlusion: {e}; 16 x 16 tiles");
+                    (pipe("down16")?, 16)
+                }
+            };
+            Ok(([down, pipe("test")?, pipe("cull")?], side))
         })
     }
 
@@ -4356,7 +4370,8 @@ impl Occlusion {
             gpu.destroy_pipeline(p);
         }
         match Self::pipes(gpu, assets) {
-            Ok(new) => {
+            Ok((new, side)) => {
+                self.side = side;
                 for p in self.pipes.replace(new).into_iter().flatten() {
                     gpu.destroy_pipeline(p);
                 }
@@ -4571,16 +4586,18 @@ impl Occlusion {
         list.push(Cmd::Barrier);
         list.pipeline(down);
         list.bind(crate::gpu_layout::bind::occlusion::DEPTHS, buffer);
-        // Each dispatch makes up to `PER_DISPATCH` levels from the last one made (the depth for the
-        // first), a 32 x 32 tile halving in workgroup memory.
+        // Each dispatch makes up to `per_dispatch` levels from the last one made (the depth for the
+        // first), a `side` x `side` tile halving in workgroup memory.
+        let side = self.side;
+        let per_dispatch = side.ilog2() + 1;
         let (mut s, mut src, mut from_texture, mut made) = (size, 0u32, true, 1u32);
         while made < levels {
-            let count = PER_DISPATCH.min(levels - made);
+            let count = per_dispatch.min(levels - made);
             let d = s.map(|v| v.div_ceil(2));
             let dst = if from_texture { 0 } else { src + s[0] * s[1] };
             let pad = if from_texture { gpu.texture_index(depth) + 1 } else { 0 };
             list.push_constants(&crate::gpu_layout::OcclusionArgs { size: s, src, dst, count, pad });
-            list.push(Cmd::Dispatch { x: d[0].div_ceil(32), y: d[1].div_ceil(32), z: 1 });
+            list.push(Cmd::Dispatch { x: d[0].div_ceil(side), y: d[1].div_ceil(side), z: 1 });
             list.push(Cmd::Barrier);
             // The last level this one made, and where it is.
             let (mut at, mut ls) = (dst, d);
@@ -4701,9 +4718,6 @@ fn old_order() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| std::env::var_os("WEFT_OLD_ORDER").is_some())
 }
-
-/// Levels a dispatch of `occlusion.wgsl`'s `down` makes: a 32 x 32 tile halved down to 1.
-const PER_DISPATCH: u32 = 6;
 
 /// The depth pyramid of a depth of `size`: the texels of levels 1 and on (what `depths` holds), and
 /// how many levels there are with level 0 (down to 1 x 1).
