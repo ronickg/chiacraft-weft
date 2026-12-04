@@ -1078,23 +1078,19 @@ impl WorldRenderer {
             }
             descs.push(desc(s, "vs_lod", Some("fs_lod"), true, depth_write, Blend::None, true));
             for entry in ["fs_lod_open", "fs_lod_end"] {
-                if crate::packs::pack_uses("world.wgsl", entry) && !(entry == "fs_lod_end" && cfg!(target_os = "android")) {
+                if lod_open_entry(s, entry) && !(entry == "fs_lod_end" && cfg!(target_os = "android")) {
                     descs.push(desc(s, "vs_lod", Some(entry), true, depth_write, Blend::None, true));
                 }
             }
-            // As `fade_pipelines` makes them: the engine's own `world.wgsl` has them too
-            // (chiacraft, first-compile-5: left out here, its 6 were made cold in `new`, 3.9 s of a
-            // 3060 laptop's join).
-            let pack = crate::packs::pack_source("world.wgsl").is_some();
-            let fades = if pack {
-                crate::packs::pack_uses("world.wgsl", "fs_opaque_fade")
-            } else {
-                s.module
-                    .entry_points
-                    .iter()
-                    .any(|e| e.name == "fs_opaque_fade")
-            };
-            if fades {
+            // As `fade_pipelines` makes them: from the pack's shader or the engine's own (shaders
+            // off), whichever has the entries. Asking the pack alone left them out with no pack,
+            // and the translucent two were made on the main thread at the join, ~14 s each on a
+            // Mali-G57 (12-04); first-compile-5 found the same on a 3060 laptop (its 6 made cold
+            // in `new`, 3.9 s of the join).
+            if ["fs_opaque_fade", "fs_cutout_fade", "fs_translucent_fade"]
+                .iter()
+                .all(|e| s.module.entry_points.iter().any(|p| p.name == *e))
+            {
                 for vs in ["vs_face", "vs_quad"] {
                     descs.push(desc(s, vs, Some("fs_opaque_fade"), true, depth_write, Blend::None, true));
                     descs.push(desc(s, vs, Some(fade_entry(s, "fs_cutout_fade", "fs_cutout")), true, depth_write, Blend::None, true));
@@ -1605,7 +1601,7 @@ impl WorldRenderer {
     /// `lod_open_pipe` (`entry` "fs_lod_open") or `lod_end_pipe` ("fs_lod_end"): None when the
     /// pack lacks the entry, or it fails.
     fn lod_open_pipeline(gpu: &mut dyn Backend, shader: &Shader, entry: &str) -> Option<PipelineId> {
-        if !crate::packs::pack_uses("world.wgsl", entry) {
+        if !lod_open_entry(shader, entry) {
             return None;
         }
         // Not on a phone until measured there: its `discard` costs a tiled GPU's hidden-surface
@@ -3356,11 +3352,13 @@ impl WorldRenderer {
             let origin =
                 [o.x / 16 - cam_cube.x - pad, -cam_cube.y, o.y / 16 - cam_cube.z - pad, crate::gpu_layout::lod_draw_data(key.level, fade)];
             use super::lod::{ALWAYS, BESIDE_CUBES, FOREST, PLANTS, SURFACE};
-            let mut draw = |layer: u8, s: u32, len: u32| {
+            // `plants`: far plants, the cutouts with clear texels to leave out, stay on `fs_lod` (kind 3)
+            // wherever the tile is: `fs_lod_open` has no discard (12-04).
+            let mut draw = |layer: u8, s: u32, len: u32, plants: bool| {
                 self.lod_drawn += len as u64;
                 let args =
                     DrawIndexedArgs { indices: len * 6, instances: 1, first_index: 0, vertex_offset: (s * 4) as i32, first_instance: 0 };
-                let kind = if layer == 0 { ground_kind } else { 3 };
+                let kind = if layer == 0 && !plants { ground_kind } else { 3 };
                 lod.push(((kind, layer, a.page, args, origin, center, super::mesher::WHOLE_CUBE), bounds));
             };
             let groups = counts[ALWAYS].iter().zip(seen).chain(
@@ -3368,19 +3366,19 @@ impl WorldRenderer {
                     .iter()
                     .zip(seen.map(|s| s && near_cubes)),
             );
-            runs(a.offset, groups, |s, len| draw(0, s, len));
+            runs(a.offset, groups, |s, len| draw(0, s, len, false));
             let surface_at = a.offset
                 + counts[ALWAYS]
                     .iter()
                     .chain(&counts[BESIDE_CUBES])
                     .sum::<u32>();
-            runs(surface_at, counts[SURFACE].iter().zip(seen), |s, len| draw(2, s, len));
+            runs(surface_at, counts[SURFACE].iter().zip(seen), |s, len| draw(2, s, len, false));
             let plants_at = surface_at + counts[SURFACE].iter().sum::<u32>();
             if counts[PLANTS][0] > 0 {
-                draw(0, plants_at, counts[PLANTS][0]);
+                draw(0, plants_at, counts[PLANTS][0], true);
             }
             if counts[FOREST][0] > 0 && self.lod_extra.is_some() {
-                draw(1, plants_at + counts[PLANTS][0], counts[FOREST][0]);
+                draw(1, plants_at + counts[PLANTS][0], counts[FOREST][0], false);
             }
         }
         // What is opaque first; see-through surfaces after all of it, in `draw_translucent`.
@@ -3592,7 +3590,10 @@ impl WorldRenderer {
         let now = (cam.forward(), cam.pos);
         let turned = self.table.looks[1].is_some_and(|(f, p)| f.dot(now.0) < 0.985 || p.distance(now.1) > 4.0);
         self.table.looks = [Some(now), self.table.looks[0]];
-        let capped = !INDIRECT_COUNT && cap_draws() && !turned;
+        // chiacraft (12-04): a backend that issues every record itself (`Backend::draw_count`)
+        // draws about as many as the culling wrote: a Mali-G57 issued 6956 a frame for 323 written.
+        let gpu_count = INDIRECT_COUNT && gpu.draw_count();
+        let capped = !gpu_count && cap_draws() && !turned;
         let mut issued = (0u64, 0u64);
         // Everything opaque that never discards first, then all that may (cutout, the fade band,
         // distant terrain): a discarding fragment can't hide what is drawn after it, so Apple's
@@ -3672,7 +3673,7 @@ impl WorldRenderer {
                 max: draws,
             });
         }
-        self.table.log_draws(INDIRECT_COUNT, capped, issued);
+        self.table.log_draws(gpu_count, capped, issued);
         if !cpu_opaque_drawn {
             self.emit(list, 0..firsts);
         }
@@ -3965,11 +3966,13 @@ fn cap_draws() -> bool {
 
 /// How many of a group's `max` records to draw when the GPU can't read the count: what the
 /// culling wrote the last time this frame slot ran, `seen`, with room for half again as many and
-/// 256 more (turning, or coming nearer to more), all while it isn't known. A record past the count
-/// is zeroed and draws nothing, so drawing more is only slower; drawing fewer would leave cubes
-/// out for a frame, so the room is generous.
+/// up to 256 more (turning, or coming nearer to more), all while it isn't known. A record past the
+/// count is zeroed and draws nothing, so drawing more is only slower; drawing fewer would leave
+/// cubes out for a frame, so the room is generous. A small group's room is a sixteenth of it and 32
+/// (chiacraft, 12-04: a phone's many small groups each kept 256 empty draws).
 fn capped_draws(seen: Option<u32>, max: u32) -> u32 {
-    seen.map_or(max, |n| n.saturating_add(n / 2).saturating_add(256).min(max))
+    let room = (32 + max / 16).min(256);
+    seen.map_or(max, |n| n.saturating_add(n / 2).saturating_add(room).min(max))
 }
 
 impl CubeTable {
@@ -4772,6 +4775,7 @@ mod indirect_count_tests {
         assert_eq!(capped_draws(Some(1000), 5000), 1756);
         assert_eq!(capped_draws(Some(4000), 5000), 5000, "never past the group");
         assert_eq!(capped_draws(Some(u32::MAX), 7), 7);
+        assert_eq!(capped_draws(Some(10), 300), 65, "a small group: a small room");
     }
 
     /// Without `drawIndirectCount` every group draws all its records, so each must lie in the
@@ -4837,6 +4841,15 @@ fn warm_order<'a>(descs: impl Iterator<Item = &'a PipelineDesc<'a>>) -> Vec<usiz
     }
     first.sort_by_key(|&(rank, _)| rank);
     first.into_iter().map(|(_, i)| i).chain(again).collect()
+}
+
+/// chiacraft: whether `shader` has distant terrain's `entry` without a discard (`fs_lod_open`) or
+/// faded at its end (`fs_lod_end`). Asked of the shader itself: the engine's own has `fs_lod_open`
+/// too since 12-04 (shaders off took `fs_lod`'s discard everywhere: ~23 ms on a Mali-G57), where
+/// asking the pack (`pack_uses`) left it out with no pack. `--lod-discard` leaves both out, every
+/// tile on `fs_lod` as before (a measuring aid).
+fn lod_open_entry(shader: &Shader, entry: &str) -> bool {
+    shader.module.entry_points.iter().any(|e| e.name == entry) && !crate::app::api::launch_options().contains_key("lod-discard")
 }
 
 /// chiacraft: how early a world pipeline is compiled in a warm (`warm_order`), slowest kinds

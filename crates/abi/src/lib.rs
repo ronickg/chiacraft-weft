@@ -6591,6 +6591,10 @@ pub struct ClientState {
     /// answers no.
     pub tree_points: u64,
     pub tree_point_diffs: u64,
+    /// chiacraft (setting-costs): `gpu_ms` split by pass, as bench lines name them: uploads, compute,
+    /// shadows, world, translucent, effects, ui, the rest (ms). All 0 where the backend cannot
+    /// split the frame or named probes (`core:gpu_probes`) add stamps between them.
+    pub gpu_parts: [f32; 8],
 }
 defaults!(ClientState {
     lod_columns: 0,
@@ -6649,6 +6653,7 @@ defaults!(ClientState {
     shaders_compiling: 0,
     tree_points: 0,
     tree_point_diffs: 0,
+    gpu_parts: [0.0; 8],
 });
 
 /// `Host::client_input` operations. Keys and buttons are held for `x` seconds (0 = one tap).

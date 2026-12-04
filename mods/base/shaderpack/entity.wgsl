@@ -45,6 +45,7 @@ fn face_rect(face: u32, d: vec3<f32>, o: vec2<f32>) -> vec4<f32> {
 
 @vertex
 fn vs(@builtin(vertex_index) vi: u32) -> VOut {
+    look_init();
     return box_vertex(boxes[vi / 36u], vi % 36u);
 }
 
@@ -64,6 +65,7 @@ fn item_box(vi: u32, ii: u32) -> Box {
 
 @vertex
 fn vs_item(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> VOut {
+    look_init();
     return box_vertex(item_box(vi, ii), vi % 36u);
 }
 
@@ -165,6 +167,7 @@ fn box_vertex(b: Box, v: u32) -> VOut {
 // player collides with comes closer than ~0.2 blocks, depth 0.3) but still sorted within itself.
 @vertex
 fn vs_hand(@builtin(vertex_index) vi: u32) -> VOut {
+    look_init();
     var out = box_vertex(boxes[vi / 36u], vi % 36u);
     out.clip.z = (0.5 + 0.5 * out.clip.z / out.clip.w) * out.clip.w;
     return out;
@@ -172,6 +175,7 @@ fn vs_hand(@builtin(vertex_index) vi: u32) -> VOut {
 
 @vertex
 fn vs_hand_item(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> VOut {
+    look_init();
     var out = box_vertex(item_box(vi, ii), vi % 36u);
     out.clip.z = (0.5 + 0.5 * out.clip.z / out.clip.w) * out.clip.w;
     return out;
@@ -187,6 +191,7 @@ fn fog(in: VOut, rgb: vec3<f32>) -> vec3<f32> {
 
 @fragment
 fn fs(in: VOut) -> @location(0) vec4<f32> {
+    look_init();
     var albedo = vec4(1.0);
     if in.mode == BOX_MODE_SKIN {
         albedo = textureSample(textures[in.tex], nearest_clamp, in.uv);

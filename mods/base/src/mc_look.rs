@@ -105,6 +105,14 @@ pub(crate) fn after_preset() {
     }
 }
 
+/// A first start that begins in the look with `pack` offered (`shaderpack::install`, a phone under
+/// 4 GB): set as the look turning it off would leave it, before any pack loads, so nothing reloads.
+pub(crate) fn start_offering(pack: &str) {
+    SHADER_PACK.set(pack);
+    turn_off(false);
+    MC_LOOK.set(true);
+}
+
 /// A pack is chosen (the player's, in Shader Packs).
 fn pack_chosen() -> bool {
     !SHADER_PACK.get().is_empty()
@@ -127,6 +135,11 @@ fn follow(c: &Client) {
                 c.reload_assets();
             }
             weft_sdk::info!("minecraft look: on");
+        }
+        // Begun in the look by `start_offering` (what it turned off already kept, no pack on):
+        // nothing to turn off or reload. `WAS` is otherwise empty while the look is off.
+        (1, true) if !WAS.get().is_empty() && !pack_chosen() => {
+            weft_sdk::info!("minecraft look: on from the start (was {})", WAS.get());
         }
         (1, true) => {
             turn_off(false);
