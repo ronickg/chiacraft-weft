@@ -362,6 +362,33 @@ pub(super) fn mc_forest_kind(s: &mut Plan, log: u32) -> u32 {
     if s.random() % 5 < 2 { crate::blocks::BIRCH_LOG.id() } else { OAK_LOG.id() }
 }
 
+/// A saguaro at a feature's start (`SAGUARO_SITES`, variety B11): a ribbed column 4 to 9 tall, the
+/// taller ones with one to three arms from a third of the way up, each out one block and up two to
+/// four (Sonoran saguaros grow arms past some 5 metres, after 50 to 70 years). None on bare rock.
+pub(super) fn saguaro(s: &mut Plan) {
+    if !site_open(s) {
+        return;
+    }
+    let [x, y, z] = s.pos().to_array();
+    let h = s.random();
+    let id = crate::blocks::SAGUARO.id();
+    let tall = 4 + (h % 6) as i32;
+    for dy in 1..=tall {
+        s.put([x, y + dy, z], id);
+    }
+    let arms = if tall >= 6 { 1 + (h >> 8) % 3 } else { 0 };
+    let dirs = [(1, 0), (-1, 0), (0, 1), (0, -1)];
+    let first = (h >> 12) as usize % 4;
+    for k in 0..arms as usize {
+        let (dx, dz) = dirs[(first + k) % 4];
+        let at = y + tall / 3 + 1 + (h >> (16 + k * 3)) as i32 % 2;
+        let up = 2 + (h >> (24 + k * 3)) as i32 % 3;
+        for dy in 0..=up {
+            s.put([x + dx, at + dy, z + dz], id);
+        }
+    }
+}
+
 /// A wild cherry at a grove's site (`CHERRY_SITES`).
 pub(super) fn cherry(s: &mut Plan) {
     if let Some(log) = Block::lookup("base:cherry_log") {
