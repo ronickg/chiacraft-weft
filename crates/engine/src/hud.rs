@@ -762,7 +762,7 @@ impl Hud {
                     }
                 }
             }
-            Part::DebugGroup(i) => debug_group(ui, i, align, &|id| line_shown(id, Some(i))),
+            Part::DebugGroup(i) => debug_group(ui, i, align, debug || editing, &|id| line_shown(id, Some(i))),
             Part::DebugMod(i) => debug_mod_panel(ui, mods_debug[i].0, mods_debug[i].2, align, &|ui, (o, cb)| {
                 if client.is_some() {
                     modui::build(ui, lang, Some(input), o, cb, client);
@@ -1592,7 +1592,9 @@ fn panel_title(ui: &mut Ui, key: String) {
 }
 
 /// A debug overlay group's panels with the lines `shown` says, each panel dark with a title.
-fn debug_group(ui: &mut Ui, i: usize, align: Align, shown: &dyn Fn(&str) -> bool) {
+/// chiacraft: without `titled` (F3 off: lines set to "always", the frame counter of base's Show
+/// FPS) only the lines, a small counter in the corner rather than a "CPU" panel.
+fn debug_group(ui: &mut Ui, i: usize, align: Align, titled: bool, shown: &dyn Fn(&str) -> bool) {
     let panels = DEBUG_GROUPS[i].2;
     // Side by side where they fit (GUI scale 3 in Russian does not), else stacked.
     let style = if ui.size.x >= 640.0 { Style::row().gap(2.0).align(Align::Start) } else { Style::default().gap(2.0).align(align) };
@@ -1603,7 +1605,9 @@ fn debug_group(ui: &mut Ui, i: usize, align: Align, shown: &dyn Fn(&str) -> bool
             }
             ui.container(Style::default().pad(2.0).gap(0.0).align(align), |ui| {
                 ui.nodes.last_mut().unwrap().kind = Kind::Container { class: Some("debug_panel".into()) };
-                panel_title(ui, title.to_string());
+                if titled {
+                    panel_title(ui, title.to_string());
+                }
                 for (key, f) in lines.iter().filter(|l| shown(line_id(l.0))) {
                     let key = key.to_string();
                     let n = ui.text_bound("debug", Box::new(move |c: &Ctx| (key.clone(), f(c))));

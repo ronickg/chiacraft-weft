@@ -1444,6 +1444,47 @@ pub(crate) fn tabs() -> Vec<crate::window::Tab> {
     tabs
 }
 
+/// The engine's F3 lines and when each shows (`fps=always,cube=never`; a line not named shows
+/// with F3).
+static DEBUG_LINES: TextConfig = TextConfig::named("core:debug_lines");
+
+/// Whether the frame counter shows without F3: the engine's fps line set to "always", here or on
+/// its debug options screen (F3+F6), which this row follows.
+fn fps_shown() -> bool {
+    DEBUG_LINES.get().split(',').any(|e| e.trim() == "fps=always")
+}
+
+/// Shows the frame counter always (on) or with F3 (off), keeping every other line's choice.
+fn set_fps_shown(on: bool) {
+    let text = DEBUG_LINES.get();
+    let mut parts: Vec<&str> = text
+        .split(',')
+        .map(str::trim)
+        .filter(|e| !e.is_empty() && e.split_once('=').is_none_or(|(id, _)| id != "fps"))
+        .collect();
+    if on {
+        parts.push("fps=always");
+    }
+    // In the engine's order (`hud::set_debug_line`), so the two writers agree.
+    parts.sort_unstable();
+    DEBUG_LINES.set(&parts.join(","));
+}
+
+/// Show FPS (Ronald, 12-03: "a fps ui setting to toggle on and off so it can show in game"): the
+/// frame rate in the top right corner without F3. Off by default; costs nothing to speak of.
+fn show_fps_row(ui: &mut Ui, t: f32) {
+    crate::settings_ui::row(
+        ui,
+        t,
+        "video.base.show_fps",
+        "video.base.show_fps.what",
+        |_, out| out.set(if fps_shown() { "video.base.value.on" } else { "video.base.value.off" }, &[]),
+        |_| set_fps_shown(!fps_shown()),
+        |_| set_fps_shown(!fps_shown()),
+        |_| {},
+    );
+}
+
 fn step_fantasy(i: usize, dir: i32) {
     step_row(&FANTASY_ROWS[i], dir);
     FANTASY.set(3);
@@ -1785,6 +1826,7 @@ pub fn register(r: &mut Registry) {
                 for i in [ROW_RENDER_SCALE, ROW_UPSCALER, ROW_AA, ROW_VSYNC, ROW_FPS_CAP] {
                     row_ui(ui, t, &ROWS, i, step);
                 }
+                show_fps_row(ui, t);
                 // The game's own life and clouds (fireflies, motes, wind life, sky events, the soft
                 // clouds): no pack needed.
                 group_heading(ui, t, "world_life");
