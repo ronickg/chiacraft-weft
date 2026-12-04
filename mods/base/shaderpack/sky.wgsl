@@ -1934,7 +1934,7 @@ fn fs_cloud_shadow(in: CloudOut) -> @location(0) vec4<f32> {
         if !bc_on() {
             return vec4(0.0);
         }
-        return bc_shadow_fill((in.clip.xy / scene.cloud_shadow.y - 0.5) * CLOUD_SHADOW_SPAN);
+        return bc_shadow_fill(in.clip.xy / scene.cloud_shadow.y);
     }
     if !open_sky() || l.y < 0.03 {
         return vec4(1.0, mid, 0.0, 1.0);
