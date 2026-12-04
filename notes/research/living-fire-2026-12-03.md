@@ -96,3 +96,19 @@ traced. Mean luma of a floor patch beside the floor torch, over 12 s:
   Without a denoiser (or under DLSS's own) the tracer's lamps still flicker themselves.
 - The floor torch's drawn flame reads well (licking tongues, white-yellow core, red rim). Wall
   torches showed no flame in either path: f2 shoots them from the side to see where it goes.
+
+## f2 (5090, 12-03, ebc17e6c7)
+
+The same floor patch, fire on (range, sd) against off:
+
+| path | f1 | f2 | off |
+|---|---|---|---|
+| raster | 2.7 (0.8) | 8.9 of 87 (2.0) | 0.22 |
+| path traced | 0.43 (0.13) | 7.8 of 110 (2.1) | 0.25 |
+
+Both paths now flicker alike and visibly; the traced room shows no banding from the packed share.
+Clips: `chiacraft-archive/images/living-fire/2026-12-03/f2{,pt}/captures` (fire_on / fire_off,
+floor_close, campfire). Open: wall torches draw no flame (seen from the front, both sides and
+below: none at all, nor inside the wall); the lantern draws as a flat yellow block, fire on or off
+(its own art). Cost: no alone run yet (shared slots: raster 98 against 80 ms, traced 67 against
+58 ms on and off, other games on the GPU).
