@@ -168,9 +168,18 @@ impl<'a> Detail<'a> {
         let state = self.block(p, true);
         let c = self.snapshot.c;
         let info = &c.states[state as usize];
+        // chiacraft (far-cover counting build, 12-04): why a cell gives no far plant (`FAR_PLANT`).
+        if state == 0 {
+            far_plant_count(FP_AIR);
+        } else if info.solid() {
+            far_plant_count(FP_SOLID);
+        } else if info.layer != RenderLayer::Cutout {
+            far_plant_count(FP_NOT_CUTOUT);
+        }
         if info.layer != RenderLayer::Cutout || info.solid() {
             return p.y;
         }
+        far_plant_count(FP_PLANT_BLOCK);
         let model = looks::current();
         let drawn = model.drawn(state, info);
         let at = IVec2::new(p.x, p.z) - key.origin();
@@ -232,6 +241,41 @@ impl<'a> Detail<'a> {
             out.push(q);
             top = p.y + 1;
         }
+        if top > p.y {
+            far_plant_count(FP_RECORD);
+        } else {
+            far_plant_count(FP_NO_FACE);
+        }
         top
+    }
+}
+
+// chiacraft (far-cover counting build, 12-04): where far plants are lost, logged every 64 level-0 tiles.
+pub(super) const FP_TILES: usize = 0;
+pub(super) const FP_CELLS: usize = 1;
+pub(super) const FP_OVER: usize = 2;
+pub(super) const FP_COLUMN: usize = 3;
+const FP_AIR: usize = 4;
+const FP_SOLID: usize = 5;
+const FP_NOT_CUTOUT: usize = 6;
+const FP_PLANT_BLOCK: usize = 7;
+const FP_RECORD: usize = 8;
+const FP_NO_FACE: usize = 9;
+pub(super) const FP_NANOS: usize = 10;
+static FAR_PLANT: [std::sync::atomic::AtomicU64; 11] = [const { std::sync::atomic::AtomicU64::new(0) }; 11];
+
+pub(super) fn far_plant_count(i: usize) {
+    far_plant_add(i, 1);
+}
+
+pub(super) fn far_plant_add(i: usize, n: u64) {
+    use std::sync::atomic::Ordering::Relaxed;
+    let was = FAR_PLANT[i].fetch_add(n, Relaxed);
+    if i == FP_TILES && (was + 1) % 64 == 0 {
+        let v: Vec<u64> = FAR_PLANT.iter().map(|a| a.load(Relaxed)).collect();
+        log::info!(
+            "far plants: tiles {} cells {} over {} column {} air {} solid {} not_cutout {} plant_block {} records {} no_face {} pass_ms {:.1}",
+            v[0], v[1], v[2], v[3], v[4], v[5], v[6], v[7], v[8], v[9], v[10] as f64 / 1e6
+        );
     }
 }

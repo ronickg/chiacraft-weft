@@ -1196,8 +1196,10 @@ fn mesh(
     // a feature gives the land a cover (`surface_cover`): no mod does, so no far plant was ever made,
     // and the pack had none to darken the ground with past where the tufts stop (`vs_lod`'s cover).
     if let Some(detail) = &mut detail {
+        let pass_start = std::time::Instant::now();
         for j in 0..CELLS {
             for i in 0..CELLS {
+                detail::far_plant_count(detail::FP_CELLS);
                 let mut no_cell = None;
                 let cell = match &mut cover {
                     Some(cells) => &mut cells[(i + 1) as usize][(j + 1) as usize],
@@ -1205,11 +1207,15 @@ fn mesh(
                 };
                 let y = column(&h, i, j) + 1;
                 let at_pos = origin + IVec2::new(i, j);
-                if over(i, j) != (0, 0)
-                    || columns
-                        .get(&at_pos)
-                        .is_some_and(|col| col.spans.iter().any(|s| s.bottom <= y && s.top >= y))
+                if over(i, j) != (0, 0) {
+                    detail::far_plant_count(detail::FP_OVER);
+                    continue;
+                }
+                if columns
+                    .get(&at_pos)
+                    .is_some_and(|col| col.spans.iter().any(|s| s.bottom <= y && s.top >= y))
                 {
+                    detail::far_plant_count(detail::FP_COLUMN);
                     continue;
                 }
                 let (_, biome, _, light) = at(i, j);
@@ -1221,6 +1227,8 @@ fn mesh(
                 }
             }
         }
+        detail::far_plant_add(detail::FP_NANOS, pass_start.elapsed().as_nanos() as u64);
+        detail::far_plant_count(detail::FP_TILES);
     }
     let plants = |i: i32, j: i32| {
         cover
