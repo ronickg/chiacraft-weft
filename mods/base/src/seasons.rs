@@ -172,8 +172,26 @@ fn tick(w: &World) {
     }
     let time = w.day_time();
     let quarter = (time / EVERY) * 2 + mc as u64;
+    // The day's time jumped (`/season`, `/time set`, a night slept): moved by other than the game's
+    // own ticks since the last look. The weather's snow is then worked out again before it is
+    // passed on, and told at once whatever `SNOW_RETELL` says.
+    static SEEN: Mutex<Vec<(u32, u64, u64)>> = Mutex::new(Vec::new());
+    let jumped = {
+        let mut seen = SEEN.lock().unwrap();
+        let game = w.game_time();
+        let jumped = seen
+            .iter()
+            .find(|s| s.0 == w.dimension())
+            .is_some_and(|s| time != s.1 && time.wrapping_sub(s.1) != game.wrapping_sub(s.2));
+        seen.retain(|s| s.0 != w.dimension());
+        seen.push((w.dimension(), time, game));
+        jumped
+    };
+    if jumped && !mc {
+        crate::weather::refresh(w);
+    }
     // The snow lying by height (`weather::snow_profiles`): told with the colours, and again on its
-    // own once it changes, at most every `SNOW_RETELL` ticks.
+    // own once it changes, at most every `SNOW_RETELL` ticks (at once after a jump).
     let snow = if mc { Vec::new() } else { crate::weather::snow_profiles() };
     type Told = (u32, u64, Vec<(u32, u32)>, u64);
     static TOLD: Mutex<Vec<Told>> = Mutex::new(Vec::new());
@@ -181,7 +199,7 @@ fn tick(w: &World) {
         let mut told = TOLD.lock().unwrap();
         let now = w.game_time();
         match told.iter_mut().find(|t| t.0 == w.dimension()) {
-            Some(t) if t.1 == quarter && (t.2 == snow || now < t.3 + SNOW_RETELL) => return,
+            Some(t) if t.1 == quarter && (t.2 == snow || (now < t.3 + SNOW_RETELL && !jumped)) => return,
             Some(t) => *t = (t.0, quarter, snow.clone(), now),
             None => told.push((w.dimension(), quarter, snow.clone(), now)),
         }
