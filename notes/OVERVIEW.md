@@ -4,7 +4,7 @@ Written by `notes/overview/build.py` from `notes/overview/pieces.json`; edit tha
 
 **The goal.** Players open their own worlds, find other people's without any central service, link them with portals and walk between them; missing mods download on the way; identity and achievements live on Chia. The game in those worlds: survival in the Valheim spirit with real temperatures and seasons, and animals to tame, breed and raise, from real facts.
 
-■ built and seen working: 91 · ◧ partly built: 85 · □ not built yet: 10 · ◌ planned for later: 12
+■ built and seen working: 91 · ◧ partly built: 86 · □ not built yet: 10 · ◌ planned for later: 12
 
 ## Core next
 
@@ -282,7 +282,7 @@ Code: `mods/base/api/src/land.rs`, `mods/base/src/land.rs`, `mods/base/src/world
 
 ## Look and feel
 
-One warm pixel style: a copper-bronze UI kit, generated icons, box models painted like illustrations. 9 of 27 parts built.
+One warm pixel style: a copper-bronze UI kit, generated icons, box models painted like illustrations. 9 of 28 parts built.
 
 | | Part | Notes |
 |---|---|---|
@@ -313,6 +313,7 @@ One warm pixel style: a copper-bronze UI kit, generated icons, box models painte
 | ◧ | Held item models | The stone sword only. Code: `mods/base/source/items`. |
 | ■ | Creature models |  |
 | □ | Palette per material | So every wooden tool shares its wood's colours. |
+| ◧ | Living fire: flames that move, light that flickers | Ronald, 12-03: "Torches and flames should look like real fire and actually flicker." Research and design: notes/research/living-fire-2026-12-03.md (Remix, Minecraft, Complementary and Bliss flicker nothing per flame; real flames at about 1.5/sqrt(D) Hz with gusts). Built (branch claude/living-fire-088d78): a procedural pixel flame on torches (the flame block shader on two clear crossed planes, cut in every cutout pass); each flame's light flickers on its own noise in the raster pack (the engine sends the 32 nearest flames, Scene::flames; the pack matches a pixel's lamp level to them), brightness plus a small sway, no remesh; the held torch flickers too; the path tracer's flames (pathtrace.wgsl pt_flame) move their sphere light and vary its power by the same noise, by the same noise; under the denoiser the flicker goes on after it (fs_pt_finish), as its ~20 frames of history averaged it away. Campfires, fire and lanterns: their own art pulses with their light (flame_glow). base:fx_fire 0..2 (Video, Fantasy; 1 by default; 0 is dev's look). Seen on the 5090 (f2, 12-03): a torch's pool on the floor flickers about 10 % in raster and path traced alike; clips in chiacraft-archive/images/living-fire/2026-12-03. Not yet: wall torches draw no flame (cause not found); candle flames, embers; its cost measured alone. Code: `crates/engine/src/client/flames.rs`, `mods/base/assets/shaders/block/flame.wgsl`, `mods/base/assets/shaders/block/flame_glow.wgsl`, `mods/base/shaderpack/look.wgsl`, `mods/base/shaderpack/pathtrace.wgsl`, `mods/base/src/blocks.rs`. Docs: `notes/research/living-fire-2026-12-03.md`. |
 
 Code: `mods/base/source/ui`, `mods/base/source/items`, `mods/animals/source`. Docs: `notes/STYLE.md`, `.claude/skills/game-art/SKILL.md`.
 

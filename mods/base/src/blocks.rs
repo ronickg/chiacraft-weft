@@ -1088,9 +1088,11 @@ pub fn register(r: &mut Registry) {
         .tab(&crate::tabs::FUNCTIONAL);
     r.block(&TORCH)
         .sound_group("wood")
-        .ambient_particles(&["core:flame", "core:smoke"])
+        // Its flame is drawn (`torch_flame`): vanilla's flame particles over the head only doubled it.
+        .ambient_particles(&["core:smoke"])
         .facing(TORCH_FACINGS, Toward::Face)
-        .states(|p, s| torch_state(p.facing(), s, "torch"))
+        .states(|p, s| torch_flame(p.facing(), torch_state(p.facing(), s, "torch")))
+        .shader(&FLAME_SHADER)
         .item_texture("torch")
         .not_solid()
         .light_rgb(15, 13, 10)
@@ -1350,6 +1352,30 @@ pub fn register(r: &mut Registry) {
     r.tag("dyes/red", &["rose"]);
     r.tag("dyes/green", &["cactus"]);
     r.tag("torches", &["torch"]);
+    // Whose light is a flame's: it flickers (living fire). Only the lit states give light at all.
+    r.tag(
+        FLAME_TAG,
+        &[
+            "torch",
+            "soul_torch",
+            "campfire",
+            "mc_campfire",
+            "mc_fire",
+            "soul_fire",
+            "fire_bed",
+            "furnace",
+            "lantern",
+            "soul_lantern",
+            "candle",
+            "*_candle",
+            "scarecrow",
+        ],
+    );
+    // Their own drawn flames flicker with their light (`shaders/block/flame_glow.wgsl`); the torch
+    // has its own (`FLAME_SHADER`), drawing its flame.
+    for b in ["campfire", "mc_campfire", "mc_fire", "soul_fire", "lantern", "soul_lantern"] {
+        r.shader_on(b, &FLAME_GLOW);
+    }
     r.tag("furnaces", &["furnace"]);
     r.tag("crafting_tables", &["crafting_table"]);
     r.tag("cobblestone", &["cobblestone"]);
@@ -1366,6 +1392,41 @@ pub fn register(r: &mut Registry) {
 }
 
 pub use weft_sdk::shapes::{TORCH_FACINGS, stick_faces, torch_state};
+
+/// Living fire (12-03): the flame a torch's light comes from flickers (`abi::comp::FLAME`, the
+/// engine's `client::flames`, the pack's `flame_flicker`): torches, campfires, fire, lanterns,
+/// candles, a lit furnace.
+pub const FLAME_TAG: &str = "flame";
+/// The torch's drawn flame (`shaders/block/flame.wgsl`): its shape and colour on clear planes.
+pub static FLAME_SHADER: Shader = Shader::named("flame");
+/// The fire blocks' own art flickering (`shaders/block/flame_glow.wgsl`): campfires, fire, lanterns.
+pub static FLAME_GLOW: Shader = Shader::named("flame_glow");
+/// The planes' texture: clear (the shader draws the flame; with the pack off, none shows).
+const FLAME_TEX: &str = "torch_flame";
+/// Half the flame's width and its height on the head, in pixels (16 a block): 5 x 7.5, on the
+/// 32 px grid 10 x 15 texels (`FLAME_GRID` in the shader). A real torch's flame stands two to
+/// three times its head's width and three or four times as tall as it is wide.
+const FLAME_HALF: f32 = 2.5;
+const FLAME_HEIGHT: f32 = 7.5;
+
+/// A torch's flame: two planes crossing over its head, upright whatever way the stick leans (fire
+/// rises), the second's texture mirrored so the two show different tongues. On a wall the head is
+/// where the tilted stick's top ends (`torch_state`: 10 px up from 3.5, leaning 22.5 degrees out).
+pub fn torch_flame<'a>(d: Dir, s: State<'a>) -> State<'a> {
+    let (x, y) = if d.horizontal() {
+        let a = 22.5f32.to_radians();
+        (10.0 * a.sin(), 3.5 + 10.0 * a.cos())
+    } else {
+        (8.0, 10.0)
+    };
+    let lo = y - 1.5;
+    let (h, top) = (FLAME_HALF, lo + FLAME_HEIGHT);
+    let no = ("", weft_sdk::abi::UV_NO_FACE);
+    let front = (FLAME_TEX, [0.0, 0.0, 16.0, 16.0]);
+    let mirrored = (FLAME_TEX, [16.0, 0.0, 0.0, 16.0]);
+    s.model_box_faces([x, lo, 8.0 - h], [x, top, 8.0 + h], [front, front, no, no, no, no])
+        .model_box_faces([x - h, lo, 8.0], [x + h, top, 8.0], [no, no, no, no, mirrored, mirrored])
+}
 
 /// Sugar cane and cacti grow a block on top, up to three high.
 fn grow_column(e: &mut BlockEvent, me: &'static Block) {
