@@ -226,8 +226,16 @@ fn main() {
     // composes it without the GPU landform: its prelude and `land_wgsl_stub`, then the file
     // (terrain-wins 12-02).
     let stub = "fn gpu_landform(x: i32, z: i32, below: i32, t: u32) -> i32 {\n    return 0;\n}\n";
-    let terrain = format!("{}{stub}{}", g::terrain::prelude(), rd("crates/engine/assets/shaders/terrain.wgsl"));
-    check("engine terrain.wgsl", terrain, &[]);
+    // Since 12-04 (terrain-erode-guard) `TERRAIN_ERODE` follows the prelude, true or false by the
+    // content (`terrain_gpu::erode_wgsl`): both are checked.
+    for erode in [true, false] {
+        let terrain = format!(
+            "{}const TERRAIN_ERODE: bool = {erode};\n{stub}{}",
+            g::terrain::prelude(),
+            rd("crates/engine/assets/shaders/terrain.wgsl")
+        );
+        check(&format!("engine terrain.wgsl (erode {erode})"), terrain, &[]);
+    }
     // The path tracer's denoiser (`denoise::Denoiser`), as `packs::shader` composes it: its prelude,
     // then the file (look-bugs 12-02).
     let denoise = format!("{}{}", g::prelude("denoise.wgsl", &common), rd("crates/engine/assets/shaders/denoise.wgsl"));
