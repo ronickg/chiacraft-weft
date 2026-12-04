@@ -401,6 +401,7 @@ struct ColorPipes {
     lod: PipelineId,
     lod_open: Option<PipelineId>,
     lod_end: Option<PipelineId>,
+    lod_on_depth: Option<[PipelineId; 3]>,
     cutout_split: Option<[PipelineId; 4]>,
     fade: Option<[PipelineId; 6]>,
 }
@@ -437,6 +438,8 @@ const WORLD_ENTRIES: &[&str] = &[
     "fs_lod",
     "fs_lod_open",
     "fs_lod_end",
+    "fs_lod_depth",
+    "fs_lod_end_depth",
     "fs_opaque_fade",
     "fs_cutout_fade",
     "fs_translucent_fade",
@@ -529,6 +532,19 @@ pub struct WorldRenderer {
     /// through, as Distant Horizons fades its far edge (`dh_fade`). Only that last ring takes the
     /// `discard` (on a phone's tiled GPU it costs: Android keeps the plain open path there).
     lod_end_pipe: Option<PipelineId>,
+    /// chiacraft (farcost, 12-04): distant terrain's depth alone, laid before the world's pass
+    /// (`core:lod_prepass`, `depth_prepass`) for its ground tiles of kind 3, 6 and 7: `vs_lod` with
+    /// `fs_lod_depth`, with no fragment, with `fs_lod_end_depth` (each discarding where its colour
+    /// entry does). Then `lod_on_depth` shades them where the depth is theirs: each far pixel once.
+    /// Far hills drew over each other with the pack's whole far light (hv7imp at Medium: flat far
+    /// pixels took 80-90% off distant terrain's share of the world pass). None on a phone, whose
+    /// tiled GPU removes hidden pixels itself, or when the pack lacks an entry.
+    lod_depth_pipes: Option<[PipelineId; 3]>,
+    /// `fs_lod`, `fs_lod_open` and `fs_lod_end` tested Equal and writing no depth (a colour set's:
+    /// traded with the calm sets).
+    lod_on_depth: Option<[PipelineId; 3]>,
+    /// This frame's `draw` drew distant terrain on its laid depth (`lod_on_depth`).
+    lod_pre_now: bool,
     /// Cutout blocks (leaves) in two passes, when the pack has `fs_cutout_depth` and
     /// `fs_cutout_shade` and `cutout_prepass()`: their depth with the alpha test alone (no color),
     /// then their color where the depth is theirs, with no `discard`. Faces depth, faces shade,
@@ -838,6 +854,8 @@ impl WorldRenderer {
         let fade_pipes = Self::fade_pipelines(gpu, &shader);
         let lod_open_pipe = Self::lod_open_pipeline(gpu, &shader, "fs_lod_open");
         let lod_end_pipe = Self::lod_open_pipeline(gpu, &shader, "fs_lod_end");
+        let lod_depth_pipes = Self::lod_depth_pipelines(gpu, &shader, false);
+        let lod_on_depth = Self::lod_depth_pipelines(gpu, &shader, true);
         let cutout_split = Self::cutout_split_pipelines(gpu, &shader);
         let shadow_pipes = Self::shadow_pipelines(gpu, &shader);
         let lod_shadow_pipe = Self::lod_shadow_pipeline(gpu, &shader, shadow_pipes.is_some());
@@ -896,6 +914,9 @@ impl WorldRenderer {
             lod_pipe,
             lod_open_pipe,
             lod_end_pipe,
+            lod_depth_pipes,
+            lod_on_depth,
+            lod_pre_now: false,
             cutout_split,
             fade_pipes,
             lod_fade: 0,
@@ -1024,6 +1045,7 @@ impl WorldRenderer {
             lod,
             lod_open: Self::lod_open_pipeline(gpu, s, "fs_lod_open"),
             lod_end: Self::lod_open_pipeline(gpu, s, "fs_lod_end"),
+            lod_on_depth: Self::lod_depth_pipelines(gpu, s, true),
             cutout_split: Self::cutout_split_pipelines(gpu, s),
             fade: Self::fade_pipelines(gpu, s),
         })
@@ -1083,6 +1105,13 @@ impl WorldRenderer {
             for entry in ["fs_lod_open", "fs_lod_end"] {
                 if crate::packs::pack_uses("world.wgsl", entry) && !(entry == "fs_lod_end" && cfg!(target_os = "android")) {
                     descs.push(desc(s, "vs_lod", Some(entry), true, depth_write, Blend::None, true));
+                }
+            }
+            // As `lod_depth_pipelines` makes them (chiacraft, farcost): the colour ones on the laid depth.
+            if lod_split() {
+                let equal = Some(DepthState { write: false, compare: Compare::Equal });
+                for entry in ["fs_lod", "fs_lod_open", "fs_lod_end"] {
+                    descs.push(desc(s, "vs_lod", Some(entry), true, equal, Blend::None, true));
                 }
             }
             // As `fade_pipelines` makes them: the engine's own `world.wgsl` has them too
@@ -1160,6 +1189,12 @@ impl WorldRenderer {
             for vs in ["vs_face", "vs_quad"] {
                 descs.push(desc(shader, vs, None, false, depth_write, Blend::None, false));
                 descs.push(desc(shader, vs, Some("fs_shadow"), false, depth_write, Blend::None, false));
+            }
+            // And distant terrain's depth alone (`lod_depth_pipelines`, chiacraft farcost).
+            if lod_split() {
+                for fragment in [Some("fs_lod_depth"), None, Some("fs_lod_end_depth")] {
+                    descs.push(desc(shader, "vs_lod", fragment, false, depth_write, Blend::None, true));
+                }
             }
             if crate::packs::pack_uses("world.wgsl", "fs_lod_shadow") {
                 descs.push(desc(shader, "vs_lod", Some("fs_lod_shadow"), false, depth_write, Blend::None, false));
@@ -1421,6 +1456,7 @@ impl WorldRenderer {
         std::mem::swap(&mut self.lod_pipe, &mut set.lod);
         std::mem::swap(&mut self.lod_open_pipe, &mut set.lod_open);
         std::mem::swap(&mut self.lod_end_pipe, &mut set.lod_end);
+        std::mem::swap(&mut self.lod_on_depth, &mut set.lod_on_depth);
         std::mem::swap(&mut self.cutout_split, &mut set.cutout_split);
         std::mem::swap(&mut self.fade_pipes, &mut set.fade);
     }
@@ -1463,6 +1499,7 @@ impl WorldRenderer {
                 .chain([set.lod])
                 .chain(set.lod_open)
                 .chain(set.lod_end)
+                .chain(set.lod_on_depth.into_iter().flatten())
                 .chain(set.cutout_split.into_iter().flatten())
                 .chain(set.fade.into_iter().flatten())
             {
@@ -1630,6 +1667,57 @@ impl WorldRenderer {
         })
         .map_err(|e| log::error!("world shader {entry}: {}", e.0))
         .ok()
+    }
+
+    /// chiacraft (farcost): `lod_depth_pipes` (`on_depth` false: depth alone, laid) or `lod_on_depth`
+    /// (true: the colour entries where the depth equals theirs, writing none), for kinds 3, 6, 7.
+    /// None on a phone, or when the pack lacks one of the entries, or one fails.
+    fn lod_depth_pipelines(gpu: &mut dyn Backend, shader: &Shader, on_depth: bool) -> Option<[PipelineId; 3]> {
+        if !lod_split() {
+            return None;
+        }
+        let (fragments, depth, label) = if on_depth {
+            (
+                [Some("fs_lod"), Some("fs_lod_open"), Some("fs_lod_end")],
+                DepthState { write: false, compare: Compare::Equal },
+                "distant terrain on its depth",
+            )
+        } else {
+            ([Some("fs_lod_depth"), None, Some("fs_lod_end_depth")], DepthState { write: true, compare: Compare::GreaterEqual }, "distant terrain depth")
+        };
+        let mut made = Vec::with_capacity(3);
+        for fragment in fragments {
+            let desc = PipelineDesc {
+                label,
+                shader,
+                vertex: "vs_lod",
+                fragment,
+                color: on_depth.then(crate::post::world_format),
+                depth: Some(depth),
+                blend: Blend::None,
+                cull_back: true,
+                topology: Topology::Triangles,
+                motion: on_depth && crate::post::motion(),
+            };
+            match gpu.create_pipeline(&desc) {
+                Ok(p) => made.push(p),
+                Err(e) => {
+                    log::error!("{label}: {}", e.0);
+                    for p in made {
+                        gpu.destroy_pipeline(p);
+                    }
+                    return None;
+                }
+            }
+        }
+        made.try_into().ok()
+    }
+
+    /// chiacraft (farcost): with this frame's distant terrain depth (`lod_pre_now`), the pipeline of a
+    /// distant terrain ground run of `kind` (3, 6, 7): its colour entry where the depth is its own.
+    fn lod_equal_pipe(&self, kind: u8, layer: u8) -> Option<PipelineId> {
+        let p = self.lod_on_depth.filter(|_| self.lod_pre_now && layer == 0)?;
+        lod_depth_slot(kind).map(|k| p[k])
     }
 
     /// `cutout_split`: None when `cutout_prepass()` is off, the pack lacks `fs_cutout_depth` or
@@ -2400,6 +2488,8 @@ impl WorldRenderer {
                     .chain(self.shadow_tint_pipes.take().into_iter().flatten())
                     .chain(self.lod_open_pipe.take())
                     .chain(self.lod_end_pipe.take())
+                    .chain(self.lod_depth_pipes.take().into_iter().flatten())
+                    .chain(self.lod_on_depth.take().into_iter().flatten())
                     .chain(self.cutout_split.take().into_iter().flatten())
                     .chain(self.fade_pipes.take().into_iter().flatten())
                 {
@@ -2410,6 +2500,8 @@ impl WorldRenderer {
                     self.fade_pipes = Self::fade_pipelines(gpu, s);
                     self.lod_open_pipe = Self::lod_open_pipeline(gpu, s, "fs_lod_open");
                     self.lod_end_pipe = Self::lod_open_pipeline(gpu, s, "fs_lod_end");
+                    self.lod_depth_pipes = Self::lod_depth_pipelines(gpu, s, false);
+                    self.lod_on_depth = Self::lod_depth_pipelines(gpu, s, true);
                     self.cutout_split = Self::cutout_split_pipelines(gpu, s);
                     self.shadow_pipes = Self::shadow_pipelines(gpu, s);
                     self.lod_shadow_pipe = Self::lod_shadow_pipeline(gpu, s, self.shadow_pipes.is_some());
@@ -2644,6 +2736,8 @@ impl WorldRenderer {
             .chain(self.forest_shadow_pipe.take())
             .chain(self.lod_open_pipe.take())
             .chain(self.lod_end_pipe.take())
+            .chain(self.lod_depth_pipes.take().into_iter().flatten())
+            .chain(self.lod_on_depth.take().into_iter().flatten())
             .chain(self.cutout_split.take().into_iter().flatten())
             .chain(self.fade_pipes.take().into_iter().flatten())
         {
@@ -3623,6 +3717,8 @@ impl WorldRenderer {
         // With the depth prepass (`depth_prepass`), the opaque and cutout cubes shaded where their
         // depth is already laid: each pixel once.
         self.prepass_now = self.pre_pipes.is_some() && self.rt_traced() && crate::settings::depth_prepass();
+        // chiacraft (farcost): distant terrain on its own depth, laid before the pass.
+        self.lod_pre_now = self.lod_depth_pipes.is_some() && self.lod_on_depth.is_some() && crate::settings::lod_prepass();
         for (i, &(kind, layer, page, ..)) in groups.iter().enumerate() {
             let (pipe, buf) = self.pipe_of(kind, layer, page);
             let pipe = self.equal_pipe(kind, layer).unwrap_or(pipe);
@@ -3720,6 +3816,7 @@ impl WorldRenderer {
             }
             let pipe = self.split_of(kind, layer).map_or(pipe, |s| s.1);
             let pipe = self.equal_pipe(kind, layer).unwrap_or(pipe);
+            let pipe = self.lod_equal_pipe(kind, layer).unwrap_or(pipe);
             self.bind_run(list, pipe, buf, obuf);
             list.push(Cmd::DrawIndexedIndirect { buffer: ibuf, offset: start as u64 * 20, count });
         }
@@ -4689,6 +4786,23 @@ impl Occlusion {
 /// they compact the records themselves), so `Backend::indirect_count` is gone; our capped draws
 /// and the zeroing for draws without a count stay for a backend that lacks it.
 const INDIRECT_COUNT: bool = true;
+
+/// chiacraft (farcost): whether distant terrain can lay its depth first (`lod_depth_pipelines`): the
+/// pack has the entries, and not on a phone.
+fn lod_split() -> bool {
+    let entries = ["fs_lod_depth", "fs_lod_end_depth", "fs_lod_open", "fs_lod_end"];
+    !cfg!(target_os = "android") && entries.iter().all(|e| crate::packs::pack_uses("world.wgsl", e))
+}
+
+/// chiacraft (farcost): a distant terrain ground kind's place in `lod_depth_pipes` and `lod_on_depth`.
+fn lod_depth_slot(kind: u8) -> Option<usize> {
+    match kind {
+        3 => Some(0),
+        6 => Some(1),
+        7 => Some(2),
+        _ => None,
+    }
+}
 
 /// Cutout blocks drawn depth first, then shaded with no discard (`cutout_split`): on Android, where
 /// GPUs are tiled (`WEFT_CUTOUT_PREPASS=0/1` to compare or to try it elsewhere). Unused while

@@ -1013,6 +1013,12 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
         // shades (and traces) each of their pixels once (`WorldRenderer::depth_prepass`). The same
         // picture. Live; on by default, 0 to compare.
         number("core:depth_prepass", ck::BOOL, 1.0, 0.0, 1.0, 1.0),
+        // chiacraft (farcost, 12-04): distant terrain's depth laid first, before the world's pass, so
+        // its pixels are shaded once each: far hills drew over each other with the pack's whole far
+        // light (hv7imp at Medium, 1080p: flat far pixels took 80-90% off distant terrain's share of
+        // the world pass). The same picture. Live; on by default where the pack has `fs_lod_depth`
+        // (not on a phone, whose tiled GPU removes hidden pixels itself), 0 to compare.
+        number("core:lod_prepass", ck::BOOL, 1.0, 0.0, 1.0, 1.0),
         // DLSS frame generation, where the GPU has it (`core:gpu_frame_gen`, an RTX 40 or 50 on
         // Windows): on by default. Not read yet: its present path isn't built (`core:gpu_frame_gen_why`).
         number("core:frame_gen", ck::BOOL, 1.0, 0.0, 1.0, 1.0),

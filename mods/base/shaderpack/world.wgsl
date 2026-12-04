@@ -3321,6 +3321,16 @@ fn fs_lod(in: VOut) -> @location(0) vec4<f32> {
     return pass_tint(lod_color(in), vec3(0.15, 1.0, 0.15), false);
 }
 
+// chiacraft (farcost, 12-04): `fs_lod`'s depth alone, cut where it cuts, laid before the world's
+// pass (the engine's `lod_depth_pipes`, `core:lod_prepass`): `fs_lod` then shades only the pixels
+// whose depth is its own, each once. The tiles outside the mask lay theirs with no fragment at all.
+@fragment
+fn fs_lod_depth(in: VOut) {
+    if (lod_hidden(in) && !faded(in)) || lod_faded(in) {
+        discard;
+    }
+}
+
 // The tiles wholly outside the cubes' mask (the engine's `lod_open_pipe`): `fs_lod` without its
 // discard, which never happens there. A tiled GPU then keeps hidden-surface removal for the far
 // land: on the Pixel 10 (PowerVR) the discard alone cost a third of the world pass at the vista.
@@ -3340,8 +3350,8 @@ fn fs_lod_open(in: VOut) -> @location(0) vec4<f32> {
 // costs the whole pass (Android keeps `fs_lod_open` there; measure on the Pixel first).
 const END_FADE_FROM: f32 = 0.85;
 
-@fragment
-fn fs_lod_end(in: VOut) -> @location(0) vec4<f32> {
+// Whether `fs_lod_end` leaves this pixel out (its dither toward the end).
+fn lod_end_cut(in: VOut) -> bool {
     let end = scene.params.y;
     let f = smoothstep(END_FADE_FROM * end, end, length(in.rel.xz));
     // Each pixel's threshold steps by the golden ratio a frame from its own place in the pattern,
@@ -3350,10 +3360,23 @@ fn fs_lod_end(in: VOut) -> @location(0) vec4<f32> {
     // scripted run, the same frames each time, showed as fixed dots at the fringe: Far view, 11-06.)
     let p = floor(in.clip.xy);
     let t = fract(52.9829189 * fract(0.06711056 * p.x + 0.00583715 * p.y) + 0.618034 * scene.frame.w);
-    if t < f || lod_faded(in) {
+    return t < f || lod_faded(in);
+}
+
+@fragment
+fn fs_lod_end(in: VOut) -> @location(0) vec4<f32> {
+    if lod_end_cut(in) {
         discard;
     }
     return pass_tint(lod_color(in), vec3(0.15, 1.0, 0.15), false);
+}
+
+// chiacraft (farcost): `fs_lod_end`'s depth alone (as `fs_lod_depth`).
+@fragment
+fn fs_lod_end_depth(in: VOut) {
+    if lod_end_cut(in) {
+        discard;
+    }
 }
 
 // Upstream Weft's other distant passes in the pack's light (lod-ab, 11-28): the engine takes a pack's
