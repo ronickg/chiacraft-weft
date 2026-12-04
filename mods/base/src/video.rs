@@ -214,6 +214,12 @@ fn detect(window: [u32; 2]) -> (usize, bool) {
         let big = ["pro", "max", "ultra"].iter().any(|w| name.contains(w));
         return (if big { 2 } else { 1 }, false);
     }
+    // An RTX 20 or 30 (`older_rtx`; a 3060 Laptop has 6 GB, so High before): Medium at native size,
+    // the card Medium is aimed at (Ronald 12-04: Medium 60 fps at 1080p on a 3060 Laptop with no
+    // upscaler; upscalers are for very weak devices or for going past what the card does).
+    if older_rtx() {
+        return (1, false);
+    }
     match gpu_class() {
         1 => (1, true),
         2 if GPU_MEMORY.get() > 0 && GPU_MEMORY.get() < 3000 => (1, false),
@@ -262,7 +268,8 @@ struct Row {
 const PRESETS: [[f64; 5]; 4] = [
     // scale view lod   vsync cap
     [0.5, 6.0, 64.0, 1.0, 60.0],
-    [0.65, 8.0, 128.0, 1.0, 60.0],
+    // Medium native (Auto: 1 at 1080p; Ronald 12-04: "3060 shouldn't require [upscalers]").
+    [0.0, 8.0, 128.0, 1.0, 60.0],
     [0.0, 12.0, 192.0, 1.0, 0.0],
     [1.0, 16.0, 256.0, 1.0, 0.0],
 ];
@@ -753,6 +760,12 @@ fn apply(p: usize) {
     if p == ULTRA {
         crate::dlss::AUTO.set(false);
         ultra_extras();
+    } else if GPU_DLSS_MODES.get() != 0 && older_rtx() {
+        // An RTX 20 or 30 at native size (Ronald 12-04: a 3060 shouldn't need an upscaler): DLSS
+        // off, Auto too; the DLSS tab still offers every mode.
+        crate::dlss::AUTO.set(false);
+        DLSS.set(0);
+        DLSS_RR.set(false);
     } else if GPU_DLSS_MODES.get() != 0 {
         // DLSS is live (an RTX card): on in Auto, its mode by the screen's height and its model by
         // the GPU (`dlss::follow_auto`), as most RTX games start (Planner from Ronald, 11-25). Off
