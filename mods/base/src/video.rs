@@ -228,18 +228,29 @@ fn on_phone() -> bool {
     cfg!(target_os = "android") || weft_sdk::client::launch_option("fake-gpu").as_deref() == Some("phone")
 }
 
+/// A phone with under 4 GB (its GPU shares the memory, so the GPU's is the phone's).
+pub(crate) fn small_phone() -> bool {
+    on_phone() && GPU_MEMORY.get() > 0 && GPU_MEMORY.get() < 4000
+}
+
 /// The preset for this machine, and whether the world is drawn at half its pixels: an
 /// integrated GPU (Intel, an AMD APU, the Steam Deck: fill-bound) Medium at half scale (its
 /// effects low, shadows 1024: Research round 19); a discrete one High, Medium with under 3 GB of
 /// its own; Apple's M chips by their class (Pro, Max and Ultra High, the others Medium, the
 /// screen's density choosing the scale as before); a CPU or virtual GPU Low; one not known by
-/// the window, as before (a high-density one draws many more pixels).
+/// the window, as before (a high-density one draws many more pixels); a phone with under 4 GB Low.
 fn detect(window: [u32; 2]) -> (usize, bool) {
     let name = GPU_NAME.get().to_lowercase();
     let pixels = window[0] as u64 * window[1] as u64;
     if name.contains("apple") {
         let big = ["pro", "max", "ultra"].iter().any(|w| name.contains(w));
         return (if big { 2 } else { 1 }, false);
+    }
+    // A phone with under 4 GB (its GPU shares the memory, so the GPU's is the phone's): Low. An
+    // Infinix X6725 (Mali-G57 MP1, 2.8 GB, 12-04) got Medium at half scale as an integrated GPU,
+    // and drew 13 fps at Low's own settings.
+    if small_phone() {
+        return (0, false);
     }
     // An RTX 20 or 30 (`older_rtx`; a 3060 Laptop has 6 GB, so High before): Medium at native size,
     // the card Medium is aimed at (Ronald 12-04: Medium 60 fps at 1080p on a 3060 Laptop with no
@@ -271,6 +282,14 @@ fn apply_detected(window: [u32; 2]) {
     if half {
         RENDER_SCALE_NEXT.set(0.5);
         QUALITY.set(4);
+    }
+    // A phone with under 4 GB starts in the Minecraft look, the pack kept to put back when the
+    // player turns it off (`mc_look`: offered, not dropped). On the Infinix X6725 (Mali-G57 MP1,
+    // 2.8 GB, 12-04) the pack took 16 min to compile behind and then drew 1 fps at Low (world
+    // 400 ms, effects 410 ms, shadows 80 ms a frame); the plain look draws 13.
+    if small_phone() {
+        weft_sdk::info!("video: under 4 GB on a phone: the Minecraft look, the shader pack offered");
+        crate::mc_look::set(true);
     }
     DETECTED.set(p as i32);
     DETECTED_HALF.set(half);
