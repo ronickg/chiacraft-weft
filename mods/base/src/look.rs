@@ -504,7 +504,8 @@ pub static MAT_SUN_BLISS: Config<f32> = Config::named("mat_sun_bliss");
 pub static LOOK_CLOUD_SMALL: Config<f32> = Config::named("look_cloud_small");
 /// Parallax's deep texels out of the sun (the slate grout, sl5 11-29): Bliss's POM writes the displaced depth
 /// and its shadow map's normal offset (max(distance / 128, 0.05) blocks) puts texels deeper than that offset
-/// into the face's own shadow, so its grout is black and its tiles lit. 1 that cut, smooth (no acne), 0 off
+/// into the face's own shadow, so its grout is dark and its tiles lit. 1 that cut about the offset (no acne),
+/// 2 from 0.6 of it (the first try, darker), 0 off
 /// (every texel in the face's sun, as before; the default until a run has shown the cut).
 pub static MAT_POM_DEEP: Config<f32> = Config::named("mat_pom_deep");
 /// The HDR world's picture with Bliss's chain (the Mac look test, 12-02: close crowns bleached lime): Hejl's white
@@ -523,8 +524,27 @@ pub static LOOK_SUN_WHITE: Config<f32> = Config::named("look_sun_white");
 /// (`far_crown_sss`); and for a merged far cell of leaves (an imported world's trees), 32 the crown flag (every
 /// crown term on it), 64 only the colour from the opaque texels, 128 none of it (as before 12-03: since then a merged
 /// leaf cell is lit as a crown with the opaque texels' colour and no turned-face shade, 32 + 8 + 2 of the sweep).
+/// 2048 (debug): far faces in their class's colour (`vs_lod`, `lod_color`; the coarsest tiles magenta).
 /// World.wgsl `vs_lod`, `lod_color`.
 pub static LOOK_CROWN_TEST: Config<f32> = Config::named("look_crown_test");
+/// The sun's map asked off the face's own normal, not the normal map's (the slate's dashed grout rows, 11-29):
+/// the lookup's normal offset (`shadow_in`) followed each mapped texel's tilt, so texels with steep bevels
+/// read the map a little elsewhere and crossed its texels' stairs in dashes. Bliss's shadow fix moves out
+/// along the flat normal (Shadows.glsl, method only). 1 the face's normal, 0 the mapped one (as made; the
+/// default until a run shows it).
+pub static MAT_SHADOW_FLAT: Config<f32> = Config::named("mat_shadow_flat");
+/// The normal map's tangent frame from the face's own uv, not its `fract` (the slate's dashed line along a
+/// block edge, pom-maps' slices 11-29): `mat_normal` takes the uv's screen derivatives, and a 2x2 quad on a
+/// face's edge runs its helper lanes a little past the face (uv just over 1 or under 0), where `fract` wraps a
+/// whole tile, so those quads got a wrong frame and lit in quad-sized dashes along the edge. Every other
+/// texture read here already differentiates the plain uv.
+/// 1 the running uv, 0 `fract` (as made; the default until a run shows it).
+pub static MAT_SEAM_UV: Config<f32> = Config::named("mat_seam_uv");
+/// How far grass and flowers stand, in blocks (Ronald, 12-03, on the r25 crops: "the grass on Bliss is
+/// clearly better"): as far as the cubes reach (`core:view_distance`, Bliss's chunks) or this, whichever is
+/// nearer, sinking whole into the ground over the last fifth, their shadows with them (world.wgsl `vs_quad`).
+/// 0: as before 12-03, thinned out from 40 to 96 blocks (`core:far_look` 1, `cutout_thinned`).
+pub static LOOK_GRASS_REACH: Config<f32> = Config::named("look_grass_reach");
 /// The engine's map of the ground's height (`client::ground_map`), which the banks lie on: on with
 /// them (`register`'s frame hook keeps it so, however the banks were set).
 static GROUND_MAP: Config<bool> = Config::named("core:ground_map");
@@ -593,8 +613,10 @@ pub static BLISS_MATCH: [(&Config<f32>, f32, f32); 22] = [
     // as before from lv14). They show where the air has mist: a dry dawn has none.
     (&LOOK_MIST_DOMES, 1.0, 1.0),
     (&LOOK_MIST_DAWN_TINT, 1.0, 1.0),
-    // The sun's shadows to 128 blocks, then the sky light's mask (the condition matrix, 11-24).
-    (&LOOK_SHADOW_REACH, 128.0, 128.0),
+    // The sun's shadows to 192 blocks, then the sky light's mask (the condition matrix, 11-24; 192
+    // since 12-04, Ronald: "yes" to sharp sun shadows to 192 like Bliss's, r27: at 128 the mid map's
+    // soft edges began on the hillsides Bliss draws sharp).
+    (&LOOK_SHADOW_REACH, 192.0, 192.0),
     // The sun's glow one smooth lobe, as Bliss's sky (11-25).
     (&LOOK_SKY_LOBE, 1.0, 1.0),
 ];
@@ -614,7 +636,7 @@ pub const OPTIONS: &str = "base:look_exposure, base:look_sun, base:look_sun_warm
 base:look_contrast, base:look_saturation, base:look_shade, base:look_haze, base:look_fog, base:night_light, base:night_moon, \
 base:look_canopy, base:look_shafts, core:view_distance, base:look_storybook, base:fx_night_sky, base:fx_shooting_stars, \
 base:moon_size, base:fx_glow, base:fx_biome_air, base:fx_sparkle, base:look_curve, base:look_bloom, base:look_auto_exposure, base:look_sky_light, base:look_foliage_test, base:look_white, base:look_ao_test, base:look_sharpen, base:look_leaf_sun, base:look_leaf_holes, base:look_leaf_light, base:look_debug, base:look_sky_hue, base:look_exposure_abs, base:look_split_warm, base:look_evening_mist, base:look_bloom_add, base:look_cirrus_off, base:look_glare, base:look_ao_power, base:look_water_absorb, base:look_water_foam, base:look_water_mirror, base:look_twilight, base:look_water_body, base:look_low_air, base:look_haze_sun, base:look_sun_glow, base:look_evening_away, base:look_mist_tint, base:look_low_sun_keep, base:look_evening_shade, base:look_air_fade, base:look_glow_fill, base:look_mist_dawn_tint, base:look_mist_domes, base:look_horizon_lift, base:look_sun_disc, base:look_dawn_sky, base:look_bank_dense, base:look_bank_sun, base:look_bank_shade, base:look_shadow_reach, base:look_bank_fall, base:look_bank_edge, base:look_bank_top, base:look_mist_steps, base:look_sky_lobe, base:look_chain, base:look_sky_phys, base:look_fog_one, base:look_chain_night, base:look_weather, base:look_rain_dark, base:look_rain_mirror, base:look_cave_fog, base:look_remix_grade, base:look_pcss, base:look_contact_sun, base:look_ssao, base:look_remix_units, base:look_pt_glow, base:look_pt_lamp_hue, base:look_pt_glow_remix, base:look_pt_glow_sat, base:look_pt_metal_diffuse, base:look_pt_lamp_air, base:look_remix_sun, base:mat_normals, base:mat_specular, base:mat_pom, base:mat_pom_depth, base:mat_pt_maps, base:mat_sss, base:mat_pom_sharp, base:look_exposure_fixed, base:look_air_sky, base:look_cloud_l1, base:look_cloud_l0, base:look_cloud_l1_density, base:look_air_haze, base:look_fog_amt, base:look_fog_sky, base:look_atm_multi, base:look_atm_bg, base:look_ground_sky, base:look_cloud_fbm, base:look_atm_bliss, base:look_land_sun_at, base:look_pt_glow_level, base:look_pt_cache_frames, base:look_pt_bounces, base:look_remix_local_px, base:look_pt_glow_cell, base:look_pt_sky_seen, base:look_pt_firefly, base:look_remix_exposure, base:look_pt_lamp_remix, \
-base:look_fog_px, base:look_cloud_cut, base:look_fog_cloud_span, base:mat_sky_bliss, base:look_cloud_clock, base:look_cloud_day, base:look_fog_still, base:look_sharpen_first, base:look_bliss_noise, base:mat_sun_bliss, base:look_cloud_small, base:mat_pom_deep, base:look_hejl_white, base:look_exposure_lift, base:look_hue_keep, base:look_sun_white, base:look_crown_test, base:reserved_bliss_137, base:reserved_bliss_138, base:reserved_bliss_139, base:look_pt_glass_remix, base:look_pt_sky_dome, base:look_remix_meter, base:look_pt_open_traced, base:look_pt_rough_remix, base:look_remix_clouds, base:look_remix_fade, base:look_pt_amethyst_remix, base:look_remix_rain, base:look_pt_sss_remix, base:look_pt_emit_remix, base:look_remix_air, base:look_rt_alpha_exact, base:look_sun_cone, base:look_pt_lamp_hot, base:look_pt_sss_walk, base:look_pt_lamp_sphere, base:look_pt_cutout_drawn, base:reserved_158, base:reserved_159, base:fx_fire";
+base:look_fog_px, base:look_cloud_cut, base:look_fog_cloud_span, base:mat_sky_bliss, base:look_cloud_clock, base:look_cloud_day, base:look_fog_still, base:look_sharpen_first, base:look_bliss_noise, base:mat_sun_bliss, base:look_cloud_small, base:mat_pom_deep, base:look_hejl_white, base:look_exposure_lift, base:look_hue_keep, base:look_sun_white, base:look_crown_test, base:mat_shadow_flat, base:mat_seam_uv, base:look_grass_reach, base:look_pt_glass_remix, base:look_pt_sky_dome, base:look_remix_meter, base:look_pt_open_traced, base:look_pt_rough_remix, base:look_remix_clouds, base:look_remix_fade, base:look_pt_amethyst_remix, base:look_remix_rain, base:look_pt_sss_remix, base:look_pt_emit_remix, base:look_remix_air, base:look_rt_alpha_exact, base:look_sun_cone, base:look_pt_lamp_hot, base:look_pt_sss_walk, base:look_pt_lamp_sphere, base:look_pt_cutout_drawn, base:reserved_158, base:reserved_159, base:fx_fire, base:look_dark_rooms";
 
 /// How many settings `OPTIONS` names (its commas plus one).
 pub const OPTION_COUNT: usize = {
@@ -736,7 +758,7 @@ pub fn register(r: &mut Registry) {
     crate::developer::page(r.config(&LOOK_BANK_DENSE).float(0.0, 0.0, 5.0));
     crate::developer::page(r.config(&LOOK_BANK_SUN).float(0.0, 0.0, 5.0));
     crate::developer::page(r.config(&LOOK_BANK_SHADE).float(0.0, 0.0, 10.0));
-    crate::developer::page(r.config(&LOOK_SHADOW_REACH).float(128.0, 0.0, 1024.0));
+    crate::developer::page(r.config(&LOOK_SHADOW_REACH).float(192.0, 0.0, 1024.0));
     crate::developer::page(r.config(&LOOK_BANK_FALL).float(0.0, 0.0, 4.0));
     crate::developer::page(r.config(&LOOK_BANK_EDGE).float(0.0, 0.0, 1.0));
     crate::developer::page(r.config(&LOOK_BANK_TOP).float(0.0, 0.0, 2.0));
@@ -842,12 +864,15 @@ pub fn register(r: &mut Registry) {
     crate::developer::page(r.config(&LOOK_BLISS_NOISE).float(0.0, 0.0, 3.0));
     crate::developer::page(r.config(&MAT_SUN_BLISS).float(1.0, 0.0, 2.0));
     crate::developer::page(r.config(&LOOK_CLOUD_SMALL).float(1.0, 0.0, 2.0));
-    crate::developer::page(r.config(&MAT_POM_DEEP).float(0.0, 0.0, 1.0));
+    crate::developer::page(r.config(&MAT_POM_DEEP).float(0.0, 0.0, 2.0));
     crate::developer::page(r.config(&LOOK_HEJL_WHITE).float(0.0, 0.0, 12.0));
     crate::developer::page(r.config(&LOOK_EXPOSURE_LIFT).float(0.0, 0.0, 2.0));
     crate::developer::page(r.config(&LOOK_HUE_KEEP).float(0.0, 0.0, 1.0));
     crate::developer::page(r.config(&LOOK_SUN_WHITE).float(0.0, 0.0, 1.0));
-    crate::developer::page(r.config(&LOOK_CROWN_TEST).float(0.0, 0.0, 255.0));
+    crate::developer::page(r.config(&LOOK_CROWN_TEST).float(0.0, 0.0, 4095.0));
+    crate::developer::page(r.config(&MAT_SHADOW_FLAT).float(0.0, 0.0, 1.0));
+    crate::developer::page(r.config(&MAT_SEAM_UV).float(0.0, 0.0, 1.0));
+    crate::developer::page(r.config(&LOOK_GRASS_REACH).float(1024.0, 0.0, 1024.0));
     crate::developer::page(r.config(&LOOK_MIST_CLOCK).float(0.0, 0.0, 3.0));
     crate::developer::page(r.config(&LOOK_BLISS).bool(true));
     crate::developer::page(r.config(&MAT_NORMALS).float(1.0, 0.0, 1.0));
