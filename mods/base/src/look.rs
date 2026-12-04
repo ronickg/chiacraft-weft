@@ -232,7 +232,8 @@ pub static LOOK_PT_GLOW_REMIX: Config<f32> = Config::named("look_pt_glow_remix")
 /// forest the raster left faint), 0 the old glow by the light's strength alone. Option 163.
 pub static LOOK_PT_GLOW_DIM: Config<f32> = Config::named("look_pt_glow_dim");
 /// A debug view of why a traced surface is bright (`look_pt_glow_dbg` in the pack's
-/// `pathtrace.wgsl`): 1 own glow against cast light, 2 the glow raw, 3 which cell rule matched; 0 off.
+/// `pathtrace.wgsl`): 1 own glow against cast light, 2 the glow raw, 3 which cell rule matched,
+/// 4 raw numbers for `core:pt_probe`; 0 off.
 /// Option 164.
 pub static LOOK_PT_GLOW_DBG: Config<f32> = Config::named("look_pt_glow_dbg");
 /// With `look_pt_glow_remix` on, how far its light's colour is pushed past its texture's, its
@@ -813,7 +814,7 @@ pub fn register(r: &mut Registry) {
     // (Our `look_pt_glow` 2 is about 226 of Remix's units for a level-5 light: 4-64 were dimmer, d28.)
     crate::developer::page(r.config(&LOOK_PT_GLOW_REMIX).float(0.0, 0.0, 8192.0));
     crate::developer::page(r.config(&LOOK_PT_GLOW_DIM).float(1.0, 0.0, 8.0));
-    crate::developer::page(r.config(&LOOK_PT_GLOW_DBG).float(0.0, 0.0, 3.0).step(1.0));
+    crate::developer::page(r.config(&LOOK_PT_GLOW_DBG).float(0.0, 0.0, 4.0).step(1.0));
     crate::developer::page(r.config(&LOOK_PT_GLOW_SAT).float(0.0, 0.0, 4.0));
     crate::developer::page(r.config(&LOOK_PT_GLOW_LEVEL).float(0.0, 0.0, 4.0));
     crate::developer::page(r.config(&LOOK_PT_CACHE_FRAMES).float(24.0, 4.0, 4096.0));

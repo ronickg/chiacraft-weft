@@ -644,7 +644,7 @@ fn pt_glow_dim(l: u32) -> f32 {
 // matched a light of its cell, green that light's level / 15, blue `pt_glow_dim`; cyan where only
 // the lamps' cast light (`direct`) lights it; black neither. 2: the glow itself, raw. 3: which rule
 // of `pt_own_cell` matched (red the cell behind the face, green the face's own cell, blue the
-// slanted face's cell below), times the albedo mask.
+// slanted face's cell below), times the albedo mask. 4: raw numbers for `core:pt_probe` (below).
 const OPT_PT_GLOW_DBG: u32 = 164u;
 // x the matched light's level, y its strength (0-15 quarters), z `pt_glow_dim`, w the rule (1-3, 0 none).
 var<private> PT_GLOW_DBG: vec4<f32> = vec4(0.0);
@@ -2056,6 +2056,10 @@ fn cs_trace(@builtin(global_invocation_id) id: vec3<u32>) {
             }
         } else if glow_dbg < 2.5 {
             o = glow;
+        } else if glow_dbg > 3.5 {
+            // 4, raw for `core:pt_probe`: matched, its level, strength (quarters) and dim; else -1,
+            // the cast light's luma and 0.
+            o = select(vec3(-1.0, luma(direct), 0.0), PT_GLOW_DBG.xyz, PT_GLOW_DBG.w > 0.0);
         } else {
             let w = PT_GLOW_DBG.w;
             o = vec3(select(0.0, 1.0, w == 1.0), select(0.0, 1.0, w == 2.0), select(0.0, 1.0, w == 3.0)) * max(PT_GLOW_MASK_DBG, 0.2);
