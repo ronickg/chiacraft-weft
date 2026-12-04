@@ -4781,6 +4781,17 @@ const OPT_HUE_KEEP: u32 = 134u;
 const OPT_SUN_WHITE: u32 = 135u;
 // `base:look_crown_test`: far crowns' terms left out, a sweep knob (`lod_color`; 0 as made).
 const OPT_CROWN_TEST: u32 = 136u;
+// The sun's map asked off the face's own normal (`base:mat_shadow_flat`, read raw: 1 on, 0 the mapped normal,
+// the default until a run shows it; `surface_light`).
+const OPT_MAT_SHADOW_FLAT: u32 = 137u;
+// The normal map's frame from the running uv, not `fract` (`base:mat_seam_uv`, read raw: 1 on, 0 off, the
+// default until a run shows it; `mat_frame_uv`).
+const OPT_MAT_SEAM_UV: u32 = 138u;
+// `base:look_grass_reach`: how far grass and flowers stand (blocks; past the cubes' end they can't),
+// sinking into the ground over the last fifth (`vs_quad`); 0 the old far look 1 (thinned 40-96).
+const OPT_GRASS_REACH: u32 = 139u;
+// `core:view_distance` (chunks), where the cubes end.
+const OPT_VIEW: u32 = 14u;
 fn bliss_noise_on() -> bool {
     return scene.cloud_shadow.w > 0.5 && look_opt(OPT_BLISS_NOISE, 0.0) > 0.5;
 }

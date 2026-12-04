@@ -214,6 +214,12 @@ fn detect(window: [u32; 2]) -> (usize, bool) {
         let big = ["pro", "max", "ultra"].iter().any(|w| name.contains(w));
         return (if big { 2 } else { 1 }, false);
     }
+    // An RTX 20 or 30 (`older_rtx`; a 3060 Laptop has 6 GB, so High before): Medium at native size,
+    // the card Medium is aimed at (Ronald 12-04: Medium 60 fps at 1080p on a 3060 Laptop with no
+    // upscaler; upscalers are for very weak devices or for going past what the card does).
+    if older_rtx() {
+        return (1, false);
+    }
     match gpu_class() {
         1 => (1, true),
         2 if GPU_MEMORY.get() > 0 && GPU_MEMORY.get() < 3000 => (1, false),
@@ -262,7 +268,8 @@ struct Row {
 const PRESETS: [[f64; 5]; 4] = [
     // scale view lod   vsync cap
     [0.5, 6.0, 64.0, 1.0, 60.0],
-    [0.65, 8.0, 128.0, 1.0, 60.0],
+    // Medium native (Auto: 1 at 1080p; Ronald 12-04: "3060 shouldn't require [upscalers]").
+    [0.0, 8.0, 128.0, 1.0, 60.0],
     [0.0, 12.0, 192.0, 1.0, 0.0],
     [1.0, 16.0, 256.0, 1.0, 0.0],
 ];
@@ -481,11 +488,13 @@ const FEATURES: [Feature; 7] = [
         // PC run w2, 11-26: coast dE 18.3 on against 18.7 off).
         parts: &["shadows", "shadow_size", "shadow_reach", "contact", "rt_shadows", "shadow_warp"],
         steps: [
-            &[1.0, 1024.0, 64.0, 1.0, 0.0, 0.0],
-            &[1.0, 1024.0, 96.0, 1.0, 0.0, 1.0],
-            &[2.0, 2048.0, 128.0, 1.0, 1.0, 1.0],
-            &[2.0, 4096.0, 128.0, 2.0, 2.0, 1.0],
-            &[2.0, 4096.0, 128.0, 2.0, 2.0, 1.0],
+            // Low and Medium reach as far as their grass (view x 16: 96, 128), so no tuft stands
+            // unshadowed past the sharp map (12-04; 5090 alone: Medium 128 against 96 +0.09 ms).
+            &[1.0, 1024.0, 96.0, 1.0, 0.0, 0.0],
+            &[1.0, 1024.0, 128.0, 1.0, 0.0, 1.0],
+            &[2.0, 2048.0, 192.0, 1.0, 1.0, 1.0],
+            &[2.0, 4096.0, 192.0, 2.0, 2.0, 1.0],
+            &[2.0, 4096.0, 192.0, 2.0, 2.0, 1.0],
         ],
     },
     // Reflections on water and glass: the screen's, low or full; traced from High on an RTX card,
@@ -754,10 +763,12 @@ fn apply(p: usize) {
         crate::dlss::AUTO.set(false);
         ultra_extras();
     } else if GPU_DLSS_MODES.get() != 0 {
-        // DLSS is live (an RTX card): on in Auto, its mode by the screen's height and its model by
-        // the GPU (`dlss::follow_auto`), as most RTX games start (Planner from Ronald, 11-25). Off
-        // is one step back on the DLSS tab's Mode row. Elsewhere the upscaler setting as before.
-        crate::dlss::AUTO.set(true);
+        // Every RTX card at native size below Ultra: DLSS and its Auto off (Ronald 12-04: "we should
+        // not need to require upscalers, its more for super low end devices, so 3060 shouldn't
+        // require [it], only if u wanna max out maybe"; until then Auto, Quality at 1080p, Planner
+        // 11-25). Ultra keeps its DLSS (`ultra_extras`): the maxing out. The DLSS tab offers every mode.
+        crate::dlss::AUTO.set(false);
+        DLSS.set(0);
         // Ray Reconstruction is Ultra's, for the path tracer's light: left on from it, Max with
         // nothing to denoise ran it at Quality, 11.75 of its 25.9 ms, under Ultra's 20 (3060
         // Laptop, w28; from a fresh start 0.65 and 91 fps, w39).

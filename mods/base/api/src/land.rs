@@ -783,31 +783,42 @@ pub const BEACH_CONTINENT: f64 = 0.02;
 pub const SEA_SAND: i32 = 8;
 pub const SEA_SAND_DEEP: i32 = 3;
 /// The land's biome rules in the order they're tried, after the coasts and the mountains, with
-/// the bed under their water: gravel in the north and the birch woods, sand in the warm lands,
-/// mud (dirt) in the swamp.
+/// the bed under their water: one sand bed everywhere (river bed slice, 12-04: a river along two
+/// biomes took each one's bed up to their line, a straight stripe down it through the water),
+/// mud (dirt) in the swamps (`MUD_BEDS`), where trees stand in the water; its edge is broken into
+/// patches (`BED_EDGE`). The mountains' creeks and tarns keep their gravel (`land.rs` heights).
 pub const RIVER_BEDS: [(&str, &str); 15] = [
-    ("snowy_plains", "gravel"),
-    ("taiga", "gravel"),
-    ("desert", "sand"),
-    ("savanna", "sand"),
-    ("tropical_forest", "dirt"),
+    ("snowy_plains", RIVER_BED),
+    ("taiga", RIVER_BED),
+    ("desert", RIVER_BED),
+    ("savanna", RIVER_BED),
+    ("tropical_forest", RIVER_BED),
     // Before the old growth and the swamp: the redwoods take the wet coast's woods and low land.
-    ("western_redwoods", "gravel"),
+    ("western_redwoods", RIVER_BED),
     // Before the swamp: the old growth takes its low wet land too (rivers and lakes in the woods).
-    ("old_growth_forest", "sand"),
+    ("old_growth_forest", RIVER_BED),
     // The cooler swamps' patches, before the swamp and the woods and grass they cover.
-    ("zz_cypress_swamp", "dirt"),
-    ("swamp", "dirt"),
+    ("zz_cypress_swamp", MUD_BED),
+    ("swamp", MUD_BED),
     // The moor's uplands, before the woods and grass they cover.
-    ("yorkshire_moor", "gravel"),
+    ("yorkshire_moor", RIVER_BED),
     // The forest's cool end, before the forest.
-    ("woodland_hardwoods", "gravel"),
-    ("forest", "sand"),
+    ("woodland_hardwoods", RIVER_BED),
+    ("forest", RIVER_BED),
     // The cool dry fringe before the birch woods and plains (disjoint from both by humidity).
-    ("wooded_parkland", "gravel"),
-    ("birch_forest", "gravel"),
-    ("plains", "sand"),
+    ("wooded_parkland", RIVER_BED),
+    ("birch_forest", RIVER_BED),
+    ("plains", RIVER_BED),
 ];
+/// The bed under inland water outside the swamps.
+pub const RIVER_BED: &str = "sand";
+/// The swamps' bed: mud, soil their trees stand on in the water.
+pub const MUD_BED: &str = "dirt";
+/// The biomes whose water lies on `MUD_BED`.
+pub const MUD_BEDS: [&str; 2] = ["base:swamp", "base:zz_cypress_swamp"];
+/// Where mud meets sand under water, each 4 x 4 patch takes the bed of the biome up to this many
+/// blocks off (a hashed step per patch), so the line breaks into patches.
+pub const BED_EDGE: i32 = 6;
 
 /// The permanent snow (terrain-wins, 12-02: one smooth line, no longer three steps of y 146, 162
 /// and 180 by the temperature, which jumped 16-18 blocks along a range): it lies where the
@@ -2654,6 +2665,20 @@ pub fn mc_forest_biome(f: &Fields, x: i32, z: i32) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// River bed slice (12-04): one bed under inland water, mud only in the swamps, so a river
+    /// along two biomes no longer shows their line down its bed.
+    #[test]
+    fn inland_water_lies_on_one_bed_but_the_swamps() {
+        for (biome, bed) in RIVER_BEDS {
+            let swamp = MUD_BEDS.contains(&format!("base:{biome}").as_str());
+            assert_eq!(bed, if swamp { MUD_BED } else { RIVER_BED }, "{biome}'s bed");
+        }
+        for swamp in MUD_BEDS {
+            assert!(RIVER_BEDS.iter().any(|(b, _)| format!("base:{b}") == swamp), "{swamp} has no rule");
+        }
+        assert!(BED_EDGE > 0 && BED_EDGE < 16, "the edge's patches reach a little way, not across a river");
+    }
 
     #[test]
     fn the_mc_forest_mix_takes_its_shares() {
