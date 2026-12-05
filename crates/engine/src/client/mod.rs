@@ -5476,6 +5476,7 @@ impl Client {
         scene.froxels = self.sky.froxels.scene;
         scene.screen_shade = self.sky.screen_shade.scene;
         scene.sky_map = self.sky.sky_map.scene;
+        scene.sky_map[1] = self.sky.frame_look.parts;
         scene.cloud_shadow = self.sky.cloud_shadow.scene;
         scene.cloud_shadow[2] = self.cave;
         scene.cloud_shadow[3] = self.bliss_noise(gpu);

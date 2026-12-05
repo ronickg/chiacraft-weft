@@ -338,16 +338,30 @@ fn merge_cells(
         .map(|i| &children[i])
         .filter(|c| c.top != 0)
         .or_else(|| children.iter().filter(|c| c.top != 0).max_by_key(|c| c.y));
-    let (y, top, under, light) = match ground {
-        Some(g) => (g.y, g.top, g.under, g.light),
-        None => (0, 0, 0, children[0].light),
+    let (y, top, under, light, plant) = match ground {
+        Some(g) => (g.y, g.top, g.under, g.light, g.plant),
+        None => (0, 0, 0, children[0].light, 0),
+    };
+    // chiacraft (far-cover): the ground's plant is laid on the merged cell's top (`top_y`), so only
+    // where that top is the block it grew on (a slope's higher grass, not a neighbour's crown: hv65,
+    // dropping it wherever a part rose over it lost most of a terraced hill's).
+    let top_block = |c: &LodColumn| {
+        c.spans
+            .iter()
+            .filter(|s| s.top > c.y)
+            .max_by_key(|s| s.top)
+            .map_or(c.top, |s| s.block)
+    };
+    let plant = match (ground, children.iter().max_by_key(|c| c.top_y())) {
+        (Some(g), Some(high)) if plant != 0 && top_block(high) != top_block(g) => crate::server::lod_tops::NO_PLANT,
+        _ => plant,
     };
     // Bare ground (most cells): nothing to merge, nothing to allocate.
     if children
         .iter()
         .all(|c| c.spans.is_empty() && c.removed_scatter.is_empty())
     {
-        return (LodColumn { x, z, y, top, under, light, spans: Vec::new(), removed_scatter: Vec::new() }, [0; MAX_SPANS]);
+        return (LodColumn { x, z, y, top, under, light, spans: Vec::new(), removed_scatter: Vec::new(), plant }, [0; MAX_SPANS]);
     }
     // Every height where a part's span starts or ends cuts the column; with a ground, only what
     // stands over it is kept.
@@ -453,7 +467,7 @@ fn merge_cells(
     for (k, c) in cover.iter().enumerate() {
         kept[k] = (*c).min(255) as u8;
     }
-    (LodColumn { x, z, y, top, under, light, spans, removed_scatter }, kept)
+    (LodColumn { x, z, y, top, under, light, spans, removed_scatter, plant }, kept)
 }
 
 /// chiacraft (lod-ab step 2, `core:lod_crowns`): a merged column's trees. A trunk with a crown
@@ -516,6 +530,7 @@ mod tests {
                 .map(|&(bottom, top, block)| Span { bottom, top, block, light: 0 })
                 .collect(),
             removed_scatter: Vec::new(),
+            plant: 0,
         })
     }
 

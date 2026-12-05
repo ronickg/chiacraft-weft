@@ -226,6 +226,11 @@ pub static LOOK_PT_LAMP_HUE: Config<f32> = Config::named("look_pt_lamp_hue");
 /// at Remix's own grade the demo's amethyst burns white at its core and blooms, ours showed its
 /// texture and passed hardly any of Remix's bloom threshold (d27).
 pub static LOOK_PT_GLOW_REMIX: Config<f32> = Config::named("look_pt_glow_remix");
+/// A debug view of why a traced surface is bright (`look_pt_glow_dbg` in the pack's
+/// `pathtrace.wgsl`): 1 own glow against cast light, 2 the glow raw, 3 which cell rule matched,
+/// 4 raw numbers for `core:pt_probe`; 0 off.
+/// Option 167.
+pub static LOOK_PT_GLOW_DBG: Config<f32> = Config::named("look_pt_glow_dbg");
 /// With `look_pt_glow_remix` on, how far its light's colour is pushed past its texture's, its
 /// brightness kept: the colour's distance from its grey times 1 + this. 0 as made (the texture's).
 /// Remix's amethyst lights the storeroom's pale planks at saturation 0.65, ours 0.29 at the same
@@ -535,6 +540,13 @@ pub static LOOK_CROWN_TEST: Config<f32> = Config::named("look_crown_test");
 /// the fog's and air's (the shafts under it). Look.wgsl `RAIN_CLOUD_SUN`, `RAIN_AIR_SUN`.
 pub static LOOK_RAIN_CLOUD_SUN: Config<f32> = Config::named("look_rain_cloud_sun");
 pub static LOOK_RAIN_AIR_SUN: Config<f32> = Config::named("look_rain_air_sun");
+/// The cloud shadow read from its once-a-frame map of each layer's plane where the land is lit from the
+/// physical sky (cloud-cost, 12-04: the same values, three taps for ~130 hashes a pixel and a fog step);
+/// 1 (or unset) on, 0.5 off: worked out from the noise per pixel, as before, for the A/B. Look.wgsl
+/// `bc_map_on`.
+pub static LOOK_CLOUD_SHADOW_MAP: Config<f32> = Config::named("look_cloud_shadow_map");
+/// The frame look's nine looks a thread each (`fs_frame_look_parts`): 1 or unset on, 0.5 the one texel's serial marches (A/B).
+pub static LOOK_FRAME_LOOK_PARTS: Config<f32> = Config::named("look_frame_look_parts");
 /// The sun's map asked off the face's own normal, not the normal map's (the slate's dashed grout rows, 11-29):
 /// the lookup's normal offset (`shadow_in`) followed each mapped texel's tilt, so texels with steep bevels
 /// read the map a little elsewhere and crossed its texels' stairs in dashes. Bliss's shadow fix moves out
@@ -644,7 +656,7 @@ pub const OPTIONS: &str = "base:look_exposure, base:look_sun, base:look_sun_warm
 base:look_contrast, base:look_saturation, base:look_shade, base:look_haze, base:look_fog, base:night_light, base:night_moon, \
 base:look_canopy, base:look_shafts, core:view_distance, base:look_storybook, base:fx_night_sky, base:fx_shooting_stars, \
 base:moon_size, base:fx_glow, base:fx_biome_air, base:fx_sparkle, base:look_curve, base:look_bloom, base:look_auto_exposure, base:look_sky_light, base:look_foliage_test, base:look_white, base:look_ao_test, base:look_sharpen, base:look_leaf_sun, base:look_leaf_holes, base:look_leaf_light, base:look_debug, base:look_sky_hue, base:look_exposure_abs, base:look_split_warm, base:look_evening_mist, base:look_bloom_add, base:look_cirrus_off, base:look_glare, base:look_ao_power, base:look_water_absorb, base:look_water_foam, base:look_water_mirror, base:look_twilight, base:look_water_body, base:look_low_air, base:look_haze_sun, base:look_sun_glow, base:look_evening_away, base:look_mist_tint, base:look_low_sun_keep, base:look_evening_shade, base:look_air_fade, base:look_glow_fill, base:look_mist_dawn_tint, base:look_mist_domes, base:look_horizon_lift, base:look_sun_disc, base:look_dawn_sky, base:look_bank_dense, base:look_bank_sun, base:look_bank_shade, base:look_shadow_reach, base:look_bank_fall, base:look_bank_edge, base:look_bank_top, base:look_mist_steps, base:look_sky_lobe, base:look_chain, base:look_sky_phys, base:look_fog_one, base:look_chain_night, base:look_weather, base:look_rain_dark, base:look_rain_mirror, base:look_cave_fog, base:look_remix_grade, base:look_pcss, base:look_contact_sun, base:look_ssao, base:look_remix_units, base:look_pt_glow, base:look_pt_lamp_hue, base:look_pt_glow_remix, base:look_pt_glow_sat, base:look_pt_metal_diffuse, base:look_pt_lamp_air, base:look_remix_sun, base:mat_normals, base:mat_specular, base:mat_pom, base:mat_pom_depth, base:mat_pt_maps, base:mat_sss, base:mat_pom_sharp, base:look_exposure_fixed, base:look_air_sky, base:look_cloud_l1, base:look_cloud_l0, base:look_cloud_l1_density, base:look_air_haze, base:look_fog_amt, base:look_fog_sky, base:look_atm_multi, base:look_atm_bg, base:look_ground_sky, base:look_cloud_fbm, base:look_atm_bliss, base:look_land_sun_at, base:look_pt_glow_level, base:look_pt_cache_frames, base:look_pt_bounces, base:look_remix_local_px, base:look_pt_glow_cell, base:look_pt_sky_seen, base:look_pt_firefly, base:look_remix_exposure, base:look_pt_lamp_remix, \
-base:look_fog_px, base:look_cloud_cut, base:look_fog_cloud_span, base:mat_sky_bliss, base:look_cloud_clock, base:look_cloud_day, base:look_fog_still, base:look_sharpen_first, base:look_bliss_noise, base:mat_sun_bliss, base:look_cloud_small, base:mat_pom_deep, base:look_hejl_white, base:look_exposure_lift, base:look_hue_keep, base:look_sun_white, base:look_crown_test, base:mat_shadow_flat, base:mat_seam_uv, base:look_grass_reach, base:look_pt_glass_remix, base:look_pt_sky_dome, base:look_remix_meter, base:look_pt_open_traced, base:look_pt_rough_remix, base:look_remix_clouds, base:look_remix_fade, base:look_pt_amethyst_remix, base:look_remix_rain, base:look_pt_sss_remix, base:look_pt_emit_remix, base:look_remix_air, base:look_rt_alpha_exact, base:look_sun_cone, base:look_pt_lamp_hot, base:look_pt_sss_walk, base:look_pt_lamp_sphere, base:look_pt_cutout_drawn, base:reserved_158, base:reserved_159, base:fx_fire, base:look_dark_rooms, base:look_dark_nights, base:look_rain_cloud_sun, base:look_rain_air_sun";
+base:look_fog_px, base:look_cloud_cut, base:look_fog_cloud_span, base:mat_sky_bliss, base:look_cloud_clock, base:look_cloud_day, base:look_fog_still, base:look_sharpen_first, base:look_bliss_noise, base:mat_sun_bliss, base:look_cloud_small, base:mat_pom_deep, base:look_hejl_white, base:look_exposure_lift, base:look_hue_keep, base:look_sun_white, base:look_crown_test, base:mat_shadow_flat, base:mat_seam_uv, base:look_grass_reach, base:look_pt_glass_remix, base:look_pt_sky_dome, base:look_remix_meter, base:look_pt_open_traced, base:look_pt_rough_remix, base:look_remix_clouds, base:look_remix_fade, base:look_pt_amethyst_remix, base:look_remix_rain, base:look_pt_sss_remix, base:look_pt_emit_remix, base:look_remix_air, base:look_rt_alpha_exact, base:look_sun_cone, base:look_pt_lamp_hot, base:look_pt_sss_walk, base:look_pt_lamp_sphere, base:look_pt_cutout_drawn, base:reserved_158, base:reserved_159, base:fx_fire, base:look_dark_rooms, base:look_dark_nights, base:look_rain_cloud_sun, base:look_rain_air_sun, base:look_cloud_shadow_map, base:look_frame_look_parts, base:look_pt_glow_dbg";
 
 /// The settings of `OPTIONS` baked into the world shader (`bake` in `pack.cfg`, the engine's
 /// `packs::bake_slots`): composed with their values as constants (`BAKE_OPT_<slot>` in
@@ -811,6 +823,7 @@ pub fn register(r: &mut Registry) {
     crate::developer::page(r.config(&LOOK_PT_LAMP_HUE).float(0.0, 0.0, 1.0));
     // (Our `look_pt_glow` 2 is about 226 of Remix's units for a level-5 light: 4-64 were dimmer, d28.)
     crate::developer::page(r.config(&LOOK_PT_GLOW_REMIX).float(0.0, 0.0, 8192.0));
+    crate::developer::page(r.config(&LOOK_PT_GLOW_DBG).float(0.0, 0.0, 4.0).step(1.0));
     crate::developer::page(r.config(&LOOK_PT_GLOW_SAT).float(0.0, 0.0, 4.0));
     crate::developer::page(r.config(&LOOK_PT_GLOW_LEVEL).float(0.0, 0.0, 4.0));
     crate::developer::page(r.config(&LOOK_PT_CACHE_FRAMES).float(24.0, 4.0, 4096.0));
@@ -902,6 +915,8 @@ pub fn register(r: &mut Registry) {
     crate::developer::page(r.config(&LOOK_CROWN_TEST).float(0.0, 0.0, 4095.0));
     crate::developer::page(r.config(&LOOK_RAIN_CLOUD_SUN).float(0.0, 0.0, 1.0));
     crate::developer::page(r.config(&LOOK_RAIN_AIR_SUN).float(0.0, 0.0, 1.0));
+    crate::developer::page(r.config(&LOOK_CLOUD_SHADOW_MAP).float(0.0, 0.0, 1.0));
+    crate::developer::page(r.config(&LOOK_FRAME_LOOK_PARTS).float(0.0, 0.0, 1.0));
     crate::developer::page(r.config(&MAT_SHADOW_FLAT).float(0.0, 0.0, 1.0));
     crate::developer::page(r.config(&MAT_SEAM_UV).float(0.0, 0.0, 1.0));
     crate::developer::page(r.config(&LOOK_GRASS_REACH).float(1024.0, 0.0, 1024.0));
