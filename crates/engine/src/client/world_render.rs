@@ -2293,8 +2293,8 @@ impl WorldRenderer {
         // before). Leaving the switch out too looped: each frame asked again and got the plain
         // shader (RTX parity d135, 11-29: 227 reloads in 213 s, the memory churning).
         let rt = self.rt_wanted && self.rt.is_some() && self.rt_pack && (behind || switch || self.rt_compiled);
-        // chiacraft: the path tracer only with `core:path_traced` on (the Ultra + RTX preset turns it
-        // on): with RT shadows alone its `cs_trace` (~5 GB of driver memory) and radiance cache
+        // chiacraft: the path tracer only with `core:path_traced` on (its own switch, off by
+        // default): with RT shadows alone its `cs_trace` (~5 GB of driver memory) and radiance cache
         // compiled for nothing (3060 laptop, 11-29).
         let pt = rt && rt::pt_setting();
         let ground = crate::settings::ground_map();

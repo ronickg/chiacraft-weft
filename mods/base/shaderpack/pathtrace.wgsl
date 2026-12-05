@@ -295,8 +295,41 @@ fn pt_cone_lod(b: RtHit, dir: vec3<f32>, spread: f32) -> f32 {
 // bounce's hit gets a floor, path regularisation, so a sharp highlight met by a random ray doesn't
 // sparkle frame to frame; a mirror's hit its own).
 fn pt_lit(b: RtHit, l: vec3<f32>, u: vec2<f32>, dir: vec3<f32>, a_min: f32, detail: u32, spread: f32) -> vec3<f32> {
-    let c = pt_cached(b.world, b.n, length(b.rel), u);
+    var c = pt_cached(b.world, b.n, length(b.rel), u);
+    c = vec4(c.rgb * pt_cache_gain(pt_albedo(b)), c.a);
     return pt_lit_with(b, l, c, dir, a_min, detail, spread);
+}
+
+// `base:look_pt_cache_bounces` (178, 4 as made): the radiance cache's light at a bounce's hit as N bounces of
+// RTX Remix's path (`pathMaxBounces` N) bring it, not without end. The cache holds the light
+// coming in at a surface, itself lit by the cache, so read back here its loop gives the light at a
+// pixel 1 / (1 - a) times its first bounce's for albedo a: 11 for blue ice's 0.91 blue against 2 for
+// its 0.5 red, and the ice cave's light came out pure blue (ptr_dg, 12-05). With the cache read
+// weighted g, the loop gives 1 / (1 - g a); N bounces give S = 1 + a + ... + a^(N-1), so
+// g = (1 - 1 / S) / a per channel: at N 4 blue ice's blue 0.91 -> loop gain 0.71 (S 3.49), a 0.5
+// albedo's 0.47 (S 1.88), a dark one's barely moved; N 1 none past the pixel's own bounce. A
+// steady-state match (between fills a cell keeps the cap's sum). Remix's Russian roulette is
+// unbiased and leaves the sum as it is, so the cap alone is matched.
+const OPT_PT_CACHE_BOUNCES: u32 = 178u;
+// `base:look_pt_cache_lamps` (179, 1 as made since ptr_9): the radiance cache's fill lights the surface its ray
+// meets by the traced lamps, not its lightmap's block light (Remix's paths take every bounce's light
+// from its emitters). As made the cache held the lightmap's: an amethyst's level 5 in the torch's warm
+// colour, a lantern's 15, so the night storeroom stayed the lanterns' orange whatever its traced
+// lights did (ptr_5: lanterns at half strength and `look_pt_amethyst_remix` 0-2 moved it under 0.2 %).
+const OPT_PT_CACHE_LAMPS: u32 = 179u;
+fn pt_cache_lamps() -> bool {
+    return fantasy_opt(OPT_PT_CACHE_LAMPS) > 0.5;
+}
+fn pt_cache_gain(albedo: vec3<f32>) -> vec3<f32> {
+    let n = round(fantasy_opt(OPT_PT_CACHE_BOUNCES));
+    // (The white furnace, debug 32, keeps its endless loop: all white at 1.)
+    if n < 1.0 || pt.debug == 32u {
+        return vec3(1.0);
+    }
+    let a = clamp(albedo, vec3(1e-3), vec3(0.999));
+    // S = (1 - a^N) / (1 - a): the N terms a^0 .. a^(N-1).
+    let s = (vec3(1.0) - pow(a, vec3(n))) / (vec3(1.0) - a);
+    return (vec3(1.0) - vec3(1.0) / s) / a;
 }
 // `pt_lit` with the surface's indirect light given (`c`, a: 1 to use it, 0 the lightmap's sky):
 // the cache's, or a ray of its own (`base:look_pt_bounces` 2).
@@ -1183,6 +1216,9 @@ var<private> PT_NEE_DBG: vec3<f32> = vec3(0.0);
 // red a near pixel's on the same block, magenta one on another block), a quarter bright when its
 // shadow ray found it hidden.
 var<private> PT_RES_SRC: vec3<f32> = vec3(0.0);
+// What of the drawn lamp's light its shadow ray let through (`rt_through`): stained glass on the
+// way colours it (remix-gap: lamp light through glass); `pt_block_direct` takes it on its light.
+var<private> PT_LAMP_THROUGH: vec3<f32> = vec3(1.0);
 
 fn pt_nee_tests(world: vec3<f32>, n: vec3<f32>, ng: vec3<f32>, lamp: PtLamp) -> vec3<f32> {
     let l = lamp.word;
@@ -1210,8 +1246,8 @@ fn pt_res_sees(world: vec3<f32>, rel: vec3<f32>, ng: vec3<f32>, lift: vec3<f32>,
         to += ng * (behind + 0.05);
     }
     let dist = length(to);
-    let hit = rt_hit(rel + lift, to / max(dist, 1e-4), max(dist - select(0.6, 0.9, small), 0.0), 0.0);
-    return !(hit.hit && !hit.clear);
+    let through = rt_through(rel + lift, to / max(dist, 1e-4), max(dist - select(0.6, 0.9, small), 0.0));
+    return max(through.r, max(through.g, through.b)) > 0.0;
 }
 
 // The face a reservoir is for: its block's low 9 bits an axis, the face's way (1-6).
@@ -1239,6 +1275,12 @@ fn pt_res_diff(theirs: u32, mine: u32) -> vec3<i32> {
 // it keeps and reuses (`0xffffffff` none: the bounce's surface), `pix` that pixel; `most` the
 // luminance a field of lamps' light may sum to there (`PT_NEE_SUM`).
 fn pt_block_direct(world: vec3<f32>, rel: vec3<f32>, n: vec3<f32>, ng: vec3<f32>, lift: vec3<f32>, px: vec2<f32>, at: u32, pix: vec2<i32>, most: f32) -> vec4<f32> {
+    PT_LAMP_THROUGH = vec3(1.0);
+    let e = pt_block_direct_drawn(world, rel, n, ng, lift, px, at, pix, most);
+    return vec4(e.rgb * PT_LAMP_THROUGH, e.a);
+}
+
+fn pt_block_direct_drawn(world: vec3<f32>, rel: vec3<f32>, n: vec3<f32>, ng: vec3<f32>, lift: vec3<f32>, px: vec2<f32>, at: u32, pix: vec2<i32>, most: f32) -> vec4<f32> {
     let reuse = at != 0xffffffffu && (pt.flags & 2u) != 0u;
     PT_RES_M = 0.0;
     PT_REACH_MC = vec3(0.0);
@@ -1554,14 +1596,15 @@ fn pt_block_direct(world: vec3<f32>, rel: vec3<f32>, n: vec3<f32>, ng: vec3<f32>
         let enter = max(t0.x, max(t0.y, t0.z));
         reach = clamp(enter - 0.01, 0.0, reach);
     }
-    let hit = rt_hit(rel + lift, dir, reach, 0.0);
-    if hit.hit && !hit.clear {
+    let through = rt_through(rel + lift, dir, reach);
+    if max(through.r, max(through.g, through.b)) <= 0.0 {
         if keep && (pt.flags & 16u) != 0u && !det {
             pt_res[at] = vec4(kept.xy, bitcast<u32>(0.0), kept.w);
         }
         PT_RES_SRC *= 0.25;
         return vec4(0.0, 0.0, 0.0, 1.0);
     }
+    PT_LAMP_THROUGH = through;
     if lr.w > 0.0 {
         // The Remix campfire's or crystal's light (`pt_lamp_remix`): uncapped, near the lightmap too.
         PT_REACH_MC = vec3(1e4);
@@ -1689,8 +1732,8 @@ fn pt_lamp_air(rel: vec3<f32>, px: vec2<f32>) -> vec3<f32> {
         let to = pt_lamp_mid(y) - world;
         let d2 = dot(to, to);
         let d = sqrt(d2);
-        let hit = rt_hit(at_rel, to / max(d, 1e-4), max(d - select(0.55, 0.9, small), 0.0), 0.0);
-        if hit.hit && !hit.clear {
+        let through = rt_through(at_rel, to / max(d, 1e-4), max(d - select(0.55, 0.9, small), 0.0));
+        if max(through.r, max(through.g, through.b)) <= 0.0 {
             continue;
         }
         let level = vec3(f32((l >> 18u) & 15u), f32((l >> 22u) & 15u), f32((l >> 26u) & 15u));
@@ -1705,7 +1748,7 @@ fn pt_lamp_air(rel: vec3<f32>, px: vec2<f32>) -> vec3<f32> {
         }
         // Its weight: the candidates' mean weight over the kept one's target.
         let ris = w_sum / (f32(PT_AIR_CANDIDATES) * y_p);
-        let one = light * ris;
+        let one = light * through * ris;
         sum += one * min(1.0, PT_NEE_MAX / max(max(one.r, max(one.g, one.b)), 1e-4));
     }
     return sum * (k * 0.25 * span / f32(PT_AIR_STEPS) * pt.emissive);
@@ -1915,6 +1958,7 @@ fn cs_trace(@builtin(global_invocation_id) id: vec3<u32>) {
     // Diffuse. The world's light (its sky light from the lightmap); the sky's share of it, as the
     // lightmap gives it (already lowered under cover) and as the open sky would give it.
     let lit = pt_light_on(n, h.light, sun, h.world, h.rel);
+    let lit_sun = LIGHT_SUN;
     if pt.debug == 9u {
         pt_out[at] = vec4(lit, 1.0);
         return;
@@ -2084,6 +2128,22 @@ fn cs_trace(@builtin(global_invocation_id) id: vec3<u32>) {
         var in2 = vec3(0.0);
         if b2.hit {
             in2 = pt_lit(b2, l, pt_noise(px + vec2(41.0, 13.0)), d2, 0.3, 0u, 0.0);
+            // `base:look_pt_cache_lamps` (179): the surface this ray meets lit by the traced lamps
+            // (`pt_block_direct`, its own shadow ray) in place of its lightmap's block light, and a lamp's
+            // own block met giving its glow, as the first bounce does (`core:pt_bounce_lights`).
+            if pt_cache_lamps() && pt.emissive > 0.0 {
+                let b2_alb = pt_albedo(b2);
+                in2 += b2_alb * pt_glow(b2.world, b2.n, b2_alb, b2.layer, b2.uv);
+                let b2_block = max(light_on(b2.n, vec4(0.0, b2.light.yzw), 0.0, 1.0, b2.world, b2.rel) - light_on(b2.n, vec4(0.0), 0.0, 1.0, b2.world, b2.rel), vec3(0.0));
+                if max(b2_block.r, max(b2_block.g, b2_block.b)) > 1e-4 || pt_reach_on() {
+                    PT_NEAR_BLOCK = b2_block;
+                    PT_NEAR_ON = true;
+                    let e2 = pt_block_direct(b2.world, b2.rel, b2.n, b2.n, b2.n * 0.02, px + vec2(71.0, 89.0), 0xffffffffu, vec2(0), pt_reach_most(b2_block));
+                    if e2.a > 0.5 {
+                        in2 += b2_alb * (e2.rgb - b2_block);
+                    }
+                }
+            }
         } else if sky_dome_k() > 0.0 {
             // `base:look_pt_sky_dome`: the sky this ray meets, as a missed primary bounce reads it.
             in2 = pt_sky_miss(d2, b.world, b.rel);
@@ -2140,20 +2200,9 @@ fn cs_trace(@builtin(global_invocation_id) id: vec3<u32>) {
             // over the sun's disc as the front sun's (`rt_sun_soft`, its own jitter): one ray to the
             // disc's middle, with the exact alpha cut, lit the same few texels every frame and none
             // round them, a standing speckle on the leaves that TAA keeps (RTX parity d152).
-            // `base:look_pt_sss_walk` (155, 0 as made): the ray starts from a point walked inside the
-            // block, new each frame, a quarter block (x the setting) either way in the face's plane
-            // and up to a quarter in: a leaves block is a volume of leaves, light through it spreads
-            // (RTX Remix walks its leaves' 0.75 slab), and the frames average it over that patch. From
-            // just behind the face a straight line of holes through the cube leaves behind lit the
-            // same texel every frame, too narrow for the sun's disc to move (d153-d154).
-            var back_o = h.rel - lift;
-            let walk = sss_walk();
-            if walk > 0.0 {
-                let u = pt_noise(px + vec2(71.0, 13.0));
-                let t1 = normalize(cross(ng, select(vec3(0.0, 1.0, 0.0), vec3(1.0, 0.0, 0.0), abs(ng.y) > 0.9)));
-                let t2 = cross(ng, t1);
-                back_o += ((t1 * (u.x - 0.5) + t2 * (u.y - 0.5)) * 0.5 - ng * pt_noise(px + vec2(5.0, 83.0)).x * 0.25) * walk;
-            }
+            // From just behind the face (a walk inside the block, `look_pt_sss_walk`, was tried at
+            // d153-d154 and taken out 12-05: 0 as made stayed).
+            let back_o = h.rel - lift;
             let back = rt_sun_soft(back_o, -ng, l, false, sun_cone(), px + vec2(17.0, 29.0), false) * cloud_shadow(h.rel);
             if max(back.r, max(back.g, back.b)) > 0.0 {
                 if sss_remix {
@@ -2239,7 +2288,18 @@ fn cs_trace(@builtin(global_invocation_id) id: vec3<u32>) {
         let added = rain_on_ground(vec3(0.0), n, h.rel, h.world, h.light.x, leafy);
         let k = rain_on_ground(vec3(1.0), n, h.rel, h.world, h.light.x, leafy) - added;
         diffuse *= k;
-        specular = specular * k + added / max(s_alb, vec3(1e-3));
+        specular *= k;
+        // What it adds (the sky mirrored by the wet face) rides the specular light, which the
+        // denoisers multiply back by the specular albedo. A face without material maps (F0 0: snow,
+        // most leaves) has a specular albedo near 0 or under it (Karis's fit at high roughness), so
+        // there it was lost while the factor still darkened the diffuse: traced rainy snow came out
+        // 0.44 of the world's and orange-brown, cherry leaves dark red (ptr_5, 12-05). There it
+        // rides the diffuse light over the albedo instead.
+        if max(s_alb.r, max(s_alb.g, s_alb.b)) > 0.02 {
+            specular += added / s_alb;
+        } else {
+            diffuse += added / max(albedo, vec3(0.02));
+        }
     }
     if (pt.debug != 0u && pt.debug < 7u) || (pt.debug >= 14u && pt.debug != 24u) {
         var out = vec3(0.0);
@@ -2258,6 +2318,11 @@ fn cs_trace(@builtin(global_invocation_id) id: vec3<u32>) {
             // world's light (`lit - sky_part`: the sun, the lightmap's block light, the floor).
             case 17u: { out = indirect * 0.25; }
             case 18u: { out = (lit - sky_part) * 0.25; }
+            // 34-36 (the rainy snow, 12-05), as light at a quarter: 34 the sun's part of `lit`, 35 the
+            // lightmap's sky part taken out (`sky_part`), 36 the open sky's (`sky_open`).
+            case 34u: { out = lit_sun * 0.25; }
+            case 35u: { out = sky_part * 0.25; }
+            case 36u: { out = sky_open * 0.25; }
             // 19: the lamps' light as traced (`core:pt_emissive`; the lightmap's where none reaches).
             case 19u: { out = direct; }
             // 20: the draws the lamps' reservoir stood for (ReSTIR): black 0, white `PT_RES_CAP`.

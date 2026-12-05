@@ -225,6 +225,10 @@ pub static LOOK_PT_LAMP_HUE: Config<f32> = Config::named("look_pt_lamp_hue");
 /// ours), by its texels' brightness, in place of `look_pt_glow`'s. 0 as made (`look_pt_glow`'s):
 /// at Remix's own grade the demo's amethyst burns white at its core and blooms, ours showed its
 /// texture and passed hardly any of Remix's bloom threshold (d27).
+/// 1024 as made since ptr_9 (12-05), with `look_pt_glow_level` 2, `core:pt_nee_near_cap` 0 and
+/// `look_pt_cache_lamps` 1 (d90's set): as made at 0 every traced lamp took the lightmap's colour, the
+/// amethyst's untinted 5 a torch's warm, and the night storeroom stayed orange (79, 32, 11 against
+/// Remix's 58, 26, 38; with the set 53, 24, 21; the nave by day the same to 1 %).
 pub static LOOK_PT_GLOW_REMIX: Config<f32> = Config::named("look_pt_glow_remix");
 /// A debug view of why a traced surface is bright (`look_pt_glow_dbg` in the pack's
 /// `pathtrace.wgsl`): 1 own glow against cast light, 2 the glow raw, 3 which cell rule matched,
@@ -262,6 +266,19 @@ pub static LOOK_PT_CACHE_FRAMES: Config<f32> = Config::named("look_pt_cache_fram
 /// its bounce meets lit with the radiance cache for the rest; 2 a second ray from there (the demo's
 /// `pathMaxBounces` is 4 on Ultra, 2 below). Option 99.
 pub static LOOK_PT_BOUNCES: Config<f32> = Config::named("look_pt_bounces");
+/// In the path tracer, the bounces the radiance cache's light stands for (slot 178; remix-gap row 2):
+/// 0 the cache reading itself back without end (SHaRC's), so under a bright albedo all
+/// the light became that albedo's colour (the ice cave: blue ice at 0.9 blue made its light pure
+/// blue, R 0 G 1/255, and the texture gone, ptr_dg 12-05; Remix's own walls G 14, floor 54). N:
+/// as RTX Remix's `pathMaxBounces` N (4 on Ultra): the cache's feedback weighted per channel so
+/// the light at a pixel sums N bounces (`pt_cache_gain`). 4 as made (ptr_4, 12-05: the ice cave's
+/// wall G/B 0.02 -> 0.08 against Remix's 0.12, its texture's spread 4 -> 12 against 25; the nave and
+/// the storeroom the same to 0.1 %).
+pub static LOOK_PT_CACHE_BOUNCES: Config<f32> = Config::named("look_pt_cache_bounces");
+/// Option 179: the path tracer's radiance cache lights the surfaces its fill rays meet by the traced
+/// lamps instead of their lightmap's block light (1 as made since ptr_9). The lightmap gave the cache every lamp in
+/// a torch's warm colour, so the storeroom's amethysts lit nothing purple (ptr_5).
+pub static LOOK_PT_CACHE_LAMPS: Config<f32> = Config::named("look_pt_cache_lamps");
 /// Under the Remix grade (`look_remix_grade` 1), where its local tonemap reads the light that sets
 /// each of the three exposures' weights: 0 the bloom's blur round the pixel (as made, wide), 1 the
 /// pixel's own, between a mix. Remix weighs from mip 3 up and fits the result back with guided
@@ -392,13 +409,8 @@ pub static LOOK_SUN_CONE: Config<f32> = Config::named("look_sun_cone");
 /// a torch's pool about 13x dimmer at its foot than the inverse square (rt-accuracy s2); 1000 lifts
 /// the plateau. For Ronald's before/after: the default stays until he picks.
 pub static LOOK_PT_LAMP_HOT: Config<f32> = Config::named("look_pt_lamp_hot");
-/// Option 155: in the path tracer, the subsurface back-ray's start walked inside the block each frame
-/// (a leaves block is a volume of leaves, and light through it spreads, as RTX Remix walks its leaves'
-/// 0.75 slab): 1 is a quarter block either way in the face's plane and up to a quarter block in. 0 as
-/// made: from just behind the face, where a straight line of holes through the cube leaves behind it
-/// lit the same few texels every frame, a standing speckle (d154, the nave's leaf mass: 75 dots,
-/// Remix 0).
-pub static LOOK_PT_SSS_WALK: Config<f32> = Config::named("look_pt_sss_walk");
+/// Option 155: free (`base:reserved_155`): `look_pt_sss_walk`, the subsurface back-ray's start walked
+/// inside the block, was taken out on 12-05 (pt-resume; d154: its 0 as made stayed).
 /// Option 156: under path tracing, a flame (torch, candle) as a sphere light of this radius in blocks,
 /// sampled by solid angle: the exact inverse square outside it, its own radiance inside, no plateau,
 /// no per-draw cap and no near cap on a flame's light (glowing blocks keep theirs). 0.09 as made, a
@@ -674,7 +686,7 @@ pub const OPTIONS: &str = "base:look_exposure, base:look_sun, base:look_sun_warm
 base:look_contrast, base:look_saturation, base:look_shade, base:look_haze, base:look_fog, base:night_light, base:night_moon, \
 base:look_canopy, base:look_shafts, core:view_distance, base:look_storybook, base:fx_night_sky, base:fx_shooting_stars, \
 base:moon_size, base:fx_glow, base:fx_biome_air, base:fx_sparkle, base:look_curve, base:look_bloom, base:look_auto_exposure, base:look_sky_light, base:look_foliage_test, base:look_white, base:look_ao_test, base:look_sharpen, base:look_leaf_sun, base:look_leaf_holes, base:look_leaf_light, base:look_debug, base:look_sky_hue, base:look_exposure_abs, base:look_split_warm, base:look_evening_mist, base:look_bloom_add, base:look_cirrus_off, base:look_glare, base:look_ao_power, base:look_water_absorb, base:look_water_foam, base:look_water_mirror, base:look_twilight, base:look_water_body, base:look_low_air, base:look_haze_sun, base:look_sun_glow, base:look_evening_away, base:look_mist_tint, base:look_low_sun_keep, base:look_evening_shade, base:look_air_fade, base:look_glow_fill, base:look_mist_dawn_tint, base:look_mist_domes, base:look_horizon_lift, base:look_sun_disc, base:look_dawn_sky, base:look_bank_dense, base:look_bank_sun, base:look_bank_shade, base:look_shadow_reach, base:look_bank_fall, base:look_bank_edge, base:look_bank_top, base:look_mist_steps, base:look_sky_lobe, base:look_chain, base:look_sky_phys, base:look_fog_one, base:look_chain_night, base:look_weather, base:look_rain_dark, base:look_rain_mirror, base:look_cave_fog, base:look_remix_grade, base:look_pcss, base:look_contact_sun, base:look_ssao, base:look_remix_units, base:look_pt_glow, base:look_pt_lamp_hue, base:look_pt_glow_remix, base:look_pt_glow_sat, base:look_pt_metal_diffuse, base:look_pt_lamp_air, base:look_remix_sun, base:mat_normals, base:mat_specular, base:mat_pom, base:mat_pom_depth, base:mat_pt_maps, base:mat_sss, base:mat_pom_sharp, base:look_exposure_fixed, base:look_air_sky, base:look_cloud_l1, base:look_cloud_l0, base:look_cloud_l1_density, base:look_air_haze, base:look_fog_amt, base:look_fog_sky, base:look_atm_multi, base:look_atm_bg, base:look_ground_sky, base:look_cloud_fbm, base:look_atm_bliss, base:look_land_sun_at, base:look_pt_glow_level, base:look_pt_cache_frames, base:look_pt_bounces, base:look_remix_local_px, base:look_pt_glow_cell, base:look_pt_sky_seen, base:look_pt_firefly, base:look_remix_exposure, base:look_pt_lamp_remix, \
-base:look_fog_px, base:look_cloud_cut, base:look_fog_cloud_span, base:mat_sky_bliss, base:look_cloud_clock, base:look_cloud_day, base:look_fog_still, base:look_sharpen_first, base:look_bliss_noise, base:mat_sun_bliss, base:look_cloud_small, base:mat_pom_deep, base:look_hejl_white, base:look_exposure_lift, base:look_hue_keep, base:look_sun_white, base:look_crown_test, base:mat_shadow_flat, base:mat_seam_uv, base:look_grass_reach, base:look_pt_glass_remix, base:look_pt_sky_dome, base:look_remix_meter, base:look_pt_open_traced, base:look_pt_rough_remix, base:look_remix_clouds, base:look_remix_fade, base:look_pt_amethyst_remix, base:look_remix_rain, base:look_pt_sss_remix, base:look_pt_emit_remix, base:look_remix_air, base:look_rt_alpha_exact, base:look_sun_cone, base:look_pt_lamp_hot, base:look_pt_sss_walk, base:look_pt_lamp_sphere, base:look_pt_cutout_drawn, base:reserved_158, base:reserved_159, base:fx_fire, base:look_dark_rooms, base:look_dark_nights, base:look_rain_cloud_sun, base:look_rain_air_sun, base:look_cloud_shadow_map, base:look_frame_look_parts, base:look_pt_glow_dbg, base:look_glow_core, base:fog_strength, base:fx_motion_blur, base:fx_dof, base:reserved_172, base:reserved_173, base:reserved_174, base:reserved_175, base:look_glow_flame, base:reserved_177, base:reserved_178, base:reserved_179, base:look_cloud_cover_map, base:look_fog_hoist";
+base:look_fog_px, base:look_cloud_cut, base:look_fog_cloud_span, base:mat_sky_bliss, base:look_cloud_clock, base:look_cloud_day, base:look_fog_still, base:look_sharpen_first, base:look_bliss_noise, base:mat_sun_bliss, base:look_cloud_small, base:mat_pom_deep, base:look_hejl_white, base:look_exposure_lift, base:look_hue_keep, base:look_sun_white, base:look_crown_test, base:mat_shadow_flat, base:mat_seam_uv, base:look_grass_reach, base:look_pt_glass_remix, base:look_pt_sky_dome, base:look_remix_meter, base:look_pt_open_traced, base:look_pt_rough_remix, base:look_remix_clouds, base:look_remix_fade, base:look_pt_amethyst_remix, base:look_remix_rain, base:look_pt_sss_remix, base:look_pt_emit_remix, base:look_remix_air, base:look_rt_alpha_exact, base:look_sun_cone, base:look_pt_lamp_hot, base:reserved_155, base:look_pt_lamp_sphere, base:look_pt_cutout_drawn, base:reserved_158, base:reserved_159, base:fx_fire, base:look_dark_rooms, base:look_dark_nights, base:look_rain_cloud_sun, base:look_rain_air_sun, base:look_cloud_shadow_map, base:look_frame_look_parts, base:look_pt_glow_dbg, base:look_glow_core, base:fog_strength, base:fx_motion_blur, base:fx_dof, base:reserved_172, base:reserved_173, base:reserved_174, base:reserved_175, base:look_glow_flame, base:reserved_177, base:look_pt_cache_bounces, base:look_pt_cache_lamps, base:look_cloud_cover_map, base:look_fog_hoist";
 
 /// The settings of `OPTIONS` baked into the world shader (`bake` in `pack.cfg`, the engine's
 /// `packs::bake_slots`): composed with their values as constants (`BAKE_OPT_<slot>` in
@@ -842,14 +854,24 @@ pub fn register(r: &mut Registry) {
     crate::developer::page(r.config(&LOOK_PT_GLOW).float(2.0, 0.0, 8.0));
     crate::developer::page(r.config(&LOOK_PT_LAMP_HUE).float(0.0, 0.0, 1.0));
     // (Our `look_pt_glow` 2 is about 226 of Remix's units for a level-5 light: 4-64 were dimmer, d28.)
-    crate::developer::page(r.config(&LOOK_PT_GLOW_REMIX).float(0.0, 0.0, 8192.0));
+    crate::developer::page(r.config(&LOOK_PT_GLOW_REMIX).float(1024.0, 0.0, 8192.0));
     crate::developer::page(r.config(&LOOK_PT_GLOW_DBG).float(0.0, 0.0, 4.0).step(1.0));
     crate::developer::page(r.config(&LOOK_GLOW_CORE).float(9.0, 0.0, 15.0).step(1.0));
     crate::developer::page(r.config(&LOOK_GLOW_FLAME).float(15.0, 0.0, 15.0).step(1.0));
     crate::developer::page(r.config(&LOOK_PT_GLOW_SAT).float(0.0, 0.0, 4.0));
-    crate::developer::page(r.config(&LOOK_PT_GLOW_LEVEL).float(0.0, 0.0, 4.0));
+    crate::developer::page(r.config(&LOOK_PT_GLOW_LEVEL).float(2.0, 0.0, 4.0));
     crate::developer::page(r.config(&LOOK_PT_CACHE_FRAMES).float(24.0, 4.0, 4096.0));
     crate::developer::page(r.config(&LOOK_PT_BOUNCES).float(1.0, 1.0, 2.0).step(1.0));
+    crate::developer::page(
+        r.config(&LOOK_PT_CACHE_BOUNCES)
+            .float(4.0, 0.0, 8.0)
+            .step(1.0),
+    );
+    crate::developer::page(
+        r.config(&LOOK_PT_CACHE_LAMPS)
+            .float(1.0, 0.0, 1.0)
+            .step(1.0),
+    );
     crate::developer::page(r.config(&LOOK_REMIX_LOCAL_PX).float(0.0, 0.0, 1.0));
     crate::developer::page(r.config(&LOOK_PT_GLOW_CELL).float(0.0, 0.0, 1.0));
     crate::developer::page(r.config(&LOOK_PT_SKY_SEEN).float(0.0, 0.0, 16.0));
@@ -892,7 +914,6 @@ pub fn register(r: &mut Registry) {
     );
     crate::developer::page(r.config(&LOOK_SUN_CONE).float(4.65, 0.0, 30.0));
     crate::developer::page(r.config(&LOOK_PT_LAMP_HOT).float(0.0, 0.0, 1000.0));
-    crate::developer::page(r.config(&LOOK_PT_SSS_WALK).float(0.0, 0.0, 4.0));
     crate::developer::page(r.config(&LOOK_PT_LAMP_SPHERE).float(0.09, 0.0, 0.5));
     crate::developer::page(
         r.config(&LOOK_PT_CUTOUT_DRAWN)

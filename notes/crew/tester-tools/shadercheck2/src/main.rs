@@ -529,6 +529,10 @@ fn main() {
     // `packs::engine_shader` composes it: its prelude, then the file (lod-ab 11-29).
     let occlusion = format!("{}{}", g::occlusion_prelude(), rd("crates/engine/assets/shaders/occlusion.wgsl"));
     check("engine occlusion.wgsl", occlusion, &[]);
+    // Ray tracing's scene expansion (faces, quads and distant tiles into BLAS corners), as
+    // `world_render::rt` composes it (pt-resume 12-05: distant tiles back in the TLAS).
+    let expand = format!("{}{}", g::rt_expand_prelude(), rd("crates/engine/assets/shaders/rt_expand.wgsl"));
+    check("engine rt_expand.wgsl", expand, &[]);
     // The terrain compute shader (blocks, LOD and far tiles on the GPU), as `terrain_gpu::shader`
     // composes it without the GPU landform: its prelude and `land_wgsl_stub`, then the file
     // (terrain-wins 12-02).
