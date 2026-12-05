@@ -182,7 +182,7 @@ fn vs_hand(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> 
 @fragment
 fn fs(in: VOut) -> ModelOut {
     look_init();
-    let albedo = textureSample(textures[in.tex], nearest_clamp, in.uv);
+    let albedo = textureSampleLevel(textures[in.tex], nearest_clamp, in.uv, 0.0);
     var light = in.color;
     if in.glow != 0xffffffffu {
         let e = textureSampleLevel(textures[in.glow], nearest_clamp, in.uv, 0.0).r;

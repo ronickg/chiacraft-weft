@@ -783,6 +783,10 @@ pub struct BackendDesc<'a> {
     /// A stand-in upscaler that only scales the picture up (`Backend::upscaler`), for checking
     /// everything around one where there is none (`core:upscale_standin`).
     pub upscale_standin: bool,
+    /// chiacraft (a22-fixes, 12-05): every sampler in the form Arm's Mali keeps compact (the same
+    /// address mode on U, V and W, no anisotropy, LOD bias and min 0, max LOD unclamped):
+    /// `core:compact_samplers`, on on phones.
+    pub compact_samplers: bool,
 }
 
 /// chiacraft (first-compile-4): `Backend::warm_prep`'s handle.

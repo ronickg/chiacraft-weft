@@ -378,6 +378,11 @@ pub fn upscale_standin() -> bool {
     number("core:upscale_standin") != 0.0
 }
 
+/// chiacraft (a22-fixes): samplers in Mali's compact form (`core:compact_samplers`), read at start.
+pub fn compact_samplers() -> bool {
+    number("core:compact_samplers") != 0.0
+}
+
 /// The world's opaque depth prepass while it traces (`core:depth_prepass`), live.
 pub fn depth_prepass() -> bool {
     number("core:depth_prepass") > 0.5

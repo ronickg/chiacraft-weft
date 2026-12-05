@@ -332,12 +332,16 @@ impl WgpuBackend {
         let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: Some("textures"), entries: &entries });
         let sampler = |filter: wgpu::FilterMode, mips: bool| {
             // The filtered sampler gets anisotropy: block faces at grazing angles stay sharp.
-            let aniso = filter == wgpu::FilterMode::Linear && mips;
+            // chiacraft (a22-fixes): compact samplers (`BackendDesc::compact_samplers`), as the
+            // Vulkan backend's: no anisotropy and the max LOD unclamped (wgpu's 32 counts as
+            // clamped on Arm's Mali, which then keeps the sampler's full descriptor).
+            let compact = desc.compact_samplers;
+            let aniso = filter == wgpu::FilterMode::Linear && mips && !compact;
             device.create_sampler(&wgpu::SamplerDescriptor {
                 mag_filter: filter,
                 min_filter: filter,
                 mipmap_filter: if mips { wgpu::MipmapFilterMode::Linear } else { wgpu::MipmapFilterMode::Nearest },
-                lod_max_clamp: if mips { 32.0 } else { 0.0 },
+                lod_max_clamp: if compact { 1000.0 } else if mips { 32.0 } else { 0.0 },
                 anisotropy_clamp: if aniso { 8 } else { 1 },
                 ..Default::default()
             })

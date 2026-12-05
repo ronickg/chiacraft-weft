@@ -868,9 +868,17 @@ impl VulkanBackend {
                 });
             }
 
+            // chiacraft (a22-fixes): compact samplers (`BackendDesc::compact_samplers`): Arm's Mali
+            // keeps a sampler's descriptor small only with the same address mode on U, V and W, no
+            // anisotropy, LOD bias and min 0 and max LOD unclamped (Arm GPU Best Practices,
+            // "Buffers and textures"); a full one filters slower. The mip-less samplers then leave
+            // the LOD unclamped too: every read through them passes level 0 (`textureSampleLevel`
+            // .., 0), the entity and model shaders included), so they still read the top level.
+            let compact = desc.compact_samplers;
+            log::info!("samplers: {}", if compact { "compact (no anisotropy)" } else { "anisotropic" });
             let sampler = |filter: vk::Filter, mode: vk::SamplerAddressMode, mips: bool| {
                 // The filtered sampler gets anisotropy: block faces at grazing angles stay sharp.
-                let aniso = filter == vk::Filter::LINEAR && mips;
+                let aniso = filter == vk::Filter::LINEAR && mips && !compact;
                 device.create_sampler(
                     &vk::SamplerCreateInfo::default()
                         .mag_filter(filter)
@@ -881,7 +889,7 @@ impl VulkanBackend {
                         .address_mode_w(mode)
                         .anisotropy_enable(aniso)
                         .max_anisotropy(if aniso { 8.0 } else { 1.0 })
-                        .max_lod(if mips { vk::LOD_CLAMP_NONE } else { 0.0 }),
+                        .max_lod(if mips || compact { vk::LOD_CLAMP_NONE } else { 0.0 }),
                     None,
                 )
             };

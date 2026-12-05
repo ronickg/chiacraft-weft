@@ -194,7 +194,7 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
     look_init();
     var albedo = vec4(1.0);
     if in.mode == BOX_MODE_SKIN {
-        albedo = textureSample(textures[in.tex], nearest_clamp, in.uv);
+        albedo = textureSampleLevel(textures[in.tex], nearest_clamp, in.uv, 0.0);
     } else if in.mode == BOX_MODE_FACES || in.mode == BOX_MODE_FLAMES {
         albedo = textureSample(textures[in.layer], nearest_mipped, in.uv);
     } else if in.mode == BOX_MODE_TEXEL {

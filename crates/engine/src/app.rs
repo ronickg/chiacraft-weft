@@ -740,6 +740,7 @@ impl App {
             vsync: crate::settings::vsync(),
             debug: self.opts.gpu_debug,
             upscale_standin: crate::settings::upscale_standin(),
+            compact_samplers: crate::settings::compact_samplers(),
             cache: Some(&self.opts.cache_dir),
         };
         // The chosen renderer, and the others if it can't start on this machine.
