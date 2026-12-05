@@ -2431,47 +2431,68 @@ const INDEX_VERSION: u32 = 3;
 /// are in it).
 pub fn index_key(c: &Content, dim: u32, seed: u64) -> u64 {
     use std::hash::{Hash, Hasher};
-    let mut h = rustc_hash::FxHasher::default();
-    (INDEX_VERSION, seed, dim).hash(&mut h);
+    // chiacraft (lodstall, 12-05): each part hashed on its own and logged, so a key that differs
+    // run to run says which part did (lfs_b6, lfs_b7: the same exe and save rebuilt an index).
+    let part = |f: &mut dyn FnMut(&mut rustc_hash::FxHasher)| {
+        let mut h = rustc_hash::FxHasher::default();
+        f(&mut h);
+        h.finish()
+    };
+    let base = part(&mut |h| (INDEX_VERSION, seed, dim).hash(h));
     // chiacraft (lod-index-key, 12-03): everything else a column is worked out by, so no change
     // slips past a hand-raised version (fb2: lod_hv7imp's index from before
     // `core:lod_import_ground` was reused, its trunks still ground pillars). The source that works
     // columns out (`WEFT_LOD_INDEX`, hashed at build time), the settings it reads, and the
     // terrain's formula at sample columns: a column is kept only where the saved cubes differ from
     // the formula's, and an imported one stands on the lower of the two grounds.
-    (env!("WEFT_LOD_INDEX"), import_ground()).hash(&mut h);
-    if let Some(def) = c.dims.get(dim as usize) {
-        for k in 0..64i32 {
-            // Spread over the near world and far out, on no grid of the formula's.
-            let (x, z) = ((k * 7919 % 4093 - 2046) * (1 + k % 5 * 13), (k * 6271 % 4091 - 2045) * (1 + k % 7 * 11));
-            // chiacraft (lodstall, 12-05): from the formula past the caches, which differed run
-            // to run (`Terrain::formula_column`).
-            match &def.terrain {
-                Some(t) => {
-                    let (c, top) = t.formula_column(seed, x, z);
-                    (c.height, c.biome, top).hash(&mut h);
+    let source = part(&mut |h| (env!("WEFT_LOD_INDEX"), import_ground()).hash(h));
+    let mut first = Vec::new();
+    let terrain = part(&mut |h| {
+        if let Some(def) = c.dims.get(dim as usize) {
+            for k in 0..64i32 {
+                // Spread over the near world and far out, on no grid of the formula's.
+                let (x, z) = ((k * 7919 % 4093 - 2046) * (1 + k % 5 * 13), (k * 6271 % 4091 - 2045) * (1 + k % 7 * 11));
+                // chiacraft (lodstall, 12-05): from the formula past the caches, which differed run
+                // to run (`Terrain::formula_column`).
+                let v = match &def.terrain {
+                    Some(t) => {
+                        let (c, top) = t.formula_column(seed, x, z);
+                        (c.height, c.biome, top)
+                    }
+                    None => {
+                        let t = def.column(seed, x, z).unwrap_or_default();
+                        (t.height, t.biome, def.surface_block(seed, x, z))
+                    }
+                };
+                if k < 4 {
+                    first.push(v);
                 }
-                None => {
-                    let t = def.column(seed, x, z).unwrap_or_default();
-                    (t.height, t.biome, def.surface_block(seed, x, z)).hash(&mut h);
-                }
+                v.hash(h);
             }
         }
-    }
-    for m in &c.mods {
-        (&m.id, &m.version, &m.package).hash(&mut h);
-    }
-    for b in &c.blocks {
-        (&b.name, b.states.to_string()).hash(&mut h);
-    }
-    for f in c
-        .dims
-        .get(dim as usize)
-        .map_or(&[][..], |d| &d.features[..])
-    {
-        (&f.name, f.id).hash(&mut h);
-    }
-    h.finish()
+    });
+    let mods = part(&mut |h| {
+        for m in &c.mods {
+            (&m.id, &m.version, &m.package).hash(h);
+        }
+    });
+    let blocks = part(&mut |h| {
+        for b in &c.blocks {
+            (&b.name, b.states.to_string()).hash(h);
+        }
+    });
+    let features = part(&mut |h| {
+        for f in c.dims.get(dim as usize).map_or(&[][..], |d| &d.features[..]) {
+            (&f.name, f.id).hash(h);
+        }
+    });
+    log::info!(
+        "saved LOD index key of dimension {dim}: base {base:016x}, source {source:016x} (import ground {}), terrain {terrain:016x} (first {first:?}), mods {mods:016x} ({:?}), blocks {blocks:016x} ({}), features {features:016x}",
+        import_ground(),
+        c.mods.iter().map(|m| (&m.id, &m.version, &m.package)).collect::<Vec<_>>(),
+        c.blocks.len()
+    );
+    part(&mut |h| (base, source, terrain, mods, blocks, features).hash(h))
 }
 
 #[cfg(test)]
