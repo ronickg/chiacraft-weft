@@ -30,8 +30,15 @@ fn spirv(shader: &Shader, stage: naga::ShaderStage, entry: &str) -> Result<Vec<u
 /// `weft_vulkan::nobindless`), with and without subgroups, through `spirv-val` for Vulkan 1.1.
 fn paged(shader: &Shader, stage: naga::ShaderStage, entry: &str, out: &std::path::Path) -> Result<(), String> {
     use weft_vulkan::nobindless as nb;
-    for subgroups in [true, false] {
-        let p = nb::Paged { pages: 248, switched: if subgroups { 0 } else { 32 }, fragment_subgroups: subgroups, compute_subgroups: subgroups, blocks: true };
+    // `SHADERCHECK_DUMP=<dir>`: also the Mali-G52's variant (no subgroups, 32 switched slots) with the
+    // block page off and on, kept as <dir>/<file>.<entry>.{switch,block}.spv for `malioc` (12-05).
+    let dump = std::env::var_os("SHADERCHECK_DUMP").map(std::path::PathBuf::from);
+    let variants: Vec<(bool, bool, &str)> = match &dump {
+        Some(_) => vec![(true, true, ""), (false, false, "switch"), (false, true, "block")],
+        None => vec![(true, true, ""), (false, true, "")],
+    };
+    for (subgroups, blocks, tag) in variants {
+        let p = nb::Paged { pages: 248, switched: if subgroups { 0 } else { 32 }, fragment_subgroups: subgroups, compute_subgroups: subgroups, blocks };
         let started = std::time::Instant::now();
         let (module, info, direct) = nb::rewrite(&shader.module, &shader.info, stage, p)?;
         let rewrite_ms = started.elapsed().as_secs_f64() * 1000.0;
@@ -76,6 +83,10 @@ fn paged(shader: &Shader, stage: naga::ShaderStage, entry: &str, out: &std::path
             );
         }
         let bytes: Vec<u8> = words.iter().flat_map(|w| w.to_le_bytes()).collect();
+        if let (Some(dir), false) = (&dump, tag.is_empty()) {
+            let name = out.file_name().and_then(|n| n.to_str()).unwrap_or("x").replace(".paged.spv", &format!(".{tag}.spv"));
+            std::fs::write(dir.join(name), &bytes).map_err(|e| e.to_string())?;
+        }
         std::fs::write(out, &bytes).map_err(|e| e.to_string())?;
         let run = std::process::Command::new("spirv-val")
             .args(["--target-env", "vulkan1.1"])

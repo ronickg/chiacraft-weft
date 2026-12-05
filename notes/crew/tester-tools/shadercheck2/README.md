@@ -12,3 +12,9 @@ target/debug/shadercheck2 .            # takes a few minutes with the Metal pass
 - `MIST_TOP` is written in by hand (18.0, `vitals::air`). Change it here if that number changes. `TINT_SNOW` too (any kind will do for validating; base works it out in `shared_numbers`).
 - When the engine adds a shader that takes a pack file, or a new hook, add it to `files` in `src/main.rs`.
 - Written 11-22 during the Weft sync. It lives in the repo because the chiacraft-archive copy of the old checker was wiped.
+
+- `SHADERCHECK_DUMP=<dir> target/debug/shadercheck2 . --paged --no-msl` (12-05) also keeps the Mali-G52 variant of every
+  paged entry (no subgroups, 32 switched slots) as `<dir>/<file>.<entry>.switch.spv` (block page off) and `.block.spv`
+  (on), for Arm's Mali Offline Compiler: `malioc -c Mali-G52 --vulkan --fragment --spirv -n <entry> <file>.spv`
+  (installed in `~/tools/arm-perf-studio/mali_offline_compiler/`, Ronald's OK 12-05). "Modifies coverage: true" means
+  a discard reached the entry: Mali then loses early depth and hidden-surface removal for that draw.
