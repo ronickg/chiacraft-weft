@@ -466,6 +466,13 @@ fn main() {
             println!("ok   {label}");
             return;
         }
+        // Ray queries never run on a Mac (MoltenVK has no ray tracing, so the game never composes
+        // the traced variants there), and SPIRV-Cross can't write their `BindingTableRecordOffset`
+        // as MSL: their naga and SPIR-V passes above still run, the Metal pass is left out (12-05).
+        if label.contains("(traced") {
+            println!("ok   {label} (naga; no Metal pass: ray queries never run on a Mac)");
+            return;
+        }
         let mut errors = Vec::new();
         for ep in shader.module.entry_points.iter() {
             if entry.as_ref().is_some_and(|e| *e != ep.name) {
