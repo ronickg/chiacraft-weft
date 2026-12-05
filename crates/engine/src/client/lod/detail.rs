@@ -9,7 +9,7 @@ use super::{CELLS, Columns, GRID, TileKey, forest, quad};
 use crate::client::{looks, mesher};
 use crate::features::{grid_layout, start_at};
 use crate::generation::Snapshot;
-use crate::gpu_layout::{CORNERS, face, lod_color_gain, lod_face, lod_plant_box, lod_set_gain};
+use crate::gpu_layout::{face, lod_color_gain, lod_face, lod_plant_box, lod_set_gain};
 use crate::server::lod_tops::{LodColumn, Span, impostor_block};
 
 pub(super) struct Structures {
@@ -145,7 +145,17 @@ impl<'a> Detail<'a> {
                 outside.insert(p, (biome, spans.clone()));
             }
             let column = columns.entry(p).or_insert_with(|| {
-                Arc::new(LodColumn { x: p.x, z: p.y, y: 0, top: 0, under: 0, light: 0, spans: Vec::new(), removed_scatter: Vec::new() })
+                Arc::new(LodColumn {
+                    x: p.x,
+                    z: p.y,
+                    y: 0,
+                    top: 0,
+                    under: 0,
+                    light: 0,
+                    spans: Vec::new(),
+                    removed_scatter: Vec::new(),
+                    plant: 0,
+                })
             });
             let column = Arc::make_mut(column);
             spans.append(&mut column.spans);
@@ -164,58 +174,54 @@ impl<'a> Detail<'a> {
         Structures { columns, outside }
     }
 
-    pub(super) fn plant(&mut self, key: TileKey, p: IVec3, biome: u32, light: u32, out: &mut Vec<[u32; 4]>) -> i32 {
-        let state = self.block(p, true);
-        let c = self.snapshot.c;
-        let info = &c.states[state as usize];
-        if info.layer != RenderLayer::Cutout || info.solid() {
-            return p.y;
-        }
-        let model = looks::current();
-        let drawn = model.drawn(state, info);
-        let at = IVec2::new(p.x, p.z) - key.origin();
-        let mut top = p.y;
-        for bx in drawn
-            .boxes
-            .iter()
-            .filter(|b| b.flat && (b.min[0] == b.max[0] || b.min[2] == b.max[2]))
-        {
-            for dir in [0usize, 1, 4, 5] {
-                let Some((corners, uv)) = mesher::box_face(bx, dir) else { continue };
-                if uv != [0.0, 0.0, 16.0, 16.0] || bx.turn[dir] != 0 {
-                    continue;
-                }
-                let axis = if dir < 2 { 2 } else { 0 };
-                let at_edge = |edge| {
-                    let i = CORNERS[dir]
-                        .iter()
-                        .position(|corner| corner[axis] == edge && corner[1] == 0)
-                        .unwrap();
-                    corners[i]
-                };
-                let (a, b) = (at_edge(0), at_edge(1));
-                let low = a[1];
-                let high = corners.iter().map(|p| p[1]).fold(low, f32::max);
-                if a[1] != b[1]
-                    || high <= low
-                    || !corners
-                        .iter()
-                        .all(|p| (p[1] == low || p[1] == high) && (0.0..=1.0).contains(&p[0]) && (0.0..=1.0).contains(&p[2]))
-                {
-                    continue;
-                }
-                let y = low.floor();
-                let snap = |v: f32| (v * 16.0).round().clamp(0.0, 31.0) as u32;
-                let pic = mesher::face_layers(c, info, bx.textures[dir] & face::TEX_MASK, dir)[0];
-                let rgb = c.kind_color(pic.tint, Some(biome as u16));
-                let mut q = quad(dir as u32, at.x, p.y + y as i32, at.y, (1, 1, 1), pic.tex, 0, biome, 0xFF, light, 1);
-                q = lod_plant_box(q, [snap(a[0]), snap(low - y), snap(a[2])], [snap(b[0]), snap(high - y), snap(b[2])]);
-                lod_set_gain(&mut q, lod_color_gain([16, 8, 0].map(|n| ((rgb >> n) & 255) as f32 / 255.0)));
-                q[0] |= lod_face::PLANT << lod_face::TINT_SHIFT;
-                out.push(q);
-                top = top.max(p.y + high.ceil() as i32);
-            }
-        }
-        top
+    /// The block over the ground at `p`, from its generated cube (a far plant where no cover hook says).
+    pub(super) fn plant_at(&mut self, p: IVec3) -> u32 {
+        self.block(p, true)
     }
+}
+
+/// chiacraft (far-cover, 12-04): a far cell's plant `state` (if it is one: cutout, not solid) as
+/// one record of its colour, west (dir 0) over the whole cell at `cell` (tile-local), `y` the
+/// block over the ground: all the pack's far cover needs (`vs_lod` lays its own square on the
+/// ground from it; the plant's own planes never showed past the tufts). Returns the plant's top
+/// (`y` for none).
+pub(super) fn plant_record(
+    c: &crate::content::Content,
+    cell: IVec2,
+    y: i32,
+    state: u32,
+    biome: u32,
+    light: u32,
+    color: Option<glam::Vec3>,
+    out: &mut Vec<[u32; 4]>,
+) -> i32 {
+    let info = &c.states[state as usize];
+    if state == 0 || info.layer != RenderLayer::Cutout || info.solid() {
+        return y;
+    }
+    let model = looks::current();
+    let drawn = model.drawn(state, info);
+    let Some(bx) = drawn.boxes.iter().find(|b| b.flat).or(drawn.boxes.first()) else {
+        return y;
+    };
+    let Some(dir) = [0usize, 4, 1, 5, 2, 3]
+        .into_iter()
+        .find(|&d| mesher::box_face(bx, d).is_some())
+    else {
+        return y;
+    };
+    let pic = mesher::face_layers(c, info, bx.textures[dir] & face::TEX_MASK, dir)[0];
+    let rgb = c.kind_color(pic.tint, Some(biome as u16));
+    let mut q = quad(0, cell.x, y, cell.y, (1, 1, 1), pic.tex, 0, biome, 0xFF, light, 1);
+    // The model's height in sixteenths (the pack stands an upright tuft this tall: `vs_lod`).
+    let top = drawn.boxes.iter().map(|b| b.max[1]).fold(0.0f32, f32::max);
+    let top = if top <= 1.0 { top * 16.0 } else { top };
+    q = lod_plant_box(q, [0, 0, 0], [16, (top.round() as u32).clamp(4, 16), 16]);
+    // Its texture's mean in its tint (`Cover`'s plant colour) where known: the tint alone left a
+    // grass tuft whose texture holds its colour white (hv68: far tufts pink-beige, luma 191).
+    let tinted = [16, 8, 0].map(|n| ((rgb >> n) & 255) as f32 / 255.0);
+    lod_set_gain(&mut q, lod_color_gain(color.map_or(tinted, |v| v.to_array())));
+    q[0] |= lod_face::PLANT << lod_face::TINT_SHIFT;
+    out.push(q);
+    y + 1
 }

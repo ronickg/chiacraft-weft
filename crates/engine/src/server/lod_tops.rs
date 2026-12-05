@@ -46,6 +46,29 @@ pub struct LodColumn {
     pub spans: Vec<Span>,
     /// Grid features edited in the saved cubes, keyed by the feature's grid origin.
     pub removed_scatter: Vec<u32>,
+    /// chiacraft (far-cover, 12-04): the plant on its ground as saved (an imported world's grass or
+    /// flower, `tops_of` with plants), drawn as far cover in place of the cover hooks' own:
+    /// `0` unknown (the hooks say), `NO_PLANT` none.
+    pub plant: u32,
+}
+
+/// `LodColumn::plant` for a column known to have no plant on its ground.
+pub const NO_PLANT: u32 = u32::MAX;
+
+impl LodColumn {
+    /// chiacraft (far-cover): the column's top as drawn, its highest span's or its ground's: where
+    /// its plant stands (`plant`). An imported hill over the terrain formula's ground is spans
+    /// over a ground cut at the formula's (hv64: its grass was lost).
+    pub fn top_y(&self) -> i32 {
+        self.spans.iter().map(|s| s.top).fold(self.y, i32::max)
+    }
+}
+
+/// chiacraft (far-cover): a plant as far cover takes it: cutout, not solid, not a liquid.
+pub(crate) fn far_plant_block(c: &Content, s: u32) -> bool {
+    c.states
+        .get(s as usize)
+        .is_some_and(|st| s != 0 && st.layer == weft_abi::RenderLayer::Cutout && !st.solid() && st.liquid.is_none())
 }
 
 /// The cubes beside one, -x, +x, -z, +z, as far as they are loaded: the light at its sides.
@@ -98,7 +121,7 @@ impl CubeTops {
 
 /// chiacraft: the cube at `pos` as generation makes it, its runs.
 fn generated_tops(c: &Content, dim: u32, seed: u64, pos: IVec3) -> CubeTops {
-    tops_of(c, &super::dim::generate(c, dim, seed, pos), &[None, None, None, None])
+    tops_of(c, &super::dim::generate(c, dim, seed, pos), &[None, None, None, None], false)
 }
 
 /// chiacraft: where saved cubes are generated again for `DimTops::check`: one thread at low
@@ -318,7 +341,10 @@ fn light_by(cube: &Cube, around: &Around, x: usize, z: usize, lo: usize, hi: usi
     l
 }
 
-fn tops_of(c: &Content, cube: &Cube, around: &Around) -> CubeTops {
+/// `plants` (chiacraft, far-cover: an imported world's cubes): a plant standing on a drawn block
+/// is kept too, as a one-block run of a block that isn't drawn (`far_plant_block`), which the
+/// column takes as its `plant` and draws nothing of (`column_states`).
+fn tops_of(c: &Content, cube: &Cube, around: &Around, plants: bool) -> CubeTops {
     let mut at = Box::new([0u16; 257]);
     let mut runs = Vec::new();
     for z in 0..16 {
@@ -335,6 +361,9 @@ fn tops_of(c: &Content, cube: &Cube, around: &Around) -> CubeTops {
             while y < 16 {
                 let s = cube.get(index(x, y, z));
                 if !drawn(c, s) {
+                    if plants && y >= 1 && far_plant_block(c, s) && drawn(c, cube.get(index(x, y - 1, z))) {
+                        column.push(Span { bottom: y as i32, top: y as i32, block: s, light: biome });
+                    }
                     y += 1;
                     continue;
                 }
@@ -360,7 +389,7 @@ impl DimTops {
     /// A cube was saved as `cube`. Its columns are sent once `check` has found which of them
     /// aren't as generated (`finish_checks`).
     pub fn saved(&mut self, c: &Content, dim: u32, seed: u64, pos: IVec3, cube: &Cube, around: &Around) {
-        let mut tops = tops_of(c, cube, around);
+        let mut tops = tops_of(c, cube, around, false);
         let col = IVec2::new(pos.x, pos.z);
         let old = self.cubes.get(&col).and_then(|list| list.get(&pos.y));
         if old.is_some_and(|t| t.same_runs(&tops)) {
@@ -381,7 +410,7 @@ impl DimTops {
     /// chiacraft (test only): a cube of an imported world (`chiacraft::mc_import`), every column
     /// differing from our generation, unchecked; light from the cubes beside it left out.
     pub fn saved_imported(&mut self, c: &Content, pos: IVec3, cube: &Cube) {
-        let mut tops = tops_of(c, cube, &[None, None, None, None]);
+        let mut tops = tops_of(c, cube, &[None, None, None, None], true);
         (tops.differs, tops.checked) = ([u64::MAX; 4], true);
         let col = IVec2::new(pos.x, pos.z);
         Arc::make_mut(&mut self.cubes)
@@ -882,8 +911,14 @@ impl DimTops {
                 .max(ground);
             // What rises above the ground, from the ground up; the rest stays the ground.
             let mut spans: Vec<Span> = Vec::new();
+            // chiacraft (far-cover): the saved plants (`tops_of` with plants), by height.
+            let mut plants: Vec<(i32, u32)> = Vec::new();
             for (&cy, tops) in list.range(lowest..=highest) {
                 for r in tops.column(i) {
+                    if !drawn(c, r.block) {
+                        plants.push((cy * 16 + r.bottom, r.block));
+                        continue;
+                    }
                     let top = cy * 16 + r.top;
                     let mut bottom = (cy * 16 + r.bottom).max(fy + 1);
                     let mut push = |bottom, top| {
@@ -962,10 +997,20 @@ impl DimTops {
                 span.light &= (1 << BIOME_SHIFT) - 1;
             }
             let removed_scatter = self.edited_scatter.get(&p).cloned().unwrap_or_default();
+            // An imported column's plant is known, none included; elsewhere the hooks say. It stands
+            // on the column's top as drawn (`LodColumn::top_y`): the ground is cut at the terrain
+            // formula's and an imported hill over it is spans (hv64).
+            let ground_y = here.map_or(fy, |h| h.0);
+            let top_y = spans.iter().map(|s| s.top).fold(ground_y, i32::max);
+            let plant = match plants.iter().find(|&&(y, _)| y == top_y + 1) {
+                Some(&(_, s)) => s,
+                None if self.imported => NO_PLANT,
+                None => 0,
+            };
             let now = match here.filter(|h| !terrain(h)) {
-                Some((y, top, under, light)) => Some(LodColumn { x, z, y, top, under, light, spans, removed_scatter }),
-                None if !spans.is_empty() || light != 0 || !removed_scatter.is_empty() => {
-                    Some(LodColumn { x, z, y: fy, top: 0, under: 0, light, spans, removed_scatter })
+                Some((y, top, under, light)) => Some(LodColumn { x, z, y, top, under, light, spans, removed_scatter, plant }),
+                None if !spans.is_empty() || light != 0 || !removed_scatter.is_empty() || plant != 0 => {
+                    Some(LodColumn { x, z, y: fy, top: 0, under: 0, light, spans, removed_scatter, plant })
                 }
                 None => None,
             };
@@ -990,6 +1035,7 @@ impl DimTops {
                     light: 0,
                     spans: Vec::new(),
                     removed_scatter: Vec::new(),
+                    plant: 0,
                 })
             })
             .collect()
@@ -1564,6 +1610,11 @@ impl DimTops {
                         for &f in &col.removed_scatter {
                             b.extend_from_slice(&f.to_le_bytes());
                         }
+                        let plant = match col.plant {
+                            0 | NO_PLANT => col.plant,
+                            s => id(s),
+                        };
+                        b.extend_from_slice(&plant.to_le_bytes());
                     }
                     let (mut m, mut k) = (Vec::new(), 0u64);
                     for p in &marks[span(&marks, r)] {
@@ -1763,7 +1814,11 @@ fn parse_index(mut r: &[u8], id: &impl Fn(u32) -> u32, biomes: &[u16]) -> Option
         for _ in 0..take_u8(&mut r)? {
             removed_scatter.push(take_u32(&mut r)?);
         }
-        columns.push((IVec2::new(x, z), LodColumn { x, z, y, top, under, light, spans, removed_scatter }));
+        let plant = match take_u32(&mut r)? {
+            p @ (0 | NO_PLANT) => p,
+            s => id(s),
+        };
+        columns.push((IVec2::new(x, z), LodColumn { x, z, y, top, under, light, spans, removed_scatter, plant }));
     }
     let mut marks = Vec::with_capacity(n_marks.min(1 << 20) as usize);
     for _ in 0..n_marks {
@@ -1883,7 +1938,8 @@ fn file_meta(path: &Path) -> Option<(u64, u64)> {
 /// once again. A game update that changes neither keeps it (Manager, 11-27: keyed by the build,
 /// each update would have paid a big world's whole rebuild).
 // 2: world id 0 is translated like any block (it read back as air: hv22's slab world).
-const INDEX_VERSION: u32 = 2;
+// 3 (chiacraft, far-cover 12-04): a column's `plant`.
+const INDEX_VERSION: u32 = 3;
 
 /// chiacraft: what a saved index (`DimTops::write_index`) was worked out from besides the
 /// runs: its version, the seed, the dimension, and the mods, blocks and features (their ids
@@ -2032,7 +2088,7 @@ mod tests {
     }
 
     fn column(x: i32, z: i32, top: u32) -> LodColumn {
-        LodColumn { x, z, y: 70, top, under: top, light: 0, spans: Vec::new(), removed_scatter: Vec::new() }
+        LodColumn { x, z, y: 70, top, under: top, light: 0, spans: Vec::new(), removed_scatter: Vec::new(), plant: 0 }
     }
 
     /// A whole index is found at load without reading its regions; they are read near players

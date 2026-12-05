@@ -3326,25 +3326,35 @@ fn bc_shadow_of(rel: vec3<f32>, fog: bool) -> f32 {
     let along = l / max(abs(l.y), 1e-3);
     let h1 = BC_L1 + select(50.0, 30.0, fog);
     let alto_k = 0.1 * (1.0 - abs(l.y));
-    // Each plane from the map where its point is on it, else from the noise.
+    // Each plane from the map where its point is on it, else from the noise. Each layer on its own:
+    // under its plane the sun's ray meets the plane (the map); in its slab above the plane, the noise
+    // at the point itself (as before, `max(.., 0)`); over its slab's top nothing (its coverage is 0
+    // there, `bc_coverage`). The altostratus has no height: its plane point always (cc9: a fog step
+    // over the low plane, looking up or marched to the sky's span behind a cloud, took all three
+    // layers' noise; the laptop's fog +1.7 ms at sunset and in rain).
+    let on = bc_map_on();
     var u0 = vec2(-1.0);
     var u1 = vec2(-1.0);
     var u2 = vec2(-1.0);
-    if bc_map_on() && w.y <= BC_L0 + 30.0 {
-        u0 = bc_map_uv(rel.xz + along.xz * (BC_L0 + 30.0 - w.y), BC_MAP_SPAN.x);
-        u1 = bc_map_uv(rel.xz + along.xz * (h1 - w.y), select(BC_MAP_SPAN.y, BC_MAP_SPAN.z, fog));
-        u2 = bc_map_uv(rel.xz + along.xz * (BC_ALTO - w.y), BC_MAP_SPAN.w);
+    if on {
+        if w.y <= BC_L0 + 30.0 {
+            u0 = bc_map_uv(rel.xz + along.xz * (BC_L0 + 30.0 - w.y), BC_MAP_SPAN.x);
+        }
+        if w.y <= h1 {
+            u1 = bc_map_uv(rel.xz + along.xz * (h1 - w.y), select(BC_MAP_SPAN.y, BC_MAP_SPAN.z, fog));
+        }
+        u2 = bc_map_uv(rel.xz + along.xz * max(BC_ALTO - w.y, 0.0), BC_MAP_SPAN.w);
     }
     var s = 0.0;
     if u0.x >= 0.0 {
         s += textureSampleLevel(textures[u32(scene.cloud_shadow.x) - 1u], linear_clamp, u0, 0.0).r;
-    } else {
+    } else if !(on && w.y >= BC_L0 + BC_WIDTH) {
         s += bc_cumulus(0u, w + along * max(BC_L0 + 30.0 - w.y, 0.0), 0u) * bc_density(0u);
     }
     if u1.x >= 0.0 {
         let p1 = textureSampleLevel(textures[u32(scene.cloud_shadow.x) - 1u], linear_clamp, u1, 0.0);
         s += select(p1.g, p1.b, fog);
-    } else {
+    } else if !(on && w.y >= BC_L1 + BC_WIDTH) {
         s += bc_cumulus(1u, w + along * max(h1 - w.y, 0.0), 0u) * bc_density(1u);
     }
     if u2.x >= 0.0 {

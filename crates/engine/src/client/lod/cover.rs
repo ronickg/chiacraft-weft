@@ -50,6 +50,16 @@ pub(super) struct Cover {
 }
 
 impl Cover {
+    /// chiacraft (far-cover): plant `state`'s colour in `biome` as far tufts draw it, its
+    /// texture's mean in its tint.
+    pub(super) fn plant_color(&self, c: &Content, state: u32, biome: u16) -> Option<Vec3> {
+        self.plants
+            .get(state as usize)
+            .copied()
+            .flatten()
+            .map(|m| m.color(c, biome))
+    }
+
     pub(super) fn new(
         c: &Content,
         dim: u32,
@@ -126,7 +136,17 @@ impl Cover {
         Some(Self { hooks, ground, plants })
     }
 
-    pub(super) fn colors(&self, c: &Content, seed: u64, key: TileKey, words: &[u32], columns: &Columns) -> Colors {
+    /// chiacraft (far-cover, 12-04): with `states` (a level-0 tile, one sample a cell) also each
+    /// cell's plant state, so the tile's far plants are read without generating its cubes.
+    pub(super) fn colors(
+        &self,
+        c: &Content,
+        seed: u64,
+        key: TileKey,
+        words: &[u32],
+        columns: &Columns,
+        mut states: Option<&mut [[u32; GRID]; GRID]>,
+    ) -> Colors {
         let mut colors = [[None; GRID]; GRID];
         let s = 1 << key.level;
         let side = s.min(2);
@@ -178,6 +198,9 @@ impl Cover {
             crate::host::invoke(owner, cb, &mut args);
         }
         for ((i, j, material, ground), samples) in cells.into_iter().zip(samples.chunks_exact(n)) {
+            if let Some(states) = states.as_deref_mut() {
+                states[(i + 1) as usize][(j + 1) as usize] = samples[0].plant;
+            }
             let mut delta = Vec3::ZERO;
             let mut height = 0.0;
             let mut pattern = 0;

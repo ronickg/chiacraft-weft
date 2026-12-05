@@ -274,12 +274,16 @@ fn perlin2(s: u32, x: i32, y: i32, scale: i32) -> i32 {
     let ly = lattice(y, scale);
     let u = fade(lx.y);
     let v = fade(ly.y);
-    let g00 = grad2(hash(s, lx.x, ly.x, 0), lx.y, ly.y);
-    let g10 = grad2(hash(s, lx.x + 1, ly.x, 0), lx.y - ONE, ly.y);
-    let g01 = grad2(hash(s, lx.x, ly.x + 1, 0), lx.y, ly.y - ONE);
-    let g11 = grad2(hash(s, lx.x + 1, ly.x + 1, 0), lx.y - ONE, ly.y - ONE);
-    let a = lerp(g00, g10, u);
-    let b = lerp(g01, g11, u);
+    // The four corners' gradients from one `hash` call site (NVIDIA inlines every call site):
+    // corner i at (i & 1, i >> 1).
+    var g: array<i32, 4>;
+    for (var i = 0u; i < 4u; i++) {
+        let dx = i32(i & 1u);
+        let dy = i32(i >> 1u);
+        g[i] = grad2(hash(s, lx.x + dx, ly.x + dy, 0), lx.y - dx * ONE, ly.y - dy * ONE);
+    }
+    let a = lerp(g[0], g[1], u);
+    let b = lerp(g[2], g[3], u);
     return (lerp(a, b, v) * 2867) >> 12u;
 }
 
@@ -290,10 +294,18 @@ fn perlin3(s: u32, x: i32, y: i32, z: i32, sx: i32, sy: i32, sz: i32) -> i32 {
     let u = fade(lx.y);
     let v = fade(ly.y);
     let w = fade(lz.y);
-    let x00 = lerp(grad3(hash(s, lx.x, ly.x, lz.x), lx.y, ly.y, lz.y), grad3(hash(s, lx.x + 1, ly.x, lz.x), lx.y - ONE, ly.y, lz.y), u);
-    let x10 = lerp(grad3(hash(s, lx.x, ly.x + 1, lz.x), lx.y, ly.y - ONE, lz.y), grad3(hash(s, lx.x + 1, ly.x + 1, lz.x), lx.y - ONE, ly.y - ONE, lz.y), u);
-    let x01 = lerp(grad3(hash(s, lx.x, ly.x, lz.x + 1), lx.y, ly.y, lz.y - ONE), grad3(hash(s, lx.x + 1, ly.x, lz.x + 1), lx.y - ONE, ly.y, lz.y - ONE), u);
-    let x11 = lerp(grad3(hash(s, lx.x, ly.x + 1, lz.x + 1), lx.y, ly.y - ONE, lz.y - ONE), grad3(hash(s, lx.x + 1, ly.x + 1, lz.x + 1), lx.y - ONE, ly.y - ONE, lz.y - ONE), u);
+    // The eight corners' gradients from one `hash` call site: corner i at (i & 1, (i >> 1) & 1, i >> 2).
+    var g: array<i32, 8>;
+    for (var i = 0u; i < 8u; i++) {
+        let dx = i32(i & 1u);
+        let dy = i32((i >> 1u) & 1u);
+        let dz = i32(i >> 2u);
+        g[i] = grad3(hash(s, lx.x + dx, ly.x + dy, lz.x + dz), lx.y - dx * ONE, ly.y - dy * ONE, lz.y - dz * ONE);
+    }
+    let x00 = lerp(g[0], g[1], u);
+    let x10 = lerp(g[2], g[3], u);
+    let x01 = lerp(g[4], g[5], u);
+    let x11 = lerp(g[6], g[7], u);
     return lerp(lerp(x00, x10, v), lerp(x01, x11, v), w);
 }
 
@@ -805,11 +817,16 @@ fn cave_node(x0: i32, y0: i32, z0: i32) -> vec2<i32> {
     let x = x0 * 16;
     let y = y0 * 16;
     let z = z0 * 16;
-    let a = perlin3(seed(S_C1), x, y, z, 48 * 16, 32 * 16, 48 * 16);
-    let b = perlin3(seed(S_C2), x, y, z, 48 * 16, 32 * 16, 48 * 16);
-    let spaghetti = 328 - (abs(a) + abs(b));
-    let cheese = perlin3(seed(S_C3), x, y, z, 90 * 16, 50 * 16, 90 * 16) - 1720;
-    return vec2<i32>(spaghetti, cheese);
+    // The two spaghetti noises, then the cheese one, from one `perlin3` call site (NVIDIA
+    // inlines every call site).
+    var n: vec3<i32>;
+    for (var i = 0u; i < 3u; i++) {
+        let cheese = i == 2u;
+        let across = select(48 * 16, 90 * 16, cheese);
+        n[i] = perlin3(seed(select(select(S_C1, S_C2, i == 1u), S_C3, cheese)), x, y, z, across, select(32 * 16, 50 * 16, cheese), across);
+    }
+    let spaghetti = 328 - (abs(n.x) + abs(n.y));
+    return vec2<i32>(spaghetti, n.z - 1720);
 }
 
 fn carves(tunnel: bool, cavern: i32, closed: i32, depth: i32) -> bool {
@@ -889,8 +906,13 @@ fn lerp2(a: vec2<i32>, b: vec2<i32>, t: i32) -> vec2<i32> {
 fn cave_plane(grid: vec2<i32>, y: i32, weight: vec2<i32>) -> vec2<i32> {
     let x = grid.x;
     let z = grid.y;
-    let a = lerp2(cave_node(x, y, z), cave_node(x + 4, y, z), weight.x);
-    let b = lerp2(cave_node(x, y, z + 4), cave_node(x + 4, y, z + 4), weight.x);
+    // The four corners from one `cave_node` call site: (x, z), (x + 4, z), (x, z + 4), (x + 4, z + 4).
+    var c: array<vec2<i32>, 4>;
+    for (var i = 0u; i < 4u; i++) {
+        c[i] = cave_node(x + select(0, 4, (i & 1u) == 1u), y, z + select(0, 4, i >= 2u));
+    }
+    let a = lerp2(c[0], c[1], weight.x);
+    let b = lerp2(c[2], c[3], weight.x);
     return lerp2(a, b, weight.y);
 }
 
