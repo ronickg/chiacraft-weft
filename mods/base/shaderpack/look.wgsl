@@ -460,6 +460,8 @@ const OPT_RAIN_AIR_SUN: u32 = 164u;
 const OPT_CLOUD_SHADOW_MAP: u32 = 165u;
 const OPT_FRAME_LOOK_PARTS: u32 = 166u;
 const OPT_CLOUD_COVER_MAP: u32 = 169u;
+// `base:look_fog_hoist`: 0.5 the one fog's frame terms once a step, as before (`fog_march_parts`, A/B).
+const OPT_FOG_HOIST: u32 = 170u;
 const OPT_GLOW_CORE: u32 = 168u;
 const RAIN_CLOUD_SUN: f32 = 0.1;
 const RAIN_AIR_SUN: f32 = 0.5;
@@ -4860,6 +4862,48 @@ fn sun_reaches(rel: vec3<f32>) -> f32 {
     return mix(1.0, lit, smoothstep(0.02, 0.06, light_dir().y));
 }
 
+// `sun_reaches` along the eye's ray `dir` (unit, camera relative): both maps' clip points worked out once
+// for the ray, then at `t` blocks along it each is t x the direction's plus the eye's (the same matrix product,
+// split; for the one fog's eight steps a pixel, cloud-cost 12-05).
+struct SunRay {
+    near: vec4<f32>,
+    near_o: vec4<f32>,
+    far: vec4<f32>,
+    far_o: vec4<f32>,
+    fade: f32,
+}
+fn sun_ray(dir: vec3<f32>) -> SunRay {
+    return SunRay(
+        scene.shadow_view_proj * vec4(dir, 0.0),
+        scene.shadow_view_proj * vec4(0.0, 0.0, 0.0, 1.0),
+        scene.shadow_far_view_proj * vec4(dir, 0.0),
+        scene.shadow_far_view_proj * vec4(0.0, 0.0, 0.0, 1.0),
+        smoothstep(0.02, 0.06, light_dir().y));
+}
+fn sun_reaches_ray(r: SunRay, t: f32) -> f32 {
+    var lit = 1.0;
+    if scene.shadow.z > 0.5 {
+        let c = r.near * t + r.near_o;
+        let ndc = shadow_bend(c.xyz / c.w, scene.shadow);
+        if abs(ndc.x) < 0.98 && abs(ndc.y) < 0.98 && ndc.z > 0.0 && ndc.z < 1.0 {
+            let at = vec2<i32>(vec2(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5) * scene.shadow.y);
+            lit = select(0.0, 1.0, textureLoad(textures[u32(scene.shadow.x)], at, 0).r <= ndc.z + 0.0005);
+            if scene.rt.x < 0.5 {
+                return mix(1.0, lit, r.fade);
+            }
+        }
+    }
+    if scene.shadow_far.z > 0.5 {
+        let c = r.far * t + r.far_o;
+        let ndc = c.xyz / c.w;
+        if abs(ndc.x) < 0.98 && abs(ndc.y) < 0.98 && ndc.z > 0.0 && ndc.z < 1.0 {
+            let at = vec2<i32>(vec2(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5) * scene.shadow_far.y);
+            lit = min(lit, select(0.0, 1.0, textureLoad(textures[u32(scene.shadow_far.x)], at, 0).r <= ndc.z + 0.0004));
+        }
+    }
+    return mix(1.0, lit, r.fade);
+}
+
 // The fog between the eye and a point `rel` away (camera relative), walked in a few steps that are
 // closer together near the eye; `sky` (0..1) the sky light at the point, so caves stay clear. Each
 // step asks the shadow map whether the sun reaches it: mist in the shade of a hill or a forest's
@@ -5250,10 +5294,33 @@ fn fog_noise(q: vec3<f32>) -> f32 {
 // The fog's density at `p` (world), per block: Bliss's values are per 8 blocks (its step's optical
 // depth is density x the step / 8). Ronald's profile: morning uniform 0.1 and cloudy 0.45, noon
 // none, evening 0.18 and 0.09, night 0.38 and 0.24; rain x RainFog_amount 0.3, not by hour.
-fn bliss_fog_density(p: vec3<f32>) -> f32 {
+// Its terms that hold for the whole frame (the hour's weights: `day_ticks`' Newton steps, five cosines
+// and sines; the drift, the options, the rain), worked out once a march (`fog_k`), not once a step
+// (cloud-cost 12-05: the one fog's march, the laptop's dearest pass left, took them all eight times a pixel).
+struct FogK {
+    uniform_k: f32,
+    cloudy_k: f32,
+    drift: vec3<f32>,
+    tex: bool,
+    rain: f32,
+    amt: f32,
+}
+fn fog_k() -> FogK {
     let w = fog_hour_weights();
-    let uniform_k = dot(w, vec4(0.1, 0.0, 0.18, 0.38));
-    let cloudy_k = dot(w, vec4(0.45, 0.0, 0.09, 0.24));
+    return FogK(
+        dot(w, vec4(0.1, 0.0, 0.18, 0.38)),
+        dot(w, vec4(0.45, 0.0, 0.09, 0.24)),
+        fog_drift(),
+        bliss_noise_on(),
+        rain_amount(),
+        look_opt(OPT_FOG_AMT, 1.0));
+}
+fn bliss_fog_density(p: vec3<f32>) -> f32 {
+    return bliss_fog_density_k(p, fog_k());
+}
+fn bliss_fog_density_k(p: vec3<f32>, k: FogK) -> f32 {
+    let uniform_k = k.uniform_k;
+    let cloudy_k = k.cloudy_k;
     let h = max(p.y - BLISS_FOG_FLOOR, 0.0);
     var d = uniform_k * exp2(-0.15 * h);
     if cloudy_k > 0.0 && p.y < BLISS_FOG_CLOUDY_TOP + 120.0 {
@@ -5263,8 +5330,8 @@ fn bliss_fog_density(p: vec3<f32>) -> f32 {
         // quarter and the dawn banks came out a thin haze (lkmxO1). `fog_noise` gives ours its
         // spread. Its features: half-correlated at about 24 blocks across and 18 tall for the
         // shape, 3 across and 4.3 tall for the wear (cells 40 x 18 and 4.8 x 4.3 in ours).
-        let q = p - fog_drift();
-        let tex = bliss_noise_on();
+        let q = p - k.drift;
+        let tex = k.tex;
         // With Bliss's texture: its samples, (x, y / 24, z) x 24 for the shape and (x, y / 48, z) x 200
         // less the body x 200 for the wear.
         // A branch, not `select` (which evaluates both sides; see `bc_alto`).
@@ -5287,8 +5354,8 @@ fn bliss_fog_density(p: vec3<f32>) -> f32 {
     }
     // The rain's fog, not where it snows or never rains (Bliss's noPuddleAreas: its snowy and dry
     // biomes): there it whitened the snow fields to a milky grey (lkmxO1 snow rows).
-    d += (0.5 * exp2(-0.3 * h) + exp2(-0.06 * h)) * rain_amount() * 0.3 * rain_fog_at(p.y);
-    return d / 8.0 * look_opt(OPT_FOG_AMT, 1.0);
+    d += (0.5 * exp2(-0.3 * h) + exp2(-0.06 * h)) * k.rain * 0.3 * rain_fog_at(p.y);
+    return d / 8.0 * k.amt;
 }
 // The one fog's march along the unit look `dir` from the eye for `span` blocks (`one_fog`), lit by
 // the sun `sun` (with its phase, the clouds' shadow and, with `shadows`, the shadow map's), the sky's
@@ -5343,22 +5410,46 @@ fn fog_march_parts(dir: vec3<f32>, span: f32, jitter: f32, sun: vec3<f32>, sky_f
     // (d66: grey, the shade came out a little warm, b/g 0.90, where Remix's keeps some blue, 1.29).
     let ray_grey = vec3(luma(ATM_RAYLEIGH));
     let rayleigh = select(ATM_RAYLEIGH, ray_grey + (ATM_RAYLEIGH - ray_grey) * REMIX_SKY_CHROMA, remix_sun() > 3.5);
+    // What holds for the whole march, once (cloud-cost 12-05): the fog's frame terms, the shadow maps'
+    // points along the ray, the air's top and haze.
+    let fk = fog_k();
+    let ray = sun_ray(dir);
+    let from_sky = land_from_sky();
+    let air_sky = air_sky_on();
+    let clouds = bc_on();
+    let air_top = max(BLISS_AIR_TOP, eye.y);
+    let air_cut = BLISS_AIR_TOP + max(eye.y - (BLISS_AIR_TOP - 100.0), 0.0);
+    // `base:look_air_haze`: the haze as a multiple, a measuring pin (cap3, 11-27).
+    let air_amt = BLISS_AIR * look_opt(OPT_AIR_HAZE, 1.0);
+    let per_step = look_opt(OPT_FOG_HOIST, 1.0) < 0.75;
     for (var i = 0u; i < rolled_u(n); i++) {
         let u = (f32(i) + jitter) / f32(n);
-        let t = span * (pow(e, u) - 1.0) / (e - 1.0);
-        let step = span * pow(e, u) * log(e) / (f32(n) * (e - 1.0));
+        let eu = pow(e, u);
+        let t = span * (eu - 1.0) / (e - 1.0);
+        let step = span * eu * log(e) / (f32(n) * (e - 1.0));
         let at = eye + dir * t;
         var land = 1.0;
         if shadows && (reach <= 0.0 || t < reach) {
-            land = mix(sun_reaches(dir * t), 1.0, select(0.0, smoothstep(reach * 0.75, reach, t), reach > 0.0));
+            var s = 0.0;
+            if per_step {
+                s = sun_reaches(dir * t);
+            } else {
+                s = sun_reaches_ray(ray, t);
+            }
+            land = mix(s, 1.0, select(0.0, smoothstep(reach * 0.75, reach, t), reach > 0.0));
         }
         var lit = land;
-        if land_from_sky() {
+        if from_sky {
             lit *= bc_shadow_of(dir * t, true);
         } else {
             lit *= cloud_shadow_map(dir * t);
         }
-        let d = bliss_fog_density(at) * open;
+        var d = 0.0;
+        if per_step {
+            d = bliss_fog_density(at) * open;
+        } else {
+            d = bliss_fog_density_k(at, fk) * open;
+        }
         // A storm's dust or blowing snow (ours: Bliss has none), in the same march, its own colour.
         var ds = 0.0;
         if gale > 0.0 {
@@ -5377,13 +5468,11 @@ fn fog_march_parts(dir: vec3<f32>, span: f32, jitter: f32, sun: vec3<f32>, sky_f
         // mist was 30 times Bliss's (gap table #3, 11-26).
         // With `look_air_sky`: no top while our clouds are off, as Bliss's; with them, its cut
         // raised with the eye (CloudLayer0_height + max(eyeAltitude - (height - 100), 0)).
-        var below = select(0.0, 1.0, at.y < max(BLISS_AIR_TOP, eye.y));
-        if air_sky_on() {
-            below = select(1.0, clamp(BLISS_AIR_TOP + max(eye.y - (BLISS_AIR_TOP - 100.0), 0.0) - at.y, 0.0, 1.0), bc_on());
+        var below = select(0.0, 1.0, at.y < air_top);
+        if air_sky {
+            below = select(1.0, clamp(air_cut - at.y, 0.0, 1.0), clouds);
         }
         let up = max(at.y - BLISS_AIR_FLOOR, 0.0);
-        // `base:look_air_haze`: the haze as a multiple, a measuring pin (cap3, 11-27).
-        let air_amt = BLISS_AIR * look_opt(OPT_AIR_HAZE, 1.0);
         let r_k = rayleigh * air_amt * exp2(-up / 8000.0 * 6.0) * below;
         let m_k = ATM_MIE * (air_amt * exp2(-up / 1200.0 * 7.0) * below + 300.0 * d * 8.0);
         let ext = r_k + vec3(m_k);
