@@ -1249,6 +1249,10 @@ video.base.rt_path_traced.what = Весь свет трассируется: с�
 video.base.mc_look = Вид Minecraft
 video.base.mc_look.what = Как в обычном Minecraft: без шейдерпака, трассировки лучей и сглаживания, с его светом, листвой, небом и туманом. Выкл. возвращает всё как было
 video.base.mc_look.off_short = {#a08e78}Стиль: выкл.{/}
+video.base.leaves = Листва
+video.base.leaves.what = Красивая листва видна насквозь, с небом и ветками в просветах; быстрая сплошная, с тёмными просветами, быстрее на телефонах
+video.base.value.leaves_fancy = Красивая
+video.base.value.leaves_fast = Быстрая
 video.base.pack_off = {color:warning}Шейдеры выключены.{/} Эти настройки ждут их: пресеты всё равно их задают.
 video.base.pack_turn_on = Включить
 video.base.pack_off_graphics = {color:warning}Шейдеры выключены:{/} простой вид, как в Minecraft. Пресеты всё равно задают настройки шейдеров на потом.
@@ -2575,6 +2579,7 @@ block.base.weathered_copper_trapdoor = Выветренный медный лю�
 block.base.oxidized_copper_trapdoor = Окисленный медный люк
 # Minecraft's building set (mc_set.rs)
 block.base.rail = Рельсы
+block.base.powered_rail = Энергорельсы
 # Minecraft's building set (mc_set.rs)
 block.base.sea_pickle = Морской огурец
 block.base.big_dripleaf = Большой капельник

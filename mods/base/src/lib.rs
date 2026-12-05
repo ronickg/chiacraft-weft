@@ -23,6 +23,7 @@ mod dlss;
 mod doors;
 mod effects;
 mod events;
+mod everyone;
 mod fall;
 mod farming;
 mod felled;
@@ -148,6 +149,7 @@ fn init(r: &mut Registry) {
     crops::register(r);
     items::register(r);
     player::register(r);
+    everyone::register(r);
     survival::register(r);
     climbing::register(r);
     glider::register(r);

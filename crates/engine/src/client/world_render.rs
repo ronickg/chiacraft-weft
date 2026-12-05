@@ -432,6 +432,7 @@ const WORLD_ENTRIES: &[&str] = &[
     "vs_lod_far",
     "vs_forest_shadow",
     "fs_opaque",
+    "fs_opaque_face",
     "fs_cutout",
     "fs_translucent",
     "fs_layers",
@@ -453,12 +454,29 @@ const WORLD_ENTRIES: &[&str] = &[
     "fs_lod_shadow",
 ];
 
+/// chiacraft (fast-leaves, 12-05): the opaque cube faces' fragment entry: `fs_opaque_face` (no
+/// liquids' discard, so Mali keeps early depth and hidden-surface removal) where the shader has it,
+/// else `fs_opaque`.
+fn opaque_face_entry(shader: &Shader) -> &'static str {
+    if shader
+        .module
+        .entry_points
+        .iter()
+        .any(|e| e.name == "fs_opaque_face")
+    {
+        "fs_opaque_face"
+    } else {
+        "fs_opaque"
+    }
+}
+
 /// The calm sets' entries (`compose_calm`): colour only, shadows coming from the plain shader.
 const CALM_ENTRIES: &[&str] = &[
     "vs_face",
     "vs_quad",
     "vs_lod",
     "fs_opaque",
+    "fs_opaque_face",
     "fs_cutout",
     "fs_translucent",
     "fs_layers",
@@ -1102,7 +1120,8 @@ impl WorldRenderer {
         for &s in sets {
             let layers = if s.module.entry_points.iter().any(|e| e.name == "fs_layers") { "fs_layers" } else { "fs_translucent" };
             for vs in ["vs_face", "vs_quad"] {
-                descs.push(desc(s, vs, Some("fs_opaque"), true, depth_write, Blend::None, true));
+                let opaque = if vs == "vs_face" { opaque_face_entry(s) } else { "fs_opaque" };
+                descs.push(desc(s, vs, Some(opaque), true, depth_write, Blend::None, true));
                 descs.push(desc(s, vs, Some(cutout), true, depth_write, Blend::None, true));
                 descs.push(desc(s, vs, Some("fs_translucent"), true, depth_read, Blend::Alpha, true));
                 descs.push(desc(s, vs, Some(layers), true, layer_depth, Blend::Alpha, true));
@@ -1575,7 +1594,7 @@ impl WorldRenderer {
         // what alpha testing costs (a Mac row; leaves then show as solid boxes).
         let cutout = if std::env::var_os("WEFT_NO_ALPHA_TEST").is_some() { "fs_opaque" } else { "fs_cutout" };
         let faces = [
-            make("faces opaque", "vs_face", "fs_opaque", depth_write, Blend::None, true)?,
+            make("faces opaque", "vs_face", opaque_face_entry(shader), depth_write, Blend::None, true)?,
             make("faces cutout", "vs_face", cutout, depth_write, Blend::None, true)?,
             make("faces translucent", "vs_face", "fs_translucent", depth_read, Blend::Alpha, true)?,
             // A face's layers over its first, on the very same corners: no depth of their own.
@@ -5100,7 +5119,7 @@ fn warm_rank(fragment: Option<&str>) -> u8 {
     match fragment {
         Some("fs_translucent" | "fs_translucent_fade") => 0,
         Some("fs_layers") => 1,
-        Some("fs_opaque" | "fs_opaque_fade") => 2,
+        Some("fs_opaque" | "fs_opaque_face" | "fs_opaque_fade") => 2,
         Some("fs_cutout" | "fs_cutout_fade") => 3,
         Some("fs_forest") => 4,
         Some(f) if f.contains("shadow") => 7,

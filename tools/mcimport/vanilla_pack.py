@@ -10,6 +10,15 @@ RTX comparison (11-27, Ronald: "same blocks, textures, and items"): the source i
 pack as Remix draws the demo world with it (`private/rtx-demo-packages/mc/assets` as the jar root's
 assets/minecraft); local only as well, never commit or ship it.
 
+    uv run --with pillow python3 -I tools/mcimport/vanilla_pack.py --emissive <pack dir> [<mc package dir>]
+
+--emissive: add glow masks (`_e`) to a built pack for Minecraft's self-lit textures (`SELF_LIT`), as Bliss
+draws them lit (its emissive blocks): from each texture's own brightness, so only the flame, the lit tip or
+the lamp's bright parts glow. A pack that replaces a texture must bring its `_e` (the engine looks beside the
+winning file), so base's lamps get theirs here; the `mc` package's (lantern, froglights, glowstone) are copied
+into the pack's `mc/` with their masks. Local only like the pack (12-05: the Bliss comparison's redstone
+torches and lamps read unlit).
+
 <extracted jar root> holds assets/minecraft/textures/block (unzip the client jar). Mapping, in order:
 1. upstream Weft's old minecraft.txt (ours = theirs; removed 10-31 in 159b507c), block lines only;
 2. our old-style names: log_<w>[_top|_stripped|_stripped_top], planks_<w>, leaves_<w>, with our stand-ins
@@ -69,7 +78,72 @@ def renamed(name):
     return None
 
 
+# Minecraft's self-lit block textures and how much of each glows: "lamp" the whole face by its brightness
+# (a froglight, glowstone), "flame" only its brightest texels (a torch's tip, a lantern's flame, a lit furnace's fire,
+# a campfire's flames and embers), "redstone" only its red texels (a powered rail's stripe).
+SELF_LIT = {
+    "lamp": ["glowstone", "sea_lantern", "shroomlight", "redstone_lamp_on", "ochre_froglight_side", "ochre_froglight_top",
+             "verdant_froglight_side", "verdant_froglight_top", "pearlescent_froglight_side", "pearlescent_froglight_top",
+             "copper_bulb_lit", "exposed_copper_bulb_lit", "weathered_copper_bulb_lit", "oxidized_copper_bulb_lit",
+             "magma", "beacon", "end_rod"],
+    "flame": ["redstone_torch", "torch", "soul_torch", "lantern", "soul_lantern", "jack_o_lantern", "furnace_front_on",
+              "smoker_front_on", "blast_furnace_front_on", "campfire_fire", "soul_campfire_fire", "campfire_log_lit",
+              "soul_campfire_log_lit", "candle_lit"],
+    "redstone": ["powered_rail_on"],
+}
+
+
+def glow_mask(src, dst, kind):
+    """`dst` (an `_e` picture): red x alpha the glow, from `src`'s texels' brightness. A flame's mask
+    is pure red (the engine's `flame_mask`: base's `look_glow_flame` lights it), a lamp's and redstone's grey."""
+    from PIL import Image
+    img = Image.open(src).convert("RGBA")
+    lo, hi = (0.3, 0.8) if kind in ("lamp", "redstone") else (0.62, 0.9)
+    out = []
+    for r, g, b, a in img.getdata():
+        v = max(r, g, b) / 255.0
+        if kind == "redstone":
+            v = v if r > 2 * max(g, b) else 0.0
+        e = min(1.0, max(0.0, (v - lo) / (hi - lo))) if a > 0 else 0.0
+        v8 = round(e * 255)
+        out.append((v8, 0 if kind == "flame" else v8, 0 if kind == "flame" else v8, 255 if e > 0 else 0))
+    m = Image.new("RGBA", img.size)
+    m.putdata(out)
+    m.save(dst)
+
+
+def emissive(pack, package=None):
+    kind_of = {n: k for k, ns in SELF_LIT.items() for n in ns}
+    dst = os.path.join(pack, "base", "textures", "block")
+    made = []
+    # Base's textures painted from a self-lit one (MAP.txt: `ours = vanilla`).
+    for line in open(os.path.join(pack, "MAP.txt")):
+        w = line.split(" = ")
+        if len(w) == 2 and w[1].strip() in kind_of and os.path.exists(os.path.join(dst, w[0] + ".png")):
+            glow_mask(os.path.join(dst, w[0] + ".png"), os.path.join(dst, w[0] + "_e.png"), kind_of[w[1].strip()])
+            made.append(f"base:{w[0]} ({w[1].strip()})")
+    # The mc package's, copied into the pack beside their masks.
+    if package:
+        src = os.path.join(package, "assets", "textures", "block")
+        mdst = os.path.join(pack, "mc", "textures", "block")
+        os.makedirs(mdst, exist_ok=True)
+        for n in sorted(os.listdir(src)):
+            stem = n[:-4]
+            if n.endswith(".png") and stem in kind_of:
+                shutil.copy(os.path.join(src, n), os.path.join(mdst, n))
+                for extra in (".anim",):
+                    if os.path.exists(os.path.join(src, stem + extra)):
+                        shutil.copy(os.path.join(src, stem + extra), os.path.join(mdst, stem + extra))
+                glow_mask(os.path.join(mdst, n), os.path.join(mdst, stem + "_e.png"), kind_of[stem])
+                made.append(f"mc:{stem}")
+    with open(os.path.join(pack, "EMISSIVE.txt"), "w") as f:
+        f.write("# glow masks (_e) added by vanilla_pack.py --emissive\n" + "\n".join(made) + "\n")
+    print(f"{len(made)} glow masks; see {pack}/EMISSIVE.txt")
+
+
 def main():
+    if sys.argv[1] == "--emissive":
+        return emissive(sys.argv[2], sys.argv[3] if len(sys.argv) > 3 else None)
     jar, out = sys.argv[1:3]
     pbr = sys.argv[4] if len(sys.argv) > 4 and sys.argv[3] == "--pbr" else None
     theirs = os.path.join(jar, "assets", "minecraft", "textures", "block")

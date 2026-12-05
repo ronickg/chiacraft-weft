@@ -463,6 +463,7 @@ const OPT_CLOUD_COVER_MAP: u32 = 169u;
 // `base:look_fog_hoist`: 0.5 the one fog's frame terms once a step, as before (`fog_march_parts`, A/B).
 const OPT_FOG_HOIST: u32 = 170u;
 const OPT_GLOW_CORE: u32 = 168u;
+const OPT_GLOW_FLAME: u32 = 176u;
 const RAIN_CLOUD_SUN: f32 = 0.1;
 const RAIN_AIR_SUN: f32 = 0.5;
 fn rain_sun_k(opt: u32, made: f32) -> f32 {
@@ -902,6 +903,16 @@ const OPT_EXPOSURE_FIXED: u32 = 97u;
 const OPT_MAT_NORMALS: u32 = 90u;
 const OPT_MAT_SPECULAR: u32 = 91u;
 const OPT_MAT_POM: u32 = 92u;
+// The parallax level, 0 off to 3: the world shader has it as a constant (`BAKED`, the pack's `bake`
+// line, slot 92 = OPT_MAT_POM), so with parallax off (Low, Medium, Phone) its march is not in the
+// world's pipelines. Read live, the march's registers spilled on a Mali-G52 even off: the opaque
+// shader 2912 bytes of stack, 1060 load/store cycles; baked off 560 and 732 (malioc, 12-05).
+fn mat_pom_level() -> u32 {
+    if BAKED {
+        return u32(clamp(round(BAKE_OPT_92), 0.0, 3.0));
+    }
+    return u32(clamp(round(fantasy_opt(OPT_MAT_POM)), 0.0, 3.0));
+}
 const OPT_MAT_POM_DEPTH: u32 = 93u;
 // The maps read at the path tracer's bounce and reflection hits too, and the textures' subsurface.
 const OPT_MAT_PT_MAPS: u32 = 94u;

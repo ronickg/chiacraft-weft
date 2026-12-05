@@ -401,6 +401,7 @@ const RECIPES_LIST: &[Recipe] = &[
     // doors.rs, assembly.rs, redstone.rs, woodcutter.rs; `content::RULES`).
     c("base:shield", 1.0, &[("#planks", 6.0), ("base:iron_ingot", 1.0)], Table),
     c("base:oak_door", 3.0, &[("base:oak_planks", 6.0)], Table),
+    c("base:oak_sign", 3.0, &[("base:oak_planks", 6.0), ("base:stick", 1.0)], Table),
     // fences.rs
     c("base:*_fence", 3.0, &[("#planks", 4.0), ("base:stick", 2.0)], Table),
     c("base:*_fence_gate", 1.0, &[("#planks", 2.0), ("base:stick", 4.0)], Table),

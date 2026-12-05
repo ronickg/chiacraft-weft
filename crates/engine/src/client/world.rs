@@ -54,6 +54,8 @@ struct Slot {
 }
 
 pub struct ClientWorld {
+    /// chiacraft: `core:fast_leaves` as the cubes were meshed (`schedule_meshing` remeshes on a change).
+    fast_leaves: bool,
     pub dim: u32,
     cubes: FxHashMap<IVec3, Slot>,
     exhaust: FxHashMap<IVec3, Vec<IVec3>>,
@@ -310,6 +312,7 @@ impl ClientWorld {
             range: (0, -1),
             eye: 0,
             changed_columns: FxHashSet::default(),
+            fast_leaves: crate::app::api::fast_leaves(),
         }
     }
 
@@ -1246,6 +1249,13 @@ impl ClientWorld {
 
     /// Starts meshing jobs for dirty cubes nearest to `center` first.
     pub fn schedule_meshing(&mut self, center: IVec3, max_in_flight: usize) {
+        // chiacraft: fast leaves switched (`core:fast_leaves`, base's Phone preset): every cube
+        // meshed again, its leaves in their new layer.
+        let fast = crate::app::api::fast_leaves();
+        if self.fast_leaves != fast {
+            self.fast_leaves = fast;
+            self.remesh_all();
+        }
         if self.ready.is_empty() {
             return;
         }

@@ -1168,10 +1168,15 @@ fn shade_soft_lit(in: VOut, albedo_in: vec4<f32>, soft: f32) -> vec4<f32> {
     // (Bliss's curve and autoBrightness, `bliss_block_light`): a small core, not a lamp. The dim
     // glowers (foxfire, goblin's gold, glow mycena: light 2-3) took only their own, 0.5 % of a
     // torch's, and all but vanished at a new moon (gp_proof, 12-04); a brighter face keeps its own.
+    // A flame's texels (pure red in its `_e`, the mask's g: a torch's tip, a lantern, a lit furnace)
+    // take `base:look_glow_flame` instead (Bliss draws them at full: redstone-lights, 12-05).
     let core = clamp(fantasy_opt(OPT_GLOW_CORE), 0.0, 15.0);
-    if in.glow != 0xffffffffu && land_from_sky() && core > 0.0 {
-        let e = textureSampleLevel(textures[in.glow], nearest_clamp, in.uv, 0.0).r;
-        let own = bliss_block_light(vec3(core / 15.0)) / vec3(1.0, 0.75, 0.65);
+    let flame = clamp(fantasy_opt(OPT_GLOW_FLAME), 0.0, 15.0);
+    if in.glow != 0xffffffffu && land_from_sky() && max(core, flame) > 0.0 {
+        let m = textureSampleLevel(textures[in.glow], nearest_clamp, in.uv, 0.0);
+        let e = m.r;
+        let level = select(core, flame, m.g > 0.5);
+        let own = bliss_block_light(vec3(level / 15.0)) / vec3(1.0, 0.75, 0.65);
         light = max(light, select(pow(in.tint, vec3(2.2)), vec3(1.0), in.overlay != 0u) * own * e);
     }
     var lit: vec4<f32>;
@@ -1440,7 +1445,7 @@ var<private> MAT_UV_SHARP: vec2<f32> = vec2(0.0);
 
 // The parallax level (`base:mat_pom`): 0 off, 1 low, 2 high, 3 ultra.
 fn pom_level() -> u32 {
-    return u32(clamp(round(fantasy_opt(OPT_MAT_POM)), 0.0, 3.0));
+    return mat_pom_level();
 }
 
 // How far out parallax runs at `level` (blocks): full to 60 % of it, faded to flat at it.
@@ -2494,7 +2499,14 @@ fn opaque(in: VOut) -> vec4<f32> {
     let dv = dpdy(in.uv) * mip_scale();
     let nuv = nearest_uv(in.size, pom_uv(in, du, dv), du, dv);
     mat_place(in, nuv, du, dv);
-    let albedo = far_flat(in, with_overlay(in, sample(in, nuv, du, dv), nuv, du, dv));
+    var albedo = with_overlay(in, sample(in, nuv, du, dv), nuv, du, dv);
+    // Fast leaves (`core:fast_leaves`, the Phone preset): a leaf cube drawn opaque fills its holes
+    // with the leaves' own dark colour (`backed_hole`), with no discard (it turns off a tiled GPU's
+    // early depth test and hidden-surface removal for the whole draw).
+    if albedo.a < 0.5 {
+        albedo = backed_hole(in, nuv);
+    }
+    albedo = far_flat(in, albedo);
     return vec4(shade(in, albedo).rgb, mirror_alpha(in, albedo.rgb));
 }
 
