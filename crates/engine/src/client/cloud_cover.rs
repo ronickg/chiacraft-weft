@@ -10,7 +10,7 @@ use weft_render::*;
 use crate::gpu_layout::bind;
 
 /// Texels each way.
-pub const SIZE: u32 = 1024;
+pub const SIZE: u32 = 512;
 
 #[derive(Default)]
 pub struct CloudCover {

@@ -3185,12 +3185,14 @@ fn bc_cover_raw(layer: u32, q: vec2<f32>) -> f32 {
 // The cover map (`client::cloud_cover`, `fs_cloud_cover`, cloud-cost 12-05): the trace's every step read each
 // layer's cover five times (its point, three light taps and the high layer's), each 5 (layer 0) or 8 (layer 1)
 // value-noise reads of four hashes, and the sky map, the frame look and the shadow map the same. Filled once a
-// frame around the eye: r layer 0 at 8 blocks a texel, g layer 1 at 16, b and a the same at 16 and 32 (twice
-// the span), each snapped to its own texels; past them the noise as before. Its value noise is smooth inside
-// cells of 117 blocks and more, so a bilinear tap at 8 to 32 blocks is within ~1e-3 of the noise (the dither's
-// grain is far coarser). `base:look_cloud_cover_map` 0.5: the noise everywhere, for the A/B.
-const BC_COVER_SIZE: f32 = 1024.0;
-const BC_COVER_TEXEL: vec4<f32> = vec4(8.0, 16.0, 16.0, 32.0);
+// frame around the eye, 512 x 512: r layer 0 at 16 blocks a texel, g layer 1 at 32, b and a the same at 32 and 64
+// (twice the span: 8 and 16 km for layer 0), each snapped to its own texels; past them the noise as before. Its
+// value noise is smooth inside cells of 117 blocks and more, so a bilinear tap at 16 blocks is within ~4e-3 of
+// the noise (the dither's grain is far coarser; at 1024 x 1024 and half the texels, cc14 / lap14, the picture was
+// the same as the noise's, but the fill cost the laptop 0.7-0.9 ms). `base:look_cloud_cover_map` 0.5: the noise
+// everywhere and no fill, for the A/B.
+const BC_COVER_SIZE: f32 = 512.0;
+const BC_COVER_TEXEL: vec4<f32> = vec4(16.0, 32.0, 32.0, 64.0);
 fn bc_cover_map_on() -> bool {
     return scene.upscale.y > 0.5 && look_opt(OPT_CLOUD_COVER_MAP, 1.0) > 0.75;
 }

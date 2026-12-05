@@ -2111,7 +2111,7 @@ fn fs_frame_look(in: CloudOut) -> @location(0) vec4<f32> {
 @fragment
 fn fs_cloud_cover(in: CloudOut) -> @location(0) vec4<f32> {
     look_init();
-    if !land_from_sky() || !bc_on() {
+    if !land_from_sky() || !bc_on() || !bc_cover_map_on() {
         return vec4(0.0);
     }
     return bc_cover_fill(in.clip.xy / BC_COVER_SIZE);
