@@ -239,7 +239,7 @@ pub static LOOK_PT_GLOW_DBG: Config<f32> = Config::named("look_pt_glow_dbg");
 pub static LOOK_GLOW_CORE: Config<f32> = Config::named("look_glow_core");
 /// The core of a flame's texel (a torch's tip, a lantern, a lit furnace or campfire: `_e` texels in pure
 /// red, `assets::flame_mask`) under the Bliss look, as a block light of this level (slot 176);
-/// plants, lichen and every other glow keep `look_glow_core`. 9 until Ronald picks (redstone-lights, 12-05).
+/// plants, lichen and every other glow keep `look_glow_core`. 15 (Ronald, 12-05: "Sure 15 fine"), like Bliss's full-bright flames.
 pub static LOOK_GLOW_FLAME: Config<f32> = Config::named("look_glow_flame");
 /// With `look_pt_glow_remix` on, how far its light's colour is pushed past its texture's, its
 /// brightness kept: the colour's distance from its grey times 1 + this. 0 as made (the texture's).
@@ -835,7 +835,7 @@ pub fn register(r: &mut Registry) {
     crate::developer::page(r.config(&LOOK_PT_GLOW_REMIX).float(0.0, 0.0, 8192.0));
     crate::developer::page(r.config(&LOOK_PT_GLOW_DBG).float(0.0, 0.0, 4.0).step(1.0));
     crate::developer::page(r.config(&LOOK_GLOW_CORE).float(9.0, 0.0, 15.0).step(1.0));
-    crate::developer::page(r.config(&LOOK_GLOW_FLAME).float(9.0, 0.0, 15.0).step(1.0));
+    crate::developer::page(r.config(&LOOK_GLOW_FLAME).float(15.0, 0.0, 15.0).step(1.0));
     crate::developer::page(r.config(&LOOK_PT_GLOW_SAT).float(0.0, 0.0, 4.0));
     crate::developer::page(r.config(&LOOK_PT_GLOW_LEVEL).float(0.0, 0.0, 4.0));
     crate::developer::page(r.config(&LOOK_PT_CACHE_FRAMES).float(24.0, 4.0, 4096.0));
