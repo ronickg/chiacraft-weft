@@ -371,13 +371,14 @@ fn rewrite_function(
         };
         let mut block = Block::new();
         let mut first = new.len();
-        // The switch's slots hold the world's mipmapped pages (`pages::SlotKind`), which only
-        // samples read, through any sampler (the sky's sun and moon through a clamp one: read
-        // directly they took the A22's frames to ~1 s, fe2ab05da). A load or a query, and a sample
-        // the shader marks as a render target's (`render_target(i)`), never reach those pages, so
-        // a switch would only reach its default case: those read directly (on the A22 post's
-        // switches cost 15 s of its first start for nothing).
-        let switchable = matches!(user, Expression::ImageSample { .. }) && !site.target;
+        // The switch's slots hold the world's mipmapped pages (`pages::SlotKind`). Any read can
+        // reach them: samples through any sampler (the sky's sun and moon through a clamp one),
+        // loads and queries too (parallax's `pom_height` loads block textures); read directly
+        // with a varying index they took the A22's frames to ~1 s (fe2ab05da, 3916bd1d5). Only a
+        // read the shader marks as a render target's (`render_target(i)`) never reaches those
+        // pages, so a switch would only reach its default case: those read directly (on the A22
+        // post's switches cost 15 s of its first start for nothing).
+        let switchable = !site.target;
         let mut add = |e: Expression| new.append(e, Span::UNDEFINED);
         let idx = match site.index {
             Index::Const(c) => add(lit(c)),
@@ -399,7 +400,8 @@ fn rewrite_function(
         if site.varies && !waterfall && !in_switch {
             direct[usize::from(matches!(user, Expression::ImageQuery { .. }))] += 1;
         }
-        // The block page (`Paged::blocks`) holds what only samples read, as the switch's slots do.
+        // The block page (`Paged::blocks`) holds block textures, which any read but a render
+        // target's may reach, as the switch's slots do.
         let blocky = blocks.filter(|_| switchable);
         // Implicit gradients, taken before the loop, switch or block page's branch.
         if (in_loop || in_switch || blocky.is_some())
@@ -451,10 +453,12 @@ fn rewrite_function(
             let layer = new.append(Expression::Binary { op: BinaryOperator::Subtract, left: idx, right: base }, Span::UNDEFINED);
             let mut read = user.clone();
             match &mut read {
-                Expression::ImageSample { image: i, array_index, .. } => {
+                Expression::ImageSample { image: i, array_index, .. } | Expression::ImageLoad { image: i, array_index, .. } => {
                     *i = image;
                     *array_index = Some(layer);
                 }
+                // Every layer of the page has the same size and mip count.
+                Expression::ImageQuery { image: i, .. } => *i = image,
                 _ => unreachable!(),
             }
             let read = new.append(read, Span::UNDEFINED);

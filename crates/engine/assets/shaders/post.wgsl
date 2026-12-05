@@ -115,7 +115,7 @@ fn fs_copy_behind(in: VOut) -> BehindOut {
     let pass_ = passes[in.pass_index];
     let px = vec2<i32>(in.clip.xy);
     var out: BehindOut;
-    out.color = textureLoad(textures[pass_.scene], px, 0);
-    out.depth = textureLoad(textures[pass_.depth], px, 0).r;
+    out.color = textureLoad(textures[render_target(pass_.scene)], px, 0);
+    out.depth = textureLoad(textures[render_target(pass_.depth)], px, 0).r;
     return out;
 }

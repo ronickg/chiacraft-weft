@@ -896,8 +896,9 @@ fn quat_vector(q: vec4<f32>, v: vec3<f32>) -> vec3<f32> {
 
 // chiacraft (post-compile-a22, 12-04): marks a texture index as a render target's (a pass's own
 // image, never a world texture). Phones without descriptor indexing (`nobindless.rs`) read such a
-// sample directly where other samples whose index varies go through a switch over the world's
-// texture pages: post's switches cost the Galaxy A22 15 s of its first start. Elsewhere a no-op.
+// sample, load or size directly where other reads whose index varies go through a switch over the
+// world's texture pages: post's switches cost the Galaxy A22 15 s of its first start. Elsewhere a
+// no-op.
 fn render_target(i: u32) -> u32 {
     return i;
 }
@@ -912,7 +913,7 @@ fn render_target(i: u32) -> u32 {
 // stretched along the edge it finds. The light is filtered as x / (1 + x), as the HDR world's goes
 // past 1 and FSR 1 takes a picture in 0..1.
 fn easu_in(t: u32, p: vec2<i32>, size: vec2<i32>) -> vec3<f32> {
-    let c = max(textureLoad(textures[t], clamp(p, vec2(0), size - 1), 0).rgb, vec3(0.0));
+    let c = max(textureLoad(textures[render_target(t)], clamp(p, vec2(0), size - 1), 0).rgb, vec3(0.0));
     return c / (1.0 + c);
 }
 
@@ -954,7 +955,7 @@ fn easu_tap(acc: ptr<function, vec4<f32>>, off: vec2<f32>, dir: vec2<f32>, len: 
 }
 
 fn easu(t: u32, uv: vec2<f32>) -> vec3<f32> {
-    let size = vec2<i32>(textureDimensions(textures[t]));
+    let size = vec2<i32>(textureDimensions(textures[render_target(t)]));
     var pp = uv * vec2<f32>(size) - 0.5;
     let fp = floor(pp);
     pp -= fp;
@@ -1048,7 +1049,7 @@ fn gsr_weight(dx: f32, dy: f32, c: f32, spread: f32) -> vec2<f32> {
 }
 
 fn gsr(t: u32, uv: vec2<f32>, bilinear: vec3<f32>) -> vec3<f32> {
-    let size = vec2<f32>(textureDimensions(textures[t]));
+    let size = vec2<f32>(textureDimensions(textures[render_target(t)]));
     let inv = 1.0 / size;
     let b = max(bilinear, vec3(0.0));
     var cc = b / (1.0 + b);
@@ -1100,7 +1101,7 @@ fn world_upscaled(t: u32, uv: vec2<f32>, frag: vec2<f32>, upscaler: f32) -> vec4
         return bilinear;
     }
     let screen = frag / max(uv, vec2(1e-6));
-    if f32(textureDimensions(textures[t]).x) >= screen.x - 0.5 {
+    if f32(textureDimensions(textures[render_target(t)]).x) >= screen.x - 0.5 {
         return bilinear;
     }
     if upscaler >= 1.5 {
