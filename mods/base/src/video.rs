@@ -115,6 +115,8 @@ pub(crate) fn preset_fps_now(window: [u32; 2]) -> Option<i64> {
             delta += ms(row.key, step as f64) - ms(row.key, now);
         }
     }
+    let leaves = if q == PHONE { 0.0 } else { 1.0 };
+    delta += ms(LEAVES_ROWS[0].key, leaves) - ms(LEAVES_ROWS[0].key, (LEAVES_ROWS[0].get)());
     crate::video_costs::preset_fps(q, delta, values[ROW_FPS_CAP], values[ROW_VSYNC] > 0.0)
 }
 
@@ -712,6 +714,23 @@ const LOOK_ROWS: [Row; 1] = [Row {
     set: |v| crate::mc_look::set(v > 0.0),
     shown: |v| word(if v > 0.0 { "on" } else { "off" }),
 }];
+
+/// Leaves, Fast or Fancy (Ronald's settings rows, 12-05): Fast draws leaf cubes opaque, their holes
+/// filled with the leaves' own dark colour (`FAST_LEAVES`); Fancy keeps their cut-outs. The Phone
+/// preset sets Fast, every other Fancy; a change makes the quality Custom. The engine's, so on the
+/// Graphics tab with the pack on or off. 0 Fast, 1 Fancy: its cost is Fancy's over Fast's.
+const LEAVES_ROWS: [Row; 1] = [Row {
+    key: "leaves",
+    values: &[0.0, 1.0],
+    get: || if FAST_LEAVES.get() { 0.0 } else { 1.0 },
+    set: |v| FAST_LEAVES.set(v < 0.5),
+    shown: |v| word(if v < 0.5 { "leaves_fast" } else { "leaves_fancy" }),
+}];
+
+fn step_leaves(i: usize, dir: i32) {
+    step_row(&LEAVES_ROWS[i], dir);
+    QUALITY.set(4);
+}
 
 /// A row whose look the Minecraft look leaves out: the effects (the shader pack's) and ray tracing.
 fn looks_off(key: &str) -> bool {
@@ -1683,7 +1702,10 @@ pub(crate) fn measured_rows(tab: crate::video_costs::Tab) -> Vec<crate::video_co
                 keys.push(("rt_reflections", 2.0));
                 keys.push(("rt_path_traced", 2.0));
             }
-            measurable(pick(&PARTS, &keys))
+            let mut rows = measurable(pick(&PARTS, &keys));
+            // Leaves, Fast or Fancy: the world is meshed again at each change.
+            rows.extend(pick(&LEAVES_ROWS, &[("leaves", 1.5)]));
+            rows
         }
         Tab::Extra => {
             let mut keys = vec![
@@ -1926,6 +1948,7 @@ pub fn register(r: &mut Registry) {
                 // The Minecraft look first (`mc_look.rs`): the look as a whole, before what it costs.
                 group_heading(ui, t, "look");
                 row_ui(ui, t, &LOOK_ROWS, 0, step_look);
+                row_ui(ui, t, &LEAVES_ROWS, 0, step_leaves);
                 group_heading(ui, t, "distance");
                 for i in [ROW_RENDER_SCALE, ROW_VIEW, ROW_LOD] {
                     row_ui(ui, t, &ROWS, i, step);
