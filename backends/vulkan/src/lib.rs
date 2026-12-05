@@ -173,9 +173,6 @@ pub struct VulkanBackend {
     seed_warms: bool,
     /// chiacraft: `Backend::take_make_stats`.
     make_stats: (u32, f32, f32),
-    /// chiacraft (post-compile-a22): each pipeline layout's push-constant bytes, so a list's last
-    /// push goes only to pipelines that have a range (as the wgpu backend does).
-    push_sizes: std::sync::Mutex<HashMap<vk::PipelineLayout, u32>>,
     /// chiacraft: SPIR-V written for (the shader's content hash, stage, entry point), kept so a
     /// reload or a warm doesn't write a big pack shader again per pipeline (73 pipelines' modules
     /// took 277 ms of an M3 Max's pack swap). Emptied past `SPIRV_KEEP` bytes.
@@ -1003,7 +1000,6 @@ impl VulkanBackend {
                 cache_file,
                 seed_warms: !moltenvk,
                 make_stats: (0, 0.0, 0.0),
-                push_sizes: Default::default(),
                 spirv_kept: Default::default(),
                 sizes_kept: Default::default(),
                 cache_saver: None,
@@ -2892,13 +2888,6 @@ impl VulkanBackend {
                 .device
                 .create_pipeline_layout(&info, None)
                 .map_err(err("pipeline layout"))?;
-            // Set for every new layout, so a handle the driver reuses never keeps a dead one's size.
-            let mut sizes = self.push_sizes.lock().unwrap();
-            if shader.push_constant_size > 0 {
-                sizes.insert(layout, shader.push_constant_size);
-            } else {
-                sizes.remove(&layout);
-            }
             Ok((layout, set_layout, buffers))
         }
     }
@@ -3970,18 +3959,9 @@ impl Backend for VulkanBackend {
                             self.device
                                 .cmd_bind_descriptor_sets(cmd, pl.bind_point, pl.layout, SAMPLER_SET, &[self.sampler_set], &[]);
                             if let Some((start, len)) = pushed {
-                                let size = self
-                                    .push_sizes
-                                    .lock()
-                                    .unwrap()
-                                    .get(&pl.layout)
-                                    .copied()
-                                    .unwrap_or(0);
-                                if size > 0 {
-                                    let bytes = &list.data[start as usize..(start + len.min(size)) as usize];
-                                    self.device
-                                        .cmd_push_constants(cmd, pl.layout, vk::ShaderStageFlags::ALL, 0, bytes);
-                                }
+                                let bytes = &list.data[start as usize..(start + len) as usize];
+                                self.device
+                                    .cmd_push_constants(cmd, pl.layout, vk::ShaderStageFlags::ALL, 0, bytes);
                             }
                             stale = true;
                         }
@@ -4155,17 +4135,7 @@ impl Backend for VulkanBackend {
                         pushed = Some((start, len));
                         let Some(p) = current else { continue };
                         let pl = self.pipelines.get(p);
-                        let size = self
-                            .push_sizes
-                            .lock()
-                            .unwrap()
-                            .get(&pl.layout)
-                            .copied()
-                            .unwrap_or(0);
-                        if size == 0 {
-                            continue;
-                        }
-                        let bytes = &list.data[start as usize..(start + len.min(size)) as usize];
+                        let bytes = &list.data[start as usize..(start + len) as usize];
                         self.device
                             .cmd_push_constants(cmd, pl.layout, vk::ShaderStageFlags::ALL, 0, bytes);
                     }

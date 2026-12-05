@@ -62,11 +62,6 @@ fn post_position(p: PostPixel, uv: vec2<f32>) -> vec3<f32> {
     return w.xyz / w.w;
 }
 
-// chiacraft (post-compile-a22): this draw's entry in `passes`, pushed per draw (`Post::apply`, `Post::copy_behind`). A
-// flat varying from the instance index looked varying to the shader compiler, which on GPUs
-// without descriptor indexing made every texture read here a switch (A22: post 6.7 -> 22 s).
-var<immediate> post_entry: u32;
-
 struct VOut {
     @builtin(position) clip: vec4<f32>,
     @location(0) uv: vec2<f32>,
@@ -88,12 +83,12 @@ fn vs(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> VOut 
 @fragment
 fn fs(in: VOut) -> @location(0) vec4<f32> {
     look_init();
-    let first = passes[post_entry];
+    let first = passes[in.pass_index];
     // Scaled up by `core:upscaler`'s filter when the world is drawn smaller (`world_upscaled`).
     var color = world_upscaled(first.scene, in.uv, in.clip.xy, scene.upscale.x);
     let count = max(first.pad, 1u);
     for (var k = 0u; k < count; k++) {
-        let pass_ = passes[post_entry + k];
+        let pass_ = passes[in.pass_index + k];
         let px = PostPixel(in.uv, color, pass_.strength, pass_.time, pass_.size, first.scene, pass_.depth, pass_.low);
         // The world image's alpha (the water's mask) passed on, so the contact shadows run behind the
         // reflections too; opaque out of the last effect (`last`), as the engine's `fs`.
@@ -206,7 +201,7 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
 // world's image and depth as the effects see them, at a quarter of the pixels (chiacraft).
 @fragment
 fn fs_low(in: VOut) -> @location(0) vec4<f32> {
-    let pass_ = passes[post_entry];
+    let pass_ = passes[in.pass_index];
     let color = textureSampleLevel(textures[pass_.scene], linear_clamp, in.uv, 0.0);
     let px = PostPixel(in.uv, color, pass_.strength, pass_.time, pass_.size, pass_.scene, pass_.depth, 0u);
     return post_low(pass_.slot, px);
@@ -221,7 +216,7 @@ fn fs_low(in: VOut) -> @location(0) vec4<f32> {
 @fragment
 fn fs_pre_taa(in: VOut) -> @location(0) vec4<f32> {
     look_init();
-    let pass_ = passes[post_entry];
+    let pass_ = passes[in.pass_index];
     let px = vec2<i32>(in.clip.xy);
     let color = textureLoad(textures[pass_.scene], px, 0);
     // (None path traced plain, `scene.rt.x` 3: the engine's frame has no mist banks.)
@@ -269,7 +264,7 @@ struct BehindOut {
 
 @fragment
 fn fs_copy_behind(in: VOut) -> BehindOut {
-    let pass_ = passes[post_entry];
+    let pass_ = passes[in.pass_index];
     let px = vec2<i32>(in.clip.xy);
     var out: BehindOut;
     out.color = textureLoad(textures[pass_.scene], px, 0);
@@ -348,7 +343,7 @@ fn bloom_group(a: vec3<f32>, b: vec3<f32>, c: vec3<f32>, d: vec3<f32>, karis: bo
 // One level down: `scene` the level above it (the world's picture for the first, `pad` 0).
 @fragment
 fn fs_bloom_down(in: VOut) -> @location(0) vec4<f32> {
-    let pass_ = passes[post_entry];
+    let pass_ = passes[in.pass_index];
     let src = pass_.scene;
     let t = 1.0 / vec2<f32>(textureDimensions(textures[src]));
     let uv = in.uv;
@@ -439,7 +434,7 @@ const BLOOM_SPREAD: f32 = 1.3;
 // One level up: this level (`scene`) and the wider one over it (`low` - 1), filtered by a 3x3 tent.
 @fragment
 fn fs_bloom_up(in: VOut) -> @location(0) vec4<f32> {
-    let pass_ = passes[post_entry];
+    let pass_ = passes[in.pass_index];
     let wide = pass_.low - 1u;
     let t = 1.0 / vec2<f32>(textureDimensions(textures[wide]));
     let uv = in.uv;
@@ -470,7 +465,7 @@ fn fs_bloom_up(in: VOut) -> @location(0) vec4<f32> {
 // `strength`, `spare` 1 when there is no last frame.
 @fragment
 fn fs_exposure(in: VOut) -> @location(0) vec4<f32> {
-    let pass_ = passes[post_entry];
+    let pass_ = passes[in.pass_index];
     var sum = 0.0;
     var weight = 0.0;
     // The rods' mean, Bliss's (deferred.vsh, method): over the middle 70 % of the view, evenly, the

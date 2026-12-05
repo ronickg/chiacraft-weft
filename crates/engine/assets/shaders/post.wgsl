@@ -59,11 +59,6 @@ fn post_position(p: PostPixel, uv: vec2<f32>) -> vec3<f32> {
     return w.xyz / w.w;
 }
 
-// chiacraft (post-compile-a22): this draw's entry in `passes`, pushed per draw (`Post::apply`, `Post::copy_behind`). A
-// flat varying from the instance index looked varying to the shader compiler, which on GPUs
-// without descriptor indexing made every texture read here a switch (A22: post 6.7 -> 22 s).
-var<immediate> post_entry: u32;
-
 struct VOut {
     @builtin(position) clip: vec4<f32>,
     @location(0) uv: vec2<f32>,
@@ -84,11 +79,11 @@ fn vs(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> VOut 
 // on the color the one before left; only the first sees the image's alpha.
 @fragment
 fn fs(in: VOut) -> @location(0) vec4<f32> {
-    let first = passes[post_entry];
+    let first = passes[in.pass_index];
     var color = world_upscaled(first.scene, in.uv, in.clip.xy, scene.upscale.x);
     let count = max(first.pad, 1u);
     for (var k = 0u; k < count; k++) {
-        let pass_ = passes[post_entry + k];
+        let pass_ = passes[in.pass_index + k];
         let px = PostPixel(in.uv, color, pass_.strength, pass_.time, pass_.size, first.scene, pass_.depth, pass_.low);
         // The world image's alpha (a pack's mask, chiacraft's water) passed on to every effect, not
         // only the first: set to 1 after each, the contact shadows behind the reflections never ran
@@ -102,7 +97,7 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
 // world's image and depth as the effects see them, at a quarter of the pixels (chiacraft).
 @fragment
 fn fs_low(in: VOut) -> @location(0) vec4<f32> {
-    let pass_ = passes[post_entry];
+    let pass_ = passes[in.pass_index];
     let color = textureSampleLevel(textures[pass_.scene], linear_clamp, in.uv, 0.0);
     let px = PostPixel(in.uv, color, pass_.strength, pass_.time, pass_.size, pass_.scene, pass_.depth, 0u);
     return post_low(pass_.slot, px);
@@ -117,7 +112,7 @@ struct BehindOut {
 
 @fragment
 fn fs_copy_behind(in: VOut) -> BehindOut {
-    let pass_ = passes[post_entry];
+    let pass_ = passes[in.pass_index];
     let px = vec2<i32>(in.clip.xy);
     var out: BehindOut;
     out.color = textureLoad(textures[pass_.scene], px, 0);

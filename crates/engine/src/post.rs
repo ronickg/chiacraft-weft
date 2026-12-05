@@ -876,7 +876,6 @@ impl Post {
         list.pipeline(pipe);
         list.bind(crate::gpu_layout::bind::post::PASSES, buf);
         list.bind(crate::gpu_layout::bind::post::SCENE, scene);
-        list.push_constants(&0u32); // post.wgsl's `post_entry`
         list.push(Cmd::Draw { vertices: 3, instances: 1, first_vertex: 0, first_instance: 0 });
         list.push(Cmd::EndPass);
     }
@@ -1460,7 +1459,6 @@ impl Post {
             list.pipeline(pre);
             list.bind(crate::gpu_layout::bind::post::PASSES, buf);
             list.bind(crate::gpu_layout::bind::post::SCENE, scene);
-            list.push_constants(&entry); // post.wgsl's `post_entry`
             list.push(Cmd::Draw { vertices: 3, instances: 1, first_vertex: 0, first_instance: entry });
             list.push(Cmd::EndPass);
         }
@@ -1492,7 +1490,6 @@ impl Post {
                 list.pipeline(low_pipe);
                 list.bind(crate::gpu_layout::bind::post::PASSES, buf);
                 list.bind(crate::gpu_layout::bind::post::SCENE, scene);
-                list.push_constants(&(entry as u32)); // post.wgsl's `post_entry`
                 list.push(Cmd::Draw { vertices: 3, instances: 1, first_vertex: 0, first_instance: entry as u32 });
                 list.push(Cmd::EndPass);
             }
@@ -1506,7 +1503,6 @@ impl Post {
             list.pipeline(pipe);
             list.bind(crate::gpu_layout::bind::post::PASSES, buf);
             list.bind(crate::gpu_layout::bind::post::SCENE, scene);
-            list.push_constants(&entry); // post.wgsl's `post_entry`
             list.push(Cmd::Draw { vertices: 3, instances: 1, first_vertex: 0, first_instance: entry });
             list.push(Cmd::EndPass);
         }
@@ -1521,7 +1517,6 @@ impl Post {
             list.pipeline(if i + 1 == n { self.final_pipe.unwrap_or(pipe) } else { pipe });
             list.bind(crate::gpu_layout::bind::post::PASSES, buf);
             list.bind(crate::gpu_layout::bind::post::SCENE, scene);
-            list.push_constants(&entry); // post.wgsl's `post_entry`
             list.push(Cmd::Draw { vertices: 3, instances: 1, first_vertex: 0, first_instance: entry });
             if i + 1 < n {
                 list.push(Cmd::EndPass);
