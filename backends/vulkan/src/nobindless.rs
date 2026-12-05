@@ -321,6 +321,20 @@ fn rewrite_function(
         };
         let mut block = Block::new();
         let first = new.len();
+        // The switch's slots hold the world's mipmapped pages (`pages::SlotKind`), read with a
+        // mipped sampler; a clamp-sampled read, a load or a query reads a mip-less page (a render
+        // target, a skin, a glyph) that is never there, so a switch would only reach its default
+        // case: those read directly (on the A22 post's switches cost 15 s of compile for nothing).
+        let mipped = match user {
+            Expression::ImageSample { sampler, .. } => match new[sampler] {
+                Expression::GlobalVariable(g) => !m.global_variables[g]
+                    .name
+                    .as_deref()
+                    .is_some_and(|n| n.ends_with("_clamp")),
+                _ => true,
+            },
+            _ => false,
+        };
         let mut add = |e: Expression| new.append(e, Span::UNDEFINED);
         let idx = match site.index {
             Index::Const(c) => add(lit(c)),
@@ -338,7 +352,7 @@ fn rewrite_function(
         let page = add(Expression::Binary { op: BinaryOperator::ShiftRight, left: idx, right: bits });
         let layer = add(Expression::Binary { op: BinaryOperator::And, left: idx, right: mask });
         let in_loop = waterfall && site.varies;
-        let in_switch = !waterfall && site.varies && switched > 0;
+        let in_switch = !waterfall && site.varies && switched > 0 && mipped;
         if site.varies && !waterfall && !in_switch {
             direct[usize::from(matches!(user, Expression::ImageQuery { .. }))] += 1;
         }
