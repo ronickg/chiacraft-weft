@@ -3320,6 +3320,12 @@ fn bc_shadow_of(rel: vec3<f32>, fog: bool) -> f32 {
     if !bc_on() {
         return 1.0;
     }
+    // No map this frame: the Cloud shadows row off (`core:cloud_shadows`; every preset has it on, `look_on`).
+    // Off means none, the cheapest way. The Bliss path had gone on working the shadow out from the noise per
+    // pixel and fog step without its map, so the row cost +7-12 ms off on the laptop (farcost lfx2, 12-04).
+    if scene.cloud_shadow.x < 0.5 {
+        return 1.0;
+    }
     let l = light_dir();
     let w = rel + vec3(scene.eye.x, scene.eye.y, scene.eye.z);
     let along = l / max(abs(l.y), 1e-3);
