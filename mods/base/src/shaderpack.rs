@@ -153,7 +153,7 @@ pub fn register_shafts(r: &mut Registry) {
             ("volume", !option("no-volume"), level(crate::video::FX_VOLUME.get())),
             ("shafts", !option("no-shafts"), if option("shafts-debug") { 2.0 } else { level(crate::video::FX_SHAFTS.get()) }),
             ("dof", !option("no-dof"), level(crate::video::FX_DOF.get())),
-            ("motion_blur", true, level(crate::video::FX_MOTION_BLUR.get())),
+            ("motion_blur", true, if option("motion-debug") { 3.0 } else { level(crate::video::FX_MOTION_BLUR.get()) }),
             ("bloom", !option("no-bloom"), if crate::video::FX_BLOOM.get() > 0 { 1.0 } else { 0.0 }),
             // The lens's own after the bloom (new-settings, 12-05): off unless the player asks.
             ("chromatic", true, level(crate::video::FX_CHROMATIC.get())),

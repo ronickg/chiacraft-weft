@@ -6,6 +6,14 @@
 // (method only), written anew. Read from the world's own picture (`p.scene`), with what the effects
 // before this one added to this pixel kept on top, as the depth of field does.
 fn apply(p: PostPixel) -> vec4<f32> {
+    // `--motion-debug` (strength 3): red the way this pixel moved over 32 px, green whether last
+    // frame's camera is held (`scene.taa.z`), blue where its point falls behind that camera.
+    if p.strength > 2.5 {
+        let a = post_position(p, p.uv);
+        let b = scene.taa_prev * vec4(a, 1.0);
+        let w = vec2(b.x / b.w * 0.5 + 0.5, 0.5 - b.y / b.w * 0.5);
+        return vec4(min(length((p.uv - w) * p.size) / 32.0, 1.0), scene.taa.z, select(0.0, 1.0, b.w <= 0.0), 1.0);
+    }
     if scene.rt.x > 2.5 || scene.taa.z < 0.5 {
         return p.color;
     }
