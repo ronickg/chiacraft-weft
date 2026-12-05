@@ -4203,9 +4203,19 @@ fn frame(r: &mut Running, opts: &Options, now: Instant) -> bool {
     r.warm_trouble();
     r.look_progress();
     // chiacraft (joinclient, 12-05): a long frame while joining is a step of the join of its own
-    // (dropped outside the join, `join_timeline::mark`).
+    // (dropped outside the join, `join_timeline::mark`), with that frame's parts (`prof_last`:
+    // the client's update, the rest of main, begin_frame, recording, end_frame).
     if dt > 0.25 {
-        crate::chiacraft::join_timeline::mark(format!("a frame of {:.0} ms", dt * 1e3));
+        let p = r.prof_last;
+        crate::chiacraft::join_timeline::mark(format!(
+            "a frame of {:.0} ms (client update {:.0}, main {:.0}, begin {:.0}, record {:.0}, present {:.0} ms)",
+            dt * 1e3,
+            p[0],
+            p[1],
+            p[2],
+            p[3],
+            p[4]
+        ));
     }
     update_game(r, dt, now);
     // chiacraft (lod-ab): the steps after the client's update, each timed: a frame whose "ui"
