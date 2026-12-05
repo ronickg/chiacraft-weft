@@ -1914,7 +1914,14 @@ fn mat_through(in: VOut, m: Mat, albedo: vec3<f32>) -> vec3<f32> {
     let day = smoothstep(-0.05, 0.25, scene.sun.w);
     let outside = sky_color(vec3(0.0, 1.0, 0.0)) * 0.6 + palette().sun * light_strength() * 0.25 * day;
     let hidden = 1.0 - 0.75 * smoothstep(0.3, 1.0, in.light.x);
-    return albedo * albedo * m.sss * outside * hidden;
+    // In the face's own colour, its tint with it (a biome's leaf colour, `in.color`): untinted, a
+    // leaf texture's grey came through beige. And a leaf cube only where the sky reaches it, as
+    // `leaf_sss`: leaves have no thickness to hide light in, and in a room the sky never reached
+    // (sky light 0) they glowed as untinted tan blots on black walls, the nave's stained-glass bays
+    // (gap row 47 in raster, ptr42-44, 12-05). Ice keeps its glow where it hides the sky.
+    let col = albedo * in.color;
+    let open = select(1.0, smoothstep(0.4, 0.9, in.light.x), LEAF_CUBE);
+    return col * col * m.sss * outside * hidden * open;
 }
 
 // The world image's alpha for an opaque pixel: SOLID_ALPHA, or for a smooth material (a polished
@@ -3011,6 +3018,10 @@ fn vs_lod(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> V
     // past the view of 8 stayed flat blue-grey boxes ("other covered", hv1202 r39 M80).
     let box_leaves = covered && partial && kind == LOD_FACE_FILLED_LEAVES;
     let far_leaves = cell_leaves || box_leaves;
+    // chiacraft (worldpass, 12-05, `core:lod_cells_l1`): a level-1 tile's merged leaf cell stands in
+    // for the leaf blocks' boxes the finer tiles draw, so it is shaded as they are (w 4). Crown-lit
+    // (w 6) its lone trees came out lime beside the finer tiles' (lwc_5).
+    let fine_cell = cell_leaves && ((data >> LOD_DRAW_FINE_SHIFT) & 1u) != 0u;
     // Vanilla's corner shade on the ground's box faces (`lod_ao`; after upstream Weft f69243fd),
     // the quad split along its lighter diagonal, as the cubes'.
     let a = select(lod_ao(w3), vec4(3u), grass_wall || cover);
@@ -3096,7 +3107,7 @@ fn vs_lod(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> V
     if far_leaves && (ct & 128u) == 0u {
         if (ct & 32u) != 0u {
             w = 1u;
-        } else if (ct & 64u) != 0u || box_leaves {
+        } else if (ct & 64u) != 0u || box_leaves || fine_cell {
             // A leaf block's box: its leaves' texel colour only, no crown light. Lit as a crown, the
             // spruce stands at Medium's view edge came out lime and lit alike on every side where
             // Bliss's are dark green with dark undersides (hv1202 r44 M80: crown 94, texels 86,
