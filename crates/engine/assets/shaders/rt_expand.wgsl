@@ -6,10 +6,6 @@
 
 const RT_NONE: u32 = 0xFFFFFFFFu;
 
-fn nan() -> f32 {
-    return bitcast<f32>(0x7FC00000u);
-}
-
 @compute @workgroup_size(64)
 fn cs_expand(@builtin(global_invocation_id) id: vec3<u32>) {
     let i = id.x + id.y * 65535u * 64u;
@@ -40,12 +36,21 @@ fn cs_expand(@builtin(global_invocation_id) id: vec3<u32>) {
             c3 = quad_pos(records[r * 8u + 3u]);
         }
         default: {
-            // Distant tiles (lod-upstream): upstream's face words aren't read here yet, and none are
-            // sent (`rt.rs` `Item::Lod`); a corner that is not a number makes the triangles inactive.
-            c0 = vec3(nan());
-            c1 = c0;
-            c2 = c0;
-            c3 = c0;
+            // A distant tile's record (chiacraft, pt-resume): its box face's corners as `vs_lod`
+            // places them (`lod_corner`, the tile's horizontal scale, an eighth of a block lower),
+            // in blocks from the tile's corner (less `DETAIL_PAD` for the finest, which `rt.rs`
+            // takes off the instance's place). Only the tiles' ground comes here: no plants.
+            let w0 = records[r * 4u];
+            let w2 = records[r * 4u + 2u];
+            let w3 = records[r * 4u + 3u];
+            let d = lod_dir(w0) * 4u;
+            let at = lod_pos(w0, w2);
+            let s = vec3(exp2(f32(job.scale)), 1.0, exp2(f32(job.scale)));
+            let down = vec3(0.0, 0.125, 0.0);
+            c0 = (at + lod_corner(w0, w2, w3, CORNERS[d])) * s - down;
+            c1 = (at + lod_corner(w0, w2, w3, CORNERS[d + 1u])) * s - down;
+            c2 = (at + lod_corner(w0, w2, w3, CORNERS[d + 2u])) * s - down;
+            c3 = (at + lod_corner(w0, w2, w3, CORNERS[d + 3u])) * s - down;
         }
     }
     let o = (job.dst + i * 4u) * 3u;

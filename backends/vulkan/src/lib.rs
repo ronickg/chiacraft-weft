@@ -4033,6 +4033,12 @@ impl Backend for VulkanBackend {
     fn create_blas(&mut self, geometries: &[BlasGeometry], label: &str) -> AccelId {
         self.rt_create_blas(geometries, label)
     }
+    fn create_blas_dynamic(&mut self, max: &[BlasGeometry], label: &str) -> AccelId {
+        self.rt_create_blas_dynamic(max, label)
+    }
+    fn set_blas_geometries(&mut self, blas: AccelId, geometries: &[BlasGeometry]) {
+        self.rt_set_blas_geometries(blas, geometries)
+    }
 
     fn create_tlas(&mut self, max_instances: u32, label: &str) -> AccelId {
         self.rt_create_tlas(max_instances, label)

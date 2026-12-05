@@ -2049,6 +2049,9 @@ fn rt_seen_through(rel: vec3<f32>, dir: vec3<f32>, t_max: f32, mask: u32) -> boo
 fn rt_sun(rel: vec3<f32>, n: vec3<f32>, l: vec3<f32>, plant: bool) -> vec3<f32> {
     return vec3(1.0);
 }
+fn rt_through(rel: vec3<f32>, dir: vec3<f32>, t_max: f32) -> vec3<f32> {
+    return vec3(1.0);
+}
 fn rt_cone(l: vec3<f32>, radius: f32, px: vec2<f32>) -> vec3<f32> {
     return l;
 }
@@ -2096,17 +2099,32 @@ var<private> RT_CUTOUT_AT: f32 = 0.0;
 @group(1) @binding(32) var<storage, read> rt_records: array<u32>;
 
 // Whether real cubes stand in the column of the distant terrain's hit at `rel` (`Lod::mask`):
-// then the tile isn't there.
+// then the tile isn't there. chiacraft (pt-resume): upstream's mask, its columns and then the
+// layers of 16 each column has as cubes (`world.wgsl`'s `shown_by_cubes`, part 0), so a ray sees
+// the tile where its column's cubes end as the raster does. Callers ask a little past the hit,
+// inside the box it struck: a wall lies on the line between two columns, and is its box's.
 fn rt_lod_hidden(rel: vec3<f32>) -> bool {
     let half = i32(g.extra.w & 0x7FFFFFu);
-    let d = vec2<i32>(floor((rel.xz + g.cam_frac.xz) / 16.0));
-    if abs(d.x) <= half && abs(d.y) <= half {
-        let col = d + g.cam_cube.xz;
-        let w = 2 * half + 1;
-        let i = u32(((col.y % w) + w) % w * w + ((col.x % w) + w) % w);
-        return ((lod_mask[i / 32u] >> (i % 32u)) & 1u) != 0u;
+    let pos = rel + g.cam_frac.xyz;
+    let d = vec2<i32>(floor(pos.xz / 16.0));
+    if abs(d.x) > half || abs(d.y) > half {
+        return false;
     }
-    return false;
+    let col = d + g.cam_cube.xz;
+    let w = 2 * half + 1;
+    let i = u32(((col.y % w) + w) % w * w + ((col.x % w) + w) % w);
+    if ((lod_mask[i / 32u] >> (i % 32u)) & 1u) == 0u {
+        return false;
+    }
+    let words = (u32(w * w) + 31u) / 32u;
+    let header = 2u * words;
+    let layer = i32(floor(pos.y / 16.0)) + g.cam_cube.y - bitcast<i32>(lod_mask[header]);
+    let stride = lod_mask[header + 1u];
+    if layer < 0 || u32(layer) / 32u >= stride {
+        return false;
+    }
+    let bit = u32(layer);
+    return ((lod_mask[header + 2u + i * stride + bit / 32u] >> (bit % 32u)) & 1u) != 0u;
 }
 
 // A direction toward a point of the light's disc round `l` (unit), `radius` radians across from its
@@ -2346,7 +2364,13 @@ fn rt_seen_through(rel: vec3<f32>, dir: vec3<f32>, t_max: f32, mask: u32) -> boo
     while rayQueryProceed(&rq) {
         let h = rayQueryGetCandidateIntersection(&rq);
         let row = rt_inst[h.instance_custom_data];
-        if row.z == 2u || row.x == 0xFFFFFFFFu {
+        if row.z == 2u {
+            if !rt_lod_hidden(rel + dir * (h.t + 0.05)) {
+                rayQueryConfirmIntersection(&rq);
+            }
+            continue;
+        }
+        if row.x == 0xFFFFFFFFu {
             rayQueryConfirmIntersection(&rq);
             continue;
         }
@@ -2369,7 +2393,7 @@ fn rt_hit_mask(rel: vec3<f32>, dir: vec3<f32>, t_max: f32, blur: f32, mask: u32)
         let h = rayQueryGetCandidateIntersection(&rq);
         let row = rt_inst[h.instance_custom_data];
         if row.z == 2u {
-            if !rt_lod_hidden(rel + dir * h.t) {
+            if !rt_lod_hidden(rel + dir * (h.t + 0.05)) {
                 rayQueryConfirmIntersection(&rq);
             }
             continue;
@@ -2462,6 +2486,24 @@ fn rt_hit_mask(rel: vec3<f32>, dir: vec3<f32>, t_max: f32, blur: f32, mask: u32)
         out.uv = sf.uv;
         out.tu = sf.tu;
         out.tv = sf.tv;
+    } else if row.z == 3u {
+        // chiacraft (pt-resume): a posed mob's box face (`models::RtBoxes`): its normal, its skin's
+        // texel where the ray met it (the face's corners in `UVS`' order, as `model.wgsl` maps
+        // them), its light as the model was lit.
+        let at = row.x + rec * 4u;
+        let e = unpack2x16snorm(rt_records[at]);
+        var n = vec3(e, 1.0 - abs(e.x) - abs(e.y));
+        if n.z < 0.0 {
+            n = vec3((1.0 - abs(n.yx)) * select(vec2(-1.0), vec2(1.0), n.xy >= vec2(0.0)), n.z);
+        }
+        out.n = normalize(n);
+        let w1 = rt_records[at + 1u];
+        let l = w1 >> 16u;
+        out.light = vec4<f32>(f32(l & 15u), f32((l >> 4u) & 15u), f32((l >> 8u) & 15u), f32((l >> 12u) & 15u)) / 15.0;
+        let corner = unpack2x16unorm(rt_records[at + 2u]);
+        let span = unpack2x16snorm(rt_records[at + 3u]);
+        let uv = corner + (UVS[0] * w.x + UVS[k1] * w.y + UVS[k2] * w.z) * span;
+        out.albedo = vec4(textureSampleLevel(textures[w1 & 0xffffu], nearest_mipped, uv, 0.0).rgb, 1.0);
     } else {
         let at = row.x + rec * 4u;
         let w0 = rt_records[at];
@@ -2494,7 +2536,7 @@ fn rt_sun(rel: vec3<f32>, n: vec3<f32>, l: vec3<f32>, plant: bool) -> vec3<f32> 
         let h = rayQueryGetCandidateIntersection(&rq);
         let row = rt_inst[h.instance_custom_data];
         if row.z == 2u {
-            if !rt_lod_hidden(rel + lift + l * h.t) {
+            if !rt_lod_hidden(rel + lift + l * (h.t + 0.05)) {
                 rayQueryConfirmIntersection(&rq);
             }
             continue;
@@ -2525,6 +2567,50 @@ fn rt_sun(rel: vec3<f32>, n: vec3<f32>, l: vec3<f32>, plant: bool) -> vec3<f32> 
                     rayQueryConfirmIntersection(&rq);
                 }
             }
+        }
+    }
+    if rayQueryGetCommittedIntersection(&rq).kind != RAY_QUERY_INTERSECTION_NONE {
+        return vec3(0.0);
+    }
+    return through;
+}
+
+// chiacraft (pt-resume): how much of a light gets from `rel` along `dir` (unit) to `t_max` blocks
+// off, a colour: a lamp's shadow ray. As `rt_hit` judged it for the lamps (a solid face or a
+// cutout's solid texel stops it, water lets it through), but stained glass colours it as it
+// colours the sun (`rt_sun`), where the hit's `clear` let it by white: a lantern behind a red
+// window lit the room white (remix-gap: lamp light through glass). The caller lifts `rel` off its
+// surface.
+fn rt_through(rel: vec3<f32>, dir: vec3<f32>, t_max: f32) -> vec3<f32> {
+    var rq: ray_query;
+    rayQueryInitialize(&rq, rt_scene, RayDesc(RAY_FLAG_TERMINATE_ON_FIRST_HIT, 0xFFu, 0.0, t_max, rel + g.cam_frac.xyz, dir));
+    var through = vec3(1.0);
+    while rayQueryProceed(&rq) {
+        let h = rayQueryGetCandidateIntersection(&rq);
+        let row = rt_inst[h.instance_custom_data];
+        if row.z == 2u {
+            if !rt_lod_hidden(rel + dir * (h.t + 0.05)) {
+                rayQueryConfirmIntersection(&rq);
+            }
+            continue;
+        }
+        if row.x == 0xFFFFFFFFu {
+            rayQueryConfirmIntersection(&rq);
+            continue;
+        }
+        let rec = row.w + h.primitive_index / 2u;
+        let texel = rt_texel(row.x, row.z, rec, h.primitive_index % 2u, h.barycentrics);
+        if rec >= row.y {
+            if !texel.tinted && RT_GLASS_CLEAR && RT_ALPHA_EXACT && texel.c.a >= 0.5 {
+                rayQueryConfirmIntersection(&rq);
+            } else if !texel.tinted && !RT_GLASS_CLEAR {
+                through *= mix(vec3(1.0), texel.c.rgb, texel.c.a);
+                if max(through.r, max(through.g, through.b)) < 0.02 {
+                    rayQueryConfirmIntersection(&rq);
+                }
+            }
+        } else if texel.c.a >= 0.5 {
+            rayQueryConfirmIntersection(&rq);
         }
     }
     if rayQueryGetCommittedIntersection(&rq).kind != RAY_QUERY_INTERSECTION_NONE {
@@ -2607,7 +2693,7 @@ pub fn rt_expand_prelude() -> String {
     let mut s = wgsl();
     s.push_str(&records());
     s.push_str(concat!(
-        "struct RtJob {\n    src: u32,\n    count: u32,\n    dst: u32,\n    kind: u32,\n    copy: u32,\n    copy_from: u32,\n    pad: vec2<u32>,\n}\n",
+        "struct RtJob {\n    src: u32,\n    count: u32,\n    dst: u32,\n    kind: u32,\n    copy: u32,\n    copy_from: u32,\n    scale: u32,\n    pad: u32,\n}\n",
         "var<immediate> job: RtJob;\n",
         "@group(1) @binding(0) var<storage, read> records: array<u32>;\n",
         "@group(1) @binding(1) var<storage, read_write> positions: array<f32>;\n",

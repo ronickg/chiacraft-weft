@@ -7,7 +7,7 @@
 use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 
-use glam::{Mat4, Quat, Vec3};
+use glam::{Mat4, Quat, Vec2, Vec3};
 use rayon::prelude::*;
 use rustc_hash::{FxHashMap, FxHashSet};
 use weft_abi::{ItemStack, comp};
@@ -445,6 +445,30 @@ pub struct Models {
     counts: Vec<usize>,
     /// Far entities' bones as of when they were last posed, from their feet: by entity, the model.
     kept: FxHashMap<u64, (u32, Vec<Mat4>)>,
+}
+
+/// chiacraft (pt-resume): the posed mobs for the path tracer's scene (`world_render::rt`): every
+/// box face of the world batch's skins (`Models::rt_boxes`) as four corners, camera relative as
+/// posed from `from`, and a record per face: its normal (octahedral, two snorm16); its skin's
+/// texture (16 bits) and its light (4 bits a channel, the world's order, `unpack_light`'s); its
+/// picture's corner (two unorm16) and size (two snorm16), in parts of the skin.
+#[derive(Default)]
+pub struct RtBoxes {
+    pub corners: Vec<[f32; 3]>,
+    pub records: Vec<[u32; 4]>,
+    pub from: glam::DVec3,
+}
+
+/// Box faces the path tracer's scene takes of the mobs at most a frame (`RtBoxes`): a thousand
+/// boxes, some forty mobs' worth.
+pub const RT_MOB_FACES: usize = 6144;
+
+/// A unit normal as two snorm16 (octahedral), as WGSL's `unpack2x16snorm` reads it.
+fn oct_normal(n: Vec3) -> u32 {
+    let n = n / (n.x.abs() + n.y.abs() + n.z.abs()).max(1e-6);
+    let (x, y) = if n.z >= 0.0 { (n.x, n.y) } else { ((1.0 - n.y.abs()) * n.x.signum(), (1.0 - n.x.abs()) * n.y.signum()) };
+    let q = |v: f32| ((v.clamp(-1.0, 1.0) * 32767.0).round() as i32 as u32) & 0xffff;
+    q(x) | q(y) << 16
 }
 
 /// The items whose slots show a model's picture, and those pictures once drawn. Slots ask from
@@ -1757,6 +1781,78 @@ impl Models {
     /// Starts another batch over the bones posed so far.
     pub fn begin_batch(&mut self) {
         self.queued.clear();
+    }
+
+    /// chiacraft (pt-resume): this frame's world batch as box faces for rays (`RtBoxes`), after its
+    /// draw: each skin's boxes (not what is worn, nor a model's free triangles) as the model shader
+    /// places them (`model.wgsl` `vertex`: grown by their inflation, through their bone's row),
+    /// those of entities within `reach` blocks of the camera, at most `max` faces.
+    pub fn rt_boxes(&self, reach: f32, max: usize, out: &mut RtBoxes) {
+        out.corners.clear();
+        out.records.clear();
+        let cuboids = &self.tables.0;
+        let place = |r: &[[f32; 4]; 3], p: Vec3| {
+            Vec3::new(
+                r[0][0] * p.x + r[0][1] * p.y + r[0][2] * p.z + r[0][3],
+                r[1][0] * p.x + r[1][1] * p.y + r[1][2] * p.z + r[1][3],
+                r[2][0] * p.x + r[2][1] * p.y + r[2][2] * p.z + r[2][3],
+            )
+        };
+        // `unpack2x16unorm` / `unpack2x16snorm`: the picture's corner, and its size (signed: a face may
+        // be mirrored).
+        let unorm = |a: f32, b: f32| {
+            let q = |v: f32| (v.clamp(0.0, 1.0) * 65535.0).round() as u32;
+            q(a) | q(b) << 16
+        };
+        let snorm = |a: f32, b: f32| {
+            let q = |v: f32| ((v.clamp(-1.0, 1.0) * 32767.0).round() as i32 as u32) & 0xffff;
+            q(a) | q(b) << 16
+        };
+        for &(_, inst) in &self.queued {
+            if inst.worn != 0 || inst.cuboid_count == 0 {
+                continue;
+            }
+            let Some(root) = self.rows.get(inst.bones as usize) else { continue };
+            if Vec3::new(root[0][3], root[1][3], root[2][3]).length() > reach {
+                continue;
+            }
+            let size = Vec2::from(inst.tex_size).max(Vec2::ONE);
+            let light =
+                if inst.light == u32::MAX { 0xffff } else { (0..4).fold(0, |w, i| w | ((inst.light >> (8 * i)) & 255).min(15) << (4 * i)) };
+            debug_assert!(inst.tex < 65536, "a skin's texture past 16 bits");
+            let tex_light = (inst.tex & 0xffff) | light << 16;
+            for c in 0..inst.cuboid_count {
+                let Some(cub) = cuboids.get((inst.cuboids + c) as usize) else { break };
+                let drawn = (inst.roles >> cub.role) & 1 != 0 || (cub.cover < 32 && (inst.bone_mask >> cub.cover) & 1 != 0);
+                let Some(r) = self.rows.get((inst.bones + cub.bone) as usize) else { continue };
+                if !drawn {
+                    continue;
+                }
+                if out.records.len() + 6 > max {
+                    return;
+                }
+                let grow = cub.inflate + inst.inflate;
+                let lo = Vec3::from(cub.origin) - Vec3::splat(grow);
+                let span = Vec3::from(cub.size) + Vec3::splat(2.0 * grow);
+                // The normal through the bone's cofactors (`turn_normal`): stretched bones too.
+                let (x, y, z) =
+                    (Vec3::new(r[0][0], r[1][0], r[2][0]), Vec3::new(r[0][1], r[1][1], r[2][1]), Vec3::new(r[0][2], r[1][2], r[2][2]));
+                let cof = glam::Mat3::from_cols(y.cross(z), z.cross(x), x.cross(y));
+                let flip = x.dot(y.cross(z)).signum();
+                for face in 0..6 {
+                    for k in 0..4 {
+                        let corner = crate::gpu_layout::CORNERS[face][k];
+                        let local = lo + Vec3::new(corner[0] as f32, corner[1] as f32, corner[2] as f32) * span;
+                        out.corners.push(place(r, local).to_array());
+                    }
+                    let d = weft_abi::FACE_DIRS[face];
+                    let n = (cof * Vec3::new(d[0] as f32, d[1] as f32, d[2] as f32) * flip).normalize_or(Vec3::Y);
+                    let f = cub.faces[face];
+                    out.records
+                        .push([oct_normal(n), tex_light, unorm(f[0] / size.x, f[1] / size.y), snorm(f[2] / size.x, f[3] / size.y)]);
+                }
+            }
+        }
     }
 
     /// Queues layers of a model whose bones start at `first`.
