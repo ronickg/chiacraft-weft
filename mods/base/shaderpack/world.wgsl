@@ -3565,8 +3565,8 @@ fn vs_lod_far(@builtin(vertex_index) vi: u32) -> VOut {
     // z: the tile's fade + 1 as `vs_lod`'s (`lod_faded`), 0 when it is not fading.
     let fade = select(u32(clamp((far_draw.fade + 1.0) / 3.0, 0.0, 1.0) * f32(LOD_DRAW_FADE_MASK)) + 1u, 0u, far_draw.fade > 1.0);
     out.kind = vec4(0u, 1u, fade, 0u);
-    // Its biome + 1 (the engine's face bits 13-17, 0 unknown) for `snow_cover`, as `slot_biome` puts it.
-    out.slot = ((face >> 13u) & 31u) << 16u;
+    // Its biome + 1 (the engine's face bits 13-20, 0 unknown) for `snow_cover`, as `slot_biome` puts it.
+    out.slot = ((face >> 13u) & 255u) << 16u;
     return out;
 }
 
