@@ -641,6 +641,11 @@ fn pt_own_cell(lp: vec3<i32>, world: vec3<f32>, ng: vec3<f32>) -> bool {
 // The mod's own gains (lanterns x 2.5, `BuiltinEmission`) and the sea pickle's mask are the pack's to
 // carry in its `_s` alpha; the intensity stays `look_pt_glow_remix`'s (the mod's is 100,
 // `BASE_TERRAIN_EMISSION_INTENSITY`).
+// At 2 (12-05, pt-lamp-colour): a lamp's own texel glows by its `_s` emission where it has one
+// (a in 1-254), else by its brightness as at 0. The brewing stand's rod (light 1, `_s` alpha 81-110,
+// 0.39) glowed at 1, as bright as a torch's flame, a clipped yellow column with a wide bloom where
+// Remix draws it cream (the storeroom's left table, ptr_16: 1726 clipped pixels against 421); the
+// amethyst, whose `_s` carries no emission, still glows by its brightness (Remix's own gain for it).
 const OPT_PT_EMIT_REMIX: u32 = 150u;
 // The emission factor of texture `layer` at `uv` under `look_pt_emit_remix` (0 none).
 fn pt_emit_remix_at(layer: u32, uv: vec2<f32>) -> f32 {
@@ -676,7 +681,8 @@ fn pt_own_rule(lp: vec3<i32>, world: vec3<f32>, ng: vec3<f32>) -> f32 {
 fn pt_glow(world: vec3<f32>, ng: vec3<f32>, albedo: vec3<f32>, layer: u32, uv: vec2<f32>) -> vec3<f32> {
     let g = fantasy_opt(OPT_PT_GLOW);
     let remix = fantasy_opt(OPT_PT_GLOW_REMIX);
-    if remix > 0.0 && fantasy_opt(OPT_PT_EMIT_REMIX) > 0.5 {
+    let emit = fantasy_opt(OPT_PT_EMIT_REMIX);
+    if remix > 0.0 && emit > 0.5 && emit < 1.5 {
         return vec3(remix / exp2(clamp(fantasy_opt(OPT_REMIX_UNITS), -16.0, 16.0)) * pt_emit_remix_at(layer, uv) * pt.emissive);
     }
     if (g <= 0.0 && remix <= 0.0) || pt_lights[1] == 0u {
@@ -697,7 +703,14 @@ fn pt_glow(world: vec3<f32>, ng: vec3<f32>, albedo: vec3<f32>, layer: u32, uv: v
             PT_GLOW_DBG = vec4(lv, f32(pt_lights[strengths + r.x + t] & 15u), 0.0, pt_own_rule(lp, world, ng));
             PT_GLOW_MASK_DBG = m;
             if remix > 0.0 {
-                return vec3(remix / exp2(clamp(fantasy_opt(OPT_REMIX_UNITS), -16.0, 16.0)) * m * pt.emissive);
+                var e = m;
+                if emit > 1.5 {
+                    let a = pt_emit_remix_at(layer, uv);
+                    if a > 0.0 {
+                        e = a;
+                    }
+                }
+                return vec3(remix / exp2(clamp(fantasy_opt(OPT_REMIX_UNITS), -16.0, 16.0)) * e * pt.emissive);
             }
             return vec3(g * s * m * pt.emissive);
         }
