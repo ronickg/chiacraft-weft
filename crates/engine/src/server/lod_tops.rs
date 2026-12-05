@@ -1384,7 +1384,10 @@ impl DimTops {
             while self.letting_go_at < n {
                 let end = (self.letting_go_at + 4096).min(n);
                 for i in self.letting_go_at..end {
-                    if let Some(col) = self.columns.remove(&(origin + IVec2::new(i % REGION_BLOCKS, i / REGION_BLOCKS))) {
+                    if let Some(col) = self
+                        .columns
+                        .remove(&(origin + IVec2::new(i % REGION_BLOCKS, i / REGION_BLOCKS)))
+                    {
                         out.push(col);
                     }
                 }
@@ -2482,14 +2485,21 @@ pub fn index_key(c: &Content, dim: u32, seed: u64) -> u64 {
         }
     });
     let features = part(&mut |h| {
-        for f in c.dims.get(dim as usize).map_or(&[][..], |d| &d.features[..]) {
+        for f in c
+            .dims
+            .get(dim as usize)
+            .map_or(&[][..], |d| &d.features[..])
+        {
             (&f.name, f.id).hash(h);
         }
     });
     log::info!(
         "saved LOD index key of dimension {dim}: base {base:016x}, source {source:016x} (import ground {}), terrain {terrain:016x} (first {first:?}), mods {mods:016x} ({:?}), blocks {blocks:016x} ({}), features {features:016x}",
         import_ground(),
-        c.mods.iter().map(|m| (&m.id, &m.version, &m.package)).collect::<Vec<_>>(),
+        c.mods
+            .iter()
+            .map(|m| (&m.id, &m.version, &m.package))
+            .collect::<Vec<_>>(),
         c.blocks.len()
     );
     part(&mut |h| (base, source, terrain, mods, blocks, features).hash(h))
