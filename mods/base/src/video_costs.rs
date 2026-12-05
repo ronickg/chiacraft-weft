@@ -472,7 +472,7 @@ struct Sweep {
 static SWEEP: Mutex<Option<Sweep>> = Mutex::new(None);
 
 /// The passes of `ClientState::gpu_parts`, as the engine's bench lines name them (`bench::GPU_PARTS`).
-const PASSES: [&str; 8] = ["upload", "compute", "shadows", "world", "translucent", "effects", "ui", "rest"];
+const PASSES: [&str; 8] = ["upload", "compute", "pre_world", "world", "translucent", "effects", "ui", "rest"];
 
 /// What a sweep of `rows` takes, seconds.
 pub fn sweep_secs(rows: &[Measured]) -> f32 {

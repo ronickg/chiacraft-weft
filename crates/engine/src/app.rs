@@ -5322,7 +5322,7 @@ fn record_passes(r: &mut Running, info: &weft_render::FrameInfo, world_info: &we
             g.client
                 .render(&mut *r.gpu, &mut world, &mut after, &mut r.list, world_info, &r.textures, &signs, r.entering.is_none());
         drop(s);
-        // (Named GPU times inside "shadows" with `core:gpu_probes`: each step's own.)
+        // (Named GPU times inside "pre_world" with `core:gpu_probes`: each step's own.)
         crate::diag::probe(&mut r.list, "client_pre");
         // The soft clouds' cover around the eye, before every pass that traces them.
         r.list.append(&mut g.client.sky.cloud_cover.passes);
@@ -5340,7 +5340,7 @@ fn record_passes(r: &mut Running, info: &weft_render::FrameInfo, world_info: &we
         r.list.append(&mut g.client.sky.cloud_shadow.passes);
         crate::diag::probe(&mut r.list, "cloud_shadow");
         // The shadow map once the models are posed, ahead of the world's pass that samples it.
-        let s = crate::diag::span("shadows");
+        let s = crate::diag::span("pre_world");
         g.client
             .render_shadows(&mut *r.gpu, &mut r.list, world_info);
         crate::diag::probe(&mut r.list, "shadow_map");
