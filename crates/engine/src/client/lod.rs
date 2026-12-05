@@ -2449,7 +2449,7 @@ fn tile_columns_timed(cells: bool, took: Duration) {
 /// stand in front of them: lu17-lu20). As Distant Horizons, whose LOD begins past the render
 /// distance.
 fn wants_cells(key: TileKey, near: (IVec2, i32)) -> bool {
-    if key.level < 2 || !merge_on() {
+    if key.level < 1 || key.level < 2 && !cells_l1() || !merge_on() {
         return false;
     }
     let (lo, size) = (key.origin(), key.size());
@@ -2467,6 +2467,13 @@ fn keep_crossing() -> bool {
 /// the live biome table (`gpu_layout::lod_leaf_table`); off, the content's own colour baked in.
 pub(crate) fn leaf_table() -> bool {
     config::try_by_name("core:lod_leaf_table").is_none_or(|id| config::get(id) != 0.0)
+}
+
+/// chiacraft (worldpass, 12-05): `core:lod_cells_l1`, off unless set on: level-1 tiles past the
+/// cubes' reach drawn in merged cells two blocks wide (`add_cells`), not block by block
+/// (`add_structures`). The Manager: a picture change, so off until Ronald picks a preset for it.
+fn cells_l1() -> bool {
+    config::try_by_name("core:lod_cells_l1").is_some_and(|id| config::get(id) != 0.0)
 }
 
 /// chiacraft: `core:lod_merge`, on unless set off (the old one-column-per-cell draw kept for A/B).
@@ -2674,7 +2681,7 @@ pub struct Lod {
     /// they changed, so a tile made from older ones keeps nothing stale.
     merged: Arc<merge::Merged>,
     /// chiacraft (lod-ab step 2): `core:lod_merge` and `core:lod_crowns` as tiles were last made.
-    mesh_form: Option<(bool, bool, bool, bool, bool)>,
+    mesh_form: Option<(bool, bool, bool, bool, bool, bool)>,
     columns_version: u64,
     /// chiacraft: the cubes' reach (camera column, half width in blocks): merged cells are drawn
     /// only in tiles wholly past it (`wants_cells`), and the tiles made with or without them.
@@ -3168,10 +3175,10 @@ impl Lod {
         // chiacraft (lod-ab step 2): a setting that changes far tiles' meshes (`core:lod_merge`,
         // `core:lod_crowns`, `core:lod_leaf_table`) makes every tile again on its own; before, `lod_merge` took effect only
         // as tiles crossed the cubes' reach, so a still camera kept the old ones (fb1).
-        let form = (merge_on(), merge::crowns_on(), leaf_table(), box_runs_on(), cull_filled());
+        let form = (merge_on(), merge::crowns_on(), leaf_table(), box_runs_on(), cull_filled(), cells_l1());
         if self.mesh_form.is_some_and(|f| f != form) {
             log::info!(
-                "lod: far tiles' settings changed (merge, crowns, leaf table, box runs, cull filled) {form:?}: every tile made again"
+                "lod: far tiles' settings changed (merge, crowns, leaf table, box runs, cull filled, cells at level 1) {form:?}: every tile made again"
             );
             self.merged.clear();
             self.stale.extend(self.ready.keys().copied());
@@ -4838,7 +4845,7 @@ fn tile_columns(
     if let Some(saved) = saved.filter(|s| !s.is_empty()) {
         let o = key.origin();
         // chiacraft: each cell the merge of every saved column in it (`merge`), not its middle's.
-        if let Some((merged, version, parts, crowns)) = merged.filter(|_| key.level >= 2) {
+        if let Some((merged, version, parts, crowns)) = merged.filter(|_| key.level >= 1) {
             true.hash(&mut hash);
             let (cx, cz) = (o.x >> key.level, o.y >> key.level);
             for k in 0..SIDE * SIDE {
