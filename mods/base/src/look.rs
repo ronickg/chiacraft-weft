@@ -859,7 +859,11 @@ pub fn register(r: &mut Registry) {
             .float(4.0, 0.0, 8.0)
             .step(1.0),
     );
-    crate::developer::page(r.config(&LOOK_PT_CACHE_LAMPS).float(1.0, 0.0, 1.0).step(1.0));
+    crate::developer::page(
+        r.config(&LOOK_PT_CACHE_LAMPS)
+            .float(1.0, 0.0, 1.0)
+            .step(1.0),
+    );
     crate::developer::page(r.config(&LOOK_REMIX_LOCAL_PX).float(0.0, 0.0, 1.0));
     crate::developer::page(r.config(&LOOK_PT_GLOW_CELL).float(0.0, 0.0, 1.0));
     crate::developer::page(r.config(&LOOK_PT_SKY_SEEN).float(0.0, 0.0, 16.0));
