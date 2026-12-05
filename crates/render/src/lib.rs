@@ -787,6 +787,9 @@ pub struct BackendDesc<'a> {
     /// address mode on U, V and W, no anisotropy, LOD bias and min 0, max LOD unclamped):
     /// `core:compact_samplers`, on on phones.
     pub compact_samplers: bool,
+    /// chiacraft (a22-fixes): the block page (block textures in one array, `Paged::blocks`) where
+    /// textures are paged: `core:block_page`, off (the Galaxy A22 drew ~276 ms frames with it, 12-04).
+    pub block_page: bool,
 }
 
 /// chiacraft (first-compile-4): `Backend::warm_prep`'s handle.

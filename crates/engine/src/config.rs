@@ -1043,6 +1043,11 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
         // Practices, "Buffers and textures"): on on phones, off elsewhere (the desktop's
         // anisotropy kept); read at start. A debug setting, no menu row.
         number("core:compact_samplers", ck::BOOL, if cfg!(target_os = "android") { 1.0 } else { 0.0 }, 0.0, 1.0, 1.0),
+        // chiacraft (a22-fixes): the block page where textures are paged (no descriptor indexing:
+        // the Galaxy A22): block textures in one array, read through one binding. Off, as since
+        // 63268318d (the A22's frames ~276 ms with it, against 55); on to time it again. Read at
+        // start; a debug setting, no menu row.
+        number("core:block_page", ck::BOOL, 0.0, 0.0, 1.0, 1.0),
         // A check of the path tracer's denoiser on today's frame, before the path tracer exists
         // (`denoise::test_on`; checks only, no menu row): today's picture as the albedo, a noisy light.
         number("core:pt_denoise_test", ck::BOOL, 0.0, 0.0, 1.0, 0.0),

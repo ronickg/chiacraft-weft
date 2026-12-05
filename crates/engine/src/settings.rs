@@ -383,6 +383,11 @@ pub fn compact_samplers() -> bool {
     number("core:compact_samplers") != 0.0
 }
 
+/// chiacraft (a22-fixes): the block page where textures are paged (`core:block_page`), read at start.
+pub fn block_page() -> bool {
+    number("core:block_page") != 0.0
+}
+
 /// The world's opaque depth prepass while it traces (`core:depth_prepass`), live.
 pub fn depth_prepass() -> bool {
     number("core:depth_prepass") > 0.5

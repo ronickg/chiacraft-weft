@@ -691,7 +691,8 @@ impl VulkanBackend {
                     compute_subgroups: loops && ballot && sub.supported_stages.contains(vk::ShaderStageFlags::COMPUTE),
                     // Off: on the Galaxy A22 the block page drew terrain right but every frame
                     // took ~276 ms against 55 ms without it, and the clouds streaked (12-04).
-                    blocks: false,
+                    // chiacraft (a22-fixes): `core:block_page` turns it on, to time it again.
+                    blocks: desc.block_page,
                 };
                 log::info!(
                     "{device_name}: no descriptor indexing, textures in pages ({paged:?}, {} layers at most, subgroup size {})",

@@ -741,6 +741,7 @@ impl App {
             debug: self.opts.gpu_debug,
             upscale_standin: crate::settings::upscale_standin(),
             compact_samplers: crate::settings::compact_samplers(),
+            block_page: crate::settings::block_page(),
             cache: Some(&self.opts.cache_dir),
         };
         // The chosen renderer, and the others if it can't start on this machine.
