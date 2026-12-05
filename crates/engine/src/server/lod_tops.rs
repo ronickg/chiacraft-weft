@@ -2459,15 +2459,19 @@ pub fn index_key(c: &Content, dim: u32, seed: u64) -> u64 {
     // terrain's formula at sample columns: a column is kept only where the saved cubes differ from
     // the formula's, and an imported one stands on the lower of the two grounds.
     let source = part(&mut |h| (env!("WEFT_LOD_INDEX"), import_ground()).hash(h));
-    let mut first = Vec::new();
-    let terrain = part(&mut |h| {
-        if let Some(def) = c.dims.get(dim as usize) {
-            for k in 0..64i32 {
+    // chiacraft (lodjoin, 12-05): the 64 samples side by side. One by one they took 2.5 s of the
+    // join on the laptop (lj_a: about 40 ms a column, far out and past the caches); hashed in
+    // order, so the key is the same.
+    let samples: Vec<(i32, u32, u32)> = c.dims.get(dim as usize).map_or(Vec::new(), |def| {
+        use rayon::prelude::*;
+        (0..64i32)
+            .into_par_iter()
+            .map(|k| {
                 // Spread over the near world and far out, on no grid of the formula's.
                 let (x, z) = ((k * 7919 % 4093 - 2046) * (1 + k % 5 * 13), (k * 6271 % 4091 - 2045) * (1 + k % 7 * 11));
                 // chiacraft (lodstall, 12-05): from the formula past the caches, which differed run
                 // to run (`Terrain::formula_column`).
-                let v = match &def.terrain {
+                match &def.terrain {
                     Some(t) => {
                         let (c, top) = t.formula_column(seed, x, z);
                         (c.height, c.biome, top)
@@ -2476,12 +2480,14 @@ pub fn index_key(c: &Content, dim: u32, seed: u64) -> u64 {
                         let t = def.column(seed, x, z).unwrap_or_default();
                         (t.height, t.biome, def.surface_block(seed, x, z))
                     }
-                };
-                if k < 4 {
-                    first.push(v);
                 }
-                v.hash(h);
-            }
+            })
+            .collect()
+    });
+    let first = &samples[..samples.len().min(4)];
+    let terrain = part(&mut |h| {
+        for v in &samples {
+            v.hash(h);
         }
     });
     let mods = part(&mut |h| {
