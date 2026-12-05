@@ -125,18 +125,19 @@ fn tick(w: &World) {
     }
     // Today's date for the HUD and everything reading it (seasonal tints), for every player,
     // creative and dead too: it was set only with the body's warmth, so after `/time set` in
-    // creative the clock stayed on its old day (Tester 2, 11-04).
-    let today = pulse.then(|| {
+    // creative the clock stayed on its old day (Tester 2, 11-04). Spectators too
+    // (`crate::everyone`): their season line read it.
+    if pulse {
         let kind = base_api::SEASONS.on_dimension(w.dimension()).unwrap_or(0);
         let date = vitals::calendar::date(w.day_time());
-        (if kind > 0 { date.day as u16 + 1 } else { 0 }, kind)
-    });
-    for id in w.players() {
-        if let Some((day, kind)) = today
-            && let Some(v) = w.component_mut(id, &VITALS)
-        {
-            (v.date, v.calendar) = (day, kind);
+        let day = if kind > 0 { date.day as u16 + 1 } else { 0 };
+        for id in crate::everyone::all(w) {
+            if let Some(v) = w.component_mut(id, &VITALS) {
+                (v.date, v.calendar) = (day, kind);
+            }
         }
+    }
+    for id in w.players() {
         let Some(mut st) = w.entity(id) else { continue };
         // The dead have no body to keep: nothing ticks until they're back.
         if st.health <= 0.0 {
