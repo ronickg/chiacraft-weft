@@ -32,9 +32,24 @@ pub static FX_FAR_AO: Config<i32> = Config::named("fx_far_ao");
 /// the engine logs "no such effect" and the row changes nothing.
 pub static FX_VOLUME: Config<i32> = Config::named("fx_volume");
 pub static FX_SHAFTS: Config<i32> = Config::named("fx_shafts");
-/// Depth of field (the pack's `dof` effect, Bliss's method): 0 off, 1 low (fewer taps), 2 on.
+/// Depth of field (the pack's `dof` effect, Bliss's method): 0 off, 1 low (fewer taps), 2 on. Off in
+/// every preset (Ronald, 12-05: "lets keep off default but allow people to enable it and a i guess
+/// set strength"): once the sharpening stopped undoing it, it blurred the Max view clearly.
 pub static FX_DOF: Config<i32> = Config::named("fx_dof");
+/// Depth of field's strength (`base:dof_strength`, pack slot 172, which `dof.wgsl` and the
+/// sharpening's back-off read): its circle of confusion as a multiple, 1 (100 %) as made.
+static DOF_STRENGTH: Config<f32> = Config::named("dof_strength");
 pub static FX_BLOOM: Config<i32> = Config::named("fx_bloom");
+/// The lens rows (Shader settings, new-settings 12-05; Ronald: "Lets ad 1 to 7"): the pack's
+/// `motion_blur`, `chromatic`, `vignette` and `film_grain` effects, 0 off (the default: today's look
+/// has none of them), 1 low, 2 on.
+pub static FX_MOTION_BLUR: Config<i32> = Config::named("fx_motion_blur");
+pub static FX_CHROMATIC: Config<i32> = Config::named("fx_chromatic");
+pub static FX_VIGNETTE: Config<i32> = Config::named("fx_vignette");
+pub static FX_FILM_GRAIN: Config<i32> = Config::named("fx_film_grain");
+/// The fog's and the air's density as a multiple (`base:fog_strength`, a pack option `look.wgsl`
+/// reads: `fog_strength`), 1 (100 %) as made.
+static FOG_STRENGTH: Config<f32> = Config::named("fog_strength");
 
 static RENDER_SCALE: Config<f32> = Config::named("core:render_scale");
 /// How the world drawn at a render scale under 1 is scaled up: 0 bilinear, 1 FSR 1, 2 Snapdragon GSR 1.
@@ -46,6 +61,9 @@ static SHADOW_WARP: Config<i32> = Config::named("core:shadow_warp");
 /// Pixels each way one soft-cloud trace pixel stands for (`core:cloud_res`): 2 half, 1 full (Bliss's
 /// one ray per pixel, its VL_RENDER_RESOLUTION 1.0).
 static CLOUD_RES: Config<i32> = Config::named("core:cloud_res");
+/// The one fog's march (the pass before TAA) at full size (`core:fog_res` 1, every preset) or half each way (2),
+/// brought up by depth (effects-cost 12-05; Bliss's VL_RENDER_RESOLUTION, Ronald's at 1.0).
+static FOG_RES: Config<i32> = Config::named("core:fog_res");
 static VIEW: Config<i32> = Config::named("core:view_distance");
 static LOD: Config<i32> = Config::named("core:lod_distance");
 static VSYNC: Config<bool> = Config::named("core:vsync");
@@ -67,7 +85,7 @@ fn shadow_size() -> f64 {
 }
 
 /// The HDR world and anti-aliasing as the game started with them (they are read at start).
-static AT_START: std::sync::OnceLock<(bool, i32)> = std::sync::OnceLock::new();
+static AT_START: std::sync::OnceLock<(bool, i32, i32, i32)> = std::sync::OnceLock::new();
 
 /// A row whose value waits for the next start, and whether it waits now.
 fn waiting(key: &str) -> bool {
@@ -75,6 +93,9 @@ fn waiting(key: &str) -> bool {
     match key {
         "hdr" => start.is_some_and(|s| s.0 != HDR_WORLD.get()),
         "aa" => start.is_some_and(|s| s.1 != AA.get()),
+        // The block textures' sampler is made with the renderer (new-settings, 12-05).
+        "anisotropy" => start.is_some_and(|s| s.2 != ANISOTROPY.get()),
+        "mip_levels" => start.is_some_and(|s| s.3 != MIP_LEVELS.get()),
         "render_scale" => (render_scale() - RENDER_SCALE.get() as f64).abs() > 1e-3,
         "shadow_size" => (shadow_size() - SHADOW_SIZE.get() as f64).abs() > 0.5,
         _ => false,
@@ -115,6 +136,8 @@ pub(crate) fn preset_fps_now(window: [u32; 2]) -> Option<i64> {
             delta += ms(row.key, step as f64) - ms(row.key, now);
         }
     }
+    let leaves = if q == PHONE { 0.0 } else { 1.0 };
+    delta += ms(LEAVES_ROWS[0].key, leaves) - ms(LEAVES_ROWS[0].key, (LEAVES_ROWS[0].get)());
     crate::video_costs::preset_fps(q, delta, values[ROW_FPS_CAP], values[ROW_VSYNC] > 0.0)
 }
 
@@ -197,6 +220,12 @@ static POST_LOW: Config<bool> = Config::named("core:post_low");
 static LOD_DETAIL: Config<i32> = Config::named("core:lod_detail");
 /// Blocks past the cubes where distant terrain stays at 1-block cells (`core:lod_block_ring`; 0 off).
 static LOD_BLOCK_RING: Config<i32> = Config::named("core:lod_block_ring");
+// The detail rows (new-settings, 12-05; Ronald: "Lets ad 1 to 7"): the engine's own settings.
+static ENTITY_DISTANCE: Config<i32> = Config::named("core:entity_distance");
+static PARTICLES: Config<f64> = Config::named("core:particles");
+static WEATHER_DENSITY: Config<f64> = Config::named("core:weather_density");
+static MIP_LEVELS: Config<i32> = Config::named("core:mip_levels");
+static ANISOTROPY: Config<i32> = Config::named("core:anisotropy");
 /// DLSS where the renderer has it (windows-dlss5's `dlss.rs`, its own tab): the modes it offers
 /// (bit 1 DLAA; 0 none, also before that branch is in), whether Ray Reconstruction runs, the mode
 /// (0 off, 1 DLAA), DLAA's model and Ray Reconstruction on.
@@ -231,6 +260,22 @@ fn on_phone() -> bool {
 /// A phone with under 4 GB (its GPU shares the memory, so the GPU's is the phone's).
 pub(crate) fn small_phone() -> bool {
     on_phone() && GPU_MEMORY.get() > 0 && GPU_MEMORY.get() < 4000
+}
+
+/// The farthest view distance a phone may have, by its memory (its GPU shares it): the Galaxy A22
+/// (3.8 GB) at 32 chunks was killed by Android's low-memory killer (2.3 GB resident, 12-04), and
+/// drew at 20 at 2 fps. Elsewhere, and where the memory isn't known, no cap.
+fn view_cap() -> f64 {
+    if !on_phone() {
+        return f64::INFINITY;
+    }
+    match GPU_MEMORY.get() {
+        m if m <= 0 => f64::INFINITY,
+        m if m < 4000 => 12.0,
+        m if m < 6000 => 16.0,
+        m if m < 8000 => 24.0,
+        _ => f64::INFINITY,
+    }
 }
 
 /// The preset for this machine, and whether the world is drawn at half its pixels: an
@@ -472,7 +517,7 @@ const ROWS: [Row; 7] = [
         key: "view",
         values: &[4.0, 6.0, 8.0, 10.0, 12.0, 16.0, 20.0, 24.0, 32.0],
         get: || VIEW.get() as f64,
-        set: |v| VIEW.set(v as i32),
+        set: |v| VIEW.set(v.min(view_cap()) as i32),
         shown: number,
     },
     Row {
@@ -561,21 +606,20 @@ const FEATURES: [Feature; 7] = [
     },
     // The far shade from the sky between far crowns and at the foot of far steps.
     Feature { key: "shade_quality", parts: &["far_ao"], steps: [&[1.0], &[1.0], &[2.0], &[2.0], &[2.0]] },
-    // Bloom: its glow's levels, four (1) or eight (2) (Look, 11-24; eight as Bliss's reach, 11-26),
-    // and the depth of field, low or on.
-    Feature {
-        key: "bloom_quality",
-        parts: &["bloom_levels", "dof"],
-        steps: [&[1.0, 1.0], &[1.0, 1.0], &[1.0, 2.0], &[2.0, 2.0], &[2.0, 2.0]],
-    },
+    // Bloom: its glow's levels, four (1) or eight (2) (Look, 11-24; eight as Bliss's reach, 11-26).
+    // The depth of field was its second part until 12-05: now off in every preset, the player's own
+    // Lens row.
+    Feature { key: "bloom_quality", parts: &["bloom_levels"], steps: [&[1.0], &[1.0], &[1.0], &[2.0], &[2.0]] },
     // The screen effects' half-size parts (1) or every effect at full size (0): a cost row, which
     // the benches may move (Look, 11-24). With them the soft clouds' trace, half size each way (2)
     // or one ray per pixel (1) at Max and Ultra, as Bliss's (gap table "March resolution", 11-26:
     // half size softened their edges and grain into a 2 x 2 box after TAA).
     Feature {
         key: "effect_quality",
-        parts: &["effect_detail", "cloud_res"],
-        steps: [&[1.0, 2.0], &[1.0, 2.0], &[0.0, 2.0], &[0.0, 1.0], &[0.0, 1.0]],
+        // And the one fog's march at full size in every preset (`fog_res` 1; half, 2, only by hand until Ronald
+        // picks a preset for it, effects-cost 12-05).
+        parts: &["effect_detail", "cloud_res", "fog_res"],
+        steps: [&[1.0, 2.0, 1.0], &[1.0, 2.0, 1.0], &[0.0, 2.0, 1.0], &[0.0, 1.0, 1.0], &[0.0, 1.0, 1.0]],
     },
     // Material maps (LabPBR `_n`/`_s`; Ronald, 11-27: bumps and roughness "allows for cooler 3d
     // blocks, parallax effect etc"): normal maps and the shine on in every preset; parallax off at
@@ -697,6 +741,23 @@ const LOOK_ROWS: [Row; 1] = [Row {
     shown: |v| word(if v > 0.0 { "on" } else { "off" }),
 }];
 
+/// Leaves, Fast or Fancy (Ronald's settings rows, 12-05): Fast draws leaf cubes opaque, their holes
+/// filled with the leaves' own dark colour (`FAST_LEAVES`); Fancy keeps their cut-outs. The Phone
+/// preset sets Fast, every other Fancy; a change makes the quality Custom. The engine's, so on the
+/// Graphics tab with the pack on or off. 0 Fast, 1 Fancy: its cost is Fancy's over Fast's.
+const LEAVES_ROWS: [Row; 1] = [Row {
+    key: "leaves",
+    values: &[0.0, 1.0],
+    get: || if FAST_LEAVES.get() { 0.0 } else { 1.0 },
+    set: |v| FAST_LEAVES.set(v < 0.5),
+    shown: |v| word(if v < 0.5 { "leaves_fast" } else { "leaves_fancy" }),
+}];
+
+fn step_leaves(i: usize, dir: i32) {
+    step_row(&LEAVES_ROWS[i], dir);
+    QUALITY.set(4);
+}
+
 /// A row whose look the Minecraft look leaves out: the effects (the shader pack's) and ray tracing.
 fn looks_off(key: &str) -> bool {
     FEATURES.iter().any(|f| f.key == key) || ["rt_shadows", "rt_reflections", "rt_path_traced"].contains(&key)
@@ -715,13 +776,16 @@ fn in_pack(key: &str) -> bool {
 
 /// The Shader settings page's groups: a heading, then its parts (`PARTS` rows) under the group's
 /// effect (`FEATURES`, the step a preset sets), if it has one.
-const SHADER_PARTS: [(&str, &[&str], Option<&str>); 6] = [
+const SHADER_PARTS: [(&str, &[&str], Option<&str>); 7] = [
     ("shadows", &["shadow_far", "far_tree_shadows"], Some("shadow_quality")),
     ("shade", &["leaf_holes", "leaf_light"], Some("shade_quality")),
-    ("air", &["mist_banks", "cloud_shadows"], Some("air_quality")),
+    ("air", &["mist_banks", "cloud_shadows", "fog_strength"], Some("air_quality")),
     ("water", &["wet_mirror"], Some("reflect_quality")),
     ("picture", &["hdr"], Some("bloom_quality")),
     ("materials", &[], Some("material_quality")),
+    // The camera's lens: each its own row (new-settings, 12-05), all off in every preset (the depth
+    // of field too since 12-05, with its strength).
+    ("lens", &["dof", "dof_strength", "motion_blur", "chromatic", "vignette", "film_grain"], None),
 ];
 
 /// The fantasy rows the pack draws (the rest, World life on Graphics, are the game's own:
@@ -792,6 +856,7 @@ fn apply(p: usize) {
         feature_set(f, at as f64);
     }
     look_on();
+    FAST_LEAVES.set(p == PHONE);
     QUALITY.set(p as i32);
     PRESET_LAST.set(p as i32);
     weft_sdk::info!("video: the {} preset, every feature at {}", preset_name(p as i32).unwrap_or("?"), STEP_NAMES[at]);
@@ -808,6 +873,9 @@ fn apply(p: usize) {
     PT_RESTIR.set(true);
     // The cache filled from one pixel in 4 at Max and Ultra (Planner, 11-26), one in 16 below.
     PT_CACHE_FILL.set(if p == ULTRA || p == 3 { 2 } else { 1 });
+    // Anisotropic filtering 16x at Max and Ultra, 8x (as the samplers had before the row) below
+    // (Manager, 12-05: Max is never below Ultra). Like the row, it takes effect at the next start.
+    ANISOTROPY.set(if p == ULTRA || p == 3 { 16 } else { 8 });
     if p == ULTRA {
         crate::dlss::AUTO.set(false);
         ultra_extras();
@@ -862,20 +930,26 @@ fn step_feature(i: usize, dir: i32) {
     QUALITY.set(4);
 }
 
+/// A row one value along, stopping at its ends (a wrap took the A22's view distance from 4 to 32,
+/// which Android's low-memory killer ended, 12-04); the view row only to `view_cap`.
 fn step_row(row: &Row, dir: i32) {
+    let cap = if row.key == "view" { view_cap() } else { f64::INFINITY };
+    let values: Vec<f64> = row.values.iter().copied().filter(|&v| v <= cap).collect();
+    let Some(&last) = values.last() else {
+        return;
+    };
     let now = (row.get)();
-    let at = row
-        .values
+    let at = values
         .iter()
         .position(|&v| (v - now).abs() < 1e-3)
         .unwrap_or_else(|| {
-            row.values
+            values
                 .iter()
                 .position(|&v| v > now)
-                .unwrap_or(row.values.len() - 1)
+                .unwrap_or(values.len() - 1)
         });
-    let next = (at as i32 + dir).rem_euclid(row.values.len() as i32) as usize;
-    (row.set)(row.values[next]);
+    let next = (at as i32 + dir).clamp(0, values.len() as i32 - 1) as usize;
+    (row.set)(values[next].min(last));
 }
 
 // ---------------------------------------------------------------- fantasy
@@ -924,6 +998,11 @@ pub static LOOK_DARK_NIGHTS: Config<f32> = Config::named("look_dark_nights");
 static SOFT_CLOUDS: Config<bool> = Config::named("core:soft_clouds");
 /// The engine's coverage-keeping cutout mips (0 off, 1 plants, 2 leaves too), read as textures load.
 static ALPHA_COVERAGE: Config<i32> = Config::named("core:alpha_coverage");
+/// Fast leaves (the engine's `core:fast_leaves`): leaf cubes drawn opaque, their holes filled with
+/// the leaves' own dark colour, as Minecraft's and Luanti's Fast leaves. On the Phone preset only:
+/// a `discard` turns off a Mali's early depth test and hidden-surface removal for the whole draw
+/// (research mali-g52-phone-perf, 12-04). The world is meshed again at once on a change.
+static FAST_LEAVES: Config<bool> = Config::named("core:fast_leaves");
 
 const FANTASY_NAMES: [&str; 3] = ["off", "subtle", "storybook"];
 
@@ -1160,7 +1239,10 @@ fn row_ui(ui: &mut Ui, t: f32, rows: &'static [Row], i: usize, step: fn(usize, i
 /// Players see the features' rows instead (Ronald, 11-24: the tuning "is more for developer
 /// things"). Traced shadows, reflections and the path tracer's denoiser only where the GPU traces
 /// rays (`traced`).
-const PARTS: [Row; 42] = [
+/// The Graphics page's detail rows (new-settings, 12-05): the engine's own, with the pack on or off.
+const DETAIL_ROWS: [&str; 5] = ["entity_distance", "particles", "weather_density", "mip_levels", "anisotropy"];
+
+const PARTS: [Row; 54] = [
     Row {
         key: "shadows",
         values: &[0.0, 1.0, 2.0],
@@ -1223,6 +1305,51 @@ const PARTS: [Row; 42] = [
     Row { key: "shafts", values: &[0.0, 1.0, 2.0], get: || FX_SHAFTS.get() as f64, set: |v| FX_SHAFTS.set(v as i32), shown: off_low_on },
     // Depth of field as Bliss's (Ronald's profile has it on): focused on the middle of the view.
     Row { key: "dof", values: &[0.0, 1.0, 2.0], get: || FX_DOF.get() as f64, set: |v| FX_DOF.set(v as i32), shown: off_low_on },
+    // Its strength: the circle of confusion 25 % to 200 % of the lens's (12-05), 100 % as made.
+    Row {
+        key: "dof_strength",
+        values: &[0.25, 0.5, 0.75, 1.0, 1.5, 2.0],
+        get: || DOF_STRENGTH.get() as f64,
+        set: |v| DOF_STRENGTH.set(v as f32),
+        shown: percent,
+    },
+    // The lens rows (new-settings, 12-05): off unless the player turns them on.
+    Row {
+        key: "motion_blur",
+        values: &[0.0, 1.0, 2.0],
+        get: || FX_MOTION_BLUR.get() as f64,
+        set: |v| FX_MOTION_BLUR.set(v as i32),
+        shown: off_low_on,
+    },
+    Row {
+        key: "chromatic",
+        values: &[0.0, 1.0, 2.0],
+        get: || FX_CHROMATIC.get() as f64,
+        set: |v| FX_CHROMATIC.set(v as i32),
+        shown: off_low_on,
+    },
+    Row {
+        key: "vignette",
+        values: &[0.0, 1.0, 2.0],
+        get: || FX_VIGNETTE.get() as f64,
+        set: |v| FX_VIGNETTE.set(v as i32),
+        shown: off_low_on,
+    },
+    Row {
+        key: "film_grain",
+        values: &[0.0, 1.0, 2.0],
+        get: || FX_FILM_GRAIN.get() as f64,
+        set: |v| FX_FILM_GRAIN.set(v as i32),
+        shown: off_low_on,
+    },
+    // The fog and haze, 25 % to 200 % of the look's (new-settings, 12-05): 100 % as made.
+    Row {
+        key: "fog_strength",
+        values: &[0.25, 0.5, 0.75, 1.0, 1.25, 1.5, 2.0],
+        get: || FOG_STRENGTH.get() as f64,
+        set: |v| FOG_STRENGTH.set(v as f32),
+        shown: percent,
+    },
     // The far shade from the sky in the gaps between far crowns and at the foot of far steps
     // (Look, 11-06: Bliss's shading with distance, our own code).
     Row { key: "far_ao", values: &[0.0, 1.0, 2.0], get: || FX_FAR_AO.get() as f64, set: |v| FX_FAR_AO.set(v as i32), shown: off_low_on },
@@ -1254,6 +1381,13 @@ const PARTS: [Row; 42] = [
         values: &[2.0, 1.0],
         get: || CLOUD_RES.get() as f64,
         set: |v| CLOUD_RES.set(v as i32),
+        shown: |v| word(if v > 1.0 { "half" } else { "full" }),
+    },
+    Row {
+        key: "fog_res",
+        values: &[2.0, 1.0],
+        get: || FOG_RES.get() as f64,
+        set: |v| FOG_RES.set(v as i32),
         shown: |v| word(if v > 1.0 { "half" } else { "full" }),
     },
     Row { key: "hdr", values: &[0.0, 1.0], get: || HDR_WORLD.get() as u8 as f64, set: |v| HDR_WORLD.set(v > 0.0), shown: off_on },
@@ -1360,6 +1494,58 @@ const PARTS: [Row; 42] = [
         get: || LOD_BLOCK_RING.get() as f64,
         set: |v| LOD_BLOCK_RING.set(v as i32),
         shown: |v| if v == 0.0 { word("off") } else { ("blocks".into(), v as i64) },
+    },
+    // How far other entities and animals are drawn (`core:entity_distance`; 160 before 12-05).
+    Row {
+        key: "entity_distance",
+        values: &[32.0, 64.0, 96.0, 128.0, 160.0, 256.0],
+        get: || ENTITY_DISTANCE.get() as f64,
+        set: |v| ENTITY_DISTANCE.set(v as i32),
+        shown: |v| ("blocks".into(), v as i64),
+    },
+    // The share of each particle burst spawned (`core:particles`).
+    Row {
+        key: "particles",
+        values: &[0.25, 0.5, 1.0],
+        get: || PARTICLES.get(),
+        set: |v| PARTICLES.set(v),
+        shown: |v| {
+            word(if v >= 1.0 {
+                "all"
+            } else if v >= 0.5 {
+                "decreased"
+            } else {
+                "minimal"
+            })
+        },
+    },
+    // The share of rain and snow drawn (`core:weather_density`); Max is all of it, as before.
+    Row {
+        key: "weather_density",
+        values: &[0.25, 0.5, 0.75, 1.0],
+        get: || WEATHER_DENSITY.get(),
+        set: |v| WEATHER_DENSITY.set(v),
+        shown: |v| word(["low", "medium", "high", "max"][((v * 4.0).round() as usize).clamp(1, 4) - 1]),
+    },
+    // Block textures' mip levels (`core:mip_levels`; 5 all, as before). The textures load again.
+    Row {
+        key: "mip_levels",
+        values: &[0.0, 1.0, 2.0, 3.0, 4.0, 5.0],
+        get: || MIP_LEVELS.get() as f64,
+        set: |v| MIP_LEVELS.set(v as i32),
+        shown: |v| match v as i32 {
+            0 => word("off"),
+            5 => word("all"),
+            n => ("number".into(), n as i64),
+        },
+    },
+    // Anisotropic filtering (`core:anisotropy`; 8x before 12-05), at the next start.
+    Row {
+        key: "anisotropy",
+        values: &[1.0, 2.0, 4.0, 8.0, 16.0],
+        get: || ANISOTROPY.get() as f64,
+        set: |v| ANISOTROPY.set(v as i32),
+        shown: |v| if v <= 1.0 { word("off") } else { ("times".into(), v as i64) },
     },
     Row {
         key: "shadow_far",
@@ -1563,9 +1749,10 @@ static DEFAULTS: Config<i32> = Config::named("video_defaults");
 /// defaults changed; on Custom, a row still at its old default takes the new one, a row the
 /// player changed stays. 1: on a preset, its features' steps (11-05's contact shadows and light
 /// shafts, since 11-24 the feature rows). 2: temporal
-/// anti-aliasing on (11-06), from the camera alone on a phone, where it is still off.
+/// anti-aliasing on (11-06), from the camera alone on a phone, where it is still off. 3: fast
+/// leaves on the Phone preset (12-05).
 fn new_defaults() {
-    if DEFAULTS.get() >= 2 || QUALITY.get() < 0 {
+    if DEFAULTS.get() >= 3 || QUALITY.get() < 0 {
         return;
     }
     // A script's or benchmark's `--config` values are meant as given.
@@ -1573,6 +1760,15 @@ fn new_defaults() {
         .iter()
         .any(|o| weft_sdk::client::launch_option(o).is_some())
     {
+        return;
+    }
+    if DEFAULTS.get() >= 2 {
+        // 12-05: fast leaves on the Phone preset (`FAST_LEAVES`).
+        if QUALITY.get() == PHONE as i32 {
+            weft_sdk::info!("video: new defaults, fast leaves on the Phone preset");
+            FAST_LEAVES.set(true);
+        }
+        DEFAULTS.set(3);
         return;
     }
     if DEFAULTS.get() >= 1 {
@@ -1584,6 +1780,7 @@ fn new_defaults() {
             AA.set(aa);
         }
         DEFAULTS.set(2);
+        new_defaults();
         return;
     }
     // On a preset, its features' steps.
@@ -1633,10 +1830,22 @@ pub(crate) fn measured_rows(tab: crate::video_costs::Tab) -> Vec<crate::video_co
                 ("shafts", 0.4),
                 ("far_ao", 0.4),
                 ("far_block_ring", 0.6),
+                ("entity_distance", 0.6),
+                ("particles", 0.6),
+                ("weather_density", 0.6),
                 ("bloom_levels", 0.4),
                 ("dof", 0.4),
+                ("dof_strength", 0.6),
+                // The lens rows and the fog's strength (new-settings, 12-05). Motion blur measured
+                // standing still gathers nothing (its pass returns early); in flight it costs more.
+                ("motion_blur", 0.4),
+                ("chromatic", 0.4),
+                ("vignette", 0.4),
+                ("film_grain", 0.4),
+                ("fog_strength", 0.6),
                 ("effect_detail", 0.4),
                 ("cloud_res", 0.6),
+                ("fog_res", 0.4),
             ];
             if GPU_RAY_QUERY.get() {
                 // A new world shader each change, and its scene.
@@ -1644,7 +1853,10 @@ pub(crate) fn measured_rows(tab: crate::video_costs::Tab) -> Vec<crate::video_co
                 keys.push(("rt_reflections", 2.0));
                 keys.push(("rt_path_traced", 2.0));
             }
-            measurable(pick(&PARTS, &keys))
+            let mut rows = measurable(pick(&PARTS, &keys));
+            // Leaves, Fast or Fancy: the world is meshed again at each change.
+            rows.extend(pick(&LEAVES_ROWS, &[("leaves", 1.5)]));
+            rows
         }
         Tab::Extra => {
             let mut keys = vec![
@@ -1727,6 +1939,12 @@ fn after_restart(window: [u32; 2]) -> Option<f64> {
         d += ms(cost(window, "aa", AA.get() as f64)) - ms(cost(window, "aa", start.1 as f64));
         any = true;
     }
+    for (key, was, now) in [("anisotropy", start.2, ANISOTROPY.get()), ("mip_levels", start.3, MIP_LEVELS.get())] {
+        if was != now {
+            d += ms(cost(window, key, now as f64)) - ms(cost(window, key, was as f64));
+            any = true;
+        }
+    }
     if waiting("render_scale") {
         let now = RENDER_SCALE.get() as f64;
         let next = render_scale();
@@ -1765,7 +1983,13 @@ pub fn register(r: &mut Registry) {
     // says otherwise; off on the Low preset until the Mac's Retina numbers are in.
     crate::developer::video(r.config(&FX_VOLUME).int(1, 0, 2));
     crate::developer::video(r.config(&FX_SHAFTS).int(1, 0, 2));
-    crate::developer::video(r.config(&FX_DOF).int(2, 0, 2));
+    crate::developer::video(r.config(&FX_DOF).int(0, 0, 2));
+    crate::developer::video(r.config(&DOF_STRENGTH).float(1.0, 0.25, 2.0));
+    crate::developer::video(r.config(&FX_MOTION_BLUR).int(0, 0, 2));
+    crate::developer::video(r.config(&FX_CHROMATIC).int(0, 0, 2));
+    crate::developer::video(r.config(&FX_VIGNETTE).int(0, 0, 2));
+    crate::developer::video(r.config(&FX_FILM_GRAIN).int(0, 0, 2));
+    crate::developer::video(r.config(&FOG_STRENGTH).float(1.0, 0.25, 2.0));
     crate::developer::video(r.config(&DEFAULTS).int(0, 0, 9));
     crate::developer::video(r.config(&FX_BLOOM).int(1, 0, 2));
     // Fantasy: Subtle's values by default (Research round 17; the master defaults to Subtle).
@@ -1814,6 +2038,15 @@ pub fn register(r: &mut Registry) {
         apply_detected([w, h]);
     });
     r.client_frame(take_waiting);
+    // A view distance past the phone's cap (`view_cap`: saved before it, or set by a command)
+    // comes back to it.
+    r.client_frame(|_| {
+        let cap = view_cap();
+        if (VIEW.get() as f64) > cap {
+            weft_sdk::info!("video: view distance {} past this phone's {cap}: {cap}", VIEW.get());
+            VIEW.set(cap as i32);
+        }
+    });
     // The cutout mips are built as textures load (`alpha_coverage`): a change loads them again.
     r.client_frame(|c| {
         use std::sync::atomic::{AtomicI32, Ordering};
@@ -1829,7 +2062,7 @@ pub fn register(r: &mut Registry) {
     });
     // What the HDR world and anti-aliasing started as: their rows say when a change waits.
     r.client_frame(|_| {
-        AT_START.get_or_init(|| (HDR_WORLD.get(), AA.get()));
+        AT_START.get_or_init(|| (HDR_WORLD.get(), AA.get(), ANISOTROPY.get(), MIP_LEVELS.get()));
     });
     r.menu(&SCREEN).screen(|ui| {
         let tabs = tabs();
@@ -1878,6 +2111,7 @@ pub fn register(r: &mut Registry) {
                 // The Minecraft look first (`mc_look.rs`): the look as a whole, before what it costs.
                 group_heading(ui, t, "look");
                 row_ui(ui, t, &LOOK_ROWS, 0, step_look);
+                row_ui(ui, t, &LEAVES_ROWS, 0, step_leaves);
                 group_heading(ui, t, "distance");
                 for i in [ROW_RENDER_SCALE, ROW_VIEW, ROW_LOD] {
                     row_ui(ui, t, &ROWS, i, step);
@@ -1906,6 +2140,13 @@ pub fn register(r: &mut Registry) {
                             }
                         }
                     });
+                }
+                // The game's own detail, with the pack on or off (new-settings, 12-05).
+                group_heading(ui, t, "detail");
+                for key in DETAIL_ROWS {
+                    if let Some(i) = PARTS.iter().position(|r| r.key == key) {
+                        row_ui(ui, t, &PARTS, i, step_part);
+                    }
                 }
                 group_heading(ui, t, "frame");
                 for i in [ROW_RENDER_SCALE, ROW_UPSCALER, ROW_AA, ROW_VSYNC, ROW_FPS_CAP] {

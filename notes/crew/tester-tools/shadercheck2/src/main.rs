@@ -30,11 +30,26 @@ fn spirv(shader: &Shader, stage: naga::ShaderStage, entry: &str) -> Result<Vec<u
 /// `weft_vulkan::nobindless`), with and without subgroups, through `spirv-val` for Vulkan 1.1.
 fn paged(shader: &Shader, stage: naga::ShaderStage, entry: &str, out: &std::path::Path) -> Result<(), String> {
     use weft_vulkan::nobindless as nb;
-    for subgroups in [true, false] {
-        let p = nb::Paged { pages: 248, switched: if subgroups { 0 } else { 32 }, fragment_subgroups: subgroups, compute_subgroups: subgroups };
+    // `SHADERCHECK_DUMP=<dir>`: also the Mali-G52's variant (no subgroups, 32 switched slots) with the
+    // block page off and on, kept as <dir>/<file>.<entry>.{switch,block}.spv for `malioc` (12-05).
+    let dump = std::env::var_os("SHADERCHECK_DUMP").map(std::path::PathBuf::from);
+    if let (Some(dir), Ok(w)) = (&dump, spirv(shader, stage, entry)) {
+        let name = out.file_name().and_then(|n| n.to_str()).unwrap_or("x").replace(".paged.spv", ".plain.spv");
+        let bytes: Vec<u8> = w.iter().flat_map(|w| w.to_le_bytes()).collect();
+        let _ = std::fs::write(dir.join(name), &bytes);
+    }
+    let variants: Vec<(bool, bool, &str)> = match &dump {
+        Some(_) => vec![(true, true, ""), (false, false, "switch"), (false, true, "block")],
+        None => vec![(true, true, ""), (false, true, "")],
+    };
+    for (subgroups, blocks, tag) in variants {
+        let p = nb::Paged { pages: 248, switched: if subgroups { 0 } else { 32 }, fragment_subgroups: subgroups, compute_subgroups: subgroups, blocks };
         let started = std::time::Instant::now();
         let (module, info, direct) = nb::rewrite(&shader.module, &shader.info, stage, p)?;
         let rewrite_ms = started.elapsed().as_secs_f64() * 1000.0;
+        if direct != [0; 2] && !subgroups && std::env::var_os("SHADERCHECK_DIRECT").is_some() {
+            println!("     DIRECT {entry} ({stage:?}): {direct:?} varying reads (samples, queries) indexed directly in the switch variant");
+        }
         if direct != [0; 2] && subgroups {
             println!("     {entry} ({stage:?}): {direct:?} varying reads (samples, queries) indexed directly (stage without subgroups)");
         }
@@ -46,6 +61,7 @@ fn paged(shader: &Shader, stage: naga::ShaderStage, entry: &str, out: &std::path
                 naga::back::spv::BindingInfo { descriptor_set: 2, binding: binding - 1, binding_array_size: None },
             );
         }
+        nb::block_binding(&mut options.binding_map);
         options.force_loop_bounding = false;
         let pipeline = naga::back::spv::PipelineOptions { shader_stage: stage, entry_point: entry.to_string() };
         let mut words = naga::back::spv::write_vec(&module, &info, &options, Some(&pipeline)).map_err(|e| format!("SPIR-V (paged): {e}"))?;
@@ -72,6 +88,10 @@ fn paged(shader: &Shader, stage: naga::ShaderStage, entry: &str, out: &std::path
             );
         }
         let bytes: Vec<u8> = words.iter().flat_map(|w| w.to_le_bytes()).collect();
+        if let (Some(dir), false) = (&dump, tag.is_empty()) {
+            let name = out.file_name().and_then(|n| n.to_str()).unwrap_or("x").replace(".paged.spv", &format!(".{tag}.spv"));
+            std::fs::write(dir.join(name), &bytes).map_err(|e| e.to_string())?;
+        }
         std::fs::write(out, &bytes).map_err(|e| e.to_string())?;
         let run = std::process::Command::new("spirv-val")
             .args(["--target-env", "vulkan1.1"])
@@ -265,6 +285,13 @@ fn main() {
     let bake_at = |v: f32| -> String { bake_slots.iter().map(|i| format!("const BAKE_OPT_{i}: f32 = {v:?};\n")).collect() };
     // As made (every switch on): the world shader's; the others read the uniforms (`BAKED` false).
     g::set_bake_prelude(g::Bake { hdr: true, frame_look: true, opts: Vec::new() });
+    // The effects' shader baked the same, for the half-size parts (Low, Medium, Phone), as the
+    // game composes it (post-spill); `SHADERCHECK_POST_BAKE=0` reads the uniforms, as before.
+    if std::env::var("SHADERCHECK_POST_BAKE").as_deref() == Ok("0") {
+        g::set_post_bake(g::PostBake { bake: None, low_only: false });
+    } else {
+        g::set_post_bake(g::PostBake { bake: Some(g::Bake { hdr: true, frame_look: true, opts: Vec::new() }), low_only: true });
+    }
     let bake_on = bake_at(1.0);
     let pack = |f: &str| format!("// From vitals::air\nconst MIST_TOP: f32 = 18.0;\nconst TINT_SNOW: u32 = 4u;\n{bake_on}{look}\n{}", rd(&format!("mods/base/shaderpack/{f}")));
     let read_effects = |kind: &str| -> Vec<(String, String)> {
@@ -406,6 +433,27 @@ fn main() {
                 if let Err(e) = paged(&shader, ep.stage, &ep.name, &file) {
                     errors.push(format!("{}: {e}", ep.name));
                 }
+                // `SHADERCHECK_TURN=1` (12-05): the entry as a turned copy for a pre-rotated
+                // swapchain (`weft_vulkan::prerotate`, a quarter turn at the A22's 720x1600),
+                // validated, then the same paged path (dumped as <file>.<entry>.turn.*.spv).
+                if std::env::var_os("SHADERCHECK_TURN").is_some()
+                    && matches!(ep.stage, naga::ShaderStage::Vertex | naga::ShaderStage::Fragment)
+                {
+                    let turned = weft_vulkan::prerotate::rotate_entry(&shader.module, ep.stage, &ep.name, 1, (720, 1600))
+                        .and_then(|module| {
+                            let info = naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all())
+                                .validate(&module)
+                                .map_err(|e| format!("turned module invalid: {e:?}"))?;
+                            Ok(Shader { module, info, hash: shader.hash ^ 1, push_constant_size: shader.push_constant_size, buffers: shader.buffers.clone() })
+                        })
+                        .and_then(|t| {
+                            spirv(&t, ep.stage, &ep.name)?;
+                            paged(&t, ep.stage, &ep.name, &file.with_file_name(file.file_name().unwrap().to_string_lossy().replace(".paged.spv", ".turn.paged.spv")))
+                        });
+                    if let Err(e) = turned {
+                        errors.push(format!("{} (turned): {e}", ep.name));
+                    }
+                }
             }
             if errors.is_empty() {
                 println!("ok   {label} (paged)");
@@ -416,6 +464,13 @@ fn main() {
         }
         if !msl {
             println!("ok   {label}");
+            return;
+        }
+        // Ray queries never run on a Mac (MoltenVK has no ray tracing, so the game never composes
+        // the traced variants there), and SPIRV-Cross can't write their `BindingTableRecordOffset`
+        // as MSL: their naga and SPIR-V passes above still run, the Metal pass is left out (12-05).
+        if label.contains("(traced") {
+            println!("ok   {label} (naga; no Metal pass: ray queries never run on a Mac)");
             return;
         }
         let mut errors = Vec::new();
@@ -488,6 +543,10 @@ fn main() {
     // `packs::engine_shader` composes it: its prelude, then the file (lod-ab 11-29).
     let occlusion = format!("{}{}", g::occlusion_prelude(), rd("crates/engine/assets/shaders/occlusion.wgsl"));
     check("engine occlusion.wgsl", occlusion, &[]);
+    // Ray tracing's scene expansion (faces, quads and distant tiles into BLAS corners), as
+    // `world_render::rt` composes it (pt-resume 12-05: distant tiles back in the TLAS).
+    let expand = format!("{}{}", g::rt_expand_prelude(), rd("crates/engine/assets/shaders/rt_expand.wgsl"));
+    check("engine rt_expand.wgsl", expand, &[]);
     // The terrain compute shader (blocks, LOD and far tiles on the GPU), as `terrain_gpu::shader`
     // composes it without the GPU landform: its prelude and `land_wgsl_stub`, then the file
     // (terrain-wins 12-02).

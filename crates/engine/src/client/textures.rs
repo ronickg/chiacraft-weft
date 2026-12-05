@@ -707,8 +707,9 @@ fn upload(gpu: &mut dyn Backend, i: &mut Inner, l: Loaded) {
         let index = gpu.texture_index(t);
         images.push(t);
         let g = glow.as_ref().map_or(u32::MAX, |mask| {
-            let g = gpu
-                .create_texture(&TextureDesc { width: size, height: size, mips: 1, format: Format::R8Unorm, render_target: false }, label);
+            // RGBA when the mask marks flames (`assets::flame_mask`, chiacraft), else one byte.
+            let format = if mask.len() == (size * size * 4) as usize { Format::Rgba8Unorm } else { Format::R8Unorm };
+            let g = gpu.create_texture(&TextureDesc { width: size, height: size, mips: 1, format, render_target: false }, label);
             gpu.write_texture(g, 0, mask);
             images.push(g);
             gpu.texture_index(g)

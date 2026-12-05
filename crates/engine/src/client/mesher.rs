@@ -205,9 +205,16 @@ fn culls_same(info: &crate::content::StateInfo) -> bool {
     info.layer == RenderLayer::Cutout && info.flags & bf::CULL_SAME != 0
 }
 
+/// chiacraft: fast leaves (`core:fast_leaves`, base's Phone preset): a leaf cube's faces go to the
+/// opaque layer (no `discard`; the pack fills the holes), and the faces between leaves stay culled.
+fn fast_leaves() -> bool {
+    crate::app::api::fast_leaves()
+}
+
 pub fn build(c: &Content, n: &Neighborhood, ctm: &super::ctm::Ctm) -> Mesh {
     let mut mesh = Mesh::default();
-    let mc_leaves = mc_leaves();
+    let fast_leaves = fast_leaves();
+    let mc_leaves = mc_leaves() && !fast_leaves;
     let states = &n.states;
     let looks = super::looks::current();
     // Rows along x of the padded volume (bit x + 1): blocks, and opaque ones. A block with an
@@ -410,7 +417,9 @@ fn draw_block(
                             rec[0] |= crate::gpu_layout::face::SAME_LEAF;
                         }
                     }
-                    mesh.faces[if k == 0 { info.layer as usize } else { UPPER }].push(rec);
+                    // chiacraft: fast leaves, the cube drawn opaque (`fast_leaves`).
+                    let layer = if culls_same(info) && fast_leaves() { RenderLayer::Opaque } else { info.layer };
+                    mesh.faces[if k == 0 { layer as usize } else { UPPER }].push(rec);
                 }
             }
         }
@@ -602,7 +611,7 @@ pub fn face_hidden(c: &Content, ctm: &super::ctm::Ctm, state: u32, neighbor: u32
             && info.layer != RenderLayer::Opaque
             && info.flags & bf::CULL_SAME != 0
             // chiacraft, `core:mc_leaves`: the faces between leaves drawn, as Minecraft's fancy leaves.
-            && !(mc_leaves() && culls_same(info))
+            && !(mc_leaves() && !fast_leaves() && culls_same(info))
 }
 
 fn face_covered(bx: &crate::content::ModelBox, dir: usize, other: &[crate::content::ModelBox], opaque: impl Fn(u32) -> bool) -> bool {

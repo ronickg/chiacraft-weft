@@ -29,8 +29,20 @@ pub(crate) struct TlasSlot {
 }
 
 pub(crate) enum Accel {
-    Blas { mem: AccelMem, geometries: Vec<BlasGeometry>, scratch: u64, built: bool, serial: u64 },
-    Tlas { slots: Vec<TlasSlot> },
+    /// `dynamic` (chiacraft, pt-resume): built again whenever its geometry is set, for speed,
+    /// never compacted; `max` the triangles a geometry it was made for.
+    Blas {
+        mem: AccelMem,
+        geometries: Vec<BlasGeometry>,
+        scratch: u64,
+        built: bool,
+        serial: u64,
+        dynamic: bool,
+        max: Vec<u32>,
+    },
+    Tlas {
+        slots: Vec<TlasSlot>,
+    },
 }
 
 pub(crate) struct Rt {
@@ -57,6 +69,15 @@ pub(crate) struct Rt {
 /// Android (too slow to be worth it), and `WEFT_NO_RAY_QUERY=1` turns them off anywhere.
 pub(crate) fn wanted() -> bool {
     !cfg!(any(target_os = "macos", target_os = "ios", target_os = "android")) && std::env::var_os("WEFT_NO_RAY_QUERY").is_none()
+}
+
+/// A BLAS's build flags: compacted and fast to trace, or (dynamic) fast to build.
+fn blas_flags(dynamic: bool) -> vk::BuildAccelerationStructureFlagsKHR {
+    if dynamic {
+        vk::BuildAccelerationStructureFlagsKHR::PREFER_FAST_BUILD
+    } else {
+        vk::BuildAccelerationStructureFlagsKHR::PREFER_FAST_TRACE | vk::BuildAccelerationStructureFlagsKHR::ALLOW_COMPACTION
+    }
 }
 
 fn geometry_desc(g: &BlasGeometry, vertices: u64, indices: u64) -> vk::AccelerationStructureGeometryKHR<'static> {
@@ -177,11 +198,31 @@ impl VulkanBackend {
     }
 
     pub(crate) fn rt_create_blas(&mut self, geometries: &[BlasGeometry], label: &str) -> AccelId {
+        self.rt_new_blas(geometries, label, false)
+    }
+
+    pub(crate) fn rt_create_blas_dynamic(&mut self, max: &[BlasGeometry], label: &str) -> AccelId {
+        self.rt_new_blas(max, label, true)
+    }
+
+    pub(crate) fn rt_set_blas_geometries(&mut self, blas: AccelId, new: &[BlasGeometry]) {
+        if let Accel::Blas { geometries, built, dynamic: true, max, .. } = self.rt_mut().accels.get_mut(blas.0) {
+            assert!(
+                new.len() == max.len() && new.iter().zip(max.iter()).all(|(g, &m)| g.triangles <= m),
+                "dynamic BLAS: geometry past what it was made for"
+            );
+            geometries.clear();
+            geometries.extend_from_slice(new);
+            *built = false;
+        }
+    }
+
+    fn rt_new_blas(&mut self, geometries: &[BlasGeometry], label: &str, dynamic: bool) -> AccelId {
         let descs: Vec<_> = geometries.iter().map(|g| geometry_desc(g, 0, 0)).collect();
         let counts: Vec<u32> = geometries.iter().map(|g| g.triangles).collect();
         let info = vk::AccelerationStructureBuildGeometryInfoKHR::default()
             .ty(vk::AccelerationStructureTypeKHR::BOTTOM_LEVEL)
-            .flags(vk::BuildAccelerationStructureFlagsKHR::PREFER_FAST_TRACE | vk::BuildAccelerationStructureFlagsKHR::ALLOW_COMPACTION)
+            .flags(blas_flags(dynamic))
             .mode(vk::BuildAccelerationStructureModeKHR::BUILD)
             .geometries(&descs);
         let mut sizes = vk::AccelerationStructureBuildSizesInfoKHR::default();
@@ -203,6 +244,8 @@ impl VulkanBackend {
             scratch: sizes.build_scratch_size,
             built: false,
             serial,
+            dynamic,
+            max: counts,
         }))
     }
 
@@ -369,10 +412,10 @@ impl VulkanBackend {
         let align = self.rt().scratch_align;
         // Total scratch for the batch, capped: past it the batch is split, a barrier between.
         const CAP: u64 = 256 << 20;
-        let mut todo: Vec<(u32, Vec<BlasGeometry>, u64)> = Vec::new();
+        let mut todo: Vec<(u32, Vec<BlasGeometry>, u64, bool)> = Vec::new();
         for &id in ids {
-            if let Some(Some(Accel::Blas { geometries, scratch, built: false, .. })) = self.rt().accels.items.get(id as usize) {
-                todo.push((id, geometries.clone(), *scratch));
+            if let Some(Some(Accel::Blas { geometries, scratch, built: false, dynamic, .. })) = self.rt().accels.items.get(id as usize) {
+                todo.push((id, geometries.clone(), *scratch, *dynamic));
             }
         }
         let mut start = 0;
@@ -389,7 +432,7 @@ impl VulkanBackend {
             let mut dsts = Vec::new();
             let mut scratch_at = Vec::new();
             let mut offset = base.next_multiple_of(align) - base;
-            for (id, gs, size) in &todo[start..end] {
+            for (id, gs, size, _) in &todo[start..end] {
                 let mut g = Vec::new();
                 let mut r = Vec::new();
                 for geo in gs {
@@ -410,13 +453,11 @@ impl VulkanBackend {
                 .iter()
                 .zip(&dsts)
                 .zip(&scratch_at)
-                .map(|((g, &dst), &s)| {
+                .zip(&todo[start..end])
+                .map(|(((g, &dst), &s), t)| {
                     vk::AccelerationStructureBuildGeometryInfoKHR::default()
                         .ty(vk::AccelerationStructureTypeKHR::BOTTOM_LEVEL)
-                        .flags(
-                            vk::BuildAccelerationStructureFlagsKHR::PREFER_FAST_TRACE
-                                | vk::BuildAccelerationStructureFlagsKHR::ALLOW_COMPACTION,
-                        )
+                        .flags(blas_flags(t.3))
                         .mode(vk::BuildAccelerationStructureModeKHR::BUILD)
                         .dst_acceleration_structure(dst)
                         .geometries(g)
@@ -436,9 +477,9 @@ impl VulkanBackend {
             let room = (MAX_COMPACT as usize).saturating_sub(rt.asked[slot].len());
             let mut asked = Vec::new();
             for (id, ..) in &todo[start..end] {
-                if let Accel::Blas { built, serial, .. } = rt.accels.get_mut(*id) {
+                if let Accel::Blas { built, serial, dynamic, .. } = rt.accels.get_mut(*id) {
                     *built = true;
-                    if asked.len() < room {
+                    if asked.len() < room && !*dynamic {
                         asked.push((*id, *serial));
                     }
                 }

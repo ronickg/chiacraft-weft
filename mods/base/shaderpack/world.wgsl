@@ -1164,6 +1164,21 @@ fn shade_soft_lit(in: VOut, albedo_in: vec4<f32>, soft: f32) -> vec4<f32> {
         let e = textureSampleLevel(textures[in.glow], nearest_clamp, in.uv, 0.0).r;
         light = max(light, select(pow(in.tint, vec3(2.2)), vec3(1.0), in.overlay != 0u) * e * 1.7);
     }
+    // There, a glowing texel lights its own face as a block light of `base:look_glow_core` would
+    // (Bliss's curve and autoBrightness, `bliss_block_light`): a small core, not a lamp. The dim
+    // glowers (foxfire, goblin's gold, glow mycena: light 2-3) took only their own, 0.5 % of a
+    // torch's, and all but vanished at a new moon (gp_proof, 12-04); a brighter face keeps its own.
+    // A flame's texels (pure red in its `_e`, the mask's g: a torch's tip, a lantern, a lit furnace)
+    // take `base:look_glow_flame` instead (Bliss draws them at full: redstone-lights, 12-05).
+    let core = clamp(fantasy_opt(OPT_GLOW_CORE), 0.0, 15.0);
+    let flame = clamp(fantasy_opt(OPT_GLOW_FLAME), 0.0, 15.0);
+    if in.glow != 0xffffffffu && land_from_sky() && max(core, flame) > 0.0 {
+        let m = textureSampleLevel(textures[in.glow], nearest_clamp, in.uv, 0.0);
+        let e = m.r;
+        let level = select(core, flame, m.g > 0.5);
+        let own = bliss_block_light(vec3(level / 15.0)) / vec3(1.0, 0.75, 0.65);
+        light = max(light, select(pow(in.tint, vec3(2.2)), vec3(1.0), in.overlay != 0u) * own * e);
+    }
     var lit: vec4<f32>;
     if slot_shader(in) == 0u {
         lit = vec4(albedo.rgb * light, albedo.a);
@@ -1430,7 +1445,7 @@ var<private> MAT_UV_SHARP: vec2<f32> = vec2(0.0);
 
 // The parallax level (`base:mat_pom`): 0 off, 1 low, 2 high, 3 ultra.
 fn pom_level() -> u32 {
-    return u32(clamp(round(fantasy_opt(OPT_MAT_POM)), 0.0, 3.0));
+    return mat_pom_level();
 }
 
 // How far out parallax runs at `level` (blocks): full to 60 % of it, faded to flat at it.
@@ -2484,7 +2499,14 @@ fn opaque(in: VOut) -> vec4<f32> {
     let dv = dpdy(in.uv) * mip_scale();
     let nuv = nearest_uv(in.size, pom_uv(in, du, dv), du, dv);
     mat_place(in, nuv, du, dv);
-    let albedo = far_flat(in, with_overlay(in, sample(in, nuv, du, dv), nuv, du, dv));
+    var albedo = with_overlay(in, sample(in, nuv, du, dv), nuv, du, dv);
+    // Fast leaves (`core:fast_leaves`, the Phone preset): a leaf cube drawn opaque fills its holes
+    // with the leaves' own dark colour (`backed_hole`), with no discard (it turns off a tiled GPU's
+    // early depth test and hidden-surface removal for the whole draw).
+    if albedo.a < 0.5 {
+        albedo = backed_hole(in, nuv);
+    }
+    albedo = far_flat(in, albedo);
     return vec4(shade(in, albedo).rgb, mirror_alpha(in, albedo.rgb));
 }
 
@@ -2989,6 +3011,10 @@ fn vs_lod(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> V
     // past the view of 8 stayed flat blue-grey boxes ("other covered", hv1202 r39 M80).
     let box_leaves = covered && partial && kind == LOD_FACE_FILLED_LEAVES;
     let far_leaves = cell_leaves || box_leaves;
+    // chiacraft (worldpass, 12-05, `core:lod_cells_l1`): a level-1 tile's merged leaf cell stands in
+    // for the leaf blocks' boxes the finer tiles draw, so it is shaded as they are (w 4). Crown-lit
+    // (w 6) its lone trees came out lime beside the finer tiles' (lwc_5).
+    let fine_cell = cell_leaves && ((data >> LOD_DRAW_FINE_SHIFT) & 1u) != 0u;
     // Vanilla's corner shade on the ground's box faces (`lod_ao`; after upstream Weft f69243fd),
     // the quad split along its lighter diagonal, as the cubes'.
     let a = select(lod_ao(w3), vec4(3u), grass_wall || cover);
@@ -3074,7 +3100,7 @@ fn vs_lod(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> V
     if far_leaves && (ct & 128u) == 0u {
         if (ct & 32u) != 0u {
             w = 1u;
-        } else if (ct & 64u) != 0u || box_leaves {
+        } else if (ct & 64u) != 0u || box_leaves || fine_cell {
             // A leaf block's box: its leaves' texel colour only, no crown light. Lit as a crown, the
             // spruce stands at Medium's view edge came out lime and lit alike on every side where
             // Bliss's are dark green with dark undersides (hv1202 r44 M80: crown 94, texels 86,

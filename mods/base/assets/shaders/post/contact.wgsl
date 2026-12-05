@@ -23,6 +23,9 @@ fn apply(p: PostPixel) -> vec4<f32> {
     var dark: f32;
     if p.low != 0u {
         dark = contact_filtered(p, select(4, 2, p.strength < 0.75));
+    } else if POST_LOW_ONLY {
+        // Composed for the half-size parts (`POST_LOW_ONLY`): the full-size work is left out.
+        dark = 1.0;
     } else {
         // At full size (the half-size parts off) one turn, the same on every pixel: no pattern.
         dark = contact_dark(p, 0.5);
@@ -33,7 +36,7 @@ fn apply(p: PostPixel) -> vec4<f32> {
 // The half-size darkening at this pixel from the `n` x `n` texels round it (4, or 2 at Low) on its
 // own surface (as the far shade's `far_ao_filtered`): any such block holds each start turn once.
 fn contact_filtered(p: PostPixel, n: i32) -> f32 {
-    let low = textures[p.low - 1u];
+    let low = textures[render_target(p.low - 1u)];
     let dims = vec2<i32>(textureDimensions(low));
     let f = p.uv * vec2<f32>(dims) - 0.5;
     let base = vec2<i32>(floor(f)) - vec2(n / 2 - 1);

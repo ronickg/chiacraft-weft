@@ -83,7 +83,9 @@ pub fn register(r: &mut Registry) {
             let on = p.is("power", "on");
             let attach = Dir::from_name(p.get("attach")).unwrap_or(Dir::Down);
             let s = crate::blocks::torch_state(attach.opposite(), s, if on { "redstone_torch" } else { "redstone_torch_off" });
-            if on { s.light(7) } else { s }
+            // Minecraft's level 7, red as Bliss draws it (and every coloured-light pack): white, a lit
+            // torch read as an unlit one in the Bliss comparison's mine and storeroom (bm39, 12-05).
+            if on { s.light_rgb(7, 1, 0) } else { s }
         })
         .not_solid()
         .hardness(0.0)

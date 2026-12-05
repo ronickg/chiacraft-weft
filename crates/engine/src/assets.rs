@@ -592,6 +592,23 @@ pub fn emission_mask(assets: &Assets, name: &str) -> Option<Image> {
     Some(img)
 }
 
+/// Which texels of `<name>_e.png` are a flame (chiacraft): pure red ones (red, no green), where
+/// every other mask is grey. One byte per texel, 255 a flame; `None` when it has none, and then
+/// the glow mask stays one byte a texel. With flames the block's glow mask is RGBA, r its glow
+/// as before and g this, so a pack may light flames apart (base's `look_glow_flame`).
+fn flame_mask(assets: &Assets, name: &str) -> Option<Image> {
+    let mut img = assets
+        .beside(name, "textures", "png", "_e")
+        .and_then(|p| std::fs::read(p).ok())
+        .and_then(|b| decode_png(&b))?;
+    img.rgba = img
+        .rgba
+        .chunks_exact(4)
+        .map(|p| if p[0] > 0 && p[1] == 0 && p[3] > 0 { 255 } else { 0 })
+        .collect();
+    img.rgba.contains(&255).then_some(img)
+}
+
 /// One frame of a mask (one byte per texel) scaled to `to` like the texture's frames.
 fn mask_frame(mask: &Image, frame: u32, to: u32) -> Vec<u8> {
     let from = mask.width;
@@ -769,8 +786,21 @@ pub fn load_texture(assets: &Assets, name: &str) -> LoadedTexture {
         })
         .collect();
     let mask = emission_mask(assets, name).filter(|m| m.width > 0);
+    let flame = mask.as_ref().and_then(|_| flame_mask(assets, name));
     let glow = (0..count)
-        .map(|f| mask.as_ref().map(|m| mask_frame(m, f, size)))
+        .map(|f| {
+            mask.as_ref().map(|m| {
+                let r = mask_frame(m, f, size);
+                match &flame {
+                    Some(fm) => r
+                        .iter()
+                        .zip(mask_frame(fm, f, size))
+                        .flat_map(|(&r, g)| [r, g, 0, 255])
+                        .collect(),
+                    None => r,
+                }
+            })
+        })
         .collect();
     let anim = (count > 1 || meta.is_some()).then(|| {
         let a = parse_anim(meta.as_deref().unwrap_or(""), [img_width, img_height], 0);

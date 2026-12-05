@@ -16,6 +16,9 @@ fn apply(p: PostPixel) -> vec4<f32> {
     var keep: f32;
     if p.low != 0u {
         keep = far_ao_filtered(p, select(4, 2, p.strength < 0.75));
+    } else if POST_LOW_ONLY {
+        // Composed for the half-size parts (`POST_LOW_ONLY`): the full-size work is left out.
+        keep = 1.0;
     } else {
         // At full size (the half-size parts off, as the Max preset has them) no block to average
         // over: four rings evenly turned, 28 samples, so no pattern is left either.
@@ -41,7 +44,7 @@ fn apply(p: PostPixel) -> vec4<f32> {
 // The half-size share kept at this pixel from the `n` x `n` texels round it (4, or 2 at Low) on its
 // own surface: any such block holds each of the start turns once, so their average has no grain.
 fn far_ao_filtered(p: PostPixel, n: i32) -> f32 {
-    let low = textures[p.low - 1u];
+    let low = textures[render_target(p.low - 1u)];
     let dims = vec2<i32>(textureDimensions(low));
     let f = p.uv * vec2<f32>(dims) - 0.5;
     let base = vec2<i32>(floor(f)) - vec2(n / 2 - 1);
