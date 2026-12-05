@@ -216,6 +216,11 @@ pub struct DimTops {
     index_hash: u64,
     /// chiacraft: what the index depends on besides the runs (`index_key`).
     pub index_key: u64,
+    /// chiacraft (lodjoin, 12-05): `index_key` not worked out yet: the dimension had no saved index
+    /// when the world opened, so its key waits for the first index write (`key_wanted`). Worked out
+    /// at the open, a generated dimension's 64 sample columns built its terrain from cold: 2 s each
+    /// for dimensions 0 and 2 of the imported hv7imp, every join (lfs_b8).
+    pub index_key_pending: bool,
     /// chiacraft (test only): an imported world's cubes (`saved_imported`): our scatter
     /// (impostor trees) was never put there, so its starts are not looked for.
     imported: bool,
@@ -1871,6 +1876,11 @@ impl DimTops {
     /// 208,000 chunks). Like the runs, one file per region (`i.<x>.<z>.bin`), only those that
     /// changed; and `index.bin`, naming them with the runs and content they were worked out
     /// from, written last. Written when whole (not while a rebuild runs); by world ids.
+    /// chiacraft (lodjoin): whether the next `write_index` needs `index_key` worked out first.
+    pub fn key_wanted(&self) -> bool {
+        self.index_key_pending && matches!(self.rebuild, Rebuild::Ready)
+    }
+
     pub fn write_index(&mut self, dir: &Path, world_id: &mut impl FnMut(u32) -> u32) {
         if !matches!(self.rebuild, Rebuild::Ready) {
             return;
@@ -2449,15 +2459,19 @@ pub fn index_key(c: &Content, dim: u32, seed: u64) -> u64 {
     // terrain's formula at sample columns: a column is kept only where the saved cubes differ from
     // the formula's, and an imported one stands on the lower of the two grounds.
     let source = part(&mut |h| (env!("WEFT_LOD_INDEX"), import_ground()).hash(h));
-    let mut first = Vec::new();
-    let terrain = part(&mut |h| {
-        if let Some(def) = c.dims.get(dim as usize) {
-            for k in 0..64i32 {
+    // chiacraft (lodjoin, 12-05): the 64 samples side by side. One by one they took 2.5 s of the
+    // join on the laptop (lj_a: about 40 ms a column, far out and past the caches); hashed in
+    // order, so the key is the same.
+    let samples: Vec<(i32, u32, u32)> = c.dims.get(dim as usize).map_or(Vec::new(), |def| {
+        use rayon::prelude::*;
+        (0..64i32)
+            .into_par_iter()
+            .map(|k| {
                 // Spread over the near world and far out, on no grid of the formula's.
                 let (x, z) = ((k * 7919 % 4093 - 2046) * (1 + k % 5 * 13), (k * 6271 % 4091 - 2045) * (1 + k % 7 * 11));
                 // chiacraft (lodstall, 12-05): from the formula past the caches, which differed run
                 // to run (`Terrain::formula_column`).
-                let v = match &def.terrain {
+                match &def.terrain {
                     Some(t) => {
                         let (c, top) = t.formula_column(seed, x, z);
                         (c.height, c.biome, top)
@@ -2466,12 +2480,14 @@ pub fn index_key(c: &Content, dim: u32, seed: u64) -> u64 {
                         let t = def.column(seed, x, z).unwrap_or_default();
                         (t.height, t.biome, def.surface_block(seed, x, z))
                     }
-                };
-                if k < 4 {
-                    first.push(v);
                 }
-                v.hash(h);
-            }
+            })
+            .collect()
+    });
+    let first = &samples[..samples.len().min(4)];
+    let terrain = part(&mut |h| {
+        for v in &samples {
+            v.hash(h);
         }
     });
     let mods = part(&mut |h| {
