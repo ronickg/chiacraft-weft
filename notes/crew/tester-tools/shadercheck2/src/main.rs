@@ -31,7 +31,7 @@ fn spirv(shader: &Shader, stage: naga::ShaderStage, entry: &str) -> Result<Vec<u
 fn paged(shader: &Shader, stage: naga::ShaderStage, entry: &str, out: &std::path::Path) -> Result<(), String> {
     use weft_vulkan::nobindless as nb;
     for subgroups in [true, false] {
-        let p = nb::Paged { pages: 248, switched: if subgroups { 0 } else { 32 }, fragment_subgroups: subgroups, compute_subgroups: subgroups };
+        let p = nb::Paged { pages: 248, switched: if subgroups { 0 } else { 32 }, fragment_subgroups: subgroups, compute_subgroups: subgroups, blocks: true };
         let started = std::time::Instant::now();
         let (module, info, direct) = nb::rewrite(&shader.module, &shader.info, stage, p)?;
         let rewrite_ms = started.elapsed().as_secs_f64() * 1000.0;
@@ -49,6 +49,7 @@ fn paged(shader: &Shader, stage: naga::ShaderStage, entry: &str, out: &std::path
                 naga::back::spv::BindingInfo { descriptor_set: 2, binding: binding - 1, binding_array_size: None },
             );
         }
+        nb::block_binding(&mut options.binding_map);
         options.force_loop_bounding = false;
         let pipeline = naga::back::spv::PipelineOptions { shader_stage: stage, entry_point: entry.to_string() };
         let mut words = naga::back::spv::write_vec(&module, &info, &options, Some(&pipeline)).map_err(|e| format!("SPIR-V (paged): {e}"))?;
