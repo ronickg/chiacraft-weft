@@ -1806,7 +1806,10 @@ impl EntityRenderer {
         {
             let base = rel(e.pos);
             let far2 = base.length_squared();
-            if far2 > 160.0 * 160.0 {
+            // chiacraft (new-settings): `core:entity_distance` (160 before it was a setting); the
+            // player's own body always.
+            let reach = crate::settings::entity_distance() as f32;
+            if far2 > reach * reach && id != self.local {
                 continue;
             }
             // Invisible to everyone else.

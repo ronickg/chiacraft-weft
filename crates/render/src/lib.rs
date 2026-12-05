@@ -783,6 +783,12 @@ pub struct BackendDesc<'a> {
     /// A stand-in upscaler that only scales the picture up (`Backend::upscaler`), for checking
     /// everything around one where there is none (`core:upscale_standin`).
     pub upscale_standin: bool,
+    /// chiacraft (new-settings, 12-05): the filtered mipped sampler's anisotropy (1 none; 8 before
+    /// it was a setting), clamped to what the GPU takes.
+    pub anisotropy: f32,
+    /// chiacraft (new-settings, 12-05): the most mip levels the filtered mipped sampler (the block
+    /// textures') reads below full size; None all of them.
+    pub mip_levels: Option<f32>,
     /// chiacraft (a22-fixes, 12-05): every sampler in the form Arm's Mali keeps compact (the same
     /// address mode on U, V and W, no anisotropy, LOD bias and min 0, max LOD unclamped):
     /// `core:compact_samplers`, on on phones.

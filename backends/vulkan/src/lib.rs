@@ -907,17 +907,24 @@ impl VulkanBackend {
                 });
             }
 
+            // chiacraft (new-settings, 12-05): its anisotropy and mip levels are settings
+            // (`BackendDesc::anisotropy`, `mip_levels`), the anisotropy within what the GPU takes.
             // chiacraft (a22-fixes): compact samplers (`BackendDesc::compact_samplers`): Arm's Mali
             // keeps a sampler's descriptor small only with the same address mode on U, V and W, no
             // anisotropy, LOD bias and min 0 and max LOD unclamped (Arm GPU Best Practices,
             // "Buffers and textures"); a full one filters slower. The mip-less samplers then leave
             // the LOD unclamped too: every read through them passes level 0 (`textureSampleLevel`
             // .., 0), the entity and model shaders included), so they still read the top level.
+            // Compact wins over the two settings (no anisotropy, no mip clamp).
             let compact = desc.compact_samplers;
             log::info!("samplers: {}", if compact { "compact (no anisotropy)" } else { "anisotropic" });
+            let aniso_max = desc
+                .anisotropy
+                .clamp(1.0, props.limits.max_sampler_anisotropy.max(1.0));
             let sampler = |filter: vk::Filter, mode: vk::SamplerAddressMode, mips: bool| {
                 // The filtered sampler gets anisotropy: block faces at grazing angles stay sharp.
-                let aniso = filter == vk::Filter::LINEAR && mips && !compact;
+                let filtered = filter == vk::Filter::LINEAR && mips;
+                let aniso = filtered && aniso_max > 1.0 && !compact;
                 device.create_sampler(
                     &vk::SamplerCreateInfo::default()
                         .mag_filter(filter)
@@ -927,8 +934,13 @@ impl VulkanBackend {
                         .address_mode_v(mode)
                         .address_mode_w(mode)
                         .anisotropy_enable(aniso)
-                        .max_anisotropy(if aniso { 8.0 } else { 1.0 })
-                        .max_lod(if mips || compact { vk::LOD_CLAMP_NONE } else { 0.0 }),
+                        .max_anisotropy(if aniso { aniso_max } else { 1.0 })
+                        .max_lod(match (mips, filtered.then_some(desc.mip_levels).flatten()) {
+                            _ if compact => vk::LOD_CLAMP_NONE,
+                            (false, _) => 0.0,
+                            (true, Some(n)) => n,
+                            (true, None) => vk::LOD_CLAMP_NONE,
+                        }),
                     None,
                 )
             };
