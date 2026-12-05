@@ -274,12 +274,16 @@ fn perlin2(s: u32, x: i32, y: i32, scale: i32) -> i32 {
     let ly = lattice(y, scale);
     let u = fade(lx.y);
     let v = fade(ly.y);
-    let g00 = grad2(hash(s, lx.x, ly.x, 0), lx.y, ly.y);
-    let g10 = grad2(hash(s, lx.x + 1, ly.x, 0), lx.y - ONE, ly.y);
-    let g01 = grad2(hash(s, lx.x, ly.x + 1, 0), lx.y, ly.y - ONE);
-    let g11 = grad2(hash(s, lx.x + 1, ly.x + 1, 0), lx.y - ONE, ly.y - ONE);
-    let a = lerp(g00, g10, u);
-    let b = lerp(g01, g11, u);
+    // The four corners' gradients from one `hash` call site (NVIDIA inlines every call site):
+    // corner i at (i & 1, i >> 1).
+    var g: array<i32, 4>;
+    for (var i = 0u; i < 4u; i++) {
+        let dx = i32(i & 1u);
+        let dy = i32(i >> 1u);
+        g[i] = grad2(hash(s, lx.x + dx, ly.x + dy, 0), lx.y - dx * ONE, ly.y - dy * ONE);
+    }
+    let a = lerp(g[0], g[1], u);
+    let b = lerp(g[2], g[3], u);
     return (lerp(a, b, v) * 2867) >> 12u;
 }
 
@@ -290,10 +294,18 @@ fn perlin3(s: u32, x: i32, y: i32, z: i32, sx: i32, sy: i32, sz: i32) -> i32 {
     let u = fade(lx.y);
     let v = fade(ly.y);
     let w = fade(lz.y);
-    let x00 = lerp(grad3(hash(s, lx.x, ly.x, lz.x), lx.y, ly.y, lz.y), grad3(hash(s, lx.x + 1, ly.x, lz.x), lx.y - ONE, ly.y, lz.y), u);
-    let x10 = lerp(grad3(hash(s, lx.x, ly.x + 1, lz.x), lx.y, ly.y - ONE, lz.y), grad3(hash(s, lx.x + 1, ly.x + 1, lz.x), lx.y - ONE, ly.y - ONE, lz.y), u);
-    let x01 = lerp(grad3(hash(s, lx.x, ly.x, lz.x + 1), lx.y, ly.y, lz.y - ONE), grad3(hash(s, lx.x + 1, ly.x, lz.x + 1), lx.y - ONE, ly.y, lz.y - ONE), u);
-    let x11 = lerp(grad3(hash(s, lx.x, ly.x + 1, lz.x + 1), lx.y, ly.y - ONE, lz.y - ONE), grad3(hash(s, lx.x + 1, ly.x + 1, lz.x + 1), lx.y - ONE, ly.y - ONE, lz.y - ONE), u);
+    // The eight corners' gradients from one `hash` call site: corner i at (i & 1, (i >> 1) & 1, i >> 2).
+    var g: array<i32, 8>;
+    for (var i = 0u; i < 8u; i++) {
+        let dx = i32(i & 1u);
+        let dy = i32((i >> 1u) & 1u);
+        let dz = i32(i >> 2u);
+        g[i] = grad3(hash(s, lx.x + dx, ly.x + dy, lz.x + dz), lx.y - dx * ONE, ly.y - dy * ONE, lz.y - dz * ONE);
+    }
+    let x00 = lerp(g[0], g[1], u);
+    let x10 = lerp(g[2], g[3], u);
+    let x01 = lerp(g[4], g[5], u);
+    let x11 = lerp(g[6], g[7], u);
     return lerp(lerp(x00, x10, v), lerp(x01, x11, v), w);
 }
 
