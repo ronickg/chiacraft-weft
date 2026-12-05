@@ -115,6 +115,8 @@ pub(crate) fn preset_fps_now(window: [u32; 2]) -> Option<i64> {
             delta += ms(row.key, step as f64) - ms(row.key, now);
         }
     }
+    let leaves = if q == PHONE { 0.0 } else { 1.0 };
+    delta += ms(LEAVES_ROWS[0].key, leaves) - ms(LEAVES_ROWS[0].key, (LEAVES_ROWS[0].get)());
     crate::video_costs::preset_fps(q, delta, values[ROW_FPS_CAP], values[ROW_VSYNC] > 0.0)
 }
 
@@ -713,6 +715,23 @@ const LOOK_ROWS: [Row; 1] = [Row {
     shown: |v| word(if v > 0.0 { "on" } else { "off" }),
 }];
 
+/// Leaves, Fast or Fancy (Ronald's settings rows, 12-05): Fast draws leaf cubes opaque, their holes
+/// filled with the leaves' own dark colour (`FAST_LEAVES`); Fancy keeps their cut-outs. The Phone
+/// preset sets Fast, every other Fancy; a change makes the quality Custom. The engine's, so on the
+/// Graphics tab with the pack on or off. 0 Fast, 1 Fancy: its cost is Fancy's over Fast's.
+const LEAVES_ROWS: [Row; 1] = [Row {
+    key: "leaves",
+    values: &[0.0, 1.0],
+    get: || if FAST_LEAVES.get() { 0.0 } else { 1.0 },
+    set: |v| FAST_LEAVES.set(v < 0.5),
+    shown: |v| word(if v < 0.5 { "leaves_fast" } else { "leaves_fancy" }),
+}];
+
+fn step_leaves(i: usize, dir: i32) {
+    step_row(&LEAVES_ROWS[i], dir);
+    QUALITY.set(4);
+}
+
 /// A row whose look the Minecraft look leaves out: the effects (the shader pack's) and ray tracing.
 fn looks_off(key: &str) -> bool {
     FEATURES.iter().any(|f| f.key == key) || ["rt_shadows", "rt_reflections", "rt_path_traced"].contains(&key)
@@ -808,6 +827,7 @@ fn apply(p: usize) {
         feature_set(f, at as f64);
     }
     look_on();
+    FAST_LEAVES.set(p == PHONE);
     QUALITY.set(p as i32);
     PRESET_LAST.set(p as i32);
     weft_sdk::info!("video: the {} preset, every feature at {}", preset_name(p as i32).unwrap_or("?"), STEP_NAMES[at]);
@@ -946,6 +966,11 @@ pub static LOOK_DARK_NIGHTS: Config<f32> = Config::named("look_dark_nights");
 static SOFT_CLOUDS: Config<bool> = Config::named("core:soft_clouds");
 /// The engine's coverage-keeping cutout mips (0 off, 1 plants, 2 leaves too), read as textures load.
 static ALPHA_COVERAGE: Config<i32> = Config::named("core:alpha_coverage");
+/// Fast leaves (the engine's `core:fast_leaves`): leaf cubes drawn opaque, their holes filled with
+/// the leaves' own dark colour, as Minecraft's and Luanti's Fast leaves. On the Phone preset only:
+/// a `discard` turns off a Mali's early depth test and hidden-surface removal for the whole draw
+/// (research mali-g52-phone-perf, 12-04). The world is meshed again at once on a change.
+static FAST_LEAVES: Config<bool> = Config::named("core:fast_leaves");
 
 const FANTASY_NAMES: [&str; 3] = ["off", "subtle", "storybook"];
 
@@ -1585,9 +1610,10 @@ static DEFAULTS: Config<i32> = Config::named("video_defaults");
 /// defaults changed; on Custom, a row still at its old default takes the new one, a row the
 /// player changed stays. 1: on a preset, its features' steps (11-05's contact shadows and light
 /// shafts, since 11-24 the feature rows). 2: temporal
-/// anti-aliasing on (11-06), from the camera alone on a phone, where it is still off.
+/// anti-aliasing on (11-06), from the camera alone on a phone, where it is still off. 3: fast
+/// leaves on the Phone preset (12-05).
 fn new_defaults() {
-    if DEFAULTS.get() >= 2 || QUALITY.get() < 0 {
+    if DEFAULTS.get() >= 3 || QUALITY.get() < 0 {
         return;
     }
     // A script's or benchmark's `--config` values are meant as given.
@@ -1595,6 +1621,15 @@ fn new_defaults() {
         .iter()
         .any(|o| weft_sdk::client::launch_option(o).is_some())
     {
+        return;
+    }
+    if DEFAULTS.get() >= 2 {
+        // 12-05: fast leaves on the Phone preset (`FAST_LEAVES`).
+        if QUALITY.get() == PHONE as i32 {
+            weft_sdk::info!("video: new defaults, fast leaves on the Phone preset");
+            FAST_LEAVES.set(true);
+        }
+        DEFAULTS.set(3);
         return;
     }
     if DEFAULTS.get() >= 1 {
@@ -1606,6 +1641,7 @@ fn new_defaults() {
             AA.set(aa);
         }
         DEFAULTS.set(2);
+        new_defaults();
         return;
     }
     // On a preset, its features' steps.
@@ -1666,7 +1702,10 @@ pub(crate) fn measured_rows(tab: crate::video_costs::Tab) -> Vec<crate::video_co
                 keys.push(("rt_reflections", 2.0));
                 keys.push(("rt_path_traced", 2.0));
             }
-            measurable(pick(&PARTS, &keys))
+            let mut rows = measurable(pick(&PARTS, &keys));
+            // Leaves, Fast or Fancy: the world is meshed again at each change.
+            rows.extend(pick(&LEAVES_ROWS, &[("leaves", 1.5)]));
+            rows
         }
         Tab::Extra => {
             let mut keys = vec![
@@ -1909,6 +1948,7 @@ pub fn register(r: &mut Registry) {
                 // The Minecraft look first (`mc_look.rs`): the look as a whole, before what it costs.
                 group_heading(ui, t, "look");
                 row_ui(ui, t, &LOOK_ROWS, 0, step_look);
+                row_ui(ui, t, &LEAVES_ROWS, 0, step_leaves);
                 group_heading(ui, t, "distance");
                 for i in [ROW_RENDER_SCALE, ROW_VIEW, ROW_LOD] {
                     row_ui(ui, t, &ROWS, i, step);
