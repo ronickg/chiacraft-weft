@@ -303,6 +303,17 @@ fn shade(in: VOut, albedo: vec4<f32>) -> vec4<f32> {
 
 fn shade_unfogged(in: VOut, albedo: vec4<f32>) -> vec4<f32> {
     if any(abs(in.clip_cube) > vec3(0.5)) { discard; }
+    return shade_unclipped(in, albedo);
+}
+
+// chiacraft (fast-leaves, 12-05): `shade` with no clip test, for cube faces (`clip_cube` comes from
+// `vs_quad` only): no discard in `fs_opaque_face`.
+fn shade_solid(in: VOut, albedo: vec4<f32>) -> vec4<f32> {
+    let lit = shade_unclipped(in, albedo);
+    return vec4(fogged(lit.rgb, plain_fog(in.dist, in.rel)), lit.a);
+}
+
+fn shade_unclipped(in: VOut, albedo: vec4<f32>) -> vec4<f32> {
     var lit_color = lightmap(in.light, scene.params.z, scene.light.x, scene.light.y, scene.light.w, scene.environment.x);
     // chiacraft, test only: `--mc-121`, Minecraft 1.21.1's own lightmap (bit 4, `Client::scene`).
     if (u32(scene.behind.w) & 4u) != 0u {
@@ -417,6 +428,15 @@ fn fs_opaque(in: VOut) -> @location(0) vec4<f32> {
     return pass_tint(opaque_color(in), vec3(1.0, 0.15, 0.15), false);
 }
 
+// chiacraft (fast-leaves, 12-05): the opaque cube faces' entry (`vs_face`), with no discard. A cube
+// face is never a liquid (`WORLD_LIQUID` comes from `vs_quad` only), and `clip_dry_liquid`'s discard
+// in `fs_opaque` made Mali mark all opaque terrain as changing coverage, which turns off its early
+// depth update and hidden-surface removal (malioc, Mali-G52: "Modifies coverage: true").
+@fragment
+fn fs_opaque_face(in: VOut) -> @location(0) vec4<f32> {
+    return pass_tint(opaque_color_solid(in), vec3(1.0, 0.15, 0.15), false);
+}
+
 // chiacraft (lod-ab, 11-29): the cubes in the band before where they end (`g.extra.y`: that end in its
 // low 16 bits, blocks across from the camera, the band from bit 16), drawn by these (`world_render`'s
 // fade pipelines; `occlusion.wgsl` sends them there), dither into distant terrain, which draws exactly
@@ -467,6 +487,18 @@ fn opaque_color(in: VOut) -> vec4<f32> {
     }
     clip_dry_liquid(in);
     return vec4(shade(in, albedo).rgb, 1.0);
+}
+
+// `opaque_color` without the liquids' discard (`fs_opaque_face`).
+fn opaque_color_solid(in: VOut) -> vec4<f32> {
+    let du = dpdx(in.uv);
+    let dv = dpdy(in.uv);
+    let nuv = nearest_uv(in.size, in.uv, du, dv);
+    var albedo = sample(in, nuv, du, dv);
+    if albedo.a < 0.5 {
+        albedo = backed_hole(in, nuv);
+    }
+    return vec4(shade_solid(in, albedo).rgb, 1.0);
 }
 
 // Mip level from the smaller screen derivative: a plant quad seen almost edge-on would otherwise
