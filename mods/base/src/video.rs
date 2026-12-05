@@ -35,6 +35,16 @@ pub static FX_SHAFTS: Config<i32> = Config::named("fx_shafts");
 /// Depth of field (the pack's `dof` effect, Bliss's method): 0 off, 1 low (fewer taps), 2 on.
 pub static FX_DOF: Config<i32> = Config::named("fx_dof");
 pub static FX_BLOOM: Config<i32> = Config::named("fx_bloom");
+/// The lens rows (Shader settings, new-settings 12-05; Ronald: "Lets ad 1 to 7"): the pack's
+/// `motion_blur`, `chromatic`, `vignette` and `film_grain` effects, 0 off (the default: today's look
+/// has none of them), 1 low, 2 on.
+pub static FX_MOTION_BLUR: Config<i32> = Config::named("fx_motion_blur");
+pub static FX_CHROMATIC: Config<i32> = Config::named("fx_chromatic");
+pub static FX_VIGNETTE: Config<i32> = Config::named("fx_vignette");
+pub static FX_FILM_GRAIN: Config<i32> = Config::named("fx_film_grain");
+/// The fog's and the air's density as a multiple (`base:fog_strength`, a pack option `look.wgsl`
+/// reads: `fog_strength`), 1 (100 %) as made.
+static FOG_STRENGTH: Config<f32> = Config::named("fog_strength");
 
 static RENDER_SCALE: Config<f32> = Config::named("core:render_scale");
 /// How the world drawn at a render scale under 1 is scaled up: 0 bilinear, 1 FSR 1, 2 Snapdragon GSR 1.
@@ -724,13 +734,16 @@ fn in_pack(key: &str) -> bool {
 
 /// The Shader settings page's groups: a heading, then its parts (`PARTS` rows) under the group's
 /// effect (`FEATURES`, the step a preset sets), if it has one.
-const SHADER_PARTS: [(&str, &[&str], Option<&str>); 6] = [
+const SHADER_PARTS: [(&str, &[&str], Option<&str>); 7] = [
     ("shadows", &["shadow_far", "far_tree_shadows"], Some("shadow_quality")),
     ("shade", &["leaf_holes", "leaf_light"], Some("shade_quality")),
-    ("air", &["mist_banks", "cloud_shadows"], Some("air_quality")),
+    ("air", &["mist_banks", "cloud_shadows", "fog_strength"], Some("air_quality")),
     ("water", &["wet_mirror"], Some("reflect_quality")),
     ("picture", &["hdr"], Some("bloom_quality")),
     ("materials", &[], Some("material_quality")),
+    // The camera's lens: each its own row (new-settings, 12-05), the depth of field as the bloom
+    // step sets it, the rest off as today's look.
+    ("lens", &["dof", "motion_blur", "chromatic", "vignette", "film_grain"], None),
 ];
 
 /// The fantasy rows the pack draws (the rest, World life on Graphics, are the game's own:
@@ -1172,7 +1185,7 @@ fn row_ui(ui: &mut Ui, t: f32, rows: &'static [Row], i: usize, step: fn(usize, i
 /// The Graphics page's detail rows (new-settings, 12-05): the engine's own, with the pack on or off.
 const DETAIL_ROWS: [&str; 5] = ["entity_distance", "particles", "weather_density", "mip_levels", "anisotropy"];
 
-const PARTS: [Row; 47] = [
+const PARTS: [Row; 52] = [
     Row {
         key: "shadows",
         values: &[0.0, 1.0, 2.0],
@@ -1235,6 +1248,43 @@ const PARTS: [Row; 47] = [
     Row { key: "shafts", values: &[0.0, 1.0, 2.0], get: || FX_SHAFTS.get() as f64, set: |v| FX_SHAFTS.set(v as i32), shown: off_low_on },
     // Depth of field as Bliss's (Ronald's profile has it on): focused on the middle of the view.
     Row { key: "dof", values: &[0.0, 1.0, 2.0], get: || FX_DOF.get() as f64, set: |v| FX_DOF.set(v as i32), shown: off_low_on },
+    // The lens rows (new-settings, 12-05): off unless the player turns them on.
+    Row {
+        key: "motion_blur",
+        values: &[0.0, 1.0, 2.0],
+        get: || FX_MOTION_BLUR.get() as f64,
+        set: |v| FX_MOTION_BLUR.set(v as i32),
+        shown: off_low_on,
+    },
+    Row {
+        key: "chromatic",
+        values: &[0.0, 1.0, 2.0],
+        get: || FX_CHROMATIC.get() as f64,
+        set: |v| FX_CHROMATIC.set(v as i32),
+        shown: off_low_on,
+    },
+    Row {
+        key: "vignette",
+        values: &[0.0, 1.0, 2.0],
+        get: || FX_VIGNETTE.get() as f64,
+        set: |v| FX_VIGNETTE.set(v as i32),
+        shown: off_low_on,
+    },
+    Row {
+        key: "film_grain",
+        values: &[0.0, 1.0, 2.0],
+        get: || FX_FILM_GRAIN.get() as f64,
+        set: |v| FX_FILM_GRAIN.set(v as i32),
+        shown: off_low_on,
+    },
+    // The fog and haze, 25 % to 200 % of the look's (new-settings, 12-05): 100 % as made.
+    Row {
+        key: "fog_strength",
+        values: &[0.25, 0.5, 0.75, 1.0, 1.25, 1.5, 2.0],
+        get: || FOG_STRENGTH.get() as f64,
+        set: |v| FOG_STRENGTH.set(v as f32),
+        shown: percent,
+    },
     // The far shade from the sky in the gaps between far crowns and at the foot of far steps
     // (Look, 11-06: Bliss's shading with distance, our own code).
     Row { key: "far_ao", values: &[0.0, 1.0, 2.0], get: || FX_FAR_AO.get() as f64, set: |v| FX_FAR_AO.set(v as i32), shown: off_low_on },
@@ -1387,7 +1437,15 @@ const PARTS: [Row; 47] = [
         values: &[0.25, 0.5, 1.0],
         get: || PARTICLES.get(),
         set: |v| PARTICLES.set(v),
-        shown: |v| word(if v >= 1.0 { "all" } else if v >= 0.5 { "decreased" } else { "minimal" }),
+        shown: |v| {
+            word(if v >= 1.0 {
+                "all"
+            } else if v >= 0.5 {
+                "decreased"
+            } else {
+                "minimal"
+            })
+        },
     },
     // The share of rain and snow drawn (`core:weather_density`); Max is all of it, as before.
     Row {
@@ -1694,6 +1752,13 @@ pub(crate) fn measured_rows(tab: crate::video_costs::Tab) -> Vec<crate::video_co
                 ("weather_density", 0.6),
                 ("bloom_levels", 0.4),
                 ("dof", 0.4),
+                // The lens rows and the fog's strength (new-settings, 12-05). Motion blur measured
+                // standing still gathers nothing (its pass returns early); in flight it costs more.
+                ("motion_blur", 0.4),
+                ("chromatic", 0.4),
+                ("vignette", 0.4),
+                ("film_grain", 0.4),
+                ("fog_strength", 0.6),
                 ("effect_detail", 0.4),
                 ("cloud_res", 0.6),
             ];
@@ -1831,6 +1896,11 @@ pub fn register(r: &mut Registry) {
     crate::developer::video(r.config(&FX_VOLUME).int(1, 0, 2));
     crate::developer::video(r.config(&FX_SHAFTS).int(1, 0, 2));
     crate::developer::video(r.config(&FX_DOF).int(2, 0, 2));
+    crate::developer::video(r.config(&FX_MOTION_BLUR).int(0, 0, 2));
+    crate::developer::video(r.config(&FX_CHROMATIC).int(0, 0, 2));
+    crate::developer::video(r.config(&FX_VIGNETTE).int(0, 0, 2));
+    crate::developer::video(r.config(&FX_FILM_GRAIN).int(0, 0, 2));
+    crate::developer::video(r.config(&FOG_STRENGTH).float(1.0, 0.25, 2.0));
     crate::developer::video(r.config(&DEFAULTS).int(0, 0, 9));
     crate::developer::video(r.config(&FX_BLOOM).int(1, 0, 2));
     // Fantasy: Subtle's values by default (Research round 17; the master defaults to Subtle).

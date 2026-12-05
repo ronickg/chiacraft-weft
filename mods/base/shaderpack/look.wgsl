@@ -4600,6 +4600,10 @@ fn fog_banks(p: vec3<f32>) -> f32 {
 // `fog_density` with the banks' noise `banks` given (`fog_banks`): the mist volume takes it once a
 // cell and the height's shape at several places through it (`froxel_cell`).
 fn fog_density_with(p: vec3<f32>, floor: f32, banks: f32) -> f32 {
+    return fog_density_made(p, floor, banks) * fog_strength();
+}
+// `fog_density_with` as made, before the player's fog strength.
+fn fog_density_made(p: vec3<f32>, floor: f32, banks: f32) -> f32 {
     let f = scene.weather.z * dust_reach(p);
     // Every layer but the evening's by the air's own mist (`air_mist`).
     let f_air = air_mist() * dust_reach(p);
@@ -4885,6 +4889,12 @@ const OPT_AIR_HAZE: u32 = 102u;
 // made (0 reads as 1: pin 0.0001 for none); measuring pins (mf, 11-27).
 const OPT_FOG_AMT: u32 = 103u;
 const OPT_FOG_SKY: u32 = 104u;
+// `base:fog_strength` (Shader settings, 12-05): the player's fog and haze as a multiple, 1 (100 %) as
+// made; it scales every fog's and the air's density (`fog_strength`).
+const OPT_FOG_STRENGTH: u32 = 168u;
+fn fog_strength() -> f32 {
+    return look_opt(OPT_FOG_STRENGTH, 1.0);
+}
 // `base:look_atm_multi`: the sky's multiple scattering's background as a multiple of Bliss's (`atm_multi_k`).
 const OPT_ATM_MULTI: u32 = 105u;
 // `base:look_atm_bg`: the drawn sky's and the sky straight down's background alone, as a multiple
@@ -5210,7 +5220,7 @@ fn bliss_fog_density(p: vec3<f32>) -> f32 {
     // The rain's fog, not where it snows or never rains (Bliss's noPuddleAreas: its snowy and dry
     // biomes): there it whitened the snow fields to a milky grey (lkmxO1 snow rows).
     d += (0.5 * exp2(-0.3 * h) + exp2(-0.06 * h)) * rain_amount() * 0.3 * rain_fog_at(p.y);
-    return d / 8.0 * look_opt(OPT_FOG_AMT, 1.0);
+    return d / 8.0 * look_opt(OPT_FOG_AMT, 1.0) * fog_strength();
 }
 // The one fog's march along the unit look `dir` from the eye for `span` blocks (`one_fog`), lit by
 // the sun `sun` (with its phase, the clouds' shadow and, with `shadows`, the shadow map's), the sky's
@@ -5305,7 +5315,7 @@ fn fog_march_parts(dir: vec3<f32>, span: f32, jitter: f32, sun: vec3<f32>, sky_f
         }
         let up = max(at.y - BLISS_AIR_FLOOR, 0.0);
         // `base:look_air_haze`: the haze as a multiple, a measuring pin (cap3, 11-27).
-        let air_amt = BLISS_AIR * look_opt(OPT_AIR_HAZE, 1.0);
+        let air_amt = BLISS_AIR * look_opt(OPT_AIR_HAZE, 1.0) * fog_strength();
         let r_k = rayleigh * air_amt * exp2(-up / 8000.0 * 6.0) * below;
         let m_k = ATM_MIE * (air_amt * exp2(-up / 1200.0 * 7.0) * below + 300.0 * d * 8.0);
         let ext = r_k + vec3(m_k);
@@ -5711,7 +5721,7 @@ fn haze_veil(rel: vec3<f32>, dist: f32) -> vec3<f32> {
     // nothing within about 150 blocks, rising steeply past it to the far haze as it was (in the
     // blue, about a fifth of the way to the sky's colour at 1000 blocks). Grey haze (Mie) comes
     // with the conditions: rain, the weather's fog, a forest's damp air, and a little always.
-    let k = look_opt(OPT_HAZE, 1.6) * mix(0.45, 1.0, thin);
+    let k = look_opt(OPT_HAZE, 1.6) * mix(0.45, 1.0, thin) * fog_strength();
     // A third thicker than it was (Far view, 11-05: Bliss's far land is about two thirds sky-blue
     // at 2000 blocks, ours was under 0.6): far land reads as far, the near stays as clear.
     let rayleigh = vec3(0.35, 0.6, 1.0) * 3.4e-4 * k;
@@ -5726,7 +5736,7 @@ fn haze_veil(rel: vec3<f32>, dist: f32) -> vec3<f32> {
     // land in a flat light grey, a wash brighter than the deck over it, from the vista 200 blocks up
     // nothing but grey (Tester 2's weather sheet, 11-05). Now a third gone at about 180 blocks in
     // rain, about 90 in a storm: the land keeps its shapes and colours, darker, under a slate sky.)
-    return vec3(1.0) - exp(-((rayleigh + vec3(mie)) * far + vec3(wet_depth(dist))));
+    return vec3(1.0) - exp(-((rayleigh + vec3(mie)) * far + vec3(wet_depth(dist) * fog_strength())));
 }
 
 // Rain's mist between the eye and what lies `dist` blocks off, as an optical depth (`haze_veil`);
