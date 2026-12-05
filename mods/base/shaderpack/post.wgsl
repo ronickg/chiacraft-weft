@@ -49,9 +49,9 @@ fn scene_at(p: PostPixel, uv: vec2<f32>) -> vec4<f32> {
 fn post_depth(p: PostPixel, uv: vec2<f32>) -> f32 {
     // By the depth's own size: under an upscaler the effects run at the screen's, the depth at
     // the world's (`Post::set_upscale`).
-    let size = vec2<i32>(textureDimensions(textures[p.depth]));
+    let size = vec2<i32>(textureDimensions(textures[render_target(p.depth)]));
     let at = clamp(vec2<i32>(uv * vec2<f32>(size)), vec2(0), size - vec2(1));
-    return textureLoad(textures[p.depth], at, 0).r;
+    return textureLoad(textures[render_target(p.depth)], at, 0).r;
 }
 
 // Where the world is at `uv`, camera relative (blocks); the sky (depth 0) is very far that way.
@@ -182,7 +182,7 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
                 let q = in.clip.xy;
                 var v = -1.0;
                 if q.y >= 270.0 && q.y < 334.0 && q.x < 64.0 && pass_.exposure != 0u {
-                    v = textureLoad(textures[pass_.exposure - 1u], vec2(0, 0), 0).g;
+                    v = textureLoad(textures[render_target(pass_.exposure - 1u)], vec2(0, 0), 0).g;
                 }
                 if q.x < 480.0 && q.y < 270.0 && pass_.bloom != 0u {
                     v = max(luma(bloom_tap(pass_.bloom - 1u, q / vec2(480.0, 270.0))), 0.0);
@@ -218,7 +218,7 @@ fn fs_pre_taa(in: VOut) -> @location(0) vec4<f32> {
     look_init();
     let pass_ = passes[in.pass_index];
     let px = vec2<i32>(in.clip.xy);
-    let color = textureLoad(textures[pass_.scene], px, 0);
+    let color = textureLoad(textures[render_target(pass_.scene)], px, 0);
     // (None path traced plain, `scene.rt.x` 3: the engine's frame has no mist banks.)
     if scene.frame.x < 0.5 || in_liquid() || !open_sky() || scene.rt.x > 2.5 {
         return color;
@@ -243,9 +243,9 @@ fn cloud_fog_span(uv: vec2<f32>, rel: vec3<f32>) -> vec3<f32> {
     if textureSampleLevel(textures[u32(scene.soft_clouds.x - 1.0)], linear_clamp, uv, 0.0).a <= 0.0 {
         return rel;
     }
-    let size = vec2<i32>(textureDimensions(textures[u32(scene.behind.y)]));
+    let size = vec2<i32>(textureDimensions(textures[render_target(u32(scene.behind.y))]));
     let at = clamp(vec2<i32>(uv * vec2<f32>(size)), vec2(0), size - vec2(1));
-    let d = textureLoad(textures[u32(scene.behind.y)], at, 0).r;
+    let d = textureLoad(textures[render_target(u32(scene.behind.y))], at, 0).r;
     if d <= 1e-7 {
         return normalize(rel) * MIST_MARCH_FAR;
     }
@@ -267,8 +267,8 @@ fn fs_copy_behind(in: VOut) -> BehindOut {
     let pass_ = passes[in.pass_index];
     let px = vec2<i32>(in.clip.xy);
     var out: BehindOut;
-    out.color = textureLoad(textures[pass_.scene], px, 0);
-    out.depth = textureLoad(textures[pass_.depth], px, 0).r;
+    out.color = textureLoad(textures[render_target(pass_.scene)], px, 0);
+    out.depth = textureLoad(textures[render_target(pass_.depth)], px, 0).r;
     return out;
 }
 
@@ -282,7 +282,7 @@ fn fs_copy_behind(in: VOut) -> BehindOut {
 // A texel of the picture, finite and capped (one NaN or a sun texel of thousands would spread
 // through every level).
 fn bloom_tap(tex: u32, uv: vec2<f32>) -> vec3<f32> {
-    let c = textureSampleLevel(textures[tex], linear_clamp, uv, 0.0).rgb;
+    let c = textureSampleLevel(textures[render_target(tex)], linear_clamp, uv, 0.0).rgb;
     let ok = all(c == c) && all(c < vec3(1e6));
     return select(vec3(0.0), min(max(c, vec3(0.0)), vec3(256.0)), ok);
 }
@@ -298,8 +298,8 @@ const PYRAMID_SOLID_CAP: f32 = 4.0;
 fn bloom_first_tap(pass_: Pass, uv: vec2<f32>) -> vec3<f32> {
     // Texel by texel, each by its own depth: filtered, a sky texel's tap at a bright edge took in
     // the edge's highlight uncapped.
-    let dims = vec2<i32>(textureDimensions(textures[pass_.scene]));
-    let dsize = vec2<i32>(textureDimensions(textures[pass_.depth]));
+    let dims = vec2<i32>(textureDimensions(textures[render_target(pass_.scene)]));
+    let dsize = vec2<i32>(textureDimensions(textures[render_target(pass_.depth)]));
     let p = uv * vec2<f32>(dims) - 0.5;
     let i0 = vec2<i32>(floor(p));
     let f = p - floor(p);
@@ -307,11 +307,11 @@ fn bloom_first_tap(pass_: Pass, uv: vec2<f32>) -> vec3<f32> {
     for (var k = 0; k < 4; k++) {
         let o = vec2(k % 2, k / 2);
         let at = clamp(i0 + o, vec2(0), dims - vec2(1));
-        let raw = textureLoad(textures[pass_.scene], at, 0).rgb;
+        let raw = textureLoad(textures[render_target(pass_.scene)], at, 0).rgb;
         let ok = all(raw == raw) && all(raw < vec3(1e6));
         var c = select(vec3(0.0), min(max(raw, vec3(0.0)), vec3(256.0)), ok);
         let dat = clamp(vec2<i32>((vec2<f32>(at) + 0.5) / vec2<f32>(dims) * vec2<f32>(dsize)), vec2(0), dsize - vec2(1));
-        if textureLoad(textures[pass_.depth], dat, 0).r > 0.0 {
+        if textureLoad(textures[render_target(pass_.depth)], dat, 0).r > 0.0 {
             c *= min(1.0, PYRAMID_SOLID_CAP / max(luma(c), 1e-6));
         }
         sum += c * mix(1.0 - f.x, f.x, f32(o.x)) * mix(1.0 - f.y, f.y, f32(o.y));
@@ -345,7 +345,7 @@ fn bloom_group(a: vec3<f32>, b: vec3<f32>, c: vec3<f32>, d: vec3<f32>, karis: bo
 fn fs_bloom_down(in: VOut) -> @location(0) vec4<f32> {
     let pass_ = passes[in.pass_index];
     let src = pass_.scene;
-    let t = 1.0 / vec2<f32>(textureDimensions(textures[src]));
+    let t = 1.0 / vec2<f32>(textureDimensions(textures[render_target(src)]));
     let uv = in.uv;
     let first = pass_.pad == 0u;
     let a = bloom_down_tap(pass_, uv + t * vec2(-2.0, -2.0), first);
@@ -379,7 +379,7 @@ fn fs_bloom_down(in: VOut) -> @location(0) vec4<f32> {
     // night, d43: our median a third of Remix's). Remix's histogram takes each pixel's log.
     var lg = 0.0;
     if karis {
-        let mw = remix_meter_weight(uv, vec2<f32>(textureDimensions(textures[src])));
+        let mw = remix_meter_weight(uv, vec2<f32>(textureDimensions(textures[render_target(src)])));
         lg = (log_tap_w(d, mw) + log_tap_w(e, mw) + log_tap_w(i, mw) + log_tap_w(j, mw)) * 0.125
             + (log_tap_w(a, mw) + log_tap_w(c, mw) + log_tap_w(k, mw) + log_tap_w(m, mw)) * 0.03125
             + (log_tap_w(b, mw) + log_tap_w(f, mw) + log_tap_w(h, mw) + log_tap_w(l, mw)) * 0.0625
@@ -436,7 +436,7 @@ const BLOOM_SPREAD: f32 = 1.3;
 fn fs_bloom_up(in: VOut) -> @location(0) vec4<f32> {
     let pass_ = passes[in.pass_index];
     let wide = pass_.low - 1u;
-    let t = 1.0 / vec2<f32>(textureDimensions(textures[wide]));
+    let t = 1.0 / vec2<f32>(textureDimensions(textures[render_target(wide)]));
     let uv = in.uv;
     var tent = bloom_tap(wide, uv) * 4.0;
     tent += (bloom_tap(wide, uv + vec2(t.x, 0.0)) + bloom_tap(wide, uv - vec2(t.x, 0.0)) + bloom_tap(wide, uv + vec2(0.0, t.y)) + bloom_tap(wide, uv - vec2(0.0, t.y))) * 2.0;
@@ -510,7 +510,7 @@ fn fs_exposure(in: VOut) -> @location(0) vec4<f32> {
     var eased = now;
     var rod = exp(rod_sum / 64.0);
     if pass_.spare == 0u {
-        let last = textureLoad(textures[pass_.low - 1u], vec2(0, 0), 0);
+        let last = textureLoad(textures[render_target(pass_.low - 1u)], vec2(0, 0), 0);
         // `base:look_auto_exposure` 0 with Bliss's chain (1 as made): the eye held where it has
         // adapted, for A/B shots whose light differs (path tracing's checks: its easing over
         // seconds otherwise brought a darker picture back up and a brighter one down, s3o; held
@@ -616,7 +616,7 @@ fn sharpen_delta(scene_tex: u32, uv: vec2<f32>) -> vec3<f32> {
     if k <= 0.0 || scene.frame.x < 0.5 || remix_grade() {
         return vec3(0.0);
     }
-    let t = textures[scene_tex];
+    let t = textures[render_target(scene_tex)];
     let size = vec2<i32>(textureDimensions(t));
     let px = clamp(vec2<i32>(uv * vec2<f32>(size)), vec2(1), size - vec2(2));
     let c = textureLoad(t, px, 0).rgb;
@@ -665,7 +665,7 @@ fn sharpen_display(scene_tex: u32, uv: vec2<f32>, lit: vec3<f32>, fin: vec3<f32>
     if k <= 0.0 || scene.frame.x < 0.5 {
         return fin;
     }
-    let t = textures[scene_tex];
+    let t = textures[render_target(scene_tex)];
     let size = vec2<i32>(textureDimensions(t));
     let px = clamp(vec2<i32>(uv * vec2<f32>(size)), vec2(1), size - vec2(2));
     let c = textureLoad(t, px, 0).rgb;
@@ -742,9 +742,9 @@ fn bloomy_fog(uv: vec2<f32>, pass_: Pass) -> f32 {
 }
 // The point the pixel at `uv` shows, camera relative: on the sky (depth 0), the march's far end.
 fn view_rel(uv: vec2<f32>, pass_: Pass) -> vec3<f32> {
-    let size = vec2<i32>(textureDimensions(textures[pass_.depth]));
+    let size = vec2<i32>(textureDimensions(textures[render_target(pass_.depth)]));
     let at = clamp(vec2<i32>(uv * vec2<f32>(size)), vec2(0), size - vec2(1));
-    let d = textureLoad(textures[pass_.depth], at, 0).r;
+    let d = textureLoad(textures[render_target(pass_.depth)], at, 0).r;
     let w = scene.inv_view_proj * vec4(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0, max(d, 1e-7), 1.0);
     let rel = w.xyz / w.w;
     if d <= 1e-7 {
@@ -759,9 +759,9 @@ fn mist_over(uv: vec2<f32>, pass_: Pass) -> f32 {
     if scene.froxels.x < 0.5 {
         return 0.0;
     }
-    let size = vec2<i32>(textureDimensions(textures[pass_.depth]));
+    let size = vec2<i32>(textureDimensions(textures[render_target(pass_.depth)]));
     let at = clamp(vec2<i32>(uv * vec2<f32>(size)), vec2(0), size - vec2(1));
-    let d = max(textureLoad(textures[pass_.depth], at, 0).r, 1e-7);
+    let d = max(textureLoad(textures[render_target(pass_.depth)], at, 0).r, 1e-7);
     let w = scene.inv_view_proj * vec4(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0, d, 1.0);
     let dist = min(length(w.xyz / w.w), FROXEL_FAR);
     let f = froxel_slice(dist);
@@ -806,7 +806,7 @@ fn chain_light(c: vec3<f32>, uv: vec2<f32>, pass_: Pass) -> vec3<f32> {
     var col = max(c, vec3(0.0));
     var mean = EXPOSURE_REF;
     if pass_.exposure != 0u {
-        let t = textureLoad(textures[pass_.exposure - 1u], vec2(0, 0), 0);
+        let t = textureLoad(textures[render_target(pass_.exposure - 1u)], vec2(0, 0), 0);
         if t.g == t.g && t.g > 0.0 {
             mean = t.g;
         }
@@ -934,9 +934,9 @@ fn hdr_light(c: vec3<f32>, uv: vec2<f32>, pass_: Pass) -> vec3<f32> {
     // The sky a third more saturated by day (where nothing was drawn, depth 0): the curve's
     // shoulder takes colour out of a bright sky, and ours read grey-white where Bliss's is blue
     // overhead and gold toward a low sun (08:00, saturation 26 against 43). Not in rain.
-    let size = vec2<i32>(textureDimensions(textures[pass_.depth]));
+    let size = vec2<i32>(textureDimensions(textures[render_target(pass_.depth)]));
     let px = clamp(vec2<i32>(uv * vec2<f32>(size)), vec2(0), size - vec2(1));
-    let sky_px = sky_or_cloud(uv, textureLoad(textures[pass_.depth], px, 0).r);
+    let sky_px = sky_or_cloud(uv, textureLoad(textures[render_target(pass_.depth)], px, 0).r);
     LAND_PIXEL = select(1.0, 0.0, sky_px);
     if sky_px {
         let y = luma(col);
@@ -1002,7 +1002,7 @@ fn hdr_light(c: vec3<f32>, uv: vec2<f32>, pass_: Pass) -> vec3<f32> {
         // the noon vista, where the exposure is about 1.
         var eye = 1.0;
         if pass_.exposure != 0u {
-            let e = textureLoad(textures[pass_.exposure - 1u], vec2(0, 0), 0).g;
+            let e = textureLoad(textures[render_target(pass_.exposure - 1u)], vec2(0, 0), 0).g;
             if e == e && e > 0.0 {
                 eye = pow(pow(auto_exposure(e), fantasy_opt(OPT_AUTO_EXPOSURE)), 0.2);
             }
@@ -1021,7 +1021,7 @@ fn hdr_light(c: vec3<f32>, uv: vec2<f32>, pass_: Pass) -> vec3<f32> {
     // trb_s2, Bliss's world, mc_world_forest). Open land keeps it.
     var lens = 1.0;
     if pass_.exposure != 0u {
-        let m = textureLoad(textures[pass_.exposure - 1u], vec2(0, 0), 0).g;
+        let m = textureLoad(textures[render_target(pass_.exposure - 1u)], vec2(0, 0), 0).g;
         if m == m && m > 0.0 {
             lens = clamp(m / EXPOSURE_REF, 0.0, 1.5);
         }
@@ -1029,7 +1029,7 @@ fn hdr_light(c: vec3<f32>, uv: vec2<f32>, pass_: Pass) -> vec3<f32> {
     let p = palette();
     col += (p.zenith * 0.4 + p.horizon * 0.6) * GLARE_HDR * max(fantasy_opt(OPT_GLARE), 0.0) * lens * smoothstep(-0.05, 0.2, scene.sun.y) * (1.0 - rain_amount());
     if pass_.exposure != 0u {
-        let e = textureLoad(textures[pass_.exposure - 1u], vec2(0, 0), 0).g;
+        let e = textureLoad(textures[render_target(pass_.exposure - 1u)], vec2(0, 0), 0).g;
         if e == e && e > 0.0 {
             col *= pow(auto_exposure(e), fantasy_opt(OPT_AUTO_EXPOSURE));
             // The land a little dimmer against the sky with the sun 30-55° up: in Bliss's own world
@@ -1040,7 +1040,7 @@ fn hdr_light(c: vec3<f32>, uv: vec2<f32>, pass_: Pass) -> vec3<f32> {
             let land = 1.0 - 0.2 * morning + 0.06 * smoothstep(0.6, 0.82, scene.sun.y);
             // The near land only, fading out from 300 to 900 blocks: on the far band too it took
             // mc_forest's noon far land from 135 to 109 (Bliss's 148, Far view's measure).
-            let d = max(textureLoad(textures[pass_.depth], px, 0).r, 1e-7);
+            let d = max(textureLoad(textures[render_target(pass_.depth)], px, 0).r, 1e-7);
             let wp = scene.inv_view_proj * vec4(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0, d, 1.0);
             let near = 1.0 - smoothstep(300.0, 900.0, length(wp.xyz / wp.w));
             col *= mix(1.0, land, (1.0 - rain_amount()) * select(1.0, 0.0, sky_px) * near * (1.0 - exposure_abs()));

@@ -299,7 +299,7 @@ fn reflect_result(p: PostPixel) -> vec4<f32> {
         if !found {
             return vec4(0.0);
         }
-        let sky = textureSampleLevel(textures[p.scene], linear_clamp, at, 0.0).rgb;
+        let sky = textureSampleLevel(textures[render_target(p.scene)], linear_clamp, at, 0.0).rgb;
         let edge = smoothstep(0.0, 0.1, min(min(at.x, 1.0 - at.x), min(at.y, 1.0 - at.y)));
         // The pack's own sky is already in the water at this share; this only replaces it.
         let amount = clamp(fresnel, 0.0, 0.97) * mask * edge * (1.0 - reach);
@@ -310,15 +310,15 @@ fn reflect_result(p: PostPixel) -> vec4<f32> {
     // over a bright sky into a hard black-and-white mosaic looking down at a lake (Tester 2).
     // A polished solid blurs less than rippled water.
     let spread = select(clamp(travelled * 0.0006, 0.002, 0.014), clamp(travelled * 0.0003, 0.001, 0.006), solid) * vec2(p.size.y / p.size.x, 1.0);
-    var mirrored = textureSampleLevel(textures[p.scene], linear_clamp, hit, 0.0).rgb;
+    var mirrored = textureSampleLevel(textures[render_target(p.scene)], linear_clamp, hit, 0.0).rgb;
     // Bliss's water takes the hit's one sample, unblurred (its SSR in all_translucent): on its path
     // (the sky map) the same; elsewhere blurred.
     if !map {
         mirrored *= 2.0;
-        mirrored += textureSampleLevel(textures[p.scene], linear_clamp, clamp(hit + vec2(spread.x, 0.0), vec2(0.0), vec2(1.0)), 0.0).rgb;
-        mirrored += textureSampleLevel(textures[p.scene], linear_clamp, clamp(hit - vec2(spread.x, 0.0), vec2(0.0), vec2(1.0)), 0.0).rgb;
-        mirrored += textureSampleLevel(textures[p.scene], linear_clamp, clamp(hit + vec2(0.0, spread.y), vec2(0.0), vec2(1.0)), 0.0).rgb;
-        mirrored += textureSampleLevel(textures[p.scene], linear_clamp, clamp(hit - vec2(0.0, spread.y), vec2(0.0), vec2(1.0)), 0.0).rgb;
+        mirrored += textureSampleLevel(textures[render_target(p.scene)], linear_clamp, clamp(hit + vec2(spread.x, 0.0), vec2(0.0), vec2(1.0)), 0.0).rgb;
+        mirrored += textureSampleLevel(textures[render_target(p.scene)], linear_clamp, clamp(hit - vec2(spread.x, 0.0), vec2(0.0), vec2(1.0)), 0.0).rgb;
+        mirrored += textureSampleLevel(textures[render_target(p.scene)], linear_clamp, clamp(hit + vec2(0.0, spread.y), vec2(0.0), vec2(1.0)), 0.0).rgb;
+        mirrored += textureSampleLevel(textures[render_target(p.scene)], linear_clamp, clamp(hit - vec2(0.0, spread.y), vec2(0.0), vec2(1.0)), 0.0).rgb;
         mirrored /= 6.0;
     }
     // Less toward the screen's edges and far along the ray; as much as the water mirrors at that
