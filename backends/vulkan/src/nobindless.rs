@@ -146,17 +146,26 @@ pub fn rewrite(module: &Module, info: &ModuleInfo, stage: ShaderStage, paged: Pa
     Ok((m, new_info, direct))
 }
 
+/// Whether a function argument is the same for all invocations at every call: as a whole, and
+/// field by field for a struct (a helper's `PostPixel` mixes the pixel's uv with the pass's
+/// uniform texture handles).
+#[derive(Clone, PartialEq)]
+pub(crate) struct Arg {
+    whole: bool,
+    fields: Vec<bool>,
+}
+
 /// Whether `e` is the same for all invocations: naga's analysis, except that an index made only
-/// of function arguments every caller passes uniformly (a helper given `p.scene`) counts as
-/// uniform; naga takes every argument as varying.
-fn uniform(f: &naga::Function, fi: &FunctionInfo, e: Handle<Expression>, args: &[bool]) -> bool {
+/// of function arguments (or their fields) every caller passes uniformly (a helper given
+/// `p.scene`) counts as uniform; naga takes every argument as varying.
+fn uniform(f: &naga::Function, fi: &FunctionInfo, e: Handle<Expression>, args: &[Arg]) -> bool {
     if fi[e].uniformity.non_uniform_result.is_none() {
         return true;
     }
     let u = |e| uniform(f, fi, e, args);
     match f.expressions[e] {
-        Expression::FunctionArgument(i) => args.get(i as usize).copied().unwrap_or(false),
-        Expression::AccessIndex { base, .. } => u(base),
+        Expression::FunctionArgument(i) => args.get(i as usize).is_some_and(|a| a.whole),
+        Expression::AccessIndex { base, index } => field(f, fi, base, index, args),
         Expression::Access { base, index } => u(base) && u(index),
         Expression::Binary { left, right, .. } => u(left) && u(right),
         Expression::Unary { expr, .. } | Expression::As { expr, .. } => u(expr),
@@ -167,17 +176,48 @@ fn uniform(f: &naga::Function, fi: &FunctionInfo, e: Handle<Expression>, args: &
     }
 }
 
+/// Whether field `j` of the struct `base` is the same for all invocations.
+fn field(f: &naga::Function, fi: &FunctionInfo, base: Handle<Expression>, j: u32, args: &[Arg]) -> bool {
+    if uniform(f, fi, base, args) {
+        return true;
+    }
+    match f.expressions[base] {
+        Expression::FunctionArgument(i) => args
+            .get(i as usize)
+            .and_then(|a| a.fields.get(j as usize))
+            .copied()
+            .unwrap_or(false),
+        Expression::Compose { ref components, .. } => components
+            .get(j as usize)
+            .is_some_and(|&c| uniform(f, fi, c, args)),
+        _ => false,
+    }
+}
+
 /// A function or entry point, its info and the calls it makes (callee, arguments).
 type Caller<'a> =
     (Option<Handle<naga::Function>>, &'a naga::Function, &'a FunctionInfo, Vec<(Handle<naga::Function>, Vec<Handle<Expression>>)>);
 
 /// For each function, which of its arguments every call passes uniformly (WGSL has no recursion,
 /// so starting from "all uniform" and clearing until nothing changes settles).
-fn uniform_args(module: &Module, info: &ModuleInfo) -> std::collections::HashMap<Handle<naga::Function>, Vec<bool>> {
+fn uniform_args(module: &Module, info: &ModuleInfo) -> std::collections::HashMap<Handle<naga::Function>, Vec<Arg>> {
     let mut out: std::collections::HashMap<_, _> = module
         .functions
         .iter()
-        .map(|(h, f)| (h, vec![true; f.arguments.len()]))
+        .map(|(h, f)| {
+            let args = f
+                .arguments
+                .iter()
+                .map(|a| {
+                    let n = match &module.types[a.ty].inner {
+                        TypeInner::Struct { members, .. } => members.len(),
+                        _ => 0,
+                    };
+                    Arg { whole: true, fields: vec![true; n] }
+                })
+                .collect::<Vec<_>>();
+            (h, args)
+        })
         .collect();
     fn calls(b: &Block, to: &mut Vec<(Handle<naga::Function>, Vec<Handle<Expression>>)>) {
         for s in b.iter() {
@@ -214,8 +254,15 @@ fn uniform_args(module: &Module, info: &ModuleInfo) -> std::collections::HashMap
             let mine = h.map(|h| out[&h].clone()).unwrap_or_default();
             for (g, args) in c {
                 for (i, &a) in args.iter().enumerate() {
-                    if out[g][i] && !uniform(f, fi, a, &mine) {
-                        out.get_mut(g).unwrap()[i] = false;
+                    let old = &out[g][i];
+                    let now = Arg {
+                        whole: old.whole && uniform(f, fi, a, &mine),
+                        fields: (0..old.fields.len())
+                            .map(|j| old.fields[j] && field(f, fi, a, j as u32, &mine))
+                            .collect(),
+                    };
+                    if now != *old {
+                        out.get_mut(g).unwrap()[i] = now;
                         changed = true;
                     }
                 }
@@ -246,7 +293,7 @@ struct Site {
 fn rewrite_function(
     f: &mut naga::Function,
     fi: &FunctionInfo,
-    uniform_args: &[bool],
+    uniform_args: &[Arg],
     m: &mut Module,
     textures: Handle<naga::GlobalVariable>,
     u32_ty: Handle<Type>,
