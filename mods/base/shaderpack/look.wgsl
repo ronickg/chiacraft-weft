@@ -459,6 +459,7 @@ const OPT_RAIN_AIR_SUN: u32 = 164u;
 // The cloud shadow from its map (`bc_map_on`; `base:look_cloud_shadow_map`, 0.5 off for the A/B).
 const OPT_CLOUD_SHADOW_MAP: u32 = 165u;
 const OPT_FRAME_LOOK_PARTS: u32 = 166u;
+const OPT_CLOUD_COVER_MAP: u32 = 169u;
 const OPT_GLOW_CORE: u32 = 168u;
 const RAIN_CLOUD_SUN: f32 = 0.1;
 const RAIN_AIR_SUN: f32 = 0.5;
@@ -3144,11 +3145,92 @@ fn bc_r3f(p: vec3<f32>, cell: vec2<f32>) -> f32 {
     // sqrt(1 + 0.25 + 0.0625) = 1.1456
     return max(0.235 + s / 1.1456 * 0.725, 0.0);
 }
-// A cumulus layer's 2D cover at world point `w` (absolute y), ramped in its slab (cloudCov): layer 0
-// from blobs about 120 blocks (its R at 500 of its sample space) grouped by a 900-block field, layer
-// 1 from 450-block ones in a 1800-block field.
-fn bc_coverage(layer: u32, w: vec3<f32>) -> f32 {
+// A cumulus layer's 2D cover at world x, z `q`, before its slab's ramps and the weather's cover (cloudCov):
+// layer 0 from blobs about 120 blocks (its R at 500 of its sample space) grouped by a 900-block field,
+// layer 1 from 450-block ones in a 1800-block field. Worked out from the value noise: the cover map's
+// fill (`fs_cloud_cover`) and past its edge.
+fn bc_cover_raw(layer: u32, q: vec2<f32>) -> f32 {
     let m = bc_drift();
+    if layer == 0u {
+        var large = 0.0;
+        var small = 0.0;
+        if bliss_noise_cov() {
+            large = bn_tex((q + m) / 4.0 / 5000.0).b;
+            small = bn_tex((q - m) / 4.0 / 500.0).r;
+        } else {
+            // Spread 0.81 (cover20.py, 11-28, 150 random 4 km windows over its texture read locally): layer 0's
+            // plane cover at y 290 Bliss 0.025 (p10 / 50 / 90 0.012 0.022 0.044, patches 5.6 cells), ours at
+            // 0.874 0.031 (0.012 0.028 0.051, 6.1), at 0.81 0.025 (0.009 0.022 0.041, 5.4); at y 265 0.063 /
+            // 0.074 / 0.063. The six windows behind 0.74 had put Bliss's at 0.017. Pin 3 keeps 0.74.
+            large = bc_bfk(q + m, 912.0, select(0.81, 0.74, abs(look_opt(OPT_CLOUD_FBM, 1.0) - 3.0) < 0.5));
+            if look_opt(OPT_CLOUD_SMALL, 1.0) > 1.5 {
+                small = bc_rf(q - m, 117.0);
+            } else {
+                small = bc_r(q - m, 117.0);
+            }
+        }
+        return abs(large * 2.0 - 1.2) * 0.5 - (1.0 - small);
+    }
+    var large = 0.0;
+    var small = 0.0;
+    if bliss_noise_cov() {
+        large = bn_tex(-(q.yx + m * 2.0) / 4.0 / 10000.0).b;
+        small = bn_tex(-(q.yx - m * 2.0) / 4.0 / 2500.0).b;
+    } else {
+        large = bc_bf(-(q.yx + m * 2.0), 1823.0);
+        small = bc_bf(-(q.yx - m * 2.0), 456.0);
+    }
+    return abs(large - 0.8) - small;
+}
+// The cover map (`client::cloud_cover`, `fs_cloud_cover`, cloud-cost 12-05): the trace's every step read each
+// layer's cover five times (its point, three light taps and the high layer's), each 5 (layer 0) or 8 (layer 1)
+// value-noise reads of four hashes, and the sky map, the frame look and the shadow map the same. Filled once a
+// frame around the eye: r layer 0 at 8 blocks a texel, g layer 1 at 16, b and a the same at 16 and 32 (twice
+// the span), each snapped to its own texels; past them the noise as before. Its value noise is smooth inside
+// cells of 117 blocks and more, so a bilinear tap at 8 to 32 blocks is within ~1e-3 of the noise (the dither's
+// grain is far coarser). `base:look_cloud_cover_map` 0.5: the noise everywhere, for the A/B.
+const BC_COVER_SIZE: f32 = 1024.0;
+const BC_COVER_TEXEL: vec4<f32> = vec4(8.0, 16.0, 16.0, 32.0);
+fn bc_cover_map_on() -> bool {
+    return scene.upscale.y > 0.5 && look_opt(OPT_CLOUD_COVER_MAP, 1.0) > 0.75;
+}
+// Channel `k`'s centre (absolute x, z), on its own texels.
+fn bc_cover_centre(k: u32) -> vec2<f32> {
+    let t = BC_COVER_TEXEL[k];
+    return floor(scene.eye.xz / t) * t;
+}
+// Channel `k`'s texel at map uv `uv` (texel centres at (i + 0.5) / size): its world x, z.
+fn bc_cover_at(k: u32, uv: vec2<f32>) -> vec2<f32> {
+    return bc_cover_centre(k) + (uv - 0.5) * BC_COVER_TEXEL[k] * BC_COVER_SIZE;
+}
+fn bc_cover_read(layer: u32, q: vec2<f32>) -> f32 {
+    if bc_cover_map_on() {
+        let tex = u32(scene.upscale.y) - 1u;
+        // One texel and a half in from the edge, so the bilinear tap never reads the clamped border.
+        let inner = 0.5 - 1.5 / BC_COVER_SIZE;
+        let near = (q - bc_cover_centre(layer)) / (BC_COVER_TEXEL[layer] * BC_COVER_SIZE);
+        if all(abs(near) < vec2(inner)) {
+            let v = textureSampleLevel(textures[tex], linear_clamp, near + 0.5, 0.0);
+            return select(v.g, v.r, layer == 0u);
+        }
+        let far = (q - bc_cover_centre(layer + 2u)) / (BC_COVER_TEXEL[layer + 2u] * BC_COVER_SIZE);
+        if all(abs(far) < vec2(inner)) {
+            let v = textureSampleLevel(textures[tex], linear_clamp, far + 0.5, 0.0);
+            return select(v.a, v.b, layer == 0u);
+        }
+    }
+    return bc_cover_raw(layer, q);
+}
+// The map's texel at `uv`: each channel's raw cover at its own world point.
+fn bc_cover_fill(uv: vec2<f32>) -> vec4<f32> {
+    return vec4(
+        bc_cover_raw(0u, bc_cover_at(0u, uv)),
+        bc_cover_raw(1u, bc_cover_at(1u, uv)),
+        bc_cover_raw(0u, bc_cover_at(2u, uv)),
+        bc_cover_raw(1u, bc_cover_at(3u, uv)));
+}
+// A cumulus layer's cover at world point `w` (absolute y), ramped in its slab (cloudCov).
+fn bc_coverage(layer: u32, w: vec3<f32>) -> f32 {
     let r = bc_rain();
     if layer == 0u {
         // `base:look_cloud_l0` 0: the lower layer off, as Bliss with CloudLayer0 undefined (a measuring
@@ -3158,24 +3240,7 @@ fn bc_coverage(layer: u32, w: vec3<f32>) -> f32 {
         }
         let lo = BC_L0;
         let hi = BC_L0 + BC_WIDTH;
-        var large = 0.0;
-        var small = 0.0;
-        if bliss_noise_cov() {
-            large = bn_tex((w.xz + m) / 4.0 / 5000.0).b;
-            small = bn_tex((w.xz - m) / 4.0 / 500.0).r;
-        } else {
-            // Spread 0.81 (cover20.py, 11-28, 150 random 4 km windows over its texture read locally): layer 0's
-            // plane cover at y 290 Bliss 0.025 (p10 / 50 / 90 0.012 0.022 0.044, patches 5.6 cells), ours at
-            // 0.874 0.031 (0.012 0.028 0.051, 6.1), at 0.81 0.025 (0.009 0.022 0.041, 5.4); at y 265 0.063 /
-            // 0.074 / 0.063. The six windows behind 0.74 had put Bliss's at 0.017. Pin 3 keeps 0.74.
-            large = bc_bfk(w.xz + m, 912.0, select(0.81, 0.74, abs(look_opt(OPT_CLOUD_FBM, 1.0) - 3.0) < 0.5));
-            if look_opt(OPT_CLOUD_SMALL, 1.0) > 1.5 {
-                small = bc_rf(w.xz - m, 117.0);
-            } else {
-                small = bc_r(w.xz - m, 117.0);
-            }
-        }
-        let cov = abs(large * 2.0 - 1.2) * 0.5 - (1.0 - small);
+        let cov = bc_cover_read(0u, w.xz);
         let l = min(min(cov + bc_cover(0u), clamp(hi - w.y, 0.0, 1.0)), 1.0 - clamp(lo - w.y, 0.0, 1.0));
         let top = max(w.y - (hi - 75.0), 0.0) / 200.0 + max(w.y - (hi - 10.0), 0.0) / 15.0;
         let base = max(lo + 12.5 - w.y, 0.0) / 50.0;
@@ -3188,16 +3253,7 @@ fn bc_coverage(layer: u32, w: vec3<f32>) -> f32 {
     }
     let lo = BC_L1;
     let hi = BC_L1 + BC_WIDTH;
-    var large = 0.0;
-    var small = 0.0;
-    if bliss_noise_cov() {
-        large = bn_tex(-(w.zx + m * 2.0) / 4.0 / 10000.0).b;
-        small = bn_tex(-(w.zx - m * 2.0) / 4.0 / 2500.0).b;
-    } else {
-        large = bc_bf(-(w.zx + m * 2.0), 1823.0);
-        small = bc_bf(-(w.zx - m * 2.0), 456.0);
-    }
-    let cov = abs(large - 0.8) - small;
+    let cov = bc_cover_read(1u, w.xz);
     let l = min(min(cov + bc_cover(1u) - 0.5, clamp(hi - w.y, 0.0, 1.0)), 1.0 - clamp(lo - w.y, 0.0, 1.0));
     let top = max(w.y - (hi - 75.0), 0.0) / 200.0 + max(w.y - (hi - 10.0), 0.0) / 15.0;
     let base = max(lo + 15.5 - w.y, 0.0) / 50.0;

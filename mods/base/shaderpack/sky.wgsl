@@ -2105,6 +2105,18 @@ fn fs_frame_look(in: CloudOut) -> @location(0) vec4<f32> {
 }
 
 
+// The soft clouds' cover around the eye (`client::cloud_cover`, cloud-cost 12-05): each cumulus layer's 2D
+// cover in two spans (`bc_cover_fill`), once a frame before every pass that traces them (`bc_cover_read`).
+// Drawn with the clouds' own sky entry. Nothing to fill without Bliss's clouds.
+@fragment
+fn fs_cloud_cover(in: CloudOut) -> @location(0) vec4<f32> {
+    look_init();
+    if !land_from_sky() || !bc_on() {
+        return vec4(0.0);
+    }
+    return bc_cover_fill(in.clip.xy / BC_COVER_SIZE);
+}
+
 // The soft clouds' shadow map (`client::cloud_shadow`, with the HDR world), drawn with the clouds'
 // own entry: for each place on the plane through the layer's middle (`CLOUD_SHADOW_SPAN` blocks
 // across about the camera), how much of the sun gets through the layer along the light, six steps
