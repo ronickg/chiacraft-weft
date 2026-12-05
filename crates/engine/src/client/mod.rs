@@ -1448,15 +1448,21 @@ impl Client {
         skin: Option<crate::net::Skin>,
     ) -> Result<Client, String> {
         let c = content();
+        // chiacraft (joinclient, 12-05): each part's time on the join's timeline (lfs_b8: Client::new
+        // took 4.6 s of the laptop's join, 2.0 s of it "world shader ready", 2.5 s unlogged).
+        let mark = |what: &str| crate::chiacraft::join_timeline::mark(what);
         let render = WorldRenderer::new(gpu, c, textures, assets)?;
+        mark("client: world renderer");
         let entity_render = EntityRenderer::new(gpu, assets)?;
         let particles = particles::Particles::new(gpu, assets);
         let wires = wires::Wires::new(gpu, assets);
         let weather_render = weather::Weather::new(gpu, assets);
         let sky = sky::Sky::new(gpu, assets);
+        mark("client: entities, particles, wires, weather, sky");
         let (gpu_tx, gpu_rx) = crossbeam_channel::unbounded();
         let gpu_on = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         let gpu_terrain = terrain_gpu::GpuTerrain::new(gpu, assets, gpu_rx, gpu_on.clone());
+        mark("client: GPU terrain");
         Ok(Client {
             weather_render,
             wake_render: wake::Wakes::new(gpu, assets),
