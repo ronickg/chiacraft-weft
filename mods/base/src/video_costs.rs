@@ -56,9 +56,11 @@ static FPS_LIMIT: Config<i32> = Config::named("core:fps_limit");
 /// at the Phone preset and the Infinix (Android's numbers). NaN: not measured there, scaled from
 /// the 5090 (`scale`).
 /// Rows read at start come from paired runs.
-const TABLE: &[(&str, f64, f64, f64, f64, f64)] = &[
+const TABLE: &[(&str, f64, f64, f64, f64, f64, f64)] = &[
     // key, value, then ms on: the PC's 5090 at 1920x1080, the 3060 laptop at 1920x1080, the Pixel 10
-    // and the Infinix at their screens (NaN: not measured there, scaled from the 5090). The PC's from the sweep at mc_forest noon, view 32, the rest of
+    // and the Infinix at their screens, and the Galaxy A22 (NaN: not measured there, scaled from the 5090).
+    // The A22 (Mali-G52) has no GPU timestamps: its column is whole-frame medians from SurfaceFlinger,
+    // the row on against off, one run each, at its 90 Hz (so whole steps of 11.1 ms; frame-time based). The PC's from the sweep at mc_forest noon, view 32, the rest of
     // Max around it, after the traced light's view-32 work (dev 16878e62; tester-tools/temporal-aa/
     // costs_sweep5.txt, 11-06: ±0.02-0.04 ms a value; before it traced shadows cost 4.1 and 11.0 ms).
     // Rows it found nothing for there (fireflies by night, contact shadows under trees, the mist in
@@ -74,68 +76,73 @@ const TABLE: &[(&str, f64, f64, f64, f64, f64)] = &[
     // frame drifted 24 -> 40 ms over the sweep, so rows that read +1.5 ms at one step and nothing at
     // the next (fire, biome_air, fireflies by day, sparkle, wind_life) are left NaN; only rising,
     // paired steps went in. dlss's +16.8 at DLAA left out (the upscaler's own row).
-    ("shadows", 1.0, 0.39, 2.60, f64::NAN, f64::NAN),
-    ("shadows", 2.0, 0.44, 3.86, f64::NAN, f64::NAN),
-    ("shadow_warp", 1.0, 0.11, 1.14, f64::NAN, f64::NAN),
+    ("shadows", 1.0, 0.39, 2.60, f64::NAN, f64::NAN, f64::NAN),
+    ("shadows", 2.0, 0.44, 3.86, f64::NAN, f64::NAN, f64::NAN),
+    ("shadow_warp", 1.0, 0.11, 1.14, f64::NAN, f64::NAN, f64::NAN),
     // The render scale at 100% over 50%: on the 5090 Low (50%) and Medium (100%, its view, land
     // and features a step up too) differed by 0.10 ms in all, so the passes are not bound by the
     // pixels there; the Infinix (android-shaders 12-04, plain look, Low): 50% 75.4 ms, 100% 159.9.
-    ("render_scale", 1.0, 0.10, f64::NAN, f64::NAN, 85.0),
-    ("dof", 2.0, 0.06, f64::NAN, f64::NAN, f64::NAN),
-    ("far_ao", 1.0, f64::NAN, 2.73, f64::NAN, f64::NAN),
-    ("far_ao", 2.0, 0.03, 2.86, f64::NAN, f64::NAN),
-    ("bloom_levels", 1.0, 0.10, 1.08, f64::NAN, f64::NAN),
-    ("bloom_levels", 2.0, 0.14, 1.17, f64::NAN, f64::NAN),
-    ("bloom", 2.0, 0.02, f64::NAN, f64::NAN, f64::NAN),
+    // The A22 (a22-frame-profile 12-04, dev 9dff4a007, Minecraft look, pc_a22's slope view): 50% 77.3 ms,
+    // 100% 176.9.
+    ("render_scale", 1.0, 0.10, f64::NAN, f64::NAN, 85.0, 99.6),
+    ("dof", 2.0, 0.06, f64::NAN, f64::NAN, f64::NAN, f64::NAN),
+    ("far_ao", 1.0, f64::NAN, 2.73, f64::NAN, f64::NAN, f64::NAN),
+    ("far_ao", 2.0, 0.03, 2.86, f64::NAN, f64::NAN, f64::NAN),
+    ("bloom_levels", 1.0, 0.10, 1.08, f64::NAN, f64::NAN, f64::NAN),
+    ("bloom_levels", 2.0, 0.14, 1.17, f64::NAN, f64::NAN, f64::NAN),
+    ("bloom", 2.0, 0.02, f64::NAN, f64::NAN, f64::NAN, f64::NAN),
     // Full-size clouds over half-size (cloud_res 2 is the half, the row's cheapest).
-    ("cloud_res", 1.0, 0.35, 1.79, f64::NAN, f64::NAN),
-    ("cloud_shadows", 1.0, 0.16, f64::NAN, f64::NAN, f64::NAN),
-    ("leaf_holes", 1.0, 0.05, 0.29, f64::NAN, f64::NAN),
-    ("far_detail", 3.0, 0.03, f64::NAN, f64::NAN, f64::NAN),
-    ("far_detail", 4.0, 0.07, f64::NAN, f64::NAN, f64::NAN),
+    ("cloud_res", 1.0, 0.35, 1.79, f64::NAN, f64::NAN, f64::NAN),
+    ("cloud_shadows", 1.0, 0.16, f64::NAN, f64::NAN, f64::NAN, f64::NAN),
+    ("leaf_holes", 1.0, 0.05, 0.29, f64::NAN, f64::NAN, f64::NAN),
+    ("far_detail", 3.0, 0.03, f64::NAN, f64::NAN, f64::NAN, f64::NAN),
+    ("far_detail", 4.0, 0.07, f64::NAN, f64::NAN, f64::NAN, f64::NAN),
     // The soft clouds (Fantasy's Clouds): the most of any row, in every pass.
-    ("clouds", 1.0, 2.40, 14.11, f64::NAN, f64::NAN),
-    ("fire", 0.5, 0.01, f64::NAN, f64::NAN, f64::NAN),
-    ("fire", 1.0, 0.02, f64::NAN, f64::NAN, f64::NAN),
-    ("fire", 1.5, 0.02, f64::NAN, f64::NAN, f64::NAN),
-    ("fire", 2.0, 0.02, f64::NAN, f64::NAN, f64::NAN),
+    ("clouds", 1.0, 2.40, 14.11, f64::NAN, f64::NAN, f64::NAN),
+    // Leaves Fancy over Fast (`video.rs` `LEAVES_ROWS`; 1 is Fancy). The A22 (fast-leaves 12-05, ea6ee29d8,
+    // Minecraft look, Phone preset, pc_a22's forest view /tp 80 112 -200): Fast 77.4 ms, Fancy 88.3.
+    ("leaves", 1.0, f64::NAN, f64::NAN, f64::NAN, f64::NAN, 10.9),
+    ("fire", 0.5, 0.01, f64::NAN, f64::NAN, f64::NAN, f64::NAN),
+    ("fire", 1.0, 0.02, f64::NAN, f64::NAN, f64::NAN, f64::NAN),
+    ("fire", 1.5, 0.02, f64::NAN, f64::NAN, f64::NAN, f64::NAN),
+    ("fire", 2.0, 0.02, f64::NAN, f64::NAN, f64::NAN, f64::NAN),
     // View and distant terrain, benched pairs in the same run (the sweep leaves them out: their
     // land loads long after). The view over 8 (4 and 6 not benched: no cost shown; 20 and the
     // land's 192 between their neighbours, not benched), the land
     // over none. The Infinix (Mali-G57, 720x1600, Low with the plain look, android-shaders
     // 12-04, after the draw cap): distant terrain costs about 23 ms at any reach, from a shader
     // discard fixed in 4d1c053a2; its rows go in when that build is measured.
-    ("view", 12.0, 0.14, f64::NAN, f64::NAN, f64::NAN),
-    ("view", 16.0, 0.18, f64::NAN, f64::NAN, f64::NAN),
-    ("view", 20.0, 0.21, f64::NAN, f64::NAN, f64::NAN),
-    ("view", 24.0, 0.23, f64::NAN, f64::NAN, f64::NAN),
-    ("view", 32.0, 0.26, f64::NAN, f64::NAN, f64::NAN),
-    ("lod", 64.0, 0.30, f64::NAN, f64::NAN, 23.0),
-    ("lod", 128.0, 0.32, f64::NAN, f64::NAN, 23.0),
-    ("lod", 192.0, 0.34, f64::NAN, f64::NAN, 23.0),
-    ("lod", 256.0, 0.36, f64::NAN, f64::NAN, 23.0),
-    ("lod", 512.0, 0.37, f64::NAN, f64::NAN, 23.0),
-    ("reflect", 1.0, f64::NAN, 1.53, f64::NAN, f64::NAN),
-    ("reflect", 2.0, 0.12, 1.44, f64::NAN, f64::NAN),
-    ("volume", 2.0, 0.13, 0.22, f64::NAN, f64::NAN),
+    ("view", 12.0, 0.14, f64::NAN, f64::NAN, f64::NAN, f64::NAN),
+    ("view", 16.0, 0.18, f64::NAN, f64::NAN, f64::NAN, f64::NAN),
+    ("view", 20.0, 0.21, f64::NAN, f64::NAN, f64::NAN, f64::NAN),
+    ("view", 24.0, 0.23, f64::NAN, f64::NAN, f64::NAN, f64::NAN),
+    ("view", 32.0, 0.26, f64::NAN, f64::NAN, f64::NAN, f64::NAN),
+    ("lod", 64.0, 0.30, f64::NAN, f64::NAN, 23.0, f64::NAN),
+    ("lod", 128.0, 0.32, f64::NAN, f64::NAN, 23.0, f64::NAN),
+    ("lod", 192.0, 0.34, f64::NAN, f64::NAN, 23.0, f64::NAN),
+    ("lod", 256.0, 0.36, f64::NAN, f64::NAN, 23.0, f64::NAN),
+    ("lod", 512.0, 0.37, f64::NAN, f64::NAN, 23.0, f64::NAN),
+    ("reflect", 1.0, f64::NAN, 1.53, f64::NAN, f64::NAN, f64::NAN),
+    ("reflect", 2.0, 0.12, 1.44, f64::NAN, f64::NAN, f64::NAN),
+    ("volume", 2.0, 0.13, 0.22, f64::NAN, f64::NAN, f64::NAN),
     // sc1 (12-04) for the mist: low +0.10, high +0.51 (all in the shadow pass, where its volume
     // is lit); 11-06 had high at 0.08, and sc1c none (the mist comes and goes by the hour): kept.
-    ("mist_volume", 1.0, 0.10, f64::NAN, f64::NAN, f64::NAN),
-    ("mist_volume", 2.0, 0.51, f64::NAN, f64::NAN, f64::NAN),
-    ("rt_shadows", 1.0, 0.70, f64::NAN, f64::NAN, f64::NAN),
-    ("rt_shadows", 2.0, 2.02, f64::NAN, f64::NAN, f64::NAN),
-    ("rt_reflections", 1.0, 0.11, f64::NAN, f64::NAN, f64::NAN),
+    ("mist_volume", 1.0, 0.10, f64::NAN, f64::NAN, f64::NAN, f64::NAN),
+    ("mist_volume", 2.0, 0.51, f64::NAN, f64::NAN, f64::NAN, f64::NAN),
+    ("rt_shadows", 1.0, 0.70, f64::NAN, f64::NAN, f64::NAN, f64::NAN),
+    ("rt_shadows", 2.0, 2.02, f64::NAN, f64::NAN, f64::NAN, f64::NAN),
+    ("rt_reflections", 1.0, 0.11, f64::NAN, f64::NAN, f64::NAN, f64::NAN),
     // Contact shadows (material-maps mm17t, 11-28: 5090 alone, 1080p, a wall's foot and the open
     // floor beside it, reflections on and off): off 3.41-3.59 ms, low 3.31, on 3.40-3.51, under the
     // run's ±0.06 ms noise; shown as that much.
-    ("contact", 1.0, 0.05, 0.24, f64::NAN, f64::NAN),
-    ("contact", 2.0, 0.05, 0.25, f64::NAN, f64::NAN),
+    ("contact", 1.0, 0.05, 0.24, f64::NAN, f64::NAN, f64::NAN),
+    ("contact", 2.0, 0.05, 0.25, f64::NAN, f64::NAN, f64::NAN),
     // From paired benches (11-06): TAA +0.07-0.10 ms on the PC; on the Pixel the motion image cost
     // its world pass 9 ms and the resolve 2.4 (Android).
-    ("aa", 1.0, 0.09, f64::NAN, 11.4, f64::NAN),
-    ("aa", 2.0, 0.07, f64::NAN, 2.4, f64::NAN),
+    ("aa", 1.0, 0.09, f64::NAN, 11.4, f64::NAN, f64::NAN),
+    ("aa", 2.0, 0.07, f64::NAN, 2.4, f64::NAN, f64::NAN),
     // Look's HDR numbers (+0.1-0.24 ms at 3456 wide), an estimate at 1080p.
-    ("hdr", 1.0, 0.15, f64::NAN, f64::NAN, f64::NAN),
+    ("hdr", 1.0, 0.15, f64::NAN, f64::NAN, f64::NAN, f64::NAN),
     // Far detail: 4 is the most the engine draws (12 was clamped to 4, so fdb12's +0.33 ms over 4,
     // 11-06, was noise or another change). 2 and 3 under 4 not measured yet: no cost shown.
     // Fine ring past blocks, measured (gland rc2, 12-03: 5090 alone, dev 1d62916f1 after the ring's
@@ -144,18 +151,18 @@ const TABLE: &[(&str, f64, f64, f64, f64, f64)] = &[
     // sprintback): 32 +0.46 (+0.18 to +0.83), 64 +0.61 (+0.31 to +1.05), 96 +0.67 (+0.36 to +1.15).
     // The 5x and 20x legs are load-bound and swing either way (20x: ring 0 the slowest, -1.06 to
     // -1.32), so they are left out. Before: estimates 0.23 / 0.47 / 0.70 from br3's 96 alone.
-    ("far_block_ring", 32.0, 0.46, f64::NAN, f64::NAN, f64::NAN),
-    ("far_block_ring", 64.0, 0.61, f64::NAN, f64::NAN, f64::NAN),
-    ("far_block_ring", 96.0, 0.67, f64::NAN, f64::NAN, f64::NAN),
+    ("far_block_ring", 32.0, 0.46, f64::NAN, f64::NAN, f64::NAN, f64::NAN),
+    ("far_block_ring", 64.0, 0.61, f64::NAN, f64::NAN, f64::NAN, f64::NAN),
+    ("far_block_ring", 96.0, 0.67, f64::NAN, f64::NAN, f64::NAN, f64::NAN),
     // The light through leaves (Trees, 11-06): an estimate, not yet measured. A few ALU ops and an
     // exp per leaf pixel, no texture or shadow lookup (it reuses the face's sun reach).
-    ("leaf_light", 1.0, 0.02, 0.51, f64::NAN, f64::NAN),
+    ("leaf_light", 1.0, 0.02, 0.51, f64::NAN, f64::NAN, f64::NAN),
     // Our path tracing denoiser over its raw light (pt-denoisers, PC ptd_rrt3, 11-06: +0.4-0.6 ms
     // at 1280x720, scaled by the pixels). Only while path tracing runs; nothing without it, which a
     // player's own measuring shows.
-    ("pt_denoiser", 1.0, 1.1, f64::NAN, f64::NAN, f64::NAN),
+    ("pt_denoiser", 1.0, 1.1, f64::NAN, f64::NAN, f64::NAN, f64::NAN),
     // CPU at start (compiling behind), no frame time.
-    ("rt_prewarm", 1.0, 0.0, f64::NAN, f64::NAN, f64::NAN),
+    ("rt_prewarm", 1.0, 0.0, f64::NAN, f64::NAN, f64::NAN, f64::NAN),
     // The path tracer's lamps (stage 2, 11-26): their own light, at the bounce's surface too, and
     // their draws reused. All three together measured on the 3060 laptop at 1080p (cold
     // blocklight_ab, s2o, dev d559e063f against 5ef3e4f0b): pt_trace +1.46 ms in the cave
@@ -164,46 +171,46 @@ const TABLE: &[(&str, f64, f64, f64, f64, f64)] = &[
     // plan's (the light itself a few ALU ops a draw, the bounce a second draw and shadow ray, the
     // reuse three reservoir reads and a write), in the table's PC units; a player's own
     // measuring finds each. The strengths cost the same.
-    ("pt_emissive", 1.0, 0.1, f64::NAN, f64::NAN, f64::NAN),
-    ("pt_emissive", 2.0, 0.1, f64::NAN, f64::NAN, f64::NAN),
-    ("pt_emissive", 4.0, 0.1, f64::NAN, f64::NAN, f64::NAN),
-    ("pt_bounce_lights", 1.0, 0.35, f64::NAN, f64::NAN, f64::NAN),
-    ("pt_restir", 1.0, 0.2, f64::NAN, f64::NAN, f64::NAN),
+    ("pt_emissive", 1.0, 0.1, f64::NAN, f64::NAN, f64::NAN, f64::NAN),
+    ("pt_emissive", 2.0, 0.1, f64::NAN, f64::NAN, f64::NAN, f64::NAN),
+    ("pt_emissive", 4.0, 0.1, f64::NAN, f64::NAN, f64::NAN, f64::NAN),
+    ("pt_bounce_lights", 1.0, 0.35, f64::NAN, f64::NAN, f64::NAN, f64::NAN),
+    ("pt_restir", 1.0, 0.2, f64::NAN, f64::NAN, f64::NAN, f64::NAN),
     // The radiance cache filled from the bounce's surface (11-26, stage 3): one more ray and the
     // sun's shadow ray at its end, by whole 8 x 8 tiles. Measured on the 3060 laptop at 1080p (s3n,
     // a2ccdca27, one run): pt_trace +0.27 ms (cave) and +0.48 (hall) at few, one tile in 16; +1.19
     // and +1.87 at many, one in 4. In the table's PC units at stage 2's ratio (its 1.5-2 laptop
     // ms stood as 0.65 here).
-    ("pt_cache_fill", 1.0, 0.18, f64::NAN, f64::NAN, f64::NAN),
-    ("pt_cache_fill", 2.0, 0.7, f64::NAN, f64::NAN, f64::NAN),
+    ("pt_cache_fill", 1.0, 0.18, f64::NAN, f64::NAN, f64::NAN, f64::NAN),
+    ("pt_cache_fill", 2.0, 0.7, f64::NAN, f64::NAN, f64::NAN, f64::NAN),
     // The mist's banks walked per pixel (11-24): an estimate until the PC's bench at Max, 16 steps
     // a pixel each with a noise, a ground-map read and the shadow maps' taps, where there is mist.
-    ("mist_banks", 1.0, 0.4, f64::NAN, f64::NAN, f64::NAN),
+    ("mist_banks", 1.0, 0.4, f64::NAN, f64::NAN, f64::NAN, f64::NAN),
     // Not yet measured: a guess from the reflections' own row (0.12 ms with water on most of the
     // screen), in rain with wet ground filling the picture; nothing when dry.
-    ("wet_mirror", 1.0, 0.12, f64::NAN, f64::NAN, f64::NAN),
+    ("wet_mirror", 1.0, 0.12, f64::NAN, f64::NAN, f64::NAN, f64::NAN),
     // Material maps (11-27): estimates until the PC's sweep, with a close-up of mapped blocks filling
     // the screen; nothing where no texture has maps (a player's own measuring shows it). Normals:
     // one filtered read a pixel; the shine: one read and the GGX sun (its shadow is shared);
     // parallax: 16 (low), 32 with a 4-step shadow (high), 64 with 8 (ultra) height reads a pixel
     // out to 16, 24 and 32 blocks.
-    ("mat_normals", 1.0, 0.03, f64::NAN, f64::NAN, f64::NAN),
-    ("mat_specular", 1.0, 0.05, f64::NAN, f64::NAN, f64::NAN),
-    ("mat_pom", 1.0, 0.15, f64::NAN, f64::NAN, f64::NAN),
-    ("mat_pom", 2.0, 0.35, 2.89, f64::NAN, f64::NAN),
-    ("mat_pom", 3.0, 0.8, 4.06, f64::NAN, f64::NAN),
+    ("mat_normals", 1.0, 0.03, f64::NAN, f64::NAN, f64::NAN, f64::NAN),
+    ("mat_specular", 1.0, 0.05, f64::NAN, f64::NAN, f64::NAN, f64::NAN),
+    ("mat_pom", 1.0, 0.15, f64::NAN, f64::NAN, f64::NAN, f64::NAN),
+    ("mat_pom", 2.0, 0.35, 2.89, f64::NAN, f64::NAN, f64::NAN),
+    ("mat_pom", 3.0, 0.8, 4.06, f64::NAN, f64::NAN, f64::NAN),
     // Path traced (mm14b, the 5090 alone at 1920x1080, the demo's ice cave, nave and storeroom, the
     // worst of the three): the subsurface's back ray 0.27 (ice cave; 0.06-0.15 elsewhere); the maps at
     // the bounce and reflection hits 0.30 (nave; storeroom 0.22, where they cost 4.6 before the
     // bounce read them two mips coarser and the cache's bounce none, d62).
-    ("mat_sss", 1.0, 0.27, f64::NAN, f64::NAN, f64::NAN),
+    ("mat_sss", 1.0, 0.27, f64::NAN, f64::NAN, f64::NAN, f64::NAN),
     // Texel by texel walks fewer cells than the even steps: about the same.
-    ("mat_pom_sharp", 1.0, 0.0, f64::NAN, f64::NAN, f64::NAN),
-    ("mat_pom_sharp", 2.0, 0.0, f64::NAN, f64::NAN, f64::NAN),
-    ("pt_mat_maps", 1.0, 0.3, f64::NAN, f64::NAN, f64::NAN),
+    ("mat_pom_sharp", 1.0, 0.0, f64::NAN, f64::NAN, f64::NAN, f64::NAN),
+    ("mat_pom_sharp", 2.0, 0.0, f64::NAN, f64::NAN, f64::NAN, f64::NAN),
+    ("pt_mat_maps", 1.0, 0.3, f64::NAN, f64::NAN, f64::NAN, f64::NAN),
     // Built once as the textures load: nothing a frame.
-    ("alpha_coverage", 1.0, 0.0, f64::NAN, f64::NAN, f64::NAN),
-    ("alpha_coverage", 2.0, 0.0, f64::NAN, f64::NAN, f64::NAN),
+    ("alpha_coverage", 1.0, 0.0, f64::NAN, f64::NAN, f64::NAN, f64::NAN),
+    ("alpha_coverage", 2.0, 0.0, f64::NAN, f64::NAN, f64::NAN, f64::NAN),
 ];
 
 /// The world's pixels here against 1920x1080.
@@ -289,13 +296,19 @@ fn measured(window: [u32; 2], key: &str, value: f64) -> Option<f64> {
 
 /// The table's estimate for this machine.
 fn estimate(window: [u32; 2], key: &str, value: f64) -> Option<f64> {
-    let &(_, _, pc, laptop, pixel, infinix) = TABLE
+    let &(_, _, pc, laptop, pixel, infinix, a22) = TABLE
         .iter()
         .find(|t| t.0 == key && (t.1 - value).abs() < 1e-6)?;
     // A machine we bench reads its own column, the laptop's grown or shrunk by the pixels drawn.
     let name = GPU_NAME.get().to_lowercase();
     if on_phone() {
-        let own = if name.contains(INFINIX_GPU) { infinix } else { pixel };
+        let own = if name.contains(INFINIX_GPU) {
+            infinix
+        } else if name.contains(A22_GPU) {
+            a22
+        } else {
+            pixel
+        };
         if !own.is_nan() {
             return Some(own);
         }
@@ -313,6 +326,8 @@ fn estimate(window: [u32; 2], key: &str, value: f64) -> Option<f64> {
 
 /// The Infinix's GPU, as its name reads (`core:gpu_name`, lower case).
 const INFINIX_GPU: &str = "mali-g57";
+/// The Galaxy A22's GPU (`TABLE`'s last column, frame-time based).
+const A22_GPU: &str = "mali-g52";
 
 /// What `key` at `value` costs over its cheapest here: measured, else estimated.
 pub fn cost(window: [u32; 2], key: &str, value: f64) -> Cost {
