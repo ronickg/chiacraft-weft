@@ -5031,6 +5031,9 @@ fn fog_strength() -> f32 {
 // `base:fx_motion_blur` (slot 170; Shader settings' lens rows, 12-05): 0 off, 1 low, 2 on, read by the
 // screen sharpening to stay off what the blur softened (`motion_blur_keep`, post.wgsl).
 const OPT_MOTION_BLUR: u32 = 170u;
+// `base:fx_dof` (slot 171, dof-sharpen 12-05): the depth of field's level, read by the screen sharpening as
+// motion blur's (`dof_sharpen_keep`, post.wgsl).
+const OPT_DOF: u32 = 171u;
 // `base:look_atm_multi`: the sky's multiple scattering's background as a multiple of Bliss's (`atm_multi_k`).
 const OPT_ATM_MULTI: u32 = 105u;
 // `base:look_atm_bg`: the drawn sky's and the sky straight down's background alone, as a multiple
