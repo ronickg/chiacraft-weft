@@ -86,14 +86,21 @@ fn ble_phacelle(seed: u32, x: i32, z: i32, cell: i32, dir: vec2<i32>) -> vec2<i3
 }
 
 fn ble_relief(t: u32, x: i32, z: i32, rise: i32, hills: i32) -> i32 {
+    // One `bl_fbm` call for both noises (NVIDIA inlines every call site).
     var v = 0;
-    if (rise > 0) {
-        let n = bl_fbm(t, BLS_MOUNTAINS, x, z, BLE_RANGE_WIDTH, BLE_RELIEF_OCTAVES) * 2;
-        let r = ONE - min(ble_isqrt(n * n + BLE_CREST * BLE_CREST), ONE);
-        v += (((r * r) >> 12u) * ((BLE_RANGE_HEIGHT * rise) >> 12u)) >> 12u;
-    }
-    if (hills > 0) {
-        v += (bl_fbm(t, BLS_HILLS, x, z, BLE_HILLS_SIZE, BLE_RELIEF_OCTAVES) * hills) >> 12u;
+    for (var i = 0u; i < 2u; i++) {
+        let hill = i == 1u;
+        if (select(rise, hills, hill) <= 0) {
+            continue;
+        }
+        let f = bl_fbm(t, select(BLS_MOUNTAINS, BLS_HILLS, hill), x, z, select(BLE_RANGE_WIDTH, BLE_HILLS_SIZE, hill), BLE_RELIEF_OCTAVES);
+        if (hill) {
+            v += (f * hills) >> 12u;
+        } else {
+            let n = f * 2;
+            let r = ONE - min(ble_isqrt(n * n + BLE_CREST * BLE_CREST), ONE);
+            v += (((r * r) >> 12u) * ((BLE_RANGE_HEIGHT * rise) >> 12u)) >> 12u;
+        }
     }
     return v;
 }
@@ -116,8 +123,14 @@ fn bl_erode(t: u32, x: i32, z: i32, under: i32) -> i32 {
         return 0;
     }
     let d = BLE_STEP;
-    let gx = clamp((ble_relief(t, x + d, z, rise, hills) - ble_relief(t, x - d, z, rise, hills)) * ONE / (2 * d), -4 * ONE, 4 * ONE);
-    let gz = clamp((ble_relief(t, x, z + d, rise, hills) - ble_relief(t, x, z - d, rise, hills)) * ONE / (2 * d), -4 * ONE, 4 * ONE);
+    // The relief at x + d, x - d, z + d, z - d, from one `ble_relief` call site.
+    var r: array<i32, 4>;
+    for (var i = 0u; i < 4u; i++) {
+        let o = select(d, -d, (i & 1u) == 1u);
+        r[i] = ble_relief(t, x + select(o, 0, i >= 2u), z + select(0, o, i >= 2u), rise, hills);
+    }
+    let gx = clamp((r[0] - r[1]) * ONE / (2 * d), -4 * ONE, 4 * ONE);
+    let gz = clamp((r[2] - r[3]) * ONE / (2 * d), -4 * ONE, 4 * ONE);
     let slope = ble_isqrt(gx * gx + gz * gz);
     let shore = ramp(under, BLE_SHORE_FROM, BLE_SHORE_TO);
     var mask = (((ble_ease_out(slope * ONE / BLE_FULL_SLOPE) * shore) >> 12u) * ranges) >> 12u;
