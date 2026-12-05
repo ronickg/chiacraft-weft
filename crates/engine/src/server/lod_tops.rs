@@ -1422,8 +1422,26 @@ impl DimTops {
                 let _ = std::thread::Builder::new()
                     .name("lod let go".into())
                     .spawn(move || drop(old));
+            } else {
+                // The few going taken out by key and freed on their own thread: a retain over the
+                // 4 million columns of 16 regions, freeing 7 regions' spans, held the server 5.1 s
+                // on the laptop (lfs_b5: a 1.2 s /tp).
+                let mut out: Vec<LodColumn> = Vec::new();
+                for r in &index_going {
+                    let origin = *r * REGION_BLOCKS;
+                    for i in 0..REGION_BLOCKS * REGION_BLOCKS {
+                        if let Some(col) = self
+                            .columns
+                            .remove(&(origin + IVec2::new(i % REGION_BLOCKS, i / REGION_BLOCKS)))
+                        {
+                            out.push(col);
+                        }
+                    }
+                }
+                let _ = std::thread::Builder::new()
+                    .name("lod let go".into())
+                    .spawn(move || drop(out));
             }
-            self.columns.retain(|p, _| !going.contains(&of(p)));
             self.edited_scatter.retain(|p, _| !going.contains(&of(p)));
             for r in &index_going {
                 self.index_resident.remove(r);
