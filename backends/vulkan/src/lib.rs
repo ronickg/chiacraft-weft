@@ -4102,7 +4102,11 @@ impl Backend for VulkanBackend {
                     self.dirty_swapchain = true;
                 }
                 self.image_index = Some(index);
-                Some(FrameInfo { width: sc.extent.width, height: sc.extent.height, slot: self.slot })
+                // The picture's size, as `surface_size` gives it: turned a quarter (`prerotate`),
+                // the swapchain is the other way round (the UI drew squashed into half the A22's
+                // screen with the native size here, 12-05).
+                let (width, height) = if sc.quarter % 2 == 1 { (sc.extent.height, sc.extent.width) } else { (sc.extent.width, sc.extent.height) };
+                Some(FrameInfo { width, height, slot: self.slot })
             }
             Err(vk::Result::ERROR_OUT_OF_DATE_KHR) => {
                 self.dirty_swapchain = true;
