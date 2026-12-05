@@ -479,6 +479,8 @@ const OPT_POST_COST: u32 = 185u;
 // exact cuts, 1 or unset on, 0.5 as before (the A/B).
 const OPT_BANK_SKIP: u32 = 186u;
 const OPT_FINISH_HOIST: u32 = 187u;
+// `base:bloomy_fog_res` (188): the bloomy fog's bank march in 8 steps (1, every preset) or 4 (2, opt-in).
+const OPT_BLOOMY_FOG_RES: u32 = 188u;
 fn post_cost() -> u32 { return u32(round(fantasy_opt(OPT_POST_COST))); }
 const OPT_FOG_SKIP: u32 = 183u;
 // `base:look_fog_cloud_ray` (effects-cost 12-05): the cloud shadow's plane points along the march's ray worked
@@ -5361,10 +5363,14 @@ fn bank_hidden(rel: vec3<f32>) -> f32 {
     if hoist && (k.amt == 0.0 || (k.uniform_k == 0.0 && k.cloudy_k == 0.0 && k.rain == 0.0)) {
         return 0.0;
     }
-    for (var i = 0u; i < rolled_u(8u); i++) {
-        let u = (f32(i) + 0.5) / 8.0;
+    // `base:bloomy_fog_res` 2 (slot 188, "Bloomy fog detail" fast, opt-in in no preset; bloomy-fog-detail 12-05):
+    // half the steps, the same spacing; 1 (or unset) all 8 as made.
+    let n = select(8u, 4u, look_opt(OPT_BLOOMY_FOG_RES, 1.0) > 1.5);
+    let nf = f32(n);
+    for (var i = 0u; i < rolled_u(n); i++) {
+        let u = (f32(i) + 0.5) / nf;
         let t = span * (pow(e, u) - 1.0) / (e - 1.0);
-        let step = span * pow(e, u) * log(e) / (8.0 * (e - 1.0));
+        let step = span * pow(e, u) * log(e) / (nf * (e - 1.0));
         let at = scene.eye.xyz + dir * t;
         if hoist {
             depth += bliss_fog_density_k(at, k) * step;
