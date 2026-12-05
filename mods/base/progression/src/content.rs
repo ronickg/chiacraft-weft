@@ -882,6 +882,7 @@ pub const RULES: &[Rule] = &[
             "base:lupine",
             "base:redwood_sorrel",
             "base:trillium",
+            "base:heather",
             "base:dandelion",
             "base:rose",
             "base:purple_coneflower",
