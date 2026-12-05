@@ -295,8 +295,32 @@ fn pt_cone_lod(b: RtHit, dir: vec3<f32>, spread: f32) -> f32 {
 // bounce's hit gets a floor, path regularisation, so a sharp highlight met by a random ray doesn't
 // sparkle frame to frame; a mirror's hit its own).
 fn pt_lit(b: RtHit, l: vec3<f32>, u: vec2<f32>, dir: vec3<f32>, a_min: f32, detail: u32, spread: f32) -> vec3<f32> {
-    let c = pt_cached(b.world, b.n, length(b.rel), u);
+    var c = pt_cached(b.world, b.n, length(b.rel), u);
+    c = vec4(c.rgb * pt_cache_gain(pt_albedo(b)), c.a);
     return pt_lit_with(b, l, c, dir, a_min, detail, spread);
+}
+
+// `base:look_pt_cache_bounces` (178): the radiance cache's light at a bounce's hit as N bounces of
+// RTX Remix's path (`pathMaxBounces` N) bring it, not without end. The cache holds the light
+// coming in at a surface, itself lit by the cache, so read back here its loop gives the light at a
+// pixel 1 / (1 - a) times its first bounce's for albedo a: 11 for blue ice's 0.91 blue against 2 for
+// its 0.5 red, and the ice cave's light came out pure blue (ptr_dg, 12-05). With the cache read
+// weighted g, the loop gives 1 / (1 - g a); N bounces give S = 1 + a + ... + a^(N-1), so
+// g = (1 - 1 / S) / a per channel: at N 4 blue ice's blue 0.91 -> loop gain 0.71 (S 3.49), a 0.5
+// albedo's 0.47 (S 1.88), a dark one's barely moved; N 1 none past the pixel's own bounce. A
+// steady-state match (between fills a cell keeps the cap's sum). Remix's Russian roulette is
+// unbiased and leaves the sum as it is, so the cap alone is matched.
+const OPT_PT_CACHE_BOUNCES: u32 = 178u;
+fn pt_cache_gain(albedo: vec3<f32>) -> vec3<f32> {
+    let n = round(fantasy_opt(OPT_PT_CACHE_BOUNCES));
+    // (The white furnace, debug 32, keeps its endless loop: all white at 1.)
+    if n < 1.0 || pt.debug == 32u {
+        return vec3(1.0);
+    }
+    let a = clamp(albedo, vec3(1e-3), vec3(0.999));
+    // S = (1 - a^N) / (1 - a): the N terms a^0 .. a^(N-1).
+    let s = (vec3(1.0) - pow(a, vec3(n))) / (vec3(1.0) - a);
+    return (vec3(1.0) - vec3(1.0) / s) / a;
 }
 // `pt_lit` with the surface's indirect light given (`c`, a: 1 to use it, 0 the lightmap's sky):
 // the cache's, or a ray of its own (`base:look_pt_bounces` 2).
