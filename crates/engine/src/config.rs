@@ -1050,6 +1050,23 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
         // A stand-in upscaler that only scales the picture up, for checking the upscaler's path
         // where the renderer has none (the Linux PC); read at start.
         number("core:upscale_standin", ck::BOOL, 0.0, 0.0, 1.0, 0.0),
+        // chiacraft (a22-fixes, 12-05): every sampler in the form Arm's Mali keeps compact (the
+        // same address mode on U, V and W, no anisotropy, max LOD unclamped; Arm's GPU Best
+        // Practices, "Buffers and textures"): on on phones, off elsewhere (the desktop's
+        // anisotropy kept); read at start. A debug setting, no menu row.
+        number("core:compact_samplers", ck::BOOL, if cfg!(target_os = "android") { 1.0 } else { 0.0 }, 0.0, 1.0, 1.0),
+        // chiacraft (a22-fixes): the block page where textures are paged (no descriptor indexing:
+        // the Galaxy A22): block textures in one array, read through one binding. Off, as since
+        // 63268318d (the A22's frames ~276 ms with it, against 55); on to time it again. Read at
+        // start; a debug setting, no menu row.
+        number("core:block_page", ck::BOOL, 0.0, 0.0, 1.0, 1.0),
+        // chiacraft (a22-fixes): surface pre-rotation (Android's guide "Handle device orientation
+        // with Vulkan pre-rotation"): 0 off; 1 on, a phone held sideways drawing turned into a
+        // swapchain the screen's own way round, so the compositor need not turn every frame; 2
+        // on with 90° and 270° swapped; 3 a check on any machine (drawn upside down into an
+        // upright window, captures turned back: a shot must match one with 0). Off until the
+        // Galaxy A22 has shown it; read at start; a debug setting, no menu row.
+        number("core:pre_rotate", ck::INT, 0.0, 0.0, 3.0, 1.0),
         // A check of the path tracer's denoiser on today's frame, before the path tracer exists
         // (`denoise::test_on`; checks only, no menu row): today's picture as the albedo, a noisy light.
         number("core:pt_denoise_test", ck::BOOL, 0.0, 0.0, 1.0, 0.0),

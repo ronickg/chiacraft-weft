@@ -1168,6 +1168,7 @@ video.base.developer.knob = {0}
 video.base.developer.value = {0}
 command.base.developer_menu.on = the Developer screen is on (Video's Developer tab)
 command.base.developer_menu.off = the Developer screen is off
+command.base.gpu_flag.set = {0} set to {1}: it applies at the next start
 video.base.hdr = HDR world
 video.base.hdr.what = Light past white, with bloom and an eased exposure (after a restart)
 video.base.aa = Anti-aliasing

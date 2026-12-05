@@ -334,12 +334,17 @@ impl WgpuBackend {
             // The filtered sampler gets anisotropy: block faces at grazing angles stay sharp.
             let filtered = filter == wgpu::FilterMode::Linear && mips;
             // chiacraft (new-settings, 12-05): its anisotropy and mip levels are settings.
-            let aniso = filtered && desc.anisotropy > 1.0;
+            // chiacraft (a22-fixes): compact samplers (`BackendDesc::compact_samplers`), as the
+            // Vulkan backend's: no anisotropy and the max LOD unclamped (wgpu's 32 counts as
+            // clamped on Arm's Mali, which then keeps the sampler's full descriptor). Compact wins.
+            let compact = desc.compact_samplers;
+            let aniso = filtered && desc.anisotropy > 1.0 && !compact;
             device.create_sampler(&wgpu::SamplerDescriptor {
                 mag_filter: filter,
                 min_filter: filter,
                 mipmap_filter: if mips { wgpu::MipmapFilterMode::Linear } else { wgpu::MipmapFilterMode::Nearest },
                 lod_max_clamp: match (mips, filtered.then_some(desc.mip_levels).flatten()) {
+                    _ if compact => 1000.0,
                     (false, _) => 0.0,
                     (true, Some(n)) => n,
                     (true, None) => 32.0,

@@ -789,6 +789,18 @@ pub struct BackendDesc<'a> {
     /// chiacraft (new-settings, 12-05): the most mip levels the filtered mipped sampler (the block
     /// textures') reads below full size; None all of them.
     pub mip_levels: Option<f32>,
+    /// chiacraft (a22-fixes, 12-05): every sampler in the form Arm's Mali keeps compact (the same
+    /// address mode on U, V and W, no anisotropy, LOD bias and min 0, max LOD unclamped):
+    /// `core:compact_samplers`, on on phones.
+    pub compact_samplers: bool,
+    /// chiacraft (a22-fixes): the block page (block textures in one array, `Paged::blocks`) where
+    /// textures are paged: `core:block_page`, off (the Galaxy A22 drew ~276 ms frames with it, 12-04).
+    pub block_page: bool,
+    /// chiacraft (a22-fixes): surface pre-rotation (`core:pre_rotate`): 0 off, 1 on (a phone held
+    /// sideways gets a swapchain the screen's own way round, the game drawing turned into it), 2
+    /// on with 90° and 270° swapped, 3 a check on any machine (drawn upside down, captures turned
+    /// back). The Vulkan backend only.
+    pub pre_rotate: u32,
 }
 
 /// chiacraft (first-compile-4): `Backend::warm_prep`'s handle.
