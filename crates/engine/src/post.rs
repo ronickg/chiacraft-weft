@@ -694,7 +694,12 @@ impl Post {
                     })
                     .ok();
                 // Its half-size part (`fs_pre_taa_half`, chiacraft); most packs have none.
-                let pre_half = if s.module.entry_points.iter().any(|e| e.name == "fs_pre_taa_half") {
+                let pre_half = if s
+                    .module
+                    .entry_points
+                    .iter()
+                    .any(|e| e.name == "fs_pre_taa_half")
+                {
                     gpu.create_pipeline(&PipelineDesc {
                         label: "post pre taa half",
                         shader: &s,
@@ -1137,7 +1142,8 @@ impl Post {
                     self.pre_half_target = Some((t, gpu.texture_index(t), (hw, hh)));
                 }
                 let (ht, hti, _) = self.pre_half_target.unwrap();
-                pre_half_entry = Some((Pass { scene: world_idx, slot: 0, time, size: [hw as f32, hh as f32], depth, ..Pass::default() }, ht));
+                pre_half_entry =
+                    Some((Pass { scene: world_idx, slot: 0, time, size: [hw as f32, hh as f32], depth, ..Pass::default() }, ht));
                 low = hti + 1;
             } else if let Some((old, ..)) = self.pre_half_target.take() {
                 gpu.destroy_texture(old);
