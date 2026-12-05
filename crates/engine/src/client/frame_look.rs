@@ -17,6 +17,8 @@ const ROWS: u32 = 65;
 /// texel (chiacraft: its nine looks' sky, clouds and fog, `fs_frame_look`'s texel 4).
 const PART_TEXELS: u32 = 16;
 const PART_ROWS: u32 = 8;
+/// The parts' columns that hold looks (`fs_frame_look_parts`: nine, 0-8).
+const PART_COLUMNS: u32 = 9;
 
 #[derive(Default)]
 pub struct FrameLook {
@@ -108,8 +110,16 @@ impl FrameLook {
             self.passes.pipeline(parts_pipe);
             self.passes.bind(bind::sky::OBJECTS, objects);
             self.passes.bind(bind::sky::SCENE, scene);
-            self.passes
-                .push(Cmd::Draw { vertices: 3, instances: 1, first_vertex: 0, first_instance: clouds.unwrap_or(0) });
+            // chiacraft (shadow-speed, 12-05): a draw for each of the pack's three kinds of part,
+            // scissored to its rows (`fs_frame_look_parts`: the air's march 4-6, the clouds 1, the
+            // fog 2-3), so no warp holds more than one kind and runs their marches one after
+            // another; the draws run side by side. The same texels: the rest stay cleared, as the
+            // pack leaves them.
+            for (y, h) in [(4, 3), (1, 1), (2, 2)] {
+                self.passes.push(Cmd::Scissor { x: 0, y, w: PART_COLUMNS, h });
+                self.passes
+                    .push(Cmd::Draw { vertices: 3, instances: 1, first_vertex: 0, first_instance: clouds.unwrap_or(0) });
+            }
             self.passes.push(Cmd::EndPass);
             crate::diag::probe(&mut self.passes, "fl_parts");
         }
@@ -121,8 +131,13 @@ impl FrameLook {
             (t, gpu.texture_index(t))
         });
         self.scene = [index as f32 + 1.0, 0.0, if clouds.is_some() { 1.0 } else { 0.0 }, 0.0];
-        // With `core:gpu_probes` the first row (the palette) and the sky's view below it are drawn
-        // as two passes, so each has its own time (`fl_row0`, then the app's `frame_look`).
+        // chiacraft (shadow-speed, 12-05): the first row (the palette) drawn a few texels a draw, by
+        // what `fs_frame_look` works out there (0-3 the palette's own, 4 the land's sky light, 5 the
+        // sky straight down, 10-11 the averages kept for next frame; 6-9 debug views), and the sky's
+        // view below it on its own: one draw over all had warps run several of those paths, the sky
+        // view's among them, one after another. The rest of the row stays cleared, as the pack
+        // leaves it. With `core:gpu_probes` the palette and the sky's view are two passes, so each
+        // has its own time (`fl_row0`, then the app's `frame_look`).
         let split = crate::settings::gpu_probes();
         let draw = Cmd::Draw { vertices: 3, instances: 1, first_vertex: 0, first_instance: clouds.unwrap_or(0) };
         self.passes
@@ -130,21 +145,21 @@ impl FrameLook {
         self.passes.pipeline(pipe);
         self.passes.bind(bind::sky::OBJECTS, objects);
         self.passes.bind(bind::sky::SCENE, scene);
-        if split {
-            self.passes.push(Cmd::Scissor { x: 0, y: 0, w: TEXELS, h: 1 });
+        for (x, w) in [(0, 4), (4, 1), (5, 1), (6, 4), (10, 2)] {
+            self.passes.push(Cmd::Scissor { x, y: 0, w, h: 1 });
+            self.passes.push(draw);
         }
-        self.passes.push(draw);
-        self.passes.push(Cmd::EndPass);
         if split {
+            self.passes.push(Cmd::EndPass);
             crate::diag::probe(&mut self.passes, "fl_row0");
             self.passes
                 .push(Cmd::BeginPass { motion: None, color: Some((Target::Texture(t), None)), depth: None });
             self.passes.pipeline(pipe);
             self.passes.bind(bind::sky::OBJECTS, objects);
             self.passes.bind(bind::sky::SCENE, scene);
-            self.passes.push(Cmd::Scissor { x: 0, y: 1, w: TEXELS, h: ROWS - 1 });
-            self.passes.push(draw);
-            self.passes.push(Cmd::EndPass);
         }
+        self.passes.push(Cmd::Scissor { x: 0, y: 1, w: TEXELS, h: ROWS - 1 });
+        self.passes.push(draw);
+        self.passes.push(Cmd::EndPass);
     }
 }
