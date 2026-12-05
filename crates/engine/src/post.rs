@@ -1365,7 +1365,8 @@ impl Post {
         passes.extend(low_entries);
         // The HDR world's bloom pyramid and exposure, after the half-size parts' entries: their
         // images, pipelines and entries (`pyramid_draws`), and the effects told where to find them.
-        let mut pyramid_draws: Vec<(TextureId, PipelineId, u32)> = Vec::new();
+        // (chiacraft, fxcost) Each with its probe's name (`core:gpu_probes`), said after its last draw.
+        let mut pyramid_draws: Vec<(TextureId, PipelineId, u32, &'static str)> = Vec::new();
         // (chiacraft) The pyramid's lower levels are the exposure's meter too, so it is drawn with
         // `core:bloom` 0 as well (at least the six levels the meter reads), and the glow takes only
         // the levels `core:bloom` asks for: turning the bloom off or down took the exposure with it
@@ -1400,7 +1401,7 @@ impl Post {
             for i in 0..levels {
                 let from = if i == 0 { src } else { py.down[i - 1].1 };
                 passes.push(entry(from, 0, i, py.down[i].2));
-                pyramid_draws.push((py.down[i].0, pipes[0], (passes.len() - 1) as u32));
+                pyramid_draws.push((py.down[i].0, pipes[0], (passes.len() - 1) as u32, if i == 0 { "bloom_down0" } else { "bloom_down" }));
             }
             // Back up: each level below blended with the wider one over it (the narrowest is its
             // own), so the widest holds every scale.
@@ -1408,7 +1409,7 @@ impl Post {
             for i in (0..ups).rev() {
                 let wider = if i + 1 == ups { py.down[i + 1].1 } else { py.up[i + 1].1 };
                 passes.push(entry(py.down[i].1, wider + 1, i, py.up[i].2));
-                pyramid_draws.push((py.up[i].0, pipes[1], (passes.len() - 1) as u32));
+                pyramid_draws.push((py.up[i].0, pipes[1], (passes.len() - 1) as u32, "bloom_up"));
             }
             // The exposure from the sixth level (1/64 of the world; the narrowest when there are
             // fewer) and last frame's texel: the wider levels past it are too coarse to meter.
@@ -1417,7 +1418,7 @@ impl Post {
             let meter = levels.min(6) - 1;
             passes.push(Pass { spare: py.fresh as u32, ..entry(py.down[meter].1, before + 1, meter, (1, 1)) });
             py.fresh = false;
-            pyramid_draws.push((now_tex, pipes[2], (passes.len() - 1) as u32));
+            pyramid_draws.push((now_tex, pipes[2], (passes.len() - 1) as u32, "exposure"));
             // (chiacraft) The second pyramid (`core:bloom_remix`): its down passes marked `low` 1
             // (the pack thresholds its first level), its up passes as the first's.
             let mut glow = 0;
@@ -1425,12 +1426,12 @@ impl Post {
                 for i in 0..gl {
                     let from = if i == 0 { src } else { py.glow_down[i - 1].1 };
                     passes.push(entry(from, 1, i, py.glow_down[i].2));
-                    pyramid_draws.push((py.glow_down[i].0, pipes[0], (passes.len() - 1) as u32));
+                    pyramid_draws.push((py.glow_down[i].0, pipes[0], (passes.len() - 1) as u32, "glow"));
                 }
                 for i in (0..ups).rev() {
                     let wider = if i + 1 == ups { py.glow_down[i + 1].1 } else { py.glow_up[i + 1].1 };
                     passes.push(entry(py.glow_down[i].1, wider + 1, i, py.glow_up[i].2));
-                    pyramid_draws.push((py.glow_up[i].0, pipes[1], (passes.len() - 1) as u32));
+                    pyramid_draws.push((py.glow_up[i].0, pipes[1], (passes.len() - 1) as u32, "glow"));
                 }
                 glow = if ups > 0 { py.glow_up[0].1 } else { py.glow_down[0].1 } + 1;
             }
@@ -1461,7 +1462,9 @@ impl Post {
             list.bind(crate::gpu_layout::bind::post::SCENE, scene);
             list.push(Cmd::Draw { vertices: 3, instances: 1, first_vertex: 0, first_instance: entry });
             list.push(Cmd::EndPass);
+            crate::diag::probe(list, "pre_taa");
         }
+        let taa_drawn = !taa_draws.is_empty();
         for (target, beside, pipe, k) in taa_draws {
             list.push(Cmd::BeginPass {
                 motion: beside.map(|t| (t, Some([0.0; 4]))),
@@ -1473,6 +1476,9 @@ impl Post {
             list.bind(crate::gpu_layout::bind::post::SCENE, scene);
             list.push(Cmd::Draw { vertices: 3, instances: 1, first_vertex: 0, first_instance: (first_taa + k) as u32 });
             list.push(Cmd::EndPass);
+        }
+        if taa_drawn {
+            crate::diag::probe(list, "taa");
         }
         // The upscaler, once its motion image and guides are drawn.
         if let Some(c) = up_cmd {
@@ -1495,7 +1501,8 @@ impl Post {
             }
         }
         crate::diag::probe(list, "post_low");
-        for (target, pipe, entry) in pyramid_draws {
+        let pyramid_n = pyramid_draws.len();
+        for (k, (target, pipe, entry, probe)) in pyramid_draws.iter().copied().enumerate() {
             if entry as usize >= passes.len() {
                 break;
             }
@@ -1505,6 +1512,10 @@ impl Post {
             list.bind(crate::gpu_layout::bind::post::SCENE, scene);
             list.push(Cmd::Draw { vertices: 3, instances: 1, first_vertex: 0, first_instance: entry });
             list.push(Cmd::EndPass);
+            // Said once per run of the same kind (the down levels after the first, the up levels).
+            if k + 1 == pyramid_n || pyramid_draws[k + 1].3 != probe {
+                crate::diag::probe(list, probe);
+            }
         }
         crate::diag::probe(list, "bloom");
         // The effects one by one in a bench's probes (`core:gpu_probes`); the last runs to the UI.
