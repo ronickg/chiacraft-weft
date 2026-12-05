@@ -1870,9 +1870,11 @@ impl EntityRenderer {
             let body = own_view && hand.as_ref().is_some_and(|h| h.body);
             let in_view = own_view && !body;
             let effect = if own_view { (0, 0.0) } else { effect };
-            // Arms held in the view are bare, as vanilla's: armor is for a body.
-            let worn: &[ItemStack] = if in_view { &[] } else { &e.worn };
-            let (mut layers, mut layer_count) = self.layers(look, id, worn, lit, effect);
+            // chiacraft (fp-sleeve): arms held in the view wear what the body wears (a coat's
+            // sleeves, mail, a chestplate's pauldrons), `draw_own_hand` keeping only their arm bones;
+            // upstream left them bare, as vanilla's, and with our clothes the arm stood in bare skin
+            // under a chestplate (BOARD, 12-05).
+            let (mut layers, mut layer_count) = self.layers(look, id, &e.worn, lit, effect);
             if layer_count == 0 {
                 continue;
             }
