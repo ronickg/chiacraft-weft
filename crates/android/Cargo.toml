@@ -16,3 +16,4 @@ weft_render.workspace = true
 weft_noise.workspace = true
 log.workspace = true
 zip.workspace = true
+libc.workspace = true

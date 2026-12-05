@@ -42,9 +42,9 @@ fn apply(p: PostPixel) -> vec4<f32> {
         let r = sqrt((f32(i) + 0.5) / f32(n));
         let a = f32(i) * 2.39996323;
         let at = clamp(p.uv + vec2(cos(a), sin(a)) * r * coc * round, vec2(0.0), vec2(1.0));
-        sum += textureSampleLevel(textures[p.scene], linear_clamp, at, 0.0).rgb;
+        sum += textureSampleLevel(textures[render_target(p.scene)], linear_clamp, at, 0.0).rgb;
     }
-    let here = textureSampleLevel(textures[p.scene], linear_clamp, p.uv, 0.0).rgb;
+    let here = textureSampleLevel(textures[render_target(p.scene)], linear_clamp, p.uv, 0.0).rgb;
     let added = p.color.rgb - here;
     return vec4(max(sum / f32(n) + added, vec3(0.0)), p.color.a);
 }
