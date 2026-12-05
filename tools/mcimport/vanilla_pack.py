@@ -79,26 +79,31 @@ def renamed(name):
 
 
 # Minecraft's self-lit block textures and how much of each glows: "lamp" the whole face by its brightness
-# (a froglight, glowstone), "flame" only its brightest texels (a torch's tip, a lantern's flame, a lit furnace's fire).
+# (a froglight, glowstone), "flame" only its brightest texels (a torch's tip, a lantern's flame, a lit furnace's fire,
+# a campfire's flames and embers), "redstone" only its red texels (a powered rail's stripe).
 SELF_LIT = {
     "lamp": ["glowstone", "sea_lantern", "shroomlight", "redstone_lamp_on", "ochre_froglight_side", "ochre_froglight_top",
              "verdant_froglight_side", "verdant_froglight_top", "pearlescent_froglight_side", "pearlescent_froglight_top",
              "copper_bulb_lit", "exposed_copper_bulb_lit", "weathered_copper_bulb_lit", "oxidized_copper_bulb_lit",
              "magma", "beacon", "end_rod"],
     "flame": ["redstone_torch", "torch", "soul_torch", "lantern", "soul_lantern", "jack_o_lantern", "furnace_front_on",
-              "smoker_front_on", "blast_furnace_front_on", "campfire_fire", "soul_campfire_fire", "candle_lit"],
+              "smoker_front_on", "blast_furnace_front_on", "campfire_fire", "soul_campfire_fire", "campfire_log_lit",
+              "soul_campfire_log_lit", "candle_lit"],
+    "redstone": ["powered_rail_on"],
 }
 
 
 def glow_mask(src, dst, kind):
     """`dst` (an `_e` picture): red x alpha the glow, from `src`'s texels' brightness. A flame's mask
-    is pure red (the engine's `flame_mask`: base's `look_glow_flame` lights it), a lamp's grey."""
+    is pure red (the engine's `flame_mask`: base's `look_glow_flame` lights it), a lamp's and redstone's grey."""
     from PIL import Image
     img = Image.open(src).convert("RGBA")
-    lo, hi = (0.3, 0.8) if kind == "lamp" else (0.62, 0.9)
+    lo, hi = (0.3, 0.8) if kind in ("lamp", "redstone") else (0.62, 0.9)
     out = []
     for r, g, b, a in img.getdata():
         v = max(r, g, b) / 255.0
+        if kind == "redstone":
+            v = v if r > 2 * max(g, b) else 0.0
         e = min(1.0, max(0.0, (v - lo) / (hi - lo))) if a > 0 else 0.0
         v8 = round(e * 255)
         out.append((v8, 0 if kind == "flame" else v8, 0 if kind == "flame" else v8, 255 if e > 0 else 0))

@@ -573,9 +573,18 @@ pub fn block(mc: &str) -> (Vec<String>, bool) {
             turned(&s, if wall { "base:skeleton_wall_skull" } else { "base:skeleton_skull" })
         }
         "lava_cauldron" | "powder_snow_cauldron" => near(&["base:cauldron", AIR]),
-        // Base's rail (`mc_set.rs`) in Minecraft's shape; powered, detector and activator rails
-        // are plain ones for now.
-        "rail" | "powered_rail" | "detector_rail" | "activator_rail" => {
+        // Base's powered rail (`mc_set.rs`), red and lit while powered, as Bliss draws it.
+        "powered_rail" => {
+            let shape = s.prop("shape").unwrap_or("north_south");
+            let power = if s.prop("powered") == Some("true") { "on" } else { "off" };
+            (
+                vec![format!("base:powered_rail[shape={shape},power={power}]"), "base:powered_rail".into(), "base:rail".into(), AIR.into()],
+                true,
+            )
+        }
+        // Base's rail (`mc_set.rs`) in Minecraft's shape; detector and activator rails are plain
+        // ones for now.
+        "rail" | "detector_rail" | "activator_rail" => {
             let shape = s.prop("shape").unwrap_or("north_south");
             (vec![format!("base:rail[shape={shape}]"), "base:rail".into(), AIR.into()], n == "rail")
         }
@@ -827,7 +836,12 @@ mod tests {
             block("minecraft:rail[shape=north_east,waterlogged=false]"),
             (vec!["base:rail[shape=north_east]".into(), "base:rail".into(), AIR.into()], true)
         );
-        assert_eq!(block("minecraft:powered_rail[powered=true,shape=ascending_west]").0[0], "base:rail[shape=ascending_west]");
+        assert_eq!(
+            block("minecraft:powered_rail[powered=true,shape=ascending_west]").0[0],
+            "base:powered_rail[shape=ascending_west,power=on]"
+        );
+        assert_eq!(block("minecraft:powered_rail[powered=false,shape=east_west]").0[0], "base:powered_rail[shape=east_west,power=off]");
+        assert_eq!(block("minecraft:detector_rail[powered=true,shape=north_south]").0[0], "base:rail[shape=north_south]");
         assert_eq!(block("minecraft:tube_coral_wall_fan[facing=east,waterlogged=true]").0[0], "base:tube_coral_wall_fan");
         assert_eq!(block("minecraft:sea_pickle[pickles=3,waterlogged=true]").0[0], "base:sea_pickle");
         assert_eq!(block("minecraft:redstone_wire[east=side,north=none,power=0,south=none,west=side]").0[0], "base:redstone[down=true]");
