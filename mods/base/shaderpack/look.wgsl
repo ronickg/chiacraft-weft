@@ -4896,6 +4896,9 @@ const OPT_FOG_STRENGTH: u32 = 169u;
 fn fog_strength() -> f32 {
     return look_opt(OPT_FOG_STRENGTH, 1.0);
 }
+// `base:fx_motion_blur` (slot 170; Shader settings' lens rows, 12-05): 0 off, 1 low, 2 on, read by the
+// screen sharpening to stay off what the blur softened (`motion_blur_keep`, post.wgsl).
+const OPT_MOTION_BLUR: u32 = 170u;
 // `base:look_atm_multi`: the sky's multiple scattering's background as a multiple of Bliss's (`atm_multi_k`).
 const OPT_ATM_MULTI: u32 = 105u;
 // `base:look_atm_bg`: the drawn sky's and the sky straight down's background alone, as a multiple
@@ -6284,6 +6287,8 @@ fn bliss_saturate(t: vec3<f32>) -> vec3<f32> {
 }
 // Off while the sharpening reads the picture before Bliss's saturation (`base:look_sharpen_first` 1).
 var<private> FINISH_SATURATE: bool = true;
+// The share of the screen sharpening this pixel keeps (`motion_blur_keep`, post.wgsl): 1 but under motion blur.
+var<private> SHARPEN_KEEP: f32 = 1.0;
 fn finish_picture(c_in: vec3<f32>) -> vec3<f32> {
     // Debug view 6 (`base:look_debug`): the night's rods as Bliss's chain sees this view: r the
     // Purkinje's strength, g the rods' mean / 0.08 (its cap), b the exposure / 2.
