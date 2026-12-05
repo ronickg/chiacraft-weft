@@ -28,7 +28,7 @@ fn apply(p: PostPixel) -> vec4<f32> {
 // far side of a silhouette counts little, so beams don't bleed over trunks (Bliss's way: a
 // depth-aware filter over the fog's dither before anything else reads it).
 fn vol_filtered(p: PostPixel, n: i32) -> vec3<f32> {
-    let low = textures[p.low - 1u];
+    let low = textures[render_target(p.low - 1u)];
     let dims = vec2<i32>(textureDimensions(low));
     let f = p.uv * vec2<f32>(dims) - 0.5;
     let base = vec2<i32>(floor(f)) - vec2(n / 2 - 1);

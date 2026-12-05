@@ -41,7 +41,7 @@ fn apply(p: PostPixel) -> vec4<f32> {
 // The half-size share kept at this pixel from the `n` x `n` texels round it (4, or 2 at Low) on its
 // own surface: any such block holds each of the start turns once, so their average has no grain.
 fn far_ao_filtered(p: PostPixel, n: i32) -> f32 {
-    let low = textures[p.low - 1u];
+    let low = textures[render_target(p.low - 1u)];
     let dims = vec2<i32>(textureDimensions(low));
     let f = p.uv * vec2<f32>(dims) - 0.5;
     let base = vec2<i32>(floor(f)) - vec2(n / 2 - 1);

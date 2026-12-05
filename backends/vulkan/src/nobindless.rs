@@ -24,6 +24,24 @@ pub const LAYER_BITS: u32 = 8;
 pub const LAYERS: u32 = 1 << LAYER_BITS;
 pub const LAYER_MASK: u32 = LAYERS - 1;
 
+/// The block page (`Paged::blocks`): handles from `BLOCK_BASE` up are its layers, read from its
+/// own binding (set 0, binding 1), and the shared pages stop below it (`BLOCK_SLOT`). Handles stay
+/// in 16 bits (some shaders pack two), so it holds `BLOCK_LAYERS` (0xFFFF stays free).
+pub const BLOCK_BASE: u32 = 0xF800;
+pub const BLOCK_SLOT: u32 = BLOCK_BASE >> LAYER_BITS;
+pub const BLOCK_LAYERS: u32 = 0xFFFF - BLOCK_BASE;
+/// The block page's binding in the WGSL's group 0 (1 to 4 are the samplers, a set of their own);
+/// the SPIR-V puts it at set 0, binding 1 (`block_binding`).
+pub const BLOCK_WGSL_BINDING: u32 = 5;
+
+/// The SPIR-V writer's binding for the block page (`BLOCK_WGSL_BINDING` to set 0, binding 1).
+pub fn block_binding(map: &mut naga::back::spv::BindingMap) {
+    map.insert(
+        naga::ResourceBinding { group: 0, binding: BLOCK_WGSL_BINDING },
+        naga::back::spv::BindingInfo { descriptor_set: 0, binding: 1, binding_array_size: None },
+    );
+}
+
 /// What the device allows: how many pages set 0 holds and in which stages subgroup ballots run.
 #[derive(Clone, Copy, Debug)]
 pub struct Paged {
@@ -33,6 +51,10 @@ pub struct Paged {
     pub switched: u32,
     pub fragment_subgroups: bool,
     pub compute_subgroups: bool,
+    /// The block textures in one page of their own, bound directly (set 0, binding 1): a sample
+    /// whose handle is one of its layers reads it there, at a constant binding, before any
+    /// switch or loop (on the A22 terrain's switch was ~33 ms of a 77 ms frame).
+    pub blocks: bool,
 }
 
 impl Paged {
@@ -84,6 +106,19 @@ pub fn rewrite(module: &Module, info: &ModuleInfo, stage: ShaderStage, paged: Pa
     let u32_ty = m
         .types
         .insert(Type { name: None, inner: TypeInner::Scalar(Scalar::U32) }, Span::UNDEFINED);
+    let blocks = paged.blocks.then(|| {
+        m.global_variables.append(
+            naga::GlobalVariable {
+                name: Some("blocks".into()),
+                space: naga::AddressSpace::Handle,
+                binding: Some(naga::ResourceBinding { group: 0, binding: BLOCK_WGSL_BINDING }),
+                ty: image,
+                init: None,
+                memory_decorations: Default::default(),
+            },
+            Span::UNDEFINED,
+        )
+    });
 
     let waterfall = paged.subgroups(stage);
     let mut direct = [0u32; 2];
@@ -118,6 +153,13 @@ pub fn rewrite(module: &Module, info: &ModuleInfo, stage: ShaderStage, paged: Pa
         }
     }
     let uniform_args = uniform_args(module, info);
+    // `render_target(i)` (common.wgsl): an index the shader marks as a render target's.
+    let targets: std::collections::HashSet<Handle<naga::Function>> = module
+        .functions
+        .iter()
+        .filter(|(_, f)| f.name.as_deref() == Some("render_target"))
+        .map(|(h, _)| h)
+        .collect();
     let handles: Vec<_> = m.functions.iter().map(|(h, _)| h).collect();
     for h in handles {
         let fi = &info[h];
@@ -125,7 +167,7 @@ pub fn rewrite(module: &Module, info: &ModuleInfo, stage: ShaderStage, paged: Pa
         let mut f = std::mem::take(&mut m.functions[h]);
         let mut none = [0u32; 2];
         let count = if reach.contains(&h) { &mut direct } else { &mut none };
-        let r = rewrite_function(&mut f, fi, args, &mut m, textures, u32_ty, waterfall, paged.switched, count);
+        let r = rewrite_function(&mut f, fi, args, &targets, &mut m, textures, blocks, u32_ty, waterfall, paged.switched, count);
         m.functions[h] = f;
         r.map_err(|e| format!("{}: {e}", module.functions[h].name.as_deref().unwrap_or("?")))?;
     }
@@ -134,7 +176,7 @@ pub fn rewrite(module: &Module, info: &ModuleInfo, stage: ShaderStage, paged: Pa
         let mut f = std::mem::take(&mut m.entry_points[i].function);
         let mut none = [0u32; 2];
         let count = if m.entry_points[i].stage == stage { &mut direct } else { &mut none };
-        let r = rewrite_function(&mut f, fi, &[], &mut m, textures, u32_ty, waterfall, paged.switched, count);
+        let r = rewrite_function(&mut f, fi, &[], &targets, &mut m, textures, blocks, u32_ty, waterfall, paged.switched, count);
         m.entry_points[i].function = f;
         r.map_err(|e| format!("{}: {e}", m.entry_points[i].name))?;
     }
@@ -234,10 +276,12 @@ enum Index {
     Const(u32),
 }
 
-/// One read of the table to rewrite: its index and whether it can differ between invocations.
+/// One read of the table to rewrite: its index, whether it can differ between invocations, and
+/// whether the shader marks it as a render target's (`render_target(i)`).
 struct Site {
     index: Index,
     varies: bool,
+    target: bool,
 }
 
 /// Rewrites `f`: its expressions rebuilt in a new arena, each read's new expressions put just
@@ -247,8 +291,10 @@ fn rewrite_function(
     f: &mut naga::Function,
     fi: &FunctionInfo,
     uniform_args: &[bool],
+    targets: &std::collections::HashSet<Handle<naga::Function>>,
     m: &mut Module,
     textures: Handle<naga::GlobalVariable>,
+    blocks: Option<Handle<naga::GlobalVariable>>,
     u32_ty: Handle<Type>,
     waterfall: bool,
     switched: u32,
@@ -285,7 +331,11 @@ fn rewrite_function(
                 Index::Expr(i) => !uniform(f, fi, i, uniform_args),
                 Index::Const(_) => false,
             };
-            sites.insert(h, Site { index, varies });
+            let target = match index {
+                Index::Expr(i) => matches!(f.expressions[i], Expression::CallResult(c) if targets.contains(&c)),
+                Index::Const(_) => false,
+            };
+            sites.insert(h, Site { index, varies, target });
         }
     }
 
@@ -320,7 +370,15 @@ fn rewrite_function(
             _ => unreachable!(),
         };
         let mut block = Block::new();
-        let first = new.len();
+        let mut first = new.len();
+        // The switch's slots hold the world's mipmapped pages (`pages::SlotKind`). Any read can
+        // reach them: samples through any sampler (the sky's sun and moon through a clamp one),
+        // loads and queries too (parallax's `pom_height` loads block textures); read directly
+        // with a varying index they took the A22's frames to ~1 s (fe2ab05da, 3916bd1d5). Only a
+        // read the shader marks as a render target's (`render_target(i)`) never reaches those
+        // pages, so a switch would only reach its default case: those read directly (on the A22
+        // post's switches cost 15 s of its first start for nothing).
+        let switchable = !site.target;
         let mut add = |e: Expression| new.append(e, Span::UNDEFINED);
         let idx = match site.index {
             Index::Const(c) => add(lit(c)),
@@ -338,12 +396,15 @@ fn rewrite_function(
         let page = add(Expression::Binary { op: BinaryOperator::ShiftRight, left: idx, right: bits });
         let layer = add(Expression::Binary { op: BinaryOperator::And, left: idx, right: mask });
         let in_loop = waterfall && site.varies;
-        let in_switch = !waterfall && site.varies && switched > 0;
+        let in_switch = !waterfall && site.varies && switched > 0 && switchable;
         if site.varies && !waterfall && !in_switch {
             direct[usize::from(matches!(user, Expression::ImageQuery { .. }))] += 1;
         }
-        // Implicit gradients, taken before the loop or switch.
-        if (in_loop || in_switch)
+        // The block page (`Paged::blocks`) holds block textures, which any read but a render
+        // target's may reach, as the switch's slots do.
+        let blocky = blocks.filter(|_| switchable);
+        // Implicit gradients, taken before the loop, switch or block page's branch.
+        if (in_loop || in_switch || blocky.is_some())
             && let Expression::ImageSample { coordinate, level, gather: None, .. } = &mut user
         {
             let coordinate = *coordinate;
@@ -366,6 +427,46 @@ fn rewrite_function(
                 }
                 _ => {}
             }
+        }
+        // A handle from `BLOCK_BASE` up: that layer of the block page, at its own binding; the
+        // rest of the read below runs only for other handles.
+        let mut outer = Block::new();
+        let mut in_blocks = None;
+        if let Some(blocks) = blocky {
+            emit(&mut outer, &new, first);
+            let at = new.len();
+            let base = new.append(lit(BLOCK_BASE), Span::UNDEFINED);
+            let cond = new.append(Expression::Binary { op: BinaryOperator::GreaterEqual, left: idx, right: base }, Span::UNDEFINED);
+            emit(&mut outer, &new, at);
+            let ty = match &fi[h].ty {
+                TypeResolution::Handle(t) => *t,
+                TypeResolution::Value(inner) => m
+                    .types
+                    .insert(Type { name: None, inner: inner.clone() }, Span::UNDEFINED),
+            };
+            let local = f
+                .local_variables
+                .append(naga::LocalVariable { name: None, ty, init: None }, Span::UNDEFINED);
+            let pointer = new.append(Expression::LocalVariable(local), Span::UNDEFINED);
+            let at = new.len();
+            let image = new.append(Expression::GlobalVariable(blocks), Span::UNDEFINED);
+            let layer = new.append(Expression::Binary { op: BinaryOperator::Subtract, left: idx, right: base }, Span::UNDEFINED);
+            let mut read = user.clone();
+            match &mut read {
+                Expression::ImageSample { image: i, array_index, .. } | Expression::ImageLoad { image: i, array_index, .. } => {
+                    *i = image;
+                    *array_index = Some(layer);
+                }
+                // Every layer of the page has the same size and mip count.
+                Expression::ImageQuery { image: i, .. } => *i = image,
+                _ => unreachable!(),
+            }
+            let read = new.append(read, Span::UNDEFINED);
+            let mut accept = Block::new();
+            emit(&mut accept, &new, at);
+            accept.push(Statement::Store { pointer, value: read }, Span::UNDEFINED);
+            in_blocks = Some((cond, accept, pointer));
+            first = new.len();
         }
         let set_image = |user: &mut Expression, image: Handle<Expression>| match user {
             Expression::ImageSample { image: i, array_index, .. } | Expression::ImageLoad { image: i, array_index, .. } => {
@@ -409,7 +510,7 @@ fn rewrite_function(
             block.push(Statement::Switch { selector: page, cases }, Span::UNDEFINED);
             Expression::Load { pointer }
         } else if !in_loop {
-            let image = add(Expression::Access { base: global, index: page });
+            let image = new.append(Expression::Access { base: global, index: page }, Span::UNDEFINED);
             set_image(&mut user, image);
             emit(&mut block, &new, first);
             user
@@ -442,6 +543,17 @@ fn rewrite_function(
             body.push(Statement::If { condition: mine, accept, reject: Block::new() }, Span::UNDEFINED);
             block.push(Statement::Loop { body, continuing: Block::new(), break_if: None }, Span::UNDEFINED);
             Expression::Load { pointer }
+        };
+        let replaced = match in_blocks {
+            Some((condition, accept, pointer)) => {
+                let value = new.append(replaced, Span::UNDEFINED);
+                emit(&mut block, &new, value.index());
+                block.push(Statement::Store { pointer, value }, Span::UNDEFINED);
+                outer.push(Statement::If { condition, accept, reject: block }, Span::UNDEFINED);
+                block = outer;
+                Expression::Load { pointer }
+            }
+            None => replaced,
         };
         let r = new.append(replaced, Span::UNDEFINED);
         map.push(r);
