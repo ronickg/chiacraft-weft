@@ -86,6 +86,19 @@ pub fn mc_121_look() -> bool {
     mc_121() || mc_look()
 }
 
+/// chiacraft: fast leaves (`core:fast_leaves`, base's Phone preset): leaf cubes drawn opaque, their
+/// holes filled with the leaves' own dark colour, as Minecraft's and Luanti's Fast leaves. A
+/// `discard` turns off a tiled GPU's early depth test and hidden-surface removal (Mali's FPK) for
+/// the whole draw. Read as terrain is meshed (`client::mesher`); a change remeshes the world
+/// (`client::world::World::schedule_meshing`).
+pub fn fast_leaves() -> bool {
+    static ID: OnceLock<Option<u32>> = OnceLock::new();
+    !mc_look()
+        && ID
+            .get_or_init(|| crate::config::try_by_name("core:fast_leaves"))
+            .is_some_and(|id| crate::config::get(id) != 0.0)
+}
+
 /// chiacraft: leaves as Minecraft's fancy leaves (`client::mesher`, `assets::dark_leaf_mips`): the
 /// test switch `core:mc_leaves` or the Minecraft look (`mc_look`). Read as terrain is meshed and
 /// as textures load: base reloads the assets when the look changes.

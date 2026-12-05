@@ -459,7 +459,12 @@ fn opaque_color(in: VOut) -> vec4<f32> {
     let du = dpdx(in.uv);
     let dv = dpdy(in.uv);
     let nuv = nearest_uv(in.size, in.uv, du, dv);
-    let albedo = sample(in, nuv, du, dv);
+    var albedo = sample(in, nuv, du, dv);
+    // chiacraft, fast leaves (`core:fast_leaves`): a leaf cube drawn opaque fills its holes with
+    // the leaves' own dark colour (`backed_hole`), with no discard.
+    if albedo.a < 0.5 {
+        albedo = backed_hole(in, nuv);
+    }
     clip_dry_liquid(in);
     return vec4(shade(in, albedo).rgb, 1.0);
 }

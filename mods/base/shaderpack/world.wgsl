@@ -2484,7 +2484,14 @@ fn opaque(in: VOut) -> vec4<f32> {
     let dv = dpdy(in.uv) * mip_scale();
     let nuv = nearest_uv(in.size, pom_uv(in, du, dv), du, dv);
     mat_place(in, nuv, du, dv);
-    let albedo = far_flat(in, with_overlay(in, sample(in, nuv, du, dv), nuv, du, dv));
+    var albedo = with_overlay(in, sample(in, nuv, du, dv), nuv, du, dv);
+    // Fast leaves (`core:fast_leaves`, the Phone preset): a leaf cube drawn opaque fills its holes
+    // with the leaves' own dark colour (`backed_hole`), with no discard (it turns off a tiled GPU's
+    // early depth test and hidden-surface removal for the whole draw).
+    if albedo.a < 0.5 {
+        albedo = backed_hole(in, nuv);
+    }
+    albedo = far_flat(in, albedo);
     return vec4(shade(in, albedo).rgb, mirror_alpha(in, albedo.rgb));
 }
 
