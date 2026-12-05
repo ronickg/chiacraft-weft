@@ -1159,6 +1159,7 @@ video.base.developer.knob = {0}
 video.base.developer.value = {0}
 command.base.developer_menu.on = экран разработчика включён (вкладка «Разработчик» в Видео)
 command.base.developer_menu.off = экран разработчика выключен
+command.base.gpu_flag.set = {0} = {1}: применится при следующем запуске
 video.base.hdr = HDR-мир
 video.base.hdr.what = Свет ярче белого, со свечением и плавной экспозицией (после перезапуска)
 video.base.aa = Сглаживание
