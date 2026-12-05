@@ -2150,20 +2150,9 @@ fn cs_trace(@builtin(global_invocation_id) id: vec3<u32>) {
             // over the sun's disc as the front sun's (`rt_sun_soft`, its own jitter): one ray to the
             // disc's middle, with the exact alpha cut, lit the same few texels every frame and none
             // round them, a standing speckle on the leaves that TAA keeps (RTX parity d152).
-            // `base:look_pt_sss_walk` (155, 0 as made): the ray starts from a point walked inside the
-            // block, new each frame, a quarter block (x the setting) either way in the face's plane
-            // and up to a quarter in: a leaves block is a volume of leaves, light through it spreads
-            // (RTX Remix walks its leaves' 0.75 slab), and the frames average it over that patch. From
-            // just behind the face a straight line of holes through the cube leaves behind lit the
-            // same texel every frame, too narrow for the sun's disc to move (d153-d154).
-            var back_o = h.rel - lift;
-            let walk = sss_walk();
-            if walk > 0.0 {
-                let u = pt_noise(px + vec2(71.0, 13.0));
-                let t1 = normalize(cross(ng, select(vec3(0.0, 1.0, 0.0), vec3(1.0, 0.0, 0.0), abs(ng.y) > 0.9)));
-                let t2 = cross(ng, t1);
-                back_o += ((t1 * (u.x - 0.5) + t2 * (u.y - 0.5)) * 0.5 - ng * pt_noise(px + vec2(5.0, 83.0)).x * 0.25) * walk;
-            }
+            // From just behind the face (a walk inside the block, `look_pt_sss_walk`, was tried at
+            // d153-d154 and taken out 12-05: 0 as made stayed).
+            let back_o = h.rel - lift;
             let back = rt_sun_soft(back_o, -ng, l, false, sun_cone(), px + vec2(17.0, 29.0), false) * cloud_shadow(h.rel);
             if max(back.r, max(back.g, back.b)) > 0.0 {
                 if sss_remix {

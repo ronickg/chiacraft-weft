@@ -549,10 +549,6 @@ fn sun_cone() -> f32 {
     let k = fantasy_opt(OPT_SUN_CONE);
     return select(0.012, k * 0.001, k > 0.0);
 }
-// `base:look_pt_sss_walk` (option 155): how far the path tracer's subsurface back-ray starts inside
-// the block, in quarter blocks (0 as made: just behind the face).
-const OPT_PT_SSS_WALK: u32 = 155u;
-fn sss_walk() -> f32 { return fantasy_opt(OPT_PT_SSS_WALK); }
 // `base:look_pt_cutout_drawn` (option 157, 1 as made): the path tracer's test of a drawn surface takes a
 // cutout (leaves, plants) where the world drew it (the prelude's `RT_CUTOUT_AT`); 0 the ray's own texel.
 const OPT_PT_CUTOUT_DRAWN: u32 = 157u;
