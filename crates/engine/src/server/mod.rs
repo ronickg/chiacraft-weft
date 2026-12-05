@@ -318,7 +318,22 @@ pub struct Server {
     did_checks: (Sender<admission::DidChecked>, Receiver<admission::DidChecked>),
     /// Per dimension, cubes kept loaded with no player near (`forced`), by ticket key.
     forced: Vec<forced::Tickets>,
+    /// chiacraft (lodstall, 12-05): whole lists of saved far columns still being sent, a few
+    /// regions a tick (`send_lod_sweep`).
+    lod_sweeps: Vec<LodSweep>,
 }
+
+/// chiacraft (lodstall, 12-05): a dimension's whole list of saved far columns on its way to the
+/// players there after a rebuild: the regions still to send, the farthest first in the list.
+struct LodSweep {
+    dim: u32,
+    regions: Vec<glam::IVec2>,
+    first: bool,
+}
+
+/// chiacraft (lodstall): a tick's time for building and sending far column regions; one region at
+/// least (a quarter million map lookups, about 10-30 ms on the laptop).
+const LOD_SWEEP_BUDGET: Duration = Duration::from_millis(8);
 
 /// Handle the client side uses to reach a running server thread.
 pub struct ServerHandle {
@@ -661,6 +676,7 @@ impl Server {
             gen_rx,
             incoming,
             backlog: Default::default(),
+            lod_sweeps: Vec::new(),
             wanted: FxHashSet::default(),
             storage: storage.map(|s| Arc::new(Mutex::new(s))),
             shared,
@@ -716,6 +732,7 @@ impl Server {
         self.handle_messages(c);
         self.finish_joins(c);
         self.send_lod_changes();
+        self.send_lod_sweep();
         self.sync_players(c);
     }
 
@@ -817,6 +834,7 @@ impl Server {
         if self.tick % 20 == 0 {
             self.send_lod_changes();
         }
+        self.send_lod_sweep();
         lap(1, &self.shared);
 
         // Every region of every dimension is independent: tick them all in parallel. A frozen
@@ -1330,13 +1348,15 @@ impl Server {
             .collect();
         for (dim, all, cols) in changed {
             if all {
-                // chiacraft (lod-ab, 11-28): the whole list in parts, each sent as it is copied,
-                // with the lock held. Copied whole first, the 411,610-chunk
-                // import's 105 million columns asked for one 7.6 GB block and the game died (g3c).
+                // chiacraft (lod-ab, 11-28): the whole list in parts, each sent as it is copied.
+                // Copied whole first, the 411,610-chunk import's 105 million columns asked for one
+                // 7.6 GB block and the game died (g3c).
                 // chiacraft (join-speed, 12-03): a region a part, nearest the players' first one
-                // first (`DimTops::for_each_region`), so a part fills whole blocks of the client's
+                // first (`DimTops::regions_near`), so a part fills whole blocks of the client's
                 // store instead of touching all of them.
-                let tops = &s.lod[dim as usize];
+                // chiacraft (lodstall, 12-05): a few regions a tick (`send_lod_sweep`). All in this
+                // tick, the server thread built and sent an import's 92 million columns for
+                // minutes (laptop lfi_c3: no chat, /tp or saves from 800 s to past 1000 s).
                 let near = self
                     .players
                     .iter()
@@ -1346,14 +1366,14 @@ impl Server {
                         let pos = d.entity(p.entity).map_or(DVec3::ZERO, |e| e.pos);
                         glam::IVec2::new(pos.x.floor() as i32, pos.z.floor() as i32)
                     });
-                let mut sent = 0usize;
-                tops.for_each_region(near, |part| {
-                    self.send_lod_part(dim, sent == 0, part);
-                    sent += 1;
-                });
-                if sent == 0 {
-                    self.send_lod_part(dim, true, Vec::new());
-                }
+                let mut regions = s.lod[dim as usize].regions_near(near);
+                regions.reverse();
+                self.lod_sweeps.retain(|w| w.dim != dim);
+                self.lod_sweeps.push(LodSweep { dim, regions, first: true });
+                log::info!(
+                    "saved far columns of dimension {dim}: the whole list to send, {} regions",
+                    self.lod_sweeps.last().map_or(0, |w| w.regions.len())
+                );
                 continue;
             }
             let cols = lod_columns(cols.iter());
@@ -1367,6 +1387,52 @@ impl Server {
             }
         }
         drop(s);
+    }
+
+    /// chiacraft (lodstall, 12-05): the whole lists of saved far columns on their way
+    /// (`lod_sweeps`), regions for `LOD_SWEEP_BUDGET` a tick, each part sent as it is built. The
+    /// storage is only tried: a save holding it puts the sweep off a tick. Columns that change
+    /// meanwhile go out as changes (`send_lod_changes`); their region, if still to come, carries
+    /// them as they are then.
+    fn send_lod_sweep(&mut self) {
+        if self.lod_sweeps.is_empty() {
+            return;
+        }
+        let Some(storage) = self.storage.clone() else {
+            self.lod_sweeps.clear();
+            return;
+        };
+        let Some(s) = storage.try_lock() else { return };
+        let t = Instant::now();
+        let mut sweeps = std::mem::take(&mut self.lod_sweeps);
+        for w in &mut sweeps {
+            let Some(tops) = s.lod.get(w.dim as usize) else {
+                w.regions.clear();
+                continue;
+            };
+            if w.first && w.regions.is_empty() {
+                self.send_lod_part(w.dim, true, Vec::new());
+                w.first = false;
+            }
+            while let Some(r) = w.regions.pop() {
+                let part = tops.region_part(r);
+                if !part.is_empty() || w.first {
+                    self.send_lod_part(w.dim, w.first, part);
+                    w.first = false;
+                }
+                if t.elapsed() >= LOD_SWEEP_BUDGET {
+                    break;
+                }
+            }
+            if w.regions.is_empty() {
+                log::info!("saved far columns of dimension {}: the whole list sent", w.dim);
+            }
+            if t.elapsed() >= LOD_SWEEP_BUDGET {
+                break;
+            }
+        }
+        sweeps.retain(|w| !w.regions.is_empty() || w.first);
+        self.lod_sweeps = sweeps;
     }
 
     /// One part of a dimension's whole list of saved far columns (`send_lod_changes`), to the
