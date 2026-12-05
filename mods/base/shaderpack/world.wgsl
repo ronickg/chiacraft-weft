@@ -1164,6 +1164,16 @@ fn shade_soft_lit(in: VOut, albedo_in: vec4<f32>, soft: f32) -> vec4<f32> {
         let e = textureSampleLevel(textures[in.glow], nearest_clamp, in.uv, 0.0).r;
         light = max(light, select(pow(in.tint, vec3(2.2)), vec3(1.0), in.overlay != 0u) * e * 1.7);
     }
+    // There, a glowing texel lights its own face as a block light of `base:look_glow_core` would
+    // (Bliss's curve and autoBrightness, `bliss_block_light`): a small core, not a lamp. The dim
+    // glowers (foxfire, goblin's gold, glow mycena: light 2-3) took only their own, 0.5 % of a
+    // torch's, and all but vanished at a new moon (gp_proof, 12-04); a brighter face keeps its own.
+    let core = clamp(fantasy_opt(OPT_GLOW_CORE), 0.0, 15.0);
+    if in.glow != 0xffffffffu && land_from_sky() && core > 0.0 {
+        let e = textureSampleLevel(textures[in.glow], nearest_clamp, in.uv, 0.0).r;
+        let own = bliss_block_light(vec3(core / 15.0)) / vec3(1.0, 0.75, 0.65);
+        light = max(light, select(pow(in.tint, vec3(2.2)), vec3(1.0), in.overlay != 0u) * own * e);
+    }
     var lit: vec4<f32>;
     if slot_shader(in) == 0u {
         lit = vec4(albedo.rgb * light, albedo.a);

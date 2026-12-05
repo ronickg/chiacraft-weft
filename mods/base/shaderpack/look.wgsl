@@ -459,6 +459,7 @@ const OPT_RAIN_AIR_SUN: u32 = 164u;
 // The cloud shadow from its map (`bc_map_on`; `base:look_cloud_shadow_map`, 0.5 off for the A/B).
 const OPT_CLOUD_SHADOW_MAP: u32 = 165u;
 const OPT_FRAME_LOOK_PARTS: u32 = 166u;
+const OPT_GLOW_CORE: u32 = 168u;
 const RAIN_CLOUD_SUN: f32 = 0.1;
 const RAIN_AIR_SUN: f32 = 0.5;
 fn rain_sun_k(opt: u32, made: f32) -> f32 {
@@ -2765,7 +2766,7 @@ fn screen_shade_at(rel: vec3<f32>, filtered: bool) -> f32 {
     var weight = 0.0;
     for (var k = 0; k < 4; k++) {
         let o = vec2(k % 2, k / 2);
-        let t = textureLoad(textures[index], clamp(base + o, vec2(0), vec2<i32>(size) - 1), 0);
+        let t = textureLoad(textures[render_target(index)], clamp(base + o, vec2(0), vec2<i32>(size) - 1), 0);
         let bilinear = select(1.0 - f.x, f.x, o.x == 1) * select(1.0 - f.y, f.y, o.y == 1);
         let near = exp(-abs(t.g - a.w) / (0.04 * a.w + 0.05));
         sum += t.r * bilinear * near;
