@@ -20,6 +20,9 @@ mod stream;
 #[cfg(feature = "streamline")]
 mod streamline;
 mod upscale;
+// chiacraft (no-bindless-phones): textures in pages and rewritten shaders where descriptor indexing is missing.
+pub mod nobindless;
+mod pages;
 
 const FRAMES: usize = 2;
 /// Set 0 has the textures, 1 each draw's buffers, this one the samplers.
@@ -27,6 +30,8 @@ const SAMPLER_SET: u32 = 2;
 /// Timestamp queries per frame: start, after uploads, marks, end.
 const MAX_MARKS: u32 = 32;
 const DEPTH_FORMAT: vk::Format = vk::Format::D32_SFLOAT;
+/// chiacraft (no-bindless-phones): the low slots a varying page read switches over on Arm.
+const ARM_SWITCHED: u32 = 32;
 
 struct Buffer {
     raw: vk::Buffer,
@@ -44,6 +49,12 @@ struct Texture {
     index: u32,
     /// What it was made for (an upscaler is told: `upscale`).
     usage: vk::ImageUsageFlags,
+    /// chiacraft (no-bindless-phones): its layer of `image`, which is a shared page's when
+    /// `shared` (its `view` then that layer's alone, its `alloc` the page's, held there); a page of
+    /// its own has `array_view`, the view its page slot shows (null otherwise).
+    layer: u32,
+    shared: bool,
+    array_view: vk::ImageView,
 }
 
 struct Pipeline {
@@ -57,6 +68,10 @@ struct Pipeline {
 enum Deferred {
     Buffer(vk::Buffer, Allocation),
     Texture(vk::Image, vk::ImageView, Allocation, u32),
+    /// chiacraft (no-bindless-phones): a texture's layer view, and the page slot and layer it frees.
+    Layer(vk::ImageView, u32, u32),
+    /// A page of its own: image, view, array view, memory, slot.
+    OwnPage(vk::Image, vk::ImageView, vk::ImageView, Allocation, u32),
     Pipeline(vk::Pipeline, vk::PipelineLayout, vk::DescriptorSetLayout),
     Accel(vk::AccelerationStructureKHR, vk::Buffer, Allocation),
 }
@@ -100,9 +115,24 @@ enum Early {
 }
 
 enum Upload {
-    Buffer { src: (u32, u64), dst: u32, offset: u64, size: u64 },
-    Texture { src: (u32, u64), dst: u32, mip: u32 },
+    Buffer {
+        src: (u32, u64),
+        dst: u32,
+        offset: u64,
+        size: u64,
+    },
+    Texture {
+        src: (u32, u64),
+        dst: u32,
+        mip: u32,
+    },
     InitTexture(u32),
+    /// chiacraft (no-bindless-phones): a new page's layers (and mips) made readable.
+    InitPage {
+        image: vk::Image,
+        layers: u32,
+        mips: u32,
+    },
 }
 
 struct Swapchain {
@@ -214,6 +244,9 @@ pub struct VulkanBackend {
     global_layout: vk::DescriptorSetLayout,
     global_pool: vk::DescriptorPool,
     global_set: vk::DescriptorSet,
+    /// chiacraft (no-bindless-phones): the textures' pages, where the GPU has no descriptor
+    /// indexing; `global_set` is then the set of the frame being recorded.
+    pages: Option<pages::Pages>,
     sampler_layout: vk::DescriptorSetLayout,
     sampler_pool: vk::DescriptorPool,
     sampler_set: vk::DescriptorSet,
@@ -235,6 +268,9 @@ pub struct VulkanBackend {
     device_memory_mb: u64,
     queries: vk::QueryPool,
     ts_period: f32,
+    /// chiacraft (no-bindless-phones): the device's limit on a compute workgroup's invocations
+    /// (384 on the Mali-G52), checked when a compute pipeline is made.
+    max_invocations: u32,
     gpu_times: Vec<f32>,
     /// Where `begin_frame`'s and `end_frame`'s time goes (waiting for the GPU, `vkAcquireNextImageKHR`,
     /// recording, `vkQueueSubmit`, `vkQueuePresentKHR`), logged each second (`log_submit`):
@@ -534,8 +570,14 @@ impl VulkanBackend {
                 .collect();
             let has_ext = |name: &std::ffi::CStr| available.iter().any(|e| e.as_c_str() == name);
             let mut required = vec![khr::swapchain::NAME];
-            if api.min(props.api_version) < vk::API_VERSION_1_2 {
-                required.extend([ext::descriptor_indexing::NAME, ext::scalar_block_layout::NAME]);
+            // chiacraft (no-bindless-phones): descriptor indexing is asked for only where the GPU
+            // has it; without it the textures go in pages (`pages.rs`).
+            let old_api = api.min(props.api_version) < vk::API_VERSION_1_2;
+            if old_api {
+                required.push(ext::scalar_block_layout::NAME);
+                if has_ext(ext::descriptor_indexing::NAME) {
+                    required.push(ext::descriptor_indexing::NAME);
+                }
             }
             let missing: Vec<_> = required
                 .iter()
@@ -576,9 +618,6 @@ impl VulkanBackend {
             let images = indexing
                 .max_per_stage_descriptor_update_after_bind_sampled_images
                 .min(indexing.max_descriptor_set_update_after_bind_sampled_images);
-            if images < MAX_TEXTURES {
-                return Err(Error(format!("{device_name} can bind {images} textures at once, the game needs {MAX_TEXTURES}")));
-            }
 
             let mut has16 = vk::PhysicalDevice16BitStorageFeatures::default();
             let mut has_indexing = vk::PhysicalDeviceDescriptorIndexingFeatures::default();
@@ -589,24 +628,75 @@ impl VulkanBackend {
                 .push_next(&mut has_scalar);
             instance.get_physical_device_features2(pdev, &mut has);
             let base = has.features;
-            let missing: Vec<&str> = [
+            // chiacraft (no-bindless-phones): the bindless table where the GPU can hold it,
+            // pages otherwise (Mali-G52, Adreno 610: Vulkan 1.1 with no descriptor indexing).
+            let bindless = (!old_api || has_ext(ext::descriptor_indexing::NAME))
+                && images >= MAX_TEXTURES
+                && [
+                    has_indexing.runtime_descriptor_array,
+                    has_indexing.descriptor_binding_partially_bound,
+                    has_indexing.descriptor_binding_sampled_image_update_after_bind,
+                    has_indexing.shader_sampled_image_array_non_uniform_indexing,
+                ]
+                .iter()
+                .all(|&f| f != vk::FALSE)
+                && std::env::var("WEFT_PAGED_TEXTURES").is_err();
+            let mut needed = vec![
                 ("drawIndirectFirstInstance", base.draw_indirect_first_instance),
                 ("samplerAnisotropy", base.sampler_anisotropy),
                 ("shaderInt16", base.shader_int16),
                 ("storageBuffer16BitAccess", has16.storage_buffer16_bit_access),
-                ("runtimeDescriptorArray", has_indexing.runtime_descriptor_array),
-                ("descriptorBindingPartiallyBound", has_indexing.descriptor_binding_partially_bound),
-                ("descriptorBindingSampledImageUpdateAfterBind", has_indexing.descriptor_binding_sampled_image_update_after_bind),
-                ("shaderSampledImageArrayNonUniformIndexing", has_indexing.shader_sampled_image_array_non_uniform_indexing),
                 ("scalarBlockLayout", has_scalar.scalar_block_layout),
-            ]
-            .into_iter()
-            .filter(|f| f.1 == vk::FALSE)
-            .map(|f| f.0)
-            .collect();
+            ];
+            if !bindless {
+                needed.push(("shaderSampledImageArrayDynamicIndexing", base.shader_sampled_image_array_dynamic_indexing));
+            }
+            let missing: Vec<&str> = needed
+                .into_iter()
+                .filter(|f| f.1 == vk::FALSE)
+                .map(|f| f.0)
+                .collect();
             if !missing.is_empty() {
                 return Err(Error(format!("{device_name} lacks what the game needs: {}", missing.join(", "))));
             }
+            let paged = (!bindless).then(|| {
+                let limits = &props.limits;
+                let mut sub = vk::PhysicalDeviceSubgroupProperties::default();
+                let mut p2 = vk::PhysicalDeviceProperties2::default().push_next(&mut sub);
+                instance.get_physical_device_properties2(pdev, &mut p2);
+                let ballot = sub
+                    .supported_operations
+                    .contains(vk::SubgroupFeatureFlags::BALLOT);
+                // The pages, and a few slots spare for what else a stage samples (none today).
+                let pages = limits
+                    .max_per_stage_descriptor_sampled_images
+                    .min(limits.max_descriptor_set_sampled_images)
+                    .min(limits.max_per_stage_resources.saturating_sub(48))
+                    .saturating_sub(8)
+                    .clamp(16, 1 << (16 - nobindless::LAYER_BITS));
+                // Arm's Mali (Bifrost) reads a texture array at an index it can't prove constant
+                // very slowly, a broadcast index from a subgroup loop included: the A22's world
+                // frames took ~1 s either way, ~140 ms with every read at one constant slot (12-04,
+                // Mali-G52 MC2). There a varying read switches over the shared pages' slots, each
+                // case at a constant one.
+                let loops = props.vendor_id != 0x13B5;
+                let paged = nobindless::Paged {
+                    pages,
+                    switched: if loops { 0 } else { ARM_SWITCHED.min(pages) },
+                    fragment_subgroups: loops
+                        && ballot
+                        && sub
+                            .supported_stages
+                            .contains(vk::ShaderStageFlags::FRAGMENT),
+                    compute_subgroups: loops && ballot && sub.supported_stages.contains(vk::ShaderStageFlags::COMPUTE),
+                };
+                log::info!(
+                    "{device_name}: no descriptor indexing, textures in pages ({paged:?}, {} layers at most, subgroup size {})",
+                    limits.max_image_array_layers,
+                    sub.subgroup_size
+                );
+                (paged, limits.max_image_array_layers)
+            });
             let multi_draw = base.multi_draw_indirect != vk::FALSE && props.limits.max_draw_indirect_count > 1;
             // Some drivers have the extension and still draw one at a time.
             let draw_count = multi_draw && has_ext(khr::draw_indirect_count::NAME);
@@ -616,7 +706,8 @@ impl VulkanBackend {
                 .multi_draw_indirect(multi_draw)
                 .draw_indirect_first_instance(true)
                 .sampler_anisotropy(true)
-                .shader_int16(true);
+                .shader_int16(true)
+                .shader_sampled_image_array_dynamic_indexing(paged.is_some());
             let mut f16 = vk::PhysicalDevice16BitStorageFeatures::default().storage_buffer16_bit_access(true);
             // Texture slots are written while the frame before may still be drawing, which only
             // this makes legal; where it is missing, it was so before too.
@@ -631,8 +722,10 @@ impl VulkanBackend {
             let mut f2 = vk::PhysicalDeviceFeatures2::default()
                 .features(features)
                 .push_next(&mut f16)
-                .push_next(&mut f_indexing)
                 .push_next(&mut f_scalar);
+            if bindless {
+                f2 = f2.push_next(&mut f_indexing);
+            }
             let mut dev_exts: Vec<_> = required.iter().map(|e| e.as_ptr()).collect();
             if draw_count {
                 dev_exts.push(khr::draw_indirect_count::NAME.as_ptr());
@@ -796,44 +889,54 @@ impl VulkanBackend {
                 sampler(vk::Filter::LINEAR, vk::SamplerAddressMode::CLAMP_TO_EDGE, true).map_err(err("sampler"))?,
             ];
 
-            let mut flags = vk::DescriptorBindingFlags::PARTIALLY_BOUND | vk::DescriptorBindingFlags::UPDATE_AFTER_BIND;
-            if unused_while_pending {
-                flags |= vk::DescriptorBindingFlags::UPDATE_UNUSED_WHILE_PENDING;
-            }
-            let binding_flags = [flags];
-            let bindings = [vk::DescriptorSetLayoutBinding::default()
-                .binding(0)
-                .descriptor_type(vk::DescriptorType::SAMPLED_IMAGE)
-                .descriptor_count(MAX_TEXTURES)
-                .stage_flags(vk::ShaderStageFlags::ALL)];
-            let mut flag_info = vk::DescriptorSetLayoutBindingFlagsCreateInfo::default().binding_flags(&binding_flags);
-            let global_layout = device
-                .create_descriptor_set_layout(
-                    &vk::DescriptorSetLayoutCreateInfo::default()
-                        .bindings(&bindings)
-                        .flags(vk::DescriptorSetLayoutCreateFlags::UPDATE_AFTER_BIND_POOL)
-                        .push_next(&mut flag_info),
-                    None,
-                )
-                .map_err(err("global set layout"))?;
-            let sizes = [vk::DescriptorPoolSize { ty: vk::DescriptorType::SAMPLED_IMAGE, descriptor_count: MAX_TEXTURES }];
-            let global_pool = device
-                .create_descriptor_pool(
-                    &vk::DescriptorPoolCreateInfo::default()
-                        .pool_sizes(&sizes)
-                        .max_sets(1)
-                        .flags(vk::DescriptorPoolCreateFlags::UPDATE_AFTER_BIND),
-                    None,
-                )
-                .map_err(err("descriptor pool"))?;
-            let layouts = [global_layout];
-            let global_set = device
-                .allocate_descriptor_sets(
-                    &vk::DescriptorSetAllocateInfo::default()
-                        .descriptor_pool(global_pool)
-                        .set_layouts(&layouts),
-                )
-                .map_err(err("global set"))?[0];
+            let mut pages = None;
+            let (global_layout, global_pool, global_set) = if let Some((paged, max_layers)) = paged {
+                let p = pages::Pages::new(&device, paged, max_layers, FRAMES).map_err(err("texture pages"))?;
+                let r = (p.layout, p.pool, p.sets[0]);
+                nobindless::set_paged(paged);
+                pages = Some(p);
+                r
+            } else {
+                let mut flags = vk::DescriptorBindingFlags::PARTIALLY_BOUND | vk::DescriptorBindingFlags::UPDATE_AFTER_BIND;
+                if unused_while_pending {
+                    flags |= vk::DescriptorBindingFlags::UPDATE_UNUSED_WHILE_PENDING;
+                }
+                let binding_flags = [flags];
+                let bindings = [vk::DescriptorSetLayoutBinding::default()
+                    .binding(0)
+                    .descriptor_type(vk::DescriptorType::SAMPLED_IMAGE)
+                    .descriptor_count(MAX_TEXTURES)
+                    .stage_flags(vk::ShaderStageFlags::ALL)];
+                let mut flag_info = vk::DescriptorSetLayoutBindingFlagsCreateInfo::default().binding_flags(&binding_flags);
+                let global_layout = device
+                    .create_descriptor_set_layout(
+                        &vk::DescriptorSetLayoutCreateInfo::default()
+                            .bindings(&bindings)
+                            .flags(vk::DescriptorSetLayoutCreateFlags::UPDATE_AFTER_BIND_POOL)
+                            .push_next(&mut flag_info),
+                        None,
+                    )
+                    .map_err(err("global set layout"))?;
+                let sizes = [vk::DescriptorPoolSize { ty: vk::DescriptorType::SAMPLED_IMAGE, descriptor_count: MAX_TEXTURES }];
+                let global_pool = device
+                    .create_descriptor_pool(
+                        &vk::DescriptorPoolCreateInfo::default()
+                            .pool_sizes(&sizes)
+                            .max_sets(1)
+                            .flags(vk::DescriptorPoolCreateFlags::UPDATE_AFTER_BIND),
+                        None,
+                    )
+                    .map_err(err("descriptor pool"))?;
+                let layouts = [global_layout];
+                let global_set = device
+                    .allocate_descriptor_sets(
+                        &vk::DescriptorSetAllocateInfo::default()
+                            .descriptor_pool(global_pool)
+                            .set_layouts(&layouts),
+                    )
+                    .map_err(err("global set"))?[0];
+                (global_layout, global_pool, global_set)
+            };
 
             // The samplers, a set of their own (`SAMPLER_SET`): in the textures' set, Mali's driver
             // samples nothing through them. Fixed in the layout, as they never change.
@@ -932,6 +1035,7 @@ impl VulkanBackend {
                 global_layout,
                 global_pool,
                 global_set,
+                pages,
                 sampler_layout,
                 sampler_pool,
                 sampler_set,
@@ -948,6 +1052,7 @@ impl VulkanBackend {
                 device_memory_mb,
                 queries,
                 ts_period: props.limits.timestamp_period,
+                max_invocations: props.limits.max_compute_work_group_invocations,
                 gpu_times: Vec::new(),
                 submit_split: SubmitSplit::default(),
                 upscaler,
@@ -957,12 +1062,22 @@ impl VulkanBackend {
                 backend.rt = Some(rt::Rt::new(&backend.instance, &backend.device, backend.pdev)?);
             }
             backend.recreate_swapchain()?;
-            let blank = backend.create_texture(
+            // chiacraft (no-bindless-phones): with pages, a page of its own, shown by every slot
+            // nothing else takes.
+            let extra = if backend.pages.is_some() { vk::ImageUsageFlags::TRANSFER_SRC } else { vk::ImageUsageFlags::empty() };
+            let blank = backend.make_texture(
                 &TextureDesc { width: 1, height: 1, mips: 1, format: Format::Rgba8Srgb, render_target: false },
                 "freed slot",
+                extra,
             );
             backend.write_texture(blank, 0, &[0; 4]);
             backend.blank_view = backend.textures.get(blank.0).view;
+            let t = backend.textures.get(blank.0);
+            let (array_view, slot) = (t.array_view, t.index >> nobindless::LAYER_BITS);
+            if let Some(pages) = backend.pages.as_mut() {
+                pages.blank_slot = slot;
+                pages.fill(&backend.device, array_view);
+            }
             if backend.draw_count_fn.is_none() {
                 let shader = Shader::from_wgsl("draw compaction", DRAW_COMPACTION).map_err(|e| Error(e.0))?;
                 backend.compaction =
@@ -1553,6 +1668,21 @@ impl VulkanBackend {
                     self.device.destroy_image(image, None);
                     self.allocator.free(a).ok();
                 }
+                Deferred::Layer(view, slot, layer) => {
+                    self.device.destroy_image_view(view, None);
+                    if let Some(p) = self.pages.as_mut().and_then(|p| p.shared.get_mut(&slot)) {
+                        p.free.push(layer);
+                    }
+                }
+                Deferred::OwnPage(image, view, array_view, a, slot) => {
+                    self.device.destroy_image_view(array_view, None);
+                    self.device.destroy_image_view(view, None);
+                    self.device.destroy_image(image, None);
+                    self.allocator.free(a).ok();
+                    if let Some(p) = self.pages.as_mut() {
+                        p.free_slots.push(slot);
+                    }
+                }
                 Deferred::Pipeline(p, l, s) => {
                     self.device.destroy_pipeline(p, None);
                     self.device.destroy_pipeline_layout(l, None);
@@ -1698,7 +1828,8 @@ impl VulkanBackend {
                         let staging = chunks[src.0 as usize];
                         let src = src.1;
                         let Some(Some(t)) = self.textures.items.get(dst as usize) else { continue };
-                        let range = color_range(t.desc.mips);
+                        let mut range = color_range(t.desc.mips);
+                        range.base_array_layer = t.layer;
                         let (image, layout) = (t.image, t.layout);
                         self.barrier_image(cmd, image, range, layout, vk::ImageLayout::TRANSFER_DST_OPTIMAL);
                         let region = [vk::BufferImageCopy::default()
@@ -1706,7 +1837,7 @@ impl VulkanBackend {
                             .image_subresource(vk::ImageSubresourceLayers {
                                 aspect_mask: vk::ImageAspectFlags::COLOR,
                                 mip_level: mip,
-                                base_array_layer: 0,
+                                base_array_layer: t.layer,
                                 layer_count: 1,
                             })
                             .image_extent(vk::Extent3D {
@@ -1739,6 +1870,11 @@ impl VulkanBackend {
                         let image = t.image;
                         self.barrier_image(cmd, image, range, vk::ImageLayout::UNDEFINED, new);
                         self.textures.get_mut(id).layout = new;
+                    }
+                    Upload::InitPage { image, layers, mips } => {
+                        let mut range = color_range(mips);
+                        range.layer_count = layers;
+                        self.barrier_image(cmd, image, range, vk::ImageLayout::UNDEFINED, vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL);
                     }
                 }
             }
@@ -2083,6 +2219,9 @@ impl VulkanBackend {
             }
             u | extra
         };
+        if self.pages.is_some() && !depth && !desc.render_target && extra.is_empty() {
+            return self.make_layer(desc, label, format, usage);
+        }
         unsafe {
             let image = self
                 .device
@@ -2125,7 +2264,27 @@ impl VulkanBackend {
                 )
                 .expect("vkCreateImageView");
 
-            let index = {
+            let mut array_view = vk::ImageView::null();
+            let index = if let Some(pages) = self.pages.as_mut() {
+                match pages.take_slot(label, pages::SlotKind::Own) {
+                    Some(slot) => {
+                        array_view = self
+                            .device
+                            .create_image_view(
+                                &vk::ImageViewCreateInfo::default()
+                                    .image(image)
+                                    .view_type(vk::ImageViewType::TYPE_2D_ARRAY)
+                                    .format(format)
+                                    .subresource_range(range),
+                                None,
+                            )
+                            .expect("vkCreateImageView");
+                        pages.show(slot, array_view);
+                        pages::Pages::index(slot, 0)
+                    }
+                    None => pages::Pages::index(pages.blank_slot, 0),
+                }
+            } else {
                 let index = self.free_tex.pop().unwrap_or_else(|| {
                     self.next_tex += 1;
                     self.next_tex - 1
@@ -2143,12 +2302,128 @@ impl VulkanBackend {
                 self.device.update_descriptor_sets(&[write], &[]);
                 index
             };
-            let id =
-                self.textures
-                    .insert(Texture { image, view, alloc, desc: desc.clone(), layout: vk::ImageLayout::UNDEFINED, index, usage });
+            let id = self.textures.insert(Texture {
+                image,
+                view,
+                alloc,
+                desc: desc.clone(),
+                layout: vk::ImageLayout::UNDEFINED,
+                index,
+                usage,
+                layer: 0,
+                shared: false,
+                array_view,
+            });
             self.uploads.push(Upload::InitTexture(id));
             TextureId(id)
         }
+    }
+
+    /// chiacraft (no-bindless-phones): a texture as a layer of a page of its size (`pages.rs`), a
+    /// new page made when its size's are full.
+    fn make_layer(&mut self, desc: &TextureDesc, label: &str, format: vk::Format, usage: vk::ImageUsageFlags) -> TextureId {
+        let key = (desc.width, desc.height, desc.mips, format);
+        let texel = match desc.format {
+            Format::R8Unorm => 1,
+            Format::Rgba16Float => 8,
+            _ => 4,
+        };
+        let pages = self.pages.as_mut().unwrap();
+        let (slot, layer) = match pages.free_layer(key) {
+            Some(at) => at,
+            None => {
+                let layers = pages.layers_for(key, texel);
+                let kind = if desc.mips > 1 { pages::SlotKind::World } else { pages::SlotKind::Gui };
+                let Some(slot) = pages.take_slot(label, kind) else {
+                    // No slot left: a texture of its own that draws as the blank.
+                    let t = self.make_texture(desc, label, vk::ImageUsageFlags::TRANSFER_SRC);
+                    return t;
+                };
+                unsafe {
+                    let image = self
+                        .device
+                        .create_image(
+                            &vk::ImageCreateInfo::default()
+                                .image_type(vk::ImageType::TYPE_2D)
+                                .format(format)
+                                .extent(vk::Extent3D { width: desc.width, height: desc.height, depth: 1 })
+                                .mip_levels(desc.mips)
+                                .array_layers(layers)
+                                .samples(vk::SampleCountFlags::TYPE_1)
+                                .tiling(vk::ImageTiling::OPTIMAL)
+                                .usage(usage),
+                            None,
+                        )
+                        .expect("vkCreateImage");
+                    let requirements = self.device.get_image_memory_requirements(image);
+                    let name = format!("page {}x{} ({label})", desc.width, desc.height);
+                    let alloc_desc = AllocationCreateDesc {
+                        name: &name,
+                        requirements,
+                        location: MemoryLocation::GpuOnly,
+                        linear: false,
+                        allocation_scheme: AllocationScheme::GpuAllocatorManaged,
+                    };
+                    let alloc = allocate(&mut self.allocator, &alloc_desc, self.spill)
+                        .unwrap_or_else(|e| panic!("allocating texture page {name}: {e}"));
+                    self.device
+                        .bind_image_memory(image, alloc.memory(), alloc.offset())
+                        .expect("bind image memory");
+                    let mut range = color_range(desc.mips);
+                    range.layer_count = layers;
+                    let view = self
+                        .device
+                        .create_image_view(
+                            &vk::ImageViewCreateInfo::default()
+                                .image(image)
+                                .view_type(vk::ImageViewType::TYPE_2D_ARRAY)
+                                .format(format)
+                                .subresource_range(range),
+                            None,
+                        )
+                        .expect("vkCreateImageView");
+                    let pages = self.pages.as_mut().unwrap();
+                    pages
+                        .shared
+                        .insert(slot, pages::Page { image, view, alloc, free: (1..layers).rev().collect() });
+                    pages.by_key.entry(key).or_default().push(slot);
+                    pages.show(slot, view);
+                    self.uploads
+                        .push(Upload::InitPage { image, layers, mips: desc.mips });
+                    log::debug!("texture page {slot}: {}x{} x{} mips, {layers} layers", desc.width, desc.height, desc.mips);
+                }
+                (slot, 0)
+            }
+        };
+        let image = self.pages.as_ref().unwrap().shared[&slot].image;
+        let mut range = color_range(desc.mips);
+        range.base_array_layer = layer;
+        let view = unsafe {
+            self.device
+                .create_image_view(
+                    &vk::ImageViewCreateInfo::default()
+                        .image(image)
+                        .view_type(vk::ImageViewType::TYPE_2D)
+                        .format(format)
+                        .subresource_range(range),
+                    None,
+                )
+                .expect("vkCreateImageView")
+        };
+        let id = self.textures.insert(Texture {
+            image,
+            view,
+            alloc: Allocation::default(),
+            desc: desc.clone(),
+            // `InitPage` (queued before any write to it) made every layer readable.
+            layout: vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL,
+            index: pages::Pages::index(slot, layer),
+            usage,
+            layer,
+            shared: true,
+            array_view: vk::ImageView::null(),
+        });
+        TextureId(id)
     }
 
     /// `create_pipeline`, with `extra` color images after the motion image (`create_pipeline_mrt`).
@@ -2553,13 +2828,23 @@ impl VulkanBackend {
             );
         }
         options.force_loop_bounding = false;
-        let mut words = naga::back::spv::write_vec(
-            &shader.module,
-            &shader.info,
-            &options,
-            Some(&naga::back::spv::PipelineOptions { shader_stage: stage, entry_point: entry.to_string() }),
-        )
-        .map_err(|e| Error(format!("SPIR-V for {entry}: {e}")))?;
+        let pipeline = naga::back::spv::PipelineOptions { shader_stage: stage, entry_point: entry.to_string() };
+        // chiacraft (no-bindless-phones): rewritten for texture pages where the GPU has no
+        // descriptor indexing (`nobindless.rs`).
+        if let Some(paged) = nobindless::paged() {
+            let (module, info, direct) =
+                nobindless::rewrite(&shader.module, &shader.info, stage, paged).map_err(|e| Error(format!("pages for {entry}: {e}")))?;
+            if direct != [0; 2] {
+                log::debug!("pages for {entry} ({stage:?}): {direct:?} reads (samples, queries) with a varying index read directly");
+            }
+            let mut words = naga::back::spv::write_vec(&module, &info, &options, Some(&pipeline))
+                .map_err(|e| Error(format!("SPIR-V for {entry}: {e}")))?;
+            nobindless::strip_non_uniform(&mut words);
+            spirv_salt(&mut words);
+            return Ok(words);
+        }
+        let mut words = naga::back::spv::write_vec(&shader.module, &shader.info, &options, Some(&pipeline))
+            .map_err(|e| Error(format!("SPIR-V for {entry}: {e}")))?;
         non_uniform_samples(&mut words);
         spirv_salt(&mut words);
         Ok(words)
@@ -3206,11 +3491,25 @@ impl Backend for VulkanBackend {
             self.uploads.retain(|u| match u {
                 Upload::Texture { dst, .. } => *dst != texture.0,
                 Upload::InitTexture(id) => *id != texture.0,
-                Upload::Buffer { .. } => true,
+                Upload::Buffer { .. } | Upload::InitPage { .. } => true,
             });
             self.early
                 .retain(|e| !matches!(e.0, Early::Texture { dst, .. } if dst == texture.0));
-            self.defer(Deferred::Texture(t.image, t.view, t.alloc, t.index));
+            let slot = t.index >> nobindless::LAYER_BITS;
+            if t.shared {
+                self.defer(Deferred::Layer(t.view, slot, t.layer));
+            } else if t.array_view != vk::ImageView::null() {
+                // Its slot shows the blank in each set before the view goes (`Pages::flush` runs at
+                // each frame's recording, the destroy two frames on).
+                let pages = self.pages.as_mut().unwrap();
+                let blank = pages.blank;
+                pages.show(slot, blank);
+                self.defer(Deferred::OwnPage(t.image, t.view, t.array_view, t.alloc, slot));
+            } else if self.pages.is_some() {
+                self.defer(Deferred::Texture(t.image, t.view, t.alloc, u32::MAX));
+            } else {
+                self.defer(Deferred::Texture(t.image, t.view, t.alloc, t.index));
+            }
         }
     }
 
@@ -3223,6 +3522,20 @@ impl Backend for VulkanBackend {
     }
 
     fn create_compute(&mut self, desc: &ComputeDesc) -> Result<PipelineId, Error> {
+        // chiacraft (no-bindless-phones): a workgroup over the device's limit is refused here, so
+        // the caller can fall back, not made into a pipeline whose dispatches are undefined.
+        let entry = desc
+            .shader
+            .module
+            .entry_points
+            .iter()
+            .find(|e| e.name == desc.entry);
+        if let Some(e) = entry.filter(|e| e.stage == naga::ShaderStage::Compute) {
+            let n: u32 = e.workgroup_size.iter().product();
+            if n > self.max_invocations {
+                return Err(Error(format!("compute pipeline {}: workgroup of {n} over this GPU's {}", desc.label, self.max_invocations)));
+            }
+        }
         // chiacraft (first-compile-5): what the `precompile` threads compiled, found from here.
         self.merge_compute_cache();
         weft_render::compiling(&desc.label);
@@ -3563,6 +3876,10 @@ impl Backend for VulkanBackend {
         }
         let queued;
         let submitted;
+        // chiacraft (no-bindless-phones): this slot's texture set, up to date (its last frame is done).
+        if let Some(pages) = self.pages.as_mut() {
+            self.global_set = unsafe { pages.flush(&self.device, self.slot) };
+        }
         let frame_cmd = self.frames[self.slot].cmd;
         let frame_pool = self.frames[self.slot].pool;
         unsafe {
@@ -4144,8 +4461,20 @@ impl Drop for VulkanBackend {
             for i in 0..self.textures.items.len() as u32 {
                 if let Some(t) = self.textures.remove(i) {
                     self.device.destroy_image_view(t.view, None);
-                    self.device.destroy_image(t.image, None);
-                    self.allocator.free(t.alloc).ok();
+                    if t.array_view != vk::ImageView::null() {
+                        self.device.destroy_image_view(t.array_view, None);
+                    }
+                    if !t.shared {
+                        self.device.destroy_image(t.image, None);
+                        self.allocator.free(t.alloc).ok();
+                    }
+                }
+            }
+            if let Some(pages) = self.pages.take() {
+                for (_, p) in pages.shared {
+                    self.device.destroy_image_view(p.view, None);
+                    self.device.destroy_image(p.image, None);
+                    self.allocator.free(p.alloc).ok();
                 }
             }
             for i in 0..self.pipelines.items.len() as u32 {

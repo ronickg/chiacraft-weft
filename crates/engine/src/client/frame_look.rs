@@ -54,7 +54,12 @@ impl FrameLook {
             Ok(p) => self.pipe = Some(p),
             Err(e) => log::error!("frame look shader: {}", e.0),
         }
-        if shader.module.entry_points.iter().any(|e| e.name == "fs_frame_look_parts") {
+        if shader
+            .module
+            .entry_points
+            .iter()
+            .any(|e| e.name == "fs_frame_look_parts")
+        {
             match gpu.create_pipeline(&super::sky::half_float_pass("frame look parts", shader, "fs_frame_look_parts")) {
                 Ok(p) => self.parts_pipe = Some(p),
                 Err(e) => log::error!("frame look parts shader: {}", e.0),
@@ -70,7 +75,10 @@ impl FrameLook {
         if let Some(p) = self.parts_pipe.take() {
             gpu.destroy_pipeline(p);
         }
-        for t in [self.target.take(), self.parts_target.take()].into_iter().flatten() {
+        for t in [self.target.take(), self.parts_target.take()]
+            .into_iter()
+            .flatten()
+        {
             gpu.destroy_texture(t.0);
         }
     }
@@ -89,13 +97,7 @@ impl FrameLook {
         if let Some(parts_pipe) = self.parts_pipe {
             let (t, index) = *self.parts_target.get_or_insert_with(|| {
                 let t = gpu.create_texture(
-                    &TextureDesc {
-                        width: PART_TEXELS,
-                        height: PART_ROWS,
-                        mips: 1,
-                        format: Format::Rgba16Float,
-                        render_target: true,
-                    },
+                    &TextureDesc { width: PART_TEXELS, height: PART_ROWS, mips: 1, format: Format::Rgba16Float, render_target: true },
                     "frame look parts",
                 );
                 (t, gpu.texture_index(t))
