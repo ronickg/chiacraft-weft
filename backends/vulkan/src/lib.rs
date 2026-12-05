@@ -2714,11 +2714,27 @@ impl VulkanBackend {
                 // chiacraft: its memory guess for `compile_gate`, and its fragment's key there: the
                 // first pipeline of a fragment to start carries the guess, whichever it is (a second
                 // one waits for the driver's compile or finds it cached).
+                // chiacraft (joinclient, 12-05): keyed by the fragment's SPIR-V where it is kept, not
+                // the shader's source hash. A rescan that changes the source but not the SPIR-V (the
+                // engine's own set again when a cold pack is held) made the same fragments new to the
+                // gate: jc_c's 39 engine pipelines, all found in the driver's cache (0.0 s of
+                // compiling), waited 9.4 s for memory behind the pack's first compile, the join too.
                 let main = d.fragment.unwrap_or(d.vertex);
+                let stage = if d.fragment.is_some() { naga::ShaderStage::Fragment } else { naga::ShaderStage::Vertex };
+                let words = self
+                    .spirv_kept
+                    .lock()
+                    .unwrap()
+                    .0
+                    .get(&(d.shader.hash, stage, main.to_string()))
+                    .cloned();
                 p.key = {
                     use std::hash::{Hash, Hasher};
                     let mut h = std::collections::hash_map::DefaultHasher::new();
-                    (d.shader.hash, main).hash(&mut h);
+                    match &words {
+                        Some(w) => (w.as_slice(), main).hash(&mut h),
+                        None => (d.shader.hash, main).hash(&mut h),
+                    }
                     h.finish().max(1)
                 };
                 p.guess = *guesses.entry(p.key).or_insert_with(|| {
