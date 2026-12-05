@@ -1311,6 +1311,66 @@ const OPS: &[(&str, &str, Run)] = &[
             .collect::<Vec<_>>()
             .join(" "))
     }),
+    ("blocks", "<from:pos> <to:pos>", |w, cmd, _, _| {
+        // Every kind of block in the box and how many, the brightest light each gives, the most
+        // first (what a lamp became in the import, 12-05).
+        let (a, b) = (pos(cmd, "from")?, pos(cmd, "to")?);
+        let mut found: std::collections::BTreeMap<String, (u32, u32)> = Default::default();
+        for y in a[1].min(b[1])..=a[1].max(b[1]) {
+            for z in a[2].min(b[2])..=a[2].max(b[2]) {
+                for x in a[0].min(b[0])..=a[0].max(b[0]) {
+                    let state = w.block([x, y, z]);
+                    if state != 0 {
+                        let e = found.entry(block_name(state).to_string()).or_default();
+                        e.0 += 1;
+                        e.1 =
+                            e.1.max(weft_sdk::abi::light::block(w.light([x, y, z])) as u32);
+                    }
+                }
+            }
+        }
+        let mut v: Vec<_> = found.into_iter().collect();
+        v.sort_by(|x, y| y.1.0.cmp(&x.1.0));
+        Ok(v.iter()
+            .map(|(n, (k, l))| format!("{n}={k} (light {l})"))
+            .collect::<Vec<_>>()
+            .join(" "))
+    }),
+    ("states", "<r:int> <blocks:word>", |w, cmd, _, me| {
+        // Each block of these kinds (`a,b`) within `r` of the player, not far above or below: its
+        // place, its full state and its light (the redstone torches drawn unlit in the imported
+        // world, 12-05). The first 16.
+        let r: i32 = int(cmd, "r")?;
+        let up = r.min(40);
+        let ids: Vec<u32> = word(cmd, "blocks")?
+            .split(',')
+            .map(|n| {
+                Block::lookup(n)
+                    .map(block_of)
+                    .ok_or(format!("no block {n}"))
+            })
+            .collect::<Result<_, _>>()?;
+        let mut out = Vec::new();
+        for y in me[1] - up..=me[1] + up {
+            for z in me[2] - r..=me[2] + r {
+                for x in me[0] - r..=me[0] + r {
+                    let state = w.block([x, y, z]);
+                    if out.len() < 16 && ids.contains(&block_of(state)) {
+                        let prop = |n: &str| w.prop([x, y, z], n).unwrap_or("-").to_string();
+                        out.push(format!(
+                            "{x} {y} {z} {} power={} attach={} shape={} light {}",
+                            block_name(state),
+                            prop("power"),
+                            prop("attach"),
+                            prop("shape"),
+                            w.light([x, y, z])
+                        ));
+                    }
+                }
+            }
+        }
+        Ok(if out.is_empty() { "none".into() } else { out.join(" | ") })
+    }),
     ("lights", "<r:int>", |w, cmd, _, me| {
         // The light sources within `r` of the player (not far above or below), by block: every
         // non-air block whose own block light is 8 or more and no less than its six neighbours',

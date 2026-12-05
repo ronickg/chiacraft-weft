@@ -460,6 +460,7 @@ const OPT_RAIN_AIR_SUN: u32 = 164u;
 const OPT_CLOUD_SHADOW_MAP: u32 = 165u;
 const OPT_FRAME_LOOK_PARTS: u32 = 166u;
 const OPT_GLOW_CORE: u32 = 168u;
+const OPT_GLOW_FLAME: u32 = 176u;
 const RAIN_CLOUD_SUN: f32 = 0.1;
 const RAIN_AIR_SUN: f32 = 0.5;
 fn rain_sun_k(opt: u32, made: f32) -> f32 {
