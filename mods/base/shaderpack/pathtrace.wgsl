@@ -626,7 +626,7 @@ fn pt_emit_remix_at(layer: u32, uv: vec2<f32>) -> f32 {
 // the lamps' cast light (`direct`) lights it; black neither. 2: the glow itself, raw. 3: which rule
 // of `pt_own_cell` matched (red the cell behind the face, green the face's own cell, blue the
 // slanted face's cell below), times the albedo mask. 4: raw numbers for `core:pt_probe` (below).
-const OPT_PT_GLOW_DBG: u32 = 165u;
+const OPT_PT_GLOW_DBG: u32 = 167u;
 // x the matched light's level, y its strength (0-15 quarters), z unused, w the rule (1-3, 0 none).
 var<private> PT_GLOW_DBG: vec4<f32> = vec4(0.0);
 var<private> PT_GLOW_MASK_DBG: f32 = 0.0;

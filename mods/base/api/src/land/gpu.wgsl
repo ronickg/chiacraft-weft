@@ -129,9 +129,13 @@ fn bl_mesa(t: u32, x: i32, z: i32) -> i32 {
 // ---- canyons ----
 
 fn bl_canyon_line(t: u32, x: i32, z: i32) -> i32 {
-    let wx = x + ((bl_fbm(t, BLS_CANYON_WARP, x, z, BL_CANYON_WARP_SCALE, 2u) * BL_CANYON_WARP) >> 12u);
-    let wz = z + ((bl_fbm(t, BLS_CANYON_WARP_1, x, z, BL_CANYON_WARP_SCALE, 2u) * BL_CANYON_WARP) >> 12u);
-    return abs(bl_fbm(t, BLS_CANYONS, wx, wz, BL_CANYON_SCALE, 3u));
+    // The two warps, then the canyons at the warped point, from one `bl_fbm` call site.
+    var w = vec2<i32>(x, z);
+    for (var i = 0u; i < 2u; i++) {
+        let f = bl_fbm(t, select(BLS_CANYON_WARP, BLS_CANYON_WARP_1, i == 1u), x, z, BL_CANYON_WARP_SCALE, 2u);
+        w[i] += (f * BL_CANYON_WARP) >> 12u;
+    }
+    return abs(bl_fbm(t, BLS_CANYONS, w.x, w.y, BL_CANYON_SCALE, 3u));
 }
 
 // `canyons::cut` (which is 0 wherever `canyons::near` is false).
@@ -354,30 +358,33 @@ fn bl_lakes(t: u32, x: i32, z: i32, ground: i32) -> i32 {
     let cx = div_floor(bx, BL_LAKE_CELL).x;
     let cz = div_floor(bz, BL_LAKE_CELL).x;
     var cut = 0;
-    // The basins' lakes of the 3 by 3 cells whose middles are within reach.
+    // The basins' lakes of the 3 by 3 cells whose middles are within reach (the first `n`), then
+    // the lakes at rivers' ends listed for the column's river cell (`nl`): one loop, so one
+    // `bl_lake_cut` call site (NVIDIA inlines every call site).
     let at = u32(bl_w(t, BLT_LAKES));
     let n = bl_n(t, at);
-    for (var k = 0u; k < n; k++) {
-        let r = at + 1u + k * (2u + BLT_LAKE);
-        if (abs(bl_w(t, r) - cx) > 1 || abs(bl_w(t, r + 1u) - cz) > 1) {
-            continue;
-        }
-        let l = r + 2u;
-        // `lake_middle`: the reach test is on the middle, which is the lake's own.
-        if (abs(bx - bl_w(t, l)) > BL_LAKE_REACH || abs(bz - bl_w(t, l + 1u)) > BL_LAKE_REACH) {
-            continue;
-        }
-        cut = min(cut, bl_lake_cut(t, x, z, l, ground));
-    }
-    // The lakes at rivers' ends listed for the column's river cell.
     let rc = bl_river_cell(t, bx, bz);
+    var nl = 0u;
+    var l0 = 0u;
     if (rc != 0u) {
         let ns = bl_n(t, rc + 2u);
-        let nl = bl_n(t, rc + 3u);
-        let l0 = rc + 4u + ns * BLT_SEG;
-        for (var k = 0u; k < nl; k++) {
-            cut = min(cut, bl_lake_cut(t, x, z, l0 + k * BLT_LAKE, ground));
+        nl = bl_n(t, rc + 3u);
+        l0 = rc + 4u + ns * BLT_SEG;
+    }
+    for (var k = 0u; k < n + nl; k++) {
+        var l = l0 + (k - n) * BLT_LAKE;
+        if (k < n) {
+            let r = at + 1u + k * (2u + BLT_LAKE);
+            if (abs(bl_w(t, r) - cx) > 1 || abs(bl_w(t, r + 1u) - cz) > 1) {
+                continue;
+            }
+            l = r + 2u;
+            // `lake_middle`: the reach test is on the middle, which is the lake's own.
+            if (abs(bx - bl_w(t, l)) > BL_LAKE_REACH || abs(bz - bl_w(t, l + 1u)) > BL_LAKE_REACH) {
+                continue;
+            }
         }
+        cut = min(cut, bl_lake_cut(t, x, z, l, ground));
     }
     return cut;
 }
@@ -467,8 +474,14 @@ fn bl_drain_rivers(t: u32, x: i32, z: i32, land: i32) -> i32 {
     if (ns == 0u) {
         return 0;
     }
-    let px = x + ((bl_fbm(t, BLS_RIVER_WARP_X, x, z, BL_RIVER_WARP_SCALE, 2u) * BL_RIVER_WARP) >> 12u);
-    let pz = z + ((bl_fbm(t, BLS_RIVER_WARP_Z, x, z, BL_RIVER_WARP_SCALE, 2u) * BL_RIVER_WARP) >> 12u);
+    // Both warps from one `bl_fbm` call site.
+    var pw = vec2<i32>(x, z);
+    for (var i = 0u; i < 2u; i++) {
+        let f = bl_fbm(t, select(BLS_RIVER_WARP_X, BLS_RIVER_WARP_Z, i == 1u), x, z, BL_RIVER_WARP_SCALE, 2u);
+        pw[i] += (f * BL_RIVER_WARP) >> 12u;
+    }
+    let px = pw.x;
+    let pz = pw.y;
     let mountains = bl_mountains(t, x, z);
     if (mountains == 0) {
         return 0;
@@ -531,16 +544,27 @@ fn bl_waystone_q12(d2: u32) -> i32 {
 }
 
 fn bl_line_rivers(t: u32, x: i32, z: i32, land: i32) -> i32 {
-    let n = bl_fbm(t, BLS_RIVER_LINES, x, z, BL_RIVER_LINE_SCALE, 2u);
-    if (abs(n) > BL_Q12_03) {
-        return 0;
-    }
+    // The line noise here, at x + s, x - s, z + s, z - s, then the width noise: one `bl_fbm`
+    // call site (NVIDIA inlines every call site).
     let s = BL_RIVER_LINE_SLOPE;
-    let gx = bl_fbm(t, BLS_RIVER_LINES, x + s * 16, z, BL_RIVER_LINE_SCALE, 2u) - bl_fbm(t, BLS_RIVER_LINES, x - s * 16, z, BL_RIVER_LINE_SCALE, 2u);
-    let gz = bl_fbm(t, BLS_RIVER_LINES, x, z + s * 16, BL_RIVER_LINE_SCALE, 2u) - bl_fbm(t, BLS_RIVER_LINES, x, z - s * 16, BL_RIVER_LINE_SCALE, 2u);
+    var f: array<i32, 6>;
+    for (var i = 0u; i < 6u; i++) {
+        let o = select(s * 16, -s * 16, (i & 1u) == 0u);
+        let along = i >= 1u && i <= 4u;
+        let px = x + select(0, o, along && i <= 2u);
+        let pz = z + select(0, o, along && i >= 3u);
+        let width = i == 5u;
+        f[i] = bl_fbm(t, select(BLS_RIVER_LINES, BLS_RIVER_LINES_1, width), px, pz, select(BL_RIVER_LINE_SCALE, BL_RIVER_LINE_WIDTH_SIZE, width), 2u);
+        if (i == 0u && abs(f[0]) > BL_Q12_03) {
+            return 0;
+        }
+    }
+    let n = f[0];
+    let gx = f[1] - f[2];
+    let gz = f[3] - f[4];
     let slope = max(i32(bl_isqrt(u32(gx * gx + gz * gz))), 1);
     let d = (abs(n) * 16 * 2 * s) / slope;
-    let size = ramp(bl_fbm(t, BLS_RIVER_LINES_1, x, z, BL_RIVER_LINE_WIDTH_SIZE, 2u), -BL_Q12_03, BL_Q12_03);
+    let size = ramp(f[5], -BL_Q12_03, BL_Q12_03);
     let half = BL_RIVER_LINE_HALF_0 + (((BL_RIVER_LINE_HALF_1 - BL_RIVER_LINE_HALF_0) * size) >> 12u);
     let most = BL_RIVER_BANKS + BL_RIVER_VALLEY_PER_BLOCK * BL_RIVER_VALLEY_RISE;
     if (d >= half + BL_RIVER_LINE_FLOODPLAIN + most) {
