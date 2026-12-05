@@ -129,7 +129,7 @@ fn vertex(vi: u32, ii: u32) -> VOut {
 
 @fragment
 fn fs(in: VOut) -> ModelOut {
-    let albedo = textureSample(textures[in.tex], nearest_clamp, in.uv);
+    let albedo = textureSampleLevel(textures[in.tex], nearest_clamp, in.uv, 0.0);
     var light = in.color;
     if in.glow != 0xffffffffu {
         let e = textureSampleLevel(textures[in.glow], nearest_clamp, in.uv, 0.0).r;

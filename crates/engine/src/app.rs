@@ -740,7 +740,12 @@ impl App {
             vsync: crate::settings::vsync(),
             debug: self.opts.gpu_debug,
             upscale_standin: crate::settings::upscale_standin(),
+            compact_samplers: crate::settings::compact_samplers(),
+            block_page: crate::settings::block_page(),
+            pre_rotate: crate::settings::pre_rotate(),
             cache: Some(&self.opts.cache_dir),
+            anisotropy: crate::settings::anisotropy(),
+            mip_levels: crate::settings::mip_levels(),
         };
         // The chosen renderer, and the others if it can't start on this machine.
         let mut chosen = crate::settings::renderer();
@@ -4529,6 +4534,11 @@ fn update_game(r: &mut Running, dt: f64, frame_start: Instant) {
         // chiacraft: our soft clouds, until the A/B against upstream's volumetric clouds.
         g.client.sky.soft_wanted = crate::settings::soft_clouds();
         r.post.use_low = crate::settings::post_low();
+        // chiacraft (post-spill): the effects' shader baked as the world's pipelines in use are,
+        // before this frame records anything: its old pipelines go at once, and a pass recorded
+        // with them (the copy behind the water, early in the frame) panicked at the frame's end.
+        // A world shader swapped in mid-frame (`finish_reload`) is followed here the next frame.
+        r.post.rebake(&mut *r.gpu, &r.assets);
         r.post.use_taa = crate::settings::aa();
         r.post.taa_blend = crate::settings::taa_blend();
         // The path tracer's denoiser: ours, unless Ray Reconstruction denoises the frame.
@@ -5319,6 +5329,9 @@ fn record_passes(r: &mut Running, info: &weft_render::FrameInfo, world_info: &we
         drop(s);
         // (Named GPU times inside "shadows" with `core:gpu_probes`: each step's own.)
         crate::diag::probe(&mut r.list, "client_pre");
+        // The soft clouds' cover around the eye, before every pass that traces them.
+        r.list.append(&mut g.client.sky.cloud_cover.passes);
+        crate::diag::probe(&mut r.list, "cloud_cover");
         // What the pack's look works out once a frame, before anything that reads it.
         r.list.append(&mut g.client.sky.frame_look.passes);
         crate::diag::probe(&mut r.list, "frame_look");

@@ -120,8 +120,29 @@ pub fn knob_rows(ui: &mut Ui, t: f32) {
     }
 }
 
+/// chiacraft (a22-fixes, 12-05): the engine's GPU switches read at start, for timing them on a
+/// phone that has no command line (`/gpu_flag`): compact samplers, the block page, pre-rotation.
+static COMPACT_SAMPLERS: Config<bool> = Config::named("core:compact_samplers");
+static BLOCK_PAGE: Config<bool> = Config::named("core:block_page");
+static PRE_ROTATE: Config<i32> = Config::named("core:pre_rotate");
+
 pub fn register(r: &mut Registry) {
     r.config(&MENU).bool(false);
+    // Anyone's, on their own client: an engine switch read at start, saved, so the next start has
+    // it (a phone's A/B runs: set, Quit Game, start again; the log's "samplers:", "block page" and
+    // "swapchain ... drawn turned" lines show what the start read).
+    r.client_command("gpu_flag", "<flag:word(compact_samplers,block_page,pre_rotate)> <value:int>", |cmd| {
+        let flag = cmd.text("flag").unwrap_or("").to_string();
+        let v = cmd.int("value").unwrap_or(0);
+        match flag.as_str() {
+            "compact_samplers" => COMPACT_SAMPLERS.set(v != 0),
+            "block_page" => BLOCK_PAGE.set(v != 0),
+            "pre_rotate" => PRE_ROTATE.set(v.clamp(0, 3) as i32),
+            _ => return,
+        }
+        cmd.reply("command.base.gpu_flag.set", &[Arg::Text(&flag), Arg::Int(v)]);
+    })
+    .permission(permission::EVERYONE);
     // Anyone's: it only shows this player's own look settings, on their own client.
     r.client_command("developer_menu", "<state:word(on,off)>", |cmd| {
         let on = cmd.text("state") == Some("on");

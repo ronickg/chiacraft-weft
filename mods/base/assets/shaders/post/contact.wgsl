@@ -23,6 +23,9 @@ fn apply(p: PostPixel) -> vec4<f32> {
     var dark: f32;
     if p.low != 0u {
         dark = contact_filtered(p, select(4, 2, p.strength < 0.75));
+    } else if POST_LOW_ONLY {
+        // Composed for the half-size parts (`POST_LOW_ONLY`): the full-size work is left out.
+        dark = 1.0;
     } else {
         // At full size (the half-size parts off) one turn, the same on every pixel: no pattern.
         dark = contact_dark(p, 0.5);

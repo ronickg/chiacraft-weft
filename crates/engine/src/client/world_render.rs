@@ -432,6 +432,7 @@ const WORLD_ENTRIES: &[&str] = &[
     "vs_lod_far",
     "vs_forest_shadow",
     "fs_opaque",
+    "fs_opaque_face",
     "fs_cutout",
     "fs_translucent",
     "fs_layers",
@@ -453,12 +454,29 @@ const WORLD_ENTRIES: &[&str] = &[
     "fs_lod_shadow",
 ];
 
+/// chiacraft (fast-leaves, 12-05): the opaque cube faces' fragment entry: `fs_opaque_face` (no
+/// liquids' discard, so Mali keeps early depth and hidden-surface removal) where the shader has it,
+/// else `fs_opaque`.
+fn opaque_face_entry(shader: &Shader) -> &'static str {
+    if shader
+        .module
+        .entry_points
+        .iter()
+        .any(|e| e.name == "fs_opaque_face")
+    {
+        "fs_opaque_face"
+    } else {
+        "fs_opaque"
+    }
+}
+
 /// The calm sets' entries (`compose_calm`): colour only, shadows coming from the plain shader.
 const CALM_ENTRIES: &[&str] = &[
     "vs_face",
     "vs_quad",
     "vs_lod",
     "fs_opaque",
+    "fs_opaque_face",
     "fs_cutout",
     "fs_translucent",
     "fs_layers",
@@ -545,6 +563,16 @@ pub struct WorldRenderer {
     lod_on_depth: Option<[PipelineId; 3]>,
     /// This frame's `draw` drew distant terrain on its laid depth (`lod_on_depth`).
     lod_pre_now: bool,
+    /// chiacraft (cavecost): the ground kinds laid first this frame (`core:lod_prepass_kinds`, less
+    /// the tiles in the cubes' mask while `lod_pre_enclosed`).
+    lod_pre_kinds: u8,
+    /// chiacraft (cavecost, 12-05): no sky light at the camera (`Client::enclosed`: a cave, under
+    /// a roof), set before each `draw`. Laid first there, the far tiles in the cubes' mask (the
+    /// ground over and around the camera, mostly left out by their discard) cost the laptop's
+    /// world pass 3.3 ms at the cave pose (7.4 against 4.1 ms without the prepass, lfc2) with
+    /// nothing in front of them yet; drawn after the cubes they are hidden before they shade.
+    /// Outdoors those tiles are most of the prepass's gain (vista 10.8 -> 6.2 ms).
+    pub lod_pre_enclosed: bool,
     /// `core:lod_prepass` 2: which way is the faster, by the world pass's GPU time.
     pub lod_pre_auto: LodPrepassAuto,
     /// Cutout blocks (leaves) in two passes, when the pack has `fs_cutout_depth` and
@@ -921,6 +949,8 @@ impl WorldRenderer {
             lod_depth_pipes,
             lod_on_depth,
             lod_pre_now: false,
+            lod_pre_kinds: 7,
+            lod_pre_enclosed: false,
             lod_pre_auto: LodPrepassAuto::default(),
             cutout_split,
             fade_pipes,
@@ -1102,7 +1132,8 @@ impl WorldRenderer {
         for &s in sets {
             let layers = if s.module.entry_points.iter().any(|e| e.name == "fs_layers") { "fs_layers" } else { "fs_translucent" };
             for vs in ["vs_face", "vs_quad"] {
-                descs.push(desc(s, vs, Some("fs_opaque"), true, depth_write, Blend::None, true));
+                let opaque = if vs == "vs_face" { opaque_face_entry(s) } else { "fs_opaque" };
+                descs.push(desc(s, vs, Some(opaque), true, depth_write, Blend::None, true));
                 descs.push(desc(s, vs, Some(cutout), true, depth_write, Blend::None, true));
                 descs.push(desc(s, vs, Some("fs_translucent"), true, depth_read, Blend::Alpha, true));
                 descs.push(desc(s, vs, Some(layers), true, layer_depth, Blend::Alpha, true));
@@ -1575,7 +1606,7 @@ impl WorldRenderer {
         // what alpha testing costs (a Mac row; leaves then show as solid boxes).
         let cutout = if std::env::var_os("WEFT_NO_ALPHA_TEST").is_some() { "fs_opaque" } else { "fs_cutout" };
         let faces = [
-            make("faces opaque", "vs_face", "fs_opaque", depth_write, Blend::None, true)?,
+            make("faces opaque", "vs_face", opaque_face_entry(shader), depth_write, Blend::None, true)?,
             make("faces cutout", "vs_face", cutout, depth_write, Blend::None, true)?,
             make("faces translucent", "vs_face", "fs_translucent", depth_read, Blend::Alpha, true)?,
             // A face's layers over its first, on the very same corners: no depth of their own.
@@ -1725,7 +1756,9 @@ impl WorldRenderer {
         let p = self
             .lod_on_depth
             .filter(|_| self.lod_pre_now && layer == 0)?;
-        lod_depth_slot(kind).map(|k| p[k])
+        lod_depth_slot(kind)
+            .filter(|&k| self.lod_pre_kinds & (1 << k) != 0)
+            .map(|k| p[k])
     }
 
     /// `cutout_split`: None when `cutout_prepass()` is off, the pack lacks `fs_cutout_depth` or
@@ -2274,8 +2307,8 @@ impl WorldRenderer {
         // before). Leaving the switch out too looped: each frame asked again and got the plain
         // shader (RTX parity d135, 11-29: 227 reloads in 213 s, the memory churning).
         let rt = self.rt_wanted && self.rt.is_some() && self.rt_pack && (behind || switch || self.rt_compiled);
-        // chiacraft: the path tracer only with `core:path_traced` on (the Ultra + RTX preset turns it
-        // on): with RT shadows alone its `cs_trace` (~5 GB of driver memory) and radiance cache
+        // chiacraft: the path tracer only with `core:path_traced` on (its own switch, off by
+        // default): with RT shadows alone its `cs_trace` (~5 GB of driver memory) and radiance cache
         // compiled for nothing (3060 laptop, 11-29).
         let pt = rt && rt::pt_setting();
         let ground = crate::settings::ground_map();
@@ -3742,6 +3775,7 @@ impl WorldRenderer {
                 1 => true,
                 _ => self.lod_pre_auto.next(),
             };
+        self.lod_pre_kinds = crate::settings::lod_prepass_kinds() & if self.lod_pre_enclosed { !1 } else { !0 };
         for (i, &(kind, layer, page, ..)) in groups.iter().enumerate() {
             let (pipe, buf) = self.pipe_of(kind, layer, page);
             let pipe = self.equal_pipe(kind, layer).unwrap_or(pipe);
@@ -5100,7 +5134,7 @@ fn warm_rank(fragment: Option<&str>) -> u8 {
     match fragment {
         Some("fs_translucent" | "fs_translucent_fade") => 0,
         Some("fs_layers") => 1,
-        Some("fs_opaque" | "fs_opaque_fade") => 2,
+        Some("fs_opaque" | "fs_opaque_face" | "fs_opaque_fade") => 2,
         Some("fs_cutout" | "fs_cutout_fade") => 3,
         Some("fs_forest") => 4,
         Some(f) if f.contains("shadow") => 7,
