@@ -1949,6 +1949,7 @@ fn cs_trace(@builtin(global_invocation_id) id: vec3<u32>) {
     // Diffuse. The world's light (its sky light from the lightmap); the sky's share of it, as the
     // lightmap gives it (already lowered under cover) and as the open sky would give it.
     let lit = pt_light_on(n, h.light, sun, h.world, h.rel);
+    let lit_sun = LIGHT_SUN;
     if pt.debug == 9u {
         pt_out[at] = vec4(lit, 1.0);
         return;
@@ -2281,6 +2282,11 @@ fn cs_trace(@builtin(global_invocation_id) id: vec3<u32>) {
             // world's light (`lit - sky_part`: the sun, the lightmap's block light, the floor).
             case 17u: { out = indirect * 0.25; }
             case 18u: { out = (lit - sky_part) * 0.25; }
+            // 34-36 (the rainy snow, 12-05), as light at a quarter: 34 the sun's part of `lit`, 35 the
+            // lightmap's sky part taken out (`sky_part`), 36 the open sky's (`sky_open`).
+            case 34u: { out = lit_sun * 0.25; }
+            case 35u: { out = sky_part * 0.25; }
+            case 36u: { out = sky_open * 0.25; }
             // 19: the lamps' light as traced (`core:pt_emissive`; the lightmap's where none reaches).
             case 19u: { out = direct; }
             // 20: the draws the lamps' reservoir stood for (ReSTIR): black 0, white `PT_RES_CAP`.
