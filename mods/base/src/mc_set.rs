@@ -1742,9 +1742,19 @@ fn candles(r: &mut Registry, name: &str) {
                 ([9.0, 0.0, 9.0], [11.0, 3.0, 11.0]),
             ];
             let n: usize = p.get("candles").parse().unwrap_or(1);
-            let s = spots[..n]
-                .iter()
-                .fold(s, |s, (min, max)| s.model_box(*min, *max));
+            // Minecraft's texture layout (`template_candle`): the body's sides from the 2-texel
+            // strip at the texture's left (v 8 down by the candle's height), its top at v 6-8, its
+            // bottom at 14-16, the wick at (0, 5). Read where each box stands, as `model_box` does,
+            // they met the texture's clear texels and the candles drew nothing (the RTX demo's
+            // storeroom table, ptr_dg 12-05).
+            const NO: (&str, [f32; 4]) = ("", abi::UV_NO_FACE);
+            let s = spots[..n].iter().fold(s, |s, (min, max)| {
+                let side = ("", [0.0, 8.0, 2.0, 8.0 + (max[1] - min[1])]);
+                let wick = ("", [0.0, 5.0, 1.0, 6.0]);
+                let (wx, wz) = (min[0] + 0.5, min[2] + 0.5);
+                s.model_box_faces(*min, *max, [side, side, ("", [0.0, 14.0, 2.0, 16.0]), ("", [0.0, 6.0, 2.0, 8.0]), side, side])
+                    .model_box_faces([wx, max[1], wz], [wx + 1.0, max[1] + 1.0, wz + 1.0], [wick, wick, NO, NO, wick, wick])
+            });
             if p.get("lit") == "true" { s.light(3 * n as u8) } else { s }
         })
         .tab(&crate::tabs::BUILDING);
