@@ -694,6 +694,10 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
         // (`client::lod::leaf_table`; seasons, `base:mc_leaf_colours`); off, the content's own muted
         // colour baked into the tile, as before. Far tiles made again on a change.
         number("core:lod_leaf_table", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
+        // chiacraft (farcost C1, 12-04): a far block part's faces alike along a row drawn as one
+        // (`client::lod::box_runs`: a run of up to 16 cells in the box record); off, one a cell, as
+        // before. The same picture with fewer quads. Far tiles made again on a change.
+        number("core:lod_box_runs", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
         // chiacraft: MB of saved far columns held in memory, the rest paged to a swap file
         // (`server::lod_store`); 0 holds them all. Taken when a world's columns arrive.
         number("core:lod_memory", ck::INT, if phone { 128.0 } else { 512.0 }, 0.0, 16384.0, 64.0),
@@ -1016,6 +1020,15 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
         // shades (and traces) each of their pixels once (`WorldRenderer::depth_prepass`). The same
         // picture. Live; on by default, 0 to compare.
         number("core:depth_prepass", ck::BOOL, 1.0, 0.0, 1.0, 1.0),
+        // chiacraft (farcost, 12-04): distant terrain's depth laid first, before the world's pass, so
+        // its pixels are shaded once each: far hills drew over each other with the pack's whole far
+        // light (hv7imp at Medium, 1080p: flat far pixels took 80-90% off distant terrain's share of
+        // the world pass). The same picture. Live; where the pack has `fs_lod_depth` (not on a phone,
+        // whose tiled GPU removes hidden pixels itself): 0 off, 1 (default) on, 2 on while it is the
+        // faster (`LodPrepassAuto`, experimental: its timing tries dipped the laptop's 1% lows, and in
+        // a cave, the far land hidden, the extra depth pass can cost the laptop's 3060 up to 3.5 ms;
+        // the Manager 12-04: ship on, auto opt-in, a cheaper signal later).
+        number("core:lod_prepass", ck::INT, 1.0, 0.0, 2.0, 1.0),
         // DLSS frame generation, where the GPU has it (`core:gpu_frame_gen`, an RTX 40 or 50 on
         // Windows): on by default. Not read yet: its present path isn't built (`core:gpu_frame_gen_why`).
         number("core:frame_gen", ck::BOOL, 1.0, 0.0, 1.0, 1.0),
@@ -1061,6 +1074,9 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
         number("core:lod_fade_ms", ck::INT, 250.0, 0.0, 1000.0, 50.0),
         // chiacraft (lod-ab, 12-01): debug, off: far tiles shown again within 2 s of leaving (`client::lod` `flap_log`).
         number("core:lod_flap_log", ck::BOOL, 0.0, 0.0, 1.0, 0.0),
+        // chiacraft (farcost, 12-04): debug: 0 keeps the far tiles but draws none of them, live, to
+        // measure what the distant terrain costs the frame (`client::lod` `hidden`).
+        number("core:lod_show", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
         // chiacraft (lod-ab, 12-01): a far tile split now stays split up to this share over the split budget
         // (`client::lod` `select`); 0: no gap, as before.
         number("core:lod_split_keep", ck::FLOAT, 0.125, 0.0, 0.5, 0.025),
@@ -1324,6 +1340,7 @@ const PAGES: [(&str, &[&str]); 6] = [
             "#advanced",
             "lod_detail",
             "lod_merge",
+            "lod_prepass",
             "lod_memory",
             "renderer",
             "terrain_gpu",
