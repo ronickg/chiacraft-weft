@@ -1440,7 +1440,7 @@ var<private> MAT_UV_SHARP: vec2<f32> = vec2(0.0);
 
 // The parallax level (`base:mat_pom`): 0 off, 1 low, 2 high, 3 ultra.
 fn pom_level() -> u32 {
-    return u32(clamp(round(fantasy_opt(OPT_MAT_POM)), 0.0, 3.0));
+    return mat_pom_level();
 }
 
 // How far out parallax runs at `level` (blocks): full to 60 % of it, faded to flat at it.

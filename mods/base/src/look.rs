@@ -669,8 +669,10 @@ base:look_fog_px, base:look_cloud_cut, base:look_fog_cloud_span, base:mat_sky_bl
 /// `look.wgsl`'s `bliss_chain` and `sky_phys_on`), so the code the switches leave out is not in the
 /// world's pipelines; changed in a game, the world shader compiles again behind. As uniforms they
 /// kept the stack before the chain and the hand-made sky live: 1.05 M words in the translucent
-/// shader, 0.43 M baked (first-compile-3, 12-04).
-pub const BAKE: &str = "base:look_chain, base:look_sky_phys";
+/// shader, 0.43 M baked (first-compile-3, 12-04). Parallax's level (`base:mat_pom`) too: off, its
+/// march is not compiled in (a Mali-G52's opaque shader spilled 2912 bytes of stack for it, 560
+/// without; malioc, 12-05).
+pub const BAKE: &str = "base:look_chain, base:look_sky_phys, base:mat_pom";
 
 /// How many settings `OPTIONS` names (its commas plus one).
 pub const OPTION_COUNT: usize = {

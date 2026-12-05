@@ -520,6 +520,13 @@ fn frame(c: &Client) {
     s.secs += dt;
     s.frames += 1;
     if !s.measuring {
+        // A baked row (parallax) compiles the world shader again behind: settled once it is in
+        // (frames 1, not 0: 0 would set the row again).
+        if st.shaders_compiling > 0 {
+            s.secs = 0.0;
+            s.frames = 1;
+            return;
+        }
         if s.secs >= s.rows[row].settle && s.frames >= 10 {
             (s.measuring, s.secs, s.frames, s.sum, s.sum2) = (true, 0.0, 0, 0.0, 0.0);
             s.parts = [0.0; 8];
