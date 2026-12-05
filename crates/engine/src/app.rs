@@ -4534,6 +4534,11 @@ fn update_game(r: &mut Running, dt: f64, frame_start: Instant) {
         // chiacraft: our soft clouds, until the A/B against upstream's volumetric clouds.
         g.client.sky.soft_wanted = crate::settings::soft_clouds();
         r.post.use_low = crate::settings::post_low();
+        // chiacraft (post-spill): the effects' shader baked as the world's pipelines in use are,
+        // before this frame records anything: its old pipelines go at once, and a pass recorded
+        // with them (the copy behind the water, early in the frame) panicked at the frame's end.
+        // A world shader swapped in mid-frame (`finish_reload`) is followed here the next frame.
+        r.post.rebake(&mut *r.gpu, &r.assets);
         r.post.use_taa = crate::settings::aa();
         r.post.taa_blend = crate::settings::taa_blend();
         // The path tracer's denoiser: ours, unless Ray Reconstruction denoises the frame.
