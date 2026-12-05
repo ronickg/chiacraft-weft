@@ -26,7 +26,16 @@ pub(super) struct Entry {
 
 impl Entry {
     #[allow(clippy::too_many_arguments)]
-    pub(super) fn new(dir: &Path, dim: u32, seed: u64, key: TileKey, terrain: u64, columns: u64, cells: bool, form: (bool, bool)) -> Self {
+    pub(super) fn new(
+        dir: &Path,
+        dim: u32,
+        seed: u64,
+        key: TileKey,
+        terrain: u64,
+        columns: u64,
+        cells: bool,
+        form: (bool, bool, bool),
+    ) -> Self {
         let mut hash = DefaultHasher::new();
         (dim, seed, key).hash(&mut hash);
         let address = hash.finish();
@@ -37,7 +46,7 @@ impl Entry {
         // column wide shared one entry wherever their column hashes matched. And (lod-ab fb1) an
         // imported world's tiles have no far forest of ours (`imported`). And (lod-ab step 2)
         // `form`: `core:lod_crowns`, which changes merged cells' trees, and `core:lod_leaf_table`,
-        // how far leaves carry their tint.
+        // how far leaves carry their tint; and (worldpass) `core:lod_cull_filled`.
         (VERSION, MESHER, terrain, columns, cells, super::imported(dim), form).hash(&mut hash);
         Self { path: dir.join(format!("{slot:03x}")), alternate: dir.join(format!("{other:03x}")), signature: hash.finish() }
     }
@@ -208,7 +217,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("weft-lod-cache-{}-{:?}", std::process::id(), std::thread::current().id()));
         fs::create_dir_all(&dir).unwrap();
         let key = TileKey { level: 4, x: -3, z: 8 };
-        let mut entry = Entry::new(&dir, 3, 42, key, 17, 21, false, (false, false));
+        let mut entry = Entry::new(&dir, 3, 42, key, 17, 21, false, (false, false, false));
         let mut counts = Counts::default();
         counts[0][3] = 1;
         counts[2][1] = 1;
@@ -219,7 +228,7 @@ mod tests {
         let bytes = fs::read(&entry.path).unwrap();
         for (terrain, edits) in [(18, 21), (17, 22)] {
             assert!(
-                Entry::new(&dir, 3, 42, key, terrain, edits, false, (false, false))
+                Entry::new(&dir, 3, 42, key, terrain, edits, false, (false, false, false))
                     .decode(key, &bytes)
                     .is_none()
             );

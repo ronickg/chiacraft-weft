@@ -116,6 +116,11 @@ const TABLE: &[(&str, f64, f64, f64, f64, f64, f64)] = &[
     ("bloom", 2.0, 0.0, 0.16, f64::NAN, f64::NAN, f64::NAN),
     // Full-size clouds over half-size (cloud_res 2 is the half, the row's cheapest).
     ("cloud_res", 1.0, 0.35, 1.63, f64::NAN, f64::NAN, f64::NAN),
+    // The one fog's march at full size over half (fog_res 2 is the half, the row's cheapest; effects-cost 12-05,
+    // 3501986d4 at Medium, the fog's own passes: 5090 fx3 full 0.43-0.55 ms, half 0.11-0.14 + 0.05 upsample
+    // (whole frame 0.27-0.37 less); 3060 fx_lap4 on the imported save full 5.3-6.8 ms, half 1.8-2.5
+    // (whole frame 3.4-4.8 less, spawn's clocks moved so its arms were left out of the frame figure).
+    ("fog_res", 1.0, 0.32, 3.9, f64::NAN, f64::NAN, f64::NAN),
     ("cloud_shadows", 1.0, 0.21, 2.02, f64::NAN, f64::NAN, f64::NAN),
     ("leaf_holes", 1.0, 0.03, 0.15, f64::NAN, f64::NAN, f64::NAN),
     ("far_detail", 3.0, 0.03, 0.11, f64::NAN, f64::NAN, f64::NAN),

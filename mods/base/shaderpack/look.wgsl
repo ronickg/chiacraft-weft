@@ -462,6 +462,19 @@ const OPT_FRAME_LOOK_PARTS: u32 = 166u;
 const OPT_CLOUD_COVER_MAP: u32 = 180u;
 // `base:look_fog_hoist`: 0.5 the one fog's frame terms once a step, as before (`fog_march_parts`, A/B).
 const OPT_FOG_HOIST: u32 = 181u;
+// `base:look_fog_cost`, a measuring pin (changes the picture): which part of the one fog's march to leave
+// out, 0 none (look.rs `LOOK_FOG_COST`).
+const OPT_FOG_COST: u32 = 182u;
+fn fog_cost() -> u32 {
+    return u32(round(fantasy_opt(OPT_FOG_COST)));
+}
+// `base:look_fog_skip` (effects-cost 12-05): a step of the one fog's march with no fog and no air (`d`, `ds` and
+// `below` all 0: past the air's cut, above the fog) asks neither shadow, as it adds nothing and dims nothing;
+// 1 (or unset) on, 0.5 every step as before (A/B). The same picture.
+const OPT_FOG_SKIP: u32 = 183u;
+// `base:look_fog_cloud_ray` (effects-cost 12-05): the cloud shadow's plane points along the march's ray worked
+// out once a ray (`bc_ray`; each plane's map uv is a + b t), as `sun_ray`; 1 (or unset) on, 0.5 once a step (A/B).
+const OPT_FOG_CLOUD_RAY: u32 = 184u;
 const OPT_GLOW_CORE: u32 = 168u;
 const OPT_GLOW_FLAME: u32 = 176u;
 const RAIN_CLOUD_SUN: f32 = 0.1;
@@ -3458,6 +3471,100 @@ fn bc_shadow_of(rel: vec3<f32>, fog: bool) -> f32 {
     s = clamp(s, 0.0, 1.0);
     return select(exp2(s * s * -100.0), exp(s * s * -100.0), fog);
 }
+// `bc_shadow_of(dir * t, true)` along the eye's ray `dir` (unit, camera relative) for the one fog's march: each
+// plane's map uv is a + b t on the ray, worked out once (`bc_ray`), as `sun_ray` does for the sun's maps
+// (effects-cost 12-05). Where the ray leaves a map it falls back to the noise as `bc_shadow_of` does.
+struct BcRay {
+    dir: vec3<f32>,
+    along: vec3<f32>,
+    // Plane 0 (the low cumulus), plane 1 (the high's fog plane), the altostratus under it and over it.
+    a0: vec2<f32>,
+    b0: vec2<f32>,
+    a1: vec2<f32>,
+    b1: vec2<f32>,
+    a2: vec2<f32>,
+    b2: vec2<f32>,
+    a2o: vec2<f32>,
+    b2o: vec2<f32>,
+    alto_k: f32,
+    margin: f32,
+}
+fn bc_ray(dir: vec3<f32>) -> BcRay {
+    let l = light_dir();
+    let along = l / max(abs(l.y), 1e-3);
+    let ey = scene.eye.y;
+    let h0 = BC_L0 + 30.0;
+    let h1 = BC_L1 + 30.0;
+    // q(t) = dir.xz t + along.xz (h - eye.y - dir.y t): a + b t.
+    let slope = dir.xz - along.xz * dir.y;
+    let c0 = bc_map_centre(h0);
+    let c1 = bc_map_centre(h1);
+    let c2 = bc_map_centre(BC_ALTO);
+    return BcRay(
+        dir,
+        along,
+        (along.xz * (h0 - ey) - c0) / BC_MAP_SPAN.x + 0.5,
+        slope / BC_MAP_SPAN.x,
+        (along.xz * (h1 - ey) - c1) / BC_MAP_SPAN.z + 0.5,
+        slope / BC_MAP_SPAN.z,
+        (along.xz * (BC_ALTO - ey) - c2) / BC_MAP_SPAN.w + 0.5,
+        slope / BC_MAP_SPAN.w,
+        -c2 / BC_MAP_SPAN.w + 0.5,
+        dir.xz / BC_MAP_SPAN.w,
+        0.1 * (1.0 - abs(l.y)),
+        0.5 / max(scene.cloud_shadow.y, 1.0));
+}
+// `bc_map_uv`'s bounds on a uv already worked out.
+fn bc_map_in(uv: vec2<f32>, m: f32) -> vec2<f32> {
+    if any(uv < vec2(m)) || any(uv > vec2(1.0 - m)) {
+        return vec2(-1.0);
+    }
+    return uv;
+}
+fn bc_shadow_ray(r: BcRay, t: f32) -> f32 {
+    if !bc_on() || scene.cloud_shadow.x < 0.5 {
+        return 1.0;
+    }
+    let rel = r.dir * t;
+    let w = rel + vec3(scene.eye.x, scene.eye.y, scene.eye.z);
+    let along = r.along;
+    let h1 = BC_L1 + 30.0;
+    let on = bc_map_on();
+    var u0 = vec2(-1.0);
+    var u1 = vec2(-1.0);
+    var u2 = vec2(-1.0);
+    if on {
+        if w.y <= BC_L0 + 30.0 {
+            u0 = bc_map_in(r.a0 + r.b0 * t, r.margin);
+        }
+        if w.y <= h1 {
+            u1 = bc_map_in(r.a1 + r.b1 * t, r.margin);
+        }
+        if w.y <= BC_ALTO {
+            u2 = bc_map_in(r.a2 + r.b2 * t, r.margin);
+        } else {
+            u2 = bc_map_in(r.a2o + r.b2o * t, r.margin);
+        }
+    }
+    var s = 0.0;
+    if u0.x >= 0.0 {
+        s += textureSampleLevel(textures[u32(scene.cloud_shadow.x) - 1u], linear_clamp, u0, 0.0).r;
+    } else if !(on && w.y >= BC_L0 + BC_WIDTH) {
+        s += bc_cumulus(0u, w + along * max(BC_L0 + 30.0 - w.y, 0.0), 0u) * bc_density(0u);
+    }
+    if u1.x >= 0.0 {
+        s += textureSampleLevel(textures[u32(scene.cloud_shadow.x) - 1u], linear_clamp, u1, 0.0).b;
+    } else if !(on && w.y >= BC_L1 + BC_WIDTH) {
+        s += bc_cumulus(1u, w + along * max(h1 - w.y, 0.0), 0u) * bc_density(1u);
+    }
+    if u2.x >= 0.0 {
+        s += textureSampleLevel(textures[u32(scene.cloud_shadow.x) - 1u], linear_clamp, u2, 0.0).a * r.alto_k;
+    } else {
+        s += bc_alto(w + along * max(BC_ALTO - w.y, 0.0)) * r.alto_k;
+    }
+    s = clamp(s, 0.0, 1.0);
+    return exp(s * s * -100.0);
+}
 fn bc_shadow(rel: vec3<f32>) -> f32 {
     return bc_shadow_of(rel, false);
 }
@@ -5455,14 +5562,40 @@ fn fog_march_parts(dir: vec3<f32>, span: f32, jitter: f32, sun: vec3<f32>, sky_f
     // `base:look_air_haze`: the haze as a multiple, a measuring pin (cap3, 11-27).
     let air_amt = BLISS_AIR * look_opt(OPT_AIR_HAZE, 1.0) * fog_strength();
     let per_step = look_opt(OPT_FOG_HOIST, 1.0) < 0.75;
-    for (var i = 0u; i < rolled_u(n); i++) {
-        let u = (f32(i) + jitter) / f32(n);
+    let cost = fog_cost();
+    let steps = select(n, 4u, cost == 5u);
+    let skip = look_opt(OPT_FOG_SKIP, 1.0) > 0.75;
+    let cloud_ray = look_opt(OPT_FOG_CLOUD_RAY, 1.0) > 0.75 && from_sky;
+    let cray = bc_ray(dir);
+    for (var i = 0u; i < rolled_u(steps); i++) {
+        let u = (f32(i) + jitter) / f32(steps);
         let eu = pow(e, u);
         let t = span * (eu - 1.0) / (e - 1.0);
-        let step = span * eu * log(e) / (f32(n) * (e - 1.0));
+        let step = span * eu * log(e) / (f32(steps) * (e - 1.0));
         let at = eye + dir * t;
+        var d = 0.0;
+        if cost == 4u {
+        } else if per_step {
+            d = bliss_fog_density(at) * open;
+        } else {
+            d = bliss_fog_density_k(at, fk) * open;
+        }
+        // A storm's dust or blowing snow (ours: Bliss has none), in the same march, its own colour.
+        var ds = 0.0;
+        if gale > 0.0 {
+            ds = storm_fog_density(at, gale_floor, gale);
+        }
+        // The air's share here (`below`), before the shadows: with no fog and no air the step adds
+        // nothing and dims nothing, so it asks neither shadow (`OPT_FOG_SKIP`).
+        var below = select(0.0, 1.0, at.y < air_top);
+        if air_sky {
+            below = select(1.0, clamp(air_cut - at.y, 0.0, 1.0), clouds);
+        }
+        if skip && d + ds <= 0.0 && below <= 0.0 {
+            continue;
+        }
         var land = 1.0;
-        if shadows && (reach <= 0.0 || t < reach) {
+        if shadows && cost != 1u && (reach <= 0.0 || t < reach) {
             var s = 0.0;
             if per_step {
                 s = sun_reaches(dir * t);
@@ -5472,21 +5605,15 @@ fn fog_march_parts(dir: vec3<f32>, span: f32, jitter: f32, sun: vec3<f32>, sky_f
             land = mix(s, 1.0, select(0.0, smoothstep(reach * 0.75, reach, t), reach > 0.0));
         }
         var lit = land;
-        if from_sky {
-            lit *= bc_shadow_of(dir * t, true);
+        if cost == 2u {
+        } else if from_sky {
+            if cloud_ray {
+                lit *= bc_shadow_ray(cray, t);
+            } else {
+                lit *= bc_shadow_of(dir * t, true);
+            }
         } else {
             lit *= cloud_shadow_map(dir * t);
-        }
-        var d = 0.0;
-        if per_step {
-            d = bliss_fog_density(at) * open;
-        } else {
-            d = bliss_fog_density_k(at, fk) * open;
-        }
-        // A storm's dust or blowing snow (ours: Bliss has none), in the same march, its own colour.
-        var ds = 0.0;
-        if gale > 0.0 {
-            ds = storm_fog_density(at, gale_floor, gale);
         }
         if d + ds > 0.0 {
             let kept = exp(-(d + ds) * step);
@@ -5501,30 +5628,31 @@ fn fog_march_parts(dir: vec3<f32>, span: f32, jitter: f32, sun: vec3<f32>, sky_f
         // mist was 30 times Bliss's (gap table #3, 11-26).
         // With `look_air_sky`: no top while our clouds are off, as Bliss's; with them, its cut
         // raised with the eye (CloudLayer0_height + max(eyeAltitude - (height - 100), 0)).
-        var below = select(0.0, 1.0, at.y < air_top);
-        if air_sky {
-            below = select(1.0, clamp(air_cut - at.y, 0.0, 1.0), clouds);
+        if cost != 3u {
+            let up = max(at.y - BLISS_AIR_FLOOR, 0.0);
+            let r_k = rayleigh * air_amt * exp2(-up / 8000.0 * 6.0) * below;
+            let m_k = ATM_MIE * (air_amt * exp2(-up / 1200.0 * 7.0) * below + 300.0 * d * 8.0);
+            let ext = r_k + vec3(m_k);
+            let a_kept = exp(-ext * step);
+            let light = sun * lit * sun_phase * (ray_phase * r_k + vec3(sun_phase * m_k));
+            // What the air ahead lets through, as one grey running mean (Bliss's atmosphereAbsorbance,
+            // overworld_fog.glsl:265-267): taken per colour, far haze lost its blue (0.13 kept at 2000
+            // blocks against Bliss's 0.43; gap table #10).
+            let held = (1.0 - a_kept) / max(ext, vec3(1e-9)) * air_grey * seen;
+            air += light * held * open;
+            air_k += ext * eye_k * held * open;
+            air_grey *= dot(a_kept, vec3(1.0 / 3.0));
         }
-        let up = max(at.y - BLISS_AIR_FLOOR, 0.0);
-        let r_k = rayleigh * air_amt * exp2(-up / 8000.0 * 6.0) * below;
-        let m_k = ATM_MIE * (air_amt * exp2(-up / 1200.0 * 7.0) * below + 300.0 * d * 8.0);
-        let ext = r_k + vec3(m_k);
-        let a_kept = exp(-ext * step);
-        let light = sun * lit * sun_phase * (ray_phase * r_k + vec3(sun_phase * m_k));
-        // What the air ahead lets through, as one grey running mean (Bliss's atmosphereAbsorbance,
-        // overworld_fog.glsl:265-267): taken per colour, far haze lost its blue (0.13 kept at 2000
-        // blocks against Bliss's 0.43; gap table #10).
-        let held = (1.0 - a_kept) / max(ext, vec3(1e-9)) * air_grey * seen;
-        air += light * held * open;
-        air_k += ext * eye_k * held * open;
-        air_grey *= dot(a_kept, vec3(1.0 / 3.0));
         if max(through, seen) < 1e-5 {
             break;
         }
     }
     return FogParts(gained + air, air_k, seen, air_grey);
 }
-fn one_fog(c: vec3<f32>, rel: vec3<f32>) -> vec3<f32> {
+// `one_fog`'s fog alone, for any picture behind it: rgb what it adds, a what it lets through (the picture
+// `c` comes out c x a + rgb; the cave's fog, added to `c` before, is in rgb, dimmed as it was). Apart, so its
+// half-size march (`fs_pre_taa_half`, `core:fog_res` 2) can be brought up to the full picture by depth.
+fn one_fog_parts(rel: vec3<f32>) -> vec4<f32> {
     let dist = length(rel);
     let dir = rel / max(dist, 1e-4);
     let eye = scene.eye.xyz;
@@ -5547,28 +5675,12 @@ fn one_fog(c: vec3<f32>, rel: vec3<f32>) -> vec3<f32> {
     let span = select(dist, sky_march_span(), is_sky);
     let f = fog_march(dir, span, jitter, sun, fog_sky, p.ambient, eye_k, true);
     let through = f.a;
-    // Debug views (`base:look_debug`): 3 the fog's and the air's opacity (1 - their transmittance)
-    // in grey; 4 the hour's fog weights (red morning, green evening, blue night); 5 the
-    // cloudy fog's body at the surface, unworn (red) beside the fog's density there x 8 (green).
-    let dbg = look_debug();
-    if dbg == 3u {
-        return vec3(1.0 - through);
-    }
-    if dbg == 4u {
-        let w = fog_hour_weights();
-        return vec3(w.x, w.z, w.w);
-    }
-    if dbg == 5u {
-        let q = eye + rel - fog_drift();
-        let body = clamp((0.4 - noise3(q / vec3(36.0, 18.0, 36.0))) * 2.0, 0.0, 1.0);
-        return vec3(body, bliss_fog_density(eye + rel) * 8.0, 0.0);
-    }
     // Bliss's cave fog (composite3's CAVE_FOG, method only), over the picture before the fog: its
     // colour (0.1, 0.2, 0.5) in its units (ours x BLISS_UNITS), none at the eye and all at the render
     // distance by 1 - (1 - (1 - d / far)^2)^2 (Ronald's CaveFogFallOff 2), and mostly looking down
     // (exp(-7 (y / 2 + 1 / 2))), x how much the eye is in a cave.
     let cave = cave_k();
-    var lit = c;
+    var lit = vec3(0.0);
     if cave > 0.0 {
         // (Was 1 - (1 - (1 - near)^2)^2: full at the eye and none far off, inverted against
         // composite3.fsh:384; gap table #12, 11-26.)
@@ -5577,7 +5689,31 @@ fn one_fog(c: vec3<f32>, rel: vec3<f32>) -> vec3<f32> {
         let look = exp(-7.0 * clamp(dir.y * 0.5 + 0.5, 0.0, 1.0)) * 0.999 + 0.001;
         lit += vec3(0.1, 0.2, 0.5) / BLISS_UNITS * k * look * cave;
     }
-    return lit * through + f.rgb;
+    return vec4(lit * through + f.rgb, through);
+}
+fn one_fog(c: vec3<f32>, rel: vec3<f32>) -> vec3<f32> {
+    let dbg = look_debug();
+    if dbg == 3u || dbg == 4u || dbg == 5u {
+        let eye = scene.eye.xyz;
+        let through = one_fog_parts(rel).a;
+        // Debug views (`base:look_debug`): 3 the fog's and the air's opacity (1 - their transmittance)
+        // in grey; 4 the hour's fog weights (red morning, green evening, blue night); 5 the
+        // cloudy fog's body at the surface, unworn (red) beside the fog's density there x 8 (green).
+        if dbg == 3u {
+            return vec3(1.0 - through);
+        }
+        if dbg == 4u {
+            let w = fog_hour_weights();
+            return vec3(w.x, w.z, w.w);
+        }
+        if dbg == 5u {
+            let q = eye + rel - fog_drift();
+            let body = clamp((0.4 - noise3(q / vec3(36.0, 18.0, 36.0))) * 2.0, 0.0, 1.0);
+            return vec3(body, bliss_fog_density(eye + rel) * 8.0, 0.0);
+        }
+    }
+    let q = one_fog_parts(rel);
+    return c * q.a + q.rgb;
 }
 
 // The mist as a volume (`client::froxels`, `core:froxels`): the view cut into cells an eighth of
