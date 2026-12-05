@@ -82,6 +82,30 @@ fn motion_blur_keep(p: PostPixel) -> f32 {
     return 1.0 - smoothstep(0.5, 3.0, min(px, 32.0 * p.size.y / 1080.0));
 }
 
+// The same for the depth of field (dof-sharpen, 12-05): the sharpening read the picture from before
+// it too and put back what it blurred (the lens sheet: strong against off, no difference). Its circle
+// of confusion as `post/dof.wgsl` works it out (focal 1.9, f-stop 2.8, focus on the view's middle,
+// at most 15 px of the width); the sharpening gone where it spreads over 3 px.
+fn dof_sharpen_keep(p: PostPixel) -> f32 {
+    if fantasy_opt(OPT_DOF) <= 0.0 || scene.rt.x > 2.5 {
+        return 1.0;
+    }
+    let f = 1.9 / 100.0;
+    let aperture = 1.9 / 2.8;
+    var focus = 100000.0;
+    if post_depth(p, vec2(0.5)) > 0.0 {
+        focus = max(length(post_position(p, vec2(0.5))), 0.05);
+    }
+    focus = max(focus, f * 2.0);
+    var z = 100000.0;
+    if post_depth(p, p.uv) > 0.0 {
+        z = max(length(post_position(p, p.uv)), 0.05);
+    }
+    let k = clamp(look_opt(OPT_DOF_STRENGTH, 1.0), 0.25, 2.0);
+    let coc = min(abs(aperture * f * (z - focus)) / (z * (focus - f)) * k, 15.0 * k / p.size.x) * p.size.x;
+    return 1.0 - smoothstep(0.5, 3.0, coc);
+}
+
 struct VOut {
     @builtin(position) clip: vec4<f32>,
     @location(0) uv: vec2<f32>,
@@ -120,7 +144,7 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
         // (Not path traced plain, `scene.rt.x` 3: the world and the sky left the picture finished as
         // the engine's own shaders do, so it goes to the screen as it is, as with no pack.)
         if (pass_.spare & 1u) == 1u && scene.frame.x > 0.5 && scene.rt.x < 2.5 {
-            SHARPEN_KEEP = motion_blur_keep(px);
+            SHARPEN_KEEP = min(motion_blur_keep(px), dof_sharpen_keep(px));
             if bliss_chain() && !remix_grade() {
                 // Bliss's order: the curve first, then the sharpening on display values.
                 let lit = hdr_light(color.rgb, in.uv, pass_);
