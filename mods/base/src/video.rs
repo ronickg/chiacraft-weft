@@ -67,7 +67,7 @@ fn shadow_size() -> f64 {
 }
 
 /// The HDR world and anti-aliasing as the game started with them (they are read at start).
-static AT_START: std::sync::OnceLock<(bool, i32)> = std::sync::OnceLock::new();
+static AT_START: std::sync::OnceLock<(bool, i32, i32, i32)> = std::sync::OnceLock::new();
 
 /// A row whose value waits for the next start, and whether it waits now.
 fn waiting(key: &str) -> bool {
@@ -75,6 +75,9 @@ fn waiting(key: &str) -> bool {
     match key {
         "hdr" => start.is_some_and(|s| s.0 != HDR_WORLD.get()),
         "aa" => start.is_some_and(|s| s.1 != AA.get()),
+        // The block textures' sampler is made with the renderer (new-settings, 12-05).
+        "anisotropy" => start.is_some_and(|s| s.2 != ANISOTROPY.get()),
+        "mip_levels" => start.is_some_and(|s| s.3 != MIP_LEVELS.get()),
         "render_scale" => (render_scale() - RENDER_SCALE.get() as f64).abs() > 1e-3,
         "shadow_size" => (shadow_size() - SHADOW_SIZE.get() as f64).abs() > 0.5,
         _ => false,
@@ -197,6 +200,12 @@ static POST_LOW: Config<bool> = Config::named("core:post_low");
 static LOD_DETAIL: Config<i32> = Config::named("core:lod_detail");
 /// Blocks past the cubes where distant terrain stays at 1-block cells (`core:lod_block_ring`; 0 off).
 static LOD_BLOCK_RING: Config<i32> = Config::named("core:lod_block_ring");
+// The detail rows (new-settings, 12-05; Ronald: "Lets ad 1 to 7"): the engine's own settings.
+static ENTITY_DISTANCE: Config<i32> = Config::named("core:entity_distance");
+static PARTICLES: Config<f64> = Config::named("core:particles");
+static WEATHER_DENSITY: Config<f64> = Config::named("core:weather_density");
+static MIP_LEVELS: Config<i32> = Config::named("core:mip_levels");
+static ANISOTROPY: Config<i32> = Config::named("core:anisotropy");
 /// DLSS where the renderer has it (windows-dlss5's `dlss.rs`, its own tab): the modes it offers
 /// (bit 1 DLAA; 0 none, also before that branch is in), whether Ray Reconstruction runs, the mode
 /// (0 off, 1 DLAA), DLAA's model and Ray Reconstruction on.
@@ -1160,7 +1169,10 @@ fn row_ui(ui: &mut Ui, t: f32, rows: &'static [Row], i: usize, step: fn(usize, i
 /// Players see the features' rows instead (Ronald, 11-24: the tuning "is more for developer
 /// things"). Traced shadows, reflections and the path tracer's denoiser only where the GPU traces
 /// rays (`traced`).
-const PARTS: [Row; 42] = [
+/// The Graphics page's detail rows (new-settings, 12-05): the engine's own, with the pack on or off.
+const DETAIL_ROWS: [&str; 5] = ["entity_distance", "particles", "weather_density", "mip_levels", "anisotropy"];
+
+const PARTS: [Row; 47] = [
     Row {
         key: "shadows",
         values: &[0.0, 1.0, 2.0],
@@ -1360,6 +1372,50 @@ const PARTS: [Row; 42] = [
         get: || LOD_BLOCK_RING.get() as f64,
         set: |v| LOD_BLOCK_RING.set(v as i32),
         shown: |v| if v == 0.0 { word("off") } else { ("blocks".into(), v as i64) },
+    },
+    // How far other entities and animals are drawn (`core:entity_distance`; 160 before 12-05).
+    Row {
+        key: "entity_distance",
+        values: &[32.0, 64.0, 96.0, 128.0, 160.0, 256.0],
+        get: || ENTITY_DISTANCE.get() as f64,
+        set: |v| ENTITY_DISTANCE.set(v as i32),
+        shown: |v| ("blocks".into(), v as i64),
+    },
+    // The share of each particle burst spawned (`core:particles`).
+    Row {
+        key: "particles",
+        values: &[0.25, 0.5, 1.0],
+        get: || PARTICLES.get(),
+        set: |v| PARTICLES.set(v),
+        shown: |v| word(if v >= 1.0 { "all" } else if v >= 0.5 { "decreased" } else { "minimal" }),
+    },
+    // The share of rain and snow drawn (`core:weather_density`); Max is all of it, as before.
+    Row {
+        key: "weather_density",
+        values: &[0.25, 0.5, 0.75, 1.0],
+        get: || WEATHER_DENSITY.get(),
+        set: |v| WEATHER_DENSITY.set(v),
+        shown: |v| word(["low", "medium", "high", "max"][((v * 4.0).round() as usize).clamp(1, 4) - 1]),
+    },
+    // Block textures' mip levels (`core:mip_levels`; 5 all, as before). The textures load again.
+    Row {
+        key: "mip_levels",
+        values: &[0.0, 1.0, 2.0, 3.0, 4.0, 5.0],
+        get: || MIP_LEVELS.get() as f64,
+        set: |v| MIP_LEVELS.set(v as i32),
+        shown: |v| match v as i32 {
+            0 => word("off"),
+            5 => word("all"),
+            n => ("number".into(), n as i64),
+        },
+    },
+    // Anisotropic filtering (`core:anisotropy`; 8x before 12-05), at the next start.
+    Row {
+        key: "anisotropy",
+        values: &[1.0, 2.0, 4.0, 8.0, 16.0],
+        get: || ANISOTROPY.get() as f64,
+        set: |v| ANISOTROPY.set(v as i32),
+        shown: |v| if v <= 1.0 { word("off") } else { ("times".into(), v as i64) },
     },
     Row {
         key: "shadow_far",
@@ -1633,6 +1689,9 @@ pub(crate) fn measured_rows(tab: crate::video_costs::Tab) -> Vec<crate::video_co
                 ("shafts", 0.4),
                 ("far_ao", 0.4),
                 ("far_block_ring", 0.6),
+                ("entity_distance", 0.6),
+                ("particles", 0.6),
+                ("weather_density", 0.6),
                 ("bloom_levels", 0.4),
                 ("dof", 0.4),
                 ("effect_detail", 0.4),
@@ -1726,6 +1785,12 @@ fn after_restart(window: [u32; 2]) -> Option<f64> {
     if start.1 != AA.get() {
         d += ms(cost(window, "aa", AA.get() as f64)) - ms(cost(window, "aa", start.1 as f64));
         any = true;
+    }
+    for (key, was, now) in [("anisotropy", start.2, ANISOTROPY.get()), ("mip_levels", start.3, MIP_LEVELS.get())] {
+        if was != now {
+            d += ms(cost(window, key, now as f64)) - ms(cost(window, key, was as f64));
+            any = true;
+        }
     }
     if waiting("render_scale") {
         let now = RENDER_SCALE.get() as f64;
@@ -1829,7 +1894,7 @@ pub fn register(r: &mut Registry) {
     });
     // What the HDR world and anti-aliasing started as: their rows say when a change waits.
     r.client_frame(|_| {
-        AT_START.get_or_init(|| (HDR_WORLD.get(), AA.get()));
+        AT_START.get_or_init(|| (HDR_WORLD.get(), AA.get(), ANISOTROPY.get(), MIP_LEVELS.get()));
     });
     r.menu(&SCREEN).screen(|ui| {
         let tabs = tabs();
@@ -1906,6 +1971,13 @@ pub fn register(r: &mut Registry) {
                             }
                         }
                     });
+                }
+                // The game's own detail, with the pack on or off (new-settings, 12-05).
+                group_heading(ui, t, "detail");
+                for key in DETAIL_ROWS {
+                    if let Some(i) = PARTS.iter().position(|r| r.key == key) {
+                        row_ui(ui, t, &PARTS, i, step_part);
+                    }
                 }
                 group_heading(ui, t, "frame");
                 for i in [ROW_RENDER_SCALE, ROW_UPSCALER, ROW_AA, ROW_VSYNC, ROW_FPS_CAP] {

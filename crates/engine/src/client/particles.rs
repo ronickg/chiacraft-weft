@@ -373,7 +373,16 @@ impl Particles {
             let r = &self.rings[which];
             (r.head, r.capacity as u64, r.start)
         };
-        let n = (b.count as u64).min(capacity - self.rings[which].len() as u64) as usize;
+        // chiacraft (new-settings): `core:particles`' share of the burst, a part particle kept by
+        // chance, so a burst of one thins out instead of going.
+        let share = crate::settings::particles() as f32;
+        let wanted = if share >= 1.0 {
+            b.count as u64
+        } else {
+            let f = b.count as f32 * share;
+            f as u64 + (self.random() < f.fract()) as u64
+        };
+        let n = wanted.min(capacity - self.rings[which].len() as u64) as usize;
         if n == 0 {
             return;
         }

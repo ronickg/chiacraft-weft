@@ -868,6 +868,18 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
         // chiacraft: how far from the player blocks show their far particles (`abi::comp::AMBIENT_FAR`,
         // a campfire's smoke), in blocks; 0 none. Vanilla's campfire smoke shows at any distance.
         number("core:far_particles", ck::INT, 256.0, 0.0, 1024.0, 16.0),
+        // chiacraft (new-settings, 12-05; Ronald: entity draw distance, particle amount, rain and
+        // snow density): the client's own. Entities past `core:entity_send_distance` never reach it.
+        number("core:entity_distance", ck::INT, 160.0, 32.0, 256.0, 16.0),
+        // The share of each particle burst spawned (`client::particles::spawn`): 1 all, 0.5
+        // decreased, 0.25 minimal.
+        number("core:particles", ck::FLOAT, 1.0, 0.25, 1.0, 0.25),
+        // The share of rain and snow columns drawn (`client::weather`), the same ones always.
+        number("core:weather_density", ck::FLOAT, 1.0, 0.25, 1.0, 0.25),
+        // Texture filtering (12-05): the block textures' sampler, made when the renderer starts.
+        // Anisotropy 1 none (8 before it was a setting); mip levels below full size, 5 all.
+        number("core:anisotropy", ck::INT, 8.0, 1.0, 16.0, 1.0),
+        number("core:mip_levels", ck::INT, 5.0, 0.0, 5.0, 1.0),
         // chiacraft: the Minecraft look (base's Graphics row): the plain look as vanilla 1.21.1 draws
         // it (`app::api::mc_look`). Base turns the shader pack off with it.
         number("core:mc_look", ck::BOOL, 0.0, 0.0, 1.0, 0.0),

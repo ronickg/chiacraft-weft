@@ -332,13 +332,19 @@ impl WgpuBackend {
         let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: Some("textures"), entries: &entries });
         let sampler = |filter: wgpu::FilterMode, mips: bool| {
             // The filtered sampler gets anisotropy: block faces at grazing angles stay sharp.
-            let aniso = filter == wgpu::FilterMode::Linear && mips;
+            let filtered = filter == wgpu::FilterMode::Linear && mips;
+            // chiacraft (new-settings, 12-05): its anisotropy and mip levels are settings.
+            let aniso = filtered && desc.anisotropy > 1.0;
             device.create_sampler(&wgpu::SamplerDescriptor {
                 mag_filter: filter,
                 min_filter: filter,
                 mipmap_filter: if mips { wgpu::MipmapFilterMode::Linear } else { wgpu::MipmapFilterMode::Nearest },
-                lod_max_clamp: if mips { 32.0 } else { 0.0 },
-                anisotropy_clamp: if aniso { 8 } else { 1 },
+                lod_max_clamp: match (mips, filtered.then_some(desc.mip_levels).flatten()) {
+                    (false, _) => 0.0,
+                    (true, Some(n)) => n,
+                    (true, None) => 32.0,
+                },
+                anisotropy_clamp: if aniso { (desc.anisotropy as u16).clamp(1, 16) } else { 1 },
                 ..Default::default()
             })
         };

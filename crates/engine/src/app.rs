@@ -741,6 +741,8 @@ impl App {
             debug: self.opts.gpu_debug,
             upscale_standin: crate::settings::upscale_standin(),
             cache: Some(&self.opts.cache_dir),
+            anisotropy: crate::settings::anisotropy(),
+            mip_levels: crate::settings::mip_levels(),
         };
         // The chosen renderer, and the others if it can't start on this machine.
         let mut chosen = crate::settings::renderer();
