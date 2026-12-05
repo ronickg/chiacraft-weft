@@ -84,9 +84,10 @@ fn android_main(app: AndroidApp) {
     // chiacraft (block-page, 12-04): the game is over (Quit Game, the world saved before): end the
     // process. Left alive with no window, its statics already set, a start from the launcher
     // (or `am start`) came back to it and closed at once (Galaxy A22), until Android killed it.
+    // `_exit`, not `exit`: the exit handlers hung there with the window still up (an ANR).
     log::info!("quit: ending the process");
     log::logger().flush();
-    std::process::exit(0);
+    unsafe { libc::_exit(0) }
 }
 
 /// `assets/game.zip` into `dir`, unless this very archive was unpacked there already.
