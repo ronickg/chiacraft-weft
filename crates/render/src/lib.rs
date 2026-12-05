@@ -790,6 +790,11 @@ pub struct BackendDesc<'a> {
     /// chiacraft (a22-fixes): the block page (block textures in one array, `Paged::blocks`) where
     /// textures are paged: `core:block_page`, off (the Galaxy A22 drew ~276 ms frames with it, 12-04).
     pub block_page: bool,
+    /// chiacraft (a22-fixes): surface pre-rotation (`core:pre_rotate`): 0 off, 1 on (a phone held
+    /// sideways gets a swapchain the screen's own way round, the game drawing turned into it), 2
+    /// on with 90° and 270° swapped, 3 a check on any machine (drawn upside down, captures turned
+    /// back). The Vulkan backend only.
+    pub pre_rotate: u32,
 }
 
 /// chiacraft (first-compile-4): `Backend::warm_prep`'s handle.

@@ -742,6 +742,7 @@ impl App {
             upscale_standin: crate::settings::upscale_standin(),
             compact_samplers: crate::settings::compact_samplers(),
             block_page: crate::settings::block_page(),
+            pre_rotate: crate::settings::pre_rotate(),
             cache: Some(&self.opts.cache_dir),
         };
         // The chosen renderer, and the others if it can't start on this machine.

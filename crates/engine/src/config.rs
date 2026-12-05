@@ -1048,6 +1048,13 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
         // 63268318d (the A22's frames ~276 ms with it, against 55); on to time it again. Read at
         // start; a debug setting, no menu row.
         number("core:block_page", ck::BOOL, 0.0, 0.0, 1.0, 1.0),
+        // chiacraft (a22-fixes): surface pre-rotation (Android's guide "Handle device orientation
+        // with Vulkan pre-rotation"): 0 off; 1 on, a phone held sideways drawing turned into a
+        // swapchain the screen's own way round, so the compositor need not turn every frame; 2
+        // on with 90° and 270° swapped; 3 a check on any machine (drawn upside down into an
+        // upright window, captures turned back: a shot must match one with 0). Off until the
+        // Galaxy A22 has shown it; read at start; a debug setting, no menu row.
+        number("core:pre_rotate", ck::INT, 0.0, 0.0, 3.0, 1.0),
         // A check of the path tracer's denoiser on today's frame, before the path tracer exists
         // (`denoise::test_on`; checks only, no menu row): today's picture as the albedo, a noisy light.
         number("core:pt_denoise_test", ck::BOOL, 0.0, 0.0, 1.0, 0.0),

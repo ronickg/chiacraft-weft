@@ -341,7 +341,13 @@ impl WgpuBackend {
                 mag_filter: filter,
                 min_filter: filter,
                 mipmap_filter: if mips { wgpu::MipmapFilterMode::Linear } else { wgpu::MipmapFilterMode::Nearest },
-                lod_max_clamp: if compact { 1000.0 } else if mips { 32.0 } else { 0.0 },
+                lod_max_clamp: if compact {
+                    1000.0
+                } else if mips {
+                    32.0
+                } else {
+                    0.0
+                },
                 anisotropy_clamp: if aniso { 8 } else { 1 },
                 ..Default::default()
             })

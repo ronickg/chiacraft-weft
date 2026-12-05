@@ -388,6 +388,11 @@ pub fn block_page() -> bool {
     number("core:block_page") != 0.0
 }
 
+/// chiacraft (a22-fixes): surface pre-rotation (`core:pre_rotate`, 0-3), read at start.
+pub fn pre_rotate() -> u32 {
+    number("core:pre_rotate").clamp(0.0, 3.0) as u32
+}
+
 /// The world's opaque depth prepass while it traces (`core:depth_prepass`), live.
 pub fn depth_prepass() -> bool {
     number("core:depth_prepass") > 0.5
