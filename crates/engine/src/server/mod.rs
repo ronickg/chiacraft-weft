@@ -740,6 +740,7 @@ impl Server {
         self.finish_joins(c);
         self.send_lod_changes();
         self.send_lod_sweep();
+        self.apply_lod_reads();
         self.sync_players(c);
     }
 
@@ -842,6 +843,7 @@ impl Server {
             self.send_lod_changes();
         }
         self.send_lod_sweep();
+        self.apply_lod_reads();
         lap(1, &self.shared);
 
         // Every region of every dimension is independent: tick them all in parallel. A frozen
@@ -1345,8 +1347,6 @@ impl Server {
             .enumerate()
             .map(|(dim, tops)| {
                 let dim = dim as u32;
-                // chiacraft (lodstall): regions near the players read on a thread, put in a few a tick.
-                tops.apply_near_reads(LOD_SWEEP_BUDGET / 2);
                 tops.finish_checks(c, dim, seed);
                 let all = tops.finish_rebuild(c, dim, seed);
                 // A whole list is sent below in parts, straight from the columns.
@@ -1483,6 +1483,17 @@ impl Server {
         }
         sweeps.retain(|w| !w.regions.is_empty() || w.first);
         self.lod_sweeps = sweeps;
+    }
+
+    /// chiacraft (lodstall, 12-05): the saved far regions near the players that `keep_near`'s
+    /// thread read, put in memory a few a tick (`DimTops::apply_near_reads`); the storage only
+    /// tried, as the sweep's.
+    fn apply_lod_reads(&mut self) {
+        let Some(storage) = self.storage.clone() else { return };
+        let Some(mut s) = storage.try_lock() else { return };
+        for tops in s.lod.iter_mut() {
+            tops.apply_near_reads(LOD_SWEEP_BUDGET / 2);
+        }
     }
 
     /// One part of a dimension's whole list of saved far columns (`send_lod_changes`), to the
