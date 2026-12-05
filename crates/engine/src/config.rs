@@ -1111,6 +1111,9 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
         // chiacraft (farcost, 12-04): debug: 0 keeps the far tiles but draws none of them, live, to
         // measure what the distant terrain costs the frame (`client::lod` `hidden`).
         number("core:lod_show", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
+        // chiacraft (cavecost, 12-05): which far ground kinds `core:lod_prepass` lays first, live:
+        // 1 the tiles in the cubes' mask, 2 those wholly outside it, 4 those toward the end.
+        number("core:lod_prepass_kinds", ck::INT, 7.0, 0.0, 7.0, 1.0),
         // chiacraft (lod-ab, 12-01): a far tile split now stays split up to this share over the split budget
         // (`client::lod` `select`); 0: no gap, as before.
         number("core:lod_split_keep", ck::FLOAT, 0.125, 0.0, 0.5, 0.025),

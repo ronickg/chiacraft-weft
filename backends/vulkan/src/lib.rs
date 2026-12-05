@@ -1239,7 +1239,16 @@ impl VulkanBackend {
                 }
             };
             let (w, h) = self.want_size;
-            let extent = if turn.is_none() && upright && quarter && w > 0 && h > 0 && (w > h) != (extent.width > extent.height) {
+            // Upright, the window's way round; turned a quarter (`prerotate`), the screen's own
+            // (native) way round, the other one: Android reports `currentExtent` the window's way
+            // round even then (its pre-rotation guide swaps it). Kept the window's way round, a
+            // Galaxy A22 drew a portrait layout upside down into a quarter of the screen (12-05).
+            let odd = matches!(turn, Some(1 | 3));
+            let fix = match turn {
+                None => upright && quarter,
+                Some(q) => q % 2 == 1,
+            };
+            let extent = if fix && w > 0 && h > 0 && ((w > h) != (extent.width > extent.height)) != odd {
                 vk::Extent2D { width: extent.height, height: extent.width }
             } else {
                 extent
@@ -4093,7 +4102,12 @@ impl Backend for VulkanBackend {
                     self.dirty_swapchain = true;
                 }
                 self.image_index = Some(index);
-                Some(FrameInfo { width: sc.extent.width, height: sc.extent.height, slot: self.slot })
+                // The picture's size, as `surface_size` gives it: turned a quarter (`prerotate`),
+                // the swapchain is the other way round (the UI drew squashed into half the A22's
+                // screen with the native size here, 12-05).
+                let (width, height) =
+                    if sc.quarter % 2 == 1 { (sc.extent.height, sc.extent.width) } else { (sc.extent.width, sc.extent.height) };
+                Some(FrameInfo { width, height, slot: self.slot })
             }
             Err(vk::Result::ERROR_OUT_OF_DATE_KHR) => {
                 self.dirty_swapchain = true;
