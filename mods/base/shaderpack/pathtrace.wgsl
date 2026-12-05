@@ -311,6 +311,15 @@ fn pt_lit(b: RtHit, l: vec3<f32>, u: vec2<f32>, dir: vec3<f32>, a_min: f32, deta
 // steady-state match (between fills a cell keeps the cap's sum). Remix's Russian roulette is
 // unbiased and leaves the sum as it is, so the cap alone is matched.
 const OPT_PT_CACHE_BOUNCES: u32 = 178u;
+// `base:look_pt_cache_lamps` (179, 0 as made): the radiance cache's fill lights the surface its ray
+// meets by the traced lamps, not its lightmap's block light (Remix's paths take every bounce's light
+// from its emitters). As made the cache held the lightmap's: an amethyst's level 5 in the torch's warm
+// colour, a lantern's 15, so the night storeroom stayed the lanterns' orange whatever its traced
+// lights did (ptr_5: lanterns at half strength and `look_pt_amethyst_remix` 0-2 moved it under 0.2 %).
+const OPT_PT_CACHE_LAMPS: u32 = 179u;
+fn pt_cache_lamps() -> bool {
+    return fantasy_opt(OPT_PT_CACHE_LAMPS) > 0.5;
+}
 fn pt_cache_gain(albedo: vec3<f32>) -> vec3<f32> {
     let n = round(fantasy_opt(OPT_PT_CACHE_BOUNCES));
     // (The white furnace, debug 32, keeps its endless loop: all white at 1.)
@@ -2119,6 +2128,22 @@ fn cs_trace(@builtin(global_invocation_id) id: vec3<u32>) {
         var in2 = vec3(0.0);
         if b2.hit {
             in2 = pt_lit(b2, l, pt_noise(px + vec2(41.0, 13.0)), d2, 0.3, 0u, 0.0);
+            // `base:look_pt_cache_lamps` (179): the surface this ray meets lit by the traced lamps
+            // (`pt_block_direct`, its own shadow ray) in place of its lightmap's block light, and a lamp's
+            // own block met giving its glow, as the first bounce does (`core:pt_bounce_lights`).
+            if pt_cache_lamps() && pt.emissive > 0.0 {
+                let b2_alb = pt_albedo(b2);
+                in2 += b2_alb * pt_glow(b2.world, b2.n, b2_alb, b2.layer, b2.uv);
+                let b2_block = max(light_on(b2.n, vec4(0.0, b2.light.yzw), 0.0, 1.0, b2.world, b2.rel) - light_on(b2.n, vec4(0.0), 0.0, 1.0, b2.world, b2.rel), vec3(0.0));
+                if max(b2_block.r, max(b2_block.g, b2_block.b)) > 1e-4 || pt_reach_on() {
+                    PT_NEAR_BLOCK = b2_block;
+                    PT_NEAR_ON = true;
+                    let e2 = pt_block_direct(b2.world, b2.rel, b2.n, b2.n, b2.n * 0.02, px + vec2(71.0, 89.0), 0xffffffffu, vec2(0), pt_reach_most(b2_block));
+                    if e2.a > 0.5 {
+                        in2 += b2_alb * (e2.rgb - b2_block);
+                    }
+                }
+            }
         } else if sky_dome_k() > 0.0 {
             // `base:look_pt_sky_dome`: the sky this ray meets, as a missed primary bounce reads it.
             in2 = pt_sky_miss(d2, b.world, b.rel);
@@ -2263,7 +2288,18 @@ fn cs_trace(@builtin(global_invocation_id) id: vec3<u32>) {
         let added = rain_on_ground(vec3(0.0), n, h.rel, h.world, h.light.x, leafy);
         let k = rain_on_ground(vec3(1.0), n, h.rel, h.world, h.light.x, leafy) - added;
         diffuse *= k;
-        specular = specular * k + added / max(s_alb, vec3(1e-3));
+        specular *= k;
+        // What it adds (the sky mirrored by the wet face) rides the specular light, which the
+        // denoisers multiply back by the specular albedo. A face without material maps (F0 0: snow,
+        // most leaves) has a specular albedo near 0 or under it (Karis's fit at high roughness), so
+        // there it was lost while the factor still darkened the diffuse: traced rainy snow came out
+        // 0.44 of the world's and orange-brown, cherry leaves dark red (ptr_5, 12-05). There it
+        // rides the diffuse light over the albedo instead.
+        if max(s_alb.r, max(s_alb.g, s_alb.b)) > 0.02 {
+            specular += added / s_alb;
+        } else {
+            diffuse += added / max(albedo, vec3(0.02));
+        }
     }
     if (pt.debug != 0u && pt.debug < 7u) || (pt.debug >= 14u && pt.debug != 24u) {
         var out = vec3(0.0);
