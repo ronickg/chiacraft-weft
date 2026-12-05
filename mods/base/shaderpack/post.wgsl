@@ -336,7 +336,7 @@ fn cloud_fog_span(uv: vec2<f32>, rel: vec3<f32>) -> vec3<f32> {
     if look_opt(OPT_FOG_CLOUD_SPAN, 1.0) > 1.5 || scene.soft_clouds.x < 0.5 || scene.behind.z < 0.5 {
         return rel;
     }
-    if textureSampleLevel(textures[u32(scene.soft_clouds.x - 1.0)], linear_clamp, uv, 0.0).a <= 0.0 {
+    if cloud_drawn_at(uv) <= 0.0 {
         return rel;
     }
     let size = vec2<i32>(textureDimensions(textures[render_target(u32(scene.behind.y))]));
@@ -349,6 +349,28 @@ fn cloud_fog_span(uv: vec2<f32>, rel: vec3<f32>) -> vec3<f32> {
     let behind = w.xyz / w.w;
     // Only farther: water and anything drawn after the copy stand nearer and keep their own depth.
     return select(rel, behind, length(behind) > length(rel) + 1.0);
+}
+
+// Whether the clouds' pass drew at `uv` (any cloud there): Bliss's gather (`bliss_cloud_gather`,
+// `sky.wgsl`) reads the trace's texel under the pixel and its four diagonal neighbours, so it
+// draws (and writes its depth) one texel past where a bilinear read still finds none. Tested by one
+// bilinear read, that ring round every cloud was marched only to the cloud's depth, not the sky's
+// far end, and stood darker than the sky beside it: thin dark lines along the cover's edges, plainest
+// in the night's blue air (the moon row, lc2/lc3, 12-05).
+fn cloud_drawn_at(uv: vec2<f32>) -> f32 {
+    let ti = u32(scene.soft_clouds.x - 1.0);
+    let bilinear = textureSampleLevel(textures[ti], linear_clamp, uv, 0.0).a;
+    if !land_from_sky() {
+        return bilinear;
+    }
+    let tsize = vec2<i32>(textureDimensions(textures[ti]));
+    let home = vec2<i32>(uv * vec2<f32>(tsize));
+    let taps = array<vec2<i32>, 5>(vec2(0, 0), vec2(-1, -1), vec2(1, 1), vec2(-1, 1), vec2(1, -1));
+    var most = bilinear;
+    for (var i = 0; i < 5; i++) {
+        most = max(most, textureLoad(textures[ti], clamp(home + taps[i], vec2(0), tsize - 1), 0).a);
+    }
+    return most;
 }
 
 // A copy of the world before what is seen through is drawn (`Post::copy_behind`): its color and
