@@ -287,6 +287,11 @@ pub struct EntityRenderer {
     item_generation: u64,
     /// This frame's item instances: (item, instance).
     instances: Vec<(u64, GpuBox)>,
+    /// chiacraft (pt-resume): the posed mobs for the path tracer's scene, kept after each frame's
+    /// world batch while `rt_mob_reach` is above 0 (blocks from the camera): `world_render::rt`
+    /// takes them the next frame.
+    pub rt_mobs: super::models::RtBoxes,
+    pub rt_mob_reach: f32,
 }
 
 struct AnimatedBlockModel {
@@ -371,6 +376,8 @@ impl EntityRenderer {
             item_buf: None,
             item_generation: 0,
             instances: Vec::new(),
+            rt_mobs: Default::default(),
+            rt_mob_reach: 0.0,
             pipeline,
             overlay,
             camera_kick: (Vec3::ZERO, 0.0, 0.0),
@@ -2021,6 +2028,13 @@ impl EntityRenderer {
         self.posed = posed;
         self.models
             .draw(gpu, list, frame, super::models::Batch::World, self.model_pipe, vb);
+        if self.rt_mob_reach > 0.0 {
+            self.models
+                .rt_boxes(self.rt_mob_reach, super::models::RT_MOB_FACES, &mut self.rt_mobs);
+            self.rt_mobs.from = cam.pos;
+        } else if !self.rt_mobs.records.is_empty() {
+            self.rt_mobs = Default::default();
+        }
 
         gizmo_line_boxes(&mut boxes, gizmo_lines, cam.pos);
         boxes.extend_from_slice(signs);

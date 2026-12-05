@@ -999,6 +999,16 @@ pub trait Backend: Send {
     fn create_blas(&mut self, _geometries: &[BlasGeometry], _label: &str) -> AccelId {
         panic!("no ray tracing on this backend")
     }
+    /// chiacraft (pt-resume): a bottom-level acceleration structure built again each time its
+    /// geometry is set (`set_blas_geometries`), for what moves (the posed mobs): made for at most
+    /// `max`'s triangles a geometry, built for speed over tracing and never compacted (it would
+    /// move). Use one per frame slot: a build must not overwrite one a frame in flight traces.
+    fn create_blas_dynamic(&mut self, _max: &[BlasGeometry], _label: &str) -> AccelId {
+        panic!("no ray tracing on this backend")
+    }
+    /// A dynamic BLAS's geometry for its next [`Cmd::BuildBlas`]: as many geometries as it was
+    /// made with, each with at most the triangles it was made for.
+    fn set_blas_geometries(&mut self, _blas: AccelId, _geometries: &[BlasGeometry]) {}
     /// A top-level acceleration structure for up to `max_instances` (it grows past them).
     fn create_tlas(&mut self, _max_instances: u32, _label: &str) -> AccelId {
         panic!("no ray tracing on this backend")

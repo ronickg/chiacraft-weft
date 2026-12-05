@@ -2484,6 +2484,24 @@ fn rt_hit_mask(rel: vec3<f32>, dir: vec3<f32>, t_max: f32, blur: f32, mask: u32)
         out.uv = sf.uv;
         out.tu = sf.tu;
         out.tv = sf.tv;
+    } else if row.z == 3u {
+        // chiacraft (pt-resume): a posed mob's box face (`models::RtBoxes`): its normal, its skin's
+        // texel where the ray met it (the face's corners in `UVS`' order, as `model.wgsl` maps
+        // them), its light as the model was lit.
+        let at = row.x + rec * 4u;
+        let e = unpack2x16snorm(rt_records[at]);
+        var n = vec3(e, 1.0 - abs(e.x) - abs(e.y));
+        if n.z < 0.0 {
+            n = vec3((1.0 - abs(n.yx)) * select(vec2(-1.0), vec2(1.0), n.xy >= vec2(0.0)), n.z);
+        }
+        out.n = normalize(n);
+        let w1 = rt_records[at + 1u];
+        let l = w1 >> 16u;
+        out.light = vec4<f32>(f32(l & 15u), f32((l >> 4u) & 15u), f32((l >> 8u) & 15u), f32((l >> 12u) & 15u)) / 15.0;
+        let corner = unpack2x16unorm(rt_records[at + 2u]);
+        let span = unpack2x16snorm(rt_records[at + 3u]);
+        let uv = corner + (UVS[0] * w.x + UVS[k1] * w.y + UVS[k2] * w.z) * span;
+        out.albedo = vec4(textureSampleLevel(textures[w1 & 0xffffu], nearest_mipped, uv, 0.0).rgb, 1.0);
     } else {
         let at = row.x + rec * 4u;
         let w0 = rt_records[at];
