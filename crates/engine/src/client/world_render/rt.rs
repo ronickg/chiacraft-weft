@@ -9,8 +9,11 @@
 //! texel (a leaf's holes, a pane's colour), light and facing (a reflection's hit). A TLAS
 //! instance's custom index picks its row of the frame's instance table: x the copy's first word
 //! (`u32::MAX`: none), y the record where the translucent ones start, z the kind (0 faces, 1 quads,
-//! 2 distant terrain), w the records before the see-through geometry's (its primitive `p` is record
-//! `w + p / 2`).
+//! 2 distant terrain, 3 posed mobs), w the records before the see-through geometry's (its primitive
+//! `p` is record `w + p / 2`).
+//!
+//! chiacraft (pt-resume): under the path tracer the mobs posed the frame before go in too, one
+//! BLAS per frame slot built again each frame (`mob_frame`, `models::RtBoxes`).
 
 use super::*;
 use rustc_hash::FxHashSet;
@@ -29,12 +32,15 @@ const NONE: u32 = u32::MAX;
 pub const MASK_FACES: u8 = 1;
 pub const MASK_QUADS: u8 = 2;
 pub const MASK_LOD: u8 = 4;
+/// chiacraft (pt-resume): the posed mobs (`RtScene::mobs`), under the path tracer only.
+pub const MASK_MOBS: u8 = 8;
 /// Blocks from the eye past which no traced ray reaches (packs trace within a few hundred blocks,
 /// `rt_sun`'s rays end at 768): distant tiles further off stay out of the TLAS.
 const RAY_REACH: f32 = 1100.0;
 const KIND_FACES: u32 = 0;
 const KIND_QUADS: u32 = 1;
 const KIND_LOD: u32 = 2;
+const KIND_MOBS: u32 = 3;
 
 /// `rt_expand.wgsl`'s push constants.
 #[repr(C)]
@@ -46,7 +52,9 @@ struct Job {
     kind: u32,
     copy: u32,
     copy_from: u32,
-    pad: [u32; 2],
+    /// Distant tiles: their horizontal scale's exponent (`lod_draw_data`'s).
+    scale: u32,
+    pad: u32,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -54,6 +62,16 @@ enum Item {
     Faces(IVec3),
     Quads(IVec3),
     Lod(super::super::lod::TileKey),
+}
+
+/// chiacraft (pt-resume): a frame slot's mobs (`RtScene::mobs`): its BLAS (built again each frame,
+/// `create_blas_dynamic`), the faces it was made for, the corners' buffer (written by the CPU) and
+/// its records' place in `records` (a unit a face).
+struct MobSlot {
+    accel: AccelId,
+    faces: u32,
+    corners: BufferId,
+    copy: u32,
 }
 
 struct Built {
@@ -100,6 +118,11 @@ pub(super) struct RtScene {
     seen: Option<(IVec3, Vec<super::super::lod::TileKey>, u32, u64)>,
     version: u64,
     slot_version: Vec<u64>,
+    /// chiacraft (pt-resume): per frame slot, the mobs' BLAS (`mob_frame`), and whether the slot's
+    /// last instance table held them.
+    mobs: Vec<Option<MobSlot>>,
+    mob_shown: Vec<bool>,
+    mob_warned: bool,
 }
 
 /// `core:rt_shadows`, or off where the engine's configs are not loaded.
@@ -108,7 +131,7 @@ pub fn rt_setting() -> bool {
     on("core:rt_shadows") || on("core:rt_reflections") || on("core:path_traced")
 }
 
-/// chiacraft: `core:path_traced` (the Ultra + RTX preset's), or off where the engine's configs are
+/// chiacraft: `core:path_traced` (its own switch, off by default), or off where the engine's configs are
 /// not loaded: the path tracer's shader is compiled and its pipelines made only while it is on.
 pub fn pt_setting() -> bool {
     crate::config::by_name("core:path_traced").is_some_and(|id| crate::config::get(id) > 0.5)
@@ -636,6 +659,9 @@ impl RtScene {
             dirty: true,
             seen: None,
             version: 0,
+            mobs: Vec::new(),
+            mob_shown: Vec::new(),
+            mob_warned: false,
             slot_version: Vec::new(),
         }
     }
@@ -654,6 +680,10 @@ impl RtScene {
             gpu.destroy_accel(b.accel);
         }
         gpu.destroy_accel(self.tlas);
+        for m in self.mobs.drain(..).flatten() {
+            gpu.destroy_accel(m.accel);
+            gpu.destroy_buffer(m.corners);
+        }
         for b in [self.index.0, self.records]
             .into_iter()
             .chain(self.scratch.drain(..).map(|s| s.0))
@@ -694,6 +724,71 @@ impl RtScene {
             if let Some((start, len)) = b.copy {
                 self.later.push((self.frame_no, start, len));
             }
+        }
+    }
+
+    /// chiacraft (pt-resume): the posed mobs of the last frame (`EntityRenderer::rt_mobs`) into this
+    /// slot's BLAS, built this frame: their instance and its row of the table, or None. Posed a
+    /// frame before, about the camera then (`RtBoxes::from`): the instance moves them to this
+    /// frame's TLAS space (the camera's cube), so only their own motion lags a frame.
+    fn mob_frame(
+        &mut self,
+        gpu: &mut dyn Backend,
+        list: &mut CommandList,
+        slot: usize,
+        mobs: &crate::client::models::RtBoxes,
+        cam_cube: IVec3,
+    ) -> Option<(TlasInstance, [u32; 4])> {
+        let n = mobs.records.len() as u32;
+        if n == 0 || mobs.corners.len() != mobs.records.len() * 4 {
+            return None;
+        }
+        self.mobs.resize_with(gpu.frames_in_flight(), || None);
+        if self.mobs[slot].as_ref().is_none_or(|m| m.faces < n) {
+            let faces = n.next_power_of_two().max(1024);
+            let Some(copy) = self.alloc_copy(faces) else {
+                if !self.mob_warned {
+                    self.mob_warned = true;
+                    log::warn!("ray-traced records full: no room for the mobs");
+                }
+                return None;
+            };
+            if let Some(old) = self.mobs[slot].take() {
+                gpu.destroy_accel(old.accel);
+                gpu.destroy_buffer(old.corners);
+                self.later.push((self.frame_no, old.copy, old.faces));
+            }
+            self.ensure_index(gpu, faces);
+            let corners = gpu.create_buffer(faces as u64 * 48, usage::STORAGE | usage::ACCEL_INPUT | usage::HOST, "rt mob corners");
+            let accel = gpu.create_blas_dynamic(&[self.mob_geometry(corners, faces)], "mob BLAS");
+            self.mobs[slot] = Some(MobSlot { accel, faces, corners, copy });
+        }
+        let m = self.mobs[slot].as_ref()?;
+        gpu.mapped(m.corners)[..n as usize * 48].copy_from_slice(bytemuck::cast_slice(&mobs.corners));
+        gpu.write_buffer(self.records, m.copy as u64 * UNIT, bytemuck::cast_slice(&mobs.records));
+        gpu.set_blas_geometries(m.accel, &[self.mob_geometry(m.corners, n)]);
+        list.push(Cmd::BuildBlas(m.accel));
+        let at = (mobs.from - (cam_cube * 16).as_dvec3()).as_vec3();
+        let instance = TlasInstance {
+            transform: [[1.0, 0.0, 0.0, at.x], [0.0, 1.0, 0.0, at.y], [0.0, 0.0, 1.0, at.z]],
+            custom: 0,
+            mask: MASK_MOBS,
+            opaque: true,
+            blas: m.accel,
+        };
+        Some((instance, [m.copy * 4, n, KIND_MOBS, n]))
+    }
+
+    fn mob_geometry(&self, corners: BufferId, faces: u32) -> BlasGeometry {
+        BlasGeometry {
+            vertices: corners,
+            vertex_offset: 0,
+            vertex_stride: 12,
+            vertex_count: faces * 4,
+            indices: self.index.0,
+            index_offset: 0,
+            triangles: faces * 2,
+            opaque: true,
         }
     }
 
@@ -767,6 +862,8 @@ struct Plan {
     opaque: u32,
     clear: u32,
     translucent: u32,
+    /// Distant tiles: `Job::scale`.
+    scale: u32,
 }
 
 impl WorldRenderer {
@@ -1113,7 +1210,7 @@ impl WorldRenderer {
         }
         if let Some(p) = lod {
             for &(kind, layer, page, start, count) in &self.runs[..self.translucent.min(self.runs.len())] {
-                let Some(k) = super::lod_depth_slot(kind).filter(|_| layer == 0) else { continue };
+                let Some(k) = super::lod_depth_slot(kind).filter(|&k| layer == 0 && self.lod_pre_kinds & (1 << k) != 0) else { continue };
                 self.bind_run(list, p[k], self.pipe_of(kind, layer, page).1, obuf);
                 list.push(Cmd::DrawIndexedIndirect { buffer: ibuf, offset: start as u64 * 20, count });
             }
@@ -1252,6 +1349,7 @@ impl WorldRenderer {
                     opaque: n[0],
                     clear: n[1] + n[2],
                     translucent: n[1],
+                    scale: 0,
                 })
             }
             Item::Quads(pos) => {
@@ -1266,17 +1364,45 @@ impl WorldRenderer {
                     opaque: n[0],
                     clear: n[1] + n[2],
                     translucent: n[1],
+                    scale: 0,
                 })
             }
-            // SYNC (lod-upstream): upstream's distant tiles have their own face words, which
-            // `rt_expand.wgsl` doesn't read yet; rays see no distant terrain until it does.
-            Item::Lod(_) => None,
+            // chiacraft (pt-resume): upstream's distant tiles, their ground (`ALWAYS`, first in the
+            // tile) only: the skirts beside a neighbor as high stand where cubes are (which rays see
+            // themselves), plants are cards whose holes the hit can't read, and forests are
+            // impostors, not faces. The coarsest tiles made on the GPU (`far_lod`) lie past any ray.
+            Item::Lod(key) => {
+                let &(a, counts, _, _) = self.lod.get(&key)?;
+                let n = counts[super::super::lod::ALWAYS].iter().sum::<u32>();
+                Some(Plan {
+                    item,
+                    page: self.faces.pages[a.page as usize].0,
+                    src: a.offset,
+                    kind: KIND_LOD,
+                    // All of it see-through to a ray: where cubes stand in its columns the tile
+                    // isn't there (`Lod::mask`), which the ray's shader decides.
+                    opaque: 0,
+                    clear: n,
+                    translucent: n,
+                    scale: key
+                        .level
+                        .saturating_sub(crate::gpu_layout::lod_draw::PACKED_LEVEL),
+                })
+            }
         }
     }
 
     /// The frame's part of the ray-traced scene, before anything traces: the BLASes of meshes
     /// queued (within the frame's budget), then the TLAS about the camera.
-    pub fn rt_frame(&mut self, gpu: &mut dyn Backend, list: &mut CommandList, slot: usize, cam: &Camera) {
+    /// `mobs`: the posed mobs (`EntityRenderer::rt_mobs`), under the path tracer (chiacraft, pt-resume).
+    pub fn rt_frame(
+        &mut self,
+        gpu: &mut dyn Backend,
+        list: &mut CommandList,
+        slot: usize,
+        cam: &Camera,
+        mobs: Option<&crate::client::models::RtBoxes>,
+    ) {
         let Some(mut rt) = self.rt.take() else { return };
         rt.frame_no += 1;
         rt.slot = slot;
@@ -1337,7 +1463,8 @@ impl WorldRenderer {
                     kind: p.kind,
                     copy: copy.map_or(NONE, |c| c.0 * 4),
                     copy_from: 0,
-                    pad: [0; 2],
+                    scale: p.scale,
+                    pad: 0,
                 };
                 list.pipeline(rt.expand);
                 list.bind(0, p.page);
@@ -1418,7 +1545,9 @@ impl WorldRenderer {
                         if inside || near > RAY_REACH {
                             continue;
                         }
-                        (IVec3::new(o.x, 0, o.y) - cam_cube * 16, MASK_LOD, outside)
+                        // The finest tiles' records start `DETAIL_PAD` before the tile (`vs_lod`).
+                        let pad = if k.level == 0 { crate::gpu_layout::lod_face::DETAIL_PAD as i32 } else { 0 };
+                        (IVec3::new(o.x - pad, 0, o.y - pad) - cam_cube * 16, MASK_LOD, outside)
                     }
                 };
                 let origin = origin.as_vec3();
@@ -1435,13 +1564,27 @@ impl WorldRenderer {
             rt.seen = Some(seen);
         }
         rt.slot_version.resize(gpu.frames_in_flight(), 0);
-        if rt.slot_version[slot] != rt.version {
+        rt.mob_shown.resize(gpu.frames_in_flight(), false);
+        // chiacraft (pt-resume): the mobs move, so a slot with them (or that had them) is made
+        // again each frame, their instance last.
+        let mob = mobs.and_then(|m| rt.mob_frame(gpu, list, slot, m, cam_cube));
+        if rt.slot_version[slot] != rt.version || mob.is_some() || rt.mob_shown[slot] {
             rt.slot_version[slot] = rt.version;
+            rt.mob_shown[slot] = mob.is_some();
+            if let Some((mut instance, row)) = mob {
+                instance.custom = rt.rows.len() as u32;
+                rt.rows.push(row);
+                rt.instances.push(instance);
+            }
             let n = rt.rows.len().max(1) as u32;
             let table = crate::gpu_layout::frame_buffer(gpu, &mut rt.table, slot, n, 16, usage::STORAGE, "rt instances");
             gpu.mapped(table)[..rt.rows.len() * 16].copy_from_slice(bytemuck::cast_slice(&rt.rows));
             gpu.set_tlas_instances(rt.tlas, &rt.instances);
             list.push(Cmd::BuildTlas(rt.tlas));
+            if mob.is_some() {
+                rt.rows.pop();
+                rt.instances.pop();
+            }
         }
         rt.last.2 = rt.instances.len() as u32;
         rt.since.1 += rt.last.0;

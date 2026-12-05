@@ -771,9 +771,9 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
         number("core:rt_reflections", ck::BOOL, 0.0, 0.0, 1.0, 0.0),
         // Path traced lighting over the traced scene (reports/Path tracing plan.md; M0: the sun and
         // one bounce on the terrain, with a shader pack that has `pathtrace.wgsl`); its debug views
-        // (0 the picture, 1 albedo, 2 normals, 3 direct light, 4 the bounce, 5 the specular light, 6 the radiance cache, 7 the picture with a line where tracing ends; 8-12 timing only: the trace stopped after its primary test, the sun, the bounce, with no specular ray, before any ray, without the air's haze; 14 the block light, 15 the traced block lights seen/hidden, 17-18 plain's sky share and sun, 19 the lamps' own light under `core:pt_emissive`, 20 the draws its reservoir stands for under `core:pt_restir`, 21 which of a drawn lamp's tests pass, 22 the G-buffer's material: F0, smoothness, traced reflection, 23 the radiance cache's reach: bounce hits held, missed, or out to the sky, 24 the picture with the cache unread, 25 where the lamp drawn came from: fresh, last frame's, a near pixel's, and whether it was seen, 26 the night's sky share the pack's night blue takes (grey, white all sky), 27 how open a face's sky is: the lightmap's sky light, whether the bounce ray got out, the reflection's `open`, 28 the face's subsurface: its RTX Remix `_sss` colour, magenta where only LabPBR `_s` blue makes it subsurface, black none), 30 the surface's world position and 31 its face's normal, raw, for `core:pt_probe`, 32 the white furnace: every surface white under a sky of 1 and no other light, so every pixel's light must read 1, 33 the cosine-weighted integral of the sky a missed ray reads (`pt_sky_miss`) over the face's half-sphere, by a fixed quadrature: what view 17's traced sky must average to on an open face).
+        // (0 the picture, 1 albedo, 2 normals, 3 direct light, 4 the bounce, 5 the specular light, 6 the radiance cache, 7 the picture with a line where tracing ends; 8-12 timing only: the trace stopped after its primary test, the sun, the bounce, with no specular ray, before any ray, without the air's haze; 14 the block light, 15 the traced block lights seen/hidden, 17-18 plain's sky share and sun, 19 the lamps' own light under `core:pt_emissive`, 20 the draws its reservoir stands for under `core:pt_restir`, 21 which of a drawn lamp's tests pass, 22 the G-buffer's material: F0, smoothness, traced reflection, 23 the radiance cache's reach: bounce hits held, missed, or out to the sky, 24 the picture with the cache unread, 25 where the lamp drawn came from: fresh, last frame's, a near pixel's, and whether it was seen, 26 the night's sky share the pack's night blue takes (grey, white all sky), 27 how open a face's sky is: the lightmap's sky light, whether the bounce ray got out, the reflection's `open`, 28 the face's subsurface: its RTX Remix `_sss` colour, magenta where only LabPBR `_s` blue makes it subsurface, black none), 30 the surface's world position and 31 its face's normal, raw, for `core:pt_probe`, 32 the white furnace: every surface white under a sky of 1 and no other light, so every pixel's light must read 1, 33 the cosine-weighted integral of the sky a missed ray reads (`pt_sky_miss`) over the face's half-sphere, by a fixed quadrature: what view 17's traced sky must average to on an open face; 34-36 the sun's part of the world's light, the lightmap's sky part taken out of it, the open sky's, at a quarter).
         number("core:path_traced", ck::BOOL, 0.0, 0.0, 1.0, 0.0),
-        number("core:pt_debug", ck::INT, 0.0, 0.0, 33.0, 1.0),
+        number("core:pt_debug", ck::INT, 0.0, 0.0, 36.0, 1.0),
         // chiacraft (rt-accuracy): frames to average the path tracer's linear output over into
         // `pt_probe_<n>.bin` beside the shots (`world_render::rt::pt_probe_frames`); back to 0 when
         // written. Scripts only: the physical-correctness scenes' numbers.
@@ -832,7 +832,9 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
         number("core:pt_restir_lists", ck::BOOL, 0.0, 0.0, 1.0, 1.0),
         // chiacraft: each draw of the lamps' light capped at 1.25 times the lightmap's block light
         // there (`pt_nee_near_cap`); 0 uncapped. For A/B (d18: the reuse's halves differ). Live.
-        number("core:pt_nee_near_cap", ck::BOOL, 1.0, 0.0, 1.0, 1.0),
+        // Off as made since pt-resume's ptr_9 (12-05): with the pack's Remix-style lamp glow on, the cap
+        // clipped the braziers' fire (d87) and held the amethyst's purple to the lightmap's warm.
+        number("core:pt_nee_near_cap", ck::BOOL, 0.0, 0.0, 1.0, 1.0),
         // chiacraft: the traced lamps' levels times this, to 15 at most, their hue kept (Remix gap
         // row 8: Remix's emissives light by their material, not Minecraft's levels; the demo's
         // amethyst, level 5 here, lights the storeroom's walls). 1 as made: Minecraft's levels.
@@ -871,6 +873,18 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
         // chiacraft: how far from the player blocks show their far particles (`abi::comp::AMBIENT_FAR`,
         // a campfire's smoke), in blocks; 0 none. Vanilla's campfire smoke shows at any distance.
         number("core:far_particles", ck::INT, 256.0, 0.0, 1024.0, 16.0),
+        // chiacraft (new-settings, 12-05; Ronald: entity draw distance, particle amount, rain and
+        // snow density): the client's own. Entities past `core:entity_send_distance` never reach it.
+        number("core:entity_distance", ck::INT, 160.0, 32.0, 256.0, 16.0),
+        // The share of each particle burst spawned (`client::particles::spawn`): 1 all, 0.5
+        // decreased, 0.25 minimal.
+        number("core:particles", ck::FLOAT, 1.0, 0.25, 1.0, 0.25),
+        // The share of rain and snow columns drawn (`client::weather`), the same ones always.
+        number("core:weather_density", ck::FLOAT, 1.0, 0.25, 1.0, 0.25),
+        // Texture filtering (12-05): the block textures' sampler, made when the renderer starts.
+        // Anisotropy 1 none (8 before it was a setting); mip levels below full size, 5 all.
+        number("core:anisotropy", ck::INT, 8.0, 1.0, 16.0, 1.0),
+        number("core:mip_levels", ck::INT, 5.0, 0.0, 5.0, 1.0),
         // chiacraft: the Minecraft look (base's Graphics row): the plain look as vanilla 1.21.1 draws
         // it (`app::api::mc_look`). Base turns the shader pack off with it.
         number("core:mc_look", ck::BOOL, 0.0, 0.0, 1.0, 0.0),
@@ -1097,6 +1111,9 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
         // chiacraft (farcost, 12-04): debug: 0 keeps the far tiles but draws none of them, live, to
         // measure what the distant terrain costs the frame (`client::lod` `hidden`).
         number("core:lod_show", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
+        // chiacraft (cavecost, 12-05): which far ground kinds `core:lod_prepass` lays first, live:
+        // 1 the tiles in the cubes' mask, 2 those wholly outside it, 4 those toward the end.
+        number("core:lod_prepass_kinds", ck::INT, 7.0, 0.0, 7.0, 1.0),
         // chiacraft (lod-ab, 12-01): a far tile split now stays split up to this share over the split budget
         // (`client::lod` `select`); 0: no gap, as before.
         number("core:lod_split_keep", ck::FLOAT, 0.125, 0.0, 0.5, 0.025),

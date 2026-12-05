@@ -907,17 +907,24 @@ impl VulkanBackend {
                 });
             }
 
+            // chiacraft (new-settings, 12-05): its anisotropy and mip levels are settings
+            // (`BackendDesc::anisotropy`, `mip_levels`), the anisotropy within what the GPU takes.
             // chiacraft (a22-fixes): compact samplers (`BackendDesc::compact_samplers`): Arm's Mali
             // keeps a sampler's descriptor small only with the same address mode on U, V and W, no
             // anisotropy, LOD bias and min 0 and max LOD unclamped (Arm GPU Best Practices,
             // "Buffers and textures"); a full one filters slower. The mip-less samplers then leave
             // the LOD unclamped too: every read through them passes level 0 (`textureSampleLevel`
             // .., 0), the entity and model shaders included), so they still read the top level.
+            // Compact wins over the two settings (no anisotropy, no mip clamp).
             let compact = desc.compact_samplers;
             log::info!("samplers: {}", if compact { "compact (no anisotropy)" } else { "anisotropic" });
+            let aniso_max = desc
+                .anisotropy
+                .clamp(1.0, props.limits.max_sampler_anisotropy.max(1.0));
             let sampler = |filter: vk::Filter, mode: vk::SamplerAddressMode, mips: bool| {
                 // The filtered sampler gets anisotropy: block faces at grazing angles stay sharp.
-                let aniso = filter == vk::Filter::LINEAR && mips && !compact;
+                let filtered = filter == vk::Filter::LINEAR && mips;
+                let aniso = filtered && aniso_max > 1.0 && !compact;
                 device.create_sampler(
                     &vk::SamplerCreateInfo::default()
                         .mag_filter(filter)
@@ -927,8 +934,13 @@ impl VulkanBackend {
                         .address_mode_v(mode)
                         .address_mode_w(mode)
                         .anisotropy_enable(aniso)
-                        .max_anisotropy(if aniso { 8.0 } else { 1.0 })
-                        .max_lod(if mips || compact { vk::LOD_CLAMP_NONE } else { 0.0 }),
+                        .max_anisotropy(if aniso { aniso_max } else { 1.0 })
+                        .max_lod(match (mips, filtered.then_some(desc.mip_levels).flatten()) {
+                            _ if compact => vk::LOD_CLAMP_NONE,
+                            (false, _) => 0.0,
+                            (true, Some(n)) => n,
+                            (true, None) => vk::LOD_CLAMP_NONE,
+                        }),
                     None,
                 )
             };
@@ -1227,7 +1239,16 @@ impl VulkanBackend {
                 }
             };
             let (w, h) = self.want_size;
-            let extent = if turn.is_none() && upright && quarter && w > 0 && h > 0 && (w > h) != (extent.width > extent.height) {
+            // Upright, the window's way round; turned a quarter (`prerotate`), the screen's own
+            // (native) way round, the other one: Android reports `currentExtent` the window's way
+            // round even then (its pre-rotation guide swaps it). Kept the window's way round, a
+            // Galaxy A22 drew a portrait layout upside down into a quarter of the screen (12-05).
+            let odd = matches!(turn, Some(1 | 3));
+            let fix = match turn {
+                None => upright && quarter,
+                Some(q) => q % 2 == 1,
+            };
+            let extent = if fix && w > 0 && h > 0 && ((w > h) != (extent.width > extent.height)) != odd {
                 vk::Extent2D { width: extent.height, height: extent.width }
             } else {
                 extent
@@ -4021,6 +4042,12 @@ impl Backend for VulkanBackend {
     fn create_blas(&mut self, geometries: &[BlasGeometry], label: &str) -> AccelId {
         self.rt_create_blas(geometries, label)
     }
+    fn create_blas_dynamic(&mut self, max: &[BlasGeometry], label: &str) -> AccelId {
+        self.rt_create_blas_dynamic(max, label)
+    }
+    fn set_blas_geometries(&mut self, blas: AccelId, geometries: &[BlasGeometry]) {
+        self.rt_set_blas_geometries(blas, geometries)
+    }
 
     fn create_tlas(&mut self, max_instances: u32, label: &str) -> AccelId {
         self.rt_create_tlas(max_instances, label)
@@ -4075,7 +4102,12 @@ impl Backend for VulkanBackend {
                     self.dirty_swapchain = true;
                 }
                 self.image_index = Some(index);
-                Some(FrameInfo { width: sc.extent.width, height: sc.extent.height, slot: self.slot })
+                // The picture's size, as `surface_size` gives it: turned a quarter (`prerotate`),
+                // the swapchain is the other way round (the UI drew squashed into half the A22's
+                // screen with the native size here, 12-05).
+                let (width, height) =
+                    if sc.quarter % 2 == 1 { (sc.extent.height, sc.extent.width) } else { (sc.extent.width, sc.extent.height) };
+                Some(FrameInfo { width, height, slot: self.slot })
             }
             Err(vk::Result::ERROR_OUT_OF_DATE_KHR) => {
                 self.dirty_swapchain = true;

@@ -207,6 +207,32 @@ pub fn renderer() -> String {
         .map(|d| d.show(config::get(id)))
         .unwrap_or_default()
 }
+/// chiacraft (new-settings, 12-05): how far other entities and animals are drawn (`core:entity_distance`),
+/// in blocks; the player's own body always. 160 before it was a setting.
+pub fn entity_distance() -> f64 {
+    number("core:entity_distance").clamp(16.0, 1024.0)
+}
+/// chiacraft (new-settings, 12-05): the share of each particle burst spawned (`core:particles`): 1 all,
+/// 0.5 decreased, 0.25 minimal.
+pub fn particles() -> f64 {
+    number("core:particles").clamp(0.0, 1.0)
+}
+/// chiacraft (new-settings, 12-05): the share of rain and snow columns drawn (`core:weather_density`):
+/// 1 all of them, as before it was a setting.
+pub fn weather_density() -> f64 {
+    number("core:weather_density").clamp(0.0, 1.0)
+}
+/// chiacraft (new-settings, 12-05): the block textures' anisotropic filtering (`core:anisotropy`), 1 none;
+/// read when the renderer starts.
+pub fn anisotropy() -> f32 {
+    number("core:anisotropy").clamp(1.0, 16.0) as f32
+}
+/// chiacraft (new-settings, 12-05): the block textures' mip levels below full size (`core:mip_levels`),
+/// None for all (5 and over); read when the renderer starts.
+pub fn mip_levels() -> Option<f32> {
+    let n = number("core:mip_levels");
+    (n < 5.0).then(|| n.max(0.0) as f32)
+}
 /// chiacraft: how far blocks show their far particles (`core:far_particles`), in blocks; 0 none.
 pub fn far_particles() -> f64 {
     number("core:far_particles").max(0.0)
@@ -402,6 +428,12 @@ pub fn depth_prepass() -> bool {
 /// 0 off, 1 on, 2 on while it is the faster.
 pub fn lod_prepass() -> u8 {
     number("core:lod_prepass").round().clamp(0.0, 2.0) as u8
+}
+
+/// chiacraft (cavecost): which far ground kinds the far depth prepass lays (`core:lod_prepass_kinds`), live:
+/// bit 1 the tiles in the cubes' mask, 2 those wholly outside it, 4 those toward the end.
+pub fn lod_prepass_kinds() -> u8 {
+    crate::config::try_by_name("core:lod_prepass_kinds").map_or(7, |id| crate::config::get(id).round().clamp(0.0, 7.0) as u8)
 }
 
 /// Named GPU timestamps for a finer bench split (`core:gpu_probes`), live.
