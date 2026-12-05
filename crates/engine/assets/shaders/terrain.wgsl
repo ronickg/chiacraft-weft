@@ -805,11 +805,16 @@ fn cave_node(x0: i32, y0: i32, z0: i32) -> vec2<i32> {
     let x = x0 * 16;
     let y = y0 * 16;
     let z = z0 * 16;
-    let a = perlin3(seed(S_C1), x, y, z, 48 * 16, 32 * 16, 48 * 16);
-    let b = perlin3(seed(S_C2), x, y, z, 48 * 16, 32 * 16, 48 * 16);
-    let spaghetti = 328 - (abs(a) + abs(b));
-    let cheese = perlin3(seed(S_C3), x, y, z, 90 * 16, 50 * 16, 90 * 16) - 1720;
-    return vec2<i32>(spaghetti, cheese);
+    // The two spaghetti noises, then the cheese one, from one `perlin3` call site (NVIDIA
+    // inlines every call site).
+    var n: vec3<i32>;
+    for (var i = 0u; i < 3u; i++) {
+        let cheese = i == 2u;
+        let across = select(48 * 16, 90 * 16, cheese);
+        n[i] = perlin3(seed(select(select(S_C1, S_C2, i == 1u), S_C3, cheese)), x, y, z, across, select(32 * 16, 50 * 16, cheese), across);
+    }
+    let spaghetti = 328 - (abs(n.x) + abs(n.y));
+    return vec2<i32>(spaghetti, n.z - 1720);
 }
 
 fn carves(tunnel: bool, cavern: i32, closed: i32, depth: i32) -> bool {
@@ -889,8 +894,13 @@ fn lerp2(a: vec2<i32>, b: vec2<i32>, t: i32) -> vec2<i32> {
 fn cave_plane(grid: vec2<i32>, y: i32, weight: vec2<i32>) -> vec2<i32> {
     let x = grid.x;
     let z = grid.y;
-    let a = lerp2(cave_node(x, y, z), cave_node(x + 4, y, z), weight.x);
-    let b = lerp2(cave_node(x, y, z + 4), cave_node(x + 4, y, z + 4), weight.x);
+    // The four corners from one `cave_node` call site: (x, z), (x + 4, z), (x, z + 4), (x + 4, z + 4).
+    var c: array<vec2<i32>, 4>;
+    for (var i = 0u; i < 4u; i++) {
+        c[i] = cave_node(x + select(0, 4, (i & 1u) == 1u), y, z + select(0, 4, i >= 2u));
+    }
+    let a = lerp2(c[0], c[1], weight.x);
+    let b = lerp2(c[2], c[3], weight.x);
     return lerp2(a, b, weight.y);
 }
 
