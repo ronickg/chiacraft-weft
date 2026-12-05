@@ -1587,11 +1587,18 @@ fn blend(a: Palette, b: Palette, t: f32) -> Palette {
 // its 484 k expressions, and the Pixel 10's driver compiled it for 584 s, then gave up (12-03).
 // The same values, once per invocation as before.
 var<private> PAL: Palette;
+// Whether the eye is under water (`in_water`), worked out once per invocation with the palette
+// (mac-shaders, 12-05): asked in `haze_air` it brought down Apple's GPU compiler on the entity and
+// model fragments (an M3 Max's MTLCompilerService died with SIGBUS in its LLVM backend; the
+// pipelines failed with XPC_ERROR_CONNECTION_INTERRUPTED and mobs, items and models kept the plain
+// look on every Mac). The same answer, read from here.
+var<private> IN_WATER: bool;
 
 // The pack's per-invocation values, worked out once: the first line of every entry point that
 // reads them (shadercheck2 checks it).
 fn look_init() {
     PAL = palette_now();
+    IN_WATER = in_water();
     // dev (Remix rain): the sun dims under rain, where the lazy read did it before.
     if remix_rain_on() {
         PAL.sun *= mix(1.0, 0.0025, rain_amount());
@@ -5988,7 +5995,7 @@ fn haze_air(c_in: vec3<f32>, rel: vec3<f32>, sky: f32) -> vec3<f32> {
         return c;
     }
     let dist = length(rel);
-    if !CALM && in_water() {
+    if !CALM && IN_WATER {
         if land_from_sky() {
             return under_water_bliss(c, rel);
         }

@@ -18,3 +18,20 @@ target/debug/shadercheck2 .            # takes a few minutes with the Metal pass
   (on), for Arm's Mali Offline Compiler: `malioc -c Mali-G52 --vulkan --fragment --spirv -n <entry> <file>.spv`
   (installed in `~/tools/arm-perf-studio/mali_offline_compiler/`, Ronald's OK 12-05). "Modifies coverage: true" means
   a discard reached the entry: Mali then loses early depth and hidden-surface removal for that draw.
+
+## Apple's GPU backend: `pipelines/pipelines.sh` (12-05)
+
+`xcrun metal` only takes the MSL to AIR. Apple's GPU backend (MTLCompilerService) compiles at pipeline creation, and it
+can crash where the front end passed: on 12-05 the pack's entity and model `fs` brought it down on an M3 Max (SIGBUS in
+its LLVM backend; the game logged `Render pipeline compile failed ... XPC_ERROR_CONNECTION_INTERRUPTED` and mobs and
+items kept the plain look on every Mac). After a shadercheck2 run, on a Mac:
+
+```bash
+notes/crew/tester-tools/shadercheck2/pipelines/pipelines.sh     # reads $TMPDIR/shadercheck2-msl
+```
+
+It builds `mh` from `mh.swift` (the first time), then makes a real Metal render pipeline from each fragment entry and a
+vertex entry of the same file that links with it. `ok` or `FAIL` per fragment; exit 1 on any FAIL. It never draws and
+never runs the game. The crash was a shape bug in Apple's backend, not one construct: moving `in_water()` into
+`look_init` (`IN_WATER`) cleared it, while equal rewrites of the condition did not. Any look.wgsl change can bring it
+back, so run this after a change to the haze, the water or the entity and model shaders.
