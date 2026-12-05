@@ -1311,6 +1311,31 @@ const OPS: &[(&str, &str, Run)] = &[
             .collect::<Vec<_>>()
             .join(" "))
     }),
+    ("blocks", "<from:pos> <to:pos>", |w, cmd, _, _| {
+        // Every kind of block in the box and how many, the brightest light each gives, the most
+        // first (what a lamp became in the import, 12-05).
+        let (a, b) = (pos(cmd, "from")?, pos(cmd, "to")?);
+        let mut found: std::collections::BTreeMap<String, (u32, u32)> = Default::default();
+        for y in a[1].min(b[1])..=a[1].max(b[1]) {
+            for z in a[2].min(b[2])..=a[2].max(b[2]) {
+                for x in a[0].min(b[0])..=a[0].max(b[0]) {
+                    let state = w.block([x, y, z]);
+                    if state != 0 {
+                        let e = found.entry(block_name(state).to_string()).or_default();
+                        e.0 += 1;
+                        e.1 =
+                            e.1.max(weft_sdk::abi::light::block(w.light([x, y, z])) as u32);
+                    }
+                }
+            }
+        }
+        let mut v: Vec<_> = found.into_iter().collect();
+        v.sort_by(|x, y| y.1.0.cmp(&x.1.0));
+        Ok(v.iter()
+            .map(|(n, (k, l))| format!("{n}={k} (light {l})"))
+            .collect::<Vec<_>>()
+            .join(" "))
+    }),
     ("states", "<r:int> <blocks:word>", |w, cmd, _, me| {
         // Each block of these kinds (`a,b`) within `r` of the player, not far above or below: its
         // place, its full state and its light (the redstone torches drawn unlit in the imported
