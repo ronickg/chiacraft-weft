@@ -2399,8 +2399,18 @@ pub fn index_key(c: &Content, dim: u32, seed: u64) -> u64 {
         for k in 0..64i32 {
             // Spread over the near world and far out, on no grid of the formula's.
             let (x, z) = ((k * 7919 % 4093 - 2046) * (1 + k % 5 * 13), (k * 6271 % 4091 - 2045) * (1 + k % 7 * 11));
-            let t = def.column(seed, x, z).unwrap_or_default();
-            (t.height, t.biome, def.surface_block(seed, x, z)).hash(&mut h);
+            // chiacraft (lodstall, 12-05): from the formula past the caches, which differed run
+            // to run (`Terrain::formula_column`).
+            match &def.terrain {
+                Some(t) => {
+                    let (c, top) = t.formula_column(seed, x, z);
+                    (c.height, c.biome, top).hash(&mut h);
+                }
+                None => {
+                    let t = def.column(seed, x, z).unwrap_or_default();
+                    (t.height, t.biome, def.surface_block(seed, x, z)).hash(&mut h);
+                }
+            }
         }
     }
     for m in &c.mods {
