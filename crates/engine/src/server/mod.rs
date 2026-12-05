@@ -329,6 +329,13 @@ struct LodSweep {
     dim: u32,
     regions: Vec<glam::IVec2>,
     first: bool,
+    /// The regions not in memory, read from their files on a thread of their own in the order
+    /// they are sent (`DimTops::index_reader`), and those read ahead of the one waited for.
+    files: Option<Receiver<(glam::IVec2, Option<Vec<lod_tops::LodColumn>>)>>,
+    ready: FxHashMap<glam::IVec2, Option<Vec<lod_tops::LodColumn>>>,
+    /// `DimTops::index_reads` when the sweep began: a region read into memory since may have
+    /// changed, and is sent as it is now instead of as read.
+    since: u64,
 }
 
 /// chiacraft (lodstall): a tick's time for building and sending far column regions; one region at
@@ -1366,10 +1373,21 @@ impl Server {
                         let pos = d.entity(p.entity).map_or(DVec3::ZERO, |e| e.pos);
                         glam::IVec2::new(pos.x.floor() as i32, pos.z.floor() as i32)
                     });
-                let mut regions = s.lod[dim as usize].regions_near(near);
+                let tops = &s.lod[dim as usize];
+                let mut regions = tops.regions_near(near);
+                // chiacraft (lodstall): a rebuild hands over only the regions near the players;
+                // the others come from their files, read off the server thread.
+                let from_files: Vec<glam::IVec2> = regions
+                    .iter()
+                    .copied()
+                    .filter(|&r| tops.on_file_only(r))
+                    .collect();
+                let since = tops.index_reads();
+                let files = (!from_files.is_empty()).then(|| tops.index_reader(from_files));
                 regions.reverse();
                 self.lod_sweeps.retain(|w| w.dim != dim);
-                self.lod_sweeps.push(LodSweep { dim, regions, first: true });
+                self.lod_sweeps
+                    .push(LodSweep { dim, regions, first: true, files, ready: FxHashMap::default(), since });
                 log::info!(
                     "saved far columns of dimension {dim}: the whole list to send, {} regions",
                     self.lod_sweeps.last().map_or(0, |w| w.regions.len())
@@ -1414,8 +1432,38 @@ impl Server {
                 self.send_lod_part(w.dim, true, Vec::new());
                 w.first = false;
             }
-            while let Some(r) = w.regions.pop() {
-                let part = tops.region_part(r);
+            while let Some(&r) = w.regions.last() {
+                let part = if tops.on_file_only(r) && !tops.read_since(r, w.since) {
+                    // Read on the reader's thread: wait for it (a later tick) if it isn't there yet.
+                    let mut got = w.ready.remove(&r);
+                    let mut gone = false;
+                    while got.is_none() {
+                        match w.files.as_ref().map(|rx| rx.try_recv()) {
+                            Some(Ok((k, cols))) if k == r => got = Some(cols),
+                            Some(Ok((k, cols))) => {
+                                w.ready.insert(k, cols);
+                            }
+                            Some(Err(crossbeam_channel::TryRecvError::Empty)) => break,
+                            _ => {
+                                gone = true;
+                                break;
+                            }
+                        }
+                    }
+                    match got {
+                        Some(Some(cols)) => cols,
+                        Some(None) => {
+                            log::error!("saved LOD index region {r} could not be read; its far columns are not sent");
+                            Vec::new()
+                        }
+                        None if gone => tops.region_part(r),
+                        None => break,
+                    }
+                } else {
+                    w.ready.remove(&r);
+                    tops.region_part(r)
+                };
+                w.regions.pop();
                 if !part.is_empty() || w.first {
                     self.send_lod_part(w.dim, w.first, part);
                     w.first = false;
