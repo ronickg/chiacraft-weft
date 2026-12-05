@@ -300,7 +300,7 @@ fn pt_lit(b: RtHit, l: vec3<f32>, u: vec2<f32>, dir: vec3<f32>, a_min: f32, deta
     return pt_lit_with(b, l, c, dir, a_min, detail, spread);
 }
 
-// `base:look_pt_cache_bounces` (178): the radiance cache's light at a bounce's hit as N bounces of
+// `base:look_pt_cache_bounces` (178, 4 as made): the radiance cache's light at a bounce's hit as N bounces of
 // RTX Remix's path (`pathMaxBounces` N) bring it, not without end. The cache holds the light
 // coming in at a surface, itself lit by the cache, so read back here its loop gives the light at a
 // pixel 1 / (1 - a) times its first bounce's for albedo a: 11 for blue ice's 0.91 blue against 2 for

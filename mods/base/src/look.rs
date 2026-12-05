@@ -263,11 +263,13 @@ pub static LOOK_PT_CACHE_FRAMES: Config<f32> = Config::named("look_pt_cache_fram
 /// `pathMaxBounces` is 4 on Ultra, 2 below). Option 99.
 pub static LOOK_PT_BOUNCES: Config<f32> = Config::named("look_pt_bounces");
 /// In the path tracer, the bounces the radiance cache's light stands for (slot 178; remix-gap row 2):
-/// 0 as before, the cache reading itself back without end (SHaRC's), so under a bright albedo all
+/// 0 the cache reading itself back without end (SHaRC's), so under a bright albedo all
 /// the light became that albedo's colour (the ice cave: blue ice at 0.9 blue made its light pure
 /// blue, R 0 G 1/255, and the texture gone, ptr_dg 12-05; Remix's own walls G 14, floor 54). N:
 /// as RTX Remix's `pathMaxBounces` N (4 on Ultra): the cache's feedback weighted per channel so
-/// the light it brings sums the N - 1 bounces past the pixel's own one (`pt_cache_gain`).
+/// the light at a pixel sums N bounces (`pt_cache_gain`). 4 as made (ptr_4, 12-05: the ice cave's
+/// wall G/B 0.02 -> 0.08 against Remix's 0.12, its texture's spread 4 -> 12 against 25; the nave and
+/// the storeroom the same to 0.1 %).
 pub static LOOK_PT_CACHE_BOUNCES: Config<f32> = Config::named("look_pt_cache_bounces");
 /// Under the Remix grade (`look_remix_grade` 1), where its local tonemap reads the light that sets
 /// each of the three exposures' weights: 0 the bloom's blur round the pixel (as made, wide), 1 the
