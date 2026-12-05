@@ -226,6 +226,10 @@ pub struct DimTops {
     /// rebuild running meanwhile: it hands over only the columns of the regions near them, the
     /// rest being in their index files (`request`).
     keep_centers: Arc<std::sync::Mutex<Vec<(IVec2, i32)>>>,
+    /// chiacraft (lodstall, 12-05): index regions let go whose columns are still in `columns`, taken
+    /// out a little at a time (`let_go_some`), and how far into the first one.
+    letting_go: std::collections::VecDeque<IVec2>,
+    letting_go_at: i32,
     /// chiacraft (lodstall): each index region's last read into memory (`load_index`), as
     /// `index_reads` counted then (`read_since`).
     index_read_at: FxHashMap<IVec2, u64>,
@@ -1366,6 +1370,49 @@ impl DimTops {
         }
     }
 
+    /// chiacraft (lodstall, 12-05): takes the columns of the regions let go (`letting_go`) out of
+    /// `columns` for up to `budget`, and frees them on a thread of their own.
+    fn let_go_some(&mut self, budget: std::time::Duration) {
+        if self.letting_go.is_empty() {
+            return;
+        }
+        let t = std::time::Instant::now();
+        let mut out: Vec<LodColumn> = Vec::new();
+        let n = REGION_BLOCKS * REGION_BLOCKS;
+        'regions: while let Some(&r) = self.letting_go.front() {
+            let origin = r * REGION_BLOCKS;
+            while self.letting_go_at < n {
+                let end = (self.letting_go_at + 4096).min(n);
+                for i in self.letting_go_at..end {
+                    if let Some(col) = self.columns.remove(&(origin + IVec2::new(i % REGION_BLOCKS, i / REGION_BLOCKS))) {
+                        out.push(col);
+                    }
+                }
+                self.letting_go_at = end;
+                if t.elapsed() >= budget {
+                    break 'regions;
+                }
+            }
+            self.letting_go.pop_front();
+            self.letting_go_at = 0;
+        }
+        if !out.is_empty() {
+            let _ = std::thread::Builder::new()
+                .name("lod let go".into())
+                .spawn(move || drop(out));
+        }
+    }
+
+    /// chiacraft (lodstall): region `r` is wanted again: what is left of it in `columns` stays.
+    fn stop_letting_go(&mut self, r: IVec2) {
+        if let Some(i) = self.letting_go.iter().position(|&x| x == r) {
+            self.letting_go.remove(i);
+            if i == 0 {
+                self.letting_go_at = 0;
+            }
+        }
+    }
+
     /// chiacraft: keeps the run regions within `radius` chunks (plus a region) of each of
     /// `centers` (chunk columns) in memory and lets the others go, once the index is whole:
     /// saves, checks and scatter are near players, and a far tile needs only the index. A
@@ -1423,24 +1470,16 @@ impl DimTops {
                     .name("lod let go".into())
                     .spawn(move || drop(old));
             } else {
-                // The few going taken out by key and freed on their own thread: a retain over the
-                // 4 million columns of 16 regions, freeing 7 regions' spans, held the server 5.1 s
-                // on the laptop (lfs_b5: a 1.2 s /tp).
-                let mut out: Vec<LodColumn> = Vec::new();
+                // The few going taken out by key, a little each tick (`let_go_some`), and freed on
+                // their own thread: a retain over the 4 million columns of 16 regions held the
+                // server 5.1 s on the laptop (lfs_b5: a 1.2 s /tp), and taking 7 regions' 1.8 million
+                // out at once 8.7 s while the rebuild's memory paged (lfs_a7: a 2.5 s /tp).
                 for r in &index_going {
-                    let origin = *r * REGION_BLOCKS;
-                    for i in 0..REGION_BLOCKS * REGION_BLOCKS {
-                        if let Some(col) = self
-                            .columns
-                            .remove(&(origin + IVec2::new(i % REGION_BLOCKS, i / REGION_BLOCKS)))
-                        {
-                            out.push(col);
-                        }
+                    if !self.letting_go.contains(r) {
+                        self.letting_go.push_back(*r);
                     }
                 }
-                let _ = std::thread::Builder::new()
-                    .name("lod let go".into())
-                    .spawn(move || drop(out));
+                self.let_go_some(std::time::Duration::from_millis(2));
             }
             self.edited_scatter.retain(|p, _| !going.contains(&of(p)));
             for r in &index_going {
@@ -1553,6 +1592,7 @@ impl DimTops {
     /// (a region at least), each as `load` and `load_index` would have. A region read in by
     /// other means since is left as it is.
     pub fn apply_near_reads(&mut self, budget: std::time::Duration) {
+        self.let_go_some(budget / 2);
         let Some(rx) = self.near_reads.take() else { return };
         let t = std::time::Instant::now();
         let mut gone = false;
@@ -1680,6 +1720,7 @@ impl DimTops {
     fn put_index(&mut self, r: IVec2, part: Option<IndexPart>) -> usize {
         // Read now: whatever a thread is still reading of it is out of date when it comes.
         self.reading_index.remove(&r);
+        self.stop_letting_go(r);
         self.index_resident.insert(r);
         self.index_reads += 1;
         self.index_read_at.insert(r, self.index_reads);
@@ -1843,6 +1884,10 @@ impl DimTops {
         let manifest = lod.join("index.bin");
         // Gone while the regions are written: a save cut short leaves no index, not a wrong one.
         let _ = std::fs::remove_file(&manifest);
+        // A whole write goes by every key in `columns`: none of a region let go may be among them.
+        if self.index_all {
+            self.let_go_some(std::time::Duration::MAX);
+        }
         let all = std::mem::take(&mut self.index_all);
         let mut dirty = std::mem::take(&mut self.index_dirty);
         // A region on disk not read would be written with only what changed: never.
