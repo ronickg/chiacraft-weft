@@ -2111,7 +2111,19 @@ impl WorldRenderer {
                 }
             }
         }
-        draws.sort_unstable_by_key(|d| (d.0, d.1, d.2));
+        // chiacraft (shadow-speed, 12-05): within each run of one pipeline and page, nearest the
+        // light first, so the depth test turns away what lies behind (a forest's lower leaves) before
+        // the cutout's shader runs: the same map, its depth kept alike in any order. Not the tint
+        // pass, whose colour goes with the last of equal depths.
+        if tint {
+            draws.sort_unstable_by_key(|d| (d.0, d.1, d.2));
+        } else {
+            draws.sort_unstable_by(|a, b| {
+                (a.0, a.1, a.2)
+                    .cmp(&(b.0, b.1, b.2))
+                    .then_with(|| to_light.dot(b.5).total_cmp(&to_light.dot(a.5)))
+            });
+        }
         let n = draws.len() as u32;
         if n == 0 {
             return;
