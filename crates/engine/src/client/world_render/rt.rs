@@ -1200,7 +1200,9 @@ impl WorldRenderer {
     pub fn depth_prepass(&self, list: &mut CommandList, depth: TextureId) -> bool {
         let Some((_, obuf, ibuf, ..)) = self.buffers else { return false };
         let cubes = self.pre_pipes.filter(|_| self.prepass_now);
-        let lod = self.lod_depth_pipes.filter(|_| self.lod_pre_now);
+        // chiacraft (worldpass): the prepass's own vertex shader while `core:lod_prepass_slim` is on.
+        let pipes = if crate::settings::lod_prepass_slim() { self.lod_depth_slim.or(self.lod_depth_pipes) } else { self.lod_depth_pipes };
+        let lod = pipes.filter(|_| self.lod_pre_now);
         if cubes.is_none() && lod.is_none() {
             return false;
         }

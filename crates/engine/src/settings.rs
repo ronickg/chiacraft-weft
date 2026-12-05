@@ -578,3 +578,8 @@ fn os_language() -> Option<String> {
 fn os_language() -> Option<String> {
     None
 }
+
+/// chiacraft (worldpass): whether the far depth prepass uses its own vertex shader (`core:lod_prepass_slim`), live.
+pub fn lod_prepass_slim() -> bool {
+    crate::config::try_by_name("core:lod_prepass_slim").is_none_or(|id| crate::config::get(id) != 0.0)
+}

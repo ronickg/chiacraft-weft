@@ -558,6 +558,9 @@ pub struct WorldRenderer {
     /// pixels took 80-90% off distant terrain's share of the world pass). None on a phone, whose
     /// tiled GPU removes hidden pixels itself, or when the pack lacks an entry.
     lod_depth_pipes: Option<[PipelineId; 3]>,
+    /// chiacraft (worldpass, 12-05): `lod_depth_pipes` with the prepass's own vertex shader
+    /// (`vs_lod_depth`), used while `core:lod_prepass_slim` is on and the pack has it.
+    lod_depth_slim: Option<[PipelineId; 3]>,
     /// `fs_lod`, `fs_lod_open` and `fs_lod_end` tested Equal and writing no depth (a colour set's:
     /// traded with the calm sets).
     lod_on_depth: Option<[PipelineId; 3]>,
@@ -891,6 +894,7 @@ impl WorldRenderer {
         let lod_open_pipe = Self::lod_open_pipeline(gpu, &shader, "fs_lod_open");
         let lod_end_pipe = Self::lod_open_pipeline(gpu, &shader, "fs_lod_end");
         let lod_depth_pipes = Self::lod_depth_pipelines(gpu, &shader, false);
+        let lod_depth_slim = Self::lod_depth_slim_pipelines(gpu, &shader);
         let lod_on_depth = Self::lod_depth_pipelines(gpu, &shader, true);
         let cutout_split = Self::cutout_split_pipelines(gpu, &shader);
         let shadow_pipes = Self::shadow_pipelines(gpu, &shader);
@@ -951,6 +955,7 @@ impl WorldRenderer {
             lod_open_pipe,
             lod_end_pipe,
             lod_depth_pipes,
+            lod_depth_slim,
             lod_on_depth,
             lod_pre_now: false,
             lod_pre_kinds: 7,
@@ -1233,6 +1238,11 @@ impl WorldRenderer {
             if lod_split() {
                 for fragment in [Some("fs_lod_depth"), None, Some("fs_lod_end_depth")] {
                     descs.push(desc(shader, "vs_lod", fragment, false, depth_write, Blend::None, true));
+                }
+                if lod_slim() {
+                    for fragment in [Some("fs_lod_depth_slim"), None, Some("fs_lod_end_depth_slim")] {
+                        descs.push(desc(shader, "vs_lod_depth", fragment, false, depth_write, Blend::None, true));
+                    }
                 }
             }
             if crate::packs::pack_uses("world.wgsl", "fs_lod_shadow") {
@@ -1741,6 +1751,41 @@ impl WorldRenderer {
                 cull_back: true,
                 topology: Topology::Triangles,
                 motion: on_depth && crate::post::motion(),
+            };
+            match gpu.create_pipeline(&desc) {
+                Ok(p) => made.push(p),
+                Err(e) => {
+                    log::error!("{label}: {}", e.0);
+                    for p in made {
+                        gpu.destroy_pipeline(p);
+                    }
+                    return None;
+                }
+            }
+        }
+        made.try_into().ok()
+    }
+
+    /// chiacraft (worldpass, 12-05): `lod_depth_pipelines`' depth alone with `vs_lod_depth`; None
+    /// when the pack lacks it (`lod_slim`).
+    fn lod_depth_slim_pipelines(gpu: &mut dyn Backend, shader: &Shader) -> Option<[PipelineId; 3]> {
+        if !lod_split() || !lod_slim() {
+            return None;
+        }
+        let label = "distant terrain depth, its own vertices";
+        let mut made = Vec::with_capacity(3);
+        for fragment in [Some("fs_lod_depth_slim"), None, Some("fs_lod_end_depth_slim")] {
+            let desc = PipelineDesc {
+                label,
+                shader,
+                vertex: "vs_lod_depth",
+                fragment,
+                color: None,
+                depth: Some(DepthState { write: true, compare: Compare::GreaterEqual }),
+                blend: Blend::None,
+                cull_back: true,
+                topology: Topology::Triangles,
+                motion: false,
             };
             match gpu.create_pipeline(&desc) {
                 Ok(p) => made.push(p),
@@ -2536,6 +2581,7 @@ impl WorldRenderer {
                     .chain(self.lod_open_pipe.take())
                     .chain(self.lod_end_pipe.take())
                     .chain(self.lod_depth_pipes.take().into_iter().flatten())
+                    .chain(self.lod_depth_slim.take().into_iter().flatten())
                     .chain(self.lod_on_depth.take().into_iter().flatten())
                     .chain(self.cutout_split.take().into_iter().flatten())
                     .chain(self.fade_pipes.take().into_iter().flatten())
@@ -2548,6 +2594,7 @@ impl WorldRenderer {
                     self.lod_open_pipe = Self::lod_open_pipeline(gpu, s, "fs_lod_open");
                     self.lod_end_pipe = Self::lod_open_pipeline(gpu, s, "fs_lod_end");
                     self.lod_depth_pipes = Self::lod_depth_pipelines(gpu, s, false);
+                    self.lod_depth_slim = Self::lod_depth_slim_pipelines(gpu, s);
                     self.lod_on_depth = Self::lod_depth_pipelines(gpu, s, true);
                     self.cutout_split = Self::cutout_split_pipelines(gpu, s);
                     self.shadow_pipes = Self::shadow_pipelines(gpu, s);
@@ -2784,6 +2831,7 @@ impl WorldRenderer {
             .chain(self.lod_open_pipe.take())
             .chain(self.lod_end_pipe.take())
             .chain(self.lod_depth_pipes.take().into_iter().flatten())
+            .chain(self.lod_depth_slim.take().into_iter().flatten())
             .chain(self.lod_on_depth.take().into_iter().flatten())
             .chain(self.cutout_split.take().into_iter().flatten())
             .chain(self.fade_pipes.take().into_iter().flatten())
@@ -3554,8 +3602,12 @@ impl WorldRenderer {
                 let m = spill + 1;
                 let (lo, hi) = (IVec3::new(o.x - m, y0 - 3, o.y - m), IVec3::new(o.x + size + m, y1 + 3, o.y + size + m));
                 let rel = |b: i32, c: i32, f: f32| (b - c * 16) as f32 - f;
-                let dx = rel(lo.x, cam_cube.x, cam_frac.x).abs().max(rel(hi.x, cam_cube.x, cam_frac.x).abs());
-                let dz = rel(lo.z, cam_cube.z, cam_frac.z).abs().max(rel(hi.z, cam_cube.z, cam_frac.z).abs());
+                let dx = rel(lo.x, cam_cube.x, cam_frac.x)
+                    .abs()
+                    .max(rel(hi.x, cam_cube.x, cam_frac.x).abs());
+                let dz = rel(lo.z, cam_cube.z, cam_frac.z)
+                    .abs()
+                    .max(rel(hi.z, cam_cube.z, cam_frac.z).abs());
                 covered = glam::Vec2::new(dx, dz).length() < unfaded_within && self.lod_covered(cam_cube, lo, hi);
             }
             let ground_kind = if in_mask || !open {
@@ -3592,8 +3644,11 @@ impl WorldRenderer {
                     .zip(seen.map(|s| s && near_cubes)),
             );
             if covered {
-                self.lod_covered_quads +=
-                    [ALWAYS, BESIDE_CUBES].iter().map(|&p| counts[p].iter().sum::<u32>()).sum::<u32>() as u64 + counts[PLANTS][0] as u64;
+                self.lod_covered_quads += [ALWAYS, BESIDE_CUBES]
+                    .iter()
+                    .map(|&p| counts[p].iter().sum::<u32>())
+                    .sum::<u32>() as u64
+                    + counts[PLANTS][0] as u64;
             } else {
                 runs(a.offset, groups, |s, len| draw(0, s, len, false));
             }
@@ -5032,6 +5087,13 @@ fn lod_split() -> bool {
         && entries
             .iter()
             .all(|e| crate::packs::pack_uses("world.wgsl", e))
+}
+
+/// chiacraft (worldpass): whether the pack has the far prepass's own vertex shader (`vs_lod_depth`).
+fn lod_slim() -> bool {
+    ["vs_lod_depth", "fs_lod_depth_slim", "fs_lod_end_depth_slim"]
+        .iter()
+        .all(|e| crate::packs::pack_uses("world.wgsl", e))
 }
 
 /// chiacraft (farcost): a distant terrain ground kind's place in `lod_depth_pipes` and `lod_on_depth`.
