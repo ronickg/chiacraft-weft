@@ -225,6 +225,10 @@ pub static LOOK_PT_LAMP_HUE: Config<f32> = Config::named("look_pt_lamp_hue");
 /// ours), by its texels' brightness, in place of `look_pt_glow`'s. 0 as made (`look_pt_glow`'s):
 /// at Remix's own grade the demo's amethyst burns white at its core and blooms, ours showed its
 /// texture and passed hardly any of Remix's bloom threshold (d27).
+/// 1024 as made since ptr_9 (12-05), with `look_pt_glow_level` 2, `core:pt_nee_near_cap` 0 and
+/// `look_pt_cache_lamps` 1 (d90's set): as made at 0 every traced lamp took the lightmap's colour, the
+/// amethyst's untinted 5 a torch's warm, and the night storeroom stayed orange (79, 32, 11 against
+/// Remix's 58, 26, 38; with the set 53, 24, 21; the nave by day the same to 1 %).
 pub static LOOK_PT_GLOW_REMIX: Config<f32> = Config::named("look_pt_glow_remix");
 /// A debug view of why a traced surface is bright (`look_pt_glow_dbg` in the pack's
 /// `pathtrace.wgsl`): 1 own glow against cast light, 2 the glow raw, 3 which cell rule matched,
@@ -272,7 +276,7 @@ pub static LOOK_PT_BOUNCES: Config<f32> = Config::named("look_pt_bounces");
 /// the storeroom the same to 0.1 %).
 pub static LOOK_PT_CACHE_BOUNCES: Config<f32> = Config::named("look_pt_cache_bounces");
 /// Option 179: the path tracer's radiance cache lights the surfaces its fill rays meet by the traced
-/// lamps instead of their lightmap's block light (0 as made). The lightmap gave the cache every lamp in
+/// lamps instead of their lightmap's block light (1 as made since ptr_9). The lightmap gave the cache every lamp in
 /// a torch's warm colour, so the storeroom's amethysts lit nothing purple (ptr_5).
 pub static LOOK_PT_CACHE_LAMPS: Config<f32> = Config::named("look_pt_cache_lamps");
 /// Under the Remix grade (`look_remix_grade` 1), where its local tonemap reads the light that sets
@@ -840,12 +844,12 @@ pub fn register(r: &mut Registry) {
     crate::developer::page(r.config(&LOOK_PT_GLOW).float(2.0, 0.0, 8.0));
     crate::developer::page(r.config(&LOOK_PT_LAMP_HUE).float(0.0, 0.0, 1.0));
     // (Our `look_pt_glow` 2 is about 226 of Remix's units for a level-5 light: 4-64 were dimmer, d28.)
-    crate::developer::page(r.config(&LOOK_PT_GLOW_REMIX).float(0.0, 0.0, 8192.0));
+    crate::developer::page(r.config(&LOOK_PT_GLOW_REMIX).float(1024.0, 0.0, 8192.0));
     crate::developer::page(r.config(&LOOK_PT_GLOW_DBG).float(0.0, 0.0, 4.0).step(1.0));
     crate::developer::page(r.config(&LOOK_GLOW_CORE).float(9.0, 0.0, 15.0).step(1.0));
     crate::developer::page(r.config(&LOOK_GLOW_FLAME).float(15.0, 0.0, 15.0).step(1.0));
     crate::developer::page(r.config(&LOOK_PT_GLOW_SAT).float(0.0, 0.0, 4.0));
-    crate::developer::page(r.config(&LOOK_PT_GLOW_LEVEL).float(0.0, 0.0, 4.0));
+    crate::developer::page(r.config(&LOOK_PT_GLOW_LEVEL).float(2.0, 0.0, 4.0));
     crate::developer::page(r.config(&LOOK_PT_CACHE_FRAMES).float(24.0, 4.0, 4096.0));
     crate::developer::page(r.config(&LOOK_PT_BOUNCES).float(1.0, 1.0, 2.0).step(1.0));
     crate::developer::page(
@@ -853,7 +857,7 @@ pub fn register(r: &mut Registry) {
             .float(4.0, 0.0, 8.0)
             .step(1.0),
     );
-    crate::developer::page(r.config(&LOOK_PT_CACHE_LAMPS).float(0.0, 0.0, 1.0).step(1.0));
+    crate::developer::page(r.config(&LOOK_PT_CACHE_LAMPS).float(1.0, 0.0, 1.0).step(1.0));
     crate::developer::page(r.config(&LOOK_REMIX_LOCAL_PX).float(0.0, 0.0, 1.0));
     crate::developer::page(r.config(&LOOK_PT_GLOW_CELL).float(0.0, 0.0, 1.0));
     crate::developer::page(r.config(&LOOK_PT_SKY_SEEN).float(0.0, 0.0, 16.0));

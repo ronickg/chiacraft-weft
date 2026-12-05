@@ -311,7 +311,7 @@ fn pt_lit(b: RtHit, l: vec3<f32>, u: vec2<f32>, dir: vec3<f32>, a_min: f32, deta
 // steady-state match (between fills a cell keeps the cap's sum). Remix's Russian roulette is
 // unbiased and leaves the sum as it is, so the cap alone is matched.
 const OPT_PT_CACHE_BOUNCES: u32 = 178u;
-// `base:look_pt_cache_lamps` (179, 0 as made): the radiance cache's fill lights the surface its ray
+// `base:look_pt_cache_lamps` (179, 1 as made since ptr_9): the radiance cache's fill lights the surface its ray
 // meets by the traced lamps, not its lightmap's block light (Remix's paths take every bounce's light
 // from its emitters). As made the cache held the lightmap's: an amethyst's level 5 in the torch's warm
 // colour, a lantern's 15, so the night storeroom stayed the lanterns' orange whatever its traced

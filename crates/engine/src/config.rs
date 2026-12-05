@@ -832,7 +832,9 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
         number("core:pt_restir_lists", ck::BOOL, 0.0, 0.0, 1.0, 1.0),
         // chiacraft: each draw of the lamps' light capped at 1.25 times the lightmap's block light
         // there (`pt_nee_near_cap`); 0 uncapped. For A/B (d18: the reuse's halves differ). Live.
-        number("core:pt_nee_near_cap", ck::BOOL, 1.0, 0.0, 1.0, 1.0),
+        // Off as made since pt-resume's ptr_9 (12-05): with the pack's Remix-style lamp glow on, the cap
+        // clipped the braziers' fire (d87) and held the amethyst's purple to the lightmap's warm.
+        number("core:pt_nee_near_cap", ck::BOOL, 0.0, 0.0, 1.0, 1.0),
         // chiacraft: the traced lamps' levels times this, to 15 at most, their hue kept (Remix gap
         // row 8: Remix's emissives light by their material, not Minecraft's levels; the demo's
         // amethyst, level 5 here, lights the storeroom's walls). 1 as made: Minecraft's levels.
