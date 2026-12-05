@@ -1319,6 +1319,31 @@ impl DimTops {
         if !index_going.is_empty() {
             let going: FxHashSet<IVec2> = index_going.iter().copied().collect();
             let of = |p: &IVec2| p.div_euclid(IVec2::splat(REGION_BLOCKS));
+            // chiacraft (lodstall, 12-05): most of it going (the first time after a rebuild), the
+            // columns that stay are moved to a new map and the old one dropped on its own thread:
+            // the map's retain over an import's 92 million columns held the server 6.6 s on the
+            // 5090 (lss_ls), freeing each column's spans.
+            if going.len() * 2 > self.index_resident.len() {
+                let mut old = std::mem::take(&mut self.columns);
+                let staying: Vec<IVec2> = self
+                    .index_resident
+                    .iter()
+                    .filter(|r| !going.contains(r))
+                    .copied()
+                    .collect();
+                for r in staying {
+                    let origin = r * REGION_BLOCKS;
+                    for i in 0..REGION_BLOCKS * REGION_BLOCKS {
+                        let p = origin + IVec2::new(i % REGION_BLOCKS, i / REGION_BLOCKS);
+                        if let Some(col) = old.remove(&p) {
+                            self.columns.insert(p, col);
+                        }
+                    }
+                }
+                let _ = std::thread::Builder::new()
+                    .name("lod let go".into())
+                    .spawn(move || drop(old));
+            }
             self.columns.retain(|p, _| !going.contains(&of(p)));
             self.edited_scatter.retain(|p, _| !going.contains(&of(p)));
             for r in &index_going {
@@ -1473,6 +1498,16 @@ impl DimTops {
     /// fresh import's 92 million columns stalled the client for minutes and wrote 30 GB of swap
     /// (lc11g0).
     pub fn region_part(&self, r: IVec2) -> Vec<LodColumn> {
+        // Let go since (`keep_near`, while a whole list was still on its way): read from its file.
+        if !self.index_resident.contains(&r) && self.index_files.contains(&r) {
+            return match self.read_index_regions(&[r]).pop() {
+                Some((_, Some((cols, _)))) => cols.into_iter().map(|(_, c)| c).collect(),
+                _ => {
+                    log::error!("saved LOD index region {r} in {} could not be read; its far columns are not sent", self.lod_dir.display());
+                    Vec::new()
+                }
+            };
+        }
         let origin = r * REGION_BLOCKS;
         let side = super::lod_store::BLOCK_SIDE;
         let mut part = Vec::new();
