@@ -55,6 +55,10 @@ pub const CELLS: i32 = 32;
 pub const SAMPLES: usize = lod_gpu::SAMPLES as usize;
 const SIDE: i32 = lod_gpu::SIDE as i32;
 const BORDER: i32 = lod_gpu::BORDER as i32;
+/// chiacraft (far-cover, 12-04): the far levels that get plant records (levels 1 and 2 a sampled
+/// plant a cell, 2 and 4 blocks across): past level 0 the far hill stood as pale as bare ground
+/// beside Bliss + DH (hv1202 r62: lit-grass px 62681 against 44138).
+const FAR_PLANT_LEVELS: u32 = 2;
 const GRID: usize = (CELLS + 2) as usize;
 /// Words per sample and per tile coming back from the GPU.
 const WORDS: usize = lod_gpu::WORDS as usize;
@@ -1178,10 +1182,19 @@ fn mesh(
     }
     // Far off a face is its first layer.
     let face_of = |state: u32, dir| terrain.faces[state as usize][dir];
-    let cover = terrain
-        .cover
-        .as_ref()
-        .map(|cover| cover.colors(c, snapshot.seed, key, words, columns));
+    // chiacraft (far-cover, 12-04): the cover hooks (`surface_cover`, base's decoration:
+    // `decor::far_plant`) give a level-0 tile its cells' plant states, for its far plants below,
+    // without generating its cubes. Not Weft's even tint from them, at any level (`vs_lod`'s
+    // cover darkens the ground from the plants instead): the land looks as before the hook.
+    let plant_states = (key.level <= FAR_PLANT_LEVELS)
+        .then_some(terrain.cover.as_ref())
+        .flatten()
+        .map(|cover| {
+            let mut states = [[0u32; GRID]; GRID];
+            cover.colors(c, snapshot.seed, key, words, columns, Some(&mut states));
+            states
+        });
+    let cover: Option<cover::Colors> = None;
     let mut forest = terrain.forest.instances(c, key, words, &h, columns);
     let mut detail = (key.level == 0).then(|| detail::Detail::new(snapshot));
     let generated = detail
@@ -1192,22 +1205,51 @@ fn mesh(
     let (mut lo, mut hi) = (i32::MAX, i32::MIN);
     let mut plant_mesh = Vec::new();
     let mut cover = cover;
-    if let (Some(detail), Some(cells)) = (&mut detail, &mut cover) {
+    // chiacraft (far-cover, 12-04): a far tile's plants, whether or not a feature gives the land
+    // an even cover tint (Weft's `surface_cover` cells): one record a cell with a plant, which the
+    // pack lays as a darker square on its ground past where the tufts stop (`vs_lod`'s cover). Up
+    // to `FAR_PLANT_LEVELS`, the plant from the cover hooks (one sample a cell, `Cover::colors`);
+    // at level 0 without hooks, read from its cube (`Detail::plant_at`, a whole cube generated).
+    if key.level <= FAR_PLANT_LEVELS && (plant_states.is_some() || detail.is_some()) {
         for j in 0..CELLS {
             for i in 0..CELLS {
-                let cell = &mut cells[(i + 1) as usize][(j + 1) as usize];
-                let y = column(&h, i, j) + 1;
-                let at_pos = origin + IVec2::new(i, j);
-                if over(i, j) != (0, 0)
-                    || columns
-                        .get(&at_pos)
-                        .is_some_and(|col| col.spans.iter().any(|s| s.bottom <= y && s.top >= y))
-                {
+                let mut no_cell = None;
+                let cell = match &mut cover {
+                    Some(cells) => &mut cells[(i + 1) as usize][(j + 1) as usize],
+                    None => &mut no_cell,
+                };
+                let at_pos = origin + IVec2::new(i * s + s / 2, j * s + s / 2);
+                if over(i, j) != (0, 0) {
+                    continue;
+                }
+                // A saved plant (an imported world's grass or flower), or a saved none, first. A
+                // saved plant stands on its column's top as drawn (`LodColumn::top_y`), which may be
+                // spans over the cell's ground (an imported hill over the terrain formula's).
+                let col = columns.get(&at_pos);
+                let saved = col.map_or(0, |col| col.plant);
+                let y = match col {
+                    Some(col) if saved != 0 && saved != crate::server::lod_tops::NO_PLANT => col.top_y() + 1,
+                    _ => column(&h, i, j) + 1,
+                };
+                if saved == 0 && col.is_some_and(|col| col.spans.iter().any(|s| s.bottom <= y && s.top >= y)) {
                     continue;
                 }
                 let (_, biome, _, light) = at(i, j);
                 let p = IVec3::new(at_pos.x, y, at_pos.y);
-                let top = detail.plant(key, p, biome, ground_light(i, j, y, light), &mut plant_mesh);
+                let state = match (saved, &plant_states, &mut detail) {
+                    (crate::server::lod_tops::NO_PLANT, ..) => 0,
+                    (s, ..) if s != 0 => s,
+                    (_, plant_states, detail) => match (plant_states, detail) {
+                        (Some(states), _) => states[(i + 1) as usize][(j + 1) as usize],
+                        (None, Some(detail)) => detail.plant_at(p),
+                        (None, None) => 0,
+                    },
+                };
+                let color = terrain
+                    .cover
+                    .as_ref()
+                    .and_then(|cv| cv.plant_color(c, state, biome as u16));
+                let top = detail::plant_record(c, IVec2::new(i, j), y, state, biome, ground_light(i, j, y, light), color, &mut plant_mesh);
                 if top > y {
                     hi = hi.max(top);
                     *cell = None;
@@ -5021,7 +5063,8 @@ mod tests {
         let (o, size, b) = (key.origin(), key.size(), sample_margin(1, 1));
         let (lo, hi) = (o - IVec2::splat(b), o + IVec2::splat(size + b - 1));
         let mut saved = SavedColumns::default();
-        let col = |x, z, light| LodColumn { x, z, y: 40, top: 1, under: 2, light, spans: Vec::new(), removed_scatter: Vec::new() };
+        let col =
+            |x, z, light| LodColumn { x, z, y: 40, top: 1, under: 2, light, spans: Vec::new(), removed_scatter: Vec::new(), plant: 0 };
         let inside = [(lo.x, lo.y), (hi.x, hi.y), (lo.x + 5, hi.y)];
         let outside = [(lo.x - 1, lo.y), (hi.x + 1, hi.y), (lo.x, hi.y + 1)];
         for (x, z) in inside.into_iter().chain(outside) {
