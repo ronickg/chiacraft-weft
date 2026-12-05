@@ -1915,11 +1915,37 @@ pub fn bake_in_use() -> Option<Bake> {
     BAKE_IN_USE.read().unwrap().clone()
 }
 
+/// chiacraft (post-spill): what the screen effects' shader (`post.wgsl`) is composed with next
+/// (`post::Post::reload`): the bake the world's pipelines in use have (`bake_in_use`), or none
+/// before any (then it reads the uniforms, `BAKED` false), and whether the effects' half-size
+/// parts are on (`core:post_low`), so an effect's full-size march they stand in for is not in it
+/// (`POST_LOW_ONLY`). Uniform branches as they were, a Mali-G52 spilled 3424 bytes of stack in
+/// `fs`; baked, 1376 (malioc, 12-05).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct PostBake {
+    pub bake: Option<Bake>,
+    pub low_only: bool,
+}
+
+static POST_BAKE: std::sync::RwLock<Option<PostBake>> = std::sync::RwLock::new(None);
+
+pub fn set_post_bake(bake: PostBake) {
+    *POST_BAKE.write().unwrap() = Some(bake);
+}
+
 fn bake_consts(shader: &str) -> String {
-    let baked = shader == "world.wgsl";
-    let bake = if baked { BAKE_PRELUDE.read().unwrap().clone().unwrap_or_default() } else { Bake::default() };
-    let mut s =
-        format!("const BAKED: bool = {baked};\nconst BAKE_HDR: bool = {};\nconst BAKE_FRAME_LOOK: bool = {};\n", bake.hdr, bake.frame_look);
+    let post = (shader == "post.wgsl").then(|| POST_BAKE.read().unwrap().clone().unwrap_or_default());
+    let (baked, bake) = match &post {
+        Some(PostBake { bake: Some(b), .. }) => (true, b.clone()),
+        Some(_) => (false, Bake::default()),
+        None if shader == "world.wgsl" => (true, BAKE_PRELUDE.read().unwrap().clone().unwrap_or_default()),
+        None => (false, Bake::default()),
+    };
+    let low_only = post.is_some_and(|p| p.low_only);
+    let mut s = format!(
+        "const BAKED: bool = {baked};\nconst BAKE_HDR: bool = {};\nconst BAKE_FRAME_LOOK: bool = {};\nconst POST_LOW_ONLY: bool = {low_only};\n",
+        bake.hdr, bake.frame_look
+    );
     // The names from the pack's list itself, so a shader composed before any world (the sky at
     // the title) has them too.
     for slot in crate::packs::bake_slots() {

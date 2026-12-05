@@ -5475,6 +5475,8 @@ fn record_passes(r: &mut Running, info: &weft_render::FrameInfo, world_info: &we
             });
         }
         let _s = crate::diag::span("effects");
+        // chiacraft (post-spill): the effects' shader baked as the world's pipelines in use are.
+        r.post.rebake(&mut *r.gpu, &r.assets);
         r.post
             .apply(&mut *r.gpu, &mut r.list, world_info, scene, depth, scaled);
         // chiacraft (12-04): `--ui-pass` draws the UI in a pass of its own, so a tiled GPU's
