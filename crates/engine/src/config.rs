@@ -865,6 +865,9 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
         // (`assets::dark_leaf_mips`). On by default since 12-04: off, a leaf block near the eye
         // showed its far side through its cut-outs as a pale empty box (Bliss draws them).
         number("core:mc_leaves", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
+        // chiacraft: fast leaves, leaf cubes drawn opaque with their holes filled
+        // (`app::api::fast_leaves`); base's Phone preset turns it on (Mali-G52, 12-05).
+        number("core:fast_leaves", ck::BOOL, 0.0, 0.0, 1.0, 0.0),
         // chiacraft: how far from the player blocks show their far particles (`abi::comp::AMBIENT_FAR`,
         // a campfire's smoke), in blocks; 0 none. Vanilla's campfire smoke shows at any distance.
         number("core:far_particles", ck::INT, 256.0, 0.0, 1024.0, 16.0),

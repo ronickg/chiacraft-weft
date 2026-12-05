@@ -808,6 +808,7 @@ fn apply(p: usize) {
         feature_set(f, at as f64);
     }
     look_on();
+    FAST_LEAVES.set(p == PHONE);
     QUALITY.set(p as i32);
     PRESET_LAST.set(p as i32);
     weft_sdk::info!("video: the {} preset, every feature at {}", preset_name(p as i32).unwrap_or("?"), STEP_NAMES[at]);
@@ -946,6 +947,11 @@ pub static LOOK_DARK_NIGHTS: Config<f32> = Config::named("look_dark_nights");
 static SOFT_CLOUDS: Config<bool> = Config::named("core:soft_clouds");
 /// The engine's coverage-keeping cutout mips (0 off, 1 plants, 2 leaves too), read as textures load.
 static ALPHA_COVERAGE: Config<i32> = Config::named("core:alpha_coverage");
+/// Fast leaves (the engine's `core:fast_leaves`): leaf cubes drawn opaque, their holes filled with
+/// the leaves' own dark colour, as Minecraft's and Luanti's Fast leaves. On the Phone preset only:
+/// a `discard` turns off a Mali's early depth test and hidden-surface removal for the whole draw
+/// (research mali-g52-phone-perf, 12-04). The world is meshed again at once on a change.
+static FAST_LEAVES: Config<bool> = Config::named("core:fast_leaves");
 
 const FANTASY_NAMES: [&str; 3] = ["off", "subtle", "storybook"];
 
@@ -1585,9 +1591,10 @@ static DEFAULTS: Config<i32> = Config::named("video_defaults");
 /// defaults changed; on Custom, a row still at its old default takes the new one, a row the
 /// player changed stays. 1: on a preset, its features' steps (11-05's contact shadows and light
 /// shafts, since 11-24 the feature rows). 2: temporal
-/// anti-aliasing on (11-06), from the camera alone on a phone, where it is still off.
+/// anti-aliasing on (11-06), from the camera alone on a phone, where it is still off. 3: fast
+/// leaves on the Phone preset (12-05).
 fn new_defaults() {
-    if DEFAULTS.get() >= 2 || QUALITY.get() < 0 {
+    if DEFAULTS.get() >= 3 || QUALITY.get() < 0 {
         return;
     }
     // A script's or benchmark's `--config` values are meant as given.
@@ -1595,6 +1602,15 @@ fn new_defaults() {
         .iter()
         .any(|o| weft_sdk::client::launch_option(o).is_some())
     {
+        return;
+    }
+    if DEFAULTS.get() >= 2 {
+        // 12-05: fast leaves on the Phone preset (`FAST_LEAVES`).
+        if QUALITY.get() == PHONE as i32 {
+            weft_sdk::info!("video: new defaults, fast leaves on the Phone preset");
+            FAST_LEAVES.set(true);
+        }
+        DEFAULTS.set(3);
         return;
     }
     if DEFAULTS.get() >= 1 {
@@ -1606,6 +1622,7 @@ fn new_defaults() {
             AA.set(aa);
         }
         DEFAULTS.set(2);
+        new_defaults();
         return;
     }
     // On a preset, its features' steps.
