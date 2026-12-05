@@ -155,7 +155,10 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
             SHARPEN_KEEP = min(motion_blur_keep(px), dof_sharpen_keep(px));
             if bliss_chain() && !remix_grade() {
                 // Bliss's order: the curve first, then the sharpening on display values.
-                let lit = select(hdr_light(color.rgb, in.uv, pass_), color.rgb, post_cost() == 21u);
+                var lit = color.rgb;
+                if post_cost() != 21u {
+                    lit = hdr_light(color.rgb, in.uv, pass_);
+                }
                 if post_cost() == 20u {
                     color = vec4(clamp(finish_picture(lit), vec3(0.0), vec3(1.0)), 1.0);
                 } else if post_cost() == 22u {
@@ -874,11 +877,21 @@ fn sharpen_display(scene_tex: u32, uv: vec2<f32>, lit: vec3<f32>, fin: vec3<f32>
     let px = clamp(vec2<i32>(uv * vec2<f32>(size)), vec2(1), size - vec2(2));
     let c = textureLoad(t, px, 0).rgb;
     let ex = bliss_exposure(VIEW_MEAN);
+    // `base:look_finish_hoist` (187): the finish's frame numbers once a pixel, not once a tap (`finish_k`);
+    // only on Bliss's chain without the Remix grade, the one `sharpen_display` runs under. The same picture.
+    let hoist = look_opt(OPT_FINISH_HOIST, 1.0) > 0.75 && bliss_chain() && !remix_grade() && !remix_grade_old() && look_debug() != 6u;
+    let fk = finish_k();
     var d: array<vec3<f32>, 9>;
     for (var j = 0; j < 3; j++) {
         for (var i = 0; i < 3; i++) {
             let x = textureLoad(t, px + vec2(i - 1, j - 1), 0).rgb;
-            d[j * 3 + i] = srgb_enc(select(finish_picture(max(lit + (x - c) * ex, vec3(0.0))), fin, i == 1 && j == 1));
+            if i == 1 && j == 1 {
+                d[4] = srgb_enc(fin);
+            } else if hoist {
+                d[j * 3 + i] = srgb_enc(finish_bliss(max(lit + (x - c) * ex, vec3(0.0)), fk));
+            } else {
+                d[j * 3 + i] = srgb_enc(finish_picture(max(lit + (x - c) * ex, vec3(0.0))));
+            }
         }
     }
     // The four diagonal taps: each the mean of a 2x2 block holding the centre.
@@ -924,6 +937,9 @@ fn taa_motion_px(px: vec2<i32>, size: vec2<i32>) -> f32 {
 // not built: our Purkinje shift has no 0..1 strength to read.)
 fn bloomy_fog(uv: vec2<f32>, pass_: Pass) -> f32 {
     let rain = rain_amount();
+    if post_cost() == 25u {
+        return 0.0;
+    }
     var hidden = bank_hidden(view_rel(uv, pass_)) * (1.0 - 0.5 * rain);
     // As the fog's own dimming (`fog_march_parts`' `seen`): only as much as the eye's sky light
     // (cubed) lets it dim, as Bliss mixes its fog's absorbance by it; in a cave at night about 0.6 of
