@@ -230,6 +230,20 @@ pub struct DimTops {
     /// `index_reads` counted then (`read_since`).
     index_read_at: FxHashMap<IVec2, u64>,
     index_reads: u64,
+    /// chiacraft (lodstall): the run and index regions near the players being read on a thread
+    /// (`keep_near`), each put in memory a few a tick as it comes (`apply_near_reads`). A region
+    /// read in meanwhile by other means (`ensure`, `ensure_index`) is taken off, and what the
+    /// thread read of it dropped.
+    near_reads: Option<Receiver<NearRead>>,
+    reading_runs: FxHashSet<IVec2>,
+    reading_index: FxHashSet<IVec2>,
+    near_read_from: Option<(std::time::Instant, usize, usize)>,
+}
+
+/// chiacraft (lodstall): a region `keep_near`'s thread read: its runs or its index.
+enum NearRead {
+    Runs(IVec2, Result<Vec<(IVec2, i32, CubeTops)>, String>),
+    Index(IVec2, Option<IndexPart>),
 }
 
 #[derive(Default)]
@@ -1299,48 +1313,45 @@ impl DimTops {
         type Part = (IVec2, Result<Vec<(IVec2, i32, CubeTops)>, String>);
         let parts: Vec<Part> = todo
             .par_iter()
-            .map(|&r| {
-                let path = lod.join(format!("r.{}.{}.bin", r.x, r.y));
-                let read = std::fs::read(&path)
-                    .map_err(|e| e.to_string())
-                    .and_then(|raw| lz4_flex::decompress_size_prepended(&raw).map_err(|e| format!("unpacking: {e}")))
-                    .and_then(|b| {
-                        let body = b.strip_prefix(MAGIC).ok_or("another layout")?;
-                        parse_runs(body, runtime_id, biomes).ok_or_else(|| "cut short".to_string())
-                    });
-                (r, read)
-            })
+            .map(|&r| (r, read_runs_file(lod, r, runtime_id, biomes)))
             .collect();
-        let cubes = Arc::make_mut(&mut self.cubes);
-        let mut n = 0;
-        for (r, read) in parts {
-            let list = match read {
-                Ok(list) => list,
-                Err(why) => {
-                    log::error!(
-                        "saved LOD: {} could not be read ({why}); its far terrain is left out this run and the file is kept as it is",
-                        self.lod_dir
-                            .join(format!("r.{}.{}.bin", r.x, r.y))
-                            .display()
-                    );
-                    self.unreadable.insert(r);
-                    continue;
-                }
-            };
-            n += list.len();
-            if list.iter().any(|(_, _, t)| !t.checked) {
-                self.recheck_regions.push(r);
+        parts
+            .into_iter()
+            .map(|(r, read)| self.put_runs(r, read))
+            .sum()
+    }
+
+    /// chiacraft: run region `r` as read (`read_runs_file`) into `cubes`; the cubes put.
+    fn put_runs(&mut self, r: IVec2, read: Result<Vec<(IVec2, i32, CubeTops)>, String>) -> usize {
+        // Read now: whatever a thread is still reading of it is out of date when it comes.
+        self.reading_runs.remove(&r);
+        let list = match read {
+            Ok(list) => list,
+            Err(why) => {
+                log::error!(
+                    "saved LOD: {} could not be read ({why}); its far terrain is left out this run and the file is kept as it is",
+                    self.lod_dir
+                        .join(format!("r.{}.{}.bin", r.x, r.y))
+                        .display()
+                );
+                self.unreadable.insert(r);
+                return 0;
             }
-            for (col, y, tops) in list {
-                // A cube saved this run before its region was read stays as saved.
-                cubes
-                    .entry(col)
-                    .or_default()
-                    .entry(y)
-                    .or_insert_with(|| Arc::new(tops));
-            }
-            self.resident.insert(r);
+        };
+        let n = list.len();
+        if list.iter().any(|(_, _, t)| !t.checked) {
+            self.recheck_regions.push(r);
         }
+        let cubes = Arc::make_mut(&mut self.cubes);
+        for (col, y, tops) in list {
+            // A cube saved this run before its region was read stays as saved.
+            cubes
+                .entry(col)
+                .or_default()
+                .entry(y)
+                .or_insert_with(|| Arc::new(tops));
+        }
+        self.resident.insert(r);
         n
     }
 
@@ -1368,9 +1379,12 @@ impl DimTops {
         }
         let t0 = std::time::Instant::now();
         let wanted = near_regions(centers);
-        let want: Vec<IVec2> = wanted.iter().copied().collect();
-        let read = self.load(&want, runtime_id);
-        let read_cols = self.load_index(&want);
+        // chiacraft (lodstall, 12-05): the regions to read are read on a thread and put in a few a
+        // tick (`apply_near_reads`). Read here, 7 regions for a /tp held the server 0.9-5.1 s on
+        // the laptop (lfs_a3).
+        let (read, read_cols) = (0, 0);
+        let _ = runtime_id;
+        self.read_near(&wanted);
         // The index the same way, once it is all on disk (not after a rebuild till written).
         let index_going: Vec<IVec2> = if self.index_all {
             Vec::new()
@@ -1455,6 +1469,111 @@ impl DimTops {
         );
     }
 
+    /// chiacraft (lodstall): starts reading the run and index regions of `wanted` not in memory
+    /// on a thread (`near_reads`), unless one still reads; regions with no index file are in
+    /// memory at once (nothing to read).
+    fn read_near(&mut self, wanted: &FxHashSet<IVec2>) {
+        let none: Vec<IVec2> = wanted
+            .iter()
+            .filter(|r| !self.index_resident.contains(r) && !self.index_files.contains(r))
+            .copied()
+            .collect();
+        self.index_resident.extend(none);
+        if self.near_reads.is_some() {
+            return;
+        }
+        let runs: Vec<IVec2> = wanted
+            .iter()
+            .filter(|r| self.on_disk.contains_key(r) && !self.resident.contains(r) && !self.unreadable.contains(r))
+            .copied()
+            .collect();
+        let index: Vec<IVec2> = wanted
+            .iter()
+            .filter(|r| self.index_files.contains(r) && !self.index_resident.contains(r))
+            .copied()
+            .collect();
+        if runs.is_empty() && index.is_empty() {
+            return;
+        }
+        let (tx, rx) = crossbeam_channel::unbounded();
+        let (dir, table, biomes) = (self.lod_dir.clone(), self.runtime.clone(), self.biome_runtime.clone());
+        self.reading_runs = runs.iter().copied().collect();
+        self.reading_index = index.iter().copied().collect();
+        self.near_read_from = Some((std::time::Instant::now(), runs.len(), index.len()));
+        let spawned = std::thread::Builder::new()
+            .name("lod near read".into())
+            .spawn(move || {
+                let id = |w: u32| if table.is_empty() { w } else { table.get(w as usize).copied().unwrap_or(0) };
+                for r in runs {
+                    if tx
+                        .send(NearRead::Runs(r, read_runs_file(&dir, r, &id, &biomes)))
+                        .is_err()
+                    {
+                        return;
+                    }
+                }
+                for r in index {
+                    if tx
+                        .send(NearRead::Index(r, read_index_file(&dir, r, &table, &biomes)))
+                        .is_err()
+                    {
+                        return;
+                    }
+                }
+            });
+        match spawned {
+            Ok(_) => self.near_reads = Some(rx),
+            Err(e) => {
+                log::error!("saved LOD: no thread to read the regions near the players ({e})");
+                self.reading_runs.clear();
+                self.reading_index.clear();
+            }
+        }
+    }
+
+    /// chiacraft (lodstall): what `read_near`'s thread read, put in memory for up to `budget`
+    /// (a region at least), each as `load` and `load_index` would have. A region read in by
+    /// other means since is left as it is.
+    pub fn apply_near_reads(&mut self, budget: std::time::Duration) {
+        let Some(rx) = self.near_reads.take() else { return };
+        let t = std::time::Instant::now();
+        let mut gone = false;
+        loop {
+            match rx.try_recv() {
+                Ok(NearRead::Runs(r, read)) => {
+                    if self.reading_runs.contains(&r) {
+                        self.put_runs(r, read);
+                    }
+                }
+                Ok(NearRead::Index(r, part)) => {
+                    if self.reading_index.remove(&r) && !self.index_resident.contains(&r) {
+                        self.put_index(r, part);
+                    }
+                }
+                Err(crossbeam_channel::TryRecvError::Empty) => break,
+                Err(crossbeam_channel::TryRecvError::Disconnected) => {
+                    gone = true;
+                    break;
+                }
+            }
+            if t.elapsed() >= budget {
+                break;
+            }
+        }
+        if gone {
+            self.reading_runs.clear();
+            self.reading_index.clear();
+            if let Some((from, runs, index)) = self.near_read_from.take() {
+                log::info!(
+                    "saved LOD near the players read: {runs} run and {index} index regions in {:.2} s, off the server thread",
+                    from.elapsed().as_secs_f32()
+                );
+            }
+        } else {
+            self.near_reads = Some(rx);
+        }
+    }
+
     /// chiacraft: the save's id table, world ids to this run's (`runtime`).
     pub fn set_runtime(&mut self, table: Arc<Vec<u32>>) {
         self.runtime = table;
@@ -1530,29 +1649,38 @@ impl DimTops {
             .copied()
             .collect();
         self.index_resident.extend(todo);
-        for &r in &on_disk {
-            self.index_reads += 1;
-            self.index_read_at.insert(r, self.index_reads);
-        }
         let mut n = 0;
         for (r, part) in self.read_index_regions(&on_disk) {
-            let Some((cols, marks)) = part else {
-                log::error!(
-                    "saved LOD index region {r} in {} could not be read; the index is worked out again at the next load",
-                    self.lod_dir.display()
-                );
-                let _ = std::fs::remove_file(self.lod_dir.join("index.bin"));
-                self.index_broken = true;
-                continue;
-            };
-            n += cols.len();
-            // A column changed this run before its region was read stays as it is now.
-            for (p, col) in cols {
-                self.columns.entry(p).or_insert(col);
-            }
-            for (p, m) in marks {
-                self.edited_scatter.entry(p).or_insert(m);
-            }
+            n += self.put_index(r, part);
+        }
+        n
+    }
+
+    /// chiacraft: index region `r` as read (`read_index_file`) into `columns` and
+    /// `edited_scatter`; the columns put. One that couldn't be read is said so and the index is
+    /// worked out whole at the next load (`index.bin` removed).
+    fn put_index(&mut self, r: IVec2, part: Option<IndexPart>) -> usize {
+        // Read now: whatever a thread is still reading of it is out of date when it comes.
+        self.reading_index.remove(&r);
+        self.index_resident.insert(r);
+        self.index_reads += 1;
+        self.index_read_at.insert(r, self.index_reads);
+        let Some((cols, marks)) = part else {
+            log::error!(
+                "saved LOD index region {r} in {} could not be read; the index is worked out again at the next load",
+                self.lod_dir.display()
+            );
+            let _ = std::fs::remove_file(self.lod_dir.join("index.bin"));
+            self.index_broken = true;
+            return 0;
+        };
+        let n = cols.len();
+        // A column changed this run before its region was read stays as it is now.
+        for (p, col) in cols {
+            self.columns.entry(p).or_insert(col);
+        }
+        for (p, m) in marks {
+            self.edited_scatter.entry(p).or_insert(m);
         }
         n
     }
@@ -2031,6 +2159,19 @@ fn near_regions(centers: &[(IVec2, i32)]) -> FxHashSet<IVec2> {
         }
     }
     wanted
+}
+
+/// chiacraft: one run region's file (`r.<x>.<z>.bin` in `lod`), its ids made this run's with
+/// `runtime_id`; why not, if it can't be read whole.
+fn read_runs_file(lod: &Path, r: IVec2, runtime_id: &impl Fn(u32) -> u32, biomes: &[u16]) -> Result<Vec<(IVec2, i32, CubeTops)>, String> {
+    let path = lod.join(format!("r.{}.{}.bin", r.x, r.y));
+    std::fs::read(&path)
+        .map_err(|e| e.to_string())
+        .and_then(|raw| lz4_flex::decompress_size_prepended(&raw).map_err(|e| format!("unpacking: {e}")))
+        .and_then(|b| {
+            let body = b.strip_prefix(MAGIC).ok_or("another layout")?;
+            parse_runs(body, runtime_id, biomes).ok_or_else(|| "cut short".to_string())
+        })
 }
 
 /// chiacraft: one index region's file (`i.<x>.<z>.bin` in `dir`), its ids made this run's with

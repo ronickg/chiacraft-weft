@@ -1345,6 +1345,8 @@ impl Server {
             .enumerate()
             .map(|(dim, tops)| {
                 let dim = dim as u32;
+                // chiacraft (lodstall): regions near the players read on a thread, put in a few a tick.
+                tops.apply_near_reads(LOD_SWEEP_BUDGET / 2);
                 tops.finish_checks(c, dim, seed);
                 let all = tops.finish_rebuild(c, dim, seed);
                 // A whole list is sent below in parts, straight from the columns.
