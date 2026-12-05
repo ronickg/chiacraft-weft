@@ -111,6 +111,7 @@ impl FrameLook {
             self.passes
                 .push(Cmd::Draw { vertices: 3, instances: 1, first_vertex: 0, first_instance: clouds.unwrap_or(0) });
             self.passes.push(Cmd::EndPass);
+            crate::diag::probe(&mut self.passes, "fl_parts");
         }
         let (t, index) = *self.target.get_or_insert_with(|| {
             let t = gpu.create_texture(
@@ -120,13 +121,30 @@ impl FrameLook {
             (t, gpu.texture_index(t))
         });
         self.scene = [index as f32 + 1.0, 0.0, if clouds.is_some() { 1.0 } else { 0.0 }, 0.0];
+        // With `core:gpu_probes` the first row (the palette) and the sky's view below it are drawn
+        // as two passes, so each has its own time (`fl_row0`, then the app's `frame_look`).
+        let split = crate::settings::gpu_probes();
+        let draw = Cmd::Draw { vertices: 3, instances: 1, first_vertex: 0, first_instance: clouds.unwrap_or(0) };
         self.passes
             .push(Cmd::BeginPass { motion: None, color: Some((Target::Texture(t), Some([0.0; 4]))), depth: None });
         self.passes.pipeline(pipe);
         self.passes.bind(bind::sky::OBJECTS, objects);
         self.passes.bind(bind::sky::SCENE, scene);
-        self.passes
-            .push(Cmd::Draw { vertices: 3, instances: 1, first_vertex: 0, first_instance: clouds.unwrap_or(0) });
+        if split {
+            self.passes.push(Cmd::Scissor { x: 0, y: 0, w: TEXELS, h: 1 });
+        }
+        self.passes.push(draw);
         self.passes.push(Cmd::EndPass);
+        if split {
+            crate::diag::probe(&mut self.passes, "fl_row0");
+            self.passes
+                .push(Cmd::BeginPass { motion: None, color: Some((Target::Texture(t), None)), depth: None });
+            self.passes.pipeline(pipe);
+            self.passes.bind(bind::sky::OBJECTS, objects);
+            self.passes.bind(bind::sky::SCENE, scene);
+            self.passes.push(Cmd::Scissor { x: 0, y: 1, w: TEXELS, h: ROWS - 1 });
+            self.passes.push(draw);
+            self.passes.push(Cmd::EndPass);
+        }
     }
 }

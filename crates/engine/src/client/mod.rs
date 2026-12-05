@@ -5174,7 +5174,11 @@ impl Client {
         if let (light, true) = self.shadow {
             self.render_near_shadows(gpu, list, frame, &cam, light, map, scene);
         }
+        // With `core:gpu_probes`: the near map's time, the far map's share, then the app's
+        // `shadow_map` is the mid cascade's.
+        crate::diag::probe(list, "sh_near");
         self.render_far_shadows(gpu, list, frame, &cam, scene);
+        crate::diag::probe(list, "sh_far");
         self.render_mid_shadows(gpu, list, frame, &cam, scene);
     }
 
