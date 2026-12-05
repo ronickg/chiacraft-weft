@@ -23,6 +23,18 @@ fn source(x: u32, y: u32, s: vec2<u32>) -> f32 {
 
 @compute @workgroup_size(32, 32)
 fn down(@builtin(global_invocation_id) id: vec3<u32>, @builtin(local_invocation_id) local: vec3<u32>, @builtin(workgroup_id) group: vec3<u32>) {
+    halve(id, local, group, 32u);
+}
+
+// chiacraft (no-bindless-phones): the same with a 16 x 16 tile (up to 5 levels a dispatch), for
+// GPUs whose workgroups stop under 1024 invocations (384 on the Mali-G52).
+@compute @workgroup_size(16, 16)
+fn down16(@builtin(global_invocation_id) id: vec3<u32>, @builtin(local_invocation_id) local: vec3<u32>, @builtin(workgroup_id) group: vec3<u32>) {
+    halve(id, local, group, 16u);
+}
+
+// A `t` x `t` tile of the levels from `args.size`, `t` the workgroup's side.
+fn halve(id: vec3<u32>, local: vec3<u32>, group: vec3<u32>, t: u32) {
     var s = args.size;
     var d = (s + vec2<u32>(1u)) / 2u;
     // Out of the level is nearest of all, which a farthest-of never picks: as the edge repeated.
@@ -33,10 +45,10 @@ fn down(@builtin(global_invocation_id) id: vec3<u32>, @builtin(local_invocation_
         v = min(min(source(lo.x, lo.y, s), source(hi.x, lo.y, s)), min(source(lo.x, hi.y, s), source(hi.x, hi.y, s)));
         depths[args.dst + id.y * d.x + id.x] = v;
     }
-    tile[local.y * 32u + local.x] = v;
+    tile[local.y * t + local.x] = v;
     var dst = args.dst + d.x * d.y;
-    var n = 32u;
-    var origin = group.xy * 32u;
+    var n = t;
+    var origin = group.xy * t;
     s = d;
     for (var l = 1u; l < args.count; l++) {
         workgroupBarrier();
@@ -46,12 +58,12 @@ fn down(@builtin(global_invocation_id) id: vec3<u32>, @builtin(local_invocation_
         let inside = local.x < n && local.y < n;
         var r = 1.0;
         if inside {
-            let at = local.y * 64u + local.x * 2u;
-            r = min(min(tile[at], tile[at + 1u]), min(tile[at + 32u], tile[at + 33u]));
+            let at = local.y * 2u * t + local.x * 2u;
+            r = min(min(tile[at], tile[at + 1u]), min(tile[at + t], tile[at + t + 1u]));
         }
         workgroupBarrier();
         if inside {
-            tile[local.y * 32u + local.x] = r;
+            tile[local.y * t + local.x] = r;
             let g = origin + local.xy;
             if g.x < d.x && g.y < d.y {
                 depths[dst + g.y * d.x + g.x] = r;

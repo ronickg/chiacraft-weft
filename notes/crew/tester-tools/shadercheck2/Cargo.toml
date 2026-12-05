@@ -6,6 +6,8 @@ edition = "2021"
 [dependencies]
 weft_engine = { path = "../../../../crates/engine" }
 weft_render = { path = "../../../../crates/render" }
+# The no-bindless rewrite (`--paged`): what GPUs without descriptor indexing run.
+weft_vulkan = { path = "../../../../backends/vulkan" }
 naga = { version = "30", features = ["spv-out"] }
 # SPIRV-Cross, as MoltenVK runs it: the game's Mac path is naga -> SPIR-V -> SPIRV-Cross -> Metal.
 spirv-cross2 = { version = "0.7", default-features = false, features = ["msl"] }
