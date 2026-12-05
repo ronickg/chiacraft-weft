@@ -147,7 +147,7 @@ fn dist2(n: &Node, x: f64, z: f64) -> i64 {
     dx * dx + dz * dz
 }
 
-/// Every second, each player's seed for its client's lines (none outside the overworld), and
+/// Every second, each player's seed for its client's lines (spectators too) (none outside the overworld), and
 /// its ley sight from the perk web.
 fn hand_seed(w: &World) {
     if !w.game_time().is_multiple_of(20) {
@@ -156,12 +156,15 @@ fn hand_seed(w: &World) {
     let here = (w.dimension() == crate::OVERWORLD.id()) as u32;
     let seed = w.seed();
     let want = [seed as u32, (seed >> 32) as u32, here];
-    for p in w.players() {
+    // The seed to spectators too (`crate::everyone`): their minimap needs it.
+    for p in crate::everyone::all(w) {
         if let Some(s) = w.component_mut(p, &SEED)
             && *s != want
         {
             *s = want;
         }
+    }
+    for p in w.players() {
         // Ley sight from the perk web (Runecraft's node, or a socketed relic): the lines without
         // a rod. The web is the truth; the component is what the client reads.
         let sight = if base_api::skills::has(w, p, base_api::skills::Special::LeySight) { 1.0 } else { 0.0 };

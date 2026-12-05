@@ -460,6 +460,7 @@ const OPT_RAIN_AIR_SUN: u32 = 164u;
 const OPT_CLOUD_SHADOW_MAP: u32 = 165u;
 const OPT_FRAME_LOOK_PARTS: u32 = 166u;
 const OPT_GLOW_CORE: u32 = 168u;
+const OPT_GLOW_FLAME: u32 = 176u;
 const RAIN_CLOUD_SUN: f32 = 0.1;
 const RAIN_AIR_SUN: f32 = 0.5;
 fn rain_sun_k(opt: u32, made: f32) -> f32 {
@@ -3290,9 +3291,18 @@ var<private> BC_MAP_OFF: bool = false;
 fn bc_map_on() -> bool {
     return !BC_MAP_OFF && scene.cloud_shadow.x > 0.5 && look_opt(OPT_CLOUD_SHADOW_MAP, 1.0) > 0.5;
 }
-// The map's uv for camera-relative plane point `q` (x, z) at `span`, or -1 off it (half a texel in).
-fn bc_map_uv(q: vec2<f32>, span: f32) -> vec2<f32> {
-    let uv = q / span + 0.5;
+// Where each plane's map is centred, camera-relative: the plane point of the sun's ray through the eye
+// (`h` the plane's height). Centred on the eye's own x, z, a low sun's plane points all fell off the maps
+// (at 250 / 0.05 the low plane is 5 km out along the sun) and back to the noise: the laptop's vista at
+// 12000 paid 13 ms for the shadow (cc11, 12-05). Around this point the scene's own lie within a span.
+fn bc_map_centre(h: f32) -> vec2<f32> {
+    let l = light_dir();
+    return l.xz / max(abs(l.y), 1e-3) * (h - scene.eye.y);
+}
+// The map's uv for camera-relative plane point `q` (x, z) of the plane at height `h`, at `span`, or -1 off
+// it (half a texel in).
+fn bc_map_uv(q: vec2<f32>, h: f32, span: f32) -> vec2<f32> {
+    let uv = (q - bc_map_centre(h)) / span + 0.5;
     let m = 0.5 / max(scene.cloud_shadow.y, 1.0);
     if any(uv < vec2(m)) || any(uv > vec2(1.0 - m)) {
         return vec2(-1.0);
@@ -3303,10 +3313,14 @@ fn bc_map_uv(q: vec2<f32>, span: f32) -> vec2<f32> {
 fn bc_shadow_fill(uv: vec2<f32>) -> vec4<f32> {
     let e = vec3(scene.eye.x, 0.0, scene.eye.z);
     let q = uv - 0.5;
-    let p0 = vec3(q.x * BC_MAP_SPAN.x, BC_L0 + 30.0, q.y * BC_MAP_SPAN.x) + e;
-    let p1 = vec3(q.x * BC_MAP_SPAN.y, BC_L1 + 50.0, q.y * BC_MAP_SPAN.y) + e;
-    let p2 = vec3(q.x * BC_MAP_SPAN.z, BC_L1 + 30.0, q.y * BC_MAP_SPAN.z) + e;
-    let p3 = vec3(q.x * BC_MAP_SPAN.w, BC_ALTO, q.y * BC_MAP_SPAN.w) + e;
+    let c0 = bc_map_centre(BC_L0 + 30.0);
+    let c1 = bc_map_centre(BC_L1 + 50.0);
+    let c2 = bc_map_centre(BC_L1 + 30.0);
+    let c3 = bc_map_centre(BC_ALTO);
+    let p0 = vec3(q.x * BC_MAP_SPAN.x + c0.x, BC_L0 + 30.0, q.y * BC_MAP_SPAN.x + c0.y) + e;
+    let p1 = vec3(q.x * BC_MAP_SPAN.y + c1.x, BC_L1 + 50.0, q.y * BC_MAP_SPAN.y + c1.y) + e;
+    let p2 = vec3(q.x * BC_MAP_SPAN.z + c2.x, BC_L1 + 30.0, q.y * BC_MAP_SPAN.z + c2.y) + e;
+    let p3 = vec3(q.x * BC_MAP_SPAN.w + c3.x, BC_ALTO, q.y * BC_MAP_SPAN.w + c3.y) + e;
     return vec4(
         bc_cumulus(0u, p0, 0u) * bc_density(0u),
         bc_cumulus(1u, p1, 0u) * bc_density(1u),
@@ -3315,6 +3329,12 @@ fn bc_shadow_fill(uv: vec2<f32>) -> vec4<f32> {
 }
 fn bc_shadow_of(rel: vec3<f32>, fog: bool) -> f32 {
     if !bc_on() {
+        return 1.0;
+    }
+    // No map this frame: the Cloud shadows row off (`core:cloud_shadows`; every preset has it on, `look_on`).
+    // Off means none, the cheapest way. The Bliss path had gone on working the shadow out from the noise per
+    // pixel and fog step without its map, so the row cost +7-12 ms off on the laptop (farcost lfx2, 12-04).
+    if scene.cloud_shadow.x < 0.5 {
         return 1.0;
     }
     let l = light_dir();
@@ -3334,12 +3354,12 @@ fn bc_shadow_of(rel: vec3<f32>, fog: bool) -> f32 {
     var u2 = vec2(-1.0);
     if on {
         if w.y <= BC_L0 + 30.0 {
-            u0 = bc_map_uv(rel.xz + along.xz * (BC_L0 + 30.0 - w.y), BC_MAP_SPAN.x);
+            u0 = bc_map_uv(rel.xz + along.xz * (BC_L0 + 30.0 - w.y), BC_L0 + 30.0, BC_MAP_SPAN.x);
         }
         if w.y <= h1 {
-            u1 = bc_map_uv(rel.xz + along.xz * (h1 - w.y), select(BC_MAP_SPAN.y, BC_MAP_SPAN.z, fog));
+            u1 = bc_map_uv(rel.xz + along.xz * (h1 - w.y), h1, select(BC_MAP_SPAN.y, BC_MAP_SPAN.z, fog));
         }
-        u2 = bc_map_uv(rel.xz + along.xz * max(BC_ALTO - w.y, 0.0), BC_MAP_SPAN.w);
+        u2 = bc_map_uv(rel.xz + along.xz * max(BC_ALTO - w.y, 0.0), BC_ALTO, BC_MAP_SPAN.w);
     }
     var s = 0.0;
     if u0.x >= 0.0 {

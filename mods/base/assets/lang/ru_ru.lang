@@ -2575,6 +2575,7 @@ block.base.weathered_copper_trapdoor = Выветренный медный лю�
 block.base.oxidized_copper_trapdoor = Окисленный медный люк
 # Minecraft's building set (mc_set.rs)
 block.base.rail = Рельсы
+block.base.powered_rail = Энергорельсы
 # Minecraft's building set (mc_set.rs)
 block.base.sea_pickle = Морской огурец
 block.base.big_dripleaf = Большой капельник
