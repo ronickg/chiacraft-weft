@@ -366,8 +366,14 @@ pub fn cost(window: [u32; 2], key: &str, value: f64) -> Cost {
     }
 }
 
-/// The frame as it goes, smoothed over about a second: GPU ms, whole frame ms, fps.
+/// The frame as it goes: GPU ms, whole frame ms, fps, each the median of the last `RECENT` frames
+/// (new-settings, 12-05, Manager: an average weighted by frame time let one 229 ms hitch pull the
+/// line to "GPU 229 ms" and the Quality estimate to "~4 fps"; a median ignores a lone hitch).
 static LIVE: Mutex<[f32; 3]> = Mutex::new([0.0; 3]);
+/// The last `RECENT` frames' numbers, as `LIVE`, and where the next one goes.
+static RECENT_FRAMES: Mutex<([[f32; 3]; RECENT], usize, usize)> = Mutex::new(([[0.0; 3]; RECENT], 0, 0));
+/// About a second at 60 fps.
+const RECENT: usize = 60;
 
 /// The window's size as the last frame had it (a screen's bindings see none).
 static WINDOW: Mutex<[u32; 2]> = Mutex::new([0, 0]);
@@ -479,11 +485,16 @@ fn frame(c: &Client) {
     *WINDOW.lock().unwrap() = st.window;
     let dt = st.dt.clamp(0.0, 0.5);
     {
+        let mut r = RECENT_FRAMES.lock().unwrap();
+        let (frames, next, filled) = &mut *r;
+        frames[*next] = [st.gpu_ms, st.frame_ms, st.fps];
+        *next = (*next + 1) % RECENT;
+        *filled = (*filled + 1).min(RECENT);
         let mut l = LIVE.lock().unwrap();
-        let k = (dt * 2.0).min(1.0);
-        let now = [st.gpu_ms, st.frame_ms, st.fps];
         for i in 0..3 {
-            l[i] = if l[i] == 0.0 { now[i] } else { l[i] + (now[i] - l[i]) * k };
+            let mut v: Vec<f32> = frames[..*filled].iter().map(|f| f[i]).collect();
+            v.sort_by(f32::total_cmp);
+            l[i] = v[v.len() / 2];
         }
     }
     let mut guard = SWEEP.lock().unwrap();
