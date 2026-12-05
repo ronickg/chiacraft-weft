@@ -1328,9 +1328,13 @@ impl Running {
         // chiacraft (first-compile, 12-04): no world client yet: the pack's world shader starts
         // compiling behind now, not after this reload has made the pack's screen pipelines on the
         // main thread (a 3060 laptop's first start: its post took 10 s, the world set waiting).
+        // chiacraft (joinclient, 12-05): each timed on its own; together they were "hud 1008" of
+        // jc_e's 1.5 s join reload (laptop), the HUD's layout itself a small part.
         if self.game.is_none() {
             self.warm_world_ahead();
+            part("warm ahead");
             self.hold_cold_pack();
+            part("cold pack held");
         }
         self.hud.load_layout(&run_dir);
         part("hud");
