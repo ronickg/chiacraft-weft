@@ -79,8 +79,11 @@ const TABLE: &[(&str, f64, f64, f64, f64, f64)] = &[
     // vc_5090.txt): the rows it sees at noon in the open refreshed (shadows, shadow_warp, dof,
     // bloom_levels, cloud_res, leaf_holes, far_detail, clouds, fire, and the view and land benches);
     // rows that cost only where they show (water, mist, fog, close-ups, rain) read nothing there and
-    // keep their earlier numbers. cloud_shadows read the frame 1.14 ms SLOWER with them off (5.03 ms
-    // against 3.89; world +0.46, effects +0.70 off), so on costs nothing over off here.
+    // keep their earlier numbers. vc5's cloud_shadows read the frame 1.14 ms slower with them off;
+    // cloud-cost's 4ec13e220 fixed that, so the cloud rows were benched again on the shipping build
+    // (vc6b, 12-05: 700db250d = dev c291ae77a, the 5090 alone, Max, uncapped, off/on/on/off pairs, each
+    // pair within 0.01 ms): soft clouds +0.80 ms at noon (3.10 -> 3.90), +0.99 at low sun; cloud
+    // shadows +0.21 at noon (3.69 -> 3.90), +0.32 at low sun. The table keeps noon, as the laptop's.
     // The Infinix column is stale: that phone is gone, and its numbers came from builds since
     // changed. Ronald's phone is now the A22 (no GPU timestamps: its costs only by fps, later).
     // The 3060 laptop again (vc3, 12-05: 700db250d = dev c291ae77a + this table, 1920x1080, Medium,
@@ -109,13 +112,13 @@ const TABLE: &[(&str, f64, f64, f64, f64, f64)] = &[
     ("bloom", 2.0, 0.0, 0.16, f64::NAN, f64::NAN),
     // Full-size clouds over half-size (cloud_res 2 is the half, the row's cheapest).
     ("cloud_res", 1.0, 0.35, 1.63, f64::NAN, f64::NAN),
-    ("cloud_shadows", 1.0, 0.0, 2.02, f64::NAN, f64::NAN),
+    ("cloud_shadows", 1.0, 0.21, 2.02, f64::NAN, f64::NAN),
     ("leaf_holes", 1.0, 0.03, 0.15, f64::NAN, f64::NAN),
     ("far_detail", 3.0, 0.03, 0.11, f64::NAN, f64::NAN),
     ("far_detail", 4.0, 0.07, 0.20, f64::NAN, f64::NAN),
     // The soft clouds (Fantasy's Clouds): the most of any row, in every pass (vc5: shadows +0.30,
-    // translucent +0.37; 2.40 at sc1 before cloud-cost's cuts).
-    ("clouds", 1.0, 0.82, 2.79, f64::NAN, f64::NAN),
+    // translucent +0.37; 2.40 at sc1 before cloud-cost's cuts; vc6b on the shipping build 0.80).
+    ("clouds", 1.0, 0.80, 2.79, f64::NAN, f64::NAN),
     ("fire", 0.5, 0.01, 0.19, f64::NAN, f64::NAN),
     ("fire", 1.0, 0.02, 0.24, f64::NAN, f64::NAN),
     ("fire", 1.5, 0.02, 0.18, f64::NAN, f64::NAN),
