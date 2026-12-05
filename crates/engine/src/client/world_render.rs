@@ -901,10 +901,10 @@ impl WorldRenderer {
 
         let (tex_info, anim, overlays) = Self::texture_info(gpu, textures);
 
-        // chiacraft (terrain-wins): far faces keep a biome in 5 bits (`far_lod::WORDS`); past 30 the
+        // chiacraft (terrain-wins): far faces keep a biome in 8 bits (`far_lod::WORDS`); past 254 the
         // pack's far snow falls back to the camera's for those biomes.
-        if c.biomes.len() > 31 {
-            log::warn!("{} biomes: far tiles carry only the first 31 for snow", c.biomes.len());
+        if c.biomes.len() > 255 {
+            log::warn!("{} biomes: far tiles carry only the first 255 for snow", c.biomes.len());
         }
         // Tint kind colors per biome, then the blended columns (`set_tint_tiles`).
         let biome_data: Vec<u32> = if c.biomes.is_empty() {
@@ -1156,22 +1156,21 @@ impl WorldRenderer {
             // and the translucent two were made on the main thread at the join, ~14 s each on a
             // Mali-G57 (12-04); first-compile-5 found the same on a 3060 laptop (its 6 made cold
             // in `new`, 3.9 s of the join).
-            if ["fs_opaque_fade", "fs_cutout_fade", "fs_translucent_fade"]
-                .iter()
-                .all(|e| s.module.entry_points.iter().any(|p| p.name == *e))
-            {
+            // chiacraft (pack-swap-warm, 12-05): asked as `fade_pipelines` asks, by `fs_opaque_fade`
+            // alone. Asking for all three left our pack's out (it has `fs_opaque_fade` only), and
+            // "faces opaque fading" was made cold on the main thread at every swap: 4-5 s frozen on
+            // the 3060 laptop, at the pack's swap and twice more for the calm sets. Without their
+            // fade entries the cutout and translucent ones are the plain ones, already listed above.
+            let has = |e: &str| s.module.entry_points.iter().any(|p| p.name == e);
+            if has("fs_opaque_fade") {
                 for vs in ["vs_face", "vs_quad"] {
                     descs.push(desc(s, vs, Some("fs_opaque_fade"), true, depth_write, Blend::None, true));
-                    descs.push(desc(s, vs, Some(fade_entry(s, "fs_cutout_fade", "fs_cutout")), true, depth_write, Blend::None, true));
-                    descs.push(desc(
-                        s,
-                        vs,
-                        Some(fade_entry(s, "fs_translucent_fade", "fs_translucent")),
-                        true,
-                        depth_read,
-                        Blend::Alpha,
-                        true,
-                    ));
+                    if has("fs_cutout_fade") {
+                        descs.push(desc(s, vs, Some("fs_cutout_fade"), true, depth_write, Blend::None, true));
+                    }
+                    if has("fs_translucent_fade") {
+                        descs.push(desc(s, vs, Some("fs_translucent_fade"), true, depth_read, Blend::Alpha, true));
+                    }
                 }
             }
         }
