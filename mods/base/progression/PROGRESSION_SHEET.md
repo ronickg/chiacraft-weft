@@ -7,7 +7,7 @@ Written from `mods/base/progression` (`cargo run -p progression --bin sheet > mo
 | check | result |
 |---|---|
 | every item and block tagged, every made one with a recipe | **1 problems** |
-| every recipe in the mods' sources declared | **1 problems** |
+| every recipe in the mods' sources declared | passes |
 | everything reachable from the start | passes |
 | nothing at tier N needs anything above N | passes |
 | each age's key by each declared route | passes |
@@ -29,10 +29,6 @@ Written from `mods/base/progression` (`cargo run -p progression --bin sheet > mo
 **every item and block tagged, every made one with a recipe:**
 
 - base:heather has no tag (add it to `content::RULES`)
-
-**every recipe in the mods' sources declared:**
-
-- base/src/signs.rs registers a recipe for base:oak_sign that `graph::RECIPES` doesn't have
 
 ## The ages
 
