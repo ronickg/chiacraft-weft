@@ -517,6 +517,11 @@ const PT_GLOW_MASK: vec2<f32> = vec2(0.3, 0.75);
 // capped, never glowing (remix-gap row 44: Remix makes every texel of an emissive cutout emit,
 // `opaque_surface_material_interaction.slangh`, MIT). At 1 also the cell just behind the surface,
 // and for a plane not along an axis the lamp's block up to 0.4 above it.
+// Since ptr_12 (12-05) always the cell just behind the surface, never half a block behind: for a
+// small model off its cell's middle (a candle on its spot, 5-11 px) half a block behind a face is the
+// next cell, so the storeroom's unlit candles took the redstone torch's and the lantern beside them
+// as their own lamp, glowing and lit at `PT_NEE_HOT` (glow debug 1: level 7, strength 1). For a
+// cube's face both are its own cell. The option now adds only the slanted plane's block below.
 // `base:look_pt_sky_seen` (option 116): the light a ray that gets out brings. 0 as made: the lightmap's
 // sky about the ray (`light_on`'s tops 1, sides 0.75, bottoms 0.5). Above 0: the sky as drawn in the
 // ray's way (`sky_color`) times it, as Remix's missed rays read the game's sky (remix-gap row 27).
@@ -614,15 +619,12 @@ fn pt_sky_miss(dir: vec3<f32>, world: vec3<f32>, rel: vec3<f32>) -> vec3<f32> {
 
 const OPT_PT_GLOW_CELL: u32 = 115u;
 fn pt_own_cell(lp: vec3<i32>, world: vec3<f32>, ng: vec3<f32>) -> bool {
-    if all(lp == vec3<i32>(floor(world - ng * 0.5))) {
+    let c = vec3<i32>(floor(world - ng * 0.01));
+    if all(lp == c) {
         return true;
     }
     if fantasy_opt(OPT_PT_GLOW_CELL) <= 0.0 {
         return false;
-    }
-    let c = vec3<i32>(floor(world - ng * 0.01));
-    if all(lp == c) {
-        return true;
     }
     let slanted = max(abs(ng.x), max(abs(ng.y), abs(ng.z))) < 0.9;
     return slanted && all(lp == c - vec3(0, 1, 0)) && world.y - f32(c.y) < 0.4;
@@ -657,22 +659,15 @@ fn pt_emit_remix_at(layer: u32, uv: vec2<f32>) -> f32 {
 // 12-04): the eye's surface coloured by why it is bright. 1: red where its own glow (`pt_glow`)
 // matched a light of its cell, green that light's level / 15, blue its strength / 4; cyan where only
 // the lamps' cast light (`direct`) lights it; black neither. 2: the glow itself, raw. 3: which rule
-// of `pt_own_cell` matched (red the cell behind the face, green the face's own cell, blue the
-// slanted face's cell below), times the albedo mask. 4: raw numbers for `core:pt_probe` (below).
+// of `pt_own_cell` matched (green the face's own cell, blue the slanted face's cell below; red,
+// half a block behind, was dropped at ptr_12), times the albedo mask. 4: raw numbers for `core:pt_probe` (below).
 const OPT_PT_GLOW_DBG: u32 = 167u;
 // x the matched light's level, y its strength (0-15 quarters), z unused, w the rule (1-3, 0 none).
 var<private> PT_GLOW_DBG: vec4<f32> = vec4(0.0);
 var<private> PT_GLOW_MASK_DBG: f32 = 0.0;
 
 fn pt_own_rule(lp: vec3<i32>, world: vec3<f32>, ng: vec3<f32>) -> f32 {
-    if all(lp == vec3<i32>(floor(world - ng * 0.5))) {
-        return 1.0;
-    }
-    if fantasy_opt(OPT_PT_GLOW_CELL) <= 0.0 {
-        return 0.0;
-    }
-    let c = vec3<i32>(floor(world - ng * 0.01));
-    if all(lp == c) {
+    if all(lp == vec3<i32>(floor(world - ng * 0.01))) {
         return 2.0;
     }
     return 3.0;
@@ -687,10 +682,8 @@ fn pt_glow(world: vec3<f32>, ng: vec3<f32>, albedo: vec3<f32>, layer: u32, uv: v
     if (g <= 0.0 && remix <= 0.0) || pt_lights[1] == 0u {
         return vec3(0.0);
     }
-    let cell = vec3<i32>(floor(world - ng * 0.5));
-    // The lamps' list of the cube round the point just behind the surface (as made, `cell`'s; they
-    // differ only at a cube's edge).
-    let cube = select(cell, vec3<i32>(floor(world - ng * 0.01)), fantasy_opt(OPT_PT_GLOW_CELL) > 0.0) >> vec3(4u);
+    // The lamps' list of the cube round the point just behind the surface (`pt_own_cell`'s cell).
+    let cube = vec3<i32>(floor(world - ng * 0.01)) >> vec3(4u);
     let r = pt_light_find(cube);
     let base = 2u + pt_lights[0] * 4u;
     let strengths = base + pt_lights[1];

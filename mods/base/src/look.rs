@@ -287,7 +287,9 @@ pub static LOOK_PT_CACHE_LAMPS: Config<f32> = Config::named("look_pt_cache_lamps
 /// Remix's and its sunlit stone 24 % over). Option 100.
 pub static LOOK_REMIX_LOCAL_PX: Config<f32> = Config::named("look_remix_local_px");
 /// Option 115: whether a plane through a lamp's block (a campfire's flame planes) is its own glowing
-/// surface over its whole width (`pathtrace.wgsl` `pt_own_cell`, remix-gap row 44); 0 as made.
+/// surface over its whole width (`pathtrace.wgsl` `pt_own_cell`, remix-gap row 44); 0 as made. Since
+/// ptr_12 (12-05) a surface is always its own cell's lamp (the cell just behind it): this adds only a
+/// slanted plane's block below.
 pub static LOOK_PT_GLOW_CELL: Config<f32> = Config::named("look_pt_glow_cell");
 /// Option 116: in the path tracer, a ray that gets out lit by the sky drawn in its way (`sky_color`)
 /// times this, in place of the lightmap's sky (`light_on`'s); 0 as made. Remix's rays that miss read
