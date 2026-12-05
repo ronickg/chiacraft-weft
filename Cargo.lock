@@ -8799,6 +8799,7 @@ version = "26.11.8"
 name = "weft_android"
 version = "26.11.8"
 dependencies = [
+ "libc",
  "log",
  "weft_engine",
  "weft_noise",
