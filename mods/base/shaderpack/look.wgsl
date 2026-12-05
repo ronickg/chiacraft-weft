@@ -471,6 +471,11 @@ fn fog_cost() -> u32 {
 // `base:look_fog_skip` (effects-cost 12-05): a step of the one fog's march with no fog and no air (`d`, `ds` and
 // `below` all 0: past the air's cut, above the fog) asks neither shadow, as it adds nothing and dims nothing;
 // 1 (or unset) on, 0.5 every step as before (A/B). The same picture.
+// Measuring pin `base:look_post_cost` (postpass-cost 12-05): the last post pass with one part left out at a time,
+// for the laptop's split: 1-12 the merged pass's k-th effect, 20 the sharpening, 21 the HDR light (exposure and
+// curve's input), 22 the tone curve and grade, 23 the dither, 24 the whole finish. 0 as made. Never in a preset.
+const OPT_POST_COST: u32 = 185u;
+fn post_cost() -> u32 { return u32(round(fantasy_opt(OPT_POST_COST))); }
 const OPT_FOG_SKIP: u32 = 183u;
 // `base:look_fog_cloud_ray` (effects-cost 12-05): the cloud shadow's plane points along the march's ray worked
 // out once a ray (`bc_ray`; each plane's map uv is a + b t), as `sun_ray`; 1 (or unset) on, 0.5 once a step (A/B).

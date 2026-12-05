@@ -136,19 +136,31 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
         let px = PostPixel(in.uv, color, pass_.strength, pass_.time, pass_.size, first.scene, pass_.depth, pass_.low);
         // The world image's alpha (the water's mask) passed on, so the contact shadows run behind the
         // reflections too; opaque out of the last effect (`last`), as the engine's `fs`.
-        color = vec4(post_apply(pass_.slot, px).rgb, select(color.a, 1.0, pass_.last != 0u));
+        // Measuring pin `base:look_post_cost` (slot 185) 1-12: this pass's k-th effect left out.
+        if post_cost() != k + 1u {
+            color = vec4(post_apply(pass_.slot, px).rgb, select(color.a, 1.0, pass_.last != 0u));
+        } else {
+            color = vec4(color.rgb, select(color.a, 1.0, pass_.last != 0u));
+        }
         // The HDR world's last effect finishes the picture (chiacraft's tone curve and grade,
         // `finish_picture` in look.wgsl): the surfaces left it in linear light. Checked on each
         // entry, as merged (`pad`) the last effect is not the first entry, which alone was read
         // before, so a merged pass never finished the picture.
         // (Not path traced plain, `scene.rt.x` 3: the world and the sky left the picture finished as
         // the engine's own shaders do, so it goes to the screen as it is, as with no pack.)
-        if (pass_.spare & 1u) == 1u && scene.frame.x > 0.5 && scene.rt.x < 2.5 {
+        if (pass_.spare & 1u) == 1u && scene.frame.x > 0.5 && scene.rt.x < 2.5 && post_cost() == 24u {
+            // Pin 24: the picture left unfinished (the pass's least: its effects alone).
+            color = vec4(clamp(color.rgb, vec3(0.0), vec3(1.0)), 1.0);
+        } else if (pass_.spare & 1u) == 1u && scene.frame.x > 0.5 && scene.rt.x < 2.5 {
             SHARPEN_KEEP = min(motion_blur_keep(px), dof_sharpen_keep(px));
             if bliss_chain() && !remix_grade() {
                 // Bliss's order: the curve first, then the sharpening on display values.
-                let lit = hdr_light(color.rgb, in.uv, pass_);
-                if look_opt(OPT_SHARPEN_FIRST, 1.0) < 1.5 {
+                let lit = select(hdr_light(color.rgb, in.uv, pass_), color.rgb, post_cost() == 21u);
+                if post_cost() == 20u {
+                    color = vec4(clamp(finish_picture(lit), vec3(0.0), vec3(1.0)), 1.0);
+                } else if post_cost() == 22u {
+                    color = vec4(clamp(lit, vec3(0.0), vec3(1.0)), 1.0);
+                } else if look_opt(OPT_SHARPEN_FIRST, 1.0) < 1.5 {
                     // Bliss's order: sharpened on the curve's output, saturated after.
                     FINISH_SATURATE = false;
                     let sharp = sharpen_display(first.scene, in.uv, lit, finish_picture(lit));
@@ -160,7 +172,9 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
             } else {
                 color = vec4(finish_picture(hdr_light(color.rgb + sharpen_delta(first.scene, in.uv), in.uv, pass_)), 1.0);
             }
-            color = vec4(output_dither(color.rgb, in.clip.xy), 1.0);
+            if post_cost() != 23u {
+                color = vec4(output_dither(color.rgb, in.clip.xy), 1.0);
+            }
             // Debug view 10: the clouds' shadow map itself (r through, as grey) on the screen's left
             // square, north up; red where the ground below the camera reads it.
             if look_debug() == 10u && scene.cloud_shadow.x > 0.5 {
