@@ -295,38 +295,6 @@ fn bloom_tap(tex: u32, uv: vec2<f32>) -> vec3<f32> {
 // world.) A sunlit white face and a torch's flame stay under it.
 const PYRAMID_SOLID_CAP: f32 = 4.0;
 
-fn bloom_first_tap(pass_: Pass, uv: vec2<f32>) -> vec3<f32> {
-    // Texel by texel, each by its own depth: filtered, a sky texel's tap at a bright edge took in
-    // the edge's highlight uncapped.
-    let dims = vec2<i32>(textureDimensions(textures[pass_.scene]));
-    let dsize = vec2<i32>(textureDimensions(textures[pass_.depth]));
-    let p = uv * vec2<f32>(dims) - 0.5;
-    let i0 = vec2<i32>(floor(p));
-    let f = p - floor(p);
-    var sum = vec3(0.0);
-    for (var k = 0; k < 4; k++) {
-        let o = vec2(k % 2, k / 2);
-        let at = clamp(i0 + o, vec2(0), dims - vec2(1));
-        let raw = textureLoad(textures[pass_.scene], at, 0).rgb;
-        let ok = all(raw == raw) && all(raw < vec3(1e6));
-        var c = select(vec3(0.0), min(max(raw, vec3(0.0)), vec3(256.0)), ok);
-        let dat = clamp(vec2<i32>((vec2<f32>(at) + 0.5) / vec2<f32>(dims) * vec2<f32>(dsize)), vec2(0), dsize - vec2(1));
-        if textureLoad(textures[pass_.depth], dat, 0).r > 0.0 {
-            c *= min(1.0, PYRAMID_SOLID_CAP / max(luma(c), 1e-6));
-        }
-        sum += c * mix(1.0 - f.x, f.x, f32(o.x)) * mix(1.0 - f.y, f.y, f32(o.y));
-    }
-    return sum;
-}
-
-// One tap for `fs_bloom_down`: capped on solids on the first level only (`bloom_first_tap`).
-fn bloom_down_tap(pass_: Pass, uv: vec2<f32>, first: bool) -> vec3<f32> {
-    if first {
-        return bloom_first_tap(pass_, uv);
-    }
-    return bloom_tap(pass_.scene, uv);
-}
-
 // Four taps' average, weighed down where it is bright (Karis's average): on the first level only,
 // so a few sparkling texels don't flicker into big blots.
 fn bloom_group(a: vec3<f32>, b: vec3<f32>, c: vec3<f32>, d: vec3<f32>, karis: bool) -> vec3<f32> {
@@ -340,6 +308,21 @@ fn bloom_group(a: vec3<f32>, b: vec3<f32>, c: vec3<f32>, d: vec3<f32>, karis: bo
     return (a * wa + b * wb + c * wc + d * wd) / (wa + wb + wc + wd);
 }
 
+// The first level's texel `at` of the world's picture, finite, and capped on solids: texel by texel,
+// each by its own depth (filtered, a sky texel's tap at a bright edge took in the edge's highlight
+// uncapped).
+fn bloom_first_texel(pass_: Pass, at_: vec2<i32>, dims: vec2<i32>, dsize: vec2<i32>) -> vec3<f32> {
+    let at = clamp(at_, vec2(0), dims - vec2(1));
+    let raw = textureLoad(textures[pass_.scene], at, 0).rgb;
+    let ok = all(raw == raw) && all(raw < vec3(1e6));
+    var c = select(vec3(0.0), min(max(raw, vec3(0.0)), vec3(256.0)), ok);
+    let dat = clamp(vec2<i32>((vec2<f32>(at) + 0.5) / vec2<f32>(dims) * vec2<f32>(dsize)), vec2(0), dsize - vec2(1));
+    if textureLoad(textures[pass_.depth], dat, 0).r > 0.0 {
+        c *= min(1.0, PYRAMID_SOLID_CAP / max(luma(c), 1e-6));
+    }
+    return c;
+}
+
 // One level down: `scene` the level above it (the world's picture for the first, `pad` 0).
 @fragment
 fn fs_bloom_down(in: VOut) -> @location(0) vec4<f32> {
@@ -348,19 +331,58 @@ fn fs_bloom_down(in: VOut) -> @location(0) vec4<f32> {
     let t = 1.0 / vec2<f32>(textureDimensions(textures[src]));
     let uv = in.uv;
     let first = pass_.pad == 0u;
-    let a = bloom_down_tap(pass_, uv + t * vec2(-2.0, -2.0), first);
-    let b = bloom_down_tap(pass_, uv + t * vec2(0.0, -2.0), first);
-    let c = bloom_down_tap(pass_, uv + t * vec2(2.0, -2.0), first);
-    let d = bloom_down_tap(pass_, uv + t * vec2(-1.0, -1.0), first);
-    let e = bloom_down_tap(pass_, uv + t * vec2(1.0, -1.0), first);
-    let f = bloom_down_tap(pass_, uv + t * vec2(-2.0, 0.0), first);
-    let g = bloom_down_tap(pass_, uv, first);
-    let h = bloom_down_tap(pass_, uv + t * vec2(2.0, 0.0), first);
-    let i = bloom_down_tap(pass_, uv + t * vec2(-1.0, 1.0), first);
-    let j = bloom_down_tap(pass_, uv + t * vec2(1.0, 1.0), first);
-    let k = bloom_down_tap(pass_, uv + t * vec2(-2.0, 2.0), first);
-    let l = bloom_down_tap(pass_, uv + t * vec2(0.0, 2.0), first);
-    let m = bloom_down_tap(pass_, uv + t * vec2(2.0, 2.0), first);
+    // The 13 taps (Jimenez's), at these offsets in the level above's texels.
+    var o = array(vec2(-2.0, -2.0), vec2(0.0, -2.0), vec2(2.0, -2.0), vec2(-1.0, -1.0), vec2(1.0, -1.0), vec2(-2.0, 0.0), vec2(0.0, 0.0), vec2(2.0, 0.0), vec2(-1.0, 1.0), vec2(1.0, 1.0), vec2(-2.0, 2.0), vec2(0.0, 2.0), vec2(2.0, 2.0));
+    var tap: array<vec3<f32>, 13>;
+    // (fxcost B2) Below the first, each tap's rgb and its alpha (the meter's log) from one sample.
+    var alpha: array<f32, 13>;
+    if first {
+        // (fxcost B1, 12-04) The 13 taps, each a bilinear tap of capped texels at whole texels apart,
+        // from the 6x6 texels they cover, each read and capped once: the same sums, 36 colour and 36
+        // depth reads a pixel in place of 52 and 52. (Written in place: a function returning the
+        // array failed MoltenVK's Metal compile, spvArrayCopyFromDeviceToStack.)
+        let dims = vec2<i32>(textureDimensions(textures[src]));
+        let dsize = vec2<i32>(textureDimensions(textures[pass_.depth]));
+        let p = uv * vec2<f32>(dims) - 0.5;
+        let i0 = vec2<i32>(floor(p)) - vec2(2);
+        let fr = p - floor(p);
+        var grid: array<vec3<f32>, 36>;
+        for (var y = 0; y < 6; y++) {
+            for (var x = 0; x < 6; x++) {
+                grid[y * 6 + x] = bloom_first_texel(pass_, i0 + vec2(x, y), dims, dsize);
+            }
+        }
+        let w00 = (1.0 - fr.x) * (1.0 - fr.y);
+        let w10 = fr.x * (1.0 - fr.y);
+        let w01 = (1.0 - fr.x) * fr.y;
+        let w11 = fr.x * fr.y;
+        for (var n = 0; n < 13; n++) {
+            // The tap's top-left texel in the 6x6: its offset + 2 each way.
+            let q = vec2<i32>(o[n]) + vec2(2);
+            let b0 = q.y * 6 + q.x;
+            tap[n] = grid[b0] * w00 + grid[b0 + 1] * w10 + grid[b0 + 6] * w01 + grid[b0 + 7] * w11;
+        }
+    } else {
+        for (var n = 0; n < 13; n++) {
+            let s = textureSampleLevel(textures[src], linear_clamp, uv + t * o[n], 0.0);
+            let ok = all(s.rgb == s.rgb) && all(s.rgb < vec3(1e6));
+            tap[n] = select(vec3(0.0), min(max(s.rgb, vec3(0.0)), vec3(256.0)), ok);
+            alpha[n] = s.a;
+        }
+    }
+    let a = tap[0];
+    let b = tap[1];
+    let c = tap[2];
+    let d = tap[3];
+    let e = tap[4];
+    let f = tap[5];
+    let g = tap[6];
+    let h = tap[7];
+    let i = tap[8];
+    let j = tap[9];
+    let k = tap[10];
+    let l = tap[11];
+    let m = tap[12];
     let karis = pass_.pad == 0u;
     var sum = bloom_group(d, e, i, j, karis) * 0.5
         + (bloom_group(a, b, f, g, karis) + bloom_group(b, c, g, h, karis) + bloom_group(f, g, k, l, karis) + bloom_group(g, h, l, m, karis)) * 0.125;
@@ -385,10 +407,9 @@ fn fs_bloom_down(in: VOut) -> @location(0) vec4<f32> {
             + (log_tap_w(b, mw) + log_tap_w(f, mw) + log_tap_w(h, mw) + log_tap_w(l, mw)) * 0.0625
             + log_tap_w(g, mw) * 0.125;
     } else {
-        var o = array(vec2(-2.0, -2.0), vec2(0.0, -2.0), vec2(2.0, -2.0), vec2(-1.0, -1.0), vec2(1.0, -1.0), vec2(-2.0, 0.0), vec2(0.0, 0.0), vec2(2.0, 0.0), vec2(-1.0, 1.0), vec2(1.0, 1.0), vec2(-2.0, 2.0), vec2(0.0, 2.0), vec2(2.0, 2.0));
         var w = array(0.03125, 0.0625, 0.03125, 0.125, 0.125, 0.0625, 0.125, 0.0625, 0.125, 0.125, 0.03125, 0.0625, 0.03125);
         for (var n = 0; n < 13; n++) {
-            let v = textureSampleLevel(textures[src], linear_clamp, uv + t * o[n], 0.0).a;
+            let v = alpha[n];
             lg += w[n] * select(log(1e-5), v, v == v && abs(v) < 60.0);
         }
     }
