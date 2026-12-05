@@ -1178,7 +1178,12 @@ pub(crate) fn warm_descs(shader: &Shader) -> Vec<PipelineDesc<'_>> {
     if has("fs_lightning") {
         descs.push(sky_pass("lightning", shader, "vs", "fs_lightning", false));
     }
-    for (label, one) in [("frame look", "fs_frame_look"), ("sky map", "fs_sky_map"), ("cloud shadow", "fs_cloud_shadow")] {
+    for (label, one) in [
+        ("frame look", "fs_frame_look"),
+        ("frame look parts", "fs_frame_look_parts"),
+        ("sky map", "fs_sky_map"),
+        ("cloud shadow", "fs_cloud_shadow"),
+    ] {
         if has(one) {
             descs.push(half_float_pass(label, shader, one));
         }

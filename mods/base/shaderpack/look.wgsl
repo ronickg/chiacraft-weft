@@ -456,6 +456,9 @@ const OPT_DARK_NIGHTS: u32 = 162u;
 // multiples instead (0 as made, 1 the rain sky before 12-04).
 const OPT_RAIN_CLOUD_SUN: u32 = 163u;
 const OPT_RAIN_AIR_SUN: u32 = 164u;
+// The cloud shadow from its map (`bc_map_on`; `base:look_cloud_shadow_map`, 0.5 off for the A/B).
+const OPT_CLOUD_SHADOW_MAP: u32 = 165u;
+const OPT_FRAME_LOOK_PARTS: u32 = 166u;
 const RAIN_CLOUD_SUN: f32 = 0.1;
 const RAIN_AIR_SUN: f32 = 0.5;
 fn rain_sun_k(opt: u32, made: f32) -> f32 {
@@ -1192,6 +1195,10 @@ fn atm_sky(dir: vec3<f32>, sun: vec3<f32>, moon: vec3<f32>, moon_k: f32) -> vec3
     if rain_amount() > 0.0 {
         mean = atm_rain_mean(sun, moon, moon_k);
     }
+    return atm_sky_by(dir, sun, moon, moon_k, mean);
+}
+// `atm_sky` with the sky's average given (the frame look's, `frame_look_mean`).
+fn atm_sky_by(dir: vec3<f32>, sun: vec3<f32>, moon: vec3<f32>, moon_k: f32, mean: vec3<f32>) -> vec3<f32> {
     let a = atm_march(atm_map_vec(dir), sun, moon, moon_k, atm_background(mean), 10, 4);
     return atm_rain(a.light, dir, a.through, mean);
 }
@@ -1563,17 +1570,24 @@ fn blend(a: Palette, b: Palette, t: f32) -> Palette {
 // and the far land's pixel calls it some ten times (the haze's two sky colours, the light, the
 // water); on the Pixel 10 the world pass went 52.3 -> 45.0 ms at the vista, 42.0 -> 37.0 in the
 // forest, the same values (Android port, 11-06).
+// Worked out once at the top of every entry point that reads it (`look_init`), not where it is
+// first asked: a driver that inlines every call (PowerVR, NVIDIA) copied the whole of
+// `palette_now` into each of `palette`'s call sites, 86 in the translucent world shader: 200 k of
+// its 484 k expressions, and the Pixel 10's driver compiled it for 584 s, then gave up (12-03).
+// The same values, once per invocation as before.
 var<private> PAL: Palette;
-var<private> PAL_READ: bool = false;
+
+// The pack's per-invocation values, worked out once: the first line of every entry point that
+// reads them (shadercheck2 checks it).
+fn look_init() {
+    PAL = palette_now();
+    // dev (Remix rain): the sun dims under rain, where the lazy read did it before.
+    if remix_rain_on() {
+        PAL.sun *= mix(1.0, 0.0025, rain_amount());
+    }
+}
 
 fn palette() -> Palette {
-    if !PAL_READ {
-        PAL = palette_now();
-        if remix_rain_on() {
-            PAL.sun *= mix(1.0, 0.0025, rain_amount());
-        }
-        PAL_READ = true;
-    }
     return PAL;
 }
 
@@ -3264,6 +3278,44 @@ fn bc_alto(w: vec3<f32>) -> f32 {
 fn bc_on() -> bool {
     return scene.soft_clouds.x > 0.5;
 }
+// The cloud shadow's planes, filled once a frame (`bc_shadow_fill`, the engine's `client::cloud_shadow`
+// map about the camera): each layer's density where the sun's ray meets its plane is a function of that
+// plane's x and z alone, so the map holds it per plane (r layer 0 at +30, g layer 1 at +50, b layer 1 at
+// +30 for the fog, a the altostratus) and a pixel or a fog step reads a tap a plane where it worked out the
+// three layers' noise (~130 hashes; the 5090 at Medium: the fog +0.74 ms, the world +0.43, cc1 12-04).
+// Each plane its own span (`BC_MAP_SPAN`): a low sun's ray meets the upper ones kilometres off (at 4 km for
+// all, a sunset's and an afternoon rain's fell past the map everywhere, cc2), and their noise is coarser
+// (layer 1's grain 43 blocks, the altostratus's sheets 340-4557). Past a plane's span, or above the low
+// plane, that plane's noise as before: the same values, so no edge. Off in the passes drawn before the map
+// (`BC_MAP_OFF`: the frame look, the sky map) and in its own fill.
+const BC_MAP_SPAN = vec4<f32>(4096.0, 8192.0, 8192.0, 32768.0);
+var<private> BC_MAP_OFF: bool = false;
+fn bc_map_on() -> bool {
+    return !BC_MAP_OFF && scene.cloud_shadow.x > 0.5 && look_opt(OPT_CLOUD_SHADOW_MAP, 1.0) > 0.5;
+}
+// The map's uv for camera-relative plane point `q` (x, z) at `span`, or -1 off it (half a texel in).
+fn bc_map_uv(q: vec2<f32>, span: f32) -> vec2<f32> {
+    let uv = q / span + 0.5;
+    let m = 0.5 / max(scene.cloud_shadow.y, 1.0);
+    if any(uv < vec2(m)) || any(uv > vec2(1.0 - m)) {
+        return vec2(-1.0);
+    }
+    return uv;
+}
+// One texel of the map at `uv`: each plane's density over its own span about the camera.
+fn bc_shadow_fill(uv: vec2<f32>) -> vec4<f32> {
+    let e = vec3(scene.eye.x, 0.0, scene.eye.z);
+    let q = uv - 0.5;
+    let p0 = vec3(q.x * BC_MAP_SPAN.x, BC_L0 + 30.0, q.y * BC_MAP_SPAN.x) + e;
+    let p1 = vec3(q.x * BC_MAP_SPAN.y, BC_L1 + 50.0, q.y * BC_MAP_SPAN.y) + e;
+    let p2 = vec3(q.x * BC_MAP_SPAN.z, BC_L1 + 30.0, q.y * BC_MAP_SPAN.z) + e;
+    let p3 = vec3(q.x * BC_MAP_SPAN.w, BC_ALTO, q.y * BC_MAP_SPAN.w) + e;
+    return vec4(
+        bc_cumulus(0u, p0, 0u) * bc_density(0u),
+        bc_cumulus(1u, p1, 0u) * bc_density(1u),
+        bc_cumulus(1u, p2, 0u) * bc_density(1u),
+        bc_alto(p3));
+}
 fn bc_shadow_of(rel: vec3<f32>, fog: bool) -> f32 {
     if !bc_on() {
         return 1.0;
@@ -3271,9 +3323,34 @@ fn bc_shadow_of(rel: vec3<f32>, fog: bool) -> f32 {
     let l = light_dir();
     let w = rel + vec3(scene.eye.x, scene.eye.y, scene.eye.z);
     let along = l / max(abs(l.y), 1e-3);
-    var s = bc_cumulus(0u, w + along * max(BC_L0 + 30.0 - w.y, 0.0), 0u) * bc_density(0u);
-    s += bc_cumulus(1u, w + along * max(BC_L1 + select(50.0, 30.0, fog) - w.y, 0.0), 0u) * bc_density(1u);
-    s += bc_alto(w + along * max(BC_ALTO - w.y, 0.0)) * 0.1 * (1.0 - abs(l.y));
+    let h1 = BC_L1 + select(50.0, 30.0, fog);
+    let alto_k = 0.1 * (1.0 - abs(l.y));
+    // Each plane from the map where its point is on it, else from the noise.
+    var u0 = vec2(-1.0);
+    var u1 = vec2(-1.0);
+    var u2 = vec2(-1.0);
+    if bc_map_on() && w.y <= BC_L0 + 30.0 {
+        u0 = bc_map_uv(rel.xz + along.xz * (BC_L0 + 30.0 - w.y), BC_MAP_SPAN.x);
+        u1 = bc_map_uv(rel.xz + along.xz * (h1 - w.y), select(BC_MAP_SPAN.y, BC_MAP_SPAN.z, fog));
+        u2 = bc_map_uv(rel.xz + along.xz * (BC_ALTO - w.y), BC_MAP_SPAN.w);
+    }
+    var s = 0.0;
+    if u0.x >= 0.0 {
+        s += textureSampleLevel(textures[u32(scene.cloud_shadow.x) - 1u], linear_clamp, u0, 0.0).r;
+    } else {
+        s += bc_cumulus(0u, w + along * max(BC_L0 + 30.0 - w.y, 0.0), 0u) * bc_density(0u);
+    }
+    if u1.x >= 0.0 {
+        let p1 = textureSampleLevel(textures[u32(scene.cloud_shadow.x) - 1u], linear_clamp, u1, 0.0);
+        s += select(p1.g, p1.b, fog);
+    } else {
+        s += bc_cumulus(1u, w + along * max(h1 - w.y, 0.0), 0u) * bc_density(1u);
+    }
+    if u2.x >= 0.0 {
+        s += textureSampleLevel(textures[u32(scene.cloud_shadow.x) - 1u], linear_clamp, u2, 0.0).a * alto_k;
+    } else {
+        s += bc_alto(w + along * max(BC_ALTO - w.y, 0.0)) * alto_k;
+    }
     s = clamp(s, 0.0, 1.0);
     return select(exp2(s * s * -100.0), exp(s * s * -100.0), fog);
 }
@@ -4161,8 +4238,11 @@ fn light_on(n: vec3<f32>, light: vec4<f32>, shadow: f32, ao_in: f32, pos: vec3<f
     // In the HDR world a cloud overhead takes some of the sky's light too, not the sun's alone: with
     // the sky's full fill a cloud's shadow kept the land at about 0.72 of its lit brightness, where
     // Bliss's shaded forest falls to 0.4-0.6 (PC shcs_off/shcs_on against Bliss's vista, 11-06).
+    // (The map's part alone: the physical sky's branch returned above. `soft_cloud_shadow` asked
+    // `land_from_sky` again, and every `light_on` carried a dead copy of the whole cloud noise, ~12 k
+    // expressions, into a driver that inlines it: PowerVR, Pixel 10, 12-03. The same value.)
     if scene.frame.x > 0.5 && scene.cloud_shadow.x > 0.5 {
-        c *= mix(0.6, 1.0, soft_cloud_shadow(rel));
+        c *= mix(0.6, 1.0, soft_cloud_shadow_map(rel));
     }
     // Under a forest's canopy most of the floor's light is the sun's, come down through the leaves:
     // green and soft (a rainforest's floor gets 1-2 % of the sun, more of it this way than from the

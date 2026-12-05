@@ -10,6 +10,21 @@
 use std::cell::{Cell, RefCell};
 use std::sync::Mutex;
 
+/// chiacraft (android-shaders, 12-04): a world is open and drawn (the entry screens closed), set
+/// by the engine; a backend's compile gate holds the GPU terrain's computes for it on a phone under
+/// 4 GB (`compile_gate`), the terrain made on the CPU meanwhile.
+static WORLD_OPEN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Says a world is open (`WORLD_OPEN`).
+pub fn set_world_open() {
+    WORLD_OPEN.store(true, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// A world has been open since the start (`WORLD_OPEN`).
+pub fn world_open() -> bool {
+    WORLD_OPEN.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 /// The plain world set (no tracing): the pack's look, or the engine's own.
 pub const SET_PLAIN: &str = "plain";
 /// The traced world set (`core:rt_shadows`, `core:rt_reflections`): the world shader with the

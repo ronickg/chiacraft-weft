@@ -694,6 +694,10 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
         // (`client::lod::leaf_table`; seasons, `base:mc_leaf_colours`); off, the content's own muted
         // colour baked into the tile, as before. Far tiles made again on a change.
         number("core:lod_leaf_table", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
+        // chiacraft (farcost C1, 12-04): a far block part's faces alike along a row drawn as one
+        // (`client::lod::box_runs`: a run of up to 16 cells in the box record); off, one a cell, as
+        // before. The same picture with fewer quads. Far tiles made again on a change.
+        number("core:lod_box_runs", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
         // chiacraft: MB of saved far columns held in memory, the rest paged to a swap file
         // (`server::lod_store`); 0 holds them all. Taken when a world's columns arrive.
         number("core:lod_memory", ck::INT, if phone { 128.0 } else { 512.0 }, 0.0, 16384.0, 64.0),
@@ -913,6 +917,9 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
         number("core:invert_y", ck::BOOL, 0.0, 0.0, 1.0, 0.0),
         // Buttons and steering for fingers (`touch`), on where the screen is the only input.
         number("core:touch_controls", ck::BOOL, cfg!(target_os = "android") as u8 as f64, 0.0, 1.0, 0.0),
+        // chiacraft (phone-controls, 12-04): the touch controls' buzz and how see-through they are.
+        number("core:touch_haptics", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
+        number("core:touch_opacity", ck::INT, 80.0, 20.0, 100.0, 5.0),
         number("core:auto_jump", ck::BOOL, cfg!(target_os = "android") as u8 as f64, 0.0, 1.0, 0.0),
         string("core:debug_lines", ""),
         string("core:name", &user),
@@ -1013,6 +1020,15 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
         // shades (and traces) each of their pixels once (`WorldRenderer::depth_prepass`). The same
         // picture. Live; on by default, 0 to compare.
         number("core:depth_prepass", ck::BOOL, 1.0, 0.0, 1.0, 1.0),
+        // chiacraft (farcost, 12-04): distant terrain's depth laid first, before the world's pass, so
+        // its pixels are shaded once each: far hills drew over each other with the pack's whole far
+        // light (hv7imp at Medium, 1080p: flat far pixels took 80-90% off distant terrain's share of
+        // the world pass). The same picture. Live; where the pack has `fs_lod_depth` (not on a phone,
+        // whose tiled GPU removes hidden pixels itself): 0 off, 1 (default) on, 2 on while it is the
+        // faster (`LodPrepassAuto`, experimental: its timing tries dipped the laptop's 1% lows, and in
+        // a cave, the far land hidden, the extra depth pass can cost the laptop's 3060 up to 3.5 ms;
+        // the Manager 12-04: ship on, auto opt-in, a cheaper signal later).
+        number("core:lod_prepass", ck::INT, 1.0, 0.0, 2.0, 1.0),
         // DLSS frame generation, where the GPU has it (`core:gpu_frame_gen`, an RTX 40 or 50 on
         // Windows): on by default. Not read yet: its present path isn't built (`core:gpu_frame_gen_why`).
         number("core:frame_gen", ck::BOOL, 1.0, 0.0, 1.0, 1.0),
@@ -1058,12 +1074,18 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
         number("core:lod_fade_ms", ck::INT, 250.0, 0.0, 1000.0, 50.0),
         // chiacraft (lod-ab, 12-01): debug, off: far tiles shown again within 2 s of leaving (`client::lod` `flap_log`).
         number("core:lod_flap_log", ck::BOOL, 0.0, 0.0, 1.0, 0.0),
+        // chiacraft (farcost, 12-04): debug: 0 keeps the far tiles but draws none of them, live, to
+        // measure what the distant terrain costs the frame (`client::lod` `hidden`).
+        number("core:lod_show", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
         // chiacraft (lod-ab, 12-01): a far tile split now stays split up to this share over the split budget
         // (`client::lod` `select`); 0: no gap, as before.
         number("core:lod_split_keep", ck::FLOAT, 0.125, 0.0, 0.5, 0.025),
         // chiacraft (lod-block-ring): blocks past the cubes' end within which distant terrain is
-        // level 0, 1-block cells (`client::lod` `block_ring`); 0 off.
-        number("core:lod_block_ring", ck::INT, 96.0, 0.0, 256.0, 16.0),
+        // level 0, 1-block cells (`client::lod` `block_ring`); 0 off. Off on a phone (android-shaders,
+        // 12-04): at its view the band lies in the fog (ring 96/48/32/0 flown on the 5090 at a
+        // phone's settings matched to under 0.7% of pixels), and on an Infinix X6725 it was 137k of
+        // 289k distant quads, GPU world 56 ms to 43 ms.
+        number("core:lod_block_ring", ck::INT, if phone { 0.0 } else { 96.0 }, 0.0, 256.0, 16.0),
         // chiacraft (lod-ab, 12-01): a far tile shown within this long is not dropped as a spare (`trim`); 0: as before.
         number("core:lod_trim_recent_ms", ck::INT, 3000.0, 0.0, 10000.0, 500.0),
         // Those fades' dither moving each frame (`Scene::taa_frame` w), so the temporal blend
@@ -1318,12 +1340,13 @@ const PAGES: [(&str, &[&str]); 6] = [
             "#advanced",
             "lod_detail",
             "lod_merge",
+            "lod_prepass",
             "lod_memory",
             "renderer",
             "terrain_gpu",
         ],
     ),
-    ("core:controls", &["sensitivity", "invert_y", "auto_jump"]),
+    ("core:controls", &["sensitivity", "invert_y", "auto_jump", "touch_haptics", "touch_opacity"]),
     ("core:accessibility", &["fov_effects", "camera_bob"]),
     ("core:profile", &["skin_model", "first_person_model", "show_avatars"]),
     ("core:chat_settings", &["chat_width", "chat_height", "chat_height_closed", "chat_opacity", "chat_visibility"]),

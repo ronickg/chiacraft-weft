@@ -118,8 +118,11 @@ shared! {
         TINT_SHIFT = 23,
         /// Sky light in 3 bits like a block light channel (`LIGHT_RG_SHIFT`), 7 being full.
         SKY_SHIFT = 27,
-        /// A part of a block (`lod_box`): word 3 holds its x and z edges (5 bits each, 1/16),
-        /// word 2 its y edges, or with `EXTRUDE` it goes up the whole height.
+        /// A part of a block (`lod_box`): word 3 holds its x and z edges (1/16, 4 bits each: the
+        /// low edge and the high one less one) and from `BOX_RUN_SHIFT` the cells more it runs
+        /// along its row (`BOX_RUN_MASK`; walls facing x along z, the others along x; chiacraft,
+        /// farcost C1), word 2 its y edges, or with `EXTRUDE` it goes up the whole height. A far
+        /// plant (`lod_plant_box`) keeps 5-bit x and z pairs, its plane's two ends.
         EXTRUDE_SHIFT = 30,
         PARTIAL_SHIFT = 31,
         HALF_SHIFT = 16,
@@ -129,6 +132,9 @@ shared! {
         DEPTH_SHIFT = 10,
         HEIGHT_MASK = 1023,
         EDGE_MASK = 31,
+        BOX_EDGE_MASK = 15,
+        BOX_RUN_SHIFT = 16,
+        BOX_RUN_MASK = 15,
         /// Block light, 3 bits a channel (half its level), where neither a face's size nor a box's
         /// edges go: red and green at the top of word 2, blue under word 3's AO.
         LIGHT_RG_SHIFT = 26,
@@ -600,8 +606,30 @@ pub fn lod_box(mut r: [u32; 4], min: [u32; 3], max: [u32; 3], extrude: bool) -> 
         r[2] = r[2] & !(l::HEIGHT_MASK << l::HALF_SHIFT) | (min[1] | max[1] << 5) << l::HALF_SHIFT;
     }
     let keep = r[3] & (7 << l::LIGHT_B_SHIFT | 0xFF << 24);
+    let lo = |v: u32| v.min(15);
+    let hi = |v: u32, low: u32| v.clamp(low + 1, 16) - 1;
+    debug_assert!(min[0] < max[0] && min[2] < max[2] && max[0] <= 16 && max[2] <= 16, "box edges {min:?} {max:?}");
+    r[3] = keep | lo(min[0]) | hi(max[0], lo(min[0])) << 4 | lo(min[2]) << 8 | hi(max[2], lo(min[2])) << 12;
+    r
+}
+
+/// A far plant's record (`r` one block): its box from `min` to `max` in 1/16, its x and z pairs
+/// the ends of its plane (5 bits each, in any order), not a box's edges as `lod_box` packs them.
+#[inline]
+pub fn lod_plant_box(r: [u32; 4], min: [u32; 3], max: [u32; 3]) -> [u32; 4] {
+    use lod_face as l;
+    let mut r = lod_box(r, [0; 3], [16; 3], false);
+    r[2] = r[2] & !(l::HEIGHT_MASK << l::HALF_SHIFT) | (min[1] | max[1] << 5) << l::HALF_SHIFT;
+    let keep = r[3] & (7 << l::LIGHT_B_SHIFT | 0xFF << 24);
     r[3] = keep | min[0] | max[0] << 5 | min[2] << 10 | max[2] << 15;
     r
+}
+
+/// The cells `r` (a `lod_box` record) runs on along its row past its own, and that axis (0 x, 2 z).
+#[inline]
+pub fn lod_box_run(r: &[u32; 4]) -> (u32, usize) {
+    use lod_face as l;
+    ((r[3] >> l::BOX_RUN_SHIFT) & l::BOX_RUN_MASK, if face_dir_lod(r[0]) <= 1 { 2 } else { 0 })
 }
 
 /// The WGSL side of the records above: `CORNERS` and their decoders.
@@ -658,7 +686,9 @@ fn records() -> String {
         "        let s = (1u << LOD_FACE_SIZE_BITS) - 1u;\n",
         "        return corner * vec3<f32>(f32((w3 & s) + 1u), height, f32(((w3 >> LOD_FACE_DEPTH_SHIFT) & s) + 1u));\n",
         "    }\n",
-        "    let e = vec4<f32>(vec4<u32>(w3, w3 >> 5u, w3 >> 10u, w3 >> 15u) & vec4(LOD_FACE_EDGE_MASK)) / 16.0;\n",
+        "    var e = vec4<f32>((vec4<u32>(w3, w3 >> 4u, w3 >> 8u, w3 >> 12u) & vec4(LOD_FACE_BOX_EDGE_MASK)) + vec4(0u, 1u, 0u, 1u)) / 16.0;\n",
+        "    let run = f32((w3 >> LOD_FACE_BOX_RUN_SHIFT) & LOD_FACE_BOX_RUN_MASK);\n",
+        "    if lod_dir(w0) <= 1u {\n        e.w += run;\n    } else {\n        e.y += run;\n    }\n",
         "    var y = vec2<f32>(vec2<u32>(w2 >> LOD_FACE_HALF_SHIFT, w2 >> (LOD_FACE_HALF_SHIFT + 5u)) & vec2(LOD_FACE_EDGE_MASK)) / 16.0;\n",
         "    if ((w0 >> LOD_FACE_EXTRUDE_SHIFT) & 1u) != 0u {\n",
         "        y = vec2<f32>(0.0, height);\n",
@@ -955,7 +985,9 @@ gpu_struct! {
         /// unfiltered one's index, zw their size. Laid out in last frame's view (`taa_prev`).
         pub screen_shade: [f32; 4],
         /// A pack's sky and clouds over every direction (`client::sky_map`, chiacraft's Bliss
-        /// path): x the panorama's bindless index + 1 (0: none), zw its size. Longitude across
+        /// path): x the panorama's bindless index + 1 (0: none), y the bindless index + 1 of the
+        /// frame look's parts (`client::frame_look`, a pack with `fs_frame_look_parts`; 0 none),
+        /// zw the panorama's size. Longitude across
         /// (atan2(z, x)), the zenith at the top row and the nadir at the bottom.
         pub sky_map: [f32; 4],
         /// What temporal anti-aliasing writes this frame, for the screen effects after it: x the

@@ -40,9 +40,21 @@ fn android_main(app: AndroidApp) {
         log::error!("unpacking the game: {e}");
         return;
     }
+    // chiacraft (android-shaders, 12-04): `--cold-cache`, a measuring aid: a cache folder of its own,
+    // emptied at each start, so a start compiles as a first one does (a fresh install's time to
+    // the world) without touching the kept one (adb can't clear the app's private folder).
+    let cold = options.extra.iter().any(|(k, _)| k == "cold-cache");
+    let cache_dir = if cold {
+        let dir = private.join("cache-cold");
+        let _ = std::fs::remove_dir_all(&dir);
+        log::info!("--cold-cache: kept pipelines left out, {} emptied", dir.display());
+        dir
+    } else {
+        private.join("cache")
+    };
     let mut opts = Options {
         run_dir: data.clone(),
-        cache_dir: private.join("cache"),
+        cache_dir,
         // A player's copy of a mod comes first, as on a computer.
         mod_dirs: vec![data.join("mods"), game.join("mods")],
         mods_off: Vec::new(),
