@@ -290,6 +290,8 @@ pub struct Post {
     /// chiacraft (post-spill): what the effects' shader in use was composed with
     /// (`gpu_layout::PostBake`); `rebake` composes it again when that changes.
     bake_compiled: Option<crate::gpu_layout::PostBake>,
+    /// The bake whose pipelines are compiling behind (`rebake`), its warm ticket and since when.
+    bake_pending: Option<(crate::gpu_layout::PostBake, u64, std::time::Instant)>,
     /// Effects on, in the order they were turned on: (name, strength).
     pub active: Vec<(String, f32)>,
     /// Two images the size of the screen (scene and the one after each pass), with their
@@ -376,6 +378,7 @@ impl Post {
             low_targets: Vec::new(),
             use_low: true,
             bake_compiled: None,
+            bake_pending: None,
             active: Vec::new(),
             targets: None,
             params: Vec::new(),
@@ -561,14 +564,49 @@ impl Post {
     }
 
     /// chiacraft (post-spill): the effects' shader composed again when the world's pipelines in
-    /// use were baked otherwise, or `core:post_low` changed, before this frame's effects draw, so
-    /// its constants always match the uniforms and the half-size images the frame has. A
-    /// settings change, so a rare stall (the shader alone, not the TAA's or the denoiser's).
+    /// use were baked otherwise, or `core:post_low` changed. Its pipelines compile behind first
+    /// (`warm_pipelines_behind`), the ones in use drawing on meanwhile, and are put in once
+    /// compiled, before the frame records anything: made on the main thread, a switch stalled
+    /// the 5090 2-3 s (and the A22's post took 18 s at its first start). Until then an effect may
+    /// draw as the old switches had it (a half-size one left out for a moment).
     pub fn rebake(&mut self, gpu: &mut dyn Backend, assets: &Assets) {
-        if self.bake_compiled.is_some() && self.bake_compiled != Some(self.bake_wanted()) {
-            let started = std::time::Instant::now();
-            self.reload_effects(gpu, assets);
-            log::info!("post shader baked again ({:?}) in {:.2} s", self.bake_compiled, started.elapsed().as_secs_f32());
+        let Some(compiled) = &self.bake_compiled else { return };
+        let wanted = self.bake_wanted();
+        if *compiled == wanted {
+            if let Some((_, ticket, _)) = self.bake_pending.take() {
+                gpu.cancel_warm(ticket);
+            }
+            return;
+        }
+        match &self.bake_pending {
+            Some((w, ticket, _)) if *w == wanted => {
+                if gpu.warming(*ticket) {
+                    return;
+                }
+                let since = self.bake_pending.take().map(|p| p.2);
+                let started = std::time::Instant::now();
+                self.reload_effects(gpu, assets);
+                log::info!(
+                    "post shader baked again ({:?}): compiled behind in {:.2} s, put in in {:.3} s",
+                    self.bake_compiled,
+                    since.map_or(0.0, |t| t.elapsed().as_secs_f32()),
+                    started.elapsed().as_secs_f32()
+                );
+            }
+            _ => {
+                if let Some((_, ticket, _)) = self.bake_pending.take() {
+                    gpu.cancel_warm(ticket);
+                }
+                // `warm_shader` composes it baked as `reload_effects` will.
+                match warm_shader(assets) {
+                    Some(shader) => {
+                        let ticket = gpu.warm_pipelines_behind(&warm_descs(&shader));
+                        self.bake_pending = Some((wanted, ticket, std::time::Instant::now()));
+                    }
+                    // Its errors are logged when it is made.
+                    None => self.reload_effects(gpu, assets),
+                }
+            }
         }
     }
 
