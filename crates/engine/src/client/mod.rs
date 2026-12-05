@@ -1,5 +1,6 @@
 mod acoustics;
 pub mod camera;
+pub mod cloud_cover;
 pub mod cloud_shadow;
 pub mod ctm;
 pub mod cube_times;
@@ -5477,6 +5478,7 @@ impl Client {
         scene.screen_shade = self.sky.screen_shade.scene;
         scene.sky_map = self.sky.sky_map.scene;
         scene.sky_map[1] = self.sky.frame_look.parts;
+        scene.upscale[1] = self.sky.cloud_cover.index;
         scene.cloud_shadow = self.sky.cloud_shadow.scene;
         scene.cloud_shadow[2] = self.cave;
         scene.cloud_shadow[3] = self.bliss_noise(gpu);
