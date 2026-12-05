@@ -689,7 +689,9 @@ impl VulkanBackend {
                             .supported_stages
                             .contains(vk::ShaderStageFlags::FRAGMENT),
                     compute_subgroups: loops && ballot && sub.supported_stages.contains(vk::ShaderStageFlags::COMPUTE),
-                    blocks: true,
+                    // Off: on the Galaxy A22 the block page drew terrain right but every frame
+                    // took ~276 ms against 55 ms without it, and the clouds streaked (12-04).
+                    blocks: false,
                 };
                 log::info!(
                     "{device_name}: no descriptor indexing, textures in pages ({paged:?}, {} layers at most, subgroup size {})",
