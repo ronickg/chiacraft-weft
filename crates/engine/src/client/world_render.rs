@@ -637,6 +637,10 @@ pub struct WorldRenderer {
     lod_extra: Option<[PipelineId; 2]>,
     pub lod_half: u32,
     lod_mask: (BufferId, usize),
+    /// chiacraft (worldpass, 12-05): what `lod_mask` holds, for `lod_covered`.
+    lod_mask_cpu: Vec<u32>,
+    /// chiacraft (worldpass): far quads left out this frame as the cubes show their tile whole.
+    pub lod_covered_quads: u64,
     faces: Pool,
     quads: Pool,
     /// Index into its region's meshes by key. A frame culls the regions, then goes through the
@@ -965,6 +969,8 @@ impl WorldRenderer {
             lod_extra,
             lod_half: 0,
             lod_mask: (gpu.create_buffer(4, usage::STORAGE, "lod mask"), 1),
+            lod_mask_cpu: Vec::new(),
+            lod_covered_quads: 0,
             faces: Pool { words: FACE_WORDS, pages: Vec::new(), label: "face page" },
             quads: Pool { words: QUAD_WORDS, pages: Vec::new(), label: "quad page" },
             meshes: FxHashMap::default(),
@@ -2966,6 +2972,8 @@ impl WorldRenderer {
             self.lod_mask = (gpu.create_buffer((mask.len() * 4) as u64, usage::STORAGE, "lod mask"), mask.len());
         }
         gpu.write_buffer(self.lod_mask.0, 0, bytemuck::cast_slice(mask));
+        self.lod_mask_cpu.clear();
+        self.lod_mask_cpu.extend_from_slice(mask);
     }
 
     /// chiacraft (lod-ab N3): rewrites the mask from word `from` on (its columns' fades), the
@@ -2973,7 +2981,57 @@ impl WorldRenderer {
     pub fn set_lod_mask_from(&mut self, gpu: &mut dyn Backend, from: usize, words: &[u32]) {
         if from + words.len() <= self.lod_mask.1 {
             gpu.write_buffer(self.lod_mask.0, (from * 4) as u64, bytemuck::cast_slice(words));
+            if from + words.len() <= self.lod_mask_cpu.len() {
+                self.lod_mask_cpu[from..from + words.len()].copy_from_slice(words);
+            }
         }
+    }
+
+    /// chiacraft (worldpass, 12-05): whether every far pixel in the box `lo..hi` (blocks, world;
+    /// y inclusive) is cut by `fs_lod` and `fs_lod_depth` (`world.wgsl` `lod_hidden && !faded`): the
+    /// mask (`lod_shown` with this frame's half and camera cube) has every column the box touches,
+    /// and the ring of columns beside it (a wall's `beside`), at every 16-block layer it spans, its
+    /// fade done (`lod_taken`'s byte 255). The cubes' fade band is the caller's.
+    fn lod_covered(&self, cam_cube: IVec3, lo: IVec3, hi: IVec3) -> bool {
+        let m = &self.lod_mask_cpu;
+        let half = self.lod_half as i32;
+        let w = 2 * half + 1;
+        let cols = (w * w) as usize;
+        let words = cols.div_ceil(32);
+        let header = 2 * words;
+        if m.len() < header + 2 {
+            return false;
+        }
+        let (low, stride) = (m[header] as i32, m[header + 1] as usize);
+        let fades = header + 2 + cols * stride;
+        if m.len() < fades + cols.div_ceil(4) {
+            return false;
+        }
+        let (c0, c1) = (IVec2::new(lo.x, lo.z).div_euclid(IVec2::splat(16)) - 1, IVec2::new(hi.x, hi.z).div_euclid(IVec2::splat(16)) + 1);
+        let cam = IVec2::new(cam_cube.x, cam_cube.z);
+        if (c0 - cam).min_element() < -half || (c1 - cam).max_element() > half {
+            return false;
+        }
+        let (l0, l1) = (lo.y.div_euclid(16) - low, hi.y.div_euclid(16) - low);
+        if l0 < 0 || l1 as usize >= stride * 32 {
+            return false;
+        }
+        for z in c0.y..=c1.y {
+            for x in c0.x..=c1.x {
+                let i = (z.rem_euclid(w) * w + x.rem_euclid(w)) as usize;
+                if m[i / 32] >> (i % 32) & 1 == 0 || (m[fades + i / 4] >> (i % 4 * 8)) & 255 != 255 {
+                    return false;
+                }
+                let at = header + 2 + i * stride;
+                for l in l0..=l1 {
+                    let l = l as usize;
+                    if m[at + l / 32] >> (l % 32) & 1 == 0 {
+                        return false;
+                    }
+                }
+            }
+        }
+        true
     }
 
     /// Distant terrain tiles held and their quads.
@@ -3461,6 +3519,11 @@ impl WorldRenderer {
         self.lod_drawn_level = [0; 8];
         self.lod_drawn_kind = [0; 3];
         let masked = [-(self.lod_half as i32) * 16, (self.lod_half as i32 + 1) * 16];
+        // chiacraft (worldpass, 12-05): tiles the cubes show whole are left out (`lod_covered`)
+        // when wholly short of the band the cubes fade over (`band_faded`: none when no end is set).
+        let cull_covered = crate::settings::lod_cull_covered();
+        let unfaded_within = if fade > 0 { fade as f32 - band.max(1) as f32 } else { f32::INFINITY };
+        self.lod_covered_quads = 0;
         for &(key, fade) in &self.lod_draw {
             let Some(&(a, counts, (y0, y1), spill)) = self.lod.get(&key) else { continue };
             let o = key.origin();
@@ -3482,6 +3545,19 @@ impl WorldRenderer {
                 (o.div_euclid(IVec2::splat(16)) - cam_col, (o + IVec2::splat(key.size() - 1)).div_euclid(IVec2::splat(16)) - cam_col);
             let in_mask = cols.0.x <= mask_half && cols.1.x >= -mask_half && cols.0.y <= mask_half && cols.1.y >= -mask_half;
             let far = glam::Vec2::new(center.x.abs() + half.x, center.z.abs() + half.z).length();
+            // Its box as `vs_lod` may lay it: the spill, a block of margin around, lower by the
+            // records' margin and a wall's skirt, higher by a far tuft.
+            // Only its ground and plants (`fs_lod`): a sea's surface goes by the mask's other part,
+            // a forest by its own pipeline.
+            let mut covered = false;
+            if cull_covered && in_mask {
+                let m = spill + 1;
+                let (lo, hi) = (IVec3::new(o.x - m, y0 - 3, o.y - m), IVec3::new(o.x + size + m, y1 + 3, o.y + size + m));
+                let rel = |b: i32, c: i32, f: f32| (b - c * 16) as f32 - f;
+                let dx = rel(lo.x, cam_cube.x, cam_frac.x).abs().max(rel(hi.x, cam_cube.x, cam_frac.x).abs());
+                let dz = rel(lo.z, cam_cube.z, cam_frac.z).abs().max(rel(hi.z, cam_cube.z, cam_frac.z).abs());
+                covered = glam::Vec2::new(dx, dz).length() < unfaded_within && self.lod_covered(cam_cube, lo, hi);
+            }
             let ground_kind = if in_mask || !open {
                 3
             } else if end && far > end_from {
@@ -3515,7 +3591,12 @@ impl WorldRenderer {
                     .iter()
                     .zip(seen.map(|s| s && near_cubes)),
             );
-            runs(a.offset, groups, |s, len| draw(0, s, len, false));
+            if covered {
+                self.lod_covered_quads +=
+                    [ALWAYS, BESIDE_CUBES].iter().map(|&p| counts[p].iter().sum::<u32>()).sum::<u32>() as u64 + counts[PLANTS][0] as u64;
+            } else {
+                runs(a.offset, groups, |s, len| draw(0, s, len, false));
+            }
             let surface_at = a.offset
                 + counts[ALWAYS]
                     .iter()
@@ -3523,7 +3604,7 @@ impl WorldRenderer {
                     .sum::<u32>();
             runs(surface_at, counts[SURFACE].iter().zip(seen), |s, len| draw(2, s, len, false));
             let plants_at = surface_at + counts[SURFACE].iter().sum::<u32>();
-            if counts[PLANTS][0] > 0 {
+            if counts[PLANTS][0] > 0 && !covered {
                 draw(0, plants_at, counts[PLANTS][0], true);
             }
             if counts[FOREST][0] > 0 && self.lod_extra.is_some() {
