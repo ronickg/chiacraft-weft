@@ -459,9 +459,9 @@ const OPT_RAIN_AIR_SUN: u32 = 164u;
 // The cloud shadow from its map (`bc_map_on`; `base:look_cloud_shadow_map`, 0.5 off for the A/B).
 const OPT_CLOUD_SHADOW_MAP: u32 = 165u;
 const OPT_FRAME_LOOK_PARTS: u32 = 166u;
-const OPT_CLOUD_COVER_MAP: u32 = 169u;
+const OPT_CLOUD_COVER_MAP: u32 = 180u;
 // `base:look_fog_hoist`: 0.5 the one fog's frame terms once a step, as before (`fog_march_parts`, A/B).
-const OPT_FOG_HOIST: u32 = 170u;
+const OPT_FOG_HOIST: u32 = 181u;
 const OPT_GLOW_CORE: u32 = 168u;
 const OPT_GLOW_FLAME: u32 = 176u;
 const RAIN_CLOUD_SUN: f32 = 0.1;
