@@ -920,7 +920,7 @@ pub struct Client {
     /// so the app can hand off the loading screen on that frame.
     pub(crate) preparing_since: Option<Instant>,
     /// chiacraft (join-speed): near shown, distant terrain ready, time limit, each marked once.
-    pub(crate) join_marks: [bool; 3],
+    pub(crate) join_marks: [bool; 4],
     /// chiacraft (join-speed): saved far columns taken while joining: columns, messages, seconds.
     pub(crate) join_lod_columns: (usize, usize, f64),
     /// chiacraft (join-speed): the last frame's interval less its CPU work, in ms (app.rs), and
@@ -1515,7 +1515,7 @@ impl Client {
             joined: false,
             blocks_preloaded: false,
             preparing_since: None,
-            join_marks: [false; 3],
+            join_marks: [false; 4],
             join_lod_columns: (0, 0, 0.0),
             lod_frame_spare_ms: 0.0,
             lod_spent_ms: 0.0,
