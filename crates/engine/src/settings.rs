@@ -436,11 +436,6 @@ pub fn lod_prepass_kinds() -> u8 {
     crate::config::try_by_name("core:lod_prepass_kinds").map_or(7, |id| crate::config::get(id).round().clamp(0.0, 7.0) as u8)
 }
 
-/// chiacraft (worldpass): whether far tiles the cubes show whole are left out (`core:lod_cull_covered`), live.
-pub fn lod_cull_covered() -> bool {
-    crate::config::try_by_name("core:lod_cull_covered").is_none_or(|id| crate::config::get(id) != 0.0)
-}
-
 /// Named GPU timestamps for a finer bench split (`core:gpu_probes`), live.
 pub fn gpu_probes() -> bool {
     number("core:gpu_probes") > 0.5
@@ -577,9 +572,4 @@ fn os_language() -> Option<String> {
 #[cfg(not(windows))]
 fn os_language() -> Option<String> {
     None
-}
-
-/// chiacraft (worldpass): whether the far depth prepass uses its own vertex shader (`core:lod_prepass_slim`), live.
-pub fn lod_prepass_slim() -> bool {
-    crate::config::try_by_name("core:lod_prepass_slim").is_none_or(|id| crate::config::get(id) != 0.0)
 }

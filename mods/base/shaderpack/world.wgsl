@@ -2970,42 +2970,11 @@ const LOD_DETAIL: vec2<f32> = vec2(220.0, 520.0);
 // (lod-ab, 11-28: the pack still read the old far-grid records after the lod-paging merge, and
 // world.wgsl did not build). Far plants (cross planes) are left out: this shader textures by
 // world position and has no plane coordinates for them, the look it had before they existed.
-// chiacraft (worldpass, 12-05): where `vs_lod` puts a far tile's vertex and what it decoded on the
-// way, shared with `vs_lod_depth` so both lay bit-identical positions (`@invariant`; the colour pass
-// draws on the prepass's depth with Equal). `hidden`: not drawn (clip behind the camera).
-struct LodPlace {
-    clip: vec4<f32>,
-    pos: vec3<f32>,
-    local: vec3<f32>,
-    tuft_normal: vec3<f32>,
-    corner: vec3<f32>,
-    origin: vec4<i32>,
-    a: vec4<u32>,
-    data: u32,
-    dir: u32,
-    c: u32,
-    w0: u32,
-    w1: u32,
-    w3: u32,
-    kind: u32,
-    cover: bool,
-    hidden: bool,
-    covered: bool,
-    partial: bool,
-    plant: bool,
-    table_leaves: bool,
-    grass_wall: bool,
-    cell_leaves: bool,
-    box_leaves: bool,
-    far_leaves: bool,
-}
-
-fn lod_place(vi: u32, ii: u32) -> LodPlace {
+@vertex
+fn vs_lod(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> VOut {
     let origin = origins[ii];
     let data = u32(origin.w);
-    var out: LodPlace;
-    out.origin = origin;
-    out.data = data;
+    var out: VOut;
     let f = vi / 4u;
     let w0 = records[f * 4u];
     let w1 = records[f * 4u + 1u];
@@ -3031,7 +3000,6 @@ fn lod_place(vi: u32, ii: u32) -> LodPlace {
     // A tile the cubes cover whole, or a far plant (but the one face laid as cover): not drawn.
     if ((data >> LOD_DRAW_COVERED_SHIFT) & 1u) != 0u || (plant && !cover) {
         out.clip = vec4(0.0, 0.0, -1.0, 1.0);
-        out.hidden = true;
         return out;
     }
     // A merged far cell of leaves (whole, not a box part) is leaves, not a grass wall.
@@ -3080,60 +3048,6 @@ fn lod_place(vi: u32, ii: u32) -> LodPlace {
     out.clip = scene.view_proj * pos;
     // Reverse-Z: a fallback wall sharing a plane with loaded geometry stays behind it.
     out.clip.z -= abs(out.clip.z) * 0.00001;
-    out.pos = pos.xyz;
-    out.local = local;
-    out.dir = dir;
-    out.cover = cover;
-    out.tuft_normal = tuft_normal;
-    out.corner = corner;
-    out.c = c;
-    out.a = a;
-    out.w0 = w0;
-    out.w1 = w1;
-    out.w3 = w3;
-    out.kind = kind;
-    out.covered = covered;
-    out.partial = partial;
-    out.plant = plant;
-    out.table_leaves = table_leaves;
-    out.grass_wall = grass_wall;
-    out.cell_leaves = cell_leaves;
-    out.box_leaves = box_leaves;
-    out.far_leaves = far_leaves;
-    return out;
-}
-
-
-@vertex
-fn vs_lod(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> VOut {
-    let p = lod_place(vi, ii);
-    var out: VOut;
-    out.clip = p.clip;
-    if p.hidden {
-        return out;
-    }
-    let origin = p.origin;
-    let data = p.data;
-    let w0 = p.w0;
-    let w1 = p.w1;
-    let w3 = p.w3;
-    let kind = p.kind;
-    let covered = p.covered;
-    let partial = p.partial;
-    let plant = p.plant;
-    let table_leaves = p.table_leaves;
-    let grass_wall = p.grass_wall;
-    let cell_leaves = p.cell_leaves;
-    let box_leaves = p.box_leaves;
-    let far_leaves = p.far_leaves;
-    let cover = p.cover;
-    let dir = p.dir;
-    let local = p.local;
-    let tuft_normal = p.tuft_normal;
-    let corner = p.corner;
-    let a = p.a;
-    let c = p.c;
-    let pos = vec4(p.pos, 1.0);
     out.dist = length(pos.xyz);
     out.rel = pos.xyz;
     out.uv = pos.xz;
@@ -3557,61 +3471,6 @@ fn fs_lod_end(in: VOut) -> @location(0) vec4<f32> {
 @fragment
 fn fs_lod_end_depth(in: VOut) {
     if lod_end_cut(in) {
-        discard;
-    }
-}
-
-// chiacraft (worldpass, 12-05): the far depth prepass's own vertex shader (`core:lod_prepass_slim`):
-// `vs_lod`'s place (`lod_place`) and only what its depth entries read (`lod_hidden`, `faded`,
-// `lod_faded`, `lod_end_cut`), none of the colour's lookups. On the laptop's 3060 the far land's
-// share of the world pass stayed about 4 ms at a quarter of the pixels (lwq): its vertices, shaded
-// twice with the prepass.
-struct VLodDepth {
-    @builtin(position) @invariant clip: vec4<f32>,
-    @location(0) pos: vec3<f32>,
-    @location(1) normal: vec3<f32>,
-    @location(2) rel: vec3<f32>,
-    @location(3) @interpolate(flat) kind: vec4<u32>,
-}
-
-@vertex
-fn vs_lod_depth(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> VLodDepth {
-    let p = lod_place(vi, ii);
-    var out: VLodDepth;
-    out.clip = p.clip;
-    if p.hidden {
-        return out;
-    }
-    let o = p.origin + g.cam_cube;
-    out.pos = vec3<f32>(o.xyz * 16) + p.local - FACE_DIRS[p.dir] * 0.25;
-    out.normal = select(FACE_DIRS[p.dir], p.tuft_normal, p.cover);
-    out.rel = p.pos;
-    out.kind = vec4(0u, select(select(1u, 3u, p.partial), FAR_COVER_MARK, p.cover), (p.data & LOD_DRAW_FADE_MASK) + 1u, 0u);
-    return out;
-}
-
-// `vs_lod_depth`'s place as the depth entries read it.
-fn lod_depth_in(in: VLodDepth) -> VOut {
-    var v: VOut;
-    v.clip = in.clip;
-    v.pos = in.pos;
-    v.normal = in.normal;
-    v.rel = in.rel;
-    v.kind = in.kind;
-    return v;
-}
-
-@fragment
-fn fs_lod_depth_slim(in: VLodDepth) {
-    let v = lod_depth_in(in);
-    if (lod_hidden(v) && !faded(v)) || lod_faded(v) {
-        discard;
-    }
-}
-
-@fragment
-fn fs_lod_end_depth_slim(in: VLodDepth) {
-    if lod_end_cut(lod_depth_in(in)) {
         discard;
     }
 }

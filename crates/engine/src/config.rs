@@ -1119,13 +1119,6 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
         // chiacraft (cavecost, 12-05): which far ground kinds `core:lod_prepass` lays first, live:
         // 1 the tiles in the cubes' mask, 2 those wholly outside it, 4 those toward the end.
         number("core:lod_prepass_kinds", ck::INT, 7.0, 0.0, 7.0, 1.0),
-        // chiacraft (worldpass, 12-05): far tiles the cubes show whole (every column of their box and
-        // the ring beside it, at every layer, fade done, short of the cubes' fade band) are not drawn,
-        // live; 0 draws them, each pixel then cut by `fs_lod` as before (`WorldRender::lod_covered`).
-        number("core:lod_cull_covered", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
-        // chiacraft (worldpass, 12-05): the far depth prepass with its own vertex shader (`vs_lod_depth`:
-        // the place alone, none of the colour's lookups), live; 0 lays it with `vs_lod` as before.
-        number("core:lod_prepass_slim", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
         // chiacraft (lod-ab, 12-01): a far tile split now stays split up to this share over the split budget
         // (`client::lod` `select`); 0: no gap, as before.
         number("core:lod_split_keep", ck::FLOAT, 0.125, 0.0, 0.5, 0.025),
