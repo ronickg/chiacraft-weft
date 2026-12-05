@@ -74,46 +74,60 @@ const TABLE: &[(&str, f64, f64, f64, f64, f64)] = &[
     // frame drifted 24 -> 40 ms over the sweep, so rows that read +1.5 ms at one step and nothing at
     // the next (fire, biome_air, fireflies by day, sparkle, wind_life) are left NaN; only rising,
     // paired steps went in. dlss's +16.8 at DLAA left out (the upscaler's own row).
+    // setting-costs vc5 (12-05, the 5090 alone, dev c340271b0, seed 1 spawn at noon, Max,
+    // `/videocosts all` uncapped at 257 fps, ±0.002-0.004 ms a value; tester-tools/bliss-medium/
+    // vc_5090.txt): the rows it sees at noon in the open refreshed (shadows, shadow_warp, dof,
+    // bloom_levels, cloud_res, leaf_holes, far_detail, clouds, fire, and the view and land benches);
+    // rows that cost only where they show (water, mist, fog, close-ups, rain) read nothing there and
+    // keep their earlier numbers. cloud_shadows read the frame 1.14 ms SLOWER with them off (5.03 ms
+    // against 3.89; world +0.46, effects +0.70 off), so on costs nothing over off here.
+    // The Infinix column is stale: that phone is gone, and its numbers came from builds since
+    // changed. Ronald's phone is now the A22 (no GPU timestamps: its costs only by fps, later).
     ("shadows", 1.0, 0.39, 2.60, f64::NAN, f64::NAN),
-    ("shadows", 2.0, 0.44, 3.86, f64::NAN, f64::NAN),
+    ("shadows", 2.0, 0.43, 3.86, f64::NAN, f64::NAN),
     ("shadow_warp", 1.0, 0.11, 1.14, f64::NAN, f64::NAN),
     // The render scale at 100% over 50%: on the 5090 Low (50%) and Medium (100%, its view, land
     // and features a step up too) differed by 0.10 ms in all, so the passes are not bound by the
     // pixels there; the Infinix (android-shaders 12-04, plain look, Low): 50% 75.4 ms, 100% 159.9.
     ("render_scale", 1.0, 0.10, f64::NAN, f64::NAN, 85.0),
-    ("dof", 2.0, 0.06, f64::NAN, f64::NAN, f64::NAN),
+    ("dof", 1.0, 0.04, f64::NAN, f64::NAN, f64::NAN),
+    ("dof", 2.0, 0.07, f64::NAN, f64::NAN, f64::NAN),
     ("far_ao", 1.0, f64::NAN, 2.73, f64::NAN, f64::NAN),
     ("far_ao", 2.0, 0.03, 2.86, f64::NAN, f64::NAN),
-    ("bloom_levels", 1.0, 0.10, 1.08, f64::NAN, f64::NAN),
+    ("bloom_levels", 1.0, 0.11, 1.08, f64::NAN, f64::NAN),
     ("bloom_levels", 2.0, 0.14, 1.17, f64::NAN, f64::NAN),
-    ("bloom", 2.0, 0.02, f64::NAN, f64::NAN, f64::NAN),
+    ("bloom", 2.0, 0.0, f64::NAN, f64::NAN, f64::NAN),
     // Full-size clouds over half-size (cloud_res 2 is the half, the row's cheapest).
     ("cloud_res", 1.0, 0.35, 1.79, f64::NAN, f64::NAN),
-    ("cloud_shadows", 1.0, 0.16, f64::NAN, f64::NAN, f64::NAN),
-    ("leaf_holes", 1.0, 0.05, 0.29, f64::NAN, f64::NAN),
+    ("cloud_shadows", 1.0, 0.0, f64::NAN, f64::NAN, f64::NAN),
+    ("leaf_holes", 1.0, 0.03, 0.29, f64::NAN, f64::NAN),
     ("far_detail", 3.0, 0.03, f64::NAN, f64::NAN, f64::NAN),
     ("far_detail", 4.0, 0.07, f64::NAN, f64::NAN, f64::NAN),
-    // The soft clouds (Fantasy's Clouds): the most of any row, in every pass.
-    ("clouds", 1.0, 2.40, 14.11, f64::NAN, f64::NAN),
+    // The soft clouds (Fantasy's Clouds): the most of any row, in every pass (vc5: shadows +0.30,
+    // translucent +0.37; 2.40 at sc1 before cloud-cost's cuts).
+    ("clouds", 1.0, 0.82, 14.11, f64::NAN, f64::NAN),
     ("fire", 0.5, 0.01, f64::NAN, f64::NAN, f64::NAN),
     ("fire", 1.0, 0.02, f64::NAN, f64::NAN, f64::NAN),
     ("fire", 1.5, 0.02, f64::NAN, f64::NAN, f64::NAN),
     ("fire", 2.0, 0.02, f64::NAN, f64::NAN, f64::NAN),
     // View and distant terrain, benched pairs in the same run (the sweep leaves them out: their
-    // land loads long after). The view over 8 (4 and 6 not benched: no cost shown; 20 and the
-    // land's 192 between their neighbours, not benched), the land
-    // over none. The Infinix (Mali-G57, 720x1600, Low with the plain look, android-shaders
+    // land loads long after). The view over 4 (vc5: 4 3.57 ms, 6 3.53, 8 3.63, 12 3.82, 16 3.93,
+    // 24 3.95, 32 3.98; 10, 20 and the land's 192 between their neighbours, not benched), the land
+    // over none (vc5: 0 3.56, 64 3.87, 128 3.89, 256 3.93, 512 3.93). The Infinix (Mali-G57, 720x1600, Low with the plain look, android-shaders
     // 12-04, after the draw cap): distant terrain costs about 23 ms at any reach, from a shader
     // discard fixed in 4d1c053a2; its rows go in when that build is measured.
-    ("view", 12.0, 0.14, f64::NAN, f64::NAN, f64::NAN),
-    ("view", 16.0, 0.18, f64::NAN, f64::NAN, f64::NAN),
-    ("view", 20.0, 0.21, f64::NAN, f64::NAN, f64::NAN),
-    ("view", 24.0, 0.23, f64::NAN, f64::NAN, f64::NAN),
-    ("view", 32.0, 0.26, f64::NAN, f64::NAN, f64::NAN),
-    ("lod", 64.0, 0.30, f64::NAN, f64::NAN, 23.0),
-    ("lod", 128.0, 0.32, f64::NAN, f64::NAN, 23.0),
-    ("lod", 192.0, 0.34, f64::NAN, f64::NAN, 23.0),
-    ("lod", 256.0, 0.36, f64::NAN, f64::NAN, 23.0),
+    ("view", 6.0, 0.0, f64::NAN, f64::NAN, f64::NAN),
+    ("view", 8.0, 0.06, f64::NAN, f64::NAN, f64::NAN),
+    ("view", 10.0, 0.15, f64::NAN, f64::NAN, f64::NAN),
+    ("view", 12.0, 0.25, f64::NAN, f64::NAN, f64::NAN),
+    ("view", 16.0, 0.36, f64::NAN, f64::NAN, f64::NAN),
+    ("view", 20.0, 0.37, f64::NAN, f64::NAN, f64::NAN),
+    ("view", 24.0, 0.38, f64::NAN, f64::NAN, f64::NAN),
+    ("view", 32.0, 0.41, f64::NAN, f64::NAN, f64::NAN),
+    ("lod", 64.0, 0.31, f64::NAN, f64::NAN, 23.0),
+    ("lod", 128.0, 0.33, f64::NAN, f64::NAN, 23.0),
+    ("lod", 192.0, 0.35, f64::NAN, f64::NAN, 23.0),
+    ("lod", 256.0, 0.37, f64::NAN, f64::NAN, 23.0),
     ("lod", 512.0, 0.37, f64::NAN, f64::NAN, 23.0),
     ("reflect", 1.0, f64::NAN, 1.53, f64::NAN, f64::NAN),
     ("reflect", 2.0, 0.12, 1.44, f64::NAN, f64::NAN),
@@ -589,9 +603,10 @@ fn finish(s: &mut Sweep) {
 /// The GPU's ms at each preset on the machines we bench (Low, Medium, High, Max, Phone, Ultra; NaN
 /// not benched), for a GPU whose name holds the first: before a world's frames say more.
 const PRESET_TABLE: &[(&str, [f64; 6])] = &[
-    // sc1 (12-04): 1920x1080, seed 1 at noon, each preset benched 10 s after its land settled
-    // (sc1c, uncapped: 205, 200, 192, 176 and 175 fps). No traced light (opt-in).
-    ("5090", [4.86, 4.99, 5.20, 5.66, f64::NAN, 5.71]),
+    // vc5 (12-05, dev c340271b0): 1920x1080, seed 1 at noon, each preset benched 10 s after its
+    // land settled, uncapped (322, 311, 293, 257 and 253 fps). No traced light (opt-in). sc1
+    // (12-04) read 4.86-5.71 before the cloud and terrain cuts.
+    ("5090", [3.10, 3.21, 3.41, 3.90, f64::NAN, 3.95]),
     // The 3060 laptop (bliss-medium, 12-04, 1920x1080, its shot 05, thermal-throttled as always):
     // Low (50%, view 6, land 128) 14.9 ms, Medium native 57.1 (laptop_ll_lod128, laptop_lc1_cost
     // 05_base). High and Max not benched there.
