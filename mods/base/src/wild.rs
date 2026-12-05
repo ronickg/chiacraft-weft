@@ -128,7 +128,10 @@ pub fn register(r: &mut Registry) {
         };
         // The glowing ones' own dim light (`wild::GLOW`); their `_e` glow is the pack's.
         let glow = wild::glow(full);
-        let b = if glow > 0 { b.light(glow) } else { b };
+        // Their traced light the dimmest there is (a quarter of a torch's): unset, the path tracer
+        // takes it from the name, and foxfire's "fire" made it a campfire's 2.5, its whole face
+        // glowing bright yellow-green across a night forest the raster left dark (nd_audit, 12-04).
+        let b = if glow > 0 { b.light(glow).set(&LIGHT_STRENGTH, 0.25) } else { b };
         drop(b);
         // Picking gives what plants it again: a bush or a seed head three when ripe and nothing out
         // of season, the others one; a cordage plant fibre besides (`wild::FIBRE`).
