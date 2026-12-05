@@ -83,55 +83,65 @@ const TABLE: &[(&str, f64, f64, f64, f64, f64)] = &[
     // against 3.89; world +0.46, effects +0.70 off), so on costs nothing over off here.
     // The Infinix column is stale: that phone is gone, and its numbers came from builds since
     // changed. Ronald's phone is now the A22 (no GPU timestamps: its costs only by fps, later).
-    ("shadows", 1.0, 0.39, 2.60, f64::NAN, f64::NAN),
-    ("shadows", 2.0, 0.43, 3.86, f64::NAN, f64::NAN),
-    ("shadow_warp", 1.0, 0.11, 1.14, f64::NAN, f64::NAN),
+    // The 3060 laptop again (vc3, 12-05: 700db250d = dev c291ae77a + this table, 1920x1080, Medium,
+    // view 8, the imported save's spawn at noon, `/videocosts all` uncapped, ±0.03-0.07 ms a value).
+    // lap_vc1 (12-04) had run inside the save's saved-LOD rebuild (all cores for ~770 s, then the
+    // server stalled 5+ min), its frame drifting 27 -> 49 ms; vc3 waited both out (rebuild done at
+    // 783 s, sweep at 1250-1393 s, frame 30 -> 27 ms). Every 3060 value is from vc3; rows it saw
+    // nothing for at the spawn (dof: launched --no-dof; parallax with no mapped close-up; water
+    // reflections, volume, far shade, light through leaves) are NaN, the 5090 scaled.
+    // View over 4 and land over none benched after it (view 4 24.12 ms, 6 26.89, 8 27.13, 12 28.87;
+    // land 0 24.43, 64 30.11, 128 27.59: 64 read slower than 128, its far tiles still settling, so
+    // left out).
+    ("shadows", 1.0, 0.39, 4.78, f64::NAN, f64::NAN),
+    ("shadows", 2.0, 0.43, 5.11, f64::NAN, f64::NAN),
+    ("shadow_warp", 1.0, 0.11, 1.78, f64::NAN, f64::NAN),
     // The render scale at 100% over 50%: on the 5090 Low (50%) and Medium (100%, its view, land
     // and features a step up too) differed by 0.10 ms in all, so the passes are not bound by the
     // pixels there; the Infinix (android-shaders 12-04, plain look, Low): 50% 75.4 ms, 100% 159.9.
     ("render_scale", 1.0, 0.10, f64::NAN, f64::NAN, 85.0),
     ("dof", 1.0, 0.04, f64::NAN, f64::NAN, f64::NAN),
     ("dof", 2.0, 0.07, f64::NAN, f64::NAN, f64::NAN),
-    ("far_ao", 1.0, f64::NAN, 2.73, f64::NAN, f64::NAN),
-    ("far_ao", 2.0, 0.03, 2.86, f64::NAN, f64::NAN),
-    ("bloom_levels", 1.0, 0.11, 1.08, f64::NAN, f64::NAN),
-    ("bloom_levels", 2.0, 0.14, 1.17, f64::NAN, f64::NAN),
-    ("bloom", 2.0, 0.0, f64::NAN, f64::NAN, f64::NAN),
+    ("far_ao", 1.0, f64::NAN, f64::NAN, f64::NAN, f64::NAN),
+    ("far_ao", 2.0, 0.03, f64::NAN, f64::NAN, f64::NAN),
+    ("bloom_levels", 1.0, 0.11, 1.76, f64::NAN, f64::NAN),
+    ("bloom_levels", 2.0, 0.14, 1.79, f64::NAN, f64::NAN),
+    ("bloom", 2.0, 0.0, 0.16, f64::NAN, f64::NAN),
     // Full-size clouds over half-size (cloud_res 2 is the half, the row's cheapest).
-    ("cloud_res", 1.0, 0.35, 1.79, f64::NAN, f64::NAN),
-    ("cloud_shadows", 1.0, 0.0, f64::NAN, f64::NAN, f64::NAN),
-    ("leaf_holes", 1.0, 0.03, 0.29, f64::NAN, f64::NAN),
-    ("far_detail", 3.0, 0.03, f64::NAN, f64::NAN, f64::NAN),
-    ("far_detail", 4.0, 0.07, f64::NAN, f64::NAN, f64::NAN),
+    ("cloud_res", 1.0, 0.35, 1.63, f64::NAN, f64::NAN),
+    ("cloud_shadows", 1.0, 0.0, 2.02, f64::NAN, f64::NAN),
+    ("leaf_holes", 1.0, 0.03, 0.15, f64::NAN, f64::NAN),
+    ("far_detail", 3.0, 0.03, 0.11, f64::NAN, f64::NAN),
+    ("far_detail", 4.0, 0.07, 0.20, f64::NAN, f64::NAN),
     // The soft clouds (Fantasy's Clouds): the most of any row, in every pass (vc5: shadows +0.30,
     // translucent +0.37; 2.40 at sc1 before cloud-cost's cuts).
-    ("clouds", 1.0, 0.82, 14.11, f64::NAN, f64::NAN),
-    ("fire", 0.5, 0.01, f64::NAN, f64::NAN, f64::NAN),
-    ("fire", 1.0, 0.02, f64::NAN, f64::NAN, f64::NAN),
-    ("fire", 1.5, 0.02, f64::NAN, f64::NAN, f64::NAN),
-    ("fire", 2.0, 0.02, f64::NAN, f64::NAN, f64::NAN),
+    ("clouds", 1.0, 0.82, 2.79, f64::NAN, f64::NAN),
+    ("fire", 0.5, 0.01, 0.19, f64::NAN, f64::NAN),
+    ("fire", 1.0, 0.02, 0.24, f64::NAN, f64::NAN),
+    ("fire", 1.5, 0.02, 0.18, f64::NAN, f64::NAN),
+    ("fire", 2.0, 0.02, 0.19, f64::NAN, f64::NAN),
     // View and distant terrain, benched pairs in the same run (the sweep leaves them out: their
     // land loads long after). The view over 4 (vc5: 4 3.57 ms, 6 3.53, 8 3.63, 12 3.82, 16 3.93,
     // 24 3.95, 32 3.98; 10, 20 and the land's 192 between their neighbours, not benched), the land
     // over none (vc5: 0 3.56, 64 3.87, 128 3.89, 256 3.93, 512 3.93). The Infinix (Mali-G57, 720x1600, Low with the plain look, android-shaders
     // 12-04, after the draw cap): distant terrain costs about 23 ms at any reach, from a shader
     // discard fixed in 4d1c053a2; its rows go in when that build is measured.
-    ("view", 6.0, 0.0, f64::NAN, f64::NAN, f64::NAN),
-    ("view", 8.0, 0.06, f64::NAN, f64::NAN, f64::NAN),
-    ("view", 10.0, 0.15, f64::NAN, f64::NAN, f64::NAN),
-    ("view", 12.0, 0.25, f64::NAN, f64::NAN, f64::NAN),
+    ("view", 6.0, 0.0, 2.77, f64::NAN, f64::NAN),
+    ("view", 8.0, 0.06, 3.01, f64::NAN, f64::NAN),
+    ("view", 10.0, 0.15, 3.88, f64::NAN, f64::NAN),
+    ("view", 12.0, 0.25, 4.75, f64::NAN, f64::NAN),
     ("view", 16.0, 0.36, f64::NAN, f64::NAN, f64::NAN),
     ("view", 20.0, 0.37, f64::NAN, f64::NAN, f64::NAN),
     ("view", 24.0, 0.38, f64::NAN, f64::NAN, f64::NAN),
     ("view", 32.0, 0.41, f64::NAN, f64::NAN, f64::NAN),
     ("lod", 64.0, 0.31, f64::NAN, f64::NAN, 23.0),
-    ("lod", 128.0, 0.33, f64::NAN, f64::NAN, 23.0),
+    ("lod", 128.0, 0.33, 3.16, f64::NAN, 23.0),
     ("lod", 192.0, 0.35, f64::NAN, f64::NAN, 23.0),
     ("lod", 256.0, 0.37, f64::NAN, f64::NAN, 23.0),
     ("lod", 512.0, 0.37, f64::NAN, f64::NAN, 23.0),
-    ("reflect", 1.0, f64::NAN, 1.53, f64::NAN, f64::NAN),
-    ("reflect", 2.0, 0.12, 1.44, f64::NAN, f64::NAN),
-    ("volume", 2.0, 0.13, 0.22, f64::NAN, f64::NAN),
+    ("reflect", 1.0, f64::NAN, f64::NAN, f64::NAN, f64::NAN),
+    ("reflect", 2.0, 0.12, 0.32, f64::NAN, f64::NAN),
+    ("volume", 2.0, 0.13, f64::NAN, f64::NAN, f64::NAN),
     // sc1 (12-04) for the mist: low +0.10, high +0.51 (all in the shadow pass, where its volume
     // is lit); 11-06 had high at 0.08, and sc1c none (the mist comes and goes by the hour): kept.
     ("mist_volume", 1.0, 0.10, f64::NAN, f64::NAN, f64::NAN),
@@ -142,8 +152,8 @@ const TABLE: &[(&str, f64, f64, f64, f64, f64)] = &[
     // Contact shadows (material-maps mm17t, 11-28: 5090 alone, 1080p, a wall's foot and the open
     // floor beside it, reflections on and off): off 3.41-3.59 ms, low 3.31, on 3.40-3.51, under the
     // run's ±0.06 ms noise; shown as that much.
-    ("contact", 1.0, 0.05, 0.24, f64::NAN, f64::NAN),
-    ("contact", 2.0, 0.05, 0.25, f64::NAN, f64::NAN),
+    ("contact", 1.0, 0.05, 0.35, f64::NAN, f64::NAN),
+    ("contact", 2.0, 0.05, 0.27, f64::NAN, f64::NAN),
     // From paired benches (11-06): TAA +0.07-0.10 ms on the PC; on the Pixel the motion image cost
     // its world pass 9 ms and the resolve 2.4 (Android).
     ("aa", 1.0, 0.09, f64::NAN, 11.4, f64::NAN),
@@ -158,12 +168,12 @@ const TABLE: &[(&str, f64, f64, f64, f64, f64)] = &[
     // sprintback): 32 +0.46 (+0.18 to +0.83), 64 +0.61 (+0.31 to +1.05), 96 +0.67 (+0.36 to +1.15).
     // The 5x and 20x legs are load-bound and swing either way (20x: ring 0 the slowest, -1.06 to
     // -1.32), so they are left out. Before: estimates 0.23 / 0.47 / 0.70 from br3's 96 alone.
-    ("far_block_ring", 32.0, 0.46, f64::NAN, f64::NAN, f64::NAN),
-    ("far_block_ring", 64.0, 0.61, f64::NAN, f64::NAN, f64::NAN),
-    ("far_block_ring", 96.0, 0.67, f64::NAN, f64::NAN, f64::NAN),
+    ("far_block_ring", 32.0, 0.46, 4.02, f64::NAN, f64::NAN),
+    ("far_block_ring", 64.0, 0.61, 3.99, f64::NAN, f64::NAN),
+    ("far_block_ring", 96.0, 0.67, 5.54, f64::NAN, f64::NAN),
     // The light through leaves (Trees, 11-06): an estimate, not yet measured. A few ALU ops and an
     // exp per leaf pixel, no texture or shadow lookup (it reuses the face's sun reach).
-    ("leaf_light", 1.0, 0.02, 0.51, f64::NAN, f64::NAN),
+    ("leaf_light", 1.0, 0.02, f64::NAN, f64::NAN, f64::NAN),
     // Our path tracing denoiser over its raw light (pt-denoisers, PC ptd_rrt3, 11-06: +0.4-0.6 ms
     // at 1280x720, scaled by the pixels). Only while path tracing runs; nothing without it, which a
     // player's own measuring shows.
@@ -204,8 +214,8 @@ const TABLE: &[(&str, f64, f64, f64, f64, f64)] = &[
     ("mat_normals", 1.0, 0.03, f64::NAN, f64::NAN, f64::NAN),
     ("mat_specular", 1.0, 0.05, f64::NAN, f64::NAN, f64::NAN),
     ("mat_pom", 1.0, 0.15, f64::NAN, f64::NAN, f64::NAN),
-    ("mat_pom", 2.0, 0.35, 2.89, f64::NAN, f64::NAN),
-    ("mat_pom", 3.0, 0.8, 4.06, f64::NAN, f64::NAN),
+    ("mat_pom", 2.0, 0.35, f64::NAN, f64::NAN, f64::NAN),
+    ("mat_pom", 3.0, 0.8, f64::NAN, f64::NAN, f64::NAN),
     // Path traced (mm14b, the 5090 alone at 1920x1080, the demo's ice cave, nave and storeroom, the
     // worst of the three): the subsurface's back ray 0.27 (ice cave; 0.06-0.15 elsewhere); the maps at
     // the bounce and reflection hits 0.30 (nave; storeroom 0.22, where they cost 4.6 before the
@@ -607,10 +617,11 @@ const PRESET_TABLE: &[(&str, [f64; 6])] = &[
     // land settled, uncapped (322, 311, 293, 257 and 253 fps). No traced light (opt-in). sc1
     // (12-04) read 4.86-5.71 before the cloud and terrain cuts.
     ("5090", [3.10, 3.21, 3.41, 3.90, f64::NAN, 3.95]),
-    // The 3060 laptop (bliss-medium, 12-04, 1920x1080, its shot 05, thermal-throttled as always):
-    // Low (50%, view 6, land 128) 14.9 ms, Medium native 57.1 (laptop_ll_lod128, laptop_lc1_cost
-    // 05_base). High and Max not benched there.
-    ("3060", [14.9, 57.1, f64::NAN, f64::NAN, f64::NAN, f64::NAN]),
+    // The 3060 laptop (vc3, 12-05, 700db250d, 1920x1080, thermal-throttled as always): Medium at
+    // the imported save's spawn at noon, after the saved-LOD rebuild, 27.4 ms (after the sweep and at
+    // the end alike; 30.0 while the rebuild's index was written). 12-04's Low 14.9 (shot 05, inside
+    // the rebuild) and Medium 57.1 (shot 05, the water coast) were other spots; Low not benched since.
+    ("3060", [f64::NAN, 27.4, f64::NAN, f64::NAN, f64::NAN, f64::NAN]),
 ];
 
 /// The frames a second preset `q` gives here (Low 0 .. Max 3, Phone 5, Ultra 6), an estimate:
