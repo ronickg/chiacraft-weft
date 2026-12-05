@@ -1311,6 +1311,41 @@ const OPS: &[(&str, &str, Run)] = &[
             .collect::<Vec<_>>()
             .join(" "))
     }),
+    ("states", "<r:int> <blocks:word>", |w, cmd, _, me| {
+        // Each block of these kinds (`a,b`) within `r` of the player, not far above or below: its
+        // place, its full state and its light (the redstone torches drawn unlit in the imported
+        // world, 12-05). The first 16.
+        let r: i32 = int(cmd, "r")?;
+        let up = r.min(40);
+        let ids: Vec<u32> = word(cmd, "blocks")?
+            .split(',')
+            .map(|n| {
+                Block::lookup(n)
+                    .map(block_of)
+                    .ok_or(format!("no block {n}"))
+            })
+            .collect::<Result<_, _>>()?;
+        let mut out = Vec::new();
+        for y in me[1] - up..=me[1] + up {
+            for z in me[2] - r..=me[2] + r {
+                for x in me[0] - r..=me[0] + r {
+                    let state = w.block([x, y, z]);
+                    if out.len() < 16 && ids.contains(&block_of(state)) {
+                        let prop = |n: &str| w.prop([x, y, z], n).unwrap_or("-").to_string();
+                        out.push(format!(
+                            "{x} {y} {z} {} power={} attach={} shape={} light {}",
+                            block_name(state),
+                            prop("power"),
+                            prop("attach"),
+                            prop("shape"),
+                            w.light([x, y, z])
+                        ));
+                    }
+                }
+            }
+        }
+        Ok(if out.is_empty() { "none".into() } else { out.join(" | ") })
+    }),
     ("lights", "<r:int>", |w, cmd, _, me| {
         // The light sources within `r` of the player (not far above or below), by block: every
         // non-air block whose own block light is 8 or more and no less than its six neighbours',
