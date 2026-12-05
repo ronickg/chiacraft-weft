@@ -391,7 +391,7 @@ pub static LOOK_PT_SSS_REMIX: Config<f32> = Config::named("look_pt_sss_remix");
 /// under 255 (LabPBR emission, factor alpha / 254), nothing else, so glow lichen (alpha 255) stays
 /// dark as in Remix; remix_source_diff "White squares". At 2 (12-05) a lamp's texel glows by its `_s`
 /// emission where it has one, else by brightness as at 0 (the brewing stand's rod, `_s` 0.39, no longer
-/// a torch-bright column).
+/// a torch-bright column), below light 5 only by its `_s`. Default 2 since ptr_18 (12-05).
 pub static LOOK_PT_EMIT_REMIX: Config<f32> = Config::named("look_pt_emit_remix");
 /// Option 151: under the Remix grade, our air over the land (0 as made: none, Remix's clear air, its
 /// atmosphere off in the demo; remix_source_diff row 6). 1 keeps the one fog's march and the old fog
@@ -909,7 +909,7 @@ pub fn register(r: &mut Registry) {
     crate::developer::page(r.config(&LOOK_PT_AMETHYST_REMIX).float(0.0, 0.0, 4.0));
     crate::developer::page(r.config(&LOOK_REMIX_RAIN).float(0.0, 0.0, 1.0).step(1.0));
     crate::developer::page(r.config(&LOOK_PT_SSS_REMIX).float(0.0, 0.0, 1.0).step(1.0));
-    crate::developer::page(r.config(&LOOK_PT_EMIT_REMIX).float(0.0, 0.0, 2.0).step(1.0));
+    crate::developer::page(r.config(&LOOK_PT_EMIT_REMIX).float(2.0, 0.0, 2.0).step(1.0));
     crate::developer::page(r.config(&LOOK_REMIX_AIR).float(0.0, 0.0, 1.0).step(1.0));
     crate::developer::page(
         r.config(&LOOK_RT_ALPHA_EXACT)
