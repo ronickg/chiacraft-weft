@@ -862,6 +862,9 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
         // CLOUDS_QUALITY; 4 a quarter, as before 11-25, 1 full): at a quarter, with their own
         // history, they came out about half as sharp as Bliss's (lkcb1).
         number("core:cloud_res", ck::INT, 2.0, 1.0, 4.0, 1.0),
+        // chiacraft: the pack's pass before TAA (its one fog's march) at full size (1, as made and in every
+        // preset) or half each way (2), brought up by depth (`Post`, effects-cost 12-05).
+        number("core:fog_res", ck::INT, 1.0, 1.0, 2.0, 1.0),
         // chiacraft: leaves as Minecraft's fancy leaves, the faces between them drawn and shaded
         // as its smooth light does (`client::mesher`), their smaller mips darkened as its are
         // (`assets::dark_leaf_mips`). On by default since 12-04: off, a leaf block near the eye
