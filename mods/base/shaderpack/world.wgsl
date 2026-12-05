@@ -1914,7 +1914,14 @@ fn mat_through(in: VOut, m: Mat, albedo: vec3<f32>) -> vec3<f32> {
     let day = smoothstep(-0.05, 0.25, scene.sun.w);
     let outside = sky_color(vec3(0.0, 1.0, 0.0)) * 0.6 + palette().sun * light_strength() * 0.25 * day;
     let hidden = 1.0 - 0.75 * smoothstep(0.3, 1.0, in.light.x);
-    return albedo * albedo * m.sss * outside * hidden;
+    // In the face's own colour, its tint with it (a biome's leaf colour, `in.color`): untinted, a
+    // leaf texture's grey came through beige. And a leaf cube only where the sky reaches it, as
+    // `leaf_sss`: leaves have no thickness to hide light in, and in a room the sky never reached
+    // (sky light 0) they glowed as untinted tan blots on black walls, the nave's stained-glass bays
+    // (gap row 47 in raster, ptr42-44, 12-05). Ice keeps its glow where it hides the sky.
+    let col = albedo * in.color;
+    let open = select(1.0, smoothstep(0.4, 0.9, in.light.x), LEAF_CUBE);
+    return col * col * m.sss * outside * hidden * open;
 }
 
 // The world image's alpha for an opaque pixel: SOLID_ALPHA, or for a smooth material (a polished
