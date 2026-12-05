@@ -220,7 +220,7 @@ fn fs_pre_taa(in: VOut) -> @location(0) vec4<f32> {
     let px = vec2<i32>(in.clip.xy);
     let color = textureLoad(textures[render_target(pass_.scene)], px, 0);
     // (None path traced plain, `scene.rt.x` 3: the engine's frame has no mist banks.)
-    if scene.frame.x < 0.5 || in_liquid() || !open_sky() || scene.rt.x > 2.5 {
+    if scene.frame.x < 0.5 || in_liquid() || !open_sky() || scene.rt.x > 2.5 || fog_cost() == 6u {
         return color;
     }
     // Debug views 7, 11 and 12 without the fog (11: is a deck under it; 12: the clouds' layers).

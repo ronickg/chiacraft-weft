@@ -462,6 +462,12 @@ const OPT_FRAME_LOOK_PARTS: u32 = 166u;
 const OPT_CLOUD_COVER_MAP: u32 = 180u;
 // `base:look_fog_hoist`: 0.5 the one fog's frame terms once a step, as before (`fog_march_parts`, A/B).
 const OPT_FOG_HOIST: u32 = 181u;
+// `base:look_fog_cost`, a measuring pin (changes the picture): which part of the one fog's march to leave
+// out, 0 none (look.rs `LOOK_FOG_COST`).
+const OPT_FOG_COST: u32 = 182u;
+fn fog_cost() -> u32 {
+    return u32(round(fantasy_opt(OPT_FOG_COST)));
+}
 const OPT_GLOW_CORE: u32 = 168u;
 const OPT_GLOW_FLAME: u32 = 176u;
 const RAIN_CLOUD_SUN: f32 = 0.1;
@@ -5433,14 +5439,16 @@ fn fog_march_parts(dir: vec3<f32>, span: f32, jitter: f32, sun: vec3<f32>, sky_f
     // `base:look_air_haze`: the haze as a multiple, a measuring pin (cap3, 11-27).
     let air_amt = BLISS_AIR * look_opt(OPT_AIR_HAZE, 1.0);
     let per_step = look_opt(OPT_FOG_HOIST, 1.0) < 0.75;
-    for (var i = 0u; i < rolled_u(n); i++) {
-        let u = (f32(i) + jitter) / f32(n);
+    let cost = fog_cost();
+    let steps = select(n, 4u, cost == 5u);
+    for (var i = 0u; i < rolled_u(steps); i++) {
+        let u = (f32(i) + jitter) / f32(steps);
         let eu = pow(e, u);
         let t = span * (eu - 1.0) / (e - 1.0);
-        let step = span * eu * log(e) / (f32(n) * (e - 1.0));
+        let step = span * eu * log(e) / (f32(steps) * (e - 1.0));
         let at = eye + dir * t;
         var land = 1.0;
-        if shadows && (reach <= 0.0 || t < reach) {
+        if shadows && cost != 1u && (reach <= 0.0 || t < reach) {
             var s = 0.0;
             if per_step {
                 s = sun_reaches(dir * t);
@@ -5450,13 +5458,15 @@ fn fog_march_parts(dir: vec3<f32>, span: f32, jitter: f32, sun: vec3<f32>, sky_f
             land = mix(s, 1.0, select(0.0, smoothstep(reach * 0.75, reach, t), reach > 0.0));
         }
         var lit = land;
-        if from_sky {
+        if cost == 2u {
+        } else if from_sky {
             lit *= bc_shadow_of(dir * t, true);
         } else {
             lit *= cloud_shadow_map(dir * t);
         }
         var d = 0.0;
-        if per_step {
+        if cost == 4u {
+        } else if per_step {
             d = bliss_fog_density(at) * open;
         } else {
             d = bliss_fog_density_k(at, fk) * open;
@@ -5479,23 +5489,25 @@ fn fog_march_parts(dir: vec3<f32>, span: f32, jitter: f32, sun: vec3<f32>, sky_f
         // mist was 30 times Bliss's (gap table #3, 11-26).
         // With `look_air_sky`: no top while our clouds are off, as Bliss's; with them, its cut
         // raised with the eye (CloudLayer0_height + max(eyeAltitude - (height - 100), 0)).
-        var below = select(0.0, 1.0, at.y < air_top);
-        if air_sky {
-            below = select(1.0, clamp(air_cut - at.y, 0.0, 1.0), clouds);
+        if cost != 3u {
+            var below = select(0.0, 1.0, at.y < air_top);
+            if air_sky {
+                below = select(1.0, clamp(air_cut - at.y, 0.0, 1.0), clouds);
+            }
+            let up = max(at.y - BLISS_AIR_FLOOR, 0.0);
+            let r_k = rayleigh * air_amt * exp2(-up / 8000.0 * 6.0) * below;
+            let m_k = ATM_MIE * (air_amt * exp2(-up / 1200.0 * 7.0) * below + 300.0 * d * 8.0);
+            let ext = r_k + vec3(m_k);
+            let a_kept = exp(-ext * step);
+            let light = sun * lit * sun_phase * (ray_phase * r_k + vec3(sun_phase * m_k));
+            // What the air ahead lets through, as one grey running mean (Bliss's atmosphereAbsorbance,
+            // overworld_fog.glsl:265-267): taken per colour, far haze lost its blue (0.13 kept at 2000
+            // blocks against Bliss's 0.43; gap table #10).
+            let held = (1.0 - a_kept) / max(ext, vec3(1e-9)) * air_grey * seen;
+            air += light * held * open;
+            air_k += ext * eye_k * held * open;
+            air_grey *= dot(a_kept, vec3(1.0 / 3.0));
         }
-        let up = max(at.y - BLISS_AIR_FLOOR, 0.0);
-        let r_k = rayleigh * air_amt * exp2(-up / 8000.0 * 6.0) * below;
-        let m_k = ATM_MIE * (air_amt * exp2(-up / 1200.0 * 7.0) * below + 300.0 * d * 8.0);
-        let ext = r_k + vec3(m_k);
-        let a_kept = exp(-ext * step);
-        let light = sun * lit * sun_phase * (ray_phase * r_k + vec3(sun_phase * m_k));
-        // What the air ahead lets through, as one grey running mean (Bliss's atmosphereAbsorbance,
-        // overworld_fog.glsl:265-267): taken per colour, far haze lost its blue (0.13 kept at 2000
-        // blocks against Bliss's 0.43; gap table #10).
-        let held = (1.0 - a_kept) / max(ext, vec3(1e-9)) * air_grey * seen;
-        air += light * held * open;
-        air_k += ext * eye_k * held * open;
-        air_grey *= dot(a_kept, vec3(1.0 / 3.0));
         if max(through, seen) < 1e-5 {
             break;
         }
