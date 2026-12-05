@@ -5394,6 +5394,9 @@ impl Client {
             })
             .collect();
         let s = crate::diag::span("render/world");
+        // chiacraft (cavecost): in a cave or under a roof the far depth prepass leaves out the far
+        // tiles in the cubes' mask (`lod_pre_enclosed`).
+        self.render.lod_pre_enclosed = self.enclosed();
         self.render
             .draw(gpu, list, early, frame, &cam, scene_buf, &frames, &lights, &leans, &dry);
         drop(s);

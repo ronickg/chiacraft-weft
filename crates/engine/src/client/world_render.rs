@@ -563,8 +563,16 @@ pub struct WorldRenderer {
     lod_on_depth: Option<[PipelineId; 3]>,
     /// This frame's `draw` drew distant terrain on its laid depth (`lod_on_depth`).
     lod_pre_now: bool,
-    /// chiacraft (cavecost): the ground kinds laid first this frame (`core:lod_prepass_kinds`).
+    /// chiacraft (cavecost): the ground kinds laid first this frame (`core:lod_prepass_kinds`, less
+    /// the tiles in the cubes' mask while `lod_pre_enclosed`).
     lod_pre_kinds: u8,
+    /// chiacraft (cavecost, 12-05): no sky light at the camera (`Client::enclosed`: a cave, under
+    /// a roof), set before each `draw`. Laid first there, the far tiles in the cubes' mask (the
+    /// ground over and around the camera, mostly left out by their discard) cost the laptop's
+    /// world pass 3.3 ms at the cave pose (7.4 against 4.1 ms without the prepass, lfc2) with
+    /// nothing in front of them yet; drawn after the cubes they are hidden before they shade.
+    /// Outdoors those tiles are most of the prepass's gain (vista 10.8 -> 6.2 ms).
+    pub lod_pre_enclosed: bool,
     /// `core:lod_prepass` 2: which way is the faster, by the world pass's GPU time.
     pub lod_pre_auto: LodPrepassAuto,
     /// Cutout blocks (leaves) in two passes, when the pack has `fs_cutout_depth` and
@@ -942,6 +950,7 @@ impl WorldRenderer {
             lod_on_depth,
             lod_pre_now: false,
             lod_pre_kinds: 7,
+            lod_pre_enclosed: false,
             lod_pre_auto: LodPrepassAuto::default(),
             cutout_split,
             fade_pipes,
@@ -3766,7 +3775,7 @@ impl WorldRenderer {
                 1 => true,
                 _ => self.lod_pre_auto.next(),
             };
-        self.lod_pre_kinds = crate::settings::lod_prepass_kinds();
+        self.lod_pre_kinds = crate::settings::lod_prepass_kinds() & if self.lod_pre_enclosed { !1 } else { !0 };
         for (i, &(kind, layer, page, ..)) in groups.iter().enumerate() {
             let (pipe, buf) = self.pipe_of(kind, layer, page);
             let pipe = self.equal_pipe(kind, layer).unwrap_or(pipe);
