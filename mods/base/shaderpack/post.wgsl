@@ -8,7 +8,7 @@ fn post_low_at(p: PostPixel, uv: vec2<f32>) -> vec4<f32> {
     if p.low == 0u {
         return vec4(0.0);
     }
-    return textureSampleLevel(textures[p.low - 1u], linear_clamp, uv, 0.0);
+    return textureSampleLevel(textures[render_target(p.low - 1u)], linear_clamp, uv, 0.0);
 }
 
 // The half-size image at this pixel, from its four nearest texels weighted by how near their
@@ -41,7 +41,7 @@ fn post_low_upsampled(p: PostPixel) -> vec4<f32> {
 
 // The image so far anywhere else (blur, waves).
 fn scene_at(p: PostPixel, uv: vec2<f32>) -> vec4<f32> {
-    return textureSampleLevel(textures[p.scene], linear_clamp, uv, 0.0);
+    return textureSampleLevel(textures[render_target(p.scene)], linear_clamp, uv, 0.0);
 }
 
 // The world's depth at `uv` (reverse Z: 0 where nothing was drawn, the sky). Read texel by texel,
@@ -202,7 +202,7 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
 @fragment
 fn fs_low(in: VOut) -> @location(0) vec4<f32> {
     let pass_ = passes[in.pass_index];
-    let color = textureSampleLevel(textures[pass_.scene], linear_clamp, in.uv, 0.0);
+    let color = textureSampleLevel(textures[render_target(pass_.scene)], linear_clamp, in.uv, 0.0);
     let px = PostPixel(in.uv, color, pass_.strength, pass_.time, pass_.size, pass_.scene, pass_.depth, 0u);
     return post_low(pass_.slot, px);
 }
@@ -495,7 +495,7 @@ fn fs_exposure(in: VOut) -> @location(0) vec4<f32> {
             // The Remix grade: the mean of each pixel's log (`fs_bloom_down`'s alpha), as Remix's
             // histogram meters, not the log of the level's area means.
             if remix_grade() {
-                let a = textureSampleLevel(textures[pass_.scene], linear_clamp, at, 0.0).a;
+                let a = textureSampleLevel(textures[render_target(pass_.scene)], linear_clamp, at, 0.0).a;
                 if a == a && abs(a) < 60.0 {
                     lg = a;
                 }

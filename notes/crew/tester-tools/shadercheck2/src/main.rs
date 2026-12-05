@@ -35,6 +35,9 @@ fn paged(shader: &Shader, stage: naga::ShaderStage, entry: &str, out: &std::path
         let started = std::time::Instant::now();
         let (module, info, direct) = nb::rewrite(&shader.module, &shader.info, stage, p)?;
         let rewrite_ms = started.elapsed().as_secs_f64() * 1000.0;
+        if direct != [0; 2] && !subgroups && std::env::var_os("SHADERCHECK_DIRECT").is_some() {
+            println!("     DIRECT {entry} ({stage:?}): {direct:?} varying reads (samples, queries) indexed directly in the switch variant");
+        }
         if direct != [0; 2] && subgroups {
             println!("     {entry} ({stage:?}): {direct:?} varying reads (samples, queries) indexed directly (stage without subgroups)");
         }

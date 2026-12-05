@@ -118,6 +118,13 @@ pub fn rewrite(module: &Module, info: &ModuleInfo, stage: ShaderStage, paged: Pa
         }
     }
     let uniform_args = uniform_args(module, info);
+    // `render_target(i)` (common.wgsl): an index the shader marks as a render target's.
+    let targets: std::collections::HashSet<Handle<naga::Function>> = module
+        .functions
+        .iter()
+        .filter(|(_, f)| f.name.as_deref() == Some("render_target"))
+        .map(|(h, _)| h)
+        .collect();
     let handles: Vec<_> = m.functions.iter().map(|(h, _)| h).collect();
     for h in handles {
         let fi = &info[h];
@@ -125,7 +132,7 @@ pub fn rewrite(module: &Module, info: &ModuleInfo, stage: ShaderStage, paged: Pa
         let mut f = std::mem::take(&mut m.functions[h]);
         let mut none = [0u32; 2];
         let count = if reach.contains(&h) { &mut direct } else { &mut none };
-        let r = rewrite_function(&mut f, fi, args, &mut m, textures, u32_ty, waterfall, paged.switched, count);
+        let r = rewrite_function(&mut f, fi, args, &targets, &mut m, textures, u32_ty, waterfall, paged.switched, count);
         m.functions[h] = f;
         r.map_err(|e| format!("{}: {e}", module.functions[h].name.as_deref().unwrap_or("?")))?;
     }
@@ -134,7 +141,7 @@ pub fn rewrite(module: &Module, info: &ModuleInfo, stage: ShaderStage, paged: Pa
         let mut f = std::mem::take(&mut m.entry_points[i].function);
         let mut none = [0u32; 2];
         let count = if m.entry_points[i].stage == stage { &mut direct } else { &mut none };
-        let r = rewrite_function(&mut f, fi, &[], &mut m, textures, u32_ty, waterfall, paged.switched, count);
+        let r = rewrite_function(&mut f, fi, &[], &targets, &mut m, textures, u32_ty, waterfall, paged.switched, count);
         m.entry_points[i].function = f;
         r.map_err(|e| format!("{}: {e}", m.entry_points[i].name))?;
     }
@@ -234,10 +241,12 @@ enum Index {
     Const(u32),
 }
 
-/// One read of the table to rewrite: its index and whether it can differ between invocations.
+/// One read of the table to rewrite: its index, whether it can differ between invocations, and
+/// whether the shader marks it as a render target's (`render_target(i)`).
 struct Site {
     index: Index,
     varies: bool,
+    target: bool,
 }
 
 /// Rewrites `f`: its expressions rebuilt in a new arena, each read's new expressions put just
@@ -247,6 +256,7 @@ fn rewrite_function(
     f: &mut naga::Function,
     fi: &FunctionInfo,
     uniform_args: &[bool],
+    targets: &std::collections::HashSet<Handle<naga::Function>>,
     m: &mut Module,
     textures: Handle<naga::GlobalVariable>,
     u32_ty: Handle<Type>,
@@ -285,7 +295,11 @@ fn rewrite_function(
                 Index::Expr(i) => !uniform(f, fi, i, uniform_args),
                 Index::Const(_) => false,
             };
-            sites.insert(h, Site { index, varies });
+            let target = match index {
+                Index::Expr(i) => matches!(f.expressions[i], Expression::CallResult(c) if targets.contains(&c)),
+                Index::Const(_) => false,
+            };
+            sites.insert(h, Site { index, varies, target });
         }
     }
 
@@ -321,20 +335,13 @@ fn rewrite_function(
         };
         let mut block = Block::new();
         let first = new.len();
-        // The switch's slots hold the world's mipmapped pages (`pages::SlotKind`), read with a
-        // mipped sampler; a clamp-sampled read, a load or a query reads a mip-less page (a render
-        // target, a skin, a glyph) that is never there, so a switch would only reach its default
-        // case: those read directly (on the A22 post's switches cost 15 s of compile for nothing).
-        let mipped = match user {
-            Expression::ImageSample { sampler, .. } => match new[sampler] {
-                Expression::GlobalVariable(g) => !m.global_variables[g]
-                    .name
-                    .as_deref()
-                    .is_some_and(|n| n.ends_with("_clamp")),
-                _ => true,
-            },
-            _ => false,
-        };
+        // The switch's slots hold the world's mipmapped pages (`pages::SlotKind`), which only
+        // samples read, through any sampler (the sky's sun and moon through a clamp one: read
+        // directly they took the A22's frames to ~1 s, fe2ab05da). A load or a query, and a sample
+        // the shader marks as a render target's (`render_target(i)`), never reach those pages, so
+        // a switch would only reach its default case: those read directly (on the A22 post's
+        // switches cost 15 s of its first start for nothing).
+        let switchable = matches!(user, Expression::ImageSample { .. }) && !site.target;
         let mut add = |e: Expression| new.append(e, Span::UNDEFINED);
         let idx = match site.index {
             Index::Const(c) => add(lit(c)),
@@ -352,7 +359,7 @@ fn rewrite_function(
         let page = add(Expression::Binary { op: BinaryOperator::ShiftRight, left: idx, right: bits });
         let layer = add(Expression::Binary { op: BinaryOperator::And, left: idx, right: mask });
         let in_loop = waterfall && site.varies;
-        let in_switch = !waterfall && site.varies && switched > 0 && mipped;
+        let in_switch = !waterfall && site.varies && switched > 0 && switchable;
         if site.varies && !waterfall && !in_switch {
             direct[usize::from(matches!(user, Expression::ImageQuery { .. }))] += 1;
         }
