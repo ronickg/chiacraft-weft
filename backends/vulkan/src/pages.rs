@@ -12,7 +12,7 @@ use std::collections::HashMap;
 use ash::vk;
 use gpu_allocator::vulkan::Allocation;
 
-use crate::nobindless::{LAYER_BITS, LAYERS, Paged};
+use crate::nobindless::{BLOCK_LAYERS, BLOCK_SLOT, LAYER_BITS, LAYERS, Paged};
 
 /// What a page holds, which decides its slot (`Pages::take_slot`).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -51,19 +51,37 @@ pub struct Pages {
     pub blank_slot: u32,
     /// Whether running out of slots was logged.
     pub full_logged: bool,
+    /// The block page (`Paged::blocks`, binding 1), made with the first block texture, and the
+    /// size, mips and format it holds; its writes go through `show` as slot `BLOCK_SLOT`.
+    pub blocks: Option<Page>,
+    pub block_key: Option<Key>,
+    /// The device's most layers an image may have (`max_layers` is a shared page's).
+    pub device_layers: u32,
 }
 
 impl Pages {
     /// The set layout, pool and one set per frame slot; their contents come with `fill`.
     pub unsafe fn new(device: &ash::Device, paged: Paged, max_layers: u32, frames: usize) -> Result<Pages, vk::Result> {
-        let bindings = [vk::DescriptorSetLayoutBinding::default()
-            .binding(0)
-            .descriptor_type(vk::DescriptorType::SAMPLED_IMAGE)
-            .descriptor_count(paged.pages)
-            .stage_flags(vk::ShaderStageFlags::ALL)];
+        let mut bindings = vec![
+            vk::DescriptorSetLayoutBinding::default()
+                .binding(0)
+                .descriptor_type(vk::DescriptorType::SAMPLED_IMAGE)
+                .descriptor_count(paged.pages)
+                .stage_flags(vk::ShaderStageFlags::ALL),
+        ];
+        if paged.blocks {
+            bindings.push(
+                vk::DescriptorSetLayoutBinding::default()
+                    .binding(1)
+                    .descriptor_type(vk::DescriptorType::SAMPLED_IMAGE)
+                    .descriptor_count(1)
+                    .stage_flags(vk::ShaderStageFlags::ALL),
+            );
+        }
+        let per_set = paged.pages + u32::from(paged.blocks);
         unsafe {
             let layout = device.create_descriptor_set_layout(&vk::DescriptorSetLayoutCreateInfo::default().bindings(&bindings), None)?;
-            let sizes = [vk::DescriptorPoolSize { ty: vk::DescriptorType::SAMPLED_IMAGE, descriptor_count: paged.pages * frames as u32 }];
+            let sizes = [vk::DescriptorPoolSize { ty: vk::DescriptorType::SAMPLED_IMAGE, descriptor_count: per_set * frames as u32 }];
             let pool = device.create_descriptor_pool(
                 &vk::DescriptorPoolCreateInfo::default()
                     .pool_sizes(&sizes)
@@ -89,6 +107,9 @@ impl Pages {
                 blank: vk::ImageView::null(),
                 blank_slot: 0,
                 full_logged: false,
+                blocks: None,
+                block_key: None,
+                device_layers: max_layers.max(1),
             })
         }
     }
@@ -116,8 +137,22 @@ impl Pages {
                     .image_info(&info)
             })
             .collect();
+        let one = [info[0]];
+        let block_writes: Vec<_> = self
+            .sets
+            .iter()
+            .filter(|_| self.paged.blocks)
+            .map(|&s| {
+                vk::WriteDescriptorSet::default()
+                    .dst_set(s)
+                    .dst_binding(1)
+                    .dst_array_element(0)
+                    .descriptor_type(vk::DescriptorType::SAMPLED_IMAGE)
+                    .image_info(&one)
+            })
+            .collect();
         // Pages made before (the swapchain's depth) keep their writes, still pending.
-        unsafe { device.update_descriptor_sets(&writes, &[]) };
+        unsafe { device.update_descriptor_sets(&[writes, block_writes].concat(), &[]) };
     }
 
     /// A free slot, or None (logged once) when all are taken. Shaders switch over slots
@@ -189,10 +224,11 @@ impl Pages {
                 .iter()
                 .zip(&infos)
                 .map(|(&(slot, _), info)| {
+                    let (binding, element) = if slot == BLOCK_SLOT { (1, 0) } else { (0, slot) };
                     vk::WriteDescriptorSet::default()
                         .dst_set(set)
-                        .dst_binding(0)
-                        .dst_array_element(slot)
+                        .dst_binding(binding)
+                        .dst_array_element(element)
                         .descriptor_type(vk::DescriptorType::SAMPLED_IMAGE)
                         .image_info(info)
                 })
@@ -224,6 +260,28 @@ impl Pages {
             }
         }
         None
+    }
+
+    /// Layers the block page gets: as many as the handles and the device allow.
+    pub fn block_layers(&self) -> u32 {
+        BLOCK_LAYERS.min(self.device_layers)
+    }
+
+    /// Whether a texture goes in the block page: a block texture (by its label), mipmapped,
+    /// square, of the page's key (the first such texture's), while the page has room.
+    pub fn wants_block(&self, label: &str, key: Key) -> bool {
+        let (w, h, mips, _) = key;
+        self.paged.blocks
+            && label.contains("block/")
+            && mips > 1
+            && w == h
+            && self.block_key.is_none_or(|k| k == key)
+            && self.blocks.as_ref().is_none_or(|p| !p.free.is_empty())
+    }
+
+    /// A handle's slot, the block page's (`BLOCK_SLOT`) for its layers.
+    pub fn slot_of(index: u32) -> u32 {
+        (index >> LAYER_BITS).min(BLOCK_SLOT)
     }
 
     pub fn index(slot: u32, layer: u32) -> u32 {
