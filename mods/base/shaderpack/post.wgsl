@@ -82,6 +82,30 @@ fn motion_blur_keep(p: PostPixel) -> f32 {
     return 1.0 - smoothstep(0.5, 3.0, min(px, 32.0 * p.size.y / 1080.0));
 }
 
+// The same for the depth of field (dof-sharpen, 12-05): the sharpening read the picture from before
+// it too and put back what it blurred (the lens sheet: strong against off, no difference). Its circle
+// of confusion as `post/dof.wgsl` works it out (focal 1.9, f-stop 2.8, focus on the view's middle,
+// at most 15 px of the width); the sharpening gone where it spreads over 3 px.
+fn dof_sharpen_keep(p: PostPixel) -> f32 {
+    if fantasy_opt(OPT_DOF) <= 0.0 || scene.rt.x > 2.5 {
+        return 1.0;
+    }
+    let f = 1.9 / 100.0;
+    let aperture = 1.9 / 2.8;
+    var focus = 100000.0;
+    if post_depth(p, vec2(0.5)) > 0.0 {
+        focus = max(length(post_position(p, vec2(0.5))), 0.05);
+    }
+    focus = max(focus, f * 2.0);
+    var z = 100000.0;
+    if post_depth(p, p.uv) > 0.0 {
+        z = max(length(post_position(p, p.uv)), 0.05);
+    }
+    let k = clamp(look_opt(OPT_DOF_STRENGTH, 1.0), 0.25, 2.0);
+    let coc = min(abs(aperture * f * (z - focus)) / (z * (focus - f)) * k, 15.0 * k / p.size.x) * p.size.x;
+    return 1.0 - smoothstep(0.5, 3.0, coc);
+}
+
 struct VOut {
     @builtin(position) clip: vec4<f32>,
     @location(0) uv: vec2<f32>,
@@ -120,7 +144,7 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
         // (Not path traced plain, `scene.rt.x` 3: the world and the sky left the picture finished as
         // the engine's own shaders do, so it goes to the screen as it is, as with no pack.)
         if (pass_.spare & 1u) == 1u && scene.frame.x > 0.5 && scene.rt.x < 2.5 {
-            SHARPEN_KEEP = motion_blur_keep(px);
+            SHARPEN_KEEP = min(motion_blur_keep(px), dof_sharpen_keep(px));
             if bliss_chain() && !remix_grade() {
                 // Bliss's order: the curve first, then the sharpening on display values.
                 let lit = hdr_light(color.rgb, in.uv, pass_);
@@ -241,14 +265,65 @@ fn fs_pre_taa(in: VOut) -> @location(0) vec4<f32> {
     let px = vec2<i32>(in.clip.xy);
     let color = textureLoad(textures[render_target(pass_.scene)], px, 0);
     // (None path traced plain, `scene.rt.x` 3: the engine's frame has no mist banks.)
-    if scene.frame.x < 0.5 || in_liquid() || !open_sky() || scene.rt.x > 2.5 {
+    if scene.frame.x < 0.5 || in_liquid() || !open_sky() || scene.rt.x > 2.5 || fog_cost() == 6u {
         return color;
     }
     // Debug views 7, 11 and 12 without the fog (11: is a deck under it; 12: the clouds' layers).
     if one_fog_on() && !in_liquid() && look_debug() != 7u && look_debug() != 11u && look_debug() != 12u {
+        // `core:fog_res` 2: the fog marched at half size each way (`fs_pre_taa_half`), brought up by depth.
+        let dbg = look_debug();
+        if pass_.low != 0u && dbg != 3u && dbg != 4u && dbg != 5u {
+            let f = fog_from_half(px, pass_);
+            return vec4(color.rgb * f.a + f.rgb, color.a);
+        }
         return vec4(one_fog(color.rgb, cloud_fog_span(in.uv, view_rel(in.uv, pass_))), color.a);
     }
     return color;
+}
+
+// The one fog at half size each way (`core:fog_res` 2, effects-cost 12-05; Bliss's VL_RENDER_RESOLUTION 0.5,
+// its default, method only): each half-size pixel marched for the top-left pixel of its 2 x 2, rgb what the
+// fog adds and a what it lets through (`one_fog_parts`), for `fs_pre_taa` to bring up by depth. A quarter of
+// the marches; the fog's edges against near things a little softer.
+@fragment
+fn fs_pre_taa_half(in: VOut) -> @location(0) vec4<f32> {
+    look_init();
+    let pass_ = passes[in.pass_index];
+    if scene.frame.x < 0.5 || in_liquid() || !open_sky() || scene.rt.x > 2.5 || fog_cost() == 6u || !one_fog_on() {
+        return vec4(0.0, 0.0, 0.0, 1.0);
+    }
+    let full = vec2<i32>(textureDimensions(textures[render_target(pass_.depth)]));
+    let at = min(vec2<i32>(in.clip.xy) * 2, full - vec2(1));
+    let uv = (vec2<f32>(at) + 0.5) / vec2<f32>(full);
+    return one_fog_parts(cloud_fog_span(uv, view_rel(uv, pass_)));
+}
+
+// The half-size fog at full pixel `px` (Bliss's BilateralUpscale, method only): its own half pixel and the
+// four diagonal to it, each weighed 1 where the world's depth it was marched for is within a tenth of this
+// pixel's (the sky's with the sky's), else 1e-5, so the fog over a near trunk is not the far land's beside it.
+fn fog_from_half(px: vec2<i32>, pass_: Pass) -> vec4<f32> {
+    let half = textures[render_target(pass_.low - 1u)];
+    let hs = vec2<i32>(textureDimensions(half));
+    let dt = textures[render_target(pass_.depth)];
+    let full = vec2<i32>(textureDimensions(dt));
+    let d = textureLoad(dt, px, 0).r;
+    let c = px / 2;
+    var sum = vec4(0.0);
+    var w_sum = 0.0;
+    for (var k = 0; k < 5; k++) {
+        var o = vec2(0, 0);
+        if k == 1 { o = vec2(-1, -1); }
+        if k == 2 { o = vec2(1, -1); }
+        if k == 3 { o = vec2(-1, 1); }
+        if k == 4 { o = vec2(1, 1); }
+        let q = clamp(c + o, vec2(0), hs - vec2(1));
+        let dq = textureLoad(dt, min(q * 2, full - vec2(1)), 0).r;
+        let same = select(abs(dq - d) < 0.1 * d, dq <= 1e-7, d <= 1e-7);
+        let w = select(1e-5, 1.0, same);
+        sum += textureLoad(half, q, 0) * w;
+        w_sum += w;
+    }
+    return sum / w_sum;
 }
 
 // Where the front is only a cloud, the fog marched to what stands behind it (Bliss: its clouds have
