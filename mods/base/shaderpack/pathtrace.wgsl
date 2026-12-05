@@ -645,7 +645,8 @@ fn pt_own_cell(lp: vec3<i32>, world: vec3<f32>, ng: vec3<f32>) -> bool {
 // (a in 1-254), else by its brightness as at 0. The brewing stand's rod (light 1, `_s` alpha 81-110,
 // 0.39) glowed at 1, as bright as a torch's flame, a clipped yellow column with a wide bloom where
 // Remix draws it cream (the storeroom's left table, ptr_16: 1726 clipped pixels against 421); the
-// amethyst, whose `_s` carries no emission, still glows by its brightness (Remix's own gain for it).
+// amethyst, whose `_s` carries no emission, still glows by its brightness (Remix's own gain for it);
+// that fallback fades out below light 5, so the stand's pale feet (no `_s`, light 1) stay dark (ptr_17).
 const OPT_PT_EMIT_REMIX: u32 = 150u;
 // The emission factor of texture `layer` at `uv` under `look_pt_emit_remix` (0 none).
 fn pt_emit_remix_at(layer: u32, uv: vec2<f32>) -> f32 {
@@ -706,9 +707,9 @@ fn pt_glow(world: vec3<f32>, ng: vec3<f32>, albedo: vec3<f32>, layer: u32, uv: v
                 var e = m;
                 if emit > 1.5 {
                     let a = pt_emit_remix_at(layer, uv);
-                    if a > 0.0 {
-                        e = a;
-                    }
+                    // A dim lamp (light under 5: the brewing stand's 1) glows only by its `_s`: Remix
+                    // leaves the stand's pale feet dark; a candle (3) half, the amethyst (5) whole.
+                    e = select(m * smoothstep(1.0, 5.0, lv), a, a > 0.0);
                 }
                 return vec3(remix / exp2(clamp(fantasy_opt(OPT_REMIX_UNITS), -16.0, 16.0)) * e * pt.emissive);
             }
