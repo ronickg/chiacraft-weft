@@ -304,6 +304,12 @@ pub struct Post {
     /// size), which TAA, the upscaler and the effects then read as the world's.
     pre_pipe: Option<PipelineId>,
     pre_target: Option<(TextureId, u32, (u32, u32))>,
+    /// (chiacraft, effects-cost 12-05) The pack's half-size part of that pass (`fs_pre_taa_half`), drawn
+    /// first into its own image at half the world's size each way while `core:fog_res` is 2 (half); the
+    /// pass before TAA then reads it (its entry's `low`: bindless index + 1) in place of its own work:
+    /// chiacraft's one fog marched for a quarter of the pixels and brought up by depth.
+    pre_half_pipe: Option<PipelineId>,
+    pre_half_target: Option<(TextureId, u32, (u32, u32))>,
     behind: Option<([TextureId; 2], [u32; 2], (u32, u32))>,
     copy_params: Vec<BufferId>,
     /// The HDR world's bloom pyramid and exposure: the pack's three passes (down, up, exposure),
@@ -379,6 +385,8 @@ impl Post {
             copy_pipe: None,
             pre_pipe: None,
             pre_target: None,
+            pre_half_pipe: None,
+            pre_half_target: None,
             behind: None,
             copy_params: Vec::new(),
             bloom_pipes: None,
@@ -617,6 +625,25 @@ impl Post {
                         motion: false,
                     })
                     .ok();
+                // Its half-size part (`fs_pre_taa_half`, chiacraft); most packs have none.
+                let pre_half = if s.module.entry_points.iter().any(|e| e.name == "fs_pre_taa_half") {
+                    gpu.create_pipeline(&PipelineDesc {
+                        label: "post pre taa half",
+                        shader: &s,
+                        vertex: "vs",
+                        fragment: Some("fs_pre_taa_half"),
+                        color: Some(Format::Rgba16Float),
+                        depth: None,
+                        blend: Blend::None,
+                        cull_back: false,
+                        topology: Topology::Triangles,
+                        motion: false,
+                    })
+                    .ok()
+                } else {
+                    None
+                };
+                let pre = (pre, pre_half);
                 // The last pass onto the screen, from the HDR world.
                 let last = if hdr() {
                     Some(
@@ -679,7 +706,10 @@ impl Post {
             });
         match made {
             Ok((p, copy, slots, low, low_slots, last, bloom, pre)) => {
-                if let Some(old) = std::mem::replace(&mut self.pre_pipe, pre) {
+                if let Some(old) = std::mem::replace(&mut self.pre_pipe, pre.0) {
+                    gpu.destroy_pipeline(old);
+                }
+                if let Some(old) = std::mem::replace(&mut self.pre_half_pipe, pre.1) {
                     gpu.destroy_pipeline(old);
                 }
                 if let Some(old) = std::mem::replace(&mut self.bloom_pipes, bloom) {
@@ -1006,6 +1036,7 @@ impl Post {
         // The pack's pass before TAA (`fs_pre_taa`), while the ground map is on: its image is this
         // frame's world from here on, for TAA, the upscaler and the effects.
         let mut pre_entry: Option<(Pass, TextureId)> = None;
+        let mut pre_half_entry: Option<(Pass, TextureId)> = None;
         if let (Some(_), true) = (self.pre_pipe, crate::settings::ground_map()) {
             let (w, h) = (frame.width.max(1), frame.height.max(1));
             if self.pre_target.is_none_or(|t| t.2 != (w, h)) {
@@ -1019,10 +1050,35 @@ impl Post {
                 self.pre_target = Some((t, gpu.texture_index(t), (w, h)));
             }
             let (t, ti, _) = self.pre_target.unwrap();
-            pre_entry = Some((Pass { scene: world_idx, slot: 0, time, size: [w as f32, h as f32], depth, ..Pass::default() }, t));
+            // Its half-size part first, while `core:fog_res` asks for it (chiacraft).
+            let mut low = 0;
+            if let (Some(_), true) = (self.pre_half_pipe, crate::settings::fog_half()) {
+                let (hw, hh) = (w.div_ceil(2), h.div_ceil(2));
+                if self.pre_half_target.is_none_or(|t| t.2 != (hw, hh)) {
+                    if let Some((old, ..)) = self.pre_half_target.take() {
+                        gpu.destroy_texture(old);
+                    }
+                    let t = gpu.create_texture(
+                        &TextureDesc { width: hw, height: hh, mips: 1, format: Format::Rgba16Float, render_target: true },
+                        "post pre taa half",
+                    );
+                    self.pre_half_target = Some((t, gpu.texture_index(t), (hw, hh)));
+                }
+                let (ht, hti, _) = self.pre_half_target.unwrap();
+                pre_half_entry = Some((Pass { scene: world_idx, slot: 0, time, size: [hw as f32, hh as f32], depth, ..Pass::default() }, ht));
+                low = hti + 1;
+            } else if let Some((old, ..)) = self.pre_half_target.take() {
+                gpu.destroy_texture(old);
+            }
+            pre_entry = Some((Pass { scene: world_idx, slot: 0, time, size: [w as f32, h as f32], depth, low, ..Pass::default() }, t));
             (world_tex, world_idx) = (t, ti);
-        } else if let Some((old, ..)) = self.pre_target.take() {
-            gpu.destroy_texture(old);
+        } else {
+            if let Some((old, ..)) = self.pre_target.take() {
+                gpu.destroy_texture(old);
+            }
+            if let Some((old, ..)) = self.pre_half_target.take() {
+                gpu.destroy_texture(old);
+            }
         }
         // Temporal anti-aliasing first: this frame's world gathered into the picture so far, which
         // all after it read in the world's place (`src`): the bloom, the half-size parts and the
@@ -1447,14 +1503,27 @@ impl Post {
             }
         }
         // Temporal anti-aliasing's entries last, kept whatever else is cut, and the pass before it.
-        passes.truncate(MAX_PASSES - taa_entries.len() - pre_entry.is_some() as usize);
+        passes.truncate(MAX_PASSES - taa_entries.len() - pre_entry.is_some() as usize - pre_half_entry.is_some() as usize);
         let first_taa = passes.len();
         passes.extend(taa_entries);
+        let pre_half_draw = pre_half_entry.map(|(entry, target)| {
+            passes.push(entry);
+            (target, (passes.len() - 1) as u32)
+        });
         let pre_draw = pre_entry.map(|(entry, target)| {
             passes.push(entry);
             (target, (passes.len() - 1) as u32)
         });
         gpu.mapped(buf)[..passes.len() * size_of::<Pass>()].copy_from_slice(bytemuck::cast_slice(&passes));
+        if let (Some((target, entry)), Some(half)) = (pre_half_draw, self.pre_half_pipe) {
+            list.push(Cmd::BeginPass { motion: None, color: Some((Target::Texture(target), None)), depth: None });
+            list.pipeline(half);
+            list.bind(crate::gpu_layout::bind::post::PASSES, buf);
+            list.bind(crate::gpu_layout::bind::post::SCENE, scene);
+            list.push(Cmd::Draw { vertices: 3, instances: 1, first_vertex: 0, first_instance: entry });
+            list.push(Cmd::EndPass);
+            crate::diag::probe(list, "pre_taa_half");
+        }
         if let (Some((target, entry)), Some(pre)) = (pre_draw, self.pre_pipe) {
             list.push(Cmd::BeginPass { motion: None, color: Some((Target::Texture(target), None)), depth: None });
             list.pipeline(pre);
@@ -1577,6 +1646,9 @@ pub(crate) fn warm_descs((s, low): &(Shader, bool)) -> Vec<PipelineDesc<'_>> {
     }
     if has("fs_pre_taa") {
         out.push(desc("post pre taa", "fs_pre_taa", world_format(), None));
+    }
+    if has("fs_pre_taa_half") {
+        out.push(desc("post pre taa half", "fs_pre_taa_half", Format::Rgba16Float, None));
     }
     if hdr()
         && ["fs_bloom_down", "fs_bloom_up", "fs_exposure"]

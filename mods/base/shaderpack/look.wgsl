@@ -5627,7 +5627,10 @@ fn fog_march_parts(dir: vec3<f32>, span: f32, jitter: f32, sun: vec3<f32>, sky_f
     }
     return FogParts(gained + air, air_k, seen, air_grey);
 }
-fn one_fog(c: vec3<f32>, rel: vec3<f32>) -> vec3<f32> {
+// `one_fog`'s fog alone, for any picture behind it: rgb what it adds, a what it lets through (the picture
+// `c` comes out c x a + rgb; the cave's fog, added to `c` before, is in rgb, dimmed as it was). Apart, so its
+// half-size march (`fs_pre_taa_half`, `core:fog_res` 2) can be brought up to the full picture by depth.
+fn one_fog_parts(rel: vec3<f32>) -> vec4<f32> {
     let dist = length(rel);
     let dir = rel / max(dist, 1e-4);
     let eye = scene.eye.xyz;
@@ -5650,28 +5653,12 @@ fn one_fog(c: vec3<f32>, rel: vec3<f32>) -> vec3<f32> {
     let span = select(dist, sky_march_span(), is_sky);
     let f = fog_march(dir, span, jitter, sun, fog_sky, p.ambient, eye_k, true);
     let through = f.a;
-    // Debug views (`base:look_debug`): 3 the fog's and the air's opacity (1 - their transmittance)
-    // in grey; 4 the hour's fog weights (red morning, green evening, blue night); 5 the
-    // cloudy fog's body at the surface, unworn (red) beside the fog's density there x 8 (green).
-    let dbg = look_debug();
-    if dbg == 3u {
-        return vec3(1.0 - through);
-    }
-    if dbg == 4u {
-        let w = fog_hour_weights();
-        return vec3(w.x, w.z, w.w);
-    }
-    if dbg == 5u {
-        let q = eye + rel - fog_drift();
-        let body = clamp((0.4 - noise3(q / vec3(36.0, 18.0, 36.0))) * 2.0, 0.0, 1.0);
-        return vec3(body, bliss_fog_density(eye + rel) * 8.0, 0.0);
-    }
     // Bliss's cave fog (composite3's CAVE_FOG, method only), over the picture before the fog: its
     // colour (0.1, 0.2, 0.5) in its units (ours x BLISS_UNITS), none at the eye and all at the render
     // distance by 1 - (1 - (1 - d / far)^2)^2 (Ronald's CaveFogFallOff 2), and mostly looking down
     // (exp(-7 (y / 2 + 1 / 2))), x how much the eye is in a cave.
     let cave = cave_k();
-    var lit = c;
+    var lit = vec3(0.0);
     if cave > 0.0 {
         // (Was 1 - (1 - (1 - near)^2)^2: full at the eye and none far off, inverted against
         // composite3.fsh:384; gap table #12, 11-26.)
@@ -5680,7 +5667,31 @@ fn one_fog(c: vec3<f32>, rel: vec3<f32>) -> vec3<f32> {
         let look = exp(-7.0 * clamp(dir.y * 0.5 + 0.5, 0.0, 1.0)) * 0.999 + 0.001;
         lit += vec3(0.1, 0.2, 0.5) / BLISS_UNITS * k * look * cave;
     }
-    return lit * through + f.rgb;
+    return vec4(lit * through + f.rgb, through);
+}
+fn one_fog(c: vec3<f32>, rel: vec3<f32>) -> vec3<f32> {
+    let dbg = look_debug();
+    if dbg == 3u || dbg == 4u || dbg == 5u {
+        let eye = scene.eye.xyz;
+        let through = one_fog_parts(rel).a;
+        // Debug views (`base:look_debug`): 3 the fog's and the air's opacity (1 - their transmittance)
+        // in grey; 4 the hour's fog weights (red morning, green evening, blue night); 5 the
+        // cloudy fog's body at the surface, unworn (red) beside the fog's density there x 8 (green).
+        if dbg == 3u {
+            return vec3(1.0 - through);
+        }
+        if dbg == 4u {
+            let w = fog_hour_weights();
+            return vec3(w.x, w.z, w.w);
+        }
+        if dbg == 5u {
+            let q = eye + rel - fog_drift();
+            let body = clamp((0.4 - noise3(q / vec3(36.0, 18.0, 36.0))) * 2.0, 0.0, 1.0);
+            return vec3(body, bliss_fog_density(eye + rel) * 8.0, 0.0);
+        }
+    }
+    let q = one_fog_parts(rel);
+    return c * q.a + q.rgb;
 }
 
 // The mist as a volume (`client::froxels`, `core:froxels`): the view cut into cells an eighth of

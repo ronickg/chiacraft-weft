@@ -453,6 +453,12 @@ pub fn froxels() -> bool {
     number("core:froxels") != 0.0
 }
 
+/// The pack's pass before TAA at half size each way (`core:fog_res` 2; 1 full, as made), live (chiacraft:
+/// the one fog's march, effects-cost 12-05).
+pub fn fog_half() -> bool {
+    number("core:fog_res") >= 2.0
+}
+
 /// The ground's height about the camera for packs (`client::ground_map`), live.
 pub fn ground_map() -> bool {
     number("core:ground_map") != 0.0

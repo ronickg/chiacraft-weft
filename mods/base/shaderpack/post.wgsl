@@ -225,9 +225,60 @@ fn fs_pre_taa(in: VOut) -> @location(0) vec4<f32> {
     }
     // Debug views 7, 11 and 12 without the fog (11: is a deck under it; 12: the clouds' layers).
     if one_fog_on() && !in_liquid() && look_debug() != 7u && look_debug() != 11u && look_debug() != 12u {
+        // `core:fog_res` 2: the fog marched at half size each way (`fs_pre_taa_half`), brought up by depth.
+        let dbg = look_debug();
+        if pass_.low != 0u && dbg != 3u && dbg != 4u && dbg != 5u {
+            let f = fog_from_half(px, pass_);
+            return vec4(color.rgb * f.a + f.rgb, color.a);
+        }
         return vec4(one_fog(color.rgb, cloud_fog_span(in.uv, view_rel(in.uv, pass_))), color.a);
     }
     return color;
+}
+
+// The one fog at half size each way (`core:fog_res` 2, effects-cost 12-05; Bliss's VL_RENDER_RESOLUTION 0.5,
+// its default, method only): each half-size pixel marched for the top-left pixel of its 2 x 2, rgb what the
+// fog adds and a what it lets through (`one_fog_parts`), for `fs_pre_taa` to bring up by depth. A quarter of
+// the marches; the fog's edges against near things a little softer.
+@fragment
+fn fs_pre_taa_half(in: VOut) -> @location(0) vec4<f32> {
+    look_init();
+    let pass_ = passes[in.pass_index];
+    if scene.frame.x < 0.5 || in_liquid() || !open_sky() || scene.rt.x > 2.5 || fog_cost() == 6u || !one_fog_on() {
+        return vec4(0.0, 0.0, 0.0, 1.0);
+    }
+    let full = vec2<i32>(textureDimensions(textures[render_target(pass_.depth)]));
+    let at = min(vec2<i32>(in.clip.xy) * 2, full - vec2(1));
+    let uv = (vec2<f32>(at) + 0.5) / vec2<f32>(full);
+    return one_fog_parts(cloud_fog_span(uv, view_rel(uv, pass_)));
+}
+
+// The half-size fog at full pixel `px` (Bliss's BilateralUpscale, method only): its own half pixel and the
+// four diagonal to it, each weighed 1 where the world's depth it was marched for is within a tenth of this
+// pixel's (the sky's with the sky's), else 1e-5, so the fog over a near trunk is not the far land's beside it.
+fn fog_from_half(px: vec2<i32>, pass_: Pass) -> vec4<f32> {
+    let half = textures[render_target(pass_.low - 1u)];
+    let hs = vec2<i32>(textureDimensions(half));
+    let dt = textures[render_target(pass_.depth)];
+    let full = vec2<i32>(textureDimensions(dt));
+    let d = textureLoad(dt, px, 0).r;
+    let c = px / 2;
+    var sum = vec4(0.0);
+    var w_sum = 0.0;
+    for (var k = 0; k < 5; k++) {
+        var o = vec2(0, 0);
+        if k == 1 { o = vec2(-1, -1); }
+        if k == 2 { o = vec2(1, -1); }
+        if k == 3 { o = vec2(-1, 1); }
+        if k == 4 { o = vec2(1, 1); }
+        let q = clamp(c + o, vec2(0), hs - vec2(1));
+        let dq = textureLoad(dt, min(q * 2, full - vec2(1)), 0).r;
+        let same = select(abs(dq - d) < 0.1 * d, dq <= 1e-7, d <= 1e-7);
+        let w = select(1e-5, 1.0, same);
+        sum += textureLoad(half, q, 0) * w;
+        w_sum += w;
+    }
+    return sum / w_sum;
 }
 
 // Where the front is only a cloud, the fog marched to what stands behind it (Bliss: its clouds have

@@ -116,6 +116,9 @@ const TABLE: &[(&str, f64, f64, f64, f64, f64, f64)] = &[
     ("bloom", 2.0, 0.0, 0.16, f64::NAN, f64::NAN, f64::NAN),
     // Full-size clouds over half-size (cloud_res 2 is the half, the row's cheapest).
     ("cloud_res", 1.0, 0.35, 1.63, f64::NAN, f64::NAN, f64::NAN),
+    // The one fog's march at full size over half (fog_res 2 is the half, the row's cheapest; effects-cost 12-05,
+    // to be measured: the 3060's whole march is 4.6-5.7 ms at Medium, fx_lap1).
+    ("fog_res", 1.0, f64::NAN, f64::NAN, f64::NAN, f64::NAN, f64::NAN),
     ("cloud_shadows", 1.0, 0.21, 2.02, f64::NAN, f64::NAN, f64::NAN),
     ("leaf_holes", 1.0, 0.03, 0.15, f64::NAN, f64::NAN, f64::NAN),
     ("far_detail", 3.0, 0.03, 0.11, f64::NAN, f64::NAN, f64::NAN),
