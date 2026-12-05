@@ -26,7 +26,16 @@ pub(super) struct Entry {
 
 impl Entry {
     #[allow(clippy::too_many_arguments)]
-    pub(super) fn new(dir: &Path, dim: u32, seed: u64, key: TileKey, terrain: u64, columns: u64, cells: bool, form: (bool, bool)) -> Self {
+    pub(super) fn new(
+        dir: &Path,
+        dim: u32,
+        seed: u64,
+        key: TileKey,
+        terrain: u64,
+        columns: u64,
+        cells: bool,
+        form: (bool, bool, bool),
+    ) -> Self {
         let mut hash = DefaultHasher::new();
         (dim, seed, key).hash(&mut hash);
         let address = hash.finish();
@@ -37,7 +46,7 @@ impl Entry {
         // column wide shared one entry wherever their column hashes matched. And (lod-ab fb1) an
         // imported world's tiles have no far forest of ours (`imported`). And (lod-ab step 2)
         // `form`: `core:lod_crowns`, which changes merged cells' trees, and `core:lod_leaf_table`,
-        // how far leaves carry their tint.
+        // how far leaves carry their tint; and (worldpass) `core:lod_cull_filled`.
         (VERSION, MESHER, terrain, columns, cells, super::imported(dim), form).hash(&mut hash);
         Self { path: dir.join(format!("{slot:03x}")), alternate: dir.join(format!("{other:03x}")), signature: hash.finish() }
     }

@@ -1578,7 +1578,8 @@ fn mesh(
     if cells {
         add_cells(&mut parts[ALWAYS], &mut lo, &mut hi, c, key, words, columns, &h, &face_of, &terrain.ctm);
     } else {
-        add_structures(&mut parts[ALWAYS], &mut lo, &mut hi, c, key, words, columns, generated.as_ref(), &h, &face_of, &terrain.ctm);
+        src[quad_src::FILLED] =
+            add_structures(&mut parts[ALWAYS], &mut lo, &mut hi, c, key, words, columns, generated.as_ref(), &h, &face_of, &terrain.ctm);
     }
     src[quad_src::CELLS] = (parts[ALWAYS].len() - before_cells) as u32;
     {
@@ -1603,6 +1604,7 @@ fn mesh(
         // records that takes is counted with it off too (`box-row`).
         let runs = box_runs(&parts[ALWAYS][before_cells..]);
         src[quad_src::BOX_ROW] = (parts[ALWAYS].len() - before_cells - runs.len()) as u32;
+        src[quad_src::BOX_2D] = box_columns(&runs);
         if box_runs_on() {
             parts[ALWAYS].truncate(before_cells);
             parts[ALWAYS].extend(runs);
@@ -1668,9 +1670,28 @@ mod quad_src {
     pub const ROW: usize = 10;
     /// Of `BOXES`: ones a run along the row takes into the one before (`box_runs`, farcost C1).
     pub const BOX_ROW: usize = 11;
-    pub const N: usize = 12;
-    pub const NAMES: [&str; N] =
-        ["raw", "tops", "walls", "beside", "surface", "cells", "plants", "forest", "boxes", "leaves", "row-mergeable", "box-row"];
+    /// Faces touching a far leaf block drawn whole (`add_structures`, `core:lod_cull_filled`), taken
+    /// out or not.
+    pub const FILLED: usize = 12;
+    /// Of the records after `box_runs`: ones a second pass across the rows would take (`box_columns`).
+    pub const BOX_2D: usize = 13;
+    pub const N: usize = 14;
+    pub const NAMES: [&str; N] = [
+        "raw",
+        "tops",
+        "walls",
+        "beside",
+        "surface",
+        "cells",
+        "plants",
+        "forest",
+        "boxes",
+        "leaves",
+        "row-mergeable",
+        "box-row",
+        "filled-touching",
+        "box-2d",
+    ];
 
     static MAP: Mutex<Option<FxHashMap<TileKey, [u32; N]>>> = Mutex::new(None);
 
@@ -1872,6 +1893,33 @@ fn box_runs(records: &[[u32; 4]]) -> Vec<[u32; 4]> {
         .collect()
 }
 
+/// chiacraft (worldpass, 12-05, measurement only): of `runs` (`box_runs`' records), how many a
+/// second pass across the rows would take into the one before: the same record but one further on
+/// across (z for tops and bottoms, y for walls). Voxy merges a face layer in both directions this
+/// way (`ScanMesher2D`); counted before it is built.
+fn box_columns(runs: &[[u32; 4]]) -> u32 {
+    use crate::gpu_layout::lod_face as l;
+    let boxed = |r: &[u32; 4]| r[0] >> l::PARTIAL_SHIFT & 1 != 0;
+    let all: rustc_hash::FxHashSet<[u32; 4]> = runs.iter().filter(|r| boxed(r)).copied().collect();
+    all.iter()
+        .filter(|r| {
+            let dir = (r[0] >> l::DIR_SHIFT) & crate::gpu_layout::face::DIR_MASK;
+            let mut b = **r;
+            if dir == 2 || dir == 3 {
+                let z = (r[0] >> l::Z_SHIFT) & l::POS_MASK;
+                if z == 0 {
+                    return false;
+                }
+                b[0] = r[0] & !(l::POS_MASK << l::Z_SHIFT) | (z - 1) << l::Z_SHIFT;
+            } else {
+                let y = r[2] & 0xFFFF;
+                b[2] = r[2] & !0xFFFF | (y.wrapping_sub(1) & 0xFFFF);
+            }
+            all.contains(&b)
+        })
+        .count() as u32
+}
+
 /// chiacraft (farcost C1): `core:lod_box_runs`, on unless set off.
 fn box_runs_on() -> bool {
     config::try_by_name("core:lod_box_runs").is_none_or(|id| config::get(id) != 0.0)
@@ -2034,7 +2082,7 @@ fn add_structures(
     h: &[[i32; GRID]; GRID],
     face_of: &impl Fn(u32, usize) -> (u32, u32),
     ctm: &super::ctm::Ctm,
-) {
+) -> u32 {
     let s = 1 << key.level;
     let scale = key.scale();
     let origin = key.origin();
@@ -2052,11 +2100,39 @@ fn add_structures(
     }
     let (cx, cz) = (x0 + CELLS * s / 2, z0 + CELLS * s / 2);
     here.sort_by_key(|p| (p.x - cx).abs() + (p.y - cz).abs());
-    let hides = |block: u32, by: &Span| super::mesher::face_hidden(c, ctm, block, by.block);
     let leaves = c.components.id("leaves");
+    // chiacraft (worldpass, 12-05): a far leaf block is drawn whole (`FILLED_LEAVES`, no cut-out
+    // texels), so any face touching one is never seen, though the cubes' fancy leaves
+    // (`core:mc_leaves`) keep the faces between leaves. Taken out (`core:lod_cull_filled`): in its
+    // own column, and beside only within the tile (another tile may draw that column at another
+    // level or not at all). `cut` counts them, taken or not, for the quad sources line.
+    let cull_filled = cull_filled();
+    let filled_of = std::cell::RefCell::new(rustc_hash::FxHashMap::<u32, bool>::default());
+    let filled = |b: u32| {
+        *filled_of.borrow_mut().entry(b).or_insert_with(|| {
+            let st = &c.states[b as usize];
+            st.layer != weft_abi::RenderLayer::Translucent
+                && leaves.is_some_and(|tag| c.components.has(crate::components::BLOCK, b, tag))
+                && (st.model != BlockModel::Boxes || {
+                    let boxes = model_boxes(st);
+                    boxes.len() == 1 && boxes[0].0 == [0; 3] && boxes[0].1 == [16; 3]
+                })
+        })
+    };
+    let cut = std::cell::Cell::new(0u32);
+    let hides = |block: u32, by: &Span, near: bool| {
+        if super::mesher::face_hidden(c, ctm, block, by.block) {
+            return true;
+        }
+        if near && filled(by.block) {
+            cut.set(cut.get() + 1);
+            return cull_filled;
+        }
+        false
+    };
     for p in here {
         if out.len() >= MAX_QUADS {
-            return;
+            return cut.get();
         }
         let Some(col) = columns.get(&p) else { continue };
         let (i, j) = ((p.x - x0) / s, (p.y - z0) / s);
@@ -2102,14 +2178,14 @@ fn add_structures(
                                             || col
                                                 .spans
                                                 .iter()
-                                                .any(|s| s.bottom <= y - 1 && s.top >= y - 1 && hides(block, s))
+                                                .any(|s| s.bottom <= y - 1 && s.top >= y - 1 && hides(block, s, true))
                                     }
                                     3 => {
                                         (y <= ground && mx[1] == 16)
                                             || col
                                                 .spans
                                                 .iter()
-                                                .any(|s| s.bottom <= top + 1 && s.top >= top + 1 && hides(block, s))
+                                                .any(|s| s.bottom <= top + 1 && s.top >= top + 1 && hides(block, s, true))
                                     }
                                     _ => {
                                         let (dx, dz) = [(-1, 0), (1, 0), (0, 0), (0, 0), (0, -1), (0, 1)][dir];
@@ -2119,7 +2195,7 @@ fn add_structures(
                                         (hide != i32::MIN && top <= hide)
                                             || beside
                                                 .iter()
-                                                .any(|s| s.bottom <= y && s.top >= top && hides(block, s))
+                                                .any(|s| s.bottom <= y && s.top >= top && hides(block, s, inside(np)))
                                     }
                                 };
                             if hidden {
@@ -2175,7 +2251,7 @@ fn add_structures(
                 if !col
                     .spans
                     .iter()
-                    .any(|s| s.bottom == span_hi + 1 && hides(block, s))
+                    .any(|s| s.bottom == span_hi + 1 && hides(block, s, true))
                 {
                     let (tex, tint) = face_of(block, 3);
                     out.push(quad(3, lx, span_hi, lz, (1, 1, 1), tex, tint, biome, ao_bits(h, i, j, 3, span_hi), light, scale));
@@ -2183,7 +2259,7 @@ fn add_structures(
                 let held = col
                     .spans
                     .iter()
-                    .any(|s| s.top + 1 == bottom && hides(block, s));
+                    .any(|s| s.top + 1 == bottom && hides(block, s, true));
                 if !held && bottom > ground + 1 {
                     let (tex, tint) = face_of(block, 2);
                     out.push(quad(2, lx, bottom, lz, (1, 1, 1), tex, tint, biome, ao_bits(h, i, j, 2, bottom), light, scale));
@@ -2192,7 +2268,12 @@ fn add_structures(
                     let (tex, tint) = face_of(block, dir);
                     let np = IVec2::new(p.x + dx, p.y + dz);
                     let beside = columns.get(&np).map_or(&[][..], |n| n.spans.as_slice());
-                    let mut cover: Vec<Span> = beside.iter().copied().filter(|s| hides(block, s)).collect();
+                    let near = inside(np);
+                    let mut cover: Vec<Span> = beside
+                        .iter()
+                        .copied()
+                        .filter(|s| hides(block, s, near))
+                        .collect();
                     let n_top = skirt_hi((np.x - x0).div_euclid(s), (np.y - z0).div_euclid(s));
                     if n_top != i32::MIN {
                         cover.push(Span { bottom: n_top.saturating_sub(4096), top: n_top, block: 0, light: 0 });
@@ -2206,10 +2287,16 @@ fn add_structures(
             *lo = (*lo).min(bottom);
             *hi = (*hi).max(span_hi + 1);
             if out.len() >= MAX_QUADS {
-                return;
+                return cut.get();
             }
         }
     }
+    cut.get()
+}
+
+/// chiacraft (worldpass, 12-05): `core:lod_cull_filled`, on unless set off.
+pub(crate) fn cull_filled() -> bool {
+    config::try_by_name("core:lod_cull_filled").is_none_or(|id| config::get(id) != 0.0)
 }
 
 /// chiacraft: merged cells' spans (`merge`, `core:lod_merge`), each a box a whole cell wide
@@ -2587,7 +2674,7 @@ pub struct Lod {
     /// they changed, so a tile made from older ones keeps nothing stale.
     merged: Arc<merge::Merged>,
     /// chiacraft (lod-ab step 2): `core:lod_merge` and `core:lod_crowns` as tiles were last made.
-    mesh_form: Option<(bool, bool, bool, bool)>,
+    mesh_form: Option<(bool, bool, bool, bool, bool)>,
     columns_version: u64,
     /// chiacraft: the cubes' reach (camera column, half width in blocks): merged cells are drawn
     /// only in tiles wholly past it (`wants_cells`), and the tiles made with or without them.
@@ -3081,9 +3168,11 @@ impl Lod {
         // chiacraft (lod-ab step 2): a setting that changes far tiles' meshes (`core:lod_merge`,
         // `core:lod_crowns`, `core:lod_leaf_table`) makes every tile again on its own; before, `lod_merge` took effect only
         // as tiles crossed the cubes' reach, so a still camera kept the old ones (fb1).
-        let form = (merge_on(), merge::crowns_on(), leaf_table(), box_runs_on());
+        let form = (merge_on(), merge::crowns_on(), leaf_table(), box_runs_on(), cull_filled());
         if self.mesh_form.is_some_and(|f| f != form) {
-            log::info!("lod: far tiles' settings changed (merge, crowns, leaf table, box runs) {form:?}: every tile made again");
+            log::info!(
+                "lod: far tiles' settings changed (merge, crowns, leaf table, box runs, cull filled) {form:?}: every tile made again"
+            );
             self.merged.clear();
             self.stale.extend(self.ready.keys().copied());
             self.stale.extend(self.pending.iter().copied());
@@ -4585,7 +4674,8 @@ impl Lod {
                     edit.spec(content()).hash(&mut hash);
                 }
                 let edits_hash = if edits.is_empty() { column_hash } else { hash.finish() };
-                let mut cache = cache::Entry::new(&dir, dim, seed, key, terrain.signature, edits_hash, cells, (crowns, leaf_table()));
+                let mut cache =
+                    cache::Entry::new(&dir, dim, seed, key, terrain.signature, edits_hash, cells, (crowns, leaf_table(), cull_filled()));
                 let loaded = cache.load(key);
                 timing::stamp(key, timing::Stage::Cached);
                 if let Some(mesh) = loaded {

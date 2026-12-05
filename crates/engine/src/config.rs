@@ -698,6 +698,11 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
         // (`client::lod::box_runs`: a run of up to 16 cells in the box record); off, one a cell, as
         // before. The same picture with fewer quads. Far tiles made again on a change.
         number("core:lod_box_runs", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
+        // chiacraft (worldpass, 12-05): faces touching a far leaf block (drawn whole, no cut-out
+        // texels) left out of the finest far tiles (`client::lod::add_structures`): the faces
+        // between leaves the cubes' fancy leaves keep. The same picture with fewer quads; off, kept
+        // as before. Far tiles made again on a change.
+        number("core:lod_cull_filled", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
         // chiacraft: MB of saved far columns held in memory, the rest paged to a swap file
         // (`server::lod_store`); 0 holds them all. Taken when a world's columns arrive.
         number("core:lod_memory", ck::INT, if phone { 128.0 } else { 512.0 }, 0.0, 16384.0, 64.0),
