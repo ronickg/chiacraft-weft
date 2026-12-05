@@ -216,6 +216,11 @@ pub struct DimTops {
     index_hash: u64,
     /// chiacraft: what the index depends on besides the runs (`index_key`).
     pub index_key: u64,
+    /// chiacraft (lodjoin, 12-05): `index_key` not worked out yet: the dimension had no saved index
+    /// when the world opened, so its key waits for the first index write (`key_wanted`). Worked out
+    /// at the open, a generated dimension's 64 sample columns built its terrain from cold: 2 s each
+    /// for dimensions 0 and 2 of the imported hv7imp, every join (lfs_b8).
+    pub index_key_pending: bool,
     /// chiacraft (test only): an imported world's cubes (`saved_imported`): our scatter
     /// (impostor trees) was never put there, so its starts are not looked for.
     imported: bool,
@@ -1871,6 +1876,11 @@ impl DimTops {
     /// 208,000 chunks). Like the runs, one file per region (`i.<x>.<z>.bin`), only those that
     /// changed; and `index.bin`, naming them with the runs and content they were worked out
     /// from, written last. Written when whole (not while a rebuild runs); by world ids.
+    /// chiacraft (lodjoin): whether the next `write_index` needs `index_key` worked out first.
+    pub fn key_wanted(&self) -> bool {
+        self.index_key_pending && matches!(self.rebuild, Rebuild::Ready)
+    }
+
     pub fn write_index(&mut self, dir: &Path, world_id: &mut impl FnMut(u32) -> u32) {
         if !matches!(self.rebuild, Rebuild::Ready) {
             return;
