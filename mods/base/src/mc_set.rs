@@ -493,7 +493,8 @@ fn trapdoors(r: &mut Registry) {
 
 /// Minecraft's rail (batch 4: 18,699 in the RTX demo world), its `shape` Minecraft's own so an
 /// imported rail keeps it: flat straight and curved pieces (`rail`, `rail_corner`), and slopes one
-/// block up toward the side named. Powered, detector and activator rails import as it for now. No
+/// block up toward the side named. Detector and activator rails import as it for now (powered ones as
+/// `powered_rail`, below). No
 /// carts ride it yet: a block to see.
 pub const RAIL_SHAPES: [&str; 10] = [
     "north_south",
@@ -542,6 +543,40 @@ fn rails(r: &mut Registry) {
         })
         .texture("rail")
         .tab(&crate::tabs::BUILDING);
+
+    // Minecraft's powered rail: gold rails and a redstone stripe, straight or sloped only, red and
+    // lit (`powered_rail_on_e`, look_glow_core under the Bliss look) while `power` is on, as Bliss
+    // draws it (Manager 12-05; the RTX showcase's 34 powered ones read unlit as plain rails). It
+    // follows the power around it; it does not yet pass power on to the next rails, and no cart rides it.
+    r.block(Block::generated("powered_rail".to_string()))
+        .signal_sink()
+        .sound_group("metal")
+        .hardness(0.7)
+        .cutout()
+        .not_solid()
+        .prop("shape", &RAIL_SHAPES[..6])
+        .prop("power", ["off", "on"])
+        .states(|p, s| {
+            let shape = p.get("shape");
+            let texture = if p.is("power", "on") { "powered_rail_on" } else { "powered_rail" };
+            let front = match shape {
+                "north_south" | "ascending_north" => Dir::North,
+                "east_west" | "ascending_east" => Dir::East,
+                "ascending_south" => Dir::South,
+                _ => Dir::West,
+            };
+            let top = (texture, [0.0, 0.0, 16.0, 16.0]);
+            let s = if shape.starts_with("ascending") {
+                s.model_box_faces([0.0, 7.95, -3.31], [16.0, 8.0, 19.31], [NO, NO, NO, top, NO, NO])
+                    .tilted([8.0, 8.0, 8.0], Dir::East, 45.0)
+            } else {
+                s.model_box_faces([0.0, 0.0, 0.0], [16.0, 1.0, 16.0], [NO, NO, NO, top, NO, NO])
+            };
+            s.hitbox([0.0, 0.0, 0.0], [16.0, 2.0, 16.0])
+                .orientation(Orientation::new(Dir::Down, front))
+        })
+        .texture("powered_rail")
+        .tab(&crate::tabs::REDSTONE);
 }
 
 /// Batch 5, Minecraft's corals the RTX demo world grows (about 10,000 plants and fans that were
@@ -1850,10 +1885,12 @@ mod tests {
                 assert!(tex.join(format!("{t}.png")).exists(), "no texture {t}");
             }
         }
-        for t in ["rail", "rail_corner"] {
+        for t in ["rail", "rail_corner", "powered_rail", "powered_rail_on", "powered_rail_on_e"] {
             assert!(tex.join(format!("{t}.png")).exists(), "no texture {t}");
         }
-        assert!(en.contains("block.base.rail =") && ru.contains("block.base.rail ="), "rail: no name");
+        for n in ["rail", "powered_rail"] {
+            assert!(en.contains(&format!("block.base.{n} =")) && ru.contains(&format!("block.base.{n} =")), "{n}: no name");
+        }
         for k in crate::doors::MC_DOORS {
             assert!(en.contains(&format!("block.base.{k}_door =")) && ru.contains(&format!("block.base.{k}_door =")), "{k}_door: no name");
             assert!(tex.join(format!("door_{k}.png")).exists(), "no texture door_{k}");

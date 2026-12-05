@@ -2582,6 +2582,7 @@ block.base.weathered_copper_trapdoor = Weathered Copper Trapdoor
 block.base.oxidized_copper_trapdoor = Oxidized Copper Trapdoor
 # Minecraft's building set (mc_set.rs)
 block.base.rail = Rail
+block.base.powered_rail = Powered Rail
 # Minecraft's building set (mc_set.rs)
 block.base.sea_pickle = Sea Pickle
 block.base.big_dripleaf = Big Dripleaf
