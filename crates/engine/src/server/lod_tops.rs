@@ -201,6 +201,9 @@ pub struct DimTops {
     /// chiacraft: world ids to this run's (the save's id table, `set_runtime`), for regions read
     /// as they are needed.
     runtime: Arc<Vec<u32>>,
+    /// chiacraft (lodstall, 12-05): this run's ids to the save's world ids as they are now
+    /// (`set_world`), for a rebuild that writes the index on its own thread.
+    world: Arc<FxHashMap<u32, u32>>,
     /// chiacraft: the biome in a light word (`BIOME_SHIFT`) as saved, world ids to this run's and
     /// back (`saves::BiomeIds`, `set_biomes`); both empty: as they are.
     biome_runtime: Arc<Vec<u16>>,
@@ -219,6 +222,32 @@ pub struct DimTops {
     /// chiacraft: no whole index at load and many run regions: the rebuild reads the runs itself,
     /// a band of regions at a time (`request`), instead of `read_index` reading them all.
     stream_runs: bool,
+    /// chiacraft (lodstall, 12-05): the players' places as `keep_near` last had them, for a
+    /// rebuild running meanwhile: it hands over only the columns of the regions near them, the
+    /// rest being in their index files (`request`).
+    keep_centers: Arc<std::sync::Mutex<Vec<(IVec2, i32)>>>,
+    /// chiacraft (lodstall, 12-05): index regions let go whose columns are still in `columns`, taken
+    /// out a little at a time (`let_go_some`), and how far into the first one.
+    letting_go: std::collections::VecDeque<IVec2>,
+    letting_go_at: i32,
+    /// chiacraft (lodstall): each index region's last read into memory (`load_index`), as
+    /// `index_reads` counted then (`read_since`).
+    index_read_at: FxHashMap<IVec2, u64>,
+    index_reads: u64,
+    /// chiacraft (lodstall): the run and index regions near the players being read on a thread
+    /// (`keep_near`), each put in memory a few a tick as it comes (`apply_near_reads`). A region
+    /// read in meanwhile by other means (`ensure`, `ensure_index`) is taken off, and what the
+    /// thread read of it dropped.
+    near_reads: Option<Receiver<NearRead>>,
+    reading_runs: FxHashSet<IVec2>,
+    reading_index: FxHashSet<IVec2>,
+    near_read_from: Option<(std::time::Instant, usize, usize)>,
+}
+
+/// chiacraft (lodstall): a region `keep_near`'s thread read: its runs or its index.
+enum NearRead {
+    Runs(IVec2, Result<Vec<(IVec2, i32, CubeTops)>, String>),
+    Index(IVec2, Option<IndexPart>),
 }
 
 #[derive(Default)]
@@ -237,6 +266,8 @@ enum Rebuild {
 struct Rebuilt {
     columns: FxHashMap<IVec2, LodColumn>,
     edited_scatter: FxHashMap<IVec2, Vec<u32>>,
+    /// chiacraft (lodstall, 12-05): the index the rebuild wrote on its own thread, if it did.
+    index: Option<IndexWritten>,
 }
 
 /// Solid and opaque, or a liquid: the ground from afar. A window or a stair is not.
@@ -525,6 +556,10 @@ impl DimTops {
         let alive = Arc::downgrade(&keep_running);
         let mut snapshot = DimTops { cubes: self.cubes.clone(), imported: self.imported, ..DimTops::default() };
         let stream = std::mem::take(&mut self.stream_runs);
+        // chiacraft (lodstall): for the index the rebuild writes itself.
+        let (world, biome_world, lod_dir, old_files) =
+            (self.world.clone(), self.biome_world.clone(), self.lod_dir.clone(), self.index_files.clone());
+        let centers = self.keep_centers.clone();
         if stream {
             snapshot.on_disk = self.on_disk.clone();
             snapshot.lod_dir = self.lod_dir.clone();
@@ -618,6 +653,23 @@ impl DimTops {
                 t_scatter += t.elapsed();
                 true
             };
+            // chiacraft (lodstall, 12-05): an imported world's index written a band at a time, its
+            // columns let go once written (but those near the players): held whole till the end,
+            // an import's 92 million columns (about 10 GB) paged the laptop's 16 GB, and the server
+            // stalled for up to 50 s around the handover (lfs_a). An import has no scatter, so a
+            // band's columns are final once it is worked out.
+            let index_ok = !world.is_empty() && !lod_dir.as_os_str().is_empty();
+            let by_band = index_ok && stream && snapshot.imported;
+            let id = |s: u32| world.get(&s).copied();
+            let of = |p: &IVec2| p.div_euclid(IVec2::splat(REGION_BLOCKS));
+            let mut early = IndexWritten::default();
+            let mut written: FxHashSet<IVec2> = FxHashSet::default();
+            let mut index_time = std::time::Duration::ZERO;
+            if index_ok {
+                let _ = std::fs::create_dir_all(&lod_dir);
+                // Gone while the regions are written: a save cut short leaves no index, not a wrong one.
+                let _ = std::fs::remove_file(lod_dir.join("index.bin"));
+            }
             for i in 0..bands.len() {
                 if stream {
                     let (lo, hi) = if snapshot.imported { (i, i) } else { (i.saturating_sub(1), (i + 2).min(bands.len() - 1)) };
@@ -669,9 +721,27 @@ impl DimTops {
                     snapshot.changed.clear();
                     snapshot.index_dirty.clear();
                 }
+                if by_band && alive.strong_count() > 0 {
+                    let t = std::time::Instant::now();
+                    let cols: Vec<IVec2> = snapshot.columns.keys().filter(|p| band.contains(&of(p))).copied().collect();
+                    let w = write_index_regions(&lod_dir, cols, &snapshot.columns, &snapshot.edited_scatter, &old_files, &biome_world, &|r| band.contains(r), &id);
+                    let near = near_regions(&centers.lock().map(|c| c.clone()).unwrap_or_default());
+                    let gone: FxHashSet<IVec2> = w.regions.iter().filter(|r| !near.contains(r)).copied().collect();
+                    snapshot.columns.retain(|p, _| !gone.contains(&of(p)));
+                    snapshot.edited_scatter.retain(|p, _| !gone.contains(&of(p)));
+                    // Skipped and failed regions are tried again with the rest at the end.
+                    written.extend(w.regions.iter().copied());
+                    early.regions.extend(w.regions);
+                    early.emptied.extend(w.emptied);
+                    early.columns += w.columns;
+                    index_time += t.elapsed();
+                }
             }
             // Columns marked outside every band (a start's blocks past the saved regions).
             let mut order: Vec<IVec2> = refresh.into_iter().collect();
+            if order.iter().any(|c| written.contains(&region(*c))) {
+                log::error!("saved LOD rebuild: columns left to work out in a region already written; its index file is out of date till the region changes");
+            }
             order.sort_unstable_by_key(|p| (p.x, p.y));
             for part in order.chunks(REBUILD_PART) {
                 let states: Vec<_> = part.par_iter().map(|&col| snapshot.column_states(c, dim, seed, col)).collect();
@@ -685,7 +755,38 @@ impl DimTops {
                 "saved LOD rebuild: {} chunk columns in {} bands (at most {} cubes in memory), {} scatter starts; starts {:.1} s, scatter {:.1} s, all {:.1} s on {} threads",
                 n_cols, bands.len(), most, n_starts, t_starts.as_secs_f32(), t_scatter.as_secs_f32(), t0.elapsed().as_secs_f32(), rayon::current_num_threads()
             );
-            let _ = done_tx.send(Rebuilt { columns: snapshot.columns, edited_scatter: snapshot.edited_scatter });
+            // chiacraft (lodstall, 12-05): the whole index written here, on the rebuild's own
+            // threads. Written by the server thread at its next save, it held the server 180 s on
+            // the laptop (lfi_c3: no chat, no /tp, no saves) for an import's 92 million columns.
+            let index = (index_ok && alive.strong_count() > 0).then(|| {
+                let t = std::time::Instant::now();
+                let cols: Vec<IVec2> = snapshot.columns.keys().filter(|p| !written.contains(&of(p))).copied().collect();
+                let mut w = write_index_regions(&lod_dir, cols, &snapshot.columns, &snapshot.edited_scatter, &old_files, &biome_world, &|r| !written.contains(r), &id);
+                w.regions.append(&mut early.regions);
+                w.emptied.append(&mut early.emptied);
+                w.columns += early.columns;
+                // chiacraft (lodstall): only the regions near the players go to the server (and
+                // those it has to write itself); it reads the others from their files as needed.
+                // The rest are let go here, on the rebuild's thread.
+                if w.failed == 0 {
+                    let mut keep = near_regions(&centers.lock().map(|c| c.clone()).unwrap_or_default());
+                    keep.extend(w.skipped.iter().copied());
+                    snapshot.columns.retain(|p, _| keep.contains(&of(p)));
+                    snapshot.edited_scatter.retain(|p, _| keep.contains(&of(p)));
+                }
+                log::info!(
+                    "saved LOD index written by the rebuild: {} regions ({} columns{}), {} left to the server (ids not in the save yet), {} failed, in {:.2} s; {} columns kept for the server",
+                    w.regions.len(),
+                    w.columns,
+                    if by_band { ", a band at a time" } else { "" },
+                    w.skipped.len(),
+                    w.failed,
+                    (index_time + t.elapsed()).as_secs_f32(),
+                    snapshot.columns.len()
+                );
+                w
+            });
+            let _ = done_tx.send(Rebuilt { columns: snapshot.columns, edited_scatter: snapshot.edited_scatter, index });
             });
         });
         self.rebuild = Rebuild::Running { done, saved: FxHashSet::default(), _keep_running: keep_running };
@@ -700,16 +801,42 @@ impl DimTops {
         self.rebuild = Rebuild::Ready;
         self.columns = snapshot.columns;
         self.edited_scatter = snapshot.edited_scatter;
-        self.index_all = true;
-        // Worked out whole: every region's index is in memory, none to read.
-        let of = |p: &IVec2| p.div_euclid(IVec2::splat(REGION_BLOCKS));
-        self.index_resident = self
-            .columns
-            .keys()
-            .map(of)
-            .chain(self.edited_scatter.keys().map(of))
-            .chain(self.index_files.iter().copied())
-            .collect();
+        // chiacraft (lodstall): what the rebuild's thread wrote is on disk; the server writes
+        // only the regions it left (and those saves change since) and the manifest.
+        match snapshot.index {
+            Some(w) if w.failed == 0 => {
+                self.index_all = false;
+                for r in &w.emptied {
+                    self.index_files.remove(r);
+                }
+                self.index_files.extend(w.regions.iter().copied());
+                // Nothing to write else: the manifest is still written (`index_hash` is not this one).
+                self.index_hash = 0;
+                // Only the regions near the players came (and those left to write): the others
+                // are read from their files as needed.
+                let of = |p: &IVec2| p.div_euclid(IVec2::splat(REGION_BLOCKS));
+                self.index_resident = self
+                    .columns
+                    .keys()
+                    .map(of)
+                    .chain(self.edited_scatter.keys().map(of))
+                    .chain(w.skipped.iter().copied())
+                    .collect();
+                self.index_dirty.extend(w.skipped);
+            }
+            _ => {
+                self.index_all = true;
+                // Worked out whole: every region's index is in memory, none to read.
+                let of = |p: &IVec2| p.div_euclid(IVec2::splat(REGION_BLOCKS));
+                self.index_resident = self
+                    .columns
+                    .keys()
+                    .map(of)
+                    .chain(self.edited_scatter.keys().map(of))
+                    .chain(self.index_files.iter().copied())
+                    .collect();
+            }
+        }
         self.refresh_saved(c, dim, seed, saved);
         self.changed.clear();
         log::info!("rebuilt saved LOD for dimension {dim}: {} columns", self.columns.len());
@@ -1190,48 +1317,45 @@ impl DimTops {
         type Part = (IVec2, Result<Vec<(IVec2, i32, CubeTops)>, String>);
         let parts: Vec<Part> = todo
             .par_iter()
-            .map(|&r| {
-                let path = lod.join(format!("r.{}.{}.bin", r.x, r.y));
-                let read = std::fs::read(&path)
-                    .map_err(|e| e.to_string())
-                    .and_then(|raw| lz4_flex::decompress_size_prepended(&raw).map_err(|e| format!("unpacking: {e}")))
-                    .and_then(|b| {
-                        let body = b.strip_prefix(MAGIC).ok_or("another layout")?;
-                        parse_runs(body, runtime_id, biomes).ok_or_else(|| "cut short".to_string())
-                    });
-                (r, read)
-            })
+            .map(|&r| (r, read_runs_file(lod, r, runtime_id, biomes)))
             .collect();
-        let cubes = Arc::make_mut(&mut self.cubes);
-        let mut n = 0;
-        for (r, read) in parts {
-            let list = match read {
-                Ok(list) => list,
-                Err(why) => {
-                    log::error!(
-                        "saved LOD: {} could not be read ({why}); its far terrain is left out this run and the file is kept as it is",
-                        self.lod_dir
-                            .join(format!("r.{}.{}.bin", r.x, r.y))
-                            .display()
-                    );
-                    self.unreadable.insert(r);
-                    continue;
-                }
-            };
-            n += list.len();
-            if list.iter().any(|(_, _, t)| !t.checked) {
-                self.recheck_regions.push(r);
+        parts
+            .into_iter()
+            .map(|(r, read)| self.put_runs(r, read))
+            .sum()
+    }
+
+    /// chiacraft: run region `r` as read (`read_runs_file`) into `cubes`; the cubes put.
+    fn put_runs(&mut self, r: IVec2, read: Result<Vec<(IVec2, i32, CubeTops)>, String>) -> usize {
+        // Read now: whatever a thread is still reading of it is out of date when it comes.
+        self.reading_runs.remove(&r);
+        let list = match read {
+            Ok(list) => list,
+            Err(why) => {
+                log::error!(
+                    "saved LOD: {} could not be read ({why}); its far terrain is left out this run and the file is kept as it is",
+                    self.lod_dir
+                        .join(format!("r.{}.{}.bin", r.x, r.y))
+                        .display()
+                );
+                self.unreadable.insert(r);
+                return 0;
             }
-            for (col, y, tops) in list {
-                // A cube saved this run before its region was read stays as saved.
-                cubes
-                    .entry(col)
-                    .or_default()
-                    .entry(y)
-                    .or_insert_with(|| Arc::new(tops));
-            }
-            self.resident.insert(r);
+        };
+        let n = list.len();
+        if list.iter().any(|(_, _, t)| !t.checked) {
+            self.recheck_regions.push(r);
         }
+        let cubes = Arc::make_mut(&mut self.cubes);
+        for (col, y, tops) in list {
+            // A cube saved this run before its region was read stays as saved.
+            cubes
+                .entry(col)
+                .or_default()
+                .entry(y)
+                .or_insert_with(|| Arc::new(tops));
+        }
+        self.resident.insert(r);
         n
     }
 
@@ -1246,27 +1370,68 @@ impl DimTops {
         }
     }
 
+    /// chiacraft (lodstall, 12-05): takes the columns of the regions let go (`letting_go`) out of
+    /// `columns` for up to `budget`, and frees them on a thread of their own.
+    fn let_go_some(&mut self, budget: std::time::Duration) {
+        if self.letting_go.is_empty() {
+            return;
+        }
+        let t = std::time::Instant::now();
+        let mut out: Vec<LodColumn> = Vec::new();
+        let n = REGION_BLOCKS * REGION_BLOCKS;
+        'regions: while let Some(&r) = self.letting_go.front() {
+            let origin = r * REGION_BLOCKS;
+            while self.letting_go_at < n {
+                let end = (self.letting_go_at + 4096).min(n);
+                for i in self.letting_go_at..end {
+                    if let Some(col) = self.columns.remove(&(origin + IVec2::new(i % REGION_BLOCKS, i / REGION_BLOCKS))) {
+                        out.push(col);
+                    }
+                }
+                self.letting_go_at = end;
+                if t.elapsed() >= budget {
+                    break 'regions;
+                }
+            }
+            self.letting_go.pop_front();
+            self.letting_go_at = 0;
+        }
+        if !out.is_empty() {
+            let _ = std::thread::Builder::new()
+                .name("lod let go".into())
+                .spawn(move || drop(out));
+        }
+    }
+
+    /// chiacraft (lodstall): region `r` is wanted again: what is left of it in `columns` stays.
+    fn stop_letting_go(&mut self, r: IVec2) {
+        if let Some(i) = self.letting_go.iter().position(|&x| x == r) {
+            self.letting_go.remove(i);
+            if i == 0 {
+                self.letting_go_at = 0;
+            }
+        }
+    }
+
     /// chiacraft: keeps the run regions within `radius` chunks (plus a region) of each of
     /// `centers` (chunk columns) in memory and lets the others go, once the index is whole:
     /// saves, checks and scatter are near players, and a far tile needs only the index. A
     /// region with changes not written yet, or cubes still unchecked, stays.
     pub fn keep_near(&mut self, centers: &[(IVec2, i32)], runtime_id: &(impl Fn(u32) -> u32 + Sync)) {
+        if let Ok(mut c) = self.keep_centers.lock() {
+            *c = centers.to_vec();
+        }
         if !matches!(self.rebuild, Rebuild::Ready) {
             return;
         }
         let t0 = std::time::Instant::now();
-        let mut wanted = FxHashSet::default();
-        for &(c, radius) in centers {
-            let (lo, hi) = (region(c - IVec2::splat(radius)) - IVec2::ONE, region(c + IVec2::splat(radius)) + IVec2::ONE);
-            for z in lo.y..=hi.y {
-                for x in lo.x..=hi.x {
-                    wanted.insert(IVec2::new(x, z));
-                }
-            }
-        }
-        let want: Vec<IVec2> = wanted.iter().copied().collect();
-        let read = self.load(&want, runtime_id);
-        let read_cols = self.load_index(&want);
+        let wanted = near_regions(centers);
+        // chiacraft (lodstall, 12-05): the regions to read are read on a thread and put in a few a
+        // tick (`apply_near_reads`). Read here, 7 regions for a /tp held the server 0.9-5.1 s on
+        // the laptop (lfs_a3).
+        let (read, read_cols) = (0, 0);
+        let _ = runtime_id;
+        self.read_near(&wanted);
         // The index the same way, once it is all on disk (not after a rebuild till written).
         let index_going: Vec<IVec2> = if self.index_all {
             Vec::new()
@@ -1280,7 +1445,42 @@ impl DimTops {
         if !index_going.is_empty() {
             let going: FxHashSet<IVec2> = index_going.iter().copied().collect();
             let of = |p: &IVec2| p.div_euclid(IVec2::splat(REGION_BLOCKS));
-            self.columns.retain(|p, _| !going.contains(&of(p)));
+            // chiacraft (lodstall, 12-05): most of it going (the first time after a rebuild), the
+            // columns that stay are moved to a new map and the old one dropped on its own thread:
+            // the map's retain over an import's 92 million columns held the server 6.6 s on the
+            // 5090 (lss_ls), freeing each column's spans.
+            if going.len() * 2 > self.index_resident.len() {
+                let mut old = std::mem::take(&mut self.columns);
+                let staying: Vec<IVec2> = self
+                    .index_resident
+                    .iter()
+                    .filter(|r| !going.contains(r))
+                    .copied()
+                    .collect();
+                for r in staying {
+                    let origin = r * REGION_BLOCKS;
+                    for i in 0..REGION_BLOCKS * REGION_BLOCKS {
+                        let p = origin + IVec2::new(i % REGION_BLOCKS, i / REGION_BLOCKS);
+                        if let Some(col) = old.remove(&p) {
+                            self.columns.insert(p, col);
+                        }
+                    }
+                }
+                let _ = std::thread::Builder::new()
+                    .name("lod let go".into())
+                    .spawn(move || drop(old));
+            } else {
+                // The few going taken out by key, a little each tick (`let_go_some`), and freed on
+                // their own thread: a retain over the 4 million columns of 16 regions held the
+                // server 5.1 s on the laptop (lfs_b5: a 1.2 s /tp), and taking 7 regions' 1.8 million
+                // out at once 8.7 s while the rebuild's memory paged (lfs_a7: a 2.5 s /tp).
+                for r in &index_going {
+                    if !self.letting_go.contains(r) {
+                        self.letting_go.push_back(*r);
+                    }
+                }
+                self.let_go_some(std::time::Duration::from_millis(2));
+            }
             self.edited_scatter.retain(|p, _| !going.contains(&of(p)));
             for r in &index_going {
                 self.index_resident.remove(r);
@@ -1326,9 +1526,120 @@ impl DimTops {
         );
     }
 
+    /// chiacraft (lodstall): starts reading the run and index regions of `wanted` not in memory
+    /// on a thread (`near_reads`), unless one still reads; regions with no index file are in
+    /// memory at once (nothing to read).
+    fn read_near(&mut self, wanted: &FxHashSet<IVec2>) {
+        let none: Vec<IVec2> = wanted
+            .iter()
+            .filter(|r| !self.index_resident.contains(r) && !self.index_files.contains(r))
+            .copied()
+            .collect();
+        self.index_resident.extend(none);
+        if self.near_reads.is_some() {
+            return;
+        }
+        let runs: Vec<IVec2> = wanted
+            .iter()
+            .filter(|r| self.on_disk.contains_key(r) && !self.resident.contains(r) && !self.unreadable.contains(r))
+            .copied()
+            .collect();
+        let index: Vec<IVec2> = wanted
+            .iter()
+            .filter(|r| self.index_files.contains(r) && !self.index_resident.contains(r))
+            .copied()
+            .collect();
+        if runs.is_empty() && index.is_empty() {
+            return;
+        }
+        let (tx, rx) = crossbeam_channel::unbounded();
+        let (dir, table, biomes) = (self.lod_dir.clone(), self.runtime.clone(), self.biome_runtime.clone());
+        self.reading_runs = runs.iter().copied().collect();
+        self.reading_index = index.iter().copied().collect();
+        self.near_read_from = Some((std::time::Instant::now(), runs.len(), index.len()));
+        let spawned = std::thread::Builder::new()
+            .name("lod near read".into())
+            .spawn(move || {
+                let id = |w: u32| if table.is_empty() { w } else { table.get(w as usize).copied().unwrap_or(0) };
+                for r in runs {
+                    if tx
+                        .send(NearRead::Runs(r, read_runs_file(&dir, r, &id, &biomes)))
+                        .is_err()
+                    {
+                        return;
+                    }
+                }
+                for r in index {
+                    if tx
+                        .send(NearRead::Index(r, read_index_file(&dir, r, &table, &biomes)))
+                        .is_err()
+                    {
+                        return;
+                    }
+                }
+            });
+        match spawned {
+            Ok(_) => self.near_reads = Some(rx),
+            Err(e) => {
+                log::error!("saved LOD: no thread to read the regions near the players ({e})");
+                self.reading_runs.clear();
+                self.reading_index.clear();
+            }
+        }
+    }
+
+    /// chiacraft (lodstall): what `read_near`'s thread read, put in memory for up to `budget`
+    /// (a region at least), each as `load` and `load_index` would have. A region read in by
+    /// other means since is left as it is.
+    pub fn apply_near_reads(&mut self, budget: std::time::Duration) {
+        self.let_go_some(budget / 2);
+        let Some(rx) = self.near_reads.take() else { return };
+        let t = std::time::Instant::now();
+        let mut gone = false;
+        loop {
+            match rx.try_recv() {
+                Ok(NearRead::Runs(r, read)) => {
+                    if self.reading_runs.contains(&r) {
+                        self.put_runs(r, read);
+                    }
+                }
+                Ok(NearRead::Index(r, part)) => {
+                    if self.reading_index.remove(&r) && !self.index_resident.contains(&r) {
+                        self.put_index(r, part);
+                    }
+                }
+                Err(crossbeam_channel::TryRecvError::Empty) => break,
+                Err(crossbeam_channel::TryRecvError::Disconnected) => {
+                    gone = true;
+                    break;
+                }
+            }
+            if t.elapsed() >= budget {
+                break;
+            }
+        }
+        if gone {
+            self.reading_runs.clear();
+            self.reading_index.clear();
+            if let Some((from, runs, index)) = self.near_read_from.take() {
+                log::info!(
+                    "saved LOD near the players read: {runs} run and {index} index regions in {:.2} s, off the server thread",
+                    from.elapsed().as_secs_f32()
+                );
+            }
+        } else {
+            self.near_reads = Some(rx);
+        }
+    }
+
     /// chiacraft: the save's id table, world ids to this run's (`runtime`).
     pub fn set_runtime(&mut self, table: Arc<Vec<u32>>) {
         self.runtime = table;
+    }
+
+    /// chiacraft (lodstall, 12-05): the save's id table, this run's ids to world ids (`world`).
+    pub fn set_world(&mut self, table: Arc<FxHashMap<u32, u32>>) {
+        self.world = table;
     }
 
     /// chiacraft: the save's biome table (`saves::BiomeIds`): world ids to this run's, and back.
@@ -1340,19 +1651,45 @@ impl DimTops {
     /// core, without keeping them: their columns and marks.
     fn read_index_regions(&self, regions: &[IVec2]) -> Vec<(IVec2, Option<IndexPart>)> {
         use rayon::prelude::*;
-        let table = &self.runtime;
-        let id = |s: u32| if s == u32::MAX { s } else { table.get(s as usize).copied().unwrap_or(0) };
         regions
             .par_iter()
-            .map(|&reg| {
-                let read = || -> Option<IndexPart> {
-                    let raw = std::fs::read(self.lod_dir.join(format!("i.{}.{}.bin", reg.x, reg.y))).ok()?;
-                    let b = lz4_flex::decompress_size_prepended(&raw).ok()?;
-                    parse_index(b.strip_prefix(INDEX_MAGIC)?, &id, &self.biome_runtime)
-                };
-                (reg, read())
-            })
+            .map(|&reg| (reg, read_index_file(&self.lod_dir, reg, &self.runtime, &self.biome_runtime)))
             .collect()
+    }
+
+    /// chiacraft (lodstall, 12-05): the columns of index regions `regions` read from their files on
+    /// a thread of their own, one region after another in that order, a few ahead of what was
+    /// taken (none for a region that can't be read). It stops when the receiver goes.
+    pub fn index_reader(&self, regions: Vec<IVec2>) -> Receiver<(IVec2, Option<Vec<LodColumn>>)> {
+        let (tx, rx) = crossbeam_channel::bounded(4);
+        let (dir, table, biomes) = (self.lod_dir.clone(), self.runtime.clone(), self.biome_runtime.clone());
+        let _ = std::thread::Builder::new()
+            .name("lod index read".into())
+            .spawn(move || {
+                for r in regions {
+                    let cols = read_index_file(&dir, r, &table, &biomes).map(|(cols, _)| cols.into_iter().map(|(_, c)| c).collect());
+                    if tx.send((r, cols)).is_err() {
+                        return;
+                    }
+                }
+            });
+        rx
+    }
+
+    /// chiacraft (lodstall): index region `r` is on disk and not in memory.
+    pub fn on_file_only(&self, r: IVec2) -> bool {
+        !self.index_resident.contains(&r) && self.index_files.contains(&r)
+    }
+
+    /// chiacraft (lodstall): how many index regions were read into memory so far.
+    pub fn index_reads(&self) -> u64 {
+        self.index_reads
+    }
+
+    /// chiacraft (lodstall): index region `r` was read into memory after `index_reads` was `n`
+    /// (so it may have changed and been written since).
+    pub fn read_since(&self, r: IVec2, n: u64) -> bool {
+        self.index_read_at.get(&r).is_some_and(|&k| k > n)
     }
 
     /// chiacraft: reads the index regions of `regions` on disk and not in memory yet into
@@ -1372,23 +1709,37 @@ impl DimTops {
         self.index_resident.extend(todo);
         let mut n = 0;
         for (r, part) in self.read_index_regions(&on_disk) {
-            let Some((cols, marks)) = part else {
-                log::error!(
-                    "saved LOD index region {r} in {} could not be read; the index is worked out again at the next load",
-                    self.lod_dir.display()
-                );
-                let _ = std::fs::remove_file(self.lod_dir.join("index.bin"));
-                self.index_broken = true;
-                continue;
-            };
-            n += cols.len();
-            // A column changed this run before its region was read stays as it is now.
-            for (p, col) in cols {
-                self.columns.entry(p).or_insert(col);
-            }
-            for (p, m) in marks {
-                self.edited_scatter.entry(p).or_insert(m);
-            }
+            n += self.put_index(r, part);
+        }
+        n
+    }
+
+    /// chiacraft: index region `r` as read (`read_index_file`) into `columns` and
+    /// `edited_scatter`; the columns put. One that couldn't be read is said so and the index is
+    /// worked out whole at the next load (`index.bin` removed).
+    fn put_index(&mut self, r: IVec2, part: Option<IndexPart>) -> usize {
+        // Read now: whatever a thread is still reading of it is out of date when it comes.
+        self.reading_index.remove(&r);
+        self.stop_letting_go(r);
+        self.index_resident.insert(r);
+        self.index_reads += 1;
+        self.index_read_at.insert(r, self.index_reads);
+        let Some((cols, marks)) = part else {
+            log::error!(
+                "saved LOD index region {r} in {} could not be read; the index is worked out again at the next load",
+                self.lod_dir.display()
+            );
+            let _ = std::fs::remove_file(self.lod_dir.join("index.bin"));
+            self.index_broken = true;
+            return 0;
+        };
+        let n = cols.len();
+        // A column changed this run before its region was read stays as it is now.
+        for (p, col) in cols {
+            self.columns.entry(p).or_insert(col);
+        }
+        for (p, m) in marks {
+            self.edited_scatter.entry(p).or_insert(m);
         }
         n
     }
@@ -1401,44 +1752,68 @@ impl DimTops {
         }
     }
 
-    /// chiacraft: the saved far columns for a player joining near chunk column `near`, by index
-    /// region nearest first: those in memory as they are, the others read from their files and
-    /// not kept. Upstream sent every column of the dimension from memory in one message.
+    /// chiacraft (lodstall, 12-05): the index regions with columns, nearest `near` (a block
+    /// column) first: the regions whose index is in memory (`apply` reads a region's in before
+    /// its columns change, so every column in memory is in one), not every column's (92 million
+    /// keys on an import); with none, by the columns.
+    pub fn regions_near(&self, near: IVec2) -> Vec<IVec2> {
+        let regions: FxHashSet<IVec2> = if !self.index_resident.is_empty() || !self.index_files.is_empty() {
+            self.index_resident
+                .iter()
+                .chain(&self.index_files)
+                .copied()
+                .collect()
+        } else {
+            self.columns
+                .keys()
+                .map(|p| p.div_euclid(IVec2::splat(REGION_BLOCKS)))
+                .collect()
+        };
+        let at = near.div_euclid(IVec2::splat(REGION_BLOCKS));
+        let mut regions: Vec<IVec2> = regions.into_iter().collect();
+        regions.sort_unstable_by_key(|r| ((*r - at).length_squared(), r.x, r.y));
+        regions
+    }
+
+    /// chiacraft (lodstall): region `r`'s columns in memory, block by block of the client's
+    /// store (`lod_store::block_of`), rows inside each.
     /// chiacraft (join-speed, 12-03): every column in memory, one region at a time, nearest
-    /// `near` (a block column) first, each region's block by block, handed to `f` without copying
+    /// `near` (a block column) first, each region's block by block, sent without copying
     /// the whole list at once. Sent in the map's own order, every part of a whole list touched
     /// nearly every block of the client's store, which rebuilt them all again for each part: a
     /// fresh import's 92 million columns stalled the client for minutes and wrote 30 GB of swap
     /// (lc11g0).
-    pub fn for_each_region(&self, near: IVec2, mut f: impl FnMut(Vec<LodColumn>)) {
-        let regions: FxHashSet<IVec2> = self
-            .columns
-            .keys()
-            .map(|p| p.div_euclid(IVec2::splat(REGION_BLOCKS)))
-            .collect();
-        let at = near.div_euclid(IVec2::splat(REGION_BLOCKS));
-        let mut regions: Vec<IVec2> = regions.into_iter().collect();
-        regions.sort_unstable_by_key(|r| ((*r - at).length_squared(), r.x, r.y));
-        for r in regions {
-            let origin = r * REGION_BLOCKS;
-            let side = super::lod_store::BLOCK_SIDE;
-            let mut part = Vec::new();
-            // Block by block of the client's store (`lod_store::block_of`), rows inside each.
-            for bz in (0..REGION_BLOCKS).step_by(side as usize) {
-                for bx in (0..REGION_BLOCKS).step_by(side as usize) {
-                    for z in bz..bz + side {
-                        for x in bx..bx + side {
-                            if let Some(col) = self.columns.get(&(origin + IVec2::new(x, z))) {
-                                part.push(col.clone());
-                            }
+    pub fn region_part(&self, r: IVec2) -> Vec<LodColumn> {
+        // Let go since (`keep_near`, while a whole list was still on its way): read from its file.
+        if !self.index_resident.contains(&r) && self.index_files.contains(&r) {
+            return match self.read_index_regions(&[r]).pop() {
+                Some((_, Some((cols, _)))) => cols.into_iter().map(|(_, c)| c).collect(),
+                _ => {
+                    log::error!("saved LOD index region {r} in {} could not be read; its far columns are not sent", self.lod_dir.display());
+                    Vec::new()
+                }
+            };
+        }
+        let origin = r * REGION_BLOCKS;
+        let side = super::lod_store::BLOCK_SIDE;
+        let mut part = Vec::new();
+        for bz in (0..REGION_BLOCKS).step_by(side as usize) {
+            for bx in (0..REGION_BLOCKS).step_by(side as usize) {
+                for z in bz..bz + side {
+                    for x in bx..bx + side {
+                        if let Some(col) = self.columns.get(&(origin + IVec2::new(x, z))) {
+                            part.push(col.clone());
                         }
                     }
                 }
             }
-            f(part);
         }
+        part
     }
 
+    /// chiacraft: the saved far columns for a player joining near chunk column `near`, by index
+    /// region nearest first: those in memory as they are, the others read from their files and
+    /// not kept. Upstream sent every column of the dimension from memory in one message.
     pub fn columns_by_region(&self, near: IVec2) -> Vec<Vec<LodColumn>> {
         let mut by: FxHashMap<IVec2, Vec<LodColumn>> = FxHashMap::default();
         for col in self.columns.values() {
@@ -1494,7 +1869,6 @@ impl DimTops {
     /// changed; and `index.bin`, naming them with the runs and content they were worked out
     /// from, written last. Written when whole (not while a rebuild runs); by world ids.
     pub fn write_index(&mut self, dir: &Path, world_id: &mut impl FnMut(u32) -> u32) {
-        use rayon::prelude::*;
         if !matches!(self.rebuild, Rebuild::Ready) {
             return;
         }
@@ -1510,6 +1884,10 @@ impl DimTops {
         let manifest = lod.join("index.bin");
         // Gone while the regions are written: a save cut short leaves no index, not a wrong one.
         let _ = std::fs::remove_file(&manifest);
+        // A whole write goes by every key in `columns`: none of a region let go may be among them.
+        if self.index_all {
+            self.let_go_some(std::time::Duration::MAX);
+        }
         let all = std::mem::take(&mut self.index_all);
         let mut dirty = std::mem::take(&mut self.index_dirty);
         // A region on disk not read would be written with only what changed: never.
@@ -1530,125 +1908,48 @@ impl DimTops {
         // writing any: after a rebuild (`all`) that is the whole world's columns twice over (the
         // 411,610-chunk import, g3f). The columns' keys sorted by region once (8 bytes a column),
         // so each batch finds its own; the files are byte for byte the same.
-        let of = |p: IVec2| p.div_euclid(IVec2::splat(REGION_BLOCKS));
         let wanted = |r: &IVec2| all || dirty.contains(r);
-        let mut cols: Vec<IVec2> = self
-            .columns
-            .keys()
-            .copied()
-            .filter(|&p| wanted(&of(p)))
-            .collect();
-        cols.par_sort_unstable_by_key(|&p| {
-            let r = of(p);
-            (r.x, r.y)
-        });
-        let mut marks: Vec<IVec2> = self
-            .edited_scatter
-            .keys()
-            .copied()
-            .filter(|&p| wanted(&of(p)))
-            .collect();
-        marks.sort_unstable_by_key(|&p| {
-            let r = of(p);
-            (r.x, r.y)
-        });
-        // Each region with something to write, and where its columns and marks start.
-        let mut regions: Vec<IVec2> = cols.iter().chain(&marks).map(|&p| of(p)).collect();
-        regions.sort_unstable_by_key(|r| (r.x, r.y));
-        regions.dedup();
-        let span = |list: &[IVec2], r: IVec2| {
-            let lo = list.partition_point(|&p| {
-                let q = of(p);
-                (q.x, q.y) < (r.x, r.y)
-            });
-            let hi = list.partition_point(|&p| {
-                let q = of(p);
-                (q.x, q.y) <= (r.x, r.y)
-            });
-            lo..hi
+        // chiacraft (lodstall, 12-05): the world ids first (`world_id` adds those the save has
+        // not), then the regions on every core (`write_index_regions`).
+        // Not whole: the changed regions' columns looked up, not every column's key read (an
+        // import's 92 million at each save).
+        let cols: Vec<IVec2> = if all {
+            self.columns.keys().copied().collect()
+        } else {
+            let mut out = Vec::new();
+            for r in &dirty {
+                let origin = *r * REGION_BLOCKS;
+                for i in 0..REGION_BLOCKS * REGION_BLOCKS {
+                    let p = origin + IVec2::new(i % REGION_BLOCKS, i / REGION_BLOCKS);
+                    if self.columns.contains_key(&p) {
+                        out.push(p);
+                    }
+                }
+            }
+            out
         };
-        // Regions written that now hold nothing: their files go.
-        let has: FxHashSet<IVec2> = regions.iter().copied().collect();
-        let emptied: Vec<IVec2> = self
-            .index_files
-            .iter()
-            .filter(|r| wanted(r) && !has.contains(r))
-            .copied()
-            .collect();
-        for r in emptied {
-            let _ = std::fs::remove_file(lod.join(format!("i.{}.{}.bin", r.x, r.y)));
-            self.index_files.remove(&r);
+        let mut ids: FxHashMap<u32, u32> = FxHashMap::default();
+        let mut add = |s: u32| {
+            ids.entry(s).or_insert_with(|| id(s));
+        };
+        for col in cols.iter().map(|p| &self.columns[p]) {
+            add(col.top);
+            add(col.under);
+            for sp in &col.spans {
+                add(sp.block);
+            }
+            if col.plant != 0 && col.plant != NO_PLANT {
+                add(col.plant);
+            }
         }
-        let mut failed = 0;
-        let mut columns_written = 0u64;
-        for batch in regions.chunks(WRITE_BATCH) {
-            // Per region: its columns' bytes and count, its marks' bytes and count.
-            let bodies: Vec<IndexBody> = batch
-                .iter()
-                .map(|&r| {
-                    let (mut b, mut n) = (Vec::new(), 0u64);
-                    for p in &cols[span(&cols, r)] {
-                        let col = &self.columns[p];
-                        n += 1;
-                        for v in [
-                            col.x as u32,
-                            col.z as u32,
-                            col.y as u32,
-                            id(col.top),
-                            id(col.under),
-                            map_light_biome(col.light, &self.biome_world),
-                        ] {
-                            b.extend_from_slice(&v.to_le_bytes());
-                        }
-                        b.push(col.spans.len() as u8);
-                        for sp in &col.spans {
-                            for v in [sp.bottom as u32, sp.top as u32, id(sp.block), map_light_biome(sp.light, &self.biome_world)] {
-                                b.extend_from_slice(&v.to_le_bytes());
-                            }
-                        }
-                        b.push(col.removed_scatter.len() as u8);
-                        for &f in &col.removed_scatter {
-                            b.extend_from_slice(&f.to_le_bytes());
-                        }
-                        let plant = match col.plant {
-                            0 | NO_PLANT => col.plant,
-                            s => id(s),
-                        };
-                        b.extend_from_slice(&plant.to_le_bytes());
-                    }
-                    let (mut m, mut k) = (Vec::new(), 0u64);
-                    for p in &marks[span(&marks, r)] {
-                        let list = &self.edited_scatter[p];
-                        k += 1;
-                        for v in [p.x as u32, p.y as u32] {
-                            m.extend_from_slice(&v.to_le_bytes());
-                        }
-                        m.push(list.len() as u8);
-                        for &f in list {
-                            m.extend_from_slice(&f.to_le_bytes());
-                        }
-                    }
-                    (r, b, n, m, k)
-                })
-                .collect();
-            columns_written += bodies.iter().map(|b| b.2).sum::<u64>();
-            failed += bodies
-                .par_iter()
-                .map(|(r, cols, n_cols, marks, n_marks)| {
-                    let mut b = Vec::with_capacity(INDEX_MAGIC.len() + 16 + cols.len() + marks.len());
-                    b.extend_from_slice(INDEX_MAGIC);
-                    b.extend_from_slice(&n_cols.to_le_bytes());
-                    b.extend_from_slice(&n_marks.to_le_bytes());
-                    b.extend_from_slice(cols);
-                    b.extend_from_slice(marks);
-                    let path = lod.join(format!("i.{}.{}.bin", r.x, r.y));
-                    std::fs::write(&path, lz4_flex::compress_prepend_size(&b))
-                        .map_err(|e| log::error!("saving {}: {e}", path.display()))
-                        .is_err()
-                })
-                .filter(|&f| f)
-                .count();
+        let lookup = |s: u32| ids.get(&s).copied();
+        let w =
+            write_index_regions(&lod, cols, &self.columns, &self.edited_scatter, &self.index_files, &self.biome_world, &wanted, &lookup);
+        for r in &w.emptied {
+            self.index_files.remove(r);
         }
+        let (regions, mut failed, columns_written) = (w.regions, w.failed, w.columns);
+        failed += w.skipped.len();
         self.index_files.extend(regions.iter().copied());
         if self.index_broken {
             log::error!(
@@ -1740,6 +2041,153 @@ impl DimTops {
 
 const INDEX_MAGIC: &[u8] = b"LIX3";
 
+/// chiacraft (lodstall, 12-05): what `write_index_regions` did.
+#[derive(Default)]
+struct IndexWritten {
+    /// Regions whose files were written.
+    regions: Vec<IVec2>,
+    /// Regions that hold nothing now: their files were removed.
+    emptied: Vec<IVec2>,
+    /// Regions not written: a state in them has no world id in the table given.
+    skipped: Vec<IVec2>,
+    failed: usize,
+    columns: u64,
+}
+
+/// chiacraft (lodstall, 12-05): the index files (`i.<x>.<z>.bin`, in `lod`) of the regions
+/// `wanted` names, from `columns` (`cols` the keys of theirs) and `edited_scatter`; the files of `index_files` regions that hold
+/// nothing now are removed. `id` gives a state's world id; a region with a state it has none for
+/// is not written (`skipped`). A few regions at a time (`WRITE_BATCH`), each region's body built
+/// and written on its own core; the bytes as `write_index` wrote them, one region after another on
+/// the server thread (180 s for an import's 92 million columns on the laptop, lfi_c3).
+#[allow(clippy::too_many_arguments)]
+fn write_index_regions(
+    lod: &Path,
+    mut cols: Vec<IVec2>,
+    columns: &FxHashMap<IVec2, LodColumn>,
+    edited_scatter: &FxHashMap<IVec2, Vec<u32>>,
+    index_files: &FxHashSet<IVec2>,
+    biome_world: &[u16],
+    wanted: &(dyn Fn(&IVec2) -> bool + Sync),
+    id: &(dyn Fn(u32) -> Option<u32> + Sync),
+) -> IndexWritten {
+    use rayon::prelude::*;
+    let of = |p: IVec2| p.div_euclid(IVec2::splat(REGION_BLOCKS));
+    let id = |s: u32| if s == u32::MAX { Some(s) } else { id(s) };
+    // The columns' keys (those `wanted` asks for, `cols`) sorted by region once (8 bytes a
+    // column), so each batch finds its own.
+    cols.par_sort_unstable_by_key(|&p| {
+        let r = of(p);
+        (r.x, r.y)
+    });
+    let mut marks: Vec<IVec2> = edited_scatter
+        .keys()
+        .copied()
+        .filter(|&p| wanted(&of(p)))
+        .collect();
+    marks.sort_unstable_by_key(|&p| {
+        let r = of(p);
+        (r.x, r.y)
+    });
+    // Each region with something to write, and where its columns and marks start.
+    let mut regions: Vec<IVec2> = cols.iter().chain(&marks).map(|&p| of(p)).collect();
+    regions.sort_unstable_by_key(|r| (r.x, r.y));
+    regions.dedup();
+    let span = |list: &[IVec2], r: IVec2| {
+        let lo = list.partition_point(|&p| {
+            let q = of(p);
+            (q.x, q.y) < (r.x, r.y)
+        });
+        let hi = list.partition_point(|&p| {
+            let q = of(p);
+            (q.x, q.y) <= (r.x, r.y)
+        });
+        lo..hi
+    };
+    // Regions written that now hold nothing: their files go.
+    let has: FxHashSet<IVec2> = regions.iter().copied().collect();
+    let emptied: Vec<IVec2> = index_files
+        .iter()
+        .filter(|r| wanted(r) && !has.contains(r))
+        .copied()
+        .collect();
+    for r in &emptied {
+        let _ = std::fs::remove_file(lod.join(format!("i.{}.{}.bin", r.x, r.y)));
+    }
+    let body = |r: IVec2| -> Option<IndexBody> {
+        let (mut b, mut n) = (Vec::new(), 0u64);
+        for p in &cols[span(&cols, r)] {
+            let col = &columns[p];
+            n += 1;
+            for v in [col.x as u32, col.z as u32, col.y as u32, id(col.top)?, id(col.under)?, map_light_biome(col.light, biome_world)] {
+                b.extend_from_slice(&v.to_le_bytes());
+            }
+            b.push(col.spans.len() as u8);
+            for sp in &col.spans {
+                for v in [sp.bottom as u32, sp.top as u32, id(sp.block)?, map_light_biome(sp.light, biome_world)] {
+                    b.extend_from_slice(&v.to_le_bytes());
+                }
+            }
+            b.push(col.removed_scatter.len() as u8);
+            for &f in &col.removed_scatter {
+                b.extend_from_slice(&f.to_le_bytes());
+            }
+            let plant = match col.plant {
+                0 | NO_PLANT => col.plant,
+                s => id(s)?,
+            };
+            b.extend_from_slice(&plant.to_le_bytes());
+        }
+        let (mut m, mut k) = (Vec::new(), 0u64);
+        for p in &marks[span(&marks, r)] {
+            let list = &edited_scatter[p];
+            k += 1;
+            for v in [p.x as u32, p.y as u32] {
+                m.extend_from_slice(&v.to_le_bytes());
+            }
+            m.push(list.len() as u8);
+            for &f in list {
+                m.extend_from_slice(&f.to_le_bytes());
+            }
+        }
+        Some((r, b, n, m, k))
+    };
+    let mut out = IndexWritten { regions: Vec::new(), emptied, skipped: Vec::new(), failed: 0, columns: 0 };
+    for batch in regions.chunks(WRITE_BATCH) {
+        let bodies: Vec<(IVec2, Option<IndexBody>)> = batch.par_iter().map(|&r| (r, body(r))).collect();
+        let written: Vec<(IVec2, bool)> = bodies
+            .into_par_iter()
+            .filter_map(|(r, b)| b.map(|b| (r, b)))
+            .map(|(r, (_, cols, n_cols, marks, n_marks))| {
+                let mut b = Vec::with_capacity(INDEX_MAGIC.len() + 16 + cols.len() + marks.len());
+                b.extend_from_slice(INDEX_MAGIC);
+                b.extend_from_slice(&n_cols.to_le_bytes());
+                b.extend_from_slice(&n_marks.to_le_bytes());
+                b.extend_from_slice(&cols);
+                b.extend_from_slice(&marks);
+                let path = lod.join(format!("i.{}.{}.bin", r.x, r.y));
+                let failed = std::fs::write(&path, lz4_flex::compress_prepend_size(&b))
+                    .map_err(|e| log::error!("saving {}: {e}", path.display()))
+                    .is_err();
+                (r, failed)
+            })
+            .collect();
+        for &r in batch {
+            match written.iter().find(|w| w.0 == r) {
+                Some((_, true)) => out.failed += 1,
+                Some((_, false)) => out.regions.push(r),
+                None => out.skipped.push(r),
+            }
+        }
+        out.columns += batch
+            .iter()
+            .filter(|r| out.regions.contains(r))
+            .map(|&r| span(&cols, r).len() as u64)
+            .sum::<u64>();
+    }
+    out
+}
+
 /// chiacraft: chunk columns across a region of saved runs and index (`DimTops::write`), and
 /// blocks across it.
 const REGION: i32 = 32;
@@ -1759,6 +2207,43 @@ const READ_WHOLE_REGIONS: usize = 16;
 /// chiacraft: the region of chunk column `col`.
 fn region(col: IVec2) -> IVec2 {
     col.div_euclid(IVec2::splat(REGION))
+}
+
+/// chiacraft: the regions `DimTops::keep_near` keeps for players at chunk columns `centers`
+/// (with their view radius): those within it, and a region more around.
+fn near_regions(centers: &[(IVec2, i32)]) -> FxHashSet<IVec2> {
+    let mut wanted = FxHashSet::default();
+    for &(c, radius) in centers {
+        let (lo, hi) = (region(c - IVec2::splat(radius)) - IVec2::ONE, region(c + IVec2::splat(radius)) + IVec2::ONE);
+        for z in lo.y..=hi.y {
+            for x in lo.x..=hi.x {
+                wanted.insert(IVec2::new(x, z));
+            }
+        }
+    }
+    wanted
+}
+
+/// chiacraft: one run region's file (`r.<x>.<z>.bin` in `lod`), its ids made this run's with
+/// `runtime_id`; why not, if it can't be read whole.
+fn read_runs_file(lod: &Path, r: IVec2, runtime_id: &impl Fn(u32) -> u32, biomes: &[u16]) -> Result<Vec<(IVec2, i32, CubeTops)>, String> {
+    let path = lod.join(format!("r.{}.{}.bin", r.x, r.y));
+    std::fs::read(&path)
+        .map_err(|e| e.to_string())
+        .and_then(|raw| lz4_flex::decompress_size_prepended(&raw).map_err(|e| format!("unpacking: {e}")))
+        .and_then(|b| {
+            let body = b.strip_prefix(MAGIC).ok_or("another layout")?;
+            parse_runs(body, runtime_id, biomes).ok_or_else(|| "cut short".to_string())
+        })
+}
+
+/// chiacraft: one index region's file (`i.<x>.<z>.bin` in `dir`), its ids made this run's with
+/// `table` (world ids to this run's) and its biomes with `biomes`; none if it can't be read whole.
+fn read_index_file(dir: &Path, reg: IVec2, table: &[u32], biomes: &[u16]) -> Option<IndexPart> {
+    let id = |s: u32| if s == u32::MAX { s } else { table.get(s as usize).copied().unwrap_or(0) };
+    let raw = std::fs::read(dir.join(format!("i.{}.{}.bin", reg.x, reg.y))).ok()?;
+    let b = lz4_flex::decompress_size_prepended(&raw).ok()?;
+    parse_index(b.strip_prefix(INDEX_MAGIC)?, &id, biomes)
 }
 
 /// chiacraft: the region files `<kind>.<x>.<z>.bin` in `dir`.
@@ -1946,37 +2431,68 @@ const INDEX_VERSION: u32 = 3;
 /// are in it).
 pub fn index_key(c: &Content, dim: u32, seed: u64) -> u64 {
     use std::hash::{Hash, Hasher};
-    let mut h = rustc_hash::FxHasher::default();
-    (INDEX_VERSION, seed, dim).hash(&mut h);
+    // chiacraft (lodstall, 12-05): each part hashed on its own and logged, so a key that differs
+    // run to run says which part did (lfs_b6, lfs_b7: the same exe and save rebuilt an index).
+    let part = |f: &mut dyn FnMut(&mut rustc_hash::FxHasher)| {
+        let mut h = rustc_hash::FxHasher::default();
+        f(&mut h);
+        h.finish()
+    };
+    let base = part(&mut |h| (INDEX_VERSION, seed, dim).hash(h));
     // chiacraft (lod-index-key, 12-03): everything else a column is worked out by, so no change
     // slips past a hand-raised version (fb2: lod_hv7imp's index from before
     // `core:lod_import_ground` was reused, its trunks still ground pillars). The source that works
     // columns out (`WEFT_LOD_INDEX`, hashed at build time), the settings it reads, and the
     // terrain's formula at sample columns: a column is kept only where the saved cubes differ from
     // the formula's, and an imported one stands on the lower of the two grounds.
-    (env!("WEFT_LOD_INDEX"), import_ground()).hash(&mut h);
-    if let Some(def) = c.dims.get(dim as usize) {
-        for k in 0..64i32 {
-            // Spread over the near world and far out, on no grid of the formula's.
-            let (x, z) = ((k * 7919 % 4093 - 2046) * (1 + k % 5 * 13), (k * 6271 % 4091 - 2045) * (1 + k % 7 * 11));
-            let t = def.column(seed, x, z).unwrap_or_default();
-            (t.height, t.biome, def.surface_block(seed, x, z)).hash(&mut h);
+    let source = part(&mut |h| (env!("WEFT_LOD_INDEX"), import_ground()).hash(h));
+    let mut first = Vec::new();
+    let terrain = part(&mut |h| {
+        if let Some(def) = c.dims.get(dim as usize) {
+            for k in 0..64i32 {
+                // Spread over the near world and far out, on no grid of the formula's.
+                let (x, z) = ((k * 7919 % 4093 - 2046) * (1 + k % 5 * 13), (k * 6271 % 4091 - 2045) * (1 + k % 7 * 11));
+                // chiacraft (lodstall, 12-05): from the formula past the caches, which differed run
+                // to run (`Terrain::formula_column`).
+                let v = match &def.terrain {
+                    Some(t) => {
+                        let (c, top) = t.formula_column(seed, x, z);
+                        (c.height, c.biome, top)
+                    }
+                    None => {
+                        let t = def.column(seed, x, z).unwrap_or_default();
+                        (t.height, t.biome, def.surface_block(seed, x, z))
+                    }
+                };
+                if k < 4 {
+                    first.push(v);
+                }
+                v.hash(h);
+            }
         }
-    }
-    for m in &c.mods {
-        (&m.id, &m.version, &m.package).hash(&mut h);
-    }
-    for b in &c.blocks {
-        (&b.name, b.states.to_string()).hash(&mut h);
-    }
-    for f in c
-        .dims
-        .get(dim as usize)
-        .map_or(&[][..], |d| &d.features[..])
-    {
-        (&f.name, f.id).hash(&mut h);
-    }
-    h.finish()
+    });
+    let mods = part(&mut |h| {
+        for m in &c.mods {
+            (&m.id, &m.version, &m.package).hash(h);
+        }
+    });
+    let blocks = part(&mut |h| {
+        for b in &c.blocks {
+            (&b.name, b.states.to_string()).hash(h);
+        }
+    });
+    let features = part(&mut |h| {
+        for f in c.dims.get(dim as usize).map_or(&[][..], |d| &d.features[..]) {
+            (&f.name, f.id).hash(h);
+        }
+    });
+    log::info!(
+        "saved LOD index key of dimension {dim}: base {base:016x}, source {source:016x} (import ground {}), terrain {terrain:016x} (first {first:?}), mods {mods:016x} ({:?}), blocks {blocks:016x} ({}), features {features:016x}",
+        import_ground(),
+        c.mods.iter().map(|m| (&m.id, &m.version, &m.package)).collect::<Vec<_>>(),
+        c.blocks.len()
+    );
+    part(&mut |h| (base, source, terrain, mods, blocks, features).hash(h))
 }
 
 #[cfg(test)]
