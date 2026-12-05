@@ -9,6 +9,7 @@ use weft_abi::entry_kind as ek;
 use weft_abi::sky_kind;
 use weft_render::*;
 
+use super::cloud_cover::CloudCover;
 use super::cloud_shadow::CloudShadow;
 use super::frame_look::FrameLook;
 use super::froxels::Froxels;
@@ -398,6 +399,8 @@ pub struct Sky {
     /// `core:cloud_shadows`); the app sets it before `draw`.
     pub cloud_shadow: CloudShadow,
     pub cloud_shadow_wanted: bool,
+    /// The soft clouds' 2D cover around the eye (`client::cloud_cover`), filled first.
+    pub cloud_cover: CloudCover,
     /// What the pack's look works out once a frame (`client::frame_look`).
     pub frame_look: FrameLook,
     /// Soft clouds wanted (always, set by the app) and possible this frame (the world copied, whose depth the
@@ -468,6 +471,7 @@ impl Sky {
             froxels_wanted: true,
             froxels_possible: false,
             cloud_shadow: CloudShadow::default(),
+            cloud_cover: CloudCover::default(),
             cloud_shadow_wanted: false,
             frame_look: FrameLook::default(),
             soft_wanted: false,
@@ -549,6 +553,7 @@ impl Sky {
                 self.screen_shade.set_shader(gpu, &shader);
                 self.sky_map.set_shader(gpu, &shader);
                 self.cloud_shadow.set_shader(gpu, &shader);
+                self.cloud_cover.set_shader(gpu, &shader);
                 self.frame_look.set_shader(gpu, &shader);
                 if let Some(old) = self.pipe.replace(pipe) {
                     gpu.destroy_pipeline(old);
@@ -646,6 +651,7 @@ impl Sky {
         self.screen_shade.destroy(gpu);
         self.sky_map.destroy(gpu);
         self.cloud_shadow.destroy(gpu);
+        self.cloud_cover.destroy(gpu);
         self.frame_look.destroy(gpu);
         for p in [self.pipe.take(), self.clouds_pipe.take(), self.atmosphere_pipe.take(), self.bolt_pipe.take()]
             .into_iter()
@@ -1061,6 +1067,8 @@ impl Sky {
             .frame(gpu, froxels, frame.width, frame.height, buf, scene);
         self.screen_shade
             .frame(gpu, frame.width, frame.height, buf, scene);
+        let soft = clouds.filter(|&i| self.list[i as usize].ids[0] != u32::MAX);
+        self.cloud_cover.frame(gpu, buf, scene, soft);
         self.sky_map.frame(gpu, buf, scene);
         self.cloud_shadow
             .frame(gpu, self.cloud_shadow_wanted, buf, scene, clouds);
@@ -1183,6 +1191,7 @@ pub(crate) fn warm_descs(shader: &Shader) -> Vec<PipelineDesc<'_>> {
         ("frame look parts", "fs_frame_look_parts"),
         ("sky map", "fs_sky_map"),
         ("cloud shadow", "fs_cloud_shadow"),
+        ("cloud cover", "fs_cloud_cover"),
     ] {
         if has(one) {
             descs.push(half_float_pass(label, shader, one));
