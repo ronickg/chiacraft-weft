@@ -26,6 +26,9 @@ fn apply(p: PostPixel) -> vec4<f32> {
     }
     if p.low != 0u {
         glow = post_low_at(p, p.uv).rgb;
+    } else if POST_LOW_ONLY {
+        // Composed for the half-size parts (`POST_LOW_ONLY`): the full-size work is left out.
+        glow = vec3(0.0);
     } else {
         glow = bloom_glow(p);
     }

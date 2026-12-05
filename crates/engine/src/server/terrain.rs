@@ -1495,6 +1495,16 @@ impl Terrain {
         carves(t > 0, c, cavern_roof(seed, x, z), smooth4(corners, x - gx, z - gz) - y * 16)
     }
 
+    /// chiacraft (lodstall, 12-05): column (`x`, `z`) and its top block from the formula alone,
+    /// past every cache: `column` and `surface_block` answer from the GPU's columns or the cubes'
+    /// cache when they hold it, which a run may or may not have filled yet. The saved LOD index's
+    /// key (`lod_tops::index_key`) samples this, so the same build and world give the same key
+    /// (the laptop's lfs_b6 rebuilt an index lfs_a6 had written with the same exe).
+    pub fn formula_column(&self, seed: u64, x: i32, z: i32) -> (TerrainColumn, u32) {
+        let (col, rule) = self.compute_as(seed, x, z, None, false);
+        (col, self.surface_of(rule, col.height))
+    }
+
     /// What rule `rule` puts at the top of a column `h` high, before caves.
     fn surface_of(&self, rule: u32, h: i32) -> u32 {
         let Some(r) = self.rules.get(rule as usize) else { return self.stone };

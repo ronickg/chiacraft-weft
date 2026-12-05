@@ -387,6 +387,12 @@ impl IdTable {
         std::sync::Arc::new(self.to_runtime.clone())
     }
 
+    /// chiacraft (lodstall, 12-05): this run's ids to world ids as they are now
+    /// (`DimTops::set_world`).
+    pub fn world_table(&self) -> std::sync::Arc<FxHashMap<u32, u32>> {
+        std::sync::Arc::new(self.to_world.clone())
+    }
+
     pub fn runtime_id(&self, world: u32) -> u32 {
         self.to_runtime.get(world as usize).copied().unwrap_or(AIR)
     }
@@ -783,6 +789,7 @@ impl Storage {
                 // chiacraft: one file per region under `lod/` (`DimTops::write`), not one `lod.bin`.
                 let mut tops = crate::server::lod_tops::DimTops::read(dir);
                 tops.set_runtime(ids.runtime_table());
+                tops.set_world(ids.world_table());
                 tops.set_biomes(biomes.runtime_table(), biomes.world_table());
                 // chiacraft: the far columns as last saved, when they still fit (`read_index`).
                 tops.index_key = crate::server::lod_tops::index_key(c, dim as u32, meta.seed);
@@ -920,6 +927,7 @@ impl Storage {
         if let Some(tops) = self.lod.get_mut(dim as usize) {
             // Every id a region written so far names, before any is let go and read again.
             tops.set_runtime(ids.runtime_table());
+            tops.set_world(ids.world_table());
             tops.keep_near(centers, &|w| ids.runtime_id(w));
         }
     }

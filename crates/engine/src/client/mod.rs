@@ -271,6 +271,9 @@ pub struct Stuck {
 
 /// A picked up item reaches the taker's feet in three ticks (vanilla's pickup animation).
 const PULL_SECS: f32 = 0.15;
+/// chiacraft (pt-resume): blocks from the camera within which posed mobs go into the path tracer's
+/// scene: its bounces reach 96 (`pathtrace.wgsl`), its reflections further, mobs past that are specks.
+const RT_MOB_REACH: f32 = 128.0;
 
 /// Seconds an entity flashes red after a hit (vanilla's 10 ticks).
 const HURT_FLASH: f32 = 0.5;
@@ -5331,7 +5334,11 @@ impl Client {
         }
         // Ray tracing's scene (`core:rt_shadows`): this frame's builds and its TLAS, before the
         // world's draws that bind it (`app` switched the world shader before this, `rt_switch`).
-        self.render.rt_frame(gpu, early, frame.slot, &cam);
+        // chiacraft (pt-resume): under the path tracer the mobs posed last frame go in too.
+        let pt = self.render.pt_ready();
+        self.entity_render.rt_mob_reach = if pt { RT_MOB_REACH } else { 0.0 };
+        let mobs = pt.then_some(&self.entity_render.rt_mobs);
+        self.render.rt_frame(gpu, early, frame.slot, &cam, mobs);
         // The ground's height for the pack (chiacraft's mist banks), before the scene reads it.
         self.ground_map
             .frame(gpu, crate::settings::ground_map(), cam.pos, &self.world);
@@ -5395,6 +5402,9 @@ impl Client {
             })
             .collect();
         let s = crate::diag::span("render/world");
+        // chiacraft (cavecost): in a cave or under a roof the far depth prepass leaves out the far
+        // tiles in the cubes' mask (`lod_pre_enclosed`).
+        self.render.lod_pre_enclosed = self.enclosed();
         self.render
             .draw(gpu, list, early, frame, &cam, scene_buf, &frames, &lights, &leans, &dry);
         drop(s);

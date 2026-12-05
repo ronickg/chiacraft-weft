@@ -243,6 +243,22 @@ const TABLE: &[(&str, f64, f64, f64, f64, f64, f64)] = &[
     // Built once as the textures load: nothing a frame.
     ("alpha_coverage", 1.0, 0.0, f64::NAN, f64::NAN, f64::NAN, f64::NAN),
     ("alpha_coverage", 2.0, 0.0, f64::NAN, f64::NAN, f64::NAN, f64::NAN),
+    // New settings (12-05, `/videocosts video` at seed 1 spawn, noon): the 5090 alone (ab_br,
+    // db028c45b, Max, ±0.002-0.004 ms a value) and the 3060 laptop (lap1, Medium, view 8; its frame
+    // drifted 24.5 -> 27 ms over the sweep, so only the effects pass's own rise is taken, not steps
+    // that moved every pass). Lens effects are full-screen post passes. Entity distance costs
+    // where there are animals (none in range at the spawn: 5090 +0.01, laptop under its drift).
+    // Fog strength, particles and rain/snow density read nothing over the noise on either (fog is a
+    // factor in passes that run anyway; particles and rain only where they fall).
+    ("motion_blur", 1.0, 0.01, 0.19, f64::NAN, f64::NAN, f64::NAN),
+    ("motion_blur", 2.0, 0.02, 0.20, f64::NAN, f64::NAN, f64::NAN),
+    ("chromatic", 1.0, 0.01, 0.09, f64::NAN, f64::NAN, f64::NAN),
+    ("chromatic", 2.0, 0.01, 0.08, f64::NAN, f64::NAN, f64::NAN),
+    ("vignette", 1.0, 0.0, 0.06, f64::NAN, f64::NAN, f64::NAN),
+    ("vignette", 2.0, 0.0, 0.06, f64::NAN, f64::NAN, f64::NAN),
+    ("film_grain", 1.0, 0.01, 0.10, f64::NAN, f64::NAN, f64::NAN),
+    ("film_grain", 2.0, 0.01, 0.09, f64::NAN, f64::NAN, f64::NAN),
+    ("entity_distance", 256.0, 0.01, f64::NAN, f64::NAN, f64::NAN, f64::NAN),
 ];
 
 /// The world's pixels here against 1920x1080.
@@ -413,8 +429,14 @@ pub fn cost(window: [u32; 2], key: &str, value: f64) -> Cost {
     }
 }
 
-/// The frame as it goes, smoothed over about a second: GPU ms, whole frame ms, fps.
+/// The frame as it goes: GPU ms, whole frame ms, fps, each the median of the last `RECENT` frames
+/// (new-settings, 12-05, Manager: an average weighted by frame time let one 229 ms hitch pull the
+/// line to "GPU 229 ms" and the Quality estimate to "~4 fps"; a median ignores a lone hitch).
 static LIVE: Mutex<[f32; 3]> = Mutex::new([0.0; 3]);
+/// The last `RECENT` frames' numbers, as `LIVE`, and where the next one goes.
+static RECENT_FRAMES: Mutex<([[f32; 3]; RECENT], usize, usize)> = Mutex::new(([[0.0; 3]; RECENT], 0, 0));
+/// About a second at 60 fps.
+const RECENT: usize = 60;
 
 /// The window's size as the last frame had it (a screen's bindings see none).
 static WINDOW: Mutex<[u32; 2]> = Mutex::new([0, 0]);
@@ -526,11 +548,16 @@ fn frame(c: &Client) {
     *WINDOW.lock().unwrap() = st.window;
     let dt = st.dt.clamp(0.0, 0.5);
     {
+        let mut r = RECENT_FRAMES.lock().unwrap();
+        let (frames, next, filled) = &mut *r;
+        frames[*next] = [st.gpu_ms, st.frame_ms, st.fps];
+        *next = (*next + 1) % RECENT;
+        *filled = (*filled + 1).min(RECENT);
         let mut l = LIVE.lock().unwrap();
-        let k = (dt * 2.0).min(1.0);
-        let now = [st.gpu_ms, st.frame_ms, st.fps];
         for i in 0..3 {
-            l[i] = if l[i] == 0.0 { now[i] } else { l[i] + (now[i] - l[i]) * k };
+            let mut v: Vec<f32> = frames[..*filled].iter().map(|f| f[i]).collect();
+            v.sort_by(f32::total_cmp);
+            l[i] = v[v.len() / 2];
         }
     }
     let mut guard = SWEEP.lock().unwrap();

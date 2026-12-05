@@ -287,6 +287,11 @@ pub struct Post {
     low_targets: Vec<(String, TextureId, u32, (u32, u32))>,
     /// Whether the half-size parts run (`core:post_low`); off, the effects do their full work.
     pub use_low: bool,
+    /// chiacraft (post-spill): what the effects' shader in use was composed with
+    /// (`gpu_layout::PostBake`); `rebake` composes it again when that changes.
+    bake_compiled: Option<crate::gpu_layout::PostBake>,
+    /// The bake whose pipelines are compiling behind (`rebake`), its warm ticket and since when.
+    bake_pending: Option<(crate::gpu_layout::PostBake, u64, std::time::Instant)>,
     /// Effects on, in the order they were turned on: (name, strength).
     pub active: Vec<(String, f32)>,
     /// Two images the size of the screen (scene and the one after each pass), with their
@@ -378,6 +383,8 @@ impl Post {
             low_slots: Slots::default(),
             low_targets: Vec::new(),
             use_low: true,
+            bake_compiled: None,
+            bake_pending: None,
             active: Vec::new(),
             targets: None,
             params: Vec::new(),
@@ -555,8 +562,69 @@ impl Post {
     pub fn reload(&mut self, gpu: &mut dyn Backend, assets: &Assets) {
         self.reload_taa(gpu, assets);
         self.denoiser.reload(gpu, assets);
+        self.reload_effects(gpu, assets);
+    }
+
+    /// chiacraft (post-spill): what the effects' shader would be composed with now
+    /// (`post_bake_now`).
+    fn bake_wanted(&self) -> crate::gpu_layout::PostBake {
+        post_bake_now()
+    }
+
+    /// chiacraft (post-spill): the effects' shader composed again when the world's pipelines in
+    /// use were baked otherwise, or `core:post_low` changed. Its pipelines compile behind first
+    /// (`warm_pipelines_behind`), the ones in use drawing on meanwhile, and are put in once
+    /// compiled, before the frame records anything: made on the main thread, a switch stalled
+    /// the 5090 2-3 s (and the A22's post took 18 s at its first start). Until then an effect may
+    /// draw as the old switches had it (a half-size one left out for a moment).
+    pub fn rebake(&mut self, gpu: &mut dyn Backend, assets: &Assets) {
+        let Some(compiled) = &self.bake_compiled else { return };
+        let wanted = self.bake_wanted();
+        if *compiled == wanted {
+            if let Some((_, ticket, _)) = self.bake_pending.take() {
+                gpu.cancel_warm(ticket);
+            }
+            return;
+        }
+        match &self.bake_pending {
+            Some((w, ticket, _)) if *w == wanted => {
+                if gpu.warming(*ticket) {
+                    return;
+                }
+                let since = self.bake_pending.take().map(|p| p.2);
+                let started = std::time::Instant::now();
+                self.reload_effects(gpu, assets);
+                log::info!(
+                    "post shader baked again ({:?}): compiled behind in {:.2} s, put in in {:.3} s",
+                    self.bake_compiled,
+                    since.map_or(0.0, |t| t.elapsed().as_secs_f32()),
+                    started.elapsed().as_secs_f32()
+                );
+            }
+            _ => {
+                if let Some((_, ticket, _)) = self.bake_pending.take() {
+                    gpu.cancel_warm(ticket);
+                }
+                // `warm_shader` composes it baked as `reload_effects` will.
+                match warm_shader(assets) {
+                    Some(shader) => {
+                        let ticket = gpu.warm_pipelines_behind(&warm_descs(&shader));
+                        self.bake_pending = Some((wanted, ticket, std::time::Instant::now()));
+                    }
+                    // Its errors are logged when it is made.
+                    None => self.reload_effects(gpu, assets),
+                }
+            }
+        }
+    }
+
+    fn reload_effects(&mut self, gpu: &mut dyn Backend, assets: &Assets) {
         let snippets = crate::shaders::snippets(assets, &HOOK);
         let low_snippets = crate::shaders::snippets(assets, &HOOK_LOW);
+        // Only with half-size parts to stand in: else the effects keep their full-size work.
+        let wanted = self.bake_wanted();
+        let bake = crate::gpu_layout::PostBake { low_only: wanted.low_only && !low_snippets.is_empty(), ..wanted.clone() };
+        crate::gpu_layout::set_post_bake(bake.clone());
         let made = crate::packs::compose(assets, "post.wgsl", &[(&HOOK, &snippets), (&HOOK_LOW, &low_snippets)])
             .map_err(|e| e.0)
             .and_then(|(s, mut slots)| {
@@ -729,6 +797,10 @@ impl Post {
                     gpu.destroy_pipeline(old);
                 }
                 self.slots = slots;
+                if bake.low_only && self.low_pipe.is_none() {
+                    log::error!("post shader: baked for half-size parts, but without their pipeline");
+                }
+                self.bake_compiled = Some(wanted);
             }
             Err(e) => log::error!("post shader: {e}"),
         }
@@ -1613,9 +1685,23 @@ impl Post {
 pub(crate) fn warm_shader(assets: &Assets) -> Option<(Shader, bool)> {
     let snippets = crate::shaders::snippets(assets, &HOOK);
     let low_snippets = crate::shaders::snippets(assets, &HOOK_LOW);
+    // Baked as `Post::reload_effects` will bake it, so the reload finds this compiled.
+    let wanted = post_bake_now();
+    crate::gpu_layout::set_post_bake(crate::gpu_layout::PostBake { low_only: wanted.low_only && !low_snippets.is_empty(), ..wanted });
     let (s, mut slots) = crate::packs::compose(assets, "post.wgsl", &[(&HOOK, &snippets), (&HOOK_LOW, &low_snippets)]).ok()?;
     let low = slots.pop().is_some_and(|l| !l.names.is_empty());
     Some((s, low))
+}
+
+/// chiacraft (post-spill): what the effects' shader is composed with now: the bake of the world's
+/// pipelines in use (`gpu_layout::bake_in_use`; before any, the one the world shader is composed
+/// with next, `packs::bake_wanted`, which they will have), and whether the half-size parts run
+/// (`core:post_low`, as `Post::use_low` follows it).
+pub(crate) fn post_bake_now() -> crate::gpu_layout::PostBake {
+    crate::gpu_layout::PostBake {
+        bake: Some(crate::gpu_layout::bake_in_use().unwrap_or_else(crate::packs::bake_wanted)),
+        low_only: crate::settings::post_low(),
+    }
 }
 
 /// The pipelines `Post::reload` makes from `warm_shader`'s shader, as it makes them; those its

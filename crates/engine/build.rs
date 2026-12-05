@@ -214,8 +214,16 @@ fn index_hash() {
     let text = std::fs::read_to_string(&path)
         .unwrap_or_default()
         .replace("\r\n", "\n");
+    // chiacraft (lodstall, 12-05): the code only, each line cut at `//` and trimmed, blank lines
+    // left out: a comment or a line's indent changes no column, and each such edit had every
+    // save work its whole index out again (13 minutes for an import on the laptop).
+    let code: Vec<&str> = text
+        .lines()
+        .map(|l| l.split("//").next().unwrap_or("").trim())
+        .filter(|l| !l.is_empty())
+        .collect();
     let mut hash = std::hash::DefaultHasher::new();
-    std::hash::Hash::hash(&text, &mut hash);
+    std::hash::Hash::hash(&code, &mut hash);
     println!("cargo:rustc-env=WEFT_LOD_INDEX={:016x}", std::hash::Hasher::finish(&hash));
 }
 

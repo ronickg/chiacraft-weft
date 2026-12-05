@@ -1706,7 +1706,49 @@ fn multiface(r: &mut Registry, name: &str, sides: &'static [&'static str], depth
 }
 
 /// A small block of boxes, not in the way.
+/// A lantern's traced light strength (1 a torch's; quarters, 0.25 at least).
+const LANTERN_TRACED: f32 = 0.5;
+
 fn small(r: &mut Registry, name: &str, boxes: &[([f32; 3], [f32; 3])], light: u8, sound: &str, texture: Option<&str>) {
+    small_traced(r, name, boxes, light, sound, texture, None);
+}
+
+/// A box of `small_laid_out`: its corners and its texel rectangle (u0, v0, u1, v1) per face in -X, +X,
+/// -Y, +Y, -Z, +Z order, as Minecraft's model gives it.
+type LaidBox = ([f32; 3], [f32; 3], [[f32; 4]; 6]);
+
+/// `small_traced` with Minecraft's texture layout: each face shows the texels its model names, not
+/// those where the box stands (the lantern's and end rod's textures are laid out as Minecraft's
+/// `template_lantern` and `end_rod` models read them: drawn where they stood, a lantern showed its
+/// glass's lit middle over every face, no frame, a bright yellow column; the RTX storeroom, ptr_15).
+fn small_laid_out(r: &mut Registry, name: &str, boxes: &[LaidBox], light: u8, sound: &str, strength: Option<f32>) {
+    let mut b = r
+        .block(Block::generated(name.to_string()))
+        .sound_group(sound)
+        .not_solid()
+        .cutout()
+        .hardness(0.3);
+    for (min, max, uv) in boxes {
+        b = b.model_box_faces(*min, *max, uv.map(|u| ("", u)));
+    }
+    let b = if light > 0 { b.light(light) } else { b };
+    let b = match strength {
+        Some(k) => b.set(&weft_sdk::LIGHT_STRENGTH, k),
+        None => b,
+    };
+    b.tab(&crate::tabs::BUILDING);
+}
+
+/// `small`, with the path tracer's traced light strength set (`LIGHT_STRENGTH`) when `strength` is.
+fn small_traced(
+    r: &mut Registry,
+    name: &str,
+    boxes: &[([f32; 3], [f32; 3])],
+    light: u8,
+    sound: &str,
+    texture: Option<&str>,
+    strength: Option<f32>,
+) {
     let mut b = r
         .block(Block::generated(name.to_string()))
         .sound_group(sound)
@@ -1720,6 +1762,10 @@ fn small(r: &mut Registry, name: &str, boxes: &[([f32; 3], [f32; 3])], light: u8
         b = b.model_box(*min, *max);
     }
     let b = if light > 0 { b.light(light) } else { b };
+    let b = match strength {
+        Some(k) => b.set(&weft_sdk::LIGHT_STRENGTH, k),
+        None => b,
+    };
     b.tab(&crate::tabs::BUILDING);
 }
 
@@ -1742,9 +1788,19 @@ fn candles(r: &mut Registry, name: &str) {
                 ([9.0, 0.0, 9.0], [11.0, 3.0, 11.0]),
             ];
             let n: usize = p.get("candles").parse().unwrap_or(1);
-            let s = spots[..n]
-                .iter()
-                .fold(s, |s, (min, max)| s.model_box(*min, *max));
+            // Minecraft's texture layout (`template_candle`): the body's sides from the 2-texel
+            // strip at the texture's left (v 8 down by the candle's height), its top at v 6-8, its
+            // bottom at 14-16, the wick at (0, 5). Read where each box stands, as `model_box` does,
+            // they met the texture's clear texels and the candles drew nothing (the RTX demo's
+            // storeroom table, ptr_dg 12-05).
+            const NO: (&str, [f32; 4]) = ("", abi::UV_NO_FACE);
+            let s = spots[..n].iter().fold(s, |s, (min, max)| {
+                let side = ("", [0.0, 8.0, 2.0, 8.0 + (max[1] - min[1])]);
+                let wick = ("", [0.0, 5.0, 1.0, 6.0]);
+                let (wx, wz) = (min[0] + 0.5, min[2] + 0.5);
+                s.model_box_faces(*min, *max, [side, side, ("", [0.0, 14.0, 2.0, 16.0]), ("", [0.0, 6.0, 2.0, 8.0]), side, side])
+                    .model_box_faces([wx, max[1], wz], [wx + 1.0, max[1] + 1.0, wz + 1.0], [wick, wick, NO, NO, wick, wick])
+            });
             if p.get("lit") == "true" { s.light(3 * n as u8) } else { s }
         })
         .tab(&crate::tabs::BUILDING);
@@ -1802,11 +1858,30 @@ fn shaped(r: &mut Registry) {
     for dye in DYES {
         small(r, &format!("{dye}_carpet"), &carpet, 0, "cloth", Some(&format!("{dye}_wool")));
     }
-    let lantern = [([5.0, 0.0, 5.0], [11.0, 7.0, 11.0]), ([6.0, 7.0, 6.0], [10.0, 9.0, 10.0])];
-    small(r, "lantern", &lantern, 15, "metal", None);
-    small(r, "soul_lantern", &lantern, 10, "metal", None);
+    // Minecraft's `template_lantern`: the body's sides the glass in its frame (0, 2 - 6, 9), its top and
+    // bottom (0, 9 - 6, 15); the cap's sides (1, 0 - 5, 2), its top (1, 10 - 5, 14). Its handle is left out.
+    let body = [0.0, 2.0, 6.0, 9.0];
+    let end = [0.0, 9.0, 6.0, 15.0];
+    let cap = [1.0, 0.0, 5.0, 2.0];
+    let lantern: [LaidBox; 2] = [
+        ([5.0, 0.0, 5.0], [11.0, 7.0, 11.0], [body, body, end, end, body, body]),
+        ([6.0, 7.0, 6.0], [10.0, 9.0, 10.0], [cap, cap, abi::UV_NO_FACE, [1.0, 10.0, 5.0, 14.0], cap, cap]),
+    ];
+    // Traced at half a torch's strength (the lightmap keeps 15 and 10): the RTX demo's lanterns cast
+    // no light of their own, only their texture's glow (`BuiltinEmission`'s x 2.5 over LabPBR
+    // emission 0.08), and its night storeroom is lit purple by the amethyst; ours at 1 flooded it
+    // the lanterns' orange (ptr_4, 12-05).
+    small_laid_out(r, "lantern", &lantern, 15, "metal", Some(LANTERN_TRACED));
+    small_laid_out(r, "soul_lantern", &lantern, 10, "metal", Some(LANTERN_TRACED));
     small(r, "chain", &[([6.5, 0.0, 6.5], [9.5, 16.0, 9.5])], 0, "metal", None);
-    small(r, "end_rod", &[([7.0, 1.0, 7.0], [9.0, 16.0, 9.0]), ([6.0, 0.0, 6.0], [10.0, 1.0, 10.0])], 14, "wood", None);
+    // Minecraft's `end_rod` (standing): the rod's sides (0, 0 - 2, 15), its ends (2, 0 - 4, 2); the
+    // base's sides (2, 6 - 6, 7), its top and bottom (2, 2 - 6, 6).
+    let (rod, rod_end, base, base_end) = ([0.0, 0.0, 2.0, 15.0], [2.0, 0.0, 4.0, 2.0], [2.0, 6.0, 6.0, 7.0], [2.0, 2.0, 6.0, 6.0]);
+    let end_rod: [LaidBox; 2] = [
+        ([7.0, 1.0, 7.0], [9.0, 16.0, 9.0], [rod, rod, rod_end, rod_end, rod, rod]),
+        ([6.0, 0.0, 6.0], [10.0, 1.0, 10.0], [base, base, base_end, base_end, base, base]),
+    ];
+    small_laid_out(r, "end_rod", &end_rod, 14, "wood", None);
     candles(r, "candle");
     for dye in DYES {
         candles(r, &format!("{dye}_candle"));

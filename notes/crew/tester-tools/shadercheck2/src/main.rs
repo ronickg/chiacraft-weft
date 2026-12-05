@@ -285,6 +285,13 @@ fn main() {
     let bake_at = |v: f32| -> String { bake_slots.iter().map(|i| format!("const BAKE_OPT_{i}: f32 = {v:?};\n")).collect() };
     // As made (every switch on): the world shader's; the others read the uniforms (`BAKED` false).
     g::set_bake_prelude(g::Bake { hdr: true, frame_look: true, opts: Vec::new() });
+    // The effects' shader baked the same, for the half-size parts (Low, Medium, Phone), as the
+    // game composes it (post-spill); `SHADERCHECK_POST_BAKE=0` reads the uniforms, as before.
+    if std::env::var("SHADERCHECK_POST_BAKE").as_deref() == Ok("0") {
+        g::set_post_bake(g::PostBake { bake: None, low_only: false });
+    } else {
+        g::set_post_bake(g::PostBake { bake: Some(g::Bake { hdr: true, frame_look: true, opts: Vec::new() }), low_only: true });
+    }
     let bake_on = bake_at(1.0);
     let pack = |f: &str| format!("// From vitals::air\nconst MIST_TOP: f32 = 18.0;\nconst TINT_SNOW: u32 = 4u;\n{bake_on}{look}\n{}", rd(&format!("mods/base/shaderpack/{f}")));
     let read_effects = |kind: &str| -> Vec<(String, String)> {
@@ -426,6 +433,27 @@ fn main() {
                 if let Err(e) = paged(&shader, ep.stage, &ep.name, &file) {
                     errors.push(format!("{}: {e}", ep.name));
                 }
+                // `SHADERCHECK_TURN=1` (12-05): the entry as a turned copy for a pre-rotated
+                // swapchain (`weft_vulkan::prerotate`, a quarter turn at the A22's 720x1600),
+                // validated, then the same paged path (dumped as <file>.<entry>.turn.*.spv).
+                if std::env::var_os("SHADERCHECK_TURN").is_some()
+                    && matches!(ep.stage, naga::ShaderStage::Vertex | naga::ShaderStage::Fragment)
+                {
+                    let turned = weft_vulkan::prerotate::rotate_entry(&shader.module, ep.stage, &ep.name, 1, (720, 1600))
+                        .and_then(|module| {
+                            let info = naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all())
+                                .validate(&module)
+                                .map_err(|e| format!("turned module invalid: {e:?}"))?;
+                            Ok(Shader { module, info, hash: shader.hash ^ 1, push_constant_size: shader.push_constant_size, buffers: shader.buffers.clone() })
+                        })
+                        .and_then(|t| {
+                            spirv(&t, ep.stage, &ep.name)?;
+                            paged(&t, ep.stage, &ep.name, &file.with_file_name(file.file_name().unwrap().to_string_lossy().replace(".paged.spv", ".turn.paged.spv")))
+                        });
+                    if let Err(e) = turned {
+                        errors.push(format!("{} (turned): {e}", ep.name));
+                    }
+                }
             }
             if errors.is_empty() {
                 println!("ok   {label} (paged)");
@@ -436,6 +464,13 @@ fn main() {
         }
         if !msl {
             println!("ok   {label}");
+            return;
+        }
+        // Ray queries never run on a Mac (MoltenVK has no ray tracing, so the game never composes
+        // the traced variants there), and SPIRV-Cross can't write their `BindingTableRecordOffset`
+        // as MSL: their naga and SPIR-V passes above still run, the Metal pass is left out (12-05).
+        if label.contains("(traced") {
+            println!("ok   {label} (naga; no Metal pass: ray queries never run on a Mac)");
             return;
         }
         let mut errors = Vec::new();
@@ -508,6 +543,10 @@ fn main() {
     // `packs::engine_shader` composes it: its prelude, then the file (lod-ab 11-29).
     let occlusion = format!("{}{}", g::occlusion_prelude(), rd("crates/engine/assets/shaders/occlusion.wgsl"));
     check("engine occlusion.wgsl", occlusion, &[]);
+    // Ray tracing's scene expansion (faces, quads and distant tiles into BLAS corners), as
+    // `world_render::rt` composes it (pt-resume 12-05: distant tiles back in the TLAS).
+    let expand = format!("{}{}", g::rt_expand_prelude(), rd("crates/engine/assets/shaders/rt_expand.wgsl"));
+    check("engine rt_expand.wgsl", expand, &[]);
     // The terrain compute shader (blocks, LOD and far tiles on the GPU), as `terrain_gpu::shader`
     // composes it without the GPU landform: its prelude and `land_wgsl_stub`, then the file
     // (terrain-wins 12-02).
