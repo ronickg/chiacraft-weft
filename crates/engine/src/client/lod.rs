@@ -2337,13 +2337,6 @@ fn add_cells(
     let finish = |block: u32, tint: u32, biome: u32, mut r: [u32; 4]| {
         if c.states[block as usize].layer == weft_abi::RenderLayer::Cutout {
             let foliage = leaves.is_some_and(|tag| c.components.has(crate::components::BLOCK, block, tag));
-            // chiacraft (worldpass, 12-05, `core:lod_cells_l1`): a level-1 cell of leaves as a leaf
-            // block's box, a whole cell (`lod_box`), not a merged cell: shaded as the block-by-block
-            // leaves it stands in for (their texel colour, no crown light). As a merged cell its lone
-            // trees came out lime beside the finer tiles' (lwc_5, the Manager: the same picture).
-            if foliage && key.level == 1 {
-                r = crate::gpu_layout::lod_box(r, [0; 3], [16; 3], true);
-            }
             let gain = if foliage && table {
                 crate::gpu_layout::lod_leaf_table(biome as u16, tint as u8)
             } else {
