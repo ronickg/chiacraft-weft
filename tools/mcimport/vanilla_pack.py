@@ -91,7 +91,8 @@ SELF_LIT = {
 
 
 def glow_mask(src, dst, kind):
-    """`dst` (an `_e` picture): red x alpha the glow, from `src`'s texels' brightness."""
+    """`dst` (an `_e` picture): red x alpha the glow, from `src`'s texels' brightness. A flame's mask
+    is pure red (the engine's `flame_mask`: base's `look_glow_flame` lights it), a lamp's grey."""
     from PIL import Image
     img = Image.open(src).convert("RGBA")
     lo, hi = (0.3, 0.8) if kind == "lamp" else (0.62, 0.9)
@@ -99,7 +100,8 @@ def glow_mask(src, dst, kind):
     for r, g, b, a in img.getdata():
         v = max(r, g, b) / 255.0
         e = min(1.0, max(0.0, (v - lo) / (hi - lo))) if a > 0 else 0.0
-        out.append((round(e * 255), 0, 0, 255 if e > 0 else 0))
+        v8 = round(e * 255)
+        out.append((v8, 0 if kind == "flame" else v8, 0 if kind == "flame" else v8, 255 if e > 0 else 0))
     m = Image.new("RGBA", img.size)
     m.putdata(out)
     m.save(dst)
