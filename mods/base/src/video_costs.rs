@@ -736,6 +736,16 @@ pub fn preset_cell(ui: &mut Ui, t: f32, fps: fn([u32; 2]) -> Option<i64>) {
 /// `after`), or how far a measuring is, and the Measure button for `rows`, amber until the costs
 /// were measured once (it was a second row asking "Measure now / Not now", settings-menu round 2,
 /// 12-02: the header took half the window). How long it takes is in the button's tooltip.
+/// Frames run but the GPU gives no time for them (no timestamps: the Galaxy A22's Mali-G52), so
+/// nothing can be measured.
+fn no_gpu_time() -> bool {
+    let l = *LIVE.lock().unwrap();
+    l[0] <= 0.0 && l[2] > 0.0
+}
+
+/// Measure was pressed where `no_gpu_time`: the line says it can't be done here.
+static ASKED_UNAVAILABLE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 pub fn measure_line(ui: &mut Ui, t: f32, rows: fn() -> Vec<Measured>, after: fn([u32; 2]) -> Option<f64>) {
     let secs = sweep_secs(&rows()).ceil() as i64;
     // Left, as the rows under it, with the button over their costs.
@@ -750,9 +760,15 @@ pub fn measure_line(ui: &mut Ui, t: f32, rows: fn() -> Vec<Measured>, after: fn(
             let l = *LIVE.lock().unwrap();
             let gpu = format!("{:.1}", l[0]);
             let fps = format!("{:.0}", l[2]);
-            // No GPU time while frames run: this GPU gives no timestamps (the Mali-G52), say so.
-            if l[0] <= 0.0 && l[2] > 0.0 {
-                out.set("video.base.cost.no_gpu_time", &[Arg::Text(&fps)]);
+            // No GPU time while frames run: this GPU gives no timestamps (the Mali-G52), say so,
+            // and once Measure was pressed, that it can't measure here.
+            if no_gpu_time() {
+                let key = if ASKED_UNAVAILABLE.load(std::sync::atomic::Ordering::Relaxed) {
+                    "video.base.cost.unavailable"
+                } else {
+                    "video.base.cost.no_gpu_time"
+                };
+                out.set(key, &[Arg::Text(&fps)]);
                 return;
             }
             match after(window()) {
@@ -768,7 +784,11 @@ pub fn measure_line(ui: &mut Ui, t: f32, rows: fn() -> Vec<Measured>, after: fn(
             .selected(!OFFERED.get())
             .tooltip_args("video.base.cost.measure_tip", &[Arg::Int(secs)]);
         crate::settings_ui::button(ui, t, "video.base.cost.measure", s, move |c| {
-            start(rows(), window());
+            if no_gpu_time() {
+                ASKED_UNAVAILABLE.store(true, std::sync::atomic::Ordering::Relaxed);
+            } else {
+                start(rows(), window());
+            }
             c.client().rebuild_screen();
         });
     });
@@ -794,6 +814,10 @@ pub fn register(r: &mut Registry, all: fn(Tab) -> Vec<Measured>) {
                 .flat_map(all)
                 .collect(),
         };
+        if no_gpu_time() {
+            cmd.reply("video.base.cost.unavailable_reply", &[]);
+            return;
+        }
         let secs = sweep_secs(&rows).ceil() as i64;
         start(rows, window());
         cmd.reply("video.base.cost.started", &[Arg::Int(secs)]);

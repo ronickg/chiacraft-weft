@@ -233,6 +233,22 @@ pub(crate) fn small_phone() -> bool {
     on_phone() && GPU_MEMORY.get() > 0 && GPU_MEMORY.get() < 4000
 }
 
+/// The farthest view distance a phone may have, by its memory (its GPU shares it): the Galaxy A22
+/// (3.8 GB) at 32 chunks was killed by Android's low-memory killer (2.3 GB resident, 12-04), and
+/// drew at 20 at 2 fps. Elsewhere, and where the memory isn't known, no cap.
+fn view_cap() -> f64 {
+    if !on_phone() {
+        return f64::INFINITY;
+    }
+    match GPU_MEMORY.get() {
+        m if m <= 0 => f64::INFINITY,
+        m if m < 4000 => 12.0,
+        m if m < 6000 => 16.0,
+        m if m < 8000 => 24.0,
+        _ => f64::INFINITY,
+    }
+}
+
 /// The preset for this machine, and whether the world is drawn at half its pixels: an
 /// integrated GPU (Intel, an AMD APU, the Steam Deck: fill-bound) Medium at half scale (its
 /// effects low, shadows 1024: Research round 19); a discrete one High, Medium with under 3 GB of
@@ -472,7 +488,7 @@ const ROWS: [Row; 7] = [
         key: "view",
         values: &[4.0, 6.0, 8.0, 10.0, 12.0, 16.0, 20.0, 24.0, 32.0],
         get: || VIEW.get() as f64,
-        set: |v| VIEW.set(v as i32),
+        set: |v| VIEW.set(v.min(view_cap()) as i32),
         shown: number,
     },
     Row {
@@ -862,20 +878,26 @@ fn step_feature(i: usize, dir: i32) {
     QUALITY.set(4);
 }
 
+/// A row one value along, stopping at its ends (a wrap took the A22's view distance from 4 to 32,
+/// which Android's low-memory killer ended, 12-04); the view row only to `view_cap`.
 fn step_row(row: &Row, dir: i32) {
+    let cap = if row.key == "view" { view_cap() } else { f64::INFINITY };
+    let values: Vec<f64> = row.values.iter().copied().filter(|&v| v <= cap).collect();
+    let Some(&last) = values.last() else {
+        return;
+    };
     let now = (row.get)();
-    let at = row
-        .values
+    let at = values
         .iter()
         .position(|&v| (v - now).abs() < 1e-3)
         .unwrap_or_else(|| {
-            row.values
+            values
                 .iter()
                 .position(|&v| v > now)
-                .unwrap_or(row.values.len() - 1)
+                .unwrap_or(values.len() - 1)
         });
-    let next = (at as i32 + dir).rem_euclid(row.values.len() as i32) as usize;
-    (row.set)(row.values[next]);
+    let next = (at as i32 + dir).clamp(0, values.len() as i32 - 1) as usize;
+    (row.set)(values[next].min(last));
 }
 
 // ---------------------------------------------------------------- fantasy
@@ -1814,6 +1836,15 @@ pub fn register(r: &mut Registry) {
         apply_detected([w, h]);
     });
     r.client_frame(take_waiting);
+    // A view distance past the phone's cap (`view_cap`: saved before it, or set by a command)
+    // comes back to it.
+    r.client_frame(|_| {
+        let cap = view_cap();
+        if (VIEW.get() as f64) > cap {
+            weft_sdk::info!("video: view distance {} past this phone's {cap}: {cap}", VIEW.get());
+            VIEW.set(cap as i32);
+        }
+    });
     // The cutout mips are built as textures load (`alpha_coverage`): a change loads them again.
     r.client_frame(|c| {
         use std::sync::atomic::{AtomicI32, Ordering};
