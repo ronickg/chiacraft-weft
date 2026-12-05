@@ -453,7 +453,7 @@ fn climates(w: &mut String) {
     let _ = writeln!(w);
     let _ = writeln!(
         w,
-        "## Wind and fog\n\nEach place's mean wind in m/s and its share of days with fog, in spring, summer, autumn and winter (`reports/ecology/Wind and fog.md`), and when its fog lies (`vitals::air`). A day blows from {:.0}% to {:.0}% of the mean, a quarter more mid afternoon than before dawn, {:.1} times under a thunderstorm; still fog clears from {} to {} m/s, sea fog from {} to {}. Under {} °C what falls is snow; a day of it lays {} of a deep cover and each degree of a day's mean above freezing melts {}; near players it lies as snow layers (an eighth of a block each) from {} of a cover, {} of them when deep, burying plants from {}, a column looked at every {:.0} s and a layer melting in {:.0} s in air of {} °C or warmer (fewer the colder, none in a frost); open still water near players freezes to ice under {} °C (every visit from {} °C), and its lake ice thaws as the snow melts, a step every {} s; falling snow in {} to {} m/s of wind is a blizzard; a place's air is its own and its neighbours' over a band {} blocks wide, and deep in a closed forest ({} blocks in from the edge) the wind is {:.0}% of the open's, with its chill and blizzard; dry ground (humidity under {}) lifts dust from {} to {} m/s. Out in the open the wind chills the cold (the wind chill index, 10 °C and under), and in thick fog animals see {:.0}% as far.\n\n| biome | wind: spring | summer | autumn | winter | fog: spring | summer | autumn | winter | fog lies |\n|---|---|---|---|---|---|---|---|---|---|",
+        "## Wind and fog\n\nEach place's mean wind in m/s and its share of days with fog, in spring, summer, autumn and winter (`reports/ecology/Wind and fog.md`), and when its fog lies (`vitals::air`). A day blows from {:.0}% to {:.0}% of the mean, a quarter more mid afternoon than before dawn, {:.1} times under a thunderstorm; still fog clears from {} to {} m/s, sea fog from {} to {}. Under {} °C what falls is snow; a day of it lays {} of a deep cover and each degree of a day's mean above freezing melts {}; in summer a day's snowfall lies only where that day's mean air at its height is {} °C or colder, the summer snow line (`SUMMER_SNOW_C`; the column below, at midsummer, by the lapse of {:.1} °C per 100 blocks), so a summer night's shower leaves no snow on the slopes under it; near players it lies as snow layers (an eighth of a block each) from {} of a cover, {} of them when deep, burying plants from {}, a column looked at every {:.0} s and a layer melting in {:.0} s in air of {} °C or warmer (fewer the colder, none in a frost); open still water near players freezes to ice under {} °C (every visit from {} °C), and its lake ice thaws as the snow melts, a step every {} s; falling snow in {} to {} m/s of wind is a blizzard; a place's air is its own and its neighbours' over a band {} blocks wide, and deep in a closed forest ({} blocks in from the edge) the wind is {:.0}% of the open's, with its chill and blizzard; dry ground (humidity under {}) lifts dust from {} to {} m/s. Out in the open the wind chills the cold (the wind chill index, 10 °C and under), and in thick fog animals see {:.0}% as far.\n\n| biome | wind: spring | summer | autumn | winter | fog: spring | summer | autumn | winter | fog lies | summer snow line |\n|---|---|---|---|---|---|---|---|---|---|---|",
         air::DAY_SPREAD.0 * 100.0,
         air::DAY_SPREAD.1 * 100.0,
         air::STORM,
@@ -464,6 +464,8 @@ fn climates(w: &mut String) {
         air::SNOWS_BELOW,
         air::SNOWFALL,
         air::MELT,
+        air::SUMMER_SNOW_C,
+        air::LAPSE * 100.0,
         air::SNOW_LAYER_FROM,
         air::SNOW_LAYERS_DEEP,
         air::SNOW_BURIES,
@@ -494,7 +496,9 @@ fn climates(w: &mut String) {
             climate::Fog::Sea => "off the sea, any hour",
             climate::Fog::Ice => "ice fog, cold nights and the dark",
         };
-        let _ = writeln!(w, "| {} | {wind} | {fog} | {kind} |", c.biome);
+        let place = air::Place { celsius: c.celsius, humidity: c.humidity, seasons: c.seasons, rain: c.rain, calendar: true };
+        let line = place.summer_snow_line(calendar::MIDSUMMER as u64);
+        let _ = writeln!(w, "| {} | {wind} | {fog} | {kind} | {line:.0} blocks up |", c.biome);
     }
     let _ = writeln!(w);
 }

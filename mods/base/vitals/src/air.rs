@@ -182,6 +182,17 @@ pub const SNOWFALL: f32 = 0.4;
 pub const MELT: f32 = 0.05;
 pub const SNOW_DAYS: u64 = 12;
 
+/// The summer snow line (Ronald, 12-04: "Only real peaks"): a summer day's snowfall lies only where
+/// that day's mean air at its height (`Place::day_mean`) is at most `SUMMER_SNOW_C` °C; lower, it
+/// melts off the warm summer ground within the day, and no snow lies there through a summer night.
+/// The climate at real glaciers' equilibrium lines, where snow outlasts the summer, is set by the
+/// three summer months' mean air (Ohmura, Kasser and Funk 1992, "Climate at the equilibrium line
+/// of glaciers", J. Glaciol. 38(130): 397-411), near freezing; 0 °C here. Before, a summer night's
+/// shower lay on forested slopes about 250 blocks up (a summer mean near 8 °C, the forests' and
+/// old growth's) from midnight and was gone by noon (dark nights' vista, 12-04). Spring's snow still
+/// melts into summer by `MELT`, and winter, spring and autumn snow lie as before.
+pub const SUMMER_SNOW_C: f32 = 0.0;
+
 /// Snow lying as blocks (`base:snow_layer`, an eighth of a block each), near players on open
 /// ground: none under `SNOW_LAYER_FROM` of a cover (the shader pack's dusting shows it, and on
 /// far land all of it), one layer from there, `SNOW_LAYERS_DEEP` (half a block, about 6 cm of
@@ -327,11 +338,33 @@ impl Place {
         SnowProfile { sea, from: (from - 4.0).max(0.0).min(full), full }
     }
 
+    /// The day's mean air here: before dawn and mid afternoon, halved.
+    pub fn day_mean(&self, day: u64) -> f32 {
+        (self.air(day, 4.0, false) + self.air(day, 15.0, false)) / 2.0
+    }
+
+    /// Whether `day` is a summer day whose snowfall does not lie here (`SUMMER_SNOW_C`).
+    pub fn summer_melts(&self, day: u64) -> bool {
+        self.season(day) == Some(1) && self.day_mean(day) > SUMMER_SNOW_C
+    }
+
+    /// How high above the sea a summer day's snowfall first lies on `day` (`SUMMER_SNOW_C`, blocks
+    /// by `LAPSE`; 0 where it lies at the sea already).
+    pub fn summer_snow_line(&self, day: u64) -> f32 {
+        ((self.day_mean(day) - SUMMER_SNOW_C) / LAPSE).max(0.0)
+    }
+
     /// The snow lying at `hour` of `day`: the last days' snowfalls, melted by the warm days since.
+    /// A summer day's below the summer snow line never lies (`SUMMER_SNOW_C`).
     pub fn snow_lying(&self, key: u64, day: u64, hour: f32) -> f32 {
         let mut snow: f32 = 0.0;
         for d in day.saturating_sub(SNOW_DAYS)..=day {
-            let (fell, warmth) = if d == day {
+            let (fell, warmth) = if self.summer_melts(d) {
+                // A summer day under the summer snow line: its snowfall melts within the day, and
+                // the snow it found melts by the day's mean warmth, today's over the hours gone (by
+                // the hour's own air, as other days, spring's leftovers lay again each cold night).
+                (0.0, self.day_mean(d).max(0.0) * if d == day { hour / 24.0 } else { 1.0 })
+            } else if d == day {
                 // Today so far: what has fallen by now, and the melt of the hours gone.
                 let fell = climate::spell(self.rain, self.season(d), key, d)
                     .filter(|&(from, to)| self.air(d, (from + to) / 2.0, true) < SNOWS_BELOW)
@@ -340,9 +373,7 @@ impl Place {
             } else {
                 let fell = climate::spell(self.rain, self.season(d), key, d)
                     .is_some_and(|(from, to)| self.air(d, (from + to) / 2.0, true) < SNOWS_BELOW);
-                // The day's mean: before dawn and mid afternoon, halved.
-                let mean = (self.air(d, 4.0, false) + self.air(d, 15.0, false)) / 2.0;
-                (if fell { 1.0 } else { 0.0 }, mean.max(0.0))
+                (if fell { 1.0 } else { 0.0 }, self.day_mean(d).max(0.0))
             };
             snow = (snow + fell * SNOWFALL - warmth * MELT).clamp(0.0, 1.0);
         }
@@ -533,6 +564,52 @@ mod tests {
         assert_eq!(snow_line_bits(SNOWS_BELOW + 6.5), 1 + 38);
         assert_eq!(snow_line_bits(30.0), 0);
         assert!((0..400).all(|i| snow_line_bits(i as f32 * 0.1 - 5.0) < 64));
+    }
+
+    /// The summer snow line (`SUMMER_SNOW_C`, Ronald 12-04: "Only real peaks"), tied to the
+    /// climates' own numbers: in every climate, under the height where that summer day's mean air is
+    /// `SUMMER_SNOW_C` (`summer_snow_line`, from its `celsius`, `seasons` and `LAPSE`), the snow lying
+    /// never grows from one hour of summer to the next (a summer night brings none; spring's
+    /// leftovers only melt); above it a summer snowfall still lies (the snowy plains' high ground);
+    /// and in spring, autumn and winter the rule changes nothing.
+    #[test]
+    fn summer_snow_lies_only_above_the_summer_line() {
+        let summer = calendar::SEASON_DAYS as u64..2 * calendar::SEASON_DAYS as u64;
+        let mut above = 0;
+        for c in BIOMES.iter().filter(|c| !c.underground) {
+            let p = Place { celsius: c.celsius, humidity: c.humidity, seasons: c.seasons, rain: c.rain, calendar: true };
+            for key in 0..30u64 {
+                for day in summer.clone() {
+                    let line = p.summer_snow_line(day);
+                    assert!((p.up(line).day_mean(day) - SUMMER_SNOW_C).abs() < 0.01 || line == 0.0, "{}: day {day}", c.biome);
+                    for up in [0.0, 60.0, 120.0, 180.0, 240.0, 300.0] {
+                        let q = p.up(up);
+                        if up < line {
+                            let mut last = q.snow_lying(key, day, 0.0);
+                            for hour in [6.0, 12.0, 18.0, 23.9] {
+                                let now = q.snow_lying(key, day, hour);
+                                assert!(now <= last + 1e-6, "{} key {key} day {day} {up} up: {last} then {now} at {hour}", c.biome);
+                                last = now;
+                            }
+                            let next = q.snow_lying(key, day + 1, 0.0);
+                            assert!(
+                                day + 1 == summer.end || next <= last + 1e-6,
+                                "{} key {key}: snow came overnight to day {}, {up} up",
+                                c.biome,
+                                day + 1
+                            );
+                        } else {
+                            above += (q.snow_lying(key, day, 0.0) > 0.0) as u32;
+                        }
+                    }
+                }
+                // Outside summer nothing changed: no day there melts its snowfall by the rule.
+                for day in (0..calendar::YEAR_DAYS as u64).filter(|d| !summer.contains(d)) {
+                    assert!(!p.summer_melts(day), "{} day {day}", c.biome);
+                }
+            }
+        }
+        assert!(above > 0, "no summer snow lies above the summer line anywhere");
     }
 
     /// Snow by height (terrain-wins): in a mountain winter the cover is deeper up the slopes than

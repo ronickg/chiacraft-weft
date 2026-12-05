@@ -64,6 +64,7 @@ struct WeatherOut {
 
 @fragment
 fn fs(in: VOut) -> WeatherOut {
+    look_init();
     // Across the strip (0..1 block, with snow's drift) and down it (blocks, falling with time).
     let x = fract(in.uv.x * 4.0);
     let y = in.uv.y * 4.0;

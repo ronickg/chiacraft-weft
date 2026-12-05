@@ -639,22 +639,17 @@ fn frame_base() -> f64 {
     if VSYNC.get() || FPS_LIMIT.get() > 0 { gpu } else { gpu.max(frame) }
 }
 
-/// The frames a second a cost of `ms` takes here: the rate without it less the rate with it, when
-/// that is one or more (None while the frame is not known yet).
+/// The frames a second a cost of `ms` takes here: the rate without it less the rate with it, from
+/// the GPU's own time, uncapped (None while the frame is not known yet). Under vsync or a frame cap
+/// too: a cost the cap's headroom hides is not a free setting (Ronald, 12-04), and it shows the
+/// moment the cap is off or the scene is heavier. 0 under one frame.
 pub fn fps_lost(ms: f64) -> Option<i64> {
     let base = frame_base();
     if base < 0.2 || ms <= 0.0 {
         return None;
     }
     let without = (base - ms).max(base * 0.1);
-    // What the player sees: under vsync or a frame cap the rate stops there (Manager 12-04: "~172
-    // fps" beside a held 60 confused), so a cost under the cap's headroom takes no frames.
-    let shown = |ms: f64| match screen_cap() {
-        Some(cap) => (1000.0 / ms).min(cap),
-        None => 1000.0 / ms,
-    };
-    let lost = (shown(without) - shown(base)).round();
-    (lost >= 1.0).then_some(lost as i64)
+    Some((1000.0 / without - 1000.0 / base).round().max(0.0) as i64)
 }
 
 /// The frames a second the screen holds the game to now: the frame cap, or under vsync the rate
@@ -710,15 +705,17 @@ pub fn cost_cell(ui: &mut Ui, t: f32, key: &'static str, get: fn() -> f64, note:
             } else {
                 format!("{ms:.2}")
             };
+            // Frames a second first, the ms after (Ronald, 12-04: "it's hard for a user to understand
+            // milliseconds"); an estimate marked on its ms, after the fps, so every row's fps starts
+            // in one column ("~" in front pushed the estimates right of the measured).
             let key = match (measured, high) {
                 (true, false) => "video.base.cost.measured",
                 (true, true) => "video.base.cost.high",
                 (false, false) => "video.base.cost.estimate",
                 (false, true) => "video.base.cost.high_estimate",
             };
-            // The frames a second it costs too (Ronald, 12-04: "show performance impact on each
-            // setting"), where it is a whole frame or more.
             match fps_lost(ms) {
+                Some(0) => out.set(&format!("{key}_under"), &[Arg::Text(&shown)]),
                 Some(lost) => out.set(&format!("{key}_fps"), &[Arg::Text(&shown), Arg::Int(lost)]),
                 None => out.set(key, &[Arg::Text(&shown)]),
             }

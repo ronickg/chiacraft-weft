@@ -393,6 +393,9 @@ pub struct FrameSample<'a> {
     pub last_cpu: &'a [f32; 5],
     pub gap_ms: f32,
     pub gpu: &'a [f32],
+    /// chiacraft (12-04): the frame list's marks (None) and probes (`Cmd::Probe`), in order,
+    /// for `core:gpu_probes` times in the frame log (as `bench::Bench::sample` folds them).
+    pub stamps: &'a [Option<&'static str>],
     pub client_cubes: usize,
     pub client_entities: usize,
     pub pending_meshes: usize,
@@ -411,6 +414,8 @@ pub struct Reporter {
     /// chiacraft: each GPU part's longest frame this second.
     gpu_max: [f32; crate::bench::GPU_N],
     gpu_frames: u32,
+    /// chiacraft: each GPU probe's ms summed this second, and over how many frames.
+    probes: Vec<(&'static str, f64, u32)>,
     mods: ModWindow,
 }
 
@@ -450,11 +455,31 @@ impl Reporter {
         for (a, v) in self.cpu.iter_mut().zip(s.cpu) {
             *a += *v as f64;
         }
-        if s.gpu.len() >= crate::bench::GPU_N {
-            for (a, v) in self.gpu.iter_mut().zip(s.gpu) {
+        // With probes, the times fold into the parts the marks end, each probe's also its own.
+        let mut folded = [0f32; crate::bench::GPU_N];
+        let gpu: &[f32] = if s.stamps.iter().any(|t| t.is_some()) && s.gpu.len() == s.stamps.len() + 2 {
+            folded[0] = s.gpu[0];
+            let mut part = 1;
+            for (t, &v) in s.stamps.iter().zip(&s.gpu[1..]) {
+                folded[part.min(crate::bench::GPU_N - 1)] += v;
+                match t {
+                    Some(n) => match self.probes.iter_mut().find(|p| p.0 == *n) {
+                        Some(p) => (p.1, p.2) = (p.1 + v as f64, p.2 + 1),
+                        None => self.probes.push((n, v as f64, 1)),
+                    },
+                    None => part += 1,
+                }
+            }
+            folded[crate::bench::GPU_N - 1] += s.gpu[s.gpu.len() - 1];
+            &folded
+        } else {
+            s.gpu
+        };
+        if gpu.len() >= crate::bench::GPU_N {
+            for (a, v) in self.gpu.iter_mut().zip(gpu) {
                 *a += *v as f64;
             }
-            for (a, v) in self.gpu_max.iter_mut().zip(s.gpu) {
+            for (a, v) in self.gpu_max.iter_mut().zip(gpu) {
                 *a = a.max(*v);
             }
             self.gpu_frames += 1;
@@ -495,6 +520,14 @@ impl Reporter {
             });
             log::debug!(target: "frame", "{:.0} fps, frame avg {:.2} max {:.2} ms | cpu {} | gpu {}{server}", self.frames as f64 / secs, self.frame_sum / n, self.frame_max, cpu.join(", "), gpu.join(", "));
             log_parts(n);
+            if !self.probes.is_empty() {
+                let probes: Vec<String> = self
+                    .probes
+                    .iter()
+                    .map(|(k, v, c)| format!("{k} {:.2}", v / (*c).max(1) as f64))
+                    .collect();
+                log::debug!(target: "frame", "gpu probes ms (each the time since the mark or probe before it): {}", probes.join(", "));
+            }
         }
         if on(Channel::Net, Level::Debug) {
             for (dir, name) in [(0, "to clients"), (1, "to server")] {
@@ -607,6 +640,7 @@ impl Reporter {
         self.gpu = [0.0; crate::bench::GPU_N];
         self.gpu_max = [0.0; crate::bench::GPU_N];
         self.gpu_frames = 0;
+        self.probes.clear();
     }
 
     fn summarize(&mut self, s: &FrameSample) {
