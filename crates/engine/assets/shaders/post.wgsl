@@ -5,7 +5,7 @@ fn post_low_at(p: PostPixel, uv: vec2<f32>) -> vec4<f32> {
     if p.low == 0u {
         return vec4(0.0);
     }
-    return textureSampleLevel(textures[p.low - 1u], linear_clamp, uv, 0.0);
+    return textureSampleLevel(textures[render_target(p.low - 1u)], linear_clamp, uv, 0.0);
 }
 
 // The half-size image at this pixel, from its four nearest texels weighted by how near their
@@ -38,7 +38,7 @@ fn post_low_upsampled(p: PostPixel) -> vec4<f32> {
 
 // The image so far anywhere else (blur, waves).
 fn scene_at(p: PostPixel, uv: vec2<f32>) -> vec4<f32> {
-    return textureSampleLevel(textures[p.scene], linear_clamp, uv, 0.0);
+    return textureSampleLevel(textures[render_target(p.scene)], linear_clamp, uv, 0.0);
 }
 
 // The world's depth at `uv` (reverse Z: 0 where nothing was drawn, the sky). Read texel by texel,
@@ -98,7 +98,7 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
 @fragment
 fn fs_low(in: VOut) -> @location(0) vec4<f32> {
     let pass_ = passes[in.pass_index];
-    let color = textureSampleLevel(textures[pass_.scene], linear_clamp, in.uv, 0.0);
+    let color = textureSampleLevel(textures[render_target(pass_.scene)], linear_clamp, in.uv, 0.0);
     let px = PostPixel(in.uv, color, pass_.strength, pass_.time, pass_.size, pass_.scene, pass_.depth, 0u);
     return post_low(pass_.slot, px);
 }
@@ -115,7 +115,7 @@ fn fs_copy_behind(in: VOut) -> BehindOut {
     let pass_ = passes[in.pass_index];
     let px = vec2<i32>(in.clip.xy);
     var out: BehindOut;
-    out.color = textureLoad(textures[pass_.scene], px, 0);
-    out.depth = textureLoad(textures[pass_.depth], px, 0).r;
+    out.color = textureLoad(textures[render_target(pass_.scene)], px, 0);
+    out.depth = textureLoad(textures[render_target(pass_.depth)], px, 0).r;
     return out;
 }

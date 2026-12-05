@@ -3953,6 +3953,16 @@ impl ApplicationHandler for App {
                 if frame(r, &self.opts, now) || r.quit {
                     r.leave_world_silent();
                     r.close_home();
+                    // chiacraft (block-page, 12-04): Quit Game on Android ends the process here,
+                    // the world saved: past this point the game hung with its window up (an ANR on
+                    // the Galaxy A22), and a process left alive took the next `am start` or
+                    // launcher start and closed at once. `_exit` runs no exit handlers.
+                    #[cfg(target_os = "android")]
+                    if r.quit {
+                        log::info!("quit: ending the process");
+                        crate::log::flush();
+                        unsafe { libc::_exit(0) }
+                    }
                     el.exit();
                 }
             }

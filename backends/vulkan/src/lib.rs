@@ -673,7 +673,7 @@ impl VulkanBackend {
                     .min(limits.max_descriptor_set_sampled_images)
                     .min(limits.max_per_stage_resources.saturating_sub(48))
                     .saturating_sub(8)
-                    .clamp(16, 1 << (16 - nobindless::LAYER_BITS));
+                    .clamp(16, nobindless::BLOCK_SLOT);
                 // Arm's Mali (Bifrost) reads a texture array at an index it can't prove constant
                 // very slowly, a broadcast index from a subgroup loop included: the A22's world
                 // frames took ~1 s either way, ~140 ms with every read at one constant slot (12-04,
@@ -689,6 +689,9 @@ impl VulkanBackend {
                             .supported_stages
                             .contains(vk::ShaderStageFlags::FRAGMENT),
                     compute_subgroups: loops && ballot && sub.supported_stages.contains(vk::ShaderStageFlags::COMPUTE),
+                    // Off: on the Galaxy A22 the block page drew terrain right but every frame
+                    // took ~276 ms against 55 ms without it, and the clouds streaked (12-04).
+                    blocks: false,
                 };
                 log::info!(
                     "{device_name}: no descriptor indexing, textures in pages ({paged:?}, {} layers at most, subgroup size {})",
@@ -1678,7 +1681,11 @@ impl VulkanBackend {
                 }
                 Deferred::Layer(view, slot, layer) => {
                     self.device.destroy_image_view(view, None);
-                    if let Some(p) = self.pages.as_mut().and_then(|p| p.shared.get_mut(&slot)) {
+                    let page = self
+                        .pages
+                        .as_mut()
+                        .and_then(|p| if slot == nobindless::BLOCK_SLOT { p.blocks.as_mut() } else { p.shared.get_mut(&slot) });
+                    if let Some(p) = page {
                         p.free.push(layer);
                     }
                 }
@@ -2327,6 +2334,65 @@ impl VulkanBackend {
         }
     }
 
+    /// chiacraft (no-bindless-phones): a page's image of `layers` layers and its 2D array view,
+    /// every layer made readable before any write to it (`Upload::InitPage`).
+    unsafe fn make_page(
+        &mut self,
+        desc: &TextureDesc,
+        format: vk::Format,
+        usage: vk::ImageUsageFlags,
+        layers: u32,
+        label: &str,
+    ) -> (vk::Image, vk::ImageView, Allocation) {
+        unsafe {
+            let image = self
+                .device
+                .create_image(
+                    &vk::ImageCreateInfo::default()
+                        .image_type(vk::ImageType::TYPE_2D)
+                        .format(format)
+                        .extent(vk::Extent3D { width: desc.width, height: desc.height, depth: 1 })
+                        .mip_levels(desc.mips)
+                        .array_layers(layers)
+                        .samples(vk::SampleCountFlags::TYPE_1)
+                        .tiling(vk::ImageTiling::OPTIMAL)
+                        .usage(usage),
+                    None,
+                )
+                .expect("vkCreateImage");
+            let requirements = self.device.get_image_memory_requirements(image);
+            let name = format!("page {}x{} ({label})", desc.width, desc.height);
+            let alloc_desc = AllocationCreateDesc {
+                name: &name,
+                requirements,
+                location: MemoryLocation::GpuOnly,
+                linear: false,
+                allocation_scheme: AllocationScheme::GpuAllocatorManaged,
+            };
+            let alloc =
+                allocate(&mut self.allocator, &alloc_desc, self.spill).unwrap_or_else(|e| panic!("allocating texture page {name}: {e}"));
+            self.device
+                .bind_image_memory(image, alloc.memory(), alloc.offset())
+                .expect("bind image memory");
+            let mut range = color_range(desc.mips);
+            range.layer_count = layers;
+            let view = self
+                .device
+                .create_image_view(
+                    &vk::ImageViewCreateInfo::default()
+                        .image(image)
+                        .view_type(vk::ImageViewType::TYPE_2D_ARRAY)
+                        .format(format)
+                        .subresource_range(range),
+                    None,
+                )
+                .expect("vkCreateImageView");
+            self.uploads
+                .push(Upload::InitPage { image, layers, mips: desc.mips });
+            (image, view, alloc)
+        }
+    }
+
     /// chiacraft (no-bindless-phones): a texture as a layer of a page of its size (`pages.rs`), a
     /// new page made when its size's are full.
     fn make_layer(&mut self, desc: &TextureDesc, label: &str, format: vk::Format, usage: vk::ImageUsageFlags) -> TextureId {
@@ -2337,7 +2403,23 @@ impl VulkanBackend {
             _ => 4,
         };
         let pages = self.pages.as_mut().unwrap();
-        let (slot, layer) = match pages.free_layer(key) {
+        // The block page first (`Paged::blocks`), made with the first block texture.
+        let in_blocks = pages.wants_block(label, key);
+        if in_blocks && pages.blocks.is_none() {
+            let layers = pages.block_layers();
+            let (image, view, alloc) = unsafe { self.make_page(desc, format, usage, layers, label) };
+            let pages = self.pages.as_mut().unwrap();
+            pages.blocks = Some(pages::Page { image, view, alloc, free: (0..layers).rev().collect() });
+            pages.block_key = Some(key);
+            pages.show(nobindless::BLOCK_SLOT, view);
+            log::info!("texture pages: block page {}x{} x{} mips, {layers} layers ({label})", desc.width, desc.height, desc.mips);
+        }
+        let pages = self.pages.as_mut().unwrap();
+        let block_layer = if in_blocks { pages.blocks.as_mut().and_then(|p| p.free.pop()) } else { None };
+        let (slot, layer) = match block_layer
+            .map(|l| (nobindless::BLOCK_SLOT, l))
+            .or_else(|| pages.free_layer(key))
+        {
             Some(at) => at,
             None => {
                 let layers = pages.layers_for(key, texel);
@@ -2347,63 +2429,19 @@ impl VulkanBackend {
                     let t = self.make_texture(desc, label, vk::ImageUsageFlags::TRANSFER_SRC);
                     return t;
                 };
-                unsafe {
-                    let image = self
-                        .device
-                        .create_image(
-                            &vk::ImageCreateInfo::default()
-                                .image_type(vk::ImageType::TYPE_2D)
-                                .format(format)
-                                .extent(vk::Extent3D { width: desc.width, height: desc.height, depth: 1 })
-                                .mip_levels(desc.mips)
-                                .array_layers(layers)
-                                .samples(vk::SampleCountFlags::TYPE_1)
-                                .tiling(vk::ImageTiling::OPTIMAL)
-                                .usage(usage),
-                            None,
-                        )
-                        .expect("vkCreateImage");
-                    let requirements = self.device.get_image_memory_requirements(image);
-                    let name = format!("page {}x{} ({label})", desc.width, desc.height);
-                    let alloc_desc = AllocationCreateDesc {
-                        name: &name,
-                        requirements,
-                        location: MemoryLocation::GpuOnly,
-                        linear: false,
-                        allocation_scheme: AllocationScheme::GpuAllocatorManaged,
-                    };
-                    let alloc = allocate(&mut self.allocator, &alloc_desc, self.spill)
-                        .unwrap_or_else(|e| panic!("allocating texture page {name}: {e}"));
-                    self.device
-                        .bind_image_memory(image, alloc.memory(), alloc.offset())
-                        .expect("bind image memory");
-                    let mut range = color_range(desc.mips);
-                    range.layer_count = layers;
-                    let view = self
-                        .device
-                        .create_image_view(
-                            &vk::ImageViewCreateInfo::default()
-                                .image(image)
-                                .view_type(vk::ImageViewType::TYPE_2D_ARRAY)
-                                .format(format)
-                                .subresource_range(range),
-                            None,
-                        )
-                        .expect("vkCreateImageView");
-                    let pages = self.pages.as_mut().unwrap();
-                    pages
-                        .shared
-                        .insert(slot, pages::Page { image, view, alloc, free: (1..layers).rev().collect() });
-                    pages.by_key.entry(key).or_default().push(slot);
-                    pages.show(slot, view);
-                    self.uploads
-                        .push(Upload::InitPage { image, layers, mips: desc.mips });
-                    log::debug!("texture page {slot}: {}x{} x{} mips, {layers} layers", desc.width, desc.height, desc.mips);
-                }
+                let (image, view, alloc) = unsafe { self.make_page(desc, format, usage, layers, label) };
+                let pages = self.pages.as_mut().unwrap();
+                pages
+                    .shared
+                    .insert(slot, pages::Page { image, view, alloc, free: (1..layers).rev().collect() });
+                pages.by_key.entry(key).or_default().push(slot);
+                pages.show(slot, view);
+                log::debug!("texture page {slot}: {}x{} x{} mips, {layers} layers", desc.width, desc.height, desc.mips);
                 (slot, 0)
             }
         };
-        let image = self.pages.as_ref().unwrap().shared[&slot].image;
+        let pages = self.pages.as_ref().unwrap();
+        let image = if slot == nobindless::BLOCK_SLOT { pages.blocks.as_ref().unwrap().image } else { pages.shared[&slot].image };
         let mut range = color_range(desc.mips);
         range.base_array_layer = layer;
         let view = unsafe {
@@ -2840,6 +2878,7 @@ impl VulkanBackend {
         // chiacraft (no-bindless-phones): rewritten for texture pages where the GPU has no
         // descriptor indexing (`nobindless.rs`).
         if let Some(paged) = nobindless::paged() {
+            nobindless::block_binding(&mut options.binding_map);
             let (module, info, direct) =
                 nobindless::rewrite(&shader.module, &shader.info, stage, paged).map_err(|e| Error(format!("pages for {entry}: {e}")))?;
             if direct != [0; 2] {
@@ -3503,7 +3542,7 @@ impl Backend for VulkanBackend {
             });
             self.early
                 .retain(|e| !matches!(e.0, Early::Texture { dst, .. } if dst == texture.0));
-            let slot = t.index >> nobindless::LAYER_BITS;
+            let slot = pages::Pages::slot_of(t.index);
             if t.shared {
                 self.defer(Deferred::Layer(t.view, slot, t.layer));
             } else if t.array_view != vk::ImageView::null() {

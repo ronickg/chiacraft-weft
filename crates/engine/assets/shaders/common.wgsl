@@ -894,6 +894,15 @@ fn quat_vector(q: vec4<f32>, v: vec3<f32>) -> vec3<f32> {
     return v + q.w * t + cross(q.xyz, t);
 }
 
+// chiacraft (post-compile-a22, 12-04): marks a texture index as a render target's (a pass's own
+// image, never a world texture). Phones without descriptor indexing (`nobindless.rs`) read such a
+// sample, load or size directly where other reads whose index varies go through a switch over the
+// world's texture pages: post's switches cost the Galaxy A22 15 s of its first start. Elsewhere a
+// no-op.
+fn render_target(i: u32) -> u32 {
+    return i;
+}
+
 // ---- upscaling (`core:upscaler`, `scene.upscale.x`) ----
 
 // AMD FidelityFX Super Resolution 1's edge-adaptive upscale (EASU), its 32-bit path ported from
@@ -904,7 +913,7 @@ fn quat_vector(q: vec4<f32>, v: vec3<f32>) -> vec3<f32> {
 // stretched along the edge it finds. The light is filtered as x / (1 + x), as the HDR world's goes
 // past 1 and FSR 1 takes a picture in 0..1.
 fn easu_in(t: u32, p: vec2<i32>, size: vec2<i32>) -> vec3<f32> {
-    let c = max(textureLoad(textures[t], clamp(p, vec2(0), size - 1), 0).rgb, vec3(0.0));
+    let c = max(textureLoad(textures[render_target(t)], clamp(p, vec2(0), size - 1), 0).rgb, vec3(0.0));
     return c / (1.0 + c);
 }
 
@@ -946,7 +955,7 @@ fn easu_tap(acc: ptr<function, vec4<f32>>, off: vec2<f32>, dir: vec2<f32>, len: 
 }
 
 fn easu(t: u32, uv: vec2<f32>) -> vec3<f32> {
-    let size = vec2<i32>(textureDimensions(textures[t]));
+    let size = vec2<i32>(textureDimensions(textures[render_target(t)]));
     var pp = uv * vec2<f32>(size) - 0.5;
     let fp = floor(pp);
     pp -= fp;
@@ -1040,7 +1049,7 @@ fn gsr_weight(dx: f32, dy: f32, c: f32, spread: f32) -> vec2<f32> {
 }
 
 fn gsr(t: u32, uv: vec2<f32>, bilinear: vec3<f32>) -> vec3<f32> {
-    let size = vec2<f32>(textureDimensions(textures[t]));
+    let size = vec2<f32>(textureDimensions(textures[render_target(t)]));
     let inv = 1.0 / size;
     let b = max(bilinear, vec3(0.0));
     var cc = b / (1.0 + b);
@@ -1048,15 +1057,15 @@ fn gsr(t: u32, uv: vec2<f32>, bilinear: vec3<f32>) -> vec3<f32> {
     let ip = floor(img);
     var coord = ip * inv;
     let pl = img - ip;
-    var left = gsr_in(textureGather(1, textures[t], linear_clamp, coord));
+    var left = gsr_in(textureGather(1, textures[render_target(t)], linear_clamp, coord));
     let edge = abs(left.z - left.y) + abs(cc.g - left.y) + abs(cc.g - left.z);
     if edge <= 8.0 / 255.0 {
         return bilinear;
     }
     coord.x += inv.x;
-    var right = gsr_in(textureGather(1, textures[t], linear_clamp, coord + vec2(inv.x, 0.0)));
-    let up = gsr_in(textureGather(1, textures[t], linear_clamp, coord + vec2(0.0, -inv.y)));
-    let down = gsr_in(textureGather(1, textures[t], linear_clamp, coord + vec2(0.0, inv.y)));
+    var right = gsr_in(textureGather(1, textures[render_target(t)], linear_clamp, coord + vec2(inv.x, 0.0)));
+    let up = gsr_in(textureGather(1, textures[render_target(t)], linear_clamp, coord + vec2(0.0, -inv.y)));
+    let down = gsr_in(textureGather(1, textures[render_target(t)], linear_clamp, coord + vec2(0.0, inv.y)));
     let mean = (left.y + left.z + right.x + right.w) * 0.25;
     left -= vec4(mean);
     right -= vec4(mean);
@@ -1087,12 +1096,12 @@ fn gsr(t: u32, uv: vec2<f32>, bilinear: vec3<f32>) -> vec3<f32> {
 // The world's image at the screen's `uv` (`frag` the fragment's position, in pixels): bilinear, or
 // when it is smaller than the screen FSR 1's EASU (`core:upscaler` 1) or Snapdragon GSR 1 (2).
 fn world_upscaled(t: u32, uv: vec2<f32>, frag: vec2<f32>, upscaler: f32) -> vec4<f32> {
-    let bilinear = textureSampleLevel(textures[t], linear_clamp, uv, 0.0);
+    let bilinear = textureSampleLevel(textures[render_target(t)], linear_clamp, uv, 0.0);
     if upscaler < 0.5 {
         return bilinear;
     }
     let screen = frag / max(uv, vec2(1e-6));
-    if f32(textureDimensions(textures[t]).x) >= screen.x - 0.5 {
+    if f32(textureDimensions(textures[render_target(t)]).x) >= screen.x - 0.5 {
         return bilinear;
     }
     if upscaler >= 1.5 {
