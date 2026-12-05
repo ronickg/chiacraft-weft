@@ -563,6 +563,8 @@ pub struct WorldRenderer {
     lod_on_depth: Option<[PipelineId; 3]>,
     /// This frame's `draw` drew distant terrain on its laid depth (`lod_on_depth`).
     lod_pre_now: bool,
+    /// chiacraft (cavecost): the ground kinds laid first this frame (`core:lod_prepass_kinds`).
+    lod_pre_kinds: u8,
     /// `core:lod_prepass` 2: which way is the faster, by the world pass's GPU time.
     pub lod_pre_auto: LodPrepassAuto,
     /// Cutout blocks (leaves) in two passes, when the pack has `fs_cutout_depth` and
@@ -939,6 +941,7 @@ impl WorldRenderer {
             lod_depth_pipes,
             lod_on_depth,
             lod_pre_now: false,
+            lod_pre_kinds: 7,
             lod_pre_auto: LodPrepassAuto::default(),
             cutout_split,
             fade_pipes,
@@ -1744,7 +1747,9 @@ impl WorldRenderer {
         let p = self
             .lod_on_depth
             .filter(|_| self.lod_pre_now && layer == 0)?;
-        lod_depth_slot(kind).map(|k| p[k])
+        lod_depth_slot(kind)
+            .filter(|&k| self.lod_pre_kinds & (1 << k) != 0)
+            .map(|k| p[k])
     }
 
     /// `cutout_split`: None when `cutout_prepass()` is off, the pack lacks `fs_cutout_depth` or
@@ -3761,6 +3766,7 @@ impl WorldRenderer {
                 1 => true,
                 _ => self.lod_pre_auto.next(),
             };
+        self.lod_pre_kinds = crate::settings::lod_prepass_kinds();
         for (i, &(kind, layer, page, ..)) in groups.iter().enumerate() {
             let (pipe, buf) = self.pipe_of(kind, layer, page);
             let pipe = self.equal_pipe(kind, layer).unwrap_or(pipe);

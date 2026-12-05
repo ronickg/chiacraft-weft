@@ -389,6 +389,12 @@ pub fn lod_prepass() -> u8 {
     number("core:lod_prepass").round().clamp(0.0, 2.0) as u8
 }
 
+/// chiacraft (cavecost): which far ground kinds the far depth prepass lays (`core:lod_prepass_kinds`), live:
+/// bit 1 the tiles in the cubes' mask, 2 those wholly outside it, 4 those toward the end.
+pub fn lod_prepass_kinds() -> u8 {
+    crate::config::try_by_name("core:lod_prepass_kinds").map_or(7, |id| crate::config::get(id).round().clamp(0.0, 7.0) as u8)
+}
+
 /// Named GPU timestamps for a finer bench split (`core:gpu_probes`), live.
 pub fn gpu_probes() -> bool {
     number("core:gpu_probes") > 0.5

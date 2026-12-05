@@ -1113,7 +1113,7 @@ impl WorldRenderer {
         }
         if let Some(p) = lod {
             for &(kind, layer, page, start, count) in &self.runs[..self.translucent.min(self.runs.len())] {
-                let Some(k) = super::lod_depth_slot(kind).filter(|_| layer == 0) else { continue };
+                let Some(k) = super::lod_depth_slot(kind).filter(|&k| layer == 0 && self.lod_pre_kinds & (1 << k) != 0) else { continue };
                 self.bind_run(list, p[k], self.pipe_of(kind, layer, page).1, obuf);
                 list.push(Cmd::DrawIndexedIndirect { buffer: ibuf, offset: start as u64 * 20, count });
             }
