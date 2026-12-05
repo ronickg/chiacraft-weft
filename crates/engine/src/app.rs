@@ -740,6 +740,9 @@ impl App {
             vsync: crate::settings::vsync(),
             debug: self.opts.gpu_debug,
             upscale_standin: crate::settings::upscale_standin(),
+            compact_samplers: crate::settings::compact_samplers(),
+            block_page: crate::settings::block_page(),
+            pre_rotate: crate::settings::pre_rotate(),
             cache: Some(&self.opts.cache_dir),
         };
         // The chosen renderer, and the others if it can't start on this machine.
@@ -5319,6 +5322,9 @@ fn record_passes(r: &mut Running, info: &weft_render::FrameInfo, world_info: &we
         drop(s);
         // (Named GPU times inside "shadows" with `core:gpu_probes`: each step's own.)
         crate::diag::probe(&mut r.list, "client_pre");
+        // The soft clouds' cover around the eye, before every pass that traces them.
+        r.list.append(&mut g.client.sky.cloud_cover.passes);
+        crate::diag::probe(&mut r.list, "cloud_cover");
         // What the pack's look works out once a frame, before anything that reads it.
         r.list.append(&mut g.client.sky.frame_look.passes);
         crate::diag::probe(&mut r.list, "frame_look");

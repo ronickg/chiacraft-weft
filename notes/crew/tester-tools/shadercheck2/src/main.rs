@@ -433,6 +433,27 @@ fn main() {
                 if let Err(e) = paged(&shader, ep.stage, &ep.name, &file) {
                     errors.push(format!("{}: {e}", ep.name));
                 }
+                // `SHADERCHECK_TURN=1` (12-05): the entry as a turned copy for a pre-rotated
+                // swapchain (`weft_vulkan::prerotate`, a quarter turn at the A22's 720x1600),
+                // validated, then the same paged path (dumped as <file>.<entry>.turn.*.spv).
+                if std::env::var_os("SHADERCHECK_TURN").is_some()
+                    && matches!(ep.stage, naga::ShaderStage::Vertex | naga::ShaderStage::Fragment)
+                {
+                    let turned = weft_vulkan::prerotate::rotate_entry(&shader.module, ep.stage, &ep.name, 1, (720, 1600))
+                        .and_then(|module| {
+                            let info = naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all())
+                                .validate(&module)
+                                .map_err(|e| format!("turned module invalid: {e:?}"))?;
+                            Ok(Shader { module, info, hash: shader.hash ^ 1, push_constant_size: shader.push_constant_size, buffers: shader.buffers.clone() })
+                        })
+                        .and_then(|t| {
+                            spirv(&t, ep.stage, &ep.name)?;
+                            paged(&t, ep.stage, &ep.name, &file.with_file_name(file.file_name().unwrap().to_string_lossy().replace(".paged.spv", ".turn.paged.spv")))
+                        });
+                    if let Err(e) = turned {
+                        errors.push(format!("{} (turned): {e}", ep.name));
+                    }
+                }
             }
             if errors.is_empty() {
                 println!("ok   {label} (paged)");

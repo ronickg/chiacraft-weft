@@ -23,6 +23,8 @@ mod upscale;
 // chiacraft (no-bindless-phones): textures in pages and rewritten shaders where descriptor indexing is missing.
 pub mod nobindless;
 mod pages;
+#[doc(hidden)]
+pub mod prerotate;
 
 const FRAMES: usize = 2;
 /// Set 0 has the textures, 1 each draw's buffers, this one the samplers.
@@ -145,6 +147,32 @@ struct Swapchain {
     extent: vk::Extent2D,
     mode: vk::PresentModeKHR,
     transform: vk::SurfaceTransformFlagsKHR,
+    /// chiacraft (a22-fixes): quarter turns the game draws turned by (`prerotate`), 0 upright.
+    quarter: u32,
+}
+
+/// chiacraft (a22-fixes): what a pipeline drawn into the swapchain needs to make its turned copy
+/// (`prerotate`), kept only while pre-rotation may turn it (`core:pre_rotate`).
+struct SurfaceSrc {
+    shader: std::sync::Arc<SrcShader>,
+    label: String,
+    vertex: String,
+    fragment: Option<String>,
+    color: Option<Format>,
+    depth: Option<weft_render::DepthState>,
+    blend: weft_render::Blend,
+    cull_back: bool,
+    topology: weft_render::Topology,
+    motion: bool,
+    extra: Vec<Format>,
+}
+
+/// A shader's module, kept once for its turned copies.
+struct SrcShader {
+    module: naga::Module,
+    hash: u64,
+    push_constant_size: u32,
+    buffers: Vec<(u32, weft_render::BufferKind)>,
 }
 
 pub struct VulkanBackend {
@@ -228,6 +256,16 @@ pub struct VulkanBackend {
     /// Drawn upright on a turned phone: Android calls every frame suboptimal then, which is no
     /// reason to make the swapchain again (resizes still come as out of date and `resize`).
     turned: bool,
+    /// chiacraft (a22-fixes): surface pre-rotation (`BackendDesc::pre_rotate`): 0 off, 1 on, 2 on
+    /// with 90° and 270° swapped (should a driver name them the other way), 3 a check on any
+    /// machine: the picture drawn upside down (180°) into an upright swapchain, a capture turned
+    /// back, so it matches one drawn plainly.
+    pre_rotate: u32,
+    /// Pipelines that draw into the swapchain, for their turned copies, and those copies by
+    /// (pipeline, quarter turns, native width, height).
+    surface_src: std::collections::HashMap<u32, SurfaceSrc>,
+    src_shaders: std::collections::HashMap<u64, std::sync::Arc<SrcShader>>,
+    turned_pipes: std::collections::HashMap<(u32, u32, u32, u32), u32>,
     buffers: Slab<Buffer>,
     /// (chiacraft) Each buffer slot's last label, kept after the buffer goes, so a command still
     /// naming it says which (`stale_buffer`; remix-gap row 50).
@@ -257,7 +295,7 @@ pub struct VulkanBackend {
     /// samples nothing rather than freed memory (a lost device on Intel, garbage elsewhere).
     blank_view: vk::ImageView,
     capture_requested: bool,
-    capture: Option<(vk::Buffer, Allocation, u32, u32, vk::Format)>,
+    capture: Option<(vk::Buffer, Allocation, u32, u32, vk::Format, u32)>,
     /// chiacraft: streamed capture's readback ring (`stream.rs`).
     stream: stream::Stream,
     device_name: String,
@@ -691,7 +729,8 @@ impl VulkanBackend {
                     compute_subgroups: loops && ballot && sub.supported_stages.contains(vk::ShaderStageFlags::COMPUTE),
                     // Off: on the Galaxy A22 the block page drew terrain right but every frame
                     // took ~276 ms against 55 ms without it, and the clouds streaked (12-04).
-                    blocks: false,
+                    // chiacraft (a22-fixes): `core:block_page` turns it on, to time it again.
+                    blocks: desc.block_page,
                 };
                 log::info!(
                     "{device_name}: no descriptor indexing, textures in pages ({paged:?}, {} layers at most, subgroup size {})",
@@ -868,9 +907,17 @@ impl VulkanBackend {
                 });
             }
 
+            // chiacraft (a22-fixes): compact samplers (`BackendDesc::compact_samplers`): Arm's Mali
+            // keeps a sampler's descriptor small only with the same address mode on U, V and W, no
+            // anisotropy, LOD bias and min 0 and max LOD unclamped (Arm GPU Best Practices,
+            // "Buffers and textures"); a full one filters slower. The mip-less samplers then leave
+            // the LOD unclamped too: every read through them passes level 0 (`textureSampleLevel`
+            // .., 0), the entity and model shaders included), so they still read the top level.
+            let compact = desc.compact_samplers;
+            log::info!("samplers: {}", if compact { "compact (no anisotropy)" } else { "anisotropic" });
             let sampler = |filter: vk::Filter, mode: vk::SamplerAddressMode, mips: bool| {
                 // The filtered sampler gets anisotropy: block faces at grazing angles stay sharp.
-                let aniso = filter == vk::Filter::LINEAR && mips;
+                let aniso = filter == vk::Filter::LINEAR && mips && !compact;
                 device.create_sampler(
                     &vk::SamplerCreateInfo::default()
                         .mag_filter(filter)
@@ -881,7 +928,7 @@ impl VulkanBackend {
                         .address_mode_w(mode)
                         .anisotropy_enable(aniso)
                         .max_anisotropy(if aniso { 8.0 } else { 1.0 })
-                        .max_lod(if mips { vk::LOD_CLAMP_NONE } else { 0.0 }),
+                        .max_lod(if mips || compact { vk::LOD_CLAMP_NONE } else { 0.0 }),
                     None,
                 )
             };
@@ -1029,6 +1076,10 @@ impl VulkanBackend {
                 vsync: desc.vsync,
                 dirty_swapchain: true,
                 turned: false,
+                pre_rotate: desc.pre_rotate,
+                surface_src: Default::default(),
+                src_shaders: Default::default(),
+                turned_pipes: Default::default(),
                 buffers: Slab::default(),
                 buffer_names: Vec::new(),
                 textures: Slab::default(),
@@ -1158,8 +1209,25 @@ impl VulkanBackend {
             let quarter = caps
                 .current_transform
                 .intersects(vk::SurfaceTransformFlagsKHR::ROTATE_90 | vk::SurfaceTransformFlagsKHR::ROTATE_270);
+            // chiacraft (a22-fixes): pre-rotated (`prerotate`, `core:pre_rotate`): the swapchain
+            // at the screen's own size and way round, the game drawing turned into it.
+            let turn = {
+                use vk::SurfaceTransformFlagsKHR as T;
+                let q = match caps.current_transform {
+                    t if t == T::ROTATE_90 => 1,
+                    t if t == T::ROTATE_180 => 2,
+                    t if t == T::ROTATE_270 => 3,
+                    _ => 0,
+                };
+                match self.pre_rotate {
+                    1 | 2 if q != 0 && caps.supported_transforms.contains(caps.current_transform) => {
+                        Some(if self.pre_rotate == 2 && q != 2 { 4 - q } else { q })
+                    }
+                    _ => None,
+                }
+            };
             let (w, h) = self.want_size;
-            let extent = if upright && quarter && w > 0 && h > 0 && (w > h) != (extent.width > extent.height) {
+            let extent = if turn.is_none() && upright && quarter && w > 0 && h > 0 && (w > h) != (extent.width > extent.height) {
                 vk::Extent2D { width: extent.height, height: extent.width }
             } else {
                 extent
@@ -1195,7 +1263,9 @@ impl VulkanBackend {
                 .unwrap_or(P::FIFO);
             // Drawn upright: a phone held sideways has the compositor turn it, rather than the
             // picture coming out turned (`current_transform` there is a quarter turn).
-            let transform = if upright { vk::SurfaceTransformFlagsKHR::IDENTITY } else { caps.current_transform };
+            let transform = if turn.is_some() || !upright { caps.current_transform } else { vk::SurfaceTransformFlagsKHR::IDENTITY };
+            // The check on any machine (`pre_rotate` 3): upside down into an upright swapchain.
+            let quarter = turn.unwrap_or(if self.pre_rotate == 3 { 2 } else { 0 });
             // Android's surfaces may offer only `INHERIT`.
             let alpha = [vk::CompositeAlphaFlagsKHR::OPAQUE, vk::CompositeAlphaFlagsKHR::INHERIT]
                 .into_iter()
@@ -1211,6 +1281,7 @@ impl VulkanBackend {
                 && sc.format == format.format
                 && sc.mode == mode
                 && sc.transform == transform
+                && sc.quarter == quarter
             {
                 self.dirty_swapchain = false;
                 return Ok(());
@@ -1265,13 +1336,14 @@ impl VulkanBackend {
                 );
             }
             log::info!(
-                "swapchain {}x{} {:?} {:?}, {:?} on a {:?} screen",
+                "swapchain {}x{} {:?} {:?}, {:?} on a {:?} screen, drawn turned {} quarter(s)",
                 extent.width,
                 extent.height,
                 format.format,
                 mode,
                 transform,
-                caps.current_transform
+                caps.current_transform,
+                quarter
             );
             self.submit_split.mode = mode.as_raw();
             self.swapchain = Some(Swapchain {
@@ -1284,6 +1356,7 @@ impl VulkanBackend {
                 extent,
                 mode,
                 transform,
+                quarter,
             });
             self.dirty_swapchain = false;
             Ok(())
@@ -2466,6 +2539,97 @@ impl VulkanBackend {
 
     /// `create_pipeline`, with `extra` color images after the motion image (`create_pipeline_mrt`).
     fn create_pipeline_with(&mut self, desc: &PipelineDesc, extra: &[Format]) -> Result<PipelineId, Error> {
+        let id = self.create_pipeline_plain(desc, extra)?;
+        // chiacraft (a22-fixes): one that may draw into the swapchain keeps what its turned copy
+        // needs (`prerotate`), only while pre-rotation is on.
+        if self.pre_rotate != 0 && desc.color == Some(Format::Surface) {
+            let shader = self
+                .src_shaders
+                .entry(desc.shader.hash)
+                .or_insert_with(|| {
+                    std::sync::Arc::new(SrcShader {
+                        module: desc.shader.module.clone(),
+                        hash: desc.shader.hash,
+                        push_constant_size: desc.shader.push_constant_size,
+                        buffers: desc.shader.buffers.clone(),
+                    })
+                })
+                .clone();
+            self.surface_src.insert(
+                id.0,
+                SurfaceSrc {
+                    shader,
+                    label: desc.label.to_string(),
+                    vertex: desc.vertex.to_string(),
+                    fragment: desc.fragment.map(str::to_string),
+                    color: desc.color,
+                    depth: desc.depth,
+                    blend: desc.blend,
+                    cull_back: desc.cull_back,
+                    topology: desc.topology,
+                    motion: desc.motion,
+                    extra: extra.to_vec(),
+                },
+            );
+        }
+        Ok(id)
+    }
+
+    /// chiacraft (a22-fixes): pipeline `p`'s copy turned `quarter` quarter turns for a swapchain
+    /// of `native` pixels (`prerotate`), made the first time it is asked for; `p` itself where it
+    /// has none (it doesn't draw into the swapchain) or the copy can't be made.
+    fn turned_pipeline(&mut self, p: u32, quarter: u32, native: (u32, u32)) -> u32 {
+        let key = (p, quarter, native.0, native.1);
+        if let Some(&t) = self.turned_pipes.get(&key) {
+            return t;
+        }
+        let Some(src) = self.surface_src.get(&p) else { return p };
+        let made = prerotate::rotate(&src.shader.module, &src.vertex, src.fragment.as_deref(), quarter, native).and_then(|module| {
+            let info = naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all())
+                .validate(&module)
+                .map_err(|e| format!("{e:?}"))?;
+            Ok(Shader {
+                module,
+                info,
+                hash: src.shader.hash ^ (0x7072_6572_6f74_0000 | (u64::from(quarter) << 32) | u64::from(native.0 ^ (native.1 << 16))),
+                push_constant_size: src.shader.push_constant_size,
+                buffers: src.shader.buffers.clone(),
+            })
+        });
+        let label = format!("{} (turned {quarter})", src.label);
+        let t = match made {
+            Ok(shader) => {
+                let (vertex, fragment, extra) = (src.vertex.clone(), src.fragment.clone(), src.extra.clone());
+                let desc = PipelineDesc {
+                    label: &label,
+                    shader: &shader,
+                    vertex: &vertex,
+                    fragment: fragment.as_deref(),
+                    color: src.color,
+                    depth: src.depth,
+                    blend: src.blend,
+                    cull_back: src.cull_back,
+                    topology: src.topology,
+                    motion: src.motion,
+                };
+                match self.create_pipeline_plain(&desc, &extra) {
+                    Ok(id) => id.0,
+                    Err(e) => {
+                        log::warn!("{label}: {}; drawn unturned", e.0);
+                        p
+                    }
+                }
+            }
+            Err(e) => {
+                log::warn!("{label}: {e}; drawn unturned");
+                p
+            }
+        };
+        self.turned_pipes.insert(key, t);
+        t
+    }
+
+    fn create_pipeline_plain(&mut self, desc: &PipelineDesc, extra: &[Format]) -> Result<PipelineId, Error> {
         // chiacraft (first-compile-3): built behind already: taken as it is.
         if !self.made_behind.is_empty() {
             let ident = pipeline_ident(desc, extra);
@@ -3337,9 +3501,10 @@ impl Backend for VulkanBackend {
     }
 
     fn surface_size(&self) -> (u32, u32) {
-        self.swapchain
-            .as_ref()
-            .map_or(self.want_size, |s| (s.extent.width, s.extent.height))
+        // chiacraft (a22-fixes): turned a quarter (`prerotate`), the picture is the other way round.
+        self.swapchain.as_ref().map_or(self.want_size, |s| {
+            if s.quarter % 2 == 1 { (s.extent.height, s.extent.width) } else { (s.extent.width, s.extent.height) }
+        })
     }
 
     fn resize(&mut self, width: u32, height: u32) {
@@ -3826,6 +3991,23 @@ impl Backend for VulkanBackend {
         if let Some(p) = self.pipelines.remove(pipeline.0) {
             self.defer(Deferred::Pipeline(p.raw, p.layout, p.set_layout));
         }
+        // chiacraft (a22-fixes): its turned copies (`prerotate`) go with it.
+        if self.surface_src.remove(&pipeline.0).is_some() {
+            let turned: Vec<_> = self
+                .turned_pipes
+                .iter()
+                .filter(|(k, _)| k.0 == pipeline.0)
+                .map(|(k, &t)| (*k, t))
+                .collect();
+            for (k, t) in turned {
+                self.turned_pipes.remove(&k);
+                if t != pipeline.0
+                    && let Some(p) = self.pipelines.remove(t)
+                {
+                    self.defer(Deferred::Pipeline(p.raw, p.layout, p.set_layout));
+                }
+            }
+        }
     }
 
     fn ray_query(&self) -> bool {
@@ -3956,10 +4138,14 @@ impl Backend for VulkanBackend {
             let mut blas_batch: Vec<u32> = Vec::new();
             // `Cmd::PassExtras`: the color images the next pass adds after its motion image.
             let mut pass_extras: [Option<(TextureId, Option<[f32; 4]>)>; 3] = [None; 3];
-            let (sc_image, sc_view, sc_extent) = {
+            let (sc_image, sc_view, sc_extent, sc_quarter) = {
                 let sc = self.swapchain.as_ref().unwrap();
-                (sc.images[image_index as usize], sc.views[image_index as usize], sc.extent)
+                (sc.images[image_index as usize], sc.views[image_index as usize], sc.extent, sc.quarter)
             };
+            // chiacraft (a22-fixes): in a pass into the turned swapchain (`prerotate`), pipelines
+            // are bound as their turned copies; `current_src` is the one the list asked for.
+            let mut in_surface = false;
+            let mut current_src: Option<u32> = None;
             for (i, cmd_item) in list.cmds.iter().enumerate() {
                 if let Cmd::BuildBlas(a) = *cmd_item {
                     blas_batch.push(a.0);
@@ -3989,8 +4175,17 @@ impl Backend for VulkanBackend {
                     Cmd::BeginPass { color, depth, motion } => {
                         compacted = self.compact_draws(cmd, &list.cmds[i + 1..]);
                         compacted.reverse();
+                        in_surface = sc_quarter != 0 && matches!(color, Some((Target::Surface, _)));
+                        // The pipeline bound before the pass, turned or not as this pass wants:
+                        // bound again below if that changed it.
+                        let before = current;
+                        if let Some(p) = current_src {
+                            current =
+                                Some(if in_surface { self.turned_pipeline(p, sc_quarter, (sc_extent.width, sc_extent.height)) } else { p });
+                        }
+                        let remapped = current != before;
                         // Its pipeline, buffers and immediates are not the list's: those come back.
-                        if let (false, Some(p)) = (compacted.is_empty(), current) {
+                        if let (false, Some(p)) = (compacted.is_empty() && !remapped, current) {
                             let pl = self.pipelines.get(p);
                             self.device.cmd_bind_pipeline(cmd, pl.bind_point, pl.raw);
                             self.device
@@ -4150,6 +4345,12 @@ impl Backend for VulkanBackend {
                         }
                     }
                     Cmd::SetPipeline(p) => {
+                        current_src = Some(p.0);
+                        let p = if in_surface {
+                            PipelineId(self.turned_pipeline(p.0, sc_quarter, (sc_extent.width, sc_extent.height)))
+                        } else {
+                            p
+                        };
                         let pl = self.pipelines.get(p.0);
                         self.device.cmd_bind_pipeline(cmd, pl.bind_point, pl.raw);
                         self.device
@@ -4179,6 +4380,11 @@ impl Backend for VulkanBackend {
                             .cmd_push_constants(cmd, pl.layout, vk::ShaderStageFlags::ALL, 0, bytes);
                     }
                     Cmd::Scissor { x, y, w, h } => {
+                        let (x, y, w, h) = if in_surface {
+                            prerotate::scissor(sc_quarter, (sc_extent.width, sc_extent.height), x, y, w, h)
+                        } else {
+                            (x, y, w, h)
+                        };
                         self.device.cmd_set_scissor(
                             cmd,
                             0,
@@ -4313,7 +4519,7 @@ impl Backend for VulkanBackend {
                 let fmt = self.swapchain.as_ref().unwrap().format;
                 self.stream_record(cmd, sc_image, sc_extent, fmt);
                 self.barrier_image(cmd, sc_image, color_range(1), vk::ImageLayout::TRANSFER_SRC_OPTIMAL, vk::ImageLayout::PRESENT_SRC_KHR);
-                self.capture = Some((buf, alloc, w, h, fmt));
+                self.capture = Some((buf, alloc, w, h, fmt, sc_quarter));
             } else {
                 self.barrier_image(cmd, sc_image, color_range(1), old, vk::ImageLayout::PRESENT_SRC_KHR);
             }
@@ -4409,7 +4615,7 @@ impl Backend for VulkanBackend {
     }
 
     fn take_capture(&mut self) -> Option<Capture> {
-        let (buf, alloc, w, h, fmt) = self.capture.take()?;
+        let (buf, alloc, w, h, fmt, quarter) = self.capture.take()?;
         unsafe { self.device.device_wait_idle().ok() };
         let mut rgba = alloc.mapped_slice().unwrap()[..(w * h * 4) as usize].to_vec();
         if matches!(fmt, vk::Format::B8G8R8A8_SRGB | vk::Format::B8G8R8A8_UNORM) {
@@ -4418,6 +4624,8 @@ impl Backend for VulkanBackend {
             }
         }
         self.defer(Deferred::Buffer(buf, alloc));
+        // chiacraft (a22-fixes): drawn turned (`prerotate`): turned back, the picture's way round.
+        let (w, h, rgba) = if quarter != 0 { prerotate::unturn_rgba(quarter, (w, h), &rgba) } else { (w, h, rgba) };
         Some(Capture { width: w, height: h, rgba })
     }
 
