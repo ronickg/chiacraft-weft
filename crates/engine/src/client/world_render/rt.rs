@@ -46,7 +46,9 @@ struct Job {
     kind: u32,
     copy: u32,
     copy_from: u32,
-    pad: [u32; 2],
+    /// Distant tiles: their horizontal scale's exponent (`lod_draw_data`'s).
+    scale: u32,
+    pad: u32,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -108,7 +110,7 @@ pub fn rt_setting() -> bool {
     on("core:rt_shadows") || on("core:rt_reflections") || on("core:path_traced")
 }
 
-/// chiacraft: `core:path_traced` (the Ultra + RTX preset's), or off where the engine's configs are
+/// chiacraft: `core:path_traced` (its own switch, off by default), or off where the engine's configs are
 /// not loaded: the path tracer's shader is compiled and its pipelines made only while it is on.
 pub fn pt_setting() -> bool {
     crate::config::by_name("core:path_traced").is_some_and(|id| crate::config::get(id) > 0.5)
@@ -767,6 +769,8 @@ struct Plan {
     opaque: u32,
     clear: u32,
     translucent: u32,
+    /// Distant tiles: `Job::scale`.
+    scale: u32,
 }
 
 impl WorldRenderer {
@@ -1252,6 +1256,7 @@ impl WorldRenderer {
                     opaque: n[0],
                     clear: n[1] + n[2],
                     translucent: n[1],
+                    scale: 0,
                 })
             }
             Item::Quads(pos) => {
@@ -1266,11 +1271,31 @@ impl WorldRenderer {
                     opaque: n[0],
                     clear: n[1] + n[2],
                     translucent: n[1],
+                    scale: 0,
                 })
             }
-            // SYNC (lod-upstream): upstream's distant tiles have their own face words, which
-            // `rt_expand.wgsl` doesn't read yet; rays see no distant terrain until it does.
-            Item::Lod(_) => None,
+            // chiacraft (pt-resume): upstream's distant tiles, their ground (`ALWAYS`, first in the
+            // tile) only: the skirts beside a neighbor as high stand where cubes are (which rays see
+            // themselves), plants are cards whose holes the hit can't read, and forests are
+            // impostors, not faces. The coarsest tiles made on the GPU (`far_lod`) lie past any ray.
+            Item::Lod(key) => {
+                let &(a, counts, _, _) = self.lod.get(&key)?;
+                let n = counts[super::super::lod::ALWAYS].iter().sum::<u32>();
+                Some(Plan {
+                    item,
+                    page: self.faces.pages[a.page as usize].0,
+                    src: a.offset,
+                    kind: KIND_LOD,
+                    // All of it see-through to a ray: where cubes stand in its columns the tile
+                    // isn't there (`Lod::mask`), which the ray's shader decides.
+                    opaque: 0,
+                    clear: n,
+                    translucent: n,
+                    scale: key
+                        .level
+                        .saturating_sub(crate::gpu_layout::lod_draw::PACKED_LEVEL),
+                })
+            }
         }
     }
 
@@ -1337,7 +1362,8 @@ impl WorldRenderer {
                     kind: p.kind,
                     copy: copy.map_or(NONE, |c| c.0 * 4),
                     copy_from: 0,
-                    pad: [0; 2],
+                    scale: p.scale,
+                    pad: 0,
                 };
                 list.pipeline(rt.expand);
                 list.bind(0, p.page);
@@ -1418,7 +1444,9 @@ impl WorldRenderer {
                         if inside || near > RAY_REACH {
                             continue;
                         }
-                        (IVec3::new(o.x, 0, o.y) - cam_cube * 16, MASK_LOD, outside)
+                        // The finest tiles' records start `DETAIL_PAD` before the tile (`vs_lod`).
+                        let pad = if k.level == 0 { crate::gpu_layout::lod_face::DETAIL_PAD as i32 } else { 0 };
+                        (IVec3::new(o.x - pad, 0, o.y - pad) - cam_cube * 16, MASK_LOD, outside)
                     }
                 };
                 let origin = origin.as_vec3();

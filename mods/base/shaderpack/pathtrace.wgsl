@@ -1183,6 +1183,9 @@ var<private> PT_NEE_DBG: vec3<f32> = vec3(0.0);
 // red a near pixel's on the same block, magenta one on another block), a quarter bright when its
 // shadow ray found it hidden.
 var<private> PT_RES_SRC: vec3<f32> = vec3(0.0);
+// What of the drawn lamp's light its shadow ray let through (`rt_through`): stained glass on the
+// way colours it (remix-gap: lamp light through glass); `pt_block_direct` takes it on its light.
+var<private> PT_LAMP_THROUGH: vec3<f32> = vec3(1.0);
 
 fn pt_nee_tests(world: vec3<f32>, n: vec3<f32>, ng: vec3<f32>, lamp: PtLamp) -> vec3<f32> {
     let l = lamp.word;
@@ -1210,8 +1213,8 @@ fn pt_res_sees(world: vec3<f32>, rel: vec3<f32>, ng: vec3<f32>, lift: vec3<f32>,
         to += ng * (behind + 0.05);
     }
     let dist = length(to);
-    let hit = rt_hit(rel + lift, to / max(dist, 1e-4), max(dist - select(0.6, 0.9, small), 0.0), 0.0);
-    return !(hit.hit && !hit.clear);
+    let through = rt_through(rel + lift, to / max(dist, 1e-4), max(dist - select(0.6, 0.9, small), 0.0));
+    return max(through.r, max(through.g, through.b)) > 0.0;
 }
 
 // The face a reservoir is for: its block's low 9 bits an axis, the face's way (1-6).
@@ -1239,6 +1242,12 @@ fn pt_res_diff(theirs: u32, mine: u32) -> vec3<i32> {
 // it keeps and reuses (`0xffffffff` none: the bounce's surface), `pix` that pixel; `most` the
 // luminance a field of lamps' light may sum to there (`PT_NEE_SUM`).
 fn pt_block_direct(world: vec3<f32>, rel: vec3<f32>, n: vec3<f32>, ng: vec3<f32>, lift: vec3<f32>, px: vec2<f32>, at: u32, pix: vec2<i32>, most: f32) -> vec4<f32> {
+    PT_LAMP_THROUGH = vec3(1.0);
+    let e = pt_block_direct_drawn(world, rel, n, ng, lift, px, at, pix, most);
+    return vec4(e.rgb * PT_LAMP_THROUGH, e.a);
+}
+
+fn pt_block_direct_drawn(world: vec3<f32>, rel: vec3<f32>, n: vec3<f32>, ng: vec3<f32>, lift: vec3<f32>, px: vec2<f32>, at: u32, pix: vec2<i32>, most: f32) -> vec4<f32> {
     let reuse = at != 0xffffffffu && (pt.flags & 2u) != 0u;
     PT_RES_M = 0.0;
     PT_REACH_MC = vec3(0.0);
@@ -1554,14 +1563,15 @@ fn pt_block_direct(world: vec3<f32>, rel: vec3<f32>, n: vec3<f32>, ng: vec3<f32>
         let enter = max(t0.x, max(t0.y, t0.z));
         reach = clamp(enter - 0.01, 0.0, reach);
     }
-    let hit = rt_hit(rel + lift, dir, reach, 0.0);
-    if hit.hit && !hit.clear {
+    let through = rt_through(rel + lift, dir, reach);
+    if max(through.r, max(through.g, through.b)) <= 0.0 {
         if keep && (pt.flags & 16u) != 0u && !det {
             pt_res[at] = vec4(kept.xy, bitcast<u32>(0.0), kept.w);
         }
         PT_RES_SRC *= 0.25;
         return vec4(0.0, 0.0, 0.0, 1.0);
     }
+    PT_LAMP_THROUGH = through;
     if lr.w > 0.0 {
         // The Remix campfire's or crystal's light (`pt_lamp_remix`): uncapped, near the lightmap too.
         PT_REACH_MC = vec3(1e4);
@@ -1689,8 +1699,8 @@ fn pt_lamp_air(rel: vec3<f32>, px: vec2<f32>) -> vec3<f32> {
         let to = pt_lamp_mid(y) - world;
         let d2 = dot(to, to);
         let d = sqrt(d2);
-        let hit = rt_hit(at_rel, to / max(d, 1e-4), max(d - select(0.55, 0.9, small), 0.0), 0.0);
-        if hit.hit && !hit.clear {
+        let through = rt_through(at_rel, to / max(d, 1e-4), max(d - select(0.55, 0.9, small), 0.0));
+        if max(through.r, max(through.g, through.b)) <= 0.0 {
             continue;
         }
         let level = vec3(f32((l >> 18u) & 15u), f32((l >> 22u) & 15u), f32((l >> 26u) & 15u));
@@ -1705,7 +1715,7 @@ fn pt_lamp_air(rel: vec3<f32>, px: vec2<f32>) -> vec3<f32> {
         }
         // Its weight: the candidates' mean weight over the kept one's target.
         let ris = w_sum / (f32(PT_AIR_CANDIDATES) * y_p);
-        let one = light * ris;
+        let one = light * through * ris;
         sum += one * min(1.0, PT_NEE_MAX / max(max(one.r, max(one.g, one.b)), 1e-4));
     }
     return sum * (k * 0.25 * span / f32(PT_AIR_STEPS) * pt.emissive);
