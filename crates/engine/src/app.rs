@@ -740,7 +740,12 @@ impl App {
             vsync: crate::settings::vsync(),
             debug: self.opts.gpu_debug,
             upscale_standin: crate::settings::upscale_standin(),
+            compact_samplers: crate::settings::compact_samplers(),
+            block_page: crate::settings::block_page(),
+            pre_rotate: crate::settings::pre_rotate(),
             cache: Some(&self.opts.cache_dir),
+            anisotropy: crate::settings::anisotropy(),
+            mip_levels: crate::settings::mip_levels(),
         };
         // The chosen renderer, and the others if it can't start on this machine.
         let mut chosen = crate::settings::renderer();

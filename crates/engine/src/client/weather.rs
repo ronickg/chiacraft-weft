@@ -164,6 +164,12 @@ impl Weather {
                     kind = snow as u16;
                 }
                 let seed = (x.wrapping_mul(3121) ^ z.wrapping_mul(45238971)) as u32;
+                // chiacraft (new-settings): `core:weather_density`, the same columns left out
+                // each frame (by their own hash), so the rain thins without flicker.
+                let keep = crate::settings::weather_density();
+                if keep < 1.0 && (seed.wrapping_mul(0x85EB_CA6B) >> 24) as f64 >= keep * 256.0 {
+                    continue;
+                }
                 self.columns
                     .push(Column { x, z, bottom, top, kind, light: world.light(cell), seed: seed.wrapping_mul(0x9E37_79B1) >> 8 });
             }

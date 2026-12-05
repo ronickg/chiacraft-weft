@@ -129,16 +129,17 @@ pub fn register_for_scripts(r: &mut Registry) {
 /// the video settings ask (`video.rs`: off, low, on) while chiacraft's pack is the one chosen, off
 /// with any other or none: water reflections first (only the first effect sees the water in the
 /// image's alpha), contact shadows, the far shade from the sky (`far_ao`), light in the air
-/// (`volume`, Lighting's), the light shafts, the depth of field, then bloom. `--no-reflect`, `--no-contact`, `--no-far-ao`, `--no-volume`, `--no-shafts`, `--no-dof` and `--no-bloom` leave
+/// (`volume`, Lighting's), the light shafts, the depth of field, motion blur, then bloom, and after it the lens's
+/// chromatic aberration, vignette and film grain. `--no-reflect`, `--no-contact`, `--no-far-ao`, `--no-volume`, `--no-shafts`, `--no-dof` and `--no-bloom` leave
 /// one out (a script comparing the look), `--shafts-debug` shows what the shafts see.
 pub fn register_shafts(r: &mut Registry) {
     use std::sync::Mutex;
     // What each effect was last set to (strength), so a change of setting or pack applies once.
-    static APPLIED: Mutex<[f32; 7]> = Mutex::new([-1.0; 7]);
+    static APPLIED: Mutex<[f32; 11]> = Mutex::new([-1.0; 11]);
     r.client_frame(|c| {
         // Out of a world: set again at the next join.
         if c.state().flags & weft_sdk::client::client_flags::JOINED == 0 {
-            *APPLIED.lock().unwrap() = [-1.0; 7];
+            *APPLIED.lock().unwrap() = [-1.0; 11];
             return;
         }
         let pack = is_ours(&SHADER_PACK.get());
@@ -152,7 +153,12 @@ pub fn register_shafts(r: &mut Registry) {
             ("volume", !option("no-volume"), level(crate::video::FX_VOLUME.get())),
             ("shafts", !option("no-shafts"), if option("shafts-debug") { 2.0 } else { level(crate::video::FX_SHAFTS.get()) }),
             ("dof", !option("no-dof"), level(crate::video::FX_DOF.get())),
+            ("motion_blur", true, if option("motion-debug") { 3.0 } else { level(crate::video::FX_MOTION_BLUR.get()) }),
             ("bloom", !option("no-bloom"), if crate::video::FX_BLOOM.get() > 0 { 1.0 } else { 0.0 }),
+            // The lens's own after the bloom (new-settings, 12-05): off unless the player asks.
+            ("chromatic", true, level(crate::video::FX_CHROMATIC.get())),
+            ("vignette", true, level(crate::video::FX_VIGNETTE.get())),
+            ("film_grain", true, level(crate::video::FX_FILM_GRAIN.get())),
         ];
         let mut applied = APPLIED.lock().unwrap();
         for (k, (name, allowed, strength)) in want.into_iter().enumerate() {

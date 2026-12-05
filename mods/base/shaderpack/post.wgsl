@@ -62,6 +62,26 @@ fn post_position(p: PostPixel, uv: vec2<f32>) -> vec3<f32> {
     return w.xyz / w.w;
 }
 
+// How much of the sharpening on the way to the screen this pixel keeps under motion blur
+// (new-settings, 12-05): the effects run merged in one pass, and the sharpening reads the picture
+// from before them (`first.scene`), so it put back the detail the blur had taken (ns_motion: the
+// strip's cobble as sharp blurred as not). Gone where the blur spreads over 3 px; 1 with it off.
+// The way each pixel moved as `post/motion_blur.wgsl` finds it.
+fn motion_blur_keep(p: PostPixel) -> f32 {
+    let strength = min(fantasy_opt(OPT_MOTION_BLUR), 2.0) * 0.5;
+    if strength <= 0.0 || scene.rt.x > 2.5 || scene.taa.z < 0.5 {
+        return 1.0;
+    }
+    let at = post_position(p, p.uv);
+    let then = scene.taa_prev * vec4(at, 1.0);
+    if then.w <= 0.0 {
+        return 1.0;
+    }
+    let was = vec2(then.x / then.w * 0.5 + 0.5, 0.5 - then.y / then.w * 0.5);
+    let px = length((p.uv - was) * p.size) * 0.5 * strength * smoothstep(1.5, 3.0, length(at));
+    return 1.0 - smoothstep(0.5, 3.0, min(px, 32.0 * p.size.y / 1080.0));
+}
+
 struct VOut {
     @builtin(position) clip: vec4<f32>,
     @location(0) uv: vec2<f32>,
@@ -100,6 +120,7 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
         // (Not path traced plain, `scene.rt.x` 3: the world and the sky left the picture finished as
         // the engine's own shaders do, so it goes to the screen as it is, as with no pack.)
         if (pass_.spare & 1u) == 1u && scene.frame.x > 0.5 && scene.rt.x < 2.5 {
+            SHARPEN_KEEP = motion_blur_keep(px);
             if bliss_chain() && !remix_grade() {
                 // Bliss's order: the curve first, then the sharpening on display values.
                 let lit = hdr_light(color.rgb, in.uv, pass_);
@@ -704,7 +725,7 @@ fn output_dither(c: vec3<f32>, px: vec2<f32>) -> vec3<f32> {
 // they are. The bloom's share of a blur and the curve's toe softened the canopy's fine detail
 // (roughness 5.2 against today's 9.9 at spot C's noon).
 fn sharpen_delta(scene_tex: u32, uv: vec2<f32>) -> vec3<f32> {
-    let k = clamp(fantasy_opt(OPT_SHARPEN), 0.0, 1.0);
+    let k = clamp(fantasy_opt(OPT_SHARPEN), 0.0, 1.0) * SHARPEN_KEEP;
     // None under the Remix grade (`base:look_remix_grade`): at 0.4 it doubled the path tracer's
     // denoised grain, |px - 3x3 median| 9.3 against 4.2 without (d69, the nave by noon; Remix 2.5).
     if k <= 0.0 || scene.frame.x < 0.5 || remix_grade() {
@@ -755,7 +776,7 @@ fn sharpen_delta(scene_tex: u32, uv: vec2<f32>) -> vec3<f32> {
 // so each is finished here: this pixel's light `lit` (exposed, with its bloom) plus the neighbour's
 // difference in the world's picture at the same exposure, through `finish_picture`.
 fn sharpen_display(scene_tex: u32, uv: vec2<f32>, lit: vec3<f32>, fin: vec3<f32>) -> vec3<f32> {
-    let k = clamp(fantasy_opt(OPT_SHARPEN), 0.0, 1.0);
+    let k = clamp(fantasy_opt(OPT_SHARPEN), 0.0, 1.0) * SHARPEN_KEEP;
     if k <= 0.0 || scene.frame.x < 0.5 {
         return fin;
     }

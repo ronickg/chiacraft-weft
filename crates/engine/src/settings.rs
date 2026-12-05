@@ -207,6 +207,32 @@ pub fn renderer() -> String {
         .map(|d| d.show(config::get(id)))
         .unwrap_or_default()
 }
+/// chiacraft (new-settings, 12-05): how far other entities and animals are drawn (`core:entity_distance`),
+/// in blocks; the player's own body always. 160 before it was a setting.
+pub fn entity_distance() -> f64 {
+    number("core:entity_distance").clamp(16.0, 1024.0)
+}
+/// chiacraft (new-settings, 12-05): the share of each particle burst spawned (`core:particles`): 1 all,
+/// 0.5 decreased, 0.25 minimal.
+pub fn particles() -> f64 {
+    number("core:particles").clamp(0.0, 1.0)
+}
+/// chiacraft (new-settings, 12-05): the share of rain and snow columns drawn (`core:weather_density`):
+/// 1 all of them, as before it was a setting.
+pub fn weather_density() -> f64 {
+    number("core:weather_density").clamp(0.0, 1.0)
+}
+/// chiacraft (new-settings, 12-05): the block textures' anisotropic filtering (`core:anisotropy`), 1 none;
+/// read when the renderer starts.
+pub fn anisotropy() -> f32 {
+    number("core:anisotropy").clamp(1.0, 16.0) as f32
+}
+/// chiacraft (new-settings, 12-05): the block textures' mip levels below full size (`core:mip_levels`),
+/// None for all (5 and over); read when the renderer starts.
+pub fn mip_levels() -> Option<f32> {
+    let n = number("core:mip_levels");
+    (n < 5.0).then(|| n.max(0.0) as f32)
+}
 /// chiacraft: how far blocks show their far particles (`core:far_particles`), in blocks; 0 none.
 pub fn far_particles() -> f64 {
     number("core:far_particles").max(0.0)
@@ -376,6 +402,21 @@ pub fn dlss() -> weft_render::UpscaleMode {
 /// The stand-in upscaler for checks (`core:upscale_standin`), read at start.
 pub fn upscale_standin() -> bool {
     number("core:upscale_standin") != 0.0
+}
+
+/// chiacraft (a22-fixes): samplers in Mali's compact form (`core:compact_samplers`), read at start.
+pub fn compact_samplers() -> bool {
+    number("core:compact_samplers") != 0.0
+}
+
+/// chiacraft (a22-fixes): the block page where textures are paged (`core:block_page`), read at start.
+pub fn block_page() -> bool {
+    number("core:block_page") != 0.0
+}
+
+/// chiacraft (a22-fixes): surface pre-rotation (`core:pre_rotate`, 0-3), read at start.
+pub fn pre_rotate() -> u32 {
+    number("core:pre_rotate").clamp(0.0, 3.0) as u32
 }
 
 /// The world's opaque depth prepass while it traces (`core:depth_prepass`), live.

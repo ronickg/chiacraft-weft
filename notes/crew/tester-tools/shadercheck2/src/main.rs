@@ -426,6 +426,27 @@ fn main() {
                 if let Err(e) = paged(&shader, ep.stage, &ep.name, &file) {
                     errors.push(format!("{}: {e}", ep.name));
                 }
+                // `SHADERCHECK_TURN=1` (12-05): the entry as a turned copy for a pre-rotated
+                // swapchain (`weft_vulkan::prerotate`, a quarter turn at the A22's 720x1600),
+                // validated, then the same paged path (dumped as <file>.<entry>.turn.*.spv).
+                if std::env::var_os("SHADERCHECK_TURN").is_some()
+                    && matches!(ep.stage, naga::ShaderStage::Vertex | naga::ShaderStage::Fragment)
+                {
+                    let turned = weft_vulkan::prerotate::rotate_entry(&shader.module, ep.stage, &ep.name, 1, (720, 1600))
+                        .and_then(|module| {
+                            let info = naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all())
+                                .validate(&module)
+                                .map_err(|e| format!("turned module invalid: {e:?}"))?;
+                            Ok(Shader { module, info, hash: shader.hash ^ 1, push_constant_size: shader.push_constant_size, buffers: shader.buffers.clone() })
+                        })
+                        .and_then(|t| {
+                            spirv(&t, ep.stage, &ep.name)?;
+                            paged(&t, ep.stage, &ep.name, &file.with_file_name(file.file_name().unwrap().to_string_lossy().replace(".paged.spv", ".turn.paged.spv")))
+                        });
+                    if let Err(e) = turned {
+                        errors.push(format!("{} (turned): {e}", ep.name));
+                    }
+                }
             }
             if errors.is_empty() {
                 println!("ok   {label} (paged)");
@@ -508,6 +529,10 @@ fn main() {
     // `packs::engine_shader` composes it: its prelude, then the file (lod-ab 11-29).
     let occlusion = format!("{}{}", g::occlusion_prelude(), rd("crates/engine/assets/shaders/occlusion.wgsl"));
     check("engine occlusion.wgsl", occlusion, &[]);
+    // Ray tracing's scene expansion (faces, quads and distant tiles into BLAS corners), as
+    // `world_render::rt` composes it (pt-resume 12-05: distant tiles back in the TLAS).
+    let expand = format!("{}{}", g::rt_expand_prelude(), rd("crates/engine/assets/shaders/rt_expand.wgsl"));
+    check("engine rt_expand.wgsl", expand, &[]);
     // The terrain compute shader (blocks, LOD and far tiles on the GPU), as `terrain_gpu::shader`
     // composes it without the GPU landform: its prelude and `land_wgsl_stub`, then the file
     // (terrain-wins 12-02).

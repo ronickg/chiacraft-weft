@@ -783,6 +783,24 @@ pub struct BackendDesc<'a> {
     /// A stand-in upscaler that only scales the picture up (`Backend::upscaler`), for checking
     /// everything around one where there is none (`core:upscale_standin`).
     pub upscale_standin: bool,
+    /// chiacraft (new-settings, 12-05): the filtered mipped sampler's anisotropy (1 none; 8 before
+    /// it was a setting), clamped to what the GPU takes.
+    pub anisotropy: f32,
+    /// chiacraft (new-settings, 12-05): the most mip levels the filtered mipped sampler (the block
+    /// textures') reads below full size; None all of them.
+    pub mip_levels: Option<f32>,
+    /// chiacraft (a22-fixes, 12-05): every sampler in the form Arm's Mali keeps compact (the same
+    /// address mode on U, V and W, no anisotropy, LOD bias and min 0, max LOD unclamped):
+    /// `core:compact_samplers`, on on phones.
+    pub compact_samplers: bool,
+    /// chiacraft (a22-fixes): the block page (block textures in one array, `Paged::blocks`) where
+    /// textures are paged: `core:block_page`, off (the Galaxy A22 drew ~276 ms frames with it, 12-04).
+    pub block_page: bool,
+    /// chiacraft (a22-fixes): surface pre-rotation (`core:pre_rotate`): 0 off, 1 on (a phone held
+    /// sideways gets a swapchain the screen's own way round, the game drawing turned into it), 2
+    /// on with 90° and 270° swapped, 3 a check on any machine (drawn upside down, captures turned
+    /// back). The Vulkan backend only.
+    pub pre_rotate: u32,
 }
 
 /// chiacraft (first-compile-4): `Backend::warm_prep`'s handle.
@@ -999,6 +1017,16 @@ pub trait Backend: Send {
     fn create_blas(&mut self, _geometries: &[BlasGeometry], _label: &str) -> AccelId {
         panic!("no ray tracing on this backend")
     }
+    /// chiacraft (pt-resume): a bottom-level acceleration structure built again each time its
+    /// geometry is set (`set_blas_geometries`), for what moves (the posed mobs): made for at most
+    /// `max`'s triangles a geometry, built for speed over tracing and never compacted (it would
+    /// move). Use one per frame slot: a build must not overwrite one a frame in flight traces.
+    fn create_blas_dynamic(&mut self, _max: &[BlasGeometry], _label: &str) -> AccelId {
+        panic!("no ray tracing on this backend")
+    }
+    /// A dynamic BLAS's geometry for its next [`Cmd::BuildBlas`]: as many geometries as it was
+    /// made with, each with at most the triangles it was made for.
+    fn set_blas_geometries(&mut self, _blas: AccelId, _geometries: &[BlasGeometry]) {}
     /// A top-level acceleration structure for up to `max_instances` (it grows past them).
     fn create_tlas(&mut self, _max_instances: u32, _label: &str) -> AccelId {
         panic!("no ray tracing on this backend")

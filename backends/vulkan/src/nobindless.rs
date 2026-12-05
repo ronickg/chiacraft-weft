@@ -581,7 +581,7 @@ fn rewrite_function(
 }
 
 /// Emits the expressions appended to `exprs` since `first` (those that need it) in `block`.
-fn emit(block: &mut Block, exprs: &naga::Arena<Expression>, first: usize) {
+pub(crate) fn emit(block: &mut Block, exprs: &naga::Arena<Expression>, first: usize) {
     let mut start = None;
     let flush = |block: &mut Block, start: &mut Option<u32>, end: u32| {
         if let Some(s) = start.take() {
