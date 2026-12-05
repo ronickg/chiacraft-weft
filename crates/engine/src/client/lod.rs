@@ -730,6 +730,7 @@ impl TileTerrain {
         shader: u64,
         textures: &super::textures::GameTextures,
         tints: forest::TintTable,
+        shapes: forest::Shapes,
     ) -> Option<(Self, Receiver<forest::Atlases>)> {
         // chiacraft (lod-ab): each part timed on the load channel; fly_load's first update took 9.5 s.
         let t0 = std::time::Instant::now();
@@ -767,7 +768,7 @@ impl TileTerrain {
             }
         }
         let t_faces = t0.elapsed();
-        let (forest, atlases) = forest::Forest::new(c, dim, seed, &faces, textures, tints, &mut hash);
+        let (forest, atlases) = forest::Forest::new(c, dim, seed, &faces, textures, tints, shapes, &mut hash);
         let t_forest = t0.elapsed();
         let cover = cover::Cover::new(c, dim, &faces, textures, &mut hash);
         log::debug!(
@@ -2597,6 +2598,9 @@ pub struct Lod {
     shader: Option<u64>,
     cache_dir: PathBuf,
     terrain: Option<Arc<TileTerrain>>,
+    /// chiacraft (joinclient, 12-05): the far forests' sample shapes for (dim, seed), being made
+    /// in the background (`forest::Shapes`); `terrain` is made when they come.
+    shaping: Option<(u32, u64, Receiver<forest::Shapes>)>,
     baking: Option<Receiver<forest::Atlases>>,
     /// chiacraft (lod-ab, 11-28): the biome colours the forest atlases were last baked with, a
     /// bake again under way when they changed (the seasons' leaves, `set_biome_tints`), and its
@@ -2744,6 +2748,7 @@ impl Lod {
             shader,
             cache_dir,
             terrain: None,
+            shaping: None,
             baking: None,
             forest_tints: None,
             rebaking: None,
@@ -3136,6 +3141,7 @@ impl Lod {
             render.lod_fade = 0;
             self.dim = u32::MAX;
             self.terrain = None;
+            self.shaping = None;
             self.baking = None;
             self.rebaking = None;
             self.refill.clear();
@@ -3143,21 +3149,39 @@ impl Lod {
             world.take_changed_columns();
             return;
         }
+        // chiacraft (joinclient, 12-05): the far forests' sample shapes are made in the background
+        // and the terrain when they come; till then there is no far land (`terrain` None), and the
+        // entry does not wait for it (`ready_for_entry`): it fills in after, like a teleport. Made
+        // here, they were the entry's one long frame (jc_c laptop: 2.86 s in "client render").
         if world_changed {
             (self.dim, self.seed) = (dim, seed);
-            let tints = forest::TintTable { table: world.biome_tints(), kinds: c.tint_kinds.len() };
             self.rebaking = None;
             self.refill.clear();
-            self.forest_tints = Some(tints.clone());
-            (self.terrain, self.baking) = self
+            self.terrain = None;
+            self.baking = None;
+            self.shaping = self
                 .shader
-                .and_then(|s| TileTerrain::new(c, dim, seed, s, textures, tints))
-                .map(|(terrain, rx)| (Arc::new(terrain), rx))
-                .unzip();
-            if let Some(terrain) = &self.terrain {
-                let t0 = std::time::Instant::now();
-                self.cached_heights = cache::read_heights(&self.cache_dir, dim, seed, terrain.signature);
-                log::debug!(target: "load", "distant terrain: cached heights read in {:.0} ms", t0.elapsed().as_secs_f64() * 1e3);
+                .is_some()
+                .then(|| (dim, seed, forest::Shapes::start(dim, seed)));
+        }
+        if let Some((d, s, rx)) = &self.shaping
+            && let Ok(shapes) = rx.try_recv()
+        {
+            let wanted = (*d, *s) == (dim, seed);
+            self.shaping = None;
+            if wanted {
+                let tints = forest::TintTable { table: world.biome_tints(), kinds: c.tint_kinds.len() };
+                self.forest_tints = Some(tints.clone());
+                (self.terrain, self.baking) = self
+                    .shader
+                    .and_then(|s| TileTerrain::new(c, dim, seed, s, textures, tints, shapes))
+                    .map(|(terrain, rx)| (Arc::new(terrain), rx))
+                    .unzip();
+                if let Some(terrain) = &self.terrain {
+                    let t0 = std::time::Instant::now();
+                    self.cached_heights = cache::read_heights(&self.cache_dir, dim, seed, terrain.signature);
+                    log::debug!(target: "load", "distant terrain: cached heights read in {:.0} ms", t0.elapsed().as_secs_f64() * 1e3);
+                }
             }
         }
         if let Some(images) = self.baking.as_ref().and_then(|rx| rx.try_recv().ok()) {
