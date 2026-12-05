@@ -3018,6 +3018,10 @@ fn vs_lod(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> V
     // past the view of 8 stayed flat blue-grey boxes ("other covered", hv1202 r39 M80).
     let box_leaves = covered && partial && kind == LOD_FACE_FILLED_LEAVES;
     let far_leaves = cell_leaves || box_leaves;
+    // chiacraft (worldpass, 12-05, `core:lod_cells_l1`): a level-1 tile's merged leaf cell stands in
+    // for the leaf blocks' boxes the finer tiles draw, so it is shaded as they are (w 4). Crown-lit
+    // (w 6) its lone trees came out lime beside the finer tiles' (lwc_5).
+    let fine_cell = cell_leaves && ((data >> LOD_DRAW_FINE_SHIFT) & 1u) != 0u;
     // Vanilla's corner shade on the ground's box faces (`lod_ao`; after upstream Weft f69243fd),
     // the quad split along its lighter diagonal, as the cubes'.
     let a = select(lod_ao(w3), vec4(3u), grass_wall || cover);
@@ -3103,7 +3107,7 @@ fn vs_lod(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> V
     if far_leaves && (ct & 128u) == 0u {
         if (ct & 32u) != 0u {
             w = 1u;
-        } else if (ct & 64u) != 0u || box_leaves {
+        } else if (ct & 64u) != 0u || box_leaves || fine_cell {
             // A leaf block's box: its leaves' texel colour only, no crown light. Lit as a crown, the
             // spruce stands at Medium's view edge came out lime and lit alike on every side where
             // Bliss's are dark green with dark undersides (hv1202 r44 M80: crown 94, texels 86,

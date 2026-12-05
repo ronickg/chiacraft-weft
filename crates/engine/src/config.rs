@@ -698,6 +698,16 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
         // (`client::lod::box_runs`: a run of up to 16 cells in the box record); off, one a cell, as
         // before. The same picture with fewer quads. Far tiles made again on a change.
         number("core:lod_box_runs", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
+        // chiacraft (worldpass, 12-05): faces touching a far leaf block (drawn whole, no cut-out
+        // texels) left out of the finest far tiles (`client::lod::add_structures`): the faces
+        // between leaves the cubes' fancy leaves keep. The same picture with fewer quads; off, kept
+        // as before. Far tiles made again on a change.
+        number("core:lod_cull_filled", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
+        // chiacraft (worldpass, 12-05): level-1 far tiles (cells two blocks wide) past the cubes'
+        // reach drawn in merged cells (`client::lod::add_cells`, as levels 2 and up) instead of
+        // block by block: fewer quads, a coarser picture there. Off as made; a preset may take it
+        // on Ronald's word. Far tiles made again on a change.
+        number("core:lod_cells_l1", ck::BOOL, 0.0, 0.0, 1.0, 0.0),
         // chiacraft: MB of saved far columns held in memory, the rest paged to a swap file
         // (`server::lod_store`); 0 holds them all. Taken when a world's columns arrive.
         number("core:lod_memory", ck::INT, if phone { 128.0 } else { 512.0 }, 0.0, 16384.0, 64.0),
@@ -862,6 +872,9 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
         // CLOUDS_QUALITY; 4 a quarter, as before 11-25, 1 full): at a quarter, with their own
         // history, they came out about half as sharp as Bliss's (lkcb1).
         number("core:cloud_res", ck::INT, 2.0, 1.0, 4.0, 1.0),
+        // chiacraft: the pack's pass before TAA (its one fog's march) at full size (1, as made and in every
+        // preset) or half each way (2), brought up by depth (`Post`, effects-cost 12-05).
+        number("core:fog_res", ck::INT, 1.0, 1.0, 2.0, 1.0),
         // chiacraft: leaves as Minecraft's fancy leaves, the faces between them drawn and shaded
         // as its smooth light does (`client::mesher`), their smaller mips darkened as its are
         // (`assets::dark_leaf_mips`). On by default since 12-04: off, a leaf block near the eye

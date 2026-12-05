@@ -12,6 +12,13 @@
 const DOF_FOCAL: f32 = 1.9;
 const DOF_FSTOP: f32 = 2.8;
 
+// The player's strength (`base:dof_strength`, pack slot 172 = options[43].x; 12-05): the circle of
+// confusion and its cap as a multiple, 1 as made (and before the options are there).
+fn dof_strength() -> f32 {
+    let s = scene.options[43][0];
+    return select(clamp(s, 0.25, 2.0), 1.0, s == 0.0);
+}
+
 // How far the world at `uv` is (blocks); the sky very far.
 fn dof_distance(p: PostPixel, uv: vec2<f32>) -> f32 {
     if post_depth(p, uv) <= 0.0 {
@@ -30,7 +37,8 @@ fn apply(p: PostPixel) -> vec4<f32> {
     let aperture = DOF_FOCAL / DOF_FSTOP;
     let focus = max(dof_distance(p, vec2(0.5)), f * 2.0);
     let z = dof_distance(p, p.uv);
-    let coc = min(abs(aperture * f * (z - focus)) / (z * (focus - f)), 15.0 / p.size.x);
+    let k = dof_strength();
+    let coc = min(abs(aperture * f * (z - focus)) / (z * (focus - f)) * k, 15.0 * k / p.size.x);
     if coc * p.size.x < 0.5 {
         return p.color;
     }
