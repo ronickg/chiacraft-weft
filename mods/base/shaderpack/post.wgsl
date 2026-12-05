@@ -101,7 +101,8 @@ fn dof_sharpen_keep(p: PostPixel) -> f32 {
     if post_depth(p, p.uv) > 0.0 {
         z = max(length(post_position(p, p.uv)), 0.05);
     }
-    let coc = min(abs(aperture * f * (z - focus)) / (z * (focus - f)), 15.0 / p.size.x) * p.size.x;
+    let k = clamp(look_opt(OPT_DOF_STRENGTH, 1.0), 0.25, 2.0);
+    let coc = min(abs(aperture * f * (z - focus)) / (z * (focus - f)) * k, 15.0 * k / p.size.x) * p.size.x;
     return 1.0 - smoothstep(0.5, 3.0, coc);
 }
 

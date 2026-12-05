@@ -32,8 +32,13 @@ pub static FX_FAR_AO: Config<i32> = Config::named("fx_far_ao");
 /// the engine logs "no such effect" and the row changes nothing.
 pub static FX_VOLUME: Config<i32> = Config::named("fx_volume");
 pub static FX_SHAFTS: Config<i32> = Config::named("fx_shafts");
-/// Depth of field (the pack's `dof` effect, Bliss's method): 0 off, 1 low (fewer taps), 2 on.
+/// Depth of field (the pack's `dof` effect, Bliss's method): 0 off, 1 low (fewer taps), 2 on. Off in
+/// every preset (Ronald, 12-05: "lets keep off default but allow people to enable it and a i guess
+/// set strength"): once the sharpening stopped undoing it, it blurred the Max view clearly.
 pub static FX_DOF: Config<i32> = Config::named("fx_dof");
+/// Depth of field's strength (`base:dof_strength`, pack slot 172, which `dof.wgsl` and the
+/// sharpening's back-off read): its circle of confusion as a multiple, 1 (100 %) as made.
+static DOF_STRENGTH: Config<f32> = Config::named("dof_strength");
 pub static FX_BLOOM: Config<i32> = Config::named("fx_bloom");
 /// The lens rows (Shader settings, new-settings 12-05; Ronald: "Lets ad 1 to 7"): the pack's
 /// `motion_blur`, `chromatic`, `vignette` and `film_grain` effects, 0 off (the default: today's look
@@ -598,13 +603,10 @@ const FEATURES: [Feature; 7] = [
     },
     // The far shade from the sky between far crowns and at the foot of far steps.
     Feature { key: "shade_quality", parts: &["far_ao"], steps: [&[1.0], &[1.0], &[2.0], &[2.0], &[2.0]] },
-    // Bloom: its glow's levels, four (1) or eight (2) (Look, 11-24; eight as Bliss's reach, 11-26),
-    // and the depth of field, low or on.
-    Feature {
-        key: "bloom_quality",
-        parts: &["bloom_levels", "dof"],
-        steps: [&[1.0, 1.0], &[1.0, 1.0], &[1.0, 2.0], &[2.0, 2.0], &[2.0, 2.0]],
-    },
+    // Bloom: its glow's levels, four (1) or eight (2) (Look, 11-24; eight as Bliss's reach, 11-26).
+    // The depth of field was its second part until 12-05: now off in every preset, the player's own
+    // Lens row.
+    Feature { key: "bloom_quality", parts: &["bloom_levels"], steps: [&[1.0], &[1.0], &[1.0], &[2.0], &[2.0]] },
     // The screen effects' half-size parts (1) or every effect at full size (0): a cost row, which
     // the benches may move (Look, 11-24). With them the soft clouds' trace, half size each way (2)
     // or one ray per pixel (1) at Max and Ultra, as Bliss's (gap table "March resolution", 11-26:
@@ -776,9 +778,9 @@ const SHADER_PARTS: [(&str, &[&str], Option<&str>); 7] = [
     ("water", &["wet_mirror"], Some("reflect_quality")),
     ("picture", &["hdr"], Some("bloom_quality")),
     ("materials", &[], Some("material_quality")),
-    // The camera's lens: each its own row (new-settings, 12-05), the depth of field as the bloom
-    // step sets it, the rest off as today's look.
-    ("lens", &["dof", "motion_blur", "chromatic", "vignette", "film_grain"], None),
+    // The camera's lens: each its own row (new-settings, 12-05), all off in every preset (the depth
+    // of field too since 12-05, with its strength).
+    ("lens", &["dof", "dof_strength", "motion_blur", "chromatic", "vignette", "film_grain"], None),
 ];
 
 /// The fantasy rows the pack draws (the rest, World life on Graphics, are the game's own:
@@ -1235,7 +1237,7 @@ fn row_ui(ui: &mut Ui, t: f32, rows: &'static [Row], i: usize, step: fn(usize, i
 /// The Graphics page's detail rows (new-settings, 12-05): the engine's own, with the pack on or off.
 const DETAIL_ROWS: [&str; 5] = ["entity_distance", "particles", "weather_density", "mip_levels", "anisotropy"];
 
-const PARTS: [Row; 52] = [
+const PARTS: [Row; 53] = [
     Row {
         key: "shadows",
         values: &[0.0, 1.0, 2.0],
@@ -1298,6 +1300,14 @@ const PARTS: [Row; 52] = [
     Row { key: "shafts", values: &[0.0, 1.0, 2.0], get: || FX_SHAFTS.get() as f64, set: |v| FX_SHAFTS.set(v as i32), shown: off_low_on },
     // Depth of field as Bliss's (Ronald's profile has it on): focused on the middle of the view.
     Row { key: "dof", values: &[0.0, 1.0, 2.0], get: || FX_DOF.get() as f64, set: |v| FX_DOF.set(v as i32), shown: off_low_on },
+    // Its strength: the circle of confusion 25 % to 200 % of the lens's (12-05), 100 % as made.
+    Row {
+        key: "dof_strength",
+        values: &[0.25, 0.5, 0.75, 1.0, 1.5, 2.0],
+        get: || DOF_STRENGTH.get() as f64,
+        set: |v| DOF_STRENGTH.set(v as f32),
+        shown: percent,
+    },
     // The lens rows (new-settings, 12-05): off unless the player turns them on.
     Row {
         key: "motion_blur",
@@ -1813,6 +1823,7 @@ pub(crate) fn measured_rows(tab: crate::video_costs::Tab) -> Vec<crate::video_co
                 ("weather_density", 0.6),
                 ("bloom_levels", 0.4),
                 ("dof", 0.4),
+                ("dof_strength", 0.6),
                 // The lens rows and the fog's strength (new-settings, 12-05). Motion blur measured
                 // standing still gathers nothing (its pass returns early); in flight it costs more.
                 ("motion_blur", 0.4),
@@ -1959,7 +1970,8 @@ pub fn register(r: &mut Registry) {
     // says otherwise; off on the Low preset until the Mac's Retina numbers are in.
     crate::developer::video(r.config(&FX_VOLUME).int(1, 0, 2));
     crate::developer::video(r.config(&FX_SHAFTS).int(1, 0, 2));
-    crate::developer::video(r.config(&FX_DOF).int(2, 0, 2));
+    crate::developer::video(r.config(&FX_DOF).int(0, 0, 2));
+    crate::developer::video(r.config(&DOF_STRENGTH).float(1.0, 0.25, 2.0));
     crate::developer::video(r.config(&FX_MOTION_BLUR).int(0, 0, 2));
     crate::developer::video(r.config(&FX_CHROMATIC).int(0, 0, 2));
     crate::developer::video(r.config(&FX_VIGNETTE).int(0, 0, 2));

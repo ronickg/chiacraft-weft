@@ -5030,6 +5030,9 @@ const OPT_MOTION_BLUR: u32 = 170u;
 // `base:fx_dof` (slot 171, dof-sharpen 12-05): the depth of field's level, read by the screen sharpening as
 // motion blur's (`dof_sharpen_keep`, post.wgsl).
 const OPT_DOF: u32 = 171u;
+// Depth of field's strength (`base:dof_strength`, 12-05): `dof.wgsl` scales its circle of confusion by it,
+// and the sharpening's back-off (`dof_sharpen_keep`) the same.
+const OPT_DOF_STRENGTH: u32 = 172u;
 // `base:look_atm_multi`: the sky's multiple scattering's background as a multiple of Bliss's (`atm_multi_k`).
 const OPT_ATM_MULTI: u32 = 105u;
 // `base:look_atm_bg`: the drawn sky's and the sky straight down's background alone, as a multiple
