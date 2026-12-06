@@ -59,13 +59,15 @@ pub fn terrain(r: &mut Registry) {
     }
     finish(t);
 
-    // chiacraft (finish pool F1): cave mouths' grid kept per cube column (`mouth_column`), off as before.
-    crate::developer::page(r.config(&MOUTH_COLUMN).bool(false));
+    // chiacraft (finish pool F1): cave mouths' grid kept per cube column (`mouth_column`); on by
+    // default since landmarks-column (12-06: 1.3 s of the 5090's join asked it again per cube).
+    crate::developer::page(r.config(&MOUTH_COLUMN).bool(true));
     crate::developer::page(r.config(&MOUTH_LAP).bool(false));
     // chiacraft (cave-mouth-fast): cave mouths ask a column only when their search reaches it (on since nc93).
     crate::developer::page(r.config(&MOUTH_LAZY).bool(true));
-    // chiacraft (finish pool F2): rock faces' falls and landmarks' "anything here" per cube column.
-    crate::developer::page(r.config(&COLUMN_SKIPS).bool(false));
+    // chiacraft (finish pool F2): rock faces' falls and tarn water's tarns per cube column; on by
+    // default since landmarks-column (12-06).
+    crate::developer::page(r.config(&COLUMN_SKIPS).bool(true));
     // chiacraft (tarn-touch): tarn water says it touches a cube only where a column's water reaches
     // over that column's ground in it; on by default since tree-point-on (off: every cube under the
     // highest tarn near).
@@ -727,13 +729,15 @@ mod mouth_lap {
 }
 
 /// Whether cave mouths keep their grid per cube column (`mouth_column`; `base:mouth_column`, on
-/// the Developer page, off as before): the same blocks either way.
+/// the Developer page, on by default since landmarks-column, 12-06): the same blocks either way.
 pub static MOUTH_COLUMN: Config<bool> = Config::named("mouth_column");
 
 /// chiacraft (finish pool F2, 12-02): whether rock faces take each column's fall from their cube
 /// column's, worked out once (`column_falls`), landmarks pass over a cube column with none near
 /// (`landmarks_near`) and tarn water keeps its cube column's tarns for every worker
-/// (`tarn_shared`); `base:column_skips`, on the Developer page, off as before. The same blocks.
+/// (`tarn_shared`); `base:column_skips`, on the Developer page, on by default since
+/// landmarks-column (12-06; landmarks now keep their sites per cube column either way). The same
+/// blocks.
 pub static COLUMN_SKIPS: Config<bool> = Config::named("column_skips");
 
 /// chiacraft (tarn-touch, 12-02): whether `tarn_touches` asks each column's water level
@@ -784,11 +788,36 @@ fn column_falls(g: &Gen, cols: &[Column; 256], ox: i32, oz: i32) -> std::sync::A
 /// Whether any arch, buried meteorite or waterfall that `landmarks` looks up lies near cube
 /// column (`ox`, `oz`): with none, it writes nothing in any of its cubes.
 fn landmarks_near(f: &weft_sdk::noise::fixed::Fields, seed: u64, dimension: u32, ox: i32, oz: i32) -> bool {
-    static NEAR: ColumnKept<bool> = column_kept();
+    landmarks_column(f, seed, dimension, ox, oz).any()
+}
+
+/// The landmarks near cube column (`ox`, `oz`) (blocks): its arches, crater meteorites and
+/// waterfalls, as `landmarks` places them.
+#[derive(Default)]
+struct LandmarksNear {
+    arches: Vec<l::landmarks::Arch>,
+    meteorites: Vec<[i32; 3]>,
+    falls: Vec<l::landmarks::Waterfall>,
+}
+
+impl LandmarksNear {
+    fn any(&self) -> bool {
+        !self.arches.is_empty() || !self.meteorites.is_empty() || !self.falls.is_empty()
+    }
+}
+
+/// noise-speed (12-05): `LandmarksNear` worked out once a cube column and kept for every worker
+/// (`kept`): every cube of the column asked the same three lists again, each from the sites and
+/// the land around (the 5090's join jc_h5: 651 us a call, 4.4 s of its features, nothing written).
+/// The same blocks.
+fn landmarks_column(f: &weft_sdk::noise::fixed::Fields, seed: u64, dimension: u32, ox: i32, oz: i32) -> std::sync::Arc<LandmarksNear> {
+    static NEAR: ColumnKept<std::sync::Arc<LandmarksNear>> = column_kept();
     kept(&NEAR, (seed, dimension, ox, oz), || {
-        !l::landmarks::arches_near(f, ox + 8, oz + 8, 9).is_empty()
-            || !l::crater_meteorites(f, ox + 8, oz + 8, 8 + (l::CRATER_RADIUS.1 as f64 * l::CRATER_METEORITE_SPREAD) as i32 + 1).is_empty()
-            || !l::landmarks::waterfalls_near(f, ox + 8, oz + 8, 9).is_empty()
+        std::sync::Arc::new(LandmarksNear {
+            arches: l::landmarks::arches_near(f, ox + 8, oz + 8, 9),
+            meteorites: l::crater_meteorites(f, ox + 8, oz + 8, 8 + (l::CRATER_RADIUS.1 as f64 * l::CRATER_METEORITE_SPREAD) as i32 + 1),
+            falls: l::landmarks::waterfalls_near(f, ox + 8, oz + 8, 9),
+        })
     })
 }
 
@@ -1048,11 +1077,12 @@ fn landmarks(g: &mut Gen) {
     }
     let seed = g.seed();
     let f = l::fields(seed);
-    if COLUMN_SKIPS.get() && !landmarks_near(&f, seed, g.dimension(), ox, oz) {
+    let near = landmarks_column(&f, seed, g.dimension(), ox, oz);
+    if !near.any() {
         return;
     }
     let inside = |x: i32, y: i32, z: i32| (ox..ox + 16).contains(&x) && (oy..oy + 16).contains(&y) && (oz..oz + 16).contains(&z);
-    for a in l::landmarks::arches_near(&f, ox + 8, oz + 8, 9) {
+    for a in &near.arches {
         let (x0, x1, z0, z1, top) = a.reach();
         if top < oy || a.base - 48 > oy + 15 {
             continue;
@@ -1072,7 +1102,7 @@ fn landmarks(g: &mut Gen) {
     // hours' block (with the sky events), none until it is there.
     static METEORITE: Block = Block::named("meteorite");
     let meteorite = METEORITE.id();
-    for [mx, my, mz] in l::crater_meteorites(&f, ox + 8, oz + 8, 8 + (l::CRATER_RADIUS.1 as f64 * l::CRATER_METEORITE_SPREAD) as i32 + 1) {
+    for &[mx, my, mz] in &near.meteorites {
         if meteorite != u32::MAX && inside(mx, my, mz) {
             g.set((mx - ox) as usize, (my - oy) as usize, (mz - oz) as usize, meteorite);
         }
@@ -1083,7 +1113,7 @@ fn landmarks(g: &mut Gen) {
         return;
     }
     let water = WATER.id();
-    for w in l::landmarks::waterfalls_near(&f, ox + 8, oz + 8, 9) {
+    for w in &near.falls {
         let [sx, sy, sz] = w.spring;
         if inside(sx, sy, sz) {
             g.set((sx - ox) as usize, (sy - oy) as usize, (sz - oz) as usize, water);
