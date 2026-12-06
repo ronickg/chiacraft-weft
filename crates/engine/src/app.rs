@@ -423,10 +423,17 @@ pub(crate) struct Running {
     fps_timer: Instant,
     fps_frames: u32,
     quads_dirty: bool,
+    /// chiacraft (ui-speed): what the UI cost while a world opens, logged each second ("join ui").
+    join_ui: JoinUi,
+    /// The same in the game, a line each 10 s ("game ui").
+    game_ui: JoinUi,
     debug: bool,
     quit: bool,
     mods: Vec<LoadedMod>,
     client_hash: u64,
+    /// chiacraft (ui-speed): what else the built UI shows from outside its nodes (`ui_changes`, the
+    /// camera's HUD and hand, the player's kind), as last built.
+    ui_watch: u64,
     /// Texture generation the UI quads were built with (icons drawn blank until loaded).
     ui_textures: u64,
     pub(crate) stats: Stats,
@@ -936,10 +943,13 @@ impl App {
             fps_timer: Instant::now(),
             fps_frames: 0,
             quads_dirty: true,
+            join_ui: JoinUi::default(),
+            game_ui: JoinUi::default(),
             debug: false,
             quit: false,
             mods,
             client_hash: 0,
+            ui_watch: 0,
             ui_textures: 0,
             stats: Stats {
                 gpu_name: gpu_name.clone(),
@@ -2374,6 +2384,7 @@ impl Running {
         match Client::new(&mut *self.gpu, &self.assets, &self.textures, &self.cache_dir, conn, view, skin) {
             Ok(mut client) => {
                 client.sent = load_chat_history(&self.settings.run_dir);
+                self.drop_input();
                 self.game = Some(Game { client, server: None, world: String::new(), identity: None });
                 self.screens.clear();
                 self.hud.invalidate();
@@ -2623,6 +2634,7 @@ impl Running {
                 // The synced settings the player changes here are this world's.
                 crate::config::playing_in(Some(server.configs.clone()));
                 client.local_host = true;
+                self.drop_input();
                 self.game = Some(Game { client, server: Some(server), world, identity });
                 self.host_if_listed();
                 self.hud.invalidate();
@@ -2669,6 +2681,7 @@ impl Running {
             self.leave_world_silent();
             return;
         }
+        self.drop_input();
         let Some(mut g) = self.game.take() else { return };
         // Away from it: the visited world's rules stay out of it.
         crate::config::playing_in(None);
@@ -2725,7 +2738,17 @@ impl Running {
         self.open(screens::engine("core:title"));
     }
 
+    /// chiacraft (portal-keys, 12-06): a world left or opened starts with no key down. A key held
+    /// through a portal trip home (a script's `hold core:forward 3`, or W kept down) walked the
+    /// reopened world's player on from its arrival spot, about 8 blocks along the old facing.
+    fn drop_input(&mut self) {
+        self.input.release_all();
+        self.mod_held.clear();
+        self.touches = Default::default();
+    }
+
     fn leave_world_silent(&mut self) {
+        self.drop_input();
         self.opening_world = None;
         self.entering = None;
         self.world_dir = None;
@@ -4312,10 +4335,20 @@ fn frame(r: &mut Running, opts: &Options, now: Instant) -> bool {
         let (button, slots) = g.client.drag.as_ref()?;
         Some(g.client.menu.as_ref()?.drag_preview(*button, slots))
     });
+    let quads_start = Instant::now();
+    let rebuilt = r.quads_dirty;
     if r.quads_dirty {
         let _s = crate::diag::span("ui quads");
         build_ui_quads(r, scale, drag.as_ref());
+        // Built again only when something marks it (Weft bug: 359c42553 lost this reset, so the
+        // whole UI was built every frame; ui-speed, 12-06). Everything the built UI draws marks
+        // it when it changes: the nodes' own bindings (`update_screens`), the HUD's key
+        // (`Hud::update`), the inventory and menus (`client_hash`), the rest (`ui_watch`).
+        // What follows the mouse or time is drawn each frame outside it (`draw_overlays`,
+        // `animate`, strips in `UiRenderer::draw`).
+        r.quads_dirty = false;
     }
+    let quads_ms = quads_start.elapsed().as_secs_f32() * 1000.0;
     let s = crate::diag::span("overlays");
     draw_overlays(r, &info, scale, text_unit, drag.as_ref());
     drop(s);
@@ -4323,6 +4356,13 @@ fn frame(r: &mut Running, opts: &Options, now: Instant) -> bool {
     let capture_now = r.shot_pending;
     let t3 = Instant::now();
     r.prof[3] = t3.duration_since(t2).as_secs_f32() * 1000.0;
+    if opening {
+        r.join_ui
+            .tally("join ui", 1.0, rebuilt, quads_ms, r.prof[1], r.prof[3], r.screens.len());
+    } else if r.game.is_some() {
+        r.game_ui
+            .tally("game ui", 10.0, rebuilt, quads_ms, r.prof[1], r.prof[3], r.screens.len());
+    }
     crate::diag::slow_record(r.prof[3]);
     r.capture.before_present(&mut *r.gpu);
     if r.gpu.end_frame(&r.list) {
@@ -4338,6 +4378,54 @@ fn frame(r: &mut Running, opts: &Options, now: Instant) -> bool {
     }
     count_fps(r);
     false
+}
+
+/// chiacraft (ui-speed): the UI's share of the frames while a world opens ("join ui", a line a
+/// second) and in the game ("game ui", each 10 s):
+/// how many frames built the UI's quads again, what that took, and the frames' main and record
+/// times beside it.
+#[derive(Default)]
+struct JoinUi {
+    frames: u32,
+    rebuilt: u32,
+    quads_ms: f32,
+    quads_max: f32,
+    main_ms: f32,
+    record_ms: f32,
+    record_max: f32,
+    screens: usize,
+    since: Option<Instant>,
+}
+
+impl JoinUi {
+    #[allow(clippy::too_many_arguments)]
+    fn tally(&mut self, label: &str, period: f32, rebuilt: bool, quads_ms: f32, main_ms: f32, record_ms: f32, screens: usize) {
+        let now = Instant::now();
+        let since = *self.since.get_or_insert(now);
+        self.frames += 1;
+        self.rebuilt += rebuilt as u32;
+        self.quads_ms += quads_ms;
+        self.quads_max = self.quads_max.max(quads_ms);
+        self.main_ms += main_ms;
+        self.record_ms += record_ms;
+        self.record_max = self.record_max.max(record_ms);
+        self.screens = self.screens.max(screens);
+        if (now - since).as_secs_f32() >= period {
+            let f = self.frames.max(1) as f32;
+            log::info!(
+                "{label}: {} frames, {} built the UI again, ui quads {:.2} ms a frame (max {:.2}), main {:.2} ms, record {:.2} ms (max {:.1}), {} screens",
+                self.frames,
+                self.rebuilt,
+                self.quads_ms / f,
+                self.quads_max,
+                self.main_ms / f,
+                self.record_ms / f,
+                self.record_max,
+                self.screens
+            );
+            *self = JoinUi { since: Some(now), ..Default::default() };
+        }
+    }
 }
 
 /// Reflex's measured PC latency into `core:gpu_latency_ms` (the DLSS tab shows it) and, every
@@ -4861,6 +4949,21 @@ fn refresh_hud(r: &mut Running) {
         r.ui_textures = r.textures.generation();
         r.quads_dirty = true;
     }
+    // chiacraft (ui-speed): the rest of what the built UI draws from outside its nodes. An effect
+    // in its last ten seconds fades in and out (`hud::draw_custom`), built each frame meanwhile.
+    let mut w = crate::ui::render::ui_changes();
+    if let Some(g) = &r.game {
+        use crate::tag_bits::camera::{HAND, HUD};
+        let cl = &g.client;
+        w = crate::world::mix(w ^ (cl.camera_has(HUD) as u64) << 40 ^ (cl.camera_has(HAND) as u64) << 41 ^ (cl.me.kind as u64) << 42);
+        if crate::hud::shown_effects(cl).iter().any(|f| f.2 <= 200) {
+            r.quads_dirty = true;
+        }
+    }
+    if w != r.ui_watch {
+        r.ui_watch = w;
+        r.quads_dirty = true;
+    }
 }
 
 fn layout_uis(r: &mut Running, scale: f32) -> f32 {
@@ -5353,7 +5456,7 @@ fn record_passes(r: &mut Running, info: &weft_render::FrameInfo, world_info: &we
             g.client
                 .render(&mut *r.gpu, &mut world, &mut after, &mut r.list, world_info, &r.textures, &signs, r.entering.is_none());
         drop(s);
-        // (Named GPU times inside "shadows" with `core:gpu_probes`: each step's own.)
+        // (Named GPU times inside "pre_world" with `core:gpu_probes`: each step's own.)
         crate::diag::probe(&mut r.list, "client_pre");
         // The soft clouds' cover around the eye, before every pass that traces them.
         r.list.append(&mut g.client.sky.cloud_cover.passes);
@@ -5371,7 +5474,7 @@ fn record_passes(r: &mut Running, info: &weft_render::FrameInfo, world_info: &we
         r.list.append(&mut g.client.sky.cloud_shadow.passes);
         crate::diag::probe(&mut r.list, "cloud_shadow");
         // The shadow map once the models are posed, ahead of the world's pass that samples it.
-        let s = crate::diag::span("shadows");
+        let s = crate::diag::span("pre_world");
         g.client
             .render_shadows(&mut *r.gpu, &mut r.list, world_info);
         crate::diag::probe(&mut r.list, "shadow_map");
@@ -5592,7 +5695,7 @@ fn report_frame(r: &mut Running, dt: f64, now: Instant) {
         if b.done() {
             let extra = match &r.game {
                 Some(g) => format!(
-                    "pos {:.1} {:.1} {:.1}, cubes {}, draws {}, faces {}k, lod {} tiles {}k quads {}k drawn ({}; ground in mask {}k open {}k end {}k), entities {}, regions {}",
+                    "pos {:.1} {:.1} {:.1}, cubes {}, draws {}, faces {}k, lod {} tiles {}k quads {}k drawn ({}; ground in mask {}k open {}k end {}k; Hi-Z gives up on mask {}k open {}k end {}k), entities {}, regions {}",
                     g.client.player.pos.x,
                     g.client.player.pos.y,
                     g.client.player.pos.z,
@@ -5615,6 +5718,9 @@ fn report_frame(r: &mut Running, dt: f64, now: Instant) {
                     g.client.render.lod_drawn_kind[0] / 1000,
                     g.client.render.lod_drawn_kind[1] / 1000,
                     g.client.render.lod_drawn_kind[2] / 1000,
+                    g.client.render.lod_giveup_kind[0] / 1000,
+                    g.client.render.lod_giveup_kind[1] / 1000,
+                    g.client.render.lod_giveup_kind[2] / 1000,
                     g.client.entities.len(),
                     g.server.as_ref().map_or(0, |s| s.regions())
                 ),

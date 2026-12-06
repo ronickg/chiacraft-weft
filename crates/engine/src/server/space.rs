@@ -62,6 +62,10 @@ pub struct Space {
     pub lit: bool,
     /// Cubes changed since the last save. Untouched cubes are never written (regenerating is cheaper).
     pub modified: FxHashSet<IVec3>,
+    /// chiacraft (fast-flight-server): the blocks of cubes generated here, as they joined with no
+    /// edit made on them (`DimSet::insert`): one still the same is the one a client generates, and
+    /// is not sent (`sync::send_cubes`).
+    pub(super) generated_as: FxHashMap<IVec3, crate::world::cube::BlockCopy>,
     /// Cubes with block changes since players' sight was last brought up to date (lines of
     /// sight may have opened or closed).
     pub edited: FxHashSet<IVec3>,

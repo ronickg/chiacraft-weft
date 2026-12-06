@@ -73,6 +73,13 @@ enum Blocks {
     Packed { palette: Vec<u32>, bits: u32, words: Box<[u64]> },
 }
 
+/// chiacraft (fast-flight-server): a cube's blocks as they were, without its light (`Cube::block_copy`).
+#[derive(Clone)]
+pub struct BlockCopy {
+    blocks: Blocks,
+    extras: std::collections::BTreeMap<u16, CellLayout>,
+}
+
 /// A cube's light, in the narrowest form that holds every value exactly (chiacraft, light-compact:
 /// a mixed cube took 16 KiB, four times Minecraft's 4). Writes widen it only when a value does not
 /// fit (`set_light`); `set_light_all`, `mask_light` and `read` narrow it again (`Light::of`).
@@ -324,6 +331,17 @@ impl Cube {
     /// Same blocks in the same encoding (light and the rest aside).
     pub fn same_blocks(&self, other: &Cube) -> bool {
         self.blocks == other.blocks && self.extras == other.extras
+    }
+
+    /// chiacraft (fast-flight-server): its blocks alone (no light), to tell later whether it still
+    /// has them (`same_as`).
+    pub fn block_copy(&self) -> BlockCopy {
+        BlockCopy { blocks: self.blocks.clone(), extras: self.extras.clone() }
+    }
+
+    /// chiacraft (fast-flight-server): the same blocks as `copy`, in the same encoding.
+    pub fn same_as(&self, copy: &BlockCopy) -> bool {
+        self.blocks == copy.blocks && self.extras == copy.extras
     }
 
     pub fn uniform(state: u32, light: u32) -> Cube {

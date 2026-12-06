@@ -10,6 +10,10 @@
 # android-arm64: one APK for phones (.github/android/build.py), signed with the release key from
 # the secrets ANDROID_KEYSTORE (the keystore, base64) and ANDROID_KEYSTORE_PASSWORD; without them
 # debug-signed, which can't update an APK installed from a release-signed build.
+# android_dev (by hand only): a test APK beside the player's game instead, package
+# net.chiacraft.game.dev, named "chiacraft dev", signed with .github/android/dev.keystore: a key
+# made for test builds only, PUBLIC (in the repository, password "android"), never for a release.
+# One key for every dev APK (CI's and the crew's local ones), so each installs over the last.
 name: chiacraft build
 
 on:
@@ -27,11 +31,18 @@ on:
           asked for; a tag builds all four.
         required: false
         default: windows-x64 linux-x64 macos-arm64 android-arm64
+      android_dev:
+        description: >-
+          Android as a test app beside the player's game: package net.chiacraft.game.dev, named
+          "chiacraft dev", signed with the public dev key (installs beside the real one)
+        type: boolean
+        required: false
+        default: false
   push:
     tags: ["chiacraft-v*"]
 
 concurrency:
-  group: chiacraft-build-${{ github.ref }}-${{ inputs.ref }}
+  group: chiacraft-build-${{ github.ref }}-${{ inputs.ref }}-${{ inputs.android_dev }}
   cancel-in-progress: false
 
 permissions:
@@ -234,18 +245,29 @@ jobs:
 
       # Chiacraft's name and package id on upstream's manifest (this checkout only). The id is for
       # good: with the release key it is what lets a later APK update an installed one.
+      # android_dev: a test app's own id and name, so it installs beside the player's game.
       - name: Identity
+        env:
+          ANDROID_DEV: ${{ inputs.android_dev }}
         run: |
           m=.github/android/AndroidManifest.xml
-          sed -i -e 's/package="org.weft.game"/package="net.chiacraft.game"/' -e 's/android:label="Weft"/android:label="Chiacraft"/' "$m"
-          grep -q 'package="net.chiacraft.game"' "$m" && grep -q 'android:label="Chiacraft"' "$m"
+          if [ "$ANDROID_DEV" = true ]; then id=net.chiacraft.game.dev; name="chiacraft dev"; else id=net.chiacraft.game; name=Chiacraft; fi
+          sed -i -e "s/package=\"org.weft.game\"/package=\"$id\"/" -e "s/android:label=\"Weft\"/android:label=\"$name\"/" "$m"
+          grep -q "package=\"$id\"" "$m" && grep -q "android:label=\"$name\"" "$m"
 
       - name: APK
         env:
           KEYSTORE: ${{ secrets.ANDROID_KEYSTORE }}
           WEFT_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_DEV: ${{ inputs.android_dev }}
         run: |
-          if [ -n "$KEYSTORE" ] && [ -n "$WEFT_KEYSTORE_PASSWORD" ]; then
+          # android_dev: the public dev key (.github/android/dev.keystore, "android"), the release
+          # key left unread.
+          if [ "$ANDROID_DEV" = true ]; then
+            unset KEYSTORE
+            export WEFT_KEYSTORE="$PWD/.github/android/dev.keystore" WEFT_KEYSTORE_PASSWORD=android
+            echo "android_dev: net.chiacraft.game.dev, signed with the public dev key." >> "$GITHUB_STEP_SUMMARY"
+          elif [ -n "$KEYSTORE" ] && [ -n "$WEFT_KEYSTORE_PASSWORD" ]; then
             printf %s "$KEYSTORE" | base64 --decode > "$RUNNER_TEMP/release.keystore"
             export WEFT_KEYSTORE="$RUNNER_TEMP/release.keystore"
           else
@@ -263,7 +285,9 @@ jobs:
           # aws-lc-sys makes its Rust bindings with bindgen for Android, whose clang otherwise reads
           # the runner's own /usr/include: point it at the NDK's sysroot, with the API level the NDK wants.
           export BINDGEN_EXTRA_CLANG_ARGS_aarch64_linux_android="--target=aarch64-linux-android26 --sysroot=$ANDROID_NDK_LATEST_HOME/toolchains/llvm/prebuilt/linux-x86_64/sysroot"
-          apk="dist/chiacraft-$LABEL-android-arm64.apk"
+          dev=""
+          if [ "$ANDROID_DEV" = true ]; then dev=-dev; fi
+          apk="dist/chiacraft-$LABEL-android-arm64$dev.apk"
           python3 .github/android/build.py "$apk"
           rm -f "$RUNNER_TEMP/release.keystore"
           # The signer's certificate, printed whole (its line names vary with the signing scheme:
@@ -271,7 +295,8 @@ jobs:
           # must be ours.
           certs="$("$(find "$ANDROID_HOME/build-tools" -mindepth 1 -maxdepth 1 | sort -V | tail -1)/apksigner" verify --verbose --print-certs "$apk" 2> /dev/null)"
           echo "$certs" | grep -iE "verified|certificate DN|SHA-256"
-          if [ -n "${WEFT_KEYSTORE:-}" ]; then echo "$certs" | grep -q "CN=Chiacraft"; fi
+          if [ "$ANDROID_DEV" = true ]; then echo "$certs" | grep -q "CN=chiacraft dev public test key"
+          elif [ -n "${WEFT_KEYSTORE:-}" ]; then echo "$certs" | grep -q "CN=Chiacraft"; fi
           echo "APK=$apk" >> "$GITHUB_ENV"
 
       - name: Clean up

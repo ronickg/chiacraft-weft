@@ -1153,6 +1153,7 @@ impl Dim {
             let grows = cube.palette().iter().any(|&s| c.lives(s));
             grew |= grows;
             let modified = self.space.modified.remove(&pos);
+            self.space.generated_as.remove(&pos);
             let on_disk = self.on_disk.remove(&pos);
             if modified
                 || on_disk
@@ -4805,6 +4806,7 @@ impl Dim {
                 .signals
                 .cube_unloaded(crate::content::content(), pos);
             self.space.conn.remove(&pos);
+            self.space.generated_as.remove(&pos);
             p.cubes
                 .push((pos, cube, self.space.modified.remove(&pos), self.settled.remove(&pos)));
             if self.on_disk.remove(&pos) {

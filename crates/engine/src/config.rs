@@ -754,6 +754,10 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
         // texels about 14 times finer at the feet (Bliss's distortion), where the pack asks for it
         // (`pack.cfg` shadow_warp); 0 the flat 80 blocks.
         number("core:shadow_warp", ck::INT, 1.0, 0.0, 1.0, 1.0),
+        // chiacraft (ultra-look): the near map's reach to each side (blocks) where a pack trusts it
+        // further than the 128 (80 flat) as made: 0 as made, a larger number widens it (base keeps it
+        // at its sun shadows' reach, `look_shadow_reach`). Its texels grow with it.
+        number("core:shadow_reach", ck::INT, 0.0, 0.0, 512.0, 16.0),
         // The far shadow map's reach to each side (blocks): 0 auto, 2000 with the HDR world (at no
         // measurable cost, more far hills and crowns shadowed: Far view, 11-05) and 400 without
         // (today's look as made); a number sets it (`client::prepare_shadows`).
@@ -875,6 +879,9 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
         // chiacraft: the pack's pass before TAA (its one fog's march) at full size (1, as made and in every
         // preset) or half each way (2), brought up by depth (`Post`, effects-cost 12-05).
         number("core:fog_res", ck::INT, 1.0, 1.0, 2.0, 1.0),
+        // chiacraft (memory-leaks, 12-06): empty mesh pool pages (64 MB each) kept a pool before the rest are
+        // given back, one a frame (`WorldRenderer::release_empty_pages`); -1 keeps every page, as before (A/B).
+        number("core:mesh_spare_pages", ck::INT, 2.0, -1.0, 16.0, 1.0),
         // chiacraft: leaves as Minecraft's fancy leaves, the faces between them drawn and shaded
         // as its smooth light does (`client::mesher`), their smaller mips darkened as its are
         // (`assets::dark_leaf_mips`). On by default since 12-04: off, a leaf block near the eye
@@ -986,6 +993,12 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
         number("core:anchor_achievements", ck::BOOL, 0.0, 0.0, 1.0, 0.0).set(c::SCOPE, scope::WORLD),
         rule("core:mob_spawn_limit", ck::INT, 0.0, 0.0, 1_000_000.0),
         number("core:simulation_distance", ck::INT, 8.0, 2.0, 64.0, 1.0).set(c::SCOPE, scope::WORLD),
+        // chiacraft (fast-flight-server): simulated cubes a client generates the same are not sent
+        // to it (its own copy stays); off sends them all, as upstream (A/B).
+        number("core:skip_generated_cubes", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
+        // chiacraft (fast-flight-server): flying faster than this (blocks a second) in creative or
+        // spectator, the server simulates only the cubes right round the player; 0: never (A/B).
+        number("core:fast_flight_speed", ck::INT, 40.0, 0.0, 1000.0, 1.0),
         // Entities are sent to players within this many blocks (at most the simulation
         // distance); their moves every tick within a third of it, every 2nd within two
         // thirds, every 4th beyond.
@@ -1057,7 +1070,8 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
         // whose tiled GPU removes hidden pixels itself): 0 off, 1 (default) on, 2 on while it is the
         // faster (`LodPrepassAuto`, experimental: its timing tries dipped the laptop's 1% lows, and in
         // a cave, the far land hidden, the extra depth pass can cost the laptop's 3060 up to 3.5 ms;
-        // the Manager 12-04: ship on, auto opt-in, a cheaper signal later).
+        // the Manager 12-04: ship on, auto opt-in, a cheaper signal later). Since prepass-cost (12-05) 2 tries
+        // only the tiles in the cubes' mask; the open and end tiles are always laid (they never lost, pp1).
         number("core:lod_prepass", ck::INT, 1.0, 0.0, 2.0, 1.0),
         // DLSS frame generation, where the GPU has it (`core:gpu_frame_gen`, an RTX 40 or 50 on
         // Windows): on by default. Not read yet: its present path isn't built (`core:gpu_frame_gen_why`).
@@ -1127,6 +1141,10 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
         // chiacraft (cavecost, 12-05): which far ground kinds `core:lod_prepass` lays first, live:
         // 1 the tiles in the cubes' mask, 2 those wholly outside it, 4 those toward the end.
         number("core:lod_prepass_kinds", ck::INT, 7.0, 0.0, 7.0, 1.0),
+        // chiacraft (prepass-cost, 12-06, debug, 0 off): far ground kinds left out of every pass, bits as
+        // `core:lod_prepass_kinds`: perfect culling of them, the ceiling finer Hi-Z boxes could reach where they are
+        // hidden (only a pose whose shot stays the same tells that).
+        number("core:lod_skip_kinds", ck::INT, 0.0, 0.0, 7.0, 1.0),
         // chiacraft (lod-ab, 12-01): a far tile split now stays split up to this share over the split budget
         // (`client::lod` `select`); 0: no gap, as before.
         number("core:lod_split_keep", ck::FLOAT, 0.125, 0.0, 0.5, 0.025),
