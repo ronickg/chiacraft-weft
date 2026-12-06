@@ -1764,15 +1764,19 @@ fn upstream_blocks(r: &mut Registry) {
         .needs_below("#plant_soil")
         .tint_kind(&tints::GRASS)
         .tab(&crate::tabs::NATURAL);
+    // Grey blades tinted by the biome, and on the top half its seed heads as an untinted layer
+    // in their own colours (the grass block side's two layers, the other way round): a tint over
+    // the whole top turned them green, and the top drawn in colour under the tint was a pale
+    // veil (grass stacking, 12-06). `tall_tallgrass_heads` keeps `tall_tallgrass_top`'s random
+    // rule and tile count, so each head lands on its own tile's blades.
+    let grass = tints::GRASS.name();
     r.block(&TALL_TALL_GRASS)
         .sound_group("grass")
-        .texture("tall_tallgrass_bottom")
-        .tall_plant("tall_tallgrass_bottom", "tall_tallgrass_top")
+        .tall_plant(
+            &format!("tall_tallgrass_bottom@{grass}"),
+            &format!("tall_tallgrass_top@{grass} tall_tallgrass_heads"),
+        )
         .replaceable()
-        // .two_part("half", ["lower", "upper"], |_| Dir::Up)
-        // .state_where("half=upper", |s| s.texture("tall_tallgrass_top"))
-        // .state_where("half=lower", |s| s.needs_below("#plant_6oil"))
-        .tint_kind(&tints::GRASS)
         .tab(&crate::tabs::NATURAL);
     r.block(&BLUEGRASS)
         .sound_group("grass")
