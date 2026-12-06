@@ -1484,26 +1484,27 @@ impl ClientWorld {
         let now = std::time::Instant::now();
         // Drawn cubes marked again wait in `held`, apart from the order: kept in it they never let
         // it run empty, so new cubes ready to mesh waited for the next sort (c22: near cubes'
-        // ready-to-mesh p50 18 -> 60 ms). Past the 4x cap one goes first; settled ones only with
-        // the room this frame's first meshes leave.
-        let mut due = Vec::new();
+        // ready-to-mesh p50 18 -> 60 ms). One goes once no mark came for `settle`, or at 4x that,
+        // ahead of the order as it did there: given only the room first meshes leave, they all
+        // waited for the cap while neighbours still came, and the join meshed as much as at 0
+        // (c24).
         if !settle.is_zero() && !self.held.is_empty() {
             let held: Vec<IVec3> = self.held.iter().copied().collect();
             for pos in held {
+                if take == 0 {
+                    break;
+                }
                 let live = self.ready.contains(&pos) && !self.in_flight.contains(&pos);
                 let Some(&(first, last)) = self.settling.get(&pos).filter(|_| live) else {
                     self.held.remove(&pos);
                     continue;
                 };
-                if now - first >= settle * 4 {
-                    if take > 0 {
-                        JOBS[7].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                        self.held.remove(&pos);
-                        start.push(pos);
-                        take -= 1;
-                    }
-                } else if now - last >= settle {
-                    due.push(pos);
+                let quiet = now - last >= settle;
+                if quiet || now - first >= settle * 4 {
+                    JOBS[6 + usize::from(!quiet)].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    self.held.remove(&pos);
+                    start.push(pos);
+                    take -= 1;
                 }
             }
         }
@@ -1517,15 +1518,6 @@ impl ClientWorld {
                 start.push(pos);
                 take -= 1;
             }
-        }
-        for pos in due {
-            if take == 0 {
-                break;
-            }
-            JOBS[6].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-            self.held.remove(&pos);
-            start.push(pos);
-            take -= 1;
         }
         count_jobs(&self.cubes, &start, 2);
         self.start_jobs(start, false);
