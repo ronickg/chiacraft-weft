@@ -1027,11 +1027,8 @@ pub fn register(r: &mut Registry) {
         // The near map as far as the shader trusts it (Ultra's 192: the engine's 128 left the band
         // past it to the far map's block-wide texels, a whole sunlit slope in shade; ub4). Another
         // pack keeps the engine's own.
-        let reach = if crate::shaderpack::is_ours(&weft_sdk::settings::SHADER_PACK.get()) {
-            LOOK_SHADOW_REACH.get().round() as i32
-        } else {
-            0
-        };
+        let reach =
+            if crate::shaderpack::is_ours(&weft_sdk::settings::SHADER_PACK.get()) { LOOK_SHADOW_REACH.get().round() as i32 } else { 0 };
         if NEAR_MAP_REACH.get() != reach {
             NEAR_MAP_REACH.set(reach);
         }
