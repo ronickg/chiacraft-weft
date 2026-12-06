@@ -1142,8 +1142,9 @@ mod tests {
                     ch[c][i] = v[c];
                 }
             }
-            let words: Box<[u32; VOLUME]> =
-                Box::new(std::array::from_fn(|i| ch[0][i] as u32 | (ch[1][i] as u32) << 8 | (ch[2][i] as u32) << 16 | (ch[3][i] as u32) << 24));
+            let words: Box<[u32; VOLUME]> = Box::new(std::array::from_fn(|i| {
+                ch[0][i] as u32 | (ch[1][i] as u32) << 8 | (ch[2][i] as u32) << 16 | (ch[3][i] as u32) << 24
+            }));
             let (a, b) = (Light::of_channels(&ch), Light::of(&words));
             assert_eq!(form(&a), [0, 1, 1, 2, 3][k], "case {k}");
             assert_eq!(form(&a), form(&b), "case {k}");
@@ -1157,7 +1158,12 @@ mod tests {
         c.set_light(6, 0x0000_0700);
         c.narrow_light();
         assert_eq!(form(&c.light), 2);
-        assert!((0..VOLUME).all(|i| c.light(i) == match i { 5 => 3, 6 => 0x700, _ => 15 }));
+        assert!((0..VOLUME).all(|i| c.light(i)
+            == match i {
+                5 => 3,
+                6 => 0x700,
+                _ => 15,
+            }));
     }
 
     #[test]
