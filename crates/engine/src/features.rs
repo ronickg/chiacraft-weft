@@ -2043,7 +2043,11 @@ fn ore_weights(f: &FeatureDef) -> Option<Option<Vec<u64>>> {
     if f.y[1] as i64 - f.y[0] as i64 > 4096 {
         return None;
     }
-    Some(Some((f.y[0]..=f.y[1]).map(|y| unit_threshold(f.weight(y))).collect()))
+    Some(Some(
+        (f.y[0]..=f.y[1])
+            .map(|y| unit_threshold(f.weight(y)))
+            .collect(),
+    ))
 }
 
 /// The description words of dimension `dim`'s GPU ores (`gpu_ores`) for world `seed`: their

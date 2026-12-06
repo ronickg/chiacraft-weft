@@ -140,7 +140,18 @@ fn run(job: Job) -> Option<Vec<SwapCell>> {
     let n = crate::features::buried_prefix(c, job.dim);
     let mut blocks: Vec<u32> = job.before.blocks.iter().map(|&b| b as u32).collect();
     let mut biomes = job.before.biomes;
-    crate::features::place_range(c, job.dim, job.seed, job.pos, &mut blocks, &mut biomes, std::ptr::null(), u32::MAX, job.from.min(n)..n, None);
+    crate::features::place_range(
+        c,
+        job.dim,
+        job.seed,
+        job.pos,
+        &mut blocks,
+        &mut biomes,
+        std::ptr::null(),
+        u32::MAX,
+        job.from.min(n)..n,
+        None,
+    );
     crate::generation::validate(c, job.dim, &mut blocks, "feature");
     let mut cells = Vec::new();
     let mut whole = false;
