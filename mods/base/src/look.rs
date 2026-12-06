@@ -145,6 +145,9 @@ pub static LOOK_BANK_SHADE: Config<f32> = Config::named("look_bank_shade");
 /// made, the shadows out to the view's end. From the vista Bliss's land is all sunlit, ours mostly
 /// in its own crowns' shade (the condition matrix, 11-24).
 pub static LOOK_SHADOW_REACH: Config<f32> = Config::named("look_shadow_reach");
+/// The engine's near shadow map's reach (`core:shadow_reach`), kept at `LOOK_SHADOW_REACH` while our
+/// pack draws: the shader takes the near map's shadows to that reach, so the map must cover it.
+static NEAR_MAP_REACH: Config<i32> = Config::named("core:shadow_reach");
 /// The mist banks' shape, for tuning against Bliss's soft mist (Ronald, 11-24: ours "blocky"):
 /// how fast a bank thins above its top (times, 0 as made = 1), how soft its edges are (0 as made to
 /// 1), and the height it lies full to (times, 0 as made = 1; 0.01 no flat full layer).
@@ -1020,6 +1023,17 @@ pub fn register(r: &mut Registry) {
         let want = LOOK_MIST_DOMES.get() > 0.0;
         if GROUND_MAP.get() != want {
             GROUND_MAP.set(want);
+        }
+        // The near map as far as the shader trusts it (Ultra's 192: the engine's 128 left the band
+        // past it to the far map's block-wide texels, a whole sunlit slope in shade; ub4). Another
+        // pack keeps the engine's own.
+        let reach = if crate::shaderpack::is_ours(&weft_sdk::settings::SHADER_PACK.get()) {
+            LOOK_SHADOW_REACH.get().round() as i32
+        } else {
+            0
+        };
+        if NEAR_MAP_REACH.get() != reach {
+            NEAR_MAP_REACH.set(reach);
         }
     });
 }
