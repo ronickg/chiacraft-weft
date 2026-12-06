@@ -316,7 +316,7 @@ impl ClientWorld {
             .map(|k| format!("{} {}", BUMP_CAUSES[k], MARKS[k].load(Relaxed)))
             .collect();
         log::info!(
-            "mesh marks since the start: {}; resent with only light changed {} cubes, asking {} marks; meshes back: {} stale, {} first, {} again ({} cubes now)",
+            "mesh marks since the start: {}; resent with only light changed {} cubes, asking {} marks; meshes back: {} stale, {} first, {} again ({} cubes now); jobs near {} ({} drawn), edit batches {} ({}), queue {} ({}), settled quiet {}, capped {}",
             marks.join(", "),
             LIGHT_ONLY[0].load(Relaxed),
             LIGHT_ONLY[1].load(Relaxed),
@@ -324,6 +324,14 @@ impl ClientWorld {
             MESHES[1].load(Relaxed),
             MESHES[2].load(Relaxed),
             self.cubes.len(),
+            JOBS[0].load(Relaxed),
+            JOBS[3].load(Relaxed),
+            JOBS[1].load(Relaxed),
+            JOBS[4].load(Relaxed),
+            JOBS[2].load(Relaxed),
+            JOBS[5].load(Relaxed),
+            JOBS[6].load(Relaxed),
+            JOBS[7].load(Relaxed),
         );
     }
 
@@ -1387,6 +1395,7 @@ impl ClientWorld {
                 }
             }
         }
+        count_jobs(&self.cubes, &start, 0);
         self.start_jobs(start, true);
         // Then updates of what is on screen, oldest first: a batch held for a cube at the back
         // of a long queue would hold everything it came with.
@@ -1402,7 +1411,9 @@ impl ClientWorld {
                 }
             }
         }
-        self.start_jobs(start.into_iter().collect(), true);
+        let start: Vec<IVec3> = start.into_iter().collect();
+        count_jobs(&self.cubes, &start, 1);
+        self.start_jobs(start, true);
         if self.in_flight.len() >= max_in_flight {
             return;
         }
@@ -1424,12 +1435,12 @@ impl ClientWorld {
         while take > 0 {
             let Some(pos) = self.order.pop() else { break };
             if self.ready.contains(&pos) && !self.in_flight.contains(&pos) {
-                if let Some(&(first, last)) = self.settling.get(&pos)
-                    && now - last < settle
-                    && now - first < settle * 4
-                {
-                    later.push(pos);
-                    continue;
+                if let Some(&(first, last)) = self.settling.get(&pos) {
+                    if now - last < settle && now - first < settle * 4 {
+                        later.push(pos);
+                        continue;
+                    }
+                    JOBS[6 + usize::from(now - last < settle)].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 }
                 start.push(pos);
                 take -= 1;
@@ -1437,6 +1448,7 @@ impl ClientWorld {
         }
         // Still settling: first in line next frame (the order pops from its end).
         self.order.extend(later.into_iter().rev());
+        count_jobs(&self.cubes, &start, 2);
         self.start_jobs(start, false);
     }
 
@@ -1637,6 +1649,15 @@ pub static MARKS: [std::sync::atomic::AtomicU64; 13] = [const { std::sync::atomi
 /// Meshes that came back: stale (the cube changed since), taken for a cube not drawn yet, taken
 /// for one already drawn (meshed again).
 pub static MESHES: [std::sync::atomic::AtomicU64; 3] = [const { std::sync::atomic::AtomicU64::new(0) }; 3];
+/// Mesh jobs started by path (near the player, an edit batch, the loading queue) and of those, for cubes
+/// already drawn; the loading queue's, by why a settling cube went (quiet, the 4x cap).
+pub static JOBS: [std::sync::atomic::AtomicU64; 8] = [const { std::sync::atomic::AtomicU64::new(0) }; 8];
+fn count_jobs(cubes: &FxHashMap<IVec3, Slot>, start: &[IVec3], path: usize) {
+    use std::sync::atomic::Ordering::Relaxed;
+    JOBS[path].fetch_add(start.len() as u64, Relaxed);
+    let shown = start.iter().filter(|p| cubes.get(p).is_some_and(|s| s.shown)).count();
+    JOBS[3 + path].fetch_add(shown as u64, Relaxed);
+}
 pub static LIGHT_ONLY: [std::sync::atomic::AtomicU64; 2] = [const { std::sync::atomic::AtomicU64::new(0) }; 2];
 
 fn note_light_only(now: &Cube, old: &Cube, mask: u32) {
