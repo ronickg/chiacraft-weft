@@ -2125,7 +2125,14 @@ impl DimTops {
                 add(col.plant);
             }
         }
-        let lookup = |s: u32| ids.get(&s).copied();
+        // chiacraft (indexkeep, 12-06): test only, off unless `WEFT_TEST_INDEX_FAIL=1`: the first
+        // server write with columns leaves one state's id out (as fb1's missing water id did), so
+        // its regions are not written and the retry and the files kept can be shown in a run.
+        let poison = if !cols.is_empty() && test_index_fail_once() { cols.first().map(|p| self.columns[p].top) } else { None };
+        if let Some(s) = poison {
+            log::warn!("saved LOD index: WEFT_TEST_INDEX_FAIL: state {s}'s id left out of this write");
+        }
+        let lookup = |s: u32| if Some(s) == poison { None } else { ids.get(&s).copied() };
         let w =
             write_index_regions(&lod, cols, &self.columns, &self.edited_scatter, &self.index_files, &self.biome_world, &wanted, &lookup);
         for r in &w.emptied {
@@ -2232,6 +2239,13 @@ impl DimTops {
         );
         true
     }
+}
+
+/// chiacraft (indexkeep, 12-06): true once a run, the first time it is asked, when the environment
+/// sets `WEFT_TEST_INDEX_FAIL=1` (test runs only: a failed index write on purpose).
+fn test_index_fail_once() -> bool {
+    static FIRED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    std::env::var("WEFT_TEST_INDEX_FAIL").is_ok_and(|v| v == "1") && !FIRED.swap(true, std::sync::atomic::Ordering::Relaxed)
 }
 
 /// The index files' layout (manifest and regions). chiacraft (lodstale): raise it with any change
