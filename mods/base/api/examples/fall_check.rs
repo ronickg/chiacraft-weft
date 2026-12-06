@@ -18,7 +18,13 @@ fn main() {
         for cx in -side / 2..side - side / 2 {
             for w in l::landmarks::waterfalls_near(&f, cx * cell + cell / 2, cz * cell + cell / 2, cell / 2 - 1) {
                 found += 1;
-                sum = sum.wrapping_mul(31).wrapping_add((w.spring[0] as i64) * 7 + (w.spring[1] as i64) * 13 + (w.spring[2] as i64) * 17 + (w.front[0] as i64) * 19 + w.front[1] as i64);
+                sum = sum.wrapping_mul(31).wrapping_add(
+                    (w.spring[0] as i64) * 7
+                        + (w.spring[1] as i64) * 13
+                        + (w.spring[2] as i64) * 17
+                        + (w.front[0] as i64) * 19
+                        + w.front[1] as i64,
+                );
             }
         }
     }
