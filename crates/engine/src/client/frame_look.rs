@@ -109,7 +109,10 @@ impl FrameLook {
             if crate::settings::gpu_probes() {
                 // With `core:gpu_probes` (12-05): each kind of part its own pass and time, scissored to
                 // its rows (`fs_frame_look_parts`: the air's march 4-6, the clouds 1, the fog 2-3).
-                for (i, (y, h, name)) in [(4, 3, "flp_air"), (1, 1, "flp_clouds"), (2, 2, "flp_fog")].into_iter().enumerate() {
+                for (i, (y, h, name)) in [(4, 3, "flp_air"), (1, 1, "flp_clouds"), (2, 2, "flp_fog")]
+                    .into_iter()
+                    .enumerate()
+                {
                     if i > 0 {
                         self.passes
                             .push(Cmd::BeginPass { motion: None, color: Some((Target::Texture(t), None)), depth: None });
@@ -117,7 +120,8 @@ impl FrameLook {
                     self.passes.pipeline(parts_pipe);
                     self.passes.bind(bind::sky::OBJECTS, objects);
                     self.passes.bind(bind::sky::SCENE, scene);
-                    self.passes.push(Cmd::Scissor { x: 0, y, w: PART_TEXELS, h });
+                    self.passes
+                        .push(Cmd::Scissor { x: 0, y, w: PART_TEXELS, h });
                     self.passes.push(draw);
                     self.passes.push(Cmd::EndPass);
                     crate::diag::probe(&mut self.passes, name);
@@ -173,7 +177,8 @@ impl FrameLook {
             self.passes.pipeline(pipe);
             self.passes.bind(bind::sky::OBJECTS, objects);
             self.passes.bind(bind::sky::SCENE, scene);
-            self.passes.push(Cmd::Scissor { x: 12, y: 0, w: TEXELS - 12, h: 1 });
+            self.passes
+                .push(Cmd::Scissor { x: 12, y: 0, w: TEXELS - 12, h: 1 });
         }
         self.passes.push(draw);
         self.passes.push(Cmd::EndPass);
@@ -184,7 +189,8 @@ impl FrameLook {
             self.passes.pipeline(pipe);
             self.passes.bind(bind::sky::OBJECTS, objects);
             self.passes.bind(bind::sky::SCENE, scene);
-            self.passes.push(Cmd::Scissor { x: 0, y: 1, w: TEXELS, h: ROWS - 1 });
+            self.passes
+                .push(Cmd::Scissor { x: 0, y: 1, w: TEXELS, h: ROWS - 1 });
             self.passes.push(draw);
             self.passes.push(Cmd::EndPass);
         }
