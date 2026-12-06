@@ -1816,6 +1816,10 @@ fn upstream_blocks(r: &mut Registry) {
     r.block(&MOSS)
         .grid_placement()
         .on_sides(Facings::ALL)
+        // A bare `moss` lies on the floor, as in MC (12-06): on_sides' first state lay on its west
+        // side and fell off with nothing solid there.
+        .default_prop("west", "false")
+        .default_prop("down", "true")
         .sound_group("grass")
         .shares_cell_with("#water")
         .hardness(0.1)
