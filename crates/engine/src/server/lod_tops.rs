@@ -460,6 +460,32 @@ impl DimTops {
         self.rebuild = Rebuild::Deferred;
     }
 
+    /// chiacraft (memory-cuts): an imported region (`region`, the Minecraft region file's 32 × 32
+    /// chunks) whose cubes are all in: its runs written now and let go. Held till the end, every
+    /// imported column's runs (`cubes`, about 68 KB a chunk) made up some 14 GB of a 208,000-chunk
+    /// import's 44 GB peak. The rebuild then reads them back a band at a time (`stream_runs`).
+    pub fn finish_imported_region(&mut self, dir: &Path, r: IVec2, world_id: &mut impl FnMut(u32) -> u32) {
+        if !self.dirty.remove(&r) {
+            return;
+        }
+        let lod = dir.join("lod");
+        let _ = std::fs::create_dir_all(&lod);
+        if self.imported {
+            let _ = std::fs::write(lod.join("imported"), b"");
+        }
+        self.write_batch(&lod, &[r], world_id);
+        // Not written (an error): kept, and tried again at the end.
+        if self.dirty.contains(&r) {
+            return;
+        }
+        let cubes = Arc::make_mut(&mut self.cubes);
+        for k in 0..REGION * REGION {
+            cubes.remove(&(r * REGION + IVec2::new(k % REGION, k / REGION)));
+        }
+        self.resident.remove(&r);
+        self.stream_runs = true;
+    }
+
     /// chiacraft: generates the cube at `pos` again in the background, to find which columns of
     /// `tops` aren't as generated.
     fn check(&self, dim: u32, seed: u64, pos: IVec3, tops: Arc<CubeTops>) {
@@ -757,8 +783,9 @@ impl DimTops {
                 snapshot.index_dirty.clear();
             }
             log::info!(
-                "saved LOD rebuild: {} chunk columns in {} bands (at most {} cubes in memory), {} scatter starts; starts {:.1} s, scatter {:.1} s, all {:.1} s on {} threads",
-                n_cols, bands.len(), most, n_starts, t_starts.as_secs_f32(), t_scatter.as_secs_f32(), t0.elapsed().as_secs_f32(), rayon::current_num_threads()
+                "saved LOD rebuild: {} chunk columns in {} bands (at most {} cubes in memory), {} scatter starts; starts {:.1} s, scatter {:.1} s, all {:.1} s on {} threads; process memory peak {:.2} GB",
+                n_cols, bands.len(), most, n_starts, t_starts.as_secs_f32(), t_scatter.as_secs_f32(), t0.elapsed().as_secs_f32(), rayon::current_num_threads(),
+                crate::diag::memory_peak() as f64 / (1u64 << 30) as f64
             );
             // chiacraft (lodstall, 12-05): the whole index written here, on the rebuild's own
             // threads. Written by the server thread at its next save, it held the server 180 s on

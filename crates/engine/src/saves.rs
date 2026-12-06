@@ -648,6 +648,48 @@ pub struct Storage {
     /// chiacraft, test only: per dimension, an imported world's far terrain (`far.bin`,
     /// `chiacraft_mcimport::far`), sent to clients as it is (`ToClient::LodFar`).
     pub far: Vec<Option<std::sync::Arc<Vec<u8>>>>,
+    /// chiacraft (light-load, 12-05): saved cubes whose saved light may hold light that has gone
+    /// since (light taken back reached them while they weren't loaded, `Lighter::missed`): lit
+    /// afresh when loaded, until saved again. Kept in each dimension's `light_stale.bin`.
+    light_stale: FxHashSet<(u32, IVec3)>,
+    light_stale_dirty: bool,
+}
+
+/// chiacraft (light-load): a dimension's `light_stale.bin`: a count, then x, y, z of each cube.
+fn read_light_stale(dim: u32, dir: &Path, into: &mut FxHashSet<(u32, IVec3)>) {
+    let Ok(raw) = std::fs::read(dir.join("light_stale.bin")) else { return };
+    let Some(n) = raw
+        .get(..4)
+        .map(|b| u32::from_le_bytes(b.try_into().unwrap()) as usize)
+    else {
+        return;
+    };
+    for e in raw[4..].chunks_exact(12).take(n) {
+        let v = |k: usize| i32::from_le_bytes(e[k * 4..k * 4 + 4].try_into().unwrap());
+        into.insert((dim, IVec3::new(v(0), v(1), v(2))));
+    }
+}
+
+fn write_light_stale(dim: u32, dir: &Path, all: &FxHashSet<(u32, IVec3)>) {
+    let mine: Vec<IVec3> = all
+        .iter()
+        .filter(|(d, _)| *d == dim)
+        .map(|&(_, p)| p)
+        .collect();
+    let path = dir.join("light_stale.bin");
+    if mine.is_empty() {
+        let _ = std::fs::remove_file(path);
+        return;
+    }
+    let mut out = Vec::with_capacity(4 + mine.len() * 12);
+    out.extend_from_slice(&(mine.len() as u32).to_le_bytes());
+    for p in mine {
+        for v in [p.x, p.y, p.z] {
+            out.extend_from_slice(&v.to_le_bytes());
+        }
+    }
+    let _ = std::fs::create_dir_all(dir);
+    let _ = std::fs::write(path, out);
 }
 
 /// chiacraft (join-speed): what reading a stored cube needs of the world's id tables, shared.
@@ -663,6 +705,8 @@ pub struct DecodeTables {
 pub struct RawCube {
     pub dim: u32,
     pub pos: IVec3,
+    /// chiacraft (light-load): its saved light may hold light gone since (`Storage::light_stale`).
+    pub light_stale: bool,
     raw: Vec<u8>,
     tables: std::sync::Arc<DecodeTables>,
 }
@@ -688,6 +732,7 @@ pub struct PendingRead {
     reader: std::sync::Arc<File>,
     at: u64,
     len: usize,
+    light_stale: bool,
     tables: std::sync::Arc<DecodeTables>,
 }
 
@@ -697,7 +742,7 @@ impl PendingRead {
         read_at(&self.reader, &mut raw, self.at)
             .map_err(|e| log::error!("reading cube {} of dimension {}: {e}", self.pos, self.dim))
             .ok()?;
-        Some(RawCube { dim: self.dim, pos: self.pos, raw, tables: self.tables })
+        Some(RawCube { dim: self.dim, pos: self.pos, light_stale: self.light_stale, raw, tables: self.tables })
     }
 }
 
@@ -804,7 +849,7 @@ impl SavePrep {
         // Biomes by world id on disk; the far columns take the runtime ones.
         let runtime_biomes = cube.biomes.clone();
         if let Some(b) = cube.biomes.as_mut() {
-            for b in b.iter_mut() {
+            for b in std::sync::Arc::make_mut(b).iter_mut() {
                 *b = ids.biomes.get(*b as usize).copied().unwrap_or(*b);
             }
         }
@@ -866,7 +911,7 @@ impl RawCube {
     /// `decode`, and the hash of the bytes as stored (`Storage::loaded`).
     #[allow(clippy::type_complexity)]
     pub fn decode_hashed(self) -> (Option<Cube>, Vec<u8>, Option<Vec<(usize, u32)>>, Option<u64>) {
-        let Self { dim, pos, raw, tables } = self;
+        let Self { dim, pos, raw, tables, .. } = self;
         let corrupt = || {
             log::error!("corrupt cube {pos} in dimension {dim}, regenerating it");
             (None, Vec::new(), None, None)
@@ -881,12 +926,14 @@ impl RawCube {
         let Some(body) = data.get(4..4 + len) else { return corrupt() };
         let mut cube = Cube::read(&mut &body[..], |w| tables.blocks.get(w as usize).copied().unwrap_or(AIR));
         if let Some(b) = cube.as_mut().and_then(|c| c.biomes.as_mut()) {
-            for b in b.iter_mut() {
-                *b = match tables.biomes.get(*b as usize) {
-                    Some(&r) if r != NO_BIOME => r,
-                    _ => 0,
-                };
-            }
+            crate::world::cube::edit_biomes(b, |b| {
+                for b in b.iter_mut() {
+                    *b = match tables.biomes.get(*b as usize) {
+                        Some(&r) if r != NO_BIOME => r,
+                        _ => 0,
+                    };
+                }
+            });
         }
         if cube.is_none() {
             log::error!("corrupt cube {pos} in dimension {dim}, regenerating it");
@@ -1050,6 +1097,10 @@ impl Storage {
             })
             .collect();
         crate::chiacraft::join_timeline::mark("storage: far.bin read (imported worlds)");
+        let mut light_stale = FxHashSet::default();
+        for (dim, dir) in dim_dirs.iter().enumerate() {
+            read_light_stale(dim as u32, dir, &mut light_stale);
+        }
         Storage {
             meta,
             ids,
@@ -1065,7 +1116,24 @@ impl Storage {
             lod,
             far,
             tables: None,
+            light_stale,
+            light_stale_dirty: false,
         }
+    }
+
+    /// chiacraft (light-load): cubes of `dim` light taken back would have reached while they
+    /// weren't loaded (`Lighter::missed`). A cube unloaded a moment ago may still be on its way to
+    /// the disk, so all are kept here; ones never saved are dropped at `flush`.
+    pub fn mark_light_stale(&mut self, dim: u32, cubes: impl IntoIterator<Item = IVec3>) {
+        for pos in cubes {
+            self.light_stale_dirty |= self.light_stale.insert((dim, pos));
+        }
+    }
+
+    /// chiacraft (light-load): the cube was loaded to be lit afresh; it is saved again with that
+    /// light (marked modified, `DimSet::insert`).
+    pub fn light_relit(&mut self, dim: u32, pos: IVec3) {
+        self.light_stale_dirty |= self.light_stale.remove(&(dim, pos));
     }
 
     /// chiacraft, test only: the folder of dimension `dim`'s files (`far.bin` goes there).
@@ -1121,7 +1189,8 @@ impl Storage {
             return ReadPlan::None;
         }
         let reader = reg.reader.clone();
-        ReadPlan::Read(PendingRead { dim, pos, reader, at: at as u64, len: len as usize, tables: self.decode_tables() })
+        let light_stale = self.light_stale.contains(&(dim, pos));
+        ReadPlan::Read(PendingRead { dim, pos, reader, at: at as u64, len: len as usize, light_stale, tables: self.decode_tables() })
     }
 
     fn writes_of(&self, dim: u32, r: IVec3) -> u64 {
@@ -1253,7 +1322,8 @@ impl Storage {
             return None;
         }
         let raw = self.region(dim, r)?.read(i)?;
-        Some(RawCube { dim, pos, raw, tables: self.decode_tables() })
+        let light_stale = self.light_stale.contains(&(dim, pos));
+        Some(RawCube { dim, pos, light_stale, raw, tables: self.decode_tables() })
     }
 
     /// The tables a stored cube is read with, made again only when the world's ids grew.
@@ -1312,6 +1382,31 @@ impl Storage {
             self.lod[dim as usize].ensure(IVec2::new(pos.x, pos.z), &|w| ids.runtime_id(w));
             self.lod[dim as usize].saved_imported(c, pos, cube);
         }
+    }
+
+    /// chiacraft (memory-cuts, test only): every cube of the imported Minecraft region `r` (its
+    /// 32 × 32 chunks, the far runs' `lod_tops` region too) is saved: its far runs are written and
+    /// let go (`DimTops::finish_imported_region`), and what this store keeps per cube and per open
+    /// file there is dropped. Kept till the end of the import they were most of its peak.
+    pub fn finish_imported_region(&mut self, c: &Content, dim: u32, r: IVec2) {
+        if !c.dims[dim as usize].saved {
+            return;
+        }
+        let ids = &mut self.ids;
+        self.lod[dim as usize].finish_imported_region(&self.dim_dirs[dim as usize], r, &mut |s| ids.world_id(c, s));
+        let (lo, hi) = (r * 32, r * 32 + IVec2::splat(32));
+        let inside = |p: IVec3| p.x >= lo.x && p.x < hi.x && p.z >= lo.y && p.z < hi.y;
+        self.last_written
+            .retain(|&(d, p), _| d != dim || !inside(p));
+        // Store regions (`REGION` cubes a side) wholly inside it: closed.
+        let per = 32 / REGION;
+        self.regions.retain(|&(d, q), f| {
+            let gone = d == dim && q.x >= r.x * per && q.x < (r.x + 1) * per && q.z >= r.y * per && q.z < (r.y + 1) * per;
+            if gone {
+                let _ = f.file.flush();
+            }
+            !gone
+        });
     }
 
     /// `around`: the cubes beside it for its far columns' light; `None` leaves it out of them.
@@ -1384,6 +1479,18 @@ impl Storage {
 
     pub fn flush(&mut self) {
         let c = crate::content::content();
+        if std::mem::take(&mut self.light_stale_dirty) {
+            // Only saved cubes have saved light to doubt.
+            let mut stale = std::mem::take(&mut self.light_stale);
+            stale.retain(|&(dim, pos)| {
+                let (r, i) = region_of(pos);
+                self.region_exists(dim, r) && self.saved_mask(dim, r)[i / 64] & (1 << (i % 64)) != 0
+            });
+            self.light_stale = stale;
+            for dim in 0..self.dim_dirs.len() {
+                write_light_stale(dim as u32, &self.dim_dirs[dim], &self.light_stale);
+            }
+        }
         for (dim, tops) in self.lod.iter_mut().enumerate() {
             let ids = &mut self.ids;
             tops.write(&self.dim_dirs[dim], &mut |s| ids.world_id(c, s));

@@ -125,8 +125,33 @@ pub fn relight<M: CubeMap>(
     pos: IVec3,
     old: Option<u32>,
 ) -> Vec<IVec3> {
+    relight_tracked(map, c, sky, glow, pos, old, false).changed
+}
+
+/// chiacraft (light-load): what a relight changed.
+#[derive(Default)]
+pub struct Relit {
+    /// Cubes whose light changed.
+    pub changed: Vec<IVec3>,
+    /// Cubes not loaded that light taken back would have reached (`Lighter::missed`).
+    pub missed: Vec<IVec3>,
+    /// With `cells`: every cell whose light changed (repeats possible), for sending only those.
+    pub cells: Vec<IVec3>,
+}
+
+/// `relight`, also telling the cubes it missed and, with `cells`, each cell it changed.
+pub fn relight_tracked<M: CubeMap>(
+    map: &mut M,
+    c: &crate::content::Content,
+    sky: Sky,
+    glow: &rustc_hash::FxHashMap<IVec3, [u8; 3]>,
+    pos: IVec3,
+    old: Option<u32>,
+    cells: bool,
+) -> Relit {
     let mut lighter = Lighter::new(map, c, !matches!(sky, Sky::Dark)).with_extra(glow);
     lighter.open_sky = matches!(sky, Sky::Open);
+    lighter.cells = cells.then(Vec::new);
     match old {
         Some(old) => lighter.block_changed(pos, old),
         None => {
@@ -137,9 +162,34 @@ pub fn relight<M: CubeMap>(
             }
         }
     }
-    lighter.changed.into_iter().collect()
+    Relit {
+        changed: lighter.changed.into_iter().collect(),
+        missed: lighter.missed.into_iter().collect(),
+        cells: lighter.cells.unwrap_or_default(),
+    }
 }
 
+/// A queue entry seeded, not reached from a neighbor.
+const NO_DIR: u8 = 6;
+
+/// chiacraft (light-speed): `/lightbench`'s choice for every lighter made while it runs: 1 the
+/// reference spread, 2 the fast one, 0 the usual (`light_fast_on`).
+/// chiacraft (light-load): cubes copied to be written because another holder kept them (server).
+pub static COPIES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+pub static FORCE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
+/// chiacraft (light-speed): `Lighter::fast` unless `WEFT_LIGHT_FAST=0`.
+pub fn light_fast_on() -> bool {
+    match FORCE.load(std::sync::atomic::Ordering::Relaxed) {
+        1 => return false,
+        2 => return true,
+        _ => {}
+    }
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("WEFT_LIGHT_FAST").map_or(true, |v| v != "0"))
+}
+
+#[inline]
 fn ch(v: u32, c: usize) -> u8 {
     (v >> (c * 8)) as u8
 }
@@ -156,11 +206,23 @@ pub struct Lighter<'a, M: CubeMap> {
     open_sky: bool,
     /// Cubes whose light changed, the caller resends them.
     pub changed: FxHashSet<IVec3>,
-    add: VecDeque<(IVec3, u8)>,
+    /// chiacraft (light-load): cubes not here that light being taken back would have reached: their
+    /// saved light may hold some of it, so they are lit afresh when they load (`Storage::light_stale`).
+    pub missed: FxHashSet<IVec3>,
+    /// chiacraft (light-load): when kept, every cell written (`relight_tracked`).
+    pub cells: Option<Vec<IVec3>>,
+    /// (cell, value, the direction it was reached by or `NO_DIR`).
+    add: VecDeque<(IVec3, u8, u8)>,
     remove: VecDeque<(IVec3, u8)>,
     /// Last cube looked up. A flood fill stays inside one cube most of the time, so this saves
     /// almost every hash lookup. Null pointer = cached miss.
     cache: Cell<(IVec3, *const Cube)>,
+    /// chiacraft (light-speed): the last cube written and where it is, to skip the map's
+    /// `cube_mut` (a hash lookup) on every write. A cube stays where it is while lighting runs.
+    wcache: (IVec3, *mut Cube),
+    /// chiacraft (light-speed): `propagate_fast` (Starlight's tricks), else the reference;
+    /// `WEFT_LIGHT_FAST=0` for the reference.
+    pub fast: bool,
     /// Last cube added to `changed`, to skip the hash insert on every write.
     last_changed: IVec3,
     /// Light from what isn't a block of these cubes: moving bodies going through them.
@@ -180,9 +242,13 @@ impl<'a, M: CubeMap> Lighter<'a, M> {
             sky,
             open_sky: false,
             changed: FxHashSet::default(),
+            missed: FxHashSet::default(),
+            cells: None,
             add: VecDeque::new(),
             remove: VecDeque::new(),
             cache: Cell::new((IVec3::MAX, std::ptr::null())),
+            wcache: (IVec3::MAX, std::ptr::null_mut()),
+            fast: light_fast_on(),
             last_changed: IVec3::MAX,
             extra: None,
         }
@@ -227,9 +293,20 @@ impl<'a, M: CubeMap> Lighter<'a, M> {
         let new = with(old, c, v);
         if new != old {
             // Writing may give the map a fresh copy of a shared cube; keep the cache on it.
-            let Some(cube) = self.map.cube_mut(cp) else { return false };
+            let cube: &mut Cube = if self.fast && self.wcache.0 == cp {
+                // SAFETY: the map handed out this cube by `cube_mut` during this lighting; its cubes
+                // are not moved, dropped or shared again until the lighter is gone (`wcache`).
+                unsafe { &mut *self.wcache.1 }
+            } else {
+                let Some(cube) = self.map.cube_mut(cp) else { return false };
+                self.wcache = (cp, cube as *mut Cube);
+                cube
+            };
             cube.set_light(i, new);
             self.cache.set((cp, cube as *const Cube));
+            if let Some(cells) = &mut self.cells {
+                cells.push(p);
+            }
             if cp != self.last_changed {
                 self.last_changed = cp;
                 self.changed.insert(cp);
@@ -266,9 +343,18 @@ impl<'a, M: CubeMap> Lighter<'a, M> {
         }
     }
 
+    /// Both cube caches dropped (a cube's light was replaced whole).
+    fn forget(&mut self) {
+        self.cache.set((IVec3::MAX, std::ptr::null()));
+        self.wcache = (IVec3::MAX, std::ptr::null_mut());
+    }
+
     fn propagate(&mut self, c: usize) {
+        if self.fast {
+            return self.propagate_fast(c);
+        }
         let mut steps = self.add.len() as u64;
-        while let Some((p, v)) = self.add.pop_front() {
+        while let Some((p, v, _)) = self.add.pop_front() {
             // Stale entry, a brighter value was written after it was queued.
             if self.get(p, c) != Some(v) {
                 continue;
@@ -279,7 +365,57 @@ impl<'a, M: CubeMap> Lighter<'a, M> {
                 let Some((state, light)) = self.read(n) else { continue };
                 let nv = passed(&from, &state, d, v, c);
                 if nv > ch(light, c) && self.put(n, c, nv) {
-                    self.add.push_back((n, nv));
+                    self.add.push_back((n, nv, NO_DIR));
+                    steps += 1;
+                }
+            }
+        }
+        crate::diag::LIGHT_STEPS.add(steps);
+    }
+
+    /// chiacraft (light-speed): `propagate` with Starlight's tricks, the same light to the bit: the
+    /// cell it was reached from is not looked at again (light passed back is always less than it
+    /// has), neighbors inside the same cube are read off it by index (no cube lookup), and each
+    /// cell's own block is read once.
+    fn propagate_fast(&mut self, c: usize) {
+        let mut steps = self.add.len() as u64;
+        // Index steps inside a cube, `DIRS` order (index = (y * 16 + z) * 16 + x).
+        const STEP: [isize; 6] = [-1, 1, -256, 256, -16, 16];
+        while let Some((p, v, came)) = self.add.pop_front() {
+            let (cp, i) = split(p);
+            let Some(cube) = self.lookup(cp) else { continue };
+            // Stale entry, a brighter value was written after it was queued.
+            if ch(cube.light(i), c) != v {
+                continue;
+            }
+            let from = cube.light_material(self.c, i);
+            let l = p & 15;
+            let back = if came == NO_DIR { NO_DIR } else { came ^ 1 };
+            for d in 0..6usize {
+                if d as u8 == back {
+                    continue;
+                }
+                let inside = match d {
+                    0 => l.x > 0,
+                    1 => l.x < 15,
+                    2 => l.y > 0,
+                    3 => l.y < 15,
+                    4 => l.z > 0,
+                    _ => l.z < 15,
+                };
+                let n = p + DIRS[d];
+                let (state, light) = if inside {
+                    // Re-read: a write may have moved the cache to a fresh copy of this cube.
+                    let Some(cube) = self.lookup(cp) else { break };
+                    let j = (i as isize + STEP[d]) as usize;
+                    (cube.light_material(self.c, j), cube.light(j))
+                } else {
+                    let Some(r) = self.read(n) else { continue };
+                    r
+                };
+                let nv = passed(&from, &state, d, v, c);
+                if nv > ch(light, c) && self.put(n, c, nv) {
+                    self.add.push_back((n, nv, d as u8));
                     steps += 1;
                 }
             }
@@ -291,7 +427,13 @@ impl<'a, M: CubeMap> Lighter<'a, M> {
         while let Some((p, v)) = self.remove.pop_front() {
             for (d, dir) in DIRS.iter().enumerate() {
                 let n = p + *dir;
-                let Some(nl) = self.get(n, c) else { continue };
+                let Some(nl) = self.get(n, c) else {
+                    // Light that reached a cube not here may have come from what is gone now.
+                    if v > 1 {
+                        self.missed.insert(n >> 4);
+                    }
+                    continue;
+                };
                 if nl == 0 {
                     continue;
                 }
@@ -302,10 +444,10 @@ impl<'a, M: CubeMap> Lighter<'a, M> {
                     self.put(n, c, e);
                     self.remove.push_back((n, nl));
                     if e > 0 {
-                        self.add.push_back((n, e));
+                        self.add.push_back((n, e, NO_DIR));
                     }
                 } else {
-                    self.add.push_back((n, nl));
+                    self.add.push_back((n, nl, NO_DIR));
                 }
             }
         }
@@ -319,6 +461,7 @@ impl<'a, M: CubeMap> Lighter<'a, M> {
     /// `open_above`: the cube above is unloaded but known to be open sky.
     pub fn light_new(&mut self, cp: IVec3, open_above: bool) {
         crate::diag::LIGHT_CUBES.add(1);
+        let _t = crate::diag::timed(&crate::diag::LIGHT_NS);
         let base = cp * 16;
         let Some(cube) = self.map.cube(cp) else { return };
         let states = &self.c.tight;
@@ -332,7 +475,7 @@ impl<'a, M: CubeMap> Lighter<'a, M> {
                 .layouts()
                 .any(|(i, _)| cube.light_material(self.c, i).light != [0; 3]);
         self.map.cube_mut(cp).unwrap().fill_light(0);
-        self.cache.set((IVec3::MAX, std::ptr::null()));
+        self.forget();
         self.changed.insert(cp);
 
         if self.sky && !all_opaque {
@@ -348,7 +491,7 @@ impl<'a, M: CubeMap> Lighter<'a, M> {
                     full = true;
                     // Open air: the whole cube is full sky, only the borders can spread further.
                     self.map.cube_mut(cp).unwrap().fill_light(SKY_FULL as u32);
-                    self.cache.set((IVec3::MAX, std::ptr::null()));
+                    self.forget();
                     // Only faces whose neighbor can still take light need seeds; missing
                     // neighbors pull from this cube when they arrive.
                     for (d, face) in [(2, 0), (0, 1), (1, 2), (4, 3), (5, 4)] {
@@ -369,7 +512,7 @@ impl<'a, M: CubeMap> Lighter<'a, M> {
                                 // neighbor lit earlier is usually full already.
                                 let Some((state, light)) = self.read(p + DIRS[d]) else { continue };
                                 if self.passed_from(p, state, d, SKY_FULL, SKY) > ch(light, SKY) {
-                                    self.add.push_back((p, SKY_FULL));
+                                    self.add.push_back((p, SKY_FULL, NO_DIR));
                                 }
                             }
                         }
@@ -386,7 +529,7 @@ impl<'a, M: CubeMap> Lighter<'a, M> {
                             let nv = self.passed_from(p + IVec3::Y, state, 2, v, SKY);
                             if nv > 0 {
                                 self.put(p, SKY, nv);
-                                self.add.push_back((p, nv));
+                                self.add.push_back((p, nv, NO_DIR));
                             }
                         }
                     }
@@ -410,7 +553,7 @@ impl<'a, M: CubeMap> Lighter<'a, M> {
                     let e = self.emit(p, state, c);
                     if e > 0 {
                         self.put(p, c, e);
-                        self.add.push_back((p, e));
+                        self.add.push_back((p, e, NO_DIR));
                     }
                 }
             }
@@ -422,8 +565,22 @@ impl<'a, M: CubeMap> Lighter<'a, M> {
     /// light in from loaded neighbors and pushes its own out to them. The caller checked that
     /// the cube above gives full sky (or is open), so the inside light needs no redo.
     pub fn light_prelit(&mut self, cp: IVec3) {
+        self.join(cp, false);
+    }
+
+    /// chiacraft (light-load): finishes a cube loaded with the light it was saved with (the server's,
+    /// whole: its sky from above included), as `light_prelit` does one lit on its own, except that
+    /// sky may also come from the cube above and go up into it: whatever came while it was away is
+    /// pulled in, whatever it gives is pushed out. Light that left while it was away is not in it:
+    /// such a cube is lit afresh instead (`Lighter::missed`, area edits near it).
+    pub fn light_saved(&mut self, cp: IVec3) {
+        self.join(cp, true);
+    }
+
+    fn join(&mut self, cp: IVec3, saved: bool) {
         crate::diag::LIGHT_CUBES.add(1);
-        self.cache.set((IVec3::MAX, std::ptr::null()));
+        let _t = crate::diag::timed(&crate::diag::LIGHT_NS);
+        self.forget();
         self.changed.insert(cp);
         let base = cp * 16;
         let Some(cube) = self.map.cube(cp) else { return };
@@ -438,7 +595,7 @@ impl<'a, M: CubeMap> Lighter<'a, M> {
         let uniform = cube.uniform_light();
         for &c in self.channels() {
             // Sky from above is already in; from below and the sides it may still come.
-            let dirs: &[usize] = if c == SKY { &[0, 1, 2, 4, 5] } else { &[0, 1, 2, 3, 4, 5] };
+            let dirs: &[usize] = if c == SKY && !saved { &[0, 1, 2, 4, 5] } else { &[0, 1, 2, 3, 4, 5] };
             if !(c == SKY && uniform.is_some_and(|l| ch(l, SKY) == SKY_FULL)) {
                 self.seed_from_neighbors(cp, c, dirs);
             }
@@ -448,7 +605,7 @@ impl<'a, M: CubeMap> Lighter<'a, M> {
                 continue;
             }
             for d in 0..6 {
-                if c == SKY && d == 3 {
+                if c == SKY && d == 3 && !saved {
                     continue;
                 }
                 let n = cp + DIRS[d];
@@ -472,7 +629,7 @@ impl<'a, M: CubeMap> Lighter<'a, M> {
                         }
                         let Some((state, light)) = self.read(p + DIRS[d]) else { continue };
                         if self.passed_from(p, state, d, v, c) > ch(light, c) {
-                            self.add.push_back((p, v));
+                            self.add.push_back((p, v, NO_DIR));
                         }
                     }
                 }
@@ -519,7 +676,7 @@ impl<'a, M: CubeMap> Lighter<'a, M> {
                     let p = base + local;
                     if let Some(v) = self.get(p, c) {
                         if v > 1 {
-                            self.add.push_back((p, v));
+                            self.add.push_back((p, v, NO_DIR));
                         }
                     }
                 }
@@ -529,7 +686,7 @@ impl<'a, M: CubeMap> Lighter<'a, M> {
 
     /// Spreads light on channel `c` from cells already holding it (`outward`'s seeds).
     pub fn spread(&mut self, c: usize, seeds: impl Iterator<Item = (IVec3, u8)>) {
-        self.add.extend(seeds);
+        self.add.extend(seeds.map(|(p, v)| (p, v, NO_DIR)));
         self.propagate(c);
     }
 
@@ -576,7 +733,7 @@ impl<'a, M: CubeMap> Lighter<'a, M> {
             for x in 0..16 {
                 let q = base + IVec3::new(x, 16, z);
                 if let Some(v) = self.get(q, SKY).filter(|&v| v > 0) {
-                    self.add.push_back((q, v));
+                    self.add.push_back((q, v, NO_DIR));
                 }
             }
         }
@@ -592,12 +749,12 @@ impl<'a, M: CubeMap> Lighter<'a, M> {
             let e = self.emit(p, new, c);
             if e > 0 {
                 self.put(p, c, e);
-                self.add.push_back((p, e));
+                self.add.push_back((p, e, NO_DIR));
             }
             for dir in DIRS {
                 if let Some(v) = self.get(p + dir, c) {
                     if v > 0 {
-                        self.add.push_back((p + dir, v));
+                        self.add.push_back((p + dir, v, NO_DIR));
                     }
                 }
             }
@@ -664,6 +821,8 @@ fn parts_glow(t: &[Tight], parts: &[u32]) -> [u8; 3] {
 /// Lights a cube alone, as if open sky were above it and nothing beside it: the expensive
 /// inside part of `light_new`, done on a generation worker.
 pub fn prelight(c: &Content, cube: &mut Cube, sky: bool) {
+    crate::diag::PRELIT.add(1);
+    let _t = crate::diag::timed(&crate::diag::PRELIT_NS);
     if cube.layouts().next().is_some() {
         return prelight_reference(c, cube, sky);
     }

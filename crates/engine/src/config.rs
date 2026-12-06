@@ -875,6 +875,9 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
         // chiacraft: the pack's pass before TAA (its one fog's march) at full size (1, as made and in every
         // preset) or half each way (2), brought up by depth (`Post`, effects-cost 12-05).
         number("core:fog_res", ck::INT, 1.0, 1.0, 2.0, 1.0),
+        // chiacraft (memory-leaks, 12-06): empty mesh pool pages (64 MB each) kept a pool before the rest are
+        // given back, one a frame (`WorldRenderer::release_empty_pages`); -1 keeps every page, as before (A/B).
+        number("core:mesh_spare_pages", ck::INT, 2.0, -1.0, 16.0, 1.0),
         // chiacraft: leaves as Minecraft's fancy leaves, the faces between them drawn and shaded
         // as its smooth light does (`client::mesher`), their smaller mips darkened as its are
         // (`assets::dark_leaf_mips`). On by default since 12-04: off, a leaf block near the eye
@@ -1184,6 +1187,13 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
         // chiacraft (lod-ab, testkit only, no page): the leg a script measures in flight (`client::lod::flight`;
         // 0: none), live.
         number("core:flight_measure", ck::INT, 0.0, 0.0, 99.0, 1.0),
+        // chiacraft (light-compact, 12-05): a cube's light in the narrowest exact form (sky only
+        // 2 KiB, four bits a channel 8 KiB) instead of 32 bits a block (16 KiB); off: 32-bit words
+        // as upstream (`world::cube::Light`), for new light from then on.
+        number("core:light_compact", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
+        // chiacraft (light-compact, 12-06, no page): cubes with equal biome arrays share one copy
+        // (`world::cube::share_biomes`, FerriteCore's dedup); off: a copy per cube as upstream.
+        number("core:biome_share", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
         // chiacraft (near cubes, 11-30, no page): each near cube's time from asked to shown by stage,
         // and the near pools' busy time, every 5 s on the `load` channel (`client::cube_times`), live.
         number("core:load_times", ck::BOOL, 0.0, 0.0, 1.0, 0.0),
