@@ -875,6 +875,9 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
         // chiacraft: the pack's pass before TAA (its one fog's march) at full size (1, as made and in every
         // preset) or half each way (2), brought up by depth (`Post`, effects-cost 12-05).
         number("core:fog_res", ck::INT, 1.0, 1.0, 2.0, 1.0),
+        // chiacraft (memory-leaks, 12-06): empty mesh pool pages (64 MB each) kept a pool before the rest are
+        // given back, one a frame (`WorldRenderer::release_empty_pages`); -1 keeps every page, as before (A/B).
+        number("core:mesh_spare_pages", ck::INT, 2.0, -1.0, 16.0, 1.0),
         // chiacraft: leaves as Minecraft's fancy leaves, the faces between them drawn and shaded
         // as its smooth light does (`client::mesher`), their smaller mips darkened as its are
         // (`assets::dark_leaf_mips`). On by default since 12-04: off, a leaf block near the eye
