@@ -583,7 +583,9 @@ pub static LOOK_CLOUD_COVER_MAP: Config<f32> = Config::named("look_cloud_cover_m
 pub static LOOK_FOG_HOIST: Config<f32> = Config::named("look_fog_hoist");
 /// A measuring pin for the one fog's pass before TAA (effects-cost 12-05; changes the picture, never a setting):
 /// 0 (unset) as made; 1 no shadow-map taps, 2 no cloud shadow, 3 no air (Rayleigh, Mie), 4 no fog density,
-/// 5 four steps for eight, 6 the pass returns the scene unfogged. Look.wgsl `fog_cost`.
+/// 5 four steps for eight, 6 the pass returns the scene unfogged; the cloud shadow's split (fog-cloud-shadow 12-05):
+/// 7 no noise off its map, 8 no map taps, 9 no altostratus; 10 the cloud shadow's exact cuts off (asked on steps
+/// the land shades, the altostratus looked up over a full shadow: the A/B's before). Look.wgsl `fog_cost`.
 pub static LOOK_FOG_COST: Config<f32> = Config::named("look_fog_cost");
 /// The one fog's march asks no shadow on a step with no fog and no air (past the air's cut, above the fog: it adds
 /// nothing and dims nothing; effects-cost 12-05); 1 (or unset) on, 0.5 every step as before, for the A/B. The same
@@ -991,7 +993,7 @@ pub fn register(r: &mut Registry) {
     crate::developer::page(r.config(&LOOK_FRAME_LOOK_PARTS).float(0.0, 0.0, 1.0));
     crate::developer::page(r.config(&LOOK_CLOUD_COVER_MAP).float(0.0, 0.0, 1.0));
     crate::developer::page(r.config(&LOOK_FOG_HOIST).float(0.0, 0.0, 1.0));
-    crate::developer::page(r.config(&LOOK_FOG_COST).float(0.0, 0.0, 9.0));
+    crate::developer::page(r.config(&LOOK_FOG_COST).float(0.0, 0.0, 10.0));
     crate::developer::page(r.config(&LOOK_FOG_SKIP).float(0.0, 0.0, 1.0));
     crate::developer::page(r.config(&LOOK_FOG_CLOUD_RAY).float(0.0, 0.0, 1.0));
     crate::developer::page(r.config(&LOOK_POST_COST).float(0.0, 0.0, 25.0));
