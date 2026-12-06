@@ -13,8 +13,11 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use weft_render::*;
 
 const FRAMES: usize = 2;
-/// Timestamp queries per frame: start, after uploads, marks, end.
-const MAX_MARKS: u32 = 16;
+/// Timestamp queries per frame: start, after uploads, marks, end. chiacraft (12-05): 64, was 16;
+/// a bench with `core:gpu_probes` writes more than 16 and its split came back empty.
+const MAX_MARKS: u32 = 64;
+/// One frame's resolved timestamps in the resolve buffer, kept to its offset alignment.
+const RESOLVE_STRIDE: u64 = (MAX_MARKS as u64 * 8).next_multiple_of(wgpu::QUERY_RESOLVE_BUFFER_ALIGNMENT);
 const DEPTH: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 /// Bind groups not used for this many frames are dropped (a buffer bound at offsets that move).
 const KEEP_GROUPS: u64 = 120;
@@ -407,7 +410,7 @@ impl WgpuBackend {
                 }),
                 resolve: device.create_buffer(&wgpu::BufferDescriptor {
                     label: Some("timestamps"),
-                    size: FRAMES as u64 * wgpu::QUERY_RESOLVE_BUFFER_ALIGNMENT,
+                    size: FRAMES as u64 * RESOLVE_STRIDE,
                     usage: wgpu::BufferUsages::QUERY_RESOLVE | wgpu::BufferUsages::COPY_SRC,
                     mapped_at_creation: false,
                 }),
@@ -1335,7 +1338,7 @@ impl Backend for WgpuBackend {
         if let Some(t) = &self.timer {
             enc.write_timestamp(&t.queries, first_query + marks);
             marks += 1;
-            let at = slot as u64 * wgpu::QUERY_RESOLVE_BUFFER_ALIGNMENT;
+            let at = slot as u64 * RESOLVE_STRIDE;
             enc.resolve_query_set(&t.queries, first_query..first_query + marks, &t.resolve, at);
             enc.copy_buffer_to_buffer(&t.resolve, at, &t.read[slot], 0, marks as u64 * 8);
         }

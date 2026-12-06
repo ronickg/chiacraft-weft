@@ -3,7 +3,6 @@
 //! worked out once per cell and kept, so overhangs need no engine hook; distant terrain doesn't
 //! show them.
 
-use std::cell::RefCell;
 // FxHash: std's SipHash took some 11% of a column's customs in these maps (Near loading speed, 12-03).
 use rustc_hash::FxHashMap as HashMap;
 
@@ -60,51 +59,35 @@ pub struct Waterfall {
     pub front: [i32; 2],
 }
 
-/// Sites by (seed, cell), kept.
-type Sites<T> = RefCell<HashMap<(u64, i32, i32), Option<T>>>;
+/// Sites by (seed, cell), kept for every worker in 64 shards (cleared past 4096 a shard), each
+/// made once: a worker asking for a cell another is making waits for that one's.
+///
+/// lod-ab round 3: the waterfalls were kept per thread (cleared past 4096), and each worker
+/// searched each cell again (73 s of fly_load's workers). landmarks-column (12-06): the arches
+/// too, and a cell asked by several workers at once (the join starts every worker in the same few
+/// cells) was searched by each of them: a waterfall cell asks up to some thousands of heights.
+type Sites<T> = [std::sync::Mutex<Option<HashMap<(u64, i32, i32), Site<T>>>>; 64];
+type Site<T> = std::sync::Arc<std::sync::OnceLock<Option<T>>>;
 
-thread_local! {
-    static ARCHES: Sites<Arch> = RefCell::new(HashMap::default());
-}
+static ARCHES: Sites<Arch> = [const { std::sync::Mutex::new(None) }; 64];
+static FALLS: Sites<Waterfall> = [const { std::sync::Mutex::new(None) }; 64];
 
-/// The waterfalls by (seed, cell), kept for every worker: a cell's search asks up to some
-/// thousands of heights, and kept per thread (cleared past 4096) each worker searched each cell
-/// again (lod-ab round 3: 73 s of fly_load's workers). Shards keep the workers apart.
-static FALLS: [std::sync::Mutex<Option<HashMap<(u64, i32, i32), Option<Waterfall>>>>; 64] = [const { std::sync::Mutex::new(None) }; 64];
-
-fn keep_fall(key: (u64, i32, i32), make: impl FnOnce() -> Option<Waterfall>) -> Option<Waterfall> {
-    let shard = &FALLS[(key.1.wrapping_mul(31).wrapping_add(key.2) as u32 % 64) as usize];
-    if let Some(hit) = shard
-        .lock()
-        .unwrap()
-        .as_ref()
-        .and_then(|m| m.get(&key).copied())
-    {
-        return hit;
-    }
-    let v = make();
-    let mut m = shard.lock().unwrap();
-    let m = m.get_or_insert_with(HashMap::default);
-    if m.len() > 4096 {
-        m.clear();
-    }
-    m.insert(key, v);
-    v
-}
-
-fn keep<T: Copy>(map: &'static std::thread::LocalKey<Sites<T>>, key: (u64, i32, i32), make: impl FnOnce() -> Option<T>) -> Option<T> {
-    if let Some(hit) = map.with(|c| c.borrow().get(&key).copied()) {
-        return hit;
-    }
-    let v = make();
-    map.with(|c| {
-        let mut c = c.borrow_mut();
-        if c.len() > 4096 {
-            c.clear();
+fn keep<T: Copy>(sites: &Sites<T>, key: (u64, i32, i32), make: impl FnOnce() -> Option<T>) -> Option<T> {
+    let site = {
+        let mut m = sites[(key.1.wrapping_mul(31).wrapping_add(key.2) as u32 % 64) as usize]
+            .lock()
+            .unwrap();
+        let m = m.get_or_insert_with(HashMap::default);
+        if let Some(s) = m.get(&key) {
+            s.clone()
+        } else {
+            if m.len() > 4096 {
+                m.clear();
+            }
+            m.entry(key).or_default().clone()
         }
-        c.insert(key, v);
-    });
-    v
+    };
+    *site.get_or_init(make)
 }
 
 /// Cell (`cx`, `cz`)'s arch, if it has one: in the strata land on level ground, or standing in
@@ -158,47 +141,59 @@ fn arch(f: &Fields, cx: i32, cz: i32) -> Option<Arch> {
 /// the sea found in the cell (every 8 blocks, then the block itself), where a spring two under
 /// the top opens only to its front, over water.
 fn waterfall(f: &Fields, cx: i32, cz: i32) -> Option<Waterfall> {
-    keep_fall((f.seed, cx, cz), || {
+    keep(&FALLS, (f.seed, cx, cz), || {
         let hash = fixed::hash(fixed::seed32(f.seed, salt::FALLS), cx, 0, cz);
         if (fixed::fmix(hash) & 4095) >= q12(FALL_CHANCE) as u32 {
             return None;
         }
-        let ground = |x: i32, z: i32| height(f, x * 16, z * 16) >> 4;
-        let dirs = [(1, 0), (-1, 0), (0, 1), (0, -1)];
         let (x0, z0) = (cx * FALL_CELL, cz * FALL_CELL);
         // Start the search somewhere in the cell, so the falls don't line up.
         let off = (hash % (FALL_CELL / 8) as u32) as i32;
-        for j in 0..FALL_CELL / 8 {
-            for i in 0..FALL_CELL / 8 {
-                let (sx, sz) = (x0 + ((i + off) % (FALL_CELL / 8)) * 8 + 4, z0 + j * 8 + 4);
-                if ground(sx, sz) < SEA + FALL_CLIFF
-                    || !dirs
-                        .iter()
-                        .any(|(dx, dz)| ground(sx + dx * 4, sz + dz * 4) < SEA)
-                {
-                    continue;
-                }
-                for dz in -4..=4 {
-                    for dx in -4..=4 {
-                        let (x, z) = (sx + dx, sz + dz);
-                        let h = ground(x, z);
-                        if h < SEA + FALL_CLIFF {
-                            continue;
-                        }
-                        let y = h - 2;
-                        for (ex, ez) in dirs {
-                            let (fx, fz) = (x + ex, z + ez);
-                            // Over water, the sides of the spring solid at its height.
-                            if ground(fx, fz) < SEA && ground(x + ez, z + ex) >= y && ground(x - ez, z - ex) >= y {
-                                return Some(Waterfall { spring: [x, y, z], front: [fx, fz] });
-                            }
+        // noise-speed (12-06): the search's points every 8 blocks are a grid (`fixed::with_grid`):
+        // a noise asked at most of them is worked out for all at once. The same heights.
+        let n = FALL_CELL / 8;
+        let (xs, zs): (Vec<i32>, Vec<i32>) = (0..n * n)
+            .map(|k| ((x0 + k % n * 8 + 4) * 16, (z0 + k / n * 8 + 4) * 16))
+            .unzip();
+        fixed::with_grid(&xs, &zs, || fall_search(f, cx, cz, off))
+    })
+}
+
+/// `waterfall`'s search of cell (`cx`, `cz`), from the column `off` (of eight blocks) on.
+fn fall_search(f: &Fields, cx: i32, cz: i32, off: i32) -> Option<Waterfall> {
+    let ground = |x: i32, z: i32| height(f, x * 16, z * 16) >> 4;
+    let dirs = [(1, 0), (-1, 0), (0, 1), (0, -1)];
+    let (x0, z0) = (cx * FALL_CELL, cz * FALL_CELL);
+    for j in 0..FALL_CELL / 8 {
+        for i in 0..FALL_CELL / 8 {
+            let (sx, sz) = (x0 + ((i + off) % (FALL_CELL / 8)) * 8 + 4, z0 + j * 8 + 4);
+            if ground(sx, sz) < SEA + FALL_CLIFF
+                || !dirs
+                    .iter()
+                    .any(|(dx, dz)| ground(sx + dx * 4, sz + dz * 4) < SEA)
+            {
+                continue;
+            }
+            for dz in -4..=4 {
+                for dx in -4..=4 {
+                    let (x, z) = (sx + dx, sz + dz);
+                    let h = ground(x, z);
+                    if h < SEA + FALL_CLIFF {
+                        continue;
+                    }
+                    let y = h - 2;
+                    for (ex, ez) in dirs {
+                        let (fx, fz) = (x + ex, z + ez);
+                        // Over water, the sides of the spring solid at its height.
+                        if ground(fx, fz) < SEA && ground(x + ez, z + ex) >= y && ground(x - ez, z - ex) >= y {
+                            return Some(Waterfall { spring: [x, y, z], front: [fx, fz] });
                         }
                     }
                 }
             }
         }
-        None
-    })
+    }
+    None
 }
 
 /// The arches whose box comes within `r` blocks of (`x`, `z`) (blocks).

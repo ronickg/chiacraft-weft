@@ -285,6 +285,13 @@ fn main() {
     let bake_at = |v: f32| -> String { bake_slots.iter().map(|i| format!("const BAKE_OPT_{i}: f32 = {v:?};\n")).collect() };
     // As made (every switch on): the world shader's; the others read the uniforms (`BAKED` false).
     g::set_bake_prelude(g::Bake { hdr: true, frame_look: true, opts: Vec::new() });
+    // `METAL` (pack-lod-metal, 12-05): the Mac's source where the Metal check runs, the other
+    // platforms' with `--no-msl` (the sizes); `SHADERCHECK_METAL=0|1` picks either.
+    g::set_metal_prelude(match std::env::var("SHADERCHECK_METAL").as_deref() {
+        Ok("0") => false,
+        Ok("1") => true,
+        _ => msl,
+    });
     // The effects' shader baked the same, for the half-size parts (Low, Medium, Phone), as the
     // game composes it (post-spill); `SHADERCHECK_POST_BAKE=0` reads the uniforms, as before.
     if std::env::var("SHADERCHECK_POST_BAKE").as_deref() == Ok("0") {
@@ -295,6 +302,10 @@ fn main() {
     let bake_on = bake_at(1.0);
     let pack = |f: &str| format!("// From vitals::air\nconst MIST_TOP: f32 = 18.0;\nconst TINT_SNOW: u32 = 4u;\n{bake_on}{look}\n{}", rd(&format!("mods/base/shaderpack/{f}")));
     let read_effects = |kind: &str| -> Vec<(String, String)> {
+        // `SHADERCHECK_NO_EFFECTS=1`: post.wgsl composed with no effects, as the plain last pass is (12-06).
+        if std::env::var("SHADERCHECK_NO_EFFECTS").as_deref() == Ok("1") && kind.starts_with("post") {
+            return Vec::new();
+        }
         let dir = repo.join(format!("mods/base/assets/shaders/{kind}"));
         let mut v: Vec<(String, String)> = std::fs::read_dir(&dir)
             .map(|d| d.flatten().filter_map(|e| {
@@ -505,7 +516,11 @@ fn main() {
         ("post.wgsl", vec![&post::HOOK, &post::HOOK_LOW]),
     ];
     for (f, hooks) in files.iter() {
-        let src = with(f, f);
+        let mut src = with(f, f);
+        // `SHADERCHECK_ENGINE_POST=1`: the engine's own post.wgsl (no pack, the Minecraft look) in the pack's place.
+        if *f == "post.wgsl" && std::env::var("SHADERCHECK_ENGINE_POST").as_deref() == Ok("1") {
+            src = format!("{}{bake_on}\n{}", g::prelude(f, &common), rd("crates/engine/assets/shaders/post.wgsl"));
+        }
         check(f, src.clone(), hooks);
         if *f == "world.wgsl" {
             check("world.wgsl (no ground map)", src.replacen(g::GROUND_MAP_ON, g::GROUND_MAP_OFF, 1), hooks);

@@ -58,6 +58,8 @@ pub struct ClientWorld {
     fast_leaves: bool,
     pub dim: u32,
     cubes: FxHashMap<IVec3, Slot>,
+    /// chiacraft (light-compact): when the `light memory` line was last logged.
+    light_census_at: Option<std::time::Instant>,
     exhaust: FxHashMap<IVec3, Vec<IVec3>>,
     pub time: u64,
     /// The biomes it rains in when a mod says where (`ToClient::Weather`); `None`: everywhere.
@@ -249,7 +251,7 @@ impl LiquidSampler<'_> {
 /// Biomes of a block column, taken from the first of its cubes that has them; cubes store none
 /// when every biome is 0.
 struct Column {
-    biomes: Option<Box<[u16; 256]>>,
+    biomes: Option<crate::world::cube::Biomes>,
     cubes: u32,
 }
 
@@ -269,11 +271,47 @@ const PAR_MIN: usize = 128;
 pub type ColumnTints = [u32];
 
 impl ClientWorld {
+    /// chiacraft (light-compact): every 10 s, how the loaded cubes hold their light and what it
+    /// takes (`cube::LightCensus`), against what 32 bits a block took.
+    pub fn log_light_census(&mut self) {
+        if self
+            .light_census_at
+            .is_some_and(|t| t.elapsed().as_secs() < 10)
+        {
+            return;
+        }
+        self.light_census_at = Some(std::time::Instant::now());
+        let mut c = crate::world::cube::LightCensus::default();
+        for slot in self.cubes.values() {
+            c.add(&slot.cube);
+        }
+        // The columns' biomes (tints, rain) count too: before biome-share each was its own copy.
+        for b in self.columns.values().filter_map(|col| col.biomes.as_ref()) {
+            c.biome_cubes += 1;
+            c.biome_arrays.insert(std::sync::Arc::as_ptr(b) as usize);
+        }
+        let mib = |b: usize| b as f64 / (1024.0 * 1024.0);
+        log::info!(
+            "light memory: {} cubes (uniform {}, sky {}, nibbles {}, full {}), light {:.1} MiB (32-bit words: {:.1} MiB); biomes {:.2} MiB in {} arrays (a copy each: {:.2} MiB)",
+            self.cubes.len(),
+            c.forms[0],
+            c.forms[1],
+            c.forms[2],
+            c.forms[3],
+            mib(c.bytes),
+            mib(c.wide_bytes()),
+            mib(c.biome_arrays.len() * 512),
+            c.biome_arrays.len(),
+            mib(c.biome_cubes as usize * 512),
+        );
+    }
+
     pub fn new(dim: u32) -> Self {
         let (tx, rx) = unbounded();
         ClientWorld {
             dim,
             cubes: FxHashMap::default(),
+            light_census_at: None,
             exhaust: FxHashMap::default(),
             time: 0,
             rain_in: None,
@@ -325,13 +363,27 @@ impl ClientWorld {
         use super::terrain::Out;
         match update {
             Out::Cube { pos, cube, around } => self.insert(pos, cube, around),
-            Out::Blocks(changes, extras) => {
+            Out::Blocks(changes, extras, light) => {
+                // chiacraft (light-load): with the server's light, nothing is relit here.
+                let relight = light.is_none();
+                let t = std::time::Instant::now();
+                let n = changes.len();
+                let cells: usize = light.iter().flatten().map(|(_, l)| l.len()).sum();
                 for (pos, state) in changes {
-                    self.set_block(pos, state);
+                    self.set_block_lit(pos, state, relight);
                 }
                 for (pos, parts) in extras {
-                    self.set_layout(pos, parts);
+                    self.set_layout_lit(pos, parts, relight);
                 }
+                for (cp, cells) in light.into_iter().flatten() {
+                    self.take_light(cp, &cells);
+                }
+                log::debug!(
+                    target: "light",
+                    "client took {n} block changes ({}): {} us",
+                    if relight { "relit here".to_string() } else { format!("server light, {cells} cells") },
+                    t.elapsed().as_micros()
+                );
             }
             Out::Unload(pos) => self.remove(pos),
             Out::Swap(pos, cells) => self.swap(pos, &cells),
@@ -499,6 +551,50 @@ impl ClientWorld {
     /// `core:pit_log`.
     pub fn pit_log() -> bool {
         crate::config::try_by_name("core:pit_log").is_some_and(|id| crate::config::get(id) != 0.0)
+    }
+
+    /// chiacraft (coarsepatch, 12-06): `core:hole_log` on.
+    pub fn hole_log() -> bool {
+        crate::config::try_by_name("core:hole_log").is_some_and(|id| crate::config::get(id) != 0.0)
+    }
+
+    /// chiacraft (coarsepatch, 12-06, `core:hole_log`): column `col` from the top of the view down to
+    /// its first drawn ground, each cube `y:` `-` missing, else `S` drawn / `s` not, `d` dirty, `r`
+    /// ready to mesh, `f` meshing, `a` air, then `wN@x,y,z` when it waits on N cubes around it that
+    /// are neither here nor never coming (the first of them named).
+    pub fn hole_report(&self, col: IVec2) -> String {
+        let (lo, hi) = self.range;
+        let def = &content().dims[self.dim as usize];
+        let mut out = String::new();
+        for y in (lo..=hi).rev() {
+            let p = IVec3::new(col.x, y, col.y);
+            let Some(s) = self.cubes.get(&p) else {
+                out.push_str(&format!(" {y}:-"));
+                continue;
+            };
+            let air = s.cube.uniform_state() == Some(AIR);
+            let skip = s.hidden | s.sky;
+            let waits: Vec<IVec3> = (0..27)
+                .filter(|&i| i != 13 && skip & (1 << i) == 0)
+                .map(|i| p + crate::world::cube::around(i))
+                .filter(|n| n.y >= def.min_cube_y && n.y <= def.max_cube_y && !self.cubes.contains_key(n))
+                .collect();
+            out.push_str(&format!(
+                " {y}:{}{}{}{}{}",
+                if s.shown { 'S' } else { 's' },
+                if s.dirty { "d" } else { "" },
+                if self.ready.contains(&p) { "r" } else { "" },
+                if self.in_flight.contains(&p) { "f" } else { "" },
+                if air { "a" } else { "" },
+            ));
+            if let Some(n) = waits.first() {
+                out.push_str(&format!("w{}@{},{},{}", waits.len(), n.x, n.y, n.z));
+            }
+            if s.shown && !air {
+                break;
+            }
+        }
+        format!("eye {}:{out}", self.eye)
     }
 
     pub(super) fn lod_range(&self) -> (i32, i32) {
@@ -890,6 +986,11 @@ impl ClientWorld {
     }
 
     pub fn set_block(&mut self, p: IVec3, state: u32) {
+        self.set_block_lit(p, state, true);
+    }
+
+    /// chiacraft (light-load): `relight` false when the server sends the light it made.
+    fn set_block_lit(&mut self, p: IVec3, state: u32, relight: bool) {
         let cp = cube_of(p);
         self.glow.changed(cp);
         let Some(slot) = self.cubes.get_mut(&cp) else { return };
@@ -923,7 +1024,33 @@ impl ClientWorld {
         }
         let l = p & 15;
         cause(5, || self.touch(cp, around_mask(l.x, l.y, l.z)));
-        self.relight_at(p, Some(was));
+        if relight {
+            self.relight_at(p, Some(was));
+        }
+    }
+
+    /// chiacraft (light-load): the server's light of cells of cube `cp` (`ToClient::Blocks::light`);
+    /// the cubes those cells border are drawn again, not all 27.
+    fn take_light(&mut self, cp: IVec3, cells: &[(u16, u32)]) {
+        let Some(slot) = self.cubes.get_mut(&cp) else { return };
+        let mut mask = 0;
+        let cube = Arc::make_mut(&mut slot.cube);
+        for &(i, l) in cells {
+            if cube.light(i as usize) != l {
+                cube.set_light(i as usize, l);
+                let o = crate::world::cube::offset(i as usize);
+                mask |= around_mask(o.x, o.y, o.z);
+            }
+        }
+        if mask == 0 {
+            return;
+        }
+        self.next_rev += 1;
+        (slot.rev, slot.stamp) = (self.next_rev, self.next_rev);
+        if let Some(b) = &mut self.open {
+            b.update = true;
+        }
+        cause(7, || self.touch(cp, mask));
     }
 
     /// chiacraft (G1): phase B's cells for the cube at `pos` (`phase_b`), where it still holds what it
@@ -1004,6 +1131,10 @@ impl ClientWorld {
 
     /// What else is in the cell at `p` is now `extras`.
     pub fn set_layout(&mut self, p: IVec3, layout: CellLayout) {
+        self.set_layout_lit(p, layout, true);
+    }
+
+    fn set_layout_lit(&mut self, p: IVec3, layout: CellLayout, relight_ok: bool) {
         let cp = cube_of(p);
         self.glow.changed(cp);
         let Some(slot) = self.cubes.get_mut(&cp) else { return };
@@ -1033,7 +1164,7 @@ impl ClientWorld {
         (slot.rev, slot.stamp) = (self.next_rev, self.next_rev);
         let l = p & 15;
         cause(8, || self.touch(cp, around_mask(l.x, l.y, l.z)));
-        if relight {
+        if relight && relight_ok {
             self.relight_at(p, None);
         }
     }
@@ -1566,10 +1697,7 @@ fn neighborhood(around: &[Option<Arc<Cube>>; 27], hidden: u32, filler: u32, pos:
         for z in 0..16 {
             let (src, dst) = (crate::world::cube::index(0, y, z), pidx(0, y as i32, z as i32));
             states[dst..dst + 16].copy_from_slice(&own[src..src + 16]);
-            match center.light_all() {
-                Some(l) => light[dst..dst + 16].copy_from_slice(&l[src..src + 16]),
-                None => light[dst..dst + 16].fill(center.light(0)),
-            }
+            center.light_row(src, &mut light[dst..dst + 16]);
         }
     }
     for y in -1..17i32 {

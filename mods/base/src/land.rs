@@ -59,13 +59,17 @@ pub fn terrain(r: &mut Registry) {
     }
     finish(t);
 
-    // chiacraft (finish pool F1): cave mouths' grid kept per cube column (`mouth_column`), off as before.
-    crate::developer::page(r.config(&MOUTH_COLUMN).bool(false));
+    // chiacraft (finish pool F1): cave mouths' grid kept per cube column (`mouth_column`); on by
+    // default since landmarks-column (12-06: 1.3 s of the 5090's join asked it again per cube).
+    crate::developer::page(r.config(&MOUTH_COLUMN).bool(true));
     crate::developer::page(r.config(&MOUTH_LAP).bool(false));
     // chiacraft (cave-mouth-fast): cave mouths ask a column only when their search reaches it (on since nc93).
     crate::developer::page(r.config(&MOUTH_LAZY).bool(true));
-    // chiacraft (finish pool F2): rock faces' falls and landmarks' "anything here" per cube column.
-    crate::developer::page(r.config(&COLUMN_SKIPS).bool(false));
+    // chiacraft (finish pool F2): rock faces' falls and tarn water's tarns per cube column; on by
+    // default since landmarks-column (12-06).
+    crate::developer::page(r.config(&COLUMN_SKIPS).bool(true));
+    // chiacraft (tarn-shared, 12-06): tarn water's tarns kept for every worker or per worker (A/B).
+    crate::developer::page(r.config(&TARN_SHARED).bool(true));
     // chiacraft (tarn-touch): tarn water says it touches a cube only where a column's water reaches
     // over that column's ground in it; on by default since tree-point-on (off: every cube under the
     // highest tarn near).
@@ -145,9 +149,7 @@ fn tarn_touches(seed: u64, dimension: u32, [ox, oy, oz]: [i32; 3], cols: Option<
     if oy + 15 < lowest - 1 || oy + 15 <= SEA {
         return false;
     }
-    let shared = COLUMN_SKIPS
-        .get()
-        .then(|| tarn_shared(seed, dimension, ox, oz));
+    let shared = (COLUMN_SKIPS.get() && TARN_SHARED.get()).then(|| tarn_shared(seed, dimension, ox, oz));
     let top = match &shared {
         Some(t) => t.top,
         None => tarn_column(seed, ox, oz, |c| c.top),
@@ -727,14 +729,21 @@ mod mouth_lap {
 }
 
 /// Whether cave mouths keep their grid per cube column (`mouth_column`; `base:mouth_column`, on
-/// the Developer page, off as before): the same blocks either way.
+/// the Developer page, on by default since landmarks-column, 12-06): the same blocks either way.
 pub static MOUTH_COLUMN: Config<bool> = Config::named("mouth_column");
 
 /// chiacraft (finish pool F2, 12-02): whether rock faces take each column's fall from their cube
 /// column's, worked out once (`column_falls`), landmarks pass over a cube column with none near
 /// (`landmarks_near`) and tarn water keeps its cube column's tarns for every worker
-/// (`tarn_shared`); `base:column_skips`, on the Developer page, off as before. The same blocks.
+/// (`tarn_shared`); `base:column_skips`, on the Developer page, on by default since
+/// landmarks-column (12-06; landmarks now keep their sites per cube column either way). The same
+/// blocks.
 pub static COLUMN_SKIPS: Config<bool> = Config::named("column_skips");
+
+/// chiacraft (tarn-shared, 12-06): with `base:column_skips` on, whether tarn water keeps its cube
+/// column's tarns for every worker (`tarn_shared`, made once, the others wait) or per worker
+/// (`tarn_column`); `base:tarn_shared`, on the Developer page. The same blocks either way.
+pub static TARN_SHARED: Config<bool> = Config::named("tarn_shared");
 
 /// chiacraft (tarn-touch, 12-02): whether `tarn_touches` asks each column's water level
 /// (`tarn_level_kept`) instead of saying yes under the highest tarn near; `base:tarn_touch`, on the
@@ -745,28 +754,34 @@ pub static TARN_TOUCH: Config<bool> = Config::named("tarn_touch");
 /// Kept for every worker (a cube column's cubes are finished on any of them), keyed by (seed,
 /// dimension, x, z), in 16 shards of up to 1024 cube columns each.
 type ColumnKey = (u64, u32, i32, i32);
-type ColumnKept<T> = std::sync::LazyLock<[std::sync::Mutex<std::collections::HashMap<ColumnKey, T>>; 16]>;
+type ColumnKept<T> = std::sync::LazyLock<[std::sync::Mutex<std::collections::HashMap<ColumnKey, ColumnSlot<T>>>; 16]>;
+type ColumnSlot<T> = std::sync::Arc<std::sync::OnceLock<T>>;
 
 const fn column_kept<T>() -> ColumnKept<T> {
     std::sync::LazyLock::new(|| std::array::from_fn(|_| Default::default()))
 }
 
-/// The value kept for `key`, made with `make` the first time (two workers asking at once may
-/// both make it: the same value).
+/// The value kept for `key`, made with `make` the first time.
+///
+/// chiacraft (landmarks-column, 12-06): made once: a worker asking while another makes it waits
+/// for that one's (a cube column's cubes are generated on several workers at once, which all
+/// missed and all made it).
 fn kept<T: Clone>(m: &ColumnKept<T>, key: ColumnKey, make: impl FnOnce() -> T) -> T {
     // By the cube column's index, not its block coordinates: those are multiples of 16, which put
     // every key in shard 0 (nc62: all 14 workers on one lock, wiped every 1024 cube columns).
     let shard = &m[((key.2 >> 4).wrapping_mul(31).wrapping_add(key.3 >> 4) & 15) as usize];
-    if let Some(v) = shard.lock().unwrap().get(&key).cloned() {
-        return v;
-    }
-    let v = make();
-    let mut map = shard.lock().unwrap();
-    if map.len() >= 1024 {
-        map.clear();
-    }
-    map.insert(key, v.clone());
-    v
+    let slot = {
+        let mut map = shard.lock().unwrap();
+        if let Some(s) = map.get(&key) {
+            s.clone()
+        } else {
+            if map.len() >= 1024 {
+                map.clear();
+            }
+            map.entry(key).or_default().clone()
+        }
+    };
+    slot.get_or_init(make).clone()
 }
 
 /// Each column's `fall` in cube column (`ox`, `oz`), from its height in `cols`: it depends on the
@@ -784,11 +799,36 @@ fn column_falls(g: &Gen, cols: &[Column; 256], ox: i32, oz: i32) -> std::sync::A
 /// Whether any arch, buried meteorite or waterfall that `landmarks` looks up lies near cube
 /// column (`ox`, `oz`): with none, it writes nothing in any of its cubes.
 fn landmarks_near(f: &weft_sdk::noise::fixed::Fields, seed: u64, dimension: u32, ox: i32, oz: i32) -> bool {
-    static NEAR: ColumnKept<bool> = column_kept();
+    landmarks_column(f, seed, dimension, ox, oz).any()
+}
+
+/// The landmarks near cube column (`ox`, `oz`) (blocks): its arches, crater meteorites and
+/// waterfalls, as `landmarks` places them.
+#[derive(Default)]
+struct LandmarksNear {
+    arches: Vec<l::landmarks::Arch>,
+    meteorites: Vec<[i32; 3]>,
+    falls: Vec<l::landmarks::Waterfall>,
+}
+
+impl LandmarksNear {
+    fn any(&self) -> bool {
+        !self.arches.is_empty() || !self.meteorites.is_empty() || !self.falls.is_empty()
+    }
+}
+
+/// noise-speed (12-05): `LandmarksNear` worked out once a cube column and kept for every worker
+/// (`kept`): every cube of the column asked the same three lists again, each from the sites and
+/// the land around (the 5090's join jc_h5: 651 us a call, 4.4 s of its features, nothing written).
+/// The same blocks.
+fn landmarks_column(f: &weft_sdk::noise::fixed::Fields, seed: u64, dimension: u32, ox: i32, oz: i32) -> std::sync::Arc<LandmarksNear> {
+    static NEAR: ColumnKept<std::sync::Arc<LandmarksNear>> = column_kept();
     kept(&NEAR, (seed, dimension, ox, oz), || {
-        !l::landmarks::arches_near(f, ox + 8, oz + 8, 9).is_empty()
-            || !l::crater_meteorites(f, ox + 8, oz + 8, 8 + (l::CRATER_RADIUS.1 as f64 * l::CRATER_METEORITE_SPREAD) as i32 + 1).is_empty()
-            || !l::landmarks::waterfalls_near(f, ox + 8, oz + 8, 9).is_empty()
+        std::sync::Arc::new(LandmarksNear {
+            arches: l::landmarks::arches_near(f, ox + 8, oz + 8, 9),
+            meteorites: l::crater_meteorites(f, ox + 8, oz + 8, 8 + (l::CRATER_RADIUS.1 as f64 * l::CRATER_METEORITE_SPREAD) as i32 + 1),
+            falls: l::landmarks::waterfalls_near(f, ox + 8, oz + 8, 9),
+        })
     })
 }
 
@@ -1048,11 +1088,12 @@ fn landmarks(g: &mut Gen) {
     }
     let seed = g.seed();
     let f = l::fields(seed);
-    if COLUMN_SKIPS.get() && !landmarks_near(&f, seed, g.dimension(), ox, oz) {
+    let near = landmarks_column(&f, seed, g.dimension(), ox, oz);
+    if !near.any() {
         return;
     }
     let inside = |x: i32, y: i32, z: i32| (ox..ox + 16).contains(&x) && (oy..oy + 16).contains(&y) && (oz..oz + 16).contains(&z);
-    for a in l::landmarks::arches_near(&f, ox + 8, oz + 8, 9) {
+    for a in &near.arches {
         let (x0, x1, z0, z1, top) = a.reach();
         if top < oy || a.base - 48 > oy + 15 {
             continue;
@@ -1072,7 +1113,7 @@ fn landmarks(g: &mut Gen) {
     // hours' block (with the sky events), none until it is there.
     static METEORITE: Block = Block::named("meteorite");
     let meteorite = METEORITE.id();
-    for [mx, my, mz] in l::crater_meteorites(&f, ox + 8, oz + 8, 8 + (l::CRATER_RADIUS.1 as f64 * l::CRATER_METEORITE_SPREAD) as i32 + 1) {
+    for &[mx, my, mz] in &near.meteorites {
         if meteorite != u32::MAX && inside(mx, my, mz) {
             g.set((mx - ox) as usize, (my - oy) as usize, (mz - oz) as usize, meteorite);
         }
@@ -1083,7 +1124,7 @@ fn landmarks(g: &mut Gen) {
         return;
     }
     let water = WATER.id();
-    for w in l::landmarks::waterfalls_near(&f, ox + 8, oz + 8, 9) {
+    for w in &near.falls {
         let [sx, sy, sz] = w.spring;
         if inside(sx, sy, sz) {
             g.set((sx - ox) as usize, (sy - oy) as usize, (sz - oz) as usize, water);
@@ -1205,9 +1246,7 @@ fn tarn_water(g: &mut Gen) {
     // cube column, which every cube over and under it asked again (15.5 s of fly_load's workers).
     // chiacraft (finish pool F2): with `base:column_skips`, kept for every worker (`tarn_shared`):
     // per worker, the cube column's other cubes (finished on any of 14 workers) mostly missed it.
-    let shared = COLUMN_SKIPS
-        .get()
-        .then(|| tarn_shared(seed, g.dimension(), ox, oz));
+    let shared = (COLUMN_SKIPS.get() && TARN_SHARED.get()).then(|| tarn_shared(seed, g.dimension(), ox, oz));
     let top = match &shared {
         Some(t) => t.top,
         None => tarn_column(seed, ox, oz, |c| c.top),
