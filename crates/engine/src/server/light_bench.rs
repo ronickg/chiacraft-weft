@@ -36,6 +36,8 @@ fn light_all(c: &Content, sky: bool, own: &mut Own, order: &[IVec3]) -> Duration
         let open = !lighter.map.0.contains_key(&(pos + IVec3::Y));
         lighter.light_new(pos, open);
     }
+    // The pass's end (cubes narrowed again) counts too.
+    drop(lighter);
     t.elapsed()
 }
 

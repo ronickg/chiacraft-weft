@@ -159,6 +159,9 @@ impl Server {
                 None => c.spawn_dim,
             };
             data.entity.pos = glam::DVec3::from_array(at.pos);
+            // chiacraft (portal-keys, 12-06): standing still, not with the speed saved when it walked
+            // into the portal (the welcome hands the client this velocity), which points the old way.
+            data.entity.vel = glam::DVec3::ZERO;
             if let Some(yaw) = at.yaw {
                 (data.entity.yaw, data.entity.pitch) = (yaw, 0.0);
             }

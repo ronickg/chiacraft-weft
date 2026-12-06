@@ -162,10 +162,11 @@ pub fn relight_tracked<M: CubeMap>(
             }
         }
     }
+    lighter.narrow();
     Relit {
-        changed: lighter.changed.into_iter().collect(),
-        missed: lighter.missed.into_iter().collect(),
-        cells: lighter.cells.unwrap_or_default(),
+        changed: std::mem::take(&mut lighter.changed).into_iter().collect(),
+        missed: std::mem::take(&mut lighter.missed).into_iter().collect(),
+        cells: lighter.cells.take().unwrap_or_default(),
     }
 }
 
@@ -229,6 +230,13 @@ pub struct Lighter<'a, M: CubeMap> {
     extra: Option<&'a rustc_hash::FxHashMap<IVec3, [u8; 3]>>,
 }
 
+impl<M: CubeMap> Drop for Lighter<'_, M> {
+    /// The cubes this pass widened (`put`) go back to their narrowest light form.
+    fn drop(&mut self) {
+        self.narrow();
+    }
+}
+
 #[inline]
 fn split(p: IVec3) -> (IVec3, usize) {
     (p >> 4, index((p.x & 15) as usize, (p.y & 15) as usize, (p.z & 15) as usize))
@@ -252,6 +260,25 @@ impl<'a, M: CubeMap> Lighter<'a, M> {
             last_changed: IVec3::MAX,
             extra: None,
         }
+    }
+
+    /// Narrows the light of every cube this pass wrote (`Cube::narrow_light`); also on drop.
+    /// Call it before taking `changed` out.
+    pub fn narrow(&mut self) {
+        for &cp in &self.changed {
+            if let Some(cube) = self.map.cube_mut(cp) {
+                cube.narrow_light();
+            }
+        }
+        self.wcache = (IVec3::MAX, std::ptr::null_mut());
+        self.cache.set((IVec3::MAX, std::ptr::null()));
+    }
+
+    /// Ends the pass: its cubes narrowed (`narrow`), the cubes whose light changed and the ones
+    /// it missed handed back, and the map free again.
+    pub fn finish(mut self) -> (FxHashSet<IVec3>, FxHashSet<IVec3>) {
+        self.narrow();
+        (std::mem::take(&mut self.changed), std::mem::take(&mut self.missed))
     }
 
     pub fn with_extra(mut self, extra: &'a rustc_hash::FxHashMap<IVec3, [u8; 3]>) -> Self {
@@ -299,6 +326,9 @@ impl<'a, M: CubeMap> Lighter<'a, M> {
                 unsafe { &mut *self.wcache.1 }
             } else {
                 let Some(cube) = self.map.cube_mut(cp) else { return false };
+                // chiacraft (light-compact-speed): 32-bit words while this pass writes it, narrowed
+                // once at the end (`Drop`), instead of a form check and widening on every write.
+                cube.widen_light();
                 self.wcache = (cp, cube as *mut Cube);
                 cube
             };
@@ -985,10 +1015,7 @@ pub fn prelight(c: &Content, cube: &mut Cube, sky: bool) {
             flood(&mut light[ch + 1], &mut queue, ch + 1);
         }
     }
-    let packed: Box<[u32; 4096]> = Box::new(std::array::from_fn(|i| {
-        light[0][i] as u32 | (light[1][i] as u32) << 8 | (light[2][i] as u32) << 16 | (light[3][i] as u32) << 24
-    }));
-    cube.set_light_all(packed);
+    cube.set_light_channels(&light);
 }
 
 /// The way `prelight` did it before its flat arrays, for `core:terrain_check` to compare with.

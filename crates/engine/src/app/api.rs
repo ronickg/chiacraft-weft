@@ -487,6 +487,7 @@ pub unsafe extern "C" fn client_input(c: *mut abi::ClientCtx, op: u32, text: Str
                 r.input.cursor = Vec2::new(x * w as f32, y * h as f32);
             }
             ci::SCROLL => r.input.wheel(x),
+            ci::MOTION => r.input.motion(Vec2::new(x, y)),
             ci::TYPE => r.input.typed.push_str(text),
             ci::RELEASE_ALL => {
                 r.input.release_all();
