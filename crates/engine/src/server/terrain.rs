@@ -1451,13 +1451,21 @@ impl Terrain {
             // chiacraft (near cubes X4): in a `warm` (`surface_block` reads the cube column whole),
             // the CPU-made features' heights from the cube's GPU job when it had one.
             let words = self.job_words(seed, cx, cz);
-            for i in 0..256 {
-                let (x, z) = (cx * 16 + (i % 16) as i32, cz * 16 + (i / 16) as i32);
-                (c.cols[i], c.rules[i]) = match &words {
-                    Some(w) => self.compute_from_jobs(seed, x, z, w, i).0,
-                    None => self.compute(seed, x, z),
-                };
-            }
+            // chiacraft (noise-speed, 12-06): the 256 columns' noise worked out a grid at a time
+            // (`fixed::with_grid`: an fbm asked at every column's own point is read from one
+            // `fbm_grid` of the cube column; any other point as before). The same integers.
+            let (xs, zs): (Vec<i32>, Vec<i32>) = (0..256)
+                .map(|i| ((cx * 16 + i % 16) * 16, (cz * 16 + i / 16) * 16))
+                .unzip();
+            weft_noise::fixed::with_grid(&xs, &zs, || {
+                for i in 0..256 {
+                    let (x, z) = (cx * 16 + (i % 16) as i32, cz * 16 + (i / 16) as i32);
+                    (c.cols[i], c.rules[i]) = match &words {
+                        Some(w) => self.compute_from_jobs(seed, x, z, w, i).0,
+                        None => self.compute(seed, x, z),
+                    };
+                }
+            });
             use crate::features::warm_stats as ws;
             if words.is_some() {
                 ws::JOB_CUBE_COLUMNS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
