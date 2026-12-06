@@ -610,14 +610,9 @@ const ATM_FLOOR: vec3<f32> = vec3(0.5, 0.75, 1.0) * 3.05e-5;
 // transmittance), and its moonlight (200 x 15000 K, likewise).
 const LAND_SUN: f32 = 2.86;
 const LAND_MOON: f32 = 0.00229;
-// The land's moonlight as a multiple (`base:look_land_moon`, slot 174; 3 as made, 1 Bliss's 1/1250 of the sun) and the
-// air's haze at night (`NIGHT_AIR`). Ronald on bdc 12 (12-06): ours "dark ... seems worse": one flat navy wash where
-// Bliss's land shows green leaf tops over dark sides. Auto exposure holds the night's level, so it is the air against
-// the land that counts: at x1 with the full haze the land came out bluer (g/b 0.40 against Bliss's 0.51) and flat (sd
-// 0.016 against 0.027); x4 with the haze halved 0.52 and 0.029 (nightp, 12-06). A new moon stays dark (`moon_k`).
+// The land's moonlight as a multiple (`base:look_land_moon`, slot 174, 1 as made): a probe for bdc 12's night, where
+// Bliss's moon lights the leaf tops and ours leaves them flat under the navy air.
 const OPT_LAND_MOON_K: u32 = 174u;
-const LAND_MOON_K: f32 = 3.0;
-const NIGHT_AIR: f32 = 0.5;
 // The chain's night (`base:look_chain_night`, 0.08 as made; 0.25 left the night land a lit blue,
 // lkmxG1: the log curve lifts a dark scene, so its light must come down far more than its picture): our night's light and sky to this share,
 // with the chain. Ours were set for the per-hour exposures; under Bliss's one log curve the night
@@ -1282,7 +1277,7 @@ fn land_sun(sun: vec3<f32>, moon_k: f32) -> vec3<f32> {
         return select(c, vec3(luma(c)), remix_sun() > 0.5) * LAND_SUN * sun_vis;
     }
     let moon_vis = pow(clamp(-e, 0.0, 0.05) / 0.05, 2.0);
-    return moon_kelvin_linear() * LAND_MOON * moon_k * moon_vis * look_opt(OPT_LAND_MOON_K, LAND_MOON_K);
+    return moon_kelvin_linear() * LAND_MOON * moon_k * moon_vis * look_opt(OPT_LAND_MOON_K, 1.0);
 }
 fn land_ambient(mean: vec3<f32>) -> vec3<f32> {
     // `base:look_remix_sun` 6: the Remix mod's sky's mean (`remix_sky_on`).
@@ -5629,7 +5624,7 @@ fn fog_march_parts(dir: vec3<f32>, span: f32, jitter: f32, sun: vec3<f32>, sky_f
     let air_top = max(BLISS_AIR_TOP, eye.y);
     let air_cut = BLISS_AIR_TOP + max(eye.y - (BLISS_AIR_TOP - 100.0), 0.0);
     // `base:look_air_haze`: the haze as a multiple, a measuring pin (cap3, 11-27).
-    let air_amt = BLISS_AIR * look_opt(OPT_AIR_HAZE, 1.0) * fog_strength() * mix(1.0, NIGHT_AIR, smoothstep(0.0, -0.1, scene.sun.y));
+    let air_amt = BLISS_AIR * look_opt(OPT_AIR_HAZE, 1.0) * fog_strength();
     let per_step = look_opt(OPT_FOG_HOIST, 1.0) < 0.75;
     let cost = fog_cost();
     let steps = select(n, 4u, cost == 5u);
