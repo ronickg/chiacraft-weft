@@ -592,6 +592,7 @@ fn cave_mouths(g: &mut Gen) {
     lap.count(mouth_lap::PASSED);
     let seed = g.seed();
     let nears = if MOUTH_COLUMN.get() {
+        lap.enter(mouth_lap::WAIT);
         mouth_column(g, seed, ox, oz, min_h, max_h, &mut lap)
     } else {
         mouth_nears(g, seed, ox, oz, min_h, max_h, &mut lap)
@@ -652,27 +653,32 @@ mod mouth_lap {
     pub const TESTS: usize = 3;
     pub const NEARS: usize = 4;
     pub const WRITE: usize = 5;
-    const N: usize = 6;
-    const NAMES: [&str; N] = ["start+filter", "heights", "caves over", "mouth tests", "nears", "write"];
+    /// mouth-speed (12-06): asking the cube column's kept nears (`mouth_column`), less the parts of
+    /// working them out here: mostly waiting for another worker working them out.
+    pub const WAIT: usize = 6;
+    const N: usize = 7;
+    const NAMES: [&str; N] = ["start+filter", "heights", "caves over", "mouth tests", "nears", "write", "column wait"];
     pub const PASSED: usize = 0;
     pub const NEAR: usize = 1;
     pub const OPEN_COLUMNS: usize = 2;
     pub const TESTED: usize = 3;
-    const TALLIES: [&str; 4] = ["past the filter", "with a mouth near", "open columns", "columns tested"];
+    pub const MADE: usize = 4;
+    const T: usize = 5;
+    const TALLIES: [&str; T] = ["past the filter", "with a mouth near", "open columns", "columns tested", "cube columns worked out"];
     static NS: [AtomicU64; N] = [const { AtomicU64::new(0) }; N];
-    static TALLY: [AtomicU64; 4] = [const { AtomicU64::new(0) }; 4];
+    static TALLY: [AtomicU64; T] = [const { AtomicU64::new(0) }; T];
     static SEEN: AtomicU64 = AtomicU64::new(0);
     static TIMED: AtomicU64 = AtomicU64::new(0);
     pub struct Lap {
         at: Option<Instant>,
         cur: usize,
         ns: [u64; N],
-        tally: [u64; 4],
+        tally: [u64; T],
     }
     impl Lap {
         pub fn new(on: bool) -> Self {
             let at = (on && SEEN.fetch_add(1, Relaxed).is_multiple_of(16)).then(Instant::now);
-            Lap { at, cur: START, ns: [0; N], tally: [0; 4] }
+            Lap { at, cur: START, ns: [0; N], tally: [0; T] }
         }
         #[inline]
         pub fn enter(&mut self, part: usize) {
@@ -839,7 +845,11 @@ const NO_MOUTH: u8 = u8::MAX;
 /// costliest decoration but the plants at Ultra 20x, nc film uwU). The same blocks.
 fn mouth_column(g: &Gen, seed: u64, ox: i32, oz: i32, min_h: i32, max_h: i32, lap: &mut mouth_lap::Lap) -> Option<[u8; 256]> {
     static MOUTHS: ColumnKept<Option<std::sync::Arc<[u8; 256]>>> = column_kept();
-    kept(&MOUTHS, (seed, g.dimension(), ox, oz), || mouth_nears(g, seed, ox, oz, min_h, max_h, lap).map(std::sync::Arc::new)).map(|n| *n)
+    kept(&MOUTHS, (seed, g.dimension(), ox, oz), || {
+        lap.count(mouth_lap::MADE);
+        mouth_nears(g, seed, ox, oz, min_h, max_h, lap).map(std::sync::Arc::new)
+    })
+    .map(|n| *n)
 }
 
 fn mouth_nears(g: &Gen, seed: u64, ox: i32, oz: i32, min_h: i32, max_h: i32, lap: &mut mouth_lap::Lap) -> Option<[u8; 256]> {
