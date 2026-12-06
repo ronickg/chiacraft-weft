@@ -4479,6 +4479,68 @@ pub struct Occlusion {
 /// feedback buffer is 240 x 136).
 const FEEDBACK_WIDTH: u32 = 256;
 
+/// chiacraft (entity-cull, 12-06): the last pyramid level `read_feedback` read back, kept for
+/// entities (`entity_render`): a reverse-Z depth per texel, the farthest under it (0 for sky), and
+/// the camera that frame was drawn from (its camera-relative `view_proj`, its place).
+pub mod hiz_cpu {
+    use glam::{DVec3, Mat4, Vec3};
+    use std::sync::{Arc, Mutex};
+
+    pub struct Level {
+        pub texels: Vec<f32>,
+        pub size: [u32; 2],
+        pub view_proj: Mat4,
+        pub pos: DVec3,
+    }
+
+    static LAST: Mutex<Option<Arc<Level>>> = Mutex::new(None);
+
+    pub fn set(level: Option<Level>) {
+        *LAST.lock().unwrap() = level.map(Arc::new);
+    }
+
+    pub fn get() -> Option<Arc<Level>> {
+        LAST.lock().unwrap().clone()
+    }
+
+    /// Texels a box may cover before the test gives up (it is near and large, so seldom hidden).
+    const MOST_TEXELS: u32 = 2048;
+
+    impl Level {
+        /// Whether the box from `min` to `max` lies behind what every texel under it showed. False
+        /// (seen) when it reaches off that frame's screen or behind its camera.
+        pub fn hides(&self, min: DVec3, max: DVec3) -> bool {
+            let (mut lo, mut hi, mut nearest) = (glam::Vec2::splat(f32::MAX), glam::Vec2::splat(f32::MIN), 0.0f32);
+            for i in 0..8 {
+                let corner = DVec3::new(
+                    if i & 1 == 0 { min.x } else { max.x },
+                    if i & 2 == 0 { min.y } else { max.y },
+                    if i & 4 == 0 { min.z } else { max.z },
+                );
+                let clip = self.view_proj * (corner - self.pos).as_vec3().extend(1.0);
+                if clip.w <= 1e-4 {
+                    return false;
+                }
+                let ndc: Vec3 = clip.truncate() / clip.w;
+                lo = lo.min(ndc.truncate());
+                hi = hi.max(ndc.truncate());
+                nearest = nearest.max(ndc.z);
+            }
+            if lo.x < -1.0 || lo.y < -1.0 || hi.x > 1.0 || hi.y > 1.0 {
+                return false;
+            }
+            let [w, h] = self.size;
+            let tx = |v: f32| (((v + 1.0) * 0.5 * w as f32) as u32).min(w - 1);
+            let ty = |v: f32| (((1.0 - v) * 0.5 * h as f32) as u32).min(h - 1);
+            let (x0, x1, y0, y1) = (tx(lo.x), tx(hi.x), ty(hi.y), ty(lo.y));
+            if (x1 - x0 + 1) * (y1 - y0 + 1) > MOST_TEXELS {
+                return false;
+            }
+            (y0..=y1).all(|y| (x0..=x1).all(|x| self.texels[(y * w + x) as usize] > nearest))
+        }
+    }
+}
+
 /// Frames a replaced occlusion buffer lives on (`Occlusion::retired`): past the frame whose list
 /// bound it.
 const RETIRE_FRAMES: u8 = 3;
@@ -4799,6 +4861,7 @@ impl Occlusion {
             for (b, ..) in self.feedback.drain(..).flatten() {
                 self.retired.push((b, RETIRE_FRAMES));
             }
+            hiz_cpu::set(None);
             return;
         }
         let frames = gpu.frames_in_flight().max(1);
@@ -4838,6 +4901,7 @@ impl Occlusion {
                 }
             }
             crate::client::lod::feedback::set(cells);
+            hiz_cpu::set(Some(hiz_cpu::Level { texels: texels.to_vec(), size: at, view_proj, pos }));
         }
         // This frame's: the first level no wider than `FEEDBACK_WIDTH` (levels from 1 on, half size first).
         let (mut s, mut at) = (size.map(|v| v.div_ceil(2)), 0u32);
