@@ -49,6 +49,37 @@ thread_local! {
     static SITES: RefCell<HashMap<(u64, i32, i32), Option<Tarn>>> = RefCell::new(HashMap::default());
 }
 
+/// Cells' tarns and streams by (seed, cell), kept for every worker in 64 shards (cleared past 4096
+/// a shard), each made once: a worker asking for a cell another is making waits for that one's.
+/// Each worker still keeps its own copy in front (`SITES`, `STREAMS`), read without a lock.
+///
+/// chiacraft (feat7-speed, 12-06): they were kept only per worker, so each of the join's workers
+/// searched each cell's tarn (up to `TARN_TRIES` tries of a ring and a bowl of heights) and traced
+/// its stream again: tarn water (`base:decoration/7`) the 5090 join's biggest feature, 189 us a
+/// call (`tarn_check`: 14 fresh workers 128 us a cube column of busy time, one 21.5 us).
+type Shared<T> = [std::sync::Mutex<Option<HashMap<(u64, i32, i32), std::sync::Arc<std::sync::OnceLock<T>>>>>; 64];
+
+static SITES_ALL: Shared<Option<Tarn>> = [const { std::sync::Mutex::new(None) }; 64];
+static STREAMS_ALL: Shared<std::sync::Arc<Stream>> = [const { std::sync::Mutex::new(None) }; 64];
+
+fn shared<T: Clone>(all: &Shared<T>, key: (u64, i32, i32), make: impl FnOnce() -> T) -> T {
+    let slot = {
+        let mut m = all[(key.1.wrapping_mul(31).wrapping_add(key.2) as u32 % 64) as usize]
+            .lock()
+            .unwrap();
+        let m = m.get_or_insert_with(HashMap::default);
+        if let Some(s) = m.get(&key) {
+            s.clone()
+        } else {
+            if m.len() > 4096 {
+                m.clear();
+            }
+            m.entry(key).or_default().clone()
+        }
+    };
+    slot.get_or_init(make).clone()
+}
+
 /// How far a tarn reaches past its middle (blocks): its ring.
 fn reach() -> i32 {
     TARN_RADIUS.1 + 2
@@ -72,8 +103,21 @@ pub(super) fn tarn(f: &Fields, cx: i32, cz: i32, ground: &dyn Fn(i32, i32) -> i3
     if let Some(hit) = SITES.with(|c| c.borrow().get(&key).copied()) {
         return hit;
     }
+    let site = shared(&SITES_ALL, key, || search(f, cx, cz, ground));
+    SITES.with(|c| {
+        let mut c = c.borrow_mut();
+        if c.len() > 4096 {
+            c.clear();
+        }
+        c.insert(key, site);
+    });
+    site
+}
+
+/// Cell (`cx`, `cz`)'s tarn, worked out: up to `TARN_TRIES` points tried for a hollow.
+fn search(f: &Fields, cx: i32, cz: i32, ground: &dyn Fn(i32, i32) -> i32) -> Option<Tarn> {
     let hash = fixed::hash(fixed::seed32(f.seed, salt::TARNS), cx, 0, cz);
-    let site = ((fixed::fmix(hash) & 4095) < q12(TARN_CHANCE) as u32)
+    ((fixed::fmix(hash) & 4095) < q12(TARN_CHANCE) as u32)
         .then(|| {
             let span = (TARN_CELL - 2 * reach()) as u32;
             (0..TARN_TRIES).find_map(|k| {
@@ -108,15 +152,7 @@ pub(super) fn tarn(f: &Fields, cx: i32, cz: i32, ground: &dyn Fn(i32, i32) -> i3
                 Some(Tarn { x, z, radius, level, depth })
             })
         })
-        .flatten();
-    SITES.with(|c| {
-        let mut c = c.borrow_mut();
-        if c.len() > 4096 {
-            c.clear();
-        }
-        c.insert(key, site);
-    });
-    site
+        .flatten()
 }
 
 /// The tarn whose bowl column (`x`, `z`) (blocks) is in, if any.
@@ -167,29 +203,42 @@ pub(super) struct Stream {
 }
 
 thread_local! {
-    static STREAMS: RefCell<HashMap<(u64, i32, i32), std::rc::Rc<Stream>>> = RefCell::new(HashMap::default());
+    static STREAMS: RefCell<HashMap<(u64, i32, i32), std::sync::Arc<Stream>>> = RefCell::new(HashMap::default());
 }
 
 /// Cell (`cx`, `cz`)'s tarn's stream (empty: none). `ground(x, z)`: the ground (blocks) with the
 /// tarns, before the streams.
-fn stream(f: &Fields, cx: i32, cz: i32, before: &dyn Fn(i32, i32) -> i32, ground: &dyn Fn(i32, i32) -> i32) -> std::rc::Rc<Stream> {
+fn stream<R>(
+    f: &Fields,
+    cx: i32,
+    cz: i32,
+    before: &dyn Fn(i32, i32) -> i32,
+    ground: &dyn Fn(i32, i32) -> i32,
+    read: impl FnOnce(&Stream) -> R,
+) -> R {
     let key = (f.seed, cx, cz);
-    if let Some(hit) = STREAMS.with(|c| c.borrow().get(&key).cloned()) {
+    // Read in place: a clone of the shared `Arc` for each ask (9 a column) had every worker
+    // bumping the same counts (feat7-speed: 14 workers 3.4x slower than with no sharing at all).
+    let mut read = Some(read);
+    if let Some(hit) = STREAMS.with(|c| c.borrow().get(&key).map(|s| (read.take().unwrap())(s))) {
         return hit;
     }
-    let made = std::rc::Rc::new(
-        tarn(f, cx, cz, before)
-            .and_then(|t| trace(f, &t, ground))
-            .unwrap_or_default(),
-    );
+    let made = shared(&STREAMS_ALL, key, || {
+        std::sync::Arc::new(
+            tarn(f, cx, cz, before)
+                .and_then(|t| trace(f, &t, ground))
+                .unwrap_or_default(),
+        )
+    });
+    let r = (read.take().unwrap())(&made);
     STREAMS.with(|c| {
         let mut c = c.borrow_mut();
         if c.len() > 4096 {
             c.clear();
         }
-        c.insert(key, made.clone());
+        c.insert(key, made);
     });
-    made
+    r
 }
 
 /// The way down from tarn `t`'s outlet, if it ends well.
@@ -249,7 +298,7 @@ pub(super) fn stream_bed(f: &Fields, x: i32, z: i32, before: &dyn Fn(i32, i32) -
     let (cx, cz) = (div_floor(x, TARN_CELL).0, div_floor(z, TARN_CELL).0);
     (cz - 1..=cz + 1)
         .flat_map(|cz| (cx - 1..=cx + 1).map(move |cx| (cx, cz)))
-        .filter_map(|(cx, cz)| stream(f, cx, cz, before, ground).beds.get(&(x, z)).copied())
+        .filter_map(|(cx, cz)| stream(f, cx, cz, before, ground, |s| s.beds.get(&(x, z)).copied()))
         .min()
 }
 
@@ -261,5 +310,5 @@ pub(super) fn stream_path(
     before: &dyn Fn(i32, i32) -> i32,
     ground: &dyn Fn(i32, i32) -> i32,
 ) -> Vec<(i32, i32, i32)> {
-    stream(f, cx, cz, before, ground).path.clone()
+    stream(f, cx, cz, before, ground, |s| s.path.clone())
 }
