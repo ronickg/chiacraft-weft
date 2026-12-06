@@ -89,6 +89,8 @@ pub struct ClientWorld {
     /// keep arriving around a cube handed over early (`terrain::hand_early`) make one new mesh, not
     /// one each. Around the player and in edit batches they go at once.
     settling: FxHashMap<IVec3, (std::time::Instant, std::time::Instant)>,
+    /// Those of `settling` the loading queue reached, waiting out of its order.
+    held: FxHashSet<IVec3>,
     in_flight: FxHashSet<IVec3>,
     tx: Sender<MeshResult>,
     rx: Receiver<MeshResult>,
@@ -354,6 +356,7 @@ impl ClientWorld {
             order_center: IVec3::ZERO,
             order_size: 0,
             settling: FxHashMap::default(),
+            held: FxHashSet::default(),
             in_flight: FxHashSet::default(),
             tx,
             rx,
@@ -708,6 +711,7 @@ impl ClientWorld {
         self.removed.extend(self.cubes.keys().copied());
         self.cubes.clear();
         self.settling.clear();
+        self.held.clear();
         self.exhaust.clear();
         self.ready.clear();
         self.changed_columns.clear();
@@ -950,6 +954,7 @@ impl ClientWorld {
             self.wire_dirty.insert(pos);
         }
         self.settling.remove(&pos);
+        self.held.remove(&pos);
         if let Some(slot) = self.cubes.remove(&pos) {
             self.next_rev += 1;
             self.unloaded.push(slot);
@@ -1422,7 +1427,9 @@ impl ClientWorld {
             // chiacraft (M0, `core:load_times`): how often the order is sorted again, over how many.
             let _sorting = super::cube_times::on().then(|| SortTimer(std::time::Instant::now(), self.ready.len()));
             self.order.clear();
-            self.order.extend(self.ready.iter().copied());
+            // chiacraft (mesh-once): not what waits in `held`.
+            let held = &self.held;
+            self.order.extend(self.ready.iter().filter(|p| !held.contains(p)).copied());
             self.order
                 .par_sort_unstable_by_key(|p| std::cmp::Reverse((*p - center).length_squared()));
             (self.order_center, self.order_size) = (center, self.ready.len());
@@ -1431,43 +1438,51 @@ impl ClientWorld {
         let mut start = Vec::with_capacity(take);
         let settle = remesh_settle();
         let now = std::time::Instant::now();
-        let mut later = Vec::new();
-        // Settled re-meshes of drawn cubes: after this frame's first meshes, so a cube not shown
-        // yet never waits behind them (c20: near cubes' ready-to-mesh p50 15 -> 66 ms when they
-        // went first). Past the 4x cap one goes at once.
+        // Drawn cubes marked again wait in `held`, apart from the order: kept in it they never let
+        // it run empty, so new cubes ready to mesh waited for the next sort (c22: near cubes'
+        // ready-to-mesh p50 18 -> 60 ms). Past the 4x cap one goes first; settled ones only with
+        // the room this frame's first meshes leave.
         let mut due = Vec::new();
+        if !settle.is_zero() && !self.held.is_empty() {
+            let held: Vec<IVec3> = self.held.iter().copied().collect();
+            for pos in held {
+                let live = self.ready.contains(&pos) && !self.in_flight.contains(&pos);
+                let Some(&(first, last)) = self.settling.get(&pos).filter(|_| live) else {
+                    self.held.remove(&pos);
+                    continue;
+                };
+                if now - first >= settle * 4 {
+                    if take > 0 {
+                        JOBS[7].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        self.held.remove(&pos);
+                        start.push(pos);
+                        take -= 1;
+                    }
+                } else if now - last >= settle {
+                    due.push(pos);
+                }
+            }
+        }
         while take > 0 {
             let Some(pos) = self.order.pop() else { break };
             if self.ready.contains(&pos) && !self.in_flight.contains(&pos) {
-                if !settle.is_zero() {
-                    if let Some(&(first, last)) = self.settling.get(&pos) {
-                        if now - first >= settle * 4 {
-                            JOBS[7].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                        } else if now - last < settle {
-                            later.push(pos);
-                            continue;
-                        } else {
-                            due.push(pos);
-                            continue;
-                        }
-                    }
+                if !settle.is_zero() && self.settling.contains_key(&pos) {
+                    self.held.insert(pos);
+                    continue;
                 }
                 start.push(pos);
                 take -= 1;
             }
         }
         for pos in due {
-            if take > 0 {
-                JOBS[6].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                start.push(pos);
-                take -= 1;
-            } else {
-                later.push(pos);
+            if take == 0 {
+                break;
             }
+            JOBS[6].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            self.held.remove(&pos);
+            start.push(pos);
+            take -= 1;
         }
-        // Still settling, or settled with no room left: first in line next frame (the order pops
-        // from its end).
-        self.order.extend(later.into_iter().rev());
         count_jobs(&self.cubes, &start, 2);
         self.start_jobs(start, false);
     }
@@ -1476,6 +1491,7 @@ impl ClientWorld {
     fn start_jobs(&mut self, start: Vec<IVec3>, urgent: bool) {
         for pos in &start {
             self.settling.remove(pos);
+            self.held.remove(pos);
             if let Some(s) = self.cubes.get_mut(pos) {
                 s.dirty = false;
             }
