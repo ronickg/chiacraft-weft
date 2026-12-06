@@ -20,7 +20,9 @@ fn main() {
     let reach = 8 + (l::CRATER_RADIUS.1 as f64 * l::CRATER_METEORITE_SPREAD) as i32 + 1;
     if workers > 1 {
         // A place none of the passes below asks: fresh for every worker.
-        let cols: Vec<(i32, i32)> = (0..side * side).map(|k| ((k % side + 300) * 16, (k / side - 200) * 16)).collect();
+        let cols: Vec<(i32, i32)> = (0..side * side)
+            .map(|k| ((k % side + 300) * 16, (k / side - 200) * 16))
+            .collect();
         let t = Instant::now();
         std::thread::scope(|s| {
             for w in 0..workers {

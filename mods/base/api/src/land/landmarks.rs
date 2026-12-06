@@ -74,7 +74,9 @@ static FALLS: Sites<Waterfall> = [const { std::sync::Mutex::new(None) }; 64];
 
 fn keep<T: Copy>(sites: &Sites<T>, key: (u64, i32, i32), make: impl FnOnce() -> Option<T>) -> Option<T> {
     let site = {
-        let mut m = sites[(key.1.wrapping_mul(31).wrapping_add(key.2) as u32 % 64) as usize].lock().unwrap();
+        let mut m = sites[(key.1.wrapping_mul(31).wrapping_add(key.2) as u32 % 64) as usize]
+            .lock()
+            .unwrap();
         let m = m.get_or_insert_with(HashMap::default);
         if let Some(s) = m.get(&key) {
             s.clone()

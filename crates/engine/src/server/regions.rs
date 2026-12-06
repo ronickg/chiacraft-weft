@@ -20,6 +20,9 @@ pub struct DimSet {
     pub id: u32,
     pub regions: Vec<Dim>,
     pub generating: FxHashSet<IVec3>,
+    /// chiacraft (light-load): cubes light taken back missed lately (`mark_light_stale`), with
+    /// the tick: one already being read when it was missed must not keep its saved light.
+    pub light_missed: FxHashMap<IVec3, u64>,
     pub time: u64,
     pub day_offset: i64,
     /// How fast the time of day runs against ticks (`set_day_rate`), and the part of a tick it
@@ -77,6 +80,7 @@ impl DimSet {
             id,
             regions: Vec::new(),
             generating: FxHashSet::default(),
+            light_missed: FxHashMap::default(),
             time: 1000,
             day_offset: 0,
             day_rate: 1.0,
@@ -245,6 +249,16 @@ impl DimSet {
             .is_some_and(|&r| self.regions[r].settled.contains(&pos))
     }
 
+    /// chiacraft (fast-flight-server): a loaded cube that still has the blocks it was generated
+    /// with (`Space::generated_as`), nothing of a landing shown in place of its own and no power
+    /// levels to show: what a client generating it has too.
+    pub fn as_generated(&self, c: &Content, pos: IVec3) -> bool {
+        let Some(r) = self.region_index(pos * 16) else { return false };
+        let space = &self.regions[r].space;
+        let (Some(copy), Some(cube)) = (space.generated_as.get(&pos), space.cubes.get(&pos)) else { return false };
+        cube.same_as(copy) && !space.not_shown.keys().any(|&q| cube_of(q) == pos) && space.signals.levels_in(c, pos, cube).is_empty()
+    }
+
     pub fn snapshot(&self, pos: IVec3) -> Option<Arc<Cube>> {
         let r = *self.owner.get(&section_of_cube(pos))?;
         self.regions[r].snapshot(pos)
@@ -265,7 +279,17 @@ impl DimSet {
         self.regions[r].get(0, p)
     }
 
-    pub fn insert(&mut self, c: &'static Content, pos: IVec3, mut cube: Cube, entities: &[u8], mut conn: u16, mut prelit: bool) {
+    /// `fresh`: generated just now, not read from storage (chiacraft, fast-flight-server).
+    pub fn insert(
+        &mut self,
+        c: &'static Content,
+        pos: IVec3,
+        mut cube: Cube,
+        entities: &[u8],
+        mut conn: u16,
+        mut lit: super::dim::Lit,
+        fresh: bool,
+    ) {
         self.generating.remove(&pos);
         // Loaded meanwhile (an area edit loads what it opens up at once).
         if self.has(pos) {
@@ -274,15 +298,30 @@ impl DimSet {
         let generated = cube.generated.take();
         // Edits made while it was being made.
         let edited = self.catch_up_edits(pos, &mut cube);
+        // chiacraft (light-load): lit afresh over doubted saved light: saved again with it. One
+        // read before it was doubted is lit whole here.
+        let mut afresh = lit == super::dim::Lit::Afresh;
+        if afresh {
+            lit = super::dim::Lit::Prelit;
+        }
+        if lit == super::dim::Lit::Saved && self.light_missed.remove(&pos).is_some() {
+            lit = super::dim::Lit::No;
+            afresh = true;
+        }
         if edited {
-            prelit = false;
+            lit = super::dim::Lit::No;
             conn = super::dim::see_through(c, &cube);
         }
+        // chiacraft (fast-flight-server): what a client generating it makes too.
+        let copy = (fresh && !edited).then(|| cube.block_copy());
         let r = self.region_for(c, section_of_cube(pos));
         let d = &mut self.regions[r];
-        d.insert(c, pos, cube, prelit);
+        d.insert(c, pos, cube, lit);
+        if let Some(copy) = copy {
+            d.space.generated_as.insert(pos, copy);
+        }
         d.space.conn.insert(pos, conn);
-        if edited {
+        if edited || afresh {
             d.space.modified.insert(pos);
         }
         // What the save held may need writing again once it is gone from here.

@@ -228,6 +228,18 @@ struct Dynamic {
 }
 
 static DYNAMIC: std::sync::Mutex<Option<FxHashMap<String, Dynamic>>> = std::sync::Mutex::new(None);
+
+/// chiacraft (ui-speed): moves when something the built UI draws changes outside its own nodes
+/// (a model's icon drawn, a runtime image set, a player's skin), so the app builds it again.
+static UI_CHANGES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+pub fn ui_changed() {
+    UI_CHANGES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+}
+
+pub fn ui_changes() -> u64 {
+    UI_CHANGES.load(std::sync::atomic::Ordering::Relaxed)
+}
 /// What a runtime GUI image's name starts with.
 pub const DYN: &str = "dyn:";
 /// The largest side of a runtime GUI image.
@@ -248,6 +260,7 @@ pub fn set_dynamic(name: &str, w: u32, h: u32, rgba: &[u8]) -> bool {
     e.rgba.clear();
     e.rgba.extend_from_slice(&rgba[..(w * h * 4) as usize]);
     e.version += 1;
+    ui_changed();
     true
 }
 

@@ -4,9 +4,13 @@ use super::*;
 
 fn restore_cave_biomes(c: &Content, dim: u32, seed: u64, pos: IVec3, cube: &mut Cube) {
     if let (Some(terrain), Some(biomes)) = (&c.dims[dim as usize].terrain, &mut cube.biomes) {
-        terrain.backfill_cave_biomes(seed, pos, biomes);
+        crate::world::cube::edit_biomes(biomes, |b| terrain.backfill_cave_biomes(seed, pos, b));
     }
 }
+
+/// chiacraft (joinwelcome, 12-05): cube loads' time from asked to a worker taking them up.
+static QUEUED_NS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static QUEUED_N: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 impl Server {
     /// Inserts generated cubes and keeps the workers fed until `deadline`, between ticks.
@@ -75,6 +79,16 @@ impl Server {
             sh.gen_ns.load(Ordering::Relaxed) as f64 / n,
             sh.insert_ns.load(Ordering::Relaxed) as f64 / put.max(1) as f64 / 1000.0,
         );
+        if let Some(line) = super::storage_lock::report() {
+            let n = QUEUED_N.load(Ordering::Relaxed);
+            log::debug!(
+                target: "load",
+                "{line}; cube loads waited {:.1} ms each for a worker ({n}); saves {} written, {} the same as stored",
+                QUEUED_NS.load(Ordering::Relaxed) as f64 / 1e6 / n.max(1) as f64,
+                crate::saves::SAVES_WRITTEN.load(Ordering::Relaxed),
+                crate::saves::SAVES_SKIPPED.load(Ordering::Relaxed)
+            );
+        }
         if let Some(t) = content().dims.first().and_then(|d| d.terrain.as_ref()) {
             static PEAK: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
             let (n, bytes) = t.cached();
@@ -156,7 +170,7 @@ impl Server {
             pending.remove(&(g.dim, g.pos));
             self.wanted.remove(&(g.dim, g.pos));
             let t = Instant::now();
-            self.dims[g.dim as usize].insert(c, g.pos, g.cube.unwrap(), &g.entities, g.conn, true);
+            self.dims[g.dim as usize].insert(c, g.pos, g.cube.unwrap(), &g.entities, g.conn, g.lit, g.fresh);
             self.shared
                 .insert_ns
                 .fetch_add(t.elapsed().as_nanos() as u64, Ordering::Relaxed);
@@ -171,29 +185,55 @@ impl Server {
         // generation never runs far ahead of lighting.
         let budget = crate::background().current_num_threads() * 64;
         let queued: FxHashSet<(u32, IVec3)> = self.backlog.iter().map(|g| (g.dim, g.pos)).collect();
-        // Cubes the backlog waits on (the ones above, see `receive_generated`) go first, whatever
-        // the budget: a backlog that fills the budget waiting for them would stall loading for good.
-        let mut blockers: Vec<(u32, IVec3)> = self
-            .backlog
-            .iter()
-            .map(|g| (g.dim, g.pos + IVec3::Y))
-            .filter(|&(d, p)| self.wanted.contains(&(d, p)) && !self.dims[d as usize].generating.contains(&p) && !queued.contains(&(d, p)))
-            .collect();
-        blockers.sort_unstable_by_key(|&(d, p)| (d, p.x, p.y, p.z));
-        blockers.dedup();
-        for (d, p) in blockers {
-            self.spawn_generation(d, p);
-        }
-        let in_flight: usize = self.dims.iter().map(|d| d.generating.len()).sum::<usize>() + self.backlog.len();
-        if in_flight >= budget {
-            return;
-        }
         *self.shared.views.write() = self
             .players
             .iter()
             .filter(|p| p.streams_world())
             .map(|p| (p.dim, self.view(p)))
             .collect();
+        // chiacraft (`load_queue`): cubes still waiting for a worker that no view or ticket
+        // wants any more leave the queue now, not when a worker reaches them, so a teleport
+        // frees the budget at once.
+        let ranked = queue_on();
+        if ranked {
+            for (d, p) in self
+                .gen_queue
+                .drop_unwanted(|d, p| still_wanted(&self.shared, d, p))
+            {
+                self.dims[d as usize].generating.remove(&p);
+            }
+        }
+        // Cubes the backlog waits on (the ones above, see `receive_generated`) go first, whatever
+        // the budget: a backlog that fills the budget waiting for them would stall loading for good.
+        let mut blockers: Vec<(u32, IVec3)> = self
+            .backlog
+            .iter()
+            .map(|g| (g.dim, g.pos + IVec3::Y))
+            .filter(|&(d, p)| self.wanted.contains(&(d, p)) && !queued.contains(&(d, p)))
+            .collect();
+        blockers.sort_unstable_by_key(|&(d, p)| (d, p.x, p.y, p.z));
+        blockers.dedup();
+        let mut rerank: FxHashMap<(u32, IVec3), i32> = FxHashMap::default();
+        for (d, p) in blockers {
+            if self.dims[d as usize].generating.contains(&p) {
+                rerank.insert((d, p), load_queue::BLOCKER);
+            } else {
+                self.spawn_generation(d, p, load_queue::BLOCKER);
+            }
+        }
+        let in_flight: usize = self.dims.iter().map(|d| d.generating.len()).sum::<usize>() + self.backlog.len();
+        // A joining or teleported player's cubes skip the budget, like the blockers.
+        let urgent_player = ranked
+            && self
+                .players
+                .iter()
+                .any(|p| p.arrival.is_some() || p.landing.is_some());
+        if in_flight >= budget && !urgent_player {
+            if ranked {
+                self.gen_queue.rerank(rerank);
+            }
+            return;
+        }
         let mut wanted: Vec<(i32, u32, IVec3)> = Vec::new();
         self.wanted.clear();
         let edited: Vec<Vec<IVec3>> = self.dims.iter_mut().map(|d| d.take_edited()).collect();
@@ -213,6 +253,25 @@ impl Server {
             let def = &c.dims[pdim as usize];
             let (_, hi) = view.loaded_y(def);
             let in_view = |pos: IVec3| view.contains_in(def, pos);
+            // chiacraft: the cubes a joining or teleported player waits on (the client enters
+            // once the 5x5 columns around it show) go ahead of everything else.
+            if p.landing.is_some_and(|t| t.elapsed() > LANDING_FOR) {
+                self.players[pi].landing = None;
+            }
+            let p = &self.players[pi];
+            let urgent = ranked && (p.arrival.is_some() || p.landing.is_some());
+            // Down to the land under the player (a cube into it): the client counts a column as
+            // shown only once its cubes reach the ground (`World::column_shown`).
+            let floor = if urgent {
+                def.column(self.cfg.seed, center.x * 16 + 8, center.z * 16 + 8)
+                    .map_or(center.y, |col| (col.height >> 4).min(center.y))
+                    - 1
+            } else {
+                i32::MAX
+            };
+            let urgent_cube = |pos: IVec3| urgent && (pos.x - center.x).abs() <= 2 && (pos.z - center.z).abs() <= 2 && pos.y >= floor;
+            let priority = |pos: IVec3| view.order(pos) - if urgent_cube(pos) { load_queue::URGENT } else { 0 };
+            let mut urgent_left = false;
             let Server { players, dims, wanted: wanted_set, .. } = &mut *self;
             let dim = &mut dims[pdim as usize];
             let p = &mut players[pi];
@@ -266,10 +325,22 @@ impl Server {
                 missing.extend(above);
             }
             for &pos in &missing {
-                if !dim.generating.contains(&pos) && !queued.contains(&(pdim, pos)) {
-                    wanted.push((view.order(pos), pdim, pos));
+                urgent_left |= urgent_cube(pos);
+                if queued.contains(&(pdim, pos)) {
+                    continue;
+                }
+                let order = priority(pos);
+                if dim.generating.contains(&pos) {
+                    // Still queued, maybe: it moves with the view.
+                    let r = rerank.entry((pdim, pos)).or_insert(order);
+                    *r = (*r).min(order);
+                } else {
+                    wanted.push((order, pdim, pos));
                     wanted_set.insert((pdim, pos));
                 }
+            }
+            if !urgent_left {
+                p.landing = None;
             }
             self.players[pi].gen_done = missing.is_empty().then_some(key);
         }
@@ -283,52 +354,64 @@ impl Server {
                 }
             }
         }
+        if ranked {
+            self.gen_queue.rerank(rerank);
+        }
         if wanted.is_empty() {
             return;
         }
         wanted.sort_by_key(|w| w.0);
-        wanted.dedup_by_key(|w| (w.1, w.2));
-        for &(_, dim, pos) in wanted.iter().take(budget - in_flight) {
-            self.spawn_generation(dim, pos);
+        // The best priority of a cube more than one player wants (not always next to each other).
+        let mut seen = FxHashSet::default();
+        wanted.retain(|w| seen.insert((w.1, w.2)));
+        let urgent = wanted.partition_point(|w| w.0 < 0);
+        for &(priority, dim, pos) in wanted
+            .iter()
+            .take(urgent.max(budget.saturating_sub(in_flight)))
+        {
+            self.spawn_generation(dim, pos, priority);
         }
     }
 
-    /// Loads or generates a cube on the worker pool; it arrives through `gen_rx`.
-    pub(super) fn spawn_generation(&mut self, dim: u32, pos: IVec3) {
+    /// Queues a cube to load or generate and adds a worker job that takes the best queued cube
+    /// when it starts (chiacraft, `load_queue`); the cube arrives through `gen_rx`.
+    pub(super) fn spawn_generation(&mut self, dim: u32, pos: IVec3, priority: i32) {
+        // Off (`core:load_queue`): one priority for all, so workers take cubes in the order asked.
+        let priority = if queue_on() { priority } else { 0 };
         self.dims[dim as usize].generating.insert(pos);
+        self.gen_queue
+            .push(priority, load_queue::Job { dim, pos, edits: self.dims[dim as usize].edits.clone(), asked: Instant::now() });
+        let queue = self.gen_queue.clone();
         let tx = self.gen_tx.clone();
         let seed = self.cfg.seed;
         let storage = self.storage.clone();
         let shared = self.shared.clone();
-        let edits = self.dims[dim as usize].edits.clone();
         let scope = Scope::current().unwrap_or_else(Scope::now);
         crate::background().spawn(move || {
+            // Every queued cube has its job, so an empty queue means another job took this one's
+            // cube, or the cube was dropped.
+            // A cube whose column's starts another worker is working out would wait for them here:
+            // take the next best one meanwhile (`core:load_skip_busy`).
+            let job = if crate::features::skip_busy() {
+                queue.pop_skipping(crate::features::SKIP_LOOK, |j| crate::features::starts_busy(content(), j.dim, seed, j.pos.x, j.pos.z))
+            } else {
+                queue.pop()
+            };
+            let Some(load_queue::Job { dim, pos, edits, asked }) = job else { return };
+            // chiacraft (joinwelcome): how long it waited for a worker (`report_load`).
+            QUEUED_NS.fetch_add(asked.elapsed().as_nanos() as u64, Ordering::Relaxed);
+            QUEUED_N.fetch_add(1, Ordering::Relaxed);
             scope.with(|| {
-                // Columns go up to open sky, so nothing above the view's floor counts as left behind.
-                let wanted = shared.views.read().iter().any(|&(d, v)| {
-                    let v = v.grown(2);
-                    d == dim && v.column(pos) && pos.y >= v.center.y - v.down
-                }) || shared
-                    .forced
-                    .read()
-                    .iter()
-                    .any(|&(d, lo, hi)| d == dim && pos.cmpge(lo).all() && pos.cmple(hi).all());
-                if !wanted {
-                    let _ = tx.send(Generated { dim, pos, cube: None, entities: Vec::new(), conn: 0 });
+                if !still_wanted(&shared, dim, pos) {
+                    let _ = tx.send(Generated { dim, pos, cube: None, entities: Vec::new(), conn: 0, lit: dim::Lit::No, fresh: false });
                     return;
                 }
                 let t = Instant::now();
                 let mut st = t;
                 let loaded = storage.and_then(|s| load_unlocked(&s, dim, pos));
+                let fresh = loaded.is_none();
                 dim::gen_stage(4, &mut st);
-                let (mut cube, entities) = loaded
-                    .map(|(mut cube, entities)| {
-                        restore_cave_biomes(content(), dim, seed, pos, &mut cube);
-                        (cube, entities)
-                    })
-                    .unwrap_or_else(|| (dim::generate(content(), dim, seed, pos), Vec::new()));
-                st = Instant::now();
-                dim::prepare(content(), dim, &edits, pos, &mut cube);
+                let (cube, entities, lit) = make_ready(content(), dim, seed, &edits, pos, loaded, &mut st);
                 dim::gen_stage(5, &mut st);
                 let conn = dim::see_through(content(), &cube);
                 dim::gen_stage(6, &mut st);
@@ -336,9 +419,48 @@ impl Server {
                     .gen_ns
                     .fetch_add(t.elapsed().as_nanos() as u64, Ordering::Relaxed);
                 shared.generated.fetch_add(1, Ordering::Relaxed);
-                let _ = tx.send(Generated { dim, pos, cube: Some(cube), entities, conn });
+                let _ = tx.send(Generated { dim, pos, cube: Some(cube), entities, conn, lit, fresh });
             })
         });
+    }
+
+    /// chiacraft (light-load): cubes light taken back missed this tick (`Lighter::missed`), still
+    /// not loaded, go to the storage: their saved light is doubted when they load. Before new loads
+    /// are asked, every tick, so a cube missed now never loads trusting its old light.
+    pub(super) fn mark_light_stale(&mut self) {
+        for (di, d) in self.dims.iter_mut().enumerate() {
+            let missed: Vec<IVec3> = d
+                .regions
+                .iter_mut()
+                .flat_map(|r| std::mem::take(&mut r.space.light_missed))
+                .collect();
+            // Loaded cubes an edit relit that will not be saved with it: a copy on disk is old.
+            let touched: Vec<IVec3> = d
+                .regions
+                .iter_mut()
+                .flat_map(|r| {
+                    let touched = std::mem::take(&mut r.space.light_touched);
+                    let modified = &r.space.modified;
+                    touched.into_iter().filter(move |p| !modified.contains(p))
+                })
+                .collect();
+            if !touched.is_empty() {
+                if let Some(s) = &self.storage {
+                    s.lock().mark_light_stale(di as u32, touched);
+                }
+            }
+            if missed.is_empty() {
+                continue;
+            }
+            let missed: Vec<IVec3> = missed.into_iter().filter(|&p| !d.has(p)).collect();
+            let tick = self.tick;
+            // Long enough for any read already under way to have come in.
+            d.light_missed.retain(|_, t| tick.saturating_sub(*t) < 200);
+            d.light_missed.extend(missed.iter().map(|&p| (p, tick)));
+            if let Some(s) = &self.storage {
+                s.lock().mark_light_stale(di as u32, missed);
+            }
+        }
     }
 
     /// Every half second, so a fast flight drops a few thousand cubes at a time, not tens.
@@ -392,7 +514,8 @@ impl Server {
                         let (s, mut bytes, dim) = (s.clone(), super::serialize_tree(c, r, &inside), r.id);
                         persist::append_timers(&mut bytes, c, &r.take_timers(pos));
                         let scope = Scope::current().unwrap_or_else(Scope::now);
-                        crate::background().spawn(move || scope.with(|| s.lock().save(c, dim, pos, &cube, &around, &bytes)));
+                        crate::background()
+                            .spawn(move || scope.with(|| crate::saves::save_shared(&s, c, dim, pos, &cube, &around, &bytes)));
                     }
                     for id in inside {
                         r.entities.remove(id, weft_abi::removal::UNLOADED);
@@ -441,25 +564,20 @@ impl Server {
             }
         }
         let (seed, storage, edits) = (self.cfg.seed, self.storage.clone(), &self.dims[dim as usize].edits);
-        let mut made: Vec<(IVec3, Cube, Vec<u8>, u16)> = load
+        let mut made: Vec<(IVec3, Cube, Vec<u8>, u16, dim::Lit, bool)> = load
             .par_iter()
             .map(|&pos| {
                 let loaded = storage.as_ref().and_then(|s| load_unlocked(s, dim, pos));
-                let (mut cube, entities) = loaded
-                    .map(|(mut cube, entities)| {
-                        restore_cave_biomes(c, dim, seed, pos, &mut cube);
-                        (cube, entities)
-                    })
-                    .unwrap_or_else(|| (dim::generate(c, dim, seed, pos), Vec::new()));
-                dim::prepare(c, dim, edits, pos, &mut cube);
+                let fresh = loaded.is_none();
+                let (cube, entities, lit) = make_ready(c, dim, seed, edits, pos, loaded, &mut Instant::now());
                 let conn = dim::see_through(c, &cube);
-                (pos, cube, entities, conn)
+                (pos, cube, entities, conn, lit, fresh)
             })
             .collect();
         made.sort_unstable_by_key(|m| (-m.0.y, m.0.x, m.0.z));
         let loaded = made.len();
-        for (pos, cube, entities, conn) in made {
-            self.dims[dim as usize].insert(c, pos, cube, &entities, conn, true);
+        for (pos, cube, entities, conn, lit, fresh) in made {
+            self.dims[dim as usize].insert(c, pos, cube, &entities, conn, lit, fresh);
         }
         let size = hi - lo + 1;
         log::info!(
@@ -486,15 +604,90 @@ impl Server {
 /// chiacraft (join-speed, 12-03): `Storage::load` with only the read under the storage lock;
 /// decompressing and reading the cube happen outside it, so workers loading saved cubes no
 /// longer wait on each other (the imported world's spawn: 742 us a cube, all in turn, lc9).
-fn load_unlocked(storage: &Arc<Mutex<Storage>>, dim: u32, pos: IVec3) -> Option<(Cube, Vec<u8>)> {
-    let raw = storage.lock().load_raw(dim, pos)?;
-    // Only a world with blocks of missing content keeps anything of the cube afterwards.
-    let missing = raw.missing_content();
-    let (cube, entities, unknown) = raw.decode();
-    if missing {
-        storage.lock().loaded_unknown(dim, pos, unknown);
+/// The cube stored at `pos`, its entities' bytes, and whether its saved light may hold light gone
+/// since (`Storage::light_stale`).
+fn load_unlocked(storage: &Arc<Mutex<Storage>>, dim: u32, pos: IVec3) -> Option<(Cube, Vec<u8>, bool)> {
+    use super::storage_lock::{Site, lock};
+    use crate::saves::{OpenedRegion, ReadPlan};
+    // chiacraft (joinwelcome, 12-05): the lock only to find the cube; its region opened and its
+    // bytes read without it (the spawn's loads queued on it for 6.2 s on the 5090, jc_h5).
+    let mut raw = None;
+    for _ in 0..4 {
+        let plan = lock(storage, Site::CubeLoad).plan_read(dim, pos);
+        match plan {
+            ReadPlan::None => return None,
+            ReadPlan::Read(p) => {
+                raw = Some(p.read()?);
+                break;
+            }
+            ReadPlan::Open { dim, r, path, writes } => match OpenedRegion::open(path) {
+                Ok(opened) => lock(storage, Site::RegionOpen).install_region(dim, r, opened, writes),
+                Err(e) => {
+                    log::error!("opening the region of cube {pos}: {e}");
+                    return None;
+                }
+            },
+        }
     }
-    Some((cube?, entities))
+    // Saves kept changing its region: read as before, under the lock.
+    let raw = match raw {
+        Some(raw) => raw,
+        None => lock(storage, Site::CubeLoad).load_raw(dim, pos)?,
+    };
+    let missing = raw.missing_content();
+    let stale = raw.light_stale;
+    let (cube, entities, unknown, hash) = raw.decode_hashed();
+    if missing || hash.is_some() || stale {
+        let mut s = lock(storage, Site::CubeUnknown);
+        s.loaded(dim, pos, unknown, hash);
+        if stale {
+            s.light_relit(dim, pos);
+        }
+    }
+    Some((cube?, entities, stale))
+}
+
+/// chiacraft (light-load, 12-05): a cube read from storage keeps its saved light where it can
+/// (`dim::prepare_saved`); one generated is lit on its own (`dim::prepare`).
+/// `st`: the stage clock, restarted once the cube is made so `prepare`'s stage times only that.
+fn make_ready(
+    c: &Content,
+    dim: u32,
+    seed: u64,
+    edits: &[super::area::AreaFill],
+    pos: IVec3,
+    loaded: Option<(Cube, Vec<u8>, bool)>,
+    st: &mut Instant,
+) -> (Cube, Vec<u8>, dim::Lit) {
+    match loaded {
+        Some((mut cube, entities, stale)) => {
+            restore_cave_biomes(c, dim, seed, pos, &mut cube);
+            *st = Instant::now();
+            if !light_load_on() {
+                dim::prepare(c, dim, edits, pos, &mut cube);
+                return (cube, entities, dim::Lit::Prelit);
+            }
+            let lit = match dim::prepare_saved(c, dim, edits, pos, &mut cube, stale) {
+                true => dim::Lit::Saved,
+                // Its saved light was doubted: written again with the new.
+                false if stale => dim::Lit::Afresh,
+                false => dim::Lit::Prelit,
+            };
+            (cube, entities, lit)
+        }
+        None => {
+            let mut cube = dim::generate(c, dim, seed, pos);
+            *st = Instant::now();
+            dim::prepare(c, dim, edits, pos, &mut cube);
+            (cube, Vec::new(), dim::Lit::Prelit)
+        }
+    }
+}
+
+/// chiacraft (light-load): `WEFT_LIGHT_LOAD=0` lights loaded cubes afresh as before, to compare.
+fn light_load_on() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("WEFT_LIGHT_LOAD").map_or(true, |v| v != "0"))
 }
 
 /// The cubes in a player's view that differ from generation: told about first (the client
@@ -528,7 +721,7 @@ pub(super) fn send_far(
             let hi = IVec3::new(center.x + view.radius, hi_y, center.z + view.radius);
             let announced = &p.announced;
             new.extend(
-                s.lock()
+                super::storage_lock::lock(s, super::storage_lock::Site::SavedIn)
                     .saved_in(p.dim, lo, hi, |q| in_view(q) && !announced.contains(&q)),
             );
         }
@@ -553,7 +746,11 @@ pub(super) fn send_far(
             Some(cube) => cube,
             None => {
                 n += 1;
-                let Some((mut cube, _)) = storage.and_then(|s| s.lock().load(p.dim, pos)) else { continue };
+                let Some((mut cube, _)) =
+                    storage.and_then(|s| super::storage_lock::lock(s, super::storage_lock::Site::FarLoad).load(p.dim, pos))
+                else {
+                    continue;
+                };
                 restore_cave_biomes(c, p.dim, dim.seed(), pos, &mut cube);
                 dim.catch_up_edits(pos, &mut cube);
                 Arc::new(cube)
@@ -567,4 +764,25 @@ pub(super) fn send_far(
             p.provisional.insert(pos);
         }
     }
+}
+
+/// `core:load_queue`, on unless set off (chiacraft, `load_queue`).
+fn queue_on() -> bool {
+    crate::config::try_by_name("core:load_queue").is_none_or(|id| crate::config::get(id) != 0.0)
+}
+
+/// How long a teleport's landing spot goes first at most (chiacraft, `load_queue`).
+const LANDING_FOR: Duration = Duration::from_secs(60);
+
+/// Whether a view or ticket still wants a cube: generation jobs and the queue drop the rest.
+/// Columns go up to open sky, so nothing above the view's floor counts as left behind.
+fn still_wanted(shared: &Shared, dim: u32, pos: IVec3) -> bool {
+    shared.views.read().iter().any(|&(d, v)| {
+        let v = v.grown(2);
+        d == dim && v.column(pos) && pos.y >= v.center.y - v.down
+    }) || shared
+        .forced
+        .read()
+        .iter()
+        .any(|&(d, lo, hi)| d == dim && pos.cmpge(lo).all() && pos.cmple(hi).all())
 }

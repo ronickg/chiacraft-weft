@@ -2458,6 +2458,16 @@ fn wants_cells(key: TileKey, near: (IVec2, i32)) -> bool {
     gap(near.0.x, lo.x).max(gap(near.0.y, lo.y)) > near.1
 }
 
+/// chiacraft (load-priority, 12-06): `core:lod_stand_in`, off unless set on (12-06: lp_tp_on2 still showed a pale water cell over the lake at 11 s and other land at 3-6 s). Within the cubes'
+/// reach a coarse tile is drawn one column a cell (`wants_cells`), each cell's one saved sample a
+/// block wide: right after a teleport, before the cubes show that ground, an imported hill stood
+/// as a bed of nails for 1-3 s (bdc tp, 5090 Ultra; Bliss + DH whole from 1 s). Now such a tile
+/// is made in whole cells while the cubes don't show its ground (`Lod::cells_for`), and made
+/// again one-column once they do (`Lod::swap_stand_ins`), as a crossing tile is.
+fn stand_in() -> bool {
+    config::try_by_name("core:lod_stand_in").is_some_and(|id| config::get(id) != 0.0)
+}
+
 /// chiacraft (lod-ab, 11-29): `core:lod_keep_crossing`: a merged-cell tile come into the cubes' reach
 /// stays until its remake lands unless the cubes show all its ground (off: it goes at once, as before).
 fn keep_crossing() -> bool {
@@ -2670,6 +2680,10 @@ pub struct Lod {
     churn_logged: Option<Instant>,
     memory_logged: Option<Instant>,
     asked: FxHashSet<TileKey>,
+    /// When `trim_asked` last ran.
+    trimmed_at: Option<Instant>,
+    /// When the `memory:` line was last logged.
+    pool_logged: Option<Instant>,
     /// What the server said of columns of `columns_dim`.
     columns: Arc<SavedColumns>,
     columns_dim: u32,
@@ -2786,6 +2800,8 @@ impl Lod {
             churn_logged: None,
             memory_logged: None,
             asked: FxHashSet::default(),
+            trimmed_at: None,
+            pool_logged: None,
             columns: Arc::default(),
             columns_dim: u32::MAX,
             columns_seen: false,
@@ -2980,6 +2996,34 @@ impl Lod {
         self.dim = u32::MAX;
     }
 
+    /// chiacraft (memory-leaks, 12-06): `asked` (every key ever asked, for the churn log's new / again
+    /// counts) and `made_cells` (each asked tile's cell form) only grew, a key a tile for the whole
+    /// session (light-memory study); `made_cells` was also scanned whole each time the cubes' reach
+    /// moved. Every 10 s: `asked` keeps the keys within twice the far view of the camera (one further
+    /// out counts as new again if asked), `made_cells` the keys still shown, in flight or arriving
+    /// (the only ones it is read for).
+    fn trim_asked(&mut self) {
+        if self.trimmed_at.is_some_and(|t| t.elapsed().as_secs() < 10) {
+            return;
+        }
+        self.trimmed_at = Some(Instant::now());
+        if let Some(view) = self.wanted_at {
+            let p = glam::DVec2::new(view.pos.x, view.pos.z);
+            let keep = 2.0 * f64::from(view.reach.max(1)) + f64::from(TileKey { level: self.max_level, x: 0, z: 0 }.size());
+            self.asked.retain(|k| k.distance(p).0 <= keep);
+        }
+        let arriving: FxHashSet<TileKey> = self
+            .inbox
+            .iter()
+            .map(|r| match r {
+                Ok(BuiltTile::Meshed(m)) => m.key,
+                Ok(BuiltTile::Dropped(k)) | Ok(BuiltTile::Far(k, _)) | Err(k) => *k,
+            })
+            .collect();
+        self.made_cells
+            .retain(|k, _| self.ready.contains_key(k) || self.pending.contains(k) || arriving.contains(k));
+    }
+
     pub(super) fn save_view(&self) {
         let (Some(terrain), Some(view)) = (&self.terrain, self.wanted_at) else { return };
         if self.dim == u32::MAX {
@@ -3118,6 +3162,8 @@ impl Lod {
             self.stale.clear();
             self.wanted.clear();
             self.alive_seen.clear();
+            self.asked.clear();
+            self.made_cells.clear();
             self.alive.write().clear();
             self.frontier.clear();
             self.transitions.clear();
@@ -3219,7 +3265,7 @@ impl Lod {
             let wrong: Vec<TileKey> = self
                 .made_cells
                 .iter()
-                .filter(|&(&key, &cells)| cells != wants_cells(key, near))
+                .filter(|&(&key, &cells)| cells != self.cells_for(key, near))
                 .map(|(&key, _)| key)
                 .collect();
             // chiacraft (lod-ab, 11-29, the Researcher's DH/Voxy round): only where the cubes already
@@ -3244,6 +3290,9 @@ impl Lod {
                     self.dirty = true;
                 }
             }
+        }
+        if stand_in() {
+            self.swap_stand_ins(render);
         }
         let land = self.land_height(c, cam);
         // chiacraft (farcost): `core:lod_show` 0 hides them too (kept, not drawn), to measure their cost.
@@ -3585,6 +3634,19 @@ impl Lod {
             );
         }
         render.release_empty_pages(gpu);
+        // chiacraft (memory-leaks, 12-06): the mesh pool's pages, the process's memory and the far tiles'
+        // bookkeeping every 10 s, to see them level off on a long flight (`release_empty_pages`, `trim_asked`).
+        if self.pool_logged.is_none_or(|t| t.elapsed().as_secs() >= 10) {
+            self.pool_logged = Some(Instant::now());
+            let ((faces, faces_empty), (quads, quads_empty)) = render.mesh_pages();
+            log::info!(
+                "memory: process {}, mesh pool face pages {faces} ({faces_empty} empty), quad pages {quads} ({quads_empty} empty); far tiles asked {}, made_cells {}, ready {}",
+                crate::diag::size(crate::diag::memory()),
+                self.asked.len(),
+                self.made_cells.len(),
+                self.ready.len()
+            );
+        }
     }
 
     fn memory_pressure(&mut self, key: TileKey, mut remove: impl FnMut(TileKey)) {
@@ -3937,6 +3999,36 @@ impl Lod {
 
     /// chiacraft (lod-ab, testkit): whether the cubes show column `col`'s ground (the mask's part 0).
     /// chiacraft (lod-ab, 11-29): whether the cubes show the ground of every column under `key`.
+    /// Whether `key` is made in merged cells now: past the cubes' reach (`wants_cells`), or a
+    /// coarse tile within it whose ground the cubes don't show yet (`stand_in`).
+    fn cells_for(&self, key: TileKey, near: (IVec2, i32)) -> bool {
+        wants_cells(key, near) || key.level >= 2 && merge_on() && stand_in() && !self.cubes_cover(key)
+    }
+
+    /// chiacraft (load-priority): stand-in tiles (whole cells within the cubes' reach) whose ground
+    /// the cubes now show go at once and are made again one-column; the cubes stand in front.
+    fn swap_stand_ins(&mut self, render: &mut super::world_render::WorldRenderer) {
+        let near = self.near;
+        let done: Vec<TileKey> = self
+            .made_cells
+            .iter()
+            .filter(|&(&key, &cells)| cells && !wants_cells(key, near) && self.cubes_cover(key))
+            .map(|(&key, _)| key)
+            .collect();
+        for key in done {
+            self.made_cells.remove(&key);
+            if self.ready.remove(&key).is_some() {
+                render.remove_lod(key);
+                self.dirty = true;
+                self.churn[5] += 1;
+            }
+            if self.ready.contains_key(&key) || self.pending.contains(&key) || self.wanted.contains(&key) {
+                self.churn[4] += u32::from(self.stale.insert(key));
+                self.dirty = true;
+            }
+        }
+    }
+
     fn cubes_cover(&self, key: TileKey) -> bool {
         let (o, s) = (key.origin(), key.size());
         let (a, b) =
@@ -4024,62 +4116,10 @@ impl Lod {
 
     /// Every possible ground-mask lookup for this tile, including the neighbor across a wall,
     /// resolves to a shown cube. Partial coverage is still tested per pixel.
+    /// chiacraft (12-06): only upstream's test calls it; the draw uses `covered_columns` on its copy.
+    #[cfg(test)]
     pub(super) fn ground_covered(&self, key: TileKey, heights: (i32, i32), spill: i32, camera: IVec3) -> bool {
-        let center = IVec2::new(camera.x, camera.z);
-        if self.mask.is_empty() || self.center != center || heights.0 < i32::from(i16::MIN) || heights.1 > i32::from(i16::MAX) {
-            return false;
-        }
-        let origin = key.origin().as_i64vec2();
-        let lo = origin - i64::from(spill);
-        let hi = origin + i64::from(key.size()) + i64::from(spill);
-        let magnitude = lo
-            .abs()
-            .max(hi.abs())
-            .max_element()
-            .max(i64::from(heights.0).abs())
-            .max(i64::from(heights.1).abs());
-        // Packed box edges, the quarter-block wall offset, and interpolation in world-space f32.
-        let margin = 2 * i64::from(key.scale()) + (magnitude as f64 * 4.0 * f64::from(f32::EPSILON)).ceil() as i64;
-        if magnitude + margin + i64::from(lod_face::DETAIL_PAD) > i64::from(i32::MAX) {
-            return false;
-        }
-        let first = ((lo - margin) >> 4u32).as_ivec2();
-        let last = ((hi + margin) >> 4u32).as_ivec2();
-        if (first - center)
-            .abs()
-            .max((last - center).abs())
-            .max_element()
-            > self.half
-        {
-            return false;
-        }
-        let width = 2 * self.half + 1;
-        let header = 2 * (width as usize * width as usize).div_ceil(32);
-        let base_y = self.mask[header] as i32;
-        let stride = self.mask[header + 1] as usize;
-        let bottom = ((i64::from(heights.0) - margin) >> 4) as i32 - base_y;
-        let top = ((i64::from(heights.1) + margin) >> 4) as i32 - base_y;
-        if bottom < 0 || top < bottom || top as usize / 32 >= stride {
-            return false;
-        }
-        for z in first.y..=last.y {
-            for x in first.x..=last.x {
-                let i = (z.rem_euclid(width) * width + x.rem_euclid(width)) as usize;
-                if self.mask[i / 32] & (1 << (i % 32)) == 0 {
-                    return false;
-                }
-                let column = header + 2 + i * stride;
-                for word in bottom / 32..=top / 32 {
-                    let from = (bottom - word * 32).max(0);
-                    let to = (top - word * 32).min(31);
-                    let needed = (u32::MAX << from) & (u32::MAX >> (31 - to));
-                    if self.mask[column + word as usize] & needed != needed {
-                        return false;
-                    }
-                }
-            }
-        }
-        true
+        covered_columns(&self.mask, self.center, self.half, key, heights, spill, camera).is_some()
     }
 
     /// Keeps the mask of columns shown by cubes current: columns that changed, and the ones
@@ -4267,6 +4307,28 @@ impl Lod {
                 .floor()
                 .max(0.0) as i32
         };
+        // chiacraft (coarsepatch, 12-06, debug): `core:hole_log`, the nearest columns still missing.
+        if nearest_missing != i32::MAX && super::world::ClientWorld::hole_log() {
+            static LAST: std::sync::Mutex<Option<Instant>> = std::sync::Mutex::new(None);
+            let mut last = LAST.lock().unwrap();
+            if last.is_none_or(|t| t.elapsed().as_secs() >= 5) {
+                *last = Some(Instant::now());
+                let mut missing: Vec<(i32, IVec2)> = Vec::new();
+                for z in -r..=r {
+                    for x in -r..=r {
+                        let i = slot(center + IVec2::new(x, z));
+                        if x * x + z * z <= r * r && self.mask[i / 32] >> (i % 32) & 1 == 0 {
+                            missing.push((x * x + z * z, center + IVec2::new(x, z)));
+                        }
+                    }
+                }
+                missing.sort_unstable_by_key(|m| m.0);
+                log::info!("lod holes: {} of {inside_disc} disc columns not shown, centre {center}", missing.len());
+                for (_, col) in missing.iter().take(8) {
+                    log::info!("lod hole: col {} {}{}", col.x, col.y, world.hole_report(*col));
+                }
+            }
+        }
         let share = shown as f32 / inside_disc.max(1) as f32;
         if self.hide_covered && share < 0.6 || !self.hide_covered && share >= 0.9 {
             self.hide_covered = !self.hide_covered;
@@ -4304,8 +4366,16 @@ impl Lod {
                 );
             }
             render.set_lod_mask(gpu, &self.mask);
+            render.lod_mask_cpu.0.clone_from(&self.mask);
         } else if fades_changed {
             render.set_lod_mask_from(gpu, fades_at, &self.mask[fades_at..]);
+            render.lod_mask_cpu.0.clone_from(&self.mask);
+        }
+        // chiacraft (far ground cull, 12-06): the copy `WorldRenderer::draw` reads is the mask just
+        // uploaded, and where it is centred (`covered_columns` asks for the camera's column).
+        if render.lod_mask_cpu.1 != (self.center, self.half) {
+            render.lod_mask_cpu.0.clone_from(&self.mask);
+            render.lod_mask_cpu.1 = (self.center, self.half);
         }
     }
 
@@ -4652,7 +4722,7 @@ impl Lod {
             }
             let (dim, seed) = (self.dim, self.seed);
             let (done, terrain, columns) = (self.done.0.clone(), terrain.clone(), columns.cloned());
-            let cells = wants_cells(key, self.near);
+            let cells = self.cells_for(key, self.near);
             self.made_cells.insert(key, cells);
             let crowns = cells && merge::crowns_on();
             let merged = cells.then(|| (self.merged.clone(), self.columns_version));
@@ -4725,6 +4795,7 @@ impl Lod {
         }
         self.stale
             .retain(|k| self.ready.contains_key(k) || self.pending.contains(k));
+        self.trim_asked();
         if self.churn.iter().any(|&n| n > 0)
             && self
                 .churn_logged
@@ -4905,6 +4976,76 @@ fn tile_columns(
         });
     }
     (columns, hash.finish())
+}
+
+/// chiacraft (far ground cull, 12-06): `Lod::ground_covered` on a copy of the mask (`WorldRenderer`'s
+/// `lod_mask_cpu`), with the columns it checked (first, last) and its margin in blocks: upstream's
+/// body, unchanged but for returning those.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn covered_columns(
+    mask: &[u32],
+    mask_center: IVec2,
+    mask_half: i32,
+    key: TileKey,
+    heights: (i32, i32),
+    spill: i32,
+    camera: IVec3,
+) -> Option<(IVec2, IVec2, i64)> {
+    let center = IVec2::new(camera.x, camera.z);
+    if mask.is_empty() || mask_center != center || heights.0 < i32::from(i16::MIN) || heights.1 > i32::from(i16::MAX) {
+        return None;
+    }
+    let origin = key.origin().as_i64vec2();
+    let lo = origin - i64::from(spill);
+    let hi = origin + i64::from(key.size()) + i64::from(spill);
+    let magnitude = lo
+        .abs()
+        .max(hi.abs())
+        .max_element()
+        .max(i64::from(heights.0).abs())
+        .max(i64::from(heights.1).abs());
+    // Packed box edges, the quarter-block wall offset, and interpolation in world-space f32.
+    let margin = 2 * i64::from(key.scale()) + (magnitude as f64 * 4.0 * f64::from(f32::EPSILON)).ceil() as i64;
+    if magnitude + margin + i64::from(lod_face::DETAIL_PAD) > i64::from(i32::MAX) {
+        return None;
+    }
+    let first = ((lo - margin) >> 4u32).as_ivec2();
+    let last = ((hi + margin) >> 4u32).as_ivec2();
+    if (first - center)
+        .abs()
+        .max((last - center).abs())
+        .max_element()
+        > mask_half
+    {
+        return None;
+    }
+    let width = 2 * mask_half + 1;
+    let header = 2 * (width as usize * width as usize).div_ceil(32);
+    let base_y = mask[header] as i32;
+    let stride = mask[header + 1] as usize;
+    let bottom = ((i64::from(heights.0) - margin) >> 4) as i32 - base_y;
+    let top = ((i64::from(heights.1) + margin) >> 4) as i32 - base_y;
+    if bottom < 0 || top < bottom || top as usize / 32 >= stride {
+        return None;
+    }
+    for z in first.y..=last.y {
+        for x in first.x..=last.x {
+            let i = (z.rem_euclid(width) * width + x.rem_euclid(width)) as usize;
+            if mask[i / 32] & (1 << (i % 32)) == 0 {
+                return None;
+            }
+            let column = header + 2 + i * stride;
+            for word in bottom / 32..=top / 32 {
+                let from = (bottom - word * 32).max(0);
+                let to = (top - word * 32).min(31);
+                let needed = (u32::MAX << from) & (u32::MAX >> (31 - to));
+                if mask[column + word as usize] & needed != needed {
+                    return None;
+                }
+            }
+        }
+    }
+    Some((first, last, margin))
 }
 
 #[cfg(test)]

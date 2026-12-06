@@ -599,7 +599,7 @@ fn run_light_jobs(
                         LightJob::New(cp, open) => lighter.light_new(cp, open),
                     }
                 }
-                let changed = std::mem::take(&mut lighter.changed);
+                let changed = lighter.finish().0;
                 (map.own, changed)
             })
             .collect();
