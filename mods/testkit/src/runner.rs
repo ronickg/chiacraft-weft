@@ -78,7 +78,7 @@ pub fn leg_start(name: &str) {
     LEG_FRAMES.with(|l| *l.borrow_mut() = Some((name.to_string(), Instant::now(), Vec::new())));
 }
 
-/// Ends the leg: its frames' median, p99 and worst, and how many took over 33 ms (Ronald via
+/// Ends the leg: its frames' median, p95, p99 and worst, and how many took over 33 ms (Ronald via
 /// Manager 11-29: frame spikes in flight are glitches too).
 pub fn leg_stop() {
     let Some((name, _, mut ms)) = LEG_FRAMES.with(|l| l.borrow_mut().take()) else { return };
@@ -89,9 +89,10 @@ pub fn leg_stop() {
     ms.sort_by(f32::total_cmp);
     let at = |q: f32| ms[((ms.len() - 1) as f32 * q).round() as usize];
     weft_sdk::info!(
-        "script: leg {name} frames: {} frames, median {:.2} ms, p99 {:.2} ms, worst {:.2} ms, {over} over 33 ms",
+        "script: leg {name} frames: {} frames, median {:.2} ms, p95 {:.2} ms, p99 {:.2} ms, worst {:.2} ms, {over} over 33 ms",
         ms.len(),
         at(0.5),
+        at(0.95),
         at(0.99),
         ms[ms.len() - 1]
     );
