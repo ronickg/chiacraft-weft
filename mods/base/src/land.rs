@@ -952,11 +952,16 @@ impl LandmarksNear {
 fn landmarks_column(f: &weft_sdk::noise::fixed::Fields, seed: u64, dimension: u32, ox: i32, oz: i32) -> std::sync::Arc<LandmarksNear> {
     static NEAR: ColumnKept<std::sync::Arc<LandmarksNear>> = column_kept();
     kept(&NEAR, (seed, dimension, ox, oz), || {
-        std::sync::Arc::new(LandmarksNear {
-            arches: l::landmarks::arches_near(f, ox + 8, oz + 8, 9),
-            meteorites: l::crater_meteorites(f, ox + 8, oz + 8, 8 + (l::CRATER_RADIUS.1 as f64 * l::CRATER_METEORITE_SPREAD) as i32 + 1),
-            falls: l::landmarks::waterfalls_near(f, ox + 8, oz + 8, 9),
-        })
+        static LAP: deco_lap::Stats = deco_lap::Stats::new("landmarks made", &["start", "arches", "meteorites", "falls"]);
+        let mut lap = deco_lap::Lap::new(DECO_LAP.get(), &LAP);
+        lap.enter(1);
+        let arches = l::landmarks::arches_near(f, ox + 8, oz + 8, 9);
+        lap.enter(2);
+        let meteorites = l::crater_meteorites(f, ox + 8, oz + 8, 8 + (l::CRATER_RADIUS.1 as f64 * l::CRATER_METEORITE_SPREAD) as i32 + 1);
+        lap.enter(3);
+        let falls = l::landmarks::waterfalls_near(f, ox + 8, oz + 8, 9);
+        lap.enter(0);
+        std::sync::Arc::new(LandmarksNear { arches, meteorites, falls })
     })
 }
 
