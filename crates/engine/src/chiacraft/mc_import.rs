@@ -574,7 +574,10 @@ pub fn maybe_import(meta: &mut WorldMeta, c: &Content) {
                 chunks.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             }
             // Its far runs written and let go (memory-cuts): one thread a region, so all its cubes are in.
-            storage.lock().unwrap().finish_imported_region(c, dim as u32, IVec2::new(*rx, *rz));
+            storage
+                .lock()
+                .unwrap()
+                .finish_imported_region(c, dim as u32, IVec2::new(*rx, *rz));
         });
     }
     let chunks = chunks.into_inner();

@@ -1042,7 +1042,8 @@ impl Storage {
         self.lod[dim as usize].finish_imported_region(&self.dim_dirs[dim as usize], r, &mut |s| ids.world_id(c, s));
         let (lo, hi) = (r * 32, r * 32 + IVec2::splat(32));
         let inside = |p: IVec3| p.x >= lo.x && p.x < hi.x && p.z >= lo.y && p.z < hi.y;
-        self.last_written.retain(|&(d, p), _| d != dim || !inside(p));
+        self.last_written
+            .retain(|&(d, p), _| d != dim || !inside(p));
         // Store regions (`REGION` cubes a side) wholly inside it: closed.
         let per = 32 / REGION;
         self.regions.retain(|&(d, q), f| {
