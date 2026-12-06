@@ -45,6 +45,9 @@ pub struct Space {
     /// Cubes whose light changed this tick, sent whole.
     pub resend: Vec<(IVec3, Arc<Cube>)>,
     pub(super) light_dirty: FxHashSet<IVec3>,
+    /// chiacraft (light-load): cubes not loaded that light taken back would have reached
+    /// (`Lighter::missed`): lit afresh when they load (`Storage::light_stale`).
+    pub(super) light_missed: FxHashSet<IVec3>,
     /// Cubes changed since the last save. Untouched cubes are never written (regenerating is cheaper).
     pub modified: FxHashSet<IVec3>,
     /// Cubes with block changes since players' sight was last brought up to date (lines of
@@ -410,8 +413,9 @@ impl Space {
 
     pub(super) fn relight_at(&mut self, c: &Content, sky_light: bool, pos: IVec3, old: Option<u32>) {
         let sky = Sky::local(self.finite, sky_light);
-        self.light_dirty
-            .extend(light::relight(&mut Cubes(&mut self.cubes), c, sky, &self.body_light, pos, old));
+        let relit = light::relight_tracked(&mut Cubes(&mut self.cubes), c, sky, &self.body_light, pos, old, false);
+        self.light_dirty.extend(relit.changed);
+        self.light_missed.extend(relit.missed);
     }
 
     pub(super) fn queue_cell(&mut self, pos: IVec3) {

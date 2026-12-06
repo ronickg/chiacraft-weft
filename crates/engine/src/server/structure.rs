@@ -1662,7 +1662,7 @@ impl Dim {
         if !lights.is_empty() {
             self.space.body_lights.insert(id, lights);
         }
-        let Space { cubes, body_light, body_lights, body_light_changes, light_dirty, .. } = &mut *self.space;
+        let Space { cubes, body_light, body_lights, body_light_changes, light_dirty, light_missed, .. } = &mut *self.space;
         let mut changed = Vec::new();
         for &cell in &touched {
             let all = body_lights
@@ -1687,6 +1687,7 @@ impl Dim {
             lighter.source_changed(cell);
         }
         let changed = std::mem::take(&mut lighter.changed);
+        light_missed.extend(std::mem::take(&mut lighter.missed));
         light_dirty.extend(changed);
     }
 

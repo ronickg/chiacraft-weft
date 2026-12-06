@@ -125,8 +125,33 @@ pub fn relight<M: CubeMap>(
     pos: IVec3,
     old: Option<u32>,
 ) -> Vec<IVec3> {
+    relight_tracked(map, c, sky, glow, pos, old, false).changed
+}
+
+/// chiacraft (light-load): what a relight changed.
+#[derive(Default)]
+pub struct Relit {
+    /// Cubes whose light changed.
+    pub changed: Vec<IVec3>,
+    /// Cubes not loaded that light taken back would have reached (`Lighter::missed`).
+    pub missed: Vec<IVec3>,
+    /// With `cells`: every cell whose light changed (repeats possible), for sending only those.
+    pub cells: Vec<IVec3>,
+}
+
+/// `relight`, also telling the cubes it missed and, with `cells`, each cell it changed.
+pub fn relight_tracked<M: CubeMap>(
+    map: &mut M,
+    c: &crate::content::Content,
+    sky: Sky,
+    glow: &rustc_hash::FxHashMap<IVec3, [u8; 3]>,
+    pos: IVec3,
+    old: Option<u32>,
+    cells: bool,
+) -> Relit {
     let mut lighter = Lighter::new(map, c, !matches!(sky, Sky::Dark)).with_extra(glow);
     lighter.open_sky = matches!(sky, Sky::Open);
+    lighter.cells = cells.then(Vec::new);
     match old {
         Some(old) => lighter.block_changed(pos, old),
         None => {
@@ -137,7 +162,11 @@ pub fn relight<M: CubeMap>(
             }
         }
     }
-    lighter.changed.into_iter().collect()
+    Relit {
+        changed: lighter.changed.into_iter().collect(),
+        missed: lighter.missed.into_iter().collect(),
+        cells: lighter.cells.unwrap_or_default(),
+    }
 }
 
 fn ch(v: u32, c: usize) -> u8 {
@@ -156,6 +185,11 @@ pub struct Lighter<'a, M: CubeMap> {
     open_sky: bool,
     /// Cubes whose light changed, the caller resends them.
     pub changed: FxHashSet<IVec3>,
+    /// chiacraft (light-load): cubes not here that light being taken back would have reached: their
+    /// saved light may hold some of it, so they are lit afresh when they load (`Storage::light_stale`).
+    pub missed: FxHashSet<IVec3>,
+    /// chiacraft (light-load): when kept, every cell written (`relight_tracked`).
+    pub cells: Option<Vec<IVec3>>,
     add: VecDeque<(IVec3, u8)>,
     remove: VecDeque<(IVec3, u8)>,
     /// Last cube looked up. A flood fill stays inside one cube most of the time, so this saves
@@ -180,6 +214,8 @@ impl<'a, M: CubeMap> Lighter<'a, M> {
             sky,
             open_sky: false,
             changed: FxHashSet::default(),
+            missed: FxHashSet::default(),
+            cells: None,
             add: VecDeque::new(),
             remove: VecDeque::new(),
             cache: Cell::new((IVec3::MAX, std::ptr::null())),
@@ -230,6 +266,9 @@ impl<'a, M: CubeMap> Lighter<'a, M> {
             let Some(cube) = self.map.cube_mut(cp) else { return false };
             cube.set_light(i, new);
             self.cache.set((cp, cube as *const Cube));
+            if let Some(cells) = &mut self.cells {
+                cells.push(p);
+            }
             if cp != self.last_changed {
                 self.last_changed = cp;
                 self.changed.insert(cp);
@@ -291,7 +330,13 @@ impl<'a, M: CubeMap> Lighter<'a, M> {
         while let Some((p, v)) = self.remove.pop_front() {
             for (d, dir) in DIRS.iter().enumerate() {
                 let n = p + *dir;
-                let Some(nl) = self.get(n, c) else { continue };
+                let Some(nl) = self.get(n, c) else {
+                    // Light that reached a cube not here may have come from what is gone now.
+                    if v > 1 {
+                        self.missed.insert(n >> 4);
+                    }
+                    continue;
+                };
                 if nl == 0 {
                     continue;
                 }
@@ -422,6 +467,19 @@ impl<'a, M: CubeMap> Lighter<'a, M> {
     /// light in from loaded neighbors and pushes its own out to them. The caller checked that
     /// the cube above gives full sky (or is open), so the inside light needs no redo.
     pub fn light_prelit(&mut self, cp: IVec3) {
+        self.join(cp, false);
+    }
+
+    /// chiacraft (light-load): finishes a cube loaded with the light it was saved with (the server's,
+    /// whole: its sky from above included), as `light_prelit` does one lit on its own, except that
+    /// sky may also come from the cube above and go up into it: whatever came while it was away is
+    /// pulled in, whatever it gives is pushed out. Light that left while it was away is not in it:
+    /// such a cube is lit afresh instead (`Lighter::missed`, area edits near it).
+    pub fn light_saved(&mut self, cp: IVec3) {
+        self.join(cp, true);
+    }
+
+    fn join(&mut self, cp: IVec3, saved: bool) {
         crate::diag::LIGHT_CUBES.add(1);
         self.cache.set((IVec3::MAX, std::ptr::null()));
         self.changed.insert(cp);
@@ -438,7 +496,7 @@ impl<'a, M: CubeMap> Lighter<'a, M> {
         let uniform = cube.uniform_light();
         for &c in self.channels() {
             // Sky from above is already in; from below and the sides it may still come.
-            let dirs: &[usize] = if c == SKY { &[0, 1, 2, 4, 5] } else { &[0, 1, 2, 3, 4, 5] };
+            let dirs: &[usize] = if c == SKY && !saved { &[0, 1, 2, 4, 5] } else { &[0, 1, 2, 3, 4, 5] };
             if !(c == SKY && uniform.is_some_and(|l| ch(l, SKY) == SKY_FULL)) {
                 self.seed_from_neighbors(cp, c, dirs);
             }
@@ -448,7 +506,7 @@ impl<'a, M: CubeMap> Lighter<'a, M> {
                 continue;
             }
             for d in 0..6 {
-                if c == SKY && d == 3 {
+                if c == SKY && d == 3 && !saved {
                     continue;
                 }
                 let n = cp + DIRS[d];
