@@ -575,7 +575,7 @@ pub static LOOK_RAIN_CLOUD_SUN: Config<f32> = Config::named("look_rain_cloud_sun
 pub static LOOK_RAIN_AIR_SUN: Config<f32> = Config::named("look_rain_air_sun");
 /// The clouds' many-times-scattered sun in full rain, as a multiple (0 as made). Look.wgsl `RAIN_CLOUD_MULTI`.
 pub static LOOK_RAIN_CLOUD_MULTI: Config<f32> = Config::named("look_rain_cloud_multi");
-/// The land's moonlight as a multiple (0 as made, 1x). Look.wgsl `OPT_LAND_MOON_K`.
+/// The land's moonlight as a multiple (0 as made: x3; 1 Bliss's). Look.wgsl `OPT_LAND_MOON_K`.
 pub static LOOK_LAND_MOON: Config<f32> = Config::named("look_land_moon");
 /// The cloud shadow read from its once-a-frame map of each layer's plane where the land is lit from the
 /// physical sky (cloud-cost, 12-04: the same values, three taps for ~130 hashes a pixel and a fog step);
