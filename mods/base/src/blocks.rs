@@ -1543,6 +1543,8 @@ pub use weft_sdk::shapes::{TORCH_FACINGS, stick_faces, torch_state};
 pub const FLAME_TAG: &str = "flame";
 /// The torch's drawn flame (`shaders/block/flame.wgsl`): its shape and colour on clear planes.
 pub static FLAME_SHADER: Shader = Shader::named("flame");
+/// The soul torch's flame (`shaders/block/soul_flame.wgsl`): the same flame in soul fire's colours.
+pub static SOUL_FLAME_SHADER: Shader = Shader::named("soul_flame");
 /// The fire blocks' own art flickering (`shaders/block/flame_glow.wgsl`): campfires, fire, lanterns.
 pub static FLAME_GLOW: Shader = Shader::named("flame_glow");
 /// The planes' texture: clear (the shader draws the flame; with the pack off, none shows).
