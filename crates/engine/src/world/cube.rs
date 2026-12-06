@@ -97,6 +97,60 @@ fn compact_on() -> bool {
     crate::config::by_name("core:light_compact").is_none_or(|id| crate::config::get(id) != 0.0)
 }
 
+/// A cube's biomes, one per column. Equal arrays are one shared copy (FerriteCore's method:
+/// keep one copy of data that is the same across instances): every cube of a column above its
+/// caves, and most cave cubes, carry the same 512 bytes.
+pub type Biomes = std::sync::Arc<[u16; 256]>;
+
+/// The shared copy of `b` while `core:biome_share` is on (any live equal array, else a new
+/// one); off, a fresh copy per cube as upstream.
+pub fn share_biomes(b: &[u16; 256]) -> Biomes {
+    use std::hash::{BuildHasher, Hasher};
+    use std::sync::{Arc, Mutex, Weak};
+    type Shard = Mutex<(rustc_hash::FxHashMap<u64, Vec<Weak<[u16; 256]>>>, usize)>;
+    static SHARDS: std::sync::OnceLock<Vec<Shard>> = std::sync::OnceLock::new();
+    if !crate::config::by_name("core:biome_share").is_none_or(|id| crate::config::get(id) != 0.0) {
+        return Arc::new(*b);
+    }
+    let mut h = rustc_hash::FxBuildHasher.build_hasher();
+    for w in b.chunks_exact(4) {
+        h.write_u64(u64::from(w[0]) | u64::from(w[1]) << 16 | u64::from(w[2]) << 32 | u64::from(w[3]) << 48);
+    }
+    let key = h.finish();
+    let shards = SHARDS.get_or_init(|| (0..16).map(|_| Mutex::new(Default::default())).collect());
+    let mut shard = shards[(key >> 60) as usize].lock().unwrap();
+    let (map, next_prune) = &mut *shard;
+    let list = map.entry(key).or_default();
+    for w in list.iter() {
+        if let Some(a) = w.upgrade() {
+            if *a == *b {
+                return a;
+            }
+        }
+    }
+    let a = Arc::new(*b);
+    list.retain(|w| w.strong_count() > 0);
+    list.push(Arc::downgrade(&a));
+    // Arrays no cube holds any more go when the table has doubled since it was last swept.
+    if map.len() > *next_prune {
+        map.retain(|_, l| {
+            l.retain(|w| w.strong_count() > 0);
+            !l.is_empty()
+        });
+        *next_prune = map.len() * 2 + 1024;
+    }
+    a
+}
+
+/// Changes `b` through `f` and shares the result again.
+pub fn edit_biomes(b: &mut Biomes, f: impl FnOnce(&mut [u16; 256])) {
+    let mut v = **b;
+    f(&mut v);
+    if v != **b {
+        *b = share_biomes(&v);
+    }
+}
+
 /// `v` in four bits a channel, when every channel is 0..15.
 #[inline]
 fn pack16(v: u32) -> Option<u16> {
@@ -174,10 +228,13 @@ impl Light {
 
 /// How many cubes hold their light in each form (uniform, sky, nibbles, full) and the bytes it
 /// takes, for the `light memory` log line.
-#[derive(Default, Clone, Copy, Debug)]
+#[derive(Default, Clone, Debug)]
 pub struct LightCensus {
     pub forms: [u32; 4],
     pub bytes: usize,
+    /// Cubes with biomes, and the distinct arrays they hold (by address).
+    pub biome_cubes: u32,
+    pub biome_arrays: rustc_hash::FxHashSet<usize>,
 }
 
 impl LightCensus {
@@ -190,6 +247,10 @@ impl LightCensus {
         };
         self.forms[k] += 1;
         self.bytes += c.light.bytes();
+        if let Some(b) = &c.biomes {
+            self.biome_cubes += 1;
+            self.biome_arrays.insert(std::sync::Arc::as_ptr(b) as usize);
+        }
     }
     /// What the same cubes took before light-compact: 16 KiB each but the uniform ones.
     pub fn wide_bytes(&self) -> usize {
@@ -206,7 +267,7 @@ pub struct Cube {
     extras: std::collections::BTreeMap<u16, CellLayout>,
     shape_light: std::sync::OnceLock<rustc_hash::FxHashMap<u16, crate::content::Tight>>,
     light: Light,
-    pub biomes: Option<Box<[u16; 256]>>,
+    pub biomes: Option<Biomes>,
     /// World time it was simulated to when it was last unloaded (0: never), for growth to catch
     /// up on.
     pub ticked: u64,
@@ -731,11 +792,11 @@ impl Cube {
         };
         let flags = r.take(1)?[0];
         let biomes = if flags & 1 != 0 {
-            let mut b = Box::new([0u16; 256]);
+            let mut b = [0u16; 256];
             for (d, c) in b.iter_mut().zip(r.take(512)?.chunks_exact(2)) {
                 *d = u16::from_le_bytes([c[0], c[1]]);
             }
-            Some(b)
+            Some(share_biomes(&b))
         } else {
             None
         };

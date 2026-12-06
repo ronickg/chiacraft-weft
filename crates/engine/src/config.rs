@@ -1188,6 +1188,9 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
         // 2 KiB, four bits a channel 8 KiB) instead of 32 bits a block (16 KiB); off: 32-bit words
         // as upstream (`world::cube::Light`), for new light from then on.
         number("core:light_compact", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
+        // chiacraft (light-compact, 12-06, no page): cubes with equal biome arrays share one copy
+        // (`world::cube::share_biomes`, FerriteCore's dedup); off: a copy per cube as upstream.
+        number("core:biome_share", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
         // chiacraft (near cubes, 11-30, no page): each near cube's time from asked to shown by stage,
         // and the near pools' busy time, every 5 s on the `load` channel (`client::cube_times`), live.
         number("core:load_times", ck::BOOL, 0.0, 0.0, 1.0, 0.0),

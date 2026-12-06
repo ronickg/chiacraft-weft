@@ -251,7 +251,7 @@ impl LiquidSampler<'_> {
 /// Biomes of a block column, taken from the first of its cubes that has them; cubes store none
 /// when every biome is 0.
 struct Column {
-    biomes: Option<Box<[u16; 256]>>,
+    biomes: Option<crate::world::cube::Biomes>,
     cubes: u32,
 }
 
@@ -285,9 +285,14 @@ impl ClientWorld {
         for slot in self.cubes.values() {
             c.add(&slot.cube);
         }
+        // The columns' biomes (tints, rain) count too: before biome-share each was its own copy.
+        for b in self.columns.values().filter_map(|col| col.biomes.as_ref()) {
+            c.biome_cubes += 1;
+            c.biome_arrays.insert(std::sync::Arc::as_ptr(b) as usize);
+        }
         let mib = |b: usize| b as f64 / (1024.0 * 1024.0);
         log::info!(
-            "light memory: {} cubes (uniform {}, sky {}, nibbles {}, full {}), light {:.1} MiB (32-bit words: {:.1} MiB)",
+            "light memory: {} cubes (uniform {}, sky {}, nibbles {}, full {}), light {:.1} MiB (32-bit words: {:.1} MiB); biomes {:.2} MiB in {} arrays (a copy each: {:.2} MiB)",
             self.cubes.len(),
             c.forms[0],
             c.forms[1],
@@ -295,6 +300,9 @@ impl ClientWorld {
             c.forms[3],
             mib(c.bytes),
             mib(c.wide_bytes()),
+            mib(c.biome_arrays.len() * 512),
+            c.biome_arrays.len(),
+            mib(c.biome_cubes as usize * 512),
         );
     }
 

@@ -393,7 +393,7 @@ pub fn finish_split(
         Cube::from_states(blocks.as_slice().try_into().unwrap())
     };
     if biomes.iter().any(|&b| b != 0) {
-        cube.biomes = Some(Box::new(biomes));
+        cube.biomes = Some(crate::world::cube::share_biomes(&biomes));
     }
     for (i, layout) in generated.layouts.drain() {
         cube.set_layout(i, layout);
