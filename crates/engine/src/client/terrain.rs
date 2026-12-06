@@ -624,6 +624,11 @@ struct Terrain {
     /// chiacraft (gpu-land): the landform made on the GPU (`terrain_gpu::describe_with`), whose
     /// tables each cube column's jobs carry.
     gpu_land: Option<usize>,
+    /// chiacraft (compiled-terrain, 12-06): `terrain_gpu::land_ready` when `gpu_custom` and
+    /// `gpu_land` were described; they are described again once it changes (a cold start's GPU
+    /// terrain, deferred while its pipelines compile, turns its landform on later: jobs described
+    /// without it gave the shader the wrong layout, about a quarter of the cubes differing).
+    gpu_land_ready: bool,
     vis: crate::server::visibility::Visibility,
     /// Which faces of each cube see each other, for `vis`; cubes changed since go into
     /// `edited`, and the fill looks at them again.
@@ -696,6 +701,7 @@ impl Terrain {
             gpu: None,
             gpu_custom: None,
             gpu_land: None,
+            gpu_land_ready: false,
             vis: crate::server::visibility::Visibility::new(),
             conn: FxHashMap::default(),
             edited: Vec::new(),
@@ -820,9 +826,7 @@ impl Terrain {
                     ..Terrain::new(self.pending.clone(), self.gen_tx.clone())
                 };
                 (self.dim, self.seed, self.active) = (dim, seed, true);
-                let described = super::terrain_gpu::describe_with(c, dim, seed, super::terrain_gpu::gpu_land_on());
-                self.gpu_land = described.as_ref().and_then(|d| d.2);
-                self.gpu_custom = described.map(|(_, custom, _)| Arc::new(custom));
+                self.describe_gpu();
                 self.view.radius = 0;
             }
             In::View { center, radius } => self.set_view(center, radius),
@@ -1349,8 +1353,21 @@ impl Terrain {
         crate::diag::terrain_part(8, &mut t);
     }
 
+    /// chiacraft (compiled-terrain, 12-06): `gpu_custom` and `gpu_land` for this dimension, as the
+    /// GPU terrain describes it now (`terrain_gpu::land_ready`).
+    fn describe_gpu(&mut self) {
+        self.gpu_land_ready = super::terrain_gpu::land_ready();
+        let described = super::terrain_gpu::describe_with(content(), self.dim, self.seed, super::terrain_gpu::gpu_land_on());
+        self.gpu_land = described.as_ref().and_then(|d| d.2);
+        self.gpu_custom = described.map(|(_, custom, _)| Arc::new(custom));
+    }
+
     /// Has the cubes `list` of one cube column made: on the GPU when it can, else on a worker.
     fn ask_column(&mut self, list: Vec<IVec3>) {
+        // chiacraft (compiled-terrain, 12-06): described again once the GPU landform came on.
+        if self.gpu_land_ready != super::terrain_gpu::land_ready() {
+            self.describe_gpu();
+        }
         let c = content();
         let (tx, epoch, dim, seed, edits) = (self.gen_tx.clone(), self.epoch, self.dim, self.seed, self.edits.clone());
         let def = &c.dims[dim as usize];
