@@ -1397,6 +1397,10 @@ fn mesh(
             if surface != 0 && top_y > y {
                 let (tex, tint) = face_of(surface, 3);
                 let part = if c.states[surface as usize].layer == weft_abi::RenderLayer::Translucent { SURFACE } else { ALWAYS };
+                // chiacraft (farwater-depth, 12-06): a see-through sea's depth over its ground, 1..15
+                // blocks, in the AO byte its flat top has no use for (`vs_lod` reads it back for
+                // `fs_lod_surface`): the bed under it lit as the water leaves it, as near water's.
+                let ao = if part == SURFACE { (top_y - y).clamp(1, 15) as u32 } else { 0xFF };
                 faces.push(Face {
                     dir: 3,
                     at: [i * s, top_y, j * s],
@@ -1404,7 +1408,7 @@ fn mesh(
                     tex,
                     tint,
                     biome,
-                    ao: 0xFF,
+                    ao,
                     light,
                     part,
                     cover: None,
@@ -1843,7 +1847,7 @@ fn merged_along(mut faces: Vec<Face>, along: impl Fn(&Face) -> Option<usize>) ->
             let mut a_size = last.size;
             a_size[a] = f.size[a];
             let alike = Face { at: f_pos, ..f } == Face { at: a_pos, size: a_size, ..*last };
-            if alike && last.at[a] + last.size[a] == f.at[a] && stretches(f.dir, f.ao, a) {
+            if alike && last.at[a] + last.size[a] == f.at[a] && (f.part == SURFACE || stretches(f.dir, f.ao, a)) {
                 last.size[a] += f.size[a];
                 continue;
             }

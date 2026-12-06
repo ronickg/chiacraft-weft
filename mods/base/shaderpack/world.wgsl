@@ -3091,7 +3091,10 @@ fn lod_vertex(vi: u32, ii: u32, cut: bool) -> VOut {
     let fine_cell = cell_leaves && ((data >> LOD_DRAW_FINE_SHIFT) & 1u) != 0u;
     // Vanilla's corner shade on the ground's box faces (`lod_ao`; after upstream Weft f69243fd),
     // the quad split along its lighter diagonal, as the cubes'.
-    let a = select(lod_ao(w3), vec4(3u), grass_wall || cover);
+    // chiacraft (farwater-depth, 12-06): a see-through sea's top carries its depth (1..15) in the
+    // AO byte (the engine's `lod.rs`), not corner shade.
+    let sea_top = dir == 3u && !covered && !partial && kind_raw == TINT_WATER && (w3 >> 24u) <= 15u;
+    let a = select(lod_ao(w3), vec4(3u), grass_wall || cover || sea_top);
     var c = vi % 4u;
     if a.x + a.z < a.y + a.w {
         c = (c + 1u) % 4u;

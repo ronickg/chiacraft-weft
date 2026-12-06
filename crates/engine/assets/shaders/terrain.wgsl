@@ -184,7 +184,11 @@ fn lod_far(@builtin(local_invocation_index) t: u32) {
             if count > 0u {
                 let at = atomicAdd(&far_water_count, 1u) + FAR_LOD_SOLID_MAX;
                 let wet = far_pack((far_rgba(a.water) + far_rgba(b.water) + far_rgba(c.water) + far_rgba(d.water)) / count);
-                far_face(FAR_LOD_HEADER + at * FAR_LOD_WORDS, x, z, 3u, sea, sea, wet, a.biome);
+                // chiacraft (farwater-depth, 12-06): the water's depth over the cell's mean ground,
+                // 1..15, in the face's low y (a flat water top reads only its high one): the bed
+                // under it lit as near water's (`fs_lod_far_water`).
+                let deep = clamp(sea - (ya + yb + yc + yd) / 4, 1, 15);
+                far_face(FAR_LOD_HEADER + at * FAR_LOD_WORDS, x, z, 3u, sea - deep, sea, wet, a.biome);
             }
         }
     }
