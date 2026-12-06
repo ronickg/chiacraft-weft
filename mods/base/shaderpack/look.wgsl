@@ -5927,7 +5927,12 @@ fn mist_bounce(d: f32, lit: f32, sun: vec3<f32>) -> vec3<f32> {
 // cover is `deep` (0..1, its biome's at its height: `snow_cover` in `world.wgsl`): on what faces up
 // under the open sky, in patches that join up as it deepens.
 fn snow_on(n: vec3<f32>, pos: vec3<f32>, sky: f32, deep: f32) -> f32 {
-    if DRY || deep <= 0.0 {
+    // Not left out of the calm-and-dry pipelines (`DRY`): the engine picks them by the snow where the
+    // player is (its air's cover at the sea), but each surface's snow is its own biome's by height
+    // (`snow_cover`, as the snow layers' `snow.rs` `cover_at`). Left out, a snowy height's dusting was
+    // there only while the player's own cover was above 0: after a /tp back from snow it showed for
+    // the 5 s the cover took to ease to 0, then went (lod-snow ld4-ld9, 12-05).
+    if deep <= 0.0 {
         return 0.0;
     }
     let q = vec3<i32>(floor(pos * 16.0));
