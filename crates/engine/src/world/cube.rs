@@ -94,7 +94,7 @@ enum Light {
 /// `core:light_compact` (on): mixed cubes' light in the packed forms; off, in 32-bit words as
 /// upstream. Read only when a cube's light changes form, not per block.
 fn compact_on() -> bool {
-    crate::config::by_name("core:light_compact").is_none_or(|id| crate::config::get(id) != 0.0)
+    crate::config::try_by_name("core:light_compact").is_none_or(|id| crate::config::get(id) != 0.0)
 }
 
 /// A cube's biomes, one per column. Equal arrays are one shared copy (FerriteCore's method:
@@ -109,7 +109,7 @@ pub fn share_biomes(b: &[u16; 256]) -> Biomes {
     use std::sync::{Arc, Mutex, Weak};
     type Shard = Mutex<(rustc_hash::FxHashMap<u64, Vec<Weak<[u16; 256]>>>, usize)>;
     static SHARDS: std::sync::OnceLock<Vec<Shard>> = std::sync::OnceLock::new();
-    if !crate::config::by_name("core:biome_share").is_none_or(|id| crate::config::get(id) != 0.0) {
+    if !crate::config::try_by_name("core:biome_share").is_none_or(|id| crate::config::get(id) != 0.0) {
         return Arc::new(*b);
     }
     let mut h = rustc_hash::FxBuildHasher.build_hasher();
