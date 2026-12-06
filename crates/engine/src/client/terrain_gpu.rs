@@ -883,6 +883,8 @@ impl GpuTerrain {
                 .make_contiguous()
                 .sort_by_cached_key(|j| (j.description().0, super::lod::ahead_score(j.key, stretch)));
         }
+        // chiacraft (job-backpressure, 12-06): the queue's length for the flight measure, empty too.
+        super::lod::timing::GPU_QUEUE.store(self.lod_queue.len() as u64, std::sync::atomic::Ordering::Relaxed);
         let Some(first) = self.lod_queue.front() else { return };
         let key = first.description().0;
         let mut batch = Vec::new();
