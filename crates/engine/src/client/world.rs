@@ -310,10 +310,14 @@ impl ClientWorld {
             .map(|k| format!("{} {}", BUMP_CAUSES[k], MARKS[k].load(Relaxed)))
             .collect();
         log::info!(
-            "mesh marks since the start: {}; resent with only light changed {} cubes, asking {} marks",
+            "mesh marks since the start: {}; resent with only light changed {} cubes, asking {} marks; meshes back: {} stale, {} first, {} again ({} cubes now)",
             marks.join(", "),
             LIGHT_ONLY[0].load(Relaxed),
             LIGHT_ONLY[1].load(Relaxed),
+            MESHES[0].load(Relaxed),
+            MESHES[1].load(Relaxed),
+            MESHES[2].load(Relaxed),
+            self.cubes.len(),
         );
     }
 
@@ -1471,6 +1475,14 @@ impl ClientWorld {
         let mut out = Vec::new();
         while let Ok(r) = self.rx.try_recv() {
             self.in_flight.remove(&r.pos);
+            {
+                use std::sync::atomic::Ordering::Relaxed;
+                let k = match self.cubes.get(&r.pos) {
+                    Some(s) if s.version == r.version => 1 + s.shown as usize,
+                    _ => 0,
+                };
+                MESHES[k].fetch_add(1, Relaxed);
+            }
             if self.cubes.get(&r.pos).map(|s| s.version) != Some(r.version) {
                 continue;
             }
@@ -1590,6 +1602,9 @@ pub const BUMP_CAUSES: [&str; 13] = [
 /// `LIGHT_ONLY` cubes sent again with only their light changed and the marks they asked for (an
 /// upper bound in a batch, where marks are merged), for the `mesh marks` line.
 pub static MARKS: [std::sync::atomic::AtomicU64; 13] = [const { std::sync::atomic::AtomicU64::new(0) }; 13];
+/// Meshes that came back: stale (the cube changed since), taken for a cube not drawn yet, taken
+/// for one already drawn (meshed again).
+pub static MESHES: [std::sync::atomic::AtomicU64; 3] = [const { std::sync::atomic::AtomicU64::new(0) }; 3];
 pub static LIGHT_ONLY: [std::sync::atomic::AtomicU64; 2] = [const { std::sync::atomic::AtomicU64::new(0) }; 2];
 
 fn note_light_only(now: &Cube, old: &Cube, mask: u32) {
