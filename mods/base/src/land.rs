@@ -63,6 +63,7 @@ pub fn terrain(r: &mut Registry) {
     // default since landmarks-column (12-06: 1.3 s of the 5090's join asked it again per cube).
     crate::developer::page(r.config(&MOUTH_COLUMN).bool(true));
     crate::developer::page(r.config(&MOUTH_LAP).bool(false));
+    crate::developer::page(r.config(&DECO_LAP).bool(false));
     // chiacraft (cave-mouth-fast): cave mouths ask a column only when their search reaches it (on since nc93).
     crate::developer::page(r.config(&MOUTH_LAZY).bool(true));
     // chiacraft (finish pool F2): rock faces' falls and tarn water's tarns per cube column; on by
@@ -489,6 +490,8 @@ static SOIL: std::sync::LazyLock<[u32; 5]> = std::sync::LazyLock::new(|| [GRASS.
 /// strata, slate in the cold, granite high up, limestone on the low cliffs, each in patches with
 /// stone or cobbles; snow slides off from `SNOW_FALL`. Before the plants (`worldgen::decorate`), which then find no soil there.
 fn rock_faces(g: &mut Gen) {
+    static LAP: deco_lap::Stats = deco_lap::Stats::new("rock faces", &["start", "falls", "rocks", "bare"]);
+    let mut lap = deco_lap::Lap::new(DECO_LAP.get(), &LAP);
     let Some(&cols) = g.columns() else { return };
     let seed = g.seed();
     let [ox, oy, oz] = g.origin().to_array();
@@ -497,7 +500,11 @@ fn rock_faces(g: &mut Gen) {
     if oy > max_h || oy + 15 < min_h - l::ROCK_MAX_DEPTH {
         return;
     }
+    lap.add(deco_lap::PASSED, 1);
+    lap.enter(1);
     let falls = COLUMN_SKIPS.get().then(|| column_falls(g, &cols, ox, oz));
+    lap.enter(0);
+    let mut wrote = false;
     for z in 0..16usize {
         for x in 0..16usize {
             let col = cols[z * 16 + x];
@@ -513,22 +520,30 @@ fn rock_faces(g: &mut Gen) {
             if fall < l::SNOW_FALL {
                 continue;
             }
+            lap.add(deco_lap::COLUMNS, 1);
+            lap.enter(2);
             let set = rocks(g, wx, wz, h, g.surface_block(wx, wz));
+            lap.enter(3);
             let depth = fall.clamp(l::ROCK_DEPTH, l::ROCK_MAX_DEPTH);
             for wy in (h - depth).max(oy)..=h.min(oy + 15) {
                 let y = (wy - oy) as usize;
                 if let Some(rock) = bare(seed, [wx, wy, wz], g.get(x, y, z), fall, col.biome, set) {
                     g.set(x, y, z, rock);
+                    wrote = true;
                 }
             }
+            lap.enter(0);
         }
     }
+    lap.add(deco_lap::WROTE, wrote as u64);
 }
 
 /// Biome borders fray (`base_api::land::fray`): near a border that changes the ground, the
 /// neighbour's top and under block in patches, on soil only (rock faces, water and what stands
 /// on the ground stay). After the rock faces, before the plants, which then grow on what it left.
 fn fray_borders(g: &mut Gen) {
+    static LAP: deco_lap::Stats = deco_lap::Stats::new("fray", &["start", "fray", "write"]);
+    let mut lap = deco_lap::Lap::new(DECO_LAP.get(), &LAP);
     let Some(&cols) = g.columns() else { return };
     let [ox, oy, oz] = g.origin().to_array();
     let f = l::fields(g.seed());
@@ -539,13 +554,20 @@ fn fray_borders(g: &mut Gen) {
                 continue;
             }
             let (wx, wz) = (ox + x as i32, oz + z as i32);
-            let Some((top, under)) = l::fray(&f, wx * 16, wz * 16, h) else { continue };
+            lap.add(deco_lap::COLUMNS, 1);
+            lap.enter(1);
+            let frayed = l::fray(&f, wx * 16, wz * 16, h);
+            lap.enter(0);
+            let Some((top, under)) = frayed else { continue };
+            lap.add(deco_lap::WROTE, 1);
+            lap.enter(2);
             for wy in (h - 2).max(oy)..=h.min(oy + 15) {
                 let y = (wy - oy) as usize;
                 if SOIL.contains(&g.get(x, y, z)) {
                     g.set(x, y, z, rock(if wy == h { top } else { under }));
                 }
             }
+            lap.enter(0);
         }
     }
 }
@@ -722,6 +744,99 @@ mod mouth_lap {
                     total as f64 / n as f64 / 1000.0,
                     parts.join(", "),
                     tallies.join(", ")
+                );
+            }
+        }
+    }
+}
+
+/// gpu-surface (G5, 12-06): rock faces', the fray's and tarn water's time by part (`DECO_LAP`),
+/// logged (`decoration lap`) every 4096 timed calls of each; `base:deco_lap`, on the Developer
+/// page, off. Only a measure: the same blocks either way. It says which parts are worth moving to
+/// the GPU.
+pub static DECO_LAP: Config<bool> = Config::named("deco_lap");
+
+mod deco_lap {
+    use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+    use std::time::Instant;
+    /// One decoration's totals: its parts' names (part 0 is the start and early returns) and time.
+    pub struct Stats {
+        pub name: &'static str,
+        pub parts: &'static [&'static str],
+        ns: [AtomicU64; 8],
+        /// Calls past the early return, calls that wrote, columns looked at.
+        tally: [AtomicU64; 3],
+        seen: AtomicU64,
+        timed: AtomicU64,
+    }
+    impl Stats {
+        pub const fn new(name: &'static str, parts: &'static [&'static str]) -> Self {
+            Stats { name, parts, ns: [const { AtomicU64::new(0) }; 8], tally: [const { AtomicU64::new(0) }; 3], seen: AtomicU64::new(0), timed: AtomicU64::new(0) }
+        }
+    }
+    pub const PASSED: usize = 0;
+    pub const WROTE: usize = 1;
+    pub const COLUMNS: usize = 2;
+    pub struct Lap {
+        stats: &'static Stats,
+        at: Option<Instant>,
+        cur: usize,
+        ns: [u64; 8],
+        tally: [u64; 3],
+    }
+    impl Lap {
+        /// Times one call in 16 while `on`.
+        pub fn new(on: bool, stats: &'static Stats) -> Self {
+            let at = (on && stats.seen.fetch_add(1, Relaxed).is_multiple_of(16)).then(Instant::now);
+            Lap { stats, at, cur: 0, ns: [0; 8], tally: [0; 3] }
+        }
+        #[inline]
+        pub fn enter(&mut self, part: usize) {
+            if let Some(t) = self.at {
+                let now = Instant::now();
+                self.ns[self.cur] += (now - t).as_nanos() as u64;
+                self.cur = part;
+                self.at = Some(now);
+            }
+        }
+        #[inline]
+        pub fn add(&mut self, what: usize, n: u64) {
+            if self.at.is_some() {
+                self.tally[what] += n;
+            }
+        }
+    }
+    impl Drop for Lap {
+        fn drop(&mut self) {
+            if self.at.is_none() {
+                return;
+            }
+            self.enter(0);
+            let s = self.stats;
+            for (total, ns) in s.ns.iter().zip(self.ns) {
+                total.fetch_add(ns, Relaxed);
+            }
+            for (total, n) in s.tally.iter().zip(self.tally) {
+                total.fetch_add(n, Relaxed);
+            }
+            let n = s.timed.fetch_add(1, Relaxed) + 1;
+            if n.is_multiple_of(4096) {
+                let total: u64 = s.ns.iter().map(|a| a.load(Relaxed)).sum();
+                let parts: Vec<String> = (0..s.parts.len())
+                    .map(|i| {
+                        let ns = s.ns[i].load(Relaxed);
+                        format!("{} {:.2} us ({:.0} %)", s.parts[i], ns as f64 / n as f64 / 1000.0, 100.0 * ns as f64 / total.max(1) as f64)
+                    })
+                    .collect();
+                let t = |i: usize| s.tally[i].load(Relaxed);
+                weft_sdk::info!(
+                    "decoration lap {}: {n} timed calls, {:.2} us a call: {}; past the early return {}, wrote {}, columns {}",
+                    s.name,
+                    total as f64 / n as f64 / 1000.0,
+                    parts.join(", "),
+                    t(PASSED),
+                    t(WROTE),
+                    t(COLUMNS)
                 );
             }
         }
@@ -1228,6 +1343,8 @@ fn tropical_water(g: &mut Gen) {
 /// channel's bed, falling where it drops. A cave under the bed is closed with stone so the water can't
 /// run out. After the glaciers, before the plants.
 fn tarn_water(g: &mut Gen) {
+    static LAP: deco_lap::Stats = deco_lap::Stats::new("tarn water", &["start", "top", "levels", "write"]);
+    let mut lap = deco_lap::Lap::new(DECO_LAP.get(), &LAP);
     let Some(&cols) = g.columns() else { return };
     let [ox, oy, oz] = g.origin().to_array();
     let lowest = cols.iter().map(|c| c.height).min().unwrap_or(0);
@@ -1246,14 +1363,17 @@ fn tarn_water(g: &mut Gen) {
     // cube column, which every cube over and under it asked again (15.5 s of fly_load's workers).
     // chiacraft (finish pool F2): with `base:column_skips`, kept for every worker (`tarn_shared`):
     // per worker, the cube column's other cubes (finished on any of 14 workers) mostly missed it.
+    lap.enter(1);
     let shared = (COLUMN_SKIPS.get() && TARN_SHARED.get()).then(|| tarn_shared(seed, g.dimension(), ox, oz));
     let top = match &shared {
         Some(t) => t.top,
         None => tarn_column(seed, ox, oz, |c| c.top),
     };
+    lap.enter(0);
     if top.is_none_or(|top| oy > top) {
         return;
     }
+    lap.add(deco_lap::PASSED, 1);
     for z in 0..16i32 {
         for x in 0..16i32 {
             let h = cols[(z * 16 + x) as usize].height;
@@ -1262,7 +1382,12 @@ fn tarn_water(g: &mut Gen) {
             }
             // A tarn's stream: a block of still water on its bed.
             let i = (z * 16 + x) as usize;
-            let Some(level) = tarn_level_kept(&shared, seed, ox, oz, i, &f) else { continue };
+            lap.add(deco_lap::COLUMNS, 1);
+            lap.enter(2);
+            let level = tarn_level_kept(&shared, seed, ox, oz, i, &f);
+            lap.enter(0);
+            let Some(level) = level else { continue };
+            lap.add(deco_lap::WROTE, 1);
             let (xu, zu) = (x as usize, z as usize);
             for wy in (h - 1)..=level {
                 if !(oy..oy + 16).contains(&wy) {
