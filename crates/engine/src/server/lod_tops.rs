@@ -2182,6 +2182,12 @@ impl DimTops {
             if col.plant != 0 && col.plant != NO_PLANT {
                 add(col.plant);
             }
+            // chiacraft (farwater-beds, 12-06): the water's id too. Left out, every region with a lake
+            // was skipped, the next write was a whole one (`index_all`), and that removed every
+            // region file not held in memory (fb1: 38 of 47).
+            if col.has_water() {
+                add(col.water);
+            }
         }
         let lookup = |s: u32| ids.get(&s).copied();
         let w =
