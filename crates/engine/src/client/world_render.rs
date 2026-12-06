@@ -273,6 +273,32 @@ impl Mapped {
 /// Blocks over which the cubes fade into distant terrain, before `lod_fade`: `core:cube_fade_band`
 /// (chiacraft, lod-ab 11-29: was 24 fixed; Ronald wants the cube edge invisible in flight, Manager: a
 /// wider overlap band). 0 turns the fade off.
+/// chiacraft (far ground split probe, 12-06): whether the cubes hold column `col` whole between block
+/// heights `ys` (`cubes_have` true there at every pixel but for the fade band): shown, its layers set,
+/// faded in. `at`: the mask's centre column and half width.
+fn column_held(mask: &[u32], at: (IVec2, i32), col: IVec2, ys: (i32, i32)) -> bool {
+    let (center, half) = at;
+    if mask.is_empty() || (col - center).abs().max_element() > half {
+        return false;
+    }
+    let w = 2 * half + 1;
+    let header = 2 * ((w * w) as usize).div_ceil(32);
+    let (base, stride) = (mask[header] as i32, mask[header + 1] as usize);
+    let i = (col.y.rem_euclid(w) * w + col.x.rem_euclid(w)) as usize;
+    if mask[i / 32] & (1 << (i % 32)) == 0 {
+        return false;
+    }
+    let (bottom, top) = ((ys.0 >> 4) - base, (ys.1 >> 4) - base);
+    if bottom < 0 || top < bottom || top as usize / 32 >= stride {
+        return false;
+    }
+    let column = header + 2 + i * stride;
+    if !(bottom..=top).all(|l| mask[column + l as usize / 32] >> (l % 32) & 1 != 0) {
+        return false;
+    }
+    fades_settled(mask, half, col, col)
+}
+
 /// chiacraft (far ground cull, 12-06): whether every column from `first` to `last` has its fade-in
 /// done (its byte 255, `Lod::update_mask`), as `cubes_have` reads it.
 fn fades_settled(mask: &[u32], half: i32, first: IVec2, last: IVec2) -> bool {
@@ -867,6 +893,12 @@ pub struct WorldRenderer {
     /// occlusion test can't judge (`occlusion.wgsl`'s `hidden`: a corner behind the last frame's camera,
     /// or off its screen), so never culled however hidden: the room finer boxes would have.
     pub lod_giveup_kind: [u64; 3],
+    /// chiacraft (far ground split, 12-06, probe, `core:gpu_probes`): per level, the in-mask far ground
+    /// quads drawn on `fs_lod` and their share over columns the cubes hold whole (shown over the tile's
+    /// heights, faded in, nearer than their fade band), weighted by those columns' share of the tile:
+    /// what drawing only a tile's other columns could leave out.
+    pub lod_mask_level: [u64; 8],
+    pub lod_coverable_level: [u64; 8],
 }
 
 /// Block shaders: `fn shade(p: BlockPixel) -> vec4<f32>` in `shaders/block/<name>.wgsl`, for
@@ -1150,6 +1182,8 @@ impl WorldRenderer {
             lod_drawn_level: [0; 8],
             lod_drawn_kind: [0; 3],
             lod_giveup_kind: [0; 3],
+            lod_mask_level: [0; 8],
+            lod_coverable_level: [0; 8],
         };
         // The calm sets only speed a calm scene up (the plain ones draw it the same meanwhile):
         // compiled behind, the world opens without them (the 3060 laptop: 34 of the 56
@@ -3593,6 +3627,9 @@ impl WorldRenderer {
         self.lod_drawn_level = [0; 8];
         self.lod_drawn_kind = [0; 3];
         self.lod_giveup_kind = [0; 3];
+        self.lod_mask_level = [0; 8];
+        self.lod_coverable_level = [0; 8];
+        let split_probe = crate::settings::gpu_probes();
         let skip_kinds = crate::settings::lod_skip_kinds();
         // chiacraft (far ground cull, 12-06): see `covered` below.
         let cull_covered = crate::settings::lod_cull_covered();
@@ -3687,6 +3724,27 @@ impl WorldRenderer {
             let extent = half + Vec3::ONE + Vec3::new(spill as f32, 0.0, spill as f32);
             let seen = seen_sides(center - extent, center + extent);
             let pad = if key.level == 0 { crate::gpu_layout::lod_face::DETAIL_PAD as i32 / 16 } else { 0 };
+            if split_probe && ground_kind == 3 && !covered {
+                let quads: u32 = counts[ALWAYS]
+                    .iter()
+                    .chain(&counts[BESIDE_CUBES])
+                    .sum::<u32>()
+                    + counts[PLANTS][0];
+                let first = o.div_euclid(IVec2::splat(16));
+                let n = (key.size() / 16).max(1);
+                let c = glam::DVec2::new(cam.pos.x, cam.pos.z);
+                let held = (0..n * n)
+                    .filter(|i| {
+                        let col = first + IVec2::new(i % n, i / n);
+                        let lo = (col * 16).as_dvec2();
+                        let far = (lo - c).abs().max((lo + 16.0 - c).abs()).length();
+                        fade_from.is_none_or(|f| far + 1.0 <= f) && column_held(&mask_cpu.0, mask_cpu.1, col, (y0 - 2, y1 + 2))
+                    })
+                    .count();
+                let level = (key.level as usize).min(7);
+                self.lod_mask_level[level] += quads as u64;
+                self.lod_coverable_level[level] += (quads as u64 * held as u64) / (n * n) as u64;
+            }
             let origin =
                 [o.x / 16 - cam_cube.x - pad, -cam_cube.y, o.y / 16 - cam_cube.z - pad, crate::gpu_layout::lod_draw_data(key.level, fade)];
             use super::lod::{ALWAYS, BESIDE_CUBES, FOREST, PLANTS, SURFACE};

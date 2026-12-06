@@ -5700,7 +5700,7 @@ fn report_frame(r: &mut Running, dt: f64, now: Instant) {
         if b.done() {
             let extra = match &r.game {
                 Some(g) => format!(
-                    "pos {:.1} {:.1} {:.1}, cubes {}, draws {}, faces {}k, lod {} tiles {}k quads {}k drawn ({}; ground in mask {}k open {}k end {}k; Hi-Z gives up on mask {}k open {}k end {}k), entities {}, regions {}",
+                    "pos {:.1} {:.1} {:.1}, cubes {}, draws {}, faces {}k, lod {} tiles {}k quads {}k drawn ({}; ground in mask {}k open {}k end {}k; Hi-Z gives up on mask {}k open {}k end {}k{}), entities {}, regions {}",
                     g.client.player.pos.x,
                     g.client.player.pos.y,
                     g.client.player.pos.z,
@@ -5726,6 +5726,16 @@ fn report_frame(r: &mut Running, dt: f64, now: Instant) {
                     g.client.render.lod_giveup_kind[0] / 1000,
                     g.client.render.lod_giveup_kind[1] / 1000,
                     g.client.render.lod_giveup_kind[2] / 1000,
+                    // chiacraft (far ground split probe, 12-06): in-mask ground by level and how much of
+                    // it lies over columns the cubes hold whole, with `core:gpu_probes`.
+                    {
+                        let r = &g.client.render;
+                        let v: Vec<String> = (0..8)
+                            .filter(|&l| r.lod_mask_level[l] > 0)
+                            .map(|l| format!("L{l} {}k/{}k", r.lod_coverable_level[l] / 1000, r.lod_mask_level[l] / 1000))
+                            .collect();
+                        if v.is_empty() { String::new() } else { format!("; mask ground held by cubes {}", v.join(" ")) }
+                    },
                     g.client.entities.len(),
                     g.server.as_ref().map_or(0, |s| s.regions())
                 ),
