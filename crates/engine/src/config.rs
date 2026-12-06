@@ -754,6 +754,10 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
         // texels about 14 times finer at the feet (Bliss's distortion), where the pack asks for it
         // (`pack.cfg` shadow_warp); 0 the flat 80 blocks.
         number("core:shadow_warp", ck::INT, 1.0, 0.0, 1.0, 1.0),
+        // chiacraft (ultra-look): the near map's reach to each side (blocks) where a pack trusts it
+        // further than the 128 (80 flat) as made: 0 as made, a larger number widens it (base keeps it
+        // at its sun shadows' reach, `look_shadow_reach`). Its texels grow with it.
+        number("core:shadow_reach", ck::INT, 0.0, 0.0, 512.0, 16.0),
         // The far shadow map's reach to each side (blocks): 0 auto, 2000 with the HDR world (at no
         // measurable cost, more far hills and crowns shadowed: Far view, 11-05) and 400 without
         // (today's look as made); a number sets it (`client::prepare_shadows`).

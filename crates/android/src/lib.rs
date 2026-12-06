@@ -32,6 +32,9 @@ fn android_main(app: AndroidApp) {
     weft_engine::log::init(Some(&data.join("logs").join("latest.log")), false, &options.log);
     weft_engine::diag::install_crash_handler(&data);
     log::info!("game folder {}, unpacked into {}", data.display(), game.display());
+    if let Some(e) = &options.unreadable {
+        log::warn!("options.txt is there but can't be read ({e}): starting without its options");
+    }
     // There from the start, for whoever opens the folder to see where mods and packs go.
     for dir in ["mods", "resourcepacks", "shaderpacks"] {
         let _ = std::fs::create_dir_all(data.join(dir));
@@ -120,13 +123,23 @@ struct Launch {
     view: Option<i32>,
     /// What the engine doesn't know goes to mods (`--script x.txt`).
     extra: Vec<(String, String)>,
+    /// Why an `options.txt` that is there couldn't be read (one written over adb belongs to the
+    /// shell user, which the app may not read), logged once the log is open.
+    unreadable: Option<String>,
 }
 
 impl Launch {
     fn read(file: &Path) -> Launch {
-        let text = std::fs::read_to_string(file).unwrap_or_default();
-        let mut words = text.split_whitespace().peekable();
         let mut l = Launch::default();
+        let text = match std::fs::read_to_string(file) {
+            Ok(text) => text,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+            Err(e) => {
+                l.unreadable = Some(e.to_string());
+                String::new()
+            }
+        };
+        let mut words = text.split_whitespace().peekable();
         while let Some(w) = words.next() {
             let Some(name) = w.strip_prefix("--") else { continue };
             let value = words

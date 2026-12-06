@@ -285,6 +285,13 @@ fn main() {
     let bake_at = |v: f32| -> String { bake_slots.iter().map(|i| format!("const BAKE_OPT_{i}: f32 = {v:?};\n")).collect() };
     // As made (every switch on): the world shader's; the others read the uniforms (`BAKED` false).
     g::set_bake_prelude(g::Bake { hdr: true, frame_look: true, opts: Vec::new() });
+    // `METAL` (pack-lod-metal, 12-05): the Mac's source where the Metal check runs, the other
+    // platforms' with `--no-msl` (the sizes); `SHADERCHECK_METAL=0|1` picks either.
+    g::set_metal_prelude(match std::env::var("SHADERCHECK_METAL").as_deref() {
+        Ok("0") => false,
+        Ok("1") => true,
+        _ => msl,
+    });
     // The effects' shader baked the same, for the half-size parts (Low, Medium, Phone), as the
     // game composes it (post-spill); `SHADERCHECK_POST_BAKE=0` reads the uniforms, as before.
     if std::env::var("SHADERCHECK_POST_BAKE").as_deref() == Ok("0") {

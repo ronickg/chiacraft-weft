@@ -482,6 +482,10 @@ const OPT_BANK_SKIP: u32 = 186u;
 const OPT_FINISH_HOIST: u32 = 187u;
 // `base:bloomy_fog_res` (188): the bloomy fog's bank march in 8 steps (1, every preset) or 4 (2, opt-in).
 const OPT_BLOOMY_FOG_RES: u32 = 188u;
+// `base:look_water_style` (189, water-look 12-05): 0 as made, 1 clear sky blue, 2 deep blue, 3 turquoise
+// into deep blue (`water_medium` in world.wgsl).
+const OPT_WATER_STYLE: u32 = 189u;
+fn water_style() -> u32 { return u32(round(clamp(fantasy_opt(OPT_WATER_STYLE), 0.0, 3.0))); }
 fn post_cost() -> u32 { return u32(round(fantasy_opt(OPT_POST_COST))); }
 const OPT_FOG_SKIP: u32 = 183u;
 // `base:look_fog_cloud_ray` (effects-cost 12-05): the cloud shadow's plane points along the march's ray worked
