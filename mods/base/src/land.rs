@@ -520,12 +520,19 @@ fn rock_faces(g: &mut Gen) {
             if fall < l::SNOW_FALL {
                 continue;
             }
+            // gpu-surface (G5, 12-06): the face's own depth reaches this cube, before its rocks
+            // are worked out (most columns that pass the `ROCK_MAX_DEPTH` test above go only
+            // `ROCK_DEPTH` down, over this cube; their rocks were 78 % of rock faces' time, sl1).
+            let depth = fall.clamp(l::ROCK_DEPTH, l::ROCK_MAX_DEPTH);
+            let (lo, hi) = ((h - depth).max(oy), h.min(oy + 15));
+            if lo > hi {
+                continue;
+            }
             lap.add(deco_lap::COLUMNS, 1);
             lap.enter(2);
             let set = rocks(g, wx, wz, h, g.surface_block(wx, wz));
             lap.enter(3);
-            let depth = fall.clamp(l::ROCK_DEPTH, l::ROCK_MAX_DEPTH);
-            for wy in (h - depth).max(oy)..=h.min(oy + 15) {
+            for wy in lo..=hi {
                 let y = (wy - oy) as usize;
                 if let Some(rock) = bare(seed, [wx, wy, wz], g.get(x, y, z), fall, col.biome, set) {
                     g.set(x, y, z, rock);
