@@ -381,8 +381,8 @@ fn main() {
                 continue;
             }
             let mut n = 0;
-            for i in 0..LANES {
-                if w[i] > 0 {
+            for (i, &v) in w.iter().enumerate() {
+                if v > 0 {
                     idx[n] = i as u8;
                     n += 1;
                 }
