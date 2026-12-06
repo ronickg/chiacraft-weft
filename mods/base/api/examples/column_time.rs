@@ -363,11 +363,11 @@ fn main() {
         }
         for k in 0..cf.len() {
             let mut out = [0i32; LANES];
-            cf[k].batch(&Batch { xs: &xs, zs: &zs, fields: &fv[..k], idx: &ALL }, &mut out);
+            cf[k].batch(&Batch { xs: &xs, zs: &zs, fields: &fv[..k], idx: &ALL, grid: Some((cx * 256, cz * 256, 16)) }, &mut out);
             fv[k] = out;
         }
         for (k, (_, _, custom)) in feats.iter().enumerate() {
-            let b = Batch { xs: &xs, zs: &zs, fields: &fv, idx: &ALL };
+            let b = Batch { xs: &xs, zs: &zs, fields: &fv, idx: &ALL, grid: Some((cx * 256, cz * 256, 16)) };
             match &cm[k] {
                 Some(m) => {
                     m.batch(&b, &mut w);

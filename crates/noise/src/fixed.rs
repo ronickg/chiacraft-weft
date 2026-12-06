@@ -155,6 +155,58 @@ pub fn fbm(seed: u32, x: i32, z: i32, scale: i32, octaves: u32) -> i32 {
     if norm == 0 { 0 } else { sum * ONE / norm }
 }
 
+/// chiacraft (cpu-terrain, 12-06): `fbm` at the 16 x 16 points (`x0 + (i % 16) * step`,
+/// `z0 + (i / 16) * step`) into `out[i]`, the same value at each as `fbm` there. Per octave the
+/// lattice cells and fades of the 16 x's and 16 z's are worked out once, and each lattice corner's
+/// hash once (a cube column's 256 points share a few cells in all but the finest octaves).
+pub fn fbm_grid(seed: u32, x0: i32, z0: i32, step: i32, scale: i32, octaves: u32, out: &mut [i32; 256]) {
+    let mut sum = [0i32; 256];
+    let mut norm = 0i32;
+    for o in 0..octaves.min(12) {
+        let amp = ONE >> o;
+        let s = seed.wrapping_add(o * 7919);
+        let sc = (scale >> o).max(1);
+        let (mut xi, mut xf, mut u) = ([0i32; 16], [0i32; 16], [0i32; 16]);
+        let (mut zi, mut zf, mut v) = ([0i32; 16], [0i32; 16], [0i32; 16]);
+        for k in 0..16 {
+            (xi[k], xf[k]) = lattice(x0 + k as i32 * step, sc);
+            u[k] = fade(xf[k]);
+            (zi[k], zf[k]) = lattice(z0 + k as i32 * step, sc);
+            v[k] = fade(zf[k]);
+        }
+        // Cells only grow along each axis (step > 0), so the corners are a small rectangle.
+        let (bx, bz) = (xi[0], zi[0]);
+        let (wx, wz) = ((xi[15] - bx + 2) as usize, (zi[15] - bz + 2) as usize);
+        let mut h = [0u32; 17 * 17];
+        let grid = step > 0 && wx <= 17 && wz <= 17;
+        if grid {
+            for dz in 0..wz {
+                for dx in 0..wx {
+                    h[dz * wx + dx] = hash(s, bx + dx as i32, bz + dz as i32, 0);
+                }
+            }
+        }
+        for j in 0..16 {
+            for k in 0..16 {
+                let p = if grid {
+                    let c = (zi[j] - bz) as usize * wx + (xi[k] - bx) as usize;
+                    let g = |dx: i32, dy: i32| grad2(h[c + dy as usize * wx + dx as usize], xf[k] - dx * ONE, zf[j] - dy * ONE);
+                    let a = lerp(g(0, 0), g(1, 0), u[k]);
+                    let b = lerp(g(0, 1), g(1, 1), u[k]);
+                    (lerp(a, b, v[j]) * 2867) >> 12
+                } else {
+                    perlin2(s, x0 + k as i32 * step, z0 + j as i32 * step, sc)
+                };
+                sum[j * 16 + k] += (p * amp) >> 12;
+            }
+        }
+        norm += amp;
+    }
+    for (o, s) in out.iter_mut().zip(sum) {
+        *o = if norm == 0 { 0 } else { s * ONE / norm };
+    }
+}
+
 /// 0 at `from`, 1 at `to` (Q12), linear in between; `from > to` gives a falling edge.
 pub fn ramp(v: i32, from: i32, to: i32) -> i32 {
     if to == from {

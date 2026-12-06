@@ -13,7 +13,7 @@
 //! (many points of a cube column at once: each node works through all of them before the next,
 //! so the dispatch is paid once a node, not once a node a point).
 
-use crate::fixed::{div_floor, erode, fbm, ramp, seed32, site};
+use crate::fixed::{div_floor, erode, fbm, fbm_grid, ramp, seed32, site};
 
 /// The largest factor of a product, so it fits 32 bits (the interpreter's `MUL_LIMIT`).
 const MUL_LIMIT: i32 = 46340;
@@ -228,6 +228,10 @@ pub struct Batch<'a> {
     pub zs: &'a [i32; LANES],
     pub fields: &'a [[i32; LANES]],
     pub idx: &'a [u8],
+    /// When the 256 points are the grid (`x0 + (i % 16) * step`, `z0 + (i / 16) * step`) (a cube
+    /// column's columns): `xs` and `zs` hold the same, and noise of the position is worked out
+    /// for the grid at once (`fixed::fbm_grid`).
+    pub grid: Option<(i32, i32, i32)>,
 }
 
 type Many = Box<dyn Fn(&Batch, &mut [i32]) + Send + Sync>;
@@ -418,6 +422,16 @@ fn many(n: Node) -> Many {
         Node::Noise(s, sc, o, nx, nz) => {
             if matches!((&*nx, &*nz), (Node::X, Node::Z)) {
                 return Box::new(move |b, out| {
+                    // On a cube column's grid, the whole grid at once when enough of it is asked
+                    // (`fbm_grid` shares the lattice work between its points).
+                    if let Some((x0, z0, step)) = b.grid.filter(|_| out.len() * 4 >= LANES) {
+                        let mut g = [0i32; LANES];
+                        fbm_grid(s, x0, z0, step, sc, o, &mut g);
+                        for (v, &i) in out.iter_mut().zip(b.idx) {
+                            *v = g[i as usize];
+                        }
+                        return;
+                    }
                     for (v, &i) in out.iter_mut().zip(b.idx) {
                         *v = fbm(s, b.xs[i as usize], b.zs[i as usize], sc, o);
                     }
@@ -592,7 +606,7 @@ mod tests {
             fields[1][i] = -(i as i32) * 17;
         }
         let mut out = [0i32; LANES];
-        c.batch(&Batch { xs: &xs, zs: &zs, fields: &fields, idx: &ALL }, &mut out);
+        c.batch(&Batch { xs: &xs, zs: &zs, fields: &fields, idx: &ALL, grid: Some((-300 * 16, 77 * 16, 16)) }, &mut out);
         for i in 0..LANES {
             let f = [fields[0][i], fields[1][i]];
             let want = interp(&ops, &f, 42, xs[i], zs[i]);
