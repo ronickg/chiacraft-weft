@@ -261,6 +261,19 @@ impl PurgeAtOnce {
     }
 }
 
+unsafe extern "C" {
+    fn mi_collect(force: bool);
+}
+
+/// chiacraft (batch-unpack, 12-06): every rayon thread hands the free pages its mimalloc heap
+/// still holds back to the system (`mi_collect(true)` only reaches the calling thread's heap).
+/// Run after the import, so what it freed is not carried into the far land's rebuild.
+pub fn collect_rayon_heaps() {
+    // SAFETY: a plain allocator call, on each pool thread's own heap.
+    rayon::broadcast(|_| unsafe { mi_collect(true) });
+    unsafe { mi_collect(true) };
+}
+
 impl Drop for PurgeAtOnce {
     fn drop(&mut self) {
         // SAFETY: as in `new`.
@@ -293,6 +306,7 @@ pub fn memory() -> u64 {
     if unsafe { K32GetProcessMemoryInfo(GetCurrentProcess(), &mut c, c.cb) } != 0 {
         PEAK.fetch_max(c.peak_working_set as u64, Ordering::Relaxed);
         COMMIT_PEAK.fetch_max(c.peak_pagefile as u64, Ordering::Relaxed);
+        COMMIT_NOW.store(c.pagefile as u64, Ordering::Relaxed);
         c.working_set as u64
     } else {
         0
@@ -322,6 +336,22 @@ pub fn commit_peak() -> u64 {
 
 #[cfg(windows)]
 static COMMIT_PEAK: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// chiacraft (batch-unpack, 12-06): the private memory the process has committed now (Windows'
+/// `PagefileUsage`), in bytes; 0 where unknown. With `memory()`, for what an import left behind.
+#[cfg(windows)]
+pub fn commit_now() -> u64 {
+    memory();
+    COMMIT_NOW.load(Ordering::Relaxed)
+}
+
+#[cfg(windows)]
+static COMMIT_NOW: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+#[cfg(not(windows))]
+pub fn commit_now() -> u64 {
+    0
+}
 
 #[cfg(not(windows))]
 pub fn commit_peak() -> u64 {

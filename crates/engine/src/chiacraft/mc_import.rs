@@ -508,6 +508,10 @@ fn first_dir(list: &[PathBuf]) -> Option<PathBuf> {
 }
 
 /// Imports the Minecraft world `--import-mc` names into `meta`'s world, if asked and not done yet.
+/// chiacraft (batch-unpack): chunks copied, encoded and saved at once in an import (the sweep's
+/// pick; `WEFT_IMPORT_ENCODES` overrides it).
+const ENCODES: usize = 4;
+
 pub fn maybe_import(meta: &mut WorldMeta, c: &Content) {
     let opts = crate::app::api::launch_options();
     let Some(src) = opts.get("import-mc") else { return };
@@ -559,6 +563,12 @@ pub fn maybe_import(meta: &mut WorldMeta, c: &Content) {
         use rayon::prelude::*;
         // chiacraft (batch-unpack): freed pages back at once while every thread churns cubes.
         let _purge = crate::diag::PurgeAtOnce::new();
+        // chiacraft (batch-unpack): how many chunks are copied, encoded and saved at once. With
+        // none waiting on the storage lock all 16 threads held their copies and packed cubes
+        // together: 3.98 GB committed against dev's 3.49 GB. WEFT_IMPORT_ENCODES overrides it.
+        let encodes = std::env::var("WEFT_IMPORT_ENCODES").ok().and_then(|v| v.parse::<usize>().ok()).filter(|&n| n > 0).unwrap_or(ENCODES);
+        log::info!("mc import: {encodes} chunks encoded at once");
+        let slots = (Mutex::new(encodes), std::sync::Condvar::new());
         regions.par_iter().for_each(|(rx, rz, path)| {
             // chiacraft (batch-unpack): thread time by part, nanoseconds (`spent`).
             let add = |i: usize, t: Instant| spent[i].fetch_add(t.elapsed().as_nanos() as u64, std::sync::atomic::Ordering::Relaxed);
@@ -582,7 +592,20 @@ pub fn maybe_import(meta: &mut WorldMeta, c: &Content) {
                 // chiacraft (batch-unpack): copied, compacted, encoded and its far runs worked out
                 // without the storage lock; under it only the world ids and the writes (all of it
                 // under the lock, the threads waited 370 s for 27 s of saving).
+                add(1, t);
+                let t = Instant::now();
+                let mut free = slots.0.lock().unwrap();
+                while *free == 0 {
+                    free = slots.1.wait(free).unwrap();
+                }
+                *free -= 1;
+                drop(free);
+                add(2, t);
+                let t = Instant::now();
                 let prep = crate::saves::prepare_imported(c, dim as u32, &cubes, unknown);
+                // The copy is all that is needed from here: the chunk and its cubes go now.
+                drop(cubes);
+                drop(chunk);
                 add(1, t);
                 let t = Instant::now();
                 let mut st = storage.lock().unwrap();
@@ -601,10 +624,8 @@ pub fn maybe_import(meta: &mut WorldMeta, c: &Content) {
                 st.save_imported_done(c, dim as u32, done);
                 drop(st);
                 add(3, t);
-                let t = Instant::now();
-                drop(cubes);
-                drop(chunk);
-                add(4, t);
+                *slots.0.lock().unwrap() += 1;
+                slots.1.notify_one();
                 chunks.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             }
             // Its far runs written and let go (memory-cuts): one thread a region, so all its cubes are in.
@@ -616,9 +637,16 @@ pub fn maybe_import(meta: &mut WorldMeta, c: &Content) {
             add(5, t);
         });
     }
+    // chiacraft (batch-unpack): the threads' free pages back before the far land's rebuild.
+    crate::diag::collect_rayon_heaps();
+    log::info!(
+        "mc import: after the chunks {:.2} GB in memory, {:.2} GB committed",
+        crate::diag::memory() as f64 / (1u64 << 30) as f64,
+        crate::diag::commit_now() as f64 / (1u64 << 30) as f64
+    );
     let secs = |i: usize| spent[i].load(std::sync::atomic::Ordering::Relaxed) as f64 / 1e9;
     log::info!(
-        "mc import: thread time unpacking {:.0} s, chunks to cubes and encoding them {:.0} s, waiting for the storage {:.0} s, saving cubes in it {:.0} s, letting chunks go {:.0} s, writing regions in it {:.0} s; {} threads",
+        "mc import: thread time unpacking {:.0} s, chunks to cubes and encoding them {:.0} s, waiting for an encode slot or the storage {:.0} s, saving cubes in it {:.0} s, letting chunks go {:.0} s, writing regions in it {:.0} s; {} threads",
         secs(0),
         secs(1),
         secs(2),

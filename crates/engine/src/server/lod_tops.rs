@@ -697,6 +697,13 @@ impl DimTops {
             let pool = crate::pool(&POOL, "lod rebuild", (crate::workers() / 2).max(1), true);
             pool.install(|| {
             let t0 = std::time::Instant::now();
+            // chiacraft (batch-unpack, 12-06): what the process holds as the rebuild starts, so
+            // its own peak can be told from what came before it.
+            let gb = |b: u64| b as f64 / (1u64 << 30) as f64;
+            log::info!(
+                "saved LOD rebuild: starts with {:.2} GB in memory, {:.2} GB committed (commit peak so far {:.2} GB)",
+                gb(crate::diag::memory()), gb(crate::diag::commit_now()), gb(crate::diag::commit_peak())
+            );
             let (mut t_starts, mut t_scatter) = (std::time::Duration::ZERO, std::time::Duration::ZERO);
             let (mut n_cols, mut n_starts, mut most) = (0usize, 0usize, 0usize);
             // Scatter starts of a band's columns found and checked, their columns marked to work out.
@@ -872,9 +879,10 @@ impl DimTops {
                 snapshot.index_dirty.clear();
             }
             log::info!(
-                "saved LOD rebuild: {} chunk columns in {} bands (at most {} cubes in memory), {} scatter starts; starts {:.1} s, scatter {:.1} s, all {:.1} s on {} threads; process memory peak {:.2} GB",
+                "saved LOD rebuild: {} chunk columns in {} bands (at most {} cubes in memory), {} scatter starts; starts {:.1} s, scatter {:.1} s, all {:.1} s on {} threads; process memory peak {:.2} GB, commit peak {:.2} GB",
                 n_cols, bands.len(), most, n_starts, t_starts.as_secs_f32(), t_scatter.as_secs_f32(), t0.elapsed().as_secs_f32(), rayon::current_num_threads(),
-                crate::diag::memory_peak() as f64 / (1u64 << 30) as f64
+                crate::diag::memory_peak() as f64 / (1u64 << 30) as f64,
+                gb(crate::diag::commit_peak())
             );
             // chiacraft (lodstall, 12-05): the whole index written here, on the rebuild's own
             // threads. Written by the server thread at its next save, it held the server 180 s on
