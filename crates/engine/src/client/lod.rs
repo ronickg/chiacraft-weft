@@ -1412,7 +1412,10 @@ fn mesh(
                 // chiacraft (farwater-depth, 12-06): a see-through sea's depth over its ground, 1..15
                 // blocks, in the AO byte its flat top has no use for (`vs_lod` reads it back for
                 // `fs_lod_surface`): the bed under it lit as the water leaves it, as near water's.
-                let ao = if part == SURFACE { (top_y - y).clamp(1, 15) as u32 } else { 0xFF };
+                // Water's only (tint 3, the shader's `WATER_TINT`, which alone reads it back): ice is
+                // see-through too, and its depth read as corner shade drew dark triangles over a
+                // frozen lake (ps_gen fwd, every preset).
+                let ao = if part == SURFACE && tint == 3 { (top_y - y).clamp(1, 15) as u32 } else { 0xFF };
                 faces.push(Face {
                     dir: 3,
                     at: [i * s, top_y, j * s],
