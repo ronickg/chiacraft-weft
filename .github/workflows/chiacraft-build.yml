@@ -11,7 +11,9 @@
 # the secrets ANDROID_KEYSTORE (the keystore, base64) and ANDROID_KEYSTORE_PASSWORD; without them
 # debug-signed, which can't update an APK installed from a release-signed build.
 # android_dev (by hand only): a test APK beside the player's game instead, package
-# net.chiacraft.game.dev, named "chiacraft dev", debug-signed (the release key is not read).
+# net.chiacraft.game.dev, named "chiacraft dev", signed with .github/android/dev.keystore: a key
+# made for test builds only, PUBLIC (in the repository, password "android"), never for a release.
+# One key for every dev APK (CI's and the crew's local ones), so each installs over the last.
 name: chiacraft build
 
 on:
@@ -32,7 +34,7 @@ on:
       android_dev:
         description: >-
           Android as a test app beside the player's game: package net.chiacraft.game.dev, named
-          "chiacraft dev", debug-signed (installs with adb install, no uninstall of the real one)
+          "chiacraft dev", signed with the public dev key (installs beside the real one)
         type: boolean
         required: false
         default: false
@@ -259,12 +261,13 @@ jobs:
           WEFT_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
           ANDROID_DEV: ${{ inputs.android_dev }}
         run: |
-          # android_dev: debug-signed (build.py's debug key), the release key left unread.
+          # android_dev: the public dev key (.github/android/dev.keystore, "android"), the release
+          # key left unread.
           if [ "$ANDROID_DEV" = true ]; then
-            unset KEYSTORE WEFT_KEYSTORE_PASSWORD
-            echo "android_dev: net.chiacraft.game.dev, debug-signed." >> "$GITHUB_STEP_SUMMARY"
-          fi
-          if [ -n "${KEYSTORE:-}" ] && [ -n "${WEFT_KEYSTORE_PASSWORD:-}" ]; then
+            unset KEYSTORE
+            export WEFT_KEYSTORE="$PWD/.github/android/dev.keystore" WEFT_KEYSTORE_PASSWORD=android
+            echo "android_dev: net.chiacraft.game.dev, signed with the public dev key." >> "$GITHUB_STEP_SUMMARY"
+          elif [ -n "$KEYSTORE" ] && [ -n "$WEFT_KEYSTORE_PASSWORD" ]; then
             printf %s "$KEYSTORE" | base64 --decode > "$RUNNER_TEMP/release.keystore"
             export WEFT_KEYSTORE="$RUNNER_TEMP/release.keystore"
           else
@@ -292,7 +295,8 @@ jobs:
           # must be ours.
           certs="$("$(find "$ANDROID_HOME/build-tools" -mindepth 1 -maxdepth 1 | sort -V | tail -1)/apksigner" verify --verbose --print-certs "$apk" 2> /dev/null)"
           echo "$certs" | grep -iE "verified|certificate DN|SHA-256"
-          if [ -n "${WEFT_KEYSTORE:-}" ]; then echo "$certs" | grep -q "CN=Chiacraft"; fi
+          if [ "$ANDROID_DEV" = true ]; then echo "$certs" | grep -q "CN=chiacraft dev public test key"
+          elif [ -n "${WEFT_KEYSTORE:-}" ]; then echo "$certs" | grep -q "CN=Chiacraft"; fi
           echo "APK=$apk" >> "$GITHUB_ENV"
 
       - name: Clean up
