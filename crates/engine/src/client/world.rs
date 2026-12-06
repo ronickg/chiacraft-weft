@@ -83,6 +83,12 @@ pub struct ClientWorld {
     order: Vec<IVec3>,
     order_center: IVec3,
     order_size: usize,
+    /// chiacraft (mesh-once, 12-06): cubes already drawn marked again for a new mesh, with when they
+    /// were first and last marked since their last job. The loading queue meshes them again only once
+    /// no mark came for `core:remesh_settle_ms` (or after four times that), so the neighbours that
+    /// keep arriving around a cube handed over early (`terrain::hand_early`) make one new mesh, not
+    /// one each. Around the player and in edit batches they go at once.
+    settling: FxHashMap<IVec3, (std::time::Instant, std::time::Instant)>,
     in_flight: FxHashSet<IVec3>,
     tx: Sender<MeshResult>,
     rx: Receiver<MeshResult>,
@@ -339,6 +345,7 @@ impl ClientWorld {
             order: Vec::new(),
             order_center: IVec3::ZERO,
             order_size: 0,
+            settling: FxHashMap::default(),
             in_flight: FxHashSet::default(),
             tx,
             rx,
@@ -692,6 +699,7 @@ impl ClientWorld {
     pub fn clear(&mut self) {
         self.removed.extend(self.cubes.keys().copied());
         self.cubes.clear();
+        self.settling.clear();
         self.exhaust.clear();
         self.ready.clear();
         self.changed_columns.clear();
@@ -795,6 +803,10 @@ impl ClientWorld {
             });
             self.next_version += 1;
             (s.version, s.dirty) = (self.next_version, true);
+            if s.shown {
+                let now = std::time::Instant::now();
+                self.settling.entry(pos).and_modify(|t| t.1 = now).or_insert((now, now));
+            }
         }
     }
 
@@ -929,6 +941,7 @@ impl ClientWorld {
         if self.wire_around(pos) {
             self.wire_dirty.insert(pos);
         }
+        self.settling.remove(&pos);
         if let Some(slot) = self.cubes.remove(&pos) {
             self.next_rev += 1;
             self.unloaded.push(slot);
@@ -1405,19 +1418,32 @@ impl ClientWorld {
         }
         let mut take = max_in_flight - self.in_flight.len();
         let mut start = Vec::with_capacity(take);
+        let settle = remesh_settle();
+        let now = std::time::Instant::now();
+        let mut later = Vec::new();
         while take > 0 {
             let Some(pos) = self.order.pop() else { break };
             if self.ready.contains(&pos) && !self.in_flight.contains(&pos) {
+                if let Some(&(first, last)) = self.settling.get(&pos)
+                    && now - last < settle
+                    && now - first < settle * 4
+                {
+                    later.push(pos);
+                    continue;
+                }
                 start.push(pos);
                 take -= 1;
             }
         }
+        // Still settling: first in line next frame (the order pops from its end).
+        self.order.extend(later.into_iter().rev());
         self.start_jobs(start, false);
     }
 
     /// `urgent`: around the player or edits, meshed apart from the loading queue (thousands long).
     fn start_jobs(&mut self, start: Vec<IVec3>, urgent: bool) {
         for pos in &start {
+            self.settling.remove(pos);
             if let Some(s) = self.cubes.get_mut(pos) {
                 s.dirty = false;
             }
@@ -1597,6 +1623,12 @@ pub const BUMP_CAUSES: [&str; 13] = [
     "server sent a block",
     "server unloaded a cube",
 ];
+
+/// chiacraft (mesh-once, 12-06): `core:remesh_settle_ms` (`ClientWorld::settling`; 0: at once, as before).
+fn remesh_settle() -> std::time::Duration {
+    let ms = crate::config::try_by_name("core:remesh_settle_ms").map_or(200.0, crate::config::get);
+    std::time::Duration::from_secs_f64(ms.max(0.0) / 1000.0)
+}
 
 /// chiacraft (light-apart, measure): cube marks per cause since the start, never cleared, and in
 /// `LIGHT_ONLY` cubes sent again with only their light changed and the marks they asked for (an
