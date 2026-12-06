@@ -19,7 +19,8 @@
 use base_api::land as l;
 use std::time::Instant;
 use weft_sdk::abi::{ExprStep, expr as ek};
-use weft_sdk::noise::fixed::{div_floor, fbm, ramp, seed32, site};
+use weft_sdk::noise::expr::{ALL, Batch, Compiled, LANES, Op};
+use weft_sdk::noise::fixed::{div_floor, erode, fbm, ramp, seed32, site};
 
 /// The engine's (`server::terrain::Expr`): names turned into field indices.
 struct Expr(Vec<ExprStep>, Vec<i32>);
@@ -74,6 +75,11 @@ impl Expr {
                     sp -= 2;
                     site(seed32(seed, s.salt), st[sp], st[sp + 1], s.a, s.b, s.c)
                 }
+                // cpu-terrain (12-06): the engine's erode step, missing from this copy.
+                ek::ERODE => {
+                    sp -= 3;
+                    erode(seed32(seed, s.salt), st[sp], st[sp + 1], st[sp + 2], s.a, s.b, s.c)
+                }
                 kind => {
                     sp -= 2;
                     let (l, r) = (st[sp], st[sp + 1]);
@@ -93,6 +99,32 @@ impl Expr {
             sp += 1;
         }
         if sp == 0 { 0 } else { st[0] }
+    }
+
+    /// cpu-terrain (12-06): its steps as the CPU compiler's (`weft_noise::expr`).
+    fn ops(&self) -> Vec<Op> {
+        self.0
+            .iter()
+            .zip(&self.1)
+            .map(|(s, &a)| match s.kind {
+                ek::CONST => Op::Const(s.a),
+                ek::X => Op::X,
+                ek::Z => Op::Z,
+                ek::FIELD => Op::Field(a as usize),
+                ek::ADD => Op::Add,
+                ek::SUB => Op::Sub,
+                ek::MUL => Op::Mul,
+                ek::DIV => Op::Div,
+                ek::REM => Op::Rem,
+                ek::MIN => Op::Min,
+                ek::ABS => Op::Abs,
+                ek::RAMP => Op::Ramp(s.a, s.b),
+                ek::NOISE => Op::Noise { salt: s.salt, scale: s.a, octaves: s.b as u32 },
+                ek::SITE => Op::Site { salt: s.salt, spacing: s.a, chance: s.b, radius: s.c },
+                ek::ERODE => Op::Erode { salt: s.salt, scale: s.a, strength: s.b, gully: s.c },
+                _ => Op::Max,
+            })
+            .collect()
     }
 
     /// Its noise octaves (what most of its time is).
@@ -237,6 +269,139 @@ fn main() {
         us(ms),
         us(hs),
         us(fs + ms + hs) + cold.0 as f64 / cold.1 as f64 / 1000.0
+    );
+    // cpu-terrain (12-06): the same half compiled (`weft_noise::expr`), one point at a time over
+    // the same columns, then whole cube columns as batches; each checked against the interpreter.
+    let t = Instant::now();
+    let cf: Vec<Compiled> = fields
+        .iter()
+        .map(|e| Compiled::new(&e.ops(), seed))
+        .collect();
+    let cm: Vec<Option<Compiled>> = feats
+        .iter()
+        .map(|(_, m, _)| m.as_ref().map(|m| Compiled::new(&m.ops(), seed)))
+        .collect();
+    let ch: Vec<Compiled> = feats
+        .iter()
+        .map(|(h, _, _)| Compiled::new(&h.ops(), seed))
+        .collect();
+    let compile_us = t.elapsed().as_secs_f64() * 1e6;
+    let (mut csum, mut isum) = (0i64, 0i64);
+    let t = Instant::now();
+    let mut cv = [0i32; 32];
+    for &(x, z) in &all {
+        let (x, z) = (x * 16, z * 16);
+        for (k, e) in cf.iter().enumerate() {
+            cv[k] = e.eval(&cv, x, z);
+        }
+        for (k, (_, _, custom)) in feats.iter().enumerate() {
+            let w = cm[k].as_ref().map_or(4096, |m| m.eval(&cv, x, z).min(4096));
+            if !*custom && w > 0 {
+                csum += ch[k].eval(&cv, x, z) as i64;
+            }
+        }
+    }
+    let one_ns = t.elapsed().as_nanos();
+    for (c, _) in all.iter().enumerate() {
+        for (k, (_, _, custom)) in feats.iter().enumerate() {
+            let (x, z) = (all[c].0 * 16, all[c].1 * 16);
+            let w = feats[k]
+                .1
+                .as_ref()
+                .map_or(4096, |m| m.eval(&v[c], seed, x, z).min(4096));
+            if !*custom && w > 0 {
+                isum += feats[k].0.eval(&v[c], seed, x, z) as i64;
+            }
+        }
+    }
+    println!(
+        "compiled, one at a time: {:.2} us a column (interpreted {:.2}), {} ({compile_us:.0} us to compile)",
+        us(one_ns),
+        us(fs + ms + hs),
+        if csum == isum { "the same heights" } else { "HEIGHTS DIFFER" }
+    );
+    // Whole cube columns (the strip's own, as `Terrain::columns` works them out): the interpreter
+    // per point, then the batch, fields in order, masks, heights where the mask is above 0.
+    let mut cubes = Vec::new();
+    for r in 0..rounds {
+        for s in 0..64 {
+            for w in -1..=1 {
+                let (along, across) = (-s - 64 * r, w);
+                let (dx, dz) = if along_z { (across, along) } else { (along, across) };
+                cubes.push((x0.div_euclid(16) + dx, z0.div_euclid(16) + dz));
+            }
+        }
+    }
+    let (mut psum, mut bsum) = (0i64, 0i64);
+    let t = Instant::now();
+    let mut pv = [0i32; 32];
+    for &(cx, cz) in &cubes {
+        for i in 0..LANES {
+            let (x, z) = ((cx * 16 + (i % 16) as i32) * 16, (cz * 16 + (i / 16) as i32) * 16);
+            for (k, e) in fields.iter().enumerate() {
+                pv[k] = e.eval(&pv, seed, x, z);
+            }
+            for (h, m, custom) in &feats {
+                let w = m
+                    .as_ref()
+                    .map_or(4096, |m| m.eval(&pv, seed, x, z).min(4096));
+                if !*custom && w > 0 {
+                    psum += h.eval(&pv, seed, x, z) as i64;
+                }
+            }
+        }
+    }
+    let per_ns = t.elapsed().as_nanos();
+    let t = Instant::now();
+    let mut fv = vec![[0i32; LANES]; cf.len()];
+    let (mut xs, mut zs) = ([0i32; LANES], [0i32; LANES]);
+    let (mut w, mut hs, mut idx) = ([0i32; LANES], [0i32; LANES], [0u8; LANES]);
+    for &(cx, cz) in &cubes {
+        for i in 0..LANES {
+            xs[i] = (cx * 16 + (i % 16) as i32) * 16;
+            zs[i] = (cz * 16 + (i / 16) as i32) * 16;
+        }
+        for k in 0..cf.len() {
+            let mut out = [0i32; LANES];
+            cf[k].batch(&Batch { xs: &xs, zs: &zs, fields: &fv[..k], idx: &ALL }, &mut out);
+            fv[k] = out;
+        }
+        for (k, (_, _, custom)) in feats.iter().enumerate() {
+            let b = Batch { xs: &xs, zs: &zs, fields: &fv, idx: &ALL };
+            match &cm[k] {
+                Some(m) => {
+                    m.batch(&b, &mut w);
+                    for v in w.iter_mut() {
+                        *v = (*v).min(4096);
+                    }
+                }
+                None => w.fill(4096),
+            }
+            if *custom {
+                continue;
+            }
+            let mut n = 0;
+            for i in 0..LANES {
+                if w[i] > 0 {
+                    idx[n] = i as u8;
+                    n += 1;
+                }
+            }
+            if n == 0 {
+                continue;
+            }
+            ch[k].batch(&Batch { idx: &idx[..n], ..b }, &mut hs[..n]);
+            bsum += hs[..n].iter().map(|&h| h as i64).sum::<i64>();
+        }
+    }
+    let batch_ns = t.elapsed().as_nanos();
+    let per_col = |ns: u128| ns as f64 / (cubes.len() * LANES) as f64 / 1000.0;
+    println!(
+        "cube columns ({} of 256): interpreted {:.2} us a column, compiled batch {:.2} us, {}",
+        cubes.len(),
+        per_col(per_ns),
+        per_col(batch_ns),
+        if psum == bsum { "the same heights" } else { "HEIGHTS DIFFER" }
     );
     for (k, name) in names.iter().enumerate() {
         println!("  field {name:<24} {:.2} us, {} octaves", us(field_ns[k]), fields[k].octaves());
