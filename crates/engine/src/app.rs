@@ -3889,9 +3889,7 @@ impl ApplicationHandler for App {
 
     fn device_event(&mut self, _el: &ActiveEventLoop, _id: DeviceId, event: DeviceEvent) {
         if let (Some(r), DeviceEvent::MouseMotion { delta }) = (&mut self.run, event) {
-            if r.input.captured {
-                r.input.mouse_delta += Vec2::new(delta.0 as f32, delta.1 as f32);
-            }
+            r.input.motion(Vec2::new(delta.0 as f32, delta.1 as f32));
         }
     }
 

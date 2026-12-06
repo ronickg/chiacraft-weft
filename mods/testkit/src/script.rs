@@ -158,6 +158,8 @@ const COMMANDS: &[&str] = &[
     "hold",
     "click",
     "cursor",
+    "motion",
+    "facing",
     "scroll",
     "type",
     "key",
@@ -771,6 +773,12 @@ async fn run_lines(t: T, src: String) -> R {
             }
             "click" => t.c().input_click(num(0, 0.0) as u32, num(1, 0.0)),
             "cursor" => t.c().input_cursor(num(0, 0.5), num(1, 0.5)),
+            // chiacraft (mouse-look 12-06): a raw mouse move in device counts; `facing` logs the look.
+            "motion" => t.c().input_motion(num(0, 0.0), num(1, 0.0)),
+            "facing" => {
+                let s = t.state();
+                weft_sdk::info!("script: facing yaw {:.3} pitch {:.3} {rest}", s.yaw.to_degrees(), s.pitch.to_degrees());
+            }
             "scroll" => t.c().input_scroll(num(0, -1.0)),
             "type" => t.c().input_type(rest),
             "key" => {
