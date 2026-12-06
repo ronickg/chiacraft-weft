@@ -23,7 +23,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Instant;
 
 use chiacraft_mcimport::{anvil, far, map, swamp};
-use glam::IVec3;
+use glam::{IVec2, IVec3};
 
 use crate::content::{AIR, Content};
 use crate::saves::{Storage, WorldMeta};
@@ -556,8 +556,9 @@ pub fn maybe_import(meta: &mut WorldMeta, c: &Content) {
     let ground = Mutex::new(None);
     {
         use rayon::prelude::*;
-        regions.par_iter().for_each(|(_, _, path)| {
-            for chunk in anvil::read_region(path) {
+        regions.par_iter().for_each(|(rx, rz, path)| {
+            // A chunk at a time (memory-cuts): a whole region unpacked held about 250 MB a thread.
+            for chunk in anvil::region_chunks(path) {
                 let cubes = chunk_cubes(c, &r, dim, &chunk, lo, hi, &lit);
                 if dh.is_none() {
                     let sq = far_square(c, &chunk, &cubes, &far_names);
@@ -572,6 +573,8 @@ pub fn maybe_import(meta: &mut WorldMeta, c: &Content) {
                 }
                 chunks.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             }
+            // Its far runs written and let go (memory-cuts): one thread a region, so all its cubes are in.
+            storage.lock().unwrap().finish_imported_region(c, dim as u32, IVec2::new(*rx, *rz));
         });
     }
     let chunks = chunks.into_inner();

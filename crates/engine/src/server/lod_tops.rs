@@ -460,6 +460,32 @@ impl DimTops {
         self.rebuild = Rebuild::Deferred;
     }
 
+    /// chiacraft (memory-cuts): an imported region (`region`, the Minecraft region file's 32 × 32
+    /// chunks) whose cubes are all in: its runs written now and let go. Held till the end, every
+    /// imported column's runs (`cubes`, about 68 KB a chunk) made up some 14 GB of a 208,000-chunk
+    /// import's 44 GB peak. The rebuild then reads them back a band at a time (`stream_runs`).
+    pub fn finish_imported_region(&mut self, dir: &Path, r: IVec2, world_id: &mut impl FnMut(u32) -> u32) {
+        if !self.dirty.remove(&r) {
+            return;
+        }
+        let lod = dir.join("lod");
+        let _ = std::fs::create_dir_all(&lod);
+        if self.imported {
+            let _ = std::fs::write(lod.join("imported"), b"");
+        }
+        self.write_batch(&lod, &[r], world_id);
+        // Not written (an error): kept, and tried again at the end.
+        if self.dirty.contains(&r) {
+            return;
+        }
+        let cubes = Arc::make_mut(&mut self.cubes);
+        for k in 0..REGION * REGION {
+            cubes.remove(&(r * REGION + IVec2::new(k % REGION, k / REGION)));
+        }
+        self.resident.remove(&r);
+        self.stream_runs = true;
+    }
+
     /// chiacraft: generates the cube at `pos` again in the background, to find which columns of
     /// `tops` aren't as generated.
     fn check(&self, dim: u32, seed: u64, pos: IVec3, tops: Arc<CubeTops>) {
