@@ -23,7 +23,6 @@ struct VOut {
     @location(1) @interpolate(flat) layer: u32,
     @location(2) color: vec3<f32>,
     @location(3) light: vec4<f32>,
-    @location(4) dist: f32,
     @location(5) @interpolate(flat) layer2: u32,
     @location(6) @interpolate(flat) blend: f32,
     @location(7) clip_cube: vec3<f32>,
@@ -33,13 +32,24 @@ struct VOut {
     @location(9) @interpolate(flat) glow: u32,
     // Block shader slot of the texture, 0 none, and the block coordinates for it.
     @location(10) @interpolate(flat) slot: u32,
-    @location(11) pos: vec3<f32>,
     @location(12) @interpolate(flat) size: f32,
     // 1 on a see-through face with the same block behind it (`FACE_BACKED`): its holes are filled.
     // 2 on water (`WATER_TINT`); a far water top's depth from bit 8 (chiacraft).
     @location(13) @interpolate(flat) backed: u32,
     @location(14) rel: vec3<f32>,
     @location(15) @interpolate(flat) flags: u32,
+}
+
+// chiacraft (far-vertex, 12-06): where a pixel is, the cubes' coordinates, and how far from the eye,
+// from `rel`: no longer outputs of every vertex (`pos`, `dist`), which a tiled GPU writes to memory
+// and reads back per pixel. `offsets[0]`, the world's, is 0, so this is the sum `vs_face`,
+// `vs_quad` and `vs_forest` made.
+fn world_at(in: VOut) -> vec3<f32> {
+    return in.rel + vec3<f32>(g.cam_cube.xyz * 16) + g.cam_frac.xyz;
+}
+
+fn eye_dist(in: VOut) -> f32 {
+    return length(in.rel);
 }
 
 fn shader_of(tex: u32) -> u32 {
@@ -206,7 +216,6 @@ fn vs_face(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> 
         return out;
     }
     out.clip = scene.view_proj * pos;
-    out.dist = length(pos.xyz);
     out.rel = pos.xyz;
     out.flags = 0u;
     out.uv = UVS[(c + 4u - ((w0 >> FACE_TURN_SHIFT) & FACE_TURN_MASK)) % 4u];
@@ -224,7 +233,6 @@ fn vs_face(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> 
     out.light = on_body(corner_light(w2, w3, c), origins[ii].w);
     let o = origins[ii] + g.cam_cube;
     out.slot = shader_of(tex_id);
-    out.pos = pos.xyz + vec3<f32>(g.cam_cube.xyz * 16) + g.cam_frac.xyz;
     let tint_kind = (w0 >> FACE_TINT_SHIFT) & TINT_MASK;
     var tint = vec3(1.0);
     if tint_kind != 0u {
@@ -266,7 +274,6 @@ fn vs_quad(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> 
     let pos = finish(local, origins[ii]);
     var out: VOut;
     out.clip = scene.view_proj * pos;
-    out.dist = length(pos.xyz);
     out.rel = pos.xyz;
     let light0 = records[base + 6u];
     var light1 = records[base + 7u];
@@ -291,7 +298,6 @@ fn vs_quad(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> 
     out.light = on_body(corner_light(light0, light1, c), origins[ii].w);
     let o = origins[ii] + g.cam_cube;
     out.slot = shader_of(tex_id);
-    out.pos = pos.xyz + vec3<f32>(g.cam_cube.xyz * 16) + g.cam_frac.xyz;
     let tint_kind = (uvw >> QUAD_TINT_SHIFT) & TINT_MASK;
     out.backed = select(0u, 2u, tint_kind == WATER_TINT);
     var tint = vec3(1.0);
@@ -305,7 +311,7 @@ fn vs_quad(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> 
 
 fn shade(in: VOut, albedo: vec4<f32>) -> vec4<f32> {
     let lit = shade_unfogged(in, albedo);
-    return vec4(fogged(lit.rgb, plain_fog(in.dist, in.rel)), lit.a);
+    return vec4(fogged(lit.rgb, plain_fog(eye_dist(in), in.rel)), lit.a);
 }
 
 fn shade_unfogged(in: VOut, albedo: vec4<f32>) -> vec4<f32> {
@@ -317,7 +323,7 @@ fn shade_unfogged(in: VOut, albedo: vec4<f32>) -> vec4<f32> {
 // `vs_quad` only): no discard in `fs_opaque_face`.
 fn shade_solid(in: VOut, albedo: vec4<f32>) -> vec4<f32> {
     let lit = shade_unclipped(in, albedo);
-    return vec4(fogged(lit.rgb, plain_fog(in.dist, in.rel)), lit.a);
+    return vec4(fogged(lit.rgb, plain_fog(eye_dist(in), in.rel)), lit.a);
 }
 
 fn shade_unclipped(in: VOut, albedo: vec4<f32>) -> vec4<f32> {
@@ -347,7 +353,7 @@ fn shade_unclipped(in: VOut, albedo: vec4<f32>) -> vec4<f32> {
     } else {
         linear_light = pow(light, vec3(2.2));
     }
-    return block_shade(in.slot, BlockPixel(in.uv, albedo, linear_light, in.pos, scene.params.w));
+    return block_shade(in.slot, BlockPixel(in.uv, albedo, linear_light, world_at(in), scene.params.w));
 }
 
 // How far the fog has closed in at `dist`: vanilla's from 0.6 of the terrain's end, and (chiacraft)
@@ -705,7 +711,7 @@ fn far_water(in: VOut, albedo: vec4<f32>) -> vec3<f32> {
         bed = FAR_BED_ALBEDO * lightmap(left, scene.params.z, scene.light.x, scene.light.y, scene.light.w, scene.environment.x);
     }
     let water = pow(mix(bed, to_gamma(lit), albedo.a), vec3(2.2));
-    return fogged(water, plain_fog(in.dist, in.rel));
+    return fogged(water, plain_fog(eye_dist(in), in.rel));
 }
 
 // Distant terrain (upstream Weft's `client::lod`, taken whole on lod-upstream): tiles of boxes,
@@ -793,23 +799,26 @@ fn lod_input(v: LodOut) -> VOut {
     out.blend = v.blend;
     out.color = lod_tint_of(v.tint) * v.shade;
     out.light = lod_light_of(v.light_fade >> 16u);
-    out.dist = length(v.rel);
     out.size = f32(v.pattern >> 16u);
     out.backed = bitcast<u32>(f32(v.light_fade & LOD_DRAW_FADE_MASK) / f32(LOD_DRAW_FADE_MASK) * 3.0 - 1.0);
     out.rel = v.rel;
     let dir = (v.flags >> LOD_DIR_SHIFT) & FACE_DIR_MASK;
-    // Where in the world, the cubes' coordinates (`lod_vertex`'s `world`, less its 0.125).
-    let at = v.rel + vec3<f32>(g.cam_cube.xyz * 16) + g.cam_frac.xyz;
-    // A wall lies on the line between two columns: it is of the one its box stands in, a little
-    // behind it, or the mask's pick between them flickers along it. A plant is of the column it
-    // stands in (its tile's scale is 1: `FAR_PLANT_LEVELS` under `PACKED_LEVEL`).
-    out.pos = at - FACE_DIRS[dir] * 0.25;
-    if (v.flags & LOD_PLANT) != 0u {
-        out.pos = vec3(floor(at.x) + 0.5, at.y + 0.125, floor(at.z) + 0.5);
-    }
+
     out.flags = (v.flags & 255u) | surface_normal_bits(FACE_DIRS[dir]);
     out.glow = 0xffffffffu;
     return out;
+}
+
+// The point of a far face the cubes' mask is read at (`lod_vertex`'s `world`, less its 0.125). A
+// wall lies on the line between two columns: it is of the one its box stands in, a little behind
+// it, or the mask's pick between them flickers along it. A plant is of the column it stands in
+// (its tile's scale is 1: `FAR_PLANT_LEVELS` under `PACKED_LEVEL`).
+fn lod_at(v: LodOut) -> vec3<f32> {
+    let at = v.rel + vec3<f32>(g.cam_cube.xyz * 16) + g.cam_frac.xyz;
+    if (v.flags & LOD_PLANT) != 0u {
+        return vec3(floor(at.x) + 0.5, at.y + 0.125, floor(at.z) + 0.5);
+    }
+    return at - FACE_DIRS[(v.flags >> LOD_DIR_SHIFT) & FACE_DIR_MASK] * 0.25;
 }
 
 fn lod_tile_covered(data: u32) -> bool {
@@ -1040,8 +1049,6 @@ fn vs_forest(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -
     out.uv = corner * vec2(0.5, -0.5) + 0.5;
     // chiacraft (terrain-wins): the high 16 bits are the tree's biome + 1 (`instance_atlas`).
     out.layer = records[f + 3u] & 0xffffu;
-    out.pos = vec3<f32>((origins[ii].xyz + g.cam_cube.xyz) * 16) + center + offset;
-    out.dist = length(out.rel);
     out.backed = bitcast<u32>(f32(data & LOD_DRAW_FADE_MASK) / f32(LOD_DRAW_FADE_MASK) * 3.0 - 1.0);
     out.light = vec4(1.0, 0.0, 0.0, 0.0);
     out.color = vec3(1.0);
@@ -1078,7 +1085,7 @@ fn fs_forest(in: VOut) -> @location(0) vec4<f32> {
     let footprint = max(length(du), length(dv)) * f32(FOREST_FRAME);
     let level = clamp(log2(max(1.0, footprint)), 0.0, log2(f32(FOREST_FRAME)));
     let uv = nearest_uv(f32(FOREST_FRAME), in.uv, du, dv);
-    if !lod_fade_visible(bitcast<f32>(in.backed), in.clip.xy) || cubes_have(in.pos, 0u, in.clip.xy) {
+    if !lod_fade_visible(bitcast<f32>(in.backed), in.clip.xy) || cubes_have(world_at(in), 0u, in.clip.xy) {
         discard;
     }
     let angles = vec2(in.blend, in.size);
@@ -1105,11 +1112,12 @@ fn fs_lod(v: LodOut) -> @location(0) vec4<f32> {
     if !lod_fade_visible(bitcast<f32>(in.backed), in.clip.xy) {
         discard;
     }
-    if cubes_have(in.pos, 0u, in.clip.xy) {
+    let at = lod_at(v);
+    if cubes_have(at, 0u, in.clip.xy) {
         let dir = (v.flags >> LOD_DIR_SHIFT) & FACE_DIR_MASK;
         // A near column may omit a side against its neighbor. Keep the wall
         // across the boundary until that neighboring column also draws cubes.
-        if (v.flags & LOD_BOX) != 0u || dir == 2u || dir == 3u || shown_beside(in.pos + FACE_DIRS[dir] * 0.5) {
+        if (v.flags & LOD_BOX) != 0u || dir == 2u || dir == 3u || shown_beside(at + FACE_DIRS[dir] * 0.5) {
             discard;
         }
     }
@@ -1175,7 +1183,7 @@ fn fs_lod_surface(v: LodOut) -> @location(0) vec4<f32> {
     if !lod_fade_visible(bitcast<f32>(in.backed), in.clip.xy) {
         discard;
     }
-    if cubes_have(in.pos, 1u, in.clip.xy) {
+    if cubes_have(lod_at(v), 1u, in.clip.xy) {
         discard;
     }
     let nuv = nearest_uv(in.size, fract(in.uv), du, dv);
