@@ -611,18 +611,25 @@ fn cave_mouths(g: &mut Gen) {
             let (wx, wz) = (ox + x, oz + z);
             let h = g.column(wx, wz).height;
             let col = cols[(z * 16 + x) as usize];
-            let set = rocks(g, wx, wz, h, g.surface_block(wx, wz));
-            let mossy = WET.on_biome(col.biome) || WOODS.on_biome(col.biome);
             // The rock: in the mouth its walls four deep, beside it three, at the lip's edge the top.
             let deep = match near {
                 0 => 4,
                 1 => 3,
                 _ => 1,
             };
+            // mouth-speed (12-06): the column's rocks only once a block of its soil is in this cube
+            // (the other cubes of a mouth's column asked the surface block and the rock set for
+            // nothing). Its first soil block comes before any write of this column, so the surface
+            // block read is the same.
+            let mut rocks_here: Option<(l::RockSet, bool)> = None;
             for wy in (h - deep + 1).max(oy)..=h.min(oy + 15) {
                 let y = (wy - oy) as usize;
                 if soil.contains(&g.get(x as usize, y, z as usize)) {
-                    g.set(x as usize, y, z as usize, rock(set.block(seed, [wx, wy, wz], mossy)));
+                    let (set, mossy) = rocks_here.get_or_insert_with(|| {
+                        (rocks(g, wx, wz, h, g.surface_block(wx, wz)), WET.on_biome(col.biome) || WOODS.on_biome(col.biome))
+                    });
+                    let block = rock(set.block(seed, [wx, wy, wz], *mossy));
+                    g.set(x as usize, y, z as usize, block);
                 }
             }
             // Right beside a mouth the slit widens a block, where nothing stands on the ground.
