@@ -149,8 +149,7 @@ fn tarn_touches(seed: u64, dimension: u32, [ox, oy, oz]: [i32; 3], cols: Option<
     if oy + 15 < lowest - 1 || oy + 15 <= SEA {
         return false;
     }
-    let shared = (COLUMN_SKIPS.get() && TARN_SHARED.get())
-        .then(|| tarn_shared(seed, dimension, ox, oz));
+    let shared = (COLUMN_SKIPS.get() && TARN_SHARED.get()).then(|| tarn_shared(seed, dimension, ox, oz));
     let top = match &shared {
         Some(t) => t.top,
         None => tarn_column(seed, ox, oz, |c| c.top),
@@ -1247,8 +1246,7 @@ fn tarn_water(g: &mut Gen) {
     // cube column, which every cube over and under it asked again (15.5 s of fly_load's workers).
     // chiacraft (finish pool F2): with `base:column_skips`, kept for every worker (`tarn_shared`):
     // per worker, the cube column's other cubes (finished on any of 14 workers) mostly missed it.
-    let shared = (COLUMN_SKIPS.get() && TARN_SHARED.get())
-        .then(|| tarn_shared(seed, g.dimension(), ox, oz));
+    let shared = (COLUMN_SKIPS.get() && TARN_SHARED.get()).then(|| tarn_shared(seed, g.dimension(), ox, oz));
     let top = match &shared {
         Some(t) => t.top,
         None => tarn_column(seed, ox, oz, |c| c.top),
