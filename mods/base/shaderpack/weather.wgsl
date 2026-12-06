@@ -106,7 +106,9 @@ fn fs(in: VOut) -> WeatherOut {
         let period = 3.5;
         let k = floor(y / period + h);
         let hk = fall_hash(seed + 13u, vec2(i32(lane), i32(k)));
-        let len = 0.8 + 0.7 * hk;
+        // (bliss-rain 12-06, Ronald: "short, soft, see-through") 0.3 to 0.55 blocks: at 0.8 to 1.5 the
+        // near drops crossed half the screen as long dark lines over a bright sky (bdc 17).
+        let len = 0.3 + 0.25 * hk;
         let along = fract(y / period + h) * period / len;
         if along < 1.0 {
             let cx = 0.25 + 0.5 * h2;
@@ -147,8 +149,17 @@ fn fs(in: VOut) -> WeatherOut {
         strength = select(2.4, 0.95, snow) * max(fantasy_opt(OPT_WEATHER), 0.0);
         let near_mask = 1.0 - smoothstep(8.0, 10.0, length(in.rel.xz));
         let mask = min(cover * in.alpha * near_mask, 1.0);
-        let a = min(cover * in.alpha * strength * near, 1.0);
-        return WeatherOut(vec4(display(tint * light * select(1.0, 1.15, snow)), a), vec4(0.0, 0.0, -1.0, min(max(mask, a) * 2.5, 1.0)));
+        var a = min(cover * in.alpha * strength * near, 1.0);
+        // (bliss-rain 12-06) The drops faint and only where Minecraft draws its weather, 10 blocks round
+        // the eye (Bliss's, method only): out to the strips' end they made a curtain of dark lines over
+        // the land and the sky; past the ring the fog's rain carries it. Snow as before.
+        if !snow {
+            a = min(a * 0.45, 0.35) * (1.0 - smoothstep(10.0, 16.0, length(in.rel.xz)));
+        }
+        // Rain lit as the air round it (the sky's light, not a shaded surface's): a drop is clear, so it
+        // reads pale, not as a dark line over a bright sky.
+        let wet_light = select(max(light, palette().ambient * 0.9 + palette().horizon * 0.25), light, snow);
+        return WeatherOut(vec4(display(tint * wet_light * select(1.0, 1.15, snow)), a), vec4(0.0, 0.0, -1.0, min(max(mask, a) * 2.5, 1.0)));
     }
     let a = min(cover * in.alpha * strength * near, 1.0);
     return WeatherOut(vec4(display(haze(tint * light * select(1.0, 1.15, snow), in.rel)), a), vec4(0.0, 0.0, -1.0, min(a * 2.5, 1.0)));
