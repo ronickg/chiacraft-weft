@@ -916,11 +916,65 @@ fn kept<T: Clone>(m: &ColumnKept<T>, key: ColumnKey, make: impl FnOnce() -> T) -
     slot.get_or_init(make).clone()
 }
 
+/// gpu-surface (G5, 12-06): each cube column's 256 heights as its cubes were given them, kept for
+/// its neighbours' falls (`ring_falls`): a column at a cube column's edge asked the host for its
+/// neighbour's (the terrain's whole column, height and biome, some 10 us), 78 % of rock faces'
+/// time once their rocks were cut (sl2).
+static HEIGHTS: ColumnKept<std::sync::Arc<[i32; 256]>> = column_kept();
+
+/// The heights kept for cube column `key` (`HEIGHTS`), if its own were kept: never made here.
+fn heights_kept(key: ColumnKey) -> Option<std::sync::Arc<[i32; 256]>> {
+    let shard = &HEIGHTS[((key.2 >> 4).wrapping_mul(31).wrapping_add(key.3 >> 4) & 15) as usize];
+    let slot = shard.lock().unwrap().get(&key).cloned()?;
+    slot.get().cloned()
+}
+
+/// `column_falls` with `DECO_CUTS`: each column's `fall` from its four neighbours' heights, those
+/// outside cube column (`ox`, `oz`) from its neighbour's kept heights (`HEIGHTS`) where they are,
+/// else from the host as before. The same heights (`Gen::column` gives a cube's own from the same
+/// columns), so the same falls.
+fn ring_falls(g: &Gen, cols: &[Column; 256], ox: i32, oz: i32) -> [i32; 256] {
+    let (seed, dim) = (g.seed(), g.dimension());
+    let own: [i32; 256] = std::array::from_fn(|i| cols[i].height);
+    kept(&HEIGHTS, (seed, dim, ox, oz), || std::sync::Arc::new(own));
+    // The four neighbours' heights, asked once each: west, east, north, south.
+    let near = [(-16, 0), (16, 0), (0, -16), (0, 16)].map(|(dx, dz)| heights_kept((seed, dim, ox + dx, oz + dz)));
+    let height = |x: i32, z: i32| -> i32 {
+        let (lx, lz) = (x - ox, z - oz);
+        let side = match (lx, lz) {
+            (0..=15, 0..=15) => return own[(lz * 16 + lx) as usize],
+            (-1, _) => 0,
+            (16, _) => 1,
+            (_, -1) => 2,
+            _ => 3,
+        };
+        match &near[side] {
+            Some(h) => h[(lz.rem_euclid(16) * 16 + lx.rem_euclid(16)) as usize],
+            None => g.column(x, z).height,
+        }
+    };
+    std::array::from_fn(|i| {
+        let (x, z) = (ox + (i % 16) as i32, oz + (i / 16) as i32);
+        let h = own[i];
+        if h < SEA {
+            return 0;
+        }
+        [(1, 0), (-1, 0), (0, 1), (0, -1)]
+            .iter()
+            .map(|&(dx, dz)| h - height(x + dx, z + dz))
+            .max()
+            .unwrap_or(0)
+    })
+}
+
 /// Each column's `fall` in cube column (`ox`, `oz`), from its height in `cols`: it depends on the
 /// cube column only, so the 2-4 cubes of a steep column's face share it.
 fn column_falls(g: &Gen, cols: &[Column; 256], ox: i32, oz: i32) -> std::sync::Arc<[i32; 256]> {
     static FALLS: ColumnKept<std::sync::Arc<[i32; 256]>> = column_kept();
     kept(&FALLS, (g.seed(), g.dimension(), ox, oz), || {
+        if DECO_CUTS.get() {
+            return std::sync::Arc::new(ring_falls(g, cols, ox, oz));
+        }
         // Not under the sea: rock faces pass those columns over (`rock_faces`).
         std::sync::Arc::new(std::array::from_fn(|i| {
             if cols[i].height < SEA { 0 } else { fall(g, ox + (i % 16) as i32, oz + (i / 16) as i32, cols[i].height) }
