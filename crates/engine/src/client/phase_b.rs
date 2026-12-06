@@ -36,6 +36,8 @@ pub struct Job {
     pub seed: u64,
     pub pos: IVec3,
     pub before: crate::server::dim::Unfinished,
+    /// chiacraft (G2): its first features the GPU put already (`terrain_gpu::gpu_ores`).
+    pub from: usize,
     pub cols: Option<Arc<[weft_abi::TerrainColumn; 256]>>,
     pub edits: Arc<Vec<AreaFill>>,
     pub done: Sender<super::terrain::Made>,
@@ -138,7 +140,18 @@ fn run(job: Job) -> Option<Vec<SwapCell>> {
     let n = crate::features::buried_prefix(c, job.dim);
     let mut blocks: Vec<u32> = job.before.blocks.iter().map(|&b| b as u32).collect();
     let mut biomes = job.before.biomes;
-    crate::features::place_range(c, job.dim, job.seed, job.pos, &mut blocks, &mut biomes, std::ptr::null(), u32::MAX, 0..n, None);
+    crate::features::place_range(
+        c,
+        job.dim,
+        job.seed,
+        job.pos,
+        &mut blocks,
+        &mut biomes,
+        std::ptr::null(),
+        u32::MAX,
+        job.from.min(n)..n,
+        None,
+    );
     crate::generation::validate(c, job.dim, &mut blocks, "feature");
     let mut cells = Vec::new();
     let mut whole = false;
@@ -159,7 +172,7 @@ fn run(job: Job) -> Option<Vec<SwapCell>> {
         let blocks: Vec<u32> = job.before.blocks.iter().map(|&b| b as u32).collect();
         // Its generator ran before phase A: these are its blocks after it.
         let (mut cube, _) =
-            crate::server::dim::finish_split(c, job.dim, job.seed, job.pos, blocks, job.before.biomes, job.cols.clone(), true, 0);
+            crate::server::dim::finish_split(c, job.dim, job.seed, job.pos, blocks, job.before.biomes, job.cols.clone(), true, 0, 0);
         if job.check.is_some() {
             check(&job, |i| cube.get(i));
         }

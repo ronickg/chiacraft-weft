@@ -1910,7 +1910,11 @@ fn shaped(r: &mut Registry) {
     r.block(Block::generated("soul_torch".to_string()))
         .sound_group("wood")
         .facing(crate::blocks::TORCH_FACINGS, Toward::Face)
-        .states(|p, s| crate::blocks::torch_state(p.facing(), s, "soul_torch"))
+        .default_facing(Dir::Up)
+        // Its flame drawn as base's torch's, in soul fire's colours (12-06: it was a bare stick).
+        .ambient_particles(&["core:smoke"])
+        .states(|p, s| crate::blocks::torch_flame(p.facing(), crate::blocks::torch_state(p.facing(), s, "soul_torch")))
+        .shader(&crate::blocks::SOUL_FLAME_SHADER)
         .item_texture("soul_torch")
         .not_solid()
         .light_rgb(6, 10, 10)
