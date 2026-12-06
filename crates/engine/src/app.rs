@@ -452,6 +452,9 @@ pub(crate) struct Running {
     pack_warm: Option<(u64, PathBuf, Instant)>,
     /// chiacraft: the chosen shader pack is not in use yet (`hold_pack_if_warming`).
     pack_held: bool,
+    /// chiacraft: the shader pack setting a mod changed goes in as the player's pick: compiled
+    /// behind, scripted runs too (`client_op::PICK_SHADER_PACK`, base's `--shader-pack`).
+    pub(crate) script_pick: bool,
     /// chiacraft: the traced world shader's crash marker (`rt_marker`): since when the traced
     /// shader draws, once it does.
     rt_marker: RtMarker,
@@ -954,6 +957,7 @@ impl App {
             world_warm: None,
             pack_warm: None,
             pack_held: false,
+            script_pick: false,
             rt_marker: RtMarker::None,
             pack_marker: RtMarker::None,
             pack_skipped: None,
@@ -1518,7 +1522,9 @@ impl Running {
         // the swap's reload; what is drawn now stays meanwhile (a reload here made them on the
         // main thread: ~1 s per toggle on an RTX 3060 laptop, lc2 11-29). Resource packs changed
         // with it still reload at once.
-        if shader && (self.warm_pack_behind() || self.warm_plain_behind()) {
+        let warmed = shader && (self.warm_pack_behind() || self.warm_plain_behind());
+        self.script_pick = false;
+        if warmed {
             if resources {
                 self.swap_reload = false;
                 self.reload_requested = true;
@@ -1629,9 +1635,9 @@ impl Running {
     /// with the engine's own shaders and the note, and `swap_held_pack` puts the pack in once
     /// compiled. The reload asked for with the change then makes no pack pipeline on the main
     /// thread (it froze minutes cold). Scripted runs without `WEFT_COMPILE_BEHIND` still compile
-    /// in the reload, as they wait for it.
+    /// in the reload, as they wait for it, unless a mod asked for a player's pick (`script_pick`).
     fn warm_pack_behind(&mut self) -> bool {
-        let behind = !crate::config::automated() || std::env::var_os("WEFT_COMPILE_BEHIND").is_some();
+        let behind = !crate::config::automated() || self.script_pick || std::env::var_os("WEFT_COMPILE_BEHIND").is_some();
         if self.game.is_none() || !behind {
             return false;
         }
