@@ -752,6 +752,37 @@ const OPS: &[(&str, &str, Run)] = &[
         weft_sdk::info!("tk replace {want}: {n}");
         Ok(n.to_string())
     }),
+    // gpu-surface (G5, 12-06): a hash of the overworld as generation leaves it (up to its decorations, read
+    // from generation, not the live world: no player edits, block updates or load order), round
+    // column (x, z): `r` cube columns each way, from 24 under each column's ground to 64 over it.
+    // Two builds that answer the same hash at the same places made the same blocks there (a
+    // same-blocks proof for decoration speed cuts). Answers "hash <hex> blocks <n> solid <m>".
+    ("hash", "<x:int> <z:int> <r:int>", |w, cmd, _, _| {
+        static OVERWORLD: Dimension = Dimension::named("base:overworld");
+        let (x, z, r): (i32, i32, i32) = (int(cmd, "x")?, int(cmd, "z")?, int(cmd, "r")?);
+        if !(0..=8).contains(&r) {
+            return Err("r is 0..8 cube columns".into());
+        }
+        let seed = w.seed();
+        let g = OVERWORLD.generation(seed, abi::stage::POST_PROCESS);
+        let (cx, cz) = (x.div_euclid(16) * 16, z.div_euclid(16) * 16);
+        let (mut h, mut n, mut solid) = (0xcbf2_9ce4_8422_2325u64, 0u64, 0u64);
+        for wz in cz - r * 16..cz + (r + 1) * 16 {
+            for wx in cx - r * 16..cx + (r + 1) * 16 {
+                let top = OVERWORLD.column(seed, wx, wz).height;
+                for wy in top - 24..=top + 64 {
+                    let b = g.read([wx, wy, wz]);
+                    for v in [wx as u32, wy as u32, wz as u32, b] {
+                        h = (h ^ v as u64).wrapping_mul(0x0000_0100_0000_01b3);
+                    }
+                    n += 1;
+                    solid += (b != 0) as u64;
+                }
+            }
+        }
+        weft_sdk::info!("tk hash at {x} {z} r {r}: {h:016x} blocks {n} solid {solid}");
+        Ok(format!("hash {h:016x} blocks {n} solid {solid}"))
+    }),
     ("get", "<pos:pos>", |w, cmd, _, _| Ok(block_name(w.block(pos(cmd, "pos")?)).to_string())),
     // The highest block of column (x, z) that isn't air, and the three under it: "x z y top under under under"
     // (Far view, 11-05: which surface the cubes at the view's edge have, against those further in).
