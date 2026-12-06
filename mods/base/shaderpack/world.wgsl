@@ -914,9 +914,15 @@ fn fs_shadow_tint(in: VOut) -> @location(0) vec4<f32> {
 var<private> LEAF_CUBE: bool = false;
 // A crossed plant's face from the screen's derivatives, turned toward the eye (`BLADE_N`); zero for
 // anything else. Called first thing in a cutout pass, where the derivatives are uniform.
+// The test for a face seen edge-on is relative (sin^2 of the angle between the two derivatives),
+// not absolute: a pixel's footprint shrinks with distance, and the old `dot(g, g) < 1e-12` was met
+// by every blade within about 0.8 blocks of the eye at 1080p, which then took the sun as if facing
+// up and blew out white-yellow by the camera (near-grass-glow, near-smooth l6_hill, 12-06).
 fn blade_normal(in: VOut) -> vec3<f32> {
-    let g = cross(dpdx(in.rel), dpdy(in.rel));
-    if in.kind.z == 0u || dot(g, g) < 1e-12 {
+    let a = dpdx(in.rel);
+    let b = dpdy(in.rel);
+    let g = cross(a, b);
+    if in.kind.z == 0u || dot(g, g) <= 1e-6 * dot(a, a) * dot(b, b) {
         return vec3(0.0);
     }
     let f = normalize(g);
