@@ -727,7 +727,7 @@ impl DimTops {
                     let mut cols = by.remove(&r).unwrap_or_default();
                     if let Some(before) = old.remove(&r) {
                         let now: FxHashSet<IVec2> = cols.iter().map(|c| IVec2::new(c.x, c.z)).collect();
-                        cols.extend(before.into_iter().filter(|p| !now.contains(p)).map(|p| gone_column(p)));
+                        cols.extend(before.into_iter().filter(|p| !now.contains(p)).map(gone_column));
                     }
                     if !cols.is_empty() && tx.send((r, cols)).is_err() {
                         return;
