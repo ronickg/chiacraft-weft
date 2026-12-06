@@ -272,6 +272,11 @@ pub struct Input {
     /// actions, and with movement the look is the camera's too.
     pub muted: u32,
     pub mouse_delta: Vec2,
+    /// chiacraft (mouse-look, 12-06): mouse moves still to drop after the mouse is taken again
+    /// (`motion`). macOS reports the first move after the cursor is put back in the middle from
+    /// where it was before: closing a chest with the pointer off to one side turned the view by
+    /// that much. Vanilla drops that first move too (`ignoreFirstMove`).
+    pub motion_skip: u8,
     pub cursor: Vec2,
     wheel_up: f32,
     wheel_down: f32,
@@ -292,6 +297,7 @@ impl Default for Input {
             captured: false,
             muted: 0,
             mouse_delta: Vec2::ZERO,
+            motion_skip: 0,
             cursor: Vec2::ZERO,
             wheel_up: 0.0,
             wheel_down: 0.0,
@@ -638,6 +644,19 @@ impl Input {
         for k in std::mem::take(&mut self.held) {
             self.let_go(k);
         }
+    }
+
+    /// A raw mouse move (device counts): the look's while the mouse is taken, past the moves
+    /// `motion_skip` still drops.
+    pub fn motion(&mut self, delta: Vec2) {
+        if !self.captured {
+            return;
+        }
+        if self.motion_skip > 0 {
+            self.motion_skip -= 1;
+            return;
+        }
+        self.mouse_delta += delta;
     }
 
     /// Clears per-frame state after the frame consumed it.
