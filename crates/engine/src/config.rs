@@ -1350,6 +1350,12 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
         // that differ and draws the CPU's. Read once; needs the GPU landform (`core:gpu_land`'s
         // shader), which it compiles in by itself.
         number("core:gpu_land_tiles", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
+        // chiacraft (G2 GPU ores, 12-06, no page): the GPU puts the dimension's first ore veins
+        // (`features::gpu_ores`: buried random walks in every biome, coal to diamond in base's
+        // overworld) into the cubes it makes, after their blocks (`terrain.wgsl` `ores`); the CPU
+        // finishes from the next feature. Off: all on the CPU, as before. `core:terrain_check`
+        // compares the finished cubes. Read once.
+        number("core:terrain_gpu_ores", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
         // chiacraft (sounds-freeze, 11-30): the game's music opened on the sound files' thread and
         // `name*` sound files listed from the asset index, not the disk (`audio::off_thread`); off:
         // both on the frame's thread as upstream (a 165-209 ms frame when a track started), live.

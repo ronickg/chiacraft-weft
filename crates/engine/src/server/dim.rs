@@ -358,7 +358,7 @@ pub fn finish_generated(
     cols: Option<Arc<[abi::TerrainColumn; 256]>>,
     builtin: bool,
 ) -> Cube {
-    finish_split(c, dim, seed, pos, blocks, biomes, cols, builtin, 0).0
+    finish_split(c, dim, seed, pos, blocks, biomes, cols, builtin, 0, 0).0
 }
 
 /// chiacraft (G1, two-phase finishing): the blocks and biomes of a cube before its features, and
@@ -382,6 +382,7 @@ pub fn finish_split(
     cols: Option<Arc<[abi::TerrainColumn; 256]>>,
     builtin: bool,
     buried: usize,
+    from: usize,
 ) -> (Cube, Option<Unfinished>) {
     let columns = cols.as_ref().map_or(std::ptr::null(), |c| c.as_ptr());
     crate::generation::detail_finished(dim, pos);
@@ -411,11 +412,12 @@ pub fn finish_split(
                 &mut biomes,
                 columns,
                 u32::MAX,
-                buried..usize::MAX,
+                buried.max(from)..usize::MAX,
                 Some((&mut u.touched, puts)),
             )
         }
-        None => crate::features::place(c, dim, seed, pos, &mut blocks, &mut biomes, columns),
+        // chiacraft (G2): from the first feature the GPU did not put (`terrain_gpu::gpu_ores`).
+        None => crate::features::place_range(c, dim, seed, pos, &mut blocks, &mut biomes, columns, u32::MAX, from..usize::MAX, None),
     };
     gen_stage(2, &mut t);
     if changed {

@@ -1084,6 +1084,178 @@ fn columns(@builtin(workgroup_id) wg: vec3<u32>, @builtin(local_invocation_index
     }
 }
 
+// chiacraft (G2, GPU ores): `weft_noise::hash` and `unit`, u64 as vec2(low, high).
+fn mul32(a: u32, b: u32) -> vec2<u32> {
+    let a0 = a & 0xffffu;
+    let a1 = a >> 16u;
+    let b0 = b & 0xffffu;
+    let b1 = b >> 16u;
+    let p00 = a0 * b0;
+    let p01 = a0 * b1;
+    let p10 = a1 * b0;
+    let mid = (p00 >> 16u) + (p01 & 0xffffu) + (p10 & 0xffffu);
+    return vec2<u32>((p00 & 0xffffu) | (mid << 16u), a1 * b1 + (p01 >> 16u) + (p10 >> 16u) + (mid >> 16u));
+}
+
+fn mul64(a: vec2<u32>, b: vec2<u32>) -> vec2<u32> {
+    let l = mul32(a.x, b.x);
+    return vec2<u32>(l.x, l.y + a.x * b.y + a.y * b.x);
+}
+
+// `a >> n` for 0 < n < 32.
+fn shr64(a: vec2<u32>, n: u32) -> vec2<u32> {
+    return vec2<u32>((a.x >> n) | (a.y << (32u - n)), a.y >> n);
+}
+
+// An i32 as the i64 (sign-extended) the CPU passes.
+fn wide(v: i32) -> vec2<u32> {
+    return vec2<u32>(bitcast<u32>(v), select(0u, 0xffffffffu, v < 0));
+}
+
+fn hash64(s: vec2<u32>, x: i32, y: i32, z: i32) -> vec2<u32> {
+    var h = s ^ mul64(wide(x), vec2<u32>(0x7F4A7C15u, 0x9E3779B9u));
+    h ^= mul64(wide(y), vec2<u32>(0x27D4EB4Fu, 0xC2B2AE3Du));
+    h ^= mul64(wide(z), vec2<u32>(0x9E3779F9u, 0x165667B1u));
+    h = mul64(h ^ shr64(h, 30u), vec2<u32>(0x1CE4E5B9u, 0xBF58476Du));
+    h = mul64(h ^ shr64(h, 27u), vec2<u32>(0x133111EBu, 0x94D049BBu));
+    return h ^ shr64(h, 31u);
+}
+
+// `weft_noise::unit(h) < t`, with `t` the threshold `features::unit_threshold` made.
+fn unit_under(h: vec2<u32>, t: vec2<u32>) -> bool {
+    let q = shr64(h, 11u);
+    return q.y < t.y || (q.y == t.y && q.x < t.x);
+}
+
+// `h % 3` of a u64 (2^32 is 1 modulo 3).
+fn mod3(h: vec2<u32>) -> i32 {
+    return i32((h.x % 3u + h.y % 3u) % 3u);
+}
+
+fn desc2(at: u32) -> vec2<u32> {
+    return vec2<u32>(bitcast<u32>(desc[at]), bitcast<u32>(desc[at + 1u]));
+}
+
+// A cube's block at local cell `i` (`world::cube::index`).
+fn cube_block(out: u32, i: u32) -> u32 {
+    return (outp[out + i / 2u] >> ((i & 1u) * 16u)) & 0xffffu;
+}
+
+fn cube_cell(l: vec3<i32>) -> u32 {
+    return u32((l.y * 16 + l.z) * 16 + l.x);
+}
+
+fn in_cube(l: vec3<i32>) -> bool {
+    return all(l >= vec3<i32>(0)) && all(l < vec3<i32>(16));
+}
+
+// The cells an ore puts its block in this pass, a bit each.
+var<workgroup> ore_marks: array<atomic<u32>, 128>;
+// Whether the cube may take ores (not all air), the same for the whole workgroup.
+var<workgroup> ore_go: u32;
+
+// chiacraft (G2): the dimension's first ore veins (`features::gpu_ores`) put into the cube made at
+// `out`, as `features::CubeGen::per_cube` and `write_cell` put them: one feature after another;
+// within one, every start round the cube at once, a cell taking the block if any start puts it
+// there (they all put the same block, and the state before the feature decides). Ores never make
+// or take air, so the air beside a cell is the cube's own, as on the CPU.
+fn ores(out: u32, o: vec3<i32>, t: u32) {
+    let n = u32(desc[D_ORES]);
+    for (var fi = 0u; fi < n; fi++) {
+        let r = u32(desc[D_ORE_OFF]) + fi * WORDS_ORE;
+        // Out of its heights' reach (uniform: the whole workgroup skips it).
+        if (o.y > desc[r + 4u] || o.y + 15 < desc[r + 3u]) {
+            continue;
+        }
+        if (t < 128u) {
+            atomicStore(&ore_marks[t], 0u);
+        }
+        workgroupBarrier();
+        let tries = u32(desc[r]);
+        let y0 = desc[r + 1u];
+        let y1 = desc[r + 2u];
+        let reach = desc[r + 5u];
+        let size = desc[r + 6u];
+        let seed = desc2(r + 7u);
+        let exposed = desc2(r + 9u);
+        let takes = u32(desc[r + 12u]);
+        let weights = desc[r + 13u];
+        let pos = o / 16;
+        for (var k = t; k < 27u * tries; k += 256u) {
+            let v = i32(k % tries);
+            let nb = k / tries;
+            let nx = pos.x + i32(nb % 3u) - 1;
+            let ny = pos.y + i32((nb / 3u) % 3u) - 1;
+            let nz = pos.z + i32(nb / 9u) - 1;
+            let h = hash64(seed, nx, ny * 31 + v, nz);
+            let start = vec3<i32>(nx * 16 + i32(h.x % 16u), ny * 16 + i32((h.x >> 4u) % 16u), nz * 16 + i32((h.x >> 8u) % 16u));
+            let d = max(o - start, start - o - vec3<i32>(15));
+            let far = max(d.x, max(d.y, d.z));
+            if (start.y > y1 || start.y < y0 || far > reach) {
+                continue;
+            }
+            if (weights >= 0) {
+                let w = u32(weights) + u32(start.y - y0) * 2u;
+                if (!unit_under(hash64(h, 7, 7, 7), desc2(w))) {
+                    continue;
+                }
+            }
+            var p = start;
+            for (var s = 0; s < size; s++) {
+                let hk = hash64(h, s, 0, 0);
+                p += vec3<i32>(mod3(hk) - 1, mod3(shr64(hk, 2u)) - 1, mod3(shr64(hk, 4u)) - 1);
+                let dp = abs(p - start);
+                if (max(dp.x, max(dp.y, dp.z)) > reach) {
+                    continue;
+                }
+                let l = p - o;
+                if (!in_cube(l)) {
+                    continue;
+                }
+                let i = cube_cell(l);
+                let here = cube_block(out, i);
+                if (((bitcast<u32>(desc[takes + here / 32u]) >> (here % 32u)) & 1u) == 0u) {
+                    continue;
+                }
+                if (exposed.x != 0u || exposed.y != 0u) {
+                    var air = false;
+                    for (var a = 0u; a < 6u; a++) {
+                        var e = vec3<i32>(0);
+                        e[a / 2u] = select(1, -1, (a & 1u) == 0u);
+                        let la = l + e;
+                        if (in_cube(la) && cube_block(out, cube_cell(la)) == 0u) {
+                            air = true;
+                        }
+                    }
+                    if (air && unit_under(hash64(h, p.x, p.y, p.z), exposed)) {
+                        continue;
+                    }
+                }
+                atomicOr(&ore_marks[i / 32u], 1u << (i % 32u));
+            }
+        }
+        workgroupBarrier();
+        // Each thread its 8 words (16 cells) of the cube.
+        let block = u32(desc[r + 11u]) & 0xffffu;
+        for (var j = 0u; j < 8u; j++) {
+            let wi = t * 8u + j;
+            let m = (atomicLoad(&ore_marks[wi / 16u]) >> ((wi % 16u) * 2u)) & 3u;
+            if (m != 0u) {
+                var word = outp[out + wi];
+                if ((m & 1u) != 0u) {
+                    word = (word & 0xffff0000u) | block;
+                }
+                if ((m & 2u) != 0u) {
+                    word = (word & 0x0000ffffu) | (block << 16u);
+                }
+                outp[out + wi] = word;
+            }
+        }
+        storageBarrier();
+        workgroupBarrier();
+    }
+}
+
 @compute @workgroup_size(256)
 fn generate(@builtin(workgroup_id) wg: vec3<u32>, @builtin(local_invocation_index) t: u32) {
     let cube = wg.x;
@@ -1154,6 +1326,16 @@ fn generate(@builtin(workgroup_id) wg: vec3<u32>, @builtin(local_invocation_inde
             b = block(x + 1u, y, z, ox, oy, oz, cave);
         }
         outp[out + ((y * 16u + z) * 16u + x) / 2u] = a | (b << 16u);
+    }
+    // chiacraft (G2): the ores the GPU puts, once every block is written.
+    if (desc[D_ORES] > 0) {
+        if (t == 0u) {
+            ore_go = select(0u, 1u, !empty);
+        }
+        storageBarrier();
+        if (workgroupUniformLoad(&ore_go) != 0u) {
+            ores(out, vec3<i32>(ox, oy, oz), t);
+        }
     }
 }
 
@@ -1238,6 +1420,16 @@ fn generate_each(@builtin(workgroup_id) wg: vec3<u32>, @builtin(local_invocation
                 b = block(x + 1u, y, z, ox, oy, oz, cave);
             }
             outp[out + ((y * 16u + z) * 16u + x) / 2u] = a | (b << 16u);
+        }
+    }
+    // chiacraft (G2): the ores the GPU puts, once every block is written.
+    if (desc[D_ORES] > 0) {
+        if (t == 0u) {
+            ore_go = select(0u, 1u, !(oy > max(mh, sea) + 16));
+        }
+        storageBarrier();
+        if (workgroupUniformLoad(&ore_go) != 0u) {
+            ores(out, vec3<i32>(ox, oy, oz), t);
         }
     }
 }
