@@ -843,6 +843,10 @@ pub struct WorldRenderer {
     pub lod_drawn_level: [u64; 8],
     /// chiacraft (farcost): of them, the ground's by kind: in the cubes' mask (3), open (6), toward the end (7).
     pub lod_drawn_kind: [u64; 3],
+    /// chiacraft (prepass-cost, 12-05, a probe): of `lod_drawn_kind`, the quads in records whose box the
+    /// occlusion test can't judge (`occlusion.wgsl`'s `hidden`: a corner behind the last frame's camera,
+    /// or off its screen), so never culled however hidden: the room finer boxes would have.
+    pub lod_giveup_kind: [u64; 3],
 }
 
 /// Block shaders: `fn shade(p: BlockPixel) -> vec4<f32>` in `shaders/block/<name>.wgsl`, for
@@ -1124,6 +1128,7 @@ impl WorldRenderer {
             lod_drawn: 0,
             lod_drawn_level: [0; 8],
             lod_drawn_kind: [0; 3],
+            lod_giveup_kind: [0; 3],
         };
         // The calm sets only speed a calm scene up (the plain ones draw it the same meanwhile):
         // compiled behind, the world opens without them (the 3060 laptop: 34 of the 56
@@ -1214,7 +1219,8 @@ impl WorldRenderer {
             if lod_split() {
                 let equal = Some(DepthState { write: false, compare: Compare::Equal });
                 for entry in ["fs_lod", "fs_lod_open", "fs_lod_end"] {
-                    descs.push(desc(s, "vs_lod", Some(entry), true, equal, Blend::None, true));
+                    let vs = if entry == "fs_lod" { fade_entry(s, "vs_lod_cut", "vs_lod") } else { "vs_lod" };
+                    descs.push(desc(s, vs, Some(entry), true, equal, Blend::None, true));
                 }
             }
             // As `fade_pipelines` makes them: from the pack's shader or the engine's own (shaders
@@ -1803,11 +1809,14 @@ impl WorldRenderer {
             )
         };
         let mut made = Vec::with_capacity(3);
-        for fragment in fragments {
+        // chiacraft (prepass-cost, 12-05): the tiles in the cubes' mask (slot 0) with the pack's
+        // `vs_lod_cut` where it has one: their faces the cubes stand in for whole get no triangle.
+        let cut = fade_entry(shader, "vs_lod_cut", "vs_lod");
+        for (slot, fragment) in fragments.into_iter().enumerate() {
             let desc = PipelineDesc {
                 label,
                 shader,
-                vertex: "vs_lod",
+                vertex: if slot == 0 { cut } else { "vs_lod" },
                 fragment,
                 color: on_depth.then(crate::post::world_format),
                 depth: Some(depth),
@@ -3562,6 +3571,30 @@ impl WorldRenderer {
         self.lod_drawn = 0;
         self.lod_drawn_level = [0; 8];
         self.lod_drawn_kind = [0; 3];
+        self.lod_giveup_kind = [0; 3];
+        let skip_kinds = crate::settings::lod_skip_kinds();
+        // As `occlusion.wgsl`'s `hidden` (the box grown by how far the camera moved, its corners through
+        // the last frame's matrix): whether it gives up on a box, judged here for the probe.
+        let giveup_of = last_frame.map(|l| {
+            let moved = (cam.pos - l.1).as_vec3();
+            let grow = Vec3::splat(moved.length() + 0.5);
+            move |b: &[i32; 6]| {
+                let lo = Vec3::new(b[0] as f32, b[1] as f32, b[2] as f32) - cam_frac + moved - grow;
+                let hi = Vec3::new(b[3] as f32, b[4] as f32, b[5] as f32) - cam_frac + moved + grow;
+                (0..8).any(|c| {
+                    let p = Vec3::new(
+                        if c & 1 != 0 { hi.x } else { lo.x },
+                        if c & 2 != 0 { hi.y } else { lo.y },
+                        if c & 4 != 0 { hi.z } else { lo.z },
+                    );
+                    let clip = l.0 * p.extend(1.0);
+                    clip.w < 0.05 || {
+                        let ndc = clip.truncate() / clip.w;
+                        ndc.x.abs() > 1.0 || ndc.y.abs() > 1.0
+                    }
+                })
+            }
+        });
         let masked = [-(self.lod_half as i32) * 16, (self.lod_half as i32 + 1) * 16];
         for &(key, fade) in &self.lod_draw {
             let Some(&(a, counts, (y0, y1), spill)) = self.lod.get(&key) else { continue };
@@ -3609,6 +3642,12 @@ impl WorldRenderer {
                 let kind = if layer == 0 && !plants { ground_kind } else { 3 };
                 if let Some(k) = lod_depth_slot(kind).filter(|_| layer == 0) {
                     self.lod_drawn_kind[k] += len as u64;
+                    if giveup_of.as_ref().is_none_or(|g| g(&bounds)) {
+                        self.lod_giveup_kind[k] += len as u64;
+                    }
+                    if skip_kinds & (1 << k) != 0 {
+                        return;
+                    }
                 }
                 lod.push(((kind, layer, a.page, args, origin, center, super::mesher::WHOLE_CUBE), bounds));
             };
@@ -3870,14 +3909,14 @@ impl WorldRenderer {
         // depth is already laid: each pixel once.
         self.prepass_now = self.pre_pipes.is_some() && self.rt_traced() && crate::settings::depth_prepass();
         // chiacraft (farcost): distant terrain on its own depth, laid before the pass.
-        self.lod_pre_now = self.lod_depth_pipes.is_some()
-            && self.lod_on_depth.is_some()
-            && match crate::settings::lod_prepass() {
-                0 => false,
-                1 => true,
-                _ => self.lod_pre_auto.next(),
-            };
-        self.lod_pre_kinds = crate::settings::lod_prepass_kinds() & if self.lod_pre_enclosed { !1 } else { !0 };
+        // chiacraft (prepass-cost, 12-05): `core:lod_prepass` 2 lays the open and end tiles always and
+        // tries only the tiles in the cubes' mask both ways (`LodPrepassAuto`): on the 5090 at Medium
+        // (pp1) those were the one kind that lost (the spawn behind a wall: laid 0.26 ms, saved 0.11)
+        // or won (the coast: 0.36 ms net) by the view; the open tiles always won (vista 0.86 ms).
+        let mode = crate::settings::lod_prepass();
+        self.lod_pre_now = self.lod_depth_pipes.is_some() && self.lod_on_depth.is_some() && mode != 0;
+        let mask = !self.lod_pre_now || mode != 2 || self.lod_pre_auto.next();
+        self.lod_pre_kinds = crate::settings::lod_prepass_kinds() & if self.lod_pre_enclosed || !mask { !1 } else { !0 };
         for (i, &(kind, layer, page, ..)) in groups.iter().enumerate() {
             let (pipe, buf) = self.pipe_of(kind, layer, page);
             let pipe = self.equal_pipe(kind, layer).unwrap_or(pipe);
@@ -3967,7 +4006,18 @@ impl WorldRenderer {
     /// Runs `range` of the last `draw`.
     fn emit(&self, list: &mut CommandList, range: std::ops::Range<usize>) {
         let Some((_, obuf, ibuf, _, _, _, _)) = self.buffers else { return };
+        // chiacraft (prepass-cost, 12-05): with `core:gpu_probes`, distant terrain's ground runs
+        // timed by kind (`WORLD_LOD_PROBES`); what is drawn before the first of them, "world_cubes".
+        let probes = crate::settings::gpu_probes();
+        let mut at: Option<Option<usize>> = None;
         for &(kind, layer, page, start, count) in &self.runs[range] {
+            if probes {
+                let class = lod_depth_slot(kind).filter(|_| layer == 0);
+                if at != Some(class) && (class.is_some() || at.flatten().is_some()) {
+                    crate::diag::probe(list, at.flatten().map_or("world_cubes", |k| WORLD_LOD_PROBES[k]));
+                }
+                at = Some(class);
+            }
             let (pipe, buf) = self.pipe_of(kind, layer, page);
             if let Some((depth, _)) = self.split_of(kind, layer) {
                 self.bind_run(list, depth, buf, obuf);
@@ -3978,6 +4028,9 @@ impl WorldRenderer {
             let pipe = self.lod_equal_pipe(kind, layer).unwrap_or(pipe);
             self.bind_run(list, pipe, buf, obuf);
             list.push(Cmd::DrawIndexedIndirect { buffer: ibuf, offset: start as u64 * 20, count });
+        }
+        if let Some(Some(k)) = at {
+            crate::diag::probe(list, WORLD_LOD_PROBES[k]);
         }
     }
 
@@ -4966,7 +5019,8 @@ impl Occlusion {
 const INDIRECT_COUNT: bool = true;
 
 /// chiacraft (farcost, 12-04): `core:lod_prepass` 2, the far land's depth prepass on while it makes the
-/// world pass faster. The picture is the same either way, so it may switch at any frame: it draws
+/// world pass faster (since prepass-cost 12-05 only for the tiles in the cubes' mask; the others are
+/// always laid). The picture is the same either way, so it may switch at any frame: it draws
 /// `TRY` frames the other way and keeps whichever way's world pass took less (by `MARGIN`), the
 /// first `SETTLE` of each run left out (the GPU's times come a few frames late). It tries `FIRST`
 /// frames in, and after that only when the scene has changed: the world pass's recent time
@@ -5056,6 +5110,10 @@ fn lod_split() -> bool {
 }
 
 /// chiacraft (farcost): a distant terrain ground kind's place in `lod_depth_pipes` and `lod_on_depth`.
+/// chiacraft (prepass-cost, 12-05): the world pass's probes for distant terrain's ground kinds
+/// (`lod_depth_slot`), as `rt.rs`'s `PRE_LOD_PROBES` for the depth prepass.
+const WORLD_LOD_PROBES: [&str; 3] = ["world_lod_mask", "world_lod_open", "world_lod_end"];
+
 fn lod_depth_slot(kind: u8) -> Option<usize> {
     match kind {
         3 => Some(0),

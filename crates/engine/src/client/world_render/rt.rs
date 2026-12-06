@@ -1203,12 +1203,23 @@ impl WorldRenderer {
         list.push(Cmd::BeginPass { color: None, depth: Some((depth, Some(0.0))), motion: None });
         if let Some(p) = cubes {
             self.cube_depth(list, p, obuf, ibuf);
+            crate::diag::probe(list, "pre_cubes");
         }
         if let Some(p) = lod {
+            // chiacraft (prepass-cost, 12-05): each ground kind's share (`core:gpu_probes`); the runs
+            // come sorted by kind (`lod`'s sort), so the marks keep the draw order.
+            let mut last = None;
             for &(kind, layer, page, start, count) in &self.runs[..self.translucent.min(self.runs.len())] {
                 let Some(k) = super::lod_depth_slot(kind).filter(|&k| layer == 0 && self.lod_pre_kinds & (1 << k) != 0) else { continue };
+                if let Some(l) = last.filter(|&l| l != k) {
+                    crate::diag::probe(list, PRE_LOD_PROBES[l]);
+                }
+                last = Some(k);
                 self.bind_run(list, p[k], self.pipe_of(kind, layer, page).1, obuf);
                 list.push(Cmd::DrawIndexedIndirect { buffer: ibuf, offset: start as u64 * 20, count });
+            }
+            if let Some(l) = last {
+                crate::diag::probe(list, PRE_LOD_PROBES[l]);
             }
         }
         list.push(Cmd::EndPass);
@@ -1605,3 +1616,8 @@ impl WorldRenderer {
         self.rt = Some(rt);
     }
 }
+
+/// chiacraft (prepass-cost, 12-05): the depth prepass's probes (`core:gpu_probes`) for distant
+/// terrain's ground kinds 3, 6 and 7 (`lod_depth_slot`): the tiles in the cubes' mask, those wholly
+/// outside it, those toward where it ends.
+const PRE_LOD_PROBES: [&str; 3] = ["pre_lod_mask", "pre_lod_open", "pre_lod_end"];

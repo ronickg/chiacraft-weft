@@ -460,6 +460,21 @@ fn light_run(
         if prelit && sky == SkyBelow::Dark {
             cube.mask_light(!0xFF);
         }
+        // chiacraft (light-runs): which kind of cube the time goes to (`diag::LIGHT_RUN_KINDS`).
+        let kind = match cube.uniform_state() {
+            Some(s) if c.tight[s as usize].dark() => 2,
+            Some(_)
+                if cube
+                    .uniform_light()
+                    .is_some_and(|l| (l & 0xFF) as u8 == light::SKY_FULL) =>
+            {
+                0
+            }
+            Some(_) => 1,
+            None if prelit => 3,
+            None => 4,
+        };
+        let t = std::time::Instant::now();
         map.own.resize_with((top.y - pos.y) as usize, || None);
         map.own.push(Some((pos, cube)));
         let mut lighter = Lighter::new(&mut map, c, def.sky_light);
@@ -468,6 +483,9 @@ fn light_run(
         } else {
             lighter.light_new(pos, open_above);
         }
+        drop(lighter);
+        crate::diag::LIGHT_RUN_N[kind].fetch_add(1, Ordering::Relaxed);
+        crate::diag::LIGHT_RUN_NS[kind].fetch_add(t.elapsed().as_nanos() as u64, Ordering::Relaxed);
     }
     map.own.into_iter().flatten().collect()
 }

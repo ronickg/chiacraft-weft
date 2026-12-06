@@ -80,10 +80,189 @@ pub struct BlockCopy {
     extras: std::collections::BTreeMap<u16, CellLayout>,
 }
 
-#[derive(Clone)]
+/// A cube's light, in the narrowest form that holds every value exactly (chiacraft, light-compact:
+/// a mixed cube took 16 KiB, four times Minecraft's 4). Writes widen it only when a value does not
+/// fit (`set_light`); `set_light_all`, `mask_light` and `read` narrow it again (`Light::of`).
+#[derive(Clone, PartialEq)]
 enum Light {
     Uniform(u32),
+    /// Sky light 0..15 in four bits a block (two to a byte, even index low), and block light the
+    /// same all through (`rest`, the word's bits 8..32): 2 KiB. Most mixed cubes: no torch near.
+    Sky {
+        rest: u32,
+        sky: Box<[u8; VOLUME / 2]>,
+    },
+    /// Every channel 0..15, four bits each (sky, red, green, blue from the low bits): 8 KiB.
+    Nibbles(Box<[u16; VOLUME]>),
+    /// The whole word: a channel over 15 (the SDK allows brighter lights, which reach further).
     Full(Box<[u32; VOLUME]>),
+}
+
+/// `core:light_compact` (on): mixed cubes' light in the packed forms; off, in 32-bit words as
+/// upstream. Read only when a cube's light changes form, not per block.
+fn compact_on() -> bool {
+    crate::config::try_by_name("core:light_compact").is_none_or(|id| crate::config::get(id) != 0.0)
+}
+
+/// A cube's biomes, one per column. Equal arrays are one shared copy (FerriteCore's method:
+/// keep one copy of data that is the same across instances): every cube of a column above its
+/// caves, and most cave cubes, carry the same 512 bytes.
+pub type Biomes = std::sync::Arc<[u16; 256]>;
+
+/// The shared copy of `b` while `core:biome_share` is on (any live equal array, else a new
+/// one); off, a fresh copy per cube as upstream.
+pub fn share_biomes(b: &[u16; 256]) -> Biomes {
+    use std::hash::{BuildHasher, Hasher};
+    use std::sync::{Arc, Mutex, Weak};
+    type Shard = Mutex<(rustc_hash::FxHashMap<u64, Vec<Weak<[u16; 256]>>>, usize)>;
+    static SHARDS: std::sync::OnceLock<Vec<Shard>> = std::sync::OnceLock::new();
+    if !crate::config::try_by_name("core:biome_share").is_none_or(|id| crate::config::get(id) != 0.0) {
+        return Arc::new(*b);
+    }
+    let mut h = rustc_hash::FxBuildHasher.build_hasher();
+    for w in b.chunks_exact(4) {
+        h.write_u64(u64::from(w[0]) | u64::from(w[1]) << 16 | u64::from(w[2]) << 32 | u64::from(w[3]) << 48);
+    }
+    let key = h.finish();
+    let shards = SHARDS.get_or_init(|| (0..16).map(|_| Mutex::new(Default::default())).collect());
+    let mut shard = shards[(key >> 60) as usize].lock().unwrap();
+    let (map, next_prune) = &mut *shard;
+    let list = map.entry(key).or_default();
+    for w in list.iter() {
+        if let Some(a) = w.upgrade() {
+            if *a == *b {
+                return a;
+            }
+        }
+    }
+    let a = Arc::new(*b);
+    list.retain(|w| w.strong_count() > 0);
+    list.push(Arc::downgrade(&a));
+    // Arrays no cube holds any more go when the table has doubled since it was last swept.
+    if map.len() > *next_prune {
+        map.retain(|_, l| {
+            l.retain(|w| w.strong_count() > 0);
+            !l.is_empty()
+        });
+        *next_prune = map.len() * 2 + 1024;
+    }
+    a
+}
+
+/// Changes `b` through `f` and shares the result again.
+pub fn edit_biomes(b: &mut Biomes, f: impl FnOnce(&mut [u16; 256])) {
+    let mut v = **b;
+    f(&mut v);
+    if v != **b {
+        *b = share_biomes(&v);
+    }
+}
+
+/// `v` in four bits a channel, when every channel is 0..15.
+#[inline]
+fn pack16(v: u32) -> Option<u16> {
+    (v & 0xF0F0_F0F0 == 0).then(|| (v & 0xF | (v >> 4) & 0xF0 | (v >> 8) & 0xF00 | (v >> 12) & 0xF000) as u16)
+}
+
+#[inline]
+fn unpack16(n: u16) -> u32 {
+    let n = n as u32;
+    n & 0xF | (n & 0xF0) << 4 | (n & 0xF00) << 8 | (n & 0xF000) << 12
+}
+
+#[inline]
+fn nibble(sky: &[u8; VOLUME / 2], i: usize) -> u32 {
+    (sky[i >> 1] >> ((i & 1) * 4)) as u32 & 0xF
+}
+
+#[inline]
+fn set_nibble(sky: &mut [u8; VOLUME / 2], i: usize, v: u32) {
+    let shift = (i & 1) * 4;
+    sky[i >> 1] = (sky[i >> 1] & !(0xF << shift)) | ((v as u8 & 0xF) << shift);
+}
+
+impl Light {
+    /// The narrowest form of these values.
+    fn of(l: &[u32; VOLUME]) -> Light {
+        let first = l[0];
+        if l.iter().all(|&v| v == first) {
+            return Light::Uniform(first);
+        }
+        if !compact_on() {
+            return Light::Full(Box::new(*l));
+        }
+        let rest = first & !0xFF;
+        if l.iter().all(|&v| v & !0xFF == rest && v & 0xF0 == 0) {
+            let mut sky = Box::new([0u8; VOLUME / 2]);
+            for (i, &v) in l.iter().enumerate() {
+                set_nibble(&mut sky, i, v);
+            }
+            return Light::Sky { rest, sky };
+        }
+        if l.iter().all(|&v| pack16(v).is_some()) {
+            return Light::Nibbles(Box::new(std::array::from_fn(|i| pack16(l[i]).unwrap())));
+        }
+        Light::Full(Box::new(*l))
+    }
+
+    #[inline]
+    fn get(&self, i: usize) -> u32 {
+        match self {
+            Light::Uniform(v) => *v,
+            Light::Sky { rest, sky } => rest | nibble(sky, i),
+            Light::Nibbles(n) => unpack16(n[i]),
+            Light::Full(l) => l[i],
+        }
+    }
+
+    fn all(&self) -> Box<[u32; VOLUME]> {
+        match self {
+            Light::Full(l) => l.clone(),
+            _ => Box::new(std::array::from_fn(|i| self.get(i))),
+        }
+    }
+
+    /// Bytes it takes beside the cube (`Cube::light_bytes`).
+    fn bytes(&self) -> usize {
+        match self {
+            Light::Uniform(_) => 0,
+            Light::Sky { .. } => VOLUME / 2,
+            Light::Nibbles(_) => VOLUME * 2,
+            Light::Full(_) => VOLUME * 4,
+        }
+    }
+}
+
+/// How many cubes hold their light in each form (uniform, sky, nibbles, full) and the bytes it
+/// takes, for the `light memory` log line.
+#[derive(Default, Clone, Debug)]
+pub struct LightCensus {
+    pub forms: [u32; 4],
+    pub bytes: usize,
+    /// Cubes with biomes, and the distinct arrays they hold (by address).
+    pub biome_cubes: u32,
+    pub biome_arrays: rustc_hash::FxHashSet<usize>,
+}
+
+impl LightCensus {
+    pub fn add(&mut self, c: &Cube) {
+        let k = match &c.light {
+            Light::Uniform(_) => 0,
+            Light::Sky { .. } => 1,
+            Light::Nibbles(_) => 2,
+            Light::Full(_) => 3,
+        };
+        self.forms[k] += 1;
+        self.bytes += c.light.bytes();
+        if let Some(b) = &c.biomes {
+            self.biome_cubes += 1;
+            self.biome_arrays.insert(std::sync::Arc::as_ptr(b) as usize);
+        }
+    }
+    /// What the same cubes took before light-compact: 16 KiB each but the uniform ones.
+    pub fn wide_bytes(&self) -> usize {
+        (self.forms[1] + self.forms[2] + self.forms[3]) as usize * VOLUME * 4
+    }
 }
 
 /// Light word: sky level in bits 0..8, block light red/green/blue in 8..16, 16..24, 24..32.
@@ -95,7 +274,7 @@ pub struct Cube {
     extras: std::collections::BTreeMap<u16, CellLayout>,
     shape_light: std::sync::OnceLock<rustc_hash::FxHashMap<u16, crate::content::Tight>>,
     light: Light,
-    pub biomes: Option<Box<[u16; 256]>>,
+    pub biomes: Option<Biomes>,
     /// World time it was simulated to when it was last unloaded (0: never), for growth to catch
     /// up on.
     pub ticked: u64,
@@ -327,11 +506,8 @@ impl Cube {
             _ => false,
         };
         let same_extras = self.extras == old.extras;
-        let same_light = match (&self.light, &old.light) {
-            (Light::Uniform(a), Light::Uniform(b)) => a == b,
-            (Light::Full(a), Light::Full(b)) => a == b,
-            _ => false,
-        };
+        // Two forms of the same values are told apart below, block by block.
+        let same_light = self.light == old.light;
         if same_blocks && same_light && same_extras {
             return None;
         }
@@ -404,27 +580,28 @@ impl Cube {
         self.mask_light(!0);
     }
 
-    /// Keeps only the light bits in `keep`; light the same all through becomes uniform again.
+    /// Keeps only the light bits in `keep`; then the narrowest form that holds it (light the same
+    /// all through becomes uniform again).
     pub fn mask_light(&mut self, keep: u32) {
-        match &mut self.light {
-            Light::Uniform(v) => *v &= keep,
-            Light::Full(l) => {
-                if keep != !0 {
-                    l.iter_mut().for_each(|v| *v &= keep);
-                }
-                if l.iter().all(|&v| v == l[0]) {
-                    self.light = Light::Uniform(l[0]);
-                }
-            }
+        if let Light::Uniform(v) = &mut self.light {
+            *v &= keep;
+            return;
         }
+        let mut l = self.light.all();
+        if keep != !0 {
+            l.iter_mut().for_each(|v| *v &= keep);
+        }
+        self.light = Light::of(&l);
     }
 
     #[inline]
     pub fn light(&self, i: usize) -> u32 {
-        match &self.light {
-            Light::Uniform(v) => *v,
-            Light::Full(l) => l[i],
-        }
+        self.light.get(i)
+    }
+
+    /// Bytes its light takes beside the cube itself (0 when uniform).
+    pub fn light_bytes(&self) -> usize {
+        self.light.bytes()
     }
 
     #[inline]
@@ -434,35 +611,72 @@ impl Cube {
                 if *u == v {
                     return;
                 }
-                let mut l = Box::new([*u; VOLUME]);
-                l[i] = v;
-                self.light = Light::Full(l);
+                let u = *u;
+                // The narrowest form holding both the old value everywhere and `v`.
+                let compact = compact_on();
+                self.light = if !compact {
+                    Light::Full(Box::new([u; VOLUME]))
+                } else if u & !0xFF == v & !0xFF && (u | v) & 0xF0 == 0 {
+                    Light::Sky { rest: u & !0xFF, sky: Box::new([(u as u8 & 0xF) * 0x11; VOLUME / 2]) }
+                } else if let (Some(a), Some(_)) = (pack16(u), pack16(v)) {
+                    Light::Nibbles(Box::new([a; VOLUME]))
+                } else {
+                    Light::Full(Box::new([u; VOLUME]))
+                };
             }
-            Light::Full(l) => l[i] = v,
+            Light::Sky { rest, sky } => {
+                if v & !0xFF == *rest && v & 0xF0 == 0 {
+                    set_nibble(sky, i, v);
+                    return;
+                }
+                let (rest, wide) = (*rest, pack16(*rest).is_none() || pack16(v).is_none());
+                self.light = if wide {
+                    Light::Full(Box::new(std::array::from_fn(|j| rest | nibble(sky, j))))
+                } else {
+                    Light::Nibbles(Box::new(std::array::from_fn(|j| pack16(rest | nibble(sky, j)).unwrap())))
+                };
+            }
+            Light::Nibbles(n) => match pack16(v) {
+                Some(p) => {
+                    n[i] = p;
+                    return;
+                }
+                None => self.light = Light::Full(Box::new(std::array::from_fn(|j| unpack16(n[j])))),
+            },
+            Light::Full(l) => {
+                l[i] = v;
+                return;
+            }
         }
+        // Widened above: now it fits.
+        self.set_light(i, v);
     }
 
     pub fn fill_light(&mut self, v: u32) {
         self.light = Light::Uniform(v);
     }
 
-    /// Sets every light value; the same all through becomes uniform.
+    /// Sets every light value, kept in the narrowest form that holds them.
     pub fn set_light_all(&mut self, l: Box<[u32; VOLUME]>) {
-        self.light = if l.iter().all(|&v| v == l[0]) { Light::Uniform(l[0]) } else { Light::Full(l) };
+        self.light = Light::of(&l);
     }
 
-    /// Every light value, when they are not all the same.
-    pub fn light_all(&self) -> Option<&[u32; VOLUME]> {
+    /// Light values `start..start + out.len()` (a row), into `out`.
+    pub fn light_row(&self, start: usize, out: &mut [u32]) {
         match &self.light {
-            Light::Uniform(_) => None,
-            Light::Full(l) => Some(l),
+            Light::Uniform(v) => out.fill(*v),
+            Light::Full(l) => out.copy_from_slice(&l[start..start + out.len()]),
+            l => out
+                .iter_mut()
+                .enumerate()
+                .for_each(|(k, o)| *o = l.get(start + k)),
         }
     }
 
     pub fn uniform_light(&self) -> Option<u32> {
         match &self.light {
             Light::Uniform(v) => Some(*v),
-            Light::Full(_) => None,
+            _ => None,
         }
     }
 
@@ -502,6 +716,18 @@ impl Cube {
                 for v in l.iter() {
                     out.extend_from_slice(&v.to_le_bytes());
                 }
+            }
+            // chiacraft (light-compact): the packed forms as they are held.
+            Light::Nibbles(n) => {
+                out.push(2);
+                for v in n.iter() {
+                    out.extend_from_slice(&v.to_le_bytes());
+                }
+            }
+            Light::Sky { rest, sky } => {
+                out.push(3);
+                out.extend_from_slice(&rest.to_le_bytes());
+                out.extend_from_slice(&sky[..]);
             }
         }
         // Bit 0: biomes follow, bit 1: the simulated time, bit 2: the last area edit, bit 3: what
@@ -558,22 +784,37 @@ impl Cube {
         };
         let light = match r.take(1)?[0] {
             0 => Light::Uniform(u32::from_le_bytes(r.take(4)?.try_into().ok()?)),
+            2 => {
+                let raw = r.take(VOLUME * 2)?;
+                let mut n = Box::new([0u16; VOLUME]);
+                for (d, c) in n.iter_mut().zip(raw.chunks_exact(2)) {
+                    *d = u16::from_le_bytes([c[0], c[1]]);
+                }
+                Light::Nibbles(n)
+            }
+            3 => {
+                let rest = u32::from_le_bytes(r.take(4)?.try_into().ok()?);
+                let sky: Box<[u8; VOLUME / 2]> = Box::new(r.take(VOLUME / 2)?.try_into().ok()?);
+                // As held: sky in the low byte's nibbles only.
+                Light::Sky { rest: rest & !0xFF, sky }
+            }
             _ => {
                 let raw = r.take(VOLUME * 4)?;
                 let mut l = Box::new([0u32; VOLUME]);
                 for (d, c) in l.iter_mut().zip(raw.chunks_exact(4)) {
                     *d = u32::from_le_bytes(c.try_into().unwrap());
                 }
-                Light::Full(l)
+                // Older saves and full words: narrowed as they come in.
+                Light::of(&l)
             }
         };
         let flags = r.take(1)?[0];
         let biomes = if flags & 1 != 0 {
-            let mut b = Box::new([0u16; 256]);
+            let mut b = [0u16; 256];
             for (d, c) in b.iter_mut().zip(r.take(512)?.chunks_exact(2)) {
                 *d = u16::from_le_bytes([c[0], c[1]]);
             }
-            Some(b)
+            Some(share_biomes(&b))
         } else {
             None
         };
@@ -811,5 +1052,65 @@ mod tests {
         c.set(10, 5);
         c.compact();
         assert_eq!(c.uniform_state(), Some(5));
+    }
+
+    /// light-compact: every write reads back exactly, the form widening only as far as needed,
+    /// and a write/read round trip keeps form and values.
+    #[test]
+    fn light_forms() {
+        for v in [0u32, 0xF, 0x0F0F_0F0F, 0x0A0B_0C0D, 0x0000_0F00] {
+            assert_eq!(unpack16(pack16(v).unwrap()), v);
+        }
+        assert!(pack16(0x10).is_none() && pack16(0x2300_0000).is_none());
+        let form = |c: &Cube| match &c.light {
+            Light::Uniform(_) => 0,
+            Light::Sky { .. } => 1,
+            Light::Nibbles(_) => 2,
+            Light::Full(_) => 3,
+        };
+        let mut c = Cube::uniform(0, 15);
+        let mut want = [15u32; VOLUME];
+        let mut put = |c: &mut Cube, i: usize, v: u32, f: u8| {
+            c.set_light(i, v);
+            want[i] = v;
+            assert_eq!(form(c), f, "after {v:#x} at {i}");
+            assert!((0..VOLUME).all(|j| c.light(j) == want[j]));
+        };
+        put(&mut c, 7, 15, 0);
+        put(&mut c, 7, 3, 1);
+        put(&mut c, 8, 0, 1);
+        put(&mut c, 9, 0x0E0D_0C05, 2);
+        put(&mut c, 10, 0x2300_000F, 3);
+        let mut out = Vec::new();
+        c.write(&mut out, |s| s);
+        let back = Cube::read(&mut &out[..], |s| s).unwrap();
+        assert!((0..VOLUME).all(|j| back.light(j) == want[j]));
+        // Read back, the 35 is still there: full stays full.
+        assert_eq!(form(&back), 3);
+        // Without the bright one it narrows to nibbles, then to sky only, then uniform.
+        c.set_light(10, 15);
+        c.mask_light(!0);
+        assert_eq!(form(&c), 2);
+        c.set_light(9, 15);
+        c.mask_light(!0);
+        assert_eq!(form(&c), 1);
+        let mut out = Vec::new();
+        c.write(&mut out, |s| s);
+        let back = Cube::read(&mut &out[..], |s| s).unwrap();
+        assert_eq!(form(&back), 1);
+        assert!((0..VOLUME).all(|j| back.light(j) == c.light(j)));
+        c.set_light(7, 15);
+        c.set_light(8, 15);
+        c.mask_light(!0);
+        assert_eq!(form(&c), 0);
+        // Sky dropped from a sky-only cube: uniform again.
+        c.set_light(1, 4);
+        c.mask_light(!0xFF);
+        assert_eq!(c.uniform_light(), Some(0));
+        let mut row = [0u32; 16];
+        c.set_light(17, 0x0300_0002);
+        c.light_row(16, &mut row);
+        assert_eq!(row[1], 0x0300_0002);
+        assert_eq!(row[0], 0);
     }
 }
