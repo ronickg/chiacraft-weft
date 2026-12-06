@@ -1685,8 +1685,9 @@ impl Running {
         self.pack_warm = Some((t, pack, Instant::now()));
         self.set_pack_held(true);
         crate::packs::set_shader_pack(None);
-        self.assets.rescan();
-        crate::assets::set_current(&self.assets);
+        // chiacraft (joinclient, 12-05): no rescan here. Its one caller, `reload_assets`, has just
+        // rescanned, and the files scanned (mods and resource packs) don't depend on the shader
+        // pack; done again it was 0.3-0.4 s of jc_f's join reload ("cold pack held 423").
         // The engine's own world set warmed for the world to open on.
         self.warm_world_ahead();
     }
