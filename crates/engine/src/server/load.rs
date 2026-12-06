@@ -180,8 +180,11 @@ impl Server {
         // chiacraft (`load_queue`): cubes still waiting for a worker that no view or ticket
         // wants any more leave the queue now, not when a worker reaches them, so a teleport
         // frees the budget at once.
-        for (d, p) in self.gen_queue.drop_unwanted(|d, p| still_wanted(&self.shared, d, p)) {
-            self.dims[d as usize].generating.remove(&p);
+        let ranked = queue_on();
+        if ranked {
+            for (d, p) in self.gen_queue.drop_unwanted(|d, p| still_wanted(&self.shared, d, p)) {
+                self.dims[d as usize].generating.remove(&p);
+            }
         }
         // Cubes the backlog waits on (the ones above, see `receive_generated`) go first, whatever
         // the budget: a backlog that fills the budget waiting for them would stall loading for good.
@@ -203,9 +206,11 @@ impl Server {
         }
         let in_flight: usize = self.dims.iter().map(|d| d.generating.len()).sum::<usize>() + self.backlog.len();
         // A joining or teleported player's cubes skip the budget, like the blockers.
-        let urgent_player = self.players.iter().any(|p| p.arrival.is_some() || p.landing.is_some());
+        let urgent_player = ranked && self.players.iter().any(|p| p.arrival.is_some() || p.landing.is_some());
         if in_flight >= budget && !urgent_player {
-            self.gen_queue.rerank(rerank);
+            if ranked {
+                self.gen_queue.rerank(rerank);
+            }
             return;
         }
         let mut wanted: Vec<(i32, u32, IVec3)> = Vec::new();
@@ -233,7 +238,7 @@ impl Server {
                 self.players[pi].landing = None;
             }
             let p = &self.players[pi];
-            let urgent = p.arrival.is_some() || p.landing.is_some();
+            let urgent = ranked && (p.arrival.is_some() || p.landing.is_some());
             // Down to the land under the player (a cube into it): the client counts a column as
             // shown only once its cubes reach the ground (`World::column_shown`).
             let floor = if urgent {
@@ -330,7 +335,9 @@ impl Server {
                 }
             }
         }
-        self.gen_queue.rerank(rerank);
+        if ranked {
+            self.gen_queue.rerank(rerank);
+        }
         if wanted.is_empty() {
             return;
         }
@@ -347,6 +354,8 @@ impl Server {
     /// Queues a cube to load or generate and adds a worker job that takes the best queued cube
     /// when it starts (chiacraft, `load_queue`); the cube arrives through `gen_rx`.
     pub(super) fn spawn_generation(&mut self, dim: u32, pos: IVec3, priority: i32) {
+        // Off (`core:load_queue`): one priority for all, so workers take cubes in the order asked.
+        let priority = if queue_on() { priority } else { 0 };
         self.dims[dim as usize].generating.insert(pos);
         self.gen_queue
             .push(priority, load_queue::Job { dim, pos, edits: self.dims[dim as usize].edits.clone(), asked: Instant::now() });
@@ -615,6 +624,11 @@ pub(super) fn send_far(
             p.provisional.insert(pos);
         }
     }
+}
+
+/// `core:load_queue`, on unless set off (chiacraft, `load_queue`).
+fn queue_on() -> bool {
+    crate::config::try_by_name("core:load_queue").is_none_or(|id| crate::config::get(id) != 0.0)
 }
 
 /// How long a teleport's landing spot goes first at most (chiacraft, `load_queue`).
