@@ -492,9 +492,11 @@ const OPT_GLOW_FLAME: u32 = 176u;
 const RAIN_CLOUD_SUN: f32 = 0.1;
 const RAIN_AIR_SUN: f32 = 0.5;
 // The clouds' many-times-scattered sun in full rain (`base:look_rain_cloud_multi`, slot 175): the rain deck's
-// bright beige patches at bdc 17 (sky 0.80 against Bliss's 0.56, land equal) are this light; 1 as before.
+// bright beige patches at bdc 17 (sky 0.80 against Bliss's 0.56, land equal) are this light. 0.25 (rainp3/4, 12-06): the
+// glare gone to a dim even deck (sky 0.79 to 0.72; the deck's sky light at 0.3 moved it only to 0.68, so left as made);
+// 1 the rain sky before.
 const OPT_RAIN_CLOUD_MULTI: u32 = 175u;
-const RAIN_CLOUD_MULTI: f32 = 1.0;
+const RAIN_CLOUD_MULTI: f32 = 0.25;
 fn rain_sun_k(opt: u32, made: f32) -> f32 {
     return mix(1.0, look_opt(opt, made), rain_amount());
 }

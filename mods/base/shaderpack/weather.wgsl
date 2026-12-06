@@ -154,7 +154,7 @@ fn fs(in: VOut) -> WeatherOut {
         // the eye (Bliss's, method only): out to the strips' end they made a curtain of dark lines over
         // the land and the sky; past the ring the fog's rain carries it. Snow as before.
         if !snow {
-            a = min(a * 0.45, 0.35) * (1.0 - smoothstep(10.0, 16.0, length(in.rel.xz)));
+            a = min(a * 0.25, 0.2) * (1.0 - smoothstep(10.0, 16.0, length(in.rel.xz)));
         }
         // Rain lit as the air round it (the sky's light, not a shaded surface's): a drop is clear, so it
         // reads pale, not as a dark line over a bright sky.
