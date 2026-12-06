@@ -991,7 +991,7 @@ pub fn register(r: &mut Registry) {
     crate::developer::page(r.config(&LOOK_FRAME_LOOK_PARTS).float(0.0, 0.0, 1.0));
     crate::developer::page(r.config(&LOOK_CLOUD_COVER_MAP).float(0.0, 0.0, 1.0));
     crate::developer::page(r.config(&LOOK_FOG_HOIST).float(0.0, 0.0, 1.0));
-    crate::developer::page(r.config(&LOOK_FOG_COST).float(0.0, 0.0, 6.0));
+    crate::developer::page(r.config(&LOOK_FOG_COST).float(0.0, 0.0, 9.0));
     crate::developer::page(r.config(&LOOK_FOG_SKIP).float(0.0, 0.0, 1.0));
     crate::developer::page(r.config(&LOOK_FOG_CLOUD_RAY).float(0.0, 0.0, 1.0));
     crate::developer::page(r.config(&LOOK_POST_COST).float(0.0, 0.0, 25.0));

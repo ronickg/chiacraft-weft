@@ -465,6 +465,7 @@ const OPT_FOG_HOIST: u32 = 181u;
 // `base:look_fog_cost`, a measuring pin (changes the picture): which part of the one fog's march to leave
 // out, 0 none (look.rs `LOOK_FOG_COST`).
 const OPT_FOG_COST: u32 = 182u;
+// (7-9 split the cloud shadow: `bc_shadow_ray`.)
 fn fog_cost() -> u32 {
     return u32(round(fantasy_opt(OPT_FOG_COST)));
 }
@@ -3558,19 +3559,29 @@ fn bc_shadow_ray(r: BcRay, t: f32) -> f32 {
         }
     }
     var s = 0.0;
+    // Measuring pin `base:look_fog_cost` (182) 7: no noise where a point is off the map; 8: no map taps; 9: no alto
+    // (fog-cloud-shadow 12-05).
+    let pin = fog_cost();
     if u0.x >= 0.0 {
-        s += textureSampleLevel(textures[u32(scene.cloud_shadow.x) - 1u], linear_clamp, u0, 0.0).r;
-    } else if !(on && w.y >= BC_L0 + BC_WIDTH) {
+        if pin != 8u {
+            s += textureSampleLevel(textures[u32(scene.cloud_shadow.x) - 1u], linear_clamp, u0, 0.0).r;
+        }
+    } else if !(on && w.y >= BC_L0 + BC_WIDTH) && pin != 7u {
         s += bc_cumulus(0u, w + along * max(BC_L0 + 30.0 - w.y, 0.0), 0u) * bc_density(0u);
     }
     if u1.x >= 0.0 {
-        s += textureSampleLevel(textures[u32(scene.cloud_shadow.x) - 1u], linear_clamp, u1, 0.0).b;
-    } else if !(on && w.y >= BC_L1 + BC_WIDTH) {
+        if pin != 8u {
+            s += textureSampleLevel(textures[u32(scene.cloud_shadow.x) - 1u], linear_clamp, u1, 0.0).b;
+        }
+    } else if !(on && w.y >= BC_L1 + BC_WIDTH) && pin != 7u {
         s += bc_cumulus(1u, w + along * max(h1 - w.y, 0.0), 0u) * bc_density(1u);
     }
-    if u2.x >= 0.0 {
-        s += textureSampleLevel(textures[u32(scene.cloud_shadow.x) - 1u], linear_clamp, u2, 0.0).a * r.alto_k;
-    } else {
+    if pin == 9u {
+    } else if u2.x >= 0.0 {
+        if pin != 8u {
+            s += textureSampleLevel(textures[u32(scene.cloud_shadow.x) - 1u], linear_clamp, u2, 0.0).a * r.alto_k;
+        }
+    } else if pin != 7u {
         s += bc_alto(w + along * max(BC_ALTO - w.y, 0.0)) * r.alto_k;
     }
     s = clamp(s, 0.0, 1.0);
