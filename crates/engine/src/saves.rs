@@ -1087,6 +1087,31 @@ impl Storage {
         }
     }
 
+    /// chiacraft (memory-cuts, test only): every cube of the imported Minecraft region `r` (its
+    /// 32 × 32 chunks, the far runs' `lod_tops` region too) is saved: its far runs are written and
+    /// let go (`DimTops::finish_imported_region`), and what this store keeps per cube and per open
+    /// file there is dropped. Kept till the end of the import they were most of its peak.
+    pub fn finish_imported_region(&mut self, c: &Content, dim: u32, r: IVec2) {
+        if !c.dims[dim as usize].saved {
+            return;
+        }
+        let ids = &mut self.ids;
+        self.lod[dim as usize].finish_imported_region(&self.dim_dirs[dim as usize], r, &mut |s| ids.world_id(c, s));
+        let (lo, hi) = (r * 32, r * 32 + IVec2::splat(32));
+        let inside = |p: IVec3| p.x >= lo.x && p.x < hi.x && p.z >= lo.y && p.z < hi.y;
+        self.last_written
+            .retain(|&(d, p), _| d != dim || !inside(p));
+        // Store regions (`REGION` cubes a side) wholly inside it: closed.
+        let per = 32 / REGION;
+        self.regions.retain(|&(d, q), f| {
+            let gone = d == dim && q.x >= r.x * per && q.x < (r.x + 1) * per && q.z >= r.y * per && q.z < (r.y + 1) * per;
+            if gone {
+                let _ = f.file.flush();
+            }
+            !gone
+        });
+    }
+
     /// `around`: the cubes beside it for its far columns' light; `None` leaves it out of them.
     fn save_cube(
         &mut self,
