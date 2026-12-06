@@ -36,6 +36,7 @@ fn move_due(phase: u64, every: u64, moved_at: u64, tick: u64) -> bool {
 
 impl Server {
     pub(super) fn sync_players(&mut self, c: &'static Content) {
+        self.note_pace();
         let mining_now = self.mining_now();
         let settled: Vec<Vec<IVec3>> = self.dims.iter_mut().map(|d| d.take_settled()).collect();
         let moved = self.collect_moves(c);
