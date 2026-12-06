@@ -954,6 +954,18 @@ pub fn made(job: LodJob, mut words: Vec<u32>) {
                     }
                     words[w] = (y as u32 & 0xFFFF) | (top << 16);
                     words[w + 1] = (words[w + 1] & 0xFFFF) | (under << 16);
+                    // chiacraft (farwater-beds, 12-06): an imported lake's water over its saved bed,
+                    // drawn see-through like a generated sea (`over`); a column known dry loses the
+                    // formula's sea (a cave mouth, state 0 with its depth, stays).
+                    match col.water {
+                        0 => {}
+                        crate::server::lod_tops::NO_WATER => {
+                            if words[w + 2] >> 16 != 0 {
+                                words[w + 2] = 0;
+                            }
+                        }
+                        s => words[w + 2] = (col.water_y as i16 as u16 as u32) | (s << 16),
+                    }
                 } else if !job.edits.is_empty() {
                     apply_surface_edits(c, &job.edits, at, heights.clone(), job.terrain.stone, &mut words[w..w + WORDS]);
                 }
@@ -5447,7 +5459,7 @@ mod tests {
         let (lo, hi) = (o - IVec2::splat(b), o + IVec2::splat(size + b - 1));
         let mut saved = SavedColumns::default();
         let col =
-            |x, z, light| LodColumn { x, z, y: 40, top: 1, under: 2, light, spans: Vec::new(), removed_scatter: Vec::new(), plant: 0 };
+            |x, z, light| LodColumn { x, z, y: 40, top: 1, under: 2, light, spans: Vec::new(), removed_scatter: Vec::new(), plant: 0, water: 0, water_y: 0 };
         let inside = [(lo.x, lo.y), (hi.x, hi.y), (lo.x + 5, hi.y)];
         let outside = [(lo.x - 1, lo.y), (hi.x + 1, hi.y), (lo.x, hi.y + 1)];
         for (x, z) in inside.into_iter().chain(outside) {

@@ -50,14 +50,24 @@ pub struct LodColumn {
     /// flower, `tops_of` with plants), drawn as far cover in place of the cover hooks' own:
     /// `0` unknown (the hooks say), `NO_PLANT` none.
     pub plant: u32,
+    /// chiacraft (farwater-beds, 12-06): the water over its ground as saved (an imported lake's or
+    /// sea's: the ground is its bed): `0` as the terrain formula says, `NO_WATER` none, else the
+    /// liquid's state, its top block at `water_y`.
+    pub water: u32,
+    /// chiacraft (farwater-beds, 12-06): the top block of `water`, if any.
+    pub water_y: i32,
 }
 
 /// `LodColumn::plant` for a column known to have no plant on its ground.
 pub const NO_PLANT: u32 = u32::MAX;
 
+/// chiacraft (farwater-beds, 12-06): `LodColumn::water` for a column known to be dry.
+pub const NO_WATER: u32 = u32::MAX;
+
 /// A column at `p` gone (`top` `u32::MAX`): drawn as the terrain says again.
 fn gone_column(p: IVec2) -> LodColumn {
-    LodColumn { x: p.x, z: p.y, y: 0, top: u32::MAX, under: 0, light: 0, spans: Vec::new(), removed_scatter: Vec::new(), plant: 0 }
+    // chiacraft (farwater-beds, 12-06): no water of its own.
+    LodColumn { x: p.x, z: p.y, y: 0, top: u32::MAX, under: 0, light: 0, spans: Vec::new(), removed_scatter: Vec::new(), plant: 0, water: 0, water_y: 0 }
 }
 
 impl LodColumn {
@@ -65,7 +75,14 @@ impl LodColumn {
     /// its plant stands (`plant`). An imported hill over the terrain formula's ground is spans
     /// over a ground cut at the formula's (hv64: its grass was lost).
     pub fn top_y(&self) -> i32 {
-        self.spans.iter().map(|s| s.top).fold(self.y, i32::max)
+        // chiacraft (farwater-beds, 12-06): over a bed, the water's top shows.
+        let ground = if self.has_water() { self.y.max(self.water_y) } else { self.y };
+        self.spans.iter().map(|s| s.top).fold(ground, i32::max)
+    }
+
+    /// chiacraft (farwater-beds, 12-06): water of its own over its ground (its bed).
+    pub fn has_water(&self) -> bool {
+        self.water != 0 && self.water != NO_WATER
     }
 }
 
@@ -1265,6 +1282,8 @@ impl DimTops {
             // one isn't saved above the terrain's ground, air; at or under it, the terrain.
             let limit = fy;
             let mut here = None;
+            // chiacraft (farwater-beds, 12-06): where `here` was found (cube, run), for the bed walk.
+            let mut at = None;
             for cy in (lowest.min(ground) - 1..=highest).rev() {
                 match list.get(&cy) {
                     Some(tops) => {
@@ -1281,6 +1300,7 @@ impl DimTops {
                                 .filter(|b| b.top + 1 == r.bottom);
                             let under = if y > cy * 16 + r.bottom { r.block } else { below.map_or(r.block, |b| b.block) };
                             here = Some((y, r.block, under, r.light));
+                            at = Some((cy, k));
                             break;
                         }
                     }
@@ -1293,6 +1313,42 @@ impl DimTops {
                     None => {}
                 }
             }
+            // chiacraft (farwater-beds, 12-06): an imported lake or sea is saved over its bed, not as
+            // ground at the water's top (far land drew it as opaque water ground): under liquid,
+            // walk down past the water (and plants in it) to the first run that shows; the column
+            // keeps the surface's light (its sky light and biome).
+            let (mut water, mut water_y) = (0, 0);
+            if self.imported && here.is_some() {
+                water = NO_WATER;
+            }
+            if self.imported
+                && let (Some((wy, ws, _, wl)), Some((cy0, k0))) = (here, at)
+                && c.states[ws as usize].liquid.is_some()
+            {
+                let stone = def.terrain.as_ref().map_or(0, |t| t.stone);
+                let (mut cy, mut from) = (cy0, Some(k0));
+                let bed = loop {
+                    let Some(tops) = list.get(&cy) else { break (cy * 16 + 15, stone, stone) };
+                    let runs = tops.column(i);
+                    let k = from.take().unwrap_or(runs.len());
+                    let found = (0..k)
+                        .rev()
+                        .find(|&b| shows(c, runs[b].block) && c.states[runs[b].block as usize].liquid.is_none());
+                    if let Some(b) = found {
+                        let r = runs[b];
+                        let below = b
+                            .checked_sub(1)
+                            .map(|j| runs[j])
+                            .filter(|j| j.top + 1 == r.bottom);
+                        let under = if r.top > r.bottom { r.block } else { below.map_or(r.block, |j| j.block) };
+                        break (cy * 16 + r.top, r.block, under);
+                    }
+                    cy -= 1;
+                };
+                (water, water_y) = (ws, wy);
+                here = Some((bed.0, bed.1, bed.2, wl));
+            }
+            let wet = water != 0 && water != NO_WATER;
             let terrain = |&(y, top, _, _): &(i32, u32, u32, u32)| {
                 y == fy && (top == ftop || ftop == u32::MAX && c.states[top as usize].liquid.is_some())
             };
@@ -1308,14 +1364,20 @@ impl DimTops {
             let ground_y = here.map_or(fy, |h| h.0);
             let top_y = spans.iter().map(|s| s.top).fold(ground_y, i32::max);
             let plant = match plants.iter().find(|&&(y, _)| y == top_y + 1) {
+                // chiacraft (farwater-beds, 12-06): under water, no plant on the bed.
+                _ if wet => NO_PLANT,
                 Some(&(_, s)) => s,
                 None if self.imported => NO_PLANT,
                 None => 0,
             };
-            let now = match here.filter(|h| !terrain(h)) {
-                Some((y, top, under, light)) => Some(LodColumn { x, z, y, top, under, light, spans, removed_scatter, plant }),
+            // chiacraft (farwater-beds, 12-06): a column with water of its own never reads as the formula's.
+            let now = match here.filter(|h| !terrain(h) || wet) {
+                Some((y, top, under, light)) => {
+                    Some(LodColumn { x, z, y, top, under, light, spans, removed_scatter, plant, water, water_y })
+                }
                 None if !spans.is_empty() || light != 0 || !removed_scatter.is_empty() || plant != 0 => {
-                    Some(LodColumn { x, z, y: fy, top: 0, under: 0, light, spans, removed_scatter, plant })
+                    // chiacraft (farwater-beds, 12-06): no ground found: its water is not known.
+                    Some(LodColumn { x, z, y: fy, top: 0, under: 0, light, spans, removed_scatter, plant, water: 0, water_y: 0 })
                 }
                 None => None,
             };
@@ -2225,7 +2287,8 @@ impl DimTops {
 /// The index files' layout (manifest and regions). chiacraft (lodstale): raise it with any change
 /// to their layout: an old index's regions are sent while a rebuild runs, and a region of another
 /// layout must fail to read, not read as other columns.
-const INDEX_MAGIC: &[u8] = b"LIX3";
+// chiacraft (farwater-beds, 12-06): LIX4, a column's `water` and `water_y`.
+const INDEX_MAGIC: &[u8] = b"LIX4";
 
 /// chiacraft (lodstall, 12-05): what `write_index_regions` did.
 #[derive(Default)]
@@ -2323,6 +2386,13 @@ fn write_index_regions(
                 s => id(s)?,
             };
             b.extend_from_slice(&plant.to_le_bytes());
+            // chiacraft (farwater-beds, 12-06): the column's own water (`LodColumn::water`) and its top.
+            let water = match col.water {
+                0 | NO_WATER => col.water,
+                s => id(s)?,
+            };
+            b.extend_from_slice(&water.to_le_bytes());
+            b.extend_from_slice(&(col.water_y as u32).to_le_bytes());
         }
         let (mut m, mut k) = (Vec::new(), 0u64);
         for p in &marks[span(&marks, r)] {
@@ -2493,7 +2563,13 @@ fn parse_index(mut r: &[u8], id: &impl Fn(u32) -> u32, biomes: &[u16]) -> Option
             p @ (0 | NO_PLANT) => p,
             s => id(s),
         };
-        columns.push((IVec2::new(x, z), LodColumn { x, z, y, top, under, light, spans, removed_scatter, plant }));
+        // chiacraft (farwater-beds, 12-06): the column's own water and its top.
+        let water = match take_u32(&mut r)? {
+            w @ (0 | NO_WATER) => w,
+            s => id(s),
+        };
+        let water_y = take_u32(&mut r)? as i32;
+        columns.push((IVec2::new(x, z), LodColumn { x, z, y, top, under, light, spans, removed_scatter, plant, water, water_y }));
     }
     let mut marks = Vec::with_capacity(n_marks.min(1 << 20) as usize);
     for _ in 0..n_marks {
@@ -2614,7 +2690,8 @@ fn file_meta(path: &Path) -> Option<(u64, u64)> {
 /// each update would have paid a big world's whole rebuild).
 // 2: world id 0 is translated like any block (it read back as air: hv22's slab world).
 // 3 (chiacraft, far-cover 12-04): a column's `plant`.
-const INDEX_VERSION: u32 = 3;
+// 4 (chiacraft, farwater-beds 12-06): an imported column's water over its bed.
+const INDEX_VERSION: u32 = 4;
 
 /// chiacraft: what a saved index (`DimTops::write_index`) was worked out from besides the
 /// runs: its version, the seed, the dimension, and the mods, blocks and features (their ids
@@ -2807,7 +2884,7 @@ mod tests {
     }
 
     fn column(x: i32, z: i32, top: u32) -> LodColumn {
-        LodColumn { x, z, y: 70, top, under: top, light: 0, spans: Vec::new(), removed_scatter: Vec::new(), plant: 0 }
+        LodColumn { x, z, y: 70, top, under: top, light: 0, spans: Vec::new(), removed_scatter: Vec::new(), plant: 0, water: 0, water_y: 0 }
     }
 
     /// A whole index is found at load without reading its regions; they are read near players
