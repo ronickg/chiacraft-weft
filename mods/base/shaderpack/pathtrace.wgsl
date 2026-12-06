@@ -614,7 +614,22 @@ fn pt_sky_miss(dir: vec3<f32>, world: vec3<f32>, rel: vec3<f32>) -> vec3<f32> {
     if k > 0.0 {
         return sky_color(dir) * k;
     }
-    return max(light_on(dir, vec4(1.0, 0.0, 0.0, 0.0), 0.0, 1.0, world, rel) - light_on(dir, vec4(0.0), 0.0, 1.0, world, rel), vec3(0.0));
+    let o = pt_light_on_each(dir, array(vec4(1.0, 0.0, 0.0, 0.0), vec4(0.0), vec4(0.0)), 2u, world, rel);
+    return max(o[0] - o[1], vec3(0.0));
+}
+
+// `light_on` with no sun (shadow 0, ambient occlusion 1) for the first `count` of `lights` in turn,
+// from one call site: the same values and calls in the same order (so the globals it sets end as
+// the last call left them) as calling it `count` times. chiacraft (shader-compile, 11-29): NVIDIA
+// inlines every call, each `light_on` is ~20k expressions, and `cs_trace` held 31 of them; its compile
+// took 1227 s cold on the 5090. In one loop each site is one copy.
+fn pt_light_on_each(n: vec3<f32>, lights: array<vec4<f32>, 3>, count: u32, world: vec3<f32>, rel: vec3<f32>) -> array<vec3<f32>, 3> {
+    var ls = lights;
+    var out = array(vec3(0.0), vec3(0.0), vec3(0.0));
+    for (var i = 0u; i < count; i++) {
+        out[i] = light_on(n, ls[i], 0.0, 1.0, world, rel);
+    }
+    return out;
 }
 
 const OPT_PT_GLOW_CELL: u32 = 115u;
@@ -936,8 +951,9 @@ fn pt_reach_cap(c: vec3<f32>, level: vec3<f32>, lp: vec3<i32>, world: vec3<f32>,
     let d = abs(vec3<i32>(floor(world + ng * 0.5)) - lp);
     let m = f32(d.x + d.y + d.z);
     let up = vec3(0.0, 1.0, 0.0);
-    let dark = light_on(up, vec4(0.0), 0.0, 1.0, world, rel);
-    let mc = max(light_on(up, vec4(0.0, max(level - m, vec3(0.0)) / 15.0), 0.0, 1.0, world, rel) - dark, vec3(0.0));
+    let o = pt_light_on_each(up, array(vec4(0.0), vec4(0.0, max(level - m, vec3(0.0)) / 15.0), vec4(0.0)), 2u, world, rel);
+    let dark = o[0];
+    let mc = max(o[1] - dark, vec3(0.0));
     PT_REACH_MC = mc;
     let w = vec3(0.2126, 0.7152, 0.0722);
     return c * min(1.0, PT_NEE_NEAR * dot(mc, w) / max(dot(c, w), 1e-6));
@@ -969,9 +985,10 @@ fn pt_nee_one_off(l: u32, world: vec3<f32>, rel: vec3<f32>) -> vec3<f32> {
     let level = vec3(f32((l >> 18u) & 15u), f32((l >> 22u) & 15u), f32((l >> 26u) & 15u));
     let at_d = clamp(max(level.r, max(level.g, level.b)) - 1.0, 1.0, PT_NEE_AT);
     let up = vec3(0.0, 1.0, 0.0);
-    let dark = light_on(up, vec4(0.0), 0.0, 1.0, world, rel);
-    let near = max(light_on(up, vec4(0.0, max(level - 1.0, vec3(0.0)) / 15.0), 0.0, 1.0, world, rel) - dark, vec3(0.0));
-    let far = max(light_on(up, vec4(0.0, max(level - at_d, vec3(0.0)) / 15.0), 0.0, 1.0, world, rel) - dark, vec3(0.0));
+    let o = pt_light_on_each(up, array(vec4(0.0), vec4(0.0, max(level - 1.0, vec3(0.0)) / 15.0), vec4(0.0, max(level - at_d, vec3(0.0)) / 15.0)), 3u, world, rel);
+    let dark = o[0];
+    let near = max(o[1] - dark, vec3(0.0));
+    let far = max(o[2] - dark, vec3(0.0));
     return near * (dot(far, vec3(0.2126, 0.7152, 0.0722)) / max(dot(near, vec3(0.2126, 0.7152, 0.0722)), 1e-4));
 }
 
@@ -1974,9 +1991,10 @@ fn cs_trace(@builtin(global_invocation_id) id: vec3<u32>) {
     // below, which light the sky alone and set it to 1: traced, a fire-lit wall at night went
     // white-blue where the world draws it orange (w12, the nave at 18000).
     let share = NIGHT_SKY_SHARE;
-    let dark = light_on(n, vec4(0.0), 0.0, 1.0, h.world, h.rel);
-    let sky_part = max(light_on(n, vec4(h.light.x, 0.0, 0.0, 0.0), 0.0, 1.0, h.world, h.rel) - dark, vec3(0.0));
-    let sky_open = max(light_on(n, vec4(1.0, 0.0, 0.0, 0.0), 0.0, 1.0, h.world, h.rel) - dark, vec3(0.0));
+    let skies = pt_light_on_each(n, array(vec4(0.0), vec4(h.light.x, 0.0, 0.0, 0.0), vec4(1.0, 0.0, 0.0, 0.0)), 3u, h.world, h.rel);
+    let dark = skies[0];
+    let sky_part = max(skies[1] - dark, vec3(0.0));
+    let sky_open = max(skies[2] - dark, vec3(0.0));
     // One bounce in place of the lightmap's sky: a surface met gives its own light, and a ray that
     // gets out gives the open sky's: the rays themselves say how much of the sky is hidden. (With
     // the lightmap's lowered share there, cover counted twice and a roofless ruin's walls came out
@@ -1992,6 +2010,7 @@ fn cs_trace(@builtin(global_invocation_id) id: vec3<u32>) {
     var diffuse_t = PT_SKY_T;
     if b.hit {
         let sp = pt_spread(max(dot(bdir, n), 1e-3) / 3.14159265);
+        var cached: vec4<f32>;
         if pt_bounces() >= 2u {
             // A second ray from the surface met (`base:look_pt_bounces` 2): its light from what that
             // ray meets (lit with the cache there) or the sky's, in place of the cache's own cell.
@@ -2005,10 +2024,13 @@ fn cs_trace(@builtin(global_invocation_id) id: vec3<u32>) {
             } else {
                 in2 = pt_sky_miss(d2, b.world, b.rel);
             }
-            bounce = pt_lit_with(b, l, vec4(in2, 1.0), bdir, 0.3, 1u, sp);
+            cached = vec4(in2, 1.0);
         } else {
-            bounce = pt_lit(b, l, pt_noise(px + vec2(3.0, 11.0)), bdir, 0.3, 1u, sp);
+            cached = pt_cached(b.world, b.n, length(b.rel), pt_noise(px + vec2(3.0, 11.0)));
+            cached = vec4(cached.rgb * pt_cache_gain(pt_albedo(b)), cached.a);
         }
+        // One `pt_lit_with` for both (`pt_lit` is `pt_cached`, its `pt_cache_gain`, then it): one inlined copy, not two.
+        bounce = pt_lit_with(b, l, cached, bdir, 0.3, 1u, sp);
         // A glowing light block met gives its glow (row 7, `pt_glow`).
         let b_alb = pt_albedo(b);
         bounce += b_alb * pt_glow(b.world, b.n, b_alb, b.layer, b.uv);
@@ -2016,7 +2038,8 @@ fn cs_trace(@builtin(global_invocation_id) id: vec3<u32>) {
         // lamps as the pixel is (`pt_block_direct`: its own shadow ray), in place of its lightmap's
         // block light; a lamp's own block met gives its glow. The wall a fire lights lights the floor.
         if pt.emissive > 0.0 && (pt.flags & 1u) != 0u {
-            let b_block = max(light_on(b.n, vec4(0.0, b.light.yzw), 0.0, 1.0, b.world, b.rel) - light_on(b.n, vec4(0.0), 0.0, 1.0, b.world, b.rel), vec3(0.0));
+            let bo = pt_light_on_each(b.n, array(vec4(0.0, b.light.yzw), vec4(0.0), vec4(0.0)), 2u, b.world, b.rel);
+            let b_block = max(bo[0] - bo[1], vec3(0.0));
             if max(b_block.r, max(b_block.g, b_block.b)) > 1e-4 || pt_reach_on() {
                 PT_NEAR_BLOCK = b_block;
                 PT_NEAR_ON = true;
@@ -2048,7 +2071,8 @@ fn cs_trace(@builtin(global_invocation_id) id: vec3<u32>) {
     // The block light, shadowed: its share of the world's light, as much of it as reaches the
     // surface (one light drawn among those near, one shadow ray; frames average it). The
     // lightmap's block light keeps its colour and reach; the held light is not a block's.
-    let block = max(light_on(n, h.light, 0.0, 1.0, h.world, h.rel) - light_on(n, vec4(h.light.x, 0.0, 0.0, 0.0), 0.0, 1.0, h.world, h.rel), vec3(0.0));
+    let bl = pt_light_on_each(n, array(h.light, vec4(h.light.x, 0.0, 0.0, 0.0), vec4(0.0)), 2u, h.world, h.rel);
+    let block = max(bl[0] - bl[1], vec3(0.0));
     var block_vis = vec2(1.0, 0.0);
     var direct = vec3(0.0);
     if max(block.r, max(block.g, block.b)) > 1e-4 || (pt_reach_on() && pt.emissive > 0.0) {
@@ -2141,7 +2165,8 @@ fn cs_trace(@builtin(global_invocation_id) id: vec3<u32>) {
             if pt_cache_lamps() && pt.emissive > 0.0 {
                 let b2_alb = pt_albedo(b2);
                 in2 += b2_alb * pt_glow(b2.world, b2.n, b2_alb, b2.layer, b2.uv);
-                let b2_block = max(light_on(b2.n, vec4(0.0, b2.light.yzw), 0.0, 1.0, b2.world, b2.rel) - light_on(b2.n, vec4(0.0), 0.0, 1.0, b2.world, b2.rel), vec3(0.0));
+                let b2o = pt_light_on_each(b2.n, array(vec4(0.0, b2.light.yzw), vec4(0.0), vec4(0.0)), 2u, b2.world, b2.rel);
+                let b2_block = max(b2o[0] - b2o[1], vec3(0.0));
                 if max(b2_block.r, max(b2_block.g, b2_block.b)) > 1e-4 || pt_reach_on() {
                     PT_NEAR_BLOCK = b2_block;
                     PT_NEAR_ON = true;
@@ -2399,20 +2424,36 @@ fn cs_trace(@builtin(global_invocation_id) id: vec3<u32>) {
     var dif = diffuse;
     var spe = specular;
     var under: vec3<f32>;
+    // One `haze_lit` and one `pt_lamp_air` call site for both modes, in the order each mode called
+    // them (mode 1: the air on black, on white, then the lamps' air; mode 0: the air on the surface,
+    // then the lamps' air; debug 13 neither): inlined at each site, the two modes held three and
+    // two copies of them (chiacraft shader-compile, 11-29: `cs_trace` 1227 s cold on the 5090).
+    let surface = diffuse * albedo + specular * s_alb;
+    var hz_in = array(vec3(0.0), vec3(1.0));
+    var hz_n = 2u;
+    if pt.mode != 1u {
+        hz_in[0] = surface;
+        // (Debug 13, timing only: without the air.)
+        hz_n = select(1u, 0u, pt.debug == 13u);
+    }
+    var hz = array(vec3(0.0), vec3(0.0));
+    for (var i = 0u; i < hz_n; i++) {
+        hz[i] = haze_lit(hz_in[i], h.rel, h.light.x);
+    }
+    var lamp_air = vec3(0.0);
+    if hz_n > 0u {
+        lamp_air = pt_lamp_air(h.rel, px);
+    }
     if pt.mode == 1u {
-        let air = haze_lit(vec3(0.0), h.rel, h.light.x);
-        let through = haze_lit(vec3(1.0), h.rel, h.light.x) - air;
+        let air = hz[0];
+        let through = hz[1] - air;
         dif *= through;
         spe *= through;
-        under = air + pt_lamp_air(h.rel, px) + glow * albedo * through;
+        under = air + lamp_air + glow * albedo * through;
+    } else if pt.debug == 13u {
+        under = display(surface);
     } else {
-        let surface = diffuse * albedo + specular * s_alb;
-        // (Debug 13, timing only: without the air; a branch, as a `select` works out both.)
-        if pt.debug == 13u {
-            under = display(surface);
-        } else {
-            under = display(haze_lit(surface, h.rel, h.light.x) + pt_lamp_air(h.rel, px));
-        }
+        under = display(hz[0] + lamp_air);
     }
     // The light alone for the denoisers (with the air's share through it under one, mode 1).
     pt_out[at] = vec4(dif, diffuse_t);

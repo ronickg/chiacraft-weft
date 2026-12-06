@@ -7,7 +7,7 @@ pub const CPU_PARTS: [&str; 5] = ["update", "ui", "acquire", "record", "submit"]
 /// GPU parts, split by the marks the renderer places: uploads; terrain made on the GPU and
 /// particles simulated; the sun's shadow map; the opaque world with entities; sky, weather and
 /// what is seen through; the screen effects (shader packs'); the UI; the rest of the frame.
-pub const GPU_PARTS: [&str; GPU_N] = ["upload", "compute", "shadows", "world", "translucent", "effects", "ui", "rest"];
+pub const GPU_PARTS: [&str; GPU_N] = ["upload", "compute", "pre_world", "world", "translucent", "effects", "ui", "rest"];
 pub const GPU_N: usize = 8;
 
 pub struct Bench {
