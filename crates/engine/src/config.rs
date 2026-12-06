@@ -1184,6 +1184,10 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
         // chiacraft (lod-ab, testkit only, no page): the leg a script measures in flight (`client::lod::flight`;
         // 0: none), live.
         number("core:flight_measure", ck::INT, 0.0, 0.0, 99.0, 1.0),
+        // chiacraft (light-compact, 12-05): a cube's light in the narrowest exact form (sky only
+        // 2 KiB, four bits a channel 8 KiB) instead of 32 bits a block (16 KiB); off: 32-bit words
+        // as upstream (`world::cube::Light`), for new light from then on.
+        number("core:light_compact", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
         // chiacraft (near cubes, 11-30, no page): each near cube's time from asked to shown by stage,
         // and the near pools' busy time, every 5 s on the `load` channel (`client::cube_times`), live.
         number("core:load_times", ck::BOOL, 0.0, 0.0, 1.0, 0.0),

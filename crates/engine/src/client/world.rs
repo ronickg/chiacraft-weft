@@ -58,6 +58,8 @@ pub struct ClientWorld {
     fast_leaves: bool,
     pub dim: u32,
     cubes: FxHashMap<IVec3, Slot>,
+    /// chiacraft (light-compact): when the `light memory` line was last logged.
+    light_census_at: Option<std::time::Instant>,
     exhaust: FxHashMap<IVec3, Vec<IVec3>>,
     pub time: u64,
     /// The biomes it rains in when a mod says where (`ToClient::Weather`); `None`: everywhere.
@@ -269,11 +271,39 @@ const PAR_MIN: usize = 128;
 pub type ColumnTints = [u32];
 
 impl ClientWorld {
+    /// chiacraft (light-compact): every 10 s, how the loaded cubes hold their light and what it
+    /// takes (`cube::LightCensus`), against what 32 bits a block took.
+    pub fn log_light_census(&mut self) {
+        if self
+            .light_census_at
+            .is_some_and(|t| t.elapsed().as_secs() < 10)
+        {
+            return;
+        }
+        self.light_census_at = Some(std::time::Instant::now());
+        let mut c = crate::world::cube::LightCensus::default();
+        for slot in self.cubes.values() {
+            c.add(&slot.cube);
+        }
+        let mib = |b: usize| b as f64 / (1024.0 * 1024.0);
+        log::info!(
+            "light memory: {} cubes (uniform {}, sky {}, nibbles {}, full {}), light {:.1} MiB (32-bit words: {:.1} MiB)",
+            self.cubes.len(),
+            c.forms[0],
+            c.forms[1],
+            c.forms[2],
+            c.forms[3],
+            mib(c.bytes),
+            mib(c.wide_bytes()),
+        );
+    }
+
     pub fn new(dim: u32) -> Self {
         let (tx, rx) = unbounded();
         ClientWorld {
             dim,
             cubes: FxHashMap::default(),
+            light_census_at: None,
             exhaust: FxHashMap::default(),
             time: 0,
             rain_in: None,
@@ -1566,10 +1596,7 @@ fn neighborhood(around: &[Option<Arc<Cube>>; 27], hidden: u32, filler: u32, pos:
         for z in 0..16 {
             let (src, dst) = (crate::world::cube::index(0, y, z), pidx(0, y as i32, z as i32));
             states[dst..dst + 16].copy_from_slice(&own[src..src + 16]);
-            match center.light_all() {
-                Some(l) => light[dst..dst + 16].copy_from_slice(&l[src..src + 16]),
-                None => light[dst..dst + 16].fill(center.light(0)),
-            }
+            center.light_row(src, &mut light[dst..dst + 16]);
         }
     }
     for y in -1..17i32 {
